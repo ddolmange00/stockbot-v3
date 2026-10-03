@@ -1226,19 +1226,22 @@ fn retention_upgrade_preserves_pending_evidence_and_uses_a_bounded_seek() {
     for writer in WRITERS {
         let scratch = Scratch::new();
         // The generation before the retention index: runtime 10 (generation 12's
-        // truth checkpoint follows the index), execution 5.
+        // truth checkpoint and generation 13's receipt index follow the index),
+        // execution 5 (generation 7's receipt index follows it).
         let (previous, version) = match writer {
             WriterId::StockRuntime => (
                 sqlite::RUNTIME_DDL
-                    .strip_suffix(sqlite::TRUTH_CHECKPOINT_DDL)
+                    .strip_suffix(sqlite::RECEIPT_RETENTION_DDL)
+                    .and_then(|ddl| ddl.strip_suffix(sqlite::TRUTH_CHECKPOINT_DDL))
                     .and_then(|ddl| ddl.strip_suffix(sqlite::IPC_RETENTION_DDL))
-                    .expect("additive index and checkpoint tables"),
+                    .expect("additive indexes and checkpoint tables"),
                 10,
             ),
             WriterId::StockExecd => (
                 sqlite::EXECUTION_DDL
-                    .strip_suffix(sqlite::IPC_RETENTION_DDL)
-                    .expect("additive index"),
+                    .strip_suffix(sqlite::RECEIPT_RETENTION_DDL)
+                    .and_then(|ddl| ddl.strip_suffix(sqlite::IPC_RETENTION_DDL))
+                    .expect("additive indexes"),
                 5,
             ),
             _ => unreachable!(),
@@ -1305,5 +1308,112 @@ fn retention_upgrade_preserves_pending_evidence_and_uses_a_bounded_seek() {
             1
         );
         assert_eq!(pending(&db, Channel::Execution), pending_before);
+    }
+}
+
+/// Runtime 12 → 13 and execution 6 → 7 add the restatement-receipt range index
+/// and nothing else: every receipt — restatements and every other class — is
+/// carried across unchanged, and the owner's chunked prune seeks the index in
+/// deletion order instead of scanning or sorting the receipts.
+#[test]
+fn receipt_retention_upgrade_keeps_every_receipt_and_uses_a_bounded_seek() {
+    for writer in WRITERS {
+        let scratch = Scratch::new();
+        let (previous, version) = match writer {
+            WriterId::StockRuntime => (
+                sqlite::RUNTIME_DDL
+                    .strip_suffix(sqlite::RECEIPT_RETENTION_DDL)
+                    .expect("additive index"),
+                12,
+            ),
+            WriterId::StockExecd => (
+                sqlite::EXECUTION_DDL
+                    .strip_suffix(sqlite::RECEIPT_RETENTION_DDL)
+                    .expect("additive index"),
+                6,
+            ),
+            _ => unreachable!(),
+        };
+        let mut db = sqlite::open_with_wal(
+            &scratch.0,
+            writer,
+            previous,
+            version,
+            sqlite::durability_for(writer),
+        )
+        .unwrap();
+        db.write_transaction(|tx| {
+            for (key, outcome, at) in [
+                ("stock-host.reconcile.v1:truth:a", "EXECUTION_TRUTH", 5_i64),
+                ("stock-host.reconcile.v1:truth:b", "EXECUTION_TRUTH", 50),
+                ("stock-host.reconcile.v1:intent:c", "EXECUTION_INTENT", 1),
+                ("stock-host.reconcile.v1:keep", "RECONCILE_REQUESTED", 1),
+            ] {
+                tx.execute(
+                    "INSERT INTO idempotency_keys(idempotency_key,scope,request_hash,outcome,created_at_ns) \
+                     VALUES (?1,'stock-host.reconcile.v1','h',?2,?3)",
+                    params![key, outcome, at],
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let rows = |db: &WriterConnection| {
+            db.read(|c| {
+                let mut stmt = c.prepare(
+                    "SELECT idempotency_key, outcome, created_at_ns FROM idempotency_keys ORDER BY 1",
+                )?;
+                let rows = stmt
+                    .query_map([], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, i64>(2)?,
+                        ))
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(rows)
+            })
+            .unwrap()
+        };
+        let before = rows(&db);
+        drop(db);
+        let db = scratch.open(writer);
+        assert_eq!(
+            rows(&db),
+            before,
+            "{writer:?}: the migration deletes nothing"
+        );
+        db.read(|conn| {
+            let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+            assert_eq!(
+                version,
+                match writer {
+                    WriterId::StockRuntime => 13,
+                    _ => 7,
+                }
+            );
+            let mut stmt = conn.prepare(
+                "EXPLAIN QUERY PLAN DELETE FROM idempotency_keys WHERE rowid IN (
+                   SELECT rowid FROM idempotency_keys INDEXED BY ix_idempotency_truth_retention
+                   WHERE outcome = 'EXECUTION_TRUTH' AND scope = 'stock-host.reconcile.v1'
+                     AND created_at_ns < ?1
+                   ORDER BY created_at_ns LIMIT ?2)",
+            )?;
+            let plan = stmt
+                .query_map(params![10, 2], |row| row.get::<_, String>(3))?
+                .collect::<Result<Vec<_>, _>>()?;
+            assert!(
+                plan.iter()
+                    .any(|line| line.contains("ix_idempotency_truth_retention")),
+                "{plan:?}"
+            );
+            assert!(
+                !plan.iter().any(|line| line.contains("TEMP B-TREE")),
+                "{plan:?}"
+            );
+            Ok(())
+        })
+        .unwrap();
     }
 }

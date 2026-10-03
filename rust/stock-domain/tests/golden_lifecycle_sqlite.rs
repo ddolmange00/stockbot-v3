@@ -872,18 +872,21 @@ fn allocate(
 #[test]
 fn the_lifecycle_tables_are_part_of_the_runtime_file_and_reopen_unchanged() {
     // Generation 10 appends the valuation tables after it, generation 11 the
-    // IPC retention index and generation 12 the common-truth checkpoint; the
-    // lifecycle DDL is still applied whole, in place, right before them.
+    // IPC retention index, generation 12 the common-truth checkpoint and
+    // generation 13 the receipt retention index; the lifecycle DDL is still
+    // applied whole, in place, right before them.
     assert!(
         sqlite::RUNTIME_DDL.ends_with(&format!(
-            "{}{}{}{}",
+            "{}{}{}{}{}",
             sqlite::LIFECYCLE_DDL,
             sqlite::VALUATION_DDL,
             sqlite::IPC_RETENTION_DDL,
-            sqlite::TRUTH_CHECKPOINT_DDL
+            sqlite::TRUTH_CHECKPOINT_DDL,
+            sqlite::RECEIPT_RETENTION_DDL
         )),
         "the lifecycle DDL is followed only by the generation-10 valuation, \
-         generation-11 IPC retention and generation-12 truth checkpoint DDL"
+         generation-11 IPC retention, generation-12 truth checkpoint and \
+         generation-13 receipt retention DDL"
     );
     let scratch = Scratch::new("schema");
     let objects = |writer: &WriterConnection| -> Vec<(String, String)> {

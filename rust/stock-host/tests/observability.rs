@@ -117,6 +117,7 @@ fn snapshot(execution_connected: bool, pending_orders: u32, unacked: u64) -> Sna
         pending: PendingWork::new(pending_orders, 2),
         unacked_frames: unacked,
         reconcile_requests: 0,
+        storage_integrity: None,
     }
 }
 

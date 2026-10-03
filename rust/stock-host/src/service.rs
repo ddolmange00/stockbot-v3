@@ -1,6 +1,7 @@
 //! IMP-60 composition; time, stop and readiness are explicit inputs.
 //! Transport receipt is never evidence of broker reconciliation.
 pub(crate) mod durable;
+pub mod integrity;
 mod lease_keeper;
 
 use std::fs::{File, OpenOptions};
@@ -311,6 +312,9 @@ pub struct Snapshot {
     pub pending: PendingWork,
     pub unacked_frames: u64,
     pub reconcile_requests: u64,
+    /// The storage integrity monitor's newest checks — start, length and
+    /// verdict — when one runs (`HostService::watch_integrity`).
+    pub storage_integrity: Option<integrity::StorageIntegrity>,
 }
 
 pub struct HostService {
@@ -341,6 +345,10 @@ pub struct HostService {
     /// While it runs, [`HostService::guard`] judges the lease by the keeper's
     /// last renewal and never renews on the loop's thread itself.
     keeper: Option<lease_keeper::KeeperHandle>,
+    /// The storage integrity read on its own thread ([`HostService::watch_integrity`]).
+    /// While it runs, `verify_storage` judges its newest result instead of
+    /// walking the file on the calling thread.
+    integrity: Option<integrity::IntegrityHandle>,
     peer_seen_mono: Option<i64>,
     connection_open: bool,
     fenced: bool,
@@ -402,7 +410,7 @@ impl HostService {
     /// `open` returns.
     ///
     /// Everything `open` does once it holds the lease — an integrity read over
-    /// the whole file, twice, and the recovery of every recorded intent — grows
+    /// the whole file (twice until 2026-10-03, once since) and the recovery of every recorded intent — grows
     /// with the file (~600 MB each on 2026-09-29, where the same integrity read
     /// took 1.6–5.6 s a sample in a running loop). A keeper started after
     /// `open` returned renewed first one interval later, judged from the
@@ -512,8 +520,14 @@ impl HostService {
             trace,
         )?;
         // SCHEMA_MIGRATION_DONE must rest on an executed schema/integrity read, not on the
-        // fact that a file opened. This is the read; `observe_host` repeats it per sample.
-        durable.verify_storage()?;
+        // fact that a file opened. The open's `quick_check` (`host_integrity`) is that read;
+        // this confirms the generation it judged is this build's. A second whole-file walk
+        // here added as long again to every boot (96 s cold beside the first's 91 s,
+        // 2026-10-01); between the two only this process's own transactions (the IPC
+        // checkpoint, the chain recovery) touch a file the first walk had just proved, and
+        // the next read judges the file after them: inline at the first host sample, or the
+        // monitor's first check, which starts the moment it is watched (`watch_integrity`).
+        durable.verify_schema()?;
         trace("host_verify");
         let mut host = Self {
             directory: directory.to_path_buf(),
@@ -545,6 +559,7 @@ impl HostService {
             clock_sync_fault: None,
             last_heartbeat_mono: now.monotonic_ns,
             keeper,
+            integrity: None,
             peer_seen_mono: None,
             connection_open: false,
             fenced: false,
@@ -610,14 +625,95 @@ impl HostService {
         Ok(())
     }
 
+    /// Moves the storage integrity read off the calling thread
+    /// (`service/integrity.rs`), with [`integrity::IntegrityPolicy::DEFAULT`].
+    ///
+    /// From here on a monitor thread runs `user_version` + `quick_check` on its
+    /// own read-only connection, and [`HostService::verify_storage`] judges its
+    /// newest result: a failed check fences exactly as the inline read did
+    /// (`DURABLE_STATE_FAILED`, now at the next guard); no passing check
+    /// within `max_age_ns` refuses the host sample (`STORAGE_INTEGRITY_STALE`,
+    /// readiness lost, no fence). `clock` must sample the service's monotonic
+    /// frame. Once only; refused on a fenced or stopped service.
+    pub fn watch_integrity(&mut self, clock: impl Clock + Send + 'static) -> Result<()> {
+        let probe = integrity::sqlite_probe(self.durable.schema_version());
+        let service = self.fsm.kind().code();
+        self.watch_integrity_with(
+            clock,
+            integrity::IntegrityPolicy::DEFAULT,
+            probe,
+            Some(service),
+        )
+    }
+
+    /// [`HostService::watch_integrity`] with an explicit policy and check — a
+    /// test's slow or failing read wraps [`integrity::sqlite_probe`]. `log`
+    /// names the service on each check's `HOST_INTEGRITY_CHECK` stderr line.
+    pub fn watch_integrity_with(
+        &mut self,
+        clock: impl Clock + Send + 'static,
+        policy: integrity::IntegrityPolicy,
+        probe: integrity::IntegrityProbe,
+        log: Option<&'static str>,
+    ) -> Result<()> {
+        if self.fenced {
+            return Err(HostError::Fenced);
+        }
+        if self.integrity.is_some() || self.fsm.state() == ServiceState::Stopped {
+            return Err(HostError::Contract(
+                "the integrity monitor starts once, on a running service",
+            ));
+        }
+        let connection = self.durable.integrity_reader()?;
+        self.integrity = Some(integrity::IntegrityHandle::spawn(
+            connection,
+            probe,
+            clock,
+            policy,
+            self.durable.boot_integrity(),
+            log,
+        )?);
+        Ok(())
+    }
+
+    /// The monitor's state, when one runs (also on the snapshot).
+    pub fn storage_integrity(&self) -> Option<integrity::StorageIntegrity> {
+        self.integrity
+            .as_ref()
+            .map(integrity::IntegrityHandle::status)
+    }
+
     /// The schema/integrity read behind SCHEMA_MIGRATION_DONE, exposed so the deployment
     /// adapter can fill `HostObservation::database_integrity_ok` from an executed check
     /// instead of a declaration. A `DomainError` fences the writer.
-    pub fn verify_storage(&mut self) -> Result<()> {
-        let result = self.durable.verify_storage();
+    ///
+    /// With a monitor ([`HostService::watch_integrity`]) the whole-file read is the
+    /// monitor's and this reads the generation and judges the monitor's newest result
+    /// at `now`; without one it runs the whole read here, as it always did.
+    pub fn verify_storage(&mut self, now: Time) -> Result<()> {
+        let result = self.storage_verdict(now);
         self.storage_result(result)?;
         self.storage_checked = true;
         Ok(())
+    }
+
+    fn storage_verdict(&self, now: Time) -> Result<()> {
+        let Some(monitor) = &self.integrity else {
+            return self.durable.verify_storage();
+        };
+        self.durable.verify_schema()?;
+        match monitor.judge(now) {
+            integrity::Judgement::Verified => Ok(()),
+            // Not verified, not damaged: the sample is refused and readiness
+            // lost; the writer is not fenced.
+            integrity::Judgement::Stale => Err(HostError::Contract("STORAGE_INTEGRITY_STALE")),
+            integrity::Judgement::Failed(reason) => {
+                Err(HostError::Domain(DomainError::InvalidField {
+                    field: "host durable execution".into(),
+                    reason: format!("host SQLite schema/integrity changed: {reason}"),
+                }))
+            }
+        }
     }
 
     /// OPS-15 telemetry, runtime writer only: soak samples and SLA alerts are
@@ -700,7 +796,7 @@ impl HostService {
         // The executed check behind SCHEMA_MIGRATION_DONE: run here unless the caller just
         // ran it for this very sample (the deployment adapter does, once per sample).
         if !std::mem::take(&mut self.storage_checked) {
-            let storage = self.durable.verify_storage();
+            let storage = self.storage_verdict(now);
             self.storage_result(storage)?;
         }
         let result = self
@@ -776,6 +872,7 @@ impl HostService {
             pending: self.pending,
             unacked_frames: self.unacked_frames,
             reconcile_requests: self.reconcile_requests,
+            storage_integrity: self.storage_integrity(),
         }
     }
 
@@ -1737,6 +1834,16 @@ impl HostService {
         if self.fsm.state() == ServiceState::Stopped {
             return Err(HostError::Contract("service stopped"));
         }
+        // A damaged file found off the loop fences at the next host call, the
+        // same fault the inline read raised (`storage_result`).
+        if self
+            .integrity
+            .as_ref()
+            .is_some_and(integrity::IntegrityHandle::failed)
+        {
+            self.fence("DURABLE_STATE_FAILED");
+            return Err(HostError::Fenced);
+        }
         // The monotonic clock is the one every duration, deadline and lease age
         // is measured on. A regression there means the duration source itself is
         // broken and no elapsed time can be trusted: still a hard fence.
@@ -1815,6 +1922,9 @@ impl HostService {
         if let Some(keeper) = &self.keeper {
             keeper.stop();
         }
+        if let Some(monitor) = &self.integrity {
+            monitor.stop();
+        }
         self.fenced = true;
         self.fault = Some(reason);
         self.durable.disconnected(self.last_time.monotonic_ns);
@@ -1869,6 +1979,10 @@ impl HostService {
                 // Nothing may renew what is being relinquished.
                 if let Some(mut keeper) = self.keeper.take() {
                     keeper.stop_and_join();
+                }
+                // The monitor's connection closes with the service's authority.
+                if let Some(mut monitor) = self.integrity.take() {
+                    monitor.stop_and_join();
                 }
                 let result = self.durable.release();
                 self.storage_result(result)?;

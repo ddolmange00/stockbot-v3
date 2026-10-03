@@ -480,7 +480,7 @@ ALTER TABLE runtime_heartbeat
     'STARTING', 'RECOVERING', 'READY', 'DEGRADED', 'DRAINING', 'STOPPED', 'UNKNOWN'));
 ";
 
-/// `runtime.sqlite` generation 1 → 12.
+/// `runtime.sqlite` generation 1 → 13.
 ///
 /// Generation 2 is skipped because no generation-2 file can exist: it added the
 /// registry tables and lived in a working tree only — `git` has generation 1
@@ -563,9 +563,16 @@ pub const RUNTIME_MIGRATIONS: &[Migration] = &[
         to: 12,
         steps: &[super::TRUTH_CHECKPOINT_DDL],
     },
+    // An index only; the expired receipts are pruned by their owner after the
+    // open, in short chunks, never by the migration's one transaction.
+    Migration {
+        from: 12,
+        to: 13,
+        steps: &[super::RECEIPT_RETENTION_DDL],
+    },
 ];
 
-/// `execution.sqlite` generation 1 → 6.
+/// `execution.sqlite` generation 1 → 7.
 pub const EXECUTION_MIGRATIONS: &[Migration] = &[
     Migration {
         from: 1,
@@ -596,6 +603,11 @@ pub const EXECUTION_MIGRATIONS: &[Migration] = &[
         from: 5,
         to: 6,
         steps: &[super::IPC_RETENTION_DDL],
+    },
+    Migration {
+        from: 6,
+        to: 7,
+        steps: &[super::RECEIPT_RETENTION_DDL],
     },
 ];
 

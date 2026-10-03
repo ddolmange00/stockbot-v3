@@ -999,7 +999,8 @@ fn the_declared_paths_match_the_committed_generations() {
             (8, 9),
             (9, 10),
             (10, 11),
-            (11, sqlite::RUNTIME_SCHEMA_VERSION)
+            (11, 12),
+            (12, sqlite::RUNTIME_SCHEMA_VERSION)
         ]
     );
 
@@ -1014,7 +1015,8 @@ fn the_declared_paths_match_the_committed_generations() {
             (2, 3),
             (3, 4),
             (4, 5),
-            (5, sqlite::EXECUTION_SCHEMA_VERSION)
+            (5, 6),
+            (6, sqlite::EXECUTION_SCHEMA_VERSION)
         ]
     );
 
@@ -1565,7 +1567,7 @@ fn execution_generation_4_to_5_carries_every_row() {
             report.steps_applied,
             report.rows_rewritten
         ),
-        (4, sqlite::EXECUTION_SCHEMA_VERSION, 2, 0)
+        (4, sqlite::EXECUTION_SCHEMA_VERSION, 3, 0)
     );
     assert_eq!(
         user_version(scratch.path()),
@@ -1858,13 +1860,14 @@ fn a_generation_five_file_repairs_only_at_the_step_that_needs_it() {
             (8, 9),
             (9, 10),
             (10, 11),
-            (11, sqlite::RUNTIME_SCHEMA_VERSION)
+            (11, 12),
+            (12, sqlite::RUNTIME_SCHEMA_VERSION)
         ],
         "the repair is offered every step of the path, named by generation"
     );
     assert_eq!(
         outside_versions,
-        vec![5, 5, 5, 5, 5, 5, 5],
+        vec![5, 5, 5, 5, 5, 5, 5, 5],
         "nothing is published until the whole path commits"
     );
 

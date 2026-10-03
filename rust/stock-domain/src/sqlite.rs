@@ -156,6 +156,10 @@ pub const IPC_DDL: &str = include_str!("../migrations/ipc.sql");
 /// Covering range index for bounded acknowledged-frame retention, shared by IPC peers.
 pub const IPC_RETENTION_DDL: &str = include_str!("../migrations/ipc_retention.sql");
 
+/// Range index for bounded broker-truth restatement receipt retention, shared
+/// by IPC peers (runtime generation 13, execution generation 7).
+pub const RECEIPT_RETENTION_DDL: &str = include_str!("../migrations/receipt_retention.sql");
+
 /// Durable semantic execution journal shared by the two single-writer peers.
 pub const EXECUTION_CHAIN_DDL: &str = include_str!("../migrations/execution_chain.sql");
 /// Runtime capital and lot-consumer persistence.
@@ -194,6 +198,7 @@ pub const RUNTIME_DDL: &str = concat!(
     include_str!("../migrations/valuation.sql"),
     include_str!("../migrations/ipc_retention.sql"),
     include_str!("../migrations/truth_checkpoint.sql"),
+    include_str!("../migrations/receipt_retention.sql"),
 );
 /// Schema generation of [`RUNTIME_DDL`]; bump it with any incompatible change.
 ///
@@ -254,7 +259,10 @@ pub const RUNTIME_DDL: &str = concat!(
 /// Generation 11 adds [`IPC_RETENTION_DDL`] without changing frame or ACK semantics.
 /// Generation 12 adds the common-truth checkpoint projection. It starts
 /// empty; migration invents no market observations or readiness.
-pub const RUNTIME_SCHEMA_VERSION: i64 = 12;
+/// Generation 13 adds [`RECEIPT_RETENTION_DDL`] (an index only): no receipt,
+/// frame or ACK changes meaning, and the migration deletes nothing — the
+/// expired receipts are pruned afterwards in short chunks by their owner.
+pub const RUNTIME_SCHEMA_VERSION: i64 = 13;
 
 /// DDL for `execution.sqlite`.
 pub const EXECUTION_DDL: &str = concat!(
@@ -263,6 +271,7 @@ pub const EXECUTION_DDL: &str = concat!(
     include_str!("../migrations/execution_chain.sql"),
     include_str!("../migrations/execd_execution.sql"),
     include_str!("../migrations/ipc_retention.sql"),
+    include_str!("../migrations/receipt_retention.sql"),
 );
 /// Schema generation of [`EXECUTION_DDL`].
 ///
@@ -284,7 +293,8 @@ pub const EXECUTION_DDL: &str = concat!(
 /// this constant and uses a frozen generation-4 copy instead: a step must produce
 /// the generation it names.
 /// Generation 6 adds [`IPC_RETENTION_DDL`] without changing frame or ACK semantics.
-pub const EXECUTION_SCHEMA_VERSION: i64 = 6;
+/// Generation 7 adds [`RECEIPT_RETENTION_DDL`], as runtime generation 13 does.
+pub const EXECUTION_SCHEMA_VERSION: i64 = 7;
 
 /// DDL for `human.sqlite`.
 pub const HUMAN_CONTROL_DDL: &str = include_str!("../migrations/human_control.sql");

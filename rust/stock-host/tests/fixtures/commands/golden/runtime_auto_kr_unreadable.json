@@ -116,7 +116,7 @@
         {
           "execution": {
             "blank_reason": "execution.sqlite 없음 — 이 상태 폴더에 아직 만들어지지 않음(그 파일의 쓰기 프로세스가 한 번도 열지 않음)",
-            "expected_generation": 6,
+            "expected_generation": 7,
             "generation": null,
             "status": "MISSING"
           },
@@ -126,8 +126,8 @@
           ],
           "runtime": {
             "blank_reason": null,
-            "expected_generation": 12,
-            "generation": 12,
+            "expected_generation": 13,
+            "generation": 13,
             "status": "OK"
           },
           "state_dir": "<state>"

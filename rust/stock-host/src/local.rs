@@ -601,6 +601,12 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
         &mut |stage| open_stages.mark(stage),
     )?;
     host.select_release(deployment.compatibility())?;
+    // The whole-file integrity read on its own thread and read-only connection
+    // (`service/integrity.rs`): run on every host sample on this loop it held the
+    // loop 5 s warm and 100-125 s cold on the 2.19 GB execd file (2026-09-30/10-01),
+    // and the peer timed out behind it. A failed check still fences; a check that
+    // has not passed recently enough withdraws readiness without fencing.
+    host.watch_integrity(OsClock(origin))?;
     // A failing first sample is NOT a startup failure: an absent execd, a shrinking disk or a
     // rollback whose procedure is unproven must leave the service running, read-only and not
     // READY. The refusal code is on the snapshot (`fault`), which is why it is not returned.
@@ -1274,8 +1280,8 @@ async fn surface(options: Options) -> Result<()> {
     }
 }
 
-/// One complete host sample: the schema/integrity read, the live peer state and the OS
-/// inventory. `observe_host` withdraws the previous PASS when this one fails, so a refused
+/// One complete host sample: the schema/integrity verdict (the generation read here, the
+/// whole-file read the integrity monitor's), the live peer state and the OS inventory. `observe_host` withdraws the previous PASS when this one fails, so a refused
 /// sample can only lose readiness, never keep a stale one.
 ///
 /// Both refusal points — the deployment's own (an unproven rollback, an inventory that
@@ -1283,7 +1289,7 @@ async fn surface(options: Options) -> Result<()> {
 /// `note_host_sample`, so the reason lands on the snapshot the operator reads instead of
 /// only in the `Result` the caller discards.
 fn observe(host: &mut HostService, deployment: &Deployment, now: Time) -> Result<()> {
-    let storage_verified = host.verify_storage().is_ok();
+    let storage_verified = host.verify_storage(now).is_ok();
     let connected = host.snapshot().execution_connected;
     let sample = deployment
         .observe(now.unix_ns, connected, storage_verified)

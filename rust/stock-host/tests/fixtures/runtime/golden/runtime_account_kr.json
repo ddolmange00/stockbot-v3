@@ -163,8 +163,8 @@
         {
           "execution": {
             "blank_reason": null,
-            "expected_generation": 6,
-            "generation": 6,
+            "expected_generation": 7,
+            "generation": 7,
             "status": "OK"
           },
           "markets": [
@@ -173,8 +173,8 @@
           ],
           "runtime": {
             "blank_reason": null,
-            "expected_generation": 12,
-            "generation": 12,
+            "expected_generation": 13,
+            "generation": 13,
             "status": "OK"
           },
           "state_dir": "<state>"

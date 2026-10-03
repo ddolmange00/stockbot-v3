@@ -30,6 +30,25 @@ const OUTBOX_ACKED_RETENTION_NS: i64 = 7 * 86_400 * 1_000_000_000;
 const OUTBOX_PRUNE_INTERVAL_NS: i64 = 3_600 * 1_000_000_000;
 /// Frames deleted per prune transaction.
 const OUTBOX_PRUNE_CHUNK: u32 = 2_000;
+/// How long a broker-truth restatement's receipt (`idempotency_keys`, outcome
+/// `EXECUTION_TRUTH`) is kept, in the file that sent it and in the one that
+/// received it: the acknowledged-outbox retention, so the receipt lives as
+/// long as the frame it names may.
+///
+/// A receipt is what a frame replayed at or below the receive watermark is
+/// checked against (`receive`). Such a replay is only a frame the sender sent
+/// before it learnt of the acknowledgement: every (re)connect hands the sender
+/// the receiver's durable watermark and it replays only above it
+/// (`connect` → `ipc::acknowledge_peer`, `ipc::load_unacked`). A receipt seven
+/// days old names no frame a sender can still have in flight. The truth
+/// itself stays where it always was — `execution_truth` (current) and
+/// `execution_reconcile` (each episode); the receipt holds a hash and a class.
+const RECEIPT_RETENTION_NS: i64 = OUTBOX_ACKED_RETENTION_NS;
+/// Receipts deleted per prune transaction. On copies of the 2026-10-01 files
+/// (release build, 2.76 M receipts each) a chunk took 9.5 ms (execd) and
+/// 11.8 ms (runtime) median, 49 ms at most, and the whole backlog 22 s of
+/// chunks — far inside the lease keeper's heartbeat.
+const RECEIPT_PRUNE_CHUNK: u32 = 2_000;
 /// Bound outstanding execution memory and durable admission independently of
 /// telemetry. Historical ACK evidence is retained by the existing store.
 const MAX_UNACKED: u64 = 64;
@@ -72,6 +91,15 @@ pub(super) struct DurableExecution {
     /// own memory, so the first reconcile after a restart writes its rows
     /// again.
     recorded: BTreeSet<(String, String)>,
+    /// The file this writer owns; the integrity monitor opens its own
+    /// read-only connection on it (`service::integrity`).
+    path: std::path::PathBuf,
+    /// The open's integrity read (stage `host_integrity`): the one boot
+    /// `quick_check`, which seeds the monitor.
+    boot_integrity: super::integrity::IntegrityCheck,
+    /// When (unix ns) retained restatement receipts were last pruned; `0` = not
+    /// yet this process.
+    last_receipt_prune_ns: i64,
 }
 
 impl DurableExecution {
@@ -108,6 +136,16 @@ impl DurableExecution {
         )?;
         claimed(&writer)?;
         trace("host_claim");
+        // The boot integrity read (`plan/OPS.md` OPS-16, IN-0043), once: it is
+        // also the read `SCHEMA_MIGRATION_DONE` rests on at boot and the first
+        // result the integrity monitor holds. The open used to run a second
+        // whole-file `quick_check` after the recovery below (stage
+        // `host_verify`, 96 s beside this one's 91 s on a cold 2.19 GB file).
+        // `host_verify` now reads the generation only: the open's own writes
+        // after this read are judged by the next one — the first host sample's
+        // inline read, or the integrity monitor's first check, which starts the
+        // moment the process watches the file (`HostService::watch_integrity`).
+        let timer = std::time::Instant::now();
         writer.read(|conn| {
             let check: String = conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
             if check != "ok" {
@@ -115,6 +153,14 @@ impl DurableExecution {
             }
             Ok(())
         })?;
+        let boot_integrity = super::integrity::IntegrityCheck {
+            // Stamped at the claim, before the read began: never younger than
+            // the snapshot the read judged.
+            started_mono_ns: now.monotonic_ns,
+            started_unix_ns: now.unix_ns,
+            elapsed_ns: i64::try_from(timer.elapsed().as_nanos()).unwrap_or(i64::MAX),
+            verdict: super::integrity::IntegrityVerdict::Pass,
+        };
         trace("host_integrity");
         // A connection's first checkpoint read walks every retained acknowledged
         // frame (`ipc::load_session`'s watermark is per connection): 2,764,608
@@ -144,6 +190,9 @@ impl DurableExecution {
             cancel_asked: BTreeMap::new(),
             progress_asked: BTreeMap::new(),
             recorded: BTreeSet::new(),
+            path,
+            boot_integrity,
+            last_receipt_prune_ns: 0,
         };
         host.recover_chain(now)?;
         if host.counts()?.1 > MAX_UNACKED {
@@ -270,13 +319,21 @@ impl DurableExecution {
         self.writer.token()
     }
 
+    /// The generation this build writes for this file.
+    pub fn schema_version(&self) -> i64 {
+        if self.kind == ServiceKind::Runtime {
+            sqlite::RUNTIME_SCHEMA_VERSION
+        } else {
+            sqlite::EXECUTION_SCHEMA_VERSION
+        }
+    }
+
+    /// The schema/integrity read on the writer's own connection: generation
+    /// and a whole-file `quick_check`. A service without an integrity monitor
+    /// (the deterministic drivers) runs it per host sample.
     pub fn verify_storage(&self) -> Result<()> {
+        let expected = self.schema_version();
         self.writer.read(|conn| {
-            let expected = if self.kind == ServiceKind::Runtime {
-                sqlite::RUNTIME_SCHEMA_VERSION
-            } else {
-                sqlite::EXECUTION_SCHEMA_VERSION
-            };
             let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
             let check: String = conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
             if version != expected || check != "ok" {
@@ -285,6 +342,29 @@ impl DurableExecution {
             Ok(())
         })?;
         Ok(())
+    }
+
+    /// The generation alone, on the writer's own connection: one header read.
+    pub fn verify_schema(&self) -> Result<()> {
+        let expected = self.schema_version();
+        self.writer.read(|conn| {
+            let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+            if version != expected {
+                return Err(invalid("host SQLite schema/integrity changed"));
+            }
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    /// The open's integrity read (`host_integrity`).
+    pub fn boot_integrity(&self) -> super::integrity::IntegrityCheck {
+        self.boot_integrity
+    }
+
+    /// A read-only connection of the integrity monitor's own on this file.
+    pub fn integrity_reader(&self) -> Result<Connection> {
+        Ok(super::integrity::reader(&self.path).map_err(DomainError::from)?)
     }
     pub fn policy(&self) -> LeasePolicy {
         self.writer.policy()
@@ -342,7 +422,33 @@ impl DurableExecution {
             ipc::acknowledge_peer(tx, CHANNEL, staged.session_id(), seq, now.unix_ns)
         })?;
         self.session = staged;
-        self.prune_outbox(now)
+        self.prune_outbox(now)?;
+        self.prune_receipts(now)
+    }
+
+    /// Restatement receipts past [`RECEIPT_RETENTION_NS`] are deleted, the
+    /// receipt class `EXECUTION_TRUTH` of this file's scope and no other, at
+    /// most one [`RECEIPT_PRUNE_CHUNK`] per call and at most once per
+    /// [`OUTBOX_PRUNE_INTERVAL_NS`] once caught up — the outbox's cadence, so a
+    /// backlog (2.76 M rows a file on 2026-10-01) drains a chunk per
+    /// acknowledgement or receipt and no write transaction grows long enough to
+    /// starve the lease keeper. Run by both peers: execd prunes the receipts of
+    /// the truths it sent, the runtime those of the truths it received.
+    fn prune_receipts(&mut self, now: Time) -> Result<()> {
+        if now.unix_ns - self.last_receipt_prune_ns < OUTBOX_PRUNE_INTERVAL_NS {
+            return Ok(());
+        }
+        let cutoff = now.unix_ns - RECEIPT_RETENTION_NS;
+        if cutoff <= 0 {
+            return Ok(());
+        }
+        let deleted = self
+            .writer
+            .write_transaction(|tx| prune_truth_receipts(tx, cutoff, RECEIPT_PRUNE_CHUNK))?;
+        if deleted < RECEIPT_PRUNE_CHUNK as usize {
+            self.last_receipt_prune_ns = now.unix_ns;
+        }
+        Ok(())
     }
 
     /// Owner decision 2026-09-29: acknowledged outbox frames are kept
@@ -445,6 +551,10 @@ impl DurableExecution {
             ipc::persist_inbound(tx, &checkpoint)
         })?;
         self.session = staged;
+        // In its own transaction, after the frame's: a receiver that sends
+        // little (the runtime, for execd's truths) would otherwise prune only
+        // when one of its own rare frames is acknowledged.
+        self.prune_receipts(now)?;
         Ok(self.session.last_acked_seq())
     }
 
@@ -612,6 +722,31 @@ fn already_recorded(
         Some(_) => Err(invalid("logical request conflicts with durable receipt")),
         None => Ok(false),
     }
+}
+
+/// Deletes at most `limit` restatement receipts (`EXECUTION_TRUTH`, this
+/// module's scope) created before `cutoff_ns`, oldest first, through the
+/// generation-13/7 range index (`ix_idempotency_truth_retention`); the
+/// predicate repeats the index's own so the planner may use it. Returns how
+/// many were deleted.
+fn prune_truth_receipts(
+    tx: &Transaction<'_>,
+    cutoff_ns: i64,
+    limit: u32,
+) -> std::result::Result<usize, DomainError> {
+    // The scope is spliced as a literal: a partial index serves only a query
+    // whose WHERE names its predicate's terms, and `INDEXED BY` turns a
+    // mismatch (or a file without the index) into an error, never a scan.
+    Ok(tx.execute(
+        &format!(
+            "DELETE FROM idempotency_keys WHERE rowid IN (\
+               SELECT rowid FROM idempotency_keys INDEXED BY ix_idempotency_truth_retention \
+               WHERE outcome = 'EXECUTION_TRUTH' AND scope = '{SCOPE}' \
+                 AND created_at_ns < ?1 \
+               ORDER BY created_at_ns LIMIT ?2)"
+        ),
+        params![cutoff_ns, limit],
+    )?)
 }
 
 fn record(
