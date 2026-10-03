@@ -74,6 +74,7 @@ Python one-shot provider job(`python/stockbot_io`)이 **pyarrow 없이** canonic
 | `lake_read_rows(root, dataset, partition, *, verify="sha256")` | 같은 3종 읽기 (`lake_read_bars` 와 같은 모양, 날짜 = ISO 문자열·다이제스트 = hex) |
 | `canonical_partition(dataset, date_iso, *, market=None)` | 그 3종의 파티션 경로 (`market=None` = 시장 전체 공지, `events` 전용) |
 | `market_features_partition(market, ts_ns)` | 시장 범위 feature(`MKT:KR`·`MKT:US`) 행의 파티션 — `market=<M>/scope=MARKET/period=<ts_ns 의 UTC 달>` (`plan/DAT.md` DAT-22) |
+| `instrument_features_partition(market, set, ts_ns)` | 종목 범위 feature(symbol master 영구 id, `feature_id` = `<set>__<이름>`) 행의 파티션 — `market=<M>/scope=INSTRUMENT/set=<set>/period=<ts_ns 의 UTC 달>` (`plan/DAT.md` DAT-24) |
 | `lake_commit_features(root, partition, rows, *, writer_id, source_revisions, expected_prev)` | `features.v1` 커밋 (반환 = bars 와 같은 manifest 요약). 한 커밋 = 그 달 파티션 전체 스냅샷이고 **추가만 허용** — 커밋된 행을 빠뜨리거나 바꾼 커밋은 `ValueError` |
 | `lake_read_features(root, partition, *, verify="sha256")` | 같은 파티션 읽기 (`lake_read_rows` 와 같은 모양) |
 | `lake_current_generation(root, dataset, partition)` | 이 파티션에 커밋된 generation (없으면 `None`) |

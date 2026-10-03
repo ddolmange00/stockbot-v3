@@ -401,13 +401,95 @@ pub fn market_features_segment(market: MarketId, month_label: &str) -> String {
 /// (~50k rows a month); instrument-scope rows, once a writer exists, arrive for
 /// the whole universe at once. A generation is a snapshot of its partition, so
 /// sharing one directory would make every five-minute market commit rewrite the
-/// universe. Instrument-scope features have no partition rule yet — their writer
-/// places them when it exists ([`bars_period`] is the precedent).
+/// universe. Instrument-scope features live under `scope=INSTRUMENT`, one
+/// directory per feature set ([`instrument_features_partition`]).
 pub fn market_features_partition(market: MarketId, ts_ns: i64) -> Result<String, DomainError> {
     let month = utc_month_label(ts_ns)?;
     Ok(format!(
         "{LAKE_FEATURES}/{FEATURES_DATASET}/{}",
         market_features_segment(market, &month)
+    ))
+}
+
+/// Separator between a feature set and the rest of an instrument-scope feature
+/// id: `kr_est__o2_r01_data1` is feature `o2_r01_data1` of set `kr_est`.
+///
+/// Two underscores, because one is already the word separator inside both
+/// halves. With a single `_` the set of `kr_est_x_y` would be `kr_est` or
+/// `kr_est_x` depending on which sets exist, and one feature could be written
+/// into two partitions; with `__` the id alone names its set.
+pub const FEATURE_SET_SEPARATOR: &str = "__";
+
+/// The feature set an instrument-scope `feature_id` belongs to: the text before
+/// the first [`FEATURE_SET_SEPARATOR`], when that text is a set name
+/// (`[a-z0-9]` words joined by single `_`, see [`is_feature_set`]) and a name
+/// that does not start with `_` follows it. `None` for every other id — including every market-scope id in
+/// use today, which are written without a set.
+pub fn feature_set_of(feature_id: &str) -> Option<&str> {
+    let (set, rest) = feature_id.split_once(FEATURE_SET_SEPARATOR)?;
+    (is_feature_set(set) && !rest.is_empty() && !rest.starts_with('_')).then_some(set)
+}
+
+/// `[a-z0-9]+(_[a-z0-9]+)*` — a set name is one or more lowercase words joined by
+/// single underscores, so it never contains the separator and never starts or
+/// ends with `_`.
+pub fn is_feature_set(set: &str) -> bool {
+    !set.is_empty()
+        && set.split('_').all(|word| {
+            !word.is_empty()
+                && word
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        })
+}
+
+/// Path value of the instrument scope (`scope=INSTRUMENT`).
+pub const INSTRUMENT_SCOPE: &str = "INSTRUMENT";
+
+/// `market=<M>/scope=INSTRUMENT/set=<set>/period=<YYYY-MM>` — an instrument-scope
+/// feature partition below the dataset directory, shared by the writer
+/// ([`instrument_features_partition`]) and the row validator.
+pub fn instrument_features_segment(market: MarketId, set: &str, month_label: &str) -> String {
+    format!(
+        "market={}/scope={INSTRUMENT_SCOPE}/set={set}/period={month_label}",
+        market.code()
+    )
+}
+
+/// Partition directory of one market's instrument-scope features of one feature
+/// set for the UTC month of `ts_ns` (`plan/DAT.md` DAT-24).
+///
+/// ```text
+/// lake/features/features/market=KR/scope=INSTRUMENT/set=kr_est/period=2026-10
+/// ```
+///
+/// Rows are keyed by the symbol-master id (`^(KR|US)-[0-9]{9}$`) and every row's
+/// partition follows from the row alone: market = the id's namespace, set = the
+/// feature id's prefix ([`feature_set_of`]), month = UTC month of `ts_ns`.
+///
+/// `set` is a path segment because instrument-scope rows arrive for a whole
+/// universe at once, one collector at a time, on different clocks (a daily
+/// estimate snapshot, a per-symbol history, an after-close ranking). A generation
+/// is a snapshot of its partition, so one shared directory would make each
+/// collector rewrite every other collector's month and race them on its CAS. One
+/// set = one writer; the set count is bounded by the collectors that exist, so
+/// this is not the per-symbol directory the lake forbids — `instrument_id` stays
+/// a column.
+pub fn instrument_features_partition(
+    market: MarketId,
+    set: &str,
+    ts_ns: i64,
+) -> Result<String, DomainError> {
+    if !is_feature_set(set) {
+        return Err(DomainError::InvalidField {
+            field: "set".to_string(),
+            reason: format!("{set:?} is not a feature set name ([a-z0-9]+(_[a-z0-9]+)*)"),
+        });
+    }
+    let month = utc_month_label(ts_ns)?;
+    Ok(format!(
+        "{LAKE_FEATURES}/{FEATURES_DATASET}/{}",
+        instrument_features_segment(market, set, &month)
     ))
 }
 

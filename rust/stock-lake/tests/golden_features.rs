@@ -11,7 +11,8 @@
 //!   refusal names the row (its position across every batch) and the column;
 //! * the cross-row rules of one commit (one key = one value, one feature version =
 //!   one kind) and the append-only rule between generations;
-//! * an instrument-scope row passes the row rules but has no partition yet.
+//! * an instrument-scope row (canonical id, `<set>__<name>` feature id) lives in
+//!   `market=<M>/scope=INSTRUMENT/set=<set>/period=<YYYY-MM>` (DAT-24).
 
 mod common;
 
@@ -26,7 +27,8 @@ use stock_domain::feature_rows::{
     FeatureRow, MAX_INSTANT_NS, features_batch, is_feature_id, validate_features_append,
 };
 use stock_domain::lake::{
-    FEATURES_DATASET, MARKET_SCOPE_KR, MARKET_SCOPE_US, market_features_partition, market_scope_id,
+    FEATURES_DATASET, MARKET_SCOPE_KR, MARKET_SCOPE_US, feature_set_of,
+    instrument_features_partition, is_feature_set, market_features_partition, market_scope_id,
     utc_month_label,
 };
 use stock_domain::market::MarketId;
@@ -227,17 +229,96 @@ fn the_market_of_the_id_is_the_market_of_the_partition() {
     commit(root.path(), &partition(MarketId::Us, TS), &us).expect("US partition");
 }
 
+/// The partition of one instrument-scope feature set, as the lake takes it.
+fn set_partition(market: MarketId, set: &str, ts_ns: i64) -> String {
+    let domain = instrument_features_partition(market, set, ts_ns).expect("valid set and instant");
+    layout::from_domain_partition(FEATURES_DATASET, &domain).expect("lake/features prefix")
+}
+
 #[test]
-fn instrument_scope_rows_have_no_partition_yet() {
+fn instrument_scope_rows_live_in_their_market_set_and_month() {
     let root = TempRoot::new("features-instrument");
-    let listing = features_batch(&[FeatureRow {
+    let estimate = FeatureRow {
         instrument_id: "KR-000000123",
+        ..row("kr_est__o2_r01_data1")
+    };
+    let batch = features_batch(&[estimate]).expect("a canonical id passes the row rules");
+    let partition = set_partition(MarketId::Kr, "kr_est", TS);
+    assert_eq!(
+        partition,
+        "market=KR/scope=INSTRUMENT/set=kr_est/period=2026-09"
+    );
+    assert_eq!(
+        instrument_features_partition(MarketId::Kr, "kr_est", TS).unwrap(),
+        "lake/features/features/market=KR/scope=INSTRUMENT/set=kr_est/period=2026-09"
+    );
+    assert_eq!(commit(root.path(), &partition, &batch).expect("commit"), 1);
+    assert_eq!(read(root.path(), &partition), vec![batch.clone()]);
+
+    // Not the market-scope directory, not another set, not another market or month.
+    let other = TempRoot::new("features-instrument-wrong");
+    refused(
+        commit(other.path(), &partition_of_market(MarketId::Kr), &batch),
+        "rows[0].feature_id",
+    );
+    refused(
+        commit(
+            other.path(),
+            &set_partition(MarketId::Kr, "kr_pgm_stk", TS),
+            &batch,
+        ),
+        "rows[0].feature_id",
+    );
+    refused(
+        commit(
+            other.path(),
+            &set_partition(MarketId::Us, "kr_est", TS),
+            &batch,
+        ),
+        "rows[0].instrument_id",
+    );
+    refused(
+        commit(
+            other.path(),
+            &set_partition(MarketId::Kr, "kr_est", TS_OCTOBER),
+            &batch,
+        ),
+        "rows[0].ts_ns",
+    );
+    // A market-scope id never goes into an instrument partition.
+    let market = features_batch(&[row("kr_est__o2_r01_data1")]).expect("valid row");
+    refused(
+        commit(other.path(), &partition, &market),
+        "rows[0].instrument_id",
+    );
+}
+
+fn partition_of_market(market: MarketId) -> String {
+    partition(market, TS)
+}
+
+#[test]
+fn an_instrument_feature_id_names_exactly_one_set() {
+    assert_eq!(feature_set_of("kr_est__o2_r01_data1"), Some("kr_est"));
+    assert_eq!(feature_set_of("us_rank_vol__rank"), Some("us_rank_vol"));
+    // No set, an empty name, a name that starts with the word separator, a malformed set: no home.
+    for id in ["atr_14", "kr_est__", "__x", "_kr__x", "kr___x"] {
+        assert_eq!(feature_set_of(id), None, "{id}");
+    }
+    // The first separator splits: set `kr`, name `est__x`.
+    assert_eq!(feature_set_of("kr__est__x"), Some("kr"));
+    assert!(is_feature_set("kr_pgm_stk") && !is_feature_set("kr__x") && !is_feature_set("Kr"));
+    assert!(instrument_features_partition(MarketId::Kr, "bad set", TS).is_err());
+
+    let root = TempRoot::new("features-instrument-no-set");
+    let bare = features_batch(&[FeatureRow {
+        instrument_id: "US-000000015",
         ..row("atr_14")
     }])
-    .expect("a canonical id passes the row rules");
+    .expect("row rules pass");
     refused(
-        commit(root.path(), &partition(MarketId::Kr, TS), &listing),
-        "rows[0].instrument_id",
+        commit(root.path(), &set_partition(MarketId::Us, "atr", TS), &bare),
+        "rows[0].feature_id",
     );
 }
 

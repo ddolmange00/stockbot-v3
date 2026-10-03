@@ -1831,6 +1831,31 @@ fn market_features_partition(market: &str, ts_ns: &Bound<'_, PyAny>) -> PyResult
     layout::from_domain_partition(domain_lake::FEATURES_DATASET, &domain_path).map_err(lake_err)
 }
 
+/// 종목 범위 feature 파티션(dataset 아래 상대 경로) — 한 묶음(set)·`ts_ns` 의 UTC 달
+/// (`market=KR/scope=INSTRUMENT/set=kr_est/period=2026-10`, DAT-24). 행의 `feature_id` 는
+/// `<set>__<이름>` 이어야 그 파티션에 커밋된다(`stock_domain::feature_rows::validate_features_partition`).
+#[pyfunction]
+#[pyo3(signature = (market, set, ts_ns))]
+fn instrument_features_partition(
+    market: &str,
+    set: &str,
+    ts_ns: &Bound<'_, PyAny>,
+) -> PyResult<String> {
+    if ts_ns.is_instance_of::<PyBool>() || !ts_ns.is_instance_of::<PyInt>() {
+        return Err(PyValueError::new_err(format!(
+            "ts_ns 는 정수 ns 여야 한다: {}",
+            type_name(ts_ns)
+        )));
+    }
+    let ts_ns: i64 = ts_ns
+        .extract()
+        .map_err(|_| PyValueError::new_err("ts_ns 가 i64 범위 밖이다"))?;
+    let market_id = MarketId::from_code(market).map_err(arg_err)?;
+    let domain_path =
+        domain_lake::instrument_features_partition(market_id, set, ts_ns).map_err(arg_err)?;
+    layout::from_domain_partition(domain_lake::FEATURES_DATASET, &domain_path).map_err(lake_err)
+}
+
 /// 시장 범위 feature 행을 한 파티션의 다음 generation 으로 커밋한다(DAT-22 수집 job).
 ///
 /// 행 dict 의 키 = `features.v1` 12열 정확히(없는 값은 `None` 명시). 값 규칙 — kind 별 값 열,
@@ -1891,6 +1916,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(lake_read_rows, m)?)?;
     m.add_function(wrap_pyfunction!(canonical_partition, m)?)?;
     m.add_function(wrap_pyfunction!(market_features_partition, m)?)?;
+    m.add_function(wrap_pyfunction!(instrument_features_partition, m)?)?;
     m.add_function(wrap_pyfunction!(lake_commit_features, m)?)?;
     m.add_function(wrap_pyfunction!(lake_read_features, m)?)?;
     m.add_function(wrap_pyfunction!(lake_current_generation, m)?)?;

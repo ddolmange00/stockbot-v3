@@ -41,10 +41,10 @@
 //!   generation that drops or changes a committed row, and the Python binding runs it
 //!   on every commit.
 //!
-//! Only market-scope rows have a partition rule
-//! ([`crate::lake::market_features_partition`]); an instrument-scope row passes
-//! the row rules but is refused by [`validate_features_partition`] until its
-//! writer defines where it lives.
+//! Placement ([`validate_features_partition`]): a market-scope row lives in
+//! [`crate::lake::market_features_partition`], an instrument-scope row (canonical
+//! id, feature id `<set>__<name>`) in [`crate::lake::instrument_features_partition`]
+//! — `plan/DAT.md` DAT-24, observe-only symbol data.
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -62,6 +62,7 @@ use crate::canonical::{
 use crate::error::DomainError;
 use crate::feature::FeatureValueKind;
 use crate::lake::{MARKET_SCOPE_KR, MARKET_SCOPE_US, market_of_scope_id};
+use crate::market::MarketId;
 use crate::numeric::MAX_SCALE;
 use crate::quality::Quality;
 
@@ -463,35 +464,70 @@ pub fn validate_features_batches(batches: &[RecordBatch]) -> Result<(), DomainEr
 }
 
 /// Every row of the commit belongs in `partition` (the path below the dataset
-/// directory): a market-scope row in `market=<its market>/scope=MARKET/
-/// period=<UTC month of ts_ns>` ([`crate::lake::market_features_segment`]).
-/// An instrument-scope row has no partition yet and is refused.
+/// directory), and the row alone says where:
+///
+/// * a market-scope row in `market=<its market>/scope=MARKET/period=<UTC month
+///   of ts_ns>` ([`crate::lake::market_features_segment`]);
+/// * an instrument-scope row (canonical id) in `market=<the id's namespace>/
+///   scope=INSTRUMENT/set=<the feature id's set>/period=<UTC month of ts_ns>`
+///   ([`crate::lake::instrument_features_segment`]). Its `feature_id` has to
+///   name a set (`<set>__<name>`, [`crate::lake::feature_set_of`]) — a feature
+///   without one would have no single home.
 pub fn validate_features_partition(
     partition: &str,
     batches: &[RecordBatch],
 ) -> Result<(), DomainError> {
     for (index, row) in feature_rows(batches)?.iter().enumerate() {
-        let Some(market) = market_of_scope_id(row.instrument_id) else {
+        let month = crate::lake::utc_month_label(row.ts_ns).map_err(|err| at_row(index, err))?;
+        let (market, expected) = if let Some(market) = market_of_scope_id(row.instrument_id) {
+            (market, crate::lake::market_features_segment(market, &month))
+        } else if let Some(market) = canonical_market(row.instrument_id) {
+            let Some(set) = crate::lake::feature_set_of(row.feature_id) else {
+                return Err(at_row(
+                    index,
+                    invalid(
+                        "feature_id",
+                        format!(
+                            "{:?} names no feature set; an instrument-scope feature id is \
+                             <set>{}<name> so the row has exactly one partition",
+                            row.feature_id,
+                            crate::lake::FEATURE_SET_SEPARATOR
+                        ),
+                    ),
+                ));
+            };
+            (
+                market,
+                crate::lake::instrument_features_segment(market, set, &month),
+            )
+        } else {
             return Err(at_row(
                 index,
                 invalid(
                     "instrument_id",
                     format!(
-                        "{:?} is an instrument-scope row; only market-scope features \
-                         ({MARKET_SCOPE_KR}|{MARKET_SCOPE_US}) have a partition rule",
+                        "{:?} is neither a market-scope id ({MARKET_SCOPE_KR}|{MARKET_SCOPE_US}) \
+                         nor a canonical instrument id",
                         row.instrument_id
                     ),
                 ),
             ));
         };
-        let month = crate::lake::utc_month_label(row.ts_ns).map_err(|err| at_row(index, err))?;
-        let expected = crate::lake::market_features_segment(market, &month);
         if partition != expected {
-            // Name the axis that is wrong: the market of the id, or the month of ts_ns.
-            let column = if partition.starts_with(&format!("market={}/", market.code())) {
-                "ts_ns"
-            } else {
+            // Name the axis that is wrong: the market of the id, the scope/set the
+            // id and feature id imply, or the month of ts_ns.
+            let above_period = |path: &str| {
+                path.rsplit_once("/period=")
+                    .map(|(head, _)| head.to_string())
+            };
+            let column = if !partition.starts_with(&format!("market={}/", market.code())) {
                 "instrument_id"
+            } else if above_period(partition) == above_period(&expected) {
+                "ts_ns"
+            } else if market_of_scope_id(row.instrument_id).is_some() {
+                "instrument_id"
+            } else {
+                "feature_id"
             };
             return Err(at_row(
                 index,
@@ -507,6 +543,18 @@ pub fn validate_features_partition(
         }
     }
     Ok(())
+}
+
+/// The market of a canonical symbol-master id (`KR-…`, `US-…`), `None` otherwise.
+fn canonical_market(instrument_id: &str) -> Option<MarketId> {
+    if !is_canonical_instrument_id(instrument_id) {
+        return None;
+    }
+    match &instrument_id[..2] {
+        "KR" => Some(MarketId::Kr),
+        "US" => Some(MarketId::Us),
+        _ => None,
+    }
 }
 
 /// Validates `rows` and encodes them as one `features.v1` batch — the Rust

@@ -1000,6 +1000,30 @@ def test_market_feature_layout_matches_the_contract(tmp_path) -> None:
         assert summary["generation"] == 1
 
 
+@pytest.mark.skipif(
+    not hasattr(stockcore, "instrument_features_partition"),
+    reason="installed stockcore predates the instrument-scope binding (rebuild with maturin develop)",
+)
+def test_instrument_feature_layout_matches_the_contract(tmp_path) -> None:
+    """`lake.layout` 의 종목 범위 feature 레이아웃(DAT-24) ↔ runtime — 행만으로 파티션이 정해진다."""
+    abi = json.loads(_ABI_PATH.read_text(encoding="utf-8"))
+    spec = next(item for item in abi["items"] if item["id"] == "lake.layout")["partition"]
+    for example in spec["instrument_features_examples"]:
+        relative = stockcore.instrument_features_partition(
+            example["market"], example["set"], example["ts_ns"]
+        )
+        assert "lake/features/features/" + relative == example["partition"]
+    separator = spec["feature_set_separator"]
+    partition = stockcore.instrument_features_partition("KR", "kr_est", FEATURE_TS)
+    row = feature_row(instrument_id="KR-000000123", feature_id=f"kr_est{separator}o2_r01_data1")
+    assert commit_features(tmp_path / "ok", [row], partition=partition)["generation"] == 1
+    with pytest.raises(ValueError, match="feature_id"):
+        commit_features(tmp_path / "bare", [feature_row(instrument_id="KR-000000123")],
+                        partition=partition)  # fmt: skip
+    with pytest.raises(ValueError):
+        stockcore.instrument_features_partition("KR", "Bad Set", FEATURE_TS)
+
+
 def test_market_feature_partitions_come_from_rust() -> None:
     assert stockcore.market_features_partition("KR", FEATURE_TS) == FEATURE_PARTITION
     # 2026-09-30 23:30 UTC = 10월 1일 08:30 KST — UTC 로는 아직 9월이다.

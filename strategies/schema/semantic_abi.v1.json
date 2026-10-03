@@ -824,7 +824,7 @@
         "knowledge",
         "archive/legacy_json"
       ],
-      "notes": "bars 파티션 = market/tf/기간 (symbol 디렉터리 없음 — instrument_id 는 컬럼 + row-group 통계) · 기간 = tf 별 grain: intraday DAY `date=YYYY-MM-DD` (+ bucket=NN, fnv1a64(instrument_id) % buckets, 기본 16, 최대 256) · D1 MONTH `period=YYYY-MM` · W1 YEAR `period=YYYY`. 입력은 언제나 거래일이고 절삭은 `bars_period` 가 한다(행의 ts_ns·revision 은 불변, 기간은 물리 배치일 뿐). 저빈도 tf 에 bucket 요청 = InvalidField. IN-0012 P0-1 · GPT-PROPOSAL-0003 §3. 상수 = row-group 1,048,576 행 · 최소 파일 8 MiB(실측 벤치 = S8 E). 시장 범위 feature(`features.v1`, instrument_id = `MKT:KR`·`MKT:US`) 파티션 = market/scope=MARKET/ts_ns 의 UTC 달 `period=YYYY-MM`(`market_features_partition` — 시간대표 없이 순간으로 절삭, 5분 주기 시장 행 커밋이 종목 범위 행을 다시 쓰지 않도록 scope 분리) · 추가만 허용(`feature_rows::validate_features_append`) · 종목 범위 feature 파티션은 미정(writer 가 생길 때). plan/DAT.md DAT-22.",
+      "notes": "bars 파티션 = market/tf/기간 (symbol 디렉터리 없음 — instrument_id 는 컬럼 + row-group 통계) · 기간 = tf 별 grain: intraday DAY `date=YYYY-MM-DD` (+ bucket=NN, fnv1a64(instrument_id) % buckets, 기본 16, 최대 256) · D1 MONTH `period=YYYY-MM` · W1 YEAR `period=YYYY`. 입력은 언제나 거래일이고 절삭은 `bars_period` 가 한다(행의 ts_ns·revision 은 불변, 기간은 물리 배치일 뿐). 저빈도 tf 에 bucket 요청 = InvalidField. IN-0012 P0-1 · GPT-PROPOSAL-0003 §3. 상수 = row-group 1,048,576 행 · 최소 파일 8 MiB(실측 벤치 = S8 E). 시장 범위 feature(`features.v1`, instrument_id = `MKT:KR`·`MKT:US`) 파티션 = market/scope=MARKET/ts_ns 의 UTC 달 `period=YYYY-MM`(`market_features_partition` — 시간대표 없이 순간으로 절삭, 5분 주기 시장 행 커밋이 종목 범위 행을 다시 쓰지 않도록 scope 분리) · 추가만 허용(`feature_rows::validate_features_append`) · 종목 범위 feature(instrument_id = symbol master 영구 id, feature_id = `<set>__<이름>`) 파티션 = market(id 의 namespace)/scope=INSTRUMENT/set(feature_id 의 묶음)/ts_ns 의 UTC 달 `period=YYYY-MM`(`instrument_features_partition` — 묶음 하나 = 수집기 하나, 수집기끼리 서로의 달을 다시 쓰거나 CAS 를 겨루지 않게; 묶음 수는 수집기 수로 유한하고 instrument_id 는 여전히 열) · 행만으로 파티션이 정해진다(`feature_rows::validate_features_partition`). plan/DAT.md DAT-22 · DAT-24.",
       "partition": {
         "bars": "lake/canonical/bars/market={market}/tf={tf}/{period_segment}",
         "bars_bucketed": "lake/canonical/bars/market={market}/tf={tf}/date={date_iso}/bucket={bucket:02}",
@@ -914,6 +914,22 @@
             "market": "US",
             "ts_ns": 1790811000000000000,
             "partition": "lake/features/features/market=US/scope=MARKET/period=2026-09"
+          }
+        ],
+        "instrument_features": "lake/features/features/market={market}/scope=INSTRUMENT/set={feature_set}/period={utc_month_of_ts_ns}",
+        "feature_set_separator": "__",
+        "instrument_features_examples": [
+          {
+            "market": "KR",
+            "set": "kr_est",
+            "ts_ns": 1790213400000000000,
+            "partition": "lake/features/features/market=KR/scope=INSTRUMENT/set=kr_est/period=2026-09"
+          },
+          {
+            "market": "US",
+            "set": "us_rank_vol",
+            "ts_ns": 1790811000000000000,
+            "partition": "lake/features/features/market=US/scope=INSTRUMENT/set=us_rank_vol/period=2026-09"
           }
         ]
       }
