@@ -4,33 +4,23 @@
   ① 스타터 라벨: 사이저가 ``capped_by=STARTER_CAPPED_BY`` 를 찍은 IMMEDIATE 진입은 ``ENTER_SMALL``
      (전량 진입 ``ENTER_NOW`` 와 원장에서 구분된다). 수량·가격·리스크는 라벨과 무관하게 불변.
   ② 스타터가 아닌 경로(전량 IMMEDIATE·PULLBACK_LIMIT·WATCH/QUEUE/REJECT/BLOCK)는 라벨 무변경.
-  ③ 스타터 + 사다리 **총 리스크 = 1R 불변식**: ``build_loose_tranche_plan`` 이 낸 계획의
-     Σ qty_i x (price_i - plan_stop) <= 전량을 현재가에 넣었을 때의 1R.
-  ④ anti-martingale: 가격 하강 · 수량 비증가 · 단일 plan_stop · leg1 IMMEDIATE / leg2·3 resting LIMIT.
-  ⑤ 어휘 드리프트 가드: ``STARTER_CAPPED_BY`` 가 생산자(order_loop)의 리터럴과 같은 문자열.
+  ③④ 스타터 + 사다리 1R 불변식·anti-martingale 은 Rust 정본 ``stock_strategy::swing_ladder`` 가
+     소유한다(``rust/stock-strategy/tests/golden_swing_ladder.rs`` — 손계산 1R·구조 없음 거부·
+     leg 가 stop 이하면 거부). Python 원본 ``entry/loose_entry.py`` 는 STR-25 정리에서 삭제됐다.
+  ⑤ ``SizingResult`` 의 ``replace`` 조립이 ``STARTER_CAPPED_BY`` 각인을 보존한다.
 """
 from __future__ import annotations
 
-import math
 from dataclasses import replace
-from datetime import datetime
-from itertools import pairwise
 
 import pytest
 
 from stockbot.entry.activation.models import ActivationResult, ActivationState
 from stockbot.entry.conviction import ConvictionGrade
 from stockbot.entry.entry_decider import STARTER_CAPPED_BY, EntryDecider, TriggerIntent
-from stockbot.entry.loose_entry import (
-    LooseEntryParams,
-    build_loose_tranche_plan,
-)
-from stockbot.entry.tranche_plan import TrancheTrigger
 from stockbot.risk.models import RiskResult
 from stockbot.shared.contracts.entry_decision_schema import EntryAction
 from stockbot.shared.quant.risk_sizer import SizingResult
-
-_NOW_ISO = "2026-09-15T00:00:00+00:00"
 
 
 def _activated() -> ActivationResult:
@@ -101,57 +91,6 @@ def test_waiting_intents_unaffected_by_starter_mark(trigger):
     d = _decide(trigger, capped_by=STARTER_CAPPED_BY, limit_price=9_900.0)
     assert d.action in (EntryAction.WATCH_TRIGGER, EntryAction.QUEUE_PULLBACK)
     assert d.qty == 0
-
-
-# ── ③④ 스타터 + 사다리 1R 불변식 ───────────────────────────────────────────────
-def _plan(planned_qty: int, structures: list[float], *, fraction: float = 1.0 / 3.0):
-    return build_loose_tranche_plan(
-        plan_id="run:005930:loose",
-        symbol="005930",
-        entry_price=10_000.0,
-        plan_stop=9_000.0,
-        planned_qty=planned_qty,
-        tranche_fraction=fraction,
-        structures_below=structures,
-        account_equity=100_000_000.0,
-        max_position_pct=20.0,
-        created_at=datetime.fromisoformat(_NOW_ISO),
-    )
-
-
-def test_starter_plus_ladder_total_risk_within_one_r():
-    planned_qty = 30                     # 1R = 30 x (10_000 - 9_000) = 30,000
-    plan = _plan(planned_qty, [9_700.0, 9_400.0])
-    assert plan is not None
-    one_r = planned_qty * (10_000.0 - 9_000.0)
-    assert plan.total_risk_krw() <= one_r + 1e-9
-    # 전량 계획이 보존된다(스타터가 계획을 줄이는 것이 아니라 **시점**만 나눈다).
-    assert plan.total_qty() == planned_qty
-    # 스타터(leg1) = 계획 수량의 1/3 (정수 주식은 ceil — 잔여를 3 leg 에 담기 위함).
-    assert plan.legs[0].qty == math.ceil(planned_qty / 3)
-
-
-def test_ladder_is_anti_martingale_and_legs_rest_as_limits():
-    plan = _plan(30, [9_700.0, 9_400.0])
-    assert plan is not None
-    prices = [leg.trigger_price for leg in plan.legs]
-    qtys = [leg.qty for leg in plan.legs]
-    assert prices == sorted(prices, reverse=True)          # 가격 하강
-    assert all(a >= b for a, b in pairwise(qtys))           # 수량 비증가
-    assert all(plan.plan_stop < p for p in prices)          # 단일 plan_stop 이 전 leg 아래
-    # leg1 = 스타터(즉시) · leg2·3 = resting LIMIT (터치 후 MARKET 아님 — 계획가 체결).
-    assert plan.legs[0].trigger is TrancheTrigger.IMMEDIATE
-    assert all(leg.trigger is TrancheTrigger.PULLBACK_LIMIT for leg in plan.legs[1:])
-
-
-def test_ladder_refused_when_structures_cannot_hold_remaining_qty():
-    """구조 레벨이 없으면 스타터만 담그고 잔량을 공중에 띄우지 않는다(부분 포지션 금지)."""
-    assert _plan(30, []) is None
-
-
-def test_starter_fraction_prior_is_one_third():
-    """STRATEGY.md §5-2 '계획 1R 의 1/3' — prior 값이 코드 기본값과 같다."""
-    assert LooseEntryParams().first_tranche_fraction == pytest.approx(1.0 / 3.0)
 
 
 def test_sizing_result_carries_capped_by_through_replace():

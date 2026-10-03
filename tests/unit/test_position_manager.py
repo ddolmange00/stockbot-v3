@@ -1,4 +1,7 @@
-"""Tests for the position models + stop_manager + take_profit_manager (PositionManager: STR-25, deleted).
+"""Tests for the position models + stop_manager (PositionManager: STR-25 S3, deleted).
+
+``take_profit_manager`` was deleted in the STR-25 sweep; its math is Rust ``stock-position``
+``policies/take_profit.rs`` (``tests/golden_policies.rs``).
 
 R = per_share_risk = entry - initial_stop. Fixture: entry 70,000 / initial_stop 69,000 ->
 R = 1,000. TP1 (+1R) = 71,000, TP2 (+2R) = 72,000.
@@ -18,7 +21,6 @@ from stockbot.position.stop_manager import (
     structure_trail_lo,
     trail_stop,
 )
-from stockbot.position.take_profit_manager import scale_out_qty, tp_target
 
 _RUN = "run-2026-05-29-001"
 _SYM = "005930"
@@ -95,15 +97,8 @@ def test_position_accepts_complete_originating_scenario_lineage():
 # take-profit math
 # --------------------------------------------------------------------------- #
 
-def test_tp_targets():
-    assert tp_target(_ENTRY, _R, 1.0) == 71_000.0
-    assert tp_target(_ENTRY, _R, 2.0) == 72_000.0
 
 
-def test_scale_out_floors_and_caps():
-    assert scale_out_qty(100, 0.4) == 40
-    assert scale_out_qty(1, 0.4) == 0       # floors to nothing
-    assert scale_out_qty(100, 1.5) == 100   # caps at open
 
 
 # --------------------------------------------------------------------------- #

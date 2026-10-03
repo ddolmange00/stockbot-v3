@@ -21,19 +21,20 @@
 | 기업분석 | `kr/analysis/`: `produce_kr_company_analysis.py` · `dart_analysis_loaders.py` | `us/analysis/`: `produce_us_company_analysis.py` · `finnhub_analysis_loaders.py` |
 | 지수 이력 | `kr/market_context/krx_index_history.py` | `us/us_index_history.py` |
 
-## kr/ — 56 모듈
+## kr/ — 54 모듈
 
 - **루트 (2)**: `cost_model.py`, `kr_tick.py`
-- **feed/ (6)**: `kis_feed.py`(`KisDataFeed`), `kis_indicator_feed.py`, `kis_daily_records.py`, `kis_minute_records.py`, `kis_daily_minute_records.py`, `lake_minute_sessions.py`
+- **feed/ (5)**: `kis_feed.py`(`KisDataFeed` — 소비자 0, VI 필드 파서가 Rust 미이식이라 유지), `kis_daily_records.py`, `kis_minute_records.py`, `kis_daily_minute_records.py`, `lake_minute_sessions.py`
 - **gates/ (2)**: `universe_filter.py`(`filter_universe` — 시총·거래량·가격), `stock_status.py`(정지·관리)
 - **market_context/ (5)**: `market_context_builder.py`(`build_market_context` — 단일 생산자), `kospi_regime.py`, `kis_index_records.py`, `krx_index_history.py`, `sector_flow.py`
 - **signals/ (3)**: `dart_disclosure.py`, `dart_disclosure_enrich.py`, `limit_up.py`
 - **sources/KIS (9)**: `kis_quote_feed`, `kis_fundamentals`, `kis_market_investor_flow`, `kis_supply_short_providers`, `kis_stock_status_provider`, `kis_sector_master`, `kis_research_axes`, `kis_index_realtime`, `kis_krx_fallback`
-- **sources/KRX (10)**: `krx_universe`, `krx_ohlcv`, `kr_lake_daily`(lake KR D1 판독기 — 2026-10-04 퇴역한 per-date JSON 원장 `krx_ohlcv_cache` 대체), `krx_bar_provider`, `krx_openapi_client`, `krx_board_context`, `krx_breadth_provider`, `krx_rs_provider`, `krx_supply_short_providers`, `krx_short_balance_inbox`
+- **sources/KRX (9)**: `krx_universe`, `krx_ohlcv`, `kr_lake_daily`(lake KR D1 판독기 — 2026-10-04 퇴역한 per-date JSON 원장 `krx_ohlcv_cache` 대체), `krx_bar_provider`, `krx_openapi_client`, `krx_board_context`, `krx_breadth_provider`, `krx_supply_short_providers`, `krx_short_balance_inbox`
 - **sources/DART (7)**: `dart_client`, `dart_company_fundamentals`, `dart_business_report`, `dart_deep_financials`, `dart_document_metrics`, `dart_governance_events`, `dart_structured_risk`
 - **sources/기타 (8)**: `desk_collectors`(데스크 수집 빌더), `fnspace_consensus`, `naver_news`, `naver_report_discovery`, `night_market`, `archive_daily_source`, `kr_earnings_calendar`, `kr_macro_calendar`
 - **analysis/ (2)**·**calendar/ (2)**: 위 표 참조
 - 삭제(STR-25 1-D2): 구 KR 라이브 스캔 전용 어댑터 `kis_broker_provider`·`kis_credit_provider`·`kis_frgnmem_provider`·`kis_intraday_provider`·`kis_ranking`·`krx_factor_provider`·`krx_sector`·`dart_piotroski_provider`·`market_context/kospi_regime_feed` — 소비자(`app/scan/live_providers`)와 함께. 판단·수학 원본(`strategies/signals/flow_signals/*`·`market_data/factor_momentum`·`market_data/sector_rs`·`kospi_regime`)은 남는다.
+- 삭제(STR-25 정리 2026-10-04, 가동 진입점 import 폐포 밖): 구 실시간 지표 피드 `feed/kis_indicator_feed`(분봉 RVOL pace·확정 분봉 — Rust `stock-data` `intraday.rs` 포트, 소비자 observe/order loop 는 S1 삭제)·구 KR 스캔 RS 어댑터 `sources/krx_rs_provider`(수학 = `strategies/signals/factors/rs_rating.py`·Rust `screen/rs_rating.rs`).
 - 삭제(STR-25 S3, 구 데스크 export 와 함께): `scan_profile`(구 스캔 슬롯 정책)·`sources/kis_order_book_provider`(구 스캔 호가 enrich)·`sources/ecos_macro`·`sources/customs_trade`(구 export 의 네트워크 축 — 금리·환율 축은 `stockbot_io` `market_context` 작업이 수집).
 
 ## us/ — 41 모듈

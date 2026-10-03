@@ -274,10 +274,3 @@ def test_holding_limit_has_its_own_exit_reason_not_time_stop():
 
 
 
-def test_trading_days_held_resolver_is_honest_about_unknowns():
-    from stockbot.position.time_stop import resolve_trading_days_held
-
-    assert resolve_trading_days_held("2026-09-01", "2026-09-15") == 10  # XKRX 거래일
-    assert resolve_trading_days_held(None, "2026-09-15") is None        # 진입 거래일 미스탬프
-    assert resolve_trading_days_held("2026-09-01", None) is None        # 오늘 거래일 미상
-    assert resolve_trading_days_held("2026-09-15", "2026-09-01") is None  # 시계 역행 = 결함

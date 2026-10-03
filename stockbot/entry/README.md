@@ -35,7 +35,6 @@ EB-3 WaitBetter(구간 안 대기/느슨 체결 가중합, 구 `wait_better.py`)
 | `band_advance.py` | `decide_band_advance()`·`evaluate_setup_phase_guard()`·`resolve_entry_zone()` | `scenario` |
 | `entry_band.py` | `EntryBand`·`resolve_leg_band()`·`size_bands_worst_case_1r()`·`rescale_qty_for_scenario_leg()` | `scenario`·`app` |
 | `tranche_plan.py` | `build_tranche_plan()`·`TranchePlan`·`solve_ladder_base()`·`plan_reap_targets()` | `scenario`·`app` |
-| `loose_entry.py` | `decide_loose_entry()`·`build_entry_geometry()`·`build_loose_tranche_plan()` | `app.runtime` |
 | `retest.py` | `break_observed()`·`retest_confirmed()`·`break_failed()` | `app`·`scenario` |
 | `conviction.py` | `grade_entry()`(**6축** → A/B/C + 리스크 배수) | app·analysis·learning |
 
@@ -57,7 +56,8 @@ EB-3 WaitBetter(구간 안 대기/느슨 체결 가중합, 구 `wait_better.py`)
   판정 입력은 사이저가 찍은 `SizingResult.capped_by == entry_decider.STARTER_CAPPED_BY`("loose_first_tranche")
   단일 각인이며 `EntryDecider` 가 그 각인 + `TriggerIntent.IMMEDIATE` 일 때만 이 액션을 낸다. 수량·가격·
   리스크는 `ENTER_NOW` 와 동일 경로(라벨만 구분 — 원장에서 스타터와 전량 진입을 분리 집계하기 위함).
-  생산자 = `loose_entry.apply_loose_entry` + `build_loose_tranche_plan`(1차 = `first_tranche_fraction` 1/3).
+  스타터 판정·사다리 분할의 정본 = Rust `stock_strategy::swing_ladder`(`decide_starter`·`plan_starter_ladder`) — Python 원본
+  `loose_entry.py` 는 STR-25 정리(2026-10-04)에서 삭제됐다(가동 진입점 import 폐포 밖, parity = `swing_ladder_parity.json`).
 - **확신 등급 6축(STR-17, 2026-09-15)**: `grade_entry` 는 ①confluence ②rvol 밴드 ③종목 추세
   ④확장도 ⑤섹터 + ⑥**플레이북 점수**(후보 파일 `playbook_score` ≥
   `shared/quant/candidate_grade.playbook_score_cut()`)를 더한다. ⑥축이 여기 있는 이유는 플레이북
@@ -72,7 +72,7 @@ EB-3 WaitBetter(구간 안 대기/느슨 체결 가중합, 구 `wait_better.py`)
 
 ## 7. 테스트
 
-`tests/unit/` — `test_activation_engine.py`·`test_activation_conditions.py`·`test_activation_policy.py`·`test_watcher.py`·`test_entry_confirm.py`·`test_entry_decider.py`·`test_entry_band.py`·`test_band_advance.py`·`test_tranche_plan.py`·`test_loose_entry.py`·`test_retest.py`·`test_wait_features.py`·`test_conviction.py`·`test_entry_authority_firewall.py`.
+`tests/unit/` — `test_activation_engine.py`·`test_activation_conditions.py`·`test_activation_policy.py`·`test_watcher.py`·`test_entry_confirm.py`·`test_entry_decider.py`·`test_entry_band.py`·`test_band_advance.py`·`test_tranche_plan.py`·`test_retest.py`·`test_wait_features.py`·`test_conviction.py`·`test_entry_authority_firewall.py`.
 
 ## 8. 알려진 한계 (코드 주석에서 확인된 것만)
 

@@ -11,6 +11,10 @@ research/03 E2 §3-1(structure target 1순위 합의)·§3-4(혼합: 구조 targ
   - tp1_anchor 허용값 밖 = ManageParams.__post_init__ fail-loud.
   - target_at_entry: Position round-trip(serialize/deserialize)·replace 보존·구 파일 graceful None.
   - live 는 target_at_entry 미스탬프(None) → "structure_target" 여도 폴백 = live byte-불변.
+
+TP1 발동가 기하(``tp1_target_price``·``tp_target``) 단위 테스트는 Python 원본
+``position/take_profit_manager.py`` 와 함께 삭제됐다(STR-25 정리) — 정본 = Rust ``stock-position``
+``policies/take_profit.rs``(``tests/golden_policies.rs``). 남은 것은 ``Position``·``ManageParams`` 계약이다.
 """
 from __future__ import annotations
 
@@ -24,7 +28,6 @@ from stockbot.position.models import (
     PositionError,
     PositionState,
 )
-from stockbot.position.take_profit_manager import tp1_target_price, tp_target
 from stockbot.shared.utils.env_loader import Settings
 
 _RUN = "run-t2"
@@ -47,48 +50,16 @@ def _pos(**over) -> Position:
 
 # ------------------------------------------------------------------ tp1_target_price 순수 min 결합
 
-def test_tp1_price_r_multiple_ignores_target():
-    """기본 r_multiple: target_at_entry 를 무시하고 entry+tp1_r*R = 110(byte-불변)."""
-    assert tp1_target_price(
-        _ENTRY, _R, 1.0, anchor="r_multiple", target_at_entry=105.0
-    ) == tp_target(_ENTRY, _R, 1.0) == 110.0
 
 
-def test_tp1_price_structure_closer_takes_structure():
-    """structure_target: 구조 목표(105)가 R 목표(110)보다 가까움 → min = 105(조기 익절)."""
-    assert tp1_target_price(
-        _ENTRY, _R, 1.0, anchor="structure_target", target_at_entry=105.0
-    ) == 105.0
 
 
-def test_tp1_price_structure_farther_takes_r_target():
-    """structure_target: 구조 목표(130)가 R 목표(110)보다 멀면 min = 110(기존과 동일)."""
-    assert tp1_target_price(
-        _ENTRY, _R, 1.0, anchor="structure_target", target_at_entry=130.0
-    ) == 110.0
 
 
-def test_tp1_price_structure_equal_r_target():
-    """경계: 구조 목표 == R 목표(110) → min = 110(같음)."""
-    assert tp1_target_price(
-        _ENTRY, _R, 1.0, anchor="structure_target", target_at_entry=110.0
-    ) == 110.0
 
 
-@pytest.mark.parametrize("bad_target", [None, 100.0, 99.0, 0.0])
-def test_tp1_price_none_or_degenerate_fallback_to_r(bad_target):
-    """None / target<=entry(degenerate·체결가 초과) → r_multiple 폴백(fail-open) = 110."""
-    assert tp1_target_price(
-        _ENTRY, _R, 1.0, anchor="structure_target", target_at_entry=bad_target
-    ) == 110.0
 
 
-def test_tp1_price_never_widens_beyond_r_target():
-    """불변식: structure_target 은 항상 R 목표 이하(min) — TP1 이 결코 넓어지지 않음(보수 방향)."""
-    r_target = tp_target(_ENTRY, _R, 1.0)
-    for tgt in (101.0, 105.0, 109.999, 110.0, 130.0):
-        px = tp1_target_price(_ENTRY, _R, 1.0, anchor="structure_target", target_at_entry=tgt)
-        assert px <= r_target
 
 
 # ------------------------------------------------------------------ Position target_at_entry 계약

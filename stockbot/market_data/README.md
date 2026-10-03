@@ -19,7 +19,6 @@
 | **봉 무결성·품질 게이트** | | | |
 | `bar_integrity.py` | `daily_series_integrity` · `intraday_series_integrity` · `expected_sessions_between` · `session_last_close` | "있어야 할 봉이 실제로 있나"를 판정하는 순수 커널(KR/US 공용·무IO) | `app`, `markets`, `surface`, `scripts` |
 | `gates/data_quality_gate.py` | `check_quality` · `QualityResult` | STALE / CORRUPT 시세 탐지 | `app` |
-| `us_gates.py` | `check_us_bars_quality` · `check_us_liquidity` | 미장 펀넬 게이트(룩어헤드 컷·봉 무결성·유동성) | `strategies` |
 | **봉 집계·리샘플·피드** | | | |
 | **지표** | | | |
 | `indicators/daily_indicators.py` | `wilder_atr` · `avg_volume` · `wilder_rsi` · `simple_moving_average` · `bollinger_bands` | 일봉 위 순수 지표 수학(무IO) | `markets`, `position`, `strategies`, `structure` |
@@ -49,12 +48,13 @@
 
 ## 테스트
 
-`tests/unit/` — `test_bar_integrity.py`, `test_data_quality_gate.py`, `test_us_gates.py`, `test_daily_indicators.py`, `test_quant_market_regime.py`, `test_market_breadth.py`, `test_breadth_internals.py`, `test_sector_rs.py`, `test_factor_momentum.py`, `test_event_windows.py`, `test_historical_replay.py`
+`tests/unit/` — `test_bar_integrity.py`, `test_data_quality_gate.py`, `test_daily_indicators.py`, `test_quant_market_regime.py`, `test_market_breadth.py`, `test_breadth_internals.py`, `test_sector_rs.py`, `test_factor_momentum.py`, `test_event_windows.py`, `test_historical_replay.py`
 
 ## 알려진 한계
 
 - 1분봉 → 상위 TF 리샘플·실시간 1분봉 집계·리플레이 피드(`bars/`·`feed/`)는 Rust(`stock-data` `resample.rs`·`stock-stream`)가 정본이라 Python 사본은 STR-25 에서 삭제됐다.
 - `factor_momentum.py` 가 커널 SSOT 다(구 재수출 셔틀 `../strategies/signals/factors/factor_momentum.py` 는 STR-25 삭제).
+- 미장 펀넬 게이트 `us_gates.py`(룩어헤드 컷·봉 무결성·유동성)는 소비자(구 US 표시 스캔, STR-25 S4)와 함께 STR-25 정리(2026-10-04)에서 삭제 — 정본 = Rust `stock-data` `quality.rs`.
 
 ## 관련 문서
 
