@@ -642,8 +642,8 @@ def test_component_rules_pinned_by_hand() -> None:
     assert last["safe_haven"] == pytest.approx(_mid_rank(list(safe.values()), safe[n - 1]))
     # 주가 강도는 KOSPI 종가 범위가 아니라 신고가·신저가 원자료로만(3.0.0) — 원자료가 없으면 값 없음.
     assert last["strength"] is None
-    # 신고가·신저가가 둘 다 0 인 날은 관측된 균형(순 0 = 50)이지 결손이 아니다.
-    assert fg._net_highs(0, 0) == 0.0 and fg._net_highs(None, 3) is None
+    # 신고가·신저가가 둘 다 0 인 날은 관측된 균형(순 0 = 50)이지 결손이 아니다 — 그 규칙은 산출 커널의 것이라
+    # `stock_data::kr_derive::fear_greed` 단위 시험(`no_new_highs_and_no_new_lows_is_a_balance_not_a_gap`)이 고정한다.
 
     # 마지막 날 VKOSPI 가 50일 평균의 두 배로 튀면 창에서 가장 높아 공포 쪽(0 근처), 채권이 갈수록 빨리 빠지면
     # 주식 - 채권 20일 수익률 차가 마지막에 가장 커 탐욕 쪽(100 근처).

@@ -2,6 +2,12 @@
 
 이 모듈은 bars **계약**만 안다. provider 별 필드 이름은 호출자가 넘긴다.
 
+계산은 Rust 가 소유한다(STR-25 S6): 가격 scale·정수 틱(`bars_row`), 스냅샷 병합(`merge_with_committed`),
+계보 표지와 그 해석은 `stock_data::bars_ingest`(`stockcore.bars_*`)다. 여기 남는 것은 원문 문자열 파싱
+(`decimal_of`·`integer_of` — 원천 형식이다), 거래소 달력(`session_open_ns`), 결과 형식(dataclass)과 오류
+클래스뿐이다. 파이썬 원본과 행·바이트·메시지가 같다는 것은 `rust/stock-data/tests/golden_bars_ingest.rs`
+(`fixtures/bars_ingest_parity.json`)가 고정한다.
+
 정규화 규칙은 다음과 같다.
 
 1. **가격은 정수 틱 + `price_scale`** 이다. 원문이 문자열이므로 `Decimal` 로 필요한 소수 자릿수를
@@ -29,11 +35,12 @@
 
 from __future__ import annotations
 
-import hashlib
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
-from typing import Any
+from typing import Any, TypeVar
+
+import stockcore
 
 from .sessions import SessionError, session_bounds_ns
 
@@ -89,6 +96,32 @@ class BarConflictError(ValueError):
     """
 
 
+#: `stockcore` 커널 오류(`ValueError(kind, message)`)의 종류 → 원래 예외 클래스.
+_KERNEL_ERRORS: dict[str, Callable[[str], Exception]] = {
+    "NormalizeError": NormalizeError,
+    "BarConflictError": BarConflictError,
+    "RuntimeError": RuntimeError,
+    "InvalidOperation": lambda _message: InvalidOperation([InvalidOperation]),
+}
+
+_T = TypeVar("_T")
+
+
+def call_kernel(function: Callable[..., _T], *args: Any, **kwargs: Any) -> _T:
+    """`stockcore` 봉 적재 커널을 부르고, 그 오류를 원래 예외 클래스로 되돌린다.
+
+    커널은 실패를 `ValueError((종류, 메시지))` 로 올린다(`rust/stock-py/src/bars_io.rs`). 호출자는
+    파이썬 원본 때와 같은 `NormalizeError`·`BarConflictError`·`RuntimeError`·`decimal.InvalidOperation`
+    을 같은 메시지로 받는다. 그 밖의 예외(달력 콜백의 `NormalizeError` 등)는 그대로 올라간다.
+    """
+    try:
+        return function(*args, **kwargs)
+    except ValueError as exc:
+        if len(exc.args) == 2 and exc.args[0] in _KERNEL_ERRORS:
+            raise _KERNEL_ERRORS[exc.args[0]](exc.args[1]) from None
+        raise
+
+
 @dataclass
 class NormalizedBars:
     """정규화 결과.
@@ -121,121 +154,25 @@ class MergedBars:
     revised: list[str] = field(default_factory=list)
 
 
-def _bar_key(row: Mapping[str, Any], what: str) -> tuple[Any, ...]:
-    if set(row) != set(BARS_COLUMNS):
-        missing = sorted(set(BARS_COLUMNS) - set(row))
-        extra = sorted(set(row) - set(BARS_COLUMNS))
-        raise NormalizeError(f"{what} 의 열 집합이 bars 계약과 다르다: 누락 {missing} · 잉여 {extra}")
-    return tuple(row[column] for column in BARS_KEY_COLUMNS)
-
-
-#: 봉의 값 — 비교는 표기(정수 틱 + scale)가 아니라 값으로 한다. `7150`@0 과 `71500`@1 은 같은 값이다.
-_VALUE_COLUMNS: tuple[str, ...] = ("open", "high", "low", "close", "volume", "turnover", "quality")
-
-
-def _values(row: Mapping[str, Any]) -> dict[str, Any]:
-    scale = int(row["price_scale"])
-
-    def at_scale(raw: Any) -> Decimal | None:
-        return None if raw is None else Decimal(int(raw)).scaleb(-scale)
-
-    return {
-        "open": at_scale(row["open"]),
-        "high": at_scale(row["high"]),
-        "low": at_scale(row["low"]),
-        "close": at_scale(row["close"]),
-        "volume": int(row["volume"]),
-        # turnover 는 행의 price_scale 로 적힌다(`stock-host` `lake_daily.rs` 가 그렇게 읽는다).
-        "turnover": at_scale(row["turnover"]),
-        "quality": row["quality"],
-    }
-
-
 def merge_with_committed(
     committed: Sequence[Mapping[str, Any]],
     fetched: Sequence[Mapping[str, Any]],
 ) -> MergedBars:
     """이미 커밋된 행과 이번 수집 행의 합집합. lake 세대 = **스냅샷**이기 때문이다.
 
-    파티션이 기간(`D1` = 한 달)이면 같은 파티션에 같은 달의 앞선 거래일이 이미 들어 있다. 다음
-    세대에 이번 날짜만 쓰면 그 세대는 앞선 날들을 **지운다** — 세대는 델타가 아니라 스냅샷이다
-    (`rust/stock-lake` LakeWriter 와 같은 규약).
-
-    봉 하나(`instrument_id`, `ts_ns`)의 이번 수집 행은 커밋된 **최신 revision** 과 비교한다.
-
-    1. 커밋된 행이 없으면 새 봉이다.
-    2. 값(`open…close`·`volume`·`turnover`·`quality` — scale 이 아니라 값으로)이 같으면 재관측이다.
-       커밋된 행을 그대로 둔다: `pit_available_at_ns` 는 "이 값이 우리에게 **알려진** 순간"이라 같은
-       봉을 다시 받아도 옮겨가지 않고, 원천이 달라도 같은 값이면 같은 사실이다(IMP-50 §15
-       EquivalentWithinTolerance, 허용오차 0). 이 규칙이 없으면 단순 재실행이 매번 다른 바이트를
-       만든다.
-    3. 같은 원천(`source_id`)이 다른 값을 주면 **정정**이다 — 기존 행은 한 글자도 바꾸지 않고
-       `revision = 최신 + 1` 행을 이번 수신 시각으로 덧붙인다(IMP-50 §8·§9). 과거 결정이 읽은 행은
-       남고, reader 는 알려진 시각까지의 최고 revision 을 고른다(`lake_daily.rs` backfill). 정정의
-       수신 시각이 최신 revision 의 것보다 늦지 않으면 정정일 수 없으므로 [`BarConflictError`].
-    4. 다른 원천이 다른 값을 주면 [`BarConflictError`] — 두 원천 중 이긴 쪽을 자동으로 고르지
-       않는다(IMP-50 §15 MaterialConflict). 누적 커밋은 새 바이트라 lake 의 재시도 검증에 걸리지
-       않으므로, 이 검사가 조용한 덮어쓰기를 막는 유일한 지점이다.
-
-    이번 수집 안에서 같은 봉이 두 번 오거나 커밋된 세대에 같은 키가 두 번 있으면 오류다.
+    규칙(`stock_data::bars_ingest::merge`): 봉 하나(`instrument_id`, `ts_ns`)의 이번 수집 행을 커밋된
+    **최신 revision** 과 비교한다 — 커밋된 행이 없으면 새 봉 · 값(가격·거래량·거래대금·품질, scale 이 아니라
+    값으로)이 같으면 재관측(커밋된 행과 첫 `pit_available_at_ns` 유지, 원천 무관) · 같은 원천의 다른 값은
+    정정(`revision = 최신 + 1`, 수신 시각이 최신 revision 보다 늦어야 한다) · 다른 원천의 다른 값은
+    [`BarConflictError`](이긴 쪽을 고르지 않는다). 같은 봉이 이번 수집에 두 번 · 커밋된 세대에 같은 키가
+    두 번이면 오류다. 반환 행은 호출자 dict 의 사본이다.
     """
-    prior: dict[tuple[Any, ...], Mapping[str, Any]] = {}
-    latest: dict[tuple[Any, Any], Mapping[str, Any]] = {}
-    for index, row in enumerate(committed):
-        key = _bar_key(row, f"커밋된 행[{index}]")
-        if key in prior:
-            raise BarConflictError(f"커밋된 세대에 중복 키가 있다: {key}")
-        prior[key] = row
-        bar = (row["instrument_id"], row["ts_ns"])
-        held = latest.get(bar)
-        if held is None or int(row["revision"]) > int(held["revision"]):
-            latest[bar] = row
-
-    merged: dict[tuple[Any, ...], Mapping[str, Any]] = dict(prior)
-    seen: set[tuple[Any, Any]] = set()
-    carried = 0
-    added = 0
-    revised: list[str] = []
-    for index, row in enumerate(fetched):
-        key = _bar_key(row, f"rows[{index}]")
-        bar = (row["instrument_id"], row["ts_ns"])
-        if bar in seen:
-            raise BarConflictError(f"rows[{index}]: 이번 수집 안에 같은 봉이 두 번 있다: {bar}")
-        seen.add(bar)
-        known = latest.get(bar)
-        if known is None:
-            merged[key] = dict(row)
-            added += 1
-            continue
-        was, now = _values(known), _values(row)
-        differing = [column for column in _VALUE_COLUMNS if was[column] != now[column]]
-        if not differing:
-            carried += 1
-            continue
-        detail = ", ".join(f"{column}: {was[column]} → {now[column]}" for column in differing)
-        if row["source_id"] != known["source_id"]:
-            raise BarConflictError(
-                f"rows[{index}] {bar} 는 {known['source_id']} 가 커밋한 봉이고 {row['source_id']} 는 "
-                f"다른 값을 준다 ({detail}) — 두 원천 중 이긴 쪽을 고르지 않는다"
-            )
-        if int(row["pit_available_at_ns"]) <= int(known["pit_available_at_ns"]):
-            raise BarConflictError(
-                f"rows[{index}] {bar}: 정정의 수신 시각 {row['pit_available_at_ns']} 이 "
-                f"r{known['revision']} 의 {known['pit_available_at_ns']} 보다 늦지 않다 — 알려지기 "
-                "전의 정정은 없다"
-            )
-        next_revision = int(known["revision"]) + 1
-        correction = {**row, "revision": next_revision}
-        merged[_bar_key(correction, f"rows[{index}]")] = correction
-        latest[bar] = correction
-        added += 1
-        revised.append(f"{bar[0]} {bar[1]}: r{known['revision']} → r{next_revision}, {detail}")
-
+    out = call_kernel(stockcore.bars_merge, committed, fetched)
     return MergedBars(
-        rows=[dict(merged[key]) for key in sorted(merged)],
-        carried_pit_rows=carried,
-        added_rows=added,
-        revised=sorted(revised),
+        rows=out["rows"],
+        carried_pit_rows=out["carried_pit_rows"],
+        added_rows=out["added_rows"],
+        revised=out["revised"],
     )
 
 
@@ -250,14 +187,12 @@ def coverage_marker(timeframe: str, date_iso: str, source_id: str, scope: str) -
     `bar-status:` 표지가 있다(`NO_TRADE`·`MISSING`) · 둘 다 없다(그날 원천 목록에 없던 종목 —
     reader 는 결손으로 읽는다). 표지가 없는 날은 수집되지 않은 날이다.
     """
-    return f"{COVERAGE_MARKER_PREFIX}{timeframe}:{date_iso}:{source_id}:{scope}"
+    return stockcore.bars_coverage_marker(timeframe, date_iso, source_id, scope)
 
 
 def listed_scope(symbols: Sequence[str]) -> str:
     """요청 심볼 목록의 범위 표기. 같은 목록이면(순서 무관) 같은 문자열이다."""
-    ordered = sorted(set(symbols))
-    digest = hashlib.sha256("\n".join(ordered).encode("utf-8")).hexdigest()[:16]
-    return f"LISTED:{len(ordered)}:{digest}"
+    return stockcore.bars_listed_scope(list(symbols))
 
 
 def bar_status_marker(timeframe: str, date_iso: str, instrument_id: str, status: str) -> str:
@@ -265,9 +200,7 @@ def bar_status_marker(timeframe: str, date_iso: str, instrument_id: str, status:
 
     `instrument_id` 가 마지막인 이유: id 에 `:` 가 들어가도 앞 세 칸으로 잘린다.
     """
-    if status not in BAR_STATUSES:
-        raise NormalizeError(f"봉 상태 {status!r} 는 {sorted(BAR_STATUSES)} 가 아니다")
-    return f"{BAR_STATUS_MARKER_PREFIX}{timeframe}:{date_iso}:{status}:{instrument_id}"
+    return call_kernel(stockcore.bars_status_marker, timeframe, date_iso, instrument_id, status)
 
 
 @dataclass(frozen=True)
@@ -283,26 +216,11 @@ class BarCoverage:
 
 def bar_coverage_of(source_revisions: Sequence[str]) -> BarCoverage:
     """계보 → 표지. 형식이 틀린 표지는 조용히 버리지 않고 오류다."""
-    coverage: dict[tuple[str, str], list[tuple[str, str]]] = {}
-    statuses: dict[tuple[str, str, str], str] = {}
-    for entry in source_revisions:
-        if entry.startswith(COVERAGE_MARKER_PREFIX):
-            parts = entry[len(COVERAGE_MARKER_PREFIX) :].split(":", 3)
-            if len(parts) != 4 or not all(parts):
-                raise NormalizeError(f"coverage 표지 형식이 틀렸다: {entry!r}")
-            tf, day, source, scope = parts
-            coverage.setdefault((tf, day), []).append((source, scope))
-        elif entry.startswith(BAR_STATUS_MARKER_PREFIX):
-            parts = entry[len(BAR_STATUS_MARKER_PREFIX) :].split(":", 3)
-            if len(parts) != 4 or not all(parts) or parts[2] not in BAR_STATUSES:
-                raise NormalizeError(f"bar-status 표지 형식이 틀렸다: {entry!r}")
-            tf, day, status, instrument = parts
-            key = (tf, day, instrument)
-            if statuses.get(key) != BAR_STATUS_NO_TRADE:
-                statuses[key] = status
-    for sources in coverage.values():
-        sources.sort()
-    return BarCoverage(coverage=coverage, statuses=statuses)
+    coverage, statuses = call_kernel(stockcore.bars_coverage_of, list(source_revisions))
+    return BarCoverage(
+        coverage={(tf, day): [tuple(s) for s in sources] for tf, day, sources in coverage},
+        statuses={(tf, day, instrument): status for tf, day, instrument, status in statuses},
+    )
 
 
 def session_open_ns(market: str, date_iso: str) -> int:
@@ -332,25 +250,6 @@ def decimal_of(text: str, what: str) -> Decimal:
         raise NormalizeError(f"{what} 가 수치가 아니다: {text!r}") from None
 
 
-def price_scale_of(values: Sequence[Decimal]) -> int:
-    """이 값들을 정수로 옮기는 데 필요한 최소 소수 자릿수."""
-    scale = 0
-    for value in values:
-        exponent = value.as_tuple().exponent
-        if not isinstance(exponent, int):  # NaN·Infinity 는 exponent 가 문자열이다
-            raise NormalizeError(f"가격이 유한수가 아니다: {value}")
-        scale = max(scale, -exponent if exponent < 0 else 0)
-    return scale
-
-
-def raw_at_scale(value: Decimal, scale: int, what: str) -> int:
-    """`Decimal` → scale 자리 정수 틱. 자릿수가 모자라 값이 바뀌면 오류."""
-    shifted = value.scaleb(scale)
-    if shifted != shifted.to_integral_value():
-        raise NormalizeError(f"{what} 가 scale {scale} 에서 정수가 아니다: {value}")
-    return int(shifted)
-
-
 def integer_of(text: str, what: str) -> int:
     """거래량·거래대금 → 정수. 소수 주식 수는 KR/US 일봉에서 손상된 원문이다."""
     value = decimal_of(text, what)
@@ -375,7 +274,7 @@ def bars_row(
     """검증된 값들 → `bars` 14 열 dict.
 
     `prices` 는 `open/high/low/close` 4개이며, `price_scale` 은 넷을 모두 정확히 표현하는 최소
-    자릿수로 이 함수가 정한다(행마다 독립 — 열이 행별 scale 을 갖는다).
+    자릿수다(행마다 독립 — 열이 행별 scale 을 갖는다, `stock_data::bars_ingest::rows`).
 
     `turnover` 는 행의 `price_scale` 로 적힌다(reader 가 그 scale 로 읽는다). `int` 는 이미 그
     scale 의 정수(KRX 원 단위, scale 0)이고, `Decimal` 이면 가격과 함께 scale 을 정한다 — 소수가 있는
@@ -384,31 +283,29 @@ def bars_row(
     missing = {"open", "high", "low", "close"} - set(prices)
     if missing:
         raise NormalizeError(f"{instrument_id}: 가격 누락 {sorted(missing)}")
-    scaled = [prices["open"], prices["high"], prices["low"], prices["close"]]
-    if isinstance(turnover, Decimal):
-        scaled.append(turnover)
-    scale = price_scale_of(scaled)
-    if isinstance(turnover, Decimal):
-        turnover = raw_at_scale(turnover, scale, f"{instrument_id} turnover")
-    row = {
+    decimal_turnover = isinstance(turnover, Decimal)
+    ticks, scale, turnover_ticks = call_kernel(
+        stockcore.bars_ticks,
+        instrument_id,
+        [str(prices["open"]), str(prices["high"]), str(prices["low"]), str(prices["close"])],
+        str(turnover) if decimal_turnover else None,
+    )
+    return {
         "instrument_id": instrument_id,
         "market": market,
         "ts_ns": ts_ns,
-        "open": raw_at_scale(prices["open"], scale, f"{instrument_id} open"),
-        "high": raw_at_scale(prices["high"], scale, f"{instrument_id} high"),
-        "low": raw_at_scale(prices["low"], scale, f"{instrument_id} low"),
-        "close": raw_at_scale(prices["close"], scale, f"{instrument_id} close"),
+        "open": ticks[0],
+        "high": ticks[1],
+        "low": ticks[2],
+        "close": ticks[3],
         "price_scale": scale,
         "volume": volume,
-        "turnover": turnover,
+        "turnover": turnover_ticks if decimal_turnover else turnover,
         "pit_available_at_ns": pit_available_at_ns,
         "quality": quality,
         "source_id": source_id,
         "revision": revision,
     }
-    if set(row) != set(BARS_COLUMNS):
-        raise NormalizeError(f"{instrument_id}: 열 집합이 bars 계약과 다르다")
-    return row
 
 
 __all__ = [
@@ -430,13 +327,12 @@ __all__ = [
     "bar_coverage_of",
     "bar_status_marker",
     "bars_row",
+    "call_kernel",
     "coverage_marker",
     "decimal_of",
     "integer_of",
     "listed_scope",
     "merge_with_committed",
-    "price_scale_of",
-    "raw_at_scale",
     "session_close_ns",
     "session_open_ns",
 ]

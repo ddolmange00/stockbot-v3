@@ -126,6 +126,27 @@ Python one-shot provider job(`python/stockbot_io`)이 **pyarrow 없이** canonic
 - 이 함수들은 `contract_items` 합집합·conformance 대상이 아니다(`stock-lake` 는 계약 id 를 선언하지
   않는다). 대조 = `tests/unit/test_stockbot_io_lake_bindings.py`.
 
+## 봉 적재·KR 파생 노출 (`src/bars_io.rs`, `stock_data::bars_ingest`·`stock_data::kr_derive`)
+
+STR-25 S6: 수집 job 의 계산부. 파이썬은 원천 호출·원문 파싱(`decimal_of` → `str(Decimal)` 으로 넘긴다)·거래소
+달력만 하고, 규칙은 전부 `stock-data` 다. 커널 실패는 `ValueError((종류, 메시지))` — 종류 =
+`NormalizeError`·`BarConflictError`·`RuntimeError`·`InvalidOperation` — 이고 `normalize/bars.py`
+`call_kernel` 이 원래 예외 클래스·메시지로 되돌린다(lake I/O 실패는 `lake_io` 와 같은 `RuntimeError`).
+
+| 함수 | 파이썬 쪽 |
+|---|---|
+| `bars_ticks(instrument_id, prices, turnover=None)` | `bars_row` 의 scale·정수 틱 |
+| `bars_merge(committed, fetched)` | `merge_with_committed`(반환 행 = 호출자 dict 사본, 정정은 revision 교체) |
+| `bars_coverage_marker` · `bars_listed_scope` · `bars_status_marker` · `bars_coverage_of` · `bars_id_scheme_of` | 계보 표지·해석 |
+| `bars_snapshot(root, market, tf, date_iso, rows, revisions, current, *, day_ts, id_scheme, coverage, statuses, extra_markers)` | `ingest_bars.snapshot_for_commit` — 커밋된 세대를 Rust 가 직접 읽는다 |
+| `bars_turnover_ranking` · `bars_instruments` · `bars_last_ts_of_other_sources` · `bars_bar_sources` | 백필 파티션 스캔(`backfill_minute_bars`·`backfill_us_daily`) |
+| `kis_minute_day(records, cumulative)` | `providers/kis_minute.py` 봉 조립(KR 누적 거래대금 사슬 · US DEGRADED) |
+| `kr_highs_lows(lake_root, quotes_by_day)` · `kr_highs_lows_constants()` | `derive/kr_highs_lows.py` |
+| `kr_fear_greed(committed, incoming, session_open)` · `kr_fear_greed_scores` · `kr_fear_greed_index` · `kr_fear_greed_constants()` | `derive/kr_fear_greed.py` |
+
+대조 = `rust/stock-data/tests/golden_bars_ingest.rs`·`golden_kr_derive.rs`(파이썬 원본이 만든 fixture) ·
+`tests/unit/test_bars_ingest_parity.py`(바인딩 변환·오류 클래스).
+
 ## 빌드·검증
 
 빌드 = `cd rust/stock-py && <repo>/.venv/Scripts/python.exe -m maturin develop --release`(`.venv` 에

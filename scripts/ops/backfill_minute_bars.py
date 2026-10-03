@@ -67,7 +67,12 @@ from stockbot_io.manifest import (  # noqa: E402
     run_partition_gc,
     write_manifest,
 )
-from stockbot_io.normalize.bars import BarConflictError, coverage_marker, listed_scope  # noqa: E402
+from stockbot_io.normalize.bars import (  # noqa: E402
+    BarConflictError,
+    call_kernel,
+    coverage_marker,
+    listed_scope,
+)
 from stockbot_io.providers.base import ProviderError  # noqa: E402
 from stockbot_io.providers.kis import (  # noqa: E402
     FORBIDDEN_QUOTE_VARS,
@@ -190,30 +195,17 @@ def candidate_symbols(folder: Path, market: str) -> tuple[list[str], str | None]
 
 
 def top_turnover(lake_root: Path, market: str, count: int, end: date) -> list[str]:
-    """lake D1 에서 `end` 이하 마지막 거래일의 거래대금 상위(HEALTHY). 기준지수 id 는 종목 꼴이 아니라 빠진다."""
+    """lake D1 에서 `end` 이하 마지막 거래일의 거래대금 상위(HEALTHY). 기준지수 id 는 종목 꼴이 아니라 빠진다.
+
+    파티션 읽기와 순위(그 거래일 종목별 최고 revision 의 거래대금, 큰 순 · 같으면 심볼 순)는 Rust 다
+    (`stock_data::bars_ingest::scan::turnover_ranking`) — 한 달 보드를 파이썬 dict 로 읽지 않는다."""
+    limit_ns = int(datetime(end.year, end.month, end.day, 23, 59, tzinfo=TZ[market]).timestamp()) * 10**9
     for month_back in range(3):
         anchor = (end.replace(day=1) - timedelta(days=31 * month_back)).replace(day=1)
-        partition = ingest_bars.bars_partition(market, "D1", anchor.isoformat())
-        if stockcore.lake_current_generation(str(lake_root), ingest_bars.DATASET, partition) is None:
+        ranked = stockcore.bars_turnover_ranking(str(lake_root), market, "D1", anchor.isoformat(), limit_ns)
+        if ranked is None:
             continue
-        rows = stockcore.lake_read_bars(str(lake_root), market, "D1", anchor.isoformat())["rows"]
-        limit_ns = int(datetime(end.year, end.month, end.day, 23, 59, tzinfo=TZ[market]).timestamp()) * 10**9
-        days = sorted({int(r["ts_ns"]) for r in rows if int(r["ts_ns"]) <= limit_ns})
-        if not days:
-            continue
-        last = days[-1]
-        best: dict[str, tuple[int, float]] = {}
-        for row in rows:
-            if int(row["ts_ns"]) != last or row["quality"] != "HEALTHY" or row["turnover"] is None:
-                continue
-            symbol = str(row["instrument_id"])
-            if not _is_symbol(market, symbol):
-                continue
-            value = int(row["turnover"]) / 10 ** int(row["price_scale"])
-            held = best.get(symbol)
-            if held is None or int(row["revision"]) > held[0]:
-                best[symbol] = (int(row["revision"]), value)
-        return [s for s, _ in sorted(best.items(), key=lambda kv: (-kv[1][1], kv[0]))[:count]]
+        return [symbol for symbol, _value in ranked if _is_symbol(market, symbol)][:count]
     return []
 
 
@@ -228,13 +220,8 @@ def pick_sessions(now_ns: int, market: str, sessions: int, to: str | None, settl
 
 
 def held_symbols(lake_root: Path, market: str, day: date) -> set[str]:
-    partition = ingest_bars.bars_partition(market, TIMEFRAME, day.isoformat())
-    if stockcore.lake_current_generation(str(lake_root), ingest_bars.DATASET, partition) is None:
-        return set()
-    outcome = stockcore.lake_read_bars(str(lake_root), market, TIMEFRAME, day.isoformat())
-    if outcome["quarantined"]:
-        raise RuntimeError(f"{partition} 에 격리된 파일이 있다: {outcome['quarantined']}")
-    return {str(row["instrument_id"]) for row in outcome["rows"]}
+    """그날 분봉 파티션에 행이 있는 종목(`stock_data::bars_ingest::scan`). 격리된 파일이 있으면 오류."""
+    return call_kernel(stockcore.bars_instruments, str(lake_root), market, TIMEFRAME, day.isoformat())
 
 
 def main(

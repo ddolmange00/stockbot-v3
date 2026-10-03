@@ -75,11 +75,9 @@ from ..normalize.bars import (
     BAR_STATUS_NO_TRADE,
     COVERAGE_SCOPE_ALL,
     BarConflictError,
-    bar_coverage_of,
-    bar_status_marker,
+    call_kernel,
     coverage_marker,
     listed_scope,
-    merge_with_committed,
     session_close_ns,
     session_open_ns,
 )
@@ -104,16 +102,11 @@ def id_scheme_of(source_revisions: list[str]) -> str | None:
 
     표기 항목이 없는 세대는 canonical 경로가 생기기 전에 쓰인 것이므로 **raw** 다 —
     호출자가 그렇게 해석한다. 둘 이상이면 이미 섞인 세대이고, 그건 이 검사가 막으려는
-    상태 자체라 조용히 하나를 고르지 않고 드러낸다.
+    상태 자체라 조용히 하나를 고르지 않고 드러낸다(`stock_data::bars_ingest::snapshot::id_scheme_of`).
     """
-    found = sorted(
-        {rev[len(ID_SCHEME_MARKER_PREFIX) :] for rev in source_revisions if rev.startswith(ID_SCHEME_MARKER_PREFIX)}
-    )
-    if not found:
-        return None
-    if len(found) == 1:
-        return found[0]
-    return " + ".join(found)
+    return stockcore.bars_id_scheme_of(list(source_revisions))
+
+
 #: `stock_domain::lake::bars_partition` 이 돌려주는 domain 경로의 접두. lake API 는 dataset
 #: 아래의 상대 파티션을 받으므로 여기서 떼어낸다(접두가 바뀌면 조용히 통과하지 않고 오류다).
 _DOMAIN_PREFIX = f"lake/canonical/{DATASET}/"
@@ -353,9 +346,12 @@ def snapshot_for_commit(
 ) -> LakeSnapshot:
     """커밋할 스냅샷을 만든다 — 기간 파티션이라 기존 세대를 읽어 합쳐야 한다.
 
+    계산은 Rust 다(`stock_data::bars_ingest::snapshot`, `stockcore.bars_snapshot` — 커밋된 세대도 Rust 가
+    직접 읽어 파티션 행이 파이썬 dict 로 오가지 않는다). 여기서는 달력(그날 개장 = 일봉 `ts_ns`)만 정한다.
+
     `D1` 파티션은 한 달(`stock_domain::lake::bars_period`)이고 lake 세대는 **스냅샷**이므로,
     같은 달의 둘째 날을 이번 행만으로 커밋하면 첫째 날 행이 사라진다. 그래서 커밋된 세대를 다시
-    읽어 `merge_with_committed` 로 합치고, 계보도 합집합으로 이어받는다.
+    읽어 `merge_with_committed` 규칙으로 합치고, 계보도 합집합으로 이어받는다.
 
     `coverage` 는 이번 수집의 ``coverage:`` 표지, `statuses` 는 행이 없는 봉(`instrument_id` →
     `NO_TRADE`·`MISSING`)이다. `extra_markers` 는 그 밖의 표지(여러 날을 한 번에 넣는 기준지수 이력의
@@ -383,86 +379,30 @@ def snapshot_for_commit(
     컷오버는 명시적인 세대 마이그레이션 한 번이지 옵션 바뀐 재실행이 아니다
     (GPT-PROPOSAL-0003 §1).
     """
-    statuses = dict(statuses or {})
     day_ts = session_open_ns(market, date_iso)
-    if current is None:
-        merged = merge_with_committed([], rows)
-        markers = sorted({*_markers(timeframe, date_iso, coverage, statuses), *extra_markers})
-        return LakeSnapshot(
-            rows=merged.rows,
-            source_revisions=sorted(set(revisions) | set(markers)),
-            carried_pit_rows=0,
-            added_rows=merged.added_rows,
-            expected_prev=0,
-        )
-    if current < 1:
-        raise RuntimeError(f"CURRENT 가 {current} 다 — 어떤 커밋도 쓰지 않는 값")
-
-    outcome = stockcore.lake_read_bars(str(lake_root), market, timeframe, date_iso)
-    if outcome["quarantined"]:
-        raise RuntimeError(
-            f"generation {outcome['generation']} 에 격리된 파일이 있다 — 짧아진 스냅샷 위에 "
-            f"누적하면 그 행들이 사라진다: {outcome['quarantined']}"
-        )
-    committed_scheme = id_scheme_of(outcome["source_revisions"])
-    # 표기 항목이 없는 세대 = canonical 경로 이전에 쓰인 것 = raw. 기본값을 채우는 게
-    # 아니라 바이트에 대한 사실이다.
-    committed_scheme = ID_SCHEME_RAW if committed_scheme is None else committed_scheme
-    if committed_scheme != id_scheme:
-        raise RuntimeError(
-            f"generation {outcome['generation']} 은 {committed_scheme} instrument_id 를 담고 "
-            f"이번 실행은 {id_scheme} 로 쓴다 — 한 세대가 두 표기를 섞을 수 없다"
-        )
-    committed_lineage = set(outcome["source_revisions"])
-    committed_statuses = bar_coverage_of(outcome["source_revisions"]).statuses
-    traded = {str(row["instrument_id"]) for row in outcome["rows"] if int(row["ts_ns"]) == day_ts}
-    for instrument, status in sorted(statuses.items()):
-        if status == BAR_STATUS_NO_TRADE and instrument in traded:
-            raise BarConflictError(
-                f"{instrument} {date_iso} 는 체결 행이 이미 커밋돼 있는데 원천이 지금 체결 없음이라고 "
-                "한다 — 가격 없는 revision 은 bars.v1 로 쓸 수 없고 한쪽을 고르지 않는다"
-            )
-        if status == BAR_STATUS_MISSING and (
-            instrument in traded
-            or committed_statuses.get((timeframe, date_iso, instrument)) == BAR_STATUS_NO_TRADE
-        ):
-            del statuses[instrument]
-    merged = merge_with_committed(outcome["rows"], rows)
-    revised = list(merged.revised)
-    for row in rows:
-        instrument = str(row["instrument_id"])
-        if (
-            int(row["ts_ns"]) == day_ts
-            and instrument not in traded
-            and committed_statuses.get((timeframe, date_iso, instrument)) == BAR_STATUS_NO_TRADE
-        ):
-            revised.append(f"{instrument} {day_ts}: NO_TRADE → 체결 r{row['revision']}")
-    markers = sorted({*_markers(timeframe, date_iso, coverage, statuses), *extra_markers})
-    new_markers = set(markers) - committed_lineage
-    lineage = sorted(committed_lineage | set(revisions) | set(markers))
-    if merged.added_rows > 0 or new_markers:
-        expected_prev: int | None = current
-    elif set(revisions) <= committed_lineage:
-        expected_prev = current - 1
-    else:
-        expected_prev = None
-    return LakeSnapshot(
-        rows=merged.rows,
-        source_revisions=lineage,
-        carried_pit_rows=merged.carried_pit_rows,
-        added_rows=merged.added_rows,
-        expected_prev=expected_prev,
-        revised=sorted(revised),
+    out = call_kernel(
+        stockcore.bars_snapshot,
+        str(lake_root),
+        market,
+        timeframe,
+        date_iso,
+        rows,
+        list(revisions),
+        current,
+        day_ts=day_ts,
+        id_scheme=id_scheme,
+        coverage=coverage,
+        statuses=list((statuses or {}).items()),
+        extra_markers=list(extra_markers),
     )
-
-
-def _markers(
-    timeframe: str, date_iso: str, coverage: str | None, statuses: Mapping[str, str]
-) -> list[str]:
-    markers = [bar_status_marker(timeframe, date_iso, key, value) for key, value in statuses.items()]
-    if coverage is not None:
-        markers.append(coverage)
-    return sorted(markers)
+    return LakeSnapshot(
+        rows=out["rows"],
+        source_revisions=out["source_revisions"],
+        carried_pit_rows=out["carried_pit_rows"],
+        added_rows=out["added_rows"],
+        expected_prev=out["expected_prev"],
+        revised=out["revised"],
+    )
 
 
 def main(

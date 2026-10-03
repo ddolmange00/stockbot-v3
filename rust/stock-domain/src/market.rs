@@ -18,7 +18,7 @@ impl MarketId {
     /// account money is kept at.
     ///
     /// The lake stores each row at the smallest scale that is exact for it
-    /// (`python/stockbot_io/normalize/bars.py` `price_scale_of`,
+    /// (`stock_data::bars_ingest::rows::price_scale_of`,
     /// `stock-migrate` `MAX_PRICE_SCALE`), so one US instrument's rows arrive
     /// at scale 2 and another's at 4; a reader brings every row up to this
     /// scale with `Fixed::normalize_to` and never rounds one down

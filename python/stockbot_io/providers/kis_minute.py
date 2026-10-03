@@ -30,6 +30,10 @@
 두 시장 공통: `ts_ns` = 봉 시작의 그 시장 현지 시각(UTC ns), `pit_available_at_ns` = 그 쪽을 받은 시각.
 그날이 **끝까지** 받아졌을 때만(개장 전 라벨 또는 앞 날짜에 닿음) 그날을 돌려준다 — 반쪽 하루는 행이
 아니라 `incomplete` 다. 봉 기하가 틀린 행은 버리고 센다.
+
+여기 남는 것은 페이저(원천 호출)와 원문 파싱(`decimal_of`·`integer_of`)이다. 파싱된 값으로 봉을 만드는
+계산 — 거래량 0 · 0 이하 가격 · 봉 기하 · 거래대금 평균가 검사 · KR 누적 거래대금 차분 사슬 · 품질 · 가격
+scale/틱 — 은 Rust `stock_data::bars_ingest::minute`(`stockcore.kis_minute_day`, STR-25 S6)다.
 """
 
 from __future__ import annotations
@@ -37,15 +41,16 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
-from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
+
+import stockcore
 
 from ..normalize.bars import (
     QUALITY_DEGRADED,
     QUALITY_HEALTHY,
     NormalizeError,
-    bars_row,
+    call_kernel,
     decimal_of,
     integer_of,
 )
@@ -93,50 +98,58 @@ def _ns(day: date, hhmmss: str, tz: ZoneInfo) -> int:
     return int(local.timestamp()) * 1_000_000_000
 
 
-def _bar(
-    *,
-    symbol: str,
-    market: str,
-    ts_ns: int,
-    source: dict[str, Any],
-    fields: dict[str, str],
-    turnover: Decimal | None,
-    fetched_at_ns: int,
-    source_id: str,
-    where: str,
-    degraded: bool = False,
-) -> tuple[dict[str, Any] | None, str | None, bool]:
-    """행 하나 → (bars 행 또는 None, 버린 사유, DEGRADED 인가). 거래량 0 = 봉 아님(사유 없음)."""
-    prices = {
-        name: decimal_of(as_text(source.get(key)), f"{where} {key}") for name, key in fields.items() if name != "volume"
-    }
-    volume = integer_of(as_text(source.get(fields["volume"])), f"{where} {fields['volume']}")
-    if volume == 0:
-        return None, None, False
-    if volume < 0 or any(value <= 0 for value in prices.values()):
-        return None, f"{where}: 0 이하 가격·음수 거래량", False
-    low, high = prices["low"], prices["high"]
-    if not (low <= min(prices["open"], prices["close"]) and max(prices["open"], prices["close"]) <= high):
-        return None, f"{where}: 봉 기하(low {low} · high {high})", False
-    quality = QUALITY_HEALTHY
-    if turnover is not None:
-        average = turnover / volume
-        if turnover < 0 or not (low <= average <= high):
-            turnover = None
-    if turnover is None or degraded:
-        quality = QUALITY_DEGRADED
-    row = bars_row(
-        instrument_id=symbol,
-        market=market,
-        ts_ns=ts_ns,
-        prices=prices,
-        volume=volume,
-        turnover=turnover,
-        pit_available_at_ns=fetched_at_ns,
-        quality=quality,
-        source_id=source_id,
-    )
-    return row, None, quality == QUALITY_DEGRADED
+#: 원문 필드 이름 — open·high·low·close·volume 순(파싱 순서 = 원본 오류 메시지 순서).
+KR_FIELDS = ("stck_oprc", "stck_hgpr", "stck_lwpr", "stck_prpr", "cntg_vol")
+US_FIELDS = ("open", "high", "low", "last", "evol")
+
+
+def _amount(text: str, what: str) -> tuple[str, str | None]:
+    """거래대금 원문 → 커널 입력(`("ok", str(Decimal) | None)` · `("err", NormalizeError 문구)`)."""
+    try:
+        return ("ok", str(decimal_of(text, what)) if text else None)
+    except NormalizeError as exc:
+        return ("err", str(exc))
+
+
+def _fields(source: dict[str, Any], keys: tuple[str, ...], where: str) -> tuple[str, Any]:
+    """시·고·저·종·거래량 원문 → 커널 입력. 파싱이 실패한 첫 칸의 문구가 그 행의 사유다."""
+    try:
+        prices = [str(decimal_of(as_text(source.get(key)), f"{where} {key}")) for key in keys[:4]]
+        volume = integer_of(as_text(source.get(keys[4])), f"{where} {keys[4]}")
+    except NormalizeError as exc:
+        return ("err", str(exc))
+    return ("ok", (prices, volume))
+
+
+def _assemble(
+    out: MinuteDay, records: list[tuple[Any, ...]], *, symbol: str, market: str, source_id: str, cumulative: bool
+) -> list[int]:
+    """파싱된 기록 → `out` 의 행·버린 사유·DEGRADED 수. 행이 된 기록의 위치를 돌려준다."""
+    built = call_kernel(stockcore.kis_minute_day, records, cumulative)
+    used = []
+    for record, ts_ns, prices, scale, volume, turnover, pit, degraded in built["bars"]:
+        out.rows.append(
+            {
+                "instrument_id": symbol,
+                "market": market,
+                "ts_ns": ts_ns,
+                "open": prices[0],
+                "high": prices[1],
+                "low": prices[2],
+                "close": prices[3],
+                "price_scale": scale,
+                "volume": volume,
+                "turnover": turnover,
+                "pit_available_at_ns": pit,
+                "quality": QUALITY_DEGRADED if degraded else QUALITY_HEALTHY,
+                "source_id": source_id,
+                "revision": 0,
+            }
+        )
+        used.append(record)
+    out.dropped.extend(built["dropped"])
+    out.degraded += built["degraded"]
+    return used
 
 
 class KisMinuteHistory:
@@ -194,41 +207,20 @@ class KisMinuteHistory:
             anchor = (datetime.strptime(labels[0], "%H%M%S") - timedelta(minutes=1)).strftime("%H%M%S")
         if not out.complete:
             return out
-        previous_acml: Decimal | None = Decimal(0)
+        records = []
         for label in sorted(collected):
             row, payload = collected[label]
             where = f"{symbol} {ymd} {label}"
-            acml_text = as_text(row.get("acml_tr_pbmn"))
-            try:
-                acml = decimal_of(acml_text, f"{where} acml_tr_pbmn") if acml_text else None
-                turnover = acml - previous_acml if acml is not None and previous_acml is not None else None
-                bar, reason, degraded = _bar(
-                    symbol=symbol,
-                    market="KR",
-                    ts_ns=_ns(day, label, KR_TZ),
-                    source=row,
-                    fields={
-                        "open": "stck_oprc",
-                        "high": "stck_hgpr",
-                        "low": "stck_lwpr",
-                        "close": "stck_prpr",
-                        "volume": "cntg_vol",
-                    },
-                    turnover=turnover,
-                    fetched_at_ns=payload.fetched_at_ns,
-                    source_id=KR_SOURCE,
-                    where=where,
+            records.append(
+                (
+                    where,
+                    _ns(day, label, KR_TZ),
+                    payload.fetched_at_ns,
+                    _amount(as_text(row.get("acml_tr_pbmn")), f"{where} acml_tr_pbmn"),
+                    _fields(row, KR_FIELDS, where),
                 )
-            except NormalizeError as exc:
-                out.dropped.append(str(exc))
-                previous_acml = None
-                continue
-            previous_acml = acml
-            if reason:
-                out.dropped.append(reason)
-            if bar is not None:
-                out.rows.append(bar)
-                out.degraded += degraded
+            )
+        _assemble(out, records, symbol=symbol, market="KR", source_id=KR_SOURCE, cumulative=True)
         return out
 
     # ── 해외 ─────────────────────────────────────────────────────────────
@@ -281,33 +273,25 @@ class KisMinuteHistory:
             )
             used: set[str] = set()
             if result.complete:
+                records = []
+                payloads = []
                 for (row_ymd, hms), (row, payload) in sorted(rows_by_key.items()):
                     if row_ymd != ymd or not (US_REGULAR_OPEN <= hms < US_REGULAR_CLOSE):
                         continue
                     where = f"{excd}:{symbol} {ymd} {hms}"
-                    try:
-                        amount = as_text(row.get("eamt"))
-                        bar, reason, degraded = _bar(
-                            symbol=symbol,
-                            market="US",
-                            ts_ns=_ns(day, hms, US_TZ),
-                            source=row,
-                            fields={"open": "open", "high": "high", "low": "low", "close": "last", "volume": "evol"},
-                            turnover=decimal_of(amount, f"{where} eamt") if amount else None,
-                            fetched_at_ns=payload.fetched_at_ns,
-                            source_id=US_SOURCE,
-                            where=where,
-                            degraded=True,  # 통합 거래량이 아니다(모듈 설명)
+                    records.append(
+                        (
+                            where,
+                            _ns(day, hms, US_TZ),
+                            payload.fetched_at_ns,
+                            _amount(as_text(row.get("eamt")), f"{where} eamt"),
+                            _fields(row, US_FIELDS, where),
                         )
-                    except NormalizeError as exc:
-                        result.dropped.append(str(exc))
-                        continue
-                    if reason:
-                        result.dropped.append(reason)
-                    if bar is not None:
-                        result.rows.append(bar)
-                        result.degraded += degraded
-                        used.add(payload.sha256)
+                    )
+                    payloads.append(payload)
+                # 통합 거래량이 아니다(모듈 설명) — 커널이 US 봉을 전부 DEGRADED 로 둔다.
+                for index in _assemble(result, records, symbol=symbol, market="US", source_id=US_SOURCE, cumulative=False):
+                    used.add(payloads[index].sha256)
             result.lineage = [
                 source_revision(US_SOURCE, day.isoformat(), payload) for payload in pages if payload.sha256 in used
             ]

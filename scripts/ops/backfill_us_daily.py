@@ -92,6 +92,7 @@ from stockbot_io.normalize.bars import (  # noqa: E402
     BarConflictError,
     NormalizeError,
     bar_status_marker,
+    call_kernel,
     coverage_marker,
     listed_scope,
     session_open_ns,
@@ -294,24 +295,18 @@ def save_progress(path: Path, symbols: Mapping[str, str], *, end: date, sessions
 def other_source_last(
     lake_root: Path, partitions: Mapping[str, list[date]]
 ) -> dict[str, int]:
-    """종목 → 우리 원천이 아닌 행의 가장 늦은 `ts_ns`(창의 월 파티션만). 파티션마다 한 번 읽는다."""
-    last: dict[str, int] = {}
-    for partition in sorted(partitions):
-        if stockcore.lake_current_generation(str(lake_root), ingest_bars.DATASET, partition) is None:
-            continue
-        outcome = stockcore.lake_read_bars(
-            str(lake_root), MARKET, TIMEFRAME, partitions[partition][0].isoformat()
-        )
-        if outcome["quarantined"]:
-            raise RuntimeError(f"{partition} 에 격리된 파일이 있다: {outcome['quarantined']}")
-        for row in outcome["rows"]:
-            if row["source_id"] == PROVIDER_ID:
-                continue
-            instrument = str(row["instrument_id"])
-            ts = int(row["ts_ns"])
-            if ts > last.get(instrument, -1):
-                last[instrument] = ts
-    return last
+    """종목 → 우리 원천이 아닌 행의 가장 늦은 `ts_ns`(창의 월 파티션만). 파티션마다 한 번 읽는다.
+
+    읽기와 집계는 Rust 다(`stock_data::bars_ingest::scan`) — 창의 월 파티션 전부(종목 수천 × 거래일)를
+    파이썬 dict 로 읽지 않는다."""
+    return call_kernel(
+        stockcore.bars_last_ts_of_other_sources,
+        str(lake_root),
+        MARKET,
+        TIMEFRAME,
+        [partitions[partition][0].isoformat() for partition in sorted(partitions)],
+        PROVIDER_ID,
+    )
 
 
 # ── 한 청크 ───────────────────────────────────────────────────────────────
@@ -597,11 +592,8 @@ def main(
                 )
                 held: dict[tuple[str, int], str] = {}
                 if current is not None:
-                    outcome = stockcore.lake_read_bars(
-                        str(lake_root), MARKET, TIMEFRAME, days[0].isoformat()
-                    )
-                    for row in outcome["rows"]:
-                        held[(str(row["instrument_id"]), int(row["ts_ns"]))] = str(row["source_id"])
+                    # (종목, ts) → 원천 — 파티션 행을 dict 로 읽지 않고 Rust 가 이 맵만 만든다.
+                    held = stockcore.bars_bar_sources(str(lake_root), MARKET, TIMEFRAME, days[0].isoformat())
             except (RuntimeError, ValueError) as exc:
                 results.append(finish(partition, chunk_no, exit_code=EXIT_LAKE, error=f"lake 읽기: {exc}"))
                 return False

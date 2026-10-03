@@ -27,215 +27,37 @@
 잔여(알고 있는 한계): 가격제한폭 안의 작은 기준가 조정(소규모 유상증자 등)이 창 **안쪽**에서 일어난 종목은 거르지
 못한다 — 원가 이력에 그 조정만큼의 계단이 남는다. 수정 계수 계층(DAT-13) 전까지의 한계다.
 
+계산(이력 읽기·창 판정·종목 자격·셈·사유 문구)은 Rust `stock_data::kr_derive::highs_lows`
+(`stockcore.kr_highs_lows`, STR-25 S6)다 — lake 월 파티션도 Rust 가 직접 읽어 1년치 보드 행이 파이썬 dict 로
+오가지 않는다. 여기 남는 것은 거래소 달력(행의 `ts_ns` = 그날 개장)과 `features` 행 표기다.
+
 판단 권한 0: 개수만 만든다(점수화는 `kr_fear_greed`).
 """
 
 from __future__ import annotations
 
-import math
-from bisect import bisect_left
-from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
-from datetime import date, timedelta
-from itertools import pairwise
+from collections.abc import Mapping
 from pathlib import Path
 
 import stockcore
 
-from ..normalize.bars import COVERAGE_SCOPE_ALL, bar_coverage_of, session_open_ns
+from ..normalize.bars import call_kernel, session_open_ns
 from ..normalize.features import NormalizedFeatures, feature_row
 from ..providers.kr.krx_market_context import BoardQuote
 
-MARKET = "KR"
-TIMEFRAME = "D1"
-DATASET = "bars"
-HIGH_ID = "kr_breadth_kospi_high52w_close"
-LOW_ID = "kr_breadth_kospi_low52w_close"
+#: 이름·창·자격 상수는 커널(`stock_data::kr_derive::highs_lows`)의 것이다.
+_KERNEL = stockcore.kr_highs_lows_constants()
+MARKET: str = _KERNEL["market"]
+HIGH_ID: str = _KERNEL["high_id"]
+LOW_ID: str = _KERNEL["low_id"]
 #: 보드 전체를 수집한 원천(`providers.kr.krx_daily.PROVIDER_ID`) — 그 원천의 ALL 표지만 "그날 보드 전체"다.
-BOARD_SOURCE = "krx_openapi"
+BOARD_SOURCE: str = _KERNEL["board_source"]
 #: 52주 = 364일(D 제외).
-WINDOW_DAYS = 364
-#: lake 첫 거래일이 창 시작보다 이만큼 늦어도 창을 덮은 것으로 본다(창 시작이 연휴·주말일 수 있다).
-REACH_DAYS = 7
+WINDOW_DAYS: int = _KERNEL["window_days"]
 #: 종목 창 봉 수 ÷ 창 거래일의 하한.
-MIN_SHARE = 0.9
+MIN_SHARE: float = _KERNEL["min_share"]
 #: KRX 유가증권 가격제한폭(2015-06-15 부터 ±30%).
-PRICE_LIMIT = 0.30
-#: 제한폭 비교의 부동소수 여유(가격은 원 단위 정수라 비는 정확하다).
-RATIO_SLACK = 1e-9
-_EPOCH = date(1970, 1, 1).toordinal()
-_KST_S = 9 * 3600
-_NS = 1_000_000_000
-
-
-def _ordinal(ts_ns: int) -> int:
-    """봉 라벨(그 거래일 개장 시각, UTC ns) → 한국 날짜의 ordinal."""
-    return (ts_ns // _NS + _KST_S) // 86_400 + _EPOCH
-
-
-@dataclass
-class _Series:
-    """한 종목의 일봉(날짜 오름차순) + 이웃 봉 사이 제한폭 초과의 누적 수."""
-
-    days: list[int]
-    highs: list[float]
-    lows: list[float]
-    closes: list[float]
-    #: ``jumps[j]`` = 봉 1..j 중 앞 봉 대비 종가 비가 제한폭 밖인 수(``jumps[0]`` = 0).
-    jumps: list[int]
-
-
-@dataclass
-class BarsHistory:
-    """lake `bars` KR D1 에서 읽은 것 — 거래일 · 보드 전체 수집일 · 필요한 종목의 봉."""
-
-    trading: set[int] = field(default_factory=set)
-    covered: set[int] = field(default_factory=set)
-    series: dict[str, _Series] = field(default_factory=dict)
-    partitions: int = 0
-
-
-def _month_starts(start: date, end: date) -> list[date]:
-    out = []
-    at = date(start.year, start.month, 1)
-    while at <= end:
-        out.append(at)
-        at = date(at.year + (at.month == 12), at.month % 12 + 1, 1)
-    return out
-
-
-def _partition(date_iso: str) -> str:
-    domain = stockcore.bars_partition(MARKET, TIMEFRAME, date_iso)
-    prefix = f"lake/canonical/{DATASET}/"
-    if not domain.startswith(prefix):
-        raise RuntimeError(f"bars 파티션 경로가 {prefix} 로 시작하지 않는다: {domain}")
-    return domain[len(prefix) :]
-
-
-def load_history(lake_root: Path, start: date, end: date, wanted: set[str]) -> BarsHistory:
-    """`start`~`end`(한국 날짜, 둘 다 포함)를 덮는 월 파티션을 하나씩 읽는다. 격리된 파일이 있으면 그 달의 이력을
-    믿을 수 없어 오류다(짧아진 이력으로 세면 신고가·신저가가 부풀어 보인다)."""
-    history = BarsHistory()
-    raw: dict[str, dict[int, tuple[int, float, float, float]]] = {}
-    lo, hi = start.toordinal(), end.toordinal()
-    for first in _month_starts(start, end):
-        date_iso = first.isoformat()
-        partition = _partition(date_iso)
-        if stockcore.lake_current_generation(str(lake_root), DATASET, partition) is None:
-            continue
-        outcome = stockcore.lake_read_bars(str(lake_root), MARKET, TIMEFRAME, date_iso)
-        if outcome["quarantined"]:
-            raise RuntimeError(
-                f"bars {partition} generation {outcome['generation']} 에 격리된 파일이 있다 — "
-                "짧아진 이력으로 52주 비교를 하지 않는다"
-            )
-        history.partitions += 1
-        coverage = bar_coverage_of(outcome["source_revisions"])
-        for (timeframe, day_iso), sources in coverage.coverage.items():
-            if timeframe == TIMEFRAME and (BOARD_SOURCE, COVERAGE_SCOPE_ALL) in sources:
-                history.covered.add(date.fromisoformat(day_iso).toordinal())
-        for row in outcome["rows"]:
-            day = _ordinal(int(row["ts_ns"]))
-            if not lo <= day <= hi:
-                continue
-            history.trading.add(day)
-            symbol = str(row["instrument_id"])
-            if symbol not in wanted:
-                continue
-            scale = 10 ** int(row["price_scale"])
-            revision = int(row["revision"])
-            points = raw.setdefault(symbol, {})
-            held = points.get(day)
-            if held is None or revision > held[0]:
-                points[day] = (
-                    revision,
-                    int(row["high"]) / scale,
-                    int(row["low"]) / scale,
-                    int(row["close"]) / scale,
-                )
-        del outcome
-    low_ratio, high_ratio = 1.0 - PRICE_LIMIT - RATIO_SLACK, 1.0 + PRICE_LIMIT + RATIO_SLACK
-    for symbol, points in raw.items():
-        days = sorted(points)
-        closes = [points[d][3] for d in days]
-        jumps = [0]
-        for previous, current in pairwise(closes):
-            ratio = current / previous if previous > 0 else math.inf
-            jumps.append(jumps[-1] + (not low_ratio <= ratio <= high_ratio))
-        history.series[symbol] = _Series(
-            days=days,
-            highs=[points[d][1] for d in days],
-            lows=[points[d][2] for d in days],
-            closes=closes,
-            jumps=jumps,
-        )
-    return history
-
-
-@dataclass(frozen=True)
-class DayCount:
-    """한 거래일의 셈."""
-
-    highs: int
-    lows: int
-    counted: int
-    short: int
-    jumped: int
-    rebased: int
-    window_sessions: int
-
-
-def count_day(
-    day: date, quotes: Iterable[BoardQuote], history: BarsHistory, board_days: set[int]
-) -> tuple[DayCount | None, str]:
-    """(셈, 사유). 창이 조건을 못 채우면 셈 없이 사유만."""
-    d = day.toordinal()
-    start = d - WINDOW_DAYS
-    sessions = sorted(x for x in history.trading | board_days if start <= x < d)
-    if not sessions:
-        return None, f"{day}: 52주 창 안 거래일이 lake 에 없다"
-    uncovered = [x for x in sessions if x not in history.covered]
-    if uncovered:
-        return None, (
-            f"{day}: 52주 창 거래일 {len(sessions)}일 중 KRX 보드 전체 수집이 없는 날 {len(uncovered)}일"
-            f"({date.fromordinal(uncovered[0])}~{date.fromordinal(uncovered[-1])}) — bars 보드 백필"
-            "(`scripts/ops/backfill_krx_board.py`)·매일 적재 뒤 다음 실행이 다시 본다"
-        )
-    known = min(history.trading | board_days)
-    if known > start + REACH_DAYS:
-        return None, (
-            f"{day}: lake bars 이력이 52주 창을 덮지 않는다(첫 거래일 {date.fromordinal(known)}"
-            f" > 창 시작 {date.fromordinal(start)})"
-        )
-    need = math.ceil(MIN_SHARE * len(sessions))
-    highs = lows = counted = short = jumped = rebased = 0
-    for quote in quotes:
-        series = history.series.get(quote.symbol)
-        if series is None:
-            short += 1
-            continue
-        i0 = bisect_left(series.days, start)
-        i1 = bisect_left(series.days, d)
-        if i1 - i0 < need:
-            short += 1
-            continue
-        if series.jumps[i1 - 1] - series.jumps[i0] > 0:
-            jumped += 1
-            continue
-        last = series.closes[i1 - 1]
-        base = float(quote.close - quote.change)
-        if abs(base - last) > 1e-6 * max(1.0, abs(last)):
-            rebased += 1
-            continue
-        counted += 1
-        if float(quote.high) > max(series.highs[i0:i1]):
-            highs += 1
-        if float(quote.low) < min(series.lows[i0:i1]):
-            lows += 1
-    return (
-        DayCount(highs, lows, counted, short, jumped, rebased, len(sessions)),
-        "",
-    )
+PRICE_LIMIT: float = _KERNEL["price_limit"]
 
 
 def derive_rows(
@@ -244,31 +66,21 @@ def derive_rows(
     """거래일(`YYYY-MM-DD`) → 그날 KOSPI 보드 → 신고가·신저가 행. 행의 ``available_at_ns`` = 지금(산출 시각 — 이력을
     읽은 순간이 값이 알려진 순간이다)."""
     report = NormalizedFeatures()
-    days = sorted(quotes_by_day)
-    if not days:
-        return report
-    first, last = date.fromisoformat(days[0]), date.fromisoformat(days[-1])
-    wanted = {quote.symbol for quotes in quotes_by_day.values() for quote in quotes}
-    history = load_history(
-        lake_root, first - timedelta(days=WINDOW_DAYS), last - timedelta(days=1), wanted
+    events = call_kernel(
+        stockcore.kr_highs_lows,
+        str(lake_root),
+        {
+            day: [(q.symbol, str(q.high), str(q.low), str(q.close), str(q.change)) for q in quotes]
+            for day, quotes in quotes_by_day.items()
+        },
     )
-    board_days = {date.fromisoformat(day).toordinal() for day in days if quotes_by_day[day]}
-    for day_iso in days:
-        quotes = quotes_by_day[day_iso]
-        if not quotes:
+    for event in events:
+        if event[0] == "skip":
+            report.skipped.append(event[1])
             continue
-        counted, reason = count_day(date.fromisoformat(day_iso), quotes, history, board_days)
-        if counted is None:
-            report.skipped.append(f"{HIGH_ID}·{LOW_ID} {reason}")
-            continue
-        if not counted.counted:
-            report.skipped.append(
-                f"{HIGH_ID}·{LOW_ID} {day_iso}: 셀 수 있는 종목 0개(이력 부족 {counted.short} · 가격 불연속"
-                f" {counted.jumped} · 기준가 불일치 {counted.rebased}) — 행 없음"
-            )
-            continue
+        _kind, day_iso, highs, lows, counted, note = event
         at = session_open_ns(MARKET, day_iso)
-        for feature_id, value in ((HIGH_ID, counted.highs), (LOW_ID, counted.lows)):
+        for feature_id, value in ((HIGH_ID, highs), (LOW_ID, lows)):
             report.rows.append(
                 feature_row(
                     MARKET,
@@ -278,16 +90,11 @@ def derive_rows(
                     kind="QTY",
                     raw=value,
                     scale=0,
-                    sample_n=counted.counted,
+                    sample_n=counted,
                 )
             )
-        excluded = counted.short + counted.jumped + counted.rebased
-        if excluded:
-            report.skipped.append(
-                f"{HIGH_ID}·{LOW_ID} {day_iso}: 보드 {counted.counted + excluded}종목 중 {excluded}종목은 세지 않음"
-                f"(52주 이력 {WINDOW_DAYS}일 창 거래일 {counted.window_sessions}일의 90% 미만 {counted.short} ·"
-                f" 가격제한폭 밖 불연속 {counted.jumped} · 기준가 ≠ 이력 마지막 종가 {counted.rebased})"
-            )
+        if note:
+            report.skipped.append(note)
     return report
 
 
@@ -298,9 +105,5 @@ __all__ = [
     "MIN_SHARE",
     "PRICE_LIMIT",
     "WINDOW_DAYS",
-    "BarsHistory",
-    "DayCount",
-    "count_day",
     "derive_rows",
-    "load_history",
 ]
