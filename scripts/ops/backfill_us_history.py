@@ -26,9 +26,11 @@ Tiingo 무료         종목당 **1 호출**에 전 이력         시간 50 · 
    `bars_bar_sources`). Tiingo 행은 그보다 **앞 세션만** 쓴다 — 이관분 수정주가·KIS 원가 이력 사이를 원가로 메우지 않는다(한
    시계열에 기준을 섞지 않는 `backfill_us_daily.py` 규칙의 앞쪽 판). 이음매(원가 → 이관분)는 DAT-13 계층이 계수로 설명한다.
 2. **파리티 게이트**(`docs/research/2026-09-19-data-plane/providers-backup.md` §3 "일치율 < 99 % 면 폴백 사용 금지"): 같은 응답의
-   `--parity-period` 달 종가를 lake 의 KIS 원가(`kis_overseas_dailyprice`) 종가와 대조한다. 공유 세션 ``PARITY_MIN_SHARED`` 이상 ·
-   ``PARITY_TOLERANCE`` 안 일치율 ``PARITY_MIN_AGREEMENT`` 이상이어야 그 종목을 쓴다. 공유 세션이 없으면 미검증 — 쓰지 않는다
-   (`--allow-unverified` 면 쓰고 manifest 에 남긴다).
+   `--parity-period` 달부터 이번 달까지의 종가를 lake 의 KIS 원가(`kis_overseas_dailyprice`) 종가와 대조한다. 공유 세션
+   ``PARITY_MIN_SHARED`` 이상 · ``PARITY_TOLERANCE`` 안 일치율 ``PARITY_MIN_AGREEMENT`` 이상이어야 그 종목을 쓴다. 공유 세션이 없으면
+   미검증 — 쓰지 않는다(`--allow-unverified` 면 쓰고 manifest 에 남긴다). 공유 세션이 있으나 ``PARITY_MIN_SHARED`` 미만이면
+   ``parity-insufficient`` — 끝난 것으로 치지 않고 다음 실행이 다시 대조한다(2026-10-04 첫 실행: 러너 종목은 이관 수정주가
+   시계열이 09-21 무렵까지 있고 아틀라스 원가 행은 그 뒤에만 있어 9월 공유 세션이 4~9 — 34종목이 "실패"로 끝났었다).
 3. 쓴 날마다 ``coverage:D1:<날>:tiingo_eod:LISTED:<n>:<sha16>``(그날 이력이 덮은 종목) · 덮은 범위 안의 거래일에 행이 없으면
    ``bar-status:…:MISSING``. 월 파티션마다 한 커밋(`ingest_bars.snapshot_for_commit` → Rust 커밋 계획 · CAS · 계보 합집합).
    잠금 = ``<state-dir>/ingest_daily.US.lock``(커밋하는 동안).
@@ -108,6 +110,7 @@ EXIT_PROVIDER = ingest_bars.EXIT_PROVIDER
 EXIT_LAKE = ingest_bars.EXIT_LAKE
 EXIT_PARTIAL = ingest_bars.EXIT_PARTIAL
 _SEVERITY = {EXIT_LAKE: 3, EXIT_PROVIDER: 2, EXIT_PARTIAL: 1, EXIT_OK: 0}
+#: ``parity-insufficient`` 는 여기 없다 — KIS 원가 세션이 쌓이면 다음 실행이 다시 대조한다.
 DONE_STATUSES = ("ok", "nothing-before", "parity-failed", "unverified", "empty")
 
 
@@ -129,7 +132,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--parity-period",
         default=None,
-        help="KIS 원가와 대조할 달 YYYY-MM(기본 = 지난달 — 러너 유니버스의 KIS 원가는 매일 적재가 쌓는 최근 달에 있다)",
+        help="KIS 원가와 대조를 시작할 달 YYYY-MM — 그 달부터 이번 달까지(기본 = 지난달 — 러너 유니버스의 KIS 원가는 매일 적재가 쌓는 최근 달에 있다)",
     )
     parser.add_argument("--allow-unverified", action="store_true", help="파리티 미검증 종목도 쓴다")
     parser.add_argument(
@@ -183,16 +186,32 @@ def earliest_bars(lake_root: Path, symbols: Iterable[str]) -> dict[str, int]:
     return out
 
 
+def parity_months(first: str, last: str) -> list[str]:
+    """``first`` 달부터 ``last`` 달까지(둘 다 YYYY-MM, 포함)."""
+    year, month = (int(x) for x in first.split("-"))
+    out: list[str] = []
+    while f"{year:04d}-{month:02d}" <= last:
+        out.append(f"{year:04d}-{month:02d}")
+        year, month = (year + 1, 1) if month == 12 else (year, month + 1)
+    return out
+
+
 def kis_raw_closes(
-    lake_root: Path, month: str, symbols: Iterable[str]
+    lake_root: Path, months: Iterable[str], symbols: Iterable[str]
 ) -> dict[str, dict[int, Decimal]]:
-    """파리티 대조 재료: 그 달의 KIS 원가 종가(종목 → ts → 종가, 마지막 revision)."""
+    """파리티 대조 재료: 그 달들의 KIS 원가 종가(종목 → ts → 종가, 마지막 revision). 커밋 안 된 달은 건너뛴다."""
     wanted = set(symbols)
-    outcome = stockcore.lake_read_bars(str(lake_root), MARKET, TIMEFRAME, f"{month}-01")
-    if outcome["quarantined"]:
-        raise RuntimeError(f"{month}: 격리된 파일 {outcome['quarantined']}")
+    committed = set(committed_months(lake_root))
+    rows: list = []
+    for month in months:
+        if month not in committed:
+            continue
+        outcome = stockcore.lake_read_bars(str(lake_root), MARKET, TIMEFRAME, f"{month}-01")
+        if outcome["quarantined"]:
+            raise RuntimeError(f"{month}: 격리된 파일 {outcome['quarantined']}")
+        rows.extend(outcome["rows"])
     best: dict[tuple[str, int], tuple[int, Decimal]] = {}
-    for row in outcome["rows"]:
+    for row in rows:
         if row["source_id"] != KIS_RAW_SOURCE or row["instrument_id"] not in wanted:
             continue
         key = (str(row["instrument_id"]), int(row["ts_ns"]))
@@ -322,7 +341,9 @@ def main(
     )
     try:
         earliest = earliest_bars(lake_root, todo)
-        kis = kis_raw_closes(lake_root, args.parity_period, todo)
+        kis = kis_raw_closes(
+            lake_root, parity_months(args.parity_period, today_ny.strftime("%Y-%m")), todo
+        )
     except (RuntimeError, ValueError) as exc:
         log(f"[us_history] lake 를 읽지 못했다: {exc}")
         return EXIT_LAKE
@@ -363,7 +384,13 @@ def main(
                 f" {agree}/{shared} · 거부 {len(history.rejected)} · 분할·배당 표시 {len(history.actions)}"
             )
             if not verified and not (args.allow_unverified and shared == 0):
-                pending.statuses[symbol] = "parity-failed" if shared else "unverified"
+                pending.statuses[symbol] = (
+                    "unverified"
+                    if not shared
+                    else "parity-insufficient"
+                    if shared < PARITY_MIN_SHARED
+                    else "parity-failed"
+                )
                 pending.notes.append(f"{note} — 쓰지 않음({pending.statuses[symbol]})")
                 log(f"[us_history] {pending.notes[-1]}")
                 continue

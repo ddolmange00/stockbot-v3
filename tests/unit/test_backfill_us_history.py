@@ -179,3 +179,56 @@ def test_a_non_tiingo_key_name_is_refused(tmp_path: Path) -> None:
     seen: list[str] = []
     assert run(tmp_path, seen, "--api-key-env", "KIS_QUOTE_APP_SECRET") == backfill.EXIT_USAGE
     assert seen == []
+
+
+FEB_DAYS = [date(2025, 2, d) for d in (3, 4, 5, 6, 7, 10)]
+
+
+def test_parity_reads_from_the_parity_month_to_now_and_a_short_overlap_is_retried(
+    tmp_path: Path,
+) -> None:
+    # 2026-10-04 첫 실행: 러너 종목은 이관 수정주가가 09-21 무렵까지라 9월 원가 세션이 4~9 — 34종목이
+    # "parity-failed"(끝남)로 남았다. 대조는 대조 달부터 이번 달까지 읽고, 공유 세션 부족은 다시 시도한다.
+    lake = tmp_path / "lake" / "canonical"
+    jan = PARITY_DAYS[:6]
+    stockcore.lake_commit_bars(
+        str(lake), "US", "D1", "2025-01-02",
+        [row(s, d, 100 + i, "kis_overseas_dailyprice") for s in ("SPLIT", "FEW") for i, d in enumerate(jan)],
+        writer_id="test", source_revisions=["kis:test", "id-scheme:raw"], expected_prev=0,
+    )  # fmt: skip
+    stockcore.lake_commit_bars(
+        str(lake), "US", "D1", "2025-02-03",
+        [row("SPLIT", d, 200 + i, "kis_overseas_dailyprice") for i, d in enumerate(FEB_DAYS)],
+        writer_id="test", source_revisions=["kis:test", "id-scheme:raw"], expected_prev=0,
+    )  # fmt: skip
+    closes = {**{d: 100 + i for i, d in enumerate(jan)}, **{d: 200 + i for i, d in enumerate(FEB_DAYS)}}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.path.split("/")[-2].upper())
+        body = [{"date": "2022-07-27T00:00:00.000Z", "open": 9, "high": 9, "low": 9, "close": 9,
+                 "volume": 1, "adjClose": 9, "divCash": 0.0, "splitFactor": 1.0}]  # fmt: skip
+        body += [
+            {"date": f"{d.isoformat()}T00:00:00.000Z", "open": c, "high": c, "low": c, "close": c,
+             "volume": 1, "adjClose": c, "divCash": 0.0, "splitFactor": 1.0}
+            for d, c in sorted(closes.items())
+        ]  # fmt: skip
+        return httpx.Response(200, json=body)
+
+    def go() -> int:
+        argv = [
+            "--lake-root", str(lake), "--state-dir", str(tmp_path / "state"), "--api-key-env", "TIINGO_TEST_KEY",
+            "--from", "2022-07-25", "--no-gc", "--parity-period", "2025-01", "--pause-seconds", "0",
+            "--symbols", "SPLIT,FEW",
+        ]  # fmt: skip
+        with httpx.Client(transport=httpx.MockTransport(handler)) as http:
+            return backfill.main(argv, client=http, now_ns=lambda: NOW,
+                                 environ={"TIINGO_TEST_KEY": "fictional-tiingo"}, sleep=lambda _s: None)  # fmt: skip
+
+    seen: list[str] = []
+    assert go() == backfill.EXIT_OK
+    july = stockcore.lake_read_bars(str(lake), "US", "D1", "2022-07-01")
+    # SPLIT: 1월 6 + 2월 6 = 12 공유 세션 → 통과해 씀. FEW: 6 공유 → 부족, 쓰지 않음.
+    assert {r["instrument_id"] for r in july["rows"]} == {"SPLIT"}
+    seen.clear()
+    assert go() == backfill.EXIT_OK
+    assert seen == ["FEW"]  # 부족은 끝난 것이 아니다 — 다음 실행이 다시 대조한다
