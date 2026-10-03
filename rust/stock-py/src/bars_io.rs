@@ -433,7 +433,11 @@ fn slots_of_batches(batches: &[RecordBatch]) -> PyResult<Vec<RowSlot>> {
     Ok(out)
 }
 
-pub(crate) fn bars_partition_of(market: MarketId, timeframe: Timeframe, date_iso: &str) -> PyResult<String> {
+pub(crate) fn bars_partition_of(
+    market: MarketId,
+    timeframe: Timeframe,
+    date_iso: &str,
+) -> PyResult<String> {
     let domain = domain_lake::bars_partition(market, timeframe, date_iso)
         .map_err(|err| PyValueError::new_err(err.to_string()))?;
     layout::from_domain_partition(DATASET, &domain).map_err(lake_err)

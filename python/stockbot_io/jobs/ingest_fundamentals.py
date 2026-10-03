@@ -36,8 +36,6 @@ from ..providers.base import ProviderError, RawRequest
 from ..providers.kr.dart_fundamentals import (
     PERIODS,
     DartFundamentalsProvider,
-    fact_id,
-    logical_key,
 )
 
 DATASET = "fundamentals"
@@ -63,45 +61,15 @@ def merge_rows(
     existing: list[dict[str, Any]],
     incoming: list[dict[str, Any]],
 ) -> tuple[list[dict[str, Any]], int]:
-    """Keep immutable history; replay carries receipt time, corrections append."""
-    merged = list(existing)
-    by_key: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
-    for row in existing:
-        by_key.setdefault(logical_key(row), []).append(row)
-    added = 0
-    ignored = {"fact_id", "ingested_at_ns", "revision", "supersedes"}
-    for source in incoming:
-        history = by_key.get(logical_key(source), [])
-        same_source = [
-            row for row in history if row["source_revision"] == source["source_revision"]
-        ]
-        if same_source:
-            previous = same_source[0]
-            if any(previous[key] != value for key, value in source.items() if key not in ignored):
-                raise RuntimeError("immutable DART source revision has conflicting content")
-            continue
-        row = dict(source)
-        if history:
-            previous = max(history, key=lambda item: item["revision"])
-            if row["available_date"] < previous["available_date"]:
-                raise RuntimeError("older filing cannot supersede a newer filing")
-            row["revision"] = previous["revision"] + 1
-            row["supersedes"] = previous["fact_id"]
-            row["fact_id"] = fact_id(row)
-        merged.append(row)
-        by_key.setdefault(logical_key(row), []).append(row)
-        added += 1
-    merged.sort(
-        key=lambda row: (
-            row["instrument_id"],
-            row["fiscal_end"],
-            row["metric_id"],
-            row["source_id"],
-            row["revision"],
-            row["fact_id"],
-        )
-    )
-    return merged, added
+    """Keep immutable history; replay carries receipt time, corrections append.
+
+    Rust ``stock_data::rows_merge::fundamentals`` (``stockcore.fundamentals_merge``, CLEAN-4): a replayed
+    source revision must match, a later filing is the next revision with ``fact_id`` rehashed
+    (``dart_fundamentals.fact_id``'s canonical JSON), an earlier one is refused. Parity =
+    ``rust/stock-data/tests/golden_rows_merge.rs``.
+    """
+    out = stockcore.fundamentals_merge(existing, incoming)
+    return out["snapshot"], out["added"]
 
 
 def main(

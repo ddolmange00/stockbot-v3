@@ -26,7 +26,7 @@ use stock_data::bars_ingest::panel::{
     DailyPanel, DailyPanelBuilder, PanelRow, rescale, ticks_to_f64,
 };
 use stock_data::breadth::{
-    BreadthField, BreadthInternalsAccumulator, BreadthInternalsParams, log_return_jump,
+    BreadthField, BreadthInternalsAccumulator, BreadthInternalsParams, CaJump, log_return_jump,
 };
 use stock_data::calendar::market_tz;
 use stock_domain::arrow_schema::Timeframe;
@@ -39,7 +39,9 @@ use crate::bars_io::{DATASET, bars_partition_of, kernel_err, lake_err, read_part
 fn date_of(text: &str, what: &str) -> PyResult<NaiveDate> {
     NaiveDate::parse_from_str(text, "%Y-%m-%d")
         .or_else(|_| NaiveDate::parse_from_str(text, "%Y%m%d"))
-        .map_err(|_| PyValueError::new_err(format!("{what} 는 YYYY-MM-DD 또는 YYYYMMDD 다: {text:?}")))
+        .map_err(|_| {
+            PyValueError::new_err(format!("{what} 는 YYYY-MM-DD 또는 YYYYMMDD 다: {text:?}"))
+        })
 }
 
 fn key_of(day: NaiveDate) -> String {
@@ -62,7 +64,8 @@ fn read_panel(
             "끝 {end} 가 시작 {start} 보다 앞이다"
         )));
     }
-    let market_id = MarketId::from_code(market).map_err(|err| PyValueError::new_err(err.to_string()))?;
+    let market_id =
+        MarketId::from_code(market).map_err(|err| PyValueError::new_err(err.to_string()))?;
     let mut builder = DailyPanelBuilder::new(market_tz(market_id), start, end, wanted, known_at_ns);
     let root_path = Path::new(root);
     let mut generations = Vec::new();
@@ -83,7 +86,9 @@ fn read_panel(
                 read.generation
             )));
         }
-        builder.add_lineage(&read.source_revisions).map_err(kernel_err)?;
+        builder
+            .add_lineage(&read.source_revisions)
+            .map_err(kernel_err)?;
         for batch in &read.batches {
             let instrument = typed::<StringArray>(batch, "instrument_id")?;
             let ts = typed::<Int64Array>(batch, "ts_ns")?;
@@ -254,9 +259,9 @@ fn bars_breadth_internals<'py>(
     };
     let wanted = symbols.map(|list| list.into_iter().collect::<HashSet<String>>());
     let (panel, generations) = read_panel(py, root, market, first, last, wanted, known_at_ns)?;
-    let guard = ca_log_return_limit.map(|limit| move |series: &[(NaiveDate, f64)]| log_return_jump(series, limit));
-    let guard_ref: Option<&dyn Fn(&[(NaiveDate, f64)]) -> bool> =
-        guard.as_ref().map(|g| g as &dyn Fn(&[(NaiveDate, f64)]) -> bool);
+    let guard = ca_log_return_limit
+        .map(|limit| move |series: &[(NaiveDate, f64)]| log_return_jump(series, limit));
+    let guard_ref: Option<CaJump<'_>> = guard.as_ref().map(|g| g as CaJump<'_>);
     let mut accumulator = BreadthInternalsAccumulator::new(&axis, params, guard_ref)
         .map_err(|err| PyValueError::new_err(err.to_string()))?;
     let mut invalid = 0usize;
@@ -275,7 +280,8 @@ fn bars_breadth_internals<'py>(
                     l,
                     c,
                     bar.volume,
-                    bar.turnover.and_then(|t| rescale(t, bar.price_scale, scale)),
+                    bar.turnover
+                        .and_then(|t| rescale(t, bar.price_scale, scale)),
                 )
                 .ok(),
                 _ => None,

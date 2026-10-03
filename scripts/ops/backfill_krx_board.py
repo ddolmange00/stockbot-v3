@@ -237,17 +237,6 @@ def _close_of(row: Mapping[str, Any]) -> Decimal:
     return Decimal(int(row["close"])).scaleb(-int(row["price_scale"]))
 
 
-def held_bars(rows: Sequence[Mapping[str, Any]]) -> dict[int, dict[str, Mapping[str, Any]]]:
-    """``ts_ns`` → 종목 → 그 봉의 가장 높은 revision 행(같으면 먼저 읽힌 것)."""
-    held_by_ts: dict[int, dict[str, Mapping[str, Any]]] = {}
-    for row in rows:
-        slot = held_by_ts.setdefault(int(row["ts_ns"]), {})
-        known = slot.get(str(row["instrument_id"]))
-        if known is None or int(row["revision"]) > int(known["revision"]):
-            slot[str(row["instrument_id"])] = row
-    return held_by_ts
-
-
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -419,18 +408,12 @@ def main(
                     left_days.extend(day.isoformat() for day in group)
                     continue
                 try:
-                    current = stockcore.lake_current_generation(
-                        str(lake_root), ingest_bars.DATASET, partition
-                    )
-                    committed: dict[str, Any] = {
-                        "rows": [],
-                        "source_revisions": [],
-                        "quarantined": [],
-                    }
-                    if current is not None:
-                        committed = stockcore.lake_read_bars(
-                            str(lake_root), MARKET, TIMEFRAME, group[0].isoformat()
-                        )
+                    # 파티션 판독·봉별 최고 revision 은 Rust(`stockcore.bars_held_bars`, CLEAN-4) — 한 달치 보드
+                    # 행이 파이썬 dict 로 오가지 않는다.
+                    committed = stockcore.bars_held_bars(
+                        str(lake_root), MARKET, TIMEFRAME, group[0].isoformat()
+                    ) or {"generation": None, "source_revisions": [], "quarantined": [], "held": {}}
+                    current = committed["generation"]
                     if committed["quarantined"]:
                         raise RuntimeError(f"격리된 파일이 있다: {committed['quarantined']}")
                     coverage = bar_coverage_of(committed["source_revisions"])
@@ -455,7 +438,7 @@ def main(
                 if not todo:
                     log(f"[krx_board_backfill] {partition} 모든 날 보드 표지 있음 — 건너뜀(호출 0)")
                     continue
-                held_by_ts = held_bars(committed["rows"])
+                held_by_ts = committed["held"]
                 rows: list[dict[str, Any]] = []
                 markers: list[str] = []
                 revisions: set[str] = {

@@ -231,29 +231,12 @@ def merge_rows(
     """커밋된 행 + 새 행. 반환 = (스냅샷, 새로 들어간 행, 재관측 수, 충돌 줄).
 
     첫 수신이 남는다: 같은 키·같은 값은 재관측(수신 시각만 다름)이라 버리고, 같은 키·다른 값은 쓰지
-    않고 충돌로 적는다 — 커밋된 행을 바꾸는 커밋은 바인딩이 거부한다(추가만 허용).
+    않고 충돌로 적는다 — 커밋된 행을 바꾸는 커밋은 바인딩이 거부한다(추가만 허용). 계산 = Rust
+    ``stock_data::rows_merge::features``(``stockcore.features_merge``, CLEAN-4) — 스냅샷·추가 행은 호출자의 행
+    객체 그대로다. 파이썬 원본과의 동일성 = ``rust/stock-data/tests/golden_rows_merge.rs``.
     """
-    merged = list(existing)
-    known = {key_of(row): row for row in existing}
-    added: list[dict[str, Any]] = []
-    reobserved = 0
-    conflicts: list[str] = []
-    for row in incoming:
-        key = key_of(row)
-        first = known.get(key)
-        if first is None:
-            merged.append(row)
-            known[key] = row
-            added.append(row)
-        elif all(first[column] == row[column] for column in VALUE_COLUMNS):
-            reobserved += 1
-        else:
-            conflicts.append(
-                f"{row['feature_id']} @ {row['ts_ns']}: 첫 수신 "
-                f"{_value_text(first)} 유지 — 새 값 {_value_text(row)} 은 쓰지 않음"
-            )
-    merged.sort(key=lambda row: (row["feature_id"], int(row["ts_ns"])))
-    return merged, added, reobserved, conflicts
+    out = stockcore.features_merge(existing, incoming)
+    return out["snapshot"], out["added"], out["reobserved"], out["conflicts"]
 
 
 def krx_fetch(

@@ -11,8 +11,10 @@ lake 커밋 경계에서 다시 검사한다. 여기서 정하는 것은 표기�
 
 병합(:func:`merge_events`): 같은 원천 식별(``source_id``, ``source_event_id``, ``event_kind``)의 최신 revision 과 payload 가
 같으면 재관측(버림), 다르면 **다음 revision** 행(``supersedes`` = 직전 ``event_id``)을 덧붙인다 — 커밋된 행은 고치지
-않는다. 단 ``regresses(직전, 새것)`` 가 참이면(예: 세부가 왔던 사건에 세부 없는 응답) 정정이 아니라 일시 결손이라 쓰지
-않고 사유만 남긴다.
+않는다. 단 ``regresses`` 정책이 참이면(예: 세부가 왔던 사건에 세부 없는 응답) 정정이 아니라 일시 결손이라 쓰지 않고
+사유만 남긴다. 계산은 Rust ``stock_data::rows_merge::events``(``stockcore.events_merge``, CLEAN-4)이고 파이썬 원본과의
+동일성 = ``rust/stock-data/tests/golden_rows_merge.rs``. 정책은 이름 하나 — ``regresses`` 에 그 정책을 든 함수
+(``dart_major_reports.regresses``, 속성 ``policy``)를 주거나 ``None`` 이다(임의 콜백을 커널에 넘기지 않는다).
 """
 
 from __future__ import annotations
@@ -22,6 +24,8 @@ import json
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
+
+import stockcore
 
 #: 정규 이벤트 행의 열(`events_schema` 16열).
 EVENT_COLUMNS = (
@@ -107,47 +111,25 @@ def merge_events(
     existing: Iterable[Mapping[str, Any]],
     incoming: Iterable[Mapping[str, Any]],
     *,
-    regresses: Callable[[Mapping[str, Any], Mapping[str, Any]], bool] = lambda _old, _new: False,
+    regresses: Callable[[Mapping[str, Any], Mapping[str, Any]], bool] | None = None,
 ) -> MergedEvents:
-    """커밋된 행 + 이번 행 → 다음 generation 스냅샷(정렬 = 가용 날짜·식별). 커밋된 행은 그대로 둔다."""
-    out = MergedEvents(snapshot=[dict(row) for row in existing])
-    latest: dict[tuple[str, str, str], dict[str, Any]] = {}
-    for row in out.snapshot:
-        key = identity(row)
-        if key not in latest or row["revision"] > latest[key]["revision"]:
-            latest[key] = row
-    for candidate in incoming:
-        key = identity(candidate)
-        previous = latest.get(key)
-        if previous is None:
-            row = dict(candidate)
-        elif previous["payload_sha256"] == candidate["payload_sha256"]:
-            out.reobserved += 1
-            continue
-        elif regresses(previous, candidate):
-            out.held.append(f"{previous['event_id']}: 새 응답이 덜 온전하다 — 커밋된 판본 유지")
-            continue
-        else:
-            revision = int(previous["revision"]) + 1
-            row = {
-                **candidate,
-                "revision": revision,
-                "supersedes": previous["event_id"],
-                "event_id": event_id_of(*key, revision),
-            }
-            out.revised.append(row["event_id"])
-        out.snapshot.append(row)
-        out.added.append(row)
-        latest[key] = row
-    out.snapshot.sort(
-        key=lambda row: (
-            row["available_date"] or "",
-            row["available_at_ns"] or 0,
-            *identity(row),
-            row["revision"],
-        )
+    """커밋된 행 + 이번 행 → 다음 generation 스냅샷(정렬 = 가용 날짜·식별). 커밋된 행은 그대로 둔다.
+
+    ``regresses`` = ``None`` 또는 ``policy`` 속성을 든 정책 함수(``dart_major_reports.regresses``).
+    """
+    policy = None
+    if regresses is not None:
+        policy = getattr(regresses, "policy", None)
+        if not isinstance(policy, str):
+            raise TypeError("regresses 는 None 또는 policy 속성이 있는 정책 함수(dart_major_reports.regresses)다")
+    out = stockcore.events_merge(list(existing), list(incoming), regress=policy)
+    return MergedEvents(
+        snapshot=out["snapshot"],
+        added=out["added"],
+        reobserved=out["reobserved"],
+        revised=out["revised"],
+        held=out["held"],
     )
-    return out
 
 
 __all__ = [

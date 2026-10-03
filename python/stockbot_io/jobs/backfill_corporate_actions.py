@@ -396,7 +396,7 @@ def _commit_unit(
     groups = group_by_partition(report.rows) if report.rows else {}
     generations: dict[str, int] = {}
     added_total = 0
-    regresses = dart.regresses if source == "dart_ds005" else (lambda _old, _new: False)
+    regresses = dart.regresses if source == "dart_ds005" else None
 
     def emit(
         code: int,

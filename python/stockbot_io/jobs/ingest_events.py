@@ -60,27 +60,13 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def merge_rows(existing: list[dict[str, Any]], incoming: list[dict[str, Any]]):
-    """Replay preserves the first receipt; conflicting immutable events are refused."""
+    """Replay preserves the first receipt; conflicting immutable events are refused.
 
-    def key(row):
-        return row["source_id"], row["source_event_id"], row["event_kind"]
-
-    merged = list(existing)
-    known = {key(row): row for row in existing}
-    added = 0
-    for row in incoming:
-        previous = known.get(key(row))
-        if previous is not None:
-            if any(
-                previous[name] != value for name, value in row.items() if name != "ingested_at_ns"
-            ):
-                raise RuntimeError("immutable SEC event identity has conflicting content")
-            continue
-        merged.append(row)
-        known[key(row)] = row
-        added += 1
-    merged.sort(key=lambda row: (row["available_at_ns"], *key(row)))
-    return merged, added
+    Rust ``stock_data::rows_merge::immutable`` (``stockcore.immutable_events_merge``, CLEAN-4) — the same
+    ``RuntimeError`` on a replay with different content; parity = ``rust/stock-data/tests/golden_rows_merge.rs``.
+    """
+    out = stockcore.immutable_events_merge(existing, incoming)
+    return out["snapshot"], out["added"]
 
 
 def main(

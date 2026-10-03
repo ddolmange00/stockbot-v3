@@ -17,6 +17,8 @@ mod analysis_io;
 mod bars_io;
 // 일봉 패널(lake D1 → 열)·시장 폭 바인딩 — 일자별 JSON 원장을 대체한 판독기.
 mod panel_io;
+// 행 병합(events·features·SEC·DART 재무)·일 적재 파티션 판독 바인딩(CLEAN-4).
+mod merge_io;
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
@@ -507,5 +509,6 @@ fn stockcore(m: &Bound<'_, PyModule>) -> PyResult<()> {
     analysis_io::register(m)?;
     bars_io::register(m)?;
     panel_io::register(m)?;
+    merge_io::register(m)?;
     Ok(())
 }

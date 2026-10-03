@@ -589,6 +589,11 @@ def regresses(previous: Mapping[str, Any], incoming: Mapping[str, Any]) -> bool:
     return old.get("detail_status") == PRESENT and new.get("detail_status") != PRESENT
 
 
+#: The same rule as the events merge kernel runs it (``stock_data::rows_merge::events::Regress::DartDetailStatus``) —
+#: ``normalize.events.merge_events`` passes this name to Rust instead of calling the function per row.
+regresses.policy = "dart_detail_status"  # type: ignore[attr-defined]
+
+
 def endpoints() -> Sequence[str]:
     return [endpoint for endpoint, _name in REPORT_TYPES]
 

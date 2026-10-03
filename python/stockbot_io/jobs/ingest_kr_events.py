@@ -171,7 +171,7 @@ def commit_partition_events(
     *,
     writer_id: str,
     source_revisions: Sequence[str],
-    regresses: Callable[[Any, Any], bool] = lambda _old, _new: False,
+    regresses: Callable[[Any, Any], bool] | None = None,
 ) -> PartitionCommit:
     """커밋된 generation 을 읽어 병합(첫 수신 · 정정 = 다음 revision)하고 새 행이 있으면 다음 generation 으로 커밋한다.
 
@@ -273,7 +273,7 @@ def main(
     unresolved: list[str] = []
     revisions: list[str] = []
     token: dict[str, Any] | None = None
-    regresses = dart.regresses if args.provider == "dart_ds005" else (lambda _old, _new: False)
+    regresses = dart.regresses if args.provider == "dart_ds005" else None
 
     def emit(code, written, partition="", *, generation=None, gc=None, error=None, notes=None):
         manifest = JobManifest(

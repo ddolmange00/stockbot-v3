@@ -65,9 +65,6 @@ import stockcore  # noqa: E402
 from stockbot_io.jobs import ingest_bars, ingest_benchmarks  # noqa: E402
 from stockbot_io.jobs._state_job import read_env_file as _read_env_file  # noqa: E402
 from stockbot_io.normalize.bars import (  # noqa: E402
-    BAR_STATUS_MISSING,
-    BAR_STATUS_NO_TRADE,
-    bar_coverage_of,
     listed_scope,
     session_open_ns,
 )
@@ -227,59 +224,24 @@ def day_states(
     날이다. 다시 받을 종목 = 행 없이 `MISSING` 표지만 남은 종목, 그리고 `expected`(명시 유니버스, US)를
     주면 그 멤버 중 그날 행도 `NO_TRADE` 표지도 없는 종목 — 이관분(`stock-migrate`)처럼 표지 없이 일부
     종목만 있는 날도 빈 종목을 채운다.
+
+    계산·파티션 판독은 Rust `stock_data::bars_ingest::scan::day_states`(`stockcore.bars_day_states`, CLEAN-4) —
+    월 파티션의 행이 파이썬 dict 로 오가지 않는다. 여기 남는 것은 달력(그날 개장 = 일봉 `ts_ns`)뿐이다.
+    파이썬 원본과의 동일성 = `rust/stock-data/tests/golden_day_states.rs`.
     """
-    bench_id = benchmark.instrument_id if benchmark is not None else None
-    bench_cover = (
-        (benchmark.source, listed_scope([benchmark.instrument_id]))
+    bench = (
+        (benchmark.instrument_id, benchmark.source, listed_scope([benchmark.instrument_id]))
         if benchmark is not None
         else None
     )
-    states: dict[date, tuple[bool, list[str], bool]] = {}
-    by_partition: dict[str, list[date]] = {}
-    for day in days:
-        by_partition.setdefault(
-            ingest_bars.bars_partition(market, "D1", day.isoformat()), []
-        ).append(day)
-    for partition, group in by_partition.items():
-        if (
-            stockcore.lake_current_generation(str(lake_root), ingest_bars.DATASET, partition)
-            is None
-        ):
-            states.update({day: (False, [], False) for day in group})
-            continue
-        outcome = stockcore.lake_read_bars(str(lake_root), market, "D1", group[0].isoformat())
-        coverage = bar_coverage_of(outcome["source_revisions"])
-        traded_by_ts: dict[int, set[str]] = {}
-        for row in outcome["rows"]:
-            traded_by_ts.setdefault(int(row["ts_ns"]), set()).add(str(row["instrument_id"]))
-        for day in group:
-            date_iso = day.isoformat()
-            traded = set(traded_by_ts.get(session_open_ns(market, date_iso), set()))
-            bench_present = bench_id is not None and bench_id in traded
-            traded.discard(bench_id)  # type: ignore[arg-type]
-            stock_cover = [
-                entry
-                for entry in coverage.coverage.get(("D1", date_iso), [])
-                if entry != bench_cover
-            ]
-            present = bool(traded) or bool(stock_cover)
-            missing = sorted(
-                instrument
-                for (tf, day_iso, instrument), status in coverage.statuses.items()
-                if tf == "D1"
-                and day_iso == date_iso
-                and status == BAR_STATUS_MISSING
-                and instrument not in traded
-            )
-            if expected is not None and present:
-                no_trade = {
-                    instrument
-                    for (tf, day_iso, instrument), status in coverage.statuses.items()
-                    if tf == "D1" and day_iso == date_iso and status == BAR_STATUS_NO_TRADE
-                }
-                missing = sorted(set(missing) | (set(expected) - traded - no_trade))
-            states[day] = (present, missing, bench_present)
-    return states
+    states = stockcore.bars_day_states(
+        str(lake_root),
+        market,
+        [(day.isoformat(), session_open_ns(market, day.isoformat())) for day in days],
+        expected=list(expected) if expected is not None else None,
+        benchmark=bench,
+    )
+    return {day: (present, list(missing), bench_present) for day, (present, missing, bench_present) in zip(days, states, strict=True)}
 
 
 def _candidates(
