@@ -105,6 +105,46 @@ pub fn log_return_jump(series: &[(NaiveDate, f64)], max_abs_log_return: f64) -> 
     false
 }
 
+/// The KRX daily-limit verdict over a `(session, close)` window — the KR
+/// replacement of the fixed `±31 %` ratio (`krx_ohlcv_cache._has_corporate_action_gap`,
+/// `krx_breadth_provider.kr_corporate_action_jump`).
+///
+/// `true` when two adjacent positive closes are a move no KRX session on the later
+/// date can produce ([`crate::price_limit::kr_within_limit`]: `±15 %` before
+/// 2015-06-15, `±30 %` since, plus the whole-won rounding slack); a non-positive
+/// close breaks the chain exactly as [`log_return_jump`] does. Differences from the
+/// fixed ratio, by construction: a `±15–31 %` move before 2015-06-15 is a break here
+/// (no session then could make it) and not there; a move between the limit (plus
+/// slack) and `±31 %` since 2015-06-15 is a break here and not there.
+pub fn kr_limit_jump(series: &[(NaiveDate, f64)]) -> bool {
+    let mut previous: Option<f64> = None;
+    for (session, close) in series {
+        if *close <= 0.0 {
+            previous = None;
+            continue;
+        }
+        if let Some(prev) = previous
+            && !crate::price_limit::kr_within_limit(*session, prev, *close, false)
+        {
+            return true;
+        }
+        previous = Some(*close);
+    }
+    false
+}
+
+/// A per-series verdict from the cuts of that series' corporate-action view
+/// (`stock_data::adjust::AdjustedSeries::cuts`, by the date of the bar after the
+/// cut): `true` when a cut falls **inside** the window — between two of its bars,
+/// i.e. on any of its sessions but the first. A cut before the window's first bar
+/// separates nothing the window reads.
+pub fn cut_jump(cuts: &BTreeSet<NaiveDate>, series: &[(NaiveDate, f64)]) -> bool {
+    series
+        .iter()
+        .skip(1)
+        .any(|(session, _)| cuts.contains(session))
+}
+
 // ───────────────────────────────── blank reasons ─────────────────────────────
 
 /// Why an axis is blank, or which guard did not run.
@@ -711,6 +751,24 @@ impl<'a> BreadthInternalsAccumulator<'a> {
     /// where prices were plain `f64`; without it a raw-tick comparison across
     /// scales would silently compare different units.
     pub fn add(&mut self, symbol: &str, bars: &[(NaiveDate, Bar)]) -> Result<(), KernelError> {
+        let guard = self.ca_jump;
+        self.add_guarded(symbol, bars, guard)
+    }
+
+    /// [`Self::add`] with `guard` in place of the accumulator's own guard, for this
+    /// symbol only — a verdict that belongs to one series (the cuts of that symbol's
+    /// corporate-action view, [`cut_jump`]) rather than to the market.
+    ///
+    /// The accumulator's own guard still decides whether the snapshot reports
+    /// [`BlankReason::NoCaGuard`]: a caller that judges every symbol with its own
+    /// verdict opens the accumulator with the market rule ([`kr_limit_jump`]) so
+    /// the report says a guard ran.
+    pub fn add_guarded(
+        &mut self,
+        symbol: &str,
+        bars: &[(NaiveDate, Bar)],
+        guard: Option<CaJump<'_>>,
+    ) -> Result<(), KernelError> {
         if !self.seen.insert(symbol.to_string()) {
             return Ok(());
         }
@@ -743,7 +801,7 @@ impl<'a> BreadthInternalsAccumulator<'a> {
             return Ok(());
         };
 
-        self.accumulate_advance_decline(&by_date);
+        self.accumulate_advance_decline(&by_date, guard);
 
         // Every window is a suffix ending on the anchor, so a clean longest
         // window implies clean shorter ones: check widest first and stop.
@@ -759,7 +817,7 @@ impl<'a> BreadthInternalsAccumulator<'a> {
             .collect();
         let mut clean_from: Option<usize> = None;
         for window in &windows {
-            if !self.window_dirty(&by_date, *window) {
+            if !self.window_dirty(&by_date, *window, guard) {
                 clean_from = Some(*window);
                 break;
             }
@@ -814,8 +872,13 @@ impl<'a> BreadthInternalsAccumulator<'a> {
     /// Whether the injected guard flags a corporate-action discontinuity inside
     /// the window. No guard injected = not dirty (and the fact is reported as
     /// [`BlankReason::NoCaGuard`], never hidden).
-    fn window_dirty(&self, by_date: &BTreeMap<NaiveDate, Bar>, window: usize) -> bool {
-        let Some(ca_jump) = self.ca_jump else {
+    fn window_dirty(
+        &self,
+        by_date: &BTreeMap<NaiveDate, Bar>,
+        window: usize,
+        guard: Option<CaJump<'_>>,
+    ) -> bool {
+        let Some(ca_jump) = guard else {
             return false;
         };
         let series: Vec<(NaiveDate, f64)> = self
@@ -834,7 +897,11 @@ impl<'a> BreadthInternalsAccumulator<'a> {
     /// move. A close-to-close jump the guard calls a basis change (a 2:1 split
     /// reads as -50%) drops out too — counting it would quietly skew A/D by the
     /// number of corporate actions.
-    fn accumulate_advance_decline(&mut self, by_date: &BTreeMap<NaiveDate, Bar>) {
+    fn accumulate_advance_decline(
+        &mut self,
+        by_date: &BTreeMap<NaiveDate, Bar>,
+        guard: Option<CaJump<'_>>,
+    ) {
         for k in 0..self.smoothing_axis.len() {
             let session = self.smoothing_axis[k];
             let Some(i) = self.index.get(&session).copied() else {
@@ -855,7 +922,7 @@ impl<'a> BreadthInternalsAccumulator<'a> {
                 }
                 continue;
             };
-            if let Some(ca_jump) = self.ca_jump
+            if let Some(ca_jump) = guard
                 && ca_jump(&[
                     (prior_session, to_f64(prior.close())),
                     (session, to_f64(today.close())),
@@ -1150,7 +1217,7 @@ fn session_key(date: NaiveDate) -> String {
 /// It is also not `math.fsum`: `quant::numeric::fsum` is Shewchuk's exact
 /// expansion, a different function that merely agrees on most inputs. The
 /// Python original calls the built-in, so this port does too.
-fn sum_py(values: &[f64]) -> f64 {
+pub(crate) fn sum_py(values: &[f64]) -> f64 {
     let mut total = 0.0_f64;
     let mut compensation = 0.0_f64;
     for &value in values {
@@ -1173,7 +1240,7 @@ fn sum_py(values: &[f64]) -> f64 {
 /// and the divide rounds a second time. Formatting at a fixed precision and
 /// parsing back reproduces CPython bit for bit, because Rust's `{:.N}` also
 /// emits the correctly rounded, ties-to-even decimal.
-fn round_py(value: f64, ndigits: usize) -> f64 {
+pub(crate) fn round_py(value: f64, ndigits: usize) -> f64 {
     let text = format!("{value:.ndigits$}");
     // `text` is the fixed-precision rendering of an `f64`, i.e. always a valid
     // decimal literal, so this parse cannot fail. The unreachable arm returns

@@ -35,6 +35,7 @@ pub mod evaluate;
 pub mod filings;
 pub mod ingest;
 pub mod knowledge;
+pub mod market_breadth;
 pub mod piotroski;
 pub mod price_basis;
 pub mod provider_cache;

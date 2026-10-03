@@ -80,6 +80,9 @@ pub struct PanelBar {
     pub source: usize,
     /// The chosen revision.
     pub revision: i64,
+    /// `pit_available_at_ns` of the chosen row — when this system received it (the
+    /// corporate-action view reads a migrated row's basis through its receipt day).
+    pub pit_available_at_ns: i64,
 }
 
 /// The finished panel.
@@ -223,6 +226,7 @@ impl DailyPanelBuilder {
                 turnover: row.turnover,
                 source,
                 revision: row.revision,
+                pit_available_at_ns: row.pit_available_at_ns,
             },
         );
     }
