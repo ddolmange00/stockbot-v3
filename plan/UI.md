@@ -1292,7 +1292,7 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
 
 `market` 은 `KR`·`US` 만(그 밖 422). 선별·정렬 규칙은 아래에 적힌 것만 서버가 하고, 화면은 순서를 바꾸지 않는다(면 필터는 거르기만 한다).
 
-전용 읽기(임포터가 폴링하지 않는 파일 — 이름의 날짜가 가장 늦은 파일, 길이·mtime 이 바뀔 때만 통째로 읽고 바로 닫아 파싱, 실패는 기억하지 않고 다음 틱 재시도): 국장 core 스크린 `data/observe/core_screen/KR_<날짜>.json` · 미장 core 스크린 `data/us/observe/core_screen/US_<날짜>.json`(`/api/us/screen` 과 같은 파일) · 태그 edge 리포트 `data/learning/verdict_reports/<시장>_edge_<날짜>.json` 의 `tag_edges`.
+전용 읽기(임포터가 폴링하지 않는 파일 — 이름의 날짜가 가장 늦은 파일, 길이·mtime 이 바뀔 때만 통째로 읽고 바로 닫아 파싱, 실패는 기억하지 않고 다음 틱 재시도): 국장·미장 core 스크린 = 분석 lake `data/lake/analysis` `core_screen` + `core_screen_rows`(시장별 최신 등재일, 최신 머리 파티션의 `CURRENT` 가 바뀔 때만 다시 읽음 — 2026-10-04 까지 `data/observe/core_screen/KR_<날짜>.json` · `data/us/observe/core_screen/US_<날짜>.json`) · 태그 edge 리포트 `data/learning/verdict_reports/<시장>_edge_<날짜>.json` 의 `tag_edges`.
 
 모델별 필드(원천 구획.키):
 
@@ -2058,7 +2058,7 @@ POST 규칙(하나라도 어기면 쓰기·전달 0):
 | `investor_flow.py --market KR --phase intraday` | KIS `HHPTJ04160200` 종목별 외인·기관 **추정 가집계**(정규장 안에서만) | 같은 종목 파일의 `intraday_estimate`(확정치 아님 문장 동봉) | 09:40 · 11:30 · 13:30 · 14:40 KST |
 | `investor_flow.py --market US` | FINRA Reg SHO CNMS 일별 공매도 거래량(무키 공개 파일) — **수급 아님 · 별도 축** | `us/observe/finra_short_volume/US_<거래일>.json`(`finra_short_volume.v1` — 종목 · 합계 · 스크리너 섹터 합) | 18:40 ET |
 | `analysis_scores.py` | 분석 정본마다 legacy 와 **같은 함수·인자**(`build_horizon_decision_scores` · `classify_investment_sleeves`, 기준 = `pit_cutoff`, context 없음) | `observe/company_analysis_scores/<M>_<S>.json`(`company_analysis_scores.v1` — 입력 `analysis_id`·파일 sha256 · 공식 판본) | 30분마다(바뀐 정본만) |
-| `core_screen.py --market KR [--refresh-prices]` · `--market US` | 기존 `scripts/run_core_screen.py`(국장 — 부르는 슬롯이 없었다) · SEC facts 완주 뒤 `run_us_core_screen.py`(분석 워커 슬롯 순서) | `observe/core_screen/KR_<날짜>.json` · `us/observe/core_screen/US_<날짜>.json` | 국장 18:40 KST · 미장 20:00 ET |
+| `core_screen.py --market KR` · `--market US` | 기존 `scripts/run_core_screen.py`(국장 — 부르는 슬롯이 없었다) · SEC facts 완주 뒤 `run_us_core_screen.py`(분석 워커 슬롯 순서) | 분석 lake `core_screen` + `core_screen_rows`(2026-10-04 까지 `observe/core_screen/KR_<날짜>.json` · `us/observe/core_screen/US_<날짜>.json`) | 국장 18:40 KST · 미장 20:00 ET |
 | `tag_edge.py --market KR` | EOD 슬롯의 태그·edge 층(`tag_verdict.main`, 같은 인자) | `learning/verdict_reports/KR_tag_verdict_<날짜>.json` · `KR_edge_<날짜>.json` | 16:30 KST |
 | `open_gap_series.py --phase capture` · `--phase label` | 개장 전 입력 원값(Yahoo chart meta — `night_market.fetch_yahoo_quotes`) · 목표 = lake KOSPI 완료 일봉 | `learning/open_gap/KR_features.jsonl` · `learning/open_gap/KR_series.json`(`open_gap_series.v1`, `model: null`) | capture 08:40 KST · label 19:00 KST |
 
@@ -2075,7 +2075,7 @@ POST 규칙(하나라도 어기면 쓰기·전달 0):
 
 - **미장 투자자 유형별 수급**: 공개 원천이 없다(거래소·FINRA 미공표, 13F 는 분기·지연 보유 잔고). FINRA 장외 공매도 거래량만 별도 축.
 - **미장 태그 edge**: `tag_verdict` 가 국장 규칙(마감 15:30 `_KR_SESSION_CLOSE` · KR 왕복비용 · 원화 거래대금 · 국장 하위시장 스냅샷)에 묶여 있다 — 미장 비용·마감·아카이브 날짜 규약이 정해져야 한다(작업은 `--market US` 를 사유와 함께 거부). 국장 edge 도 입력이 legacy 스캔 후보 파일의 `engine_votes` 라 전환 뒤 새 코호트가 없다(러너 후보 기록에 태그 목록 없음).
-- **core 스크린 가격 입력**: 국장 = KRX 일봉 캐시(`market_ohlcv_history` — 백필 CLI 를 `--refresh-prices` 로 부름), 미장 = `us_market_ohlcv_history`(legacy 미장 스캔만 쓴다 — 전환 뒤 일일 writer 없음) · `nasdaq_screener.json`(legacy 미장 스캔). lake D1 을 읽는 판으로 옮기는 것은 후속.
+- **core 스크린 가격 입력**: 국장 = lake KR D1(`kr_lake_daily`, 2026-10-04 CLEAN-5 — 그 전 `market_ohlcv_history` 백필 CLI 는 퇴역, `--refresh-prices` 는 받기만 하고 무시), 미장 = lake US D1(`us_lake_daily`, CLEAN-1) · `nasdaq_screener.json`(`us_market_daily`).
 - **시가 갭 모델**: 검증된 모델 없음(`open_gap_forecast` 계약은 테스트만 부름). 이 작업은 표본을 쌓기만 한다(개장 전 캡처 60 완료 세션 ≈ 3개월). 특성 정의·walk-forward 검증은 모델 명세의 몫. HYNX 원천 심볼 미정. 데스크 `open_gap_forecast` 구획은 legacy export 그대로.
 - **연계 자산("연계")**: 등록부 1건이 1차 근거 없음으로 비활성. 명세는 활성 조건(https 근거 · 확인 시각 · `ACTIVE`)만 정하고 근거 수집기를 정의하지 않는다 — 활성화는 사람의 근거 등록. `refresh_linked_ideas` 는 `series={}` 로 불러 활성 행이 생겨도 괴리 값이 비는 결함이 있다(legacy 데스크 갱신).
 - **시장 합계 장중 수급**(`FHPTJ04030000`)은 인자 의미(예제 `999`/`S001`)를 실측하지 못해 넣지 않았다. 시장 TR 수량·금액 단위도 미검증.

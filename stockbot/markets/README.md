@@ -29,7 +29,7 @@
 - **market_context/ (5)**: `market_context_builder.py`(`build_market_context` — 단일 생산자), `kospi_regime.py`, `kis_index_records.py`, `krx_index_history.py`, `sector_flow.py`
 - **signals/ (3)**: `dart_disclosure.py`, `dart_disclosure_enrich.py`, `limit_up.py`
 - **sources/KIS (9)**: `kis_quote_feed`, `kis_fundamentals`, `kis_market_investor_flow`, `kis_supply_short_providers`, `kis_stock_status_provider`, `kis_sector_master`, `kis_research_axes`, `kis_index_realtime`, `kis_krx_fallback`
-- **sources/KRX (10)**: `krx_universe`, `krx_ohlcv`, `krx_ohlcv_cache`, `krx_bar_provider`, `krx_openapi_client`, `krx_board_context`, `krx_breadth_provider`, `krx_rs_provider`, `krx_supply_short_providers`, `krx_short_balance_inbox`
+- **sources/KRX (10)**: `krx_universe`, `krx_ohlcv`, `kr_lake_daily`(lake KR D1 판독기 — 2026-10-04 퇴역한 per-date JSON 원장 `krx_ohlcv_cache` 대체), `krx_bar_provider`, `krx_openapi_client`, `krx_board_context`, `krx_breadth_provider`, `krx_rs_provider`, `krx_supply_short_providers`, `krx_short_balance_inbox`
 - **sources/DART (7)**: `dart_client`, `dart_company_fundamentals`, `dart_business_report`, `dart_deep_financials`, `dart_document_metrics`, `dart_governance_events`, `dart_structured_risk`
 - **sources/기타 (8)**: `desk_collectors`(데스크 수집 빌더), `fnspace_consensus`, `naver_news`, `naver_report_discovery`, `night_market`, `archive_daily_source`, `kr_earnings_calendar`, `kr_macro_calendar`
 - **analysis/ (2)**·**calendar/ (2)**: 위 표 참조

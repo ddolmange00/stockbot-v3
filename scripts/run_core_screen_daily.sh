@@ -4,7 +4,8 @@
 #
 # 4단계 순차 — 앞 단계 실패 시 뒤 단계는 기존 캐시로 진행(스크린 자체 신선도 게이트가 2세션
 # 초과 지연이면 fail-closed 하므로, 여기서 조용히 낡은 데이터로 새 등재일을 만드는 일은 없다):
-#   1) 일봉 캐시 최근분 백필 (KRX read-only · 결측 날짜만 fetch)
+#   1) (퇴역) 일봉은 lake KR D1 이다 — 적재는 KRX 보드 일 적재(ingest_daily · STOCK Ingest D1 KR evening)가 한다.
+#      2026-10-04 까지 여기서 per-date JSON 원장(krx_ohlcv_cache) 백필 CLI 를 불렀다.
 #   2) KIS 마스터 zip 재다운로드 → 업종+밸류 스냅샷 갱신 (무인증 정적 zip · API 콜 0)
 #   3) 1층 횡단면 스크린 + forward 판정 갱신 (오프라인·무키)
 #   4) 2층 DART 정본 심화 + 분석 자동 트리거 (DART 키만 · KIS 콜 0)
@@ -14,9 +15,7 @@ PY=.venv/bin/python
 ENV_FILE=env/trade.env
 echo "=== core_screen_daily $(date '+%Y-%m-%d %H:%M:%S') ==="
 
-echo "--- [1/4] 일봉 백필 (결측 날짜만)"
-$PY -m stockbot.markets.kr.sources.krx_ohlcv_cache --env-file "$ENV_FILE" \
-  --lookback-days 10 --throttle-ms 400 || echo "[1/4] 백필 실패 — 기존 캐시로 진행"
+echo "--- [1/4] 일봉 = lake KR D1 (이 파이프는 백필하지 않는다 — 보드 일 적재가 채운다)"
 
 echo "--- [2/4] KIS 마스터 업종+밸류 스냅샷 갱신"
 $PY -c "

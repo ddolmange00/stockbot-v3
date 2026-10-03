@@ -12,6 +12,7 @@ Rust 서비스(stockctl 자식) 밖에서 돌리는 Python one-shot·배치·진
 
 | 파일 | 용도 | 실행 시점 |
 |---|---|---|
+| `ops/migrate_core_screens.py` | 일회성: 거래일별 core 스크린 JSON(`data/observe/core_screen/KR_*` · `data/us/observe/core_screen/US_*`) → 분석 lake `core_screen`·`core_screen_rows`(기본 dry-run · 파일은 읽기만 · 다시 읽어 같은 문서인지 확인) | 수동 1회(lead) |
 
 ## EOD·배치
 
@@ -22,7 +23,7 @@ Rust 서비스(stockctl 자식) 밖에서 돌리는 Python one-shot·배치·진
 | `run_us_core_screen.py` | US 횡단면 스크린 + forward 등록·정산 | 워커 슬롯(`desk-us-core-screen`) |
 | `run_core_screen.py` | KR core 스크린 1층 + forward 측정 | 수동 |
 | `run_core_screen_deep.py` | KR core 스크린 2층(DART 정본) + 분석 트리거 | 수동 |
-| `run_core_screen_daily.sh` | 위 4단계(일봉 백필 → 마스터 → 1층 → 2층) 순차 파이프 | launchd 평일 16:25 |
+| `run_core_screen_daily.sh` | 위 단계(마스터 → 1층 → 2층, 일봉 = lake KR D1 — 2026-10-04 백필 단계 퇴역) 순차 파이프 | launchd 평일 16:25 |
 | `run_weekly_review.py` | STR-8 주간 회고(손실 4분류·규칙 준수율·가설 스코어보드·강제 의제) | 러너 일요일 10:00 슬롯이 정규 · 이 래퍼는 수동 재산출(`--date` 과거 재산출은 자본·보유이벤트·관심종목 절이 as-of 미지원이라 산출물에 `as_of_mismatch: true` 각인) |
 
 구 Python 러너 원장(`trade_events`·reject·KR 스캔 후보)만 읽던 EOD 배치(`run_eod_cohort`·`run_eod_verdict`·
