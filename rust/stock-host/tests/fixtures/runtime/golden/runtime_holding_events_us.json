@@ -1,0 +1,73 @@
+{
+  "data": {
+    "axes": {
+      "accumulate_review": {
+        "blank_reason": "Rust 러너 보유 원장에 §7-2 재평가 기한(편입일·논지 지평) 생산자 없음 — 레거시 편입 목표 원장은 컷오버 후 갱신되지 않아 쓰지 않음",
+        "rows": [],
+        "status": "ABSENT"
+      },
+      "earnings": {
+        "blank_reason": "미장 실적 발표 일정 생산자 없음",
+        "rows": [],
+        "status": "ABSENT"
+      },
+      "ex_dividend": {
+        "blank_reason": "미장 배당락·분할 일정을 결합하지 않음 — 해외 권리(kis_us_rights) 수집분은 해석 전. '배당락 없음'이 아니라 '소스 미결합'.",
+        "rows": [],
+        "status": "ABSENT"
+      },
+      "management_designation": {
+        "blank_reason": "KIS 종목상태(관리종목·거래정지) 조회는 국내 종목 전용 — 미장 거래정지 생산자 없음",
+        "rows": [],
+        "status": "UNSUPPORTED"
+      },
+      "trading_halt": {
+        "blank_reason": "KIS 종목상태(관리종목·거래정지) 조회는 국내 종목 전용 — 미장 거래정지 생산자 없음",
+        "rows": [],
+        "status": "UNSUPPORTED"
+      }
+    },
+    "earnings_today": null,
+    "holdings": [],
+    "holdings_blank_reason": "러너 장부에 열린 보유 없음(러너 가동 중 판독)",
+    "holdings_source": {
+      "account_id": "US-ACCT-1",
+      "blank_reason": null,
+      "heartbeat": {
+        "age_sec": 0,
+        "execution_mode": "SHADOW",
+        "phase": "RECOVERING",
+        "sent_at": "2023-11-14T22:13:20.000000Z"
+      },
+      "kind": "RUST_RUNTIME",
+      "status": "SERVING",
+      "table": "runtime.sqlite open_positions"
+    },
+    "holdings_status": "SERVING",
+    "market": "US",
+    "row_defects": [],
+    "symbols": [],
+    "trading_date": "2023-11-14",
+    "unattributed": []
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "name": "shadow_config",
+      "path": "<state>/shadow_config.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "runtime_db",
+      "path": "<state>/runtime.sqlite",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "execution_db",
+      "path": "<state>/execution.sqlite",
+      "status": "OK"
+    }
+  ]
+}

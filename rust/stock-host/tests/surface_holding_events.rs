@@ -6,6 +6,9 @@
 //! (reserve → execd → fill → lot) and the runtime's own heartbeat. The event caches are the
 //! collector's files (`kr_earnings_calendar.json`, `kr_holding_status.v1.json`) under a separate
 //! repository root.
+//!
+//! Goldens (`tests/fixtures/runtime/golden/runtime_holding_events_*.json`, the desk's vitest and
+//! FIXTURE mode read them) — `STOCK_HOST_UPDATE_GOLDEN=1` rewrites them.
 
 #[path = "support/world.rs"]
 mod world;
@@ -134,6 +137,65 @@ fn read(fx: &Fixture, market: &str, now_us: i64) -> (Value, Vec<(String, String)
         .map(|f| (f.name.to_string(), f.status.code().to_string()))
         .collect();
     (data, files)
+}
+
+/// `{data, files}` with the state directory as `<state>` (a golden pins the file, not this
+/// platform's separator or the temporary directory).
+fn golden(name: &str, fx: &Fixture, market: &str, now_us: i64) -> Value {
+    let (data, files) = holding_events(
+        &fx.config,
+        &NameIndex::default(),
+        &fx.root,
+        Some(market),
+        now_us,
+    )
+    .unwrap();
+    let state = fx.world.dir.0.display().to_string();
+    let files: Vec<Value> = files
+        .iter()
+        .map(|f| {
+            let path = f.path.replace(&state, "<state>").replace('\\', "/");
+            json!({"name": f.name, "path": path, "status": f.status.code(), "blank_reason": f.blank_reason})
+        })
+        .collect();
+    let raw = serde_json::to_string(&json!({"data": data, "files": files})).unwrap();
+    let raw = raw
+        .replace(&state.replace('\\', "\\\\"), "<state>")
+        .replace(&state, "<state>");
+    let actual: Value = serde_json::from_str(&raw).unwrap();
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/runtime/golden")
+        .join(format!("{name}.json"));
+    if std::env::var_os("STOCK_HOST_UPDATE_GOLDEN").is_some() {
+        std::fs::write(&path, serde_json::to_string_pretty(&actual).unwrap() + "\n").unwrap();
+        return actual;
+    }
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|_| {
+        panic!(
+            "missing golden {} — run with STOCK_HOST_UPDATE_GOLDEN=1 and review it",
+            path.display()
+        )
+    });
+    let expected: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(actual, expected, "golden {name} differs");
+    actual
+}
+
+#[test]
+fn golden_holding_events_serving_and_stopped() {
+    let fx = fixture();
+    collect(&fx.root);
+    let kr = golden("runtime_holding_events_kr", &fx, "KR", NOW_US);
+    assert_eq!(kr["data"]["holdings_source"]["status"], "SERVING");
+    let us = golden("runtime_holding_events_us", &fx, "US", NOW_US);
+    assert_eq!(us["data"]["holdings"], json!([]));
+    let stopped = golden(
+        "runtime_holding_events_kr_stopped",
+        &fx,
+        "KR",
+        NOW_US + 60 * SEC_US,
+    );
+    assert_eq!(stopped["data"]["holdings"], Value::Null);
 }
 
 #[test]

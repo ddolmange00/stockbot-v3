@@ -1,0 +1,151 @@
+{
+  "data": {
+    "axes": {
+      "accumulate_review": {
+        "blank_reason": "Rust 러너 보유 원장에 §7-2 재평가 기한(편입일·논지 지평) 생산자 없음 — 레거시 편입 목표 원장은 컷오버 후 갱신되지 않아 쓰지 않음",
+        "rows": [],
+        "status": "ABSENT"
+      },
+      "earnings": {
+        "blank_reason": null,
+        "freshness": {
+          "age_days": 0,
+          "basis": "calendar_days",
+          "date": "2023-11-15",
+          "max_age_days": 3
+        },
+        "kst_date": "2023-11-15",
+        "rows": [
+          {
+            "basis": "pattern",
+            "date": "2023-11-15",
+            "deadline": "2024-01-14",
+            "estimated": true,
+            "n_samples": 8,
+            "symbol": "005930"
+          }
+        ],
+        "source": "test",
+        "status": "LIVE",
+        "uncovered_symbols": []
+      },
+      "ex_dividend": {
+        "blank_reason": "KR 배당 기준일·배당락일을 결합하지 않음 — 예탁원 배당 일정(kis_ksd)은 lake events 로 수집되지만 응답 칸이 실호출로 확인되지 않아 날짜를 읽지 않음. '배당락 없음'이 아니라 '소스 미결합'.",
+        "rows": [],
+        "status": "ABSENT"
+      },
+      "management_designation": {
+        "blank_reason": null,
+        "failed": 0,
+        "fetched_at_utc": "2023-11-14T21:00:00+00:00",
+        "freshness": {
+          "age_days": 0,
+          "basis": "calendar_days",
+          "date": "2023-11-15",
+          "max_age_days": 3
+        },
+        "kst_date": "2023-11-15",
+        "rows": [],
+        "status": "LIVE",
+        "symbol_count": 1,
+        "unobserved": 0,
+        "unobserved_symbols": []
+      },
+      "trading_halt": {
+        "blank_reason": null,
+        "failed": 0,
+        "fetched_at_utc": "2023-11-14T21:00:00+00:00",
+        "freshness": {
+          "age_days": 0,
+          "basis": "calendar_days",
+          "date": "2023-11-15",
+          "max_age_days": 3
+        },
+        "kst_date": "2023-11-15",
+        "rows": [
+          {
+            "reason": "거래정지(temp_stop_yn)",
+            "symbol": "005930"
+          }
+        ],
+        "status": "LIVE",
+        "symbol_count": 1,
+        "unobserved": 0,
+        "unobserved_symbols": []
+      }
+    },
+    "earnings_today": [
+      "005930"
+    ],
+    "holdings": [
+      {
+        "blank_reason": "종목명 사전에 005930 없음",
+        "instrument_id": "KR:005930",
+        "lot_count": 1,
+        "name": null,
+        "opened_at": "2023-11-14T22:13:20.000000Z",
+        "position_ids": [
+          "KR-ACCT-1:lot-kr-1"
+        ],
+        "strategies": [
+          "W01"
+        ],
+        "symbol": "005930"
+      }
+    ],
+    "holdings_blank_reason": null,
+    "holdings_source": {
+      "account_id": "KR-ACCT-1",
+      "blank_reason": null,
+      "heartbeat": {
+        "age_sec": 0,
+        "execution_mode": "SHADOW",
+        "phase": "RECOVERING",
+        "sent_at": "2023-11-14T22:13:20.000000Z"
+      },
+      "kind": "RUST_RUNTIME",
+      "status": "SERVING",
+      "table": "runtime.sqlite open_positions"
+    },
+    "holdings_status": "SERVING",
+    "market": "KR",
+    "row_defects": [],
+    "symbols": [
+      "005930"
+    ],
+    "trading_date": "2023-11-15",
+    "unattributed": []
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "name": "shadow_config",
+      "path": "<state>/shadow_config.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "runtime_db",
+      "path": "<state>/runtime.sqlite",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "execution_db",
+      "path": "<state>/execution.sqlite",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "kr_earnings_calendar",
+      "path": "data/state/kr_earnings_calendar.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "kr_holding_status",
+      "path": "data/state/kr_holding_status.v1.json",
+      "status": "OK"
+    }
+  ]
+}

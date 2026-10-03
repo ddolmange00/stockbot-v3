@@ -64,6 +64,7 @@ import {
   type PerformanceBlock,
 } from './valuation';
 import { parseAttributionData, type AttributionData, type ReviewPeriod, type ReviewScope } from './attribution';
+import { parseHoldingEvents, type HoldingEventsEnvelope } from './holdingEvents';
 
 export const RUNTIME_SCHEMA = {
   auto: 'ui.runtime_auto.v1',
@@ -78,6 +79,8 @@ export const RUNTIME_SCHEMA = {
   review: 'ui.runtime_review.v1',
   /** §18.1 복기 귀인(시장 × 전략 × 검출기 × 청산 사유 — 요청 때 읽음). */
   attribution: 'ui.runtime_review_attribution.v1',
+  /** 러너 보유 종목에 걸린 일정(STR-9 — 요청 때 읽음, `holdingEvents.ts`). */
+  holdingEvents: 'ui.runtime_holding_events.v1',
 } as const;
 
 export const MARKETS = ['KR', 'US'] as const;
@@ -1268,7 +1271,8 @@ export type RuntimeRequest =
   | { kind: 'noTrade'; market: RuntimeMarket; reason: NoTradeReason | null; date: string | null; offset: number; limit: number }
   | { kind: 'portfolio'; market: RuntimeMarket }
   | { kind: 'review'; market: RuntimeMarket }
-  | { kind: 'attribution'; market: ReviewScope; period: ReviewPeriod };
+  | { kind: 'attribution'; market: ReviewScope; period: ReviewPeriod }
+  | { kind: 'holdingEvents'; market: RuntimeMarket };
 
 export function runtimePath(req: RuntimeRequest): string {
   switch (req.kind) {
@@ -1292,6 +1296,8 @@ export function runtimePath(req: RuntimeRequest): string {
       return `/api/v1/runtime/review?${new URLSearchParams({ market: req.market })}`;
     case 'attribution':
       return `/api/v1/runtime/review/attribution?${new URLSearchParams({ market: req.market, period: req.period })}`;
+    case 'holdingEvents':
+      return `/api/v1/runtime/holding-events?${new URLSearchParams({ market: req.market })}`;
   }
 }
 
@@ -1302,7 +1308,8 @@ export type RuntimeDetailEnvelope =
   | RuntimeNoTradeEnvelope
   | RuntimePortfolioEnvelope
   | RuntimeReviewEnvelope
-  | RuntimeAttributionEnvelope;
+  | RuntimeAttributionEnvelope
+  | HoldingEventsEnvelope;
 
 export function parseRuntimeDetail(kind: RuntimeRequest['kind'], raw: unknown): RuntimeDetailEnvelope {
   switch (kind) {
@@ -1320,6 +1327,8 @@ export function parseRuntimeDetail(kind: RuntimeRequest['kind'], raw: unknown): 
       return parseRuntimeReview(raw);
     case 'attribution':
       return parseRuntimeAttribution(raw);
+    case 'holdingEvents':
+      return parseHoldingEvents(raw);
   }
 }
 

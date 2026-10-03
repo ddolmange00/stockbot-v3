@@ -231,6 +231,9 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     UNSUPPORTED: '미지원',
     STALE: '지연',
     BROKEN: '손상',
+    // 보유 일정 축(ui.runtime_holding_events.v1): 생산자 미결합 · 절반 이상 미판독.
+    ABSENT: '원천 없음',
+    DEGRADED: '저하',
     SECTION_PARTIAL_ERROR: '구획 일부 오류',
     MISSING: '없음',
     CLOSE: '마감값',

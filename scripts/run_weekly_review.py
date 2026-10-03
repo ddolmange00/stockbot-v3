@@ -7,8 +7,9 @@
 ``stockbot.learning.measurement.weekly_review.refresh_weekly_review`` 가 소유한다 — 여기서
 사본 로직을 만들지 않는다(같은 회고가 두 규칙으로 나오지 않게).
 
-입력은 전부 이미 디스크에 있는 원장이고 네트워크·LLM 호출이 0이다. 텔레그램 fan-out 은 러너
-슬롯이 소유한다(이 래퍼는 표준출력 요약만 낸다 — 수동 실행이 운영자 알림을 재발송하지 않게).
+입력은 이미 디스크에 있는 원장 + 이 호스트 데스크 표면(``stock-surface``)의 보유 이벤트
+(루프백 GET)이고 외부 네트워크·LLM 호출이 0이다. 표면이 꺼져 있으면 보유 이벤트 절은
+ABSENT + 사유. 텔레그램 fan-out 은 러너 슬롯이 소유한다(이 래퍼는 표준출력 요약만 낸다 — 수동 실행이 운영자 알림을 재발송하지 않게).
 
 수동 1회(이번 주):
   .venv/bin/python scripts/run_weekly_review.py
@@ -27,6 +28,7 @@ if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
 from stockbot.learning.measurement.weekly_review import (  # noqa: E402
+    DEFAULT_SURFACE_URL,
     format_weekly_review_message,
     refresh_weekly_review,
     weekly_review_dir,
@@ -36,7 +38,6 @@ from stockbot.shared.paths import (  # noqa: E402
     DATA_LEARNING_DIR,
     DATA_LEDGER_DIR,
     DATA_OBSERVE_DIR,
-    DATA_STATE_DIR,
 )
 from stockbot.shared.utils.atomic_json import write_json  # noqa: E402
 
@@ -53,7 +54,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     p.add_argument("--log-root", default=str(_REPO / DATA_LEDGER_DIR), help="ledger 계층 루트")
     p.add_argument("--learning-dir", default=str(_REPO / DATA_LEARNING_DIR))
-    p.add_argument("--state-dir", default=str(_REPO / DATA_STATE_DIR))
+    p.add_argument(
+        "--surface-url", default=DEFAULT_SURFACE_URL,
+        help="보유 이벤트를 읽을 stock-surface 주소(ui.runtime_holding_events.v1)",
+    )
     p.add_argument("--observe-dir", default=str(_REPO / DATA_OBSERVE_DIR))
     args = p.parse_args(argv)
 
@@ -67,7 +71,7 @@ def main(argv: list[str] | None = None) -> int:
     review = refresh_weekly_review(
         learning_dir=args.learning_dir,
         ledger_partition_dir=partition,
-        state_dir=args.state_dir,
+        surface_url=args.surface_url,
         observe_dir=args.observe_dir,
         now=moment,
     )

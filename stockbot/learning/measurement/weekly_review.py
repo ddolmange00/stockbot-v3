@@ -10,10 +10,15 @@
     맥락 — 무엇이 막혔나)
   · ``<ledger_partition>/review_agenda-*.jsonl`` → 자본보존 경고·실적 재평가 의제(S3-b·STR-10)
   · ``data/learning/capital_samples/*.json`` + ``capital_flows-*.jsonl`` → NAV·입금 사건(STR-1)
-  · ``data/state/holding_events.v1.json`` → 보유 이벤트·ACCUMULATE 재평가 기한(STR-9·STR-10)
+  · ``stock-surface`` ``GET /api/v1/runtime/holding-events?market=KR|US``
+    (``ui.runtime_holding_events.v1`` — Rust Shadow 러너 보유 × 수집 캐시 결합) → 보유 이벤트·
+    ACCUMULATE 재평가 기한(STR-9·STR-10). 이 호스트의 데스크 표면에 루프백 GET 한 번씩이고
+    ``refresh_weekly_review`` 만 부른다(``build_weekly_review`` 는 순수 조립). 2026-10-03 부터 생산자가
+    없는 ``holding_events.v1.json``(레거시 장부 기준 보유)은 읽지 않는다 — 원천을 못 읽으면 그
+    시장은 ABSENT/NOT_READY + 사유다.
   · ``data/observe/candidates/KR_*.json`` → 다음 주 관심종목(등급 A 잔여)
 
-**LLM 을 부르지 않는다**: §13 이 "원장 사실만, LLM 은 요약·날조 금지"라고 못박았고, 이 산출은
+**외부 fetch·LLM 을 부르지 않는다**: §13 이 "원장 사실만, LLM 은 요약·날조 금지"라고 못박았고, 이 산출은
 기계 분류(어떤 손실이 규칙 위반인가)가 본체다. 서술이 필요한 자리는 EOD 브리핑
 (``eod_review_brief``)이 이미 소유한다 — 이 모듈은 그 일일 3축(매매 복기·자가 점검·owner 보완
 요청)을 **주 단위 사실 집계**로 승계한다(``daily_review_rollup``).
@@ -25,8 +30,10 @@ from __future__ import annotations
 
 import json
 import math
+import urllib.parse
+import urllib.request
 from collections import defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -43,7 +50,6 @@ from stockbot.shared.contracts.trade_journal import ClosedTrade, TradeStatus
 from stockbot.shared.paths import (
     candidates_dir,
     entry_deny_log_path,
-    holding_events_path,
     review_agenda_log_path,
     weekly_review_dir,
 )
@@ -80,6 +86,25 @@ RISK_BUDGET_VIOLATION_R = 1.5
 STOP_LOWERED_TOLERANCE_KRW = 0.5
 #: "규칙이 틀렸다"(②)로 올리기 위한 셋업 최소 표본. 1~2건은 분산이라 반응하면 노이즈 과적합(§13).
 RULE_WRONG_MIN_SAMPLE = 3
+
+#: 보유 이벤트 원천 = Rust 표면 ``stock-surface`` 의 조회 모델(러너 ``open_positions`` × 수집 캐시 결합,
+#: 요청 때 판독 — ``rust/stock-host/src/surface_http/runtime/holding_events.rs``).
+RUNTIME_HOLDING_EVENTS_SCHEMA = "ui.runtime_holding_events.v1"
+HOLDING_EVENTS_ROUTE = "/api/v1/runtime/holding-events"
+#: 데스크 ``stock-surface serve`` 주소(ARCHITECTURE.md 실행 표 — 127.0.0.1:9120, 무키 GET).
+DEFAULT_SURFACE_URL = "http://127.0.0.1:9120"
+HOLDING_EVENT_MARKETS = ("KR", "US")
+HOLDING_EVENTS_TIMEOUT_S = 10.0
+#: 시장 블록 ``status``. OK = 러너가 서비스 중이라 보유를 읽음 · NOT_READY = 표면은 답했으나 보유를
+#: 모름(러너 미가동·계좌 없음·저장소 손상 — 표면 사유 그대로) · ABSENT = 표면을 못 읽음 ·
+#: UNREADABLE = 답이 계약 모양이 아님. OK 가 아니면 보유는 ``None`` — "보유 없음"이 아니다.
+HOLDING_SOURCE_OK = "OK"
+HOLDING_SOURCE_NOT_READY = "NOT_READY"
+HOLDING_SOURCE_ABSENT = "ABSENT"
+HOLDING_SOURCE_UNREADABLE = "UNREADABLE"
+_LEGACY_HOLDING_EVENTS_NOTE = (
+    "data/state/holding_events.v1.json 은 2026-10-03 부터 생산자가 없어(레거시 장부 기준 보유) 읽지 않음"
+)
 
 
 def iso_week_key(day: date) -> str:
@@ -344,13 +369,149 @@ def agenda_rollup(ledger_partition_dir: Path, *, start: date, end: date) -> list
     return rows
 
 
-def _holding_events(state_dir: Path) -> dict[str, Any]:
-    events = read_json_or_none(holding_events_path(state_dir))
-    return events if isinstance(events, dict) else {}
+HoldingEventsFetch = Callable[[str, float], Any]
 
 
-def _grade_a_watchlist(observe_dir: Path, *, held: Iterable[str]) -> dict[str, Any]:
-    """다음 주 관심종목 = 최신 후보 파일의 등급 A 중 **아직 보유하지 않은** 종목."""
+def _http_json(url: str, timeout: float) -> Any:
+    """루프백 GET 한 번(프록시 무시 — 데스크 표면은 이 호스트의 프로세스다)."""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    request = urllib.request.Request(url, headers={"Accept": "application/json"})
+    with opener.open(request, timeout=timeout) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+def _unread_market(market: str, status: str, reason: str) -> dict[str, Any]:
+    return {
+        "market": market,
+        "status": status,
+        "blank_reason": reason[:300],
+        "snapshot_id": None,
+        "generated_at": None,
+        "trading_date": None,
+        "holdings_status": None,
+        "holdings": None,
+        "symbols": None,
+        "unattributed": None,
+        "earnings_today": None,
+        "axes": None,
+    }
+
+
+def _market_block(market: str, body: Any) -> dict[str, Any]:
+    """표면 응답 1건 → 시장 블록. 계약 밖 모양은 UNREADABLE, 보유를 모르면 NOT_READY(표면 사유 그대로)."""
+    if not isinstance(body, dict) or body.get("schema") != RUNTIME_HOLDING_EVENTS_SCHEMA:
+        got = body.get("schema") if isinstance(body, dict) else type(body).__name__
+        return _unread_market(
+            market, HOLDING_SOURCE_UNREADABLE,
+            f"응답이 {RUNTIME_HOLDING_EVENTS_SCHEMA} 가 아님(schema={got!r})",
+        )
+    source = body.get("source")
+    data = body.get("data")
+    if not isinstance(source, dict) or source.get("kind") != "RUNTIME":
+        return _unread_market(market, HOLDING_SOURCE_UNREADABLE, "응답 source.kind 가 RUNTIME 이 아님")
+    if not isinstance(data, dict) or data.get("market") != market:
+        return _unread_market(market, HOLDING_SOURCE_UNREADABLE, f"응답 data.market 이 {market} 가 아님")
+    holdings_source = data.get("holdings_source")
+    holdings_status = holdings_source.get("status") if isinstance(holdings_source, dict) else None
+    axes = data.get("axes")
+    block = {
+        "market": market,
+        "snapshot_id": body.get("snapshot_id"),
+        "generated_at": body.get("generated_at"),
+        "trading_date": data.get("trading_date"),
+        "holdings_status": holdings_status,
+        "axes": axes if isinstance(axes, dict) else None,
+    }
+    holdings = data.get("holdings")
+    if holdings_status != "SERVING" or not isinstance(holdings, list):
+        reason = (
+            (holdings_source.get("blank_reason") if isinstance(holdings_source, dict) else None)
+            or data.get("holdings_blank_reason")
+            or f"러너 보유 판독 상태 {holdings_status!r}"
+        )
+        return {
+            **block,
+            "status": HOLDING_SOURCE_NOT_READY,
+            "blank_reason": str(reason)[:300],
+            "holdings": None,
+            "symbols": None,
+            "unattributed": None,
+            "earnings_today": None,
+        }
+    symbols = data.get("symbols")
+    return {
+        **block,
+        "status": HOLDING_SOURCE_OK,
+        "blank_reason": data.get("holdings_blank_reason"),
+        "holdings": holdings,
+        "symbols": [s for s in symbols if isinstance(s, str)] if isinstance(symbols, list) else [],
+        "unattributed": data.get("unattributed"),
+        "earnings_today": data.get("earnings_today"),
+    }
+
+
+def read_runtime_holding_events(
+    surface_url: str | None,
+    *,
+    fetch: HoldingEventsFetch | None = None,
+    timeout_s: float = HOLDING_EVENTS_TIMEOUT_S,
+) -> dict[str, Any]:
+    """두 시장의 ``ui.runtime_holding_events.v1`` 을 읽어 회고 입력 1건으로(실패는 시장별 사유).
+
+    표면이 꺼져 있거나 답이 계약 밖이면 그 시장은 ABSENT/UNREADABLE + 사유, 러너가 서비스 중이
+    아니면 NOT_READY + 표면의 사유다. 어느 경우에도 보유를 빈 목록으로 바꾸지 않는다.
+    """
+    base = (surface_url or "").rstrip("/")
+    source = {
+        "kind": "RUST_SURFACE",
+        "schema": RUNTIME_HOLDING_EVENTS_SCHEMA,
+        "route": HOLDING_EVENTS_ROUTE,
+        "surface_url": base or None,
+        "legacy_file": _LEGACY_HOLDING_EVENTS_NOTE,
+    }
+    if not base:
+        reason = "보유 이벤트 원천(stock-surface 주소)이 지정되지 않음"
+        return {
+            "source": source,
+            "markets": {
+                m: _unread_market(m, HOLDING_SOURCE_ABSENT, reason) for m in HOLDING_EVENT_MARKETS
+            },
+        }
+    get = fetch or _http_json
+    markets: dict[str, Any] = {}
+    for market in HOLDING_EVENT_MARKETS:
+        url = f"{base}{HOLDING_EVENTS_ROUTE}?{urllib.parse.urlencode({'market': market})}"
+        try:
+            body = get(url, timeout_s)
+        except (OSError, ValueError) as exc:      # URLError·HTTPError·시간 초과·JSON 손상
+            log.info(
+                "weekly_review_holding_events_unavailable",
+                extra={"market": market, "error": type(exc).__name__},
+            )
+            markets[market] = _unread_market(
+                market, HOLDING_SOURCE_ABSENT,
+                f"stock-surface {url} 조회 실패 — {type(exc).__name__}: {exc}",
+            )
+            continue
+        markets[market] = _market_block(market, body)
+    return {"source": source, "markets": markets}
+
+
+def _holding_market(holding_events: Mapping[str, Any] | None, market: str) -> dict[str, Any]:
+    markets = (holding_events or {}).get("markets")
+    block = markets.get(market) if isinstance(markets, Mapping) else None
+    if isinstance(block, dict):
+        return block
+    return _unread_market(market, HOLDING_SOURCE_ABSENT, "보유 이벤트 원천을 읽지 않음(입력 없음)")
+
+
+def _grade_a_watchlist(
+    observe_dir: Path, *, held: Iterable[str] | None, held_blank_reason: str | None = None,
+) -> dict[str, Any]:
+    """다음 주 관심종목 = 최신 후보 파일의 등급 A 중 **아직 보유하지 않은** 종목.
+
+    ``held`` 가 ``None``(보유를 모름)이면 행은 싣되 미보유 여부를 확인하지 못했다고 적는다.
+    """
     try:
         files = sorted(candidates_dir(observe_dir).glob("KR_*.json"))
     except OSError:
@@ -360,7 +521,7 @@ def _grade_a_watchlist(observe_dir: Path, *, held: Iterable[str]) -> dict[str, A
     doc = read_json_or_none(files[-1])
     if not isinstance(doc, dict):
         return {"rows": [], "blank_reason": f"최신 후보 파일을 읽지 못했습니다({files[-1].name})."}
-    held_set = set(held)
+    held_set = set(held or ())
     rows = []
     for row in doc.get("candidates") or []:
         if not isinstance(row, dict):
@@ -373,6 +534,11 @@ def _grade_a_watchlist(observe_dir: Path, *, held: Iterable[str]) -> dict[str, A
         "source_file": files[-1].name,
         "rows": rows,
         "blank_reason": None if rows else "최신 후보 파일에 미보유 A 등급이 없습니다.",
+        "held_checked": held is not None,
+        "held_blank_reason": None if held is not None else (
+            "보유를 판독하지 못해 미보유 여부를 확인하지 않음"
+            + (f" — {held_blank_reason}" if held_blank_reason else "")
+        ),
     }
 
 
@@ -381,29 +547,37 @@ def build_weekly_review(
     trades: Sequence[ClosedTrade],
     ledger_partition_dir: Path,
     learning_dir: Path,
-    state_dir: Path,
+    holding_events: Mapping[str, Any] | None,
     observe_dir: Path,
     nominal_equity_krw: float | None,
     today: date,
 ) -> dict[str, Any]:
-    """§13 7절 + 강제 의제 = ``weekly_review.v1`` 1건(순수 조립 — 파일 쓰기는 호출자)."""
+    """§13 7절 + 강제 의제 = ``weekly_review.v1`` 1건(순수 조립 — 파일 쓰기·표면 판독은 호출자).
+
+    ``holding_events`` = :func:`read_runtime_holding_events` 의 결과. 시장 블록이 OK 가 아니면 그
+    시장의 보유·이벤트는 ``None`` + 사유로 남고 강제 의제에 "미판독" 1건이 오른다.
+    """
     from stockbot.portfolio.toss_account_ledger import build_capital_view
 
     start, end = review_period(today)
     period_trades = [t for t in trades if _in_period(t, start, end)]
     losses = classify_losses(period_trades)
     scoreboard = hypothesis_scoreboard(period_trades)
-    events = _holding_events(state_dir)
-    axes = events.get("axes") or {}
-    reviews = ((axes.get("accumulate_review") or {}).get("rows")) or []
-    expired = [row for row in reviews if isinstance(row, dict) and row.get("due")]
+    blocks = {m: _holding_market(holding_events, m) for m in HOLDING_EVENT_MARKETS}
+    reviews: list[dict[str, Any]] = []
+    for market, block in blocks.items():
+        axis = (block.get("axes") or {}).get("accumulate_review") or {}
+        for row in axis.get("rows") or []:
+            if isinstance(row, dict):
+                reviews.append({**row, "market": market})
+    expired = [row for row in reviews if row.get("due")]
     agenda = agenda_rollup(ledger_partition_dir, start=start, end=end)
     capital = build_capital_view(
         learning_dir=learning_dir,
         nominal_equity_krw=nominal_equity_krw,
         nominal_source="equity_curve.equity_base_krw",
     )
-    held = list(events.get("symbols") or [])
+    kr = blocks["KR"]
     # 강제 의제 = 원장 경고 + 기한 만료 ACCUMULATE(§7-2 "주간 회고가 만료 항목을 강제 의제로").
     # ``enforced`` = 이 항목이 **자동으로 집행되는가**. 전 항목 False 다 — 이 모듈은 분류·집계만
     # 하고 어떤 게이트도 닫지 않는다(§11 "규칙 변경 장치가 아니라 실행 준수 점검 장치").
@@ -424,6 +598,14 @@ def build_weekly_review(
         "trading_date": today.isoformat(),
         "enforced": False,
     } for row in expired)
+    # 보유를 못 읽은 시장 = 이번 주 포지션 리뷰·이벤트 캘린더가 빈 이유. 조용히 빈 절로 두지 않는다.
+    forced_agenda.extend({
+        "kind": "holding_events_unread",
+        "source": "holding_events",
+        "detail": f"{market} 보유 이벤트 미판독({block.get('status')}) — {block.get('blank_reason')}",
+        "trading_date": today.isoformat(),
+        "enforced": False,
+    } for market, block in blocks.items() if block.get("status") != HOLDING_SOURCE_OK)
 
     return {
         "schema_version": WEEKLY_REVIEW_SCHEMA,
@@ -441,18 +623,39 @@ def build_weekly_review(
         },
         "hypothesis_scoreboard": scoreboard,
         "position_review": {
-            "symbols": held,
+            "source": (holding_events or {}).get("source"),
+            "markets": {
+                market: {
+                    key: block.get(key)
+                    for key in (
+                        "status", "blank_reason", "trading_date", "snapshot_id", "generated_at",
+                        "holdings_status", "symbols", "holdings", "unattributed",
+                        "earnings_today", "axes",
+                    )
+                }
+                for market, block in blocks.items()
+            },
             "accumulate_reviews": reviews,
-            "events": axes,
         },
         "portfolio": capital,
         "next_week": {
-            "watchlist": _grade_a_watchlist(observe_dir, held=held),
+            # 관심종목은 KR 후보 파일만 읽는다 — 미보유 판정도 KR 보유로.
+            "watchlist": _grade_a_watchlist(
+                observe_dir, held=kr.get("symbols"), held_blank_reason=kr.get("blank_reason"),
+            ),
             "event_calendar": {
-                axis: {"status": body.get("status"), "rows": body.get("rows") or [],
-                       "blank_reason": body.get("blank_reason")}
-                for axis, body in axes.items()
-                if isinstance(body, dict)
+                market: {
+                    "status": block.get("status"),
+                    "blank_reason": block.get("blank_reason"),
+                    # 축 값은 표면 그대로 — rows 가 null(모름)이면 null 로 둔다(빈 목록 아님).
+                    "axes": None if block.get("axes") is None else {
+                        axis: {"status": body.get("status"), "rows": body.get("rows"),
+                               "blank_reason": body.get("blank_reason")}
+                        for axis, body in block["axes"].items()
+                        if isinstance(body, dict)
+                    },
+                }
+                for market, block in blocks.items()
             },
         },
         "forced_agenda": forced_agenda,
@@ -481,8 +684,15 @@ def build_weekly_review(
             "self_audit": {
                 "data_execution_defects": losses["counts"][BUCKET_DATA_DEFECT],
                 "capital_status": capital.get("status"),
-                "holding_events_axes": {
-                    axis: (body or {}).get("status") for axis, body in axes.items()
+                "holding_events": {
+                    market: {
+                        "source_status": block.get("status"),
+                        "axes": None if block.get("axes") is None else {
+                            axis: (body or {}).get("status")
+                            for axis, body in block["axes"].items()
+                        },
+                    }
+                    for market, block in blocks.items()
                 },
             },
             "owner_asks": [row["detail"] for row in forced_agenda if row.get("detail")],
@@ -494,12 +704,16 @@ def refresh_weekly_review(
     *,
     learning_dir: str | Path,
     ledger_partition_dir: str | Path,
-    state_dir: str | Path,
+    surface_url: str | None = DEFAULT_SURFACE_URL,
     observe_dir: str | Path | None = None,
     nominal_equity_krw: float | None = None,
     now: datetime | None = None,
+    holding_events_fetch: HoldingEventsFetch | None = None,
 ) -> dict[str, Any]:
     """주간 회고 1건을 조립해 ``data/learning/weekly_review/<주 끝 날짜>.json`` 에 영속.
+
+    보유 이벤트는 ``surface_url`` 의 ``stock-surface`` 에서 읽는다(:func:`read_runtime_holding_events`).
+    표면이 꺼져 있으면 그 절은 ABSENT + 사유로 나고 나머지는 그대로 산출된다.
 
     ``nominal_equity_krw`` 미주입이면 자본곡선 원장의 ``equity_base_krw`` 를 읽는다(명목자본
     SSOT 를 이 모듈이 재정의하지 않는다). 읽히지 않으면 괴리 계산만 비고 나머지는 그대로 난다.
@@ -519,7 +733,7 @@ def refresh_weekly_review(
         trades=load_shadow_closed_trades(ledger_dir),
         ledger_partition_dir=ledger_dir,
         learning_dir=learning,
-        state_dir=Path(state_dir),
+        holding_events=read_runtime_holding_events(surface_url, fetch=holding_events_fetch),
         observe_dir=Path(observe_dir) if observe_dir is not None else Path(DATA_OBSERVE_DIR),
         nominal_equity_krw=nominal_equity_krw,
         today=today,
@@ -577,6 +791,11 @@ def format_weekly_review_message(review: dict[str, Any]) -> str:
         ),
         f"강제 의제 {len(review.get('forced_agenda') or [])}건",
     ]
+    markets = ((review.get("position_review") or {}).get("markets")) or {}
+    if markets:
+        lines.append("보유 이벤트 원천 " + " · ".join(
+            f"{market} {(block or {}).get('status')}" for market, block in markets.items()
+        ))
     if window:
         lines.append("이번 주는 **월간 판정 창**입니다(규칙 변경은 여기서만).")
     return "\n".join(lines)
@@ -587,8 +806,12 @@ __all__ = [
     "BUCKET_NORMAL_VARIANCE",
     "BUCKET_RULE_VIOLATION",
     "BUCKET_RULE_WRONG",
+    "DEFAULT_SURFACE_URL",
+    "HOLDING_EVENTS_ROUTE",
+    "HOLDING_EVENT_MARKETS",
     "LOSS_BUCKETS",
     "RULE_WRONG_MIN_SAMPLE",
+    "RUNTIME_HOLDING_EVENTS_SCHEMA",
     "WEEKLY_REVIEW_SCHEMA",
     "agenda_rollup",
     "build_weekly_review",
@@ -598,6 +821,7 @@ __all__ = [
     "hypothesis_scoreboard",
     "iso_week_key",
     "monthly_decision_window",
+    "read_runtime_holding_events",
     "refresh_weekly_review",
     "review_period",
 ]

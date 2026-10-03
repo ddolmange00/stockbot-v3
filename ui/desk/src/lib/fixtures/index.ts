@@ -38,6 +38,9 @@ import runtimeReviewUs from '../../../../../rust/stock-host/tests/fixtures/runti
 import runtimeAttributionKr from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_review_attribution_kr.json';
 import runtimeAttributionUs from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_review_attribution_us.json';
 import runtimeAttributionAll from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_review_attribution_all.json';
+import runtimeHoldingEventsKr from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_holding_events_kr.json';
+import runtimeHoldingEventsKrStopped from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_holding_events_kr_stopped.json';
+import runtimeHoldingEventsUs from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_holding_events_us.json';
 import safetyRunnerRust from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/safety_runner_rust.json';
 import discoverKr from '../../../../../rust/stock-host/tests/fixtures/discover/golden/discover_kr.json';
 import discoverUs from '../../../../../rust/stock-host/tests/fixtures/discover/golden/discover_us.json';
@@ -289,6 +292,11 @@ export function fixtureRuntime(_variant: FixtureVariant, req: RuntimeRequest): u
       const id = req.market === 'KR' ? 'f1a0c3e5b7d91c05' : req.market === 'US' ? 'f1a0c3e5b7d91c06' : 'f1a0c3e5b7d91c07';
       return wrap('ui.runtime_review_attribution.v1', id, golden as Golden);
     }
+    // STR-9 보유 일정 — `surface_holding_events.rs`: 국장 = 보유 1(오늘 실적 추정 · 거래정지) · 미장 = 보유 0(축 미지원·원천 없음).
+    case 'holdingEvents':
+      return req.market === 'KR'
+        ? wrap('ui.runtime_holding_events.v1', 'f1a0c3e5b7d91d01', runtimeHoldingEventsKr as Golden)
+        : wrap('ui.runtime_holding_events.v1', 'f1a0c3e5b7d91d02', runtimeHoldingEventsUs as Golden);
   }
 }
 
@@ -303,7 +311,14 @@ export const GOLDEN_REVIEW = {
   attributionAll: runtimeAttributionAll as Golden,
 };
 
-export const FIXTURE_RUNTIME_SCOPE = `FIXTURE 골든 = 국장 종결 레인 · 후보 ${runtimeCandidateKr.data.candidate.candidate_id} · 포지션 ${runtimePositionKr.data.position.position_id} · 미장 미진입(전부) 한 건씩 · 포트폴리오·복기 두 시장 · 복기 귀인 세 범위(기간 전체)`;
+/** STR-9 보유 일정 골든(`surface_holding_events.rs`) — 서비스 중 국장·미장 + 러너가 멈춘 국장(보유 모름). */
+export const GOLDEN_HOLDING_EVENTS = {
+  kr: runtimeHoldingEventsKr as Golden,
+  us: runtimeHoldingEventsUs as Golden,
+  krStopped: runtimeHoldingEventsKrStopped as Golden,
+};
+
+export const FIXTURE_RUNTIME_SCOPE = `FIXTURE 골든 = 국장 종결 레인 · 후보 ${runtimeCandidateKr.data.candidate.candidate_id} · 포지션 ${runtimePositionKr.data.position.position_id} · 미장 미진입(전부) 한 건씩 · 포트폴리오·복기 두 시장 · 복기 귀인 세 범위(기간 전체) · 보유 일정 두 시장`;
 
 // ─────────────────────────────── §17 시장 후보 ───────────────────────────────
 

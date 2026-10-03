@@ -5,10 +5,14 @@
    * 원천 = 러너 `ui.runtime_auto.v1`(Shadow 장부 — 브로커 계좌 아님). 값은 holdings.ts 가 옮긴 서버 값 그대로: 평가 손익이
    * 없으면 0 이 아니라 빈 원 표지 + 사유(러너 `valuation.blank_reason`), 보유 0 건은 "보유 없음". 전체는 표시용 환산(원/달러 = 지수 테이프).
    * 종목 → P-01, 칸 머리 "포트폴리오 →".
+   * 보유 일정(STR-9) = 러너 `ui.runtime_holding_events.v1`(요청 때 읽음 — 오늘 실적·다가오는 실적일·거래정지·관리종목 표지를 종목 옆에,
+   * 원천이 없거나 낡은 축은 사유를 모은 표지 하나로). 러너가 서비스 중이 아니면 표지 대신 서버 사유 — "일정 없음"으로 보이지 않는다.
+   * 다시 읽는 계기 = 그 시장 보유 목록·러너 원천 상태가 바뀔 때 + 5분마다(수집 캐시는 1시간 주기 · 러너 정지는 heartbeat 로 판정).
    */
-  import { desk } from '../../../data/client.svelte';
+  import { desk, requestRuntime } from '../../../data/client.svelte';
   import type { IndexItem } from '../../../data/contracts';
-  import { currentError, describeError } from '../../../data/protocol';
+  import type { HoldingEventsEnvelope } from '../../../data/holdingEvents';
+  import { currentError, describeError, type FetchError } from '../../../data/protocol';
   import { kstStamp, level } from '../../../format';
   import { now } from '../../../now.svelte';
   import type { BriefMarket } from '../../../router.svelte';
@@ -18,6 +22,7 @@
   import Skeleton from '../../../widgets/state/Skeleton.svelte';
   import { decimalDirection, decimalText, moneyText } from '../../auto/view';
   import { ZONES, zoneMeta, type ZoneId } from '../board';
+  import { holdingEventsView, type HoldingEventsView } from '../holdingEvents';
   import { combinedPnl, marketHoldings, type HoldMarket, type MarketHoldings } from '../holdings';
   import type { ZoneLine } from '../view';
   import Zone from '../Zone.svelte';
@@ -45,6 +50,48 @@
     return { tone: 'warn', text, tip: `러너 원천 준비 안 됨 — ${why}` };
   });
 
+  // ── 보유 일정(요청 때 읽음) ──
+  let events = $state.raw<Record<HoldMarket, HoldingEventsEnvelope | null>>({ KR: null, US: null });
+  let eventErrors = $state.raw<Record<HoldMarket, FetchError | null>>({ KR: null, US: null });
+  const eventSeq: Record<HoldMarket, number> = { KR: 0, US: 0 };
+  const REFRESH_MS = 300_000;
+
+  function loadEvents(m: HoldMarket) {
+    const mine = ++eventSeq[m];
+    void requestRuntime({ kind: 'holdingEvents', market: m }).then((outcome) => {
+      if (mine !== eventSeq[m]) return;
+      if (outcome.kind === 'error') {
+        // 지난 판독을 지금 일정처럼 남기지 않는다 — 실패 표지로 바꾼다.
+        events = { ...events, [m]: null };
+        eventErrors = { ...eventErrors, [m]: outcome.error };
+        return;
+      }
+      eventErrors = { ...eventErrors, [m]: null };
+      if (outcome.env.schema === 'ui.runtime_holding_events.v1' && outcome.env.data.market === m) events = { ...events, [m]: outcome.env };
+    });
+  }
+
+  /** 보유 목록(로트 id)·러너 원천 상태 + 5분 박자 — 이 값이 바뀔 때만 다시 읽는다(시세 갱신마다 읽지 않음). */
+  function eventsKey(m: HoldMarket): string | null {
+    if (!markets.includes(m)) return null;
+    const env = topicOf(m).env;
+    const ids = env?.data.positions?.map((p) => p.position_id).join(',') ?? '-';
+    return `${ids}|${env?.data.runtime_source.status ?? ''}|${Math.floor(now.ms / REFRESH_MS)}`;
+  }
+  const krKey = $derived(eventsKey('KR'));
+  const usKey = $derived(eventsKey('US'));
+  $effect(() => {
+    if (krKey !== null) loadEvents('KR');
+  });
+  $effect(() => {
+    if (usKey !== null) loadEvents('US');
+  });
+
+  const eventViews = $derived<Record<HoldMarket, HoldingEventsView | null>>({
+    KR: events.KR ? holdingEventsView(events.KR.data) : null,
+    US: events.US ? holdingEventsView(events.US.data) : null,
+  });
+
   function openSymbol(m: HoldMarket, symbol: string | null) {
     if (symbol) overlays.open('drawer', { type: 'symbol', market: m, code: symbol });
   }
@@ -61,6 +108,8 @@
     {#each markets as m (m)}
       {@const v = views[m]}
       {@const err = currentError(topicOf(m))}
+      {@const ev = eventViews[m]}
+      {@const evErr = eventErrors[m]}
       <section class="mkt" aria-label="{NAME[m]} 보유">
         <header class="row-head">
           <span class="mn">{NAME[m]}</span>
@@ -86,17 +135,40 @@
           {:else if v.rows.value.length > 0}
             <ul class="list">
               {#each v.rows.value as h (h.position_id)}
+                {@const tags = ev?.state === 'ready' && h.symbol ? (ev.tags.get(h.symbol) ?? []) : []}
                 <li>
                   <button type="button" class="sym" disabled={!h.symbol} onclick={() => openSymbol(m, h.symbol)} use:tip={`${h.instrument_id} · 평단 ${decimalText(h.avg_price)}`}>
                     {h.name ?? h.symbol ?? h.instrument_id}
                   </button>
                   <span class="qty tnum">{decimalText(h.qty)}주</span>
+                  {#each tags as t (t.kind + t.text)}
+                    <span class="ev" class:strong={t.kind !== 'earnings'} use:tip={t.tip}>{t.text}</span>
+                  {/each}
                   {#if h.pnl !== null}
                     <span class="rp tnum {decimalDirection(h.pnl) ?? ''}">{moneyText(h.pnl, v.currency)}</span>
                   {/if}
                 </li>
               {/each}
             </ul>
+          {/if}
+          {#if v.rows.value !== null && v.rows.value.length > 0}
+            <p class="evline">
+              <span class="k">일정</span>
+              {#if ev === null}
+                {#if evErr}
+                  <Mark tone="warn" text="조회 실패" label="{NAME[m]} 보유 일정" reason="보유 일정 조회 실패 — {describeError(evErr)}" />
+                {:else}
+                  <Skeleton width="64px" height="12px" />
+                {/if}
+              {:else if ev.state === 'unread'}
+                <Mark tone="muted" text="판독 안 됨" label="{NAME[m]} 보유 일정" reason={ev.reason} />
+              {:else}
+                {#if ev.tags.size === 0}<span class="quiet">확인된 일정 없음</span>{/if}
+                {#if ev.notes.length > 0}
+                  <Mark tone={ev.tone} text="확인 못 한 항목 {ev.notes.length}" label="{NAME[m]} 보유 일정" reason={ev.notes.map((n) => n.line).join(' · ')} />
+                {/if}
+              {/if}
+            </p>
           {/if}
         {/if}
       </section>
@@ -217,5 +289,30 @@
     margin-left: auto;
     flex: none;
     font-size: var(--fs-13);
+  }
+
+  /* 보유 일정 — 칩·띠 없이 흐린 글자(무채색). 날짜 확정 사건(오늘 실적·거래정지·관리종목)만 진하게. */
+  .ev {
+    flex: none;
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .ev.strong {
+    color: var(--ink);
+    font-weight: 600;
+  }
+
+  .evline {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
+    margin: 6px 0 0;
+    font-size: var(--fs-12);
+  }
+
+  .quiet {
+    color: var(--ink3);
   }
 </style>

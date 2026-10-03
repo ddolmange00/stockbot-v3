@@ -1,6 +1,6 @@
 """STR-8 주간 회고 producer — 손실 4분류 · 준수율 · 스코어보드 · 강제 의제 · 판정 창.
 
-네트워크·LLM 0. ClosedTrade 계약 객체를 직접 조립해 분류 규칙만 검증한다.
+네트워크·LLM 0(보유 이벤트 표면은 주입 fetch · 루프백 테스트 서버). ClosedTrade 계약 객체를 직접 조립해 분류 규칙만 검증한다.
 """
 from __future__ import annotations
 
@@ -24,6 +24,56 @@ from stockbot.shared.contracts.trade_journal import (
 )
 
 _KST = ZoneInfo("Asia/Seoul")
+
+
+def _surface_body(market: str, *, serving: bool = True, symbols=("005930",), accumulate_rows=None) -> dict:
+    """stock-surface ``ui.runtime_holding_events.v1`` 봉투(Rust 생산자 모양 — holdings.rs ``project``)."""
+    accumulate = (
+        {"status": "ABSENT", "rows": [], "blank_reason": "§7-2 재평가 기한 생산자 없음"}
+        if accumulate_rows is None else {"status": "LIVE", "rows": accumulate_rows, "blank_reason": None}
+    )
+    if serving:
+        data = {
+            "market": market, "trading_date": "2026-09-18",
+            "holdings_source": {"kind": "RUST_RUNTIME", "status": "SERVING", "blank_reason": None},
+            "holdings": [{"instrument_id": f"{market}:{s}", "symbol": s} for s in symbols],
+            "holdings_status": "SERVING", "holdings_blank_reason": None,
+            "symbols": list(symbols), "unattributed": [], "earnings_today": [],
+            "axes": {
+                "earnings": {"status": "LIVE", "rows": [], "blank_reason": None},
+                "accumulate_review": accumulate,
+            },
+        }
+    else:
+        reason = "러너 heartbeat 가 멈춤 — 러너 미가동, 마지막 장부를 오늘의 보유로 쓰지 않음"
+        data = {
+            "market": market, "trading_date": "2026-09-18",
+            "holdings_source": {
+                "kind": "RUST_RUNTIME", "status": "RUNTIME_NOT_SERVING", "blank_reason": reason,
+            },
+            "holdings": None, "holdings_status": "RUNTIME_NOT_SERVING", "holdings_blank_reason": reason,
+            "symbols": None, "unattributed": None, "earnings_today": None,
+            "axes": {
+                "earnings": {"status": "NOT_READY", "rows": None, "blank_reason": reason},
+                "accumulate_review": accumulate,
+            },
+        }
+    return {
+        "schema": wr.RUNTIME_HOLDING_EVENTS_SCHEMA, "snapshot_id": "0123456789abcdef",
+        "generated_at": "2026-09-18T01:00:00Z", "source": {"kind": "RUNTIME", "files": []},
+        "data": data,
+    }
+
+
+def _events(**bodies) -> dict:
+    """시장별 응답으로 ``read_runtime_holding_events`` 를 돌린 결과(네트워크 없음)."""
+    def fetch(url: str, timeout: float):
+        market = url.rsplit("market=", 1)[1]
+        body = bodies.get(market)
+        if body is None:
+            raise ConnectionRefusedError("표면 꺼짐")
+        return body
+    return wr.read_runtime_holding_events("http://127.0.0.1:9120", fetch=fetch)
 
 
 def _trade(
@@ -145,27 +195,18 @@ def test_scoreboard_groups_by_setup_and_strategy() -> None:
 
 
 def test_build_weekly_review_lifts_expired_accumulate_reviews_into_forced_agenda(tmp_path) -> None:
-    from stockbot.shared.paths import holding_events_path
-    from stockbot.shared.utils.atomic_json import write_json
-
-    state_dir = tmp_path / "state"
-    write_json(holding_events_path(state_dir), {
-        "schema_version": "holding_events.v1",
-        "symbols": ["005930"],
-        "axes": {
-            "accumulate_review": {"status": "LIVE", "rows": [
-                {"symbol": "005930", "next_review_at": "2026-08-01", "due": True,
-                 "hard_due": False},
-                {"symbol": "000660", "next_review_at": "2026-12-01", "due": False,
-                 "hard_due": False},
-            ]},
-        },
-    })
+    events = _events(
+        KR=_surface_body("KR", accumulate_rows=[
+            {"symbol": "005930", "next_review_at": "2026-08-01", "due": True, "hard_due": False},
+            {"symbol": "000660", "next_review_at": "2026-12-01", "due": False, "hard_due": False},
+        ]),
+        US=_surface_body("US", symbols=()),
+    )
     review = wr.build_weekly_review(
         trades=[_trade("t1", net_r=-1.8, exit_day="2026-09-16")],
         ledger_partition_dir=tmp_path / "ledger",
         learning_dir=tmp_path / "learning",
-        state_dir=state_dir,
+        holding_events=events,
         observe_dir=tmp_path / "observe",
         nominal_equity_krw=20_000_000.0,
         today=date(2026, 9, 20),
@@ -186,7 +227,7 @@ def test_trades_outside_the_week_are_not_counted(tmp_path) -> None:
         trades=[_trade("t1", exit_day="2026-09-01")],
         ledger_partition_dir=tmp_path / "ledger",
         learning_dir=tmp_path / "learning",
-        state_dir=tmp_path / "state",
+        holding_events=None,
         observe_dir=tmp_path / "observe",
         nominal_equity_krw=None,
         today=date(2026, 9, 20),
@@ -198,7 +239,7 @@ def test_refresh_writes_one_file_per_week(tmp_path) -> None:
     review = wr.refresh_weekly_review(
         learning_dir=tmp_path / "learning",
         ledger_partition_dir=tmp_path / "ledger" / "counterfactual",
-        state_dir=tmp_path / "state",
+        surface_url=None,
         observe_dir=tmp_path / "observe",
         nominal_equity_krw=None,
         now=datetime(2026, 9, 20, 10, 0, tzinfo=_KST),
@@ -213,7 +254,7 @@ def test_telegram_summary_quotes_the_artifact(tmp_path) -> None:
         trades=[_trade("t1", net_r=-1.8, exit_day="2026-09-02")],
         ledger_partition_dir=tmp_path / "ledger",
         learning_dir=tmp_path / "learning",
-        state_dir=tmp_path / "state",
+        holding_events=None,
         observe_dir=tmp_path / "observe",
         nominal_equity_krw=20_000_000.0,
         today=date(2026, 9, 6),
@@ -257,25 +298,17 @@ def test_compliance_rate_mixes_winning_and_losing_violations() -> None:
 
 def test_forced_agenda_says_the_tranche_halt_is_not_enforced(tmp_path) -> None:
     """§7-2 '신규 트랜치 매수 정지'는 미배선이다 — 집행되는 것처럼 적지 않는다."""
-    from stockbot.shared.paths import holding_events_path
-    from stockbot.shared.utils.atomic_json import write_json
-
-    state_dir = tmp_path / "state"
-    write_json(holding_events_path(state_dir), {
-        "schema_version": "holding_events.v1",
-        "symbols": ["005930"],
-        "axes": {
-            "accumulate_review": {"status": "LIVE", "rows": [
-                {"symbol": "005930", "next_review_at": "2026-08-01", "due": True,
-                 "hard_due": False},
-            ]},
-        },
-    })
+    events = _events(
+        KR=_surface_body("KR", accumulate_rows=[
+            {"symbol": "005930", "next_review_at": "2026-08-01", "due": True, "hard_due": False},
+        ]),
+        US=_surface_body("US", symbols=()),
+    )
     review = wr.build_weekly_review(
         trades=[],
         ledger_partition_dir=tmp_path / "ledger",
         learning_dir=tmp_path / "learning",
-        state_dir=state_dir,
+        holding_events=events,
         observe_dir=tmp_path / "observe",
         nominal_equity_krw=None,
         today=date(2026, 9, 20),
@@ -300,8 +333,118 @@ def test_refresh_without_now_uses_the_kst_clock(monkeypatch, tmp_path) -> None:
     wr.refresh_weekly_review(
         learning_dir=tmp_path / "learning",
         ledger_partition_dir=tmp_path / "ledger" / "counterfactual",
-        state_dir=tmp_path / "state",
+        surface_url=None,
         observe_dir=tmp_path / "observe",
         nominal_equity_krw=None,
     )
     assert seen["tz"] is not None and str(seen["tz"]) == "Asia/Seoul"
+
+
+def _refused(url: str, timeout: float):
+    raise ConnectionRefusedError("표면 꺼짐")
+
+
+def test_the_legacy_holding_events_file_is_not_read(tmp_path) -> None:
+    """2026-10-03 부터 생산자가 없는 holding_events.v1.json 은 이번 주 보유가 아니다."""
+    from stockbot.shared.paths import holding_events_path
+    from stockbot.shared.utils.atomic_json import write_json
+
+    write_json(holding_events_path(tmp_path / "state"), {
+        "schema_version": "holding_events.v1", "trading_date": "2026-09-01", "symbols": ["005930"],
+        "axes": {"accumulate_review": {"status": "LIVE", "rows": [
+            {"symbol": "005930", "next_review_at": "2026-08-01", "due": True, "hard_due": False},
+        ]}},
+    })
+    review = wr.refresh_weekly_review(
+        learning_dir=tmp_path / "learning",
+        ledger_partition_dir=tmp_path / "ledger" / "counterfactual",
+        surface_url="http://127.0.0.1:9120",
+        observe_dir=tmp_path / "observe",
+        nominal_equity_krw=None,
+        now=datetime(2026, 9, 20, 10, 0, tzinfo=_KST),
+        holding_events_fetch=_refused,
+    )
+    kr = review["position_review"]["markets"]["KR"]
+    assert kr["status"] == "ABSENT"
+    assert "조회 실패" in kr["blank_reason"]
+    assert kr["symbols"] is None and kr["holdings"] is None      # 모름 — "보유 없음"이 아니다
+    assert review["position_review"]["accumulate_reviews"] == []
+    kinds = [row["kind"] for row in review["forced_agenda"]]
+    assert kinds == ["holding_events_unread", "holding_events_unread"]
+    assert "읽지 않음" in review["position_review"]["source"]["legacy_file"]
+    assert "보유 이벤트 원천 KR ABSENT · US ABSENT" in wr.format_weekly_review_message(review)
+
+
+def test_a_runner_that_is_not_serving_is_not_ready_and_unknown_rows_stay_null(tmp_path) -> None:
+    events = _events(KR=_surface_body("KR", serving=False), US=_surface_body("US", symbols=()))
+    review = wr.build_weekly_review(
+        trades=[],
+        ledger_partition_dir=tmp_path / "ledger",
+        learning_dir=tmp_path / "learning",
+        holding_events=events,
+        observe_dir=tmp_path / "observe",
+        nominal_equity_krw=None,
+        today=date(2026, 9, 20),
+    )
+    kr = review["position_review"]["markets"]["KR"]
+    assert kr["status"] == "NOT_READY"
+    assert "러너 미가동" in kr["blank_reason"]
+    assert kr["symbols"] is None
+    calendar = review["next_week"]["event_calendar"]
+    assert calendar["KR"]["axes"]["earnings"]["rows"] is None       # 모름은 null 그대로
+    assert calendar["US"]["status"] == "OK"
+    assert calendar["US"]["axes"]["earnings"]["rows"] == []
+    assert [row["detail"][:2] for row in review["forced_agenda"]] == ["KR"]
+    audit = review["daily_review_rollup"]["self_audit"]["holding_events"]
+    assert audit["KR"]["source_status"] == "NOT_READY"
+
+
+def test_a_response_outside_the_contract_is_unreadable() -> None:
+    out = wr.read_runtime_holding_events(
+        "http://127.0.0.1:9120",
+        fetch=lambda url, timeout: {"schema": "holding_events.v1", "data": {}},
+    )
+    assert {m["status"] for m in out["markets"].values()} == {"UNREADABLE"}
+    assert all(m["holdings"] is None for m in out["markets"].values())
+
+
+def test_the_surface_is_read_over_loopback_http() -> None:
+    """실제 HTTP 경로(루프백 · 프록시 무시) — KR 은 200 본문, US 는 422 = ABSENT + 사유."""
+    import json
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    seen: list[str] = []
+
+    class _Surface(BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append(self.path)
+            if self.path.endswith("market=KR"):
+                body = json.dumps(_surface_body("KR")).encode("utf-8")
+                self.send_response(200)
+            else:
+                body = b'{"error": "refused"}'
+                self.send_response(422)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Surface)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        out = wr.read_runtime_holding_events(f"http://127.0.0.1:{server.server_port}/")
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert seen == [
+        "/api/v1/runtime/holding-events?market=KR", "/api/v1/runtime/holding-events?market=US",
+    ]
+    assert out["markets"]["KR"]["status"] == "OK"
+    assert out["markets"]["KR"]["symbols"] == ["005930"]
+    assert out["markets"]["US"]["status"] == "ABSENT"
+    assert "422" in out["markets"]["US"]["blank_reason"]
