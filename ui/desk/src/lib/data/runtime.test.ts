@@ -38,7 +38,7 @@ function contractPath(fn: () => unknown): string {
 }
 
 describe('생산자 골든은 §16 가드를 통과한다(두 시장 같은 깊이)', () => {
-  it('자동매매 국장·미장 — 원천 RUNTIME · 세대 12/6 · 레인은 커널 어휘 순서 · 자본은 그 시장 계좌만', () => {
+  it('자동매매 국장·미장 — 원천 RUNTIME · 세대 13/7 · 레인은 커널 어휘 순서 · 자본은 그 시장 계좌만', () => {
     for (const [id, market, currency] of [
       ['runtimeAutoKr', 'KR', 'KRW'],
       ['runtimeAutoUs', 'US', 'USD'],
@@ -47,8 +47,8 @@ describe('생산자 골든은 §16 가드를 통과한다(두 시장 같은 깊�
       expect(d.market).toBe(market);
       expect(d.runtime_source.kind).toBe('RUNTIME');
       expect(d.runtime_source.status).toBe('READY');
-      expect(d.runtime_source.deployments[0].runtime.generation).toBe(12);
-      expect(d.runtime_source.deployments[0].execution.generation).toBe(6);
+      expect(d.runtime_source.deployments[0].runtime.generation).toBe(13);
+      expect(d.runtime_source.deployments[0].execution.generation).toBe(7);
       expect(d.account?.currency).toBe(currency);
       expect(d.lanes?.open.map((l) => l.state)).toEqual(['DISCOVERED', 'OBSERVING', ...ENTRY_STATES.map(() => 'SCENARIO_READY')]);
       expect(d.lanes?.closed.map((l) => l.terminal_reason)).toEqual([...TERMINAL_REASONS]);
