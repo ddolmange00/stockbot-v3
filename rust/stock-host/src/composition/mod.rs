@@ -26,6 +26,7 @@ pub mod scan;
 mod source;
 mod truth;
 pub mod valuation;
+pub mod vi;
 pub use bars::{
     Admitted, BarInputWindow, BarProvenance, BarRejected, BarStore, BarsUnavailable, CompletedBar,
     RevisionRecord, WarmupState, bar_timeframe, interval_ns,

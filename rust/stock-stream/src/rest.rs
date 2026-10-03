@@ -532,6 +532,67 @@ impl KisRest {
     }
 }
 
+/// One [`KisRest`] shared by the tasks of one process that spend the same
+/// budget — the REST tape and the VI poll (`crate::vi`): every call takes the
+/// client in turn, so the client's one pacer ([`RestConfig::rate_per_sec`],
+/// its rate-refusal back-off included) bounds the sum of both, and its one
+/// held token serves both. The lock is fair (FIFO), so neither task starves
+/// the other: a waiting call goes out next.
+#[derive(Clone)]
+pub struct SharedRest {
+    client: std::sync::Arc<tokio::sync::Mutex<KisRest>>,
+    /// The client's counters after the last call any holder finished.
+    stats: std::sync::Arc<std::sync::Mutex<RestStats>>,
+}
+
+impl std::fmt::Debug for SharedRest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SharedRest")
+            .field("stats", &self.stats())
+            .finish_non_exhaustive()
+    }
+}
+
+impl SharedRest {
+    /// Shares `client`.
+    pub fn new(client: KisRest) -> SharedRest {
+        let stats = client.stats();
+        SharedRest {
+            client: std::sync::Arc::new(tokio::sync::Mutex::new(client)),
+            stats: std::sync::Arc::new(std::sync::Mutex::new(stats)),
+        }
+    }
+
+    /// The shared client's counters as of the last finished call.
+    pub fn stats(&self) -> RestStats {
+        self.stats
+            .lock()
+            .map_or_else(|poisoned| *poisoned.into_inner(), |stats| *stats)
+    }
+
+    /// [`KisRest::get`] on the shared client, in turn.
+    ///
+    /// # Errors
+    ///
+    /// As [`KisRest::get`].
+    pub async fn get(
+        &self,
+        path: &str,
+        tr_id: &str,
+        params: &[(&str, &str)],
+    ) -> Result<Value, StreamError> {
+        let mut client = self.client.lock().await;
+        let answer = client.get(path, tr_id, params).await;
+        let stats = client.stats();
+        drop(client);
+        match self.stats.lock() {
+            Ok(mut held) => *held = stats,
+            Err(poisoned) => *poisoned.into_inner() = stats,
+        }
+        answer
+    }
+}
+
 fn backoff(attempt: u32) -> Duration {
     Duration::from_millis(500 * 2_u64.pow(attempt))
 }

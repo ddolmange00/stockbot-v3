@@ -79,6 +79,7 @@ use stock_host::composition::runner::{
     DailyBackfill, Derivations, NamedSource, PinnedBoot, QuoteSource, Runner, RunnerAccount,
     RunnerConfig, TickBudget, TickReport, TrialProvenance,
 };
+use stock_host::composition::vi::ViState;
 use stock_host::composition::{
     Admitted, BarStore, BootDocument, BootInputs, CalendarInput, IngestClock, KrCalendarInput,
     MarketSource, RuntimeInput, SourceError, SourceProvenance, session_revision,
@@ -642,6 +643,13 @@ fn morning(m: Mkt) -> Vec<NormalizedFact> {
 struct Book(Mkt);
 
 impl QuoteSource for Book {
+    /// A feed whose VI poll answers `N`: no VI seen, ever.
+    fn vi(&mut self, _market: MarketId, _instrument: &str, _at_ns: i64) -> ViState {
+        ViState::Clear {
+            last_active_ns: None,
+        }
+    }
+
     fn quote(
         &mut self,
         _market: MarketId,

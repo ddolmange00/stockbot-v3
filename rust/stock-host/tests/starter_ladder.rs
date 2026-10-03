@@ -53,7 +53,7 @@ use stock_host::composition::disclosure::DisclosureGate;
 use stock_host::composition::manage::{
     AccountGates, CancelReason, CandidateMove, Cause, EntryOpening, ExecutionFact, HoldReason,
     InstrumentGates, ManageBatch, ManageGates, ManageOutput, ManageRuntime, Mark, QuoteState,
-    StarterPlan, ViState,
+    StarterPlan, VI_RESUME_HOLD_NS, ViState, ViUnknown,
 };
 use stock_host::composition::plan::{
     InstrumentFacts, PlanAccount, PlanMarket, PlanPolicy, StarterBatch, StarterDraft, StarterInput,
@@ -235,6 +235,9 @@ fn facts(at: i64) -> InstrumentFacts {
         session: Some(SessionState::Regular),
         last_market_event_ns: Some(at - NS),
         quote: Some(book(at)),
+        vi: ViState::Clear {
+            last_active_ns: None,
+        },
         adv_turnover: None,
         sector: None,
         family: Some(Family::F02BreakoutContinuation),
@@ -530,6 +533,28 @@ fn the_new_risk_gates_hold_the_starter() {
     let (code, detail) = starter.skipped();
     assert_eq!(code, "STARTER_REFUSED");
     assert!(detail.contains("DISCLOSURE_UNKNOWN"), "{detail}");
+
+    // `STRATEGY.md` §5-1 X-3: a VI in force, and a VI state nobody knows.
+    for (vi, expected) in [
+        (ViState::Active, "SAFETY_DENY: VI_ACTIVE"),
+        (
+            ViState::Unknown {
+                why: ViUnknown::Stale,
+            },
+            "DATA_NOT_READY: VI_UNKNOWN: VI_STALE",
+        ),
+    ] {
+        let mut starter = Starter::new();
+        starter
+            .market
+            .instruments
+            .get_mut(INSTRUMENT)
+            .expect("facts")
+            .vi = vi;
+        let (code, detail) = starter.skipped();
+        assert_eq!(code, "STARTER_REFUSED");
+        assert!(detail.starts_with(expected), "{detail}");
+    }
 }
 
 #[test]
@@ -1144,6 +1169,84 @@ fn new_risk_blocks_hold_the_legs_but_never_the_protective_exit() {
     assert_eq!(plan.purpose, Purpose::ProtectiveExit);
     assert_eq!(plan.intents[0].side(), Side::Sell);
     assert_eq!(plan.intents[0].qty(), shares(111));
+}
+
+/// `STRATEGY.md` §5-1 X-3 on a starter lot: the VI poll fell silent (the
+/// state is unknown) — a leg reaching its band is held `VI_UNKNOWN`; a VI in
+/// force holds the trigger's main entry and releases the trigger to `WATCH`;
+/// 60 s after the VI the main goes out. Through all of it a stop breach still
+/// sells the lot: a protective exit never reads the VI.
+#[test]
+fn a_vi_holds_the_legs_and_the_main_but_never_the_protective_exit() {
+    fn vi_of(lot: &mut Lot) -> &mut ViState {
+        &mut lot
+            .gates
+            .accounts
+            .get_mut(ACCOUNT)
+            .expect("account")
+            .instruments
+            .get_mut(INSTRUMENT)
+            .expect("instrument")
+            .vi
+    }
+    let mut lot = Lot::starter_filled();
+    *vi_of(&mut lot) = ViState::Unknown {
+        why: ViUnknown::Stale,
+    };
+    let held = lot.mark(9_900, kst(10, 6, 0));
+    assert_eq!(
+        holds(&held),
+        vec![(Cause::LadderLeg, HoldReason::ViUnknown)]
+    );
+    assert_eq!(lot.rung("leg2"), RungStatus::Planned);
+    let exit = lot.mark(9_690, kst(10, 7, 0));
+    let plan = buy_or_sell(&exit);
+    assert_eq!(plan.purpose, Purpose::ProtectiveExit);
+    assert_eq!(plan.intents[0].side(), Side::Sell);
+    assert_eq!(plan.intents[0].qty(), shares(111));
+
+    let mut lot = Lot::starter_filled();
+    let main = |lot: &mut Lot, at: i64| {
+        lot.fresh(at);
+        let mut seq = lot.seq.max(1_000);
+        let batch = lot
+            .manage
+            .on_main_trigger(
+                &trigger_draft(at),
+                Some(SessionState::Regular),
+                &lot.calendar,
+                &lot.gates,
+                &mut seq,
+                pit(at),
+            )
+            .expect("on_main_trigger")
+            .expect("a starter lot");
+        lot.seq = seq;
+        lot.take(batch)
+    };
+    let at = kst(11, 0, 0);
+    *vi_of(&mut lot) = ViState::Active;
+    let halted = main(&mut lot, at);
+    assert_eq!(
+        holds(&halted),
+        vec![(Cause::MainEntry, HoldReason::ViActive)]
+    );
+    assert!(
+        halted
+            .outputs
+            .contains(&ManageOutput::Candidate(CandidateMove::TriggerReleased {
+                candidate: candidate(),
+                reason: "VI_ACTIVE",
+            }))
+    );
+    assert_eq!(lot.rung("main"), RungStatus::Planned);
+    let later = kst(11, 15, 0);
+    *vi_of(&mut lot) = ViState::Clear {
+        last_active_ns: Some(later - VI_RESUME_HOLD_NS),
+    };
+    let sent = main(&mut lot, later);
+    assert_eq!(buy(&sent).intents[0].limit(), Some(price(10_500)));
+    assert_eq!(lot.rung("main"), RungStatus::Working);
 }
 
 /// The scenario invalidated after the starter: the planned rungs are

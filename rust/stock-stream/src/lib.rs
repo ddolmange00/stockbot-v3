@@ -20,6 +20,7 @@
 //! | [`quotes`] | [`stock_provider::quote`] · [`stock_lake`] | (end-of-second book rows, this crate) |
 //! | [`hot`] | [`stock_feed::alloc`] | which instruments may hold a scarce subscription |
 //! | [`hot_demand`] | [`stock_feed::alloc`] | (the runtime's HOT demand document, read here, written by `stock-host`) |
+//! | [`vi`] | [`stock_lake`] | (the polled KRX VI state of the runner's KR instruments, `vi_state.v1`) |
 //! | [`schedule`] | [`stock_data::calendar`] | which market session is live, in its own zone |
 //! | [`live`] | [`stock_data::calendar`] · [`tape`] | (the desk's live view: `ui_demand.v1` in, `live_view.v1` cache out) |
 //! | [`collector`] | all of the above | (the supervised multi-market, multi-day run) |
@@ -76,6 +77,7 @@ pub mod rest;
 pub mod schedule;
 pub mod session;
 pub mod tape;
+pub mod vi;
 
 pub use error::StreamError;
 

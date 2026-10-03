@@ -61,6 +61,7 @@ use stock_host::composition::manage::{
     AccountGates, CancelReason, CandidateMove, Cause, ENTRY_UNFILLED, EntryOpening, ExecutionFact,
     HoldReason, InstrumentGates, LotSnapshot, ManageBatch, ManageError, ManageGates, ManageOutput,
     ManageRuntime, ManageSnapshot, ManagedLot, Mark, ProtectRequest, QuoteState, ViState,
+    ViUnknown,
 };
 use stock_host::composition::scan::EntryIntentDraft;
 use stock_host::composition::{BarStore, TruthView};
@@ -4195,7 +4196,9 @@ fn an_unknown_or_active_vi_holds_the_add_and_withdraws_a_working_one() {
     let (mut h, lot) = pyramid_lot();
     take_tp1(&mut h);
     let cause = Cause::Rule(Rule::Pyramid);
-    h.instrument(INSTRUMENT).vi = ViState::Unknown;
+    h.instrument(INSTRUMENT).vi = ViState::Unknown {
+        why: ViUnknown::NoObservation,
+    };
     let unknown = h.bar_with(strong(0, 2, [1_610, 1_655, 1_605, 1_650]));
     assert!(plans(&unknown).is_empty());
     assert_eq!(

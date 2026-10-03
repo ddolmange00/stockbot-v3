@@ -12,6 +12,8 @@
 //!                       KisWsSession ── targets follow the demand, acks decide what is held
 //!                       (--rest-tape) tape::run ── every demanded instrument's M1 bars and,
 //!                                    for the ones the socket does not carry, the REST book
+//!                                 vi::run (KR) ── the VI state of the runner's KR lots, orders and
+//!                                    ready candidates, every 10 s, on the tape's client
 //!                       at the window's end: close the open second, commit, close the socket
 //!
 //!  always (unless --no-live): live::watch ── the desk's ui_demand.v1 → live_view.v1 cache,
@@ -98,13 +100,14 @@ use crate::live::demand::{UiDemandDocument, UiWatch};
 use crate::live::watch::{LiveCalendars, LiveConfig, LiveInput, LiveView};
 use crate::pipeline::{CommitUnit, LakeWriter, Pipeline, PipelineConfig};
 use crate::quotes::{QuoteCommitUnit, QuoteWriter};
-use crate::rest::{KisRest, RestConfig};
+use crate::rest::{KisRest, RestConfig, SharedRest};
 use crate::schedule::{self, Plan, Window};
 use crate::session::{
     ApprovalSource, KisApproval, KisWsSession, SessionConfig, SessionEvent, SessionMetrics,
     SubscribeAction, Subscription,
 };
 use crate::tape::{TAPE_DATASET, Tape, TapeEvent, TapeTarget, TapeView};
+use crate::vi::{ViCommitUnit, ViPoll, ViView, ViWriter, vi_targets};
 use crate::wall_clock_ns;
 
 /// Contract string the collector publishes as its `service`.
@@ -544,6 +547,11 @@ pub struct CollectorSnapshot {
     pub tape_rows_committed: u64,
     /// REST books committed, this process.
     pub tape_quote_rows_committed: u64,
+    /// The KR session's VI poll (`crate::vi`); `None` outside a KR window or
+    /// without `--rest-tape`.
+    pub vi: Option<ViView>,
+    /// VI rows committed, this process.
+    pub vi_rows_committed: u64,
     /// The desk's live view; `None` with `--no-live`.
     pub live: Option<LiveView>,
     /// Last failure, safe to show.
@@ -634,6 +642,10 @@ struct Collector {
     /// The tape's targets, in poll order, from the last allocation.
     tape_targets: Vec<TapeTarget>,
     tape_view: Option<TapeView>,
+    /// The VI poll's targets, in poll order, from the last allocation.
+    vi_targets: Vec<String>,
+    vi_view: Option<ViView>,
+    vi_rows_committed: u64,
     fault: Option<String>,
     printed: Option<String>,
     /// The live watch task.
@@ -665,6 +677,8 @@ struct TapeLink {
     events: mpsc::Receiver<TapeEvent>,
     shutdown: watch::Sender<bool>,
     plan: watch::Sender<Vec<TapeTarget>>,
+    /// The VI poll's targets (a KR session's; empty elsewhere).
+    vi_plan: watch::Sender<Vec<String>>,
     handle: tokio::task::JoinHandle<Result<(), StreamError>>,
 }
 
@@ -729,6 +743,8 @@ impl Collector {
             tape: self.tape_view.clone(),
             tape_rows_committed: self.tape_rows_committed,
             tape_quote_rows_committed: self.tape_quote_rows_committed,
+            vi: self.vi_view.clone(),
+            vi_rows_committed: self.vi_rows_committed,
             live: self.live.as_ref().map(|link| {
                 let mut view = link.view.borrow().clone();
                 if view.fault.is_none() {
@@ -1034,6 +1050,7 @@ impl Collector {
         let update = hot.apply(&demands, now_ns)?;
         let (targets, desk_held) = runner_tape_targets(hot, &demands, &desk_demands, &update);
         self.tape_targets = targets;
+        self.vi_targets = vi_targets(market, &demands, &desk_demands);
         self.tell_ws_held(market, desk_held);
         let mut mark = |ticker: &str, status: &'static str, detail: Option<String>| {
             for index in named.get(ticker).into_iter().flatten() {
@@ -1097,24 +1114,66 @@ impl Collector {
         Ok(update)
     }
 
-    /// Starts the REST tape of the window's session over the current targets.
+    /// Starts the REST tape of the window's session over the current targets
+    /// and, in a KR session, the VI poll beside it on the same client
+    /// (`crate::vi`, module doc "budget"): one task, both ending with the
+    /// session.
     fn start_tape(&self, spec: &SessionSpec, config: &RestConfig) -> Result<TapeLink, StreamError> {
-        let api = KisRest::new(&self.credentials, config)?;
-        let tape = Tape::new(
-            spec.clone(),
-            stock_domain::lake::INTRADAY_DEFAULT_BUCKETS,
-            self.options.quotes,
-        );
+        let api = SharedRest::new(KisRest::new(&self.credentials, config)?);
+        let buckets = stock_domain::lake::INTRADAY_DEFAULT_BUCKETS;
+        let tape = Tape::new(spec.clone(), buckets, self.options.quotes);
         let (plan, plan_rx) = watch::channel(self.tape_targets.clone());
+        let (vi_plan, vi_plan_rx) = watch::channel(self.vi_targets.clone());
         let (events_tx, events) = mpsc::channel(256);
         let (shutdown, shutdown_rx) = watch::channel(false);
-        let handle = tokio::spawn(crate::tape::run(api, tape, plan_rx, events_tx, shutdown_rx));
+        let tape_task = crate::tape::run(
+            api.clone(),
+            tape,
+            plan_rx,
+            events_tx.clone(),
+            shutdown_rx.clone(),
+        );
+        let vi_task = (spec.market() == MarketId::Kr).then(|| {
+            crate::vi::run(
+                api,
+                ViPoll::new(spec.clone(), buckets),
+                vi_plan_rx,
+                events_tx,
+                shutdown_rx,
+            )
+        });
+        let handle = tokio::spawn(async move {
+            match vi_task {
+                Some(vi_task) => tokio::try_join!(tape_task, vi_task).map(|_| ()),
+                None => tape_task.await,
+            }
+        });
         Ok(TapeLink {
             events,
             shutdown,
             plan,
+            vi_plan,
             handle,
         })
+    }
+
+    /// Commits one VI sweep's units through `writer`; returns the rows
+    /// committed. A dry run (or no lake) writes and counts nothing.
+    fn commit_vi(
+        &self,
+        writer: Option<&mut ViWriter>,
+        units: &[ViCommitUnit],
+    ) -> Result<u64, StreamError> {
+        let mut rows = 0_u64;
+        if let Some(writer) = writer
+            && !self.options.dry_run
+        {
+            for unit in units {
+                tokio::task::block_in_place(|| writer.commit(unit))?;
+                rows += unit.rows.len() as u64;
+            }
+        }
+        Ok(rows)
     }
 
     /// Commits one tape batch: bars into the tape's dataset, books through
@@ -1254,6 +1313,15 @@ impl Collector {
             }
             _ => None,
         };
+        let mut vi_writer = match (&self.options.lake_root, self.options.dry_run) {
+            (Some(root), false) if self.options.rest_tape.is_some() && market == MarketId::Kr => {
+                Some(ViWriter::new(
+                    root.clone(),
+                    format!("stock-stream-vi-{}", std::process::id()),
+                ))
+            }
+            _ => None,
+        };
         let mut tape = match &self.options.rest_tape {
             Some(config) => Some(self.start_tape(&spec, config)?),
             None => None,
@@ -1298,6 +1366,11 @@ impl Collector {
                             self.tape_quote_rows_committed = base_tape_quotes + tape_quotes;
                         }
                         Some(TapeEvent::View(view)) => self.tape_view = Some(view),
+                        Some(TapeEvent::Vi(units)) => {
+                            let rows = self.commit_vi(vi_writer.as_mut(), &units)?;
+                            self.vi_rows_committed += rows;
+                        }
+                        Some(TapeEvent::ViView(view)) => self.vi_view = Some(view),
                         // The tape ended: its session is over, or it failed.
                         None => {
                             if let Some(ended) = tape.take() {
@@ -1343,6 +1416,7 @@ impl Collector {
                     }
                     if let Some(tape) = &tape {
                         let _ = tape.plan.send(self.tape_targets.clone());
+                        let _ = tape.vi_plan.send(self.vi_targets.clone());
                     }
                     pipeline.on_idle(now)?;
                     self.note_wire(link.as_ref(), &pipeline, now);
@@ -1437,11 +1511,18 @@ impl Collector {
                 mut events, handle, ..
             } = ended;
             while let Some(event) = events.recv().await {
-                if let TapeEvent::Rows(batch) = event {
-                    let (bars, books) =
-                        self.commit_tape(tape_writer.as_mut(), quote_writer.as_mut(), &batch)?;
-                    tape_rows += bars;
-                    tape_quotes += books;
+                match event {
+                    TapeEvent::Rows(batch) => {
+                        let (bars, books) =
+                            self.commit_tape(tape_writer.as_mut(), quote_writer.as_mut(), &batch)?;
+                        tape_rows += bars;
+                        tape_quotes += books;
+                    }
+                    TapeEvent::Vi(units) => {
+                        let rows = self.commit_vi(vi_writer.as_mut(), &units)?;
+                        self.vi_rows_committed += rows;
+                    }
+                    TapeEvent::View(_) | TapeEvent::ViView(_) => {}
                 }
             }
             if let Ok(Err(error)) = handle.await {
@@ -1481,6 +1562,8 @@ impl Collector {
         self.hot_view = None;
         self.tape_view = None;
         self.tape_targets = Vec::new();
+        self.vi_view = None;
+        self.vi_targets = Vec::new();
         self.capacity_breach = false;
         self.session_failed = false;
         self.wire = WireView::default();
@@ -1833,6 +1916,9 @@ pub async fn run(options: CollectorOptions) -> Result<(), StreamError> {
         tape_quote_rows_committed: 0,
         tape_targets: Vec::new(),
         tape_view: None,
+        vi_targets: Vec::new(),
+        vi_view: None,
+        vi_rows_committed: 0,
         fault: None,
         printed: None,
         live,

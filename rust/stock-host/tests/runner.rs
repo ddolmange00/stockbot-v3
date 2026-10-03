@@ -63,6 +63,7 @@ use stock_host::composition::runner::{
     RunnerConfig, TailFeed, TickBudget, TickReport, TrialProvenance,
 };
 use stock_host::composition::valuation::DisplayPublisher;
+use stock_host::composition::vi::{LakeVi, ViState};
 use stock_host::composition::{
     Admitted, BarStore, BootDocument, CalendarInput, IngestClock, KrCalendarInput, MarketSource,
     RuntimeInput, SourceError, SourceProvenance, session_revision,
@@ -79,8 +80,10 @@ use stock_provider::orchestrator::registry::{ProviderId, ProviderRegistry};
 use stock_runtime::config::{CONFIG_SCHEMA, CapabilityBinding, RuntimeConfigSnapshot, digest};
 use stock_runtime::lifecycle::{ReadyCondition, ServiceKind};
 use stock_strategy::registry::capability::CapabilityId;
+use stock_stream::config::SessionSpec;
 use stock_stream::facts::NormalizedFact;
 use stock_stream::pipeline::{BarRow, CommitUnit, LakeWriter, SOURCE_ID};
+use stock_stream::vi::{ViWriter, parse_kr_vi, vi_commit_units};
 use world::{ScriptAdapter, Temp, clock_policy, synchronized};
 
 // ── the fixture ─────────────────────────────────────────────────────────────
@@ -685,6 +688,13 @@ impl MarketSource for Tape {
 struct Book;
 
 impl QuoteSource for Book {
+    /// A feed whose VI poll answers `N`: no VI seen, ever.
+    fn vi(&mut self, _market: MarketId, _instrument: &str, _at_ns: i64) -> ViState {
+        ViState::Clear {
+            last_active_ns: None,
+        }
+    }
+
     fn quote(
         &mut self,
         _market: MarketId,
@@ -1757,6 +1767,143 @@ fn an_adverse_filing_or_no_disclosure_list_refuses_the_entry() {
     );
     let (trigger, _) = trigger_under(Some(warn), "DISCLOSURE_");
     assert_eq!(trigger.entries, 1, "a warn-grade filing does not block");
+}
+
+// ── X-3 VI 보류 ──────────────────────────────────────────────────────────────
+
+/// The test book's quotes, and the VI state the collector's poll committed
+/// to a lake: the collector's writer, the runner's reader (`LakeVi`).
+struct PolledBook {
+    vi: LakeVi,
+}
+
+impl QuoteSource for PolledBook {
+    fn quote(
+        &mut self,
+        market: MarketId,
+        instrument: &str,
+        at_ns: i64,
+    ) -> HostResult<Option<PreflightQuote>> {
+        Book.quote(market, instrument, at_ns)
+    }
+
+    fn vi(&mut self, market: MarketId, instrument: &str, at_ns: i64) -> ViState {
+        self.vi.vi(market, instrument, at_ns)
+    }
+}
+
+/// The morning up to the 09:15 trigger, with the VI poll's answers for the
+/// instrument — `(h, m, s, vi_cls_code)` — committed as the collector does:
+/// the trigger tick's report and every no-trade row naming a VI hold.
+fn trigger_with_vi(answers: &[(u32, u32, u32, &str)]) -> (TickReport, Vec<String>) {
+    let lake = lake();
+    let polled = Temp::new();
+    let rows = answers
+        .iter()
+        .map(|(h, m, s, code)| {
+            let body =
+                json!({"rt_cd": "0", "output": {"vi_cls_code": code, "ovtm_vi_cls_code": "N"}});
+            parse_kr_vi(&body, INSTRUMENT, day(*h, *m, *s)).expect("an answer")
+        })
+        .collect();
+    let session = SessionSpec::resolve(MarketId::Kr, "2026-09-22", true, false).expect("session");
+    let mut writer = ViWriter::new(&polled.0, "vi-golden");
+    for unit in vi_commit_units(rows, &session, 16).expect("units") {
+        writer.commit(&unit).expect("committed");
+    }
+    let mut rig = Rig::new(&lake.0);
+    let mut config = rig.config();
+    config.quotes = Box::new(PolledBook {
+        vi: LakeVi::new(&polled.0),
+    });
+    rig.boot_with(config, day(8, 55, 0))
+        .expect("the runner boots");
+    for at in [day(9, 0, 1), day(9, 0, 2), day(9, 1, 0), day(9, 2, 0)] {
+        rig.tick(at);
+    }
+    rig.reconcile(0, Vec::new(), day(9, 15, 0) + NS / 2);
+    let trigger = rig.tick(day(9, 15, 1));
+    let rows = rig
+        .strings("SELECT record_json FROM no_trade_record")
+        .into_iter()
+        .filter(|row| {
+            ["VI_ACTIVE", "VI_RESUME_HOLD", "VI_UNKNOWN"]
+                .iter()
+                .any(|hold| row.contains(hold))
+        })
+        .collect();
+    (trigger, rows)
+}
+
+/// `STRATEGY.md` §5-1 X-3 end to end — the collector's VI rows, the runner's
+/// reader, the planner: the 09:15:01 trigger in a VI (answers `1` up to
+/// 09:15:00) is refused `SAFETY_DENY` `VI_ACTIVE`; 31 s after the VI's last
+/// answer (clear from 09:14:30) it is refused `VI_RESUME_HOLD`; 71 s after
+/// (clear from 09:13:50) it enters as the normal morning does. A poll that
+/// went silent (the last answer at 09:14:20, 41 s before) and no answer at all
+/// are `DATA_NOT_READY` `VI_UNKNOWN`: never read as clear.
+#[test]
+fn the_polled_vi_holds_the_entry_until_sixty_seconds_after_it_ends() {
+    let clear_from = |h: u32, m: u32, s: u32| -> Vec<(u32, u32, u32, &'static str)> {
+        let mut answers = Vec::new();
+        let (mut m, mut s) = (m, s);
+        while (h, m, s) <= (9, 15, 0) {
+            answers.push((h, m, s, "N"));
+            s += 10;
+            if s >= 60 {
+                s -= 60;
+                m += 1;
+            }
+        }
+        answers
+    };
+
+    let in_vi: Vec<_> = [(9, 14, 30), (9, 14, 40), (9, 14, 50), (9, 15, 0)]
+        .into_iter()
+        .map(|(h, m, s)| (h, m, s, "1"))
+        .collect();
+    let (trigger, rows) = trigger_with_vi(&in_vi);
+    assert_eq!(trigger.entries, 0, "a VI in force holds the entry");
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("SAFETY_DENY") && row.contains("VI_ACTIVE")),
+        "{rows:#?}"
+    );
+
+    let mut resuming = vec![(9, 14, 0, "1"), (9, 14, 20, "1")];
+    resuming.extend(clear_from(9, 14, 30));
+    let (trigger, rows) = trigger_with_vi(&resuming);
+    assert_eq!(trigger.entries, 0, "31 s after the VI: still held");
+    assert!(
+        rows.iter().any(|row| row.contains("VI_RESUME_HOLD")),
+        "{rows:#?}"
+    );
+
+    let mut resumed = vec![(9, 13, 30, "1"), (9, 13, 40, "1")];
+    resumed.extend(clear_from(9, 13, 50));
+    let (trigger, rows) = trigger_with_vi(&resumed);
+    assert_eq!(trigger.entries, 1, "71 s after the VI: the entry goes");
+    assert!(rows.is_empty(), "{rows:#?}");
+
+    let silent: Vec<_> = clear_from(9, 13, 0)
+        .into_iter()
+        .filter(|(_, m, s, _)| (*m, *s) <= (14, 20))
+        .collect();
+    let (trigger, rows) = trigger_with_vi(&silent);
+    assert_eq!(trigger.entries, 0, "a silent poll is not clear");
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("DATA_NOT_READY") && row.contains("VI_UNKNOWN: VI_STALE")),
+        "{rows:#?}"
+    );
+
+    let (trigger, rows) = trigger_with_vi(&[]);
+    assert_eq!(trigger.entries, 0, "no answer is not clear");
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("VI_UNKNOWN: NO_VI_OBSERVATION")),
+        "{rows:#?}"
+    );
 }
 
 // ── the display valuation (runtime.sqlite generation 10) ────────────────────

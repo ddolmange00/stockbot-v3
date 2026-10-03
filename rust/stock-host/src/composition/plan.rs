@@ -57,6 +57,8 @@
 //! | 3 | A11's input cannot show the window clear — no admissible snapshot, the instrument unlisted, the feed short (`DISCLOSURE_UNKNOWN`; a market without the rule, US, passes) | `DATA_NOT_READY` |
 //! | 3 | market event unseen, from the future, or ≥ 15 min old | `DATA_NOT_READY` |
 //! | 3 | quote absent, from the future, older than the policy's quote tolerance (`STALE`), or not `HEALTHY` — except a replay without a quote, which records `spread_unobserved` and passes | `DATA_NOT_READY` |
+//! | 3 | `STRATEGY.md` §5-1 X-3 (`vi.rs`): a KRX VI single-price call in force (`VI_ACTIVE`), or one that may have ended less than 60 s ago (`VI_RESUME_HOLD`) | `SAFETY_DENY` |
+//! | 3 | X-3's input cannot show the instrument clear: no VI row, the newest older than 30 s, an unreadable answer or partition (`VI_UNKNOWN`; a market without VI, US, passes) — except a replay with no VI recorded at all, which records `vi_unobserved` and passes | `DATA_NOT_READY` |
 //! | 4 | the chase limit cannot be placed; the limit is not above the stop; the stop is wider than 8 % of the limit (`STOP_TOO_WIDE`); reward/risk below 1.5 (`HARD_GATE`) | `SAFETY_DENY` |
 //! | 4 | the 1R budget sizes below one share | `CAPITAL_DENY` (policy) |
 //! | 5 | spread above 50 bp of the mid; ADV 1 % leaves below one share | `LIQUIDITY_DENY` |
@@ -204,7 +206,7 @@
 //!
 //! | link | item id | `priority_class` | numbers |
 //! |---|---|---|---|
-//! | `CAPITAL_DECISION` | `capital:<candidate>@<at>` | `SCENARIO` → P2 | `qty` `limit` `requested` `granted` `budget_1r` `final_mult` · `adv_cap_qty` or `adv_absent` · `spread_unobserved` |
+//! | `CAPITAL_DECISION` | `capital:<candidate>@<at>` | `SCENARIO` → P2 | `qty` `limit` `requested` `granted` `budget_1r` `final_mult` · `adv_cap_qty` or `adv_absent` · `spread_unobserved` · `vi_unobserved` |
 //! | `ORDER_INTENT` | the plan's intent id — the id `ExecutionPlan::order` submits under, by which `commit_tick` pairs the plan with its link | `EXECUTION` → P1 | `qty` `limit` `fee_budget` |
 //!
 //! The allocation commits as `allocation:<input_digest>`, decided at `at`: the
@@ -281,6 +283,7 @@ use stock_strategy::swing_ladder::{
 use super::disclosure::DisclosureGate;
 use super::manage::{PlannedRung, StarterPlan};
 use super::scan::{EntryIntentDraft, read_set_refs};
+use super::vi::{ViHold, ViState, ViUnknown, vi_hold};
 use crate::execution::{AllocationCommit, CapitalView, ExecutionPlan, KillView};
 
 // ── policy ───────────────────────────────────────────────────────────────────
@@ -547,6 +550,9 @@ pub struct InstrumentFacts {
     pub last_market_event_ns: Option<i64>,
     /// Top of book, when one is known.
     pub quote: Option<PreflightQuote>,
+    /// The instrument's KRX VI state at the instant (`vi.rs`; `STRATEGY.md`
+    /// §5-1 X-3).
+    pub vi: ViState,
     /// Average daily traded value at the account's money scale, when known.
     pub adv_turnover: Option<Money>,
     /// Concentration bucket; `None` = [`UNCLASSIFIED_SECTOR`].
@@ -810,6 +816,8 @@ struct Sized {
     adv_cap_qty: Option<i64>,
     /// A replay without a quote passed the spread gate unobserved.
     spread_unobserved: bool,
+    /// A replay with no VI recorded passed the X-3 gate unobserved.
+    vi_unobserved: bool,
 }
 
 /// What the gates made of one draft.
@@ -1519,7 +1527,27 @@ fn instrument_gate(
             ));
         }
     }
+    // `STRATEGY.md` §5-1 X-3: the trigger is held, not reshaped — the release
+    // leaves the entry at `WATCH`, and a later trigger is judged again.
+    match vi_hold(facts.vi, now) {
+        None => {}
+        Some(ViHold::Unknown(ViUnknown::NoSource | ViUnknown::NoObservation))
+            if input.mode == ExecutionMode::Replay => {}
+        Some(hold @ ViHold::Unknown(_)) => {
+            return Err(Refusal::new(
+                NoTradeReason::DataNotReady,
+                Quality::Missing,
+                hold.condition(now),
+            ));
+        }
+        Some(hold) => return safety(hold.condition(now)),
+    }
     Ok(stop)
+}
+
+/// A replay passed the X-3 gate with no VI recorded (gate 3).
+fn vi_unobserved(vi: ViState) -> bool {
+    matches!(vi, ViState::Unknown { .. })
 }
 
 /// Gates 4 and 5: the limit, the stop's width, reward/risk and the size the
@@ -1668,6 +1696,7 @@ fn size(
         fee_budget,
         adv_cap_qty,
         spread_unobserved: facts.quote.is_none(),
+        vi_unobserved: vi_unobserved(facts.vi),
     }))
 }
 
@@ -2698,6 +2727,7 @@ fn size_starter(
             fee_budget,
             adv_cap_qty,
             spread_unobserved: facts.quote.is_none(),
+            vi_unobserved: vi_unobserved(facts.vi),
         },
         starter: StarterPlan {
             budget_1r: money(budget)?,
@@ -2778,6 +2808,9 @@ fn capital_link(
     });
     if sized.spread_unobserved {
         numbers.push(number("spread_unobserved", 1, 0)?);
+    }
+    if sized.vi_unobserved {
+        numbers.push(number("vi_unobserved", 1, 0)?);
     }
     link(
         entry,

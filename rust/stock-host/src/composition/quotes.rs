@@ -54,6 +54,12 @@
 //! error, never `None` — "absent" would hide a broken lake behind
 //! `DATA_NOT_READY`.
 //!
+//! # VI
+//!
+//! The same reader answers the instrument's KRX VI state from the collector's
+//! `vi_state` dataset below the same root and in the same bucket layout
+//! (`vi.rs` `LakeVi`, `QuoteSource::vi`).
+//!
 //! # Price scale
 //!
 //! Bid and ask are answered at the market's one price scale
@@ -75,6 +81,7 @@ use stock_provider::quote::QuoteQualityKind;
 use stock_stream::quotes::{QUOTES_DATASET, QuoteRow, quotes_partition, read_committed_quotes};
 
 use super::runner::QuoteSource;
+use super::vi::{LakeVi, ViState};
 use crate::service::{HostError, Result};
 
 /// The runner's book, read from the collector's committed `quotes`
@@ -85,6 +92,8 @@ pub struct LakeQuotes {
     buckets: u16,
     /// Per market code, today's partitions.
     days: BTreeMap<&'static str, Day>,
+    /// The VI state below the same root and layout.
+    vi: LakeVi,
 }
 
 /// One market's current local date and the partitions read on it.
@@ -153,8 +162,10 @@ impl LakeQuotes {
     /// the root the collector's `--lake-root` names), in the collector's
     /// default bucket layout (`INTRADAY_DEFAULT_BUCKETS`).
     pub fn new(root: impl Into<PathBuf>) -> LakeQuotes {
+        let root = root.into();
         LakeQuotes {
-            root: root.into(),
+            vi: LakeVi::new(root.clone()),
+            root,
             buckets: INTRADAY_DEFAULT_BUCKETS,
             days: BTreeMap::new(),
         }
@@ -168,7 +179,9 @@ impl LakeQuotes {
                 "a quotes reader's bucket count is within 1..=MAX_BUCKETS",
             ));
         }
+        let root = root.into();
         Ok(LakeQuotes {
+            vi: LakeVi::with_buckets(root.clone(), buckets)?,
             buckets,
             ..LakeQuotes::new(root)
         })
@@ -209,6 +222,10 @@ impl QuoteSource for LakeQuotes {
             Some(row) => preflight(&row, market),
             None => Ok(None),
         }
+    }
+
+    fn vi(&mut self, market: MarketId, instrument: &str, at_ns: i64) -> ViState {
+        self.vi.vi(market, instrument, at_ns)
     }
 }
 

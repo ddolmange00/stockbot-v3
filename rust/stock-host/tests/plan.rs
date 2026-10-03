@@ -39,6 +39,7 @@ use stock_host::composition::plan::{
     entry_lot_id, plan,
 };
 use stock_host::composition::scan::EntryIntentDraft;
+use stock_host::composition::vi::{ViState, ViUnknown};
 use stock_host::execution::{
     CapitalView, CrashPoint, KillView, ObservationScope, ReconcileObservation, RunLink, RunOpening,
     TickCommit,
@@ -385,6 +386,9 @@ fn facts(at: i64) -> InstrumentFacts {
         session: Some(SessionState::Regular),
         last_market_event_ns: Some(at - NS),
         quote: Some(quote(at)),
+        vi: ViState::Clear {
+            last_active_ns: None,
+        },
         adv_turnover: None,
         sector: None,
         family: Some(Family::F02BreakoutContinuation),
@@ -1140,6 +1144,108 @@ fn a_quote_is_required_except_in_replay() {
     );
     let (with_quote, _) = run(Some(quote(at)), ExecutionMode::Replay);
     assert!(!numbers(capital_links(&with_quote.ok())[0]).contains_key("spread_unobserved"));
+}
+
+/// `STRATEGY.md` §5-1 X-3 (`composition/vi.rs`): a trigger in a VI
+/// single-price call is held `SAFETY_DENY` `VI_ACTIVE` and released to
+/// `WATCH`; within 60 s of the latest instant the VI may have ended it is held
+/// `VI_RESUME_HOLD`; at 60 s it plans exactly as without a VI — at the full
+/// chase limit. Nothing reshapes it: the chase demotion's VI axis ("상방 VI
+/// 최근 관측" → QUEUE at the trigger) used the legacy window, the same 60 s
+/// (`watcher._chase_demoted` `vi_recent` = `ViResumeTracker.cleared_recently`
+/// over `vi_resume_hold_sec`), so every trigger it would demote is already
+/// held here. An unknown state is `DATA_NOT_READY` `VI_UNKNOWN`, never clear —
+/// except a replay with no VI recorded at all, which plans stamped
+/// `vi_unobserved`; a recorded VI holds a replay too.
+#[test]
+fn a_vi_holds_the_trigger_until_sixty_seconds_after_it_ends() {
+    let at = at_default();
+    let run = |vi: ViState, mode: ExecutionMode| {
+        let mut case = Case::new(at);
+        let id = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+        case.facts("KRX:005930").vi = vi;
+        case.mode = mode;
+        (case, id)
+    };
+    let condition = |row: &NoTradeRecord| row.missing_condition().unwrap().to_owned();
+
+    let (case, id) = run(ViState::Active, ExecutionMode::Shadow);
+    let row = assert_refused(&case, &id, NoTradeReason::SafetyDeny);
+    assert!(
+        condition(&row).starts_with("VI_ACTIVE: "),
+        "{}",
+        condition(&row)
+    );
+
+    let ended = at - 60 * NS + 1;
+    let (case, id) = run(
+        ViState::Clear {
+            last_active_ns: Some(ended),
+        },
+        ExecutionMode::Shadow,
+    );
+    let row = assert_refused(&case, &id, NoTradeReason::SafetyDeny);
+    assert!(
+        condition(&row).starts_with(&format!(
+            "VI_RESUME_HOLD: a VI may have been in force until {ended}"
+        )),
+        "{}",
+        condition(&row)
+    );
+
+    let (case, _) = run(
+        ViState::Clear {
+            last_active_ns: Some(at - 60 * NS),
+        },
+        ExecutionMode::Shadow,
+    );
+    let batch = case.ok();
+    assert_eq!(batch.plans.len(), 1, "60 s after the VI: the entry goes");
+    assert_eq!(
+        batch.plans[0].intents[0].limit(),
+        Some(price(10_300)),
+        "the full chase limit (entry 10 000 × 1.03): not demoted to the trigger"
+    );
+    assert!(!numbers(capital_links(&batch)[0]).contains_key("vi_unobserved"));
+
+    for why in [
+        ViUnknown::NoSource,
+        ViUnknown::NoObservation,
+        ViUnknown::Stale,
+        ViUnknown::Unreadable,
+        ViUnknown::LakeUnreadable,
+    ] {
+        let (case, id) = run(ViState::Unknown { why }, ExecutionMode::Shadow);
+        let row = assert_refused(&case, &id, NoTradeReason::DataNotReady);
+        assert!(
+            condition(&row).starts_with(&format!("VI_UNKNOWN: {}", why.code())),
+            "{}",
+            condition(&row)
+        );
+        assert_eq!(row.data_quality(), Quality::Missing);
+    }
+
+    let (replay, _) = run(
+        ViState::Unknown {
+            why: ViUnknown::NoObservation,
+        },
+        ExecutionMode::Replay,
+    );
+    let batch = replay.ok();
+    assert_eq!(batch.plans.len(), 1);
+    assert_eq!(numbers(capital_links(&batch)[0])["vi_unobserved"], (1, 0));
+    let (case, id) = run(
+        ViState::Unknown {
+            why: ViUnknown::Stale,
+        },
+        ExecutionMode::Replay,
+    );
+    assert_refused(&case, &id, NoTradeReason::DataNotReady);
+    let (case, id) = run(ViState::Active, ExecutionMode::Replay);
+    assert_refused(&case, &id, NoTradeReason::SafetyDeny);
+
+    let (case, _) = run(ViState::NotApplicable, ExecutionMode::Shadow);
+    assert_eq!(case.ok().plans.len(), 1, "a market without VI plans");
 }
 
 /// The quote is held to the policy's tolerance — the one the venue's

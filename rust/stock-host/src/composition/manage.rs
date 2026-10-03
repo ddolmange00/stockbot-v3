@@ -340,10 +340,11 @@
 //! passes, in order: the manage window and actionable data; no sell working
 //! on the instrument; the new-risk gates of every add ([`add_gate`]: kill,
 //! pause, clock, drain, A11, stale truth, a market ≥ 15 min old, an unusable
-//! quote); the `REGULAR` session with at least [`ADD_CLOSE_LEAD_NS`] of it
-//! left (no add rests into the KR closing call auction); the instrument's VI
-//! state clear past the 60 s resume hold ([`ViState`] — `VI_UNKNOWN` holds it,
-//! and the runner has no real-time VI source today); a top of book and the
+//! quote, and the instrument's VI state clear past the 60 s resume hold —
+//! [`ViState`], read from the collector's polled `vi_state` (`vi.rs`
+//! `LakeVi`); an unknown state holds it, `VI_UNKNOWN`); the `REGULAR`
+//! session with at least [`ADD_CLOSE_LEAD_NS`] of it left (no add rests into
+//! the KR closing call auction); a top of book and the
 //! entry spread gate (50 bp); no add of the lot still live (the idempotent
 //! marker — the rung and its order in the lot's books, committed with the
 //! order in one tick); 1 % of ADV when known (`adv_absent` on the tape
@@ -446,6 +447,8 @@ use super::derive::{
 };
 use super::plan::{ADV_PARTICIPATION_BP, entry_intent_id, spread_refusal};
 use super::scan::{EntryIntentDraft, fact_event_id};
+pub use super::vi::{VI_RESUME_HOLD_NS, ViState, ViUnknown};
+use super::vi::{ViHold, vi_hold};
 use super::{BarStore, CompletedBar, TruthView, bar_timeframe};
 use crate::execution::ExecutionPlan;
 
@@ -494,10 +497,6 @@ pub const LEG_ARMING_BAND_BP: i64 = 100;
 /// `payload.tif`: the KR order body carries no time-in-force), so the add is
 /// a `DAY` limit withdrawn in time rather than an immediate-or-cancel.
 pub const ADD_CLOSE_LEAD_NS: i64 = 60 * 1_000_000_000;
-
-/// The hold after a VI ends before a ⑥.5 add may go out, in ns — `STRATEGY.md`
-/// §5-1 X-3 "VI 발동/재개 60초 보류" (legacy `entry_confirm.vi_resume_hold_sec`).
-pub const VI_RESUME_HOLD_NS: i64 = 60 * 1_000_000_000;
 
 /// The why_not marker of a trigger released because the frozen 1R had no
 /// share left for the main entry.
@@ -626,13 +625,15 @@ pub enum HoldReason {
     /// the mid, or 1 % of ADV below one share (`plan.rs` gate 5).
     #[serde(rename = "LIQUIDITY")]
     Liquidity,
-    /// ⑥.5: the instrument is in a VI single-price call, or one ended less
+    /// New risk (a ⑥.5 add, a ladder leg, a starter lot's main entry): the
+    /// instrument is in a VI single-price call, or one ended less
     /// than [`VI_RESUME_HOLD_NS`] ago (`STRATEGY.md` §5-1 X-3 "VI 발동/재개
     /// 60초 보류").
     #[serde(rename = "VI_ACTIVE")]
     ViActive,
-    /// ⑥.5: no real-time VI state is known for the instrument, so an add could
-    /// rest into a VI single-price call unseen — held, not guessed clear.
+    /// New risk: no VI state is known for the instrument (no row, a row older
+    /// than 30 s, an unreadable answer or partition — `vi.rs`), so the order
+    /// could go into a VI single-price call unseen — held, not guessed clear.
     #[serde(rename = "VI_UNKNOWN")]
     ViUnknown,
     /// ⑥.5: the lot's books refused an add the gates passed; the refusal is
@@ -943,27 +944,6 @@ pub struct InstrumentGates {
     pub vi: ViState,
 }
 
-/// What the runtime knows of an instrument's KRX volatility interruption (VI)
-/// at the instant. A ⑥.5 add goes out only when it is [`ViState::Clear`] past
-/// the resume hold, or [`ViState::NotApplicable`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ViState {
-    /// The market has no VI (US).
-    NotApplicable,
-    /// No real-time VI source: nothing is known. The runner's state today —
-    /// the KIS VI status is collected once a day after the close
-    /// (`kis_vi` 16:10 KST), hours too late for a 60-second hold.
-    Unknown,
-    /// A VI single-price call is in force.
-    Active,
-    /// No VI in force; the last one seen ended at `last_active_ns` (`None` =
-    /// none seen).
-    Clear {
-        /// When the last VI seen ended.
-        last_active_ns: Option<i64>,
-    },
-}
-
 impl InstrumentGates {
     /// An unlisted instrument: nothing known, so only a protective exit passes.
     pub const UNKNOWN: InstrumentGates = InstrumentGates {
@@ -972,7 +952,9 @@ impl InstrumentGates {
         quote: QuoteState::Absent,
         book: None,
         adv_turnover: None,
-        vi: ViState::Unknown,
+        vi: ViState::Unknown {
+            why: ViUnknown::NoSource,
+        },
     };
 }
 
@@ -2236,7 +2218,12 @@ impl ManageRuntime {
                     .accounts
                     .get(lot.account.account_id())
                     .and_then(|account| account.instruments.get(lot.instrument()))
-                    .map_or(ViState::Unknown, |instrument| instrument.vi);
+                    .map_or(
+                        ViState::Unknown {
+                            why: ViUnknown::NoSource,
+                        },
+                        |instrument| instrument.vi,
+                    );
                 vi_hold(vi, now).map(|_| (lot.position_id.clone(), CancelReason::AddViHalt))
             })
             .collect();
@@ -5635,11 +5622,12 @@ enum Added {
     NoBudget,
 }
 
-/// The first gate a planned add — new risk — stops at: no matching, a drain,
-/// the account's or the instrument's new-risk refusal (kill, pause, clock,
-/// A11), the lot's kill latch, stale truth or a stale market (15 min,
-/// `STRATEGY.md` §8), an unusable quote. A protective exit is never judged
-/// here.
+/// The first gate a planned add — new risk: a ladder leg, a starter lot's
+/// main entry, a ⑥.5 add — stops at: no matching, a drain, the account's or
+/// the instrument's new-risk refusal (kill, pause, clock, A11), the lot's kill
+/// latch, stale truth or a stale market (15 min, `STRATEGY.md` §8), an
+/// unusable quote, the §5-1 X-3 VI hold (`vi.rs`: in a call, within 60 s of
+/// one, or unknown). A protective exit is never judged here.
 fn add_gate(
     lot: &ManagedLot,
     account: &AccountGates,
@@ -5676,7 +5664,9 @@ fn add_gate(
     if judge.instrument.quote == QuoteState::Unusable {
         return Some((HoldReason::QuoteUnusable, None));
     }
-    None
+    // `STRATEGY.md` §5-1 X-3: no new risk in a VI single-price call or the
+    // 60 s after it, nor while the state is unknown (`vi.rs`).
+    vi_add_hold(judge.instrument.vi, judge.now_ns)
 }
 
 /// `ceil(notional × rate) + (qty − 1)`: the venue's `BUY` fee of the whole
@@ -6508,7 +6498,8 @@ fn pyramid_step(
 /// The gates a pyramid add stops at before it is sized: a sell working on the
 /// instrument (no buy beside a sell, as the Python's working-order gate), the
 /// new-risk gates every add passes ([`add_gate`]: kill, pause, clock, drain,
-/// A11, stale truth, a market ≥ 15 min old, an unusable quote), the entry's
+/// A11, stale truth, a market ≥ 15 min old, an unusable quote, the VI hold),
+/// the entry's
 /// session (`REGULAR`), quote and spread gates (`plan.rs` gates 3 and 5), and
 /// one add at a time.
 fn pyramid_gate(
@@ -6535,9 +6526,6 @@ fn pyramid_gate(
                     .to_owned(),
             ),
         )));
-    }
-    if let Some(held) = vi_hold(judge.instrument.vi, judge.now_ns) {
-        return Ok(Some(held));
     }
     match judge.instrument.book {
         None if !account.unquoted_adds => {
@@ -6749,31 +6737,16 @@ fn add_window_open(calendar: &dyn MarketCalendar, now: i64) -> bool {
     regular(now) && now.checked_add(ADD_CLOSE_LEAD_NS).is_some_and(regular)
 }
 
-/// The hold the instrument's VI state puts on a ⑥.5 add, if any.
-fn vi_hold(vi: ViState, now: i64) -> Option<(HoldReason, Option<String>)> {
-    match vi {
-        ViState::NotApplicable
-        | ViState::Clear {
-            last_active_ns: None,
-        } => None,
-        ViState::Clear {
-            last_active_ns: Some(ended),
-        } => (now.saturating_sub(ended) < VI_RESUME_HOLD_NS).then(|| {
-            (
-                HoldReason::ViActive,
-                Some(format!("a VI ended at {ended}: the 60 s resume hold runs")),
-            )
-        }),
-        ViState::Active => Some((HoldReason::ViActive, None)),
-        ViState::Unknown => Some((
-            HoldReason::ViUnknown,
-            Some(
-                "no real-time VI state for the instrument (STRATEGY.md §5-1 X-3): an add could \
-                 rest into a VI single-price call unseen"
-                    .to_owned(),
-            ),
-        )),
-    }
+/// The X-3 hold (`vi.rs` [`vi_hold`]) as an add's hold: `VI_ACTIVE` in a call
+/// or its 60 s resume hold, `VI_UNKNOWN` without a known state.
+fn vi_add_hold(vi: ViState, now: i64) -> Option<(HoldReason, Option<String>)> {
+    vi_hold(vi, now).map(|hold| {
+        let reason = match hold {
+            ViHold::Active | ViHold::Resuming { .. } => HoldReason::ViActive,
+            ViHold::Unknown(_) => HoldReason::ViUnknown,
+        };
+        (reason, Some(hold.condition(now)))
+    })
 }
 
 /// The working adds of a lot asked to cancel under `reason`.

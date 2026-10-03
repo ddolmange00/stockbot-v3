@@ -23,6 +23,7 @@
 //! | `relations` | `relations.v1` | [`relations_schema`] |
 //! | `quotes` | `quotes.v1` | [`quotes_schema_v1`] (this module) |
 //! | `quotes` | `quotes.v2` | [`quotes_schema_v2`] — additive top-five depth sums |
+//! | `vi_state` | `vi_state.v1` | [`vi_state_schema_v1`] — the collector's polled KRX VI state (`stock_stream::vi`) |
 //! | `instrument_reference` | `instrument_reference.v1` | [`crate::analysis_schema`] |
 //! | `instrument_reference` | `instrument_reference.v2` | additive original share kind and separate equity/share dates |
 //! | `fundamental_periods` | `fundamental_periods.v1` | [`crate::analysis_schema`] |
@@ -120,9 +121,15 @@ pub const QUOTES_V1: &str = "quotes.v1";
 /// `quotes.v1` plus the top-five depth sums of each book (STR-25 (C),
 /// 2026-10-03): what the order-book imbalance reads.
 pub const QUOTES_V2: &str = "quotes.v2";
+/// Dataset of the collector's polled KRX volatility-interruption state
+/// (`stock_stream::vi`).
+pub const VI_STATE_DATASET: &str = "vi_state";
+/// One row per poll of one instrument's VI state (`inquire-price`
+/// `vi_cls_code`/`ovtm_vi_cls_code`), first contract.
+pub const VI_STATE_V1: &str = "vi_state.v1";
 
 /// Datasets this build can read or write, with every version it understands.
-pub const KNOWN: [(&str, &[&str]); 31] = [
+pub const KNOWN: [(&str, &[&str]); 32] = [
     ("bars", &[BARS_V1, BARS_V2]),
     // The REST minute tape: the `bars` columns, one writer (the collector),
     // kept apart from `bars/…/tf=M1` whose writer is the provider backfill.
@@ -140,6 +147,8 @@ pub const KNOWN: [(&str, &[&str]); 31] = [
     ),
     (canonical::RELATIONS_DATASET, &[RELATIONS_V1]),
     ("quotes", &[QUOTES_V1, QUOTES_V2]),
+    // The collector's polled KRX VI state: what the runner's §5-1 X-3 hold reads.
+    (VI_STATE_DATASET, &[VI_STATE_V1]),
     (
         INSTRUMENT_REFERENCE_DATASET,
         &[INSTRUMENT_REFERENCE_V1, INSTRUMENT_REFERENCE_V2],
@@ -245,6 +254,34 @@ pub fn quotes_schema_v2() -> Schema {
     Schema::new(fields)
 }
 
+/// `vi_state.v1` — one row per poll of one KR instrument's volatility
+/// interruption (VI) state, from the KIS `inquire-price` answer
+/// (`FHKST01010100` `output.vi_cls_code` / `output.ovtm_vi_cls_code`).
+///
+/// The field list lives in this module, as `quotes`' does; its writer and
+/// decoder are `stock_stream::vi`. The answer carries no event time of its
+/// own, so `ts_ns` (the commit key with `instrument_id` and `revision`),
+/// `pit_available_at_ns` and `ingested_at_ns` are all the answer's receipt.
+/// The two codes are kept verbatim (trimmed; `NULL` when the answer had no
+/// such non-blank field) and `state` is what they say — `ACTIVE` (a code is
+/// not `N`), `CLEAR` (every present code is `N`) or `UNREADABLE` (neither
+/// code present): a poll that failed writes no row, so the reader judges a
+/// silent instrument by the age of its last row.
+pub fn vi_state_schema_v1() -> Schema {
+    Schema::new(vec![
+        Field::new("instrument_id", DataType::Utf8, false),
+        Field::new("market", DataType::Utf8, false),
+        Field::new("ts_ns", DataType::Int64, false),
+        Field::new("vi_cls_code", DataType::Utf8, true),
+        Field::new("ovtm_vi_cls_code", DataType::Utf8, true),
+        Field::new("state", DataType::Utf8, false),
+        Field::new("pit_available_at_ns", DataType::Int64, false),
+        Field::new("ingested_at_ns", DataType::Int64, false),
+        Field::new("source_id", DataType::Utf8, false),
+        Field::new("revision", DataType::UInt32, false),
+    ])
+}
+
 /// Versions this build understands for `dataset`, or `None` for an unknown
 /// dataset.
 pub fn known_versions(dataset: &str) -> Option<&'static [&'static str]> {
@@ -291,6 +328,7 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
         (canonical::RELATIONS_DATASET, RELATIONS_V1) => Ok(relations_schema()),
         ("quotes", QUOTES_V1) => Ok(quotes_schema_v1()),
         ("quotes", QUOTES_V2) => Ok(quotes_schema_v2()),
+        (VI_STATE_DATASET, VI_STATE_V1) => Ok(vi_state_schema_v1()),
         (INSTRUMENT_REFERENCE_DATASET, INSTRUMENT_REFERENCE_V1) => {
             Ok(instrument_reference_schema_v1())
         }

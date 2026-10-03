@@ -194,6 +194,29 @@
 - **`--rest-probe`**: 웹소켓 없이 테이프만 N 주기 돌리고 주기마다 JSON 한 줄. `--lake-root` 를 주지 않으면 아무것도 쓰지 않는다.
   운영 수집기의 소켓을 겹쳐 열지 않고 REST 호출 수·지연만 잰다.
 
+### 3-1a. KR VI 상태 폴링 (`src/vi.rs`, 2026-10-04)
+
+`STRATEGY.md` §5-1 X-3(VI 발동 중·해제 후 60초 신규 위험 보류)의 실시간 원천. 리드 결정(2026-10-04) = REST
+`inquire-price`(`FHKST01010100`) `output.vi_cls_code`/`ovtm_vi_cls_code` 폴링 — 구 Python 이 읽던 칸 그대로
+(`stockbot/markets/kr/feed/kis_feed.py` `_vi_active`, 커밋 `78fb8d84`; 2026-06-01 paper probe 에서 정상 종목 전부 `N` 실측,
+`N` 아닌 값은 실관측 없음 — 해석은 구 규칙 그대로).
+
+- **판정**: 두 코드 중 공백 아닌 것만 센다. 없음 = `UNREADABLE`(정상으로 읽지 않음), `N` 아닌 것이 하나라도 = `ACTIVE`,
+  전부 `N`(대소문자 무시) = `CLEAR`. 코드는 원문(trim)으로 행에 남긴다. **호출 실패 = 행 없음** — 마지막 행이 늙는다.
+- **대상**: 러너 `hot_demand.v1` 의 KR 수요 중 `OPEN_POSITION`·`PENDING_ORDER`·`ENTRY_NEAR_CANDIDATE`(시나리오 준비
+  `priority = 1`)만. 관찰 중 후보·데스크·운영자 수요·US 는 폴링하지 않는다. 순서 = allocator 순서.
+- **주기·예산**: 10초마다 대상 전부 1회(`VI_POLL_PERIOD`), 대상이 40개를 넘으면 `ceil(대상/4)`초로 늘려 VI 몫을 평균 4콜/초
+  이하로 묶는다(`VI_CALLS_PER_SEC`). 호출은 테이프와 **같은 `KisRest`**(`SharedRest`, 공정 잠금)로 나가므로 테이프 + VI 합계가
+  하나의 페이서(배포 기본 8/초, `EGW00201` 시 30초 절반) 안에 든다 — 새 예산을 열지 않는다. 시세 앱키 1개 기준
+  20/초 = 이 프로세스 ≤ 8 + 데스크 라이브 ≤ 3 + Python 작업(실행 시 각 ≈14) — 마지막 항은 기존부터의 초과(백오프로 흡수),
+  2번째 시세 키는 대표님 결정 대기 G.
+- **lake** = `vi_state/market=KR/tf=S1/date=<D>/bucket=<NN>`(`vi_state.v1`, stock-lake 레지스트리 등록, 시각 3종 = 응답 수신,
+  `source_id=kis-rest`). `ViWriter` = 스냅샷 규칙(재시작 = 연속, 같은 행 재기록 무변화, 같은 키 다른 행 = 다음 revision).
+- **러너 판독**(`stock-host` `composition/vi.rs` `LakeVi`, `LakeQuotes` 와 같은 루트·버킷): 최신 행이 30초(`VI_MAX_AGE_NS`)보다
+  오래됨·`UNREADABLE`·행 없음·파티션 판독 실패 = `VI_UNKNOWN`(보류). `ACTIVE` = 보류. `CLEAR` = 끊김 없는(간격 ≤ 30초) CLEAR 연속의
+  첫 행부터 60초 보류 — VI 직후든 첫 관측·공백 직후든(그 앞에서 끝난 VI 를 못 봤을 수 있으므로) 같다.
+- **health**: 스냅샷 `vi`(targets·period_ms·sweeps·polls·failed·unreadable·active·last_sweep_ms·errors) · `vi_rows_committed`.
+
 ### 3-2. 데스크 실시간 보기 (`src/live/`, 2026-09-28)
 
 데스크가 종목을 열면 그 종목을 **조회해 단기 캐시에 두고, 보는 동안만 덧붙인다**(트레이딩 앱 방식). lake 영구 적재가 아니고 러너 판단에 들어가지 않는다.

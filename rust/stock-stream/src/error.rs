@@ -119,6 +119,14 @@ pub enum StreamError {
         reason: String,
     },
 
+    /// A polled VI answer could not be turned into a `vi_state.v1` row, or a
+    /// committed row breaks that contract (`crate::vi`).
+    #[error("vi row: {reason}")]
+    ViRow {
+        /// Why the row was refused.
+        reason: String,
+    },
+
     /// The partition already holds rows under a different instrument-id
     /// spelling.
     ///
@@ -210,6 +218,7 @@ impl StreamError {
             StreamError::EventChannelClosed => "EVENT_CHANNEL_CLOSED",
             StreamError::BarRow { .. } => "BAR_ROW",
             StreamError::QuoteRow { .. } => "QUOTE_ROW",
+            StreamError::ViRow { .. } => "VI_ROW",
             StreamError::IdSchemeMismatch { .. } => "ID_SCHEME_MISMATCH",
             StreamError::Arrow { .. } => "ARROW",
             StreamError::Provider(_) => "PROVIDER",

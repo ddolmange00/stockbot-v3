@@ -185,6 +185,25 @@ impl QuoteApi for KisRest {
     }
 }
 
+impl QuoteApi for crate::rest::SharedRest {
+    fn get(
+        &mut self,
+        path: &str,
+        tr_id: &str,
+        params: &[(&str, &str)],
+    ) -> impl std::future::Future<Output = Result<Value, StreamError>> + Send {
+        crate::rest::SharedRest::get(self, path, tr_id, params)
+    }
+
+    fn now_ns(&self) -> Result<i64, StreamError> {
+        crate::wall_clock_ns()
+    }
+
+    fn stats(&self) -> crate::rest::RestStats {
+        crate::rest::SharedRest::stats(self)
+    }
+}
+
 // ── parsing ──────────────────────────────────────────────────────────────────
 
 fn text(row: &Value, key: &str) -> Option<String> {
@@ -1215,6 +1234,10 @@ pub enum TapeEvent {
     Rows(TapeBatch),
     /// Health after a cycle.
     View(TapeView),
+    /// VI rows to commit (`crate::vi`, the poll beside the tape).
+    Vi(Vec<crate::vi::ViCommitUnit>),
+    /// The VI poll's health after a sweep.
+    ViView(crate::vi::ViView),
 }
 
 /// Runs the tape of `session` until `shutdown` turns true: a cycle at once,
@@ -1226,8 +1249,8 @@ pub enum TapeEvent {
 ///
 /// A clock that cannot be read, a row that cannot be placed, or the
 /// collector gone; a failed call is never fatal.
-pub async fn run(
-    mut api: KisRest,
+pub async fn run<A: QuoteApi + Send>(
+    mut api: A,
     mut tape: Tape,
     plan: watch::Receiver<Vec<TapeTarget>>,
     events: mpsc::Sender<TapeEvent>,

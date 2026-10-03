@@ -305,7 +305,7 @@ use super::lake_tail::{LakeTailSource, TailPin, TailTape};
 use super::manage::{
     AccountGates, CandidateMove, Cause, DisclosureExit, EntryOpening, ExecutionFact, HoldReason,
     InstrumentGates, LotSnapshot, ManageBatch, ManageError, ManageGates, ManageOutput,
-    ManageRuntime, ManageSnapshot, Mark, ProtectRequest, QuoteState, ViState, entry_atr,
+    ManageRuntime, ManageSnapshot, Mark, ProtectRequest, QuoteState, ViState, ViUnknown, entry_atr,
 };
 use super::plan::{
     CandidateDirective, InstrumentFacts, PlanAccount, PlanInput, PlanMarket, PlanPolicy,
@@ -855,6 +855,12 @@ impl DecisionInputs for JsonlDecisionInputs {
 /// `DATA_NOT_READY` ("quote absent", `plan.rs` gate 3) and management sees
 /// the quote absent, so protective `MARKET` exits and resting `LIMIT`s still
 /// pass.
+///
+/// The same source states the instrument's KRX VI state (`vi.rs`): `LakeQuotes`
+/// reads the collector's polled `vi_state` below the same lake root. A source
+/// that keeps none answers KR `Unknown { NoSource }` — every new-risk order on
+/// a KR instrument then holds `VI_UNKNOWN` (`STRATEGY.md` §5-1 X-3), exits do
+/// not read it — and the US `NotApplicable`.
 pub trait QuoteSource {
     /// The book of `instrument` as of `at_ns`, when there is one.
     fn quote(
@@ -863,6 +869,18 @@ pub trait QuoteSource {
         instrument: &str,
         at_ns: i64,
     ) -> Result<Option<PreflightQuote>>;
+
+    /// The VI state of `instrument` as of `at_ns` (`vi.rs`, "The answer").
+    /// Never an error: what cannot be read is unknown, and new risk holds.
+    fn vi(&mut self, market: MarketId, instrument: &str, at_ns: i64) -> ViState {
+        let _ = (instrument, at_ns);
+        match market {
+            MarketId::Kr => ViState::Unknown {
+                why: ViUnknown::NoSource,
+            },
+            MarketId::Us => ViState::NotApplicable,
+        }
+    }
 }
 
 /// No book: no Shadow entry is ever planned.
@@ -4488,6 +4506,7 @@ impl Runner {
                     continue;
                 };
                 let quote = self.quotes.quote(market, instrument, now_ns)?;
+                let vi = self.quotes.vi(market, instrument, now_ns);
                 facts.instruments.insert(
                     instrument.to_owned(),
                     InstrumentFacts {
@@ -4495,6 +4514,7 @@ impl Runner {
                         session: view.session,
                         last_market_event_ns: self.market_events.get(instrument).copied(),
                         quote,
+                        vi,
                         adv_turnover: None,
                         sector: None,
                         family: self
@@ -5010,6 +5030,7 @@ impl Runner {
             };
             self.seq = seq;
             let quote = self.quotes.quote(market, instrument, now_ns)?;
+            let vi = self.quotes.vi(market, instrument, now_ns);
             facts.instruments.insert(
                 instrument.to_owned(),
                 InstrumentFacts {
@@ -5017,6 +5038,7 @@ impl Runner {
                     session: view.session,
                     last_market_event_ns: self.market_events.get(instrument).copied(),
                     quote,
+                    vi,
                     adv_turnover: None,
                     sector: None,
                     family,
@@ -5444,13 +5466,9 @@ impl Runner {
                         // The planner's own ADV source (`InstrumentFacts::adv_turnover`):
                         // none yet, so an add is not clipped, as an entry is not.
                         adv_turnover: None,
-                        // KRX VI has no real-time source in this runner (the KIS
-                        // VI status is collected once a day after the close), so
-                        // a KR add holds `VI_UNKNOWN`; the US has no VI.
-                        vi: match market {
-                            MarketId::Kr => ViState::Unknown,
-                            MarketId::Us => ViState::NotApplicable,
-                        },
+                        // The collector's polled KRX VI state (`vi.rs`); the US
+                        // has none.
+                        vi: self.quotes.vi(market, &instrument, now_ns),
                     },
                 );
             }
