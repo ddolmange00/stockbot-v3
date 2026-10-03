@@ -1,11 +1,18 @@
-"""One-shot KR events ingest (`plan/DAT.md` DAT-24, observe-only): OpenDART DS005 major reports or
-KIS/KSD corporate schedules → lake ``events.v1`` (canonical).
+"""One-shot KIS/DART events ingest (`plan/DAT.md` DAT-24, observe-only): OpenDART DS005 major
+reports, KIS/KSD corporate schedules, KIS VI triggers (KR) or KIS overseas rights (US) → lake
+``events.v1`` (canonical). The module name predates the US provider; the partition market follows
+the provider (``kis_us_rights`` = US).
 
     python -m stockbot_io.jobs.ingest_kr_events --provider dart_ds005 [--days 3] \\
         --lake-root data/lake/canonical --symbol-master data/lake/canonical [--dry-run | --commit]
     python -m stockbot_io.jobs.ingest_kr_events --provider kis_ksd [--back-days 7 --ahead-days 90] \\
         --lake-root data/lake/canonical --symbol-master data/lake/canonical \\
         --token-cache-dir data/state [--dry-run | --commit]
+    python -m stockbot_io.jobs.ingest_kr_events --provider kis_vi [--back-days 7] \
+        --lake-root data/lake/canonical --symbol-master data/lake/canonical --token-cache-dir data/state
+    python -m stockbot_io.jobs.ingest_kr_events --provider kis_us_rights [--universe <stockbot_universe.v1>] \
+        [--back-days 7 --ahead-days 90] --lake-root data/lake/canonical --symbol-master data/lake/canonical \
+        --token-cache-dir data/state
 
 Default is dry-run (manifest per partition to stdout, nothing written). Exit 0 = success/dry-run
 (also a quiet day with no filing), 2 = provider/normalisation failure or nothing resolvable while
@@ -20,8 +27,8 @@ next revision (``supersedes`` = the previous ``event_id``), a DART event whose d
 again is held back (`dart_major_reports.regresses`). Committed rows are never rewritten.
 
 Keys come from the environment variable names only: ``--api-key-env`` (``DART_API_KEY``, only
-``DART_*`` names) for dart_ds005, ``KIS_QUOTE_*`` for kis_ksd. kis_ksd shares the runner's quote
-key, so it refuses to run inside the KR or US regular-session window unless
+``DART_*`` names) for dart_ds005, ``KIS_QUOTE_*`` for the kis_* providers. They share the runner's
+quote key, so they refuse to run inside the KR or US regular-session window unless
 ``--allow-market-hours`` and paces at 0.15 s.
 """
 
@@ -49,19 +56,27 @@ from ..manifest import (
     write_manifest,
 )
 from ..normalize.events import merge_events
+from ..providers import kis_events
 from ..providers.base import CallBudget, ProviderError, RawRequest
 from ..providers.kis import KisQuoteClient, QuoteCredentials
-from ..providers.kis_observe import runner_window
+from ..providers.kis_observe import ZONES, runner_window
 from ..providers.kr import dart_major_reports as dart
 from ..providers.kr import kis_ksd_schedule as ksd
 from ..providers.kr.dart_client import DartClient
+from ..universe import US_DEFAULT_UNIVERSE, load_universe
 
 DATASET = "events"
 EXIT_OK, EXIT_PROVIDER, EXIT_LAKE = 0, 2, 3
 KST = timezone(timedelta(hours=9))
 KIS_MIN_INTERVAL_S = 0.15
 MAX_CONFLICT_LINES = 50
-WRITERS = {"dart_ds005": "stockbot_io.dart_ds005", "kis_ksd": "stockbot_io.kis_ksd"}
+WRITERS = {
+    "dart_ds005": "stockbot_io.dart_ds005",
+    "kis_ksd": "stockbot_io.kis_ksd",
+    "kis_vi": "stockbot_io.kis_vi",
+    "kis_us_rights": "stockbot_io.kis_us_rights",
+}
+MARKETS = {"dart_ds005": "KR", "kis_ksd": "KR", "kis_vi": "KR", "kis_us_rights": "US"}
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -81,7 +96,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--only", default=None, help="kis_ksd 종류 일부만(쉼표, 예: dividend,sharehld-meet)"
     )
     parser.add_argument("--api-key-env", default="DART_API_KEY")
-    parser.add_argument("--token-cache-dir", default=None, help="kis_ksd KIS 토큰 캐시(data/state)")
+    parser.add_argument("--token-cache-dir", default=None, help="kis_* KIS 토큰 캐시(data/state)")
+    parser.add_argument(
+        "--universe",
+        default=None,
+        help="kis_us_rights: stockbot_universe.v1(기본 = 패키지 US 유니버스)",
+    )
     parser.add_argument("--max-calls", type=int, default=None, help="세부·쪽 호출 상한")
     parser.add_argument("--allow-market-hours", action="store_true")
     mode = parser.add_mutually_exclusive_group()
@@ -92,13 +112,13 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def partition_of(row: dict[str, Any]) -> str:
+def partition_of(row: dict[str, Any], market: str = "KR") -> str:
     """가용 날짜(날짜만 = ``available_date``, 시각 = UTC 날짜)의 해 — `stock_domain::lake::events_partition`."""
     day = (
         row["available_date"]
         or datetime.fromtimestamp(row["available_at_ns"] / 1_000_000_000, UTC).date().isoformat()
     )
-    return stockcore.canonical_partition(DATASET, day, market="KR")
+    return stockcore.canonical_partition(DATASET, day, market=market)
 
 
 def main(
@@ -130,15 +150,23 @@ def main(
     if args.provider == "dart_ds005" and not args.api_key_env.startswith("DART_"):
         print("[ingest_kr_events] --api-key-env 는 DART_ 로 시작해야 한다", file=sys.stderr)
         return EXIT_PROVIDER
-    if args.provider == "kis_ksd" and not args.token_cache_dir:
-        print("[ingest_kr_events] kis_ksd 는 --token-cache-dir 이 필요하다", file=sys.stderr)
+    if args.provider.startswith("kis_") and not args.token_cache_dir:
+        print(
+            f"[ingest_kr_events] {args.provider} 는 --token-cache-dir 이 필요하다", file=sys.stderr
+        )
         return EXIT_PROVIDER
     if args.max_calls is not None and args.max_calls < 1:
         print("[ingest_kr_events] --max-calls 는 1 이상이어야 한다", file=sys.stderr)
         return EXIT_PROVIDER
     started = now_ns()
-    date_iso = datetime.fromtimestamp(started / 1_000_000_000, KST).date().isoformat()
-    version = {"dart_ds005": dart.PROVIDER_VERSION, "kis_ksd": ksd.PROVIDER_VERSION}[args.provider]
+    market = MARKETS[args.provider]
+    date_iso = datetime.fromtimestamp(started / 1_000_000_000, ZONES[market]).date().isoformat()
+    version = {
+        "dart_ds005": dart.PROVIDER_VERSION,
+        "kis_ksd": ksd.PROVIDER_VERSION,
+        "kis_vi": kis_events.PROVIDER_VERSION,
+        "kis_us_rights": kis_events.PROVIDER_VERSION,
+    }[args.provider]
     rows: list[dict[str, Any]] = []
     skipped: list[str] = []
     unresolved: list[str] = []
@@ -151,7 +179,7 @@ def main(
             job_id=f"kr-events-{args.provider}-{started}-{uuid.uuid4().hex}",
             provider=args.provider,
             version=version,
-            market="KR",
+            market=market,
             timeframe="event",
             date=date_iso,
             lake_root=str(lake_root),
@@ -211,6 +239,44 @@ def main(
                         + json.dumps(report.unmapped_reports, ensure_ascii=False, sort_keys=True)
                     )
                 skipped.append(f"dart_ds005 세부 호출 {source.budget.used}/{source.budget.limit}회")
+            elif args.provider in ("kis_vi", "kis_us_rights"):
+                window = None if args.allow_market_hours else runner_window(started)
+                if window is not None:
+                    raise ProviderError(window)
+                members: list[tuple[str, str]] = []
+                if args.provider == "kis_us_rights":
+                    universe = load_universe(args.universe or US_DEFAULT_UNIVERSE)
+                    if universe.market != "US":
+                        raise ProviderError(f"--universe 가 US 가 아니다: {universe.market}")
+                    members = [(m.symbol, m.kis_excd or "") for m in universe.members]
+                kis = KisQuoteClient(
+                    QuoteCredentials.from_env(environ),
+                    http_client,
+                    token_cache_dir=Path(args.token_cache_dir),
+                    sleep=sleep,
+                    min_interval_s=KIS_MIN_INTERVAL_S,
+                )
+                source = kis_events.KisEventsProvider(
+                    args.provider,
+                    kis,
+                    symbol_master=args.symbol_master,
+                    symbol_provider=args.symbol_provider,
+                    budget=CallBudget(
+                        args.max_calls or kis_events.DEFAULT_MAX_CALLS[args.provider]
+                    ),
+                    now_ns=now_ns,
+                    back_days=args.back_days,
+                    ahead_days=args.ahead_days,
+                    members=members,
+                )
+                try:
+                    report = source.normalize_report(source.fetch(RawRequest(market, date_iso)))
+                finally:
+                    token = {"issued": kis.issued_token, "cache_error": kis.cache_error}
+                skipped.append(
+                    f"{args.provider} 호출 {source.budget.used}/{source.budget.limit}회 · 행 "
+                    + json.dumps(report.counts, ensure_ascii=False, sort_keys=True)
+                )
             else:
                 window = None if args.allow_market_hours else runner_window(started)
                 if window is not None:
@@ -255,7 +321,7 @@ def main(
                 )
             groups: dict[str, list[dict[str, Any]]] = {}
             for row in rows:
-                groups.setdefault(partition_of(row), []).append(row)
+                groups.setdefault(partition_of(row, market), []).append(row)
         except (ProviderError, ValueError, OverflowError) as exc:
             # ProviderError 문구 = TR·HTTP·msg_cd·DART status 뿐(키·토큰 없음).
             return emit(EXIT_PROVIDER, [], error=f"{type(exc).__name__}: {exc}")

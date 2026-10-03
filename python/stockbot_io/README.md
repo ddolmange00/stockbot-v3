@@ -45,7 +45,8 @@ providers/symbols.py         provider 심볼 → symbol master 영구 id 한 건
 providers/kr/listing_dates.py  KR 상장일(KRX 종목기본정보 · KIS CTPF1002R) → symbol_listing_dates.v1 문서(symbol master 상장일 revision 입력)
 jobs/collect_listing_dates.py  상장일 one-shot CLI(문서만 씀 — ledger 반영은 stock-migrate symbols listing-dates --apply)
 normalize/events.py          events.v1 행 부품 + 병합(재관측 · payload 가 바뀌면 다음 revision · 퇴행 유지)
-jobs/ingest_kr_events.py     KR 이벤트 one-shot CLI(dart_ds005 · kis_ksd → lake/canonical/events/market=KR/period=<해>)
+jobs/ingest_kr_events.py     이벤트 one-shot CLI(dart_ds005 · kis_ksd · kis_vi → market=KR · kis_us_rights → market=US, lake/canonical/events/market=<M>/period=<해>)
+providers/kis_events.py      KIS 사건형 관측(DAT-24) — VI 현황 FHPST01390000(KR) · 해외 권리종합 HHDFS78330900(US) → events.v1, 행 원문 그대로
 ```
 
 ## 실행
@@ -235,6 +236,8 @@ KIS_QUOTE_…=… .venv/Scripts/python.exe -m stockbot_io.jobs.ingest_kr_events 
 | 연속조회 | 예탁원은 응답 헤더 `tr_cont`(M·F = 다음 쪽)로 쪽을 넘긴다(`KisQuoteClient.get_page`, 다음 쪽 요청만 헤더 `tr_cont: N`). 50쪽 상한·`--max-calls` 예산 넘으면 사유 | 잘린 목록을 전부로 보이지 않게 |
 | 병합 | 같은 원천 식별의 최신 revision 과 payload 같음 = 재관측, 다름 = 다음 revision(`supersedes`), DS005 세부가 있던 사건에 세부 없는 응답 = 유지(퇴행) | 커밋된 행은 고치지 않는다(append-only) |
 | 키 | DART = `--api-key-env`(`DART_` 이름만) · KIS = `KIS_QUOTE_*` + 러너 창 거부·0.15초 간격(`kis_obs` 와 같다) | |
+| VI (`kis_vi`) | `FHPST01390000` 영업일마다(앞 `--back-days` 일의 평일, 기본 7 — 재수집 = 재관측) 전 종목, `tr_cont` 연속조회 · `event_kind=VI_TRIGGER` · `source_event_id` = `<TR>:<(날짜 + 행 원문) sha256 앞 32자>`(같은 행이라도 다른 날 = 다른 사건) · 종목 칸 후보 `mksc_shrn_iscd`·`stck_shrn_iscd`·`shrn_iscd`(실호출 전) · 시각 = 첫 수신(EXACT), 발동 시각은 payload 원문 칸 | 원천이 발동 시각 칸 이름·고유 번호를 확인해 주지 않았다 |
+| 해외 권리 (`kis_us_rights`) | `HHDFS78330900` 유니버스 종목마다(`--universe`, 기본 패키지 US 135) `NCOD=US` · 뉴욕 날짜 앞 `--back-days` ~ 뒤 `--ahead-days` · `event_kind=CORPORATE_RIGHT` · 판정 = 유니버스의 거래소 venue · `market=US` 파티션 · 처음 5종목 연속 실패면 중단 | 기준일·지급일은 미래일 수 있어 payload 원문 칸 |
 
 ## symbol master 상장일 revision (DAT-24 선행)
 

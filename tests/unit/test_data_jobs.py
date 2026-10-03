@@ -345,6 +345,16 @@ def test_a_five_minute_kr_phase_skips_while_another_kr_phase_commits(in_process)
             ["KIS_QUOTE_APP_KEY", "KIS_QUOTE_APP_SECRET", "KIS_QUOTE_BASE_URL", "KIS_QUOTE_ENV"],
             True,
         ),
+        (
+            "kis_vi",
+            ["KIS_QUOTE_APP_KEY", "KIS_QUOTE_APP_SECRET", "KIS_QUOTE_BASE_URL", "KIS_QUOTE_ENV"],
+            True,
+        ),
+        (
+            "kis_us_rights",
+            ["KIS_QUOTE_APP_KEY", "KIS_QUOTE_APP_SECRET", "KIS_QUOTE_BASE_URL", "KIS_QUOTE_ENV"],
+            True,
+        ),
     ],
 )
 def test_kr_events_hands_the_collector_only_its_phase_names(

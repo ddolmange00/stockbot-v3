@@ -2,13 +2,15 @@
 """KR events (DAT-24, observe-only) — one source of ``stockbot_io.jobs.ingest_kr_events``.
 
     C:\\stock\\venv-desk\\Scripts\\python.exe scripts\\ops\\data_jobs\\kr_events.py
-        --phase dart_ds005|kis_ksd [--env-file env\\trade.env] [--lake-root data\\lake\\canonical]
+        --phase dart_ds005|kis_ksd|kis_vi|kis_us_rights [--env-file env\\trade.env] [--lake-root data\\lake\\canonical]
         [--symbol-master data\\lake\\canonical] [--state-dir data\\state] [--days N] [--dry-run]
 
 | phase | collector call | when |
 |---|---|---|
 | ``dart_ds005`` | ``--provider dart_ds005`` (OpenDART 주요사항보고서 36종, 최근 3일 재수집) | KR 19:40 KST weekdays (DART 접수 마감 뒤) |
 | ``kis_ksd`` | ``--provider kis_ksd`` (예탁원 일정 12종, -7 ~ +90일) | KR 20:00 KST weekdays (outside both session windows) |
+| ``kis_vi`` | ``--provider kis_vi`` (VI 현황, 최근 7일의 평일 — 재수집 = 재관측) | KR 16:10 KST weekdays (after the KR window, before the US one) |
+| ``kis_us_rights`` | ``--provider kis_us_rights`` (해외 권리종합, 패키지 US 유니버스 135종목 · -7 ~ +90일) | 07:10 KST Tue-Sat (``market=US`` partition, its own lock) |
 
 The collector writes ``data/lake/canonical/events/market=KR/period=<year>`` and keys every row by the
 symbol-master id, so it commits nothing until the symbol master exists under ``--symbol-master``
@@ -38,7 +40,9 @@ KIS_QUOTE_NAMES = (
     "KIS_QUOTE_ENV",
     "KIS_QUOTE_BASE_URL",
 )
-PHASES = ("dart_ds005", "kis_ksd")
+PHASES = ("dart_ds005", "kis_ksd", "kis_vi", "kis_us_rights")
+#: phase -> the events partition market (and the lock).
+MARKET = {"dart_ds005": "KR", "kis_ksd": "KR", "kis_vi": "KR", "kis_us_rights": "US"}
 LOCK_WAIT_S = 900.0
 
 
@@ -67,7 +71,7 @@ def collector_argv(
     days: int | None = None,
 ) -> list[str]:
     argv = ["--provider", phase, "--lake-root", lake_root, "--symbol-master", symbol_master]
-    if phase == "kis_ksd":
+    if phase.startswith("kis_"):
         argv += ["--token-cache-dir", state_dir]
     if days is not None and phase == "dart_ds005":
         argv += ["--days", str(days)]
@@ -116,7 +120,9 @@ def main(argv: list[str] | None = None, *, collector=None) -> int:
             environ=environ,
         )
 
-    return run_job(JOB, state_dir, body, lock_name=f"{JOB}-KR", lock_wait_s=LOCK_WAIT_S)
+    return run_job(
+        JOB, state_dir, body, lock_name=f"{JOB}-{MARKET[args.phase]}", lock_wait_s=LOCK_WAIT_S
+    )
 
 
 if __name__ == "__main__":
