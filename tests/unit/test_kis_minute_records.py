@@ -3,13 +3,12 @@
 분기 테이블(원칙 H): probe shape/정렬 · 빈·비list output2 · 깨진 timestamp · 잘못된 시각 ·
 unusable OHLC(present 0가=조용히 skip vs OHLC 키 부재=schema drift WARNING) ·
 zero-vol keep · negative-vol skip · non-dict row · close=stck_prpr ·
-tz-aware KST · forward.compute_forward_windows 소비자 계약 통합.
+tz-aware KST.
 """
 from __future__ import annotations
 
 from datetime import timedelta
 
-from stockbot.learning.measurement.reject_tracker.forward import compute_forward_windows
 from stockbot.markets.kr.feed.kis_minute_records import parse_minute_bars
 
 
@@ -191,24 +190,3 @@ def test_impossible_intrabar_range_skipped(caplog):
     assert "OHLC_RANGE_IMPOSSIBLE" in caplog.text
 
 
-def test_minute_bar_satisfies_forward_consumer_contract():
-    """End-to-end: parsed MinuteBar feeds forward.compute_forward_windows (look-ahead).
-
-    reject at 09:30; bars at 09:31(+5% high) and 09:45 should drive max_upside,
-    a 09:25 bar (before reject) must be excluded by the look-ahead guard.
-    """
-    payload = {"output2": [
-        _row("20260601", "094500", o="100", h="103", low="99", prpr="102"),
-        _row("20260601", "093100", o="100", h="105", low="100", prpr="104"),  # +5% high
-        _row("20260601", "092500", o="100", h="120", low="100", prpr="119"),  # BEFORE reject
-    ]}
-    bars = parse_minute_bars(payload)
-    windows = compute_forward_windows(
-        reference_price=100.0,
-        reject_time="2026-06-01T09:30:00+09:00",
-        bars=bars,
-        window_minutes=(30,),
-    )
-    (w30,) = windows
-    assert w30.bar_count == 2                       # 09:25 excluded (look-ahead)
-    assert abs(w30.max_upside_pct - 5.0) < 1e-9     # from 09:31 high=105, NOT 09:25's 120

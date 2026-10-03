@@ -25,11 +25,11 @@
 
 - **루트 (2)**: `cost_model.py`, `kr_tick.py`
 - **feed/ (5)**: `kis_feed.py`(`KisDataFeed` — 소비자 0, VI 필드 파서가 Rust 미이식이라 유지), `kis_daily_records.py`, `kis_minute_records.py`, `kis_daily_minute_records.py`, `lake_minute_sessions.py`
-- **gates/ (2)**: `universe_filter.py`(`filter_universe` — 시총·거래량·가격), `stock_status.py`(정지·관리)
+- **gates/ (1)**: `stock_status.py`(정지·관리) — 구 스캔의 `universe_filter.py` 는 스캔과 함께 삭제(STR-25 2026-10-04, 임계·판정식은 `krx_universe.py` 에 남음)
 - **market_context/ (5)**: `market_context_builder.py`(`build_market_context` — 단일 생산자), `kospi_regime.py`, `kis_index_records.py`, `krx_index_history.py`, `sector_flow.py`
 - **signals/ (3)**: `dart_disclosure.py`, `dart_disclosure_enrich.py`, `limit_up.py`
-- **sources/KIS (9)**: `kis_quote_feed`, `kis_fundamentals`, `kis_market_investor_flow`, `kis_supply_short_providers`, `kis_stock_status_provider`, `kis_sector_master`, `kis_research_axes`, `kis_index_realtime`, `kis_krx_fallback`
-- **sources/KRX (9)**: `krx_universe`, `krx_ohlcv`, `kr_lake_daily`(lake KR D1 판독기 — 2026-10-04 퇴역한 per-date JSON 원장 `krx_ohlcv_cache` 대체), `krx_bar_provider`, `krx_openapi_client`, `krx_board_context`, `krx_breadth_provider`, `krx_supply_short_providers`, `krx_short_balance_inbox`
+- **sources/KIS (9)**: `kis_quote_feed`, `kis_fundamentals`, `kis_market_investor_flow`, `kis_supply_short_providers`, `kis_stock_status_provider`, `kis_sector_master`, `kis_research_axes`, `kis_index_realtime`(구 스캔 일봉 백엔드 `kis_krx_fallback` 은 2026-10-04 삭제 — 일봉 = lake KR D1)
+- **sources/KRX (9)**: `krx_universe`, `krx_ohlcv`, `kr_lake_daily`(lake KR D1 판독기 — 2026-10-04 퇴역한 per-date JSON 원장 `krx_ohlcv_cache` 대체), `krx_openapi_client`, `krx_board_context`, `krx_breadth_provider`, `krx_supply_short_providers`, `krx_short_balance_inbox`
 - **sources/DART (7)**: `dart_client`, `dart_company_fundamentals`, `dart_business_report`, `dart_deep_financials`, `dart_document_metrics`, `dart_governance_events`, `dart_structured_risk`
 - **sources/기타 (8)**: `desk_collectors`(데스크 수집 빌더), `fnspace_consensus`, `naver_news`, `naver_report_discovery`, `night_market`, `archive_daily_source`, `kr_earnings_calendar`, `kr_macro_calendar`
 - **analysis/ (2)**·**calendar/ (2)**: 위 표 참조
@@ -63,7 +63,7 @@ US: `us_universe_master_cache_path()`, `us_cik_map_cache_path()`, `us_sec_facts_
 
 ## 테스트
 
-`tests/unit/` — `test_market_session.py`, `test_us_session.py`, `test_kr_tick.py`, `test_us_tick.py`, `test_quant_cost_model.py`(KR), `test_us_cost_model.py`, `test_krx_universe.py`, `test_universe_filter.py`, `test_market_context_builder.py`, `test_{kis,krx,dart,sec}_*.py` 다수
+`tests/unit/` — `test_market_session.py`, `test_us_session.py`, `test_kr_tick.py`, `test_us_tick.py`, `test_quant_cost_model.py`(KR), `test_us_cost_model.py`, `test_krx_universe.py`, `test_market_context_builder.py`, `test_{kis,krx,dart,sec}_*.py` 다수
 
 ## 알려진 한계
 

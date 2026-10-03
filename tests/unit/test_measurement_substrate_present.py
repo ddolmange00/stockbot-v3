@@ -13,6 +13,15 @@ This test does NOT prevent a deliberate removal — it makes one **deliberate**:
 here fails this guard, forcing the author to also edit this file, which surfaces the intent in the
 diff (instead of a silent ~15k-line amputation slipping through). If a removal is genuinely
 intended, update this list in the same change with a clear reason.
+
+Removed deliberately (STR-25 tag-edge port, 2026-10-04): the reject_tracker package (tag verdict,
+day-stratified tag edge, sector/flow/breadth cohorts, improvement loop, DSR/PBO cohort runner, reject
+verdict), ``thesis_cohort`` and ``historical_replay``. Their only input was the legacy scan's candidate /
+reject files, which stopped with that scan, and nothing live reached them. The tag measurement is the
+Rust ``stock-analysis tag-edge`` (bit-exact parity with tag_verdict / tag_edge_report / the stratified
+test / BH-BHY on ``rust/stock-analysis/tests/fixtures/tag_edge_parity.json``). The general primitives
+below (DSR/PBO, stratified 2x2, FDR, IC, triple barrier, backtest labelling) stay: the Python research
+side owns them (ARCHITECTURE.md section 3).
 """
 from __future__ import annotations
 
@@ -21,7 +30,7 @@ import importlib
 import pytest
 
 # The measurement-math substrate that the botched refactor wrongly deleted (now recovered). Each must
-# stay importable. Grouped: engine/shared/quant math · reject_tracker cohort/verdict · scanner measurement.
+# stay importable. Grouped: engine/shared/quant math · scanner measurement.
 _SUBSTRATE_MODULES: tuple[str, ...] = (
     # engine/shared/quant — overfitting defense + measurement math
     "stockbot.learning.backtest",
@@ -35,21 +44,8 @@ _SUBSTRATE_MODULES: tuple[str, ...] = (
     "stockbot.learning.stratified_test",
     "stockbot.shared.quant.trade_attribution",
     "stockbot.learning.triple_barrier",
-    # reject_tracker — cohort / verdict / promotion measurement
-    "stockbot.learning.measurement.reject_tracker.verdict_runner",
-    "stockbot.learning.measurement.reject_tracker.tag_verdict",
-    "stockbot.learning.measurement.reject_tracker.tag_edge_report",
-    "stockbot.learning.measurement.reject_tracker.tag_day_stratified",
-    "stockbot.learning.measurement.reject_tracker.signal_unit_registry",
-    "stockbot.learning.measurement.reject_tracker.sector_cohort",
-    "stockbot.learning.measurement.reject_tracker.flow_cohort",
-    "stockbot.learning.measurement.reject_tracker.breadth_cohort",
-    "stockbot.learning.measurement.reject_tracker.improvement_loop",
-    "stockbot.learning.measurement.reject_tracker.backtest_overfitting_runner",
-    # scanner — multi-day / theme / replay measurement
-    "stockbot.learning.measurement.thesis_cohort",
+    # scanner — theme measurement
     "stockbot.market_data.market_context.theme_cluster",
-    "stockbot.learning.measurement.historical_replay",
 )
 
 # Core overfitting-defense entry points (prior-first calibration primitives) — pinned so a module can't be gutted
@@ -61,7 +57,6 @@ _CORE_DEFENSE_SYMBOLS: tuple[tuple[str, str], ...] = (
     ("stockbot.learning.multiple_testing", "bhy_qvalues"),
     ("stockbot.learning.information_coefficient", "spearman_ic"),
     ("stockbot.learning.triple_barrier", "first_touch"),
-    ("stockbot.learning.measurement.reject_tracker.tag_edge_report", "measure_tag_edges"),
 )
 
 
@@ -75,7 +70,7 @@ def test_substrate_inventory_count_pinned() -> None:
     """Pin the substrate size so a deletion can't quietly drop a list entry too — the count
     mismatch (or a removed entry) makes the change visible. Update deliberately with a reason.
     """
-    assert len(_SUBSTRATE_MODULES) == 24
+    assert len(_SUBSTRATE_MODULES) == 12
     assert len(set(_SUBSTRATE_MODULES)) == len(_SUBSTRATE_MODULES), "duplicate module in guard list"
 
 

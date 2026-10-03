@@ -11,7 +11,7 @@
 
 ## 2. `scan/`
 
-`scan_orchestrator.py`(`run_scan()` 펀넬 — 측정 리플레이가 사용) · `candidate_writer.py`(candidate.v1). 구 KR 라이브 스캔의 provider 조립 `live_providers.py` 는 삭제됐다(STR-25 1-D2) — 데스크 수집 빌더는 `markets/kr/sources/desk_collectors.py`, 시세 클라이언트는 `kis_quote_feed.build_quote_client`.
+빈 패키지(`__init__.py` — `RETIRED_MODULES` 의 `stockbot.app.scan.*` 이름이 가리키는 곳). 구 스캔 펀넬 `scan_orchestrator.py`·후보 export `candidate_writer.py` 는 마지막 소비자(측정 리플레이 `historical_replay` ← `tag_edge` 작업)가 Rust `stock-analysis tag-edge` 로 바뀌어 삭제됐다(STR-25 2026-10-04). 구 KR 라이브 스캔의 provider 조립 `live_providers.py` 는 삭제됐다(STR-25 1-D2) — 데스크 수집 빌더는 `markets/kr/sources/desk_collectors.py`, 시세 클라이언트는 `kis_quote_feed.build_quote_client`.
 
 ## 3. 계약
 

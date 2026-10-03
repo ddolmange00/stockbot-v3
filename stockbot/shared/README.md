@@ -37,9 +37,9 @@
 
 `auth.py`(`KisTokenManager`) · `transport.py`(`KisTransport`) · `client.py`(`KisReadOnlyClient` — **주문 미제출**) · `config.py`(`KisConfig`·`KisQuoteOnlyConfig` — 시세 전용 키에는 계좌 필드가 없다) · `rate_limiter.py`(`shared_limiter` 프로세스 공용 스로틀) · `order_records.py`(잔고·체결·예수금 파서)
 
-## utils/ — 프로세스 규율 (14)
+## utils/ — 프로세스 규율 (13)
 
-`atomic_json.py`(`write_json`·`read_json_state`·`append_jsonl` — tmp→`os.replace`) · `file_lock.py`(단일 writer 락) · `env_loader.py`(`load_env`·`TraderEnvGuard`·`SurfaceEnvGuard`) · `time_utils.py`(`market_trading_date`·`is_kr_continuous_session`·`is_expired`) · `logging.py`(`get_logger`·JSON 포매터) · `log_partition.py`(날짜 파티션 jsonl) · `provenance.py`(`new_run_id`·`current_git_sha`) · `process_probe.py`(프로세스 식별) · `text_hygiene.py`(외부 텍스트 주입·비밀 오염 검출)
+`atomic_json.py`(`write_json`·`read_json_state`·`append_jsonl` — tmp→`os.replace`) · `file_lock.py`(단일 writer 락) · `env_loader.py`(`load_env`·`TraderEnvGuard`·`SurfaceEnvGuard`) · `time_utils.py`(`market_trading_date`·`is_kr_continuous_session`·`is_expired`) · `logging.py`(`get_logger`·JSON 포매터) · `log_partition.py`(날짜 파티션 jsonl) · `process_probe.py`(프로세스 식별) · `text_hygiene.py`(외부 텍스트 주입·비밀 오염 검출)
 
 ## 루트 모듈 (5)
 

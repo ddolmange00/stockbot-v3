@@ -22,7 +22,8 @@
 | `entry_gate.py` | `resolve_entry_gate` · `EntryGateProfile` | 전략별 진입 게이트 정책 |
 | `labels.py` | `derive_scan_strategy` · `derive_entry_strategy_v0` | 2단 라벨 파생 |
 
-그 밖에 `signal_contract.py`(`Signal` — 엔진 출력 공통 형상), `classify/candidate_type_classifier.py`(`classify` — 라우팅 입력).
+그 밖에 `signal_contract.py`(`Signal` — 엔진 출력 공통 형상). 후보 유형 분류기 `classify/candidate_type_classifier.py` 는 소비자(구 스캔)와 함께 삭제됐다(STR-25 2026-10-04 — Rust `stock_data::screen::confluence::candidate_types` 이식).
+구 스캔 랭킹·라우팅(`ranking/candidate_ranker.py`·`engine_registry.py`·`signals/route/*`·`signals/enrich/enrich_runner.py`)은 가동 진입점에서 닿지 않지만 Rust 에 같은 선정 규칙이 없어 남긴다(ARCHITECTURE §3 `strategies` → Rust Package Runtime 이관 대상).
 
 | US 2종 | `us_scout.py`, `us_core_screen.py` | 미장 스카우트 신호·core 스크린(미장 표시 스캔 `us_scan`·장중 증거 `us_intraday`·후보 파일 `us_candidate_writer` 는 STR-25 S4 에서 삭제) |
 

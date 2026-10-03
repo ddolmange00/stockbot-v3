@@ -119,34 +119,6 @@ def test_match_set_intake_carries_all_supported_playbooks_with_stable_ids(caplog
     assert summary.skipped_total == 0
 
 
-def test_scan_intake_persists_new_scenarios_before_retiring_old_hypotheses():
-    from stockbot.app.scan.scan_orchestrator import _enqueue_written_scenarios
-    from stockbot.shared.contracts.candidate_schema import DataQuality
-
-    calls = []
-
-    class _Store:
-        def enqueue(self, record, *, data_quality, now):
-            calls.append(("enqueue", record.playbook))
-            return record
-
-        def reconcile_candidate_hypotheses(
-            self, candidates, *, data_quality, now, retire_unsupported=True
-        ):
-            calls.append(("reconcile", len(candidates), retire_unsupported))
-            return 0
-
-    _enqueue_written_scenarios(
-        _Store(), (_cand("A"),), DataQuality(status="OK", provider="fake"),
-        scan_profile="intraday", trading_date="2026-07-11",
-        now_iso=_NOW.isoformat(), market="KR", scan_mode="INTRADAY",
-        file_expires_at="2026-07-12T00:00:00+00:00",
-    )
-
-    assert calls[0][0] == "enqueue"
-    assert calls[-1][0] == "reconcile"
-
-
 def _matched_item(
     *, scan_run_id: str, pit_cutoff: str, playbooks: tuple[str, ...]
 ) -> CandidateItem:
@@ -214,55 +186,6 @@ def test_runtime_projection_overlays_each_siblings_durable_rewrite() -> None:
     assert projected is not None
     assert projected.scenario_stop == raised_stop
     assert projected.scenario_stop != original_hypothesis.stop
-
-
-def test_latest_match_set_reconciles_old_playbook_and_stale_replay_cannot_restore_it(
-    tmp_path,
-):
-    from stockbot.app.scan.scan_orchestrator import _enqueue_written_scenarios
-    from stockbot.shared.contracts.candidate_schema import DataQuality
-
-    store = ScenarioQueueStore(path=tmp_path / "sq.json")
-    quality = DataQuality(status="OK", provider="fake")
-    old = _matched_item(
-        scan_run_id="scan-old",
-        pit_cutoff="2026-07-11T00:00:00+00:00",
-        playbooks=("SWING_BREAKOUT", "SWING_PULLBACK_BUY"),
-    )
-    _enqueue_written_scenarios(
-        store, (old,), quality,
-        scan_profile="close", trading_date="2026-07-11", now_iso=_NOW.isoformat(),
-        market="KR", scan_mode="CLOSE", file_expires_at="2026-07-15T00:00:00+00:00",
-    )
-    assert {r.playbook for r in store.records_watching()} == {
-        "SWING_BREAKOUT", "SWING_PULLBACK_BUY"
-    }
-
-    fresh = _matched_item(
-        scan_run_id="scan-new",
-        pit_cutoff="2026-07-11T01:00:00+00:00",
-        playbooks=("SWING_PULLBACK_BUY",),
-    )
-    _enqueue_written_scenarios(
-        store, (fresh,), quality,
-        scan_profile="close", trading_date="2026-07-11",
-        now_iso=(_NOW + timedelta(hours=1)).isoformat(),
-        market="KR", scan_mode="CLOSE", file_expires_at="2026-07-15T00:00:00+00:00",
-    )
-    current = store.records_watching()
-    assert [r.playbook for r in current] == ["SWING_PULLBACK_BUY"]
-    assert current[0].candidate_view.candidate_evidence.candidate_id == "scan-new:A"
-
-    # A delayed older file may update neither the current row nor a removed sibling.
-    _enqueue_written_scenarios(
-        store, (old,), quality,
-        scan_profile="close", trading_date="2026-07-11",
-        now_iso=(_NOW + timedelta(hours=2)).isoformat(),
-        market="KR", scan_mode="CLOSE", file_expires_at="2026-07-15T00:00:00+00:00",
-    )
-    after_replay = store.records_watching()
-    assert [r.playbook for r in after_replay] == ["SWING_PULLBACK_BUY"]
-    assert after_replay[0].candidate_view.candidate_evidence.candidate_id == "scan-new:A"
 
 
 def test_boot_read_repairs_hybrid_top_ttl_before_advance_can_expire_fresh_view(tmp_path):
@@ -561,56 +484,6 @@ def test_enqueue_is_orderless_no_fire(tmp_path):
 
 
 # ── orchestrator 헬퍼: now_iso 파싱·fail-soft ────────────────────────────────────
-def test_orchestrator_enqueue_helper_wires_queue(tmp_path):
-    from stockbot.app.scan.scan_orchestrator import _enqueue_written_scenarios
-    from stockbot.shared.contracts.candidate_schema import DataQuality
-
-    store = ScenarioQueueStore(path=tmp_path / "sq.json")
-    _enqueue_written_scenarios(
-        store,
-        (_cand("A"), _cand("B", playbooks=(_BREAKOUT_PB,)), _cand("C", playbooks=())),
-        DataQuality(status="OK", provider="fake"),
-        scan_profile="premarket_daily",
-        trading_date="2026-07-11",
-        now_iso=_NOW.isoformat(),
-        market="KR",
-        scan_mode="CLOSE",
-        file_expires_at="2999-01-01T00:00:00+00:00",
-    )
-    assert sorted(r.symbol for r in store.records_watching()) == ["A", "B"]  # C skipped
-
-
-def test_orchestrator_enqueue_data_gate_reject(tmp_path):
-    # C7/C8: STALE data_quality → enqueue 가 거부(큐 비어 있음).
-    from stockbot.app.scan.scan_orchestrator import _enqueue_written_scenarios
-    from stockbot.shared.contracts.candidate_schema import DataQuality
-
-    store = ScenarioQueueStore(path=tmp_path / "sq.json")
-    _enqueue_written_scenarios(
-        store,
-        (_cand("A"),),
-        DataQuality(status="STALE", provider="fake"),
-        scan_profile=None,
-        trading_date="2026-07-11",
-        now_iso=_NOW.isoformat(),
-        market="KR",
-        scan_mode="CLOSE",
-        file_expires_at="2999-01-01T00:00:00+00:00",
-    )
-    assert store.records_watching() == []
-
-
-def test_orchestrator_enqueue_bad_now_iso_is_noop(tmp_path):
-    from stockbot.app.scan.scan_orchestrator import _enqueue_written_scenarios
-    from stockbot.shared.contracts.candidate_schema import DataQuality
-
-    store = ScenarioQueueStore(path=tmp_path / "sq.json")
-    _enqueue_written_scenarios(
-        store, (_cand("A"),), DataQuality(status="OK", provider="fake"),
-        scan_profile=None, trading_date=None, now_iso="not-a-timestamp",
-        market="KR", scan_mode="CLOSE", file_expires_at="2999-01-01T00:00:00+00:00",
-    )
-    assert store.records_watching() == []  # 파싱 실패 → 적재 생략(fail-soft)
 
 
 # ── W7-1a: origin (lane 축) 스탬프 ────────────────────────────────────────────────
@@ -898,44 +771,3 @@ def test_rescue_skips_a_setup_the_match_set_already_rejected() -> None:
     ) is False
 
 
-def test_update_only_slot_does_not_retire_a_hypothesis_missing_from_its_file(tmp_path):
-    """STR-13: 장중 갱신 슬롯은 큐를 **갱신만** 한다(제거 축 off).
-
-    장중 후보 파일은 그날 가설의 전수 재진술이 아니다 — 07:00 에 적재된 playbook 이 10:00 파일의
-    match set 에 없다는 이유로 은퇴시키면 감시 슬롯이 감시 대상을 지운다.
-    """
-    from stockbot.app.scan.scan_orchestrator import _enqueue_written_scenarios
-    from stockbot.shared.contracts.candidate_schema import DataQuality
-
-    store = ScenarioQueueStore(path=tmp_path / "sq.json")
-    quality = DataQuality(status="OK", provider="fake")
-    premarket = _matched_item(
-        scan_run_id="scan-0700",
-        pit_cutoff="2026-07-11T00:00:00+00:00",
-        playbooks=("SWING_BREAKOUT", "SWING_PULLBACK_BUY"),
-    )
-    _enqueue_written_scenarios(
-        store, (premarket,), quality,
-        scan_profile="premarket", trading_date="2026-07-11", now_iso=_NOW.isoformat(),
-        market="KR", scan_mode="PREMARKET", file_expires_at="2026-07-15T00:00:00+00:00",
-    )
-    assert {r.playbook for r in store.records_watching()} == {
-        "SWING_BREAKOUT", "SWING_PULLBACK_BUY"
-    }
-
-    intraday = _matched_item(
-        scan_run_id="scan-1000",
-        pit_cutoff="2026-07-11T01:00:00+00:00",
-        playbooks=("SWING_PULLBACK_BUY",),
-    )
-    _enqueue_written_scenarios(
-        store, (intraday,), quality,
-        scan_profile="intraday", trading_date="2026-07-11",
-        now_iso=(_NOW + timedelta(hours=1)).isoformat(),
-        market="KR", scan_mode="INTRADAY_UPDATE",
-        file_expires_at="2026-07-15T00:00:00+00:00",
-        update_only=True,
-    )
-    assert {r.playbook for r in store.records_watching()} == {
-        "SWING_BREAKOUT", "SWING_PULLBACK_BUY"
-    }

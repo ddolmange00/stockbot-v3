@@ -190,8 +190,6 @@ NON_AUTHORITY_WRITERS = {
     "stockbot.portfolio.equity_curve": "측정 자본곡선 producer — 주문·포지션 권위 아님",
     "stockbot.portfolio.toss_account_ledger": "Toss read-only 폴러 원장(KEEP 표면)",
     "stockbot.app.runtime.run_mode": "파티션 sentinel(모드 방화벽 — 매매 결정 아님)",
-    "stockbot.app.scan.candidate_writer": "candidate.v1 관측 산출(매수 신호 아님 — security.md 계약)",
-    "stockbot.app.scan.scan_orchestrator": "스캔 펀넬 배선(관측 산출)",
 }
 _WRITE_NAMES = frozenset({"write_json", "KisOrderClient", "UsKisOrderClient", "PaperBroker"})
 _GUARDS = frozenset({"require_legacy_authority", "require_legacy_authority_for_protective_write"})

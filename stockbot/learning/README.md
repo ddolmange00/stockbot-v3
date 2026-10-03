@@ -17,6 +17,7 @@
 ## 2. 통계 프리미티브 (순수)
 
 라벨링 `backtest.py`·`triple_barrier.py`·`multi_horizon.py` · 검정 `multiple_testing.py`(BH/BHY FDR)·`overfitting.py`(DSR·PBO)·`information_coefficient.py`(rank-IC·ICIR)·`stratified_test.py` · 운영 `us_core_screen_forward.py`.
+가동 진입점에서 닿지 않지만 남는다: Python 연구 몫(ARCHITECTURE §3 `learning`)이고 DSR/PBO 는 Rust 가 "주어진 값"으로만 받는다(`stock-runtime` uncertainty). BHY·이항 꼬리·정확 층화 검정은 Rust `stock_data::quant::{multiple_testing,stratified}` 에도 bit 단위로 있다(태그 edge 측정이 쓴다).
 
 구 러너 원장·구 데스크(9101) 전용이던 등급 정산(`direction_grade`·`us_stock_direction_grade`)·개선 거버넌스·LAB 실험·신호 스코어카드·교차검증·deny 원장·US 저널은 STR-25 에서 삭제됐다.
 
@@ -24,29 +25,21 @@
 
 | 묶음 | 파일 |
 |---|---|
-| 리플레이 | `historical_replay.py` · `archive_bar_source.py` |
+| 봉 원천 | `archive_bar_source.py` |
 | forward 정산 | `core_screen_forward.py` |
 | 성과 | `shadow_trade_summary.py` |
-| 세션·관측 | `factor_snapshot.py` · `first5m_volume.py` · `dynamic_threshold.py` · `reject_rollup.py` |
+| 세션·관측 | `dynamic_threshold.py` · `reject_rollup.py` |
 | 회고 | `weekly_review.py`(STR-8 · `refresh_weekly_review()`·`classify_losses()`·`format_weekly_review_message()`) |
 
 
-### `measurement/reject_tracker/` (거부 코호트 = over-filter 측정)
-
-| 묶음 | 파일 |
-|---|---|
-| 기록·적재 | `recorder.py` · `models.py` · `loader.py` · `baseline.py` · `forward.py` |
-| 판정 | `verdict.py` · `verdict_runner.py` · `tag_verdict.py` · `report.py` |
-| 코호트 | `breadth_cohort.py` · `flow_cohort.py` · `sector_cohort.py` · `tag_day_stratified.py` · `tag_edge_report.py` · `signal_unit_registry.py` |
-| 캘리브레이션 | `improvement_loop.py` · `backtest_overfitting_runner.py` |
+태그 edge(구 `measurement/reject_tracker/` — 거부·태그 코호트, `tag_verdict`·`tag_edge_report`·코호트·개선 루프)와 측정 리플레이(`historical_replay`·`factor_snapshot`·`first5m_volume`·`thesis_cohort`)는 입력이던 legacy 스캔 후보·거부 파일이 스캔과 함께 멈춰 2026-10-04 삭제됐다(STR-25). 러너 후보의 태그 edge = Rust `stock-analysis tag-edge`(분석 lake `tag_edge_obs`·`tag_edge_stats`, 원본과 bit 단위 parity — `rust/stock-analysis/tests/tag_edge_parity.rs`).
 
 ## 4. 계약·불변식
 
 - **trade-inert · 주문 능력 0**: 진입·청산 결정에 값을 주입하지 않는다(다수 모듈 docstring `pure · trade-inert`).
-- **look-ahead 차단**: `historical_replay.HistoricalBarProvider` 는 as-of 게이트를 걸고 `triple_barrier` 는 first-touch 순서를 지킨다.
+- **look-ahead 차단**: `triple_barrier` 는 first-touch 순서를 지킨다.
 - **net 기준**: 비용이 미배선이면 `net=None` 으로 남기고 0 으로 강등하지 않는다.
-- **오염 fail-closed**: `reject_tracker/loader.py` 는 오염 코호트를 통과시키지 않는다.
-- **다중검정 통제**: 태그 엣지는 FDR 로 보정하고 승격은 DSR·PBO 를 통과해야 한다(`improvement_loop`). 표본·임계는 결과를 보기 전에 고정하며 부족하면 `INSUFFICIENT` 다.
+- **다중검정 통제**: 태그 엣지는 FDR(BHY)로 보정한다(Rust `stock-analysis tag-edge`). 승격은 DSR·PBO 를 통과해야 하며(MEA-15) 표본·임계는 결과를 보기 전에 고정하고 부족하면 `INSUFFICIENT` 다.
 - **US 규약**: 미장 측정은 `us_*` 모듈로 분리한다.
 
 ## 5. 상태 파일·원장 (`stockbot/shared/paths.py`)
@@ -57,12 +50,11 @@ forward 정산 = `candidate_grade_forward_path()` · `core_screen_forward_path()
 
 ## 6. 테스트
 
-`tests/unit/` — 저널 `test_cohort_report.py`·`test_trade_events_partition.py` · 거부 코호트 `test_reject_tracker.py`·`test_reject_verdict_runner.py`·`test_tag_verdict.py`·`test_tag_edge_report.py`·`test_tag_day_stratified.py`·`test_improvement_loop.py`·`test_backtest_overfitting_runner.py` · 성과 `test_shadow_trade_summary.py` · forward `test_core_screen_forward.py` · 회고 `test_weekly_review.py`.
+`tests/unit/` — 저널 `test_cohort_report.py`·`test_trade_events_partition.py` · 통계 `test_quant_multiple_testing.py`·`test_quant_stratified.py` · 성과 `test_shadow_trade_summary.py` · forward `test_core_screen_forward.py` · 회고 `test_weekly_review.py`.
 
 ## 7. 알려진 한계 (코드 주석에서 확인된 것만)
 
-- `reject_tracker/verdict.py:65`·`verdict_runner.py:536` — 분봉 probe 실패/미배선이면 EOD-only DEGRADED 또는 UNKNOWN.
-- `reject_tracker/signal_unit_registry.py:222` — 이벤트 창 안/밖 net R 비교의 ②측정 축은 **미배선**.
+- 이벤트 창 안/밖 net R 비교(하루 단위 태그)의 측정 축은 **미배선**이다 — 러너 후보 태그 측정(종목별 태그)에는 이벤트 창 태그가 없다.
 - `measurement/weekly_review.py` — 규칙 위반 판정은 원장만으로 재현되는 두 축(1R 예산 초과·스탑
   하향)뿐이다. 추격 진입·미집행 스탑처럼 원장에 흔적이 남지 않는 위반은 **판정하지 못한다**
   (준수율은 그만큼 낙관적이다). 판정 모집단은 **측정 가능한 청산 전수**이고(수익으로 끝난 위반도

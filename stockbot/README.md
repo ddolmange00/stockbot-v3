@@ -6,7 +6,7 @@
 ```
 shared(기저) → market_data·structure·markets(데이터·구조·시장) → strategies(탐지·랭킹) → scenario(진입 계약서)
   → entry(활성화·감시·확인) → position(스탑·트레일·익절) → learning(저널·측정) → analysis(분석·조언)
-  → surface(데스크 수집기·알림 sink) · app(측정 재현)
+  → surface(데스크 수집기·알림 sink) · app(세션 시계·모드 파티션)
 ```
 
 매매 판단·주문·집행·포지션 장부의 정본은 Rust(`rust/stock-host`·`stock-strategy`·`stock-position`·
@@ -18,22 +18,22 @@ shared(기저) → market_data·structure·markets(데이터·구조·시장) �
 
 | 폴더 | 역할 | 파일 수 | 대표 진입 모듈 |
 |---|---|---:|---|
-| `shared/` | 계약·경로 SSOT·원자 IO·순수 quant 커널·KIS 읽기 스택 (상위 의존 0) | 73 | `shared/paths.py` · `shared/contracts/candidate_schema.py` |
-| `market_data/` | 시장 무관 봉 집계·무결성/품질 게이트·지표·레짐·breadth | 18 | `market_data/bar_integrity.py` · `market_data/gates/data_quality_gate.py` |
+| `shared/` | 계약·경로 SSOT·원자 IO·순수 quant 커널·KIS 읽기 스택 (상위 의존 0) | 72 | `shared/paths.py` · `shared/contracts/candidate_schema.py` |
+| `market_data/` | 시장 무관 봉 집계·무결성·지표·레짐·breadth | 15 | `market_data/bar_integrity.py` · `market_data/market_context/market_breadth.py` |
 | `structure/` | 스윙·멀티TF 레벨 존·추세선 (지지·저항 좌표) | 12 | `structure/level_map.py` |
-| `markets/` | 시장별 외부 소스·달력·세션·호가단위·왕복 비용 (`kr` 54 · `us` 41) | 106 | `markets/kr/sources/krx_universe.py` · `markets/us/sources/nasdaq_universe.py` |
-| `strategies/` | 엔진 레지스트리·탐지 엔진·스캔→진입 매트릭스·랭킹·등급 | 95 | `strategies/matrix.py` · `strategies/engine_registry.py` |
+| `markets/` | 시장별 외부 소스·달력·세션·호가단위·왕복 비용 (`kr` 51 · `us` 41) | 103 | `markets/kr/sources/krx_universe.py` · `markets/us/sources/nasdaq_universe.py` |
+| `strategies/` | 엔진 레지스트리·탐지 엔진·스캔→진입 매트릭스·랭킹·등급 | 92 | `strategies/matrix.py` · `strategies/engine_registry.py` |
 | `scenario/` | 시나리오 템플릿·trade_plan·매처·큐·인테이크·무효화·rescue | 13 | `scenario/scenario_queue.py` · `scenario/trade_plan.py` |
 | `entry/` | 활성화 → 감시(watcher) → 확인 → 밴드·사다리 → 진입 결정 | 18 | `entry/entry_decider.py` · `entry/activation/activation_engine.py` |
 | `risk/` | 진입 판정 입력 모델·포트폴리오 게이트 함수(측정 소비자용) | 3 | `risk/models.py` · `risk/portfolio_gates.py` |
 | `position/` | 보유 관리 계약·Rust 미이식 레버/TP 변조(`STRATEGY.md` 미정의 — 대표님 결정 대기, 결정기는 Rust) | 7 | `position/models.py` · `position/conviction_modulate.py` |
 | `portfolio/` | 자본곡선(측정)·토스 계좌 원장 판독 | 3 | `portfolio/equity_curve.py` · `portfolio/toss_account_ledger.py` |
-| `learning/` | 저널·청산 귀속·forward 측정·코호트·리플레이 | 45 | `learning/exit_attribution/closed_trade_builder.py` · `learning/measurement/` |
+| `learning/` | 저널·청산 귀속·forward 측정·통계 프리미티브 | 23 | `learning/exit_attribution/closed_trade_builder.py` · `learning/measurement/` |
 | `analysis/` | 종목 분석 정본·데스크 생산자·LLM 해석 | 62 | `analysis/produce_company_analysis.py` · `analysis/session_brief.py` |
 | `surface/` | 데스크 수집기(`desk_sections`)·owner 요청 원장·텔레그램 sink | 10 | `surface/desk_sections/build.py` · `surface/owner_requests.py` |
-| `app/` | 측정 재현이 쓰는 스캔 조립·세션 시계 | 7 | `app/scan/scan_orchestrator.py` · `app/runtime/idle_policy.py` |
+| `app/` | 세션 시계·모드 파티션(구 스캔 조립은 2026-10-04 삭제) | 5 | `app/runtime/idle_policy.py` · `app/runtime/run_mode.py` |
 
-합계 476개 `.py`(각 패키지 `__init__.py` 포함). 각 폴더의 `README.md` 가 그 폴더의 모듈·계약·상태 파일을 담는다.
+합계 442개 `.py`(각 패키지 `__init__.py` 포함). 각 폴더의 `README.md` 가 그 폴더의 모듈·계약·상태 파일을 담는다.
 
 ## 의존 방향 (단방향 · `tests/unit/test_process_boundary.py` 가 강제)
 

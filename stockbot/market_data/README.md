@@ -18,7 +18,6 @@
 |---|---|---|---|
 | **봉 무결성·품질 게이트** | | | |
 | `bar_integrity.py` | `daily_series_integrity` · `intraday_series_integrity` · `expected_sessions_between` · `session_last_close` | "있어야 할 봉이 실제로 있나"를 판정하는 순수 커널(KR/US 공용·무IO) | `app`, `markets`, `surface`, `scripts` |
-| `gates/data_quality_gate.py` | `check_quality` · `QualityResult` | STALE / CORRUPT 시세 탐지 | `app` |
 | **봉 집계·리샘플·피드** | | | |
 | **지표** | | | |
 | `indicators/daily_indicators.py` | `wilder_atr` · `avg_volume` · `wilder_rsi` · `simple_moving_average` · `bollinger_bands` | 일봉 위 순수 지표 수학(무IO) | `markets`, `position`, `strategies`, `structure` |
@@ -27,7 +26,6 @@
 | `breadth_internals.py` | `compute_breadth_internals` · `BreadthInternalsAccumulator` | 전시장 일봉 패널 → A/D·이평 상회 비율·52주 신고가/신저가 | `markets` |
 | `market_context/market_breadth.py` | `compute_market_breadth` · `MarketBreadthSnapshot` | 스캔당 1개 값의 시장 전체 내부지표 레짐 | `markets`, `learning` |
 | `market_context/breadth.py` | `MarketBreadthProvider` | breadth 의 스캔 레벨 seam(종목별 vote 아님) | `strategies` |
-| `market_context/board_context.py` | `BoardContextProvider` | 시장(보드)별 지수 봉 + 투자자 수급 seam | `app` |
 | `market_context/theme_cluster.py` | `detect_theme_clusters` · `assign_theme_membership` · `tokenize_title` | 뉴스 제목 기반 테마/이벤트 클러스터(랭킹 비개입) | `app`, `strategies`, `learning`, `analysis` |
 | `sector_rs.py` | `compute_sector_rs_map` · `SectorRsLookup` · `normalize_sector_strength` | 섹터 상대강도(횡단면 컨텍스트 신호) | `app`, `markets`, `strategies` |
 | `factor_momentum.py` | `compute_residual_momentum_value` · `compute_residual_momentum_map` · `compute_dynamic_momentum_value` | 잔차·동적 모멘텀 횡단면 팩터 | `markets`, `strategies`, `analysis` |
@@ -48,7 +46,7 @@
 
 ## 테스트
 
-`tests/unit/` — `test_bar_integrity.py`, `test_data_quality_gate.py`, `test_daily_indicators.py`, `test_quant_market_regime.py`, `test_market_breadth.py`, `test_breadth_internals.py`, `test_sector_rs.py`, `test_factor_momentum.py`, `test_event_windows.py`, `test_historical_replay.py`
+`tests/unit/` — `test_bar_integrity.py`, `test_daily_indicators.py`, `test_quant_market_regime.py`, `test_market_breadth.py`, `test_breadth_internals.py`, `test_sector_rs.py`, `test_factor_momentum.py`, `test_event_windows.py`, `test_historical_replay.py`
 
 ## 알려진 한계
 
@@ -59,3 +57,5 @@
 ## 관련 문서
 
 `../../ARCHITECTURE.md` · `../../STRATEGY.md` · `../../PLAN.md`
+
+스캔 품질 게이트 `gates/data_quality_gate.py`(STALE/CORRUPT, Rust `stock-data` `quality.rs` 이식)와 스캔 보드 문맥 seam `market_context/board_context.py` 는 그 소비자(구 스캔 `scan_orchestrator`)와 함께 삭제됐다(STR-25 2026-10-04).

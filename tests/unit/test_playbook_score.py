@@ -9,13 +9,10 @@ min_count_for_confluence``=2) · Connors band(5~15 half-open) · pullback band(0
 from __future__ import annotations
 
 import math
+from pathlib import Path
 
 import pytest
 
-from stockbot.learning.measurement.reject_tracker.signal_unit_registry import (
-    BREAKOUT_VOLUME_TAGS,
-    CHART_PATTERN_TAGS,
-)
 from stockbot.shared.quant.candidate_grade import (
     GRADE_AXES,
     GRADE_AXIS_PLAYBOOK_SCORE,
@@ -41,6 +38,29 @@ from stockbot.strategies.strategy_spec import STRATEGY_REGISTRY, resolve_strateg
 
 _SPECS = {spec.playbooks[0]: spec for spec in STRATEGY_REGISTRY}
 
+
+
+def _adapter_detected_tags(*stems: str) -> set[str]:
+    """``*_DETECTED`` tags the specialist adapters emit, re-derived from their source (the
+    ``_breakout_vote`` prefix convention + quoted literals) — the producer side a literal is pinned to.
+    It replaces the deleted measurement registry (``reject_tracker.signal_unit_registry``, STR-25
+    2026-10-04), whose tuples were themselves checked against this parse."""
+    import ast
+    import re
+
+    adir = Path(__file__).resolve().parents[2] / "stockbot" / "strategies" / "signals" / "specialists" / "adapters"
+    tags: set[str] = set()
+    for stem in stems:
+        src = (adir / f"{stem}.py").read_text(encoding="utf-8")
+        for node in ast.walk(ast.parse(src)):
+            if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "_breakout_vote":
+                if len(node.args) >= 2 and isinstance(node.args[1], ast.Constant):
+                    tags.add(f"{node.args[1].value}_DETECTED")
+                for kw in node.keywords:
+                    if kw.arg == "tag" and isinstance(kw.value, ast.Constant):
+                        tags.add(f"{kw.value.value}_DETECTED")
+        tags.update(re.findall(r'["\']([A-Z][A-Z_0-9]*_DETECTED)["\']', src))
+    return tags
 
 def _inp(playbook: str, **kw) -> PlaybookScoreInput:
     spec = resolve_strategy(playbook)
@@ -97,7 +117,7 @@ def test_duplicate_axis_declaration_is_rejected():
 
 def test_detector_tag_literals_are_pinned_to_producer_registry():
     """리터럴 태그 drift-guard — 생산자 어댑터 태그 튜플 멤버십으로 핀."""
-    known = set(CHART_PATTERN_TAGS) | set(BREAKOUT_VOLUME_TAGS)
+    known = _adapter_detected_tags("chart_patterns", "breakout_volume")
     for tag in BASE_STRUCTURE_TAGS:
         assert tag in known, tag
     for tag in ("VOLUME_DRYUP_PULLBACK_DETECTED", "VOLUME_MONEY_SURGE_DETECTED",

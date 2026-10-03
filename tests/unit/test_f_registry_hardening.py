@@ -20,7 +20,6 @@ from stockbot.shared.contracts.scanner_models import (
     ScoutResult,
     SpecialistVote,
 )
-from stockbot.strategies.classify.candidate_type_classifier import classify
 from stockbot.strategies.signals.route.specialist_runner import run_all_specialists
 
 
@@ -72,27 +71,6 @@ def test_specialist_engine_exception_is_isolated(monkeypatch):
 
 def test_candidate_type_order_covers_all_types():
     assert frozenset(CANDIDATE_TYPE_ORDER) == CANDIDATE_TYPES
-
-
-def test_candidate_types_sorted_by_declared_priority():
-    # rvol=6 (event) + gap + near-prior-high(swing breakout) → 다중 타입. primary = 선언 우선순위.
-    scout = ScoutResult(
-        symbol="005930",
-        bar=BarData(
-            symbol="005930", trading_date="2026-06-01", open=77000.0, high=78000.0,
-            low=74000.0, close=75500.0, volume=2_000_000, market_cap_krw=5e14,
-            avg_volume_20=1_000_000.0, atr_14=1000.0, rvol=6.0,
-            prior_high=75800.0, prior_low=74500.0,
-        ),
-        scout_score=60.0, rvol_score=60.0, level_proximity_score=30.0,
-    )
-    types = classify(scout).candidate_types
-    # 순서가 CANDIDATE_TYPE_ORDER의 부분수열이어야 한다(코드순 우연 아님).
-    ranks = [CANDIDATE_TYPE_ORDER.index(t) for t in types]
-    assert ranks == sorted(ranks), types
-    # EVENT_DRIVEN 은 존재하지만 더 이상 [0] 이 아니다(코드순에선 [0]이었음).
-    assert "EVENT_DRIVEN" in types
-    assert types[0] != "EVENT_DRIVEN"
 
 
 # --------------------------------------------------------------------------- #

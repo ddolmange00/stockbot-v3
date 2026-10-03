@@ -17,7 +17,6 @@ from datetime import UTC, datetime
 
 import pytest
 
-from stockbot.learning.measurement.reject_tracker import signal_unit_registry as reg
 from stockbot.market_data.event_windows import (
     EVENT_WINDOW_TAGS,
     KIND_KR_EARNINGS_SEASON,
@@ -302,28 +301,10 @@ def test_unknown_market_makes_no_window():
     assert scan.windows == () and scan.unresolved[0].startswith("UNKNOWN_MARKET")
 
 
-# ── ⓑ 등록부: DAY_LEVEL 구획 · PER_STOCK 격리(가중 0) ───────────────────────────────────
+# ── ⓑ 어휘: 이벤트 창 태그(시장 전체·하루 단위 — 후보 태그 측정 family 아님) ───────────────────────────────────
 
 
 def test_event_window_tags_are_registered_as_day_level():
-    assert reg.DAY_LEVEL_TAGS == EVENT_WINDOW_TAGS
     assert len(set(EVENT_WINDOW_TAGS)) == len(EVENT_WINDOW_TAGS) == 14
     assert event_window_tag(KIND_KR_OPTION_EXPIRY) == "EVENT_WINDOW_KR_OPTION_EXPIRY"
     assert "EVENT_WINDOW_US_FOMC" in EVENT_WINDOW_TAGS
-
-
-def test_event_window_tags_stay_out_of_the_per_stock_measurement_family():
-    """DAY_LEVEL 태그가 PER_STOCK family 로 새면 within-day 2x2 가 무효인 채로 측정된다.
-
-    ``breadth``/``regime`` 을 막는 기존 불변식(test_signal_unit_registry)의 같은 클래스다.
-    """
-    import inspect
-
-    from stockbot.learning.measurement.reject_tracker import tag_edge_report
-
-    for tag in EVENT_WINDOW_TAGS:
-        assert tag not in reg.PER_STOCK_TAGS
-        assert reg.family_of(tag) == "unregistered"   # 태그 edge 표의 family 축에 안 걸린다
-    default_tags = inspect.signature(tag_edge_report.measure_tag_edges).parameters["tags"].default
-    assert default_tags is reg.PER_STOCK_TAGS
-    assert not (set(default_tags) & set(EVENT_WINDOW_TAGS))

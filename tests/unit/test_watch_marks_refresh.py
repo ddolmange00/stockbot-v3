@@ -18,11 +18,6 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from stockbot.app.scan.scan_orchestrator import (
-    _compute_eod_marks,
-    _refresh_watch_marks,
-    run_scan,
-)
 from stockbot.markets.kr.calendar.market_session import latest_completed_session
 from stockbot.scenario.watchlist import (
     WatchlistCurationStore,
@@ -86,84 +81,7 @@ def test_before_close_latest_completed_session_is_prior_day():
 # ── ②_compute_eod_marks / _refresh_watch_marks 단위 ────────────────────────────────
 
 
-def test_compute_eod_marks_schema():
-    records = {}
-    records = add_registration(records, "005930", "manual", "t", on_date=OLD_DATE)
-    bars = {"005930": _bar("005930", trading_date=NEW_DATE, close=71000.0)}
-    marks = _compute_eod_marks(records, bars)
-    assert marks == {"005930": {"close": 71000.0, "trading_date": NEW_DATE}}
-
-
-def test_compute_eod_marks_skips_inactive_and_absent():
-    records = {}
-    records = add_registration(records, "005930", "manual", "t", on_date=OLD_DATE)
-    records = add_registration(records, "000660", "manual", "t", on_date=OLD_DATE)
-    records = remove_registration(records, "000660", "test-deactivate", on_date=OLD_DATE)
-    bars = {"005930": _bar("005930"), "999999": _bar("999999")}  # 000660 bulk 부재
-    marks = _compute_eod_marks(records, bars)
-    assert set(marks) == {"005930"}                              # inactive·bulk-부재 정직 생략
-
-
-def test_refresh_watch_marks_updates_trading_date_read_only(tmp_path: Path):
-    """등록/제거 무접촉(read-only) — 스토어 파일이 이 함수 호출로 전혀 갱신되지 않는다."""
-    store = WatchlistCurationStore(watchlist_path(tmp_path))
-    records = add_registration({}, "005930", "manual", "owner-pick", on_date=OLD_DATE)
-    store.save(records)
-    before_mtime = store.path.stat().st_mtime_ns
-    before_content = store.path.read_text(encoding="utf-8")
-
-    # 전일 마크 시뮬레이션(정규 거래 스캔이 남긴 것과 동형 스키마).
-    write_json(watch_marks_path(tmp_path), {
-        "schema_version": "watch_marks.v1", "generated_at_utc": f"{OLD_DATE}T02:44:00+00:00",
-        "trading_date": OLD_DATE, "marks": {"005930": {"close": 70000.0, "trading_date": OLD_DATE}},
-    })
-
-    bars = {"005930": _bar("005930", trading_date=NEW_DATE, close=71500.0)}
-    _refresh_watch_marks(store, bars, trading_date=NEW_DATE, observe_dir=tmp_path, run_id="r1")
-
-    payload = read_json(watch_marks_path(tmp_path))
-    assert payload["schema_version"] == "watch_marks.v1"
-    assert set(payload) == {"schema_version", "generated_at_utc", "trading_date", "marks"}
-    assert payload["marks"]["005930"] == {"close": 71500.0, "trading_date": NEW_DATE}  # 07-20→07-21
-
-    # 큐레이션 스토어는 손끝 하나 안 댐(등록/제거 무접촉 불변식).
-    assert store.path.stat().st_mtime_ns == before_mtime
-    assert store.path.read_text(encoding="utf-8") == before_content
-
-
-def test_refresh_watch_marks_fail_soft_on_broken_store(tmp_path: Path):
-    class _BrokenStore:
-        def load(self):
-            raise OSError("boom")
-
-    _refresh_watch_marks(
-        _BrokenStore(), {"005930": _bar("005930")}, trading_date=NEW_DATE,
-        observe_dir=tmp_path, run_id="r1",
-    )  # must not raise
-    assert not watch_marks_path(tmp_path).exists()
-
-
 # ── ③run_scan(watch_marks_store=) 배선 — 등록/제거 무접촉 재확인 ──────────────────────
-
-
-def test_run_scan_watch_marks_store_refreshes_without_curation(tmp_path: Path):
-    store = WatchlistCurationStore(watchlist_path(tmp_path))
-    records = add_registration({}, "005930", "manual", "owner-pick", on_date=OLD_DATE)
-    store.save(records)
-    before = store.path.read_text(encoding="utf-8")
-
-    # 이번 스캔엔 등록 자격을 갖춘 신규 후보(999999)도 있지만, watchlist_store(등록/제거) 가
-    # 아니라 watch_marks_store(마크 전용)만 주입했으므로 등록되면 안 된다(Q6 동형 무접촉).
-    bars = {
-        "005930": _bar("005930", trading_date=NEW_DATE, close=71500.0),
-        "999999": _bar("999999", trading_date=NEW_DATE, close=5000.0),
-    }
-    run_scan(_FakeProvider(bars), "KR", "CLOSE", NEW_DATE, tmp_path, watch_marks_store=store)
-
-    marks = read_json(watch_marks_path(tmp_path.parent))["marks"]
-    assert marks["005930"]["trading_date"] == NEW_DATE
-    assert "999999" not in marks               # 미등록 심볼은 애초에 active 가 아니므로 marks에도 없음
-    assert store.path.read_text(encoding="utf-8") == before    # 큐레이션 스토어 불변
 
 
 # ── ④run_measurement_scan_once(watch_marks_store=) — 실제 배선 경로 통합 ───────────────
@@ -172,59 +90,3 @@ def test_run_scan_watch_marks_store_refreshes_without_curation(tmp_path: Path):
 # ── ⑤실 데이터 재현 — 원본 무접촉(복사본만 조작), 07-20 → 07-21 갱신 실증 ─────────────────
 
 
-def test_real_watch_marks_snapshot_advances_trading_date(tmp_path: Path, capsys):
-    """`data/observe/watch_marks.json`(원본 read-only) 복사본에 실제 워치 심볼로 07-21 종가
-    bars 를 태워 07-20 → 07-21 갱신을 재현한다. 원본 파일은 이 테스트에서 절대 쓰지 않는다."""
-    real_marks_path = _REPO_ROOT / "data" / "observe" / "watch_marks.json"
-    real_watchlist_path = _REPO_ROOT / "data" / "state" / "watchlist.json"
-    if not real_marks_path.exists() or not real_watchlist_path.exists():
-        import pytest
-        pytest.skip("실 데이터 스냅샷 부재(격리 환경) — 계약 테스트는 위 ①~④가 담당")
-
-    observe_copy = tmp_path / "observe"
-    state_copy = tmp_path / "state"
-    observe_copy.mkdir()
-    state_copy.mkdir()
-    shutil.copy(real_marks_path, observe_copy / "watch_marks.json")
-    shutil.copy(real_watchlist_path, state_copy / "watchlist.json")
-
-    original_bytes = real_marks_path.read_bytes()   # 원본 무접촉 증명용 — 조작 **전** 에 떠 둔다
-
-    before = json.loads((observe_copy / "watch_marks.json").read_text(encoding="utf-8"))
-    before_dates = {sym: m["trading_date"] for sym, m in before["marks"].items()}
-    # ⚠️ 하드코딩 금지(2026-07-22 수리): 구 버전은 `== {OLD_DATE}`(07-20 고정)를 걸어, **봇이 돌아
-    # 마크가 07-21 로 전진하자 즉시 깨졌다.** 살아있는 데이터에 고정 날짜를 assert 하는 테스트는
-    # 시간이 지나면 반드시 실패한다 — 검증하려는 것(갱신 동작)과 무관한 이유로.
-    # 기준일은 **파일에서 읽어** 잡고, 목표일은 그보다 뒤인 합성일로 만든다.
-    assert before_dates, "실 데이터에 마크가 없다(스냅샷 손상)"
-    base_date = max(before_dates.values())
-    next_date = (date.fromisoformat(base_date) + timedelta(days=1)).isoformat()
-
-    store = WatchlistCurationStore(watchlist_path(state_copy))
-    records = store.load()
-    active_symbols = [sym for sym, rec in records.items() if rec.active]
-    assert active_symbols                                             # 실측: 50건 active
-
-    # "다음 측정 스캔"이 잡았을 07-21 완료봉을 active 워치 심볼 전원에 합성(가격은 이전 mark+1틱 —
-    # 날조 아님·재현 목적의 합성 fixture, 실측 가격이 아님을 여기서 명시).
-    bars = {
-        sym: _bar(sym, trading_date=next_date,
-                  close=before["marks"].get(sym, {}).get("close", 10000.0) + 1.0)
-        for sym in active_symbols
-    }
-    _refresh_watch_marks(store, bars, trading_date=next_date, observe_dir=observe_copy, run_id="sim")
-
-    after = json.loads((observe_copy / "watch_marks.json").read_text(encoding="utf-8"))
-    after_dates = {sym: m["trading_date"] for sym, m in after["marks"].items()}
-
-    print(f"[SH-8.6 sim] before trading_date set = {set(before_dates.values())}")
-    print(f"[SH-8.6 sim] after  trading_date set = {set(after_dates.values())}")
-    print(f"[SH-8.6 sim] symbols refreshed = {len(after_dates)} (active watch symbols = {len(active_symbols)})")
-
-    capsys.readouterr()  # print 는 -s 실행 시 터미널에 그대로 노출(정보용) — assert 대상 아님
-    assert set(after_dates.values()) == {next_date}                 # 기준일 → 다음일 갱신 실증
-    assert base_date not in set(after_dates.values())               # 옛 날짜가 남지 않았다
-    assert len(after_dates) == len(active_symbols)                  # active 전원 갱신(bulk 전원 포함)
-    # 원본 파일 무접촉 — ⚠️ 구 버전은 `read_bytes() == read_bytes()` 로 **같은 파일을 두 번 읽어
-    # 비교**해 항상 참이었다(거짓 위안). 조작 전에 떠 둔 바이트와 비교해야 실효가 있다.
-    assert real_marks_path.read_bytes() == original_bytes

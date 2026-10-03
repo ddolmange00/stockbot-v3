@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import stockbot.learning.measurement.reject_tracker.signal_unit_registry as reg
 from stockbot.market_data.market_context.theme_cluster import (
     THEME_CLUSTER_MEMBER,
     THEME_LEADER_CANDIDATE,
@@ -73,6 +72,29 @@ _ALL6 = [_TREND, _CONFL, _DRYUP, TAG_FUND_QUALITY_STRONG, TAG_REVERSAL_CONFIRMED
 # --------------------------------------------------------------------------- #
 # 순수 판정
 # --------------------------------------------------------------------------- #
+
+def _adapter_detected_tags(*stems: str) -> set[str]:
+    """``*_DETECTED`` tags the specialist adapters emit, re-derived from their source (the
+    ``_breakout_vote`` prefix convention + quoted literals) — the producer side a literal is pinned to.
+    It replaces the deleted measurement registry (``reject_tracker.signal_unit_registry``, STR-25
+    2026-10-04), whose tuples were themselves checked against this parse."""
+    import ast
+    import re
+
+    adir = Path(__file__).resolve().parents[2] / "stockbot" / "strategies" / "signals" / "specialists" / "adapters"
+    tags: set[str] = set()
+    for stem in stems:
+        src = (adir / f"{stem}.py").read_text(encoding="utf-8")
+        for node in ast.walk(ast.parse(src)):
+            if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "_breakout_vote":
+                if len(node.args) >= 2 and isinstance(node.args[1], ast.Constant):
+                    tags.add(f"{node.args[1].value}_DETECTED")
+                for kw in node.keywords:
+                    if kw.arg == "tag" and isinstance(kw.value, ast.Constant):
+                        tags.add(f"{kw.value.value}_DETECTED")
+        tags.update(re.findall(r'["\']([A-Z][A-Z_0-9]*_DETECTED)["\']', src))
+    return tags
+
 def test_all_six_present_matches():
     assert matches_swing_quality(_ALL6) is True
 
@@ -121,9 +143,8 @@ def test_trend_uptrend_literal_matches_producer():
 
 
 def test_volume_dryup_literal_matches_registered_producer():
-    # VOLUME_DRYUP는 signal_unit_registry.BREAKOUT_VOLUME_TAGS에 등재·adapter 소스 drift-guard됨 →
-    # 그 튜플 멤버십으로 transitive 핀(rename 시 registry 테스트가 먼저 깨져 여기까지 stale 불가).
-    assert screeners._VOLUME_DRYUP in reg.BREAKOUT_VOLUME_TAGS
+    # VOLUME_DRYUP 리터럴 = breakout_volume 어댑터가 실제로 내는 태그(소스 재해석으로 핀 — rename 시 여기서 깨진다).
+    assert screeners._VOLUME_DRYUP in _adapter_detected_tags("breakout_volume")
 
 
 def test_confluence_prefix_matches_producer_source():
@@ -162,8 +183,6 @@ def test_wiring_no_tag_when_one_condition_missing():
 # --------------------------------------------------------------------------- #
 def test_screener_tag_registered_per_stock():
     assert SCREENER_SWING_QUALITY in SCREENER_TAGS
-    assert SCREENER_SWING_QUALITY in reg.PER_STOCK_TAGS
-    assert reg.family_of(SCREENER_SWING_QUALITY) == "screener"
 
 
 # --------------------------------------------------------------------------- #
@@ -201,8 +220,6 @@ def test_sepa8_wiring_end_to_end():
 
 def test_sepa8_tag_registered_per_stock():
     assert SCREENER_SEPA_STAGE2 in SCREENER_TAGS
-    assert SCREENER_SEPA_STAGE2 in reg.PER_STOCK_TAGS
-    assert reg.family_of(SCREENER_SEPA_STAGE2) == "screener"
 
 
 # --------------------------------------------------------------------------- #
@@ -267,11 +284,10 @@ def test_mega_template_near_not_pass_fails():
 
 
 def test_mega_literal_tags_drift_guarded_via_registry():
-    # VCP/MOMENTUM_52W/VOLUME_MONEY_SURGE 리터럴 = registry 튜플 멤버십으로 transitive 핀
-    # (그 튜플은 test_signal_unit_registry가 adapter 소스 re-parse로 가드 → producer rename 시 먼저 깨짐).
-    assert screeners._VCP in reg.CHART_PATTERN_TAGS
-    assert screeners._MOMENTUM_52W in reg.BREAKOUT_VOLUME_TAGS
-    assert screeners._VOLUME_MONEY_SURGE in reg.BREAKOUT_VOLUME_TAGS
+    # VCP/MOMENTUM_52W/VOLUME_MONEY_SURGE 리터럴 = 어댑터 소스 재해석 결과에 핀(producer rename 시 깨짐).
+    assert screeners._VCP in _adapter_detected_tags("chart_patterns")
+    assert screeners._MOMENTUM_52W in _adapter_detected_tags("breakout_volume")
+    assert screeners._VOLUME_MONEY_SURGE in _adapter_detected_tags("breakout_volume")
 
 
 def test_mega_wiring_end_to_end():
@@ -285,8 +301,6 @@ def test_mega_wiring_end_to_end():
 
 def test_mega_tag_registered_per_stock():
     assert SCREENER_MEGA_MULTIDAY in SCREENER_TAGS
-    assert SCREENER_MEGA_MULTIDAY in reg.PER_STOCK_TAGS
-    assert reg.family_of(SCREENER_MEGA_MULTIDAY) == "screener"
 
 
 # --------------------------------------------------------------------------- #
@@ -344,8 +358,6 @@ def test_mega_variants_still_require_shared_gates():
 def test_mega_variants_registered_per_stock():
     for tag in (SCREENER_MEGA_MULTIDAY_NEAR, SCREENER_MEGA_MULTIDAY_TEMPLATE_NEAR):
         assert tag in SCREENER_TAGS
-        assert tag in reg.PER_STOCK_TAGS
-        assert reg.family_of(tag) == "screener"
 
 
 # --------------------------------------------------------------------------- #
@@ -382,8 +394,6 @@ def test_pullback_momentum_leader_wiring_end_to_end():
 
 def test_pullback_momentum_leader_registered_per_stock():
     assert SCREENER_PULLBACK_MOMENTUM_LEADER in SCREENER_TAGS
-    assert SCREENER_PULLBACK_MOMENTUM_LEADER in reg.PER_STOCK_TAGS
-    assert reg.family_of(SCREENER_PULLBACK_MOMENTUM_LEADER) == "screener"
 
 
 # --------------------------------------------------------------------------- #
@@ -501,14 +511,8 @@ def test_compute_context_emits_numeric_screeners():
 def test_numeric_screeners_registered_per_stock():
     for tag in (SCREENER_THEME_LEADER, SCREENER_LIMIT_UP_IMMINENT):
         assert tag in SCREENER_TAGS
-        assert tag in reg.PER_STOCK_TAGS
-        assert reg.family_of(tag) == "screener"
 
 
-def test_theme_membership_tags_registered_theme_family():
-    for tag in (THEME_CLUSTER_MEMBER, THEME_LEADER_CANDIDATE):
-        assert tag in reg.PER_STOCK_TAGS
-        assert reg.family_of(tag) == "theme"
 
 
 # --------------------------------------------------------------------------- #
@@ -657,8 +661,6 @@ def test_batch2_tags_registered_per_stock():
         SCREENER_52W_HIGH_LEADER, SCREENER_SECTOR_ROTATION_LEADER,
     ):
         assert tag in SCREENER_TAGS
-        assert tag in reg.PER_STOCK_TAGS
-        assert reg.family_of(tag) == "screener"
 
 
 # ─────────────────────────── 부정 영수증(DK-18 S7(b)) — 첫 사망 게이트 1개

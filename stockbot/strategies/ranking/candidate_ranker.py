@@ -26,7 +26,6 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from stockbot.entry.activation.activation_policy import merge_activation_conditions
-from stockbot.learning.measurement.reject_tracker.models import resolve_turnover_krw
 from stockbot.market_data.market_context.theme_cluster import THEME_LEADER_CANDIDATE
 from stockbot.shared.contracts.candidate_schema import (
     PLAYBOOK_ORDER,
@@ -102,6 +101,19 @@ from stockbot.strategies.strategy_spec import resolve_strategy, select_primary_p
 from stockbot.structure.producers.level_confluence import compute_level_confluence
 
 log = get_logger(__name__)
+
+
+def resolve_turnover_krw(official_krw: float | None, close: float, volume: float) -> float | None:
+    """거래대금 해석 — 공식 거래대금(유한 양수) 우선 → ``close*volume`` proxy(유한 양수) → None.
+
+    2026-10-04: ``stockbot.learning.measurement.reject_tracker.models`` 가 tag edge 의 Rust 이관
+    (`stock-analysis tag-edge`)으로 삭제되며 이 랭커가 쓰던 한 함수만 그대로 옮겼다(같은 규칙 —
+    Rust 측정은 ``stock_analysis::tag_edge::resolve_turnover``).
+    """
+    if official_krw is not None and math.isfinite(official_krw) and official_krw > 0:
+        return float(official_krw)
+    cv = close * volume
+    return cv if math.isfinite(cv) and cv > 0 else None
 
 # 랭킹 selection policy 식별자(provenance 메타 — prior-first 재설계 시 교체 대상).
 SELECTION_POLICY = "quality_scout_reliability_v2"
