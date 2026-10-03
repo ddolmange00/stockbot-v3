@@ -39,5 +39,5 @@ pub use resolve::{
 pub use view::{
     AdjustedBar, AdjustedSeries, BarBasis, BreakReport, CutReason, DEFAULT_EXTRA_SCALE,
     PRICE_POLICY_RULE, PriceBasis, PricePolicy, SeriesBar, SeriesCut, adjust_series, assign_basis,
-    explain_breaks,
+    assign_basis_received, explain_breaks,
 };

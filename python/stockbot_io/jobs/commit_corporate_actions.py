@@ -11,8 +11,9 @@ massive_ca>/period=*`` — DAT-24c 원천 계열 배치, 13F 같은 다른 원�
   있으면 아무것도 쓰지 않는다(재실행 멱등 — 새 generation 없음).
 * 원천의 정정(DART ``[기재정정]``·바뀐 예탁원 행·Massive 갱신)은 events 에서 이미 다음 revision 이고, 여기서는 그 판본의
   **새 원장 행**이다(원 행은 그대로 — 2층이 같은 원천 안 최신을 고른다). 정정 이력 보존.
-* 이 정규화기의 판이 바뀌어 같은 이벤트 판본을 다르게 읽으면 그 원장 행의 다음 revision(``supersedes``), 직전 행과 같은
-  파티션에. 커밋된 행을 고치거나 지우지 않는다 — 이번에 다시 만들지 않은 행 수는 manifest 에 남긴다.
+* 이 정규화기의 판이 바뀌어 같은 이벤트 판본을 다르게 읽으면 그 원장 행의 다음 revision(``supersedes``), 그 행 자신의
+  계약 파티션에(효력일을 새로 읽은 판이면 직전 행과 다른 해 — lake 가 대상 행을 모든 파티션 이력에서 증명한다). 커밋된
+  행을 고치거나 지우지 않는다 — 이번에 다시 만들지 않은 행 수는 manifest 에 남긴다.
 * 파티션 = 효력일(ex_date → effective_at_ns) 없으면 알게 된 날(available_date · available_at_ns)의 해 — 계약
   (`stock_domain::canonical::validate_partition`)과 같은 순서(`normalize.corporate_actions.partition_date`). 기준일은 쓰지 않는다.
 

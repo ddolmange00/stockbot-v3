@@ -10,8 +10,14 @@
 //! 3. **Same action** — rows of one instrument and kind family whose anchor
 //!    dates (ex-date, else record date) lie within
 //!    [`ResolveConfig::match_window_days`] of the cluster's first anchor are one
-//!    action. A row without any date joins the only cluster of its family, or
-//!    stays unplaced.
+//!    action, and so are rows stating the same record date (a KR re-listing
+//!    comes weeks after its record date: a row received before the list date
+//!    was out is anchored by the record date, a later one by the ex-date).
+//!    A row without any date (DART 유상증자결정 states neither an
+//!    ex-date nor a record date) joins the one cluster whose anchors lie within
+//!    [`ResolveConfig::undated_window_days`] of the day the row became public;
+//!    with no such cluster, or more than one, it stays its own unplaced action
+//!    (never attached by guess).
 //! 4. **Within a source, newest wins** — a later filing of the same source is a
 //!    correction (DART `[기재정정]`, a changed KSD row), not a second opinion:
 //!    the latest by (public instant, revision, receipt, row id) is kept.
@@ -23,6 +29,11 @@
 //!    among equivalent values, not an authority). Anything else is
 //!    [`FactorStatus::Conflicted`] and **no factor is produced** — no winner is
 //!    picked (IMP-50 §15 *MaterialConflict*, `UNKNOWN-PROVIDER-AUTHORITY-KR-CA`).
+//!    A record-date disagreement is material only when the ex-date has to be
+//!    derived from the record date; when a source states the ex-date the
+//!    factor does not use the record date, and the disagreement is kept in
+//!    [`ResolvedAction::immaterial`] instead (a KR reduction: DART 감자기준일
+//!    can be a Saturday where KSD names the session before).
 //! 6. **Factor by kind** — see [`FactorStatus`] and `price_factor` below.
 //!
 //! The price factor multiplies prices **before** `ex_date` onto the basis that
@@ -37,12 +48,12 @@ use stock_domain::canonical::CorporateActionKind;
 use stock_domain::market::MarketId;
 use stock_domain::quality::Quality;
 
-use crate::adjust::action::{AsOf, RawAction};
+use crate::adjust::action::{AsOf, Knowable, RawAction};
 use crate::adjust::ratio::Ratio;
 use crate::error::KernelError;
 
 /// Version of the resolution rule (bump on any change of a step above).
-pub const RESOLVE_RULE: &str = "ca-resolve.2026-10-03.1";
+pub const RESOLVE_RULE: &str = "ca-resolve.2026-10-03.2";
 
 /// Resolution parameters — priors fixed by [`RESOLVE_RULE`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,6 +64,12 @@ pub struct ResolveConfig {
     /// a KR bonus issue stated per share (0.5) and by issued count (treasury
     /// shares get none) differ by about the treasury fraction.
     pub equivalence_ppm: u128,
+    /// An undated row joins the one cluster whose anchors lie within this
+    /// many calendar days of the day it became public (step 3). 120: a KR
+    /// rights issue's last DART correction (the only filing DS005 details)
+    /// came 29–52 days after the KSD record date for 80 % of the 157 KSD/DART
+    /// pairs of the 2026-10-03 lake, and no row had two candidates.
+    pub undated_window_days: i32,
 }
 
 impl Default for ResolveConfig {
@@ -60,6 +77,7 @@ impl Default for ResolveConfig {
         ResolveConfig {
             match_window_days: 20,
             equivalence_ppm: 10_000,
+            undated_window_days: 120,
         }
     }
 }
@@ -165,6 +183,9 @@ pub struct ResolvedAction {
     pub rows: Vec<(String, u32)>,
     /// The close a rights factor was computed from.
     pub cum_close: Option<CumClose>,
+    /// Fields the sources disagree on that the factor does not use (a record
+    /// date when an ex-date is stated) — reported, not blocking.
+    pub immaterial: Vec<String>,
 }
 
 impl ResolvedAction {
@@ -246,7 +267,7 @@ pub fn resolve_actions(
 
     let mut out = Vec::new();
     for rows in buckets.into_values() {
-        for cluster in clusters(rows, config.match_window_days) {
+        for cluster in clusters(rows, config) {
             out.push(merge(&cluster, sessions, cum_close, config)?);
         }
     }
@@ -260,29 +281,72 @@ pub fn resolve_actions(
     Ok(out)
 }
 
+/// The day a row became public (an exact instant read as its UTC day — only
+/// the step-3 placement window uses it, never a PIT check).
+fn public_day(row: &RawAction) -> i32 {
+    const DAY_NS: i64 = 86_400_000_000_000;
+    match row.knowable {
+        Knowable::At(ns) => i32::try_from(ns.div_euclid(DAY_NS)).unwrap_or(i32::MAX),
+        Knowable::NextSessionAfter(day) => day,
+    }
+}
+
 /// Step 3: one bucket → clusters of one action each.
-fn clusters(rows: Vec<&RawAction>, window: i32) -> Vec<Vec<&RawAction>> {
+fn clusters<'a>(rows: Vec<&'a RawAction>, config: &ResolveConfig) -> Vec<Vec<&'a RawAction>> {
     let (mut dated, undated): (Vec<&RawAction>, Vec<&RawAction>) =
         rows.into_iter().partition(|row| row.anchor().is_some());
     dated.sort_by(|a, b| (a.anchor(), newness(a)).cmp(&(b.anchor(), newness(b))));
-    let mut out: Vec<(i32, Vec<&RawAction>)> = Vec::new();
+    // (first anchor, last anchor, members)
+    let mut out: Vec<(i32, i32, Vec<&RawAction>)> = Vec::new();
     for row in dated {
         let anchor = row.anchor().unwrap_or(i32::MIN);
+        // One record date is one action, however far apart the anchors are: a
+        // row whose ex-date was not out yet is anchored by its record date, a
+        // later row of the same action by its ex-date (a KR re-listing comes
+        // weeks after the record date).
+        let same_record = row.record_date.and_then(|record| {
+            out.iter().rposition(|(_, _, members)| {
+                members
+                    .iter()
+                    .any(|member| member.record_date == Some(record))
+            })
+        });
+        if let Some(index) = same_record {
+            let (_, last, members) = &mut out[index];
+            *last = (*last).max(anchor);
+            members.push(row);
+            continue;
+        }
         match out.last_mut() {
-            Some((first, members)) if anchor - *first <= window => members.push(row),
-            _ => out.push((anchor, vec![row])),
+            Some((first, last, members)) if anchor - *first <= config.match_window_days => {
+                *last = (*last).max(anchor);
+                members.push(row);
+            }
+            _ => out.push((anchor, anchor, vec![row])),
         }
     }
-    let mut out: Vec<Vec<&RawAction>> = out.into_iter().map(|(_, members)| members).collect();
-    if !undated.is_empty() {
-        if out.len() == 1 {
-            out[0].extend(undated);
-        } else {
+    let mut unplaceable: Vec<&RawAction> = Vec::new();
+    for row in undated {
+        let day = public_day(row);
+        let near: Vec<usize> = out
+            .iter()
+            .enumerate()
+            .filter(|(_, (first, last, _))| {
+                first.saturating_sub(config.undated_window_days) <= day
+                    && day <= last.saturating_add(config.undated_window_days)
+            })
+            .map(|(index, _)| index)
+            .collect();
+        match near.as_slice() {
+            [only] => out[*only].2.push(row),
             // No date and no single action to belong to: kept as its own
             // (unplaceable) action so it is reported, never dropped.
-            out.push(undated);
+            _ => unplaceable.push(row),
         }
     }
+    let mut out: Vec<Vec<&RawAction>> = out.into_iter().map(|(_, _, members)| members).collect();
+    // Each its own action: two unplaceable rows are not known to be one.
+    out.extend(unplaceable.into_iter().map(|row| vec![row]));
     out
 }
 
@@ -315,10 +379,11 @@ fn merge(
         "ex_date",
         &mut conflicts,
     );
+    let mut record_conflict: Vec<String> = Vec::new();
     let record_date = agree(
         members.iter().filter_map(|row| row.record_date),
         "record_date",
-        &mut conflicts,
+        &mut record_conflict,
     );
     let mut ratio: Option<Ratio> = None;
     let mut within_tolerance = false;
@@ -372,16 +437,26 @@ fn merge(
         };
     }
 
+    // A record date matters to the factor only when it places the ex-date.
+    let mut immaterial: Vec<String> = Vec::new();
+    if ex_date.is_some() {
+        immaterial = record_conflict;
+    } else {
+        for field in record_conflict {
+            push_once(&mut conflicts, &field);
+        }
+    }
+
     // The KR ex-rights day is the session before the record date (T+2).
     let mut ex_date_derived = false;
+    let derives_ex_date = market == MarketId::Kr
+        && matches!(
+            kind,
+            CorporateActionKind::BonusIssue | CorporateActionKind::Rights
+        );
     let ex_date = match ex_date {
         Some(day) => Some(day),
-        None if market == MarketId::Kr
-            && matches!(
-                kind,
-                CorporateActionKind::BonusIssue | CorporateActionKind::Rights
-            ) =>
-        {
+        None if derives_ex_date => {
             let derived = record_date.and_then(|day| previous_session(sessions, day));
             ex_date_derived = derived.is_some();
             derived
@@ -441,12 +516,15 @@ fn merge(
         _ if ex_date.is_none() => (
             None,
             FactorStatus::Missing {
-                reason: if record_date.is_some() {
+                reason: if record_date.is_none() {
+                    "no effective date stated".to_string()
+                } else if derives_ex_date {
                     "no ex-date stated, and the session before the record date is not on \
                      the calendar"
                         .to_string()
                 } else {
-                    "no effective date stated".to_string()
+                    "no ex-date stated (a record date does not place this kind's ex-date)"
+                        .to_string()
                 },
             },
         ),
@@ -500,7 +578,7 @@ fn merge(
                 (_, _, None) => (
                     None,
                     FactorStatus::Missing {
-                        reason: "no raw-basis close before the ex-date".to_string(),
+                        reason: "no raw-basis close on the session before the ex-date".to_string(),
                     },
                 ),
                 _ => (
@@ -526,6 +604,7 @@ fn merge(
         sources,
         rows: contributing,
         cum_close: cum,
+        immaterial,
     })
 }
 

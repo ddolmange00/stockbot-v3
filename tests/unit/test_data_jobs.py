@@ -395,6 +395,10 @@ def test_kr_events_hands_the_collector_only_its_phase_names(
     assert argv[argv.index("--symbol-master") + 1] == "data/lake/canonical"
     assert ("--token-cache-dir" in argv) == token_cache
     assert ("--split-filings" in argv) == (phase == "dart_ds005")
+    # 예탁원: 확정발행가·변경상장일은 기준일 뒤에 채워진다 — 뒤 창이 그 행을 다시 받을 만큼 길어야 한다(DAT-13c).
+    assert (argv[argv.index("--back-days") + 1] if "--back-days" in argv else None) == (
+        "90" if phase == "kis_ksd" else None
+    )
     assert sorted(environ) == expected_names
 
 

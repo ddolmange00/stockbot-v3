@@ -45,7 +45,7 @@ use std::path::Path;
 use sha2::{Digest, Sha256};
 use stock_data::adjust::{
     AdjustedSeries, AsOf, BarBasis, PRICE_POLICY_RULE, PriceBasis, PricePolicy, RawAction,
-    ReplayMode, ResolveConfig, SeriesBar, adjust_series, assign_basis,
+    ReplayMode, ResolveConfig, SeriesBar, adjust_series, assign_basis, assign_basis_received,
 };
 use stock_data::bar::Bar;
 use stock_data::error::KernelError;
@@ -326,6 +326,24 @@ impl BasisLineage {
     /// is unknown.
     pub fn basis(&self, dates: &[i32], sources: &[&str]) -> Vec<BarBasis> {
         assign_basis(dates, sources, &|source| {
+            if source.is_empty() {
+                None
+            } else {
+                self.is_migrated(source)
+            }
+        })
+    }
+
+    /// [`BasisLineage::basis`] with each row's receipt day: a migrated source is
+    /// adjusted through the later of its last bar and the day it was received
+    /// (`stock_data::adjust::assign_basis_received`).
+    pub fn basis_received(
+        &self,
+        dates: &[i32],
+        sources: &[&str],
+        received: &[i32],
+    ) -> Vec<BarBasis> {
+        assign_basis_received(dates, sources, received, &|source| {
             if source.is_empty() {
                 None
             } else {

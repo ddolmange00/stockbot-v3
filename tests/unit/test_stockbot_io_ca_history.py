@@ -146,17 +146,18 @@ BONUS = [{"bfic_tisstk_ostk": "1,000,000", "nstk_ostk_cnt": "500,000", "nstk_ass
 
 
 def test_ksd_rows_use_the_documented_field_names() -> None:
-    split = ksd_event("rev-split", {"sht_cd": "005930", "inter_bf_face_amt": "5000", "inter_af_face_amt": "100", "list_dt": "20240520", "record_date": "20240515"})
-    # 자본감소의 상장일 칸은 ``list_dt`` 다(``list_date`` 는 무상·유상 일정의 칸) — chk_ksdinfo_cap_dcrs.
-    reduction = ksd_event("cap-dcrs", {"sht_cd": "005930", "record_date": "20240306", "list_dt": "20240325", "reduce_cap_rate": "0.1"})
-    wrong_name = ksd_event("cap-dcrs", {"sht_cd": "005930", "list_date": "20240325"})
+    split = ksd_event("rev-split", {"sht_cd": "005930", "inter_bf_face_amt": "5000", "inter_af_face_amt": "100", "list_dt": "2024/05/20", "record_date": "20240515"})
+    # 자본감소의 상장일 칸은 ``list_dt`` 다(``list_date`` 는 무상·유상 일정의 칸) — chk_ksdinfo_cap_dcrs. 값은 ``YYYY/MM/DD``.
+    reduction = ksd_event("cap-dcrs", {"sht_cd": "005930", "record_date": "20240306", "list_dt": "2024/03/25", "reduce_cap_rate": "0.10", "comp_way": "곱하기"})
+    wrong_name = ksd_event("cap-dcrs", {"sht_cd": "005930", "list_date": "2024/03/25", "reduce_cap_rate": "0.10"})
     out = raw_actions_from_events([split, reduction, wrong_name])
     got = [(r["action_kind"], r["ratio_num"], r["ratio_den"], r["ex_date"], r["record_date"]) for r in out.rows]
     assert got == [
         ("SPLIT", 50, 1, "2024-05-20", "2024-05-15"),
         ("CAPITAL_REDUCTION", None, None, "2024-03-25", "2024-03-06"),
     ]
-    assert {r["quality"] for r in out.rows} == {"DEGRADED"}, "배정율 단위·값 표기 실측 전"
+    # 쓰는 칸의 뜻이 실측으로 확정됐다(DAT-13c) — 원천 이벤트의 품질을 잇는다.
+    assert {r["quality"] for r in out.rows} == {"HEALTHY"}
     assert out.skipped["kis_ksd:cap-dcrs: 날짜 칸 없음"] == 1
 
 
@@ -167,7 +168,9 @@ def test_dart_kinds_not_built_say_why_and_split_filings_make_no_row() -> None:
     out = raw_actions_from_events([pific, merger, filing])
     assert out.rows == []
     reasons = " | ".join(out.skipped)
-    assert "유무상증자" in reasons and "가격 기준을 바꾸는 기업행위 아님" not in reasons
+    # 유무상증자는 두 부분을 각자 읽는다 — 칸이 비면 부분마다 사유(행을 지어내지 않는다).
+    assert "pifricDecsn.piic: 모르는 증자방식" in reasons and "pifricDecsn.fric: 보통주 증자전·신주 수 없음" in reasons
+    assert "가격 기준을 바꾸는 기업행위 아님" not in reasons
     assert "합병" in reasons
     assert "예탁원 액면교체와 교차 확인만" in reasons
 
@@ -198,17 +201,18 @@ def _row(action_id: str, ex: str, ratio: tuple[int, int] = (2, 1)) -> dict:
     return {**out, "action_id": action_id, "action_row_id": f"{action_id}:{out['action_kind']}:r0"}
 
 
-def test_merge_actions_appends_revisions_in_the_partition_of_the_row_they_correct() -> None:
+def test_merge_actions_appends_revisions_in_their_own_contract_partition() -> None:
     a, b = _row("kis_ksd:A:e0", "2024-05-20"), _row("kis_ksd:B:e0", "2025-01-10")
     first = merge_actions({}, [a, b], partition_of=lambda r: f"p{r['ex_date'][:4]}")
     assert sorted(first.added) == ["p2024", "p2025"] and first.unchanged == 0
-    # 같은 내용 = 그대로. 정규화기가 같은 이벤트를 다르게 읽으면 다음 revision — 효력일 해가 바뀌어도 직전 행의 파티션에.
+    # 같은 내용 = 그대로. 정규화기가 같은 이벤트를 다르게 읽으면 다음 revision — 효력일 해가 바뀌면 **그 해의** 파티션에
+    # (계약 `validate_partition` 은 행 자신의 효력일 해를 요구하고, lake 는 대상 행을 모든 파티션 이력에서 증명한다).
     a2 = _row("kis_ksd:A:e0", "2025-02-03")
     second = merge_actions(first.snapshots, [a2, b], partition_of=lambda r: f"p{r['ex_date'][:4]}")
-    assert second.unchanged == 1 and list(second.added) == ["p2024"]
-    (revised,) = second.added["p2024"]
+    assert second.unchanged == 1 and list(second.added) == ["p2025"]
+    (revised,) = second.added["p2025"]
     assert revised["revision"] == 1 and revised["supersedes"] == a["action_row_id"]
-    assert revised["action_row_id"].endswith(":r1") and len(second.snapshots["p2024"]) == 2
+    assert revised["action_row_id"].endswith(":r1") and len(second.snapshots["p2025"]) == 2
     # 이번 정규화가 만들지 않은 사실은 지우지 않고 센다.
     third = merge_actions({**first.snapshots, **second.snapshots}, [b], partition_of=lambda r: "x")
     assert third.added == {} and third.not_reproduced == 1
@@ -322,6 +326,29 @@ def test_rows_without_an_ex_date_go_where_the_contract_puts_them(tmp_path, capsy
     assert [(r["source_id"], r["record_date"]) for r in y2023] == [("dart_ds005", "2024-01-10")]
     assert partition_date({"ex_date": None, "effective_at_ns": None, "available_date": None, "available_at_ns": RUN}) == "2026-10-03"
     assert partition_date({"ex_date": "2025-01-02", "available_at_ns": RUN}) == "2025-01-02"
+
+
+def test_a_revision_that_learns_its_ex_date_commits_in_that_year(tmp_path, capsys, monkeypatch) -> None:
+    """DAT-13c 재현: 예탁원 상장일 ``YYYY/MM/DD`` 를 못 읽던 판이 효력일 없는 행을 받은 해(2026)에 커밋했고, 읽게 된 판의 다음
+    revision 은 효력일의 해(2024) 파티션에 가야 한다 — 직전 행 파티션(2026)에 넣으면 Rust 계약이 커밋을 거부했다(exit 3)."""
+    from stockbot_io.normalize import corporate_actions as ca
+
+    root = lake(tmp_path)
+    split = ksd_event("rev-split", {"sht_cd": "005930", "inter_bf_face_amt": "500", "inter_af_face_amt": "100", "list_dt": "2024/03/18", "record_date": "20240229"})
+    commit_events(root, [split], "KR")
+    argv = ["--market", "KR", "--lake-root", str(root), "--commit", "--no-gc"]
+    real = ca.parse_day
+    monkeypatch.setattr(ca, "parse_day", lambda value: None if "/" in str(value or "") else real(value))
+    assert commit_job.main(argv, now_ns=lambda: RUN) == 0, capsys.readouterr().err
+    (old,) = read_actions(root, "market=KR/period=2026")["rows"]
+    assert old["ex_date"] is None and old["revision"] == 0
+    monkeypatch.setattr(ca, "parse_day", real)
+    assert commit_job.main(argv, now_ns=lambda: RUN + 10**9) == 0, capsys.readouterr().err
+    (new,) = read_actions(root, "market=KR/period=2024")["rows"]
+    assert (new["ex_date"], new["revision"], new["supersedes"]) == ("2024-03-18", 1, old["action_row_id"])
+    assert read_actions(root, "market=KR/period=2026")["rows"] == [old], "커밋된 행은 그대로"
+    assert commit_job.main(argv, now_ns=lambda: RUN + 2 * 10**9) == 0
+    assert read_actions(root, "market=KR/period=2024")["generation"] == 1, "재실행 = 새 generation 없음"
 
 
 def test_commit_job_dry_run_writes_nothing_and_us_reads_massive(tmp_path, capsys) -> None:

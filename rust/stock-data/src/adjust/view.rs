@@ -46,7 +46,7 @@ use stock_domain::numeric::{MAX_SCALE, Price};
 use crate::adjust::action::{AsOf, RawAction};
 use crate::adjust::ratio::Ratio;
 use crate::adjust::resolve::{
-    CumClose, RESOLVE_RULE, ResolveConfig, ResolvedAction, resolve_actions,
+    CumClose, RESOLVE_RULE, ResolveConfig, ResolvedAction, previous_session, resolve_actions,
 };
 use crate::bar::Bar;
 use crate::edge::events::CensorReason;
@@ -54,7 +54,7 @@ use crate::edge::segments::{Segment, is_series_break};
 use crate::error::KernelError;
 
 /// Version of the price policy (bump on any change of the rules above).
-pub const PRICE_POLICY_RULE: &str = "price-policy.2026-10-03.1";
+pub const PRICE_POLICY_RULE: &str = "price-policy.2026-10-03.2";
 /// Decimals a view adds to the bars' own scale.
 pub const DEFAULT_EXTRA_SCALE: u8 = 4;
 
@@ -131,17 +131,36 @@ pub struct SeriesBar {
 /// Per-bar basis from each bar's source: the generation lineage says which
 /// sources are migrated provider history (`Some(true)`), which are raw prints
 /// (`Some(false)`), and which it cannot tell (`None` → [`BarBasis::Unknown`]).
-/// A migrated source is adjusted through its own last bar date in this series.
+/// A migrated source is adjusted through its own last bar date in this series
+/// (use [`assign_basis_received`] when the receipt of the rows is known).
 pub fn assign_basis(
     dates: &[i32],
     sources: &[&str],
     migrated: &dyn Fn(&str) -> Option<bool>,
 ) -> Vec<BarBasis> {
+    assign_basis_received(dates, sources, dates, migrated)
+}
+
+/// [`assign_basis`] with `received` = the market date each bar's row was
+/// received on. A provider's adjusted history carries every action effective
+/// by the day it was fetched, which can be later than its last bar: a halted
+/// stock's history fetched on its re-listing day already holds the split
+/// (2026-10-03 KR lake: 214680 fetched 2026-09-10 11:30 KST, last bar 09-09,
+/// 1:5 consolidation effective 09-10 — the flat halted closes are 5× the raw
+/// ones). So a migrated source is adjusted through the later of its last bar
+/// date and its latest receipt day.
+pub fn assign_basis_received(
+    dates: &[i32],
+    sources: &[&str],
+    received: &[i32],
+    migrated: &dyn Fn(&str) -> Option<bool>,
+) -> Vec<BarBasis> {
     let mut through: BTreeMap<&str, i32> = BTreeMap::new();
-    for (date, source) in dates.iter().zip(sources) {
+    for ((date, source), day) in dates.iter().zip(sources).zip(received) {
         if migrated(source) == Some(true) {
-            let slot = through.entry(source).or_insert(*date);
-            *slot = (*slot).max(*date);
+            let horizon = (*date).max(*day);
+            let slot = through.entry(source).or_insert(horizon);
+            *slot = (*slot).max(horizon);
         }
     }
     sources
@@ -311,10 +330,15 @@ pub fn adjust_series(
         .filter(|row| row.instrument_id == instrument_id)
         .cloned()
         .collect();
+    // The rights factor's cum close = the raw close of the session before the
+    // ex-date on the exchange calendar (the KRX 권리락 기준가 input). A bar
+    // missing on that session (a halt or a data gap) or a migrated bar (its
+    // stored close is a provider-adjusted number) gives none.
     let cum_close = |_: &str, ex: i32| -> Option<CumClose> {
+        let cum_session = previous_session(sessions, ex)?;
         let index = bars.partition_point(|bar| bar.date < ex).checked_sub(1)?;
         let bar = bars[index];
-        (bar.basis == BarBasis::Raw).then(|| CumClose {
+        (bar.date == cum_session && bar.basis == BarBasis::Raw).then(|| CumClose {
             date: bar.date,
             raw: bar.bar.close().raw(),
             scale: bar.bar.price_scale(),
@@ -411,6 +435,17 @@ pub fn adjust_series(
 
     // Actions that change the basis without a factor, where the view spans
     // them: the as-of ones, and ledger ones a migrated bar would need undone.
+    // Without a factor nothing moves a bar across the action, so the series is
+    // cut wherever a bar on the action's new basis and one that is not are
+    // neighbours: a bar on or after the ex-date is on it, and so is an earlier
+    // migrated bar adjusted through the ex-date (its provider already re-based
+    // it — every factored ledger action is undone from it on that premise, and
+    // the 2026-10-03 KR lake bears it out for rights issues: the stored ex-day
+    // close ratio of migrated history has median 1.013 against a theoretical
+    // factor of median 0.924 over 97 issues, raw prints 0.932 against 0.877).
+    // For a run of raw bars before the ex-date that is the ex-date itself;
+    // for migrated history before it the cut moves to where the raw bars
+    // before that history end, or disappears.
     let index_of = |ex: i32| bars.partition_point(|bar| bar.date < ex);
     let mut needs_cut = |action: &ResolvedAction| {
         if let Some(ex) = action.ex_date
@@ -418,12 +453,19 @@ pub fn adjust_series(
             && first_date < ex
             && ex <= last_date
         {
-            cuts.entry(index_of(ex))
-                .or_insert(CutReason::ActionWithoutFactor {
-                    kind: action.kind,
-                    ex_date: ex,
-                    status: action.status.code().to_string(),
-                });
+            let on_new_basis = |bar: &SeriesBar| {
+                bar.date >= ex
+                    || matches!(bar.basis, BarBasis::AdjustedThrough(through) if through >= ex)
+            };
+            for i in 1..=index_of(ex) {
+                if on_new_basis(&bars[i]) != on_new_basis(&bars[i - 1]) {
+                    cuts.entry(i).or_insert(CutReason::ActionWithoutFactor {
+                        kind: action.kind,
+                        ex_date: ex,
+                        status: action.status.code().to_string(),
+                    });
+                }
+            }
         }
     };
     for action in &series.actions {
@@ -469,11 +511,26 @@ pub fn adjust_series(
         }
     }
 
+    // The remaining-break test reads the stored close ratio times the exact
+    // ratio of the two bars' multipliers — not the ratio of the rounded view
+    // prices: a limit-up close of exactly +30 % (stored 1.3000) re-based by one
+    // multiplier on both bars must stay 1.3000, where the half-even rounding of
+    // the two view prices at the view scale can put it a few 1e-8 over the
+    // limit and invent a break (2026-10-03 KR lake: 15 such cuts).
     let kr = market == MarketId::Kr;
+    let stored_close = |bar: &SeriesBar| -> f64 {
+        bar.bar.close().raw() as f64 * 10f64.powi(i32::from(top - bar.bar.price_scale()))
+    };
     for i in 1..series.bars.len() {
-        let prev = series.bars[i - 1].bar.close().raw();
-        let ratio = if prev > 0 {
-            series.bars[i].bar.close().raw() as f64 / prev as f64
+        let prev = stored_close(&bars[i - 1]);
+        let ratio = if prev > 0.0 {
+            let stored = stored_close(&bars[i]) / prev;
+            let (now, before) = (series.bars[i].multiplier, series.bars[i - 1].multiplier);
+            if now == before {
+                stored
+            } else {
+                stored * now.checked_div(before)?.to_f64()
+            }
         } else {
             f64::NAN
         };

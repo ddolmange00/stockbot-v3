@@ -39,8 +39,8 @@ use std::path::Path;
 
 use serde::Serialize;
 use stock_data::adjust::{
-    AsOf, BarBasis, CutReason, PRICE_POLICY_RULE, PricePolicy, RESOLVE_RULE, RawAction,
-    ResolveConfig, SeriesBar, adjust_series, assign_basis, explain_breaks,
+    AsOf, BarBasis, CutReason, FactorStatus, PRICE_POLICY_RULE, PricePolicy, RESOLVE_RULE,
+    RawAction, ResolveConfig, SeriesBar, adjust_series, assign_basis_received, explain_breaks,
 };
 use stock_data::bar::Bar;
 use stock_domain::canonical::{CORPORATE_ACTIONS_DATASET, visit_corporate_action_rows};
@@ -55,7 +55,7 @@ use crate::error::{AnalysisError, Result, invalid};
 use crate::time::{date_label, date32, market_tz, session_date};
 
 /// Version of this measurement (bump when a count changes meaning).
-pub const ADJUST_CHECK_RULE: &str = "adjust-breaks.2026-10-03.1";
+pub const ADJUST_CHECK_RULE: &str = "adjust-breaks.2026-10-03.2";
 
 /// Where a stored break sits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
@@ -183,6 +183,9 @@ pub struct BreakMeasure {
     pub ledger_rows_on_series: usize,
     /// Resolved actions on the series, `<kind>/<status>` → count.
     pub actions_by_kind_status: BTreeMap<String, usize>,
+    /// Actions without a factor, `<kind>/<status>: <reason>` → count (what is
+    /// missing, conflicting or unsupported, by cause).
+    pub actions_without_factor_by_reason: BTreeMap<String, usize>,
     /// Actions whose factor moved at least one bar.
     pub applied_actions: usize,
     /// Actions with no effective date the view could place.
@@ -309,7 +312,13 @@ pub fn measure(load: &BarsLoad, inputs: &MeasureInputs<'_>) -> Result<BreakMeasu
                     .map_or("", String::as_str)
             })
             .collect();
-        let basis = assign_basis(&dates, &sources, inputs.migrated);
+        // A migrated source is adjusted through the later of its last bar and the day it
+        // was received (`assign_basis_received`).
+        let received: Vec<i32> = kept
+            .iter()
+            .map(|(day, raw)| session_date(tz, raw.available_ns).map_or(*day, date32))
+            .collect();
+        let basis = assign_basis_received(&dates, &sources, &received, inputs.migrated);
         let mut bars = Vec::with_capacity(kept.len());
         for ((day, raw), basis) in kept.iter().zip(&basis) {
             bars.push(SeriesBar {
@@ -354,6 +363,22 @@ pub fn measure(load: &BarsLoad, inputs: &MeasureInputs<'_>) -> Result<BreakMeasu
             *out.actions_by_kind_status
                 .entry(format!("{}/{}", action.kind.code(), action.status.code()))
                 .or_default() += 1;
+            let reason = match &action.status {
+                FactorStatus::Conflicted { fields } => Some(fields.join(",")),
+                FactorStatus::Missing { reason }
+                | FactorStatus::Unsupported { reason }
+                | FactorStatus::NotApplicable { reason } => Some(reason.clone()),
+                FactorStatus::Agreed { .. } | FactorStatus::SingleSource => None,
+            };
+            if let Some(reason) = reason {
+                *out.actions_without_factor_by_reason
+                    .entry(format!(
+                        "{}/{}: {reason}",
+                        action.kind.code(),
+                        action.status.code()
+                    ))
+                    .or_default() += 1;
+            }
         }
 
         let ratio_at = |i: usize| -> f64 {

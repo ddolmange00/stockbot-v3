@@ -112,6 +112,11 @@ struct MarketBasis {
     lineage: BasisLineage,
     /// Ticker → `Date32` → the `source_id` of its bar (the tickers a row reaches).
     sources: HashMap<String, BTreeMap<i32, String>>,
+    /// Ticker → `Date32` → the market date its bar row was received on (read
+    /// from the lake; a book stated by parts has none and falls back to the
+    /// bar date) — a migrated provider history is adjusted through the day it
+    /// was fetched (`stock_data::adjust::assign_basis_received`).
+    received: HashMap<String, BTreeMap<i32, i32>>,
     /// The instants the rows become knowable (`price_basis::knowable_from`),
     /// ascending.
     instants: Vec<i64>,
@@ -279,12 +284,13 @@ impl PriceBasisBook {
             }) {
                 continue;
             }
-            let (sources, lineage) = if ledger.is_empty() {
-                (HashMap::new(), BasisLineage::default())
+            let (sources, received, lineage) = if ledger.is_empty() {
+                (HashMap::new(), HashMap::new(), BasisLineage::default())
             } else {
                 read_sources(&root, market, &ledger, &bars_read)?
             };
             let mut basis = MarketBasis::new(market, ledger, lineage, sources);
+            basis.received = received;
             basis.actions_read = actions_read;
             basis.bars_read = bars_read;
             self.markets.insert(market.code(), basis);
@@ -327,8 +333,18 @@ impl PriceBasisBook {
                         .map_or("", String::as_str)
                 })
                 .collect();
+            let receipts = basis.received.get(ticker);
+            let received: Vec<i32> = dates
+                .iter()
+                .map(|date| {
+                    receipts
+                        .and_then(|by_date| by_date.get(date))
+                        .copied()
+                        .unwrap_or(*date)
+                })
+                .collect();
             (
-                Some(basis.lineage.basis(&dates, &names)),
+                Some(basis.lineage.basis_received(&dates, &names, &received)),
                 sessions_of(calendar, lane, market),
             )
         } else {
@@ -374,17 +390,20 @@ fn sessions_of(calendar: Option<&dyn MarketCalendar>, lane: &[Bar], market: Mark
 }
 
 type Sources = HashMap<String, BTreeMap<i32, String>>;
+type Received = HashMap<String, BTreeMap<i32, i32>>;
 
 /// The bar sources of the tickers `ledger` reaches over the partitions
-/// `bars_read`, and those partitions' migration lineage.
+/// `bars_read`, the market date each bar row was received on, and those
+/// partitions' migration lineage.
 fn read_sources(
     root: &Path,
     market: MarketId,
     ledger: &Ledger,
     bars_read: &[(String, u64)],
-) -> Result<(Sources, BasisLineage), String> {
+) -> Result<(Sources, Received, BasisLineage), String> {
     let tickers = ledger.tickers();
     let mut sources: Sources = HashMap::new();
+    let mut received: Received = HashMap::new();
     let partitions: Vec<String> = bars_read.iter().map(|(p, _)| p.clone()).collect();
     for partition in &partitions {
         let Some(committed) = read_committed_bars(root, partition)
@@ -402,16 +421,18 @@ fn read_sources(
             if !tickers.contains(row.instrument_id.as_str()) {
                 continue;
             }
+            let day = price_basis::bar_date(market, row.ts_ns);
             sources
                 .entry(row.instrument_id.clone())
                 .or_default()
-                .insert(
-                    price_basis::bar_date(market, row.ts_ns),
-                    row.source_id.clone(),
-                );
+                .insert(day, row.source_id.clone());
+            received
+                .entry(row.instrument_id.clone())
+                .or_default()
+                .insert(day, price_basis::bar_date(market, row.pit_available_at_ns));
         }
     }
     let lineage = BasisLineage::read(root, &partitions)
         .map_err(|error| format!("migration lineage {}: {error}", market.code()))?;
-    Ok((sources, lineage))
+    Ok((sources, received, lineage))
 }

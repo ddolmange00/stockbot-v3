@@ -394,7 +394,12 @@ fn one_instrument(
                     .map_or("", String::as_str)
             })
             .collect();
-        basis.lineage.basis(&days, &names)
+        let received: Vec<i32> = raw
+            .iter()
+            .zip(&days)
+            .map(|(b, day)| session_date(tz, b.available_ns).map_or(*day, date32))
+            .collect();
+        basis.lineage.basis_received(&days, &names, &received)
     });
     let view = price_basis::view(
         id,

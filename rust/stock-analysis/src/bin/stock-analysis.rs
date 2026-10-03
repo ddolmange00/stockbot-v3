@@ -440,6 +440,9 @@ fn adjust_breaks(args: &Args) -> Result<(), (u8, String)> {
         report.unplaced_actions,
         report.lookahead_risk_series
     ));
+    for (reason, count) in &report.actions_without_factor_by_reason {
+        log(&format!("  without factor {count:>5} {reason}"));
+    }
     if let Some(path) = &args.json_out {
         let text = serde_json::to_string_pretty(&report).map_err(|e| (2, e.to_string()))?;
         std::fs::write(path, text).map_err(|e| (3, format!("{}: {e}", path.display())))?;

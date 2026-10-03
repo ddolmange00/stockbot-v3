@@ -1,8 +1,9 @@
 """DAT-13 — `events.v1` → `corporate_actions.v1` RAW_EVENT 정규화(`stockbot_io.normalize.corporate_actions`).
 
 입력 payload 는 2026-10-03 lake 에 실제로 커밋된 DART DS005·KIS 해외 권리 행의 모양 그대로다(코나아이 무상증자·STX 감자·
-LIG 제3자배정·보령 물적분할·EIX 배당·ET 상장폐지). KSD 는 실호출 전이라 KIS 공식 ``chk_ksdinfo_*`` 의 칸 이름으로 만든
-행이다(자본감소 상장일 = ``list_dt``).
+LIG 제3자배정·보령 물적분할·EIX 배당·ET 상장폐지). KSD 행은 2026-10-03 실 lake 에 커밋된 ``kis_ksd`` 행(아톤 액면분할 ·
+미래산업 무상증자 · 형지I&C 유상증자 · 인바이오젠 감자 · 국일제지 감자율 1 · 삼양홀딩스 회사분할)의 칸 이름·값 표기 그대로다
+(쓰지 않는 칸 일부는 뺐다).
 """
 
 from __future__ import annotations
@@ -73,6 +74,8 @@ def test_value_parsers_are_exact():
     assert parse_count("-") is None and parse_count("0.5") is None
     assert parse_day("2026년 10월 30일") == "2026-10-30"
     assert parse_day("20261007") == "2026-10-07"
+    # 예탁원 상장일 칸의 표기(``list_dt``·``list_date``).
+    assert parse_day("2023/09/06") == "2023-09-06" and parse_day("2023/02/30") is None
     assert parse_day("-") is None and parse_day("2026년 02월 30일") is None
     assert parse_decimal("0.24") == Fraction(6, 25)
     assert parse_decimal("0") is None
@@ -133,47 +136,126 @@ def test_dart_reduction_rights_and_spinoff_rules():
         "piicDecsn",
         [{"bfic_tisstk_ostk": "1,000,000", "nstk_ostk_cnt": "200,000", "ic_mthn": "주주배정후 실권주 일반공모"}],
     )
+    priority = dart_event(
+        "20260906000001",
+        "piicDecsn",
+        [{"bfic_tisstk_ostk": "1,000,000", "nstk_ostk_cnt": "100,000", "ic_mthn": "주주우선공모증자"}],
+    )
+    public = dart_event("20260907000001", "piicDecsn", [{"bfic_tisstk_ostk": "1,000,000", "nstk_ostk_cnt": "5", "ic_mthn": "일반공모증자"}])
+    odd = dart_event("20260908000001", "piicDecsn", [{"bfic_tisstk_ostk": "1,000,000", "nstk_ostk_cnt": "5", "ic_mthn": "기타"}])
     physical = dart_event("20260915000070", "cmpDvDecsn", [{"ex_sm_r": "단순ㆍ물적분할"}])
     personal = dart_event("20260915000071", "cmpDvDecsn", [{"ex_sm_r": "인적분할"}])
     missing = dart_event("20260911000535", "crDecsn", None, status="SUPERSEDED")
     merger = dart_event("20260904000222", "cmpMgDecsn", [{}])
-    out = raw_actions_from_events([stx, paid, third_party, holders, physical, personal, missing, merger])
+    out = raw_actions_from_events(
+        [stx, paid, third_party, holders, priority, public, odd, physical, personal, missing, merger]
+    )
 
     kinds = [(r["action_kind"], r["ratio_num"], r["ratio_den"], r["ex_date"]) for r in out.rows]
     assert kinds == [
         ("CAPITAL_REDUCTION", 1_483_953, 170_546_312, "2026-10-23"),
         ("RIGHTS", 6, 5, None),
+        ("RIGHTS", 11, 10, None),
         ("SPINOFF", None, None, None),
     ]
     assert out.rows[0]["record_date"] == "2026-10-06"
-    assert out.counts == {"CAPITAL_REDUCTION": 1, "RIGHTS": 1, "SPINOFF": 1}
+    assert out.counts == {"CAPITAL_REDUCTION": 1, "RIGHTS": 2, "SPINOFF": 1}
+    # 제3자배정·일반공모 = 권리락 없음 → 행 없음(가격계수 1, 시리즈를 자르지 않는다). 모르는 방식은 따로 센다.
+    assert out.skipped["dart_ds005:piicDecsn: 제3자배정·일반공모 — 권리락 없음(가격계수 1, 행 없음 = 시리즈를 자르지 않는다)"] == 2
+    assert out.skipped["dart_ds005:piicDecsn: 모르는 증자방식 '기타' — 행 없음"] == 1
     reasons = " | ".join(out.skipped)
-    for expected in ("유상감자", "주주배정 아님", "물적분할", "SUPERSEDED", "cmpMgDecsn"):
+    for expected in ("유상감자", "물적분할", "SUPERSEDED", "cmpMgDecsn"):
         assert expected in reasons
 
 
-def test_ksd_rows_carry_dates_only_and_are_degraded():
-    split = kis_event(
-        "kis_ksd",
-        {"type": "rev-split", "row": {"sht_cd": "005930", "inter_bf_face_amt": "5000", "inter_af_face_amt": "100", "list_dt": "20261102"}},
+def test_dart_bonus_and_rights_issue_makes_two_actions():
+    # 피씨엘 20230831000458 [기재정정] 유무상증자결정(실 lake): 유상 11,976,236 + 5,200,000(주주배정후 실권주 일반공모),
+    # 무상 17,176,236(= 유상 뒤) + 34,352,472, 신주배정기준일 2023-09-15.
+    event = dart_event(
+        "20230831000458",
+        "pifricDecsn",
+        [
+            {
+                "piic_bfic_tisstk_ostk": "11,976,236",
+                "piic_nstk_ostk_cnt": "5,200,000",
+                "piic_ic_mthn": "주주배정후 실권주 일반공모",
+                "fric_bfic_tisstk_ostk": "17,176,236",
+                "fric_nstk_ostk_cnt": "34,352,472",
+                "fric_nstk_ascnt_ps_ostk": "2",
+                "fric_nstk_asstd": "2023년 09월 15일",
+            }
+        ],
     )
-    bonus = kis_event(
+    out = raw_actions_from_events([event])
+    got = [(r["action_id"], r["action_kind"], r["ratio_num"], r["ratio_den"], r["record_date"]) for r in out.rows]
+    assert got == [
+        ("dart_ds005:20230831000458:e0:piic", "RIGHTS", 4_294_059, 2_994_059, None),  # 17,176,236 / 11,976,236
+        ("dart_ds005:20230831000458:e0:fric", "BONUS_ISSUE", 3, 1, "2023-09-15"),
+    ]
+    assert len({r["action_row_id"] for r in out.rows}) == 2
+
+
+def test_ksd_rows_read_the_measured_fields():
+    """2026-10-03 실 lake ``kis_ksd`` 행 모양 그대로 — 칸의 뜻은 같은 사건의 DART 세부와 짝지어 확정했다(정규화기 모듈 설명)."""
+    split = kis_event(  # 아톤 2023: 액면 500 → 100, 변경상장일 2023/09/06
         "kis_ksd",
-        {"type": "bonus-issue", "row": {"record_date": "20261030", "right_dt": "20261029", "fix_rate": "0.5"}},
+        {"type": "rev-split", "row": {"inter_af_face_amt": "000000100", "inter_bf_face_amt": "000000500", "isin_name": "아톤", "list_dt": "2023/09/06", "record_date": "20230828", "sht_cd": "158430", "td_stop_dt": "2023/08/25 ~ 2023/09/05"}},
     )
-    reduction = kis_event("kis_ksd", {"type": "cap-dcrs", "row": {"record_date": "20261006", "list_dt": "20261023"}})
+    pending = kis_event(  # 변경상장일이 아직 없는 병합(옴니시스템 2026) — 효력일 없는 행
+        "kis_ksd",
+        {"type": "rev-split", "row": {"inter_af_face_amt": "000002500", "inter_bf_face_amt": "000000500", "list_dt": "", "record_date": "20260928", "sht_cd": "057540"}},
+    )
+    bonus = kis_event(  # 미래산업 2023: 증자전 5,089,295 + 신주 25,340,475(DART 와 같은 수), 1주당 500 %
+        "kis_ksd",
+        {"type": "bonus-issue", "row": {"fix_rate": "500.00", "issue_stk_qty": "25340475", "list_date": "2023/09/04", "record_date": "20230818", "right_dt": "20230817", "sht_cd": "025560", "stk_kind": "01", "tot_issue_stk_qty": "5089295"}},
+    )
+    rights = kis_event(  # 형지I&C 2025: 확정발행가 1,371원. 신주 수 8,739,402 는 최종 발행 수(배정 28,500,000) → 비율로 안 쓴다.
+        "kis_ksd",
+        {"type": "paidin-capin", "row": {"disc_rate": "0.00", "fix_price": "1371", "fix_rate": "90.38", "issue_stk_qty": "8739402", "list_date": "2025/06/11", "record_date": "20250416", "right_dt": "20250415", "sht_cd": "011080", "stk_kind": "01", "tot_issue_stk_qty": "31541686"}},
+    )
+    unpriced = kis_event(  # 삼성바이오로직스 2026: 확정 전 발행가 "0" — 금액 없음
+        "kis_ksd",
+        {"type": "paidin-capin", "row": {"fix_price": "0", "fix_rate": "3.93", "issue_stk_qty": "2270000", "record_date": "20261006", "right_dt": "20261002", "sht_cd": "207940", "tot_issue_stk_qty": "46290951"}},
+    )
+    reduction = kis_event(  # 인바이오젠 2023: 20:1 무상감자, 감자율 0.05(곱하기) — 비율은 DART 가 준다
+        "kis_ksd",
+        {"type": "cap-dcrs", "row": {"comp_way": "곱하기", "list_dt": "2023/10/23", "record_date": "20230922", "reduce_cap_rate": "0.05", "reduce_cap_type": "무상감자", "sht_cd": "101140", "stk_kind": "보통"}},
+    )
+    par_only = kis_event(  # 국일제지: 감자율 1(일반 주주 주식수 무변경) → 행 없음
+        "kis_ksd",
+        {"type": "cap-dcrs", "row": {"comp_way": "곱하기", "list_dt": "2024/02/22", "record_date": "20240108", "reduce_cap_rate": "1.00", "reduce_cap_type": "무상감자", "sht_cd": "078130"}},
+    )
+    spinoff = kis_event(  # 삼양홀딩스 2025 회사분할 — 존속회사 재상장일, 가치 비율 없음
+        "kis_ksd",
+        {"type": "merger-split", "row": {"list_dt": "20251124", "merge_rate": "0.96", "merge_type": "회사분할", "record_date": "20251031", "sht_cd": "000070"}},
+    )
+    absorb = kis_event("kis_ksd", {"type": "merger-split", "row": {"merge_type": "흡수합병", "record_date": "20260930", "sht_cd": "028080"}})
     blank = kis_event("kis_ksd", {"type": "bonus-issue", "row": {"sht_cd": "005930"}})
     meeting = kis_event("kis_ksd", {"type": "sharehld-meet", "row": {}})
-    out = raw_actions_from_events([split, bonus, reduction, blank, meeting])
-    got = [(r["action_kind"], r["ratio_num"], r["ratio_den"], r["ex_date"], r["record_date"]) for r in out.rows]
-    assert got == [
-        ("SPLIT", 50, 1, "2026-11-02", None),
-        ("BONUS_ISSUE", None, None, "2026-10-29", "2026-10-30"),
-        ("CAPITAL_REDUCTION", None, None, "2026-10-23", "2026-10-06"),
+    out = raw_actions_from_events(
+        [split, pending, bonus, rights, unpriced, reduction, par_only, spinoff, absorb, blank, meeting]
+    )
+    got = [
+        (r["action_kind"], r["ratio_num"], r["ratio_den"], r["ex_date"], r["record_date"], r["cash_amount_raw"], r["currency"])
+        for r in out.rows
     ]
-    assert {r["quality"] for r in out.rows} == {"DEGRADED"}
+    assert got == [
+        ("SPLIT", 5, 1, "2023-09-06", "2023-08-28", None, None),
+        ("REVERSE_SPLIT", 1, 5, None, "2026-09-28", None, None),
+        ("BONUS_ISSUE", 6_085_954, 1_017_859, "2023-08-17", "2023-08-18", None, None),  # 30,429,770 / 5,089,295
+        ("RIGHTS", None, None, "2025-04-15", "2025-04-16", 1371, "KRW"),
+        ("RIGHTS", None, None, "2026-10-02", "2026-10-06", None, None),
+        ("CAPITAL_REDUCTION", None, None, "2023-10-23", "2023-09-22", None, None),
+        ("SPINOFF", None, None, "2025-11-24", "2025-10-31", None, None),
+    ]
+    assert out.rows[3]["cash_amount_scale"] == 0
+    assert {r["quality"] for r in out.rows} == {"HEALTHY"}
     assert {r["availability_policy"] for r in out.rows} == {"EXACT"}
-    assert sum(out.skipped.values()) == 2
+    assert out.skipped["kis_ksd:cap-dcrs: 감자율 1(일반 주주 주식수 무변경) — 행 없음"] == 1
+    assert out.skipped["kis_ksd:paidin-capin: 확정발행가 없음(0) — 발행가 없는 행"] == 1
+    assert out.skipped["kis_ksd:rev-split: 변경상장일(list_dt) 아직 없음 — 효력일 없는 행"] == 1
+    assert out.skipped["kis_ksd:merger-split:흡수합병: 존속회사 가격 기준 무변경 — 행 없음"] == 1
+    assert out.skipped["kis_ksd:bonus-issue: 날짜 칸 없음"] == 1
 
 
 def test_kis_us_rights_use_the_stated_announcement_date():
@@ -245,6 +327,6 @@ def test_row_builder_refuses_two_availabilities():
 def test_output_is_deterministic():
     events = [
         dart_event("20260914000031", "fricDecsn", [{"bfic_tisstk_ostk": "100", "nstk_ostk_cnt": "50", "nstk_asstd": "2026년 10월 30일"}]),
-        kis_event("kis_ksd", {"type": "rev-split", "row": {"inter_bf_face_amt": "500", "inter_af_face_amt": "100", "list_dt": "20261102"}}),
+        kis_event("kis_ksd", {"type": "rev-split", "row": {"inter_bf_face_amt": "500", "inter_af_face_amt": "100", "list_dt": "2026/11/02"}}),
     ]
     assert raw_actions_from_events(events).rows == raw_actions_from_events(list(events)).rows

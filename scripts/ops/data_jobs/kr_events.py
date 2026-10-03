@@ -8,7 +8,7 @@
 | phase | collector call | when |
 |---|---|---|
 | ``dart_ds005`` | ``--provider dart_ds005 --split-filings`` (OpenDART 주요사항보고서 36종 + 거래소공시 주식분할·병합 결정, 최근 3일 재수집) | KR 19:40 KST weekdays (DART 접수 마감 뒤) |
-| ``kis_ksd`` | ``--provider kis_ksd`` (예탁원 일정 12종, -7 ~ +90일) | KR 20:00 KST weekdays (outside both session windows) |
+| ``kis_ksd`` | ``--provider kis_ksd --back-days 90`` (예탁원 일정 12종, 기준일 -90 ~ +90일 — 확정발행가·변경상장일은 기준일 뒤에 채워진다) | KR 20:00 KST weekdays (outside both session windows) |
 | ``kis_vi`` | ``--provider kis_vi`` (VI 현황, 최근 7일의 평일 — 재수집 = 재관측) | KR 16:10 KST weekdays (after the KR window, before the US one) |
 | ``kis_us_rights`` | ``--provider kis_us_rights`` (해외 권리종합, 패키지 US 유니버스 135종목 · -7 ~ +90일) | 07:10 KST Tue-Sat (``market=US`` partition, its own lock) |
 | ``massive_ca`` | ``--provider massive_ca`` (Massive 분할·배당 전 종목, 효력일 -7 ~ +90일, 무료 5회/분 — 보통 3~4회) | 07:20 KST Tue-Sat (after ``kis_us_rights``; same ``kr_events-US`` lock) |
@@ -54,6 +54,10 @@ MARKET = {
 #: phase -> the one key name it loads (the kis_* phases load the quote namespace instead).
 KEY_NAME = {"dart_ds005": "DART_API_KEY", "massive_ca": "POLYGON_API_KEY"}
 LOCK_WAIT_S = 900.0
+#: 예탁원 일정의 뒤 창(기준일 기준, 일). 가격 기준 칸은 기준일 **뒤에** 채워진다 — 유상 확정발행가 ``fix_price``(청약 3거래일
+#: 전, 실 lake 2023~2026: 기준일 뒤 34~63일)와 액면교체·감자·분할의 변경상장일 ``list_dt``(기준일 뒤 2~9주). 기본 7일 창은 그
+#: 행을 다시 받지 않아 효력일·발행가를 끝내 모른다(DAT-13c). 같은 행 = 재관측, 바뀐 행 = 새 사건이라 다시 받아도 원장이 늘지 않는다.
+KSD_BACK_DAYS = 90
 
 
 def credential_names(phase: str) -> tuple[str, ...]:
@@ -83,6 +87,8 @@ def collector_argv(
     argv = ["--provider", phase, "--lake-root", lake_root, "--symbol-master", symbol_master]
     if phase.startswith("kis_"):
         argv += ["--token-cache-dir", state_dir]
+    if phase == "kis_ksd":
+        argv += ["--back-days", str(KSD_BACK_DAYS)]
     if days is not None and phase == "dart_ds005":
         argv += ["--days", str(days)]
     if phase == "dart_ds005":

@@ -7,9 +7,9 @@
 //! (effective ≠ knowable, delivery vs ideal clock, a late announcement).
 
 use stock_data::adjust::{
-    AdjustedSeries, AsOf, BarBasis, Cash, CutReason, FactorStatus, Knowable, PricePolicy, Ratio,
-    RawAction, ReplayMode, ResolveConfig, SeriesBar, adjust_series, assign_basis, explain_breaks,
-    previous_session,
+    AdjustedSeries, AsOf, BarBasis, Cash, CumClose, CutReason, FactorStatus, Knowable, PricePolicy,
+    Ratio, RawAction, ReplayMode, ResolveConfig, SeriesBar, adjust_series, assign_basis,
+    assign_basis_received, explain_breaks, previous_session, resolve_actions,
 };
 use stock_data::bar::Bar;
 use stock_data::edge::events::CensorReason;
@@ -790,6 +790,356 @@ fn basis_follows_the_migration_lineage() {
         assign_basis(&dates[..1], &["mystery"], &migrated),
         vec![BarBasis::Unknown]
     );
+}
+
+// ── DAT-13c: placement, record-date materiality, migrated cuts, receipt ────
+
+/// KSD rights rows (ex-date, record date, confirmed price, no ratio) and the
+/// DART 유상증자결정 rows that state only the share counts and the day they
+/// were filed (형지I&C 2025 and 2026, 2026-10-03 lake).
+fn rights_rows() -> Vec<RawAction> {
+    let ksd = |id: &'static str, ex: &'static str, record: &'static str, price: i64| {
+        let mut row = Row::new(id, "kis_ksd", CorporateActionKind::Rights);
+        row.instrument = KR_ID;
+        row.ex = Some(ex);
+        row.record = Some(record);
+        row.cash = Some((price, 0, "KRW"));
+        row.knowable = Knowable::At(at("2026-10-03"));
+        row.build()
+    };
+    let dart = |id: &'static str, filed: &'static str, after: i128, before: i128| {
+        let mut row = Row::new(id, "dart_ds005", CorporateActionKind::Rights);
+        row.instrument = KR_ID;
+        row.ratio = Some((after, before));
+        row.knowable = Knowable::NextSessionAfter(d(filed));
+        row.build()
+    };
+    vec![
+        ksd("kis_ksd:2025", "2025-04-15", "2025-04-16", 1_371),
+        ksd("kis_ksd:2026", "2026-06-04", "2026-06-05", 1_581),
+        dart(
+            "dart_ds005:20250522000063",
+            "2025-05-22",
+            60_041_686,
+            31_541_686,
+        ),
+        dart(
+            "dart_ds005:20260707000087",
+            "2026-07-07",
+            7_096_262,
+            4_296_262,
+        ),
+    ]
+}
+
+fn fixed_close(raw: i64) -> impl Fn(&str, i32) -> Option<CumClose> {
+    move |_: &str, ex: i32| {
+        Some(CumClose {
+            date: ex - 1,
+            raw,
+            scale: 0,
+        })
+    }
+}
+
+#[test]
+fn a_dateless_rights_row_joins_the_one_issue_it_was_filed_near() {
+    let rows = rights_rows();
+    let sessions = [d("2026-10-02")];
+    let close = fixed_close(2_210);
+    let actions = resolve_actions(
+        &rows,
+        &AsOf::LEDGER,
+        &sessions,
+        &close,
+        &ResolveConfig::default(),
+    )
+    .expect("resolve");
+    assert_eq!(actions.len(), 2);
+    for action in &actions {
+        assert_eq!(action.sources, vec!["dart_ds005", "kis_ksd"]);
+        assert_eq!(
+            action.status,
+            FactorStatus::Agreed {
+                within_tolerance: false
+            }
+        );
+    }
+    // TERP / C = (C·N + P·n) / (C·(N + n)) with C = 2,210, P = 1,371,
+    // N = 31,541,686, n = 28,500,000.
+    assert_eq!(
+        actions[0].price_factor,
+        Some(ratio(
+            2_210 * 31_541_686 + 1_371 * 28_500_000,
+            2_210 * 60_041_686
+        ))
+    );
+    assert_eq!(actions[1].ex_date, Some(d("2026-06-04")));
+
+    // A row filed far from every issue, or near two of them, is its own
+    // unplaced action — never attached by guess.
+    let mut far = Row::new("dart_ds005:far", "dart_ds005", CorporateActionKind::Rights);
+    far.instrument = KR_ID;
+    far.ratio = Some((3, 2));
+    far.knowable = Knowable::NextSessionAfter(d("2027-03-02"));
+    let mut both = rows.clone();
+    both.push(far.build());
+    let wide_config = ResolveConfig {
+        undated_window_days: 500,
+        ..ResolveConfig::default()
+    };
+    let wide =
+        resolve_actions(&rows, &AsOf::LEDGER, &sessions, &close, &wide_config).expect("wide");
+    assert_eq!(
+        wide.len(),
+        4,
+        "each DART row is near both issues: neither joins, each stays its own action"
+    );
+    let far_view = resolve_actions(
+        &both,
+        &AsOf::LEDGER,
+        &sessions,
+        &close,
+        &ResolveConfig::default(),
+    )
+    .expect("far");
+    assert_eq!(far_view.len(), 3);
+    let unplaced = far_view
+        .iter()
+        .find(|a| a.ex_date.is_none())
+        .expect("unplaced");
+    assert_eq!(unplaced.rows, vec![("dart_ds005:far:r0".to_string(), 0)]);
+    assert!(matches!(unplaced.status, FactorStatus::Missing { .. }));
+}
+
+#[test]
+fn a_record_date_disagreement_does_not_block_a_stated_ex_date() {
+    // 인바이오젠 2023: DART 감자기준일 Sat 09-23, KSD the session before
+    // (Fri 09-22); both state the re-listing day 10-23.
+    let mut dart = Row::new(
+        "dart:cr",
+        "dart_ds005",
+        CorporateActionKind::CapitalReduction,
+    );
+    dart.instrument = KR_ID;
+    dart.ex = Some("2023-10-23");
+    dart.record = Some("2023-09-23");
+    dart.ratio = Some((10_044_216, 200_884_334));
+    dart.knowable = Knowable::NextSessionAfter(d("2023-08-04"));
+    let mut ksd = Row::new("ksd:cr", "kis_ksd", CorporateActionKind::CapitalReduction);
+    ksd.instrument = KR_ID;
+    ksd.ex = Some("2023-10-23");
+    ksd.record = Some("2023-09-22");
+    ksd.knowable = Knowable::At(at("2026-10-03"));
+    let close = fixed_close(1_000);
+    let actions = resolve_actions(
+        &[dart.build(), ksd.build()],
+        &AsOf::LEDGER,
+        &[d("2023-10-23")],
+        &close,
+        &ResolveConfig::default(),
+    )
+    .expect("resolve");
+    let action = &actions[0];
+    assert!(action.status.has_factor(), "{:?}", action.status);
+    assert_eq!(action.immaterial, vec!["record_date".to_string()]);
+    assert_eq!(action.price_factor, Some(ratio(200_884_334, 10_044_216)));
+
+    // Without a stated ex-date the record date places it: then it is material.
+    let mut other = Row::new("ksd:b", "kis_ksd", CorporateActionKind::BonusIssue);
+    other.instrument = KR_ID;
+    other.record = Some("2026-10-29");
+    other.knowable = Knowable::At(at("2026-10-03"));
+    let bars = bonus_bars();
+    let v = view(
+        KR_ID,
+        MarketId::Kr,
+        &bars,
+        &[dart_bonus(1_500_000, 1_000_000).build(), other.build()],
+        &as_of("2026-10-28"),
+    );
+    assert_eq!(
+        v.actions[0].status,
+        FactorStatus::Conflicted {
+            fields: vec!["record_date".to_string()]
+        }
+    );
+    assert!(v.actions[0].immaterial.is_empty());
+}
+
+#[test]
+fn rows_of_one_record_date_are_one_action() {
+    // A KSD 액면병합 row received before the re-listing day was out (record
+    // date only) and the later row with it, 31 days apart: one action.
+    let early = |id: &'static str, ex: Option<&'static str>, when: &str| {
+        let mut row = Row::new(id, "kis_ksd", CorporateActionKind::ReverseSplit);
+        row.instrument = KR_ID;
+        row.ex = ex;
+        row.record = Some("2026-09-01");
+        row.ratio = Some((1, 5));
+        row.knowable = Knowable::At(at(when));
+        row.build()
+    };
+    let rows = [
+        early("kis_ksd:a", None, "2026-08-20"),
+        early("kis_ksd:b", Some("2026-10-02"), "2026-10-01"),
+    ];
+    let close = fixed_close(1_000);
+    let actions = resolve_actions(
+        &rows,
+        &AsOf::LEDGER,
+        &[d("2026-10-02")],
+        &close,
+        &ResolveConfig::default(),
+    )
+    .expect("resolve");
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0].ex_date, Some(d("2026-10-02")));
+    assert_eq!(actions[0].price_factor, Some(ratio(5, 1)));
+    assert_eq!(actions[0].rows, vec![("kis_ksd:b:r0".to_string(), 0)]);
+}
+
+#[test]
+fn an_action_without_a_factor_cuts_only_where_the_basis_changes() {
+    // Rights issue ex 10-26, price not known: raw 10-21/10-22, migrated history
+    // adjusted through 10-30 for 10-23, then raw prints.
+    let mut bars = series(
+        &[("2026-10-21", 10_000, 1_000), ("2026-10-22", 10_100, 1_000)],
+        BarBasis::Raw,
+    );
+    bars.extend(series(
+        &[("2026-10-23", 9_300, 1_000)],
+        BarBasis::AdjustedThrough(d("2026-10-30")),
+    ));
+    bars.extend(series(
+        &[("2026-10-26", 9_350, 1_000), ("2026-10-27", 9_400, 1_000)],
+        BarBasis::Raw,
+    ));
+    let mut row = Row::new("kis_ksd:rights", "kis_ksd", CorporateActionKind::Rights);
+    row.instrument = KR_ID;
+    row.ex = Some("2026-10-26");
+    row.ratio = Some((1_200_000, 1_000_000));
+    row.knowable = Knowable::At(at("2026-10-01"));
+    let rows = [row.build()];
+    let v = view(KR_ID, MarketId::Kr, &bars, &rows, &as_of("2026-10-27"));
+    assert!(matches!(v.actions[0].status, FactorStatus::Missing { .. }));
+    // The migrated 10-23 bar is already on the new basis: the cut is where the
+    // raw bars before it end (index 2), not on the ex-date (index 3).
+    let at_index: Vec<usize> = v.cuts.iter().map(|c| c.index).collect();
+    assert_eq!(at_index, vec![2]);
+
+    // All history before the ex-date migrated: nothing to cut.
+    let v = view(KR_ID, MarketId::Kr, &bars[2..], &rows, &as_of("2026-10-27"));
+    assert!(v.cuts.is_empty(), "{:?}", v.cuts);
+}
+
+#[test]
+fn a_migrated_source_is_adjusted_through_the_day_it_was_received() {
+    // 214680: halted, history fetched on the re-listing day 09-10 (last bar
+    // 09-09) — it already carries the 1:5 consolidation of 09-10.
+    let dates = [d("2026-09-08"), d("2026-09-09"), d("2026-09-10")];
+    let sources = ["kis_history", "kis_history", "krx_openapi"];
+    let received = [d("2026-09-10"), d("2026-09-10"), d("2026-09-27")];
+    let migrated = |source: &str| Some(source == "kis_history");
+    let basis = assign_basis_received(&dates, &sources, &received, &migrated);
+    assert_eq!(
+        basis,
+        vec![
+            BarBasis::AdjustedThrough(d("2026-09-10")),
+            BarBasis::AdjustedThrough(d("2026-09-10")),
+            BarBasis::Raw,
+        ]
+    );
+    let bars: Vec<SeriesBar> = [(4_800, 0), (4_800, 0), (5_040, 2_902_127)]
+        .iter()
+        .zip(dates.iter().zip(&basis))
+        .map(|((close, volume), (date, basis))| SeriesBar {
+            date: *date,
+            bar: bar(*date, *close, *close, *close, *close, *volume),
+            basis: *basis,
+        })
+        .collect();
+    let mut row = Row::new("kis_ksd:rs", "kis_ksd", CorporateActionKind::ReverseSplit);
+    row.instrument = KR_ID;
+    row.ex = Some("2026-09-10");
+    row.ratio = Some((1, 5));
+    row.knowable = Knowable::At(at("2026-09-01"));
+    let v = view(
+        KR_ID,
+        MarketId::Kr,
+        &bars,
+        &[row.build()],
+        &as_of("2026-09-10"),
+    );
+    assert!(v.bars.iter().all(|b| b.multiplier.is_one()), "applied once");
+    assert!(explain_breaks(&bars, &v).introduced.is_empty());
+}
+
+#[test]
+fn a_limit_move_stays_a_limit_move_after_rebasing() {
+    // +30.00 % exactly (1,000 → 1,300), then a 7:1 split: both bars × 1/7.
+    // 142.8571|43 rounds down, 185.7142|86 up — the view prices' ratio is
+    // 1.30000021, but the series has no break there.
+    let bars = series(
+        &[
+            ("2026-08-12", 1_000, 1_000),
+            ("2026-08-13", 1_300, 1_000),
+            ("2026-08-14", 186, 7_000),
+        ],
+        BarBasis::Raw,
+    );
+    let mut row = Row::new("ca:split", "kis_ksd", CorporateActionKind::Split);
+    row.instrument = KR_ID;
+    row.ex = Some("2026-08-14");
+    row.ratio = Some((7, 1));
+    row.knowable = Knowable::At(at("2026-08-01"));
+    let v = view(
+        KR_ID,
+        MarketId::Kr,
+        &bars,
+        &[row.build()],
+        &as_of("2026-08-14"),
+    );
+    assert_eq!(closes(&v)[..2], [1_428_571, 1_857_143]);
+    assert!(v.cuts.is_empty(), "{:?}", v.cuts);
+    let report = explain_breaks(&bars, &v);
+    assert!(report.introduced.is_empty());
+    assert_eq!(report.explained, vec![2]);
+}
+
+#[test]
+fn a_rights_cum_close_is_the_session_before_the_ex_date() {
+    // No bar on 10-23 (the session before the ex-date): no cum close, no
+    // factor — the last earlier close is not the reference price.
+    let bars = series(
+        &[("2026-10-22", 10_000, 1_000), ("2026-10-26", 9_700, 1_200)],
+        BarBasis::Raw,
+    );
+    let mut row = Row::new("kis_ksd:rights", "kis_ksd", CorporateActionKind::Rights);
+    row.instrument = KR_ID;
+    row.ex = Some("2026-10-26");
+    row.ratio = Some((1_200_000, 1_000_000));
+    row.cash = Some((8_000, 0, "KRW"));
+    row.knowable = Knowable::At(at("2026-10-01"));
+    let calendar = [d("2026-10-22"), d("2026-10-23"), d("2026-10-26")];
+    let v = adjust_series(
+        KR_ID,
+        MarketId::Kr,
+        &bars,
+        &[row.build()],
+        &as_of("2026-10-26"),
+        &calendar,
+        &PricePolicy::back_adjusted(),
+        &ResolveConfig::default(),
+    )
+    .expect("view");
+    assert_eq!(
+        v.actions[0].status,
+        FactorStatus::Missing {
+            reason: "no raw-basis close on the session before the ex-date".to_string()
+        }
+    );
+    assert_eq!(v.cuts.len(), 1);
 }
 
 // ── determinism, layer-1 reading, helpers ──────────────────────────────────

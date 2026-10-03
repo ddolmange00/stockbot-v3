@@ -17,21 +17,40 @@
 |---|---|---|
 | ``dart_ds005`` 무상증자결정 | BONUS_ISSUE | 증자전 보통주 ``bfic_tisstk_ostk`` + 신주 ``nstk_ostk_cnt`` · 신주배정기준일 ``nstk_asstd`` |
 | ``dart_ds005`` 감자결정 | CAPITAL_REDUCTION | 감자전·후 보통주 ``bfcr_tisstk_ostk``·``atcr_tisstk_ostk`` · 감자기준일 ``cr_std`` · 신주상장예정일 ``crsc_nstklstprd``(= 새 기준으로 거래되는 첫 날) |
-| ``dart_ds005`` 유상증자결정 | RIGHTS(``ic_mthn`` 이 주주배정일 때만) | 증자전 보통주 + 신주 — 발행가·기준일은 이 보고서에 없다 |
+| ``dart_ds005`` 유상증자결정 | RIGHTS(``ic_mthn`` 이 주주배정·주주우선공모 계열일 때만 — 제3자배정·일반공모는 권리락이 없어 행 없음 = 가격계수 1) | 증자전 보통주 + 신주 — 발행가·기준일은 이 보고서에 없다(DS005 응답 칸에 없음) |
+| ``dart_ds005`` 유무상증자결정 | RIGHTS(``piic_`` 칸, 위 규칙) + BONUS_ISSUE(``fric_`` 칸, 신주배정기준일) — 한 공시 두 행(``action_id`` 끝 ``:piic``/``:fric``) | 무상 증자전 주식수 = 유상 증자전 + 유상 신주 |
 | ``dart_ds005`` 회사분할결정 | SPINOFF(``ex_sm_r`` 이 인적분할일 때만) | 비율·날짜 없음(존속 분할비율 칸이 없다) |
 | ``dart_ds005`` ``DART_I:주식분할결정``·``주식병합결정``(거래소공시 목록, 세부 API 없음) | 행 없음 | 비율 칸이 없다 — 예탁원 액면교체 행과의 **교차 확인** 재료(:func:`split_filing_crosscheck`) |
-| ``kis_ksd`` 액면교체 | SPLIT / REVERSE_SPLIT | ``inter_bf_face_amt``·``inter_af_face_amt``·``list_dt`` · 기준일 ``record_date`` |
-| ``kis_ksd`` 무상증자·유상증자·자본감소 | 같은 종류 | 날짜만: 기준일 ``record_date``·권리락일 ``right_dt``·상장일 ``list_date``(자본감소 = ``list_dt``) |
+| ``kis_ksd`` 액면교체 | SPLIT / REVERSE_SPLIT | ``inter_bf_face_amt``·``inter_af_face_amt`` · 변경상장일 ``list_dt``(효력일) · 기준일 ``record_date`` |
+| ``kis_ksd`` 무상증자 | BONUS_ISSUE | 증자전 ``tot_issue_stk_qty`` + 신주 ``issue_stk_qty`` · 권리락일 ``right_dt`` · 기준일 ``record_date`` |
+| ``kis_ksd`` 유상증자 | RIGHTS | 확정발행가 ``fix_price``(원, "0" = 미확정 → 금액 없음) · 권리락일 ``right_dt`` · 기준일 — 비율 없음(신주 수가 최종 발행 수일 수 있다) |
+| ``kis_ksd`` 자본감소 | CAPITAL_REDUCTION | 상장일 ``list_dt``(효력일) · 기준일 — 비율 없음(감자율은 반올림된 주주 1주당 배수) |
+| ``kis_ksd`` 합병·분할(회사분할·분할합병) | SPINOFF | 변경상장일 ``list_dt`` · 기준일 — 비율 없음(재상장 기준가는 시초가 결정) |
 | ``kis_us_rights`` | DIVIDEND · DELIST | ``ca_title``·``div_lock_dt``(배당락)·``record_dt``·``pay_dt``·``delist_dt`` · 공표 ``anno_dt`` |
 | ``massive_ca``(``/stocks/v1/splits``·``/stocks/v1/dividends``) | SPLIT / REVERSE_SPLIT · BONUS_ISSUE(``stock_dividend``) · DIVIDEND | ``split_from``·``split_to``·``execution_date``·``adjustment_type`` · ``cash_amount``·``currency``·``ex_dividend_date``·``record_date``·``pay_date`` |
 
 **예탁원(KSD) 응답 칸**: 이름은 KIS 공식 저장소 ``examples_llm/domestic_stock/ksdinfo_*/chk_ksdinfo_*.py`` 의
-``COLUMN_MAPPING``(2026-10-03 확인 — 무상 ``record_date``·``sht_cd``·``fix_rate``(확정배정율)·``right_dt``(권리락일)·
-``list_date``, 감자 ``reduce_cap_rate``(감자배정율)·``list_dt``, 액면교체 ``inter_bf_face_amt``·``inter_af_face_amt``·
-``list_dt``·``record_date``)과 같다. 그러나 **값의 표기·배정율 단위(배수/퍼센트)는 공식 문서에 없고**(``NUMERIC_COLUMNS = []``)
-lake 에 커밋된 ``kis_ksd`` 행도 0건(2026-10-03 — 수집 job 미실행)이라 실측 전이다. 그래서 배정율·감자율은 비율로 쓰지
-않고(날짜만, 비율은 DART 가 준다) KSD 에서 온 행은 ``DEGRADED`` 다. 칸이 없으면 행을 만들지 않고 사유로 센다. KIS 해외
-권리의 분할 공지는 비율이 없어 SPLIT 원장 행이 될 수 없다(사유로 센다).
+``COLUMN_MAPPING`` 과 같다. 값의 표기·단위는 공식 문서에 없어(``NUMERIC_COLUMNS = []``) **2026-10-03 실 lake 의
+``kis_ksd`` 1,070행(2023-08~ 백필 포함)을 같은 사건의 DART DS005 세부와 짝지어 확정했다**(DAT-13c):
+
+* 날짜: 기준일·권리락일 = ``YYYYMMDD``, 상장일(``list_dt``·``list_date``) = ``YYYY/MM/DD``. 무상 기준일 = DART
+  ``nstk_asstd`` 155/155, 자본감소 상장일 = DART ``crsc_nstklstprd`` 152/154(기준일은 144/154 — 회생 감자는 DART
+  감자기준일과 다르다).
+* 무상 주식수 = 발행사 단위(증자전 총수·신주 수, DART 와 152/155·154/155 일치). ``fix_rate`` = 1주당 배정 %(149/155 가
+  DART 1주당 배정 × 100 과 같고 나머지는 소수 둘째 자리 반올림).
+* 유상 ``fix_price`` = 확정발행가(원). ``issue_stk_qty`` 는 받은 시점에 따라 배정 수 또는 최종 발행 수(14/157 이 DART
+  배정 수와 다르다) → 비율로 쓰지 않는다. ``fix_rate`` = 우리사주·자기주식을 뺀 1주당 배정 %(발행사 단위와 45/157 이 1 %
+  넘게 다르다).
+* 감자 ``reduce_cap_rate`` = ``comp_way``(곱하기/나누기)로 읽는 주주 1주당 배수, 소수 둘째 자리 반올림(15:1 → 0.07) ·
+  차등·특정주식 감자는 일반 주주 몫 → 발행사 단위 비율과 30/154 가 1 % 넘게 다르다 → 비율로 쓰지 않는다.
+
+그래서 예탁원 행의 품질은 원천 이벤트의 것을 잇는다(이전 판의 일괄 ``DEGRADED`` = "칸 의미 실측 전" 해제). 칸이 없으면 행을
+만들지 않고 사유로 센다. KIS 해외 권리의 분할 공지는 비율이 없어 SPLIT 원장 행이 될 수 없다(사유로 센다).
+
+유상증자 발행가의 시점(PIT): 거래소의 권리락 기준가는 그날 알려진 (예정)발행가로 정하지만 예정발행가를 주는 원천이 아직
+없다(DS005 에 발행가 칸이 없고 예탁원 ``fix_price`` 는 확정 전 "0"). 그래서 확정발행가가 알려지기 전의 시점에서 그 권리락은
+발행가 없음(MISSING — 시리즈를 자른다)이고, 확정발행가를 받은 뒤의 시점부터 그 값으로 계수가 생긴다(예탁원 행은 내용이
+바뀌면 새 원천 사건 — 같은 원천 안 최신이 이긴다).
 
 시각: 원천 이벤트의 공개 시각을 그대로 잇는다 — DART = 접수일(``NEXT_SESSION``), KSD = 처음 받은 순간(``EXACT``), KIS 해외
 권리 = 공표일 ``anno_dt``(``NEXT_SESSION``), Massive = 분할은 받은 순간(``EXACT`` — 공표 시각을 주지 않는다), 배당은
@@ -94,7 +113,7 @@ CORPORATE_ACTION_COLUMNS = (
 
 MASSIVE_SOURCE_ID = "massive_ca"
 #: 이 정규화기의 판 — 같은 원천 이벤트를 다르게 읽게 되는 변경마다 올린다(commit job 이 계보에 남긴다).
-NORMALIZER_VERSION = "ca-normalize.2026-10-03.2"
+NORMALIZER_VERSION = "ca-normalize.2026-10-03.3"
 #: DART 거래소공시(``pblntf_ty=I``) 목록에서 온 주식분할·병합 결정 — 세부 API 가 없어 비율이 없다.
 DART_SPLIT_FILING_PREFIX = "DART_I:"
 #: 행 사이 비교에서 빼는 칸(행 식별·계보) — 나머지가 같으면 같은 원장 행이다.
@@ -125,7 +144,12 @@ def parse_count(value: Any) -> int | None:
 
 
 def parse_day(value: Any) -> str | None:
-    """``"2026년 10월 30일"`` · ``"20261030"`` · ``"2026-10-30"`` → ISO. 그 밖·``"-"`` = None."""
+    """``"2026년 10월 30일"`` · ``"20261030"`` · ``"2026-10-30"`` · ``"2026/10/30"`` → ISO. 그 밖·``"-"`` = None.
+
+    ``YYYY/MM/DD`` = 예탁원 상장일 칸(``list_dt``·``list_date`` — 2026-10-03 실 lake 1,070행: 기준일·권리락일은
+    ``YYYYMMDD``, 상장일만 ``YYYY/MM/DD``). 이 형식을 못 읽어 예탁원 액면교체·자본감소 행이 효력일 없이 원장에 들어갔다
+    (DAT-13c — 그 단절 189건이 설명되지 않은 이유).
+    """
     text = str(value if value is not None else "").strip()
     if not text or text == "-":
         return None
@@ -137,6 +161,8 @@ def parse_day(value: Any) -> str | None:
             return date(int(text[:4]), int(text[4:6]), int(text[6:])).isoformat()
         if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
             return date.fromisoformat(text).isoformat()
+        if re.fullmatch(r"\d{4}/\d{2}/\d{2}", text):
+            return date(int(text[:4]), int(text[5:7]), int(text[8:])).isoformat()
     except ValueError:
         return None
     return None
@@ -263,11 +289,70 @@ def _event_base(event: Mapping[str, Any]) -> dict[str, Any]:
 
 #: 가격 기준을 바꾸지만 이 판이 행으로 만들지 않는 DS005 종류 → 사유(행 없음 = 그 자리 단절은 그대로 남는다).
 _DART_NOT_BUILT = {
-    "pifricDecsn": "유무상증자 — 유상·무상 결합 권리락 산식(발행가 필요)을 이 판이 만들지 않는다",
     "cmpMgDecsn": "합병 — 존속회사 가격 기준 무변경(피합병 전환은 계좌층·상폐 평가 소유)",
     "cmpDvmgDecsn": "분할합병 — 존속 분할비율 칸이 없다",
     "stkExtrDecsn": "주식교환·이전 — 완전자회사 전환은 계좌층·상폐 평가 소유",
 }
+
+
+#: 유상증자 증자방식(DS005 ``ic_mthn``) 중 권리락이 있는 것 — 기존 주주에게 신주인수권을 주는 방식. 2026-10-03 실 lake
+#: PRESENT 1,335건의 값: 제3자배정증자 1,110 · 주주배정후 실권주 일반공모 151 · 일반공모증자 50 · 주주배정증자 15 ·
+#: 주주우선공모증자 9. 예탁원 유상증자 일정(권리락일이 있는 행만 싣는다 — 184행 전부 ``right_dt`` 있음)과 짝지은 157건이 모두
+#: 이 계열이었다.
+_RIGHTS_METHODS = ("주주배정", "주주우선")
+#: 권리락이 없는 방식 — 기준가가 바뀌지 않는다(가격계수 1). 원장 행을 만들지 않는다: 행이 없으면 시리즈를 자르지 않는다.
+_NO_RIGHTS_METHODS = ("제3자배정", "일반공모")
+
+
+def _rights_method(method: str) -> bool | None:
+    """증자방식 → 권리락 있음(True)·없음(False)·모름(None). ``주주배정후 실권주 일반공모`` 는 주주배정이다(앞이 이긴다)."""
+    text = re.sub(r"\s", "", method)
+    if any(word in text for word in _RIGHTS_METHODS):
+        return True
+    if any(word in text for word in _NO_RIGHTS_METHODS):
+        return False
+    return None
+
+
+def _dart_rights(
+    d: Mapping[str, Any], prefix: str, base: Mapping[str, Any], kind: str, out: NormalizedActions
+) -> dict[str, Any] | None:
+    """유상증자(``piicDecsn`` 또는 ``pifricDecsn`` 의 ``piic_`` 칸) → RIGHTS 행. 발행가·기준일은 DS005 세부에 없다(2026-10-03
+    실 lake PRESENT 1,335건의 세부 칸 = 신주 종류·수, 액면, 증자전 발행주식총수, 자금조달 목적, 증자방식, 공매도 — 발행가·
+    신주배정기준일 칸이 하나도 없다) → 발행가·권리락일은 예탁원 행이 준다."""
+    method = str(d.get(f"{prefix}ic_mthn") or "")
+    rights = _rights_method(method)
+    if rights is False:
+        out.skipped[
+            f"dart_ds005:{kind}: 제3자배정·일반공모 — 권리락 없음(가격계수 1, 행 없음 = 시리즈를 자르지 않는다)"
+        ] += 1
+        return None
+    if rights is None:
+        out.skipped[f"dart_ds005:{kind}: 모르는 증자방식 {method!r} — 행 없음"] += 1
+        return None
+    before = parse_count(d.get(f"{prefix}bfic_tisstk_ostk"))
+    new = parse_count(d.get(f"{prefix}nstk_ostk_cnt"))
+    if not before or not new:
+        out.skipped[f"dart_ds005:{kind}: 주주배정인데 보통주 증자전·신주 수 없음"] += 1
+        return None
+    return corporate_action_row(**base, action_kind="RIGHTS", ratio=_ratio(before + new, before))
+
+
+def _dart_bonus(
+    d: Mapping[str, Any], prefix: str, base: Mapping[str, Any], kind: str, out: NormalizedActions
+) -> dict[str, Any] | None:
+    """무상증자(``fricDecsn`` 또는 ``pifricDecsn`` 의 ``fric_`` 칸) → BONUS_ISSUE 행(발행사 단위 주식수 · 신주배정기준일)."""
+    before = parse_count(d.get(f"{prefix}bfic_tisstk_ostk"))
+    new = parse_count(d.get(f"{prefix}nstk_ostk_cnt"))
+    if not before or not new:
+        out.skipped[f"dart_ds005:{kind}: 보통주 증자전·신주 수 없음"] += 1
+        return None
+    return corporate_action_row(
+        **base,
+        action_kind="BONUS_ISSUE",
+        record_date=parse_day(d.get(f"{prefix}nstk_asstd")),
+        ratio=_ratio(before + new, before),
+    )
 
 
 def _dart(event: Mapping[str, Any], payload: Mapping[str, Any], out: NormalizedActions) -> None:
@@ -281,7 +366,7 @@ def _dart(event: Mapping[str, Any], payload: Mapping[str, Any], out: NormalizedA
     if kind in _DART_NOT_BUILT:
         out.skipped[f"dart_ds005:{kind}: {_DART_NOT_BUILT[kind]}"] += 1
         return
-    if kind not in {"fricDecsn", "crDecsn", "piicDecsn", "cmpDvDecsn"}:
+    if kind not in {"fricDecsn", "crDecsn", "piicDecsn", "pifricDecsn", "cmpDvDecsn"}:
         out.skipped[f"dart_ds005:{kind}: 가격 기준을 바꾸는 기업행위 아님"] += 1
         return
     if payload.get("detail_status") != "PRESENT":
@@ -293,17 +378,20 @@ def _dart(event: Mapping[str, Any], payload: Mapping[str, Any], out: NormalizedA
         return
     d = details[0]
     base = _event_base(event)
+    if kind == "pifricDecsn":
+        # 유무상증자 = 두 사건(유상 권리락 · 무상 권리락, 기준일이 보통 다르다). 무상의 증자전 주식수는 유상 신주를 포함한다
+        # (2026-10-03 실 lake 35건: fric_bfic = piic_bfic + piic_nstk) — 각자 자기 기준으로 행을 만든다. 한 공시에서 두 행이라
+        # ``action_id`` 에 부분 표지를 붙인다(논리 사실 = action_id × record_kind).
+        for part, build in (("piic", _dart_rights), ("fric", _dart_bonus)):
+            part_base = {**base, "action_id": f"{base['action_id']}:{part}"}
+            row = build(d, f"{part}_", part_base, f"pifricDecsn.{part}", out)
+            if row is not None:
+                out.rows.append(row)
+        return
     if kind == "fricDecsn":
-        before, new = parse_count(d.get("bfic_tisstk_ostk")), parse_count(d.get("nstk_ostk_cnt"))
-        if not before or not new:
-            out.skipped["dart_ds005:fricDecsn: 보통주 증자전·신주 수 없음"] += 1
+        row = _dart_bonus(d, "", base, kind, out)
+        if row is None:
             return
-        row = corporate_action_row(
-            **base,
-            action_kind="BONUS_ISSUE",
-            record_date=parse_day(d.get("nstk_asstd")),
-            ratio=_ratio(before + new, before),
-        )
     elif kind == "crDecsn":
         method = str(d.get("cr_mth") or "")
         if "유상" in method:
@@ -324,14 +412,9 @@ def _dart(event: Mapping[str, Any], payload: Mapping[str, Any], out: NormalizedA
             ratio=_ratio(after, before),
         )
     elif kind == "piicDecsn":
-        if "주주배정" not in str(d.get("ic_mthn") or ""):
-            out.skipped["dart_ds005:piicDecsn: 주주배정 아님 — 기준가 변동 없음"] += 1
+        row = _dart_rights(d, "", base, kind, out)
+        if row is None:
             return
-        before, new = parse_count(d.get("bfic_tisstk_ostk")), parse_count(d.get("nstk_ostk_cnt"))
-        if not before or not new:
-            out.skipped["dart_ds005:piicDecsn: 보통주 증자전·신주 수 없음"] += 1
-            return
-        row = corporate_action_row(**base, action_kind="RIGHTS", ratio=_ratio(before + new, before))
     else:  # cmpDvDecsn
         form = str(d.get("ex_sm_r") or "")
         if "인적" not in form:
@@ -345,9 +428,11 @@ def _dart(event: Mapping[str, Any], payload: Mapping[str, Any], out: NormalizedA
 
 
 def _ksd(event: Mapping[str, Any], payload: Mapping[str, Any], out: NormalizedActions) -> None:
+    """예탁원 일정 행 → RAW_EVENT. 칸의 뜻은 2026-10-03 실 lake(``kis_ksd`` 1,070행, 백필 포함)를 같은 사건의 DART DS005
+    세부와 짝지어 확정했다(DAT-13c — 모듈 설명 표). 쓰는 칸이 실측으로 확정됐으므로 행 품질은 원천 이벤트의 것을 잇는다."""
     kind = payload.get("type")
     r = payload.get("row") or {}
-    base = {**_event_base(event), "quality": "DEGRADED"}  # 칸 의미 실측 전
+    base = _event_base(event)
     if kind == "rev-split":
         bf, af = (
             parse_decimal(r.get("inter_bf_face_amt")),
@@ -363,17 +448,70 @@ def _ksd(event: Mapping[str, Any], payload: Mapping[str, Any], out: NormalizedAc
             record_date=parse_day(r.get("record_date")),
             ratio=_ratio(bf, af),
         )
+        if row["ex_date"] is None:
+            out.skipped["kis_ksd:rev-split: 변경상장일(list_dt) 아직 없음 — 효력일 없는 행"] += 1
     elif kind in {"bonus-issue", "paidin-capin", "cap-dcrs"}:
-        record, right = parse_day(r.get("record_date")), parse_day(r.get("right_dt"))
+        record = parse_day(r.get("record_date"))
+        ratio: tuple[int, int] | None = None
+        cash: tuple[int, int, str] | None = None
         if kind == "cap-dcrs":
-            # 공식 칸 이름: 자본감소의 상장일은 ``list_dt``(무상·유상은 ``list_date``) — chk_ksdinfo_cap_dcrs.
+            # 상장일 = ``list_dt``(``YYYY/MM/DD``) = 감자 뒤 새 기준으로 거래되는 첫 날(DART ``crsc_nstklstprd`` 와 152/154 일치).
+            # 감자율 ``reduce_cap_rate`` 는 주주 1주당 배수(``comp_way`` 곱하기/나누기)를 소수 둘째 자리로 반올림한 값
+            # (15:1 → 0.07)이고 차등·특정주식 감자에서는 일반 주주 몫이다 — 발행사 단위 비율이 아니어서 비율로 쓰지 않는다.
             action_kind, ex = "CAPITAL_REDUCTION", parse_day(r.get("list_dt"))
+            if parse_decimal(r.get("reduce_cap_rate")) == 1:
+                # 주주 1주당 배수 1 = 일반 주주 주식수 무변경: 액면감액 무상감자(DART 감자 전·후 주식수가 같다 — 실 lake 14건)
+                # 또는 특정 주식만의 감자(국일제지·시큐레터 — 발행사 단위 변동은 DART 감자결정 행이 준다). 비율 없는 행을
+                # 남기면 가격 기준이 그대로인 자리를 계수 없음으로 자른다.
+                out.skipped["kis_ksd:cap-dcrs: 감자율 1(일반 주주 주식수 무변경) — 행 없음"] += 1
+                return
+        elif kind == "bonus-issue":
+            # ``tot_issue_stk_qty`` = 증자전 발행주식총수, ``issue_stk_qty`` = 신주 수(DART ``bfic_tisstk_ostk``·
+            # ``nstk_ostk_cnt`` 와 152/155·154/155 일치), ``fix_rate`` = 1주당 배정 %(DART 1주당 배정 × 100, 소수 둘째
+            # 자리). 권리락 기준가는 발행사 단위 주식수를 따른다(실 lake 상·하한가 봉 6건 — 1주당 배정으로는 4건).
+            action_kind, ex = "BONUS_ISSUE", parse_day(r.get("right_dt"))
+            before, new = (
+                parse_count(r.get("tot_issue_stk_qty")),
+                parse_count(r.get("issue_stk_qty")),
+            )
+            if before and new:
+                ratio = _ratio(before + new, before)
+            else:
+                out.skipped["kis_ksd:bonus-issue: 증자전·신주 수 없음 — 날짜만"] += 1
         else:
-            action_kind, ex = ("BONUS_ISSUE" if kind == "bonus-issue" else "RIGHTS"), right
+            # 권리락일 ``right_dt`` · 확정발행가 ``fix_price``(원, 확정 전 "0"). 신주 수 ``issue_stk_qty`` 는 비율로 쓰지 않는다:
+            # 청약·실권 뒤 받은 행은 최종 발행 수다(형지I&C 2025 = 8,739,402 ↔ 배정 28,500,000 — 그날 상한가가 맞는 쪽은 배정
+            # 수). 비율은 DART 유상증자결정(배정 기준 신주 수)이 준다.
+            action_kind, ex = "RIGHTS", parse_day(r.get("right_dt"))
+            price = parse_decimal(r.get("fix_price"))
+            exact = _cash(price) if price is not None else None
+            if exact is not None:
+                cash = (exact[0], exact[1], "KRW")
+            else:
+                out.skipped["kis_ksd:paidin-capin: 확정발행가 없음(0) — 발행가 없는 행"] += 1
         if record is None and ex is None:
             out.skipped[f"kis_ksd:{kind}: 날짜 칸 없음"] += 1
             return
-        row = corporate_action_row(**base, action_kind=action_kind, ex_date=ex, record_date=record)
+        row = corporate_action_row(
+            **base, action_kind=action_kind, ex_date=ex, record_date=record, ratio=ratio, cash=cash
+        )
+    elif kind == "merger-split":
+        # 합병·분할 일정. ``sht_cd`` = 존속(재상장) 회사 · ``list_dt`` = 변경상장일(거래정지 ``td_stop_dt`` 뒤 새 기준 첫 날).
+        # 회사분할·분할합병 = 존속회사 주주가 신설·상대 회사 주식을 받는다 → 존속회사 가격 기준이 바뀐다(SPINOFF). 재상장
+        # 기준가는 시초가 결정(가치 비율 칸 없음 — ``merge_rate`` 는 받는 주식 수 비율이지 존속 가치 비율이 아니다:
+        # 삼양홀딩스 2025-11-24 0.96 ↔ 종가 비 0.60) → 비율 없는 행 = 계수 없음(UNSUPPORTED)으로 그 자리를 정직하게 자른다.
+        # 흡수합병의 존속회사는 기준가가 그대로다(행 없음).
+        merge_type = re.sub(r"\s", "", str(r.get("merge_type") or ""))
+        if merge_type not in {"회사분할", "분할합병"}:
+            out.skipped[
+                f"kis_ksd:merger-split:{merge_type or '?'}: 존속회사 가격 기준 무변경 — 행 없음"
+            ] += 1
+            return
+        ex, record = parse_day(r.get("list_dt")), parse_day(r.get("record_date"))
+        if ex is None and record is None:
+            out.skipped["kis_ksd:merger-split: 날짜 칸 없음"] += 1
+            return
+        row = corporate_action_row(**base, action_kind="SPINOFF", ex_date=ex, record_date=record)
     else:
         out.skipped[f"kis_ksd:{kind}: 가격 기준 원장 대상 아님(이번 범위)"] += 1
         return
@@ -568,8 +706,12 @@ def merge_actions(
     """커밋된 행(파티션 → 행) + 이번 정규화 행 → 바뀐 파티션의 다음 스냅샷.
 
     * 같은 논리 사실의 최신 revision 과 내용(계보 칸 밖 전부)이 같으면 그대로(재관측).
-    * 다르면 다음 revision(``supersedes`` = 직전 행 id) — **직전 행과 같은 파티션**에 둔다(계보 검사는 파티션 안에서
-      한다). 커밋된 행은 고치지 않는다.
+    * 다르면 다음 revision(``supersedes`` = 직전 행 id) — **그 행 자신의 계약 파티션**(``partition_of``)에 둔다. 직전
+      행과 다른 해일 수 있다: 효력일이 없던 행(알게 된 날의 해)을 효력일을 읽게 된 판이 다시 쓰면 효력일의 해다
+      (DAT-13c 실측 — 예탁원 상장일 ``YYYY/MM/DD`` 를 읽게 되자 2026 파티션 행의 다음 판이 2024 효력일을 가졌고, 계약
+      `validate_partition` 이 직전 행 파티션 커밋을 거부했다). lake 커밋은 ``supersedes`` 대상을 데이터셋의 **모든**
+      파티션 이력에서 증명하고(`stock_lake::commit::verify_supersedes_history`), 2층은 시장의 모든 해를 읽어 대체된
+      행을 뺀다 — 파티션을 건너는 계보가 맞다. 커밋된 행은 고치지 않는다.
     * 처음 보는 사실은 ``partition_of(row)`` 의 파티션에 revision 0 으로.
     """
     out = MergedActions()
@@ -596,7 +738,7 @@ def merge_actions(
             out.unchanged += 1
             continue
         else:
-            partition, previous = held
+            previous = held[1]
             revision = int(previous["revision"]) + 1
             row = {
                 **candidate,
@@ -604,6 +746,7 @@ def merge_actions(
                 "supersedes": previous["action_row_id"],
                 "action_row_id": f"{candidate['action_id']}:{candidate['action_kind']}:r{revision}",
             }
+            partition = partition_of(row)
             out.revised.append(row["action_row_id"])
         out.added.setdefault(partition, []).append(row)
         latest[key] = (partition, row)
