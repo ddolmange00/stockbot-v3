@@ -181,3 +181,21 @@ def test_ksd_lending_rank_and_history(tmp_path):
     assert any(
         "KR7999990009 단축코드 불명" in line for line in lines
     )  # ISIN 가운데로 추측하지 않는다
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b"<response><header><resultCode>3</resultCode><resultMsg>NODATA_ERROR</resultMsg></header></response>",
+        b'{"response": {"header": {"resultCode": "03", "resultMsg": "NODATA_ERROR"}, "body": {}}}',
+    ],
+)
+def test_nodata_result_is_an_empty_answer_not_an_error(body):
+    # data.go.kr 03 = NODATA (holiday / not yet published); the KSD gateway sends it as "3" (2026-10-04 first run).
+    from stockbot_io.providers.kr import datagokr
+    from stockbot_io.providers.public_http import Fetched
+
+    fetched = Fetched(url_label="apis.data.go.kr/B552481/SlbSvc/getSlbStockRank", status=200,
+                      received_ns=0, sha256="0" * 64, size=len(body),
+                      last_modified_ns=None, headers={}, body=body)
+    assert datagokr.parse(fetched, "ksd:getSlbStockRank") == ([], 0)

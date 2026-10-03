@@ -23,6 +23,9 @@ from ..base import ProviderError
 from ..public_http import Fetched, PublicHttp, url_label
 
 OK_CODES = frozenset({"00", "0", "000", "INFO-000"})
+#: data.go.kr 표준 03 = NODATA_ERROR(조건에 맞는 행 없음 — 휴장일·미게시일). KSD 게이트웨이는 앞 0 없이 "3" 으로 준다.
+#: 오류가 아니라 빈 결과다: 호출자가 "행 없음" 사유를 남긴다.
+NODATA_CODES = frozenset({"03", "3", "NODATA_ERROR"})
 #: 게이트웨이 오류 코드 → 행동할 수 있는 사유.
 HINTS = {
     "SERVICE_KEY_IS_NOT_REGISTERED_ERROR": "서비스키 미등록 — 이 데이터셋의 활용신청 승인 전이거나 키 문자열이 다르다",
@@ -81,6 +84,8 @@ def parse(fetched: Fetched, where: str) -> tuple[list[dict[str, Any]], int | Non
             if isinstance(header, Mapping)
             else ""
         )
+        if code in NODATA_CODES:
+            return [], 0
         if code and code not in OK_CODES:
             raise ProviderError(f"{where}: resultCode={code} {HINTS.get(code, '')}".strip())
         payload = response.get("body", {}) if isinstance(response, Mapping) else {}
@@ -98,6 +103,8 @@ def parse(fetched: Fetched, where: str) -> tuple[list[dict[str, Any]], int | Non
         except ET.ParseError:
             raise ProviderError(f"{where}: XML 해석 실패") from None
         code, _message, items, total = _xml_items(root)
+        if code in NODATA_CODES:
+            return [], 0
         if code and code not in OK_CODES:
             raise ProviderError(f"{where}: {code} {HINTS.get(code, '')}".strip())
         return items, total
