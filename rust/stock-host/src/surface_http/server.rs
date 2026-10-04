@@ -17,8 +17,8 @@
 //! | `GET /api/v1/briefing/reports` | `ui.session_report_index.v1` |
 //! | `GET /api/v1/briefing/report?date=&kind=[&sequence=]` | `ui.session_report.v1` (default = the last sequence); built on request or ahead by the importer, the last eight kept ([`super::materializer::ReportCache`]) |
 //! | `GET /api/v1/briefing/report/facts?date=&kind=[&sequence=]&section=&label=[&offset=0][&limit=50]` | `ui.session_report_facts.v1`, `limit` 1–200 |
-//! | `GET /api/v1/runtime/auto?market=KR\|US` | `ui.runtime_auto.v1` (plan/UI.md §16, `source.kind = RUNTIME`) |
-//! | `GET /api/v1/runtime/account?market=KR\|US` | `ui.runtime_account.v1` |
+//! | `GET /api/v1/runtime/auto?market=KR\|US[&account=]` | `ui.runtime_auto.v1` (plan/UI.md §16, `source.kind = RUNTIME`); the market's Shadow account, or with `account=` that account read on request (unknown `404`) |
+//! | `GET /api/v1/runtime/account?market=KR\|US[&account=]` | `ui.runtime_account.v1` (same `account=` rule) |
 //! | `GET /api/v1/runtime/system` | `ui.runtime_health.v1` |
 //! | `GET /api/v1/runtime/lane?market=&lane=[&offset=0][&limit=50]` | `ui.runtime_lane.v1`, read on request |
 //! | `GET /api/v1/runtime/candidate?id=` | `ui.runtime_candidate.v1`, read on request |
@@ -508,11 +508,35 @@ fn market_model(query: QueryPairs, pick: fn(&str) -> Option<Model>) -> Result<Mo
         .ok_or_else(|| Refusal::unprocessable("INVALID_MARKET", "market must be KR or US"))
 }
 
+/// Whether the request names an account (`account=`): the market model of
+/// that account is read on request instead of the published default.
+fn names_account(query: &QueryPairs) -> bool {
+    matches!(query, Ok(Query(pairs)) if pairs.iter().any(|(name, _)| name == "account"))
+}
+
 async fn runtime_auto(
     State(state): State<AppState>,
     query: QueryPairs,
     headers: HeaderMap,
 ) -> Response {
+    if names_account(&query) {
+        return runtime_read(
+            state,
+            query,
+            headers,
+            runtime::RUNTIME_AUTO,
+            |config, names, pairs, now| {
+                runtime::auto_named(
+                    config,
+                    names,
+                    last(pairs, "market"),
+                    last(pairs, "account"),
+                    now,
+                )
+            },
+        )
+        .await;
+    }
     match market_model(query, Model::runtime_auto) {
         Ok(model) => respond(&state.store.model(model), &headers),
         Err(refusal) => refusal.response(),
@@ -524,6 +548,24 @@ async fn runtime_account(
     query: QueryPairs,
     headers: HeaderMap,
 ) -> Response {
+    if names_account(&query) {
+        return runtime_read(
+            state,
+            query,
+            headers,
+            runtime::RUNTIME_ACCOUNT,
+            |config, names, pairs, now| {
+                runtime::account_named(
+                    config,
+                    names,
+                    last(pairs, "market"),
+                    last(pairs, "account"),
+                    now,
+                )
+            },
+        )
+        .await;
+    }
     match market_model(query, Model::runtime_account) {
         Ok(model) => respond(&state.store.model(model), &headers),
         Err(refusal) => refusal.response(),

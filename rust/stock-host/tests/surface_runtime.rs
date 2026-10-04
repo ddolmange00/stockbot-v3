@@ -1249,6 +1249,233 @@ fn request_time_reads_refuse_what_the_contract_does_not_name() {
     assert_eq!(data["rows"][0]["instrument_id"], "US:AAPL");
 }
 
+// ── several accounts in one market (모의투자 tab, U6) ──────────────────────
+
+const PAPER_ACCOUNT: &str = "KR-PAPER-1";
+
+/// A second deployment holding one KR account whose runner heartbeat states
+/// `mode`. The schema's CHECK does not admit `PAPER` yet (the paper venue is
+/// another session's work), so the row is planted with the CHECK off — the
+/// adapter must read whatever string the column holds.
+fn paper_deployment(mode: &str) -> World {
+    let mut paper = World::new();
+    paper.initialize(&stock_execution::AccountKey::new(PAPER_ACCOUNT, MarketId::Kr).unwrap());
+    drop(paper.execd.take());
+    drop(paper.runtime.take());
+    let conn = paper.db(stock_runtime::lifecycle::ServiceKind::Runtime);
+    conn.pragma_update(None, "ignore_check_constraints", true)
+        .unwrap();
+    conn.execute(
+        "INSERT INTO runtime_heartbeat (writer, pid, sequence, execution_mode, sent_at_ns, phase)
+         VALUES ('STOCK_RUNTIME', 4201, 1, ?1, ?2, 'READY')",
+        rusqlite::params![mode, BASE_NS],
+    )
+    .unwrap();
+    paper
+}
+
+fn venue_of<'v>(data: &'v Value, account: &str) -> &'v Value {
+    data["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["account_id"] == account)
+        .unwrap_or_else(|| panic!("{account} not in {}", data["accounts"]))
+}
+
+/// Two accounts in KR (the Shadow deployment's and a paper deployment's):
+/// no request fails, the default stays the Shadow account with the same book
+/// as when it was alone, `account=` reads only the named account, and an
+/// unknown account is not found.
+#[test]
+fn a_second_account_in_a_market_leaves_the_shadow_default_and_is_named_by_account() {
+    let fx = fixture();
+    let names = &fx.names;
+    let alone = RuntimeRead::poll(&fx.config, NOW_US);
+    let alone_auto = runtime::auto(&alone, "KR", names);
+    let alone_account = runtime::account(&alone, "KR", names);
+    assert_eq!(alone_auto.data["account_id"], ACCOUNT_KR);
+    let shadow = venue_of(&alone_auto.data, ACCOUNT_KR);
+    assert_eq!(shadow["venue_kind"], "SHADOW");
+    assert_eq!(shadow["execution_mode"], "SHADOW");
+    assert_eq!(alone_auto.data["broker"], Value::Null);
+
+    let paper = paper_deployment("PAPER");
+    let mut config = fx.config.clone();
+    config.state_dirs.push(paper.dir.0.clone());
+    let read = RuntimeRead::poll(&config, NOW_US);
+
+    // Default: the Shadow account, READY, the same book; both accounts listed.
+    let auto = runtime::auto(&read, "KR", names);
+    assert_eq!(
+        auto.data["runtime_source"]["status"], "READY",
+        "{}",
+        auto.data["runtime_source"]
+    );
+    assert_eq!(auto.data["account_id"], ACCOUNT_KR);
+    for key in [
+        "account",
+        "control",
+        "positions",
+        "valuation",
+        "today",
+        "tape",
+    ] {
+        assert_eq!(auto.data[key], alone_auto.data[key], "{key}");
+    }
+    assert_eq!(auto.data["gaps"], alone_auto.data["gaps"]);
+    assert_eq!(auto.data["accounts"].as_array().unwrap().len(), 2);
+    let listed = venue_of(&auto.data, PAPER_ACCOUNT);
+    assert_eq!(listed["venue_kind"], "KIS_PAPER");
+    assert_eq!(listed["execution_mode"], "PAPER");
+    assert_eq!(listed["execution_mode_source"], "RUNTIME_HEARTBEAT");
+    assert_eq!(venue_of(&auto.data, ACCOUNT_KR)["venue_kind"], "SHADOW");
+    let account = runtime::account(&read, "KR", names);
+    assert_eq!(account.data["account_id"], ACCOUNT_KR);
+    for key in [
+        "account",
+        "lots",
+        "orders",
+        "fills",
+        "reservations",
+        "gaps",
+        "combined",
+    ] {
+        assert_eq!(account.data[key], alone_account.data[key], "{key}");
+    }
+    // The US market is untouched by a KR account.
+    assert_eq!(
+        runtime::auto(&read, "US", names).data["account_id"],
+        ACCOUNT_US
+    );
+
+    // account=KR-PAPER-1: that account's rows only, the broker fields declared.
+    let (data, _) =
+        runtime::auto_named(&config, names, Some("KR"), Some(PAPER_ACCOUNT), NOW_US).unwrap();
+    assert_eq!(data["account_id"], PAPER_ACCOUNT);
+    assert_eq!(data["account"]["account_id"], PAPER_ACCOUNT);
+    assert_eq!(
+        data["positions"],
+        json!([]),
+        "the Shadow position is not the paper account's"
+    );
+    assert_eq!(data["runtime_source"]["status"], "READY");
+    assert_eq!(
+        data["broker"],
+        json!({"broker_cash": null, "broker_cash_as_of": null, "broker_order_id": null,
+               "unknown_orders": null, "reconcile_divergence": null})
+    );
+    let gap_fields: Vec<&str> = data["gaps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|g| g["field"].as_str())
+        .collect();
+    for field in [
+        "broker_cash",
+        "broker_cash_as_of",
+        "broker_order_id",
+        "unknown_orders",
+        "reconcile_divergence",
+    ] {
+        assert!(gap_fields.contains(&field), "{field} in {gap_fields:?}");
+    }
+    let (data, _) =
+        runtime::account_named(&config, names, Some("KR"), Some(PAPER_ACCOUNT), NOW_US).unwrap();
+    assert_eq!(data["account"]["account_id"], PAPER_ACCOUNT);
+    assert_eq!(data["account"]["opening"], OPENING.to_string());
+    assert_eq!(data["lots"], json!([]));
+    assert_eq!(data["orders"], json!([]));
+    assert_eq!(data["fills"], json!([]));
+    assert_eq!(data["combined"], Value::Null);
+    assert!(data["combined_blank_reason"].is_string());
+    assert!(
+        !data["gaps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["field"] == "broker_account"),
+        "a paper account is not called a Shadow book"
+    );
+    // account= naming the Shadow account is the default's book, read on request.
+    let (data, _) =
+        runtime::account_named(&config, names, Some("KR"), Some(ACCOUNT_KR), NOW_US).unwrap();
+    assert_eq!(data["lots"], alone_account.data["lots"]);
+
+    // Unknown, other-market and empty accounts.
+    assert!(matches!(
+        runtime::account_named(&config, names, Some("KR"), Some("NOPE"), NOW_US),
+        Err(runtime::Refused::NotFound(_))
+    ));
+    assert!(matches!(
+        runtime::auto_named(&config, names, Some("US"), Some(PAPER_ACCOUNT), NOW_US),
+        Err(runtime::Refused::NotFound(_))
+    ));
+    assert!(matches!(
+        runtime::auto_named(&config, names, Some("KR"), Some(""), NOW_US),
+        Err(runtime::Refused::Invalid("INVALID_ACCOUNT", _))
+    ));
+    drop(paper);
+
+    // A mode string outside the vocabulary is UNKNOWN with the raw string, and
+    // it never becomes the default.
+    let odd = paper_deployment("YOLO");
+    let mut config = fx.config.clone();
+    config.state_dirs.push(odd.dir.0.clone());
+    let read = RuntimeRead::poll(&config, NOW_US);
+    let auto = runtime::auto(&read, "KR", names);
+    assert_eq!(auto.data["account_id"], ACCOUNT_KR);
+    let listed = venue_of(&auto.data, PAPER_ACCOUNT);
+    assert_eq!(listed["venue_kind"], "UNKNOWN");
+    assert_eq!(listed["execution_mode"], "YOLO");
+    assert!(listed["blank_reason"].as_str().unwrap().contains("YOLO"));
+}
+
+/// Two KR accounts in one deployment: the process-wide heartbeat mode is not
+/// pinned on either; the one with SHADOW orders is the default, the other is
+/// UNKNOWN with the reason.
+#[test]
+fn a_heartbeat_mode_is_not_spread_over_two_accounts_of_one_deployment() {
+    let mut fx = fixture();
+    fx.world
+        .initialize(&stock_execution::AccountKey::new("KR-ACCT-2", MarketId::Kr).unwrap());
+    let read = RuntimeRead::poll(&fx.config, NOW_US);
+    let auto = runtime::auto(&read, "KR", &fx.names);
+    assert_eq!(auto.data["account_id"], ACCOUNT_KR);
+    let first = venue_of(&auto.data, ACCOUNT_KR);
+    assert_eq!(
+        (
+            first["venue_kind"].as_str(),
+            first["execution_mode_source"].as_str()
+        ),
+        (Some("SHADOW"), Some("ORDERS"))
+    );
+    let second = venue_of(&auto.data, "KR-ACCT-2");
+    assert_eq!(second["venue_kind"], "UNKNOWN");
+    assert_eq!(second["execution_mode"], Value::Null);
+    assert!(
+        second["blank_reason"]
+            .as_str()
+            .unwrap()
+            .contains("귀속할 수 없고"),
+        "{second}"
+    );
+    // The default model of the market still reads as the Shadow book …
+    assert_eq!(auto.data["broker"], Value::Null);
+    // … and the undetermined account, named, is not presented as one.
+    let (data, _) =
+        runtime::account_named(&fx.config, &fx.names, Some("KR"), Some("KR-ACCT-2"), NOW_US)
+            .unwrap();
+    assert!(data["broker"].is_object(), "{}", data["broker"]);
+    assert!(
+        !data["gaps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["field"] == "broker_account")
+    );
+}
+
 // ── HTTP ────────────────────────────────────────────────────────────────────
 
 async fn get(addr: SocketAddr, path: &str) -> (u16, Value) {
@@ -1309,6 +1536,35 @@ async fn the_server_serves_runner_models_as_runtime_source() {
         let (status, body) = get(addr, &format!("/api/v1/runtime/account?market={market}")).await;
         assert_eq!(status, 200);
         assert_eq!(body["schema"], "ui.runtime_account.v1");
+    }
+    // account= is read on request: the named account, an unknown one 404, an empty one 422.
+    for route in ["auto", "account"] {
+        let (status, body) = get(
+            addr,
+            &format!("/api/v1/runtime/{route}?market=KR&account={ACCOUNT_KR}"),
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["schema"], format!("ui.runtime_{route}.v1"));
+        assert_eq!(body["source"]["kind"], "RUNTIME");
+        assert_eq!(body["data"]["account_id"], ACCOUNT_KR);
+        let (status, body) = get(
+            addr,
+            &format!("/api/v1/runtime/{route}?market=KR&account=NOPE"),
+        )
+        .await;
+        assert_eq!(
+            (status, body["error_code"].as_str()),
+            (404, Some("RUNTIME_NOT_FOUND"))
+        );
+        let (status, _) = get(addr, &format!("/api/v1/runtime/{route}?market=KR&account=")).await;
+        assert_eq!(status, 422);
+        let (status, _) = get(
+            addr,
+            &format!("/api/v1/runtime/{route}?market=JP&account={ACCOUNT_KR}"),
+        )
+        .await;
+        assert_eq!(status, 422);
     }
     let (status, body) = get(addr, "/api/v1/runtime/system").await;
     assert_eq!(

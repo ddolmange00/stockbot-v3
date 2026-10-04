@@ -14,6 +14,18 @@
       "scale": 2
     },
     "account_blank_reason": null,
+    "account_id": "US-ACCT-1",
+    "accounts": [
+      {
+        "account_id": "US-ACCT-1",
+        "blank_reason": null,
+        "execution_mode": "SHADOW",
+        "execution_mode_source": "RUNTIME_HEARTBEAT",
+        "venue_kind": "SHADOW"
+      }
+    ],
+    "broker": null,
+    "broker_blank_reason": "Shadow 가상 장부 — 브로커 계좌·브로커 주문 없음",
     "candidates_blank_reason": null,
     "closed_positions": 0,
     "control": {

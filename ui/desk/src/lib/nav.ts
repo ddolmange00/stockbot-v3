@@ -44,6 +44,7 @@ export const PAGES: readonly PageDef[] = [
       { id: 'us', label: '미장' },
       { id: 'portfolio', label: '포트폴리오' },
       { id: 'review', label: '복기·검증' },
+      { id: 'paper', label: '모의투자' },
     ],
   },
   {

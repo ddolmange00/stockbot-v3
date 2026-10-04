@@ -3,8 +3,8 @@
 //!
 //! | model | route | built |
 //! |---|---|---|
-//! | `ui.runtime_auto.v1` | `/api/v1/runtime/auto?market=` | every importer tick, per market |
-//! | `ui.runtime_account.v1` | `/api/v1/runtime/account?market=` | every tick, per market |
+//! | `ui.runtime_auto.v1` | `/api/v1/runtime/auto?market=[&account=]` | every importer tick, per market; with `account=` on request ([`auto_named`]) |
+//! | `ui.runtime_account.v1` | `/api/v1/runtime/account?market=[&account=]` | every tick, per market; with `account=` on request ([`account_named`]) |
 //! | `ui.runtime_health.v1` | `/api/v1/runtime/system` | every tick |
 //! | `ui.runtime_holding_events.v1` | `/api/v1/runtime/holding-events?market=` | request time ([`holding_events`]) |
 //! | `ui.runtime_lane.v1` · `ui.runtime_candidate.v1` · `ui.runtime_position.v1` · `ui.runtime_no_trade.v1` | request time | [`lane`], [`candidate`], [`position`], [`no_trade`] |
@@ -15,7 +15,9 @@
 //! runner does not persist is a `gaps[]` entry, and a section whose source
 //! could not be read is `null` with its reason (never an empty list or a 0).
 //! Capital is per market: a market model carries that market's account rows
-//! only.
+//! only — by default its Shadow account; `accounts[]` lists every account of
+//! the market with the venue its stored facts state ([`RuntimeRead::venue`]),
+//! and `account=` selects another (e.g. a KIS paper account).
 
 pub mod attribution;
 pub mod display;
@@ -214,6 +216,57 @@ fn read_deployment(state_dir: &std::path::Path, now_ns: i64) -> Deployment {
     }
 }
 
+/// `venue_kind` of a stored `execution_mode`: `SHADOW` the runner's virtual
+/// book, `PAPER` the KIS paper (모의투자) venue, the other `ExecutionMode`
+/// codes as themselves; any other string is `UNKNOWN` (shown with the raw
+/// mode, never read as one of the known kinds).
+pub fn venue_kind(execution_mode: &str) -> &'static str {
+    match execution_mode {
+        "SHADOW" => "SHADOW",
+        "PAPER" => "KIS_PAPER",
+        "REPLAY" => "REPLAY",
+        "LIVE_DRY_RUN" => "LIVE_DRY_RUN",
+        "LIMITED_LIVE" => "LIMITED_LIVE",
+        "PRODUCTION_LIVE" => "PRODUCTION_LIVE",
+        _ => "UNKNOWN",
+    }
+}
+
+/// What an account trades through, as far as the stored facts say
+/// ([`RuntimeRead::venue`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Venue {
+    /// [`venue_kind`] of the mode, or `UNKNOWN`.
+    pub kind: &'static str,
+    /// The stored mode string (`null` when the facts do not settle one).
+    pub execution_mode: Option<String>,
+    /// `ORDERS` (the account's own orders) or `RUNTIME_HEARTBEAT`.
+    pub source: Option<&'static str>,
+    /// Why the kind is `UNKNOWN`.
+    pub reason: Option<String>,
+}
+
+impl Venue {
+    fn stated(mode: &str, source: &'static str) -> Venue {
+        let kind = venue_kind(mode);
+        Venue {
+            kind,
+            execution_mode: Some(mode.to_string()),
+            source: Some(source),
+            reason: (kind == "UNKNOWN").then(|| format!("알 수 없는 실행 모드 '{mode}'")),
+        }
+    }
+
+    fn unknown(reason: String) -> Venue {
+        Venue {
+            kind: "UNKNOWN",
+            execution_mode: None,
+            source: None,
+            reason: Some(reason),
+        }
+    }
+}
+
 /// One poll of every configured deployment.
 #[derive(Debug)]
 pub struct RuntimeRead {
@@ -295,10 +348,10 @@ impl RuntimeRead {
         files
     }
 
-    /// The account of `market` and the deployment holding it, or why not.
-    fn account_of(&self, market: &str) -> Result<(usize, &read::Account), String> {
-        let found: Vec<(usize, &read::Account)> = self
-            .deployments
+    /// Every account of `market` in a readable deployment, with the deployment
+    /// holding it, in deployment then `account_id` order.
+    fn market_accounts(&self, market: &str) -> Vec<(usize, &read::Account)> {
+        self.deployments
             .iter()
             .enumerate()
             .filter_map(|(index, deployment)| deployment.facts.as_ref().map(|facts| (index, facts)))
@@ -309,27 +362,160 @@ impl RuntimeRead {
                     .filter(|a| a.market == market)
                     .map(move |a| (index, a))
             })
-            .collect();
+            .collect()
+    }
+
+    /// What the stored facts say `account` trades through ([`Venue`]).
+    ///
+    /// `execution_accounts` has no mode column, so the evidence is, in order:
+    /// the `execution_mode` of the account's own orders in `execution.sqlite`
+    /// (the newest [`read::ROW_CAP`]), then the deployment's
+    /// `runtime_heartbeat` mode — the latter only when the deployment holds
+    /// no other account of the market (a Shadow boot holds one account per
+    /// market and refuses any mode but `SHADOW`, `shadow_config.rs`), since a
+    /// process-wide mode cannot be pinned on one of two accounts. Mixed or
+    /// contradicting modes, or no evidence, are `UNKNOWN` with the reason —
+    /// never a guess from the account's name.
+    pub fn venue(&self, index: usize, account: &read::Account) -> Venue {
+        let deployment = &self.deployments[index];
+        let mut modes: BTreeSet<&str> = BTreeSet::new();
+        if let Some(exec) = &deployment.exec {
+            for (owner, row) in &exec.orders {
+                if *owner == account.account_id
+                    && let Some(mode) = row.get("execution_mode").and_then(Value::as_str)
+                {
+                    modes.insert(mode);
+                }
+            }
+        }
+        let siblings = deployment.facts.as_ref().map_or(0, |facts| {
+            facts
+                .accounts
+                .iter()
+                .filter(|a| a.market == account.market)
+                .count()
+        });
+        let heartbeat = deployment
+            .facts
+            .as_ref()
+            .and_then(|facts| facts.heartbeat.as_ref())
+            .map(|h| h.execution_mode.as_str());
+        let attributable = heartbeat.filter(|_| siblings == 1);
+        let mut ordered = modes.iter();
+        match (ordered.next(), ordered.next(), attributable) {
+            (Some(_), Some(_), _) => Venue::unknown(format!(
+                "이 계좌 주문의 실행 모드가 섞임 — {}",
+                modes.iter().copied().collect::<Vec<_>>().join(", ")
+            )),
+            (Some(order), None, Some(beat)) if *order != beat => Venue::unknown(format!(
+                "이 계좌 주문의 실행 모드 {order} 와 러너 heartbeat 의 {beat} 가 다름"
+            )),
+            (Some(order), None, _) => Venue::stated(order, "ORDERS"),
+            (None, _, Some(beat)) => Venue::stated(beat, "RUNTIME_HEARTBEAT"),
+            (None, _, None) => Venue::unknown(match heartbeat {
+                Some(_) => format!(
+                    "한 배포에 이 시장 계좌가 {siblings}개 — 러너 heartbeat 의 실행 모드를 이 계좌에 귀속할 수 없고 이 계좌의 주문 기록 없음"
+                ),
+                None => "이 계좌의 주문 기록도 러너 heartbeat 도 없음".to_string(),
+            }),
+        }
+    }
+
+    /// The account a market model shows, and the deployment holding it, or
+    /// why there is none.
+    ///
+    /// `named` = the request's `account=` (that account of `market`, or why
+    /// not). Without it the market's Shadow account: the only account of the
+    /// market unless its venue is known to be another (a market with one
+    /// account reads as it always did), else the one account whose venue is
+    /// `SHADOW` — several accounts never refuse the model, they leave the
+    /// choice to `account=` when no single Shadow account stands out.
+    pub fn select_account(
+        &self,
+        market: &str,
+        named: Option<&str>,
+    ) -> Result<(usize, &read::Account), String> {
+        let found = self.market_accounts(market);
+        if let Some(id) = named {
+            return found
+                .into_iter()
+                .find(|(_, a)| a.account_id == id)
+                .ok_or_else(|| format!("{} 계좌 {id} 없음", market_word(market)));
+        }
+        let listed = |rows: &[(usize, &read::Account)]| {
+            rows.iter()
+                .map(|(index, a)| format!("{}({})", a.account_id, self.venue(*index, a).kind))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
         match found.as_slice() {
-            [one] => Ok(*one),
             [] => Err(format!(
                 "{} Shadow 계좌가 열린 러너 배포 없음",
                 market_word(market)
             )),
-            _ => Err(format!(
-                "{} 시장 계좌가 두 배포에 있음 — {}",
-                market_word(market),
-                found
+            [(index, account)] => match self.venue(*index, account).kind {
+                "SHADOW" | "UNKNOWN" => Ok((*index, account)),
+                _ => Err(format!(
+                    "{} Shadow 계좌 없음 — 이 시장 계좌는 {} 뿐, account= 로 지정",
+                    market_word(market),
+                    listed(&found)
+                )),
+            },
+            _ => {
+                let shadow: Vec<(usize, &read::Account)> = found
                     .iter()
-                    .map(|(_, a)| a.account_id.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )),
+                    .copied()
+                    .filter(|(index, a)| self.venue(*index, a).kind == "SHADOW")
+                    .collect();
+                match shadow.as_slice() {
+                    [one] => Ok(*one),
+                    [] => Err(format!(
+                        "{} Shadow 계좌를 정할 수 없음 — 계좌 {}; account= 로 지정",
+                        market_word(market),
+                        listed(&found)
+                    )),
+                    _ => Err(format!(
+                        "{} Shadow 계좌가 여럿 — {}; account= 로 지정",
+                        market_word(market),
+                        listed(&shadow)
+                    )),
+                }
+            }
         }
+    }
+
+    /// The market's default (Shadow) account ([`RuntimeRead::select_account`]).
+    fn account_of(&self, market: &str) -> Result<(usize, &read::Account), String> {
+        self.select_account(market, None)
+    }
+
+    /// `accounts[]` of a market model: every account of `market` with what
+    /// the stored facts say it trades through.
+    fn accounts_json(&self, market: &str) -> Value {
+        Value::Array(
+            self.market_accounts(market)
+                .into_iter()
+                .map(|(index, account)| {
+                    let venue = self.venue(index, account);
+                    json!({
+                        "account_id": account.account_id,
+                        "venue_kind": venue.kind,
+                        "execution_mode": venue.execution_mode,
+                        "execution_mode_source": venue.source,
+                        "blank_reason": venue.reason,
+                    })
+                })
+                .collect(),
+        )
     }
 
     /// `runtime_source` for a market model (`None` = the system model).
     pub fn source_block(&self, market: Option<&str>) -> (Value, &'static str) {
+        self.source_block_for(market, None)
+    }
+
+    /// [`RuntimeRead::source_block`] for the account `account=` named.
+    fn source_block_for(&self, market: Option<&str>, named: Option<&str>) -> (Value, &'static str) {
         let mut reasons: Vec<String> = Vec::new();
         let status = if !self.config.configured() {
             reasons.push(
@@ -347,7 +533,7 @@ impl RuntimeRead {
                 }
             }
             if let Some(market) = market {
-                if let Err(reason) = self.account_of(market) {
+                if let Err(reason) = self.select_account(market, named) {
                     reasons.push(reason);
                 }
                 if !self.instruments.configured() {
@@ -729,20 +915,25 @@ struct MarketScope<'a> {
     /// `(deployment index, account)`.
     account: Option<(usize, &'a read::Account)>,
     account_reason: Option<String>,
+    /// Whether `account=` named the account (else the market's default).
+    picked: bool,
 }
 
 impl<'a> MarketScope<'a> {
-    fn new(read: &'a RuntimeRead, market: &'a str) -> MarketScope<'a> {
-        match read.account_of(market) {
+    fn new(read: &'a RuntimeRead, market: &'a str, named: Option<&str>) -> MarketScope<'a> {
+        let picked = named.is_some();
+        match read.select_account(market, named) {
             Ok(found) => MarketScope {
                 market,
                 account: Some(found),
                 account_reason: None,
+                picked,
             },
             Err(reason) => MarketScope {
                 market,
                 account: None,
                 account_reason: Some(reason),
+                picked,
             },
         }
     }
@@ -755,6 +946,97 @@ impl<'a> MarketScope<'a> {
     fn home<'r>(&self, read: &'r RuntimeRead) -> Option<&'r Deployment> {
         self.account.map(|(index, _)| &read.deployments[index])
     }
+
+    /// The selected account's venue.
+    fn venue(&self, read: &RuntimeRead) -> Option<Venue> {
+        self.account
+            .map(|(index, account)| read.venue(index, account))
+    }
+
+    /// `account_id` · `accounts` · `broker` · `broker_blank_reason` of a
+    /// market model; returns the broker gaps to append (none for a Shadow
+    /// account).
+    fn insert_selection(&self, read: &RuntimeRead, data: &mut Map<String, Value>) -> Vec<Value> {
+        data.insert(
+            "account_id".into(),
+            self.account_id()
+                .map_or(Value::Null, |id| Value::String(id.to_string())),
+        );
+        data.insert("accounts".into(), read.accounts_json(self.market));
+        let venue = self.venue(read);
+        let (broker, reason, gaps) = match venue.as_ref().map(|v| (v.kind, v.reason.as_deref())) {
+            None => (
+                Value::Null,
+                Value::from(self.account_reason.clone()),
+                Vec::new(),
+            ),
+            Some(("SHADOW", _)) => (
+                Value::Null,
+                Value::from("Shadow 가상 장부 — 브로커 계좌·브로커 주문 없음"),
+                Vec::new(),
+            ),
+            // The market's only account read as it always was (the Shadow
+            // tab): its venue is unsettled, so no broker fields are declared
+            // for it — `accounts[]` carries why.
+            Some(("UNKNOWN", why)) if !self.picked => (
+                Value::Null,
+                Value::from(format!(
+                    "실행 장소 미확인 — {}",
+                    why.unwrap_or("저장된 실행 모드 없음")
+                )),
+                Vec::new(),
+            ),
+            Some(_) => (
+                json!({
+                    "broker_cash": null,
+                    "broker_cash_as_of": null,
+                    "broker_order_id": null,
+                    "unknown_orders": null,
+                    "reconcile_divergence": null,
+                }),
+                Value::Null,
+                broker_gaps(),
+            ),
+        };
+        data.insert("broker".into(), broker);
+        data.insert("broker_blank_reason".into(), reason);
+        gaps
+    }
+
+    /// Whether the model reads as the Shadow book (none selected, a Shadow
+    /// account, or the default account whose venue is unsettled — as it
+    /// always read): its broker fields are not declared.
+    fn shadow_or_none(&self, read: &RuntimeRead) -> bool {
+        self.venue(read)
+            .is_none_or(|v| v.kind == "SHADOW" || (v.kind == "UNKNOWN" && !self.picked))
+    }
+}
+
+/// The broker facts a non-Shadow (모의투자) account will carry, declared
+/// before any producer exists (`broker` of both market models).
+fn broker_gaps() -> Vec<Value> {
+    vec![
+        gap(
+            "broker_cash",
+            "브로커 주문가능현금 원천 없음 — 모의 venue 의 잔고 조회가 러너 DB 에 기록되지 않음",
+        ),
+        gap(
+            "broker_cash_as_of",
+            "브로커 현금 조회 시각 — broker_cash 원천 없음",
+        ),
+        gap(
+            "broker_order_id",
+            "계좌 단위 값 아님 — 주문별 브로커 주문번호는 orders[].broker_order_id(execd 기록, 접수 전 null). 모의 venue 가 ODNO 를 이 열에 쓰는지는 모의 주문 경로 가동 전이라 미확인",
+        ),
+        gap(
+            "unknown_orders",
+            "브로커에만 있고 러너가 모르는 주문 목록 생산자 없음",
+        ),
+        gap(
+            "reconcile_divergence",
+            "러너 장부 대 브로커 잔고 대사 결과를 이 모델에 싣는 계약 없음 — execution.sqlite execution_reconcile 미연결",
+        ),
+    ]
 }
 
 /// Why candidate facts of a market cannot be stated, when they cannot.
@@ -1244,13 +1526,28 @@ fn tape_json(read: &RuntimeRead, scope: &MarketScope<'_>) -> Value {
     json!({"issued_seq": facts.issued_seq, "runs": runs})
 }
 
-/// `ui.runtime_auto.v1` for `market`.
+/// `ui.runtime_auto.v1` for `market` and its Shadow account.
 pub fn auto(read: &RuntimeRead, market: &str, names: &NameIndex) -> ModelOutput {
-    let (source, _) = read.source_block(Some(market));
-    let scope = MarketScope::new(read, market);
+    auto_for(read, market, None, names)
+}
+
+/// `ui.runtime_auto.v1` for `market` and the account `pick` (`None` = the
+/// market's Shadow account, [`RuntimeRead::select_account`]). The
+/// candidates, lanes and no-trade records are the market's (the runtime keeps
+/// no account on a candidate); the account, control, positions, today, the
+/// timeline's fills and the tape are the selected account's.
+pub fn auto_for(
+    read: &RuntimeRead,
+    market: &str,
+    pick: Option<&str>,
+    names: &NameIndex,
+) -> ModelOutput {
+    let (source, _) = read.source_block_for(Some(market), pick);
+    let scope = MarketScope::new(read, market, pick);
     let mut data = Map::new();
     data.insert("market".into(), Value::String(market.to_string()));
     data.insert("runtime_source".into(), source);
+    let broker_gaps = scope.insert_selection(read, &mut data);
     data.insert(
         "account".into(),
         scope.account.map_or(Value::Null, |(_, a)| account_json(a)),
@@ -1385,7 +1682,9 @@ pub fn auto(read: &RuntimeRead, market: &str, names: &NameIndex) -> ModelOutput 
         Value::Array(timeline_json(read, &scope, names)),
     );
     data.insert("tape".into(), tape_json(read, &scope));
-    data.insert("gaps".into(), Value::Array(auto_gaps()));
+    let mut gaps = auto_gaps();
+    gaps.extend(broker_gaps);
+    data.insert("gaps".into(), Value::Array(gaps));
     data.insert("row_defects".into(), defects_json(&defects));
     ModelOutput {
         data: Value::Object(data),
@@ -1455,11 +1754,29 @@ pub fn account_with_fx(
     names: &NameIndex,
     fx: &Value,
 ) -> ModelOutput {
-    let (source, _) = read.source_block(Some(market));
-    let scope = MarketScope::new(read, market);
+    account_model(read, market, None, names, Some(fx))
+}
+
+/// `ui.runtime_account.v1` for `market` and the account `pick`
+/// ([`auto_for`]). With `fx` (the market's default account only) `combined`
+/// is the display-only KR+US sum of the two Shadow accounts; a picked
+/// account's model carries no sum (`fx` · `combined` `null`, the reason in
+/// `combined_blank_reason`) — that sum is the Shadow books', not this
+/// account's.
+fn account_model(
+    read: &RuntimeRead,
+    market: &str,
+    pick: Option<&str>,
+    names: &NameIndex,
+    fx: Option<&Value>,
+) -> ModelOutput {
+    let (source, _) = read.source_block_for(Some(market), pick);
+    let scope = MarketScope::new(read, market, pick);
     let mut data = Map::new();
     data.insert("market".into(), Value::String(market.to_string()));
     data.insert("runtime_source".into(), source);
+    let broker_gaps = scope.insert_selection(read, &mut data);
+    let shadow_book = scope.shadow_or_none(read);
     data.insert(
         "account".into(),
         scope.account.map_or(Value::Null, |(_, a)| account_json(a)),
@@ -1609,16 +1926,34 @@ pub fn account_with_fx(
     if let Some(facts) = facts {
         defects.extend(facts.defects.iter().filter(|d| d.table == "position_state"));
     }
-    data.insert(
-        "gaps".into(),
-        json!([
-            gap("broker_account", "이 장부는 Shadow 가상 장부 — 브로커 실계좌가 아니고 주문도 없음. Toss 실계좌는 계좌 페이지에 따로 있고 숫자를 섞지 않음"),
-            gap("growth_curve", "입금 보정 NAV 곡선 생산자 없음 — 러너는 현재 평가만 게시(이력 없음)"),
-            gap("plan_compliance", "보유 계획 준수 조회 모델 없음"),
-        ]),
-    );
-    data.insert("fx".into(), fx.clone());
-    data.insert("combined".into(), display::combined(read, fx));
+    let mut gaps = Vec::new();
+    if shadow_book {
+        gaps.push(gap("broker_account", "이 장부는 Shadow 가상 장부 — 브로커 실계좌가 아니고 주문도 없음. Toss 실계좌는 계좌 페이지에 따로 있고 숫자를 섞지 않음"));
+    }
+    gaps.push(gap(
+        "growth_curve",
+        "입금 보정 NAV 곡선 생산자 없음 — 러너는 현재 평가만 게시(이력 없음)",
+    ));
+    gaps.push(gap("plan_compliance", "보유 계획 준수 조회 모델 없음"));
+    gaps.extend(broker_gaps);
+    data.insert("gaps".into(), Value::Array(gaps));
+    match fx {
+        Some(fx) => {
+            data.insert("fx".into(), fx.clone());
+            data.insert("combined".into(), display::combined(read, fx));
+            data.insert("combined_blank_reason".into(), Value::Null);
+        }
+        None => {
+            data.insert("fx".into(), Value::Null);
+            data.insert("combined".into(), Value::Null);
+            data.insert(
+                "combined_blank_reason".into(),
+                Value::from(
+                    "계좌 지정 조회 — 국장+미장 표시용 합산은 두 시장 Shadow 계좌의 것이라 기본 조회(account 없이)에만 실음",
+                ),
+            );
+        }
+    }
     data.insert("row_defects".into(), defects_json(&defects));
     ModelOutput {
         data: Value::Object(data),
@@ -2090,6 +2425,76 @@ fn check_market(market: Option<&str>) -> Result<&'static str, Refused> {
             "market 은 KR 또는 US".into(),
         )),
     }
+}
+
+/// The poll a request naming `account=` reads, once the account is known to
+/// be one of `market`'s (`404` otherwise; `422` for an empty id).
+fn named_read(
+    config: &RuntimeConfig,
+    market: Option<&str>,
+    account: Option<&str>,
+    now_us: i64,
+) -> Result<(RuntimeRead, &'static str, String), Refused> {
+    let market = check_market(market)?;
+    let account = account
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| {
+            Refused::Invalid(
+                "INVALID_ACCOUNT",
+                "account 는 비어 있지 않은 계좌 ID".into(),
+            )
+        })?
+        .to_string();
+    let read = RuntimeRead::poll(config, now_us);
+    if let Err(reason) = read.select_account(market, Some(&account)) {
+        let unread: Vec<String> = read
+            .deployments
+            .iter()
+            .filter(|d| d.facts.is_none())
+            .map(|d| {
+                format!(
+                    "{} 의 {} 를 읽지 못해 찾지 못함",
+                    d.state_dir.display(),
+                    read::RUNTIME_DB
+                )
+            })
+            .collect();
+        let mut reasons = vec![reason];
+        if !read.config.configured() {
+            reasons.push("러너 상태 폴더가 지정되지 않음".to_string());
+        }
+        reasons.extend(unread);
+        return Err(Refused::NotFound(reasons.join("; ")));
+    }
+    Ok((read, market, account))
+}
+
+/// `ui.runtime_auto.v1` for `market` and the account `account=` names, read
+/// on request ([`auto_for`]).
+pub fn auto_named(
+    config: &RuntimeConfig,
+    names: &NameIndex,
+    market: Option<&str>,
+    account: Option<&str>,
+    now_us: i64,
+) -> Answer {
+    let (read, market, account) = named_read(config, market, account, now_us)?;
+    let out = auto_for(&read, market, Some(&account), names);
+    Ok((out.data, out.files))
+}
+
+/// `ui.runtime_account.v1` for `market` and the account `account=` names,
+/// read on request ([`account_model`] without the KR+US sum).
+pub fn account_named(
+    config: &RuntimeConfig,
+    names: &NameIndex,
+    market: Option<&str>,
+    account: Option<&str>,
+    now_us: i64,
+) -> Answer {
+    let (read, market, account) = named_read(config, market, account, now_us)?;
+    let out = account_model(&read, market, Some(&account), names, None);
+    Ok((out.data, out.files))
 }
 
 /// `(offset, limit)` with the contract's bounds.

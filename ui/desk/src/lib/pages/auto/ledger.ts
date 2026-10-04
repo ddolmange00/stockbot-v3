@@ -48,6 +48,15 @@ export const GAP_LABEL: Readonly<Record<string, string>> = {
   intraday_path: '보유 중 분봉 경로',
   accumulate_returns: '적립 자본 수익 지표',
   no_trade_fees: '미진입 사후 결과 비용 반영',
+  // §16 계좌 장부 · 모의투자 탭(2026-10-04)
+  broker_account: '브로커 실계좌',
+  growth_curve: '입금 보정 NAV 곡선',
+  plan_compliance: '보유 계획 준수',
+  broker_cash: '브로커 주문가능현금',
+  broker_cash_as_of: '브로커 현금 기준 시각',
+  broker_order_id: '브로커 주문번호(ODNO)',
+  unknown_orders: '브로커에만 있는 주문',
+  reconcile_divergence: '러너 장부·브로커 불일치',
 };
 
 export function gapLabel(field: string): string {

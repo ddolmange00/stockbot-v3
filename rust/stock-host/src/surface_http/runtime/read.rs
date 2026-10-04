@@ -1509,7 +1509,7 @@ pub fn exec_facts(conn: &Connection) -> Sql<ExecFacts> {
     facts.orders = json_rows(
         &tx,
         &format!(
-            "SELECT order_id, intent_id, account_id, instrument_id, side, order_kind, qty_raw, qty_scale, filled_qty_raw, \
+            "SELECT order_id, broker_order_id, intent_id, account_id, instrument_id, side, order_kind, qty_raw, qty_scale, filled_qty_raw, \
              limit_price_raw, price_scale, state, execution_mode, submitted_at_ns, updated_at_ns FROM orders \
              ORDER BY updated_at_ns DESC, order_id LIMIT {ROW_CAP}"
         ),

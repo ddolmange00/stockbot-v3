@@ -14,6 +14,18 @@
       "scale": 0
     },
     "account_blank_reason": null,
+    "account_id": "KR-SHADOW-1",
+    "accounts": [
+      {
+        "account_id": "KR-SHADOW-1",
+        "blank_reason": "이 계좌의 주문 기록도 러너 heartbeat 도 없음",
+        "execution_mode": null,
+        "execution_mode_source": null,
+        "venue_kind": "UNKNOWN"
+      }
+    ],
+    "broker": null,
+    "broker_blank_reason": "실행 장소 미확인 — 이 계좌의 주문 기록도 러너 heartbeat 도 없음",
     "candidates_blank_reason": "배포 설정(--shadow-config)이 없어 후보의 시장을 정할 수 없음",
     "closed_positions": 0,
     "control": {
