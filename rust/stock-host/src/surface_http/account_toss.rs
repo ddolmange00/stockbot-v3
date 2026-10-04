@@ -622,6 +622,15 @@ impl TossReader {
         }
     }
 
+    /// `(last whole order-history read, latest snapshot write)`, UTC µs.
+    fn order_read_clock(&self) -> Option<(Option<i64>, Option<i64>)> {
+        let read = self.state.loaded()?;
+        Some((
+            read.orders_pulled_us,
+            read.snapshot.as_ref().map(|(_, at)| *at),
+        ))
+    }
+
     fn part(&self, part: Part) -> Option<&Table> {
         let read = self.state.loaded()?;
         match part {
@@ -1443,7 +1452,7 @@ pub fn account(reader: &TossReader, names: &NameIndex, now_us: i64) -> ModelOutp
     files.push(snapshot_file);
 
     // Orders → FIFO.
-    let orders_file = reader.source_file(
+    let mut orders_file = reader.source_file(
         "toss_orders",
         Part::Orders,
         "토스 계좌 저장소 없음 — 체결 0건으로 보지 않음",
@@ -1455,6 +1464,36 @@ pub fn account(reader: &TossReader, names: &NameIndex, now_us: i64) -> ModelOutp
         SourceStatus::Unreadable => orders_file.blank_reason.clone(),
         _ => None,
     };
+    // An unchanged order row keeps its old write time, so the table's own
+    // clock cannot say the history is current: the service stamps every whole
+    // read, and it reads the history right after it commits the snapshot. The
+    // rows stay listed as fills; the realized sums need the history current.
+    let mut realized_reason = orders_reason.clone();
+    if realized_reason.is_none()
+        && let Some((pulled, snapshot_written)) = reader.order_read_clock()
+    {
+        if let Some(at) = pulled {
+            orders_file.mtime = rfc3339_micros(at);
+        }
+        let stale = match (pulled, snapshot_written) {
+            (None, _) => Some(
+                "주문 이력 조회 성공 시각이 기록되지 않음 — 실현 손익을 확정하지 않음".to_string(),
+            ),
+            _ if broker_status != "LIVE" => Some(format!(
+                "토스 계좌 동기화가 {broker_status} — 그 뒤 체결을 몰라 실현 손익을 비움"
+            )),
+            (Some(at), Some(snapshot_at)) if at < snapshot_at => Some(format!(
+                "최근 주기의 주문 이력 조회가 실패함(마지막 성공 {}) — 실현 손익을 비움",
+                crate::legacy_import::py::kst_text(at).unwrap_or_default()
+            )),
+            _ => None,
+        };
+        if let Some(reason) = &stale {
+            orders_file.status = SourceStatus::Stale;
+            orders_file.blank_reason = Some(reason.clone());
+        }
+        realized_reason = stale;
+    }
     files.push(orders_file);
     let mut orders: Vec<Order> = Vec::new();
     for (name, row) in reader.rows(Part::Orders) {
@@ -1494,7 +1533,7 @@ pub fn account(reader: &TossReader, names: &NameIndex, now_us: i64) -> ModelOutp
             &orders,
             &verdicts,
             now_us,
-            orders_reason.as_deref(),
+            realized_reason.as_deref(),
         );
         let snapshot = checked.as_ref().map_err(|(_, reason)| reason.as_str());
         markets.insert(

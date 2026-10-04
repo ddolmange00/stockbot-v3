@@ -367,7 +367,10 @@ impl<T: Transport, F: Transport> Service<T, F> {
                     .map(Vec::len);
                 report.events = receipt.events.len();
                 report.orders_upserted = orders;
-                report.follow_up = Some(self.follow_up(&stored, &receipt.events).await);
+                report.follow_up = Some(
+                    self.follow_up(&stored, &receipt.events, orders.is_some())
+                        .await,
+                );
             }
             Err(failure) => {
                 let last = self
@@ -483,7 +486,7 @@ impl<T: Transport, F: Transport> Service<T, F> {
             .put_attempt(&Value::Object(committing), now_us())?;
         let doc = snapshot.to_value();
         self.store.commit_sync(&receipt, &doc, now_us())?;
-        let orders = self.pull_orders().await;
+        let (orders, order_pages) = self.pull_orders().await;
         if unauthorized_calls(&self.client.requests) > 0 {
             return Err(failure(
                 "TossIsolationViolation",
@@ -502,29 +505,47 @@ impl<T: Transport, F: Transport> Service<T, F> {
         done.insert("event_receipt_id".into(), json!(sync_id));
         done.insert("position_count".into(), json!(snapshot.positions.len()));
         done.insert("last_snapshot_id".into(), json!(snapshot.snapshot_id));
+        done.insert("order_pages".into(), order_pages);
         self.store.put_attempt(&Value::Object(done), now_us())?;
         let stored = check_stored(&doc)?;
         Ok((stored, receipt, orders))
     }
 
     /// `pull_toss_order_history` + `upsert_toss_orders`: `None` when the read
-    /// failed (the stored orders are left as they were).
-    async fn pull_orders(&mut self) -> Option<usize> {
-        let mut collected: Vec<Value> = Vec::new();
-        let open = self
-            .client
-            .list_orders(self.account_seq, false, None)
-            .await
-            .ok()?;
-        collected.extend(ledger::orders_from_page(&open));
+    /// failed (the stored orders are left as they were). The second value is
+    /// the attempt receipt's `order_pages`: how many closed pages were read,
+    /// their row counts and the key names (never values) of the first page's
+    /// `result` — every cycle has returned exactly 100 rows and never
+    /// `hasNext`, so the receipt shows whether the paging keys are the ones
+    /// this reads.
+    async fn pull_orders(&mut self) -> (Option<usize>, Value) {
+        let mut shape = json!({"pages": 0, "rows": [], "result_keys": null});
+        let Ok(open) = self.client.list_orders(self.account_seq, false, None).await else {
+            return (None, shape);
+        };
+        let mut collected: Vec<Value> = ledger::orders_from_page(&open);
         let mut cursor: Option<String> = None;
-        for _ in 0..ORDER_PAGES {
-            let page = self
+        for page_no in 0..ORDER_PAGES {
+            let Ok(page) = self
                 .client
                 .list_orders(self.account_seq, true, cursor.as_deref())
                 .await
-                .ok()?;
-            collected.extend(ledger::orders_from_page(&page));
+            else {
+                return (None, shape);
+            };
+            let rows = ledger::orders_from_page(&page);
+            shape["pages"] = json!(page_no + 1);
+            if let Some(counts) = shape["rows"].as_array_mut() {
+                counts.push(json!(rows.len()));
+            }
+            if page_no == 0 {
+                shape["result_keys"] = match page.get("result") {
+                    Some(Value::Object(map)) => json!(map.keys().collect::<Vec<_>>()),
+                    Some(other) => json!(json_kind(other)),
+                    None => Value::Null,
+                };
+            }
+            collected.extend(rows);
             let result = page.get("result");
             if result.and_then(|r| r.get("hasNext")) != Some(&Value::Bool(true)) {
                 break;
@@ -551,19 +572,21 @@ impl<T: Transport, F: Transport> Service<T, F> {
             })
             .collect();
         match self.store.upsert_orders(&rows, now_us()) {
-            Ok(written) => Some(written),
+            Ok(written) => (Some(written), shape),
             Err(error) => {
                 eprintln!("broker-view: orders: {error}");
-                None
+                (None, shape)
             }
         }
     }
 
-    /// The consumer's `run_followup` for this sync.
+    /// The consumer's `run_followup` for this sync. `orders_read` = this
+    /// cycle's order-history read succeeded (see [`Self::record_capital`]).
     pub async fn follow_up(
         &mut self,
         stored: &StoredSnapshot,
         events: &[PositionEvent],
+        orders_read: bool,
     ) -> FollowUp {
         let mut out = FollowUp {
             status: "APPLIED".into(),
@@ -586,7 +609,7 @@ impl<T: Transport, F: Transport> Service<T, F> {
             }
             None => return failed(out, "pnl_sample", &"observed_at has no KST day"),
         }
-        out.capital = self.record_capital(stored).await;
+        out.capital = self.record_capital(stored, orders_read).await;
         match self.freeze(now_us()) {
             Ok(count) => out.reviews_refreshed = count,
             Err(error) => return failed(out, "freeze", &error),
@@ -662,7 +685,13 @@ impl<T: Transport, F: Transport> Service<T, F> {
     }
 
     /// `_record_capital`: never fails the cycle; the summary says what happened.
-    async fn record_capital(&mut self, stored: &StoredSnapshot) -> Value {
+    ///
+    /// The flow test subtracts the settled trades of the window from the cash
+    /// move, so it is run only on an order history read this cycle: on the
+    /// stored one a trade the failed read missed would be booked as a deposit
+    /// or a withdrawal, permanently (the legacy consumer raised and skipped the
+    /// whole follow-up there). The cash sample itself is still recorded.
+    async fn record_capital(&mut self, stored: &StoredSnapshot, orders_read: bool) -> Value {
         let usd_nonzero = stored
             .doc
             .get("cash")
@@ -686,8 +715,12 @@ impl<T: Transport, F: Transport> Service<T, F> {
                     .and_then(Value::as_str)
                     .is_some_and(|day| day < today.as_str())
             });
-            let orders = self.store.orders_latest_first(FLOW_ORDER_LIMIT)?;
-            let (flow, reason) = ledger::detect_capital_flow(previous.as_ref(), &capital, &orders);
+            let (flow, reason) = if orders_read {
+                let orders = self.store.orders_latest_first(FLOW_ORDER_LIMIT)?;
+                ledger::detect_capital_flow(previous.as_ref(), &capital, &orders)
+            } else {
+                (None, "orders_unavailable")
+            };
             let mut recorded = false;
             if let Some(flow) = &flow {
                 let existing = self.store.capital_flow_rows()?;
@@ -755,6 +788,18 @@ fn failed(mut out: FollowUp, step: &str, error: &dyn std::fmt::Display) -> Follo
     out.status = "FAILED".into();
     out.failure = Some(step.to_string());
     out
+}
+
+/// The JSON type of a value, for a receipt that must not carry the value.
+fn json_kind(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "bool",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
 }
 
 fn elapsed_ms(clock: std::time::Instant) -> u64 {

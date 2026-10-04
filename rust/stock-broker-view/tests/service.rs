@@ -40,6 +40,8 @@ struct Scripted {
     fixture: Rc<Value>,
     sync: Rc<Cell<usize>>,
     calls: Rc<RefCell<Vec<(String, String)>>>,
+    /// The closed-order history answers 500 (every other read succeeds).
+    fail_history: Rc<Cell<bool>>,
 }
 
 fn ok(body: &Value) -> Result<HttpResponse, HttpFailure> {
@@ -83,6 +85,13 @@ impl Transport for Scripted {
             "/api/v1/orders?status=OPEN&limit=100" => {
                 ok(&json!({"result": {"orders": [], "hasNext": false}}))
             }
+            "/api/v1/orders?status=CLOSED&limit=100" if self.fail_history.get() => {
+                Ok(HttpResponse {
+                    status: 500,
+                    headers: HashMap::new(),
+                    body: b"{}".to_vec(),
+                })
+            }
             "/api/v1/orders?status=CLOSED&limit=100" => ok(&json!({"result": {
                 "orders": [self.fixture["orders"][0]["raw"]], "hasNext": true, "nextCursor": "c2"}})),
             "/api/v1/orders?status=CLOSED&limit=100&cursor=c2" => ok(&json!({"result": {
@@ -118,6 +127,7 @@ fn two_cycles_commit_the_python_rows_and_run_the_follow_up() {
         fixture: Rc::clone(&f),
         sync: Rc::new(Cell::new(0)),
         calls: Rc::new(RefCell::new(Vec::new())),
+        fail_history: Rc::new(Cell::new(false)),
     };
     let client = TossClient::new(
         transport.clone(),
@@ -236,4 +246,91 @@ fn two_cycles_commit_the_python_rows_and_run_the_follow_up() {
     let mut symbols: Vec<&str> = jobs.iter().map(|j| j["symbol"].as_str().unwrap()).collect();
     symbols.sort_unstable();
     assert_eq!(symbols, ["000660", "005930", "AAPL"]);
+}
+
+/// A cycle whose order-history read fails still commits the snapshot, but the
+/// capital-flow test does not run on the stale stored history (a trade it
+/// missed would be booked as a deposit or withdrawal) and the store records
+/// no successful history read; the next good read stamps it.
+#[test]
+fn a_failed_order_history_read_skips_the_flow_test_and_leaves_no_read_stamp() {
+    let f = Rc::new(fixture());
+    let temp = Temp::new("history-fail");
+    let env_file = temp.0.join("toss.env");
+    let salt_file = temp.0.join("toss.salt");
+    std::fs::write(
+        &env_file,
+        "TOSS_CLIENT_ID=id
+TOSS_CLIENT_SECRET=secret
+",
+    )
+    .unwrap();
+    std::fs::write(
+        &salt_file,
+        format!(
+            "{}
+",
+            f["salt"].as_str().unwrap()
+        ),
+    )
+    .unwrap();
+    let credentials = stock_broker_view::env::load(&env_file, &salt_file).unwrap();
+    let paths = Paths {
+        repo_root: temp.0.join("repo"),
+    };
+    let transport = Scripted {
+        fixture: Rc::clone(&f),
+        sync: Rc::new(Cell::new(0)),
+        calls: Rc::new(RefCell::new(Vec::new())),
+        fail_history: Rc::new(Cell::new(true)),
+    };
+    let client = TossClient::new(
+        transport.clone(),
+        "https://toss.test",
+        credentials.client_id.clone(),
+        credentials.client_secret.clone(),
+    );
+    let store = Store::open(&paths.store()).unwrap();
+    let mut service = Service::new(
+        store,
+        client,
+        transport.clone(),
+        &credentials,
+        1,
+        paths.clone(),
+    );
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    let failed = runtime.block_on(service.cycle());
+    assert_eq!(failed.status, "SUCCEEDED", "{failed:?}");
+    assert_eq!(failed.orders_upserted, None);
+    let capital = &failed.follow_up.as_ref().unwrap().capital;
+    assert_eq!(capital["flow_reason"], "orders_unavailable", "{capital}");
+    assert_eq!(capital["flow"], Value::Null);
+    let read = Reader::open(&paths.store())
+        .unwrap()
+        .unwrap()
+        .read()
+        .unwrap();
+    assert!(read.snapshot.is_some(), "the snapshot is still committed");
+    assert_eq!(read.orders_pulled_us, None, "no history read succeeded");
+
+    transport.fail_history.set(false);
+    transport.sync.set(1);
+    let good = runtime.block_on(service.cycle());
+    assert_eq!(good.orders_upserted, Some(2), "{good:?}");
+    let read = Reader::open(&paths.store())
+        .unwrap()
+        .unwrap()
+        .read()
+        .unwrap();
+    let (_, snapshot_at) = read.snapshot.unwrap();
+    let pulled = read.orders_pulled_us.expect("the good read is stamped");
+    assert!(
+        pulled >= snapshot_at,
+        "the history is read after the snapshot commits"
+    );
 }
