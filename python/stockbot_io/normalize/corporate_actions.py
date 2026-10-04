@@ -23,7 +23,7 @@
 | ``dart_ds005`` ``DART_I:주식분할결정``·``주식병합결정``(거래소공시 목록, 세부 API 없음) | 행 없음 | 비율 칸이 없다 — 예탁원 액면교체 행과의 **교차 확인** 재료(:func:`split_filing_crosscheck`) |
 | ``kis_ksd`` 액면교체 | SPLIT / REVERSE_SPLIT | ``inter_bf_face_amt``·``inter_af_face_amt`` · 변경상장일 ``list_dt``(효력일) · 기준일 ``record_date`` |
 | ``kis_ksd`` 무상증자 | BONUS_ISSUE | 증자전 ``tot_issue_stk_qty`` + 신주 ``issue_stk_qty`` · 권리락일 ``right_dt`` · 기준일 ``record_date`` |
-| ``kis_ksd`` 유상증자 | RIGHTS | 확정발행가 ``fix_price``(원, "0" = 미확정 → 금액 없음) · 권리락일 ``right_dt`` · 기준일 — 비율 없음(신주 수가 최종 발행 수일 수 있다) |
+| ``kis_ksd`` 유상증자 | RIGHTS | 확정발행가 ``fix_price``(원, "0" = 미확정 → 금액 없음) · 권리락일 ``right_dt`` · 기준일 · 비율 = 증자전 ``tot_issue_stk_qty`` + 신주 ``issue_stk_qty`` — 신주 수가 1주당 배정 % ``fix_rate`` 와 맞을 때만(최종 발행 수면 비율 없음, :data:`KSD_RIGHTS_ALLOCATION_FLOOR`) |
 | ``kis_ksd`` 자본감소 | CAPITAL_REDUCTION | 상장일 ``list_dt``(효력일) · 기준일 — 비율 없음(감자율은 반올림된 주주 1주당 배수) |
 | ``kis_ksd`` 합병·분할(회사분할·분할합병) | SPINOFF | 변경상장일 ``list_dt`` · 기준일 — 비율 없음(재상장 기준가는 시초가 결정) |
 | ``kis_us_rights`` | DIVIDEND · DELIST | ``ca_title``·``div_lock_dt``(배당락)·``record_dt``·``pay_dt``·``delist_dt`` · 공표 ``anno_dt`` |
@@ -39,10 +39,13 @@
 * 무상 주식수 = 발행사 단위(증자전 총수·신주 수, DART 와 152/155·154/155 일치). ``fix_rate`` = 1주당 배정 %(149/155 가
   DART 1주당 배정 × 100 과 같고 나머지는 소수 둘째 자리 반올림).
 * 유상 ``fix_price`` = 확정발행가(원). ``issue_stk_qty`` 는 받은 시점에 따라 배정 수 또는 최종 발행 수(14/157 이 DART
-  배정 수와 다르다) → 비율로 쓰지 않는다. ``fix_rate`` = 우리사주·자기주식을 뺀 1주당 배정 %(발행사 단위와 45/157 이 1 %
-  넘게 다르다).
+  배정 수와 다르다). ``fix_rate`` = 우리사주·자기주식을 뺀 1주당 배정 %(발행사 단위와 45/157 이 1 % 넘게 다르다) — 청약
+  결과로 바뀌지 않는 칸이라, 신주 수가 이 배정 %와 맞으면(배정 수) 발행사 단위 비율로 쓰고 모자라면(최종 발행 수) 쓰지
+  않는다(DAT-13d, :data:`KSD_RIGHTS_ALLOCATION_FLOOR` — 2026-10-04 DART 짝 628건 실측).
 * 감자 ``reduce_cap_rate`` = ``comp_way``(곱하기/나누기)로 읽는 주주 1주당 배수, 소수 둘째 자리 반올림(15:1 → 0.07) ·
-  차등·특정주식 감자는 일반 주주 몫 → 발행사 단위 비율과 30/154 가 1 % 넘게 다르다 → 비율로 쓰지 않는다.
+  차등·특정주식 감자는 일반 주주 몫 → 발행사 단위 비율과 30/154 가 1 % 넘게 다르다 → 비율로 쓰지 않는다. 2026-10-04
+  재실측(DART 짝 268건): 반올림 안 일치 219, 어긋남 49 = 차등감자 · 액면감액(주식수 그대로인데 예탁원은 0.10 등 — 미원상사·
+  동남합성·금호전기 2019) · 특정주식 감자 — 이 행만으로 가를 칸이 없어 여전히 비율로 쓰지 않는다.
 
 그래서 예탁원 행의 품질은 원천 이벤트의 것을 잇는다(이전 판의 일괄 ``DEGRADED`` = "칸 의미 실측 전" 해제). 칸이 없으면 행을
 만들지 않고 사유로 센다. KIS 해외 권리의 분할 공지는 비율이 없어 SPLIT 원장 행이 될 수 없다(사유로 센다).
@@ -113,7 +116,7 @@ CORPORATE_ACTION_COLUMNS = (
 
 MASSIVE_SOURCE_ID = "massive_ca"
 #: 이 정규화기의 판 — 같은 원천 이벤트를 다르게 읽게 되는 변경마다 올린다(commit job 이 계보에 남긴다).
-NORMALIZER_VERSION = "ca-normalize.2026-10-03.3"
+NORMALIZER_VERSION = "ca-normalize.2026-10-04.1"
 #: DART 거래소공시(``pblntf_ty=I``) 목록에서 온 주식분할·병합 결정 — 세부 API 가 없어 비율이 없다.
 DART_SPLIT_FILING_PREFIX = "DART_I:"
 #: 행 사이 비교에서 빼는 칸(행 식별·계보) — 나머지가 같으면 같은 원장 행이다.
@@ -427,6 +430,51 @@ def _dart(event: Mapping[str, Any], payload: Mapping[str, Any], out: NormalizedA
 # ── KIS 예탁원(KSD) 일정 ───────────────────────────────────────────────────
 
 
+#: 예탁원 유상증자 행의 신주 수가 배정 수임을 행 자신이 보여 주는 하한 — (신주 수 ÷ 증자전 주식수) ÷ (1주당 배정 % ÷ 100).
+#: 배정 수면 이 값은 1 근처다(우리사주 몫이면 위로, 자기주식이 배정에서 빠지면 아래로). 청약·실권 뒤의 최종 발행 수면 배정
+#: 미달만큼 아래로 떨어진다. 2026-10-04 실 lake 의 DART 유상증자결정과 짝지은 628건: 0.95 이상 586건이 통과, 그중 발행사
+#: 단위 비율이 DART 와 1 % 넘게 다른 것 2건(최대 2.1 %, 99 % 분위 0.5 %), 신주 수가 DART 배정 수와 1 % 넘게 다른 24건 중
+#: 19건은 걸러진다(통과한 5건은 비율 차 2.1 % 이하).
+KSD_RIGHTS_ALLOCATION_FLOOR = Fraction(95, 100)
+#: 위 값의 상한 — 우리사주 몫(신주의 20 % 이하)과 자기주식 제외만으로는 닿지 않는 값이면 두 칸이 다른 주식(종류)을 말한다
+#: (실측 짝 628건 최대 1.61; 현대건설1우 2021 = 568 — 우선주 행의 증자전 수에 보통주 신주 수).
+KSD_RIGHTS_ALLOCATION_CEILING = Fraction(2)
+#: 비율을 읽는 예탁원 ``stk_kind`` — 보통주(DART 증자전·신주 칸도 보통주다). 우선주 행(02·03, 실 lake 8/898)은 비율 없음.
+KSD_COMMON_STOCK_KIND = "01"
+
+
+def _ksd_rights_ratio(r: Mapping[str, Any], out: NormalizedActions) -> tuple[int, int] | None:
+    """예탁원 유상증자 행 → 발행사 단위 비율(증자전 + 신주 : 증자전) — 신주 수가 배정 수일 때만.
+
+    ``issue_stk_qty`` 는 받은 시점에 따라 배정 수 또는 청약·실권 뒤 최종 발행 수다(DAT-13c: 형지I&C 2025 = 8,739,402 ↔
+    배정 28,500,000). 거래소 권리락 기준가는 배정 수를 따르므로 최종 수는 비율이 될 수 없다. 같은 행의 1주당 배정 %
+    (``fix_rate`` — 이사회 결의로 정해지고 청약 결과로 바뀌지 않는다)와 맞춰 보아 배정 수로 읽힐 때만 쓴다
+    (:data:`KSD_RIGHTS_ALLOCATION_FLOOR`). DART DS005 가 없는 2015 전 유상증자의 비율 원천이 이것뿐이다(2026-10-04 실측:
+    '비율 없음' 270건 중 237건이 2015 전 예탁원 단독)."""
+    kind = str(r.get("stk_kind") or "").strip()
+    if kind and kind != KSD_COMMON_STOCK_KIND:
+        out.skipped["kis_ksd:paidin-capin: 보통주가 아닌 행(stk_kind) — 비율 없음"] += 1
+        return None
+    before = parse_count(r.get("tot_issue_stk_qty"))
+    new = parse_count(r.get("issue_stk_qty"))
+    rate = parse_decimal(r.get("fix_rate"))
+    if not before or not new or rate is None:
+        out.skipped["kis_ksd:paidin-capin: 증자전·신주 수·1주당 배정 % 중 없는 칸 — 비율 없음"] += 1
+        return None
+    consistency = Fraction(new * 100, before) / rate
+    if consistency < KSD_RIGHTS_ALLOCATION_FLOOR:
+        out.skipped[
+            "kis_ksd:paidin-capin: 신주 수가 1주당 배정 % 보다 작다(최종 발행 수로 읽힌다) — 비율 없음"
+        ] += 1
+        return None
+    if consistency > KSD_RIGHTS_ALLOCATION_CEILING:
+        out.skipped[
+            "kis_ksd:paidin-capin: 신주 수가 1주당 배정 % 와 맞지 않는다(다른 주식) — 비율 없음"
+        ] += 1
+        return None
+    return _ratio(before + new, before)
+
+
 def _ksd(event: Mapping[str, Any], payload: Mapping[str, Any], out: NormalizedActions) -> None:
     """예탁원 일정 행 → RAW_EVENT. 칸의 뜻은 2026-10-03 실 lake(``kis_ksd`` 1,070행, 백필 포함)를 같은 사건의 DART DS005
     세부와 짝지어 확정했다(DAT-13c — 모듈 설명 표). 쓰는 칸이 실측으로 확정됐으므로 행 품질은 원천 이벤트의 것을 잇는다."""
@@ -489,6 +537,7 @@ def _ksd(event: Mapping[str, Any], payload: Mapping[str, Any], out: NormalizedAc
                 cash = (exact[0], exact[1], "KRW")
             else:
                 out.skipped["kis_ksd:paidin-capin: 확정발행가 없음(0) — 발행가 없는 행"] += 1
+            ratio = _ksd_rights_ratio(r, out)
         if record is None and ex is None:
             out.skipped[f"kis_ksd:{kind}: 날짜 칸 없음"] += 1
             return

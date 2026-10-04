@@ -15,7 +15,14 @@ TR 은 ``HHKDB669100C0`` ~ ``HHKDB669111C0`` (경로 ``/uapi/domestic-stock/v1/k
   소비자가 종목·종류·기준일로 묶는다).
 * 시각: 예탁원 게시 시각을 원천이 주지 않는다 → 처음 받은 순간(``EXACT`` = 수신, 첫 수신이 선다).
   ``occurred_at_ns`` = None(기준일·지급일은 날짜뿐이고 미래일 수 있어 payload 원문 칸으로).
-* ``instrument_id`` = 종목코드를 symbol master 로 수신 시각에 판정한 영구 id. 판정 실패는 행 없음 + 사유.
+* ``instrument_id`` = 종목코드를 symbol master 로 **그 행의 날짜**(:data:`EVENT_DATE_FIELDS` 중 처음 있는 것 — 기준일,
+  없으면 권리락일·상장일·지급일)의 KST 하루 끝(수신 시각보다 늦지 않게)에 판정한 영구 id. 그날 판정이 안 되면(상장 전
+  사건 — 상장 전 액면분할 등) 수신 시각에 다시 판정한다. 둘 다 안 되면 행 없음 + 사유.
+  수신 시각으로만 판정하던 1.1.0 은 과거 창을 받을 때 **그 사이 상장폐지된 회사의 행을 전부 버렸다** — 2026-10-04 실측:
+  예탁원 백필 67 단위의 판정 실패 (단위, 종목) 4,709쌍 중 898쌍이 그 단위 기간 안에서는 판정된다(나머지는 master 에 없는
+  코드 — 비상장·ETF 등). 그래서 lake 의 예탁원 행 3,617 중 상장폐지 회사(영구 id 가 상폐 이력 쪽) 행은 28뿐이었다
+  (DART 는 공시일로 판정해 5,873). 공개 시각(``available_at_ns``)은 그대로 수신 순간이다 — 판정 시각은 식별이지 PIT 가
+  아니다.
 
 판단 권한 0.
 """
@@ -27,7 +34,7 @@ import re
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from ...normalize.events import canonical_json, event_row
@@ -36,7 +43,7 @@ from ..kis import KisQuoteClient
 from ..symbols import resolve_canonical
 
 PROVIDER_ID = "kis_ksd"
-PROVIDER_VERSION = "1.1.0"
+PROVIDER_VERSION = "1.2.0"
 EVENT_KIND = "CORPORATE_SCHEDULE"
 PATH = "/uapi/domestic-stock/v1/ksdinfo/"
 #: (TR, 경로 끝, 종류, 종류별 추가 인자).
@@ -57,6 +64,10 @@ SCHEDULES: tuple[tuple[str, str, str, dict[str, str]], ...] = (
 ROWS_KEYS = ("output1", "output")
 #: 종목코드 칸 후보(앞의 것부터 — 실호출 전).
 SYMBOL_FIELDS = ("sht_cd", "stk_cd", "mksc_shrn_iscd", "shrn_iscd", "stck_shrn_iscd")
+#: 종목코드를 판정할 그 행의 날짜 칸(앞의 것부터) — 기준일 · 권리락일 · 상장일 · 배당 지급일. 2026-10-03 실 lake 표기:
+#: 기준일·권리락일 ``YYYYMMDD``, 상장일 ``YYYY/MM/DD``.
+EVENT_DATE_FIELDS = ("record_date", "right_dt", "list_dt", "list_date", "pay_dt")
+KST = timezone(timedelta(hours=9))
 DEFAULT_BACK_DAYS = 7
 DEFAULT_AHEAD_DAYS = 90
 DEFAULT_MAX_CALLS = 400
@@ -74,6 +85,27 @@ class NormalizedSchedules:
 
 def row_digest(row: Mapping[str, Any]) -> str:
     return hashlib.sha256(canonical_json(row).encode("utf-8")).hexdigest()[:32]
+
+
+def event_day(row: Mapping[str, Any]) -> date | None:
+    """그 행의 날짜 — :data:`EVENT_DATE_FIELDS` 중 처음 읽히는 칸(``YYYYMMDD`` · ``YYYY/MM/DD`` · ``YYYY-MM-DD``)."""
+    for name in EVENT_DATE_FIELDS:
+        digits = re.sub(r"[/-]", "", str(row.get(name) or "").strip())
+        if re.fullmatch(r"\d{8}", digits):
+            try:
+                return date(int(digits[:4]), int(digits[4:6]), int(digits[6:]))
+            except ValueError:
+                continue
+    return None
+
+
+def event_resolve_ns(row: Mapping[str, Any], received_ns: int) -> int | None:
+    """종목코드를 판정할 순간 — 그 행 날짜의 KST 하루 끝(마지막 ns), 수신 시각보다 늦지 않게. 날짜가 없으면 None."""
+    day = event_day(row)
+    if day is None:
+        return None
+    end = datetime(day.year, day.month, day.day, tzinfo=KST) + timedelta(days=1)
+    return min(int(end.timestamp()) * 1_000_000_000 - 1, received_ns)
 
 
 def symbol_of(row: Mapping[str, Any]) -> str | None:
@@ -233,7 +265,7 @@ class KsdScheduleProvider:
                 if code is None:
                     no_symbol += 1
                     continue
-                instrument = self._resolve(code, payload.fetched_at_ns, report)
+                instrument = self._resolve(code, row, payload.fetched_at_ns, report)
                 if instrument is None:
                     continue
                 report.counts[tail] = report.counts.get(tail, 0) + 1
@@ -257,13 +289,21 @@ class KsdScheduleProvider:
         report.source_revisions = sorted(set(report.source_revisions))
         return report
 
-    def _resolve(self, code: str, at_ns: int, report: NormalizedSchedules) -> str | None:
-        instrument, status = resolve_canonical(
-            self.symbol_master, "KR", code, provider=self.symbol_provider, at_ns=at_ns
-        )
-        if instrument is None:
-            report.unresolved_symbols.append(f"{code}:{status}")
-        return instrument
+    def _resolve(
+        self, code: str, row: Mapping[str, Any], received_ns: int, report: NormalizedSchedules
+    ) -> str | None:
+        """그 행의 날짜(:func:`event_resolve_ns`)에 판정, 안 되면 수신 시각에 — 모듈 설명."""
+        status = "MISSING"
+        for at_ns in dict.fromkeys((event_resolve_ns(row, received_ns), received_ns)):
+            if at_ns is None:
+                continue
+            instrument, status = resolve_canonical(
+                self.symbol_master, "KR", code, provider=self.symbol_provider, at_ns=at_ns
+            )
+            if instrument is not None:
+                return instrument
+        report.unresolved_symbols.append(f"{code}:{status}")
+        return None
 
 
 def _continuation_key(body: Mapping[str, Any]) -> str | None:

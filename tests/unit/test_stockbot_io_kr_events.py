@@ -554,6 +554,73 @@ def test_ksd_schedules_follow_continuation_and_hash_identity() -> None:
         )
 
 
+#: 예탁원 유상증자 응답 행 — 2026-10-04 실 lake `events/market=KR/source=kis_ksd` 의 payload 그대로의 칸(값만 시험용).
+def ksd_paidin_row(code: str, record: str, right: str) -> dict[str, str]:
+    return {
+        "disc_rate": "0.00", "fix_price": "4210", "fix_rate": "60.41", "isin_name": "가상",
+        "issue_stk_qty": "6000000", "list_date": "", "record_date": record, "right_dt": right,
+        "sht_cd": code, "stk_kind": "01", "sub_term": "2012/12/14 ~ 2012/12/15",
+        "sub_term_ft": "20121214", "tot_issue_stk_qty": "9988331",
+    }  # fmt: skip
+
+
+def test_ksd_rows_resolve_their_code_on_their_own_date(monkeypatch) -> None:
+    """2026-10-04 실측: 수신 시각으로만 판정하면 과거 창에서 그 사이 상장폐지된 회사의 행이 전부 빠졌다(백필 4,709쌍 실패 중
+    898쌍이 그 기간에는 판정된다). 행의 기준일(KST 하루 끝)에 판정하고, 상장 전 사건이면 수신 시각에 다시 판정한다."""
+    delisted_at = ns(datetime(2014, 6, 30, tzinfo=KST))
+    listed_at = ns(datetime(2020, 3, 2, tzinfo=KST))
+    asked: list[tuple[str, int]] = []
+
+    def resolve(root, market, symbols, *, provider, at_ns):
+        asked.extend((symbol, at_ns) for symbol in symbols)
+        out = []
+        for s in symbols:
+            if s == "900001" and at_ns < delisted_at:  # 2014-06 상장폐지
+                out.append({"symbol": s, "status": "RESOLVED", "instrument_id": "KR-000004301"})
+            elif s == "900002" and at_ns >= listed_at:  # 2020-03 상장, 상장 전 액면분할
+                out.append({"symbol": s, "status": "RESOLVED", "instrument_id": "KR-000004302"})
+            else:
+                out.append({"symbol": s, "status": "UNKNOWN"})
+        return out
+
+    monkeypatch.setattr(stockcore, "symbol_resolve", resolve)
+    rows = [
+        ksd_paidin_row("900001", "20121130", "20121129"),
+        ksd_paidin_row("900002", "20191115", "20191114"),
+        ksd_paidin_row("900003", "20121130", "20121129"),
+    ]
+    body = {"rt_cd": "0", "output1": rows}
+    raw = ksd.RawBatch(
+        provider_id=ksd.PROVIDER_ID,
+        version=ksd.PROVIDER_VERSION,
+        request=RawRequest("KR", "2026-10-04"),
+        payloads=(
+            ksd.RawPayload(
+                endpoint="HHKDB669100C0:paidin-capin:20121001~20121231:1",
+                params={},
+                body=body,
+                sha256=ksd.payload_sha256(body),
+                fetched_at_ns=RUN,
+            ),
+        ),
+    )
+    source = ksd.KsdScheduleProvider(ksd_client(Kis()), symbol_master="m", now_ns=lambda: RUN)
+    report = source.normalize_report(raw)
+    assert [row["instrument_id"] for row in report.rows] == ["KR-000004301", "KR-000004302"]
+    record_end = ns(datetime(2012, 12, 1, tzinfo=KST)) - 1
+    assert ("900001", record_end) in asked  # 기준일의 하루 끝에 판정
+    assert ("900002", RUN) in asked  # 상장 전 사건은 수신 시각에 다시
+    assert report.unresolved_symbols == ["900003:UNKNOWN"]
+    # PIT 는 그대로 — 공개 시각 = 수신 순간.
+    assert {row["available_at_ns"] for row in report.rows} == {RUN}
+    # 미래 기준일(수신보다 늦은 날)은 수신 시각을 넘지 않는다.
+    assert ksd.event_resolve_ns({"record_date": "20271231"}, RUN) == RUN
+    assert ksd.event_resolve_ns({"list_dt": "2012/12/07"}, RUN) == (
+        ns(datetime(2012, 12, 8, tzinfo=KST)) - 1
+    )
+    assert ksd.event_resolve_ns({"record_date": ""}, RUN) is None
+
+
 def run_ksd_job(tmp_path: Path, handler: Kis, now: int, *extra: str) -> int:
     argv = [
         "--provider", "kis_ksd", "--lake-root", str(tmp_path / "lake" / "canonical"),

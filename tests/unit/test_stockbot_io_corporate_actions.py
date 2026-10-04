@@ -213,7 +213,7 @@ def test_ksd_rows_read_the_measured_fields():
         "kis_ksd",
         {"type": "paidin-capin", "row": {"disc_rate": "0.00", "fix_price": "1371", "fix_rate": "90.38", "issue_stk_qty": "8739402", "list_date": "2025/06/11", "record_date": "20250416", "right_dt": "20250415", "sht_cd": "011080", "stk_kind": "01", "tot_issue_stk_qty": "31541686"}},
     )
-    unpriced = kis_event(  # 삼성바이오로직스 2026: 확정 전 발행가 "0" — 금액 없음
+    unpriced = kis_event(  # 삼성바이오로직스 2026: 확정 전 발행가 "0" — 금액 없음. 신주 4.90 % ≥ 1주당 3.93 % → 배정 수(비율 있음)
         "kis_ksd",
         {"type": "paidin-capin", "row": {"fix_price": "0", "fix_rate": "3.93", "issue_stk_qty": "2270000", "record_date": "20261006", "right_dt": "20261002", "sht_cd": "207940", "tot_issue_stk_qty": "46290951"}},
     )
@@ -243,8 +243,8 @@ def test_ksd_rows_read_the_measured_fields():
         ("SPLIT", 5, 1, "2023-09-06", "2023-08-28", None, None),
         ("REVERSE_SPLIT", 1, 5, None, "2026-09-28", None, None),
         ("BONUS_ISSUE", 6_085_954, 1_017_859, "2023-08-17", "2023-08-18", None, None),  # 30,429,770 / 5,089,295
-        ("RIGHTS", None, None, "2025-04-15", "2025-04-16", 1371, "KRW"),
-        ("RIGHTS", None, None, "2026-10-02", "2026-10-06", None, None),
+        ("RIGHTS", None, None, "2025-04-15", "2025-04-16", 1371, "KRW"),  # 최종 발행 수(0.31 < 0.95) → 비율 없음
+        ("RIGHTS", 48_560_951, 46_290_951, "2026-10-02", "2026-10-06", None, None),
         ("CAPITAL_REDUCTION", None, None, "2023-10-23", "2023-09-22", None, None),
         ("SPINOFF", None, None, "2025-11-24", "2025-10-31", None, None),
     ]
@@ -256,6 +256,41 @@ def test_ksd_rows_read_the_measured_fields():
     assert out.skipped["kis_ksd:rev-split: 변경상장일(list_dt) 아직 없음 — 효력일 없는 행"] == 1
     assert out.skipped["kis_ksd:merger-split:흡수합병: 존속회사 가격 기준 무변경 — 행 없음"] == 1
     assert out.skipped["kis_ksd:bonus-issue: 날짜 칸 없음"] == 1
+    assert (
+        out.skipped["kis_ksd:paidin-capin: 신주 수가 1주당 배정 % 보다 작다(최종 발행 수로 읽힌다) — 비율 없음"] == 1
+    )
+
+
+def test_ksd_rights_ratio_only_from_an_allocation_count():
+    """DAT-13d: 예탁원 유상증자의 신주 수는 배정 수이거나 청약 뒤 최종 발행 수다. 1주당 배정 %(``fix_rate``)와 맞으면
+    발행사 단위 비율(증자전 + 신주 : 증자전), 모자라면 비율 없음. 행 모양 = 2026-10-04 실 lake ``kis_ksd`` payload."""
+    allocated = kis_event(  # 휴림에이텍 2026: 6,000,000 / 9,988,331 = 60.07 % ↔ 1주당 60.41 % (자기주식 몫만큼 낮다)
+        "kis_ksd",
+        {"type": "paidin-capin", "row": {"disc_rate": "0.00", "fix_price": "4210", "fix_rate": "60.41", "isin_name": "휴림에이텍", "issue_stk_qty": "6000000", "list_date": "", "record_date": "20261109", "right_dt": "20261106", "sht_cd": "078590", "stk_kind": "01", "sub_term": "2026/12/14 ~ 2026/12/15", "sub_term_ft": "20261214", "tot_issue_stk_qty": "9988331"}},
+    )
+    no_rate = kis_event(  # 1주당 배정 % 칸이 비면 맞춰 볼 수 없다 → 비율 없음
+        "kis_ksd",
+        {"type": "paidin-capin", "row": {"fix_price": "4210", "fix_rate": "", "issue_stk_qty": "6000000", "record_date": "20261109", "right_dt": "20261106", "sht_cd": "078590", "tot_issue_stk_qty": "9988331"}},
+    )
+    out = raw_actions_from_events([allocated, no_rate])
+    got = [(r["ratio_num"], r["ratio_den"], r["cash_amount_raw"]) for r in out.rows]
+    assert got == [(15_988_331, 9_988_331, 4210), (None, None, 4210)]
+    assert out.skipped["kis_ksd:paidin-capin: 증자전·신주 수·1주당 배정 % 중 없는 칸 — 비율 없음"] == 1
+    # 경계: 배정 % 의 정확히 0.95 배는 통과, 그 아래는 아니다.
+    edge = {"fix_price": "1000", "issue_stk_qty": "95", "record_date": "20121130", "right_dt": "20121129", "sht_cd": "078590", "tot_issue_stk_qty": "1000"}
+    at = raw_actions_from_events([kis_event("kis_ksd", {"type": "paidin-capin", "row": {**edge, "fix_rate": "10.00"}})])
+    under = raw_actions_from_events([kis_event("kis_ksd", {"type": "paidin-capin", "row": {**edge, "fix_rate": "10.01"}})])
+    assert (at.rows[0]["ratio_num"], at.rows[0]["ratio_den"]) == (219, 200)
+    assert under.rows[0]["ratio_num"] is None
+    # 우선주 행(현대건설1우 2021 실 payload: 우선주 증자전 98,856 에 보통주 신주 955,837)과 맞지 않는 수(배정 %의 2배 초과)는
+    # 비율 없음 — 발행가·날짜는 그대로.
+    preferred = {"fix_price": "88100", "fix_rate": "1.70", "isin_name": "현대건설1우", "issue_stk_qty": "955837", "record_date": "20210902", "right_dt": "20210901", "sht_cd": "000725", "stk_kind": "02", "tot_issue_stk_qty": "98856"}
+    pref = raw_actions_from_events([kis_event("kis_ksd", {"type": "paidin-capin", "row": preferred})])
+    alien = raw_actions_from_events([kis_event("kis_ksd", {"type": "paidin-capin", "row": {**preferred, "stk_kind": "01"}})])
+    assert pref.rows[0]["ratio_num"] is None and pref.rows[0]["cash_amount_raw"] == 88100
+    assert pref.skipped["kis_ksd:paidin-capin: 보통주가 아닌 행(stk_kind) — 비율 없음"] == 1
+    assert alien.rows[0]["ratio_num"] is None
+    assert alien.skipped["kis_ksd:paidin-capin: 신주 수가 1주당 배정 % 와 맞지 않는다(다른 주식) — 비율 없음"] == 1
 
 
 def test_kis_us_rights_use_the_stated_announcement_date():
