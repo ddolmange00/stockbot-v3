@@ -1172,8 +1172,12 @@ export interface TapeNumber {
   scale: number;
   /** 값이 아닌 표지(label 접미사 _not_ready·_unobserved·_absent + 값 1·scale 0) — 화면은 값 대신 상태로 보인다. */
   state: TapeState | null;
-  /** 표지의 대상(접미사 앞 label). */
+  /** 표지·범주의 대상(접미사 앞 label · 원핫 label 의 앞부분). */
   subject: string | null;
+  /** `<대상>_absent_<사유>` 표지의 사유 코드(예: NO_KEY_LEVELS) — 옛 서버면 null. */
+  reason: string | null;
+  /** 원핫 label(값 1·scale 0)의 범주 코드(예: 레짐 SIDEWAYS) — 값이 아니다. 옛 서버면 null. */
+  category: string | null;
 }
 
 export interface EvidenceLink {
@@ -1209,7 +1213,7 @@ export interface DecisionEvidence {
   link_count: number;
   truncated: boolean;
   cap: number;
-  /** 러너가 결정에 쓰지만 링크에 남기지 않는 것(레짐 라벨·실현변동성·RSI·진입 순간 활동량·VI·시장 기록 값). */
+  /** 러너가 결정에 쓰지만 링크에 남기지 않는 것(진입 순간 활동량·VI·시장 기록 값, 축 입력값 각인 전 결정의 입력값). */
   gaps: Gap[];
 }
 
@@ -1222,6 +1226,8 @@ function parseTapeNumber(value: unknown, path: string): TapeNumber {
     scale: num(has(n, 'scale', path), `${path}.scale`),
     state: oneOfOrNull(has(n, 'state', path), `${path}.state`, TAPE_STATES),
     subject: strOrNull(has(n, 'subject', path), `${path}.subject`),
+    reason: strOrNull(opt(n, 'reason'), `${path}.reason`),
+    category: strOrNull(opt(n, 'category'), `${path}.category`),
   };
 }
 

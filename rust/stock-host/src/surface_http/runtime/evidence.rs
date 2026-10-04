@@ -16,9 +16,14 @@
 //!   adds later shows as it comes — as the exact decimal `raw / 10^scale`.
 //!   A flag the runner stamps as a number — a label ending `_not_ready`,
 //!   `_unobserved` or `_absent` with the value 1 at scale 0 (`adv_absent`,
-//!   `spread_unobserved`, `vi_unobserved`, an axis' `<axis>_not_ready`) — is
-//!   carried as a `state` of its `subject` (`NOT_READY` · `UNOBSERVED` ·
-//!   `ABSENT`), not as a value.
+//!   `spread_unobserved`, `vi_unobserved`, `designation_unobserved`, an axis'
+//!   `<axis>_not_ready`) — is carried as a `state` of its `subject`
+//!   (`NOT_READY` · `UNOBSERVED` · `ABSENT`), not as a value; a
+//!   `<subject>_absent_<why>` flag (a starter's `supports_absent_<why>`) also
+//!   names its `reason`. A one-hot label at 1 — the benchmark trend the
+//!   regime axis sized on, `regime_bull` · `regime_sideways` · `regime_bear` —
+//!   is a `category` of its subject. Reason and category are the label's own
+//!   words, upper-cased.
 //! * **Facts by id.** A root names the market facts its decision read; the
 //!   links under it name none (the path carries the root's). The facts'
 //!   values are not in `runtime.sqlite`: the ids are what the runner kept.
@@ -39,6 +44,16 @@ const FLAGS: [(&str, &str); 3] = [
     ("_absent", "ABSENT"),
 ];
 
+/// The infix of a flag that names why its subject is absent
+/// (`<subject>_absent_<why>`, value 1, scale 0 — `composition/plan.rs`
+/// `SUPPORTS_NO_KEY_LEVELS` …).
+const ABSENT_BECAUSE: &str = "_absent_";
+
+/// One-hot labels the runner stamps at value 1, scale 0, by subject: the KR
+/// benchmark's trend label the regime axis sized on (`composition/plan.rs`
+/// "Sizing": `regime_<state>`).
+const CATEGORIES: [(&str, &[&str]); 1] = [("regime", &["bull", "sideways", "bear"])];
+
 /// `raw / 10^scale` as a decimal string, every digit kept (the tape's raw
 /// range is `i64::MIN..=u64::MAX`, wider than [`read::decimal`]'s).
 pub fn decimal_wide(raw: i128, scale: u8) -> String {
@@ -57,27 +72,69 @@ pub fn decimal_wide(raw: i128, scale: u8) -> String {
     format!("{}{whole}.{fraction}", if negative { "-" } else { "" })
 }
 
-/// The subject and state of a flag the runner stamped as a number, if it is
-/// one.
-fn flag(number: &NumericObservation) -> Option<(&str, &'static str)> {
+/// What a number the runner stamped at value 1, scale 0 marks instead of a
+/// value: a state of its subject (with the reason a `<subject>_absent_<why>`
+/// label names), or a category of it.
+#[derive(Debug, PartialEq, Eq)]
+struct Mark<'a> {
+    subject: &'a str,
+    state: Option<&'static str>,
+    reason: Option<&'a str>,
+    category: Option<&'a str>,
+}
+
+/// The mark a number is, if it is one ([`FLAGS`], [`ABSENT_BECAUSE`],
+/// [`CATEGORIES`]).
+fn mark(number: &NumericObservation) -> Option<Mark<'_>> {
     if number.raw() != 1 || number.scale() != 0 {
         return None;
     }
-    FLAGS.iter().find_map(|(suffix, state)| {
-        number
-            .label()
+    let label = number.label();
+    let flag = FLAGS.iter().find_map(|(suffix, state)| {
+        label
             .strip_suffix(suffix)
             .filter(|subject| !subject.is_empty())
             .map(|subject| (subject, *state))
+    });
+    if let Some((subject, state)) = flag {
+        return Some(Mark {
+            subject,
+            state: Some(state),
+            reason: None,
+            category: None,
+        });
+    }
+    if let Some((subject, reason)) = label
+        .split_once(ABSENT_BECAUSE)
+        .filter(|(subject, reason)| !subject.is_empty() && !reason.is_empty())
+    {
+        return Some(Mark {
+            subject,
+            state: Some("ABSENT"),
+            reason: Some(reason),
+            category: None,
+        });
+    }
+    CATEGORIES.iter().find_map(|&(subject, categories)| {
+        let category = label.strip_prefix(subject)?.strip_prefix('_')?;
+        categories.contains(&category).then_some(Mark {
+            subject,
+            state: None,
+            reason: None,
+            category: Some(category),
+        })
     })
 }
 
 fn number_json(number: &NumericObservation) -> Value {
-    let (subject, state) = flag(number).unzip();
+    let mark = mark(number);
+    let code = |word: Option<&str>| word.map(str::to_ascii_uppercase);
     json!({
         "label": number.label(),
-        "subject": subject,
-        "state": state,
+        "subject": mark.as_ref().map(|m| m.subject),
+        "state": mark.as_ref().and_then(|m| m.state),
+        "reason": code(mark.as_ref().and_then(|m| m.reason)),
+        "category": code(mark.as_ref().and_then(|m| m.category)),
         "value": decimal_wide(number.raw(), number.scale()),
         "raw": number.raw().to_string(),
         "scale": number.scale(),
@@ -139,24 +196,17 @@ fn link_json(row: &TapeRow) -> Value {
     })
 }
 
-/// What the runner decides on but does not stamp on its decision links
-/// (`plan.rs` `SizingContext` reads the regime label, the benchmark's realized
-/// volatility and the RSI and stamps only the multipliers they give; the
-/// trigger reads `SESSION.ACTIVITY` and the VI state and stamps neither):
-/// stated, never filled from another source.
+/// What the runner decides on but does not stamp on its decision links (the
+/// trigger reads `SESSION.ACTIVITY` and the VI state and stamps neither), and
+/// what a capital decision stamped before the sizing inputs were (the runner
+/// of 2026-10-05, `plan.rs` "Sizing": `realized_vol_annual_pct`, `rsi_14`,
+/// `regime_<state>` or `<axis>_not_ready`) does not carry: stated, never
+/// filled from another source.
 pub fn gaps() -> Vec<Value> {
     vec![
         gap(
-            "regime_label",
-            "레짐 라벨(KOSPI 추세 상승·횡보·하락) — 러너가 결정 링크에 남기지 않음, 그 라벨로 정한 regime_mult 곱수만 남김",
-        ),
-        gap(
-            "realized_vol",
-            "벤치마크 실현변동성(연율 %) — 러너가 결정 링크에 남기지 않음, 그 값으로 정한 vol_mult 곱수만 남김",
-        ),
-        gap(
-            "rsi_14",
-            "일봉 RSI(14) — 러너가 결정 링크에 남기지 않음, 그 값으로 정한 overheat_mult 곱수만 남김",
+            "axis_inputs_before",
+            "2026-10-05 판본 전 러너의 자본 결정 링크에는 사이징 축 입력값(레짐 라벨·벤치마크 실현변동성·RSI)이 없음 — 그때는 곱수만 남김(그 뒤 결정은 입력값 또는 입력 준비 안 됨 표지를 남김)",
         ),
         gap(
             "session_activity",
@@ -238,21 +288,70 @@ mod tests {
 
     #[test]
     fn a_flag_is_a_state_of_its_subject_and_only_at_one_scale_zero() {
+        let state = |label: &str| {
+            let number = number(label, 1, 0);
+            mark(&number).map(|m| (m.subject.to_string(), m.state, m.reason.map(String::from)))
+        };
         assert_eq!(
-            flag(&number("vi_unobserved", 1, 0)),
-            Some(("vi", "UNOBSERVED"))
+            state("vi_unobserved"),
+            Some(("vi".into(), Some("UNOBSERVED"), None))
         );
-        assert_eq!(flag(&number("adv_absent", 1, 0)), Some(("adv", "ABSENT")));
         assert_eq!(
-            flag(&number("vol_mult_not_ready", 1, 0)),
-            Some(("vol_mult", "NOT_READY"))
+            state("adv_absent"),
+            Some(("adv".into(), Some("ABSENT"), None))
+        );
+        assert_eq!(
+            state("vol_mult_not_ready"),
+            Some(("vol_mult".into(), Some("NOT_READY"), None))
+        );
+        assert_eq!(
+            state("designation_unobserved"),
+            Some(("designation".into(), Some("UNOBSERVED"), None))
+        );
+        // `<subject>_absent_<why>` names its reason.
+        assert_eq!(
+            state("supports_absent_no_key_levels"),
+            Some((
+                "supports".into(),
+                Some("ABSENT"),
+                Some("no_key_levels".into())
+            ))
         );
         // A value under a flag-like label stays a value.
-        assert_eq!(flag(&number("vi_unobserved", 2, 0)), None);
-        assert_eq!(flag(&number("adv_absent", 1, 1)), None);
-        // A plain number, and a bare suffix with no subject.
-        assert_eq!(flag(&number("final_mult", 1, 0)), None);
-        assert_eq!(flag(&number("_absent", 1, 0)), None);
+        assert_eq!(mark(&number("vi_unobserved", 2, 0)), None);
+        assert_eq!(mark(&number("adv_absent", 1, 1)), None);
+        assert_eq!(mark(&number("supports_absent_none_below", 1, 2)), None);
+        // A plain number, a count at 1, and bare affixes with no subject or reason.
+        assert_eq!(mark(&number("final_mult", 1, 0)), None);
+        assert_eq!(mark(&number("supports_below", 1, 0)), None);
+        assert_eq!(mark(&number("_absent", 1, 0)), None);
+        assert_eq!(mark(&number("supports_absent_", 1, 0)), None);
+        assert_eq!(mark(&number("_absent_why", 1, 0)), None);
+    }
+
+    #[test]
+    fn a_one_hot_label_is_a_category_of_its_subject() {
+        let sideways = number("regime_sideways", 1, 0);
+        assert_eq!(
+            mark(&sideways),
+            Some(Mark {
+                subject: "regime",
+                state: None,
+                reason: None,
+                category: Some("sideways"),
+            })
+        );
+        let json = number_json(&sideways);
+        assert_eq!(json["category"], "SIDEWAYS");
+        assert_eq!(json["subject"], "regime");
+        assert_eq!(json["state"], Value::Null);
+        // Only the named categories, only at 1 and scale 0.
+        assert_eq!(mark(&number("regime_mult", 1, 0)), None);
+        assert_eq!(mark(&number("regime_bull", 1_000_000, 6)), None);
+        assert_eq!(mark(&number("regimes_bull", 1, 0)), None);
+        let absent = number_json(&number("supports_absent_none_below", 1, 0));
+        assert_eq!(absent["reason"], "NONE_BELOW");
+        assert_eq!(absent["category"], Value::Null);
     }
 
     fn row(account: &str, kind: stock_runtime::tape::StepKind, id: &str, seq: u64) -> TapeRow {

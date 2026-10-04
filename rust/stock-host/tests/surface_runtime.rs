@@ -620,6 +620,14 @@ fn fixture() -> Fixture {
             number("adv_cap_qty", 4_200, 0),
             number("spread_unobserved", 1, 0),
             number("vi_unobserved", 1, 0),
+            // The axes' inputs and the starter's supports (the runner of
+            // 2026-10-05): vol 10 % gives vol_mult 1.2, sideways 0.9.
+            number("realized_vol_annual_pct", 100_000, 4),
+            number("regime_sideways", 1, 0),
+            number("macro_mult", 1_000_000, 6),
+            number("designation_unobserved", 1, 0),
+            number("supports_below", 0, 0),
+            number("supports_absent_no_key_levels", 1, 0),
         ],
     );
     seq += 1;
@@ -1047,7 +1055,7 @@ fn golden_runner_models_for_both_markets() {
             .clone()
     };
     // Every number the runner stamped, in its order, as the exact decimal.
-    assert_eq!(capital["numbers"].as_array().unwrap().len(), 12);
+    assert_eq!(capital["numbers"].as_array().unwrap().len(), 18);
     assert_eq!(stamped("final_mult")["value"], "1.080000");
     assert_eq!(stamped("final_mult")["state"], Value::Null);
     assert_eq!(stamped("budget_1r")["value"], "75000");
@@ -1058,6 +1066,24 @@ fn golden_runner_models_for_both_markets() {
         "overheat_mult"
     );
     assert_eq!(stamped("vi_unobserved")["state"], "UNOBSERVED");
+    assert_eq!(stamped("designation_unobserved")["subject"], "designation");
+    // An input is a value; a one-hot label a category; an `_absent_<why>`
+    // flag its subject's state with the reason; a count of 0 a value.
+    assert_eq!(stamped("realized_vol_annual_pct")["value"], "10.0000");
+    assert_eq!(stamped("regime_sideways")["subject"], "regime");
+    assert_eq!(stamped("regime_sideways")["category"], "SIDEWAYS");
+    assert_eq!(stamped("regime_sideways")["state"], Value::Null);
+    assert_eq!(stamped("supports_absent_no_key_levels")["state"], "ABSENT");
+    assert_eq!(
+        stamped("supports_absent_no_key_levels")["subject"],
+        "supports"
+    );
+    assert_eq!(
+        stamped("supports_absent_no_key_levels")["reason"],
+        "NO_KEY_LEVELS"
+    );
+    assert_eq!(stamped("supports_below")["value"], "0");
+    assert_eq!(stamped("supports_below")["state"], Value::Null);
     assert!(
         capital["decided_at"].is_string(),
         "capital:<candidate>@<ns> states its instant"
@@ -1078,7 +1104,11 @@ fn golden_runner_models_for_both_markets() {
         .iter()
         .map(|g| g["field"].as_str().unwrap())
         .collect();
-    assert!(gaps.contains(&"regime_label") && gaps.contains(&"session_activity"));
+    assert!(gaps.contains(&"axis_inputs_before") && gaps.contains(&"session_activity"));
+    assert!(
+        !gaps.contains(&"regime_label"),
+        "the runner stamps the regime now"
+    );
     let position = answer_golden(
         "runtime_position_kr",
         runtime::position(&fx.config, &fx.names, Some(&fx.kr_position), NOW_US),

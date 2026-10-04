@@ -170,11 +170,15 @@ describe('결정 근거(decision_evidence) — 러너가 결정 링크에 남긴
     expect(capital?.numbers?.find((n) => n.label === 'final_mult')).toMatchObject({ value: '1.080000', state: null, subject: null });
     expect(capital?.numbers?.find((n) => n.label === 'overheat_mult_not_ready')).toMatchObject({ state: 'NOT_READY', subject: 'overheat_mult' });
     expect(capital?.numbers?.find((n) => n.label === 'vi_unobserved')).toMatchObject({ state: 'UNOBSERVED', subject: 'vi' });
+    // 원핫 label 은 범주, `_absent_<사유>` 표지는 사유를 단 상태 — 값이 아니다.
+    expect(capital?.numbers?.find((n) => n.label === 'regime_sideways')).toMatchObject({ category: 'SIDEWAYS', subject: 'regime', state: null });
+    expect(capital?.numbers?.find((n) => n.label === 'supports_absent_no_key_levels')).toMatchObject({ state: 'ABSENT', subject: 'supports', reason: 'NO_KEY_LEVELS' });
+    expect(capital?.numbers?.find((n) => n.label === 'realized_vol_annual_pct')).toMatchObject({ value: '10.0000', state: null, category: null });
     expect(capital?.market_fact_ids).toBeNull();
     const root = links[links.length - 1];
     expect(root.root).toBe(true);
     expect(root.market_fact_ids).toHaveLength(1);
-    expect(ev.gaps.map((g) => g.field)).toEqual(['regime_label', 'realized_vol', 'rsi_14', 'session_activity', 'vi_state', 'fact_values']);
+    expect(ev.gaps.map((g) => g.field)).toEqual(['axis_inputs_before', 'session_activity', 'vi_state', 'fact_values']);
     // 포지션 = 그 진입의 결정 트리(나중 시나리오 개정은 빠짐).
     expect(evidenceOf(POSITION).groups[0].links.map((l) => l.kind)).toEqual([
       'ENTRY_PM_INTENT',
@@ -199,6 +203,16 @@ describe('결정 근거(decision_evidence) — 러너가 결정 링크에 남긴
     const capital = odd.data.decision_evidence.groups[0].links.find((l: Loose) => l.kind === 'CAPITAL_DECISION');
     capital.numbers.find((n: Loose) => n.label === 'vi_unobserved').state = 'MAYBE';
     expect(contractPath(() => evidenceOf(CANDIDATE, odd))).toMatch(/decision_evidence\.groups\[0\]\.links\[\d+\]\.numbers\[\d+\]\.state$/);
+
+    // 옛 서버(reason·category 키 없음) = null — 짐작하지 않는다.
+    const old = golden(CANDIDATE);
+    const oldCapital = old.data.decision_evidence.groups[0].links.find((l: Loose) => l.kind === 'CAPITAL_DECISION');
+    for (const n of oldCapital.numbers) {
+      delete n.reason;
+      delete n.category;
+    }
+    const read2 = evidenceOf(CANDIDATE, old).groups[0].links.find((l) => l.kind === 'CAPITAL_DECISION');
+    expect(read2?.numbers?.every((n) => n.reason === null && n.category === null)).toBe(true);
   });
 });
 

@@ -2,7 +2,8 @@
   /**
    * §16 `decision_evidence` — 러너가 결정 링크마다 각인한 수·표지와 루트가 읽은 시장 기록 id 를, 결정이 내려진 계좌(실행 장소)별로
    * 그대로 보인다. 값·판정을 만들지 않는다: 수의 이름은 사전(`tapeNumber`, 모르는 이름은 원 label), 표지는 값이 아니라
-   * 상태(`tapeState`), 러너가 남기지 않는 값은 서버 `gaps` 문장 그대로. 모의 계좌의 결정은 Shadow 와 합치지 않는다(서버 venue 판정).
+   * 상태(`tapeState`, 사유가 있으면 `tapeReason`), 원핫 label 은 범주(`tapeCategory`), 러너가 남기지 않는 값은 서버 `gaps` 문장 그대로.
+   * 모의 계좌의 결정은 Shadow 와 합치지 않는다(서버 venue 판정).
    */
   import type { DecisionEvidence } from '../../data/runtime';
   import { say } from '../../glossary';
@@ -30,7 +31,10 @@
                 <div>
                   {#if n.state}
                     <dt>{say('tapeNumber', n.subject, n.subject ?? n.label)}</dt>
-                    <dd><Term domain="tapeState" code={n.state} /></dd>
+                    <dd><Term domain="tapeState" code={n.state} />{#if n.reason} <span class="dim">· <Term domain="tapeReason" code={n.reason} /></span>{/if}</dd>
+                  {:else if n.category}
+                    <dt>{say('tapeNumber', n.subject, n.subject ?? n.label)}</dt>
+                    <dd><Term domain="tapeCategory" code={n.category} /></dd>
                   {:else}
                     <dt><Term domain="tapeNumber" code={n.label} /></dt>
                     <dd class="tnum">{decimalText(n.value)}</dd>

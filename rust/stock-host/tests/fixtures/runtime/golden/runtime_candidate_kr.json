@@ -81,16 +81,8 @@
       "cap": 300,
       "gaps": [
         {
-          "field": "regime_label",
-          "reason": "레짐 라벨(KOSPI 추세 상승·횡보·하락) — 러너가 결정 링크에 남기지 않음, 그 라벨로 정한 regime_mult 곱수만 남김"
-        },
-        {
-          "field": "realized_vol",
-          "reason": "벤치마크 실현변동성(연율 %) — 러너가 결정 링크에 남기지 않음, 그 값으로 정한 vol_mult 곱수만 남김"
-        },
-        {
-          "field": "rsi_14",
-          "reason": "일봉 RSI(14) — 러너가 결정 링크에 남기지 않음, 그 값으로 정한 overheat_mult 곱수만 남김"
+          "field": "axis_inputs_before",
+          "reason": "2026-10-05 판본 전 러너의 자본 결정 링크에는 사이징 축 입력값(레짐 라벨·벤치마크 실현변동성·RSI)이 없음 — 그때는 곱수만 남김(그 뒤 결정은 입력값 또는 입력 준비 안 됨 표지를 남김)"
         },
         {
           "field": "session_activity",
@@ -137,8 +129,10 @@
               "market_fact_ids": null,
               "numbers": [
                 {
+                  "category": null,
                   "label": "stop",
                   "raw": "69500",
+                  "reason": null,
                   "scale": 0,
                   "state": null,
                   "subject": null,
@@ -160,24 +154,30 @@
               "market_fact_ids": null,
               "numbers": [
                 {
+                  "category": null,
                   "label": "qty",
                   "raw": "30",
+                  "reason": null,
                   "scale": 0,
                   "state": null,
                   "subject": null,
                   "value": "30"
                 },
                 {
+                  "category": null,
                   "label": "limit",
                   "raw": "71000",
+                  "reason": null,
                   "scale": 0,
                   "state": null,
                   "subject": null,
                   "value": "71000"
                 },
                 {
+                  "category": null,
                   "label": "fee_budget",
                   "raw": "320",
+                  "reason": null,
                   "scale": 0,
                   "state": null,
                   "subject": null,
@@ -199,99 +199,183 @@
               "market_fact_ids": null,
               "numbers": [
                 {
+                  "category": null,
                   "label": "qty",
                   "raw": "30",
+                  "reason": null,
                   "scale": 0,
                   "state": null,
                   "subject": null,
                   "value": "30"
                 },
                 {
+                  "category": null,
                   "label": "limit",
                   "raw": "71000",
+                  "reason": null,
                   "scale": 0,
                   "state": null,
                   "subject": null,
                   "value": "71000"
                 },
                 {
+                  "category": null,
                   "label": "requested",
                   "raw": "2130000",
+                  "reason": null,
                   "scale": 0,
                   "state": null,
                   "subject": null,
                   "value": "2130000"
                 },
                 {
+                  "category": null,
                   "label": "granted",
                   "raw": "2130000",
+                  "reason": null,
                   "scale": 0,
                   "state": null,
                   "subject": null,
                   "value": "2130000"
                 },
                 {
+                  "category": null,
                   "label": "budget_1r",
                   "raw": "75000",
+                  "reason": null,
                   "scale": 0,
                   "state": null,
                   "subject": null,
                   "value": "75000"
                 },
                 {
+                  "category": null,
                   "label": "final_mult",
                   "raw": "1080000",
+                  "reason": null,
                   "scale": 6,
                   "state": null,
                   "subject": null,
                   "value": "1.080000"
                 },
                 {
+                  "category": null,
                   "label": "vol_mult",
                   "raw": "1200000",
+                  "reason": null,
                   "scale": 6,
                   "state": null,
                   "subject": null,
                   "value": "1.200000"
                 },
                 {
+                  "category": null,
                   "label": "regime_mult",
                   "raw": "900000",
+                  "reason": null,
                   "scale": 6,
                   "state": null,
                   "subject": null,
                   "value": "0.900000"
                 },
                 {
+                  "category": null,
                   "label": "overheat_mult_not_ready",
                   "raw": "1",
+                  "reason": null,
                   "scale": 0,
                   "state": "NOT_READY",
                   "subject": "overheat_mult",
                   "value": "1"
                 },
                 {
+                  "category": null,
                   "label": "adv_cap_qty",
                   "raw": "4200",
+                  "reason": null,
                   "scale": 0,
                   "state": null,
                   "subject": null,
                   "value": "4200"
                 },
                 {
+                  "category": null,
                   "label": "spread_unobserved",
                   "raw": "1",
+                  "reason": null,
                   "scale": 0,
                   "state": "UNOBSERVED",
                   "subject": "spread",
                   "value": "1"
                 },
                 {
+                  "category": null,
                   "label": "vi_unobserved",
                   "raw": "1",
+                  "reason": null,
                   "scale": 0,
                   "state": "UNOBSERVED",
                   "subject": "vi",
+                  "value": "1"
+                },
+                {
+                  "category": null,
+                  "label": "realized_vol_annual_pct",
+                  "raw": "100000",
+                  "reason": null,
+                  "scale": 4,
+                  "state": null,
+                  "subject": null,
+                  "value": "10.0000"
+                },
+                {
+                  "category": "SIDEWAYS",
+                  "label": "regime_sideways",
+                  "raw": "1",
+                  "reason": null,
+                  "scale": 0,
+                  "state": null,
+                  "subject": "regime",
+                  "value": "1"
+                },
+                {
+                  "category": null,
+                  "label": "macro_mult",
+                  "raw": "1000000",
+                  "reason": null,
+                  "scale": 6,
+                  "state": null,
+                  "subject": null,
+                  "value": "1.000000"
+                },
+                {
+                  "category": null,
+                  "label": "designation_unobserved",
+                  "raw": "1",
+                  "reason": null,
+                  "scale": 0,
+                  "state": "UNOBSERVED",
+                  "subject": "designation",
+                  "value": "1"
+                },
+                {
+                  "category": null,
+                  "label": "supports_below",
+                  "raw": "0",
+                  "reason": null,
+                  "scale": 0,
+                  "state": null,
+                  "subject": null,
+                  "value": "0"
+                },
+                {
+                  "category": null,
+                  "label": "supports_absent_no_key_levels",
+                  "raw": "1",
+                  "reason": "NO_KEY_LEVELS",
+                  "scale": 0,
+                  "state": "ABSENT",
+                  "subject": "supports",
                   "value": "1"
                 }
               ],

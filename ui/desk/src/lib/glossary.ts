@@ -65,6 +65,8 @@ export type Domain =
   | 'tapeKind'
   | 'tapeNumber'
   | 'tapeState'
+  | 'tapeReason'
+  | 'tapeCategory'
   | 'replayMode'
   | 'invalidation'
   | 'attribution'
@@ -886,12 +888,34 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     x_judged_print: 'X 판정 가격',
     x_actual_close: 'X 실제 종가',
     x_close_gap_bp: 'X 판정·종가 차이(bp)',
+    realized_vol_annual_pct: '벤치마크 실현변동성(연율 %)',
+    rsi_14: '일봉 RSI(14)',
+    regime: '레짐(코스피 추세)',
+    designation: '투자 지정(관리·경고·정지 등)',
+    supports: '아래 지지선',
+    supports_below: '아래 지지선 수',
+    planned_rungs_main: '계획 본 진입 칸 수',
+    planned_rungs_ladder: '계획 사다리 칸 수',
+    conditional_claim: '조건부 배정(사다리 칸 — 현금 잠금 없음)',
   },
   /** 결정 링크의 표지(값이 아닌 상태 — label 접미사 _not_ready·_unobserved·_absent). */
   tapeState: {
     NOT_READY: '입력 준비 안 됨',
     UNOBSERVED: '관측 못 함',
     ABSENT: '값 없음',
+  },
+  /** 값 없음 표지의 사유(label `<대상>_absent_<사유>` — 러너 plan.rs SUPPORTS_*). */
+  tapeReason: {
+    NO_KEY_LEVELS: '일봉 핵심 레벨이 아직 없음',
+    UNREADABLE: '현재가 아래 레벨을 읽지 못함',
+    NONE_BELOW: '현재가 아래 구조 레벨 없음',
+    UNSTATED: '사유 미기재',
+  },
+  /** 원핫 label 의 범주(러너 plan.rs 사이징 regime_<상태>). */
+  tapeCategory: {
+    BULL: '상승',
+    SIDEWAYS: '횡보',
+    BEAR: '하락',
   },
   replayMode: {
     IDEAL_PIT_REPLAY: '이상 재현',
