@@ -174,7 +174,7 @@ where
 }
 
 /// The median of `values` (the legacy `_median`): `None` for none.
-fn median(mut values: Vec<f64>) -> Option<f64> {
+pub(crate) fn median(mut values: Vec<f64>) -> Option<f64> {
     values.retain(|v| v.is_finite());
     if values.is_empty() {
         return None;
