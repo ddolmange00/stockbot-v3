@@ -394,6 +394,20 @@ pub struct DerivedRoute {
     pub provider: ProviderId,
 }
 
+/// What a lake seed of one market's bar lanes needs of the declaration
+/// ([`RuntimeComposition::bar_lane_seed_plan`]).
+pub(super) struct LaneSeedPlan {
+    /// The declared timeframes and their session policy.
+    pub(super) spec: LaneSpec,
+    /// The market's tape route (`OHLCV.S1` or `OHLCV.M1`).
+    pub(super) tape_route: String,
+    /// The tape route's registered primary provider: the provider a derived
+    /// bar of the tape carries.
+    pub(super) provider: ProviderId,
+    /// Declared timeframe code → its derived route in the market.
+    pub(super) targets: BTreeMap<&'static str, String>,
+}
+
 /// What one lane-set output asks of common truth: the declared bars to queue,
 /// by derived route, and the derived routes to fault.
 struct LanePlan {
@@ -903,6 +917,115 @@ impl RuntimeComposition {
                 .copied()
                 .unwrap_or(Timeframe::S1)
         })
+    }
+
+    /// What a lake seed of `market`'s bar lanes rolls up with
+    /// (`lake_intraday.rs`): the declared lane spec, the market's tape route,
+    /// the provider registered as that route's primary — the provider every
+    /// derived bar of the tape carries — and the derived route of each
+    /// declared timeframe. `None` when no lane is declared or the market binds
+    /// no tape route. Refused: a market whose lanes take two tape routes — a
+    /// seeded bar could not say which provider it stands for.
+    pub(super) fn bar_lane_seed_plan(&self, market: MarketId) -> Result<Option<LaneSeedPlan>> {
+        let Some(lanes) = self.bar_lanes.as_ref() else {
+            return Ok(None);
+        };
+        let mut tapes = lanes
+            .routes
+            .iter()
+            .filter(|(_, source)| source.market == market);
+        let Some((route, source)) = tapes.next() else {
+            return Ok(None);
+        };
+        if tapes.next().is_some() {
+            return Err(contract(format!(
+                "{market} bar lanes take more than one tape route; a seed cannot name its provider"
+            )));
+        }
+        Ok(Some(LaneSeedPlan {
+            spec: lanes.spec.clone(),
+            tape_route: route.clone(),
+            provider: self.boot.registry.route(route)?.primary.clone(),
+            targets: source.targets.clone(),
+        }))
+    }
+
+    /// Hands common truth bars a lake seed rolled up for the derived bar
+    /// routes (`lake_intraday.rs`, "Into common truth"): each is queued
+    /// behind everything already queued, with the next engine delivery
+    /// sequence, and drained like a bar the lanes derived — the caller drains
+    /// (the runner's own drain, which observes the views into the bar store
+    /// and hands them to the derivation).
+    ///
+    /// A seed only fills an empty lane: a fact whose `(route, instrument)`
+    /// lane already holds a sample, or has a fact queued, is not delivered —
+    /// the live tape's bars, or the journal's, are newer than any seed, and a
+    /// seed of the same interval could only latch a conflict. Every fact must
+    /// be on a declared derived bar route of a fixed-width timeframe, in that
+    /// route's market, carry a provider the route admits, and pass the PIT-4
+    /// check at `now`; a single one that does not refuses the whole call, and
+    /// nothing is queued. Two facts for one lane are refused too. Returns how
+    /// many were queued.
+    pub fn seed_bar_lanes(&mut self, facts: Vec<NormalizedFact>, now: Time) -> Result<usize> {
+        self.tick(now)?;
+        let lanes = self
+            .bar_lanes
+            .as_ref()
+            .ok_or_else(|| contract("no bar lanes are declared"))?;
+        let mut lanes_named = BTreeSet::new();
+        for fact in &facts {
+            if !lanes.derived.contains(&fact.route) {
+                return Err(contract(format!(
+                    "{} is not a derived bar route; a seed fills derived bar lanes only",
+                    fact.route
+                )));
+            }
+            let binding = self.binding(&fact.route)?;
+            let fixed_width = super::bars::bar_timeframe(&CapabilityId(binding.capability.clone()))
+                .and_then(super::bars::interval_ns)
+                .is_some();
+            if !fixed_width {
+                return Err(contract(format!(
+                    "{} is not a fixed-width bar route; a seed fills intraday lanes only",
+                    fact.route
+                )));
+            }
+            let route = self.boot.registry.route(&fact.route)?;
+            if fact.market != binding.market
+                || (route.primary != fact.provider && !route.fallback.contains(&fact.provider))
+            {
+                return Err(contract(format!(
+                    "a seeded bar on {} carries {} {}, which the route does not admit",
+                    fact.route, fact.market, fact.provider
+                )));
+            }
+            fact.validate(now.unix_ns).map_err(contract)?;
+            if !lanes_named.insert((fact.route.as_str(), fact.instrument.as_str())) {
+                return Err(contract(format!(
+                    "two seeded bars for {} on {}",
+                    fact.instrument, fact.route
+                )));
+            }
+        }
+        drop(lanes_named);
+        let mut queued = 0;
+        for fact in facts {
+            let held = self
+                .truth
+                .lanes
+                .get(&(fact.route.clone(), fact.instrument.clone()))
+                .is_some_and(|lane| !lane.samples.is_empty());
+            let waiting = self.queue.iter().any(|(_, item)| {
+                matches!(item, Queued::Fact(other)
+                    if other.route == fact.route && other.instrument == fact.instrument)
+            });
+            if held || waiting {
+                continue;
+            }
+            self.deliver(Queued::Fact(fact))?;
+            queued += 1;
+        }
+        Ok(queued)
     }
 
     /// The routes [`RuntimeComposition::with_derived_facts`] declared, in

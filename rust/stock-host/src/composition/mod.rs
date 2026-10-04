@@ -18,6 +18,7 @@ pub mod hot_set;
 mod identity;
 mod input;
 pub mod lake_daily;
+pub mod lake_intraday;
 pub mod lake_tail;
 pub mod liquidity_floor;
 pub mod manage;
