@@ -124,6 +124,7 @@ export function venueWord(kind: string): string {
 const MODE_SOURCE_WORD: Readonly<Record<string, string>> = {
   ORDERS: '이 계좌 주문 기록',
   RUNTIME_HEARTBEAT: '러너 heartbeat',
+  SHADOW_CONFIG: '배포 설정의 모의 venue 선언',
 };
 
 /** 실행 모드를 정한 근거 자연어. */

@@ -1997,6 +1997,84 @@ fn the_paper_models_read_execds_status_the_fills_and_the_shadow_book() {
     drop(paper);
 }
 
+/// The deployed layout: the paper account beside the Shadow account in one
+/// runtime. Before its first order the heartbeat cannot be pinned on it, so
+/// only the `shadow_config.v1` `paper[]` declaration says it is the KIS paper
+/// venue; the Shadow default is unchanged, the paper models read it, and an
+/// order of another mode contradicts the declaration.
+#[test]
+fn a_declared_paper_account_in_the_shadow_deployment_is_the_paper_venue() {
+    let mut fx = fixture();
+    fx.world
+        .initialize(&stock_execution::AccountKey::new(PAPER_ACCOUNT, MarketId::Kr).unwrap());
+    let names = &fx.names;
+
+    // Undeclared: the second account is UNKNOWN (U6), never guessed from its name.
+    let read = RuntimeRead::poll(&fx.config, NOW_US);
+    let auto = runtime::auto(&read, "KR", names);
+    assert_eq!(venue_of(&auto.data, PAPER_ACCOUNT)["venue_kind"], "UNKNOWN");
+
+    // Declared: KIS_PAPER by the declaration; the Shadow default stays.
+    let mut config = fx.config.clone();
+    config
+        .shadow_configs
+        .push(paper_shadow_config(&fx.world.dir.0, 60_000));
+    let read = RuntimeRead::poll(&config, NOW_US);
+    let auto = runtime::auto(&read, "KR", names);
+    assert_eq!(auto.data["account_id"], ACCOUNT_KR);
+    let listed = venue_of(&auto.data, PAPER_ACCOUNT);
+    assert_eq!(listed["venue_kind"], "KIS_PAPER", "{listed}");
+    assert_eq!(listed["execution_mode"], "PAPER");
+    assert_eq!(listed["execution_mode_source"], "SHADOW_CONFIG");
+    assert_eq!(venue_of(&auto.data, ACCOUNT_KR)["venue_kind"], "SHADOW");
+    let (portfolio, _) =
+        runtime::review::portfolio_for(&config, names, Some("KR"), None, NOW_US).unwrap();
+    assert_eq!(portfolio["account"]["account_id"], ACCOUNT_KR);
+    let (data, _) =
+        runtime::paper::paper_for(&config, names, Some("KR"), Some(PAPER_ACCOUNT), NOW_US).unwrap();
+    assert_eq!(data["venue_kind"], "KIS_PAPER");
+    assert_eq!(data["venue"]["status"], "NOT_REPORTED");
+    assert_eq!(data["contest"]["contest_id"], "hantoo_mtb_2026", "{data}");
+    let (cmp, _) =
+        runtime::paper::venue_compare_for(&config, names, Some("KR"), Some(PAPER_ACCOUNT), NOW_US)
+            .unwrap();
+    assert_eq!(cmp["shadow"]["account_id"], ACCOUNT_KR);
+
+    // An order of another mode on the declared account: UNKNOWN with why.
+    {
+        let conn = fx.world.db(stock_runtime::lifecycle::ServiceKind::Execd);
+        conn.pragma_update(None, "ignore_check_constraints", true)
+            .unwrap();
+        plant_order(
+            &conn,
+            "o-odd",
+            "i-odd",
+            "KR:005930",
+            "sc-odd",
+            1,
+            0,
+            "SUBMITTED",
+            BASE_NS,
+        );
+        conn.execute(
+            "UPDATE orders SET execution_mode = 'SHADOW' WHERE order_id = 'o-odd'",
+            [],
+        )
+        .unwrap();
+    }
+    let read = RuntimeRead::poll(&config, NOW_US);
+    let auto = runtime::auto(&read, "KR", names);
+    let listed = venue_of(&auto.data, PAPER_ACCOUNT);
+    assert_eq!(listed["venue_kind"], "UNKNOWN");
+    assert!(
+        listed["blank_reason"]
+            .as_str()
+            .unwrap()
+            .contains("모의 venue 로 선언"),
+        "{listed}"
+    );
+}
+
 // ── HTTP ────────────────────────────────────────────────────────────────────
 
 async fn get(addr: SocketAddr, path: &str) -> (u16, Value) {

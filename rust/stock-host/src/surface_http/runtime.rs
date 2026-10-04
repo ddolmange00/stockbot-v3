@@ -375,9 +375,14 @@ impl RuntimeRead {
     /// `runtime_heartbeat` mode — the latter only when the deployment holds
     /// no other account of the market (a Shadow boot holds one account per
     /// market and refuses any mode but `SHADOW`, `shadow_config.rs`), since a
-    /// process-wide mode cannot be pinned on one of two accounts. Mixed or
-    /// contradicting modes, or no evidence, are `UNKNOWN` with the reason —
-    /// never a guess from the account's name.
+    /// process-wide mode cannot be pinned on one of two accounts. A paper
+    /// account the deployment's `shadow_config.v1` declares (`paper[]`, the
+    /// account beside the market's Shadow account in the same runtime) is
+    /// `PAPER` by that declaration until its orders say otherwise
+    /// (`SHADOW_CONFIG`; an order of another mode contradicts it), and it is
+    /// not counted against the heartbeat's attribution — the process mode is
+    /// the Shadow book's. Mixed or contradicting modes, or no evidence, are
+    /// `UNKNOWN` with the reason — never a guess from the account's name.
     pub fn venue(&self, index: usize, account: &read::Account) -> Venue {
         let deployment = &self.deployments[index];
         let mut modes: BTreeSet<&str> = BTreeSet::new();
@@ -390,11 +395,12 @@ impl RuntimeRead {
                 }
             }
         }
+        let declared = |a: &read::Account| self.instruments.paper_decl(&a.account_id).is_some();
         let siblings = deployment.facts.as_ref().map_or(0, |facts| {
             facts
                 .accounts
                 .iter()
-                .filter(|a| a.market == account.market)
+                .filter(|a| a.market == account.market && !declared(a))
                 .count()
         });
         let heartbeat = deployment
@@ -402,7 +408,17 @@ impl RuntimeRead {
             .as_ref()
             .and_then(|facts| facts.heartbeat.as_ref())
             .map(|h| h.execution_mode.as_str());
-        let attributable = heartbeat.filter(|_| siblings == 1);
+        let paper = self.instruments.paper_decl(&account.account_id);
+        if let Some(decl) = paper
+            && decl.market.as_deref().is_some_and(|m| m != account.market)
+        {
+            return Venue::unknown(format!(
+                "배포 설정의 paper 선언 시장 {} 와 이 계좌의 시장 {} 가 다름",
+                decl.market.as_deref().unwrap_or_default(),
+                account.market
+            ));
+        }
+        let attributable = heartbeat.filter(|_| siblings == 1 && paper.is_none());
         let mut ordered = modes.iter();
         match (ordered.next(), ordered.next(), attributable) {
             (Some(_), Some(_), _) => Venue::unknown(format!(
@@ -412,7 +428,13 @@ impl RuntimeRead {
             (Some(order), None, Some(beat)) if *order != beat => Venue::unknown(format!(
                 "이 계좌 주문의 실행 모드 {order} 와 러너 heartbeat 의 {beat} 가 다름"
             )),
+            (Some(order), None, _) if paper.is_some() && *order != "PAPER" => {
+                Venue::unknown(format!(
+                    "배포 설정은 이 계좌를 모의 venue 로 선언했으나 이 계좌 주문의 실행 모드는 {order}"
+                ))
+            }
             (Some(order), None, _) => Venue::stated(order, "ORDERS"),
+            (None, _, _) if paper.is_some() => Venue::stated("PAPER", "SHADOW_CONFIG"),
             (None, _, Some(beat)) => Venue::stated(beat, "RUNTIME_HEARTBEAT"),
             (None, _, None) => Venue::unknown(match heartbeat {
                 Some(_) => format!(
@@ -1014,17 +1036,17 @@ impl<'a> MarketScope<'a> {
     }
 }
 
-/// The broker facts a non-Shadow (모의투자) account will carry, declared
-/// before any producer exists (`broker` of both market models).
+/// The broker facts of a non-Shadow (모의투자) account: declared in `broker`
+/// of both market models, carried by `ui.runtime_paper.v1` ([`paper`]).
 fn broker_gaps() -> Vec<Value> {
     vec![
         gap(
             "broker_cash",
-            "브로커 주문가능현금 원천 없음 — 모의 venue 의 잔고 조회가 러너 DB 에 기록되지 않음",
+            "계좌 장부 모델에는 싣지 않음 — 모의 계좌의 브로커 현금은 ui.runtime_paper.v1 broker_cash(execd 상태 파일)",
         ),
         gap(
             "broker_cash_as_of",
-            "브로커 현금 조회 시각 — broker_cash 원천 없음",
+            "계좌 장부 모델에는 싣지 않음 — ui.runtime_paper.v1 broker_cash.as_of",
         ),
         gap(
             "broker_order_id",
@@ -1032,11 +1054,11 @@ fn broker_gaps() -> Vec<Value> {
         ),
         gap(
             "unknown_orders",
-            "브로커에만 있고 러너가 모르는 주문 목록 생산자 없음",
+            "계좌 장부 모델에는 싣지 않음 — 확인 필요 주문(UNKNOWN_RECOVERY·응답 불명·운영자 상신)은 ui.runtime_paper.v1 unknown_orders",
         ),
         gap(
             "reconcile_divergence",
-            "러너 장부 대 브로커 잔고 대사 결과를 이 모델에 싣는 계약 없음 — execution.sqlite execution_reconcile 미연결",
+            "계좌 장부 모델에는 싣지 않음 — 미해결 대사 불일치는 ui.runtime_paper.v1 reconcile_divergence",
         ),
     ]
 }

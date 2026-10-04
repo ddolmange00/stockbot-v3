@@ -314,14 +314,18 @@ pub(super) fn home<'o>(
 /// `RuntimeRead::venue` (U6), over the same evidence: the `execution_mode`
 /// of the account's own orders among the deployment's newest
 /// [`read::ROW_CAP`] orders, then the runtime heartbeat's mode only when
-/// the deployment holds no other account of the market. Mixed or
-/// contradicting modes, or none, are `UNKNOWN` — never a guess from the
-/// account's name.
+/// the deployment holds no other account of the market; a paper account the
+/// deployment's `shadow_config.v1` declares (`paper`) is `PAPER` by that
+/// declaration until its orders say otherwise, and is not counted against the
+/// heartbeat's attribution (`siblings` = the market's undeclared accounts).
+/// Mixed or contradicting modes, or none, are `UNKNOWN` — never a guess from
+/// the account's name.
 fn venue_of(
     runtime: &Connection,
     execution: Option<&Connection>,
     account: &read::Account,
     siblings: usize,
+    paper: Option<&read::PaperDecl>,
 ) -> Result<&'static str, Refused> {
     let mut modes: BTreeSet<String> = BTreeSet::new();
     if let Some(conn) = execution {
@@ -340,15 +344,20 @@ fn venue_of(
         }
     }
     let heartbeat = read::heartbeat(runtime).map_err(sql_refused)?;
+    if paper.is_some_and(|decl| decl.market.as_deref().is_some_and(|m| m != account.market)) {
+        return Ok("UNKNOWN");
+    }
     let attributable = heartbeat
         .as_ref()
-        .filter(|_| siblings == 1)
+        .filter(|_| siblings == 1 && paper.is_none())
         .map(|h| h.execution_mode.as_str());
     let mut ordered = modes.iter();
     Ok(match (ordered.next(), ordered.next(), attributable) {
         (Some(_), Some(_), _) => "UNKNOWN",
         (Some(order), None, Some(beat)) if order != beat => "UNKNOWN",
+        (Some(order), None, _) if paper.is_some() && order != "PAPER" => "UNKNOWN",
         (Some(order), None, _) => super::venue_kind(order),
+        (None, _, _) if paper.is_some() => super::venue_kind("PAPER"),
         (None, _, Some(beat)) => super::venue_kind(beat),
         (None, _, None) => "UNKNOWN",
     })
@@ -371,7 +380,10 @@ pub(super) fn home_for<'o>(
     for (_, runtime, execution) in &opened.deployments {
         let Some(conn) = runtime else { continue };
         let accounts = accounts_of(conn, market).map_err(sql_refused)?;
-        let siblings = accounts.len();
+        let siblings = accounts
+            .iter()
+            .filter(|a| opened.instruments.paper_decl(&a.account_id).is_none())
+            .count();
         for account in accounts {
             found.push((
                 Home {
@@ -412,6 +424,7 @@ pub(super) fn home_for<'o>(
             home.execution,
             &home.account,
             *siblings,
+            opened.instruments.paper_decl(&home.account.account_id),
         )?);
     }
     let listed = |rows: &[(usize, &'static str)]| {
