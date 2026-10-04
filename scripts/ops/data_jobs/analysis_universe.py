@@ -27,6 +27,8 @@
 판단 권한 0 · 주문·계좌 0 · 자격은 ``--env-file`` 에서 ``DART_API_KEY``·``KRX_OPENAPI_KEY`` 이름만 읽는다(값은 로그에 없음).
 
 종료: 0 성공 · 1 사용법/입력 · 2 원천 실패(일부 결손 포함 — 다음 실행이 이어서) · 3 lake 계산/적재 실패 · 5 fenced.
+US: 한 종목의 재무 계약 위반(``CompanyAnalysisContractError``)은 그 종목만 실패로 남기고(``sec_status`` FAILED +
+사유 · ``run_counts`` ``sec_contract_failed``) 나머지와 계산은 이어 가며, 끝에 2 를 돌려준다(계산 실패면 3).
 """
 
 from __future__ import annotations
@@ -38,6 +40,7 @@ import math
 import subprocess
 import sys
 import time
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -49,6 +52,7 @@ import _refdata as rd
 from _common import (
     EXIT_FENCED,
     EXIT_OK,
+    EXIT_PROVIDER,
     EXIT_USAGE,
     JobLog,
     producer_settings,
@@ -77,6 +81,9 @@ SEC_NO_PERIOD_REASON = "정규화 가능한 기간 없음(us-gaap·ifrs-full)"
 #: 읽고(분석 계산은 최근 3개년), 7 = 과거 시점 재생 여유 2년. KR 은 1단 슬롯(3개년) 밖의 해를 전체 재무제표 **캐시에서만**
 #: 읽는다(받는 일 = `dart_annual_backfill.py`), US 는 SEC companyfacts 한 응답에 이미 들어 있다.
 ANNUAL_YEARS = 7
+#: ``sec_status.reason`` prefix of an instrument whose companyfacts broke the financial contract
+#: (one symbol fails, the run goes on). Such rows are read again on every run until they pass.
+SEC_CONTRACT_FAILED_PREFIX = "재무 계약 위반: "
 SEC_FORMS = frozenset({"10-K", "10-K/A", "10-Q", "10-Q/A", "20-F", "20-F/A", "40-F", "40-F/A", "10-KT", "10-QT"})
 _KST = ZoneInfo("Asia/Seoul")
 _ET = ZoneInfo("America/New_York")
@@ -453,13 +460,17 @@ def us_collect(
 ) -> dict[str, int]:
     from stockbot.analysis import universe_inputs as ui
     from stockbot.markets.us.sources.sec_edgar_client import (
+        FLOW_SKIP_REASONS,
         SecEdgarClient,
         fetch_sec_document,
         latest_book_value_inputs,
-        normalize_sec_financials,
+        normalize_sec_financials_counted,
     )
     from stockbot.markets.us.sources.us_sector_provider import load_us_sectors
-    from stockbot.shared.contracts.company_analysis import FinancialPeriod
+    from stockbot.shared.contracts.company_analysis import (
+        CompanyAnalysisContractError,
+        FinancialPeriod,
+    )
     from stockbot.shared.utils.atomic_json import read_json_or_none
 
     counts: dict[str, int] = {}
@@ -557,6 +568,8 @@ def us_collect(
 
     # SEC companyfacts — 처음 보는 종목 · 새 제출 · 오래된 순(실행당 상한).
     calls = 0
+    contract_failed: list[tuple[str, str]] = []
+    flow_skipped: Counter[str] = Counter()
     if not args.no_network and args.sec_limit > 0:
         status = {row[0]: (row[1], row[2]) for row in conn.execute("SELECT symbol, fetched_at_ns, status FROM sec_status")}
         # 연간 깊이가 지금보다 얕게 받은 종목(ANNUAL_YEARS 도입 전 = 3개년) — 새 제출 다음, 나이순 앞. 실행당 상한으로 이어 간다.
@@ -580,10 +593,12 @@ def us_collect(
                          key=lambda s: -caps.get(s, 0.0))  # fmt: skip
         # Fetched under the us-gaap-only normalizer and found nothing: read once more with ifrs-full
         # (its rows say SEC_NO_PERIOD_REASON_V1; a re-read writes SEC_NO_PERIOD_REASON).
+        # A contract failure (SEC_CONTRACT_FAILED_PREFIX) is read again every run until it passes.
         us_gaap_only = {
             row[0] for row in conn.execute(
-                "SELECT symbol FROM sec_status WHERE status = 'OK' AND periods = 0 AND reason = ?",
-                (SEC_NO_PERIOD_REASON_V1,),
+                "SELECT symbol FROM sec_status WHERE (status = 'OK' AND periods = 0 AND reason = ?) "
+                "OR (status = 'FAILED' AND substr(reason, 1, ?) = ?)",
+                (SEC_NO_PERIOD_REASON_V1, len(SEC_CONTRACT_FAILED_PREFIX), SEC_CONTRACT_FAILED_PREFIX),
             )
         }
         reread = sorted((s for s in universe if s in us_gaap_only), key=lambda s: -caps.get(s, 0.0))
@@ -609,9 +624,21 @@ def us_collect(
             # IFRS filers (20-F/40-F) carry their statements under ifrs-full in the same payload —
             # periods in their reporting currency, no EPS (sec_edgar_client._IFRS_TAGS). The Rust
             # compute gates valuation on the USD price and compares sizes only within a currency.
-            periods = normalize_sec_financials(facts, include_ifrs=True, max_annuals=ANNUAL_YEARS)
+            try:
+                periods, skipped = normalize_sec_financials_counted(facts, include_ifrs=True, max_annuals=ANNUAL_YEARS)
+                rows = ui.sec_period_rows(symbol, periods, ingested_at_ns=stamp)
+            except CompanyAnalysisContractError as exc:
+                # This instrument fails (its earlier staged periods stay as they were); the run goes on.
+                reason = SEC_CONTRACT_FAILED_PREFIX + redact(str(exc))
+                contract_failed.append((symbol, reason))
+                log(f"SEC {symbol}(CIK {cik}) 실패 — {reason}")
+                with conn:
+                    conn.execute("INSERT OR REPLACE INTO sec_status (symbol, cik, fetched_at_ns, status, reason, periods) "
+                                 "VALUES (?, ?, ?, 'FAILED', ?, 0)", (symbol, cik, stamp, reason))
+                continue
+            flow_skipped.update(skipped)
             book = latest_book_value_inputs(facts)
-            ui.replace_period_rows(conn, "US", ui.sec_period_rows(symbol, periods, ingested_at_ns=stamp), instruments=[symbol])
+            ui.replace_period_rows(conn, "US", rows, instruments=[symbol])
             with conn:
                 conn.execute(
                     "INSERT OR REPLACE INTO sec_status (symbol, cik, fetched_at_ns, status, reason, periods, equity, "
@@ -629,6 +656,12 @@ def us_collect(
         counts["sec_seconds"] = int(time.monotonic() - started)
         counts["sec_backlog"] = max(len(order) - args.sec_limit, 0)
     counts["sec_calls"] = calls
+    counts["sec_contract_failed"] = len(contract_failed)
+    for reason in FLOW_SKIP_REASONS:
+        counts[f"sec_flow_facts_skipped_{reason.lower()}"] = flow_skipped.get(reason, 0)
+    if contract_failed:
+        log(f"SEC 재무 계약 위반 {len(contract_failed)}종목(종목만 실패 · 다음 실행이 다시 읽는다): "
+            + ", ".join(symbol for symbol, _ in contract_failed))
     # Observation date partitions remain separate from original equity/share reporting dates.
     references.extend(ui.sec_book_reference_rows(conn, ingested_at_ns=ingested))
     counts["reference_rows"] = len(references)
@@ -694,9 +727,12 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None, client: 
         ui.record_counts(conn, run_id, args.market, counts)
         conn.close()
         log(f"{args.market} 스테이징: " + " · ".join(f"{k}={v}" for k, v in counts.items()))
+        # Some instruments failed their contract: the rest is staged and computed, the exit says partial.
+        partial = EXIT_PROVIDER if counts.get("sec_contract_failed", 0) else EXIT_OK
         if args.no_compute:
-            return EXIT_OK
-        return run_compute(args.compute_bin, args.market, data_root, args.months, log)
+            return partial
+        computed = run_compute(args.compute_bin, args.market, data_root, args.months, log)
+        return computed if computed != EXIT_OK else partial
 
     code = run_job(JOB, data_root / "state", body, lock_name=f"{JOB}-{args.market}")
     return code if code != EXIT_FENCED else EXIT_FENCED

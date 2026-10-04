@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
+from pathlib import Path
 
 import pytest
 
@@ -19,6 +20,7 @@ from stockbot.markets.us.sources.sec_edgar_client import (
     _SecRequestThrottle,
     normalize_sec_capital_observations,
     normalize_sec_financials,
+    normalize_sec_financials_counted,
     parse_company_facts,
 )
 
@@ -650,3 +652,38 @@ def test_two_currencies_reported_equally_are_not_guessed() -> None:
     for tag, body in usd_twin.items():
         payload["facts"]["ifrs-full"][tag]["units"].update(body["units"])
     assert normalize_sec_financials(parse_company_facts(payload), include_ifrs=True) == ()
+
+
+# ── A fiscal year-end change (2026-10-04 US tier-1 run abort) ──────────────────────────────────────
+# Aurora Cannabis (CIK 1683541, 40-F, IFRS, CAD) moved its year end from June to March in 2023. Its
+# annual facts still end in June five times and in March twice, so the fiscal calendar is anchored on
+# June; the new half-year Apr-Sep 2024 ends on a June-calendar Q1 end and was read as a "3-month" Q1
+# (182 days) — the flow receipt refused it and the whole US run stopped. The fixture is the real
+# companyfacts of those six ifrs-full concepts (CAD rows only, fetched 2026-10-04).
+
+_ACB_FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "sec_companyfacts_ifrs_fye_change_acb.json"
+
+
+def test_a_year_end_change_keeps_cumulative_facts_out_of_the_wrong_quarter() -> None:
+    from stockbot.shared.contracts.company_analysis import FinancialPeriod
+
+    facts = parse_company_facts(json.loads(_ACB_FIXTURE.read_text(encoding="utf-8")))
+    periods, skipped = normalize_sec_financials_counted(facts, include_ifrs=True)
+    assert normalize_sec_financials(facts, include_ifrs=True) == periods
+    # Apr-Sep (6 months, a June-calendar Q1 end) and Apr-Dec (9 months, a Q2 end) of three accounts.
+    assert dict(skipped) == {"YTD_END_CONTRADICTS_FISCAL_CALENDAR": 6}
+    for period in periods:
+        receipt = period.flow_receipt.to_dict()
+        for row in (*receipt["fields"].values(), *receipt["prior_year_fields"].values()):
+            assert row["end"] not in ("2024-09-30", "2024-12-31")  # never coerced into a period
+        assert FinancialPeriod.from_dict(period.to_dict()) == period
+    by_name = {p.period: p for p in periods}
+    assert sorted(by_name) == ["2022 3Q", "2022 FY", "2023 3Q", "2024 FY", "2025 FY"]
+    latest = by_name["2025 FY"]  # April 2024 - March 2025, the new calendar's year
+    assert latest.currency == "CAD" and latest.revenue == 343_293_000 and latest.net_income == 1_591_000
+    assert latest.flow_receipt.field("revenue")["start"] == "2024-04-01"
+    assert latest.revenue_yoy_pct == pytest.approx((343_293_000 - 269_637_000) / 269_637_000 * 100)
+    # The 9-month transition period (Jul 2022 - Mar 2023) is what it says: a cumulative year-to-date.
+    transition = by_name["2023 3Q"].flow_receipt.field("revenue")
+    assert (transition["method"], transition["start"], transition["end"]) == (
+        "YTD_UNRESOLVED", "2022-07-01", "2023-03-31")

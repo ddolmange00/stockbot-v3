@@ -598,6 +598,17 @@ class _FlowResolved:
     quarter_facts: dict[tuple[int, int], tuple[SecFact, ...]] = field(default_factory=dict)
     annual_facts: dict[int, tuple[SecFact, ...]] = field(default_factory=dict)
     quarter_rejections: dict[tuple[int, int], tuple[str, SecFact]] = field(default_factory=dict)
+    #: Duration facts that became no value, per reason (:data:`FLOW_SKIP_REASONS`) — never coerced.
+    skipped: dict[str, int] = field(default_factory=dict)
+
+
+#: Why a duration fact of a flow account is not used:
+#: ``YTD_END_CONTRADICTS_FISCAL_CALENDAR`` — a 6-month fact whose end is not a fiscal Q2 end (or a
+#: 9-month fact not at a Q3 end) under the company's fiscal year-end month. A company that moved its
+#: year end (Aurora Cannabis, June → March in 2023) has history anchored on the old month, so its new
+#: half-year (Apr-Sep) ends on an old-calendar Q1 end; read as Q1 it was a 182-day "3-month" value.
+#: ``DURATION_OUTSIDE_FLOW_BANDS`` — no quarter, half-year, nine-month or annual length.
+FLOW_SKIP_REASONS = ("YTD_END_CONTRADICTS_FISCAL_CALENDAR", "DURATION_OUTSIDE_FLOW_BANDS")
 
 
 def _resolve_flow(facts: tuple[SecFact, ...], fye_month: int, *, additive: bool = True) -> _FlowResolved:
@@ -609,6 +620,7 @@ def _resolve_flow(facts: tuple[SecFact, ...], fye_month: int, *, additive: bool 
     three_month: dict[tuple[int, int], SecFact] = {}
     ytd: dict[tuple[int, int], SecFact] = {}
     annual: dict[int, SecFact] = {}
+    skipped: Counter[str] = Counter()
     for fact in facts:
         d = fact.duration_days
         if d is None:
@@ -629,7 +641,15 @@ def _resolve_flow(facts: tuple[SecFact, ...], fye_month: int, *, additive: bool 
         elif _QUARTER_MIN <= d <= _QUARTER_MAX:
             three_month[(fy, _fiscal_quarter(fact.end, fye_month))] = fact
         elif _HALF_MIN <= d <= _HALF_MAX or _NINE_MIN <= d <= _NINE_MAX:
-            ytd[(fy, _fiscal_quarter(fact.end, fye_month))] = fact
+            # A cumulative fact is a fiscal-year-to-date only where its length and its end agree:
+            # 6 months ends a Q2, 9 months a Q3. Anything else is another calendar's period.
+            quarter_end = _fiscal_quarter(fact.end, fye_month)
+            if quarter_end != (2 if d <= _HALF_MAX else 3):
+                skipped["YTD_END_CONTRADICTS_FISCAL_CALENDAR"] += 1
+                continue
+            ytd[(fy, quarter_end)] = fact
+        else:
+            skipped["DURATION_OUTSIDE_FLOW_BANDS"] += 1
     # 1분기 누적 = 1분기 3개월(항등) — 차분 체인의 기점이 되도록 채워 둔다.
     for (fy, q), fact in three_month.items():
         if q == 1:
@@ -672,6 +692,7 @@ def _resolve_flow(facts: tuple[SecFact, ...], fye_month: int, *, additive: bool 
         quarter_facts=sources,
         annual_facts={fy: (fact,) for fy, fact in annual.items()},
         quarter_rejections=rejections,
+        skipped=dict(skipped),
     )
 
 
@@ -1239,6 +1260,20 @@ def normalize_sec_financials(
     보통주 5,621 중 909 가 "companyfacts 는 있는데 정규화 가능한 기간 없음"이었고 그 상당수가 IFRS 제출자다.
     기본값 False = 종전과 같다(러너 입력 compact 사실 ``sec_facts_store`` 는 USD 만 다룬다).
     """
+    return normalize_sec_financials_counted(
+        facts, max_quarters=max_quarters, max_annuals=max_annuals, include_ifrs=include_ifrs,
+    )[0]
+
+
+def normalize_sec_financials_counted(
+    facts: SecCompanyFacts,
+    *,
+    max_quarters: int = 8,
+    max_annuals: int = 3,
+    include_ifrs: bool = False,
+) -> tuple[tuple[FinancialPeriod, ...], Counter[str]]:
+    """:func:`normalize_sec_financials` and how many duration facts of its flow accounts were not
+    used, per reason (:data:`FLOW_SKIP_REASONS` — one count per account and fact)."""
     tags, currency = _US_GAAP_TAGS, _UNIT_USD
     fye_month = _fye_month(
         _merged_facts(facts.us_gaap, _NET_INCOME_TAGS, _UNIT_USD),
@@ -1255,8 +1290,12 @@ def normalize_sec_financials(
                 _merged_facts(facts.ifrs_full, _IFRS_TAGS.ocf, currency),
             )
     if fye_month is None:
-        return ()
+        return (), Counter()
     metrics = _build_metric_set(facts, fye_month, tags, currency)
+    skipped: Counter[str] = Counter()
+    for resolved in (metrics.revenue, metrics.operating_profit, metrics.net_income, metrics.gross_profit,
+                     metrics.ocf, metrics.capex, metrics.eps, metrics.interest_paid):
+        skipped.update(resolved.skipped)
 
     # 연간 후보 = 매출/순이익 연간이 있는 회계연도(최신순).
     annual_years = sorted(
@@ -1287,7 +1326,7 @@ def normalize_sec_financials(
         )
         if period is not None:
             periods.append(period)
-    return tuple(periods)
+    return tuple(periods), skipped
 
 
 def sec_financial_period_end(
@@ -1439,6 +1478,7 @@ def _parse_ticker_map(payload: object) -> dict[str, int]:
 
 
 __all__ = [
+    "FLOW_SKIP_REASONS",
     "SEC_CONTACT_EMAIL",
     "SecBookValueInputs",
     "SecCompanyFacts",
@@ -1450,6 +1490,7 @@ __all__ = [
     "latest_book_value_inputs",
     "normalize_sec_capital_observations",
     "normalize_sec_financials",
+    "normalize_sec_financials_counted",
     "parse_company_facts",
     "sec_financial_period_end",
 ]
