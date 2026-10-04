@@ -152,24 +152,41 @@ pub struct DayState {
 }
 
 /// `day_states` over one partition: `days` = `(date_iso, the session's regular open)`; `expected` =
-/// the explicit universe (US); `bench` = `(instrument_id, (source_id, scope))` of the benchmark.
+/// the explicit universe (US); `bench` = `(instrument_id, (source_id, scope))` of the benchmark;
+/// `tz` = the market's zone.
+///
+/// A daily bar's identity is `(instrument, session date)` — a row of the session counts whatever
+/// its label (`ts_ns`): the migrated history labelled every KR session 09:00, the calendar labels a
+/// delayed-open session 10:00, and keying on the label read a held session as absent
+/// (`stock_lake::d1_session`). `days`' open is the label this run would write, not the key.
 pub fn day_states(
     rows: &[ScanRow<'_>],
     coverage: &super::markers::BarCoverage,
     days: &[(String, i64)],
     expected: Option<&[String]>,
     bench: Option<(&str, (&str, &str))>,
+    tz: chrono_tz::Tz,
 ) -> Vec<DayState> {
-    let mut traded_by_ts: HashMap<i64, HashSet<&str>> = HashMap::new();
+    let mut day_of: HashMap<i64, String> = HashMap::new();
+    let mut traded_by_day: HashMap<String, HashSet<&str>> = HashMap::new();
     for row in rows {
-        traded_by_ts
+        let day = day_of
             .entry(row.ts_ns)
+            .or_insert_with(|| {
+                crate::calendar::local_datetime(row.ts_ns, tz)
+                    .date_naive()
+                    .to_string()
+            })
+            .clone();
+        traded_by_day
+            .entry(day)
             .or_default()
             .insert(row.instrument_id);
     }
     days.iter()
-        .map(|(date_iso, day_ts)| {
-            let mut traded: HashSet<&str> = traded_by_ts.get(day_ts).cloned().unwrap_or_default();
+        .map(|(date_iso, _label)| {
+            let mut traded: HashSet<&str> =
+                traded_by_day.get(date_iso).cloned().unwrap_or_default();
             let bench_present = bench.is_some_and(|(id, _)| traded.contains(id));
             if let Some((id, _)) = bench {
                 traded.remove(id);

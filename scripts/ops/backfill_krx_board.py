@@ -32,7 +32,8 @@
 3. 남은 날마다 `providers.kr.krx_daily`(ingest_bars 의 ``krx`` provider — 보드 둘 = 호출 둘)로 받는다. 실패한 호출은
    ``RETRIES`` 번 더(쉼을 늘리며), 날 사이에는 `--pause-seconds` 를 쉰다(요청 속도 제한). `--max-fetch-days` = 이번 실행이
    부르는 날 수 상한(나머지는 다음 실행).
-4. **이미 있는 행은 건드리지 않는다**: 그날 이미 행이 있는 종목(원천 무관 — 이관분 수정주가 포함)은 KRX 행을 버리고, 그
+4. **이미 있는 행은 건드리지 않는다**: 그 세션 날짜에 이미 행이 있는 종목(원천·라벨 무관 — 이관분 수정주가 포함, 09:00 으로
+   붙은 이관분도 10:00 개장일의 행이다 · `held_by_session`)은 KRX 행을 버리고, 그
    종목의 체결 없음 표지도 쓰지 않는다. 다른 원천의 다른 값을 겨루지 않는다(`merge_with_committed` 규칙 — 겨루면 거부다).
    버린 수와 그중 종가가 KRX 와 다른 수는 manifest `skipped` 에 날마다 남는다(이관분 = 수정주가, KRX = 원가 — 그 사이 기업
    행위가 있던 종목). 남은 종목의 행·체결 없음 표지와 그날 ``coverage:…:ALL`` 표지를 넣는다: 표지가 있는 날의 모든 보드
@@ -90,7 +91,6 @@ from stockbot_io.normalize.bars import (  # noqa: E402
     bar_coverage_of,
     bar_status_marker,
     coverage_marker,
-    session_open_ns,
 )
 from stockbot_io.providers.base import ProviderError, RawRequest, source_revisions  # noqa: E402
 from stockbot_io.providers.kr.krx_daily import (  # noqa: E402
@@ -235,6 +235,22 @@ def calendar_holidays(days: Sequence[date], start: date, end: date) -> list[date
 
 def _close_of(row: Mapping[str, Any]) -> Decimal:
     return Decimal(int(row["close"])).scaleb(-int(row["price_scale"]))
+
+
+def held_by_session(held_by_ts: Mapping[Any, Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
+    """`bars_held_bars` 의 ``{ts_ns: {종목: 봉}}`` → ``{세션 날짜(KST ISO): {종목: 봉}}``.
+
+    일봉의 정체는 (종목, 세션 날짜)다 — 라벨(``ts_ns``)이 아니다. 이관분은 모든 KR 세션을 09:00 으로, 달력은 늦게 연 날
+    (연초 첫 거래일 10:00)을 10:00 으로 붙이므로, 라벨로 찾으면 이미 있는 세션을 없다고 읽고 둘째 봉을 쓴다(2024-01-02 ·
+    912 종목, `stock_lake::d1_session`). 한 세션이 두 라벨로 있으면 먼저 읽은 쪽을 둔다(있다는 사실만 쓴다)."""
+    out: dict[str, dict[str, Any]] = {}
+    seoul = ZoneInfo("Asia/Seoul")
+    for ts, slot in held_by_ts.items():
+        day = datetime.fromtimestamp(int(ts) // 1_000_000_000, seoul).date().isoformat()
+        merged = out.setdefault(day, {})
+        for instrument, bar in slot.items():
+            merged.setdefault(str(instrument), bar)
+    return out
 
 
 def main(
@@ -438,7 +454,7 @@ def main(
                 if not todo:
                     log(f"[krx_board_backfill] {partition} 모든 날 보드 표지 있음 — 건너뜀(호출 0)")
                     continue
-                held_by_ts = committed["held"]
+                held_by_day = held_by_session(committed["held"])
                 rows: list[dict[str, Any]] = []
                 markers: list[str] = []
                 revisions: set[str] = {
@@ -481,7 +497,7 @@ def main(
                             f"{day_iso}: KRX 0행 — 달력 거래일인데 원천이 비었다(표지 없음, 다음 실행이 다시 본다)"
                         )
                         continue
-                    held = held_by_ts.get(session_open_ns(MARKET, day_iso), {})
+                    held = held_by_day.get(day_iso, {})
                     kept_held = differs = 0
                     for row in report.rows:
                         known = held.get(str(row["instrument_id"]))

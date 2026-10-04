@@ -20,16 +20,25 @@
 //!   — the lake's idempotent path returns the existing generation for the same bytes and lineage;
 //! * neither, but the response lineage is new → `None`: do not commit.
 //!
+//! A `D1` row whose session (instrument, market-local date of its label) the committed generation
+//! already holds under **another** label is refused, as is a collection that carries one session
+//! under two labels: a daily bar's identity is the session date, and a second label would be a
+//! second bar of one day ([`refuse_second_label`]).
+//!
 //! A generation with quarantined files reads back short, and a snapshot on a short read would drop
 //! those rows from the next generation — so it is an error, as is a committed generation whose
 //! `id-scheme:` differs from this run's (one generation cannot mix provider symbols and opaque ids).
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+use chrono::NaiveDate;
+use stock_domain::market::MarketId;
 
 use super::IngestError;
 use super::markers::{BAR_STATUS_MISSING, BAR_STATUS_NO_TRADE, bar_coverage_of, bar_status_marker};
-use super::merge::{MergedRow, RowSlot, merge_with_committed};
+use super::merge::{BarRecord, MergedRow, RowSlot, merge_with_committed};
 use super::pyrepr::str_repr;
+use crate::calendar::{local_datetime, market_tz};
 
 /// The lineage prefix of a generation's id notation (`stock_symbol::ID_SCHEME_MARKER_PREFIX`).
 pub const ID_SCHEME_MARKER_PREFIX: &str = "id-scheme:";
@@ -126,6 +135,86 @@ fn markers(
     Ok(out)
 }
 
+/// The session date (market-local) of a row's label, cached by `(market, ts_ns)`.
+struct SessionDays {
+    cache: HashMap<(String, i64), NaiveDate>,
+}
+
+impl SessionDays {
+    fn day(&mut self, row: &BarRecord) -> Result<NaiveDate, IngestError> {
+        if let Some(day) = self.cache.get(&(row.market.clone(), row.ts_ns)) {
+            return Ok(*day);
+        }
+        let market = MarketId::from_code(&row.market).map_err(|error| {
+            IngestError::Normalize(format!(
+                "{} 의 market {} 를 모른다: {error}",
+                str_repr(&row.instrument_id),
+                str_repr(&row.market)
+            ))
+        })?;
+        let day = local_datetime(row.ts_ns, market_tz(market)).date_naive();
+        self.cache.insert((row.market.clone(), row.ts_ns), day);
+        Ok(day)
+    }
+}
+
+/// `D1` only: a daily bar's identity is `(instrument, session date)`, not its label. The legacy
+/// migration labelled every KR session 09:00 and the calendar labels a delayed-open session 10:00,
+/// so a second writer that keyed existence on the label wrote a second bar for a held session
+/// (2024-01-02: 912 instruments; `stock_lake::d1_session` reads around those). A fetched row whose
+/// session the committed generation already holds under another label — or that this collection
+/// carries under two labels — is refused; a writer checks existence by session date before it
+/// fetches, so reaching this is a writer bug, never a value to keep.
+fn refuse_second_label(committed: &[RowSlot], fetched: &[RowSlot]) -> Result<(), IngestError> {
+    let mut days = SessionDays {
+        cache: HashMap::new(),
+    };
+    // Every label a session is held under (a generation written before this check may hold two;
+    // a bar at either of them is a re-observation or a correction, not a new session).
+    let mut held: HashMap<(&str, NaiveDate), Vec<(i64, &str)>> = HashMap::new();
+    for slot in committed {
+        if let RowSlot::Row(row) = slot {
+            let day = days.day(row)?;
+            let labels = held.entry((row.instrument_id.as_str(), day)).or_default();
+            if !labels.iter().any(|(label, _)| *label == row.ts_ns) {
+                labels.push((row.ts_ns, row.source_id.as_str()));
+            }
+        }
+    }
+    let mut this_run: HashMap<(&str, NaiveDate), i64> = HashMap::new();
+    for (index, slot) in fetched.iter().enumerate() {
+        let RowSlot::Row(row) = slot else { continue };
+        let day = days.day(row)?;
+        let key = (row.instrument_id.as_str(), day);
+        if let Some(labels) = held.get(&key)
+            && !labels.iter().any(|(label, _)| *label == row.ts_ns)
+        {
+            let (label, source) = labels[0];
+            return Err(IngestError::Conflict(format!(
+                "rows[{index}] ({}, {}): 세션 {day} 은 이미 {label} 라벨로 커밋돼 있다({source}) — 한 세션에 \
+                 둘째 일봉을 쓰지 않는다(일봉 정체 = 종목·세션 날짜)",
+                str_repr(&row.instrument_id),
+                row.ts_ns
+            )));
+        }
+        match this_run.get(&key) {
+            Some(&label) if label != row.ts_ns => {
+                return Err(IngestError::Conflict(format!(
+                    "rows[{index}] ({}, {}): 이번 수집이 세션 {day} 을 {label} 라벨로도 준다 — 한 세션에 \
+                     둘째 일봉을 쓰지 않는다(일봉 정체 = 종목·세션 날짜)",
+                    str_repr(&row.instrument_id),
+                    row.ts_ns
+                )));
+            }
+            Some(_) => {}
+            None => {
+                this_run.insert(key, row.ts_ns);
+            }
+        }
+    }
+    Ok(())
+}
+
 fn bar_of(slot: &RowSlot) -> Option<(&str, i64)> {
     match slot {
         RowSlot::Row(row) => Some((row.instrument_id.as_str(), row.ts_ns)),
@@ -145,7 +234,11 @@ pub fn plan_snapshot(
     request: &SnapshotRequest<'_>,
     committed: Option<&CommittedGeneration>,
 ) -> Result<Snapshot, IngestError> {
+    let daily = request.timeframe == "D1";
     let Some(current) = request.current else {
+        if daily {
+            refuse_second_label(&[], request.rows)?;
+        }
         let merged = merge_with_committed(&[], request.rows)?;
         let markers = markers(request, request.statuses)?;
         let lineage: BTreeSet<String> = request.revisions.iter().cloned().chain(markers).collect();
@@ -237,6 +330,9 @@ pub fn plan_snapshot(
         .cloned()
         .collect();
 
+    if daily {
+        refuse_second_label(&committed.rows, request.rows)?;
+    }
     let merged = merge_with_committed(&committed.rows, request.rows)?;
     let mut revised = merged.revised.clone();
     for slot in request.rows {

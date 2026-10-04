@@ -226,7 +226,8 @@ def day_states(
     종목만 있는 날도 빈 종목을 채운다.
 
     계산·파티션 판독은 Rust `stock_data::bars_ingest::scan::day_states`(`stockcore.bars_day_states`, CLEAN-4) —
-    월 파티션의 행이 파이썬 dict 로 오가지 않는다. 여기 남는 것은 달력(그날 개장 = 일봉 `ts_ns`)뿐이다.
+    월 파티션의 행이 파이썬 dict 로 오가지 않는다. 여기 남는 것은 달력(그날 개장 = 일봉 `ts_ns`)뿐이다. 그날의 행은
+    **세션 날짜**로 찾는다(라벨 무관 — 일봉의 정체는 종목·세션 날짜, 09:00 이관분도 10:00 개장일의 행이다).
     파이썬 원본과의 동일성 = `rust/stock-data/tests/golden_day_states.rs`.
     """
     bench = (

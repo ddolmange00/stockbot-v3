@@ -395,9 +395,14 @@ def main(
                 log(f"[us_history] {pending.notes[-1]}")
                 continue
             cutoff = earliest.get(symbol)
-            days = sorted(
-                d for d in history.rows if cutoff is None or int(history.rows[d]["ts_ns"]) < cutoff
+            # 앞만 = lake 의 첫 봉 **세션 날짜** 앞(라벨 비교가 아니다 — 일봉의 정체는 종목·세션 날짜, 같은 세션이 다른
+            # 라벨로 들어오면 둘째 봉이 된다 · `stock_lake::d1_session`).
+            cutoff_day = (
+                None
+                if cutoff is None
+                else datetime.fromtimestamp(cutoff // 1_000_000_000, TZ).date()
             )
+            days = sorted(d for d in history.rows if cutoff_day is None or d < cutoff_day)
             if not days:
                 pending.statuses[symbol] = "nothing-before"
                 pending.notes.append(f"{note} — lake 이력 앞에 채울 날 없음")

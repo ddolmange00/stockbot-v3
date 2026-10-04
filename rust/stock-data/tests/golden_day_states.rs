@@ -5,6 +5,44 @@
 use serde_json::Value;
 use stock_data::bars_ingest::markers::bar_coverage_of;
 use stock_data::bars_ingest::scan::{HeldRow, ScanRow, day_states, held_bars};
+use stock_data::calendar::market_tz;
+use stock_domain::market::MarketId;
+
+/// 2024-01-02 (KRX opened 10:00): a session held under the migrated 09:00 label is present for a
+/// run that would write it at 10:00 — the daily bar's identity is the session date, not the label.
+#[test]
+fn a_session_held_under_another_label_is_present() {
+    const OPEN_0900: i64 = 1_704_153_600_000_000_000; // 2024-01-02 09:00 KST
+    const OPEN_1000: i64 = 1_704_157_200_000_000_000; // 2024-01-02 10:00 KST
+    let rows = [ScanRow {
+        instrument_id: "000100",
+        ts_ns: OPEN_0900,
+        price_scale: 0,
+        turnover: None,
+        quality: "HEALTHY",
+        source_id: "krx_daily_history",
+        revision: 0,
+    }];
+    let coverage = bar_coverage_of::<String>(&[]).unwrap();
+    let universe = vec!["000100".to_string(), "000200".to_string()];
+    let states = day_states(
+        &rows,
+        &coverage,
+        &[
+            ("2024-01-02".to_string(), OPEN_1000),
+            (
+                "2024-01-03".to_string(),
+                OPEN_1000 + 86_400_000_000_000 - 3_600_000_000_000,
+            ),
+        ],
+        Some(&universe),
+        None,
+        market_tz(MarketId::Kr),
+    );
+    assert!(states[0].present, "the 09:00 row holds the session");
+    assert_eq!(states[0].missing, vec!["000200".to_string()]);
+    assert!(!states[1].present);
+}
 
 fn fixture() -> Value {
     let path = concat!(
@@ -64,6 +102,7 @@ fn day_states_match_the_python_original() {
                     &[(date_iso.clone(), day[1].as_i64().unwrap())],
                     expected.as_deref(),
                     bench,
+                    market_tz(MarketId::from_code(market).unwrap()),
                 )[0];
                 (s.present, s.missing.clone(), s.bench_present)
             } else {

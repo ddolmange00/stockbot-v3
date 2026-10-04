@@ -404,6 +404,25 @@ def fetch_symbol(
     return f"ok:{rows}"
 
 
+def held_by_session(
+    held: Mapping[tuple[str, int], str],
+) -> dict[tuple[str, str], list[tuple[int, str]]]:
+    """`bars_bar_sources` 의 ``{(종목, ts_ns): 원천}`` → ``{(종목, 세션 날짜(뉴욕 ISO)): [(ts_ns, 원천)]}``.
+
+    일봉의 정체는 (종목, 세션 날짜)다 — 라벨(``ts_ns``)이 아니다(`stock_lake::d1_session`). 라벨로 찾으면 다른 라벨로
+    이미 있는 세션을 없다고 읽고 둘째 봉을 쓴다."""
+    out: dict[tuple[str, str], list[tuple[int, str]]] = {}
+    for (instrument, ts), source in held.items():
+        day = datetime.fromtimestamp(int(ts) // 1_000_000_000, TZ).date().isoformat()
+        out.setdefault((str(instrument), day), []).append((int(ts), str(source)))
+    return out
+
+
+def session_of(ts_ns: int) -> str:
+    """일봉 라벨의 세션 날짜(뉴욕)."""
+    return datetime.fromtimestamp(int(ts_ns) // 1_000_000_000, TZ).date().isoformat()
+
+
 def lineage_digest(end_iso: str, lines: Iterable[str]) -> str:
     ordered_lines = sorted(set(lines))
     digest = hashlib.sha256("\n".join(ordered_lines).encode("utf-8")).hexdigest()
@@ -599,18 +618,23 @@ def main(
                 return False
             rows: list[dict[str, Any]] = []
             kept_other = 0
+            # 있음 판정은 세션 날짜로(원천·라벨 무관) — 같은 원천·같은 라벨이면 재관측·정정이라 넣는다.
+            held_days = held_by_session(held)
             for values in chunk.rows.get(partition, []):
                 row = dict(zip(BARS_COLUMNS, values, strict=True))
-                source = held.get((str(row["instrument_id"]), int(row["ts_ns"])))
-                if source is not None and source != PROVIDER_ID:
-                    kept_other += 1  # 다른 원천이 이미 쓴 봉 — 겨루지 않는다
+                labels = held_days.get(
+                    (str(row["instrument_id"]), session_of(int(row["ts_ns"]))), []
+                )
+                if labels and (int(row["ts_ns"]), PROVIDER_ID) not in labels:
+                    # 그 세션은 이미 있다(다른 원천 또는 다른 라벨) — 겨루지도, 둘째 봉을 쓰지도 않는다
+                    kept_other += 1
                     continue
                 rows.append(row)
             markers: list[str] = []
             for day, symbols in sorted(chunk.covered.get(partition, {}).items()):
                 markers.append(coverage_marker(TIMEFRAME, day, PROVIDER_ID, listed_scope(sorted(symbols))))
             for day, symbol in sorted(chunk.no_trade.get(partition, set())):
-                if (symbol, session_open_ns(MARKET, day)) in held:
+                if (symbol, day) in held_days:
                     continue  # 행이 이미 있는 봉을 체결 없음이라 하지 않는다
                 markers.append(bar_status_marker(TIMEFRAME, day, symbol, BAR_STATUS_NO_TRADE))
             page_lines = sorted(chunk.lineage.get(partition, set()))

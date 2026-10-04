@@ -352,7 +352,8 @@ fn fundamentals_merge<'py>(
 /// `expected` = the explicit universe; `benchmark` = `(instrument_id, source_id, scope)`. Returns
 /// `[(present, missing, bench_present)]` in `days` order. Each month partition is read once, in Rust;
 /// an uncommitted one is `(False, [], False)` for its days. As in the original, a quarantined file is
-/// not a refusal here — the job's commit path refuses it.
+/// not a refusal here — the job's commit path refuses it. A row counts for the session its label
+/// falls on in the market's zone, whatever the label (`scan::day_states`).
 #[pyfunction]
 #[pyo3(signature = (root, market, days, *, expected=None, benchmark=None))]
 fn bars_day_states(
@@ -410,7 +411,14 @@ fn bars_day_states(
             }
         }
         let wanted: Vec<(String, i64)> = indices.iter().map(|&i| days[i].clone()).collect();
-        let states = scan::day_states(&rows, &coverage, &wanted, expected.as_deref(), bench);
+        let states = scan::day_states(
+            &rows,
+            &coverage,
+            &wanted,
+            expected.as_deref(),
+            bench,
+            stock_data::calendar::market_tz(market_id),
+        );
         for (&i, state) in indices.iter().zip(states) {
             out[i] = (state.present, state.missing, state.bench_present);
         }

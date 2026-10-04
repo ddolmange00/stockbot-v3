@@ -58,6 +58,7 @@ from decimal import ROUND_HALF_EVEN, Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from zoneinfo import ZoneInfo
 
 _REPO = Path(__file__).resolve().parents[2]
 for _path in (_REPO / "python", _REPO):
@@ -135,6 +136,15 @@ def _fetched_ns(text: object) -> int | None:
     return int(moment.timestamp()) * 1_000_000_000 + moment.microsecond * 1_000
 
 
+def _session_day(ts_ns: int) -> str:
+    """일봉 라벨의 세션 날짜(뉴욕 ISO)."""
+    return (
+        datetime.fromtimestamp(int(ts_ns) // 1_000_000_000, ZoneInfo("America/New_York"))
+        .date()
+        .isoformat()
+    )
+
+
 def ledger_files(ledger_dir: Path) -> dict[str, list[Path]]:
     """``YYYY-MM`` → that month's ledger files, ascending."""
     out: dict[str, list[Path]] = {}
@@ -179,7 +189,8 @@ def plan_month(month: str, files: Sequence[Path], first_other: Mapping[str, int]
         plan.last_day = day_iso
         for symbol, value in bars.items():
             held = first_other.get(symbol)
-            if held is not None and ts >= held:
+            # 세션 날짜로 비교한다(라벨 무관 — 일봉의 정체는 종목·세션 날짜, `stock_lake::d1_session`).
+            if held is not None and day_iso >= _session_day(held):
                 plan.count("lake_has_it")
                 continue
             if not isinstance(value, list) or len(value) != 5:
