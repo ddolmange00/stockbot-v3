@@ -5,20 +5,21 @@ one-off history backfill of those sources.
     C:\\stock\\venv-desk\\Scripts\\python.exe scripts\\ops\\data_jobs\\corporate_actions.py
         --phase commit --market KR|US [--lake-root data\\lake\\canonical] [--state-dir data\\state] [--dry-run]
     C:\\stock\\venv-desk\\Scripts\\python.exe scripts\\ops\\data_jobs\\corporate_actions.py
-        --phase backfill --source dart_ds005|kis_ksd|massive_ca [--from YYYY-MM-DD] [--to YYYY-MM-DD]
+        --phase backfill --source dart_ds005|kis_ksd|massive_ca|tiingo_actions [--from YYYY-MM-DD] [--to YYYY-MM-DD]
+        [--symbols-file F (tiingo_actions)]
         [--env-file env\\trade.env] [--lake-root data\\lake\\canonical] [--symbol-master data\\lake\\canonical]
         [--state-dir data\\state] [--dry-run]
 
 | phase | collector call | when |
 |---|---|---|
 | ``commit --market KR`` | ``stockbot_io.jobs.commit_corporate_actions --market KR --commit`` (events DART DS005 · 거래소공시 분할·병합 · 예탁원 → 원장, 증분) | 20:40 KST weekdays — after ``kr_events`` ``dart_ds005`` 19:40 and ``kis_ksd`` 20:00 |
-| ``commit --market US`` | ``… --market US --commit`` (events KIS 해외 권리 · Massive → 원장) | 07:40 KST Tue-Sat — after ``kr_events`` ``kis_us_rights`` 07:10 and ``massive_ca`` 07:20 |
+| ``commit --market US`` | ``… --market US --commit`` (events KIS 해외 권리 · Massive · Tiingo → 원장) | 07:40 KST Tue-Sat — after ``kr_events`` ``kis_us_rights`` 07:10 and ``massive_ca`` 07:20 |
 | ``backfill --source …`` | ``stockbot_io.jobs.backfill_corporate_actions --source … --commit`` with the ledger ``<state>/ca_backfill/<source>.json`` | one-off task, run until it prints ``남은 단위 0`` (it stops at the ledger's daily cap and resumes) — then one ``commit`` per market |
 
 ``commit`` reads only the lake (no credential, no network). ``backfill`` loads exactly the names its
 source needs from ``--env-file`` (``DART_API_KEY`` · ``POLYGON_API_KEY`` · ``KIS_QUOTE_*`` with the quote
 namespace's forbidden names so the provider's own firewall still fires) through the existing
-loader and hands them to the collector's ``environ`` — nothing enters ``os.environ`` and no value is
+loader and hands them to the collector's ``environ`` (``tiingo_actions`` = ``TIINGO_API_KEY``) — nothing enters ``os.environ`` and no value is
 printed. ``backfill`` writes the same ``events`` partitions as ``kr_events``, so it takes that job's
 lock (``kr_events-KR`` / ``kr_events-US``); ``commit`` takes ``corporate_actions-<market>``.
 
@@ -36,15 +37,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import EXIT_USAGE, JobLog, add_common_arguments, call_collector, enter_cwd, run_job
 
 JOB = "corporate_actions"
-SOURCES = ("dart_ds005", "kis_ksd", "massive_ca")
-SOURCE_MARKET = {"dart_ds005": "KR", "kis_ksd": "KR", "massive_ca": "US"}
+SOURCES = ("dart_ds005", "kis_ksd", "massive_ca", "tiingo_actions")
+SOURCE_MARKET = {"dart_ds005": "KR", "kis_ksd": "KR", "massive_ca": "US", "tiingo_actions": "US"}
 KIS_QUOTE_NAMES = (
     "KIS_QUOTE_APP_KEY",
     "KIS_QUOTE_APP_SECRET",
     "KIS_QUOTE_ENV",
     "KIS_QUOTE_BASE_URL",
 )
-KEY_NAME = {"dart_ds005": "DART_API_KEY", "massive_ca": "POLYGON_API_KEY"}
+KEY_NAME = {
+    "dart_ds005": "DART_API_KEY",
+    "massive_ca": "POLYGON_API_KEY",
+    "tiingo_actions": "TIINGO_API_KEY",
+}
 LOCK_WAIT_S = 900.0
 
 
@@ -77,6 +82,7 @@ def backfill_argv(
     end: str | None,
     dry_run: bool,
     ledger_tag: str | None = None,
+    symbols_file: str | None = None,
 ) -> list[str]:
     ledger = f"{source}.{ledger_tag}.json" if ledger_tag else f"{source}.json"
     argv = [
@@ -91,6 +97,8 @@ def backfill_argv(
         argv += ["--to", end]
     if source == "kis_ksd":
         argv += ["--token-cache-dir", state_dir]
+    if symbols_file:
+        argv += ["--symbols-file", symbols_file]
     argv.append("--dry-run" if dry_run else "--commit")
     return argv
 
@@ -112,6 +120,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="backfill: 원장 = <state>/ca_backfill/<source>.<tag>.json — 판정·파싱 규칙이 바뀌어 같은 기간을 처음부터 다시 받을 때"
         "(예: DAT-13d 예탁원 행 = 행 날짜 기준 판정 → resolve-at-event). 기존 원장은 그대로 남는다",
+    )
+    parser.add_argument(
+        "--symbols-file",
+        default=None,
+        help="backfill tiingo_actions: 종목 파일(한 줄에 하나) — 없으면 US 러너 유니버스 + SPY",
     )
     return parser
 
@@ -166,6 +179,7 @@ def main(argv: list[str] | None = None, *, collector=None) -> int:
                 end=args.end,
                 dry_run=args.dry_run,
                 ledger_tag=args.ledger_tag,
+                symbols_file=args.symbols_file,
             ),
             environ=environ,
         )

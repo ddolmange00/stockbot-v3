@@ -40,13 +40,12 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
-from zoneinfo import ZoneInfo
 
 import httpx
-import stockcore
 
 from ...normalize.events import event_row
 from ..base import CallBudget, ProviderError, RawBatch, RawPayload, RawRequest, payload_sha256
+from .ticker_resolution import ET, TickerResolver
 
 PROVIDER_ID = "massive_ca"
 PROVIDER_VERSION = "1.0.0"
@@ -66,7 +65,6 @@ THROTTLE_WAIT_S = 61.0
 DEFAULT_MAX_CALLS = 60
 #: 원문 행에서 빼는 누적 파생값(모듈 설명).
 VOLATILE_FIELDS = frozenset({"historical_adjustment_factor", "split_adjusted_cash_amount"})
-ET = ZoneInfo("America/New_York")
 #: manifest 에 이름을 남기는 미판정 티커 수(나머지는 건수만).
 MAX_UNRESOLVED_LISTED = 200
 
@@ -212,12 +210,6 @@ class NormalizedMassive:
     counts: dict[str, int] = field(default_factory=dict)
 
 
-def _event_instant(day: str) -> int:
-    """사건 날짜의 정오(미 동부) — 그날의 티커 판정 시각."""
-    local = datetime.fromisoformat(day).replace(hour=12, tzinfo=ET)
-    return int(local.timestamp()) * 1_000_000_000
-
-
 def _day(value: Any) -> str | None:
     text = str(value or "").strip()
     try:
@@ -245,6 +237,7 @@ class MassiveCorporateActionsProvider:
         self._client = client
         self.symbol_master = symbol_master
         self.symbol_provider = symbol_provider
+        self._resolver = TickerResolver(symbol_master, symbol_provider)
         self.start, self.end = start, end
         self.kinds = tuple(kinds)
         if not self.kinds or set(self.kinds) - set(KINDS):
@@ -289,7 +282,7 @@ class MassiveCorporateActionsProvider:
                 items.append((payload.endpoint, row, payload.fetched_at_ns))
         if no_date:
             report.skipped.append(f"티커·효력일(배당락일) 없는 행 {no_date}개 — 행 없음")
-        at_event = self._resolve_by_day(
+        at_event = self._resolver.by_day(
             {
                 (_day(row[DATE_FIELDS[kind]]) or "", str(row["ticker"]).strip())
                 for kind, row, _r in items
@@ -300,7 +293,7 @@ class MassiveCorporateActionsProvider:
             for kind, row, received in items
             if (_day(row[DATE_FIELDS[kind]]), str(row["ticker"]).strip()) not in at_event
         }
-        at_receipt = self._resolve_by_instant(late)
+        at_receipt = self._resolver.by_instant(late)
         unresolved: dict[str, str] = {}
         receipt_bound = 0
         seen: set[str] = set()
@@ -374,45 +367,6 @@ class MassiveCorporateActionsProvider:
             )
         report.source_revisions = sorted(set(report.source_revisions))
         return report
-
-    def _resolve_batch(self, symbols: list[str], at_ns: int) -> dict[str, str]:
-        if not self.symbol_master or not symbols:
-            return {}
-        verdicts = stockcore.symbol_resolve(
-            self.symbol_master, "US", symbols, provider=self.symbol_provider, at_ns=at_ns
-        )
-        if len(verdicts) != len(symbols):
-            raise RuntimeError("symbol_resolve 가 요청과 다른 개수를 돌려줬다")
-        out = {}
-        for symbol, verdict in zip(symbols, verdicts, strict=True):
-            instrument = verdict.get("instrument_id")
-            if verdict.get("status") == "RESOLVED" and isinstance(instrument, str):
-                if not instrument.startswith("US-"):
-                    raise ValueError("symbol master 가 canonical US id 가 아닌 값을 돌려줬다")
-                out[symbol] = instrument
-        return out
-
-    def _resolve_by_day(self, pairs: set[tuple[str, str]]) -> dict[tuple[str, str], str]:
-        by_day: dict[str, list[str]] = {}
-        for day, ticker in pairs:
-            by_day.setdefault(day, []).append(ticker)
-        out: dict[tuple[str, str], str] = {}
-        for day in sorted(by_day):
-            tickers = sorted(set(by_day[day]))
-            for ticker, instrument in self._resolve_batch(tickers, _event_instant(day)).items():
-                out[(day, ticker)] = instrument
-        return out
-
-    def _resolve_by_instant(self, pairs: set[tuple[int, str]]) -> dict[tuple[int, str], str]:
-        by_instant: dict[int, list[str]] = {}
-        for at_ns, ticker in pairs:
-            by_instant.setdefault(at_ns, []).append(ticker)
-        out: dict[tuple[int, str], str] = {}
-        for at_ns in sorted(by_instant):
-            tickers = sorted(set(by_instant[at_ns]))
-            for ticker, instrument in self._resolve_batch(tickers, at_ns).items():
-                out[(at_ns, ticker)] = instrument
-        return out
 
 
 def default_window(today: date, *, back_days: int, ahead_days: int) -> tuple[date, date]:

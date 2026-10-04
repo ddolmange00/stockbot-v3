@@ -444,6 +444,7 @@ def test_corporate_actions_commit_needs_no_credential_and_takes_its_own_lock(in_
             "kr_events-KR",
         ),
         ("massive_ca", ["POLYGON_API_KEY"], "kr_events-US"),
+        ("tiingo_actions", ["TIINGO_API_KEY"], "kr_events-US"),
     ],
 )
 def test_corporate_actions_backfill_hands_only_its_source_names(in_process, source, names, lock):
@@ -452,7 +453,7 @@ def test_corporate_actions_backfill_hands_only_its_source_names(in_process, sour
         "KIS_APP_KEY": "main", "KIS_ACCOUNT_NO": "1", "KIS_QUOTE_APP_KEY": "q",
         "KIS_QUOTE_APP_SECRET": "qs", "KIS_QUOTE_ENV": "prod",
         "KIS_QUOTE_BASE_URL": "https://openapi.koreainvestment.com:9443",
-        "DART_API_KEY": "d", "POLYGON_API_KEY": "p",
+        "DART_API_KEY": "d", "POLYGON_API_KEY": "p", "TIINGO_API_KEY": "t",
     })  # fmt: skip
     calls: list = []
     state = in_process / "state"

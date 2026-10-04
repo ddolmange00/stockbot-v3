@@ -17,7 +17,9 @@
 //!    ex-date nor a record date) joins the one cluster whose anchors lie within
 //!    [`ResolveConfig::undated_window_days`] of the day the row became public;
 //!    with no such cluster, or more than one, it stays its own unplaced action
-//!    (never attached by guess).
+//!    (never attached by guess). US only: a stock-dividend cluster and a
+//!    split-family cluster stating a common ex-date with no source in common
+//!    are one action (one distribution, typed differently by two sources).
 //! 4. **Within a source, newest wins** — a later filing of the same source is a
 //!    correction (DART `[기재정정]`, a changed KSD row), not a second opinion:
 //!    the latest by (public instant, revision, receipt, row id) is kept.
@@ -58,7 +60,11 @@ use crate::error::KernelError;
 ///
 /// `2026-10-04.1`: step 6's out-of-range arithmetic is a status
 /// (`OUT_OF_RANGE`), not an error for the whole series (DAT-13d).
-pub const RESOLVE_RULE: &str = "ca-resolve.2026-10-04.1";
+/// `2026-10-04.2`: step 3 — a US stock-dividend cluster and a US split-family
+/// cluster that state a common ex-date and share no source are one action (a
+/// source that states only a split factor meets one that types the event a
+/// stock dividend; see `join_us_share_distributions`).
+pub const RESOLVE_RULE: &str = "ca-resolve.2026-10-04.2";
 
 /// Resolution parameters — priors fixed by [`RESOLVE_RULE`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -220,6 +226,59 @@ fn family(kind: CorporateActionKind) -> &'static str {
     }
 }
 
+/// Step 3, US only: one share distribution stated as a stock dividend by one
+/// source and as a split by another is one action. Tiingo states only a
+/// `splitFactor` (it cannot say "stock dividend"); Massive types the same
+/// event `stock_dividend` (DFDV 11:10, 2025-10-23); a forward split is often
+/// declared "in the form of a stock dividend". Both kinds' price factor is the
+/// ratio's reciprocal, so applying both would apply it twice — one action
+/// compares them instead (AGREED / CONFLICTED).
+///
+/// Joined only when a bonus-issue cluster and a split-family cluster of the
+/// same US instrument **state a common ex-date** and **share no source**: a
+/// source that types two rows differently says they are two events (Massive:
+/// a 1:35 reverse split and an 1139:1000 stock dividend 18 days apart, US
+/// lake 2026-10-04), and joining them would let "newest within a source"
+/// drop one. KR keeps a bonus issue (무상증자) apart from a par-value change
+/// (액면분할): there they are different events.
+fn join_us_share_distributions(mut clusters: Vec<Vec<&RawAction>>) -> Vec<Vec<&RawAction>> {
+    let mut index = 0;
+    while index < clusters.len() {
+        let cluster = &clusters[index];
+        let first = cluster[0];
+        let bonus = first.instrument_id.starts_with("US-")
+            && cluster
+                .iter()
+                .all(|row| row.kind == CorporateActionKind::BonusIssue);
+        if !bonus {
+            index += 1;
+            continue;
+        }
+        let dates: BTreeSet<i32> = cluster.iter().filter_map(|row| row.ex_date).collect();
+        let sources: BTreeSet<&str> = cluster.iter().map(|row| row.source_id.as_str()).collect();
+        let partner = clusters.iter().position(|other| {
+            other[0].instrument_id == first.instrument_id
+                && other.iter().all(|row| family(row.kind) == "SPLIT_FAMILY")
+                && other
+                    .iter()
+                    .any(|row| row.ex_date.is_some_and(|day| dates.contains(&day)))
+                && other
+                    .iter()
+                    .all(|row| !sources.contains(row.source_id.as_str()))
+        });
+        match partner {
+            Some(found) => {
+                let moved = clusters.remove(index);
+                let target = if found > index { found - 1 } else { found };
+                clusters[target].extend(moved);
+                // `index` now holds the next cluster.
+            }
+            None => index += 1,
+        }
+    }
+    clusters
+}
+
 fn currency_of(market: MarketId) -> &'static str {
     match market {
         MarketId::Kr => "KRW",
@@ -279,11 +338,13 @@ pub fn resolve_actions(
             .push(row);
     }
 
-    let mut out = Vec::new();
+    let mut all = Vec::new();
     for rows in buckets.into_values() {
-        for cluster in clusters(rows, config) {
-            out.push(merge(&cluster, sessions, cum_close, config)?);
-        }
+        all.extend(clusters(rows, config));
+    }
+    let mut out = Vec::new();
+    for cluster in join_us_share_distributions(all) {
+        out.push(merge(&cluster, sessions, cum_close, config)?);
     }
     out.sort_by(|a, b| {
         (a.instrument_id.as_str(), a.anchor(), a.kind.code()).cmp(&(
@@ -459,10 +520,18 @@ fn merge(
     }
 
     let mut kind = first.kind;
-    if family(kind) == "SPLIT_FAMILY"
+    if members.iter().any(|row| family(row.kind) == "SPLIT_FAMILY")
         && let Some(stated) = ratio
     {
-        kind = if stated.num() >= stated.den() {
+        // A US source that says "stock dividend" names the share-adding
+        // distribution more precisely than one that can only say "split"
+        // (a cluster joined by `join_us_share_distributions`).
+        let stock_dividend = members
+            .iter()
+            .any(|row| row.kind == CorporateActionKind::BonusIssue);
+        kind = if stock_dividend && stated.num() > stated.den() {
+            CorporateActionKind::BonusIssue
+        } else if stated.num() >= stated.den() {
             CorporateActionKind::Split
         } else {
             CorporateActionKind::ReverseSplit

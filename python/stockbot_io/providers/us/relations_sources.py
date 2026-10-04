@@ -577,7 +577,7 @@ def latest_sampoq_csv(body: Mapping[str, Any]) -> str:
 
 
 def _filing_instant(day: date) -> int:
-    """제출일의 정오(미 동부) — 그날의 티커 판정 시각(DAT-13b ``massive_corporate_actions._event_instant`` 와 같은 규칙)."""
+    """제출일의 정오(미 동부) — 그날의 티커 판정 시각(DAT-13b ``ticker_resolution.event_instant`` 와 같은 규칙)."""
     return int(datetime.combine(day, dt_time(12, 0), NY).timestamp()) * 1_000_000_000
 
 

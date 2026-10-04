@@ -507,6 +507,198 @@ fn sources_merge_field_by_field_and_agree_within_tolerance() {
     assert!(v.cuts.is_empty());
 }
 
+/// US (`ca-resolve.2026-10-04.2`): Massive types a 2-for-1 "in the form of a
+/// stock dividend" `stock_dividend` (BONUS_ISSUE); Tiingo states only
+/// `splitFactor` 2.0 (SPLIT). One action, AGREED, the factor ½ applied once —
+/// the closes are the plain split's (`split_back_adjusts_…`), not ¼. A ratio
+/// the two disagree on is a conflict and a cut, never two factors. KR keeps a
+/// bonus issue and a par-value split apart (different events there).
+#[test]
+fn us_stock_dividend_and_split_statements_of_one_event_are_one_action() {
+    let bars = split_bars();
+    let row = |id: &'static str, source: &'static str, kind, ratio| {
+        let mut row = Row::new(id, source, kind);
+        row.ex = Some("2026-08-17");
+        row.ratio = Some(ratio);
+        row.knowable = Knowable::At(at("2026-08-04"));
+        row
+    };
+    let massive = row(
+        "massive_ca:split:E1:e0",
+        "massive_ca",
+        CorporateActionKind::BonusIssue,
+        (2, 1),
+    );
+    let tiingo = row(
+        "tiingo_actions:split:FICT:2026-08-17:e0",
+        "tiingo_actions",
+        CorporateActionKind::Split,
+        (2, 1),
+    );
+    let v = view(
+        US_ID,
+        MarketId::Us,
+        &bars,
+        &[massive.build(), tiingo.build()],
+        &as_of("2026-08-18"),
+    );
+    assert_eq!(v.actions.len(), 1, "{:?}", v.actions);
+    let action = &v.actions[0];
+    assert_eq!(
+        action.status,
+        FactorStatus::Agreed {
+            within_tolerance: false
+        }
+    );
+    assert_eq!(action.kind, CorporateActionKind::BonusIssue);
+    assert_eq!(action.price_factor, Some(ratio(1, 2)));
+    assert_eq!(action.sources, vec!["massive_ca", "tiingo_actions"]);
+    assert_eq!(
+        closes(&v),
+        vec![1_000_000, 1_010_000, 1_020_000, 1_030_000, 1_040_000]
+    );
+    assert_eq!(explain_breaks(&bars, &v).explained, vec![3]);
+
+    // Tiingo alone: a SPLIT, single source.
+    let alone = row(
+        "tiingo_actions:split:FICT:2026-08-17:e0",
+        "tiingo_actions",
+        CorporateActionKind::Split,
+        (2, 1),
+    );
+    let v = view(
+        US_ID,
+        MarketId::Us,
+        &bars,
+        &[alone.build()],
+        &as_of("2026-08-18"),
+    );
+    assert_eq!(v.actions[0].kind, CorporateActionKind::Split);
+    assert_eq!(v.actions[0].status, FactorStatus::SingleSource);
+
+    // Different ratios: one action, CONFLICTED, no factor, a cut.
+    let massive = row(
+        "massive_ca:split:E1:e0",
+        "massive_ca",
+        CorporateActionKind::BonusIssue,
+        (11, 10),
+    );
+    let tiingo = row(
+        "tiingo_actions:split:FICT:2026-08-17:e0",
+        "tiingo_actions",
+        CorporateActionKind::Split,
+        (2, 1),
+    );
+    let v = view(
+        US_ID,
+        MarketId::Us,
+        &bars,
+        &[massive.build(), tiingo.build()],
+        &as_of("2026-08-18"),
+    );
+    assert_eq!(v.actions.len(), 1);
+    assert_eq!(
+        v.actions[0].status,
+        FactorStatus::Conflicted {
+            fields: vec!["ratio".to_string()]
+        }
+    );
+    assert!(v.applied.is_empty());
+    assert_eq!(v.cuts.len(), 1);
+
+    // One source typing two rows differently states two events, even 18 days
+    // apart (Massive, US lake 2026-10-04: a 1:35 reverse split, then an
+    // 1139:1000 stock dividend) — both stay, neither drops the other.
+    let mut reverse = Row::new(
+        "massive_ca:split:P:e0",
+        "massive_ca",
+        CorporateActionKind::ReverseSplit,
+    );
+    reverse.ex = Some("2024-11-25");
+    reverse.ratio = Some((1, 35));
+    let mut dividend = Row::new(
+        "massive_ca:split:E:e0",
+        "massive_ca",
+        CorporateActionKind::BonusIssue,
+    );
+    dividend.ex = Some("2024-12-13");
+    dividend.ratio = Some((1139, 1000));
+    // Tiingo states the reverse split (and, as a split, the stock dividend).
+    let mut tiingo_reverse = Row::new(
+        "tiingo_actions:split:FICT:2024-11-25:e0",
+        "tiingo_actions",
+        CorporateActionKind::ReverseSplit,
+    );
+    tiingo_reverse.ex = Some("2024-11-25");
+    tiingo_reverse.ratio = Some((1, 35));
+    let resolved = resolve_actions(
+        &[reverse.build(), dividend.build()],
+        &as_of("2026-08-18"),
+        &[],
+        &|_, _| None,
+        &ResolveConfig::default(),
+    )
+    .expect("resolve");
+    let kinds: Vec<_> = resolved.iter().map(|a| (a.kind, a.status.code())).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            (CorporateActionKind::ReverseSplit, "SINGLE_SOURCE"),
+            (CorporateActionKind::BonusIssue, "SINGLE_SOURCE"),
+        ]
+    );
+    let mut reverse = Row::new(
+        "massive_ca:split:P:e0",
+        "massive_ca",
+        CorporateActionKind::ReverseSplit,
+    );
+    reverse.ex = Some("2024-11-25");
+    reverse.ratio = Some((1, 35));
+    let mut dividend = Row::new(
+        "massive_ca:split:E:e0",
+        "massive_ca",
+        CorporateActionKind::BonusIssue,
+    );
+    dividend.ex = Some("2024-12-13");
+    dividend.ratio = Some((1139, 1000));
+    let resolved = resolve_actions(
+        &[reverse.build(), dividend.build(), tiingo_reverse.build()],
+        &as_of("2026-08-18"),
+        &[],
+        &|_, _| None,
+        &ResolveConfig::default(),
+    )
+    .expect("resolve");
+    let kinds: Vec<_> = resolved.iter().map(|a| (a.kind, a.status.code())).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            (CorporateActionKind::ReverseSplit, "AGREED"),
+            (CorporateActionKind::BonusIssue, "SINGLE_SOURCE"),
+        ]
+    );
+
+    // KR: a bonus issue and a split on one day stay two actions.
+    let mut bonus = row(
+        "kis_ksd:b",
+        "kis_ksd",
+        CorporateActionKind::BonusIssue,
+        (2, 1),
+    );
+    bonus.instrument = KR_ID;
+    let mut split = row("kis_ksd:s", "kis_ksd", CorporateActionKind::Split, (2, 1));
+    split.instrument = KR_ID;
+    let resolved = resolve_actions(
+        &[bonus.build(), split.build()],
+        &as_of("2026-08-18"),
+        &[],
+        &|_, _| None,
+        &ResolveConfig::default(),
+    )
+    .expect("resolve");
+    assert_eq!(resolved.len(), 2);
+}
+
 /// Material disagreement: no factor, no winner, and the series is cut at the
 /// action — the stored break remains a break.
 #[test]

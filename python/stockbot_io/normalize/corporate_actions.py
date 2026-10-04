@@ -28,6 +28,7 @@
 | ``kis_ksd`` 합병·분할(회사분할·분할합병) | SPINOFF | 변경상장일 ``list_dt`` · 기준일 — 비율 없음(재상장 기준가는 시초가 결정) |
 | ``kis_us_rights`` | DIVIDEND · DELIST | ``ca_title``·``div_lock_dt``(배당락)·``record_dt``·``pay_dt``·``delist_dt`` · 공표 ``anno_dt`` |
 | ``massive_ca``(``/stocks/v1/splits``·``/stocks/v1/dividends``) | SPLIT / REVERSE_SPLIT · BONUS_ISSUE(``stock_dividend``) · DIVIDEND | ``split_from``·``split_to``·``execution_date``·``adjustment_type`` · ``cash_amount``·``currency``·``ex_dividend_date``·``record_date``·``pay_date`` |
+| ``tiingo_actions``(Tiingo EOD 행의 ``splitFactor``·``divCash``) | SPLIT / REVERSE_SPLIT(주식수 비율로 읽히는 계수만) · DIVIDEND(배당락일만 — 통화를 말하지 않아 금액 없음) | ``splitFactor`` = 이후:이전 · ``date`` = ex-date |
 
 **예탁원(KSD) 응답 칸**: 이름은 KIS 공식 저장소 ``examples_llm/domestic_stock/ksdinfo_*/chk_ksdinfo_*.py`` 의
 ``COLUMN_MAPPING`` 과 같다. 값의 표기·단위는 공식 문서에 없어(``NUMERIC_COLUMNS = []``) **2026-10-03 실 lake 의
@@ -57,7 +58,7 @@
 
 시각: 원천 이벤트의 공개 시각을 그대로 잇는다 — DART = 접수일(``NEXT_SESSION``), KSD = 처음 받은 순간(``EXACT``), KIS 해외
 권리 = 공표일 ``anno_dt``(``NEXT_SESSION``), Massive = 분할은 받은 순간(``EXACT`` — 공표 시각을 주지 않는다), 배당은
-``declaration_date``(``NEXT_SESSION``). ``ingested_at_ns`` = 그 원천 이벤트를 우리가 받은 시각. 효력일(ex_date)과 알 수
+``declaration_date``(``NEXT_SESSION``), Tiingo = 받은 순간(``EXACT`` — 분할·배당 모두 공표 시각이 없다). ``ingested_at_ns`` = 그 원천 이벤트를 우리가 받은 시각. 효력일(ex_date)과 알 수
 있게 된 날은 다른 칸이다(effective ≠ knowable).
 
 식별: ``action_id`` = ``<source_id>:<source_event_id>:e<이벤트 revision>`` — 원천 이벤트 판본마다 한 행(revision 0). 같은
@@ -115,8 +116,9 @@ CORPORATE_ACTION_COLUMNS = (
 )
 
 MASSIVE_SOURCE_ID = "massive_ca"
+TIINGO_SOURCE_ID = "tiingo_actions"
 #: 이 정규화기의 판 — 같은 원천 이벤트를 다르게 읽게 되는 변경마다 올린다(commit job 이 계보에 남긴다).
-NORMALIZER_VERSION = "ca-normalize.2026-10-04.1"
+NORMALIZER_VERSION = "ca-normalize.2026-10-04.2"
 #: DART 거래소공시(``pblntf_ty=I``) 목록에서 온 주식분할·병합 결정 — 세부 API 가 없어 비율이 없다.
 DART_SPLIT_FILING_PREFIX = "DART_I:"
 #: 행 사이 비교에서 빼는 칸(행 식별·계보) — 나머지가 같으면 같은 원장 행이다.
@@ -652,8 +654,72 @@ def _massive(event: Mapping[str, Any], payload: Mapping[str, Any], out: Normaliz
         out.rows.append(row)
 
 
+# ── Tiingo EOD 분할·배당 ───────────────────────────────────────────────────
+
+
+#: Tiingo ``splitFactor`` 를 주식수 비율로 읽는 한도 — 분자·분모 모두 이 이하인 정수 쌍(1:250 병합 · 21:20 주식배당까지).
+#: 이 안에 드는 쌍이 없으면 분할이 아니라 다른 분배(분사 등)의 가격 계수일 수 있다 → 원장 행 없음(그 자리 단절은 남는다).
+TIINGO_MAX_SHARE_TERM = 1000
+
+
+def tiingo_share_ratio(value: Any) -> tuple[int, int] | None:
+    """Tiingo ``splitFactor``(JSON 수치) → 발행사 단위 '이후:이전' 정수 쌍. 주식수 비율로 읽히지 않으면 None.
+
+    값은 원천이 적은 10진 그대로 읽는다(``str(float)`` = JSON 의 최단 표기). 그 10진이 그대로 작은 정수 쌍이면(4.0 → 4:1,
+    0.1 → 1:10, 1.05 → 21:20) 그 쌍이다. 아니면(1:15 병합 = ``0.0666667`` 처럼 반올림해 적힌 값) **적힌 자릿수의 반올림 폭**
+    (마지막 자리 반 단위 + float 표기 오차) 안에 드는 분모가 가장 작은 쌍을 찾는다 — 계수는 원천이 적은 값에서만 나오고, 고른
+    쌍과 적힌 값의 차이는 원천이 적은 정밀도보다 작다. 가격 움직임은 보지 않는다.
+    """
+    text = str(value) if not isinstance(value, bool) and isinstance(value, (int, float)) else ""
+    try:
+        stated = Decimal(text)
+    except InvalidOperation:
+        return None
+    if not stated.is_finite() or stated <= 0:
+        return None
+    exact = Fraction(stated)
+    if exact.numerator <= TIINGO_MAX_SHARE_TERM and exact.denominator <= TIINGO_MAX_SHARE_TERM:
+        return (exact.numerator, exact.denominator) if exact != 1 else None
+    exponent = stated.as_tuple().exponent
+    if not isinstance(exponent, int):
+        return None
+    tolerance = Fraction(1, 2) * Fraction(10) ** exponent + exact * Fraction(1, 2**50)
+    for den in range(1, TIINGO_MAX_SHARE_TERM + 1):
+        num = round(exact * den)
+        if 1 <= num <= TIINGO_MAX_SHARE_TERM and abs(Fraction(num, den) - exact) <= tolerance:
+            return (num, den) if num != den else None
+    return None
+
+
+def _tiingo(event: Mapping[str, Any], payload: Mapping[str, Any], out: NormalizedActions) -> None:
+    kind = str(payload.get("type") or "")
+    r = payload.get("row") or {}
+    ex = parse_day(r.get("date"))
+    base = _event_base(event)
+    if ex is None:
+        out.skipped[f"tiingo {kind or '?'}: 세션 날짜 없음"] += 1
+        return
+    if kind == "split":
+        ratio = tiingo_share_ratio(r.get("splitFactor"))
+        if ratio is None:
+            out.skipped[
+                f"tiingo split: splitFactor 가 정수 ≤{TIINGO_MAX_SHARE_TERM} 쌍의 주식수 비율이 아니다(분할 외 분배일 수 있음) — 원장 행 없음"
+            ] += 1
+            return
+        action_kind = "SPLIT" if ratio[0] > ratio[1] else "REVERSE_SPLIT"
+        out.rows.append(
+            corporate_action_row(**base, action_kind=action_kind, ex_date=ex, ratio=ratio)
+        )
+        return
+    if kind == "dividend":
+        # 금액은 events payload 에 남는다. 통화를 말하지 않는 금액은 금액이 아니다(계약 `validate_cash`) — 배당락일만.
+        out.rows.append(corporate_action_row(**base, action_kind="DIVIDEND", ex_date=ex))
+        return
+    out.skipped[f"tiingo:{kind or '?'}: 모르는 종류"] += 1
+
+
 #: 원장 1층을 만드는 events 원천(= events 원천 계열 — 모두 단일 피드). 커밋 job 은 이 계열의 파티션만 읽는다(DAT-24c).
-EVENT_SOURCES = ("dart_ds005", "kis_ksd", "kis_us_rights", MASSIVE_SOURCE_ID)
+EVENT_SOURCES = ("dart_ds005", "kis_ksd", "kis_us_rights", MASSIVE_SOURCE_ID, TIINGO_SOURCE_ID)
 
 
 def raw_actions_from_events(events: Iterable[Mapping[str, Any]]) -> NormalizedActions:
@@ -661,7 +727,7 @@ def raw_actions_from_events(events: Iterable[Mapping[str, Any]]) -> NormalizedAc
     out = NormalizedActions()
     handlers: dict[
         str, Callable[[Mapping[str, Any], Mapping[str, Any], NormalizedActions], None]
-    ] = dict(zip(EVENT_SOURCES, (_dart, _ksd, _kis_us, _massive), strict=True))
+    ] = dict(zip(EVENT_SOURCES, (_dart, _ksd, _kis_us, _massive, _tiingo), strict=True))
     for event in events:
         handler = handlers.get(str(event.get("source_id")))
         if handler is None:
@@ -878,6 +944,8 @@ __all__ = [
     "DART_SPLIT_FILING_PREFIX",
     "MASSIVE_SOURCE_ID",
     "NORMALIZER_VERSION",
+    "TIINGO_MAX_SHARE_TERM",
+    "TIINGO_SOURCE_ID",
     "MergedActions",
     "NormalizedActions",
     "SplitCrosscheck",
@@ -891,4 +959,5 @@ __all__ = [
     "partition_date",
     "raw_actions_from_events",
     "split_filing_crosscheck",
+    "tiingo_share_ratio",
 ]

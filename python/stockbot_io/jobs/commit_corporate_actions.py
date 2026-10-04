@@ -4,7 +4,7 @@
         --lake-root data/lake/canonical [--dry-run | --commit] [--no-gc]
 
 한 시장의 **기업행위 원천 계열의 커밋된 events 파티션 전부**(``events/market=<M>/source=<dart_ds005|kis_ksd|kis_us_rights|
-massive_ca>/period=*`` — DAT-24c 원천 계열 배치, 13F 같은 다른 원천은 열지 않는다)를 읽어 정규화(`normalize.corporate_actions`)하고,
+massive_ca|tiingo_actions>/period=*`` — DAT-24c 원천 계열 배치, 13F 같은 다른 원천은 열지 않는다)를 읽어 정규화(`normalize.corporate_actions`)하고,
 커밋된 ``corporate_actions/market=<M>/period=*`` 와 병합해 바뀐 파티션만 다음 generation 으로 커밋한다 — 증분이다:
 
 * 같은 원천 이벤트 판본 = 같은 원장 행(``action_id`` = ``<source>:<source_event_id>:e<이벤트 revision>``). 이미 같은 내용이
@@ -17,7 +17,7 @@ massive_ca>/period=*`` — DAT-24c 원천 계열 배치, 13F 같은 다른 원�
 * 파티션 = 효력일(ex_date → effective_at_ns) 없으면 알게 된 날(available_date · available_at_ns)의 해 — 계약
   (`stock_domain::canonical::validate_partition`)과 같은 순서(`normalize.corporate_actions.partition_date`). 기준일은 쓰지 않는다.
 
-PIT: 원장 행의 공개 시각은 원천 이벤트의 것 그대로다(DART 접수일·예탁원 첫 수신·Massive 공표/수신). 효력일과 알 수 있게
+PIT: 원장 행의 공개 시각은 원천 이벤트의 것 그대로다(DART 접수일·예탁원 첫 수신·Massive 공표/수신·Tiingo 수신). 효력일과 알 수 있게
 된 날은 다른 칸이다.
 
 교차 확인(KR): DART 거래소공시 주식분할·병합 결정(``DART_I:``)과 예탁원 액면교체 원장 행을 이어 둘 다 있는 것·한쪽만

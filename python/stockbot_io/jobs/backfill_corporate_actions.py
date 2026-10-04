@@ -9,6 +9,9 @@
     python -m stockbot_io.jobs.backfill_corporate_actions --source massive_ca [--from <오늘-730일>] \\
         --lake-root data/lake/canonical --symbol-master data/lake/canonical \\
         --ledger data/state/ca_backfill/massive_ca.json [--commit]
+    python -m stockbot_io.jobs.backfill_corporate_actions --source tiingo_actions [--from 2010-01-04] \\
+        [--symbols A,B | --symbols-file F] --lake-root data/lake/canonical --symbol-master data/lake/canonical \\
+        --ledger data/state/ca_backfill/tiingo_actions.json [--pause-seconds 75] [--commit]
 
 원천마다 기존 수집기를 그대로 쓰고(같은 provider · 같은 events 행 · 같은 병합 `ingest_kr_events.commit_partition_events`)
 기간만 과거로 나눠 돈다. 단위 = 기간 창 하나(``--window-days``):
@@ -22,6 +25,12 @@
   92일)마다 연속조회 끝까지. 러너와 같은 시세 키라 정규장 창에서는 거부(``--allow-market-hours``).
 * ``massive_ca`` — 분할은 기간 전체 한 단위(5000행/쪽), 배당은 92일 창. 무료 = 분당 5회 · 이력 2년 — ``--from`` 기본은
   오늘-730일이고 그보다 이르면 거부(``--beyond-basic-history`` = 유료 계정일 때만).
+* ``tiingo_actions`` — **종목 하나 = 단위 하나 = 호출 하나**(Tiingo EOD ``/tiingo/daily/<ticker>/prices`` 의 전 이력, 행의
+  ``splitFactor``·``divCash`` → `providers.us.tiingo_actions`). 종목 = ``--symbols``·``--symbols-file`` 또는 기본 US 러너
+  유니버스 + 기준지수 SPY(2026-10-04 원가 백필 `backfill_us_history.py` 와 같은 136 — 그 달에 이미 센 고유 종목이라 월 고유
+  한도를 더 쓰지 않는다). 무료 = 시간 50(쉼 ``--pause-seconds`` 기본 75초) · 일 1,000(원장 일 상한 기본 950) · 월 고유 종목
+  500(한 실행의 종목이 500 을 넘으면 거부 — 달 안의 여러 실행 합계는 호출자가 센다). 404(Tiingo 가 모르는 종목)는 그 단위
+  ``FAILED`` — 다음 실행이 한 번 더 부른다.
 
 **원장**(``--ledger``, `stockbot_io.backfill_ledger`): 호출마다 **먼저** UTC 날짜별 사용량을 예약해 파일에 쓴다. 일 상한
 (``--daily-cap``, 기본 DART 18,000 = OpenDART 개인 일 20,000 아래 · KSD 2,000 · Massive 7,000 = 5/분 × 1,440분 아래)에
@@ -29,12 +38,12 @@
 부르지 않는다. 한 단위에서 호출 실패가 하나라도 있으면 그 단위는 **커밋하지 않고** ``FAILED`` 로 남는다(세부가 빠진
 판을 사건으로 남기지 않는다 — ``--accept-partial`` 이면 있는 만큼 커밋하고 DONE).
 
-PIT: 행의 공개 시각은 원천이 준 것 그대로다 — DART = 그 공시의 접수일(과거 날짜), KSD·Massive 분할 = **지금 받은 순간**
+PIT: 행의 공개 시각은 원천이 준 것 그대로다 — DART = 그 공시의 접수일(과거 날짜), KSD·Massive 분할·Tiingo = **지금 받은 순간**
 (과거에 알 수 있었다고 지어내지 않는다; IDEAL_PIT 재생에서 과거 뷰는 이 행을 쓰지 않는다), Massive 배당 = 선언일.
 
 기본 = dry-run(커밋 없음, 단위마다 manifest 를 표준 출력에 — 호출은 실제로 하고 원장에 센다). 종료코드: 0 = 끝까지 또는
 예산으로 멈춤 · 1 = 사용법 · 2 = 실패한 단위가 있다(원장에 사유) · 3 = lake 실패. 키는 환경변수 **이름**으로만
-(``--api-key-env``: DART_API_KEY · POLYGON_API_KEY, ``KIS_QUOTE_*``). 판단 권한 0.
+(``--api-key-env``: DART_API_KEY · POLYGON_API_KEY · TIINGO_API_KEY, ``KIS_QUOTE_*``). 판단 권한 0.
 """
 
 from __future__ import annotations
@@ -68,6 +77,9 @@ from ..providers.kr import dart_major_reports as dart
 from ..providers.kr import kis_ksd_schedule as ksd
 from ..providers.kr.dart_client import MAX_LIST_DAYS, DartClient
 from ..providers.us import massive_corporate_actions as massive
+from ..providers.us import tiingo_actions
+from ..providers.us.tiingo_daily import TiingoClient
+from ..universe import US_DEFAULT_UNIVERSE, load_benchmarks, load_universe
 from .ingest_kr_events import (
     KEY_NAMES,
     KIS_MIN_INTERVAL_S,
@@ -76,16 +88,35 @@ from .ingest_kr_events import (
     group_by_partition,
 )
 
-SOURCES = ("dart_ds005", "kis_ksd", "massive_ca")
-MARKETS = {"dart_ds005": "KR", "kis_ksd": "KR", "massive_ca": "US"}
+SOURCES = ("dart_ds005", "kis_ksd", "massive_ca", "tiingo_actions")
+MARKETS = {"dart_ds005": "KR", "kis_ksd": "KR", "massive_ca": "US", "tiingo_actions": "US"}
 EXIT_OK, EXIT_USAGE, EXIT_PROVIDER, EXIT_LAKE = 0, 1, 2, 3
 PROVIDER_VERSIONS = {
     "dart_ds005": dart.PROVIDER_VERSION,
     "kis_ksd": ksd.PROVIDER_VERSION,
     "massive_ca": massive.PROVIDER_VERSION,
+    "tiingo_actions": tiingo_actions.PROVIDER_VERSION,
 }
-DEFAULT_DAILY_CAP = {"dart_ds005": 18_000, "kis_ksd": 2_000, "massive_ca": 7_000}
-DEFAULT_WINDOW_DAYS = {"dart_ds005": MAX_LIST_DAYS, "kis_ksd": 92, "massive_ca": 92}
+#: tiingo_actions = Tiingo 무료 일 1,000 아래.
+DEFAULT_DAILY_CAP = {
+    "dart_ds005": 18_000,
+    "kis_ksd": 2_000,
+    "massive_ca": 7_000,
+    "tiingo_actions": 950,
+}
+DEFAULT_WINDOW_DAYS = {
+    "dart_ds005": MAX_LIST_DAYS,
+    "kis_ksd": 92,
+    "massive_ca": 92,
+    "tiingo_actions": 1,
+}
+#: Tiingo 의 이력 시작(lake US D1 의 가장 이른 날 — `backfill_us_history.FIRST_DAY` 와 같다).
+TIINGO_FIRST_DAY = date(2010, 1, 4)
+#: Tiingo 무료 월 고유 종목 한도 — 한 실행의 종목 수 상한.
+TIINGO_MONTHLY_UNIQUE = 500
+#: 이 백필이 쓰는 원천의 키 이름(수집 job 의 것 + Tiingo).
+BACKFILL_KEY_NAMES = {**KEY_NAMES, "tiingo_actions": ("TIINGO_API_KEY", ("TIINGO_",))}
+BACKFILL_WRITERS = {**WRITERS, "tiingo_actions": "stockbot_io.tiingo_actions"}
 #: 예탁원 일정 중 가격 기준을 바꾸는 종류(`kis_ksd_schedule.SCHEDULES` 의 경로 끝).
 KSD_KINDS = ("paidin-capin", "bonus-issue", "merger-split", "rev-split", "cap-dcrs")
 #: 한 실행의 호출 상한 기본값(원장의 일 상한과 별개 — 둘 중 먼저 닿는 쪽에서 멈춘다).
@@ -119,6 +150,16 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-split-filings", dest="split_filings", action="store_false")
     parser.add_argument("--accept-partial", action="store_true")
     parser.add_argument("--beyond-basic-history", action="store_true")
+    parser.add_argument("--symbols", default=None, help="tiingo_actions: 쉼표 구분 종목")
+    parser.add_argument(
+        "--symbols-file", default=None, help="tiingo_actions: 한 줄에 종목 하나(# 뒤는 주석)"
+    )
+    parser.add_argument(
+        "--pause-seconds",
+        type=float,
+        default=tiingo_actions.DEFAULT_MIN_INTERVAL_S,
+        help="tiingo_actions: 호출 사이 최소 간격(기본 75초 = 시간 50 한도 안)",
+    )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", dest="dry_run", action="store_true")
     mode.add_argument("--commit", dest="dry_run", action="store_false")
@@ -137,10 +178,36 @@ def windows(start: date, end: date, days: int) -> list[tuple[date, date]]:
     return out
 
 
+def tiingo_symbols(args: argparse.Namespace) -> list[str]:
+    """tiingo_actions 의 종목 — ``--symbols`` · ``--symbols-file`` · 기본 = US 러너 유니버스 + 기준지수."""
+    if args.symbols or args.symbols_file:
+        names: list[str] = []
+        if args.symbols:
+            names += args.symbols.split(",")
+        if args.symbols_file:
+            text = Path(args.symbols_file).read_text(encoding="utf-8")
+            names += [line.split("#", 1)[0] for line in text.splitlines()]
+        return sorted({name.strip().upper() for name in names if name.strip()})
+    symbols = set(load_universe(US_DEFAULT_UNIVERSE).symbols())
+    benchmark = load_benchmarks().get("US")
+    if benchmark is not None:
+        symbols.add(benchmark.instrument_id)
+    return sorted(symbols)
+
+
 def plan_units(
-    source: str, start: date, end: date, window_days: int
+    source: str,
+    start: date,
+    end: date,
+    window_days: int,
+    symbols: Sequence[str] = (),
 ) -> list[tuple[str, str, date, date]]:
-    """``(단위 id, 종류, 시작, 끝)`` — 원장의 열쇠는 단위 id 다(같은 범위로 다시 돌면 같은 id)."""
+    """``(단위 id, 종류, 시작, 끝)`` — 원장의 열쇠는 단위 id 다(같은 범위로 다시 돌면 같은 id).
+
+    tiingo_actions 의 ``종류`` 자리는 종목이고, 단위 id 에 끝 날짜를 넣지 않는다(다음 날 다시 돌아도 끝난 종목을 다시 부르지
+    않는다 — 호출 = 월 고유 한도)."""
+    if source == "tiingo_actions":
+        return [(f"tiingo:{symbol}:{start.isoformat()}", symbol, start, end) for symbol in symbols]
     if source == "massive_ca":
         units = [(f"split:{start.isoformat()}~{end.isoformat()}", "split", start, end)]
         units += [
@@ -190,8 +257,8 @@ def main(
         print(f"[backfill_corporate_actions] {exc}", file=sys.stderr)
         return EXIT_LAKE
     key_env = None
-    if source in KEY_NAMES:
-        default_name, prefixes = KEY_NAMES[source]
+    if source in BACKFILL_KEY_NAMES:
+        default_name, prefixes = BACKFILL_KEY_NAMES[source]
         key_env = args.api_key_env or default_name
         if not key_env.startswith(prefixes):
             return usage(f"--api-key-env 는 {'·'.join(prefixes)} 로 시작해야 한다")
@@ -203,6 +270,8 @@ def main(
             start = date.fromisoformat(args.start)
         elif source == "massive_ca":
             start = massive.basic_history_start(today)
+        elif source == "tiingo_actions":
+            start = TIINGO_FIRST_DAY
         else:
             return usage("--from 이 필요하다(lake 일봉 이력의 시작)")
     except ValueError as exc:
@@ -221,6 +290,24 @@ def main(
     window_days = args.window_days or DEFAULT_WINDOW_DAYS[source]
     if not 1 <= window_days <= (MAX_LIST_DAYS if source == "dart_ds005" else 400):
         return usage(f"--window-days 범위 밖: {window_days}")
+    symbols: list[str] = []
+    if source == "tiingo_actions":
+        if start < TIINGO_FIRST_DAY:
+            return usage(f"tiingo_actions 의 --from 은 {TIINGO_FIRST_DAY} 이후(lake US D1 의 시작)")
+        try:
+            symbols = tiingo_symbols(args)
+        except (OSError, ValueError) as exc:
+            return usage(f"종목 목록을 읽지 못했다: {type(exc).__name__}: {exc}")
+        if not symbols:
+            return usage("tiingo_actions 종목이 없다")
+        if len(symbols) > TIINGO_MONTHLY_UNIQUE:
+            return usage(
+                f"종목 {len(symbols)}개 — Tiingo 무료 월 고유 종목 {TIINGO_MONTHLY_UNIQUE} 을 넘는다(나눠서, 달을 바꿔서)"
+            )
+        if args.pause_seconds < 0:
+            return usage("--pause-seconds 는 0 이상")
+    elif args.symbols or args.symbols_file:
+        return usage("--symbols · --symbols-file 은 tiingo_actions 만")
     try:
         ledger = BackfillLedger(
             Path(args.ledger),
@@ -231,7 +318,7 @@ def main(
     except LedgerError as exc:
         return usage(str(exc))
     budget = LedgerBudget(ledger, args.max_calls or DEFAULT_RUN_CALLS)
-    units = plan_units(source, start, end, window_days)
+    units = plan_units(source, start, end, window_days, symbols)
     pending = ledger.pending([unit for unit, *_ in units])
     print(
         f"[backfill_corporate_actions] {source} {start}~{end} 단위 {len(units)}(남은 {len(pending)}) · "
@@ -263,6 +350,14 @@ def main(
                 token_cache_dir=Path(args.token_cache_dir),
                 sleep=sleep,
                 min_interval_s=KIS_MIN_INTERVAL_S,
+            )
+        elif source == "tiingo_actions":
+            source_client = tiingo_actions.PacedTiingo(
+                TiingoClient(env.get(key_env or "", ""), http_client, now_ns=now_ns),
+                budget=budget,
+                min_interval_s=args.pause_seconds,
+                monotonic=monotonic,
+                sleep=sleep,
             )
         else:
             source_client = massive.MassiveClient(
@@ -315,6 +410,15 @@ def main(
                         budget=budget,
                         now_ns=now_ns,
                         only=KSD_KINDS,
+                    )
+                elif source == "tiingo_actions":
+                    provider = tiingo_actions.TiingoActionsProvider(
+                        source_client,
+                        symbol=kind,
+                        start=unit_start,
+                        end=unit_end,
+                        symbol_master=args.symbol_master,
+                        symbol_provider=args.symbol_provider,
                     )
                 else:
                     provider = massive.MassiveCorporateActionsProvider(
@@ -459,7 +563,7 @@ def _commit_unit(
                 lake_root,
                 partition,
                 rows,
-                writer_id=WRITERS[source],
+                writer_id=BACKFILL_WRITERS[source],
                 source_revisions=report.source_revisions,
                 regresses=regresses,
             )
