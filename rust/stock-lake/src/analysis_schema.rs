@@ -32,6 +32,7 @@
 //! | `core_screen_rows` | `core_screen_rows.v1` | rank (the partition replaced whole per screen) | `market=<M>/date=<YYYY-MM-DD>` |
 //! | `tag_edge_obs` | `tag_edge_obs.v1` | candidate (replaced per run) | `market=<M>` |
 //! | `tag_edge_stats` | `tag_edge_stats.v1` | layer · rank (replaced per run; `HEAD` row = the run) | `market=<M>` |
+//! | `acc_inputs` | `acc_inputs_rows.v1` | row key (scope · instrument · input; one immutable partition per run) | `market=<M>/snapshot=<as_of_date>.<produced_at_ns>` |
 
 use arrow::datatypes::{DataType, Field, Schema};
 use std::sync::Arc;
@@ -132,6 +133,11 @@ pub const TAG_EDGE_OBS_V1: &str = "tag_edge_obs.v1";
 pub const TAG_EDGE_STATS_DATASET: &str = "tag_edge_stats";
 /// Version of [`TAG_EDGE_STATS_DATASET`].
 pub const TAG_EDGE_STATS_V1: &str = "tag_edge_stats.v1";
+/// Dataset: the HIDDEN_GEM producer's `acc_inputs.v1` snapshots, one immutable partition per
+/// producer run (`stock_analysis::acc_inputs`; until 2026-10-04 one ~22 MB JSON file per KR run).
+pub const ACC_INPUTS_DATASET: &str = "acc_inputs";
+/// Version of [`ACC_INPUTS_DATASET`].
+pub const ACC_INPUTS_ROWS_V1: &str = "acc_inputs_rows.v1";
 
 /// Text columns of a reference row (all nullable).
 pub const REFERENCE_TEXT_COLUMNS: [&str; 9] = [
@@ -900,6 +906,34 @@ pub fn tag_edge_obs_schema_v1() -> Schema {
         list("tags", DataType::Utf8),
         list("undecided", DataType::Utf8),
         Field::new("computed_at_ns", DataType::Int64, false),
+    ])
+}
+
+/// `acc_inputs_rows.v1` — one `acc_inputs.v1` snapshot (the HIDDEN_GEM producer's run), one row
+/// per input of an instrument (`scope = INSTRUMENT`), per default input (`DEFAULTS`, no
+/// instrument) and one `SNAPSHOT` row (the producer and the source statuses as `document`, the
+/// put bytes' sha256 as `source_sha256`). An instrument listed with no input has one
+/// `INSTRUMENT` row with a null `input` and `document` `{}`. `document` is the input object
+/// verbatim (status, reason, quality, records …); `status`, `quality`, the completeness span and
+/// `record_count` are its queryable columns. Commit key `row_key`; partition
+/// `market=<M>/snapshot=<as_of_date>.<produced_at_ns>`.
+pub fn acc_inputs_rows_schema_v1() -> Schema {
+    Schema::new(vec![
+        utf8("market", false),
+        Field::new("as_of_date", DataType::Date32, false),
+        Field::new("as_of_ns", DataType::Int64, false),
+        Field::new("produced_at_ns", DataType::Int64, false),
+        utf8("row_key", false),
+        utf8("scope", false),
+        utf8("instrument_id", true),
+        utf8("input", true),
+        utf8("status", true),
+        utf8("quality", true),
+        Field::new("complete_from", DataType::Date32, true),
+        Field::new("complete_through", DataType::Date32, true),
+        Field::new("record_count", DataType::Int32, true),
+        utf8("document", false),
+        utf8("source_sha256", true),
     ])
 }
 

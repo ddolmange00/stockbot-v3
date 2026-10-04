@@ -725,7 +725,52 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(analysis_deep_put_if_current, m)?)?;
     m.add_function(wrap_pyfunction!(analysis_deep_get, m)?)?;
     m.add_function(wrap_pyfunction!(analysis_deep_latest, m)?)?;
+    m.add_function(wrap_pyfunction!(acc_inputs_put, m)?)?;
+    m.add_function(wrap_pyfunction!(acc_inputs_names, m)?)?;
+    m.add_function(wrap_pyfunction!(acc_inputs_document, m)?)?;
     Ok(())
+}
+
+// ── HIDDEN_GEM input snapshots (`stock_analysis::acc_inputs`) ───────────────
+
+/// One `acc_inputs.v1` document (its JSON text) → its snapshot partition. 반환 =
+/// `{"partition", "rows", "generation", "added"}` (`added` False = 같은 스냅샷이 이미 있다).
+/// 다른 내용이 같은 파티션에 있으면 `ValueError`.
+#[pyfunction]
+fn acc_inputs_put(py: Python<'_>, lake_root: &str, document: String) -> PyResult<Py<PyDict>> {
+    let lake = Path::new(lake_root);
+    let report = py
+        .detach(|| stock_analysis::acc_inputs::put(lake, document.as_bytes()))
+        .map_err(analysis_err)?;
+    let out = PyDict::new(py);
+    out.set_item("partition", report.partition)?;
+    out.set_item("rows", report.rows)?;
+    out.set_item("generation", report.generation)?;
+    out.set_item("added", report.added)?;
+    Ok(out.unbind())
+}
+
+/// 한 시장의 스냅샷 — JSON 생산자의 파일 이름(`<as_of>.<ns>.acc_inputs.v1.json`), 오래된 것부터.
+#[pyfunction]
+fn acc_inputs_names(py: Python<'_>, lake_root: &str, market: &str) -> PyResult<Vec<String>> {
+    let lake = Path::new(lake_root);
+    py.detach(|| stock_analysis::acc_inputs::snapshot_names(lake, market))
+        .map_err(analysis_err)
+}
+
+/// 이름 하나의 `acc_inputs.v1` 문서(JSON 텍스트, 키 정렬).
+#[pyfunction]
+fn acc_inputs_document(
+    py: Python<'_>,
+    lake_root: &str,
+    market: &str,
+    name: &str,
+) -> PyResult<String> {
+    let lake = Path::new(lake_root);
+    let bytes = py
+        .detach(|| stock_analysis::acc_inputs::snapshot_bytes(lake, market, name))
+        .map_err(analysis_err)?;
+    String::from_utf8(bytes).map_err(|e| PyRuntimeError::new_err(e.to_string()))
 }
 
 /// Compact metadata from one verified read per requested knowledge partition.

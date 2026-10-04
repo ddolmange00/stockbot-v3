@@ -67,22 +67,23 @@ use stock_domain::feature_rows;
 use stock_domain::lake::FEATURES_DATASET;
 
 use crate::analysis_schema::{
-    ANALYSIS_ARTIFACTS_DATASET, ANALYSIS_ARTIFACTS_V1, ANALYSIS_DEEP_DATASET, ANALYSIS_DEEP_V1,
-    ANALYSIS_EVALUATIONS_DATASET, ANALYSIS_EVALUATIONS_V1, ANALYSIS_SCORES_DATASET,
-    ANALYSIS_SCORES_HISTORY_DATASET, ANALYSIS_SCORES_HISTORY_V1, ANALYSIS_SCORES_V1,
-    ANALYSIS_UNIVERSE_DATASET, ANALYSIS_UNIVERSE_V1, ANALYSIS_UNIVERSE_V2, ANALYSIS_UNIVERSE_V3,
-    CHART_LATEST_DATASET, CHART_LATEST_V1, CHART_SERIES_DATASET, CHART_SERIES_V1,
-    CORE_SCREEN_DATASET, CORE_SCREEN_ROWS_DATASET, CORE_SCREEN_ROWS_V1, CORE_SCREEN_V1,
-    EDGE_EVENTS_DATASET, EDGE_EVENTS_V1, EDGE_STATS_DATASET, EDGE_STATS_V1, FILING_DIGESTS_DATASET,
-    FILING_DIGESTS_V1, FILING_DOCUMENTS_DATASET, FILING_DOCUMENTS_V1, FUNDAMENTAL_PERIODS_DATASET,
-    FUNDAMENTAL_PERIODS_V1, FUNDAMENTAL_PERIODS_V2, INSTRUMENT_REFERENCE_DATASET,
-    INSTRUMENT_REFERENCE_V1, INSTRUMENT_REFERENCE_V2, KNOWLEDGE_EVENTS_DATASET,
-    KNOWLEDGE_EVENTS_V1, PROVIDER_CACHE_DATASET, PROVIDER_CACHE_V1, TAG_EDGE_OBS_DATASET,
-    TAG_EDGE_OBS_V1, TAG_EDGE_STATS_DATASET, TAG_EDGE_STATS_V1, analysis_artifacts_schema_v1,
-    analysis_deep_schema_v1, analysis_evaluations_schema_v1, analysis_scores_schema_v1,
-    analysis_universe_schema_v1, analysis_universe_schema_v2, analysis_universe_schema_v3,
-    chart_latest_schema_v1, chart_series_schema_v1, core_screen_rows_schema_v1,
-    core_screen_schema_v1, edge_events_schema_v1, edge_stats_schema_v1, filing_digests_schema_v1,
+    ACC_INPUTS_DATASET, ACC_INPUTS_ROWS_V1, ANALYSIS_ARTIFACTS_DATASET, ANALYSIS_ARTIFACTS_V1,
+    ANALYSIS_DEEP_DATASET, ANALYSIS_DEEP_V1, ANALYSIS_EVALUATIONS_DATASET, ANALYSIS_EVALUATIONS_V1,
+    ANALYSIS_SCORES_DATASET, ANALYSIS_SCORES_HISTORY_DATASET, ANALYSIS_SCORES_HISTORY_V1,
+    ANALYSIS_SCORES_V1, ANALYSIS_UNIVERSE_DATASET, ANALYSIS_UNIVERSE_V1, ANALYSIS_UNIVERSE_V2,
+    ANALYSIS_UNIVERSE_V3, CHART_LATEST_DATASET, CHART_LATEST_V1, CHART_SERIES_DATASET,
+    CHART_SERIES_V1, CORE_SCREEN_DATASET, CORE_SCREEN_ROWS_DATASET, CORE_SCREEN_ROWS_V1,
+    CORE_SCREEN_V1, EDGE_EVENTS_DATASET, EDGE_EVENTS_V1, EDGE_STATS_DATASET, EDGE_STATS_V1,
+    FILING_DIGESTS_DATASET, FILING_DIGESTS_V1, FILING_DOCUMENTS_DATASET, FILING_DOCUMENTS_V1,
+    FUNDAMENTAL_PERIODS_DATASET, FUNDAMENTAL_PERIODS_V1, FUNDAMENTAL_PERIODS_V2,
+    INSTRUMENT_REFERENCE_DATASET, INSTRUMENT_REFERENCE_V1, INSTRUMENT_REFERENCE_V2,
+    KNOWLEDGE_EVENTS_DATASET, KNOWLEDGE_EVENTS_V1, PROVIDER_CACHE_DATASET, PROVIDER_CACHE_V1,
+    TAG_EDGE_OBS_DATASET, TAG_EDGE_OBS_V1, TAG_EDGE_STATS_DATASET, TAG_EDGE_STATS_V1,
+    acc_inputs_rows_schema_v1, analysis_artifacts_schema_v1, analysis_deep_schema_v1,
+    analysis_evaluations_schema_v1, analysis_scores_schema_v1, analysis_universe_schema_v1,
+    analysis_universe_schema_v2, analysis_universe_schema_v3, chart_latest_schema_v1,
+    chart_series_schema_v1, core_screen_rows_schema_v1, core_screen_schema_v1,
+    edge_events_schema_v1, edge_stats_schema_v1, filing_digests_schema_v1,
     filing_documents_schema_v1, fundamental_periods_schema_v1, fundamental_periods_schema_v2,
     instrument_reference_schema_v1, instrument_reference_schema_v2, knowledge_events_schema_v1,
     provider_cache_schema_v1, tag_edge_obs_schema_v1, tag_edge_stats_schema_v1,
@@ -129,7 +130,7 @@ pub const VI_STATE_DATASET: &str = "vi_state";
 pub const VI_STATE_V1: &str = "vi_state.v1";
 
 /// Datasets this build can read or write, with every version it understands.
-pub const KNOWN: [(&str, &[&str]); 32] = [
+pub const KNOWN: [(&str, &[&str]); 33] = [
     ("bars", &[BARS_V1, BARS_V2]),
     // The REST minute tape: the `bars` columns, one writer (the collector),
     // kept apart from `bars/…/tf=M1` whose writer is the provider backfill.
@@ -189,6 +190,8 @@ pub const KNOWN: [(&str, &[&str]); 32] = [
     // legacy `KR_tag_verdict_<date>.json` / `KR_edge_<date>.json` reports.
     (TAG_EDGE_OBS_DATASET, &[TAG_EDGE_OBS_V1]),
     (TAG_EDGE_STATS_DATASET, &[TAG_EDGE_STATS_V1]),
+    // The HIDDEN_GEM producer's acc_inputs.v1 snapshots (per-run JSON files until 2026-10-04).
+    (ACC_INPUTS_DATASET, &[ACC_INPUTS_ROWS_V1]),
 ];
 
 /// Dataset of the collector's REST minute tape (`stock_stream::tape`).
@@ -373,6 +376,7 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
         (CORE_SCREEN_ROWS_DATASET, CORE_SCREEN_ROWS_V1) => Ok(core_screen_rows_schema_v1()),
         (TAG_EDGE_OBS_DATASET, TAG_EDGE_OBS_V1) => Ok(tag_edge_obs_schema_v1()),
         (TAG_EDGE_STATS_DATASET, TAG_EDGE_STATS_V1) => Ok(tag_edge_stats_schema_v1()),
+        (ACC_INPUTS_DATASET, ACC_INPUTS_ROWS_V1) => Ok(acc_inputs_rows_schema_v1()),
         _ => Err(LakeError::UnknownSchemaVersion {
             dataset: dataset.to_string(),
             schema_version: schema_version.to_string(),

@@ -576,3 +576,108 @@ def test_a_bad_as_of_is_a_usage_error(tmp_path, argv):
         )
         == 1
     )
+
+
+# ── the lake copy (2026-10-04: one ~22 MB JSON per KR run → acc_inputs_rows.v1) ──────────────
+
+
+def _kr_run(tmp_path, *extra, put=None, monkeypatch=None):
+    import stockcore
+
+    if monkeypatch is not None:
+        if put is None:
+            monkeypatch.delattr(stockcore, "acc_inputs_put", raising=False)
+        else:
+            monkeypatch.setattr(stockcore, "acc_inputs_put", put, raising=False)
+    return ingest_acc_inputs.main(
+        ["--market", "KR", "--state-dir", str(tmp_path / "state"), *extra],
+        client=httpx.Client(transport=httpx.MockTransport(KrServer())),
+        now_ns=lambda: NOW_KR,
+        environ={"DART_API_KEY": DART_KEY},
+        sessions=sessions,
+    )
+
+
+def _recorder(calls):
+    def put(lake_root, text):
+        calls.append((lake_root, json.loads(text)))
+        return {"partition": "market=KR/snapshot=x", "rows": 1, "generation": 1, "added": True}
+
+    return put
+
+
+def test_the_snapshot_goes_to_the_lake_beside_the_state_dir_and_to_the_file(tmp_path, monkeypatch):
+    calls: list = []
+    assert _kr_run(tmp_path, put=_recorder(calls), monkeypatch=monkeypatch) == 0
+    [(lake_root, doc)] = calls
+    assert Path(lake_root) == tmp_path / "lake" / "analysis"
+    assert doc == snapshot(tmp_path / "state", "KR")  # the same document both ways
+
+
+def test_no_json_writes_only_the_lake_and_needs_one(tmp_path, monkeypatch):
+    calls: list = []
+    assert _kr_run(tmp_path, "--no-json", put=_recorder(calls), monkeypatch=monkeypatch) == 0
+    assert len(calls) == 1
+    assert not list((tmp_path / "state" / "acc_inputs").glob("KR/*.acc_inputs.v1.json"))
+    # Without a lake (--no-lake) --no-json would write nothing: a usage error, no call.
+    assert (
+        _kr_run(tmp_path, "--no-json", "--no-lake", put=_recorder(calls), monkeypatch=monkeypatch)
+        == 1
+    )
+    assert len(calls) == 1
+
+
+def test_an_old_stockcore_keeps_the_file_and_says_so(tmp_path, monkeypatch):
+    assert _kr_run(tmp_path, monkeypatch=monkeypatch) == 0
+    assert snapshot(tmp_path / "state", "KR")["market"] == "KR"
+    [log] = (tmp_path / "state" / "logs" / "ingest_acc_inputs").glob("*.log")
+    assert "acc_inputs_put 이 없다" in log.read_text(encoding="utf-8")
+    # With --no-json nothing would be kept: a write failure.
+    assert _kr_run(tmp_path, "--no-json", monkeypatch=monkeypatch) == 3
+
+
+def test_a_refused_lake_put_is_a_write_failure_but_the_file_is_written(tmp_path, monkeypatch):
+    def refuse(lake_root, text):
+        raise ValueError("market=KR/snapshot=x already holds another snapshot")
+
+    assert _kr_run(tmp_path, put=refuse, monkeypatch=monkeypatch) == 3
+    assert snapshot(tmp_path / "state", "KR")["market"] == "KR"
+
+
+def test_import_json_moves_past_files_without_a_provider_call(tmp_path, monkeypatch):
+    calls: list = []
+    assert _kr_run(tmp_path, put=_recorder(calls), monkeypatch=monkeypatch) == 0
+    [past] = sorted((tmp_path / "state" / "acc_inputs" / "KR").glob("*.acc_inputs.v1.json"))
+    us = tmp_path / "us.json"
+    us.write_text(json.dumps({"schema": "acc_inputs.v1", "market": "US"}), encoding="utf-8")
+    calls.clear()
+
+    def no_network(request):
+        raise AssertionError(f"provider called: {request.url}")
+
+    code = ingest_acc_inputs.main(
+        ["--market", "KR", "--state-dir", str(tmp_path / "state"),
+         "--import-json", str(past), str(us)],
+        client=httpx.Client(transport=httpx.MockTransport(no_network)),
+        now_ns=lambda: NOW_KR,
+        environ={},
+        sessions=sessions,
+    )  # fmt: skip
+    assert code == 3  # the US file is not a KR snapshot — skipped, reported
+    assert [doc for _, doc in calls] == [json.loads(past.read_text(encoding="utf-8"))]
+    assert past.exists()  # nothing is deleted
+
+
+def test_the_lake_round_trip_through_the_installed_stockcore(tmp_path):
+    """The real binding (skipped on a wheel built before it): the document read back is the file's."""
+    import stockcore
+
+    if not hasattr(stockcore, "acc_inputs_put"):
+        pytest.skip("installed stockcore predates acc_inputs_put (reinstall the wheel)")
+    assert _kr_run(tmp_path) == 0
+    lake = tmp_path / "lake" / "analysis"
+    [name] = stockcore.acc_inputs_names(str(lake), "KR")
+    file = tmp_path / "state" / "acc_inputs" / "KR" / name
+    assert json.loads(stockcore.acc_inputs_document(str(lake), "KR", name)) == json.loads(
+        file.read_text(encoding="utf-8")
+    )

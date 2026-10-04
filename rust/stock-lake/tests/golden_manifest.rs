@@ -621,7 +621,9 @@ fn the_symbol_master_dataset_is_registered() {
             "core_screen_rows",
             // MEA-5 / STR-25: the Rust-runner tag edge (legacy per-date JSON reports retired).
             "tag_edge_obs",
-            "tag_edge_stats"
+            "tag_edge_stats",
+            // HIDDEN_GEM inputs: one immutable partition per producer run (per-run JSON until 2026-10-04).
+            "acc_inputs"
         ]
     );
     schema::check_schema_version("symbol_master", schema::SYMBOL_MASTER_V1)

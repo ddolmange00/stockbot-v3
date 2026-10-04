@@ -9,6 +9,12 @@
 ``HIDDEN_GEM.GRADE`` 를 판정한다(`rust/stock-host/src/composition/acc_inputs.rs`). 이 job 은 조건을 판정하지
 않는다 — 날짜가 붙은 사실과 원천별 완전 구간만 옮긴다.
 
+같은 스냅샷을 분석 lake 에도 쓴다(2026-10-04, KR 하루 ~22 MB JSON 대신): ``<lake-root>/acc_inputs/market=<M>/
+snapshot=<as_of>.<produced_at_ns>`` (``acc_inputs_rows.v1``, `rust/stock-analysis/src/acc_inputs.rs`, stockcore
+``acc_inputs_put``). 기본 lake = ``--state-dir`` 가 ``…/state`` 일 때 그 옆 ``…/lake/analysis``. 러너가 lake 에서
+읽게 바뀌기 전까지 JSON 도 계속 쓴다 — 바뀐 뒤 ``--no-json``. 지난 파일은 ``--import-json FILE…`` 로 옮긴다(원천
+호출 없음, 파일은 지우지 않는다). 설치된 stockcore 에 바인딩이 없으면 lake 는 건너뛰고 로그에 남긴다.
+
 KR (원천 → 입력):
 
 * ① 재무 — DART 정기보고서 목록(``A``, 460일) → 회사마다 최신 정기보고서 + 직전 사업보고서의
@@ -41,6 +47,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import hashlib
+import json
 import os
 import sys
 import time
@@ -127,7 +134,83 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--limit", type=int, default=0, help="처리할 종목 수 상한(0 = 전부)")
     parser.add_argument("--api-key-env", default="DART_API_KEY")
     parser.add_argument("--user-agent-env", default="SEC_USER_AGENT")
+    parser.add_argument(
+        "--lake-root",
+        help="분석 lake 루트(acc_inputs 데이터셋). 기본 = --state-dir 가 `…/state` 이면 그 옆 `…/lake/analysis`, "
+        "아니면 쓰지 않는다",
+    )
+    parser.add_argument("--no-lake", action="store_true", help="lake 에 쓰지 않는다")
+    parser.add_argument(
+        "--no-json",
+        action="store_true",
+        help="JSON 파일을 쓰지 않는다 — 러너가 lake 에서 읽게 바뀐 뒤(`stock_analysis::acc_inputs`)",
+    )
+    parser.add_argument(
+        "--import-json",
+        nargs="+",
+        metavar="FILE",
+        help="원천 호출 없이 기존 acc_inputs.v1 파일들을 lake 에 옮기고 끝낸다(파일은 그대로 둔다)",
+    )
     return parser
+
+
+def lake_root_of(args: argparse.Namespace) -> Path | None:
+    """`--lake-root`, 또는 기본 `data/state` 옆 `data/lake/analysis`(테스트의 임시 state 는 lake 없음)."""
+    if args.no_lake:
+        return None
+    if args.lake_root:
+        return Path(args.lake_root)
+    state = Path(args.state_dir)
+    return state.parent / "lake" / "analysis" if state.name == "state" else None
+
+
+def put_lake(lake_root: Path, text: str, log: Callable[[str], None]) -> bool | None:
+    """스냅샷 하나를 lake 에 — True 씀/이미 있음 · None 바인딩 없음(구 wheel) · False 거부."""
+    import stockcore
+
+    put = getattr(stockcore, "acc_inputs_put", None)
+    if put is None:
+        log(f"[{JOB}] lake 건너뜀 — 설치된 stockcore 에 acc_inputs_put 이 없다(wheel 재설치 필요)")
+        return None
+    try:
+        report = put(str(lake_root), text)
+    except (ValueError, RuntimeError, OSError) as exc:
+        log(f"[{JOB}] lake 거부 {lake_root}: {type(exc).__name__}: {exc}")
+        return False
+    log(
+        f"[{JOB}] lake {report['partition']} rows={report['rows']} "
+        f"generation={report['generation']} added={report['added']}"
+    )
+    return True
+
+
+def import_json(
+    args: argparse.Namespace, lake_root: Path | None, log: Callable[[str], None]
+) -> int:
+    """`--import-json`: 지난 스냅샷 파일들을 lake 에 옮긴다(읽기만, 지우지 않는다)."""
+    if lake_root is None:
+        log(f"[{JOB}] --import-json 에는 lake 가 필요하다(--lake-root)")
+        return EXIT_USAGE
+    worst = EXIT_OK
+    for name in args.import_json:
+        path = Path(name)
+        try:
+            text = path.read_text(encoding="utf-8")
+            doc = json.loads(text)
+        except (OSError, ValueError) as exc:
+            log(f"[{JOB}] 읽지 못했다 {path}: {type(exc).__name__}")
+            worst = EXIT_WRITE
+            continue
+        if not isinstance(doc, dict) or doc.get("market") != args.market:
+            log(f"[{JOB}] {path}: {args.market} 스냅샷이 아니다 — 건너뜀")
+            worst = EXIT_WRITE
+            continue
+        written = put_lake(lake_root, text, log)
+        if written is None:
+            return EXIT_WRITE
+        if not written:
+            worst = EXIT_WRITE
+    return worst
 
 
 def _digest(revisions: Sequence[str]) -> str:
@@ -543,6 +626,12 @@ def main(
     args = build_parser().parse_args(argv)
     state_dir = Path(args.state_dir)
     log = JobLog(state_dir, JOB, now_ns)
+    lake_root = lake_root_of(args)
+    if args.import_json:
+        return import_json(args, lake_root, log)
+    if args.no_json and lake_root is None:
+        log(f"[{JOB}] --no-json 이면 lake 가 있어야 한다(--lake-root)")
+        return EXIT_USAGE
     try:
         close_day, close_ns = latest_session(args.market, now_ns(), sessions)
     except (ValueError, KeyError, ImportError) as exc:
@@ -606,14 +695,20 @@ def main(
             defaults=defaults,
             instruments=instruments,
         )
-        out = out_dir / file_name(as_of.isoformat(), produced)
-        try:
-            atomic_write_json(out, doc)
-        except OSError as exc:
-            log(f"[{JOB}] 쓰기 실패 {out}: {type(exc).__name__}")
-            return EXIT_WRITE
-        log(f"[{JOB}] {args.market} as_of {as_of} · 종목 {len(instruments)} → {out}")
-        return EXIT_OK
+        code = EXIT_OK
+        if lake_root is not None:
+            written = put_lake(lake_root, json.dumps(doc, ensure_ascii=False), log)
+            if written is False or (written is None and args.no_json):
+                code = EXIT_WRITE
+        if not args.no_json:
+            out = out_dir / file_name(as_of.isoformat(), produced)
+            try:
+                atomic_write_json(out, doc)
+            except OSError as exc:
+                log(f"[{JOB}] 쓰기 실패 {out}: {type(exc).__name__}")
+                return EXIT_WRITE
+            log(f"[{JOB}] {args.market} as_of {as_of} · 종목 {len(instruments)} → {out}")
+        return code
 
 
 if __name__ == "__main__":
