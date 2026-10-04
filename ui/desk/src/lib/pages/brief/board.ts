@@ -1,12 +1,12 @@
 /**
  * 브리핑 · 오늘 보드 구획 정의와 세션 규칙 — 값은 없다. 배치는 TodayBoard 의 이름 붙은 격자 영역(편집형 고정 배치)이다.
- * 세션은 백엔드 값(ui.safety.v1 market_session)만 쓴다 — 시계·시간표로 세션을 추정하지 않는다.
+ * 세션은 백엔드 값(ui.market_session.v1 — 거래소 달력 상태)만 쓴다 — 시계·시간표로 세션을 추정하지 않는다.
  */
-import type { MarketSession } from '../../data/contracts';
+import { sessionRow, type MarketSessionData } from '../../data/marketSession';
 import type { BriefMarket } from '../../router.svelte';
 
 export type ZoneId = 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'G' | 'H' | 'I' | 'J';
-export type SessionKey = 'kr_pre' | 'kr_nxt' | 'kr_regular' | 'kr_post' | 'us_night';
+export type SessionKey = 'kr_pre' | 'kr_regular' | 'kr_post' | 'us_night';
 
 export interface ZoneDef {
   title: string;
@@ -47,7 +47,6 @@ export interface SessionRule {
 
 export const SESSION_RULES: Record<SessionKey, SessionRule> = {
   kr_pre: { label: '국장 장전', foldNight: false },
-  kr_nxt: { label: 'NXT(장전·장후 공통)', foldNight: false },
   kr_regular: { label: '국장 정규', foldNight: true },
   kr_post: { label: '국장 장후', foldNight: true },
   us_night: { label: '야간(미장)', foldNight: false },
@@ -56,14 +55,15 @@ export const SESSION_RULES: Record<SessionKey, SessionRule> = {
 /** 세션을 모를 때 — 아무것도 접지 않는다(§15 화면 규칙(검수 반영)). */
 export const DEFAULT_RULE: SessionRule = { label: '기본', foldNight: false };
 
-/** §15 매핑 표: 국장 phase → 행. 미장 phase 는 국장 CLOSED 일 때만 본다. */
-const KR_PHASE_RULE: Record<string, SessionKey> = {
+/** §15 매핑 표: 국장 달력 상태 → 행. 미장 상태는 국장 CLOSED 일 때만 본다. */
+const KR_STATE_RULE: Record<string, SessionKey> = {
+  PRE_OPEN: 'kr_pre',
+  OPEN_AUCTION: 'kr_pre',
   REGULAR: 'kr_regular',
-  NXT: 'kr_nxt',
-  NXT_PRE: 'kr_pre',
-  NXT_AFTER: 'kr_post',
+  CLOSE_AUCTION: 'kr_regular',
+  AFTER_HOURS: 'kr_post',
 };
-const US_NIGHT_PHASES: readonly string[] = ['PRE', 'REGULAR', 'AFTER', 'DAY'];
+const US_NIGHT_STATES: readonly string[] = ['PRE_OPEN', 'REGULAR', 'AFTER_HOURS'];
 
 export interface BoardBasis {
   key: SessionKey | null;
@@ -73,22 +73,27 @@ export interface BoardBasis {
 }
 
 /**
- * 백엔드 세션(market_session phase 원문) → 표의 세션(§15 매핑 표, 시간표로 추정하지 않음).
- * - 국장 REGULAR → 국장 정규 · NXT → 장전·장후 공통 행 · NXT_PRE / NXT_AFTER(생산자가 나눠 줄 때) → 장전 / 장후
- * - 국장 CLOSED 이고 미장 PRE·REGULAR·AFTER·DAY → 야간(미장)
- * - 그 밖·모름·STALE → 기본
+ * 백엔드 세션(ui.market_session.v1 시장별 `state` 원문) → 표의 세션(§15 매핑 표, 시간표로 추정하지 않음).
+ * - 국장 PRE_OPEN·OPEN_AUCTION → 장전 · REGULAR·CLOSE_AUCTION → 국장 정규 · AFTER_HOURS → 장후
+ * - 국장 CLOSED 이고 미장 PRE_OPEN·REGULAR·AFTER_HOURS → 야간(미장)
+ * - 그 밖·모름(NOT_READY) → 기본
  */
-export function boardBasis(ms: MarketSession | null, blankReason: string | null = null): BoardBasis {
+export function boardBasis(ms: MarketSessionData | null, blankReason: string | null = null): BoardBasis {
   const fallback = (why: string): BoardBasis => ({ key: null, rule: DEFAULT_RULE, why });
-  if (ms === null) return fallback(`세션 미상 — ${blankReason ?? 'market_session 없음'}`);
-  if (ms.status === 'STALE') return fallback(`세션 미상 — ${ms.blank_reason ?? 'STALE'}`);
-  const phases = `국장 ${ms.kr_phase ?? '미상'} · 미장 ${ms.us_phase ?? '미상'}`;
-  const kr = ms.kr_phase !== null && Object.hasOwn(KR_PHASE_RULE, ms.kr_phase) ? KR_PHASE_RULE[ms.kr_phase] : null;
-  if (kr) return { key: kr, rule: SESSION_RULES[kr], why: phases };
-  if (ms.kr_phase === 'CLOSED' && ms.us_phase !== null && US_NIGHT_PHASES.includes(ms.us_phase)) {
-    return { key: 'us_night', rule: SESSION_RULES.us_night, why: phases };
+  if (ms === null) return fallback(`세션 미상 — ${blankReason ?? 'ui.market_session.v1 없음'}`);
+  const kr = sessionRow(ms, 'KR');
+  const us = sessionRow(ms, 'US');
+  if (kr === null || kr.status !== 'READY' || kr.state === null) {
+    return fallback(`세션 미상 — ${kr?.blank_reason ?? ms.blank_reason ?? '국장 세션 없음'}`);
   }
-  return fallback(`${phases} — 매핑 표에 없는 세션`);
+  const usState = us !== null && us.status === 'READY' ? us.state : null;
+  const states = `국장 ${kr.state} · 미장 ${usState ?? '미상'}`;
+  const key = Object.hasOwn(KR_STATE_RULE, kr.state) ? KR_STATE_RULE[kr.state] : null;
+  if (key) return { key, rule: SESSION_RULES[key], why: states };
+  if (kr.state === 'CLOSED' && usState !== null && US_NIGHT_STATES.includes(usState)) {
+    return { key: 'us_night', rule: SESSION_RULES.us_night, why: states };
+  }
+  return fallback(`${states} — 매핑 표에 없는 세션`);
 }
 
 /**

@@ -1,6 +1,7 @@
 <script lang="ts">
   /**
-   * 운용 상태 드로어(P-10) — ui.safety.v1(셸) + §16 ui.runtime_health.v1(Rust 러너 · execd · 감독기 · 시계 · 임대).
+   * 운용 상태 드로어(P-10) — ui.safety.v1(셸) + 시장 세션 ui.market_session.v1(거래소 달력, 셸) + §16 ui.runtime_health.v1(Rust 러너 ·
+   * execd · 감독기 · 시계 · 임대).
    * 드로어가 열려 있는 동안 러너 원천 시스템 주제를 요구한다. 운영 명령 = §22 CommandBar(국장 · 미장 · 플랫폼, 누르면 P-11)
    * + 명령 기록(이 세션의 영수증 + 서버 원장 최신 20).
    */
@@ -16,6 +17,9 @@
   import type { Receipt, ScopeKey } from '../../data/commands';
   import CommandBar from '../CommandBar.svelte';
   import CommandReceipt from '../CommandReceipt.svelte';
+  import { sessionRow } from '../../data/marketSession';
+  import { describeError } from '../../data/protocol';
+  import { sessionLine } from '../session';
 
   const COMMAND_SCOPES: { scope: ScopeKey; word: string }[] = [
     { scope: 'KR', word: '국장' },
@@ -38,6 +42,12 @@
   const ROWS = ['모드', 'env', '주문 능력', '러너', '진입', 'KILL', '대기 제어 요청', '표면 스냅샷', '시장 세션'];
   const safety = $derived(desk.safety);
   const d = $derived(safety.env?.data ?? null);
+  const marketSession = $derived(desk.marketSession);
+  const sessionLines = $derived.by(() => {
+    const ms = marketSession.env?.data;
+    if (!ms) return null;
+    return (['KR', 'US'] as const).map((m) => sessionLine(m, sessionRow(ms, m), now.ms));
+  });
 
   function yesNo(v: boolean | null, yes: string, no: string): string {
     return v === null ? '미상' : v ? yes : no;
@@ -113,11 +123,10 @@
       <div>
         <dt>시장 세션</dt>
         <dd>
-          {#if d.market_session}
-            국장 <span class="mono">{d.market_session.kr_phase ?? '—'}</span> · 미장 <span class="mono">{d.market_session.us_phase ?? '—'}</span>
-            {#if d.market_session.status}· <span class="mono">{d.market_session.status}</span>{/if}
-            {#if d.market_session.as_of}· {kstStamp(d.market_session.as_of, now.ms)} ({ago(d.market_session.as_of, now.ms)}){/if}
-            {#if d.market_session.blank_reason}<span class="r">{' — '}{d.market_session.blank_reason}</span>{/if}
+          {#if sessionLines}
+            {#each sessionLines as line, i (i)}<span class="sl">{line}</span>{/each}
+          {:else if marketSession.kind === 'error'}
+            <span class="r">세션 조회 실패 — {describeError(marketSession.error)}</span>
           {:else}—{/if}
         </dd>
       </div>
@@ -214,6 +223,10 @@
 
   .r {
     color: var(--ink2);
+  }
+
+  .sl {
+    display: block;
   }
 
   .blank {

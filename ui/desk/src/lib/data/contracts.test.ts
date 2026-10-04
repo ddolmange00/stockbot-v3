@@ -135,22 +135,16 @@ describe('ui.safety.v1', () => {
     expect(parseSafety(raw('a', 'safety')).data.pending_control_requests).toBe(2);
   });
 
-  it('경보 as_of · 시장 세션(now_a LIVE · now_b STALE)', () => {
+  it('경보 as_of — 시장 세션은 안전 모델이 아니라 ui.market_session.v1(거래소 달력)', () => {
     const a = parseSafety(raw('a', 'safety')).data;
     expect(a.alerts[0].as_of).toBe('2026-09-23T03:00:00.250000Z');
-    expect(a.market_session).toMatchObject({ kr_phase: 'REGULAR', us_phase: 'DAY', status: 'LIVE' });
-    const b = parseSafety(raw('b', 'safety')).data.market_session;
-    expect(b).toMatchObject({ kr_phase: null, us_phase: null, status: 'STALE' });
-    expect(b?.blank_reason).toContain('갱신 없음');
+    expect('market_session' in raw('a', 'safety').data).toBe(false);
   });
 
-  it('§14 가 적은 키(경보 as_of · market_session · 최상위 blank_reason · runner.blank_reason)가 빠지면 거부', () => {
+  it('§14 가 적은 키(경보 as_of · 최상위 blank_reason · runner.blank_reason)가 빠지면 거부', () => {
     const noAsOf = raw('a', 'safety');
     delete noAsOf.data.alerts[0].as_of;
     expect(contractPath(() => parseSafety(noAsOf))).toBe('$.data.alerts[0].as_of');
-    const noSession = raw('a', 'safety');
-    delete noSession.data.market_session;
-    expect(contractPath(() => parseSafety(noSession))).toBe('$.data.market_session');
     const noBlank = raw('a', 'safety');
     delete noBlank.data.blank_reason;
     expect(contractPath(() => parseSafety(noBlank))).toBe('$.data.blank_reason');

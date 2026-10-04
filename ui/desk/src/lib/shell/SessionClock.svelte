@@ -1,7 +1,7 @@
 <script lang="ts">
   /**
    * T4 세션 시계 — 브라우저 시계를 KST/ET 로 적는다(누르면 전환, 세션 칩을 눌러도 같다). 시계일 뿐 세션 판정이 아니다:
-   * 세션은 옆 세션 칩(SessionChip)이 백엔드 값(ui.safety.v1 market_session)만으로 적는다(§4.2).
+   * 세션은 옆 세션 칩(SessionChip)이 백엔드 값(ui.market_session.v1 — 거래소 달력)만으로 적는다(§4.2).
    * 접근 이름은 시간대가 바뀔 때만 바뀐다(매초 바뀌는 시각을 이름에 넣지 않음).
    */
   import { clockText } from '../format';

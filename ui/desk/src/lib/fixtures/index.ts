@@ -17,6 +17,8 @@ import safetyA from '../../../../../rust/stock-host/tests/fixtures/legacy/golden
 import safetyB from '../../../../../rust/stock-host/tests/fixtures/legacy/golden/safety_now_b.json';
 import sectorFlowA from '../../../../../rust/stock-host/tests/fixtures/legacy/golden/sector_flow_now_a.json';
 import marketContextA from '../../../../../rust/stock-host/tests/fixtures/legacy/golden/market_context_now_a.json';
+import marketSessionA from '../../../../../rust/stock-host/tests/fixtures/market_session/golden/market_session_now_a.json';
+import marketSessionB from '../../../../../rust/stock-host/tests/fixtures/market_session/golden/market_session_now_b.json';
 import reportFactsPage from '../../../../../rust/stock-host/tests/fixtures/legacy/golden/session_report_facts_page.json';
 import reportIndex from '../../../../../rust/stock-host/tests/fixtures/legacy/golden/session_report_index.json';
 import reportIntradayLatest from '../../../../../rust/stock-host/tests/fixtures/legacy/golden/session_report_intraday_latest.json';
@@ -91,6 +93,8 @@ export const GOLDEN_NOW: Record<FixtureVariant, string> = {
 
 export const GOLDEN_SAFETY: Record<FixtureVariant, Golden> = { a: safetyA, b: safetyB };
 export const GOLDEN_STRIP: Record<FixtureVariant, Golden> = { a: stripA, b: stripB };
+/** 세션 칩 골든 — 생산자 테스트(surface_market_session.rs)가 now_a(국장 정규 · 미장 마감) · now_b(국장 휴장 · 미장 마감)에 계산한 값. */
+export const GOLDEN_MARKET_SESSION: Record<FixtureVariant, Golden> = { a: marketSessionA, b: marketSessionB };
 
 /** §14 봉투로 싼다(mtime 은 골든에 없어 null — 계약상 허용). */
 export function goldenEnvelope(schema: string, snapshotId: string, generatedAt: string, golden: Golden) {
@@ -162,6 +166,8 @@ export function fixtureTopic(variant: FixtureVariant, id: TopicId): unknown {
   switch (id) {
     case 'health':
       return healthEnvelope(variant);
+    case 'marketSession':
+      return goldenEnvelope('ui.market_session.v1', `f1a0c3e5b7d90${variant}05`, GOLDEN_NOW[variant], GOLDEN_MARKET_SESSION[variant]);
     case 'safety':
       return goldenEnvelope('ui.safety.v1', `f1a0c3e5b7d90${variant}02`, GOLDEN_NOW[variant], GOLDEN_SAFETY[variant]);
     case 'indexStrip':

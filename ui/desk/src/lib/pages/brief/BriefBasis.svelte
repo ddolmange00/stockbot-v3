@@ -1,7 +1,7 @@
 <script lang="ts">
   /**
    * 브리핑 기준 한 줄 — 세션 요약 이름 바로 옆(2026-09-27 대표님 "세션 · 기준일 · 기준 · as-of 를 세션 요약 옆에 작게").
-   * 세션 = ui.safety.v1 market_session 원문(복제하지 않음) · 기준일 `header.session_date` · 기준 `header.basis`(사전 말) ·
+   * 세션 = ui.market_session.v1(거래소 달력, 복제하지 않음) · 기준일 `header.session_date` · 기준 `header.basis`(사전 말) ·
    * as-of `header.export_as_of`(ui.briefing.v1). 생산자가 기준일보다 이전이라 판정한 원천(`stale_sources`)·머리줄 결함·
    * 생산자 불가는 호박 점 하나씩(Mark — 원천·날짜·사유는 올림·누름·포커스), 조회 실패는 [다시 시도].
    * 글자 폭이 바뀌어도 아래 칸이 밀리지 않게 한 줄 높이를 고정하고 줄 안에서만 접힌다.
@@ -16,9 +16,9 @@
   import Mark from '../../widgets/state/Mark.svelte';
   import Skeleton from '../../widgets/state/Skeleton.svelte';
 
-  const safety = $derived(desk.safety);
+  const marketSession = $derived(desk.marketSession);
   const session = $derived.by(() => {
-    const d = safety.env?.data;
+    const d = marketSession.env?.data;
     return d ? sessionView(d, now.ms) : null;
   });
 
@@ -35,7 +35,7 @@
 <p class="basis" aria-busy={header === null && !failed}>
   <span class="it" use:tip={session?.text ?? null}>
     {#if session === null}
-      {#if safety.kind === 'error'}<span class="dim">세션 — 안전 조회 실패</span>{:else}<Skeleton width="120px" height="12px" />{/if}
+      {#if marketSession.kind === 'error'}<span class="dim">세션 — 조회 실패</span>{:else}<Skeleton width="120px" height="12px" />{/if}
     {:else if session.kr === null}
       <span class="dim">세션 미상</span>
     {:else}

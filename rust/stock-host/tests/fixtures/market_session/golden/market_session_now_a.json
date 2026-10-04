@@ -1,0 +1,93 @@
+{
+  "data": {
+    "blank_reason": null,
+    "markets": [
+      {
+        "blank_reason": null,
+        "calendar_revision": "XKRX:fixture:2025-11-03..2026-12-31",
+        "day": "TRADING_DAY",
+        "day_reason": null,
+        "market": "KR",
+        "next": {
+          "at": "2026-09-23T06:20:00.000000Z",
+          "state": "CLOSE_AUCTION"
+        },
+        "phases": [
+          {
+            "from": "2026-09-22T23:00:00.000000Z",
+            "state": "PRE_OPEN",
+            "until": "2026-09-22T23:50:00.000000Z"
+          },
+          {
+            "from": "2026-09-22T23:50:00.000000Z",
+            "state": "OPEN_AUCTION",
+            "until": "2026-09-23T00:00:00.000000Z"
+          },
+          {
+            "from": "2026-09-23T00:00:00.000000Z",
+            "state": "REGULAR",
+            "until": "2026-09-23T06:20:00.000000Z"
+          },
+          {
+            "from": "2026-09-23T06:20:00.000000Z",
+            "state": "CLOSE_AUCTION",
+            "until": "2026-09-23T06:40:00.000000Z"
+          },
+          {
+            "from": "2026-09-23T06:40:00.000000Z",
+            "state": "AFTER_HOURS",
+            "until": "2026-09-23T11:00:00.000000Z"
+          }
+        ],
+        "session_complete": "2026-09-23T06:30:00.000000Z",
+        "session_date": "2026-09-23",
+        "special": null,
+        "state": "REGULAR",
+        "status": "READY",
+        "time_zone": "Asia/Seoul"
+      },
+      {
+        "blank_reason": null,
+        "calendar_revision": "XNYS-rule:fixture",
+        "day": "TRADING_DAY",
+        "day_reason": null,
+        "market": "US",
+        "next": {
+          "at": "2026-09-23T08:00:00.000000Z",
+          "state": "PRE_OPEN"
+        },
+        "phases": [
+          {
+            "from": "2026-09-22T08:00:00.000000Z",
+            "state": "PRE_OPEN",
+            "until": "2026-09-22T13:30:00.000000Z"
+          },
+          {
+            "from": "2026-09-22T13:30:00.000000Z",
+            "state": "REGULAR",
+            "until": "2026-09-22T20:00:00.000000Z"
+          },
+          {
+            "from": "2026-09-22T20:00:00.000000Z",
+            "state": "AFTER_HOURS",
+            "until": "2026-09-23T00:00:00.000000Z"
+          }
+        ],
+        "session_complete": "2026-09-22T20:00:00.000000Z",
+        "session_date": "2026-09-22",
+        "special": null,
+        "state": "CLOSED",
+        "status": "READY",
+        "time_zone": "America/New_York"
+      }
+    ]
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "name": "shadow_config",
+      "path": "C:/stock/deploy/shadow_config.json",
+      "status": "OK"
+    }
+  ]
+}

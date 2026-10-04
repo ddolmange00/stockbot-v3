@@ -438,16 +438,11 @@ fn safety_projects_the_status_block_faithfully() {
             alert["code"]
         );
     }
-    assert_eq!(data["market_session"]["status"], "LIVE");
-    assert_eq!(data["market_session"]["kr_phase"], "REGULAR");
-    assert_eq!(data["market_session"]["us_phase"], "DAY");
-    assert_eq!(
-        data["market_session"]["as_of"],
-        "2026-09-23T02:59:50.000000Z"
-    );
+    // The market session is `ui.market_session.v1` (the exchange calendar), not a safety field.
+    assert!(data.get("market_session").is_none());
     assert_eq!(data["blank_reason"], Value::Null);
-    // Two days later: the kill switch auto-released, the export, the session
-    // and the watchdog check are all stale.
+    // Two days later: the kill switch auto-released, the export and the
+    // watchdog check are stale.
     let (later, _) = built(&importer, now_b());
     let later = &later.data;
     assert_eq!(later["kill"]["active"], false);
@@ -457,8 +452,6 @@ fn safety_projects_the_status_block_faithfully() {
         reason(later).starts_with("화면 데이터 낡음 — "),
         "S3: top-level reason"
     );
-    assert_eq!(later["market_session"]["status"], "STALE");
-    assert_eq!(later["market_session"]["kr_phase"], Value::Null);
     assert_eq!(later["runner"]["watchdog_verdict"], Value::Null);
     assert_eq!(later["runner"]["heartbeat_age_sec"], Value::Null);
 }
@@ -471,7 +464,11 @@ fn index_strip_items_follow_the_documented_rules() {
     let kospi = item(&strip, "KOSPI");
     assert_eq!(kospi["value"], 2650.5);
     assert_eq!(kospi["status"], "LIVE");
-    assert_eq!(kospi["session"], "REGULAR");
+    // A live KIS row has no session of its own (the market's is the calendar's).
+    assert_eq!(kospi["session"], Value::Null);
+    assert!(
+        reason(kospi).contains("행에 세션 값 없음 — 장 구분은 거래소 달력(ui.market_session.v1)")
+    );
     assert_eq!(kospi["as_of"], "2026-09-23T02:59:30.000000Z");
     assert_eq!(kospi["trade_date"], Value::Null);
     // A suspect row withholds the number and says why.
@@ -490,7 +487,7 @@ fn index_strip_items_follow_the_documented_rules() {
     assert_eq!(item(&strip, "USDKRW")["value"], 1350.5);
     assert_eq!(item(&strip, "USDKRW")["status"], "LIVE");
     assert_eq!(item(&strip, "US_QQQ")["value"], 430);
-    assert_eq!(item(&strip, "US_SPY")["session"], "DAY");
+    assert_eq!(item(&strip, "US_SPY")["session"], Value::Null);
     assert_eq!(item(&strip, "US_DIA")["status"], "MISSING");
     assert_eq!(
         item(&strip, "US_ES")["as_of"],
@@ -511,7 +508,6 @@ fn index_strip_items_follow_the_documented_rules() {
         2650.5,
         "stale values stay visible"
     );
-    assert_eq!(item(&later, "KOSPI")["session"], Value::Null, "S2-3");
     assert_eq!(item(&later, "KR_NIGHT_FUTURES")["status"], "CLOSE");
     assert_eq!(item(&later, "VIX")["status"], "STALE");
     // §15: the published sentence names the observation's KST time, not its age.
@@ -648,30 +644,6 @@ fn s2_2_a_move_without_its_basis_is_withheld() {
     assert!(reason(night).contains("등락 기준(change_basis) 없음"));
 }
 
-/// S2-3: once the worker stops writing, no value borrows its old session.
-#[test]
-fn s2_3_a_stale_market_session_is_not_attached() {
-    let repo = LegacyRepo::full("s2-3");
-    // quote_poll written 02:59:50; 03:05:00 is more than 5 minutes later.
-    let now = at("2026-09-23T03:05:00Z");
-    repo.edit_snapshot(|document| {
-        document["generated_at_utc"] = json!("2026-09-23T03:04:30+00:00");
-        document["kr_index_live"]["index"]["fetched_at_utc"] = json!("2026-09-23T03:04:00+00:00");
-    });
-    let (safety, strip) = built(&imported(&repo), now);
-    let session = &safety.data["market_session"];
-    assert_eq!(session["status"], "STALE");
-    assert_eq!(session["kr_phase"], Value::Null);
-    assert_eq!(session["as_of"], "2026-09-23T02:59:50.000000Z");
-    assert!(
-        reason(session).starts_with("시세 수집 세션 값이 2026-09-23 11:59:50 KST 이후 갱신 없음")
-    );
-    let kospi = item(&strip, "KOSPI");
-    assert_eq!(kospi["status"], "LIVE");
-    assert_eq!(kospi["session"], Value::Null);
-    assert!(reason(kospi).contains("장 구분 낡음"));
-}
-
 /// S2-4: the dictionary is columnar; `name_ko` only where it adds a name.
 #[test]
 fn s2_4_the_dictionary_is_columnar() {
@@ -792,7 +764,6 @@ fn every_source_missing_is_honest_blank_not_zero() {
     // No export, no producer fact: the occurrence begins when the importer first saw it.
     assert_eq!(data["alerts"][0]["onset"], "2026-09-23T03:02:00.000000Z");
     assert_eq!(data["alerts"][0]["onset_basis"], "FIRST_SEEN");
-    assert_eq!(data["market_session"]["status"], "MISSING");
     for entry in &safety.files {
         assert_eq!(entry.status.code(), "MISSING", "{}", entry.name);
         assert!(entry.blank_reason.is_some(), "{}", entry.name);
@@ -830,7 +801,6 @@ fn corrupt_files_are_unreadable_and_fail_safe() {
     repo.write(SourceId::KisSectorMaster, "{");
     repo.write(SourceId::UsUniverseMaster, "[]");
     repo.write(SourceId::VixTermStructure, "{\"levels\": [");
-    repo.write(SourceId::QuotePoll, "garbage");
     repo.write(SourceId::RunnerWatchdogStamp, "[\"not an object\"]");
     repo.write(
         SourceId::RunnerWatchdogLedger,
@@ -856,7 +826,6 @@ fn corrupt_files_are_unreadable_and_fail_safe() {
     let runner_reason = reason(&data["runner"]);
     assert!(runner_reason.contains("runner_watchdog_refresh.json: JSON object 아님"));
     assert!(runner_reason.contains("runner_watchdog.jsonl: 마지막 행 판독 불가"));
-    assert_eq!(data["market_session"]["status"], "UNREADABLE");
     let surface_file = &safety.files[0];
     assert_eq!(surface_file.status.code(), "UNREADABLE");
     assert!(
@@ -873,13 +842,6 @@ fn corrupt_files_are_unreadable_and_fail_safe() {
     let vix = item(&strip, "VIX");
     assert_eq!(vix["status"], "MISSING");
     assert!(reason(vix).starts_with("변동성 기간구조 파일 손상"));
-    let quote_file = strip
-        .files
-        .iter()
-        .find(|file| file.name == "quote_poll")
-        .unwrap();
-    assert_eq!(quote_file.status.code(), "UNREADABLE");
-    assert!(quote_file.blank_reason.is_some());
     let result = universe::search(
         &importer.sources.kr_master.outcome,
         &importer.sources.us_master.outcome,
@@ -892,16 +854,6 @@ fn corrupt_files_are_unreadable_and_fail_safe() {
         "{search_reason}"
     );
     assert!(search_reason.contains("; 미장 유니버스 마스터가 비어 있음.; 'x' 일치 종목 없음"));
-
-    // A damaged session source leaves a live row's value alone and its session unknown.
-    let repo = LegacyRepo::full("corrupt-quote");
-    repo.write(SourceId::QuotePoll, "garbage");
-    let (_, strip) = built(&imported(&repo), now_a());
-    let kospi = item(&strip, "KOSPI");
-    assert_eq!(kospi["value"], 2650.5);
-    assert_eq!(kospi["status"], "LIVE");
-    assert_eq!(kospi["session"], Value::Null);
-    assert!(reason(kospi).contains("quote_poll.json 판독 불가"));
 }
 
 #[test]
@@ -1010,7 +962,6 @@ fn offline_snapshot_falls_back_to_the_daily_close() {
     let repo = LegacyRepo::empty("offline-daily");
     repo.install(SourceId::KospiIndexHistory);
     repo.install(SourceId::KosdaqIndexHistory);
-    repo.install(SourceId::QuotePoll);
     let importer = imported(&repo);
     let (_, strip) = built(&importer, now_a());
     let kospi = item(&strip, "KOSPI");

@@ -29,6 +29,7 @@ import {
   type RelationsRequest,
 } from './atlas';
 import { parseMarketContext } from './market_context';
+import { parseMarketSession } from './marketSession';
 import { parseRuntimeAccount, parseRuntimeAuto, parseRuntimeDetail, parseRuntimeHealth, runtimePath, type RuntimeRequest } from './runtime';
 import { instrumentPath, parseInstrument, type InstrumentEnvelope, type InstrumentRequest } from './instrument';
 import { assertResearchHistoryRequest, RESEARCH_HISTORY_SCHEMA } from './researchHistory';
@@ -62,6 +63,7 @@ import {
   DEMAND_TOPICS,
   FALLBACK_POLL_MS,
   HEALTH_POLL_MS,
+  MARKET_SESSION_POLL_MS,
   ONE_SHOT_RETRIES,
   REQUEST_TIMEOUT_MS,
   SEARCH_PATH,
@@ -108,6 +110,7 @@ type AnyEnvelope = TopicEnvelopes[TopicId];
 
 const PARSERS: { [K in TopicId]: (raw: unknown) => TopicEnvelopes[K] } = {
   health: parseHealth,
+  marketSession: parseMarketSession,
   safety: parseSafety,
   indexStrip: parseIndexStrip,
   symbolDictionary: parseSymbolDictionary,
@@ -625,6 +628,8 @@ function connect(): void {
 function startPolling(): void {
   // health 는 WS 주제가 아니다 — 임포터 정지는 health 조회 시점에 판정되므로 스트림이 조용해도 잡힌다.
   setInterval(() => void fetchTopic('health'), HEALTH_POLL_MS);
+  // 세션은 시각에 따라 바뀌는 계산값이라 WS 변경 알림이 없다 — 주기 조회(바뀌지 않았으면 304).
+  setInterval(() => void fetchTopic('marketSession'), MARKET_SESSION_POLL_MS);
   // 스트림이 붙어 있지 않으면 변경 알림을 못 받는다 — 다시 붙을 때까지 셸 값과 열린 페이지의 주제를 직접 다시 묻는다.
   setInterval(() => {
     if (ws.downSince === null || Date.now() - ws.downSince < STREAM_DOWN_CAUTION_MS) return;
@@ -964,6 +969,7 @@ scope.addEventListener('message', (event) => {
       void fetchTopic('safety');
       void fetchTopic('indexStrip');
       void fetchTopic('health');
+      void fetchTopic('marketSession');
       connect();
       if (fixture === null) startPolling();
       dictionaryTimer = setTimeout(warmDictionary, DICTIONARY_IDLE_DELAY_MS);

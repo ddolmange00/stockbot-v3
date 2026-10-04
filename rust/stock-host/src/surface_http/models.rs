@@ -21,8 +21,8 @@
 //! A value known only by its date (a daily close) carries `trade_date` and
 //! `as_of: null`. `change_basis` is the night futures'/perp's own basis; without
 //! it their `change`/`change_pct` are withheld. `session` is a backend value
-//! only: the row's `session_state`, or the worker's phase from a fresh
-//! `market_session` for a live KIS row.
+//! only: the row's own `session_state`; a row without one is `null` + reason
+//! (the market's session is `ui.market_session.v1`, from the exchange calendar).
 //!
 //! # Published sentences (plan/UI.md §15)
 //!
@@ -56,7 +56,7 @@ use sha2::{Digest, Sha256};
 use super::envelope::SourceFile;
 use crate::legacy_import::py::{kst_text, parse_iso_vix, py_round, rfc3339_micros, truthy_opt};
 use crate::legacy_import::rules::{
-    self, Freshness, IndexClose, MarketSession, ProcessQuery, RunnerProcess, Snapshot, text,
+    self, Freshness, IndexClose, ProcessQuery, RunnerProcess, Snapshot, text,
 };
 use crate::legacy_import::surface::SurfaceDigest;
 use crate::legacy_import::universe::{self, SearchResult, UniverseItem};
@@ -125,8 +125,6 @@ pub struct Context<'a> {
     pub freshness: Freshness,
     /// `freshness.reason` as published (absolute time — [`published_freshness`]).
     pub freshness_text: String,
-    /// The worker's session phases.
-    pub session: MarketSession,
     /// The PID file and the process table.
     pub runner: RunnerProcess,
     /// The state directory read here (canonical when it exists).
@@ -163,11 +161,6 @@ impl<'a> Context<'a> {
     ) -> Context<'a> {
         let snapshot = Snapshot::classify(&importer.sources.surface.outcome);
         let freshness = rules::data_freshness(&snapshot, now_us);
-        let session = rules::market_session(
-            &importer.sources.quote_poll.outcome,
-            importer.file_state(SourceId::QuotePoll).meta,
-            now_us,
-        );
         let runner = rules::runner_process(&importer.sources.runner_pid.outcome, query);
         let state_dir = importer.state_dir();
         let state_dir = std::fs::canonicalize(&state_dir).unwrap_or(state_dir);
@@ -215,7 +208,6 @@ impl<'a> Context<'a> {
             freshness_text: published_freshness(&freshness),
             snapshot,
             freshness,
-            session,
             runner,
             state_dir,
             state_mismatch,
@@ -335,17 +327,6 @@ pub(super) fn file(importer: &Importer, source: SourceId, missing: &str) -> Sour
     SourceFile::of(&importer.file_state(source), None, missing)
 }
 
-fn quote_poll_file(ctx: &Context<'_>) -> SourceFile {
-    let state = ctx.importer.file_state(SourceId::QuotePoll);
-    let overrule = (ctx.session.status == "STALE").then(|| {
-        (
-            SourceStatus::Stale,
-            ctx.session.blank_reason.clone().unwrap_or_default(),
-        )
-    });
-    SourceFile::of(&state, overrule, "quote_poll.json 없음 — 워커 세션 값 미상")
-}
-
 // ------------------------------------------------------------------ safety
 
 /// What a `blank_reason` says about a kill/pause control file.
@@ -410,7 +391,7 @@ fn runner_block(ctx: &Context<'_>) -> Value {
 
 /// `ui.safety.v1` — `AutoDeskReader._status_block` + `_control_state` +
 /// `derive_alerts` + `project_owner_requests` + `data_freshness`, with the
-/// §14 additions (runner liveness and watchdog age, path check, session).
+/// §14 additions (runner liveness and watchdog age, path check). The market session is `ui.market_session.v1`.
 pub fn safety(ctx: &Context<'_>) -> ModelOutput {
     let importer = ctx.importer;
     let s = &importer.sources;
@@ -540,8 +521,6 @@ pub fn safety(ctx: &Context<'_>) -> ModelOutput {
     let age_sec = freshness.age_seconds.map(|seconds| py_round(seconds, 1));
     let surface_blank =
         (export_as_of.is_none() || freshness.level != "LIVE").then(|| ctx.freshness_text.clone());
-    let session = &ctx.session;
-
     let data = json!({
         "mode": mode,
         "env": env,
@@ -566,13 +545,6 @@ pub fn safety(ctx: &Context<'_>) -> ModelOutput {
             "age_sec": age_sec,
             "status": freshness.level,
             "blank_reason": surface_blank,
-        },
-        "market_session": {
-            "kr_phase": session.kr_phase,
-            "us_phase": session.us_phase,
-            "as_of": session.as_of,
-            "status": session.status,
-            "blank_reason": session.blank_reason,
         },
         "blank_reason": join(&top_reasons),
     });
@@ -615,7 +587,6 @@ pub fn safety(ctx: &Context<'_>) -> ModelOutput {
                 SourceId::OwnerRequests,
                 "owner 요청 원장이 아직 없습니다(분석 워커 요청 슬롯 미가동).",
             ),
-            quote_poll_file(ctx),
         ],
         volatile: &["/surface_snapshot/age_sec"],
     }
@@ -808,7 +779,6 @@ struct Strip<'a> {
     digest: Option<&'a SurfaceDigest>,
     freshness: &'a Freshness,
     freshness_text: &'a str,
-    session: &'a MarketSession,
     now_us: i64,
 }
 
@@ -828,31 +798,11 @@ impl Strip<'_> {
         })
     }
 
-    /// The worker's phase, only while `market_session` is fresh.
-    fn attach_session(&self, item: &mut Item, us: bool) {
-        if !self.session.fresh() {
-            item.reasons.push(format!(
-                "세션 값 없음 — 장 구분 {}{}",
-                level_word(self.session.status),
-                self.session
-                    .blank_reason
-                    .as_ref()
-                    .map(|reason| format!(": {reason}"))
-                    .unwrap_or_default()
-            ));
-            return;
-        }
-        let (phase, key) = if us {
-            (&self.session.us_phase, "us_phase")
-        } else {
-            (&self.session.kr_phase, "kr_phase")
-        };
-        match phase {
-            Some(phase) => item.session = Some(phase.clone()),
-            None => item
-                .reasons
-                .push(format!("market_session 에 {key} 없음 — 세션 값 미상")),
-        }
+    /// A live KIS row carries no session of its own: the market's session is
+    /// `ui.market_session.v1` (the exchange calendar), not repeated per row.
+    fn no_row_session(item: &mut Item) {
+        item.reasons
+            .push("행에 세션 값 없음 — 장 구분은 거래소 달력(ui.market_session.v1)".to_string());
     }
 
     /// §14 status order for an item that has (or lacks) a value.
@@ -971,7 +921,7 @@ impl Strip<'_> {
                 }
                 _ => {
                     item.observed(source_time(block));
-                    self.attach_session(&mut item, false);
+                    Self::no_row_session(&mut item);
                     self.finish(item, Class::Live("kr_index_live"))
                 }
             };
@@ -1172,7 +1122,7 @@ impl Strip<'_> {
         );
         if live {
             item.observed(source_time(index_live));
-            self.attach_session(&mut item, true);
+            Self::no_row_session(&mut item);
             return self.finish(item, Class::Live("us_market"));
         }
         // `us_market.quotes` = the previous session's confirmed close (the
@@ -1278,7 +1228,6 @@ pub fn index_strip(ctx: &Context<'_>) -> ModelOutput {
         digest: ctx.snapshot.live(),
         freshness: &ctx.freshness,
         freshness_text: &ctx.freshness_text,
-        session: &ctx.session,
         now_us: ctx.now_us,
     };
     let kospi = rules::index_close(&s.kospi_history.outcome);
@@ -1348,7 +1297,6 @@ pub fn index_strip(ctx: &Context<'_>) -> ModelOutput {
                 vix_overrule,
                 "변동성 기간구조 관측 파일이 없다(수집 슬롯 미가동).",
             ),
-            quote_poll_file(ctx),
         ],
         volatile: &[],
     }
@@ -1466,14 +1414,11 @@ pub struct HealthFacts<'a> {
 /// cutover (the Rust authority marker) nothing writes them any more, so their
 /// absence is the retired bot's, not a missing input: the health model lists
 /// them apart (`retired_sources`) instead of among the sources. The safety model
-/// still reads them as before. `quote_poll` is the legacy quote worker's
-/// session file: it stopped with the cutover (last written 2026-09-27 15:25
-/// KST), so listing it as a `STALE` live source misled (2026-09-29).
-pub const RETIRED_WITH_RUST_AUTHORITY: [&str; 6] = [
+/// still reads them as before.
+pub const RETIRED_WITH_RUST_AUTHORITY: [&str; 5] = [
     "kill_switch",
     "control_requests",
     "runner_pid",
-    "quote_poll",
     "kr_trade_events",
     "us_trade_events",
 ];

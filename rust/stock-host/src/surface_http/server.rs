@@ -11,6 +11,7 @@
 //! | `GET /api/v1/sector-flow` | `ui.sector_flow.v1` |
 //! | `GET /api/v1/market-context` | `ui.market_context.v1` |
 //! | `GET /api/v1/calendar` | `ui.calendar.v1` |
+//! | `GET /api/v1/market-session` | `ui.market_session.v1` — both markets' session from the boot calendars, computed on request ([`super::market_session`]) |
 //! | `GET /api/v1/events` | `ui.event_radar.v1` |
 //! | `GET /api/v1/automation/summary` | `ui.automation.v1` |
 //! | `GET /api/v1/candidates?view=top5\|full` | `ui.candidate_row.v1` (default `top5`; another view `422`) |
@@ -178,6 +179,7 @@ pub fn router(state: AppState) -> Router {
         .merge(super::analysis::routes())
         .merge(super::analysis_request::routes())
         .merge(super::scenario::routes())
+        .merge(super::market_session::routes())
         .merge(super::outlook::routes())
         .merge(super::symbol_plan::routes())
         .merge(super::candidate_detail::routes())

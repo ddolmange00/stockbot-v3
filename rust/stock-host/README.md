@@ -230,6 +230,7 @@ ready line (`endpoint`, `pid`) and stops on Ctrl-C. `--assets` defaults to
 | `GET /api/v1/briefing/report?date=&kind=[&sequence=]` | `ui.session_report.v1` — the last sequence by default; `422` for a malformed parameter (`date` must be a calendar date), `404` for no such brief; a body that breaks the contract is `200` with `data: null` and the reason on its file entry; a brief that cannot be read right now (contention, a vanished file) is `503` with `Retry-After: 1` |
 | `GET /api/v1/briefing/report/facts?date=&kind=[&sequence=]&section=&label=[&offset=0][&limit=50]` | `ui.session_report_facts.v1` — `limit` 1–200; the brief must pass the body's checks (else `200`, `data: null`, the reason on its file entry); a missing section/label or a fact that is not a list is `404`; a failed read `503` |
 | `GET /api/v1/market-context` | `ui.market_context.v1` — market-scope lake features (`MKT:KR` · `MKT:US`, `plan/DAT.md` DAT-22) |
+| `GET /api/v1/market-session` | `ui.market_session.v1` — both markets' session from the boot calendars, computed on request (not a WS topic; see below) |
 | `GET /ws/v1` | `{"type":"hello","seq","topics"}`, then `{"type":"invalidate","topic","snapshot_id","seq"}` for `safety`/`index_strip`/`symbols`/`briefing`/`sector_flow`/`calendar`/`event_radar`/`automation`/`candidates_top5`/`candidates_full`/`session_reports`/`market_context`. A client may send `{"type":"watch","market":"KR\|US","symbol"[,"venue","days"]}` / `{"type":"unwatch"}` (one instrument per client, ≤ 30 changes a minute): the server writes the collector's `ui_demand.v1` lease into the first `--runtime-state` and pushes `{"type":"live",market,symbol,watch,quote,day_bar,columns,bars,reload}` to that client whenever the collector's `live_view.v1.sqlite` cache changes (polled every 200 ms; `reload` = more than 240 minutes changed, ask the chart again); a refusal is `{"type":"live_error",code,message}` (`src/surface_http/live.rs`) |
 | `GET /api/v1/instrument/chart?…&tf=M1\|M5[&ext=0\|1]` | intraday = lake `bars/…/tf=M1` merged with the collector's live cache (a lake minute wins); every row labelled `sessions[]` (`DAY`/`PRE`/`REGULAR`/`AFTER`) and `row_sources[]` (`LAKE`/`LIVE`), `forming_last`; `ext=1` adds the extended sessions (cache only — never the lake, never the runner); `D1` stays the regular session |
 | any method on another `/api/*` or `/ws/*` path | `404` JSON |
@@ -326,8 +327,6 @@ client that sees a gap refetches every GET.
   state directory read here, `kill.active`, `entry.paused` and
   `pending_control_requests` are `null` with "경로 불일치 — 생산자 〈a〉 ≠ 표면 〈b〉".
   No env file is read to decide it.
-- `market_session{kr_phase, us_phase, as_of, status, blank_reason}` from
-  `quote_poll.json`; written more than 5 minutes ago → phases `null`, `STALE`.
 - A stale export also sets the top-level `blank_reason`; each alert carries the
   export's time as `as_of`; an unknown `order_capability` is `null` + reason.
 - Alert occurrences (§15 D12): `id` = first 16 hex of SHA-256 of
@@ -355,7 +354,6 @@ client that sees a gap refetches every GET.
 | `owner_requests` | `data/observe/owner_requests.json` | `load_owner_requests` + `project_owner_requests` | — |
 | `kospi_index_history`, `kosdaq_index_history` | `data/state/{kospi,kosdaq}_index_history.json` | `/api/indices` (latest completed close) | value is `CLOSE` |
 | `vix_term_structure` | `data/observe/vix_term_structure.json` | `load_term_structure` + `project_for_facts` | 36 h on `as_of` → `STALE` |
-| `quote_poll` | `data/state/quote_poll.json` (`session`, `generated_at_utc` only) | worker session phases → `safety.market_session` | 5 min → `STALE` |
 | `kis_sector_master`, `us_universe_master` | `data/state/kis_sector_master.json`, `us_universe_master.json` | `UniverseReader` (index order, ranking, blank reasons); the §15 name dictionary | — |
 | `us_shadow_book` | `data/us/state/us_shadow_book.json` | `UsEntryDenyReader._book` (pending legs, `band_state` counts), `UsShadowPerfReader._open_rows` (open positions) | — |
 | `kr_trade_events`, `us_trade_events` | `data/{,us/}ledger/counterfactual/trade_events-<KST date>.jsonl` (today's partition) | `_iter_jsonl` + `AutoDeskReader._trade_event` (`FILL`/`PARTIAL_FILL`) | — |
@@ -374,9 +372,24 @@ is `STALE`, whose time is missing or more than 5 minutes old, or VIX past 36 h;
 `LIVE` otherwise. A value known only by its date carries `trade_date` and
 `as_of: null` ("일봉 종가 — 시각 없음"). Night futures and the perp carry their own
 `change_basis`; without it their `change`/`change_pct` are `null`. `session` is
-a backend value only: the row's `session_state` (night futures, perp) or, for a
-live KIS row, the worker's phase while `market_session` is fresh; everything
-else is `null` with a reason.
+a backend value only: the row's `session_state` (night futures, perp);
+everything else is `null` with a reason (a live KIS row: "행에 세션 값 없음 — 장
+구분은 거래소 달력(ui.market_session.v1)").
+
+**`ui.market_session.v1`** (`src/surface_http/market_session.rs`, `GET
+/api/v1/market-session`, the T4 session chip) is computed on request from the
+calendars the runner boots on — the deployment's `boot.json` calendar read
+through `--shadow-config` (`ShadowConfig::market_calendar`): the KR open days
+with their dated `kr_session_hours` (a KRX-cited CSAT day's 10:00 open) and the
+NYSE rule. Per market: `state` (`SessionState` code), `session_date`, `day`
+(`TRADING_DAY|WEEKEND|HOLIDAY|AD_HOC_CLOSURE`) + `day_reason` (the table names
+no holiday, none is invented), the day's `phases[{state, from, until}]` and
+`session_complete`, `special{note, changes[{boundary, standard, stated}]}` when
+the day's hours differ from the standard table, `next{state, at}` (this day or
+the next trading day, at most 14 days ahead), `calendar_revision`. No
+deployment, an unreadable one, a market it does not trade or a date outside
+the table is `NOT_READY` + reason — never closed. It replaced the legacy quote
+worker's `quote_poll.json` session block, whose writer was deleted (STR-25 S3).
 
 **§15 briefing read models** (`src/surface_http/briefing.rs`). Both markets
 in one response (every row carries `market`; the screen filters). A block read

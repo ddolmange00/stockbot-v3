@@ -53,6 +53,8 @@ export const SCHEMA = {
   sessionReport: 'ui.session_report.v1',
   sessionReportFacts: 'ui.session_report_facts.v1',
   marketContext: 'ui.market_context.v1',
+  /** T4 세션 칩 — 국장·미장 세션(러너 부팅 거래소 달력, 요청 때 계산 · 가드는 marketSession.ts). */
+  marketSession: 'ui.market_session.v1',
   runtimeAuto: 'ui.runtime_auto.v1',
   runtimeAccount: 'ui.runtime_account.v1',
   runtimeHealth: 'ui.runtime_health.v1',
@@ -210,19 +212,6 @@ export function snapshotLive(snap: SurfaceSnapshot | null): boolean {
   return snap !== null && snap.status === 'LIVE';
 }
 
-/**
- * T4 세션 칩의 원천 — 워커 `quote_poll.json` 의 `session`(백엔드 phase 원문).
- * 파일이 5분 넘게 갱신되지 않으면 phase = null · status = "STALE" + 사유. 화면은 시간표로 추정하지 않는다.
- */
-export interface MarketSession {
-  kr_phase: string | null;
-  us_phase: string | null;
-  as_of: string | null;
-  /** 형식 미정: `STALE` 만 이름이 적혀 있다. 나머지는 원문 표시. */
-  status: string | null;
-  blank_reason: string | null;
-}
-
 export interface SafetyData {
   mode: string | null;
   /** 모드의 원천 — `RUST_RUNTIME`(러너 heartbeat, 세대 10)이면 legacy export 값이 아니다. 옛 모델은 null. */
@@ -240,7 +229,6 @@ export interface SafetyData {
   owner_requests: OwnerRequests | null;
   alerts: SafetyAlert[];
   surface_snapshot: SurfaceSnapshot | null;
-  market_session: MarketSession | null;
   /** export 가 STALE 이거나 경로 불일치로 값을 null 로 낸 사유 등(최상위). */
   blank_reason: string | null;
 }
@@ -329,13 +317,6 @@ function parseSafetyData(value: unknown, path: string): SafetyData {
       age_sec: numOrNull(has(s, 'age_sec', p), `${p}.age_sec`),
       status: oneOfOrNull(has(s, 'status', p), `${p}.status`, SURFACE_SNAPSHOT_STATUSES),
       blank_reason: blankReasonOptional(s, p),
-    })),
-    market_session: nullableObj(has(o, 'market_session', path), `${path}.market_session`, (s, p) => ({
-      kr_phase: strOrNull(has(s, 'kr_phase', p), `${p}.kr_phase`),
-      us_phase: strOrNull(has(s, 'us_phase', p), `${p}.us_phase`),
-      as_of: timeOrNull(has(s, 'as_of', p), `${p}.as_of`),
-      status: strOrNull(has(s, 'status', p), `${p}.status`),
-      blank_reason: blankReasonRequired(s, p),
     })),
     blank_reason: blankReasonRequired(o, path),
   };

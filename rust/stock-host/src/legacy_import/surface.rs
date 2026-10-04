@@ -1388,20 +1388,6 @@ pub fn fill_as_of(name: &str, section: &mut Section, value: Value) {
     section.as_of = Some(value);
 }
 
-/// Parses a document keeping only the listed top-level keys (the rest is
-/// validated and skipped). `None` when the document is not an object.
-pub fn parse_picked(
-    bytes: &[u8],
-    keys: &'static [&'static str],
-) -> Result<Option<BTreeMap<&'static str, Value>>, String> {
-    let mut deserializer = serde_json::Deserializer::from_slice(bytes);
-    let picked = PickSeed(keys)
-        .deserialize(&mut deserializer)
-        .map_err(|error| error.to_string())?;
-    deserializer.end().map_err(|error| error.to_string())?;
-    Ok(picked)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

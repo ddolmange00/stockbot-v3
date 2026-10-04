@@ -1,19 +1,23 @@
 /**
  * 오늘 보드 구획 정의와 세션 규칙 — 구획마다 이름·표지·모델, 세션은 백엔드 값으로만 고르고 야간·외부 접기만 정하는지.
- * 세션 입력은 Rust 생산자 골든(safety now_a · now_b)을 계약 가드에 통과시킨 값이다(손으로 쓴 예제 없음).
+ * 세션 입력은 Rust 생산자 골든(market_session now_a · now_b)을 계약 가드에 통과시킨 값이다(손으로 쓴 예제 없음).
  */
 import { describe, expect, it } from 'vitest';
-import { parseSafety, type MarketSession } from '../../data/contracts';
+import { parseMarketSession, type MarketSessionData, type MarketSessionRow } from '../../data/marketSession';
 import { fixtureTopic } from '../../fixtures/index';
 import { parseBriefMarket } from '../../router.svelte';
 import { DEFAULT_RULE, SESSION_RULES, ZONES, boardBasis, sectorGroups } from './board';
 
 type Loose = Record<string, any>;
 
-function goldenSession(variant: 'a' | 'b', patch?: Partial<MarketSession>): MarketSession | null {
-  const raw = structuredClone(fixtureTopic(variant, 'safety')) as Loose;
-  if (patch) Object.assign(raw.data.market_session, patch);
-  return parseSafety(raw).data.market_session;
+/** 골든(now_a = 국장 REGULAR · 미장 CLOSED)의 시장 줄을 고쳐 계약 가드에 다시 통과시킨다. */
+function goldenSession(variant: 'a' | 'b', patch?: { KR?: Partial<MarketSessionRow>; US?: Partial<MarketSessionRow> }): MarketSessionData {
+  const raw = structuredClone(fixtureTopic(variant, 'marketSession')) as Loose;
+  for (const row of raw.data.markets as Loose[]) {
+    const p = patch?.[row.market as 'KR' | 'US'];
+    if (p) Object.assign(row, p);
+  }
+  return parseMarketSession(raw).data;
 }
 
 describe('구획 정의 — 편집형 고정 배치(2026-09-24)', () => {
@@ -34,11 +38,10 @@ describe('구획 정의 — 편집형 고정 배치(2026-09-24)', () => {
 });
 
 describe('세션 규칙 — 야간·외부를 접을지만 정한다', () => {
-  it('국장 정규·장후는 접고, 장전·NXT·야간(미장)은 편다', () => {
+  it('국장 정규·장후는 접고, 장전·야간(미장)은 편다', () => {
     expect(SESSION_RULES.kr_regular.foldNight).toBe(true);
     expect(SESSION_RULES.kr_post.foldNight).toBe(true);
     expect(SESSION_RULES.kr_pre.foldNight).toBe(false);
-    expect(SESSION_RULES.kr_nxt.foldNight).toBe(false);
     expect(SESSION_RULES.us_night.foldNight).toBe(false);
   });
 
@@ -47,50 +50,48 @@ describe('세션 규칙 — 야간·외부를 접을지만 정한다', () => {
   });
 });
 
-describe('세션 선택은 백엔드 market_session 원문으로만', () => {
-  it('골든 now_a(국장 REGULAR · 미장 DAY) → 국장 정규', () => {
+describe('세션 선택은 백엔드 ui.market_session.v1 상태 원문으로만', () => {
+  it('골든 now_a(국장 REGULAR · 미장 CLOSED) → 국장 정규', () => {
     const b = boardBasis(goldenSession('a'));
     expect(b.key).toBe('kr_regular');
-    expect(b.why).toBe('국장 REGULAR · 미장 DAY');
+    expect(b.why).toBe('국장 REGULAR · 미장 CLOSED');
   });
 
-  it('골든 now_b(STALE) → 기본 순서 + 생산자 사유 원문', () => {
-    const session = goldenSession('b');
-    if (session === null) throw new Error('골든 now_b 에 market_session 없음');
-    expect(session.status).toBe('STALE');
-    expect(session.blank_reason).toBeTruthy();
-    const b = boardBasis(session);
+  it('골든 now_b(국장 휴장 CLOSED · 미장 CLOSED) → 기본 순서', () => {
+    const b = boardBasis(goldenSession('b'));
     expect(b.key).toBeNull();
     expect(b.rule).toBe(DEFAULT_RULE);
-    expect(b.why).toBe(`세션 미상 — ${session.blank_reason}`);
+    expect(b.why).toBe('국장 CLOSED · 미장 CLOSED — 매핑 표에 없는 세션');
   });
 
-  it('국장 CLOSED 이고 미장 PRE·REGULAR·AFTER·DAY → 야간(미장), 미장 CLOSED 는 기본 순서', () => {
-    for (const us of ['PRE', 'REGULAR', 'AFTER', 'DAY']) {
-      expect(boardBasis(goldenSession('a', { kr_phase: 'CLOSED', us_phase: us })).key).toBe('us_night');
+  it('국장 장전·시가호가 → 장전, 종가호가 → 정규, 장후 시간외 → 장후', () => {
+    expect(boardBasis(goldenSession('a', { KR: { state: 'PRE_OPEN' } })).key).toBe('kr_pre');
+    expect(boardBasis(goldenSession('a', { KR: { state: 'OPEN_AUCTION' } })).key).toBe('kr_pre');
+    expect(boardBasis(goldenSession('a', { KR: { state: 'CLOSE_AUCTION' } })).key).toBe('kr_regular');
+    expect(boardBasis(goldenSession('a', { KR: { state: 'AFTER_HOURS' } })).key).toBe('kr_post');
+  });
+
+  it('국장 CLOSED 이고 미장 PRE_OPEN·REGULAR·AFTER_HOURS → 야간(미장)', () => {
+    for (const us of ['PRE_OPEN', 'REGULAR', 'AFTER_HOURS'] as const) {
+      expect(boardBasis(goldenSession('a', { KR: { state: 'CLOSED' }, US: { state: us } })).key).toBe('us_night');
     }
-    const closed = boardBasis(goldenSession('a', { kr_phase: 'CLOSED', us_phase: 'CLOSED' }));
-    expect(closed.key).toBeNull();
-    expect(closed.why).toBe('국장 CLOSED · 미장 CLOSED — 매핑 표에 없는 세션');
   });
 
-  it('국장 NXT → 장전·장후 공통 행(시계로 가르지 않음), 생산자가 나눠 준 NXT_PRE·NXT_AFTER → 장전·장후', () => {
-    const nxt = boardBasis(goldenSession('a', { kr_phase: 'NXT' }));
-    expect(nxt.key).toBe('kr_nxt');
-    expect(nxt.why).toBe('국장 NXT · 미장 DAY');
-    expect(boardBasis(goldenSession('a', { kr_phase: 'NXT_PRE' })).key).toBe('kr_pre');
-    expect(boardBasis(goldenSession('a', { kr_phase: 'NXT_AFTER' })).key).toBe('kr_post');
-  });
-
-  it('모르는 국장 phase 는 기본 순서(원문을 사유에 그대로)', () => {
-    const b = boardBasis(goldenSession('a', { kr_phase: 'HALT' }));
+  it('달력이 없는 국장(NOT_READY)은 기본 순서 + 서버 사유 원문', () => {
+    const b = boardBasis(goldenSession('a', { KR: { status: 'NOT_READY', state: null, blank_reason: '달력 범위 밖' } }));
     expect(b.key).toBeNull();
-    expect(b.why).toBe('국장 HALT · 미장 DAY — 매핑 표에 없는 세션');
+    expect(b.why).toBe('세션 미상 — 달력 범위 밖');
   });
 
-  it('market_session 이 없으면 기본 순서(최상위 blank_reason 이 있으면 그 원문)', () => {
-    expect(boardBasis(null)).toEqual({ key: null, rule: DEFAULT_RULE, why: '세션 미상 — market_session 없음' });
-    expect(boardBasis(null, '경로 불일치').why).toBe('세션 미상 — 경로 불일치');
+  it('국장 HALTED(달력이 내지 않는 사건)는 기본 순서(원문을 사유에 그대로)', () => {
+    const b = boardBasis(goldenSession('a', { KR: { state: 'HALTED' } }));
+    expect(b.key).toBeNull();
+    expect(b.why).toBe('국장 HALTED · 미장 CLOSED — 매핑 표에 없는 세션');
+  });
+
+  it('세션 모델이 없으면 기본 순서(사유가 있으면 그 원문)', () => {
+    expect(boardBasis(null)).toEqual({ key: null, rule: DEFAULT_RULE, why: '세션 미상 — ui.market_session.v1 없음' });
+    expect(boardBasis(null, '조회 실패').why).toBe('세션 미상 — 조회 실패');
   });
 });
 

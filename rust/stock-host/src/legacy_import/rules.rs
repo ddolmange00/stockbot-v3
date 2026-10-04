@@ -19,7 +19,6 @@
 //! | [`runner_watchdog`] | `OpsReader._runner_watchdog` (stamp + ledger) |
 //! | [`watchdog_stale`] | §14: a verdict older than three check intervals is not shown |
 //! | [`state_dir_mismatch`] | §14: the export's `producer_roots.state_dir_resolved` against the state directory read here |
-//! | [`market_session`] | §14: `quote_poll.json` `session`, stale after 5 minutes |
 //! | [`owner_requests`] | `owner_requests.load_owner_requests` + `project_owner_requests` |
 //! | [`index_close`] | `dashboard/app.py` `/api/indices` |
 //! | [`vix_facts`] | `vix_term_structure.load_term_structure` + `project_for_facts` |
@@ -35,7 +34,7 @@ use super::py::{
     py_fixed, py_float_repr, py_round, py_str, py_strip, rfc3339_micros, truthy, truthy_opt,
 };
 use super::surface::{RowsDigest, SurfaceDigest};
-use super::{FileMeta, LedgerTail, Outcome, PidFile, QuoteSession, SourceId};
+use super::{LedgerTail, Outcome, PidFile, SourceId};
 use crate::supervisor::os::Identity;
 
 /// `surface_reader._EXPECTED_SCHEMA`.
@@ -44,7 +43,7 @@ pub const SURFACE_SCHEMA: &str = "surface_snapshot.v1";
 pub const SNAPSHOT_STALE_AFTER_MIN: f64 = 5.0;
 /// `vix_term_structure.FACTS_STALE_AFTER_HOURS`.
 pub const FACTS_STALE_AFTER_HOURS: f64 = 36.0;
-/// §14: a live value, and the worker's session block, are stale after 5 minutes.
+/// §14: a live value is stale after 5 minutes.
 pub const LIVE_STALE_AFTER_SEC: i64 = 300;
 /// Mirror of `scripts/ops/stock_analysis_worker.py::_RUNNER_WATCHDOG_CHECK_SEC`,
 /// used only when the stamp does not carry its own `check_interval_sec`.
@@ -53,7 +52,6 @@ pub const WATCHDOG_CHECK_SEC_DEFAULT: f64 = 300.0;
 pub const RUNNER_MODULE: &str = "stockbot.app.runner";
 
 const MICROS: f64 = 1_000_000.0;
-const MICROS_PER_SECOND: i64 = 1_000_000;
 
 /// A producer time value as RFC 3339 UTC, or why it is not one.
 ///
@@ -749,113 +747,6 @@ pub fn runner_watchdog(stamp: &Outcome<Value>, ledger: &Outcome<LedgerTail>) -> 
     }
 }
 
-/// §14 `market_session`: the worker's own session phases (`quote_poll.json`
-/// `session.kr_phase`/`us_phase`) — the source of the top bar's session chip.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MarketSession {
-    /// `session.kr_phase` while fresh.
-    pub kr_phase: Option<String>,
-    /// `session.us_phase` while fresh.
-    pub us_phase: Option<String>,
-    /// When the worker wrote it (`generated_at_utc`, else the file's mtime), RFC 3339.
-    pub as_of: Option<String>,
-    /// `LIVE|STALE|MISSING|UNREADABLE`.
-    pub status: &'static str,
-    /// Why a phase is `null`.
-    pub blank_reason: Option<String>,
-}
-
-impl MarketSession {
-    /// Whether the phases may be attached to a value as its session.
-    pub fn fresh(&self) -> bool {
-        self.status == "LIVE"
-    }
-
-    fn blank(status: &'static str, as_of: Option<String>, reason: String) -> MarketSession {
-        MarketSession {
-            kr_phase: None,
-            us_phase: None,
-            as_of,
-            status,
-            blank_reason: Some(reason),
-        }
-    }
-}
-
-/// §14: `quote_poll.json` `session`, `STALE` (phases `null`) when the worker
-/// has not rewritten it for more than 5 minutes.
-pub fn market_session(
-    outcome: &Outcome<QuoteSession>,
-    meta: Option<FileMeta>,
-    now_us: i64,
-) -> MarketSession {
-    let document = match outcome {
-        Outcome::Missing => {
-            return MarketSession::blank(
-                "MISSING",
-                None,
-                "quote_poll.json 없음 — 워커 세션 값 미상".to_string(),
-            );
-        }
-        Outcome::Unreadable(error) => {
-            return MarketSession::blank(
-                "UNREADABLE",
-                None,
-                format!("quote_poll.json 판독 불가 — 워커 세션 값 미상: {error}"),
-            );
-        }
-        Outcome::Loaded(document) => document,
-    };
-    let written_us = document
-        .generated_at_utc
-        .as_ref()
-        .and_then(|value| parse_iso_or_none(Some(value)))
-        .or_else(|| meta.and_then(|meta| meta.modified_us));
-    let as_of = written_us.and_then(rfc3339_micros);
-    let Some(written_us) = written_us else {
-        return MarketSession::blank(
-            "STALE",
-            None,
-            "quote_poll.json 작성 시각 없음 — 세션 값의 나이를 알 수 없음".to_string(),
-        );
-    };
-    let age_sec = (now_us - written_us) / MICROS_PER_SECOND;
-    if age_sec > LIVE_STALE_AFTER_SEC {
-        let written = kst_text(written_us).unwrap_or_else(|| as_of.clone().unwrap_or_default());
-        return MarketSession::blank(
-            "STALE",
-            as_of,
-            format!(
-                "시세 수집 세션 값이 {written} 이후 갱신 없음 — 5분 넘게 멈춤(시세 수집 작업 확인)"
-            ),
-        );
-    }
-    let session = document.session.as_ref().and_then(Value::as_object);
-    let phase = |key: &str| {
-        session
-            .and_then(|session| session.get(key))
-            .and_then(Value::as_str)
-            .filter(|text| !text.is_empty())
-            .map(str::to_string)
-    };
-    let (kr_phase, us_phase) = (phase("kr_phase"), phase("us_phase"));
-    let missing: Vec<&str> = [
-        ("kr_phase", kr_phase.is_none()),
-        ("us_phase", us_phase.is_none()),
-    ]
-    .into_iter()
-    .filter_map(|(name, blank)| blank.then_some(name))
-    .collect();
-    MarketSession {
-        kr_phase,
-        us_phase,
-        as_of,
-        status: "LIVE",
-        blank_reason: (!missing.is_empty())
-            .then(|| format!("quote_poll.json session 에 {} 없음", missing.join("·"))),
-    }
-}
-
 /// `project_owner_requests(load_owner_requests(observe_dir))`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OwnerRequests {
@@ -1343,40 +1234,6 @@ mod tests {
         assert!(reason.starts_with("경로 불일치 — 생산자 〈C:\\Users\\x\\repo\\data\\state〉"));
         assert_eq!(state_dir_mismatch(None, other), None);
         assert_eq!(state_dir_mismatch(Some(&json!("")), other), None);
-    }
-
-    /// S2-3: the worker's session phases are only current while it writes them.
-    #[test]
-    fn a_stale_quote_poll_has_no_session() {
-        let now = at("2026-09-23T03:00:00Z");
-        let document = |generated: &str| {
-            Outcome::Loaded(QuoteSession {
-                is_object: true,
-                session: Some(json!({"kr_phase": "REGULAR", "us_phase": "DAY"})),
-                generated_at_utc: Some(json!(generated)),
-            })
-        };
-        let fresh = market_session(&document("2026-09-23T02:58:00Z"), None, now);
-        assert_eq!(fresh.status, "LIVE");
-        assert_eq!(fresh.kr_phase.as_deref(), Some("REGULAR"));
-        assert_eq!(fresh.as_of.as_deref(), Some("2026-09-23T02:58:00.000000Z"));
-        let stale = market_session(&document("2026-09-23T02:50:00Z"), None, now);
-        assert_eq!(stale.status, "STALE");
-        assert_eq!(
-            (stale.kr_phase.as_deref(), stale.us_phase.as_deref()),
-            (None, None)
-        );
-        assert_eq!(
-            stale.blank_reason.as_deref(),
-            Some(
-                "시세 수집 세션 값이 2026-09-23 11:50:00 KST 이후 갱신 없음 — 5분 넘게 멈춤(시세 수집 작업 확인)"
-            )
-        );
-        assert!(!stale.fresh());
-        assert_eq!(
-            market_session(&Outcome::Missing, None, now).status,
-            "MISSING"
-        );
     }
 
     #[test]
