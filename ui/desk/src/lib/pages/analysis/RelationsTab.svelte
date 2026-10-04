@@ -64,6 +64,7 @@
         <button type="button" aria-pressed={basis === 'field'} onclick={() => (basis = 'field')}>분야 대비</button>
       </div>
     </div>
+    {#if (kr ?? us)?.rs_runner}<p class="rs-runner">상대강도 — {(kr ?? us)?.rs_runner?.text}</p>{/if}
     {#if !kr || !us}
       {#if mine.kind === 'error' && !mine.env}
         <ErrorState error={mine.error} retryAt={mine.retryAt} pending={false} />
@@ -117,6 +118,13 @@
     flex-wrap: wrap;
     gap: 8px 12px;
     margin-bottom: 8px;
+  }
+
+  /* 상대강도가 러너에게 무엇인지 — 서버 문장 그대로(rs_runner). */
+  .rs-runner {
+    margin: 2px 0 6px;
+    font-size: var(--fs-12);
+    color: var(--ink3);
   }
 
   .seg {

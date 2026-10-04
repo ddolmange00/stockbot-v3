@@ -575,12 +575,25 @@ export interface FieldEdge {
   review_state: string | null;
 }
 
+/** 이 상대강도가 러너에게 무엇인지(서버 문장 — 지금은 러너 미사용). 옛 응답은 null. */
+export interface RsRunner {
+  used: boolean;
+  text: string;
+}
+
+function parseRsRunner(value: unknown, path: string): RsRunner | null {
+  if (value === null || value === undefined) return null;
+  const o = obj(value, path);
+  return { used: has(o, 'used', path) === true, text: str(has(o, 'text', path), `${path}.text`) };
+}
+
 export interface SectorTreeData {
   status: 'READY' | 'NOT_READY';
   blank_reason: string | null;
   taxonomy: TaxonomyInfo;
   windows: number[];
   leaders_rule: string;
+  rs_runner: RsRunner | null;
   markets: TreeMarket[];
   sectors: TreeSector[];
   sectors_blank_reason: string | null;
@@ -694,6 +707,7 @@ function parseSectorTreeData(raw: unknown, p: string): SectorTreeData {
     taxonomy: parseTaxonomy(has(o, 'taxonomy', p), `${p}.taxonomy`),
     windows: list(has(o, 'windows', p), `${p}.windows`, (v, q) => count(v, q)),
     leaders_rule: str(has(o, 'leaders_rule', p), `${p}.leaders_rule`),
+    rs_runner: parseRsRunner(opt(o, 'rs_runner'), `${p}.rs_runner`),
     markets: list(has(o, 'markets', p), `${p}.markets`, parseTreeMarket),
     sectors: list(has(o, 'sectors', p), `${p}.sectors`, (v, q): TreeSector => {
       const s = obj(v, q);
@@ -782,6 +796,7 @@ export interface FieldMembersData {
   field: { id: string; name: string; sector: SectorRef | null; count: number };
   mcap_unit: string;
   leaders_rule: string;
+  rs_runner: RsRunner | null;
   offset: number;
   limit: number;
   total: number;
@@ -805,6 +820,7 @@ function parseFieldMembersData(raw: unknown, p: string): FieldMembersData {
     },
     mcap_unit: str(has(o, 'mcap_unit', p), `${p}.mcap_unit`),
     leaders_rule: str(has(o, 'leaders_rule', p), `${p}.leaders_rule`),
+    rs_runner: parseRsRunner(opt(o, 'rs_runner'), `${p}.rs_runner`),
     offset: count(has(o, 'offset', p), `${p}.offset`),
     limit: count(has(o, 'limit', p), `${p}.limit`),
     total: count(has(o, 'total', p), `${p}.total`),
@@ -1019,6 +1035,8 @@ export interface InstrumentRs {
   benchmark: { instrument_id: string | null; name: string | null };
   weight_basis: { source: string; as_of: string | null; note: string | null };
   windows: InstrumentRsWindow[];
+  /** 서버 문장 — 이 상대강도는 러너 미사용. 옛 응답은 null. */
+  runner: RsRunner | null;
   blank_reason: string | null;
 }
 
@@ -1066,6 +1084,7 @@ function parseInstrumentRs(v: unknown, p: string): InstrumentRs | null {
         blank_reason: strOrNull(has(r, 'blank_reason', q), `${q}.blank_reason`),
       };
     }),
+    runner: parseRsRunner(opt(o, 'runner'), `${p}.runner`),
     blank_reason: strOrNull(has(o, 'blank_reason', p), `${p}.blank_reason`),
   };
 }
@@ -1437,6 +1456,7 @@ export interface SectorGraphData {
   mcap_unit: string;
   scale: number;
   rules: Record<string, string>;
+  rs_runner: RsRunner | null;
   analysis: { source: string; date: string | null; status: string; instruments: number; blank_reason: string | null };
   logos: { status: string; count: number; blank_reason: string | null; fallback: string };
   taxonomy_review: string | null;
@@ -1585,6 +1605,7 @@ function parseSectorGraphData(raw: unknown, p: string): SectorGraphData {
     mcap_unit: str(has(o, 'mcap_unit', p), `${p}.mcap_unit`),
     scale: num(has(o, 'scale', p), `${p}.scale`),
     rules: Object.fromEntries(Object.entries(rules).map(([k, v]) => [k, str(v, `${p}.rules.${k}`)])),
+    rs_runner: parseRsRunner(opt(o, 'rs_runner'), `${p}.rs_runner`),
     analysis: {
       source: str(has(an, 'source', `${p}.analysis`), `${p}.analysis.source`),
       date: dateOrNull(has(an, 'date', `${p}.analysis`), `${p}.analysis.date`),

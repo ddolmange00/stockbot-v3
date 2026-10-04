@@ -20,6 +20,13 @@
 //!   [`compute_sector_rs_map`] on the legacy axis (KR KIS axis code, US
 //!   screener sector) over [`SECTOR_RS_HORIZON`] sessions, published for the
 //!   runner to bind later (it does not today).
+//! * **Not the runner's** ([`RS_NOT_RUNNER`], every model carrying these
+//!   numbers states it): the runner's §3-3 sector axis reads its own
+//!   cross-section (`composition/derive_grade.rs`: back-adjusted closes over
+//!   21 sessions, the sectors of the KIS sector snapshot in KR and of the
+//!   NASDAQ screener in the US), computed inside the runner and published
+//!   nowhere — so there is no runner reading to project here (the
+//!   desk-vs-runner audit, 2026-10-04 §A).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
@@ -40,6 +47,15 @@ pub const WINDOWS: [usize; 2] = [20, 60];
 pub const LEADERS: usize = 3;
 /// `SECTOR_RS_HORIZON_SESSIONS_DEFAULT` of the legacy scan.
 pub const SECTOR_RS_HORIZON: usize = 21;
+/// What the atlas relative strength is to the runner — nothing (module doc),
+/// as the models state it (`rs_runner`).
+pub const RS_NOT_RUNNER: &str = "러너 미사용 — 데스크 관측(lake 저장 종가 그대로 · 분류표의 섹터·분야). 러너 등급의 섹터 상대강도는 러너 안에서만 계산되고 저장되지 않음(수정주가 21세션 · 섹터는 국장 KIS 섹터 스냅샷, 미장 나스닥 스크리너)";
+
+/// `{used: false, text}` — [`RS_NOT_RUNNER`] as the models carry it.
+pub fn rs_runner_json() -> Value {
+    json!({"used": false, "text": RS_NOT_RUNNER})
+}
+
 /// The leaders rule, as published.
 pub const LEADERS_RULE: &str = "분야 안 시총 큰 순(시총 없음은 뒤, 같으면 코드) — 선두 = 시총이 있는 앞의 3, 그 아래 = 선두 다음 순서 그대로. 크기 순 나열이지 순위·점수가 아님";
 

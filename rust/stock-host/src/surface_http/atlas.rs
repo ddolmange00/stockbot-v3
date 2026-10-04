@@ -1672,6 +1672,7 @@ fn sectors_model(index: &AtlasIndex) -> ModelOutput {
         "taxonomy": t.taxonomy_json,
         "windows": tree::WINDOWS,
         "leaders_rule": tree::LEADERS_RULE,
+        "rs_runner": tree::rs_runner_json(),
         "markets": markets,
         "sectors": sectors,
         "sectors_blank_reason": t.taxonomy.is_none().then(|| t.taxonomy_json["blank_reason"].clone()),
@@ -1822,6 +1823,7 @@ pub fn field_members(
         },
         "mcap_unit": graph.mcap_unit,
         "leaders_rule": tree::LEADERS_RULE,
+        "rs_runner": tree::rs_runner_json(),
         "offset": offset,
         "limit": limit,
         "total": total,
@@ -1940,6 +1942,7 @@ fn relation_extras(
             "benchmark": {"instrument_id": m.benchmark["instrument_id"], "name": m.benchmark["name"]},
             "weight_basis": m.weight_basis,
             "windows": windows,
+            "runner": tree::rs_runner_json(),
             "blank_reason": m.benchmark["blank_reason"],
         })
     });

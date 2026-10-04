@@ -366,6 +366,10 @@
         "name": "KOSPI composite index"
       },
       "blank_reason": null,
+      "runner": {
+        "text": "러너 미사용 — 데스크 관측(lake 저장 종가 그대로 · 분류표의 섹터·분야). 러너 등급의 섹터 상대강도는 러너 안에서만 계산되고 저장되지 않음(수정주가 21세션 · 섹터는 국장 KIS 섹터 스냅샷, 미장 나스닥 스크리너)",
+        "used": false
+      },
       "weight_basis": {
         "as_of": "2026-09-25",
         "note": "현재 시총 원천을 가중치로 씀 — 기준일 시점 시총이 아님",

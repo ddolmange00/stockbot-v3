@@ -182,6 +182,7 @@
           </tbody>
         </table>
         <p class="basis">기준일 {detail.rs.as_of ?? '—'} · 시장 = {detail.rs.benchmark.name ?? detail.rs.benchmark.instrument_id ?? '—'} · 비중 기준 = 현재 시총</p>
+        {#if detail.rs.runner}<p class="basis">{detail.rs.runner.text}</p>{/if}
       {:else}
         <p class="muted">상대강도 없음</p>
       {/if}

@@ -124,6 +124,7 @@
         <input type="search" placeholder="종목 찾기(이름·코드, 두 시장)" bind:value={query} autocomplete="off" />
       </label>
     </div>
+    {#if (kr ?? us)?.rs_runner}<p class="rs-runner">상대강도 — {(kr ?? us)?.rs_runner?.text}</p>{/if}
     {#if hits.length || query.trim()}
       <ul class="hits">
         {#each hits as i (i)}
@@ -210,6 +211,13 @@
     flex-wrap: wrap;
     gap: 8px 12px;
     align-items: center;
+  }
+
+  /* 상대강도가 러너에게 무엇인지 — 서버 문장 그대로(rs_runner). */
+  .rs-runner {
+    margin: 2px 0 6px;
+    font-size: var(--fs-12);
+    color: var(--ink3);
   }
 
   .seg {
