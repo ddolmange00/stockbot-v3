@@ -365,6 +365,36 @@ pub fn bollinger_bands(
     Ok(Some((lower, mid, upper)))
 }
 
+/// Exponential moving average of `closes` at every bar, `None` before the
+/// average exists.
+///
+/// Seeded with the simple mean of the first `window` closes at bar
+/// `window - 1`, then `ema = prev + 2 / (window + 1) * (close - prev)` — the
+/// usual charting definition (TradingView `ta.ema`). Each point reads only the
+/// closes up to its own bar. The series ends (`None` onward) at the first
+/// non-finite or non-positive value, which a real price average cannot be.
+pub fn ema_series(closes: &[Price], window: usize) -> Result<Vec<Option<f64>>, KernelError> {
+    if window == 0 {
+        return Err(KernelError::InvalidWindow);
+    }
+    let mut out = vec![None; closes.len()];
+    if single_scale(closes)?.is_none() || closes.len() < window {
+        return Ok(out);
+    }
+    let alpha = 2.0 / (window as f64 + 1.0);
+    let mut ema = mean_of_tail(&closes[..window], window);
+    for (i, slot) in out.iter_mut().enumerate().skip(window - 1) {
+        if i >= window {
+            ema += alpha * (to_f64(closes[i]) - ema);
+        }
+        if !ema.is_finite() || ema <= 0.0 {
+            break;
+        }
+        *slot = Some(ema);
+    }
+    Ok(out)
+}
+
 /// Mean of the last `window` closes, summed left to right like the Python
 /// original. Callers must have checked `closes.len() >= window >= 1`.
 fn mean_of_tail(closes: &[Price], window: usize) -> f64 {
