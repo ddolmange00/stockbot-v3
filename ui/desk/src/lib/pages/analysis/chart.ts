@@ -11,7 +11,7 @@ export interface PlotBar {
   h: number;
   l: number;
   c: number;
-  v: number;
+  v: number | null;
 }
 
 export function plotBars(bars: readonly Bar[]): PlotBar[] {

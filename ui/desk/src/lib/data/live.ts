@@ -62,7 +62,8 @@ export interface LiveBar {
   high: string;
   low: string;
   close: string;
-  volume: number;
+  /** null = 수집기가 거래량을 주지 않음 — 0 으로 바꾸지 않는다(AGENTS §3). */
+  volume: number | null;
   session: Session;
   complete: boolean;
 }
@@ -182,7 +183,7 @@ function parseBars(columns: unknown, rows: unknown, p: string): LiveBar[] {
       high: dec(r[3], `${q}[3]`),
       low: dec(r[4], `${q}[4]`),
       close: dec(r[5], `${q}[5]`),
-      volume: volume ?? 0,
+      volume,
       session: session(r[7], `${q}[7]`),
       complete: r[8] as boolean,
       ts: ts ?? fail(`${q}[9]`, '수', r[9]),

@@ -4,6 +4,8 @@
  *   서버 마지막 봉보다 앞에 새로 끼워야 하는 분은 넣지 않는다(겹침 값 배열이 봉 번호로 맞물려 있다 — 다음 서버 조회가 채운다).
  * - 일봉: 정규장이 열려 있는 동안 서버가 준 "진행 중 일봉"(공급자의 당일 시가·고가·저가·현재가)을 마지막 봉으로.
  * - 5분봉: 붙이지 않는다(분을 묶는 것은 서버 일 — 화면은 서버를 다시 묻는다).
+ * - 거래량을 공급자가 주지 않은 봉은 거래량 null 그대로(0 으로 바꾸지 않는다 — AGENTS §3).
+ * - 거래량 기준은 서버가 행마다 밝힌 코드만 옮긴다. 서버 행에 없는 덧붙임 봉은 null(화면이 원천→기준을 다시 짓지 않는다 — 다음 서버 조회가 채운다).
  */
 import type { Bar, ChartData } from '../../data/instrument';
 import type { LiveBar, LiveMessage } from '../../data/live';
@@ -12,9 +14,9 @@ export interface ChartView {
   bars: Bar[];
   sessions: (string | null)[] | null;
   times: number[] | null;
+  /** 봉마다 서버가 밝힌 거래량 기준 코드(`ChartData.volume_bases` 의 code) — null = 서버가 밝히지 않은 봉. 일봉·옛 서버면 통째 null. */
+  bases: (string | null)[] | null;
   formingLast: boolean;
-  /** 진행 중 일봉의 거래량을 공급자가 주지 않았다(판독줄에 "—"). */
-  formingVolumeUnknown: boolean;
   /** 서버 봉 뒤에 붙인 실시간 봉 수. */
   appended: number;
 }
@@ -36,12 +38,13 @@ function liveBar(b: LiveBar, market: string): Bar {
 
 export function withLive(data: ChartData, live: LiveMessage | null, liveBars: readonly LiveBar[], ext: boolean): ChartView {
   const bars = data.bars ?? [];
+  const serverBases = data.row_volume_basis && data.row_volume_basis.length === bars.length ? data.row_volume_basis : null;
   const base: ChartView = {
     bars: bars as Bar[],
     sessions: data.sessions,
     times: data.row_ts,
+    bases: serverBases,
     formingLast: data.forming_last,
-    formingVolumeUnknown: false,
     appended: 0,
   };
   const matches = live !== null && live.market === data.market && live.symbol === data.symbol;
@@ -58,18 +61,19 @@ export function withLive(data: ChartData, live: LiveMessage | null, liveBars: re
       high: day.high,
       low: day.low,
       close: day.close,
-      volume: day.volume ?? 0,
+      volume: day.volume,
       turnover: null,
       quality: 'HEALTHY',
     };
     const out = day.trade_date === last.date ? [...bars.slice(0, -1), forming] : [...bars, forming];
-    return { ...base, bars: out, formingLast: true, formingVolumeUnknown: day.volume === null, appended: out.length - bars.length };
+    return { ...base, bars: out, formingLast: true, appended: out.length - bars.length };
   }
 
   if (data.tf !== 'M1' || !data.row_ts || data.row_ts.length !== bars.length || liveBars.length === 0) return base;
   const out = [...bars];
   const sessions = data.sessions && data.sessions.length === bars.length ? [...data.sessions] : bars.map(() => null);
   const times = [...data.row_ts];
+  const bases: (string | null)[] | null = serverBases ? [...serverBases] : null;
   const sources = data.row_sources && data.row_sources.length === bars.length ? data.row_sources : null;
   const index = new Map<number, number>();
   times.forEach((t, i) => index.set(t, i));
@@ -80,6 +84,7 @@ export function withLive(data: ChartData, live: LiveMessage | null, liveBars: re
     if (!ext && b.session !== 'REGULAR') continue;
     const at = index.get(b.ts);
     if (at !== undefined) {
+      // 같은 분의 더 새 캐시 값 — 서버가 그 행에 밝힌 기준(같은 캐시·같은 분)은 그대로 둔다.
       if (sources && sources[at] !== 'LIVE') continue;
       out[at] = liveBar(b, data.market);
       sessions[at] = b.session;
@@ -90,8 +95,9 @@ export function withLive(data: ChartData, live: LiveMessage | null, liveBars: re
     out.push(liveBar(b, data.market));
     sessions.push(b.session);
     times.push(b.ts);
+    bases?.push(null);
     forming = !b.complete;
     appended += 1;
   }
-  return { bars: out, sessions, times, formingLast: forming, formingVolumeUnknown: false, appended };
+  return { bars: out, sessions, times, bases, formingLast: forming, appended };
 }

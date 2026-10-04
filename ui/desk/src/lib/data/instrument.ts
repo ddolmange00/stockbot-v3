@@ -714,11 +714,26 @@ export interface Bar {
   high: string;
   low: string;
   close: string;
-  volume: number;
+  /** null = 공급자가 주지 않음(형성 중 봉) — 0 으로 바꾸지 않는다(AGENTS §3). 서버 봉은 늘 수. */
+  volume: number | null;
   turnover: string | null;
   quality: string;
   /** 분봉만 — 시장 현지 봉 시작 분 "HH:MM"(일봉은 없음). */
   time?: string;
+}
+
+/** 서버가 밝힌 거래량 기준(코드 + 화면 글자) — 화면은 이 글자를 그대로 쓴다(예: "거래소 체결만(장외 제외)"). */
+export interface VolumeBasis {
+  code: string;
+  text: string;
+}
+
+function parseVolumeBases(value: unknown, path: string): VolumeBasis[] | null {
+  if (value === null) return null;
+  return list(value, path, (v, p) => {
+    const o = obj(v, p);
+    return { code: str(has(o, 'code', p), `${p}.code`), text: str(has(o, 'text', p), `${p}.text`) };
+  });
 }
 
 /** 서버가 차트 봉에서 그린 겹침 값(`chart-overlays` 규칙 — 배열은 봉과 같은 길이·순서). 신호·판정이 아니다. */
@@ -738,6 +753,8 @@ export interface ChartOverlays {
     poc_index: number | null;
     bins: { lo: number; hi: number; volume: number; share: number }[] | null;
     blank_reason: string | null;
+    /** 매물대 창 봉들의 거래량 기준(서버) — 일봉·옛 서버면 null. */
+    volume_bases: VolumeBasis[] | null;
   } | null;
   swings: {
     pivots: { date: string | null; kind: 'HIGH' | 'LOW'; price: string }[] | null;
@@ -823,6 +840,7 @@ function parseOverlays(value: unknown, path: string, bars: number): ChartOverlay
               };
             }),
       blank_reason: strOrNull(opt(v, 'blank_reason'), `${p}.blank_reason`),
+      volume_bases: parseVolumeBases(opt(v, 'volume_bases'), `${p}.volume_bases`),
     })),
     swings: sub('swings', (w, p) => ({
       pivots:
@@ -895,6 +913,10 @@ export interface ChartData {
   row_ts: number[] | null;
   /** 분봉 행마다 원천(LAKE · LIVE). */
   row_sources: string[] | null;
+  /** 분봉 행마다 거래량 기준 코드(`volume_bases` 의 code) — 일봉·옛 서버면 null. */
+  row_volume_basis: string[] | null;
+  /** 이 응답의 분봉 거래량 기준들(서버 글자) — 일봉·옛 서버면 null. */
+  volume_bases: VolumeBasis[] | null;
   /** 마지막 봉이 아직 형성 중인가(분봉 · 기간이 끝나지 않은 주봉·월봉). */
   forming_last: boolean;
   /** 주봉·월봉의 묶기 규칙(서버 문장) — 일봉·분봉은 null. */
@@ -987,6 +1009,8 @@ function parseChartBase(o: Obj, path: string): ChartData {
       sessions: opt(o, 'sessions') === null ? null : list(opt(o, 'sessions'), `${path}.sessions`, (v, p) => strOrNull(v, p)),
       row_ts: opt(o, 'row_ts') === null ? null : list(opt(o, 'row_ts'), `${path}.row_ts`, (v, p) => num(v, p)),
       row_sources: opt(o, 'row_sources') === null ? null : list(opt(o, 'row_sources'), `${path}.row_sources`, (v, p) => str(v, p)),
+      row_volume_basis: opt(o, 'row_volume_basis') === null ? null : list(opt(o, 'row_volume_basis'), `${path}.row_volume_basis`, (v, p) => str(v, p)),
+      volume_bases: parseVolumeBases(opt(o, 'volume_bases'), `${path}.volume_bases`),
       forming_last: opt(o, 'forming_last') === true,
       rollup_rule: strOrNull(opt(o, 'rollup_rule'), `${path}.rollup_rule`),
       bar_sessions: opt(o, 'bar_sessions') === null ? null : list(opt(o, 'bar_sessions'), `${path}.bar_sessions`, (v, p) => num(v, p)),

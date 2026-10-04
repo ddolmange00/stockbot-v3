@@ -115,8 +115,12 @@ use stock_data::structure::market_structure::{
 };
 use stock_data::structure::zones::{ZONE_RULE, Zone, ZoneSet, build_zones};
 use stock_data::structure::{SwingKind, SwingParams, detect_swings, nearest_swing_levels};
+use stock_data::volume_basis::{
+    KIS_REST_SOURCE_ID, VolumeBasis, effective_bar_quality, kis_minute_quality, volume_basis,
+};
 use stock_domain::market::MarketId;
 use stock_domain::numeric::Price;
+use stock_domain::quality::Quality;
 use stock_lake::layout;
 use stock_stream::live::DisplaySession;
 use stock_stream::live::session::session_at;
@@ -1896,6 +1900,116 @@ impl Source {
     }
 }
 
+/// What an intraday bar's volume counts, as the desk labels it: the basis
+/// `stock_data::volume_basis` states for the bar's source — the one table of
+/// `(market, source_id)` → basis (`docs/research/2026-10-05-volume-basis.md`:
+/// every KIS US intraday source is the exchanges' prints only) — a
+/// five-minute bar over minutes of different bases, or no stated basis. A
+/// source that table does not name (the KR sources, the US day market) is
+/// stated as unstated, never assumed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum RowBasis {
+    /// [`VolumeBasis::ExchangePrintsOnly`].
+    ExchangePrintsOnly,
+    /// [`VolumeBasis::Consolidated`].
+    Consolidated,
+    /// A five-minute bar whose minutes carry different bases.
+    Mixed,
+    /// A source `stock_data::volume_basis` states no basis for.
+    Unstated,
+}
+
+impl RowBasis {
+    const ALL: [RowBasis; 4] = [
+        RowBasis::ExchangePrintsOnly,
+        RowBasis::Consolidated,
+        RowBasis::Mixed,
+        RowBasis::Unstated,
+    ];
+
+    /// The stated basis of `source_id` rows of `market`.
+    fn of(market: MarketId, source_id: Option<&str>) -> RowBasis {
+        match source_id.and_then(|id| volume_basis(market, id)) {
+            Some(VolumeBasis::ExchangePrintsOnly) => RowBasis::ExchangePrintsOnly,
+            Some(VolumeBasis::Consolidated) => RowBasis::Consolidated,
+            None => RowBasis::Unstated,
+        }
+    }
+
+    /// Contract string — `stock_data`'s code for a stated basis.
+    const fn code(self) -> &'static str {
+        match self {
+            RowBasis::ExchangePrintsOnly => VolumeBasis::ExchangePrintsOnly.code(),
+            RowBasis::Consolidated => VolumeBasis::Consolidated.code(),
+            RowBasis::Mixed => "MIXED",
+            RowBasis::Unstated => "UNSTATED",
+        }
+    }
+
+    /// The label the desk shows, verbatim.
+    const fn text(self) -> &'static str {
+        match self {
+            RowBasis::ExchangePrintsOnly => "거래소 체결만(장외 제외)",
+            RowBasis::Consolidated => "장내·장외 통합 체결",
+            RowBasis::Mixed => "거래량 기준이 다른 분봉이 섞임",
+            RowBasis::Unstated => "거래량 기준 미상(원천별 기준 미등록)",
+        }
+    }
+}
+
+/// The `source_id` whose stated basis a live-cache minute carries: the
+/// collector fetches a US listing-exchange session (`PRE`/`REGULAR`/`AFTER`)
+/// and the KR regular session (division `J`) from the same KIS minute
+/// endpoint as its REST tape (`kis-rest`); the US day market
+/// (`BAQ`/`BAY`/`BAA`) and the KR integrated division (`UN`) are no source
+/// the table names (`stock_stream::live::session::kr_division`, `us_exchange`).
+fn live_minute_source(market: MarketId, session: DisplaySession) -> Option<&'static str> {
+    match (market, session) {
+        (MarketId::Us, DisplaySession::Day) => None,
+        (MarketId::Us, _) | (MarketId::Kr, DisplaySession::Regular) => Some(KIS_REST_SOURCE_ID),
+        (MarketId::Kr, _) => None,
+    }
+}
+
+/// The quality a lake minute is served at: the label as written, except a
+/// US `kis-rest` / `kis_overseas_minute` row, whose quality is re-derived
+/// from its values (`stock_data::volume_basis::effective_bar_quality` — the
+/// rows written before 2026-10-05 carry a blanket `DEGRADED` that only said
+/// the volume is not the consolidated tape, which `basis` now states).
+fn lake_minute_quality(
+    market: MarketId,
+    source_id: Option<&str>,
+    label: String,
+    row: &Row,
+) -> String {
+    match (source_id, Quality::from_code(&label)) {
+        (Some(source_id), Ok(quality)) => effective_bar_quality(
+            market,
+            source_id,
+            quality,
+            row.low,
+            row.high,
+            row.volume,
+            row.turnover(),
+        )
+        .code()
+        .to_string(),
+        _ => label,
+    }
+}
+
+/// `{code, text}` of every basis in `bases`, in [`RowBasis::ALL`] order.
+fn volume_bases_json(bases: impl IntoIterator<Item = RowBasis>) -> Value {
+    let seen: std::collections::BTreeSet<RowBasis> = bases.into_iter().collect();
+    Value::Array(
+        RowBasis::ALL
+            .into_iter()
+            .filter(|basis| seen.contains(basis))
+            .map(|basis| json!({"code": basis.code(), "text": basis.text()}))
+            .collect(),
+    )
+}
+
 /// One intraday bar ready to serve.
 #[derive(Clone, Debug)]
 struct Minute {
@@ -1904,6 +2018,8 @@ struct Minute {
     quality: String,
     session: Option<&'static str>,
     source: Source,
+    /// What its volume counts.
+    basis: RowBasis,
     complete: bool,
 }
 
@@ -1914,7 +2030,8 @@ struct Minute {
 /// bar's close, the summed volume and turnover (no turnover when a bar lacks
 /// it), the highest revision and availability, the first non-`HEALTHY`
 /// quality, the first bar's session and trade date, `LIVE` when any bar is
-/// from the live cache. A completed M5 window needs all five consecutive,
+/// from the live cache, its minutes' volume basis (`MIXED` when they differ).
+/// A completed M5 window needs all five consecutive,
 /// completed M1 slots; one completed minute does not complete the M5 candle.
 fn five_minute(bars: impl Iterator<Item = Minute>) -> Vec<Minute> {
     const WINDOW_NS: i64 = 300_000_000_000;
@@ -1948,6 +2065,9 @@ fn five_minute(bars: impl Iterator<Item = Minute>) -> Vec<Minute> {
                 if bar.source == Source::Live {
                     acc.source = Source::Live;
                 }
+                if acc.basis != bar.basis {
+                    acc.basis = RowBasis::Mixed;
+                }
                 acc.complete &= bar.complete;
             }
             _ => {
@@ -1973,8 +2093,8 @@ fn market_id(market: &str) -> MarketId {
 }
 
 /// The session rule the `sessions[]` of an intraday answer follows.
-const SESSION_RULE: &str = "봉 시작 시각(시장 현지) 기준 — 국장 PRE 08:00–08:49(NXT) · REGULAR 09:00–15:30 · AFTER 15:31–19:59, \
-미장 DAY 20:00–03:59 ET(주간거래, 다음 거래일) · PRE 04:00–09:29 · REGULAR 09:30–15:59 · AFTER 16:00–19:59. \
+const SESSION_RULE: &str = "봉 시작 시각(시장 현지) 기준 — 국장 PRE 08:00–08:49(NXT) · REGULAR 09:00–15:30(15:30 = 종가 단일가) · AFTER 15:31–19:59, \
+미장 DAY 20:00–03:59 ET(주간거래, 다음 거래일) · PRE 04:00–09:29 · REGULAR 09:30–16:00(16:00 = 종가 동시호가, 조기 폐장일 13:00) · AFTER 16:01–19:59. \
 정규장 봉 = lake(분봉 백필) 또는 수집기 캐시의 KRX(J)·상장 거래소, 장외 봉 = 수집기 캐시(국장 통합 UN, 미장 상장 거래소·주간거래 거래소) — \
 장외 봉은 lake 에 없고 러너 판단에 들어가지 않는다";
 
@@ -2030,19 +2150,35 @@ fn read_intraday(
                             Some(kept) if kept.row.revision >= row.revision => {}
                             _ => {
                                 let local = local_datetime(row.ts_ns, tz);
+                                let source_id = month
+                                    .sources
+                                    .get(usize::from(row.source))
+                                    .filter(|_| row.source != NO_SOURCE)
+                                    .map(String::as_str);
+                                let label = month
+                                    .qualities
+                                    .get(usize::from(row.quality))
+                                    .cloned()
+                                    .unwrap_or_default();
                                 by_ts.insert(
                                     row.ts_ns,
                                     Minute {
                                         row: *row,
                                         trade_date: local.format("%Y-%m-%d").to_string(),
-                                        quality: month
-                                            .qualities
-                                            .get(usize::from(row.quality))
-                                            .cloned()
-                                            .unwrap_or_default(),
+                                        quality: lake_minute_quality(
+                                            market_id, source_id, label, row,
+                                        ),
+                                        // TODO(early-close): the chart reader holds no
+                                        // dated calendar, so a lake minute is sessioned on
+                                        // the standard hours — the US closing cross (16:00)
+                                        // is regular, an early-close day's 13:00 cross too,
+                                        // but a 13:01–15:59 row of that day would read as
+                                        // regular (the minute writer's dated close keeps
+                                        // such rows out).
                                         session: session_at(market_id, row.ts_ns, false)
                                             .map(DisplaySession::code),
                                         source: Source::Lake,
+                                        basis: RowBasis::of(market_id, source_id),
                                         complete: true,
                                     },
                                 );
@@ -2061,6 +2197,10 @@ fn read_intraday(
     }
     // The live cache: the minutes the lake does not hold (today's, and every
     // extended session's). A minute the lake holds is the lake's.
+    // TODO(extended-minutes): the extended-session minutes are stored apart
+    // now (the `bars_ext` dataset, a046988d — `stock_data::volume_basis`
+    // `VolumeScope::Extended`); read the PRE/AFTER bars from it instead of
+    // this short-lived cache (the lead's next desk item after this one).
     let (cached, cache_file) = reads.live_minutes(market_id, &inst.symbol);
     let mut live_rows = 0usize;
     for bar in cached {
@@ -2091,15 +2231,19 @@ fn read_intraday(
                     source: NO_SOURCE,
                 },
                 trade_date: b.trade_date.clone(),
-                // US minute volume is not the consolidated tape (the lake's
-                // US minutes are all DEGRADED for the same reason).
+                // The one KIS US minute quality rule: a cache minute carries
+                // no turnover, so it is DEGRADED by it; what its volume
+                // counts is stated in `basis`.
                 quality: if market_id == MarketId::Us {
-                    "DEGRADED".to_string()
+                    kis_minute_quality(b.low, b.high, b.volume, None)
+                        .code()
+                        .to_string()
                 } else {
                     "HEALTHY".to_string()
                 },
                 session: Some(session.code()),
                 source: Source::Live,
+                basis: RowBasis::of(market_id, live_minute_source(market_id, session)),
                 complete: b.complete,
             },
         );
@@ -2115,6 +2259,7 @@ fn read_intraday(
     let mut labels: Vec<String> = Vec::with_capacity(series.len() - from);
     let mut sessions: Vec<Value> = Vec::with_capacity(series.len() - from);
     let mut sources: Vec<&'static str> = Vec::with_capacity(series.len() - from);
+    let mut bases: Vec<&'static str> = Vec::with_capacity(series.len() - from);
     let mut stamps: Vec<i64> = Vec::with_capacity(series.len() - from);
     for m in &series[from..] {
         let local = local_datetime(m.row.ts_ns, tz);
@@ -2122,6 +2267,7 @@ fn read_intraday(
         labels.push(format!("{} {minute}", m.trade_date));
         sessions.push(m.session.map_or(Value::Null, |s| json!(s)));
         sources.push(m.source.code());
+        bases.push(m.basis.code());
         stamps.push(m.row.ts_ns.div_euclid(1_000_000_000));
         let r = &m.row;
         let scale = i64::from(r.scale);
@@ -2165,7 +2311,7 @@ fn read_intraday(
     } else {
         (SourceStatus::Ok, None)
     };
-    let overlays_value = if rows.is_empty() {
+    let mut overlays_value = if rows.is_empty() {
         Value::Null
     } else {
         completed_overlays(
@@ -2183,6 +2329,25 @@ fn read_intraday(
             None,
         )
     };
+    // The volume profile's window (`volume_profile`: the last PROFILE_LOOKBACK
+    // completed bars, as `completed_overlays` keeps them) says what its volume
+    // counts, as the bars do.
+    if let Some(profile) = overlays_value
+        .get_mut("volume_profile")
+        .and_then(Value::as_object_mut)
+    {
+        let kept: Vec<RowBasis> = series
+            .iter()
+            .zip(&complete)
+            .filter_map(|(m, done)| done.then_some(m.basis))
+            .collect();
+        let window = &kept[kept.len().saturating_sub(PROFILE_LOOKBACK)..];
+        profile.insert(
+            "volume_bases".into(),
+            volume_bases_json(window.iter().copied()),
+        );
+    }
+    let volume_bases = volume_bases_json(series[from..].iter().map(|m| m.basis));
     let timeframes = timeframes(&lake, market, cache_file.status == SourceStatus::Ok);
     Ok((
         json!({
@@ -2196,6 +2361,8 @@ fn read_intraday(
             "rows_blank_reason": rows_blank,
             "sessions": sessions,
             "row_sources": sources,
+            "row_volume_basis": bases,
+            "volume_bases": volume_bases,
             "row_ts": stamps,
             "forming_last": forming_last,
             "row_complete": complete[from..],
@@ -2849,8 +3016,105 @@ mod completion_tests {
             quality: "HEALTHY".into(),
             session: Some("REGULAR"),
             source: Source::Live,
+            basis: RowBasis::ExchangePrintsOnly,
             complete,
         }
+    }
+
+    /// A minute's basis is what `stock_data::volume_basis` states for its
+    /// source — a lake row's `source_id`, a live minute's endpoint — and a
+    /// source the table does not name is stated as unstated (every KR
+    /// source, the US day market); a five-minute bar over two bases says so.
+    #[test]
+    fn minute_volume_bases_are_the_stated_ones() {
+        assert_eq!(
+            RowBasis::of(MarketId::Us, Some("kis_overseas_minute")),
+            RowBasis::ExchangePrintsOnly
+        );
+        assert_eq!(
+            RowBasis::of(MarketId::Kr, Some("kis_domestic_minute_history")),
+            RowBasis::Unstated
+        );
+        assert_eq!(
+            RowBasis::of(MarketId::Us, Some("somewhere_else")),
+            RowBasis::Unstated
+        );
+        assert_eq!(RowBasis::of(MarketId::Us, None), RowBasis::Unstated);
+        let live = |market, session| RowBasis::of(market, live_minute_source(market, session));
+        assert_eq!(
+            live(MarketId::Us, DisplaySession::Regular),
+            RowBasis::ExchangePrintsOnly
+        );
+        assert_eq!(
+            live(MarketId::Us, DisplaySession::After),
+            RowBasis::ExchangePrintsOnly
+        );
+        assert_eq!(live(MarketId::Us, DisplaySession::Day), RowBasis::Unstated);
+        assert_eq!(
+            live(MarketId::Kr, DisplaySession::Regular),
+            RowBasis::Unstated
+        );
+        assert_eq!(
+            live(MarketId::Kr, DisplaySession::After),
+            RowBasis::Unstated
+        );
+        assert_eq!(RowBasis::ExchangePrintsOnly.code(), "EXCHANGE_PRINTS_ONLY");
+        assert_eq!(
+            RowBasis::ExchangePrintsOnly.text(),
+            "거래소 체결만(장외 제외)"
+        );
+        let mut mixed: Vec<Minute> = (0..5).map(|i| minute(i, true)).collect();
+        mixed[4].basis = RowBasis::Unstated;
+        assert_eq!(five_minute(mixed.into_iter())[0].basis, RowBasis::Mixed);
+        assert_eq!(
+            volume_bases_json([
+                RowBasis::Unstated,
+                RowBasis::ExchangePrintsOnly,
+                RowBasis::ExchangePrintsOnly
+            ]),
+            json!([
+                {"code": "EXCHANGE_PRINTS_ONLY", "text": "거래소 체결만(장외 제외)"},
+                {"code": "UNSTATED", "text": "거래량 기준 미상(원천별 기준 미등록)"},
+            ])
+        );
+    }
+
+    /// A US minute-history row written under the old blanket `DEGRADED` is
+    /// served at the quality its values give (turnover within the bar =
+    /// `HEALTHY`); a row without turnover stays `DEGRADED`; a KR row and a
+    /// row of an unnamed source keep their label.
+    #[test]
+    fn a_us_kis_minute_quality_is_rederived_from_its_values() {
+        let mut inside = row(0);
+        inside.turnover_raw = inside.close * inside.volume;
+        let us = Some("kis_overseas_minute");
+        assert_eq!(
+            lake_minute_quality(MarketId::Us, us, "DEGRADED".into(), &inside),
+            "HEALTHY"
+        );
+        let mut outside = row(0);
+        outside.turnover_raw = (outside.high + 1) * outside.volume;
+        assert_eq!(
+            lake_minute_quality(MarketId::Us, us, "HEALTHY".into(), &outside),
+            "DEGRADED"
+        );
+        assert_eq!(
+            lake_minute_quality(MarketId::Us, us, "DEGRADED".into(), &row(0)),
+            "DEGRADED"
+        );
+        assert_eq!(
+            lake_minute_quality(
+                MarketId::Kr,
+                Some("kis_domestic_minute_history"),
+                "DEGRADED".into(),
+                &inside
+            ),
+            "DEGRADED"
+        );
+        assert_eq!(
+            lake_minute_quality(MarketId::Us, None, "DEGRADED".into(), &inside),
+            "DEGRADED"
+        );
     }
 
     #[test]

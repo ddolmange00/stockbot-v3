@@ -43,6 +43,38 @@ describe('차트 겹침 · 분봉', () => {
     (raw.data.rows as unknown[][])[0][1] = '9시 5분';
     expect(() => parseChart(raw)).toThrow(ContractError);
   });
+
+  it('분봉 거래량 기준은 서버 코드·글자 그대로 — 옛 서버(키 없음)·일봉은 null, 글자 없는 기준은 거부', () => {
+    const daily = parseChart(chartGolden()).data;
+    expect(daily.volume_bases).toBeNull();
+    expect(daily.row_volume_basis).toBeNull();
+    expect(daily.overlays?.volume_profile?.volume_bases).toBeNull();
+
+    const raw = chartGolden();
+    raw.data.columns = ['trade_date', 'local_time', 'open', 'high', 'low', 'close', 'volume', 'turnover', 'quality'];
+    raw.data.rows = [
+      ['2026-10-02', '15:59', '100', '101', '99', '100.5', 10, null, 'HEALTHY'],
+      ['2026-10-02', '16:00', '100.5', '100.5', '100.5', '100.5', 7981514, null, 'HEALTHY'],
+    ];
+    raw.data.overlays = null;
+    raw.data.row_volume_basis = ['EXCHANGE_PRINTS_ONLY', 'UNSTATED'];
+    raw.data.volume_bases = [
+      { code: 'EXCHANGE_PRINTS_ONLY', text: '거래소 체결만(장외 제외)' },
+      { code: 'UNSTATED', text: '거래량 기준 미상(원천별 기준 미등록)' },
+    ];
+    const env = parseChart(raw).data;
+    expect(env.row_volume_basis).toEqual(['EXCHANGE_PRINTS_ONLY', 'UNSTATED']);
+    expect(env.volume_bases?.map((b) => b.text)).toEqual(['거래소 체결만(장외 제외)', '거래량 기준 미상(원천별 기준 미등록)']);
+    delete raw.data.row_volume_basis;
+    delete raw.data.volume_bases;
+    expect(parseChart(raw).data.volume_bases).toBeNull();
+    raw.data.volume_bases = [{ code: 'EXCHANGE_PRINTS_ONLY' }];
+    expect(() => parseChart(raw)).toThrow(ContractError);
+
+    const profiled = chartGolden();
+    (profiled.data.overlays as { volume_profile: Record<string, unknown> }).volume_profile.volume_bases = [{ code: 'EXCHANGE_PRINTS_ONLY', text: '거래소 체결만(장외 제외)' }];
+    expect(parseChart(profiled).data.overlays?.volume_profile?.volume_bases).toEqual([{ code: 'EXCHANGE_PRINTS_ONLY', text: '거래소 체결만(장외 제외)' }]);
+  });
 });
 
 describe('지표 판정(metric_evaluations.v1)', () => {

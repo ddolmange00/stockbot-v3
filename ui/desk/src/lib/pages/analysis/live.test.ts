@@ -34,6 +34,8 @@ function chart(over: Partial<ChartData> = {}): ChartData {
     sessions: ['REGULAR', 'REGULAR'],
     row_ts: [1000, 1060],
     row_sources: ['LAKE', 'LIVE'],
+    row_volume_basis: null,
+    volume_bases: null,
     forming_last: false,
     rollup_rule: null,
     bar_sessions: null,
@@ -84,6 +86,9 @@ describe('live view', () => {
     const msg = parseLiveMessage(raw);
     expect(msg.quote?.change_pct).toBe(-5.43);
     expect(msg.bars[0]).toMatchObject({ session: 'AFTER', ts: 1790593140, complete: true });
+    // A minute the collector sent without a volume keeps it unknown (never 0).
+    const noVolume = parseLiveMessage({ ...raw, bars: [['2026-09-28', '19:59', '270000', '270000', '269500', '270000', null, 'AFTER', false, 1790593140]] });
+    expect(noVolume.bars[0].volume).toBeNull();
     expect(() => parseLiveMessage({ ...raw, bars: [['x']] })).toThrow();
     expect(() => parseLiveMessage({ ...raw, columns: ['trade_date'] })).toThrow();
   });
@@ -126,7 +131,22 @@ describe('live view', () => {
     const view = withLive(daily, message({ day_bar: { trade_date: '2026-09-28', open: '2', high: '3', low: '1', close: '2', volume: null } }), [], true);
     expect(view.bars.at(-1)).toMatchObject({ date: '2026-09-28', close: '2' });
     expect(view.formingLast).toBe(true);
-    expect(view.formingVolumeUnknown).toBe(true);
+    // The provider gave no day volume: the forming bar's volume stays unknown, not 0.
+    expect(view.bars.at(-1)?.volume).toBeNull();
+    expect(view.bases).toBeNull();
+  });
+
+  it('keeps the volume basis the server stated per row and states none for an appended minute', () => {
+    const data = chart({ row_volume_basis: ['UNSTATED', 'UNSTATED'], volume_bases: [{ code: 'UNSTATED', text: '거래량 기준 미상(원천별 기준 미등록)' }] });
+    // 09:01 (a cache row) is replaced by its newer value and keeps the server's basis; 09:02 is appended — no basis until the server says.
+    const view = withLive(data, message(), [bar(1060, '150'), bar(1120, '102', 'AFTER', false)], true);
+    expect(view.bases).toEqual(['UNSTATED', 'UNSTATED', null]);
+    expect(view.bases).toHaveLength(view.bars.length);
+    // An older server without per-row bases: none are made up.
+    expect(withLive(chart(), message(), [bar(1120, '1')], true).bases).toBeNull();
+    // A forming minute without a volume keeps it unknown.
+    const unknown: LiveBar = { ...bar(1120, '1', 'REGULAR', false), volume: null };
+    expect(withLive(data, message(), [unknown], true).bars.at(-1)?.volume).toBeNull();
   });
 
   it('shades runs of extended sessions only', () => {

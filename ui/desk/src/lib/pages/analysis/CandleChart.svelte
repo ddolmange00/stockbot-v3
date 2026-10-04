@@ -89,7 +89,7 @@
     type UTCTimestamp,
     type WhitespaceData,
   } from 'lightweight-charts';
-  import type { Bar, ChartOverlays } from '../../data/instrument';
+  import type { Bar, ChartOverlays, VolumeBasis } from '../../data/instrument';
   import { SESSION_LABEL, type Session } from '../../data/live';
   import { PERIOD_LABEL, clampWindow, decimals, periodSpan, periodsFor, type Period } from './chart';
   import { PatternLines, SessionBands, VolumeProfile, ZoneBoxes, extendedRuns } from './chartPrimitives';
@@ -113,7 +113,8 @@
     sessions = null,
     times = null,
     formingLast = false,
-    formingVolumeUnknown = false,
+    volumeBases = null,
+    basisNames = null,
     resetKey = null,
     onlevel,
     onmark,
@@ -137,8 +138,10 @@
     timezone?: string | null;
     /** 마지막 봉이 형성 중. */
     formingLast?: boolean;
-    /** 형성 중인 봉의 거래량을 공급자가 주지 않았다(판독줄 "—"). */
-    formingVolumeUnknown?: boolean;
+    /** 봉마다 서버가 밝힌 거래량 기준 코드(분봉) — null = 서버가 밝히지 않은 봉. */
+    volumeBases?: readonly (string | null)[] | null;
+    /** 거래량 기준 코드 → 서버 글자(`ChartData.volume_bases`). */
+    basisNames?: readonly VolumeBasis[] | null;
     /** 이 값이 바뀌면(다른 종목·시간틀) 처음 보기로 — 같으면 확대 범위를 지킨다. 없으면 봉이 바뀔 때마다 처음 보기로. */
     resetKey?: string | null;
     onlevel?: (key: string | null) => void;
@@ -284,7 +287,9 @@
     return point;
   }
 
-  function volumePoint(b: Bar, time: Time, c: ReturnType<typeof colors>): HistogramData<Time> {
+  /** 거래량을 모르는 봉(null)은 막대 없이 자리만 — 0 막대로 그리지 않는다. */
+  function volumePoint(b: Bar, time: Time, c: ReturnType<typeof colors>): HistogramData<Time> | WhitespaceData<Time> {
+    if (b.volume === null) return { time };
     return { time, value: b.volume, color: alpha(Number(b.close) >= Number(b.open) ? c.up : c.down, 0.35) };
   }
 
@@ -766,7 +771,12 @@
 
   const tipLeft = $derived(pointerX > plotW / 2);
   const formingShown = $derived(formingLast && shownIndex === bars.length - 1);
-  const volumeText = $derived(shown ? (formingShown && formingVolumeUnknown ? '—' : vol.format(shown.volume)) : '—');
+  const volumeText = $derived(shown && shown.volume !== null ? vol.format(shown.volume) : '—');
+  /** 보이는 봉의 거래량 기준(서버 글자) — 서버가 그 봉에 밝히지 않았으면 null. */
+  const shownBasis = $derived.by(() => {
+    const code = shownIndex !== null && volumeBases ? (volumeBases[shownIndex] ?? null) : null;
+    return code === null ? null : (basisNames?.find((b) => b.code === code)?.text ?? null);
+  });
 </script>
 
 <div class="chart" class:interactive bind:this={host} data-bars={bars.length}>
@@ -799,6 +809,7 @@
         <span>저가 {priceText(shown.low)}</span>
         <span>종가 {priceText(shown.close)}{#if overlays} <i class:up={(change ?? 0) > 0} class:down={(change ?? 0) < 0}>{pctText(change)}</i>{/if}</span>
         <span>거래량 {volumeText}</span>
+        {#if shownBasis}<span class="basis">{shownBasis}</span>{/if}
         {#if hoverZone}
           <span class="zone">
             {#each [...zoneLines(hoverZone), ...edgeZoneLines(overlays?.edge_stats, hoverZone.zone.id), ...(structureOn ? zoneEvidenceLines(overlays?.structure, hoverZone.zone.id) : [])] as text, k (k)}<span class:zh={k === 0}>{text}</span>{/each}
@@ -933,6 +944,11 @@
   .float i {
     margin-left: 6px;
     font-style: normal;
+  }
+
+  /* 거래량 기준(서버 글자) — 거래량 줄 바로 아래, 한 단계 흐리게. */
+  .float .basis {
+    color: var(--ink3);
   }
 
   /* 존 근거 — 줄을 자르지 않고 접는다(폰 360px 에서도 칸 안에). */
