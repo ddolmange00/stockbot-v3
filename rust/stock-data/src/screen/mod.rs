@@ -11,6 +11,7 @@
 //! | [`engines`] · [`patterns`] | the daily specialists (`specialists/*.py`) through their adapters (`specialists/adapters/*.py`) | `VCP_DETECTED` · `CUP_HANDLE_DETECTED` · `MOMENTUM_52W_BREAKOUT_DETECTED` · `VOLUME_DRYUP_PULLBACK_DETECTED` · `VOLUME_MONEY_SURGE_DETECTED` · `MPL_T*` · … and every engine's `support` / `resistance` |
 //! | [`context`] | `overhead_supply.py` · `markets/kr/signals/limit_up.py` · `flow_signals/close_strength.py` | `OVERHEAD_SUPPLY_*` · `LIMIT_UP_*` · `CLOSE_STRONG` |
 //! | [`confluence`] | `structure/producers/level_confluence.py` · `classify/candidate_type_classifier.py` (+ the scout's level proximity) | `LEVEL_CONFLUENCE_n` · the candidate types |
+//! | [`inputs`] | `signals/enrich/fundamentals.py` · `signals/enrich/flow.py` (+ `sue_pead.py` · `supply_flow.py` · `short_interest.py`) | `FUND_QUALITY_STRONG` · `SUE_EARNINGS_PREMIUM` · `SUPPLY_FOREIGN_INST_STREAK` · `SUPPLY_ACCELERATING` · `SHORT_COVER_CANDIDATE` (the theme tags have no source) |
 //!
 //! Every price comparison of the trend template and state is exact integer
 //! arithmetic on the closes at one scale (the legacy compares float means; the
@@ -24,6 +25,7 @@
 pub mod confluence;
 pub mod context;
 pub mod engines;
+pub mod inputs;
 pub mod patterns;
 pub mod pyf;
 pub mod rs_rating;

@@ -13,12 +13,18 @@
 | ``kr_est`` | KR | ``HHKST668300C0`` 종목추정실적(종목마다) | 스냅샷 — 매일 받아 쌓으면 그날의 추정치 판본 이력이 된다 | 수신 순간 |
 | ``kr_pgm_stk`` | KR | ``FHPPG04650201`` 종목별 프로그램매매 일별(종목마다) | 이력(날짜 행) | 그 날짜 개장 |
 | ``kr_trdvol`` | KR | ``FHKST03010800`` 종목별 일별 매수·매도 체결량(종목마다) | 이력(날짜 행) | 그 날짜 개장 |
+| ``kr_status`` | KR | ``FHKST01010100`` 현재가의 종목상태 다섯 칸(종목마다) — 관리·투자경고/위험·정리매매·거래정지 | 스냅샷 | 수신 순간 |
 | ``us_rank_updown`` · ``us_rank_volsurge`` · ``us_rank_amount`` · ``us_rank_newhl`` · ``us_rank_fluct`` | US | ``HHDFS76290000`` 상승률·하락률 · ``76270000`` 거래량급증 · ``76320010`` 거래대금 · ``76300000`` 신고·신저가 · ``76260000`` 급등락(거래소 NAS·NYS·AMS 마다) | 순위 스냅샷 | 수신 순간 |
 | ``us_ind`` | US | ``HHDFS76370100`` 업종 목록 → ``HHDFS76370000`` 업종별 종목(거래소·업종마다) | 소속 스냅샷 | 수신 순간 |
 
 * 추정실적의 칸: 블록(``output1``~``output4``)마다 — 목록 블록은 ``o<n>_r<행 번호 2자리>_<칸>``, 객체 블록은 ``o<n>_<칸>``.
   행 번호는 응답의 순서다(행의 뜻 = 계정·결산월은 같은 응답의 다른 블록이 말한다 — 같은 순간의 행으로 함께 남아 복원
   가능). 해가 바뀌어 열(``data1``…)의 결산월이 밀리는지는 실호출 전이라 모른다.
+* 종목상태(``kr_status``, `STRATEGY.md` §2 종목 상태 · §5-1 A16): 칸 이름이 2026-06-01 실호출(`tests/unit/test_stock_status.py`
+  005930 응답)로 확인된 다섯 칸만 — ``iscd_stat_cls_code``·``mrkt_warn_cls_code`` = 두 자리 코드를 수로(``"00"`` → 0, 읽는 쪽이
+  두 자리로 되돌린다), ``sltr_yn``·``temp_stop_yn``·``mang_issu_cls_code`` = Y → 1 · N → 0. 빈 칸·모르는 표기 = 빈 칸(MISSING 행 —
+  정상으로 접지 않는다, 사유 남김). 다섯 칸이 하나도 없는 응답 = 스키마 표류(구 `kis_stock_status_provider` 의 가드) → 관측 없음 +
+  사유. 판정(차단 여부)은 Rust `stock_data::kr_status::classify` 가 한다 — 여기는 옮기기만.
 * 이력형은 ``kis_observe`` 와 같은 확정 규칙: 그 날짜 정규장 완료 + 3시간 전에 받은 행은 쓰지 않는다(첫 수신이 서므로).
 * 순위의 순서: ``pos`` = 응답 목록 안의 위치(1부터) — 순위 응답이 말하는 유일한 것을 그대로 남긴다.
 * 업종 소속: ``us_ind__icod`` = 업종 코드(분류 번호, 수가 아니다 — 같은 순간 행으로 소속을 남기는 표기). 코드가 숫자가
@@ -63,6 +69,15 @@ SEPARATOR = "__"
 EST = ("/uapi/domestic-stock/v1/quotations/estimate-perform", "HHKST668300C0")
 PGM_STK = ("/uapi/domestic-stock/v1/quotations/program-trade-by-stock-daily", "FHPPG04650201")
 TRDVOL = ("/uapi/domestic-stock/v1/quotations/inquire-daily-trade-volume", "FHKST03010800")
+STATUS = ("/uapi/domestic-stock/v1/quotations/inquire-price", "FHKST01010100")
+#: ``kr_status`` 의 칸 — (칸, 종류). 코드 = 두 자리 숫자 코드, 플래그 = Y/N.
+STATUS_FIELDS: tuple[tuple[str, str], ...] = (
+    ("iscd_stat_cls_code", "code"),
+    ("mrkt_warn_cls_code", "code"),
+    ("sltr_yn", "flag"),
+    ("temp_stop_yn", "flag"),
+    ("mang_issu_cls_code", "flag"),
+)
 IND_LIST = ("/uapi/overseas-price/v1/quotations/industry-price", "HHDFS76370100")
 IND_MEMBERS = ("/uapi/overseas-price/v1/quotations/industry-theme", "HHDFS76370000")
 US_EXCHANGES = ("NAS", "NYS", "AMS")
@@ -112,7 +127,7 @@ NEWHL_FALLBACKS: tuple[tuple[str, dict[str, str]], ...] = (
     ("g0", {"GUBN2": "0"}),
     ("m0", {"MINX": "0"}),
 )
-KR_SETS = ("kr_est", "kr_pgm_stk", "kr_trdvol")
+KR_SETS = ("kr_est", "kr_pgm_stk", "kr_trdvol", "kr_status")
 US_SETS = (*RANKINGS, "us_ind")
 SETS = (*KR_SETS, *US_SETS)
 SET_MARKET = {**dict.fromkeys(KR_SETS, "KR"), **dict.fromkeys(US_SETS, "US")}
@@ -206,6 +221,8 @@ class SymbolObserver:
         try:
             if name == "kr_est":
                 self._per_symbol(report, symbols, self._estimate)
+            elif name == "kr_status":
+                self._per_symbol(report, symbols, self._status)
             elif name in ("kr_pgm_stk", "kr_trdvol"):
                 end = date.fromisoformat(date_iso)
                 start = end - timedelta(days=self._history * 7 // 5 + 7)
@@ -262,6 +279,22 @@ class SymbolObserver:
             report.observations.append(Observation(symbol, None, received, received, cells))
         else:
             report.skipped.append(f"kr_est: {symbol} 수치 칸 0(추정치 없는 종목)")
+        return True
+
+    def _status(self, report: SetReport, symbol: str) -> bool:
+        body = self._call(report, *STATUS, {"FID_COND_MRKT_DIV_CODE": "J", "FID_INPUT_ISCD": symbol}, symbol)
+        if body is None:
+            return False
+        received = int(self._now_ns())
+        output = body.get("output")
+        book = output[0] if isinstance(output, list) and output else output
+        if not isinstance(book, Mapping) or not any(name in book for name, _ in STATUS_FIELDS):
+            report.skipped.append(f"kr_status: {symbol} 상태 칸이 하나도 없는 응답 — 스키마 표류, 관측 없음")
+            return False
+        cells, odd = status_cells(book)
+        if odd:
+            report.skipped.append(f"kr_status: {symbol} 모르는 표기 {', '.join(odd)} — 빈 칸(MISSING)")
+        report.observations.append(Observation(symbol, None, received, received, cells))
         return True
 
     def _history_rows(
@@ -468,6 +501,24 @@ class SymbolObserver:
             )
 
 
+def status_cells(book: Mapping[str, Any]) -> tuple[dict[str, str], list[str]]:
+    """현재가 응답의 상태 다섯 칸 → 수 표기 칸(빈 칸 = 모름) + 모르는 표기 목록."""
+    cells: dict[str, str] = {}
+    odd: list[str] = []
+    for name, kind in STATUS_FIELDS:
+        text = as_text(book.get(name)).strip().upper()
+        if not text:
+            cells[name] = ""
+        elif kind == "code" and len(text) == 2 and text.isdigit():
+            cells[name] = text
+        elif kind == "flag" and text in ("Y", "N"):
+            cells[name] = "1" if text == "Y" else "0"
+        else:
+            cells[name] = ""
+            odd.append(f"{name}={text}")
+    return cells, odd
+
+
 class _Exhausted(Exception):
     """호출 예산 소진 — 묶음을 거기서 끝낸다(사유는 이미 남겼다)."""
 
@@ -572,12 +623,14 @@ __all__ = [
     "SETS",
     "SET_GROUPS",
     "SET_MARKET",
+    "STATUS_FIELDS",
     "US_SETS",
     "Observation",
     "SetReport",
     "SymbolObserver",
     "expand_sets",
     "feature_rows",
+    "status_cells",
     "us_session_reason",
     "value_cells",
 ]

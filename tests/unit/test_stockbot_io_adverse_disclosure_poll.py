@@ -1,0 +1,208 @@
+"""STRATEGY §7-1 ⑤ 악재공시 폴 300초 — `poll_adverse_disclosures` (offline: `httpx.MockTransport`, the symbol
+master is a swapped `stockcore.symbol_resolve`).
+
+DART rows copy the shape of `list.json` (`corp_code · corp_name · stock_code · corp_cls · report_nm · rcept_no ·
+flr_nm · rcept_dt · rm`, as `providers/kr/dart_index.py` reads it); the targets come from a `hot_demand.v1` document
+in the runner's shape (`C:\\stock\\state\\hot_demand.v1.json`, read 2026-10-04). What is pinned: ① only claims that
+hold or can take risk are targets ② the first poll that sees a filing is its `available_at_ns` (EXACT) and a later
+poll is a re-observation ③ a changed row is the next revision ④ the daily call cap stops before calling ⑤ the key
+never appears in the output.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta, timezone
+from pathlib import Path
+
+import httpx
+import pytest
+import stockcore
+from stockbot_io.jobs import poll_adverse_disclosures as job
+
+KST = timezone(timedelta(hours=9))
+RUN = int(datetime(2026, 10, 6, 10, 0, tzinfo=KST).timestamp()) * 1_000_000_000
+KEY = "dartkey-0123456789abcdef0123456789abcdef"
+KR_IDS = {"005930": "KR-000000335", "000660": "KR-000000044", "035720": "KR-000000700"}
+
+
+@pytest.fixture(autouse=True)
+def resolver(monkeypatch):
+    def resolve(root, market, symbols, *, provider, at_ns, venue=None):
+        return [
+            {"symbol": s, "status": "RESOLVED", "instrument_id": KR_IDS[s]}
+            if s in KR_IDS
+            else {"symbol": s, "status": "UNKNOWN", "instrument_id": None}
+            for s in symbols
+        ]
+
+    monkeypatch.setattr(stockcore, "symbol_resolve", resolve)
+
+
+def hot_demand(path: Path, produced_ns: int) -> Path:
+    doc = {
+        "schema": "hot_demand.v1",
+        "produced_at_ns": produced_ns,
+        "producer": "stock-runtime:24432",
+        "entries": [
+            {"market": "KR", "instrument_id": "005930", "reason": "OPEN_POSITION",
+             "strategy_id": "S04_SWING_BREAKOUT", "requested_at_ns": 1},
+            {"market": "KR", "instrument_id": "000660", "reason": "ENTRY_NEAR_CANDIDATE",
+             "strategy_id": "S04_SWING_BREAKOUT", "requested_at_ns": 1, "priority": 1, "distance_bp": 294},
+            {"market": "KR", "instrument_id": "035720", "reason": "ENTRY_NEAR_CANDIDATE",
+             "strategy_id": "S04_SWING_BREAKOUT", "requested_at_ns": 1, "priority": 2},
+            {"market": "US", "instrument_id": "AAPL", "reason": "OPEN_POSITION",
+             "strategy_id": "S04_SWING_BREAKOUT", "requested_at_ns": 1},
+        ],
+        "unplaced": [],
+    }
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    return path
+
+
+def dart_row(code: str, name: str, report: str, rcept_no: str, rm: str = "유") -> dict:
+    return {"corp_code": "00" + code, "corp_name": name, "stock_code": code, "corp_cls": "Y",
+            "report_nm": report, "rcept_no": rcept_no, "flr_nm": name, "rcept_dt": "20261006", "rm": rm}
+
+
+class Dart:
+    def __init__(self) -> None:
+        self.rows = {
+            "I": [dart_row("005930", "삼성전자", "횡령ㆍ배임혐의발생", "20261006800101"),
+                  dart_row("035720", "카카오", "조회공시요구(현저한시황변동)", "20261006800102"),
+                  dart_row("123456", "타사", "거래정지", "20261006800103")],
+            "B": [dart_row("000660", "SK하이닉스", "주요사항보고서(유상증자결정)", "20261006000201")],
+        }
+        self.calls: list[dict] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        params = dict(request.url.params)
+        self.calls.append(params)
+        assert params["crtfc_key"] == KEY
+        rows = self.rows[params["pblntf_ty"]]
+        if not rows:
+            return httpx.Response(200, json={"status": "013", "message": "조회된 데이타가 없습니다."})
+        return httpx.Response(200, json={"status": "000", "message": "정상", "page_no": 1, "page_count": 100,
+                                         "total_count": len(rows), "total_page": 1, "list": rows})
+
+
+def events(lake: Path) -> list[dict]:
+    out = []
+    root = lake / "events"
+    for p in sorted(root.glob("market=*/source=dart_list_poll/period=*")):
+        out.extend(stockcore.lake_read_rows(str(lake), "events", p.relative_to(root).as_posix())["rows"])
+    return out
+
+
+def argv(tmp: Path, hd: Path, *extra: str) -> list[str]:
+    return ["--market", "KR", "--hot-demand", str(hd), "--lake-root", str(tmp / "lake" / "canonical"),
+            "--symbol-master", str(tmp / "master"), "--state-dir", str(tmp / "state"), "--no-gc", *extra]
+
+
+def test_targets_are_risk_holding_claims(tmp_path: Path) -> None:
+    doc = json.loads(hot_demand(tmp_path / "hd.json", RUN).read_text(encoding="utf-8"))
+    assert job.targets_of([doc], "KR") == ["000660", "005930"]
+    assert job.targets_of([doc], "US") == ["AAPL"]
+    with pytest.raises(ValueError):
+        job.targets_of([{"schema": "other"}], "KR")
+
+
+def test_poll_writes_first_seen_instant_and_reobserves(tmp_path: Path, capsys) -> None:
+    hd = hot_demand(tmp_path / "hd.json", RUN - 10 * 1_000_000_000)
+    dart = Dart()
+    with httpx.Client(transport=httpx.MockTransport(dart)) as client:
+        assert job.main(argv(tmp_path, hd, "--commit"), client=client,
+                        environ={"DART_API_KEY": KEY}, now_ns=lambda: RUN) == 0
+    out = capsys.readouterr().out
+    assert KEY not in out
+    rows = events(tmp_path / "lake" / "canonical")
+    assert sorted(r["source_event_id"] for r in rows) == ["20261006000201", "20261006800101"]
+    first = {r["source_event_id"]: r for r in rows}
+    assert all(r["available_at_ns"] == RUN and r["availability_policy"] == "EXACT" for r in rows)
+    assert first["20261006800101"]["instrument_id"] == "KR-000000335"
+    assert first["20261006800101"]["source_event_kind"] == "I"
+    payload = json.loads(first["20261006800101"]["payload_json"])
+    assert payload["report_nm"] == "횡령ㆍ배임혐의발생" and payload["rcept_dt"] == "20261006"
+    assert [c["pblntf_ty"] for c in dart.calls] == ["I", "B"]
+
+    # Five minutes later: the same rows are re-observations; a changed `rm` is the next revision.
+    later = RUN + 300 * 1_000_000_000
+    dart.rows["B"] = [dart_row("000660", "SK하이닉스", "주요사항보고서(유상증자결정)", "20261006000201", rm="유정")]
+    with httpx.Client(transport=httpx.MockTransport(dart)) as client:
+        assert job.main(argv(tmp_path, hd, "--commit"), client=client,
+                        environ={"DART_API_KEY": KEY}, now_ns=lambda: later) == 0
+    rows = events(tmp_path / "lake" / "canonical")
+    by = {}
+    for r in rows:
+        by.setdefault(r["source_event_id"], []).append(r)
+    assert len(by["20261006800101"]) == 1 and by["20261006800101"][0]["available_at_ns"] == RUN
+    revisions = sorted(by["20261006000201"], key=lambda r: r["revision"])
+    assert [r["revision"] for r in revisions] == [0, 1]
+    assert revisions[1]["available_at_ns"] == later
+
+
+def test_daily_cap_stops_before_calling(tmp_path: Path, capsys) -> None:
+    hd = hot_demand(tmp_path / "hd.json", RUN)
+    dart = Dart()
+    with httpx.Client(transport=httpx.MockTransport(dart)) as client:
+        code = job.main(argv(tmp_path, hd, "--commit", "--daily-cap", "1"), client=client,
+                        environ={"DART_API_KEY": KEY}, now_ns=lambda: RUN)
+    assert code == 2
+    assert len(dart.calls) == 1
+    assert "daily call cap" in capsys.readouterr().out
+    assert events(tmp_path / "lake" / "canonical") == []
+
+
+def test_us_poll_uses_sec_acceptance(tmp_path: Path, monkeypatch) -> None:
+    def resolve(root, market, symbols, *, provider, at_ns, venue=None):
+        return [{"symbol": s, "status": "RESOLVED", "instrument_id": "US-000000015"} for s in symbols]
+
+    monkeypatch.setattr(stockcore, "symbol_resolve", resolve)
+    hd = hot_demand(tmp_path / "hd.json", RUN)
+    run_us = int(datetime(2026, 10, 6, 21, 0, tzinfo=UTC).timestamp()) * 1_000_000_000
+    calls: list[str] = []
+
+    def sec(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        assert request.headers["User-Agent"] == "Test Bot test@example.com"
+        if request.url.path.endswith("company_tickers.json"):
+            return httpx.Response(200, json={"0": {"cik_str": 320193, "ticker": "AAPL", "title": "Apple Inc."}})
+        return httpx.Response(200, json={
+            "cik": "320193", "tickers": ["AAPL"],
+            "filings": {"recent": {
+                "accessionNumber": ["0000320193-26-000101", "0000320193-25-000001"],
+                "filingDate": ["2026-10-06", "2025-01-02"],
+                "acceptanceDateTime": ["2026-10-06T16:05:09.000Z", "2025-01-02T16:00:00.000Z"],
+                "form": ["8-K", "8-K"], "items": ["1.03", "2.02"],
+                "reportDate": ["2026-10-06", "2025-01-02"],
+            }},
+        })
+
+    with httpx.Client(transport=httpx.MockTransport(sec)) as client:
+        code = job.main(
+            ["--market", "US", "--hot-demand", str(hd), "--lake-root", str(tmp_path / "lake" / "canonical"),
+             "--symbol-master", str(tmp_path / "master"), "--state-dir", str(tmp_path / "state"),
+             "--no-gc", "--commit"],
+            client=client, environ={"SEC_USER_AGENT": "Test Bot test@example.com"}, now_ns=lambda: run_us,
+        )
+    assert code == 0
+    root = tmp_path / "lake" / "canonical" / "events"
+    rows = []
+    for p in sorted(root.glob("market=US/source=sec_edgar/period=*")):
+        rows.extend(stockcore.lake_read_rows(str(tmp_path / "lake" / "canonical"), "events",
+                                             p.relative_to(root).as_posix())["rows"])
+    assert [r["source_event_id"] for r in rows] == ["0000320193-26-000101"]  # older than --us-since-days
+    assert rows[0]["available_at_ns"] == int(datetime(2026, 10, 6, 16, 5, 9, tzinfo=UTC)
+                                             .timestamp()) * 1_000_000_000
+    assert rows[0]["source_event_kind"] == "8-K:1.03"
+
+
+def test_no_targets_calls_nothing(tmp_path: Path) -> None:
+    hd = tmp_path / "hd.json"
+    hd.write_text(json.dumps({"schema": "hot_demand.v1", "produced_at_ns": RUN, "producer": "x",
+                              "entries": [], "unplaced": []}), encoding="utf-8")
+    dart = Dart()
+    with httpx.Client(transport=httpx.MockTransport(dart)) as client:
+        assert job.main(argv(tmp_path, hd), client=client, environ={"DART_API_KEY": KEY},
+                        now_ns=lambda: RUN) == 0
+    assert dart.calls == []

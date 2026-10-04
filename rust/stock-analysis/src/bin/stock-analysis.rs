@@ -30,6 +30,13 @@
 //! stock-analysis convert-scores --market KR|US --data-root <data> (observe/company_analysis_scores → analysis_scores)
 //! stock-analysis verify-scores  --market KR|US --data-root <data> (every old score file in the lake; exit 2 if not)
 //!
+//! stock-analysis screen-inputs --market KR|US --data-root <data> [--as-of YYYY-MM-DD]
+//!                        [--families fund,flow,short] [--mode dry-run|commit] [--json <file>]
+//!                        (the screener input tags the runner had no producer for -> features
+//!                        sets scrin_fund / scrin_flow / scrin_short; observe-only, weight 0)
+//! stock-analysis macro-window --market KR|US --data-root <data> [--as-of-ns N] [--mode dry-run|commit]
+//!                        (STRATEGY section 9 macro event window -> MKT:<M> <m>_mkt_macro_event_window)
+//!
 //! `--lake-root <dir>` writes/reads another analysis lake than `<data>/lake/analysis` (a conversion
 //! rehearsal reads the real old files and writes an isolated lake).
 //! ```
@@ -82,6 +89,10 @@ struct Args {
     runtime_states: Vec<PathBuf>,
     /// `tag-edge`: the run's as-of instant (UTC ns; default now).
     as_of_ns: Option<i64>,
+    /// `screen-inputs`: `fund,flow,short` (default all).
+    families: Option<String>,
+    /// `screen-inputs` / `macro-window`: `commit` writes, `dry-run` (default) only counts.
+    mode: String,
 }
 
 impl Args {
@@ -128,6 +139,8 @@ fn parse() -> Option<Args> {
         ledger_root: None,
         runtime_states: Vec::new(),
         as_of_ns: None,
+        families: None,
+        mode: "dry-run".to_string(),
     };
     while let Some(flag) = it.next() {
         let value = it.next()?;
@@ -149,6 +162,10 @@ fn parse() -> Option<Args> {
             "--ledger-root" => args.ledger_root = Some(PathBuf::from(value)),
             "--runtime-state" => args.runtime_states.push(PathBuf::from(value)),
             "--as-of-ns" => args.as_of_ns = Some(value.parse().ok()?),
+            "--families" => args.families = Some(value),
+            "--mode" => {
+                args.mode = matches!(value.as_str(), "commit" | "dry-run").then_some(value)?;
+            }
             _ => return None,
         }
     }
@@ -1103,6 +1120,187 @@ fn stats(args: &Args) -> Result<(), (u8, String)> {
     Ok(())
 }
 
+fn families_of(
+    text: Option<&str>,
+) -> Result<stock_analysis::screen_inputs::Families, (u8, String)> {
+    use stock_analysis::screen_inputs::Families;
+    let Some(text) = text else {
+        return Ok(Families {
+            fund: true,
+            flow: true,
+            short: true,
+        });
+    };
+    let mut f = Families {
+        fund: false,
+        flow: false,
+        short: false,
+    };
+    for part in text.split(',') {
+        match part.trim() {
+            "fund" => f.fund = true,
+            "flow" => f.flow = true,
+            "short" => f.short = true,
+            other => {
+                return Err((
+                    1,
+                    format!("--families: unknown family {other:?} (fund, flow, short)"),
+                ));
+            }
+        }
+    }
+    Ok(f)
+}
+
+fn screen_inputs(args: &Args) -> Result<(), (u8, String)> {
+    use stock_analysis::screen_inputs::{self as si, Clock, Roots};
+    let started = Instant::now();
+    let market = args.market.as_str();
+    let market_id = stock_domain::market::MarketId::from_code(market)
+        .map_err(|e| (1, format!("market: {e}")))?;
+    let as_of = match &args.as_of {
+        Some(text) => Some(stock_analysis::time::parse_date(text).map_err(|e| (1, e.to_string()))?),
+        None => None,
+    };
+    let now = args.as_of_ns.unwrap_or_else(now_ns);
+    let clock = Clock::new(market, as_of, now).map_err(|e| (1, e.to_string()))?;
+    let families = families_of(args.families.as_deref())?;
+    let roots = Roots {
+        analysis: args.lake(),
+        canonical: args.data_root.join(CANONICAL_LAKE),
+        features: args.data_root.join("lake").join("features"),
+        state: args.data_root.join("state"),
+    };
+    let resolve = stock_analysis::adjust_check::master_lookup(
+        &roots.canonical,
+        market_id,
+        &args.symbol_provider,
+    )
+    .map_err(|e| (2, e.to_string()))?;
+    let dry_run = args.mode != "commit";
+    let report = si::run(market, &roots, clock, families, &resolve, dry_run).map_err(|e| {
+        let code = if matches!(e, stock_analysis::AnalysisError::Lake(_)) {
+            3
+        } else {
+            2
+        };
+        (code, e.to_string())
+    })?;
+    log(&format!(
+        "screen-inputs {market} as_of={} cutoff_ns={} mode={} rule={}",
+        date_label(clock.as_of),
+        clock.cutoff_ns,
+        args.mode,
+        si::SCREEN_INPUTS_RULE
+    ));
+    for note in &report.notes {
+        log(&format!("  {note}"));
+    }
+    for (feature, (present, absent)) in &report.decided {
+        log(&format!(
+            "  {feature:<36} present={present} absent={absent}"
+        ));
+    }
+    for (feature, reasons) in &report.unknown {
+        log(&format!("  {feature:<36} unknown={reasons:?}"));
+    }
+    log(&format!(
+        "  unresolved source tickers={}",
+        report.unresolved.len()
+    ));
+    for w in &report.writes {
+        log(&format!(
+            "  {} offered={} added={} reobserved={} conflicts={} generation={:?}",
+            w.partition, w.offered, w.added, w.reobserved, w.conflicts, w.generation
+        ));
+    }
+    if let Some(path) = &args.json_out {
+        let decided: serde_json::Map<String, serde_json::Value> = report
+            .decided
+            .iter()
+            .map(|(k, (p, a))| (k.clone(), serde_json::json!({"present": p, "absent": a})))
+            .collect();
+        let writes: Vec<serde_json::Value> = report
+            .writes
+            .iter()
+            .map(|w| {
+                serde_json::json!({
+                    "partition": w.partition, "offered": w.offered, "added": w.added,
+                    "reobserved": w.reobserved, "conflicts": w.conflicts,
+                    "generation": w.generation,
+                })
+            })
+            .collect();
+        let doc = serde_json::json!({
+            "schema": "screen_inputs_report.v1",
+            "rule": si::SCREEN_INPUTS_RULE,
+            "market": market,
+            "as_of": date_label(clock.as_of),
+            "cutoff_ns": clock.cutoff_ns,
+            "mode": args.mode,
+            "decided": decided,
+            "unknown": report.unknown,
+            "unresolved": report.unresolved,
+            "notes": report.notes,
+            "writes": writes,
+        });
+        let bytes = serde_json::to_vec_pretty(&doc).map_err(|e| (2, e.to_string()))?;
+        std::fs::write(path, bytes).map_err(|e| (2, format!("{}: {e}", path.display())))?;
+    }
+    log(&format!("  done ({:.2}s)", started.elapsed().as_secs_f64()));
+    Ok(())
+}
+
+fn macro_window(args: &Args) -> Result<(), (u8, String)> {
+    use stock_data::macro_window::MacroWindow;
+    let market = stock_domain::market::MarketId::from_code(&args.market)
+        .map_err(|e| (1, format!("market: {e}")))?;
+    let now = args.as_of_ns.unwrap_or_else(now_ns);
+    // The UTC year of `now`, ±1 (a schedule row is filed by its receipt year).
+    let year = chrono::DateTime::from_timestamp(now.div_euclid(1_000_000_000), 0)
+        .map_or(1970, |t| chrono::Datelike::year(&t));
+    let canonical = args.data_root.join(CANONICAL_LAKE);
+    let features = args.data_root.join("lake").join("features");
+    let (state, rows, writes) = stock_analysis::macro_window_feature::run(
+        market,
+        &canonical,
+        &features,
+        now,
+        &[year - 1, year, year + 1],
+        args.mode != "commit",
+    )
+    .map_err(|e| (2, e.to_string()))?;
+    let detail = match &state {
+        MacroWindow::Active { windows } => windows
+            .iter()
+            .map(|w| format!("{}:{}", w.event_kind.code(), w.window_kind.code()))
+            .collect::<Vec<_>>()
+            .join(","),
+        MacroWindow::Inactive => String::new(),
+        MacroWindow::NotReady { uncovered, stale } => format!(
+            "stale={stale} uncovered={}",
+            uncovered
+                .iter()
+                .map(|k| k.code())
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+    };
+    log(&format!(
+        "macro-window {} now_ns={now} schedule_rows={rows} state={} {detail} mode={}",
+        market.code(),
+        state.code(),
+        args.mode
+    ));
+    for w in &writes {
+        log(&format!(
+            "  {} added={} generation={:?}",
+            w.partition, w.added, w.generation
+        ));
+    }
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let Some(args) = parse() else {
         return usage();
@@ -1126,6 +1324,8 @@ fn main() -> ExitCode {
         "verify-scores" => verify_scores(&args),
         "verify-charts" => verify_charts(&args),
         "verify-cache" => verify_cache(&args),
+        "screen-inputs" => screen_inputs(&args),
+        "macro-window" => macro_window(&args),
         _ => return usage(),
     };
     if let Some(peak) = peak_memory_mib() {

@@ -77,6 +77,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--symbols", default=None, help="KR 종목마다 묶음: 쉼표 목록(유니버스 대신)"
     )
+    parser.add_argument(
+        "--hot-demand",
+        action="append",
+        default=[],
+        help="러너 hot_demand.v1.json(반복) — 보유·주문·준비 후보만(장중 kr_status 갱신)",
+    )
     parser.add_argument("--history-sessions", type=int, default=kso.DEFAULT_HISTORY_SESSIONS)
     parser.add_argument("--max-calls", type=int, default=kso.DEFAULT_MAX_CALLS)
     parser.add_argument("--token-cache-dir", required=True)
@@ -181,10 +187,22 @@ def main(
     http_client = client if client is not None else httpx.Client()
     try:
         try:
-            per_symbol = [name for name in sets if name in ("kr_est", "kr_pgm_stk", "kr_trdvol")]
+            per_symbol = [
+                name for name in sets if name in ("kr_est", "kr_pgm_stk", "kr_trdvol", "kr_status")
+            ]
             symbols: list[str] = []
             if per_symbol:
-                if args.symbols:
+                if args.hot_demand:
+                    from .poll_adverse_disclosures import targets_of
+
+                    documents = [json.loads(Path(p).read_text(encoding="utf-8")) for p in args.hot_demand]
+                    symbols = sorted(
+                        set(targets_of(documents, market))
+                        | {s.strip() for s in (args.symbols or "").split(",") if s.strip()}
+                    )
+                    if not symbols:
+                        return emit(EXIT_OK, [], notes=["hot demand: 보유·주문·준비 후보 0 — 부를 종목 없음"])
+                elif args.symbols:
                     symbols = sorted({s.strip() for s in args.symbols.split(",") if s.strip()})
                 elif args.universe:
                     symbols = universe_symbols(
@@ -316,6 +334,7 @@ def _trs_of(set_name: str) -> set[str]:
         "kr_est": {kso.EST[1]},
         "kr_pgm_stk": {kso.PGM_STK[1]},
         "kr_trdvol": {kso.TRDVOL[1]},
+        "kr_status": {kso.STATUS[1]},
         "us_ind": {kso.IND_LIST[1], kso.IND_MEMBERS[1]},
     }[set_name]
 

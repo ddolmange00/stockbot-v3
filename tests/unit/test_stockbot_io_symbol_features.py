@@ -243,3 +243,70 @@ def test_refusals(tmp_path, capsys):
         client=httpx.Client(transport=httpx.MockTransport(Kis())), environ=KIS_ENV,
     )  # fmt: skip
     assert bad_root == job.EXIT_LAKE
+
+
+class StatusKis:
+    """``FHKST01010100`` 현재가 — 005930 은 2026-06-01 실측 응답형태(`test_stock_status.py`), 000660 은 거래정지
+    (양성 표기는 실측된 적 없다 — V2 표의 뜻), 123456 은 상태 칸 없는 응답(스키마 표류), 035720 은 모르는 표기."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict[str, str]]] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/oauth2/tokenP":
+            return httpx.Response(200, json={"access_token": "tok", "expires_in": 86_400})
+        tr = request.headers["tr_id"]
+        params = dict(request.url.params)
+        self.calls.append((tr, params))
+        assert tr == "FHKST01010100" and request.url.path.endswith("/quotations/inquire-price")
+        normal = {"iscd_stat_cls_code": "55", "mrkt_warn_cls_code": "00", "sltr_yn": "N",
+                  "temp_stop_yn": "N", "mang_issu_cls_code": "N", "ssts_yn": "Y",
+                  "short_over_yn": "N", "vi_cls_code": "N", "stck_prpr": "341250"}
+        output = {
+            "005930": normal,
+            "000660": {**normal, "iscd_stat_cls_code": "58", "temp_stop_yn": "Y"},
+            "123456": {"stck_prpr": "1000"},
+            "035720": {**normal, "mang_issu_cls_code": "X", "mrkt_warn_cls_code": ""},
+        }[params["FID_INPUT_ISCD"]]
+        return httpx.Response(200, json={"rt_cd": "0", "output": output})
+
+
+def test_kr_status_snapshot_keeps_codes_and_never_folds_blanks_into_normal(tmp_path, resolver, monkeypatch):
+    monkeypatch.setitem(KR_IDS, "035720", "KR-000000700")
+    monkeypatch.setitem(KR_IDS, "123456", "KR-000000900")
+    handler = StatusKis()
+    assert run(tmp_path, handler, "--set", "kr_status", "--symbols", "005930,000660,123456,035720",
+               "--commit", "--no-gc") == 0  # fmt: skip
+    partition = stockcore.instrument_features_partition("KR", "kr_status", RUN)
+    rows = read(tmp_path, partition)["rows"]
+    got = {(r["instrument_id"], r["feature_id"]): (r["value"], r["quality"]) for r in rows}
+    assert got[("KR-000000335", "kr_status__iscd_stat_cls_code")] == (55.0, "HEALTHY")
+    assert got[("KR-000000335", "kr_status__mrkt_warn_cls_code")] == (0.0, "HEALTHY")
+    assert got[("KR-000000335", "kr_status__temp_stop_yn")] == (0.0, "HEALTHY")
+    assert got[("KR-000000044", "kr_status__iscd_stat_cls_code")] == (58.0, "HEALTHY")
+    assert got[("KR-000000044", "kr_status__temp_stop_yn")] == (1.0, "HEALTHY")
+    # Unknown spelling and a blank code are MISSING rows, not "normal".
+    assert got[("KR-000000700", "kr_status__mang_issu_cls_code")] == (None, "MISSING")
+    assert got[("KR-000000700", "kr_status__mrkt_warn_cls_code")] == (None, "MISSING")
+    # An answer without any status field gives no observation at all.
+    assert not any(i == "KR-000000900" for i, _f in got)
+    assert all(r["ts_ns"] == r["available_at_ns"] == RUN for r in rows)
+    skipped = [line for m in manifests(tmp_path) for line in m["skipped"]]
+    assert any("123456" in line and "스키마 표류" in line for line in skipped)
+    assert any("mang_issu_cls_code=X" in line for line in skipped)
+
+
+def test_kr_status_hot_reads_the_runner_claims(tmp_path, resolver):
+    hd = tmp_path / "hot_demand.v1.json"
+    hd.write_text(json.dumps({"schema": "hot_demand.v1", "produced_at_ns": RUN, "producer": "t", "unplaced": [],
+        "entries": [
+            {"market": "KR", "instrument_id": "005930", "reason": "OPEN_POSITION", "strategy_id": None,
+             "requested_at_ns": 1},
+            {"market": "KR", "instrument_id": "000660", "reason": "ENTRY_NEAR_CANDIDATE", "strategy_id": "S04",
+             "requested_at_ns": 1, "priority": 2},
+        ]}), encoding="utf-8")  # fmt: skip
+    handler = StatusKis()
+    session = ns(datetime(2026, 10, 6, 10, 0, tzinfo=KST))
+    assert run(tmp_path, handler, "--set", "kr_status", "--hot-demand", str(hd), "--allow-market-hours",
+               "--commit", "--no-gc", now=session) == 0  # fmt: skip
+    assert [p["FID_INPUT_ISCD"] for _tr, p in handler.calls] == ["005930"]  # observing candidate: not asked

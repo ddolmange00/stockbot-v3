@@ -1,0 +1,791 @@
+//! The screener input tags the runner reads but nothing produced (audit 2026-10-04
+//! "검색식 입력 태그 7종 생산자 없음"), as observe-only instrument-scope features
+//! (`lake/features/features/market=<M>/scope=INSTRUMENT/set=<set>`, `plan/DAT.md`
+//! DAT-24). The rules are the legacy producers' ([`stock_data::screen::inputs`]); this
+//! module only chooses what was knowable and writes the answer.
+//!
+//! | set | feature (`<set>__<name>`) | kind | from |
+//! |---|---|---|---|
+//! | `scrin_fund` | `fund_quality_strong` (1/0) · `piotroski_f_score` · `piotroski_coverage` | QTY | analysis lake `fundamental_periods` (KR DART · US SEC), [`crate::piotroski`] |
+//! | `scrin_fund` | `sue_premium` (1/0) · `sue_value` (STAT) · `eps_points` | QTY/STAT | same periods' annual EPS, consecutive fiscal years, newest five |
+//! | `scrin_flow` (KR) | `supply_streak` (1/0) · `supply_accel` (1/0) · `combined_streak` · `flows_age_days` | QTY | `state/acc_inputs/KR/*.acc_inputs.v1.json` `flows` (KIS `FHPTJ04160001`, net **quantity**) |
+//! | `scrin_short` (KR) | `short_cover` (1/0) · `short_rel_change` (STAT) | QTY/STAT | `state/krx_supply_short/short_balance/KR_short_balance_<D>.json` (KRX MDC 순보유잔고 CSV inbox, ratio %) |
+//! | `scrin_short` (US) | `short_cover_finra` (1/0) · `short_rel_change_finra` (STAT) — **DEGRADED** | QTY/STAT | features `us_shint` (FINRA semi-monthly short interest, shares) |
+//!
+//! A tag value is `1` (the screen's `Present`) or `0` (`Absent`, decided on enough
+//! data); a row with quality `MISSING` and no value is `Unknown` — the producer looked
+//! and could not decide (the reason is counted in the run report, not in the row).
+//! No row at all = the producer had no input for the instrument (also `Unknown`).
+//!
+//! # Clocks
+//!
+//! `ts_ns` = the run's knowledge cutoff (the run instant for today's market date, the
+//! last nanosecond of `--as-of` for a research run), `available_at_ns` = the run
+//! instant. Inputs are read as of the cutoff on both clocks the sources state:
+//! periods filed by the as-of date **and** ingested by the cutoff; the newest
+//! `acc_inputs` document produced by the cutoff; balance files published by the as-of
+//! date and imported by the cutoff; `us_shint` rows available by the cutoff.
+//!
+//! # Definitions kept, and the two that differ
+//!
+//! * Supply streaks read net **quantities** (the `acc_inputs` source); the legacy
+//!   provider read net **amounts**. The streak is sign-only (identical); the
+//!   acceleration compares the latest day with the streak's mean in the same unit
+//!   (the legacy calls the unit harmless — a price move inside the streak can tip it).
+//! * `short_cover_finra` runs the KRX rule over FINRA's semi-monthly reports: five
+//!   **reports** back (≈ ten weeks, not five sessions), shares (not a ratio of listed
+//!   shares), and a 35-day staleness limit (a report is published ≈ a week after its
+//!   settlement date). A window with a reported split is `MISSING`. It is a separate
+//!   feature with quality `DEGRADED` so no reader takes it for the KR tag's meaning;
+//!   using it as `SHORT_COVER_CANDIDATE` for the US is an owner decision.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+
+use arrow::array::RecordBatch;
+use serde::Deserialize;
+use stock_data::screen::inputs::{
+    self as kernel, BalanceDay, FlowDay, SueParams, TagState, TagVerdict,
+};
+use stock_domain::feature_rows::feature_rows;
+use stock_domain::lake::{FEATURES_DATASET, instrument_features_segment};
+use stock_domain::market::MarketId;
+
+use crate::compute::{piotroski_inputs, read_periods, select_periods_for, select_periods_limited};
+use crate::error::{Result, invalid};
+use crate::feature_commit::{OwnedFeature, PartitionWrite, commit_features, month_of};
+use crate::ingest::read_committed;
+use crate::piotroski;
+use crate::staging::PeriodRow;
+use crate::time::{date_label, date32, day_start_ns, market_tz, session_date};
+
+/// Rule version of this producer (sources, clocks, row layout).
+pub const SCREEN_INPUTS_RULE: &str = "screen-inputs.2026-10-04.1";
+/// Writer identity.
+pub const WRITER_ID: &str = "stock_analysis.screen_inputs";
+/// Fundamentals set.
+pub const SET_FUND: &str = "scrin_fund";
+/// Investor-flow set (KR).
+pub const SET_FLOW: &str = "scrin_flow";
+/// Short-balance set.
+pub const SET_SHORT: &str = "scrin_short";
+/// Most annual EPS points the SUE reads ("동일분기 5개년 EPS", `sue_pead.py`).
+pub const SUE_MAX_POINTS: usize = 5;
+/// Newest balance publications read (≥ lookback + 1 with holiday room).
+pub const SHORT_FILES: usize = 20;
+/// `short_cover_finra` staleness limit, calendar days (module doc).
+pub const FINRA_MAX_STALE_DAYS: i32 = 35;
+/// Months of `us_shint` read back from the cutoff (five semi-monthly reports + room).
+pub const FINRA_MONTHS: i32 = 6;
+
+/// The run's clocks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Clock {
+    /// Market-local date the tags are for.
+    pub as_of: i32,
+    /// Knowledge cutoff (UTC ns) — the rows' `ts_ns`.
+    pub cutoff_ns: i64,
+    /// The run instant — the rows' `available_at_ns`.
+    pub now_ns: i64,
+}
+
+impl Clock {
+    /// Today's market date at `now_ns`, or the end of `as_of` (which must have ended).
+    ///
+    /// # Errors
+    ///
+    /// An as-of date not yet over in the market, or an unknown market.
+    pub fn new(market: &str, as_of: Option<i32>, now_ns: i64) -> Result<Clock> {
+        let tz = market_tz(market)?;
+        let today = session_date(tz, now_ns)
+            .map(date32)
+            .ok_or_else(|| invalid("now is not an instant"))?;
+        match as_of {
+            None => Ok(Clock {
+                as_of: today,
+                cutoff_ns: now_ns,
+                now_ns,
+            }),
+            Some(day) if day == today => Ok(Clock {
+                as_of: day,
+                cutoff_ns: now_ns,
+                now_ns,
+            }),
+            Some(day) if day < today => {
+                let end =
+                    day_start_ns(tz, day + 1).ok_or_else(|| invalid("as-of out of range"))? - 1;
+                Ok(Clock {
+                    as_of: day,
+                    cutoff_ns: end,
+                    now_ns,
+                })
+            }
+            Some(day) => Err(invalid(format!(
+                "--as-of {} is after the market date {} — a tag cannot describe a day not yet known",
+                date_label(day),
+                date_label(today)
+            ))),
+        }
+    }
+}
+
+/// Per feature: decided present / absent / unknown by reason; plus inputs skipped.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Report {
+    /// `feature → (present, absent)`.
+    pub decided: BTreeMap<String, (usize, usize)>,
+    /// `feature → reason → count`.
+    pub unknown: BTreeMap<String, BTreeMap<String, usize>>,
+    /// Source tickers the symbol master did not resolve at the cutoff.
+    pub unresolved: BTreeSet<String>,
+    /// What an input said about itself (file chosen, nothing found, …).
+    pub notes: Vec<String>,
+    /// The partition writes.
+    pub writes: Vec<PartitionWrite>,
+}
+
+impl Report {
+    fn count(&mut self, feature: &str, verdict: TagVerdict) {
+        match verdict.state {
+            TagState::Present => self.decided.entry(feature.into()).or_default().0 += 1,
+            TagState::Absent => self.decided.entry(feature.into()).or_default().1 += 1,
+            TagState::Unknown => {
+                *self
+                    .unknown
+                    .entry(feature.into())
+                    .or_default()
+                    .entry(verdict.reason.unwrap_or("UNKNOWN").into())
+                    .or_default() += 1;
+            }
+        }
+    }
+}
+
+/// Rows of one instrument for one set.
+struct Emit<'a> {
+    id: &'a str,
+    set: &'static str,
+    clock: Clock,
+    quality: &'static str,
+    rows: &'a mut Vec<OwnedFeature>,
+}
+
+impl Emit<'_> {
+    fn fid(&self, name: &str) -> String {
+        format!("{}__{name}", self.set)
+    }
+
+    fn tag(&mut self, report: &mut Report, name: &str, verdict: TagVerdict) {
+        report.count(&format!("{}__{name}", self.set), verdict);
+        let fid = self.fid(name);
+        self.rows.push(match verdict.state {
+            TagState::Present | TagState::Absent => OwnedFeature::qty(
+                self.id,
+                self.clock.cutoff_ns,
+                fid,
+                i64::from(verdict.state == TagState::Present),
+                self.clock.now_ns,
+                self.quality,
+            ),
+            TagState::Unknown => {
+                OwnedFeature::missing(self.id, self.clock.cutoff_ns, fid, "QTY", self.clock.now_ns)
+            }
+        });
+    }
+
+    fn qty(&mut self, name: &str, value: i64) {
+        let fid = self.fid(name);
+        self.rows.push(OwnedFeature::qty(
+            self.id,
+            self.clock.cutoff_ns,
+            fid,
+            value,
+            self.clock.now_ns,
+            self.quality,
+        ));
+    }
+
+    fn stat(&mut self, name: &str, value: Option<f64>) {
+        let fid = self.fid(name);
+        self.rows.push(match value.filter(|v| v.is_finite()) {
+            Some(v) => OwnedFeature::stat(
+                self.id,
+                self.clock.cutoff_ns,
+                fid,
+                v,
+                self.clock.now_ns,
+                self.quality,
+            ),
+            None => OwnedFeature::missing(
+                self.id,
+                self.clock.cutoff_ns,
+                fid,
+                "STAT",
+                self.clock.now_ns,
+            ),
+        });
+    }
+}
+
+// ── fundamentals ────────────────────────────────────────────────────────────
+
+/// Annual EPS newest first: consecutive fiscal years, one currency, at most
+/// [`SUE_MAX_POINTS`] (the legacy `eps_series_annual` stops at the first gap).
+pub fn eps_series(annual_newest_first: &[&PeriodRow]) -> Vec<f64> {
+    let mut out: Vec<f64> = Vec::new();
+    let mut last: Option<(i32, &str)> = None;
+    for row in annual_newest_first {
+        let Some(eps) = row.number("eps").filter(|v| v.is_finite()) else {
+            break;
+        };
+        if let Some((year, currency)) = last
+            && (year - row.fiscal_year != 1 || currency != row.currency)
+        {
+            break;
+        }
+        out.push(eps);
+        last = Some((row.fiscal_year, row.currency.as_str()));
+        if out.len() == SUE_MAX_POINTS {
+            break;
+        }
+    }
+    out
+}
+
+/// The `scrin_fund` rows of every instrument with a period knowable at `clock`.
+pub fn fund_rows(
+    periods: &[PeriodRow],
+    clock: Clock,
+    resolve: &dyn Fn(&str, i64) -> Option<String>,
+    report: &mut Report,
+) -> Vec<OwnedFeature> {
+    let mut by_instrument: BTreeMap<&str, Vec<&PeriodRow>> = BTreeMap::new();
+    for row in periods
+        .iter()
+        .filter(|r| r.ingested_at_ns <= clock.cutoff_ns)
+    {
+        by_instrument
+            .entry(row.instrument_id.as_str())
+            .or_default()
+            .push(row);
+    }
+    let mut rows = Vec::new();
+    for (ticker, own) in by_instrument {
+        let selected = select_periods_for(&own, clock.as_of);
+        if selected.is_empty() {
+            continue;
+        }
+        let Some(id) = resolve(ticker, clock.cutoff_ns) else {
+            report.unresolved.insert(ticker.to_string());
+            continue;
+        };
+        let mut annual: Vec<&PeriodRow> = selected
+            .iter()
+            .filter(|r| r.period_type == "ANNUAL")
+            .copied()
+            .collect();
+        annual.sort_by_key(|r| std::cmp::Reverse(r.fiscal_year));
+        let quality = if annual.iter().any(|r| r.quality != "HEALTHY") {
+            "DEGRADED"
+        } else {
+            "HEALTHY"
+        };
+        let mut emit = Emit {
+            id: &id,
+            set: SET_FUND,
+            clock,
+            quality,
+            rows: &mut rows,
+        };
+        let score = piotroski::score(&piotroski_inputs(&annual)).ok();
+        emit.tag(
+            report,
+            "fund_quality_strong",
+            kernel::fund_quality_strong(score.as_ref().map(|s| (s.f_score, s.coverage))),
+        );
+        if let Some(s) = &score {
+            emit.qty("piotroski_f_score", i64::from(s.f_score));
+            emit.qty("piotroski_coverage", i64::from(s.coverage));
+        }
+        // The analysis keeps three annual periods; the SUE reads up to five (same PIT rule).
+        let mut eps_annual: Vec<&PeriodRow> =
+            select_periods_limited(&own, clock.as_of, SUE_MAX_POINTS, 0);
+        eps_annual.sort_by_key(|r| std::cmp::Reverse(r.fiscal_year));
+        let eps = eps_series(&eps_annual);
+        let sue = kernel::compute_sue(&eps, &SueParams::default());
+        emit.tag(report, "sue_premium", kernel::sue_premium(sue.as_ref()));
+        emit.qty("eps_points", i64::try_from(eps.len()).unwrap_or(0));
+        if let Some(value) = sue.as_ref().and_then(|s| s.value) {
+            emit.stat("sue_value", Some(value));
+        }
+    }
+    rows
+}
+
+// ── investor flows (KR) ─────────────────────────────────────────────────────
+
+#[derive(Deserialize)]
+struct AccDoc {
+    schema: String,
+    market: String,
+    produced_at_ns: i64,
+    instruments: HashMap<String, AccInstrument>,
+}
+
+#[derive(Deserialize)]
+struct AccInstrument {
+    flows: Option<AccFlows>,
+}
+
+#[derive(Deserialize)]
+struct AccFlows {
+    status: String,
+    quality: Option<String>,
+    records: Option<Vec<FlowRecord>>,
+}
+
+#[derive(Deserialize)]
+struct FlowRecord {
+    date: String,
+    foreign: Option<f64>,
+    institution: Option<f64>,
+}
+
+/// The newest `<date>.<produced_ns>.acc_inputs.v1.json` in `dir` produced by `cutoff_ns`.
+pub fn pick_acc_inputs(dir: &Path, cutoff_ns: i64) -> Result<Option<(PathBuf, i64)>> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let mut best: Option<(PathBuf, i64)> = None;
+    for entry in entries {
+        let path = entry?.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let Some(stem) = name.strip_suffix(".acc_inputs.v1.json") else {
+            continue;
+        };
+        let Some(ns) = stem.split('.').nth(1).and_then(|s| s.parse::<i64>().ok()) else {
+            continue;
+        };
+        if ns <= cutoff_ns && best.as_ref().is_none_or(|(_, b)| ns > *b) {
+            best = Some((path, ns));
+        }
+    }
+    Ok(best)
+}
+
+fn iso_day(text: &str) -> Option<i32> {
+    crate::time::parse_date(text).ok()
+}
+
+/// The `scrin_flow` rows from one `acc_inputs.v1` KR document.
+///
+/// # Errors
+///
+/// A document that is not `acc_inputs.v1` for KR, or not produced by the cutoff.
+pub fn flow_rows(
+    doc_json: &[u8],
+    clock: Clock,
+    resolve: &dyn Fn(&str, i64) -> Option<String>,
+    report: &mut Report,
+) -> Result<Vec<OwnedFeature>> {
+    let doc: AccDoc =
+        serde_json::from_slice(doc_json).map_err(|e| invalid(format!("acc_inputs: {e}")))?;
+    if doc.schema != "acc_inputs.v1" || doc.market != "KR" {
+        return Err(invalid(format!(
+            "acc_inputs: schema {:?} market {:?} — expected acc_inputs.v1 KR",
+            doc.schema, doc.market
+        )));
+    }
+    if doc.produced_at_ns > clock.cutoff_ns {
+        return Err(invalid("acc_inputs: produced after the cutoff"));
+    }
+    let mut rows = Vec::new();
+    let mut tickers: Vec<&String> = doc.instruments.keys().collect();
+    tickers.sort();
+    for ticker in tickers {
+        let Some(flows) = &doc.instruments[ticker].flows else {
+            continue;
+        };
+        let Some(id) = resolve(ticker, clock.cutoff_ns) else {
+            report.unresolved.insert(ticker.clone());
+            continue;
+        };
+        let quality = match flows.quality.as_deref() {
+            Some("HEALTHY") | None => "HEALTHY",
+            _ => "DEGRADED",
+        };
+        let mut emit = Emit {
+            id: &id,
+            set: SET_FLOW,
+            clock,
+            quality,
+            rows: &mut rows,
+        };
+        // Rows on or before the as-of date; the continuous tail after any blank day
+        // (a blank is never read as zero — it would cut or join a streak falsely).
+        let mut days: Vec<FlowDay> = Vec::new();
+        if flows.status == "PRESENT" {
+            for record in flows.records.as_deref().unwrap_or(&[]) {
+                let Some(date) = iso_day(&record.date).filter(|d| *d <= clock.as_of) else {
+                    continue;
+                };
+                match (record.foreign, record.institution) {
+                    (Some(f), Some(i)) if f.is_finite() && i.is_finite() => days.push(FlowDay {
+                        date,
+                        foreign: f,
+                        institution: i,
+                    }),
+                    _ => days.clear(),
+                }
+            }
+            days.sort_by_key(|d| d.date);
+            days.dedup_by_key(|d| d.date);
+        }
+        let signal = kernel::supply_signal(&days, kernel::SUPPLY_MIN_STREAK);
+        let (streak, accel) = kernel::supply_tags(&signal, clock.as_of);
+        emit.tag(report, "supply_streak", streak);
+        emit.tag(report, "supply_accel", accel);
+        if let Some(as_of) = signal.data_as_of {
+            emit.qty(
+                "combined_streak",
+                i64::try_from(signal.combined_streak).unwrap_or(0),
+            );
+            emit.qty("flows_age_days", i64::from(clock.as_of - as_of));
+        }
+    }
+    Ok(rows)
+}
+
+// ── short balance (KR) ──────────────────────────────────────────────────────
+
+#[derive(Deserialize)]
+struct BalanceFile {
+    published_for: String,
+    imported_at_utc: String,
+    bars: HashMap<String, Vec<BalanceRecord>>,
+}
+
+#[derive(Deserialize)]
+struct BalanceRecord {
+    date: String,
+    short_ratio_pct: Option<f64>,
+}
+
+fn yyyymmdd(text: &str) -> Option<i32> {
+    if text.len() != 8 || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    iso_day(&format!("{}-{}-{}", &text[..4], &text[4..6], &text[6..]))
+}
+
+fn utc_ns(text: &str) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(text)
+        .ok()
+        .and_then(|t| t.timestamp_nanos_opt())
+}
+
+/// The `scrin_short` KR rows from the balance ledger directory.
+///
+/// # Errors
+///
+/// An unreadable or malformed balance file (named).
+pub fn kr_short_rows(
+    dir: &Path,
+    clock: Clock,
+    resolve: &dyn Fn(&str, i64) -> Option<String>,
+    report: &mut Report,
+) -> Result<Vec<OwnedFeature>> {
+    let mut files: Vec<(i32, PathBuf)> = Vec::new();
+    match std::fs::read_dir(dir) {
+        Ok(entries) => {
+            for entry in entries {
+                let path = entry?.path();
+                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                if let Some(day) = name
+                    .strip_prefix("KR_short_balance_")
+                    .and_then(|s| s.strip_suffix(".json"))
+                    .and_then(yyyymmdd)
+                    && day <= clock.as_of
+                {
+                    files.push((day, path));
+                }
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    files.sort();
+    let skip = files.len().saturating_sub(SHORT_FILES);
+    let mut series: BTreeMap<String, BTreeMap<i32, f64>> = BTreeMap::new();
+    let mut read = 0usize;
+    for (_, path) in &files[skip..] {
+        let bytes = std::fs::read(path)?;
+        let file: BalanceFile = serde_json::from_slice(&bytes)
+            .map_err(|e| invalid(format!("{}: {e}", path.display())))?;
+        let imported = utc_ns(&file.imported_at_utc)
+            .ok_or_else(|| invalid(format!("{}: imported_at_utc unreadable", path.display())))?;
+        let published = yyyymmdd(&file.published_for);
+        if imported > clock.cutoff_ns || published.is_none_or(|d| d > clock.as_of) {
+            continue;
+        }
+        read += 1;
+        for (ticker, records) in file.bars {
+            let entry = series.entry(ticker).or_default();
+            for record in records {
+                if let (Some(day), Some(ratio)) = (yyyymmdd(&record.date), record.short_ratio_pct)
+                    && day <= clock.as_of
+                {
+                    entry.entry(day).or_insert(ratio);
+                }
+            }
+        }
+    }
+    report.notes.push(format!(
+        "kr short balance: {read} publication file(s) read of {} on or before the as-of date",
+        files.len()
+    ));
+    let mut rows = Vec::new();
+    for (ticker, by_day) in series {
+        let Some(id) = resolve(&ticker, clock.cutoff_ns) else {
+            report.unresolved.insert(ticker);
+            continue;
+        };
+        let days: Vec<BalanceDay> = by_day
+            .into_iter()
+            .map(|(date, level)| BalanceDay { date, level })
+            .collect();
+        let signal = kernel::short_signal(&days, kernel::SHORT_LOOKBACK);
+        let mut emit = Emit {
+            id: &id,
+            set: SET_SHORT,
+            clock,
+            quality: "HEALTHY",
+            rows: &mut rows,
+        };
+        let verdict = kernel::short_cover(&signal, clock.as_of);
+        emit.tag(report, "short_cover", verdict);
+        if verdict.state != TagState::Unknown {
+            emit.stat("short_rel_change", signal.rel_change);
+        }
+    }
+    Ok(rows)
+}
+
+// ── short interest (US, FINRA) ──────────────────────────────────────────────
+
+/// Committed `us_shint` rows of the months the variant reads.
+fn read_us_shint(features_root: &Path, clock: Clock) -> Result<Vec<RecordBatch>> {
+    let mut out = Vec::new();
+    let tz = market_tz("US")?;
+    let first = clock.as_of - FINRA_MONTHS * 31;
+    let mut months: BTreeSet<String> = BTreeSet::new();
+    let mut day = first;
+    while day <= clock.as_of + 1 {
+        if let Some(ns) = day_start_ns(tz, day) {
+            months.insert(month_of(ns)?);
+        }
+        day += 1;
+    }
+    for month in months {
+        let partition = instrument_features_segment(MarketId::Us, "us_shint", &month);
+        if let Some((_, batches)) = read_committed(features_root, FEATURES_DATASET, &partition)? {
+            out.extend(batches);
+        }
+    }
+    Ok(out)
+}
+
+/// The `scrin_short` US rows (the FINRA variant — module doc).
+///
+/// # Errors
+///
+/// An unreadable `us_shint` partition.
+pub fn us_short_rows(
+    features_root: &Path,
+    clock: Clock,
+    report: &mut Report,
+) -> Result<Vec<OwnedFeature>> {
+    let batches = read_us_shint(features_root, clock)?;
+    let rows_in = feature_rows(&batches).map_err(|e| invalid(format!("us_shint: {e}")))?;
+    let tz = market_tz("US")?;
+    // instrument → settlement day → (position, split flag)
+    let mut series: BTreeMap<&str, BTreeMap<i32, (Option<f64>, bool)>> = BTreeMap::new();
+    for row in &rows_in {
+        if row.available_at_ns > clock.cutoff_ns || row.ts_ns > clock.cutoff_ns {
+            continue;
+        }
+        let Some(day) = session_date(tz, row.ts_ns).map(date32) else {
+            continue;
+        };
+        let slot = series
+            .entry(row.instrument_id)
+            .or_default()
+            .entry(day)
+            .or_insert((None, false));
+        match row.feature_id {
+            "us_shint__short_position" => {
+                if let (Some(raw), Some(scale)) = (row.value_raw, row.value_scale) {
+                    slot.0 = Some(raw as f64 / 10f64.powi(i32::from(scale)));
+                }
+            }
+            "us_shint__stock_split" => slot.1 |= row.value.is_some_and(|v| v != 0.0),
+            _ => {}
+        }
+    }
+    let mut rows = Vec::new();
+    for (id, by_day) in series {
+        let days: Vec<(i32, Option<f64>, bool)> =
+            by_day.into_iter().map(|(d, (p, s))| (d, p, s)).collect();
+        let positions: Vec<BalanceDay> = days
+            .iter()
+            .filter_map(|(date, p, _)| p.map(|level| BalanceDay { date: *date, level }))
+            .collect();
+        if positions.is_empty() {
+            continue;
+        }
+        let window_start =
+            positions[positions.len().saturating_sub(1 + kernel::SHORT_LOOKBACK)].date;
+        let split = days.iter().any(|(d, _, s)| *s && *d >= window_start);
+        let signal = kernel::short_signal(&positions, kernel::SHORT_LOOKBACK);
+        let verdict = if split {
+            TagVerdict::unknown("FINRA_SPLIT_IN_WINDOW")
+        } else if signal
+            .data_as_of
+            .is_some_and(|d| clock.as_of - d > FINRA_MAX_STALE_DAYS)
+        {
+            TagVerdict::unknown(kernel::reasons::BALANCE_STALE)
+        } else if signal.rel_change.is_none() {
+            TagVerdict::unknown(kernel::reasons::BALANCE_SHORT)
+        } else {
+            TagVerdict::decided(signal.cover_meets)
+        };
+        let mut emit = Emit {
+            id,
+            set: SET_SHORT,
+            clock,
+            quality: "DEGRADED",
+            rows: &mut rows,
+        };
+        emit.tag(report, "short_cover_finra", verdict);
+        if verdict.state != TagState::Unknown {
+            emit.stat("short_rel_change_finra", signal.rel_change);
+        }
+    }
+    Ok(rows)
+}
+
+// ── run ─────────────────────────────────────────────────────────────────────
+
+/// Where the inputs and the output live.
+#[derive(Clone, Debug)]
+pub struct Roots {
+    /// `<data>/lake/analysis`.
+    pub analysis: PathBuf,
+    /// `<data>/lake/canonical` (symbol master).
+    pub canonical: PathBuf,
+    /// `<data>/lake/features` (reads `us_shint`, writes the sets).
+    pub features: PathBuf,
+    /// `<data>/state`.
+    pub state: PathBuf,
+}
+
+/// Which families to produce.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Families {
+    /// `scrin_fund`.
+    pub fund: bool,
+    /// `scrin_flow` (KR only).
+    pub flow: bool,
+    /// `scrin_short`.
+    pub short: bool,
+}
+
+/// Produces and (unless `dry_run`) commits the sets of `market` at `clock`.
+///
+/// # Errors
+///
+/// An unreadable input or a refused commit.
+pub fn run(
+    market: &str,
+    roots: &Roots,
+    clock: Clock,
+    families: Families,
+    resolve: &dyn Fn(&str, i64) -> Option<String>,
+    dry_run: bool,
+) -> Result<Report> {
+    let market_id = MarketId::from_code(market).map_err(|e| invalid(e.to_string()))?;
+    let mut report = Report::default();
+    let mut rows: Vec<OwnedFeature> = Vec::new();
+    let mut lineage: Vec<String> = vec![
+        format!("rule:{SCREEN_INPUTS_RULE}"),
+        stock_symbol::id_scheme_marker("canonical"),
+        format!(
+            "as-of:{}:cutoff_ns={}",
+            date_label(clock.as_of),
+            clock.cutoff_ns
+        ),
+    ];
+    if families.fund {
+        let periods = read_periods(&roots.analysis, market)?;
+        lineage.push(format!(
+            "input:analysis/fundamental_periods/market={market}"
+        ));
+        rows.extend(fund_rows(&periods, clock, resolve, &mut report));
+    }
+    if families.flow && market_id == MarketId::Kr {
+        let dir = roots.state.join("acc_inputs").join("KR");
+        match pick_acc_inputs(&dir, clock.cutoff_ns)? {
+            Some((path, produced)) => {
+                let bytes = std::fs::read(&path)?;
+                let name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("")
+                    .to_string();
+                report.notes.push(format!("flows: {name}"));
+                lineage.push(format!(
+                    "input:state/acc_inputs/KR/{name}:produced_at_ns={produced}"
+                ));
+                rows.extend(flow_rows(&bytes, clock, resolve, &mut report)?);
+            }
+            None => report.notes.push(format!(
+                "flows: no acc_inputs.v1 document in {} by the cutoff — no rows",
+                dir.display()
+            )),
+        }
+    }
+    if families.short {
+        match market_id {
+            MarketId::Kr => {
+                let dir = roots.state.join("krx_supply_short").join("short_balance");
+                lineage.push("input:state/krx_supply_short/short_balance".to_string());
+                rows.extend(kr_short_rows(&dir, clock, resolve, &mut report)?);
+            }
+            MarketId::Us => {
+                lineage.push("input:features/us_shint".to_string());
+                rows.extend(us_short_rows(&roots.features, clock, &mut report)?);
+            }
+        }
+    }
+    report.writes = commit_features(
+        &roots.features,
+        rows,
+        |row| {
+            let set = stock_domain::lake::feature_set_of(&row.feature_id)
+                .ok_or_else(|| invalid(format!("{} names no set", row.feature_id)))?;
+            Ok(instrument_features_segment(
+                market_id,
+                set,
+                &month_of(row.ts_ns)?,
+            ))
+        },
+        WRITER_ID,
+        &lineage,
+        dry_run,
+    )?;
+    Ok(report)
+}

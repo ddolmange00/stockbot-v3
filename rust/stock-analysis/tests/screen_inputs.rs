@@ -1,0 +1,656 @@
+//! `stock_analysis::screen_inputs` + `feature_commit` + `macro_window_feature`: the screener
+//! input tags and the macro window written as observe-only features, over inputs in the shapes
+//! the real sources write (field names copied from `data/state/acc_inputs/KR/*.acc_inputs.v1.json`,
+//! `data/state/krx_supply_short/short_balance/KR_short_balance_<D>.json`, the analysis lake's
+//! `fundamental_periods` and the FINRA `us_shint` feature rows, read 2026-10-04).
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use stock_analysis::feature_commit::{OwnedFeature, commit_features};
+use stock_analysis::ingest::read_committed;
+use stock_analysis::macro_window_feature;
+use stock_analysis::screen_inputs::{
+    self as si, Clock, Families, Roots, SET_FLOW, SET_FUND, SET_SHORT,
+};
+use stock_analysis::staging::PeriodRow;
+use stock_analysis::time::{day_start_ns, parse_date};
+use stock_data::macro_window::MacroWindow;
+use stock_domain::canonical::{EventRow, events_batch};
+use stock_domain::feature_rows::feature_rows;
+use stock_domain::lake::{instrument_features_segment, market_features_segment};
+use stock_domain::market::MarketId;
+use stock_lake::analysis_schema::PERIOD_NUMBER_COLUMNS;
+use stock_lake::commit::{CommitRequest, commit_partition};
+
+struct Temp(PathBuf);
+impl Temp {
+    fn new(tag: &str) -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "stock-analysis-screen-inputs-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+const HOUR: i64 = 3_600 * 1_000_000_000;
+
+fn kst(date: &str, hour: i64) -> i64 {
+    let tz = chrono_tz::Asia::Seoul;
+    day_start_ns(tz, parse_date(date).unwrap()).unwrap() + hour * HOUR
+}
+
+fn resolve(ticker: &str, _at: i64) -> Option<String> {
+    let map: BTreeMap<&str, &str> = [
+        ("005930", "KR-000000335"),
+        ("000660", "KR-000000044"),
+        ("000020", "KR-000000001"),
+        ("060310", "KR-000000500"),
+    ]
+    .into_iter()
+    .collect();
+    map.get(ticker).map(|s| (*s).to_string())
+}
+
+fn period(
+    ticker: &str,
+    year: i32,
+    available: &str,
+    ingested_ns: i64,
+    numbers: &[(&str, f64)],
+) -> PeriodRow {
+    let mut values = vec![None; PERIOD_NUMBER_COLUMNS.len()];
+    for (name, value) in numbers {
+        let i = PERIOD_NUMBER_COLUMNS
+            .iter()
+            .position(|c| c == name)
+            .unwrap();
+        values[i] = Some(*value);
+    }
+    PeriodRow {
+        instrument_id: ticker.into(),
+        market: "KR".into(),
+        period: format!("{year}FY"),
+        period_type: "ANNUAL".into(),
+        fiscal_year: year,
+        fiscal_quarter: None,
+        statement_scope: "CONSOLIDATED".into(),
+        currency: "KRW".into(),
+        unit: 1,
+        income_basis: Some("ANNUAL".into()),
+        cash_flow_basis: Some("ANNUAL".into()),
+        flow_receipt: None,
+        cash_flow_derivation: None,
+        coverage: 1.0,
+        proxy_fields: Vec::new(),
+        numbers: values,
+        source_id: "opendart_multi_account".into(),
+        source_revision: format!("dartmulti:{year}:11011:CONSOLIDATED"),
+        available_date: Some(parse_date(available).unwrap()),
+        ingested_at_ns: ingested_ns,
+        quality: "HEALTHY".into(),
+        revision: 0,
+    }
+}
+
+/// A strong company (all nine criteria met) with `eps` for 2021..=2025.
+fn strong(ticker: &str, ingested: i64, eps: [f64; 5]) -> Vec<PeriodRow> {
+    (2021..=2025)
+        .map(|year| {
+            let k = f64::from(year - 2020);
+            period(
+                ticker,
+                year,
+                &format!("{}-03-15", year + 1),
+                ingested,
+                &[
+                    ("net_income", 100.0 * k),
+                    ("operating_profit", 150.0 * k),
+                    ("operating_cash_flow", 200.0 * k),
+                    ("roa_pct", 5.0 + k),
+                    ("debt_ratio_pct", 80.0 - k),
+                    ("current_ratio_pct", 150.0 + k),
+                    ("capital_stock", 1000.0),
+                    ("gross_margin_pct", 30.0 + k),
+                    ("revenue", 1000.0 * k * k),
+                    ("total_assets", 10000.0 * k),
+                    ("eps", eps[(year - 2021) as usize]),
+                ],
+            )
+        })
+        .collect()
+}
+
+fn values(
+    rows: &[OwnedFeature],
+    id: &str,
+) -> BTreeMap<String, (Option<i64>, Option<f64>, &'static str)> {
+    rows.iter()
+        .filter(|r| r.instrument_id == id)
+        .map(|r| (r.feature_id.clone(), (r.value_raw, r.value, r.quality)))
+        .collect()
+}
+
+#[test]
+fn fund_tags_are_point_in_time() {
+    let now = kst("2026-10-05", 20);
+    let clock = Clock::new("KR", None, now).unwrap();
+    let mut periods = strong("005930", now - 24 * HOUR, [1.0, 1.3, 1.2, 1.5, 3.0]);
+    // 000660: only one annual period filed by the as-of date — no Piotroski pair.
+    periods.push(period(
+        "000660",
+        2025,
+        "2026-03-10",
+        now - HOUR,
+        &[("net_income", 5.0)],
+    ));
+    periods.push(period(
+        "000660",
+        2024,
+        "2026-10-06",
+        now - HOUR,
+        &[("net_income", 4.0)],
+    ));
+    // 000020: a pair, but ingested after the cutoff — not knowable.
+    periods.extend(strong("000020", now + HOUR, [1.0; 5]));
+    let mut report = si::Report::default();
+    let rows = si::fund_rows(&periods, clock, &resolve, &mut report);
+
+    let a = values(&rows, "KR-000000335");
+    assert_eq!(a["scrin_fund__fund_quality_strong"].0, Some(1));
+    assert_eq!(a["scrin_fund__piotroski_f_score"].0, Some(9));
+    assert_eq!(a["scrin_fund__piotroski_coverage"].0, Some(9));
+    // Five EPS points with spread: 3.0 after ±0.3 moves is a strong premium.
+    assert_eq!(a["scrin_fund__eps_points"].0, Some(5));
+    assert_eq!(a["scrin_fund__sue_premium"].0, Some(1));
+    assert!(a["scrin_fund__sue_value"].1.unwrap() > 1.5);
+
+    let b = values(&rows, "KR-000000044");
+    assert_eq!(
+        b["scrin_fund__fund_quality_strong"],
+        (None, None, "MISSING")
+    );
+    assert_eq!(b["scrin_fund__sue_premium"], (None, None, "MISSING"));
+    assert!(!b.contains_key("scrin_fund__piotroski_f_score"));
+
+    assert!(values(&rows, "KR-000000001").is_empty());
+    assert!(
+        rows.iter()
+            .all(|r| r.ts_ns == now && r.available_at_ns == now)
+    );
+    assert_eq!(
+        report.unknown["scrin_fund__fund_quality_strong"]["PIOTROSKI_NO_SCORE"],
+        1
+    );
+}
+
+fn acc_doc(produced_ns: i64) -> serde_json::Value {
+    let streak: Vec<serde_json::Value> = [
+        ("2026-09-25", -5, 4),
+        ("2026-09-29", 10, 3),
+        ("2026-09-30", 20, 5),
+        ("2026-10-01", 40, 12),
+        ("2026-10-02", 1, 1),
+        ("2026-10-05", 999, 999), // after the as-of date in the stale test
+    ]
+    .iter()
+    .map(|(d, f, i)| json!({"date": d, "foreign": f, "institution": i}))
+    .collect();
+    json!({
+        "as_of_date": "2026-10-02",
+        "as_of_ns": produced_ns - HOUR,
+        "defaults": {"holdings": {"reason": "기관 보유율 원천 없음", "status": "UNSUPPORTED"}},
+        "instruments": {
+            "005930": {
+                "buybacks": {"status": "PRESENT", "records": []},
+                "financials": {"status": "PRESENT", "eps_quarter": {"raw": 240, "scale": 0}},
+                "flows": {"complete_from": "2026-07-02", "complete_through": "2026-10-02",
+                          "quality": "DEGRADED", "records": streak, "status": "PRESENT"}
+            },
+            "000660": {"flows": {"reason": "수급 행 없음", "status": "MISSING"}},
+            "999999": {"flows": {"status": "PRESENT", "quality": "HEALTHY", "records": []}}
+        },
+        "market": "KR",
+        "produced_at_ns": produced_ns,
+        "producer": {"job": "ingest_acc_inputs"},
+        "schema": "acc_inputs.v1",
+        "sources": []
+    })
+}
+
+#[test]
+fn flow_tags_from_acc_inputs() {
+    let now = kst("2026-10-02", 21);
+    let clock = Clock::new("KR", None, now).unwrap();
+    let bytes = serde_json::to_vec(&acc_doc(now - HOUR)).unwrap();
+    let mut report = si::Report::default();
+    let rows = si::flow_rows(&bytes, clock, &resolve, &mut report).unwrap();
+    let a = values(&rows, "KR-000000335");
+    // 09-29..10-02 both positive: streak 4 ≥ 3; latest 2 is below the mean of 23/25/52.
+    assert_eq!(a["scrin_flow__supply_streak"], (Some(1), None, "DEGRADED"));
+    assert_eq!(a["scrin_flow__supply_accel"].0, Some(0));
+    assert_eq!(a["scrin_flow__combined_streak"].0, Some(4));
+    assert_eq!(a["scrin_flow__flows_age_days"].0, Some(0));
+    let b = values(&rows, "KR-000000044");
+    assert_eq!(b["scrin_flow__supply_streak"].2, "MISSING");
+    assert!(report.unresolved.contains("999999"));
+
+    // Eight days later the same document is stale: Unknown, not "no streak".
+    let later = kst("2026-10-10", 21);
+    let stale = Clock::new("KR", None, later).unwrap();
+    let mut report = si::Report::default();
+    let rows = si::flow_rows(&bytes, stale, &resolve, &mut report).unwrap();
+    // On 10-10 the 10-05 row is on or before the as-of date and 5 days old (≤ 6): decided.
+    assert_eq!(
+        values(&rows, "KR-000000335")["scrin_flow__supply_streak"].0,
+        Some(1)
+    );
+    let much_later = Clock::new("KR", None, kst("2026-10-20", 21)).unwrap();
+    let mut report = si::Report::default();
+    let rows = si::flow_rows(&bytes, much_later, &resolve, &mut report).unwrap();
+    assert_eq!(
+        values(&rows, "KR-000000335")["scrin_flow__supply_streak"].2,
+        "MISSING"
+    );
+    assert_eq!(
+        report.unknown["scrin_flow__supply_streak"]["FLOWS_STALE"],
+        1
+    );
+}
+
+#[test]
+fn acc_inputs_choice_is_by_production_instant() {
+    let tmp = Temp::new("pick");
+    let dir = tmp.path();
+    for ns in [100_i64, 300, 200] {
+        std::fs::write(
+            dir.join(format!("2026-10-02.{ns}.acc_inputs.v1.json")),
+            b"{}",
+        )
+        .unwrap();
+    }
+    std::fs::write(dir.join("notes.txt"), b"x").unwrap();
+    let pick = si::pick_acc_inputs(dir, 250).unwrap().unwrap();
+    assert_eq!(pick.1, 200);
+    assert!(si::pick_acc_inputs(dir, 50).unwrap().is_none());
+    assert!(
+        si::pick_acc_inputs(&dir.join("absent"), 50)
+            .unwrap()
+            .is_none()
+    );
+}
+
+fn balance_file(dir: &Path, day: &str, imported: &str, ratio: f64) {
+    let compact = day.replace('-', "");
+    let doc = json!({
+        "version": 1, "published_for": compact, "imported_at_utc": imported,
+        "sources": [{"filename": format!("KOSDAQ_{compact}.csv"), "market": "KOSDAQ", "rows": 1}],
+        "conflicts": [],
+        "bars": {"060310": [{"date": compact, "short_ratio_pct": ratio, "balance_qty": 790540.0,
+                              "listed_shares": 53059040.0, "market": "KOSDAQ"}]}
+    });
+    std::fs::write(
+        dir.join(format!("KR_short_balance_{compact}.json")),
+        serde_json::to_vec(&doc).unwrap(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn kr_short_cover_from_the_inbox_ledger() {
+    let tmp = Temp::new("short");
+    let dir = tmp.path();
+    let days = [
+        "2026-08-26",
+        "2026-08-27",
+        "2026-08-28",
+        "2026-08-31",
+        "2026-09-01",
+        "2026-09-02",
+    ];
+    let ratios = [1.49, 1.40, 1.30, 1.20, 1.10, 1.00];
+    for (d, r) in days.iter().zip(ratios) {
+        balance_file(dir, d, "2026-09-04T18:41:58.798606+00:00", r);
+    }
+    // A file imported after the cutoff is not read.
+    balance_file(dir, "2026-09-03", "2026-09-07T00:00:00+00:00", 0.10);
+    let clock = Clock::new(
+        "KR",
+        Some(parse_date("2026-09-05").unwrap()),
+        kst("2026-10-04", 12),
+    )
+    .unwrap();
+    let mut report = si::Report::default();
+    let rows = si::kr_short_rows(dir, clock, &resolve, &mut report).unwrap();
+    let a = values(&rows, "KR-000000500");
+    // 1.00 vs 1.49: −32.9 % ≥ 30 % drop.
+    assert_eq!(a["scrin_short__short_cover"].0, Some(1));
+    assert!((a["scrin_short__short_rel_change"].1.unwrap() + 0.3288590604).abs() < 1e-9);
+
+    // Today (2026-10-04) the newest publication is 09-03: older than 12 days → Unknown.
+    let today = Clock::new("KR", None, kst("2026-10-04", 12)).unwrap();
+    let mut report = si::Report::default();
+    let rows = si::kr_short_rows(dir, today, &resolve, &mut report).unwrap();
+    assert_eq!(
+        values(&rows, "KR-000000500")["scrin_short__short_cover"].2,
+        "MISSING"
+    );
+    assert_eq!(
+        report.unknown["scrin_short__short_cover"]["SHORT_BALANCE_STALE"],
+        1
+    );
+}
+
+fn shint_rows(id: &str, settlements: &[(&str, i64, f64)], available: i64) -> Vec<OwnedFeature> {
+    let tz = chrono_tz::America::New_York;
+    let mut out = Vec::new();
+    for (day, position, split) in settlements {
+        let ts = day_start_ns(tz, parse_date(day).unwrap()).unwrap();
+        out.push(OwnedFeature::qty(
+            id,
+            ts,
+            "us_shint__short_position".into(),
+            *position,
+            available,
+            "HEALTHY",
+        ));
+        out.push(OwnedFeature::stat(
+            id,
+            ts,
+            "us_shint__stock_split".into(),
+            *split,
+            available,
+            "HEALTHY",
+        ));
+    }
+    out
+}
+
+#[test]
+fn us_short_cover_variant_reads_finra_rows() {
+    let tmp = Temp::new("finra");
+    let features = tmp.path().join("lake").join("features");
+    let now = kst("2026-10-04", 8);
+    let mut rows = shint_rows(
+        "US-000000015",
+        &[
+            ("2026-07-15", 1000, 0.0),
+            ("2026-07-31", 1000, 0.0),
+            ("2026-08-15", 900, 0.0),
+            ("2026-08-29", 900, 0.0),
+            ("2026-09-15", 800, 0.0),
+            ("2026-09-30", 600, 0.0),
+        ],
+        now - 24 * HOUR,
+    );
+    rows.extend(shint_rows(
+        "US-000000020",
+        &[
+            ("2026-08-29", 500, 0.0),
+            ("2026-09-15", 100, 1.0),
+            ("2026-09-30", 100, 0.0),
+        ],
+        now - 24 * HOUR,
+    ));
+    commit_features(
+        &features,
+        rows,
+        |r| {
+            Ok(instrument_features_segment(
+                MarketId::Us,
+                "us_shint",
+                &stock_analysis::feature_commit::month_of(r.ts_ns)?,
+            ))
+        },
+        "test",
+        &[],
+        false,
+    )
+    .unwrap();
+    let clock = Clock::new("US", None, now).unwrap();
+    let mut report = si::Report::default();
+    let out = si::us_short_rows(&features, clock, &mut report).unwrap();
+    let a = values(&out, "US-000000015");
+    assert_eq!(
+        a["scrin_short__short_cover_finra"],
+        (Some(1), None, "DEGRADED")
+    );
+    assert!((a["scrin_short__short_rel_change_finra"].1.unwrap() + 0.4).abs() < 1e-12);
+    let b = values(&out, "US-000000020");
+    assert_eq!(b["scrin_short__short_cover_finra"].2, "MISSING");
+    assert_eq!(
+        report.unknown["scrin_short__short_cover_finra"]["FINRA_SPLIT_IN_WINDOW"],
+        1
+    );
+    // Rows not yet available at the cutoff are not read.
+    let early = Clock::new("US", None, now - 48 * HOUR).unwrap();
+    let mut report = si::Report::default();
+    assert!(
+        si::us_short_rows(&features, early, &mut report)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn run_commits_merges_and_reobserves() {
+    let tmp = Temp::new("run");
+    let data = tmp.path();
+    let now = kst("2026-10-02", 21);
+    let acc = data.join("state").join("acc_inputs").join("KR");
+    std::fs::create_dir_all(&acc).unwrap();
+    std::fs::write(
+        acc.join(format!("2026-10-02.{}.acc_inputs.v1.json", now - HOUR)),
+        serde_json::to_vec(&acc_doc(now - HOUR)).unwrap(),
+    )
+    .unwrap();
+    let roots = Roots {
+        analysis: data.join("lake").join("analysis"),
+        canonical: data.join("lake").join("canonical"),
+        features: data.join("lake").join("features"),
+        state: data.join("state"),
+    };
+    let families = Families {
+        fund: true,
+        flow: true,
+        short: true,
+    };
+    let clock = Clock::new("KR", None, now).unwrap();
+    let dry = si::run("KR", &roots, clock, families, &resolve, true).unwrap();
+    assert!(
+        dry.writes
+            .iter()
+            .all(|w| w.generation.is_none() && w.added > 0)
+    );
+    let first = si::run("KR", &roots, clock, families, &resolve, false).unwrap();
+    let flow = first
+        .writes
+        .iter()
+        .find(|w| w.partition.contains("set=scrin_flow"))
+        .unwrap();
+    assert_eq!(flow.generation, Some(1));
+    // Same instant again: every key is a re-observation, no new generation.
+    let again = si::run("KR", &roots, clock, families, &resolve, false).unwrap();
+    assert!(
+        again
+            .writes
+            .iter()
+            .all(|w| w.added == 0 && w.generation.is_none())
+    );
+    // A later run appends (the committed rows stay).
+    let later = Clock::new("KR", None, now + HOUR).unwrap();
+    let next = si::run("KR", &roots, later, families, &resolve, false).unwrap();
+    let flow = next
+        .writes
+        .iter()
+        .find(|w| w.partition.contains("set=scrin_flow"))
+        .unwrap();
+    assert_eq!(flow.generation, Some(2));
+    let (_, batches) = read_committed(&roots.features, "features", &flow.partition)
+        .unwrap()
+        .unwrap();
+    let rows = feature_rows(&batches).unwrap();
+    assert_eq!(
+        rows.iter()
+            .filter(|r| r.feature_id == "scrin_flow__supply_streak")
+            .count(),
+        4
+    );
+    assert!(rows.iter().all(|r| r.feature_id.starts_with(SET_FLOW)));
+    let _ = (SET_FUND, SET_SHORT);
+}
+
+type Scheduled = (String, String, i64, u32, String);
+
+fn schedule_event(
+    kind: &str,
+    country: &str,
+    at_ns: i64,
+    known_ns: i64,
+    id: &str,
+    rev: u32,
+) -> Scheduled {
+    let payload = serde_json::to_string(&json!({
+        "country": country, "kind": kind, "ledger_event_id": id,
+        "scheduled_at_utc_ns": at_ns, "schedule_source": "BLS",
+    }))
+    .unwrap();
+    (
+        format!("macro_releases:{id}:MACRO_RELEASE_SCHEDULED:{rev}"),
+        payload,
+        known_ns,
+        rev,
+        id.to_string(),
+    )
+}
+
+#[test]
+fn macro_window_feature_from_schedule_events() {
+    let tmp = Temp::new("macro");
+    let canonical = tmp.path().join("lake").join("canonical");
+    let features = tmp.path().join("lake").join("features");
+    let cpi = 1_791_981_000_000_000_000_i64; // 2026-10-14T12:30Z
+    let known = cpi - 48 * HOUR;
+    let far = cpi + 20 * 24 * HOUR;
+    let mut events: Vec<Scheduled> = ["FOMC", "CPI", "NFP", "PPI", "PCE", "GDP"]
+        .iter()
+        .map(|k| schedule_event(k, "US", far, known, &format!("US:X:{k}:far"), 0))
+        .collect();
+    events.push(schedule_event(
+        "CPI",
+        "US",
+        cpi,
+        known,
+        "US:BLS:CPI:2026-10-14",
+        0,
+    ));
+    let digests: Vec<Vec<u8>> = events
+        .iter()
+        .map(|e| Sha256::digest(e.1.as_bytes()).to_vec())
+        .collect();
+    let rows: Vec<EventRow<'_>> = events
+        .iter()
+        .zip(&digests)
+        .map(|(e, d)| EventRow {
+            event_id: &e.0,
+            instrument_id: None,
+            source_id: "macro_releases",
+            source_event_id: &e.4,
+            event_kind: "MACRO_RELEASE_SCHEDULED",
+            source_event_kind: Some("FACT"),
+            occurred_at_ns: None,
+            available_at_ns: Some(e.2),
+            available_date: None,
+            availability_policy: "EXACT",
+            ingested_at_ns: e.2 + HOUR,
+            revision: e.3,
+            supersedes: None,
+            payload_json: &e.1,
+            payload_sha256: d,
+            quality: "HEALTHY",
+        })
+        .collect();
+    let batch = events_batch(&rows).unwrap();
+    commit_partition(&CommitRequest {
+        root: &canonical,
+        dataset: "events",
+        partition: "market=GLOBAL/source=macro_releases/period=2026",
+        batches: &[batch],
+        schema_version: "events.v1",
+        key_columns: &["event_id"],
+        expected_prev: 0,
+        writer_id: "test",
+        source_revisions: &[],
+        heartbeat_rows: None,
+    })
+    .unwrap();
+
+    let (state, n, writes) = macro_window_feature::run(
+        MarketId::Us,
+        &canonical,
+        &features,
+        cpi - 30 * 60 * 1_000_000_000,
+        &[2026],
+        false,
+    )
+    .unwrap();
+    assert_eq!(n, 7);
+    assert_eq!(state.code(), "ACTIVE");
+    let w = &writes[0];
+    assert_eq!(
+        w.partition,
+        market_features_segment(MarketId::Us, "2026-10")
+    );
+    let (_, batches) = read_committed(&features, "features", &w.partition)
+        .unwrap()
+        .unwrap();
+    let rows = feature_rows(&batches).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].instrument_id, "MKT:US");
+    assert_eq!(rows[0].feature_id, "us_mkt_macro_event_window");
+    assert_eq!(rows[0].value_raw, Some(1));
+
+    // Three hours after: inactive (0); KR at the same instant lacks the KR kinds → MISSING.
+    let (state, _, _) = macro_window_feature::run(
+        MarketId::Us,
+        &canonical,
+        &features,
+        cpi + 3 * HOUR,
+        &[2026],
+        false,
+    )
+    .unwrap();
+    assert_eq!(state, MacroWindow::Inactive);
+    let (state, _, writes) = macro_window_feature::run(
+        MarketId::Kr,
+        &canonical,
+        &features,
+        cpi + 3 * HOUR,
+        &[2026],
+        false,
+    )
+    .unwrap();
+    assert_eq!(state.code(), "NOT_READY");
+    let (_, batches) = read_committed(&features, "features", &writes[0].partition)
+        .unwrap()
+        .unwrap();
+    let rows = feature_rows(&batches).unwrap();
+    assert_eq!(rows[0].quality, "MISSING");
+    assert_eq!(rows[0].value_raw, None);
+}

@@ -12,6 +12,8 @@
 | ``kr_est`` | ``--set kr_est`` (HHKST668300C0 종목추정실적, one call per ordinary share ≈ 2,700 · ≈ 7 min) | KR 20:10 KST weekdays — a daily snapshot is the estimate revision history |
 | ``kr_flow`` | ``--set kr_pgm_stk --set kr_trdvol`` (FHPPG04650201 · FHKST03010800, two calls per share ≈ 14 min) | KR 20:30 KST weekdays (after the 18:30 settle margin) |
 | ``us_rank`` | ``--set us_rank --set us_ind`` (5 rankings × NAS/NYS/AMS + industry members) | 07:00 KST Tue-Sat (after the US close + margin, before the KR pre-open window) |
+| ``kr_status`` | ``--set kr_status`` (FHKST01010100 inquire-price status fields, one call per ordinary share ≈ 2,700 · ≈ 7 min) | KR 07:40 KST weekdays (before the 08:30 pre-open window; KRX designations announced the evening before are in force) |
+| ``kr_status_hot`` | ``--set kr_status --hot-demand <runner state>/hot_demand.v1.json --allow-market-hours`` (held · pending · scenario-ready only, ≤ 60 calls) | every 15 min 09:00-15:30 KST weekdays (intraday 거래정지 · 지정 changes) |
 
 The collector writes ``data/lake/features/features/market=<M>/scope=INSTRUMENT/set=<set>/period=<UTC
 month>`` keyed by the symbol-master id, so nothing is committed for a symbol the master cannot
@@ -46,6 +48,8 @@ PHASES: dict[str, tuple[tuple[str, ...], str, bool, int, float]] = {
     "kr_est": (("kr_est",), "KR", True, 3_000, 1_800.0),
     "kr_flow": (("kr_pgm_stk", "kr_trdvol"), "KR", True, 6_000, 1_800.0),
     "us_rank": (("us_rank", "us_ind"), "US", False, 1_000, 900.0),
+    "kr_status": (("kr_status",), "KR", True, 3_000, 1_800.0),
+    "kr_status_hot": (("kr_status",), "KR", True, 60, 120.0),
 }
 
 
@@ -71,6 +75,7 @@ def collector_argv(
     state_dir: str,
     dry_run: bool,
     max_calls: int | None = None,
+    hot_demand: str | None = None,
 ) -> list[str]:
     sets, _market, per_symbol, default_calls, _wait = PHASES[phase]
     argv: list[str] = []
@@ -78,7 +83,12 @@ def collector_argv(
         argv += ["--set", name]
     argv += ["--lake-root", lake_root, "--symbol-master", symbol_master]
     argv += ["--token-cache-dir", state_dir, "--max-calls", str(max_calls or default_calls)]
-    if per_symbol:
+    if phase == "kr_status_hot":
+        if not hot_demand:
+            raise ValueError("kr_status_hot needs --hot-demand (the runner's hot_demand.v1.json)")
+        # Inside the session on purpose: ≤ 60 inquire-price calls on the shared quote key, once per run.
+        argv += ["--hot-demand", hot_demand, "--allow-market-hours"]
+    elif per_symbol:
         argv += ["--universe", universe]
     argv.append("--dry-run" if dry_run else "--commit")
     return argv
@@ -93,6 +103,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--universe", default="data/state/kis_sector_master.json")
     parser.add_argument("--state-dir", default="data/state", help="token cache · logs · lock")
     parser.add_argument("--max-calls", type=int, default=None)
+    parser.add_argument("--hot-demand", default=None, help="kr_status_hot: the runner's hot_demand.v1.json")
     parser.add_argument("--dry-run", action="store_true", help="collector dry-run (no commit)")
     return parser
 
@@ -124,6 +135,7 @@ def main(argv: list[str] | None = None, *, collector=None) -> int:
                 state_dir=str(state_dir),
                 dry_run=args.dry_run,
                 max_calls=args.max_calls,
+                hot_demand=args.hot_demand,
             ),
             environ=environ,
         )

@@ -529,6 +529,17 @@ fn bar_revision(market: &str, symbol: &str, series: &Series) -> String {
 
 /// The periods of one instrument an analysis at `as_of` may read, newest first per kind.
 pub fn select_periods_for<'a>(rows: &[&'a PeriodRow], as_of: i32) -> Vec<&'a PeriodRow> {
+    select_periods_limited(rows, as_of, MAX_ANNUAL, MAX_QUARTERLY)
+}
+
+/// [`select_periods_for`] keeping at most `max_annual` / `max_quarterly` periods of each kind
+/// (`screen_inputs` reads five annual EPS for the SUE; the analysis reads three).
+pub fn select_periods_limited<'a>(
+    rows: &[&'a PeriodRow],
+    as_of: i32,
+    max_annual: usize,
+    max_quarterly: usize,
+) -> Vec<&'a PeriodRow> {
     // Per period label: prefer the full statement over the main accounts, then the latest
     // filing, then the highest revision.
     let rank = |r: &PeriodRow| -> (u8, i32, u32) {
@@ -556,7 +567,7 @@ pub fn select_periods_for<'a>(rows: &[&'a PeriodRow], as_of: i32) -> Vec<&'a Per
         .copied()
         .collect();
     annual.sort_by_key(|r| std::cmp::Reverse(r.fiscal_year));
-    annual.truncate(MAX_ANNUAL);
+    annual.truncate(max_annual);
     let mut quarterly: Vec<&PeriodRow> = by_period
         .values()
         .filter(|r| r.period_type == "QUARTERLY")
@@ -566,7 +577,7 @@ pub fn select_periods_for<'a>(rows: &[&'a PeriodRow], as_of: i32) -> Vec<&'a Per
         (b.fiscal_year, b.fiscal_quarter.unwrap_or(0))
             .cmp(&(a.fiscal_year, a.fiscal_quarter.unwrap_or(0)))
     });
-    quarterly.truncate(MAX_QUARTERLY);
+    quarterly.truncate(max_quarterly);
     annual.extend(quarterly);
     annual
 }
@@ -1064,7 +1075,8 @@ fn valuation(
     v
 }
 
-fn piotroski_inputs(annual: &[&PeriodRow]) -> Vec<PeriodInput> {
+/// The Piotroski inputs of `annual` periods (shared with `screen_inputs`, one mapping).
+pub fn piotroski_inputs(annual: &[&PeriodRow]) -> Vec<PeriodInput> {
     annual
         .iter()
         .map(|r| PeriodInput {

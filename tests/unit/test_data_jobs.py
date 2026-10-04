@@ -42,6 +42,10 @@ _JOB_IMPORTS = {
         "stockbot_io.jobs.backfill_corporate_actions",
     ),
     "symbol_features": ("stockbot_io.jobs.ingest_symbol_features",),
+    "runner_inputs": (
+        "stockbot_io.jobs.ingest_macro_schedule",
+        "stockbot_io.jobs.poll_adverse_disclosures",
+    ),
     "open_data": (
         "stockbot_io.jobs.ingest_open_data",
         "stockbot.markets.us.sources.alpha_vantage",
@@ -1157,3 +1161,49 @@ def test_desk_sections_publishes_under_rust_authority_without_the_legacy_export(
     assert not (tmp_path / "data" / "state" / "market_briefs").exists()
     log = next((tmp_path / "data" / "state" / "logs" / "desk_sections").glob("*.log"))
     assert "done exit=0" in log.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("phase", "names", "market"),
+    [("disclosures_kr", ["DART_API_KEY"], "KR"), ("disclosures_us", ["SEC_USER_AGENT"], "US")],
+)
+def test_runner_inputs_disclosure_poll_gets_only_its_name(in_process, monkeypatch, phase, names, market):
+    module = _load("runner_inputs")
+    monkeypatch.delenv("SEC_USER_AGENT", raising=False)
+    env = _env_file(in_process / "trade.env", {
+        "KIS_APP_KEY": "main", "KIS_ACCOUNT_NO": "1", "DART_API_KEY": "d", "SEC_USER_AGENT": "Bot b@x",
+    })  # fmt: skip
+    calls: list = []
+    code = module.main(
+        ["--phase", phase, "--cwd", str(in_process), "--env-file", str(env),
+         "--state-dir", str(in_process / "state"), "--hot-demand", "hd.json"],
+        collector=_collector(calls),
+    )  # fmt: skip
+    assert code == 0
+    [(argv, environ)] = calls
+    assert sorted(environ) == names
+    assert argv[:2] == ["--market", market] and argv[argv.index("--hot-demand") + 1] == "hd.json"
+    assert argv[-1] == "--commit"
+    # Without the hot demand file the poll has no targets to read: refused before any call.
+    calls.clear()
+    assert module.main(
+        ["--phase", phase, "--cwd", str(in_process), "--env-file", str(env),
+         "--state-dir", str(in_process / "state")],
+        collector=_collector(calls),
+    ) != 0  # fmt: skip
+    assert calls == []
+
+
+def test_runner_inputs_macro_schedule_reads_the_state_ledger(in_process):
+    module = _load("runner_inputs")
+    calls: list = []
+
+    def run(argv):
+        calls.append(list(argv))
+        return 0
+
+    assert module.main(["--phase", "macro_schedule", "--cwd", str(in_process),
+                        "--state-dir", "data/state", "--dry-run"], collector=run) == 0  # fmt: skip
+    [argv] = calls
+    assert argv[argv.index("--ledger") + 1].replace("\\", "/").endswith("data/state/macro_releases.sqlite3")
+    assert argv[-1] == "--dry-run"
