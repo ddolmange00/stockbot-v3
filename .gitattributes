@@ -8,3 +8,5 @@ tests/fixtures/events_legacy_layout/lake/** -text
 tests/fixtures/supply_chain.json -text
 # FOMC 일정 원문(federalreserve.gov 2026-10-04 수신 바이트 그대로) — 테스트가 sha256 을 핀한다.
 tests/fixtures/fed_fomccalendars_2026_10_04.htm -text
+# Alpha Vantage 원문 응답 fixture — test_alpha_vantage 가 sha256 을 핀한다(Windows 새 체크아웃의 CRLF 변환이 핀을 깨뜨렸다, 2026-10-05 회귀).
+tests/fixtures/alpha_vantage_*.json -text
