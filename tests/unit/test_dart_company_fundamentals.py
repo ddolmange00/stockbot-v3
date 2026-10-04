@@ -511,3 +511,106 @@ def test_normalize_dart_quarterly_report_rejects_annual_code() -> None:
     assert annual is not None
     with pytest.raises(ValueError, match="quarterly"):
         normalize_dart_quarterly_report(annual, unit=1)
+
+
+# ── 같은 이름 계정 행이 여럿(2026-09-27 이후 매일 29개 보고서 정규화 실패) ─────────────────────────────
+# 행 = OpenDART fnlttSinglAcntAll 원형(구역 머리 행 · ord · 표준코드). 값과 순서는 분석 유니버스 캐시의 실제
+# 보고서에서 옮겼다(00958664 2023 사업보고서 사채 · 00144164 2025 이자의 지급 · 01080252 2025 3분기 장기차입금 ·
+# 00258801 2023 현금및현금성자산 — 금융업 구획이 자산 구역보다 먼저 나오는 연결 BS).
+
+_NO_CODE = "-표준계정코드 미사용-"
+
+
+def _row(sj_div, order, account_id, name, current):
+    return {
+        "rcept_no": "20240320000784", "reprt_code": "11011", "bsns_year": "2023",
+        "corp_code": "00958664", "sj_div": sj_div, "sj_nm": sj_div, "account_id": account_id,
+        "account_nm": name, "account_detail": "-", "thstrm_amount": str(current),
+        "frmtrm_amount": "", "ord": str(order), "currency": "KRW",
+    }
+
+
+def _core_rows():
+    return [
+        _row("IS", 1, "ifrs-full_Revenue", "매출액", 5000),
+        _row("IS", 2, "dart_OperatingIncomeLoss", "영업이익", 600),
+        _row("IS", 3, "ifrs-full_ProfitLoss", "당기순이익", 500),
+        _row("BS", 1, "ifrs-full_Assets", "자산총계", 10000),
+        _row("BS", 90, "ifrs-full_Equity", "자본총계", 6000),
+    ]
+
+
+def _annual(rows):
+    report = parse_full_financial_statements(
+        {"status": "000", "message": "정상", "list": [*_core_rows(), *rows]}, requested_fs_div="CFS"
+    )
+    assert report is not None
+    return normalize_dart_annual_report(report, unit=1)
+
+
+def test_bonds_named_twice_take_the_noncurrent_line_not_the_current_portion() -> None:
+    period = _annual([
+        _row("BS", 30, "ifrs-full_EquityAndLiabilities", "자본과부채총계", 184968396469),
+        _row("BS", 32, "ifrs-full_CurrentLiabilities", "유동부채", 76041646431),
+        _row("BS", 33, "dart_CurrentPortionOfBonds", "사채", 600000000),
+        _row("BS", 34, "dart_CurrentPortionOfConvertibleBonds", "전환사채", 0),
+        _row("BS", 41, "ifrs-full_Liabilities", "부채총계", 113579121984),
+        _row("BS", 42, "ifrs-full_NoncurrentLiabilities", "비유동부채", 37537475553),
+        _row("BS", 43, "dart_BondsIssuedNominalValue", "사채", 2000000000),
+        _row("BS", 44, "dart_ConvertibleBonds", "전환사채", 10994309183),
+    ])
+    assert period.bonds_payable == 2000000000
+    assert period.revenue == 5000  # the rest of the period is no longer lost with it
+
+
+def test_interest_paid_named_twice_takes_the_financing_line_not_capitalised_interest() -> None:
+    period = _annual([
+        _row("CF", 8, "ifrs-full_CashFlowsFromUsedInFinancingActivities", "재무활동으로 인한 현금흐름", -81132542740),
+        _row("CF", 16, "ifrs-full_DividendsPaidClassifiedAsFinancingActivities", "배당금의 지급", 72471052931),
+        _row("CF", 17, "ifrs-full_InterestPaidClassifiedAsFinancingActivities", "이자의 지급", 137004457193),
+        _row("CF", 20, "ifrs-full_CashFlowsFromUsedInInvestingActivities", "투자활동으로 인한 현금흐름", -547214328280),
+        _row("CF", 33, "ifrs-full_InterestPaidClassifiedAsInvestingActivities", "이자의 지급", 5902562362),
+        _row("CF", 41, "ifrs-full_CashFlowsFromUsedInOperatingActivities", "영업활동현금흐름", 900000000000),
+    ])
+    assert period.interest_paid == 137004457193
+    assert period.interest_coverage == pytest.approx(600 / 137004457193)
+
+
+def test_interest_paid_prefers_the_operating_line_over_the_financing_one() -> None:
+    period = _annual([
+        _row("CF", 1, "ifrs-full_CashFlowsFromUsedInOperatingActivities", "영업활동현금흐름", 900),
+        _row("CF", 5, _NO_CODE, "이자의 지급", 30),
+        _row("CF", 8, "ifrs-full_CashFlowsFromUsedInFinancingActivities", "재무활동현금흐름", -50),
+        _row("CF", 12, "ifrs-full_InterestPaidClassifiedAsFinancingActivities", "이자의 지급", 12),
+    ])
+    assert period.interest_paid == 30
+
+
+def test_a_line_tagged_with_another_concept_loses_to_the_untagged_one_in_the_same_section() -> None:
+    period = _annual([
+        _row("BS", 50, "ifrs-full_NoncurrentLiabilities", "비유동부채", 13398310364),
+        _row("BS", 52, "dart_LongTermOtherPayablesGross", "장기차입금", 365789474),
+        _row("BS", 53, "ifrs-full_NoncurrentLeaseLiabilities", "비유동 리스부채", 674523474),
+        _row("BS", 54, _NO_CODE, "장기차입금", 9954514701),
+    ])
+    assert period.long_term_borrowings == 9954514701
+
+
+def test_cash_in_a_financial_business_block_before_the_asset_sections_is_not_current_assets() -> None:
+    period = _annual([
+        _row("BS", 7, _NO_CODE, "금융업자산", 1146522378254),
+        _row("BS", 8, _NO_CODE, "현금및현금성자산", 120412073981),
+        _row("BS", 19, "ifrs-full_Assets", "자산총계", 10000),  # the total closes the block (same total as _core_rows)
+        _row("BS", 20, "ifrs-full_CurrentAssets", "유동자산", 8943259940386),
+        _row("BS", 24, _NO_CODE, "현금및현금성자산", 5268778560460),
+    ])
+    assert period.cash_and_equivalents == 5268778560460
+
+
+def test_same_named_lines_it_cannot_separate_still_refuse_the_period() -> None:
+    with pytest.raises(DartApiError, match="ambiguous account name: 사채"):
+        _annual([
+            _row("BS", 42, "ifrs-full_NoncurrentLiabilities", "비유동부채", 100),
+            _row("BS", 43, _NO_CODE, "사채", 10),
+            _row("BS", 44, _NO_CODE, "사채", 20),
+        ])

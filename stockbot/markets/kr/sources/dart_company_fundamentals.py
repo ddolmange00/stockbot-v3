@@ -342,8 +342,12 @@ def account_value(
     *,
     account_names: tuple[str, ...] = (),
     statement_division: str | None = None,
+    name_sections: tuple[str, ...] = (),
 ) -> float | None:
     """표준 XBRL 계정코드로 한 값을 뽑고, **코드가 없는 계정만** 계정명으로 폴백한다.
+
+    ``name_sections`` = 같은 이름의 행이 서로 다른 값으로 여럿일 때 고를 재무제표 구역(선호 순 — DART 의
+    ``ord`` 순서와 구역 머리 행, :func:`_disambiguate_named`). 이름이 한 값뿐이면 쓰지 않는다(종전과 같음).
 
     ⚠️ 폴백이 필요한 이유(2026-08-02 실측 · 005930 2025 CFS): 단기차입금 행의 ``account_id`` 는
     ``"-표준계정코드 미사용-"`` 이다. 이 문자열은 **여러 계정이 공유**하므로(같은 보고서의 CF
@@ -377,8 +381,8 @@ def account_value(
     if value is not None:
         return value
     for name in account_names:
-        named = {
-            getattr(account, attribute)
+        rows = [
+            account
             for account in report.accounts
             if account.account_name.strip() == name
             and account.account_detail in {None, "-"}
@@ -387,12 +391,95 @@ def account_value(
                 or account.statement_division == statement_division
             )
             and getattr(account, attribute) is not None
-        }
+        ]
+        if len({getattr(account, attribute) for account in rows}) > 1:
+            rows = _disambiguate_named(report, rows, attribute, name_sections)
+        named = {getattr(account, attribute) for account in rows}
         if len(named) > 1:
             raise DartApiError(f"DART ambiguous account name: {name}")
         if named:
             return next(iter(named))
     return None
+
+
+#: ``account_id`` of a DART row that carries no taxonomy concept (the filer's own line).
+_NO_STANDARD_CODE = "-표준계정코드 미사용-"
+
+#: Section header rows of ``fnlttSinglAcntAll``: the IFRS id of a section's total, listed (``ord``)
+#: before that section's lines. A total that closes a block (assets · liabilities · equity and
+#: liabilities) ends the current section. Measured 2026-10-04 on the 29 failing reports of the
+#: analysis-universe cache (BS: ``ifrs-full_CurrentLiabilities`` ord 32 → lines 33…, ``ifrs-full_Liabilities``
+#: ord 41, ``ifrs-full_NoncurrentLiabilities`` ord 42 → lines 43…; CF: ``…FinancingActivities`` ord 8 →
+#: lines 9–19, ``…InvestingActivities`` ord 20 → lines 21…).
+_SECTION_HEADERS: dict[str, str | None] = {
+    "ifrs-full_CurrentAssets": "CURRENT_ASSETS",
+    "ifrs-full_NoncurrentAssets": "NONCURRENT_ASSETS",
+    "ifrs-full_Assets": None,
+    "ifrs-full_CurrentLiabilities": "CURRENT_LIABILITIES",
+    "ifrs-full_NoncurrentLiabilities": "NONCURRENT_LIABILITIES",
+    "ifrs-full_Liabilities": None,
+    "ifrs-full_EquityAndLiabilities": None,
+    "ifrs-full_CashFlowsFromUsedInOperatingActivities": "OPERATING",
+    "ifrs-full_CashFlowsFromUsedInInvestingActivities": "INVESTING",
+    "ifrs-full_CashFlowsFromUsedInFinancingActivities": "FINANCING",
+}
+
+
+def _row_sections(
+    report: DartFinancialReport, statement_division: str | None
+) -> dict[int, str | None]:
+    """``id(row)`` → the section it is listed under (``ord`` order), ``None`` when outside every
+    known section or without an order."""
+    rows = sorted(
+        (
+            account for account in report.accounts
+            if account.order is not None
+            and (statement_division is None or account.statement_division == statement_division)
+        ),
+        key=lambda account: (account.statement_division, account.order),
+    )
+    sections: dict[int, str | None] = {}
+    current: dict[str, str | None] = {}
+    for account in rows:
+        if account.account_id in _SECTION_HEADERS:
+            current[account.statement_division] = _SECTION_HEADERS[account.account_id]
+            continue
+        sections[id(account)] = current.get(account.statement_division)
+    return sections
+
+
+def _disambiguate_named(
+    report: DartFinancialReport,
+    rows: list[DartFinancialAccount],
+    attribute: str,
+    name_sections: tuple[str, ...],
+) -> list[DartFinancialAccount]:
+    """Several same-named lines with different values (the 29 reports that failed daily since
+    2026-09-27): keep the one DART's own structure names, never pick by list position.
+
+    1. Section (``name_sections``, preference order): the line listed under the field's IFRS
+       section — ``사채`` under 비유동부채 (not the current portion under 유동부채), ``이자의 지급`` under
+       operating, else financing activities (IAS 7.33; an investing-classified one is capitalised
+       interest, as SEC ``InterestPaidNet`` excludes it), ``현금및현금성자산`` under 유동자산 (not a
+       financial-business block listed before the asset sections).
+    2. Still more than one value: the line without a taxonomy concept (``-표준계정코드 미사용-``) —
+       a same-named line the filer tagged with another concept (``dart_LongTermOtherPayablesGross``
+       labelled 장기차입금) is that other account.
+
+    Lines it cannot separate stay together and the caller still refuses them (no arbitrary pick).
+    """
+    if name_sections:
+        sections = _row_sections(report, rows[0].statement_division if rows else None)
+        for wanted in name_sections:
+            inside = [account for account in rows if sections.get(id(account)) == wanted]
+            if inside:
+                rows = inside
+                break
+    if len({getattr(account, attribute) for account in rows}) > 1:
+        codeless = [account for account in rows if account.account_id == _NO_STANDARD_CODE]
+        if codeless:
+            rows = codeless
+    return rows
 
 
 def _ratio(numerator: float | None, denominator: float | None) -> float | None:
@@ -422,30 +509,37 @@ class _BalanceAccount:
     account_id: str | None
     account_names: tuple[str, ...]
     statement_division: str
+    #: 같은 이름 행이 서로 다른 값으로 여럿일 때 고를 구역(선호 순 — :func:`_disambiguate_named`).
+    sections: tuple[str, ...] = ()
 
 
 # 2026-08-02 실측(005930 2025 CFS 229행)으로 확정한 계정 매핑. 단기차입금만 표준코드가 없어
 # ``-표준계정코드 미사용-`` 이므로 계정명 폴백을 쓴다(위 account_value docstring 참조).
+# 구역 = 표준코드가 뜻하는 IFRS 구역(사채·장기차입금 = 비유동부채 — 표준코드가 NoncurrentPortion…).
 _NET_DEBT_ACCOUNTS: dict[str, _BalanceAccount] = {
     "cash_and_equivalents": _BalanceAccount(
-        "ifrs-full_CashAndCashEquivalents", ("현금및현금성자산",), "BS"
+        "ifrs-full_CashAndCashEquivalents", ("현금및현금성자산",), "BS", ("CURRENT_ASSETS",)
     ),
     "short_term_financial_assets": _BalanceAccount(
         "ifrs-full_ShorttermDepositsNotClassifiedAsCashEquivalents",
         ("단기금융상품",),
         "BS",
+        ("CURRENT_ASSETS",),
     ),
     "short_term_borrowings": _BalanceAccount(
-        "ifrs-full_ShorttermBorrowings", ("단기차입금",), "BS"
+        "ifrs-full_ShorttermBorrowings", ("단기차입금",), "BS", ("CURRENT_LIABILITIES",)
     ),
     "bonds_payable": _BalanceAccount(
-        "ifrs-full_NoncurrentPortionOfNoncurrentBondsIssued", ("사채",), "BS"
+        "ifrs-full_NoncurrentPortionOfNoncurrentBondsIssued", ("사채",), "BS",
+        ("NONCURRENT_LIABILITIES",),
     ),
     "long_term_borrowings": _BalanceAccount(
-        "ifrs-full_NoncurrentPortionOfNoncurrentLoansReceived", ("장기차입금",), "BS"
+        "ifrs-full_NoncurrentPortionOfNoncurrentLoansReceived", ("장기차입금",), "BS",
+        ("NONCURRENT_LIABILITIES",),
     ),
     "interest_paid": _BalanceAccount(
-        "ifrs-full_InterestPaidClassifiedAsOperatingActivities", ("이자의 지급", "이자지급"), "CF"
+        "ifrs-full_InterestPaidClassifiedAsOperatingActivities", ("이자의 지급", "이자지급"), "CF",
+        ("OPERATING", "FINANCING"),
     ),
 }
 _DEBT_COMPONENTS = ("short_term_borrowings", "bonds_payable", "long_term_borrowings")
@@ -531,6 +625,7 @@ def _normalize_dart_period(
             amount_attribute,
             account_names=spec.account_names,
             statement_division=spec.statement_division,
+            name_sections=spec.sections,
         )
     revenue = value(revenue_id)
     operating_profit = value(operating_profit_id)
