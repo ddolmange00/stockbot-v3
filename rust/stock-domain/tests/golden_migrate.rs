@@ -1782,12 +1782,24 @@ fn assert_paper_contract(conn: &Connection, label: &str) {
             .as_str(),
         "rewriting what was sent",
     );
+    // The branch a cancel must name is the answer's, never a PENDING row's.
+    refused(
+        "UPDATE execution_broker_submits SET broker_org_no = '00950' WHERE intent_id = 'INT-P'",
+        "a branch number on a PENDING attempt",
+    );
     // A restart that finds PENDING cannot know the answer: UNKNOWN, never resend.
     conn.execute_batch(
         "UPDATE execution_broker_submits SET outcome = 'UNKNOWN', resolved_at_ns = 650
           WHERE intent_id = 'INT-P'",
     )
     .unwrap_or_else(|e| panic!("{label}: PENDING -> UNKNOWN: {e}"));
+    refused(
+        "UPDATE execution_broker_submits
+            SET outcome = 'ACCEPTED', broker_order_id = 'B-77', broker_org_no = '',
+                resolved_at_ns = 700
+          WHERE intent_id = 'INT-P'",
+        "an empty branch number",
+    );
     refused(
         "UPDATE execution_broker_submits SET outcome = 'PENDING', resolved_at_ns = NULL
           WHERE intent_id = 'INT-P'",
@@ -1796,10 +1808,25 @@ fn assert_paper_contract(conn: &Connection, label: &str) {
     conn.execute_batch(
         "UPDATE execution_broker_submits
             SET outcome = 'ACCEPTED', broker_order_id = 'B-77', msg_cd = 'APBK0013',
-                msg = 'accepted', resolved_at_ns = 700
+                msg = 'accepted', resolved_at_ns = 700, broker_org_no = '00950'
           WHERE intent_id = 'INT-P'",
     )
     .unwrap_or_else(|e| panic!("{label}: UNKNOWN -> ACCEPTED after reconcile: {e}"));
+    // The accepted answer's branch survives a restart: it is on file.
+    assert_eq!(
+        conn.query_row(
+            "SELECT broker_org_no FROM execution_broker_submits WHERE intent_id = 'INT-P'",
+            [],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .unwrap_or_else(|e| panic!("{label}: branch column: {e}")),
+        Some("00950".to_string()),
+        "{label}"
+    );
+    refused(
+        "UPDATE execution_broker_submits SET broker_org_no = '00951' WHERE intent_id = 'INT-P'",
+        "rewriting an answered attempt's branch",
+    );
     refused(
         "UPDATE execution_broker_submits SET outcome = 'REJECTED', broker_order_id = NULL
           WHERE intent_id = 'INT-P'",

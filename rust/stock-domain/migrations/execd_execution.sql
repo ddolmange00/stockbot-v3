@@ -113,14 +113,23 @@ CREATE TABLE IF NOT EXISTS execution_broker_submits (
   -- on REJECTED. An UNKNOWN may hold one if the response was cut off after it.
   broker_order_id TEXT,
   msg_cd          TEXT,
+  -- The broker's message, bounded, with every run of eight or more digits
+  -- masked before it is written (an account number never lands here).
   msg             TEXT,
   resolved_at_ns  INTEGER,
+  -- The branch the broker forwarded the order to (KIS KRX_FWDG_ORD_ORGNO),
+  -- which a revise/cancel must name. Written with the answer that names the
+  -- order, so a restarted execd can still cancel it; NULL when the answer did
+  -- not state it (a later notice or daily-order row may, in memory only — an
+  -- answered attempt is final).
+  broker_org_no   TEXT CHECK (broker_org_no IS NULL OR length(broker_org_no) > 0),
   -- PENDING is the one unresolved outcome, and the only one without a time.
   CHECK ((outcome = 'PENDING') = (resolved_at_ns IS NULL)),
   CHECK (resolved_at_ns IS NULL OR resolved_at_ns >= attempt_at_ns),
   CHECK (outcome <> 'ACCEPTED'
          OR (broker_order_id IS NOT NULL AND length(broker_order_id) > 0)),
   CHECK (outcome NOT IN ('PENDING', 'REJECTED') OR broker_order_id IS NULL),
+  CHECK (outcome NOT IN ('PENDING', 'REJECTED') OR broker_org_no IS NULL),
   CHECK (outcome <> 'PENDING' OR (msg_cd IS NULL AND msg IS NULL))
 ) STRICT;
 CREATE INDEX IF NOT EXISTS ix_execution_broker_submits_open
