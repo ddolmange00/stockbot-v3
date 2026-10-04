@@ -265,12 +265,15 @@ def coverage(
         unresolved.append({"market": market, "symbol": symbol, "source": source, "reason": reason})
 
     for market in ("KR", "US"):
-        for symbol in sorted(held[market]):
+        for symbol in sorted(held.symbols[market]):
             check(market, symbol, "toss_account")
     for symbol in universe:
         check("US", symbol, "runner_universe")
     return {
-        "held": {market: sorted(symbols) for market, symbols in held.items()},
+        "held": {market: sorted(symbols) for market, symbols in held.symbols.items()},
+        # Where "held" came from: READY, or NOT_READY with the reason (then "held" is empty
+        # because the account could not be read, not because it holds nothing).
+        "held_source": {"status": held.status, "reason": held.reason, "observed_at": held.observed_at},
         "runner_universe_us": {"ref": universe_ref, "count": len(universe)},
         "unresolved": unresolved,
     }

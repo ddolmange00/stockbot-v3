@@ -125,20 +125,26 @@ def load_names(
 
 def priority_symbols(
     state_dir: Path, us_state_dir: Path, data_root: Path
-) -> tuple[list[str], dict[str, int]]:
-    """보유 → 후보 → 관심 → 패키지 US 유니버스(중복 제거, 순서 유지). 파일은 읽기만, 심볼 칸만."""
+) -> tuple[list[str], dict[str, int], str]:
+    """보유 → 후보 → 관심 → 패키지 US 유니버스(중복 제거, 순서 유지). 파일은 읽기만, 심볼 칸만.
+
+    보유 = Toss 계좌(``<state>/toss_account.sqlite``, 읽기 전용 — ``scripts/ops/toss_holdings.py``) + 수동
+    ``manual_positions.json``. 세 번째 값 = 계좌를 읽은 결과 한 줄(NOT_READY 면 사유) — 호출자가 로그에 남긴다.
+    """
     ops = Path(__file__).resolve().parents[1]
     if str(ops) not in sys.path:
         sys.path.insert(0, str(ops))
     from backfill_minute_bars import candidate_symbols, holding_symbols, watchlist_symbols
     from stockbot_io.universe import US_DEFAULT_UNIVERSE, load_universe
+    from toss_holdings import read_toss_holdings
 
     groups: list[tuple[str, list[str]]] = []
-    for name in ("external_broker_snapshot.json", "manual_positions.json"):
-        for folder in (state_dir, us_state_dir):
-            path = folder / name
-            if path.is_file():
-                groups.append(("holdings", holding_symbols(path, "US")))
+    held = read_toss_holdings(state_dir / "toss_account.sqlite")
+    groups.append(("holdings", sorted(held.symbols["US"])))
+    for folder in (state_dir, us_state_dir):
+        path = folder / "manual_positions.json"
+        if path.is_file():
+            groups.append(("holdings", holding_symbols(path, "US")))
     candidates_dir = data_root / "us" / "observe" / "candidates"
     if candidates_dir.is_dir():
         groups.append(("candidates", candidate_symbols(candidates_dir, "US")[0]))
@@ -154,7 +160,7 @@ def priority_symbols(
             if symbol not in out:
                 out.append(symbol)
                 counts[label] = counts.get(label, 0) + 1
-    return out, counts
+    return out, counts, held.describe()
 
 
 class AvLedger:
@@ -305,9 +311,10 @@ def main(
             kwargs: dict[str, Any] = {"environ": environ}
             extra: dict[str, Any] = {}
             if source == "av_estimates":
-                symbols, counts = priority_symbols(
+                symbols, counts, account = priority_symbols(
                     state_dir, Path(args.us_state_dir), Path(args.data_root)
                 )
+                log(f"[{JOB}] {args.phase}: {account}")
                 log(f"[{JOB}] {args.phase}: priority {counts}")
                 extra["symbols"] = symbols
                 kwargs["ledger"] = AvLedger(Path(args.us_state_dir), args.av_daily_cap)

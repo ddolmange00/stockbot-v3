@@ -28,9 +28,16 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 REPO = Path(__file__).resolve().parents[3]
-for _path in (REPO / "python", REPO):
+for _path in (REPO / "python", REPO, Path(__file__).resolve().parent):
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
+
+from _logkeep import prune_dated_logs  # noqa: E402
+
+# `scripts/ops` (the Toss store reader) after everything else: its scripts must not shadow ours.
+if str(Path(__file__).resolve().parents[1]) not in sys.path:
+    sys.path.append(str(Path(__file__).resolve().parents[1]))
+from toss_holdings import TossHoldings, read_toss_holdings, store_path  # noqa: E402
 
 EXIT_OK = 0
 EXIT_USAGE = 1
@@ -70,6 +77,8 @@ class JobLog:
         self.path = data_root / "state" / "logs" / job / f"{market}-{local_date(market, now) if market in MARKET_TZ else now.astimezone(UTC).date().isoformat()}.log"
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._job = job
+        # 하루 한 파일이 회전이다 — 90일 넘은 날짜 로그만 지운다(`_logkeep.py`).
+        prune_dated_logs(self.path.parent, now.astimezone(UTC).date())
 
     def __call__(self, message: str) -> None:
         stamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -197,33 +206,16 @@ def session_now(market: str, now: datetime) -> tuple[str, datetime, datetime] | 
     return (today, open_, close) if open_ <= now < close else None
 
 
-def held_symbols(data_root: Path) -> dict[str, set[str]]:
+def held_symbols(data_root: Path) -> TossHoldings:
     """Toss 실계좌에서 보이는 종목(보유 + 주문 원장) — 시장별.
 
-    보유 = `external_broker_snapshot.json.positions[].{symbol, market}`, 주문 = `toss_orders/*.json`
-    (`currency` KRW → KR · USD → US). 판단이 아니라 "사전·수급이 덮어야 할 종목" 목록이다.
+    원천 = ``<data-root>/state/toss_account.sqlite``(``stock-broker-view`` 의 정본, 읽기 전용 ``mode=ro``) 의
+    최신 스냅샷 ``positions[].{symbol, market}`` 과 ``orders`` 의 ``{symbol, currency}``(KRW → KR · USD → US) —
+    ``scripts/ops/toss_holdings.py``. 2026-09-29 에 멈춘 ``external_broker_snapshot.json``·``toss_orders/*.json``
+    는 더 읽지 않는다. 못 읽으면 빈 집합이 아니라 ``NOT_READY`` + 사유(호출자가 로그·문서에 남긴다).
+    판단이 아니라 "사전·수급이 덮어야 할 종목" 목록이다.
     """
-    out: dict[str, set[str]] = {"KR": set(), "US": set()}
-    snapshot = read_json(data_root / "state" / "external_broker_snapshot.json")
-    if isinstance(snapshot, dict):
-        for row in snapshot.get("positions") or []:
-            if not isinstance(row, dict):
-                continue
-            market = str(row.get("market") or "").upper()
-            symbol = str(row.get("symbol") or "").strip().upper()
-            if market in out and symbol:
-                out[market].add(symbol)
-    orders = data_root / "state" / "toss_orders"
-    if orders.is_dir():
-        for path in sorted(orders.glob("*.json")):
-            row = read_json(path)
-            if not isinstance(row, dict):
-                continue
-            market = {"KRW": "KR", "USD": "US"}.get(str(row.get("currency") or "").upper())
-            symbol = str(row.get("symbol") or "").strip().upper()
-            if market and symbol:
-                out[market].add(symbol)
-    return out
+    return read_toss_holdings(store_path(data_root))
 
 
 def runner_universe_us() -> tuple[str | None, list[str]]:

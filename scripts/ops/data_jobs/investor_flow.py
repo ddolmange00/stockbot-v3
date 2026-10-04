@@ -139,15 +139,19 @@ def parse_estimate(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
-def kr_symbols(data_root: Path, explicit: Iterable[str], cap: int) -> tuple[list[str], int]:
+def kr_symbols(
+    data_root: Path, explicit: Iterable[str], cap: int, held: rd.TossHoldings | None = None
+) -> tuple[list[str], int]:
     """(대상 종목, 상한으로 빠진 수). 순서 = 계좌 종목 → ``--symbols`` → 분석 정본(코드 순) — 상한이 걸려도
-    계좌 종목은 빠지지 않는다. 빠진 수는 호출자가 로그에 남긴다(조용히 자르지 않는다)."""
+    계좌 종목은 빠지지 않는다. 빠진 수는 호출자가 로그에 남긴다(조용히 자르지 않는다). 계좌가 NOT_READY 면
+    계좌 종목 없이 나머지로 간다(호출자가 사유를 로그에 남긴다)."""
     def valid(code: str) -> bool:
         return code.isalnum() and len(code) == 6
 
+    held = held if held is not None else rd.held_symbols(data_root)
     ordered: list[str] = []
     for group in (
-        sorted(rd.held_symbols(data_root)["KR"]),
+        sorted(held.symbols["KR"]),
         [s.strip() for s in explicit if s.strip()],
         sorted(rd.analysed_symbols(data_root, "KR")),
     ):
@@ -286,9 +290,14 @@ def run_kr_intraday(
 # ── 미장 ────────────────────────────────────────────────────────────────────
 
 
-def _us_universe(data_root: Path, runner_universe: Callable[[], tuple[str | None, list[str]]]) -> set[str]:
-    """Toss 계좌 미장 종목 + 검색 유니버스 마스터 + 러너 미장 유니버스."""
-    out = set(rd.held_symbols(data_root)["US"])
+def _us_universe(
+    data_root: Path,
+    runner_universe: Callable[[], tuple[str | None, list[str]]],
+    held: rd.TossHoldings | None = None,
+) -> set[str]:
+    """Toss 계좌 미장 종목(NOT_READY 면 없음 — 호출자가 사유를 남긴다) + 검색 유니버스 마스터 + 러너 미장 유니버스."""
+    held = held if held is not None else rd.held_symbols(data_root)
+    out = set(held.symbols["US"])
     master = rd.read_json(data_root / "state" / "us_universe_master.json")
     if isinstance(master, dict):
         out |= {str(r.get("symbol")).upper() for r in master.get("symbols") or [] if isinstance(r, dict) and r.get("symbol")}
@@ -382,7 +391,9 @@ def run_us(
         log(f"FINRA {trade_date} 행 없음 — 아직 게시 전일 수 있다")
         return rd.EXIT_SOURCE
     sectors, sector_source, sector_reason = _screener_sectors(data_root, now)
-    document = build_us_document(rows, trade_date, _us_universe(data_root, runner_universe), sectors, sector_source, sector_reason, now)
+    held = rd.held_symbols(data_root)
+    log(held.describe())
+    document = build_us_document(rows, trade_date, _us_universe(data_root, runner_universe, held), sectors, sector_source, sector_reason, now)
     rd.write_json(out, document, compact=True)
     log(f"done → {out} 종목 {document['totals']['symbols']} / {document['totals']['universe_symbols']}")
     return rd.EXIT_OK
@@ -444,7 +455,9 @@ def _run(
         except Exception as exc:
             log(f"시세 클라이언트를 만들지 못했다({type(exc).__name__}: {exc})")
             return rd.EXIT_USAGE
-    symbols, cut = kr_symbols(data_root, args.symbols.split(","), args.max_symbols)
+    held = rd.held_symbols(data_root)
+    log(held.describe())
+    symbols, cut = kr_symbols(data_root, args.symbols.split(","), args.max_symbols, held)
     log(f"종목 {len(symbols)}" + (f" · 상한 {args.max_symbols} 으로 {cut}개 제외(분석 정본 쪽 코드 순 끝)" if cut else ""))
     if args.phase == "intraday":
         return run_kr_intraday(data_root, client.get, symbols, moment, log)

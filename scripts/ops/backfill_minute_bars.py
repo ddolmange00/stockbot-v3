@@ -19,8 +19,9 @@ lake 자리(`stock_domain::lake::bars_period` — 분 단위 timeframe 은 **날
 `turnover` = 그 분 거래대금(KR = 그날 누적 차분 · US = ``eamt``) — 평균가가 봉의 저가~고가 밖이면 없음 +
 `DEGRADED`. 날마다 ``coverage:M1:<날>:<원천>:LISTED:<n>:<sha16>``(그날 끝까지 받은 종목) 표지.
 
-종목 고르기(합집합, 순서 = 적힌 순): ``--symbols`` · ``--holdings``(`external_broker_snapshot.json` 의
-positions / `manual_positions.json` 의 records, 그 시장 것만) · ``--watchlist``(`watchlist.json` 의 active 기록) ·
+종목 고르기(합집합, 순서 = 적힌 순): ``--symbols`` · ``--holdings``(``toss_account.sqlite`` = Toss 계좌 정본의
+보유·주문 종목, 읽기 전용, 못 읽으면 NOT_READY 로그 / `manual_positions.json` 의 records / 멈춘
+`external_broker_snapshot.json` 의 positions — 그 시장 것만) · ``--watchlist``(`watchlist.json` 의 active 기록) ·
 ``--candidates-dir``(그 시장의 가장 새 ``<M>_*.json`` 후보 파일) · ``--top-turnover N``(lake D1 의 마지막
 거래일 거래대금 상위 N, HEALTHY 행). 파일은 읽기만 하고 심볼 칸 말고는 옮기지 않는다.
 
@@ -59,6 +60,7 @@ import backfill_us_daily  # noqa: E402  (같은 폴더 — US 명부의 KIS 거�
 import httpx  # noqa: E402
 import ingest_daily  # noqa: E402
 import stockcore  # noqa: E402
+import toss_holdings  # noqa: E402  (같은 폴더 — Toss 계좌 정본 toss_account.sqlite 읽기 전용)
 from stockbot_io.jobs import ingest_bars  # noqa: E402
 from stockbot_io.manifest import (  # noqa: E402
     JobManifest,
@@ -118,7 +120,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--top-turnover", type=int, default=0, help="lake D1 마지막 거래일 거래대금 상위 N")
     parser.add_argument("--watchlist", default=None, help="watchlist.json(active 기록)")
     parser.add_argument(
-        "--holdings", action="append", default=[], help="보유 파일(external_broker_snapshot / manual_positions, 반복)"
+        "--holdings",
+        action="append",
+        default=[],
+        help="보유: data/state/toss_account.sqlite(Toss 계좌 정본, 읽기 전용) · manual_positions.json "
+        "(external_broker_snapshot.json 은 2026-09-29 에 멈췄다), 반복"
     )
     parser.add_argument("--candidates-dir", default=None, help="후보 파일 폴더(가장 새 <M>_*.json)")
     parser.add_argument("--roster", default=None, help="US: 명부(기본 <state-dir>/us_universe_master.json)")
@@ -265,7 +271,7 @@ def main(
 
     # 종목 고르기 — 적힌 순서의 합집합.
     picked: list[str] = []
-    sources: dict[str, int] = {}
+    sources: dict[str, int | str] = {}
 
     def add(label: str, symbols: list[str]) -> None:
         fresh = [s for s in symbols if s not in picked]
@@ -276,7 +282,18 @@ def main(
         if args.symbols:
             add("symbols", [s.strip().upper() for s in args.symbols.split(",") if s.strip()])
         for path in args.holdings:
-            add(f"holdings:{Path(path).name}", holding_symbols(Path(path), market))
+            label = f"holdings:{Path(path).name}"
+            if Path(path).suffix == ".sqlite":
+                # The broker-view store (toss_account.sqlite): NOT_READY is logged and counted as
+                # such, never taken for an account that holds nothing.
+                held = toss_holdings.read_toss_holdings(Path(path))
+                log(f"[backfill_minute] {held.describe()}")
+                if not held.ready:
+                    sources[label] = toss_holdings.NOT_READY
+                    continue
+                add(label, sorted(s for s in held.symbols[market] if _is_symbol(market, s)))
+            else:
+                add(label, holding_symbols(Path(path), market))
         if args.watchlist:
             add("watchlist", watchlist_symbols(Path(args.watchlist), market))
         if args.candidates_dir:

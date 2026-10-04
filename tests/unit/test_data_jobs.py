@@ -627,10 +627,23 @@ def test_open_data_av_phase_orders_holdings_first_and_uses_the_existing_ledger(i
     state, us_state = in_process / "state", in_process / "us_state"
     state.mkdir()
     us_state.mkdir()
-    (state / "external_broker_snapshot.json").write_text(
-        json.dumps({"positions": [{"symbol": "MSFT", "market": "US"}, {"symbol": "005930", "market": "KR"}]}),
-        encoding="utf-8",
+    # The Toss account = the broker-view store (toss_account.sqlite), read-only.
+    import sqlite3
+
+    store = sqlite3.connect(state / "toss_account.sqlite")
+    store.executescript(
+        "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);"
+        "CREATE TABLE snapshot_latest (id INTEGER PRIMARY KEY, doc TEXT NOT NULL);"
+        "CREATE TABLE orders (order_id TEXT PRIMARY KEY, doc TEXT NOT NULL);"
+        "INSERT INTO meta VALUES ('schema', 'toss_account.v1');"
     )
+    positions = [{"symbol": "MSFT", "market": "US"}, {"symbol": "005930", "market": "KR"}]
+    store.execute(
+        "INSERT INTO snapshot_latest VALUES (1, ?)",
+        (json.dumps({"observed_at": "2026-10-04T00:00:00Z", "positions": positions}),),
+    )
+    store.commit()
+    store.close()
     env = _env_file(in_process / "trade.env", {"ALPHA_VANTAGE_API_KEY": "av-secret"})
     seen: list = []
 
@@ -1311,3 +1324,26 @@ def test_runner_inputs_fomc_schedule_writes_the_state_ledger(in_process):
     [argv] = calls
     assert argv[0] == "--ledger" and argv[1].replace("\\", "/").endswith("data/state/macro_releases.sqlite3")
     assert argv[-1] == "--commit" and "--lake-root" not in argv
+def test_a_run_removes_its_jobs_dated_logs_past_the_retention_and_nothing_else(in_process):
+    """Audit 2026-10-04: the per-day job logs only grew. A run keeps its job's last 90 days of
+    dated files (by the date in the name) and leaves every other name and job alone."""
+    from _logkeep import KEEP_DAYS
+
+    state = in_process / "state"
+    logs = state / "logs" / "probe_job"
+    other = state / "logs" / "other_job"
+    logs.mkdir(parents=True)
+    other.mkdir(parents=True)
+    today = datetime.now(UTC).date()
+    old, edge = today - timedelta(days=KEEP_DAYS + 1), today - timedelta(days=KEEP_DAYS)
+    names = [f"{old}.log", f"KR-{old}.log", f"{edge}.log", "run.log", f"{old}.log.bak"]
+    for name in names:
+        (logs / name).write_text("x\n", encoding="utf-8")
+    (other / f"{old}.log").write_text("x\n", encoding="utf-8")
+
+    assert _common.run_job("probe_job", state, lambda log: 0) == 0
+    left = sorted(p.name for p in logs.iterdir())
+    assert left == sorted([f"{edge}.log", "run.log", f"{old}.log.bak", f"{today}.log"])
+    assert (other / f"{old}.log").exists()
+    text = (logs / f"{today}.log").read_text(encoding="utf-8")
+    assert f"dated logs older than {KEEP_DAYS} days removed: 2" in text
