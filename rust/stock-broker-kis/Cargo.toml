@@ -1,0 +1,49 @@
+[package]
+name = "stock-broker-kis"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "stock_broker_kis"
+path = "src/lib.rs"
+
+# Read-only field probe: token, balance, buying power, today's orders and the
+# execution-notice socket. Built with `net` only — it cannot name the order
+# sender, which exists under the `order` feature alone.
+[[bin]]
+name = "kis-paper-probe"
+path = "src/bin/kis-paper-probe.rs"
+required-features = ["net"]
+
+[features]
+default = []
+# The HTTP client (token, approval key, the paper queries) and the notice
+# websocket. Without it the crate is the pure kernel: the credential loader and
+# its guard, the host check, request builders, response classifiers and the
+# notice decrypt/parse.
+net = ["dep:reqwest", "dep:tokio", "dep:tokio-tungstenite", "dep:futures-util"]
+# The paper order POSTs (order-cash, order-rvsecncl). Separate from `net` so a
+# read-only consumer (the probe) is compiled without any order-sending code.
+order = ["net"]
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+chrono = { workspace = true }
+chrono-tz = { workspace = true }
+aes = { workspace = true }
+cbc = { workspace = true }
+base64 = { workspace = true }
+reqwest = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+tokio-tungstenite = { workspace = true, optional = true }
+futures-util = { workspace = true, optional = true }
+
+[dev-dependencies]
+# `io-util` = the offline mock HTTP server of the `net` tests.
+tokio = { workspace = true, features = ["io-util"] }

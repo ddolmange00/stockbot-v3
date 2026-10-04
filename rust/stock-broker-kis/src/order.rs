@@ -1,0 +1,758 @@
+//! Order request bodies and the classification of KIS's answer.
+//!
+//! Pure: nothing here sends. The POST itself is `net::order` (feature
+//! `order`), which calls [`cash_order_request`] / [`rvsecncl_request`] and
+//! hands the reply to [`classify_order_response`].
+//!
+//! # The bodies
+//!
+//! `order-cash` sends the nine keys of the official body in its order, every
+//! one always present (`order_cash/order_cash.py:120-130`) — the same nine the
+//! Shadow venue's would-submit payload states
+//! (`rust/stock-host/src/execution/shadow_adapter.rs` `build_payload`):
+//! `EXCG_ID_DVSN_CD = KRX` (`order_cash.py:62`; paper routes KRX only),
+//! `SLL_TYPE` `01` 일반매도 on a sell and blank on a buy (`:34, :63`),
+//! `CNDT_PRIC` blank (stop-limit only, `:64`). `ORD_DVSN` `00` 지정가 / `01`
+//! 시장가 (`legacy/Sample01/kis_domstk.py:54`), a market order's `ORD_UNPR`
+//! `"0"` (`examples_user/domestic_stock/domestic_stock_functions.py:4057`; the
+//! example refuses a blank price, `order_cash.py:96-97`). Quantities and prices
+//! are strings (`order_cash.py:43`).
+//!
+//! `order-rvsecncl` sends its ten keys (`order_rvsecncl/order_rvsecncl.py:113-124`)
+//! and `CNDT_PRIC` only when non-blank (`:127-128`) — unlike order-cash.
+//!
+//! # The answer
+//!
+//! See [`OrderOutcome`]. The rule that matters: anything after the request
+//! may have left this process that does not *prove* KIS did or did not take
+//! the order is [`OrderOutcome::AmbiguousSubmit`]. The caller records UNKNOWN
+//! and reconciles; nothing here or in `net::order` sends the order again.
+
+use std::fmt;
+
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::config::PaperAccount;
+use crate::error::{KisError, bounded_msg};
+use crate::tr;
+
+/// `ORD_DVSN` 지정가 (`legacy/Sample01/kis_domstk.py:54`).
+pub const ORD_DVSN_LIMIT: &str = "00";
+/// `ORD_DVSN` 시장가 (`legacy/Sample01/kis_domstk.py:54`).
+pub const ORD_DVSN_MARKET: &str = "01";
+/// `ORD_UNPR` of a market order (`domestic_stock_functions.py:4057`).
+pub const MARKET_ORD_UNPR: &str = "0";
+/// `EXCG_ID_DVSN_CD`: KRX (`order_cash.py:62`).
+pub const EXCG_KRX: &str = "KRX";
+/// `SLL_TYPE` 일반매도 (`order_cash.py:63`).
+pub const SLL_TYPE_ORDINARY: &str = "01";
+/// `RVSE_CNCL_DVSN_CD` 정정 (`order_rvsecncl.py:32`).
+pub const RVSE_CNCL_REVISE: &str = "01";
+/// `RVSE_CNCL_DVSN_CD` 취소 (`order_rvsecncl.py:32`).
+pub const RVSE_CNCL_CANCEL: &str = "02";
+
+/// `msg_cd` of KIS's per-second refusal ("초당 거래건수를 초과하였습니다.",
+/// legacy paper fixture `order_cash_ratelimited.json`). A gateway refusal
+/// before acceptance (`stockbot/shared/kis/transport.py:28-35`).
+pub const MSG_RATE_LIMITED: &str = "EGW00201";
+/// `msg_cd`s of an expired or invalid access token
+/// (`stockbot/shared/kis/transport.py:27`, `python/stockbot_io/providers/kis.py:65`).
+pub const MSG_TOKEN_EXPIRED: [&str; 2] = ["EGW00121", "EGW00123"];
+/// `msg_cd` "모의투자 주문이 불가한 계좌" — an expired paper account. Relayed by
+/// lead from the KIS portal/FAQ (2026-10-04); not observed by this crate.
+pub const MSG_PAPER_ACCOUNT_EXPIRED: &str = "40910000";
+
+/// Buy or sell.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize)]
+pub enum OrderSide {
+    /// 매수.
+    Buy,
+    /// 매도.
+    Sell,
+}
+
+impl OrderSide {
+    /// The paper order-cash TR id.
+    pub const fn tr_id(self) -> &'static str {
+        match self {
+            OrderSide::Buy => tr::TR_ORDER_CASH_BUY,
+            OrderSide::Sell => tr::TR_ORDER_CASH_SELL,
+        }
+    }
+}
+
+/// How an order is priced.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum OrderPrice {
+    /// 지정가, whole 원.
+    Limit {
+        /// Price in 원; must be positive.
+        won: u64,
+    },
+    /// 시장가.
+    Market,
+}
+
+impl OrderPrice {
+    fn division(self) -> &'static str {
+        match self {
+            OrderPrice::Limit { .. } => ORD_DVSN_LIMIT,
+            OrderPrice::Market => ORD_DVSN_MARKET,
+        }
+    }
+
+    fn unit_price(self) -> Result<String, KisError> {
+        match self {
+            OrderPrice::Limit { won: 0 } => Err(KisError::InvalidRequest {
+                field: "ORD_UNPR",
+                reason: "a limit price must be positive".to_string(),
+            }),
+            OrderPrice::Limit { won } => Ok(won.to_string()),
+            OrderPrice::Market => Ok(MARKET_ORD_UNPR.to_string()),
+        }
+    }
+}
+
+/// A KRX product code (`PDNO`): six characters, seven for an ETN (`Q…`)
+/// (`order_cash.py:58`; `kis_domstk.py:53`), ASCII digits and capitals.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pdno(String);
+
+impl Pdno {
+    /// Checks the shape.
+    ///
+    /// # Errors
+    ///
+    /// [`KisError::InvalidRequest`] for anything else.
+    pub fn new(code: &str) -> Result<Pdno, KisError> {
+        let ok = matches!(code.len(), 6 | 7)
+            && code
+                .bytes()
+                .all(|b| b.is_ascii_digit() || b.is_ascii_uppercase());
+        if !ok {
+            return Err(KisError::InvalidRequest {
+                field: "PDNO",
+                reason: "must be a 6-character KRX code (7 for an ETN)".to_string(),
+            });
+        }
+        Ok(Pdno(code.to_string()))
+    }
+
+    /// The code.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// One KR cash order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CashOrder {
+    /// The product.
+    pub pdno: Pdno,
+    /// Buy or sell.
+    pub side: OrderSide,
+    /// Whole shares; must be positive.
+    pub qty: u64,
+    /// Limit or market.
+    pub price: OrderPrice,
+}
+
+/// A request ready to POST: path, TR id and the JSON body.
+///
+/// The body holds `CANO`, so `Debug` shows only path and TR id.
+#[derive(Clone)]
+pub struct OrderRequest {
+    path: &'static str,
+    tr_id: &'static str,
+    body: String,
+}
+
+impl OrderRequest {
+    /// The path, appended to the paper REST base.
+    pub const fn path(&self) -> &'static str {
+        self.path
+    }
+
+    /// The `tr_id` header.
+    pub const fn tr_id(&self) -> &'static str {
+        self.tr_id
+    }
+
+    /// The JSON body. Holds the account number: it goes on the wire only.
+    pub fn body(&self) -> &str {
+        &self.body
+    }
+}
+
+impl fmt::Debug for OrderRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OrderRequest")
+            .field("path", &self.path)
+            .field("tr_id", &self.tr_id)
+            .field("body", &"<redacted: holds CANO>")
+            .finish()
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+struct CashBody<'a> {
+    cano: &'a str,
+    acnt_prdt_cd: &'a str,
+    pdno: &'a str,
+    ord_dvsn: &'a str,
+    ord_qty: String,
+    ord_unpr: String,
+    excg_id_dvsn_cd: &'a str,
+    sll_type: &'a str,
+    cndt_pric: &'a str,
+}
+
+fn serialize_body<T: Serialize>(body: &T) -> Result<String, KisError> {
+    serde_json::to_string(body).map_err(|_| KisError::InvalidRequest {
+        field: "body",
+        reason: "could not be serialized".to_string(),
+    })
+}
+
+fn positive_qty(qty: u64) -> Result<String, KisError> {
+    if qty == 0 {
+        return Err(KisError::InvalidRequest {
+            field: "ORD_QTY",
+            reason: "must be positive".to_string(),
+        });
+    }
+    Ok(qty.to_string())
+}
+
+/// The order-cash request for `order` on `account` (module doc).
+///
+/// # Errors
+///
+/// [`KisError::InvalidRequest`] for a zero quantity or a zero limit price.
+pub fn cash_order_request(
+    account: &PaperAccount,
+    order: &CashOrder,
+) -> Result<OrderRequest, KisError> {
+    let body = CashBody {
+        cano: account.cano().expose(),
+        acnt_prdt_cd: account.product_code(),
+        pdno: order.pdno.as_str(),
+        ord_dvsn: order.price.division(),
+        ord_qty: positive_qty(order.qty)?,
+        ord_unpr: order.price.unit_price()?,
+        excg_id_dvsn_cd: EXCG_KRX,
+        sll_type: match order.side {
+            OrderSide::Sell => SLL_TYPE_ORDINARY,
+            OrderSide::Buy => "",
+        },
+        cndt_pric: "",
+    };
+    Ok(OrderRequest {
+        path: tr::ORDER_CASH_PATH,
+        tr_id: order.side.tr_id(),
+        body: serialize_body(&body)?,
+    })
+}
+
+/// What a revise/cancel does.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum RvseCnclAction {
+    /// 취소. `ORD_DVSN`/`ORD_UNPR` restate the original order's
+    /// (the example cancels with `ord_dvsn="00"`, `ord_unpr="55000"`,
+    /// `chk_order_rvsecncl.py:60-63`).
+    Cancel {
+        /// The original order's pricing.
+        original: OrderPrice,
+    },
+    /// 정정 to a new pricing.
+    Revise {
+        /// The new pricing.
+        to: OrderPrice,
+    },
+}
+
+/// Which quantity a revise/cancel covers (`QTY_ALL_ORD_YN`, `order_rvsecncl.py:35`).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum RvseCnclQty {
+    /// `Y` 잔량전부. `ORD_QTY` still carries a positive count: the example
+    /// sends `"1"` with `Y` (`chk_order_rvsecncl.py:62-64`). Whether KIS reads
+    /// `ORD_QTY` under `Y` is `[U]`; send the remaining quantity.
+    AllRemaining {
+        /// The remaining quantity the caller holds for the order.
+        qty: u64,
+    },
+    /// `N` 일부.
+    Partial {
+        /// Shares to revise/cancel.
+        qty: u64,
+    },
+}
+
+/// A revise/cancel of one working order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RvseCnclOrder {
+    /// `KRX_FWDG_ORD_ORGNO` from the original order's acceptance.
+    pub org_no: String,
+    /// `ORGN_ODNO`: the original `ODNO`.
+    pub orig_odno: String,
+    /// Cancel or revise.
+    pub action: RvseCnclAction,
+    /// Quantity scope.
+    pub qty: RvseCnclQty,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+struct RvseCnclBody<'a> {
+    cano: &'a str,
+    acnt_prdt_cd: &'a str,
+    krx_fwdg_ord_orgno: &'a str,
+    orgn_odno: &'a str,
+    ord_dvsn: &'a str,
+    rvse_cncl_dvsn_cd: &'a str,
+    ord_qty: String,
+    ord_unpr: String,
+    qty_all_ord_yn: &'a str,
+    excg_id_dvsn_cd: &'a str,
+}
+
+fn digits_field(value: &str, field: &'static str) -> Result<(), KisError> {
+    if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(KisError::InvalidRequest {
+            field,
+            reason: "must be a non-empty run of ASCII digits".to_string(),
+        });
+    }
+    Ok(())
+}
+
+/// The order-rvsecncl request for `order` on `account` (module doc).
+///
+/// # Errors
+///
+/// [`KisError::InvalidRequest`] for a blank or non-numeric org/order number, a
+/// zero quantity or a zero limit price.
+pub fn rvsecncl_request(
+    account: &PaperAccount,
+    order: &RvseCnclOrder,
+) -> Result<OrderRequest, KisError> {
+    digits_field(&order.org_no, "KRX_FWDG_ORD_ORGNO")?;
+    digits_field(&order.orig_odno, "ORGN_ODNO")?;
+    let (code, price) = match order.action {
+        RvseCnclAction::Cancel { original } => (RVSE_CNCL_CANCEL, original),
+        RvseCnclAction::Revise { to } => (RVSE_CNCL_REVISE, to),
+    };
+    let (all, qty) = match order.qty {
+        RvseCnclQty::AllRemaining { qty } => ("Y", qty),
+        RvseCnclQty::Partial { qty } => ("N", qty),
+    };
+    let body = RvseCnclBody {
+        cano: account.cano().expose(),
+        acnt_prdt_cd: account.product_code(),
+        krx_fwdg_ord_orgno: &order.org_no,
+        orgn_odno: &order.orig_odno,
+        ord_dvsn: price.division(),
+        rvse_cncl_dvsn_cd: code,
+        ord_qty: positive_qty(qty)?,
+        ord_unpr: price.unit_price()?,
+        qty_all_ord_yn: all,
+        excg_id_dvsn_cd: EXCG_KRX,
+    };
+    Ok(OrderRequest {
+        path: tr::ORDER_RVSECNCL_PATH,
+        tr_id: tr::TR_ORDER_RVSECNCL,
+        body: serialize_body(&body)?,
+    })
+}
+
+/// Where an order's fate became unknowable.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AmbiguousStage {
+    /// The connection failed. Conservatively ambiguous: no byte-level proof
+    /// that nothing left is kept.
+    Connect,
+    /// Sending failed or was cut off.
+    Send,
+    /// No answer within the timeout.
+    Timeout,
+    /// The answer's body could not be read.
+    ReadBody,
+    /// The body is not a KIS JSON envelope.
+    UndecodableBody,
+    /// `rt_cd == "0"` but no `ODNO`: accepted, unidentifiable.
+    AcceptedWithoutOrderNo,
+    /// A gateway/server error status (5xx) whose `msg_cd` does not prove a
+    /// pre-acceptance refusal.
+    ServerError,
+    /// A status/`rt_cd` combination KIS does not document.
+    Inconsistent,
+}
+
+/// What KIS did with one order POST.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum OrderOutcome {
+    /// `rt_cd == "0"` with an order number.
+    Accepted {
+        /// `output.ODNO`.
+        odno: String,
+        /// `output.KRX_FWDG_ORD_ORGNO` — needed to revise/cancel.
+        org_no: Option<String>,
+        /// `output.ORD_TMD`, `HHMMSS`.
+        ord_time: Option<String>,
+        /// `msg_cd` (`40600000` on the legacy paper buy fixture).
+        msg_cd: String,
+    },
+    /// KIS refused the order (`rt_cd != "0"`, a business refusal).
+    Rejected {
+        /// HTTP status.
+        http_status: u16,
+        /// `msg_cd`.
+        msg_cd: String,
+        /// `msg1`, trimmed.
+        msg: String,
+    },
+    /// `EGW00201` or HTTP 429: refused before acceptance. Not retried here.
+    RateLimited {
+        /// HTTP status.
+        http_status: u16,
+    },
+    /// The access token was refused (`EGW00121`/`EGW00123`, HTTP 401/403).
+    AuthFailed {
+        /// HTTP status.
+        http_status: u16,
+        /// `msg_cd`, when the body had one.
+        msg_cd: Option<String>,
+    },
+    /// "모의투자 주문이 불가한 계좌" (`40910000`): the paper account expired.
+    AccountExpired {
+        /// `msg_cd`.
+        msg_cd: String,
+        /// `msg1`, trimmed.
+        msg: String,
+    },
+    /// The request may have reached KIS and its fate is unknown: record
+    /// UNKNOWN and reconcile. Never resent by this crate.
+    AmbiguousSubmit {
+        /// Where certainty was lost.
+        stage: AmbiguousStage,
+        /// HTTP status, when one arrived.
+        http_status: Option<u16>,
+        /// `msg_cd`, when a body arrived with one.
+        msg_cd: Option<String>,
+    },
+}
+
+fn text(value: &Value, key: &str) -> Option<String> {
+    value.get(key)?.as_str().map(|s| s.trim().to_string())
+}
+
+/// Classifies KIS's answer to an order POST (module doc).
+///
+/// Order of rules: an undecodable body → ambiguous; `EGW00201`/429 → rate
+/// limited; a token code or 401/403 → auth; `40910000` → account expired;
+/// a 5xx otherwise → ambiguous (the legacy order client's rule: a 5xx is as
+/// unknowable as a lost connection, `transport.py:242-247`); `rt_cd == "0"`
+/// on 200 with `ODNO` → accepted, without → ambiguous; `rt_cd != "0"` → rejected.
+pub fn classify_order_response(http_status: u16, body: &[u8]) -> OrderOutcome {
+    let ambiguous = |stage, msg_cd| OrderOutcome::AmbiguousSubmit {
+        stage,
+        http_status: Some(http_status),
+        msg_cd,
+    };
+    let parsed: Option<Value> = serde_json::from_slice::<Value>(body)
+        .ok()
+        .filter(Value::is_object);
+    let rt_cd = parsed.as_ref().and_then(|v| text(v, "rt_cd"));
+    let msg_cd = parsed
+        .as_ref()
+        .and_then(|v| text(v, "msg_cd"))
+        .filter(|code| !code.is_empty());
+    let msg = parsed
+        .as_ref()
+        .and_then(|v| text(v, "msg1"))
+        .map(|m| bounded_msg(&m))
+        .unwrap_or_default();
+
+    if http_status == 429 || msg_cd.as_deref() == Some(MSG_RATE_LIMITED) {
+        return OrderOutcome::RateLimited { http_status };
+    }
+    if matches!(http_status, 401 | 403)
+        || msg_cd
+            .as_deref()
+            .is_some_and(|code| MSG_TOKEN_EXPIRED.contains(&code))
+    {
+        return OrderOutcome::AuthFailed {
+            http_status,
+            msg_cd,
+        };
+    }
+    let Some(parsed) = parsed else {
+        return ambiguous(
+            if http_status >= 500 {
+                AmbiguousStage::ServerError
+            } else {
+                AmbiguousStage::UndecodableBody
+            },
+            None,
+        );
+    };
+    let Some(rt_cd) = rt_cd else {
+        return ambiguous(AmbiguousStage::UndecodableBody, msg_cd);
+    };
+    if let Some(code) = msg_cd.as_deref()
+        && code == MSG_PAPER_ACCOUNT_EXPIRED
+        && rt_cd != "0"
+    {
+        return OrderOutcome::AccountExpired {
+            msg_cd: code.to_string(),
+            msg,
+        };
+    }
+    if http_status >= 500 {
+        return ambiguous(AmbiguousStage::ServerError, msg_cd);
+    }
+    if rt_cd == "0" {
+        if http_status != 200 {
+            return ambiguous(AmbiguousStage::Inconsistent, msg_cd);
+        }
+        let output = parsed.get("output");
+        let field = |key: &str| {
+            output
+                .and_then(|o| text(o, key))
+                .filter(|value| !value.is_empty())
+        };
+        return match field("ODNO") {
+            Some(odno) => OrderOutcome::Accepted {
+                odno,
+                org_no: field("KRX_FWDG_ORD_ORGNO"),
+                ord_time: field("ORD_TMD"),
+                msg_cd: msg_cd.unwrap_or_default(),
+            },
+            None => ambiguous(AmbiguousStage::AcceptedWithoutOrderNo, msg_cd),
+        };
+    }
+    OrderOutcome::Rejected {
+        http_status,
+        msg_cd: msg_cd.unwrap_or_else(|| "-".to_string()),
+        msg,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BUY_FIXTURE: &str = include_str!("../tests/fixtures/order_cash_buy.json");
+    const RATE_FIXTURE: &str = include_str!("../tests/fixtures/order_cash_ratelimited.json");
+    const CANCEL_FIXTURE: &str = include_str!("../tests/fixtures/order_rvsecncl_cancel.json");
+
+    fn account() -> PaperAccount {
+        PaperAccount::new("50123456", "01").expect("account")
+    }
+
+    fn samsung() -> Pdno {
+        Pdno::new("005930").expect("pdno")
+    }
+
+    #[test]
+    fn cash_buy_limit_body_is_the_nine_official_keys_in_order() {
+        let request = cash_order_request(
+            &account(),
+            &CashOrder {
+                pdno: samsung(),
+                side: OrderSide::Buy,
+                qty: 3,
+                price: OrderPrice::Limit { won: 70_000 },
+            },
+        )
+        .expect("request");
+        assert_eq!(request.path(), "/uapi/domestic-stock/v1/trading/order-cash");
+        assert_eq!(request.tr_id(), "VTTC0012U");
+        assert_eq!(
+            request.body(),
+            r#"{"CANO":"50123456","ACNT_PRDT_CD":"01","PDNO":"005930","ORD_DVSN":"00","ORD_QTY":"3","ORD_UNPR":"70000","EXCG_ID_DVSN_CD":"KRX","SLL_TYPE":"","CNDT_PRIC":""}"#
+        );
+        assert!(!format!("{request:?}").contains("50123456"));
+    }
+
+    #[test]
+    fn cash_sell_market_body_carries_sll_type_and_price_zero() {
+        let request = cash_order_request(
+            &account(),
+            &CashOrder {
+                pdno: samsung(),
+                side: OrderSide::Sell,
+                qty: 1,
+                price: OrderPrice::Market,
+            },
+        )
+        .expect("request");
+        assert_eq!(request.tr_id(), "VTTC0011U");
+        assert_eq!(
+            request.body(),
+            r#"{"CANO":"50123456","ACNT_PRDT_CD":"01","PDNO":"005930","ORD_DVSN":"01","ORD_QTY":"1","ORD_UNPR":"0","EXCG_ID_DVSN_CD":"KRX","SLL_TYPE":"01","CNDT_PRIC":""}"#
+        );
+    }
+
+    #[test]
+    fn invalid_orders_are_refused_before_a_body_exists() {
+        let order = |qty, price| CashOrder {
+            pdno: samsung(),
+            side: OrderSide::Buy,
+            qty,
+            price,
+        };
+        assert!(cash_order_request(&account(), &order(0, OrderPrice::Market)).is_err());
+        assert!(cash_order_request(&account(), &order(1, OrderPrice::Limit { won: 0 })).is_err());
+        for bad in ["5930", "00593o", "abcdef", "0059300X", "005 30", ""] {
+            assert!(Pdno::new(bad).is_err(), "{bad}");
+        }
+        Pdno::new("Q500001").expect("ETN");
+        Pdno::new("0009K0").expect("KRX alphanumeric code");
+    }
+
+    #[test]
+    fn cancel_body_restates_the_original_and_omits_blank_cndt_pric() {
+        let request = rvsecncl_request(
+            &account(),
+            &RvseCnclOrder {
+                org_no: "00950".to_string(),
+                orig_odno: "0000032357".to_string(),
+                action: RvseCnclAction::Cancel {
+                    original: OrderPrice::Limit { won: 72_600 },
+                },
+                qty: RvseCnclQty::AllRemaining { qty: 1 },
+            },
+        )
+        .expect("request");
+        assert_eq!(
+            request.path(),
+            "/uapi/domestic-stock/v1/trading/order-rvsecncl"
+        );
+        assert_eq!(request.tr_id(), "VTTC0013U");
+        assert_eq!(
+            request.body(),
+            r#"{"CANO":"50123456","ACNT_PRDT_CD":"01","KRX_FWDG_ORD_ORGNO":"00950","ORGN_ODNO":"0000032357","ORD_DVSN":"00","RVSE_CNCL_DVSN_CD":"02","ORD_QTY":"1","ORD_UNPR":"72600","QTY_ALL_ORD_YN":"Y","EXCG_ID_DVSN_CD":"KRX"}"#
+        );
+        let revise = rvsecncl_request(
+            &account(),
+            &RvseCnclOrder {
+                org_no: "00950".to_string(),
+                orig_odno: "0000032357".to_string(),
+                action: RvseCnclAction::Revise {
+                    to: OrderPrice::Limit { won: 72_500 },
+                },
+                qty: RvseCnclQty::Partial { qty: 2 },
+            },
+        )
+        .expect("revise");
+        assert!(revise.body().contains(r#""RVSE_CNCL_DVSN_CD":"01""#));
+        assert!(revise.body().contains(r#""QTY_ALL_ORD_YN":"N""#));
+        let blank_org = RvseCnclOrder {
+            org_no: String::new(),
+            orig_odno: "1".to_string(),
+            action: RvseCnclAction::Cancel {
+                original: OrderPrice::Market,
+            },
+            qty: RvseCnclQty::Partial { qty: 1 },
+        };
+        assert!(rvsecncl_request(&account(), &blank_org).is_err());
+    }
+
+    #[test]
+    fn the_legacy_paper_fixtures_classify() {
+        assert_eq!(
+            classify_order_response(200, BUY_FIXTURE.as_bytes()),
+            OrderOutcome::Accepted {
+                odno: "0000032341".to_string(),
+                org_no: Some("00950".to_string()),
+                ord_time: Some("151358".to_string()),
+                msg_cd: "40600000".to_string(),
+            }
+        );
+        assert!(matches!(
+            classify_order_response(200, CANCEL_FIXTURE.as_bytes()),
+            OrderOutcome::Accepted { ref odno, .. } if odno == "0000032357"
+        ));
+        assert_eq!(
+            classify_order_response(200, RATE_FIXTURE.as_bytes()),
+            OrderOutcome::RateLimited { http_status: 200 }
+        );
+        assert_eq!(
+            classify_order_response(500, RATE_FIXTURE.as_bytes()),
+            OrderOutcome::RateLimited { http_status: 500 }
+        );
+    }
+
+    #[test]
+    fn every_outcome_class_has_its_rule() {
+        let body = |rt: &str, code: &str, msg: &str| {
+            format!(r#"{{"rt_cd":"{rt}","msg_cd":"{code}","msg1":"{msg}"}}"#)
+        };
+        assert_eq!(
+            classify_order_response(
+                200,
+                body("1", "TESTREJ1", " 주문가능금액을 초과 ").as_bytes()
+            ),
+            OrderOutcome::Rejected {
+                http_status: 200,
+                msg_cd: "TESTREJ1".to_string(),
+                msg: "주문가능금액을 초과".to_string(),
+            }
+        );
+        assert_eq!(
+            classify_order_response(500, body("1", "EGW00123", "기간이 만료된 token").as_bytes()),
+            OrderOutcome::AuthFailed {
+                http_status: 500,
+                msg_cd: Some("EGW00123".to_string()),
+            }
+        );
+        assert!(matches!(
+            classify_order_response(401, b"not json"),
+            OrderOutcome::AuthFailed {
+                http_status: 401,
+                msg_cd: None
+            }
+        ));
+        assert_eq!(
+            classify_order_response(
+                200,
+                body("1", "40910000", "모의투자 주문이 불가한 계좌입니다.").as_bytes()
+            ),
+            OrderOutcome::AccountExpired {
+                msg_cd: "40910000".to_string(),
+                msg: "모의투자 주문이 불가한 계좌입니다.".to_string(),
+            }
+        );
+        assert_eq!(
+            classify_order_response(429, b""),
+            OrderOutcome::RateLimited { http_status: 429 }
+        );
+        let ambiguous = |status, raw: &[u8]| match classify_order_response(status, raw) {
+            OrderOutcome::AmbiguousSubmit { stage, .. } => stage,
+            other => panic!("{status}: {other:?}"),
+        };
+        assert_eq!(
+            ambiguous(500, body("1", "EGW00215", "x").as_bytes()),
+            AmbiguousStage::ServerError
+        );
+        assert_eq!(ambiguous(502, b"<html>"), AmbiguousStage::ServerError);
+        assert_eq!(ambiguous(200, b"<html>"), AmbiguousStage::UndecodableBody);
+        assert_eq!(ambiguous(200, b"{}"), AmbiguousStage::UndecodableBody);
+        assert_eq!(
+            ambiguous(
+                200,
+                br#"{"rt_cd":"0","msg_cd":"40600000","output":{"ODNO":""}}"#
+            ),
+            AmbiguousStage::AcceptedWithoutOrderNo
+        );
+        assert_eq!(
+            ambiguous(202, br#"{"rt_cd":"0","output":{"ODNO":"1"}}"#),
+            AmbiguousStage::Inconsistent
+        );
+    }
+}

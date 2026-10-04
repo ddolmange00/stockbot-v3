@@ -1,0 +1,570 @@
+//! Offline tests of the `net` layer against a loopback mock: no KIS server is
+//! ever contacted. The mock is a raw `TcpListener` that records each request
+//! and answers from a per-path script (`connection: close`, so every request
+//! is its own connection and the count is exact).
+
+use std::collections::{HashMap, VecDeque};
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+use super::*;
+use crate::config::PaperCredentials;
+
+#[derive(Clone, Debug)]
+struct Recorded {
+    method: String,
+    path: String,
+    query: String,
+    headers: HashMap<String, String>,
+    body: String,
+}
+
+#[derive(Clone)]
+enum Reply {
+    Http {
+        status: u16,
+        headers: Vec<(&'static str, String)>,
+        body: String,
+    },
+    /// Read the request, then close without a byte of reply.
+    #[cfg_attr(not(feature = "order"), allow(dead_code))]
+    Drop,
+}
+
+fn json(status: u16, body: &str) -> Reply {
+    Reply::Http {
+        status,
+        headers: Vec::new(),
+        body: body.to_string(),
+    }
+}
+
+type Script = Arc<Mutex<HashMap<String, VecDeque<Reply>>>>;
+
+struct Mock {
+    addr: SocketAddr,
+    script: Script,
+    seen: Arc<Mutex<Vec<Recorded>>>,
+}
+
+impl Mock {
+    async fn start() -> Mock {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let script: Script = Arc::default();
+        let seen: Arc<Mutex<Vec<Recorded>>> = Arc::default();
+        let (task_script, task_seen) = (script.clone(), seen.clone());
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let (script, seen) = (task_script.clone(), task_seen.clone());
+                tokio::spawn(async move { serve(stream, script, seen).await });
+            }
+        });
+        Mock { addr, script, seen }
+    }
+
+    fn base(&self) -> String {
+        format!("http://{}", self.addr)
+    }
+
+    fn push(&self, path: &str, reply: Reply) {
+        self.script
+            .lock()
+            .expect("script")
+            .entry(path.to_string())
+            .or_default()
+            .push_back(reply);
+    }
+
+    fn requests_to(&self, path: &str) -> Vec<Recorded> {
+        self.seen
+            .lock()
+            .expect("seen")
+            .iter()
+            .filter(|r| r.path == path)
+            .cloned()
+            .collect()
+    }
+
+    fn token_ok(&self) {
+        self.push(
+            tr::TOKEN_PATH,
+            json(
+                200,
+                r#"{"access_token":"tok-1","token_type":"Bearer","expires_in":86400}"#,
+            ),
+        );
+    }
+}
+
+async fn serve(mut stream: TcpStream, script: Script, seen: Arc<Mutex<Vec<Recorded>>>) {
+    let mut buffer = Vec::new();
+    let mut chunk = [0_u8; 4096];
+    let header_end = loop {
+        let Ok(read) = stream.read(&mut chunk).await else {
+            return;
+        };
+        if read == 0 {
+            return;
+        }
+        buffer.extend_from_slice(&chunk[..read]);
+        if let Some(at) = buffer.windows(4).position(|w| w == b"\r\n\r\n") {
+            break at + 4;
+        }
+    };
+    let head = String::from_utf8_lossy(&buffer[..header_end]).to_string();
+    let mut lines = head.lines();
+    let mut start = lines.next().unwrap_or_default().split_whitespace();
+    let method = start.next().unwrap_or_default().to_string();
+    let target = start.next().unwrap_or_default().to_string();
+    let headers: HashMap<String, String> = lines
+        .filter_map(|line| line.split_once(':'))
+        .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string()))
+        .collect();
+    let length: usize = headers
+        .get("content-length")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    while buffer.len() < header_end + length {
+        let Ok(read) = stream.read(&mut chunk).await else {
+            return;
+        };
+        if read == 0 {
+            break;
+        }
+        buffer.extend_from_slice(&chunk[..read]);
+    }
+    let body = String::from_utf8_lossy(&buffer[header_end..]).to_string();
+    let (path, query) = match target.split_once('?') {
+        Some((p, q)) => (p.to_string(), q.to_string()),
+        None => (target.clone(), String::new()),
+    };
+    seen.lock().expect("seen").push(Recorded {
+        method,
+        path: path.clone(),
+        query,
+        headers,
+        body,
+    });
+    let reply = script
+        .lock()
+        .expect("script")
+        .get_mut(&path)
+        .and_then(VecDeque::pop_front)
+        .unwrap_or_else(|| json(500, r#"{"rt_cd":"1","msg_cd":"MOCK","msg1":"unscripted"}"#));
+    match reply {
+        Reply::Drop => drop(stream),
+        Reply::Http {
+            status,
+            headers,
+            body,
+        } => {
+            let mut text = format!(
+                "HTTP/1.1 {status} MOCK\r\ncontent-type: application/json; charset=utf-8\r\n\
+                 content-length: {}\r\nconnection: close\r\n",
+                body.len()
+            );
+            for (key, value) in headers {
+                text.push_str(&format!("{key}: {value}\r\n"));
+            }
+            text.push_str("\r\n");
+            text.push_str(&body);
+            let _ = stream.write_all(text.as_bytes()).await;
+            let _ = stream.shutdown().await;
+        }
+    }
+}
+
+fn credentials(submit: &str) -> PaperCredentials {
+    PaperCredentials::from_env_text(
+        "test.env",
+        &format!(
+            "KIS_PAPER_APP_KEY=appkey-test\nKIS_PAPER_APP_SECRET=appsecret-test\n\
+             KIS_PAPER_ACCOUNT_NO=50123456\nKIS_PAPER_ACCOUNT_PRODUCT_CODE=01\n\
+             KIS_PAPER_HTS_ID=testhts01\nKIS_PAPER_ENV=paper\nKIS_PAPER_SUBMIT={submit}\n"
+        ),
+    )
+    .expect("credentials")
+}
+
+fn client_for(mock: &Mock, submit: &str, cache: Option<&Path>) -> KisPaperClient {
+    let mut client = KisPaperClient::build(
+        &credentials(submit),
+        cache,
+        mock.base(),
+        Duration::from_millis(5),
+    )
+    .expect("client");
+    client.loopback = true;
+    client
+}
+
+#[tokio::test]
+async fn every_request_url_is_host_checked_before_it_is_sent() {
+    let mut client = KisPaperClient::build(
+        &credentials("0"),
+        None,
+        "https://openapi.koreainvestment.com:9443".to_string(),
+        Duration::from_millis(5),
+    )
+    .expect("client");
+    match client.access_token().await {
+        Err(KisError::HostNotPaper { channel, authority }) => {
+            assert_eq!(channel, "rest");
+            assert_eq!(authority, "https://openapi.koreainvestment.com:9443");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(matches!(
+        client.approval_key().await,
+        Err(KisError::HostNotPaper { .. })
+    ));
+    assert_eq!(client.stats().requests, 0, "nothing was sent");
+    // The production constructor is pinned to the paper host.
+    let real = KisPaperClient::new(&credentials("0"), None).expect("client");
+    assert_eq!(real.rest_base(), host::PAPER_REST_BASE);
+}
+
+#[tokio::test]
+async fn a_query_retries_a_rate_refusal_and_sends_the_official_headers() {
+    let mock = Mock::start().await;
+    mock.token_ok();
+    mock.push(
+        tr::INQUIRE_PSBL_ORDER_PATH,
+        json(
+            200,
+            include_str!("../../tests/fixtures/order_cash_ratelimited.json"),
+        ),
+    );
+    mock.push(
+        tr::INQUIRE_PSBL_ORDER_PATH,
+        json(
+            200,
+            r#"{"rt_cd":"0","msg_cd":"20310000","msg1":"x","output":{"ord_psbl_cash":"100000000","nrcvb_buy_amt":"99000000","nrcvb_buy_qty":"1414","max_buy_amt":"99000000","max_buy_qty":"1414","psbl_qty_calc_unpr":"70000"}}"#,
+        ),
+    );
+    let mut client = client_for(&mock, "0", None);
+    let power = client
+        .inquire_buying_power(&Pdno::new("005930").expect("pdno"), 70_000)
+        .await
+        .expect("buying power");
+    assert_eq!(power.nrcvb_buy_qty, Some(1414));
+    let calls = mock.requests_to(tr::INQUIRE_PSBL_ORDER_PATH);
+    assert_eq!(calls.len(), 2, "one rate refusal, one retry");
+    let call = &calls[1];
+    assert_eq!(call.method, "GET");
+    assert_eq!(call.headers["tr_id"], "VTTC8908R");
+    assert_eq!(call.headers["custtype"], "P");
+    assert_eq!(call.headers["authorization"], "Bearer tok-1");
+    assert_eq!(call.headers["appkey"], "appkey-test");
+    assert!(
+        call.query
+            .starts_with("CANO=50123456&ACNT_PRDT_CD=01&PDNO=005930")
+    );
+    assert_eq!(client.stats().rate_limited, 1);
+    assert_eq!(client.stats().retries, 1);
+    assert_eq!(mock.requests_to(tr::TOKEN_PATH).len(), 1);
+}
+
+#[tokio::test]
+async fn a_business_refusal_is_not_retried_and_is_reported_with_its_code() {
+    let mock = Mock::start().await;
+    mock.token_ok();
+    mock.push(
+        tr::INQUIRE_BALANCE_PATH,
+        json(
+            200,
+            include_str!("../../tests/fixtures/inquire_psbl_rvsecncl_unavailable_paper.json"),
+        ),
+    );
+    let mut client = client_for(&mock, "0", None);
+    match client.inquire_balance().await {
+        Err(KisError::Api {
+            tr_id, msg_cd, msg, ..
+        }) => {
+            assert_eq!(tr_id, "VTTC8434R");
+            assert_eq!(msg_cd, "90000000");
+            assert_eq!(msg, "모의투자에서는 해당업무가 제공되지 않습니다.");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(mock.requests_to(tr::INQUIRE_BALANCE_PATH).len(), 1);
+}
+
+#[tokio::test]
+async fn balance_pages_follow_the_tr_cont_header() {
+    let mock = Mock::start().await;
+    mock.token_ok();
+    let mut first: Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/inquire_balance_with_holding.json"
+    ))
+    .expect("fixture");
+    first["ctx_area_nk100"] = Value::String("NEXTKEY".to_string());
+    let first = first.to_string();
+    mock.push(
+        tr::INQUIRE_BALANCE_PATH,
+        Reply::Http {
+            status: 200,
+            headers: vec![("tr_cont", "M".to_string())],
+            body: first,
+        },
+    );
+    mock.push(
+        tr::INQUIRE_BALANCE_PATH,
+        Reply::Http {
+            status: 200,
+            headers: vec![("tr_cont", "D".to_string())],
+            body: r#"{"rt_cd":"0","msg_cd":"20310000","msg1":"x","ctx_area_fk100":"","ctx_area_nk100":"","output1":[],"output2":[]}"#
+                .to_string(),
+        },
+    );
+    let mut client = client_for(&mock, "0", None);
+    let balance = client.inquire_balance().await.expect("balance");
+    assert_eq!(balance.pages, 2);
+    assert_eq!(balance.holdings.len(), 1);
+    assert!(balance.summary.is_some());
+    let calls = mock.requests_to(tr::INQUIRE_BALANCE_PATH);
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].headers["tr_cont"], "");
+    assert_eq!(calls[1].headers["tr_cont"], "N");
+    assert!(calls[1].query.contains("CTX_AREA_NK100=NEXTKEY"));
+}
+
+#[tokio::test]
+async fn the_order_sender_exists_only_with_submit_on() {
+    let mock = Mock::start().await;
+    let client = client_for(&mock, "0", None);
+    assert_eq!(client.submit_mode(), SubmitMode::WouldSubmitOnly);
+    #[cfg(feature = "order")]
+    {
+        let mut client = client;
+        assert!(matches!(
+            order::KisPaperOrderSender::new(&mut client),
+            Err(KisError::SubmitDisabled)
+        ));
+        assert_eq!(client.stats().requests, 0);
+    }
+}
+
+#[cfg(feature = "order")]
+mod orders {
+    use super::*;
+    use crate::order::{AmbiguousStage, CashOrder, OrderOutcome, OrderPrice, OrderSide};
+
+    fn buy() -> CashOrder {
+        CashOrder {
+            pdno: Pdno::new("005930").expect("pdno"),
+            side: OrderSide::Buy,
+            qty: 1,
+            price: OrderPrice::Limit { won: 70_000 },
+        }
+    }
+
+    async fn send_once(reply: Reply) -> (OrderOutcome, Mock) {
+        let mock = Mock::start().await;
+        mock.token_ok();
+        mock.push(tr::ORDER_CASH_PATH, reply);
+        let mut client = client_for(&mock, "1", None);
+        let mut sender = order::KisPaperOrderSender::new(&mut client).expect("submit on");
+        let outcome = sender.submit_cash_order(&buy()).await.expect("sent");
+        (outcome, mock)
+    }
+
+    #[tokio::test]
+    async fn an_accepted_order_is_posted_once_with_the_built_body() {
+        let (outcome, mock) = send_once(json(
+            200,
+            include_str!("../../tests/fixtures/order_cash_buy.json"),
+        ))
+        .await;
+        assert!(matches!(
+            outcome,
+            OrderOutcome::Accepted { ref odno, .. } if odno == "0000032341"
+        ));
+        let calls = mock.requests_to(tr::ORDER_CASH_PATH);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].method, "POST");
+        assert_eq!(calls[0].headers["tr_id"], "VTTC0012U");
+        assert_eq!(calls[0].headers["authorization"], "Bearer tok-1");
+        assert_eq!(
+            calls[0].body,
+            r#"{"CANO":"50123456","ACNT_PRDT_CD":"01","PDNO":"005930","ORD_DVSN":"00","ORD_QTY":"1","ORD_UNPR":"70000","EXCG_ID_DVSN_CD":"KRX","SLL_TYPE":"","CNDT_PRIC":""}"#
+        );
+    }
+
+    /// The contract of the task: an order POST is never retried — not on a
+    /// rate refusal, not on a 5xx, not on a dropped connection.
+    #[tokio::test]
+    async fn an_order_post_is_sent_exactly_once_whatever_comes_back() {
+        type Expect = fn(&OrderOutcome) -> bool;
+        let cases: Vec<(Reply, Expect)> = vec![
+            (
+                json(
+                    200,
+                    include_str!("../../tests/fixtures/order_cash_ratelimited.json"),
+                ),
+                |o| matches!(o, OrderOutcome::RateLimited { .. }),
+            ),
+            (json(500, ""), |o| {
+                matches!(
+                    o,
+                    OrderOutcome::AmbiguousSubmit {
+                        stage: AmbiguousStage::ServerError,
+                        ..
+                    }
+                )
+            }),
+            (
+                json(500, r#"{"rt_cd":"1","msg_cd":"EGW00215","msg1":"x"}"#),
+                |o| {
+                    matches!(
+                        o,
+                        OrderOutcome::AmbiguousSubmit {
+                            stage: AmbiguousStage::ServerError,
+                            ..
+                        }
+                    )
+                },
+            ),
+            (Reply::Drop, |o| {
+                matches!(
+                    o,
+                    OrderOutcome::AmbiguousSubmit {
+                        stage: AmbiguousStage::Send | AmbiguousStage::ReadBody,
+                        http_status: None,
+                        ..
+                    }
+                )
+            }),
+            (
+                json(500, r#"{"rt_cd":"1","msg_cd":"EGW00123","msg1":"x"}"#),
+                |o| matches!(o, OrderOutcome::AuthFailed { .. }),
+            ),
+        ];
+        for (reply, expected) in cases {
+            let (outcome, mock) = send_once(reply).await;
+            assert!(expected(&outcome), "{outcome:?}");
+            assert_eq!(
+                mock.requests_to(tr::ORDER_CASH_PATH).len(),
+                1,
+                "{outcome:?}: the order was sent more than once"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_token_is_dropped_for_the_next_call() {
+        let mock = Mock::start().await;
+        mock.token_ok();
+        mock.push(
+            tr::ORDER_CASH_PATH,
+            json(500, r#"{"rt_cd":"1","msg_cd":"EGW00123","msg1":"x"}"#),
+        );
+        let mut client = client_for(&mock, "1", None);
+        let outcome = order::KisPaperOrderSender::new(&mut client)
+            .expect("submit on")
+            .submit_cash_order(&buy())
+            .await
+            .expect("sent");
+        assert!(matches!(outcome, OrderOutcome::AuthFailed { .. }));
+        assert!(client.token.is_none());
+        // The next issuance is inside the one-per-minute cooldown: refused
+        // locally, no second tokenP request.
+        assert!(matches!(
+            client.access_token().await,
+            Err(KisError::TokenCooldown { .. })
+        ));
+        assert_eq!(mock.requests_to(tr::TOKEN_PATH).len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn the_token_cache_is_shared_between_clients() {
+    let mock = Mock::start().await;
+    mock.token_ok();
+    let dir = std::env::temp_dir().join(format!("sbk-net-cache-{}", std::process::id()));
+    let mut first = client_for(&mock, "0", Some(&dir));
+    let (_, source) = first.access_token().await.expect("issued");
+    assert_eq!(source, TokenSource::Issued);
+    let mut second = client_for(&mock, "0", Some(&dir));
+    let (token, source) = second.access_token().await.expect("cached");
+    assert_eq!(source, TokenSource::Cache);
+    assert_eq!(token.expose(), "tok-1");
+    assert_eq!(mock.requests_to(tr::TOKEN_PATH).len(), 1);
+    let issued = &mock.requests_to(tr::TOKEN_PATH)[0];
+    let body: Value = serde_json::from_str(&issued.body).expect("json");
+    assert_eq!(body["grant_type"], "client_credentials");
+    assert_eq!(body["appsecret"], "appsecret-test");
+    std::fs::remove_dir_all(&dir).expect("cleanup");
+}
+
+#[tokio::test]
+async fn the_notice_socket_answers_pingpong_and_decodes_a_fill() {
+    use crate::notice::tests::{C1, IV, KEY};
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.expect("accept");
+        let mut ws = tokio_tungstenite::accept_async(stream)
+            .await
+            .expect("handshake");
+        let subscribe = match ws.next().await {
+            Some(Ok(Message::Text(text))) => text.to_string(),
+            other => panic!("{other:?}"),
+        };
+        let ack = format!(
+            r#"{{"header":{{"tr_id":"H0STCNI9","tr_key":"testhts01","encrypt":"N"}},"body":{{"rt_cd":"0","msg_cd":"TEST0000","msg1":"SUBSCRIBE SUCCESS","output":{{"iv":"{IV}","key":"{KEY}"}}}}}}"#
+        );
+        ws.send(Message::text(ack)).await.expect("ack");
+        let ping = r#"{"header":{"tr_id":"PINGPONG","datetime":"20261005090000"}}"#;
+        ws.send(Message::text(ping)).await.expect("ping");
+        let pong = loop {
+            match ws.next().await {
+                Some(Ok(Message::Pong(payload))) => break payload.to_vec(),
+                Some(Ok(_)) => {}
+                other => panic!("{other:?}"),
+            }
+        };
+        ws.send(Message::text(format!("1|H0STCNI9|001|{C1}")))
+            .await
+            .expect("frame");
+        ws.send(Message::Close(None)).await.expect("close");
+        (subscribe, pong)
+    });
+    let approval = ApprovalKey::new("approval-test").expect("approval");
+    let hts = SecretString::new("testhts01").expect("hts");
+    let watch = notice::watch_at(
+        &format!("ws://{addr}"),
+        &approval,
+        &hts,
+        Duration::from_secs(5),
+    )
+    .await
+    .expect("watch");
+    let (subscribe, pong) = server.await.expect("server");
+    assert!(subscribe.contains(r#""tr_id":"H0STCNI9","tr_key":"testhts01""#));
+    assert!(subscribe.contains(r#""approval_key":"approval-test""#));
+    assert_eq!(
+        pong,
+        br#"{"header":{"tr_id":"PINGPONG","datetime":"20261005090000"}}"#.to_vec()
+    );
+    assert_eq!(watch.pingpongs, 1);
+    assert!(
+        watch
+            .ack
+            .as_ref()
+            .is_some_and(|a| a.accepted && a.cipher_received)
+    );
+    assert_eq!(watch.notices.len(), 1);
+    assert_eq!(watch.notices[0].order_no, "0000032811");
+    assert!(watch.closed_by_server);
+    let rendered = serde_json::to_string(&watch).expect("json");
+    assert!(!rendered.contains(KEY) && !rendered.contains("5012345601"));
+}

@@ -1,0 +1,126 @@
+//! The paper order POSTs (feature `order`).
+//!
+//! [`KisPaperOrderSender`] is the only type in the crate that can send an
+//! order, and it exists only when `KIS_PAPER_SUBMIT=1`
+//! ([`KisError::SubmitDisabled`] otherwise). Each call sends **once**:
+//!
+//! * before sending — host check, token, body validation — a failure is an
+//!   `Err`: nothing left this process;
+//! * after the request may have left — whatever happens is an
+//!   [`OrderOutcome`] ([`crate::order::classify_order_response`]), and a lost
+//!   or unreadable answer is [`OrderOutcome::AmbiguousSubmit`]. There is no
+//!   retry loop (`crate::pacing::decide` answers `Stop` for every
+//!   [`crate::pacing::CallKind::OrderPost`]); the caller records UNKNOWN and
+//!   reconciles from the balance, the daily orders and the notice channel.
+//!
+//! A refused token (`AuthFailed`) is dropped so the *next* call — the caller's
+//! decision — gets a fresh one.
+
+use crate::config::SubmitMode;
+use crate::error::KisError;
+use crate::order::{
+    AmbiguousStage, CashOrder, OrderOutcome, OrderRequest, RvseCnclOrder, cash_order_request,
+    classify_order_response, rvsecncl_request,
+};
+
+use super::KisPaperClient;
+
+/// Sends paper orders through a [`KisPaperClient`] (module doc).
+#[derive(Debug)]
+pub struct KisPaperOrderSender<'a> {
+    client: &'a mut KisPaperClient,
+}
+
+impl<'a> KisPaperOrderSender<'a> {
+    /// Wraps the client when its credentials allow submission.
+    ///
+    /// # Errors
+    ///
+    /// [`KisError::SubmitDisabled`] when `KIS_PAPER_SUBMIT=0`.
+    pub fn new(client: &'a mut KisPaperClient) -> Result<KisPaperOrderSender<'a>, KisError> {
+        if client.submit_mode() != SubmitMode::Submit {
+            return Err(KisError::SubmitDisabled);
+        }
+        Ok(KisPaperOrderSender { client })
+    }
+
+    /// Sends one cash order.
+    ///
+    /// # Errors
+    ///
+    /// Pre-send refusals only (module doc).
+    pub async fn submit_cash_order(&mut self, order: &CashOrder) -> Result<OrderOutcome, KisError> {
+        let request = cash_order_request(self.client.account(), order)?;
+        self.post(&request).await
+    }
+
+    /// Sends one revise/cancel.
+    ///
+    /// # Errors
+    ///
+    /// Pre-send refusals only (module doc).
+    pub async fn submit_rvsecncl(
+        &mut self,
+        order: &RvseCnclOrder,
+    ) -> Result<OrderOutcome, KisError> {
+        let request = rvsecncl_request(self.client.account(), order)?;
+        self.post(&request).await
+    }
+
+    async fn post(&mut self, request: &OrderRequest) -> Result<OrderOutcome, KisError> {
+        let client = &mut *self.client;
+        let (token, _) = client.access_token().await?;
+        let url = client.url(request.path());
+        client.check_url(&url)?;
+        client.pace().await;
+        client.stats.requests += 1;
+        client.stats.order_posts += 1;
+        let sent = client
+            .http
+            .post(&url)
+            .header("content-type", "application/json; charset=utf-8")
+            .header("authorization", format!("Bearer {}", token.expose()))
+            .header("appkey", client.app_key.expose())
+            .header("appsecret", client.app_secret.expose())
+            .header("tr_id", request.tr_id())
+            .header("custtype", "P")
+            .header("tr_cont", "")
+            .body(request.body().to_string())
+            .send()
+            .await;
+        let outcome = match sent {
+            Err(error) => OrderOutcome::AmbiguousSubmit {
+                stage: if error.is_connect() {
+                    AmbiguousStage::Connect
+                } else if error.is_timeout() {
+                    AmbiguousStage::Timeout
+                } else {
+                    AmbiguousStage::Send
+                },
+                http_status: None,
+                msg_cd: None,
+            },
+            Ok(response) => {
+                let status = response.status().as_u16();
+                match response.bytes().await {
+                    Ok(bytes) => classify_order_response(status, &bytes),
+                    Err(error) => OrderOutcome::AmbiguousSubmit {
+                        stage: if error.is_timeout() {
+                            AmbiguousStage::Timeout
+                        } else {
+                            AmbiguousStage::ReadBody
+                        },
+                        http_status: Some(status),
+                        msg_cd: None,
+                    },
+                }
+            }
+        };
+        match outcome {
+            OrderOutcome::AuthFailed { .. } => client.drop_token(),
+            OrderOutcome::RateLimited { .. } => client.stats.rate_limited += 1,
+            _ => {}
+        }
+        Ok(outcome)
+    }
+}
