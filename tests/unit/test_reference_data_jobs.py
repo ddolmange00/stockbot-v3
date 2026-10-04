@@ -142,6 +142,34 @@ def test_the_intraday_estimate_is_taken_only_inside_the_session(tmp_path: Path) 
     assert doc["intraday_estimate"]["rows"] == [{"slot": "1", "foreign_qty": 5.0, "institution_qty": None, "sum_qty": 5.0}]
 
 
+def _flow_log(data_root: Path) -> str:
+    return "\n".join(p.read_text(encoding="utf-8") for p in (data_root / "state" / "logs" / "investor_flow").glob("KR-*.log"))
+
+
+def test_the_kr_flow_job_reads_the_same_default_key_file_as_the_other_data_jobs() -> None:
+    # 2026-09-27~10-02: the scheduled task passed no --env-file and the default was empty, so every
+    # run failed for want of KIS_QUOTE_*. The default is now the file the _common jobs read.
+    default = Path(investor_flow.build_parser().parse_args(["--market", "KR"]).env_file)
+    assert default == _REPO / "env" / "trade.env"
+
+
+@pytest.mark.parametrize("env_text", [None, "DART_API_KEY=x\n"])
+def test_a_missing_quote_credential_exits_one_with_its_reason(tmp_path: Path, monkeypatch, env_text) -> None:
+    for name in ("KIS_QUOTE_APP_KEY", "KIS_QUOTE_APP_SECRET", "KIS_QUOTE_ENV", "KIS_QUOTE_BASE_URL"):
+        monkeypatch.delenv(name, raising=False)
+    env_file = tmp_path / "trade.env"
+    if env_text is not None:
+        env_file.write_text(env_text, encoding="utf-8")
+    data_root = tmp_path / "data"
+    now = datetime(2026, 9, 3, 10, 0, tzinfo=UTC)
+    rc = investor_flow.main(["--market", "KR", "--data-root", str(data_root), "--env-file", str(env_file)], now=now)
+    assert rc == 1
+    log = _flow_log(data_root)
+    assert ("시세 키 파일이 없다" if env_text is None else "KIS quote 키 변수 부재") in log
+    assert log.rstrip().endswith("exit=1")  # the wrapper masks the process code; the log does not
+    assert not (data_root / "observe" / "investor_flow").exists()
+
+
 def test_the_us_axis_is_finra_short_volume_never_flows(tmp_path: Path) -> None:
     from stockbot.markets.us.sources.finra_short import parse_regsho_daily_all
 

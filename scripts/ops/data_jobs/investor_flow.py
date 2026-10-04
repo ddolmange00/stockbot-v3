@@ -3,6 +3,10 @@
 
     python scripts/ops/data_jobs/investor_flow.py --market KR --phase close    [--env-file env/trade.env]
     python scripts/ops/data_jobs/investor_flow.py --market KR --phase intraday [--env-file env/trade.env]
+
+``--env-file`` 기본값 = ``<repo>/env/trade.env``(다른 데이터 작업과 같은 파일). 파일이 없거나 ``KIS_QUOTE_*`` 가
+비어 있으면 아무것도 쓰지 않고 종료 1 + 사유 로그. 매 실행 마지막 로그 줄 = ``exit=<코드>``(예약 작업의 결과 코드는
+conhost 래퍼가 0 으로 덮으므로 성공 여부는 이 줄로 본다).
     python scripts/ops/data_jobs/investor_flow.py --market US
 
 국장(계좌 없는 시세 키 `KIS_QUOTE_*` 만 — `stockbot_io.providers.kis.KisQuoteClient`):
@@ -66,6 +70,9 @@ BOARDS: dict[str, tuple[str, str, str]] = {
     "KOSDAQ": ("1001", "KSQ", "1001"),
 }
 MARKET_ROWS = 60
+#: 국장 시세 키 파일 기본값 — ``_common.DEFAULT_ENV_FILE``(``env/trade.env``)과 같은 파일을 저장소 기준 절대
+#: 경로로. 2026-09-27 전환 뒤 예약 작업이 ``--env-file`` 없이 불렀고 기본값이 비어 있어 키를 한 번도 못 읽었다.
+DEFAULT_ENV_FILE = str(rd.REPO / "env" / "trade.env")
 ESTIMATE_BASIS = (
     "KIS 종목별 외인기관 추정가집계(HHPTJ04160200) — 증권사 직원이 장중 입력한 수치의 단순 누계"
     "(입력 시각 외국인 09:30·11:20·13:20·14:30 · 기관 10:00·11:20·13:20·14:30, 사정에 따라 변동). 확정치 아님"
@@ -386,7 +393,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--market", required=True, choices=("KR", "US"))
     parser.add_argument("--phase", default="close", choices=("close", "intraday"))
     parser.add_argument("--data-root", default=str(rd.default_data_root()))
-    parser.add_argument("--env-file", default=None)
+    parser.add_argument(
+        "--env-file", default=DEFAULT_ENV_FILE,
+        help="국장 시세 키(KIS_QUOTE_*) 파일 — 기본 = 다른 데이터 작업과 같은 <repo>/env/trade.env. 없으면 종료 1(사유 로그)",
+    )
     parser.add_argument("--symbols", default="", help="추가 종목(쉼표)")
     parser.add_argument("--max-symbols", type=int, default=1000, help="종목 상한(계좌 종목 먼저 · 넘친 수는 로그)")
     parser.add_argument("--settle-minutes", type=int, default=150)
@@ -406,6 +416,19 @@ def main(
     moment = now or datetime.now(UTC)
     log = rd.JobLog(data_root, JOB, args.market, moment)
     log(f"start market={args.market} phase={args.phase}")
+    code = _run(args, data_root, moment, log, client=client, finra_fetch=finra_fetch,
+                runner_universe=runner_universe)
+    # 예약 작업은 ``conhost.exe --headless`` 로 감싸여 종료 코드가 작업 결과(LastTaskResult)에 닿지 않는다
+    # (실측 2026-10-04: 자식 종료 3 → conhost 0). 성공 판정은 이 로그 줄로만 한다.
+    log(f"exit={code}")
+    return code
+
+
+def _run(
+    args: argparse.Namespace, data_root: Path, moment: datetime, log: Callable[[str], None], *,
+    client: Any, finra_fetch: Callable[[str], Mapping[str, Any]] | None,
+    runner_universe: Callable[[], tuple[str | None, list[str]]],
+) -> int:
     if args.market == "US":
         if finra_fetch is None:
             from stockbot.markets.us.sources.finra_short import FinraShortClient
@@ -413,6 +436,9 @@ def main(
             finra_fetch = FinraShortClient().fetch_regsho_all
         return run_us(data_root, finra_fetch, moment, args.settle_minutes, log, runner_universe)
     if client is None:
+        if not args.env_file or not Path(args.env_file).is_file():
+            log(f"시세 키 파일이 없다({args.env_file or '지정 없음'}) — KIS_QUOTE_* 없이는 국장 수급을 받지 못한다")
+            return rd.EXIT_USAGE
         try:
             client = rd.build_quote_client(rd.quote_environ(args.env_file, log), data_root)
         except Exception as exc:
