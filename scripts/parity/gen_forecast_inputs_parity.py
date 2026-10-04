@@ -9,7 +9,7 @@ What it observes (nothing here is hand-computed — memory `rust-python-parity-p
   the stale rule (open days between the newest bar and today; the 11-day fallback when the
   calendar does not know a day), the trend and volatility labels and the manage regime the
   forecast reads. The bar source returns what the feed's KIS request would have
-  (``FID_INPUT_DATE_1 = today − 420 days`` … ``FID_INPUT_DATE_2 = today``); the fixture keeps the
+  (``FID_INPUT_DATE_1 = today - 420 days`` … ``FID_INPUT_DATE_2 = today``); the fixture keeps the
   whole series, so the Rust side applies the window itself.
 * ``anticipatory`` — ``evaluate_anticipatory_exit`` (§7-1 ① 선제손절) over price paths: the
   ``below_streak`` before and after each observation — the exit forecast's thesis input.
@@ -18,7 +18,7 @@ What it observes (nothing here is hand-computed — memory `rust-python-parity-p
   observation — the §7-1 ① exit itself.
 * ``close_confirm`` — §7-1 ③ 종가확정 이탈 (``close_confirm_break.py``): ``close_confirm_window_due``
   at KST instants around 15:20, and ``decide_support_lost(support, price, 0.5)`` (the default
-  ``CloseConfirmParams.break_buffer_pct``) around the ``support × (1 − 0.5 %)`` threshold.
+  ``CloseConfirmParams.break_buffer_pct``) around the ``support × (1 - 0.5 %)`` threshold.
 * ``regime[*].python.realized_vol_annual_pct`` — the same feed's realized volatility (the §5-3
   ``vol_mult`` input the legacy entry passed as ``kospi_realized_vol_pct``) next to its trend label
   (the §3-4 ``regime_mult`` input).
@@ -60,23 +60,23 @@ def _load(tree: str, state_dir: str) -> None:
     global KospiRegimeFeed, IndexBar, KrTradingCalendar, effective_manage_regime
     global AnticipatoryParams, AnticipatoryState, evaluate_anticipatory_exit
     global CloseConfirmParams, close_confirm_window_due, decide_support_lost
-    import stockbot  # noqa: PLC0415
-    from stockbot.market_data.market_regime import effective_manage_regime  # noqa: PLC0415
-    from stockbot.markets.kr.market_context.kis_index_records import IndexBar  # noqa: PLC0415
-    from stockbot.markets.kr.market_context.kospi_regime_feed import (  # noqa: PLC0415
+    import stockbot
+    from stockbot.market_data.market_regime import effective_manage_regime
+    from stockbot.markets.kr.market_context.kis_index_records import IndexBar
+    from stockbot.markets.kr.market_context.kospi_regime_feed import (
         KospiRegimeFeed,
     )
-    from stockbot.position.anticipatory_exit import (  # noqa: PLC0415
+    from stockbot.position.anticipatory_exit import (
         AnticipatoryParams,
         AnticipatoryState,
         evaluate_anticipatory_exit,
     )
-    from stockbot.position.close_confirm_break import (  # noqa: PLC0415
+    from stockbot.position.close_confirm_break import (
         CloseConfirmParams,
         close_confirm_window_due,
     )
-    from stockbot.shared.kis.holiday_calendar import KrTradingCalendar  # noqa: PLC0415
-    from stockbot.shared.quant.limit_reaper import decide_support_lost  # noqa: PLC0415
+    from stockbot.shared.kis.holiday_calendar import KrTradingCalendar
+    from stockbot.shared.quant.limit_reaper import decide_support_lost
 
     origin = Path(stockbot.__file__).resolve()
     if Path(tree).resolve() not in origin.parents:

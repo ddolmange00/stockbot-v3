@@ -33,7 +33,6 @@ from stockbot.shared.contracts.candidate_schema import (
     EngineFamilyScores,
     KeyLevels,
 )
-from stockbot.shared.contracts.instrument_evidence import CandidateEvidence
 from stockbot.shared.contracts.watchlist import (
     WATCHLIST_ACTION_REENTRY_WAIT,
     WATCHLIST_ACTION_SETUP_WAIT,

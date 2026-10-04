@@ -583,7 +583,6 @@ def test_production_reintake_requires_sizing_context():
 
 def test_reintake_cooldown_symbol_refused_then_readmitted(tmp_path):
     """④ 쿨다운 심볼 재적재 거부 → 쿨다운 만료 후 재적재 성공."""
-    from datetime import timedelta
 
     from stockbot.scenario.scenario_intake import reintake_from_candidate_file
 

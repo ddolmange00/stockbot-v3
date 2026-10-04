@@ -21,7 +21,6 @@ import pytest
 
 from stockbot.markets.kr.calendar.market_session import KST
 from stockbot.markets.kr.sources import night_market as nm
-from stockbot.shared.utils.atomic_json import write_json
 from tests.unit._analysis_lake import store_raw_analysis, store_raw_chart
 
 # ── 실조회 fixture (2026-08-02 · 원문 그대로) ─────────────────────────────────────────────

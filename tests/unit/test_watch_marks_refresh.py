@@ -12,21 +12,12 @@
 """
 from __future__ import annotations
 
-import json
-import shutil
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from stockbot.markets.kr.calendar.market_session import latest_completed_session
-from stockbot.scenario.watchlist import (
-    WatchlistCurationStore,
-    add_registration,
-    remove_registration,
-)
 from stockbot.shared.contracts.scanner_models import BarData
-from stockbot.shared.paths import watch_marks_path, watchlist_path
-from stockbot.shared.utils.atomic_json import read_json, write_json
 
 _KST = ZoneInfo("Asia/Seoul")
 _REPO_ROOT = Path(__file__).resolve().parents[2]

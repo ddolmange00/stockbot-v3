@@ -50,19 +50,19 @@ def _load(tree: str, state_dir: str) -> None:
     os.environ.pop("STOCKBOT_TRADING_AUTHORITY", None)
     global ExitForecastParams, ForecastLean, compute_exit_forecast
     global ManageContext, ManageParams, Position, PositionState, PositionManager
-    import stockbot  # noqa: PLC0415
-    from stockbot.position.exit_forecast import (  # noqa: PLC0415
+    import stockbot
+    from stockbot.position.exit_forecast import (
         ExitForecastParams,
         ForecastLean,
         compute_exit_forecast,
     )
-    from stockbot.position.models import (  # noqa: PLC0415
+    from stockbot.position.models import (
         ManageContext,
         ManageParams,
         Position,
         PositionState,
     )
-    from stockbot.position.position_manager import PositionManager  # noqa: PLC0415
+    from stockbot.position.position_manager import PositionManager
 
     origin = Path(stockbot.__file__).resolve()
     if Path(tree).resolve() not in origin.parents:
@@ -205,12 +205,12 @@ def forecast_cases() -> list[dict]:
 
 def pyramid_case(pm: PositionManager, pos: Position, price: float, lean: ForecastLean) -> dict:
     p = ManageParams()
-    pm._decision_trace = []  # noqa: SLF001 — set by manage() in production; the gate reads it
-    pm._fc_trace = None  # noqa: SLF001
+    pm._decision_trace = []
+    pm._fc_trace = None
     new_high = max(pos.high_water_price, price)
-    result = pm._maybe_pyramid(  # noqa: SLF001 — the ⑥.5 decision itself
+    result = pm._maybe_pyramid(
         pos, price, new_high, pos.per_share_risk, p, lean, ManageContext(last_price=price))
-    reason = pm._decision_trace[-1].rejection_reason if result is None else None  # noqa: SLF001
+    reason = pm._decision_trace[-1].rejection_reason if result is None else None
     return {
         "input": {
             "entry": f(pos.entry_price),
@@ -285,14 +285,14 @@ def pyramid_cases(pm: PositionManager) -> list[dict]:
 
 # ── lattice ────────────────────────────────────────────────────────────────────────────────────
 
-LATTICE_PARAMS = dict(
-    arm_r=0.75,
-    winner_conviction_modulated=False,
-    dynamic_tp_enabled=False,
-    rescenario_enabled=False,
-    strategy_remap_enabled=False,
-    interpretation_add_veto_enabled=False,
-)
+LATTICE_PARAMS = {
+    "arm_r": 0.75,
+    "winner_conviction_modulated": False,
+    "dynamic_tp_enabled": False,
+    "rescenario_enabled": False,
+    "strategy_remap_enabled": False,
+    "interpretation_add_veto_enabled": False,
+}
 
 
 def lattice_case(pm: PositionManager, name: str, pos: Position, ctx: ManageContext) -> dict:
@@ -332,10 +332,10 @@ def lattice_case(pm: PositionManager, name: str, pos: Position, ctx: ManageConte
 
 def lattice_cases() -> list[dict]:
     pm = PositionManager(ManageParams(**LATTICE_PARAMS))
-    strong = dict(vwap=1500.0, rsi=80.0, rvol=2.5)   # structure +0.5, momentum +1, volume +0.4
-    weak = dict(vwap=1700.0, rsi=20.0, rvol=0.3)     # every axis against
-    tp1 = dict(state=PositionState.TP1_LOCKED, qty_open=60, current_stop=1500.0)
-    runner = dict(state=PositionState.RUNNER, qty_open=30, current_stop=1500.0)
+    strong = {"vwap": 1500.0, "rsi": 80.0, "rvol": 2.5}   # structure +0.5, momentum +1, volume +0.4
+    weak = {"vwap": 1700.0, "rsi": 20.0, "rvol": 0.3}     # every axis against
+    tp1 = {"state": PositionState.TP1_LOCKED, "qty_open": 60, "current_stop": 1500.0}
+    runner = {"state": PositionState.RUNNER, "qty_open": 30, "current_stop": 1500.0}
     cases = [
         # ⑥.5 in TP1_LOCKED: a strong new high under TP2 adds half the original 100.
         ("tp1_locked_add", position(high_water_price=1620.0, **tp1),
@@ -369,24 +369,24 @@ def lattice_cases() -> list[dict]:
         # ⑥.5: the strong add above (raw 1.4) stays an add in a bull market...
         ("tp1_locked_add_bull", position(high_water_price=1620.0, **tp1),
          ManageContext(last_price=1650.0, regime_state="bull", **strong)),
-        # ...and the bear bias (−0.5 → 0.9) takes the ADD lean away: no add.
+        # ...and the bear bias (-0.5 → 0.9) takes the ADD lean away: no add.
         ("tp1_locked_add_bear", position(high_water_price=1620.0, **tp1),
          ManageContext(last_price=1650.0, regime_state="bear", **strong)),
-        # A lagging sector (−0.3 → 1.1) does the same.
+        # A lagging sector (-0.3 → 1.1) does the same.
         ("tp1_locked_add_lagging_sector", position(high_water_price=1620.0, **tp1),
          ManageContext(last_price=1650.0, sector_strength=-1.0, **strong)),
-        # ③.42 on the edge: above VWAP (+0.5) under the structure (−1.0), RSI 40 (−0.28), RVOL 1.0:
-        # raw −0.78, a HOLD lean on its own...
+        # ③.42 on the edge: above VWAP (+0.5) under the structure (-1.0), RSI 40 (-0.28), RVOL 1.0:
+        # raw -0.78, a HOLD lean on its own...
         ("reverse_signal_edge_hold", position(structure_lo=1450.0, high_water_price=1520.0),
          ManageContext(last_price=1440.0, vwap=1430.0, rsi=40.0, rvol=1.0)),
-        # ...an EXIT lean in a bear market (−1.28): the reverse signal fires...
+        # ...an EXIT lean in a bear market (-1.28): the reverse signal fires...
         ("reverse_signal_edge_bear", position(structure_lo=1450.0, high_water_price=1520.0),
          ManageContext(last_price=1440.0, vwap=1430.0, rsi=40.0, rvol=1.0, regime_state="bear")),
-        # ...and after three closes under the structure (thesis −1.5) without a regime.
+        # ...and after three closes under the structure (thesis -1.5) without a regime.
         ("reverse_signal_edge_streak", position(structure_lo=1450.0, high_water_price=1520.0),
          ManageContext(last_price=1440.0, vwap=1430.0, rsi=40.0, rvol=1.0,
                        anticipatory_below_streak=3)),
-        # A bull market (+0.4 → −0.38) keeps it a HOLD.
+        # A bull market (+0.4 → -0.38) keeps it a HOLD.
         ("reverse_signal_edge_bull", position(structure_lo=1450.0, high_water_price=1520.0),
          ManageContext(last_price=1440.0, vwap=1430.0, rsi=40.0, rvol=1.0, regime_state="bull")),
     ]

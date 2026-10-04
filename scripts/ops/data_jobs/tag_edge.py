@@ -13,7 +13,7 @@
   size-aware 비용, 미장 = 러너 미장 비용표) 뺀 상승 ≥ 5% 면 적중. 세션 미도래는 PENDING(실패로 세지
   않음) · 봉 결손·가격 단절은 UNKNOWN. 두 층 = 태그별 적중률 lift(이항 p) · 세션 층화 정확 검정(MH 위험차),
   둘 다 BHY FDR 0.10.
-* 출력 = 분석 lake ``tag_edge_obs`` · ``tag_edge_stats``(``market=<M>``) — 데스크 발굴 › 검색식 탭
+* 출력 = 분석 lake ``tag_edge_obs`` · ``tag_edge_stats``(``market=<M>``) — 데스크 발굴 > 검색식 탭
   "태그 적중 한 줄"이 읽는다. 2026-10-04 까지의 ``learning/verdict_reports/KR_tag_verdict_<날짜>.json`` ·
   ``KR_edge_<날짜>.json``(legacy 스캔 ``engine_votes`` 기준, 국장 전용)은 이 작업이 더 쓰지 않는다.
 

@@ -784,11 +784,10 @@ def test_company_analysis_refreshes_the_current_population_within_the_daily_budg
     the log says how many due names are left."""
     import sqlite3
 
-    from tests.unit._analysis_lake import store_raw_analysis
-
     from stockbot.analysis.analyze_symbol_jobs import AnalyzeSymbolJobStore
     from stockbot.shared.paths import watchlist_path
     from stockbot.shared.watchlist import WatchlistCurationStore, add_registration
+    from tests.unit._analysis_lake import store_raw_analysis
 
     module = _load("company_analysis")
     requests_job = _load("analysis_requests")

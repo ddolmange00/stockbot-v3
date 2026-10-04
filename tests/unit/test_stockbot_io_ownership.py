@@ -438,7 +438,6 @@ def test_env_file_value_drops_a_trailing_comment(tmp_path):
 def test_sec_client_waits_and_retries_a_throttled_answer():
     # 2026-09-29: 20 of the US ownership listings failed "SEC HTTP 429" while other SEC jobs ran.
     import httpx
-
     from stockbot_io.providers.us.sec_client import SecClient
 
     answers = iter([429, 429, 200])

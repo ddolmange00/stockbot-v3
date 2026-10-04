@@ -51,7 +51,7 @@ from typing import Any, NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from _common import (  # noqa: E402
+from _common import (
     EXIT_OK,
     EXIT_PROVIDER,
     JobLog,
