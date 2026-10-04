@@ -1,15 +1,6 @@
 {
   "data": {
-    "against": [
-      {
-        "code": "SCENARIO_WEAKENED",
-        "text": "돌파 뒤 트리거 아래로 되밀린 약화 기록 1건(마지막 09-24 11:15) — 무효화는 아님"
-      },
-      {
-        "code": "EDGE_LOW_SAMPLE",
-        "text": "돌파 뒤 리테스트 반등 — 이 종목 유효 표본 30 미만"
-      }
-    ],
+    "against": [],
     "basis": {
       "bars": "LAKE_COMPLETED_D1",
       "coordinates": "RUNNER_CANDIDATE",
@@ -459,6 +450,16 @@
         "status": "SCENARIO"
       }
     },
+    "observations": [
+      {
+        "code": "SCENARIO_WEAKENED",
+        "text": "돌파 뒤 트리거 아래로 되밀린 약화 기록 1건(마지막 09-24 11:15) — 무효화는 아님"
+      },
+      {
+        "code": "EDGE_LOW_SAMPLE",
+        "text": "돌파 뒤 리테스트 반등 — 이 종목 유효 표본 30 미만"
+      }
+    ],
     "package": {
       "active_version": "1.3.0",
       "ladder_policy": "SWING_STARTER_LADDER_V1",
@@ -517,10 +518,6 @@
           "when": "러너 배포 설정에 이 종목이 없음"
         },
         {
-          "code": "BARS_STALE",
-          "when": "마지막 완료 일봉 < 직전 거래일"
-        },
-        {
           "code": "GRADE_UNKNOWN",
           "when": "러너가 이 종목 후보 등급을 게시하지 않음"
         },
@@ -539,6 +536,27 @@
         {
           "code": "FAMILY_NOT_ELIGIBLE",
           "when": "러너가 찍은 Family 가 패키지 허용 목록 밖"
+        },
+        {
+          "code": "STOP_TOO_WIDE",
+          "when": "(추격 상한 − 손절) / 추격 상한 > 8% — 무효화 모델 판본은 (트리거 − 하드 손절 H) / 트리거 > 패키지 상한 — 러너 거부 규칙과 같음"
+        },
+        {
+          "code": "PIN_NOT_ACTIVE",
+          "when": "러너 후보가 고정된 판본이 지금 활성 판본이 아님"
+        }
+      ],
+      "against_note": "러너 자신의 거부 규칙·사실만 — 러너가 이 이유로 진입하지 않는다",
+      "id": "symbol_plan.2026-10-04.1",
+      "note": "읽기 규칙일 뿐 진입·사이징·차단 입력이 아님. 통계는 관측 전용",
+      "observations": [
+        {
+          "code": "SCENARIO_WEAKENED",
+          "when": "러너가 이 후보의 약화(돌파 뒤 트리거 아래 되밀림)를 기록함 — 무효화 아님"
+        },
+        {
+          "code": "BARS_STALE",
+          "when": "마지막 완료 일봉 < 직전 거래일"
         },
         {
           "code": "EDGE_NO_ESTIMATE",
@@ -562,27 +580,14 @@
         },
         {
           "code": "RESISTANCE_BEFORE_TP1",
-          "when": "트리거 위 첫 저항 존 하단 < 1차 익절가"
-        },
-        {
-          "code": "STOP_TOO_WIDE",
-          "when": "(추격 상한 − 손절) / 추격 상한 > 8% — 무효화 모델 판본은 (트리거 − 하드 손절 H) / 트리거 > 패키지 상한 — 러너 거부 규칙과 같음"
+          "when": "트리거 위 첫 저항 존 하단 < 1차 익절가 — 정본 §4-1 은 바로 위 저항이 있어도 진입"
         },
         {
           "code": "STRUCTURE_BEAR",
           "when": "마지막 스윙 깊이 구조 돌파가 하락"
-        },
-        {
-          "code": "PIN_NOT_ACTIVE",
-          "when": "러너 후보가 고정된 판본이 지금 활성 판본이 아님"
-        },
-        {
-          "code": "SCENARIO_WEAKENED",
-          "when": "러너가 이 후보의 약화(돌파 뒤 트리거 아래 되밀림)를 기록함"
         }
       ],
-      "id": "symbol_plan.2026-10-04.1",
-      "note": "읽기 규칙일 뿐 진입·사이징·차단 입력이 아님. 통계는 관측 전용"
+      "observations_note": "판정 아님 — 데스크의 존·통계·구조 관측과 러너의 약화 기록·일봉 신선도. 러너는 이 항목으로 진입·사이징·거부를 바꾸지 않는다"
     },
     "runner": {
       "tracked": true,

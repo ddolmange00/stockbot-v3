@@ -169,7 +169,10 @@ export interface SymbolPlanData {
   reward: { target: string | null; take_profit: { rung: string; r: number | null; fraction: number | null; price: string | null }[]; rr_basis: string | null; rr_mult: number | null; text: string | null; blank_reason: string | null } | null;
   invalidation: { kind: string; spec: string; price: string | null; evaluated_by_runner: boolean; stage: string | null; text: string }[];
   expiry: { at: string | null; local: string | null; expired: boolean | null; text: string | null; blank_reason: string | null } | null;
+  /** 러너 자신의 거부 규칙·사실만(러너가 이 이유로 진입하지 않음). */
   against: { code: string; text: string }[];
+  /** 관측(판정 아님) — 데스크의 존·통계·구조, 러너 약화 기록, 일봉 신선도. 옛 서버면 빈 목록(그때는 against 에 섞여 온다). */
+  observations: { code: string; text: string }[];
   chart: { lines: PlanChartLine[]; zones: PlanChartZone[] };
   gaps: { field: string; reason: string }[];
 }
@@ -466,6 +469,10 @@ export function parseSymbolPlanData(value: unknown, path: string): SymbolPlanDat
     }),
     expiry: expiry ? { at: s(expiry, 'at', path), local: s(expiry, 'local', path), expired: b(expiry, 'expired'), text: s(expiry, 'text', path), blank_reason: s(expiry, 'blank_reason', path) } : null,
     against: list(opt(o, 'against') ?? [], `${path}.against`, (v, p) => {
+      const x = obj(v, p);
+      return { code: str(has(x, 'code', p), `${p}.code`), text: str(has(x, 'text', p), `${p}.text`) };
+    }),
+    observations: list(opt(o, 'observations') ?? [], `${path}.observations`, (v, p) => {
       const x = obj(v, p);
       return { code: str(has(x, 'code', p), `${p}.code`), text: str(has(x, 'text', p), `${p}.text`) };
     }),

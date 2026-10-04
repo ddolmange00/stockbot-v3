@@ -92,6 +92,11 @@ describe('ui.symbol_plan.v1 — 골든 다섯', () => {
     expect(plans.gaps.now?.grade.blank_reason).toBeTruthy();
     expect(plans.gaps.now?.runner.family).toBeNull();
     expect(plans.gaps.against.map((a) => a.code)).toContain('GRADE_UNKNOWN');
+    // 데스크의 존·통계·구조 관측은 반대 근거가 아니라 관측(판정 아님)에 온다.
+    for (const p of Object.values(plans)) {
+      for (const a of p.against) expect(['EDGE_LOW_SAMPLE', 'EDGE_CI_LOW', 'RESISTANCE_BEFORE_TP1', 'RESISTANCE_IN_CHASE', 'STRUCTURE_BEAR', 'TRIGGER_ZONE_REJECTS', 'EDGE_NO_ESTIMATE']).not.toContain(a.code);
+    }
+    expect(plans.kr.observations.map((a) => a.code)).toContain('EDGE_LOW_SAMPLE');
   });
 
   it('조건부 빈도 = 서버 숫자를 % 로만, 비율이 없으면 표본만', () => {
@@ -155,7 +160,7 @@ describe('ui.symbol_plan.v1 — §4-1 무효화 모델(S04 1.3.0) 골든', () =>
       expect(term('planInvalidation', c)?.known, c).toBe(true);
     for (const c of ['EXIT_BY_AVG_STOP_LOSS', 'EXIT_BY_AVG_TAKE_PROFIT']) expect(term('exitClass', c)?.known, c).toBe(true);
     for (const p of [x, us]) {
-      for (const a of p.against) expect(term('planAgainst', a.code)?.known, a.code).toBe(true);
+      for (const a of [...p.against, ...p.observations]) expect(term('planAgainst', a.code)?.known, a.code).toBe(true);
       expect(term('planModel', p.package?.plan_model)?.known).toBe(true);
       for (const inv of p.invalidation) expect(term('invalidationCode', inv.spec)?.known, inv.spec).toBe(true);
     }

@@ -230,6 +230,13 @@
           </ul>
         {/if}
 
+        {#if plan.observations.length}
+          <h3 class="sub">관측(판정 아님)</h3>
+          <ul class="list">
+            {#each plan.observations as a (a.code + a.text)}<li class="dim"><span class="tag"><Term domain="planAgainst" code={a.code} /></span>{a.text}</li>{/each}
+          </ul>
+        {/if}
+
         {#if plan.gaps.length}
           <p class="src">{plan.gaps.map((g) => g.reason).join(' · ')}</p>
         {/if}

@@ -313,8 +313,10 @@ fn assert_sentences(data: &Value) {
             texts.push(t.to_string());
         }
     }
-    for item in data["against"].as_array().into_iter().flatten() {
-        texts.push(item["text"].as_str().unwrap().to_string());
+    for key in ["against", "observations"] {
+        for item in data[key].as_array().into_iter().flatten() {
+            texts.push(item["text"].as_str().unwrap().to_string());
+        }
     }
     for t in &texts {
         assert!(!t.is_empty());
@@ -950,14 +952,22 @@ fn kr_x_model_plans_on_x_and_h() {
         inv.iter()
             .all(|i| i["evaluated_by_runner"] == true && i["stage"] == "HOLDING")
     );
-    let codes: Vec<&str> = data["against"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|a| a["code"].as_str().unwrap())
-        .collect();
-    assert!(codes.contains(&"SCENARIO_WEAKENED"), "{codes:?}");
-    assert!(!codes.contains(&"STOP_TOO_WIDE"), "{codes:?}");
+    let codes = |key: &str| -> Vec<String> {
+        data[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a["code"].as_str().unwrap().to_string())
+            .collect()
+    };
+    // The runner's weakening record is an observation, not a refusal.
+    assert!(
+        codes("observations").contains(&"SCENARIO_WEAKENED".to_string()),
+        "{:?}",
+        codes("observations")
+    );
+    assert!(!codes("against").contains(&"SCENARIO_WEAKENED".to_string()));
+    assert!(!codes("against").contains(&"STOP_TOO_WIDE".to_string()));
     // The chart: X and H lines, the pullback band and the cushion.
     let lines = data["chart"]["lines"].as_array().unwrap();
     let line = |key: &str| {

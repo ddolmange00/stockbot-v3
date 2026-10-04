@@ -25,7 +25,8 @@
 //! | `invalidation_model` | `X`, `H`, the cushion, the close confirmation, EXIT_BY_AVG, `STOP_TOO_WIDE` on `anchor − H`, the weakening record | §4-1 packages only (`SWING_PM_V3`, "Plan models" below): `X` = the scenario's structure floor (the runner's frozen `structure_floor`, or the request evaluation's `floor`), `H` = its stop, the package's `SWING_PM_V3` keys, `manage.rs` `x_broken` for the threshold, the runner's `SCENARIO_WEAKENED` tape links of the candidate (`scan.rs` "Weakening") |
 //! | `ladder` | starter · main · leg 2 · leg 3 | the pinned package's plan model ("Plan models"): `SWING_3_TRANCHE_V1` = one leg, the whole 1R; `SWING_STARTER_LADDER_V1` = `stock_strategy::swing_ladder` `decide_starter`, `plan_starter_ladder`; `SWING_INVALIDATION_LADDER_V1` = `plan_invalidation_ladder` ([`x_plan`]) — on the runner's own inputs (key-level supports below the price, `FEATURE.atr_14` on the price grid), shown as the active plan or, when the active version does not plan a ladder, in the `if_active` column |
 //! | `reward` | target or none, TP rungs in R; §4-1: reward/risk on the planned average, a multiplier only | the coordinates and the package's position policy (`tp1_r`, `tp2_r`, trail) |
-//! | `against` | the evidence against | the facts above read by the fixed rules in [`rules_value`] (missing grade axes, small samples, an interval under one half, resistance inside the chase band or before the first take-profit, a stop wider than the package's cap, an ineligible Family, an untracked instrument, a bearish last swing break, a candidate pinned to a version that is not active, a recorded weakening) |
+//! | `against` | what the runner itself refuses on | the runner's own rules and facts, read by [`rules_value`]: an untracked instrument, a candidate pinned to a version that is not active, the grade (unknown, missing axes, not A, undecided), an ineligible Family, a stop wider than the package's cap |
+//! | `observations` | what the desk reads — not a judgement | [`OBSERVATION_CODES`]: the desk's edge statistics (small samples, an interval under one half, a trigger zone that rejects), its zones (resistance inside the chase band or before the first take-profit — STRATEGY §4-1 enters under a resistance anyway), its structure (a bearish last swing break), the runner's weakening record (not an invalidation) and stale daily bars. None moves the runner's entry, sizing or refusal |
 //!
 //! The last price is the latest completed daily close (the lake has no
 //! intraday bars), as in the scenario route; `gaps[]` says so.
@@ -141,7 +142,7 @@ const RR_HALF_PPM: i128 = 500_000;
 /// compiles it and checks its tranche policy).
 pub const LADDER_PACKAGE_VERSION: &str = "1.1.0";
 /// [`rules_value`] `EDGE_CI_LOW`: an interval whose lower end is under this
-/// share is listed against (a reading rule, not a gate).
+/// share is listed among the observations (a reading rule, not a gate).
 pub const CI_HALF: f64 = 0.5;
 /// Basis points in one.
 const BP: i128 = 10_000;
@@ -1582,8 +1583,8 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
     );
     let expiry = expiry_value(market, coords.as_ref(), &s04);
 
-    // ── against ──
-    let against = against_value(
+    // ── against · observations ──
+    let (against, observations) = against_value(
         input,
         model,
         coords.as_ref(),
@@ -1646,6 +1647,7 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
         "invalidation": invalidation,
         "expiry": expiry,
         "against": against,
+        "observations": observations,
         "chart": chart_value,
         "rules": rules_value(),
         "gaps": gaps,
@@ -1686,7 +1688,7 @@ fn not_ready(s04: &Value, package: Value, gaps: Vec<Value>, reason: &str) -> Val
         "package": package,
         "summary": [{"id": "now", "text": format!("지금: 계획을 세울 수 없음 — {reason}")}],
         "now": null, "wait": null, "evidence": null, "stop": null, "invalidation_model": null, "ladder": null,
-        "reward": null, "invalidation": [], "expiry": null, "against": [],
+        "reward": null, "invalidation": [], "expiry": null, "against": [], "observations": [],
         "chart": {"lines": [], "zones": []},
         "rules": rules_value(),
         "gaps": gaps,
@@ -3072,6 +3074,26 @@ fn expiry_value(market: MarketId, coords: Option<&Coordinates>, s04: &Value) -> 
     })
 }
 
+/// The codes of the plan's `observations` — what the desk reads off its own
+/// zones, edge statistics and structure, the runner's weakening record and
+/// the bars' freshness: none is a judgement the runner makes, so none sits
+/// among `against` (the desk-vs-runner audit, 2026-10-04 §A: only the
+/// runner's own refusals are evidence against).
+pub const OBSERVATION_CODES: [&str; 9] = [
+    "SCENARIO_WEAKENED",
+    "BARS_STALE",
+    "EDGE_NO_ESTIMATE",
+    "EDGE_LOW_SAMPLE",
+    "EDGE_CI_LOW",
+    "TRIGGER_ZONE_REJECTS",
+    "RESISTANCE_IN_CHASE",
+    "RESISTANCE_BEFORE_TP1",
+    "STRUCTURE_BEAR",
+];
+
+/// `(against, observations)`: every reading of the plan by the fixed rules in
+/// [`rules_value`], the runner's own refusals apart from the desk's
+/// observations ([`OBSERVATION_CODES`]).
 #[allow(clippy::too_many_arguments)]
 fn against_value(
     input: &PlanInput<'_>,
@@ -3087,10 +3109,18 @@ fn against_value(
     reward: &Value,
     x_model: &Value,
     fresh: Option<bool>,
-) -> Value {
+) -> (Value, Value) {
     let market = input.market;
-    let mut out: Vec<Value> = Vec::new();
-    let mut push = |code: &str, text: String| out.push(json!({"code": code, "text": text}));
+    let mut against: Vec<Value> = Vec::new();
+    let mut observations: Vec<Value> = Vec::new();
+    let mut push = |code: &str, text: String| {
+        let row = json!({"code": code, "text": text});
+        if OBSERVATION_CODES.contains(&code) {
+            observations.push(row);
+        } else {
+            against.push(row);
+        }
+    };
     if input.runner.tracked == Some(false) {
         push(
             "NOT_TRACKED",
@@ -3267,7 +3297,7 @@ fn against_value(
             ),
         );
     }
-    Value::Array(out)
+    (Value::Array(against), Value::Array(observations))
 }
 
 /// A `decide_starter` reason in words.
@@ -3447,29 +3477,34 @@ fn chart_value(
     json!({"lines": lines, "zones": zones})
 }
 
-/// The reading rules the `against` list and the edge items follow.
+/// The reading rules the `against` and `observations` lists and the edge
+/// items follow.
 pub fn rules_value() -> Value {
     json!({
         "id": PLAN_RULE,
         "against": [
             {"code": "NOT_TRACKED", "when": "러너 배포 설정에 이 종목이 없음"},
-            {"code": "BARS_STALE", "when": "마지막 완료 일봉 < 직전 거래일"},
             {"code": "GRADE_UNKNOWN", "when": "러너가 이 종목 후보 등급을 게시하지 않음"},
             {"code": "GRADE_AXES_MISSING", "when": "등급 문서의 결손 축이 하나 이상"},
             {"code": "GRADE_NOT_A", "when": "스타터가 읽는 등급이 A 아님"},
             {"code": "GRADE_UNDECIDED", "when": "측정 못 한 축이 A 로 올릴 수 있어 스타터 등급 미확정"},
             {"code": "FAMILY_NOT_ELIGIBLE", "when": "러너가 찍은 Family 가 패키지 허용 목록 밖"},
+            {"code": "STOP_TOO_WIDE", "when": "(추격 상한 − 손절) / 추격 상한 > 8% — 무효화 모델 판본은 (트리거 − 하드 손절 H) / 트리거 > 패키지 상한 — 러너 거부 규칙과 같음"},
+            {"code": "PIN_NOT_ACTIVE", "when": "러너 후보가 고정된 판본이 지금 활성 판본이 아님"},
+        ],
+        "against_note": "러너 자신의 거부 규칙·사실만 — 러너가 이 이유로 진입하지 않는다",
+        "observations": [
+            {"code": "SCENARIO_WEAKENED", "when": "러너가 이 후보의 약화(돌파 뒤 트리거 아래 되밀림)를 기록함 — 무효화 아님"},
+            {"code": "BARS_STALE", "when": "마지막 완료 일봉 < 직전 거래일"},
             {"code": "EDGE_NO_ESTIMATE", "when": "이 종목 유효 표본 < 10"},
             {"code": "EDGE_LOW_SAMPLE", "when": "이 종목 유효 표본 10~30"},
             {"code": "EDGE_CI_LOW", "when": format!("반등 쪽(BULL) 항목의 95% 구간 하단 < {}", share(CI_HALF))},
             {"code": "TRIGGER_ZONE_REJECTS", "when": format!("트리거 존이 저항(BEAR)이고 되밀림 95% 구간 하단 ≥ {}", share(CI_HALF))},
             {"code": "RESISTANCE_IN_CHASE", "when": "트리거 위 첫 저항 존 하단 ≤ 추격 상한"},
-            {"code": "RESISTANCE_BEFORE_TP1", "when": "트리거 위 첫 저항 존 하단 < 1차 익절가"},
-            {"code": "STOP_TOO_WIDE", "when": "(추격 상한 − 손절) / 추격 상한 > 8% — 무효화 모델 판본은 (트리거 − 하드 손절 H) / 트리거 > 패키지 상한 — 러너 거부 규칙과 같음"},
+            {"code": "RESISTANCE_BEFORE_TP1", "when": "트리거 위 첫 저항 존 하단 < 1차 익절가 — 정본 §4-1 은 바로 위 저항이 있어도 진입"},
             {"code": "STRUCTURE_BEAR", "when": "마지막 스윙 깊이 구조 돌파가 하락"},
-            {"code": "PIN_NOT_ACTIVE", "when": "러너 후보가 고정된 판본이 지금 활성 판본이 아님"},
-            {"code": "SCENARIO_WEAKENED", "when": "러너가 이 후보의 약화(돌파 뒤 트리거 아래 되밀림)를 기록함"},
         ],
+        "observations_note": "판정 아님 — 데스크의 존·통계·구조 관측과 러너의 약화 기록·일봉 신선도. 러너는 이 항목으로 진입·사이징·거부를 바꾸지 않는다",
         "note": "읽기 규칙일 뿐 진입·사이징·차단 입력이 아님. 통계는 관측 전용",
     })
 }
@@ -3715,7 +3750,7 @@ pub fn read(inputs: &outlook::Inputs<'_>, inst: &analysis::Instrument, now_us: i
             "basis": null, "package": null,
             "summary": [{"id": "now", "text": format!("지금: 계획을 세울 수 없음 — {reason}")}],
             "now": null, "wait": null, "evidence": null, "stop": null, "invalidation_model": null, "ladder": null,
-            "reward": null, "invalidation": [], "expiry": null, "against": [],
+            "reward": null, "invalidation": [], "expiry": null, "against": [], "observations": [],
             "chart": {"lines": [], "zones": []},
             "rules": rules_value(), "gaps": [],
         });
