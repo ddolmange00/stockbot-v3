@@ -1,5 +1,5 @@
 # Stack watchdog (lead, 2026-09-28): the Rust Shadow stack and the desk server were both found dead at 02:37
-# (the runner's console tree killed from outside — stockctl.json left at phase=SERVING, no "stockctl exit" line),
+# (the runner's console tree killed from outside - stockctl.json left at phase=SERVING, no "stockctl exit" line),
 # and nothing brought them back for 84 minutes. Run every 2 minutes by the task "\STOCK\STOCK Stack watchdog"
 # (non-elevated, hidden). It only RECOVERS an unclean death; it never starts what the operator stopped.
 #   runner: stockctl.json NOT_RUNNING with phase SERVING/STARTING/DRAINING = died without its own stop
