@@ -2004,6 +2004,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     THESIS_INVALIDATED: '시나리오 무효 청산',
     TAKE_PROFIT_1: '1차 익절',
     TAKE_PROFIT_2: '2차 익절',
+    TARGET_REACHED: '계획 목표가 도달 청산',
     TIME_STOP: '시간 손절',
     HOLDING_LIMIT: '보유 한도 청산',
     HUMAN: '수동 청산',

@@ -38,6 +38,8 @@
 //! (`ANTICIPATORY_STOP`), ③ 종가확정 이탈 (`CLOSE_CONFIRM_BREAK`) and a starter
 //! lot's invalidated scenario (`THESIS_INVALIDATED`, §5-2) are discretionary
 //! structure exits: the `SIGNAL` family beside `REVERSE_SIGNAL`, measured.
+//! The US book's planned target reached (`TARGET_REACHED`, §7-1 US 관리) is a
+//! `PROFIT` exit followed as the take-profits are.
 //!
 //! # Path metrics (completed daily bars — `PATH_BASIS`)
 //!
@@ -291,6 +293,7 @@ pub enum ExitClass {
     ThesisInvalidated,
     TakeProfit1,
     TakeProfit2,
+    TargetReached,
     TimeStop,
     HoldingLimit,
     Human,
@@ -299,7 +302,7 @@ pub enum ExitClass {
 
 impl ExitClass {
     /// Every class, in the order the model lists them.
-    pub const ALL: [ExitClass; 18] = [
+    pub const ALL: [ExitClass; 19] = [
         ExitClass::InitialStop,
         ExitClass::RaisedStop,
         ExitClass::BreakevenStop,
@@ -314,6 +317,7 @@ impl ExitClass {
         ExitClass::ThesisInvalidated,
         ExitClass::TakeProfit1,
         ExitClass::TakeProfit2,
+        ExitClass::TargetReached,
         ExitClass::TimeStop,
         ExitClass::HoldingLimit,
         ExitClass::Human,
@@ -337,6 +341,7 @@ impl ExitClass {
             ExitClass::ThesisInvalidated => "THESIS_INVALIDATED",
             ExitClass::TakeProfit1 => "TAKE_PROFIT_1",
             ExitClass::TakeProfit2 => "TAKE_PROFIT_2",
+            ExitClass::TargetReached => "TARGET_REACHED",
             ExitClass::TimeStop => "TIME_STOP",
             ExitClass::HoldingLimit => "HOLDING_LIMIT",
             ExitClass::Human => "HUMAN",
@@ -354,7 +359,10 @@ impl ExitClass {
             | ExitClass::StopUnclassified
             | ExitClass::ProtectionFallback
             | ExitClass::AdverseDisclosure => "STOP",
-            ExitClass::Giveback | ExitClass::TakeProfit1 | ExitClass::TakeProfit2 => "PROFIT",
+            ExitClass::Giveback
+            | ExitClass::TakeProfit1
+            | ExitClass::TakeProfit2
+            | ExitClass::TargetReached => "PROFIT",
             ExitClass::ReverseSignal
             | ExitClass::AnticipatoryStop
             | ExitClass::CloseConfirmBreak
@@ -382,6 +390,7 @@ impl ExitClass {
             self,
             ExitClass::TakeProfit1
                 | ExitClass::TakeProfit2
+                | ExitClass::TargetReached
                 | ExitClass::TrailStop
                 | ExitClass::Giveback
         )
@@ -426,6 +435,7 @@ pub fn classify(
         Some("THESIS_INVALIDATED") => ExitClass::ThesisInvalidated,
         Some("TAKE_PROFIT_1") => ExitClass::TakeProfit1,
         Some("TAKE_PROFIT_2") => ExitClass::TakeProfit2,
+        Some("TARGET_REACHED") => ExitClass::TargetReached,
         Some("TIME_STOP") => ExitClass::TimeStop,
         Some("HOLDING_LIMIT") => ExitClass::HoldingLimit,
         Some("HUMAN_PROTECT" | "HUMAN_REDUCE") => ExitClass::Human,
@@ -1694,6 +1704,12 @@ mod tests {
             assert!(got.eligible());
             assert!(!got.after_stop() && !got.after_take() && !got.after_time());
         }
+        // §7-1 US 관리: the planned target reached is a profit exit, followed
+        // as the take-profits are.
+        let target = classify(Some("TARGET_REACHED"), &[], first, raised);
+        assert_eq!(target, ExitClass::TargetReached);
+        assert_eq!(target.family(), "PROFIT");
+        assert!(target.eligible() && target.after_take());
         assert_eq!(classify(None, &[], first, first), ExitClass::Unknown);
         assert_eq!(
             classify(Some("NEW_RUNG"), &[], first, first),

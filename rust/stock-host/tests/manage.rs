@@ -354,9 +354,38 @@ impl BarSpec {
     }
 }
 
+/// The market a harness trades in: its prices' scale and the local clock its
+/// session opens on.
+#[derive(Clone, Copy)]
+struct Venue {
+    market: MarketId,
+    /// Price and money scale: whole won, US cents.
+    scale: u8,
+    /// The regular session's local open.
+    open: &'static str,
+    /// The local UTC offset of the fixture's dates (2026-09/10: KST, EDT).
+    offset: &'static str,
+}
+
+impl Venue {
+    const KR: Venue = Venue {
+        market: MarketId::Kr,
+        scale: 0,
+        open: "09:00:00",
+        offset: "+09:00",
+    };
+    const US: Venue = Venue {
+        market: MarketId::Us,
+        scale: 2,
+        open: "09:30:00",
+        offset: "-04:00",
+    };
+}
+
 struct Harness {
     packages: Vec<&'static VerifiedPackage>,
     manage: ManageRuntime,
+    venue: Venue,
     calendar: TradingDaySet,
     bars: BarStore,
     seq: u64,
@@ -387,6 +416,7 @@ impl Harness {
         Harness {
             packages,
             manage,
+            venue: Venue::KR,
             calendar: calendar(),
             bars: BarStore::from_capabilities(&capability::builtin())
                 .with_capacity(Timeframe::M15, 512)
@@ -425,16 +455,40 @@ impl Harness {
         }
     }
 
+    /// A harness of the US account: cents, the New York session, the US
+    /// weekday calendar.
+    fn us(package: &'static VerifiedPackage) -> Harness {
+        let mut h = Harness::new(package);
+        h.venue = Venue::US;
+        h.calendar = weekdays(MarketId::Us);
+        h.account().money_scale = Venue::US.scale;
+        h
+    }
+
     /// Pins `lot`'s durable ledger quantity (module doc, "Durable ledger").
     fn pin_ledger(&mut self, lot: &Lot, qty: i64) {
         self.ledger_pins.insert(lot.lot_id.clone(), qty);
     }
 
+    /// A price on the venue's scale.
+    fn px(&self, raw: i64) -> Price {
+        Price::new(raw, self.venue.scale).expect("price")
+    }
+
+    /// `hms` local time of trading day `day`.
     fn at(&self, day: u32, hms: &str) -> i64 {
         let date = add_trading_days(&self.calendar, day0(), day)
             .expect("calendar")
             .expect("in range");
-        kst(date, hms)
+        DateTime::parse_from_rfc3339(&format!("{date}T{hms}{}", self.venue.offset))
+            .expect("instant")
+            .timestamp_nanos_opt()
+            .expect("in range")
+    }
+
+    /// `seconds` after the regular open of trading day `day`.
+    fn open_at(&self, day: u32, seconds: i64) -> i64 {
+        self.at(day, self.venue.open) + seconds * NS
     }
 
     fn account(&mut self) -> &mut AccountGates {
@@ -465,16 +519,16 @@ impl Harness {
 
     /// The scan's draft, the planner's capital and order links and entry plan
     /// (`composition::plan` spells the ids the same way), and the lot
-    /// `open_entry` opens from them, at `09:00:01` of day 0.
+    /// `open_entry` opens from them, a second after day 0's open.
     fn try_open(&mut self, package: &VerifiedPackage, open: Open<'_>) -> Result<Lot, ManageError> {
-        let at = self.at(0, "09:00:01");
+        let at = self.open_at(0, 1);
         let candidate = CandidateId::new(open.instrument, S04, "1.0.0", open.tag, Horizon::Days, 1)
             .expect("candidate");
         let scenario_id = format!("SCN-{}", open.tag);
         let coordinates = ScenarioCoordinates::new(
-            price(open.entry),
-            Some(price(open.stop)),
-            Some(price(open.entry + 3 * (open.entry - open.stop))),
+            self.px(open.entry),
+            Some(self.px(open.stop)),
+            Some(self.px(open.entry + 3 * (open.entry - open.stop))),
             "await".to_owned(),
             at + 30 * 24 * 60 * MINUTE,
         )
@@ -482,7 +536,7 @@ impl Harness {
         // The scenario's structural level, frozen by the lot it opens.
         let coordinates = match open.structure_lo {
             Some(level) => coordinates
-                .with_structure_floor(price(level))
+                .with_structure_floor(self.px(level))
                 .expect("structure floor"),
             None => coordinates,
         };
@@ -563,11 +617,11 @@ impl Harness {
             StrategyId::new(S04).expect("strategy"),
             pin,
             Some(LotId::new(lot_id.clone()).expect("lot id")),
-            AccountKey::new(ACCOUNT, MarketId::Kr).expect("account"),
+            AccountKey::new(ACCOUNT, self.venue.market).expect("account"),
             InstrumentId::new(open.instrument).expect("instrument"),
             Side::Buy,
             shares(open.qty),
-            Some(price(open.entry)),
+            Some(self.px(open.entry)),
             order_key,
         )
         .expect("entry intent")
@@ -582,8 +636,8 @@ impl Harness {
             expected_position_revision: 0,
             purpose: Purpose::Add,
             tif: TimeInForce::Day,
-            reservation_price: price(open.entry),
-            fee_budget: Money::new(0, 0).expect("money"),
+            reservation_price: self.px(open.entry),
+            fee_budget: Money::new(0, self.venue.scale).expect("money"),
             decision,
         };
         self.links.extend([
@@ -775,8 +829,8 @@ impl Harness {
             OrderEvent::Fill {
                 fill_id: FillId::new(fill).expect("fill id"),
                 qty: shares(qty),
-                price: price(at_price),
-                fee: Money::new(0, 0).expect("fee"),
+                price: self.px(at_price),
+                fee: Money::new(0, self.venue.scale).expect("fee"),
             },
             at,
         )
@@ -827,9 +881,10 @@ impl Harness {
         facts
     }
 
-    /// Submits and fills the whole entry at its limit, at `09:00:02` of day 0.
+    /// Submits and fills the whole entry at its limit, two seconds after day
+    /// 0's open.
     fn fill_entry(&mut self, lot: &Lot) -> ManageBatch {
-        let at = self.at(0, "09:00:02");
+        let at = self.open_at(0, 2);
         self.submit(&lot.entry, at);
         let qty = self.orders[&lot.entry].qty;
         self.fill(
@@ -879,17 +934,27 @@ impl Harness {
     /// Admits the bar to the store, then hands its view to `on_bar` one
     /// second after the bar closed.
     fn try_bar(&mut self, spec: BarSpec) -> Result<ManageBatch, ManageError> {
-        let end = self.at(spec.day, "09:00:00") + (spec.index + 1) * BAR;
+        let end = self.open_at(spec.day, 0) + (spec.index + 1) * BAR;
         let decision = end + NS;
         let m15 = CapabilityId("OHLCV.M15".to_owned());
-        let bar = fact(
+        let mut values = ohlcv(spec.ohlc);
+        for key in ["open", "high", "low", "close"] {
+            let raw = values[key].raw();
+            values.insert(key.to_owned(), self.px(raw));
+        }
+        let market = self.venue.market;
+        let on_venue = |mut fact: NormalizedFact| {
+            fact.market = market;
+            fact
+        };
+        let bar = on_venue(fact(
             "KIS_WS",
             "kr-m15",
             spec.instrument,
             (end, decision),
-            ohlcv(spec.ohlc),
+            values,
             Quality::Healthy,
-        );
+        ));
         self.bars.admit(&m15, &bar, decision).expect("bar admitted");
         let mut capabilities =
             BTreeMap::from([(m15.clone(), runtime_capability(&m15, spec.quality, end))]);
@@ -902,7 +967,7 @@ impl Harness {
             );
             facts.insert(
                 session,
-                fact(
+                on_venue(fact(
                     "HOST",
                     "kr-activity",
                     spec.instrument,
@@ -922,11 +987,11 @@ impl Harness {
                         ),
                         (
                             "session_start_ns".to_owned(),
-                            Fixed::new(self.at(spec.day, "09:00:00"), 0).expect("start"),
+                            Fixed::new(self.open_at(spec.day, 0), 0).expect("start"),
                         ),
                     ]),
                     Quality::Healthy,
-                ),
+                )),
             );
         }
         if let Some(low) = spec.swing_low {
@@ -937,19 +1002,19 @@ impl Harness {
             );
             facts.insert(
                 swings,
-                fact(
+                on_venue(fact(
                     "LEVEL_MAP",
                     "kr-swings",
                     spec.instrument,
                     (end, decision),
-                    BTreeMap::from([("swing_low".to_owned(), price(low))]),
+                    BTreeMap::from([("swing_low".to_owned(), self.px(low))]),
                     Quality::Healthy,
-                ),
+                )),
             );
         }
         self.delivery += 1;
         let view = TruthView {
-            market: MarketId::Kr,
+            market: self.venue.market,
             instrument: spec.instrument.to_owned(),
             delivery_seq: self.delivery,
             decision_at_ns: decision,
@@ -975,14 +1040,16 @@ impl Harness {
     }
 
     fn mark_fact(&self, instrument: &str, at: i64, last: i64) -> NormalizedFact {
-        fact(
+        let mut fact = fact(
             "KIS_WS",
             "kr-s1",
             instrument,
             (at - NS, at),
-            BTreeMap::from([("close".to_owned(), price(last))]),
+            BTreeMap::from([("close".to_owned(), self.px(last))]),
             self.mark_quality,
-        )
+        );
+        fact.market = self.venue.market;
+        fact
     }
 
     fn mark(&mut self, instrument: &str, at: i64, last: i64) -> ManageBatch {
@@ -994,7 +1061,7 @@ impl Harness {
             .on_mark(
                 &Mark {
                     fact: &fact,
-                    price: price(last),
+                    price: self.px(last),
                     session: self.calendar.session_state(at).ok(),
                     delivery_seq: self.delivery,
                 },
@@ -4803,6 +4870,108 @@ fn the_participation_denominator_is_the_legacy_twenty_session_average() {
         None,
         "no history"
     );
+}
+
+// ── §7-1 US 관리: 계획 target 도달 전량청산 ──────────────────────────────────
+
+const US_INSTRUMENT: &str = "NASDAQ:AAPL";
+
+/// A US lot in cents: 100 at $150.00, stop $140.00 (R = $10.00), the
+/// scenario's target $180.00 (3R) frozen at the entry, TP1 at $160.00.
+fn us_lot(tag: &'static str) -> (Harness, Lot) {
+    let mut h = Harness::us(&CANONICAL);
+    let lot = h.open(
+        &CANONICAL,
+        Open {
+            instrument: US_INSTRUMENT,
+            entry: 15_000,
+            stop: 14_000,
+            ..Open::parity(tag)
+        },
+    );
+    h.fill_entry(&lot);
+    assert_eq!(
+        h.lot(&lot).memory().target_at_entry(),
+        Some(Price::new(18_000, 2).expect("target"))
+    );
+    (h, lot)
+}
+
+fn us_bar(index: i64, ohlc: [i64; 4]) -> BarSpec {
+    BarSpec {
+        instrument: US_INSTRUMENT,
+        ..BarSpec::at(0, index, ohlc)
+    }
+}
+
+/// `UsShadowBook._manage_one` (13dc15eb) step 2: a US close at or above the
+/// scenario's planned target sells the whole lot, ahead of the take-profit
+/// ladder the same close would climb (TP1 at $160.00 is below it) — a
+/// discretionary `MARKET` exit, `TARGET_REACHED`. Under the target the grid
+/// decides as before (TP1's partial).
+#[test]
+fn a_us_close_at_the_planned_target_sells_the_whole_lot_before_the_grid() {
+    let (mut h, lot) = us_lot("US_TARGET");
+    let batch = h.bar_with(us_bar(1, [17_500, 18_050, 17_450, 18_000]));
+    let (cause, plan) = only_plan(&batch);
+    assert_eq!(cause, Cause::TargetReached);
+    assert_eq!(sell(&plan), (Purpose::Exit, 100, None));
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Exiting);
+    assert_eq!(
+        intent_of(&plan),
+        format!(
+            "pm:{}:TARGET_REACHED:{}",
+            lot.lot_id,
+            h.open_at(0, 0) + 2 * BAR + NS
+        )
+    );
+    h.assert_tape();
+
+    let (mut h, _lot) = us_lot("US_UNDER_TARGET");
+    let batch = h.bar_with(us_bar(1, [17_500, 18_050, 17_450, 17_990]));
+    let (cause, plan) = only_plan(&batch);
+    assert_eq!(cause, Cause::Rule(Rule::TakeProfit1));
+    assert_eq!(sell(&plan).1, 40);
+}
+
+/// The target exit is discretionary: the gates of new risk never hold it,
+/// broker truth that is not fresh does; and a stop breach on the same close
+/// is protective first (③ before the target, as the legacy ordered them).
+#[test]
+fn the_us_target_exit_waits_for_fresh_truth_and_never_preempts_the_stop() {
+    let (mut h, lot) = us_lot("US_TARGET_GATES");
+    h.account().new_risk_block = Some("killed".to_owned());
+    h.instrument(US_INSTRUMENT).truth_fresh = false;
+    let held_exit = h.bar_with(us_bar(1, [17_500, 18_050, 17_450, 18_000]));
+    assert!(plans(&held_exit).is_empty(), "{:?}", held_exit.outputs);
+    assert_eq!(
+        held(&held_exit),
+        vec![(
+            lot.position_id.clone(),
+            Cause::TargetReached,
+            HoldReason::TruthNotFresh
+        )]
+    );
+    h.instrument(US_INSTRUMENT).truth_fresh = true;
+    let exit = h.bar_with(us_bar(2, [18_000, 18_100, 17_950, 18_050]));
+    assert_eq!(only_plan(&exit).0, Cause::TargetReached);
+
+    let (mut h, _lot) = us_lot("US_STOP");
+    let breach = h.bar_with(us_bar(1, [14_500, 14_600, 13_900, 13_950]));
+    let (cause, plan) = only_plan(&breach);
+    assert_eq!(cause, Cause::Rule(Rule::ProtectiveStop));
+    assert_eq!(sell(&plan).0, Purpose::ProtectiveExit);
+}
+
+/// The KR book has no such rung: a KR close over the same 3R target climbs
+/// the take-profit ladder (TP1's partial).
+#[test]
+fn a_kr_close_over_the_target_takes_the_ladder_not_the_us_rung() {
+    let (mut h, _lot) = parity();
+    let batch = h.bar(0, 1, [1_780, 1_820, 1_770, 1_810]);
+    let (cause, plan) = only_plan(&batch);
+    assert_eq!(cause, Cause::Rule(Rule::TakeProfit1));
+    assert_eq!(sell(&plan).1, 40);
 }
 
 /// ③ survives a restart: the restored runtime takes the same exit, under the

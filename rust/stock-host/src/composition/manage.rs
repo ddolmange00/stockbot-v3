@@ -334,18 +334,21 @@
 //! (never by kill, A11 or VI, which hold new risk), and an `ADD` lean is one
 //! condition of ⑥.5, which still passes every gate of new risk below.
 //!
-//! # Early exits (`STRATEGY.md` §7-1 조기청산 ① · ③)
+//! # Early exits (`STRATEGY.md` §7-1 조기청산 ① · ③, US 관리 target)
 //!
 //! Two of the six early exits live outside the lattice, as they did in the
 //! Python (`order_loop` ran ① after the manage pass; `observe_loop` swept ③
 //! before it), and both judge the structural level frozen at the entry
 //! (`entry_structure_lo`, "Exit forecast"); a lot without one has neither.
-//! Both are discretionary `MARKET` exits of the whole lot
-//! (`ExitRequested{THESIS_INVALIDATED}`) under the discretionary column of the
-//! gates — never held by kill, A11 or VI, which hold new risk only.
+//! So does the US book's own rung on the scenario target frozen at the entry
+//! (`target_at_entry`). All three are discretionary `MARKET` exits of the
+//! whole lot (`ExitRequested{THESIS_INVALIDATED}`; the target's
+//! `{TAKE_PROFIT}`) under the discretionary column of the gates — never held
+//! by kill, A11 or VI, which hold new risk only.
 //!
 //! | rule | when | fires | legacy |
 //! |---|---|---|---|
+//! | US 계획 target 도달 (`TARGET_REACHED`) | on a US bar decision whose lattice did not hit the stop (③ first), before everything else it decides | the decidable close ≥ the target; a scenario without one (the S04 factory's `target = NONE`) never | `UsShadowBook._manage_one` step 2 (`last >= target`, filled there at the target; a `MARKET` sell here) |
 //! | ① 선제손절 (`ANTICIPATORY_STOP`) | on a bar decision whose lattice sent nothing but a raise or an add | the decision's own close is the [`ANTICIPATORY_CONFIRM_POLLS`]th or later in a row under the level (`below_streak`, counted as above) ∧ the session's `tick_rvol` — decidable — ≥ [`ANTICIPATORY_RVOL_MIN`]; an unknown RVOL holds | `anticipatory_exit.evaluate_anticipatory_exit` (`AnticipatoryParams` 3 · 1.5) |
 //! | ③ 종가확정 이탈 (`CLOSE_CONFIRM_BREAK`) | every tick of the KR closing-auction window — the dated closing call auction up to its completion, 15:20–15:30 on a regular day, while orders match — on the instrument's latest print of the same trading day ([`ManageRuntime::on_close_confirm`]) | `print < level × (1 − 0.5 %)`, the legacy `decide_support_lost` in `f64` | `close_confirm_break.close_confirm_window_due` + `decide_support_lost(…, CloseConfirmParams.break_buffer_pct)` |
 //!
@@ -758,6 +761,10 @@ pub enum Cause {
     /// window the last print is under the frozen structural level by more
     /// than [`CLOSE_CONFIRM_BUFFER_PCT`] (module doc, "Early exits").
     CloseConfirmBreak,
+    /// `STRATEGY.md` §7-1 US 관리: a US lot's close reached the scenario
+    /// target frozen at the entry — the whole lot leaves (module doc, "Early
+    /// exits").
+    TargetReached,
     /// The lattice as a whole: a hold decided before any rung was evaluated,
     /// or a bar or a mark the lot's books refused.
     Lattice,
@@ -795,6 +802,7 @@ impl Cause {
             Cause::AdverseDisclosure => "ADVERSE_DISCLOSURE",
             Cause::AnticipatoryStop => "ANTICIPATORY_STOP",
             Cause::CloseConfirmBreak => "CLOSE_CONFIRM_BREAK",
+            Cause::TargetReached => "TARGET_REACHED",
             Cause::Lattice => "LATTICE",
             Cause::Reconcile => "RECONCILE",
             Cause::Execution => "EXECUTION",
@@ -815,6 +823,7 @@ impl Cause {
             "ADVERSE_DISCLOSURE" => Cause::AdverseDisclosure,
             "ANTICIPATORY_STOP" => Cause::AnticipatoryStop,
             "CLOSE_CONFIRM_BREAK" => Cause::CloseConfirmBreak,
+            "TARGET_REACHED" => Cause::TargetReached,
             "LATTICE" => Cause::Lattice,
             "RECONCILE" => Cause::Reconcile,
             "EXECUTION" => Cause::Execution,
@@ -5487,6 +5496,38 @@ fn bar_step(
         manage_facts(lot, input.calendar, now, Some(forecast), pyramid)?,
     );
     let fired = policy.evaluate(&lot.state, &market_event(probe_key(), close, swing_low))?;
+    // §7-1 US 관리 "계획 target 도달 전량청산" (module doc, "Early exits"):
+    // the US book's own rung, after ③ and before everything else the grid
+    // decides (the legacy `UsShadowBook._manage_one` order: stop, target,
+    // the delegated grid, time).
+    if lot.market() == MarketId::Us
+        && actionable(quality)
+        && !matches!(
+            fired,
+            Some(Fired {
+                rule: Rule::ProtectiveStop,
+                ..
+            })
+        )
+        && let Some(target) = lot.memory.target_at_entry
+        && close.raw() >= target.raw()
+    {
+        return early_exit(
+            work,
+            lot,
+            &judge,
+            account,
+            &EarlyExit {
+                cause: Cause::TargetReached,
+                reason: ExitReason::TakeProfit,
+                price: close,
+                swing_low,
+                quality,
+                facts: &read,
+                source_seq: view.delivery_seq,
+            },
+        );
+    }
     // §7-1 조기청산 ① 선제손절 (module doc, "Early exits"): below every exit,
     // take-profit and order of the lattice, as the legacy evaluated it only
     // when the manage pass sent nothing — a raise or an add gives way to it.
@@ -5516,6 +5557,7 @@ fn bar_step(
             account,
             &EarlyExit {
                 cause: Cause::AnticipatoryStop,
+                reason: ExitReason::ThesisInvalidated,
                 price: close,
                 swing_low,
                 quality,
@@ -7298,6 +7340,8 @@ fn disclosure_step(
 /// the facts behind it.
 struct EarlyExit<'a> {
     cause: Cause,
+    /// The reducer's reason; every one of them sells as a discretionary exit.
+    reason: ExitReason,
     price: Price,
     swing_low: Option<Price>,
     quality: Quality,
@@ -7306,7 +7350,7 @@ struct EarlyExit<'a> {
 }
 
 /// A §7-1 early exit (module doc, "Early exits"): the whole lot, a
-/// discretionary `MARKET` sell (`ExitRequested{THESIS_INVALIDATED}`), under
+/// discretionary `MARKET` sell (`ExitRequested` with the exit's reason), under
 /// the discretionary column of the gates — never the gates of new risk. Held, the
 /// price still reaches the reducer under [`HoldPolicy`] where an order could
 /// have gone, as a held lattice exit's does. A lot that holds nothing yet only
@@ -7383,7 +7427,7 @@ fn early_exit(
         lot,
         &PositionEvent::ExitRequested {
             ordering,
-            reason: ExitReason::ThesisInvalidated,
+            reason: exit.reason,
         },
         Quality::Healthy,
         &HoldPolicy,
@@ -7459,6 +7503,7 @@ fn close_confirm_step(
         account,
         &EarlyExit {
             cause,
+            reason: ExitReason::ThesisInvalidated,
             price: mark.price,
             swing_low: None,
             quality: mark.fact.quality,
@@ -7759,6 +7804,7 @@ mod tests {
             Cause::AdverseDisclosure,
             Cause::AnticipatoryStop,
             Cause::CloseConfirmBreak,
+            Cause::TargetReached,
             Cause::Lattice,
             Cause::Reconcile,
             Cause::Execution,
