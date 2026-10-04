@@ -975,6 +975,97 @@ fn re_versioning_a_strategy_with_an_open_candidate_is_refused_until_it_closes() 
     );
 }
 
+/// `packages handover` reads — claiming nothing — where a strategy stands on
+/// the drain the canon defines (module doc, "Handing a strategy to a new
+/// version"): while the old version owns an open candidate the re-version is
+/// `OPEN_OWNERS` and the steps are the old version `NO_NEW`, the runtime run
+/// until nothing is open, the new version; once nothing is open the step is
+/// the activation itself, which then goes through. The two paths the canon
+/// leaves to 대표님 are named, never taken.
+#[test]
+fn the_handover_report_reads_where_the_drain_stands() {
+    let state = State::booted("handover");
+    register_all(&state);
+    activate(&state, &format!("{S04} {ACC}"), 0, 2).expect("revision 1");
+    let candidate = state.open_candidate("S04_SWING_BREAKOUT", "1.0.0");
+    let target = PackageRef::parse(S04_V2).expect("a token");
+
+    let report = packages::handover(state.path(), &target).expect("read");
+    assert_eq!(report.target, S04_V2);
+    assert!(report.target_registered);
+    assert_eq!(report.active_revision, Some(1));
+    assert_eq!(
+        report
+            .current
+            .as_ref()
+            .map(|member| member.strategy.as_str()),
+        Some(S04)
+    );
+    assert_eq!(report.open_lots, 0);
+    assert_eq!(report.open_candidates.len(), 1);
+    assert_eq!(report.open_candidates[0].version, "1.0.0");
+    assert_eq!(report.open_candidates[0].state, "DISCOVERED");
+    assert_eq!(report.open_candidates[0].count, 1);
+    assert_eq!(report.open_candidates[0].oldest_created_at_ns, T0);
+    assert_eq!(report.blocked_by.len(), 1, "{:?}", report.blocked_by);
+    assert!(
+        report.blocked_by[0].starts_with("OPEN_OWNERS"),
+        "{:?}",
+        report.blocked_by
+    );
+    assert_eq!(report.steps.len(), 3, "{:?}", report.steps);
+    assert!(
+        report.steps[0].contains(&format!("{S04}=NO_NEW {ACC}=ACTIVE")),
+        "{}",
+        report.steps[0]
+    );
+    assert!(report.steps[2].contains(S04_V2), "{}", report.steps[2]);
+    assert_eq!(report.owner_decisions.len(), 2);
+    assert!(
+        report
+            .owner_decisions
+            .iter()
+            .all(|decision| decision.starts_with("NOT_READY")),
+        "{:?}",
+        report.owner_decisions
+    );
+    // Read only: the pointer did not move.
+    assert_eq!(active(&state).expect("active").revision, 1);
+
+    // The old version NO_NEW: the step is no longer asked for.
+    activate(&state, &format!("{S04}=NO_NEW {ACC}"), 1, 3).expect("revision 2");
+    let report = packages::handover(state.path(), &target).expect("read");
+    assert_eq!(report.steps.len(), 2, "{:?}", report.steps);
+    assert!(
+        report.steps[0].starts_with("run the runtime"),
+        "{}",
+        report.steps[0]
+    );
+
+    // Nothing open: the activation is admitted, and it goes through.
+    state.close_candidate(&candidate);
+    let report = packages::handover(state.path(), &target).expect("read");
+    assert!(report.blocked_by.is_empty(), "{:?}", report.blocked_by);
+    assert!(report.open_candidates.is_empty());
+    assert_eq!(report.steps.len(), 1, "{:?}", report.steps);
+    assert!(
+        report.steps[0].contains("--expected-revision 2"),
+        "{}",
+        report.steps[0]
+    );
+    activate(&state, &format!("{S04_V2} {ACC}"), 2, 4).expect("the step the report named");
+
+    // An unregistered target says so.
+    let unknown = PackageRef::parse("S04_SWING_BREAKOUT@9.9.9").expect("a token");
+    let report = packages::handover(state.path(), &unknown).expect("read");
+    assert!(!report.target_registered);
+    assert!(
+        report.blocked_by[0].starts_with("TARGET_NOT_REGISTERED"),
+        "{:?}",
+        report.blocked_by
+    );
+}
+
 /// `RETIRED` is terminal: a package any revision ever deployed `RETIRED` is not
 /// deployed `ACTIVE` or `NO_NEW` again — not directly, not after the set
 /// dropped it, and not by a rollback to a revision from before. Keeping it

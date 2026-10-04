@@ -57,7 +57,8 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use stock_domain::sqlite::SystemClock;
 use stock_host::packages::{
-    self, ActivateReport, ListReport, Member, PackagesError, RegisterReport, RollbackReport,
+    self, ActivateReport, HandoverReport, ListReport, Member, PackageRef, PackagesError,
+    RegisterReport, RollbackReport,
 };
 use stock_host::supervisor::{
     self, SupervisorError,
@@ -80,6 +81,7 @@ const USAGE: &str = "usage:
   stockctl packages register <state-dir> <strategy.toml>...
   stockctl packages activate <state-dir> <strategy_id@version[=ACTIVE|NO_NEW|RETIRED]>... --expected-revision <n>
   stockctl packages list <state-dir>
+  stockctl packages handover <state-dir> <strategy_id@version>
   stockctl packages rollback <state-dir> --to-revision <n> --expected-revision <n>
   stockctl deploy init <operator.toml> [--at <RFC 3339>]";
 
@@ -691,6 +693,7 @@ fn packages_command(mut input: impl Iterator<Item = String>) -> Result<ExitCode>
             operator().and_then(|actor| packages_activate(input, &actor)),
         ),
         "list" => emit("packages.list", packages_list(input)),
+        "handover" => emit("packages.handover", packages_handover(input)),
         "rollback" => emit(
             "packages.rollback",
             operator().and_then(|actor| packages_rollback(input, &actor)),
@@ -773,6 +776,19 @@ fn packages_list(
     let args = Args::parse(input, &[]).map_err(usage)?;
     args.reject_unknown(&[]).map_err(usage)?;
     packages::list(&args.state_dir)
+}
+
+fn packages_handover(
+    input: impl Iterator<Item = String>,
+) -> std::result::Result<HandoverReport, PackagesError> {
+    let args = Args::with_operands(input, &[]).map_err(usage)?;
+    args.reject_unknown(&[]).map_err(usage)?;
+    let [token] = args.operands.as_slice() else {
+        return Err(PackagesError::Usage(
+            "handover needs exactly one <strategy_id>@<version>".to_owned(),
+        ));
+    };
+    packages::handover(&args.state_dir, &PackageRef::parse(token)?)
 }
 
 fn packages_rollback(

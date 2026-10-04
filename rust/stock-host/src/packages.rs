@@ -13,6 +13,7 @@
 //! | [`activate`] | swaps in the full desired set of registered packages, each in its own state ([`store::activate`]: compare-and-swap on the expected revision) |
 //! | [`list`] | reads the active pointer and its members, read-only |
 //! | [`rollback`] | re-activates an earlier revision's membership ([`store::rollback_to`]) |
+//! | [`handover`] | reads, without claiming anything, what stands between the active set and a new version of a strategy, and the operator sequence of the handover the canon defines |
 //!
 //! The package gates are the store's. Only a [`VerifiedPackage`] can enter a
 //! draft, and the only producer of one is [`load_spkg`], so an activation here
@@ -37,6 +38,36 @@
 //!   new package;
 //! * `RETIRED` itself is the store's gate: refused while the strategy still
 //!   owns open lots ([`OpenLots`]).
+//!
+//! # Handing a strategy to a new version
+//!
+//! The canon: a strategy is `활성` (new risk, its version managing), `신규 중단`
+//! (`NO_NEW`: no new risk, what is open kept on its version) or `종료`
+//! (`RETIRED`, nothing open) (`STRATEGY.md` §3-5); a position stays on the
+//! strategy, scenario and PM version it entered under; an open candidate
+//! keeps its pin and lifecycle — a new package is never applied to it
+//! silently, and `NO_NEW` still expires it (`plan/S8.md` "상태 있는 모듈은 어떤
+//! 시점에 교체 가능한가"). This registry deploys one package per strategy and
+//! refuses to re-version a strategy that still owns open candidates or lots
+//! (the membership gates above), so the handover it supports is the drain:
+//!
+//! 1. register the new version (`register`);
+//! 2. the old version `NO_NEW` (`activate <strategy>@<old>=NO_NEW …`): it
+//!    discovers nothing, its candidates expire at their Horizon, its lots run
+//!    to their exits on their own pins;
+//! 3. the runtime runs until [`handover`] shows nothing of the strategy open;
+//! 4. the new version `ACTIVE` (`activate <strategy>@<new> …`), admitted then.
+//!
+//! [`handover`] states where a deployment stands on that path. Two other
+//! paths the canon names are not built and are 대표님's to decide
+//! ([`HandoverReport::owner_decisions`]): the old version `NO_NEW` beside the
+//! new one `ACTIVE` in one set (new discoveries during the drain — a change
+//! to the one-package-per-strategy contract), and an explicit transition of
+//! an open candidate (closed `SUPERSEDED` and rediscovered under the new pin,
+//! after checking its thesis, expiry and reservations — a write the runtime's
+//! durable tick owns). It reads the file at this build's generation only
+//! ([`PackagesError::SchemaGeneration`] otherwise): a runtime of this build
+//! migrates it at its first boot.
 //!
 //! # The file is the runtime's
 //!
@@ -124,6 +155,13 @@ const OPEN_LOTS: &str =
 /// are not `CLOSED` (a closed candidate is final and cannot be revived).
 const OPEN_CANDIDATES: &str =
     "SELECT count(*) FROM candidate_record WHERE strategy_id = ?1 AND state <> 'CLOSED'";
+
+/// [`OPEN_CANDIDATES`] by pinned version, state and entry state, with the
+/// oldest discovery of each group.
+const OPEN_CANDIDATE_GROUPS: &str = "SELECT strategy_version, state, coalesce(entry_state, ''), \
+     count(*), min(created_at_ns) FROM candidate_record WHERE strategy_id = ?1 \
+     AND state <> 'CLOSED' GROUP BY strategy_version, state, entry_state \
+     ORDER BY strategy_version, state, entry_state";
 
 /// Why a `stockctl packages` command did not do what it was asked.
 ///
@@ -445,6 +483,45 @@ pub struct ListReport {
     pub active: Option<DeploymentView>,
 }
 
+/// One group of a strategy's open candidates ([`HandoverReport`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct OpenCandidateGroup {
+    /// The version the candidates are pinned to.
+    pub version: String,
+    /// `DISCOVERED` · `OBSERVING` · `SCENARIO_READY`.
+    pub state: String,
+    /// The entry state; `""` before a scenario.
+    pub entry_state: String,
+    /// How many.
+    pub count: u64,
+    /// The oldest one's discovery instant.
+    pub oldest_created_at_ns: i64,
+}
+
+/// What [`handover`] reads (module doc, "Handing a strategy to a new
+/// version").
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct HandoverReport {
+    /// `strategy_id@version` asked about.
+    pub target: String,
+    /// Whether it is registered.
+    pub target_registered: bool,
+    /// The active revision, when one is.
+    pub active_revision: Option<u64>,
+    /// The strategy's member of it, when it has one.
+    pub current: Option<MemberView>,
+    /// The strategy's open candidates, any version.
+    pub open_candidates: Vec<OpenCandidateGroup>,
+    /// The strategy's open lots.
+    pub open_lots: u64,
+    /// What would refuse `activate <target>` now; empty = it is admitted.
+    pub blocked_by: Vec<String>,
+    /// The drain's next steps from here, in order.
+    pub steps: Vec<String>,
+    /// What the canon leaves to 대표님 (module doc).
+    pub owner_decisions: Vec<String>,
+}
+
 /// Whether [`register`] wrote a package or found it already recorded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -717,6 +794,120 @@ pub fn list(state_dir: &Path) -> Result<ListReport, PackagesError> {
     let members = deployed(&conn, revision).map_err(|error| pointed(error, revision))?;
     Ok(ListReport {
         active: Some(view(revision, &members)),
+    })
+}
+
+/// Reads, without claiming anything, what stands between the active set and
+/// `target` for its strategy and the drain's next steps (module doc,
+/// "Handing a strategy to a new version"). A running platform can be read.
+pub fn handover(state_dir: &Path, target: &PackageRef) -> Result<HandoverReport, PackagesError> {
+    let conn = inspect(&existing_database(state_dir)?)?;
+    let registered = registered_id(&conn, target)
+        .map_err(PackagesError::Storage)?
+        .is_some();
+    let active = registry::active_revision(&conn).map_err(PackagesError::Storage)?;
+    let members = match active {
+        Some(revision) => deployed(&conn, revision).map_err(|error| pointed(error, revision))?,
+        None => Vec::new(),
+    };
+    let current = members
+        .iter()
+        .find(|member| member.strategy_id == target.strategy_id);
+    let open_candidates = {
+        let mut statement = conn.prepare(OPEN_CANDIDATE_GROUPS).map_err(storage)?;
+        let rows = statement
+            .query_map(params![target.strategy_id], |row| {
+                Ok(OpenCandidateGroup {
+                    version: row.get(0)?,
+                    state: row.get(1)?,
+                    entry_state: row.get(2)?,
+                    count: u64::try_from(row.get::<_, i64>(3)?).unwrap_or(0),
+                    oldest_created_at_ns: row.get(4)?,
+                })
+            })
+            .map_err(storage)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(storage)?
+    };
+    let open_lots = count(&conn, OPEN_LOTS, &target.strategy_id)?;
+    let candidates: u64 = open_candidates.iter().map(|group| group.count).sum();
+    let others: Vec<String> = members
+        .iter()
+        .filter(|member| member.strategy_id != target.strategy_id)
+        .map(|member| format!("{}@{}={}", member.strategy_id, member.version, member.state))
+        .collect();
+    let set = |member: String| {
+        let mut tokens = vec![member];
+        tokens.extend(others.iter().cloned());
+        tokens.join(" ")
+    };
+    let revision = active.unwrap_or(0);
+    let mut blocked_by = Vec::new();
+    let mut steps = Vec::new();
+    if !registered {
+        blocked_by.push(format!("TARGET_NOT_REGISTERED: {target} is not registered"));
+        steps.push(format!(
+            "stockctl packages register <state-dir> <the {target} strategy.toml>"
+        ));
+    }
+    match current {
+        Some(member) if member.version == target.version => {
+            blocked_by.push(format!(
+                "ALREADY_DEPLOYED: {target} is {} in revision {revision}",
+                member.state
+            ));
+        }
+        Some(member) if candidates > 0 || open_lots > 0 => {
+            blocked_by.push(format!(
+                "OPEN_OWNERS: {}@{} still owns {candidates} open candidate(s) and {open_lots} open lot(s)",
+                member.strategy_id, member.version
+            ));
+            if member.state != store::runtime_state_code(RuntimeState::NoNew) {
+                steps.push(format!(
+                    "stockctl packages activate <state-dir> {} --expected-revision {revision}  \
+                     (the old version NO_NEW: no new discovery; what is open runs out on its pin)",
+                    set(format!("{}@{}=NO_NEW", member.strategy_id, member.version))
+                ));
+            }
+            steps.push(format!(
+                "run the runtime until `stockctl packages handover` shows no open candidate (each \
+                 expires at its Horizon) and no open lot of {} — a runtime start is 대표님's \
+                 approval",
+                member.strategy_id
+            ));
+            steps.push(format!(
+                "stockctl packages activate <state-dir> {} --expected-revision <the revision then>",
+                set(target.to_string())
+            ));
+        }
+        _ => {
+            steps.push(format!(
+                "stockctl packages activate <state-dir> {} --expected-revision {revision}",
+                set(target.to_string())
+            ));
+        }
+    }
+    Ok(HandoverReport {
+        target: target.to_string(),
+        target_registered: registered,
+        active_revision: active,
+        current: current.map(|member| MemberView {
+            strategy: format!("{}@{}", member.strategy_id, member.version),
+            state: member.state.clone(),
+            package_hash: member.package_id.clone(),
+        }),
+        open_candidates,
+        open_lots,
+        blocked_by,
+        steps,
+        owner_decisions: vec![
+            "NOT_READY: the old version NO_NEW beside the new one ACTIVE in one set (new \
+             discoveries during the drain) — the registry deploys one package per strategy"
+                .to_owned(),
+            "NOT_READY: an explicit transition of an open candidate (closed SUPERSEDED, \
+             rediscovered under the new pin, after its thesis, expiry and reservations are \
+             checked — plan/S8.md) — no write path for it is built"
+                .to_owned(),
+        ],
     })
 }
 
