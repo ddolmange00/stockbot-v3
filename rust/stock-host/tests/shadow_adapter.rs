@@ -842,7 +842,7 @@ fn limit_order_no_touch_stays_open_and_partial_fill_allocates_lots() {
 
 /// A BUY limited at the bid joins behind the 30 shares shown there; a 40-share
 /// print at the limit then goes to that queue first and leaves the order 10
-/// (`realistic_fill.v2`: price-time priority off an L1 tape); the book then
+/// (`realistic_fill.v3`: price-time priority off an L1 tape); the book then
 /// moves away and its only print is above the limit, so nothing more fills.
 fn partial_tape(at: i64) -> Vec<MarketSnapshot> {
     let point = |at_ns: i64, bid: i64, ask: i64, bid_size: i64, print: Option<i64>| {

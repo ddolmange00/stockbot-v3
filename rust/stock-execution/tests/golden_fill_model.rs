@@ -27,7 +27,7 @@
 //! snapped **up** to the 100 KRW grid: **71,700**. A SELL fill pays
 //! `notional x 215` (commission 15 + tax 200 at scale 5).
 //!
-//! # Resting limits (`realistic_fill.v2`)
+//! # Resting limits (`realistic_fill.v3`)
 //!
 //! A limit meets the book at the first continuous point: its queue is the
 //! displayed size on its own side when the limit *is* that side's best price,
@@ -516,7 +516,7 @@ fn a_limit_the_price_moved_away_from_never_fills() {
     );
 }
 
-// ───────────────────────────────────── resting limits (realistic_fill.v2)
+// ───────────────────────────────────── resting limits (realistic_fill.v3)
 
 /// A print through the limit empties the order's price level first: the order
 /// fills at its own limit up to the print's size, whatever was queued ahead.
@@ -2193,7 +2193,7 @@ fn the_model_constants_are_pinned() {
     assert_eq!(MAX_CARRY_POINTS, 5, "modelling budget, declared prior [U]");
     assert_eq!(PPM, 1_000_000);
     assert_eq!(
-        REALISTIC_FILL_RULE_ID, "realistic_fill.v2",
+        REALISTIC_FILL_RULE_ID, "realistic_fill.v3",
         "risk-averse price-time queue for limits; prints for quote-less MARKET; no refusal for a missing quote or hint"
     );
 }

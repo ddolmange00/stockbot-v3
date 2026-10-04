@@ -836,7 +836,7 @@ fn config(m: Mkt, dir: &Path, variant: &Variant) -> RunnerConfig {
         trial: TrialProvenance {
             universe_snapshot: "universe-grade-starter".into(),
             corporate_action_revision: "ca-grade-starter".into(),
-            execution_model_version: "realistic_fill.v2".into(),
+            execution_model_version: "realistic_fill.v3".into(),
             preregistered_change_axis: "NONE".into(),
         },
         inputs: Box::new(DiscoveryPlanner),

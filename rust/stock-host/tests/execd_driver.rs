@@ -3339,7 +3339,7 @@ fn a_discretionary_market_sell_trades_against_the_book_and_without_one_is_refuse
 /// A LIMIT BUY at the offer meets the book at its own price: it takes what the
 /// offer displays there, point by point and never more, each fill at its limit
 /// — where a bars-only tape prints only at the limit, and a bar summary at the
-/// limit fills nothing (`realistic_fill.v2`). Left in
+/// limit fills nothing (`realistic_fill.v3`). Left in
 /// `target/tmp/execd_driver/book_limit_at_offer{,_without_book}.jsonl`.
 #[test]
 fn a_limit_buy_at_the_offer_takes_what_the_book_shows_at_its_price() {
@@ -4787,8 +4787,12 @@ mod vi_tape {
     /// The witness of the booked market-sell scenario (a LIMIT entry filled on
     /// the second-8 print, then a discretionary MARKET SELL on the book),
     /// with the VI poll answering clear every 10 s from 08:59:50.
+    /// Taken before the feed read VI (`76e51b63…` under `realistic_fill.v2`);
+    /// the only change since is the fill rule id the arms carry
+    /// (`realistic_fill.v3`, the VI single-price call), so the tape, arms and
+    /// fills are otherwise byte for byte the pre-VI ones.
     const CLEAR_VI_WITNESS: &str =
-        "76e51b63681b1567cd91011c17ca8bede36674d6f3e3f690e18d19b122f16c20";
+        "95ea95f21fc5fb97688a1dac497b5a86bdb79054cf8dd71ef3105d085b28518d";
 
     /// A VI lane that states no VI leaves the venue's tape, the three arms,
     /// the fills and every report byte for byte what they were before the

@@ -1478,7 +1478,7 @@ states its 20,000,000 KRW capital (`stockbot/app/runtime/shadow_lifecycle.py:271
 The schema, an example and the full validation list are the module doc.
 
 Derived, not stated: the release identity (the deployment's ReleaseBundle);
-the trial's `execution_model_version` (`realistic_fill.v2`) and
+the trial's `execution_model_version` (`realistic_fill.v3`) and
 `cost_model_version` (the venue fee schedule's version tag, which is also how
 the file names the schedule — no rate is restated); the venue's §17 stale
 tiers; the daily backfill's last day (the last trading day before the boot's
@@ -1596,7 +1596,7 @@ replayed through the same `reduce_order`, so no second state machine exists.
 
 Declared, unmeasured parameters (`STRATEGY.md` §15, all `[U]`): the caller states
 the `StressProfile`, both latencies, the session end, the broker lot size and the
-`StaleThresholds`; the REALISTIC arm follows `realistic_fill.v2`
+`StaleThresholds`; the REALISTIC arm follows `realistic_fill.v3`
 (`REALISTIC_FILL_RULE_ID`: a print through the limit fills it at the limit up to
 that print's size, a print at the limit fills only past the queue ahead —
 RiskAverse update — and an unobservable queue fills nothing; a market order

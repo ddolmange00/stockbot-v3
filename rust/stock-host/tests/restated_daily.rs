@@ -509,7 +509,7 @@ fn config(lake: &Path, history: &History, tape_from_ns: i64) -> RunnerConfig {
         trial: TrialProvenance {
             universe_snapshot: "universe-restated-daily".into(),
             corporate_action_revision: "ca-restated-daily".into(),
-            execution_model_version: "realistic_fill.v2".into(),
+            execution_model_version: "realistic_fill.v3".into(),
             preregistered_change_axis: "NONE".into(),
         },
         inputs: Box::new(NoDecisionInputs),

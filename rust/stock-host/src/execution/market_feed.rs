@@ -57,7 +57,7 @@
 //! fill prices on it (the order trades against the print instead). A MARKET
 //! order on a book prices off the touch and the displayed size, and a LIMIT
 //! order meets the book at its price — crossing the displayed opposite size,
-//! or joining the queue shown at its own (`realistic_fill.v2`). The tape's
+//! or joining the queue shown at its own (`realistic_fill.v3`). The tape's
 //! prints stay bar prints. A feed without a book states none: a resting limit
 //! fills only on a print through it, a market order trades against the print,
 //! and check 13 refuses a non-protective `MARKET` order (`QUOTE_REQUIRED`). A

@@ -157,7 +157,7 @@ use crate::order::TimeInForce;
 ///    string as the replay hash and capsule `fill_model_version`, the trial
 ///    `execution_model_version` and the promotion evidence
 ///    `fill_model_calibration.execution_model_version`.
-pub const REALISTIC_FILL_RULE_ID: &str = "realistic_fill.v2";
+pub const REALISTIC_FILL_RULE_ID: &str = "realistic_fill.v3";
 
 /// Almgren-Chriss temporary taker impact, in ppm of price.
 ///
