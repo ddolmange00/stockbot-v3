@@ -1151,21 +1151,24 @@ fn measure_kr_seed_over_a_real_lake() {
         let seeded_s = started.elapsed().as_secs_f64();
         world.drain(now);
         let drained_s = started.elapsed().as_secs_f64() - seeded_s;
-        let healthy = universe
-            .iter()
-            .filter(|instrument| {
-                world
-                    .capability(MarketId::Kr, instrument, "OHLCV.H1", now)
-                    .0
-                    == Quality::Healthy
-            })
-            .count();
+        // Each capability's view quality across the universe, by code.
+        let mut qualities: BTreeMap<&str, BTreeMap<&str, usize>> = BTreeMap::new();
+        for instrument in &universe {
+            for id in ["OHLCV.H1", "OHLCV.M30", "OHLCV.M15"] {
+                let (quality, _) = world.capability(MarketId::Kr, instrument, id, now);
+                *qualities
+                    .entry(id)
+                    .or_default()
+                    .entry(quality.code())
+                    .or_default() += 1;
+            }
+        }
         let mut line = report.to_json(MarketId::Kr);
         line["capacity"] = json!(capacity);
         line["instruments"] = json!(universe.len());
         line["seed_seconds"] = json!(seeded_s);
         line["drain_seconds"] = json!(drained_s);
-        line["h1_healthy"] = json!(healthy);
+        line["view_quality"] = json!(qualities);
         println!("{line}");
     }
 }

@@ -79,7 +79,7 @@
 //! **older than the oldest bar the store already holds** for the lane are
 //! offered: a lane the journal replay or a tail already filled keeps its
 //! bars, and a seed slots in behind them or, at capacity, is not taken
-//! ([`IntradaySeedReport::outside_window`]). A timeframe the store keeps no
+//! ([`IntradaySeedReport::behind_held`], `outside_window`). A timeframe the store keeps no
 //! capacity for is not seeded.
 //!
 //! # Into common truth
@@ -226,8 +226,14 @@ pub struct IntradaySeedReport {
     /// Seeded bars the store already held (a duplicate) or held a later
     /// revision of.
     pub unchanged: usize,
-    /// Seeded bars not offered or not taken because the store's lane already
-    /// holds that interval or later ones up to its capacity.
+    /// Rolled-up bars older than the newest `capacity` of their lane: never
+    /// offered (the lane could not hold them).
+    pub beyond_capacity: usize,
+    /// Seeded bars not offered because the lane already holds a bar of that
+    /// interval or an older one (the live lane's or the journal's).
+    pub behind_held: usize,
+    /// Seeded bars offered and refused as older than the store's full window
+    /// (`BarRejected::LateBeyondWindow`): not a fault.
     pub outside_window: usize,
     /// Facts handed to common truth (`RuntimeComposition::seed_bar_lanes`)
     /// and how many it queued.
@@ -273,6 +279,8 @@ impl IntradaySeedReport {
             "admitted": self.admitted,
             "degraded": self.degraded,
             "unchanged": self.unchanged,
+            "beyond_capacity": self.beyond_capacity,
+            "behind_held": self.behind_held,
             "outside_window": self.outside_window,
             "truth_offered": self.truth_offered,
             "truth_queued": self.truth_queued,
@@ -708,11 +716,11 @@ fn admit(
         .map(|held| held.provenance.occurred_at_ns);
     let capability = CapabilityId(format!("{OHLCV_FAMILY}.{}", timeframe.code()));
     let skip = series.len().saturating_sub(capacity);
-    report.outside_window += skip;
+    report.beyond_capacity += skip;
     let mut newest = None;
     for bar in series.values().skip(skip) {
         if floor.is_some_and(|floor| bar.provenance.occurred_at_ns >= floor) {
-            report.outside_window += 1;
+            report.behind_held += 1;
             continue;
         }
         let fact = derived_fact(bar, &plan.provider, instrument, market, route)
