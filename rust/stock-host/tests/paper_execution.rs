@@ -1441,6 +1441,64 @@ fn broker_cash_is_published_on_change_and_as_a_heartbeat() {
     assert!(venue.cash_due(&venue.cash_observation(30_000_002_000)));
 }
 
+/// U5c: the observation states what its fresh balance answer holds, so the
+/// runner opens a paper ledger only on an account known to hold nothing — a
+/// row sold flat today counts as none held, a row whose quantity does not
+/// read makes the holdings unknown (never none), a balance past the cash
+/// tolerance states nothing — and a change of it is worth a frame. An
+/// observation without a balance is the frame it always was.
+#[test]
+fn broker_cash_states_what_its_fresh_balance_holds() {
+    let io = FakeIo::default();
+    let mut venue = paper_venue(&io, ACCOUNT_KR, Ok(universe("005930")));
+    let without = venue.cash_observation(2_000);
+    assert_eq!(without.balance, None);
+    assert!(
+        !serde_json::to_string(&without).unwrap().contains("balance"),
+        "no balance, no key"
+    );
+
+    io.healthy(1_000, 48_000_000, 0);
+    let flat = venue.cash_observation(2_000);
+    let facts = flat.balance.clone().expect("a fresh balance");
+    assert_eq!(
+        (
+            facts.source_tr.as_str(),
+            facts.as_of_ns,
+            facts.held_instruments
+        ),
+        ("VTTC8434R", 1_000, Some(0))
+    );
+    venue.note_published(&flat);
+
+    io.healthy(3_000, 48_000_000, 10);
+    let holding = venue.cash_observation(4_000);
+    assert_eq!(holding.held_instruments(), Some(1));
+    assert!(venue.cash_due(&holding), "the holdings changed");
+
+    // A row sold flat today holds nothing; a row that does not read is not
+    // "none held".
+    let mut rows = balance(48_000_000, 10);
+    rows.holdings[0].hldg_qty = Some(0);
+    io.state().cache.balance = Some(stock_broker_kis::net::service::Stamped {
+        value: rows.clone(),
+        at_ns: 5_000,
+    });
+    assert_eq!(venue.cash_observation(6_000).held_instruments(), Some(0));
+    rows.holdings[0].hldg_qty = None;
+    io.state().cache.balance = Some(stock_broker_kis::net::service::Stamped {
+        value: rows,
+        at_ns: 5_000,
+    });
+    let unknown = venue.cash_observation(6_000);
+    assert!(unknown.balance.is_some());
+    assert_eq!(unknown.held_instruments(), None);
+
+    // Past the venue's cash tolerance (30 s) the balance states nothing.
+    io.healthy(10_000, 48_000_000, 0);
+    assert_eq!(venue.cash_observation(31_000_010_001).balance, None);
+}
+
 // ── (FX) the paper audit at the chain ───────────────────────────────────────
 
 /// F-4: a would-submit row that cannot take the send (another payload on

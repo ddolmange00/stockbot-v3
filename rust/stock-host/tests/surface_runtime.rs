@@ -1584,6 +1584,7 @@ fn paper_status(
                 source_tr: "VTTC8908R".to_string(),
                 quality: Quality::Healthy,
                 reason: None,
+                balance: None,
             }
         }),
         notices_connected: Some(true),

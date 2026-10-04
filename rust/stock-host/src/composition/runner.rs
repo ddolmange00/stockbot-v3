@@ -285,6 +285,10 @@
 //! * **Runs.** A paper account has its own decision run (its plans pair with
 //!   `ORDER_INTENT` links on its own tape, the trigger's links carried onto
 //!   it) and declares no Shadow trial.
+//! * **Admission.** A paper account whose ledger opens after the boot
+//!   (U5c: on the broker's first usable deposit, `shadow_config::RunnerPaper`)
+//!   joins with [`Runner::admit_paper`], refused as the boot refuses it, and
+//!   is planned from the next tick on.
 //!
 //! # SLA samples
 //!
@@ -2038,6 +2042,41 @@ fn spent(view: &CapitalView, plans: &[ExecutionPlan]) -> Result<CapitalView> {
     Ok(view)
 }
 
+/// `account` as one of the runner's accounts beside `held` ([`Runner::boot_with_paper`],
+/// [`Runner::admit_paper`]): refused when no Shadow account of `held` trades its
+/// market, its label is taken, or its fee schedule is another market's.
+fn paper_account(
+    held: &[Account],
+    account: RunnerPaperAccount,
+    quote_max_age_ns: i64,
+) -> Result<Account> {
+    if !held
+        .iter()
+        .any(|shadow| shadow.is_shadow() && shadow.key.market() == account.key.market())
+    {
+        return Err(HostError::Contract(
+            "a paper account's market has no Shadow account",
+        ));
+    }
+    if held
+        .iter()
+        .any(|taken| taken.key.account_id() == account.key.account_id())
+    {
+        return Err(HostError::Contract("an account label is taken twice"));
+    }
+    if account.fees.market() != account.key.market() {
+        return Err(HostError::Contract(
+            "an account's fee schedule is another market's",
+        ));
+    }
+    Ok(Account {
+        policy: PlanPolicy::v1(account.fees, quote_max_age_ns).map_err(composition)?,
+        key: account.key,
+        mode: ExecutionMode::Paper,
+        tradable: Some(account.tradable),
+    })
+}
+
 /// A paper account's new-risk readiness this tick, and its sizing cash
 /// (module doc, "Paper accounts"): the view's free cash becomes the lesser of
 /// the ledger's and the broker's orderable cash — the newest observation
@@ -2264,29 +2303,8 @@ impl Runner {
         // Shadow accounts first, so a paper batch never takes the outbox room
         // a Shadow decision needed.
         for account in paper {
-            if !markets.contains(account.key.market().code()) {
-                return Err(HostError::Contract(
-                    "a paper account's market has no Shadow account",
-                ));
-            }
-            if accounts
-                .iter()
-                .any(|held: &Account| held.key.account_id() == account.key.account_id())
-            {
-                return Err(HostError::Contract("an account label is taken twice"));
-            }
-            if account.fees.market() != account.key.market() {
-                return Err(HostError::Contract(
-                    "an account's fee schedule is another market's",
-                ));
-            }
-            accounts.push(Account {
-                policy: PlanPolicy::v1(account.fees, config.quote_max_age_ns)
-                    .map_err(composition)?,
-                key: account.key,
-                mode: ExecutionMode::Paper,
-                tradable: Some(account.tradable),
-            });
+            let admitted = paper_account(&accounts, account, config.quote_max_age_ns)?;
+            accounts.push(admitted);
         }
         let mut daily_markets = BTreeSet::new();
         for feed in &config.daily_feeds {
@@ -3056,6 +3074,35 @@ impl Runner {
             .filter(|account| !account.is_shadow())
             .map(|account| (account.key.account_id().to_owned(), account.mode))
             .collect()
+    }
+
+    /// Plans `account` from the next tick on, as if it had been booted with
+    /// ([`Runner::boot_with_paper`]): a paper account whose ledger the runtime
+    /// opened after the boot (`plan/LIVE.md` LIVE-13 U5c — its opening cash
+    /// is the broker's first usable deposit, `shadow_config::RunnerPaper`).
+    /// Refused as the boot refuses it — a market no Shadow account trades, a
+    /// label taken, a fee schedule of another market, a ledger the runtime
+    /// never opened — and then nothing changes. A fresh ledger has no lot, no
+    /// registered intent and no run, so nothing of the boot's restore is owed
+    /// it: its first plan opens its run.
+    pub fn admit_paper(
+        &mut self,
+        host: &HostService,
+        account: RunnerPaperAccount,
+        now: Time,
+    ) -> Result<()> {
+        let quote_max_age_ns = self
+            .accounts
+            .iter()
+            .find(|held| held.is_shadow() && held.key.market() == account.key.market())
+            .map(|held| held.policy.quote_max_age_ns)
+            .ok_or(HostError::Contract(
+                "a paper account's market has no Shadow account",
+            ))?;
+        let admitted = paper_account(&self.accounts, account, quote_max_age_ns)?;
+        host.capital_view(&admitted.key, now)?;
+        self.accounts.push(admitted);
+        Ok(())
     }
 
     /// The accounts of this runner: each label with its market and the mode

@@ -2665,3 +2665,131 @@ fn the_kis_opener_codes_each_env_refusal() {
         assert!(!refusal.detail.contains("not-a-key"), "{refusal}");
     }
 }
+
+// ── the runner's paper accounts (`plan/LIVE.md` LIVE-13 U5c) ────────────────
+
+use stock_host::shadow_config::{
+    PAPER_ACCOUNT_EXCLUDED, PAPER_ACCOUNT_NOT_OPENED, PAPER_ACCOUNT_STATUS_FILE,
+    PAPER_ACCOUNT_STATUS_SCHEMA,
+};
+
+/// The runtime as the service opens it for `config`, its accounts opened.
+fn runtime_of(config: &ShadowConfig, state: &Path, at: Time) -> HostService {
+    deploy_s04(state);
+    let mut runtime = HostService::open(
+        state,
+        ServiceKind::Runtime,
+        "shadow-config",
+        at,
+        lease(),
+        DAY,
+    )
+    .expect("the runtime opens");
+    runtime.note_clock_sync(Ok(synchronized(at)), &clock_policy(), at);
+    config
+        .initialize_accounts(&mut runtime, at)
+        .expect("the Shadow account opens");
+    runtime
+}
+
+/// U5c: a declared paper account whose ledger the runtime never opened never
+/// holds the Shadow boot. The runner boots planning the Shadow account only,
+/// the paper account is left out `PAPER_ACCOUNT_NOT_OPENED` — on the status
+/// file, in `PAPER` mode, with its contest list's state — and no ledger is
+/// opened for it by the boot. A Shadow-only config declares nothing: no file,
+/// nothing to step.
+#[test]
+fn a_declared_paper_account_without_a_ledger_leaves_the_shadow_boot_alone() {
+    let deploy = Deploy::new();
+    let at = time(day(8, 55, 0));
+
+    // Shadow only: nothing declared, nothing written.
+    let shadow = deploy.load(&deploy.document()).expect("loads");
+    let state = Temp::new();
+    let runtime = runtime_of(&shadow, &state.0, at);
+    let none = shadow
+        .runner_paper(&runtime, &state.0, at)
+        .expect("no paper account");
+    assert!(!none.declared() && !none.active());
+    assert!(none.boot_accounts().is_empty());
+    assert!(!state.0.join(PAPER_ACCOUNT_STATUS_FILE).exists());
+    drop(runtime);
+
+    // Declared, never opened.
+    let config = deploy.load(&deploy.with_paper()).expect("loads");
+    let state = Temp::new();
+    let mut runtime = runtime_of(&config, &state.0, at);
+    let mut paper = config
+        .runner_paper(&runtime, &state.0, at)
+        .expect("the paper account is read");
+    assert!(paper.declared());
+    assert!(
+        paper.boot_accounts().is_empty(),
+        "an account without a ledger is not booted"
+    );
+    let mut runner = Runner::boot_with_paper(
+        &mut runtime,
+        config
+            .runner_config(RELEASE, at)
+            .expect("the runner's config"),
+        paper.boot_accounts(),
+        at,
+        &mut |_| {},
+    )
+    .expect("Shadow boots beside a paper account it cannot plan yet");
+    assert_eq!(
+        runner
+            .accounts()
+            .iter()
+            .map(|(key, mode)| (key.account_id().to_owned(), *mode))
+            .collect::<Vec<_>>(),
+        [(ACCOUNT.to_owned(), ExecutionMode::Shadow)]
+    );
+
+    // No broker cash has arrived: still out, and no ledger is opened.
+    let step_at = time(day(8, 55, 1));
+    let lines = paper
+        .step(&mut runtime, &mut runner, step_at)
+        .expect("a step");
+    let [line] = lines.as_slice() else {
+        panic!("one status line: {lines:?}")
+    };
+    let line: Value = serde_json::from_str(line).expect("a JSON line");
+    assert_eq!(line["event"], "PAPER_ACCOUNT_STATUS");
+    assert_eq!(line["account_id"], PAPER_ACCOUNT);
+    assert_eq!(line["state"], PAPER_ACCOUNT_EXCLUDED);
+    assert_eq!(line["reason_code"], PAPER_ACCOUNT_NOT_OPENED);
+    assert_eq!(line["execution_mode"], "PAPER");
+    assert!(
+        line["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("no broker cash")),
+        "{line}"
+    );
+    // The fixture lake holds no contest list: the account's new risk would
+    // be NOT_READY on it, never an empty list.
+    assert!(line["tradable_instruments"].is_null(), "{line}");
+    assert!(line["tradable_not_ready"].is_string(), "{line}");
+    assert!(
+        runtime
+            .capital_view(
+                &AccountKey::new(PAPER_ACCOUNT, MarketId::Kr).unwrap(),
+                step_at
+            )
+            .is_err(),
+        "no ledger is opened without the broker's cash"
+    );
+    let file: Value = serde_json::from_slice(
+        &std::fs::read(state.0.join(PAPER_ACCOUNT_STATUS_FILE)).expect("the status file"),
+    )
+    .expect("JSON");
+    assert_eq!(file["schema"], PAPER_ACCOUNT_STATUS_SCHEMA);
+    assert_eq!(file["accounts"][0]["reason_code"], PAPER_ACCOUNT_NOT_OPENED);
+    // Nothing changed: no line.
+    assert!(
+        paper
+            .step(&mut runtime, &mut runner, time(day(8, 55, 2)))
+            .expect("a step")
+            .is_empty()
+    );
+}

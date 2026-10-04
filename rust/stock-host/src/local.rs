@@ -650,6 +650,9 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
     let mut observed_connected = host.snapshot().execution_connected;
     let resample_ns = (deployment.max_age_ns() / 4).max(TICK.as_nanos() as i64);
     let mut input = commands();
+    // The runtime's declared paper accounts (`shadow_config::RunnerPaper`),
+    // stepped before each runner tick; `None` for a Shadow-only deployment.
+    let mut runner_paper: Option<crate::shadow_config::RunnerPaper> = None;
     // The Shadow runner (runtime) or venue (execd), after open, cutover and
     // the clock-sync worker, at a fresh instant: every host call so far was
     // made at `now`, and the host refuses a monotonic step back.
@@ -658,29 +661,61 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             let at = clock.sample()?;
             let release = deployment.compatibility().release_identity;
             let mut stage = BootStages::new(origin);
+            // The declared paper accounts (`shadow_config::RunnerPaper`): those
+            // whose ledger is open are planned from the boot; the others are left
+            // out with their reason until the broker's first usable cash opens
+            // them. A Shadow-only deployment declares none: the boot is
+            // `Runner::boot_traced`'s.
+            let mut paper = None;
             let mut runner = shadow_boot(
                 "runner",
                 config.initialize_accounts(&mut host, at).and_then(|()| {
                     stage.mark("accounts");
+                    let declared = config.runner_paper(&host, &options.directory, at)?;
                     let runner_config = config.runner_config(&release, at)?;
                     stage.mark("config");
-                    Runner::boot_traced(&mut host, runner_config, at, &mut |name| {
-                        stage.mark(name);
-                    })
+                    let booted = Runner::boot_with_paper(
+                        &mut host,
+                        runner_config,
+                        declared.boot_accounts(),
+                        at,
+                        &mut |name| {
+                            stage.mark(name);
+                        },
+                    )?;
+                    paper = Some(declared);
+                    Ok(booted)
                 }),
             )?;
             // The display valuation only: the decision side keeps attributing
             // an instrument by the views it arrived on.
             runner.place_instruments(config.instrument_markets());
-            eprintln!(
-                "{}",
-                serde_json::json!({
-                    "event": "SHADOW_RUNNER_BOOTED", "config_sha256": config.sha256(),
-                    "release_identity": release, "tick_seq": runner.tick_seq(),
-                    "issued_seq": runner.issued_seq(),
-                    "daily_restated": runner.restated_daily(),
-                })
-            );
+            let mut booted = serde_json::json!({
+                "event": "SHADOW_RUNNER_BOOTED", "config_sha256": config.sha256(),
+                "release_identity": release, "tick_seq": runner.tick_seq(),
+                "issued_seq": runner.issued_seq(),
+                "daily_restated": runner.restated_daily(),
+            });
+            if let Some(paper) = paper.as_ref().filter(|paper| paper.declared()) {
+                let statuses = paper.statuses();
+                booted["paper"] = serde_json::json!(
+                    statuses
+                        .iter()
+                        .filter(|status| status.reason_code.is_none())
+                        .map(|status| &status.account_id)
+                        .collect::<Vec<_>>()
+                );
+                booted["paper_excluded"] = serde_json::json!(
+                    statuses
+                        .iter()
+                        .filter_map(|status| status.reason_code.map(|code| serde_json::json!({
+                            "account_id": status.account_id, "reason_code": code,
+                        })))
+                        .collect::<Vec<_>>()
+                );
+            }
+            eprintln!("{booted}");
+            runner_paper = paper.filter(crate::shadow_config::RunnerPaper::active);
             for (name, provenance) in runner.daily_feeds() {
                 daily_feed_line(&name, &provenance);
             }
@@ -779,6 +814,7 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
     // The last failure logged per Shadow stage, and the last rollover: each is
     // logged once per episode.
     let (mut runner_fault, mut rollover_fault, mut driver_fault) = (None, None, None);
+    let mut paper_fault = None;
     let mut last_rollover = None;
     let mut execd_log = ExecdLog::new();
     let mut stop = Stop(false);
@@ -1076,6 +1112,25 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
         // itself, after every host call this iteration made at `now`, and the
         // frames it commits go out on the next iteration's transport step.
         if let Evidence::Runner { runner, budget } = &mut evidence {
+            // The paper accounts left out are judged on the newest broker cash
+            // first, at a fresh instant: one that opens is planned by this tick.
+            if let Some(paper) = runner_paper.as_mut() {
+                let at = clock.sample()?;
+                match paper.step(&mut host, runner, at) {
+                    Ok(lines) => {
+                        lines.iter().for_each(|line| eprintln!("{line}"));
+                        paper_fault = None;
+                    }
+                    Err(error) => {
+                        if let Err(error) =
+                            shadow_failure(error, "paper_accounts", &mut paper_fault)
+                        {
+                            output.publish(serde_json::to_string(&host.snapshot())?);
+                            return Err(error);
+                        }
+                    }
+                }
+            }
             let tick_started = Instant::now();
             let ticked = runner.tick(&mut host, &mut clock, *budget);
             slow_step("runner_tick", tick_started);

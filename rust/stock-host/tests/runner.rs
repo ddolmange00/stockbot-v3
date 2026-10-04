@@ -3252,6 +3252,7 @@ impl Rig {
             quality,
             reason: (quality != Quality::Healthy)
                 .then(|| "older than the venue's tolerance".to_owned()),
+            balance: None,
         };
         assert!(
             self.execd()
@@ -3725,4 +3726,242 @@ fn each_accounts_lot_takes_its_own_protective_exit() {
          WHERE intent_id LIKE 'pm:%' ORDER BY execution_mode",
     );
     assert_eq!(modes, ["PAPER 1", "SHADOW 0"]);
+}
+
+// ── a paper ledger opened by the broker's cash (`plan/LIVE.md` LIVE-13 U5c) ──
+
+use stock_host::execution::{BrokerBalanceFacts, BrokerCashObservation};
+use stock_host::shadow_config::{
+    PAPER_ACCOUNT_EXCLUDED, PAPER_ACCOUNT_HOLDINGS_PRESENT, PAPER_ACCOUNT_NOT_OPENED,
+    PAPER_ACCOUNT_OPEN, PAPER_ACCOUNT_OPENINGS_FILE, PaperOpeningRecord, RunnerPaper,
+};
+
+/// The paper account's deposit (예수금) at the contest's start.
+const DEPOSIT: i64 = 5_000_000;
+
+/// [`PAPER`] as the runtime declares it: the contest list holds both
+/// instruments, its money at the KRW scale.
+fn declared_paper() -> Vec<(RunnerPaperAccount, u8)> {
+    vec![(
+        RunnerPaperAccount {
+            key: paper_key(),
+            fees: fees(),
+            tradable: on_the_list(),
+        },
+        0,
+    )]
+}
+
+/// execd's cash observation of [`PAPER`] at `at`: `quality`, the deposit,
+/// and the balance's holdings (`None` = no fresh balance answer).
+fn paper_cash(quality: Quality, at: i64, held: Option<Option<u32>>) -> BrokerCashObservation {
+    let healthy = quality == Quality::Healthy;
+    BrokerCashObservation {
+        account_id: PAPER.to_owned(),
+        market: MarketId::Kr,
+        venue: "KIS_PAPER".to_owned(),
+        orderable_cash: Some(Money::new(DEPOSIT, 0).unwrap()),
+        deposit: Some(Money::new(DEPOSIT, 0).unwrap()),
+        as_of_ns: Some(at - 2 * NS),
+        observed_at_ns: at,
+        valid_until_ns: if healthy { at + MINUTE } else { at },
+        source_tr: "VTTC8908R".to_owned(),
+        quality,
+        reason: (!healthy).then(|| "older than the venue's tolerance".to_owned()),
+        balance: held.map(|held_instruments| BrokerBalanceFacts {
+            source_tr: "VTTC8434R".to_owned(),
+            as_of_ns: at - NS,
+            held_instruments,
+        }),
+    }
+}
+
+impl Rig {
+    /// execd states `observation` (`Wire::BrokerCash`) and the runtime takes it.
+    fn send_cash(&mut self, observation: BrokerCashObservation) {
+        let at = observation.observed_at_ns;
+        assert!(
+            self.execd()
+                .publish_broker_cash(observation, time(at))
+                .expect("published")
+        );
+        self.pump(at);
+    }
+
+    /// One [`RunnerPaper::step`] at `at`; its status lines.
+    fn paper_step(&mut self, paper: &mut RunnerPaper, at: i64) -> Vec<String> {
+        let runtime = self.runtime.as_mut().expect("runtime");
+        let runner = self.runner.as_mut().expect("runner");
+        paper.step(runtime, runner, time(at)).expect("a paper step")
+    }
+}
+
+/// Each status line's `(state, reason_code)`.
+fn states(lines: &[String]) -> Vec<(String, Option<String>)> {
+    lines
+        .iter()
+        .map(|line| {
+            let line: Value = serde_json::from_str(line).expect("a JSON line");
+            assert_eq!(line["event"], "PAPER_ACCOUNT_STATUS", "{line}");
+            assert_eq!(line["execution_mode"], "PAPER", "{line}");
+            (
+                line["state"].as_str().expect("state").to_owned(),
+                line["reason_code"].as_str().map(str::to_owned),
+            )
+        })
+        .collect()
+}
+
+/// U5c: the runtime boots without the paper account it has no ledger for
+/// and leaves it out while the broker's cash cannot open one — none sent,
+/// `STALE`, a balance not fresh, a balance holding an instrument (never
+/// adopted) — and opens it on the first usable observation whose fresh
+/// balance holds nothing: the opening cash is the deposit, recorded with its
+/// sources before the ledger opens, and the trigger after it is planned for
+/// the paper account too. A restart finds the ledger and its record.
+#[test]
+fn a_paper_ledger_opens_on_the_first_usable_cash_holding_nothing() {
+    let lake = lake();
+    let state = Temp::new();
+    let mut rig = Rig::new(&lake.0);
+    let boot = day(8, 55, 0);
+    let mut paper = RunnerPaper::new(
+        rig.runtime(),
+        declared_paper(),
+        &state.0,
+        "config-sha",
+        time(boot),
+    )
+    .expect("the paper account is read");
+    assert!(paper.boot_accounts().is_empty(), "no ledger, no boot");
+    rig.boot(boot);
+    let ledger = |rig: &mut Rig, at: i64| rig.runtime().capital_view(&paper_key(), time(at));
+
+    // Nothing sent yet: out, its reason stated once.
+    let lines = rig.paper_step(&mut paper, day(8, 55, 1));
+    assert_eq!(
+        states(&lines),
+        [(
+            PAPER_ACCOUNT_EXCLUDED.to_owned(),
+            Some(PAPER_ACCOUNT_NOT_OPENED.to_owned())
+        )]
+    );
+    for at in [day(9, 0, 1), day(9, 0, 2), day(9, 1, 0), day(9, 2, 0)] {
+        rig.tick(at);
+    }
+
+    // STALE, or HEALTHY without a fresh balance: still out, no ledger.
+    rig.send_cash(paper_cash(Quality::Stale, day(9, 10, 0), Some(Some(0))));
+    let not_opened = [(
+        PAPER_ACCOUNT_EXCLUDED.to_owned(),
+        Some(PAPER_ACCOUNT_NOT_OPENED.to_owned()),
+    )];
+    let lines = rig.paper_step(&mut paper, day(9, 10, 0) + MS);
+    assert_eq!(states(&lines), not_opened);
+    assert!(lines[0].contains("STALE"), "{lines:?}");
+    rig.send_cash(paper_cash(Quality::Healthy, day(9, 11, 0), None));
+    let lines = rig.paper_step(&mut paper, day(9, 11, 0) + MS);
+    assert_eq!(states(&lines), not_opened);
+    assert!(lines[0].contains("holdings unconfirmed"), "{lines:?}");
+    // A balance row whose quantity does not read is not "none held".
+    rig.send_cash(paper_cash(Quality::Healthy, day(9, 11, 30), Some(None)));
+    let lines = rig.paper_step(&mut paper, day(9, 11, 30) + MS);
+    assert_eq!(states(&lines), not_opened);
+    assert!(lines[0].contains("unreadable"), "{lines:?}");
+    assert!(ledger(&mut rig, day(9, 11, 31)).is_err());
+
+    // The balance holds an instrument: held out, never adopted.
+    rig.send_cash(paper_cash(Quality::Healthy, day(9, 12, 0), Some(Some(1))));
+    let lines = rig.paper_step(&mut paper, day(9, 12, 0) + MS);
+    assert_eq!(
+        states(&lines),
+        [(
+            PAPER_ACCOUNT_EXCLUDED.to_owned(),
+            Some(PAPER_ACCOUNT_HOLDINGS_PRESENT.to_owned())
+        )]
+    );
+    assert!(ledger(&mut rig, day(9, 12, 1)).is_err());
+    assert!(!state.0.join(PAPER_ACCOUNT_OPENINGS_FILE).exists());
+
+    // HEALTHY, nothing held: the ledger opens on the deposit.
+    let opened_at = day(9, 15, 0);
+    rig.send_cash(paper_cash(Quality::Healthy, opened_at, Some(Some(0))));
+    let lines = rig.paper_step(&mut paper, opened_at + MS);
+    assert_eq!(
+        states(&lines),
+        [(PAPER_ACCOUNT_OPEN.to_owned(), None)],
+        "{lines:?}"
+    );
+    let view = ledger(&mut rig, opened_at + 2 * MS).expect("the paper ledger is open");
+    assert_eq!(view.opening, Money::new(DEPOSIT, 0).unwrap());
+    let records: Vec<PaperOpeningRecord> =
+        std::fs::read_to_string(state.0.join(PAPER_ACCOUNT_OPENINGS_FILE))
+            .expect("the opening record")
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("a record"))
+            .collect();
+    let [record] = records.as_slice() else {
+        panic!("one opening: {records:?}")
+    };
+    assert_eq!(
+        (
+            record.account_id.as_str(),
+            record.execution_mode.as_str(),
+            record.opening_cash,
+            record.deposit_source_tr.as_str(),
+            record.deposit_as_of_ns,
+            record.held_instruments,
+            record.cash_source_tr.as_str(),
+            record.cash_as_of_ns,
+            record.observed_at_ns,
+            record.opened_at_ns,
+        ),
+        (
+            PAPER,
+            "PAPER",
+            Money::new(DEPOSIT, 0).unwrap(),
+            "VTTC8434R",
+            opened_at - NS,
+            0,
+            "VTTC8908R",
+            opened_at - 2 * NS,
+            opened_at,
+            opened_at + MS,
+        )
+    );
+    assert!(
+        rig.paper_step(&mut paper, opened_at + 3 * MS).is_empty(),
+        "opened once"
+    );
+
+    // The next decision plans the paper account beside the Shadow one.
+    let before = day(9, 15, 0) + NS / 2;
+    rig.reconcile(0, Vec::new(), before);
+    rig.reconcile_account(PAPER, 0, Vec::new(), before);
+    rig.send_cash(paper_cash(Quality::Healthy, before, Some(Some(0))));
+    let report = rig.tick(trigger_at());
+    let receipt = report.receipt.as_ref().expect("the trigger committed");
+    assert_eq!(
+        receipt.admitted,
+        vec![shadow_entry(), paper_entry()],
+        "{report:?}\n{}",
+        explain(&rig)
+    );
+    assert!(report.paper_not_ready.is_empty(), "{report:?}");
+
+    // A restart finds the ledger and the record it was opened on.
+    let again = RunnerPaper::new(
+        rig.runtime(),
+        declared_paper(),
+        &state.0,
+        "config-sha",
+        time(trigger_at() + NS),
+    )
+    .expect("the paper account is read");
+    assert_eq!(again.boot_accounts().len(), 1);
+    let [status] = again.statuses().try_into().expect("one account");
+    assert_eq!(
+        (status.state, status.reason_code, status.opening.as_ref()),
+        (PAPER_ACCOUNT_OPEN, None, Some(record))
+    );
 }

@@ -114,9 +114,9 @@ use stock_position::{FillId, OrderId, Purpose, Side};
 use super::driver::BookedOrder;
 use super::shadow_adapter::{AccountObservation, ShadowExecutionAdapter};
 use super::{
-    BrokerAdapter, BrokerCancelOutcome, BrokerCashObservation, BrokerRefusal, BrokerResolution,
-    BrokerSubmitOutcome, ExecutionAdapter, IntentHandoff, ObservationScope, PreflightInput,
-    ReconcileObservation, VenueDeny, fee_at_scale,
+    BrokerAdapter, BrokerBalanceFacts, BrokerCancelOutcome, BrokerCashObservation, BrokerRefusal,
+    BrokerResolution, BrokerSubmitOutcome, ExecutionAdapter, IntentHandoff, ObservationScope,
+    PreflightInput, ReconcileObservation, VenueDeny, fee_at_scale,
 };
 use crate::execution::BrokerAttempt;
 
@@ -1877,6 +1877,27 @@ impl KisPaperVenue {
             .and_then(|balance| balance.value.summary.as_ref())
             .and_then(|summary| summary.dnca_tot_amt)
             .and_then(money);
+        // The holdings the same balance answer states, only while it is fresh:
+        // a count of rows holding a positive quantity, `None` when a row's
+        // quantity is unreadable (never counted as none held).
+        let balance = cache
+            .balance
+            .as_ref()
+            .filter(|balance| {
+                balance.at_ns <= now_ns
+                    && now_ns.saturating_sub(balance.at_ns) <= self.config.cash_max_age_ns
+            })
+            .map(|balance| BrokerBalanceFacts {
+                source_tr: tr::TR_INQUIRE_BALANCE.to_string(),
+                as_of_ns: balance.at_ns,
+                held_instruments: balance.value.holdings.iter().try_fold(0_u32, |held, row| {
+                    match row.hldg_qty {
+                        Some(0) => Some(held),
+                        Some(_) => held.checked_add(1),
+                        None => None,
+                    }
+                }),
+            });
         let power = cache
             .buying_power
             .as_ref()
@@ -1928,11 +1949,14 @@ impl KisPaperVenue {
             source_tr: tr::TR_INQUIRE_PSBL_ORDER.to_string(),
             quality,
             reason,
+            balance,
         }
     }
 
     /// Whether `observation` is worth a frame to the runner: another quality
-    /// or another figure than the last one published, or the last one half
+    /// or another figure than the last one published (the orderable cash, or
+    /// what the balance says is held — the runner opens a paper ledger only
+    /// once it is known none is), or the last one half
     /// way to the end of its validity — a heartbeat, so the runner's copy
     /// never lapses while the broker keeps saying the same thing. A refresh
     /// that only restates the figure is not sent: the account refreshes every
@@ -1944,6 +1968,7 @@ impl KisPaperVenue {
             Some(published) => {
                 published.quality != observation.quality
                     || published.orderable_cash != observation.orderable_cash
+                    || published.held_instruments() != observation.held_instruments()
                     || observation
                         .observed_at_ns
                         .saturating_sub(published.observed_at_ns)

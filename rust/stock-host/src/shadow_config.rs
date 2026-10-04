@@ -298,6 +298,17 @@
 //! (`Deployment::with_paper_venues`): it opens one only where the deployment
 //! has the isolated service identity. A document error is not a venue's: the
 //! file is refused at load, as for every other key.
+//!
+//! The runtime plans the same entries ([`ShadowConfig::runner_paper`],
+//! [`RunnerPaper`], `plan/LIVE.md` LIVE-13 U5c) — the labels and markets are
+//! execd's by construction — with the contest's fee schedule and the contest
+//! list over the market's declared instruments. A paper account has no
+//! stated opening cash: its ledger opens on the broker's deposit of the first
+//! usable cash observation whose fresh balance holds nothing, recorded with
+//! its sources ([`PAPER_ACCOUNT_OPENINGS_FILE`]). Until then the runner boots
+//! and runs Shadow without it, the account `PAPER_ACCOUNT_NOT_OPENED` or
+//! `PAPER_ACCOUNT_HOLDINGS_PRESENT` on [`PAPER_ACCOUNT_STATUS_FILE`] under the
+//! runtime's state directory.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -315,6 +326,7 @@ use stock_domain::instrument::{InstrumentId, VenueSymbol};
 use stock_domain::lake::MAX_BUCKETS;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::Money;
+use stock_domain::quality::Quality;
 use stock_domain::sqlite::research::Recorded;
 use stock_execution::{
     AccountKey, FeeSchedule, ModelVersions, Ppm, REALISTIC_FILL_RULE_ID, StaleThresholds,
@@ -333,8 +345,8 @@ use crate::composition::lake_daily::{DailyHistory, LakeDailyBackfill};
 use crate::composition::quotes::LakeQuotes;
 use crate::composition::runner::{
     DailyBackfill, DailyFeed, DailyWarmup, Derivations, LakeFeed, LaneDeclaration, NoQuotes,
-    PinnedBoot, QuoteSource, RunnerAccount, RunnerConfig, TailFeed, TickBudget, TickReport,
-    TrialProvenance,
+    PinnedBoot, QuoteSource, Runner, RunnerAccount, RunnerConfig, RunnerPaperAccount, TailFeed,
+    TickBudget, TickReport, TrialProvenance, contest_tradable,
 };
 use crate::composition::{BarStore, BootInputs, IngestClock, RuntimeComposition, SourceProvenance};
 use crate::execution::driver::{
@@ -347,8 +359,8 @@ use crate::execution::kis_venue::{
 };
 use crate::execution::market_feed::{LakeDailyHints, ShadowMarketFeed};
 use crate::execution::{
-    BookReconcile, KrOrderRouting, OrderRouting, ShadowExecutionAdapter, ShadowVenue, UsExchange,
-    UsOrderRouting,
+    BookReconcile, BrokerBalanceFacts, BrokerCashObservation, KrOrderRouting, OrderRouting,
+    ShadowExecutionAdapter, ShadowVenue, UsExchange, UsOrderRouting,
 };
 use crate::service::{HostError, HostService, Result, Time};
 
@@ -2015,6 +2027,59 @@ impl ShadowConfig {
         Ok(())
     }
 
+    /// Runtime, after [`ShadowConfig::initialize_accounts`] and before the
+    /// runner boots: the declared paper accounts as the runner plans them
+    /// ([`RunnerPaper`], `plan/LIVE.md` LIVE-13 U5c) — the same `paper`
+    /// entries execd opens its venues from, so the labels and markets are
+    /// execd's. Each account's fee schedule is its contest's
+    /// (`PaperCostSchedule::kis_contest_2026` from `cost_effective_from`), its
+    /// tradable list the contest list read from `contest_lake_root` over the
+    /// market's declared instruments and their KRX codes (a list that does
+    /// not read holds its new risk `NOT_READY`, never the boot), its money
+    /// scale its market's Shadow account's. Status and opening records live
+    /// under `state_dir`. Shadow-only: no account, and nothing is read.
+    pub fn runner_paper(
+        &self,
+        host: &HostService,
+        state_dir: &Path,
+        now: Time,
+    ) -> Result<RunnerPaper> {
+        let mut declared = Vec::with_capacity(self.paper.len());
+        for paper in &self.paper {
+            let key = AccountKey::new(paper.account_id.clone(), paper.market)
+                .map_err(|_| refuse("shadow config: a paper account_id is blank"))?;
+            let fees = PaperCostSchedule::kis_contest_2026(&paper.cost_effective_from)
+                .map_err(composition)?
+                .schedule()
+                .clone();
+            let scale = self
+                .accounts
+                .iter()
+                .find(|account| account.key.market() == paper.market)
+                .map(|account| account.opening.scale())
+                .ok_or_else(|| {
+                    refuse("shadow config: a paper account's market has no Shadow account")
+                })?;
+            let universe = load_contest_universe(&paper.contest_lake_root, &HANTOO_MTB_2026);
+            let tradable = contest_tradable(
+                &universe,
+                self.instruments
+                    .iter()
+                    .filter(|instrument| instrument.symbol.market() == paper.market)
+                    .map(|instrument| (instrument.id.as_str(), instrument.symbol.symbol())),
+            );
+            declared.push((
+                RunnerPaperAccount {
+                    key,
+                    fees,
+                    tradable,
+                },
+                scale,
+            ));
+        }
+        RunnerPaper::new(host, declared, state_dir, &self.sha256, now)
+    }
+
     /// The declared universe: every `instruments[]` id and the market its
     /// venue symbol names. The runner uses it for its display valuation only
     /// (`composition::valuation`), where an instrument no view has shown yet
@@ -3563,4 +3628,564 @@ impl PaperVenueLog {
         }
         Ok(lines)
     }
+}
+
+// ── the runner's paper accounts ──────────────────────────────────────────────
+
+/// A declared paper account the runner does not plan (yet): its ledger is
+/// not open — the broker has not given the first usable cash observation
+/// with a fresh balance that holds nothing, or gave none at all (execd's
+/// venue not opened, `DISABLED`, or not reporting yet) — so Shadow runs
+/// without it ([`RunnerPaper`]).
+pub const PAPER_ACCOUNT_NOT_OPENED: &str = "PAPER_ACCOUNT_NOT_OPENED";
+/// A declared paper account whose ledger is not opened because the broker's
+/// balance holds an instrument: a contest account starts holding nothing,
+/// and nothing held is ever adopted into the ledger by itself — the owner
+/// decides ([`RunnerPaper`]).
+pub const PAPER_ACCOUNT_HOLDINGS_PRESENT: &str = "PAPER_ACCOUNT_HOLDINGS_PRESENT";
+/// [`PaperAccountStatus::state`] of an account the runner plans.
+pub const PAPER_ACCOUNT_OPEN: &str = "OPEN";
+/// [`PaperAccountStatus::state`] of an account the runner leaves out.
+pub const PAPER_ACCOUNT_EXCLUDED: &str = "EXCLUDED";
+/// The file under the runtime's state directory that states every declared
+/// paper account's place in the runner ([`RunnerPaper`]).
+pub const PAPER_ACCOUNT_STATUS_FILE: &str = "paper_account_status.json";
+/// [`PAPER_ACCOUNT_STATUS_FILE`]'s schema.
+pub const PAPER_ACCOUNT_STATUS_SCHEMA: &str = "paper_account_status.v1";
+/// The append-only file under the runtime's state directory each paper
+/// ledger's opening is recorded in before the ledger is opened
+/// ([`PaperOpeningRecord`], one JSON document per line).
+pub const PAPER_ACCOUNT_OPENINGS_FILE: &str = "paper_account_openings.jsonl";
+/// [`PaperOpeningRecord::schema`].
+pub const PAPER_ACCOUNT_OPENING_SCHEMA: &str = "paper_account_opening.v1";
+
+/// What a paper account's ledger was opened on (`plan/LIVE.md` LIVE-13 U5c):
+/// the broker's deposit (예수금) of the first usable cash observation whose
+/// fresh balance held nothing, with where each figure came from. Written to
+/// [`PAPER_ACCOUNT_OPENINGS_FILE`] — synced — before the ledger is opened, so
+/// no ledger opens without its record; a record whose ledger did not open
+/// (the process stopped between the two) is superseded by the next.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PaperOpeningRecord {
+    /// [`PAPER_ACCOUNT_OPENING_SCHEMA`].
+    pub schema: String,
+    /// The account label.
+    pub account_id: String,
+    /// The account's market.
+    pub market: MarketId,
+    /// `PAPER`.
+    pub execution_mode: String,
+    /// The venue that answered (`KIS_PAPER`).
+    pub venue: String,
+    /// The ledger's opening cash: the broker's deposit, at the market's
+    /// Shadow account money scale.
+    pub opening_cash: Money,
+    /// The TR the deposit and the holdings came from (`VTTC8434R`).
+    pub deposit_source_tr: String,
+    /// When that balance answer was received (wall ns).
+    pub deposit_as_of_ns: i64,
+    /// What that balance held: zero instruments, or no ledger opens.
+    pub held_instruments: u32,
+    /// The observation's TR (the orderable cash's, `VTTC8908R`).
+    pub cash_source_tr: String,
+    /// When the orderable-cash answer was received (wall ns).
+    pub cash_as_of_ns: i64,
+    /// When execd stated the observation (wall ns).
+    pub observed_at_ns: i64,
+    /// When the runtime opened the ledger (wall ns).
+    pub opened_at_ns: i64,
+    /// The shadow config the runtime ran under.
+    pub config_sha256: String,
+}
+
+/// One declared paper account's place in the runner
+/// ([`PAPER_ACCOUNT_STATUS_FILE`], the `PAPER_ACCOUNT_STATUS` line).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PaperAccountStatus {
+    /// The account label.
+    pub account_id: String,
+    /// The account's market.
+    pub market: &'static str,
+    /// `PAPER`: the mode its plans are handed off under.
+    pub execution_mode: &'static str,
+    /// [`PAPER_ACCOUNT_OPEN`] or [`PAPER_ACCOUNT_EXCLUDED`].
+    pub state: &'static str,
+    /// Why it is excluded ([`PAPER_ACCOUNT_NOT_OPENED`],
+    /// [`PAPER_ACCOUNT_HOLDINGS_PRESENT`]); `None` while it is planned.
+    pub reason_code: Option<&'static str>,
+    /// What was found, in a fixed sentence (no instant, no figure that moves
+    /// every tick); for a planned account, only a missing opening record.
+    pub detail: Option<String>,
+    /// The record its ledger was opened on, when the runtime holds it.
+    pub opening: Option<PaperOpeningRecord>,
+    /// How many of the deployment's instruments are on its contest list,
+    /// when the list read.
+    pub tradable_instruments: Option<usize>,
+    /// Why the contest list did not read (its new risk is then `NOT_READY`).
+    pub tradable_not_ready: Option<String>,
+}
+
+#[derive(Serialize)]
+struct PaperAccountStatusDocument<'a> {
+    schema: &'static str,
+    produced_at_ns: i64,
+    producer: String,
+    accounts: &'a [PaperAccountStatus],
+}
+
+#[derive(Serialize)]
+struct PaperAccountLine<'a> {
+    event: &'static str,
+    at_ns: i64,
+    #[serde(flatten)]
+    status: &'a PaperAccountStatus,
+}
+
+/// One declared paper account, as the runtime holds it.
+struct PaperSeat {
+    account: RunnerPaperAccount,
+    /// The market's Shadow account money scale: the deposit's.
+    scale: u8,
+    /// The ledger is open (at the boot, or by this process).
+    ledger: bool,
+    /// The runner plans it.
+    admitted: bool,
+    record: Option<PaperOpeningRecord>,
+    /// Why it is excluded, while it is.
+    excluded: Option<(&'static str, String)>,
+}
+
+/// The runtime's declared paper accounts (`plan/LIVE.md` LIVE-13 U5c): the
+/// ones whose ledger is open are planned from the boot
+/// ([`RunnerPaper::boot_accounts`], `Runner::boot_with_paper`); the others
+/// are left out of the runner — Shadow boots and runs either way — with
+/// their reason, until [`RunnerPaper::step`] opens their ledger:
+///
+/// * The opening cash is the broker's deposit (예수금) of the first cash
+///   observation execd sends (`Wire::BrokerCash`) that is usable now
+///   (`HEALTHY`, in its validity), of the account's market, with a positive
+///   deposit at the Shadow account's money scale, and whose fresh balance
+///   answer states that **nothing** is held. A `STALE`, `MISSING` or expired
+///   observation, none at all, a balance not fresh or with an unreadable
+///   quantity keep it [`PAPER_ACCOUNT_NOT_OPENED`]; a balance holding any
+///   instrument keeps it [`PAPER_ACCOUNT_HOLDINGS_PRESENT`] — nothing held is
+///   adopted into a ledger by itself.
+/// * The opening is recorded first ([`PaperOpeningRecord`], synced), then
+///   the ledger opened (`HostService::initialize_execution_account`), then the
+///   account admitted (`Runner::admit_paper`): its new risk is planned from
+///   the next tick's decisions on, sized as every paper account's is.
+/// * The runner cannot tell a venue execd `DISABLED` from one not reporting
+///   yet: neither sends a usable observation, so neither opens. An account
+///   whose ledger is open stays planned whatever its venue says — its lots'
+///   exits are planned — and its new risk is `NOT_READY` while the cash is
+///   not usable (`runner::paper_cash`).
+///
+/// Every account's status is a `PAPER_ACCOUNT_STATUS` line when it first is
+/// and whenever it changes, and [`PAPER_ACCOUNT_STATUS_FILE`] is written whole
+/// on change (a staging file renamed over it). A deployment declaring no
+/// paper account writes and logs nothing, unless a file of an earlier one is
+/// there: it is then restated with no account.
+pub struct RunnerPaper {
+    seats: Vec<PaperSeat>,
+    state_dir: PathBuf,
+    config_sha256: String,
+    producer: String,
+    file_due: bool,
+    last_error: Option<String>,
+    logged: BTreeMap<String, PaperAccountStatus>,
+}
+
+/// Whether `observation` opens a ledger at `now_ns` (see [`RunnerPaper`]),
+/// and on what deposit and balance; else the code and a fixed sentence why
+/// not.
+fn paper_opening(
+    observation: Option<&BrokerCashObservation>,
+    market: MarketId,
+    scale: u8,
+    now_ns: i64,
+) -> std::result::Result<(Money, BrokerBalanceFacts), (&'static str, String)> {
+    let not_opened = |why: String| Err((PAPER_ACCOUNT_NOT_OPENED, why));
+    let Some(cash) = observation else {
+        return not_opened(
+            "execd has sent no broker cash for the account (its venue not opened, DISABLED, or \
+             not reporting yet)"
+                .to_owned(),
+        );
+    };
+    if cash.market != market {
+        return not_opened(format!(
+            "the broker cash is {}'s, the account trades {}",
+            cash.market.code(),
+            market.code()
+        ));
+    }
+    if !cash.usable_at(now_ns) {
+        return not_opened(if cash.quality == Quality::Healthy {
+            "the broker cash is past its validity".to_owned()
+        } else {
+            format!(
+                "the broker cash is {}: {}",
+                cash.quality.code(),
+                cash.reason.as_deref().unwrap_or("not usable")
+            )
+        });
+    }
+    let Some(balance) = cash.balance.clone() else {
+        return not_opened("holdings unconfirmed: no fresh balance answer".to_owned());
+    };
+    match balance.held_instruments {
+        None => {
+            return not_opened(
+                "holdings unconfirmed: a balance row's quantity is unreadable".to_owned(),
+            );
+        }
+        Some(0) => {}
+        Some(held) => {
+            return Err((
+                PAPER_ACCOUNT_HOLDINGS_PRESENT,
+                format!(
+                    "the broker balance holds {held} instrument(s): the ledger opens only on an \
+                     account holding nothing (owner decision)"
+                ),
+            ));
+        }
+    }
+    let Some(deposit) = cash.deposit else {
+        return not_opened("the broker states no deposit".to_owned());
+    };
+    if deposit.scale() != scale {
+        return not_opened(format!(
+            "the deposit is at scale {}, the account's money at {scale}",
+            deposit.scale()
+        ));
+    }
+    if deposit.raw() <= 0 {
+        return not_opened("the deposit is zero: the account is not funded".to_owned());
+    }
+    Ok((deposit, balance))
+}
+
+impl RunnerPaper {
+    /// The runtime's paper accounts `declared` — each with its market's
+    /// Shadow account money scale — at `now`: an account the runtime opened a
+    /// ledger for is planned from the boot (its opening record looked up in
+    /// `state_dir`), any other is left out [`PAPER_ACCOUNT_NOT_OPENED`]
+    /// until [`RunnerPaper::step`] opens it.
+    ///
+    /// # Errors
+    ///
+    /// A ledger read that fails for any reason but the account's not being
+    /// opened.
+    pub fn new(
+        host: &HostService,
+        declared: Vec<(RunnerPaperAccount, u8)>,
+        state_dir: impl Into<PathBuf>,
+        config_sha256: &str,
+        now: Time,
+    ) -> Result<RunnerPaper> {
+        let state_dir = state_dir.into();
+        let file_due = !declared.is_empty() || state_dir.join(PAPER_ACCOUNT_STATUS_FILE).exists();
+        let records = if declared.is_empty() {
+            Vec::new()
+        } else {
+            opening_records(&state_dir)
+        };
+        let mut seats = Vec::with_capacity(declared.len());
+        for (account, scale) in declared {
+            let mut seat = PaperSeat {
+                account,
+                scale,
+                ledger: false,
+                admitted: false,
+                record: None,
+                excluded: None,
+            };
+            match host.capital_view(&seat.account.key, now) {
+                Ok(view) => {
+                    seat.ledger = true;
+                    seat.admitted = true;
+                    seat.record = records
+                        .iter()
+                        .rev()
+                        .find(|record| {
+                            record.account_id == seat.account.key.account_id()
+                                && record.opening_cash == view.opening
+                        })
+                        .cloned();
+                }
+                Err(HostError::Contract(reason)) if reason == ACCOUNT_NOT_INITIALIZED => {
+                    seat.excluded = Some((
+                        PAPER_ACCOUNT_NOT_OPENED,
+                        "no ledger yet: it opens on the broker's first usable cash with a \
+                         balance holding nothing"
+                            .to_owned(),
+                    ));
+                }
+                Err(error) => return Err(error),
+            }
+            seats.push(seat);
+        }
+        Ok(RunnerPaper {
+            seats,
+            state_dir,
+            config_sha256: config_sha256.to_owned(),
+            producer: format!("stock-runtime:{}", std::process::id()),
+            file_due,
+            last_error: None,
+            logged: BTreeMap::new(),
+        })
+    }
+
+    /// Whether the deployment declares a paper account.
+    pub fn declared(&self) -> bool {
+        !self.seats.is_empty()
+    }
+
+    /// Whether a step has anything to do: an account declared, or the
+    /// status file of an earlier deployment to restate with none.
+    pub fn active(&self) -> bool {
+        self.declared() || self.file_due
+    }
+
+    /// The accounts the runner boots with: those whose ledger is open.
+    pub fn boot_accounts(&self) -> Vec<RunnerPaperAccount> {
+        self.seats
+            .iter()
+            .filter(|seat| seat.admitted)
+            .map(|seat| seat.account.clone())
+            .collect()
+    }
+
+    /// Every declared account's status, in declaration order.
+    pub fn statuses(&self) -> Vec<PaperAccountStatus> {
+        self.seats
+            .iter()
+            .map(|seat| {
+                let (state, reason_code, detail) = match (&seat.excluded, seat.admitted) {
+                    (_, true) => (
+                        PAPER_ACCOUNT_OPEN,
+                        None,
+                        seat.record
+                            .is_none()
+                            .then(|| "the ledger's opening record is not on file".to_owned()),
+                    ),
+                    (Some((code, detail)), false) => {
+                        (PAPER_ACCOUNT_EXCLUDED, Some(*code), Some(detail.clone()))
+                    }
+                    (None, false) => (
+                        PAPER_ACCOUNT_EXCLUDED,
+                        Some(PAPER_ACCOUNT_NOT_OPENED),
+                        Some("the ledger is open; the runner has not admitted it yet".to_owned()),
+                    ),
+                };
+                PaperAccountStatus {
+                    account_id: seat.account.key.account_id().to_owned(),
+                    market: seat.account.key.market().code(),
+                    execution_mode: ExecutionMode::Paper.code(),
+                    state,
+                    reason_code,
+                    detail,
+                    opening: seat.record.clone(),
+                    tradable_instruments: seat.account.tradable.as_ref().ok().map(BTreeSet::len),
+                    tradable_not_ready: seat.account.tradable.as_ref().err().cloned(),
+                }
+            })
+            .collect()
+    }
+
+    /// One step at `now`, before the runner's tick: every account left out
+    /// is judged again on the newest broker cash (`HostService::broker_cash`)
+    /// and, when it opens, recorded, its ledger opened and admitted to
+    /// `runner`; then the status lines of what changed are returned and the
+    /// status file written when due (a failed write is a line once and is
+    /// tried again next step).
+    ///
+    /// # Errors
+    ///
+    /// The ledger's opening or the admission refused: the account stays
+    /// out (a ledger opened stays open, and the next step admits it). The
+    /// status lines of the step are lost with it; the next step restates
+    /// them.
+    pub fn step(
+        &mut self,
+        host: &mut HostService,
+        runner: &mut Runner,
+        now: Time,
+    ) -> Result<Vec<String>> {
+        let mut outcome = Ok(());
+        for index in 0..self.seats.len() {
+            if self.seats[index].admitted {
+                continue;
+            }
+            if let Err(error) = self.open_seat(index, host, runner, now) {
+                outcome = Err(error);
+                break;
+            }
+        }
+        let lines = self.publish(now);
+        outcome.map(|()| lines)
+    }
+
+    fn open_seat(
+        &mut self,
+        index: usize,
+        host: &mut HostService,
+        runner: &mut Runner,
+        now: Time,
+    ) -> Result<()> {
+        let seat = &mut self.seats[index];
+        if !seat.ledger {
+            let key = seat.account.key.clone();
+            let observation = host.broker_cash(key.account_id()).cloned();
+            let (deposit, balance) =
+                match paper_opening(observation.as_ref(), key.market(), seat.scale, now.unix_ns) {
+                    Ok(opening) => opening,
+                    Err(excluded) => {
+                        seat.excluded = Some(excluded);
+                        return Ok(());
+                    }
+                };
+            let Some(cash) = observation else {
+                return Ok(());
+            };
+            let record = PaperOpeningRecord {
+                schema: PAPER_ACCOUNT_OPENING_SCHEMA.to_owned(),
+                account_id: key.account_id().to_owned(),
+                market: key.market(),
+                execution_mode: ExecutionMode::Paper.code().to_owned(),
+                venue: cash.venue,
+                opening_cash: deposit,
+                deposit_source_tr: balance.source_tr,
+                deposit_as_of_ns: balance.as_of_ns,
+                held_instruments: 0,
+                cash_source_tr: cash.source_tr,
+                cash_as_of_ns: cash.as_of_ns.unwrap_or(cash.observed_at_ns),
+                observed_at_ns: cash.observed_at_ns,
+                opened_at_ns: now.unix_ns,
+                config_sha256: self.config_sha256.clone(),
+            };
+            if let Err(error) = append_opening(&self.state_dir, &record) {
+                seat.excluded = Some((
+                    PAPER_ACCOUNT_NOT_OPENED,
+                    format!("the opening record was not written: {}", error.kind()),
+                ));
+                return Ok(());
+            }
+            host.initialize_execution_account(&key, deposit, now)?;
+            seat.ledger = true;
+            seat.record = Some(record);
+            seat.excluded = None;
+        }
+        runner.admit_paper(host, seat.account.clone(), now)?;
+        seat.admitted = true;
+        seat.excluded = None;
+        Ok(())
+    }
+
+    /// The status lines of what changed since the last step, and the file
+    /// when due.
+    fn publish(&mut self, now: Time) -> Vec<String> {
+        let statuses = self.statuses();
+        let mut lines = Vec::new();
+        for status in &statuses {
+            if self.logged.get(&status.account_id) == Some(status) {
+                continue;
+            }
+            match serde_json::to_string(&PaperAccountLine {
+                event: "PAPER_ACCOUNT_STATUS",
+                at_ns: now.unix_ns,
+                status,
+            }) {
+                Ok(line) => lines.push(line),
+                Err(_) => lines.push("paper account status line refused".to_owned()),
+            }
+            self.logged
+                .insert(status.account_id.clone(), status.clone());
+        }
+        if !lines.is_empty() || self.file_due {
+            self.file_due = true;
+            match write_account_status(&self.state_dir, &self.producer, &statuses, now) {
+                Ok(()) => {
+                    self.file_due = false;
+                    self.last_error = None;
+                }
+                Err(error) => {
+                    let reason = format!("paper account status file not written: {}", error.kind());
+                    if self.last_error.as_deref() != Some(reason.as_str()) {
+                        lines.push(reason.clone());
+                    }
+                    self.last_error = Some(reason);
+                }
+            }
+        }
+        lines
+    }
+}
+
+/// Every [`PaperOpeningRecord`] on file under `state_dir`, in the order
+/// written; a line that does not read is not a record.
+fn opening_records(state_dir: &Path) -> Vec<PaperOpeningRecord> {
+    std::fs::read_to_string(state_dir.join(PAPER_ACCOUNT_OPENINGS_FILE))
+        .map(|text| {
+            text.lines()
+                .filter_map(|line| serde_json::from_str::<PaperOpeningRecord>(line).ok())
+                .filter(|record| record.schema == PAPER_ACCOUNT_OPENING_SCHEMA)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Appends `record` to [`PAPER_ACCOUNT_OPENINGS_FILE`] and syncs it.
+fn append_opening(state_dir: &Path, record: &PaperOpeningRecord) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut line = serde_json::to_vec(record).map_err(std::io::Error::other)?;
+    line.push(b'\n');
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(state_dir.join(PAPER_ACCOUNT_OPENINGS_FILE))?;
+    file.write_all(&line)?;
+    file.sync_all()
+}
+
+/// Writes [`PAPER_ACCOUNT_STATUS_FILE`] whole: a staging file renamed over it.
+fn write_account_status(
+    state_dir: &Path,
+    producer: &str,
+    statuses: &[PaperAccountStatus],
+    now: Time,
+) -> std::io::Result<()> {
+    use std::io::Write;
+    let path = state_dir.join(PAPER_ACCOUNT_STATUS_FILE);
+    let staging = state_dir.join(format!(
+        ".{PAPER_ACCOUNT_STATUS_FILE}.tmp-{}",
+        std::process::id()
+    ));
+    let bytes = serde_json::to_vec_pretty(&PaperAccountStatusDocument {
+        schema: PAPER_ACCOUNT_STATUS_SCHEMA,
+        produced_at_ns: now.unix_ns,
+        producer: producer.to_owned(),
+        accounts: statuses,
+    })
+    .map_err(std::io::Error::other)?;
+    {
+        let mut file = std::fs::File::create(&staging)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+    }
+    // A reader holding the file open for a moment makes the rename fail on
+    // Windows; the next step writes again, so a short retry is enough.
+    let mut last = None;
+    for attempt in 0..3_u64 {
+        match std::fs::rename(&staging, &path) {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                last = Some(error);
+                std::thread::sleep(std::time::Duration::from_millis(20 * (attempt + 1)));
+            }
+        }
+    }
+    let _ = std::fs::remove_file(&staging);
+    Err(last.unwrap_or_else(|| std::io::Error::other("rename failed")))
 }

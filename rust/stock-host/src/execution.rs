@@ -697,9 +697,40 @@ pub struct BrokerCashObservation {
     /// Why the quality is not `HEALTHY`, when it is not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// The balance answer the deposit was read from, when one is fresh (no
+    /// older than the venue's cash tolerance): its TR, its instant and the
+    /// holdings it states. `None` = no fresh balance answer — the account's
+    /// holdings are not known (never "none held"). Absent from the frame when
+    /// `None`, so an observation without it is the bytes it always was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub balance: Option<BrokerBalanceFacts>,
+}
+
+/// What a broker balance answer said beside the deposit
+/// ([`BrokerCashObservation::balance`]): the runner opens a paper account's
+/// ledger only on a balance that confirms nothing is held (`plan/LIVE.md`
+/// LIVE-13 U5c).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BrokerBalanceFacts {
+    /// The broker TR the balance came from (`VTTC8434R`).
+    pub source_tr: String,
+    /// When the balance answer was received (wall ns).
+    pub as_of_ns: i64,
+    /// How many instruments the balance holds a positive quantity of;
+    /// `None` when a row's quantity is unreadable — never read as zero.
+    pub held_instruments: Option<u32>,
 }
 
 impl BrokerCashObservation {
+    /// How many instruments a fresh balance answer holds, when it says
+    /// ([`BrokerBalanceFacts::held_instruments`]); `None` = not known.
+    pub fn held_instruments(&self) -> Option<u32> {
+        self.balance
+            .as_ref()
+            .and_then(|balance| balance.held_instruments)
+    }
+
     /// Whether the runner may size new risk on it at `now_ns`: `HEALTHY`, a
     /// figure present, and `now_ns` inside its validity.
     pub fn usable_at(&self, now_ns: i64) -> bool {
@@ -724,6 +755,11 @@ impl BrokerCashObservation {
             || healthy && (self.orderable_cash.is_none() || self.as_of_ns.is_none())
             || self.orderable_cash.is_some_and(|cash| cash.raw() < 0)
             || self.deposit.is_some_and(|cash| cash.raw() < 0)
+            || self.balance.as_ref().is_some_and(|balance| {
+                balance.source_tr.trim().is_empty()
+                    || balance.as_of_ns < 0
+                    || balance.as_of_ns > self.observed_at_ns
+            })
         {
             return Err(invalid("invalid broker cash observation"));
         }
