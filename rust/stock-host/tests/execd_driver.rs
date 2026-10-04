@@ -3995,3 +3995,37 @@ fn an_account_no_venue_declares_is_refused_and_never_reaches_a_shadow_book() {
         "{refused:?}"
     );
 }
+
+/// (i) A declared paper venue whose account the runtime has not opened yet
+/// (no `execution_accounts` row — the state a `[[paper]]` deployment boots
+/// in before the runner opens paper accounts): a watched paper pair is still
+/// reconciled from the broker's balance on both sides and the broker cash
+/// frame is taken by the runtime — nothing faults either process.
+#[test]
+fn a_paper_venue_whose_account_the_runtime_has_not_opened_faults_nothing() {
+    use paper::{FakeIo, paper_venue, universe};
+
+    let mut rig = Rig::new();
+    commit_rows(
+        &rig.lake,
+        &s1_partition(INSTRUMENT),
+        through_tape(INSTRUMENT),
+    );
+    let io = FakeIo::default();
+    io.healthy(sec(1), 50_000_000, 0);
+    let mut driver = driver(&rig.lake)
+        .with_paper_venue(paper_venue(&io, PAPER, Ok(universe("005930"))))
+        .unwrap();
+    assert!(driver.watch(PAPER, instrument()));
+    let report = rig.tick(&mut driver, sec(2));
+    assert_eq!(report.paper.len(), 1, "{report:?}");
+    assert!(report.paper[0].cash_published, "{report:?}");
+    for kind in [K::Runtime, K::Execd] {
+        assert_eq!(truth_of(&rig, kind, PAPER).as_deref(), Some("MATCHED"));
+    }
+    let report = rig.tick(&mut driver, sec(9));
+    assert!(
+        report.reconciled.iter().any(|r| r.account_id == PAPER),
+        "{report:?}"
+    );
+}
