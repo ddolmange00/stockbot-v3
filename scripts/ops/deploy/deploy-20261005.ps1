@@ -489,6 +489,26 @@ function Step-A-Build {
         try { $r = Invoke-Native 'cargo' $cargoArgs (Join-Path $Work 'cargo-build.log') } finally { Pop-Location }
         Assert ($r.ExitCode -eq 0) "cargo build exit $($r.ExitCode); see $(Join-Path $Work 'cargo-build.log')"
     }
+    # PAPER venue (plan/LIVE.md LIVE-13): an execd that is to open a KIS paper venue is built with the
+    # kis-paper-order feature; a default build opens a declared venue DISABLED (PAPER_ORDER_FEATURE_ABSENT)
+    # and Shadow runs on. Only stock-execd.exe is rebuilt, after the --bins build and before the hashes
+    # below, so $built, the archive (Step e copies $Bin) and the install (Step f copies $ReleaseDir) all
+    # carry this execd. No later cargo build may touch $ReleaseDir\stock-execd.exe.
+    $paperDeclared = $false
+    if (Test-Path -LiteralPath $OperatorToml) {
+        $paperDeclared = [regex]::IsMatch((Get-Content -Raw -LiteralPath $OperatorToml), '(?m)^\s*\[\[paper\]\]\s*$')
+    }
+    if ($paperDeclared) {
+        $execdArgs = @('build', '--release', '--locked', '--manifest-path', (Join-Path $Repo 'rust\Cargo.toml'),
+                       '-p', 'stock-host', '--bin', 'stock-execd', '--features', 'kis-paper-order')
+        Invoke-Change "cargo $($execdArgs -join ' ') (deploy.toml declares [[paper]]; CARGO_TARGET_DIR=$TargetDir)" {
+            Push-Location (Join-Path $Repo 'rust')
+            try { $r = Invoke-Native 'cargo' $execdArgs (Join-Path $Work 'cargo-build-execd-paper.log') } finally { Pop-Location }
+            Assert ($r.ExitCode -eq 0) "cargo build (stock-execd, kis-paper-order) exit $($r.ExitCode); see $(Join-Path $Work 'cargo-build-execd-paper.log')"
+        }
+    } else {
+        Log 'deploy.toml declares no [[paper]]: stock-execd keeps the default build'
+    }
     $built = [ordered]@{}
     foreach ($e in $Exes) {
         $path = Join-Path $ReleaseDir "$e.exe"
