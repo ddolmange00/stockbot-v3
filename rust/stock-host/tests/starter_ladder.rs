@@ -56,8 +56,9 @@ use stock_host::composition::manage::{
     QuoteState, StarterPlan, VI_RESUME_HOLD_NS, ViState, ViUnknown,
 };
 use stock_host::composition::plan::{
-    InstrumentFacts, PlanAccount, PlanMarket, PlanPolicy, SizingContext, StarterBatch,
-    StarterDraft, StarterInput, plan_starters, starter_draft, starter_intent_id, starter_lot_id,
+    DesignationGate, InstrumentFacts, MacroDial, PlanAccount, PlanMarket, PlanPolicy,
+    SUPPORTS_NONE_BELOW, SizingContext, StarterBatch, StarterDraft, StarterInput, plan_starters,
+    starter_draft, starter_intent_id, starter_lot_id,
 };
 use stock_host::composition::scan::EntryIntentDraft;
 use stock_host::execution::{
@@ -245,7 +246,9 @@ fn facts(at: i64) -> InstrumentFacts {
         disclosure: DisclosureGate::Clear {
             source: "KR/2026-09-18/1/fixture".into(),
         },
+        designation: DesignationGate::Clear { observed_ns: 0 },
         sizing: SizingContext::default(),
+        macro_window: MacroDial::Inactive,
     }
 }
 
@@ -288,6 +291,7 @@ struct Starter {
     source: Option<bool>,
     price: i64,
     supports: Vec<i128>,
+    supports_absent: Option<&'static str>,
     entry: EntryState,
     account: PlanAccount,
     market: PlanMarket,
@@ -304,6 +308,7 @@ impl Starter {
             source: Some(true),
             price: 10_000,
             supports: vec![9_850, 9_750],
+            supports_absent: None,
             entry: EntryState::Watch,
             account: account(),
             market: PlanMarket {
@@ -335,6 +340,7 @@ impl Starter {
             draft,
             price: price(self.price),
             supports_below: self.supports.clone(),
+            supports_absent: self.supports_absent,
             atr: Some(400),
             grade: self.grade,
             source_eligible: self.source,
@@ -462,6 +468,10 @@ fn the_hand_computed_starter_and_its_plan() {
     assert_eq!(capital["requested"], 1_110_277);
     assert_eq!(capital["budget_1r"], 100_000);
     assert_eq!(capital["conditional_claim"], 2_889_600);
+    // The plan's shape and the supports it was placed on.
+    assert_eq!(capital["supports_below"], 2);
+    assert_eq!(capital["planned_rungs_main"], 1);
+    assert_eq!(capital["planned_rungs_ladder"], 2);
     assert!(batch.allocation.is_some());
     // The plan forms an order on the starter's own decision prefix.
     assert_eq!(
@@ -506,9 +516,12 @@ fn a_price_outside_the_band_or_past_the_trigger_takes_no_starter() {
 fn no_support_below_means_no_starter_never_an_atr_invented_ladder() {
     let mut starter = Starter::new();
     starter.supports = Vec::new();
+    starter.supports_absent = Some(SUPPORTS_NONE_BELOW);
     let (code, detail) = starter.skipped();
     assert_eq!(code, "STARTER_REFUSED");
     assert!(detail.contains("NO_LADDER_STRUCTURE"), "{detail}");
+    // The refusal says why there were no supports.
+    assert!(detail.ends_with("(supports_absent_none_below)"), "{detail}");
 }
 
 #[test]

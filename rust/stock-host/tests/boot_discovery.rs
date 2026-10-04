@@ -30,8 +30,11 @@
 #[path = "support/world.rs"]
 mod world;
 
+#[path = "support/kr_status.rs"]
+mod kr_status;
+
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use chrono::{Datelike, FixedOffset, NaiveDate, TimeZone, Weekday};
 use rusqlite::Connection;
@@ -327,6 +330,10 @@ fn daily_fact(
             ("low".to_string(), fixed(low)),
             ("close".to_string(), fixed(close)),
             ("volume".to_string(), fixed(volume)),
+            // The board's official traded value (`ACC_TRDVAL`), stated
+            // twice `close × volume`: the breakout day's 59.7억 clears the
+            // fixed 50억 floor a one-instrument universe reads (§2).
+            ("turnover".to_string(), fixed(2 * close * volume)),
         ]),
         codes: BTreeMap::new(),
         flags: BTreeMap::new(),
@@ -407,7 +414,18 @@ impl MarketSource for Feed {
     }
 }
 
-fn config(series: &[Row], inputs: Box<dyn DecisionInputs>) -> RunnerConfig {
+fn config(series: &[Row], inputs: Box<dyn DecisionInputs>, dir: &Path) -> RunnerConfig {
+    // What the §2 universe gate and the A16 gate read (`tests/support/
+    // kr_status.rs`): the symbol master in a canonical lake, the board cap,
+    // a clear designation observed the morning of the breakout day.
+    let canonical = dir.join("lake");
+    std::fs::create_dir_all(&canonical).expect("canonical lake");
+    let (analysis, features) = kr_status::kr_universe(
+        &canonical,
+        &[INSTRUMENT],
+        date("2026-09-14"),
+        &[date(BREAKOUT_DAY)],
+    );
     RunnerConfig {
         boot: pinned_boot(),
         accounts: vec![RunnerAccount {
@@ -415,7 +433,7 @@ fn config(series: &[Row], inputs: Box<dyn DecisionInputs>) -> RunnerConfig {
             fees: FeeSchedule::Kr(KrCostModel::default_2026().expect("KR fees")),
         }],
         quote_max_age_ns: 30 * NS,
-        lake_root: None,
+        lake_root: Some(canonical),
         feeds: Vec::new(),
         tails: Vec::new(),
         daily_feeds: Vec::new(),
@@ -431,7 +449,8 @@ fn config(series: &[Row], inputs: Box<dyn DecisionInputs>) -> RunnerConfig {
             tape_from_ns: evening(8, 40, 0),
             benchmarks: Vec::new(),
             acc_inputs: None,
-            analysis_lake: None,
+            analysis_lake: Some(analysis),
+            features_lake: Some(features),
         },
         release_identity: RELEASE.into(),
         mode: ExecutionMode::Shadow,
@@ -566,7 +585,7 @@ impl Rig {
             drop(self.runtime.take());
             self.open_runtime(at);
         }
-        let config = config(&self.series, inputs);
+        let config = config(&self.series, inputs, &self.dir.0);
         let runtime = self.runtime.as_mut().expect("runtime");
         self.runner = Some(Runner::boot(runtime, config, time(at + NS)).expect("the runner boots"));
     }

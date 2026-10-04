@@ -21,7 +21,7 @@ use stock_domain::numeric::Price;
 use stock_strategy::accumulate;
 use stock_strategy::candidate_grade::{
     AxisOutcome, AxisState, EngineScreen, FactorReading, ReferenceReading, RsReading, ScreenFacts,
-    SectorReading, ZoneReading, grade_candidate, sector_reading_of,
+    ScreenInputs, SectorReading, ZoneReading, grade_candidate, sector_reading_of,
 };
 use stock_strategy::swing_ladder::StarterGrade;
 
@@ -412,6 +412,7 @@ fn screen(tt: TrendTemplateGrade, rs: RsReading, present: &[&str]) -> ScreenFact
             market_cap_cap: Some(KR_LIMIT_UP_MCAP_CAP),
         },
         screener_layer: true,
+        inputs: Default::default(),
     }
 }
 
@@ -716,6 +717,80 @@ fn sector_readings_reproduce_the_legacy_votes() {
             }
         }
     }
+}
+
+/// The DAT-24 input tags decide the screener gates they feed: without a row
+/// a gate on them stays undecided (as before the producer); a decided row
+/// matches or kills the screener there; a tag outside the five is never read
+/// from the inputs.
+#[test]
+fn the_screener_input_tags_decide_their_gates() {
+    let verdict = |inputs: &[(&str, bool)], screener: &str| {
+        let mut facts = screen(TrendTemplateGrade::Pass, rated(60), &[]);
+        facts.inputs = ScreenInputs {
+            decided: inputs
+                .iter()
+                .map(|(tag, present)| ((*tag).to_owned(), *present))
+                .collect(),
+            undecided: BTreeMap::new(),
+        };
+        grade_candidate(&facts, Some(10_100.0), None)
+            .screeners
+            .into_iter()
+            .find(|r| r.screener == screener)
+            .and_then(|r| r.verdict)
+            .expect("verdict")
+    };
+    const SUPPLY: &str = "SCREENER_SUPPLY_LEADER";
+    assert!(matches!(
+        verdict(&[], SUPPLY),
+        ScreenerVerdict::Undecided {
+            gate: "SUPPLY_STREAK",
+            ..
+        }
+    ));
+    // Not an RS leader (rating 60): the second gate needs the acceleration.
+    assert_eq!(
+        verdict(
+            &[(tags::SUPPLY_STREAK, true), (tags::SUPPLY_ACCEL, true)],
+            SUPPLY
+        ),
+        ScreenerVerdict::Match
+    );
+    assert!(matches!(
+        verdict(
+            &[(tags::SUPPLY_STREAK, true), (tags::SUPPLY_ACCEL, false)],
+            SUPPLY
+        ),
+        ScreenerVerdict::DiedAt {
+            gate: "RS_LEADER_OR_SUPPLY_ACCEL",
+            ..
+        }
+    ));
+    assert!(matches!(
+        verdict(&[(tags::SUPPLY_STREAK, false)], SUPPLY),
+        ScreenerVerdict::DiedAt {
+            gate: "SUPPLY_STREAK",
+            ..
+        }
+    ));
+    const SQUEEZE: &str = "SCREENER_SHORT_SQUEEZE_SETUP";
+    assert!(matches!(
+        verdict(&[(tags::SHORT_COVER, false)], SQUEEZE),
+        ScreenerVerdict::DiedAt {
+            gate: "SHORT_COVER_FUEL",
+            ..
+        }
+    ));
+    // A tag the inputs do not own is ignored there (the chart's own reading
+    // decides it).
+    assert!(matches!(
+        verdict(&[(tags::RS_LEADER, true)], SUPPLY),
+        ScreenerVerdict::Undecided {
+            gate: "SUPPLY_STREAK",
+            ..
+        }
+    ));
 }
 
 /// `SCREENER_SECTOR_ROTATION_LEADER` reads `SECTOR_LEADING`: decided by a

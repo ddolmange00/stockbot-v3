@@ -72,6 +72,10 @@ stock-execution = { path = "../stock-execution" }
 stock-position = { path = "../stock-position" }
 # Stage-1 analysis of every instrument (plan/UI.md §19): the overview reads its lake rows.
 stock-analysis = { path = "../stock-analysis" }
+# The runner's DAT-24 inputs resolve their tickers through the committed
+# symbol master (`composition/runner_inputs.rs`); already in the graph through
+# stock-analysis.
+stock-symbol = { path = "../stock-symbol" }
 # The Toss account store the account page reads (plan/UI.md §20) — the store
 # reader only: without `net` the crate has no HTTP client and no credential loader.
 stock-broker-view = { path = "../stock-broker-view", default-features = false }
@@ -105,10 +109,6 @@ flate2 = { workspace = true }
 # WebSocket client for the `/ws/v1` tests; both are already workspace dependencies.
 tokio-tungstenite = { workspace = true }
 futures-util = { workspace = true }
-# The symbol master a runner test commits beside a `corporate_actions` row
-# (`tests/grade_starter.rs`, the price basis); already in the graph through
-# stock-analysis.
-stock-symbol = { path = "../stock-symbol" }
 
 [target.'cfg(windows)'.dependencies]
 # ProcessStatus = working set / private commit, Diagnostics_ToolHelp = the

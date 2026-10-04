@@ -62,8 +62,9 @@ use stock_host::composition::manage::{
     QuoteState, StarterPlan, ViState, exit_by_avg, x_broken,
 };
 use stock_host::composition::plan::{
-    InstrumentFacts, PlanAccount, PlanBatch, PlanInput, PlanMarket, PlanPolicy, SizingContext,
-    StarterBatch, StarterDraft, StarterInput, plan, plan_starters, starter_draft, starter_lot_id,
+    DesignationGate, InstrumentFacts, MacroDial, PlanAccount, PlanBatch, PlanInput, PlanMarket,
+    PlanPolicy, SUPPORTS_NO_KEY_LEVELS, SUPPORTS_UNSTATED, SizingContext, StarterBatch,
+    StarterDraft, StarterInput, plan, plan_starters, starter_draft, starter_lot_id,
 };
 use stock_host::composition::scan::EntryIntentDraft;
 use stock_host::execution::{ExecutionPlan, KillView};
@@ -281,7 +282,9 @@ fn facts(at: i64, quote: Option<PreflightQuote>) -> InstrumentFacts {
         disclosure: DisclosureGate::Clear {
             source: "KR/2026-09-18/1/fixture".into(),
         },
+        designation: DesignationGate::Clear { observed_ns: 0 },
         sizing: SizingContext::default(),
+        macro_window: MacroDial::Inactive,
     }
 }
 
@@ -328,6 +331,7 @@ struct Starter {
     at: i64,
     stop: i64,
     supports: Vec<i128>,
+    supports_absent: Option<&'static str>,
     package: &'static VerifiedPackage,
 }
 
@@ -337,6 +341,7 @@ impl Starter {
             at: kst(10, 0, 0),
             stop: H,
             supports: vec![9_950, 9_850],
+            supports_absent: None,
             package: LazyLock::force(&PACKAGE),
         }
     }
@@ -360,6 +365,7 @@ impl Starter {
             draft,
             price: price(10_000),
             supports_below: self.supports.clone(),
+            supports_absent: self.supports_absent,
             atr: Some(400),
             grade: Some(StarterGrade::A),
             source_eligible: Some(true),
@@ -445,6 +451,16 @@ fn the_starter_plan_sizes_every_tranche_at_the_planned_average() {
     assert_eq!(capital["planned_risk"], 98_900);
     // The 1R denominator is the planned average less H.
     assert_eq!(2_134_100 - 9_600 * 212, 98_900);
+    // The plan's shape and the supports it was placed on.
+    assert_eq!(capital["supports_below"], 2);
+    assert_eq!(capital["planned_rungs_main"], 1);
+    assert_eq!(capital["planned_rungs_ladder"], 2);
+    assert!(
+        !capital
+            .keys()
+            .any(|label| label.starts_with("supports_absent")),
+        "{capital:?}"
+    );
 }
 
 /// §4-1 ① / STR-27 M6: no placeable leg — never a refused starter (1.1.0
@@ -459,6 +475,7 @@ fn the_starter_plan_sizes_every_tranche_at_the_planned_average() {
 fn no_placeable_leg_is_a_third_now_and_two_thirds_at_the_trigger() {
     let mut starter = Starter::new();
     starter.supports = Vec::new();
+    starter.supports_absent = Some(SUPPORTS_NO_KEY_LEVELS);
     let (plan, _, starter_plan, links) = starter.granted();
     assert_eq!(plan.intents[0].qty(), shares(45));
     assert_eq!(plan.fee_budget, money(112));
@@ -470,6 +487,16 @@ fn no_placeable_leg_is_a_third_now_and_two_thirds_at_the_trigger() {
     assert_eq!(capital["planned_qty"], 135);
     assert_eq!(capital["planned_risk"], 99_000);
     assert_eq!(capital["conditional_claim"], 945_000);
+    // The shape — a main entry, no ladder — and why there is no ladder.
+    assert_eq!(capital["supports_below"], 0);
+    assert_eq!(capital["planned_rungs_main"], 1);
+    assert_eq!(capital["planned_rungs_ladder"], 0);
+    assert_eq!(capital["supports_absent_no_key_levels"], 1);
+
+    // A draft that does not say why is said not to.
+    starter.supports_absent = None;
+    let (_, _, _, links) = starter.granted();
+    assert_eq!(numbers(&links[3])[SUPPORTS_UNSTATED], 1);
 }
 
 /// §4-1 STOP_TOO_WIDE is (anchor − H) against the package's 8 % of the

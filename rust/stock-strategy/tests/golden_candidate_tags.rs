@@ -156,6 +156,7 @@ fn screen() -> ScreenFacts {
             market_cap_cap: Some(KR_LIMIT_UP_MCAP_CAP),
         },
         screener_layer: true,
+        inputs: Default::default(),
     }
 }
 

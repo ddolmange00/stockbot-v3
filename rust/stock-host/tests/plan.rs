@@ -35,9 +35,9 @@ use stock_domain::time::{OrderingKey, Pit4};
 use stock_execution::{AccountKey, FeeSchedule, PreflightQuote, TimeInForce};
 use stock_host::composition::disclosure::DisclosureGate;
 use stock_host::composition::plan::{
-    CandidateDirective, InstrumentFacts, MAX_STOP_WIDTH_BP, PlanAccount, PlanBatch, PlanError,
-    PlanInput, PlanMarket, PlanPolicy, SizingContext, SkippedDraft, Statistic, UNCLASSIFIED_SECTOR,
-    entry_intent_id, entry_lot_id, plan,
+    CandidateDirective, DesignationGate, InstrumentFacts, MAX_STOP_WIDTH_BP, MacroDial,
+    PlanAccount, PlanBatch, PlanError, PlanInput, PlanMarket, PlanPolicy, SizingContext,
+    SkippedDraft, Statistic, UNCLASSIFIED_SECTOR, entry_intent_id, entry_lot_id, plan,
 };
 use stock_host::composition::scan::EntryIntentDraft;
 use stock_host::composition::vi::{ViState, ViUnknown};
@@ -397,7 +397,9 @@ fn facts(at: i64) -> InstrumentFacts {
         disclosure: DisclosureGate::Clear {
             source: "KR/2026-09-18/1/fixture".into(),
         },
+        designation: DesignationGate::Clear { observed_ns: 0 },
         sizing: SizingContext::default(),
+        macro_window: MacroDial::Inactive,
     }
 }
 
@@ -705,7 +707,9 @@ fn one_trigger_is_sized_by_hand_and_ordered() {
 /// bear, F04 (other)   0.8, bull 1.0
 /// ```
 ///
-/// Each known axis is stamped on the capital link; an unknown one is not.
+/// Each known axis is stamped on the capital link; an unknown one is not —
+/// it is stamped `<axis>_not_ready` instead
+/// (`missing_axis_inputs_are_stamped_not_ready`).
 #[test]
 fn the_vol_regime_and_overheat_axes_size_by_hand() {
     let at = at_default();
@@ -767,13 +771,148 @@ fn the_vol_regime_and_overheat_axes_size_by_hand() {
     assert_eq!(capital["regime_mult"], (1_000_000, 6));
     assert!(!capital.contains_key("vol_mult"));
 
-    // Nothing known: the base plan, nothing stamped.
+    // Nothing known: the base plan, no axis multiplier stamped.
     let (qty, capital) = sized(SizingContext::default(), Family::F02BreakoutContinuation);
     assert_eq!(qty, 31);
     assert_eq!(capital["final_mult"], (500_000, 6));
     for axis in ["vol_mult", "regime_mult", "overheat_mult"] {
         assert!(!capital.contains_key(axis), "{axis}");
     }
+}
+
+/// `STRATEGY.md` §5-3: an axis whose input the instant does not know is 1.0
+/// and says so — `<axis>_not_ready` = 1 on the capital link, never a silent
+/// neutral — and an axis it knows stamps the input it read beside its
+/// multiplier (statistics at scale 4):
+///
+/// ```text
+/// nothing known        vol_mult_not_ready · regime_mult_not_ready · overheat_mult_not_ready = 1
+/// vol 16 %             realized_vol_annual_pct = 160 000
+/// RSI 77.5             rsi_14 = 775 000
+/// sideways, F02        regime_sideways = 1
+/// sideways, no Family  regime_sideways = 1 · regime_mult_not_ready = 1 (no archetype to read it by)
+/// ```
+#[test]
+fn missing_axis_inputs_are_stamped_not_ready() {
+    let at = at_default();
+    let capital = |sizing: SizingContext, family: Option<Family>| {
+        let mut case = Case::new(at);
+        case.add("KRX:005930", "AXES", BASE_GEOMETRY);
+        let facts = case.facts("KRX:005930");
+        facts.sizing = sizing;
+        facts.family = family;
+        numbers(capital_links(&case.ok())[0])
+    };
+    let not_ready = [
+        "vol_mult_not_ready",
+        "regime_mult_not_ready",
+        "overheat_mult_not_ready",
+    ];
+    let read = [
+        "realized_vol_annual_pct",
+        "rsi_14",
+        "regime_bull",
+        "regime_sideways",
+        "regime_bear",
+    ];
+
+    let unknown = capital(
+        SizingContext::default(),
+        Some(Family::F02BreakoutContinuation),
+    );
+    for label in not_ready {
+        assert_eq!(unknown[label], (1, 0), "{label}");
+    }
+    for label in read {
+        assert!(!unknown.contains_key(label), "{label}");
+    }
+
+    let known = capital(
+        SizingContext {
+            regime: Some(TrendState::Sideways),
+            realized_vol_annual_pct: Some(Statistic(16.0)),
+            rsi_14: Some(Statistic(77.5)),
+        },
+        Some(Family::F02BreakoutContinuation),
+    );
+    assert_eq!(known["realized_vol_annual_pct"], (160_000, 4));
+    assert_eq!(known["rsi_14"], (775_000, 4));
+    assert_eq!(known["regime_sideways"], (1, 0));
+    for label in not_ready {
+        assert!(!known.contains_key(label), "{label}");
+    }
+
+    // The regime read, but no Family to read it by: the label is stamped,
+    // the axis is 1.0 and says so.
+    let unread = capital(
+        SizingContext {
+            regime: Some(TrendState::Sideways),
+            ..SizingContext::default()
+        },
+        None,
+    );
+    assert_eq!(unread["regime_sideways"], (1, 0));
+    assert_eq!(unread["regime_mult_not_ready"], (1, 0));
+    assert!(!unread.contains_key("regime_mult"));
+}
+
+/// `STRATEGY.md` §9 "이벤트 창 사이징 다이얼 0.5": while a scheduled release's
+/// window is open the 1R budget is halved — after the §5-3 clamp, as the
+/// legacy `size_dials` — on the base geometry (1R 50 000, risk 800):
+///
+/// ```text
+/// closed     macro_mult 1.0    qty = floor(50 000 × 0.5 / 800)        = floor(31.25)  = 31
+/// open       macro_mult 0.5    qty = floor(50 000 × 0.5 × 0.5 / 800)  = floor(15.625) = 15
+/// not ready  macro_mult_not_ready = 1, × 1.0                          = 31
+/// open, at the clamp (vol 16 %, sideways, RSI 77.5: final_mult 0.25)
+///            qty = floor(50 000 × 0.25 × 0.5 / 800) = floor(7.8125) = 7 — not the clamp's 15
+/// ```
+///
+/// What to apply when the schedule cannot tell is 대표님's decision; until
+/// then the budget is untouched and the link says the dial was not read.
+#[test]
+fn the_macro_dial_halves_the_budget_while_a_window_is_open() {
+    let at = at_default();
+    let sized = |dial: MacroDial, sizing: SizingContext| {
+        let mut case = Case::new(at);
+        case.add("KRX:005930", "MACRO", BASE_GEOMETRY);
+        let facts = case.facts("KRX:005930");
+        facts.macro_window = dial;
+        facts.sizing = sizing;
+        let batch = case.ok();
+        let capital = numbers(capital_links(&batch)[0]);
+        (batch.plans[0].intents[0].qty().raw(), capital)
+    };
+
+    let (qty, capital) = sized(MacroDial::Inactive, SizingContext::default());
+    assert_eq!(qty, 31);
+    assert_eq!(capital["macro_mult"], (1_000_000, 6));
+    assert!(!capital.contains_key("macro_mult_not_ready"));
+
+    let (qty, capital) = sized(MacroDial::Active, SizingContext::default());
+    assert_eq!(qty, 15);
+    assert_eq!(capital["macro_mult"], (500_000, 6));
+    assert_eq!(
+        capital["final_mult"],
+        (500_000, 6),
+        "the §5-3 chain is untouched"
+    );
+
+    let (qty, capital) = sized(MacroDial::NotReady, SizingContext::default());
+    assert_eq!(qty, 31, "neither halved nor claimed closed");
+    assert_eq!(capital["macro_mult_not_ready"], (1, 0));
+    assert!(!capital.contains_key("macro_mult"));
+
+    let (qty, capital) = sized(
+        MacroDial::Active,
+        SizingContext {
+            regime: Some(TrendState::Sideways),
+            realized_vol_annual_pct: Some(Statistic(16.0)),
+            rsi_14: Some(Statistic(77.5)),
+        },
+    );
+    assert_eq!(capital["final_mult"], (250_000, 6));
+    assert_eq!(qty, 7, "the dial halves the clamped budget");
 }
 
 /// The chase cap follows the Family: breakout 300 bp, recovery 150 bp,
@@ -1159,6 +1298,109 @@ fn the_disclosure_hard_gate_refuses_new_risk() {
         row.missing_condition()
             .unwrap()
             .starts_with("DISCLOSURE_BLOCK: trading_halt"),
+        "ACCUMULATE is held to the same gate"
+    );
+}
+
+/// `STRATEGY.md` §2 종목 상태 · §5-1 A16: a KRX HARD designation in the
+/// instrument's observation of the date refuses `SAFETY_DENY` naming it;
+/// input that cannot decide is `DATA_NOT_READY` / `MISSING` — except a replay
+/// with no observation at all, which plans stamped `designation_unobserved`;
+/// a market without a designation source plans on. The gate holds an
+/// ACCUMULATE tranche too ("나머지 HARD_GATE 는 동일 적용").
+#[test]
+fn the_designation_hard_gate_refuses_new_risk() {
+    let at = at_default();
+    let run = |gate: DesignationGate, mode: ExecutionMode| {
+        let mut case = Case::new(at);
+        let id = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+        case.facts("KRX:005930").designation = gate;
+        case.mode = mode;
+        (case, id)
+    };
+    let observed_ns = at - 3_600 * NS;
+
+    let (case, id) = run(
+        DesignationGate::Blocked {
+            blocks: vec!["INVEST_WARNING", "MANAGEMENT"],
+            observed_ns,
+        },
+        ExecutionMode::Shadow,
+    );
+    let row = assert_refused(&case, &id, NoTradeReason::SafetyDeny);
+    let text = row.missing_condition().unwrap();
+    assert!(
+        text.starts_with(&format!(
+            "DESIGNATION_BLOCK: INVEST_WARNING,MANAGEMENT (KRX designation observed at \
+             {observed_ns};"
+        )),
+        "{text}"
+    );
+
+    for observed in [true, false] {
+        let (case, id) = run(
+            DesignationGate::Unknown {
+                reason: "no kr_status observation since 2026-09-22".into(),
+                observed,
+            },
+            ExecutionMode::Shadow,
+        );
+        let row = assert_refused(&case, &id, NoTradeReason::DataNotReady);
+        assert!(
+            row.missing_condition()
+                .unwrap()
+                .starts_with("DESIGNATION_UNKNOWN: no kr_status observation since 2026-09-22"),
+        );
+        assert_eq!(row.data_quality(), Quality::Missing);
+    }
+
+    let (case, _) = run(
+        DesignationGate::Clear { observed_ns },
+        ExecutionMode::Shadow,
+    );
+    let batch = case.ok();
+    assert_eq!(batch.plans.len(), 1, "clear: plans");
+    assert!(!numbers(capital_links(&batch)[0]).contains_key("designation_unobserved"));
+    let (case, _) = run(DesignationGate::NotApplicable, ExecutionMode::Shadow);
+    assert_eq!(case.ok().plans.len(), 1, "no source for the market: plans");
+
+    // A replay with no observation at all plans, stamped; one that read an
+    // observation that cannot decide does not.
+    let (replay, _) = run(
+        DesignationGate::Unknown {
+            reason: "no kr_status observation".into(),
+            observed: false,
+        },
+        ExecutionMode::Replay,
+    );
+    let batch = replay.ok();
+    assert_eq!(batch.plans.len(), 1);
+    assert_eq!(
+        numbers(capital_links(&batch)[0])["designation_unobserved"],
+        (1, 0)
+    );
+    let (case, id) = run(
+        DesignationGate::Unknown {
+            reason: "a field is missing".into(),
+            observed: true,
+        },
+        ExecutionMode::Replay,
+    );
+    assert_refused(&case, &id, NoTradeReason::DataNotReady);
+
+    let mut case = Case::new(at);
+    case.activate_acc(None);
+    let id = case.add_id(acc_candidate("KRX:000660"), STOPLESS);
+    case.facts("KRX:000660").hidden_gem_grade = Some(Grade::A);
+    case.facts("KRX:000660").designation = DesignationGate::Blocked {
+        blocks: vec!["TRADING_HALT"],
+        observed_ns,
+    };
+    let row = assert_refused(&case, &id, NoTradeReason::SafetyDeny);
+    assert!(
+        row.missing_condition()
+            .unwrap()
+            .starts_with("DESIGNATION_BLOCK: TRADING_HALT"),
         "ACCUMULATE is held to the same gate"
     );
 }

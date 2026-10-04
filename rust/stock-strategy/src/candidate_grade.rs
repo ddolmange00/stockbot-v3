@@ -87,8 +87,9 @@ use crate::accumulate;
 use crate::swing_ladder::StarterGrade;
 
 /// Identity of this assembly (module doc), carried by every report. v3: the
-/// sector RS axis has a producer (eight axes, as the legacy).
-pub const GRADE_RULE_ID: &str = "s04_candidate_grade.v3";
+/// sector RS axis has a producer (eight axes, as the legacy). v4: the
+/// screeners read the DAT-24 input tags ([`ScreenInputs`]).
+pub const GRADE_RULE_ID: &str = "s04_candidate_grade.v4";
 /// The legacy playbook the axes are declared for.
 pub const PLAYBOOK_SWING_BREAKOUT: &str = "SWING_BREAKOUT";
 /// The package whose candidates are graded here.
@@ -558,6 +559,34 @@ impl EngineScreen {
     }
 }
 
+/// The screener input tags `plan/DAT.md` DAT-24 produces (`stock-analysis
+/// screen-inputs`, lake features sets `scrin_fund` · `scrin_flow` ·
+/// `scrin_short`): the legacy `enrich` tags the 13 screeners gate on and no
+/// chart reading can decide.
+pub const SCREEN_INPUT_TAGS: [&str; 5] = [
+    tags::FUND_QUALITY_STRONG,
+    tags::SUE_PREMIUM,
+    tags::SUPPLY_STREAK,
+    tags::SUPPLY_ACCEL,
+    tags::SHORT_COVER,
+];
+
+/// The [`SCREEN_INPUT_TAGS`] as the runner read them at the decision instant
+/// (`stock-host` `composition/runner_inputs.rs`): a row the producer committed
+/// and that was knowable then (`available_at ≤ decision`), its value 1
+/// (present) or 0 (absent). A tag without such a row — none produced, a
+/// `MISSING` row (the producer could not decide), a stale one, a variant not
+/// adopted for the market — is in `undecided` with why, and the screeners read
+/// it unknown, as before the producer existed. The two THEME tags have no
+/// producer (`plan/DAT.md` DAT-24: no taxonomy) and stay unknown.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct ScreenInputs {
+    /// Decided tags: `true` = present.
+    pub decided: std::collections::BTreeMap<String, bool>,
+    /// Undecided tags, and why.
+    pub undecided: std::collections::BTreeMap<String, String>,
+}
+
 /// One instrument's daily screen at one completed session.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ScreenFacts {
@@ -587,6 +616,9 @@ pub struct ScreenFacts {
     pub context: ScreenContext,
     /// Whether this market runs the screener layer.
     pub screener_layer: bool,
+    /// The DAT-24 screener input tags read at the decision instant
+    /// ([`ScreenInputs`]); empty = none read, every one unknown.
+    pub inputs: ScreenInputs,
 }
 
 impl ScreenFacts {
@@ -649,6 +681,11 @@ impl ScreenFacts {
                 stock_data::screen::context::close_strength(&ohlcv_of_scan(scan), scan.atr)
         {
             book.decide(tags::CLOSE_STRONG, strong);
+        }
+        for (tag, present) in &self.inputs.decided {
+            if SCREEN_INPUT_TAGS.contains(&tag.as_str()) {
+                book.decide(tag, *present);
+            }
         }
         book
     }

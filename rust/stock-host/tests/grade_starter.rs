@@ -53,6 +53,9 @@
 #[path = "support/world.rs"]
 mod world;
 
+#[path = "support/kr_status.rs"]
+mod kr_status;
+
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 
@@ -441,6 +444,8 @@ fn daily_fact(m: Mkt, instrument: &str, end_ns: i64, row: Row) -> NormalizedFact
             ("low".to_string(), p(low)),
             ("close".to_string(), p(close)),
             ("volume".to_string(), Fixed::new(volume, 0).expect("count")),
+            // The board's official traded value (`ACC_TRDVAL`).
+            ("turnover".to_string(), p(close * volume)),
         ]),
         codes: BTreeMap::new(),
         flags: BTreeMap::new(),
@@ -801,6 +806,29 @@ fn config(m: Mkt, dir: &Path, variant: &Variant) -> RunnerConfig {
         evening.extend_from_slice(&lane[split..]);
     }
     let (open, _) = session(m, date(NEXT_DAY));
+    // KR: what the §2 universe gate and the A16 gate read
+    // (`tests/support/kr_status.rs`) — the symbol master in the canonical
+    // lake (the variant's, else one of its own), the board caps beside the
+    // analysis lake's, a clear designation observed the morning of the
+    // breakout day and of the next.
+    let (lake_root, features) = if m.market == MarketId::Kr {
+        let canonical = variant
+            .lake
+            .clone()
+            .unwrap_or_else(|| dir.join("canonical-inputs"));
+        std::fs::create_dir_all(&canonical).expect("canonical lake");
+        let tickers: Vec<String> = (0..MEMBERS).map(|index| m.instrument(index)).collect();
+        let tickers: Vec<&str> = tickers.iter().map(String::as_str).collect();
+        let (_, features) = kr_status::kr_universe(
+            &canonical,
+            &tickers,
+            date("2026-09-14"),
+            &[date(BREAKOUT_DAY), date(NEXT_DAY)],
+        );
+        (Some(canonical), Some(features))
+    } else {
+        (variant.lake.clone(), None)
+    };
     RunnerConfig {
         boot: pinned_boot(m),
         accounts: vec![RunnerAccount {
@@ -808,7 +836,7 @@ fn config(m: Mkt, dir: &Path, variant: &Variant) -> RunnerConfig {
             fees: m.fees(),
         }],
         quote_max_age_ns: 30 * NS,
-        lake_root: variant.lake.clone(),
+        lake_root,
         feeds: Vec::new(),
         tails: Vec::new(),
         daily_feeds: Vec::new(),
@@ -831,6 +859,7 @@ fn config(m: Mkt, dir: &Path, variant: &Variant) -> RunnerConfig {
             benchmarks: Vec::new(),
             acc_inputs: acc_inputs(m, &dir.join("acc_inputs")),
             analysis_lake: Some(analysis_lake(m, dir)),
+            features_lake: features,
         },
         release_identity: "release-grade-starter".into(),
         mode: ExecutionMode::Shadow,

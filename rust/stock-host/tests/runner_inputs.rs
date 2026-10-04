@@ -1,0 +1,737 @@
+//! `composition::runner_inputs` and `composition::universe_gate`: the DAT-24
+//! rows the runner reads as of a decision instant — the `kr_status`
+//! designation, the screeners' input tags, the adverse-disclosure poll and
+//! the macro schedule, each knowable from its admission instant — and the
+//! `STRATEGY.md` §2 KR universe a discovery must belong to.
+
+#[path = "support/kr_status.rs"]
+mod kr_status;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use chrono::{Datelike, FixedOffset, NaiveDate, TimeZone};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use stock_analysis::feature_commit::{OwnedFeature, commit_features, month_of};
+use stock_data::calendar::{MarketCalendar, TradingDaySet};
+use stock_data::kr_status::{Block, Designation};
+use stock_data::macro_window::MacroWindow;
+use stock_data::resample::session_interval;
+use stock_domain::arrow_schema::Timeframe;
+use stock_domain::canonical::{EventRow, events_batch};
+use stock_domain::lake::instrument_features_segment;
+use stock_domain::market::MarketId;
+use stock_domain::numeric::Fixed;
+use stock_domain::quality::Quality;
+use stock_host::composition::BarStore;
+use stock_host::composition::derive_reference::{ReferenceBook, ReferenceFact, ReferenceSource};
+use stock_host::composition::runner_inputs::{
+    DesignationReading, EVENT_ADMISSION_DELAY_NS, FEATURE_ADMISSION_DELAY_NS, LakeInputs,
+};
+use stock_host::composition::universe_gate::{GateInputs, UniverseGate};
+use stock_lake::commit::{CommitRequest, commit_partition};
+use stock_provider::orchestrator::registry::ProviderId;
+use stock_strategy::registry::capability::{CapabilityId, builtin};
+use stock_stream::facts::NormalizedFact;
+
+const NS: i64 = 1_000_000_000;
+const MINUTE: i64 = 60 * NS;
+/// The session the readings are for: a Tuesday.
+const SESSION: &str = "2026-09-22";
+
+struct Temp(PathBuf);
+
+impl Temp {
+    fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "host-inputs-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&path).expect("scratch directory");
+        Self(path)
+    }
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        assert_eq!(self.0.parent(), Some(std::env::temp_dir().as_path()));
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn date(text: &str) -> NaiveDate {
+    text.parse().expect("date")
+}
+
+fn kst(day: &str, hour: u32, minute: u32) -> i64 {
+    FixedOffset::east_opt(9 * 3600)
+        .expect("KST")
+        .from_local_datetime(&date(day).and_hms_opt(hour, minute, 0).expect("time"))
+        .single()
+        .expect("instant")
+        .timestamp_nanos_opt()
+        .expect("range")
+}
+
+/// A lake pair: `canonical` (symbol master, events) and `features`.
+struct Lake {
+    _temp: Temp,
+    canonical: PathBuf,
+    features: PathBuf,
+}
+
+impl Lake {
+    fn new() -> Lake {
+        let temp = Temp::new();
+        let canonical = temp.0.join("canonical");
+        let features = temp.0.join("features");
+        fs::create_dir_all(&canonical).expect("canonical");
+        fs::create_dir_all(&features).expect("features");
+        Lake {
+            _temp: temp,
+            canonical,
+            features,
+        }
+    }
+
+    fn inputs(&self, now_ns: i64) -> LakeInputs {
+        let mut inputs =
+            LakeInputs::from_lake(Some(self.canonical.clone()), Some(self.features.clone()));
+        inputs
+            .refresh(&[MarketId::Kr, MarketId::Us], now_ns)
+            .expect("read");
+        inputs
+    }
+}
+
+/// `CLEAR`, `INVEST_WARNING`, one field missing — and a ticker unlisted.
+const CLEAN: &str = "KRX:000010";
+const WARNED: &str = "KRX:000020";
+const PARTIAL: &str = "KRX:000030";
+const UNLISTED: &str = "KRX:000099";
+
+fn designations(lake: &Lake, observed_ns: i64) -> BTreeMap<String, String> {
+    let ids = kr_status::list_tickers(
+        &lake.canonical,
+        &[CLEAN, WARNED, PARTIAL],
+        kst("2025-01-02", 9, 0),
+    );
+    let mut partial = kr_status::CLEAR.map(Some);
+    partial[3] = None;
+    kr_status::observe(
+        &lake.features,
+        &[
+            (ids[CLEAN].as_str(), kr_status::CLEAR.map(Some)),
+            (ids[WARNED].as_str(), kr_status::INVEST_WARNING.map(Some)),
+            (ids[PARTIAL].as_str(), partial),
+        ],
+        observed_ns,
+    );
+    ids
+}
+
+/// The designation of the date's observation, from its admission on; one of
+/// another date, a missing field, an unlisted ticker and no features lake are
+/// unknown, never clear.
+#[test]
+fn the_designation_is_the_observation_of_the_date_once_admitted() {
+    let lake = Lake::new();
+    let observed = kst(SESSION, 7, 40);
+    designations(&lake, observed);
+    let admitted = observed + FEATURE_ADMISSION_DELAY_NS;
+    let inputs = lake.inputs(kst(SESSION, 9, 0));
+    let today = date(SESSION);
+
+    assert!(matches!(
+        inputs.designation(CLEAN, admitted - 1, today),
+        DesignationReading::Unknown(_)
+    ));
+    assert_eq!(
+        inputs.designation(CLEAN, admitted, today),
+        DesignationReading::Decided {
+            designation: Designation::Clear {
+                notices: Vec::new()
+            },
+            observed_ns: observed,
+        }
+    );
+    assert_eq!(
+        inputs.designation(WARNED, admitted, today),
+        DesignationReading::Decided {
+            designation: Designation::Blocked {
+                blocks: vec![Block::InvestWarning],
+                notices: Vec::new(),
+            },
+            observed_ns: observed,
+        }
+    );
+    match inputs.designation(PARTIAL, admitted, today) {
+        DesignationReading::Decided {
+            designation: Designation::Unknown { missing, .. },
+            ..
+        } => assert_eq!(missing, vec!["temp_stop_yn"]),
+        other => panic!("a missing field decides nothing: {other:?}"),
+    }
+    match inputs.designation(UNLISTED, admitted, today) {
+        DesignationReading::Unknown(why) => assert!(why.contains("does not resolve"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    // The next day reads that day's observation: there is none yet.
+    let next = date("2026-09-23");
+    assert!(matches!(
+        inputs.designation(CLEAN, kst("2026-09-23", 9, 0), next),
+        DesignationReading::Unknown(_)
+    ));
+    let none = LakeInputs::from_lake(Some(lake.canonical.clone()), None);
+    match none.designation(CLEAN, admitted, today) {
+        DesignationReading::Unknown(why) => assert!(why.contains("no features lake"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The screeners' input tags: 1 present, 0 absent; a `MISSING` row, no row,
+/// and the US short variant (an owner decision) undecided with why.
+#[test]
+fn the_input_tags_are_present_absent_or_undecided_with_why() {
+    let lake = Lake::new();
+    let ids = kr_status::list_tickers(&lake.canonical, &[CLEAN], kst("2025-01-02", 9, 0));
+    let run = kst("2026-09-21", 21, 30);
+    let id = ids[CLEAN].as_str();
+    let rows = vec![
+        OwnedFeature::qty(
+            id,
+            run,
+            "scrin_fund__fund_quality_strong".into(),
+            1,
+            run,
+            "HEALTHY",
+        ),
+        OwnedFeature::missing(id, run, "scrin_fund__sue_premium".into(), "QTY", run),
+        OwnedFeature::qty(
+            id,
+            run,
+            "scrin_flow__supply_streak".into(),
+            0,
+            run,
+            "HEALTHY",
+        ),
+    ];
+    commit_features(
+        &lake.features,
+        rows,
+        |row| {
+            let set = row.feature_id.split("__").next().expect("set").to_owned();
+            Ok(instrument_features_segment(
+                MarketId::Kr,
+                &set,
+                &month_of(row.ts_ns)?,
+            ))
+        },
+        "fixture",
+        &["fixture".to_string()],
+        false,
+    )
+    .expect("tags");
+    let inputs = lake.inputs(kst(SESSION, 9, 0));
+    let at = run + FEATURE_ADMISSION_DELAY_NS;
+    let read = inputs.screen_inputs(MarketId::Kr, CLEAN, at, date("2026-09-21"));
+    assert_eq!(
+        read.decided,
+        BTreeMap::from([
+            ("FUND_QUALITY_STRONG".to_string(), true),
+            ("SUPPLY_FOREIGN_INST_STREAK".to_string(), false),
+        ])
+    );
+    assert_eq!(
+        read.undecided.keys().cloned().collect::<BTreeSet<_>>(),
+        BTreeSet::from([
+            "SUE_EARNINGS_PREMIUM".to_string(),
+            "SUPPLY_ACCELERATING".to_string(),
+            "SHORT_COVER_CANDIDATE".to_string(),
+        ])
+    );
+    assert!(read.undecided["SUE_EARNINGS_PREMIUM"].contains("MISSING"));
+    // Before admission nothing is decided.
+    assert!(
+        inputs
+            .screen_inputs(MarketId::Kr, CLEAN, at - 1, date("2026-09-21"))
+            .decided
+            .is_empty()
+    );
+    let us = inputs.screen_inputs(MarketId::Us, "AAPL", at, date("2026-09-21"));
+    assert!(us.undecided["SHORT_COVER_CANDIDATE"].contains("대표님 결정 대기"));
+}
+
+fn sha(text: &str) -> Vec<u8> {
+    Sha256::digest(text.as_bytes()).to_vec()
+}
+
+/// One fixture event: `(event_id, instrument, payload, available, ingested,
+/// revision, supersedes)`.
+type EventFixture<'a> = (
+    &'a str,
+    Option<&'a str>,
+    serde_json::Value,
+    i64,
+    i64,
+    u32,
+    Option<&'a str>,
+);
+
+/// Commits `rows` into `market=<market>/source=<source>/period=2026`.
+fn commit_events(lake: &Lake, market: &str, source: &str, kind: &str, rows: &[EventFixture<'_>]) {
+    let payloads: Vec<String> = rows.iter().map(|row| row.2.to_string()).collect();
+    let digests: Vec<Vec<u8>> = payloads.iter().map(|payload| sha(payload)).collect();
+    let events: Vec<EventRow<'_>> = rows
+        .iter()
+        .zip(payloads.iter().zip(&digests))
+        .map(|(row, (payload, digest))| EventRow {
+            event_id: row.0,
+            instrument_id: row.1,
+            source_id: source,
+            // One logical fact per source event: the revision suffix off.
+            source_event_id: row.0.split(":r").next().unwrap_or(row.0),
+            event_kind: kind,
+            source_event_kind: None,
+            occurred_at_ns: None,
+            available_at_ns: Some(row.3),
+            available_date: None,
+            availability_policy: "EXACT",
+            ingested_at_ns: row.4,
+            revision: row.5,
+            supersedes: row.6,
+            payload_json: payload,
+            payload_sha256: digest,
+            quality: "HEALTHY",
+        })
+        .collect();
+    commit_partition(&CommitRequest {
+        root: &lake.canonical,
+        dataset: "events",
+        partition: &format!("market={market}/source={source}/period=2026"),
+        batches: &[events_batch(&events).expect("batch")],
+        schema_version: stock_lake::schema::EVENTS_V1,
+        key_columns: &["event_id"],
+        expected_prev: 0,
+        writer_id: "fixture",
+        source_revisions: &["fixture".to_string()],
+        heartbeat_rows: None,
+    })
+    .expect("events");
+}
+
+/// The poll's filings of an instrument: each from its admission instant (the
+/// later of its receipt and its ingest, plus the delay), at its latest
+/// knowable revision; another instrument's are not its.
+#[test]
+fn a_polled_filing_is_read_from_its_admission_at_its_latest_revision() {
+    let lake = Lake::new();
+    let ids = kr_status::list_tickers(&lake.canonical, &[CLEAN, WARNED], kst("2025-01-02", 9, 0));
+    let seen = kst(SESSION, 10, 5);
+    let ingested = seen + 20 * NS;
+    let filing = |title: &str| {
+        json!({"rcept_no": "20260922000111", "rcept_dt": "20260922", "report_nm": title,
+               "stock_code": "000010", "corp_name": "fixture", "pblntf_ty": "B"})
+    };
+    let other = json!({"rcept_no": "20260922000222", "rcept_dt": "20260922",
+                       "report_nm": "감사보고서", "stock_code": "000020", "pblntf_ty": "I"});
+    commit_events(
+        &lake,
+        "KR",
+        "dart_list_poll",
+        "DISCLOSURE_FILED",
+        &[
+            (
+                "dart_list_poll:20260922000111:r0",
+                Some(ids[CLEAN].as_str()),
+                filing("주요사항보고서(유상증자결정)"),
+                seen,
+                ingested,
+                0,
+                None,
+            ),
+            (
+                "dart_list_poll:20260922000111:r1",
+                Some(ids[CLEAN].as_str()),
+                filing("[정정]주요사항보고서(유상증자결정)"),
+                seen + 10 * MINUTE,
+                seen + 10 * MINUTE,
+                1,
+                Some("dart_list_poll:20260922000111:r0"),
+            ),
+            (
+                "dart_list_poll:20260922000222:r0",
+                Some(ids[WARNED].as_str()),
+                other,
+                seen,
+                ingested,
+                0,
+                None,
+            ),
+        ],
+    );
+    let inputs = lake.inputs(kst(SESSION, 11, 0));
+    let admitted = ingested + EVENT_ADMISSION_DELAY_NS;
+    assert!(inputs.polled_filings(CLEAN, admitted - 1).is_empty());
+    let first = inputs.polled_filings(CLEAN, admitted);
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].filing, "20260922000111");
+    assert_eq!(first[0].title, "주요사항보고서(유상증자결정)");
+    assert_eq!(first[0].date, date(SESSION));
+    assert_eq!(first[0].available_at_ns, admitted);
+    let later = inputs.polled_filings(CLEAN, seen + 10 * MINUTE + EVENT_ADMISSION_DELAY_NS);
+    assert_eq!(later.len(), 1, "one filing, its latest revision");
+    assert_eq!(later[0].title, "[정정]주요사항보고서(유상증자결정)");
+    assert!(inputs.polled_filings(UNLISTED, admitted).is_empty());
+}
+
+/// The macro schedule as knowable: before the ledger's rows are admitted the
+/// window cannot be told (`NOT_READY`); inside a scheduled release's window
+/// it is `ACTIVE`.
+#[test]
+fn the_macro_window_reads_the_schedule_known_at_the_instant() {
+    let lake = Lake::new();
+    let received = kst("2026-09-20", 7, 15);
+    let release = |kind: &str, country: &str, at: i64, id: &str| {
+        json!({"kind": kind, "country": country, "scheduled_at_utc_ns": at,
+               "ledger_event_id": id})
+    };
+    let cpi_at = kst(SESSION, 8, 0);
+    let rows: Vec<(String, serde_json::Value)> = vec![(
+        "macro:KR:CPI".into(),
+        release("CPI", "KR", cpi_at, "KR:MODS:CPI:2026-09-22"),
+    )];
+    let rows: Vec<EventFixture<'_>> = rows
+        .iter()
+        .map(|(id, payload)| {
+            (
+                id.as_str(),
+                None,
+                payload.clone(),
+                received,
+                received,
+                0,
+                None,
+            )
+        })
+        .collect();
+    commit_events(
+        &lake,
+        "GLOBAL",
+        "macro_releases",
+        "MACRO_RELEASE_SCHEDULED",
+        &rows,
+    );
+    let inputs = lake.inputs(kst(SESSION, 9, 0));
+    let before = inputs
+        .macro_window(MarketId::Kr, received + EVENT_ADMISSION_DELAY_NS - 1)
+        .expect("kernel");
+    assert!(matches!(before, MacroWindow::NotReady { .. }), "{before:?}");
+    let inside = inputs
+        .macro_window(MarketId::Kr, cpi_at + MINUTE)
+        .expect("kernel");
+    assert!(matches!(inside, MacroWindow::Active { .. }), "{inside:?}");
+}
+
+// ── the §2 universe gate ─────────────────────────────────────────────────────
+
+fn calendar() -> Arc<dyn MarketCalendar + Send + Sync> {
+    let (first, last) = (date("2026-06-01"), date("2026-12-31"));
+    let mut open = BTreeSet::new();
+    let mut day = first;
+    while day <= last {
+        if day.weekday().num_days_from_monday() < 5 {
+            open.insert(day);
+        }
+        day = day.succ_opt().expect("next");
+    }
+    Arc::new(TradingDaySet::kr(open, (first, last), "inputs-test-v1").expect("calendar"))
+}
+
+/// A completed `D1` bar of `instrument` on `day`, its traded value `turnover`.
+fn bar(instrument: &str, day: &str, turnover: Option<i64>) -> NormalizedFact {
+    let calendar = calendar();
+    let end = session_interval(Timeframe::D1, calendar.as_ref(), date(day))
+        .expect("calendar")
+        .expect("a session")
+        .end_ns;
+    let p = |raw: i64| Fixed::new(raw, 0).expect("price");
+    let mut values = BTreeMap::from([
+        ("open".into(), p(10_000)),
+        ("high".into(), p(10_100)),
+        ("low".into(), p(9_900)),
+        ("close".into(), p(10_000)),
+        ("volume".into(), p(1_000)),
+    ]);
+    if let Some(turnover) = turnover {
+        values.insert("turnover".into(), p(turnover));
+    }
+    NormalizedFact {
+        provider: ProviderId::new("KRX_DAILY").expect("provider"),
+        route: "kr-daily".into(),
+        instrument: instrument.into(),
+        market: MarketId::Kr,
+        occurred_at_ns: end,
+        available_at_ns: end,
+        ingested_at_ns: end + NS,
+        revision: 0,
+        quality: Quality::Healthy,
+        values,
+        codes: BTreeMap::new(),
+        flags: BTreeMap::new(),
+    }
+}
+
+/// The detection's session and the instruments the gate is asked about:
+/// `(ticker, cap, traded value)` — a narrow universe, so the floor is the
+/// fixed 50억 the reading states.
+const DETECTED: &str = "2026-09-21";
+const BIG: &str = "KRX:000100";
+const SMALL: &str = "KRX:000200";
+const THIN: &str = "KRX:000300";
+const NO_VALUE: &str = "KRX:000400";
+
+#[test]
+fn a_kr_discovery_must_belong_to_the_universe_or_says_why_not() {
+    let lake = Lake::new();
+    let tickers = [BIG, SMALL, THIN, NO_VALUE, WARNED, CLEAN];
+    let ids = kr_status::list_tickers(&lake.canonical, &tickers, kst("2025-01-02", 9, 0));
+    let observed = kst(DETECTED, 7, 40);
+    let mut rows: Vec<(&str, [Option<i64>; 5])> = Vec::new();
+    for ticker in [BIG, SMALL, THIN, NO_VALUE] {
+        rows.push((ids[ticker].as_str(), kr_status::CLEAR.map(Some)));
+    }
+    rows.push((ids[WARNED].as_str(), kr_status::INVEST_WARNING.map(Some)));
+    // CLEAN has no observation at all.
+    kr_status::observe(&lake.features, &rows, observed);
+    let inputs = lake.inputs(kst(DETECTED, 20, 0));
+
+    let calendar = calendar();
+    let mut store = BarStore::from_capabilities(&builtin())
+        .with_calendar(calendar.clone())
+        .expect("calendar");
+    let d1 = CapabilityId("OHLCV.D1".into());
+    let traded = [
+        (BIG, Some(6_000_000_000)),
+        (SMALL, Some(6_000_000_000)),
+        (THIN, Some(4_000_000_000)),
+        (NO_VALUE, None),
+        (WARNED, Some(6_000_000_000)),
+        (CLEAN, Some(6_000_000_000)),
+    ];
+    for (ticker, turnover) in traded {
+        let fact = bar(ticker, DETECTED, turnover);
+        let at = fact.ingested_at_ns;
+        store.admit(&d1, &fact, at).expect("admitted");
+    }
+    let cap = |ticker: &str| if ticker == SMALL { 5e10 } else { 2e11 };
+    let refs = ReferenceBook::from_rows(
+        tickers
+            .iter()
+            .map(|ticker| {
+                (
+                    MarketId::Kr,
+                    (*ticker).to_string(),
+                    ReferenceFact {
+                        source: ReferenceSource::KrxOpenapiDaily,
+                        as_of: date(DETECTED),
+                        revision: 0,
+                        knowable_ns: kst(DETECTED, 16, 0),
+                        sector: None,
+                        market_cap: Some(cap(ticker)),
+                    },
+                )
+            })
+            .collect(),
+    );
+    let universe: Vec<&str> = tickers.to_vec();
+    let gate_inputs = GateInputs {
+        bars: &store,
+        refs: &refs,
+        lake: &inputs,
+        calendar: calendar.as_ref(),
+        universe: &universe,
+    };
+    let mut gate = UniverseGate::default();
+    let at = kst(DETECTED, 19, 0);
+    let session = date(DETECTED);
+    let mut judge = |ticker: &str| gate.judge(&gate_inputs, ticker, session, at);
+
+    assert_eq!(judge(BIG), Ok(()));
+    let (code, detail) = judge(SMALL).expect_err("under 1,000억");
+    assert_eq!(code, "BELOW_MARKET_CAP", "{detail}");
+    let (code, detail) = judge(THIN).expect_err("under the floor");
+    assert_eq!(code, "BELOW_LIQUIDITY", "{detail}");
+    assert!(
+        detail.contains("fixed_fallback"),
+        "the floor read says what it is: {detail}"
+    );
+    let (code, detail) = judge(NO_VALUE).expect_err("no official traded value");
+    assert_eq!(code, "NOT_READY", "{detail}");
+    let (code, detail) = judge(WARNED).expect_err("designated");
+    assert_eq!(code, "DESIGNATED", "{detail}");
+    assert!(detail.starts_with("INVEST_WARNING"), "{detail}");
+    let (code, detail) = judge(CLEAN).expect_err("no designation observed");
+    assert_eq!(code, "NOT_READY", "{detail}");
+    // Before the cap is knowable the cap is unknown, never under the floor.
+    let (code, _) = gate
+        .judge(&gate_inputs, BIG, session, kst(DETECTED, 15, 59))
+        .expect_err("cap not yet knowable");
+    assert_eq!(code, "NOT_READY");
+}
+
+// ── the 300 s poll in A11 and §7-1 ⑤ ───────────────────────────────────────
+
+fn polled(
+    filing: &str,
+    title: &str,
+    day: &str,
+    admitted_ns: i64,
+) -> stock_strategy::disclosure::PolledFiling {
+    stock_strategy::disclosure::PolledFiling {
+        date: date(day),
+        filing: filing.into(),
+        title: title.into(),
+        available_at_ns: admitted_ns,
+    }
+}
+
+/// `STRATEGY.md` §7-1 ⑤ "폴 300초": a block filing the poll holds blocks new
+/// risk from its admission on, the same session, with no snapshot read at
+/// all; without one, no snapshot is unknown — the poll's silence proves
+/// nothing.
+#[test]
+fn a_polled_block_filing_blocks_new_risk_the_same_session() {
+    use stock_host::composition::disclosure::{self, DisclosureGate, POLL_SOURCE};
+    let calendar = calendar();
+    let admitted = kst(SESSION, 10, 8);
+    let filings = vec![polled(
+        "20260922000111",
+        "주요사항보고서(횡령ㆍ배임 혐의발생)",
+        SESSION,
+        admitted,
+    )];
+    let usable_then: Vec<_> = filings
+        .iter()
+        .filter(|filing| filing.available_at_ns <= admitted)
+        .cloned()
+        .collect();
+    match disclosure::entry_gate(
+        None,
+        &usable_then,
+        calendar.as_ref(),
+        MarketId::Kr,
+        CLEAN,
+        admitted,
+    ) {
+        DisclosureGate::Blocked { source, hit } => {
+            assert_eq!(source, POLL_SOURCE);
+            assert_eq!(hit.filing, "20260922000111");
+        }
+        other => panic!("{other:?}"),
+    }
+    match disclosure::entry_gate(None, &[], calendar.as_ref(), MarketId::Kr, CLEAN, admitted) {
+        DisclosureGate::Unknown { reason } => assert!(reason.contains("acc_inputs"), "{reason}"),
+        other => panic!("{other:?}"),
+    }
+    // Not usable before its admission: the kernel reads only filings
+    // available at the decision.
+    match disclosure::entry_gate(
+        None,
+        &filings,
+        calendar.as_ref(),
+        MarketId::Kr,
+        CLEAN,
+        admitted - 1,
+    ) {
+        DisclosureGate::Unknown { .. } => {}
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        disclosure::entry_gate(
+            None,
+            &filings,
+            calendar.as_ref(),
+            MarketId::Us,
+            "AAPL",
+            admitted
+        ),
+        DisclosureGate::NotApplicable
+    );
+}
+
+/// The exit fires on a polled exit filing dated on or after the entry date,
+/// from its admission, with no snapshot read; the memo reads again when a new
+/// filing arrives.
+#[test]
+fn a_polled_exit_filing_fires_the_exit_the_same_session() {
+    use stock_host::composition::disclosure::{ExitMemo, POLL_SOURCE};
+    let calendar = calendar();
+    let entered = Some(date(SESSION));
+    let mut memo = ExitMemo::default();
+    let at = kst(SESSION, 11, 0);
+    assert_eq!(
+        memo.exit_trigger(
+            "lot-1",
+            None,
+            &[],
+            calendar.as_ref(),
+            MarketId::Kr,
+            CLEAN,
+            entered,
+            at
+        ),
+        None,
+        "no filing, no snapshot: never fires"
+    );
+    let halt = polled("20260922000333", "주권매매거래정지", SESSION, at);
+    let (source, hit) = memo
+        .exit_trigger(
+            "lot-1",
+            None,
+            std::slice::from_ref(&halt),
+            calendar.as_ref(),
+            MarketId::Kr,
+            CLEAN,
+            entered,
+            at,
+        )
+        .expect("the halt exits");
+    assert_eq!(source, POLL_SOURCE);
+    assert_eq!(hit.filing, "20260922000333");
+    // Dated before the entry date: known at entry, not news.
+    let old = polled("20260921000444", "주권매매거래정지", "2026-09-21", at);
+    assert_eq!(
+        memo.exit_trigger(
+            "lot-2",
+            None,
+            &[old],
+            calendar.as_ref(),
+            MarketId::Kr,
+            CLEAN,
+            entered,
+            at
+        ),
+        None
+    );
+    assert_eq!(
+        memo.exit_trigger(
+            "lot-3",
+            None,
+            &[halt],
+            calendar.as_ref(),
+            MarketId::Us,
+            "AAPL",
+            entered,
+            at
+        ),
+        None,
+        "the rule is DART's: KR only"
+    );
+}

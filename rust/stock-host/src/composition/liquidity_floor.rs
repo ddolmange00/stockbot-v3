@@ -132,7 +132,7 @@ fn local_date(market: MarketId, at_ns: i64) -> NaiveDate {
 
 /// The market cap of `instrument` as of `session`, knowable at `cutoff_ns`
 /// (module doc, "The cross-section of a session").
-fn cap_as_of(
+pub fn cap_as_of(
     refs: &ReferenceBook,
     instrument: &str,
     session: NaiveDate,

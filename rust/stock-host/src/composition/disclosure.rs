@@ -15,6 +15,23 @@
 //! (DAT-11); a snapshot is admitted only `ADMISSION_DELAY_NS` after it was
 //! produced, which a replay of the same instants reproduces exactly.
 //!
+//! # The 300 s poll — the same session
+//!
+//! `STRATEGY.md` §7-1 ⑤ "폴 300초" and §9 "DART 공시 화이트리스트(… HOT 보유
+//! 300s)": the poll (`stockbot_io.jobs.poll_adverse_disclosures`, lake
+//! `events` `source=dart_list_poll`, read by `runner_inputs.rs`) records the
+//! instant this system first saw each of today's filings of the instruments
+//! it watches. Such a filing is usable from its admission instant — the same
+//! session — whatever its date (`stock_strategy::disclosure`
+//! `entry_gate_polled` / `exit_trigger_polled`): a block filing the poll holds
+//! blocks new risk, and an exit filing fires the exit, also when no snapshot
+//! is admissible. The poll watches a few instruments for one day, so it never
+//! completes the A11 window: its silence proves nothing, and the date feed's
+//! coverage still decides "clear". The entry instant of a lot is not kept, so
+//! a polled filing counts for its exit when it is dated on or after the
+//! entry's date — protection errs toward leaving. A hit the poll holds names
+//! its source `dart_list_poll`.
+//!
 //! # Markets
 //!
 //! The rule is a DART title rule: it applies to KR. `STRATEGY.md` §9 gives
@@ -36,8 +53,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::NaiveDate;
 use stock_data::calendar::{MarketCalendar, local_datetime, market_tz};
 use stock_domain::market::MarketId;
-use stock_strategy::accumulate::DecisionDay;
-use stock_strategy::disclosure::{self, EntryGate, ExitTrigger, Hit};
+use stock_strategy::accumulate::thesis::Disclosure;
+use stock_strategy::accumulate::{DecisionDay, Feed, Input};
+use stock_strategy::disclosure::{self, EntryGate, ExitTrigger, Hit, PolledFiling};
 
 use super::acc_inputs::AccInputBook;
 use super::derive_acc::walk;
@@ -86,9 +104,36 @@ fn decision_day(
     })
 }
 
-/// A11 for new risk on `instrument` at `at_ns` (module doc).
+/// The source named for a hit: the poll when it holds the filing, else the
+/// snapshot read.
+fn source_of(hit: &Hit, polled: &[PolledFiling], snapshot: Option<&str>) -> String {
+    if polled.iter().any(|filing| filing.filing == hit.filing) {
+        POLL_SOURCE.to_owned()
+    } else {
+        snapshot.unwrap_or(POLL_SOURCE).to_owned()
+    }
+}
+
+/// The source a polled hit names (module doc, "The 300 s poll").
+pub const POLL_SOURCE: &str = "dart_list_poll";
+
+/// Why no snapshot is read at `at_ns`.
+fn no_snapshot(book: Option<&AccInputBook>, market: MarketId, at_ns: i64) -> String {
+    if book.and_then(AccInputBook::dir).is_none() {
+        "no acc_inputs.v1 directory is named — the disclosure list is not read".to_owned()
+    } else {
+        format!(
+            "no {} acc_inputs.v1 snapshot is admissible at {at_ns}",
+            market.code()
+        )
+    }
+}
+
+/// A11 for new risk on `instrument` at `at_ns` (module doc): the admissible
+/// snapshot's date feed and the poll's filings of the instrument usable then.
 pub fn entry_gate(
     book: Option<&AccInputBook>,
+    polled: &[PolledFiling],
     calendar: &dyn MarketCalendar,
     market: MarketId,
     instrument: &str,
@@ -97,52 +142,65 @@ pub fn entry_gate(
     if !applies(market) {
         return DisclosureGate::NotApplicable;
     }
-    let Some(snapshot) = book.and_then(|book| book.admissible(market, at_ns)) else {
-        let reason = if book.and_then(AccInputBook::dir).is_none() {
-            "no acc_inputs.v1 directory is named — the disclosure list is not read".to_owned()
-        } else {
-            format!(
-                "no {} acc_inputs.v1 snapshot is admissible at {at_ns}",
-                market.code()
-            )
-        };
-        return DisclosureGate::Unknown { reason };
-    };
     let Some(day) = decision_day(calendar, market, at_ns) else {
         return DisclosureGate::Unknown {
             reason: format!("the calendar cannot place the session before {at_ns}"),
         };
     };
-    let source = snapshot.id.clone();
-    match disclosure::entry_gate(&snapshot.inputs(instrument).disclosures, day) {
-        EntryGate::Clear => DisclosureGate::Clear { source },
-        EntryGate::Blocked(hit) => DisclosureGate::Blocked { source, hit },
+    let snapshot = book.and_then(|book| book.admissible(market, at_ns));
+    let missing: Input<Feed<Disclosure>>;
+    let feed = match snapshot {
+        Some(snapshot) => &snapshot.inputs(instrument).disclosures,
+        None => {
+            missing = Input::Missing(no_snapshot(book, market, at_ns));
+            &missing
+        }
+    };
+    let source = snapshot.map(|snapshot| snapshot.id.as_str());
+    match disclosure::entry_gate_polled(feed, polled, day, at_ns) {
+        EntryGate::Clear => DisclosureGate::Clear {
+            source: source.unwrap_or(POLL_SOURCE).to_owned(),
+        },
+        EntryGate::Blocked(hit) => DisclosureGate::Blocked {
+            source: source_of(&hit, polled, source),
+            hit,
+        },
         EntryGate::Unknown(why) => DisclosureGate::Unknown {
-            reason: format!("{source}: {why}"),
+            reason: match source {
+                Some(source) => format!("{source}: {why}"),
+                None => why,
+            },
         },
     }
 }
 
-/// The §7-1 ⑤ verdicts of the open lots, each kept with the snapshot and the
-/// decision date it was read on. A verdict is a function of the snapshot,
-/// the date, the instrument and the lot's entry date, so the runner's every
-/// tick reads it again only when the admissible snapshot or the date moves —
-/// a cache of derived values, never state a restart needs.
+/// What one lot's §7-1 ⑤ verdict was read on: the admissible snapshot (none
+/// read), the decision date and the polled filings usable then.
+type ExitKey = (Option<String>, NaiveDate, usize);
+
+/// The §7-1 ⑤ verdicts of the open lots, each kept with what it was read on
+/// ([`ExitKey`]). A verdict is a function of the snapshot, the date, the
+/// polled filings, the instrument and the lot's entry date, so the runner's
+/// every tick reads it again only when one of them moves — a cache of
+/// derived values, never state a restart needs.
 #[derive(Clone, Debug, Default)]
 pub struct ExitMemo {
-    lots: BTreeMap<String, (String, NaiveDate, Option<Hit>)>,
+    lots: BTreeMap<String, (ExitKey, Option<(String, Hit)>)>,
 }
 
 impl ExitMemo {
     /// §7-1 ⑤ for lot `position_id` of `instrument`, entered on `entered`:
-    /// the snapshot read and the filing to leave on, or `None` — no adverse
+    /// the source read and the filing to leave on, or `None` — no adverse
     /// filing since the entry, a market without the rule, or input that
-    /// cannot decide (never fires).
+    /// cannot decide (never fires). `polled` = the poll's filings of the
+    /// instrument usable at `at_ns` (module doc, "The 300 s poll"): one of
+    /// them fires with no snapshot admissible.
     #[allow(clippy::too_many_arguments)]
     pub fn exit_trigger(
         &mut self,
         position_id: &str,
         book: Option<&AccInputBook>,
+        polled: &[PolledFiling],
         calendar: &dyn MarketCalendar,
         market: MarketId,
         instrument: &str,
@@ -152,27 +210,34 @@ impl ExitMemo {
         if !applies(market) {
             return None;
         }
-        let snapshot = book?.admissible(market, at_ns)?;
         let day = decision_day(calendar, market, at_ns)?;
-        if let Some((source, date, hit)) = self.lots.get(position_id)
-            && *source == snapshot.id
-            && *date == day.date
+        let snapshot = book.and_then(|book| book.admissible(market, at_ns));
+        let key: ExitKey = (
+            snapshot.map(|snapshot| snapshot.id.clone()),
+            day.date,
+            polled.len(),
+        );
+        if let Some((held, verdict)) = self.lots.get(position_id)
+            && *held == key
         {
-            return hit.clone().map(|hit| (source.clone(), hit));
+            return verdict.clone();
         }
-        let hit = match disclosure::exit_trigger(
-            &snapshot.inputs(instrument).disclosures,
-            day,
-            entered,
-        ) {
-            ExitTrigger::Exit(hit) => Some(hit),
+        let missing: Input<Feed<Disclosure>>;
+        let feed = match snapshot {
+            Some(snapshot) => &snapshot.inputs(instrument).disclosures,
+            None => {
+                missing = Input::Missing(no_snapshot(book, market, at_ns));
+                &missing
+            }
+        };
+        let verdict = match disclosure::exit_trigger_polled(feed, polled, day, entered, None, at_ns)
+        {
+            ExitTrigger::Exit(hit) => Some((source_of(&hit, polled, key.0.as_deref()), hit)),
             ExitTrigger::None | ExitTrigger::Unknown(_) => None,
         };
-        self.lots.insert(
-            position_id.to_owned(),
-            (snapshot.id.clone(), day.date, hit.clone()),
-        );
-        hit.map(|hit| (snapshot.id.clone(), hit))
+        self.lots
+            .insert(position_id.to_owned(), (key, verdict.clone()));
+        verdict
     }
 
     /// Forgets every lot not in `open`.

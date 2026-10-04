@@ -313,12 +313,14 @@ use std::path::{Path, PathBuf};
 use chrono::{Datelike, Days, Months, NaiveDate};
 use serde::{Deserialize, Serialize};
 use stock_data::calendar::{MarketCalendar, SessionState, local_datetime, market_tz};
+use stock_data::macro_window::MacroWindow;
 use stock_data::resample::{SessionPolicy, session_interval};
 use stock_data::structure::build_structures_below;
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::candidate::{CandidateId, CandidateTerminalReason};
 use stock_domain::entry::EntryState;
 use stock_domain::exec_mode::ExecutionMode;
+use stock_domain::family::Family;
 use stock_domain::instrument::InstrumentId;
 use stock_domain::lake::{LAKE_CANONICAL, bars_partition};
 use stock_domain::market::MarketId;
@@ -372,14 +374,17 @@ use super::manage::{
     in_close_confirm_span,
 };
 use super::plan::{
-    CandidateDirective, InstrumentFacts, PlanAccount, PlanBatch, PlanInput, PlanMarket, PlanPolicy,
-    SizingContext, SkippedDraft, StarterDraft, StarterInput, Statistic, UNCLASSIFIED_SECTOR,
-    account_suffix, chase_archetype, entry_intent_id, plan, plan_starters, plans_starter,
-    starter_draft,
+    CandidateDirective, DesignationGate, InstrumentFacts, MacroDial, PlanAccount, PlanBatch,
+    PlanInput, PlanMarket, PlanPolicy, SUPPORTS_NO_KEY_LEVELS, SUPPORTS_NONE_BELOW,
+    SUPPORTS_UNREADABLE, SizingContext, SkippedDraft, StarterDraft, StarterInput, Statistic,
+    UNCLASSIFIED_SECTOR, account_suffix, chase_archetype, entry_intent_id, plan, plan_starters,
+    plans_starter, starter_draft,
 };
+use super::runner_inputs::{DesignationReading, LakeInputs};
 use super::scan::{
     EntryIntentDraft, FamilyFact, ScanOutput, ScanRuntime, ScanSnapshot, fact_event_id,
 };
+use super::universe_gate::{GateInputs, UniverseExclusion, UniverseGate, completed_session};
 use super::valuation::{
     ForwardBar, ForwardLabel, MarkBook, OUTCOME_BATCH, OUTCOME_GENERATOR_VERSION,
     OUTCOME_WINDOW_NS, Observation, ValuationSnapshot, account_row, choose_mark, instrument_row,
@@ -395,6 +400,7 @@ use crate::execution::{
     TickCommit, TickReceipt,
 };
 use crate::service::{Clock, HostError, HostService, ReadinessSource, Result, Time};
+use stock_strategy::disclosure::PolledFiling;
 
 /// Rule id of every record the runner journals.
 pub const JOURNAL_RULE: &str = "stock-host.runner_journal.v1";
@@ -656,6 +662,14 @@ pub struct Derivations {
     /// every daily probe; `None` reads nothing — those axes stay undecided and
     /// the KR RS / factor maps unbuilt (`derive_grade.rs`).
     pub analysis_lake: Option<PathBuf>,
+    /// The features lake root (`data/lake/features`) whose instrument-scope
+    /// sets the runner reads (`runner_inputs.rs`, `plan/DAT.md` DAT-24):
+    /// `kr_status` — the KR designation the §5-1 A16 gate and the §2 universe
+    /// gate read — and the §3-3 screeners' input tags. Read at boot and again
+    /// at every daily probe; `None` reads nothing — every KR designation is
+    /// unknown (KR new risk refused `DESIGNATION_UNKNOWN`, KR discoveries
+    /// left out `NOT_READY`) and the input tags stay undecided.
+    pub features_lake: Option<PathBuf>,
 }
 
 /// What a Shadow trial states that the runtime cannot prove: the deployment's
@@ -1182,6 +1196,9 @@ pub struct TickReport {
     /// the `SESSION.ACTIVITY` turnover floor of a session and its lineage) —
     /// one per session, the fixed fallback's reason included.
     pub liquidity_floors: Vec<KrFloorReading>,
+    /// The KR discoveries the §2 universe gate left out this tick
+    /// (`universe_gate.rs`), each with why.
+    pub universe_excluded: Vec<UniverseExclusion>,
 }
 
 /// One thing a paper account's planning left undone ([`TickReport::paper_notes`]).
@@ -1237,6 +1254,7 @@ impl TickReport {
             paper_not_ready: BTreeMap::new(),
             paper_notes: Vec::new(),
             liquidity_floors: Vec::new(),
+            universe_excluded: Vec::new(),
         }
     }
 
@@ -1769,9 +1787,72 @@ pub struct Runner {
     /// starter reads it, the display valuation restates it. A cache of the bar
     /// store and the rows at the instant asked.
     grades: GradeBook,
+    /// The DAT-24 lake inputs (`runner_inputs.rs`): the KR designation the
+    /// A16 and universe gates read, refreshed at every daily probe.
+    lake_inputs: LakeInputs,
+    /// The §2 universe gate's floors (`universe_gate.rs`), a cache.
+    universe_gate: UniverseGate,
 }
 
 // ── helpers ──────────────────────────────────────────────────────────────────
+
+/// The planner's A16 reading of a `kr_status` reading (`plan.rs`
+/// [`DesignationGate`]).
+fn designation_of(reading: DesignationReading) -> DesignationGate {
+    use stock_data::kr_status::Designation;
+    match reading {
+        DesignationReading::Decided {
+            designation,
+            observed_ns,
+        } => match designation {
+            Designation::Clear { .. } => DesignationGate::Clear { observed_ns },
+            Designation::Blocked { blocks, .. } => DesignationGate::Blocked {
+                blocks: blocks.iter().map(|block| block.code()).collect(),
+                observed_ns,
+            },
+            Designation::Unknown {
+                missing,
+                unknown_codes,
+            } => DesignationGate::Unknown {
+                reason: format!(
+                    "the kr_status observation at {observed_ns} cannot decide: missing \
+                     {missing:?}, outside the table {unknown_codes:?}"
+                ),
+                observed: true,
+            },
+        },
+        DesignationReading::Unknown(reason) => DesignationGate::Unknown {
+            reason,
+            observed: false,
+        },
+    }
+}
+
+/// The deployment's universe of `market`: every instrument its daily feeds
+/// read — known from boot, before any view of them — and every one a view
+/// attributed to it, benchmarks left out, each once.
+fn universe_of<'a>(
+    sources: &'a BTreeMap<String, Slot>,
+    markets: &'a BTreeMap<String, MarketId>,
+    derivation: Option<&Derivation>,
+    market: MarketId,
+) -> Vec<&'a str> {
+    sources
+        .values()
+        .filter_map(|slot| slot.daily.as_ref())
+        .filter(|daily| daily.feed.market == market)
+        .flat_map(|daily| daily.feed.instruments.iter().map(String::as_str))
+        .chain(
+            markets
+                .iter()
+                .filter(|(_, of)| **of == market)
+                .map(|(id, _)| id.as_str()),
+        )
+        .filter(|id| !derivation.is_some_and(|derivation| derivation.is_benchmark(id)))
+        .collect::<BTreeSet<&str>>()
+        .into_iter()
+        .collect()
+}
 
 /// Common truth's time: the wall instant on both axes (module doc, "The
 /// journal").
@@ -2724,6 +2805,15 @@ impl Runner {
             let _reported_by_the_first_probe = basis.refresh(&markets, now.unix_ns);
             grades = grades.with_price_basis(basis);
         }
+        // The DAT-24 inputs (`runner_inputs.rs`): read before the journal
+        // replay — every recorded instant reads the rows knowable then; a lake
+        // that cannot be read is no row (unknown), reported by the first
+        // probe (`LAKE_INPUTS_NOT_READ`).
+        let mut lake_inputs = LakeInputs::from_lake(
+            config.lake_root.clone(),
+            config.derivations.features_lake.clone(),
+        );
+        let _reported_by_the_first_probe = lake_inputs.refresh(&markets, now.unix_ns);
         let mut runner = Runner {
             accounts,
             release_identity: config.release_identity,
@@ -2783,6 +2873,8 @@ impl Runner {
             marks: MarkBook::default(),
             declared_markets: BTreeMap::new(),
             grades,
+            lake_inputs,
+            universe_gate: UniverseGate::default(),
         };
         trace("restore");
         runner.warm_daily(earlier, &daily_generations, window)?;
@@ -4079,6 +4171,9 @@ impl Runner {
         if let Err(error) = self.grades.price_basis_mut().refresh(&markets, now.unix_ns) {
             report.refuse("price_basis", "PRICE_BASIS_NOT_READ", error);
         }
+        if let Err(error) = self.lake_inputs.refresh(&markets, now.unix_ns) {
+            report.refuse("lake_inputs", "LAKE_INPUTS_NOT_READ", error);
+        }
         let Some(root) = self.lake_root.clone() else {
             return;
         };
@@ -4205,10 +4300,10 @@ impl Runner {
         }
         let calendar = self.composition.boot.calendar(MarketId::Kr);
         let session = local_datetime(at_ns, market_tz(MarketId::Kr)).date_naive();
-        let Some(derivation) = self.derivation.as_mut() else {
-            return;
-        };
-        if derivation.has_session_floor(MarketId::Kr, session)
+        if self
+            .derivation
+            .as_ref()
+            .is_none_or(|derivation| derivation.has_session_floor(MarketId::Kr, session))
             || calendar.is_open_day(session) != Some(true)
         {
             return;
@@ -4226,22 +4321,12 @@ impl Runner {
             ));
             return;
         };
-        let universe: Vec<&str> = self
-            .sources
-            .values()
-            .filter_map(|slot| slot.daily.as_ref())
-            .filter(|daily| daily.feed.market == MarketId::Kr)
-            .flat_map(|daily| daily.feed.instruments.iter().map(String::as_str))
-            .chain(
-                self.markets
-                    .iter()
-                    .filter(|(_, market)| **market == MarketId::Kr)
-                    .map(|(id, _)| id.as_str()),
-            )
-            .filter(|id| !derivation.is_benchmark(id))
-            .collect::<BTreeSet<&str>>()
-            .into_iter()
-            .collect();
+        let universe = universe_of(
+            &self.sources,
+            &self.markets,
+            self.derivation.as_ref(),
+            MarketId::Kr,
+        );
         let reading = liquidity_floor::kr_floor(
             &self.bars,
             self.grades.references(),
@@ -4250,6 +4335,9 @@ impl Runner {
             latest,
             cutoff,
         );
+        let Some(derivation) = self.derivation.as_mut() else {
+            return;
+        };
         if let Err(error) = derivation.set_session_floor(
             MarketId::Kr,
             session,
@@ -4715,6 +4803,85 @@ impl Runner {
     /// volatility — the legacy KOSPI feed the entry sized on
     /// (`forecast_inputs.rs`); the US has no defined regime index, so none —
     /// and the instrument's daily RSI(14) of the legacy indicator feed.
+    /// The planner's facts of `instrument` at `now_ns` from its last view
+    /// (`plan.rs` [`InstrumentFacts`]) — one constructor for the entries and
+    /// the starters, `scale` the scenario's price scale.
+    fn instrument_facts(
+        &mut self,
+        view: &TruthView,
+        instrument: &str,
+        scale: u8,
+        family: Option<Family>,
+        now_ns: i64,
+    ) -> Result<InstrumentFacts> {
+        let market = view.market;
+        Ok(InstrumentFacts {
+            market,
+            session: view.session,
+            last_market_event_ns: self.market_events.get(instrument).copied(),
+            quote: self.quotes.quote(market, instrument, now_ns)?,
+            vi: self.quotes.vi(market, instrument, now_ns),
+            adv_turnover: self.adv_turnover(market, instrument, scale, now_ns),
+            sector: self.sector_of(market, instrument, now_ns),
+            family,
+            hidden_gem_grade: decided_grade(view),
+            disclosure: disclosure::entry_gate(
+                self.derivation.as_ref().map(Derivation::acc_inputs),
+                &self.polled_of(market, instrument, now_ns),
+                self.composition.boot.calendar(market),
+                market,
+                instrument,
+                now_ns,
+            ),
+            designation: self.designation_gate(market, instrument, now_ns),
+            sizing: self.sizing_context(market, instrument, scale, now_ns),
+            macro_window: self.macro_dial(market, now_ns),
+        })
+    }
+
+    /// The concentration bucket of `instrument` at `now_ns`: its sector in
+    /// the membership snapshot the §3-3 grade's sector axis reads
+    /// (`derive_grade.rs` "The sector cross-section": KR the KIS sector
+    /// master, US the NASDAQ screener) — `None` (`UNCLASSIFIED`) only when
+    /// the snapshot does not classify it or none is knowable.
+    fn sector_of(&self, market: MarketId, instrument: &str, now_ns: i64) -> Option<SectorId> {
+        super::derive_grade::sector_of(self.grades.references(), market, instrument, now_ns)
+            .and_then(|sector| SectorId::new(sector).ok())
+    }
+
+    /// The poll's filings of `instrument` usable at `now_ns`
+    /// (`disclosure.rs`, "The 300 s poll"): KR only — the rule is DART's.
+    fn polled_of(&self, market: MarketId, instrument: &str, now_ns: i64) -> Vec<PolledFiling> {
+        if disclosure::applies(market) {
+            self.lake_inputs.polled_filings(instrument, now_ns)
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// `STRATEGY.md` §9: the macro event window of `market` at `now_ns`
+    /// (`runner_inputs.rs`, the schedule known then); a schedule that cannot
+    /// be read is not ready, never inactive.
+    fn macro_dial(&self, market: MarketId, now_ns: i64) -> MacroDial {
+        match self.lake_inputs.macro_window(market, now_ns) {
+            Ok(MacroWindow::Active { .. }) => MacroDial::Active,
+            Ok(MacroWindow::Inactive) => MacroDial::Inactive,
+            Ok(MacroWindow::NotReady { .. }) | Err(_) => MacroDial::NotReady,
+        }
+    }
+
+    /// `STRATEGY.md` §2 종목 상태 · §5-1 A16 for new risk on `instrument` at
+    /// `now_ns`: its `kr_status` observation of the decision's date
+    /// (`runner_inputs.rs` — the pre-open run, or a later intraday one); the
+    /// US has no designation source and is not judged.
+    fn designation_gate(&self, market: MarketId, instrument: &str, now_ns: i64) -> DesignationGate {
+        if market != MarketId::Kr {
+            return DesignationGate::NotApplicable;
+        }
+        let today = local_datetime(now_ns, market_tz(market)).date_naive();
+        designation_of(self.lake_inputs.designation(instrument, now_ns, today))
+    }
+
     fn sizing_context(
         &self,
         market: MarketId,
@@ -4989,10 +5156,79 @@ impl Runner {
             None => Injected::default(),
         };
         match self.inputs.on_views(views, &self.bars, &self.scan, at) {
-            Ok(fresh) => injected.extend(fresh),
+            Ok(mut fresh) => {
+                self.gate_kr_discoveries(&mut fresh, at, report);
+                injected.extend(fresh);
+            }
             Err(error) => report.refuse("decision_inputs", "PRODUCER_REFUSED", &error),
         }
         Ok(injected)
+    }
+
+    /// `STRATEGY.md` §2: each KR discovery the producers signal now is kept
+    /// only for an instrument of the KR universe at the decision instant
+    /// (`universe_gate.rs`: market cap, the recalibrated liquidity floor, no
+    /// HARD designation); one left out is reported with why
+    /// ([`TickReport::universe_excluded`]) and never becomes a candidate.
+    fn gate_kr_discoveries(&mut self, fresh: &mut Injected, at: Pit4, report: &mut TickReport) {
+        let kr = |markets: &BTreeMap<String, MarketId>, signal: &DiscoverySignal| {
+            markets.get(signal.instrument_id().as_str()) == Some(&MarketId::Kr)
+        };
+        if !fresh
+            .signals
+            .iter()
+            .any(|(signal, _)| kr(&self.markets, signal))
+        {
+            return;
+        }
+        let at_ns = at.decision_at_ns();
+        let universe = universe_of(
+            &self.sources,
+            &self.markets,
+            self.derivation.as_ref(),
+            MarketId::Kr,
+        );
+        let inputs = GateInputs {
+            bars: &self.bars,
+            refs: self.grades.references(),
+            lake: &self.lake_inputs,
+            calendar: self.composition.boot.calendar(MarketId::Kr),
+            universe: &universe,
+        };
+        let mut kept = Vec::with_capacity(fresh.signals.len());
+        for (signal, strategy) in std::mem::take(&mut fresh.signals) {
+            if !kr(&self.markets, &signal) {
+                kept.push((signal, strategy));
+                continue;
+            }
+            let instrument = signal.instrument_id().as_str().to_owned();
+            let Some(session) = completed_session(inputs.calendar, signal.at().occurred_at_ns())
+            else {
+                report.universe_excluded.push(UniverseExclusion {
+                    instrument,
+                    strategy,
+                    session: local_datetime(signal.at().occurred_at_ns(), market_tz(MarketId::Kr))
+                        .date_naive(),
+                    code: "NOT_READY",
+                    detail: "the calendar cannot place the detection's session".to_owned(),
+                });
+                continue;
+            };
+            match self
+                .universe_gate
+                .judge(&inputs, &instrument, session, at_ns)
+            {
+                Ok(()) => kept.push((signal, strategy)),
+                Err((code, detail)) => report.universe_excluded.push(UniverseExclusion {
+                    instrument,
+                    strategy,
+                    session,
+                    code,
+                    detail,
+                }),
+            }
+        }
+        fresh.signals = kept;
     }
 
     /// Applies the decision inputs to the scan: signals, Families, scenarios,
@@ -5230,44 +5466,17 @@ impl Runner {
                 let Some(view) = last.get(instrument) else {
                     continue;
                 };
-                let quote = self.quotes.quote(market, instrument, now_ns)?;
-                let vi = self.quotes.vi(market, instrument, now_ns);
-                facts.instruments.insert(
-                    instrument.to_owned(),
-                    InstrumentFacts {
-                        market: view.market,
-                        session: view.session,
-                        last_market_event_ns: self.market_events.get(instrument).copied(),
-                        quote,
-                        vi,
-                        adv_turnover: self.adv_turnover(
-                            view.market,
-                            instrument,
-                            draft.scenario.coordinates().entry().scale(),
-                            now_ns,
-                        ),
-                        sector: None,
-                        family: self
-                            .families
-                            .get(instrument)
-                            .filter(|fact| fact.at.decision_at_ns() <= now_ns)
-                            .map(|fact| fact.family),
-                        hidden_gem_grade: decided_grade(view),
-                        disclosure: disclosure::entry_gate(
-                            self.derivation.as_ref().map(Derivation::acc_inputs),
-                            self.composition.boot.calendar(view.market),
-                            view.market,
-                            instrument,
-                            now_ns,
-                        ),
-                        sizing: self.sizing_context(
-                            view.market,
-                            instrument,
-                            draft.scenario.coordinates().entry().scale(),
-                            now_ns,
-                        ),
-                    },
-                );
+                let family = self
+                    .families
+                    .get(instrument)
+                    .filter(|fact| fact.at.decision_at_ns() <= now_ns)
+                    .map(|fact| fact.family);
+                let scale = draft.scenario.coordinates().entry().scale();
+                let instrument_facts =
+                    self.instrument_facts(view, instrument, scale, family, now_ns)?;
+                facts
+                    .instruments
+                    .insert(instrument.to_owned(), instrument_facts);
             }
             let candidates = match entries.triggered {
                 Some(triggered) if !shadow => triggered,
@@ -5739,8 +5948,9 @@ impl Runner {
 
     /// The daily screen of `instrument` in `market` at `now_ns`
     /// (`derive_grade.rs`): the cross-section's universe is the instruments the
-    /// views attributed to the market, benchmarks left out. `None` without a
-    /// knowable completed daily bar.
+    /// views attributed to the market, benchmarks left out; with the DAT-24
+    /// input tags the screeners gate on (`ScreenFacts::inputs`). `None`
+    /// without a knowable completed daily bar.
     fn screen_of(
         &mut self,
         instrument: &str,
@@ -5759,8 +5969,17 @@ impl Runner {
                 .collect()
         };
         let benchmark = derivation.and_then(|d| d.benchmark_of(market));
-        self.grades
-            .screen(&self.bars, instrument, market, &universe, benchmark, now_ns)
+        let mut screen = self
+            .grades
+            .screen(&self.bars, instrument, market, &universe, benchmark, now_ns)?;
+        // `plan/DAT.md` DAT-24: the screeners' input tags as knowable at the
+        // instant, made on or after the screen's as-of session
+        // (`runner_inputs.rs`) — undecided with why otherwise.
+        let as_of = local_datetime(screen.as_of_bar_ns, market_tz(market)).date_naive();
+        screen.inputs = self
+            .lake_inputs
+            .screen_inputs(market, instrument, now_ns, as_of);
+        Some(screen)
     }
 
     /// The starters of one account (`plan::plan_starters`) over the candidates
@@ -5906,15 +6125,26 @@ impl Runner {
             {
                 read.push(id);
             }
-            let supports = self
+            // The ladder's supports, and why there are none when there are
+            // none (`plan.rs` "starters": stamped with the plan's shape).
+            let (supports, supports_absent) = match self
                 .derivation
                 .as_ref()
                 .and_then(|derivation| derivation.key_levels(instrument))
-                .and_then(|(_, levels)| build_structures_below(levels, Some(price), None).ok())
-                .unwrap_or_default()
-                .into_iter()
-                .map(|level| i128::from(level.raw()))
-                .collect();
+            {
+                None => (Vec::new(), Some(SUPPORTS_NO_KEY_LEVELS)),
+                Some((_, levels)) => match build_structures_below(levels, Some(price), None) {
+                    Err(_) => (Vec::new(), Some(SUPPORTS_UNREADABLE)),
+                    Ok(levels) if levels.is_empty() => (Vec::new(), Some(SUPPORTS_NONE_BELOW)),
+                    Ok(levels) => (
+                        levels
+                            .into_iter()
+                            .map(|level| i128::from(level.raw()))
+                            .collect(),
+                        None,
+                    ),
+                },
+            };
             let mut seq = self.seq;
             let draft = match starter_draft(
                 &candidate,
@@ -5932,44 +6162,17 @@ impl Runner {
                 }
             };
             self.seq = seq;
-            let quote = self.quotes.quote(market, instrument, now_ns)?;
-            let vi = self.quotes.vi(market, instrument, now_ns);
-            facts.instruments.insert(
-                instrument.to_owned(),
-                InstrumentFacts {
-                    market: view.market,
-                    session: view.session,
-                    last_market_event_ns: self.market_events.get(instrument).copied(),
-                    quote,
-                    vi,
-                    adv_turnover: self.adv_turnover(
-                        view.market,
-                        instrument,
-                        scenario.coordinates().entry().scale(),
-                        now_ns,
-                    ),
-                    sector: None,
-                    family,
-                    hidden_gem_grade: decided_grade(view),
-                    disclosure: disclosure::entry_gate(
-                        self.derivation.as_ref().map(Derivation::acc_inputs),
-                        self.composition.boot.calendar(view.market),
-                        view.market,
-                        instrument,
-                        now_ns,
-                    ),
-                    sizing: self.sizing_context(
-                        view.market,
-                        instrument,
-                        scenario.coordinates().entry().scale(),
-                        now_ns,
-                    ),
-                },
-            );
+            let scale = scenario.coordinates().entry().scale();
+            let instrument_facts =
+                self.instrument_facts(view, instrument, scale, family, now_ns)?;
+            facts
+                .instruments
+                .insert(instrument.to_owned(), instrument_facts);
             starters.push(StarterDraft {
                 draft,
                 price,
                 supports_below: supports,
+                supports_absent,
                 atr: atr.map(|atr| i128::from(atr.raw())),
                 grade,
                 source_eligible,
@@ -6132,9 +6335,16 @@ impl Runner {
             }
             open.insert(lot.position_id().to_owned());
             let market = lot.account().market();
+            let instrument = lot.state().instrument_id().as_str();
+            let polled = if disclosure::applies(market) {
+                self.lake_inputs.polled_filings(instrument, now_ns)
+            } else {
+                Vec::new()
+            };
             let Some((source, hit)) = self.disclosure_exits.exit_trigger(
                 lot.position_id(),
                 book,
+                &polled,
                 self.composition.boot.calendar(market),
                 market,
                 lot.state().instrument_id().as_str(),
@@ -6534,10 +6744,11 @@ impl Runner {
             let acc_inputs = self.derivation.as_ref().map(Derivation::acc_inputs);
             for instrument in held {
                 let quote = self.quotes.quote(market, &instrument, now_ns)?;
-                // A planned add is new risk: the A11 gate the planner holds a
-                // new entry to holds it too (`plan.rs` gate 3).
+                // A planned add is new risk: the A11 and A16 gates the planner
+                // holds a new entry to hold it too (`plan.rs` gate 3).
                 match disclosure::entry_gate(
                     acc_inputs,
+                    &self.polled_of(market, &instrument, now_ns),
                     self.composition.boot.calendar(market),
                     market,
                     &instrument,
@@ -6555,6 +6766,27 @@ impl Runner {
                             instrument.clone(),
                             format!("DISCLOSURE_UNKNOWN: {reason} (A11)"),
                         );
+                    }
+                }
+                if !add_blocks.contains_key(&instrument) {
+                    match self.designation_gate(market, &instrument, now_ns) {
+                        DesignationGate::NotApplicable | DesignationGate::Clear { .. } => {}
+                        DesignationGate::Blocked { blocks, .. } => {
+                            add_blocks.insert(
+                                instrument.clone(),
+                                format!("DESIGNATION_BLOCK: {} (A16)", blocks.join(",")),
+                            );
+                        }
+                        // A replay with no observation at all: as the planner.
+                        DesignationGate::Unknown {
+                            observed: false, ..
+                        } if read.mode == ExecutionMode::Replay => {}
+                        DesignationGate::Unknown { reason, .. } => {
+                            add_blocks.insert(
+                                instrument.clone(),
+                                format!("DESIGNATION_UNKNOWN: {reason} (A16)"),
+                            );
+                        }
                     }
                 }
                 instruments.insert(

@@ -29,6 +29,9 @@
 #[path = "support/world.rs"]
 mod world;
 
+#[path = "support/kr_status.rs"]
+mod kr_status;
+
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -368,7 +371,7 @@ fn daily_row(session: NaiveDate, close: i64, revision: u32, received: i64) -> Ba
         close,
         price_scale: 0,
         volume: DAILY_VOLUME,
-        turnover: None,
+        turnover: Some(close * DAILY_VOLUME),
         pit_available_at_ns: received,
         quality: "HEALTHY".to_string(),
         source_id: "krx_openapi".to_string(),
@@ -796,6 +799,15 @@ fn trial() -> TrialProvenance {
 /// derived from the prints, the history backfill, the injected lines, the
 /// book.
 fn config(lake: &Path, until: &Rc<RefCell<Vec<i64>>>) -> RunnerConfig {
+    // What the §2 universe gate and the A16 gate read for both instruments
+    // (`tests/support/kr_status.rs`): the board caps, the symbol master and a
+    // clear designation observed the morning of the day and of the day before.
+    let (analysis, features) = kr_status::kr_universe(
+        lake,
+        &[INSTRUMENT, OTHER],
+        date("2026-09-01"),
+        &[date("2026-09-21"), date("2026-09-22")],
+    );
     RunnerConfig {
         boot: pinned_boot(),
         accounts: vec![RunnerAccount {
@@ -830,7 +842,8 @@ fn config(lake: &Path, until: &Rc<RefCell<Vec<i64>>>) -> RunnerConfig {
             tape_from_ns: day(9, 0, 0),
             benchmarks: Vec::new(),
             acc_inputs: Some(acc_inputs(&lake.join("acc_inputs"), &[])),
-            analysis_lake: None,
+            analysis_lake: Some(analysis),
+            features_lake: Some(features),
         },
         release_identity: RELEASE.into(),
         mode: ExecutionMode::Shadow,
@@ -2057,7 +2070,7 @@ fn the_runner_values_its_own_book_at_the_mark_and_publishes_it() {
     // engine layer's 253, and one instrument is no cross-section — said so,
     // the open axes undecided, never a fabricated A.
     let grade = &scenario["candidate_grade"];
-    assert_eq!(grade["rule"], "s04_candidate_grade.v3", "{scenario}");
+    assert_eq!(grade["rule"], "s04_candidate_grade.v4", "{scenario}");
     assert_eq!(grade["screen"]["trend_template"], Value::Null);
     assert_eq!(grade["screen"]["rs"]["state"], "NO_MAP");
     assert_eq!(grade["screen"]["engines"], Value::Null);

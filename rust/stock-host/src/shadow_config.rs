@@ -171,6 +171,20 @@
 //! only when the operator names `paths.analysis_lake`, so a document without
 //! it is the document an earlier build reads.
 //!
+//! # Runner inputs
+//!
+//! `runner.derivations.features_lake` — an absolute directory, a key a
+//! document may omit — is the features lake (`data/lake/features`) whose
+//! DAT-24 instrument-scope sets the runner reads
+//! (`composition/runner_inputs.rs`): `kr_status`, the KR designation of the
+//! §5-1 A16 entry gate and the §2 universe gate, and the §3-3 screeners'
+//! input tags. Without it every KR designation is unknown — KR new risk is
+//! refused `DESIGNATION_UNKNOWN` and KR discoveries are left out `NOT_READY`
+//! — and the tags stay undecided. The events the runner reads (the §7-1 ⑤
+//! poll, the §9 macro schedule) are the canonical lake's (`lake_root`).
+//! `stockctl deploy init` writes the key only when the operator names
+//! `paths.features_lake`.
+//!
 //! # Validated at load
 //!
 //! Before any database or transport opens: the file's digest; the boot
@@ -601,6 +615,10 @@ struct DerivationsDecl {
     /// may omit — it then names none.
     #[serde(default)]
     analysis_lake: Option<PathBuf>,
+    /// The features lake the runner's DAT-24 inputs are read from (module
+    /// doc, "Runner inputs"); a key a document may omit — it then names none.
+    #[serde(default)]
+    features_lake: Option<PathBuf>,
 }
 
 /// The instrument whose completed `D1` bars a market's
@@ -1759,6 +1777,16 @@ impl ShadowConfig {
                 "shadow config: derivations.analysis_lake must be an absolute path",
             ));
         }
+        if runner
+            .derivations
+            .features_lake
+            .as_ref()
+            .is_some_and(|dir| !dir.is_absolute())
+        {
+            return Err(refuse(
+                "shadow config: derivations.features_lake must be an absolute path",
+            ));
+        }
         let derivations = Derivations {
             weekly_from_daily: runner.derivations.weekly_from_daily,
             facts,
@@ -1771,6 +1799,7 @@ impl ShadowConfig {
                 .collect(),
             acc_inputs: runner.derivations.acc_inputs,
             analysis_lake: runner.derivations.analysis_lake,
+            features_lake: runner.derivations.features_lake,
         };
         for feed in &mut daily_feeds {
             feed.instruments = daily_universe(&instruments, &derivations.benchmarks, feed.market);
@@ -2829,6 +2858,10 @@ struct RunnerLine<'a> {
     /// every tick but a session's first.
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     liquidity_floors: &'a [crate::composition::liquidity_floor::KrFloorReading],
+    /// The KR discoveries the §2 universe gate left out this tick
+    /// (`universe_gate.rs`).
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    universe_excluded: &'a [crate::composition::universe_gate::UniverseExclusion],
 }
 
 #[derive(Serialize)]
@@ -2881,8 +2914,8 @@ pub fn daily_feed_log(name: &str, provenance: &SourceProvenance) -> serde_json::
 /// One runner tick as a structured log line (`SHADOW_RUNNER_TICK`) when it
 /// carries what an operator acts on: a refused commit, a producer refusal, a
 /// management escalation, a closed candidate, a sealed run, a registered
-/// trial or a KR session floor set. `None` for a tick that carries none of
-/// them.
+/// trial, a KR session floor set or a KR discovery the universe gate left
+/// out. `None` for a tick that carries none of them.
 pub fn runner_log(report: &TickReport) -> serde_json::Result<Option<String>> {
     if report.refused.is_none()
         && report.refusals.is_empty()
@@ -2891,6 +2924,7 @@ pub fn runner_log(report: &TickReport) -> serde_json::Result<Option<String>> {
         && report.sealed.is_empty()
         && report.trials.is_empty()
         && report.liquidity_floors.is_empty()
+        && report.universe_excluded.is_empty()
     {
         return Ok(None);
     }
@@ -2943,6 +2977,7 @@ pub fn runner_log(report: &TickReport) -> serde_json::Result<Option<String>> {
             })
             .collect(),
         liquidity_floors: &report.liquidity_floors,
+        universe_excluded: &report.universe_excluded,
     })
     .map(Some)
 }

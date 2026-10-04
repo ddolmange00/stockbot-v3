@@ -55,6 +55,8 @@
 //! | 3 | instrument: session not `REGULAR` or unknown; broker truth not `MATCHED` and valid; held, with a working BUY, or sized earlier in the batch (arbitration may still refuse that one); no price stop (`RISK_BASED` only — ACCUMULATE has none, §7-2) | `SAFETY_DENY` |
 //! | 3 | A11 공시 하드블록 (`disclosure.rs`, every package — `STRATEGY.md` §5-1 applies the HARD_GATE to ACCUMULATE too): a block-grade DART filing in the 90 days before the decision date (`DISCLOSURE_BLOCK`) | `SAFETY_DENY` |
 //! | 3 | A11's input cannot show the window clear — no admissible snapshot, the instrument unlisted, the feed short (`DISCLOSURE_UNKNOWN`; a market without the rule, US, passes) | `DATA_NOT_READY` |
+//! | 3 | `STRATEGY.md` §2 종목 상태 · §5-1 A16 (`runner_inputs.rs`, every package): a KRX HARD designation — 관리 · 투자위험 · 투자경고 · 거래정지 · 정리매매 — in the instrument's `kr_status` observation of the decision's date (`DESIGNATION_BLOCK`) | `SAFETY_DENY` |
+//! | 3 | A16's input cannot decide — no observation of the date, a field missing, a code outside the table (`DESIGNATION_UNKNOWN`; a market without a designation source, US, passes) — except a replay with no observation at all, which records `designation_unobserved` and passes | `DATA_NOT_READY` |
 //! | 3 | market event unseen, from the future, or ≥ 15 min old | `DATA_NOT_READY` |
 //! | 3 | quote absent, from the future, older than the policy's quote tolerance (`STALE`), or not `HEALTHY` — except a replay without a quote, which records `spread_unobserved` and passes | `DATA_NOT_READY` |
 //! | 3 | `STRATEGY.md` §5-1 X-3 (`vi.rs`): a KRX VI single-price call in force (`VI_ACTIVE`), or one that may have ended less than 60 s ago (`VI_RESUME_HOLD`) | `SAFETY_DENY` |
@@ -86,7 +88,7 @@
 //! risk        = limit − stop                                          worst fill ⇒ loss ≤ 1R
 //! width       = risk / limit                                          above 8 % refuses
 //! final_mult  = clamp(rr_mult × grade × vol × regime × overheat, 0.25, 2.0)
-//! qty         = floor(capital_base × risk_bp × final_mult / (10_000 × risk))
+//! qty         = floor(capital_base × risk_bp × final_mult × macro / (10_000 × risk))
 //! qty         = min(qty, floor(floor(ADV × 1 %) / limit))              ADV absent: not clipped, stamped
 //! qty         = min(qty, floor(floor(capital_base × 20 %) / limit))    notional cap
 //! fee_budget  = ceil(qty × limit × commission_rate) + (qty − 1)       every split of the order covered
@@ -109,7 +111,19 @@
 //! | `overheat` | the instrument's daily RSI(14) (the legacy indicator feed) | 1.0 to RSI 70, linear to 0.6 at 85 |
 //!
 //! The US has no defined regime index, so its `vol` and `regime` are 1.0;
-//! each known axis is stamped on the `CAPITAL_DECISION` link. Market band,
+//! each known axis is stamped on the `CAPITAL_DECISION` link with what it read
+//! (`realized_vol_annual_pct`, `rsi_14` at scale 4, `regime_<state>` = 1), and
+//! an axis whose input is not known is 1.0 stamped `<axis>_not_ready` = 1
+//! (`vol_mult_not_ready`, `regime_mult_not_ready`, `overheat_mult_not_ready`)
+//! — never silently.
+//!
+//! The §9 macro dial ("이벤트 창 사이징 다이얼 0.5", [`MacroDial`]) multiplies
+//! the 1R budget outside the §5-3 clamp, as the legacy multiplied its risk per
+//! trade (`us_shadow_runner` `size_dials`): ×0.5 while a scheduled official
+//! release's window is open (`macro_mult` = 500000), ×1.0 when the schedule
+//! shows none (`macro_mult` = 1000000), and ×1.0 stamped
+//! `macro_mult_not_ready` when the schedule cannot tell — 대표님's decision
+//! what to apply then. A `TARGET_WEIGHT` tranche is not dialled. Market band,
 //! drawdown and loss streak are abolished (`STRATEGY.md` §5-3, §8). The ADV
 //! is the legacy 20-session average traded value of the indicator baseline
 //! (`forecast_inputs::indicator_adv`). The 20 % cap is the policy's
@@ -241,7 +255,7 @@
 //!
 //! | link | item id | `priority_class` | numbers |
 //! |---|---|---|---|
-//! | `CAPITAL_DECISION` | `capital:<candidate>@<at>` | `SCENARIO` → P2 | `qty` `limit` `requested` `granted` `budget_1r` `final_mult` · `adv_cap_qty` or `adv_absent` · `spread_unobserved` · `vi_unobserved` |
+//! | `CAPITAL_DECISION` | `capital:<candidate>@<at>` | `SCENARIO` → P2 | `qty` `limit` `requested` `granted` `budget_1r` `final_mult` · the known §5-3 axes and `macro_mult` · `adv_cap_qty` or `adv_absent` · `spread_unobserved` · `vi_unobserved` · `designation_unobserved` · the axes' inputs or `<axis>_not_ready` ("Sizing") · a starter's `conditional_claim` `supports_below` `planned_rungs_main` `planned_rungs_ladder` and, with no supports, `supports_absent_<why>` |
 //! | `ORDER_INTENT` | the plan's intent id — the id `ExecutionPlan::order` submits under, by which `commit_tick` pairs the plan with its link | `EXECUTION` → P1 | `qty` `limit` `fee_budget` |
 //!
 //! The allocation commits as `allocation:<input_digest>`, decided at `at`: the
@@ -607,10 +621,63 @@ pub struct InstrumentFacts {
     pub hidden_gem_grade: Option<Grade>,
     /// The A11 disclosure gate at the instant (`disclosure::entry_gate`).
     pub disclosure: DisclosureGate,
+    /// The A16 designation gate at the instant (`runner_inputs.rs`).
+    pub designation: DesignationGate,
     /// The `STRATEGY.md` §5-3 axes' inputs at the instant (module doc,
     /// "Sizing"); [`SizingContext::default`] = none known, every such axis
-    /// neutral.
+    /// neutral — and stamped `<axis>_not_ready`.
     pub sizing: SizingContext,
+    /// The `STRATEGY.md` §9 macro event window of the instrument's market at
+    /// the instant (module doc, "Sizing").
+    pub macro_window: MacroDial,
+}
+
+/// The `STRATEGY.md` §9 macro event window ("이벤트 창 사이징 다이얼 0.5") as
+/// the planner reads it (`runner_inputs.rs` `LakeInputs::macro_window`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MacroDial {
+    /// A scheduled official release's window is open: the 1R budget × 0.5.
+    Active,
+    /// The schedule shows no window open: × 1.0.
+    Inactive,
+    /// The schedule cannot show whether one is (a required kind has no known
+    /// future date, or the ledger is stale): × 1.0 — neither the dial nor
+    /// "inactive" is claimed — stamped `macro_mult_not_ready` (what to apply
+    /// then is 대표님's to decide).
+    NotReady,
+}
+
+/// The §9 macro dial while a window is open, in ppm.
+pub const MACRO_DIAL_PPM: i128 = 500_000;
+
+/// What the planner reads of an instrument's KRX designation
+/// (`STRATEGY.md` §2 종목 상태 · §5-1 A16; `runner_inputs.rs`
+/// `LakeInputs::designation`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DesignationGate {
+    /// No designation source for the market (US: none is produced).
+    NotApplicable,
+    /// The observation at `observed_ns` states no HARD designation.
+    Clear {
+        /// The observation's instant.
+        observed_ns: i64,
+    },
+    /// HARD designations (`stock_data::kr_status::Block::code`), observed at
+    /// `observed_ns`.
+    Blocked {
+        /// The codes, sorted.
+        blocks: Vec<&'static str>,
+        /// The observation's instant.
+        observed_ns: i64,
+    },
+    /// The input cannot decide.
+    Unknown {
+        /// Why.
+        reason: String,
+        /// An observation was read (a field missing, a code outside the
+        /// table) — rather than none at all.
+        observed: bool,
+    },
 }
 
 /// An `f64` statistic the planner's facts carry, compared by its bits: the
@@ -645,10 +712,16 @@ pub struct SizingContext {
 
 /// The §5-3 axes besides `rr_mult` (module doc, "Sizing"): their product in
 /// ppm, to the nearest, and the axes known, for the `CAPITAL_DECISION`
-/// numbers.
+/// numbers — with what each axis read and the §9 macro dial.
 struct ContextAxes {
     product_ppm: i128,
     numbers: Vec<(&'static str, i128)>,
+    /// `(label, raw, scale)`: the inputs read (`realized_vol_annual_pct`,
+    /// `rsi_14`, `regime_<state>`) and an axis whose input is not known,
+    /// `<axis>_not_ready` = 1 — that axis is 1.0, said so, never silently.
+    evidence: Vec<(&'static str, i128, u8)>,
+    /// The §9 macro dial on the 1R budget, ppm.
+    dial_ppm: i128,
 }
 
 /// `final_size_multiplier` (`stock_data::quant::risk_sizer`, the legacy
@@ -695,19 +768,67 @@ fn context_axes(facts: &InstrumentFacts) -> Result<ContextAxes, PlanError> {
         #[allow(clippy::cast_possible_truncation)]
         Ok(scaled as i128)
     };
+    // A statistic at scale 4 (the tape's integer form of an input read).
+    let stat = |value: f64| -> Option<i128> {
+        let scaled = (value * 10_000.0).round();
+        #[allow(clippy::cast_possible_truncation)]
+        (scaled.is_finite() && scaled.abs() < 1e30).then_some(scaled as i128)
+    };
     let mut numbers = Vec::new();
-    if sizing.realized_vol_annual_pct.is_some() {
-        numbers.push(("vol_mult", ppm(axes.vol_mult)?));
+    let mut evidence = Vec::new();
+    match sizing.realized_vol_annual_pct {
+        Some(vol) => {
+            numbers.push(("vol_mult", ppm(axes.vol_mult)?));
+            if let Some(raw) = stat(vol.0) {
+                evidence.push(("realized_vol_annual_pct", raw, 4));
+            }
+        }
+        None => evidence.push(("vol_mult_not_ready", 1, 0)),
+    }
+    if let Some(state) = sizing.regime {
+        evidence.push((
+            match state {
+                TrendState::Bull => "regime_bull",
+                TrendState::Sideways => "regime_sideways",
+                TrendState::Bear => "regime_bear",
+            },
+            1,
+            0,
+        ));
     }
     if regime_state.is_some() && archetype.is_some() {
         numbers.push(("regime_mult", ppm(axes.regime_mult)?));
+    } else {
+        evidence.push(("regime_mult_not_ready", 1, 0));
     }
-    if sizing.rsi_14.is_some() {
-        numbers.push(("overheat_mult", ppm(axes.overheat_mult)?));
+    match sizing.rsi_14 {
+        Some(rsi) => {
+            numbers.push(("overheat_mult", ppm(axes.overheat_mult)?));
+            if let Some(raw) = stat(rsi.0) {
+                evidence.push(("rsi_14", raw, 4));
+            }
+        }
+        None => evidence.push(("overheat_mult_not_ready", 1, 0)),
     }
+    let dial_ppm = match facts.macro_window {
+        MacroDial::Active => {
+            numbers.push(("macro_mult", MACRO_DIAL_PPM));
+            MACRO_DIAL_PPM
+        }
+        MacroDial::Inactive => {
+            numbers.push(("macro_mult", PPM));
+            PPM
+        }
+        MacroDial::NotReady => {
+            evidence.push(("macro_mult_not_ready", 1, 0));
+            PPM
+        }
+    };
     Ok(ContextAxes {
         product_ppm: ppm(axes.raw_multiplier)?,
         numbers,
+        evidence,
+        dial_ppm,
     })
 }
 
@@ -1023,6 +1144,10 @@ struct Sized {
     spread_unobserved: bool,
     /// A replay with no VI recorded passed the X-3 gate unobserved.
     vi_unobserved: bool,
+    /// A replay with no designation recorded passed the A16 gate unobserved.
+    designation_unobserved: bool,
+    /// What the §5-3 axes and the §9 dial read (`ContextAxes::evidence`).
+    evidence: Vec<(&'static str, i128, u8)>,
 }
 
 /// What the gates made of one draft.
@@ -1736,6 +1861,29 @@ fn instrument_gate(
             ));
         }
     }
+    match &facts.designation {
+        DesignationGate::NotApplicable | DesignationGate::Clear { .. } => {}
+        DesignationGate::Blocked {
+            blocks,
+            observed_ns,
+        } => {
+            return safety(format!(
+                "DESIGNATION_BLOCK: {} (KRX designation observed at {observed_ns}; \
+                 §2 · §5-1 A16 HARD_GATE)",
+                blocks.join(",")
+            ));
+        }
+        DesignationGate::Unknown {
+            observed: false, ..
+        } if input.mode == ExecutionMode::Replay => {}
+        DesignationGate::Unknown { reason, .. } => {
+            return Err(Refusal::new(
+                NoTradeReason::DataNotReady,
+                Quality::Missing,
+                format!("DESIGNATION_UNKNOWN: {reason} (§5-1 A16 HARD_GATE)"),
+            ));
+        }
+    }
     for (quality, condition) in [
         event_age(facts.last_market_event_ns, now),
         quote_state(facts.quote, input, now),
@@ -1764,6 +1912,17 @@ fn instrument_gate(
         Some(hold) => return safety(hold.condition(now)),
     }
     Ok(stop)
+}
+
+/// A replay passed the A16 gate with no designation recorded (gate 3).
+fn designation_unobserved(designation: &DesignationGate) -> bool {
+    matches!(
+        designation,
+        DesignationGate::Unknown {
+            observed: false,
+            ..
+        }
+    )
 }
 
 /// A replay passed the X-3 gate with no VI recorded (gate 3).
@@ -1858,7 +2017,7 @@ fn size(
     let final_mult = (context.product_ppm * rr_ppm / PPM).clamp(MULT_MIN_PPM, MULT_MAX_PPM);
     let base = i128::from(base);
     let risk_bp_wide = i128::from(risk_bp);
-    let mut qty = base * risk_bp_wide * final_mult / (BP * PPM * risk);
+    let mut qty = base * risk_bp_wide * final_mult * context.dial_ppm / (BP * PPM * PPM * risk);
     if qty < 1 {
         return refuse(
             NoTradeReason::CapitalDeny,
@@ -1921,6 +2080,7 @@ fn size(
         budget_1r: i64::try_from(base * risk_bp_wide / BP).map_err(internal)?,
         final_mult_ppm: i64::try_from(final_mult).map_err(internal)?,
         axes: context.numbers,
+        evidence: context.evidence,
         requested: money(notional + i128::from(fee_budget.raw()))?,
         exposure: money(notional)?,
         loss: money(qty * risk)?,
@@ -1928,6 +2088,7 @@ fn size(
         adv_cap_qty,
         spread_unobserved: facts.quote.is_none(),
         vi_unobserved: vi_unobserved(facts.vi),
+        designation_unobserved: designation_unobserved(&facts.designation),
     }))
 }
 
@@ -2151,6 +2312,12 @@ pub struct StarterDraft {
     /// Support levels below the price (raw, price scale) — today the key
     /// levels' `build_structures_below`; the ladder kernel takes any list.
     pub supports_below: Vec<i128>,
+    /// Why `supports_below` is empty, when it is ([`SUPPORTS_NO_KEY_LEVELS`],
+    /// [`SUPPORTS_UNREADABLE`], [`SUPPORTS_NONE_BELOW`]; `None` there =
+    /// [`SUPPORTS_UNSTATED`]): stamped on the starter's `CAPITAL_DECISION`
+    /// with the plan's shape, or named in the refusal of a starter refused for
+    /// want of a ladder.
+    pub supports_absent: Option<&'static str>,
     /// Daily ATR (raw, price scale), when the view carries one.
     pub atr: Option<i128>,
     /// The §3-3 candidate grade (`STRATEGY.md` §5-2 스타터 "후보 등급 A").
@@ -2158,6 +2325,16 @@ pub struct StarterDraft {
     /// Whether the candidate's source is one the starter row names.
     pub source_eligible: Option<bool>,
 }
+
+/// A starter's supports are absent: no daily key levels are derived yet.
+pub const SUPPORTS_NO_KEY_LEVELS: &str = "supports_absent_no_key_levels";
+/// A starter's supports are absent: the key levels could not be read below
+/// the price.
+pub const SUPPORTS_UNREADABLE: &str = "supports_absent_unreadable";
+/// A starter's supports are absent: no structure level lies below the price.
+pub const SUPPORTS_NONE_BELOW: &str = "supports_absent_none_below";
+/// A starter's supports are absent and the draft does not say why.
+pub const SUPPORTS_UNSTATED: &str = "supports_absent_unstated";
 
 /// The decision prefix of a starter for `candidate` at `at`, read on
 /// `facts` (its read set), its first item delivered at `source_seq`; `seq`
@@ -2554,6 +2731,30 @@ pub fn plan_starters(input: &StarterInput<'_>, seq: &mut u64) -> Result<StarterB
             };
             capital = with_number(capital, number(label, *raw, scale)?)?;
         }
+        // The plan's shape and the supports it was placed on — and, with
+        // none, why (`StarterDraft::supports_absent`): a main entry and no
+        // ladder is the plan of a starter without supports, said so.
+        let main_rungs = result
+            .starter
+            .rungs
+            .iter()
+            .filter(|rung| rung.kind == RungKind::Main)
+            .count();
+        let ladder_rungs = result.starter.rungs.len() - main_rungs;
+        for (label, raw) in [
+            ("supports_below", starter.supports_below.len()),
+            ("planned_rungs_main", main_rungs),
+            ("planned_rungs_ladder", ladder_rungs),
+        ] {
+            capital = with_number(
+                capital,
+                number(label, i128::try_from(raw).map_err(internal)?, 0)?,
+            )?;
+        }
+        if starter.supports_below.is_empty() {
+            let why = starter.supports_absent.unwrap_or(SUPPORTS_UNSTATED);
+            capital = with_number(capital, number(why, 1, 0)?)?;
+        }
         let capital_id = capital.link_id.clone();
         let (plan, order) = entry_plan(entry, &result.sized, account, &capital_id, &mut cursor)?;
         batch.links.extend(starter.draft.links.iter().cloned());
@@ -2846,7 +3047,7 @@ fn size_starter(
     let context = context_axes(facts)?;
     let final_mult = (context.product_ppm * rr_ppm / PPM).clamp(MULT_MIN_PPM, MULT_MAX_PPM);
     let base = i128::from(base);
-    let budget = base * i128::from(risk_bp) * final_mult / (BP * PPM);
+    let budget = base * i128::from(risk_bp) * final_mult * context.dial_ppm / (BP * PPM * PPM);
     let mut planned = budget / risk;
     if planned < 1 {
         return refuse(
@@ -2899,10 +3100,19 @@ fn size_starter(
     }) {
         Ok(ladder) => ladder,
         Err(refusal) => {
+            // With no supports, why there are none (`StarterDraft::supports_absent`).
+            let absent = if starter.supports_below.is_empty() {
+                format!(
+                    " ({})",
+                    starter.supports_absent.unwrap_or(SUPPORTS_UNSTATED)
+                )
+            } else {
+                String::new()
+            };
             return refuse(
                 NoTradeReason::SafetyDeny,
                 format!(
-                    "{}: no starter ladder on the supports below {}",
+                    "{}: no starter ladder on the supports below {}{absent}",
                     refusal.code(),
                     limit.raw()
                 ),
@@ -2967,6 +3177,7 @@ fn size_starter(
             budget_1r: i64::try_from(budget).map_err(internal)?,
             final_mult_ppm: i64::try_from(final_mult).map_err(internal)?,
             axes: context.numbers,
+            evidence: context.evidence,
             requested: money(notional + i128::from(fee_budget.raw()))?,
             exposure: money(notional)?,
             loss: money(qty * risk)?,
@@ -2974,6 +3185,7 @@ fn size_starter(
             adv_cap_qty,
             spread_unobserved: facts.quote.is_none(),
             vi_unobserved: vi_unobserved(facts.vi),
+            designation_unobserved: designation_unobserved(&facts.designation),
         },
         starter: StarterPlan {
             budget_1r: money(budget)?,
@@ -3079,7 +3291,10 @@ fn size_starter_x(
     let base = i128::from(base);
     let budget_for = |rr_ppm: i128| -> (i128, i128) {
         let mult = (context.product_ppm * rr_ppm / PPM).clamp(MULT_MIN_PPM, MULT_MAX_PPM);
-        (base * i128::from(risk_bp) * mult / (BP * PPM), mult)
+        (
+            base * i128::from(risk_bp) * mult * context.dial_ppm / (BP * PPM * PPM),
+            mult,
+        )
     };
     let cap = base * i128::from(input.policy.limits.per_instrument_ppm()) / PPM;
     if cap / limit_raw < 1 {
@@ -3207,6 +3422,7 @@ fn size_starter_x(
             budget_1r: i64::try_from(budget).map_err(internal)?,
             final_mult_ppm: i64::try_from(final_mult).map_err(internal)?,
             axes: context.numbers,
+            evidence: context.evidence,
             requested: money(notional + i128::from(fee_budget.raw()))?,
             exposure: money(notional)?,
             loss: money(qty * (limit_raw - i128::from(stop.raw())))?,
@@ -3216,6 +3432,7 @@ fn size_starter_x(
                 .transpose()?,
             spread_unobserved: facts.quote.is_none(),
             vi_unobserved: vi_unobserved(facts.vi),
+            designation_unobserved: designation_unobserved(&facts.designation),
         },
         starter: StarterPlan {
             budget_1r: money(budget)?,
@@ -3308,6 +3525,12 @@ fn capital_link(
     }
     if sized.vi_unobserved {
         numbers.push(number("vi_unobserved", 1, 0)?);
+    }
+    if sized.designation_unobserved {
+        numbers.push(number("designation_unobserved", 1, 0)?);
+    }
+    for (label, raw, scale) in &sized.evidence {
+        numbers.push(number(label, *raw, *scale)?);
     }
     link(
         entry,

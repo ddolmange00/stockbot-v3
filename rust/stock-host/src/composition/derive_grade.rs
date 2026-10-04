@@ -335,6 +335,20 @@ const fn cap_source(market: MarketId) -> ReferenceSource {
     }
 }
 
+/// `instrument`'s sector at `now_ns` in the membership snapshot the sector
+/// cross-section reads (module doc, "The sector cross-section"): what the
+/// §3-3 sector axis matches it to — the planner's concentration bucket too
+/// (`runner.rs`). `None` when the snapshot does not classify it or none is
+/// knowable.
+pub fn sector_of(
+    refs: &ReferenceBook,
+    market: MarketId,
+    instrument: &str,
+    now_ns: i64,
+) -> Option<String> {
+    reference_reading(refs, market, instrument, now_ns).sector
+}
+
 /// `instrument`'s membership and cap readings at `now_ns`.
 fn reference_reading(
     refs: &ReferenceBook,
@@ -676,6 +690,7 @@ impl GradeBook {
             reference,
             engines,
             screener_layer: has_screener_layer(market),
+            inputs: Default::default(),
         };
         self.screens
             .insert(instrument.to_owned(), (key, facts.clone()));

@@ -292,6 +292,14 @@ pub struct PathsDecl {
     /// exist yet.
     #[serde(default)]
     pub analysis_lake: Option<PathBuf>,
+    /// The features lake (`<repo>/data/lake/features`) whose DAT-24
+    /// instrument-scope sets — `kr_status`, the screeners' input tags — the
+    /// runner reads (`composition/runner_inputs.rs`); passed through as
+    /// `runner.derivations.features_lake`, and only when named. Without it
+    /// KR new risk is refused `DESIGNATION_UNKNOWN` (A16). It may not exist
+    /// yet.
+    #[serde(default)]
+    pub features_lake: Option<PathBuf>,
     /// The collector's `--env-file`; passed through, never read.
     pub collector_env_file: PathBuf,
     /// The strategy sources to register and activate.
@@ -1444,6 +1452,9 @@ fn shadow_config(
     if let Some(lake) = &operator.paths.analysis_lake {
         document["runner"]["derivations"]["analysis_lake"] = json!(lake);
     }
+    if let Some(lake) = &operator.paths.features_lake {
+        document["runner"]["derivations"]["features_lake"] = json!(lake);
+    }
     // Likewise the paper venues: a Shadow-only deployment's document is
     // unchanged (`shadow_config.rs`, "Paper venues").
     if !operator.paper.is_empty() {
@@ -1946,6 +1957,7 @@ fn absolute(paths: &PathsDecl) -> Result<()> {
     ];
     all.extend(paths.acc_inputs.iter().map(|p| ("acc_inputs", p)));
     all.extend(paths.analysis_lake.iter().map(|p| ("analysis_lake", p)));
+    all.extend(paths.features_lake.iter().map(|p| ("features_lake", p)));
     all.extend(paths.packages.iter().map(|p| ("packages", p)));
     for (name, path) in all {
         if !path.is_absolute() {
@@ -2237,6 +2249,16 @@ fn generate(operator: OperatorFile, now_ns: i64) -> Result<Generated> {
                     }
                 ));
             }
+        }
+        // The runner's DAT-24 inputs (`composition/runner_inputs.rs`): said,
+        // not refused — without them a KR designation is unknown.
+        if market == MarketId::Kr && operator.paths.features_lake.is_none() {
+            warnings.push(format!(
+                "{market}: paths.features_lake names no features lake — every KR designation \
+                 (kr_status) is unknown: KR new risk is refused DESIGNATION_UNKNOWN (§5-1 A16), \
+                 KR discoveries are left out of the §2 universe NOT_READY, and the screeners' \
+                 input tags stay undecided"
+            ));
         }
         let scale = decl.opening_cash.scale();
         if scan.scales.iter().any(|s| *s != scale) {

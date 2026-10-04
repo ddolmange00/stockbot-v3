@@ -1,0 +1,231 @@
+//! The `STRATEGY.md` §2 KR universe a discovery must belong to before it
+//! becomes a candidate — market cap 1,000억, the recalibrated liquidity floor,
+//! no HARD designation (관리 · 투자위험 · 투자경고 · 거래정지 · 정리매매) — as the
+//! runner reads it when the discovery planner signals (`runner.rs`
+//! `decision_inputs`). The legacy applied it to its scan universe
+//! (`krx_universe.py` `passes_kr_universe` over the official cross-section,
+//! and the designation table of `stock_status.py`); the Rust discovery reads
+//! every lane it holds, so the floors are applied to what it signals.
+//!
+//! # What is read, for a detection made on the `D1` bar of session `L`
+//!
+//! `L` is the latest session completed at the detection's instant
+//! ([`completed_session`]) — the session of the daily bar a `D1` detector
+//! fires on at that bar's completion.
+//!
+//! | input | reading |
+//! |---|---|
+//! | market cap | as of `L` — the KRX daily board's, else the KIS value master's (`liquidity_floor::cap_as_of`, the same cap the floor's cohort reads) |
+//! | traded value | the instrument's `L` bar's own (KRX `ACC_TRDVAL`) |
+//! | liquidity floor | the floor of `L` as the latest completed session (`liquidity_floor::kr_floor`) — the value `SESSION.ACTIVITY` publishes the session after `L` |
+//! | designation | the latest `kr_status` observation made on or after `L` (`runner_inputs.rs`) — designations are sticky across the night a discovery is made in |
+//!
+//! Everything as knowable at the decision instant. The verdict
+//! (`stock_strategy::universe::kr_universe`) tells a floor failed from an
+//! input unknown: a floor failed or a HARD designation leaves the discovery
+//! out with the reason; an input unknown leaves it out `NOT_READY` — never a
+//! pass. A discovery left out signals again at the instrument's next view
+//! (no candidate records it), so a later reading decides afresh.
+
+use std::collections::BTreeMap;
+
+use chrono::NaiveDate;
+use serde::Serialize;
+use stock_data::bar::scale_factor;
+use stock_data::calendar::{MarketCalendar, local_datetime, market_tz};
+use stock_data::kr_status::Designation;
+use stock_domain::arrow_schema::Timeframe;
+use stock_domain::market::MarketId;
+use stock_strategy::universe::{UniverseVerdict, kr_universe};
+
+use stock_data::resample::session_interval;
+
+use super::BarStore;
+use super::derive_acc::walk;
+use super::derive_reference::ReferenceBook;
+use super::liquidity_floor::{KrFloorReading, cap_as_of, kr_floor, month_anchor};
+use super::runner_inputs::{DesignationReading, LakeInputs};
+
+/// One KR discovery the gate left out (`runner.rs`
+/// `TickReport::universe_excluded`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct UniverseExclusion {
+    /// The instrument.
+    pub instrument: String,
+    /// The strategy the discovery was for.
+    pub strategy: String,
+    /// The session of the detection's daily bar.
+    pub session: NaiveDate,
+    /// `BELOW_MARKET_CAP` · `BELOW_LIQUIDITY` · `DESIGNATED` · `NOT_READY`.
+    pub code: &'static str,
+    /// What was read.
+    pub detail: String,
+}
+
+/// What the gate reads (module doc).
+pub struct GateInputs<'a> {
+    pub bars: &'a BarStore,
+    pub refs: &'a ReferenceBook,
+    pub lake: &'a LakeInputs,
+    pub calendar: &'a dyn MarketCalendar,
+    /// The market's universe, benchmarks left out — the floor's cross-section.
+    pub universe: &'a [&'a str],
+}
+
+/// The gate, with the floors it computed: one per month anchor and knowable
+/// reference rows (`ReferenceBook::stamp`) — a cache, never state.
+#[derive(Debug, Default)]
+pub struct UniverseGate {
+    floors: BTreeMap<NaiveDate, (u64, KrFloorReading)>,
+}
+
+/// The latest session of `calendar` completed at `at_ns`: the instant's own
+/// session once its regular close has passed, else the one before it.
+pub fn completed_session(calendar: &dyn MarketCalendar, at_ns: i64) -> Option<NaiveDate> {
+    let day = local_datetime(at_ns, market_tz(calendar.market())).date_naive();
+    let closed = session_interval(Timeframe::D1, calendar, day)
+        .ok()
+        .flatten()
+        .is_some_and(|interval| interval.end_ns <= at_ns);
+    if closed {
+        Some(day)
+    } else {
+        walk(calendar, day, false)
+    }
+}
+
+/// The official traded value of `instrument`'s `D1` bar of `session`,
+/// knowable at `at_ns`.
+fn session_turnover(
+    bars: &BarStore,
+    instrument: &str,
+    session: NaiveDate,
+    at_ns: i64,
+) -> Option<f64> {
+    bars.completed(instrument, Timeframe::D1)
+        .filter(|completed| completed.provenance.available_at_ns <= at_ns)
+        .filter(|completed| {
+            local_datetime(completed.bar.ts_ns(), market_tz(MarketId::Kr)).date_naive() == session
+        })
+        .last()
+        .and_then(|completed| {
+            completed
+                .bar
+                .turnover()
+                .map(|raw| raw as f64 / scale_factor(completed.bar.price_scale()))
+        })
+}
+
+impl UniverseGate {
+    /// The floor a discovery on session `session` reads at `at_ns` (module
+    /// doc).
+    fn floor(
+        &mut self,
+        inputs: &GateInputs<'_>,
+        session: NaiveDate,
+        at_ns: i64,
+    ) -> &KrFloorReading {
+        let anchor = month_anchor(inputs.calendar, session).unwrap_or(session);
+        let stamp = inputs.refs.stamp(MarketId::Kr, at_ns);
+        let fresh = self
+            .floors
+            .get(&anchor)
+            .is_some_and(|(held, reading)| *held == stamp && reading.latest == session);
+        if !fresh {
+            let reading = kr_floor(
+                inputs.bars,
+                inputs.refs,
+                inputs.calendar,
+                inputs.universe,
+                session,
+                at_ns,
+            );
+            self.floors.insert(anchor, (stamp, reading));
+            // A month's floor is read through that month; older anchors go.
+            if let Some(oldest) = anchor.checked_sub_months(chrono::Months::new(2)) {
+                self.floors.retain(|held, _| *held >= oldest);
+            }
+        }
+        &self.floors[&anchor].1
+    }
+
+    /// Whether a KR discovery of `instrument` on session `session` belongs to
+    /// the §2 universe at `at_ns` (module doc); `Err` = left out, with the
+    /// exclusion's code and what was read.
+    pub fn judge(
+        &mut self,
+        inputs: &GateInputs<'_>,
+        instrument: &str,
+        session: NaiveDate,
+        at_ns: i64,
+    ) -> Result<(), (&'static str, String)> {
+        let cap = cap_as_of(inputs.refs, instrument, session, at_ns);
+        let turnover = session_turnover(inputs.bars, instrument, session, at_ns);
+        let floor = self.floor(inputs, session, at_ns);
+        let floor_text = format!(
+            "floor {:.0} ({}, anchor {:?})",
+            floor.floor.value_krw,
+            floor.floor.basis.code(),
+            floor.anchor
+        );
+        let verdict = kr_universe(cap, turnover, floor.floor.value_krw);
+        if let UniverseVerdict::Below {
+            floor: which,
+            value,
+            threshold,
+        } = &verdict
+        {
+            let code = if *which == "MARKET_CAP" {
+                "BELOW_MARKET_CAP"
+            } else {
+                "BELOW_LIQUIDITY"
+            };
+            return Err((
+                code,
+                format!("{which} {value:.0} < {threshold:.0} on {session} — {floor_text}"),
+            ));
+        }
+        let mut unknown: Vec<String> = Vec::new();
+        if let UniverseVerdict::Unknown { why } = &verdict {
+            unknown.push(format!("{why} ({session}, {floor_text})"));
+        }
+        match inputs.lake.designation(instrument, at_ns, session) {
+            DesignationReading::Decided {
+                designation: Designation::Blocked { blocks, .. },
+                observed_ns,
+            } => {
+                return Err((
+                    "DESIGNATED",
+                    format!(
+                        "{} observed at {observed_ns}",
+                        blocks
+                            .iter()
+                            .map(|block| block.code())
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    ),
+                ));
+            }
+            DesignationReading::Decided {
+                designation:
+                    Designation::Unknown {
+                        missing,
+                        unknown_codes,
+                    },
+                observed_ns,
+            } => unknown.push(format!(
+                "kr_status at {observed_ns}: missing {missing:?}, outside the table {unknown_codes:?}"
+            )),
+            DesignationReading::Decided {
+                designation: Designation::Clear { .. },
+                ..
+            } => {}
+            DesignationReading::Unknown(why) => unknown.push(why),
+        }
+        if unknown.is_empty() {
+            Ok(())
+        } else {
+            Err(("NOT_READY", unknown.join("; ")))
+        }
+    }
+}

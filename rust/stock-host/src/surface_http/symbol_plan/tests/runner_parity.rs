@@ -48,8 +48,8 @@ use super::*;
 use crate::composition::disclosure::DisclosureGate;
 use crate::composition::manage::ViState;
 use crate::composition::plan::{
-    InstrumentFacts, PlanAccount, PlanMarket, PlanPolicy, SizingContext, StarterBatch,
-    StarterDraft, StarterInput, plan_starters, starter_draft,
+    DesignationGate, InstrumentFacts, MacroDial, PlanAccount, PlanMarket, PlanPolicy,
+    SizingContext, StarterBatch, StarterDraft, StarterInput, plan_starters, starter_draft,
 };
 use crate::execution::KillView;
 
@@ -179,6 +179,7 @@ fn runner_plan(source: &str, version: &str, data: &Value, nav: i64) -> StarterBa
         draft,
         price: price(limit),
         supports_below: supports,
+        supports_absent: None,
         atr,
         grade: Some(StarterGrade::A),
         source_eligible: Some(true),
@@ -227,7 +228,9 @@ fn runner_plan(source: &str, version: &str, data: &Value, nav: i64) -> StarterBa
                 disclosure: DisclosureGate::Clear {
                     source: "KR/2026-09-18/1/fixture".into(),
                 },
+                designation: DesignationGate::Clear { observed_ns: 0 },
                 sizing: SizingContext::default(),
+                macro_window: MacroDial::Inactive,
             },
         )]),
     };

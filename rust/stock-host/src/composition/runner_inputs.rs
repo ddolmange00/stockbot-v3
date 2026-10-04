@@ -1,0 +1,764 @@
+//! The runner's lake inputs (`plan/DAT.md` DAT-24 read contracts), as of a
+//! decision instant: the instrument-scope feature sets the producers commit
+//! — `kr_status` (the KRX designation of `STRATEGY.md` §2 종목 상태 / §5-1 A16)
+//! and `scrin_fund` · `scrin_flow` · `scrin_short` (the §3-3 screeners' input
+//! tags) — and the events — `dart_list_poll` (the §7-1 ⑤ adverse-disclosure
+//! poll, every 300 s) and `macro_releases` (the §9 macro schedule).
+//!
+//! Observe-only producers: what a reading decides is its consumer's
+//! (`plan.rs` A16, `runner.rs` the universe gate, `disclosure.rs` A11/⑤, the
+//! grade); this module only finds the rows knowable at the instant.
+//!
+//! # Identity
+//!
+//! The lake keys these rows by the symbol-master id (`KR-#########`); the
+//! runner's instruments are the `D1` lake's tickers. A ticker is resolved
+//! through the committed symbol master — provider `kis`, any venue, valid at
+//! the decision instant — the way the producers resolved their source codes
+//! (`stock_analysis::adjust_check::master_lookup`). A ticker the master does
+//! not resolve has no rows: every reading of it is unknown, never clear.
+//!
+//! # Point in time
+//!
+//! A row is knowable from its admission instant — `available_at_ns` plus
+//! [`FEATURE_ADMISSION_DELAY_NS`] for a feature (the producer stamps its run
+//! instant and commits at the run's end: `kr_status` ≈ 7 min for the whole
+//! board, `screen-inputs` minutes), `max(available_at_ns, ingested_at_ns)`
+//! plus [`EVENT_ADMISSION_DELAY_NS`] for an event (the poll stamps each
+//! filing's first receipt and commits at the run's end) — so a running host,
+//! which sees a row only once it is committed and the probe
+//! ([`super::runner::DAILY_PROBE_NS`]) has read it, and a replay of the same
+//! instants read the same rows (`derive_reference.rs` admits its reference
+//! rows the same way). Both delays are `[U]`: unmeasured priors, 2× the
+//! producers' run time plus the probe.
+//!
+//! # Reading
+//!
+//! [`LakeInputs::refresh`], at boot and at every daily probe, reads again the
+//! partitions whose committed generation moved: the feature sets of the UTC
+//! months covering the last [`FEATURE_HISTORY_DAYS`] days, the poll's years
+//! covering [`POLL_HISTORY_DAYS`], the macro schedule's receipt years. Only
+//! the features a consumer reads are kept ([`STATUS_FIELDS`],
+//! [`SCREEN_TAGS`]); everything older than the history window is dropped.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+
+use arrow::array::{Array, Int64Array, RecordBatch, StringArray, UInt32Array};
+use chrono::{Datelike, NaiveDate};
+use serde_json::Value;
+use stock_analysis::ingest::read_committed;
+use stock_data::calendar::{local_datetime, market_tz};
+use stock_data::event_windows::MacroReleaseRow;
+use stock_data::kr_status::{Designation, REQUIRED_FIELDS, classify_features};
+use stock_data::macro_window::{MAX_LEDGER_AGE_NS, MacroWindow, ScheduleRow, macro_window};
+use stock_domain::feature_rows::feature_rows;
+use stock_domain::lake::{FEATURES_DATASET, MARKETWIDE, instrument_features_segment};
+use stock_domain::market::MarketId;
+use stock_lake::layout;
+use stock_strategy::candidate_grade::ScreenInputs;
+use stock_strategy::disclosure::PolledFiling;
+use stock_symbol::{ResolveQuery, Resolver, SymbolMaster};
+
+const NS: i64 = 1_000_000_000;
+const DAY_NS: i64 = 86_400 * NS;
+
+/// Feature admission delay (module doc, "Point in time"). `[U]`.
+pub const FEATURE_ADMISSION_DELAY_NS: i64 = 15 * 60 * NS;
+/// Event admission delay (module doc, "Point in time"). `[U]`.
+pub const EVENT_ADMISSION_DELAY_NS: i64 = 2 * 60 * NS;
+/// Days of feature observations kept: a reading wants the latest knowable
+/// one since its freshness date, and a replay of today's journal the ones
+/// before it.
+pub const FEATURE_HISTORY_DAYS: i64 = 10;
+/// Days of polled filings kept: the A11 window (90 days) and room.
+pub const POLL_HISTORY_DAYS: i64 = 100;
+/// The symbol-master naming the producers resolve their codes under.
+pub const SYMBOL_PROVIDER: &str = "kis";
+
+/// The events dataset below the canonical lake root.
+const EVENTS_DATASET: &str = "events";
+/// The poll's source family (`stockbot_io.jobs.poll_adverse_disclosures`).
+pub const POLL_SOURCE_KR: &str = "dart_list_poll";
+/// The macro schedule's source family (`stockbot_io.jobs.ingest_macro_schedule`).
+pub const MACRO_SOURCE: &str = "macro_releases";
+/// The `kr_status` feature set.
+pub const STATUS_SET: &str = "kr_status";
+
+/// The `kr_status` fields, in [`REQUIRED_FIELDS`] order, as feature ids.
+pub fn status_feature(field: &str) -> String {
+    format!("{STATUS_SET}__{field}")
+}
+
+/// The screener input tags a producer decides: `(set, feature name, tag,
+/// markets whose variant is adopted)`. The US short tag is the FINRA variant
+/// (`short_cover_finra`, `DEGRADED`), whose adoption is an owner decision
+/// (`plan/DAT.md` DAT-24): it is not read, and the US tag stays undecided.
+pub const SCREEN_TAGS: [(&str, &str, &str, &[MarketId]); 5] = [
+    (
+        "scrin_fund",
+        "fund_quality_strong",
+        stock_data::screen::screeners::tags::FUND_QUALITY_STRONG,
+        &[MarketId::Kr, MarketId::Us],
+    ),
+    (
+        "scrin_fund",
+        "sue_premium",
+        stock_data::screen::screeners::tags::SUE_PREMIUM,
+        &[MarketId::Kr, MarketId::Us],
+    ),
+    (
+        "scrin_flow",
+        "supply_streak",
+        stock_data::screen::screeners::tags::SUPPLY_STREAK,
+        &[MarketId::Kr],
+    ),
+    (
+        "scrin_flow",
+        "supply_accel",
+        stock_data::screen::screeners::tags::SUPPLY_ACCEL,
+        &[MarketId::Kr],
+    ),
+    (
+        "scrin_short",
+        "short_cover",
+        stock_data::screen::screeners::tags::SHORT_COVER,
+        &[MarketId::Kr],
+    ),
+];
+
+/// One observation of one feature of one instrument.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Observation {
+    /// The instant the value describes (`ts_ns`).
+    ts_ns: i64,
+    /// When the runner may read it (module doc).
+    knowable_ns: i64,
+    /// The value; `None` = a `MISSING` row (the producer could not decide).
+    value: Option<f64>,
+}
+
+/// One polled filing, as knowable.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Polled {
+    filing: PolledFiling,
+    revision: u32,
+}
+
+/// What one market holds.
+#[derive(Default)]
+struct MarketInputs {
+    /// master id → feature id → observations, by `ts_ns`.
+    features: HashMap<String, BTreeMap<String, Vec<Observation>>>,
+    /// master id → its polled filings.
+    polled: HashMap<String, Vec<Polled>>,
+    /// The market's committed symbol master (module doc, "Identity").
+    master: Option<SymbolMaster>,
+    /// Local date the resolver was loaded on.
+    resolver_day: Option<NaiveDate>,
+}
+
+/// The designation of an instrument at an instant (module doc).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DesignationReading {
+    /// The KRX designation decides (blocked or clear), from the observation
+    /// at `observed_ns`.
+    Decided {
+        designation: Designation,
+        observed_ns: i64,
+    },
+    /// Nothing decides: why.
+    Unknown(String),
+}
+
+/// The runner's lake inputs (module doc). A cache over the lake: every answer
+/// is a function of the rows and the instant asked.
+#[derive(Default)]
+pub struct LakeInputs {
+    /// The canonical lake (events, symbol master); `None` reads no event.
+    canonical: Option<PathBuf>,
+    /// The features lake (`data/lake/features`); `None` reads no feature.
+    features: Option<PathBuf>,
+    markets: BTreeMap<&'static str, MarketInputs>,
+    /// The macro schedule, every market's.
+    schedule: Vec<ScheduleRow>,
+    /// `dataset/partition` → the generation read.
+    read: BTreeMap<String, u64>,
+}
+
+impl core::fmt::Debug for LakeInputs {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("LakeInputs")
+            .field("canonical", &self.canonical)
+            .field("features", &self.features)
+            .field("partitions", &self.read.len())
+            .field("schedule", &self.schedule.len())
+            .finish()
+    }
+}
+
+fn local_date(market: MarketId, at_ns: i64) -> NaiveDate {
+    local_datetime(at_ns, market_tz(market)).date_naive()
+}
+
+/// `YYYY-MM` of every UTC month from `first_ns` through `last_ns`.
+fn utc_months(first_ns: i64, last_ns: i64) -> Vec<String> {
+    let day = |at: i64| chrono::DateTime::from_timestamp_nanos(at).date_naive();
+    let (first, last) = (day(first_ns), day(last_ns));
+    let mut out = Vec::new();
+    let (mut year, mut month) = (first.year(), first.month());
+    while (year, month) <= (last.year(), last.month()) {
+        out.push(format!("{year:04}-{month:02}"));
+        (year, month) = if month == 12 {
+            (year + 1, 1)
+        } else {
+            (year, month + 1)
+        };
+    }
+    out
+}
+
+/// The UTC years from `first_ns` through `last_ns`.
+fn utc_years(first_ns: i64, last_ns: i64) -> Vec<i32> {
+    let year = |at: i64| {
+        chrono::DateTime::from_timestamp_nanos(at)
+            .date_naive()
+            .year()
+    };
+    (year(first_ns)..=year(last_ns)).collect()
+}
+
+fn string_column<'b>(batch: &'b RecordBatch, name: &str) -> Result<&'b StringArray, String> {
+    batch
+        .column_by_name(name)
+        .ok_or_else(|| format!("no column {name}"))?
+        .as_any()
+        .downcast_ref::<StringArray>()
+        .ok_or_else(|| format!("{name} is not Utf8"))
+}
+
+fn i64_column<'b>(batch: &'b RecordBatch, name: &str) -> Result<&'b Int64Array, String> {
+    batch
+        .column_by_name(name)
+        .ok_or_else(|| format!("no column {name}"))?
+        .as_any()
+        .downcast_ref::<Int64Array>()
+        .ok_or_else(|| format!("{name} is not Int64"))
+}
+
+fn u32_column<'b>(batch: &'b RecordBatch, name: &str) -> Result<&'b UInt32Array, String> {
+    batch
+        .column_by_name(name)
+        .ok_or_else(|| format!("no column {name}"))?
+        .as_any()
+        .downcast_ref::<UInt32Array>()
+        .ok_or_else(|| format!("{name} is not UInt32"))
+}
+
+/// One event row's admission instant (module doc).
+fn admitted(available: &Int64Array, ingested: &Int64Array, row: usize) -> Option<i64> {
+    let ingested = ingested.value(row);
+    let available = (!available.is_null(row)).then(|| available.value(row))?;
+    Some(
+        available
+            .max(ingested)
+            .saturating_add(EVENT_ADMISSION_DELAY_NS),
+    )
+}
+
+impl LakeInputs {
+    /// Inputs read from the canonical lake `canonical` (events, symbol
+    /// master) and the features lake `features`; nothing is read until
+    /// [`LakeInputs::refresh`].
+    pub fn from_lake(canonical: Option<PathBuf>, features: Option<PathBuf>) -> LakeInputs {
+        LakeInputs {
+            canonical,
+            features,
+            ..LakeInputs::default()
+        }
+    }
+
+    /// Whether a features lake is named.
+    pub fn reads_features(&self) -> bool {
+        self.features.is_some()
+    }
+
+    /// Reads again every partition of the windows ending at `now_ns` whose
+    /// committed generation moved (module doc, "Reading"), and reloads a
+    /// market's symbol master once per local day. `Err` names what could not
+    /// be read; what was read stays.
+    pub fn refresh(&mut self, markets: &[MarketId], now_ns: i64) -> Result<(), String> {
+        let mut problems: Vec<String> = Vec::new();
+        for &market in markets {
+            if let Err(problem) = self.refresh_master(market, now_ns) {
+                problems.push(problem);
+            }
+            if let Err(problem) = self.refresh_features(market, now_ns) {
+                problems.push(problem);
+            }
+            if market == MarketId::Kr
+                && let Err(problem) = self.refresh_polled(now_ns)
+            {
+                problems.push(problem);
+            }
+        }
+        if let Err(problem) = self.refresh_schedule(now_ns) {
+            problems.push(problem);
+        }
+        if problems.is_empty() {
+            Ok(())
+        } else {
+            Err(problems.join("; "))
+        }
+    }
+
+    fn refresh_master(&mut self, market: MarketId, now_ns: i64) -> Result<(), String> {
+        let Some(root) = self.canonical.clone() else {
+            return Ok(());
+        };
+        let today = local_date(market, now_ns);
+        let held = self.markets.entry(market.code()).or_default();
+        if held.resolver_day == Some(today) {
+            return Ok(());
+        }
+        let master = stock_symbol::arrow_io::load_committed(&root, market)
+            .map_err(|error| format!("symbol master {}: {error}", market.code()))?;
+        held.master = Some(master);
+        held.resolver_day = Some(today);
+        Ok(())
+    }
+
+    /// The generation of `dataset/partition` below `root` when it moved since
+    /// it was read; `None` when it did not, or nothing is committed.
+    fn moved(&self, root: &Path, dataset: &str, partition: &str) -> Result<Option<u64>, String> {
+        let dir = layout::partition_dir(root, dataset, partition)
+            .map_err(|error| format!("{dataset}/{partition}: {error}"))?;
+        let Some(current) = layout::read_current(&dir)
+            .map_err(|error| format!("{dataset}/{partition}: {error}"))?
+        else {
+            return Ok(None);
+        };
+        let key = format!("{dataset}/{partition}");
+        Ok((self.read.get(&key) != Some(&current)).then_some(current))
+    }
+
+    fn refresh_features(&mut self, market: MarketId, now_ns: i64) -> Result<(), String> {
+        let Some(root) = self.features.clone() else {
+            return Ok(());
+        };
+        let oldest = now_ns.saturating_sub(FEATURE_HISTORY_DAYS * DAY_NS);
+        let mut sets: BTreeSet<&str> = SCREEN_TAGS
+            .iter()
+            .filter(|(_, _, _, adopted)| adopted.contains(&market))
+            .map(|(set, _, _, _)| *set)
+            .collect();
+        if market == MarketId::Kr {
+            sets.insert(STATUS_SET);
+        }
+        let wanted: BTreeSet<String> = SCREEN_TAGS
+            .iter()
+            .filter(|(_, _, _, adopted)| adopted.contains(&market))
+            .map(|(set, name, _, _)| format!("{set}__{name}"))
+            .chain(
+                (market == MarketId::Kr)
+                    .then(|| REQUIRED_FIELDS.iter().map(|field| status_feature(field)))
+                    .into_iter()
+                    .flatten(),
+            )
+            .collect();
+        let mut changed = false;
+        let mut problems = Vec::new();
+        for set in sets {
+            for month in utc_months(oldest, now_ns) {
+                let partition = instrument_features_segment(market, set, &month);
+                let generation = match self.moved(&root, FEATURES_DATASET, &partition) {
+                    Ok(Some(generation)) => generation,
+                    Ok(None) => continue,
+                    Err(problem) => {
+                        problems.push(problem);
+                        continue;
+                    }
+                };
+                let batches = match read_committed(&root, FEATURES_DATASET, &partition) {
+                    Ok(Some((_, batches))) => batches,
+                    Ok(None) => continue,
+                    Err(error) => {
+                        problems.push(format!("{FEATURES_DATASET}/{partition}: {error}"));
+                        continue;
+                    }
+                };
+                let rows = match feature_rows(&batches) {
+                    Ok(rows) => rows,
+                    Err(error) => {
+                        problems.push(format!("{FEATURES_DATASET}/{partition}: {error}"));
+                        continue;
+                    }
+                };
+                let held = self.markets.entry(market.code()).or_default();
+                for row in rows {
+                    if !wanted.contains(row.feature_id) || row.ts_ns < oldest {
+                        continue;
+                    }
+                    let value = match row.quality {
+                        "MISSING" | "UNSUPPORTED" => None,
+                        _ => row.value.or_else(|| {
+                            row.value_raw.map(|raw| {
+                                raw as f64 / 10_f64.powi(i32::from(row.value_scale.unwrap_or(0)))
+                            })
+                        }),
+                    };
+                    let observations = held
+                        .features
+                        .entry(row.instrument_id.to_owned())
+                        .or_default()
+                        .entry(row.feature_id.to_owned())
+                        .or_default();
+                    let observation = Observation {
+                        ts_ns: row.ts_ns,
+                        knowable_ns: row
+                            .available_at_ns
+                            .saturating_add(FEATURE_ADMISSION_DELAY_NS),
+                        value,
+                    };
+                    if !observations.contains(&observation) {
+                        observations.push(observation);
+                    }
+                }
+                self.read
+                    .insert(format!("{FEATURES_DATASET}/{partition}"), generation);
+                changed = true;
+            }
+        }
+        if changed && let Some(held) = self.markets.get_mut(market.code()) {
+            for features in held.features.values_mut() {
+                for observations in features.values_mut() {
+                    observations.retain(|o| o.ts_ns >= oldest);
+                    observations.sort_by_key(|o| (o.ts_ns, o.knowable_ns));
+                }
+                features.retain(|_, observations| !observations.is_empty());
+            }
+            held.features.retain(|_, features| !features.is_empty());
+        }
+        if problems.is_empty() {
+            Ok(())
+        } else {
+            Err(problems.join("; "))
+        }
+    }
+
+    fn refresh_polled(&mut self, now_ns: i64) -> Result<(), String> {
+        let Some(root) = self.canonical.clone() else {
+            return Ok(());
+        };
+        let oldest = now_ns.saturating_sub(POLL_HISTORY_DAYS * DAY_NS);
+        let mut problems = Vec::new();
+        for year in utc_years(oldest, now_ns) {
+            let partition = format!("market=KR/source={POLL_SOURCE_KR}/period={year:04}");
+            let generation = match self.moved(&root, EVENTS_DATASET, &partition) {
+                Ok(Some(generation)) => generation,
+                Ok(None) => continue,
+                Err(problem) => {
+                    problems.push(problem);
+                    continue;
+                }
+            };
+            match read_committed(&root, EVENTS_DATASET, &partition) {
+                Ok(Some((_, batches))) => match polled_rows(&batches) {
+                    Ok(rows) => {
+                        let held = self.markets.entry(MarketId::Kr.code()).or_default();
+                        for (instrument, polled) in rows {
+                            let list = held.polled.entry(instrument).or_default();
+                            if !list.contains(&polled) {
+                                list.push(polled);
+                            }
+                        }
+                        self.read
+                            .insert(format!("{EVENTS_DATASET}/{partition}"), generation);
+                    }
+                    Err(problem) => {
+                        problems.push(format!("{EVENTS_DATASET}/{partition}: {problem}"))
+                    }
+                },
+                Ok(None) => {}
+                Err(error) => problems.push(format!("{EVENTS_DATASET}/{partition}: {error}")),
+            }
+        }
+        if problems.is_empty() {
+            Ok(())
+        } else {
+            Err(problems.join("; "))
+        }
+    }
+
+    fn refresh_schedule(&mut self, now_ns: i64) -> Result<(), String> {
+        let Some(root) = self.canonical.clone() else {
+            return Ok(());
+        };
+        let mut problems = Vec::new();
+        let mut moved = false;
+        let years = utc_years(now_ns.saturating_sub(366 * DAY_NS), now_ns);
+        for year in &years {
+            let partition = format!("market={MARKETWIDE}/source={MACRO_SOURCE}/period={year:04}");
+            match self.moved(&root, EVENTS_DATASET, &partition) {
+                Ok(Some(_)) => moved = true,
+                Ok(None) => {}
+                Err(problem) => problems.push(problem),
+            }
+        }
+        if moved {
+            let mut rows = Vec::new();
+            for year in &years {
+                let partition =
+                    format!("market={MARKETWIDE}/source={MACRO_SOURCE}/period={year:04}");
+                match read_committed(&root, EVENTS_DATASET, &partition) {
+                    Ok(Some((generation, batches))) => match schedule_rows(&batches) {
+                        Ok(read) => {
+                            rows.extend(read);
+                            self.read
+                                .insert(format!("{EVENTS_DATASET}/{partition}"), generation);
+                        }
+                        Err(problem) => {
+                            problems.push(format!("{EVENTS_DATASET}/{partition}: {problem}"));
+                        }
+                    },
+                    Ok(None) => {}
+                    Err(error) => problems.push(format!("{EVENTS_DATASET}/{partition}: {error}")),
+                }
+            }
+            if problems.is_empty() {
+                self.schedule = rows;
+            }
+        }
+        if problems.is_empty() {
+            Ok(())
+        } else {
+            Err(problems.join("; "))
+        }
+    }
+
+    /// The master id of `ticker` in `market` at `at_ns` (module doc,
+    /// "Identity").
+    fn master_id(&self, market: MarketId, ticker: &str, at_ns: i64) -> Option<String> {
+        self.markets
+            .get(market.code())?
+            .master
+            .as_ref()?
+            .resolve(&ResolveQuery::any_venue(SYMBOL_PROVIDER, ticker, at_ns))
+            .instrument()
+            .map(|id| id.as_str().to_owned())
+    }
+
+    /// The latest knowable observation of `feature` of `id` at `at_ns` whose
+    /// `ts_ns` is on or after `fresh_from` (market-local).
+    fn latest(
+        &self,
+        market: MarketId,
+        id: &str,
+        feature: &str,
+        at_ns: i64,
+        fresh_from: NaiveDate,
+    ) -> Option<Observation> {
+        self.markets
+            .get(market.code())?
+            .features
+            .get(id)?
+            .get(feature)?
+            .iter()
+            .filter(|o| o.knowable_ns <= at_ns && local_date(market, o.ts_ns) >= fresh_from)
+            .max_by_key(|o| (o.ts_ns, o.knowable_ns))
+            .copied()
+    }
+
+    /// The KRX designation of `ticker` at `at_ns` from its latest knowable
+    /// `kr_status` observation made on or after `fresh_from` (KST): the five
+    /// fields of that one observation instant (a field without a row there is
+    /// missing — `classify_features` reads it unknown, never normal).
+    pub fn designation(
+        &self,
+        ticker: &str,
+        at_ns: i64,
+        fresh_from: NaiveDate,
+    ) -> DesignationReading {
+        if self.features.is_none() {
+            return DesignationReading::Unknown(
+                "no features lake is named — kr_status is not read".to_owned(),
+            );
+        }
+        let Some(id) = self.master_id(MarketId::Kr, ticker, at_ns) else {
+            return DesignationReading::Unknown(format!(
+                "the symbol master does not resolve {ticker} at {at_ns}"
+            ));
+        };
+        let latest: Vec<Option<Observation>> = REQUIRED_FIELDS
+            .iter()
+            .map(|field| self.latest(MarketId::Kr, &id, &status_feature(field), at_ns, fresh_from))
+            .collect();
+        let Some(observed_ns) = latest.iter().flatten().map(|o| o.ts_ns).max() else {
+            return DesignationReading::Unknown(format!(
+                "no kr_status observation of {ticker} ({id}) knowable at {at_ns} since {fresh_from}"
+            ));
+        };
+        let mut values = [None; 5];
+        for (slot, observation) in values.iter_mut().zip(&latest) {
+            *slot = observation
+                .filter(|o| o.ts_ns == observed_ns)
+                .and_then(|o| o.value);
+        }
+        DesignationReading::Decided {
+            designation: classify_features(values),
+            observed_ns,
+        }
+    }
+
+    /// The screener input tags of `ticker` in `market` at `at_ns`: each from
+    /// its latest knowable row made on or after `fresh_from` (market-local) —
+    /// present (1), absent (0), or undecided with why (a `MISSING` row, no
+    /// row, a variant not adopted for the market).
+    pub fn screen_inputs(
+        &self,
+        market: MarketId,
+        ticker: &str,
+        at_ns: i64,
+        fresh_from: NaiveDate,
+    ) -> ScreenInputs {
+        let mut inputs = ScreenInputs::default();
+        let id = self.master_id(market, ticker, at_ns);
+        for (set, name, tag, adopted) in SCREEN_TAGS {
+            let why = if !adopted.contains(&market) {
+                Some(format!(
+                    "{} 변형 채택 = 대표님 결정 대기(DAT-24)",
+                    market.code()
+                ))
+            } else if self.features.is_none() {
+                Some("features lake 미지정".to_owned())
+            } else if let Some(id) = &id {
+                match self.latest(market, id, &format!("{set}__{name}"), at_ns, fresh_from) {
+                    Some(Observation { value: Some(v), .. }) if v == 1.0 || v == 0.0 => {
+                        inputs.decided.insert(tag.to_owned(), v == 1.0);
+                        None
+                    }
+                    Some(Observation { value: Some(v), .. }) => Some(format!("값 {v} (1/0 아님)")),
+                    Some(Observation { value: None, .. }) => {
+                        Some("생산자 판정 불가(MISSING)".to_owned())
+                    }
+                    None => Some(format!("{fresh_from} 이후 관측 없음")),
+                }
+            } else {
+                Some("심볼 마스터 미해결".to_owned())
+            };
+            if let Some(why) = why {
+                inputs.undecided.insert(tag.to_owned(), why);
+            }
+        }
+        inputs
+    }
+
+    /// The polled filings of `ticker` (KR) knowable at `at_ns`, each at its
+    /// latest knowable revision, its `available_at_ns` the admission instant.
+    pub fn polled_filings(&self, ticker: &str, at_ns: i64) -> Vec<PolledFiling> {
+        let Some(id) = self.master_id(MarketId::Kr, ticker, at_ns) else {
+            return Vec::new();
+        };
+        let Some(list) = self
+            .markets
+            .get(MarketId::Kr.code())
+            .and_then(|held| held.polled.get(&id))
+        else {
+            return Vec::new();
+        };
+        let mut latest: BTreeMap<&str, &Polled> = BTreeMap::new();
+        for polled in list.iter().filter(|p| p.filing.available_at_ns <= at_ns) {
+            let held = latest
+                .entry(polled.filing.filing.as_str())
+                .or_insert(polled);
+            if polled.revision > held.revision {
+                *held = polled;
+            }
+        }
+        latest.into_values().map(|p| p.filing.clone()).collect()
+    }
+
+    /// The §9 macro window of `market` at `at_ns` over the schedule rows
+    /// knowable then (`stock_data::macro_window`).
+    pub fn macro_window(&self, market: MarketId, at_ns: i64) -> Result<MacroWindow, String> {
+        if self.canonical.is_none() {
+            return Ok(MacroWindow::NotReady {
+                uncovered: Vec::new(),
+                stale: true,
+            });
+        }
+        macro_window(at_ns, market, &self.schedule, MAX_LEDGER_AGE_NS).map_err(|e| e.to_string())
+    }
+}
+
+/// The poll's rows: `(master id, polled filing)`, admission instants applied.
+fn polled_rows(batches: &[RecordBatch]) -> Result<Vec<(String, Polled)>, String> {
+    let mut out = Vec::new();
+    for batch in batches {
+        let instruments = string_column(batch, "instrument_id")?;
+        let kinds = string_column(batch, "event_kind")?;
+        let payloads = string_column(batch, "payload_json")?;
+        let available = i64_column(batch, "available_at_ns")?;
+        let ingested = i64_column(batch, "ingested_at_ns")?;
+        let revisions = u32_column(batch, "revision")?;
+        for row in 0..batch.num_rows() {
+            if instruments.is_null(row) || kinds.value(row) != "DISCLOSURE_FILED" {
+                continue;
+            }
+            let Some(knowable) = admitted(available, ingested, row) else {
+                continue; // a date-only row states no instant; the poll writes none
+            };
+            let payload: Value = serde_json::from_str(payloads.value(row))
+                .map_err(|error| format!("payload: {error}"))?;
+            let text = |key: &str| payload[key].as_str().map(str::trim).unwrap_or_default();
+            let Ok(date) = NaiveDate::parse_from_str(text("rcept_dt"), "%Y%m%d") else {
+                return Err(format!("rcept_dt {:?} is not a date", text("rcept_dt")));
+            };
+            if text("rcept_no").is_empty() {
+                return Err("a polled filing without rcept_no".to_owned());
+            }
+            out.push((
+                instruments.value(row).to_owned(),
+                Polled {
+                    filing: PolledFiling {
+                        date,
+                        filing: text("rcept_no").to_owned(),
+                        title: text("report_nm").to_owned(),
+                        available_at_ns: knowable,
+                    },
+                    revision: revisions.value(row),
+                },
+            ));
+        }
+    }
+    Ok(out)
+}
+
+/// The macro schedule's rows (`stock_analysis::macro_window_feature`'s
+/// payload reading), admission instants applied.
+fn schedule_rows(batches: &[RecordBatch]) -> Result<Vec<ScheduleRow>, String> {
+    let mut out = Vec::new();
+    for batch in batches {
+        let payloads = string_column(batch, "payload_json")?;
+        let available = i64_column(batch, "available_at_ns")?;
+        let ingested = i64_column(batch, "ingested_at_ns")?;
+        for row in 0..batch.num_rows() {
+            let Some(knowable) = admitted(available, ingested, row) else {
+                continue;
+            };
+            let payload: Value = serde_json::from_str(payloads.value(row))
+                .map_err(|error| format!("payload: {error}"))?;
+            let text = |key: &str| payload[key].as_str().map(str::to_owned);
+            out.push(ScheduleRow {
+                known_at_ns: knowable,
+                row: MacroReleaseRow {
+                    kind: text("kind").unwrap_or_default(),
+                    country: text("country"),
+                    scheduled_at_utc_ns: payload["scheduled_at_utc_ns"].as_i64(),
+                    event_id: text("ledger_event_id"),
+                },
+            });
+        }
+    }
+    Ok(out)
+}
