@@ -376,7 +376,7 @@ TP1 도달(+1R 실현) ∧ HIDDEN_GEM 조건 ≥ 3 ∧ 시장 방향 게이트 �
 | US 실적 서프라이즈·추정 변경 | PEAD 7.5%p·추정 상향 9.7%p/년 | US-S05 PEAD | 부분(Finnhub 무료) | [C] CJL. I/B/E/S 기반 서프라이즈가 시계열 모델보다 드리프트 큼 |
 | US short interest(FINRA 반월) | 저공매도+고거래 롱 | 롱 필터 | LIVE | [C] Boehmer 2010 |
 | US 8-K·13F·FTD·N-PORT | 이벤트 창·강제매도 판정 재료 | 이벤트 창 태그·ACCUMULATE 예외 A | LIVE(13F 지연 [U]) | 가중 0 유지 |
-| 매크로 이벤트(BEA·ForexFactory·KR 캘린더) | 발표 직후 슬리피지 회피 | 이벤트 창 사이징 다이얼 0.5 | LIVE(ON) | 효과는 `entry_deny` stage 로 측정 |
+| 매크로 이벤트(BEA·ForexFactory·KR 캘린더) | 발표 직후 슬리피지 회피 | 이벤트 창 사이징 다이얼 0.5 [코드 Rust `plan.rs` `MacroDial`: 창 열림 = 1R 예산 ×0.5, 판정 불가 = ×1.0 + `macro_mult_not_ready` 각인 — 판정 불가 때 적용값은 결정 대기] | LIVE(ON) | 효과는 `entry_deny` stage 로 측정 |
 | **제외** | AAII·SPDR holdings·뉴스 감성(Alpha Vantage)·Polymarket·인물 레이더 확장·틱 오더플로 | | 수집 중인 것은 표시 전용 유지, 신호 가중 0 | 가설 약함 또는 단타 폐기 |
 | 섹터→종목 전파 맵 [목표] | 어떤 섹터가 오르면 영향받는 종목 전부(KR+US ≈ 6,000)를 매핑·기록. `business_relationship_strength`(사업 관계) ≠ `empirical_market_transmission_strength`(실제 시장 반응 전파), KR→US·US→KR 방향 edge 별도 | DAT-2 섹터 RS · Event→이웃 DELTA 스캔 · 포트 집중도 · 대시보드 섹터 드릴다운 | **MISSING** — empirical transmission 은 기존 일봉 원장으로 산출 가능(신규 수집 불요) | PLAN DAT-15 · 예측력 **[U14]** 통과 전 가중 0 |
 | 테마·관계 taxonomy [목표] | 리더 종목과 연결된 소형 협력사·가치사슬 종목을 **찾는 속도**(§3-6). 예측력 가설은 없음 — 유니버스 입력·탐색 도구 | `THEME_SCREEN` 유니버스 · 시장 맵 캔버스(ARCHITECTURE §2-c) · 사이드 패널 | **MISSING** — `data/knowledge/theme_taxonomy.v1` 신설(PLAN DAT-18), T2 는 마스터에서 즉시 | 가중 0. 테마 유니버스별 net R 은 **[U15]** — 소스 태그 분리 측정 |
