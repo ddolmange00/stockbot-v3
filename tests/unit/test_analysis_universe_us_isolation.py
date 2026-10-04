@@ -93,7 +93,7 @@ def test_one_contract_violation_fails_only_that_instrument_and_the_exit_says_par
     assert _run(root) == job.EXIT_PROVIDER  # partial: never 0, never a whole-run abort
     conn = _staging(root)
     status = {row[0]: row[1:] for row in conn.execute("SELECT symbol, status, reason, periods FROM sec_status")}
-    assert status["ACB"][0] == "OK" and status["ACB"][2] == 5  # the other instrument went on
+    assert status["ACB"][0] == "OK" and status["ACB"][2] == 9  # the other instrument went on (9 = seven annual years, 745c6c6f)
     assert status["BADX"] == ("FAILED", job.SEC_CONTRACT_FAILED_PREFIX
                               + "invalid financial flow receipt: flow basis contradicts duration", 0)
     staged = {row[0] for row in conn.execute("SELECT DISTINCT instrument_id FROM period_rows WHERE market = 'US'")}
@@ -111,7 +111,7 @@ def test_one_contract_violation_fails_only_that_instrument_and_the_exit_says_par
     assert _run(root) == job.EXIT_OK
     conn = _staging(root)
     status = {row[0]: row[1:] for row in conn.execute("SELECT symbol, status, reason, periods FROM sec_status")}
-    assert status["BADX"] == ("OK", None, 5)
+    assert status["BADX"] == ("OK", None, 9)  # seven annual years (745c6c6f)
     counts = dict(conn.execute(
         "SELECT key, value FROM run_counts WHERE run_id = (SELECT MAX(run_id) FROM run_counts WHERE run_id LIKE 'US-%')"))
     assert counts["sec_contract_failed"] == 0 and counts["sec_calls"] == 1
