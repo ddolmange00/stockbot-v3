@@ -6,11 +6,18 @@
 from __future__ import annotations
 
 import sqlite3
+import sys
+import types
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import pytest
 
+from stockbot.learning.measurement import archive_bar_source
+from stockbot.learning.measurement.archive_bar_source import (
+    ArchivePackageMissing,
+    _import_market_query,
+)
 from stockbot.markets.kr.sources import krx_ohlcv
 from stockbot.markets.kr.sources.archive_daily_source import (
     ArchiveDailySource,
@@ -27,8 +34,19 @@ from stockbot.markets.kr.sources.krx_ohlcv import (
     is_confirmed_non_trading_day,
 )
 from stockbot.shared.contracts.daily_bar import DailyBar
+from stockbot.shared.paths import orca_root
 
 _KST = ZoneInfo("Asia/Seoul")
+# 지수 스케일은 저장소 밖 아카이브 패키지(``orca_root()/marketdata``)의 상수다 — 그 패키지가 없는
+# 체크아웃(worktree·다른 위치)에서는 그 상수를 쓰는 테스트가 확인할 대상이 없다.
+_ARCHIVE_PACKAGE = orca_root() / "marketdata" / "__init__.py"
+needs_archive_package = pytest.mark.skipif(
+    not _ARCHIVE_PACKAGE.is_file(),
+    reason=(
+        f"needs the KR bar archive package outside this repository, at {_ARCHIVE_PACKAGE.parent} "
+        "(the repository root's parent) — absent in this checkout"
+    ),
+)
 
 # 2026-09-02(수) 실 응답 모양(2026-09-03 probe): 값은 전부 문자열, 미거래 종목은 0 가격.
 _KOSPI_ROWS = [
@@ -423,6 +441,7 @@ def test_archive_rejects_unknown_market():
         submarkets_for("US")
 
 
+@needs_archive_package
 def test_archive_index_history_unscales_the_integer_index(archive_db):
     """index_bars 는 x100 정수(INDEX_SCALE)다 — 되돌리지 않으면 지수가 100배로 회귀에 들어간다."""
     source = ArchiveDailySource(archive_db)
@@ -442,6 +461,45 @@ def test_archive_index_history_rejects_unknown_index_ticker(archive_db):
     try:
         with pytest.raises(ValueError):
             source.index_history("20260901", "20260902", "9999")
+    finally:
+        source.close()
+
+
+def test_the_archive_package_is_looked_for_only_at_the_root(tmp_path):
+    """아카이브 패키지 자리는 ``orca_root()`` 하나 — 없으면 다른 곳을 찾지 않고 그 자리를 이름 댄다."""
+    with pytest.raises(ArchivePackageMissing, match="marketdata"):
+        _import_market_query(tmp_path)
+
+
+def test_an_archive_package_imported_from_elsewhere_is_refused(tmp_path, monkeypatch):
+    """같은 이름의 다른 ``marketdata`` 가 먼저 올라와 있으면 그것을 조용히 쓰지 않는다."""
+    (tmp_path / "marketdata").mkdir()
+    (tmp_path / "marketdata" / "__init__.py").write_text("", encoding="utf-8")
+    elsewhere = types.ModuleType("marketdata")
+    elsewhere.__file__ = str(tmp_path / "elsewhere" / "marketdata" / "__init__.py")
+    monkeypatch.setitem(sys.modules, "marketdata", elsewhere)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+
+    with pytest.raises(ArchivePackageMissing, match="imported from"):
+        _import_market_query(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        lambda source: source.index_history("20260901", "20260902", "1001"),
+        lambda source: source.history("20260901", "20260902", "005930"),
+    ],
+    ids=["index_history", "history"],
+)
+def test_reads_without_the_archive_package_are_unavailable(archive_db, tmp_path, monkeypatch, read):
+    """패키지가 없으면 ``ArchiveUnavailable`` — 파일이 없을 때와 같은 사실(읽을 아카이브가 없다)이라
+    소비자(``_default_history``)의 KIS 보충·오류 경로가 그대로 탄다."""
+    monkeypatch.setattr(archive_bar_source, "orca_root", lambda: tmp_path / "no-orca")
+    source = ArchiveDailySource(archive_db)
+    try:
+        with pytest.raises(ArchiveUnavailable, match="archive package not found"):
+            read(source)
     finally:
         source.close()
 

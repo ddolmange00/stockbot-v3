@@ -39,13 +39,13 @@ from pathlib import Path
 from stockbot.markets.kr.calendar.market_session import KST as _KST
 from stockbot.markets.kr.sources.krx_ohlcv import OhlcvSnapshotRow
 from stockbot.shared.contracts.daily_bar import DailyBar
+from stockbot.shared.paths import orca_root
 from stockbot.shared.utils.logging import get_logger
 
 log = get_logger(__name__)
 
-# 아카이브는 stockbot 밖(형제 프로젝트 orca)에 있다 — ``archive_bar_source._ORCA`` 와 같은 깊이.
-_ORCA = Path(__file__).resolve().parents[5]
-DEFAULT_ARCHIVE_DB = _ORCA / "data" / "bars" / "kr.sqlite3"
+# 아카이브는 stockbot 밖(형제 프로젝트 orca)에 있다 — 그 위치는 ``paths.orca_root`` 하나가 정한다.
+DEFAULT_ARCHIVE_DB = orca_root() / "data" / "bars" / "kr.sqlite3"
 
 # 상위 market → 아카이브 ``krx_symbols.market`` 값(실측: KOSPI 1,248 · KOSDAQ 2,429).
 _SUBMARKETS: dict[str, tuple[str, ...]] = {
@@ -74,10 +74,19 @@ class ArchiveCoverage:
 
 
 def _index_scale() -> int:
-    """아카이브의 지수 정수 스케일(``INDEX_SCALE`` = 100 실측). 패키지 경로는 archive 쪽 소유."""
-    from stockbot.learning.measurement.archive_bar_source import _import_market_query
+    """아카이브의 지수 정수 스케일(``INDEX_SCALE`` = 100 실측). 패키지 경로는 archive 쪽 소유.
 
-    _import_market_query()  # orca 를 sys.path 에 넣는 부작용을 한 곳에서만 소유한다
+    패키지가 없으면 :class:`ArchiveUnavailable` — 파일이 없을 때와 같은 사실이다(읽을 아카이브가 없다).
+    """
+    from stockbot.learning.measurement.archive_bar_source import (
+        ArchivePackageMissing,
+        _import_market_query,
+    )
+
+    try:
+        _import_market_query()  # orca 를 sys.path 에 넣는 부작용을 한 곳에서만 소유한다
+    except ArchivePackageMissing as exc:
+        raise ArchiveUnavailable(str(exc)) from exc
     from marketdata.store import INDEX_SCALE
 
     return INDEX_SCALE
@@ -283,9 +292,15 @@ class ArchiveDailySource:
         if source is None:
             if not self._db_path.exists():
                 raise ArchiveUnavailable(f"KR bar archive not found: {self._db_path}")
-            from stockbot.learning.measurement.archive_bar_source import ArchiveBarSource
+            from stockbot.learning.measurement.archive_bar_source import (
+                ArchiveBarSource,
+                ArchivePackageMissing,
+            )
 
-            source = ArchiveBarSource(str(self._db_path))
+            try:
+                source = ArchiveBarSource(str(self._db_path))
+            except ArchivePackageMissing as exc:
+                raise ArchiveUnavailable(str(exc)) from exc
             self._local.bar_source = source
             with self._resources_lock:
                 self._open_bar_sources.append(source)

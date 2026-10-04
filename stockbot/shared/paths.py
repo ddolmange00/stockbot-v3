@@ -198,6 +198,7 @@ __all__ = [
     "measurement_factor_snapshots_dir",
     "measurement_reject_records_dir",
     "measurement_watchlist_thesis_dir",
+    "orca_root",
     "owner_requests_path",
     "portfolio_admission_job_path",
     "portfolio_admission_jobs_dir",
@@ -610,6 +611,17 @@ def resolve_desk_state_dir(settings: _SettingsGet) -> Path:
 def resolve_desk_ledger_dir(settings: _SettingsGet) -> Path:
     """데스크 계열 ledger 루트(``DASHBOARD_LOG_DIR`` → 기본 :data:`DATA_LEDGER_DIR`)."""
     return Path(settings.get(DESK_LEDGER_DIR_ENV, DATA_LEDGER_DIR) or DATA_LEDGER_DIR)
+
+
+def orca_root() -> Path:
+    """형제 프로젝트 루트(대표님 ``orca`` 폴더) — 이 저장소 루트의 부모 하나뿐이다.
+
+    KR 봉 아카이브(패키지 ``marketdata``·DB ``data/bars/kr.sqlite3``)가 저장소 밖 그 아래에 있다.
+    모듈마다 ``Path(__file__).parents[4]``·``[5]`` 로 깊이를 세던 두 곳을 여기로 모은다. 다른 곳을
+    더 찾지 않는다 — worktree·다른 위치의 checkout 에서는 그 부모에 아카이브가 없고, 소비자가 그
+    사실을 분명한 오류로 낸다(``archive_bar_source.ArchivePackageMissing``).
+    """
+    return _REPO_ROOT.parent
 
 
 def _under(root: str | Path | None, default_const: str, subdir: str) -> Path:

@@ -11,6 +11,7 @@ import io
 import json
 import os
 import subprocess
+import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -381,8 +382,10 @@ def test_pytest_data_is_isolated_before_collection_and_removed(tmp_path, monkeyp
 
 
 def test_subprocess_runner_passes_the_isolated_environment(tmp_path):
-    python = vr.ToolPaths.detect(vr.ROOT).python
-    assert python is not None, "repository venv required"
+    # 확인 대상은 runner 가 격리 env 를 자식에 넘기는지다 — 자식 인터프리터는 아무것이나 되므로
+    # 실행 중인 인터프리터를 쓴다. 저장소 venv 탐지(``ToolPaths.detect``)는 그대로다: venv 가 없는
+    # 체크아웃(worktree)에서 verify_repo 의 Python 검사는 NOT_RUN 이고, 다른 인터프리터로 대신하지 않는다.
+    python = sys.executable
     env = os.environ.copy()
     env["DATA_STATE_DIR"] = str(tmp_path / "isolated")
     completed = vr.SubprocessRunner().run(

@@ -36,12 +36,11 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from stockbot.shared.contracts.daily_bar import DailyBar
+from stockbot.shared.paths import orca_root
 
 _KST = ZoneInfo("Asia/Seoul")
 # 아카이브 종목코드 접두(CREON 계열). 스캐너·KIS 는 6자리 순수 코드를 쓰므로 경계에서 벗긴다.
 _PREFIX = "A"
-# 아카이브 패키지는 stockbot 밖에 있다(별도 프로젝트). 경로를 넣어 import 한다.
-_ORCA = Path(__file__).resolve().parents[4]
 # KR 전체 유니버스 = 두 하위시장. 아카이브 ``symbols.market`` 실측값(2026-09-03 read-only probe:
 # markets() == ['KOSDAQ', 'KOSPI', 'US']) 이며 pykrx 표기와 같아 소비자 코드가 그대로 붙는다.
 KR_SUBMARKETS = ("KOSPI", "KOSDAQ")
@@ -49,9 +48,32 @@ KR_SUBMARKETS = ("KOSPI", "KOSDAQ")
 _AS_OF_LOOKBACK_DAYS = 400
 
 
-def _import_market_query() -> Any:
-    if str(_ORCA) not in sys.path:
-        sys.path.insert(0, str(_ORCA))
+class ArchivePackageMissing(RuntimeError):
+    """아카이브 패키지(``marketdata``)가 정해진 자리에 없거나, 같은 이름의 다른 패키지가 import 됐다."""
+
+
+def _import_market_query(root: Path | None = None) -> Any:
+    """아카이브 패키지는 stockbot 밖(별도 프로젝트)에 있다 — ``root``(기본 :func:`orca_root`) 의
+    ``marketdata`` 만 import 한다.
+
+    그 자리에 없으면 다른 곳을 찾지 않고 :class:`ArchivePackageMissing` 를 낸다. 이미 다른 경로의
+    ``marketdata`` 가 import 돼 있으면(``sys.path`` 의 다른 항목·먼저 올라온 모듈) 그것을 조용히 쓰지
+    않고 같은 오류를 낸다.
+    """
+    root = orca_root() if root is None else root
+    package = root / "marketdata"
+    if not (package / "__init__.py").is_file():
+        raise ArchivePackageMissing(
+            f"KR bar archive package not found at {package} "
+            "(the repository root's parent; a worktree or a checkout elsewhere has none)"
+        )
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
+    import marketdata
+
+    origin = getattr(marketdata, "__file__", None)
+    if origin is None or Path(origin).resolve().parent != package.resolve():
+        raise ArchivePackageMissing(f"'marketdata' was imported from {origin}, not {package}")
     from marketdata.query import MarketQuery
 
     return MarketQuery
