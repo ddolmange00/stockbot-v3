@@ -125,6 +125,8 @@ use stock_stream::pipeline::{BARS_DATASET, read_committed_bars_within};
 use super::{Instrument, InstrumentReads};
 
 pub(crate) mod edge;
+pub(crate) mod ema;
+pub(crate) mod patterns;
 use crate::legacy_import::SourceStatus;
 use crate::legacy_import::py::rfc3339_micros;
 use crate::surface_http::envelope::SourceFile;
@@ -939,7 +941,7 @@ fn timeframes(lake: &Path, market: &str, live: bool) -> Value {
 // ── overlays (`chart-overlays` rule) ─────────────────────────────────────────
 
 /// The overlay rule version (bump on any change of a formula or window).
-pub const OVERLAY_RULE: &str = "chart-overlays.2026-10-03.completed.2";
+pub const OVERLAY_RULE: &str = "chart-overlays.2026-10-04.completed.3";
 /// Moving-average windows (bars).
 const MA_WINDOWS: [usize; 4] = [5, 20, 60, 120];
 /// Bollinger window and width (population standard deviations).
@@ -1063,6 +1065,11 @@ fn completed_overlays_on(
             align(&mut item["values"]);
         }
     }
+    if let Some(ema) = value.get_mut("ema").and_then(Value::as_array_mut) {
+        for item in ema {
+            align(&mut item["values"]);
+        }
+    }
     if let Some(band) = value.get_mut("bollinger") {
         for name in ["lower", "mid", "upper"] {
             align(&mut band[name]);
@@ -1159,11 +1166,13 @@ fn overlays(
 ) -> Value {
     let rule = json!({
         "ma": "단순 이동평균(종가, 창 5·20·60·120봉) — stock_data::indicators::sma, 창이 차기 전은 null",
+        "ema": ema::EMA_RULE_TEXT,
         "bollinger": "20봉 단순 이동평균 ± 2 모표준편차(종가) — stock_data::indicators::bollinger_bands",
         "volume_profile": "최근 120봉(최소 60) 가격 범위를 24칸으로 나누고 봉마다 거래량을 저가–고가에 균등 분배(stockbot overhead_supply 와 같은 분배)",
         "swings": "확정 스윙 고저(ATR 정규 지그재그, 기본 매개변수) — stock_data::structure::detect_swings · 지지 = 마지막 종가 아래 가장 높은 스윙 저점, 저항 = 위 가장 낮은 스윙 고점",
         "zones": ZONES_RULE_TEXT,
         "structure": STRUCTURE_RULE_TEXT,
+        "patterns": patterns::PATTERNS_RULE_TEXT,
         "edge_stats": edge::EDGE_RULE_TEXT,
         "range_52w": "최근 완료 일봉 252세션 고가 최고·저가 최저와 마지막 종가의 위치(%) — 달력 52주 범위는 별도 미구현",
         "change_pct": "직전 봉 종가 대비 종가 변화율(%)",
@@ -1253,12 +1262,20 @@ fn overlays(
         "rule_version": OVERLAY_RULE,
         "rules": rule,
         "ma": ma,
+        "ema": ema::ema_overlay(&closes, from, scale),
         "bollinger": bollinger,
         "change_pct": change,
         "volume_profile": volume_profile(series, labels, from, scale),
         "swings": swings(series, from, labels, scale),
         "zones": zones_overlay,
         "structure": structure(series, from, labels, scale, zone_set.as_ref(), week_keys),
+        "patterns": match kernel_bars(series, scale) {
+            Ok(bars) => patterns::patterns_overlay(tf, &bars, from, scale, &|i| label_at(labels, from, i)),
+            Err(why) => json!({
+                "rule_version": patterns::PATTERN_RULE, "role": "OBSERVE_ONLY", "items": null,
+                "blank_reason": format!("봉을 커널 입력으로 옮길 수 없음 — {why}"),
+            }),
+        },
         "edge_stats": edge_stats,
         "range_52w": if tf == Tf::D1 { range_52w(series, from, labels, scale) } else {
             json!({"blank_reason": match tf {
