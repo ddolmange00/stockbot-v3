@@ -86,6 +86,9 @@ param(
     [string]$UniverseFrom = '2025-06-02',
     # paths.analysis_lake (instrument_reference: the grade's sector membership and market caps).
     [string]$AnalysisLake = 'C:/Users/ddolm/orca/stockbot-v3/data/lake/analysis',
+    # paths.features_lake (the KR designation gate A16 reads kr_status, the grade reads the screener input tags;
+    # without it every KR new entry is refused DESIGNATION_UNKNOWN). Written after analysis_lake.
+    [string]$FeaturesLake = 'C:/Users/ddolm/orca/stockbot-v3/data/lake/features',
     # The exported calendar (stockbot_io.jobs.export_calendar from the release checkout) -> C:\stock\etc.
     [string]$CalendarStart = '2024-07-01',
     # The furthest end the export reaches today: XKRX opens 2027-01-04 at 10:00 and KRX has not announced that
@@ -487,6 +490,15 @@ function Get-HistoryOperatorText([string]$Text, $Calendar) {
         $evaluator = [System.Text.RegularExpressions.MatchEvaluator] { param($hit) $hit.Groups[1].Value + $hit.Groups[2].Value + $lakeLine + $hit.Groups[2].Value }
         $Text = [regex]::Replace($Text, $pattern, $evaluator, 'Multiline')
     }
+    $featuresLine = "features_lake = '{0}'   # kr_status (A16 designation gate) and the screener input tags" -f $FeaturesLake
+    if ([regex]::Matches($Text, "^features_lake = ", 'Multiline').Count -gt 0) {
+        $Text = Set-TomlLine $Text "^features_lake = '[^']*'[^\r\n]*" $featuresLine 1 'features_lake'
+    } else {
+        $pattern = "^(analysis_lake = '[^']*'[^\r\n]*)(\r?\n)"
+        Assert ([regex]::Matches($Text, $pattern, 'Multiline').Count -eq 1) 'deploy.toml: expected one [paths] analysis_lake line to put features_lake after'
+        $evaluator = [System.Text.RegularExpressions.MatchEvaluator] { param($hit) $hit.Groups[1].Value + $hit.Groups[2].Value + $featuresLine + $hit.Groups[2].Value }
+        $Text = [regex]::Replace($Text, $pattern, $evaluator, 'Multiline')
+    }
     return $Text
 }
 
@@ -497,6 +509,7 @@ function Write-HistoryWarnings([string[]]$Lines) {
         'history shorter than the grade window' = 'the S04 grade reads every D1 bar'
         'benchmark under 401 sessions' = 'residual momentum \(COUNTER_TREND_LEADER\) needs'
         'no analysis lake' = 'paths\.analysis_lake names no analysis lake'
+        'no features lake' = 'paths\.features_lake names no features lake'
     }
     foreach ($name in $checks.Keys) {
         $hits = @($Lines | Where-Object { $_ -match '^WARNING' -and $_ -match $checks[$name] })
@@ -824,7 +837,7 @@ function Step-F-Install {
         #     analysis_lake. The archive (step e) holds the previous deploy.toml; -Rollback restores it.
         $calendar = Export-HistoryCalendar
         $after = Get-HistoryOperatorText $after $calendar
-        $edits += ", daily_history_from=$HistoryFrom, calendar=$($calendar.Path), universe from=$UniverseFrom, analysis_lake=$AnalysisLake"
+        $edits += ", daily_history_from=$HistoryFrom, calendar=$($calendar.Path), universe from=$UniverseFrom, analysis_lake=$AnalysisLake, features_lake=$FeaturesLake"
     }
     if ($after -ne $before) {
         $changed = @(Compare-Object @($before -split "`r?`n") @($after -split "`r?`n") | ForEach-Object { '{0} {1}' -f $_.SideIndicator, $_.InputObject })
