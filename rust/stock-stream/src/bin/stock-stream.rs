@@ -472,6 +472,14 @@ async fn rest_probe(argv: Vec<String>) -> Result<(), StreamError> {
             stock_domain::arrow_schema::Timeframe::M1,
         )
     });
+    let mut ext_writer = lake_root.as_ref().map(|root| {
+        LakeWriter::for_dataset(
+            root.clone(),
+            format!("stock-stream-probe-ext-{}", std::process::id()),
+            stock_stream::tape::TAPE_EXT_DATASET,
+            stock_domain::arrow_schema::Timeframe::M1,
+        )
+    });
     let mut quote_writer = lake_root.as_ref().map(|root| {
         QuoteWriter::new(
             root.clone(),
@@ -493,16 +501,27 @@ async fn rest_probe(argv: Vec<String>) -> Result<(), StreamError> {
             .await?;
         drop(sink);
         let mut bars = 0_usize;
+        let mut ext_bars = 0_usize;
         let mut books = 0_usize;
         while let Some(batch) = rows.recv().await {
             bars += batch.bars.iter().map(|unit| unit.rows()).sum::<usize>();
+            ext_bars += batch.ext_bars.iter().map(|unit| unit.rows()).sum::<usize>();
             books += batch.quotes.iter().map(|unit| unit.rows()).sum::<usize>();
-            collector::commit_tape_batch(writer.as_mut(), quote_writer.as_mut(), false, &batch)?;
+            collector::commit_tape_batch(
+                collector::TapeWriters {
+                    bars: writer.as_mut(),
+                    ext_bars: ext_writer.as_mut(),
+                    quotes: quote_writer.as_mut(),
+                },
+                false,
+                &batch,
+            )?;
         }
         let line = serde_json::json!({
             "cycle": cycle,
             "boundary": boundary,
             "bars": bars,
+            "ext_bars": ext_bars,
             "books": books,
             "view": tape.view(),
         });

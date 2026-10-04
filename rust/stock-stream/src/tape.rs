@@ -6,6 +6,7 @@
 //!  HOT demand (runtime) ──▶ HotSet ── 40 wire units ──▶ websocket: S1 prints + live book  (tier WS)
 //!                     └──▶ Tape ── every demanded instrument, once a minute:
 //!                             FHKST03010200 / HHDFS76950200 ─▶ M1 bars ─▶ lake bars_rest/…/tf=M1
+//!                                                      (pre/after) ─▶ lake bars_rest_ext/…/tf=M1
 //!                             at each M15 boundary, the ones the socket does not carry:
 //!                             FHKST01010200 / HHDFS76200100 ─▶ top of book ─▶ lake quotes/…   (tier REST)
 //! ```
@@ -63,6 +64,38 @@
 //!   `DEGRADED`; readers re-derive their quality from their values
 //!   (`stock_data::volume_basis::effective_bar_quality`).
 //!
+//! # Extended sessions (`bars_rest_ext`)
+//!
+//! Inside the collector's window the tape also polls its market's extended
+//! session ([`extended_hours`]): the US pre-market from 04:00 ET and both
+//! markets' after-market to 20:00 local (`SessionHours::pre_open` /
+//! `closed`). A minute's session is its start's
+//! (`stock_data::volume_basis::minute_session`, the close minute regular):
+//! regular minutes go to [`TAPE_DATASET`] as before, pre- and after-market
+//! minutes to [`TAPE_EXT_DATASET`] (`bars_rest_ext`) — never to `bars_rest`,
+//! whose minutes every reader takes as the regular session, and never to
+//! `bars_ext`, whose one writer is the provider minute backfill (its resume
+//! rule takes a symbol-day already present as received, so a partial live
+//! day there would keep the evening backfill out). KR reads division `J`, so
+//! the after-market minutes are KRX's prints only, NXT apart
+//! (`stock_data::volume_basis`: `KRX_ONLY`, as the backfill's). The quality
+//! rule is the regular one; the first minute of an extended session chains
+//! its KR turnover to the last row held before it, across the session
+//! boundary, as the backfill chains by label order — a cumulative that did
+//! not carry over fails the average-price check and the minute is
+//! `DEGRADED`.
+//!
+//! The extended phases ([`TapePhase`]) are the thin end of the day and the
+//! app key is shared with the runner and the data jobs: a cycle there spends
+//! at most [`EXT_CALLS_PER_MINUTE`] calls, takes no book, and starts where
+//! the last capped cycle stopped, so every target is polled over successive
+//! minutes. The view counts the extended calls, bars, capped cycles and the
+//! polls whose answer held no extended-session minute (an empty after-market
+//! answer is "no minutes", counted, never an error), and the tape logs them
+//! when it ends. A US first contact in the pre-market goes live after one
+//! page (120 minutes back): its first page already reaches before the open,
+//! so earlier pre-market minutes of that day are not paged for.
+//!
 //! # Where it is written, and why there
 //!
 //! Dataset [`TAPE_DATASET`] (`bars_rest`), partitions
@@ -116,6 +149,9 @@ use crate::rest::KisRest;
 
 /// Dataset of the REST minute tape.
 pub const TAPE_DATASET: &str = stock_lake::schema::BARS_REST_DATASET;
+/// Dataset of the REST minute tape's extended-session minutes (module doc,
+/// "Extended sessions").
+pub const TAPE_EXT_DATASET: &str = stock_lake::schema::BARS_REST_EXT_DATASET;
 /// `source_id` of every row the tape writes.
 pub const TAPE_SOURCE_ID: &str = stock_data::volume_basis::KIS_REST_SOURCE_ID;
 
@@ -158,8 +194,14 @@ pub const POLL_OFFSET: Duration = Duration::from_secs(2);
 /// first contacts to the next.
 pub const CYCLE_BUDGET: Duration = Duration::from_secs(50);
 /// The tape polls from the open's first minute to this long after the close
-/// (the domestic closing auction prints at the close).
+/// (the domestic closing auction prints at the close) in its regular phase,
+/// and as long after the after-market's end.
 pub const AFTER_CLOSE_NS: i64 = 3 * MINUTE_NS;
+/// Calls one cycle may spend in an extended phase (module doc, "Extended
+/// sessions"). `[U]`: one a second — an eighth of the collector's
+/// `DEFAULT_REST_RATE_PER_SEC`, about one live lane's page a minute for
+/// sixty targets.
+pub const EXT_CALLS_PER_MINUTE: u64 = 60;
 
 // ── the provider seam ────────────────────────────────────────────────────────
 
@@ -417,19 +459,74 @@ pub fn regular_hours(session: &SessionSpec) -> (i64, i64) {
     )
 }
 
-/// Does the minute starting at `start_ns` belong to the session's regular
-/// session (`stock_data::volume_basis::minute_session`: open through the close
-/// minute, the close minute included)? A start off the session's date is not.
-pub fn in_regular_session(session: &SessionSpec, start_ns: i64) -> bool {
+/// The session of the minute starting at `start_ns`
+/// (`stock_data::volume_basis::minute_session`: the regular session from the
+/// open through the close minute, the pre-market before it, the after-market
+/// after it to 20:00); `None` for a start off the session's date or outside
+/// every session.
+pub fn minute_session_at(session: &SessionSpec, start_ns: i64) -> Option<MinuteSession> {
     let offset = start_ns - session.midnight_ns();
     if !(0..24 * 3_600 * SECOND_NS).contains(&offset) {
-        return false;
+        return None;
     }
-    let Ok(start_s) = u32::try_from(offset / SECOND_NS) else {
-        return false;
-    };
+    let start_s = u32::try_from(offset / SECOND_NS).ok()?;
     minute_session(session.market(), start_s, session.hours().session_complete)
-        == Some(MinuteSession::Regular)
+}
+
+/// Does the minute starting at `start_ns` belong to the session's regular
+/// session ([`minute_session_at`])? A start off the session's date is not.
+pub fn in_regular_session(session: &SessionSpec, start_ns: i64) -> bool {
+    minute_session_at(session, start_ns) == Some(MinuteSession::Regular)
+}
+
+/// The span the tape polls in, Unix ns (module doc, "Extended sessions"):
+/// from the US pre-market's open (KR: the regular open — division `J`
+/// answers no pre-market minute) to the after-market's end.
+pub fn extended_hours(session: &SessionSpec) -> (i64, i64) {
+    let midnight = session.midnight_ns();
+    let hours = session.hours();
+    let start = match session.market() {
+        MarketId::Kr => hours.regular_open,
+        MarketId::Us => hours.pre_open,
+    };
+    (
+        midnight + i64::from(start.minutes_since_midnight()) * MINUTE_NS,
+        midnight + i64::from(hours.closed.minutes_since_midnight()) * MINUTE_NS,
+    )
+}
+
+/// Where the tape stands at an instant (module doc, "Extended sessions").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TapePhase {
+    /// Before the regular open: the US pre-market.
+    Pre,
+    /// The regular session and its [`AFTER_CLOSE_NS`] tail.
+    Regular,
+    /// After that, to the after-market's end.
+    After,
+}
+
+impl TapePhase {
+    /// Contract string (`PRE`, `REGULAR`, `AFTER`).
+    pub const fn code(self) -> &'static str {
+        match self {
+            TapePhase::Pre => "PRE",
+            TapePhase::Regular => "REGULAR",
+            TapePhase::After => "AFTER",
+        }
+    }
+}
+
+/// The tape's phase at `now_ns`.
+pub fn tape_phase(session: &SessionSpec, now_ns: i64) -> TapePhase {
+    let (open_ns, close_ns) = regular_hours(session);
+    if now_ns < open_ns {
+        TapePhase::Pre
+    } else if now_ns <= close_ns + AFTER_CLOSE_NS {
+        TapePhase::Regular
+    } else {
+        TapePhase::After
+    }
 }
 
 fn book_side(price: Option<i64>, size: Option<i64>) -> (Option<i64>, Option<i64>) {
@@ -631,41 +728,69 @@ struct Lane {
     rows: BTreeMap<i64, MinuteRow>,
     /// The earliest start the backfill has reached; the next page's cursor.
     reached_ns: Option<i64>,
-    /// Written bars by start: `(revision, row)`, the last few only.
+    /// Written regular bars by start: `(revision, row)`, the last few only.
     written: BTreeMap<i64, BarRow>,
-    /// Start of the newest minute written.
+    /// Start of the newest regular minute written.
     last_written_ns: Option<i64>,
+    /// Written extended-session bars by start, the last few only.
+    ext_written: BTreeMap<i64, BarRow>,
+    /// Start of the newest extended-session minute written.
+    ext_last_written_ns: Option<i64>,
     /// The last poll's outcome instant and error.
     last_ok_ns: Option<i64>,
     last_error: Option<String>,
 }
 
 impl Lane {
-    /// The bars this lane's rows now make: every complete minute after the
-    /// last one written, and a changed recent one as its next revision.
+    /// The bars this lane's rows now make, regular and extended-session apart:
+    /// every complete minute after the last one written of its kind, and a
+    /// changed recent one as its next revision.
     fn emit(
         &mut self,
         instrument: &str,
-        market: MarketId,
+        session: &SessionSpec,
         open_ns: i64,
         received_ns: i64,
-    ) -> Vec<BarRow> {
+    ) -> (Vec<BarRow>, Vec<BarRow>) {
         if self.state != LaneState::Live {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         }
         let complete_before = received_ns - MINUTE_SETTLE_NS - MINUTE_NS;
-        let floor = self.written.keys().next().copied().unwrap_or(i64::MIN);
-        let mut out = Vec::new();
-        let starts: Vec<i64> = self
+        let regular_floor = self
+            .written
+            .keys()
+            .next()
+            .copied()
+            .unwrap_or(i64::MIN)
+            .max(open_ns);
+        let ext_floor = self.ext_written.keys().next().copied().unwrap_or(i64::MIN);
+        let mut regular = Vec::new();
+        let mut extended = Vec::new();
+        let starts: Vec<(i64, bool)> = self
             .rows
-            .range(floor.max(open_ns)..=complete_before)
-            .map(|(start, _)| *start)
+            .range(regular_floor.min(ext_floor)..=complete_before)
+            .filter_map(|(start, _)| match minute_session_at(session, *start) {
+                Some(MinuteSession::Regular) if *start >= regular_floor => Some((*start, false)),
+                Some(MinuteSession::Pre | MinuteSession::After) if *start >= ext_floor => {
+                    Some((*start, true))
+                }
+                _ => None,
+            })
             .collect();
-        for start in starts {
-            let Some(bar) = self.bar(instrument, market, open_ns, start, received_ns) else {
+        for (start, ext) in starts {
+            let Some(bar) = self.bar(instrument, session, open_ns, start, received_ns) else {
                 continue;
             };
-            match self.written.get(&start) {
+            let (written, last_written, out) = if ext {
+                (
+                    &mut self.ext_written,
+                    &mut self.ext_last_written_ns,
+                    &mut extended,
+                )
+            } else {
+                (&mut self.written, &mut self.last_written_ns, &mut regular)
+            };
+            match written.get(&start) {
                 Some(held)
                     if held.same_bar(&BarRow {
                         revision: held.revision,
@@ -676,33 +801,36 @@ impl Lane {
                         revision: held.revision + 1,
                         ..bar
                     };
-                    self.written.insert(start, revised.clone());
+                    written.insert(start, revised.clone());
                     out.push(revised);
                 }
-                None if self.last_written_ns.is_none_or(|last| start > last) => {
-                    self.written.insert(start, bar.clone());
-                    self.last_written_ns = Some(start);
+                None if last_written.is_none_or(|last| start > last) => {
+                    written.insert(start, bar.clone());
+                    *last_written = Some(start);
                     out.push(bar);
                 }
                 // Older than the revision window: closed.
                 None => {}
             }
         }
-        while self.written.len() > REVISE_MINUTES {
-            self.written.pop_first();
+        for written in [&mut self.written, &mut self.ext_written] {
+            while written.len() > REVISE_MINUTES {
+                written.pop_first();
+            }
         }
-        out
+        (regular, extended)
     }
 
     /// The bar of the row at `start`, or `None` for a no-trade minute.
     fn bar(
         &self,
         instrument: &str,
-        market: MarketId,
+        session: &SessionSpec,
         open_ns: i64,
         start: i64,
         received_ns: i64,
     ) -> Option<BarRow> {
+        let market = session.market();
         let row = self.rows.get(&start)?;
         if row.volume <= 0
             || row.low > row.open.min(row.close)
@@ -714,6 +842,15 @@ impl Lane {
             MarketId::Kr => {
                 let previous = match self.rows.range(..start).next_back() {
                     Some((previous, row)) if *previous == start - MINUTE_NS => row.cumulative,
+                    // The first minute of another session chains to the last
+                    // row before it, across the boundary (module doc,
+                    // "Extended sessions").
+                    Some((previous, row))
+                        if minute_session_at(session, *previous)
+                            != minute_session_at(session, start) =>
+                    {
+                        row.cumulative
+                    }
                     // The day's first row: nothing traded before it.
                     None if start <= open_ns => Some(0),
                     _ => None,
@@ -772,8 +909,10 @@ pub struct TapeTarget {
 /// What one cycle wrote.
 #[derive(Debug, Default)]
 pub struct TapeBatch {
-    /// Minute bars, by partition of [`TAPE_DATASET`].
+    /// Regular-session minute bars, by partition of [`TAPE_DATASET`].
     pub bars: Vec<CommitUnit>,
+    /// Extended-session minute bars, by partition of [`TAPE_EXT_DATASET`].
+    pub ext_bars: Vec<CommitUnit>,
     /// REST books, by partition of the `quotes` dataset.
     pub quotes: Vec<QuoteCommitUnit>,
 }
@@ -781,7 +920,7 @@ pub struct TapeBatch {
 impl TapeBatch {
     /// Nothing to commit.
     pub fn is_empty(&self) -> bool {
-        self.bars.is_empty() && self.quotes.is_empty()
+        self.bars.is_empty() && self.ext_bars.is_empty() && self.quotes.is_empty()
     }
 }
 
@@ -802,8 +941,18 @@ pub struct TapeView {
     pub rest: usize,
     /// Targets with neither: no socket slot and no live tape.
     pub unfed: usize,
-    /// Minute bars handed to the writer, this session.
+    /// Regular-session minute bars handed to the writer, this session.
     pub bars: u64,
+    /// Extended-session minute bars handed to the writer, this session.
+    pub ext_bars: u64,
+    /// Calls spent in the extended phases, this session.
+    pub ext_calls: u64,
+    /// Extended-phase cycles that stopped at [`EXT_CALLS_PER_MINUTE`].
+    pub ext_capped_cycles: u64,
+    /// Extended-phase polls whose answer held no extended-session minute.
+    pub ext_empty_answers: u64,
+    /// The phase of the last cycle (`PRE` / `REGULAR` / `AFTER`).
+    pub phase: Option<&'static str>,
     /// REST books handed to the writer, this session.
     pub books: u64,
     /// Books refused: no acceptance time, or one after their receipt.
@@ -828,6 +977,8 @@ pub struct Tape {
     books: bool,
     lanes: BTreeMap<String, Lane>,
     view: TapeView,
+    /// Where the next extended-phase cycle starts in its targets.
+    ext_cursor: usize,
 }
 
 impl Tape {
@@ -840,6 +991,7 @@ impl Tape {
             books,
             lanes: BTreeMap::new(),
             view: TapeView::default(),
+            ext_cursor: 0,
         }
     }
 
@@ -858,10 +1010,13 @@ impl Tape {
         self.lanes.get(instrument).map(|lane| lane.state)
     }
 
-    /// One cycle over `targets` (in priority order): every live lane polled,
-    /// the books of the tier-REST ones first when `boundary`; then first
-    /// contacts paged back towards the open until `deadline`. Each
-    /// instrument's rows go to `sink` as soon as they are made.
+    /// One cycle over `targets` (in priority order). In the regular phase:
+    /// every live lane polled, the books of the tier-REST ones first when
+    /// `boundary`; then first contacts paged back towards the open until
+    /// `deadline`. In an extended phase: no book, the targets from where the
+    /// last capped cycle stopped, until [`EXT_CALLS_PER_MINUTE`] calls or
+    /// `deadline` (module doc, "Extended sessions"). Each instrument's rows go
+    /// to `sink` as soon as they are made.
     ///
     /// # Errors
     ///
@@ -878,29 +1033,55 @@ impl Tape {
     ) -> Result<(), StreamError> {
         let started = tokio::time::Instant::now();
         let calls_before = api.stats().calls;
-        for target in targets {
-            let lane = self.lanes.entry(target.instrument_id.clone()).or_default();
-            if lane.state != LaneState::Live {
-                continue;
+        let phase = tape_phase(&self.session, api.now_ns()?);
+        if phase == TapePhase::Regular {
+            for target in targets {
+                let lane = self.lanes.entry(target.instrument_id.clone()).or_default();
+                if lane.state != LaneState::Live {
+                    continue;
+                }
+                let batch = self.poll(api, target, boundary, phase).await?;
+                send(sink, batch).await?;
             }
-            let batch = self.poll(api, target, boundary).await?;
-            send(sink, batch).await?;
-        }
-        for target in targets {
-            if tokio::time::Instant::now() >= deadline {
-                break;
+            for target in targets {
+                if tokio::time::Instant::now() >= deadline {
+                    break;
+                }
+                if self.lanes.get(&target.instrument_id).map(|lane| lane.state)
+                    == Some(LaneState::Live)
+                {
+                    continue;
+                }
+                let batch = self.poll(api, target, boundary, phase).await?;
+                send(sink, batch).await?;
             }
-            if self.lanes.get(&target.instrument_id).map(|lane| lane.state) == Some(LaneState::Live)
-            {
-                continue;
+        } else if !targets.is_empty() {
+            let first = self.ext_cursor % targets.len();
+            let mut next = first;
+            for step in 0..targets.len() {
+                let index = (first + step) % targets.len();
+                next = index;
+                if tokio::time::Instant::now() >= deadline
+                    || api.stats().calls.saturating_sub(calls_before) >= EXT_CALLS_PER_MINUTE
+                {
+                    self.view.ext_capped_cycles += 1;
+                    break;
+                }
+                let batch = self.poll(api, &targets[index], false, phase).await?;
+                send(sink, batch).await?;
+                next = (index + 1) % targets.len();
             }
-            let batch = self.poll(api, target, boundary).await?;
-            send(sink, batch).await?;
+            self.ext_cursor = next;
         }
         let now = api.now_ns()?;
+        let calls = api.stats().calls.saturating_sub(calls_before);
+        if phase != TapePhase::Regular {
+            self.view.ext_calls += calls;
+        }
         self.view.cycles += 1;
-        self.view.last_cycle_calls = api.stats().calls.saturating_sub(calls_before);
+        self.view.last_cycle_calls = calls;
         self.view.last_cycle_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.view.phase = Some(phase.code());
         self.tally(targets, now, api.stats());
         Ok(())
     }
@@ -911,6 +1092,7 @@ impl Tape {
         api: &mut A,
         target: &TapeTarget,
         boundary: bool,
+        phase: TapePhase,
     ) -> Result<TapeBatch, StreamError> {
         let mut quotes = Vec::new();
         let live = self.lane_state(&target.instrument_id) == Some(LaneState::Live);
@@ -921,16 +1103,22 @@ impl Tape {
                 Err(error) => self.fail(&target.instrument_id, &error),
             }
         }
-        let bars = match self.minutes(api, target).await {
-            Ok(bars) => bars,
+        let (bars, ext_bars) = match self.minutes(api, target).await {
+            Ok((bars, ext_bars, ext_rows)) => {
+                if phase != TapePhase::Regular && ext_rows == 0 {
+                    self.view.ext_empty_answers += 1;
+                }
+                (bars, ext_bars)
+            }
             Err(error) => {
                 self.fail(&target.instrument_id, &error);
-                Vec::new()
+                (Vec::new(), Vec::new())
             }
         };
         self.view.bars += bars.len() as u64;
+        self.view.ext_bars += ext_bars.len() as u64;
         self.view.books += quotes.len() as u64;
-        self.batch(bars, quotes)
+        self.batch(bars, ext_bars, quotes)
     }
 
     fn fail(&mut self, instrument: &str, error: &StreamError) {
@@ -977,12 +1165,14 @@ impl Tape {
         }
     }
 
-    /// The pages this lane needs now, absorbed; the bars they make.
+    /// The pages this lane needs now, absorbed: the regular and the
+    /// extended-session bars they make, and how many extended-session rows the
+    /// pages held.
     async fn minutes<A: QuoteApi>(
         &mut self,
         api: &mut A,
         target: &TapeTarget,
-    ) -> Result<Vec<BarRow>, StreamError> {
+    ) -> Result<(Vec<BarRow>, Vec<BarRow>, usize), StreamError> {
         let (open_ns, _) = regular_hours(&self.session);
         let market = self.session.market();
         let instrument = target.instrument_id.clone();
@@ -1100,11 +1290,16 @@ impl Tape {
                 }
             }
         }
+        let session = self.session.clone();
         let lane = self.lanes.entry(instrument.clone()).or_default();
+        let mut ext_rows = 0_usize;
         for row in rows {
-            // US: regular session only, the close minute included (module doc).
-            if market == MarketId::Us && !in_regular_session(&self.session, row.start_ns) {
-                continue;
+            // Every session's minute is held (the KR turnover chain runs
+            // through the day); a start outside every session is no bar.
+            match minute_session_at(&session, row.start_ns) {
+                None => continue,
+                Some(MinuteSession::Regular) => {}
+                Some(MinuteSession::Pre | MinuteSession::After) => ext_rows += 1,
             }
             lane.rows.insert(row.start_ns, row);
         }
@@ -1113,11 +1308,13 @@ impl Tape {
         }
         lane.last_ok_ns = Some(received);
         lane.last_error = None;
-        Ok(lane.emit(&instrument, market, open_ns, received))
+        let (regular, extended) = lane.emit(&instrument, &session, open_ns, received);
+        Ok((regular, extended, ext_rows))
     }
 
-    /// Groups rows into commit units by partition.
-    fn batch(&self, bars: Vec<BarRow>, quotes: Vec<QuoteRow>) -> Result<TapeBatch, StreamError> {
+    /// Groups minute bars into commit units by partition (the same partition
+    /// path in [`TAPE_DATASET`] and [`TAPE_EXT_DATASET`]).
+    fn bar_units(&self, bars: Vec<BarRow>) -> Result<Vec<CommitUnit>, StreamError> {
         let market = self.session.market();
         let date = self.session.date_iso();
         let scheme = stock_symbol::id_scheme_marker(IdScheme::Raw.code());
@@ -1137,7 +1334,7 @@ impl Tape {
             MarketId::Kr => KR_MINUTE_TR,
             MarketId::Us => US_MINUTE_TR,
         };
-        let bars = units
+        Ok(units
             .into_iter()
             .map(|(partition, mut rows)| {
                 rows.sort_by_key(BarRow::key);
@@ -1150,7 +1347,21 @@ impl Tape {
                     source_revisions,
                 }
             })
-            .collect();
+            .collect())
+    }
+
+    /// Groups rows into commit units by partition.
+    fn batch(
+        &self,
+        bars: Vec<BarRow>,
+        ext_bars: Vec<BarRow>,
+        quotes: Vec<QuoteRow>,
+    ) -> Result<TapeBatch, StreamError> {
+        let market = self.session.market();
+        let date = self.session.date_iso();
+        let scheme = stock_symbol::id_scheme_marker(IdScheme::Raw.code());
+        let bars = self.bar_units(bars)?;
+        let ext_bars = self.bar_units(ext_bars)?;
         let mut books: BTreeMap<String, Vec<QuoteRow>> = BTreeMap::new();
         for row in quotes {
             let partition = quotes_partition(market, date, &row.instrument_id, self.buckets)?;
@@ -1174,7 +1385,11 @@ impl Tape {
                 }
             })
             .collect();
-        Ok(TapeBatch { bars, quotes })
+        Ok(TapeBatch {
+            bars,
+            ext_bars,
+            quotes,
+        })
     }
 
     fn tally(&mut self, targets: &[TapeTarget], now: i64, stats: crate::rest::RestStats) {
@@ -1186,6 +1401,11 @@ impl Tape {
         let mut view = TapeView {
             targets: targets.len(),
             bars: self.view.bars,
+            ext_bars: self.view.ext_bars,
+            ext_calls: self.view.ext_calls,
+            ext_capped_cycles: self.view.ext_capped_cycles,
+            ext_empty_answers: self.view.ext_empty_answers,
+            phase: self.view.phase,
             books: self.view.books,
             books_without_time: self.view.books_without_time,
             cycles: self.view.cycles,
@@ -1268,9 +1488,10 @@ pub enum TapeEvent {
 }
 
 /// Runs the tape of `session` until `shutdown` turns true: a cycle at once,
-/// then one [`POLL_OFFSET`] after every minute boundary between the open's
-/// first minute and [`AFTER_CLOSE_NS`] after the close, over the targets
-/// `plan` holds at the cycle's start.
+/// then one [`POLL_OFFSET`] after every minute boundary between the first
+/// minute of [`extended_hours`] and [`AFTER_CLOSE_NS`] after its end, over the
+/// targets `plan` holds at the cycle's start; the extended phases' counts are
+/// logged when it ends.
 ///
 /// # Errors
 ///
@@ -1283,20 +1504,59 @@ pub async fn run<A: QuoteApi + Send>(
     events: mpsc::Sender<TapeEvent>,
     mut shutdown: watch::Receiver<bool>,
 ) -> Result<(), StreamError> {
-    let (open_ns, close_ns) = regular_hours(tape.session());
+    let (start_ns, end_ns) = extended_hours(tape.session());
     let (rows_tx, mut rows_rx) = mpsc::channel::<TapeBatch>(64);
     let mut first = true;
+    let outcome = run_cycles(
+        &mut api,
+        &mut tape,
+        &plan,
+        &events,
+        &mut shutdown,
+        (start_ns, end_ns),
+        &rows_tx,
+        &mut rows_rx,
+        &mut first,
+    )
+    .await;
+    let view = tape.view();
+    tracing::info!(
+        market = tape.session().market().code(),
+        date = %tape.session().date_iso(),
+        bars = view.bars,
+        ext_bars = view.ext_bars,
+        ext_calls = view.ext_calls,
+        ext_capped_cycles = view.ext_capped_cycles,
+        ext_empty_answers = view.ext_empty_answers,
+        "REST tape ended"
+    );
+    outcome
+}
+
+/// [`run`]'s minute loop.
+#[allow(clippy::too_many_arguments)]
+async fn run_cycles<A: QuoteApi + Send>(
+    api: &mut A,
+    tape: &mut Tape,
+    plan: &watch::Receiver<Vec<TapeTarget>>,
+    events: &mpsc::Sender<TapeEvent>,
+    shutdown: &mut watch::Receiver<bool>,
+    (start_ns, end_ns): (i64, i64),
+    rows_tx: &mpsc::Sender<TapeBatch>,
+    rows_rx: &mut mpsc::Receiver<TapeBatch>,
+    first: &mut bool,
+) -> Result<(), StreamError> {
     loop {
         let now = crate::wall_clock_ns()?;
-        let wake_ns = if first {
+        let wake_ns = if *first {
             now
         } else {
             now - now.rem_euclid(MINUTE_NS)
                 + MINUTE_NS
                 + i64::try_from(POLL_OFFSET.as_nanos()).unwrap_or(0)
         };
-        first = false;
-        if wake_ns > close_ns + AFTER_CLOSE_NS {
+        *first = false;
+        if wake_ns > end_ns + AFTER_CLOSE_NS {
             return Ok(());
         }
         let sleep = Duration::from_nanos(u64::try_from(wake_ns.saturating_sub(now)).unwrap_or(0));
@@ -1310,14 +1570,14 @@ pub async fn run<A: QuoteApi + Send>(
             }
         }
         let now = crate::wall_clock_ns()?;
-        if now < open_ns + MINUTE_NS {
+        if now < start_ns + MINUTE_NS {
             continue;
         }
         let targets = plan.borrow().clone();
         let boundary = (now - now.rem_euclid(MINUTE_NS)).rem_euclid(15 * MINUTE_NS) == 0;
         let deadline = tokio::time::Instant::now() + CYCLE_BUDGET;
         {
-            let cycle = tape.cycle(&mut api, &targets, boundary, deadline, &rows_tx);
+            let cycle = tape.cycle(api, &targets, boundary, deadline, rows_tx);
             tokio::pin!(cycle);
             let outcome = loop {
                 tokio::select! {

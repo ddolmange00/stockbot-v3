@@ -588,6 +588,8 @@ fn the_symbol_master_dataset_is_registered() {
             "bars_ext",
             // `stock_stream::tape`: the REST minute tape, `bars` columns.
             "bars_rest",
+            // Its extended-session minutes, apart from `bars_ext` (the backfill's) and `bars_rest`.
+            "bars_rest_ext",
             "features",
             "candidates",
             "decisions",
@@ -641,6 +643,15 @@ fn the_symbol_master_dataset_is_registered() {
             schema::expected_schema("bars", version).expect("bars")
         );
     }
+    // `bars_rest_ext` is born with the receipt clock, like `bars_rest`.
+    assert_eq!(
+        schema::known_versions("bars_rest_ext"),
+        Some(["bars.v2"].as_slice())
+    );
+    assert_eq!(
+        schema::expected_schema("bars_rest_ext", schema::BARS_V2).expect("bars_rest_ext"),
+        schema::expected_schema("bars", schema::BARS_V2).expect("bars")
+    );
     // The HOT stream's end-of-second book: its commit key is non-nullable and
     // a side the venue did not quote is NULL, never a zero level.
     assert_eq!(

@@ -11,7 +11,12 @@
 //! minute (13:00:00 on an early close) included, and rates a bar by its
 //! turnover check alone (2026-10-05; until then every US bar was
 //! `DEGRADED`); the rows land in `bars_rest`, not `bars`, and a restarted
-//! writer continues the partition; and the collector's tiers count every
+//! writer continues the partition; the extended sessions' minutes (US pre-
+//! and after-market, KR after-market) land in `bars_rest_ext` and never in
+//! `bars_rest`, the KR after-market's first minute chaining its turnover
+//! across the close, an extended cycle spending at most
+//! `EXT_CALLS_PER_MINUTE` calls and resuming where it stopped, an answer
+//! without an extended minute counted; and the collector's tiers count every
 //! demand as socket, REST or unfed.
 
 mod common;
@@ -30,8 +35,9 @@ use stock_stream::hot::{HotConfig, HotSet, UsVenue};
 use stock_stream::pipeline::{BARS_DATASET, BarRow, LakeWriter, read_committed_bars_in};
 use stock_stream::rest::RestStats;
 use stock_stream::tape::{
-    AFTER_CLOSE_NS, KR_BOOK_TR, KR_MINUTE_TR, LaneState, QuoteApi, TAPE_DATASET, TAPE_SOURCE_ID,
-    Tape, TapeBatch, TapeTarget, TapeView, US_MINUTE_TR, parse_kr_book, parse_us_minutes,
+    AFTER_CLOSE_NS, EXT_CALLS_PER_MINUTE, KR_BOOK_TR, KR_MINUTE_TR, LaneState, QuoteApi,
+    TAPE_DATASET, TAPE_SOURCE_ID, Tape, TapeBatch, TapeTarget, TapeView, US_MINUTE_TR,
+    parse_kr_book, parse_us_minutes,
 };
 use tokio::sync::mpsc;
 
@@ -175,6 +181,16 @@ fn bars(batches: &[TapeBatch]) -> Vec<BarRow> {
     let mut out: Vec<BarRow> = batches
         .iter()
         .flat_map(|batch| batch.bars.iter().flat_map(|unit| unit.rows.clone()))
+        .collect();
+    out.sort_by_key(|row| (row.instrument_id.clone(), row.ts_ns, row.revision));
+    out
+}
+
+/// The extended-session bars of `batches` (`bars_rest_ext`).
+fn ext_bars(batches: &[TapeBatch]) -> Vec<BarRow> {
+    let mut out: Vec<BarRow> = batches
+        .iter()
+        .flat_map(|batch| batch.ext_bars.iter().flat_map(|unit| unit.rows.clone()))
         .collect();
     out.sort_by_key(|row| (row.instrument_id.clone(), row.ts_ns, row.revision));
     out
@@ -503,6 +519,197 @@ async fn us_writes_the_closing_cross_minute_and_nothing_after_it() {
         at(&session, 16, 1, 2) <= session.midnight_ns() + 16 * 3_600 * SECOND + AFTER_CLOSE_NS,
         "the poll that writes the close minute lies inside the after-close tail"
     );
+}
+
+fn us_target(id: &str) -> TapeTarget {
+    TapeTarget {
+        instrument_id: id.to_string(),
+        us_venue: Some(UsVenue::Nas),
+        ws_held: false,
+    }
+}
+
+/// One US page at `now` over `rows` (the day before's last row first, so the
+/// page reaches before the open): the tape after its cycle and what it wrote.
+async fn us_contact(session: &SessionSpec, now: i64, rows: Vec<Value>) -> (Tape, Vec<TapeBatch>) {
+    let mut page_rows = vec![us_row("20200101", "155900", "1", "1", "1")];
+    page_rows.extend(rows);
+    page_rows.reverse();
+    let mut tape = Tape::new(session.clone(), 16, false);
+    let mut api = Scripted::new(now);
+    api.answer(US_MINUTE_TR, json!({"rt_cd": "0", "output2": page_rows}));
+    let written = run_cycle(&mut tape, &mut api, &[us_target("AAPL")], false).await;
+    (tape, written)
+}
+
+/// The after-market's minutes of the probe's day go to `bars_rest_ext` — at
+/// scale 4, `kis-rest`, rated by the same turnover check — and the regular
+/// tape is what it was: 15:59 and the 16:00:00 closing cross, nothing after.
+#[tokio::test]
+async fn us_after_market_minutes_go_to_bars_rest_ext_never_to_bars_rest() {
+    let session = SessionSpec::resolve(MarketId::Us, "2026-10-02", true, false).expect("session");
+    let rows = vec![
+        us_row("20261002", "155900", "257.2000", "501129", "128890378.8"),
+        us_row("20261002", "160000", "257.2000", "7981514", "2052845400.8"),
+        us_row("20261002", "160100", "257.2000", "1313", "337703.6"),
+        us_row("20261002", "160200", "257.2000", "900", "1"),
+    ];
+    let (tape, written) = us_contact(&session, at(&session, 16, 3, 2), rows).await;
+    let starts = |rows: &[BarRow]| rows.iter().map(|row| row.ts_ns).collect::<Vec<_>>();
+    assert_eq!(
+        starts(&bars(&written)),
+        [at(&session, 15, 59, 0), at(&session, 16, 0, 0)]
+    );
+    let ext = ext_bars(&written);
+    assert_eq!(
+        starts(&ext),
+        [at(&session, 16, 1, 0), at(&session, 16, 2, 0)]
+    );
+    assert!(
+        ext.iter()
+            .all(|row| row.source_id == TAPE_SOURCE_ID && row.price_scale == 4)
+    );
+    assert_eq!(
+        ext.iter()
+            .map(|row| row.quality.as_str())
+            .collect::<Vec<_>>(),
+        ["HEALTHY", "DEGRADED"],
+        "the same turnover check: 16:02's eamt is not its value"
+    );
+    assert_eq!(tape.view().ext_bars, 2);
+    assert_eq!(tape.view().bars, 2);
+    assert_eq!(tape.view().phase, Some("AFTER"));
+    assert_eq!(tape.view().ext_calls, 1);
+    assert_eq!(tape.view().ext_empty_answers, 0);
+}
+
+/// A first contact in the pre-market: its first page already reaches before
+/// the open, so the lane is live after it and writes the page's complete
+/// pre-market minutes to `bars_rest_ext` — none to `bars_rest`.
+#[tokio::test]
+async fn a_us_pre_market_first_contact_goes_live_on_one_page() {
+    let session = SessionSpec::resolve(MarketId::Us, "2026-10-02", true, false).expect("session");
+    let rows = vec![
+        us_row("20261002", "070900", "250.0000", "100", "25000"),
+        us_row("20261002", "071000", "250.0000", "200", "50000"),
+        us_row("20261002", "071100", "250.0000", "300", "75000"),
+    ];
+    let (tape, written) = us_contact(&session, at(&session, 7, 12, 2), rows).await;
+    assert_eq!(tape.lane_state("AAPL"), Some(LaneState::Live));
+    assert!(bars(&written).is_empty());
+    assert_eq!(
+        ext_bars(&written)
+            .iter()
+            .map(|row| (row.ts_ns, row.volume, row.quality.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (at(&session, 7, 9, 0), 100, "HEALTHY"),
+            (at(&session, 7, 10, 0), 200, "HEALTHY"),
+            (at(&session, 7, 11, 0), 300, "HEALTHY"),
+        ]
+    );
+    assert_eq!(tape.view().phase, Some("PRE"));
+}
+
+/// An extended poll whose answer holds no extended-session minute is counted
+/// (an empty after-market is "no minutes", not an error).
+#[tokio::test]
+async fn an_extended_answer_without_extended_minutes_is_counted() {
+    let session = SessionSpec::resolve(MarketId::Us, "2026-10-02", true, false).expect("session");
+    let rows = vec![
+        us_row("20261002", "155800", "257.2000", "10", "2572"),
+        us_row("20261002", "155900", "257.2000", "10", "2572"),
+    ];
+    let (tape, written) = us_contact(&session, at(&session, 16, 10, 2), rows).await;
+    assert!(ext_bars(&written).is_empty());
+    assert_eq!(bars(&written).len(), 2);
+    assert_eq!(tape.view().ext_empty_answers, 1);
+}
+
+/// An extended cycle spends at most `EXT_CALLS_PER_MINUTE` calls and the next
+/// one starts at the first target it did not reach, so every target is polled
+/// over successive minutes.
+#[tokio::test]
+async fn an_extended_cycle_stops_at_the_call_cap_and_the_next_resumes() {
+    let session = SessionSpec::resolve(MarketId::Us, "2026-10-02", true, false).expect("session");
+    let cap = usize::try_from(EXT_CALLS_PER_MINUTE).expect("cap");
+    let targets: Vec<TapeTarget> = (0..cap + 2)
+        .map(|i| us_target(&format!("T{i:03}")))
+        .collect();
+    let page = || {
+        json!({"rt_cd": "0", "output2": [
+            us_row("20261002", "160100", "10.0000", "1", "10"),
+            us_row("20200101", "155900", "1", "1", "1"),
+        ]})
+    };
+    let mut tape = Tape::new(session.clone(), 16, false);
+    let mut api = Scripted::new(at(&session, 16, 10, 2));
+    for _ in 0..cap {
+        api.answer(US_MINUTE_TR, page());
+    }
+    run_cycle(&mut tape, &mut api, &targets, false).await;
+    assert_eq!(api.calls.len(), cap, "the cycle stops at the cap");
+    assert_eq!(tape.view().ext_capped_cycles, 1);
+    assert_eq!(tape.view().ext_calls, EXT_CALLS_PER_MINUTE);
+    assert_eq!(api.param(cap - 1, "SYMB"), format!("T{:03}", cap - 1));
+    // The next minute starts where this one stopped.
+    api.calls.clear();
+    api.answer(US_MINUTE_TR, page());
+    api.answer(US_MINUTE_TR, page());
+    api.now = at(&session, 16, 11, 2);
+    let mut answered = vec![api.answers.len()];
+    let (sink, mut rows) = mpsc::channel(64);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(50);
+    // Two answers scripted: the third call fails (an instrument's failure,
+    // recorded) — only the first two calls matter here.
+    let _ = tape.cycle(&mut api, &targets, false, deadline, &sink).await;
+    drop(sink);
+    while rows.recv().await.is_some() {}
+    answered.push(api.answers.len());
+    assert_eq!(answered, [2, 0]);
+    assert_eq!(api.param(0, "SYMB"), format!("T{cap:03}"));
+    assert_eq!(api.param(1, "SYMB"), format!("T{:03}", cap + 1));
+}
+
+/// The KR after-market from division `J`, in the shape the backfill read it
+/// (`kis_minute.py`; lead 2026-10-02: J answers 18:00–19:59 for
+/// `FHKST03010230`) — the live TR `FHKST03010200`'s own answer is pending
+/// the 2026-10-05 18:30 probe. The minutes after 15:30 go to `bars_rest_ext`;
+/// the first one chains its turnover to 15:30 across the close (the
+/// backfill's label-order chain), the next to its neighbour; the regular
+/// tape keeps 09:00 and the 15:30 closing auction.
+#[tokio::test]
+async fn kr_after_market_minutes_chain_across_the_close_into_bars_rest_ext() {
+    let session = kr_session();
+    let mut tape = Tape::new(session.clone(), 16, false);
+    let mut api = Scripted::new(at(&session, 16, 3, 2));
+    // A short page: the day's history ends in it, so the first contact is live.
+    api.answer(
+        KR_MINUTE_TR,
+        page(vec![
+            kr_row("090000", [100, 100, 100, 100], 10, 1_000),
+            kr_row("153000", [100, 100, 100, 100], 100, 11_000),
+            kr_row("160000", [100, 100, 100, 100], 5, 11_500),
+            kr_row("160100", [100, 100, 100, 100], 4, 11_900),
+        ]),
+    );
+    let written = run_cycle(&mut tape, &mut api, &[target("005930", false)], false).await;
+    let regular = bars(&written);
+    assert_eq!(
+        regular.iter().map(|row| row.ts_ns).collect::<Vec<_>>(),
+        [at(&session, 9, 0, 0), at(&session, 15, 30, 0)]
+    );
+    let ext = ext_bars(&written);
+    assert_eq!(
+        ext.iter()
+            .map(|row| (row.ts_ns, row.turnover, row.quality.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (at(&session, 16, 0, 0), Some(500), "HEALTHY"),
+            (at(&session, 16, 1, 0), Some(400), "HEALTHY"),
+        ]
+    );
+    assert_eq!(tape.view().phase, Some("AFTER"));
 }
 
 /// On an early-close day (2026-11-27) the close minute is 13:00:00: in, and

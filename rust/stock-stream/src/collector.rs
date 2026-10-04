@@ -106,7 +106,7 @@ use crate::session::{
     ApprovalSource, KisApproval, KisWsSession, SessionConfig, SessionEvent, SessionMetrics,
     SubscribeAction, Subscription,
 };
-use crate::tape::{TAPE_DATASET, Tape, TapeEvent, TapeTarget, TapeView};
+use crate::tape::{TAPE_DATASET, TAPE_EXT_DATASET, Tape, TapeEvent, TapeTarget, TapeView};
 use crate::vi::{ViCommitUnit, ViPoll, ViView, ViWriter, vi_targets};
 use crate::wall_clock_ns;
 
@@ -545,6 +545,9 @@ pub struct CollectorSnapshot {
     pub tape: Option<TapeView>,
     /// REST minute bars committed, this process.
     pub tape_rows_committed: u64,
+    /// REST extended-session minute bars committed (`bars_rest_ext`), this
+    /// process.
+    pub tape_ext_rows_committed: u64,
     /// REST books committed, this process.
     pub tape_quote_rows_committed: u64,
     /// The KR session's VI poll (`crate::vi`); `None` outside a KR window or
@@ -638,6 +641,7 @@ struct Collector {
     rows_committed: u64,
     quote_rows_committed: u64,
     tape_rows_committed: u64,
+    tape_ext_rows_committed: u64,
     tape_quote_rows_committed: u64,
     /// The tape's targets, in poll order, from the last allocation.
     tape_targets: Vec<TapeTarget>,
@@ -742,6 +746,7 @@ impl Collector {
             tiers: self.tiers(),
             tape: self.tape_view.clone(),
             tape_rows_committed: self.tape_rows_committed,
+            tape_ext_rows_committed: self.tape_ext_rows_committed,
             tape_quote_rows_committed: self.tape_quote_rows_committed,
             vi: self.vi_view.clone(),
             vi_rows_committed: self.vi_rows_committed,
@@ -1176,16 +1181,16 @@ impl Collector {
         Ok(rows)
     }
 
-    /// Commits one tape batch: bars into the tape's dataset, books through
-    /// the session's one quote writer. Returns the rows committed; a dry run
-    /// (or no lake) writes and counts nothing.
+    /// Commits one tape batch: regular and extended-session bars into the
+    /// tape's two datasets, books through the session's one quote writer.
+    /// Returns the rows committed; a dry run (or no lake) writes and counts
+    /// nothing.
     fn commit_tape(
         &self,
-        writer: Option<&mut LakeWriter>,
-        quote_writer: Option<&mut QuoteWriter>,
+        writers: TapeWriters<'_>,
         batch: &crate::tape::TapeBatch,
-    ) -> Result<(u64, u64), StreamError> {
-        commit_tape_batch(writer, quote_writer, self.options.dry_run, batch)
+    ) -> Result<TapeCommitted, StreamError> {
+        commit_tape_batch(writers, self.options.dry_run, batch)
     }
 
     fn connect(&self, targets: Vec<Subscription>) -> Result<Link, StreamError> {
@@ -1313,6 +1318,19 @@ impl Collector {
             }
             _ => None,
         };
+        // The tape's extended-session minutes: a dataset of their own, one
+        // writer (`crate::tape` module doc, "Extended sessions").
+        let mut tape_ext_writer = match (&self.options.lake_root, self.options.dry_run) {
+            (Some(root), false) if self.options.rest_tape.is_some() => {
+                Some(LakeWriter::for_dataset(
+                    root.clone(),
+                    format!("stock-stream-tape-ext-{}", std::process::id()),
+                    TAPE_EXT_DATASET,
+                    stock_domain::arrow_schema::Timeframe::M1,
+                ))
+            }
+            _ => None,
+        };
         let mut vi_writer = match (&self.options.lake_root, self.options.dry_run) {
             (Some(root), false) if self.options.rest_tape.is_some() && market == MarketId::Kr => {
                 Some(ViWriter::new(
@@ -1327,8 +1345,10 @@ impl Collector {
             None => None,
         };
         let base_tape_rows = self.tape_rows_committed;
+        let base_tape_ext_rows = self.tape_ext_rows_committed;
         let base_tape_quotes = self.tape_quote_rows_committed;
         let mut tape_rows = 0_u64;
+        let mut tape_ext_rows = 0_u64;
         let mut tape_quotes = 0_u64;
         self.note_wire(link.as_ref(), &pipeline, now);
         self.publish(false)?;
@@ -1355,14 +1375,19 @@ impl Collector {
                 tape_event = next_tape(&mut tape) => {
                     match tape_event {
                         Some(TapeEvent::Rows(batch)) => {
-                            let (bars, books) = self.commit_tape(
-                                tape_writer.as_mut(),
-                                quote_writer.as_mut(),
+                            let committed = self.commit_tape(
+                                TapeWriters {
+                                    bars: tape_writer.as_mut(),
+                                    ext_bars: tape_ext_writer.as_mut(),
+                                    quotes: quote_writer.as_mut(),
+                                },
                                 &batch,
                             )?;
-                            tape_rows += bars;
-                            tape_quotes += books;
+                            tape_rows += committed.bars;
+                            tape_ext_rows += committed.ext_bars;
+                            tape_quotes += committed.books;
                             self.tape_rows_committed = base_tape_rows + tape_rows;
+                            self.tape_ext_rows_committed = base_tape_ext_rows + tape_ext_rows;
                             self.tape_quote_rows_committed = base_tape_quotes + tape_quotes;
                         }
                         Some(TapeEvent::View(view)) => self.tape_view = Some(view),
@@ -1513,10 +1538,17 @@ impl Collector {
             while let Some(event) = events.recv().await {
                 match event {
                     TapeEvent::Rows(batch) => {
-                        let (bars, books) =
-                            self.commit_tape(tape_writer.as_mut(), quote_writer.as_mut(), &batch)?;
-                        tape_rows += bars;
-                        tape_quotes += books;
+                        let committed = self.commit_tape(
+                            TapeWriters {
+                                bars: tape_writer.as_mut(),
+                                ext_bars: tape_ext_writer.as_mut(),
+                                quotes: quote_writer.as_mut(),
+                            },
+                            &batch,
+                        )?;
+                        tape_rows += committed.bars;
+                        tape_ext_rows += committed.ext_bars;
+                        tape_quotes += committed.books;
                     }
                     TapeEvent::Vi(units) => {
                         let rows = self.commit_vi(vi_writer.as_mut(), &units)?;
@@ -1529,6 +1561,7 @@ impl Collector {
                 tracing::error!(code = error.code(), "REST tape ended: {error}");
             }
             self.tape_rows_committed = base_tape_rows + tape_rows;
+            self.tape_ext_rows_committed = base_tape_ext_rows + tape_ext_rows;
             self.tape_quote_rows_committed = base_tape_quotes + tape_quotes;
         }
         // The window is over or a stop arrived: close the socket, then close
@@ -1717,43 +1750,79 @@ pub fn runner_tape_targets(
     (tape_targets(hot, &tape_demands, update), held)
 }
 
-/// Commits one REST tape batch (`crate::tape`): bars into the tape's own
-/// dataset through `writer`, books through the session's one quote writer.
-/// Returns the rows committed; a dry run writes and counts nothing.
+/// The writers one REST tape batch goes through (`crate::tape`): the
+/// regular minutes' ([`TAPE_DATASET`]), the extended-session minutes'
+/// ([`TAPE_EXT_DATASET`]) and the session's one quote writer. `None` = no lake.
+pub struct TapeWriters<'a> {
+    /// Regular-session minute bars.
+    pub bars: Option<&'a mut LakeWriter>,
+    /// Extended-session minute bars.
+    pub ext_bars: Option<&'a mut LakeWriter>,
+    /// REST books.
+    pub quotes: Option<&'a mut QuoteWriter>,
+}
+
+/// What [`commit_tape_batch`] committed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TapeCommitted {
+    /// Regular-session minute bars.
+    pub bars: u64,
+    /// Extended-session minute bars.
+    pub ext_bars: u64,
+    /// REST books.
+    pub books: u64,
+}
+
+/// Commits one REST tape batch (`crate::tape`): regular and extended-session
+/// bars into the tape's two datasets, books through the session's one quote
+/// writer. Returns the rows committed; a dry run writes and counts nothing.
 ///
 /// # Errors
 ///
 /// The writers'.
 pub fn commit_tape_batch(
-    writer: Option<&mut LakeWriter>,
-    quote_writer: Option<&mut QuoteWriter>,
+    writers: TapeWriters<'_>,
     dry_run: bool,
     batch: &crate::tape::TapeBatch,
-) -> Result<(u64, u64), StreamError> {
-    let mut bars = 0_u64;
-    let mut books = 0_u64;
-    match writer {
-        Some(writer) if !dry_run => {
-            for unit in &batch.bars {
-                tokio::task::block_in_place(|| writer.commit(unit))?;
-                bars += unit.rows() as u64;
+) -> Result<TapeCommitted, StreamError> {
+    let mut committed = TapeCommitted::default();
+    for (writer, units, count, what) in [
+        (
+            writers.bars,
+            &batch.bars,
+            &mut committed.bars,
+            "REST minute bars",
+        ),
+        (
+            writers.ext_bars,
+            &batch.ext_bars,
+            &mut committed.ext_bars,
+            "REST extended-session minute bars",
+        ),
+    ] {
+        match writer {
+            Some(writer) if !dry_run => {
+                for unit in units {
+                    tokio::task::block_in_place(|| writer.commit(unit))?;
+                    *count += unit.rows() as u64;
+                }
             }
+            _ if !units.is_empty() => {
+                let rows: usize = units.iter().map(CommitUnit::rows).sum();
+                tracing::info!(rows, what, "dry-run: not committed");
+            }
+            _ => {}
         }
-        _ if !batch.bars.is_empty() => {
-            let rows: usize = batch.bars.iter().map(CommitUnit::rows).sum();
-            tracing::info!(rows, "dry-run: REST minute bars not committed");
-        }
-        _ => {}
     }
-    if let Some(writer) = quote_writer
+    if let Some(writer) = writers.quotes
         && !dry_run
     {
         for unit in &batch.quotes {
             tokio::task::block_in_place(|| writer.commit(unit))?;
-            books += unit.rows() as u64;
+            committed.books += unit.rows() as u64;
         }
     }
-    Ok((bars, books))
+    Ok(committed)
 }
 
 /// Commits the due bar units, or reports what a dry run would have written.
@@ -1913,6 +1982,7 @@ pub async fn run(options: CollectorOptions) -> Result<(), StreamError> {
         rows_committed: 0,
         quote_rows_committed: 0,
         tape_rows_committed: 0,
+        tape_ext_rows_committed: 0,
         tape_quote_rows_committed: 0,
         tape_targets: Vec::new(),
         tape_view: None,
