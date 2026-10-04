@@ -7,8 +7,10 @@
 //! live lane's next poll writes only the new minutes and a changed recent one
 //! as its next revision; at an `M15` boundary the instrument the socket does
 //! not carry gets a REST book before its minutes and the one it carries does
-//! not; the US tape keeps the regular session at scale 4 and calls every bar
-//! `DEGRADED`; the rows land in `bars_rest`, not `bars`, and a restarted
+//! not; the US tape keeps the regular session at scale 4, the 16:00:00 close
+//! minute (13:00:00 on an early close) included, and rates a bar by its
+//! turnover check alone (2026-10-05; until then every US bar was
+//! `DEGRADED`); the rows land in `bars_rest`, not `bars`, and a restarted
 //! writer continues the partition; and the collector's tiers count every
 //! demand as socket, REST or unfed.
 
@@ -28,8 +30,8 @@ use stock_stream::hot::{HotConfig, HotSet, UsVenue};
 use stock_stream::pipeline::{BARS_DATASET, BarRow, LakeWriter, read_committed_bars_in};
 use stock_stream::rest::RestStats;
 use stock_stream::tape::{
-    KR_BOOK_TR, KR_MINUTE_TR, LaneState, QuoteApi, TAPE_DATASET, TAPE_SOURCE_ID, Tape, TapeBatch,
-    TapeTarget, TapeView, US_MINUTE_TR, parse_kr_book, parse_us_minutes,
+    AFTER_CLOSE_NS, KR_BOOK_TR, KR_MINUTE_TR, LaneState, QuoteApi, TAPE_DATASET, TAPE_SOURCE_ID,
+    Tape, TapeBatch, TapeTarget, TapeView, US_MINUTE_TR, parse_kr_book, parse_us_minutes,
 };
 use tokio::sync::mpsc;
 
@@ -376,7 +378,7 @@ async fn a_midday_first_contact_pages_back_to_the_open_and_writes_in_order() {
 }
 
 #[tokio::test]
-async fn us_keeps_the_regular_session_at_scale_four_and_degraded() {
+async fn us_keeps_the_regular_session_at_scale_four_and_healthy() {
     let session = us_session();
     let row = |label: &str, price: &str, volume: &str| {
         json!({"xymd": "20260928", "xhms": label, "kymd": "20260928", "khms": "000000",
@@ -426,13 +428,120 @@ async fn us_keeps_the_regular_session_at_scale_four_and_degraded() {
         [0, 1, 2, 3, 4, 5],
         "09:30..09:35; pre-market and forming out"
     );
+    // 1,852.3 for 10 shares = 185.23, inside the bar: the turnover is kept and
+    // the bar HEALTHY — the websocket's and the minute history's rule.
     assert!(
         rows.iter()
-            .all(|row| row.quality == "DEGRADED" && row.price_scale == 4)
+            .all(|row| row.quality == "HEALTHY" && row.price_scale == 4)
     );
     assert_eq!(
         (rows[0].close, rows[0].turnover),
         (1_852_300, Some(18_523_000))
+    );
+}
+
+/// One US chart row of `date` (`YYYYMMDD`): `(label, price, volume, eamt)`.
+fn us_row(date: &str, label: &str, price: &str, volume: &str, eamt: &str) -> Value {
+    json!({"xymd": date, "xhms": label, "kymd": date, "khms": "000000",
+           "open": price, "high": price, "low": price, "last": price,
+           "evol": volume, "eamt": eamt})
+}
+
+/// A first contact at `now` over one page holding the day before's last row
+/// (so the page reaches the open) and `rows` of the session; the bars written.
+async fn us_first_contact(session: &SessionSpec, now: i64, rows: Vec<Value>) -> Vec<BarRow> {
+    let mut page_rows = vec![us_row("20200101", "155900", "1", "1", "1")];
+    page_rows.extend(rows);
+    page_rows.reverse();
+    let mut tape = Tape::new(session.clone(), 16, false);
+    let mut api = Scripted::new(now);
+    api.answer(US_MINUTE_TR, json!({"rt_cd": "0", "output2": page_rows}));
+    let written = run_cycle(
+        &mut tape,
+        &mut api,
+        &[TapeTarget {
+            instrument_id: "AAPL".to_string(),
+            us_venue: Some(UsVenue::Nas),
+            ws_held: false,
+        }],
+        false,
+    )
+    .await;
+    bars(&written)
+}
+
+/// The shape of the 2026-10-05 raw probe (AAPL NAS 2026-10-02): the 16:00:00
+/// row — the closing cross, 7,981,514 shares against 501,129 the minute
+/// before — is the regular session's last minute and is written once it has
+/// settled (the 16:01:02 poll, inside the after-close polling tail); 16:01 and
+/// later are the after-market and never reach `bars_rest`.
+#[tokio::test]
+async fn us_writes_the_closing_cross_minute_and_nothing_after_it() {
+    let session = SessionSpec::resolve(MarketId::Us, "2026-10-02", true, false).expect("session");
+    let rows = vec![
+        us_row("20261002", "155900", "257.2000", "501129", "128890378.8"),
+        us_row("20261002", "160000", "257.2000", "7981514", "2052845400.8"),
+        us_row("20261002", "160100", "257.2000", "1313", "337703.6"),
+        us_row("20261002", "160200", "257.2000", "900", "231480"),
+    ];
+    // At 16:01:02 the 16:00 minute has settled; the 16:01 one is still forming.
+    let early = us_first_contact(&session, at(&session, 16, 1, 2), rows.clone()).await;
+    assert_eq!(
+        early.iter().map(|row| row.ts_ns).collect::<Vec<_>>(),
+        [at(&session, 15, 59, 0), at(&session, 16, 0, 0)]
+    );
+    // Two minutes later 16:01 and 16:02 are complete — and after the close.
+    let late = us_first_contact(&session, at(&session, 16, 3, 2), rows).await;
+    let starts = |rows: &[BarRow]| rows.iter().map(|row| row.ts_ns).collect::<Vec<_>>();
+    assert_eq!(starts(&late), starts(&early));
+    assert!(late.iter().all(|row| row.quality == "HEALTHY"));
+    let cross = &late[1];
+    assert_eq!(cross.volume, 7_981_514);
+    assert_eq!(cross.quality, "HEALTHY");
+    assert_eq!(cross.turnover, Some(20_528_454_008_000));
+    assert!(
+        at(&session, 16, 1, 2) <= session.midnight_ns() + 16 * 3_600 * SECOND + AFTER_CLOSE_NS,
+        "the poll that writes the close minute lies inside the after-close tail"
+    );
+}
+
+/// On an early-close day (2026-11-27) the close minute is 13:00:00: in, and
+/// 13:01 out.
+#[tokio::test]
+async fn us_early_close_keeps_the_13_00_minute() {
+    let session = SessionSpec::resolve(MarketId::Us, "2026-11-27", true, true).expect("session");
+    let rows = vec![
+        us_row("20261127", "125900", "100.0000", "10", "1000"),
+        us_row("20261127", "130000", "100.0000", "5000", "500000"),
+        us_row("20261127", "130100", "100.0000", "7", "700"),
+    ];
+    let written = us_first_contact(&session, at(&session, 13, 3, 2), rows).await;
+    assert_eq!(
+        written.iter().map(|row| row.ts_ns).collect::<Vec<_>>(),
+        [at(&session, 12, 59, 0), at(&session, 13, 0, 0)]
+    );
+}
+
+/// A US minute whose `eamt` cannot be its value (average price outside the
+/// bar) has no turnover and is `DEGRADED` — the KR rule, now the US one.
+#[tokio::test]
+async fn us_turnover_outside_the_bar_is_dropped_and_degraded() {
+    let session = us_session();
+    let rows = vec![
+        us_row("20260928", "093000", "185.2300", "10", "1852.3"),
+        us_row("20260928", "093100", "185.2300", "10", "9999.9"),
+    ];
+    let written = us_first_contact(&session, at(&session, 9, 32, 2), rows).await;
+    let shape: Vec<(String, Option<i64>)> = written
+        .iter()
+        .map(|row| (row.quality.clone(), row.turnover))
+        .collect();
+    assert_eq!(
+        shape,
+        [
+            ("HEALTHY".to_string(), Some(18_523_000)),
+            ("DEGRADED".to_string(), None)
+        ]
     );
 }
 

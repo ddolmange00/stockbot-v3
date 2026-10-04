@@ -178,6 +178,48 @@ pub fn bars_partition(
     Ok(format!("{}/{}", bars_prefix(market, tf), period.segment()))
 }
 
+/// Dataset of the extended-session minute bars (pre- and after-market).
+pub const BARS_EXT_DATASET: &str = "bars_ext";
+
+/// Partition directory of one market-day's **extended-session** bars.
+///
+/// ```text
+/// lake/canonical/bars_ext/market=KR/tf=M1/date=2026-10-02
+/// ```
+///
+/// A dataset of its own, never a partition of `bars`: every reader of
+/// `bars/…/tf=M1` takes its rows as the regular session (the `bars` columns
+/// cannot tell an extended-hours bar apart), so an extended minute there would
+/// be read as a regular one. The rows are the `bars` columns; which extended
+/// session a row belongs to is a function of its start alone (before the
+/// regular open = pre-market, after it = after-market:
+/// `stock_data::volume_basis::extended_session_of`), and its venue and volume
+/// basis are its `source_id`'s (`stock_data::volume_basis`). Intraday
+/// timeframes only — `date_iso` is the exchange-local trading date the rows
+/// belong to.
+pub fn bars_ext_partition(
+    market: MarketId,
+    tf: Timeframe,
+    date_iso: &str,
+) -> Result<String, DomainError> {
+    let period = bars_period(tf, date_iso)?;
+    if period.grain != PartitionGrain::Day {
+        return Err(DomainError::InvalidField {
+            field: "tf".to_string(),
+            reason: format!(
+                "{} is not an intraday timeframe; extended-session bars are intraday only",
+                tf.code()
+            ),
+        });
+    }
+    Ok(format!(
+        "{LAKE_CANONICAL}/{BARS_EXT_DATASET}/market={}/tf={}/{}",
+        market.code(),
+        tf.code(),
+        period.segment()
+    ))
+}
+
 /// Bucketed partition for intraday timeframes, where one date is too large for a
 /// single file.
 ///

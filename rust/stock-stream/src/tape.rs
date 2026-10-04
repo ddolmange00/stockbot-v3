@@ -45,11 +45,23 @@
 //!   is absent and the bar `DEGRADED` (the rule of
 //!   `python/stockbot_io/providers/kis_minute.py`).
 //! * **US** (`HHDFS76950200`, newest first, `NEXT`/`KEYB` paging): `xymd`/`xhms`
-//!   exchange-local start, regular session 09:30–16:00 only (the `bars`
-//!   columns cannot tell an extended-hours bar apart). Prices at the market
-//!   scale 4; a finer print is refused, never rounded. Every US bar is
-//!   `DEGRADED`: the minute volume is not the consolidated tape (48–57 % of
-//!   the daily bar, measured 2026-09-27) — price usable, volume not.
+//!   exchange-local start, regular session only — the minutes
+//!   `stock_data::volume_basis::minute_session` places in `REGULAR`: 09:30
+//!   through the close minute **inclusive** (the `bars` columns cannot tell an
+//!   extended-hours bar apart). The close minute (16:00:00, 13:00:00 on an
+//!   early close) is the closing cross printed at the close plus whatever
+//!   traded in its first minute; it settles at close + 1 min + 1 s, inside the
+//!   [`AFTER_CLOSE_NS`] polling tail. Prices at the market scale 4; a finer
+//!   print is refused, never rounded. Quality is the KR rule: `HEALTHY` with a
+//!   turnover (`eamt`) whose average price lies in the bar
+//!   (`stock_data::volume_basis::turnover_within_bar`), else `DEGRADED` — the
+//!   rule of the websocket and the minute history alike. The volume is
+//!   exchange prints only, no off-exchange TRF volume
+//!   (`stock_data::volume_basis::volume_basis`, measured 2026-10-05: = the
+//!   minute history = the websocket's prints); that is the source's volume
+//!   basis, not a quality. Rows written before 2026-10-05 carry a blanket
+//!   `DEGRADED`; readers re-derive their quality from their values
+//!   (`stock_data::volume_basis::effective_bar_quality`).
 //!
 //! # Where it is written, and why there
 //!
@@ -85,6 +97,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::Value;
+use stock_data::volume_basis::{MinuteSession, minute_session, turnover_within_bar};
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::lake::bars_partition_bucketed;
 use stock_domain::market::MarketId;
@@ -104,7 +117,7 @@ use crate::rest::KisRest;
 /// Dataset of the REST minute tape.
 pub const TAPE_DATASET: &str = stock_lake::schema::BARS_REST_DATASET;
 /// `source_id` of every row the tape writes.
-pub const TAPE_SOURCE_ID: &str = "kis-rest";
+pub const TAPE_SOURCE_ID: &str = stock_data::volume_basis::KIS_REST_SOURCE_ID;
 
 /// Domestic minute chart (today, 30 rows a call, newest first).
 pub const KR_MINUTE_PATH: &str = "/uapi/domestic-stock/v1/quotations/inquire-time-itemchartprice";
@@ -404,6 +417,21 @@ pub fn regular_hours(session: &SessionSpec) -> (i64, i64) {
     )
 }
 
+/// Does the minute starting at `start_ns` belong to the session's regular
+/// session (`stock_data::volume_basis::minute_session`: open through the close
+/// minute, the close minute included)? A start off the session's date is not.
+pub fn in_regular_session(session: &SessionSpec, start_ns: i64) -> bool {
+    let offset = start_ns - session.midnight_ns();
+    if !(0..24 * 3_600 * SECOND_NS).contains(&offset) {
+        return false;
+    }
+    let Ok(start_s) = u32::try_from(offset / SECOND_NS) else {
+        return false;
+    };
+    minute_session(session.market(), start_s, session.hours().session_complete)
+        == Some(MinuteSession::Regular)
+}
+
 fn book_side(price: Option<i64>, size: Option<i64>) -> (Option<i64>, Option<i64>) {
     match (price, size) {
         (Some(price), Some(size)) if price > 0 && size > 0 => (Some(price), Some(size)),
@@ -696,15 +724,17 @@ impl Lane {
                 };
                 // An average price outside the bar says the difference is not
                 // this minute's value.
-                let turnover = turnover.filter(|value| {
-                    let value = i128::from(*value);
-                    let volume = i128::from(row.volume);
-                    value >= i128::from(row.low) * volume && value <= i128::from(row.high) * volume
-                });
+                let turnover = turnover
+                    .filter(|value| turnover_within_bar(row.low, row.high, row.volume, *value));
                 (0, turnover, turnover.is_some())
             }
-            // Not the consolidated volume (module doc).
-            MarketId::Us => (US_SCALE, row.value, false),
+            // The same check on the given minute value (module doc).
+            MarketId::Us => {
+                let turnover = row
+                    .value
+                    .filter(|value| turnover_within_bar(row.low, row.high, row.volume, *value));
+                (US_SCALE, turnover, turnover.is_some())
+            }
         };
         Some(BarRow {
             instrument_id: instrument.to_string(),
@@ -1072,12 +1102,9 @@ impl Tape {
         }
         let lane = self.lanes.entry(instrument.clone()).or_default();
         for row in rows {
-            // US: regular session only (module doc).
-            if market == MarketId::Us {
-                let (open, close) = regular_hours(&self.session);
-                if row.start_ns < open || row.start_ns >= close {
-                    continue;
-                }
+            // US: regular session only, the close minute included (module doc).
+            if market == MarketId::Us && !in_regular_session(&self.session, row.start_ns) {
+                continue;
             }
             lane.rows.insert(row.start_ns, row);
         }

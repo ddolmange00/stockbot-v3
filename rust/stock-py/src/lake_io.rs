@@ -349,6 +349,34 @@ fn partition_of(
     layout::from_domain_partition(DATASET, &domain_path).map_err(lake_err)
 }
 
+/// `(dataset, partition)` of the bars a call names: the regular `bars` partition
+/// ([`partition_of`]), or with `extended` the extended-session one
+/// (`stock_domain::lake::bars_ext_partition` — its own dataset, never bucketed).
+fn dataset_partition_of(
+    market: MarketId,
+    tf: Timeframe,
+    date_iso: &str,
+    buckets: Option<u16>,
+    instrument_id: &str,
+    extended: bool,
+) -> PyResult<(&'static str, String)> {
+    if !extended {
+        return Ok((
+            DATASET,
+            partition_of(market, tf, date_iso, buckets, instrument_id)?,
+        ));
+    }
+    if buckets.is_some() {
+        return Err(PyValueError::new_err(
+            "extended(bars_ext) 파티션은 버킷이 없다 — buckets 를 주지 않는다",
+        ));
+    }
+    let domain_path = domain_lake::bars_ext_partition(market, tf, date_iso).map_err(arg_err)?;
+    let partition = layout::from_domain_partition(lake_schema::BARS_EXT_DATASET, &domain_path)
+        .map_err(lake_err)?;
+    Ok((lake_schema::BARS_EXT_DATASET, partition))
+}
+
 // ── 반환 변환 ──────────────────────────────────────────────────────────────
 
 fn manifest_summary(py: Python<'_>, manifest: &GenerationManifest) -> PyResult<Py<PyDict>> {
@@ -576,6 +604,9 @@ fn verify_of(code: &str) -> PyResult<Verify> {
 /// `stock_domain::lake::bars_partition_bucketed` 규칙(`fnv1a64(instrument_id) % buckets`)으로
 /// 정해지고, 한 번의 커밋은 파티션 하나이므로 **모든 행이 같은 버킷**이어야 한다(아니면 첫
 /// 다른 행의 위치를 담은 `ValueError`). 호출자가 버킷 번호를 계산할 필요는 없다.
+///
+/// `extended=True` 면 정규장 `bars` 가 아니라 연장 시간(장전·장후) 분봉의 `bars_ext` 파티션
+/// (`stock_domain::lake::bars_ext_partition`, 버킷 없음)에 커밋한다.
 #[pyfunction]
 #[pyo3(signature = (
     root,
@@ -588,6 +619,7 @@ fn verify_of(code: &str) -> PyResult<Verify> {
     source_revisions,
     expected_prev,
     buckets=None,
+    extended=false,
 ))]
 #[allow(clippy::too_many_arguments)]
 fn lake_commit_bars(
@@ -601,6 +633,7 @@ fn lake_commit_bars(
     source_revisions: Vec<String>,
     expected_prev: u64,
     buckets: Option<u16>,
+    extended: bool,
 ) -> PyResult<Py<PyDict>> {
     let market = MarketId::from_code(market).map_err(arg_err)?;
     let timeframe = Timeframe::from_code(tf).map_err(arg_err)?;
@@ -611,12 +644,13 @@ fn lake_commit_bars(
         ));
     }
 
-    let partition = partition_of(
+    let (dataset, partition) = dataset_partition_of(
         market,
         timeframe,
         date_iso,
         buckets,
         parsed[0].instrument_id.as_str(),
+        extended,
     )?;
     if buckets.is_some() {
         for (index, row) in parsed.iter().enumerate().skip(1) {
@@ -645,7 +679,7 @@ fn lake_commit_bars(
     let root = Path::new(root);
     let request = CommitRequest {
         root,
-        dataset: DATASET,
+        dataset,
         partition: &partition,
         batches: &batches,
         schema_version: lake_schema::BARS_V1,
@@ -676,7 +710,7 @@ fn lake_commit_bars(
 /// `buckets` 를 주면 `bucket_of`(instrument_id)도 줘야 한다: "이 종목이 들어 있는 버킷 파티션"이
 /// 읽기의 좌표다. 버킷 번호 표기를 호출자가 조립하면 layout 규칙이 두 곳으로 갈라진다.
 #[pyfunction]
-#[pyo3(signature = (root, market, tf, date_iso, *, buckets=None, bucket_of=None, verify="sha256"))]
+#[pyo3(signature = (root, market, tf, date_iso, *, buckets=None, bucket_of=None, verify="sha256", extended=false))]
 // 인자 8개 = Python 쪽 키워드 인자 계약이다. 구조체로 묶으면 Python 호출자가 dict 를 만들어야
 // 하고, 그 dict 는 다시 검증 대상이 된다.
 #[allow(clippy::too_many_arguments)]
@@ -689,6 +723,7 @@ fn lake_read_bars(
     buckets: Option<u16>,
     bucket_of: Option<&str>,
     verify: &str,
+    extended: bool,
 ) -> PyResult<Py<PyDict>> {
     let market_id = MarketId::from_code(market).map_err(arg_err)?;
     let timeframe = Timeframe::from_code(tf).map_err(arg_err)?;
@@ -702,14 +737,21 @@ fn lake_read_bars(
             ));
         }
     };
-    let partition = partition_of(market_id, timeframe, date_iso, buckets, instrument_id)?;
+    let (dataset, partition) = dataset_partition_of(
+        market_id,
+        timeframe,
+        date_iso,
+        buckets,
+        instrument_id,
+        extended,
+    )?;
     let root = Path::new(root);
     let (outcome, revisions) = py
         .detach(|| {
-            let outcome = stock_lake::read_partition(root, DATASET, &partition, verify)?;
+            let outcome = stock_lake::read_partition(root, dataset, &partition, verify)?;
             let manifest = stock_lake::reader::read_manifest_at(
                 root,
-                DATASET,
+                dataset,
                 &partition,
                 outcome.generation,
             )?;

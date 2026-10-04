@@ -724,8 +724,8 @@ fn degraded_stays_degraded_and_a_gap_is_no_bar() {
     assert_eq!(hour.1[4], present);
 }
 
-/// The US minute history is `DEGRADED` (its volume is not the consolidated
-/// tape): seeded `DEGRADED`, read `DEGRADED`, never `HEALTHY` — the gate
+/// A `DEGRADED` minute history (a fixture source, whose label a reader takes
+/// as it is): seeded `DEGRADED`, read `DEGRADED`, never `HEALTHY` — the gate
 /// still blocks it. Only sessions before the boot's US local date are read.
 #[test]
 fn the_us_minute_history_seeds_degraded_and_only_before_the_local_date() {
@@ -793,6 +793,136 @@ fn the_us_minute_history_seeds_degraded_and_only_before_the_local_date() {
     assert_eq!(
         (quality, observed),
         (Quality::Degraded, et("2026-06-08", 16, 0))
+    );
+}
+
+/// A US day of the KIS minute history (`kis_overseas_minute`): 09:30 … 15:59
+/// and the 16:00:00 close-minute row (the closing cross, written since
+/// 2026-10-05), each with a turnover inside its bar, labelled `quality`;
+/// `close_turnover = false` leaves the close row without one.
+fn us_history_day(day: &str, quality: &str, close_turnover: bool) -> Vec<BarRow> {
+    let open = et(day, 9, 30);
+    let received = et(day, 18, 40);
+    let mut rows = Vec::new();
+    for k in 0..=390_i64 {
+        let mut row = minute_row(
+            APPLE,
+            "US",
+            open + k * MINUTE,
+            2_000_000 + (k * 37) % 400 * 100,
+            if k == 390 { 80_000 } else { 1_000 + k },
+            received,
+            4,
+        );
+        row.source_id = "kis_overseas_minute".into();
+        row.quality = quality.into();
+        if k < 390 || close_turnover {
+            row.turnover = Some(row.volume * row.open);
+        }
+        rows.push(row);
+    }
+    rows
+}
+
+/// The transition of 2026-10-05: a US minute-history row published under the
+/// old blanket `DEGRADED` and one published `HEALTHY` under the new rule are
+/// read alike — by their values — so Monday (old label) and Tuesday (new
+/// label) of the same values seed the same `HEALTHY` hours. The 16:00:00 close
+/// minute is read without a refusal, is outside `REGULAR_ONLY` like KR's 15:30
+/// row (its volume is in no hour), and the hour running past the close is
+/// still cut at 16:00, once.
+#[test]
+fn old_and_new_us_minute_history_labels_read_alike_and_the_close_minute_is_excluded() {
+    let lake = Temp::new();
+    let monday = us_history_day("2026-06-08", "DEGRADED", true);
+    let tuesday = us_history_day("2026-06-09", "HEALTHY", true);
+    for (day, rows) in [("2026-06-08", &monday), ("2026-06-09", &tuesday)] {
+        commit(
+            lake.root(),
+            &format!("market=US/tf=M1/date={day}"),
+            rows.clone(),
+            et(day, 18, 45),
+            false,
+        );
+    }
+    // 08:30 KST Thursday = 19:30 ET Wednesday: Monday and Tuesday are read.
+    let boot = kst("2026-06-11", 8, 30);
+    let mut world = World::new([52, 26, 14]);
+    world.truth.tick(time(boot)).expect("boot clock");
+    let report = world.seed(lake.root(), MarketId::Us, &[APPLE], boot);
+    assert_eq!(
+        (report.dropped, report.lane_refused, report.store_refused),
+        (0, 0, 0),
+        "{report:?}"
+    );
+    assert_eq!(report.admitted["H1"], 14);
+    assert!(
+        report.degraded.values().all(|count| *count == 0),
+        "{report:?}"
+    );
+    let hours = world.lane(APPLE, Timeframe::H1);
+    let by_day = |day: &str| -> Vec<([i64; 5], Quality)> {
+        hours
+            .iter()
+            .filter(|(start, ..)| *start >= et(day, 0, 0) && *start < et(day, 23, 59))
+            .map(|(_, values, provenance)| (*values, provenance.quality))
+            .collect()
+    };
+    assert_eq!(by_day("2026-06-08"), by_day("2026-06-09"));
+    assert!(
+        by_day("2026-06-08")
+            .iter()
+            .all(|(_, quality)| *quality == Quality::Healthy)
+    );
+    // The last hour, [15:30, 16:30), is cut at the close and holds 15:30 …
+    // 15:59 — not the 80,000-share close minute.
+    let (start, values, last) = *hours.last().expect("an hour");
+    assert_eq!(start, et("2026-06-09", 15, 30));
+    assert_eq!(last.occurred_at_ns, et("2026-06-09", 16, 0));
+    assert!(last.session_truncated);
+    assert_eq!(last.revision, 0);
+    let expected: i64 = (360..390).map(|k| 1_000 + k).sum();
+    assert_eq!(values[4], expected);
+}
+
+/// What a `DEGRADED` close minute does to the hour it is excluded from: the
+/// derived lane folds the worst quality over every member it holds, the
+/// policy-excluded ones included (`bars.rs` `DerivedLane::derive`), so the
+/// cut hour — whose values do not change — is re-emitted `DEGRADED` as
+/// revision 1. KR's 15:30 row has the same exposure. Pinned as found
+/// (2026-10-05) for the lead's decision, not as a contract.
+#[test]
+fn a_degraded_close_minute_degrades_the_cut_hour_it_is_not_in() {
+    let lake = Temp::new();
+    commit(
+        lake.root(),
+        "market=US/tf=M1/date=2026-06-08",
+        us_history_day("2026-06-08", "HEALTHY", false),
+        et("2026-06-08", 18, 45),
+        false,
+    );
+    let boot = kst("2026-06-10", 8, 30);
+    let mut world = World::new([26, 13, 7]);
+    world.truth.tick(time(boot)).expect("boot clock");
+    let report = world.seed(lake.root(), MarketId::Us, &[APPLE], boot);
+    assert_eq!(
+        (report.dropped, report.lane_refused, report.store_refused),
+        (0, 0, 0)
+    );
+    let hours = world.lane(APPLE, Timeframe::H1);
+    let (start, values, last) = *hours.last().expect("an hour");
+    assert_eq!(start, et("2026-06-08", 15, 30));
+    let expected: i64 = (360..390).map(|k| 1_000 + k).sum();
+    assert_eq!(values[4], expected, "the close minute is not in the hour");
+    assert_eq!(
+        (last.quality, last.revision),
+        (Quality::Degraded, 1),
+        "the excluded close minute's quality reaches the hour"
+    );
+    assert!(
+        hours[..hours.len() - 1]
+            .iter()
+            .all(|(_, _, provenance)| provenance.quality == Quality::Healthy)
     );
 }
 

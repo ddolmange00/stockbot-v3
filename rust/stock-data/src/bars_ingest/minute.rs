@@ -13,8 +13,13 @@
 //!   the difference from the previous record's cumulative value. A record that fails (parse or
 //!   row) breaks the chain — the next record has no turnover; a zero-volume record still carries
 //!   its cumulative value forward;
-//! * **US**: the minute turnover is given (`eamt`), and every row is `DEGRADED` (the KIS minute
-//!   volume is not the consolidated tape).
+//! * **US**: the minute turnover is given (`eamt`). The row's quality is the same turnover check
+//!   as KR's and nothing else — `HEALTHY` with a trusted turnover, `DEGRADED` without
+//!   (`crate::volume_basis`: one quality rule for the websocket, the REST tape and this history).
+//!   That the volume counts exchange prints only, no off-exchange TRF volume, is the source's
+//!   stated volume basis (`crate::volume_basis::volume_basis`), not a quality: until 2026-10-05
+//!   every US row was `DEGRADED` for it, and readers re-derive those rows' quality from their
+//!   values (`crate::volume_basis::effective_bar_quality`).
 
 use super::IngestError;
 use super::decimal::{Dec, DecimalError};
@@ -77,8 +82,8 @@ pub struct MinuteDay {
 pub enum TurnoverMode {
     /// KR: the record's amount is the day's cumulative turnover.
     Cumulative,
-    /// US: the record's amount is the minute's turnover, and every bar is degraded.
-    PerMinuteDegraded,
+    /// US: the record's amount is the minute's turnover.
+    PerMinute,
 }
 
 enum Outcome {
@@ -121,7 +126,6 @@ fn bar(
     record: &MinuteRecord,
     fields: &MinuteFields,
     turnover: Option<Dec>,
-    degraded: bool,
 ) -> Result<Outcome, IngestError> {
     let [open, high, low, close] = &fields.prices;
     let volume = fields.volume;
@@ -161,7 +165,7 @@ fn bar(
             turnover = None;
         }
     }
-    let degraded = turnover.is_none() || degraded;
+    let degraded = turnover.is_none();
     let ticks = bar_ticks(
         "",
         &fields.prices,
@@ -201,7 +205,7 @@ pub fn minute_day(records: &[MinuteRecord], mode: TurnoverMode) -> Result<Minute
                 (Some(now), Some(before)) => Some(now.sub(&before).map_err(invalid)?),
                 _ => None,
             },
-            TurnoverMode::PerMinuteDegraded => amount,
+            TurnoverMode::PerMinute => amount,
         };
         let fields = match &record.fields {
             Ok(fields) => fields,
@@ -211,13 +215,7 @@ pub fn minute_day(records: &[MinuteRecord], mode: TurnoverMode) -> Result<Minute
                 continue;
             }
         };
-        let outcome = match bar(
-            index,
-            record,
-            fields,
-            turnover,
-            mode == TurnoverMode::PerMinuteDegraded,
-        ) {
+        let outcome = match bar(index, record, fields, turnover) {
             Ok(outcome) => outcome,
             Err(IngestError::Normalize(message)) => {
                 out.dropped.push(message);

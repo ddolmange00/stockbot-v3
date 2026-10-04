@@ -584,6 +584,8 @@ fn the_symbol_master_dataset_is_registered() {
         datasets,
         vec![
             "bars",
+            // Extended-session minutes (pre-/after-market), `bars` columns, never under `bars`.
+            "bars_ext",
             // `stock_stream::tape`: the REST minute tape, `bars` columns.
             "bars_rest",
             "features",
@@ -628,6 +630,17 @@ fn the_symbol_master_dataset_is_registered() {
     );
     schema::check_schema_version("symbol_master", schema::SYMBOL_MASTER_V1)
         .expect("the registered version resolves");
+    // `bars_ext` holds exactly the `bars` contracts.
+    assert_eq!(
+        schema::known_versions("bars_ext"),
+        Some(["bars.v1", "bars.v2"].as_slice())
+    );
+    for version in [schema::BARS_V1, schema::BARS_V2] {
+        assert_eq!(
+            schema::expected_schema("bars_ext", version).expect("bars_ext"),
+            schema::expected_schema("bars", version).expect("bars")
+        );
+    }
     // The HOT stream's end-of-second book: its commit key is non-nullable and
     // a side the venue did not quote is NULL, never a zero level.
     assert_eq!(

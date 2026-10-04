@@ -409,6 +409,59 @@ fn bars_partition(market: &str, tf: &str, date_iso: &str) -> PyResult<String> {
     lake::bars_partition(market, tf, date_iso).map_err(to_py_err)
 }
 
+/// 연장 시간(장전·장후) 분봉의 lake 파티션 경로(`stock_domain::lake::bars_ext_partition`) —
+/// `bars` 와 다른 dataset(`bars_ext`)이다. intraday timeframe 만.
+#[pyfunction]
+fn bars_ext_partition(market: &str, tf: &str, date_iso: &str) -> PyResult<String> {
+    let market = MarketId::from_code(market).map_err(to_py_err)?;
+    let tf = Timeframe::from_code(tf).map_err(to_py_err)?;
+    lake::bars_ext_partition(market, tf, date_iso).map_err(to_py_err)
+}
+
+/// 분봉 **시작** 라벨(현지 `HHMMSS`)이 속한 장(`stock_data::volume_basis::minute_session`):
+/// `"PRE"` · `"REGULAR"` · `"AFTER"`, 어느 장도 아니면 `None`. `close_hhmmss` = 그날 정규장 마감
+/// (달력의 것 — US `160000`/조기 `130000`, KR `153000`). 마감 분은 정규장이다(KR 15:30 종가 단일가,
+/// US 16:00:00 종가 크로스).
+#[pyfunction]
+fn minute_session(market: &str, hhmmss: &str, close_hhmmss: &str) -> PyResult<Option<String>> {
+    let market = MarketId::from_code(market).map_err(to_py_err)?;
+    let seconds = |label: &str, name: &str| -> PyResult<u32> {
+        let ok = label.len() == 6 && label.bytes().all(|b| b.is_ascii_digit());
+        let value = |range: std::ops::Range<usize>| label[range].parse::<u32>().unwrap_or(99);
+        if !ok || value(0..2) > 23 || value(2..4) > 59 || value(4..6) > 59 {
+            return Err(PyValueError::new_err(format!(
+                "{name} {label:?} 는 HHMMSS 가 아니다"
+            )));
+        }
+        Ok(value(0..2) * 3600 + value(2..4) * 60 + value(4..6))
+    };
+    let start = seconds(hhmmss, "hhmmss")?;
+    let close = seconds(close_hhmmss, "close_hhmmss")?;
+    if close % 60 != 0 {
+        return Err(PyValueError::new_err(format!(
+            "close_hhmmss {close_hhmmss:?} 는 분 경계가 아니다"
+        )));
+    }
+    let close = stock_data::calendar::session::LocalMinute::new(
+        u8::try_from(close / 3600).unwrap_or(u8::MAX),
+        u8::try_from(close % 3600 / 60).unwrap_or(u8::MAX),
+    )
+    .map_err(to_py_err)?;
+    Ok(
+        stock_data::volume_basis::minute_session(market, start, close)
+            .map(|session| session.code().to_string()),
+    )
+}
+
+/// `(market, source_id)` 행의 거래량이 무엇을 세는가(`stock_data::volume_basis::volume_basis`):
+/// `"EXCHANGE_PRINTS_ONLY"`(거래소 체결만, 장외 TRF 없음) · `"CONSOLIDATED"`(통합 테이프),
+/// 명시되지 않았으면 `None`(가정하지 않는다).
+#[pyfunction]
+fn volume_basis(market: &str, source_id: &str) -> PyResult<Option<&'static str>> {
+    let market = MarketId::from_code(market).map_err(to_py_err)?;
+    Ok(stock_data::volume_basis::volume_basis(market, source_id).map(|basis| basis.code()))
+}
+
 /// tf 별 파티션 기간(`lake.layout` 계약) = `{grain, label, segment}`.
 ///
 /// 입력은 언제나 거래일(`YYYY-MM-DD`)이고 절삭은 stock-domain 이 한다 — Python 이 문자열을
@@ -497,6 +550,9 @@ fn stockcore(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(contract_items_by_crate, m)?)?;
     m.add_function(wrap_pyfunction!(candidate_id_parts, m)?)?;
     m.add_function(wrap_pyfunction!(bars_partition, m)?)?;
+    m.add_function(wrap_pyfunction!(bars_ext_partition, m)?)?;
+    m.add_function(wrap_pyfunction!(minute_session, m)?)?;
+    m.add_function(wrap_pyfunction!(volume_basis, m)?)?;
     m.add_function(wrap_pyfunction!(bars_period, m)?)?;
     m.add_function(wrap_pyfunction!(bars_partition_bucketed, m)?)?;
     m.add_function(wrap_pyfunction!(lake_constants, m)?)?;

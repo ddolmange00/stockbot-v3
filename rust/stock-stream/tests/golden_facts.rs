@@ -186,6 +186,76 @@ fn a_bar_fact_carries_the_ingest_clock_it_was_given() {
     );
 }
 
+/// The 2026-10-05 transition at the tail: a US REST-tape minute (`kis-rest`)
+/// written under the old blanket `DEGRADED` and one written `HEALTHY` under
+/// the new rule are the same fact when their values are the same — the reader
+/// takes the quality the values earn (`stock_data::volume_basis::
+/// effective_bar_quality`). A row without a trusted turnover is `DEGRADED`
+/// whatever its label; the websocket's (`kis-ws`) and KR's labels stand.
+#[test]
+fn a_us_rest_minute_is_read_at_the_quality_its_values_earn() {
+    let row = |market: &str, source: &str, quality: &str, turnover: Option<i64>| BarRow {
+        instrument_id: "AAPL".into(),
+        market: market.into(),
+        ts_ns: START,
+        open: 2_572_000,
+        high: 2_573_000,
+        low: 2_571_000,
+        close: 2_572_000,
+        price_scale: 4,
+        volume: 100,
+        turnover,
+        pit_available_at_ns: START + 61 * NS,
+        quality: quality.into(),
+        source_id: source.into(),
+        revision: 0,
+        ingested_at_ns: Some(START + 61 * NS),
+    };
+    let provider = ProviderId::new("KIS_REST").expect("registered provider id");
+    let read = |row: &BarRow| {
+        NormalizedFact::from_bar_of(
+            row,
+            60 * NS,
+            provider.clone(),
+            "us-m1".into(),
+            START + 62 * NS,
+        )
+        .expect("a complete minute row")
+    };
+    let valid = Some(257_200_000);
+    let old = read(&row("US", "kis-rest", "DEGRADED", valid));
+    let new = read(&row("US", "kis-rest", "HEALTHY", valid));
+    assert_eq!(old.quality, Quality::Healthy);
+    assert!(
+        old.same_datum(&new),
+        "one datum, whichever rule labelled it"
+    );
+    assert_eq!(
+        read(&row("US", "kis_overseas_minute", "DEGRADED", valid)).quality,
+        Quality::Healthy
+    );
+    for label in ["DEGRADED", "HEALTHY"] {
+        assert_eq!(
+            read(&row("US", "kis-rest", label, None)).quality,
+            Quality::Degraded
+        );
+        // Average 2,600.0 is above the bar's high.
+        assert_eq!(
+            read(&row("US", "kis-rest", label, Some(260_000_000))).quality,
+            Quality::Degraded
+        );
+    }
+    // A DEGRADED S1 bar is the stream aggregator's outage mark: kept.
+    assert_eq!(
+        read(&row("US", SOURCE_ID, "DEGRADED", valid)).quality,
+        Quality::Degraded
+    );
+    assert_eq!(
+        read(&row("KR", "kis-rest", "DEGRADED", valid)).quality,
+        Quality::Degraded
+    );
+}
+
 // ── codes and flags ──────────────────────────────────────────────────────────
 
 /// A numbers-only fact exactly as the code before `codes`/`flags` existed

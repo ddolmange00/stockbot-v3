@@ -217,16 +217,30 @@ impl NormalizedFact {
         if let Some(turnover) = row.turnover {
             values.insert("turnover".into(), fixed(turnover)?);
         }
+        let market = MarketId::from_code(&row.market).map_err(|e| e.to_string())?;
+        // A KIS US REST-tape / minute-history row is taken at the quality its
+        // values earn, not at its label: rows written before 2026-10-05 carry a
+        // blanket DEGRADED (`stock_data::volume_basis`). Every other row keeps
+        // its label.
+        let quality = stock_data::volume_basis::effective_bar_quality(
+            market,
+            &row.source_id,
+            Quality::from_code(&row.quality).map_err(|e| e.to_string())?,
+            row.low,
+            row.high,
+            row.volume,
+            row.turnover,
+        );
         let fact = Self {
             provider,
             route,
             instrument: row.instrument_id.clone(),
-            market: MarketId::from_code(&row.market).map_err(|e| e.to_string())?,
+            market,
             occurred_at_ns: row.ts_ns.checked_add(width_ns).ok_or("bar end overflow")?,
             available_at_ns: row.pit_available_at_ns,
             ingested_at_ns,
             revision: row.revision,
-            quality: Quality::from_code(&row.quality).map_err(|e| e.to_string())?,
+            quality,
             values,
             codes: BTreeMap::new(),
             flags: BTreeMap::new(),

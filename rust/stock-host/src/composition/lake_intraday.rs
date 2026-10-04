@@ -42,7 +42,8 @@
 //! | `occurred_at_ns` | the minute's end (`ts_ns` + 1 min; `ts_ns` labels the start) |
 //! | `available_at_ns` | the row's `pit_available_at_ns` — the page's receipt |
 //! | `ingested_at_ns` | `bars.v2`: the row's own; `bars.v1`: the generation's commit instant (the only one recorded) |
-//! | revision, quality, values | the row's, at the market's price scale (`source.rs` "One price scale per market") |
+//! | revision, values | the row's, at the market's price scale (`source.rs` "One price scale per market") |
+//! | quality | the row's label — except a KIS US minute-history row (`kis_overseas_minute`), whose quality is re-derived from its values (`stock_data::volume_basis::effective_bar_quality`: `HEALTHY` with a turnover inside the bar), so a row published before 2026-10-05 under the blanket `DEGRADED` and one published after read alike |
 //!
 //! Of each minute the highest revision is read. An instrument's day with a
 //! row that is not a completed-bar observation (a quality other than
@@ -93,9 +94,15 @@
 //! (`scan.rs` "Readiness"). The seed proves nothing more: a bar from before
 //! today's open is still `STALE` past the package's `max_staleness_ms`, and
 //! the entry trigger lane still restarts at a new session's open. A
-//! `DEGRADED` minute history (every US minute: its volume is not the
-//! consolidated tape — `deploy.rs`, `kis_minute.py`) stays `DEGRADED`; the
-//! capability gate still wants `HEALTHY`.
+//! `DEGRADED` minute (one whose turnover could not be trusted) makes its
+//! seeded bars `DEGRADED`; the capability gate still wants `HEALTHY`. The US
+//! minute history's volume counts exchange prints only
+//! (`stock_data::volume_basis::volume_basis`) — a property of the source, not
+//! of the quality; until 2026-10-05 it made every US minute `DEGRADED`, and
+//! the read above re-derives those rows. The US 16:00:00 close minute
+//! (13:00:00 early), written since 2026-10-05, is the US counterpart of the
+//! KR 15:30 row: a member outside `REGULAR_ONLY`, excluded by the lanes'
+//! policy, never a refusal.
 //!
 //! The caller drains the queued facts with its own drain (the runner's: bar
 //! store, derivation), at the instant it passed.
@@ -108,6 +115,7 @@ use serde_json::json;
 use stock_data::calendar::{MarketCalendar, local_datetime, market_tz};
 use stock_data::error::KernelError;
 use stock_data::resample::session_interval;
+use stock_data::volume_basis::effective_bar_quality;
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::lake::{LAKE_CANONICAL, bars_partition};
 use stock_domain::market::MarketId;
@@ -624,7 +632,17 @@ fn minute(
         available_at_ns: row.pit_available_at_ns,
         ingested_at_ns,
         revision: row.revision,
-        quality: Quality::from_code(&row.quality).map_err(|error| error.to_string())?,
+        // The quality its values earn for a KIS US minute-history row, its
+        // label otherwise (module doc, "One minute row").
+        quality: effective_bar_quality(
+            market,
+            &row.source_id,
+            Quality::from_code(&row.quality).map_err(|error| error.to_string())?,
+            row.low,
+            row.high,
+            row.volume,
+            row.turnover,
+        ),
         values,
         codes: BTreeMap::new(),
         flags: BTreeMap::new(),

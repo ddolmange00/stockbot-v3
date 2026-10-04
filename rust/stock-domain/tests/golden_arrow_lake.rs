@@ -460,6 +460,26 @@ fn bars_partition_has_no_symbol_directory() {
     );
 }
 
+/// Extended-session minutes live in a dataset of their own, never under `bars/`
+/// (where every reader takes a minute as the regular session); intraday only.
+#[test]
+fn extended_session_bars_have_their_own_dataset() {
+    let path = lake::bars_ext_partition(MarketId::Kr, Timeframe::M1, "2026-10-02").expect("iso");
+    assert_eq!(
+        path,
+        "lake/canonical/bars_ext/market=KR/tf=M1/date=2026-10-02"
+    );
+    assert!(!path.starts_with("lake/canonical/bars/"));
+    assert_eq!(
+        lake::bars_ext_partition(MarketId::Us, Timeframe::M1, "2026-10-02").expect("iso"),
+        "lake/canonical/bars_ext/market=US/tf=M1/date=2026-10-02"
+    );
+    assert!(matches!(
+        lake::bars_ext_partition(MarketId::Us, Timeframe::D1, "2026-10-02"),
+        Err(DomainError::InvalidField { .. })
+    ));
+}
+
 /// Every timeframe has exactly one grain, and the path key says which: `date=`
 /// for a single trading day, `period=` for a span. Two spellings of "the
 /// partition's time" is how a reader ends up globbing for a directory that was

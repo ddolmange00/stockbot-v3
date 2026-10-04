@@ -444,6 +444,26 @@ pub(crate) fn bars_partition_of(
     layout::from_domain_partition(DATASET, &domain).map_err(lake_err)
 }
 
+/// `(dataset, partition)` of one market-day's bars: the regular `bars` partition, or with
+/// `extended` the extended-session `bars_ext` one (`stock_domain::lake::bars_ext_partition`).
+pub(crate) fn bars_dataset_partition_of(
+    market: MarketId,
+    timeframe: Timeframe,
+    date_iso: &str,
+    extended: bool,
+) -> PyResult<(&'static str, String)> {
+    if !extended {
+        return Ok((DATASET, bars_partition_of(market, timeframe, date_iso)?));
+    }
+    let domain = domain_lake::bars_ext_partition(market, timeframe, date_iso)
+        .map_err(|err| PyValueError::new_err(err.to_string()))?;
+    let dataset = stock_lake::schema::BARS_EXT_DATASET;
+    Ok((
+        dataset,
+        layout::from_domain_partition(dataset, &domain).map_err(lake_err)?,
+    ))
+}
+
 pub(crate) struct ReadBack {
     pub(crate) generation: u64,
     pub(crate) batches: Vec<RecordBatch>,
@@ -455,20 +475,31 @@ pub(crate) struct ReadBack {
 /// committed row, as a writer's snapshot must carry them. A reader of a `D1` partition reads
 /// [`read_d1_view`] instead.
 pub(crate) fn read_partition(py: Python<'_>, root: &Path, partition: &str) -> PyResult<ReadBack> {
+    read_partition_in(py, root, DATASET, partition)
+}
+
+/// [`read_partition`] of a partition of `dataset` (`bars` or `bars_ext`).
+pub(crate) fn read_partition_in(
+    py: Python<'_>,
+    root: &Path,
+    dataset: &str,
+    partition: &str,
+) -> PyResult<ReadBack> {
     py.detach(|| {
-        let outcome = stock_lake::read_partition(root, DATASET, partition, Verify::Sha256)?;
-        read_back(root, partition, outcome)
+        let outcome = stock_lake::read_partition(root, dataset, partition, Verify::Sha256)?;
+        read_back(root, dataset, partition, outcome)
     })
     .map_err(lake_err)
 }
 
 fn read_back(
     root: &Path,
+    dataset: &str,
     partition: &str,
     outcome: stock_lake::ReadOutcome,
 ) -> Result<ReadBack, LakeError> {
     let manifest =
-        stock_lake::reader::read_manifest_at(root, DATASET, partition, outcome.generation)?;
+        stock_lake::reader::read_manifest_at(root, dataset, partition, outcome.generation)?;
     Ok(ReadBack {
         generation: outcome.generation,
         quarantined: outcome
@@ -493,7 +524,10 @@ pub(crate) fn read_d1_view(
 ) -> PyResult<(ReadBack, SessionReport)> {
     py.detach(|| {
         let read = read_d1_partition(root, DATASET, partition, Verify::Sha256, as_of)?;
-        Ok::<_, LakeError>((read_back(root, partition, read.outcome)?, read.sessions))
+        Ok::<_, LakeError>((
+            read_back(root, DATASET, partition, read.outcome)?,
+            read.sessions,
+        ))
     })
     .map_err(lake_err)
 }
@@ -532,13 +566,25 @@ pub(crate) fn read_optional(
     timeframe: &str,
     date_iso: &str,
 ) -> PyResult<Option<(String, ReadBack)>> {
+    read_optional_in(py, root, market, timeframe, date_iso, false)
+}
+
+/// [`read_optional`] of the regular (`extended = false`) or extended-session partition.
+pub(crate) fn read_optional_in(
+    py: Python<'_>,
+    root: &str,
+    market: &str,
+    timeframe: &str,
+    date_iso: &str,
+    extended: bool,
+) -> PyResult<Option<(String, ReadBack)>> {
     let market_id =
         MarketId::from_code(market).map_err(|err| PyValueError::new_err(err.to_string()))?;
     let tf =
         Timeframe::from_code(timeframe).map_err(|err| PyValueError::new_err(err.to_string()))?;
-    let partition = bars_partition_of(market_id, tf, date_iso)?;
+    let (dataset, partition) = bars_dataset_partition_of(market_id, tf, date_iso, extended)?;
     let root = Path::new(root);
-    let dir = layout::partition_dir(root, DATASET, &partition).map_err(lake_err)?;
+    let dir = layout::partition_dir(root, dataset, &partition).map_err(lake_err)?;
     if py
         .detach(|| layout::read_current(&dir))
         .map_err(lake_err)?
@@ -546,7 +592,7 @@ pub(crate) fn read_optional(
     {
         return Ok(None);
     }
-    let read = read_partition(py, root, &partition)?;
+    let read = read_partition_in(py, root, dataset, &partition)?;
     Ok(Some((partition, read)))
 }
 
@@ -623,19 +669,169 @@ fn bars_turnover_ranking(
 
 /// The instruments with a row in one partition (empty when nothing is committed); a quarantined
 /// file is an error.
+///
+/// `extended` reads the extended-session (`bars_ext`) partition instead of `bars`;
+/// `with_no_trade` adds the instruments the generation's lineage states `NO_TRADE` for that
+/// timeframe and date (`bar-status:` — fetched whole, nothing printed): a writer that resumes
+/// from the lake counts those as done, not as missing.
 #[pyfunction]
+#[pyo3(signature = (root, market, timeframe, date_iso, *, extended=false, with_no_trade=false))]
 fn bars_instruments(
     py: Python<'_>,
     root: &str,
     market: &str,
     timeframe: &str,
     date_iso: &str,
+    extended: bool,
+    with_no_trade: bool,
 ) -> PyResult<HashSet<String>> {
-    let Some((partition, read)) = read_optional(py, root, market, timeframe, date_iso)? else {
+    let Some((partition, read)) =
+        read_optional_in(py, root, market, timeframe, date_iso, extended)?
+    else {
         return Ok(HashSet::new());
     };
     refuse_quarantine(&partition, &read)?;
-    Ok(scan::instruments(&scan_rows(&read.batches)?))
+    let mut out = scan::instruments(&scan_rows(&read.batches)?);
+    if with_no_trade {
+        out.extend(no_trade_of(&read.source_revisions, timeframe, date_iso)?);
+    }
+    Ok(out)
+}
+
+/// The instruments a lineage states `NO_TRADE` for `(timeframe, date_iso)`.
+fn no_trade_of(
+    source_revisions: &[String],
+    timeframe: &str,
+    date_iso: &str,
+) -> PyResult<std::collections::BTreeSet<String>> {
+    let parsed = markers::bar_coverage_of(source_revisions).map_err(kernel_err)?;
+    Ok(parsed
+        .statuses
+        .into_iter()
+        .filter(|((tf, day, _), status)| {
+            tf == timeframe && day == date_iso && status == markers::BAR_STATUS_NO_TRADE
+        })
+        .map(|((_, _, instrument), _)| instrument)
+        .collect())
+}
+
+/// One market-day's minute volume per instrument, by session (`stock_data::volume_basis::
+/// day_volumes`): `{instrument: {"regular", "pre", "after", "extended", "full_day",
+/// "regular_minutes", "extended_minutes"}}`. The regular part reads `bars/…/tf=M1` (the close
+/// minute included), the extended parts `bars_ext/…/tf=M1`; each part is its latest revision per
+/// minute. A part not known — no committed partition, or (extended) neither a row nor a
+/// `NO_TRADE` status for the instrument — is `None`, never `0`; `extended` and `full_day` are
+/// `None` when a part they need is. `basis` = the stated volume basis of the rows' sources
+/// (`stock_data::volume_basis::volume_basis`, `None` when not stated or when the day mixes
+/// sources), so a consumer never adds this to a daily bar of another basis unknowingly. A
+/// quarantined file is an error.
+#[pyfunction]
+fn bars_minute_volume<'py>(
+    py: Python<'py>,
+    root: &str,
+    market: &str,
+    date_iso: &str,
+) -> PyResult<Bound<'py, PyDict>> {
+    use stock_data::volume_basis::{VolumePartition, VolumeScope, day_volumes, volume_basis};
+    let market_id =
+        MarketId::from_code(market).map_err(|err| PyValueError::new_err(err.to_string()))?;
+    let day = chrono::NaiveDate::parse_from_str(date_iso, "%Y-%m-%d")
+        .map_err(|err| PyValueError::new_err(format!("date_iso {date_iso:?}: {err}")))?;
+    let tz = stock_data::calendar::market_tz(market_id);
+    let midnight =
+        chrono::TimeZone::from_local_datetime(&tz, &day.and_hms_opt(0, 0, 0).expect("midnight"))
+            .earliest()
+            .ok_or_else(|| PyValueError::new_err(format!("{date_iso} has no local midnight")))?;
+    let day_start_ns = midnight.timestamp() * 1_000_000_000;
+    let tf = "M1";
+    let mut reads = Vec::new();
+    for extended in [false, true] {
+        let read = read_optional_in(py, root, market, tf, date_iso, extended)?;
+        if let Some((partition, read)) = &read {
+            refuse_quarantine(partition, read)?;
+        }
+        reads.push(read.map(|(_, read)| read));
+    }
+    let mut parts: Vec<VolumePart<'_>> = Vec::new();
+    let mut sources = std::collections::BTreeSet::new();
+    for read in reads.iter().flatten() {
+        let (rows, of) = volume_rows(&read.batches)?;
+        sources.extend(of);
+        parts.push(VolumePart {
+            rows,
+            no_trade: no_trade_of(&read.source_revisions, tf, date_iso)?,
+        });
+    }
+    let mut parts = parts.iter();
+    let mut next = |present: bool| {
+        present.then(|| {
+            let part = parts.next().expect("one part per read");
+            VolumePartition {
+                rows: &part.rows,
+                no_trade: &part.no_trade,
+            }
+        })
+    };
+    let regular = next(reads[0].is_some());
+    let extended = next(reads[1].is_some());
+    let days = day_volumes(market_id, day_start_ns, regular, extended);
+    let bases: std::collections::BTreeSet<Option<&str>> = sources
+        .iter()
+        .map(|source| volume_basis(market_id, source).map(|basis| basis.code()))
+        .collect();
+    let basis = match bases.len() {
+        1 => bases.into_iter().next().flatten(),
+        _ => None,
+    };
+    let out = PyDict::new(py);
+    for (instrument, volume) in days {
+        let item = PyDict::new(py);
+        item.set_item("regular", volume.regular)?;
+        item.set_item("pre", volume.pre)?;
+        item.set_item("after", volume.after)?;
+        item.set_item("extended", volume.volume(VolumeScope::Extended))?;
+        item.set_item("full_day", volume.volume(VolumeScope::FullDay))?;
+        item.set_item("regular_minutes", volume.regular_minutes)?;
+        item.set_item("extended_minutes", volume.extended_minutes)?;
+        item.set_item("basis", basis)?;
+        out.set_item(instrument, item)?;
+    }
+    Ok(out)
+}
+
+/// One read partition's rows and its `NO_TRADE` instruments.
+struct VolumePart<'a> {
+    rows: Vec<stock_data::volume_basis::MinuteVolumeRow<'a>>,
+    no_trade: std::collections::BTreeSet<String>,
+}
+
+/// The day-volume columns of every row of a bars read (`bars.v1` or `v2`), and the rows'
+/// distinct `source_id`s.
+fn volume_rows(
+    batches: &[RecordBatch],
+) -> PyResult<(
+    Vec<stock_data::volume_basis::MinuteVolumeRow<'_>>,
+    std::collections::BTreeSet<&str>,
+)> {
+    let mut rows = Vec::new();
+    let mut sources = std::collections::BTreeSet::new();
+    for batch in batches {
+        let instrument = typed::<StringArray>(batch, "instrument_id")?;
+        let source = typed::<StringArray>(batch, "source_id")?;
+        let ts = typed::<Int64Array>(batch, "ts_ns")?;
+        let volume = typed::<Int64Array>(batch, "volume")?;
+        let revision = typed::<UInt32Array>(batch, "revision")?;
+        for i in 0..batch.num_rows() {
+            sources.insert(source.value(i));
+            rows.push(stock_data::volume_basis::MinuteVolumeRow {
+                instrument_id: instrument.value(i),
+                ts_ns: ts.value(i),
+                volume: volume.value(i),
+                revision: i64::from(revision.value(i)),
+            });
+        }
+    }
+    Ok((rows, sources))
 }
 
 /// Per instrument, the latest `ts_ns` of a row not from `source_id`, over the partitions of
@@ -725,7 +921,7 @@ fn bars_bar_sources(
 #[pyfunction]
 #[pyo3(signature = (
     root, market, timeframe, date_iso, rows, revisions, current, *, day_ts, id_scheme,
-    coverage=None, statuses=Vec::new(), extra_markers=Vec::new(),
+    coverage=None, statuses=Vec::new(), extra_markers=Vec::new(), extended=false,
 ))]
 #[allow(clippy::too_many_arguments)]
 fn bars_snapshot<'py>(
@@ -742,6 +938,7 @@ fn bars_snapshot<'py>(
     coverage: Option<String>,
     statuses: Vec<(String, String)>,
     extra_markers: Vec<String>,
+    extended: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let (fetched_objects, fetched_slots) = slots_of(rows, |i| format!("rows[{i}]"))?;
     let committed = match current {
@@ -750,8 +947,9 @@ fn bars_snapshot<'py>(
                 .map_err(|err| PyValueError::new_err(err.to_string()))?;
             let tf = Timeframe::from_code(timeframe)
                 .map_err(|err| PyValueError::new_err(err.to_string()))?;
-            let partition = bars_partition_of(market_id, tf, date_iso)?;
-            let read = read_partition(py, Path::new(root), &partition)?;
+            let (dataset, partition) =
+                bars_dataset_partition_of(market_id, tf, date_iso, extended)?;
+            let read = read_partition_in(py, Path::new(root), dataset, &partition)?;
             Some(CommittedGeneration {
                 generation: read.generation,
                 rows: slots_of_batches(&read.batches)?,
@@ -815,7 +1013,7 @@ fn parsed<'py, T>(
 /// A record = `(location, ts_ns, fetched_at_ns, amount, fields)` with `amount` =
 /// `("ok", str(Decimal) | None)` / `("err", message)` and `fields` = `("ok", ([o, h, l, c] as
 /// str(Decimal), volume))` / `("err", message)`. `cumulative` = KR (`acml_tr_pbmn` chain);
-/// otherwise US (minute `eamt`, every bar degraded).
+/// otherwise US (minute `eamt`; quality = the turnover check alone, `stock_data::volume_basis`).
 #[pyfunction]
 fn kis_minute_day<'py>(
     py: Python<'py>,
@@ -852,7 +1050,7 @@ fn kis_minute_day<'py>(
     let mode = if cumulative {
         TurnoverMode::Cumulative
     } else {
-        TurnoverMode::PerMinuteDegraded
+        TurnoverMode::PerMinute
     };
     let day = minute_day(&parsed_records, mode).map_err(kernel_err)?;
     let bars = PyList::empty(py);
@@ -1131,6 +1329,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(bars_snapshot, m)?)?;
     m.add_function(wrap_pyfunction!(bars_turnover_ranking, m)?)?;
     m.add_function(wrap_pyfunction!(bars_instruments, m)?)?;
+    m.add_function(wrap_pyfunction!(bars_minute_volume, m)?)?;
     m.add_function(wrap_pyfunction!(bars_last_ts_of_other_sources, m)?)?;
     m.add_function(wrap_pyfunction!(bars_first_ts_of_other_sources, m)?)?;
     m.add_function(wrap_pyfunction!(bars_sources, m)?)?;

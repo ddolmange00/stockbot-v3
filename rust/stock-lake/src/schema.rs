@@ -130,8 +130,13 @@ pub const VI_STATE_DATASET: &str = "vi_state";
 pub const VI_STATE_V1: &str = "vi_state.v1";
 
 /// Datasets this build can read or write, with every version it understands.
-pub const KNOWN: [(&str, &[&str]); 33] = [
+pub const KNOWN: [(&str, &[&str]); 34] = [
     ("bars", &[BARS_V1, BARS_V2]),
+    // Extended-session (pre-/after-market) minutes: the `bars` columns, kept
+    // out of `bars` whose minutes every reader takes as the regular session
+    // (`stock_domain::lake::bars_ext_partition`). Written by the provider
+    // minute backfill, which commits `bars.v1` like its `bars` partitions.
+    (BARS_EXT_DATASET, &[BARS_V1, BARS_V2]),
     // The REST minute tape: the `bars` columns, one writer (the collector),
     // kept apart from `bars/…/tf=M1` whose writer is the provider backfill.
     // Born with the receipt clock, so `bars.v2` only.
@@ -196,6 +201,8 @@ pub const KNOWN: [(&str, &[&str]); 33] = [
 
 /// Dataset of the collector's REST minute tape (`stock_stream::tape`).
 pub const BARS_REST_DATASET: &str = "bars_rest";
+/// Dataset of the extended-session minutes (`stock_domain::lake::BARS_EXT_DATASET`).
+pub const BARS_EXT_DATASET: &str = stock_domain::lake::BARS_EXT_DATASET;
 
 /// `quotes.v1` — one row per instrument per second in which its book was
 /// published: the top of the **last** book received for that second.
@@ -327,6 +334,8 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
         ("bars", BARS_V1) => Ok(bars_schema(Timeframe::D1)),
         ("bars", BARS_V2) => Ok(bars_schema_v2(Timeframe::D1)),
         (BARS_REST_DATASET, BARS_V2) => Ok(bars_schema_v2(Timeframe::D1)),
+        (BARS_EXT_DATASET, BARS_V1) => Ok(bars_schema(Timeframe::D1)),
+        (BARS_EXT_DATASET, BARS_V2) => Ok(bars_schema_v2(Timeframe::D1)),
         ("features", FEATURES_V1) => Ok(features_schema()),
         ("candidates", CANDIDATES_V1) => Ok(candidates_schema()),
         ("decisions", DECISIONS_V1) => Ok(decisions_schema()),

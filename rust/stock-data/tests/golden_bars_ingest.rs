@@ -548,14 +548,24 @@ fn minute_assembly_matches_python() {
                     }
                 })
                 .collect();
-            (
-                records,
-                TurnoverMode::PerMinuteDegraded,
-                "kis_overseas_minute",
-            )
+            (records, TurnoverMode::PerMinute, "kis_overseas_minute")
         };
         let out = minute_day(&records, mode).expect("no InvalidOperation in the fixture");
-        let want = &case["result"];
+        let mut want = case["result"].clone();
+        if case["market"] == "US" {
+            // The frozen golden was recorded under the blanket rule (every US row DEGRADED).
+            // Since 2026-10-05 a US row's quality is the turnover check alone
+            // (`stock_data::volume_basis`): HEALTHY exactly when the kernel kept a turnover.
+            // Everything else the golden pins — rows, ticks, turnover, dropped — is unchanged.
+            let mut degraded = 0u64;
+            for row in want["rows"].as_array_mut().unwrap() {
+                let healthy = !row[9].is_null();
+                degraded += u64::from(!healthy);
+                row[11] = Value::from(if healthy { "HEALTHY" } else { "DEGRADED" });
+            }
+            want["degraded"] = Value::from(degraded);
+        }
+        let want = &want;
         assert_eq!(
             minute_rows(case, &out.bars, source),
             want["rows"],
@@ -575,6 +585,94 @@ fn minute_assembly_matches_python() {
             case["name"]
         );
     }
+}
+
+/// The shape of the 2026-10-05 raw probe (`HHDFS76950200`, AAPL NAS 2026-10-02): 15:59 ·
+/// 16:00:00 — the closing cross, an order of magnitude above its neighbours — · 16:01. The 16:00
+/// row is the regular session's last minute and a `HEALTHY` bar; 16:01 is the after-market.
+#[test]
+fn the_closing_cross_minute_is_a_regular_healthy_bar() {
+    use stock_data::calendar::session::local_minute;
+    use stock_data::volume_basis::{MinuteSession, minute_session, standard_close};
+    use stock_domain::market::MarketId;
+
+    let ymd = "20261002";
+    // (label, open, high, low, last, evol, eamt)
+    let page = [
+        (
+            "155900",
+            "257.10",
+            "257.30",
+            "257.00",
+            "257.20",
+            501_129i64,
+            "128895000.00",
+        ),
+        (
+            "160000",
+            "257.20",
+            "257.20",
+            "257.20",
+            "257.20",
+            7_981_514,
+            "2052845400.80",
+        ),
+        (
+            "160100",
+            "257.15",
+            "257.25",
+            "257.10",
+            "257.20",
+            1_313,
+            "337668.00",
+        ),
+    ];
+    let close = standard_close(MarketId::Us, false);
+    let mut sessions = Vec::new();
+    let mut records = Vec::new();
+    for (label, o, h, l, c, volume, eamt) in page {
+        let ts_ns = local_ns(chrono_tz::America::New_York, ymd, label);
+        let local = local_minute(ts_ns, chrono_tz::America::New_York);
+        let session = minute_session(
+            MarketId::Us,
+            u32::from(local.minutes_since_midnight()) * 60,
+            close,
+        );
+        sessions.push(session);
+        if session != Some(MinuteSession::Regular) {
+            continue;
+        }
+        let location = format!("NAS:AAPL {ymd} {label}");
+        records.push(MinuteRecord {
+            location: location.clone(),
+            ts_ns,
+            fetched_at_ns: 1_900_000_000_000_000_000,
+            amount: decimal_of(eamt, "eamt").map(Some),
+            fields: Ok(MinuteFields {
+                prices: [o, h, l, c].map(|p| decimal_of(p, "price").unwrap()),
+                volume,
+            }),
+        });
+    }
+    assert_eq!(
+        sessions,
+        [
+            Some(MinuteSession::Regular),
+            Some(MinuteSession::Regular),
+            Some(MinuteSession::After)
+        ]
+    );
+    let out = minute_day(&records, TurnoverMode::PerMinute).unwrap();
+    assert_eq!(out.bars.len(), 2);
+    assert_eq!(out.degraded, 0);
+    let cross = out.bars[1];
+    assert_eq!(
+        cross.ts_ns,
+        local_ns(chrono_tz::America::New_York, ymd, "160000")
+    );
+    assert_eq!(cross.volume, 7_981_514);
+    assert!(!cross.degraded);
+    assert!(out.dropped.is_empty());
 }
 
 // ── partition scans (`fixtures/bars_scan_parity.json`) ──────────────────
