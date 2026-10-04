@@ -77,6 +77,7 @@ impl FakeIo {
             continuous_since_ns: Some(0),
             sessions: 1,
             undecodable: 0,
+            foreign: 0,
             last_error: None,
         };
     }

@@ -106,6 +106,8 @@ pub struct NoticeStatus {
     pub sessions: u64,
     /// Undecodable data lines so far.
     pub undecodable: u64,
+    /// Notices of another account under the same HTS id, dropped.
+    pub foreign: u64,
     /// The last failure (fixed reason).
     pub last_error: Option<Stamped<String>>,
 }
@@ -406,8 +408,15 @@ async fn run(
     hts_id: Option<SecretString>,
     config: ServiceConfig,
 ) {
-    let notices = hts_id
-        .map(|hts_id| tokio::spawn(notice_loop(shared.clone(), hts_id, config.notice_backoff)));
+    let cano = client.account().cano().clone();
+    let notices = hts_id.map(|hts_id| {
+        tokio::spawn(notice_loop(
+            shared.clone(),
+            hts_id,
+            cano,
+            config.notice_backoff,
+        ))
+    });
     worker(shared, client, config).await;
     if let Some(task) = notices {
         task.abort();
@@ -562,7 +571,25 @@ fn break_continuity(status: &mut NoticeStatus, reason: String, at_ns: i64) {
     });
 }
 
-async fn notice_loop(shared: Arc<Shared>, hts_id: SecretString, backoff: Duration) {
+/// Whether a notice is this service's account's. One HTS id may hold several
+/// paper accounts, and a notice of another is not this account's fill: a
+/// notice whose `ACNT_NO` does not begin with this account's `CANO` is
+/// dropped (and counted). Whether paper sends `ACNT_NO` as the 8-digit `CANO`
+/// or with the product code appended is `[U]`; both begin with the `CANO`. A
+/// notice with no account at all cannot be told apart and is kept.
+fn ours(notice: &ExecutionNotice, cano: &SecretString) -> bool {
+    notice
+        .acnt_no
+        .as_ref()
+        .is_none_or(|account| account.expose().trim().starts_with(cano.expose()))
+}
+
+async fn notice_loop(
+    shared: Arc<Shared>,
+    hts_id: SecretString,
+    cano: SecretString,
+    backoff: Duration,
+) {
     loop {
         if shared.stop.load(Ordering::Acquire) {
             return;
@@ -600,6 +627,9 @@ async fn notice_loop(shared: Arc<Shared>, hts_id: SecretString, backoff: Duratio
                             break_continuity(&mut state.status, reason, at_ns);
                         }
                     }
+                    SessionEvent::Notice(notice) if !ours(&notice, &cano) => {
+                        state.status.foreign += 1;
+                    }
                     SessionEvent::Notice(notice) => {
                         if state.notices.len() >= MAX_BUFFERED_NOTICES {
                             state.notices.pop_front();
@@ -636,5 +666,54 @@ async fn notice_loop(shared: Arc<Shared>, hts_id: SecretString, backoff: Duratio
             });
         }
         tokio::time::sleep(backoff).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ours;
+    use crate::notice::{ExecutionNotice, NoticeKind};
+    use crate::secret::SecretString;
+
+    fn notice(account: Option<&str>) -> ExecutionNotice {
+        ExecutionNotice {
+            cust_id: None,
+            acnt_no: account.and_then(SecretString::new),
+            acnt_name: None,
+            kind: NoticeKind::Fill,
+            order_no: "1".to_string(),
+            orig_order_no: String::new(),
+            side_code: "02".to_string(),
+            receipt_code: String::new(),
+            order_kind: String::new(),
+            order_cond: String::new(),
+            symbol: "005930".to_string(),
+            filled_qty: Some(1),
+            filled_price: None,
+            fill_time: String::new(),
+            refused_code: String::new(),
+            accept_code: String::new(),
+            branch_no: String::new(),
+            order_qty: Some(1),
+            order_price: None,
+            exchange_code: String::new(),
+            cntg_isnm40: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_notice_of_another_account_under_the_same_hts_id_is_not_ours() {
+        let cano = SecretString::new("50123456").expect("cano");
+        assert!(ours(&notice(Some("50123456")), &cano));
+        assert!(
+            ours(&notice(Some("5012345601")), &cano),
+            "CANO + product code"
+        );
+        assert!(!ours(&notice(Some("50999999")), &cano));
+        assert!(!ours(&notice(Some("40123456")), &cano));
+        assert!(
+            ours(&notice(None), &cano),
+            "no account: cannot be told apart"
+        );
     }
 }
