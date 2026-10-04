@@ -18,8 +18,8 @@
 use stock_data::bar::{Bar, to_f64};
 use stock_data::error::KernelError;
 use stock_data::indicators::{
-    AtrValue, avg_volume, bollinger_bands, sma, true_range, wilder_atr, wilder_atr_prefixes,
-    wilder_rsi,
+    AtrValue, avg_volume, bollinger_bands, ema_series, sma, true_range, wilder_atr,
+    wilder_atr_prefixes, wilder_rsi,
 };
 use stock_domain::numeric::{Fixed, Price, RoundMode};
 
@@ -605,4 +605,53 @@ fn wilder_atr_prefixes_match_the_hand_calculation() {
     let stats: Vec<Option<f64>> = prefixes.iter().map(|v| v.map(|a| a.stat())).collect();
     assert_eq!(stats, vec![None, None, Some(5.0), Some(6.0), Some(5.5)]);
     assert!(prefixes.iter().flatten().all(|a| a.price_scale() == 0));
+}
+
+// ── ema_series ──────────────────────────────────────────────────────────────
+
+#[test]
+fn ema_seeds_with_the_first_window_mean_then_smooths() {
+    // window 3: seed = (10 + 11 + 12) / 3 = 11 at bar 2, alpha = 2 / 4 = 0.5;
+    // bar 3 = 11 + 0.5 * (13 - 11) = 12; bar 4 = 12 + 0.5 * (14 - 12) = 13.
+    let closes: Vec<Price> = [10, 11, 12, 13, 14].into_iter().map(p).collect();
+    assert_eq!(
+        ema_series(&closes, 3).expect("well formed"),
+        vec![None, None, Some(11.0), Some(12.0), Some(13.0)]
+    );
+}
+
+#[test]
+fn ema_points_read_only_their_own_prefix() {
+    let closes: Vec<Price> = [100, 97, 104, 101, 99, 108, 103, 110]
+        .into_iter()
+        .map(p)
+        .collect();
+    let full = ema_series(&closes, 4).expect("well formed");
+    for end in 1..=closes.len() {
+        assert_eq!(
+            ema_series(&closes[..end], 4).expect("well formed"),
+            full[..end]
+        );
+    }
+}
+
+#[test]
+fn ema_is_all_none_on_warmup_and_refuses_bad_input() {
+    let closes: Vec<Price> = [10, 11].into_iter().map(p).collect();
+    assert_eq!(
+        ema_series(&closes, 3).expect("well formed"),
+        vec![None, None]
+    );
+    assert_eq!(
+        ema_series(&[], 3).expect("well formed"),
+        Vec::<Option<f64>>::new()
+    );
+    assert!(matches!(
+        ema_series(&closes, 0),
+        Err(KernelError::InvalidWindow)
+    ));
+    assert!(matches!(
+        ema_series(&[p(100), p2(10_100)], 2),
+        Err(KernelError::MixedScale { .. })
+    ));
 }

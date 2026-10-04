@@ -36,6 +36,42 @@ fn prices(v: &[Swing]) -> Vec<f64> {
     v.iter().map(|s| s.price).collect()
 }
 
+// ── geometry (chart display; the verdicts never read it) ────────────────────
+
+/// A detector's line in the bar index of the slice it was handed:
+/// `price(i) = y0 + slope * (i - x0)`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TrendLine {
+    pub x0: usize,
+    pub y0: f64,
+    pub slope: f64,
+}
+
+impl TrendLine {
+    /// The line's price at bar `i`.
+    pub fn at(&self, i: usize) -> f64 {
+        self.y0 + self.slope * (i as f64 - self.x0 as f64)
+    }
+}
+
+/// Where a detector drew its two lines over the bars it was handed: the
+/// first swing either line rests on (`start`), the bar it judged
+/// (`as_of = bars.len() - 1`), and the swings each line was fitted through.
+/// Indices are into the detector's input slice.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PatternGeometry {
+    pub start: usize,
+    pub as_of: usize,
+    pub upper: TrendLine,
+    pub lower: TrendLine,
+    pub upper_touches: Vec<(usize, f64)>,
+    pub lower_touches: Vec<(usize, f64)>,
+}
+
+fn touches(v: &[Swing], offset: usize) -> Vec<(usize, f64)> {
+    v.iter().map(|s| (s.idx + offset, s.price)).collect()
+}
+
 // ── ascending triangle ──────────────────────────────────────────────────────
 
 /// What the ascending-triangle adapter reads.
@@ -52,6 +88,13 @@ pub struct AscendingTriangle {
 
 /// `detect_ascending_triangle`.
 pub fn detect_ascending_triangle(bars: &[Ohlcv]) -> Option<AscendingTriangle> {
+    ascending_triangle(bars).map(|(v, _)| v)
+}
+
+/// [`detect_ascending_triangle`] with its lines: the flat top at the mean of
+/// the last four swing highs, the support through the last swing low at the
+/// fitted slope of the last four swing lows.
+pub fn ascending_triangle(bars: &[Ohlcv]) -> Option<(AscendingTriangle, PatternGeometry)> {
     const MIN_BARS: usize = 151;
     const BASE_WINDOW: usize = 130;
     const MIN_LEG_BARS: usize = 3;
@@ -153,15 +196,35 @@ pub fn detect_ascending_triangle(bars: &[Ohlcv]) -> Option<AscendingTriangle> {
     if support >= resistance {
         reasons.push("support_above_resistance");
     }
-    Some(AscendingTriangle {
-        is_ascending_triangle: reasons.is_empty(),
-        breakout,
-        near_resistance,
-        resistance,
-        support,
-        early_range_pct,
-        reasons,
-    })
+    let offset = bars.len() - n;
+    let geometry = PatternGeometry {
+        start: offset + top[0].idx.min(low[0].idx),
+        as_of: bars.len() - 1,
+        upper: TrendLine {
+            x0: offset,
+            y0: resistance,
+            slope: 0.0,
+        },
+        lower: TrendLine {
+            x0: offset + last_low.idx,
+            y0: last_low.price,
+            slope: support_slope_raw,
+        },
+        upper_touches: touches(top, offset),
+        lower_touches: touches(low, offset),
+    };
+    Some((
+        AscendingTriangle {
+            is_ascending_triangle: reasons.is_empty(),
+            breakout,
+            near_resistance,
+            resistance,
+            support,
+            early_range_pct,
+            reasons,
+        },
+        geometry,
+    ))
 }
 
 // ── descending triangle ─────────────────────────────────────────────────────
@@ -180,6 +243,13 @@ pub struct DescendingTriangle {
 /// `detect_descending_triangle` — its swings are read over the **whole**
 /// series minus the latest bar, then re-indexed into the base window.
 pub fn detect_descending_triangle(bars: &[Ohlcv]) -> Option<DescendingTriangle> {
+    descending_triangle(bars).map(|(v, _)| v)
+}
+
+/// [`detect_descending_triangle`] with its lines: the flat floor at the mean
+/// of the last four swing lows, the top through the last swing high at the
+/// fitted slope of the last four swing highs.
+pub fn descending_triangle(bars: &[Ohlcv]) -> Option<(DescendingTriangle, PatternGeometry)> {
     const MIN_BARS: usize = 151;
     const BASE_WINDOW: usize = 130;
     if bars.len() < MIN_BARS || !finite_valid(bars) {
@@ -283,20 +353,41 @@ pub fn detect_descending_triangle(bars: &[Ohlcv]) -> Option<DescendingTriangle> 
     if resistance <= support {
         reasons.push("resistance_below_support");
     }
-    Some(DescendingTriangle {
-        is_descending_triangle: reasons.is_empty(),
-        breakdown,
-        near_support,
-        support,
-        resistance,
-        reasons,
-    })
+    let geometry = PatternGeometry {
+        start: base_start + top[0].idx.min(low[0].idx),
+        as_of: bars.len() - 1,
+        upper: TrendLine {
+            x0: base_start + last_high.idx,
+            y0: last_high.price,
+            slope: top_slope_raw,
+        },
+        lower: TrendLine {
+            x0: base_start,
+            y0: support,
+            slope: 0.0,
+        },
+        upper_touches: touches(top, base_start),
+        lower_touches: touches(low, base_start),
+    };
+    Some((
+        DescendingTriangle {
+            is_descending_triangle: reasons.is_empty(),
+            breakdown,
+            near_support,
+            support,
+            resistance,
+            reasons,
+        },
+        geometry,
+    ))
 }
 
 // ── two fitted lines (symmetrical triangle · falling wedge · price channel) ──
 
 /// The two lines fitted through a base's swing highs and swing lows.
 struct Lines {
+    /// Index of the base window's first bar in the detector's input.
+    offset: usize,
     n: usize,
     close: f64,
     highs: Vec<Swing>,
@@ -311,6 +402,21 @@ struct Lines {
 }
 
 impl Lines {
+    fn geometry(&self) -> PatternGeometry {
+        let line = |(slope, y0): (f64, f64)| TrendLine {
+            x0: self.offset,
+            y0,
+            slope,
+        };
+        PatternGeometry {
+            start: self.offset + self.start_idx,
+            as_of: self.offset + self.n - 1,
+            upper: line(self.upper),
+            lower: line(self.lower),
+            upper_touches: touches(&self.highs, self.offset),
+            lower_touches: touches(&self.lows, self.offset),
+        }
+    }
     fn upper_at(&self, x: f64) -> f64 {
         self.upper.0 * x + self.upper.1
     }
@@ -345,6 +451,7 @@ fn fit_lines(bars: &[Ohlcv], base_window: usize) -> Option<Lines> {
     let last = (n - 1) as f64;
     let start_idx = hs[0].idx.min(ls[0].idx);
     let mut lines = Lines {
+        offset: bars.len() - n,
         n,
         close: base[n - 1].close,
         highs: hs,
@@ -399,6 +506,11 @@ pub struct SymmetricalTriangle {
 
 /// `detect_symmetrical_triangle`.
 pub fn detect_symmetrical_triangle(bars: &[Ohlcv]) -> Option<SymmetricalTriangle> {
+    symmetrical_triangle(bars).map(|(v, _)| v)
+}
+
+/// [`detect_symmetrical_triangle`] with its two fitted lines.
+pub fn symmetrical_triangle(bars: &[Ohlcv]) -> Option<(SymmetricalTriangle, PatternGeometry)> {
     let l = fit_lines(bars, 90)?;
     let width_contraction = (l.start_width - l.end_width) / l.start_width;
     let lower_highs = strictly_descending(&prices(&l.highs));
@@ -426,14 +538,17 @@ pub fn detect_symmetrical_triangle(bars: &[Ohlcv]) -> Option<SymmetricalTriangle
     } else {
         None
     };
-    Some(SymmetricalTriangle {
-        is_symmetrical_triangle: reasons.is_empty(),
-        breakout_direction,
-        upper_line_now: l.upper_now,
-        lower_line_now: l.lower_now,
-        start_width: l.start_width,
-        reasons,
-    })
+    Some((
+        SymmetricalTriangle {
+            is_symmetrical_triangle: reasons.is_empty(),
+            breakout_direction,
+            upper_line_now: l.upper_now,
+            lower_line_now: l.lower_now,
+            start_width: l.start_width,
+            reasons,
+        },
+        l.geometry(),
+    ))
 }
 
 /// What the falling-wedge adapter reads.
@@ -448,6 +563,11 @@ pub struct FallingWedge {
 
 /// `detect_falling_wedge`.
 pub fn detect_falling_wedge(bars: &[Ohlcv]) -> Option<FallingWedge> {
+    falling_wedge(bars).map(|(v, _)| v)
+}
+
+/// [`detect_falling_wedge`] with its two fitted lines.
+pub fn falling_wedge(bars: &[Ohlcv]) -> Option<(FallingWedge, PatternGeometry)> {
     let l = fit_lines(bars, 90)?;
     let width_contraction = (l.start_width - l.end_width) / l.start_width;
     let lower_highs = strictly_descending(&prices(&l.highs));
@@ -473,13 +593,16 @@ pub fn detect_falling_wedge(bars: &[Ohlcv]) -> Option<FallingWedge> {
     }
     let broken_out = l.close > l.upper_now * (1.0 + 0.005);
     let near_breakout = !broken_out && l.close >= l.upper_now * (1.0 - 0.03);
-    Some(FallingWedge {
-        is_falling_wedge: reasons.is_empty(),
-        near_breakout,
-        upper_line_now: l.upper_now,
-        lower_line_now: l.lower_now,
-        reasons,
-    })
+    Some((
+        FallingWedge {
+            is_falling_wedge: reasons.is_empty(),
+            near_breakout,
+            upper_line_now: l.upper_now,
+            lower_line_now: l.lower_now,
+            reasons,
+        },
+        l.geometry(),
+    ))
 }
 
 /// `ChannelType`.
@@ -523,6 +646,11 @@ pub struct PriceChannel {
 
 /// `detect_price_channel`.
 pub fn detect_price_channel(bars: &[Ohlcv]) -> Option<PriceChannel> {
+    price_channel(bars).map(|(v, _)| v)
+}
+
+/// [`detect_price_channel`] with its two fitted lines.
+pub fn price_channel(bars: &[Ohlcv]) -> Option<(PriceChannel, PatternGeometry)> {
     let base = tail(bars, 90);
     let l = fit_lines(bars, 90)?;
     let width_pct = l.end_width / l.lower_now;
@@ -581,12 +709,14 @@ pub fn detect_price_channel(bars: &[Ohlcv]) -> Option<PriceChannel> {
     if width_pct < 0.02 {
         reasons.push("channel_too_narrow");
     }
-    let _ = l.start_idx;
-    Some(PriceChannel {
-        is_price_channel: reasons.is_empty(),
-        channel_type: upper_type,
-        upper_line_now: l.upper_now,
-        lower_line_now: l.lower_now,
-        reasons,
-    })
+    Some((
+        PriceChannel {
+            is_price_channel: reasons.is_empty(),
+            channel_type: upper_type,
+            upper_line_now: l.upper_now,
+            lower_line_now: l.lower_now,
+            reasons,
+        },
+        l.geometry(),
+    ))
 }

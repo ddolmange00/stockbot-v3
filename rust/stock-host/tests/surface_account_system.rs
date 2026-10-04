@@ -473,6 +473,23 @@ fn to_store(repo: &Temp) {
     let report =
         stock_broker_view::migrate::migrate(repo.path(), &repo.path().join(STORE_REL)).unwrap();
     assert!(report.equal, "{report:?}");
+    stamp_history_read(repo, 0);
+}
+
+/// Stamps the store's last whole order-history read at the snapshot's write
+/// time plus `offset_us` — the service reads the history right after it
+/// commits the snapshot; a migration alone records no read.
+fn stamp_history_read(repo: &Temp, offset_us: i64) {
+    let path = repo.path().join(STORE_REL);
+    let Some(mut reader) = stock_broker_view::store::Reader::open(&path).unwrap() else {
+        return;
+    };
+    let Some((_, snapshot_at)) = reader.read().unwrap().snapshot else {
+        return;
+    };
+    drop(reader);
+    let mut store = stock_broker_view::store::Store::open(&path).unwrap();
+    store.upsert_orders(&[], snapshot_at + offset_us).unwrap();
 }
 
 fn account_at(repo: &Temp, now: &str) -> ModelOutput {
@@ -745,7 +762,11 @@ fn a_stale_or_absent_snapshot_says_so() {
     assert_eq!(output.data["fills"], json!([]));
     assert_eq!(output.data["fills_blank_reason"], Value::Null);
     assert_eq!(output.files[0].status.code(), "MISSING");
-    assert_eq!(output.files[1].status.code(), "OK");
+    assert_eq!(
+        output.files[1].status.code(),
+        "STALE",
+        "no order-history read recorded yet"
+    );
 }
 
 /// The Toss account reader's health row (`stockctl health`, `/api/v1/stack/health`):
@@ -782,6 +803,54 @@ fn the_account_reader_row_is_green_only_after_a_committed_sync() {
         assert!(row.detail.contains(&format!("broker={broker_state}")));
     }
     assert!(!Child::BrokerView.owns_execution_state());
+}
+
+/// Realized sums need the order history current: an unchanged order row keeps
+/// its old write time, so only the service's read stamp says the history was
+/// read after the snapshot. A stale sync, a failed latest read or no recorded
+/// read blanks the sums with the reason; the fills stay listed.
+#[test]
+fn realized_sums_need_a_current_order_history() {
+    let repo = toss_repo();
+    let output = account_at(&repo, NOW_A);
+    assert!(output.data["markets"]["KR"]["realized"]["periods"].is_object());
+
+    // The sync went stale: the history after it is unknown.
+    let output = account_at(&repo, NOW_B);
+    let kr = &output.data["markets"]["KR"]["realized"];
+    assert_eq!(kr["periods"], Value::Null);
+    assert!(
+        kr["blank_reason"].as_str().unwrap().contains("STALE"),
+        "{kr}"
+    );
+    assert_eq!(output.data["fills_total_count"], 9, "the fills stay listed");
+    assert_eq!(output.files[1].status.code(), "STALE");
+
+    // The latest cycle's history read failed: the stamp predates the snapshot.
+    stamp_history_read(&repo, -1);
+    let output = account_at(&repo, NOW_A);
+    let us = &output.data["markets"]["US"]["realized"];
+    assert_eq!(us["periods"], Value::Null);
+    assert!(
+        us["blank_reason"].as_str().unwrap().contains("실패"),
+        "{us}"
+    );
+
+    // A store only migrated records no read at all.
+    let migrated = Temp::new("toss-no-read");
+    let report =
+        stock_broker_view::migrate::migrate(repo.path(), &migrated.path().join(STORE_REL)).unwrap();
+    assert!(report.equal, "{report:?}");
+    let output = account_at(&migrated, NOW_A);
+    let kr = &output.data["markets"]["KR"]["realized"];
+    assert_eq!(kr["periods"], Value::Null);
+    assert!(
+        kr["blank_reason"]
+            .as_str()
+            .unwrap()
+            .contains("기록되지 않음"),
+        "{kr}"
+    );
 }
 
 /// The page follows the store: a commit by the writer is read on the next

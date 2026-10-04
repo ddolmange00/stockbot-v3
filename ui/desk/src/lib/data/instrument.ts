@@ -15,6 +15,7 @@ import { parseEventRow, parseInvestorFlowRow, type EventRow, type InvestorFlowRo
 import { parseMark, parseWeek52, type MarkBlock, type Week52 } from './valuation';
 import { parseEdgeStats, type EdgeStats } from './edge';
 import { parseMarketStructure, type MarketStructure } from './structure';
+import { parseChartPatterns, type ChartPatterns } from './patterns';
 import { parseZoneList, type ZoneList } from './zones';
 import {
   blankReasonRequired,
@@ -726,6 +727,8 @@ export interface ChartOverlays {
   rules: JsonObject | null;
   input_basis: JsonObject | null;
   ma: { window: number; values: (number | null)[]; last: number | null; close_vs_pct: number | null }[];
+  /** 지수 이동평균(창 8·14·21·55) — `ma` 와 같은 모양. 옛 서버면 빈 목록. */
+  ema: { window: number; values: (number | null)[]; last: number | null; close_vs_pct: number | null }[];
   bollinger: { window: number; num_std: number; lower: (number | null)[]; mid: (number | null)[]; upper: (number | null)[] } | null;
   change_pct: (number | null)[];
   volume_profile: {
@@ -758,6 +761,8 @@ export interface ChartOverlays {
   zones: ZoneList | null;
   /** 시장구조 증거(DAT-25, 관측 전용) — 옛 서버면 null. */
   structure: MarketStructure | null;
+  /** 차트 패턴(일봉 스캔 검출기의 두 선, 관측 전용) — 옛 서버면 null. */
+  patterns: ChartPatterns | null;
   /** 조건부 빈도(MEA-16, 관측 전용, 일봉) — 옛 서버면 null. */
   edge_stats: EdgeStats | null;
   blank_reason: string | null;
@@ -773,22 +778,25 @@ function parseOverlays(value: unknown, path: string, bars: number): ChartOverlay
   if (value === null) return null;
   const o = obj(value, path);
   const sub = <T>(key: string, parse: (x: Obj, p: string) => T): T | null => nullableObj(opt(o, key), `${path}.${key}`, parse);
+  /** 이동평균 목록(`ma` 단순 · `ema` 지수) — 창마다 값(봉과 같은 길이)·마지막 값·종가 대비 %. 키가 없으면(옛 서버) 빈 목록. */
+  const averages = (key: 'ma' | 'ema') =>
+    opt(o, key) === null
+      ? []
+      : list(opt(o, key), `${path}.${key}`, (v, p) => {
+          const m = obj(v, p);
+          return {
+            window: num(has(m, 'window', p), `${p}.window`),
+            values: numList(has(m, 'values', p), `${p}.values`, bars),
+            last: numOrNull(opt(m, 'last'), `${p}.last`),
+            close_vs_pct: numOrNull(opt(m, 'close_vs_pct'), `${p}.close_vs_pct`),
+          };
+        });
   return {
     rule_version: strOrNull(opt(o, 'rule_version'), `${path}.rule_version`),
     rules: json(opt(o, 'rules'), `${path}.rules`),
     input_basis: json(opt(o, 'input_basis'), `${path}.input_basis`),
-    ma:
-      opt(o, 'ma') === null
-        ? []
-        : list(opt(o, 'ma'), `${path}.ma`, (v, p) => {
-            const m = obj(v, p);
-            return {
-              window: num(has(m, 'window', p), `${p}.window`),
-              values: numList(has(m, 'values', p), `${p}.values`, bars),
-              last: numOrNull(opt(m, 'last'), `${p}.last`),
-              close_vs_pct: numOrNull(opt(m, 'close_vs_pct'), `${p}.close_vs_pct`),
-            };
-          }),
+    ma: averages('ma'),
+    ema: averages('ema'),
     bollinger: sub('bollinger', (b, p) => ({
       window: num(has(b, 'window', p), `${p}.window`),
       num_std: num(has(b, 'num_std', p), `${p}.num_std`),
@@ -846,6 +854,7 @@ function parseOverlays(value: unknown, path: string, bars: number): ChartOverlay
     })),
     zones: parseZoneList(opt(o, 'zones'), `${path}.zones`),
     structure: parseMarketStructure(opt(o, 'structure'), `${path}.structure`),
+    patterns: parseChartPatterns(opt(o, 'patterns'), `${path}.patterns`),
     edge_stats: parseEdgeStats(opt(o, 'edge_stats'), `${path}.edge_stats`),
     blank_reason: strOrNull(opt(o, 'blank_reason'), `${path}.blank_reason`),
   };

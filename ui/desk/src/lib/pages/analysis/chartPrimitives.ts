@@ -2,6 +2,7 @@
  * Lightweight Charts 위에 그리는 두 부품(시리즈 primitive) — 값은 만들지 않고 받은 것을 그 자리에 칠할 뿐이다.
  * - SessionBands: 장외 세션(프리·애프터·주간거래) 봉 구간의 배경 음영 + 구간 머리 글자.
  * - VolumeProfile: 서버 매물대(가격대별 거래량 비율)를 가격 축 옆에 가로 막대로.
+ * - PatternLines: 서버 차트 패턴의 두 선 — 시작→형성 실선 + 사이 음영, 형성→끝 점선 연장, 끝에 이름표.
  */
 import type {
   IChartApi,
@@ -259,6 +260,95 @@ export class VolumeProfile extends Primitive {
         ctx.globalAlpha = i === this.poc ? 0.34 : 0.18;
         ctx.fillRect(mediaSize.width - w, top + 0.5, w, Math.max(1, bottom - top - 1));
       });
+      ctx.restore();
+    });
+  }
+}
+
+/** 그릴 패턴 — 두 선의 [시작, 형성, 끝](봉 번호·선 값), 색, 이름표. */
+export interface PatternPaint {
+  upper: readonly { index: number; level: number }[];
+  lower: readonly { index: number; level: number }[];
+  fill: string;
+  edge: string;
+  label: string;
+  ink: string;
+}
+
+export class PatternLines extends Primitive {
+  private items: PatternPaint[] = [];
+  private font = '10px monospace';
+  private labels = true;
+
+  constructor() {
+    super('bottom');
+  }
+
+  set(items: PatternPaint[], font: string, labels: boolean): void {
+    this.items = items;
+    this.font = font;
+    this.labels = labels;
+    this.update();
+  }
+
+  protected paint(target: Target): void {
+    const chart = this.chart;
+    const series = this.series;
+    if (!chart || !series || this.items.length === 0) return;
+    const ts = chart.timeScale();
+    target.useMediaCoordinateSpace(({ context: ctx, mediaSize }) => {
+      ctx.save();
+      ctx.font = this.font;
+      const names: { y: number; x: number; text: string; ink: string }[] = [];
+      for (const p of this.items) {
+        const xy = (pt: { index: number; level: number }) => {
+          const x = ts.logicalToCoordinate(pt.index as never);
+          const y = series.priceToCoordinate(pt.level);
+          return x === null || y === null ? null : { x, y };
+        };
+        const up = p.upper.map(xy);
+        const lo = p.lower.map(xy);
+        if (up.some((v) => v === null) || lo.some((v) => v === null)) continue;
+        const [u0, u1, u2] = up as { x: number; y: number }[];
+        const [l0, l1, l2] = lo as { x: number; y: number }[];
+        if (Math.max(u2.x, l2.x) < 0 || Math.min(u0.x, l0.x) > mediaSize.width) continue;
+        // 형성 구간 — 두 선 사이 음영 + 실선.
+        ctx.fillStyle = p.fill;
+        ctx.beginPath();
+        ctx.moveTo(u0.x, u0.y);
+        ctx.lineTo(u1.x, u1.y);
+        ctx.lineTo(l1.x, l1.y);
+        ctx.lineTo(l0.x, l0.y);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = p.edge;
+        ctx.lineWidth = 1;
+        ctx.setLineDash([]);
+        ctx.beginPath();
+        ctx.moveTo(u0.x, u0.y);
+        ctx.lineTo(u1.x, u1.y);
+        ctx.moveTo(l0.x, l0.y);
+        ctx.lineTo(l1.x, l1.y);
+        ctx.stroke();
+        // 형성 뒤 — 고정한 선의 연장(점선), 이탈·소멸·마지막 봉까지.
+        if (u2.x > u1.x) {
+          ctx.setLineDash([3, 3]);
+          ctx.beginPath();
+          ctx.moveTo(u1.x, u1.y);
+          ctx.lineTo(u2.x, u2.y);
+          ctx.moveTo(l1.x, l1.y);
+          ctx.lineTo(l2.x, l2.y);
+          ctx.stroke();
+        }
+        if (this.labels && p.label) names.push({ y: Math.min(u2.y, l2.y) - 8, x: u2.x, text: p.label, ink: p.ink });
+      }
+      ctx.setLineDash([]);
+      ctx.textBaseline = 'middle';
+      ctx.textAlign = 'right';
+      for (const n of stackLabels(names, 12, mediaSize.height)) {
+        ctx.fillStyle = n.ink;
+        ctx.fillText(n.text, Math.min(n.x, mediaSize.width - 4), n.y);
+      }
       ctx.restore();
     });
   }

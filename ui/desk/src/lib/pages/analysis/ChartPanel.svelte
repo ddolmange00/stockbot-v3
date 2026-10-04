@@ -21,8 +21,9 @@
   import ErrorState from '../../widgets/state/ErrorState.svelte';
   import LoadingNote from '../../widgets/state/LoadingNote.svelte';
   import Skeleton from '../../widgets/state/Skeleton.svelte';
-  import CandleChart, { MA_COLORS, type Level, type Mark, type OverlayShow, type PlanBox } from './CandleChart.svelte';
+  import CandleChart, { EMA_COLORS, MA_COLORS, type Level, type Mark, type OverlayShow, type PlanBox } from './CandleChart.svelte';
   import { overlayPrefs, toggleOverlay } from './overlayPrefs.svelte';
+  import { patternLegend } from './patterns';
   import SourceNote from './SourceNote.svelte';
   import { kstShort, priceText } from './view';
 
@@ -122,6 +123,7 @@
 
   const TOGGLES: { key: keyof OverlayShow; label: string }[] = [
     { key: 'ma', label: '이동평균' },
+    { key: 'ema', label: '지수 이동평균' },
     { key: 'bollinger', label: '볼린저' },
     { key: 'profile', label: '매물대' },
     { key: 'zones', label: '지지·저항 존' },
@@ -130,6 +132,7 @@
     { key: 'structure', label: '구조 표식' },
     { key: 'orderBlocks', label: '오더블록' },
     { key: 'fvg', label: 'FVG' },
+    { key: 'patterns', label: '차트 패턴' },
   ];
 
   function unavailable(key: keyof OverlayShow): string | null {
@@ -137,6 +140,14 @@
     switch (key) {
       case 'ma':
         return ov.ma.length ? null : (ov.blank_reason ?? '이동평균 값 없음');
+      case 'ema':
+        return ov.ema.length ? null : (ov.blank_reason ?? '이 응답에 지수 이동평균 없음(옛 서버)');
+      case 'patterns': {
+        const p = ov.patterns;
+        if (!p) return '이 응답에 차트 패턴 없음(옛 서버)';
+        if (!p.items) return p.blank_reason ?? '차트 패턴 값 없음';
+        return p.items.length ? null : `최근 ${p.lookback ?? '—'}봉 안에 형성된 패턴 없음`;
+      }
       case 'bollinger':
         return ov.bollinger ? null : (ov.blank_reason ?? '볼린저 값 없음');
       case 'profile':
@@ -165,6 +176,8 @@
 
   const show = $derived<OverlayShow>({
     ma: overlayPrefs.ma && !unavailable('ma'),
+    ema: overlayPrefs.ema && !unavailable('ema'),
+    patterns: overlayPrefs.patterns && !unavailable('patterns'),
     bollinger: overlayPrefs.bollinger && !unavailable('bollinger'),
     profile: overlayPrefs.profile && !unavailable('profile'),
     swings: overlayPrefs.swings && !unavailable('swings'),
@@ -197,6 +210,9 @@
             : null,
           ov?.structure?.rule_version && (show.structure || show.orderBlocks || show.fvg)
             ? `구조 규칙 ${ov.structure.rule_version} · 관측 전용(매매 판단 입력 아님)${ov.structure.higher_tf ? ` · 완료 ${ov.structure.higher_tf === 'W1' ? '주봉' : ov.structure.higher_tf} FVG 포함` : ''}`
+            : null,
+          ov?.patterns?.rule_version && show.patterns
+            ? `패턴 규칙 ${ov.patterns.rule_version} · 일봉 스캔 검출기, 최근 ${ov.patterns.lookback ?? '—'}봉 · 관측 전용(매매 판단 입력 아님)`
             : null,
           typeof ov?.input_basis?.completed_count === 'number'
             ? `지표 계산: 완료봉 ${ov.input_basis.completed_count}개 · 진행/미완료봉 제외 ${Array.isArray(ov.input_basis.excluded) ? ov.input_basis.excluded.length : '—'}개`
@@ -291,12 +307,18 @@
         {#if show.ma && ov}
           {#each ov.ma as m (m.window)}<span class="lg"><i style:background={MA_COLORS[m.window] ?? 'var(--ink2)'}></i>{m.window}{MA_UNIT[data.tf] ?? '봉'}</span>{/each}
         {/if}
+        {#if show.ema && ov}
+          {#each ov.ema as m (m.window)}<span class="lg"><i style:background={EMA_COLORS[m.window] ?? 'var(--ink2)'}></i>EMA {m.window}{MA_UNIT[data.tf] ?? '봉'}</span>{/each}
+        {/if}
         {#if show.bollinger}<span class="lg"><i class="dash"></i>볼린저 20·2σ</span>{/if}
         {#if show.profile && ov?.volume_profile}<span class="lg"><i class="box"></i>매물대 최근 {ov.volume_profile.bars_used}봉</span>{/if}
         {#if show.zones && ov?.zones}<span class="lg"><i class="zsup"></i>지지 존 <i class="zres"></i>저항 존 · 진할수록 근거 많음 · 점선 = 이탈·역할 전환</span>{/if}
         {#if show.swings}<span class="lg"><i class="sup"></i>지지 <i class="res"></i>저항 · ▲▼ 확정 스윙</span>{/if}
         {#if show.structure}<span class="lg">▲▼ BOS·CHoCH(큰 글자 = 스윙, 작은 글자 = 내부) · 스윕 · 추세선 돌파 · 점선 EQH/EQL</span>{/if}
         {#if show.orderBlocks || show.fvg}<span class="lg"><i class="box"></i>{[show.orderBlocks ? '오더블록 실선' : null, show.fvg ? 'FVG 점선' : null].filter(Boolean).join(' · ')} · ↑ 상승 ↓ 하락</span>{/if}
+        {#if show.patterns && ov?.patterns?.items}
+          {#each ov.patterns.items as p (p.code)}<span class="lg"><i class="box"></i>{patternLegend(p)}</span>{/each}
+        {/if}
         {#if marks.length}<span class="lg">▼ 공시 접수일</span>{/if}
         {#if hasExtended}<span class="lg"><i class="ext"></i>장외 세션(프리·애프터·주간거래 — 수집기 캐시, 러너 판단 제외)</span>{/if}
         {#if view?.formingLast}<span class="lg"><i class="forming"></i>형성 중인 봉</span>{/if}

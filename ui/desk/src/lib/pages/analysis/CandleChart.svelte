@@ -41,10 +41,16 @@
     orderBlocks?: boolean;
     /** 살아 있는 FVG 상자(서버 `overlays.structure.fair_value_gaps`). */
     fvg?: boolean;
+    /** 지수 이동평균(서버 `overlays.ema`). */
+    ema?: boolean;
+    /** 차트 패턴 두 선·이탈 표식(서버 `overlays.patterns`, 관측 전용). */
+    patterns?: boolean;
   }
 
   /** 이동평균 창별 선 색(범례와 같은 값). */
   export const MA_COLORS: Readonly<Record<number, string>> = { 5: '#b69cff', 20: '#e2c66d', 60: '#2ad4c4', 120: '#d98be0' };
+  /** 지수 이동평균 창별 선 색(범례와 같은 값) — 상승·하락 색(빨강·파랑)과 겹치지 않게. */
+  export const EMA_COLORS: Readonly<Record<number, string>> = { 8: '#e8e6e1', 14: '#c9b27a', 21: '#8fb8a8', 55: '#9b8fc9' };
 </script>
 
 <script lang="ts">
@@ -54,6 +60,7 @@
    * 겹침(이동평균 · 볼린저 · 매물대 · 지지·저항 존 상자 · 옛 스윙 지지/저항 선 · 52주 고저)은 서버 `overlays` 값만 그린다 — 화면이 지표·존을 계산하지 않는다.
    * 존 상자 = 생성 봉부터 현재(이탈이면 이탈 봉)까지, 진하기 = 서버 강도, 위에 올리면 근거(출처·접촉·생성·확정·마지막 반응).
    * 시장구조(관측 전용, 기본 꺼짐) = BOS/CHoCH·스윕·추세선 돌파 표식, 오더블록·FVG·동일 고저 무채색 상자 — 서버 `overlays.structure` 그대로.
+   * 차트 패턴(관측 전용) = 일봉 스캔 검출기가 형성 봉에서 그은 두 선(음영 + 점선 연장)과 종가 이탈 표식 — 서버 `overlays.patterns` 그대로.
    * 장외 세션(프리·애프터·주간거래) 봉 구간은 배경을 칠한다(서버 `sessions` 값). 마지막 봉이 형성 중이면 속을 비운다.
    * 실시간: 같은 종목·시간틀(`resetKey`)에서 마지막 봉만 바뀌거나 한 봉이 붙으면 `series.update` 로 그 봉만 고친다(보던 확대 범위 유지).
    * 상호작용(interactive) — 휠·드래그·핀치·두 번 누르기(처음 범위)는 라이브러리, 봉 위 = 판독줄·툴팁, 기간 단추 = 보이는 봉 수.
@@ -85,7 +92,8 @@
   import type { Bar, ChartOverlays } from '../../data/instrument';
   import { SESSION_LABEL, type Session } from '../../data/live';
   import { PERIOD_LABEL, clampWindow, decimals, periodSpan, periodsFor, type Period } from './chart';
-  import { SessionBands, VolumeProfile, ZoneBoxes, extendedRuns } from './chartPrimitives';
+  import { PatternLines, SessionBands, VolumeProfile, ZoneBoxes, extendedRuns } from './chartPrimitives';
+  import { patternDraws, patternMarks } from './patterns';
   import { structureAt, structureBoxes, structureLines, structureMarks, zoneEvidenceLines, type StructureBox } from './structure';
   import { priceText } from './view';
   import { zoneAt, zoneDraws, zoneLines, type ZoneDraw } from './zones';
@@ -143,6 +151,7 @@
   let candles: ISeriesApi<'Candlestick'> | null = null;
   let volume: ISeriesApi<'Histogram'> | null = null;
   let maSeries = new Map<number, ISeriesApi<'Line'>>();
+  let emaSeries = new Map<number, ISeriesApi<'Line'>>();
   let bbSeries: ISeriesApi<'Line'>[] = [];
   let priceLines: IPriceLine[] = [];
   let markers: ISeriesMarkersPluginApi<Time> | null = null;
@@ -153,6 +162,8 @@
   /** 지금 계획의 자리 상자 — 무채색 점선(기다리는 자리 = 강조 글자색, 손절 근거 = 경고색). */
   const planLayer = new ZoneBoxes();
   const profile = new VolumeProfile();
+  /** 차트 패턴 두 선 — 무채색(관측 전용). */
+  const patternLayer = new PatternLines();
   let palette: ReturnType<typeof colors> | null = null;
   /** 지금 그린 존 상자(호버 판정용). */
   let zoneList: ZoneDraw[] = [];
@@ -356,6 +367,22 @@
       }
       s.setData(lineData(m.values, t));
     }
+    // 지수 이동평균 — 단순 이동평균과 같은 방식, 창마다 한 선.
+    const wantEma = show.ema && overlays ? overlays.ema : [];
+    for (const [w, s] of emaSeries) {
+      if (!wantEma.some((m) => m.window === w)) {
+        chart.removeSeries(s);
+        emaSeries.delete(w);
+      }
+    }
+    for (const m of wantEma) {
+      let s = emaSeries.get(m.window);
+      if (!s) {
+        s = chart.addSeries(LineSeries, { color: EMA_COLORS[m.window] ?? c.ink2, lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
+        emaSeries.set(m.window, s);
+      }
+      s.setData(lineData(m.values, t));
+    }
     // 볼린저 — 위·아래 점선, 가운데 가는 선.
     for (const s of bbSeries) chart.removeSeries(s);
     bbSeries = [];
@@ -413,6 +440,23 @@
         label: b.label,
         ink: alpha(c.ink2, 0.8),
       })),
+      `10px ${c.mono}`,
+      interactive,
+    );
+    // 차트 패턴 — 형성 구간 음영·실선, 형성 뒤 점선 연장(이탈 = 진하게, 소멸 = 흐리게).
+    patternLayer.set(
+      (show.patterns && overlays ? patternDraws(overlays.patterns, bars) : []).map((d) => {
+        const strong = d.pattern.state === 'BROKEN_UP' || d.pattern.state === 'BROKEN_DOWN';
+        const faint = d.pattern.state === 'EXPIRED';
+        return {
+          upper: d.upper,
+          lower: d.lower,
+          fill: alpha(c.ink2, faint ? 0.03 : 0.07),
+          edge: alpha(c.ink2, faint ? 0.35 : strong ? 0.85 : 0.6),
+          label: d.label,
+          ink: alpha(c.ink2, faint ? 0.55 : 0.9),
+        };
+      }),
       `10px ${c.mono}`,
       interactive,
     );
@@ -501,6 +545,19 @@
           shape: m.above ? 'arrowDown' : 'arrowUp',
           color: m.strong ? c.ink : c.ink3,
           size: m.strong ? 0.8 : 0.5,
+          text: m.text,
+        });
+      }
+    }
+    // 차트 패턴 이탈(관측 전용) — 위로 이탈 = 봉 아래 ▲, 아래로 이탈 = 봉 위 ▼.
+    if (show.patterns && overlays?.patterns) {
+      for (const m of patternMarks(overlays.patterns, bars)) {
+        out.push({
+          time: t[m.index],
+          position: m.above ? 'aboveBar' : 'belowBar',
+          shape: m.above ? 'arrowDown' : 'arrowUp',
+          color: c.ink,
+          size: 0.8,
           text: m.text,
         });
       }
@@ -627,6 +684,7 @@
     candles.attachPrimitive(zoneLayer);
     candles.attachPrimitive(structLayer);
     candles.attachPrimitive(planLayer);
+    candles.attachPrimitive(patternLayer);
     candles.attachPrimitive(profile);
     volume = chart.addSeries(HistogramSeries, { priceScaleId: 'vol', priceFormat: { type: 'volume' }, lastValueVisible: false, priceLineVisible: false });
     chart.priceScale('vol').applyOptions({ scaleMargins: { top: interactive ? 0.84 : 0.86, bottom: 0 }, visible: false });
@@ -648,6 +706,7 @@
       volume = null;
       markers = null;
       maSeries = new Map();
+      emaSeries = new Map();
       bbSeries = [];
       priceLines = [];
     };
@@ -660,7 +719,7 @@
   });
 
   $effect(() => {
-    void [overlays, levels, planZones, marks, show.ma, show.bollinger, show.profile, show.swings, show.zones, show.range, show.structure, show.orderBlocks, show.fvg];
+    void [overlays, levels, planZones, marks, show.ma, show.ema, show.bollinger, show.profile, show.swings, show.zones, show.range, show.structure, show.orderBlocks, show.fvg, show.patterns];
     applyOverlays();
     applyMarkers();
   });

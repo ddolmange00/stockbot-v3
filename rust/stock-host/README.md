@@ -985,8 +985,8 @@ execd walks the 2.2 GB file twice) → warm → runner, desk, watchdog. The rest
 `runtime.sqlite` still points at the previous bundle, so no rollback receipt is
 involved. Rehearsed: restore 7.6 s, the previous release `SERVING` in 58 s.
 
-**No binary-only rollback past `e3f662d4` once a lot has pyramided.** From
-`e3f662d4` (⑥.5 pyramiding) a lot that took an add carries a `risk_anchor`
+**No binary-only rollback past `a6b3860e` once a lot has pyramided.** From
+`a6b3860e` (⑥.5 pyramiding) a lot that took an add carries a `risk_anchor`
 in its `position_state` sidecar and `PYRAMID` rungs whose unfilled ends do
 not count toward the three adds. The sidecar and the plan are read with
 `deny_unknown_fields` and the plan's geometry gate (a safety contract, not

@@ -112,6 +112,20 @@ describe('§19 가드 — 어긋나면 멈춘다', () => {
     expect(parseChart(env).data.overlays?.input_basis).toBeNull();
   });
 
+  it('지수 이동평균·차트 패턴은 골든 그대로, 옛 서버(키 없음)는 빈 목록·null', () => {
+    const env = golden({ kind: 'chart', market: 'US', symbol: 'NVDA' }) as { data: { rows: unknown[][]; overlays: Record<string, unknown> } };
+    const out = parseChart(env).data.overlays;
+    expect(out?.ema.map((m) => m.window)).toEqual([8, 14, 21, 55]);
+    expect(out?.ema.every((m) => m.values.length === env.data.rows.length)).toBe(true);
+    expect(out?.patterns?.role).toBe('OBSERVE_ONLY');
+    expect(out?.patterns?.items).toEqual([]);
+    delete env.data.overlays.ema;
+    delete env.data.overlays.patterns;
+    const old = parseChart(env).data.overlays;
+    expect(old?.ema).toEqual([]);
+    expect(old?.patterns).toBeNull();
+  });
+
   it('봉 열 순서가 바뀌면 계약 불일치(화면이 열을 추측하지 않음)', () => {
     const env = golden({ kind: 'chart', market: 'KR', symbol: '005930' }) as { data: { columns: string[] } };
     env.data.columns = ['trade_date', 'close', 'high', 'low', 'open', 'volume', 'turnover', 'quality'];

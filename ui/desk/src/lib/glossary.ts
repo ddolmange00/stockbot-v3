@@ -96,6 +96,7 @@ export type Domain =
   | 'bookComponent'
   | 'inputSnapshot'
   | 'exchange'
+  | 'chartPattern'
   | 'priceSession'
   // §20 계좌 · 시스템(단계 6)
   | 'realized'
@@ -862,6 +863,19 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     UNKNOWN_RECONCILED: '대사로 귀속',
   },
   // ── §19 종목분석(분석 정본 identity.corp_class · market_snapshot 세션 코드 — 골든 fixtures/analysis/golden) ──
+  chartPattern: {
+    ASC_TRIANGLE: '상승 삼각형',
+    DESC_TRIANGLE: '하락 삼각형',
+    SYM_TRIANGLE: '대칭 삼각형',
+    FALLING_WEDGE: '하락 쐐기',
+    PRICE_CHANNEL_UP: '상승 채널',
+    PRICE_CHANNEL_DOWN: '하락 채널',
+    PRICE_CHANNEL_FLAT: '횡보 채널',
+    ACTIVE: '유지',
+    BROKEN_UP: '위로 이탈',
+    BROKEN_DOWN: '아래로 이탈',
+    EXPIRED: '소멸',
+  },
   exchange: {
     Y: '유가증권시장',
     K: '코스닥',

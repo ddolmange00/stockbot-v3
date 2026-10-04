@@ -35,6 +35,10 @@ use crate::snapshot::{PositionEvent, Receipt};
 pub const DB_REL: &str = "data/state/toss_account.sqlite";
 /// `meta.schema`.
 pub const SCHEMA: &str = "toss_account.v1";
+/// `meta` key: when the order history was last read whole from Toss (UTC
+/// microseconds). An unchanged order row keeps its old `written_at_us`, so the
+/// rows alone cannot tell a fresh history from one the service stopped reading.
+pub const ORDERS_PULLED_KEY: &str = "orders_pulled_at_us";
 /// How long a statement waits for the other side's lock.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -270,7 +274,9 @@ impl Store {
         insert_attempt(&self.conn, doc, now_us)
     }
 
-    /// `upsert_toss_orders`: every row with an `order_id`, replaced whole.
+    /// `upsert_toss_orders`: every row with an `order_id`, replaced whole, and
+    /// [`ORDERS_PULLED_KEY`] stamped — the caller passes the whole history it
+    /// just read, so this is the record that the read succeeded.
     ///
     /// # Errors
     ///
@@ -283,6 +289,10 @@ impl Store {
                 written += 1;
             }
         }
+        tx.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
+            params![ORDERS_PULLED_KEY, now_us.to_string()],
+        )?;
         tx.commit()?;
         Ok(written)
     }
@@ -593,6 +603,9 @@ pub struct Table {
 pub struct AccountRead {
     /// The latest snapshot (`None` = never written).
     pub snapshot: Option<(Value, i64)>,
+    /// [`ORDERS_PULLED_KEY`]: the last whole order-history read (`None` = never
+    /// recorded, e.g. a store from before the key or one only migrated).
+    pub orders_pulled_us: Option<i64>,
     /// `orders` by order id.
     pub orders: Table,
     /// `entry_reviews` by position id.
@@ -695,8 +708,18 @@ impl Reader {
             Some((text, at)) => Some((parse_doc(&text)?, at)),
             None => None,
         };
+        let orders_pulled_us = self
+            .conn
+            .query_row(
+                "SELECT value FROM meta WHERE key = ?1",
+                params![ORDERS_PULLED_KEY],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+            .and_then(|text| text.parse::<i64>().ok());
         Ok(AccountRead {
             snapshot,
+            orders_pulled_us,
             orders: self
                 .table("SELECT order_id, doc, written_at_us FROM orders ORDER BY order_id")?,
             reviews: self.table(

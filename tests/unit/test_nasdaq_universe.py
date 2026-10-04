@@ -138,6 +138,47 @@ def test_concatenated_warrants_rights_notes_and_closed_end_funds_are_not_stocks(
     assert {"AACIW", "AFJKR", "GAING", "BANX"}.isdisjoint(kept)
 
 
+def test_v4_drops_preferreds_baby_bonds_trust_certificates_and_funds_keeps_companies() -> None:
+    """Real Security Names from the 2026-10-03 directory: each dropped kind, and the companies
+    whose names carry the same words (Preferred Bank, an ADR of a fraction of a share, a
+    Brazilian preferred-class ADR, a REIT named Trust, an asset manager) stay."""
+    from stockbot.markets.us.sources.nasdaq_universe import _non_common_listing_kind as kind
+
+    dropped = {
+        "Alphabet Inc. - Depositary Shares representing a 1/20th Interest in a Share of Series A "
+        "Mandatory Convertible Preferred Stock": "preferred",
+        "Strategy Inc - Variable Rate Series A Perpetual Stretch Preferred Stock": "preferred",
+        "Brookfield Property Partners L.P. - 6.50% Class A Cumulative Redeemable Perpetual "
+        "Preferred Units": "preferred",
+        "WaFd, Inc. - Depositary Shares": "preferred",
+        "Abacus Global Management, Inc. 9.875% Fixed Rate Senior Notes due 2028": "debt",
+        "Brighthouse Financial, Inc. - Junior Subordinated Debentures due 2058": "debt",
+        "Tennessee Valley Authority Common Stock": "debt",
+        "Dillard's Capital Trust I": "structured",
+        "Lehman ABS 3.50 3.50% Adjustable Corp Backed Tr Certs GS Cap I": "structured",
+        "Nuveen Preferred & Income Opportunities Fund": "fund",
+        "Morgan Stanley Direct Lending Fund Common Stock": "fund",
+        "BlackRock Science and Technology Trust Common Shares of Beneficial Interest": "fund",
+        "Royce Micro-Cap Trust, Inc. Common Stock": "fund",
+    }
+    kept = [
+        "Preferred Bank - Common Stock",
+        "Takeda Pharmaceutical Company Limited American Depositary Shares (each representing 1/2 "
+        "of a share of Common Stock)",
+        "Itau Unibanco Banco Holding SA American Depositary Shares (Each repstg 500 Preferred "
+        "shares)",
+        "ATA Creativity Global - American Depositary Shares, each representing two common shares",
+        "Essex Property Trust, Inc. Common Stock",
+        "Blackstone Digital Infrastructure Trust Inc. Common Stock",
+        "Omega Healthcare Investors, Inc. Common Stock",
+        "BlackRock, Inc. Common Stock",
+        "Cross Timbers Royalty Trust Common Stock",
+        "Perpetuals.com Ltd - American Depositary Shares",
+    ]
+    assert {name: kind(name) for name in dropped} == dropped
+    assert [name for name in kept if kind(name) is not None] == []
+
+
 def test_operating_partnership_common_units_are_kept() -> None:
     nasdaq = _NASDAQ.replace(
         "AAPL|Apple Inc. - Common Stock|Q|N|N|100|N|N",
