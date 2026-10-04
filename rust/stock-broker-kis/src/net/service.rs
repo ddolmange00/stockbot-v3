@@ -610,7 +610,7 @@ async fn notice_loop(shared: Arc<Shared>, hts_id: SecretString, backoff: Duratio
                             );
                         }
                         state.notices.push_back(StampedNotice {
-                            notice,
+                            notice: *notice,
                             received_at_ns: at_ns,
                         });
                     }

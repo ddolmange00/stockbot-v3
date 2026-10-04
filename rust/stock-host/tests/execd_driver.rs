@@ -3747,3 +3747,251 @@ fn a_renewal_of_an_answer_the_runtime_does_not_hold_is_refused() {
     assert!(rig.runtime().receive_frame(frames[0].clone(), now).is_err());
     assert_eq!(truth_row(&rig.db(K::Runtime), INSTRUMENT), tampered);
 }
+
+// ── paper venues beside the Shadow venue ────────────────────────────────────
+
+#[path = "support/paper.rs"]
+mod paper;
+
+const PAPER: &str = "KR-PAPER-1";
+
+fn paper_kr() -> AccountKey {
+    AccountKey::new(PAPER, MarketId::Kr).unwrap()
+}
+
+/// One LIMIT BUY of `SHARES` at `limit` on `account`.
+fn entry_on(account: &AccountKey, intent_id: &str, limit: i64, revision: u64) -> ExecutionPlan {
+    let mut plan = entry(intent_id, &instrument(), limit, revision);
+    let intent = StrategyIntent::new(
+        IntentId::new(intent_id).unwrap(),
+        StrategyId::new("S04").unwrap(),
+        pin("S04"),
+        Some(LotId::new(format!("lot-{intent_id}")).unwrap()),
+        account.clone(),
+        instrument(),
+        Side::Buy,
+        qty(SHARES),
+        Some(price(limit)),
+        ordering(1),
+    )
+    .unwrap()
+    .with_provenance(ActionProvenance {
+        book: EconomicBook::Shadow,
+        actor: ActionActor::Auto,
+    });
+    plan.intents = vec![intent];
+    plan
+}
+
+fn revision_of(rig: &Rig, account: &str) -> u64 {
+    rig.db(K::Runtime)
+        .query_row(
+            "SELECT revision FROM execution_accounts WHERE account_id=?1",
+            [account],
+            |r| r.get::<_, i64>(0),
+        )
+        .map(|value| u64::try_from(value).unwrap())
+        .unwrap()
+}
+
+fn truth_of(rig: &Rig, kind: K, account: &str) -> Option<String> {
+    rig.db(kind)
+        .query_row(
+            "SELECT state FROM execution_truth WHERE account_id=?1 AND instrument_id=?2",
+            [account, INSTRUMENT],
+            |r| r.get(0),
+        )
+        .ok()
+}
+
+/// (g) A paper venue's outage is its own: with the paper broker unreachable
+/// the Shadow venue still reconciles, its whole-book reconcile still agrees —
+/// a paper order with a broker id in execd's book included — and the three
+/// Shadow readiness statements stay met, while the paper venue reports
+/// itself degraded.
+#[test]
+fn a_paper_venue_outage_never_takes_the_shadow_venues_readiness_down() {
+    use paper::{FakeIo, paper_venue, universe};
+    use stock_broker_kis::net::service::{NoticeStatus, SendAnswer};
+    use stock_broker_kis::order::OrderOutcome;
+    use stock_host::shadow_config::VenueReadiness;
+    use stock_runtime::lifecycle::ConditionStatus;
+
+    let mut rig = Rig::new();
+    commit_rows(
+        &rig.lake,
+        &s1_partition(INSTRUMENT),
+        through_tape(INSTRUMENT),
+    );
+    let now = rig.step();
+    rig.runtime()
+        .initialize_execution_account(&paper_kr(), money(OPENING), now)
+        .unwrap();
+    let io = FakeIo::default();
+    io.healthy(sec(1), 50_000_000, 0);
+    let mut driver = driver(&rig.lake)
+        .with_paper_venue(paper_venue(&io, PAPER, Ok(universe("005930"))))
+        .unwrap();
+    assert!(driver.watch(PAPER, instrument()));
+
+    // Both pairs answered: the Shadow one by its venue, the paper one by the
+    // broker's balance.
+    let report = rig.tick(&mut driver, sec(2));
+    let answered: BTreeSet<&str> = report
+        .reconciled
+        .iter()
+        .map(|r| r.account_id.as_str())
+        .collect();
+    assert_eq!(answered, BTreeSet::from([ACCOUNT, PAPER]), "{report:?}");
+    assert_eq!(
+        truth_of(&rig, K::Runtime, PAPER).as_deref(),
+        Some("MATCHED")
+    );
+
+    // A paper entry goes to the broker and is accepted.
+    io.push_answer(SendAnswer::Answered {
+        request: 1,
+        answer: Ok(OrderOutcome::Accepted {
+            odno: "0000032341".to_string(),
+            org_no: Some("00950".to_string()),
+            ord_time: None,
+            msg_cd: "40600000".to_string(),
+        }),
+    });
+    let revision = revision_of(&rig, PAPER);
+    let now = rig.step();
+    rig.runtime()
+        .submit_execution_plan(
+            entry_on(&paper_kr(), "paper-1", LIMIT, revision),
+            ExecutionMode::Paper,
+            now,
+            CrashPoint::None,
+        )
+        .unwrap();
+    rig.pump();
+    let report = rig.tick(&mut driver, sec(3));
+    assert_eq!(rig.order_state("paper-1"), "ACK", "{report:?}");
+    assert_eq!(io.state().sent.len(), 1);
+    assert_eq!(report.paper.len(), 1);
+    assert_eq!(report.paper[0].drives, 1);
+
+    // The broker goes away: no answers, no notices.
+    {
+        let mut state = io.state();
+        state.cache = Default::default();
+        state.status = NoticeStatus::default();
+    }
+    let report = rig.tick(&mut driver, sec(9));
+    assert!(
+        report.reconciled.iter().any(|r| r.account_id == ACCOUNT),
+        "the Shadow pair is still answered: {report:?}"
+    );
+    let status = driver.paper_status(rig.now());
+    assert_eq!(status.len(), 1);
+    assert!(!status[0].new_risk_ready, "{status:?}");
+    assert!(!status[0].degraded.is_empty());
+
+    let book = rig.execd().execution_book().unwrap();
+    assert!(book.iter().any(
+        |order| order.handoff.order.account_id() == PAPER && order.record.order_id().is_some()
+    ));
+    let judged = driver.reconcile_book(&book).unwrap();
+    assert!(judged.matched(), "{:?}", judged.divergences);
+    let mut readiness = VenueReadiness::new();
+    let now = rig.now();
+    readiness.note(now, Ok(judged)).unwrap();
+    for statement in readiness.statements(now).unwrap() {
+        assert_eq!(
+            statement.status(),
+            ConditionStatus::Met,
+            "{:?}",
+            statement.condition()
+        );
+    }
+}
+
+/// (h) An account no venue declares has no venue: it is not watched, a
+/// demand naming it is dropped, its intent is refused before any venue is
+/// asked, and a restarted driver refuses to seat its order into a Shadow book
+/// rather than adopting it.
+#[test]
+fn an_account_no_venue_declares_is_refused_and_never_reaches_a_shadow_book() {
+    const NOBODY: &str = "KR-NOBODY";
+    let mut rig = Rig::new();
+    commit_rows(
+        &rig.lake,
+        &s1_partition(INSTRUMENT),
+        through_tape(INSTRUMENT),
+    );
+    let mut driver = driver(&rig.lake);
+    assert!(!driver.watch(NOBODY, instrument()));
+    assert_eq!(
+        driver.set_demand(vec![(NOBODY.to_string(), instrument())]),
+        0
+    );
+    rig.tick(&mut driver, sec(2));
+
+    // The runtime admits it (it holds the account and a truth for it); execd
+    // has no venue for it.
+    let nobody = AccountKey::new(NOBODY, MarketId::Kr).unwrap();
+    let now = rig.step();
+    rig.runtime()
+        .initialize_execution_account(&nobody, money(OPENING), now)
+        .unwrap();
+    let now = rig.step();
+    rig.execd()
+        .reconcile_execution(
+            ReconcileObservation {
+                observation_id: format!("by-hand:nobody:{}", now.unix_ns),
+                account_id: NOBODY.to_string(),
+                instrument_id: instrument(),
+                observed_at_ns: now.unix_ns,
+                valid_until_ns: now.unix_ns + RECONCILE_VALIDITY_NS,
+                position_qty: Some(qty(0)),
+                orders: Vec::new(),
+                scope: ObservationScope::AllOrders,
+            },
+            now,
+        )
+        .unwrap();
+    rig.pump();
+    let revision = revision_of(&rig, NOBODY);
+    let now = rig.step();
+    rig.runtime()
+        .submit_execution_plan(
+            entry_on(&nobody, "nobody-1", LIMIT, revision),
+            ExecutionMode::Shadow,
+            now,
+            CrashPoint::None,
+        )
+        .unwrap();
+    rig.pump();
+    let report = rig.tick(&mut driver, sec(3));
+    assert!(
+        report.refused.iter().any(|r| r.intent_id == "nobody-1"),
+        "{report:?}"
+    );
+    assert_eq!(rig.order_state("nobody-1"), "INTENT");
+    assert!(
+        driver
+            .venue()
+            .booked_pairs()
+            .iter()
+            .all(|(account, _)| account != NOBODY)
+    );
+    assert!(driver.venue().account(NOBODY).is_err());
+
+    // A restarted driver will not seat it into the Shadow book.
+    let mut restarted = self::driver(&rig.lake);
+    let now = rig.to(sec(4));
+    let refused = restarted
+        .tick(rig.execd(), now)
+        .err()
+        .map(|e| e.to_string());
+    assert!(
+        refused
+            .as_deref()
+            .is_some_and(|reason| reason.contains(NOBODY) && reason.contains("no venue")),
+        "{refused:?}"
+    );
+}

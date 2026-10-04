@@ -211,7 +211,7 @@ pub enum SessionEvent {
         msg_cd: Option<String>,
     },
     /// One decoded notice.
-    Notice(ExecutionNotice),
+    Notice(Box<ExecutionNotice>),
     /// A data line that failed to decrypt or parse (the fixed reason only).
     Undecodable(String),
 }
@@ -292,7 +292,7 @@ pub(crate) async fn session_at(
                     match parse_data_frame(raw, cipher.as_ref()) {
                         Ok(notices) => {
                             for notice in notices {
-                                on_event(SessionEvent::Notice(notice));
+                                on_event(SessionEvent::Notice(Box::new(notice)));
                             }
                         }
                         Err(error) => on_event(SessionEvent::Undecodable(error.to_string())),

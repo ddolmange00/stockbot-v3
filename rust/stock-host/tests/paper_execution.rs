@@ -1152,3 +1152,161 @@ fn a_venue_cancel_is_sent_once_and_confirmed_by_the_brokers_notice() {
     assert_eq!(world.account(ACCOUNT_KR).reserved, 0);
     assert_eq!(io.state().rvse_sent.len(), 1);
 }
+
+// ── the contest list from the lake ──────────────────────────────────────────
+
+const LAKE_CONTEST: stock_host::execution::kis_venue::ContestDefinition =
+    stock_host::execution::kis_venue::ContestDefinition {
+        contest_id: "lake_golden",
+        base_date: "2026-09-21",
+        indexes: &[("KOSPI200", 2), ("KOSDAQ150", 1)],
+    };
+
+/// One constituent edge as the collector writes it (`krx_index_constituents.py`).
+struct Constituent {
+    index: &'static str,
+    code: &'static str,
+    sha: String,
+    at_ns: i64,
+    revision: u32,
+}
+
+fn commit_constituents(root: &std::path::Path, edges: &[Constituent], kind: &str) {
+    use sha2::{Digest, Sha256};
+    use stock_domain::canonical::{RelationRow, relations_batch};
+    /// `(edge id, source edge id, src node, dst node, attrs digest,
+    /// supersedes, attrs)` — the owned text a `RelationRow` borrows.
+    type Owned = (
+        String,
+        String,
+        String,
+        String,
+        Vec<u8>,
+        Option<String>,
+        String,
+    );
+    let owned: Vec<Owned> = edges
+        .iter()
+        .map(|edge| {
+            let attrs = serde_json::json!({
+                "base_date": "2026-09-21",
+                "code": edge.code,
+                "index": edge.index,
+                "response_sha256": edge.sha,
+            })
+            .to_string();
+            let digest = Sha256::digest(attrs.as_bytes()).to_vec();
+            let edge_id = format!("krx_index:{}:{}:r{}", edge.index, edge.code, edge.revision);
+            let supersedes = (edge.revision > 0).then(|| {
+                format!(
+                    "krx_index:{}:{}:r{}",
+                    edge.index,
+                    edge.code,
+                    edge.revision - 1
+                )
+            });
+            (
+                edge_id,
+                format!("{}:2026-09-21:{}", edge.index, edge.code),
+                format!("krx_index:{}", edge.index),
+                format!("krx:{}", edge.code),
+                digest,
+                supersedes,
+                attrs,
+            )
+        })
+        .collect();
+    let rows: Vec<RelationRow<'_>> = owned
+        .iter()
+        .zip(edges)
+        .map(
+            |((edge_id, source_edge_id, src, dst, digest, supersedes, attrs), edge)| RelationRow {
+                edge_id,
+                source_id: "krx_index",
+                source_edge_id,
+                relation_kind: "OTHER",
+                source_relation_kind: Some(kind),
+                src_node: src,
+                src_instrument_id: None,
+                dst_node: dst,
+                dst_instrument_id: None,
+                period: "2026-09-21",
+                weight_raw: None,
+                weight_scale: None,
+                occurred_at_ns: None,
+                available_at_ns: Some(edge.at_ns),
+                available_date: None,
+                availability_policy: "EXACT",
+                ingested_at_ns: edge.at_ns,
+                revision: edge.revision,
+                supersedes: supersedes.as_deref(),
+                attrs_json: attrs,
+                attrs_sha256: digest,
+                quality: "HEALTHY",
+            },
+        )
+        .collect();
+    let batch = relations_batch(&rows).unwrap();
+    let partition = stock_domain::lake::relations_partition_segment("krx_index", 2026).unwrap();
+    stock_lake::commit::commit_partition(&stock_lake::commit::CommitRequest {
+        root,
+        dataset: "relations",
+        partition: &partition,
+        batches: &[batch],
+        schema_version: stock_lake::schema::RELATIONS_V1,
+        key_columns: &["edge_id"],
+        expected_prev: 0,
+        writer_id: "golden-contest",
+        source_revisions: &[],
+        heartbeat_rows: None,
+    })
+    .unwrap();
+}
+
+/// The list is the newest response of each index (a code a later response
+/// dropped stays out), at the exact counts — and an uncommitted partition or
+/// a count off the contract is an error, never a partial list.
+#[test]
+fn the_contest_list_is_read_from_the_lake_at_its_exact_counts() {
+    use stock_host::execution::kis_venue::load_contest_universe;
+    let root = Temp::new();
+    assert!(
+        load_contest_universe(&root.0, &LAKE_CONTEST).is_err(),
+        "not committed"
+    );
+
+    let (first, second) = (1_790_000_000_000_000_000, 1_790_000_100_000_000_000);
+    let a = "a".repeat(64);
+    let b = "b".repeat(64);
+    let c = "c".repeat(64);
+    let edge = |index, code, sha: &String, at_ns, revision| Constituent {
+        index,
+        code,
+        sha: sha.clone(),
+        at_ns,
+        revision,
+    };
+    commit_constituents(
+        &root.0,
+        &[
+            // The first KOSPI200 response named three codes; the later one two.
+            edge("KOSPI200", "005930", &a, first, 0),
+            edge("KOSPI200", "000660", &a, first, 0),
+            edge("KOSPI200", "035420", &a, first, 0),
+            edge("KOSPI200", "005930", &b, second, 1),
+            edge("KOSPI200", "000660", &b, second, 1),
+            edge("KOSDAQ150", "247540", &c, first, 0),
+        ],
+        "INDEX_CONSTITUENT",
+    );
+    let list = load_contest_universe(&root.0, &LAKE_CONTEST).unwrap();
+    assert_eq!(list.len(), 3);
+    assert!(list.contains("005930") && list.contains("000660") && list.contains("247540"));
+    assert!(!list.contains("035420"), "dropped by the newest response");
+    assert_eq!(list.generation(), 1);
+
+    // The real contract's counts are not this partition's: an error.
+    assert!(
+        load_contest_universe(&root.0, &stock_host::execution::kis_venue::HANTOO_MTB_2026).is_err()
+    );
+}
