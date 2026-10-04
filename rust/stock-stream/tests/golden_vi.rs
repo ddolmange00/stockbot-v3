@@ -2,7 +2,9 @@
 //! socket, no credential, no KIS endpoint.
 //!
 //! What is pinned: the legacy `_vi_active` rule over `vi_cls_code` /
-//! `ovtm_vi_cls_code` (the Python branch table, `tests/unit/test_entry_confirm.py`);
+//! `ovtm_vi_cls_code` (the Python branch table, `tests/unit/test_entry_confirm.py`)
+//! outside the regular session, and `vi_cls_code` alone inside it (an
+//! overtime code never holds a regular-session entry, both codes kept raw);
 //! an `inquire-price` answer of the shape the 2026-06-01 paper probe read
 //! (`tests/unit/test_stock_status.py`, the 005930 answer) becomes a row
 //! received at its receipt; a sweep polls each target once and a failed call
@@ -17,6 +19,7 @@ use std::collections::VecDeque;
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use stock_data::calendar::session::{LocalMinute, SessionHours};
 use stock_domain::instrument::InstrumentId;
 use stock_domain::market::MarketId;
 use stock_feed::alloc::{Demand, DemandReason, NO_URGENCY};
@@ -27,8 +30,9 @@ use stock_stream::rest::RestStats;
 use stock_stream::tape::QuoteApi;
 use stock_stream::vi::{
     KR_PRICE_PATH, KR_PRICE_TR, VI_CALLS_PER_SEC, VI_MAX_AGE_NS, VI_POLL_PERIOD, VI_SOURCE_ID,
-    VI_STATE_DATASET, ViCommitUnit, ViObserved, ViPoll, ViRow, ViWriter, parse_kr_vi,
-    read_committed_vi, vi_commit_units, vi_partition, vi_period, vi_state_of, vi_targets,
+    VI_STATE_DATASET, ViCommitUnit, ViObserved, ViPoll, ViRow, ViSessionPhase, ViWriter,
+    kr_standard_phase, parse_kr_vi, parse_kr_vi_in, read_committed_vi, vi_commit_units,
+    vi_partition, vi_period, vi_session_phase, vi_state_of, vi_targets,
 };
 
 const SECOND: i64 = 1_000_000_000;
@@ -106,23 +110,94 @@ fn kr_session() -> SessionSpec {
     SessionSpec::resolve(MarketId::Kr, "2026-09-28", true, false).expect("session")
 }
 
-/// The legacy branch table (`test_vi_parser_*`): `N` both = clear, a non-`N`
-/// regular or after-hours code = in force, neither present or both blank =
-/// unknown (never clear), a lowercase `n` = clear.
+/// Outside the regular session, the legacy branch table
+/// (`test_vi_parser_*`): `N` both = clear, a non-`N` regular or after-hours
+/// code = in force, neither present or both blank = unknown (never clear), a
+/// lowercase `n` = clear. Inside it, only `vi_cls_code` counts: an overtime
+/// code neither holds (a non-`N` one) nor vouches (an `N` one with the
+/// regular code missing — unknown, not clear).
 #[test]
-fn the_legacy_vi_rule_reads_the_two_codes() {
+fn the_vi_rule_reads_the_codes_of_the_phase() {
+    use ViObserved::{Active, Clear, Unreadable};
+    // (vi, ovtm, outside the regular session, inside it)
     let cases = [
-        (Some("N"), Some("N"), ViObserved::Clear),
-        (Some("1"), Some("N"), ViObserved::Active),
-        (Some("N"), Some("2"), ViObserved::Active),
-        (None, None, ViObserved::Unreadable),
-        (Some(""), Some("  "), ViObserved::Unreadable),
-        (Some("n"), None, ViObserved::Clear),
-        (None, Some("N"), ViObserved::Clear),
+        (Some("N"), Some("N"), Clear, Clear),
+        (Some("1"), Some("N"), Active, Active),
+        (Some("N"), Some("2"), Active, Clear),
+        (None, None, Unreadable, Unreadable),
+        (Some(""), Some("  "), Unreadable, Unreadable),
+        (Some("n"), None, Clear, Clear),
+        (None, Some("N"), Clear, Unreadable),
+        (None, Some("2"), Active, Unreadable),
+        (Some("2"), Some("2"), Active, Active),
     ];
-    for (vi, ovtm, expected) in cases {
-        assert_eq!(vi_state_of(vi, ovtm), expected, "{vi:?} / {ovtm:?}");
+    for (vi, ovtm, outside, regular) in cases {
+        assert_eq!(
+            vi_state_of(vi, ovtm, ViSessionPhase::OutsideRegular),
+            outside,
+            "outside: {vi:?} / {ovtm:?}"
+        );
+        assert_eq!(
+            vi_state_of(vi, ovtm, ViSessionPhase::Regular),
+            regular,
+            "regular: {vi:?} / {ovtm:?}"
+        );
     }
+}
+
+/// The phase of an instant: the session's `[regular_open, session_complete)`
+/// on a trading day is regular — 09:00:00 in, 15:29:59 in, 15:30:00 out,
+/// 08:59:59 out, 17:31 (an after-market VI's hour) out; a dated late open
+/// moves the boundary; a non-trading day is never regular. Without a session,
+/// the KR standard hours of the instant's Seoul date.
+#[test]
+fn the_phase_is_the_sessions_regular_hours() {
+    let session = kr_session();
+    let at = |h: i64, m: i64, s: i64| session.midnight_ns() + ((h * 60 + m) * 60 + s) * SECOND;
+    let cases = [
+        ((8, 59, 59), ViSessionPhase::OutsideRegular),
+        ((9, 0, 0), ViSessionPhase::Regular),
+        ((10, 0, 0), ViSessionPhase::Regular),
+        ((15, 29, 59), ViSessionPhase::Regular),
+        ((15, 30, 0), ViSessionPhase::OutsideRegular),
+        ((17, 31, 15), ViSessionPhase::OutsideRegular),
+    ];
+    for ((h, m, s), expected) in cases {
+        assert_eq!(
+            vi_session_phase(&session, at(h, m, s)),
+            expected,
+            "{h}:{m}:{s}"
+        );
+        assert_eq!(
+            kr_standard_phase(at(h, m, s)).expect("phase"),
+            expected,
+            "{h}:{m}:{s}"
+        );
+    }
+    assert_eq!(T0, at(10, 0, 0), "T0 is 10:00 KST");
+
+    let late = SessionHours {
+        open_auction: LocalMinute::new(9, 0).expect("minute"),
+        regular_open: LocalMinute::new(10, 0).expect("minute"),
+        close_auction: LocalMinute::new(16, 20).expect("minute"),
+        session_complete: LocalMinute::new(16, 30).expect("minute"),
+        after_hours: LocalMinute::new(16, 40).expect("minute"),
+        ..session.hours()
+    };
+    let late_session = kr_session().with_session_hours(late).expect("hours");
+    assert_eq!(
+        vi_session_phase(&late_session, at(9, 30, 0)),
+        ViSessionPhase::OutsideRegular
+    );
+    assert_eq!(
+        vi_session_phase(&late_session, at(16, 0, 0)),
+        ViSessionPhase::Regular
+    );
+    let holiday = SessionSpec::resolve(MarketId::Kr, "2026-09-28", false, false).expect("s");
+    assert_eq!(
+        vi_session_phase(&holiday, at(10, 0, 0)),
+        ViSessionPhase::OutsideRegular
+    );
 }
 
 /// The probe's answer is a clear row at its receipt; a non-`N` code is a row
@@ -137,8 +212,10 @@ fn an_inquire_price_answer_becomes_a_row_at_its_receipt() {
             instrument_id: "005930".into(),
             market: "KR".into(),
             ts_ns: T0,
+            session_phase: ViSessionPhase::Regular,
             vi_cls_code: Some("N".into()),
             ovtm_vi_cls_code: None,
+            stck_prpr: Some("341250".into()),
             state: ViObserved::Clear,
             pit_available_at_ns: T0,
             ingested_at_ns: T0,
@@ -160,6 +237,62 @@ fn an_inquire_price_answer_becomes_a_row_at_its_receipt() {
         ..active.clone()
     };
     assert!(lying.check().is_err());
+
+    // An after-market code in a 10:00 answer: kept raw, not counted.
+    let overtime = parse_kr_vi(&answer(Some("N"), Some("2")), "005930", T0).expect("row");
+    assert_eq!(
+        (
+            overtime.session_phase,
+            overtime.state,
+            overtime.ovtm_vi_cls_code.as_deref()
+        ),
+        (ViSessionPhase::Regular, ViObserved::Clear, Some("2"))
+    );
+    // The same answer at 17:31 counts it, as the legacy rule did.
+    let evening = T0 + (7 * 3600 + 31 * 60) * SECOND;
+    let after = parse_kr_vi(&answer(Some("N"), Some("2")), "005930", evening).expect("row");
+    assert_eq!(
+        (after.session_phase, after.state),
+        (ViSessionPhase::OutsideRegular, ViObserved::Active)
+    );
+    // The phase is the row's: a regular verdict stamped outside is refused,
+    // and the explicit-phase parser is what the sweep calls.
+    let misplaced = ViRow {
+        session_phase: ViSessionPhase::OutsideRegular,
+        ..overtime.clone()
+    };
+    assert!(misplaced.check().is_err());
+    assert_eq!(
+        parse_kr_vi_in(
+            &answer(Some("N"), Some("2")),
+            "005930",
+            T0,
+            ViSessionPhase::OutsideRegular
+        )
+        .expect("row")
+        .state,
+        ViObserved::Active
+    );
+    // The price is kept verbatim (trimmed) — or absent, never invented.
+    let mut priced = answer(Some("N"), None);
+    priced["output"]["stck_prpr"] = json!(" 70100 ");
+    assert_eq!(
+        parse_kr_vi(&priced, "005930", T0)
+            .expect("row")
+            .stck_prpr
+            .as_deref(),
+        Some("70100")
+    );
+    priced["output"]["stck_prpr"] = json!(70100);
+    assert_eq!(
+        parse_kr_vi(&priced, "005930", T0).expect("row").stck_prpr,
+        None
+    );
+    let blank = ViRow {
+        stck_prpr: Some(" 1 ".into()),
+        ..clear.clone()
+    };
+    assert!(blank.check().is_err());
     let us = ViRow {
         market: "US".into(),
         ..clear
@@ -179,15 +312,21 @@ async fn a_sweep_polls_each_target_once_and_a_failed_call_writes_no_row() {
                 reason: "FHKST01010100: HTTP 500 rt_cd=- msg_cd=-".into(),
             }),
             Ok(answer(Some("2"), Some("N"))),
+            Ok(answer(Some("N"), Some("1"))),
         ]),
         now: T0,
         calls: Vec::new(),
     };
     let mut poll = ViPoll::new(kr_session(), 16);
-    let targets = vec!["005930".to_string(), "000660".into(), "035720".into()];
+    let targets = vec![
+        "005930".to_string(),
+        "000660".into(),
+        "035720".into(),
+        "051910".into(),
+    ];
     let units = poll.sweep(&mut api, &targets).await.expect("sweep");
 
-    assert_eq!(api.calls.len(), 3);
+    assert_eq!(api.calls.len(), 4);
     for (call, ticker) in api.calls.iter().zip(&targets) {
         assert_eq!(call.0, KR_PRICE_PATH);
         assert_eq!(call.1, KR_PRICE_TR);
@@ -210,8 +349,18 @@ async fn a_sweep_polls_each_target_once_and_a_failed_call_writes_no_row() {
         [
             ("005930", ViObserved::Clear, T0 + SECOND / 10),
             ("035720", ViObserved::Active, T0 + 3 * SECOND / 10),
+            ("051910", ViObserved::Clear, T0 + 4 * SECOND / 10),
         ],
-        "the failed 000660 has no row: its last row ages"
+        "the failed 000660 has no row: its last row ages; 051910's overtime code \
+         does not hold a 10:00 answer"
+    );
+    for row in &rows {
+        assert_eq!(row.session_phase, ViSessionPhase::Regular);
+    }
+    assert!(
+        rows.iter()
+            .any(|row| row.ovtm_vi_cls_code.as_deref() == Some("1")),
+        "kept raw"
     );
     for unit in &units {
         for row in &unit.rows {
@@ -234,7 +383,7 @@ async fn a_sweep_polls_each_target_once_and_a_failed_call_writes_no_row() {
             view.active,
             view.sweeps
         ),
-        (3, 2, 1, 1, 1)
+        (4, 3, 1, 1, 1)
     );
     assert_eq!(view.errors.len(), 1);
     assert!(view.errors[0].starts_with("000660: "));
@@ -390,4 +539,43 @@ fn rows_commit_as_snapshots_and_a_restarted_writer_continues() {
         ]
     );
     assert!(root.path().join(VI_STATE_DATASET).join(&partition).is_dir());
+    for row in &last.rows {
+        assert_eq!(row.session_phase, ViSessionPhase::Regular);
+        assert_eq!(row.ovtm_vi_cls_code.as_deref(), Some("N"));
+        assert_eq!(row.stck_prpr.as_deref(), Some("341250"));
+    }
+}
+
+/// Every raw field survives the lake: an after-market answer (both codes
+/// counted, the overtime code non-`N`) and a regular one carrying the same
+/// overtime code (kept, not counted) read back as written.
+#[test]
+fn the_raw_codes_and_the_phase_survive_the_lake() {
+    let root = common::TempRoot::new("vi-raw");
+    let mut writer = ViWriter::new(root.path(), "vi-test");
+    let evening = T0 + (7 * 3600 + 31 * 60) * SECOND;
+    let rows = vec![
+        parse_kr_vi(&answer(Some("N"), Some("2")), "005930", T0).expect("row"),
+        parse_kr_vi(&answer(None, Some("N")), "005930", T0 + SECOND).expect("row"),
+        parse_kr_vi(&answer(Some("N"), Some("2")), "005930", evening).expect("row"),
+    ];
+    for unit in units(rows.clone()) {
+        writer.commit(&unit).expect("commit");
+    }
+    let partition = vi_partition(MarketId::Kr, "2026-09-28", "005930", 16).expect("partition");
+    let read = read_committed_vi(root.path(), &partition)
+        .expect("read")
+        .expect("committed");
+    assert_eq!(read.rows, rows);
+    assert_eq!(
+        read.rows
+            .iter()
+            .map(|row| (row.session_phase, row.state))
+            .collect::<Vec<_>>(),
+        [
+            (ViSessionPhase::Regular, ViObserved::Clear),
+            (ViSessionPhase::Regular, ViObserved::Unreadable),
+            (ViSessionPhase::OutsideRegular, ViObserved::Active),
+        ]
+    );
 }

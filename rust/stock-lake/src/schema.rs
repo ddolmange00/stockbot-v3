@@ -262,18 +262,26 @@ pub fn quotes_schema_v2() -> Schema {
 /// decoder are `stock_stream::vi`. The answer carries no event time of its
 /// own, so `ts_ns` (the commit key with `instrument_id` and `revision`),
 /// `pit_available_at_ns` and `ingested_at_ns` are all the answer's receipt.
-/// The two codes are kept verbatim (trimmed; `NULL` when the answer had no
-/// such non-blank field) and `state` is what they say — `ACTIVE` (a code is
-/// not `N`), `CLEAR` (every present code is `N`) or `UNREADABLE` (neither
-/// code present): a poll that failed writes no row, so the reader judges a
-/// silent instrument by the age of its last row.
+/// `session_phase` (`REGULAR` / `OUTSIDE_REGULAR`) says where the receipt
+/// falls in the KRX day and so which codes count: the regular session reads
+/// `vi_cls_code` alone, outside it both codes count. The two codes and
+/// `stck_prpr` (the price the answer stated) are kept verbatim (trimmed;
+/// `NULL` when the answer had no such non-blank field) in every phase, and
+/// `state` is what the counted codes say — `ACTIVE` (a code is not `N`),
+/// `CLEAR` (every counted code is `N`) or `UNREADABLE` (no counted code
+/// present): a poll that failed writes no row, so the reader judges a silent
+/// instrument by the age of its last row. (`session_phase` and `stck_prpr`
+/// joined the contract on 2026-10-04, before any `vi_state` generation was
+/// committed — the dataset was born that day and not yet deployed.)
 pub fn vi_state_schema_v1() -> Schema {
     Schema::new(vec![
         Field::new("instrument_id", DataType::Utf8, false),
         Field::new("market", DataType::Utf8, false),
         Field::new("ts_ns", DataType::Int64, false),
+        Field::new("session_phase", DataType::Utf8, false),
         Field::new("vi_cls_code", DataType::Utf8, true),
         Field::new("ovtm_vi_cls_code", DataType::Utf8, true),
+        Field::new("stck_prpr", DataType::Utf8, true),
         Field::new("state", DataType::Utf8, false),
         Field::new("pit_available_at_ns", DataType::Int64, false),
         Field::new("ingested_at_ns", DataType::Int64, false),

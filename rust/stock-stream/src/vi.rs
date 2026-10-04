@@ -30,14 +30,38 @@
 //!
 //! # What a row says
 //!
-//! [`vi_state_of`] — the legacy `_vi_active` exactly: the two codes
-//! `output.vi_cls_code` (regular session) and `output.ovtm_vi_cls_code`
-//! (after-hours single price), each counted only when it is a non-blank
-//! string; none counted = [`ViObserved::Unreadable`] (never "clear": an
-//! answer without the field says nothing), any counted code other than `N`
-//! (case-insensitive) = [`ViObserved::Active`], else [`ViObserved::Clear`].
-//! The codes are kept verbatim (trimmed) beside the verdict, so a later
-//! reading of what a non-`N` code means can be checked against the rows.
+//! [`vi_state_of`] reads the two codes of the answer, `output.vi_cls_code`
+//! (the regular session's VI) and `output.ovtm_vi_cls_code` (the
+//! overtime one), each counted only when it is a non-blank string; none
+//! counted = [`ViObserved::Unreadable`] (never "clear": an answer without the
+//! field says nothing), any counted code other than `N` (case-insensitive) =
+//! [`ViObserved::Active`], else [`ViObserved::Clear`]. **Which** codes count
+//! depends on the row's [`ViSessionPhase`] — when the answer was received:
+//!
+//! | phase | counted | why |
+//! |---|---|---|
+//! | [`ViSessionPhase::Regular`] — inside the session's `[regular_open, session_complete)` ([`regular_hours`]) | `vi_cls_code` only | an overtime VI is not a call on the regular book, and must not hold a regular-session entry |
+//! | [`ViSessionPhase::OutsideRegular`] | both (the legacy `_vi_active`) | nothing outside the regular session reads a VI to trade |
+//!
+//! `[U]`: the legacy rule counted `ovtm_vi_cls_code` at every hour. Korean
+//! equities now trade after the close until 20:00 (the calendar's NXT
+//! after-market `KR_NXT_AFTER_*`; a KRX after-market replacing the
+//! after-hours single-price session from 2026-09-14 is reported, not
+//! verified here; the `kis_vi` job's rows of 2026-09-28..10-02 hold VIs
+//! triggered 17:31..19:59 and released up to 20:01), and nothing in this
+//! repository says which of
+//! the two codes such a VI shows in, or whether a code set there is cleared
+//! before the next open. A stale overtime code read at 10:00 would hold every
+//! entry all day; the regular session therefore judges on `vi_cls_code`
+//! alone. No non-`N` code of either field has been observed live: the first
+//! real VI verifies the rule against the row, which keeps **both** codes
+//! verbatim (trimmed) whatever the phase, beside the phase and the verdict.
+//!
+//! The row also keeps `output.stck_prpr` verbatim (the price the answer
+//! stated — a field of the 2026-06-01 probe's answer): with it the direction
+//! of a VI (up or down from the last clear answer's price) can be read later
+//! from the rows alone, without a refetch the source cannot give (the answer
+//! is a snapshot). Nothing here reads it.
 //!
 //! A call that fails writes **no row**: the instrument's last row ages, and
 //! the reader treats a row older than [`VI_MAX_AGE_NS`] as no state at all.
@@ -98,6 +122,7 @@ use std::time::Duration;
 use arrow::array::{Array, ArrayRef, Int64Array, RecordBatch, StringArray, UInt32Array};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use stock_data::calendar::{local_datetime, market_tz};
 use stock_domain::market::MarketId;
 use stock_feed::alloc::{Demand, DemandReason};
 use stock_lake::commit::{CommitRequest, commit_partition};
@@ -179,10 +204,83 @@ impl ViObserved {
     }
 }
 
-/// The legacy `_vi_active` rule (module doc, "What a row says") over the two
-/// codes as the answer gave them.
-pub fn vi_state_of(vi_cls_code: Option<&str>, ovtm_vi_cls_code: Option<&str>) -> ViObserved {
-    let present: Vec<&str> = [vi_cls_code, ovtm_vi_cls_code]
+/// When an answer was received, relative to the KRX regular session (module
+/// doc, "What a row says"): it decides which VI codes count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ViSessionPhase {
+    /// Inside the session's `[regular_open, session_complete)`
+    /// ([`regular_hours`]): only `vi_cls_code` counts.
+    Regular,
+    /// Outside it (or not a trading day): both codes count.
+    OutsideRegular,
+}
+
+impl ViSessionPhase {
+    /// The stored spelling.
+    pub const fn code(self) -> &'static str {
+        match self {
+            ViSessionPhase::Regular => "REGULAR",
+            ViSessionPhase::OutsideRegular => "OUTSIDE_REGULAR",
+        }
+    }
+
+    /// Parses [`ViSessionPhase::code`].
+    ///
+    /// # Errors
+    ///
+    /// [`StreamError::ViRow`] for another spelling.
+    pub fn from_code(code: &str) -> Result<ViSessionPhase, StreamError> {
+        match code {
+            "REGULAR" => Ok(ViSessionPhase::Regular),
+            "OUTSIDE_REGULAR" => Ok(ViSessionPhase::OutsideRegular),
+            other => Err(StreamError::ViRow {
+                reason: format!("{other:?} is not a VI session phase"),
+            }),
+        }
+    }
+}
+
+/// The phase of `at_ns` in `session`: [`ViSessionPhase::Regular`] inside its
+/// [`regular_hours`] on a trading day, else [`ViSessionPhase::OutsideRegular`].
+pub fn vi_session_phase(session: &SessionSpec, at_ns: i64) -> ViSessionPhase {
+    let (open_ns, close_ns) = regular_hours(session);
+    if session.is_trading_day() && (open_ns..close_ns).contains(&at_ns) {
+        ViSessionPhase::Regular
+    } else {
+        ViSessionPhase::OutsideRegular
+    }
+}
+
+/// The phase of `at_ns` on the KR standard session of its Seoul date — for a
+/// caller that holds no [`SessionSpec`] ([`parse_kr_vi`]). A dated special
+/// session (a late open) is the poll's to state: [`ViPoll`] uses its own.
+///
+/// # Errors
+///
+/// A date [`SessionSpec::resolve`] refuses.
+pub fn kr_standard_phase(at_ns: i64) -> Result<ViSessionPhase, StreamError> {
+    let date = local_datetime(at_ns, market_tz(MarketId::Kr))
+        .date_naive()
+        .to_string();
+    let session = SessionSpec::resolve(MarketId::Kr, &date, true, false)?;
+    Ok(vi_session_phase(&session, at_ns))
+}
+
+/// The VI rule (module doc, "What a row says") over the two codes as the
+/// answer gave them, at an answer received in `phase`: the regular session
+/// counts `vi_cls_code` only, outside it both codes count (the legacy
+/// `_vi_active`).
+pub fn vi_state_of(
+    vi_cls_code: Option<&str>,
+    ovtm_vi_cls_code: Option<&str>,
+    phase: ViSessionPhase,
+) -> ViObserved {
+    let overtime = match phase {
+        ViSessionPhase::Regular => None,
+        ViSessionPhase::OutsideRegular => ovtm_vi_cls_code,
+    };
+    let present: Vec<&str> = [vi_cls_code, overtime]
         .into_iter()
         .flatten()
         .map(str::trim)
@@ -207,11 +305,18 @@ pub struct ViRow {
     pub market: String,
     /// The answer's receipt: the instant the state was known.
     pub ts_ns: i64,
+    /// Where `ts_ns` falls in the KRX day: which codes `state` counts.
+    pub session_phase: ViSessionPhase,
     /// `output.vi_cls_code`, trimmed; `None` when absent or blank.
     pub vi_cls_code: Option<String>,
-    /// `output.ovtm_vi_cls_code`, trimmed; `None` when absent or blank.
+    /// `output.ovtm_vi_cls_code`, trimmed; `None` when absent or blank. Kept
+    /// in every phase, counted only outside the regular session.
     pub ovtm_vi_cls_code: Option<String>,
-    /// What the codes say ([`vi_state_of`]).
+    /// `output.stck_prpr` (the price the answer stated), verbatim but
+    /// trimmed; `None` when absent, blank or not a string. Read by nothing
+    /// here — kept so a VI's direction can be read from the rows later.
+    pub stck_prpr: Option<String>,
+    /// What the codes say in `session_phase` ([`vi_state_of`]).
     pub state: ViObserved,
     /// When the state became knowable: the receipt.
     pub pit_available_at_ns: i64,
@@ -260,22 +365,24 @@ impl ViRow {
                 self.ts_ns, self.pit_available_at_ns, self.ingested_at_ns
             ));
         }
-        for code in [&self.vi_cls_code, &self.ovtm_vi_cls_code]
+        for code in [&self.vi_cls_code, &self.ovtm_vi_cls_code, &self.stck_prpr]
             .into_iter()
             .flatten()
         {
             if code.trim() != code || code.is_empty() {
-                return refuse(format!("code {code:?} is not trimmed and non-blank"));
+                return refuse(format!("field {code:?} is not trimmed and non-blank"));
             }
         }
         let said = vi_state_of(
             self.vi_cls_code.as_deref(),
             self.ovtm_vi_cls_code.as_deref(),
+            self.session_phase,
         );
         if said != self.state {
             return refuse(format!(
-                "the codes say {} and the row says {}",
+                "the codes say {} in the {} phase and the row says {}",
                 said.code(),
+                self.session_phase.code(),
                 self.state.code()
             ));
         }
@@ -290,8 +397,10 @@ impl ViRow {
             instrument_id,
             market,
             ts_ns,
+            session_phase,
             vi_cls_code,
             ovtm_vi_cls_code,
+            stck_prpr,
             state,
             pit_available_at_ns: _,
             ingested_at_ns: _,
@@ -301,8 +410,10 @@ impl ViRow {
         instrument_id == &other.instrument_id
             && market == &other.market
             && ts_ns == &other.ts_ns
+            && session_phase == &other.session_phase
             && vi_cls_code == &other.vi_cls_code
             && ovtm_vi_cls_code == &other.ovtm_vi_cls_code
+            && stck_prpr == &other.stck_prpr
             && state == &other.state
             && source_id == &other.source_id
             && revision == &other.revision
@@ -320,14 +431,36 @@ fn code_of(output: Option<&Value>, key: &str) -> Option<String> {
 }
 
 /// The VI row of one `FHKST01010100` answer of `instrument`, received at
-/// `received_ns` (module doc, "What a row says"). An answer without `output`
-/// or without either code is an [`ViObserved::Unreadable`] row — written, so
-/// the reader sees the instrument answered and said nothing.
+/// `received_ns` on the KR standard session of that date
+/// ([`kr_standard_phase`]); [`parse_kr_vi_in`] with the phase.
+///
+/// # Errors
+///
+/// As [`parse_kr_vi_in`], and a date the session cannot resolve.
+pub fn parse_kr_vi(body: &Value, instrument: &str, received_ns: i64) -> Result<ViRow, StreamError> {
+    parse_kr_vi_in(
+        body,
+        instrument,
+        received_ns,
+        kr_standard_phase(received_ns)?,
+    )
+}
+
+/// The VI row of one `FHKST01010100` answer of `instrument`, received at
+/// `received_ns` in `phase` (module doc, "What a row says"). An answer
+/// without `output` or without a counted code is an
+/// [`ViObserved::Unreadable`] row — written, so the reader sees the
+/// instrument answered and said nothing.
 ///
 /// # Errors
 ///
 /// [`StreamError::ViRow`] for a row that breaks the row contract.
-pub fn parse_kr_vi(body: &Value, instrument: &str, received_ns: i64) -> Result<ViRow, StreamError> {
+pub fn parse_kr_vi_in(
+    body: &Value,
+    instrument: &str,
+    received_ns: i64,
+    phase: ViSessionPhase,
+) -> Result<ViRow, StreamError> {
     let output = body.get("output").filter(|output| output.is_object());
     let vi_cls_code = code_of(output, "vi_cls_code");
     let ovtm_vi_cls_code = code_of(output, "ovtm_vi_cls_code");
@@ -335,9 +468,11 @@ pub fn parse_kr_vi(body: &Value, instrument: &str, received_ns: i64) -> Result<V
         instrument_id: instrument.to_string(),
         market: MarketId::Kr.code().to_string(),
         ts_ns: received_ns,
-        state: vi_state_of(vi_cls_code.as_deref(), ovtm_vi_cls_code.as_deref()),
+        session_phase: phase,
+        state: vi_state_of(vi_cls_code.as_deref(), ovtm_vi_cls_code.as_deref(), phase),
         vi_cls_code,
         ovtm_vi_cls_code,
+        stck_prpr: code_of(output, "stck_prpr"),
         pit_available_at_ns: received_ns,
         ingested_at_ns: received_ns,
         source_id: VI_SOURCE_ID.to_string(),
@@ -464,8 +599,10 @@ fn rows_to_batch<'a>(
     let mut instrument = Vec::with_capacity(count);
     let mut market = Vec::with_capacity(count);
     let mut ts = Vec::with_capacity(count);
+    let mut phase = Vec::with_capacity(count);
     let mut vi = Vec::with_capacity(count);
     let mut ovtm = Vec::with_capacity(count);
+    let mut price = Vec::with_capacity(count);
     let mut state = Vec::with_capacity(count);
     let mut available = Vec::with_capacity(count);
     let mut ingested = Vec::with_capacity(count);
@@ -476,8 +613,10 @@ fn rows_to_batch<'a>(
         instrument.push(row.instrument_id.clone());
         market.push(row.market.clone());
         ts.push(row.ts_ns);
+        phase.push(row.session_phase.code());
         vi.push(row.vi_cls_code.clone());
         ovtm.push(row.ovtm_vi_cls_code.clone());
+        price.push(row.stck_prpr.clone());
         state.push(row.state.code());
         available.push(row.pit_available_at_ns);
         ingested.push(row.ingested_at_ns);
@@ -488,8 +627,10 @@ fn rows_to_batch<'a>(
         Arc::new(StringArray::from(instrument)),
         Arc::new(StringArray::from(market)),
         Arc::new(Int64Array::from(ts)),
+        Arc::new(StringArray::from(phase)),
         Arc::new(StringArray::from(vi)),
         Arc::new(StringArray::from(ovtm)),
+        Arc::new(StringArray::from(price)),
         Arc::new(StringArray::from(state)),
         Arc::new(Int64Array::from(available)),
         Arc::new(Int64Array::from(ingested)),
@@ -521,8 +662,10 @@ fn batch_to_rows(batch: &RecordBatch) -> Result<Vec<ViRow>, StreamError> {
     let instrument = column::<StringArray>(batch, "instrument_id", "Utf8")?;
     let market = column::<StringArray>(batch, "market", "Utf8")?;
     let ts = column::<Int64Array>(batch, "ts_ns", "Int64")?;
+    let phase = column::<StringArray>(batch, "session_phase", "Utf8")?;
     let vi = column::<StringArray>(batch, "vi_cls_code", "Utf8")?;
     let ovtm = column::<StringArray>(batch, "ovtm_vi_cls_code", "Utf8")?;
+    let price = column::<StringArray>(batch, "stck_prpr", "Utf8")?;
     let state = column::<StringArray>(batch, "state", "Utf8")?;
     let available = column::<Int64Array>(batch, "pit_available_at_ns", "Int64")?;
     let ingested = column::<Int64Array>(batch, "ingested_at_ns", "Int64")?;
@@ -534,8 +677,10 @@ fn batch_to_rows(batch: &RecordBatch) -> Result<Vec<ViRow>, StreamError> {
             instrument_id: instrument.value(index).to_string(),
             market: market.value(index).to_string(),
             ts_ns: ts.value(index),
+            session_phase: ViSessionPhase::from_code(phase.value(index))?,
             vi_cls_code: text(vi, index),
             ovtm_vi_cls_code: text(ovtm, index),
+            stck_prpr: text(price, index),
             state: ViObserved::from_code(state.value(index))?,
             pit_available_at_ns: available.value(index),
             ingested_at_ns: ingested.value(index),
@@ -811,7 +956,9 @@ impl ViPoll {
                 .await;
             match answer {
                 Ok(body) => {
-                    let row = parse_kr_vi(&body, instrument, api.now_ns()?)?;
+                    let received = api.now_ns()?;
+                    let phase = vi_session_phase(&self.session, received);
+                    let row = parse_kr_vi_in(&body, instrument, received, phase)?;
                     self.view.polls += 1;
                     if row.state == ViObserved::Unreadable {
                         self.view.unreadable += 1;
