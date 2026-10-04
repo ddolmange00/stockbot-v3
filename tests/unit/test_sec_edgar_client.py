@@ -529,3 +529,100 @@ def test_as_of_keeps_the_value_known_then_and_a_correction_is_a_new_revision() -
     assert q1.source_revision == f"sec:{_CIK}:2025:Q1:filed=2025-04-30:amended=2025-04-30:flow_v2={q1.flow_receipt.sha256}"
     annual = now[("ANNUAL", 2025, None)]
     assert annual.source_revision == f"sec:{_CIK}:2025:FY:filed=2026-02-15:flow_v2={annual.flow_receipt.sha256}"
+
+
+# ── IFRS filers (20-F/40-F): the same companyfacts payload carries ifrs-full, not us-gaap ─────────
+# 2026-10-04: 909 of 5,621 US common stocks had companyfacts "with no normalizable period" in the
+# tier-1 analysis; NVS, UBS, ERIC, TAC … are IFRS filers whose payload the parser dropped.
+
+_IFRS_CIK = 1114448
+
+
+def _fy(year, val, filed, *, start=None):
+    return {"start": start or f"{year}-01-01", "end": f"{year}-12-31", "val": val, "accn": f"0001-{year}",
+            "fy": year + 1, "fp": "FY", "form": "20-F", "filed": filed, "frame": f"CY{year}"}
+
+
+def _at(year, val, filed):
+    return {"end": f"{year}-12-31", "val": val, "accn": f"0001-{year}", "fy": year + 1, "fp": "FY",
+            "form": "20-F", "filed": filed, "frame": f"CY{year}Q4I"}
+
+
+def _ifrs_payload(*, currency: str = "EUR", convenience_usd: bool = True) -> dict:
+    filed = {2023: "2024-02-01", 2024: "2025-02-01", 2025: "2026-02-01"}
+
+    def flows(values):
+        return {"units": {currency: [_fy(y, v, filed[y]) for y, v in values.items()]}}
+
+    def instants(values):
+        return {"units": {currency: [_at(y, v, filed[y]) for y, v in values.items()]}}
+
+    revenue = flows({2023: 45e9, 2024: 50e9, 2025: 54e9})
+    if convenience_usd:  # a one-year convenience translation in another unit (the minority unit)
+        revenue["units"]["USD"] = [_fy(2025, 58e9, filed[2025])]
+    return {"cik": _IFRS_CIK, "entityName": "Novartis AG", "facts": {
+        "dei": {"EntityCommonStockSharesOutstanding": {"units": {"shares": [_at(2025, 2.0e9, filed[2025])]}}},
+        "ifrs-full": {
+            "Revenue": revenue,
+            "ProfitLoss": flows({2023: 9.0e9, 2024: 11.0e9, 2025: 12.5e9}),
+            "ProfitLossAttributableToOwnersOfParent": flows({2023: 8.6e9, 2024: 10.8e9, 2025: 12.0e9}),
+            "ProfitLossFromOperatingActivities": flows({2023: 10e9, 2024: 13e9, 2025: 15e9}),
+            "CashFlowsFromUsedInOperatingActivities": flows({2023: 14e9, 2024: 16e9, 2025: 17e9}),
+            "PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities": flows(
+                {2023: 1.2e9, 2024: 1.3e9, 2025: 1.4e9}),
+            "Assets": instants({2023: 100e9, 2024: 105e9, 2025: 110e9}),
+            "Liabilities": instants({2023: 55e9, 2024: 57e9, 2025: 60e9}),
+            "Equity": instants({2023: 45e9, 2024: 48e9, 2025: 50e9}),
+            "EquityAttributableToOwnersOfParent": instants({2023: 44e9, 2024: 47e9, 2025: 49e9}),
+            "CurrentAssets": instants({2025: 30e9}),
+            "CurrentLiabilities": instants({2025: 25e9}),
+            "BasicEarningsLossPerShare": {"units": {f"{currency}/shares": [_fy(2025, 6.1, filed[2025])]}},
+        },
+    }}
+
+
+def test_an_ifrs_filer_has_no_period_unless_ifrs_is_asked_for() -> None:
+    facts = parse_company_facts(_ifrs_payload())
+    assert facts is not None and facts.us_gaap == {} and "Revenue" in facts.ifrs_full
+    assert normalize_sec_financials(facts) == ()  # the runner's compact facts path is unchanged
+
+
+def test_ifrs_periods_are_in_the_reporting_currency_without_eps() -> None:
+    from stockbot.shared.contracts.company_analysis import FinancialPeriod
+
+    facts = parse_company_facts(_ifrs_payload())
+    periods = {p.fiscal_year: p for p in normalize_sec_financials(facts, include_ifrs=True)}
+    assert sorted(periods) == [2023, 2024, 2025] and all(p.period_type == "ANNUAL" for p in periods.values())
+    latest = periods[2025]
+    assert latest.currency == "EUR" and latest.unit == 1  # the books' unit, never converted
+    assert latest.revenue == 54e9                           # not the USD convenience figure
+    assert latest.net_income == 12.0e9                      # owners of the parent, as us-gaap NetIncomeLoss
+    assert latest.total_equity == 49e9 and latest.total_assets == 110e9
+    assert latest.operating_profit == 15e9
+    assert latest.free_cash_flow == 17e9 - 1.4e9
+    assert latest.current_ratio_pct == pytest.approx(30 / 25 * 100)
+    assert latest.revenue_yoy_pct == pytest.approx((54 - 50) / 50 * 100)
+    # EPS is per ordinary share; the listed ADS ratio is not in companyfacts, so it is not mapped.
+    assert latest.eps is None
+    assert latest.flow_receipt.field("eps")["reason"] == "INPUT_MISSING"
+    assert latest.flow_receipt.field("revenue")["inputs"][0]["taxonomy"] == "ifrs-full"
+    assert latest.source_revision.startswith(f"sec:{_IFRS_CIK}:2025:FY:filed=2026-02-01")
+    assert FinancialPeriod.from_dict(latest.to_dict()) == latest  # the receipt contract accepts it
+
+
+def test_a_us_gaap_filer_keeps_its_us_gaap_periods_when_ifrs_is_allowed() -> None:
+    usd = _facts_payload()
+    usd["facts"]["ifrs-full"] = _ifrs_payload()["facts"]["ifrs-full"]
+    facts = parse_company_facts(usd)
+    plain = normalize_sec_financials(parse_company_facts(_facts_payload()))
+    assert normalize_sec_financials(facts, include_ifrs=True) == plain
+    assert all(p.currency == "USD" for p in plain)
+
+
+def test_two_currencies_reported_equally_are_not_guessed() -> None:
+    payload = _ifrs_payload(convenience_usd=False)
+    usd_twin = {k: {"units": {"USD": v["units"]["EUR"]}} for k, v in payload["facts"]["ifrs-full"].items()
+                if "EUR" in v["units"]}
+    for tag, body in usd_twin.items():
+        payload["facts"]["ifrs-full"][tag]["units"].update(body["units"])
+    assert normalize_sec_financials(parse_company_facts(payload), include_ifrs=True) == ()

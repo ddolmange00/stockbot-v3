@@ -69,6 +69,10 @@ OPEN_SLOT_DAYS = 200
 #: SEC: EDGAR 일별 색인을 거슬러 읽는 최대 일수(그보다 오래 멈췄으면 나이 기준으로만 갱신).
 EDGAR_INDEX_MAX_DAYS = 10
 SEC_REFRESH_DAYS = 30
+#: ``sec_status.reason`` of a companyfacts read that produced no period — the us-gaap-only reading
+#: (before 2026-10-04) and the us-gaap + ifrs-full one. A V1 row is read again once.
+SEC_NO_PERIOD_REASON_V1 = "정규화 가능한 기간 없음"
+SEC_NO_PERIOD_REASON = "정규화 가능한 기간 없음(us-gaap·ifrs-full)"
 SEC_FORMS = frozenset({"10-K", "10-K/A", "10-Q", "10-Q/A", "20-F", "20-F/A", "40-F", "40-F/A", "10-KT", "10-QT"})
 _KST = ZoneInfo("Asia/Seoul")
 _ET = ZoneInfo("America/New_York")
@@ -556,7 +560,18 @@ def us_collect(
         news = [s for s in universe if s in status and changed is not None and cik_of(s) in changed]
         stale_cut = time.time_ns() - SEC_REFRESH_DAYS * 86_400 * 1_000_000_000
         stale = sorted((s for s in universe if s in status and status[s][0] < stale_cut), key=lambda s: status[s][0])
-        order = list(dict.fromkeys([*forced, *sorted(never, key=lambda s: -caps.get(s, 0.0)), *news, *stale]))
+        # Fetched under the us-gaap-only normalizer and found nothing: read once more with ifrs-full
+        # (its rows say SEC_NO_PERIOD_REASON_V1; a re-read writes SEC_NO_PERIOD_REASON).
+        us_gaap_only = {
+            row[0] for row in conn.execute(
+                "SELECT symbol FROM sec_status WHERE status = 'OK' AND periods = 0 AND reason = ?",
+                (SEC_NO_PERIOD_REASON_V1,),
+            )
+        }
+        reread = sorted((s for s in universe if s in us_gaap_only), key=lambda s: -caps.get(s, 0.0))
+        order = list(dict.fromkeys([
+            *forced, *sorted(never, key=lambda s: -caps.get(s, 0.0)), *news, *reread, *stale,
+        ]))
         client = SecEdgarClient(cik_map_path=state / "us_cik_map.json", now=now)
         filed_before = (now.astimezone(UTC) + timedelta(days=1)).date()
         started = time.monotonic()
@@ -572,13 +587,16 @@ def us_collect(
                     conn.execute("INSERT OR REPLACE INTO sec_status (symbol, cik, fetched_at_ns, status, reason, periods) "
                                  "VALUES (?, ?, ?, 'FAILED', 'companyfacts 없음 또는 형식 위반', 0)", (symbol, cik, stamp))
                 continue
-            periods = normalize_sec_financials(facts)
+            # IFRS filers (20-F/40-F) carry their statements under ifrs-full in the same payload —
+            # periods in their reporting currency, no EPS (sec_edgar_client._IFRS_TAGS). The Rust
+            # compute gates valuation on the USD price and compares sizes only within a currency.
+            periods = normalize_sec_financials(facts, include_ifrs=True)
             book = latest_book_value_inputs(facts)
             ui.replace_period_rows(conn, "US", ui.sec_period_rows(symbol, periods, ingested_at_ns=stamp), instruments=[symbol])
             with conn:
                 conn.execute(
                     "INSERT OR REPLACE INTO sec_status VALUES (?, ?, ?, 'OK', ?, ?, ?, ?, ?, ?, ?)",
-                    (symbol, cik, stamp, None if periods else "정규화 가능한 기간 없음", len(periods),
+                    (symbol, cik, stamp, None if periods else SEC_NO_PERIOD_REASON, len(periods),
                      book.equity if book else None, book.equity_end.isoformat() if book else None,
                      book.shares if book else None, book.shares_basis if book else None,
                      book.shares_end.isoformat() if book else None),

@@ -192,6 +192,9 @@ class SecCompanyFacts:
     entity_name: str
     us_gaap: dict[str, dict[str, tuple[SecFact, ...]]]
     dei: dict[str, dict[str, tuple[SecFact, ...]]]
+    #: ``ifrs-full`` facts of an IFRS filer (20-F/40-F) — the same companyfacts payload; read only by
+    #: :func:`normalize_sec_financials` with ``include_ifrs=True``.
+    ifrs_full: dict[str, dict[str, tuple[SecFact, ...]]] = field(default_factory=dict)
 
 
 # ── HTTP (주입 가능 · network-free 테스트) ────────────────────────────────────────
@@ -537,6 +540,7 @@ def parse_company_facts(
         entity_name=str(entity).strip() if isinstance(entity, str) else "",
         us_gaap=_parse_taxonomy(facts.get("us-gaap"), filed_before, taxonomy="us-gaap"),
         dei=_parse_taxonomy(facts.get("dei"), filed_before, taxonomy="dei"),
+        ifrs_full=_parse_taxonomy(facts.get("ifrs-full"), filed_before, taxonomy="ifrs-full"),
     )
 
 
@@ -722,31 +726,116 @@ class _MetricSet:
     long_term_debt: dict[tuple[int, int], float]
 
 
-def _build_metric_set(facts: SecCompanyFacts, fye_month: int) -> _MetricSet:
-    ug = facts.us_gaap
-    money = lambda tags: _merged_facts(ug, tags, _UNIT_USD)  # noqa: E731
-    inst = lambda tags: _resolve_instant(money(tags), fye_month)  # noqa: E731
-    flow = lambda tags: _resolve_flow(money(tags), fye_month)  # noqa: E731
+@dataclass(frozen=True)
+class _TagMap:
+    """One taxonomy's concept candidates per normalized metric (priority order)."""
+
+    taxonomy: str
+    revenue: tuple[str, ...]
+    operating_income: tuple[str, ...]
+    net_income: tuple[str, ...]
+    gross_profit: tuple[str, ...]
+    ocf: tuple[str, ...]
+    capex: tuple[str, ...]
+    eps: tuple[str, ...]
+    interest_paid: tuple[str, ...]
+    assets: tuple[str, ...]
+    liabilities: tuple[str, ...]
+    equity: tuple[str, ...]
+    current_assets: tuple[str, ...]
+    current_liabilities: tuple[str, ...]
+    capital_stock: tuple[str, ...]
+    cash: tuple[str, ...]
+    short_term_invest: tuple[str, ...]
+    short_term_debt: tuple[str, ...]
+    long_term_debt: tuple[str, ...]
+
+    def facts_of(self, facts: SecCompanyFacts) -> dict[str, dict[str, tuple[SecFact, ...]]]:
+        return facts.us_gaap if self.taxonomy == "us-gaap" else facts.ifrs_full
+
+
+_US_GAAP_TAGS = _TagMap(
+    "us-gaap", _REVENUE_TAGS, _OPERATING_INCOME_TAGS, _NET_INCOME_TAGS, _GROSS_PROFIT_TAGS, _OCF_TAGS,
+    _CAPEX_TAGS, _EPS_TAGS, _INTEREST_PAID_TAGS, _ASSETS_TAGS, _LIABILITIES_TAGS, _EQUITY_TAGS,
+    _CURRENT_ASSETS_TAGS, _CURRENT_LIABILITIES_TAGS, _CAPITAL_STOCK_TAGS, _CASH_TAGS,
+    _SHORT_TERM_INVEST_TAGS, _SHORT_TERM_DEBT_TAGS, _LONG_TERM_DEBT_TAGS,
+)
+#: IFRS Accounting Taxonomy concepts of an IFRS filer (20-F/40-F) — the same concepts DART files
+#: (``ifrs-full_Revenue`` …, `dart_company_fundamentals`). Net income and equity = the parent's share
+#: first (as us-gaap ``NetIncomeLoss``/``StockholdersEquity``). Interest paid = operating, else
+#: financing classification (IAS 7.33). **EPS is not mapped**: an IFRS filer's EPS is per ordinary
+#: share and most of these list depositary shares of another ratio (BP 6, SHEL 2, AZN 0.5) that
+#: companyfacts does not carry, so a price ÷ EPS would be off by that ratio.
+_IFRS_TAGS = _TagMap(
+    "ifrs-full",
+    revenue=("Revenue", "RevenueFromContractsWithCustomers"),
+    operating_income=("ProfitLossFromOperatingActivities",),
+    net_income=("ProfitLossAttributableToOwnersOfParent", "ProfitLoss"),
+    gross_profit=("GrossProfit",),
+    ocf=("CashFlowsFromUsedInOperatingActivities",),
+    capex=("PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities",
+           "PurchaseOfPropertyPlantAndEquipment"),
+    eps=(),
+    interest_paid=("InterestPaidClassifiedAsOperatingActivities", "InterestPaidClassifiedAsFinancingActivities"),
+    assets=("Assets",),
+    liabilities=("Liabilities",),
+    equity=("EquityAttributableToOwnersOfParent", "Equity"),
+    current_assets=("CurrentAssets",),
+    current_liabilities=("CurrentLiabilities",),
+    capital_stock=("IssuedCapital",),
+    cash=("CashAndCashEquivalents",),
+    short_term_invest=("ShorttermDepositsNotClassifiedAsCashEquivalents",),
+    short_term_debt=("ShorttermBorrowings", "CurrentBorrowingsAndCurrentPortionOfNoncurrentBorrowings"),
+    long_term_debt=("NoncurrentPortionOfNoncurrentBorrowings", "LongtermBorrowings"),
+)
+
+
+def _ifrs_currency(facts: SecCompanyFacts) -> str | None:
+    """The IFRS filer's reporting currency: the ISO unit most of its annual revenue / profit /
+    operating cash flow facts carry (a convenience translation in another unit is the minority)."""
+    counts: Counter[str] = Counter()
+    for tag in (*_IFRS_TAGS.revenue, *_IFRS_TAGS.net_income, *_IFRS_TAGS.ocf):
+        for unit, rows in facts.ifrs_full.get(tag, {}).items():
+            if len(unit) == 3 and unit.isalpha() and unit.isupper():
+                counts[unit] += sum(
+                    1 for row in rows
+                    if (d := row.duration_days) is not None and _ANNUAL_MIN <= d <= _ANNUAL_MAX
+                )
+    if not counts or counts.most_common(1)[0][1] == 0:
+        return None
+    best = counts.most_common()
+    if len(best) > 1 and best[0][1] == best[1][1]:
+        return None  # two currencies equally reported: not guessing which one is the books'
+    return best[0][0]
+
+
+def _build_metric_set(
+    facts: SecCompanyFacts, fye_month: int, tags: _TagMap = _US_GAAP_TAGS, currency: str = _UNIT_USD,
+) -> _MetricSet:
+    ug = tags.facts_of(facts)
+    money = lambda names: _merged_facts(ug, names, currency)  # noqa: E731
+    inst = lambda names: _resolve_instant(money(names), fye_month)  # noqa: E731
+    flow = lambda names: _resolve_flow(money(names), fye_month)  # noqa: E731
     return _MetricSet(
-        revenue=flow(_REVENUE_TAGS),
-        operating_profit=flow(_OPERATING_INCOME_TAGS),
-        net_income=flow(_NET_INCOME_TAGS),
-        gross_profit=flow(_GROSS_PROFIT_TAGS),
-        ocf=flow(_OCF_TAGS),
-        capex=flow(_CAPEX_TAGS),
+        revenue=flow(tags.revenue),
+        operating_profit=flow(tags.operating_income),
+        net_income=flow(tags.net_income),
+        gross_profit=flow(tags.gross_profit),
+        ocf=flow(tags.ocf),
+        capex=flow(tags.capex),
         # Weighted share denominators change between cumulative periods; EPS is not additive.
-        eps=_resolve_flow(_merged_facts(ug, _EPS_TAGS, _UNIT_EPS), fye_month, additive=False),
-        interest_paid=flow(_INTEREST_PAID_TAGS),
-        assets=inst(_ASSETS_TAGS),
-        liabilities=inst(_LIABILITIES_TAGS),
-        equity=inst(_EQUITY_TAGS),
-        current_assets=inst(_CURRENT_ASSETS_TAGS),
-        current_liabilities=inst(_CURRENT_LIABILITIES_TAGS),
-        capital_stock=inst(_CAPITAL_STOCK_TAGS),
-        cash=inst(_CASH_TAGS),
-        short_term_invest=inst(_SHORT_TERM_INVEST_TAGS),
-        short_term_debt=inst(_SHORT_TERM_DEBT_TAGS),
-        long_term_debt=inst(_LONG_TERM_DEBT_TAGS),
+        eps=_resolve_flow(_merged_facts(ug, tags.eps, f"{currency}/shares"), fye_month, additive=False),
+        interest_paid=flow(tags.interest_paid),
+        assets=inst(tags.assets),
+        liabilities=inst(tags.liabilities),
+        equity=inst(tags.equity),
+        current_assets=inst(tags.current_assets),
+        current_liabilities=inst(tags.current_liabilities),
+        capital_stock=inst(tags.capital_stock),
+        cash=inst(tags.cash),
+        short_term_invest=inst(tags.short_term_invest),
+        short_term_debt=inst(tags.short_term_debt),
+        long_term_debt=inst(tags.long_term_debt),
     )
 
 
@@ -770,8 +859,10 @@ def _financial_period(
     fy: int,
     quarter: int | None,
     metrics: _MetricSet,
+    currency: str = _UNIT_USD,
 ) -> FinancialPeriod | None:
-    """(fy, quarter[None=연간]) 한 기간을 :class:`FinancialPeriod` 로 조립. 핵심 결측이면 None."""
+    """(fy, quarter[None=연간]) 한 기간을 :class:`FinancialPeriod` 로 조립. 핵심 결측이면 None.
+    ``currency`` = 금액 사실의 단위(us-gaap = USD · IFRS 제출자 = 그 보고 통화)."""
     period_type = "ANNUAL" if quarter is None else "QUARTERLY"
 
     def instant(book: dict[tuple[int, int], float]) -> float | None:
@@ -926,16 +1017,16 @@ def _financial_period(
     fp_label = "FY" if quarter is None else f"Q{quarter}"
     flow_receipt = FinancialFlowReceipt.from_dict({"schema": "financial_flow_receipt.v1",
         "rule_version": FinancialFlowReceipt.RULE, "publication_clock": "SEC_FILED_DATE_NOT_SYSTEM_AVAILABILITY",
-        "cik": cik, "fiscal_year": fy, "fiscal_quarter": quarter, "currency": _UNIT_USD, "unit": 1,
+        "cik": cik, "fiscal_year": fy, "fiscal_quarter": quarter, "currency": currency, "unit": 1,
         "fields": source_fields, "prior_year_fields": prior_fields, "derived_fields": derived})
     return FinancialPeriod(
         period=f"{fy} {span}",
         period_type=period_type,
         fiscal_year=fy,
         fiscal_quarter=quarter,
-        # US 10-K/10-Q 는 연결 재무제표다.
+        # US 10-K/10-Q(및 20-F/40-F) 는 연결 재무제표다.
         statement_scope=StatementScope.CONSOLIDATED,
-        currency=_UNIT_USD,
+        currency=currency,
         unit=1,
         source_revision=f"sec:{cik}:{fy}:{fp_label}"
         + _period_provenance(
@@ -1130,21 +1221,38 @@ def normalize_sec_financials(
     *,
     max_quarters: int = 8,
     max_annuals: int = 3,
+    include_ifrs: bool = False,
 ) -> tuple[FinancialPeriod, ...]:
     """companyfacts → 분기(최대 8기)+연간(최대 3기) :class:`FinancialPeriod` 시계열(최신순).
 
     DART 경로와 **같은 깊이**: 매출총이익률·ROA·부채비율·유동비율·YoY·FCF·순차입금·이자보상배율까지
     파생하고, 현금흐름의 누적/3개월 basis 를 각 period 에 각인한다. 산출 불가 지표는 지어내지 않고
     None(coverage 에 반영). 재무를 만들 수 없으면 빈 튜플(호출부가 UNSUPPORTED 영수증으로 처리).
+
+    ``include_ifrs``: us-gaap 연간 사실이 없는 회사(20-F/40-F IFRS 제출자)는 같은 companyfacts 의
+    ``ifrs-full`` 사실로 같은 규칙의 기간을 만든다 — 금액 단위 = 그 회사의 보고 통화(:func:`_ifrs_currency`,
+    USD 로 환산하지 않는다), EPS 는 매핑하지 않는다(:data:`_IFRS_TAGS`). 2026-10-04 실측: 1단 분석의 미장
+    보통주 5,621 중 909 가 "companyfacts 는 있는데 정규화 가능한 기간 없음"이었고 그 상당수가 IFRS 제출자다.
+    기본값 False = 종전과 같다(러너 입력 compact 사실 ``sec_facts_store`` 는 USD 만 다룬다).
     """
+    tags, currency = _US_GAAP_TAGS, _UNIT_USD
     fye_month = _fye_month(
         _merged_facts(facts.us_gaap, _NET_INCOME_TAGS, _UNIT_USD),
         _merged_facts(facts.us_gaap, _REVENUE_TAGS, _UNIT_USD),
         _merged_facts(facts.us_gaap, _OCF_TAGS, _UNIT_USD),
     )
+    if fye_month is None and include_ifrs and facts.ifrs_full:
+        ifrs_currency = _ifrs_currency(facts)
+        if ifrs_currency is not None:
+            tags, currency = _IFRS_TAGS, ifrs_currency
+            fye_month = _fye_month(
+                _merged_facts(facts.ifrs_full, _IFRS_TAGS.net_income, currency),
+                _merged_facts(facts.ifrs_full, _IFRS_TAGS.revenue, currency),
+                _merged_facts(facts.ifrs_full, _IFRS_TAGS.ocf, currency),
+            )
     if fye_month is None:
         return ()
-    metrics = _build_metric_set(facts, fye_month)
+    metrics = _build_metric_set(facts, fye_month, tags, currency)
 
     # 연간 후보 = 매출/순이익 연간이 있는 회계연도(최신순).
     annual_years = sorted(
@@ -1166,12 +1274,12 @@ def normalize_sec_financials(
 
     periods: list[FinancialPeriod] = []
     for fy in annual_years:
-        period = _financial_period(cik=facts.cik, fy=fy, quarter=None, metrics=metrics)
+        period = _financial_period(cik=facts.cik, fy=fy, quarter=None, metrics=metrics, currency=currency)
         if period is not None:
             periods.append(period)
     for fy, quarter in quarter_keys:
         period = _financial_period(
-            cik=facts.cik, fy=fy, quarter=quarter, metrics=metrics
+            cik=facts.cik, fy=fy, quarter=quarter, metrics=metrics, currency=currency
         )
         if period is not None:
             periods.append(period)

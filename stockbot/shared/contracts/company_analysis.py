@@ -102,6 +102,12 @@ def _optional_text(value: object, name: str) -> str | None:
     return _text(value, name)
 
 
+def _iso_currency(value: object) -> bool:
+    """An ISO 4217-shaped code (three uppercase letters), not the unknown/test ``XXX``."""
+    return (isinstance(value, str) and len(value) == 3 and value.isascii() and value.isalpha()
+            and value.isupper() and value != "XXX")
+
+
 def _iso(value: object, name: str) -> str:
     text = _text(value, name)
     try:
@@ -429,7 +435,8 @@ class FinancialFlowReceipt:
                     or type(raw.get("fiscal_year")) is not int or raw["fiscal_year"] < 1900
                     or raw.get("fiscal_quarter") not in (None, 1, 2, 3, 4)
                     or (raw.get("fiscal_quarter") is not None and type(raw["fiscal_quarter"]) is not int)
-                    or raw.get("currency") != "USD" or type(raw.get("unit")) is not int or raw["unit"] != 1
+                    or not _iso_currency(raw.get("currency"))
+                    or type(raw.get("unit")) is not int or raw["unit"] != 1
                     or not isinstance(raw.get("fields"), dict) or set(raw["fields"]) != set(self.FIELDS)
                     or not isinstance(raw.get("prior_year_fields"), dict)
                     or set(raw["prior_year_fields"]) != {"revenue", "operating_profit", "net_income"}):
@@ -445,7 +452,12 @@ class FinancialFlowReceipt:
                 for source in [*inputs, *([excluded] if excluded is not None else [])]:
                     if not isinstance(source, dict) or set(source) != {"start", "end", "val", "fy", "fp", "form", "filed", "frame", "accn", "first_filed", "amended", "taxonomy", "concept", "unit"}:
                         raise ValueError("invalid SEC source fact")
-                    if source["taxonomy"] != "us-gaap" or not isinstance(source["concept"], str) or not source["concept"].strip() or source["unit"] != ("USD/shares" if name == "eps" else "USD"):
+                    # us-gaap (USD) or ifrs-full (the IFRS filer's reporting currency); every amount
+                    # is in the receipt's one currency — a receipt never mixes units.
+                    currency = raw["currency"]
+                    if (source["taxonomy"] not in ("us-gaap", "ifrs-full")
+                            or not isinstance(source["concept"], str) or not source["concept"].strip()
+                            or source["unit"] != (f"{currency}/shares" if name == "eps" else currency)):
                         raise ValueError("unverified SEC source concept/unit")
                     if _finite(source["val"], "SEC source value") is None:
                         raise ValueError("missing SEC source value")
