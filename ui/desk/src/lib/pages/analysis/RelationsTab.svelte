@@ -17,6 +17,7 @@
   import Section from '../auto/Section.svelte';
   import { buildWorld, type ColorBasis, type SelKey } from '../atlas/constellation';
   import GraphView from '../atlas/GraphView.svelte';
+  import RunnerSectors from '../atlas/RunnerSectors.svelte';
   import { viewport } from '../atlas/narrow.svelte';
   import ValueView from '../brief/ValueView.svelte';
   import { ANALYSIS_KEY_LABELS } from './view';
@@ -28,6 +29,8 @@
   const kr = $derived<SectorGraphData | null>(desk.atlasGraphKr.env?.data ?? null);
   const us = $derived<SectorGraphData | null>(desk.atlasGraphUs.env?.data ?? null);
   const mine = $derived(market === 'KR' ? desk.atlasGraphKr : desk.atlasGraphUs);
+  // 이 종목 시장의 러너 섹터 단면(세대 17) — 서버 값 그대로.
+  const mineRunner = $derived((market === 'KR' ? kr : us)?.rs_runner ?? null);
   const world = $derived(buildWorld(kr, us, 'both', viewport.aspect));
   const code = $derived(market === 'US' ? symbol.toUpperCase() : symbol);
   const inGraph = $derived(world.byKey.has(`${market}:${code}`));
@@ -64,7 +67,8 @@
         <button type="button" aria-pressed={basis === 'field'} onclick={() => (basis = 'field')}>분야 대비</button>
       </div>
     </div>
-    {#if (kr ?? us)?.rs_runner}<p class="rs-runner">상대강도 — {(kr ?? us)?.rs_runner?.text}</p>{/if}
+    {#if (kr ?? us)?.rs_desk}<p class="rs-runner">상대강도 — {(kr ?? us)?.rs_desk}</p>{/if}
+    {#if mineRunner}<RunnerSectors block={mineRunner} />{/if}
     {#if !kr || !us}
       {#if mine.kind === 'error' && !mine.env}
         <ErrorState error={mine.error} retryAt={mine.retryAt} pending={false} />

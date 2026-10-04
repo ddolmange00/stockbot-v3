@@ -18,6 +18,7 @@
   import { buildWorld, findNodes, type ColorBasis, type Scope } from './constellation';
   import { pctText, TONE_LEGEND, tone } from './graph';
   import GraphView from './GraphView.svelte';
+  import RunnerSectors from './RunnerSectors.svelte';
   import { viewport } from './narrow.svelte';
   import { atlasSelection } from './selection.svelte';
 
@@ -42,6 +43,8 @@
   const usState = $derived(desk.atlasGraphUs);
   const kr = $derived<SectorGraphData | null>(scope === 'US' ? null : (krState.env?.data ?? null));
   const us = $derived<SectorGraphData | null>(scope === 'KR' ? null : (usState.env?.data ?? null));
+  // 보이는 시장마다 러너 섹터 단면(세대 17) — 서버 값 그대로.
+  const runnerBlocks = $derived([kr, us].flatMap((d) => (d?.rs_runner ? [d.rs_runner] : [])));
   const waiting = $derived((scope !== 'US' && !kr) || (scope !== 'KR' && !us));
   const failed = $derived(scope !== 'US' && !kr && krState.kind === 'error' ? krState : scope !== 'KR' && !us && usState.kind === 'error' ? usState : null);
   const world = $derived(buildWorld(kr, us, scope, viewport.aspect));
@@ -124,7 +127,8 @@
         <input type="search" placeholder="종목 찾기(이름·코드, 두 시장)" bind:value={query} autocomplete="off" />
       </label>
     </div>
-    {#if (kr ?? us)?.rs_runner}<p class="rs-runner">상대강도 — {(kr ?? us)?.rs_runner?.text}</p>{/if}
+    {#if (kr ?? us)?.rs_desk}<p class="rs-runner">상대강도 — {(kr ?? us)?.rs_desk}</p>{/if}
+    {#each runnerBlocks as b (b.market ?? b.text)}<RunnerSectors block={b} />{/each}
     {#if hits.length || query.trim()}
       <ul class="hits">
         {#each hits as i (i)}

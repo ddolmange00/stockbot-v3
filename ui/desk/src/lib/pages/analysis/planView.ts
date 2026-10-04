@@ -3,7 +3,7 @@
  * 값·문장·판정은 서버 것 그대로다: 여기서는 서버 차트 좌표(`chart.lines`·`chart.zones`)를 차트 부품의 모양으로 바꾸고,
  * 이미 그린 러너 카드 레벨과 같은 가격은 한 번만 그리며, 코드를 사전 말로 옮길 뿐이다.
  */
-import type { Bar } from '../../data/instrument';
+import type { Bar, StructureZone } from '../../data/instrument';
 import type { PlanChartLine, PlanRow, SymbolPlanData } from '../../data/symbolPlan';
 import type { Level, PlanBox } from './CandleChart.svelte';
 import { priceText } from './view';
@@ -48,6 +48,19 @@ export function planBoxes(plan: SymbolPlanData | null, bars: readonly Bar[]): Pl
     out.push({ key: z.key, lo, hi, from: at < 0 ? bars.length - 1 : at, label: z.label, tone: STOP_BOX_ROLES.has(z.role) ? 'stop' : 'wait' });
   }
   return out;
+}
+
+/**
+ * 러너 지지 존 상자(서버 `structure_zone`, 세대 17) — 준비됐고 존이 있을 때만, 기준 봉의 세션부터 끝까지.
+ * 계획 상자(데스크 존 계산)보다 먼저 그린다.
+ */
+export function runnerZoneBox(zone: StructureZone | null, bars: readonly Bar[]): PlanBox[] {
+  if (!zone || zone.status !== 'READY' || !zone.has_zone || bars.length === 0) return [];
+  const lo = Number(zone.lo);
+  const hi = Number(zone.hi);
+  if (zone.lo === null || zone.hi === null || !Number.isFinite(lo) || !Number.isFinite(hi)) return [];
+  const at = zone.as_of_date === null ? 0 : bars.findIndex((b) => b.date >= (zone.as_of_date as string));
+  return [{ key: 'runner-zone', lo, hi, from: at < 0 ? bars.length - 1 : at, label: '러너 지지 존', tone: 'runner' }];
 }
 
 /** 사다리 칸의 가격 글자 — 구간이면 "lo ~ hi", 하나면 그 값, 없으면 "—". */

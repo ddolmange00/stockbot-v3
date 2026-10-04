@@ -28,6 +28,7 @@ import {
   timeOrNull,
   type Envelope,
   type ListCut,
+  type Obj,
 } from './guard';
 
 export const ATLAS_SCHEMA = {
@@ -575,16 +576,153 @@ export interface FieldEdge {
   review_state: string | null;
 }
 
-/** 이 상대강도가 러너에게 무엇인지(서버 문장 — 지금은 러너 미사용). 옛 응답은 null. */
-export interface RsRunner {
-  used: boolean;
-  text: string;
+/** 러너 섹터 단면의 순위 섹터 한 줄 — 러너 등급(§3-3)이 읽는 값 그대로(서버 숫자). */
+export interface RunnerSectorRow {
+  sector: string;
+  rank: number;
+  n_sectors: number;
+  rs_pct: number;
+  pctile: number | null;
+  is_leading: boolean;
+  is_lagging: boolean;
+  member_count: number;
+  cap_weighted_return_pct: number;
+  market_return_pct: number;
 }
 
-function parseRsRunner(value: unknown, path: string): RsRunner | null {
+/**
+ * 러너 섹터 단면(runtime.sqlite 세대 17) — 한 시장, 러너가 게시한 그대로. 기준 세션·계산 시각이 그 값의 시점이고,
+ * 없으면 NOT_READY 와 이유. 옛 응답(used·text 만)은 null — 러너 값으로 읽지 않는다.
+ */
+export interface RsRunner {
+  used: boolean;
+  status: 'READY' | 'NOT_READY';
+  blank_reason: string | null;
+  text: string;
+  market: string | null;
+  section: 'BUILT' | 'NO_MAP' | null;
+  /** 기준 세션을 정한 방법 — 벤치마크 최신 일봉 · 등급이 마지막으로 쥔 단면. */
+  basis: 'BENCHMARK_SESSION' | 'GRADE_LAST_HELD' | null;
+  why: string | null;
+  as_of: string | null;
+  computed_at: string | null;
+  published_at: string | null;
+  horizon_sessions: number | null;
+  universe: number | null;
+  with_bar: number | null;
+  members: number | null;
+  left_out: number | null;
+  sectors: RunnerSectorRow[];
+}
+
+/** 종목의 러너 섹터 읽기 — 순위(등급이 읽는 그대로) 또는 순위 없음과 이유. */
+export type RunnerReading =
+  | { state: 'RATED'; rank: number; n_sectors: number; rs_pct: number; pctile: number | null; is_leading: boolean; is_lagging: boolean; member_count: number }
+  | { state: 'UNRANKED'; why: string };
+
+/** 종목 한 줄 — 러너가 본 섹터와 그 읽기, 단면의 기준 시점. 옛 응답은 null. */
+export interface RsRunnerMember {
+  used: boolean;
+  status: 'READY' | 'NOT_READY';
+  blank_reason: string | null;
+  text: string;
+  sector: string | null;
+  reading: RunnerReading | null;
+  as_of: string | null;
+  computed_at: string | null;
+  published_at: string | null;
+}
+
+const RUNNER_STATUSES = ['READY', 'NOT_READY'] as const;
+
+function parseRunnerSectorRow(v: unknown, p: string): RunnerSectorRow {
+  const o = obj(v, p);
+  return {
+    sector: str(has(o, 'sector', p), `${p}.sector`),
+    rank: num(has(o, 'rank', p), `${p}.rank`),
+    n_sectors: num(has(o, 'n_sectors', p), `${p}.n_sectors`),
+    rs_pct: num(has(o, 'rs_pct', p), `${p}.rs_pct`),
+    pctile: numOrNull(has(o, 'pctile', p), `${p}.pctile`),
+    is_leading: has(o, 'is_leading', p) === true,
+    is_lagging: has(o, 'is_lagging', p) === true,
+    member_count: num(has(o, 'member_count', p), `${p}.member_count`),
+    cap_weighted_return_pct: num(has(o, 'cap_weighted_return_pct', p), `${p}.cap_weighted_return_pct`),
+    market_return_pct: num(has(o, 'market_return_pct', p), `${p}.market_return_pct`),
+  };
+}
+
+/** 문서의 선택 문자열(없으면 null — `opt` 는 없는 키를 null 로 준다). */
+function optStr(o: Obj, key: string, p: string): string | null {
+  return strOrNull(opt(o, key), `${p}.${key}`);
+}
+
+export function parseRsRunner(value: unknown, path: string): RsRunner | null {
   if (value === null || value === undefined) return null;
   const o = obj(value, path);
-  return { used: has(o, 'used', path) === true, text: str(has(o, 'text', path), `${path}.text`) };
+  // 옛 응답(used·text 만) — 러너 값이 아니다.
+  if (opt(o, 'status') === null) return null;
+  const section = has(o, 'section', path);
+  const basis = has(o, 'basis', path);
+  return {
+    used: has(o, 'used', path) === true,
+    status: oneOf(has(o, 'status', path), `${path}.status`, RUNNER_STATUSES),
+    blank_reason: strOrNull(has(o, 'blank_reason', path), `${path}.blank_reason`),
+    text: str(has(o, 'text', path), `${path}.text`),
+    market: strOrNull(has(o, 'market', path), `${path}.market`),
+    section: section === null ? null : oneOf(section, `${path}.section`, ['BUILT', 'NO_MAP'] as const),
+    basis: basis === null ? null : oneOf(basis, `${path}.basis`, ['BENCHMARK_SESSION', 'GRADE_LAST_HELD'] as const),
+    why: strOrNull(has(o, 'why', path), `${path}.why`),
+    as_of: strOrNull(has(o, 'as_of', path), `${path}.as_of`),
+    computed_at: strOrNull(has(o, 'computed_at', path), `${path}.computed_at`),
+    published_at: strOrNull(has(o, 'published_at', path), `${path}.published_at`),
+    horizon_sessions: numOrNull(has(o, 'horizon_sessions', path), `${path}.horizon_sessions`),
+    universe: numOrNull(has(o, 'universe', path), `${path}.universe`),
+    with_bar: numOrNull(has(o, 'with_bar', path), `${path}.with_bar`),
+    members: numOrNull(has(o, 'members', path), `${path}.members`),
+    left_out: numOrNull(has(o, 'left_out', path), `${path}.left_out`),
+    sectors: list(has(o, 'sectors', path), `${path}.sectors`, parseRunnerSectorRow),
+  };
+}
+
+function parseRunnerReading(v: unknown, p: string): RunnerReading | null {
+  if (v === null || v === undefined) return null;
+  const o = obj(v, p);
+  const state = oneOf(has(o, 'state', p), `${p}.state`, ['RATED', 'UNRANKED'] as const);
+  if (state === 'UNRANKED') return { state, why: str(has(o, 'why', p), `${p}.why`) };
+  return {
+    state,
+    rank: num(has(o, 'rank', p), `${p}.rank`),
+    n_sectors: num(has(o, 'n_sectors', p), `${p}.n_sectors`),
+    rs_pct: num(has(o, 'rs_pct', p), `${p}.rs_pct`),
+    pctile: numOrNull(has(o, 'pctile', p), `${p}.pctile`),
+    is_leading: has(o, 'is_leading', p) === true,
+    is_lagging: has(o, 'is_lagging', p) === true,
+    member_count: num(has(o, 'member_count', p), `${p}.member_count`),
+  };
+}
+
+export function parseRsRunnerMember(value: unknown, path: string): RsRunnerMember | null {
+  if (value === null || value === undefined) return null;
+  const o = obj(value, path);
+  // 옛 응답(used·text 만) — 러너 값이 아니다.
+  if (opt(o, 'status') === null) return null;
+  return {
+    used: has(o, 'used', path) === true,
+    status: oneOf(has(o, 'status', path), `${path}.status`, RUNNER_STATUSES),
+    blank_reason: strOrNull(has(o, 'blank_reason', path), `${path}.blank_reason`),
+    text: str(has(o, 'text', path), `${path}.text`),
+    sector: strOrNull(has(o, 'sector', path), `${path}.sector`),
+    reading: parseRunnerReading(has(o, 'reading', path), `${path}.reading`),
+    as_of: strOrNull(has(o, 'as_of', path), `${path}.as_of`),
+    computed_at: strOrNull(has(o, 'computed_at', path), `${path}.computed_at`),
+    published_at: strOrNull(has(o, 'published_at', path), `${path}.published_at`),
+  };
+}
+
+function parseRunnerByMarket(v: unknown, p: string): { KR: RsRunner | null; US: RsRunner | null } | null {
+  if (v === null || v === undefined) return null;
+  const o = obj(v, p);
+  return { KR: parseRsRunner(opt(o, 'KR'), `${p}.KR`), US: parseRsRunner(opt(o, 'US'), `${p}.US`) };
 }
 
 export interface SectorTreeData {
@@ -593,7 +731,10 @@ export interface SectorTreeData {
   taxonomy: TaxonomyInfo;
   windows: number[];
   leaders_rule: string;
-  rs_runner: RsRunner | null;
+  /** 데스크 상대강도가 무엇인지(서버 문장 — 러너는 읽지 않음). 옛 응답은 null. */
+  rs_desk: string | null;
+  /** 러너 섹터 단면 — 시장마다. 옛 응답은 null. */
+  rs_runner_by_market: { KR: RsRunner | null; US: RsRunner | null } | null;
   markets: TreeMarket[];
   sectors: TreeSector[];
   sectors_blank_reason: string | null;
@@ -707,7 +848,8 @@ function parseSectorTreeData(raw: unknown, p: string): SectorTreeData {
     taxonomy: parseTaxonomy(has(o, 'taxonomy', p), `${p}.taxonomy`),
     windows: list(has(o, 'windows', p), `${p}.windows`, (v, q) => count(v, q)),
     leaders_rule: str(has(o, 'leaders_rule', p), `${p}.leaders_rule`),
-    rs_runner: parseRsRunner(opt(o, 'rs_runner'), `${p}.rs_runner`),
+    rs_desk: optStr(o, 'rs_desk', p),
+    rs_runner_by_market: parseRunnerByMarket(opt(o, 'rs_runner_by_market'), `${p}.rs_runner_by_market`),
     markets: list(has(o, 'markets', p), `${p}.markets`, parseTreeMarket),
     sectors: list(has(o, 'sectors', p), `${p}.sectors`, (v, q): TreeSector => {
       const s = obj(v, q);
@@ -796,6 +938,7 @@ export interface FieldMembersData {
   field: { id: string; name: string; sector: SectorRef | null; count: number };
   mcap_unit: string;
   leaders_rule: string;
+  rs_desk: string | null;
   rs_runner: RsRunner | null;
   offset: number;
   limit: number;
@@ -820,6 +963,7 @@ function parseFieldMembersData(raw: unknown, p: string): FieldMembersData {
     },
     mcap_unit: str(has(o, 'mcap_unit', p), `${p}.mcap_unit`),
     leaders_rule: str(has(o, 'leaders_rule', p), `${p}.leaders_rule`),
+    rs_desk: optStr(o, 'rs_desk', p),
     rs_runner: parseRsRunner(opt(o, 'rs_runner'), `${p}.rs_runner`),
     offset: count(has(o, 'offset', p), `${p}.offset`),
     limit: count(has(o, 'limit', p), `${p}.limit`),
@@ -1035,8 +1179,10 @@ export interface InstrumentRs {
   benchmark: { instrument_id: string | null; name: string | null };
   weight_basis: { source: string; as_of: string | null; note: string | null };
   windows: InstrumentRsWindow[];
-  /** 서버 문장 — 이 상대강도는 러너 미사용. 옛 응답은 null. */
-  runner: RsRunner | null;
+  /** 서버 문장 — 이 상대강도는 데스크 관측(러너는 읽지 않음). 옛 응답은 null. */
+  desk: string | null;
+  /** 러너 섹터 단면의 이 종목 줄(세대 17). 옛 응답은 null. */
+  runner: RsRunnerMember | null;
   blank_reason: string | null;
 }
 
@@ -1084,7 +1230,8 @@ function parseInstrumentRs(v: unknown, p: string): InstrumentRs | null {
         blank_reason: strOrNull(has(r, 'blank_reason', q), `${q}.blank_reason`),
       };
     }),
-    runner: parseRsRunner(opt(o, 'runner'), `${p}.runner`),
+    desk: optStr(o, 'desk', p),
+    runner: parseRsRunnerMember(opt(o, 'runner'), `${p}.runner`),
     blank_reason: strOrNull(has(o, 'blank_reason', p), `${p}.blank_reason`),
   };
 }
@@ -1456,6 +1603,7 @@ export interface SectorGraphData {
   mcap_unit: string;
   scale: number;
   rules: Record<string, string>;
+  rs_desk: string | null;
   rs_runner: RsRunner | null;
   analysis: { source: string; date: string | null; status: string; instruments: number; blank_reason: string | null };
   logos: { status: string; count: number; blank_reason: string | null; fallback: string };
@@ -1605,6 +1753,7 @@ function parseSectorGraphData(raw: unknown, p: string): SectorGraphData {
     mcap_unit: str(has(o, 'mcap_unit', p), `${p}.mcap_unit`),
     scale: num(has(o, 'scale', p), `${p}.scale`),
     rules: Object.fromEntries(Object.entries(rules).map(([k, v]) => [k, str(v, `${p}.rules.${k}`)])),
+    rs_desk: optStr(o, 'rs_desk', p),
     rs_runner: parseRsRunner(opt(o, 'rs_runner'), `${p}.rs_runner`),
     analysis: {
       source: str(has(an, 'source', `${p}.analysis`), `${p}.analysis.source`),

@@ -20,12 +20,15 @@
 //!   [`compute_sector_rs_map`] on the legacy axis (KR KIS axis code, US
 //!   screener sector) over [`SECTOR_RS_HORIZON`] sessions, published for the
 //!   runner to bind later (it does not today).
-//! * **Not the runner's** ([`RS_NOT_RUNNER`], every model carrying these
-//!   numbers states it): the runner's §3-3 sector axis reads its own
+//! * **The desk's, not the runner's** ([`RS_DESK`], every model carrying
+//!   these numbers states it): the runner's §3-3 sector axis reads its own
 //!   cross-section (`composition/derive_grade.rs`: back-adjusted closes over
 //!   21 sessions, the sectors of the KIS sector snapshot in KR and of the
-//!   NASDAQ screener in the US), computed inside the runner and published
-//!   nowhere — so there is no runner reading to project here (the
+//!   NASDAQ screener in the US). The runner publishes that section
+//!   (`runtime.sqlite` generation 17, `runner_sector_rs`), and the models
+//!   project it beside these numbers as it is — [`rs_runner_json`] per
+//!   market, [`rs_member_json`] per instrument — with its basis session and
+//!   computation instant, NOT_READY with why when there is none (the
 //!   desk-vs-runner audit, 2026-10-04 §A).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -37,9 +40,13 @@ use stock_data::relative_strength::{
 };
 use stock_data::sector_rs::{SectorMemberReturn, SectorRsParams, compute_sector_rs_map};
 
+use stock_strategy::runner_facts::{MemberReading, SectionStatus, SectorMemberRow};
+
 use super::lake::{Series, date_text, usable_closes};
 use super::taxonomy::{Benchmarks, Taxonomy};
-use super::{MarketGraph, sort_members};
+use super::{BotFacts, MarketGraph, sort_members};
+use crate::legacy_import::py::rfc3339_micros;
+use crate::surface_http::runtime::session_date;
 
 /// Relative-strength windows, sessions.
 pub const WINDOWS: [usize; 2] = [20, 60];
@@ -47,13 +54,141 @@ pub const WINDOWS: [usize; 2] = [20, 60];
 pub const LEADERS: usize = 3;
 /// `SECTOR_RS_HORIZON_SESSIONS_DEFAULT` of the legacy scan.
 pub const SECTOR_RS_HORIZON: usize = 21;
-/// What the atlas relative strength is to the runner — nothing (module doc),
-/// as the models state it (`rs_runner`).
-pub const RS_NOT_RUNNER: &str = "러너 미사용 — 데스크 관측(lake 저장 종가 그대로 · 분류표의 섹터·분야). 러너 등급의 섹터 상대강도는 러너 안에서만 계산되고 저장되지 않음(수정주가 21세션 · 섹터는 국장 KIS 섹터 스냅샷, 미장 나스닥 스크리너)";
+/// What the atlas relative strength is: the desk's, which the runner does not
+/// read (module doc), as the models state it (`rs_desk`).
+pub const RS_DESK: &str = "데스크 관측 — lake 저장 종가 그대로 · 분류표의 섹터·분야로 데스크가 계산하고 러너는 읽지 않음. 러너 등급(§3-3)이 읽는 섹터 상대강도는 러너 섹터 단면";
+/// What the runner's block is (`rs_runner.text`).
+pub const RS_RUNNER: &str = "러너 섹터 단면 — 러너 등급(§3-3)이 읽는 그대로(수정주가 21세션 · 섹터는 국장 KIS 섹터 스냅샷, 미장 나스닥 스크리너) · 기준 세션과 계산 시각이 그 값의 시점";
+/// Why a market has no runner section to show while the runner was read.
+pub const RS_RUNNER_ABSENT: &str =
+    "러너가 아직 이 시장의 섹터 단면을 게시하지 않음 — 세대 17 러너의 표시 발행기가 1분마다 게시";
+/// Why an instrument has no row in its market's runner section.
+pub const RS_MEMBER_ABSENT: &str =
+    "이 종목은 러너 섹터 단면에 없음 — 기준 세션 일봉이 없거나 러너 유니버스 밖";
 
-/// `{used: false, text}` — [`RS_NOT_RUNNER`] as the models carry it.
-pub fn rs_runner_json() -> Value {
-    json!({"used": false, "text": RS_NOT_RUNNER})
+/// RFC 3339 of an instant in nanoseconds.
+fn at_text(ns: i64) -> Option<String> {
+    rfc3339_micros(ns.div_euclid(1_000))
+}
+
+/// Why `bot` has no section of `market` to show.
+fn runner_absent(bot: &BotFacts) -> String {
+    if bot.status == "READY" {
+        return RS_RUNNER_ABSENT.to_string();
+    }
+    bot.source
+        .get("blank_reason")
+        .and_then(Value::as_str)
+        .map_or_else(|| RS_RUNNER_ABSENT.to_string(), str::to_string)
+}
+
+/// `rs_runner` of `market`: the runner's published sector cross-section as it
+/// is — its status (a NO_MAP section with the runner's why), its basis
+/// session and computation instant, its sizes and every ranked sector as the
+/// grade reads it; NOT_READY with why when there is none.
+pub fn rs_runner_json(bot: &BotFacts, market: &str) -> Value {
+    match &bot.runner {
+        Some(doc) => json!({
+            "used": true,
+            "status": "READY",
+            "blank_reason": null,
+            "text": RS_RUNNER,
+            "market": market,
+            "section": doc.status,
+            "basis": doc.basis,
+            "why": doc.why,
+            "as_of": session_date(doc.as_of_ns),
+            "computed_at": at_text(doc.computed_at_ns),
+            "published_at": at_text(doc.published_at_ns),
+            "horizon_sessions": doc.params.horizon_sessions,
+            "universe": doc.universe,
+            "with_bar": doc.with_bar,
+            "members": doc.members,
+            "left_out": doc.left_out,
+            "sectors": doc.sectors,
+        }),
+        None => json!({
+            "used": false,
+            "status": "NOT_READY",
+            "blank_reason": runner_absent(bot),
+            "text": RS_RUNNER,
+            "market": market,
+            "section": null,
+            "basis": null,
+            "why": null,
+            "as_of": null,
+            "computed_at": null,
+            "published_at": null,
+            "horizon_sessions": null,
+            "universe": null,
+            "with_bar": null,
+            "members": null,
+            "left_out": null,
+            "sectors": [],
+        }),
+    }
+}
+
+/// `rs.runner` of the instrument `code`: its row in the runner's section of
+/// its market (`bot`) — the sector the runner matched it to and that sector's
+/// reading as the grade carries it, or why it has none — with the section's
+/// basis session and computation instant.
+pub fn rs_member_json(bot: &BotFacts, code: &str) -> Value {
+    let Some(doc) = &bot.runner else {
+        return json!({
+            "used": false,
+            "status": "NOT_READY",
+            "blank_reason": runner_absent(bot),
+            "text": RS_RUNNER,
+            "sector": null,
+            "reading": null,
+            "as_of": null,
+            "computed_at": null,
+            "published_at": null,
+        });
+    };
+    let member = bot
+        .per_code
+        .get(code)
+        .and_then(|state| state.runner.as_ref());
+    let (reading, blank) = match (doc.status, member) {
+        (SectionStatus::NoMap, _) => (Value::Null, doc.why.clone()),
+        (SectionStatus::Built, None) => (Value::Null, Some(RS_MEMBER_ABSENT.to_string())),
+        (SectionStatus::Built, Some(member)) => {
+            let row = SectorMemberRow {
+                instrument_id: code.to_string(),
+                sector: member.sector.clone(),
+                return_pct: None,
+                market_cap: None,
+                left_out: member.left_out.clone(),
+            };
+            let reading = match doc.member_reading(&row) {
+                MemberReading::Rated(r) => json!({
+                    "state": "RATED",
+                    "rank": r.rank,
+                    "n_sectors": r.n_sectors,
+                    "rs_pct": r.rs_pct,
+                    "pctile": r.pctile,
+                    "is_leading": r.is_leading,
+                    "is_lagging": r.is_lagging,
+                    "member_count": r.member_count,
+                }),
+                MemberReading::Unranked(why) => json!({"state": "UNRANKED", "why": why}),
+            };
+            (reading, None)
+        }
+    };
+    json!({
+        "used": true,
+        "status": "READY",
+        "blank_reason": blank,
+        "text": RS_RUNNER,
+        "sector": member.and_then(|m| m.sector.clone()),
+        "reading": reading,
+        "as_of": session_date(doc.as_of_ns),
+        "computed_at": at_text(doc.computed_at_ns),
+        "published_at": at_text(doc.published_at_ns),
+    })
 }
 
 /// The leaders rule, as published.

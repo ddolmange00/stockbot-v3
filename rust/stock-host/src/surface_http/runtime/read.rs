@@ -30,6 +30,7 @@ use serde_json::Value;
 use stock_position::PositionState;
 use stock_runtime::tape::StepItem;
 use stock_strategy::lifecycle::CandidateRecordWire;
+use stock_strategy::runner_facts::{RunnerSectorRsDoc, RunnerZoneDoc};
 
 use crate::composition::valuation::MarkDoc;
 use crate::legacy_import::SourceStatus;
@@ -702,11 +703,36 @@ pub struct DisplayFacts {
     pub published_at_ns: Option<i64>,
 }
 
+/// One instrument's place in its market's published sector cross-section
+/// (`runner_sector_member`, generation 17): the sector the runner matched it
+/// to, or why the section left it out.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct RunnerMember {
+    /// Its sector (a member).
+    pub sector: Option<String>,
+    /// Why the section left it out.
+    pub left_out: Option<String>,
+}
+
+/// The runner's published sector cross-sections (generation 17,
+/// `runner_sector_rs` · `runner_sector_member`), each section read through
+/// its owner (`RunnerSectorRsDoc`, validated) — a section that is not is a
+/// [`Defect`] and left out with its members.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RunnerSections {
+    /// `market → section`.
+    pub sections: BTreeMap<String, RunnerSectorRsDoc>,
+    /// `(market, instrument_id) → member row` of a section read.
+    pub members: BTreeMap<(String, String), RunnerMember>,
+}
+
 /// What one poll read from `runtime.sqlite`.
 #[derive(Clone, Debug, Default)]
 pub struct RuntimeFacts {
     /// The runner's marks and valuation (generation 10).
     pub display: DisplayFacts,
+    /// The runner's sector cross-sections (generation 17).
+    pub runner: RunnerSections,
     /// This deployment's `runtime_heartbeat` row, when one was written.
     pub heartbeat: Option<Heartbeat>,
     pub accounts: Vec<Account>,
@@ -1583,6 +1609,7 @@ pub fn runtime_facts(conn: &Connection, now_ns: i64) -> Sql<RuntimeFacts> {
     }
     facts.lease = lease(&tx, RUNTIME_DB)?;
     facts.display = display_facts(&tx, &mut defects)?;
+    facts.runner = runner_sections(&tx, &mut defects)?;
     facts.heartbeat = heartbeat(&tx)?;
     facts.defects = defects;
     tx.finish()?;
@@ -1660,6 +1687,82 @@ pub(crate) fn display_facts(conn: &Connection, defects: &mut Vec<Defect>) -> Sql
                 table: "runtime_valuation",
                 key: format!("{scope}/{subject}"),
                 reason: "문서가 JSON 객체가 아님".to_string(),
+            }),
+        }
+    }
+    Ok(out)
+}
+
+/// The runner's published sector cross-sections ([`RunnerSections`]).
+pub(crate) fn runner_sections(conn: &Connection, defects: &mut Vec<Defect>) -> Sql<RunnerSections> {
+    let mut out = RunnerSections::default();
+    let mut stmt = conn.prepare("SELECT market, map_json FROM runner_sector_rs ORDER BY market")?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    for row in rows {
+        let (market, text) = row?;
+        let doc = serde_json::from_str::<RunnerSectorRsDoc>(&text)
+            .map_err(|error| error.to_string())
+            .and_then(|doc| doc.validate().map(|()| doc).map_err(str::to_owned));
+        match doc {
+            Ok(doc) => {
+                out.sections.insert(market, doc);
+            }
+            Err(reason) => defects.push(Defect {
+                table: "runner_sector_rs",
+                key: market,
+                reason: format!("RunnerSectorRsDoc 로 읽을 수 없음 — {reason}"),
+            }),
+        }
+    }
+    let mut stmt = conn.prepare(
+        "SELECT market, instrument_id, sector, left_out FROM runner_sector_member \
+         ORDER BY market, instrument_id",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, Option<String>>(2)?,
+            r.get::<_, Option<String>>(3)?,
+        ))
+    })?;
+    for row in rows {
+        let (market, instrument, sector, left_out) = row?;
+        if out.sections.contains_key(&market) {
+            out.members
+                .insert((market, instrument), RunnerMember { sector, left_out });
+        }
+    }
+    Ok(out)
+}
+
+/// The runner's latest `STRUCTURE.ZONES` fact of each of `instrument_ids`
+/// (generation 17, `runner_structure_zone`), read on request; a document
+/// that does not parse or validate as `RunnerZoneDoc` is a [`Defect`].
+pub fn runner_zones(
+    conn: &Connection,
+    instrument_ids: &[String],
+    defects: &mut Vec<Defect>,
+) -> Sql<Vec<RunnerZoneDoc>> {
+    let mut out = Vec::new();
+    let mut stmt =
+        conn.prepare("SELECT zone_json FROM runner_structure_zone WHERE instrument_id = ?1")?;
+    for id in instrument_ids {
+        let Some(text) = stmt
+            .query_row(params![id], |r| r.get::<_, String>(0))
+            .optional()?
+        else {
+            continue;
+        };
+        let doc = serde_json::from_str::<RunnerZoneDoc>(&text)
+            .map_err(|error| error.to_string())
+            .and_then(|doc| doc.validate().map(|()| doc).map_err(str::to_owned));
+        match doc {
+            Ok(doc) => out.push(doc),
+            Err(reason) => defects.push(Defect {
+                table: "runner_structure_zone",
+                key: id.clone(),
+                reason: format!("RunnerZoneDoc 로 읽을 수 없음 — {reason}"),
             }),
         }
     }

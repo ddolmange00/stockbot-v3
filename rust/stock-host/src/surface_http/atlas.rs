@@ -65,7 +65,9 @@ use super::briefing::NameIndex;
 use super::envelope::SourceFile;
 use super::models::ModelOutput;
 use super::runtime::RuntimeRead;
+use super::runtime::read::RunnerMember;
 use crate::legacy_import::SourceStatus;
+use stock_strategy::runner_facts::RunnerSectorRsDoc;
 
 /// `ui.market_map.v1`.
 pub const MARKET_MAP: &str = "ui.market_map.v1";
@@ -687,6 +689,9 @@ pub struct BotState {
     pub candidates: Vec<(String, String, Option<String>, String)>,
     /// Open positions.
     pub held: u32,
+    /// Its row in the runner's published sector cross-section of its market
+    /// (generation 17): its sector or why the section left it out.
+    pub runner: Option<RunnerMember>,
 }
 
 /// The runner facts of one market.
@@ -700,6 +705,9 @@ pub struct BotFacts {
     pub per_code: BTreeMap<String, BotState>,
     /// The runner's `source.files`.
     pub files: Vec<SourceFile>,
+    /// The runner's published sector cross-section of the market (generation
+    /// 17): the newest publication among the deployments.
+    pub runner: Option<RunnerSectorRsDoc>,
 }
 
 fn bot_facts(read: &RuntimeRead, market: &str) -> BotFacts {
@@ -739,6 +747,26 @@ fn bot_facts(read: &RuntimeRead, market: &str) -> BotFacts {
             }
         }
     }
+    // The runner's sector cross-section of the market (generation 17): the
+    // newest publication among the deployments, with its members.
+    let mut section: Option<(&RunnerSectorRsDoc, &super::runtime::read::RunnerSections)> = None;
+    for facts in read.deployments.iter().filter_map(|d| d.facts.as_ref()) {
+        if let Some(doc) = facts.runner.sections.get(market)
+            && section.is_none_or(|(held, _)| doc.published_at_ns > held.published_at_ns)
+        {
+            section = Some((doc, &facts.runner));
+        }
+    }
+    if let Some((_, runner)) = section {
+        for ((of, instrument), member) in &runner.members {
+            if of != market {
+                continue;
+            }
+            if let Some(symbol) = read.instruments.symbol(instrument) {
+                per_code.entry(symbol.to_string()).or_default().runner = Some(member.clone());
+            }
+        }
+    }
     for state in per_code.values_mut() {
         state.candidates.sort();
     }
@@ -747,6 +775,7 @@ fn bot_facts(read: &RuntimeRead, market: &str) -> BotFacts {
         status,
         per_code,
         files: read.files(),
+        runner: section.map(|(doc, _)| doc.clone()),
     }
 }
 
@@ -821,6 +850,7 @@ impl AtlasIndex {
             status: "NOT_READY",
             per_code: BTreeMap::new(),
             files: Vec::new(),
+            runner: None,
         };
         AtlasIndex {
             kr: empty("KR"),
@@ -1204,10 +1234,21 @@ impl Atlas {
                 volatile: &[],
             });
         }
-        if tree_changed || links_changed {
+        // The runner's sections (and whether the runner could be read) are
+        // in the tree and the graphs (`rs_runner`).
+        let runner_changed = |market: &str| {
+            let (new, was) = (index.bot(market), old.bot(market));
+            new.runner != was.runner || new.status != was.status
+        };
+        if tree_changed || links_changed || runner_changed("KR") || runner_changed("US") {
             tick.sectors = Some(sectors_model(&index));
         }
-        if facts_changed || links_changed || logos_changed {
+        if facts_changed
+            || links_changed
+            || logos_changed
+            || runner_changed("KR")
+            || runner_changed("US")
+        {
             tick.graph_kr = Some(graph_model(&index, "KR"));
             tick.graph_us = Some(graph_model(&index, "US"));
         }
@@ -1672,7 +1713,11 @@ fn sectors_model(index: &AtlasIndex) -> ModelOutput {
         "taxonomy": t.taxonomy_json,
         "windows": tree::WINDOWS,
         "leaders_rule": tree::LEADERS_RULE,
-        "rs_runner": tree::rs_runner_json(),
+        "rs_desk": tree::RS_DESK,
+        "rs_runner_by_market": {
+            "KR": tree::rs_runner_json(index.bot("KR"), "KR"),
+            "US": tree::rs_runner_json(index.bot("US"), "US"),
+        },
         "markets": markets,
         "sectors": sectors,
         "sectors_blank_reason": t.taxonomy.is_none().then(|| t.taxonomy_json["blank_reason"].clone()),
@@ -1823,7 +1868,8 @@ pub fn field_members(
         },
         "mcap_unit": graph.mcap_unit,
         "leaders_rule": tree::LEADERS_RULE,
-        "rs_runner": tree::rs_runner_json(),
+        "rs_desk": tree::RS_DESK,
+        "rs_runner": tree::rs_runner_json(index.bot(market), market),
         "offset": offset,
         "limit": limit,
         "total": total,
@@ -1942,7 +1988,8 @@ fn relation_extras(
             "benchmark": {"instrument_id": m.benchmark["instrument_id"], "name": m.benchmark["name"]},
             "weight_basis": m.weight_basis,
             "windows": windows,
-            "runner": tree::rs_runner_json(),
+            "desk": tree::RS_DESK,
+            "runner": tree::rs_member_json(index.bot(market), &node.code),
             "blank_reason": m.benchmark["blank_reason"],
         })
     });

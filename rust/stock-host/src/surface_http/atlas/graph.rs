@@ -108,7 +108,8 @@ fn rules() -> Value {
         "why": "why = [20세션, 60세션] 값이 없는 사유의 reasons 번호(없으면 null), 둘 다 있으면 null",
         "layout": "그림 좌표(값 아님) — 종목은 분야 원 안에 시총 큰 순 원 채우기, 분야는 섹터·시장 묶음 안에 같은 방식. 좌표 ×100 정수, 종목은 분야 중심 기준 · 분야는 묶음 중심 기준",
         "edges": "선 = 선언·생산자가 준 관계만(국장↔미장 대응 분야 · 동일 발행사 · 연계 자산). 선의 굵기·거리는 세기가 아님",
-        "runner": super::tree::RS_NOT_RUNNER,
+        "desk": super::tree::RS_DESK,
+        "runner": super::tree::RS_RUNNER,
     })
 }
 
@@ -683,7 +684,8 @@ pub fn model(
         "mcap_unit": if market == "US" { "USD_1M" } else { graph.mcap_unit },
         "scale": SCALE as i64,
         "rules": rules(),
-        "rs_runner": super::tree::rs_runner_json(),
+        "rs_desk": super::tree::RS_DESK,
+        "rs_runner": super::tree::rs_runner_json(index.bot(market), market),
         "analysis": facts.analysis,
         "logos": {
             "status": if logos_blank.is_some() { "MISSING" } else { "OK" },

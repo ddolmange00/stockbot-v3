@@ -12,7 +12,7 @@
   import SourceNote from './SourceNote.svelte';
   import { field, kstShort, levelsOf, numberText } from './view';
   import { PlanTracker } from './plan.svelte';
-  import { mergeLevels, planBoxes, planLevels } from './planView';
+  import { mergeLevels, planBoxes, planLevels, runnerZoneBox } from './planView';
 
   let {
     market,
@@ -46,7 +46,9 @@
     plan.set(market, symbol);
   });
   const levels = $derived(mergeLevels(bot ? levelsOf(bot.data.scenario_cards, bot.data.positions) : [], planLevels(plan.data?.chart.lines ?? [])));
-  const planZones = $derived(planBoxes(plan.data, chart?.data.bars ?? []));
+  // 러너 지지 존(세대 17)이 먼저, 그다음 계획 자리(데스크 존 계산).
+  const runnerZone = $derived(bot?.data.structure_zone ?? null);
+  const planZones = $derived([...runnerZoneBox(runnerZone, chart?.data.bars ?? []), ...planBoxes(plan.data, chart?.data.bars ?? [])]);
   const pins = $derived(body?.disclosure_marks.filter((m) => m.date !== null) ?? []);
   const marks = $derived(tf === 'D1' ? pins.map((m) => ({ id: m.id, date: m.date as string, label: m.title ?? m.id })) : []);
   const first = $derived(chart?.data.bars?.[0]?.date ?? null);
@@ -85,7 +87,7 @@
 
 <div class="stack">
   <Section id="ch" eyebrow="CHART" title="차트 작업면">
-    <ChartPanel env={chart} error={chartError} pending={chartPending} since={chartSince} {levels} {planZones} {marks} {tf} {ontf} height={540} onretry={onchartretry} onmark={openEvent} />
+    <ChartPanel env={chart} error={chartError} pending={chartPending} since={chartSince} {levels} {planZones} {runnerZone} {marks} {tf} {ontf} height={540} onretry={onchartretry} onmark={openEvent} />
   </Section>
 
   <div class="cols">

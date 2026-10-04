@@ -25,9 +25,12 @@ describe('가드 — 그래프·카드 골든', () => {
       expect(d.status).toBe('READY');
       expect(d.rows.length).toBe(d.counts.in_fields);
       for (const r of d.rows) expect(d.fields[r.field]).toBeTruthy();
-      // 이 상대강도는 러너가 쓰지 않는다 — 서버가 그렇게 밝힌다(화면은 그 문장 그대로).
-      expect(d.rs_runner?.used).toBe(false);
-      expect(d.rs_runner?.text).toContain('러너 미사용');
+      // 이 상대강도는 데스크 관측 — 러너는 읽지 않는다고 서버가 밝힌다(화면은 그 문장 그대로).
+      expect(d.rs_desk).toContain('러너는 읽지 않음');
+      // 합성 저장소엔 러너 상태 파일이 없다 — 러너 섹터 단면은 NOT_READY 와 이유(빈 순위를 지어내지 않는다).
+      expect(d.rs_runner?.status).toBe('NOT_READY');
+      expect(d.rs_runner?.blank_reason).toBeTruthy();
+      expect(d.rs_runner?.sectors).toEqual([]);
     }
     expect(us.mcap_unit).toBe('USD_1M');
     expect(mcapText(us.rows.find((r) => r.code === 'NVDA')?.mcap ?? null, us.mcap_unit)).toBe('$4.2T');
@@ -36,7 +39,9 @@ describe('가드 — 그래프·카드 골든', () => {
   it('relations 1단계 골든에 카드 필드(섹터 안 자리 · 비중 · 동일 발행사)가 실린다', () => {
     const samsung = parseRelationshipGraph(fixtureRelations({ market: 'KR', code: '005930', depth: 1 })).data;
     expect(samsung.standing.map((s) => s.window)).toEqual([20, 60]);
-    expect(samsung.rs?.runner?.used).toBe(false);
+    expect(samsung.rs?.desk).toContain('데스크 관측');
+    expect(samsung.rs?.runner?.status).toBe('NOT_READY');
+    expect(samsung.rs?.runner?.reading).toBeNull();
     expect(samsung.standing[0].rank).not.toBeNull();
     expect(samsung.weights?.field_bp).toBe(kr.rows.find((r) => r.code === '005930')?.w_field_bp);
     // 1단 분석이 없는 합성 저장소 — 52주 위치·판정은 비고 사유가 있다(0 으로 채우지 않는다).

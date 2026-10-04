@@ -549,8 +549,16 @@
         "name": "SPDR S&P 500 ETF Trust"
       },
       "blank_reason": null,
+      "desk": "데스크 관측 — lake 저장 종가 그대로 · 분류표의 섹터·분야로 데스크가 계산하고 러너는 읽지 않음. 러너 등급(§3-3)이 읽는 섹터 상대강도는 러너 섹터 단면",
       "runner": {
-        "text": "러너 미사용 — 데스크 관측(lake 저장 종가 그대로 · 분류표의 섹터·분야). 러너 등급의 섹터 상대강도는 러너 안에서만 계산되고 저장되지 않음(수정주가 21세션 · 섹터는 국장 KIS 섹터 스냅샷, 미장 나스닥 스크리너)",
+        "as_of": null,
+        "blank_reason": "<repo>/deploy/state — runtime.sqlite 없음 — 이 상태 폴더에 아직 만들어지지 않음(그 파일의 쓰기 프로세스가 한 번도 열지 않음); <repo>/deploy/state — execution.sqlite 없음 — 이 상태 폴더에 아직 만들어지지 않음(그 파일의 쓰기 프로세스가 한 번도 열지 않음); 미장 Shadow 계좌가 열린 러너 배포 없음",
+        "computed_at": null,
+        "published_at": null,
+        "reading": null,
+        "sector": null,
+        "status": "NOT_READY",
+        "text": "러너 섹터 단면 — 러너 등급(§3-3)이 읽는 그대로(수정주가 21세션 · 섹터는 국장 KIS 섹터 스냅샷, 미장 나스닥 스크리너) · 기준 세션과 계산 시각이 그 값의 시점",
         "used": false
       },
       "weight_basis": {

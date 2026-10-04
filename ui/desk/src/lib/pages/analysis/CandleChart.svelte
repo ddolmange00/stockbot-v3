@@ -8,14 +8,17 @@
     tone: 'entry' | 'stop' | 'target' | 'avg' | 'leg' | 'chase';
   }
 
-  /** 지금 계획의 자리 상자(서버 `ui.symbol_plan.v1` `chart.zones`) — 기다리는 자리·손절 근거 존. `from` = 시작 봉 번호. */
+  /**
+   * 차트 위 상자 — 지금 계획의 자리(서버 `ui.symbol_plan.v1` `chart.zones`: 기다리는 자리·손절 근거 존)와
+   * 러너 지지 존(`ui.runtime_instrument.v1` `structure_zone`, tone = runner). `from` = 시작 봉 번호.
+   */
   export interface PlanBox {
     key: string;
     lo: number;
     hi: number;
     from: number;
     label: string;
-    tone: 'wait' | 'stop';
+    tone: 'wait' | 'stop' | 'runner';
   }
 
   /** 봉 위 핀(공시 등) — 날짜(거래일)로 붙는다. */
@@ -465,19 +468,20 @@
       `10px ${c.mono}`,
       interactive,
     );
-    // 지금 계획의 자리 — 서버 상자 그대로, 생긴 봉부터 현재까지 점선 테두리.
+    // 지금 계획의 자리 — 서버 상자 그대로, 생긴 봉부터 현재까지 점선 테두리. 러너 지지 존은 실선(러너가 쓰는 값).
     planLayer.set(
       planZones.map((z) => {
-        const ink = z.tone === 'stop' ? c.warn : c.ink;
+        const runner = z.tone === 'runner';
+        const ink = z.tone === 'stop' ? c.warn : runner ? c.accent : c.ink;
         return {
           from: Math.max(0, Math.min(z.from, bars.length - 1)),
           to: bars.length - 1,
           open: true,
           lo: z.lo,
           hi: z.hi,
-          fill: alpha(ink, 0.04),
-          edge: alpha(ink, 0.6),
-          dashed: true,
+          fill: alpha(ink, runner ? 0.07 : 0.04),
+          edge: alpha(ink, runner ? 0.8 : 0.6),
+          dashed: !runner,
           label: z.label,
           ink: alpha(ink, 0.85),
         };

@@ -25,6 +25,7 @@
   import { overlayPrefs, toggleOverlay } from './overlayPrefs.svelte';
   import { patternLegend } from './patterns';
   import SourceNote from './SourceNote.svelte';
+  import type { StructureZone } from '../../data/instrument';
   import { kstShort, priceText } from './view';
 
   let {
@@ -34,6 +35,7 @@
     since = null,
     levels = [],
     planZones = [],
+    runnerZone = null,
     marks = [],
     height = 380,
     tf = 'D1',
@@ -50,6 +52,8 @@
     levels?: readonly Level[];
     /** 지금 계획의 자리 상자(일봉 차트에만 — 서버 좌표가 일봉 기준). */
     planZones?: readonly PlanBox[];
+    /** 러너 지지 존(세대 17) — 범례 한 줄(상자는 planZones 맨 앞). */
+    runnerZone?: StructureZone | null;
     marks?: readonly Mark[];
     height?: number;
     tf?: ChartTf;
@@ -314,8 +318,9 @@
         {#if show.bollinger}<span class="lg"><i class="dash"></i>볼린저 20·2σ</span>{/if}
         {#if data.volume_bases?.length}<span class="lg">거래량: {data.volume_bases.map((b) => b.text).join(' · ')}</span>{/if}
         {#if show.profile && ov?.volume_profile}<span class="lg"><i class="box"></i>매물대 최근 {ov.volume_profile.bars_used}봉{ov.volume_profile.volume_bases?.length ? ` · ${ov.volume_profile.volume_bases.map((b) => b.text).join(' · ')}` : ''}</span>{/if}
+        {#if runnerZone}<span class="lg">{#if runnerZone.status === 'READY' && runnerZone.has_zone}<i class="rbox"></i>러너 지지 존 {priceText(runnerZone.lo)}~{priceText(runnerZone.hi)} — 기준 {runnerZone.as_of_date ?? '—'} 종가 {priceText(runnerZone.anchor)} · 게시 {kstShort(runnerZone.published_at) ?? '—'}{:else if runnerZone.status === 'READY'}러너 지지 존 없음 — 기준가 {priceText(runnerZone.anchor)} 아래 지지 존 없음({runnerZone.as_of_date ?? '—'}){:else}러너 지지 존 — 없음: {runnerZone.blank_reason ?? '사유 미상'}{/if}</span>{/if}
         {#if show.zones && ov?.zones}<span class="lg"><i class="zsup"></i>지지 존 <i class="zres"></i>저항 존 · 진할수록 근거 많음 · 점선 = 이탈·역할 전환{ov.zones.runner ? ` — ${ov.zones.runner}` : ''}</span>{/if}
-        {#if planZones.length && ov?.zones?.runner}<span class="lg"><i class="box"></i>계획 자리 상자(같은 존 계산) — {ov.zones.runner}</span>{/if}
+        {#if planZones.some((z) => z.tone !== 'runner') && ov?.zones?.runner}<span class="lg"><i class="box"></i>계획 자리 상자(같은 존 계산) — {ov.zones.runner}</span>{/if}
         {#if show.swings}<span class="lg"><i class="sup"></i>지지 <i class="res"></i>저항 · ▲▼ 확정 스윙</span>{/if}
         {#if show.structure}<span class="lg">▲▼ BOS·CHoCH(큰 글자 = 스윙, 작은 글자 = 내부) · 스윕 · 추세선 돌파 · 점선 EQH/EQL</span>{/if}
         {#if show.orderBlocks || show.fvg}<span class="lg"><i class="box"></i>{[show.orderBlocks ? '오더블록 실선' : null, show.fvg ? 'FVG 점선' : null].filter(Boolean).join(' · ')} · ↑ 상승 ↓ 하락</span>{/if}
@@ -447,6 +452,13 @@
     height: 8px;
     background: var(--ink3);
     opacity: 0.5;
+  }
+
+  .lg i.rbox {
+    width: 10px;
+    height: 8px;
+    background: var(--accent);
+    opacity: 0.6;
   }
 
   .lg i.sup {

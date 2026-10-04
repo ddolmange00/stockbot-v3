@@ -14,6 +14,7 @@
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import { fieldStandouts, monogram, nodeValue, WINDOW_INDEX, type ColorBasis, type Selection, type World } from './constellation';
   import { pctText, tone } from './graph';
+  import { memberText } from './runnerView';
   import { mcapText } from './view';
 
   let {
@@ -182,7 +183,8 @@
           </tbody>
         </table>
         <p class="basis">기준일 {detail.rs.as_of ?? '—'} · 시장 = {detail.rs.benchmark.name ?? detail.rs.benchmark.instrument_id ?? '—'} · 비중 기준 = 현재 시총</p>
-        {#if detail.rs.runner}<p class="basis">{detail.rs.runner.text}</p>{/if}
+        {#if detail.rs.desk}<p class="basis">{detail.rs.desk}</p>{/if}
+        {#if detail.rs.runner}<p class="basis">{memberText(detail.rs.runner)}</p>{/if}
       {:else}
         <p class="muted">상대강도 없음</p>
       {/if}

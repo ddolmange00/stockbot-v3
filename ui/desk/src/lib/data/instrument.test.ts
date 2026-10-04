@@ -45,6 +45,10 @@ describe('§19 골든 — 국장·미장 같은 깊이', () => {
       const bot = parseBot(golden({ kind: 'bot', market, symbol }));
       expect(bot.data.tracked).toBe(true);
       expect(bot.data.scenario_cards[0]?.slot).toBe('A');
+      // 러너가 아직 지지 존을 게시하지 않은 합성 상태 — 없음과 이유(값을 지어내지 않음).
+      expect(bot.data.structure_zone?.status).toBe('NOT_READY');
+      expect(bot.data.structure_zone?.anchor).toBeNull();
+      expect(bot.data.structure_zone?.blank_reason).toContain('지지 존을 아직 게시하지 않음');
       const quick = parseQuick(golden({ kind: 'quick', market, symbol }));
       expect(quick.data.mini.bars?.length).toBeGreaterThan(0);
       expect(quick.data.header?.valuation.evidence_section).toBe('fundamentals');
@@ -95,6 +99,8 @@ describe('§19 골든 — 국장·미장 같은 깊이', () => {
     const out = parseBot(golden({ kind: 'bot', market: 'KR', symbol: '035720' }));
     expect(out.data.tracked).toBe(false);
     expect(out.data.scenario_blank_reason).toContain('유니버스 밖');
+    expect(out.data.structure_zone?.status).toBe('NOT_READY');
+    expect(out.data.structure_zone?.blank_reason).toContain('유니버스 밖');
   });
 });
 

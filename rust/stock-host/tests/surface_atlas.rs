@@ -1568,3 +1568,200 @@ fn measure_a_real_repository() {
         }
     }
 }
+
+/// The runner's sector cross-section (`runtime.sqlite` generation 17) is
+/// projected as the runner published it: a graph carries its market's
+/// section with the basis session and the computation instant, the tree both
+/// markets', an instrument its row read as the grade reads it, a NO_MAP
+/// section the runner's own why — and the desk's relative strength keeps
+/// saying it is the desk's.
+#[test]
+fn the_runner_sector_section_is_projected_as_published() {
+    use stock_data::sector_rs::{SectorMemberReturn, SectorRsLookup, SectorRsParams};
+    use stock_domain::sqlite::{self, WriterId};
+    use stock_strategy::runner_facts::{
+        RUNNER_SECTOR_RS_SCHEMA, RunnerSectorRsDoc, SectionBasis, SectionParams, SectionStatus,
+        SectorRow, member_rows,
+    };
+
+    let repo = Repo::new("runner-sector");
+    let state = repo.root().join("deploy").join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let members = vec![
+        SectorMemberReturn::new("KR:005930", "전기·전자", 4.0e14, 6.0),
+        SectorMemberReturn::new("KR:000660", "전기·전자", 1.2e14, 9.5),
+        SectorMemberReturn::new("KR:009150", "전기·전자", 1.5e13, 2.0),
+        SectorMemberReturn::new("KR:005380", "운송장비", 5.0e13, -1.5),
+        SectorMemberReturn::new("KR:000270", "운송장비", 4.0e13, 0.5),
+        SectorMemberReturn::new("KR:012330", "운송장비", 2.0e13, -3.0),
+    ];
+    let lookup = SectorRsLookup::new(&members, SectorRsParams::default());
+    // 2026-09-25 15:30 KST, computed an hour later, published a minute after.
+    let as_of = 1_790_317_800_000_000_000_i64;
+    let kr = RunnerSectorRsDoc {
+        schema: RUNNER_SECTOR_RS_SCHEMA.to_owned(),
+        market: "KR".to_owned(),
+        status: SectionStatus::Built,
+        basis: SectionBasis::BenchmarkSession,
+        why: None,
+        as_of_ns: as_of,
+        computed_at_ns: as_of + 3_600_000_000_000,
+        published_at_ns: as_of + 3_660_000_000_000,
+        params: SectionParams::of(SectorRsParams::default(), 21),
+        universe: 8,
+        with_bar: 7,
+        members: members.len(),
+        left_out: 1,
+        sectors: lookup
+            .sector_signals()
+            .iter()
+            .map(|signal| SectorRow::of(signal, members.len(), false))
+            .collect(),
+    };
+    let why = "섹터 소속 스냅샷 없음(이 시각에 알 수 있는 분류 없음)";
+    let us = RunnerSectorRsDoc {
+        market: "US".to_owned(),
+        status: SectionStatus::NoMap,
+        basis: SectionBasis::GradeLastHeld,
+        why: Some(why.to_owned()),
+        universe: 4,
+        with_bar: 3,
+        members: 0,
+        left_out: 0,
+        sectors: Vec::new(),
+        ..kr.clone()
+    };
+    kr.validate().unwrap();
+    us.validate().unwrap();
+    let rows = member_rows(
+        &members,
+        &BTreeMap::from([("KR:035720".to_owned(), "시총 없음")]),
+    );
+    {
+        let mut writer = sqlite::open_with_wal(
+            &state.join("runtime.sqlite"),
+            WriterId::StockRuntime,
+            sqlite::RUNTIME_DDL,
+            sqlite::RUNTIME_SCHEMA_VERSION,
+            sqlite::durability_for(WriterId::StockRuntime),
+        )
+        .unwrap();
+        writer
+            .write_transaction(|tx| {
+                for doc in [&kr, &us] {
+                    let status = serde_json::to_value(doc.status).unwrap();
+                    tx.execute(
+                        "INSERT INTO runner_sector_rs
+                           (market, status, as_of_ns, computed_at_ns, published_at_ns, map_json)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                        rusqlite::params![
+                            doc.market,
+                            status.as_str().unwrap(),
+                            doc.as_of_ns,
+                            doc.computed_at_ns,
+                            doc.published_at_ns,
+                            serde_json::to_string(doc).unwrap(),
+                        ],
+                    )?;
+                }
+                for row in &rows {
+                    tx.execute(
+                        "INSERT INTO runner_sector_member
+                           (market, instrument_id, sector, return_pct, market_cap, left_out)
+                         VALUES ('KR', ?1, ?2, ?3, ?4, ?5)",
+                        rusqlite::params![
+                            row.instrument_id,
+                            row.sector,
+                            row.return_pct,
+                            row.market_cap,
+                            row.left_out,
+                        ],
+                    )?;
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+    let names = names(repo.root());
+    let mut atlas = Atlas::new(repo.root());
+    let first = tick(&mut atlas, repo.root(), &names, NOW_US);
+
+    let graph_kr = &first.graph_kr.as_ref().unwrap().data;
+    assert!(
+        graph_kr["rs_desk"]
+            .as_str()
+            .unwrap()
+            .contains("러너는 읽지 않음")
+    );
+    let section = &graph_kr["rs_runner"];
+    assert_eq!(section["status"], "READY", "{section}");
+    assert_eq!(section["used"], true);
+    assert_eq!(section["section"], "BUILT");
+    assert_eq!(section["basis"], "BENCHMARK_SESSION");
+    assert_eq!(section["as_of"], "2026-09-25", "the basis session");
+    assert!(
+        section["computed_at"]
+            .as_str()
+            .unwrap()
+            .starts_with("2026-09-25T07:30:00")
+    );
+    assert!(
+        section["published_at"]
+            .as_str()
+            .unwrap()
+            .starts_with("2026-09-25T07:31:00")
+    );
+    assert_eq!(
+        (
+            &section["universe"],
+            &section["with_bar"],
+            &section["members"],
+            &section["left_out"]
+        ),
+        (&json!(8), &json!(7), &json!(6), &json!(1))
+    );
+    assert_eq!(section["horizon_sessions"], 21);
+    assert_eq!(
+        section["sectors"],
+        serde_json::to_value(&kr.sectors).unwrap(),
+        "every ranked sector as published"
+    );
+    let graph_us = &first.graph_us.as_ref().unwrap().data;
+    assert_eq!(graph_us["rs_runner"]["status"], "READY");
+    assert_eq!(graph_us["rs_runner"]["section"], "NO_MAP");
+    assert_eq!(graph_us["rs_runner"]["basis"], "GRADE_LAST_HELD");
+    assert_eq!(graph_us["rs_runner"]["why"], why, "the runner's own why");
+    assert_eq!(graph_us["rs_runner"]["sectors"], json!([]));
+    let tree = &first.sectors.as_ref().unwrap().data;
+    assert_eq!(tree["rs_runner_by_market"]["KR"]["section"], "BUILT");
+    assert_eq!(tree["rs_runner_by_market"]["US"]["section"], "NO_MAP");
+
+    // An instrument: the sector the runner matched it to, read as the grade reads it.
+    let index = atlas.index();
+    let (samsung, _) = atlas::relations(&index, Some("KR"), Some("005930"), Some("1")).unwrap();
+    let runner = &samsung["rs"]["runner"];
+    let grade = kr.reading("전기·전자").unwrap();
+    let stock_strategy::candidate_grade::SectorReading::Rated {
+        rank, n_sectors, ..
+    } = &grade
+    else {
+        panic!("a ranked sector: {grade:?}");
+    };
+    assert_eq!(runner["status"], "READY", "{runner}");
+    assert_eq!(runner["sector"], "전기·전자");
+    assert_eq!(runner["reading"]["state"], "RATED");
+    assert_eq!(runner["reading"]["rank"], *rank);
+    assert_eq!(runner["reading"]["n_sectors"], *n_sectors);
+    assert_eq!(runner["as_of"], "2026-09-25");
+    assert!(
+        samsung["rs"]["desk"]
+            .as_str()
+            .unwrap()
+            .contains("데스크 관측")
+    );
+    // A NO_MAP market: no reading, the runner's why.
+    let (nvda, _) = atlas::relations(&index, Some("US"), Some("NVDA"), Some("1")).unwrap();
+    assert_eq!(nvda["rs"]["runner"]["status"], "READY");
+    assert!(nvda["rs"]["runner"]["reading"].is_null());
+    assert_eq!(nvda["rs"]["runner"]["blank_reason"], why);
+}

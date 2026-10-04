@@ -19,7 +19,10 @@
 //! position's unrealized P&L and R multiple and the 52-week range are the
 //! runner's own display valuation (generation 10,
 //! [`crate::surface_http::runtime::display`]), carried on the rows with their
-//! reasons when absent; nothing is computed here.
+//! reasons when absent; nothing is computed here. `structure_zone` is the
+//! runner's own support zone of the instrument — its latest `STRUCTURE.ZONES`
+//! fact as it published it (generation 17, `runner_structure_zone`), with the
+//! fact's instants — which the chart draws before the desk's zones.
 
 use std::collections::BTreeMap;
 
@@ -33,13 +36,15 @@ use crate::surface_http::briefing::NameIndex;
 use crate::surface_http::envelope::SourceFile;
 use crate::surface_http::runtime::display::{self, Display};
 use crate::surface_http::runtime::read::{
-    Candidate, Defect, DisplayFacts, NoTrade, POSITION_COLUMNS, Position, candidate_rows,
-    display_facts, no_trade_rows, position_rows, tape_links_naming,
+    Candidate, Defect, DisplayFacts, NoTrade, POSITION_COLUMNS, Position, candidate_rows, decimal,
+    display_facts, no_trade_rows, position_rows, runner_zones, tape_links_naming,
 };
 use crate::surface_http::runtime::{
     Answer, Refused, RuntimeConfig, candidate_row, no_trade_row, open_all, position_row,
     sql_refused, waiting_order,
 };
+use stock_domain::numeric::Fixed;
+use stock_strategy::runner_facts::RunnerZoneDoc;
 
 /// Candidates read per deployment (newest first).
 const CANDIDATES: usize = 200;
@@ -51,6 +56,10 @@ const NO_TRADES: usize = 50;
 const TIMELINE: usize = 100;
 /// Scenario cards.
 const CARDS: [&str; 3] = ["A", "B", "C"];
+/// What `structure_zone` is.
+pub const ZONE_TEXT: &str = "러너 지지 존 — 러너가 계산해 판정에 쓰는 STRUCTURE.ZONES 최신 값(기준가 = 그 시각의 종가, 그 아래 가장 가까운 지지 존) · 기준 시각이 그 값의 시점";
+/// Why a tracked instrument has no `structure_zone` while the runner was read.
+pub const ZONE_ABSENT: &str = "러너가 이 종목의 지지 존을 아직 게시하지 않음 — 세대 17 러너의 표시 발행기가 1분마다 게시(존은 일봉 ATR 이 선 뒤 계산)";
 
 /// What one deployment holds for the instrument.
 #[derive(Default)]
@@ -63,6 +72,8 @@ struct Held {
     /// The runner's display facts, merged across deployments (a deployment
     /// holds its own instruments' rows only).
     display: DisplayFacts,
+    /// The runner's zone facts of the instrument's ids, every deployment's.
+    zones: Vec<RunnerZoneDoc>,
 }
 
 fn read_held(conn: &Connection, ids: &[String], held: &mut Held) -> rusqlite::Result<()> {
@@ -115,7 +126,34 @@ fn read_held(conn: &Connection, ids: &[String], held: &mut Held) -> rusqlite::Re
     held.display.published_at_ns = held.display.published_at_ns.max(shown.published_at_ns);
     held.display.marks.extend(shown.marks);
     held.display.valuations.extend(shown.valuations);
+    let zones = runner_zones(&tx, ids, &mut held.defects)?;
+    held.zones.extend(zones);
     tx.finish()
+}
+
+/// `structure_zone` of a published zone fact: the anchor, the band below it
+/// when there is one, and the fact's instants (the session date of its
+/// anchoring bar for the chart, `as_of_date`).
+fn zone_json(z: &RunnerZoneDoc) -> Value {
+    let price = |p: Fixed| decimal(p.raw(), i64::from(p.scale()));
+    let at = |ns: i64| rfc3339_micros(ns.div_euclid(1_000));
+    json!({
+        "status": "READY",
+        "blank_reason": null,
+        "text": ZONE_TEXT,
+        "instrument_id": z.instrument_id,
+        "anchor": z.anchor.map(price),
+        "has_zone": z.zone.is_some(),
+        "lo": z.zone.as_ref().map(|band| price(band.lo)),
+        "hi": z.zone.as_ref().map(|band| price(band.hi)),
+        "role": z.zone.as_ref().and_then(|band| band.role.clone()),
+        "as_of_date": crate::surface_http::runtime::session_date(z.occurred_at_ns),
+        "occurred_at": at(z.occurred_at_ns),
+        "available_at": at(z.available_at_ns),
+        "published_at": at(z.published_at_ns),
+        "quality": z.quality,
+        "revision": z.revision,
+    })
 }
 
 fn gap(field: &str, reason: &str) -> Value {
@@ -412,6 +450,29 @@ pub(crate) fn read_detailed(
                 .collect(),
         );
     }
+    // The runner's own support zone: the newest publication of the
+    // instrument's ids among the deployments.
+    let structure_zone = match held
+        .zones
+        .iter()
+        .max_by_key(|z| (z.published_at_ns, z.occurred_at_ns))
+    {
+        Some(zone) => zone_json(zone),
+        None => {
+            let reason = blank
+                .clone()
+                .filter(|_| !ready)
+                .or_else(|| tracked_reason.clone())
+                .unwrap_or_else(|| ZONE_ABSENT.to_string());
+            json!({
+                "status": "NOT_READY", "blank_reason": reason, "text": ZONE_TEXT,
+                "instrument_id": null, "anchor": null, "has_zone": false, "lo": null,
+                "hi": null, "role": null, "as_of_date": null, "occurred_at": null,
+                "available_at": null, "published_at": null, "quality": null,
+                "revision": null,
+            })
+        }
+    };
     let (name, name_reason) = super::overview::dictionary_name(names, inst);
     let data = json!({
             "market": inst.market,
@@ -424,6 +485,7 @@ pub(crate) fn read_detailed(
             "tracked_blank_reason": tracked_reason,
             "current": current,
             "week52": week52,
+            "structure_zone": structure_zone,
             "scenario_cards": cards,
             "scenario_cards_total_count": with_scenario,
             "scenario_blank_reason": scenario_blank,

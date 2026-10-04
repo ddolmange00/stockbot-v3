@@ -23,7 +23,7 @@
   import OutlookPanel from './OutlookPanel.svelte';
   import PlanBlock from './PlanBlock.svelte';
   import { PlanTracker } from './plan.svelte';
-  import { mergeLevels, planBoxes, planLevels } from './planView';
+  import { mergeLevels, planBoxes, planLevels, runnerZoneBox } from './planView';
   import ScenarioCard from './ScenarioCard.svelte';
   import ScenarioOnDemand from './ScenarioOnDemand.svelte';
   import SummaryPanel from './SummaryPanel.svelte';
@@ -78,7 +78,9 @@
   });
   const planData = $derived(plan.data);
   const levels = $derived(mergeLevels(b ? levelsOf(cards, b.positions) : [], planLevels(planData?.chart.lines ?? [])));
-  const planZones = $derived(planBoxes(planData, chart?.data.bars ?? []));
+  // 러너 지지 존(세대 17)이 먼저, 그다음 계획 자리(데스크 존 계산).
+  const runnerZone = $derived(b?.structure_zone ?? null);
+  const planZones = $derived([...runnerZoneBox(runnerZone, chart?.data.bars ?? []), ...planBoxes(planData, chart?.data.bars ?? [])]);
   const marks = $derived(body?.disclosure_marks.filter((m) => m.date !== null).map((m) => ({ id: m.id, date: m.date as string, label: m.title ?? m.id })) ?? []);
   let activeSlot = $state<string | null>(null);
 
@@ -121,6 +123,7 @@
         since={chartSince}
         {levels}
         {planZones}
+        {runnerZone}
         {marks}
         {tf}
         {ontf}

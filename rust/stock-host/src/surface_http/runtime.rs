@@ -136,6 +136,17 @@ pub fn local_date(market: &str, ns: i64) -> Option<String> {
     )
 }
 
+/// The session date a daily bar's timestamp labels (`YYYY-MM-DD`): its UTC
+/// date — how the runner's own grade reads an as-of bar
+/// (`composition/derive_grade.rs` `day_of`), and the same date for an instant
+/// inside the KR or US regular session.
+pub fn session_date(ns: i64) -> String {
+    chrono::DateTime::from_timestamp_nanos(ns)
+        .date_naive()
+        .format("%Y-%m-%d")
+        .to_string()
+}
+
 /// What `stock-surface serve` was told to read.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RuntimeConfig {

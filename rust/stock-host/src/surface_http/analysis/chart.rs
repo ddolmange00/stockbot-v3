@@ -1462,15 +1462,17 @@ fn swings(series: &[Row], from: usize, labels: &[String], scale: u8) -> Value {
     })
 }
 
-/// The `zones` overlay rule in words (the desk shows it as the source note).
 /// What the chart's zones are to the runner (`zones.runner`, the
-/// desk-vs-runner audit, 2026-10-04 §A): the runner reads one nearest support
-/// zone of its own — weekly swings and the detection levels included
-/// (`composition/derive.rs` `nearest_support_zone`, `STRUCTURE.ZONES`) — and
-/// keeps no value of it in its database, so the chart cannot draw it; its
-/// scenario and position levels are drawn first (the desk's `levelsOf`).
-pub const ZONES_RUNNER: &str = "러너 미사용 관측 — 러너는 주간 스윙·검출 레벨까지 넣은 가장 가까운 지지 존 하나(STRUCTURE.ZONES)를 쓰고 그 값을 DB에 남기지 않음 · 러너 시나리오·포지션 레벨 선이 먼저";
+/// desk-vs-runner audit, 2026-10-04 §A): the desk's observation. The runner
+/// reads one nearest support zone of its own — weekly swings and the
+/// detection levels included (`composition/derive.rs` through
+/// `nearest_support_zone`, `STRUCTURE.ZONES`) — which it publishes
+/// (`runtime.sqlite` generation 17) and the chart draws first from
+/// `ui.runtime_instrument.v1` `structure_zone`, as it does the runner's
+/// scenario and position levels (the desk's `levelsOf`).
+pub const ZONES_RUNNER: &str = "러너 미사용 관측 — 러너가 판정에 쓰는 존은 '러너 지지 존' 상자(STRUCTURE.ZONES, 기준 시각과 함께) · 러너 시나리오·포지션 레벨 선과 함께 먼저 그림";
 
+/// The `zones` overlay rule in words (the desk shows it as the source note).
 pub const ZONES_RULE_TEXT: &str = "지지·저항 존(stock_data::structure::zones) — 확정 스윙 저점·고점(스윙 겹침과 같은 규칙)마다 \
     상자 하나: 저점 존 = [저점, 저점+폭], 고점 존 = [고점−폭, 고점], 폭 = 그 봉의 꼬리를 확정 봉 ATR 0.25~0.5배로 묶음(존끼리 겹치지 않게 자름). \
     피벗은 확정 봉부터 존재(확정 지연), 0.25 ATR 안의 새 피벗은 기존 존에 합류(상자는 그대로). 상태 = 종가 기준: 반대편 마감 = 이탈(BROKEN), \

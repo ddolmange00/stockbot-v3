@@ -1045,6 +1045,51 @@ export interface InstrumentTimelineRow {
   reasons: string[] | null;
 }
 
+/**
+ * 러너 지지 존(runtime.sqlite 세대 17) — 러너가 판정에 쓰는 STRUCTURE.ZONES 최신 값 그대로: 기준가(그 시각 종가),
+ * 그 아래 가장 가까운 지지 존, 사실의 시각. 없으면 NOT_READY 와 이유. 옛 모델이면 null.
+ */
+export interface StructureZone {
+  status: 'READY' | 'NOT_READY';
+  blank_reason: string | null;
+  text: string;
+  instrument_id: string | null;
+  anchor: string | null;
+  has_zone: boolean;
+  lo: string | null;
+  hi: string | null;
+  role: string | null;
+  /** 기준 봉의 세션 날짜 — 차트 상자의 시작. */
+  as_of_date: string | null;
+  occurred_at: string | null;
+  available_at: string | null;
+  published_at: string | null;
+  quality: string | null;
+  revision: number | null;
+}
+
+function parseStructureZone(value: unknown, path: string): StructureZone | null {
+  if (value === null || value === undefined) return null;
+  const o = obj(value, path);
+  return {
+    status: oneOf(has(o, 'status', path), `${path}.status`, ['READY', 'NOT_READY'] as const),
+    blank_reason: strOrNull(has(o, 'blank_reason', path), `${path}.blank_reason`),
+    text: str(has(o, 'text', path), `${path}.text`),
+    instrument_id: strOrNull(has(o, 'instrument_id', path), `${path}.instrument_id`),
+    anchor: strOrNull(has(o, 'anchor', path), `${path}.anchor`),
+    has_zone: has(o, 'has_zone', path) === true,
+    lo: strOrNull(has(o, 'lo', path), `${path}.lo`),
+    hi: strOrNull(has(o, 'hi', path), `${path}.hi`),
+    role: strOrNull(has(o, 'role', path), `${path}.role`),
+    as_of_date: strOrNull(has(o, 'as_of_date', path), `${path}.as_of_date`),
+    occurred_at: timeOrNull(has(o, 'occurred_at', path), `${path}.occurred_at`),
+    available_at: timeOrNull(has(o, 'available_at', path), `${path}.available_at`),
+    published_at: timeOrNull(has(o, 'published_at', path), `${path}.published_at`),
+    quality: strOrNull(has(o, 'quality', path), `${path}.quality`),
+    revision: numOrNull(has(o, 'revision', path), `${path}.revision`),
+  };
+}
+
 export interface BotData {
   market: RuntimeMarket;
   symbol: string;
@@ -1059,6 +1104,8 @@ export interface BotData {
   current: MarkBlock | null;
   /** 러너 봉 저장소 완료 일봉의 52주 범위와 기준가 위치 — 옛 모델이면 null. */
   week52: Week52 | null;
+  /** 러너 지지 존(세대 17) — 옛 모델이면 null. */
+  structure_zone: StructureZone | null;
   scenario_cards: ScenarioCard[];
   scenario_cards_total_count: number;
   scenario_blank_reason: string | null;
@@ -1118,6 +1165,7 @@ function parseBotData(o: Obj, path: string, defects: RowDefect[]): BotData {
     tracked_blank_reason: strOrNull(has(o, 'tracked_blank_reason', path), `${path}.tracked_blank_reason`),
     current: parseMark(opt(o, 'current'), `${path}.current`),
     week52: parseWeek52(opt(o, 'week52'), `${path}.week52`),
+    structure_zone: parseStructureZone(opt(o, 'structure_zone'), `${path}.structure_zone`),
     scenario_cards: lenientList(has(o, 'scenario_cards', path), `${path}.scenario_cards`, parseCard, defects, looseId('slot')),
     scenario_cards_total_count: num(has(o, 'scenario_cards_total_count', path), `${path}.scenario_cards_total_count`),
     scenario_blank_reason: strOrNull(has(o, 'scenario_blank_reason', path), `${path}.scenario_blank_reason`),

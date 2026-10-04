@@ -2923,3 +2923,91 @@ fn chart_edge_reads_an_imported_history_through_the_day_it_was_received() {
 
     assert_eq!(each_day["self"]["segments"], 2, "{:#}", each_day["self"]);
 }
+
+/// The runner's own support zone (`runtime.sqlite` generation 17) reaches the
+/// runner model as the runner published it — the anchor, the band below it,
+/// its role and the fact's instants — and an instrument it published none for
+/// says why instead of showing a zone.
+#[test]
+fn the_runner_zone_is_carried_with_its_instants() {
+    use stock_domain::numeric::Fixed;
+    use stock_strategy::runner_facts::{
+        RUNNER_STRUCTURE_ZONE_SCHEMA, RunnerZoneDoc, ZONES_CAPABILITY, ZoneBand,
+    };
+
+    let fx = fixture("runner-zone");
+    // 2023-11-14 22:13:20 KST.
+    let occurred = BASE_NS - 9 * HOUR;
+    let doc = RunnerZoneDoc {
+        schema: RUNNER_STRUCTURE_ZONE_SCHEMA.to_owned(),
+        capability: ZONES_CAPABILITY.to_owned(),
+        instrument_id: "005930".to_owned(),
+        market: "KR".to_owned(),
+        route: "kr.structure.zones".to_owned(),
+        provider: "DERIVED".to_owned(),
+        occurred_at_ns: occurred,
+        available_at_ns: occurred,
+        ingested_at_ns: occurred + 1_000,
+        revision: 0,
+        quality: "HEALTHY".to_owned(),
+        anchor: Some(Fixed::new(71_500, 0).unwrap()),
+        zone: Some(ZoneBand {
+            lo: Fixed::new(69_000, 0).unwrap(),
+            hi: Fixed::new(70_000, 0).unwrap(),
+            role: Some("SUPPORT".to_owned()),
+        }),
+        published_at_ns: occurred + 60_000_000_000,
+    };
+    doc.validate().unwrap();
+    let conn = rusqlite::Connection::open(fx.world.dir.0.join("runtime.sqlite")).unwrap();
+    conn.execute(
+        "INSERT INTO runner_structure_zone
+           (instrument_id, market, occurred_at_ns, available_at_ns, published_at_ns, has_zone,
+            zone_json)
+         VALUES (?1, 'KR', ?2, ?3, ?4, 1, ?5)",
+        rusqlite::params![
+            doc.instrument_id,
+            doc.occurred_at_ns,
+            doc.available_at_ns,
+            doc.published_at_ns,
+            serde_json::to_string(&doc).unwrap(),
+        ],
+    )
+    .unwrap();
+    drop(conn);
+
+    let (data, _) = bot::read(&fx.config, &fx.names, &kr_samsung(), ANALYSIS_NOW_US).unwrap();
+    let zone = &data["structure_zone"];
+    assert_eq!(zone["status"], "READY", "{zone}");
+    assert_eq!(zone["instrument_id"], "005930");
+    assert_eq!(zone["anchor"], "71500");
+    assert_eq!(zone["has_zone"], true);
+    assert_eq!(
+        (&zone["lo"], &zone["hi"]),
+        (&json!("69000"), &json!("70000"))
+    );
+    assert_eq!(zone["role"], "SUPPORT");
+    assert_eq!(
+        zone["as_of_date"], "2023-11-14",
+        "the anchoring bar's session"
+    );
+    assert!(
+        zone["occurred_at"]
+            .as_str()
+            .unwrap()
+            .starts_with("2023-11-14T13:13:20")
+    );
+    assert_eq!(zone["quality"], "HEALTHY");
+    // NVDA is the runner's and has no zone published yet: why, no figure.
+    let (nvda, _) = bot::read(&fx.config, &fx.names, &us_nvda(), ANALYSIS_NOW_US).unwrap();
+    let none = &nvda["structure_zone"];
+    assert_eq!(none["status"], "NOT_READY");
+    assert!(none["anchor"].is_null() && none["lo"].is_null());
+    assert!(
+        none["blank_reason"]
+            .as_str()
+            .unwrap()
+            .contains("지지 존을 아직 게시하지 않음"),
+        "{none}"
+    );
+}

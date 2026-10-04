@@ -251,6 +251,23 @@
       }
     ],
     "scenario_cards_total_count": 1,
+    "structure_zone": {
+      "anchor": null,
+      "as_of_date": null,
+      "available_at": null,
+      "blank_reason": "러너가 이 종목의 지지 존을 아직 게시하지 않음 — 세대 17 러너의 표시 발행기가 1분마다 게시(존은 일봉 ATR 이 선 뒤 계산)",
+      "has_zone": false,
+      "hi": null,
+      "instrument_id": null,
+      "lo": null,
+      "occurred_at": null,
+      "published_at": null,
+      "quality": null,
+      "revision": null,
+      "role": null,
+      "status": "NOT_READY",
+      "text": "러너 지지 존 — 러너가 계산해 판정에 쓰는 STRUCTURE.ZONES 최신 값(기준가 = 그 시각의 종가, 그 아래 가장 가까운 지지 존) · 기준 시각이 그 값의 시점"
+    },
     "symbol": "NVDA",
     "timeline": [
       {
