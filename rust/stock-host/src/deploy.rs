@@ -87,8 +87,19 @@
 //! `<repo>/data/state/toss_account.sqlite`, the store the desk's account page
 //! reads. Its env and salt paths pass through like the collector's.
 //!
-//! Nothing here starts a process, opens a socket or reads the collector's or
-//! the account reader's env file (their paths are passed through). Nothing is
+//! With `[[paper]]` tables (`shadow_config::PaperVenueDecl`, one per KIS
+//! 모의투자 account, every key required, `token_cache_dir` and
+//! `buying_power_probe` included) the shadow config carries them as its
+//! `paper` list, which execd alone opens; without them the `paper` key is not
+//! written and the files are the Shadow deployment's, byte for byte. A paper
+//! deployment's execd holds broker credentials, so `[[paper]]` is refused
+//! unless `[deployment]` states `execd_has_broker_credentials = true` and
+//! `isolated_service_identity = true` — the boot would refuse it anyway
+//! (`CredentialOwnership::with_paper_venues`).
+//!
+//! Nothing here starts a process, opens a socket or reads the collector's,
+//! the account reader's or a paper account's env file (their paths are passed
+//! through). Nothing is
 //! written outside the output directory and the scratch directory.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -216,6 +227,10 @@ pub struct OperatorFile {
     /// The Toss account reader; absent = not supervised.
     #[serde(default)]
     pub broker_view: Option<BrokerViewDecl>,
+    /// `[[paper]]`: the KIS 모의투자 accounts execd sends `PAPER` orders to,
+    /// written to the shadow config's `paper` list; absent = none (module doc).
+    #[serde(default)]
+    pub paper: Vec<crate::shadow_config::PaperVenueDecl>,
 }
 
 /// `[broker_view]`: the Toss account reader's credentials, by path.
@@ -1316,6 +1331,12 @@ fn shadow_config(
     if let Some(lake) = &operator.paths.analysis_lake {
         document["runner"]["derivations"]["analysis_lake"] = json!(lake);
     }
+    // Likewise the paper venues: a Shadow-only deployment's document is
+    // unchanged (`shadow_config.rs`, "Paper venues").
+    if !operator.paper.is_empty() {
+        document["paper"] =
+            serde_json::to_value(&operator.paper).map_err(|e| refuse(e.to_string()))?;
+    }
     Ok(document)
 }
 
@@ -1842,11 +1863,27 @@ fn identities(ids: &IdentitiesDecl) -> Result<()> {
 }
 
 #[allow(clippy::too_many_lines)]
+/// `[[paper]]` needs an execd that is declared to hold broker credentials and
+/// runs as its own service identity (module doc).
+fn paper_identity(operator: &OperatorFile) -> Result<()> {
+    if !operator.paper.is_empty()
+        && !(operator.deployment.execd_has_broker_credentials
+            && operator.deployment.isolated_service_identity)
+    {
+        return Err(refuse(
+            "[[paper]] needs deployment.execd_has_broker_credentials = true and \
+             deployment.isolated_service_identity = true: execd then holds the paper credentials",
+        ));
+    }
+    Ok(())
+}
+
 fn generate(operator: OperatorFile, now_ns: i64) -> Result<Generated> {
     let mut warnings = Vec::new();
     absolute(&operator.paths)?;
     broker_view(operator.broker_view.as_ref())?;
     identities(&operator.identities)?;
+    paper_identity(&operator)?;
     let tape_from_ns = DateTime::parse_from_rfc3339(&operator.runner.tape_from)
         .ok()
         .and_then(|at| at.timestamp_nanos_opt())

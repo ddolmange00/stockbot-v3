@@ -238,3 +238,29 @@ health_stale_after_ms = 15_000
 env_file = 'C:/stock/env/toss.env'
 salt_file = 'C:/stock/env/toss.salt'
 account_seq = 1
+
+# KIS 모의투자 (PAPER) accounts execd sends PAPER orders to (plan/LIVE.md LIVE-13). Omitted = none:
+# the deployment stays Shadow-only and every generated file is unchanged. One table per account;
+# every key is required (token_cache_dir and buying_power_probe included). A paper execd holds
+# broker credentials, so [deployment] must then state execd_has_broker_credentials = true and
+# isolated_service_identity = true (execd under its own service identity) — the generator and the
+# execd boot both refuse otherwise. The env file (template env/kis-paper.env.example) is passed
+# through, never read here; execd alone reads it, by this path. Start with KIS_PAPER_SUBMIT=0.
+# [[paper]]
+# account_id = "KR-PAPER-1"                          # internal label, never the broker account number
+# venue = "KIS_PAPER"
+# market = "KR"
+# env_file = 'C:/stock/env/kis-paper.env'
+# token_cache_dir = 'C:/stock/data/state/kis-paper'  # absolute
+# approved_by = "owner"
+# contest = "hantoo_mtb_2026"
+# contest_lake_root = 'C:/stock/data/lake/canonical' # holds the contest list's relations partition
+# cost_schedule = "KR-KIS-PAPER-CONTEST-2026"
+# cost_effective_from = "2026-10-12"                 # [U] contest start
+# submit_wait_ms = 5_000                             # [U]
+# refresh_every_ms = 5_000                           # [U] paper REST: one call a second, a refresh is two
+# cash_max_age_ms = 30_000                           # [U]
+# cash_validity_ms = 60_000                          # [U]
+# unknown_escalate_after_ms = 600_000                # [U]
+# notice_backoff_ms = 5_000                          # [U]
+# buying_power_probe = ["005930", 70_000]            # [U] KRX code and whole-won price of the buying-power query

@@ -1214,3 +1214,40 @@ fn a_clean_sample_reports_measured_disk_and_the_selected_bundle() {
             .database_integrity_ok
     );
 }
+
+/// An execd whose shadow config declares paper venues holds broker
+/// credentials: the Shadow deployment's manifest (execd declared
+/// credential-free, no isolated identity) boots as it always did without
+/// paper and is refused with it; under the isolated identity it boots. Paper
+/// venues are execd's alone.
+#[test]
+fn declared_paper_venues_need_the_isolated_identity_at_execd_boot() {
+    let fixture = Fixture::new(None);
+    let write = |tag: &str, isolated: bool| {
+        let mut document: serde_json::Value =
+            serde_json::from_slice(&fs::read(&fixture.deployment).unwrap()).unwrap();
+        document["credentials"]["execd_has_broker_credentials"] = serde_json::json!(false);
+        document["credentials"]["isolated_service_identity"] = serde_json::json!(isolated);
+        let path = fixture.temp.0.join(format!("deployment-{tag}.json"));
+        fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+        path
+    };
+    let load = |path: &Path, kind: K| {
+        Deployment::load(&fixture.temp.0, &fixture.temp.0, path, kind).unwrap()
+    };
+    let shadow = write("shadow", false);
+    assert!(
+        load(&shadow, K::Execd).with_paper_venues(false).is_ok(),
+        "the Shadow deployment boots unchanged"
+    );
+    assert!(
+        load(&shadow, K::Execd).with_paper_venues(true).is_err(),
+        "paper declared without the isolated identity"
+    );
+    let isolated = write("isolated", true);
+    assert!(load(&isolated, K::Execd).with_paper_venues(true).is_ok());
+    assert!(
+        load(&isolated, K::Runtime).with_paper_venues(true).is_err(),
+        "paper venues belong to execd"
+    );
+}

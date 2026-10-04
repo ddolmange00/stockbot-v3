@@ -2180,3 +2180,308 @@ fn the_runtime_runs_kr_and_us_on_their_own_session_clocks() {
     );
     assert!(!runtime.snapshot().fenced);
 }
+
+// ── paper venues ────────────────────────────────────────────────────────────
+
+#[path = "support/paper.rs"]
+mod paper;
+
+use stock_host::shadow_config::{
+    PaperBrokerOpener, PaperIo, PaperVenueDecl, PaperVenueLog, paper_account_fingerprint,
+};
+
+const PAPER_ACCOUNT: &str = "KR-PAPER-1";
+
+impl Deploy {
+    /// One `paper` entry for `account`, its env file `env` below the
+    /// deployment directory (never read: the goldens' opener is scripted).
+    fn paper_entry(&self, account: &str, env: &str) -> Value {
+        json!({
+            "account_id": account, "venue": "KIS_PAPER", "market": "KR",
+            "env_file": self.dir.0.join(env), "token_cache_dir": null,
+            "approved_by": "owner", "contest": "hantoo_mtb_2026",
+            "contest_lake_root": self.lake.0,
+            "cost_schedule": "KR-KIS-PAPER-CONTEST-2026",
+            "cost_effective_from": "2026-10-12",
+            "submit_wait_ms": 1_000, "refresh_every_ms": 5_000,
+            "cash_max_age_ms": 30_000, "cash_validity_ms": 60_000,
+            "unknown_escalate_after_ms": 600_000, "notice_backoff_ms": 5_000,
+            "buying_power_probe": ["005930", 70_000]
+        })
+    }
+
+    /// The complete document with one paper account.
+    fn with_paper(&self) -> Value {
+        with(
+            &self.document(),
+            "/paper",
+            json!([self.paper_entry(PAPER_ACCOUNT, "paper-a.env")]),
+        )
+    }
+}
+
+/// A scripted opener: every account on the goldens' scripted broker, its
+/// broker account the one `fingerprints` names (else its own).
+#[derive(Default)]
+struct ScriptOpener {
+    io: paper::FakeIo,
+    fingerprints: BTreeMap<String, String>,
+    identified: Vec<String>,
+    opened: Vec<String>,
+}
+
+impl PaperBrokerOpener for ScriptOpener {
+    fn identify(&mut self, declared: &PaperVenueDecl) -> HostResult<String> {
+        self.identified.push(declared.account_id.clone());
+        Ok(self
+            .fingerprints
+            .get(&declared.account_id)
+            .cloned()
+            .unwrap_or_else(|| paper_account_fingerprint(&declared.account_id, "01")))
+    }
+
+    fn open(&mut self, declared: &PaperVenueDecl) -> HostResult<PaperIo> {
+        self.opened.push(declared.account_id.clone());
+        Ok(PaperIo {
+            io: Box::new(self.io.clone()),
+            submit_enabled: false,
+        })
+    }
+}
+
+/// The `paper` list is validated from the document alone, in any process
+/// that loads it: absent is none (the Shadow deployment), every key of an
+/// entry is required — the two optional values as an explicit `null` — and
+/// every value out of contract is refused.
+#[test]
+fn a_paper_list_is_validated_from_the_document_alone() {
+    let deploy = Deploy::new();
+    let shadow = deploy.load(&deploy.document()).expect("Shadow only");
+    assert!(shadow.paper_venues().is_empty());
+    let document = deploy.with_paper();
+    let config = deploy.load(&document).expect("a paper account loads");
+    let [declared] = config.paper_venues() else {
+        panic!("one paper account")
+    };
+    assert_eq!(declared.account_id, PAPER_ACCOUNT);
+    assert_eq!(
+        declared.buying_power_probe,
+        Some(("005930".to_string(), 70_000))
+    );
+    for key in ["/paper/0/buying_power_probe", "/paper/0/token_cache_dir"] {
+        assert!(
+            deploy.load(&without(&document, key)).is_err(),
+            "{key} omitted"
+        );
+        deploy
+            .load(&with(&document, key, Value::Null))
+            .unwrap_or_else(|error| panic!("{key} null: {error}"));
+    }
+    for key in [
+        "/paper/0/contest_lake_root",
+        "/paper/0/cost_schedule",
+        "/paper/0/env_file",
+    ] {
+        assert!(deploy.load(&without(&document, key)).is_err(), "{key}");
+    }
+    let refused = [
+        ("/paper/0/venue", json!("KIS_LIVE")),
+        ("/paper/0/market", json!("US")),
+        ("/paper/0/account_id", json!(ACCOUNT)),
+        ("/paper/0/account_id", json!(" KR-PAPER-1")),
+        ("/paper/0/approved_by", json!(" ")),
+        ("/paper/0/contest", json!("another_contest")),
+        ("/paper/0/cost_schedule", json!("KR-CASH-2026-01")),
+        ("/paper/0/cost_effective_from", json!("2026/10/12")),
+        ("/paper/0/env_file", json!("paper-a.env")),
+        ("/paper/0/token_cache_dir", json!("relative/cache")),
+        ("/paper/0/contest_lake_root", json!("lake")),
+        ("/paper/0/submit_wait_ms", json!(0)),
+        ("/paper/0/cash_validity_ms", json!(0)),
+        ("/paper/0/buying_power_probe", json!(["5930", 70_000])),
+        ("/paper/0/buying_power_probe", json!(["005930", 0])),
+        ("/paper/0/surprise", json!(1)),
+    ];
+    for (key, value) in refused {
+        assert!(
+            deploy.load(&with(&document, key, value.clone())).is_err(),
+            "{key} = {value}"
+        );
+    }
+    // Two labels of one env file, and one label twice.
+    let mut twice = document.clone();
+    twice["paper"]
+        .as_array_mut()
+        .expect("paper")
+        .push(deploy.paper_entry("KR-PAPER-2", "paper-a.env"));
+    assert!(deploy.load(&twice).is_err(), "one env file, two accounts");
+    let mut again = document.clone();
+    again["paper"]
+        .as_array_mut()
+        .expect("paper")
+        .push(deploy.paper_entry(PAPER_ACCOUNT, "paper-b.env"));
+    assert!(deploy.load(&again).is_err(), "one label twice");
+}
+
+/// Execd opens every declared paper venue and hands it to the driver: the
+/// paper account trades the market's instruments beside the Shadow account,
+/// reports its own readiness (here: the contest list, absent from the lake,
+/// holds its new risk `NOT_READY`), and a rollover hands the same venue —
+/// never reopened — to the new session's driver. A config declaring paper is
+/// refused by `ShadowExecd::new`, and a Shadow-only config never asks the
+/// opener.
+#[test]
+fn execd_opens_the_declared_paper_venues_and_keeps_them_across_a_rollover() {
+    let deploy = Deploy::new();
+    let config = deploy.load(&deploy.with_paper()).expect("loads");
+    let state = Temp::new();
+    let opened = time(day(8, 0, 0));
+    let mut execd = HostService::open(
+        &state.0,
+        ServiceKind::Execd,
+        "shadow-config",
+        opened,
+        lease(),
+        DAY,
+    )
+    .expect("execd opens");
+    let refused = ShadowExecd::new(config.clone(), &execd, opened)
+        .err()
+        .expect("a declared paper venue is never left out");
+    assert!(
+        refused.to_string().contains("ShadowExecd::open"),
+        "{refused}"
+    );
+
+    let mut opener = ScriptOpener::default();
+    opener.io.healthy(opened.unix_ns, 50_000_000, 0);
+    let mut venue =
+        ShadowExecd::open(config, &execd, opened, &mut opener).expect("execd with paper");
+    assert_eq!(opener.opened, [PAPER_ACCOUNT]);
+    let instrument = InstrumentId::new(INSTRUMENT).expect("id");
+    assert_eq!(
+        venue.driver().watched(),
+        [
+            (ACCOUNT.to_string(), instrument.clone()),
+            (PAPER_ACCOUNT.to_string(), instrument.clone()),
+        ],
+        "the paper account trades its market's universe beside the Shadow account"
+    );
+    let status = venue.paper_status(opened);
+    let [paper] = status.as_slice() else {
+        panic!("one paper venue: {status:?}")
+    };
+    assert_eq!(
+        (paper.account_id.as_str(), paper.venue),
+        (PAPER_ACCOUNT, "KIS_PAPER")
+    );
+    assert!(!paper.new_risk_ready);
+    assert!(
+        paper
+            .degraded
+            .iter()
+            .any(|reason| reason.contains("contest list NOT_READY")),
+        "{paper:?}"
+    );
+    let mut log = PaperVenueLog::new();
+    let lines = log.step(&status, opened).expect("lines");
+    assert_eq!(lines.len(), 1);
+    assert!(
+        lines[0].contains("\"event\":\"PAPER_VENUE_STATUS\""),
+        "{}",
+        lines[0]
+    );
+    assert!(lines[0].contains(PAPER_ACCOUNT));
+    assert!(
+        log.step(&status, opened).expect("lines").is_empty(),
+        "on change only"
+    );
+
+    // A step with the paper venue in place.
+    venue
+        .tick(&mut execd, time(day(8, 0, 1)))
+        .expect("a step with the paper venue");
+
+    let next = time(kst(date("2026-09-23"), 0, 0, 0));
+    assert_eq!(
+        venue.roll(&execd, next).expect("roll"),
+        Some(Rollover::Rolled {
+            from: session("2026-09-22"),
+            to: session("2026-09-23"),
+        })
+    );
+    assert_eq!(
+        opener.opened,
+        [PAPER_ACCOUNT],
+        "the venue moves, never reopened"
+    );
+    assert_eq!(venue.paper_status(next).len(), 1);
+    assert!(
+        venue
+            .driver()
+            .watched()
+            .contains(&(PAPER_ACCOUNT.to_string(), instrument)),
+        "the paper pairs move with it"
+    );
+
+    // Shadow only: the opener is never asked.
+    let mut unused = ScriptOpener::default();
+    let shadow = ShadowExecd::open(
+        deploy.load(&deploy.document()).expect("loads"),
+        &execd,
+        next,
+        &mut unused,
+    )
+    .expect("Shadow only");
+    assert!(unused.identified.is_empty() && unused.opened.is_empty());
+    assert!(shadow.paper_status(next).is_empty());
+}
+
+/// One broker account declared under two labels is refused before any
+/// broker service starts — each label's receipts would be the other's
+/// candidates when an ambiguous send is matched — and the refusal names the
+/// labels, never the account number.
+#[test]
+fn one_broker_account_under_two_labels_is_refused_before_anything_opens() {
+    let deploy = Deploy::new();
+    let mut document = deploy.with_paper();
+    document["paper"]
+        .as_array_mut()
+        .expect("paper")
+        .push(deploy.paper_entry("KR-PAPER-2", "paper-b.env"));
+    let config = deploy.load(&document).expect("two labels, two env files");
+    let state = Temp::new();
+    let now = time(day(8, 0, 0));
+    let execd = HostService::open(
+        &state.0,
+        ServiceKind::Execd,
+        "shadow-config",
+        now,
+        lease(),
+        DAY,
+    )
+    .expect("execd opens");
+    let same = paper_account_fingerprint(paper::PAPER_CANO, "01");
+    let mut opener = ScriptOpener {
+        fingerprints: BTreeMap::from([
+            (PAPER_ACCOUNT.to_string(), same.clone()),
+            ("KR-PAPER-2".to_string(), same),
+        ]),
+        ..ScriptOpener::default()
+    };
+    let refused = ShadowExecd::open(config, &execd, now, &mut opener)
+        .err()
+        .expect("one broker account, two labels");
+    let text = refused.to_string();
+    assert!(
+        text.contains(PAPER_ACCOUNT) && text.contains("KR-PAPER-2"),
+        "{text}"
+    );
+    assert!(!text.contains(paper::PAPER_CANO), "{text}");
+    assert!(opener.opened.is_empty(), "no broker service started");
+    assert_ne!(
+        paper_account_fingerprint(paper::PAPER_CANO, "01"),
+        paper_account_fingerprint(paper::PAPER_CANO, "02"),
+        "the product code is part of the account"
+    );
+}

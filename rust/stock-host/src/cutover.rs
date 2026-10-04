@@ -127,6 +127,9 @@ pub struct Deployment {
     /// receipt is an immutable document, so re-reading it every host sample would only
     /// create a window in which the answer could change.
     rollback_fault: Option<&'static str>,
+    /// This execd runs declared paper venues ([`Deployment::with_paper_venues`]): it holds
+    /// broker credentials whatever the manifest declared.
+    paper_venues: bool,
 }
 
 impl Deployment {
@@ -170,7 +173,28 @@ impl Deployment {
             state_directory: state_directory.to_path_buf(),
             kind,
             rollback_fault,
+            paper_venues: false,
         })
+    }
+
+    /// Execd with the paper venues its shadow config declares
+    /// (`CredentialOwnership::with_paper_venues`): from here on it is judged as holding
+    /// broker credentials, and a deployment without the isolated service identity is
+    /// refused now — at boot, before the cutover and before any database opens — rather
+    /// than left running not READY. `declared = false` changes nothing.
+    pub fn with_paper_venues(mut self, declared: bool) -> Result<Self> {
+        if declared && self.kind != ServiceKind::Execd {
+            return Err(HostError::Contract("paper venues belong to execd"));
+        }
+        self.paper_venues = declared;
+        self.credentials()?;
+        Ok(self)
+    }
+
+    /// The ownership this process is held to, measured (see `credentials`), refused when
+    /// violated. The read model calls it once at boot: it has no host sample that would.
+    pub fn verify_credentials(&self) -> Result<()> {
+        self.credentials().map(|_| ())
     }
 
     pub fn max_age_ns(&self) -> i64 {
@@ -273,11 +297,16 @@ impl Deployment {
     /// and an execd that carries them holds them — so it needs the isolated identity even when
     /// the manifest declared a credential-free (Shadow) execd.
     fn credentials(&self) -> Result<CredentialOwnership> {
-        let mut credentials = self.manifest.credentials.clone();
+        let mut credentials = self
+            .manifest
+            .credentials
+            .clone()
+            .with_paper_venues(self.paper_venues);
         let carries = this_process_has_broker_credentials();
         match self.kind {
             ServiceKind::Runtime if carries => credentials.runtime_has_broker_credentials = true,
             ServiceKind::Execd if carries => credentials.execd_has_broker_credentials = true,
+            ServiceKind::Surface if carries => credentials.surface_has_broker_credentials = true,
             _ => {}
         }
         credentials.verify()?;
@@ -1585,7 +1614,9 @@ fn legacy_manifest_pid(authority_root: &Path) -> Result<Option<u32>> {
 }
 
 fn this_process_has_broker_credentials() -> bool {
-    // Value-free: only the presence of a credential variable in THIS process is read.
+    // Value-free: only the presence of a credential variable in THIS process is read. The
+    // paper keys (`stock_broker_kis::config::ALLOWED_KEYS`, `KIS_PAPER_*`) belong in the one
+    // env file execd reads by its declared path — never in any process environment.
     [
         "KIS_APP_KEY",
         "KIS_APP_SECRET",
@@ -1593,6 +1624,7 @@ fn this_process_has_broker_credentials() -> bool {
         "KIS_QUOTE_APP_SECRET",
     ]
     .iter()
+    .chain(stock_broker_kis::config::ALLOWED_KEYS.iter())
     .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
 }
 

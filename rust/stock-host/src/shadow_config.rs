@@ -4,7 +4,8 @@
 //! the runtime's account openings and its [`RunnerConfig`], execd's venues,
 //! lake-fed tapes and [`ExecdDriver`], one venue per market and trading
 //! session. Shadow only: nothing here holds a credential, reaches a broker or
-//! changes a mode, a kill switch or an environment.
+//! changes a mode, a kill switch or an environment — except the optional
+//! `paper` list ("Paper venues" below), whose broker I/O execd alone opens.
 //!
 //! # Why one file
 //!
@@ -233,6 +234,57 @@
 //! other markets' for the sessions they already answer for, with the same
 //! accounts, symbols and watched pairs — which seats execd's book back on its
 //! first tick exactly as a restart does.
+//!
+//! # Paper venues
+//!
+//! `paper` — a key a document may omit, and the deployments that trade
+//! Shadow only do: without it nothing below exists — lists the KIS 모의투자
+//! accounts execd sends `PAPER` orders to ([`PaperVenueDecl`],
+//! `plan/LIVE.md` LIVE-13):
+//!
+//! ```json
+//! "paper": [
+//!   { "account_id": "KR-PAPER-1", "venue": "KIS_PAPER", "market": "KR",
+//!     "env_file": "C:/stock/env/kis-paper.env",
+//!     "token_cache_dir": "C:/stock/data/state/kis-paper",
+//!     "approved_by": "owner", "contest": "hantoo_mtb_2026",
+//!     "contest_lake_root": "C:/stock/data/lake/canonical",
+//!     "cost_schedule": "KR-KIS-PAPER-CONTEST-2026",
+//!     "cost_effective_from": "2026-10-12",
+//!     "submit_wait_ms": 5000, "refresh_every_ms": 5000,
+//!     "cash_max_age_ms": 30000, "cash_validity_ms": 60000,
+//!     "unknown_escalate_after_ms": 600000, "notice_backoff_ms": 5000,
+//!     "buying_power_probe": ["005930", 70000] }
+//! ]
+//! ```
+//!
+//! Every key of an entry is required — `token_cache_dir` and
+//! `buying_power_probe` take an explicit `null` (no cache: a token per boot;
+//! no probe: the account's cash stays `MISSING` and paper new risk never
+//! passes) — and an unknown key is refused. Validated at load, in every
+//! process that loads the file, from the document alone (nothing is read):
+//! the account a label of its own (no Shadow account's, none twice), the
+//! venue `KIS_PAPER`, the market `KR` and a market with a Shadow venue (its
+//! tape prices the paper preflight), every path absolute, one env file per
+//! account, an approver named, the contest one this build defines
+//! ([`HANTOO_MTB_2026`]), the cost schedule the version that contest's
+//! schedule carries from a valid `cost_effective_from`, every period
+//! positive, and a probe a KRX code at a positive price. The broker's lot and
+//! the account's money scale are not stated: they are the market's Shadow
+//! venue lot and its Shadow account's scale.
+//!
+//! Only execd opens a paper account's broker I/O ([`ShadowExecd::open`] with
+//! a [`PaperBrokerOpener`]; [`KisPaperOpener`] reads the named env file with
+//! `PaperCredentials::load` — that path and nothing else, no process
+//! environment — and starts `PaperService`). The contest list is read once,
+//! at execd's boot, from `contest_lake_root`; a list that does not read holds
+//! paper new risk `NOT_READY` with its reason. A paper venue is not
+//! session-bound: a Shadow rollover hands every paper venue — its broker
+//! service included, never started twice — to the new driver
+//! (`ExecdDriver::take_paper_venues`). The paper accounts take the runner's
+//! HOT demand of their market like the Shadow account does. An execd running
+//! paper venues holds broker credentials: its boot is refused without the
+//! isolated service identity (`CredentialOwnership::with_paper_venues`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -276,6 +328,10 @@ use crate::execution::driver::{
     BookedOrder, DriverError, DriverReport, ExecdDriver, RECONCILE_INTERVAL_NS,
     RECONCILE_VALIDITY_NS, ShadowAccountConfig,
 };
+use crate::execution::kis_venue::{
+    HANTOO_MTB_2026, KisPaperVenue, KisPaperVenueConfig, PaperBrokerIo, PaperCostSchedule,
+    PaperVenueStatus, load_contest_universe,
+};
 use crate::execution::market_feed::{LakeDailyHints, ShadowMarketFeed};
 use crate::execution::{
     BookReconcile, KrOrderRouting, OrderRouting, ShadowExecutionAdapter, ShadowVenue, UsExchange,
@@ -314,6 +370,9 @@ struct Document {
     instruments: Vec<InstrumentDecl>,
     runner: RunnerDecl,
     venue: OneOrMany<VenueDecl>,
+    /// The paper venues (module doc, "Paper venues"); absent = none.
+    #[serde(default)]
+    paper: Vec<PaperVenueDecl>,
 }
 
 /// One object, or an array of them — one per market. The object's own
@@ -592,16 +651,19 @@ enum QuotesDecl {
 
 /// One paper venue execd sends `PAPER` orders to
 /// (`crate::execution::kis_venue::KisPaperVenue`), as a deployment declares
-/// it — the type only (U3); reading it from a file, loading the explicitly
-/// named env file into `stock_broker_kis::config::PaperCredentials`, making the
-/// `PaperVenueAuthority`, starting the broker service and handing the venue to
-/// the driver (`ExecdDriver::with_paper_venue`) is the deployment wiring's.
+/// it in `shadow_config.v1` `paper` (module doc, "Paper venues") — and, the
+/// same shape, in the operator file's `[[paper]]` (`crate::deploy`). Execd
+/// loads the explicitly named env file into
+/// `stock_broker_kis::config::PaperCredentials`, makes the
+/// `PaperVenueAuthority`, starts the broker service and hands the venue to
+/// the driver (`ExecdDriver::with_paper_venue`) — [`ShadowExecd::open`].
 ///
 /// Accounts are declared one by one, apart from the Shadow `accounts` list:
 /// the Shadow book keeps one account per market, and a paper account of the
 /// same market is a second, separate account (`ExecdDriver` routes by
-/// account, never by market). Every figure is declared; nothing defaults.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+/// account, never by market). Every figure is declared; nothing defaults —
+/// the two optional values are required keys that may be `null`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PaperVenueDecl {
     /// The internal account label (never the broker account number).
@@ -613,12 +675,20 @@ pub struct PaperVenueDecl {
     /// The paper credential env file, named explicitly (absolute; no `.env`
     /// search). Holds the account number; read by execd only.
     pub env_file: PathBuf,
-    /// Where the access token is cached between restarts (absolute), or none.
+    /// Where the access token is cached between restarts (absolute), or
+    /// `null` for none.
+    #[serde(deserialize_with = "stated")]
     pub token_cache_dir: Option<PathBuf>,
     /// Who approved paper submission for this account.
     pub approved_by: String,
     /// The contest whose tradable list gates new risk (`hantoo_mtb_2026`).
     pub contest: String,
+    /// The canonical lake root (absolute) the contest list is read from
+    /// (`kis_venue::load_contest_universe`: its `relations` partition).
+    pub contest_lake_root: PathBuf,
+    /// The version tag of the contest cost schedule
+    /// (`PaperCostSchedule::kis_contest_2026`: `KR-KIS-PAPER-CONTEST-2026`).
+    pub cost_schedule: String,
     /// `effective_from` of the contest cost schedule (ISO date).
     pub cost_effective_from: String,
     /// How long a send waits for its answer, ms.
@@ -635,8 +705,241 @@ pub struct PaperVenueDecl {
     pub unknown_escalate_after_ms: u64,
     /// Pause before a notice reconnect, ms.
     pub notice_backoff_ms: u64,
-    /// The KRX code and price the buying-power query is asked with.
+    /// The KRX code and price (whole won) the buying-power query is asked
+    /// with, or `null` — then no buying power is asked and the account's cash
+    /// stays `MISSING`.
+    #[serde(deserialize_with = "stated")]
     pub buying_power_probe: Option<(String, u64)>,
+}
+
+/// A whole number of milliseconds as nanoseconds, when it is positive and
+/// fits.
+fn positive_ms_ns(ms: u64) -> Option<i64> {
+    i64::try_from(ms)
+        .ok()
+        .and_then(|ms| ms.checked_mul(1_000_000))
+        .filter(|ns| *ns > 0)
+}
+
+/// Validates the `paper` list against the Shadow accounts and venue markets
+/// (module doc, "Paper venues"). Reads nothing.
+fn validated_paper(
+    declared: Vec<PaperVenueDecl>,
+    shadow_accounts: &[Account],
+    venue_markets: &BTreeSet<&'static str>,
+) -> Result<Vec<PaperVenueDecl>> {
+    let mut ids = BTreeSet::new();
+    let mut env_files = BTreeSet::new();
+    for paper in &declared {
+        if paper.account_id.trim().is_empty() || paper.account_id.trim() != paper.account_id {
+            return Err(refuse(
+                "shadow config: a paper account_id is blank or padded",
+            ));
+        }
+        if shadow_accounts
+            .iter()
+            .any(|account| account.key.account_id() == paper.account_id)
+            || !ids.insert(paper.account_id.as_str())
+        {
+            return Err(refuse(
+                "shadow config: a paper account_id is another account's or declared twice",
+            ));
+        }
+        if paper.venue != stock_execution::PaperVenue::KisPaper.code() {
+            return Err(refuse("shadow config: a paper venue is not KIS_PAPER"));
+        }
+        if paper.market != MarketId::Kr {
+            return Err(refuse(
+                "shadow config: a paper account trades KR (KIS 모의투자 cash equity)",
+            ));
+        }
+        if !venue_markets.contains(paper.market.code()) {
+            return Err(refuse(
+                "shadow config: a paper account's market has no Shadow venue to price its preflight",
+            ));
+        }
+        if !paper.env_file.is_absolute()
+            || !paper.contest_lake_root.is_absolute()
+            || paper
+                .token_cache_dir
+                .as_ref()
+                .is_some_and(|dir| !dir.is_absolute())
+        {
+            return Err(refuse(
+                "shadow config: a paper account's env_file, token_cache_dir and contest_lake_root must be absolute",
+            ));
+        }
+        if !env_files.insert(paper.env_file.clone()) {
+            return Err(refuse(
+                "shadow config: two paper accounts name one env file",
+            ));
+        }
+        if paper.approved_by.trim().is_empty() {
+            return Err(refuse("shadow config: a paper account names no approver"));
+        }
+        if paper.contest != HANTOO_MTB_2026.contest_id {
+            return Err(refuse(
+                "shadow config: a paper account names a contest this build does not define",
+            ));
+        }
+        let schedule = PaperCostSchedule::kis_contest_2026(&paper.cost_effective_from)
+            .map_err(|_| refuse("shadow config: a paper cost_effective_from is not an ISO date"))?;
+        if fee_version(schedule.schedule()) != paper.cost_schedule {
+            return Err(refuse(
+                "shadow config: a paper cost_schedule is not the version of the contest's schedule",
+            ));
+        }
+        if [
+            paper.submit_wait_ms,
+            paper.refresh_every_ms,
+            paper.cash_max_age_ms,
+            paper.cash_validity_ms,
+            paper.unknown_escalate_after_ms,
+            paper.notice_backoff_ms,
+        ]
+        .into_iter()
+        .any(|ms| positive_ms_ns(ms).is_none())
+        {
+            return Err(refuse(
+                "shadow config: every paper period must be a positive number of milliseconds",
+            ));
+        }
+        if let Some((code, price)) = &paper.buying_power_probe
+            && (stock_broker_kis::order::Pdno::new(code).is_err() || *price == 0)
+        {
+            return Err(refuse(
+                "shadow config: a paper buying_power_probe is a KRX code at a positive price",
+            ));
+        }
+    }
+    Ok(declared)
+}
+
+/// A declared paper account's broker I/O, opened (execd only).
+pub struct PaperIo {
+    /// The broker's I/O the venue talks to.
+    pub io: Box<dyn PaperBrokerIo + Send>,
+    /// `KIS_PAPER_SUBMIT`: whether an order may leave the process at all.
+    pub submit_enabled: bool,
+}
+
+/// What opens a declared paper account's broker I/O: [`KisPaperOpener`] in
+/// execd, a scripted broker in the goldens. [`ShadowExecd::open`] asks every
+/// declared account's [`identify`](PaperBrokerOpener::identify) before it
+/// opens any: one broker account declared under two labels is refused before
+/// a broker service starts (each label's receipts would be the other's
+/// candidates when an ambiguous send is matched).
+pub trait PaperBrokerOpener {
+    /// The broker account `declared` trades, as a fingerprint
+    /// ([`paper_account_fingerprint`]) — never the account number itself.
+    ///
+    /// # Errors
+    ///
+    /// The credential file refused, named without a value.
+    fn identify(&mut self, declared: &PaperVenueDecl) -> Result<String>;
+
+    /// Opens `declared`'s I/O.
+    ///
+    /// # Errors
+    ///
+    /// The credential file or the service refused, named without a value.
+    fn open(&mut self, declared: &PaperVenueDecl) -> Result<PaperIo>;
+}
+
+/// A broker account's fingerprint: the SHA-256 of `CANO` and the product
+/// code under a fixed domain label, hex. Compared, never shown with its
+/// inputs; nothing logs or stores the account number.
+pub fn paper_account_fingerprint(cano: &str, product_code: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(b"stock-host.kis-paper-account.v1\0");
+    hash.update(cano.as_bytes());
+    hash.update(b"\0");
+    hash.update(product_code.as_bytes());
+    hex::encode(hash.finalize())
+}
+
+/// Execd's [`PaperBrokerOpener`]: the declared env file through
+/// `PaperCredentials::load` (that path only — no process environment, no
+/// `.env` search), then `PaperService::start` with the declared token cache,
+/// refresh period, buying-power probe and notice backoff. A blank
+/// `KIS_PAPER_HTS_ID` starts no notice session: the venue then reports its
+/// notices as not connected and its account truth degraded.
+#[derive(Default)]
+pub struct KisPaperOpener {
+    /// Credentials read by `identify`, by account label, until `open`.
+    read: BTreeMap<String, stock_broker_kis::config::PaperCredentials>,
+}
+
+impl KisPaperOpener {
+    /// An opener that has read nothing yet.
+    pub fn new() -> KisPaperOpener {
+        KisPaperOpener::default()
+    }
+
+    fn credentials(
+        declared: &PaperVenueDecl,
+    ) -> Result<stock_broker_kis::config::PaperCredentials> {
+        stock_broker_kis::config::PaperCredentials::load(&declared.env_file)
+            .map_err(|error| composition(format!("paper {}: {error}", declared.account_id)))
+    }
+}
+
+impl PaperBrokerOpener for KisPaperOpener {
+    fn identify(&mut self, declared: &PaperVenueDecl) -> Result<String> {
+        let credentials = KisPaperOpener::credentials(declared)?;
+        let account = credentials.account();
+        let fingerprint =
+            paper_account_fingerprint(account.cano().expose(), account.product_code());
+        self.read.insert(declared.account_id.clone(), credentials);
+        Ok(fingerprint)
+    }
+
+    fn open(&mut self, declared: &PaperVenueDecl) -> Result<PaperIo> {
+        use stock_broker_kis::config::SubmitMode;
+        use stock_broker_kis::net::service::{PaperService, ServiceConfig};
+
+        let credentials = match self.read.remove(&declared.account_id) {
+            Some(credentials) => credentials,
+            None => KisPaperOpener::credentials(declared)?,
+        };
+        let buying_power_probe = match &declared.buying_power_probe {
+            Some((code, price)) => Some((
+                stock_broker_kis::order::Pdno::new(code).map_err(composition)?,
+                *price,
+            )),
+            None => None,
+        };
+        let config = ServiceConfig {
+            refresh_every: std::time::Duration::from_millis(declared.refresh_every_ms),
+            buying_power_probe,
+            notice_backoff: std::time::Duration::from_millis(declared.notice_backoff_ms),
+        };
+        let service =
+            PaperService::start(&credentials, declared.token_cache_dir.as_deref(), config)
+                .map_err(|error| composition(format!("paper {}: {error}", declared.account_id)))?;
+        Ok(PaperIo {
+            io: Box::new(service),
+            submit_enabled: credentials.submit() == SubmitMode::Submit,
+        })
+    }
+}
+
+/// The opener of a composition that declares no paper venue: asked at all,
+/// it refuses (a declared paper venue is never silently left out).
+struct NoPaperOpener;
+
+const NO_PAPER_OPENER: &str =
+    "shadow config declares paper venues: execd opens them with ShadowExecd::open";
+
+impl PaperBrokerOpener for NoPaperOpener {
+    fn identify(&mut self, _: &PaperVenueDecl) -> Result<String> {
+        Err(refuse(NO_PAPER_OPENER))
+    }
+
+    fn open(&mut self, _: &PaperVenueDecl) -> Result<PaperIo> {
+        Err(refuse(NO_PAPER_OPENER))
+    }
 }
 
 /// The runner's book, validated.
@@ -746,6 +1049,8 @@ pub struct ShadowConfig {
     quotes: Quotes,
     /// One per market, in market order.
     venues: Vec<VenueConfig>,
+    /// The paper venues (module doc, "Paper venues"), as declared.
+    paper: Vec<PaperVenueDecl>,
 }
 
 impl core::fmt::Debug for ShadowConfig {
@@ -1024,6 +1329,7 @@ impl ShadowConfig {
         if venue_markets != markets {
             return Err(refuse("shadow config: a venue's market has no account"));
         }
+        let paper = validated_paper(document.paper, &accounts, &venue_markets)?;
         let mut venues = Vec::with_capacity(declared_venues.len());
         for venue in declared_venues {
             let fees = accounts
@@ -1440,7 +1746,14 @@ impl ShadowConfig {
             trial,
             quotes,
             venues,
+            paper,
         })
+    }
+
+    /// The paper venues the deployment declares (module doc, "Paper
+    /// venues"); empty for a Shadow-only deployment.
+    pub fn paper_venues(&self) -> &[PaperVenueDecl] {
+        &self.paper
     }
 
     /// The digest the document was loaded under.
@@ -1762,6 +2075,93 @@ impl ShadowConfig {
         Ok(driver)
     }
 
+    /// One declared paper account's venue over `opened`: the authority
+    /// (`KIS_PAPER`, the account's label, `KIS_PAPER_SUBMIT`, the approver),
+    /// the market's Shadow venue lot and Shadow account money scale, the
+    /// declared periods, the contest's cost schedule, the contest list read
+    /// from `contest_lake_root` (an `Err` holds paper new risk `NOT_READY`),
+    /// and every instrument of the market declared with its KRX code.
+    fn paper_venue(&self, declared: &PaperVenueDecl, opened: PaperIo) -> Result<KisPaperVenue> {
+        let ns = |ms: u64| {
+            positive_ms_ns(ms)
+                .ok_or_else(|| refuse("shadow config: a paper period is out of range"))
+        };
+        let lot_size = self
+            .venues
+            .iter()
+            .find(|venue| venue.market == declared.market)
+            .map(|venue| venue.lot_size)
+            .ok_or_else(|| refuse("shadow config: a paper account's market has no Shadow venue"))?;
+        let money_scale = self
+            .accounts
+            .iter()
+            .find(|account| account.key.market() == declared.market)
+            .map(|account| account.opening.scale())
+            .ok_or_else(|| {
+                refuse("shadow config: a paper account's market has no Shadow account")
+            })?;
+        let config = KisPaperVenueConfig {
+            account_id: declared.account_id.clone(),
+            authority: stock_execution::PaperVenueAuthority::new(
+                stock_execution::PaperVenue::KisPaper,
+                &declared.account_id,
+                opened.submit_enabled,
+                Some(&declared.approved_by),
+            ),
+            lot_size,
+            money_scale,
+            submit_wait: std::time::Duration::from_millis(declared.submit_wait_ms),
+            cash_max_age_ns: ns(declared.cash_max_age_ms)?,
+            cash_validity_ns: ns(declared.cash_validity_ms)?,
+            unknown_escalate_after_ns: ns(declared.unknown_escalate_after_ms)?,
+            costs: PaperCostSchedule::kis_contest_2026(&declared.cost_effective_from)
+                .map_err(composition)?,
+        };
+        let universe = load_contest_universe(&declared.contest_lake_root, &HANTOO_MTB_2026);
+        let mut venue = KisPaperVenue::new(config, opened.io, universe).map_err(composition)?;
+        for instrument in &self.instruments {
+            if instrument.symbol.market() == declared.market {
+                venue
+                    .declare_symbol(&instrument.id, instrument.symbol.clone())
+                    .map_err(composition)?;
+            }
+        }
+        Ok(venue)
+    }
+
+    /// `driver` with the paper venues `papers` (each in a market `driver`
+    /// has a Shadow venue of, which validation guarantees), every
+    /// (paper account, instrument) of its market registered as the Shadow
+    /// accounts' are ([`ShadowConfig::driver`]). A refusal here has dropped
+    /// the venues it was handed — their broker services with them — so it is
+    /// a durable-class failure ([`HostError::Domain`]): the process stops
+    /// and its next boot opens them again, rather than trading on without
+    /// them.
+    fn with_papers(
+        &self,
+        mut driver: ExecdDriver,
+        papers: Vec<KisPaperVenue>,
+    ) -> Result<ExecdDriver> {
+        let mut accounts = Vec::with_capacity(papers.len());
+        for venue in papers {
+            accounts.push((venue.account_id().to_owned(), venue.market()));
+            driver = driver.with_paper_venue(venue).map_err(|error| {
+                HostError::Domain(stock_domain::error::DomainError::InvalidField {
+                    field: "paper_venue".to_owned(),
+                    reason: error.to_string(),
+                })
+            })?;
+        }
+        for (account, market) in &accounts {
+            for instrument in &self.instruments {
+                if instrument.symbol.market() == *market {
+                    driver.register(account, instrument.id.clone());
+                }
+            }
+        }
+        Ok(driver)
+    }
+
     /// The runner's HOT demand as execd's pairs: every account of the
     /// market an entry names, on that entry's instrument when the universe
     /// holds it there; an unplaced entry on the market the universe holds
@@ -1787,6 +2187,14 @@ impl ShadowConfig {
             for account in &self.accounts {
                 if account.key.market() == instrument.symbol.market() {
                     pairs.push((account.key.account_id().to_owned(), instrument.id.clone()));
+                }
+            }
+            // A paper account of the market follows the same demand: its
+            // truth is answered from the broker's cached balance, never a
+            // call per pair (`kis_venue`, "Cadence").
+            for paper in &self.paper {
+                if paper.market == instrument.symbol.market() {
+                    pairs.push((paper.account_id.clone(), instrument.id.clone()));
                 }
             }
         }
@@ -1943,8 +2351,22 @@ pub struct ShadowExecd {
 impl ShadowExecd {
     /// Execd's driver at `now`: each market's venue of `now`'s session — or
     /// of the session the oldest order of that market execd still works was
-    /// submitted in — over `config`.
+    /// submitted in — over `config`. A config that declares paper venues is
+    /// refused here: it is opened with [`ShadowExecd::open`].
     pub fn new(config: ShadowConfig, host: &HostService, now: Time) -> Result<ShadowExecd> {
+        ShadowExecd::open(config, host, now, &mut NoPaperOpener)
+    }
+
+    /// [`ShadowExecd::new`] with every declared paper venue (module doc,
+    /// "Paper venues"): each account's broker I/O opened by `opener`, in
+    /// declaration order, its venue built and handed to the driver. Any
+    /// refusal refuses the composition — a declared venue is never left out.
+    pub fn open(
+        config: ShadowConfig,
+        host: &HostService,
+        now: Time,
+        opener: &mut dyn PaperBrokerOpener,
+    ) -> Result<ShadowExecd> {
         let book = host.execution_book()?;
         let mut markets = Vec::with_capacity(config.venues.len());
         for market in config.markets() {
@@ -1959,6 +2381,24 @@ impl ShadowExecd {
         }
         let sessions: Vec<VenueSession> = markets.iter().map(|market| market.session).collect();
         let driver = config.driver(&sessions)?;
+        // One broker account per label: every account identified before any
+        // broker service starts (`PaperBrokerOpener`).
+        let mut identities: BTreeMap<String, &str> = BTreeMap::new();
+        for declared in &config.paper {
+            let fingerprint = opener.identify(declared)?;
+            if let Some(first) = identities.insert(fingerprint, &declared.account_id) {
+                return Err(composition(format!(
+                    "paper accounts {first} and {} are one broker account (CANO and product code)",
+                    declared.account_id
+                )));
+            }
+        }
+        let mut papers = Vec::with_capacity(config.paper.len());
+        for declared in &config.paper {
+            let opened = opener.open(declared)?;
+            papers.push(config.paper_venue(declared, opened)?);
+        }
+        let driver = config.with_papers(driver, papers)?;
         Ok(ShadowExecd {
             config,
             markets,
@@ -2024,6 +2464,13 @@ impl ShadowExecd {
         &self.driver
     }
 
+    /// Every paper venue's own readiness at `now`, in account order — apart
+    /// from the Shadow venues' (`VenueReadiness`), which a paper fault never
+    /// takes down.
+    pub fn paper_status(&self, now: Time) -> Vec<PaperVenueStatus> {
+        self.driver.paper_status(now)
+    }
+
     /// At the first call on a later market-local date than a market's venue
     /// session, replaces that venue with one for the session of `now` — the
     /// driver rebuilt with every market's venue, the same accounts, symbols
@@ -2057,7 +2504,12 @@ impl ShadowExecd {
             let session = venue_session(self.markets[index].calendar.as_ref(), now.unix_ns)?;
             let mut sessions = self.session();
             sessions[index] = session;
-            let mut driver = self.config.driver(&sessions)?;
+            let driver = self.config.driver(&sessions)?;
+            // The paper venues are not session-bound: they move, broker
+            // services and all, to the new driver — taken only now that it
+            // is built, so a rollover that failed above leaves them working.
+            let papers = self.driver.take_paper_venues();
+            let mut driver = self.config.with_papers(driver, papers)?;
             for (account, instrument) in self.driver.watched() {
                 driver.register(&account, instrument);
             }
@@ -2745,4 +3197,55 @@ pub fn rollover_log(rollover: &Rollover) -> serde_json::Result<String> {
         event: "SHADOW_VENUE_ROLLOVER",
         rollover,
     })
+}
+
+#[derive(Serialize)]
+struct PaperVenueLine<'a> {
+    event: &'static str,
+    at_ns: i64,
+    #[serde(flatten)]
+    status: &'a PaperVenueStatus,
+}
+
+/// Each paper venue's readiness ([`ShadowExecd::paper_status`]) as execd's
+/// `PAPER_VENUE_STATUS` lines: one per account when its status first is and
+/// whenever it changes — order capability, new-risk readiness, every reason
+/// it is not ready, the contest list's generation, the orders handed to an
+/// operator. The reasons are fixed sentences, so an unchanged venue costs no
+/// line.
+#[derive(Debug, Default)]
+pub struct PaperVenueLog {
+    last: BTreeMap<String, PaperVenueStatus>,
+}
+
+impl PaperVenueLog {
+    /// A log with nothing seen yet.
+    pub fn new() -> PaperVenueLog {
+        PaperVenueLog::default()
+    }
+
+    /// The lines for `statuses` at `now`, in account order.
+    ///
+    /// # Errors
+    ///
+    /// A line that does not serialize.
+    pub fn step(
+        &mut self,
+        statuses: &[PaperVenueStatus],
+        now: Time,
+    ) -> serde_json::Result<Vec<String>> {
+        let mut lines = Vec::new();
+        for status in statuses {
+            if self.last.get(&status.account_id) == Some(status) {
+                continue;
+            }
+            lines.push(serde_json::to_string(&PaperVenueLine {
+                event: "PAPER_VENUE_STATUS",
+                at_ns: now.unix_ns,
+                status,
+            })?);
+            self.last.insert(status.account_id.clone(), status.clone());
+        }
+        Ok(lines)
+    }
 }

@@ -1177,3 +1177,69 @@ fn the_calendar_export_metadata_and_the_kr_universe_window() {
         "{error}"
     );
 }
+
+/// `[[paper]]` is optional: without it the shadow config has no `paper` key
+/// (the Shadow deployment's files are unchanged); with it the shadow config
+/// carries the table as its `paper` list, which loads — and a paper
+/// deployment whose execd is not under its own service identity is refused
+/// before anything is written.
+#[test]
+fn the_paper_tables_are_passed_through_only_when_declared() {
+    let world = World::new();
+    world
+        .init(&world.us_universe, world.start)
+        .unwrap_or_else(|error| panic!("deploy init: {error}"));
+    let shadow = read_json(&world.out().join(deploy::SHADOW_CONFIG_FILE));
+    assert!(shadow.get("paper").is_none(), "Shadow only: no paper key");
+
+    let operator = world.operator(&world.us_universe, world.start);
+    let text = std::fs::read_to_string(&operator).expect("operator");
+    let paper = format!(
+        "\n[[paper]]\naccount_id = \"KR-PAPER-1\"\nvenue = \"KIS_PAPER\"\nmarket = \"KR\"\n\
+         env_file = '{env}'\ntoken_cache_dir = '{cache}'\napproved_by = \"owner\"\n\
+         contest = \"hantoo_mtb_2026\"\ncontest_lake_root = '{lake}'\n\
+         cost_schedule = \"KR-KIS-PAPER-CONTEST-2026\"\ncost_effective_from = \"2026-10-12\"\n\
+         submit_wait_ms = 5_000\nrefresh_every_ms = 5_000\ncash_max_age_ms = 30_000\n\
+         cash_validity_ms = 60_000\nunknown_escalate_after_ms = 600_000\n\
+         notice_backoff_ms = 5_000\nbuying_power_probe = [\"005930\", 70_000]\n",
+        env = world
+            .root
+            .0
+            .join("paper-credentials")
+            .join("paper.env")
+            .display(),
+        cache = world.root.0.join("paper-token").display(),
+        lake = world.lake.display(),
+    );
+    assert!(text.contains("isolated_service_identity = true"));
+    let at = wall_ns() + NS;
+
+    let unisolated = world.root.0.join("operator-paper-unisolated.toml");
+    std::fs::write(
+        &unisolated,
+        text.replace(
+            "isolated_service_identity = true",
+            "isolated_service_identity = false",
+        ) + &paper,
+    )
+    .expect("operator written");
+    let error = deploy::init(&unisolated, at).expect_err("paper without the isolated identity");
+    assert!(
+        error.to_string().contains("isolated_service_identity"),
+        "{error}"
+    );
+
+    let isolated = world.root.0.join("operator-paper.toml");
+    std::fs::write(&isolated, text + &paper).expect("operator written");
+    let generated = deploy::init(&isolated, at).unwrap_or_else(|error| panic!("{error}"));
+    let path = world.out().join(deploy::SHADOW_CONFIG_FILE);
+    let shadow = read_json(&path);
+    assert_eq!(shadow["paper"][0]["account_id"], "KR-PAPER-1", "{shadow}");
+    assert_eq!(
+        shadow["paper"][0]["buying_power_probe"],
+        json!(["005930", 70_000])
+    );
+    let config =
+        ShadowConfig::load(&path, &generated.shadow_config_sha256).expect("the config loads");
+    assert_eq!(config.paper_venues().len(), 1);
+}

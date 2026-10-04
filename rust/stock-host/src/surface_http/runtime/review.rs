@@ -301,37 +301,151 @@ fn accounts_of(conn: &Connection, market: &str) -> rusqlite::Result<Vec<read::Ac
     rows.collect()
 }
 
-/// The one deployment holding `market`'s account, or why there is none.
+/// The market's default account and the deployment holding it, or why there
+/// is none ([`home_for`] without `account=`).
 pub(super) fn home<'o>(
     opened: &'o Opened,
     market: &str,
 ) -> Result<Result<Home<'o>, String>, Refused> {
-    let mut found: Vec<Home<'o>> = Vec::new();
-    for (_, runtime, execution) in &opened.deployments {
-        let Some(conn) = runtime else { continue };
-        for account in accounts_of(conn, market).map_err(sql_refused)? {
-            found.push(Home {
-                runtime: conn,
-                execution: execution.as_ref(),
-                account,
-            });
+    home_for(opened, market, None)
+}
+
+/// What `account`'s stored facts say it trades through — the rule of
+/// `RuntimeRead::venue` (U6), over the same evidence: the `execution_mode`
+/// of the account's own orders among the deployment's newest
+/// [`read::ROW_CAP`] orders, then the runtime heartbeat's mode only when
+/// the deployment holds no other account of the market. Mixed or
+/// contradicting modes, or none, are `UNKNOWN` — never a guess from the
+/// account's name.
+fn venue_of(
+    runtime: &Connection,
+    execution: Option<&Connection>,
+    account: &read::Account,
+    siblings: usize,
+) -> Result<&'static str, Refused> {
+    let mut modes: BTreeSet<String> = BTreeSet::new();
+    if let Some(conn) = execution {
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT DISTINCT execution_mode FROM (SELECT account_id, execution_mode FROM orders \
+                 ORDER BY updated_at_ns DESC, order_id LIMIT {}) WHERE account_id = ?1",
+                read::ROW_CAP
+            ))
+            .map_err(sql_refused)?;
+        let rows = stmt
+            .query_map([&account.account_id], |r| r.get::<_, String>(0))
+            .map_err(sql_refused)?;
+        for mode in rows {
+            modes.insert(mode.map_err(sql_refused)?);
         }
     }
-    if found.len() > 1 {
-        let ids: Vec<&str> = found
-            .iter()
-            .map(|h| h.account.account_id.as_str())
-            .collect();
-        return Ok(Err(format!(
-            "{} 시장 계좌가 두 배포에 있음 — {}",
-            market_word(market),
-            ids.join(", ")
-        )));
+    let heartbeat = read::heartbeat(runtime).map_err(sql_refused)?;
+    let attributable = heartbeat
+        .as_ref()
+        .filter(|_| siblings == 1)
+        .map(|h| h.execution_mode.as_str());
+    let mut ordered = modes.iter();
+    Ok(match (ordered.next(), ordered.next(), attributable) {
+        (Some(_), Some(_), _) => "UNKNOWN",
+        (Some(order), None, Some(beat)) if order != beat => "UNKNOWN",
+        (Some(order), None, _) => super::venue_kind(order),
+        (None, _, Some(beat)) => super::venue_kind(beat),
+        (None, _, None) => "UNKNOWN",
+    })
+}
+
+/// The account a model shows and the deployment holding it, or why there is
+/// none — the default-account rule of the account models
+/// (`RuntimeRead::select_account`): `named` (the request's `account=`) is
+/// that account of `market`; without it a market with one account shows it
+/// unless its venue is known to be another than Shadow, and a market with
+/// several shows its one `SHADOW` account — a paper account beside it never
+/// empties the tabs, and when no single Shadow account stands out the reason
+/// says to name one with `account=`.
+pub(super) fn home_for<'o>(
+    opened: &'o Opened,
+    market: &str,
+    named: Option<&str>,
+) -> Result<Result<Home<'o>, String>, Refused> {
+    let mut found: Vec<(Home<'o>, usize)> = Vec::new();
+    for (_, runtime, execution) in &opened.deployments {
+        let Some(conn) = runtime else { continue };
+        let accounts = accounts_of(conn, market).map_err(sql_refused)?;
+        let siblings = accounts.len();
+        for account in accounts {
+            found.push((
+                Home {
+                    runtime: conn,
+                    execution: execution.as_ref(),
+                    account,
+                },
+                siblings,
+            ));
+        }
     }
-    Ok(found.pop().ok_or_else(|| {
-        not_ready(&opened.files)
-            .unwrap_or_else(|| format!("{} Shadow 계좌가 열린 러너 배포 없음", market_word(market)))
-    }))
+    if let Some(id) = named {
+        return Ok(found
+            .into_iter()
+            .find(|(home, _)| home.account.account_id == id)
+            .map(|(home, _)| home)
+            .ok_or_else(|| format!("{} 계좌 {id} 없음", market_word(market))));
+    }
+    let mut kinds = Vec::with_capacity(found.len());
+    for (home, siblings) in &found {
+        kinds.push(venue_of(
+            home.runtime,
+            home.execution,
+            &home.account,
+            *siblings,
+        )?);
+    }
+    let listed = |rows: &[(usize, &'static str)]| {
+        rows.iter()
+            .map(|(index, kind)| format!("{}({kind})", found[*index].0.account.account_id))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let all: Vec<(usize, &'static str)> = kinds.iter().copied().enumerate().collect();
+    let pick = match all.as_slice() {
+        [] => {
+            return Ok(Err(not_ready(&opened.files).unwrap_or_else(|| {
+                format!("{} Shadow 계좌가 열린 러너 배포 없음", market_word(market))
+            })));
+        }
+        [(index, "SHADOW" | "UNKNOWN")] => *index,
+        [_] => {
+            return Ok(Err(format!(
+                "{} Shadow 계좌 없음 — 이 시장 계좌는 {} 뿐, account= 로 지정",
+                market_word(market),
+                listed(&all)
+            )));
+        }
+        _ => {
+            let shadow: Vec<(usize, &'static str)> = all
+                .iter()
+                .copied()
+                .filter(|(_, kind)| *kind == "SHADOW")
+                .collect();
+            match shadow.as_slice() {
+                [(index, _)] => *index,
+                [] => {
+                    return Ok(Err(format!(
+                        "{} Shadow 계좌를 정할 수 없음 — 계좌 {}; account= 로 지정",
+                        market_word(market),
+                        listed(&all)
+                    )));
+                }
+                _ => {
+                    return Ok(Err(format!(
+                        "{} Shadow 계좌가 여럿 — {}; account= 로 지정",
+                        market_word(market),
+                        listed(&shadow)
+                    )));
+                }
+            }
+        }
+    };
+    Ok(Ok(found.swap_remove(pick).0))
 }
 
 pub(super) fn defects_json(defects: &[Defect]) -> Value {
@@ -790,16 +904,28 @@ fn sessions_block(
 
 // ── ui.runtime_portfolio.v1 ────────────────────────────────────────────────
 
-/// `ui.runtime_portfolio.v1` (자동매매 · 포트폴리오 P1–P6, one market).
+/// `ui.runtime_portfolio.v1` (자동매매 · 포트폴리오 P1–P6, one market) of
+/// the market's default account ([`home_for`]).
 pub fn portfolio(
     config: &super::RuntimeConfig,
     names: &NameIndex,
     market: Option<&str>,
     now_us: i64,
 ) -> Answer {
+    portfolio_for(config, names, market, None, now_us)
+}
+
+/// [`portfolio`] of the account `account=` names (`None` = the default).
+pub fn portfolio_for(
+    config: &super::RuntimeConfig,
+    names: &NameIndex,
+    market: Option<&str>,
+    account: Option<&str>,
+    now_us: i64,
+) -> Answer {
     let market = check_market(market)?;
     let opened = open_all(config);
-    let found = home(&opened, market)?;
+    let found = home_for(&opened, market, account)?;
     let mut defects = Vec::new();
     let home = match found {
         Ok(home) => home,
@@ -986,11 +1112,23 @@ fn attribution_json(
 
 // ── ui.runtime_review.v1 ───────────────────────────────────────────────────
 
-/// `ui.runtime_review.v1` (자동매매 · 복기·검증 R1–R4, one market).
+/// `ui.runtime_review.v1` (자동매매 · 복기·검증 R1–R4, one market) of the
+/// market's default account ([`home_for`]).
 pub fn review(
     config: &super::RuntimeConfig,
     names: &NameIndex,
     market: Option<&str>,
+    now_us: i64,
+) -> Answer {
+    review_for(config, names, market, None, now_us)
+}
+
+/// [`review`] of the account `account=` names (`None` = the default).
+pub fn review_for(
+    config: &super::RuntimeConfig,
+    names: &NameIndex,
+    market: Option<&str>,
+    account: Option<&str>,
     now_us: i64,
 ) -> Answer {
     let market = check_market(market)?;
@@ -998,7 +1136,7 @@ pub fn review(
     let mut defects = Vec::new();
     let outcomes = outcomes_json(&opened, market, names, now_us, &mut defects)?;
     let entry_arms = entry_arms_json(&opened, market, names, now_us, &mut defects)?;
-    let found = home(&opened, market)?;
+    let found = home_for(&opened, market, account)?;
     let home = match found {
         Ok(home) => home,
         Err(reason) => {

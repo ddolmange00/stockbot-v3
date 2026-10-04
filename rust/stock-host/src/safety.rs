@@ -185,6 +185,22 @@ const fn held() -> bool {
 }
 
 impl CredentialOwnership {
+    /// The ownership of an execd that runs declared paper venues
+    /// (`shadow_config.v1` `paper`, `crate::shadow_config::PaperVenueDecl`):
+    /// such an execd reads the paper credential file and so **holds** broker
+    /// credentials whatever the manifest declared, and [`Self::verify`] then
+    /// requires the isolated service identity. There is no paper exemption
+    /// (`ARCHITECTURE.md` execd paper key boundary): a paper deployment
+    /// without the isolated identity is refused at boot. An execd with no
+    /// paper venue keeps the declaration as it is.
+    #[must_use]
+    pub fn with_paper_venues(mut self, declared: bool) -> Self {
+        if declared {
+            self.execd_has_broker_credentials = true;
+        }
+        self
+    }
+
     pub fn verify(&self) -> Result<()> {
         if self.broker_owner != ServiceKind::Execd
             || self.runtime_has_broker_credentials
@@ -289,6 +305,33 @@ mod tests {
         let mut runtime_holds = ownership(false, false);
         runtime_holds.runtime_has_broker_credentials = true;
         assert!(runtime_holds.verify().is_err());
+    }
+
+    /// A declared paper venue makes execd a credential holder: without the
+    /// isolated identity the boot is refused, whatever execd was declared
+    /// as; the Shadow-only deployment (no paper, nothing held, no isolated
+    /// identity) is unchanged.
+    #[test]
+    fn a_declared_paper_venue_needs_the_isolated_identity() {
+        assert!(
+            ownership(false, false)
+                .with_paper_venues(true)
+                .verify()
+                .is_err(),
+            "declared credential-free, paper declared, not isolated"
+        );
+        assert!(
+            ownership(true, false)
+                .with_paper_venues(true)
+                .verify()
+                .is_err()
+        );
+        let isolated = ownership(false, true).with_paper_venues(true);
+        assert!(isolated.execd_has_broker_credentials);
+        assert!(isolated.verify().is_ok());
+        let shadow = ownership(false, false).with_paper_venues(false);
+        assert!(!shadow.execd_has_broker_credentials);
+        assert!(shadow.verify().is_ok(), "the Shadow deployment boots");
     }
 
     #[test]

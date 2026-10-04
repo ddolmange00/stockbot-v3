@@ -647,3 +647,64 @@ async fn the_server_serves_portfolio_and_review_as_runtime_source() {
     assert_eq!(status, 422);
     running.stop().await.unwrap();
 }
+
+/// A paper (모의투자) account opened beside a market's Shadow account never
+/// empties the portfolio and review tabs: the default is the market's one
+/// account whose orders say `SHADOW` (the account models' rule,
+/// `RuntimeRead::select_account`), `account=` names another, and a market
+/// whose accounts do not single out a Shadow one says so instead of guessing.
+#[test]
+fn a_paper_account_beside_the_shadow_one_leaves_the_shadow_account_the_default() {
+    let mut fx = fixture();
+    let now = fx.world.tick();
+    let paper_kr =
+        stock_execution::AccountKey::new("KR-PAPER-1", stock_domain::market::MarketId::Kr).unwrap();
+    let paper_us =
+        stock_execution::AccountKey::new("US-PAPER-1", stock_domain::market::MarketId::Us).unwrap();
+    fx.world
+        .runtime()
+        .initialize_execution_account(&paper_kr, Money::new(100_000_000, 0).unwrap(), now)
+        .unwrap();
+    fx.world
+        .runtime()
+        .initialize_execution_account(&paper_us, Money::new(1_500_000, 2).unwrap(), now)
+        .unwrap();
+
+    // KR: the Shadow account's orders say SHADOW, the paper account has none.
+    let (data, _) = review::portfolio(&fx.config, &fx.names, Some("KR"), NOW_US).unwrap();
+    assert_eq!(data["account"]["account_id"], ACCOUNT_KR, "{data}");
+    let (data, _) = review::review(&fx.config, &fx.names, Some("KR"), NOW_US).unwrap();
+    assert_eq!(data["account_id"], ACCOUNT_KR, "{data}");
+    let (data, _) = review::portfolio_for(
+        &fx.config,
+        &fx.names,
+        Some("KR"),
+        Some("KR-PAPER-1"),
+        NOW_US,
+    )
+    .unwrap();
+    assert_eq!(data["account"]["account_id"], "KR-PAPER-1", "{data}");
+    let (data, _) =
+        review::review_for(&fx.config, &fx.names, Some("KR"), Some("KR-NOBODY"), NOW_US).unwrap();
+    assert!(data["account_id"].is_null(), "{data}");
+    assert!(
+        data["shadow_results_blank_reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("KR-NOBODY")),
+        "{data}"
+    );
+
+    // US: neither account has an order and the heartbeat cannot be pinned
+    // on one of two — no default, and the reason says how to name one.
+    let (data, _) = review::portfolio(&fx.config, &fx.names, Some("US"), NOW_US).unwrap();
+    assert!(data["account"].is_null(), "{data}");
+    assert!(
+        data["blank_reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("account=")),
+        "{data}"
+    );
+    let (data, _) =
+        review::portfolio_for(&fx.config, &fx.names, Some("US"), Some(ACCOUNT_US), NOW_US).unwrap();
+    assert_eq!(data["account"]["account_id"], ACCOUNT_US, "{data}");
+}

@@ -18,7 +18,9 @@ use crate::cutover::Deployment;
 use crate::service::{
     Clock, HostError, HostService, ReadinessSource, Request, Result, StopSource, Time,
 };
-use crate::shadow_config::{ExecdLog, ShadowConfig, ShadowExecd, VenueReadiness};
+use crate::shadow_config::{
+    ExecdLog, KisPaperOpener, PaperVenueLog, ShadowConfig, ShadowExecd, VenueReadiness,
+};
 
 const TICK: Duration = Duration::from_millis(50);
 const IPC_TIMEOUT_NS: i64 = 2_000_000_000;
@@ -577,6 +579,14 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
         &options.deployment,
         kind,
     )?;
+    // An execd that runs declared paper venues holds broker credentials: without the
+    // isolated service identity it is refused here, before the cutover and before any
+    // database opens (`CredentialOwnership::with_paper_venues`).
+    let paper_declared = kind == ServiceKind::Execd
+        && shadow
+            .as_ref()
+            .is_some_and(|config| !config.paper_venues().is_empty());
+    let deployment = deployment.with_paper_venues(paper_declared)?;
     deployment.verify_rollback()?;
     // THE cutover step, before any SQLite file exists: a live legacy daemon, an autostart
     // residue or an unflat legacy book refuses the boot instead of latching the Python fence
@@ -696,13 +706,24 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
     let mut shadow_execd = match shadow {
         Some(config) if kind == ServiceKind::Execd => {
             let config_sha256 = config.sha256().to_owned();
-            let execd = shadow_boot("venue", ShadowExecd::new(config, &host, clock.sample()?))?
-                .following_demand(&options.directory);
+            // Every declared paper venue's broker I/O is opened here — its env file read by
+            // the path the config names, nothing else — and nowhere else.
+            let execd = shadow_boot(
+                "venue",
+                ShadowExecd::open(config, &host, clock.sample()?, &mut KisPaperOpener::new()),
+            )?
+            .following_demand(&options.directory);
+            let paper: Vec<String> = execd
+                .paper_status(now)
+                .into_iter()
+                .map(|status| status.account_id)
+                .collect();
             eprintln!(
                 "{}",
                 serde_json::json!({
                     "event": "SHADOW_VENUE_OPENED", "config_sha256": config_sha256,
                     "session": execd.session(), "watched": execd.driver().watched().len(),
+                    "paper": paper,
                 })
             );
             Some(execd)
@@ -714,6 +735,7 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
     let (mut runner_fault, mut rollover_fault, mut driver_fault) = (None, None, None);
     let mut last_rollover = None;
     let mut execd_log = ExecdLog::new();
+    let mut paper_log = PaperVenueLog::new();
     let mut stop = Stop(false);
     let mut interval = tokio::time::interval(TICK);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -1082,6 +1104,12 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                         Ok(lines) => lines.iter().for_each(|line| eprintln!("{line}")),
                         Err(_) => eprintln!("shadow execd tick log line refused"),
                     }
+                    // Each paper venue's own readiness, on change: never part of
+                    // the Shadow venues' conditions below.
+                    match paper_log.step(&execd.paper_status(now), now) {
+                        Ok(lines) => lines.iter().for_each(|line| eprintln!("{line}")),
+                        Err(_) => eprintln!("paper venue status log line refused"),
+                    }
                     driver_fault = None;
                     Ok(())
                 }
@@ -1219,6 +1247,10 @@ async fn surface(options: Options) -> Result<()> {
         &options.deployment,
         ServiceKind::Surface,
     )?;
+    // The read model has no host sample to judge its credentials on: it is measured once,
+    // here — a broker credential variable (`KIS_PAPER_*` included) in its environment
+    // refuses the boot.
+    deployment.verify_credentials()?;
     deployment.verify_rollback()?;
     let release_identity = deployment.compatibility().release_identity;
     let readiness_declared = !ServiceKind::Surface.required_conditions().is_empty();
