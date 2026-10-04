@@ -2405,6 +2405,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "hex",
+ "parquet",
  "rusqlite",
  "serde",
  "serde_json",

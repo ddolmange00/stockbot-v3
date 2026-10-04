@@ -30,6 +30,7 @@ pub mod patterns;
 pub mod pyf;
 pub mod rs_rating;
 pub mod screeners;
+pub mod setups;
 pub mod trend_state;
 pub mod trend_template;
 

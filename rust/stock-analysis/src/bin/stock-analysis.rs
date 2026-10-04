@@ -93,6 +93,20 @@ struct Args {
     families: Option<String>,
     /// `screen-inputs` / `macro-window`: `commit` writes, `dry-run` (default) only counts.
     mode: String,
+    /// `scan-setups`: sessions before the latest to judge at.
+    offsets: Vec<usize>,
+    /// `scan-setups`: sessions followed after each judged one.
+    horizon: usize,
+    /// `scan-setups`: the primary 20-session mean close × volume floor (market currency).
+    min_turnover: Option<f64>,
+    /// `scan-setups`: the sensitivity floors stated beside it (design §4).
+    floors: Option<Vec<f64>>,
+    /// `scan-setups`: minimum close.
+    min_price: f64,
+    /// `scan-setups`: a universe master (`symbols[].symbol`) limiting the lanes.
+    allow_file: Option<PathBuf>,
+    /// `scan-setups`: the Parquet file the rows go to.
+    out: Option<PathBuf>,
 }
 
 impl Args {
@@ -113,6 +127,9 @@ fn usage() -> ExitCode {
          [--symbol-provider kis] [--list N] [--json <file>] [--ledger-root <canonical>]\n       \
          stock-analysis tag-edge --market KR|US --data-root <dir> --runtime-state <dir> \
          [--as-of-ns N] [--json <file>] [--lake-root <dir>]\n       \
+         stock-analysis scan-setups --market KR|US --data-root <dir> --out <file.parquet> \
+         [--offsets 20,25,30] [--horizon 20] [--min-turnover N] [--floors a,b] [--min-price P] [--allow-file <master.json>] \
+         [--months N] [--threads N]\n       \
          stock-analysis <convert-cache|verify-cache|convert-charts|verify-charts> --data-root <dir> \
          [--lake-root <dir>]"
     );
@@ -141,6 +158,13 @@ fn parse() -> Option<Args> {
         as_of_ns: None,
         families: None,
         mode: "dry-run".to_string(),
+        offsets: vec![20, 25, 30],
+        horizon: 20,
+        min_turnover: None,
+        floors: None,
+        min_price: 0.0,
+        allow_file: None,
+        out: None,
     };
     while let Some(flag) = it.next() {
         let value = it.next()?;
@@ -166,6 +190,25 @@ fn parse() -> Option<Args> {
             "--mode" => {
                 args.mode = matches!(value.as_str(), "commit" | "dry-run").then_some(value)?;
             }
+            "--offsets" => {
+                args.offsets = value
+                    .split(',')
+                    .map(|v| v.trim().parse().ok())
+                    .collect::<Option<Vec<usize>>>()?
+            }
+            "--horizon" => args.horizon = value.parse().ok()?,
+            "--min-turnover" => args.min_turnover = Some(value.parse().ok()?),
+            "--floors" => {
+                args.floors = Some(
+                    value
+                        .split(',')
+                        .map(|v| v.trim().parse().ok())
+                        .collect::<Option<Vec<f64>>>()?,
+                )
+            }
+            "--min-price" => args.min_price = value.parse().ok()?,
+            "--allow-file" => args.allow_file = Some(PathBuf::from(value)),
+            "--out" => args.out = Some(PathBuf::from(value)),
             _ => return None,
         }
     }
@@ -1301,6 +1344,107 @@ fn macro_window(args: &Args) -> Result<(), (u8, String)> {
     Ok(())
 }
 
+/// [R] measurement of the expanded discovery screens (`stock_analysis::scan_setups`): read-only,
+/// rows to the `--out` Parquet file, counts to the log.
+fn scan_setups_market(args: &Args) -> Result<(), (u8, String)> {
+    use stock_analysis::{edge, scan_setups};
+    let market = args.market.as_str();
+    let out = args
+        .out
+        .clone()
+        .ok_or_else(|| (1, "scan-setups needs --out <file.parquet>".to_string()))?;
+    let started = Instant::now();
+    let canonical = args.data_root.join(CANONICAL_LAKE);
+    let months = args.months_given.unwrap_or(18);
+    let bars = load_d1(&canonical, market, months).map_err(|e| (2, format!("bars: {e}")))?;
+    log(&format!(
+        "scan-setups {market} bars: months={} rows={} instruments={} skipped={:?} ({:.2}s)",
+        bars.months.len(),
+        bars.rows,
+        bars.series.len(),
+        bars.skipped_months,
+        started.elapsed().as_secs_f64()
+    ));
+    let market_id = stock_domain::market::MarketId::from_code(market)
+        .map_err(|e| (1, format!("market: {e}")))?;
+    let basis = edge::MarketBasis::load(&canonical, market_id, &bars, now_ns())
+        .map_err(|e| (2, format!("price basis: {e}")))?;
+    let allow = match &args.allow_file {
+        None => None,
+        Some(path) => {
+            let text = std::fs::read_to_string(path)
+                .map_err(|e| (2, format!("{}: {e}", path.display())))?;
+            let doc: serde_json::Value =
+                serde_json::from_str(&text).map_err(|e| (2, format!("{}: {e}", path.display())))?;
+            let set: std::collections::HashSet<String> = doc["symbols"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|s| s["symbol"].as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            log(&format!(
+                "  allow list: {} symbols from {}",
+                set.len(),
+                path.display()
+            ));
+            Some(set)
+        }
+    };
+    // Design §4: KR 50억 (sensitivity 10억 · 20억), US $10M (sensitivity $1M · $5M).
+    let primary_floor = args.min_turnover.unwrap_or(if market == "KR" {
+        5_000_000_000.0
+    } else {
+        10_000_000.0
+    });
+    let mut floors = args.floors.clone().unwrap_or_else(|| {
+        if market == "KR" {
+            vec![1_000_000_000.0, 2_000_000_000.0]
+        } else {
+            vec![1_000_000.0, 5_000_000.0]
+        }
+    });
+    if !floors.contains(&primary_floor) {
+        floors.push(primary_floor);
+    }
+    floors.sort_by(f64::total_cmp);
+    let params = scan_setups::ScanParams {
+        offsets: args.offsets.clone(),
+        horizon: args.horizon,
+        floors,
+        primary_floor,
+        min_price: args.min_price,
+        allow,
+        exclude: [lake_benchmark(market).to_string()].into_iter().collect(),
+    };
+    let t = Instant::now();
+    let run = scan_setups::run(market, &bars, &basis, &params, args.threads)
+        .map_err(|e| (2, e.to_string()))?;
+    log(&format!(
+        "  rows={} members={} floors={:?} primary={} min_price={} threads={} ({:.2}s)",
+        run.rows.len(),
+        run.members.len(),
+        run.floors,
+        run.primary_floor,
+        params.min_price,
+        args.threads,
+        t.elapsed().as_secs_f64()
+    ));
+    for line in scan_setups::summary(&run) {
+        log(&line);
+    }
+    scan_setups::write_parquet(&run, &out).map_err(|e| (3, e.to_string()))?;
+    let members_out = out.with_extension("members.parquet");
+    scan_setups::write_members_parquet(&run, &members_out).map_err(|e| (3, e.to_string()))?;
+    log(&format!(
+        "  rows → {} · members → {}",
+        out.display(),
+        members_out.display()
+    ));
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let Some(args) = parse() else {
         return usage();
@@ -1313,6 +1457,7 @@ fn main() -> ExitCode {
         "stats" => stats(&args),
         "edge" => edge_market(&args),
         "tag-edge" => tag_edge_market(&args),
+        "scan-setups" => scan_setups_market(&args),
         "adjust-breaks" => adjust_breaks(&args),
         "convert-deep" => convert_deep(&args),
         "verify-deep" => verify_deep(&args),

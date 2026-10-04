@@ -351,16 +351,15 @@ impl MarketBasis {
     }
 }
 
-/// One instrument's edge on the market's basis, and its view's factor revision when the view
-/// applied a factor.
-fn one_instrument(
+/// One instrument's back-adjusted view on the market's basis ([`crate::price_basis::view`]) with
+/// its bars' session dates (`Date32`, one per bar).
+pub fn instrument_view(
     id: &str,
     tz: chrono_tz::Tz,
     raw: &[RawBar],
     sources: &[String],
     basis: &MarketBasis,
-    params: Option<&EdgeParams>,
-) -> std::result::Result<(InstrumentEdge, Option<String>), String> {
+) -> std::result::Result<(AdjustedSeries, Vec<i32>), String> {
     let raw = rescale(raw);
     let mut bars = Vec::with_capacity(raw.len());
     let mut days = Vec::with_capacity(raw.len());
@@ -412,6 +411,20 @@ fn one_instrument(
         &basis.as_of,
     )
     .map_err(|e| e.to_string())?;
+    Ok((view, days))
+}
+
+/// One instrument's edge on the market's basis, and its view's factor revision when the view
+/// applied a factor.
+fn one_instrument(
+    id: &str,
+    tz: chrono_tz::Tz,
+    raw: &[RawBar],
+    sources: &[String],
+    basis: &MarketBasis,
+    params: Option<&EdgeParams>,
+) -> std::result::Result<(InstrumentEdge, Option<String>), String> {
+    let (view, days) = instrument_view(id, tz, raw, sources, basis)?;
     let revision = (!view.applied.is_empty()).then(|| view.factor_revision.clone());
     let edge = instrument_edge_view(&view, &days, params).map_err(|e| e.to_string())?;
     Ok((edge, revision))
