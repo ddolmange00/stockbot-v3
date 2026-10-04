@@ -69,7 +69,8 @@ def test_export_failure_preserves_existing_file_and_success_is_loader_shaped(tmp
     assert main([*argv, "--kr-phase-hours", str(source), "--phase-revision", "fixture"]) == 0
     document = json.loads(out.read_text(encoding="utf-8"))
     assert set(document) == {"kr", "us", "kr_early_closes", "us_early_closes",
-                             "kr_session_hours", "source_revisions"}
+                             "kr_session_hours", "kr_provisional_days", "source_revisions"}
+    assert document["kr_provisional_days"] == []
     assert document["kr_session_hours"]["2023-01-02"]["regular_open"] == 600
     assert not list(tmp_path.glob("*.tmp"))
 
@@ -119,6 +120,7 @@ def test_cited_csat_sessions_carry_the_krx_hours_and_uncited_days_are_untouched(
     assert result["source_revisions"]["kr_standard_grid_days"] == ["2022-01-03", "2023-01-02"]
     special = result["source_revisions"]["kr_special_sessions"]
     assert special["days"] == sorted(days + firsts) and special["pending"] == []
+    assert special["provisional"] == [] and result["kr_provisional_days"] == []
     # 2017-2020 CSAT days, which the exchange calendar already opens at 10:00, agree with it;
     # 2017-11-16 (exam postponed the evening before, KRX kept the 10:00 open) and 11-23 both.
     old = build_calendar_document(date(2017, 11, 1), date(2020, 12, 31),
@@ -148,15 +150,61 @@ def test_cited_first_sessions_agree_with_the_exchange_calendar_and_need_no_grid(
             kr_phase_hours={"2026-01-02": phases()}, phase_revision="fixture")
 
 
-def test_a_cited_day_wins_over_the_grid_and_an_announced_day_without_hours_stays_standard() -> None:
+#: 2026-11-19 provisional [U] row (owner decision 2026-10-04): the cited 2017-2025 CSAT pattern's
+#: regular 10:00-16:30 and the auctions it moves (09:50, 16:20); pre-open 08:00 and close 20:00
+#: are the standard placeholders, after-hours the earliest minute the completion allows (16:30).
+PROVISIONAL = {"pre_open": 480, "open_auction": 590, "regular_open": 600, "close_auction": 980,
+               "after_hours": 990, "closed": 1200, "session_complete": 990}
+
+
+def as_pending(document: dict) -> dict:
+    """The file as it was before the owner's decision: 2026-11-19 announced, no hours."""
+    moved = copy.deepcopy(document)
+    row = moved["provisional"].pop("2026-11-19")
+    moved["pending"]["2026-11-19"] = {"kind": row["kind"], "sources": row["sources"],
+                                      "reason": "fixture"}
+    return moved
+
+
+def test_a_cited_day_wins_over_the_grid_and_the_provisional_day_carries_its_pattern() -> None:
     result = build_calendar_document(date(2024, 7, 1), date(2026, 12, 31),
                                      kr_standard_grid_through=date(2026, 10, 2))
     assert sorted(result["kr_session_hours"]) == [
-        "2024-11-14", "2025-01-02", "2025-11-13", "2026-01-02"]
+        "2024-11-14", "2025-01-02", "2025-11-13", "2026-01-02", "2026-11-19"]
     assert result["source_revisions"]["kr_standard_grid_days"] == []
-    # 2026-11-19: the CSAT date is announced, the KRX hours are not -> standard hours, named.
+    # 2026-11-19: KRX hours not announced -> the provisional [U] table, named as provisional.
+    assert result["kr_session_hours"]["2026-11-19"] == PROVISIONAL
+    assert result["kr_provisional_days"] == ["2026-11-19"]
+    special = result["source_revisions"]["kr_special_sessions"]
+    assert special["provisional"] == ["2026-11-19"] and special["pending"] == []
+    assert "2026-11-19" not in special["days"]
+    # The cited rows are untouched by it.
+    assert result["kr_session_hours"]["2025-11-13"] == CSAT
+    assert result["kr_session_hours"]["2026-01-02"] == FIRST
+    # Neighbouring days carry no table.
+    plain = build_calendar_document(date(2026, 11, 18), date(2026, 11, 20))
+    assert sorted(plain["kr_session_hours"]) == ["2026-11-19"]
+    # A range without it names none.
+    assert build_calendar_document(date(2026, 11, 20), date(2026, 11, 20))["kr_provisional_days"] == []
+
+
+def test_a_day_left_pending_stays_on_the_standard_hours() -> None:
+    pending = as_pending(load_kr_special_sessions())
+    result = build_calendar_document(date(2026, 11, 18), date(2026, 11, 20),
+                                     kr_special_sessions=pending)
     assert "2026-11-19" in result["kr"] and "2026-11-19" not in result["kr_session_hours"]
+    assert result["kr_provisional_days"] == []
     assert result["source_revisions"]["kr_special_sessions"]["pending"] == ["2026-11-19"]
+
+
+def test_an_operator_table_must_agree_with_the_provisional_row() -> None:
+    with pytest.raises(SessionError, match="provisional"):
+        build_calendar_document(date(2026, 11, 19), date(2026, 11, 19),
+            kr_phase_hours={"2026-11-19": CSAT}, phase_revision="fixture")
+    same = build_calendar_document(date(2026, 11, 19), date(2026, 11, 19),
+        kr_phase_hours={"2026-11-19": dict(PROVISIONAL)}, phase_revision="fixture")
+    assert same["kr_session_hours"] == {"2026-11-19": PROVISIONAL}
+    assert same["kr_provisional_days"] == ["2026-11-19"]
 
 
 def test_cited_table_must_agree_with_the_exchange_and_the_operator_table() -> None:
@@ -178,20 +226,56 @@ def test_cited_table_must_agree_with_the_exchange_and_the_operator_table() -> No
         build_calendar_document(date(2025, 11, 10), date(2025, 11, 17), kr_special_sessions=closed)
 
 
-@pytest.mark.parametrize("mutate", [
-    lambda d: d["sessions"]["2025-11-13"].update(sources=["nobody"]),
-    lambda d: d["sessions"]["2025-11-13"]["hours"].pop("closed"),
-    lambda d: d["pending"]["2026-11-19"].update(hours=CSAT),
-    lambda d: d.update(schema="other"),
+def _provisional(d: dict) -> dict:
+    return d["provisional"]["2026-11-19"]
+
+
+@pytest.mark.parametrize(("mutate", "match"), [
+    (lambda d: d["sessions"]["2025-11-13"].update(sources=["nobody"]), "known sources"),
+    (lambda d: d["sessions"]["2025-11-13"]["hours"].pop("closed"), "seven integer"),
+    (lambda d: d["pending"].update({"2026-11-20": {"kind": "csat", "sources": ["moe-2026-03-31"],
+                                                   "hours": CSAT}}), "must not carry hours"),
+    (lambda d: d["pending"].update({"2026-11-19": {"kind": "csat", "sources": ["moe-2026-03-31"]}}),
+     "both pending and provisional"),
+    (lambda d: d.update(schema="other"), "not a"),
+    # A provisional row on a date a cited row states: the cited row replaces it.
+    (lambda d: d["provisional"].update({"2025-11-13": _provisional(d)}), "conflict with the cited row"),
+    (lambda d: d["sessions"].update({"2026-11-19": {"kind": "csat", "sources": ["krx-2025103001"],
+                                                    "hours": PROVISIONAL}}),
+     "conflict with the cited row"),
+    (lambda d: _provisional(d).pop("marker"), r"\[U\]"),
+    (lambda d: _provisional(d).update(basis=["2025-11-14"]), "basis must name"),
+    (lambda d: _provisional(d).update(basis=["2026-01-02"]), "of its kind"),
+    (lambda d: _provisional(d)["basis_noti_no"].pop(), "basis_noti_no"),
+    (lambda d: _provisional(d)["fields"].pop("closed"), "label every phase"),
+    (lambda d: _provisional(d)["fields"].update(after_hours="guessed"), "label every phase"),
+    (lambda d: _provisional(d)["fields"].update(regular_open="derived [U]: x"), "basis pattern"),
+    # A pattern/derived minute every basis row does not state.
+    (lambda d: _provisional(d)["hours"].update(regular_open=570, open_auction=560), "not the basis"),
+    (lambda d: _provisional(d)["hours"].update(close_auction=970), "not the basis"),
 ])
 def test_the_cited_file_is_refused_when_a_row_has_no_source_or_an_incomplete_table(
-        tmp_path: Path, mutate) -> None:
+        tmp_path: Path, mutate, match: str) -> None:
     document = json.loads(KR_SPECIAL_SESSIONS.read_text(encoding="utf-8"))
     mutate(document)
     path = tmp_path / "special.json"
     path.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
-    with pytest.raises(SessionError):
+    with pytest.raises(SessionError, match=match):
         load_kr_special_sessions(path)
+
+
+def test_the_checked_in_provisional_row_is_marked_and_based_on_every_cited_csat_day() -> None:
+    document = load_kr_special_sessions()
+    row = document["provisional"]["2026-11-19"]
+    assert row["marker"] == "[U]"
+    cited_csat = sorted(day for day, entry in document["sessions"].items() if entry["kind"] == "csat")
+    assert sorted(row["basis"]) == cited_csat
+    assert {name: text.split(":")[0] for name, text in row["fields"].items()} == {
+        "regular_open": "pattern [U]", "session_complete": "pattern [U]",
+        "open_auction": "derived [U]", "close_auction": "derived [U]",
+        "pre_open": "unknown", "after_hours": "unknown", "closed": "unknown"}
+    # The after-hours start the 2026-09-14 after-market changed is not last year's 16:40.
+    assert row["hours"]["after_hours"] != document["sessions"]["2025-11-13"]["hours"]["after_hours"]
 
 
 def test_standard_grid_through_is_a_cli_statement(tmp_path: Path) -> None:

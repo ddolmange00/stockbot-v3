@@ -201,6 +201,12 @@ fn measure_daily_backfill() {
                     file.get("kr_session_hours").cloned().unwrap_or(json!({})),
                 )
                 .expect("session hours"),
+                provisional_days: serde_json::from_value(
+                    file.get("kr_provisional_days")
+                        .cloned()
+                        .unwrap_or(json!([])),
+                )
+                .expect("provisional days"),
                 revision: format!("measure:{path}"),
                 start: day(start),
                 end: day(end),

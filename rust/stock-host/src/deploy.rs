@@ -448,6 +448,12 @@ struct CalendarFile {
     us_early_closes: BTreeSet<NaiveDate>,
     #[serde(default)]
     kr_session_hours: BTreeMap<NaiveDate, stock_data::calendar::SessionHours>,
+    /// Days of `kr_session_hours` whose table is provisional (`[U]`, the
+    /// pattern of cited days, no exchange announcement yet — the exporter's
+    /// `provisional` rows): carried into the boot calendar
+    /// (`KrCalendarInput::provisional_days`) and warned about while coming.
+    #[serde(default)]
+    kr_provisional_days: BTreeSet<NaiveDate>,
     /// The exporter's source metadata (`stockbot_io.jobs.export_calendar`):
     /// not a table, read for what it says about the KR special sessions it
     /// kept on the standard grid (`kr_standard_grid_days`).
@@ -834,6 +840,47 @@ fn calendars(
             listed(pending.iter())
         ));
     }
+    // A provisional special session (`kr_provisional_days`): dated hours
+    // taken from the pattern of cited days, marked [U] — the exchange has not
+    // announced them. The runtime runs them; the cited release replaces them.
+    let unstated: Vec<&NaiveDate> = file
+        .kr_provisional_days
+        .iter()
+        .filter(|day| !file.kr_session_hours.contains_key(day))
+        .collect();
+    if !unstated.is_empty() {
+        return Err(refuse(format!(
+            "calendar file lists provisional KR special session(s) {} without dated hours in \
+             `kr_session_hours`",
+            listed(unstated)
+        )));
+    }
+    let provisional: Vec<&NaiveDate> = file
+        .kr_provisional_days
+        .iter()
+        .filter(|day| **day >= today)
+        .collect();
+    if !provisional.is_empty() {
+        warnings.push(format!(
+            "provisional special session (KRX not yet announced): the calendar file runs KR \
+             day(s) {} on [U] hours taken from the pattern of the cited special sessions \
+             (regular {}) — when the exchange announces them, replace the provisional row in \
+             python/stockbot_io/normalize/kr_special_sessions.v1.json with the cited one and \
+             re-export",
+            listed(provisional.iter()),
+            listed(provisional.iter().filter_map(|day| {
+                file.kr_session_hours.get(day).map(|hours| {
+                    format!(
+                        "{day} {:02}:{:02}-{:02}:{:02}",
+                        hours.regular_open.hour(),
+                        hours.regular_open.minute(),
+                        hours.session_complete.hour(),
+                        hours.session_complete.minute()
+                    )
+                })
+            }))
+        ));
+    }
     if decl.end < today {
         return Err(refuse(format!(
             "calendar ends {} — before today ({today}): every session would be CALENDAR_UNKNOWN",
@@ -849,6 +896,7 @@ fn calendars(
     let input = CalendarInput {
         kr: KrCalendarInput {
             session_hours: file.kr_session_hours,
+            provisional_days: file.kr_provisional_days,
             revision: decl.kr_revision.clone(),
             start: decl.start,
             end: decl.end,

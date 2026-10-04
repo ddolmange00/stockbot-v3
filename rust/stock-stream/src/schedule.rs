@@ -282,6 +282,11 @@ pub fn calendars_from_boot(
         open_days: std::collections::BTreeSet<NaiveDate>,
         #[serde(default)]
         session_hours: std::collections::BTreeMap<NaiveDate, stock_data::calendar::SessionHours>,
+        /// The days of `session_hours` the boot marks provisional (`[U]`, no
+        /// exchange announcement yet): the collector runs their hours as
+        /// stated, the marker is the desk's — accepted, not read.
+        #[serde(default, rename = "provisional_days")]
+        _provisional_days: std::collections::BTreeSet<NaiveDate>,
     }
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]

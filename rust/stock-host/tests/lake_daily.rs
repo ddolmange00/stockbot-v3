@@ -163,6 +163,7 @@ fn document(routes: &[(&str, &str, &str)]) -> BootDocument {
         routes,
         KrCalendarInput {
             session_hours: Default::default(),
+            provisional_days: Default::default(),
             revision: "kr-lake-daily-fixture-v1".into(),
             start: date(KR_FIRST),
             end: date(KR_LAST),
@@ -1439,6 +1440,7 @@ fn document_2324() -> BootDocument {
         &ROUTES,
         KrCalendarInput {
             session_hours: Default::default(),
+            provisional_days: Default::default(),
             revision: "kr-standard-grid-2324-fixture".into(),
             start: date(TABLE_2324),
             end: date("2024-02-29"),

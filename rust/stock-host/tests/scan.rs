@@ -352,6 +352,7 @@ fn document() -> BootDocument {
     let calendar = CalendarInput {
         kr: KrCalendarInput {
             session_hours: Default::default(),
+            provisional_days: Default::default(),
             revision: "kr-scan-fixture-v2".into(),
             start: "2022-01-01".parse().expect("date"),
             end: "2026-12-31".parse().expect("date"),

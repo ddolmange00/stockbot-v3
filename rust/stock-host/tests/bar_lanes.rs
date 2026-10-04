@@ -202,6 +202,7 @@ fn document_with(routes: &[(&str, &str, i64)], m15_provider: &str) -> BootDocume
     let calendar = CalendarInput {
         kr: KrCalendarInput {
             session_hours: Default::default(),
+            provisional_days: Default::default(),
             revision: "kr-lanes-fixture-v1".into(),
             start: date("2026-05-01"),
             end: date("2027-01-27"),

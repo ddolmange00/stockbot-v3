@@ -901,6 +901,131 @@ fn deploy_round_trips_dated_session_hours_into_host_and_collector_boot() {
     );
 }
 
+/// A provisional special session (the export's `kr_provisional_days` — a
+/// `[U]` row of `kr_special_sessions.v1.json`, the hours KRX has not
+/// announced yet taken from the cited CSAT pattern): a provisional day with
+/// no dated hours is refused; with them, the boot calendar runs the hours and
+/// carries the marker (the collector reads the boot too), a coming one is
+/// warned about, and the desk session chip shows the hours as provisional.
+#[test]
+fn a_provisional_special_session_is_carried_warned_and_shown_provisional() {
+    use chrono::TimeZone;
+    use stock_data::calendar::{LocalMinute, SessionHours};
+    use stock_host::surface_http::market_session;
+    use stock_host::surface_http::runtime::RuntimeConfig;
+    let world = World::new();
+    let mut document = read_json(&world.calendar);
+    let day: NaiveDate = document["kr"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(day > local(MarketId::Kr, wall_ns()), "a coming day");
+    let minute = |h, m| LocalMinute::new(h, m).unwrap();
+    // The 2026-11-19 provisional table: regular 10:00-16:30 (pattern),
+    // auctions 09:50/16:20 (derived), 08:00/16:30/20:00 placeholders.
+    let hours = SessionHours {
+        pre_open: minute(8, 0),
+        open_auction: minute(9, 50),
+        regular_open: minute(10, 0),
+        close_auction: minute(16, 20),
+        after_hours: minute(16, 30),
+        closed: minute(20, 0),
+        session_complete: minute(16, 30),
+    };
+    document["kr_provisional_days"] = json!([day]);
+    std::fs::write(&world.calendar, serde_json::to_vec(&document).unwrap()).unwrap();
+    let error = world
+        .init_at(&world.us_universe, world.start, wall_ns() + NS)
+        .expect_err("a provisional day without dated hours");
+    assert!(error.to_string().contains("without dated hours"), "{error}");
+
+    document["kr_session_hours"] = json!({day.to_string(): hours});
+    std::fs::write(&world.calendar, serde_json::to_vec(&document).unwrap()).unwrap();
+    let generated = world
+        .init_at(&world.us_universe, world.start, wall_ns() + NS)
+        .unwrap_or_else(|error| panic!("deploy init: {error}"));
+    let warned: Vec<&String> = generated
+        .warnings
+        .iter()
+        .filter(|w| w.starts_with("provisional special session (KRX not yet announced)"))
+        .collect();
+    assert_eq!(warned.len(), 1, "{:?}", generated.warnings);
+    assert!(
+        warned[0].contains(&format!("{day} 10:00-16:30")),
+        "{}",
+        warned[0]
+    );
+    // Not the pending warning: the day runs dated hours, not the standard ones.
+    assert!(
+        !generated
+            .warnings
+            .iter()
+            .any(|w| w.contains("announced KR special session")),
+        "{:?}",
+        generated.warnings
+    );
+
+    let bytes = std::fs::read(world.out().join(deploy::BOOT_FILE)).unwrap();
+    assert_eq!(
+        boot_json_of(&bytes)["calendar"]["kr"]["provisional_days"],
+        json!([day])
+    );
+    let boot = BootInputs::load(&bytes, &generated.boot_sha256).unwrap();
+    assert_eq!(boot.kr_provisional_days(), &BTreeSet::from([day]));
+    assert_eq!(
+        boot.calendar_handle(MarketId::Kr)
+            .session_hours(day)
+            .unwrap(),
+        hours
+    );
+    let (kr, _) = stock_stream::schedule::calendars_from_boot(&bytes).unwrap();
+    assert_eq!(kr.session_hours(day).unwrap(), hours);
+
+    // The desk session chip, read from the deployment at 10:30 KST that day.
+    let config = RuntimeConfig {
+        state_dirs: Vec::new(),
+        shadow_configs: vec![world.out().join(deploy::SHADOW_CONFIG_FILE)],
+    };
+    let at = market_tz(MarketId::Kr)
+        .from_local_datetime(&day.and_hms_opt(10, 30, 0).unwrap())
+        .single()
+        .unwrap()
+        .timestamp_nanos_opt()
+        .unwrap();
+    let (data, _) = market_session::read(&config, at);
+    let row = data["markets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["market"] == "KR")
+        .unwrap();
+    assert_eq!(row["status"], "READY", "{row}");
+    assert_eq!(row["state"], "REGULAR");
+    assert_eq!(row["special"]["provisional"], true);
+    assert_eq!(
+        row["special"]["note"],
+        "잠정 특별 장시간(KST · 거래소 미발표, 과거 공표 패턴 [U]) — 정규장 개장 10:00(평소 09:00) · \
+         정규장 종료 16:30(평소 15:30)"
+    );
+    // The day before is a standard day: no special hours.
+    let before = at - 24 * 3_600 * NS;
+    let (data, _) = market_session::read(&config, before);
+    let row = data["markets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["market"] == "KR")
+        .unwrap();
+    if row["day"] == "TRADING_DAY" {
+        assert_eq!(row["special"], Value::Null, "{row}");
+    }
+}
+
 /// The tiered tape: an operator file that states `OHLCV.M1` on the REST
 /// minute tape's provider — and the lanes and the session activity on it —
 /// binds `OHLCV.M1` in every market, adds a minute tail next to the prints'

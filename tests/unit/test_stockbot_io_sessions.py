@@ -106,16 +106,43 @@ def test_a_daily_collection_window_does_not_close_a_csat_day_at_the_standard_hou
     assert closes[day] + settle <= ns("2025-11-13T08:00:00")
 
 
-def test_cited_days_agreeing_with_the_exchange_and_pending_days_are_unchanged() -> None:
+def test_cited_days_agreeing_with_the_exchange_are_unchanged() -> None:
     # 2020-12-03 (the exchange calendar already 10:00-16:30) and the 2026-01-02 first session agree.
     assert session_open_ns("KR", "2020-12-03") == ns("2020-12-03T01:00:00")
     assert session_close_ns("KR", "2020-12-03") == ns("2020-12-03T07:30:00")
     assert session_bounds_ns("KR", "2026-01-02") == exchange_bounds_ns("KR", "2026-01-02")
-    # 2026-11-19: CSAT announced, hours not yet -> the exchange calendar's bounds, nothing invented.
-    assert session_bounds_ns("KR", "2026-11-19") == exchange_bounds_ns("KR", "2026-11-19")
-    assert session_open_ns("KR", "2026-11-19") == ns("2026-11-19T00:00:00")
     # Neighbouring days are untouched.
     assert session_open_ns("KR", "2025-11-12") == ns("2025-11-12T00:00:00")
+
+
+def test_the_provisional_csat_day_labels_and_guards_with_its_pattern_hours() -> None:
+    # 2026-11-19: KRX hours not announced; the provisional [U] row (cited 2017-2025 pattern)
+    # gives the collector 10:00-16:30, not the exchange calendar's standard 09:00-15:30.
+    assert exchange_bounds_ns("KR", "2026-11-19") == (ns("2026-11-19T00:00:00"),
+                                                      ns("2026-11-19T06:30:00"))
+    assert session_open_ns("KR", "2026-11-19") == ns("2026-11-19T01:00:00")
+    close = session_close_ns("KR", "2026-11-19")
+    assert close == ns("2026-11-19T07:30:00")
+    day = date(2026, 11, 19)
+    assert exchange_sessions("KR", day, day) == [(day, close)]
+    assert session_close_on_or_before_ns("KR", "2026-11-19") == close
+    assert session_open_ns("KR", "2026-11-20") == ns("2026-11-20T00:00:00")
+
+
+def test_a_pending_day_keeps_the_exchange_bounds(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Were 2026-11-19 still only announced (`pending`, no hours): the exchange calendar's bounds.
+    document = calendar_sessions.load_kr_special_sessions()
+    row = document["provisional"].pop("2026-11-19")
+    document["pending"]["2026-11-19"] = {"kind": row["kind"], "sources": row["sources"]}
+    monkeypatch.setattr(calendar_sessions, "load_kr_special_sessions", lambda: document)
+    calendar_sessions._kr_stated_bounds.cache_clear()
+    session_bounds_ns.cache_clear()
+    try:
+        assert session_bounds_ns("KR", "2026-11-19") == exchange_bounds_ns("KR", "2026-11-19")
+    finally:
+        calendar_sessions._kr_stated_bounds.cache_clear()
+        session_bounds_ns.cache_clear()
+        session_close_on_or_before_ns.cache_clear()
 
 
 def test_a_cited_day_the_exchange_states_differently_is_a_conflict_not_a_choice(

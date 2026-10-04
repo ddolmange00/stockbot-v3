@@ -266,6 +266,7 @@ fn a_csat_day_runs_the_calendars_dated_hours() {
         kr["special"]["note"],
         "달력 지정 특별 장시간(KST) — 정규장 개장 10:00(평소 09:00) · 정규장 종료 16:30(평소 15:30)"
     );
+    assert_eq!(kr["special"]["provisional"], false);
     let changed: Vec<&str> = kr["special"]["changes"]
         .as_array()
         .unwrap()
@@ -295,6 +296,73 @@ fn a_csat_day_runs_the_calendars_dated_hours() {
         "market_session_csat",
         &json!({"data": data, "files": deployment_files()}),
     );
+}
+
+/// The 2026 CSAT day as the export writes it before KRX announces it: the
+/// provisional `[U]` row of `kr_special_sessions.v1.json` (regular
+/// 10:00-16:30 from the cited 2017-2025 pattern, auctions 09:50/16:20
+/// derived, 08:00/16:30/20:00 placeholders), the boot calendar marking the
+/// day provisional. 09:30 KST is not the regular session; the note says the
+/// hours are provisional — and does not when the calendar does not mark them.
+#[test]
+fn a_provisional_day_runs_its_hours_and_says_they_are_provisional() {
+    let provisional = SessionHours {
+        pre_open: minute(480),
+        open_auction: minute(590),
+        regular_open: minute(600),
+        close_auction: minute(980),
+        after_hours: minute(990),
+        closed: minute(1200),
+        session_complete: minute(990),
+    };
+    let kr = kr()
+        .with_session_hours(BTreeMap::from([(date("2026-11-19"), provisional)]))
+        .unwrap();
+    let us = us();
+    let inputs: [MarketInput<'_>; 2] = [
+        (MarketId::Kr, Ok(&kr as &dyn MarketCalendar)),
+        (MarketId::Us, Ok(&us as &dyn MarketCalendar)),
+    ];
+    let days = BTreeSet::from([date("2026-11-19")]);
+    let now = at("2026-11-19T00:30:00Z");
+    let data = market_session::data_marked(&inputs, &[(MarketId::Kr, &days)], now);
+    let row = market(&data, "KR");
+    assert_eq!(
+        row["state"], "PRE_OPEN",
+        "09:30 KST is not the regular session"
+    );
+    assert_eq!(
+        row["next"],
+        json!({"state": "OPEN_AUCTION", "at": "2026-11-19T00:50:00.000000Z"})
+    );
+    assert_eq!(row["session_complete"], "2026-11-19T07:30:00.000000Z");
+    assert_eq!(row["special"]["provisional"], true);
+    assert_eq!(
+        row["special"]["note"],
+        "잠정 특별 장시간(KST · 거래소 미발표, 과거 공표 패턴 [U]) — 정규장 개장 10:00(평소 09:00) · \
+         정규장 종료 16:30(평소 15:30)"
+    );
+    golden(
+        "market_session_provisional",
+        &json!({"data": data, "files": deployment_files()}),
+    );
+    // Unmarked (a calendar that does not carry the marker): the same hours, not provisional.
+    let plain = market_session::data(&inputs, now);
+    let row = market(&plain, "KR");
+    assert_eq!(row["special"]["provisional"], false);
+    assert!(
+        row["special"]["note"]
+            .as_str()
+            .unwrap()
+            .starts_with("달력 지정 특별 장시간(KST)")
+    );
+    // The marker names a day: the day after is a standard day.
+    let next = market_session::data_marked(
+        &inputs,
+        &[(MarketId::Kr, &days)],
+        at("2026-11-20T01:30:00Z"),
+    );
+    assert_eq!(market(&next, "KR")["special"], Value::Null);
 }
 
 /// A weekday the table closes: a holiday whose name the calendar does not

@@ -177,6 +177,7 @@ fn boot_document(anchor_ns: i64) -> BootDocument {
     let calendar = CalendarInput {
         kr: KrCalendarInput {
             session_hours: Default::default(),
+            provisional_days: Default::default(),
             revision: "kr-replay-fixture-v1".into(),
             start: day - chrono::Duration::days(1),
             end: day + chrono::Duration::days(1),

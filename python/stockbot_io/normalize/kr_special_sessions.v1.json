@@ -1,7 +1,7 @@
 {
  "schema": "stockbot_kr_special_sessions.v1",
- "revision": "krx-csat-2017-2025+first-session-2024-2026.2026-10-04",
- "note": "KR sessions whose hours differ from the standard table, each stated by a cited source; consumed by stockbot.shared.calendar_sessions (collector labels and before-close guards) and stockbot_io.jobs.export_calendar (deploy calendar). A date appears in `sessions` only when a source states its hours; a date whose special status is announced but whose hours are not yet is in `pending` (no hours, nothing invented). Dates in neither are untouched. Retrieved 2026-10-04: KRX press releases from the open.krx.co.kr press board (OPN/05/05000000, board key noti_no, attachment file_seq 1 = HWP; sha256 of the retrieved attachment; attachment_pdf_sha256 = file_seq 2 where recorded); NXT notices from nextrade.co.kr/menu/notice (page text, no attachment).",
+ "revision": "krx-csat-2017-2025+first-session-2024-2026+provisional-csat-2026.2026-10-04",
+ "note": "KR sessions whose hours differ from the standard table, each stated by a cited source; consumed by stockbot.shared.calendar_sessions (collector labels and before-close guards) and stockbot_io.jobs.export_calendar (deploy calendar). A date appears in `sessions` only when a source states its hours; a date whose special status is announced but whose hours are not yet is in `pending` (no hours, nothing invented), or - by the owner's decision - in `provisional`: hours marked [U] (unconfirmed) taken from the pattern of the cited rows it names in `basis`, each field labelled pattern/derived/unknown in `fields`; a provisional row on a date `sessions` states is refused. Dates in none of them are untouched. Retrieved 2026-10-04: KRX press releases from the open.krx.co.kr press board (OPN/05/05000000, board key noti_no, attachment file_seq 1 = HWP; sha256 of the retrieved attachment; attachment_pdf_sha256 = file_seq 2 where recorded); NXT notices from nextrade.co.kr/menu/notice (page text, no attachment).",
  "phase_rule_first_session": {
   "regular_open": "stated: KRX 정규시장 09:00~15:30 -> 10:00~15:30 ('개장시각만 1시간 연기').",
   "session_complete": "stated: KRX 정규시장 end 15:30 unchanged ('종료시각은 현행과 동일').",
@@ -56,7 +56,22 @@
   "2025-01-02": {"kind": "first_session", "sources": ["krx-2024121701"], "hours": {"pre_open": 540, "open_auction": 590, "regular_open": 600, "close_auction": 920, "after_hours": 940, "closed": 1200, "session_complete": 930}},
   "2026-01-02": {"kind": "first_session", "sources": ["krx-2025121801", "nxt-notice-31"], "hours": {"pre_open": 540, "open_auction": 590, "regular_open": 600, "close_auction": 920, "after_hours": 940, "closed": 1200, "session_complete": 930}}
  },
- "pending": {
-  "2026-11-19": {"kind": "csat", "sources": ["moe-2026-03-31", "krx-260915744"], "reason": "CSAT date announced; KRX has not announced the day's trading hours (press board checked through 2026-10-04; the 2025 release came 14 days before the exam). KRX also runs an after-market 16:00~20:00 since 2026-09-14 (krx-260915744; the 16:00~18:00 after-hours single-price market it replaced is what the 2017-2025 tables shift), so the 2025 table is not carried over."}
+ "pending": {},
+ "provisional": {
+  "2026-11-19": {"kind": "csat", "marker": "[U]", "sources": ["moe-2026-03-31", "krx-260915744"],
+   "basis": ["2017-11-16", "2017-11-23", "2018-11-15", "2019-11-14", "2020-12-03", "2021-11-18", "2022-11-17", "2023-11-16", "2024-11-14", "2025-11-13"],
+   "basis_noti_no": ["23220", "23231", "23240", "23774", "24313", "24853", "25407", "25968", "2023110201", "2024103104", "2025103001"],
+   "decision": "대표님 2026-10-04: KRX has not announced the 2026-11-19 trading hours; the standard hours would run 09:00-10:00 as the regular session, so the regular session 10:00-16:30 of every KRX-cited CSAT day 2017-2025 is stated now as a provisional [U] row; the phases the 2026-09-14 after-market launch changed stay unknown.",
+   "hours": {"pre_open": 480, "open_auction": 590, "regular_open": 600, "close_auction": 980, "after_hours": 990, "closed": 1200, "session_complete": 990},
+   "fields": {
+    "regular_open": "pattern [U]: every basis row (KRX-cited CSAT days 2017-2025, boards in basis_noti_no) opens the regular session at 10:00 ('주식 정규시장 09:00~15:30 -> 10:00~16:30'); not announced for this day.",
+    "session_complete": "pattern [U]: every basis row ends the regular session at 16:30.",
+    "open_auction": "derived [U]: from the patterned 10:00 open - the opening single-price auction ends at the regular open (standard 08:50 for 09:00); every basis row 09:50.",
+    "close_auction": "derived [U]: from the patterned 16:30 completion - the closing single-price auction is the regular session's last ten minutes (standard 15:20 for 15:30; 유가증권시장 업무규정 제4조③1·제23조①4); every basis row 16:20.",
+    "pre_open": "unknown: the runtime table needs a minute; placeholder = the standard 08:00, not derived (the regular session's delay does not require it, and the basis rows' 09:00 pre-open off-hours shift is not carried over) - the widest pre-open window before the derived 09:50 auction.",
+    "after_hours": "unknown: placeholder = 16:30, the regular completion - the earliest minute the derived completion allows (the standard 15:40 precedes it). Not the basis rows' 16:40: that shifted the 16:00-18:00 single-price market the 2026-09-14 KRX after-market (16:00-20:00, krx-260915744) replaced.",
+    "closed": "unknown: placeholder = the standard 20:00 (KRX after-market and NXT after-market end), not derived."
+   },
+   "replace_when": "KRX publishes the day's hours (the 2025 release came 14 days before the exam; press board checked through 2026-10-04): move the date to `sessions` citing the release with its stated table and delete this row - a provisional row on a date `sessions` states is refused."}
  }
 }

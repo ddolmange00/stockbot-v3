@@ -29,6 +29,9 @@
 //! * `special` — when the day's hours differ from the standard table: the
 //!   changed boundaries (`HH:MM` market-local, standard → stated) and one
 //!   sentence. The table states hours, not why — the note names no occasion.
+//!   `provisional` is `true` when the boot calendar marks the day's hours
+//!   provisional (`calendar.kr.provisional_days` — `[U]`, the pattern of
+//!   cited days, no exchange announcement yet), and the note says so.
 //! * `next` — the first later boundary whose state differs from `state`
 //!   (this day or the next trading day, at most [`NEXT_SEARCH_DAYS`] ahead);
 //!   `null` + `blank_reason` when the calendar does not know a day on the way.
@@ -37,6 +40,7 @@
 //! a market the deployment does not trade, a date outside the table) is
 //! `NOT_READY` with the reason; it is never shown as closed.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use axum::Router;
@@ -71,6 +75,9 @@ const NANOS_PER_MICRO: i64 = 1_000;
 
 /// The calendar a market is answered from, or why there is none.
 pub type MarketInput<'a> = (MarketId, Result<&'a dyn MarketCalendar, String>);
+
+/// The days of a market's calendar whose dated hours are provisional.
+pub type ProvisionalDays<'a> = (MarketId, &'a BTreeSet<NaiveDate>);
 
 // ── the route ────────────────────────────────────────────────────────────────
 
@@ -131,6 +138,10 @@ pub fn read(config: &RuntimeConfig, now_ns: i64) -> (Value, Vec<SourceFile>) {
                     (*market, calendar)
                 })
                 .collect();
+            let provisional: Vec<ProvisionalDays<'_>> = [MarketId::Kr, MarketId::Us]
+                .into_iter()
+                .map(|market| (market, shadow.provisional_session_days(market)))
+                .collect();
             let file = SourceFile {
                 name: "shadow_config",
                 path: path.unwrap_or_default(),
@@ -138,7 +149,7 @@ pub fn read(config: &RuntimeConfig, now_ns: i64) -> (Value, Vec<SourceFile>) {
                 status: SourceStatus::Ok,
                 blank_reason: None,
             };
-            (data(&inputs, now_ns), vec![file])
+            (data_marked(&inputs, &provisional, now_ns), vec![file])
         }
         Err(reason) => {
             let status = if path.is_some() {
@@ -162,11 +173,27 @@ pub fn read(config: &RuntimeConfig, now_ns: i64) -> (Value, Vec<SourceFile>) {
     }
 }
 
-/// `ui.market_session.v1` `data` for `markets` at `now_ns`.
+/// `ui.market_session.v1` `data` for `markets` at `now_ns`, no day provisional.
 pub fn data(markets: &[MarketInput<'_>], now_ns: i64) -> Value {
+    data_marked(markets, &[], now_ns)
+}
+
+/// `ui.market_session.v1` `data` for `markets` at `now_ns`; a day `provisional`
+/// names for its market has its special hours shown as provisional.
+pub fn data_marked(
+    markets: &[MarketInput<'_>],
+    provisional: &[ProvisionalDays<'_>],
+    now_ns: i64,
+) -> Value {
     let views: Vec<Value> = markets
         .iter()
-        .map(|(market, calendar)| market_view(*market, calendar.as_ref().copied(), now_ns))
+        .map(|(market, calendar)| {
+            let marked = provisional
+                .iter()
+                .find(|(held, _)| held == market)
+                .map(|(_, days)| *days);
+            market_view(*market, calendar.as_ref().copied(), marked, now_ns)
+        })
         .collect();
     let reasons: Vec<(&str, &str)> = views
         .iter()
@@ -205,6 +232,7 @@ pub fn data(markets: &[MarketInput<'_>], now_ns: i64) -> Value {
 fn market_view(
     market: MarketId,
     calendar: Result<&dyn MarketCalendar, &String>,
+    provisional: Option<&BTreeSet<NaiveDate>>,
     now_ns: i64,
 ) -> Value {
     let tz = market_tz(market);
@@ -241,7 +269,11 @@ fn market_view(
                 Some(edges) => (
                     phases(&edges),
                     instant(market, date, hours.session_complete).and_then(at_text),
-                    special(market, &hours),
+                    special(
+                        market,
+                        &hours,
+                        provisional.is_some_and(|days| days.contains(&date)),
+                    ),
                 ),
                 None => {
                     reasons.push(format!("{date} 장 시각을 UTC 로 옮기지 못함"));
@@ -459,8 +491,9 @@ fn zone_label(market: MarketId) -> &'static str {
     }
 }
 
-/// The day's hours against the standard full-day table, when they differ.
-fn special(market: MarketId, hours: &SessionHours) -> Value {
+/// The day's hours against the standard full-day table, when they differ;
+/// `provisional` when the calendar marks them so (no exchange announcement).
+fn special(market: MarketId, hours: &SessionHours, provisional: bool) -> Value {
     let standard = SessionHours::standard(market, false);
     let changes: Vec<(&str, LocalMinute, LocalMinute)> = named(hours)
         .into_iter()
@@ -489,9 +522,16 @@ fn special(market: MarketId, hours: &SessionHours) -> Value {
     } else {
         headline
     };
+    let head = if provisional {
+        format!(
+            "잠정 특별 장시간({} · 거래소 미발표, 과거 공표 패턴 [U])",
+            zone_label(market)
+        )
+    } else {
+        format!("달력 지정 특별 장시간({})", zone_label(market))
+    };
     let note = format!(
-        "달력 지정 특별 장시간({}) — {}",
-        zone_label(market),
+        "{head} — {}",
         shown
             .iter()
             .map(|(name, usual, stated)| format!(
@@ -505,6 +545,7 @@ fn special(market: MarketId, hours: &SessionHours) -> Value {
     );
     json!({
         "note": note,
+        "provisional": provisional,
         "changes": changes.iter().map(|(name, usual, stated)| json!({
             "boundary": name,
             "standard": hhmm(*usual),

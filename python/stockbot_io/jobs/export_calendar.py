@@ -32,7 +32,13 @@ operator table (``--kr-phase-hours``) naming the same day must be identical.
 A day whose special status is announced but whose hours are not yet
 (``pending``) keeps the standard hours and is named in
 ``source_revisions.kr_special_sessions.pending`` — the deploy check warns on a
-coming one. Dates the file does not name are untouched.
+coming one. A ``provisional`` day (hours not announced yet, marked [U], taken
+from the pattern of the cited rows it names — owner decision 2026-10-04 for the
+2026-11-19 CSAT day; the file refuses one on a cited date) is written with its
+table like a cited day, checked the same way, named in ``kr_provisional_days``
+(the deploy carries it into the boot calendar for the desk session chip and
+warns on a coming one) and in ``source_revisions.kr_special_sessions.provisional``.
+Dates the file does not name are untouched.
 
 Eras: exchange_calendars closes KR at 15:00 through 2016-07-29 (the KRX
 regular session ran 09:00-15:00 until it was extended to 15:30 from
@@ -103,7 +109,10 @@ def build_calendar_document(
         raise SessionError("explicit phase hours require a non-blank source revision")
     special = load_kr_special_sessions() if kr_special_sessions is None else kr_special_sessions
     first, last = start.isoformat(), end.isoformat()
-    cited = {day: entry["hours"] for day, entry in special["sessions"].items() if first <= day <= last}
+    rows = {**special["sessions"], **special.get("provisional", {})}
+    provisional = sorted(day for day in special.get("provisional", {}) if first <= day <= last)
+    # Cited and provisional tables alike (the loader refuses a date in both).
+    cited = {day: entry["hours"] for day, entry in rows.items() if first <= day <= last}
     pending = sorted(day for day in special.get("pending", {}) if first <= day <= last)
     kr = [day.isoformat() for day, _ in exchange_sessions("KR", start, end)]
     us = [day.isoformat() for day, _ in exchange_sessions("US", start, end)]
@@ -115,7 +124,11 @@ def build_calendar_document(
         raise SessionError(f"cited special sessions are not KR sessions: {sorted(closed_cited)}")
     clash = sorted(day for day in set(cited) & set(overrides) if cited[day] != overrides[day])
     if clash:
-        raise SessionError(f"phase hours disagree with the cited special sessions on {clash}")
+        raise SessionError(
+            f"phase hours disagree with the cited special sessions on {clash}"
+            + (" (provisional — replace the row in the file with the exchange's announcement)"
+               if set(clash) & set(provisional) else "")
+        )
     # The standard hours of the cited days (no table), to tell "the exchange
     # calendar lacks the day" from "it states other hours".
     standard = stockcore.calendar_session_hours_many(
@@ -148,7 +161,7 @@ def build_calendar_document(
             if expected not in (stated, lacking):
                 raise SessionError(
                     f"KR {day}: exchange regular bounds {expected} disagree with the cited "
-                    f"special session {stated} ({special['sessions'][day]['sources']})"
+                    f"special session {stated} ({rows[day]['sources']})"
                 )
             resolved[day] = hours
             continue
@@ -183,6 +196,9 @@ def build_calendar_document(
         "kr_early_closes": [],
         "us_early_closes": early,
         "kr_session_hours": resolved,
+        # Days of ``kr_session_hours`` whose table is provisional ([U], no exchange
+        # announcement yet): the boot calendar carries the marker for the session chip.
+        "kr_provisional_days": provisional,
         "source_revisions": {
             "exchange_calendars": version("exchange-calendars"),
             "kr_phases": phase_revision,
@@ -191,12 +207,15 @@ def build_calendar_document(
                 kr_standard_grid_through.isoformat() if kr_standard_grid_through else None
             ),
             "kr_standard_grid_days": standard_grid,
-            # Cited special sessions written with their table, and announced
-            # ones whose hours are not stated yet (standard hours; deploy warns).
+            # Cited special sessions written with their table, provisional ones
+            # written with their [U] pattern table, and announced ones whose
+            # hours are not stated yet (standard hours). Deploy warns on coming
+            # provisional and pending days.
             "kr_special_sessions": {
                 "file": "python/stockbot_io/normalize/kr_special_sessions.v1.json",
                 "revision": special["revision"],
-                "days": sorted(cited),
+                "days": sorted(set(cited) - set(provisional)),
+                "provisional": provisional,
                 "pending": pending,
             },
         },

@@ -147,6 +147,7 @@ fn document(routes: &[(&str, &str, &str)]) -> BootDocument {
     let calendar = CalendarInput {
         kr: KrCalendarInput {
             session_hours: Default::default(),
+            provisional_days: Default::default(),
             revision: "kr-acc-inputs-fixture-v1".into(),
             start: date("2025-01-02"),
             end: date("2026-12-31"),

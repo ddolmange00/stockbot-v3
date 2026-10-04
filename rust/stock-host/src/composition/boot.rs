@@ -35,6 +35,13 @@ pub struct KrCalendarInput {
     pub open_days: BTreeSet<NaiveDate>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub session_hours: BTreeMap<NaiveDate, SessionHours>,
+    /// Days of `session_hours` whose table is provisional — `[U]`, no
+    /// exchange announcement yet, the pattern of cited days (the calendar
+    /// export's `kr_provisional_days`). The runtime runs the hours as stated;
+    /// the marker is for readers that show them (the desk session chip).
+    /// Absent (every document before it) = none.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub provisional_days: BTreeSet<NaiveDate>,
 }
 
 /// The US session table an operator states, as the KR one is stated: the
@@ -119,6 +126,7 @@ pub struct BootInputs {
     pub(super) profile: FaultProfile,
     pub(super) capabilities: CapabilityRegistry,
     pub(super) kr: TradingDaySet,
+    kr_provisional: BTreeSet<NaiveDate>,
     us: UsCalendar,
 }
 
@@ -173,6 +181,21 @@ impl BootInputs {
                 "missing calendar revision".into(),
             ));
         }
+        let unstated: Vec<String> = doc
+            .calendar
+            .kr
+            .provisional_days
+            .iter()
+            .filter(|day| !doc.calendar.kr.session_hours.contains_key(day))
+            .map(ToString::to_string)
+            .collect();
+        if !unstated.is_empty() {
+            return Err(CompositionError::Contract(format!(
+                "calendar.kr.provisional_days {} have no dated session_hours",
+                unstated.join(", ")
+            )));
+        }
+        let kr_provisional = doc.calendar.kr.provisional_days;
         let kr = TradingDaySet::kr(
             doc.calendar.kr.open_days,
             (doc.calendar.kr.start, doc.calendar.kr.end),
@@ -186,12 +209,19 @@ impl BootInputs {
             profile,
             capabilities,
             kr,
+            kr_provisional,
             us,
         })
     }
 
     pub fn config(&self) -> &RuntimeConfigSnapshot {
         &self.config
+    }
+
+    /// The KR days whose dated hours are provisional (`[U]`, no exchange
+    /// announcement yet) — [`KrCalendarInput::provisional_days`].
+    pub fn kr_provisional_days(&self) -> &BTreeSet<NaiveDate> {
+        &self.kr_provisional
     }
 
     pub(super) fn calendar(&self, market: MarketId) -> &dyn MarketCalendar {

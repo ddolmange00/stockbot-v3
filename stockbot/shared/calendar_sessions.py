@@ -13,7 +13,10 @@ carry its era's regular hours (it lacks the day — exchange_calendars 4.13.2
 knows the CSAT days only through 2020); any third value is a conflict between
 the two sources and is refused, not resolved. A day the file names only as
 ``pending`` (special status announced, hours not yet) keeps the exchange
-calendar's bounds.
+calendar's bounds. A day the file names as ``provisional`` (hours not announced
+yet, marked [U], taken from the pattern of the cited rows it names — owner
+decision 2026-10-04 for the 2026-11-19 CSAT day) is read like a cited day; the
+file refuses one on a date a cited row states.
 """
 
 from __future__ import annotations
@@ -57,13 +60,23 @@ def load_kr_special_sessions(path: Path = KR_SPECIAL_SESSIONS) -> dict[str, Any]
     sources = document.get("sources")
     sessions = document.get("sessions")
     pending = document.get("pending", {})
+    provisional = document.get("provisional", {})
     if not isinstance(revision, str) or not revision.strip():
         raise SessionError(f"{path.name}: blank revision")
-    if not all(isinstance(part, dict) for part in (sources, sessions, pending)):
-        raise SessionError(f"{path.name}: sources, sessions and pending must be objects")
+    if not all(isinstance(part, dict) for part in (sources, sessions, pending, provisional)):
+        raise SessionError(f"{path.name}: sources, sessions, pending and provisional must be objects")
     if set(sessions) & set(pending):
         raise SessionError(f"{path.name}: dates both stated and pending: {sorted(set(sessions) & set(pending))}")
-    for day, entry in [*sessions.items(), *pending.items()]:
+    if set(sessions) & set(provisional):
+        raise SessionError(
+            f"{path.name}: provisional {sorted(set(sessions) & set(provisional))} conflict with the cited "
+            "row for the same date — a cited row replaces the provisional one (delete it)"
+        )
+    if set(pending) & set(provisional):
+        raise SessionError(
+            f"{path.name}: dates both pending and provisional: {sorted(set(pending) & set(provisional))}"
+        )
+    for day, entry in [*sessions.items(), *pending.items(), *provisional.items()]:
         try:
             valid = date.fromisoformat(day).isoformat() == day
         except ValueError:
@@ -73,7 +86,7 @@ def load_kr_special_sessions(path: Path = KR_SPECIAL_SESSIONS) -> dict[str, Any]
         cited = entry.get("sources") if isinstance(entry, dict) else None
         if not cited or not isinstance(cited, list) or any(name not in sources for name in cited):
             raise SessionError(f"{path.name}: {day} must cite known sources")
-    for day, entry in sessions.items():
+    for day, entry in [*sessions.items(), *provisional.items()]:
         hours = entry.get("hours")
         if (not isinstance(hours, dict) or set(hours) != set(KR_PHASES)
                 or not all(type(value) is int for value in hours.values())):
@@ -83,16 +96,71 @@ def load_kr_special_sessions(path: Path = KR_SPECIAL_SESSIONS) -> dict[str, Any]
     for day, entry in pending.items():
         if "hours" in entry:
             raise SessionError(f"{path.name}: pending {day} must not carry hours")
+    for day, entry in provisional.items():
+        _check_provisional(path, day, entry, sessions, sources)
     return document
+
+
+#: How a provisional row says where each phase minute came from (``fields``).
+_PROVISIONAL_LABELS = ("pattern [U]:", "derived [U]:", "unknown:")
+
+
+def _check_provisional(
+    path: Path, day: str, entry: dict[str, Any], sessions: dict[str, Any], sources: dict[str, Any]
+) -> None:
+    """A provisional row: [U]-marked, its basis cited rows, every field's provenance labelled.
+
+    The ``pattern``/``derived`` minutes must be the value every basis row states (the
+    pattern holds in each); ``unknown`` minutes are runtime placeholders, unchecked against
+    the basis. ``basis_noti_no`` must be exactly the KRX board numbers the basis rows cite.
+    """
+    if entry.get("marker") != "[U]":
+        raise SessionError(f"{path.name}: provisional {day} must carry the marker \"[U]\"")
+    basis = entry.get("basis")
+    if not basis or not isinstance(basis, list) or any(row not in sessions for row in basis):
+        raise SessionError(f"{path.name}: provisional {day} basis must name cited `sessions` rows")
+    if any(sessions[row].get("kind") != entry.get("kind") for row in basis):
+        raise SessionError(f"{path.name}: provisional {day} basis rows must be of its kind")
+    boards = sorted({
+        sources[name]["noti_no"] for row in basis for name in sessions[row]["sources"]
+        if "noti_no" in sources[name]
+    })
+    if sorted(entry.get("basis_noti_no") or []) != boards:
+        raise SessionError(
+            f"{path.name}: provisional {day} basis_noti_no must be the basis rows' KRX boards {boards}"
+        )
+    fields = entry.get("fields")
+    if not isinstance(fields, dict) or set(fields) != set(KR_PHASES) or not all(
+        isinstance(text, str) and text.startswith(_PROVISIONAL_LABELS) for text in fields.values()
+    ):
+        raise SessionError(
+            f"{path.name}: provisional {day} must label every phase {_PROVISIONAL_LABELS} in `fields`"
+        )
+    for phase in ("regular_open", "session_complete"):
+        if not fields[phase].startswith("pattern [U]:"):
+            raise SessionError(f"{path.name}: provisional {day} {phase} must be the basis pattern")
+    for phase, text in fields.items():
+        if text.startswith("unknown:"):
+            continue
+        stated = {sessions[row]["hours"][phase] for row in basis}
+        if stated != {entry["hours"][phase]}:
+            raise SessionError(
+                f"{path.name}: provisional {day} {phase}={entry['hours'][phase]} is not the basis "
+                f"rows' pattern ({sorted(stated)})"
+            )
 
 
 @lru_cache(maxsize=1)
 def _kr_stated_bounds() -> dict[str, tuple[int, int]]:
-    """Checked-in table → date → (regular_open, session_complete) local minutes."""
+    """Checked-in table → date → (regular_open, session_complete) local minutes.
+
+    Cited rows and provisional ([U]) rows alike: a provisional day's labels and
+    before-close guards follow its patterned hours, as the deploy calendar does.
+    """
     document = load_kr_special_sessions()
     return {
         day: (entry["hours"]["regular_open"], entry["hours"]["session_complete"])
-        for day, entry in document["sessions"].items()
+        for day, entry in [*document["sessions"].items(), *document.get("provisional", {}).items()]
     }
 
 
