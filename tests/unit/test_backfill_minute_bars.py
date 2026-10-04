@@ -348,6 +348,17 @@ def test_us_revise_publishes_the_corrected_sessions_as_new_revisions(tmp_path: P
     assert len(by_rev[0]) == 391 and len(by_rev[1]) == 390
     assert all(r["quality"] == "DEGRADED" for r in by_rev[0] if r["pit_available_at_ns"] == old_pit)
     assert all(r["quality"] == "HEALTHY" for r in by_rev[1])
+    # A Python reader takes either at the quality its values earn — the old label and the new read alike.
+    def effective(row: dict) -> str:
+        return stockcore.effective_bar_quality(
+            "US", row["source_id"], row["quality"], row["low"], row["high"], row["volume"], row["turnover"]
+        )
+
+    assert {effective(r) for r in rows} == {"HEALTHY"}
+    assert stockcore.effective_bar_quality("US", "kis-rest", "HEALTHY", 995_000, 1_005_000, 1000, None) == "DEGRADED"
+    assert stockcore.effective_bar_quality("US", "kis-ws", "DEGRADED", 995_000, 1_005_000, 1000, 1_002_000_000) == (
+        "DEGRADED"
+    )
     cross = [r for r in by_rev[0] if local_hm(r["ts_ns"], ET) == "16:00"]
     assert len(cross) == 1 and cross[0]["volume"] == 80_000 and cross[0]["quality"] == "HEALTHY"
     # 정정 뒤의 reader: 분마다 최신 revision 하나 — 정규장 거래량에 종가 크로스가 들어 있다.

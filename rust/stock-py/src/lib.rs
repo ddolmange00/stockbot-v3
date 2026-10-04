@@ -462,6 +462,29 @@ fn volume_basis(market: &str, source_id: &str) -> PyResult<Option<&'static str>>
     Ok(stock_data::volume_basis::volume_basis(market, source_id).map(|basis| basis.code()))
 }
 
+/// reader 가 bar 행을 받아들일 품질(`stock_data::volume_basis::effective_bar_quality`): US
+/// `kis-rest`·`kis_overseas_minute` 행은 라벨이 아니라 값으로(거래대금이 봉 안 = `HEALTHY`, 아니면
+/// `DEGRADED`) — 2026-10-05 전의 일괄 `DEGRADED` 행과 새 행을 같게 읽는다. 다른 행은 라벨 그대로.
+/// 가격·거래대금 = 행의 `price_scale` 틱.
+#[pyfunction]
+#[pyo3(signature = (market, source_id, label, low, high, volume, turnover))]
+fn effective_bar_quality(
+    market: &str,
+    source_id: &str,
+    label: &str,
+    low: i64,
+    high: i64,
+    volume: i64,
+    turnover: Option<i64>,
+) -> PyResult<&'static str> {
+    let market = MarketId::from_code(market).map_err(to_py_err)?;
+    let label = stock_domain::quality::Quality::from_code(label).map_err(to_py_err)?;
+    Ok(stock_data::volume_basis::effective_bar_quality(
+        market, source_id, label, low, high, volume, turnover,
+    )
+    .code())
+}
+
 /// tf 별 파티션 기간(`lake.layout` 계약) = `{grain, label, segment}`.
 ///
 /// 입력은 언제나 거래일(`YYYY-MM-DD`)이고 절삭은 stock-domain 이 한다 — Python 이 문자열을
@@ -553,6 +576,7 @@ fn stockcore(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(bars_ext_partition, m)?)?;
     m.add_function(wrap_pyfunction!(minute_session, m)?)?;
     m.add_function(wrap_pyfunction!(volume_basis, m)?)?;
+    m.add_function(wrap_pyfunction!(effective_bar_quality, m)?)?;
     m.add_function(wrap_pyfunction!(bars_period, m)?)?;
     m.add_function(wrap_pyfunction!(bars_partition_bucketed, m)?)?;
     m.add_function(wrap_pyfunction!(lake_constants, m)?)?;
