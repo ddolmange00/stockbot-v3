@@ -8,6 +8,7 @@
     restore  --manifest O\\backup_manifest.json --state-dir D --keep-current K
     generation --db PATH ...            (read-only open; prints {path: user_version})
     warm     --db PATH ...              (sequential read of each file; prints MB/s)
+    count    --db PATH=TABLE[,TABLE] ... (read-only open; prints {path: {table: rows}})
 
 ``backup`` uses SQLite's online backup API (``sqlite3.Connection.backup``) from a read-only
 source connection, so a reader beside it (the desk) is harmless and the copy is one consistent
@@ -15,6 +16,11 @@ snapshot even in WAL mode. ``NAME=GEN`` refuses the backup unless the source car
 ``PRAGMA user_version`` (a pre-migration backup must be taken BEFORE the migration). Each copy is
 read back through ``immutable=1`` (no -wal/-shm is created next to it), optionally
 ``PRAGMA quick_check``-ed, and its size and SHA-256 are written to ``backup_manifest.json``.
+The copy's SHA-256 never equals the source's (the backup API writes the copy's own header:
+the file change counter), so the live file's digest is recorded beside it as
+``source_sha256`` (and a non-empty ``-wal``'s as ``source_wal_sha256``), read before and after
+the copy - a source that moved in between is refused - for a resumed deploy to show the live
+files unchanged since the backup.
 An existing backup file is never overwritten.
 
 ``restore`` puts each backup file back byte for byte. The files it replaces (the main file with
@@ -51,6 +57,14 @@ def sha256_of(path: Path) -> str:
                 break
             digest.update(block)
     return digest.hexdigest()
+
+
+def live_digests(path: Path) -> tuple[str, str | None]:
+    """The live database as a resumed deploy compares it: the main file's SHA-256 and a non-empty
+    ``-wal``'s (``None`` when it is absent or empty - a read-only open may leave an empty one)."""
+    wal = path.with_name(path.name + "-wal")
+    wal_digest = sha256_of(wal) if wal.is_file() and wal.stat().st_size else None
+    return sha256_of(path), wal_digest
 
 
 def _uri(path: Path, mode: str) -> str:
@@ -113,6 +127,7 @@ def cmd_backup(args: argparse.Namespace) -> int:
     for name, _ in wanted:
         source = state / name
         target = out / name
+        source_digests = live_digests(source)
         started = time.monotonic()
         src = sqlite3.connect(_uri(source, "mode=ro"), uri=True)
         dst = sqlite3.connect(str(target))
@@ -122,10 +137,14 @@ def cmd_backup(args: argparse.Namespace) -> int:
             dst.close()
             src.close()
         backup_s = time.monotonic() - started
+        if live_digests(source) != source_digests:
+            return emit({"failed": f"{name} changed while it was copied (a writer is running)"}, 2)
         entry = {
             "name": name,
             "source": str(source),
             "source_size": source.stat().st_size,
+            "source_sha256": source_digests[0],
+            "source_wal_sha256": source_digests[1],
             "backup": str(target),
             "size": target.stat().st_size,
             "user_version": user_version(target, immutable=True),
@@ -266,6 +285,29 @@ def cmd_warm(args: argparse.Namespace) -> int:
     return emit({"warmed": results}, 0)
 
 
+def cmd_count(args: argparse.Namespace) -> int:
+    found: dict[str, dict[str, int | None]] = {}
+    for item in args.db:
+        name, _, tables = item.partition("=")
+        path = Path(name)
+        rows: dict[str, int | None] = {}
+        connection = sqlite3.connect(_uri(path, "mode=ro"), uri=True)
+        try:
+            for table in filter(None, tables.split(",")):
+                exists = connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
+                ).fetchone()
+                rows[table] = (
+                    int(connection.execute(f'SELECT count(*) FROM "{table}"').fetchone()[0])
+                    if exists
+                    else None
+                )
+        finally:
+            connection.close()
+        found[str(path)] = rows
+    return emit({"rows": found}, 0)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="state_db.py", description=__doc__.split("\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -289,6 +331,8 @@ def main(argv: list[str] | None = None) -> int:
     generation.add_argument("--db", action="append", required=True)
     warm = sub.add_parser("warm")
     warm.add_argument("--db", action="append", required=True)
+    count = sub.add_parser("count")
+    count.add_argument("--db", action="append", required=True, help="PATH=TABLE[,TABLE...]")
     args = parser.parse_args(argv)
     try:
         return {
@@ -297,6 +341,7 @@ def main(argv: list[str] | None = None) -> int:
             "restore": cmd_restore,
             "generation": cmd_generation,
             "warm": cmd_warm,
+            "count": cmd_count,
         }[args.command](args)
     except (OSError, sqlite3.Error, ValueError) as exc:
         return emit({"error": f"{type(exc).__name__}: {exc}"}, 3)
