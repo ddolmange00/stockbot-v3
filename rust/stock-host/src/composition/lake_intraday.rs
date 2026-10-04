@@ -121,6 +121,7 @@ use stock_domain::lake::{LAKE_CANONICAL, bars_partition};
 use stock_domain::market::MarketId;
 use stock_domain::numeric::Fixed;
 use stock_domain::quality::Quality;
+use stock_provider::orchestrator::registry::ProviderId;
 use stock_strategy::registry::capability::{CapabilityId, OHLCV_FAMILY};
 use stock_stream::facts::NormalizedFact;
 use stock_stream::pipeline::{BARS_DATASET, BARS_V1, BARS_V2, BarRow, read_committed_bars_within};
@@ -309,12 +310,20 @@ impl IntradaySeedReport {
 
 /// One session read: its completion, the instant its day was received
 /// whole, and the named instruments' minutes by instrument, then start.
-struct ReadSession {
-    date: NaiveDate,
-    close_ns: i64,
+pub(super) struct ReadSession {
+    pub(super) date: NaiveDate,
+    pub(super) close_ns: i64,
     /// The generation's commit instant: the close's witness is received then.
-    received_ns: i64,
-    minutes: BTreeMap<String, BTreeMap<i64, HeldBar>>,
+    pub(super) received_ns: i64,
+    pub(super) minutes: BTreeMap<String, BTreeMap<i64, HeldBar>>,
+}
+
+/// The provider and route a read minute is labelled with: the tape's, for a
+/// seed (module doc, "One minute row"); a reader that only sums the minutes
+/// names its own — the facts are never published.
+pub(super) struct MinuteLabel {
+    pub(super) provider: ProviderId,
+    pub(super) route: String,
 }
 
 /// Seeds `history.market`'s declared intraday bar lanes from the lake's
@@ -491,7 +500,42 @@ fn read_one(
     now: Time,
     report: &mut IntradaySeedReport,
 ) -> Result<(SeedSession, Option<ReadSession>), SourceError> {
-    let market = history.market;
+    let label = MinuteLabel {
+        provider: plan.provider.clone(),
+        route: plan.tape_route.clone(),
+    };
+    let (entry, used, dropped) = read_minute_partition(
+        &history.root,
+        history.market,
+        date,
+        close_ns,
+        now,
+        Some(&history.instruments),
+        &label,
+    )?;
+    for reason in dropped {
+        report.dropped += 1;
+        report.note(reason);
+    }
+    Ok((entry, used))
+}
+
+/// Reads one session's minute partition of `market` under `root` (module doc,
+/// "What is read", "One minute row"), as knowable at `now`: the entry that
+/// says what was read or why not, the session when its generation can be used
+/// — the minutes of the instruments `wanted` names (every one when `None`),
+/// labelled `label` — and why each instrument's day that could not be read
+/// whole was dropped. Shared by the seed and the regular-session totals
+/// (`regular_sessions.rs`), so both read a day by the same rules.
+pub(super) fn read_minute_partition(
+    root: &std::path::Path,
+    market: MarketId,
+    date: NaiveDate,
+    close_ns: i64,
+    now: Time,
+    wanted: Option<&BTreeSet<String>>,
+    label: &MinuteLabel,
+) -> Result<(SeedSession, Option<ReadSession>, Vec<String>), SourceError> {
     let partition = minute_partition(market, date)?;
     let mut entry = SeedSession {
         date,
@@ -502,11 +546,10 @@ fn read_one(
         skipped: None,
         rows: 0,
     };
-    let Some(committed) =
-        read_committed_bars_within(&history.root, &partition, MAX_PARTITION_ROWS)?
-    else {
+    let mut drops = Vec::new();
+    let Some(committed) = read_committed_bars_within(root, &partition, MAX_PARTITION_ROWS)? else {
         entry.skipped = Some(SessionSkip::NotCommitted);
-        return Ok((entry, None));
+        return Ok((entry, None, drops));
     };
     entry.generation = Some(committed.generation);
     entry.schema_version = Some(committed.schema_version.clone());
@@ -529,13 +572,14 @@ fn read_one(
         entry.skipped = Some(SessionSkip::NotYetKnowable { committed_at_ns });
     }
     if entry.skipped.is_some() {
-        return Ok((entry, None));
+        return Ok((entry, None, drops));
     }
     let zone = market_tz(market);
     let mut minutes: BTreeMap<String, BTreeMap<i64, HeldBar>> = BTreeMap::new();
     let mut dropped: BTreeSet<String> = BTreeSet::new();
     for mut row in committed.rows {
-        if !history.instruments.contains(&row.instrument_id) || dropped.contains(&row.instrument_id)
+        if wanted.is_some_and(|wanted| !wanted.contains(&row.instrument_id))
+            || dropped.contains(&row.instrument_id)
         {
             continue;
         }
@@ -545,7 +589,7 @@ fn read_one(
                 local_datetime(row.ts_ns, zone).date_naive()
             }))
         } else {
-            minute(&mut row, plan, market, row_clock, committed_at_ns, now)
+            minute(&mut row, label, market, row_clock, committed_at_ns, now)
         };
         match refused {
             Ok(held) => {
@@ -559,8 +603,7 @@ fn read_one(
                 }
             }
             Err(reason) => {
-                report.dropped += 1;
-                report.note(format!("{} {date}: dropped: {reason}", row.instrument_id));
+                drops.push(format!("{} {date}: dropped: {reason}", row.instrument_id));
                 minutes.remove(&row.instrument_id);
                 dropped.insert(row.instrument_id);
             }
@@ -574,6 +617,7 @@ fn read_one(
             received_ns: committed_at_ns,
             minutes,
         }),
+        drops,
     ))
 }
 
@@ -581,7 +625,7 @@ fn read_one(
 /// its day cannot be read whole.
 fn minute(
     row: &mut BarRow,
-    plan: &LaneSeedPlan,
+    label: &MinuteLabel,
     market: MarketId,
     row_clock: bool,
     committed_at_ns: i64,
@@ -621,8 +665,8 @@ fn minute(
     let fact = NormalizedFact {
         // The tape's: a member is read for its bar and provenance only, and
         // the seeded bars are published under the tape's provider.
-        provider: plan.provider.clone(),
-        route: plan.tape_route.clone(),
+        provider: label.provider.clone(),
+        route: label.route.clone(),
         instrument: row.instrument_id.clone(),
         market,
         occurred_at_ns: row
@@ -767,7 +811,7 @@ fn admit(
 /// The minute partition of `market` for `date` below the `bars` dataset —
 /// `stock_domain::lake::bars_partition`'s placement, relative to the lake
 /// root the reader opens.
-fn minute_partition(market: MarketId, date: NaiveDate) -> Result<String, SourceError> {
+pub(super) fn minute_partition(market: MarketId, date: NaiveDate) -> Result<String, SourceError> {
     let path = bars_partition(market, Timeframe::M1, &date.to_string())
         .map_err(|error| SourceError::Contract(error.to_string()))?;
     let prefix = format!("{LAKE_CANONICAL}/{BARS_DATASET}/");

@@ -2854,14 +2854,26 @@ struct RunnerLine<'a> {
     candidates_closed: Vec<ClosedLine<'a>>,
     sealed: Vec<SealedLine<'a>>,
     trials: Vec<TrialLine<'a>>,
-    /// The KR session floors set this tick (`liquidity_floor.rs`): empty on
-    /// every tick but a session's first.
+    /// The KR §2 universe floors computed this tick (`universe_gate.rs`):
+    /// empty on every tick but the first of an anchor's.
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     liquidity_floors: &'a [crate::composition::liquidity_floor::KrFloorReading],
     /// The KR discoveries the §2 universe gate left out this tick
     /// (`universe_gate.rs`).
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     universe_excluded: &'a [crate::composition::universe_gate::UniverseExclusion],
+    /// The KR sessions' X-1 floors computed this tick (`regular_sessions.rs`).
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    x1_floors: &'a [crate::composition::regular_sessions::KrX1Reading],
+    /// The session inputs set this tick (`derive.rs` "Session activity").
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    session_inputs: &'a [crate::composition::runner::SessionInputsRecord],
+    /// What the regular-session book read this tick, per market.
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    regular_sessions: &'a [(
+        stock_domain::market::MarketId,
+        crate::composition::regular_sessions::RegularReadReport,
+    )],
 }
 
 #[derive(Serialize)]
@@ -2925,6 +2937,9 @@ pub fn runner_log(report: &TickReport) -> serde_json::Result<Option<String>> {
         && report.trials.is_empty()
         && report.liquidity_floors.is_empty()
         && report.universe_excluded.is_empty()
+        && report.x1_floors.is_empty()
+        && report.session_inputs.is_empty()
+        && report.regular_sessions.is_empty()
     {
         return Ok(None);
     }
@@ -2978,6 +2993,9 @@ pub fn runner_log(report: &TickReport) -> serde_json::Result<Option<String>> {
             .collect(),
         liquidity_floors: &report.liquidity_floors,
         universe_excluded: &report.universe_excluded,
+        x1_floors: &report.x1_floors,
+        session_inputs: &report.session_inputs,
+        regular_sessions: &report.regular_sessions,
     })
     .map(Some)
 }

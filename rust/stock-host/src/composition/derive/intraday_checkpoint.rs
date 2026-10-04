@@ -8,9 +8,10 @@ use stock_data::intraday::SessionAccumulatorCheckpoint;
 
 use super::*;
 
-/// Schema of [`IntradayDerivationCheckpoint`]; v2 carries the KR session
-/// floors.
-const SCHEMA: &str = "intraday_derivation.v2";
+/// Schema of [`IntradayDerivationCheckpoint`]; v3 carries each instrument's
+/// session inputs (the regular-session RVOL baseline and X-1 floor, 2026-10-05)
+/// where v2 carried the KR session floors — a v2 checkpoint is not restored.
+const SCHEMA: &str = "intraday_derivation.v3";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -21,17 +22,21 @@ pub struct IntradayDerivationCheckpoint {
     tape_from_ns: i64,
     instruments: Vec<InstrumentCheckpoint>,
     boundaries: Vec<BoundaryCheckpoint>,
-    /// The KR sessions' recalibrated turnover floors the publications were
-    /// made under (`Derivation::set_session_floor`), by session.
-    floors: Vec<FloorCheckpoint>,
+    /// What each instrument's session was measured against
+    /// (`Derivation::set_session_inputs`), by instrument and session.
+    inputs: Vec<InputsCheckpoint>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct FloorCheckpoint {
+struct InputsCheckpoint {
+    instrument: String,
     session: chrono::NaiveDate,
-    floor_raw: i64,
-    basis: String,
+    /// The RVOL baseline; `None` = not ready.
+    baseline: Option<Fixed>,
+    /// The X-1 floor at the market money scale and its basis code; `None` =
+    /// not ready.
+    floor: Option<(i64, String)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -196,16 +201,19 @@ impl Derivation {
             .iter()
             .map(|(code, calendar)| (*code, calendar.revision().as_str().to_owned()))
             .collect();
-        // The fixed terms, and the rule a KR session's recalibrated floor
-        // follows (its values are state: `floors`).
-        let terms: Vec<_> = MarketId::ALL
+        // The money scales and the rules the session inputs follow (their
+        // values are state: `inputs`).
+        let scales: Vec<_> = MarketId::ALL
             .into_iter()
-            .map(|market| {
-                let term = session_terms(market);
-                (market, term.floor_raw, term.money_scale, term.basis)
-            })
+            .map(|market| (market, money_scale(market)))
             .collect();
-        let terms = (terms, stock_strategy::universe::LIQUIDITY_FLOOR_RULE);
+        let terms = (
+            scales,
+            stock_strategy::x1_floor::X1_FLOOR_RULE,
+            super::super::regular_sessions::BASELINE_SESSIONS,
+            super::super::regular_sessions::BASELINE_LOOKBACK_SESSIONS,
+            REGULAR_SESSION_BASELINE,
+        );
         let encoded = serde_json::to_vec(&(
             "intraday_derivation_config.v1",
             routes,
@@ -266,13 +274,20 @@ impl Derivation {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        let floors = self
-            .floors
+        let inputs = self
+            .inputs
             .iter()
-            .map(|(session, terms)| FloorCheckpoint {
+            .map(|((instrument, session), inputs)| InputsCheckpoint {
+                instrument: instrument.clone(),
                 session: *session,
-                floor_raw: terms.floor_raw,
-                basis: terms.basis.to_owned(),
+                baseline: match inputs.baseline {
+                    BaselineTerms::Ready(mean) => Some(mean),
+                    BaselineTerms::NotReady => None,
+                },
+                floor: match inputs.floor {
+                    FloorTerms::Ready { floor_raw, basis } => Some((floor_raw, basis.to_owned())),
+                    FloorTerms::NotReady => None,
+                },
             })
             .collect();
         let saved = IntradayDerivationCheckpoint {
@@ -282,7 +297,7 @@ impl Derivation {
             tape_from_ns: self.tape_from_ns,
             instruments,
             boundaries,
-            floors,
+            inputs,
         };
         self.stage_intraday_checkpoint(&saved, captured_at_ns)?;
         Ok(saved)
@@ -307,12 +322,12 @@ impl Derivation {
                 "intraday restore would overwrite an observed owner",
             ));
         }
-        let (instruments, boundaries, floors) = self.stage_intraday_checkpoint(saved, now_ns)?;
+        let (instruments, boundaries, inputs) = self.stage_intraday_checkpoint(saved, now_ns)?;
         for (id, state) in instruments {
             self.instruments.insert(id, state);
         }
         self.boundaries = boundaries;
-        self.floors.extend(floors);
+        self.inputs.extend(inputs);
         Ok(())
     }
 
@@ -330,36 +345,41 @@ impl Derivation {
             return Err(contract("intraday schema, config or capture mismatch"));
         }
         let capture = saved.captured_at_ns;
-        let mut floors = BTreeMap::new();
-        for row in &saved.floors {
-            let basis = floor_basis(&row.basis);
-            let terms = basis.map(|basis| SessionTerms {
-                floor_raw: row.floor_raw,
-                money_scale: 0,
-                basis,
-            });
-            #[allow(clippy::cast_precision_loss)]
-            let raw = row.floor_raw as f64;
-            if floors
-                .keys()
-                .next_back()
-                .is_some_and(|last| *last >= row.session)
-                || self.route(MarketId::Kr, SESSION_ACTIVITY).is_none()
-                || !(CLAMP_LOW_KRW..=FIXED_FLOOR_KRW).contains(&raw)
-                || terms.is_none()
-                || self
-                    .floors
-                    .get(&row.session)
-                    .is_some_and(|held| Some(*held) != terms)
+        let mut inputs: BTreeMap<(String, chrono::NaiveDate), SessionInputs> = BTreeMap::new();
+        for row in &saved.inputs {
+            let baseline = match row.baseline {
+                Some(mean) if mean.raw() > 0 => Some(BaselineTerms::Ready(mean)),
+                Some(_) => None,
+                None => Some(BaselineTerms::NotReady),
+            };
+            let floor = match &row.floor {
+                Some((floor_raw, code)) => {
+                    x1_basis(code)
+                        .filter(|_| *floor_raw > 0)
+                        .map(|basis| FloorTerms::Ready {
+                            floor_raw: *floor_raw,
+                            basis,
+                        })
+                }
+                None => Some(FloorTerms::NotReady),
+            };
+            let key = (row.instrument.clone(), row.session);
+            let (Some(baseline), Some(floor)) = (baseline, floor) else {
+                return Err(contract(format!(
+                    "intraday session inputs of {} {} are not a baseline and an X-1 floor",
+                    row.instrument, row.session
+                )));
+            };
+            let terms = SessionInputs { baseline, floor };
+            if row.instrument.trim().is_empty()
+                || inputs.keys().next_back().is_some_and(|last| *last >= key)
+                || self.inputs.get(&key).is_some_and(|held| *held != terms)
             {
                 return Err(contract(
-                    "intraday session floors are unordered, outside the clamp, of an unknown \
-                     basis or not the ones this owner holds",
+                    "intraday session inputs are blank, unordered or not the ones this owner holds",
                 ));
             }
-            if let Some(terms) = terms {
-                floors.insert(row.session, terms);
-            }
+            inputs.insert(key, terms);
         }
         let mut instruments = BTreeMap::new();
         let mut previous: Option<&str> = None;
@@ -427,9 +447,15 @@ impl Derivation {
                         "intraday publication identity, quality or PIT mismatch",
                     ));
                 }
-                let mut known = self.floors.clone();
-                known.extend(floors.iter().map(|(session, terms)| (*session, *terms)));
-                validate_publication(fact, calendar, &known)?;
+                // A regular session lies within one local date: the inputs of
+                // the publication's session are keyed by its date.
+                let key = (id.to_owned(), local_date(fact.market, fact.occurred_at_ns));
+                let terms = inputs
+                    .get(&key)
+                    .or_else(|| self.inputs.get(&key))
+                    .copied()
+                    .unwrap_or(SessionInputs::NOT_READY);
+                validate_publication(fact, calendar, terms)?;
                 state.published.insert(SESSION_ACTIVITY, fact.clone());
             }
             state.session = session;
@@ -452,34 +478,20 @@ impl Derivation {
             previous = Some(code);
             boundaries.insert(code, row.boundary_ns);
         }
-        Ok((instruments, boundaries, floors))
+        Ok((instruments, boundaries, inputs))
     }
 }
 
 type IntradayStage = (
     BTreeMap<String, Instrument>,
     BTreeMap<&'static str, i64>,
-    BTreeMap<chrono::NaiveDate, SessionTerms>,
+    BTreeMap<(String, chrono::NaiveDate), SessionInputs>,
 );
-
-/// The basis code of a recalibrated KR floor, as the derivation's own
-/// `&'static` code; `None` for any other text.
-fn floor_basis(code: &str) -> Option<&'static str> {
-    [
-        FloorBasis::QuantileRecalibrated,
-        FloorBasis::QuantileClampedLow,
-        FloorBasis::QuantileClampedHigh,
-        FloorBasis::FixedFallback,
-    ]
-    .into_iter()
-    .map(FloorBasis::code)
-    .find(|known| *known == code)
-}
 
 fn validate_publication(
     fact: &NormalizedFact,
     calendar: &dyn MarketCalendar,
-    floors: &BTreeMap<chrono::NaiveDate, SessionTerms>,
+    inputs: SessionInputs,
 ) -> Result<()> {
     let session = session_interval(
         Timeframe::D1,
@@ -487,13 +499,7 @@ fn validate_publication(
         local_date(fact.market, fact.occurred_at_ns),
     )?
     .ok_or_else(|| contract("intraday publication is on a closed date"))?;
-    let terms = match fact.market {
-        MarketId::Kr => floors
-            .get(&local_date(fact.market, session.start_ns))
-            .copied()
-            .unwrap_or_else(|| session_terms(fact.market)),
-        MarketId::Us => session_terms(fact.market),
-    };
+    let scale = money_scale(fact.market);
     let valid_qty = fact
         .values
         .get(SESSION_VOLUME)
@@ -503,11 +509,33 @@ fn validate_publication(
         .get(TICK_RVOL)
         .and_then(|value| rvol_band(*value, &RVOL_BANDS_COLD_START))
         .map(|band| band.code());
+    let floor_ok = match inputs.floor {
+        FloorTerms::Ready { floor_raw, basis } => {
+            fact.values.get(TURNOVER_FLOOR) == Some(&fixed(floor_raw, scale)?)
+                && fact.codes.get(TURNOVER_FLOOR_BASIS).map(String::as_str) == Some(basis)
+        }
+        FloorTerms::NotReady => {
+            !fact.values.contains_key(TURNOVER_FLOOR)
+                && fact.codes.get(TURNOVER_FLOOR_BASIS).map(String::as_str)
+                    == Some(REGULAR_BASIS_NOT_READY)
+        }
+    };
+    let baseline_ok = match inputs.baseline {
+        BaselineTerms::Ready(_) => {
+            fact.codes.get(RVOL_BASELINE_BASIS).map(String::as_str)
+                == Some(REGULAR_SESSION_BASELINE)
+        }
+        BaselineTerms::NotReady => {
+            !fact.values.contains_key(TICK_RVOL)
+                && fact.codes.get(RVOL_BASELINE_BASIS).map(String::as_str)
+                    == Some(REGULAR_BASIS_NOT_READY)
+        }
+    };
     if !valid_qty
+        || !floor_ok
+        || !baseline_ok
         || fact.values.get(SESSION_START_NS) != Some(&fixed(session.start_ns, 0)?)
         || session.start_ns > fact.occurred_at_ns
-        || fact.values.get(TURNOVER_FLOOR) != Some(&fixed(terms.floor_raw, terms.money_scale)?)
-        || fact.codes.get(TURNOVER_FLOOR_BASIS).map(String::as_str) != Some(terms.basis)
         || fact.codes.get(RVOL_BAND).map(String::as_str) != expected_band
         || fact.values.get(TICK_RVOL).is_some_and(|value| {
             value.raw() < 0 || value.scale() != stock_data::intraday::RVOL_SCALE
@@ -515,10 +543,10 @@ fn validate_publication(
         || fact
             .values
             .get(SESSION_TURNOVER)
-            .is_some_and(|value| value.raw() < 0 || value.scale() != terms.money_scale)
+            .is_some_and(|value| value.raw() < 0 || value.scale() != scale)
     {
         return Err(contract(
-            "intraday publication has invalid session, units, floor or RVOL band",
+            "intraday publication has invalid session, units, inputs or RVOL band",
         ));
     }
     Ok(())

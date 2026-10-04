@@ -31,6 +31,8 @@ mod world;
 
 #[path = "support/kr_status.rs"]
 mod kr_status;
+#[path = "support/regular_history.rs"]
+mod regular_history;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -83,7 +85,6 @@ use stock_provider::orchestrator::registry::{ProviderId, ProviderRegistry};
 use stock_runtime::config::{CONFIG_SCHEMA, CapabilityBinding, RuntimeConfigSnapshot, digest};
 use stock_runtime::lifecycle::{ReadyCondition, ServiceKind};
 use stock_strategy::registry::capability::CapabilityId;
-use stock_strategy::universe::FloorBasis;
 use stock_stream::config::SessionSpec;
 use stock_stream::facts::NormalizedFact;
 use stock_stream::pipeline::{BarRow, CommitUnit, LakeWriter, SOURCE_ID};
@@ -1614,50 +1615,137 @@ fn lake_with_later_sessions() -> Temp {
     lake
 }
 
-/// `STRATEGY.md` §15 U5 arms are observation only: the same days run with the
-/// display publisher writing the arms and with it not writing them leave
-/// every decision table of both state files identical — candidates, no-trade
-/// rows, tape, journal, intents, orders, fills, lots, positions, capital,
-/// seal and trial — while the arms written are the candidate's three, read
-/// off the runner's own lot and the daily bars of the next two sessions.
-/// `STRATEGY.md` §2 / §5-1 X-1 (`liquidity_floor.rs`): the first drain at
-/// or after the KR session's open sets the session's turnover floor — read at
-/// the open, for the session before as the latest completed one — and the
-/// tick reports it once with its lineage. The cross-section is the daily
-/// feed's universe — both instruments, whether or not a view has shown them
-/// by the open. Two instruments are no 500-row cross-section: the floor is
-/// the fixed 50억, the reading says no session was usable, and
-/// `SESSION.ACTIVITY` publishes it.
+/// `STRATEGY.md` §5-1 X-1 and the RVOL pace on the accumulation's own basis
+/// (`regular_sessions.rs`, 2026-10-05): the first print after a KR session's
+/// open sets what the instrument's session is measured against — as knowable
+/// at the open, once — and the tick reports it with what it read
+/// (`TickReport::session_inputs`, `TickReport::x1_floors`). With thirty past
+/// sessions of minutes in the lake — the instruments' at the daily volume, so
+/// the baseline is the daily bars' 1,000,000 shares, beside a 500-wide
+/// cap-eligible cohort whose regular-session turnover puts the recalibrated
+/// floor under the clamp — the session is paced against 1,000,000 and floored
+/// at 10억 (`regular_quantile_clamped_low`). Without them both are not ready,
+/// said so, and absent from the activity.
 #[test]
-fn the_first_drain_of_a_kr_session_sets_and_reports_its_floor() {
-    let lake = lake();
-    let mut rig = Rig::new(&lake.0);
+fn the_first_print_of_a_session_measures_it_against_its_regular_inputs() {
+    use stock_host::composition::regular_sessions::RvolBaseline;
+    use stock_strategy::x1_floor::{X1Basis, X1Floor};
+
+    let instrument_inputs = |reports: &[(&str, TickReport)]| {
+        reports
+            .iter()
+            .flat_map(|(_, report)| report.session_inputs.iter())
+            .filter(|record| record.instrument == INSTRUMENT)
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let x1_floors = |reports: &[(&str, TickReport)]| {
+        reports
+            .iter()
+            .flat_map(|(_, report)| report.x1_floors.iter())
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+
+    // No minutes in the lake.
+    let bare = lake();
+    let mut rig = Rig::new(&bare.0);
     let reports = morning(&mut rig, Restarts::None);
-    let floors: Vec<(&str, _)> = reports
+    let inputs = instrument_inputs(&reports);
+    assert_eq!(
+        inputs.len(),
+        1,
+        "once per instrument and session: {inputs:?}"
+    );
+    assert_eq!(inputs[0].session, date("2026-09-22"));
+    assert_eq!(inputs[0].cutoff_ns, day(9, 0, 0));
+    assert!(
+        matches!(
+            inputs[0].baseline,
+            RvolBaseline::NotReady { sessions: 0, .. }
+        ),
+        "{inputs:?}"
+    );
+    let x1 = x1_floors(&reports);
+    assert_eq!(x1.len(), 1, "one reading for the session: {x1:?}");
+    assert!(matches!(x1[0].floor, X1Floor::NotReady(_)), "{x1:?}");
+    let activity = rig.activity(day(9, 15, 2));
+    for basis in ["rvol_baseline_basis", "turnover_floor_basis"] {
+        assert_eq!(activity.codes[basis], "regular_basis_not_ready", "{basis}");
+    }
+    assert!(!activity.values.contains_key("tick_rvol"));
+    assert!(!activity.values.contains_key("turnover_floor"));
+
+    // Thirty sessions of minutes before the session.
+    let minutes = lake();
+    let sessions: Vec<NaiveDate> = open_days()
+        .range(..date("2026-09-22"))
+        .rev()
+        .take(30)
+        .copied()
+        .collect();
+    let cohort = regular_history::kr_cohort(500, 10);
+    let days: Vec<(NaiveDate, Vec<regular_history::Day>)> = sessions
         .iter()
-        .flat_map(|(name, report)| {
-            report
-                .liquidity_floors
-                .iter()
-                .map(move |reading| (*name, reading))
+        .map(|session| {
+            let mut rows = cohort.clone();
+            rows.push((INSTRUMENT.to_owned(), 10_000, DAILY_VOLUME));
+            rows.push((OTHER.to_owned(), 10_000, DAILY_VOLUME));
+            (*session, rows)
         })
         .collect();
-    assert_eq!(floors.len(), 1, "one reading for the session: {floors:?}");
-    let (name, reading) = floors[0];
-    assert_eq!(name, "warm-1", "the first drain at or after 09:00");
+    regular_history::commit_sessions(&minutes.0, MarketId::Kr, &days);
+    let analysis = minutes.0.join("analysis");
+    std::fs::create_dir_all(&analysis).expect("analysis lake");
+    let ids: Vec<&str> = cohort.iter().map(|(id, _, _)| id.as_str()).collect();
+    kr_status::board_caps(
+        &analysis,
+        &ids,
+        date("2026-08-01"),
+        2e11,
+        kst(date("2026-08-01"), 18, 0, 0),
+    );
+    let mut rig = Rig::new(&minutes.0);
+    let reports = morning(&mut rig, Restarts::None);
+    let inputs = instrument_inputs(&reports);
+    assert_eq!(inputs.len(), 1, "{inputs:?}");
+    match &inputs[0].baseline {
+        RvolBaseline::Ready {
+            mean_volume,
+            sessions,
+            first,
+            last,
+            skipped,
+        } => {
+            assert_eq!(*mean_volume, 1_000_000.0);
+            assert_eq!((*sessions, *skipped), (20, 0));
+            assert_eq!((*first, *last), (date("2026-08-25"), date("2026-09-21")));
+        }
+        other => panic!("{other:?}"),
+    }
+    let x1 = x1_floors(&reports);
+    let [reading] = x1.as_slice() else {
+        panic!("one reading: {x1:?}");
+    };
     assert_eq!(reading.latest, date("2026-09-21"));
     assert_eq!(reading.anchor, Some(date("2026-09-01")));
     assert_eq!(reading.cutoff_ns, day(9, 0, 0));
-    assert_eq!(reading.instruments, universe().len());
-    assert_eq!(reading.floor.basis, FloorBasis::FixedFallback);
-    assert_eq!(reading.floor.value_krw, 5e9);
-    assert_eq!(reading.floor.sample_sessions, 0);
+    let X1Floor::Ready(floor) = &reading.floor else {
+        panic!("not ready: {reading:?}");
+    };
+    assert_eq!(floor.basis, X1Basis::RegularQuantileClampedLow);
+    assert_eq!(floor.value, 1_000_000_000.0);
     let activity = rig.activity(day(9, 15, 2));
-    assert_eq!(activity.codes["turnover_floor_basis"], "fixed_fallback");
+    assert_eq!(activity.codes["rvol_baseline_basis"], "regular_session");
+    assert_eq!(
+        activity.codes["turnover_floor_basis"],
+        "regular_quantile_clamped_low"
+    );
     assert_eq!(
         activity.values["turnover_floor"],
-        Fixed::new(5_000_000_000, 0).expect("won")
+        Fixed::new(1_000_000_000, 0).expect("won")
     );
+    assert!(activity.values.contains_key("tick_rvol"));
 }
 
 #[test]

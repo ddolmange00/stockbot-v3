@@ -21,7 +21,7 @@
 //! | `FEATURE.avg_volume_20` | value `avg_volume_20` | each completed `D1` bar: `avg_volume(D1, 20)` |
 //! | `STRUCTURE.BREAKOUT` | values `breakout_level`, `base_low` (only when the detection has one), `detected_at_ns`; code `breakout_detector`; flag `breakout_detected` | each completed `D1` bar, once the lane holds [`BREAKOUT_WARMUP`] bars |
 //! | `STRUCTURE.ZONES` | values `zone_anchor`, `zone_lo`, `zone_hi`; code `zone_role` | each completed `D1` bar, and again on each completed `H1` bar |
-//! | `SESSION.ACTIVITY` | values `tick_rvol`, `session_turnover`, `turnover_floor`, `session_volume`, `session_start_ns`; codes `rvol_band`, `turnover_floor_basis` | each admitted `S1` bar of the regular session, and each `M15` boundary of the session |
+//! | `SESSION.ACTIVITY` | values `tick_rvol`, `session_turnover`, `turnover_floor`, `session_volume`, `session_start_ns`; codes `rvol_band`, `rvol_baseline_basis`, `turnover_floor_basis` | each admitted `S1` bar of the regular session, and each `M15` boundary of the session |
 //! | `BENCHMARK.MA50_MA200` | see `derive_acc.rs` (the ACCUMULATE market-direction gate over the market benchmark's `D1` bars) | each new benchmark bar, for every instrument of its market; a benchmark's own views derive none of the rows above |
 //! | `HIDDEN_GEM.GRADE` | see `derive_acc.rs` (the §3-2 grade: ①–③ over the admissible `acc_inputs.v1` snapshot, `acc_inputs.rs`; ④ over the instrument's `D1` bars) | each new admissible snapshot or market-local date, for every instrument of its market; each new latest `D1` bar of the instrument |
 //! | `THESIS.INVALIDATION` | see `derive_acc.rs` (§7-2 ①: a 90-day block disclosure or ①/③ not met) | with the grade |
@@ -96,28 +96,34 @@
 //! one that printed nothing, and so emitted no bar (no zero-fill) — does not go
 //! stale while the session is open.
 //!
-//! * `tick_rvol` = `rvol_pace(session_volume, avg_volume_20, fraction)` at
-//!   scale 4, the fraction measured at the fact's own instant; `rvol_band` =
-//!   the cold-start band (C7), absent while the RVOL is not positive.
+//! * `tick_rvol` = `rvol_pace(session_volume, baseline, fraction)` at scale
+//!   4 — the legacy linear pace over the 390-minute session — the fraction
+//!   measured at the fact's own instant; `rvol_band` = the cold-start band
+//!   (C7), absent while the RVOL is not positive.
 //! * The **pairing rule** (C12 amendment): the accumulator's session and the
 //!   fraction's must be the same. When they are not — a new session opened
 //!   and the instrument has printed nothing in it yet — the old session's
 //!   totals are refused, and the fact describes the new session with no
 //!   admitted volume. `session_start_ns` names the session a fact describes.
-//! * The baseline is the mean volume of the 20 completed daily bars before
-//!   the session (today's own excluded).
+//! * The session's **inputs** ([`SessionInputs`], set by the runner at the
+//!   session's first measurement from `regular_sessions.rs`, as knowable at
+//!   the regular open, and kept for the session): the denominators are on
+//!   the accumulation's own basis — the same source, the regular session,
+//!   the auctions excluded (2026-10-05 volume-basis decision; until then the
+//!   baseline was the `D1` bars' full-day volume and the floor each market's
+//!   full-day universe floor):
+//!
+//!   | input | ready | `…_basis` code | not ready |
+//!   |---|---|---|---|
+//!   | `baseline` | the mean regular-session volume of the instrument's newest 20 known past sessions (within 60) | `rvol_baseline_basis` = `regular_session` | no `tick_rvol`, `rvol_baseline_basis` = `regular_basis_not_ready` |
+//!   | X-1 `turnover_floor` | KR: the §2 recalibration over the cohort's regular-session turnover (month anchor); US: 10,000,000 USD × the symbol's median regular share (`stock_strategy::x1_floor`) — at the market money scale (KR whole won, US cents), rounded up | `turnover_floor_basis` = the `X1Basis` code | no `turnover_floor`, `turnover_floor_basis` = `regular_basis_not_ready` |
+//!
+//!   An absent value is `MISSING` to a guard that reads it (`scan.rs`): the
+//!   trigger is undecidable, never false. A session the runner set no inputs
+//!   for publishes both not ready.
 //! * `session_turnover` is the exact sum of the bars' traded value at the
 //!   market money scale (floored, so a floor comparison never passes on a
-//!   rounded-up sum), absent once an admitted bar reported none;
-//!   `turnover_floor` is the market's universe floor for the session
-//!   ([`SessionTerms`]): each market reuses its own universe's daily
-//!   liquidity floor as the intraday cumulative floor, the way the legacy X-1
-//!   gate does (`stockbot/entry/watch/entry_confirm.py:112-120`).
-//!
-//!   | market | floor | money scale | `turnover_floor_basis` |
-//!   |---|---|---|---|
-//!   | KR | the session's recalibrated floor ([`Derivation::set_session_floor`], `liquidity_floor.rs` — `STRATEGY.md` §2: the 20-session traded-value quantile 0.6513, clamped to [10억, 50억]), else 5,000,000,000 KRW ([`KR_TURNOVER_FLOOR_KRW`]) | 0 (whole won) | the recalibration's basis (`quantile_recalibrated` · `quantile_clamped_low` · `quantile_clamped_high` · `fixed_fallback`); `fixed_fallback` also when no floor was set for the session (legacy `FLOOR_BASIS_FIXED_FALLBACK`) |
-//!   | US | 10,000,000 USD ([`US_TURNOVER_FLOOR_USD`]) | 2 (cents) | `fixed_mode` — the US floor is fixed by rule, it has no recalibration (legacy `FLOOR_BASIS_FIXED_MODE`) |
+//!   rounded-up sum), absent once an admitted bar reported none.
 //! * Quality: the worst of the session's admitted bars. Its totals are
 //!   `DEGRADED` when they miss bars: the session opened before the tape this
 //!   derivation reads began ([`Derivation::new`]'s `tape_from_ns`), or a bar
@@ -126,8 +132,6 @@
 //!   bars hold it: without it the totals claim a session they miss bars of
 //!   (2026-09-29: every KR instrument's first two minutes, the 09:00 minute
 //!   among them).
-//!   The RVOL fact also carries the worst quality of its 20-day baseline;
-//!   healthy prints cannot repair a degraded denominator.
 //! * Sessions are the boot calendar's, in the market's own zone (KR
 //!   `Asia/Seoul`, US `America/New_York` with its daylight saving): nothing
 //!   here states an offset.
@@ -179,7 +183,7 @@ use stock_provider::orchestrator::registry::ProviderId;
 use stock_strategy::accumulate::tranche::AccPlan;
 use stock_strategy::lifecycle::QUEUE_TTL_TRADING_DAYS;
 use stock_strategy::registry::capability::CapabilityId;
-use stock_strategy::universe::{CLAMP_LOW_KRW, FIXED_FLOOR_KRW, FloorBasis};
+use stock_strategy::x1_floor::{X1_NOT_READY, X1Basis, X1Floor};
 use stock_stream::facts::NormalizedFact;
 
 use super::acc_inputs::{AccInputBook, AccSnapshot};
@@ -255,27 +259,26 @@ pub const SESSION_VOLUME: &str = "session_volume";
 /// `SESSION.ACTIVITY` value: the regular open of the session the fact
 /// describes (scale 0) — the consumer's session check (C12 amendment).
 pub const SESSION_START_NS: &str = "session_start_ns";
+/// `SESSION.ACTIVITY` code: where the RVOL baseline comes from.
+pub const RVOL_BASELINE_BASIS: &str = "rvol_baseline_basis";
+/// `rvol_baseline_basis` of a baseline read: the same-source regular
+/// sessions (`regular_sessions.rs`).
+pub const REGULAR_SESSION_BASELINE: &str = "regular_session";
+/// `rvol_baseline_basis` and `turnover_floor_basis` of a denominator no
+/// reading could give (`stock_strategy::x1_floor::X1_NOT_READY`).
+pub const REGULAR_BASIS_NOT_READY: &str = X1_NOT_READY;
 
-/// The KR fixed turnover floor: 5,000,000,000 KRW, the legacy fixed floor
-/// (`stockbot/entry/watch/entry_confirm.py:112-120`,
-/// `stockbot/markets/kr/sources/krx_universe.py` `KR_MIN_TURNOVER_KRW`) —
-/// what a KR session without a recalibrated floor publishes
-/// ([`Derivation::set_session_floor`]).
+/// The legacy KR fixed turnover floor, 5,000,000,000 KRW
+/// (`stockbot/entry/watch/entry_confirm.py:112-120`, `krx_universe.py`
+/// `KR_MIN_TURNOVER_KRW`). Not published since 2026-10-05 — the X-1 floor is
+/// on the accumulation's basis (module doc, "Session activity") — and kept
+/// for the readers that still name it.
 pub const KR_TURNOVER_FLOOR_KRW: i64 = 5_000_000_000;
-/// `turnover_floor_basis` of the KR fixed floor — the legacy
-/// `FLOOR_BASIS_FIXED_FALLBACK` (`krx_universe.py:345`), verbatim.
-pub const FIXED_FALLBACK: &str = "fixed_fallback";
-/// The US turnover floor v1: 10,000,000 USD, the legacy US scanner's
-/// liquidity floor — `US_SCAN_MIN_ADV_USD`'s default, the 20-day average
-/// dollar volume cut (`stockbot/strategies/us_scan.py:152`,
-/// `stockbot/app/us_scan_runner.py:15,112`, `STRATEGY.md` §2 US 유동성 하한),
-/// applied to the session's cumulative turnover as KR applies its universe
-/// floor (`STRATEGY.md` §5-1 확인 게이트).
+/// The legacy US turnover floor, 10,000,000 USD of the consolidated day
+/// (`US_SCAN_MIN_ADV_USD`, `stockbot/strategies/us_scan.py:152`) — now the
+/// threshold the US X-1 floor scales (`stock_strategy::x1_floor`); kept for
+/// the readers that still name it.
 pub const US_TURNOVER_FLOOR_USD: i64 = 10_000_000;
-/// `turnover_floor_basis` of the US v1 floor — the legacy
-/// `FLOOR_BASIS_FIXED_MODE` (`krx_universe.py:344`), verbatim: the US floor is
-/// fixed by rule and never recalibrated, so it is no fallback.
-pub const FIXED_MODE: &str = "fixed_mode";
 
 /// Daily bars the breakout needs before it publishes: the shorter of the two
 /// detectors' own histories (`RECTANGLE_MIN_BARS`, `MOMENTUM_52W_MIN_BARS`).
@@ -299,42 +302,119 @@ const PRINTS: &str = "OHLCV.S1";
 const MINUTES: &str = "OHLCV.M1";
 const HOURS: &str = "OHLCV.H1";
 
-/// The terms a market's session activity is published under (module doc,
-/// "Session activity").
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct SessionTerms {
-    /// The turnover floor, in whole units of the money scale below.
-    floor_raw: i64,
-    /// The money scale session turnover and the floor are published at: KRW
-    /// is whole won (KRX `ACC_TRDVAL`, the floor, `python/stockbot_io/README.md`),
-    /// USD is cents.
-    money_scale: u8,
-    /// `turnover_floor_basis`.
-    basis: &'static str,
-}
-
-/// Calendar days of KR session floors a derivation keeps before the latest
-/// one it was given ([`Derivation::set_session_floor`]): the session being
-/// accumulated and its predecessors over a long weekend.
-pub const FLOOR_SESSIONS_KEPT_DAYS: u64 = 10;
-
-/// The fixed terms of `market`: the US rule, and the KR fallback a session
-/// without a recalibrated floor is published under.
-const fn session_terms(market: MarketId) -> SessionTerms {
+/// The money scale a market's session turnover and X-1 floor are published
+/// at: KRW is whole won (KRX `ACC_TRDVAL`, `python/stockbot_io/README.md`),
+/// USD is cents.
+pub const fn money_scale(market: MarketId) -> u8 {
     match market {
-        MarketId::Kr => SessionTerms {
-            floor_raw: KR_TURNOVER_FLOOR_KRW,
-            money_scale: 0,
-            basis: FIXED_FALLBACK,
-        },
-        MarketId::Us => SessionTerms {
-            // 10,000,000 USD in cents.
-            floor_raw: US_TURNOVER_FLOOR_USD * 100,
-            money_scale: 2,
-            basis: FIXED_MODE,
-        },
+        MarketId::Kr => 0,
+        MarketId::Us => 2,
     }
 }
+
+/// The RVOL denominator of one instrument's session (module doc, "Session
+/// activity").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BaselineTerms {
+    /// The mean regular-session volume of the past sessions read
+    /// (`regular_sessions.rs`), as a statistic ([`fixed_from_stat`]).
+    Ready(Fixed),
+    /// No reading could give it: the fact carries no `tick_rvol`.
+    NotReady,
+}
+
+/// The X-1 floor of one instrument's session (module doc, "Session
+/// activity").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FloorTerms {
+    /// The floor at the market's [`money_scale`], rounded up — a session total
+    /// at or above it is at or above the floor — and its basis code
+    /// (`stock_strategy::x1_floor::X1Basis::code`).
+    Ready {
+        /// Whole units of the money scale.
+        floor_raw: i64,
+        /// `turnover_floor_basis`.
+        basis: &'static str,
+    },
+    /// No reading could give it: the fact carries no `turnover_floor`.
+    NotReady,
+}
+
+/// What one instrument's session is measured against (module doc, "Session
+/// activity"), set by the runner from the past sessions' regular totals
+/// ([`Derivation::set_session_inputs`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SessionInputs {
+    pub baseline: BaselineTerms,
+    pub floor: FloorTerms,
+}
+
+impl SessionInputs {
+    /// Neither denominator known: what a session without inputs publishes.
+    pub const NOT_READY: SessionInputs = SessionInputs {
+        baseline: BaselineTerms::NotReady,
+        floor: FloorTerms::NotReady,
+    };
+
+    /// The inputs of a `market` session from the readings of
+    /// `regular_sessions.rs`: the baseline's mean as a statistic, the floor
+    /// rounded up onto the market's money scale. A reading that cannot be
+    /// stated (a non-positive or non-finite number) is refused.
+    pub fn from_readings(
+        market: MarketId,
+        baseline: &super::regular_sessions::RvolBaseline,
+        floor: &X1Floor,
+    ) -> Result<SessionInputs> {
+        let baseline = match baseline {
+            super::regular_sessions::RvolBaseline::Ready { mean_volume, .. } => {
+                if !(mean_volume.is_finite() && *mean_volume > 0.0) {
+                    return Err(contract(format!(
+                        "an RVOL baseline of {mean_volume} is not a volume"
+                    )));
+                }
+                BaselineTerms::Ready(fixed_from_stat(*mean_volume)?)
+            }
+            super::regular_sessions::RvolBaseline::NotReady { .. } => BaselineTerms::NotReady,
+        };
+        let floor = match floor {
+            X1Floor::Ready(reading) => {
+                let unit = 10_f64.powi(i32::from(money_scale(market)));
+                let raw = (reading.value * unit).ceil();
+                if !(1.0..9.0e18).contains(&raw) {
+                    return Err(contract(format!(
+                        "an X-1 floor of {} is not a money amount",
+                        reading.value
+                    )));
+                }
+                #[allow(clippy::cast_possible_truncation)]
+                FloorTerms::Ready {
+                    floor_raw: raw as i64,
+                    basis: reading.basis.code(),
+                }
+            }
+            X1Floor::NotReady(_) => FloorTerms::NotReady,
+        };
+        Ok(SessionInputs { baseline, floor })
+    }
+}
+
+/// Every ready X-1 floor's basis code, as the derivation's own `&'static`.
+pub(crate) fn x1_basis(code: &str) -> Option<&'static str> {
+    [
+        X1Basis::RegularQuantileRecalibrated,
+        X1Basis::RegularQuantileClampedLow,
+        X1Basis::RegularQuantileClampedHigh,
+        X1Basis::RegularShareOfThreshold,
+    ]
+    .into_iter()
+    .map(X1Basis::code)
+    .find(|known| *known == code)
+}
+
+/// Calendar days of session inputs a derivation keeps before the latest
+/// session it was given one for ([`Derivation::set_session_inputs`]): the
+/// session being accumulated and its predecessors over a long weekend.
+pub const INPUT_SESSIONS_KEPT_DAYS: u64 = 10;
 
 // ── state ────────────────────────────────────────────────────────────────────
 
@@ -361,9 +441,9 @@ pub struct Derivation {
     axis: TradingDayAxis,
     /// The weekly tranche schedule (`derive_acc.rs`).
     schedule: TrancheSchedule,
-    /// KR sessions' recalibrated turnover floors, by session date
-    /// ([`Derivation::set_session_floor`]).
-    floors: BTreeMap<chrono::NaiveDate, SessionTerms>,
+    /// What each instrument's session is measured against, by instrument and
+    /// session date ([`Derivation::set_session_inputs`]).
+    inputs: BTreeMap<(String, chrono::NaiveDate), SessionInputs>,
 }
 
 impl core::fmt::Debug for Derivation {
@@ -519,9 +599,10 @@ impl Derivation {
     /// derive, and a store that can never hold what a declared capability
     /// reads — a `D1` lane shorter than the breakout's live window
     /// (`MOMENTUM_52W_MIN_BARS + QUEUE_TTL_TRADING_DAYS`), than the longest
-    /// moving-average level (`MA_LEVEL_PERIODS`) for the zones, than the
-    /// baseline (`20 + 1`: today's bar sits beside it) for the session
-    /// activity, or than a feature's own window; no `W1` lane of at least
+    /// moving-average level (`MA_LEVEL_PERIODS`) for the zones, or than a
+    /// feature's own window (the session activity reads no `D1` bar: its
+    /// inputs are the runner's, [`Derivation::set_session_inputs`]); no `W1`
+    /// lane of at least
     /// `WEEKLY_MIN_WEEKS` for the zones. A store short of history is not a
     /// fault — its facts wait for the warmup — but one that can never hold it
     /// would leave a capability missing forever.
@@ -557,9 +638,6 @@ impl Derivation {
         }
         if declares(AVG_VOLUME_20) {
             daily_need = daily_need.max(VOLUME_WINDOW);
-        }
-        if declares(SESSION_ACTIVITY) {
-            daily_need = daily_need.max(VOLUME_WINDOW + 1);
         }
         if declares(BREAKOUT) {
             daily_need = daily_need.max(MOMENTUM_52W_MIN_BARS + QUEUE_TTL_TRADING_DAYS as usize);
@@ -613,78 +691,109 @@ impl Derivation {
             grade: HiddenGemGrade::default(),
             axis: TradingDayAxis::default(),
             schedule: TrancheSchedule::default(),
-            floors: BTreeMap::new(),
+            inputs: BTreeMap::new(),
         })
     }
 
-    /// Sets the KR turnover floor `SESSION.ACTIVITY` publishes for `session`
-    /// (module doc, "Session activity"; `liquidity_floor.rs`): `floor_krw`
-    /// rounded up to the whole won — a session total at or above the
-    /// published floor is at or above the recalibrated one — under `basis`.
-    /// One value per session: the same one again is nothing, another is
-    /// refused. Sessions more than [`FLOOR_SESSIONS_KEPT_DAYS`] calendar days
-    /// before `session` are forgotten. The US floor is fixed by rule and is
-    /// refused here.
-    pub fn set_session_floor(
+    /// Sets what `instrument`'s `session` of `market` is measured against
+    /// (module doc, "Session activity"; the runner's, from
+    /// `regular_sessions.rs`). One value per instrument and session: the same
+    /// one again is nothing, another is refused — a session is measured
+    /// against one baseline and one floor. Refused also: a market without a
+    /// derived `SESSION.ACTIVITY` route, a non-positive baseline or floor, a
+    /// floor basis that is not an X-1 one. Inputs of sessions more than
+    /// [`INPUT_SESSIONS_KEPT_DAYS`] calendar days before `session` are
+    /// forgotten.
+    pub fn set_session_inputs(
         &mut self,
+        instrument: &str,
         market: MarketId,
         session: chrono::NaiveDate,
-        floor_krw: f64,
-        basis: FloorBasis,
+        inputs: SessionInputs,
     ) -> Result<()> {
-        if market != MarketId::Kr {
+        if self.route(market, SESSION_ACTIVITY).is_none() {
             return Err(contract(format!(
-                "the {market} turnover floor is fixed by rule; only KR's is recalibrated"
+                "{market} derives no {SESSION_ACTIVITY}: no session inputs for {instrument}"
             )));
         }
-        let rounded = floor_krw.ceil();
-        if !(rounded.is_finite() && (CLAMP_LOW_KRW..=FIXED_FLOOR_KRW).contains(&rounded)) {
+        if let Some(state) = self.instruments.get(instrument)
+            && state.market != market
+        {
             return Err(contract(format!(
-                "a KR turnover floor of {floor_krw} is outside the clamp [{CLAMP_LOW_KRW}, {FIXED_FLOOR_KRW}]"
+                "{instrument} is a {} instrument, not {market}",
+                state.market
             )));
         }
-        #[allow(clippy::cast_possible_truncation)]
-        let terms = SessionTerms {
-            floor_raw: rounded as i64,
-            money_scale: 0,
-            basis: basis.code(),
+        let baseline_ok = match inputs.baseline {
+            BaselineTerms::Ready(mean) => mean.raw() > 0,
+            BaselineTerms::NotReady => true,
         };
-        match self.floors.get(&session) {
-            Some(held) if *held == terms => return Ok(()),
+        let floor_ok = match inputs.floor {
+            FloorTerms::Ready { floor_raw, basis } => floor_raw > 0 && x1_basis(basis).is_some(),
+            FloorTerms::NotReady => true,
+        };
+        if !(baseline_ok && floor_ok) {
+            return Err(contract(format!(
+                "{instrument} {session}: inputs {inputs:?} are not a baseline and an X-1 floor"
+            )));
+        }
+        let key = (instrument.to_owned(), session);
+        match self.inputs.get(&key) {
+            Some(held) if *held == inputs => return Ok(()),
             Some(held) => {
                 return Err(contract(format!(
-                    "{session} already publishes the floor {} ({}), not {} ({})",
-                    held.floor_raw, held.basis, terms.floor_raw, terms.basis
+                    "{instrument} {session} is already measured against {held:?}, not {inputs:?}"
                 )));
             }
             None => {}
         }
-        if let Some(oldest) = session.checked_sub_days(chrono::Days::new(FLOOR_SESSIONS_KEPT_DAYS))
+        if let Some(oldest) = session.checked_sub_days(chrono::Days::new(INPUT_SESSIONS_KEPT_DAYS))
         {
-            self.floors.retain(|held, _| *held >= oldest);
+            self.inputs.retain(|(_, held), _| *held >= oldest);
         }
-        self.floors.insert(session, terms);
+        self.inputs.insert(key, inputs);
         Ok(())
     }
 
-    /// Whether `market`'s `session` has its recalibrated floor
-    /// ([`Derivation::set_session_floor`]).
-    pub fn has_session_floor(&self, market: MarketId, session: chrono::NaiveDate) -> bool {
-        market == MarketId::Kr && self.floors.contains_key(&session)
+    /// The market's session tape: `S1`, or `M1` where the lanes take the
+    /// minute tape.
+    fn tape_of(&self, market: MarketId) -> Timeframe {
+        self.tapes
+            .get(market.code())
+            .copied()
+            .unwrap_or(Timeframe::S1)
     }
 
-    /// The terms `market`'s `session` publishes under (module doc, "Session
-    /// activity"): KR's recalibrated floor when one is set, else the fixed
-    /// terms.
-    fn terms(&self, market: MarketId, session: chrono::NaiveDate) -> SessionTerms {
-        match market {
-            MarketId::Kr => self
-                .floors
-                .get(&session)
-                .copied()
-                .unwrap_or_else(|| session_terms(market)),
-            MarketId::Us => session_terms(market),
-        }
+    /// The tape fact `view` carries for the session activity — the one
+    /// [`Derivation::on_view`] sums: the tape fact the view was drained for,
+    /// served or not (`truth.rs` `TruthView::tape`; the session totals take
+    /// every bar the lanes take), else the served sample of the market's tape
+    /// capability on a view drained for anything else. `None` when the market
+    /// derives no session activity or the view carries no such fact.
+    pub fn session_print<'v>(&self, view: &'v TruthView) -> Option<&'v NormalizedFact> {
+        self.route(view.market, SESSION_ACTIVITY)?;
+        let capability = match self.tape_of(view.market) {
+            Timeframe::M1 => MINUTES,
+            _ => PRINTS,
+        };
+        view.tape
+            .as_ref()
+            .or_else(|| view.facts.get(&CapabilityId(capability.to_string())))
+    }
+
+    /// Whether `instrument`'s `session` has its inputs
+    /// ([`Derivation::set_session_inputs`]).
+    pub fn has_session_inputs(&self, instrument: &str, session: chrono::NaiveDate) -> bool {
+        self.inputs.contains_key(&(instrument.to_owned(), session))
+    }
+
+    /// What `instrument`'s `session` is measured against; [`SessionInputs::NOT_READY`]
+    /// when the runner set none.
+    fn inputs_of(&self, instrument: &str, session: chrono::NaiveDate) -> SessionInputs {
+        self.inputs
+            .get(&(instrument.to_owned(), session))
+            .copied()
+            .unwrap_or(SessionInputs::NOT_READY)
     }
 
     /// Names the directory the `acc_inputs.v1` snapshots are read from
@@ -879,7 +988,7 @@ impl Derivation {
         // A benchmark is context, not universe (`derive_acc.rs`): its own
         // views derive none of this module's facts.
         if derived && !self.benchmark.is_benchmark(&view.instrument) {
-            self.prints(&mut state, view, bars, &mut out)?;
+            self.prints(&mut state, view, &mut out)?;
             self.daily(&mut state, view, bars, &mut out)?;
             self.hour(&mut state, view, &mut out)?;
         }
@@ -919,7 +1028,7 @@ impl Derivation {
             consumer,
         )?;
         out.extend(axis);
-        let (remeasured, passed) = self.remeasure(view, &mut state, bars, &mut out)?;
+        let (remeasured, passed) = self.remeasure(view, &mut state, &mut out)?;
         for (instrument, fact) in remeasured {
             if let Some(held) = self.instruments.get_mut(&instrument) {
                 held.published.insert(SESSION_ACTIVITY, fact);
@@ -941,31 +1050,12 @@ impl Derivation {
         &self,
         state: &mut Instrument,
         view: &TruthView,
-        bars: &BarStore,
         out: &mut Vec<NormalizedFact>,
     ) -> Result<()> {
-        if self.route(view.market, SESSION_ACTIVITY).is_none() {
-            return Ok(());
-        }
-        let tape = self
-            .tapes
-            .get(view.market.code())
-            .copied()
-            .unwrap_or(Timeframe::S1);
-        let capability = match tape {
-            Timeframe::M1 => MINUTES,
-            _ => PRINTS,
-        };
-        // The tape fact the view was drained for, served or not (`truth.rs`
-        // `TruthView::tape`): the session totals take every bar the lanes
-        // take. A view drained for anything else carries the served sample.
-        let Some(print) = view
-            .tape
-            .as_ref()
-            .or_else(|| view.facts.get(&CapabilityId(capability.to_string())))
-        else {
+        let Some(print) = self.session_print(view) else {
             return Ok(());
         };
+        let tape = self.tape_of(view.market);
         if !matches!(print.quality, Quality::Healthy | Quality::Degraded) {
             return Ok(());
         }
@@ -1007,7 +1097,6 @@ impl Derivation {
                 &track,
                 print.occurred_at_ns,
                 view.decision_at_ns,
-                bars,
             )?
         {
             publish(state, SESSION_ACTIVITY, fact, out)?;
@@ -1017,8 +1106,8 @@ impl Derivation {
     }
 
     /// The session activity of `track` measured at `at_ns` (module doc),
-    /// ingested at `now`; `None` before the baseline is warm or outside every
-    /// session.
+    /// ingested at `now`, against the session's inputs
+    /// ([`Derivation::set_session_inputs`]); `None` outside every session.
     fn activity(
         &self,
         instrument: &str,
@@ -1026,19 +1115,14 @@ impl Derivation {
         track: &SessionTrack,
         at_ns: i64,
         now: i64,
-        bars: &BarStore,
     ) -> Result<Option<NormalizedFact>> {
         let calendar = self.calendar(market)?;
         let Some(fraction) = session_elapsed_fraction(calendar, market, at_ns) else {
             return Ok(None);
         };
         let session_start = fraction.session_start_ns();
-        let terms = self.terms(market, local_date(market, session_start));
-        let Some((baseline, baseline_available, baseline_quality)) =
-            volume_baseline(bars, instrument, session_start, now)?
-        else {
-            return Ok(None);
-        };
+        let inputs = self.inputs_of(instrument, local_date(market, session_start));
+        let scale = money_scale(market);
         let totals = track.totals(calendar)?;
         let paired = totals.accumulator.session_start_ns() == Some(session_start);
         let (volume, turnover, mut quality, available) = if paired {
@@ -1047,30 +1131,37 @@ impl Derivation {
                 .session_volume()
                 .ok_or_else(|| contract("a held session has no volume"))?;
             let turnover = match totals.accumulator.session_turnover() {
-                Some(turnover) => Some(at_money_scale(turnover, terms.money_scale)?),
+                Some(turnover) => Some(at_money_scale(turnover, scale)?),
                 None => None,
             };
             (volume, turnover, totals.worst, totals.available)
         } else {
             // The pairing rule: the held totals are another session's.
-            (
-                fixed(0, 0)?,
-                Some(fixed(0, terms.money_scale)?),
-                Quality::Healthy,
-                None,
-            )
+            (fixed(0, 0)?, Some(fixed(0, scale)?), Quality::Healthy, None)
         };
-        quality = worse_of(quality, baseline_quality);
         // Totals that miss bars: printed before the tape began, or unreadable.
         if session_start < self.tape_from_ns || track.hole == Some(session_start) {
             quality = worse_of(quality, Quality::Degraded);
         }
-        let rvol = rvol_pace(Some(volume), Some(baseline), Some(fraction))?;
         let mut datum = Datum::default()
             .value(SESSION_VOLUME, volume)
-            .value(TURNOVER_FLOOR, fixed(terms.floor_raw, terms.money_scale)?)
-            .value(SESSION_START_NS, fixed(session_start, 0)?)
-            .code(TURNOVER_FLOOR_BASIS, terms.basis);
+            .value(SESSION_START_NS, fixed(session_start, 0)?);
+        datum = match inputs.floor {
+            FloorTerms::Ready { floor_raw, basis } => datum
+                .value(TURNOVER_FLOOR, fixed(floor_raw, scale)?)
+                .code(TURNOVER_FLOOR_BASIS, basis),
+            FloorTerms::NotReady => datum.code(TURNOVER_FLOOR_BASIS, REGULAR_BASIS_NOT_READY),
+        };
+        let rvol = match inputs.baseline {
+            BaselineTerms::Ready(baseline) => {
+                datum = datum.code(RVOL_BASELINE_BASIS, REGULAR_SESSION_BASELINE);
+                rvol_pace(Some(volume), Some(baseline), Some(fraction))?
+            }
+            BaselineTerms::NotReady => {
+                datum = datum.code(RVOL_BASELINE_BASIS, REGULAR_BASIS_NOT_READY);
+                None
+            }
+        };
         if let Some(turnover) = turnover {
             datum = datum.value(SESSION_TURNOVER, turnover);
         }
@@ -1080,11 +1171,7 @@ impl Derivation {
                 datum = datum.code(RVOL_BAND, band.code());
             }
         }
-        let available = [Some(at_ns), available, baseline_available]
-            .into_iter()
-            .flatten()
-            .max()
-            .unwrap_or(at_ns);
+        let available = available.map_or(at_ns, |seen| seen.max(at_ns));
         Ok(self.fact(
             SESSION_ACTIVITY,
             instrument,
@@ -1361,7 +1448,6 @@ impl Derivation {
         &self,
         view: &TruthView,
         state: &mut Instrument,
-        bars: &BarStore,
         out: &mut Vec<NormalizedFact>,
     ) -> Result<Remeasured> {
         let now = view.decision_at_ns;
@@ -1409,7 +1495,7 @@ impl Derivation {
                 {
                     continue;
                 }
-                let Some(fact) = self.activity(id, market, track, boundary, now, bars)? else {
+                let Some(fact) = self.activity(id, market, track, boundary, now)? else {
                     continue;
                 };
                 let Some(fact) = stamp(&instrument.published, SESSION_ACTIVITY, fact)? else {
@@ -1501,37 +1587,6 @@ pub(crate) fn held_bars<'s>(
             .bars(instrument, timeframe, held)
             .map_err(|refused| contract(format!("{instrument} {timeframe}: {refused}"))),
     }
-}
-
-/// The mean volume of the [`VOLUME_WINDOW`] completed daily bars before the
-/// session opening at `session_start_ns`, with the latest availability among
-/// them the store shows; `None` while fewer are held, or when any of
-/// them was ingested after `now` (a store warmed past the view).
-fn volume_baseline(
-    bars: &BarStore,
-    instrument: &str,
-    session_start_ns: i64,
-    now: i64,
-) -> Result<Option<(Fixed, Option<i64>, Quality)>> {
-    let lane = held_bars(bars, instrument, Timeframe::D1)?;
-    let before = lane.partition_point(|bar| bar.ts_ns() < session_start_ns);
-    if before < VOLUME_WINDOW {
-        return Ok(None);
-    }
-    let inputs = bars
-        .input_window(instrument, Timeframe::D1, before - VOLUME_WINDOW..before)
-        .expect("the baseline holds twenty previous daily bars");
-    if inputs.ingested_at_ns > now {
-        return Ok(None);
-    }
-    let Some(mean) = avg_volume(&lane[before - VOLUME_WINDOW..before], VOLUME_WINDOW)? else {
-        return Ok(None);
-    };
-    Ok(Some((
-        fixed_from_stat(mean)?,
-        Some(inputs.available_at_ns),
-        inputs.quality,
-    )))
 }
 
 /// The breakout `STRUCTURE.BREAKOUT` publishes at a lane's latest completed

@@ -77,6 +77,9 @@ pub struct GateInputs<'a> {
 #[derive(Debug, Default)]
 pub struct UniverseGate {
     floors: BTreeMap<NaiveDate, (u64, KrFloorReading)>,
+    /// The readings computed since the last [`UniverseGate::take_computed`]:
+    /// the §2 floor's evidence (`TickReport::liquidity_floors`).
+    computed: Vec<KrFloorReading>,
 }
 
 /// The latest session of `calendar` completed at `at_ns`: the instant's own
@@ -140,6 +143,7 @@ impl UniverseGate {
                 session,
                 at_ns,
             );
+            self.computed.push(reading.clone());
             self.floors.insert(anchor, (stamp, reading));
             // A month's floor is read through that month; older anchors go.
             if let Some(oldest) = anchor.checked_sub_months(chrono::Months::new(2)) {
@@ -147,6 +151,11 @@ impl UniverseGate {
             }
         }
         &self.floors[&anchor].1
+    }
+
+    /// The floor readings computed since the last call, oldest first.
+    pub fn take_computed(&mut self) -> Vec<KrFloorReading> {
+        std::mem::take(&mut self.computed)
     }
 
     /// Whether a KR discovery of `instrument` on session `session` belongs to

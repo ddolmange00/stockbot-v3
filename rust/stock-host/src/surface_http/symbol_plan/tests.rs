@@ -563,11 +563,18 @@ fn us_live_breakout() {
     assert_eq!(data["status"], "PLAN", "{data:#}");
     let first = data["summary"][0]["text"].as_str().unwrap();
     assert!(first.contains('$') && !first.contains('원'), "{first}");
+    // The floor is the runner's per symbol and session: named, its number a
+    // gap — never the legacy fixed 1000만 달러.
+    let wait = data["wait"]["text"].as_str().unwrap();
+    assert!(wait.contains("러너가 그 종목·세션에 정한 하한"), "{wait}");
+    assert!(!wait.contains("1000만 달러"), "{wait}");
     assert!(
-        data["wait"]["text"]
-            .as_str()
+        data["gaps"]
+            .as_array()
             .unwrap()
-            .contains("1000만 달러")
+            .iter()
+            .any(|gap| gap["field"] == "turnover_floor"),
+        "{data:#}"
     );
     assert_sentences(&data);
     assert_chart_is_the_plan(&data);

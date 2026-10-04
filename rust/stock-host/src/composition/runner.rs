@@ -312,6 +312,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::{Datelike, Days, Months, NaiveDate};
 use serde::{Deserialize, Serialize};
+use stock_data::bar::scale_factor;
 use stock_data::calendar::{MarketCalendar, SessionState, local_datetime, market_tz};
 use stock_data::macro_window::MacroWindow;
 use stock_data::resample::{SessionPolicy, session_interval};
@@ -353,10 +354,11 @@ use stock_strategy::lifecycle::{
 use stock_strategy::registry::capability::{self, CapabilityId, CapabilityRegistry};
 use stock_strategy::registry::store::ActiveSet;
 use stock_strategy::swing_ladder::{ApproachSide, StarterFacts, decide_starter};
+use stock_strategy::x1_floor::X1Floor;
 use stock_stream::facts::NormalizedFact;
 use stock_stream::pipeline::BARS_DATASET;
 
-use super::derive::Derivation;
+use super::derive::{Derivation, SessionInputs};
 use super::derive_basis::PriceBasisBook;
 use super::derive_grade::GradeBook;
 use super::derive_reference::ReferenceBook;
@@ -381,6 +383,7 @@ use super::plan::{
     UNCLASSIFIED_SECTOR, account_suffix, chase_archetype, entry_intent_id, plan, plan_starters,
     plans_starter, starter_draft,
 };
+use super::regular_sessions::{KrX1Reading, RegularReadReport, RegularSessionBook, RvolBaseline};
 use super::runner_inputs::{DesignationReading, LakeInputs};
 use super::scan::{
     EntryIntentDraft, FamilyFact, ScanOutput, ScanRuntime, ScanSnapshot, fact_event_id,
@@ -1213,13 +1216,40 @@ pub struct TickReport {
     /// tradable list. Never committed: the no-trade ledger is the
     /// candidate's, and the candidate is the Shadow account's.
     pub paper_notes: Vec<PaperNote>,
-    /// The KR session floors set since the last report (`liquidity_floor.rs`:
-    /// the `SESSION.ACTIVITY` turnover floor of a session and its lineage) —
-    /// one per session, the fixed fallback's reason included.
+    /// The KR §2 universe floors computed since the last report
+    /// (`universe_gate.rs`, `liquidity_floor.rs`): one per month anchor and
+    /// knowable reference rows, with its lineage — the fixed fallback's
+    /// reason included. The X-1 floor is not this one since 2026-10-05
+    /// ([`TickReport::x1_floors`]).
     pub liquidity_floors: Vec<KrFloorReading>,
     /// The KR discoveries the §2 universe gate left out this tick
     /// (`universe_gate.rs`), each with why.
     pub universe_excluded: Vec<UniverseExclusion>,
+    /// The KR sessions' X-1 floor readings computed since the last report
+    /// (`regular_sessions.rs`): one per session, its basis and what it read,
+    /// or why it is not ready.
+    pub x1_floors: Vec<KrX1Reading>,
+    /// The session inputs set since the last report (`derive.rs` "Session
+    /// activity"): per instrument and session, the RVOL baseline read and a
+    /// US instrument's X-1 floor, or why not.
+    pub session_inputs: Vec<SessionInputsRecord>,
+    /// What the regular-session book read at the probes since the last
+    /// report, per market.
+    pub regular_sessions: Vec<(MarketId, RegularReadReport)>,
+}
+
+/// One instrument-session's inputs as set ([`TickReport::session_inputs`]).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct SessionInputsRecord {
+    pub instrument: String,
+    pub market: MarketId,
+    pub session: NaiveDate,
+    /// The instant they are as knowable at: the session's regular open.
+    pub cutoff_ns: i64,
+    pub baseline: RvolBaseline,
+    /// A US instrument's X-1 floor; a KR session's is its
+    /// [`TickReport::x1_floors`] reading.
+    pub floor: Option<X1Floor>,
 }
 
 /// One thing a paper account's planning left undone ([`TickReport::paper_notes`]).
@@ -1276,6 +1306,9 @@ impl TickReport {
             paper_notes: Vec::new(),
             liquidity_floors: Vec::new(),
             universe_excluded: Vec::new(),
+            x1_floors: Vec::new(),
+            session_inputs: Vec::new(),
+            regular_sessions: Vec::new(),
         }
     }
 
@@ -1748,9 +1781,22 @@ pub struct Runner {
     families: BTreeMap<String, FamilyFact>,
     /// Instrument → market, from the views.
     markets: BTreeMap<String, MarketId>,
-    /// KR session floors set since the last report
+    /// The §2 universe floors computed since the last report
     /// ([`TickReport::liquidity_floors`]).
     floors_set: Vec<KrFloorReading>,
+    /// The past sessions' regular totals (`regular_sessions.rs`).
+    regular: RegularSessionBook,
+    /// The KR X-1 floor reading of each session, by session date.
+    kr_x1: BTreeMap<NaiveDate, KrX1Reading>,
+    /// KR X-1 readings computed since the last report
+    /// ([`TickReport::x1_floors`]).
+    x1_set: Vec<KrX1Reading>,
+    /// Session inputs set since the last report
+    /// ([`TickReport::session_inputs`]).
+    inputs_set: Vec<SessionInputsRecord>,
+    /// What the book read at the probes since the last report
+    /// ([`TickReport::regular_sessions`]).
+    regular_read: Vec<(MarketId, RegularReadReport)>,
     /// Instrument → its latest execution-critical market event.
     market_events: BTreeMap<String, i64>,
     /// The §7-1 ⑤ verdict of each open lot, per admissible snapshot and date
@@ -1857,6 +1903,29 @@ fn designation_of(reading: DesignationReading) -> DesignationGate {
             observed: false,
         },
     }
+}
+
+/// The official traded value of `instrument`'s `D1` bar of `day` in money
+/// units — the consolidated day's (KIS US daily) — knowable at `cutoff_ns`;
+/// `None` without one (never `close × volume`, `regular_sessions.rs`).
+fn official_turnover(
+    bars: &BarStore,
+    market: MarketId,
+    instrument: &str,
+    day: NaiveDate,
+    cutoff_ns: i64,
+) -> Option<f64> {
+    bars.completed(instrument, Timeframe::D1)
+        .filter(|completed| completed.provenance.available_at_ns <= cutoff_ns)
+        .find(|completed| {
+            local_datetime(completed.bar.ts_ns(), market_tz(market)).date_naive() == day
+        })
+        .and_then(|completed| {
+            completed
+                .bar
+                .turnover()
+                .map(|raw| raw as f64 / scale_factor(completed.bar.price_scale()))
+        })
 }
 
 /// The deployment's universe of `market`: every instrument its daily feeds
@@ -2859,6 +2928,18 @@ impl Runner {
                 .collect(),
             None => Vec::new(),
         };
+        // The past sessions' regular totals (`regular_sessions.rs`): read
+        // before the journal replay — a replayed session is measured against
+        // what was knowable at its open; a lake that cannot be read is no day
+        // (every input not ready), reported by the first probe
+        // (`REGULAR_SESSIONS_NOT_READ`).
+        let mut regular = RegularSessionBook::default();
+        if let Some(root) = &config.lake_root {
+            for market in &markets {
+                let _reported_by_the_first_probe =
+                    regular.refresh(root, *market, truth.boot.calendar(*market), now);
+            }
+        }
         let mut runner = Runner {
             accounts,
             release_identity: config.release_identity,
@@ -2890,6 +2971,11 @@ impl Runner {
             families: families_of(&state),
             markets: BTreeMap::new(),
             floors_set: Vec::new(),
+            regular,
+            kr_x1: BTreeMap::new(),
+            x1_set: Vec::new(),
+            inputs_set: Vec::new(),
+            regular_read: Vec::new(),
             market_events: BTreeMap::new(),
             disclosure_exits: disclosure::ExitMemo::default(),
             critical,
@@ -4193,6 +4279,9 @@ impl Runner {
         }
 
         report.liquidity_floors = std::mem::take(&mut self.floors_set);
+        report.x1_floors = std::mem::take(&mut self.x1_set);
+        report.session_inputs = std::mem::take(&mut self.inputs_set);
+        report.regular_sessions = std::mem::take(&mut self.regular_read);
         // ⑨ sessions over: seal and register trials.
         self.seal_runs(host, now, &mut report)?;
         Ok(report)
@@ -4280,6 +4369,26 @@ impl Runner {
         let Some(root) = self.lake_root.clone() else {
             return;
         };
+        // The past sessions' regular totals: a day whose generation moved,
+        // or that entered the window, is read (`RegularSessionBook::refresh`).
+        for market in markets.iter().copied() {
+            match self
+                .regular
+                .refresh(&root, market, self.composition.boot.calendar(market), now)
+            {
+                Ok(read) => {
+                    if !(read.read.is_empty() && read.skipped.is_empty() && read.dropped.is_empty())
+                    {
+                        self.regular_read.push((market, read));
+                    }
+                }
+                Err(error) => report.refuse(
+                    "regular_sessions",
+                    "REGULAR_SESSIONS_NOT_READ",
+                    format!("{market}: {error}"),
+                ),
+            }
+        }
         let names: Vec<String> = self
             .sources
             .iter()
@@ -4383,76 +4492,102 @@ impl Runner {
         Ok(Some(provenance))
     }
 
-    /// `STRATEGY.md` §2 / §5-1 X-1: the KR session's turnover floor
-    /// `SESSION.ACTIVITY` publishes (`liquidity_floor.rs`), set on the
-    /// derivation at the first drain at or after the session's regular open,
-    /// over the bars and reference rows knowable at the open — before any of
-    /// the session's activity is derived. The cross-section is the
-    /// deployment's KR universe — the daily feeds' instruments, whose history
-    /// the bar store holds from boot, and any instrument a view attributed to
-    /// KR — never only the instruments a view has shown yet: the first drain
-    /// after a boot comes before the daily feeds have delivered. The journal replay drains through
-    /// here at its recorded instants and sets the same value. Every reading
-    /// is reported with its lineage ([`TickReport::liquidity_floors`]) — the
-    /// fixed 50억 fallback's usable and skipped sessions included; only a
-    /// session the calendar cannot place or a floor the derivation refuses is
-    /// a refusal.
-    fn ensure_session_floor(&mut self, at_ns: i64, refusals: &mut Vec<String>) {
-        if !self.markets_traded().contains(&MarketId::Kr) {
+    /// Sets what `view`'s instrument's session is measured against
+    /// (`derive.rs` "Session activity", `regular_sessions.rs`) when the print
+    /// the derivation sums of the view (`Derivation::session_print`) lies
+    /// after the regular open of a date whose inputs are not set yet: the RVOL baseline and the X-1 floor, each as knowable at the
+    /// session's regular open — so the journal replay and a restart read the
+    /// same — once per instrument and session. KR's floor is one reading per
+    /// session (the §2 rule over the cohort's regular-session turnover at the
+    /// month anchor); a US instrument's is its own, over the consolidated
+    /// day's official traded value (never `close × volume`). Inputs that
+    /// cannot be stated, or that the derivation refuses, are reported
+    /// (`SESSION_INPUTS_REFUSED`); the session is then published not ready.
+    fn ensure_session_inputs(&mut self, view: &TruthView, refusals: &mut Vec<String>) {
+        let Some(derivation) = self.derivation.as_ref() else {
+            return;
+        };
+        // The print the derivation sums (`Derivation::session_print`).
+        let Some(tape) = derivation.session_print(view) else {
+            return;
+        };
+        let market = view.market;
+        let session = local_datetime(tape.occurred_at_ns, market_tz(market)).date_naive();
+        if derivation.has_session_inputs(&view.instrument, session) {
             return;
         }
-        let calendar = self.composition.boot.calendar(MarketId::Kr);
-        let session = local_datetime(at_ns, market_tz(MarketId::Kr)).date_naive();
-        if self
-            .derivation
-            .as_ref()
-            .is_none_or(|derivation| derivation.has_session_floor(MarketId::Kr, session))
-            || calendar.is_open_day(session) != Some(true)
-        {
-            return;
-        }
+        let calendar = self.composition.boot.calendar(market);
         let Some(cutoff) = liquidity_floor::session_cutoff(calendar, session) else {
             return;
         };
-        if at_ns < cutoff {
+        if tape.occurred_at_ns <= cutoff {
             return;
         }
-        let Some(latest) = liquidity_floor::previous_session(calendar, session) else {
+        let instrument = view.instrument.as_str();
+        let baseline = self
+            .regular
+            .rvol_baseline(market, calendar, instrument, session, cutoff);
+        let (floor, own_floor) = match market {
+            MarketId::Kr => {
+                if !self.kr_x1.contains_key(&session) {
+                    let Some(latest) = liquidity_floor::previous_session(calendar, session) else {
+                        refusals.push(format!(
+                            "session_inputs: SESSION_INPUTS_REFUSED: the calendar cannot place \
+                             the KR session before {session}"
+                        ));
+                        return;
+                    };
+                    let refs = self.grades.references();
+                    let reading = self
+                        .regular
+                        .kr_x1_floor(calendar, latest, cutoff, |id, day| {
+                            liquidity_floor::cap_as_of(refs, id, day, cutoff)
+                        });
+                    self.x1_set.push(reading.clone());
+                    if let Some(oldest) = session.checked_sub_days(Days::new(10)) {
+                        self.kr_x1.retain(|held, _| *held >= oldest);
+                    }
+                    self.kr_x1.insert(session, reading);
+                }
+                (self.kr_x1[&session].floor.clone(), None)
+            }
+            MarketId::Us => {
+                let bars = &self.bars;
+                let floor =
+                    self.regular
+                        .us_x1_floor(calendar, instrument, session, cutoff, |day| {
+                            official_turnover(bars, market, instrument, day, cutoff)
+                        });
+                (floor.clone(), Some(floor))
+            }
+        };
+        let inputs = match SessionInputs::from_readings(market, &baseline, &floor) {
+            Ok(inputs) => inputs,
+            Err(error) => {
+                refusals.push(format!(
+                    "session_inputs: SESSION_INPUTS_REFUSED: {instrument} {session}: {error}"
+                ));
+                return;
+            }
+        };
+        if let Some(derivation) = self.derivation.as_mut()
+            && let Err(error) =
+                derivation.set_session_inputs(&view.instrument, market, session, inputs)
+        {
             refusals.push(format!(
-                "liquidity_floor: LIQUIDITY_FLOOR_UNPLACED: the calendar cannot place the KR \
-                 session before {session}; the fixed floor stands"
+                "session_inputs: SESSION_INPUTS_REFUSED: {} {session}: {error}",
+                view.instrument
             ));
             return;
-        };
-        let universe = universe_of(
-            &self.sources,
-            &self.markets,
-            self.derivation.as_ref(),
-            MarketId::Kr,
-        );
-        let reading = liquidity_floor::kr_floor(
-            &self.bars,
-            self.grades.references(),
-            calendar,
-            &universe,
-            latest,
-            cutoff,
-        );
-        let Some(derivation) = self.derivation.as_mut() else {
-            return;
-        };
-        if let Err(error) = derivation.set_session_floor(
-            MarketId::Kr,
+        }
+        self.inputs_set.push(SessionInputsRecord {
+            instrument: view.instrument.clone(),
+            market,
             session,
-            reading.floor.value_krw,
-            reading.floor.basis,
-        ) {
-            refusals.push(format!(
-                "liquidity_floor: LIQUIDITY_FLOOR_REFUSED: {session}: {error}"
-            ));
-            return;
-        }
-        self.floors_set.push(reading);
+            cutoff_ns: cutoff,
+            baseline,
+            floor: own_floor,
+        });
     }
 
     /// Drains common truth at `at` and walks every view in delivery order:
@@ -4462,7 +4597,6 @@ impl Runner {
     /// publication, are reported in `refusals` and the drain goes on: a
     /// derivation that refuses changes nothing, and replays refuse alike.
     fn drain_truth(&mut self, at: Time, refusals: &mut Vec<String>) -> Result<Drained> {
-        self.ensure_session_floor(at.unix_ns, refusals);
         let mut drained = Drained::default();
         for _ in 0..DERIVE_ROUNDS {
             let views = self.composition.drain(at).map_err(composition)?;
@@ -4472,6 +4606,7 @@ impl Runner {
             let mut derived = Vec::new();
             for view in &views {
                 drained.bar_refusals += self.observe_view(view);
+                self.ensure_session_inputs(view, refusals);
                 if let Some(derivation) = self.derivation.as_mut() {
                     match derivation.on_view(view, &self.bars) {
                         Ok(facts) => derived.extend(facts),
@@ -5332,6 +5467,7 @@ impl Runner {
             }
         }
         fresh.signals = kept;
+        self.floors_set.extend(self.universe_gate.take_computed());
     }
 
     /// Applies the decision inputs to the scan: signals, Families, scenarios,

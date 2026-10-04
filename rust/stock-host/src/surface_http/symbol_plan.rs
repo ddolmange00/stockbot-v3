@@ -109,7 +109,7 @@ use super::runtime::read as runtime_db;
 use super::runtime::{Answer, RuntimeConfig};
 use super::scenario::{self, Evaluation, bp, feature_atr, local_date_text, px};
 use super::server::AppState;
-use crate::composition::derive::{US_TURNOVER_FLOOR_USD, lane_breakout};
+use crate::composition::derive::lane_breakout;
 use crate::composition::derive_acc::walk;
 use crate::composition::discovery::weeks_before;
 use crate::composition::manage::US_CLOSE_JUDGEMENT_LEAD_MINUTES;
@@ -723,24 +723,37 @@ fn atr_on_grid(fact: Fixed, scale: u8) -> Option<i128> {
     Some(i128::from(value.raw()))
 }
 
-/// The X-1 floor as the plan's sentences name it. US: the runner's fixed rule
-/// (`US_TURNOVER_FLOOR_USD`, basis `fixed_mode` — never recalibrated). KR: the
-/// runner sets it per session from the official traded values
-/// (`composition::liquidity_floor`, reported only on its log line —
-/// `TickReport::liquidity_floors`), so no number is written here; the plan
-/// states the gap ([`KR_FLOOR_GAP`]).
+/// The X-1 floor as the plan's sentences name it. The runner sets it per
+/// session on the basis of the session's own accumulation (2026-10-05:
+/// `composition::regular_sessions`, `stock_strategy::x1_floor`) — KR one per
+/// session from the cohort's regular-session turnover, US one per instrument
+/// from its regular share of the consolidated day — reported only on its log
+/// line (`TickReport::x1_floors`, `TickReport::session_inputs`) and in the
+/// session activity it publishes; so no number is written here and the plan
+/// states the gap ([`floor_gap`]).
 fn turnover_floor_text(market: MarketId) -> String {
     match market {
         MarketId::Kr => "러너가 그 세션에 정한 하한".to_string(),
-        MarketId::Us => format!("{}만 달러", US_TURNOVER_FLOOR_USD / 10_000),
+        MarketId::Us => "러너가 그 종목·세션에 정한 하한".to_string(),
     }
 }
 
-/// The plan's `gaps[]` entry for the KR session floor, on a plan whose entry
-/// sentences name it (the desk shows it as written, so it names no code
+/// The plan's `gaps[]` entry for the X-1 floor of `market`, on a plan whose
+/// entry sentences name it (the desk shows it as written, so it names no code
 /// identifier).
-const KR_FLOOR_GAP: &str = "국장 장중 거래대금 하한은 러너가 세션마다 공식 거래대금 분포로 다시 정한다 — \
-그 세션 값은 러너 상태 DB 에 남지 않고 러너 로그에만 있어 숫자를 보여 줄 수 없음";
+const fn floor_gap(market: MarketId) -> &'static str {
+    match market {
+        MarketId::Kr => KR_FLOOR_GAP,
+        MarketId::Us => US_FLOOR_GAP,
+    }
+}
+
+const KR_FLOOR_GAP: &str = "국장 장중 거래대금 하한은 러너가 세션마다 정규장 거래대금(분봉 합) 분포로 \
+다시 정한다 — 그 세션 값은 러너 상태 DB 에 남지 않고 러너 로그에만 있어 숫자를 보여 줄 수 없음";
+
+const US_FLOOR_GAP: &str = "미장 장중 거래대금 하한은 러너가 세션마다 종목별로 1000만 달러에 그 종목의 \
+정규장 거래소 체결 비중(최근 20세션 중앙값)을 곱해 정한다 — 그 값은 러너 상태 DB 에 남지 않고 러너 \
+로그에만 있어 숫자를 보여 줄 수 없음";
 
 fn gap(field: &str, reason: &str) -> Value {
     json!({"field": field, "reason": reason})
@@ -1411,10 +1424,10 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
         tol,
         &zone_json,
     );
-    // The KR floor is named only in the entry sentences of a plan with a
+    // The X-1 floor is named only in the entry sentences of a plan with a
     // trigger ([`turnover_floor_text`]); where it is named, its number is a gap.
-    if market == MarketId::Kr && !wait["trigger"].is_null() {
-        gaps.push(gap("turnover_floor", KR_FLOOR_GAP));
+    if !wait["trigger"].is_null() {
+        gaps.push(gap("turnover_floor", floor_gap(market)));
     }
 
     // ── evidence ──

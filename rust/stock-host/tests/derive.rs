@@ -52,7 +52,9 @@ use stock_domain::numeric::Fixed;
 use stock_domain::quality::Quality;
 use stock_domain::time::Clock;
 use stock_host::composition::derive as derived;
-use stock_host::composition::derive::{DERIVED_CAPABILITIES, Derivation, fixed_from_stat};
+use stock_host::composition::derive::{
+    BaselineTerms, DERIVED_CAPABILITIES, Derivation, FloorTerms, SessionInputs, fixed_from_stat,
+};
 use stock_host::composition::lake_daily::{DailyHistory, LakeDailyBackfill};
 use stock_host::composition::{
     Admission, BarStore, BootDocument, BootInputs, CalendarInput, IngestClock, KrCalendarInput,
@@ -62,7 +64,6 @@ use stock_host::service::Time;
 use stock_provider::orchestrator::registry::{ProviderId, ProviderRegistry};
 use stock_runtime::config::{CONFIG_SCHEMA, CapabilityBinding, RuntimeConfigSnapshot, digest};
 use stock_strategy::registry::capability::{CapabilityId, builtin};
-use stock_strategy::universe::FloorBasis;
 use stock_stream::facts::NormalizedFact;
 use stock_stream::pipeline::{BarRow, CommitUnit, LakeWriter};
 
@@ -309,6 +310,11 @@ fn intraday_checkpoint_stages_whole_batch_and_refuses_corrupt_or_overwriting_res
     let mut original = world.derivation(0);
     for id in [FLOW, OTHER] {
         original
+            .set_session_inputs(id, MarketId::Kr, date(SESSION), kr_inputs())
+            .unwrap();
+    }
+    for id in [FLOW, OTHER] {
+        original
             .on_view(
                 &printed(&print(id, kst(SESSION, 9, 0), 50_000, 10_000)),
                 &world.bars,
@@ -362,6 +368,11 @@ fn intraday_checkpoint_stages_whole_batch_and_refuses_corrupt_or_overwriting_res
             json!("CONFIRMED"),
         ),
         ("/boundaries/0/boundary_ns", json!(capture + NS)),
+        // Inputs that are not the ones the publications state, of a basis
+        // that is not an X-1 one, or no volume.
+        ("/inputs/0/floor/0", json!(KR_FLOOR + 1)),
+        ("/inputs/0/floor/1", json!("quantile_recalibrated")),
+        ("/inputs/0/baseline/raw", json!(0)),
     ] {
         let mut changed = wire.clone();
         *changed.pointer_mut(path).unwrap() = replacement;
@@ -378,7 +389,7 @@ fn intraday_checkpoint_stages_whole_batch_and_refuses_corrupt_or_overwriting_res
             "partial mutation on {path}"
         );
     }
-    for key in ["instruments", "boundaries"] {
+    for key in ["instruments", "boundaries", "inputs"] {
         let mut changed = wire.clone();
         let rows = changed[key].as_array_mut().unwrap();
         rows.push(rows[0].clone());
@@ -1943,6 +1954,36 @@ fn pace(world: &World, volume: i64, at_ns: i64) -> Fixed {
     .expect("a pace")
 }
 
+/// The X-1 floor the KR session-activity tests measure against: 2,807,000,000
+/// won on the regular basis.
+const KR_FLOOR: i64 = 2_807_000_000;
+
+/// The inputs of a KR session-activity test: the flat history's
+/// 1,000,000-share baseline and [`KR_FLOOR`].
+fn kr_inputs() -> SessionInputs {
+    SessionInputs {
+        baseline: BaselineTerms::Ready(fixed(1_000_000, 0)),
+        floor: FloorTerms::Ready {
+            floor_raw: KR_FLOOR,
+            basis: "regular_quantile_recalibrated",
+        },
+    }
+}
+
+/// `derivation` with [`kr_inputs`] for every KR instrument of the session
+/// world on each of `days` — what the runner sets at a session's first
+/// measurement (`runner.rs`, `regular_sessions.rs`).
+fn measured(mut derivation: Derivation, days: &[&str]) -> Derivation {
+    for day in days {
+        for id in [FLOW, OTHER, THIN, ENOUGH, LATE] {
+            derivation
+                .set_session_inputs(id, MarketId::Kr, date(day), kr_inputs())
+                .expect("inputs");
+        }
+    }
+    derivation
+}
+
 /// Checks one session-activity fact against its volume, turnover and pace.
 fn assert_activity(
     world: &World,
@@ -1961,11 +2002,12 @@ fn assert_activity(
         fact.values.get(derived::SESSION_TURNOVER).copied(),
         turnover.map(|raw| fixed(raw, 0))
     );
+    assert_eq!(fact.values[derived::TURNOVER_FLOOR], fixed(KR_FLOOR, 0));
     assert_eq!(
-        fact.values[derived::TURNOVER_FLOOR],
-        fixed(5_000_000_000, 0)
+        fact.codes[derived::TURNOVER_FLOOR_BASIS],
+        "regular_quantile_recalibrated"
     );
-    assert_eq!(fact.codes[derived::TURNOVER_FLOOR_BASIS], "fixed_fallback");
+    assert_eq!(fact.codes[derived::RVOL_BASELINE_BASIS], "regular_session");
     assert_eq!(
         fact.values[derived::SESSION_START_NS],
         fixed(kst(session_day, 9, 0), 0)
@@ -1978,14 +2020,14 @@ fn assert_activity(
 }
 
 /// Each admitted print publishes the regular-session pace at its end: the
-/// session's summed volume and turnover over the 20-day baseline, the fixed
+/// session's summed volume and turnover over the session's baseline, its X-1
 /// floor with its basis, the band; a correction of the latest print replaces
 /// it as the next revision; a print outside continuous matching publishes
 /// nothing and adds nothing.
 #[test]
 fn session_activity_is_the_regular_session_pace_at_each_print() {
     let world = session_world();
-    let mut derivation = world.derivation(0);
+    let mut derivation = measured(world.derivation(0), &[SESSION]);
 
     let first = print(FLOW, kst(SESSION, 9, 0), 50_000, 10_000);
     let out = derivation
@@ -2084,9 +2126,9 @@ fn session_turnover_is_floored_onto_the_money_scale() {
 }
 
 /// A store warmed past the view — history ingested after the view's instant —
-/// derives nothing from that history: no daily facts from a daily bar not yet
-/// ingested, no session activity on a baseline whose latest day was not.
-/// From the instant it was ingested on, both are derived.
+/// derives nothing from that history: no daily fact from a daily bar not yet
+/// ingested (the session activity reads no daily bar: it is measured). From
+/// the instant it was ingested on, the daily facts are derived.
 #[test]
 fn a_store_warmed_past_the_view_derives_nothing_from_it() {
     let mut world = session_world();
@@ -2099,7 +2141,8 @@ fn a_store_warmed_past_the_view_derives_nothing_from_it() {
             &world.bars,
         )
         .expect("derived");
-    assert!(out.is_empty(), "{out:?}");
+    assert!(out.iter().all(|fact| fact.route == "kr-session"), "{out:?}");
+    assert_eq!(on(&out, "kr-session").len(), 1);
 
     // The same view carries the session's first hour, which completed at
     // 10:00 — before its day's levels were knowable at 10:30.
@@ -2130,12 +2173,12 @@ fn a_store_warmed_past_the_view_derives_nothing_from_it() {
 /// A quiet instrument is re-measured at each `M15` boundary a view passes —
 /// any instrument's view — from its accumulator, clocked at the boundary;
 /// once per boundary. A print delivered after a later measurement is not
-/// published at its own older instant, but it counts from then on; and a
-/// session's baseline never includes the session's own daily bar.
+/// published at its own older instant, but it counts from then on; and the
+/// session is measured against its own inputs to its completion.
 #[test]
 fn a_quiet_instrument_is_remeasured_at_each_m15_boundary() {
     let mut world = session_world();
-    let mut derivation = world.derivation(0);
+    let mut derivation = measured(world.derivation(0), &[SESSION]);
     let last = print(FLOW, kst(SESSION, 10, 57), 50_000, 600_000);
     derivation
         .on_view(&printed(&last), &world.bars)
@@ -2204,8 +2247,8 @@ fn a_quiet_instrument_is_remeasured_at_each_m15_boundary() {
     assert_eq!(fact.available_at_ns, kst(SESSION, 11, 30));
 
     // After the session's completion — with the session's own daily bar in
-    // the store — re-measured at the completion, once, on the 20 days
-    // before it.
+    // the store — re-measured at the completion, once, against the session's
+    // baseline.
     world.until(kst(SESSION, 17, 0));
     assert_eq!(world.bars.completed_len(FLOW, Timeframe::D1), 26);
     let out = derivation
@@ -2228,7 +2271,7 @@ fn a_quiet_instrument_is_remeasured_at_each_m15_boundary() {
 #[test]
 fn a_new_session_never_reuses_the_previous_sessions_totals() {
     let world = session_world();
-    let mut derivation = world.derivation(0);
+    let mut derivation = measured(world.derivation(0), &[SESSION, NEXT_SESSION]);
     derivation
         .on_view(
             &printed(&print(FLOW, kst(SESSION, 10, 0), 50_000, 600_000)),
@@ -2263,7 +2306,7 @@ fn a_new_session_never_reuses_the_previous_sessions_totals() {
     assert_eq!(fact.quality, Quality::Healthy);
 
     // A pre-market print opens the session and adds nothing.
-    let mut fresh = world.derivation(0);
+    let mut fresh = measured(world.derivation(0), &[SESSION, NEXT_SESSION]);
     fresh
         .on_view(
             &printed(&print(FLOW, kst(SESSION, 10, 0), 50_000, 600_000)),
@@ -2385,40 +2428,62 @@ fn session_quality_marks_what_the_sums_miss() {
     }
 }
 
-/// RVOL reads the twenty previous daily volumes, not only today's healthy
-/// prints. The daily mean at yesterday's close and the current-session
-/// denominator use different windows once today's close is in the store.
+/// A session the runner set no inputs for is measured and published with both
+/// denominators not ready: the session's volume and turnover, no `tick_rvol`
+/// and no `turnover_floor` — a guard reading either is undecidable
+/// (`scan.rs`), never false — each basis `regular_basis_not_ready`. Inputs
+/// with one denominator ready publish that one alone.
 #[test]
-fn session_activity_carries_the_quality_of_its_previous_twenty_days() {
-    let days = days_ending(SESSION, 25);
-    let mut rows = rows(FLOW, &days, &flat(25));
-    for (bad, expected) in [
-        (4, Quality::Degraded),
-        (3, Quality::Healthy),
-        (24, Quality::Healthy),
-    ] {
-        rows.iter_mut()
-            .for_each(|row| row.quality = "HEALTHY".into());
-        rows[bad].quality = "DEGRADED".into();
-        let mut world = World::new(&rows);
-        // Prime the store including today's complete bar; the decision is
-        // after its ingest, but the activity still describes the opening print.
-        let after_close = kst(SESSION, 20, 0);
-        world.until(after_close);
-        let mut derivation = world.derivation(0);
-        let first = print(FLOW, kst(SESSION, 9, 0), 50_000, 10_000);
-        let mut print_view = printed(&first);
-        print_view.decision_at_ns = after_close;
-        let out = derivation
-            .on_view(&print_view, &world.bars)
-            .expect("derived");
-        let activity = out
-            .iter()
-            .find(|fact| fact.route == "kr-session" && fact.occurred_at_ns == first.occurred_at_ns)
-            .expect("activity");
-        assert_eq!(activity.quality, expected, "bad row {bad}");
-        assert_eq!(activity.values[derived::TICK_RVOL], fixed(2_000, 4));
+fn a_session_without_inputs_is_published_not_ready() {
+    let world = session_world();
+    let first = print(FLOW, kst(SESSION, 9, 0), 50_000, 10_000);
+    let mut derivation = world.derivation(0);
+    let out = derivation
+        .on_view(&printed(&first), &world.bars)
+        .expect("derived");
+    let fact = one(&out, "kr-session");
+    assert_eq!(fact.values[derived::SESSION_VOLUME], fixed(10_000, 0));
+    assert_eq!(
+        fact.values[derived::SESSION_TURNOVER],
+        fixed(500_000_000, 0)
+    );
+    for absent in [derived::TICK_RVOL, derived::TURNOVER_FLOOR] {
+        assert!(!fact.values.contains_key(absent), "{absent}");
     }
+    assert!(!fact.codes.contains_key(derived::RVOL_BAND));
+    assert_eq!(
+        fact.codes[derived::RVOL_BASELINE_BASIS],
+        "regular_basis_not_ready"
+    );
+    assert_eq!(
+        fact.codes[derived::TURNOVER_FLOOR_BASIS],
+        "regular_basis_not_ready"
+    );
+    assert_eq!(fact.quality, Quality::Healthy);
+
+    // The baseline ready, the floor not.
+    let mut half = world.derivation(0);
+    half.set_session_inputs(
+        FLOW,
+        MarketId::Kr,
+        date(SESSION),
+        SessionInputs {
+            baseline: BaselineTerms::Ready(fixed(1_000_000, 0)),
+            floor: FloorTerms::NotReady,
+        },
+    )
+    .expect("inputs");
+    let out = half
+        .on_view(&printed(&first), &world.bars)
+        .expect("derived");
+    let fact = one(&out, "kr-session");
+    assert_eq!(fact.values[derived::TICK_RVOL], fixed(2_000, 4));
+    assert!(!fact.values.contains_key(derived::TURNOVER_FLOOR));
+    assert_eq!(fact.codes[derived::RVOL_BASELINE_BASIS], "regular_session");
+    assert_eq!(
+        fact.codes[derived::TURNOVER_FLOOR_BASIS],
+        "regular_basis_not_ready"
+    );
 }
 
 /// Admits flat US daily bars of `APPLE` — every weekday of 2025-07-28 ..=
@@ -2455,35 +2520,14 @@ fn us_history(bars: &mut BarStore) {
     }
 }
 
-/// Session activity waits for its baseline — 20 completed days before the
-/// session — and a US instrument's is its own market's: the regular session
-/// in New York time (09:30 EDT open), the pace over its own 20-day baseline,
-/// the turnover at the USD money scale (cents) against the 10,000,000 USD
-/// floor, `fixed_mode`, and each `M15` boundary of the US session.
+/// A US instrument's session activity is its own market's: the regular
+/// session in New York time (09:30 EDT open), the pace over its baseline, the
+/// turnover at the USD money scale (cents) against its X-1 floor — 10,000,000
+/// USD × its regular share, here 5,234,375 USD — under
+/// `regular_share_of_threshold`, and each `M15` boundary of the US session.
 #[test]
-fn session_activity_waits_for_its_baseline_and_runs_on_each_markets_session() {
-    let mut world = session_world();
-    us_history(&mut world.bars);
-    assert!(world.bars.completed_len(APPLE, Timeframe::D1) >= 20);
-    let mut derivation = world.derivation(0);
-    let thin = derivation
-        .on_view(
-            &printed(&print(THIN, kst(SESSION, 10, 0), 50_000, 1_000)),
-            &world.bars,
-        )
-        .expect("derived");
-    assert!(on(&thin, "kr-session").is_empty(), "19 days");
-    let enough = derivation
-        .on_view(
-            &printed(&print(ENOUGH, kst(SESSION, 10, 0), 50_000, 1_000)),
-            &world.bars,
-        )
-        .expect("derived");
-    assert_eq!(on(&enough, "kr-session").len(), 1, "20 days");
-
-    // US prints through its session and past a boundary: one fact at each
-    // print's end, then the 10:00 EDT boundary re-measures the quiet
-    // instrument.
+fn session_activity_runs_on_each_markets_session_against_its_inputs() {
+    let world = session_world();
     let calendar = world.truth.calendar_handle(MarketId::Us);
     let us_activity = |fact: &NormalizedFact, measured_at_ns: i64, volume: i64| {
         assert_eq!(fact.route, "us-session");
@@ -2495,15 +2539,12 @@ fn session_activity_waits_for_its_baseline_and_runs_on_each_markets_session() {
             fact.values[derived::SESSION_TURNOVER],
             fixed(23_000 * volume * 100, 2)
         );
+        assert_eq!(fact.values[derived::TURNOVER_FLOOR], fixed(523_437_500, 2));
         assert_eq!(
-            fact.values[derived::TURNOVER_FLOOR],
-            fixed(derived::US_TURNOVER_FLOOR_USD * 100, 2)
+            fact.codes[derived::TURNOVER_FLOOR_BASIS],
+            "regular_share_of_threshold"
         );
-        assert_eq!(
-            fact.values[derived::TURNOVER_FLOOR],
-            fixed(1_000_000_000, 2)
-        );
-        assert_eq!(fact.codes[derived::TURNOVER_FLOOR_BASIS], "fixed_mode");
+        assert_eq!(fact.codes[derived::RVOL_BASELINE_BASIS], "regular_session");
         assert_eq!(
             fact.values[derived::SESSION_START_NS],
             fixed(edt(NEXT_SESSION, 9, 30), 0)
@@ -2521,7 +2562,16 @@ fn session_activity_waits_for_its_baseline_and_runs_on_each_markets_session() {
             rvol_band(rvol, &RVOL_BANDS_COLD_START).map(|band| band.code())
         );
     };
+    let us_inputs = SessionInputs {
+        baseline: BaselineTerms::Ready(fixed(1_000, 0)),
+        floor: FloorTerms::Ready {
+            floor_raw: 523_437_500,
+            basis: "regular_share_of_threshold",
+        },
+    };
     let mut us = world.derivation(0);
+    us.set_session_inputs(APPLE, MarketId::Us, date(NEXT_SESSION), us_inputs)
+        .expect("inputs");
     for (count, minute) in [30, 44, 46].into_iter().enumerate() {
         let tick = print(APPLE, edt(NEXT_SESSION, 9, minute), 23_000, 100);
         let out = us.on_view(&printed(&tick), &world.bars).expect("derived");
@@ -2833,7 +2883,10 @@ fn with_the_minute_tape_the_session_activity_accumulates_its_minutes_not_the_pri
         .and_then(|truth| truth.with_derived_facts(&DERIVED_CAPABILITIES))
         .expect("declared");
     assert_eq!(truth.lane_source(MarketId::Kr), Some(Timeframe::M1));
-    let mut derivation = Derivation::new(&truth, &world.bars, 0).expect("a derivation");
+    let mut derivation = measured(
+        Derivation::new(&truth, &world.bars, 0).expect("a derivation"),
+        &[SESSION],
+    );
 
     // A print of the socket: no activity from it.
     let socket = print(FLOW, kst(SESSION, 9, 0), 50_000, 10_000);
@@ -2874,116 +2927,180 @@ fn with_the_minute_tape_the_session_activity_accumulates_its_minutes_not_the_pri
     assert_eq!(fact.quality, Quality::Healthy);
 }
 
-/// `STRATEGY.md` §2 / §5-1 X-1: a KR session whose recalibrated floor is set
-/// (`liquidity_floor.rs`, the runner) publishes it in `SESSION.ACTIVITY` —
-/// rounded up to the whole won, so a session total at or above it is at or
-/// above the recalibrated value — under the recalibration's basis; a session
-/// without one publishes the fixed 50억 `fixed_fallback`. One value per
-/// session; a value outside the clamp and a US floor are refused; the
-/// intraday checkpoint carries the floor, and a tampered one is refused.
+/// A session's inputs are the runner's, one value per instrument and session
+/// (`Derivation::set_session_inputs`): the same again is nothing, another is
+/// refused, and so is a floor of a basis that is not an X-1 one (the §2
+/// universe's `quantile_recalibrated`), a zero floor or baseline, and an
+/// instrument's inputs in another market than its own. From the readings of
+/// `regular_sessions.rs` they are the baseline's mean as a statistic and the
+/// floor rounded up onto the market's money scale (KR whole won, US cents).
+/// The intraday checkpoint carries them, and restores them.
 #[test]
-fn a_kr_session_publishes_its_recalibrated_turnover_floor() {
+fn session_inputs_are_one_per_instrument_and_session_and_ride_the_checkpoint() {
     use derived::IntradayDerivationCheckpoint;
-    let world = session_world();
-    let mut derivation = world.derivation(0);
-    let session = date(SESSION);
-    assert!(!derivation.has_session_floor(MarketId::Kr, session));
-    derivation
-        .set_session_floor(
-            MarketId::Kr,
-            session,
-            2_807_123_456.2,
-            FloorBasis::QuantileRecalibrated,
-        )
-        .expect("set");
-    // The same value again is nothing; another for the session is refused.
-    derivation
-        .set_session_floor(
-            MarketId::Kr,
-            session,
-            2_807_123_456.2,
-            FloorBasis::QuantileRecalibrated,
-        )
-        .expect("the same value");
-    assert!(
-        derivation
-            .set_session_floor(MarketId::Kr, session, 3e9, FloorBasis::QuantileRecalibrated)
-            .is_err()
-    );
-    // Outside the clamp [10억, 50억], and the US floor fixed by rule.
-    let next = session.succ_opt().expect("next");
-    assert!(
-        derivation
-            .set_session_floor(MarketId::Kr, next, 9e8, FloorBasis::QuantileClampedLow)
-            .is_err()
-    );
-    assert!(
-        derivation
-            .set_session_floor(MarketId::Us, next, 3e9, FloorBasis::QuantileRecalibrated)
-            .is_err()
-    );
-    assert!(derivation.has_session_floor(MarketId::Kr, session));
-    assert!(!derivation.has_session_floor(MarketId::Kr, next));
+    use stock_host::composition::regular_sessions::RvolBaseline;
+    use stock_strategy::x1_floor::{X1Basis, X1Floor, X1FloorReading, X1NotReady};
 
+    let world = session_world();
+    let session = date(SESSION);
+    let mut derivation = world.derivation(0);
+    assert!(!derivation.has_session_inputs(FLOW, session));
+    derivation
+        .set_session_inputs(FLOW, MarketId::Kr, session, kr_inputs())
+        .expect("set");
+    derivation
+        .set_session_inputs(FLOW, MarketId::Kr, session, kr_inputs())
+        .expect("the same again");
+    assert!(derivation.has_session_inputs(FLOW, session));
+    let other_floor = SessionInputs {
+        floor: FloorTerms::Ready {
+            floor_raw: KR_FLOOR + 1,
+            basis: "regular_quantile_recalibrated",
+        },
+        ..kr_inputs()
+    };
+    let next = date(NEXT_SESSION);
+    for refused in [
+        other_floor,
+        SessionInputs {
+            floor: FloorTerms::Ready {
+                floor_raw: KR_FLOOR,
+                basis: "quantile_recalibrated",
+            },
+            ..kr_inputs()
+        },
+        SessionInputs {
+            floor: FloorTerms::Ready {
+                floor_raw: 0,
+                basis: "regular_quantile_recalibrated",
+            },
+            ..kr_inputs()
+        },
+        SessionInputs {
+            baseline: BaselineTerms::Ready(fixed(0, 0)),
+            ..kr_inputs()
+        },
+    ] {
+        let day = if refused == other_floor {
+            session
+        } else {
+            next
+        };
+        assert!(
+            derivation
+                .set_session_inputs(FLOW, MarketId::Kr, day, refused)
+                .is_err(),
+            "{refused:?}"
+        );
+    }
     let first = print(FLOW, kst(SESSION, 9, 0), 50_000, 10_000);
     let out = derivation
         .on_view(&printed(&first), &world.bars)
         .expect("derived");
-    let fact = one(&out, "kr-session");
-    assert_eq!(
-        fact.values[derived::TURNOVER_FLOOR],
-        fixed(2_807_123_457, 0)
+    assert_activity(
+        &world,
+        one(&out, "kr-session"),
+        first.occurred_at_ns,
+        SESSION,
+        10_000,
+        Some(500_000_000),
     );
-    assert_eq!(
-        fact.codes[derived::TURNOVER_FLOOR_BASIS],
-        "quantile_recalibrated"
+    // FLOW is a KR instrument.
+    assert!(
+        derivation
+            .set_session_inputs(FLOW, MarketId::Us, next, kr_inputs())
+            .is_err()
     );
 
-    // Another derivation without the session's floor: the fixed fallback.
-    let mut unset = world.derivation(0);
-    let out = unset
-        .on_view(&printed(&first), &world.bars)
-        .expect("derived");
-    let fact = one(&out, "kr-session");
+    // From the readings: the KR floor rounded up to the won, the US one to
+    // the cent, a not-ready reading not ready.
+    let reading = |value: f64, basis: X1Basis| {
+        X1Floor::Ready(X1FloorReading {
+            value,
+            basis,
+            raw_quantile: None,
+            regular_share: None,
+            sample_sessions: 20,
+            sample_first: None,
+            sample_last: None,
+            skipped_sessions: 0,
+        })
+    };
+    let baseline = RvolBaseline::Ready {
+        mean_volume: 1_000_000.0,
+        sessions: 20,
+        first: session,
+        last: session,
+        skipped: 0,
+    };
     assert_eq!(
-        fact.values[derived::TURNOVER_FLOOR],
-        fixed(derived::KR_TURNOVER_FLOOR_KRW, 0)
+        SessionInputs::from_readings(
+            MarketId::Kr,
+            &baseline,
+            &reading(2_806_999_999.2, X1Basis::RegularQuantileRecalibrated)
+        )
+        .expect("inputs"),
+        kr_inputs()
     );
-    assert_eq!(fact.codes[derived::TURNOVER_FLOOR_BASIS], "fixed_fallback");
+    assert_eq!(
+        SessionInputs::from_readings(
+            MarketId::Us,
+            &baseline,
+            &reading(5_234_375.001, X1Basis::RegularShareOfThreshold)
+        )
+        .expect("inputs")
+        .floor,
+        FloorTerms::Ready {
+            floor_raw: 523_437_501,
+            basis: "regular_share_of_threshold",
+        }
+    );
+    let not_ready = SessionInputs::from_readings(
+        MarketId::Kr,
+        &RvolBaseline::NotReady {
+            reason: "short".to_owned(),
+            sessions: 3,
+            skipped: 0,
+        },
+        &X1Floor::NotReady(X1NotReady {
+            reason: "short".to_owned(),
+            sample_sessions: 3,
+            skipped_sessions: 0,
+        }),
+    )
+    .expect("inputs");
+    assert_eq!(not_ready, SessionInputs::NOT_READY);
 
-    // The checkpoint carries the floor its publication was made under.
+    // The checkpoint carries the inputs its publication was made under.
     let capture = first.occurred_at_ns + NS;
     let saved = derivation.intraday_checkpoint(capture).expect("captured");
     let wire = serde_json::to_value(&saved).expect("encoded");
-    assert_eq!(wire["floors"][0]["floor_raw"], json!(2_807_123_457_i64));
-    assert_eq!(wire["floors"][0]["basis"], json!("quantile_recalibrated"));
+    assert_eq!(wire["schema"], json!("intraday_derivation.v3"));
+    assert_eq!(wire["inputs"][0]["floor"][0], json!(KR_FLOOR));
+    assert_eq!(
+        wire["inputs"][0]["floor"][1],
+        json!("regular_quantile_recalibrated")
+    );
     let mut recipient = world.derivation(0);
     recipient
         .restore_intraday_checkpoint(&saved, capture)
         .expect("restored");
-    assert!(recipient.has_session_floor(MarketId::Kr, session));
+    assert!(recipient.has_session_inputs(FLOW, session));
     assert_eq!(
         recipient.intraday_checkpoint(capture).expect("re-captured"),
         saved
     );
-    // A floor that is not the one the publication states, outside the clamp,
-    // or of an unknown basis is refused, and nothing is restored.
-    for (path, replacement) in [
-        ("/floors/0/floor_raw", json!(2_807_123_458_i64)),
-        ("/floors/0/floor_raw", json!(999_999_999_i64)),
-        ("/floors/0/basis", json!("ledger_absent")),
-    ] {
-        let mut changed = wire.clone();
-        *changed.pointer_mut(path).expect("path") = replacement;
-        let decoded: IntradayDerivationCheckpoint =
-            serde_json::from_value(changed).expect("decoded");
-        let mut fresh = world.derivation(0);
-        assert!(
-            fresh
-                .restore_intraday_checkpoint(&decoded, capture)
-                .is_err(),
-            "accepted {path}"
-        );
-        assert!(!fresh.has_session_floor(MarketId::Kr, session), "{path}");
-    }
+    let decoded: IntradayDerivationCheckpoint = serde_json::from_value({
+        let mut v2 = wire.clone();
+        v2["schema"] = json!("intraday_derivation.v2");
+        v2
+    })
+    .expect("decoded");
+    assert!(
+        world
+            .derivation(0)
+            .restore_intraday_checkpoint(&decoded, capture)
+            .is_err(),
+        "a v2 checkpoint is not restored"
+    );
 }
