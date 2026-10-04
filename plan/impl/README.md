@@ -28,6 +28,7 @@
 - IMP-90-FAULT-SOAK.md — fault injection, resource pressure, 5-day soak.
 - IMP-95-100-RELEASE.md — ReleaseBundle, deployment, verify_platform_100, rollback.
 - IMP-CODE-RULES.md — Rust/Python/SQL/Proto 공통 구현 규칙과 금지 예시.
+- strategy-conformance.md — STRATEGY.md 규칙 ↔ Rust 러너 위치·차이·결정 대기 대조표(2026-10-04).
 
 ## 2. 절대 공통 invariant
 
