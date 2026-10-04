@@ -211,6 +211,40 @@ pub struct InstrumentMap {
     map: BTreeMap<String, (String, String)>,
     /// Each file read: `(path, status, reason)`.
     pub files: Vec<(PathBuf, SourceStatus, Option<String>)>,
+    /// The paper venues the files declare (`shadow_config.v1` `paper[]`),
+    /// in file then list order — what the desk's paper model needs of them.
+    pub paper: Vec<PaperDecl>,
+}
+
+/// What the desk reads of one declared paper venue (`shadow_config.v1`
+/// `paper[]`, `crate::shadow_config::PaperVenueDecl`): never the env file or
+/// anything it holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaperDecl {
+    /// The internal account label.
+    pub account_id: String,
+    /// `KR` · `US`, as declared.
+    pub market: Option<String>,
+    /// The contest whose tradable list gates new risk (`hantoo_mtb_2026`).
+    pub contest: Option<String>,
+    /// The canonical lake root the contest list is read from.
+    pub contest_lake_root: Option<PathBuf>,
+    /// How long execd's cash observation may be used, ms (its heartbeat is
+    /// half of it, so the status file is restated at least that often).
+    pub cash_validity_ms: Option<u64>,
+}
+
+impl PaperDecl {
+    fn of(item: &Value) -> Option<PaperDecl> {
+        let text = |key: &str| item.get(key).and_then(Value::as_str).map(str::to_string);
+        Some(PaperDecl {
+            account_id: text("account_id")?,
+            market: text("market"),
+            contest: text("contest"),
+            contest_lake_root: text("contest_lake_root").map(PathBuf::from),
+            cash_validity_ms: item.get("cash_validity_ms").and_then(Value::as_u64),
+        })
+    }
 }
 
 impl InstrumentMap {
@@ -251,6 +285,14 @@ impl InstrumentMap {
                     continue;
                 }
             };
+            out.paper.extend(
+                document
+                    .get("paper")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(PaperDecl::of),
+            );
             let Some(instruments) = document.get("instruments").and_then(Value::as_array) else {
                 out.files.push((
                     path.clone(),
@@ -326,6 +368,11 @@ impl InstrumentMap {
         let map = InstrumentMap::load(paths);
         *cache = Some((key, map.clone()));
         map
+    }
+
+    /// The declared paper venue of `account_id`, when a file declares one.
+    pub fn paper_decl(&self, account_id: &str) -> Option<&PaperDecl> {
+        self.paper.iter().find(|decl| decl.account_id == account_id)
     }
 
     /// The market of `instrument_id`, when the deployment names it.

@@ -857,6 +857,20 @@ pub struct PaperVenueStatus {
     pub universe_generation: Option<u64>,
     /// Orders matched to no broker evidence in time, handed to an operator.
     pub manual_intervention: Vec<String>,
+    /// The cash observation last published to the runner (`Wire::BrokerCash`,
+    /// the same frame, account label only): it moves when the figure or the
+    /// quality does and at the validity heartbeat, so the status — and the
+    /// status file written on its change — is restated at that cadence.
+    /// `None` before the first publication and for a venue not opened.
+    pub broker_cash: Option<BrokerCashObservation>,
+    /// Whether the execution-notice channel is connected; `None` for a venue
+    /// not opened.
+    pub notices_connected: Option<bool>,
+    /// The account truth's quality as preflight reads it
+    /// ([`KisPaperVenue::account_snapshot`]: the cash quality, `DEGRADED`
+    /// while the notices are blind, a gap awaits its rows or a fault holds);
+    /// `None` for a venue not opened.
+    pub account_truth: Option<Quality>,
 }
 
 /// [`PaperVenueStatus::state`] of an opened venue.
@@ -879,6 +893,9 @@ impl PaperVenueStatus {
             degraded: vec![format!("{code}: {detail}")],
             universe_generation: None,
             manual_intervention: Vec::new(),
+            broker_cash: None,
+            notices_connected: None,
+            account_truth: None,
         }
     }
 }
@@ -911,8 +928,8 @@ pub struct KisPaperVenue {
     auth_failed_at_ns: Option<i64>,
     /// The broker said the paper account cannot trade (`40910000`).
     account_expired: bool,
-    /// The last cash observation the driver published (quality, cash, when).
-    published: Option<(Quality, Option<Money>, i64)>,
+    /// The last cash observation the driver published.
+    published: Option<BrokerCashObservation>,
     /// Orders handed to an operator.
     manual: BTreeMap<String, String>,
     /// Fills of orders held in `UNKNOWN_RECOVERY`, by intent.
@@ -1818,17 +1835,24 @@ impl KisPaperVenue {
             reason: deny.to_string(),
         })?
         .with_lot_revisions(lots);
-        // Blind (no notices), or fills of a past gap not yet reconciled from
-        // the broker's rows: the account's truth is not whole.
+        Ok(AccountObservation::new(
+            snapshot,
+            self.account_truth(observation.quality),
+        ))
+    }
+
+    /// The account truth's quality over a cash observation of `cash`
+    /// quality: blind (no notices), fills of a past gap not yet reconciled
+    /// from the broker's rows, or a fault — the account's truth is not whole.
+    fn account_truth(&self, cash: Quality) -> Quality {
         let notices = self.io.notice_status();
-        let truth = if observation.quality == Quality::Healthy
+        if cash == Quality::Healthy
             && (!notices.connected || self.gap_pending() || !self.faults.is_empty())
         {
             Quality::Degraded
         } else {
-            observation.quality
-        };
-        Ok(AccountObservation::new(snapshot, truth))
+            cash
+        }
     }
 
     /// What the account can spend, for the runner (`Wire::BrokerCash`) and
@@ -1917,10 +1941,12 @@ impl KisPaperVenue {
     pub fn cash_due(&self, observation: &BrokerCashObservation) -> bool {
         match &self.published {
             None => true,
-            Some((quality, cash, observed_at_ns)) => {
-                *quality != observation.quality
-                    || *cash != observation.orderable_cash
-                    || observation.observed_at_ns.saturating_sub(*observed_at_ns)
+            Some(published) => {
+                published.quality != observation.quality
+                    || published.orderable_cash != observation.orderable_cash
+                    || observation
+                        .observed_at_ns
+                        .saturating_sub(published.observed_at_ns)
                         >= self.config.cash_validity_ns / 2
             }
         }
@@ -1928,11 +1954,7 @@ impl KisPaperVenue {
 
     /// Records that `observation` was published.
     pub fn note_published(&mut self, observation: &BrokerCashObservation) {
-        self.published = Some((
-            observation.quality,
-            observation.orderable_cash,
-            observation.observed_at_ns,
-        ));
+        self.published = Some(observation.clone());
     }
 
     /// Broker truth for one pair, from the cached balance, when it can be
@@ -2406,6 +2428,9 @@ impl KisPaperVenue {
             degraded,
             universe_generation: self.universe.as_ref().ok().map(ContestUniverse::generation),
             manual_intervention: self.manual.keys().cloned().collect(),
+            broker_cash: self.published.clone(),
+            notices_connected: Some(notices.connected),
+            account_truth: Some(self.account_truth(cash.quality)),
         }
     }
 

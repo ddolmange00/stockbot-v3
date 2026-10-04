@@ -1,9 +1,10 @@
 <script lang="ts">
   /**
-   * 자동매매 · 모의투자 — 2026-10-04 대표님 "자동매매 페이지 안에 탭 하나 신설해서 모의투자 현황 볼 수 있게"(1단계: 계좌 선택형
-   * 조회 + 탭 골격). 원천 = §16 `ui.runtime_account.v1`: 두 시장 기본 모델의 `accounts[]` 에서 서버가 KIS 모의투자(`venue_kind`)로
-   * 정한 계좌를 고르고, 그 계좌의 장부를 `?account=` 로 요청 때 읽는다. 구성은 Shadow 장부와 같다(보유 · 예약·주문 · 체결 · 현금) +
-   * 브로커 쪽 값의 자리(서버가 선언한 공백 줄). 화면은 값을 만들지 않는다 — Shadow 대 모의 비교 수치는 백엔드 비교 모델 전까지 없다.
+   * 자동매매 · 모의투자 — 2026-10-04 대표님 "자동매매 페이지 안에 탭 하나 신설해서 모의투자 현황 볼 수 있게".
+   * 1단계: 계좌 선택형 조회(§16 `ui.runtime_account.v1` `accounts[]` 에서 서버가 KIS 모의투자로 정한 계좌, 장부는 `?account=`).
+   * 2단계(DESK2): 맨 위 = 대회 수익률 · 수상 조건 4개(`ui.runtime_paper.v1` `contest`), 그 아래 모의 venue 상태 · 브로커 현금,
+   * 장부(ShadowBook 재사용), 확인 필요 주문 · 대사 불일치, Shadow 대비 비교(`ui.runtime_venue_compare.v1`).
+   * 화면은 값을 만들지 않는다 — 누계 · 진행 · 수익률 · 차이는 서버 값, 없는 값은 서버 사유 그대로.
    * 다시 읽는 계기 = 두 시장 계좌 주제의 새 스냅샷(폴링 없음).
    */
   import { untrack } from 'svelte';
@@ -13,29 +14,40 @@
   import { kstStamp } from '../../format';
   import { now } from '../../now.svelte';
   import { tip } from '../../shell/tooltip.svelte';
+  import Term from '../../widgets/Term.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import ContractGap from '../../widgets/state/ContractGap.svelte';
-  import { gapLabel } from './ledger';
+  import { gapLabel, shareText } from './ledger';
   import {
+    CONDITION_ROWS,
     accountKey,
     accountPath,
+    comparePath,
+    conditionText,
     modeSourceWord,
     paperAccounts,
+    paperPath,
     parseAccountList,
+    parseCompareModel,
     parsePaperBook,
+    parsePaperModel,
+    signedText,
     undeterminedAccounts,
     venueWord,
     type AccountSelection,
+    type CompareEnvelope,
+    type Condition,
     type PaperBook,
+    type PaperEnvelope,
     type VenueAccount,
   } from './paper';
   import Section from './Section.svelte';
   import ShadowBook from './ShadowBook.svelte';
-  import { MARKET_WORD, controlLine, decimalDirection, decimalText, gapOf, moneyText, sourceLine } from './view';
+  import { MARKET_WORD, controlLine, decimalDirection, decimalText, moneyText, sourceLine } from './view';
 
   $effect(() => demandTopics('auto-paper', ['runtimeAccountKr', 'runtimeAccountUs']));
 
-  /** 브로커 쪽 값의 자리(서버 `broker` 의 키 순서). */
+  /** 계정 모델의 브로커 자리(1단계) — 2단계부터 값은 `ui.runtime_paper.v1` 이 싣는다. */
   const BROKER_FIELDS = ['broker_cash', 'broker_cash_as_of', 'broker_order_id', 'unknown_orders', 'reconcile_divergence'] as const;
 
   let lists = $state.raw<Record<RuntimeMarket, AccountSelection | null>>({ KR: null, US: null });
@@ -45,6 +57,10 @@
   let chosen = $state<string | null>(null);
   let book = $state.raw<PaperBook | null>(null);
   let bookError = $state.raw<RequestError | null>(null);
+  let paperModel = $state.raw<PaperEnvelope | null>(null);
+  let paperError = $state.raw<RequestError | null>(null);
+  let compare = $state.raw<CompareEnvelope | null>(null);
+  let compareError = $state.raw<RequestError | null>(null);
   let bookLoading = $state(false);
   let bookSeq = 0;
 
@@ -77,18 +93,44 @@
   const undetermined = $derived(undeterminedAccounts(known));
   const selected = $derived<VenueAccount | null>(paper.find((a) => accountKey(a) === chosen) ?? paper[0] ?? null);
 
-  function loadBook(account: VenueAccount) {
+  /** 고른 계좌의 세 응답(장부 · 모의 모델 · 비교)을 함께 다시 읽는다 — 늦게 온 이전 계좌 응답은 버린다. */
+  function loadAccount(account: VenueAccount) {
     const mine = ++bookSeq;
     bookLoading = true;
+    let pending = 3;
+    const done = () => {
+      pending -= 1;
+      if (pending === 0) bookLoading = false;
+    };
     void requestJson(accountPath(account.market, account.account_id), { method: 'GET' }, parsePaperBook).then((got) => {
       if (mine !== bookSeq) return;
-      bookLoading = false;
       if (got.ok) {
         book = got.value;
         bookError = null;
       } else {
         bookError = got.error;
       }
+      done();
+    });
+    void requestJson(paperPath(account.market, account.account_id), { method: 'GET' }, parsePaperModel).then((got) => {
+      if (mine !== bookSeq) return;
+      if (got.ok) {
+        paperModel = got.value;
+        paperError = null;
+      } else {
+        paperError = got.error;
+      }
+      done();
+    });
+    void requestJson(comparePath(account.market, account.account_id), { method: 'GET' }, parseCompareModel).then((got) => {
+      if (mine !== bookSeq) return;
+      if (got.ok) {
+        compare = got.value;
+        compareError = null;
+      } else {
+        compareError = got.error;
+      }
+      done();
     });
   }
 
@@ -99,28 +141,40 @@
     void snapshots;
     if (selectedKey === null) {
       book = null;
+      paperModel = null;
+      compare = null;
       return;
     }
     const account = untrack(() => selected);
-    if (account) loadBook(account);
+    if (account) loadAccount(account);
   });
 
   function isBrokerField(field: string): boolean {
     return (BROKER_FIELDS as readonly string[]).includes(field);
   }
 
+  const mineOf = <T extends { data: { account_id: string | null; market: RuntimeMarket } }>(x: T | null): T | null =>
+    x !== null && selected !== null && x.data.account_id === selected.account_id && x.data.market === selected.market ? x : null;
+
   const shown = $derived(book !== null && selected !== null && book.selection.account_id === selected.account_id && book.env.data.market === selected.market ? book : null);
+  const pm = $derived(mineOf(paperModel)?.data ?? null);
+  const cmp = $derived(mineOf(compare)?.data ?? null);
 
   function errorText(e: RequestError): string {
     return `${e.status ? `${e.status} ` : ''}${e.code} — ${e.message}`;
   }
 
-  /** 브로커 칸 값 — 문자열(금액·시각)만 그린다. 그 밖의 값이 오면 화면이 아직 표기를 모른다고 적는다(값을 만들지 않음). */
-  function brokerCell(field: (typeof BROKER_FIELDS)[number], value: unknown, currency: string | null): string {
-    if (field === 'broker_cash' && typeof value === 'string') return moneyText(value, currency);
-    if (field === 'broker_cash_as_of' && typeof value === 'string') return kstStamp(value, now.minute);
-    if (typeof value === 'string') return value;
-    return '값 있음 — 화면 표기 미정';
+  function stamp(iso: string | null): string {
+    return iso ? kstStamp(iso, now.minute) : '시각 없음';
+  }
+
+  /** 진행 막대 폭 — 서버 진행 bp 를 %로 옮김(값 계산 아님). */
+  function barWidth(c: Condition): string {
+    return `${Math.min(10_000, Math.max(0, c.progress_bp ?? 0)) / 100}%`;
+  }
+
+  function sideName(row: { name: string | null; symbol: string | null; instrument_id: string | null }): string {
+    return row.name ?? row.symbol ?? row.instrument_id ?? '종목 미상';
   }
 </script>
 
@@ -128,14 +182,55 @@
   {#if !loaded}
     <SkLines lines={6} />
   {:else}
-    <!-- 요약(맨 위): 모의투자 계좌 수 · 선택 계좌 · 원천 -->
+    <!-- 요약(맨 위): 대회 수익률 · 수상 조건 4개 -->
     <div class="summary">
       {#if paper.length === 0}
         <p class="lead">모의투자 계좌 미연결(앱키 등록·모의 venue 가동 전)</p>
+      {:else if pm?.contest}
+        {@const c = pm.contest}
+        {@const r = c.return}
+        <div class="headline">
+          <span class="k">대회 수익률</span>
+          {#if r.return_pct !== null}
+            <span class="big tnum dir-{decimalDirection(r.return_pct)}" use:tip={r.formula}>{signedText(r.return_pct)}%</span>
+            <span class="dim">
+              {#if r.total_eval !== null}총평가 {moneyText(r.total_eval, pm.currency)} · {/if}예수금 {stamp(r.deposit.at)} · 보유 평가 {stamp(r.holdings_value.at)}{#if r.status !== 'LIVE'} · <Term domain="conditionStatus" code={r.status} />{/if}
+            </span>
+          {:else}
+            <span class="big dim">—</span>
+            <span class="dim">{r.blank_reason ?? '사유 미제공'}</span>
+          {/if}
+        </div>
+        <ul class="conds">
+          {#each CONDITION_ROWS as row (row.key)}
+            {@const cond = c[row.key]}
+            {@const t = conditionText(cond, row.unit, pm.currency)}
+            <li>
+              <span class="ck" use:tip={[cond.definition, cond.definition_uncertain].filter(Boolean).join(' · ')}>{row.label}{#if cond.definition_uncertain}<sup class="u">[U]</sup>{/if}</span>
+              {#if t.value !== null}
+                <span class="cv tnum">{t.value} <span class="dim">/ {t.target}</span></span>
+                <span class="bar" aria-hidden="true"><span class="fill" class:met={cond.met === true} style:width={barWidth(cond)}></span></span>
+                <span class="cs tnum">{cond.met ? '충족' : shareText(cond.progress_bp)}{#if cond.status !== 'READY'} · <Term domain="conditionStatus" code={cond.status} />{/if}</span>
+              {:else}
+                <span class="cv dim">— <span>/ {t.target}</span></span>
+                <span class="bar" aria-hidden="true"></span>
+                <span class="cs dim"><Term domain="conditionStatus" code={cond.status} /></span>
+              {/if}
+              {#if cond.blank_reason}<span class="why dim">{cond.blank_reason}</span>{/if}
+            </li>
+          {/each}
+        </ul>
+        <p class="dim">
+          {c.window.first_day} ~ {c.window.last_day} 체결 기준 · 기간 안 체결 {c.fills_in_window}건{#if c.fills_outside_window > 0} · 기간 밖 {c.fills_outside_window}건 제외{/if}{#if c.trade_amount.buy !== null} · 매수 {moneyText(c.trade_amount.buy, pm.currency)}{/if}{#if c.trade_amount.sell !== null} · 매도 {moneyText(c.trade_amount.sell, pm.currency)}{/if}{#if c.symbols.outside_list.length} · 목록 밖 종목 {c.symbols.outside_list.join(', ')}{/if}{#if c.symbols.unresolved.length} · 종목 기호 미상 {c.symbols.unresolved.join(', ')}{/if}
+        </p>
       {:else}
         <p class="lead">
           KIS 모의투자 계좌 {paper.length}개{#if selected} · {MARKET_WORD[selected.market]} {selected.account_id}{/if}
         </p>
+        {#if pm}<p class="dim">대회 조건 — {pm.contest_blank_reason ?? '사유 미제공'}</p>{/if}
+      {/if}
+      {#if paperError && !pm}
+        <p class="dim">모의 계좌 모델 조회 실패 · {errorText(paperError)}</p>
       {/if}
       {#each MARKETS as m (m)}
         {#if listErrors[m]}
@@ -160,23 +255,56 @@
 
     {#if selected}
       {#if bookError && !shown}
-        <p class="dim">장부 조회 실패 · {errorText(bookError)} <button type="button" class="link" onclick={() => selected && loadBook(selected)}>다시</button></p>
+        <p class="dim">장부 조회 실패 · {errorText(bookError)} <button type="button" class="link" onclick={() => selected && loadAccount(selected)}>다시</button></p>
       {:else if !shown}
         <SkLines lines={6} />
       {:else}
         {@const d = shown.env.data}
-        {@const sel = shown.selection}
         {@const src = sourceLine(d.runtime_source)}
         {@const ctl = controlLine(d.control, d.account_blank_reason)}
         {@const rest = d.gaps.filter((g) => !isBrokerField(g.field))}
         <p class="source tone-{src.tone}" use:tip={src.tip}><span class="dot" aria-hidden="true"></span>{MARKET_WORD[d.market]} 러너 원천 · {src.text}{bookLoading ? ' · 다시 받는 중' : ''}</p>
 
-        <Section id="paper-cash" eyebrow="현금" title="모의투자 장부 현금" meta={{ tone: ctl.tone, text: ctl.text, tip: ctl.tip }}>
+        <Section id="paper-venue" eyebrow="모의 venue" title="모의 venue 상태 · 현금" meta={{ tone: ctl.tone, text: ctl.text, tip: ctl.tip }}>
           <p class="sub">
-            계좌 {selected.account_id} · {venueWord(selected.venue_kind)}{#if selected.execution_mode} · 실행 모드 {selected.execution_mode}{/if}{#if modeSourceWord(selected.execution_mode_source)} (근거 {modeSourceWord(selected.execution_mode_source)}){/if}
+            계좌 {selected.account_id} · {venueWord(selected.venue_kind)}{#if selected.execution_mode} · 실행 모드 <Term domain="execMode" code={selected.execution_mode} />{/if}{#if modeSourceWord(selected.execution_mode_source)} (근거 {modeSourceWord(selected.execution_mode_source)}){/if}
           </p>
+          {#if pm}
+            {@const v = pm.venue}
+            <p class="kv">
+              <span class="k">venue</span>
+              {#if v.status === 'REPORTED'}
+                <Term domain="venueState" code={v.state} />{#if v.reason_code} · <Term domain="paperReason" code={v.reason_code} />{/if}
+                {#if v.state === 'ENABLED'} · 주문 {v.order_capability ? '가능' : '불가'} · 신규 진입 {v.new_risk_ready ? '준비됨' : '보류'} · 체결통보 {v.notices_connected === null ? '모름' : v.notices_connected ? '연결' : '끊김'}{#if v.account_truth} · 계좌 진실 <Term domain="dataQuality" code={v.account_truth} />{/if}{/if}
+              {:else}
+                <Term domain="venueReport" code={v.status} />
+              {/if}
+              {#if v.file}
+                <span class="dim"> · 기록 {stamp(v.file.produced_at)} · <Term domain="fileFreshness" code={v.file.freshness} /></span>
+              {/if}
+            </p>
+            {#if v.blank_reason}<p class="dim">{v.blank_reason}</p>{/if}
+            {#if v.degraded && v.degraded.length}
+              <ul class="rows dim">{#each v.degraded as why, i (i)}<li>{why}</li>{/each}</ul>
+            {/if}
+            {#if pm.broker_cash}
+              {@const b = pm.broker_cash}
+              <dl class="readout">
+                <div><dt>주문가능현금(브로커)</dt><dd class="tnum">{b.orderable_cash !== null ? moneyText(b.orderable_cash, b.currency) : '—'}</dd></div>
+                <div><dt>예수금(브로커)</dt><dd class="tnum">{b.deposit !== null ? moneyText(b.deposit, b.currency) : '—'}</dd></div>
+              </dl>
+              <p class="dim">
+                브로커 조회 {stamp(b.as_of)} · {b.source_tr ?? 'TR 미상'} · <Term domain="dataQuality" code={b.quality} />{#if b.blank_reason} · {b.blank_reason}{/if}
+              </p>
+            {:else}
+              <p class="dim">브로커 현금 — {pm.broker_cash_blank_reason ?? '사유 미제공'}</p>
+            {/if}
+          {:else if paperError}
+            <p class="dim">모의 계좌 모델 조회 실패 · {errorText(paperError)}</p>
+          {/if}
           {#if d.account}
             {@const a = d.account}
+            <h3>러너 장부 현금</h3>
             <dl class="readout">
               <div><dt>현금</dt><dd class="tnum">{moneyText(a.cash, a.currency)}</dd></div>
               <div><dt>예약</dt><dd class="tnum">{moneyText(a.reserved, a.currency)}</dd></div>
@@ -191,30 +319,142 @@
           {/if}
         </Section>
 
-        <Section id="paper-broker" eyebrow="브로커" title="브로커 쪽 값">
-          {#if sel.broker === null}
-            <p class="dim">{sel.broker_blank_reason ?? '브로커 값 자리 없음 — 사유 미제공'}</p>
-          {:else}
-            {@const broker = sel.broker}
-            <div class="gaps">
-              {#each BROKER_FIELDS as f (f)}
-                {#if broker[f] === null}
-                  {@const g = gapOf(d.gaps, f)}
-                  <ContractGap field={gapLabel(f)} reason={g?.reason ?? '서버가 사유를 싣지 않음'} compact />
-                {:else}
-                  <p class="kv"><span class="k">{gapLabel(f)}</span> <span class="tnum">{brokerCell(f, broker[f], d.account?.currency ?? null)}</span></p>
-                {/if}
-              {/each}
-            </div>
-          {/if}
-        </Section>
-
         <Section id="paper-book" eyebrow="장부" title="보유 · 주문 · 체결">
           <ShadowBook {d} />
         </Section>
 
-        {#if rest.length}
-          <div class="gaps">{#each rest as g (g.field)}<ContractGap field={gapLabel(g.field)} reason={g.reason} compact />{/each}</div>
+        {#if pm}
+          <Section id="paper-unknown" eyebrow="확인" title="확인 필요 주문 · 대사 불일치">
+            <h3 class="first">확인 필요 주문</h3>
+            {#if pm.unknown_orders === null}
+              <p class="dim">{pm.unknown_orders_blank_reason ?? '사유 미제공'}</p>
+            {:else if pm.unknown_orders.length === 0}
+              <p class="dim">없음</p>
+            {:else}
+              <ul class="rows">
+                {#each pm.unknown_orders as u, i (i)}
+                  <li>
+                    <Term domain="unknownSource" code={u.source} /> · {sideName(u)}{#if u.side} · <Term domain="side" code={u.side} />{/if}{#if u.qty} {decimalText(u.qty)}{/if}{#if u.msg_cd} · 응답 {u.msg_cd}{/if} · {stamp(u.at)}
+                    {#if u.order_id || u.intent_id}<span class="mono dim"> {u.order_id ?? u.intent_id}</span>{/if}
+                    {#if u.detail}<span class="dim"> — {u.detail}</span>{/if}
+                  </li>
+                {/each}
+              </ul>
+            {/if}
+            <h3>러너 장부 · 브로커 불일치</h3>
+            {#if pm.reconcile_divergence === null}
+              <p class="dim">{pm.reconcile_divergence_blank_reason ?? '사유 미제공'}</p>
+            {:else if pm.reconcile_divergence.length === 0}
+              <p class="dim">미해결 불일치 없음</p>
+            {:else}
+              <ul class="rows">
+                {#each pm.reconcile_divergence as r (r.reconcile_id)}
+                  <li use:tip={`기대 ${JSON.stringify(r.expected)} · 관측 ${JSON.stringify(r.observed)}`}>
+                    <Term domain="reconcileState" code={r.state} /> · {sideName(r)} · {stamp(r.opened_at)}<span class="dim"> — {r.detail}</span>
+                  </li>
+                {/each}
+              </ul>
+            {/if}
+          </Section>
+        {/if}
+
+        <Section id="paper-compare" eyebrow="비교" title="Shadow 대비">
+          {#if cmp === null}
+            <p class="dim">{compareError ? `비교 모델 조회 실패 · ${errorText(compareError)}` : '비교 모델 받는 중'}</p>
+          {:else if cmp.shadow === null}
+            <p class="dim">{cmp.shadow_blank_reason ?? '사유 미제공'}</p>
+          {:else}
+            {@const s = cmp.shadow}
+            {@const p = cmp.paper}
+            <div class="tbl-wrap">
+              <table class="tbl">
+                <thead><tr><th></th><th class="num">Shadow {s.account_id}</th><th class="num">모의 {p.account_id}</th><th class="num">{cmp.definition.diff}</th></tr></thead>
+                <tbody>
+                  <tr use:tip={cmp.definition.nav}>
+                    <td>평가 NAV</td>
+                    <td class="num tnum">{s.nav.value !== null ? moneyText(s.nav.value, s.currency) : '—'}<span class="at">{s.nav.value !== null ? stamp(s.nav.published_at) : (s.nav.blank_reason ?? '')}</span></td>
+                    <td class="num tnum">{p.nav.value !== null ? moneyText(p.nav.value, p.currency) : '—'}<span class="at">{p.nav.value !== null ? stamp(p.nav.published_at) : (p.nav.blank_reason ?? '')}</span></td>
+                    <td class="num tnum">{signedText(cmp.nav_diff?.value ?? null, p.currency) ?? '—'}{#if cmp.nav_diff?.blank_reason}<span class="at">{cmp.nav_diff.blank_reason}</span>{/if}</td>
+                  </tr>
+                  <tr>
+                    <td>장부 현금</td>
+                    <td class="num tnum">{moneyText(s.cash.value, s.currency)}<span class="at">{s.cash.as_of ? stamp(s.cash.as_of) : (s.cash.blank_reason ?? '')}</span></td>
+                    <td class="num tnum">{moneyText(p.cash.value, p.currency)}<span class="at">{p.cash.as_of ? stamp(p.cash.as_of) : (p.cash.blank_reason ?? '')}</span></td>
+                    <td class="num tnum">{signedText(cmp.cash_diff?.value ?? null, p.currency) ?? '—'}</td>
+                  </tr>
+                  <tr>
+                    <td>시작 자본</td>
+                    <td class="num tnum">{moneyText(s.opening, s.currency)}</td>
+                    <td class="num tnum">{moneyText(p.opening, p.currency)}</td>
+                    <td></td>
+                  </tr>
+                  <tr>
+                    <td>보유 종목</td>
+                    <td class="num tnum">{s.holdings_count}종목</td>
+                    <td class="num tnum">{p.holdings_count}종목</td>
+                    <td></td>
+                  </tr>
+                  <tr>
+                    <td>오늘 체결{#if cmp.today} <span class="dim">{cmp.today}</span>{/if}</td>
+                    <td class="num tnum">{s.fills_today.fills ?? '—'}건</td>
+                    <td class="num tnum">{p.fills_today.fills ?? '—'}건</td>
+                    <td class="num tnum">{signedText(cmp.fills_today_diff?.value ?? null) ?? '—'}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <h3>보유 수량</h3>
+            {#if cmp.holdings === null || cmp.holdings.length === 0}
+              <p class="dim">양쪽 모두 보유 없음</p>
+            {:else}
+              <div class="tbl-wrap">
+                <table class="tbl">
+                  <thead><tr><th>종목</th><th class="num">Shadow</th><th class="num">모의</th><th class="num">차이</th><th>어느 쪽</th></tr></thead>
+                  <tbody>
+                    {#each cmp.holdings as h (h.instrument_id)}
+                      <tr>
+                        <td>{sideName(h)}</td>
+                        <td class="num tnum">{h.shadow_qty !== null ? decimalText(h.shadow_qty) : '—'}</td>
+                        <td class="num tnum">{h.paper_qty !== null ? decimalText(h.paper_qty) : '—'}</td>
+                        <td class="num tnum">{signedText(h.qty_diff) ?? '—'}</td>
+                        <td><Term domain="presence" code={h.presence} /></td>
+                      </tr>
+                    {/each}
+                  </tbody>
+                </table>
+              </div>
+            {/if}
+
+            <h3>같은 시나리오 진입 체결가</h3>
+            {#if cmp.entries === null || cmp.entries.length === 0}
+              <p class="dim">{cmp.entries_blank_reason ?? '없음'}</p>
+            {:else}
+              <div class="tbl-wrap">
+                <table class="tbl" use:tip={cmp.definition.entries}>
+                  <thead><tr><th>종목 · 시나리오</th><th class="num">Shadow 평균가</th><th class="num">모의 평균가</th><th class="num">차이</th></tr></thead>
+                  <tbody>
+                    {#each cmp.entries as e (`${e.scenario_id}|${e.instrument_id}`)}
+                      <tr>
+                        <td>{sideName(e)} <span class="mono dim">{e.scenario_id}</span></td>
+                        <td class="num tnum">{e.shadow.vwap !== null ? decimalText(e.shadow.vwap) : '—'}<span class="at">{decimalText(e.shadow.qty)}주 · {e.shadow.fills}건</span></td>
+                        <td class="num tnum">{e.paper.vwap !== null ? decimalText(e.paper.vwap) : '—'}<span class="at">{decimalText(e.paper.qty)}주 · {e.paper.fills}건</span></td>
+                        <td class="num tnum">{signedText(e.price_diff) ?? '—'}{#if e.price_diff_bp !== null}<span class="at">{shareText(e.price_diff_bp)}</span>{/if}</td>
+                      </tr>
+                    {/each}
+                  </tbody>
+                </table>
+              </div>
+              {#if cmp.entries_blank_reason}<p class="dim">{cmp.entries_blank_reason}</p>{/if}
+            {/if}
+          {/if}
+        </Section>
+
+        {#if rest.length || pm?.gaps.length}
+          <div class="gaps">
+            {#each rest as g (g.field)}<ContractGap field={gapLabel(g.field)} reason={g.reason} compact />{/each}
+            {#each pm?.gaps ?? [] as g (g.field)}<ContractGap field={gapLabel(g.field)} reason={g.reason} compact />{/each}
+          </div>
         {/if}
       {/if}
     {/if}
@@ -231,7 +471,7 @@
 
   .summary {
     display: grid;
-    gap: 4px;
+    gap: 6px;
   }
 
   .lead {
@@ -240,6 +480,77 @@
     font-weight: 600;
     color: var(--ink);
     overflow-wrap: anywhere;
+  }
+
+  .headline {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 12px;
+  }
+
+  .headline .k {
+    font-size: var(--fs-13);
+    color: var(--ink3);
+  }
+
+  .big {
+    font-size: var(--fs-24);
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  .conds {
+    display: grid;
+    gap: 6px;
+    margin: 4px 0 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .conds li {
+    display: grid;
+    grid-template-columns: minmax(9em, auto) minmax(10em, auto) minmax(6em, 1fr) auto;
+    align-items: baseline;
+    gap: 4px 12px;
+    font-size: var(--fs-14);
+    color: var(--ink2);
+  }
+
+  .conds .why {
+    grid-column: 1 / -1;
+  }
+
+  .ck {
+    color: var(--ink3);
+  }
+
+  .u {
+    margin-left: 2px;
+    font-size: 0.75em;
+    color: var(--ink3);
+  }
+
+  .cv {
+    color: var(--ink);
+    overflow-wrap: anywhere;
+  }
+
+  .bar {
+    position: relative;
+    height: 2px;
+    background: var(--line);
+    align-self: center;
+  }
+
+  .fill {
+    position: absolute;
+    inset: 0 auto 0 0;
+    background: var(--ink3);
+  }
+
+  .fill.met {
+    background: var(--ink);
   }
 
   .dim,
@@ -252,6 +563,17 @@
 
   .sub {
     margin-bottom: 10px;
+  }
+
+  h3 {
+    margin: 18px 0 8px;
+    font-size: var(--fs-14);
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  h3.first {
+    margin-top: 0;
   }
 
   .source {
@@ -306,7 +628,7 @@
     display: flex;
     flex-wrap: wrap;
     gap: 8px 28px;
-    margin: 0;
+    margin: 8px 0 4px;
   }
 
   .readout div {
@@ -339,13 +661,66 @@
   }
 
   .kv {
-    margin: 0;
-    font-size: var(--fs-13);
+    margin: 0 0 4px;
+    font-size: var(--fs-14);
     color: var(--ink2);
     overflow-wrap: anywhere;
   }
 
   .kv .k {
+    margin-right: 6px;
+    color: var(--ink3);
+  }
+
+  .rows {
+    display: grid;
+    gap: 4px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font-size: var(--fs-14);
+    color: var(--ink2);
+    overflow-wrap: anywhere;
+  }
+
+  .mono {
+    font-family: var(--f-mono);
+    font-size: 0.92em;
+  }
+
+  .tbl-wrap {
+    overflow-x: auto;
+  }
+
+  .tbl {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: var(--fs-14);
+  }
+
+  .tbl th {
+    padding: 0 8px 8px 0;
+    font-size: var(--fs-12);
+    font-weight: 500;
+    color: var(--ink3);
+    text-align: left;
+    white-space: nowrap;
+  }
+
+  .tbl td {
+    padding: 8px 8px 8px 0;
+    border-top: 1px solid var(--line);
+    vertical-align: top;
+    overflow-wrap: anywhere;
+  }
+
+  .tbl .num {
+    text-align: right;
+  }
+
+  .at {
+    display: block;
+    font-size: var(--fs-12);
     color: var(--ink3);
   }
 

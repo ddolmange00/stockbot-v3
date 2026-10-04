@@ -173,6 +173,16 @@ export type Domain =
   | 'signal'
   | 'usEngine'
   | 'engineFamily'
+  // 자동매매 · 모의투자(DESK2, ui.runtime_paper.v1 · ui.runtime_venue_compare.v1) — 실행 장소 · execd 모의 venue 상태 · 대회 조건
+  | 'venue'
+  | 'venueState'
+  | 'paperReason'
+  | 'venueReport'
+  | 'fileFreshness'
+  | 'unknownSource'
+  | 'reconcileState'
+  | 'conditionStatus'
+  | 'presence'
   | 'thesisType'
   | 'expectedPath'
   | 'predicate'
@@ -872,6 +882,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   execMode: {
     REPLAY: '재현',
     SHADOW: '섀도',
+    PAPER: '모의투자',
     LIVE_DRY_RUN: '실전 모의',
     LIMITED_LIVE: '제한 실거래',
     PRODUCTION_LIVE: '실거래',
@@ -2273,6 +2284,75 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     RESISTANCE_BEFORE_TP1: '1차 익절 전 저항',
     STOP_TOO_WIDE: '손절 폭 상한 초과',
     STRUCTURE_BEAR: '하락 구조',
+  },
+  /** 계좌의 실행 장소(서버 `venue_kind` — 저장된 실행 모드에서 정함). */
+  venue: {
+    SHADOW: 'Shadow 가상 장부',
+    KIS_PAPER: 'KIS 모의투자',
+    REPLAY: '재현',
+    LIVE_DRY_RUN: '실전 모의',
+    LIMITED_LIVE: '제한 실거래',
+    PRODUCTION_LIVE: '실거래',
+    UNKNOWN: '실행 장소 미확인',
+  },
+  /** execd 모의 venue 상태(`paper_venue_status.v1` state). */
+  venueState: {
+    ENABLED: '열림',
+    DISABLED: '열리지 않음',
+  },
+  /** 모의 venue 를 열지 않은 사유 코드(execd `PAPER_*`). */
+  paperReason: {
+    PAPER_ORDER_FEATURE_ABSENT: '주문 기능 없는 빌드',
+    PAPER_ISOLATION_REQUIRED: '격리된 서비스 계정 필요',
+    PAPER_ENV_MISSING: '모의 환경 파일 없음',
+    PAPER_ENV_FORBIDDEN_KEY: '모의 환경 파일에 금지된 키',
+    PAPER_ENV_INVALID: '모의 환경 파일 형식 오류',
+    PAPER_DUPLICATE_ACCOUNT: '계좌 중복 선언',
+    PAPER_SERVICE_START_FAILED: '브로커 서비스 시작 실패',
+    PAPER_VENUE_REFUSED: '모의 venue 가 거부함',
+  },
+  /** 상태 파일에 이 계좌가 어떻게 있는지(서버 `venue.status`). */
+  venueReport: {
+    REPORTED: 'execd 보고 있음',
+    NOT_DECLARED: '모의 venue 미선언',
+    NOT_REPORTED: '선언됐으나 execd 보고 없음',
+    UNREADABLE: '상태 파일을 읽지 못함',
+  },
+  fileFreshness: {
+    FRESH: '최신',
+    STALE: '낡음',
+    NOT_JUDGED: '낡음 판정 없음',
+  },
+  /** 확인 필요 주문의 출처(서버 `unknown_orders[].source`). */
+  unknownSource: {
+    ORDER_UNKNOWN_RECOVERY: '주문 상태 확인 필요(복구)',
+    SUBMIT_UNKNOWN: '전송했으나 응답 불명',
+    SUBMIT_PENDING: '전송 후 응답 대기',
+    VENUE_MANUAL_INTERVENTION: '모의 venue 가 운영자에게 넘김',
+    RECONCILE_MANUAL_INTERVENTION: '대사가 운영자 확인 요청',
+  },
+  /** execution_reconcile 상태. */
+  reconcileState: {
+    MATCHED: '일치',
+    LAGGING: '반영 지연',
+    DIVERGED_KNOWN: '불일치(원인 앎)',
+    DIVERGED_UNKNOWN: '불일치(원인 모름)',
+    RECOVERING: '복구 중',
+    MANUAL_INTERVENTION_REQUIRED: '운영자 확인 필요',
+  },
+  /** 서버가 계산한 값의 상태(대회 조건 · 수익률). */
+  conditionStatus: {
+    READY: '계산됨',
+    PARTIAL: '일부만 판정',
+    NOT_READY: '계산 불가',
+    LIVE: '최신',
+    STALE: '기준 낡음',
+  },
+  /** 보유 종목이 어느 쪽에 있는지(서버 `holdings[].presence`). */
+  presence: {
+    BOTH: '양쪽',
+    PAPER_ONLY: '모의만',
+    SHADOW_ONLY: 'Shadow 만',
   },
   planStarter: {
     STARTER_IMMEDIATE: '지금 조건 충족',

@@ -1476,6 +1476,527 @@ fn a_heartbeat_mode_is_not_spread_over_two_accounts_of_one_deployment() {
     );
 }
 
+// ── the 모의투자 tab models (DESK2) ─────────────────────────────────────────
+
+/// A `shadow_config.v1` declaring the paper account (`paper[]`) beside the
+/// fixture's instruments; the lake root holds no contest list.
+fn paper_shadow_config(dir: &Path, cash_validity_ms: u64) -> PathBuf {
+    let document = json!({
+        "schema": "shadow_config.v1",
+        "instruments": [],
+        "paper": [{
+            "account_id": PAPER_ACCOUNT, "venue": "KIS_PAPER", "market": "KR",
+            "env_file": dir.join("paper.env"), "token_cache_dir": null, "approved_by": "test",
+            "contest": "hantoo_mtb_2026", "contest_lake_root": dir.join("no-lake"),
+            "cost_schedule": "KR-KIS-PAPER-CONTEST-2026", "cost_effective_from": "2026-10-12",
+            "submit_wait_ms": 3000, "refresh_every_ms": 1000, "cash_max_age_ms": 30000,
+            "cash_validity_ms": cash_validity_ms, "unknown_escalate_after_ms": 600000,
+            "notice_backoff_ms": 1000, "buying_power_probe": null,
+        }],
+    });
+    let path = dir.join("paper_shadow_config.json");
+    std::fs::write(&path, serde_json::to_vec_pretty(&document).unwrap()).unwrap();
+    path
+}
+
+/// `date hour:minute` KST as Unix ns.
+fn kst_ns(date: &str, hour: i64, minute: i64) -> i64 {
+    let (y, rest) = date.split_once('-').unwrap();
+    let (m, d) = rest.split_once('-').unwrap();
+    let (y, m, d): (i64, i64, i64) = (y.parse().unwrap(), m.parse().unwrap(), d.parse().unwrap());
+    // Days since the epoch (proleptic Gregorian, Howard Hinnant's civil_from_days inverse).
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    days * DAY + hour * HOUR + minute * 60_000_000_000 - 9 * HOUR
+}
+
+/// Plants a PAPER BUY order of the paper account (the CHECK off, as the
+/// helper plants the heartbeat).
+#[allow(clippy::too_many_arguments)]
+fn plant_order(
+    conn: &rusqlite::Connection,
+    order_id: &str,
+    intent_id: &str,
+    instrument: &str,
+    scenario: &str,
+    qty: i64,
+    filled: i64,
+    state: &str,
+    at: i64,
+) {
+    conn.execute(
+        "INSERT INTO orders (order_id, broker_order_id, intent_id, idempotency_key, account_id, market, instrument_id, side, \
+         order_kind, qty_raw, qty_scale, limit_price_raw, price_scale, filled_qty_raw, state, execution_mode, scenario_id, \
+         scenario_revision, rung_id, submitted_at_ns, updated_at_ns) \
+         VALUES (?1, NULL, ?2, ?1, ?3, 'KR', ?4, 'BUY', 'LIMIT', ?5, 0, 70000, 0, ?6, ?7, 'PAPER', ?8, 1, NULL, ?9, ?9)",
+        rusqlite::params![order_id, intent_id, PAPER_ACCOUNT, instrument, qty, filled, state, scenario, at],
+    )
+    .unwrap();
+}
+
+fn plant_fill(
+    conn: &rusqlite::Connection,
+    fill_id: &str,
+    order_id: &str,
+    instrument: &str,
+    qty: i64,
+    price: i64,
+    at: i64,
+) {
+    conn.execute(
+        "INSERT INTO fills (fill_id, order_id, broker_fill_id, account_id, instrument_id, side, qty_raw, qty_scale, \
+         price_raw, price_scale, fee_raw, fee_scale, attribution, occurred_at_ns, ingested_at_ns) \
+         VALUES (?1, ?2, ?1, ?3, ?4, 'BUY', ?5, 0, ?6, 0, 10, 0, 'ORDER_ID', ?7, ?7)",
+        rusqlite::params![fill_id, order_id, PAPER_ACCOUNT, instrument, qty, price, at],
+    )
+    .unwrap();
+}
+
+fn paper_status(
+    cash: Option<(i64, i64, i64)>,
+) -> stock_host::execution::kis_venue::PaperVenueStatus {
+    let now_ns = NOW_US * 1_000;
+    stock_host::execution::kis_venue::PaperVenueStatus {
+        account_id: PAPER_ACCOUNT.to_string(),
+        venue: "KIS_PAPER",
+        state: "ENABLED",
+        reason_code: None,
+        order_capability: true,
+        new_risk_ready: true,
+        degraded: Vec::new(),
+        universe_generation: None,
+        manual_intervention: vec!["i-manual".to_string()],
+        broker_cash: cash.map(|(orderable, deposit, as_of)| {
+            stock_host::execution::BrokerCashObservation {
+                account_id: PAPER_ACCOUNT.to_string(),
+                market: MarketId::Kr,
+                venue: "KIS_PAPER".to_string(),
+                orderable_cash: Some(Money::new(orderable, 0).unwrap()),
+                deposit: Some(Money::new(deposit, 0).unwrap()),
+                as_of_ns: Some(as_of),
+                observed_at_ns: as_of,
+                valid_until_ns: now_ns + 50_000_000_000,
+                source_tr: "VTTC8908R".to_string(),
+                quality: Quality::Healthy,
+                reason: None,
+            }
+        }),
+        notices_connected: Some(true),
+        account_truth: Some(Quality::Healthy),
+    }
+}
+
+/// [`answer_golden`] of a model reading two deployments: the paper
+/// deployment's folder is `<paper-state>`, the fixture's `<state>`.
+fn paper_golden(name: &str, answer: runtime::Answer, state: &Path, paper_state: &Path) -> Value {
+    let (data, files) = answer.unwrap();
+    let files: Vec<Value> = files
+        .iter()
+        .map(|f| json!({"name": f.name, "path": f.path, "status": f.status.code(), "blank_reason": f.blank_reason}))
+        .collect();
+    let text = paper_state.display().to_string();
+    let raw = serde_json::to_string(&json!({"data": data, "files": files}))
+        .unwrap()
+        .replace(&text.replace('\\', "\\\\"), "<paper-state>")
+        .replace(&text, "<paper-state>");
+    let mut out = normalized(&serde_json::from_str(&raw).unwrap(), state);
+    fn slash(value: &mut Value) {
+        match value {
+            Value::String(text) if text.contains("<paper-state>") => {
+                *text = text.replace('\\', "/")
+            }
+            Value::Object(map) => map.values_mut().for_each(slash),
+            Value::Array(items) => items.iter_mut().for_each(slash),
+            _ => {}
+        }
+    }
+    slash(&mut out);
+    // The status file names the writing process (`stock-execd:<pid>`).
+    if let Some(producer) = out.pointer_mut("/data/venue/file/producer")
+        && producer.is_string()
+    {
+        *producer = Value::String("stock-execd:<pid>".into());
+    }
+    golden(name, &out);
+    out
+}
+
+/// Writes execd's status file with the production writer.
+fn write_status(
+    dir: &Path,
+    statuses: &[stock_host::execution::kis_venue::PaperVenueStatus],
+    at_ns: i64,
+) {
+    let mut file = stock_host::shadow_config::PaperStatusFile::new(dir, true);
+    let at = stock_host::service::Time {
+        monotonic_ns: at_ns,
+        unix_ns: at_ns,
+    };
+    assert_eq!(file.step(statuses, true, at), None);
+}
+
+/// `ui.runtime_paper.v1` and `ui.runtime_venue_compare.v1` over a Shadow
+/// deployment and a paper deployment: execd's status file (absent, fresh,
+/// stale, DISABLED), broker cash, unknown orders, divergence, the contest
+/// conditions over planted broker fills, and the Shadow comparison.
+#[test]
+fn the_paper_models_read_execds_status_the_fills_and_the_shadow_book() {
+    let fx = fixture();
+    let names = &fx.names;
+    let paper = paper_deployment("PAPER");
+    let now_ns = NOW_US * 1_000;
+
+    // Undeclared, no file: "모의 venue 미선언", every broker figure a reason.
+    let mut bare = fx.config.clone();
+    bare.state_dirs.push(paper.dir.0.clone());
+    let (data, files) =
+        runtime::paper::paper_for(&bare, names, Some("KR"), Some(PAPER_ACCOUNT), NOW_US).unwrap();
+    assert_eq!(data["venue_kind"], "KIS_PAPER");
+    assert_eq!(data["venue"]["status"], "NOT_DECLARED");
+    assert!(
+        data["venue"]["blank_reason"]
+            .as_str()
+            .unwrap()
+            .contains("모의 venue 미선언")
+    );
+    assert_eq!(data["broker_cash"], Value::Null);
+    assert!(data["broker_cash_blank_reason"].is_string());
+    assert_eq!(data["contest"], Value::Null);
+    assert!(
+        data["contest_blank_reason"]
+            .as_str()
+            .unwrap()
+            .contains("paper 선언")
+    );
+    assert_eq!(data["unknown_orders"], json!([]));
+    assert_eq!(data["reconcile_divergence"], json!([]));
+    assert!(files.iter().any(|f| f.name == "paper_venue_status"));
+
+    // Declared; the Shadow book's own entry, scenario and price to compare with.
+    let mut config = bare.clone();
+    config
+        .shadow_configs
+        .push(paper_shadow_config(&paper.dir.0, 60_000));
+    let shadow_db = fx.world.db(stock_runtime::lifecycle::ServiceKind::Execd);
+    let (shadow_scenario, shadow_instrument): (String, String) = shadow_db
+        .query_row(
+            "SELECT scenario_id, instrument_id FROM orders WHERE account_id = ?1 AND side = 'BUY' LIMIT 1",
+            [ACCOUNT_KR],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    let (shadow_price, shadow_scale): (i64, i64) = shadow_db
+        .query_row(
+            "SELECT price_raw, price_scale FROM fills WHERE account_id = ?1 AND side = 'BUY' LIMIT 1",
+            [ACCOUNT_KR],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(shadow_scale, 0, "the fixture's KR prices are whole won");
+    drop(shadow_db);
+    {
+        let conn = paper.db(stock_runtime::lifecycle::ServiceKind::Execd);
+        conn.pragma_update(None, "ignore_check_constraints", true)
+            .unwrap();
+        // The send attempt is planted without its intent row.
+        conn.pragma_update(None, "foreign_keys", false).unwrap();
+        // One order filled in two pieces inside the contest window …
+        let p = shadow_price;
+        let i = shadow_instrument.as_str();
+        plant_order(
+            &conn,
+            "o-p1",
+            "i-p1",
+            i,
+            &shadow_scenario,
+            30,
+            30,
+            "FILLED",
+            kst_ns("2026-10-13", 9, 30),
+        );
+        plant_fill(
+            &conn,
+            "f-p1",
+            "o-p1",
+            i,
+            10,
+            p + 30,
+            kst_ns("2026-10-13", 9, 31),
+        );
+        plant_fill(
+            &conn,
+            "f-p2",
+            "o-p1",
+            i,
+            20,
+            p + 60,
+            kst_ns("2026-10-14", 9, 1),
+        );
+        // … one before it, one sent with no answer, one in UNKNOWN_RECOVERY.
+        plant_order(
+            &conn,
+            "o-p0",
+            "i-p0",
+            "KR:000660",
+            "sc-early",
+            1,
+            1,
+            "FILLED",
+            kst_ns("2026-10-02", 9, 0),
+        );
+        plant_fill(
+            &conn,
+            "f-p0",
+            "o-p0",
+            "KR:000660",
+            1,
+            200_000,
+            kst_ns("2026-10-02", 9, 1),
+        );
+        plant_order(
+            &conn,
+            "o-p2",
+            "i-p2",
+            "KR:000660",
+            "sc-2",
+            5,
+            0,
+            "UNKNOWN_RECOVERY",
+            kst_ns("2026-10-15", 10, 0),
+        );
+        conn.execute(
+            "INSERT INTO execution_broker_submits (intent_id, account_id, venue, payload_hash, attempt_at_ns, outcome, \
+             broker_order_id, msg_cd, msg, resolved_at_ns, broker_org_no) \
+             VALUES ('i-p2', ?1, 'KIS_PAPER', ?2, ?3, 'UNKNOWN', NULL, NULL, NULL, ?3, NULL)",
+            rusqlite::params![PAPER_ACCOUNT, "0".repeat(64), kst_ns("2026-10-15", 10, 0)],
+        )
+        .unwrap();
+        for (id, state, resolved) in [
+            ("rc-open", "DIVERGED_UNKNOWN", None),
+            ("rc-manual", "MANUAL_INTERVENTION_REQUIRED", None),
+            (
+                "rc-done",
+                "DIVERGED_KNOWN",
+                Some(kst_ns("2026-10-16", 10, 0)),
+            ),
+        ] {
+            conn.execute(
+                "INSERT INTO execution_reconcile VALUES (?1, ?2, 'KR:000660', NULL, ?3, '{\"qty\":5}', '{\"qty\":0}', \
+                 'pair reconcile', ?4, ?5)",
+                rusqlite::params![id, PAPER_ACCOUNT, state, kst_ns("2026-10-15", 11, 0), resolved],
+            )
+            .unwrap();
+        }
+    }
+
+    // Declared, no file yet: NOT_REPORTED; the contest counts the window's fills.
+    let (data, _) =
+        runtime::paper::paper_for(&config, names, Some("KR"), Some(PAPER_ACCOUNT), NOW_US).unwrap();
+    assert_eq!(data["venue"]["status"], "NOT_REPORTED");
+    assert_eq!(data["venue"]["declared"], true);
+    let contest = &data["contest"];
+    assert_eq!(contest["contest_id"], "hantoo_mtb_2026", "{data}");
+    assert_eq!(
+        contest["fills_in_window"], 2,
+        "the 10-02 fill is before the window"
+    );
+    assert_eq!(contest["api_orders"]["value"], 1, "two pieces of one order");
+    assert_eq!(contest["trading_days"]["value"], 2);
+    assert_eq!(
+        contest["trade_amount"]["buy"],
+        (10 * (shadow_price + 30) + 20 * (shadow_price + 60)).to_string()
+    );
+    assert_eq!(
+        contest["symbols"]["status"], "NOT_READY",
+        "no contest list in the lake"
+    );
+    assert_eq!(contest["symbols"]["value"], Value::Null);
+    assert_eq!(contest["return"]["status"], "NOT_READY");
+    assert_eq!(contest["return"]["return_pct"], Value::Null);
+    let sources: Vec<&str> = data["unknown_orders"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r["source"].as_str())
+        .collect();
+    assert_eq!(
+        sources,
+        [
+            "ORDER_UNKNOWN_RECOVERY",
+            "SUBMIT_UNKNOWN",
+            "RECONCILE_MANUAL_INTERVENTION"
+        ]
+    );
+    let divergent: Vec<&str> = data["reconcile_divergence"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r["reconcile_id"].as_str())
+        .collect();
+    assert_eq!(divergent.len(), 2);
+    assert!(divergent.contains(&"rc-open") && divergent.contains(&"rc-manual"));
+    assert!(
+        !divergent.contains(&"rc-done"),
+        "a resolved row is not a divergence"
+    );
+
+    // A fresh ENABLED status with the published cash.
+    write_status(
+        &paper.dir.0,
+        &[paper_status(Some((
+            95_000_000,
+            96_000_000,
+            now_ns - 5_000_000_000,
+        )))],
+        now_ns - 10_000_000_000,
+    );
+    let (data, _) =
+        runtime::paper::paper_for(&config, names, Some("KR"), Some(PAPER_ACCOUNT), NOW_US).unwrap();
+    assert_eq!(data["venue"]["status"], "REPORTED");
+    assert_eq!(data["venue"]["state"], "ENABLED");
+    assert_eq!(data["venue"]["account_truth"], "HEALTHY");
+    assert_eq!(data["venue"]["file"]["freshness"], "FRESH");
+    assert_eq!(data["venue"]["file"]["stale_after_sec"], 60);
+    assert_eq!(data["broker_cash"]["orderable_cash"], "95000000");
+    assert_eq!(data["broker_cash"]["deposit"], "96000000");
+    assert_eq!(data["broker_cash"]["source_tr"], "VTTC8908R");
+    assert_eq!(data["broker_cash"]["usable_now"], true);
+    assert_eq!(data["broker_cash_blank_reason"], Value::Null);
+    assert!(
+        data["unknown_orders"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["source"] == "VENUE_MANUAL_INTERVENTION" && r["intent_id"] == "i-manual")
+    );
+    paper_golden(
+        "runtime_paper_kr",
+        runtime::paper::paper_for(&config, names, Some("KR"), Some(PAPER_ACCOUNT), NOW_US),
+        &fx.world.dir.0,
+        &paper.dir.0,
+    );
+    let ret = &data["contest"]["return"];
+    assert_eq!(ret["inputs"]["deposit"]["value"], "96000000");
+    if ret["inputs"]["holdings_value"]["value"].is_null() {
+        assert_eq!(ret["status"], "NOT_READY", "{ret}");
+        assert_eq!(ret["total_eval"], Value::Null);
+    }
+
+    // The same file two minutes old: STALE with its time, the cash not usable.
+    write_status(
+        &paper.dir.0,
+        &[paper_status(Some((
+            95_000_000,
+            96_000_000,
+            now_ns - 125_000_000_000,
+        )))],
+        now_ns - 120_000_000_000,
+    );
+    let (data, files) =
+        runtime::paper::paper_for(&config, names, Some("KR"), Some(PAPER_ACCOUNT), NOW_US).unwrap();
+    assert_eq!(data["venue"]["file"]["freshness"], "STALE");
+    assert!(
+        data["venue"]["blank_reason"]
+            .as_str()
+            .unwrap()
+            .contains("다시 쓰지 않음")
+    );
+    assert_eq!(data["broker_cash"]["usable_now"], false);
+    assert_eq!(
+        data["broker_cash"]["orderable_cash"], "95000000",
+        "the figure stays, marked"
+    );
+    assert!(
+        files
+            .iter()
+            .any(|f| f.name == "paper_venue_status" && f.status.code() == "STALE")
+    );
+
+    // DISABLED: its code, its age not judged, no broker figures.
+    write_status(
+        &paper.dir.0,
+        &[
+            stock_host::execution::kis_venue::PaperVenueStatus::disabled(
+                PAPER_ACCOUNT,
+                "PAPER_ENV_MISSING",
+                "paper.env",
+            ),
+        ],
+        now_ns - 3_600_000_000_000,
+    );
+    let (data, _) =
+        runtime::paper::paper_for(&config, names, Some("KR"), Some(PAPER_ACCOUNT), NOW_US).unwrap();
+    assert_eq!(data["venue"]["state"], "DISABLED");
+    assert_eq!(data["venue"]["reason_code"], "PAPER_ENV_MISSING");
+    assert_eq!(data["venue"]["file"]["freshness"], "NOT_JUDGED");
+    assert_eq!(data["broker_cash"], Value::Null);
+    assert!(
+        data["broker_cash_blank_reason"]
+            .as_str()
+            .unwrap()
+            .contains("DISABLED")
+    );
+
+    // The Shadow comparison: the same scenario's entry price, holdings by side.
+    let (cmp, _) =
+        runtime::paper::venue_compare_for(&config, names, Some("KR"), Some(PAPER_ACCOUNT), NOW_US)
+            .unwrap();
+    paper_golden(
+        "runtime_venue_compare_kr",
+        runtime::paper::venue_compare_for(&config, names, Some("KR"), Some(PAPER_ACCOUNT), NOW_US),
+        &fx.world.dir.0,
+        &paper.dir.0,
+    );
+    assert_eq!(cmp["account_id"], PAPER_ACCOUNT);
+    assert_eq!(cmp["paper"]["account_id"], PAPER_ACCOUNT);
+    assert_eq!(cmp["shadow"]["account_id"], ACCOUNT_KR, "{cmp}");
+    assert_eq!(cmp["shadow_blank_reason"], Value::Null);
+    let entries = cmp["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1, "{}", cmp["entries"]);
+    assert_eq!(entries[0]["scenario_id"], shadow_scenario.as_str());
+    // (10 × (p+30) + 20 × (p+60)) / 30 − p = 50.
+    assert_eq!(entries[0]["price_diff"], "50.0000");
+    assert_eq!(entries[0]["paper"]["fills"], 2);
+    let shadow_held = cmp["holdings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|h| h["instrument_id"] == shadow_instrument.as_str())
+        .unwrap();
+    assert_eq!(shadow_held["presence"], "SHADOW_ONLY");
+    assert_eq!(shadow_held["paper_qty"], Value::Null);
+    assert!(cmp["shadow"]["fills_today"]["fills"].is_i64());
+    assert!(cmp["fills_today_diff"]["value"].is_i64());
+    if cmp["paper"]["nav"]["value"].is_null() {
+        assert_eq!(
+            cmp["nav_diff"]["value"],
+            Value::Null,
+            "never a zero difference"
+        );
+        assert!(cmp["nav_diff"]["blank_reason"].is_string());
+    }
+    // The Shadow account named: no other Shadow account to set beside it.
+    let (cmp, _) =
+        runtime::paper::venue_compare_for(&config, names, Some("KR"), Some(ACCOUNT_KR), NOW_US)
+            .unwrap();
+    assert_eq!(cmp["shadow"], Value::Null);
+    assert!(cmp["shadow_blank_reason"].is_string());
+    assert!(matches!(
+        runtime::paper::paper_for(&config, names, Some("KR"), Some("NOPE"), NOW_US),
+        Err(runtime::Refused::NotFound(_))
+    ));
+    assert!(matches!(
+        runtime::paper::venue_compare_for(&config, names, Some("KR"), Some(""), NOW_US),
+        Err(runtime::Refused::Invalid("INVALID_ACCOUNT", _))
+    ));
+    drop(paper);
+}
+
 // ── HTTP ────────────────────────────────────────────────────────────────────
 
 async fn get(addr: SocketAddr, path: &str) -> (u16, Value) {
@@ -1565,6 +2086,30 @@ async fn the_server_serves_runner_models_as_runtime_source() {
         )
         .await;
         assert_eq!(status, 422);
+    }
+    for (route, schema) in [
+        ("paper", "ui.runtime_paper.v1"),
+        ("venue-compare", "ui.runtime_venue_compare.v1"),
+    ] {
+        let (status, body) = get(
+            addr,
+            &format!("/api/v1/runtime/{route}?market=KR&account={ACCOUNT_KR}"),
+        )
+        .await;
+        assert_eq!(
+            (status, body["schema"].as_str()),
+            (200, Some(schema)),
+            "{body}"
+        );
+        assert_eq!(body["data"]["account_id"], ACCOUNT_KR);
+        let (status, _) = get(
+            addr,
+            &format!("/api/v1/runtime/{route}?market=KR&account=NOPE"),
+        )
+        .await;
+        assert_eq!(status, 404);
+        let (status, _) = get(addr, &format!("/api/v1/runtime/{route}?market=KR")).await;
+        assert_eq!(status, 422, "account= is required");
     }
     let (status, body) = get(addr, "/api/v1/runtime/system").await;
     assert_eq!(

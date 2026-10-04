@@ -1043,8 +1043,35 @@ fn broker_cash_reaches_the_runtime_with_its_absence_and_age_stated() {
     assert_eq!(fresh.deposit.map(|cash| cash.raw()), Some(48_000_000));
     assert_eq!(fresh.source_tr, "VTTC8908R");
     assert!(venue.cash_due(&fresh));
+    assert_eq!(
+        venue.status(now.unix_ns).broker_cash,
+        None,
+        "the status states only a published observation"
+    );
     venue.note_published(&fresh);
     assert!(!venue.cash_due(&fresh), "nothing new to say");
+    // The status (and the status file written on its change) carries the
+    // observation the runner was sent, with the notice channel and the
+    // account truth preflight reads.
+    let status = venue.status(now.unix_ns);
+    assert_eq!(status.broker_cash.as_ref(), Some(&fresh));
+    assert!(status.notices_connected.is_some());
+    assert_eq!(
+        status.account_truth,
+        Some(if status.notices_connected == Some(true) {
+            Quality::Healthy
+        } else {
+            Quality::Degraded
+        })
+    );
+    let line = serde_json::to_value(&status).unwrap();
+    assert_eq!(line["broker_cash"]["orderable_cash"]["raw"], 48_000_000);
+    assert_eq!(line["broker_cash"]["quality"], "HEALTHY");
+    let later = venue.status(now.unix_ns + 1_000_000_000);
+    assert_eq!(
+        later, status,
+        "a refresh that restates the figure leaves the status unchanged"
+    );
     assert!(
         world
             .execd()
