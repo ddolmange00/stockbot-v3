@@ -43,6 +43,8 @@ _JOB_IMPORTS = {
     ),
     "symbol_features": ("stockbot_io.jobs.ingest_symbol_features",),
     "runner_inputs": (
+        "stockbot_io.jobs.collect_fomc_schedule",
+        "stockbot.market_data.macro_release_store",
         "stockbot_io.jobs.ingest_macro_schedule",
         "stockbot_io.jobs.poll_adverse_disclosures",
     ),
@@ -1294,3 +1296,18 @@ def test_runner_inputs_macro_schedule_reads_the_state_ledger(in_process):
     [argv] = calls
     assert argv[argv.index("--ledger") + 1].replace("\\", "/").endswith("data/state/macro_releases.sqlite3")
     assert argv[-1] == "--dry-run"
+
+
+def test_runner_inputs_fomc_schedule_writes_the_state_ledger(in_process):
+    module = _load("runner_inputs")
+    calls: list = []
+
+    def run(argv):
+        calls.append(list(argv))
+        return 0
+
+    assert module.main(["--phase", "fomc_schedule", "--cwd", str(in_process),
+                        "--state-dir", "data/state"], collector=run) == 0  # fmt: skip
+    [argv] = calls
+    assert argv[0] == "--ledger" and argv[1].replace("\\", "/").endswith("data/state/macro_releases.sqlite3")
+    assert argv[-1] == "--commit" and "--lake-root" not in argv

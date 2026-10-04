@@ -6,6 +6,7 @@
 
 | phase | collector | names | proposed slot (registration = operator) |
 |---|---|---|---|
+| ``fomc_schedule`` | ``stockbot_io.jobs.collect_fomc_schedule`` (federalreserve.gov FOMC calendar, one public GET → ``state/macro_releases.sqlite3``) | — | daily 07:05 KST (before ``macro_schedule``) |
 | ``macro_schedule`` | ``stockbot_io.jobs.ingest_macro_schedule`` (``state/macro_releases.sqlite3`` read-only → events ``source=macro_releases``) | — | daily 07:15 and 21:15 KST (after the macro calendar collectors) |
 | ``disclosures_kr`` | ``stockbot_io.jobs.poll_adverse_disclosures --market KR`` (DART ``list.json`` types I·B, today, every page; hot-demand targets) | ``DART_API_KEY`` * | every 5 min 07:00-19:00 KST weekdays |
 | ``disclosures_us`` | ``stockbot_io.jobs.poll_adverse_disclosures --market US`` (SEC submissions per target CIK) | ``SEC_USER_AGENT`` * | every 5 min 18:00-08:00 KST Mon-Sat |
@@ -31,6 +32,7 @@ from open_data import load_names
 JOB = "runner_inputs"
 #: phase -> (credential names, required)
 PHASES: dict[str, tuple[tuple[str, ...], bool]] = {
+    "fomc_schedule": ((), False),
     "macro_schedule": ((), False),
     "disclosures_kr": (("DART_API_KEY",), True),
     "disclosures_us": (("SEC_USER_AGENT",), True),
@@ -38,7 +40,9 @@ PHASES: dict[str, tuple[tuple[str, ...], bool]] = {
 
 
 def collector_argv(phase: str, args: argparse.Namespace) -> list[str]:
-    if phase == "macro_schedule":
+    if phase == "fomc_schedule":
+        argv = ["--ledger", str(Path(args.state_dir) / "macro_releases.sqlite3")]
+    elif phase == "macro_schedule":
         argv = ["--ledger", str(Path(args.state_dir) / "macro_releases.sqlite3"),
                 "--lake-root", args.canonical_root]  # fmt: skip
     else:
@@ -78,11 +82,13 @@ def main(argv: list[str] | None = None, *, collector=None) -> int:
             return EXIT_USAGE
         run = collector
         if run is None:
-            if args.phase == "macro_schedule":
+            if args.phase == "fomc_schedule":
+                from stockbot_io.jobs.collect_fomc_schedule import main as run
+            elif args.phase == "macro_schedule":
                 from stockbot_io.jobs.ingest_macro_schedule import main as run
             else:
                 from stockbot_io.jobs.poll_adverse_disclosures import main as run
-        kwargs = {} if args.phase == "macro_schedule" else {"environ": environ}
+        kwargs = {} if args.phase in {"fomc_schedule", "macro_schedule"} else {"environ": environ}
         return call_collector(log, f"[{JOB}] {args.phase}:", run, collector_argv(args.phase, args), **kwargs)
 
     return run_job(JOB, Path(args.state_dir), body, lock_name=f"{JOB}-{args.phase}", lock_wait_s=0.0)

@@ -6,3 +6,5 @@ rust/stock-host/tests/fixtures/analysis/sources/company_analysis/*.json -text
 tests/fixtures/events_legacy_layout/lake/** -text
 # 공급망 교차언어 fixture — Python 생산자의 정규 바이트(LF 한 줄 끝)와 바이트 비교한다(tests/unit/test_supply_chain_interop.py).
 tests/fixtures/supply_chain.json -text
+# FOMC 일정 원문(federalreserve.gov 2026-10-04 수신 바이트 그대로) — 테스트가 sha256 을 핀한다.
+tests/fixtures/fed_fomccalendars_2026_10_04.htm -text

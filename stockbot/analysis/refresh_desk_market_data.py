@@ -115,6 +115,8 @@ _context_clients: dict[str, object | None] = {}
 _SOURCE_HEALTH_FILENAME = "desk_source_health.json"
 _SOURCE_HEALTH_STORE_FILENAME = "desk_source_health.sqlite3"
 _MACRO_STORE_FILENAME = MACRO_RELEASE_STORE_FILENAME
+#: ``schedule_source`` of the FOMC rows (`stockbot_io.providers.us.fed_fomc_calendar.SCHEDULE_SOURCE`).
+_FOMC_SCHEDULE_SOURCE = "FED_FOMC_CALENDAR"
 _MACRO_REACTION_ATTEMPTS_FILENAME = "macro_reaction_attempts.json"
 _POLYMARKET_MACRO_REGISTRY_FILENAME = "polymarket_macro_markets.json"
 _POLYMARKET_ONCHAIN_CURSOR_FILENAME = "polymarket_onchain_cursor.json"
@@ -1114,7 +1116,14 @@ def _macro_rows(state_dir: Path) -> list[dict[str, object]]:
     path = state_dir / _MACRO_STORE_FILENAME
     if not path.exists():
         return []
-    return _us_only(list(MacroReleaseStore(path).latest(None, None)))
+    # FOMC 일정(`stockbot_io.jobs.collect_fomc_schedule`, Rust §9 매크로 창 입력)은 이 폴백에서 뺀다 —
+    # 정상 회차의 econ_calendar(= 공식 수집기 회차 행)에는 FOMC 가 없으므로, 폴백에만 실리면 수집 실패한 날에만
+    # FOMC 전날·당일 US 신규 진입 보류가 켜진다. 레거시 게이트에 FOMC 를 넣는 것은 owner 판정 사항이다.
+    rows = [
+        row for row in MacroReleaseStore(path).latest(None, None)
+        if not (isinstance(row, Mapping) and row.get("schedule_source") == _FOMC_SCHEDULE_SOURCE)
+    ]
+    return _us_only(rows)
 
 
 def _us_only(rows: list) -> list[dict[str, object]]:
