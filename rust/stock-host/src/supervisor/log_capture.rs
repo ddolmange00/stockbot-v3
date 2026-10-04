@@ -106,13 +106,13 @@ impl RotatingLog {
             && self.size.saturating_add(incoming) > self.max_bytes
             && self.size >= self.retry_at;
         let new_day = self.size > 0 && now.date() != self.day;
-        if over || new_day {
-            if let Err(error) = self.rotate(now) {
-                self.retry_at = self.size.saturating_add(self.max_bytes / 4);
-                self.day = now.date();
-                let note = format!("[log] rotation of {} failed: {error}\n", self.stem);
-                self.append(note.as_bytes())?;
-            }
+        if (over || new_day)
+            && let Err(error) = self.rotate(now)
+        {
+            self.retry_at = self.size.saturating_add(self.max_bytes / 4);
+            self.day = now.date();
+            let note = format!("[log] rotation of {} failed: {error}\n", self.stem);
+            self.append(note.as_bytes())?;
         }
         self.append(line)
     }
