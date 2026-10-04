@@ -25,7 +25,7 @@
 //! | `invalidation_model` | `X`, `H`, the cushion, the close confirmation, EXIT_BY_AVG, `STOP_TOO_WIDE` on `anchor − H`, the weakening record | §4-1 packages only (`SWING_PM_V3`, "Plan models" below): `X` = the scenario's structure floor (the runner's frozen `structure_floor`, or the request evaluation's `floor`), `H` = its stop, the package's `SWING_PM_V3` keys, `manage.rs` `x_broken` for the threshold, the runner's `SCENARIO_WEAKENED` tape links of the candidate (`scan.rs` "Weakening") |
 //! | `ladder` | starter · main · leg 2 · leg 3 | the pinned package's plan model ("Plan models"): `SWING_3_TRANCHE_V1` = one leg, the whole 1R; `SWING_STARTER_LADDER_V1` = `stock_strategy::swing_ladder` `decide_starter`, `plan_starter_ladder`; `SWING_INVALIDATION_LADDER_V1` = `plan_invalidation_ladder` ([`x_plan`]) — on the runner's own inputs (key-level supports below the price, `FEATURE.atr_14` on the price grid), shown as the active plan or, when the active version does not plan a ladder, in the `if_active` column |
 //! | `reward` | target or none, TP rungs in R; §4-1: reward/risk on the planned average, a multiplier only | the coordinates and the package's position policy (`tp1_r`, `tp2_r`, trail) |
-//! | `against` | the evidence against | the facts above read by the fixed rules in [`rules_value`] (missing grade axes, small samples, an interval under one half, resistance inside the chase band or before the first take-profit, a stop wider than the package's cap, an ineligible Family, an untracked instrument, a bearish last swing break, a candidate pinned to a version that is not active, a recorded weakening, a market without the close confirmation) |
+//! | `against` | the evidence against | the facts above read by the fixed rules in [`rules_value`] (missing grade axes, small samples, an interval under one half, resistance inside the chase band or before the first take-profit, a stop wider than the package's cap, an ineligible Family, an untracked instrument, a bearish last swing break, a candidate pinned to a version that is not active, a recorded weakening) |
 //!
 //! The last price is the latest completed daily close (the lake has no
 //! intraday bars), as in the scenario route; `gaps[]` says so.
@@ -112,6 +112,7 @@ use super::server::AppState;
 use crate::composition::derive::{KR_TURNOVER_FLOOR_KRW, US_TURNOVER_FLOOR_USD, lane_breakout};
 use crate::composition::derive_acc::walk;
 use crate::composition::discovery::weeks_before;
+use crate::composition::manage::US_CLOSE_CONFIRM_MINUTES;
 use crate::composition::plan::{
     ChaseArchetype, MAX_STOP_WIDTH_BP, NOTIONAL_CAP_PPM, RISK_BUDGETS, STARTER_LADDER_POLICIES,
     chase_archetype, plans_starter,
@@ -2298,7 +2299,7 @@ fn ladder_value(
 }
 
 const V1_SHARE_RULE: &str = "스타터 = 계획 수량의 1/3(올림) · 2차 ≤ 스타터 · 3차 = 나머지(≤ 2차) — 세 칸 합계가 1R 계획 수량, 본진입은 스타터가 남긴 1R 잔여(2·3차와 같은 잔여의 다른 갈래), 손절은 하나";
-const X_SHARE_RULE: &str = "전 트랜치(스타터·본진입·2·3차)가 모두 체결된다고 보고 계획 평단 기준 Σ 수량×(가격 − 하드 손절 H) ≤ 1R — 비중은 트랜치 3개 이하면 균등, 4개면 3:2:2:2 · 2·3차는 무효화선 X 위·스타터 아래에만 · 놓을 자리가 없으면 스타터가 1R 전부 · 본진입 뒤에도 2·3차 유지 · 미체결 2·3차는 다음 거래일 같은 값으로 다시 건다";
+const X_SHARE_RULE: &str = "전 트랜치(스타터·본진입·2·3차)가 모두 체결된다고 보고 계획 평단 기준 Σ 수량×(가격 − 하드 손절 H) ≤ 1R — 비중은 트랜치 3개 이하면 균등, 4개면 3:2:2:2 · 2·3차는 무효화선 X 위·스타터 아래에만 · 2·3차 자리가 없으면 스타터 1/3 + 본진입(트리거 확인) 2/3 — 1R 전부를 스타터에 즉시 싣지 않는다(본진입 자리도 없으면 스타터만 1R 의 1/3) · 본진입 뒤에도 2·3차 유지 · 기간 안에 만료된 2·3차는 다음 거래일 같은 값으로 다시 건다(X 유지·시나리오 유효·kill 이력 없음)";
 
 /// The §4-1 ladder (module doc, "The §4-1 plan"): [`x_plan`]'s tranches as
 /// shares of the plan.
@@ -2311,13 +2312,18 @@ fn x_ladder_value(
     st: &StarterInputs,
     planned: &Result<XPlan, XRefusal>,
 ) -> Value {
+    // The runner's trigger path when no starter was placed (`plan.rs` `size`,
+    // X-model branch): one entry of the whole 1R at the chase limit. A starter
+    // plan never puts the whole 1R in at once — with no ladder room it is a
+    // third now and two thirds at the trigger (§4-1, STR-27 M6).
     let single_entry = json!({
         "leg": "MAIN",
+        "basis": "NO_STARTER",
         "price": px(c.entry),
         "price_to": chase.map(px),
         "share": "1R 전부",
         "text": format!(
-            "스타터 없이 트리거 {} 돌파 확인으로 들어가면 지정가 {}까지 본진입 한 번에 1R 전부(사다리 없음, 1주당 위험 = 지정가 − 하드 손절 H)",
+            "스타터를 걸지 않았을 때만: 트리거 {} 돌파 확인으로 지정가 {}까지 본진입 한 번에 1R 전부(사다리 없음, 1주당 위험 = 지정가 − 하드 손절 H) — 스타터를 건 계획은 1R 전부를 스타터에 싣지 않는다(2·3차 자리가 없으면 스타터 1/3 + 본진입 2/3)",
             money(market, c.entry),
             chase.map_or("—".into(), |p| money(market, p))
         ),
@@ -2432,7 +2438,17 @@ fn x_ladder_value(
     let average = ratio_price(l.planned_notional, total_qty, scale);
     let per_share = ratio_price(l.planned_notional - h_raw * total_qty, total_qty, scale);
     let tranches = 1 + usize::from(l.main.is_some()) + l.legs.len();
-    let alone = tranches == 1;
+    // §4-1: no ladder room is a third now and two thirds at the trigger;
+    // with no main either, the starter alone on a third.
+    let split = match (l.legs.is_empty(), l.main.is_some()) {
+        (false, _) => "",
+        (true, true) => {
+            " — 무효화선 X 위·스타터 아래에 놓을 2·3차 자리가 없어 스타터 1/3 + 트리거 확인 본진입 2/3(1R 전부를 스타터에 즉시 싣지 않음)"
+        }
+        (true, false) => {
+            " — 2·3차 자리도 본진입 자리도 없어 스타터만 1R 의 1/3(나머지 2/3 는 계획하지 않음)"
+        }
+    };
     // The notional cap binds when the plan was sized on less than 1R
     // (`plan_invalidation_ladder` `B' = min(B, cap × D / S)`).
     let capped = l.sized_budget < plan.budget_1r;
@@ -2441,11 +2457,7 @@ fn x_ladder_value(
         average.map_or("—".into(), |p| money(market, p)),
         money(market, h),
         per_share.map_or("—".into(), |p| money(market, p)),
-        if alone {
-            " — 무효화선 X 위·스타터 아래에 놓을 2·3차 자리가 없어 스타터 한 번에 진입"
-        } else {
-            ""
-        },
+        split,
         if capped {
             format!(
                 " · 종목당 한도({})에 묶여 계획 위험은 1R 의 {}",
@@ -2791,15 +2803,10 @@ fn invalidation_model_value(
     // first price on the grid that is not under it.
     let confirm_below =
         x.and_then(|x| scaled(x, -i64::from(rules.confirm_buffer_bps), RoundMode::Up));
-    let (confirm_status, confirm_reason) = match market {
-        MarketId::Kr => ("READY", Value::Null),
-        MarketId::Us => (
-            "NOT_READY",
-            json!(
-                "미국장은 종가 확인 창이 정해지지 않아 X 종가 확인을 하지 않음 — 하드 손절 H 만 지킨다"
-            ),
-        ),
-    };
+    // `manage.rs` `close_confirm_window`: KR the closing call auction (its VI
+    // extension included), US the regular session's last
+    // `US_CLOSE_CONFIRM_MINUTES` — both judged (§4-1 판정 시점 근사).
+    let (confirm_status, confirm_reason) = ("READY", Value::Null);
     let width_bp = h.and_then(|h| bp(c.entry, h, c.entry));
     let too_wide = h.is_some_and(|h| x_too_wide(c.entry, h, rules.width_cap_ppm));
     let weakening = match (&input.runner.weakened, input.runner.candidate.is_some()) {
@@ -2840,14 +2847,18 @@ fn invalidation_model_value(
     );
     let confirm_text = match market {
         MarketId::Kr => format!(
-            "보유 중 일봉 종가(장 마감 동시호가)가 {}(무효화선 X -{}) 미만으로 {}번 마감하면 무효 확정 → 평단 아래면 손절 청산, 평단 이상이면 익절·본절 청산(전량)",
+            "보유 중 종가 단일가 직전 마지막 체결가(일봉 종가 근사 — VI 로 단일가가 연장되면 연장 종료까지)가 {}(무효화선 X -{}) 미만으로 {}번 마감하면 무효 확정 → 평단 아래면 손절 청산, 평단 이상이면 익절·본절 청산(전량)",
             confirm_below.map_or("—".into(), |p| money(market, p)),
             pct_abs(i64::from(rules.confirm_buffer_bps)),
             rules.confirm_bars
         ),
-        MarketId::Us => {
-            "미국장은 X 종가 확인을 하지 않음(종가 확인 창 미정) — 하드 손절 H 만".to_string()
-        }
+        MarketId::Us => format!(
+            "보유 중 정규장 마지막 {}분의 마지막 체결가(일봉 종가 근사)가 {}(무효화선 X -{}) 미만으로 {}번 마감하면 무효 확정 → 평단 아래면 손절 청산, 평단 이상이면 익절·본절 청산(전량)",
+            US_CLOSE_CONFIRM_MINUTES,
+            confirm_below.map_or("—".into(), |p| money(market, p)),
+            pct_abs(i64::from(rules.confirm_buffer_bps)),
+            rules.confirm_bars
+        ),
     };
     let text = format!(
         "무효화선 X {}{} · 하드 손절 H {}(X − {} ATR) · {confirm_text} · 장중 체결가가 H 이하면 확인 없이 보호 청산 · X 위의 하락은 정상 눌림(2·3차 자리) — 지표 악화만으로는 무효화하지 않음",
@@ -3069,13 +3080,6 @@ fn against_value(
                 str_of(&x_model["weakening"], "last_at")
                     .map_or("—".to_string(), |at| local_at(market, at))
             ),
-        );
-    }
-    if x_model["confirm"]["status"] == "NOT_READY" {
-        push(
-            "X_CONFIRM_NOT_READY",
-            "미국장은 무효화선 X 종가 확인이 없음 — 하드 손절 H 터치 전까지 무효화 청산 없음"
-                .into(),
         );
     }
     if fresh == Some(false) {
@@ -3427,7 +3431,6 @@ pub fn rules_value() -> Value {
             {"code": "STRUCTURE_BEAR", "when": "마지막 스윙 깊이 구조 돌파가 하락"},
             {"code": "PIN_NOT_ACTIVE", "when": "러너 후보가 고정된 판본이 지금 활성 판본이 아님"},
             {"code": "SCENARIO_WEAKENED", "when": "러너가 이 후보의 약화(돌파 뒤 트리거 아래 되밀림)를 기록함"},
-            {"code": "X_CONFIRM_NOT_READY", "when": "무효화선 X 종가 확인을 하지 않는 시장(미국장)"},
         ],
         "note": "읽기 규칙일 뿐 진입·사이징·차단 입력이 아님. 통계는 관측 전용",
     })

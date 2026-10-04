@@ -565,11 +565,17 @@ fn every_tranche_is_sized_at_the_planned_average() {
     assert_eq!((average - 47_500) * 40, plan.planned_risk);
 }
 
-/// No support and no ATR → no leg: the starter is the whole 1R —
-/// floor(100,000 / (49,800 − 47,500)) = floor(43.47) = 43 shares, 98,900 at
-/// risk — never a refused starter (§4-1).
+/// No support and no ATR → no leg. The starter is never refused and never the
+/// whole 1R at once (§4-1, STR-27 ⑥): a third now, two thirds at the trigger.
+/// Weights 1, 2: D = 2,300 + 2 × 4,000 = 10,300, S = 49,800 + 103,000 =
+/// 152,800, cap × D / S = 269,633 > 1R → B' = 100,000; q = floor(100,000 /
+/// 10,300) = 9 · floor(200,000 / 10,300) = 19; risk 20,700 + 76,000 = 96,700.
+/// The old answer — one 1R starter of floor(100,000 / 2,300) = 43 shares —
+/// put the whole budget in at once.
+/// With no main either the starter alone is a third: floor(100,000 / 6,900) =
+/// 14 shares, 32,200 at risk.
 #[test]
-fn no_placeable_leg_is_one_1r_entry() {
+fn no_placeable_leg_is_a_third_now_and_two_thirds_at_the_trigger() {
     let plan = ladder(
         49_800,
         Some(51_500),
@@ -580,11 +586,16 @@ fn no_placeable_leg_is_one_1r_entry() {
         &[],
         None,
     )
-    .expect("a single entry, not a refusal");
-    assert_eq!(plan.starter_qty, 43);
-    assert_eq!(plan.main, None);
+    .expect("two tranches, not a refusal");
+    assert_eq!(plan.starter_qty, 9);
+    assert_eq!(plan.main, Some(tranche(51_500, 19)));
     assert!(plan.legs.is_empty());
-    assert_eq!(plan.planned_risk, 98_900);
+    assert_eq!(plan.planned_risk, 96_700);
+    assert_eq!((plan.planned_qty, plan.planned_notional), (28, 1_426_700));
+    let alone = ladder(49_800, None, 48_000, 47_500, 100_000, 4_000_000, &[], None)
+        .expect("the starter alone");
+    assert_eq!((alone.starter_qty, alone.main), (14, None));
+    assert_eq!(alone.planned_risk, 32_200);
 }
 
 /// X = 49,200, H = 48,700: leg1 49,500 is above X, leg2 49,000 is not —
@@ -654,10 +665,12 @@ fn the_notional_cap_scales_the_whole_plan() {
 }
 
 /// 1R = 10,000: the four-tranche plan gives the legs and the main
-/// floor(20,000 / 21,900) = 0 shares, so they go and the starter is the 1R:
-/// floor(10,000 / 2,300) = 4. A budget under one starter share is no plan.
+/// floor(20,000 / 21,900) = 0 shares, so the legs go; starter and main at
+/// 1 : 2 give the starter floor(10,000 / 10,300) = 0, so the main goes too and
+/// the starter alone takes its third: floor(10,000 / 6,900) = 1 share, 2,300
+/// at risk. A budget under one share of that third is no plan.
 #[test]
-fn a_budget_too_small_for_a_leg_is_one_entry_and_none_is_no_plan() {
+fn a_budget_too_small_for_the_split_is_a_third_alone_and_none_is_no_plan() {
     let small = ladder(
         49_800,
         Some(51_500),
@@ -671,11 +684,11 @@ fn a_budget_too_small_for_a_leg_is_one_entry_and_none_is_no_plan() {
     .expect("plans");
     assert_eq!(
         (small.starter_qty, small.main, small.legs.len()),
-        (4, None, 0)
+        (1, None, 0)
     );
-    assert_eq!(small.planned_risk, 9_200);
+    assert_eq!(small.planned_risk, 2_300);
     assert_eq!(
-        ladder(49_800, None, 48_000, 47_500, 2_000, 4_000_000, &[], None),
+        ladder(49_800, None, 48_000, 47_500, 6_000, 4_000_000, &[], None),
         Err(LadderRefusal::NoShares)
     );
 }

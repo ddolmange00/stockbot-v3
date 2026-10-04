@@ -2000,3 +2000,21 @@ fn a_resting_leg_is_withdrawn_before_the_add_and_the_add_waits() {
     assert_eq!(lot.rung("main"), RungStatus::Discarded);
     assert_eq!(lot.rung("leg3"), RungStatus::Discarded);
 }
+
+/// STR-27 M7, the older pin: 1.1.0's stop exit leaves the candidate as it
+/// always did — closing the scenario invalidated on an H touch is §4-1's
+/// (`S04_SWING_BREAKOUT@1.3.0`) alone.
+#[test]
+fn a_v1_stop_exit_never_invalidates_the_candidate() {
+    let mut lot = Lot::starter_filled();
+    let exit = lot.mark(9_690, kst(10, 7, 0));
+    assert_eq!(buy_or_sell(&exit).purpose, Purpose::ProtectiveExit);
+    assert!(
+        !exit.outputs.iter().any(|output| matches!(
+            output,
+            ManageOutput::Candidate(CandidateMove::Invalidated { .. })
+        )),
+        "{:?}",
+        exit.outputs
+    );
+}

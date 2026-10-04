@@ -132,8 +132,9 @@ describe('ui.symbol_plan.v1 — §4-1 무효화 모델(S04 1.3.0) 골든', () =>
     for (const r of legs) expect(Number(r.price)).toBeGreaterThan(Number(im.x));
     expect(x.ladder?.x_plan?.planned_average).not.toBeNull();
     expect(x.reward?.rr_mult).toBe(1);
-    expect(us.invalidation_model?.confirm.status).toBe('NOT_READY');
-    expect(us.against.map((a) => a.code)).toContain('X_CONFIRM_NOT_READY');
+    // STR-27: the US close of X is judged (the regular session's last ten minutes).
+    expect(us.invalidation_model?.confirm.status).toBe('READY');
+    expect(us.against.map((a) => a.code)).not.toContain('X_CONFIRM_NOT_READY');
   });
 
   it('차트: X·H 선과 정상 눌림·쿠션 상자 = 서버 lo·hi 그대로(화면 계산 없음)', () => {

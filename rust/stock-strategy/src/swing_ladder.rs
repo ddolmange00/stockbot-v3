@@ -62,12 +62,15 @@
 //!
 //! ```text
 //! legs        = place_ladder's leg1, leg2 on the tick grid (down), kept only X < leg < the tranche above
-//! tranches    = starter (L0) · main (M, the trigger's chase limit) · the legs      — no leg: the starter alone
+//! tranches    = starter (L0) · main (M, the trigger's chase limit) · the legs
 //! weights     = 1 each with up to three tranches; starter 3, main 2, legs 2 with four   [U]
+//!               no leg: starter 1, main 2 (a third now, two thirds at the trigger)      [U]
+//!               no leg and no main: the starter alone on a third of B                   [U]
 //! D           = Σ wᵢ (pᵢ − H)          S = Σ wᵢ pᵢ
 //! B'          = min(B, floor(notional_cap × D / S))                                 the notional cap, exact
 //! qᵢ          = floor(wᵢ × B' / D), then ≤ floor(adv_cap / pᵢ), a leg ≤ the tranche above it
-//! a leg or the main at 0 shares is dropped and the plan sized again; the starter at 0 is no plan
+//! a leg or the main at 0 shares is dropped and the plan sized again; the starter at 0 drops the
+//! rest and is sized alone on its third; the starter alone at 0 is no plan
 //! ```
 //!
 //! So `Σ qᵢ (pᵢ − H) ≤ Σ wᵢ B' (pᵢ − H) / D = B' ≤ 1R` — the plan's worst case
@@ -76,9 +79,13 @@
 //! planned average `Σ qᵢ pᵢ / Σ qᵢ` less `H` (§4-1 "사이징 분모(1R) = 계획 평단 −
 //! H", "Σ qᵢ × (pᵢ − H) ≤ 1R"). The weights keep the starter at a third of the
 //! planned shares or more (§5-2 "계획 1R 의 1/3") and the descending ladder
-//! non-increasing (§5-2 "q1≥q2≥q3"); with no placeable leg the starter is the
-//! whole 1R (§4-1 "배치 가능한 leg 가 0개면 스타터를 거절하지 않고 계획 1R 단일
-//! 진입으로 바꾼다").
+//! non-increasing (§5-2 "q1≥q2≥q3"). With no placeable leg the starter is not
+//! refused and never carries the whole 1R at once: it is a third and the main
+//! entry at the trigger the other two (§4-1 "배치 가능한 사다리 leg 가 0개면
+//! 스타터를 거절하지 않고 스타터 1/3 + 본진입(트리거 확인) 2/3 의 2트랜치로
+//! 계획한다(추격 금지 유지 — 1R 전부를 스타터에 즉시 싣지 않는다)"); with no
+//! main either (no chase limit above the starter) the starter alone is sized
+//! on a third of `B'` and the rest of 1R is not planned.
 //!
 //! # Where this differs from Python (`STRATEGY.md` wins)
 //!
@@ -551,8 +558,8 @@ pub struct PlannedTranche {
 pub struct InvalidationLadder {
     /// Shares of the starter.
     pub starter_qty: i64,
-    /// The main entry at the trigger; `None` when none was given, nothing was
-    /// left for it, or no leg was placeable (the starter is the whole 1R).
+    /// The main entry at the trigger; `None` when none was given or nothing
+    /// was left for it (the starter is then a third of the plan alone).
     pub main: Option<PlannedTranche>,
     /// The legs, strictly descending above `X`, quantities non-increasing.
     pub legs: Vec<PlannedTranche>,
@@ -599,12 +606,15 @@ pub struct InvalidationLadderInput<'a> {
 }
 
 /// The §4-1 weights of `n` tranches (starter first): equal with up to three,
-/// the starter a third of the shares with four.
-fn tranche_weights(n: usize) -> Vec<i128> {
+/// the starter a third of the shares with four; the starter and the main with
+/// no leg are a third and two thirds.
+fn tranche_weights(n: usize, with_main: bool) -> Vec<i128> {
     if n >= 4 {
         let mut weights = vec![3];
         weights.extend(std::iter::repeat_n(2, n - 1));
         weights
+    } else if n == 2 && with_main {
+        vec![1, 2]
     } else {
         vec![1; n]
     }
@@ -658,19 +668,21 @@ pub fn plan_invalidation_ladder(
             }
         }
     }
-    let mut with_main = main.is_some() && !legs.is_empty();
+    let mut with_main = main.is_some();
     loop {
-        // Tranches: starter, main, legs — no leg is the starter alone.
+        // Tranches: starter, main, legs. No leg: the starter a third and the
+        // main two; no main either: the starter alone on a third of B'.
         let mut prices = vec![limit];
         if with_main && let Some(main) = main {
             prices.push(main);
         }
         prices.extend(legs.iter().map(|(price, _)| *price));
-        let weights = tranche_weights(prices.len());
+        let weights = tranche_weights(prices.len(), with_main);
         let d: i128 = weights.iter().zip(&prices).map(|(w, p)| w * (p - h)).sum();
         let s: i128 = weights.iter().zip(&prices).map(|(w, p)| w * p).sum();
         let budget = input.budget_1r.min(input.notional_cap.max(0) * d / s);
-        let mut quantities: Vec<i128> = weights.iter().map(|w| w * budget / d).collect();
+        let alone = if prices.len() == 1 { 3 } else { 1 };
+        let mut quantities: Vec<i128> = weights.iter().map(|w| w * budget / (d * alone)).collect();
         if let Some(cap) = input.order_cap {
             for (qty, price) in quantities.iter_mut().zip(&prices) {
                 *qty = (*qty).min(cap.max(0) / price);
@@ -684,14 +696,18 @@ pub fn plan_invalidation_ladder(
             above = *qty;
         }
         if quantities[0] < 1 {
-            return Err(LadderRefusal::NoShares);
+            if prices.len() == 1 {
+                return Err(LadderRefusal::NoShares);
+            }
+            // No share of the starter in a split plan: the starter alone, on
+            // its third.
+            with_main = false;
+            legs.clear();
+            continue;
         }
         if let Some(zero) = quantities.iter().skip(first_leg).position(|qty| *qty < 1) {
             // The deepest legs go first: everything from the first empty one.
             legs.truncate(zero);
-            if legs.is_empty() {
-                with_main = false;
-            }
             continue;
         }
         if with_main && quantities[1] < 1 {

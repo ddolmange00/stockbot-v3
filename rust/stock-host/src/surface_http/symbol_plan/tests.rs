@@ -980,10 +980,11 @@ fn kr_x_model_plans_on_x_and_h() {
 }
 
 /// US, S04 1.3.0, outside the runner's universe: the same X/H plan in
-/// dollars, but the US has no close confirmation of X (the runner keeps H
-/// only) — said, never judged.
+/// dollars, and the close confirmation of X judged as the runner judges it in
+/// the US (STR-27, `STRATEGY.md` §4-1 판정 시점 근사): the last trade of the
+/// regular session's last ten minutes (`manage.rs` `US_CLOSE_CONFIRM_MINUTES`).
 #[test]
-fn us_x_model_has_no_close_confirmation() {
+fn us_x_model_judges_the_close_in_the_last_ten_minutes() {
     let ir = ir(S04_130);
     let d1 = bars(&breakout_path(1), MarketId::Us, 2, WICK);
     let now_ns = at_ns("2026-09-25", 21);
@@ -1008,7 +1009,10 @@ fn us_x_model_has_no_close_confirmation() {
     assert_eq!(data["status"], "PLAN", "{data:#}");
     assert_eq!(data["basis"]["coordinates"], "REQUEST_EVALUATION");
     let model = &data["invalidation_model"];
-    assert_eq!(model["confirm"]["status"], "NOT_READY");
+    assert_eq!(model["confirm"]["status"], "READY");
+    assert_eq!(model["confirm"]["blank_reason"], Value::Null);
+    let confirm = model["confirm"]["text"].as_str().unwrap();
+    assert!(confirm.contains("마지막 10분"), "{confirm}");
     assert_eq!(model["x_source"], "base_low");
     assert_eq!(model["weakening"]["state"], Value::Null);
     let close = data["invalidation"]
@@ -1017,9 +1021,9 @@ fn us_x_model_has_no_close_confirmation() {
         .iter()
         .find(|i| i["spec"] == "invalidation_line_close_break")
         .unwrap();
-    assert_eq!(close["evaluated_by_runner"], false);
+    assert_eq!(close["evaluated_by_runner"], true);
     assert!(
-        data["against"]
+        !data["against"]
             .as_array()
             .unwrap()
             .iter()

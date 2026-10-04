@@ -495,6 +495,7 @@ use stock_data::calendar::{
 };
 use stock_data::intraday::session_elapsed_fraction;
 use stock_data::quant::limit_reaper::decide_support_lost;
+use stock_data::resample::session_interval;
 use stock_domain::abi::SemanticAbiV1;
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::candidate::CandidateId;
@@ -739,11 +740,17 @@ pub enum HoldReason {
     /// the evidence, the books are unchanged and the lot is not frozen.
     #[serde(rename = "ADD_REFUSED")]
     AddRefused,
+    /// New risk (a ladder leg, the main entry, a ⑥.5 add) of a lot whose §4-1
+    /// EXIT_BY_AVG is decided (`ManageMemory::x_exit`): the scenario is
+    /// invalidated until the lot is closed (`SWING_PM_V3`, module doc
+    /// "Invalidation model").
+    #[serde(rename = "SCENARIO_INVALIDATED")]
+    ScenarioInvalidated,
 }
 
 impl HoldReason {
     /// Every reason, in declaration order.
-    pub const ALL: [HoldReason; 22] = [
+    pub const ALL: [HoldReason; 23] = [
         HoldReason::DataNotActionable,
         HoldReason::TruthNotFresh,
         HoldReason::ExitWorking,
@@ -766,6 +773,7 @@ impl HoldReason {
         HoldReason::ViActive,
         HoldReason::ViUnknown,
         HoldReason::AddRefused,
+        HoldReason::ScenarioInvalidated,
     ];
 
     /// Stable contract string.
@@ -793,6 +801,7 @@ impl HoldReason {
             HoldReason::ViActive => "VI_ACTIVE",
             HoldReason::ViUnknown => "VI_UNKNOWN",
             HoldReason::AddRefused => "ADD_REFUSED",
+            HoldReason::ScenarioInvalidated => "SCENARIO_INVALIDATED",
         }
     }
 }
@@ -860,6 +869,11 @@ pub enum Cause {
     /// §4-1 재무장: a ladder leg whose `DAY` order expired unfilled is planned
     /// again at the same price (`PositionEvent::RungRearmed`).
     LadderRearm,
+    /// §4-1 the closing judgement of `X` itself, never a sell: a judgement
+    /// the print could not support (held `DATA_NOT_ACTIONABLE`), and the
+    /// judged print set beside the day's actual close (module doc,
+    /// "Invalidation model").
+    InvalidationJudgement,
 }
 
 impl Cause {
@@ -885,6 +899,7 @@ impl Cause {
             Cause::ExitByAvgStopLoss => "EXIT_BY_AVG_STOP_LOSS",
             Cause::ExitByAvgTakeProfit => "EXIT_BY_AVG_TAKE_PROFIT",
             Cause::LadderRearm => "LADDER_REARM",
+            Cause::InvalidationJudgement => "INVALIDATION_JUDGEMENT",
         }
     }
 
@@ -909,6 +924,7 @@ impl Cause {
             "EXIT_BY_AVG_STOP_LOSS" => Cause::ExitByAvgStopLoss,
             "EXIT_BY_AVG_TAKE_PROFIT" => Cause::ExitByAvgTakeProfit,
             "LADDER_REARM" => Cause::LadderRearm,
+            "INVALIDATION_JUDGEMENT" => Cause::InvalidationJudgement,
             other => Cause::Rule(Rule::from_code(other)?),
         })
     }
@@ -1325,6 +1341,17 @@ pub enum CandidateMove {
         candidate: CandidateId,
         /// The why_not marker: the hold's code.
         reason: &'static str,
+    },
+    /// §4-1 (`SWING_PM_V3`): the lot's scenario is invalidated — `X` broke on
+    /// the close (EXIT_BY_AVG decided) or the hard stop `H` was touched — so
+    /// the candidate closes `THESIS_INVALIDATED` under its usual cooldown and
+    /// is never entered again (`ScanRuntime::close_candidate`; a candidate
+    /// already closed stays as it is).
+    Invalidated {
+        /// The candidate.
+        candidate: CandidateId,
+        /// The cause's code: the close's evidence.
+        cause: &'static str,
     },
 }
 
@@ -1950,8 +1977,10 @@ pub struct ManageMemory {
     /// judgement, so every sidecar written before it reads as it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     x_confirm: Option<XConfirm>,
-    /// §4-1 EXIT_BY_AVG decided and not yet sent — its cause, so a held exit is
-    /// tried again on every later price until it goes out.
+    /// §4-1 EXIT_BY_AVG decided — its cause. Kept until the lot is closed: a
+    /// held exit, or one whose sell ended without emptying the lot, is tried
+    /// again on every later price, and no new risk is taken meanwhile
+    /// ([`HoldReason::ScenarioInvalidated`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     x_exit: Option<Cause>,
     /// §4-1 "사다리 leg 가 X 위에 대기 중이면 time-stop 을 세지 않는다": the
@@ -1973,6 +2002,32 @@ pub struct XConfirm {
     pub closes_before: u32,
     /// The latest judgement on `date`: under `X × (1 − buffer)`.
     pub broken: bool,
+    /// The print the latest judgement on `date` read — the close it stands
+    /// in for (KR: the last trade before the closing call; US: the last
+    /// trade of the regular session's last ten minutes). Absent in a
+    /// document from before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price: Option<Price>,
+    /// `date`'s actual `D1` close, set beside [`XConfirm::price`] once that
+    /// bar completed: the approximation's error, recorded (§4-1 "근사 오차는
+    /// 다음 날 실제 종가와 대조해 기록").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actual_close: Option<Price>,
+}
+
+/// Why a §4-1 lot never re-arms a leg again (module doc, "Invalidation
+/// model").
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum RearmOff {
+    /// The kill switch engaged: a resumption after a human stop is a new
+    /// decision, never an automatic re-arm (§4-1 "kill 해제 뒤 자동 재무장하지
+    /// 않는다").
+    #[serde(rename = "KILL")]
+    Kill,
+    /// The candidate's scenario closed (superseded, stale evidence, demoted,
+    /// expired, invalidated): no scenario, no re-arm (§4-1 "시나리오 유효").
+    #[serde(rename = "SCENARIO_CLOSED")]
+    ScenarioClosed,
 }
 
 /// One focus zone a lot is in.
@@ -2010,6 +2065,15 @@ struct LadderMemory {
     /// id — a `DAY` leg that expired unfilled is re-armed only on a later day.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     leg_sent_on: BTreeMap<String, NaiveDate>,
+    /// §4-1 재무장: when each of those orders ended cancelled, by intent id
+    /// (the fact's instant). Only an end at or after its sent day's session
+    /// completion is the `DAY` expiry a leg re-arms on; an earlier end is
+    /// somebody's cancel — execd's kill sweep, an operator, a drain.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    leg_ended_at: BTreeMap<String, i64>,
+    /// §4-1: re-arming is over for the lot, and why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rearm_off: Option<RearmOff>,
 }
 
 /// A zero counter is left out of the sidecar document.
@@ -2410,6 +2474,14 @@ impl ManageRuntime {
         }
     }
 
+    /// Whether the loaded package `package_hash` is a §4-1 X-model package
+    /// (`SWING_PM_V3`): its lots' closes are judged on `X`, in the US too.
+    pub fn judges_invalidation(&self, package_hash: &str) -> bool {
+        self.packages
+            .get(package_hash)
+            .is_some_and(|package| package.invalidation.is_some())
+    }
+
     /// The highest `engine_delivery_seq` this runtime issued; 0 = none.
     pub const fn issued_seq(&self) -> u64 {
         self.book.issued_seq
@@ -2758,8 +2830,11 @@ impl ManageRuntime {
     /// auction up to its completion — every lot of the print's instrument
     /// whose frozen structural level the print is under by more than
     /// [`CLOSE_CONFIRM_BUFFER_PCT`] leaves whole under the discretionary
-    /// gates (a lot holding nothing yet withdraws its working entry). Outside
-    /// the window, in the US, or for a print of another trading day, nothing
+    /// gates (a lot holding nothing yet withdraws its working entry). A §4-1
+    /// X-model lot is judged on `X` instead ([`x_confirm_step`]), in the KR
+    /// window or the VI span after it, and in the US regular session's last
+    /// [`US_CLOSE_CONFIRM_MINUTES`]. Outside its window, or for a print of
+    /// another trading day, nothing
     /// is decided. The runner presents the instrument's latest print on every
     /// tick of the window, so a held exit is judged again. A decision a lot's
     /// books refuse freezes that lot alone.
@@ -2776,9 +2851,7 @@ impl ManageRuntime {
         }
         same_market(calendar, mark.fact.market)?;
         let now = at.decision_at_ns();
-        if !close_confirm_window(mark.fact.market, mark.session, now, calendar)
-            && !in_close_vi_span(mark.fact.market, now, calendar)
-        {
+        if !in_close_confirm_span(mark.fact.market, mark.session, now, calendar) {
             return Ok(ManageBatch::default());
         }
         // The print must be today's and knowable now: yesterday's last trade is
@@ -3794,13 +3867,40 @@ fn absorb(
     match sell {
         Some(mut sell) => {
             sell.stop_to = stop_to;
-            emit_exit(work, lot, decision, &sell)
+            emit_exit(work, lot, decision, &sell)?;
+            hard_stop_invalidates(work, lot, decision.cause)
         }
         None => match stop_to {
             Some(to) => emit_raise(work, lot, decision, to),
             None => Ok(()),
         },
     }
+}
+
+/// §4-1 (`SWING_PM_V3`, module doc "Invalidation model"): a sell at the hard
+/// stop `H` — ③ on a price at or under the stop, or the protection deadline
+/// it armed — while the stop is still the entry's `H` (not raised to a
+/// break-even or a trail) invalidates the scenario: the candidate is never
+/// entered again ([`CandidateMove::Invalidated`]). Every older pin's stop
+/// exit is what it always was.
+fn hard_stop_invalidates(
+    work: &mut Work<'_>,
+    lot: &ManagedLot,
+    cause: Cause,
+) -> Result<(), ManageError> {
+    if !matches!(
+        cause,
+        Cause::Rule(Rule::ProtectiveStop) | Cause::ProtectionDeadline
+    ) || work.package(lot)?.invalidation.is_none()
+        || lot.state.stop() != lot.state.initial_stop()
+    {
+        return Ok(());
+    }
+    work.output(ManageOutput::Candidate(CandidateMove::Invalidated {
+        candidate: lot.memory.candidate_id.clone(),
+        cause: cause.code(),
+    }));
+    Ok(())
 }
 
 /// The `ENTRY_PM_INTENT` link of a decision and its item.
@@ -4463,6 +4563,16 @@ fn fact_step(
         _ => {}
     }
     lot.applied_cursor = fact.causal_seq;
+    // §4-1 재무장 tells a `DAY` expiry from a cancel by when the leg ended.
+    if fact.state == OrderState::Cancelled
+        && let Some(ladder) = lot.memory.ladder.as_mut()
+        && ladder.leg_sent_on.contains_key(&fact.intent_id)
+    {
+        ladder
+            .leg_ended_at
+            .entry(fact.intent_id.clone())
+            .or_insert(fact.occurred_at_ns);
+    }
     if lot.state.phase().is_terminal() {
         return closed_fact(work, lot, fact, restated);
     }
@@ -5858,6 +5968,9 @@ fn bar_step(
         hold(work, lot, Cause::Lattice, HoldReason::UnknownRecovery);
         return Ok(());
     }
+    if package.invalidation.is_some() {
+        x_close_check(work, lot, view, input.calendar, &judge, account)?;
+    }
     let params = match &package.grid {
         Grid::Swing(params) => params,
         Grid::Accumulate => {
@@ -6354,12 +6467,17 @@ enum Added {
 /// the instrument's new-risk refusal (kill, pause, clock, A11), the lot's kill
 /// latch, stale truth or a stale market (15 min, `STRATEGY.md` §8), an
 /// unusable quote, the §5-1 X-3 VI hold (`vi.rs`: in a call, within 60 s of
-/// one, or unknown). A protective exit is never judged here.
+/// one, or unknown) — and, first of all, a decided §4-1 EXIT_BY_AVG: an
+/// invalidated scenario takes no new risk until the lot is closed. A
+/// protective exit is never judged here.
 fn add_gate(
     lot: &ManagedLot,
     account: &AccountGates,
     judge: &Judge,
 ) -> Option<(HoldReason, Option<String>)> {
+    if lot.memory.x_exit.is_some() {
+        return Some((HoldReason::ScenarioInvalidated, None));
+    }
     if !judge.session_ok || !judge.matching_ok {
         return Some((HoldReason::SessionClosed, None));
     }
@@ -6724,6 +6842,7 @@ fn ladder_step(
     source_seq: u64,
     judge: &Judge,
     account: &AccountGates,
+    calendar: &dyn MarketCalendar,
 ) -> Result<(), ManageError> {
     if lot.memory.ladder.is_none() {
         return Ok(());
@@ -6776,7 +6895,7 @@ fn ladder_step(
             };
             return discard_rungs(work, lot, &decision, &legs);
         }
-        rearm_legs(work, lot, judge, account, facts, source_seq)?;
+        rearm_legs(work, lot, judge, account, facts, source_seq, calendar)?;
     }
     let mut discard = Vec::new();
     let mut arm = None;
@@ -6837,12 +6956,19 @@ fn ladder_step(
 }
 
 /// §4-1 재무장 (module doc, "Invalidation model"): every ladder leg of an
-/// X-model lot whose `DAY` order the venue ended unfilled — `REAPED`, nothing
-/// bought, its order `CANCELLED` with no cancel this module asked for — on an
-/// earlier trading day is planned again at its price and size
-/// (`RungRearmed`), with one PM link naming them. Never while an EXIT_BY_AVG
-/// is decided, never under the lot's kill latch (the reducer refuses it too),
-/// never a leg a kill, a pyramid arm, an exit or the main entry withdrew.
+/// X-model lot whose `DAY` order **expired** unfilled is planned again at its
+/// price and size (`RungRearmed`), with one PM link naming them. Expired is
+/// all of: `REAPED`, nothing bought, its order `CANCELLED` with no cancel
+/// this module asked for, sent on an earlier trading day, and ended at or
+/// after that day's session completion — an end before it is a cancel
+/// somebody made (execd's kill sweep, an operator, a drain), never re-armed.
+/// Only while the scenario is valid: never while an EXIT_BY_AVG is decided,
+/// while the latest closing judgement saw `X` broken (a break not yet
+/// confirmed over `confirm_bars`), under the lot's kill latch (the reducer
+/// refuses it too), once a kill engaged on the lot at all (no automatic
+/// re-arm after a kill is released), or once the candidate's scenario closed
+/// ([`RearmOff`]).
+#[allow(clippy::too_many_arguments)]
 fn rearm_legs(
     work: &mut Work<'_>,
     lot: &mut ManagedLot,
@@ -6850,14 +6976,21 @@ fn rearm_legs(
     account: &AccountGates,
     facts: &[EventId],
     source_seq: u64,
+    calendar: &dyn MarketCalendar,
 ) -> Result<(), ManageError> {
-    if lot.memory.x_exit.is_some() || lot.state.kill() == KillState::Engaged {
+    if lot.memory.x_exit.is_some()
+        || lot.state.kill() == KillState::Engaged
+        || lot.memory.x_confirm.is_some_and(|confirm| confirm.broken)
+    {
         return Ok(());
     }
     let today = judge.context().date;
     let Some(ladder) = lot.memory.ladder.as_ref() else {
         return Ok(());
     };
+    if ladder.rearm_off.is_some() {
+        return Ok(());
+    }
     let mut rearm = Vec::new();
     for (index, rung) in lot.state.ladder().rungs().iter().enumerate() {
         if rung.kind() != RungKind::Ladder
@@ -6870,14 +7003,20 @@ fn rearm_legs(
             continue;
         };
         let intent = order.order_id().as_str();
-        let expired = lot.memory.buys.get(intent).is_some_and(|track| {
+        let cancelled = lot.memory.buys.get(intent).is_some_and(|track| {
             track.state == Some(OrderState::Cancelled) && track.cancel_wanted.is_none()
         });
-        let earlier = ladder
-            .leg_sent_on
-            .get(intent)
-            .is_some_and(|sent| *sent < today);
-        if expired && earlier {
+        let Some(sent) = ladder.leg_sent_on.get(intent).copied() else {
+            continue;
+        };
+        let at_session_end = match (
+            ladder.leg_ended_at.get(intent),
+            session_interval(Timeframe::D1, calendar, sent),
+        ) {
+            (Some(ended), Ok(Some(session))) => *ended >= session.end_ns,
+            _ => false,
+        };
+        if cancelled && sent < today && at_session_end {
             rearm.push(index);
         }
     }
@@ -7073,6 +7212,14 @@ fn candidate_closed_step(
     let now = at.decision_at_ns();
     let account = gates_of(gates, lot)?;
     let judge = Judge::new(gates, account, lot, session, now, calendar);
+    // §4-1: no scenario, no re-arm — a leg its `DAY` ended stays written off,
+    // whatever closed the scenario.
+    if work.package(lot)?.invalidation.is_some()
+        && let Some(ladder) = lot.memory.ladder.as_mut()
+        && ladder.rearm_off.is_none()
+    {
+        ladder.rearm_off = Some(RearmOff::ScenarioClosed);
+    }
     if !lot.memory.contradicted && lot.state.phase() != PositionPhase::UnknownRecovery {
         let decision = Decision {
             cause: Cause::LadderDiscard,
@@ -7087,7 +7234,8 @@ fn candidate_closed_step(
         let rungs = planned(lot, &[RungKind::Main, RungKind::Ladder]);
         discard_rungs(work, lot, &decision, &rungs)?;
     }
-    if invalidated {
+    // A decided EXIT_BY_AVG already owns the lot's way out.
+    if invalidated && lot.memory.x_exit.is_none() {
         if let Some(memory) = lot.memory.ladder.as_mut() {
             memory.exit_wanted = true;
         }
@@ -7210,6 +7358,7 @@ fn ladder_mark_step(
         mark.delivery_seq,
         &judge,
         account,
+        calendar,
     )
 }
 
@@ -7713,6 +7862,18 @@ fn kill_step(
     now: i64,
     what: &str,
 ) -> Result<(), ManageError> {
+    // §4-1: a kill ends re-arming for good — the legs it withdrew, and any
+    // that expired around it, wait for a new decision, not the release.
+    // (A package lookup never fails a kill: the cancels below still go out.)
+    if engaged
+        && work
+            .package(lot)
+            .is_ok_and(|package| package.invalidation.is_some())
+        && let Some(ladder) = lot.memory.ladder.as_mut()
+        && ladder.rearm_off.is_none()
+    {
+        ladder.rearm_off = Some(RearmOff::Kill);
+    }
     if !lot.memory.contradicted {
         contained(work, lot, Cause::Kill, what, |work, lot| {
             let ordering = work.key(PriorityClass::Safety, 0, format!("kill:{engaged}@{now}"))?;
@@ -8049,19 +8210,69 @@ fn early_exit(
     absorb(work, lot, &decision, &transition)
 }
 
-/// Whether `now` is in the KR closing-auction window §7-1 ③ judges in:
-/// the dated session's closing call auction (15:20 on a regular day) up to
-/// its completion (15:30) — while an order still matches. The US has no such
-/// window in `STRATEGY.md` (module doc, "Early exits").
+/// Minutes before the US regular session's completion in which a §4-1
+/// X-model lot's close is judged: the last ten (`STRATEGY.md` §4-1 "판정 시점
+/// 근사 … US = 정규장 마지막 10분 마지막 체결가", `[U]`).
+pub const US_CLOSE_CONFIRM_MINUTES: u16 = 10;
+
+/// Whether `now` is in the window a closing judgement reads its print in.
+/// KR: the dated session's closing call auction (15:20 on a regular day) up
+/// to its completion (15:30) — while an order still matches — for §7-1 ③ and
+/// §4-1 alike. US: the regular session's last [`US_CLOSE_CONFIRM_MINUTES`]
+/// (an early close's included), for a §4-1 X-model lot only (`x_model`) —
+/// §7-1 ③ has no US window in `STRATEGY.md` (module doc, "Early exits").
 fn close_confirm_window(
     market: MarketId,
     session: Option<SessionState>,
     now: i64,
     calendar: &dyn MarketCalendar,
+    x_model: bool,
 ) -> bool {
-    market == MarketId::Kr
-        && session == Some(SessionState::CloseAuction)
-        && matching_window(market, session, now, calendar)
+    match market {
+        MarketId::Kr => {
+            session == Some(SessionState::CloseAuction)
+                && matching_window(market, session, now, calendar)
+        }
+        MarketId::Us => x_model && in_us_close_span(session, now, calendar),
+    }
+}
+
+/// Whether `now` is in the US regular session's last
+/// [`US_CLOSE_CONFIRM_MINUTES`] on its dated hours.
+fn in_us_close_span(
+    session: Option<SessionState>,
+    now: i64,
+    calendar: &dyn MarketCalendar,
+) -> bool {
+    if session != Some(SessionState::Regular) {
+        return false;
+    }
+    let tz = market_tz(MarketId::Us);
+    let date = local_datetime(now, tz).date_naive();
+    calendar.session_hours(date).is_ok_and(|hours| {
+        let minute = local_minute(now, tz).minutes_since_midnight();
+        let complete = hours.session_complete.minutes_since_midnight();
+        minute >= complete.saturating_sub(US_CLOSE_CONFIRM_MINUTES) && minute < complete
+    })
+}
+
+/// Whether the runner shows closing prints to [`ManageRuntime::on_close_confirm`]
+/// at `now`: KR — the closing call auction or the VI span after it
+/// ([`in_close_vi_span`]); US — the regular session's last
+/// [`US_CLOSE_CONFIRM_MINUTES`]. Each lot is then judged on its own window.
+pub fn in_close_confirm_span(
+    market: MarketId,
+    session: Option<SessionState>,
+    now: i64,
+    calendar: &dyn MarketCalendar,
+) -> bool {
+    match market {
+        MarketId::Kr => {
+            close_confirm_window(market, session, now, calendar, false)
+                || in_close_vi_span(market, now, calendar)
+        }
+        MarketId::Us => in_us_close_span(session, now, calendar),
+    }
 }
 
 /// How many minutes a KRX volatility interruption may extend the closing call
@@ -8086,19 +8297,24 @@ pub fn in_close_vi_span(market: MarketId, now: i64, calendar: &dyn MarketCalenda
 }
 
 /// Whether the closing judgement of `lot` may run at `now`: inside the dated
-/// window ([`close_confirm_window`]), or in the span after it while the
-/// instrument's VI single-price call is in force — the close is the call's,
-/// and it is still matching (`vi.rs` `ViState::Active`, the collector's poll).
-/// `Some(true)` = the VI-extended span.
+/// window ([`close_confirm_window`]), or — a §4-1 X-model lot only
+/// (`x_model`; every older pin judges as it always did) — in the span after
+/// it while the instrument's VI single-price call is in force: the close is
+/// the call's, and it is still matching (`vi.rs` `ViState::Active`, the
+/// collector's poll). `Some(true)` = the VI-extended span.
 fn closing_judgement(
     lot: &ManagedLot,
     account: &AccountGates,
     session: Option<SessionState>,
     now: i64,
     calendar: &dyn MarketCalendar,
+    x_model: bool,
 ) -> Option<bool> {
-    if close_confirm_window(lot.market(), session, now, calendar) {
+    if close_confirm_window(lot.market(), session, now, calendar, x_model) {
         return Some(false);
+    }
+    if !x_model {
+        return None;
     }
     let vi = account
         .instruments
@@ -8134,7 +8350,9 @@ fn close_confirm_step(
     }
     let now = at.decision_at_ns();
     let account = gates_of(gates, lot)?;
-    let Some(extended) = closing_judgement(lot, account, mark.session, now, calendar) else {
+    let x_model = package.invalidation.is_some();
+    let Some(extended) = closing_judgement(lot, account, mark.session, now, calendar, x_model)
+    else {
         return Ok(());
     };
     let mut judge = Judge::new(gates, account, lot, mark.session, now, calendar);
@@ -8191,6 +8409,72 @@ pub fn x_broken(price: Price, x: Price, buffer_bps: u32) -> bool {
         < i128::from(x.raw()) * (i128::from(BP) - i128::from(buffer_bps))
 }
 
+/// §4-1 "근사 오차는 다음 날 실제 종가와 대조해 기록" (module doc, "Invalidation
+/// model"): once the view carries the actionable `D1` close of the day the
+/// latest closing judgement read a print on, that close is set beside the
+/// judged print — in the lot's memory ([`XConfirm::actual_close`]) and on the
+/// tape, a PM link of `INVALIDATION_JUDGEMENT` with the two prices and the
+/// print's gap to the close in basis points (`x_close_gap_bp`, the print
+/// less the close over the close). Once per judged day; nothing is decided.
+fn x_close_check(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    view: &TruthView,
+    calendar: &dyn MarketCalendar,
+    judge: &Judge,
+    account: &AccountGates,
+) -> Result<(), ManageError> {
+    let Some(confirm) = lot.memory.x_confirm else {
+        return Ok(());
+    };
+    let (Some(judged), None) = (confirm.price, confirm.actual_close) else {
+        return Ok(());
+    };
+    let Ok(Some(session)) = session_interval(Timeframe::D1, calendar, confirm.date) else {
+        return Ok(());
+    };
+    let Some((_, fact)) = view.facts.iter().find(|(capability, fact)| {
+        bar_timeframe(capability) == Some(Timeframe::D1)
+            && fact.occurred_at_ns == session.end_ns
+            && actionable(fact.quality)
+    }) else {
+        return Ok(());
+    };
+    let Some(close) = fact.values.get("close") else {
+        return Ok(());
+    };
+    let Ok(close) = Price::new(close.raw(), close.scale()) else {
+        return Ok(());
+    };
+    if close.scale() != judged.scale() || close.raw() <= 0 {
+        return Ok(());
+    }
+    lot.memory.x_confirm = Some(XConfirm {
+        actual_close: Some(close),
+        ..confirm
+    });
+    let gap_bp = (i128::from(judged.raw()) - i128::from(close.raw())) * i128::from(BP)
+        / i128::from(close.raw());
+    let decision = Decision {
+        cause: Cause::InvalidationJudgement,
+        actor: ActionActor::Auto,
+        facts: vec![fact_event_id(fact).map_err(tape_error)?],
+        class: PriorityClass::Position,
+        source_seq: 0,
+        at_ns: judge.now_ns,
+        account,
+        context: judge.context(),
+    };
+    let numeric = vec![
+        observation("x_judged_print", judged)?,
+        observation("x_actual_close", close)?,
+        NumericObservation::new("x_close_gap_bp", gap_bp, 0).map_err(tape_error)?,
+    ];
+    let (link, _) = pm_link(work, lot, &decision, numeric)?;
+    work.link(link);
+    Ok(())
+}
+
 /// The EXIT_BY_AVG branch (`STRATEGY.md` §4-1): a print under the lot's
 /// average is the stop-loss exit, one at or above it the take-profit /
 /// break-even exit — with the reducer's reason of each.
@@ -8205,9 +8489,12 @@ pub fn exit_by_avg(price: Price, average: Price) -> (Cause, ExitReason) {
 /// The closing judgement of an X-model lot (module doc, "Invalidation
 /// model"): one judgement per trading day — the latest one of the window —
 /// and the break confirmed once `confirm_bars` closes in a row lie under `X`.
-/// Confirmed, the lot's EXIT_BY_AVG is decided (sticky until sent) and goes
-/// out at once under the discretionary gates; a lot holding nothing yet
-/// withdraws its working entry.
+/// A print no decision may read judges nothing and says so
+/// (`INVALIDATION_JUDGEMENT` held `DATA_NOT_ACTIONABLE`). Confirmed, the
+/// lot's EXIT_BY_AVG is decided at once — even while the lot is frozen or its
+/// broker truth unknown, which only hold the sell — the candidate is
+/// invalidated ([`CandidateMove::Invalidated`]), and the exit goes out under
+/// the discretionary gates ([`retry_x_exit`]).
 #[allow(clippy::too_many_arguments)]
 fn x_confirm_step(
     work: &mut Work<'_>,
@@ -8224,6 +8511,12 @@ fn x_confirm_step(
         return retry_x_exit(work, lot, judge, account, mark, &facts);
     }
     if !actionable(mark.fact.quality) {
+        hold(
+            work,
+            lot,
+            Cause::InvalidationJudgement,
+            HoldReason::DataNotActionable,
+        );
         return Ok(());
     }
     let Some(date) = trading_date(calendar, judge.now_ns) else {
@@ -8240,37 +8533,31 @@ fn x_confirm_step(
         date,
         closes_before,
         broken,
+        price: Some(mark.price),
+        actual_close: None,
     });
     if !broken || closes_before.saturating_add(1) < policy.confirm_bars {
         return Ok(());
     }
-    if lot.memory.contradicted {
-        hold(
-            work,
-            lot,
-            Cause::ExitByAvgStopLoss,
-            HoldReason::LotContradiction,
-        );
-        return Ok(());
-    }
-    if lot.state.phase() == PositionPhase::UnknownRecovery {
-        hold(
-            work,
-            lot,
-            Cause::ExitByAvgStopLoss,
-            HoldReason::UnknownRecovery,
-        );
-        return Ok(());
-    }
     let (cause, _) = exit_by_avg(mark.price, lot.state.avg_price());
     lot.memory.x_exit = Some(cause);
+    work.output(ManageOutput::Candidate(CandidateMove::Invalidated {
+        candidate: lot.memory.candidate_id.clone(),
+        cause: cause.code(),
+    }));
     retry_x_exit(work, lot, judge, account, mark, &facts)
 }
 
-/// Sends a decided EXIT_BY_AVG (`ManageMemory::x_exit`) on `mark`: the whole
-/// lot at the market under the discretionary gates — never held by kill, A11
-/// or VI, which hold new risk only. Held, it stays decided; sent (or the lot
-/// already leaving), it is cleared.
+/// Acts on a decided EXIT_BY_AVG (`ManageMemory::x_exit`) on `mark`. The
+/// decision stays until the lot is closed: a sell that ends without emptying
+/// the lot (the lot back to `OPEN`) is sent again on the next price, and the
+/// plan's unsent main entry and legs are written off — no new risk on an
+/// invalidated scenario ([`add_gate`] holds every other buy). The sell is the
+/// whole lot at the market under the discretionary gates — never held by
+/// kill, A11 or VI, which hold new risk only; a frozen lot or unknown broker
+/// truth holds it, and the next price after they resolve sends it. A lot
+/// holding nothing yet withdraws its working buys — once each: a buy already
+/// asked to cancel is not asked again.
 fn retry_x_exit(
     work: &mut Work<'_>,
     lot: &mut ManagedLot,
@@ -8282,12 +8569,14 @@ fn retry_x_exit(
     let Some(cause) = lot.memory.x_exit else {
         return Ok(());
     };
-    if !matches!(
-        lot.state.phase(),
-        PositionPhase::Open | PositionPhase::Reducing
-    ) {
-        lot.memory.x_exit = None;
-        return Ok(());
+    match lot.state.phase() {
+        // Leaving already, or gone.
+        PositionPhase::Exiting | PositionPhase::Closed => return Ok(()),
+        PositionPhase::UnknownRecovery => {
+            hold(work, lot, cause, HoldReason::UnknownRecovery);
+            return Ok(());
+        }
+        PositionPhase::Open | PositionPhase::Reducing => {}
     }
     if lot.memory.contradicted {
         hold(work, lot, cause, HoldReason::LotContradiction);
@@ -8299,16 +8588,27 @@ fn retry_x_exit(
             lot.position_id
         )));
     }
+    let unsent = planned(lot, &[RungKind::Main, RungKind::Ladder]);
+    if !unsent.is_empty() {
+        let decision = Decision {
+            cause: Cause::LadderDiscard,
+            actor: ActionActor::Auto,
+            facts: facts.to_vec(),
+            class: PriorityClass::Position,
+            source_seq: mark.delivery_seq,
+            at_ns: judge.now_ns,
+            account,
+            context: judge.context(),
+        };
+        discard_rungs(work, lot, &decision, &unsent)?;
+    }
+    if lot.state.qty().raw() <= 0 && !withdrawable(lot) {
+        return Ok(());
+    }
     let reason = match cause {
         Cause::ExitByAvgTakeProfit => ExitReason::TakeProfit,
         _ => ExitReason::ThesisInvalidated,
     };
-    // A lot holding nothing yet leaves by withdrawing its working entry — one
-    // cancel, asked once; only a closed matching window holds it.
-    let withdraw_only = lot.state.qty().raw() <= 0;
-    if withdraw_only && judge.matching_ok {
-        lot.memory.x_exit = None;
-    }
     early_exit(
         work,
         lot,
@@ -8323,14 +8623,25 @@ fn retry_x_exit(
             facts,
             source_seq: mark.delivery_seq,
         },
-    )?;
-    if !matches!(
-        lot.state.phase(),
-        PositionPhase::Open | PositionPhase::Reducing
-    ) {
-        lot.memory.x_exit = None;
-    }
-    Ok(())
+    )
+}
+
+/// Whether a lot holding nothing has a live buy no cancel was asked for yet:
+/// its entry, or a working rung's order.
+fn withdrawable(lot: &ManagedLot) -> bool {
+    let unasked = |intent: &str| {
+        lot.memory
+            .buys
+            .get(intent)
+            .is_none_or(|track| track.cancel_wanted.is_none() && !track.cancel_sent)
+    };
+    (lot.state.entry_is_live() && unasked(&lot.memory.entry.intent_id))
+        || lot.state.ladder().rungs().iter().any(|rung| {
+            rung.status() == RungStatus::Working
+                && rung
+                    .order()
+                    .is_some_and(|order| unasked(order.order_id().as_str()))
+        })
 }
 
 #[cfg(test)]
@@ -8636,6 +8947,7 @@ mod tests {
             Cause::ExitByAvgStopLoss,
             Cause::ExitByAvgTakeProfit,
             Cause::LadderRearm,
+            Cause::InvalidationJudgement,
         ]);
         for cause in causes {
             assert_eq!(Cause::from_code(cause.code()).expect("parse"), cause);

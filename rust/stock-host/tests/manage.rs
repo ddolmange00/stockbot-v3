@@ -5353,3 +5353,114 @@ fn the_anticipatory_stop_counts_only_inside_the_invalidation_zone() {
     assert_eq!(run(&V2, None), expected);
     assert_eq!(run(&V2, Some(3)), expected, "a restart continues the count");
 }
+
+// ── STR-27: the §4-1 close windows against the older pins ──────────────────
+
+/// `S04_SWING_BREAKOUT@1.3.0` — the §4-1 X-model package (`SWING_PM_V3`).
+static X_MODEL: LazyLock<VerifiedPackage> = LazyLock::new(|| {
+    verified(&lf(include_str!(
+        "../../../strategies/packages/S04_SWING_BREAKOUT/1.3.0/strategy.toml"
+    )))
+});
+
+/// STR-27 M8: the VI-extended closing span is §4-1's (`SWING_PM_V3`) alone.
+/// The older pins — 1.0 (`SWING_PM_V1`) and 1.2 (`SWING_PM_V2`) — judge ③ in
+/// the dated window as they always did: at 15:31, after the closing call's
+/// dated completion, a print under the level with the instrument's VI in
+/// force decides nothing. (Before the fix the span judged every lot.)
+#[test]
+fn the_vi_extended_close_is_not_judged_for_the_older_pins() {
+    for (package, tag) in [(&CANONICAL, "VI_SPAN_V1"), (&V2, "VI_SPAN_V2")] {
+        let (mut h, lot) = filled(
+            package,
+            Open {
+                structure_lo: Some(1_450),
+                ..Open::parity(tag)
+            },
+        );
+        h.instrument(INSTRUMENT).vi = ViState::Active;
+        let traded = h.at(0, "15:19:59");
+        let batch = h.close_confirm(h.at(0, "15:31:00"), 1_442, traded);
+        assert!(batch.outputs.is_empty(), "{tag}: {:?}", batch.outputs);
+        assert_eq!(h.state(&lot).phase(), PositionPhase::Open, "{tag}");
+    }
+}
+
+impl Harness {
+    /// `on_close_confirm` with a US print of `last` (cents) that traded a
+    /// second before `at`.
+    fn close_confirm_us(&mut self, at: i64, last: i64) -> ManageBatch {
+        let mut fact = fact(
+            "ALPACA",
+            "us-s1",
+            US_INSTRUMENT,
+            (at - NS, at),
+            BTreeMap::from([("close".to_owned(), self.px(last))]),
+            self.mark_quality,
+        );
+        fact.market = MarketId::Us;
+        self.delivery += 1;
+        self.refresh(at);
+        let batch = self
+            .manage
+            .on_close_confirm(
+                &Mark {
+                    fact: &fact,
+                    price: self.px(last),
+                    session: self.calendar.session_state(at).ok(),
+                    delivery_seq: self.delivery,
+                },
+                &self.calendar,
+                &self.gates,
+                &mut self.seq,
+                pit(at),
+            )
+            .expect("on_close_confirm");
+        self.absorb(&batch);
+        batch
+    }
+}
+
+/// A US lot of `package` in cents: 100 at $150.00, H (the stop) $140.00, X
+/// (the structural level) $145.00.
+fn us_x_lot(package: &'static VerifiedPackage, tag: &'static str) -> (Harness, Lot) {
+    let mut h = Harness::us(package);
+    let lot = h.open(
+        package,
+        Open {
+            instrument: US_INSTRUMENT,
+            entry: 15_000,
+            stop: 14_000,
+            structure_lo: Some(14_500),
+            ..Open::parity(tag)
+        },
+    );
+    h.fill_entry(&lot);
+    (h, lot)
+}
+
+/// `STRATEGY.md` §4-1 판정 시점 근사, US (STR-27): an X-model lot's close is
+/// judged on the last trade of the regular session's last ten minutes —
+/// 15:50 to 16:00 New York. X × (1 − 50 bp) = $144.275: a print of $144.00 at
+/// 15:49:59 is before the window; at 15:50:00 it confirms the break, the
+/// stop-loss EXIT_BY_AVG of the whole lot (average $150.00) at the market.
+/// The older pins judge no US close (§7-1 ③ has no US window). (Before the
+/// fix no US close was judged at all — the X-model lot kept no X check.)
+#[test]
+fn a_us_x_model_close_is_judged_in_the_last_ten_minutes() {
+    let (mut h, lot) = us_x_lot(&X_MODEL, "US_X");
+    let early = h.close_confirm_us(h.at(0, "15:49:59"), 14_400);
+    assert!(early.outputs.is_empty(), "{:?}", early.outputs);
+    let exit = h.close_confirm_us(h.at(0, "15:50:00"), 14_400);
+    let (cause, plan) = only_plan(&exit);
+    assert_eq!(cause, Cause::ExitByAvgStopLoss);
+    assert_eq!(sell(&plan), (Purpose::Exit, 100, None));
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Exiting);
+    let judged = h.lot(&lot).memory().x_confirm().expect("judged");
+    assert_eq!(judged.price, Some(h.px(14_400)));
+
+    let (mut h, lot) = us_x_lot(&CANONICAL, "US_V1");
+    let quiet = h.close_confirm_us(h.at(0, "15:55:00"), 14_400);
+    assert!(quiet.outputs.is_empty(), "{:?}", quiet.outputs);
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Open);
+}

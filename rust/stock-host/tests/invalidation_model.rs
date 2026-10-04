@@ -57,9 +57,9 @@ use stock_domain::time::{OrderingKey, Pit4};
 use stock_execution::{AccountKey, FeeSchedule, OrderEvent, PreflightQuote};
 use stock_host::composition::disclosure::DisclosureGate;
 use stock_host::composition::manage::{
-    AccountGates, CancelReason, Cause, EntryOpening, ExecutionFact, ForecastContext, HoldReason,
-    InstrumentGates, ManageBatch, ManageGates, ManageOutput, ManageRuntime, Mark, QuoteState,
-    StarterPlan, ViState, exit_by_avg, x_broken,
+    AccountGates, CancelReason, CandidateMove, Cause, EntryOpening, ExecutionFact, ForecastContext,
+    HoldReason, InstrumentGates, ManageBatch, ManageGates, ManageOutput, ManageRuntime, Mark,
+    QuoteState, StarterPlan, ViState, exit_by_avg, x_broken,
 };
 use stock_host::composition::plan::{
     InstrumentFacts, PlanAccount, PlanBatch, PlanInput, PlanMarket, PlanPolicy, SizingContext,
@@ -88,26 +88,46 @@ const VERSION: &str = "1.3.0";
 
 /// `S04_SWING_BREAKOUT@1.3.0`, compiled and re-verified the way activation
 /// does.
-static PACKAGE: LazyLock<VerifiedPackage> = LazyLock::new(|| {
-    let source =
-        include_str!("../../../strategies/packages/S04_SWING_BREAKOUT/1.3.0/strategy.toml")
-            .replace("\r\n", "\n");
-    let ctx = CompileContext::builtin("0.1.0", "0.1.0", 1_758_400_000_000_000_000)
-        .expect("the builtin registries must build");
-    let (_, artifacts) = compile_and_lower(&source, &ctx)
-        .unwrap_or_else(|error| panic!("1.3.0 must compile: {} {error}", error.code()));
-    load_spkg(&artifacts.spkg_pb, &ctx).expect("the artifact proves its source")
+static PACKAGE: LazyLock<VerifiedPackage> = LazyLock::new(|| verified(&source()));
+
+/// 1.3.0 confirming a break of X on two closes in a row, not one.
+static TWO_CLOSES: LazyLock<VerifiedPackage> = LazyLock::new(|| {
+    let source = source();
+    let two = source.replacen(
+        "invalidation_confirm_bars = 1 ",
+        "invalidation_confirm_bars = 2 ",
+        1,
+    );
+    assert_ne!(two, source, "the key is in the package");
+    verified(&two)
 });
 
+fn source() -> String {
+    include_str!("../../../strategies/packages/S04_SWING_BREAKOUT/1.3.0/strategy.toml")
+        .replace("\r\n", "\n")
+}
+
+fn verified(source: &str) -> VerifiedPackage {
+    let ctx = CompileContext::builtin("0.1.0", "0.1.0", 1_758_400_000_000_000_000)
+        .expect("the builtin registries must build");
+    let (_, artifacts) = compile_and_lower(source, &ctx)
+        .unwrap_or_else(|error| panic!("1.3.0 must compile: {} {error}", error.code()));
+    load_spkg(&artifacts.spkg_pb, &ctx).expect("the artifact proves its source")
+}
+
 fn active() -> ActiveSet {
+    active_of(LazyLock::force(&PACKAGE))
+}
+
+fn active_of(package: &VerifiedPackage) -> ActiveSet {
     ActiveSet {
         revision: 1,
         members: BTreeMap::from([(
             S04.to_owned(),
             ActiveMember {
-                package_id: PACKAGE.compiled.package_hash.clone(),
+                package_id: package.compiled.package_hash.clone(),
                 runtime_state: RuntimeState::Active,
-                verified: PACKAGE.clone(),
+                verified: package.clone(),
             },
         )]),
     }
@@ -308,6 +328,7 @@ struct Starter {
     at: i64,
     stop: i64,
     supports: Vec<i128>,
+    package: &'static VerifiedPackage,
 }
 
 impl Starter {
@@ -316,6 +337,7 @@ impl Starter {
             at: kst(10, 0, 0),
             stop: H,
             supports: vec![9_950, 9_850],
+            package: LazyLock::force(&PACKAGE),
         }
     }
 
@@ -323,10 +345,11 @@ impl Starter {
         let mut seq = 0;
         let envelope = scenario_with(self.at, self.stop, None);
         let fact = EventId::new(format!("fact:kr-s1:{INSTRUMENT}:{}:0:ab", self.at)).expect("fact");
+        let active = active_of(self.package);
         let draft = starter_draft(
             &candidate(),
             &envelope,
-            &active(),
+            &active,
             vec![fact],
             9,
             pit(self.at),
@@ -354,7 +377,7 @@ impl Starter {
             &StarterInput {
                 starters: &starters,
                 candidates: &registry,
-                active: &active(),
+                active: &active,
                 account: &account(),
                 market: &market,
                 policy: &policy(),
@@ -424,20 +447,29 @@ fn the_starter_plan_sizes_every_tranche_at_the_planned_average() {
     assert_eq!(2_134_100 - 9_600 * 212, 98_900);
 }
 
-/// §4-1 ①: no placeable leg — never a refused starter (1.1.0 refused it
-/// `NO_LADDER_STRUCTURE`) — the starter is the whole 1R:
-/// floor(100,000 / 400) = 250 at 10,000, fee ceil(375) + 249 = 624.
+/// §4-1 ① / STR-27 M6: no placeable leg — never a refused starter (1.1.0
+/// refused it `NO_LADDER_STRUCTURE`) and never the whole 1R at once (the
+/// phase-1 answer, 250 shares now, chased the budget in): a third now, two
+/// thirds at the trigger. Weights 1, 2: D = 400 + 2 × 900 = 2,200, S =
+/// 10,000 + 21,000 = 31,000, the cap's B' = floor(4,000,000 × 2,200 / 31,000)
+/// = 283,870 > 1R → q = floor(100,000 / 2,200) = 45 · floor(200,000 / 2,200) =
+/// 90; risk 18,000 + 81,000 = 99,000; fee ceil(450,000 × 0.015 % = 67.5) + 44
+/// = 112; conditional claim 90 × 10,500 = 945,000.
 #[test]
-fn no_placeable_leg_makes_the_starter_one_1r_entry() {
+fn no_placeable_leg_is_a_third_now_and_two_thirds_at_the_trigger() {
     let mut starter = Starter::new();
     starter.supports = Vec::new();
     let (plan, _, starter_plan, links) = starter.granted();
-    assert_eq!(plan.intents[0].qty(), shares(250));
-    assert_eq!(plan.fee_budget, money(624));
-    assert!(starter_plan.rungs.is_empty());
+    assert_eq!(plan.intents[0].qty(), shares(45));
+    assert_eq!(plan.fee_budget, money(112));
+    assert_eq!(
+        rungs(&starter_plan),
+        vec![("main".to_owned(), RungKind::Main, 10_500, 90)]
+    );
     let capital = numbers(&links[3]);
-    assert_eq!(capital["planned_risk"], 100_000);
-    assert_eq!(capital["conditional_claim"], 0);
+    assert_eq!(capital["planned_qty"], 135);
+    assert_eq!(capital["planned_risk"], 99_000);
+    assert_eq!(capital["conditional_claim"], 945_000);
 }
 
 /// §4-1 STOP_TOO_WIDE is (anchor − H) against the package's 8 % of the
@@ -599,7 +631,7 @@ struct Lot {
 impl Lot {
     fn open_with(starter: &Starter) -> Lot {
         let (plan, draft, starter_plan, _) = starter.granted();
-        let mut manage = ManageRuntime::new([LazyLock::force(&PACKAGE)]).expect("manage");
+        let mut manage = ManageRuntime::new([starter.package]).expect("manage");
         let calendar = calendar();
         let mut seq = 100;
         manage
@@ -712,6 +744,19 @@ impl Lot {
             }
             OrderEvent::Submitted { .. } => order.state = OrderState::Submitted,
             OrderEvent::Ack => order.state = OrderState::Ack,
+            OrderEvent::Unknown { .. } => order.state = OrderState::UnknownRecovery,
+            OrderEvent::ReconcileResolved {
+                observed,
+                cumulative_filled,
+                observed_cancelled,
+                ..
+            } => {
+                order.filled = cumulative_filled.raw();
+                if let Some(cancelled) = observed_cancelled {
+                    order.cancelled = cancelled.raw();
+                }
+                order.state = *observed;
+            }
             _ => {}
         }
         let (side, filled, cancelled, qty, state) = (
@@ -1024,7 +1069,11 @@ fn an_x_close_break_under_the_average_is_the_stop_loss_exit() {
     assert_eq!(plan.intents[0].qty(), shares(STARTER_QTY));
     assert_eq!(plan.purpose, Purpose::Exit);
     assert_eq!(lot.state().phase(), PositionPhase::Exiting);
-    assert_eq!(lot.memory().x_exit(), None, "sent, so no longer pending");
+    assert_eq!(
+        lot.memory().x_exit(),
+        Some(Cause::ExitByAvgStopLoss),
+        "decided until the lot is closed"
+    );
 }
 
 /// §4-1 ③, the other branch: the starter filled at 9,700 (a gap under its
@@ -1052,7 +1101,8 @@ fn an_x_close_break_at_or_above_the_average_is_the_take_profit_exit() {
 }
 
 /// The break confirmed while the starter is still working: nothing is held,
-/// so the lot leaves by asking its entry to cancel — once — and no sell.
+/// so the lot leaves by asking its entry to cancel — once: the decision stays,
+/// but a buy already asked to cancel is not asked again — and no sell.
 #[test]
 fn an_x_close_break_before_the_starter_fills_withdraws_the_entry() {
     let mut lot = Lot::open_with(&Starter::new());
@@ -1068,7 +1118,7 @@ fn an_x_close_break_before_the_starter_fills_withdraws_the_entry() {
         "{:?}",
         exit.outputs
     );
-    assert_eq!(lot.memory().x_exit(), None, "asked once");
+    assert_eq!(lot.memory().x_exit(), Some(Cause::ExitByAvgStopLoss));
     let again = lot.close(9_690, kst(15, 23, 0));
     assert!(
         !again.outputs.iter().any(|output| matches!(
@@ -1097,7 +1147,9 @@ fn a_held_exit_by_average_is_tried_again_on_the_next_print() {
     let (cause, plan) = one_plan(&sent);
     assert_eq!(cause, Cause::ExitByAvgStopLoss);
     assert_eq!(plan.intents[0].side(), Side::Sell);
-    assert_eq!(lot.memory().x_exit(), None);
+    assert_eq!(lot.state().phase(), PositionPhase::Exiting);
+    // Leaving: the next print sends nothing more.
+    assert_eq!(sells(&lot.mark(9_710, kst(15, 24, 0))), 0);
 }
 
 /// §4-1 ③ H: a print at or under H is the protective exit whatever new risk
@@ -1427,6 +1479,18 @@ fn bar_with(
     ohlc: [i64; 4],
     activity: Option<(i64, i64)>,
 ) -> ManageBatch {
+    bar_full(lot, bars, end, ohlc, activity, None)
+}
+
+/// [`bar_with`] whose view also carries a `D1` fact: `(its end, its close)`.
+fn bar_full(
+    lot: &mut Lot,
+    bars: &mut stock_host::composition::BarStore,
+    end: i64,
+    ohlc: [i64; 4],
+    activity: Option<(i64, i64)>,
+    daily: Option<(i64, i64)>,
+) -> ManageBatch {
     use stock_strategy::registry::capability::{CapabilityId, RuntimeCapability};
     let decision = end + NS;
     let m15 = CapabilityId("OHLCV.M15".to_owned());
@@ -1441,6 +1505,14 @@ fn bar_with(
     };
     let mut capabilities = BTreeMap::from([(m15.clone(), capability(&m15))]);
     let mut facts = BTreeMap::from([(m15, fact)]);
+    if let Some((daily_end, close)) = daily {
+        let d1 = CapabilityId("OHLCV.D1".to_owned());
+        capabilities.insert(d1.clone(), capability(&d1));
+        facts.insert(
+            d1,
+            bar_fact("kr-d1", daily_end, [close, close, close, close]),
+        );
+    }
     if let Some((rvol, turnover)) = activity {
         let session = CapabilityId("SESSION.ACTIVITY".to_owned());
         capabilities.insert(session.clone(), capability(&session));
@@ -1496,7 +1568,8 @@ fn bar_with(
 /// `bars_held` 5, the time-stop's 5 — is cut only when no leg waits: with
 /// both legs planned the five sessions after the entry's are waiting sessions
 /// and the time-stop counts none of them; the lot whose plan had no leg (the
-/// one 1R entry) is cut on the sixth session.
+/// starter's third, 45 shares, and a planned main entry — not a leg) is cut
+/// on the sixth session.
 #[test]
 fn the_time_stop_does_not_count_while_legs_wait() {
     let days = [22, 23, 24, 25, 28, 29];
@@ -1528,5 +1601,405 @@ fn the_time_stop_does_not_count_while_legs_wait() {
     let (cause, plan) = one_plan(&last);
     assert_eq!(cause, Cause::Rule(stock_position::Rule::TimeStop));
     assert_eq!(plan.intents[0].side(), Side::Sell);
-    assert_eq!(plan.intents[0].qty(), shares(250));
+    assert_eq!(plan.intents[0].qty(), shares(45));
+}
+
+// ── STR-27 fixes (safety audit M1–M8, §4-1 close timing) ───────────────────
+
+fn moves(batch: &ManageBatch) -> Vec<CandidateMove> {
+    batch
+        .outputs
+        .iter()
+        .filter_map(|output| match output {
+            ManageOutput::Candidate(candidate) => Some(candidate.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn buys(batch: &ManageBatch) -> usize {
+    plans(batch)
+        .iter()
+        .filter(|(_, plan)| plan.intents[0].side() == Side::Buy)
+        .count()
+}
+
+impl Lot {
+    /// Leg 2 rests on a pullback to 9,990 at 10:06 and is acknowledged.
+    fn rest_leg2(&mut self) -> String {
+        let leg = one_plan(&self.mark(9_990, kst(10, 6, 0))).1.intents[0]
+            .intent_id()
+            .as_str()
+            .to_owned();
+        self.ack(&leg, kst(10, 6, 1));
+        leg
+    }
+
+    fn kill(&mut self, engaged: bool, at: i64) -> ManageBatch {
+        let mut seq = self.seq;
+        let batch = self
+            .manage
+            .on_kill(ACCOUNT, engaged, &mut seq, pit(at))
+            .expect("on_kill");
+        self.seq = seq;
+        self.take(batch)
+    }
+
+    /// The candidate's scenario closed (`invalidated` or not) at `at`.
+    fn scenario_closed(&mut self, invalidated: bool, at: i64) -> ManageBatch {
+        let session = self.calendar.session_state(at).ok();
+        let batch = self
+            .manage
+            .on_candidate_closed(
+                &candidate(),
+                invalidated,
+                &[],
+                session,
+                &self.calendar,
+                &self.gates,
+                &mut self.seq,
+                pit(at),
+            )
+            .expect("on_candidate_closed");
+        self.take(batch)
+    }
+}
+
+/// STR-27 M1: a decided EXIT_BY_AVG stays decided until the lot is closed.
+/// The decision writes the plan's main entry and legs off at once; the exit's
+/// sell then ends without a fill (the venue cancels it) and the lot is back
+/// `OPEN` — the next session's pullback into leg 2's old band sends the sell
+/// again, never a buy. (Before the fix the decision was cleared once the sell
+/// went out, the legs stayed planned, and leg 2 rested at 9,950 the next day.)
+#[test]
+fn an_exit_that_ends_unfilled_keeps_the_scenario_invalidated() {
+    let mut lot = Lot::starter_filled();
+    let exit = lot.close(9_700, kst(15, 22, 0));
+    let (cause, plan) = one_plan(&exit);
+    assert_eq!(cause, Cause::ExitByAvgStopLoss);
+    let sell = plan.intents[0].intent_id().as_str().to_owned();
+    for rung in ["main", "leg2", "leg3"] {
+        assert_eq!(lot.rung(rung), RungStatus::Discarded, "{rung}");
+    }
+    lot.ack(&sell, kst(15, 22, 1));
+    // While the sell works, a print decides nothing more — and keeps the
+    // decision.
+    let working = lot.mark(9_710, kst(15, 23, 0));
+    assert!(plans(&working).is_empty(), "{:?}", working.outputs);
+    assert_eq!(lot.memory().x_exit(), Some(Cause::ExitByAvgStopLoss));
+    lot.expire(&sell, kst(15, 30, 0));
+    assert_eq!(lot.state().phase(), PositionPhase::Open);
+    assert_eq!(lot.state().qty(), shares(STARTER_QTY));
+    assert_eq!(lot.memory().x_exit(), Some(Cause::ExitByAvgStopLoss));
+
+    let next = lot.mark(9_990, kst_on(23, 9, 30, 0));
+    assert_eq!(buys(&next), 0, "{:?}", next.outputs);
+    let (cause, plan) = one_plan(&next);
+    assert_eq!(cause, Cause::ExitByAvgStopLoss);
+    assert_eq!(plan.intents[0].side(), Side::Sell);
+    assert_eq!(plan.intents[0].qty(), shares(STARTER_QTY));
+}
+
+/// STR-27 M2: X confirmed while the lot's broker truth is unknown (leg 2's
+/// order lost) is decided all the same — `x_exit`, the candidate invalidated
+/// — and the sell held `UNKNOWN_RECOVERY`; once a reconciliation states the
+/// truth (leg 2 working, nothing bought) the next print sends the exit and
+/// withdraws leg 2. (Before the fix the confirmed break was only a hold: no
+/// decision survived it, and the resolved lot sold nothing.)
+#[test]
+fn an_x_break_confirmed_under_unknown_truth_is_sent_once_it_resolves() {
+    let mut lot = Lot::starter_filled();
+    let leg2 = lot.rest_leg2();
+    let lost = lot.fact(
+        &leg2,
+        OrderEvent::Unknown {
+            reason: "no answer".to_owned(),
+        },
+        kst(15, 0, 0),
+    );
+    lot.exec(vec![lost]);
+    assert_eq!(lot.state().phase(), PositionPhase::UnknownRecovery);
+
+    let held = lot.close(9_700, kst(15, 22, 0));
+    assert_eq!(sells(&held), 0, "{:?}", held.outputs);
+    assert_eq!(
+        holds(&held),
+        vec![(Cause::ExitByAvgStopLoss, HoldReason::UnknownRecovery)]
+    );
+    assert_eq!(lot.memory().x_exit(), Some(Cause::ExitByAvgStopLoss));
+
+    let truth = lot.fact(
+        &leg2,
+        OrderEvent::ReconcileResolved {
+            observed: OrderState::Ack,
+            order_id: Some(OrderId::new(format!("sim:{leg2}")).expect("order id")),
+            cumulative_filled: shares(0),
+            avg_fill_price: None,
+            observed_cancelled: Some(shares(0)),
+            counted_fill_ids: Some(Vec::new()),
+        },
+        kst(15, 23, 0),
+    );
+    lot.exec(vec![truth]);
+    assert_eq!(lot.state().phase(), PositionPhase::Open);
+
+    let sent = lot.mark(9_720, kst(15, 24, 0));
+    let (cause, plan) = one_plan(&sent);
+    assert_eq!(cause, Cause::ExitByAvgStopLoss);
+    assert_eq!(plan.intents[0].side(), Side::Sell);
+    assert_eq!(plan.intents[0].qty(), shares(STARTER_QTY));
+    assert!(
+        sent.outputs.contains(&ManageOutput::Cancel {
+            position_id: lot.position_id.clone(),
+            intent_id: leg2.clone(),
+            reason: CancelReason::ExitWithdrawsBuy,
+        }),
+        "{:?}",
+        sent.outputs
+    );
+}
+
+/// STR-27 M3: while a decided EXIT_BY_AVG waits — the durable ledger is
+/// behind the lot, so the sell is cut to nothing — the scenario's trigger
+/// sends no main entry and the next day's pullback rests no leg. Two guards
+/// stand: the decision wrote the planned main off (the trigger is no longer
+/// this lot's), and a lot with a decided exit holds every buy
+/// `SCENARIO_INVALIDATED`. (Before the fix the main went out at 10,500.)
+#[test]
+fn a_decided_exit_blocks_the_main_entry_and_the_legs() {
+    let mut lot = Lot::starter_filled();
+    lot.ledger(0);
+    let held = lot.close(9_700, kst(15, 22, 0));
+    assert_eq!(sells(&held), 0, "{:?}", held.outputs);
+    assert_eq!(lot.memory().x_exit(), Some(Cause::ExitByAvgStopLoss));
+    assert_eq!(lot.rung("main"), RungStatus::Discarded);
+
+    let at = kst_on(23, 10, 0, 0);
+    lot.fresh(at);
+    let mut seq = lot.seq.max(1_000);
+    let answered = lot
+        .manage
+        .on_main_trigger(
+            &trigger_draft(at, scenario(kst(10, 0, 0))),
+            Some(SessionState::Regular),
+            &lot.calendar,
+            &lot.gates,
+            &mut seq,
+            pit(at),
+        )
+        .expect("on_main_trigger");
+    lot.seq = seq;
+    if let Some(batch) = answered {
+        assert_eq!(buys(&batch), 0, "{:?}", batch.outputs);
+        assert!(
+            moves(&batch).iter().any(|answer| matches!(
+                answer,
+                CandidateMove::TriggerReleased {
+                    reason: "SCENARIO_INVALIDATED",
+                    ..
+                }
+            )),
+            "{:?}",
+            batch.outputs
+        );
+    }
+    let pullback = lot.mark(9_990, kst_on(23, 10, 1, 0));
+    assert_eq!(buys(&pullback), 0, "{:?}", pullback.outputs);
+}
+
+/// STR-27 M4: only a `DAY` expiry re-arms a leg. Leg 2 cancelled at 11:00 by
+/// somebody this lot never asked — execd's kill sweep, an operator, a drain —
+/// ended before the session's completion and is never planned again. (Before
+/// the fix any cancel the lot had not asked for counted as the expiry.)
+#[test]
+fn a_leg_cancelled_during_the_session_is_not_re_armed() {
+    let mut lot = Lot::starter_filled();
+    let leg2 = lot.rest_leg2();
+    lot.expire(&leg2, kst(11, 0, 0));
+    assert_eq!(lot.rung("leg2"), RungStatus::Reaped);
+    lot.mark(10_050, kst_on(23, 9, 30, 0));
+    assert_eq!(lot.rung("leg2"), RungStatus::Reaped);
+    // The control: the same leg ended at the session's completion re-arms.
+    let mut lot = Lot::starter_filled();
+    let leg2 = lot.rest_leg2();
+    lot.expire(&leg2, kst(15, 30, 0));
+    lot.mark(10_050, kst_on(23, 9, 30, 0));
+    assert_eq!(lot.rung("leg2"), RungStatus::Planned);
+}
+
+/// STR-27 M4 (§4-1 "kill 해제 뒤 자동 재무장하지 않는다"): leg 2 expires at the
+/// close; the kill engages before the next session and is released in it —
+/// the expired leg is never re-armed: a resumption after a human stop is a new
+/// decision. (Before the fix the release let the next print re-arm it.)
+#[test]
+fn a_kill_released_never_re_arms_a_leg() {
+    let mut lot = Lot::starter_filled();
+    let leg2 = lot.rest_leg2();
+    lot.expire(&leg2, kst(15, 30, 0));
+    lot.kill(true, kst_on(23, 8, 50, 0));
+    lot.kill(false, kst_on(23, 9, 10, 0));
+    lot.mark(10_050, kst_on(23, 9, 30, 0));
+    assert_eq!(lot.rung("leg2"), RungStatus::Reaped);
+    // Leg 3, never sent, is only held by a kill: it still rests in its band.
+    let deeper = lot.mark(9_880, kst_on(23, 9, 31, 0));
+    assert_eq!(one_plan(&deeper).1.intents[0].limit(), Some(price(9_850)));
+}
+
+/// STR-27 M5: no scenario, no re-arm. Leg 2 expires at the close and the
+/// candidate's scenario closes after it (superseded — not invalidated): its
+/// planned rungs are written off and the expired leg is never planned again.
+/// (Before the fix the next session re-armed it.)
+#[test]
+fn a_closed_scenario_never_re_arms_a_leg() {
+    let mut lot = Lot::starter_filled();
+    let leg2 = lot.rest_leg2();
+    lot.expire(&leg2, kst(15, 30, 0));
+    lot.scenario_closed(false, kst(15, 45, 0));
+    assert_eq!(lot.rung("leg3"), RungStatus::Discarded);
+    lot.mark(10_050, kst_on(23, 9, 30, 0));
+    assert_eq!(lot.rung("leg2"), RungStatus::Reaped);
+}
+
+/// STR-27 M5: a close under X not yet confirmed (a package that confirms on
+/// two closes) leaves the scenario in doubt — no re-arm on it. Day 22 closes
+/// at 9,700 (broken, one of two), leg 2 expires; day 23 re-arms nothing; day
+/// 23 closes at 9,900 (X holds again); day 24 re-arms leg 2. (Before the fix
+/// day 23 re-armed it on the unconfirmed break.)
+#[test]
+fn an_unconfirmed_x_break_holds_the_re_arm() {
+    let mut starter = Starter::new();
+    starter.package = LazyLock::force(&TWO_CLOSES);
+    let mut lot = Lot::starter_filled_at(&starter, 10_000);
+    let leg2 = lot.rest_leg2();
+    let judged = lot.close(9_700, kst(15, 22, 0));
+    assert_eq!(sells(&judged), 0, "one close of two: {:?}", judged.outputs);
+    assert!(lot.memory().x_confirm().expect("judged").broken);
+    lot.expire(&leg2, kst(15, 30, 0));
+    lot.mark(10_050, kst_on(23, 9, 30, 0));
+    assert_eq!(lot.rung("leg2"), RungStatus::Reaped);
+    lot.close(9_900, kst_on(23, 15, 22, 0));
+    assert!(!lot.memory().x_confirm().expect("judged").broken);
+    lot.mark(10_050, kst_on(24, 9, 30, 0));
+    assert_eq!(lot.rung("leg2"), RungStatus::Planned);
+}
+
+/// STR-27 M7: the scenario an X break or an H touch ended is invalidated —
+/// the candidate is closed `THESIS_INVALIDATED` and never entered again (the
+/// runner's `close_candidate` under the registry's usual cooldown). A stop
+/// that was raised off H (a break-even) is a trail, not H: no invalidation.
+#[test]
+fn an_x_break_or_an_h_touch_invalidates_the_candidate() {
+    let mut lot = Lot::starter_filled();
+    let exit = lot.close(9_700, kst(15, 22, 0));
+    assert_eq!(
+        moves(&exit),
+        vec![CandidateMove::Invalidated {
+            candidate: candidate(),
+            cause: "EXIT_BY_AVG_STOP_LOSS",
+        }]
+    );
+
+    let mut lot = Lot::starter_filled();
+    let exit = lot.mark(9_600, kst(10, 11, 0));
+    assert_eq!(sells(&exit), 1, "{:?}", exit.outputs);
+    assert_eq!(
+        moves(&exit),
+        vec![CandidateMove::Invalidated {
+            candidate: candidate(),
+            cause: "PROTECTIVE_STOP",
+        }]
+    );
+    // With the candidate closed invalidated, the X exit owns the lot's way
+    // out: the close adds no second exit.
+    let mut lot = Lot::starter_filled();
+    lot.instrument().quote = QuoteState::Unusable;
+    lot.close(9_700, kst(15, 22, 0));
+    let closed = lot.scenario_closed(true, kst(15, 22, 30));
+    assert_eq!(sells(&closed), 0, "{:?}", closed.outputs);
+}
+
+/// §4-1 "근사 오차는 다음 날 실제 종가와 대조해 기록" (STR-27): the day's
+/// judgement read 9,900 (X holds); the next session's first bar view carries
+/// the day's D1 close 9,880 — the lot sets it beside the judged print and puts
+/// both on the tape with the gap (9,900 − 9,880) × 10⁴ / 9,880 = 20.24 → 20 bp.
+/// Once: the next bar records nothing more.
+#[test]
+fn the_judged_print_is_set_beside_the_actual_close() {
+    let mut lot = Lot::starter_filled();
+    lot.close(9_900, kst(15, 21, 0));
+    let judged = lot.memory().x_confirm().expect("judged");
+    assert_eq!(
+        (judged.price, judged.actual_close),
+        (Some(price(9_900)), None)
+    );
+    let mut bars = store();
+    let daily = Some((kst(15, 30, 0), 9_880));
+    let batch = bar_full(
+        &mut lot,
+        &mut bars,
+        kst_on(23, 9, 15, 0),
+        [10_000, 10_010, 9_990, 10_000],
+        None,
+        daily,
+    );
+    let link = batch
+        .links
+        .iter()
+        .find(|link| link.item.id().contains(":INVALIDATION_JUDGEMENT:"))
+        .expect("the record");
+    let numbers = numbers(link);
+    assert_eq!(numbers["x_judged_print"], 9_900);
+    assert_eq!(numbers["x_actual_close"], 9_880);
+    assert_eq!(numbers["x_close_gap_bp"], 20);
+    assert_eq!(
+        lot.memory().x_confirm().expect("judged").actual_close,
+        Some(price(9_880))
+    );
+    let again = bar_full(
+        &mut lot,
+        &mut bars,
+        kst_on(23, 9, 30, 0),
+        [10_000, 10_010, 9_990, 10_000],
+        None,
+        daily,
+    );
+    assert!(
+        !again
+            .links
+            .iter()
+            .any(|link| link.item.id().contains(":INVALIDATION_JUDGEMENT:"))
+    );
+}
+
+/// The closing judgement on a print no decision may read decides nothing —
+/// and says so (`INVALIDATION_JUDGEMENT` held `DATA_NOT_ACTIONABLE`) instead
+/// of passing in silence.
+#[test]
+fn a_closing_print_no_decision_may_read_is_held_and_said() {
+    let mut lot = Lot::starter_filled();
+    let mut fact = Lot::print(9_700, kst(15, 22, 0));
+    fact.quality = Quality::Stale;
+    lot.fresh(kst(15, 22, 0));
+    let session = lot.calendar.session_state(kst(15, 22, 0)).ok();
+    let batch = lot
+        .manage
+        .on_close_confirm(
+            &Mark {
+                fact: &fact,
+                price: price(9_700),
+                session,
+                delivery_seq: 11,
+            },
+            &lot.calendar,
+            &lot.gates,
+            &mut lot.seq,
+            pit(kst(15, 22, 0)),
+        )
+        .expect("on_close_confirm");
+    assert_eq!(sells(&batch), 0);
+    assert_eq!(
+        holds(&batch),
+        vec![(Cause::InvalidationJudgement, HoldReason::DataNotActionable)]
+    );
+    assert!(lot.memory().x_confirm().is_none());
 }

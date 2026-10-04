@@ -284,8 +284,9 @@ fn rows_of<'v>(data: &'v Value, leg: &str) -> Vec<&'v Value> {
 /// 1.3.0: the §4-1 plan on the screen is the runner's starter plan, share for
 /// share, at the reference account — with legs (X frozen under the base:
 /// starter, main and two legs, weights 3:2:2:2) and without (today's X at
-/// the 9,950 zone: no leg fits between X and the starter, the starter is the
-/// one entry and the notional cap binds).
+/// the 9,950 zone: no leg fits between X and the starter — §4-1 / STR-27 M6:
+/// the starter a third, the main entry at the trigger two thirds, never the
+/// whole 1R at once).
 #[test]
 fn the_x_model_plan_is_the_runners_starter_plan() {
     let with_legs = screen(S04_130, Some((Some(FROZEN_X), FROZEN_H)));
@@ -297,11 +298,20 @@ fn the_x_model_plan_is_the_runners_starter_plan() {
     assert_x_parity(&with_legs);
     let alone = screen(S04_130, None);
     assert_eq!(
-        alone["ladder"]["x_plan"]["tranches"], 1,
+        alone["ladder"]["x_plan"]["tranches"], 2,
         "{:#}",
         alone["ladder"]
     );
-    assert_eq!(alone["ladder"]["x_plan"]["notional_capped"], true);
+    let shares: Vec<&str> = alone["ladder"]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["share"].as_str().unwrap())
+        .collect();
+    assert_eq!(shares, ["33.3%", "66.7%"], "{:#}", alone["ladder"]);
+    // Spread over the main entry, the plan no longer meets the notional cap
+    // (the whole 1R at the starter did).
+    assert_eq!(alone["ladder"]["x_plan"]["notional_capped"], false);
     assert_x_parity(&alone);
 }
 

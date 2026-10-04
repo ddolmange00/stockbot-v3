@@ -467,10 +467,6 @@
         {
           "code": "SCENARIO_WEAKENED",
           "when": "러너가 이 후보의 약화(돌파 뒤 트리거 아래 되밀림)를 기록함"
-        },
-        {
-          "code": "X_CONFIRM_NOT_READY",
-          "when": "무효화선 X 종가 확인을 하지 않는 시장(미국장)"
         }
       ],
       "id": "symbol_plan.2026-10-04.1",

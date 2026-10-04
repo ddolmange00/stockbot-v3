@@ -149,7 +149,7 @@
 //! | width (`STOP_TOO_WIDE`) | `(anchor − H) × 10⁶ > stop_width_cap_pct × anchor` refuses, the anchor being the scenario's entry — not the limit | the same |
 //! | reward/risk | no floor: under 3 is ×0.5, else ×1.0, no target ×1.0 — on the limit, the single entry's planned average | the same on the plan's planned average (`(target − avg) / (avg − H)`) |
 //! | 1R denominator | `limit − H` | the planned average `Σ qᵢ pᵢ / Σ qᵢ` less `H`, every tranche assumed filled (`stock_strategy::swing_ladder::plan_invalidation_ladder`): `Σ qᵢ (pᵢ − H) ≤ 1R` |
-//! | legs | none | strictly above `X` and below the starter; none placeable makes the starter the whole 1R |
+//! | legs | none | strictly above `X` and below the starter; none placeable makes the plan the starter (a third) and the main entry at the trigger (two thirds), never the whole 1R at once — with no main either, the starter alone on a third |
 //!
 //! The starter's limit must lie above `X` (`INSIDE_INVALIDATION`) and the
 //! scenario must state `X` (`NO_INVALIDATION_LINE`). The `CAPITAL_DECISION`
@@ -2959,7 +2959,8 @@ fn x_width_refusal(anchor: Price, hard_stop: Price, x_model: XModel) -> Option<S
 /// doc "§4-1 invalidation model"): the starter, the main entry and the legs
 /// strictly between `X` and the anchor, every tranche sized at the planned
 /// average with all of them filled (`plan_invalidation_ladder`); no placeable
-/// leg makes the starter the whole 1R. The width is `anchor − H` under the
+/// leg makes the plan a third now and two thirds at the trigger (§4-1, STR-27
+/// ⑥). The width is `anchor − H` under the
 /// package's cap; reward/risk has no floor — with a target it scales by the
 /// planned average (`(target − avg) / (avg − H)` under 3 → ×0.5), without one
 /// it is 1.0.
