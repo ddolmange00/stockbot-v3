@@ -364,6 +364,15 @@ pub struct RegularTotals {
     pub excluded: u32,
 }
 
+/// The rule [`regular_session_totals`] sums a finished session under, named
+/// wherever its totals are kept: the regular-session book's cache
+/// (`stock-host` `composition/regular_sessions`) reads only a file summed under
+/// this rule. Bump with any change to the aggregation — what the accumulator
+/// admits and sums, and what the book keeps of a day (a minute whose turnover
+/// is not trusted carries none) — or the totals kept under the old one are
+/// served as this one's.
+pub const REGULAR_SESSION_TOTALS_RULE: &str = "regular_sessions.v1";
+
 /// One instrument's totals of the finished session of `date` from its bars of
 /// that date, in strictly increasing time: the bars through a fresh
 /// [`SessionAccumulator`] — the live accumulation's own rule, so a baseline

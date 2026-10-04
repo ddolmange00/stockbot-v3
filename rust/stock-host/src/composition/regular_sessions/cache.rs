@@ -1,9 +1,9 @@
 //! One market's cache file of regular-session totals (`regular_sessions.rs`,
 //! "The cache"): Arrow IPC, one row per instrument-day, keyed by `(date,
-//! generation)`, the rule the days were summed under, the market and a
-//! SHA-256 of every row in the schema's metadata. A file of another rule or
-//! market, or whose rows do not hash to its digest, is refused — recomputed,
-//! never trusted.
+//! generation)`, the rule the days were summed under
+//! ([`REGULAR_SESSION_TOTALS_RULE`]), the market and a SHA-256 of every row in
+//! the schema's metadata. A file of another rule or market, or whose rows do
+//! not hash to its digest, is refused — recomputed, never trusted.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -19,14 +19,10 @@ use arrow::ipc::writer::FileWriter;
 use arrow::record_batch::RecordBatch;
 use chrono::NaiveDate;
 use sha2::{Digest, Sha256};
+use stock_data::intraday::REGULAR_SESSION_TOTALS_RULE;
 use stock_domain::market::MarketId;
 
 use super::{HeldSession, RegularDay};
-
-/// The rule the cached days were summed under: a change to what a day sums
-/// (the accumulator's admission, the trusted-turnover rule) is a new rule, and
-/// a cache of another one is not read.
-pub(super) const CACHE_RULE: &str = "regular_sessions.v1";
 
 const RULE: &str = "rule";
 const MARKET: &str = "market";
@@ -93,9 +89,9 @@ pub(super) fn load(dir: &Path, market: MarketId) -> Result<Option<CachedSessions
     };
     let reader = FileReader::try_new(file, None).map_err(|error| error.to_string())?;
     let metadata = reader.schema().metadata().clone();
-    if metadata.get(RULE).map(String::as_str) != Some(CACHE_RULE) {
+    if metadata.get(RULE).map(String::as_str) != Some(REGULAR_SESSION_TOTALS_RULE) {
         return Err(format!(
-            "summed under {:?}, not {CACHE_RULE}",
+            "summed under {:?}, not {REGULAR_SESSION_TOTALS_RULE}",
             metadata.get(RULE)
         ));
     }
@@ -227,7 +223,7 @@ pub(super) fn save(
         }
     }
     let metadata = HashMap::from([
-        (RULE.to_owned(), CACHE_RULE.to_owned()),
+        (RULE.to_owned(), REGULAR_SESSION_TOTALS_RULE.to_owned()),
         (MARKET.to_owned(), market.code().to_owned()),
         (DIGEST.to_owned(), hex::encode(hasher.finalize())),
     ]);

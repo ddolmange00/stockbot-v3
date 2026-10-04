@@ -41,9 +41,10 @@
 //!
 //! What a refresh read is kept per market in one Arrow IPC file under the
 //! runtime's state directory (`regular_sessions_<market>.arrow`), keyed by
-//! `(date, generation)`, with the rule it was summed under and a SHA-256 of
-//! its content: a boot reads only the dates whose generation the cache does
-//! not hold. A cache of another rule, another market or another content is
+//! `(date, generation)`, with the rule it was summed under
+//! (`stock_data::intraday::REGULAR_SESSION_TOTALS_RULE`, bumped with any
+//! change to the aggregation) and a SHA-256 of its content: a boot reads only
+//! the dates whose generation the cache does not hold. A cache of another rule, another market or another content is
 //! not trusted — recomputed from the lake, and said so.
 //!
 //! # The answers
@@ -571,6 +572,8 @@ impl RegularSessionBook {
                 }
                 continue;
             };
+            // An untrusted minute's turnover left out: part of the totals'
+            // rule (`REGULAR_SESSION_TOTALS_RULE`) — a change here bumps it.
             let minutes: BTreeMap<String, Vec<Bar>> = session
                 .minutes
                 .into_iter()

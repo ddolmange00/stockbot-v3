@@ -10,10 +10,15 @@ mod regular_history;
 mod world;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
+use arrow::ipc::reader::FileReader;
+use arrow::ipc::writer::FileWriter;
+use arrow::record_batch::RecordBatch;
 use chrono::{Datelike, FixedOffset, NaiveDate, TimeZone};
 use stock_data::bar::Bar;
 use stock_data::calendar::{MarketCalendar, TradingDaySet, UsRuleCalendar};
+use stock_data::intraday::REGULAR_SESSION_TOTALS_RULE;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::Fixed;
 use stock_host::composition::regular_sessions::{
@@ -520,6 +525,73 @@ fn the_cache_serves_a_boot_and_a_damaged_one_is_read_again() {
         read.cache
     );
     assert_eq!(read.cache[1], "written 25 sessions");
+    assert_eq!(
+        again.rvol_baseline(MarketId::Kr, &calendar, ONE, session, open),
+        cold.rvol_baseline(MarketId::Kr, &calendar, ONE, session, open)
+    );
+}
+
+/// The rule a cache file says its days were summed under.
+fn rule_of(file: &std::path::Path) -> Option<String> {
+    let reader = FileReader::try_new(std::fs::File::open(file).expect("the cache"), None)
+        .expect("an Arrow file");
+    reader.schema().metadata().get("rule").cloned()
+}
+
+/// A cache summed under another rule (`stock_data::intraday::
+/// REGULAR_SESSION_TOTALS_RULE`, bumped with any change to the aggregation) is
+/// refused though its rows are whole and hash to its digest: said so, the
+/// days read from the lake again and written under the current rule.
+#[test]
+fn a_cache_summed_under_another_rule_is_refused_and_read_again() {
+    let calendar = kr_calendar();
+    let session = date("2026-10-05");
+    let (lake, _) = kr_lake(&calendar);
+    let cache = world::Temp::new();
+    let now = time(kst(session, 8, 0));
+    let open = kst(session, 9, 0);
+    let mut cold = RegularSessionBook::with_cache(Some(cache.0.clone()));
+    cold.refresh(&lake.0, MarketId::Kr, &calendar, now)
+        .expect("the lake reads");
+    let file = cache.0.join("regular_sessions_KR.arrow");
+    assert_eq!(rule_of(&file).as_deref(), Some(REGULAR_SESSION_TOTALS_RULE));
+
+    // The same rows and digest, the schema naming another rule.
+    let other = "regular_sessions.v0";
+    assert_ne!(other, REGULAR_SESSION_TOTALS_RULE);
+    let reader = FileReader::try_new(std::fs::File::open(&file).expect("the cache"), None)
+        .expect("an Arrow file");
+    let mut metadata = reader.schema().metadata().clone();
+    metadata.insert("rule".to_owned(), other.to_owned());
+    let schema = Arc::new(reader.schema().as_ref().clone().with_metadata(metadata));
+    let batches: Vec<RecordBatch> = reader
+        .map(|batch| {
+            let batch = batch.expect("a batch");
+            RecordBatch::try_new(schema.clone(), batch.columns().to_vec()).expect("the columns")
+        })
+        .collect();
+    let mut writer = FileWriter::try_new(std::fs::File::create(&file).expect("rewritten"), &schema)
+        .expect("a writer");
+    for batch in &batches {
+        writer.write(batch).expect("written");
+    }
+    writer.finish().expect("finished");
+    drop(writer);
+    assert_eq!(rule_of(&file).as_deref(), Some(other));
+
+    let mut again = RegularSessionBook::with_cache(Some(cache.0.clone()));
+    let read = again
+        .refresh(&lake.0, MarketId::Kr, &calendar, now)
+        .expect("the lake reads");
+    assert!(
+        read.cache[0].starts_with("REGULAR_CACHE_REFUSED") && read.cache[0].contains(other),
+        "{:?}",
+        read.cache
+    );
+    assert_eq!(read.read.len(), 25);
+    assert!(read.cached.is_empty(), "{read:?}");
+    assert_eq!(read.cache[1], "written 25 sessions");
+    assert_eq!(rule_of(&file).as_deref(), Some(REGULAR_SESSION_TOTALS_RULE));
     assert_eq!(
         again.rvol_baseline(MarketId::Kr, &calendar, ONE, session, open),
         cold.rvol_baseline(MarketId::Kr, &calendar, ONE, session, open)
