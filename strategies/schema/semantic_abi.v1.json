@@ -397,7 +397,8 @@
         "SHADOW",
         "LIVE_DRY_RUN",
         "LIMITED_LIVE",
-        "PRODUCTION_LIVE"
+        "PRODUCTION_LIVE",
+        "PAPER"
       ]
     },
     {

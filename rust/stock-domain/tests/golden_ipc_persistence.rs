@@ -1395,7 +1395,7 @@ fn receipt_retention_upgrade_keeps_every_receipt_and_uses_a_bounded_seek() {
                 version,
                 match writer {
                     WriterId::StockRuntime => sqlite::RUNTIME_SCHEMA_VERSION,
-                    _ => 7,
+                    _ => sqlite::EXECUTION_SCHEMA_VERSION,
                 }
             );
             let mut stmt = conn.prepare(

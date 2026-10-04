@@ -311,7 +311,16 @@ pub const EXECUTION_DDL: &str = concat!(
 /// the generation it names.
 /// Generation 6 adds [`IPC_RETENTION_DDL`] without changing frame or ACK semantics.
 /// Generation 7 adds [`RECEIPT_RETENTION_DDL`], as runtime generation 13 does.
-pub const EXECUTION_SCHEMA_VERSION: i64 = 7;
+///
+/// Generation 8 admits the `PAPER` execution mode (orders really sent to a
+/// broker's simulated venue, no real money): `orders.execution_mode` and
+/// `execution_would_submits.mode` gain `PAPER`, `real_submit_count` may exceed
+/// zero on a `PAPER` row only, and `execution_broker_submits` records each paper
+/// submit attempt PENDING before it is sent ([`EXECD_EXECUTION_DDL`]). The two
+/// CHECK changes are table rewrites in [`migrate::EXECUTION_MIGRATIONS`]; a
+/// generation-7 build refuses a generation-8 file, whose `PAPER` rows it cannot
+/// parse, and the 4 → 5 step now uses a frozen generation-5 copy of the DDL.
+pub const EXECUTION_SCHEMA_VERSION: i64 = 8;
 
 /// DDL for `human.sqlite`.
 pub const HUMAN_CONTROL_DDL: &str = include_str!("../migrations/human_control.sql");

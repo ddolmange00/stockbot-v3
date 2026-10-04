@@ -29,9 +29,10 @@ use stock_domain::reconcile::ReconcileState;
 use stock_execution::LotId;
 use stock_execution::preflight::{
     ApprovalEvidence, BrokerSnapshot, CHECK_COUNT, CapitalAccountSnapshot, CheckId, DenyReason,
-    ENTRY_BLOCK_TIER_NS, ESCALATE_TIER_NS, InstrumentStatus, MarketState, PositionTruth,
-    PreflightClock, PreflightDeny, PreflightIntent, PreflightOrderKind, PreflightPermit,
-    PreflightQuote, Route, StaleThresholds, WARN_TIER_NS, Warn, preflight,
+    ENTRY_BLOCK_TIER_NS, ESCALATE_TIER_NS, InstrumentStatus, MarketState, PaperVenue,
+    PaperVenueAuthority, PositionTruth, PreflightClock, PreflightDeny, PreflightIntent,
+    PreflightOrderKind, PreflightPermit, PreflightQuote, Route, StaleThresholds, WARN_TIER_NS,
+    Warn, preflight, preflight_with_paper,
 };
 use stock_position::{KillState, Purpose, Side};
 
@@ -145,6 +146,8 @@ struct Case {
     account: CapitalAccountSnapshot,
     truth: Option<PositionTruth>,
     approval: ApprovalEvidence,
+    /// The paper-venue authority; `None` in every case that does not name one.
+    paper: Option<PaperVenueAuthority>,
     now_ns: i64,
 }
 
@@ -174,11 +177,27 @@ impl Case {
             .expect("account"),
             truth: Some(bot_owned()),
             approval: ApprovalEvidence::none(),
+            paper: None,
             now_ns: NOW_NS,
         }
     }
 
     fn run(&self) -> Result<PreflightPermit, PreflightDeny> {
+        preflight_with_paper(
+            &self.intent.build(),
+            &self.broker,
+            &self.market,
+            self.quote.as_ref(),
+            &self.account,
+            self.truth.as_ref(),
+            &self.approval,
+            self.paper.as_ref(),
+            PreflightClock::new(self.now_ns),
+        )
+    }
+
+    /// The same inputs through [`preflight`], which carries no paper authority.
+    fn run_without_paper_entry(&self) -> Result<PreflightPermit, PreflightDeny> {
         preflight(
             &self.intent.build(),
             &self.broker,
@@ -219,6 +238,11 @@ fn fresh_quote(quality: Quality, as_of_ns: i64) -> PreflightQuote {
 
 fn full_approval() -> ApprovalEvidence {
     ApprovalEvidence::new(true, true, Some("owner"))
+}
+
+/// A complete KIS paper authority for the fixture account.
+fn paper_authority() -> PaperVenueAuthority {
+    PaperVenueAuthority::new(PaperVenue::KisPaper, ACCOUNT_ID, true, Some("owner"))
 }
 
 // ───────────────────────────────────────────── position truth (checks 3, 4)
@@ -295,6 +319,16 @@ fn case_limited_live_without_approval() -> Case {
     Case {
         intent: IntentSpec {
             execution_mode: ExecutionMode::LimitedLive,
+            ..IntentSpec::base()
+        },
+        ..Case::base()
+    }
+}
+
+fn case_paper_without_authority() -> Case {
+    Case {
+        intent: IntentSpec {
+            execution_mode: ExecutionMode::Paper,
             ..IntentSpec::base()
         },
         ..Case::base()
@@ -916,6 +950,173 @@ fn either_missing_live_flag_denies() {
             ..Case::base()
         };
         assert_eq!(case.deny().reason, DenyReason::ApprovalMissing);
+    }
+}
+
+// ─────────────────────── check 5 — PAPER × paper venue authority
+
+#[test]
+fn paper_with_its_authority_is_a_broker_permit() {
+    let case = Case {
+        paper: Some(paper_authority()),
+        ..case_paper_without_authority()
+    };
+    let permit = case.permit();
+    assert_eq!(permit.route, Route::Broker);
+    assert!(permit.warnings.is_empty(), "{:?}", permit.warnings);
+    assert_eq!(permit.checks, CheckId::ALL);
+}
+
+#[test]
+fn paper_without_an_authority_is_denied() {
+    let deny = case_paper_without_authority().deny();
+    assert_eq!(deny.reason, DenyReason::PaperAuthorityMissing);
+    assert_eq!(deny.reason.check(), Some(CheckId::ModeApproval));
+    assert!(!deny.escalate);
+}
+
+/// The live lock does not open the paper venue: complete `ENABLE_TRADING` ∧
+/// `CONFIRM_LIVE_TRADING` ∧ approver evidence is not a paper authority.
+#[test]
+fn live_approval_does_not_authorize_paper() {
+    let case = Case {
+        approval: full_approval(),
+        ..case_paper_without_authority()
+    };
+    assert_eq!(case.deny().reason, DenyReason::PaperAuthorityMissing);
+}
+
+/// And the paper authority does not open the live lock: under a live mode it is
+/// not read at all, so a live intent with only a paper authority is refused as
+/// any live intent without approval is.
+#[test]
+fn paper_authority_does_not_authorize_live() {
+    for mode in [ExecutionMode::LimitedLive, ExecutionMode::ProductionLive] {
+        let case = Case {
+            intent: IntentSpec {
+                execution_mode: mode,
+                ..IntentSpec::base()
+            },
+            paper: Some(paper_authority()),
+            ..Case::base()
+        };
+        assert_eq!(
+            case.deny().reason,
+            DenyReason::ApprovalMissing,
+            "{}",
+            mode.code()
+        );
+    }
+    // Live with full live approval is unchanged by a paper authority beside it.
+    let case = Case {
+        intent: IntentSpec {
+            execution_mode: ExecutionMode::LimitedLive,
+            ..IntentSpec::base()
+        },
+        approval: full_approval(),
+        paper: Some(paper_authority()),
+        ..Case::base()
+    };
+    assert_eq!(case.permit().route, Route::Broker);
+}
+
+#[test]
+fn an_incomplete_paper_authority_is_no_authority() {
+    for (why, authority) in [
+        (
+            "submit switch off",
+            PaperVenueAuthority::new(PaperVenue::KisPaper, ACCOUNT_ID, false, Some("owner")),
+        ),
+        (
+            "no approver",
+            PaperVenueAuthority::new(PaperVenue::KisPaper, ACCOUNT_ID, true, None),
+        ),
+        (
+            "blank approver",
+            PaperVenueAuthority::new(PaperVenue::KisPaper, ACCOUNT_ID, true, Some("  ")),
+        ),
+        (
+            "another account",
+            PaperVenueAuthority::new(PaperVenue::KisPaper, "ACC-KR-2", true, Some("owner")),
+        ),
+        (
+            "the account label padded",
+            PaperVenueAuthority::new(
+                PaperVenue::KisPaper,
+                &format!(" {ACCOUNT_ID}"),
+                true,
+                Some("owner"),
+            ),
+        ),
+    ] {
+        let case = Case {
+            paper: Some(authority),
+            ..case_paper_without_authority()
+        };
+        assert_eq!(
+            case.deny().reason,
+            DenyReason::PaperAuthorityMissing,
+            "{why}"
+        );
+    }
+}
+
+/// A paper authority never promotes a non-submitting mode to the broker.
+#[test]
+fn non_submitting_modes_stay_shadow_with_a_paper_authority() {
+    for mode in [
+        ExecutionMode::Replay,
+        ExecutionMode::Shadow,
+        ExecutionMode::LiveDryRun,
+    ] {
+        let case = Case {
+            intent: IntentSpec {
+                execution_mode: mode,
+                ..IntentSpec::base()
+            },
+            approval: full_approval(),
+            paper: Some(paper_authority()),
+            ..Case::base()
+        };
+        assert_eq!(case.permit().route, Route::Shadow, "{}", mode.code());
+    }
+}
+
+/// [`preflight`] — the entry point every existing caller uses — carries no
+/// paper authority, so a `PAPER` intent can never reach the broker through a
+/// caller that was not taught the paper venue. Every other mode decides there
+/// exactly as through [`preflight_with_paper`].
+#[test]
+fn the_entry_point_without_paper_refuses_paper() {
+    let case = Case {
+        approval: full_approval(),
+        paper: Some(paper_authority()),
+        ..case_paper_without_authority()
+    };
+    assert_eq!(
+        case.run_without_paper_entry().expect_err("deny").reason,
+        DenyReason::PaperAuthorityMissing
+    );
+    for mode in ExecutionMode::ALL {
+        if mode == ExecutionMode::Paper {
+            continue;
+        }
+        for approval in [ApprovalEvidence::none(), full_approval()] {
+            let case = Case {
+                intent: IntentSpec {
+                    execution_mode: mode,
+                    ..IntentSpec::base()
+                },
+                approval,
+                ..Case::base()
+            };
+            assert_eq!(
+                case.run_without_paper_entry(),
+                case.run(),
+                "{}",
+                mode.code()
+            );
+        }
     }
 }
 
@@ -2217,6 +2418,7 @@ fn produced_reasons() -> Vec<DenyReason> {
             IntentSpec::base(),
         )),
         from_case(case_limited_live_without_approval()),
+        from_case(case_paper_without_authority()),
         from_case(case_session_closed()),
         from_case(case_order_capability_down()),
         from_case(case_instrument_status(InstrumentStatus::Halted)),

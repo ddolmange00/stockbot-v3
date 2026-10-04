@@ -42,7 +42,7 @@
 //! | 2 | `ACCOUNT_TRUTH` | a snapshot for another account (always), or account truth that is not `HEALTHY` (all but the protection fallback) |
 //! | 3 | `POSITION_TRUTH` | an order on an instrument whose ownership blocks new risk, and **every** order — protective exits included — when there is no position truth at all (§18, `STRATEGY.md` §14) |
 //! | 4 | `RECONCILE_STATE` | an order on an instrument whose open orders are not reconciled (`STRATEGY.md` §14 "UNKNOWN 에서 재발사 금지") |
-//! | 5 | `MODE_APPROVAL` | a live mode without approval evidence |
+//! | 5 | `MODE_APPROVAL` | a live mode without approval evidence; a `PAPER` intent without a paper-venue authority for its account |
 //! | 6 | `SESSION_CAPABILITY` | a closed session or a broker that cannot take orders |
 //! | 7 | `INSTRUMENT_STATUS` | a halted instrument, or one whose status is unknown |
 //! | 8 | `MARKET_FRESHNESS` | unusable market quality, and the §17 stale tiers |
@@ -207,6 +207,9 @@ code_enum! {
         ReconcilePending => "RECONCILE_PENDING",
         /// A live execution mode without complete approval evidence.
         ApprovalMissing => "APPROVAL_MISSING",
+        /// A `PAPER` intent without a complete [`PaperVenueAuthority`] for its
+        /// own account. Live [`ApprovalEvidence`] does not stand in for it.
+        PaperAuthorityMissing => "PAPER_AUTHORITY_MISSING",
         /// The trading session is not open.
         SessionClosed => "SESSION_CLOSED",
         /// The broker cannot accept orders right now.
@@ -263,7 +266,9 @@ impl DenyReason {
                 CheckId::PositionTruth
             }
             DenyReason::ReconcilePending => CheckId::ReconcileState,
-            DenyReason::ApprovalMissing => CheckId::ModeApproval,
+            DenyReason::ApprovalMissing | DenyReason::PaperAuthorityMissing => {
+                CheckId::ModeApproval
+            }
             DenyReason::SessionClosed | DenyReason::OrderCapabilityDown => {
                 CheckId::SessionCapability
             }
@@ -335,6 +340,17 @@ code_enum! {
         /// [`DenyReason::QuoteQualityNotHealthy`] for every other order
         /// (check 13).
         QuoteUnhealthy => "QUOTE_UNHEALTHY",
+    }
+}
+
+code_enum! {
+    /// A broker's simulated (모의투자) venue a [`PaperVenueAuthority`] names.
+    ///
+    /// One venue today. The code is the one `execution_broker_submits.venue`
+    /// is pinned to in `execution.sqlite` generation 8.
+    pub enum PaperVenue {
+        /// KIS 모의투자 (`openapivts.koreainvestment.com`).
+        KisPaper => "KIS_PAPER",
     }
 }
 
@@ -1237,10 +1253,91 @@ impl ApprovalEvidence {
     }
 }
 
+/// The operator evidence [`ExecutionMode::Paper`] requires: a broker's
+/// simulated venue, for one account, switched on, by someone.
+///
+/// Deliberately its own type rather than a flavour of [`ApprovalEvidence`].
+/// The live lock (`ENABLE_TRADING` ∧ `CONFIRM_LIVE_TRADING` ∧ approver) and
+/// this authority answer different questions, and neither may answer the
+/// other's: check 5 ignores this value for `LIMITED_LIVE` / `PRODUCTION_LIVE`
+/// and ignores [`ApprovalEvidence`] for `PAPER`. `submit_enabled` is the paper
+/// adapter's own switch (`KIS_PAPER_SUBMIT`), carried as a value for the same
+/// reason the live booleans are — preflight does not read the environment.
+///
+/// The authority covers exactly one account, named by the internal account
+/// label the intent carries (never the broker account number), so a paper
+/// authority cannot route an intent for any other account to a broker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaperVenueAuthority {
+    venue: PaperVenue,
+    account_id: String,
+    submit_enabled: bool,
+    approved_by: Option<String>,
+}
+
+impl PaperVenueAuthority {
+    /// Records the authority exactly as it was found. Nothing is inferred: a
+    /// blank account or approver stays blank and is refused at check 5.
+    pub fn new(
+        venue: PaperVenue,
+        account_id: &str,
+        submit_enabled: bool,
+        approved_by: Option<&str>,
+    ) -> PaperVenueAuthority {
+        PaperVenueAuthority {
+            venue,
+            account_id: account_id.to_string(),
+            submit_enabled,
+            approved_by: approved_by.map(str::to_string),
+        }
+    }
+
+    /// The simulated venue this authority names.
+    pub const fn venue(&self) -> PaperVenue {
+        self.venue
+    }
+
+    /// The internal account label this authority covers.
+    pub fn account_id(&self) -> &str {
+        &self.account_id
+    }
+
+    /// The paper adapter's submit switch (`KIS_PAPER_SUBMIT`).
+    pub const fn submit_enabled(&self) -> bool {
+        self.submit_enabled
+    }
+
+    /// Who approved paper submission, when someone did.
+    pub fn approved_by(&self) -> Option<&str> {
+        self.approved_by.as_deref()
+    }
+
+    /// Whether the switch is on and both the account and the approver are
+    /// named. A blank name is absent.
+    pub fn is_complete(&self) -> bool {
+        self.submit_enabled
+            && !self.account_id.trim().is_empty()
+            && self
+                .approved_by
+                .as_deref()
+                .is_some_and(|who| !who.trim().is_empty())
+    }
+
+    /// Whether this authority covers `account_id` — exact match, no trimming.
+    pub fn covers(&self, account_id: &str) -> bool {
+        self.account_id == account_id
+    }
+}
+
 // ───────────────────────────────────────────────────────────── the gate
 
 /// Runs the thirteen checks of IMP-40 §10 in the order of [`CheckId::ALL`] and
 /// returns at the first failure.
+///
+/// This is [`preflight_with_paper`] with no [`PaperVenueAuthority`], so a
+/// [`ExecutionMode::Paper`] intent is always refused here
+/// ([`DenyReason::PaperAuthorityMissing`]). A caller that has not been taught
+/// the paper venue therefore cannot route a paper intent to a broker.
 ///
 /// See the module docs for the order table and the fail-closed rule. The
 /// function is total over its inputs: it never panics, never rounds a price,
@@ -1268,13 +1365,41 @@ pub fn preflight(
     approval: &ApprovalEvidence,
     now: PreflightClock,
 ) -> Result<PreflightPermit, PreflightDeny> {
+    preflight_with_paper(
+        intent, broker, market, quote, account, truth, approval, None, now,
+    )
+}
+
+/// [`preflight`], with the [`PaperVenueAuthority`] a [`ExecutionMode::Paper`]
+/// intent needs at check 5.
+///
+/// `paper` is read for `PAPER` intents only. Every other mode decides exactly
+/// as [`preflight`] does whatever is passed here: `REPLAY` / `SHADOW` /
+/// `LIVE_DRY_RUN` stay on [`Route::Shadow`], and `LIMITED_LIVE` /
+/// `PRODUCTION_LIVE` still need complete [`ApprovalEvidence`].
+///
+/// # Errors
+///
+/// As [`preflight`].
+#[allow(clippy::too_many_arguments)]
+pub fn preflight_with_paper(
+    intent: &PreflightIntent,
+    broker: &BrokerSnapshot,
+    market: &MarketState,
+    quote: Option<&PreflightQuote>,
+    account: &CapitalAccountSnapshot,
+    truth: Option<&PositionTruth>,
+    approval: &ApprovalEvidence,
+    paper: Option<&PaperVenueAuthority>,
+    now: PreflightClock,
+) -> Result<PreflightPermit, PreflightDeny> {
     let mut warnings: Vec<Warn> = Vec::new();
 
     check_kill(intent, market, &mut warnings)?;
     check_account_truth(intent, broker, account, &mut warnings)?;
     check_position_truth(intent, truth, &mut warnings)?;
     check_reconcile_state(intent, truth, &mut warnings)?;
-    let route = check_mode_approval(intent, approval)?;
+    let route = check_mode_approval(intent, approval, paper)?;
     check_session_capability(broker)?;
     check_instrument_status(broker)?;
     check_market_freshness(intent, market, now, &mut warnings)?;
@@ -1521,11 +1646,40 @@ fn check_reconcile_state(
 /// order path is exercised in full but nothing may reach a broker, which is why
 /// a shadow permit is still a permit and not a deny. `LIMITED_LIVE` and
 /// `PRODUCTION_LIVE` earn [`Route::Broker`] only with complete evidence.
+/// `PAPER` earns [`Route::Broker`] only with a complete [`PaperVenueAuthority`]
+/// covering the intent's account; the two kinds of evidence never substitute
+/// for each other.
 fn check_mode_approval(
     intent: &PreflightIntent,
     approval: &ApprovalEvidence,
+    paper: Option<&PaperVenueAuthority>,
 ) -> Result<Route, PreflightDeny> {
     match intent.execution_mode() {
+        ExecutionMode::Paper => match paper {
+            Some(authority) if authority.is_complete() && authority.covers(intent.account_id()) => {
+                Ok(Route::Broker)
+            }
+            Some(authority) => Err(PreflightDeny::new(
+                DenyReason::PaperAuthorityMissing,
+                format!(
+                    "PAPER needs a {} authority for account {} with submit on and an \
+                     approver, got account {} / submit {} / approver {}",
+                    authority.venue().code(),
+                    intent.account_id(),
+                    authority.account_id(),
+                    authority.submit_enabled(),
+                    authority.approved_by().unwrap_or("<none>")
+                ),
+            )),
+            None => Err(PreflightDeny::new(
+                DenyReason::PaperAuthorityMissing,
+                format!(
+                    "PAPER needs a paper venue authority for account {}; none supplied \
+                     (live approval does not authorize a paper submit)",
+                    intent.account_id()
+                ),
+            )),
+        },
         ExecutionMode::Replay | ExecutionMode::Shadow | ExecutionMode::LiveDryRun => {
             Ok(Route::Shadow)
         }

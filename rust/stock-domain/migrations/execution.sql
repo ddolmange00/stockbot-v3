@@ -34,8 +34,12 @@ CREATE TABLE IF NOT EXISTS orders (
                       'INTENT', 'PREFLIGHT', 'SUBMITTED', 'ACK', 'PARTIAL',
                       'PENDING_CANCEL', 'FILLED', 'CANCELLED', 'REJECTED',
                       'UNKNOWN_RECOVERY')),
+  -- PAPER (user_version 7 -> 8) = an order really sent to a broker's simulated
+  -- venue with no real money. Widening only, so the 7 -> 8 rewrite in
+  -- sqlite/migrate.rs copies every row unchanged, as the 1 -> 2 one does.
   execution_mode    TEXT    NOT NULL CHECK (execution_mode IN (
-                      'REPLAY', 'SHADOW', 'LIVE_DRY_RUN', 'LIMITED_LIVE', 'PRODUCTION_LIVE')),
+                      'REPLAY', 'SHADOW', 'LIVE_DRY_RUN', 'LIMITED_LIVE', 'PRODUCTION_LIVE',
+                      'PAPER')),
   scenario_id       TEXT    NOT NULL,
   scenario_revision INTEGER NOT NULL,
   rung_id           TEXT,

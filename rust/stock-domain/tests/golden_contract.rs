@@ -168,6 +168,7 @@ fn remaining_enum_vocabularies_are_pinned() {
             "LIVE_DRY_RUN",
             "LIMITED_LIVE",
             "PRODUCTION_LIVE",
+            "PAPER",
         ]
     );
     assert_eq!(

@@ -467,6 +467,173 @@ CREATE TABLE IF NOT EXISTS execution_would_submits (
 ) STRICT;
 ";
 
+/// `migrations/execd_execution.sql` **as generation 5 wrote it**, byte for byte.
+///
+/// The 4 → 5 step used to point at the live [`super::EXECD_EXECUTION_DDL`]
+/// constant. Generation 8 adds `execution_broker_submits` to that file, so the
+/// live constant would land a generation-4 file on generation 5 already carrying
+/// a generation-8 table; this frozen copy is what generation 5 was. Its
+/// `execution_would_submits` statement is `IF NOT EXISTS` and a no-op on a
+/// generation-4 file, which already has the table from [`EXECD_EXECUTION_4`].
+const EXECD_EXECUTION_5: &str = "\
+CREATE TABLE IF NOT EXISTS execution_would_submits (
+  intent_id TEXT NOT NULL PRIMARY KEY REFERENCES execution_intents(intent_id),
+  payload_json TEXT NOT NULL CHECK(json_valid(payload_json)),
+  payload_hash TEXT NOT NULL,
+  mode TEXT NOT NULL CHECK(mode IN ('REPLAY','SHADOW','LIVE_DRY_RUN')),
+  created_at_ns INTEGER NOT NULL,
+  real_submit_count INTEGER NOT NULL CHECK(real_submit_count = 0)
+) STRICT;
+
+-- The IMP-80 §9/§13 three-arm ShadowTradeResult, durable (user_version 5).
+--
+-- Before this table the REALISTIC arm reached the ledger only as the OrderEvent
+-- fills it produced, and the IDEAL and STRESSED arms lived in the adapter's own
+-- memory, so a restart destroyed the execution-quality evidence §8 calibration
+-- and §9 promotion read. This table is the authority; an adapter's in-memory
+-- triple is a projection of it.
+--
+-- Append-only, for the reason execution_events is: an arm result is a
+-- measurement of one simulation of one intent against one tape. A second,
+-- different answer for the same (intent_id, arm) is a different simulation, not
+-- a correction of this one. A re-drive on the same evidence finds byte-identical
+-- rows and keeps them; a differing one is refused by the writer.
+--
+-- intent_id references execution_would_submits, not execution_intents: the
+-- payload row is written before simulate is ever reached, so an arm result whose
+-- payload is absent did not come from this chain.
+CREATE TABLE IF NOT EXISTS execution_shadow_results (
+  intent_id          TEXT    NOT NULL REFERENCES execution_would_submits (intent_id),
+  arm                TEXT    NOT NULL CHECK (arm IN ('IDEAL', 'REALISTIC', 'STRESSED')),
+  -- The arm whose fills became OrderEvents, so a consumer reads the headline
+  -- without restating which arm it is. REALISTIC by IMP-80 §9; the CHECK below
+  -- is what stops this column from ever disagreeing with the arm it labels.
+  headline           INTEGER NOT NULL CHECK (headline IN (0, 1)),
+  decision_id        TEXT    NOT NULL CHECK (length(decision_id) > 0),
+  fill_model_version TEXT    NOT NULL CHECK (length(fill_model_version) > 0),
+  cost_model_version TEXT    NOT NULL CHECK (length(cost_model_version) > 0),
+  -- The §13 measurements, mirrored out of result_json so SQL can refuse an
+  -- impossible one and a calibration query needs no JSON parser. The writer
+  -- derives both from one ShadowTradeResult, so they cannot drift apart.
+  filled_qty_raw     INTEGER NOT NULL CHECK (filled_qty_raw >= 0),
+  -- Both NULL exactly on a zero fill: there is no price at which nothing traded,
+  -- and therefore no scale to state one at either.
+  avg_fill_raw       INTEGER,
+  price_scale        INTEGER CHECK (price_scale IS NULL OR price_scale BETWEEN 0 AND 18),
+  fees_raw           INTEGER NOT NULL CHECK (fees_raw >= 0),
+  pnl_raw            INTEGER NOT NULL,
+  mfe_raw            INTEGER NOT NULL CHECK (mfe_raw >= 0),
+  mae_raw            INTEGER NOT NULL CHECK (mae_raw <= 0),
+  money_scale        INTEGER NOT NULL CHECK (money_scale BETWEEN 0 AND 18),
+  precision_tier     TEXT    NOT NULL
+                       CHECK (precision_tier IN ('QUOTE', 'TRADE_ONLY', 'BAR_ONLY')),
+  result_json        TEXT    NOT NULL CHECK (json_valid(result_json)),
+  -- The instant the arms were priced at: the submission instant preflight
+  -- recorded, which is what the fill models were handed.
+  simulated_at_ns    INTEGER NOT NULL CHECK (simulated_at_ns >= 0),
+  -- sha256 over the whole MarketPath the three arms were priced on, field by
+  -- field. Input determinism evidence: a stored result whose hash no longer
+  -- reproduces was priced on evidence that has since changed.
+  market_path_hash   TEXT    NOT NULL CHECK (length(market_path_hash) = 64),
+  payload_hash       TEXT    NOT NULL CHECK (length(payload_hash) = 64),
+  PRIMARY KEY (intent_id, arm),
+  -- The ShadowTradeResult::new invariants, restated where SQL can refuse them.
+  CHECK ((filled_qty_raw = 0) = (avg_fill_raw IS NULL)),
+  CHECK ((avg_fill_raw IS NULL) = (price_scale IS NULL)),
+  CHECK (avg_fill_raw IS NULL OR avg_fill_raw > 0),
+  CHECK (filled_qty_raw > 0
+         OR (fees_raw = 0 AND pnl_raw = 0 AND mfe_raw = 0 AND mae_raw = 0)),
+  CHECK (pnl_raw + fees_raw BETWEEN mae_raw AND mfe_raw),
+  CHECK ((arm = 'REALISTIC') = (headline = 1))
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS execution_shadow_results_no_update
+  BEFORE UPDATE ON execution_shadow_results
+  BEGIN SELECT RAISE(ABORT, 'execution_shadow_results is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS execution_shadow_results_no_delete
+  BEFORE DELETE ON execution_shadow_results
+  BEGIN SELECT RAISE(ABORT, 'execution_shadow_results is append-only'); END;
+";
+
+/// `orders.execution_mode` and `execution_would_submits` admit `PAPER`
+/// (generation 8).
+///
+/// Both are CHECK changes, which `ALTER TABLE` cannot make, so both tables are
+/// rewritten the way [`EXECUTION_ORDERS_1_TO_2`] rewrites `orders`: every
+/// generation-7 value is still legal, the rows are copied unchanged and only
+/// the CHECKs move. `fills.order_id` references `orders` and
+/// `execution_shadow_results.intent_id` references `execution_would_submits`,
+/// which is why this runs with foreign keys off and a `foreign_key_check`
+/// before COMMIT ([`migrate`]).
+///
+/// The `real_submit_count` CHECK is a *narrowing* everywhere but `PAPER`: a
+/// generation-7 row could only hold 0, so every one of them satisfies the new
+/// `real_submit_count >= 0 AND (mode = 'PAPER' OR real_submit_count = 0)`, and
+/// a row that somehow does not is refused by the copy — the migration aborts
+/// rather than carry it.
+///
+/// `execution_broker_submits` is not here: it is additive and comes from the
+/// live [`super::EXECD_EXECUTION_DDL`], the second step of 7 → 8.
+const EXECUTION_PAPER_7_TO_8: &str = "\
+CREATE TABLE orders_migrated (
+  order_id          TEXT    NOT NULL PRIMARY KEY,
+  broker_order_id   TEXT,
+  intent_id         TEXT    NOT NULL,
+  idempotency_key   TEXT    NOT NULL UNIQUE,
+  account_id        TEXT    NOT NULL,
+  market            TEXT    NOT NULL CHECK (market IN ('KR', 'US')),
+  instrument_id     TEXT    NOT NULL,
+  side              TEXT    NOT NULL CHECK (side IN ('BUY', 'SELL')),
+  order_kind        TEXT    NOT NULL CHECK (order_kind IN ('MARKET', 'LIMIT')),
+  qty_raw           INTEGER NOT NULL,
+  qty_scale         INTEGER NOT NULL,
+  limit_price_raw   INTEGER,
+  price_scale       INTEGER NOT NULL,
+  filled_qty_raw    INTEGER NOT NULL,
+  state             TEXT    NOT NULL CHECK (state IN (
+                      'INTENT', 'PREFLIGHT', 'SUBMITTED', 'ACK', 'PARTIAL',
+                      'PENDING_CANCEL', 'FILLED', 'CANCELLED', 'REJECTED',
+                      'UNKNOWN_RECOVERY')),
+  execution_mode    TEXT    NOT NULL CHECK (execution_mode IN (
+                      'REPLAY', 'SHADOW', 'LIVE_DRY_RUN', 'LIMITED_LIVE', 'PRODUCTION_LIVE',
+                      'PAPER')),
+  scenario_id       TEXT    NOT NULL,
+  scenario_revision INTEGER NOT NULL,
+  rung_id           TEXT,
+  submitted_at_ns   INTEGER,
+  updated_at_ns     INTEGER NOT NULL
+) STRICT;
+INSERT INTO orders_migrated
+  (order_id, broker_order_id, intent_id, idempotency_key, account_id, market,
+   instrument_id, side, order_kind, qty_raw, qty_scale, limit_price_raw,
+   price_scale, filled_qty_raw, state, execution_mode, scenario_id,
+   scenario_revision, rung_id, submitted_at_ns, updated_at_ns)
+  SELECT order_id, broker_order_id, intent_id, idempotency_key, account_id, market,
+         instrument_id, side, order_kind, qty_raw, qty_scale, limit_price_raw,
+         price_scale, filled_qty_raw, state, execution_mode, scenario_id,
+         scenario_revision, rung_id, submitted_at_ns, updated_at_ns
+  FROM orders;
+DROP TABLE orders;
+ALTER TABLE orders_migrated RENAME TO orders;
+CREATE INDEX IF NOT EXISTS ix_orders_state ON orders (state, account_id);
+CREATE INDEX IF NOT EXISTS ix_orders_broker_id ON orders (broker_order_id);
+
+CREATE TABLE execution_would_submits_migrated (
+  intent_id TEXT NOT NULL PRIMARY KEY REFERENCES execution_intents(intent_id),
+  payload_json TEXT NOT NULL CHECK(json_valid(payload_json)),
+  payload_hash TEXT NOT NULL,
+  mode TEXT NOT NULL CHECK(mode IN ('REPLAY','SHADOW','LIVE_DRY_RUN','PAPER')),
+  created_at_ns INTEGER NOT NULL,
+  real_submit_count INTEGER NOT NULL
+    CHECK(real_submit_count >= 0 AND (mode = 'PAPER' OR real_submit_count = 0))
+) STRICT;
+INSERT INTO execution_would_submits_migrated
+  (intent_id, payload_json, payload_hash, mode, created_at_ns, real_submit_count)
+  SELECT intent_id, payload_json, payload_hash, mode, created_at_ns, real_submit_count
+  FROM execution_would_submits;
+DROP TABLE execution_would_submits;
+ALTER TABLE execution_would_submits_migrated RENAME TO execution_would_submits;
+";
+
 /// `runtime_heartbeat` gains `phase` (generation 10).
 ///
 /// Additive: the rows a generation-9 file could hold take the `'UNKNOWN'`
@@ -589,7 +756,7 @@ pub const RUNTIME_MIGRATIONS: &[Migration] = &[
     },
 ];
 
-/// `execution.sqlite` generation 1 → 7.
+/// `execution.sqlite` generation 1 → 8.
 pub const EXECUTION_MIGRATIONS: &[Migration] = &[
     Migration {
         from: 1,
@@ -607,14 +774,15 @@ pub const EXECUTION_MIGRATIONS: &[Migration] = &[
         steps: &[super::EXECUTION_CHAIN_DDL, EXECD_EXECUTION_4],
     },
     // Additive: `execution_shadow_results` has no generation-4 predecessor to
-    // translate, so the step is the DDL that names generation 5 itself. Its
+    // translate, so the step is the DDL generation 5 itself shipped, frozen in
+    // [`EXECD_EXECUTION_5`] since generation 8 grew the live file. Its
     // foreign key points at `execution_would_submits`, which the 3 → 4 step
     // created, and the new table starts empty — a migration that invented an arm
     // result would be claiming a simulation nobody ran.
     Migration {
         from: 4,
         to: 5,
-        steps: &[super::EXECD_EXECUTION_DDL],
+        steps: &[EXECD_EXECUTION_5],
     },
     Migration {
         from: 5,
@@ -625,6 +793,14 @@ pub const EXECUTION_MIGRATIONS: &[Migration] = &[
         from: 6,
         to: 7,
         steps: &[super::RECEIPT_RETENTION_DDL],
+    },
+    // `PAPER` widens two CHECKs (a table rewrite each) and the paper submit
+    // ledger is added from the live DDL, whose other statements are all
+    // `IF NOT EXISTS` no-ops on a generation-7 file.
+    Migration {
+        from: 7,
+        to: 8,
+        steps: &[EXECUTION_PAPER_7_TO_8, super::EXECD_EXECUTION_DDL],
     },
 ];
 
