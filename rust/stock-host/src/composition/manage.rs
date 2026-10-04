@@ -55,7 +55,8 @@
 //! | [`ManageRuntime::on_kill`] | the account's kill switch | `Kill` |
 //! | [`ManageRuntime::on_protect`] | a human protective command | `ExitRequested`, or a partial protective sell |
 //! | [`ManageRuntime::on_disclosure`] | a §7-1 ⑤ adverse DART filing usable since the lot's entry (`disclosure.rs`) | `ExitRequested{PROTECTIVE}` — protective, `AUTO`, cause `ADVERSE_DISCLOSURE` |
-//! | [`ManageRuntime::on_close_confirm`] | in the KR closing-auction window, the instrument's latest print (module doc, "Early exits") | `Clock`, `MarketData` under [`HoldPolicy`], then `ExitRequested{THESIS_INVALIDATED}` — discretionary, cause `CLOSE_CONFIRM_BREAK` |
+//! | [`ManageRuntime::on_close_confirm`] | in the KR closing-auction window, the instrument's latest print (module doc, "Early exits"); a US X-model lot's at its judgement instant ("Invalidation model") | `Clock`, `MarketData` under [`HoldPolicy`], then `ExitRequested{THESIS_INVALIDATED}` — discretionary, cause `CLOSE_CONFIRM_BREAK` (an X-model lot's `EXIT_BY_AVG_*`) |
+//! | [`ManageRuntime::on_close_unprinted`] | a US X-model lot's judgement instant with no print to judge | nothing to the reducer: the day's `X_CONFIRM_NOT_READY` |
 //! | [`ManageRuntime::on_main_trigger`] | the scan's trigger of a candidate with an open starter lot ("Starter lots") | `AddRequested` of the lot's `MAIN` rung, `RungDiscarded` of its planned legs |
 //! | [`ManageRuntime::on_candidate_closed`] | a starter lot's candidate closed by the scan | `RungDiscarded` of every planned rung; `ExitRequested{THESIS_INVALIDATED}` when invalidated |
 //!
@@ -402,7 +403,7 @@
 //! | rule | behaviour |
 //! |---|---|
 //! | `H` intraday | unchanged ③: any print at or under the stop in force is the protective exit — no kill, A11 or VI gate holds it |
-//! | `X` on the close | replaces §7-1 ③ 종가확정 이탈: in the KR closing-auction window the latest print is judged against `X × (1 − invalidation_confirm_buffer_bps)` once per trading day (the latest judgement of the day counts); `invalidation_confirm_bars` such days in a row confirm the break ([`XConfirm`]) |
+//! | `X` on the close | replaces §7-1 ③ 종가확정 이탈: in the KR closing-auction window the latest print is judged against `X × (1 − invalidation_confirm_buffer_bps)` once per trading day (the latest judgement of the day counts) — in the US at one fixed instant, below; `invalidation_confirm_bars` such days in a row confirm the break ([`XConfirm`]) |
 //! | EXIT_BY_AVG | the confirmed break decides the whole lot's exit by the print against the lot's average ([`exit_by_avg`]): under it `EXIT_BY_AVG_STOP_LOSS` (reason `THESIS_INVALIDATED`), at or above it `EXIT_BY_AVG_TAKE_PROFIT` (reason `TAKE_PROFIT`); a discretionary `MARKET` sell into the call, never held by kill, A11 or VI. Held by another gate it stays decided (`x_exit` in the sidecar) and every later print tries it again; a lot holding nothing yet withdraws its entry |
 //! | indicators | never invalidate: ③.42 still needs a close under `X`, ① still runs in `X`'s focus zone only, and no leg is refused for them |
 //! | main entry | the legs stay (no `MAIN_WITHDRAWS_LEGS`) — the plan was sized for every tranche at once |
@@ -412,9 +413,19 @@
 //! The closing-auction window follows a VI-extended close: for
 //! [`CLOSE_VI_EXTENSION_MINUTES`] after the dated completion the judgement —
 //! and the sell's matching — goes on for an instrument whose VI single-price
-//! call is in force (`ViState::Active`, the collector's 10-second poll). The
-//! US has no closing window in `STRATEGY.md`: a US X-model lot has `H` and no
-//! close confirmation (NOT_READY).
+//! call is in force (`ViState::Active`, the collector's 10-second poll).
+//!
+//! A US X-model lot's close is judged once a trading day at a fixed instant,
+//! the regular session's dated completion less
+//! [`US_CLOSE_JUDGEMENT_LEAD_MINUTES`] — 15:55 ET, 12:55 ET on an early close
+//! (`STRATEGY.md` §4-1 판정 시점 근사): the runner's first tick at or after it
+//! reads the latest print known then, and no later print of the day is judged
+//! — a dip before the instant that recovered by it, or one after it, decides
+//! nothing. A confirmed break sells in the minutes left, as above. With no
+//! print to read at the instant (none, an earlier day's, one no decision may
+//! read) the day is `X_CONFIRM_NOT_READY` ([`ManageMemory::x_not_ready`],
+//! an `INVALIDATION_JUDGEMENT` hold with that evidence), never a silent pass.
+//! The older pins judge no US close (§7-1 ③ is KR's).
 //!
 //! # Pyramiding (⑥.5, `STRATEGY.md` §7-1 불타기)
 //!
@@ -1977,6 +1988,12 @@ pub struct ManageMemory {
     /// judgement, so every sidecar written before it reads as it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     x_confirm: Option<XConfirm>,
+    /// §4-1 US: the latest trading day whose judgement instant had no print a
+    /// decision may read (`X_CONFIRM_NOT_READY`, module doc "Invalidation
+    /// model"). That day counts as judged — no later print of it is judged —
+    /// and leaves [`XConfirm`]'s run of closes as it was. Absent until then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    x_not_ready: Option<NaiveDate>,
     /// §4-1 EXIT_BY_AVG decided — its cause. Kept until the lot is closed: a
     /// held exit, or one whose sell ended without emptying the lot, is tried
     /// again on every later price, and no new risk is taken meanwhile
@@ -2003,9 +2020,10 @@ pub struct XConfirm {
     /// The latest judgement on `date`: under `X × (1 − buffer)`.
     pub broken: bool,
     /// The print the latest judgement on `date` read — the close it stands
-    /// in for (KR: the last trade before the closing call; US: the last
-    /// trade of the regular session's last ten minutes). Absent in a
-    /// document from before it.
+    /// in for (KR: the last trade before the closing call; US: the latest
+    /// trade at the judgement instant, the regular session's completion less
+    /// [`US_CLOSE_JUDGEMENT_LEAD_MINUTES`]). Absent in a document from before
+    /// it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub price: Option<Price>,
     /// `date`'s actual `D1` close, set beside [`XConfirm::price`] once that
@@ -2203,6 +2221,12 @@ impl ManageMemory {
     /// model").
     pub const fn x_confirm(&self) -> Option<XConfirm> {
         self.x_confirm
+    }
+
+    /// §4-1 US: the latest trading day whose judgement instant had no print
+    /// to judge (`X_CONFIRM_NOT_READY`).
+    pub const fn x_not_ready(&self) -> Option<NaiveDate> {
+        self.x_not_ready
     }
 
     /// §4-1 EXIT_BY_AVG decided and not yet sent.
@@ -2832,12 +2856,16 @@ impl ManageRuntime {
     /// [`CLOSE_CONFIRM_BUFFER_PCT`] leaves whole under the discretionary
     /// gates (a lot holding nothing yet withdraws its working entry). A §4-1
     /// X-model lot is judged on `X` instead ([`x_confirm_step`]), in the KR
-    /// window or the VI span after it, and in the US regular session's last
-    /// [`US_CLOSE_CONFIRM_MINUTES`]. Outside its window, or for a print of
-    /// another trading day, nothing
-    /// is decided. The runner presents the instrument's latest print on every
-    /// tick of the window, so a held exit is judged again. A decision a lot's
-    /// books refuse freezes that lot alone.
+    /// window or the VI span after it, and in the US once, at the judgement
+    /// instant — the regular session's dated completion less
+    /// [`US_CLOSE_JUDGEMENT_LEAD_MINUTES`]: the first tick at or after it reads
+    /// the latest print known then, and the exit it decides goes out in the
+    /// minutes left. Outside its window nothing is decided; a print of another
+    /// trading day decides nothing either, and at a US instant it is the
+    /// day's `X_CONFIRM_NOT_READY` ([`Self::on_close_unprinted`]). The runner
+    /// presents the instrument's latest print on every tick of the window, so
+    /// a held exit is tried again. A decision a lot's books refuse freezes
+    /// that lot alone.
     pub fn on_close_confirm(
         &mut self,
         mark: &Mark<'_>,
@@ -2855,26 +2883,31 @@ impl ManageRuntime {
             return Ok(ManageBatch::default());
         }
         // The print must be today's and knowable now: yesterday's last trade is
-        // not this session's close.
+        // not this session's close. A US X-model lot's instant is then
+        // NOT_READY ([`Self::on_close_unprinted`]); KR waits for the next.
         let tz = market_tz(mark.fact.market);
-        if mark.fact.occurred_at_ns > now
-            || mark.fact.available_at_ns > now
-            || local_datetime(mark.fact.occurred_at_ns, tz).date_naive()
-                != local_datetime(now, tz).date_naive()
+        let unusable = if mark.fact.occurred_at_ns > now || mark.fact.available_at_ns > now {
+            Some("the latest print is not known yet")
+        } else if local_datetime(mark.fact.occurred_at_ns, tz).date_naive()
+            != local_datetime(now, tz).date_naive()
         {
-            return Ok(ManageBatch::default());
+            Some("the latest print is of an earlier day")
+        } else {
+            None
+        };
+        if let Some(why) = unusable {
+            return self.on_close_unprinted(
+                mark.fact.market,
+                &mark.fact.instrument,
+                mark.session,
+                calendar,
+                gates,
+                seq,
+                at,
+                why,
+            );
         }
-        let ids: Vec<String> = self
-            .lots_of(mark.fact.market, &mark.fact.instrument)
-            .into_iter()
-            .filter(|id| {
-                self.book.lots.get(id).is_some_and(|lot| {
-                    !lot.state.phase().is_terminal()
-                        && lot.state.phase() != PositionPhase::Exiting
-                        && lot.memory.entry_structure_lo.is_some()
-                })
-            })
-            .collect();
+        let ids = self.closing_lots(mark.fact.market, &mark.fact.instrument);
         if ids.is_empty() {
             return Ok(ManageBatch::default());
         }
@@ -2895,6 +2928,84 @@ impl ManageRuntime {
             }
             Ok(())
         })
+    }
+
+    /// §4-1 US (module doc, "Invalidation model"): the judgement instant of
+    /// `instrument`'s close has come and there is no print to judge — the
+    /// runner has none, cannot price it, or the latest is not today's or not
+    /// known yet (`why`). Every X-model lot of the instrument not judged today
+    /// records the day `X_CONFIRM_NOT_READY` ([`x_not_ready`]) — no silent
+    /// pass, and no later print of the day is judged. KR keeps its window:
+    /// nothing is decided and the next print is judged.
+    #[allow(clippy::too_many_arguments)]
+    pub fn on_close_unprinted(
+        &mut self,
+        market: MarketId,
+        instrument: &str,
+        session: Option<SessionState>,
+        calendar: &dyn MarketCalendar,
+        gates: &ManageGates,
+        seq: &mut u64,
+        at: Pit4,
+        why: &str,
+    ) -> Result<ManageBatch, ManageError> {
+        if gates.writer_fenced {
+            return Err(ManageError::WriterFenced);
+        }
+        same_market(calendar, market)?;
+        let now = at.decision_at_ns();
+        if market != MarketId::Us || !in_us_close_span(session, now, calendar) {
+            return Ok(ManageBatch::default());
+        }
+        let Some(date) = trading_date(calendar, now) else {
+            return Ok(ManageBatch::default());
+        };
+        let ids: Vec<String> = self
+            .closing_lots(market, instrument)
+            .into_iter()
+            .filter(|id| {
+                self.book.lots.get(id).is_some_and(|lot| {
+                    self.judges_invalidation(lot.state.pin().package_hash())
+                        && lot.memory.x_exit.is_none()
+                        && !x_judged_on(&lot.memory, date)
+                })
+            })
+            .collect();
+        if ids.is_empty() {
+            return Ok(ManageBatch::default());
+        }
+        self.instant_check(&ids, now)?;
+        let what = format!("CLOSE_CONFIRM_NOT_READY at {now}");
+        self.run(seq, Some(now), |work| {
+            for id in &ids {
+                let mut lot = work.take(id)?;
+                let result = contained(
+                    work,
+                    &mut lot,
+                    Cause::InvalidationJudgement,
+                    &what,
+                    |work, lot| x_not_ready(work, lot, calendar, now, why),
+                );
+                work.put(lot);
+                result?;
+            }
+            Ok(())
+        })
+    }
+
+    /// The lots of `instrument` a closing judgement reads: open, not leaving,
+    /// with a frozen structural level.
+    fn closing_lots(&self, market: MarketId, instrument: &str) -> Vec<String> {
+        self.lots_of(market, instrument)
+            .into_iter()
+            .filter(|id| {
+                self.book.lots.get(id).is_some_and(|lot| {
+                    !lot.state.phase().is_terminal()
+                        && lot.state.phase() != PositionPhase::Exiting
+                        && lot.memory.entry_structure_lo.is_some()
+                })
+            })
+            .collect()
     }
 
     /// The open starter lot of `candidate` whose main entry is still planned
@@ -4482,6 +4593,7 @@ fn open_lot(
         risk_anchor: None,
         focus: Vec::new(),
         x_confirm: None,
+        x_not_ready: None,
         x_exit: None,
         ladder_wait_sessions: 0,
     };
@@ -8210,17 +8322,22 @@ fn early_exit(
     absorb(work, lot, &decision, &transition)
 }
 
-/// Minutes before the US regular session's completion in which a §4-1
-/// X-model lot's close is judged: the last ten (`STRATEGY.md` §4-1 "판정 시점
-/// 근사 … US = 정규장 마지막 10분 마지막 체결가", `[U]`).
-pub const US_CLOSE_CONFIRM_MINUTES: u16 = 10;
+/// Minutes before the US regular session's completion at which a §4-1
+/// X-model lot's close is judged — once, a fixed instant: `STRATEGY.md` §4-1
+/// "판정 시점 근사 … US = 정규장 종료 5분 전(15:55 ET, 조기폐장일은 그날 종료
+/// 5분 전 — 세션 엔진 캘린더) 고정 시점 1회의 최신 체결가", `[U]`. The minutes
+/// after it are the exit's: a confirmed break sells in them.
+pub const US_CLOSE_JUDGEMENT_LEAD_MINUTES: u16 = 5;
 
 /// Whether `now` is in the window a closing judgement reads its print in.
 /// KR: the dated session's closing call auction (15:20 on a regular day) up
 /// to its completion (15:30) — while an order still matches — for §7-1 ③ and
-/// §4-1 alike. US: the regular session's last [`US_CLOSE_CONFIRM_MINUTES`]
-/// (an early close's included), for a §4-1 X-model lot only (`x_model`) —
-/// §7-1 ③ has no US window in `STRATEGY.md` (module doc, "Early exits").
+/// §4-1 alike. US: from the judgement instant — the dated regular session's
+/// completion less [`US_CLOSE_JUDGEMENT_LEAD_MINUTES`], an early close's
+/// included — to that completion, for a §4-1 X-model lot only (`x_model`);
+/// §7-1 ③ has no US window in `STRATEGY.md` (module doc, "Early exits"). A
+/// US lot is judged once in it ([`x_confirm_step`]); the rest of the span
+/// only sends, or tries again, the exit that judgement decided.
 fn close_confirm_window(
     market: MarketId,
     session: Option<SessionState>,
@@ -8237,8 +8354,20 @@ fn close_confirm_window(
     }
 }
 
-/// Whether `now` is in the US regular session's last
-/// [`US_CLOSE_CONFIRM_MINUTES`] on its dated hours.
+/// The US judgement instant of `date`'s dated hours, in minutes since local
+/// midnight: the regular session's completion less
+/// [`US_CLOSE_JUDGEMENT_LEAD_MINUTES`] — 15:55 ET, 12:55 ET on an early close.
+fn us_judgement_minute(date: NaiveDate, calendar: &dyn MarketCalendar) -> Option<u16> {
+    calendar.session_hours(date).ok().map(|hours| {
+        hours
+            .session_complete
+            .minutes_since_midnight()
+            .saturating_sub(US_CLOSE_JUDGEMENT_LEAD_MINUTES)
+    })
+}
+
+/// Whether `now` is in the US regular session from its judgement instant
+/// ([`us_judgement_minute`]) to its dated completion.
 fn in_us_close_span(
     session: Option<SessionState>,
     now: i64,
@@ -8252,14 +8381,16 @@ fn in_us_close_span(
     calendar.session_hours(date).is_ok_and(|hours| {
         let minute = local_minute(now, tz).minutes_since_midnight();
         let complete = hours.session_complete.minutes_since_midnight();
-        minute >= complete.saturating_sub(US_CLOSE_CONFIRM_MINUTES) && minute < complete
+        us_judgement_minute(date, calendar).is_some_and(|instant| minute >= instant)
+            && minute < complete
     })
 }
 
 /// Whether the runner shows closing prints to [`ManageRuntime::on_close_confirm`]
 /// at `now`: KR — the closing call auction or the VI span after it
-/// ([`in_close_vi_span`]); US — the regular session's last
-/// [`US_CLOSE_CONFIRM_MINUTES`]. Each lot is then judged on its own window.
+/// ([`in_close_vi_span`]); US — from the judgement instant
+/// ([`US_CLOSE_JUDGEMENT_LEAD_MINUTES`] before the dated completion) to the
+/// completion. Each lot is then judged on its own window.
 pub fn in_close_confirm_span(
     market: MarketId,
     session: Option<SessionState>,
@@ -8487,10 +8618,12 @@ pub fn exit_by_avg(price: Price, average: Price) -> (Cause, ExitReason) {
 }
 
 /// The closing judgement of an X-model lot (module doc, "Invalidation
-/// model"): one judgement per trading day — the latest one of the window —
+/// model"): one judgement per trading day — KR: the latest one of the
+/// window; US: the first, at the judgement instant, and no other that day —
 /// and the break confirmed once `confirm_bars` closes in a row lie under `X`.
 /// A print no decision may read judges nothing and says so
-/// (`INVALIDATION_JUDGEMENT` held `DATA_NOT_ACTIONABLE`). Confirmed, the
+/// (`INVALIDATION_JUDGEMENT` held `DATA_NOT_ACTIONABLE`; a US day is then
+/// `X_CONFIRM_NOT_READY`, [`x_not_ready`]). Confirmed, the
 /// lot's EXIT_BY_AVG is decided at once — even while the lot is frozen or its
 /// broker truth unknown, which only hold the sell — the candidate is
 /// invalidated ([`CandidateMove::Invalidated`]), and the exit goes out under
@@ -8509,6 +8642,26 @@ fn x_confirm_step(
     let facts = vec![fact_event_id(mark.fact).map_err(tape_error)?];
     if lot.memory.x_exit.is_some() {
         return retry_x_exit(work, lot, judge, account, mark, &facts);
+    }
+    if lot.market() == MarketId::Us {
+        // One fixed instant a day: once the day is judged (or NOT_READY) no
+        // later print of it judges, so a dip before the instant that recovers
+        // by it, or one after it, never decides.
+        let Some(date) = trading_date(calendar, judge.now_ns) else {
+            return Ok(());
+        };
+        if x_judged_on(&lot.memory, date) {
+            return Ok(());
+        }
+        if !actionable(mark.fact.quality) {
+            return x_not_ready(
+                work,
+                lot,
+                calendar,
+                judge.now_ns,
+                &format!("the print is {}", mark.fact.quality.code()),
+            );
+        }
     }
     if !actionable(mark.fact.quality) {
         hold(
@@ -8546,6 +8699,55 @@ fn x_confirm_step(
         cause: cause.code(),
     }));
     retry_x_exit(work, lot, judge, account, mark, &facts)
+}
+
+/// Whether a US X-model lot's close of `date` was judged already: a print
+/// read at its judgement instant, or the instant's `X_CONFIRM_NOT_READY`.
+fn x_judged_on(memory: &ManageMemory, date: NaiveDate) -> bool {
+    memory.x_confirm.is_some_and(|confirm| confirm.date == date) || memory.x_not_ready == Some(date)
+}
+
+/// §4-1 US: the judgement instant came and no print a decision may read was
+/// known at it — none at all, one of an earlier day, or one of a quality no
+/// decision reads. The day is recorded judged and NOT_READY
+/// ([`ManageMemory::x_not_ready`]) — never a silent pass, never a later
+/// print's judgement — and said once with `why` (`INVALIDATION_JUDGEMENT`
+/// held `DATA_NOT_ACTIONABLE`, evidence `X_CONFIRM_NOT_READY …`). The run of
+/// closes in [`XConfirm`] is left as it was: an unknown close is neither a
+/// break nor a recovery. A decided exit waits for a price, as it always did.
+fn x_not_ready(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    calendar: &dyn MarketCalendar,
+    now: i64,
+    why: &str,
+) -> Result<(), ManageError> {
+    if lot.memory.x_exit.is_some() {
+        return Ok(());
+    }
+    let Some(date) = trading_date(calendar, now) else {
+        return Ok(());
+    };
+    if x_judged_on(&lot.memory, date) {
+        return Ok(());
+    }
+    lot.memory.x_not_ready = Some(date);
+    let (cause, reason) = (Cause::InvalidationJudgement, HoldReason::DataNotActionable);
+    lot.memory.last_hold = Some(HoldMark { cause, reason });
+    let instant = us_judgement_minute(date, calendar).map_or_else(
+        || "the judgement instant".to_owned(),
+        |minute| format!("{:02}:{:02}", minute / 60, minute % 60),
+    );
+    work.output(ManageOutput::Held {
+        position_id: lot.position_id.clone(),
+        cause,
+        reason,
+        detail: Some(format!(
+            "X_CONFIRM_NOT_READY {date} {instant} {}: no print to judge X on — {why}",
+            lot.market().code()
+        )),
+    });
+    Ok(())
 }
 
 /// Acts on a decided EXIT_BY_AVG (`ManageMemory::x_exit`) on `mark`. The

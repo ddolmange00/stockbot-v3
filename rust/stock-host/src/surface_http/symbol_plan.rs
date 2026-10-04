@@ -112,7 +112,7 @@ use super::server::AppState;
 use crate::composition::derive::{KR_TURNOVER_FLOOR_KRW, US_TURNOVER_FLOOR_USD, lane_breakout};
 use crate::composition::derive_acc::walk;
 use crate::composition::discovery::weeks_before;
-use crate::composition::manage::US_CLOSE_CONFIRM_MINUTES;
+use crate::composition::manage::US_CLOSE_JUDGEMENT_LEAD_MINUTES;
 use crate::composition::plan::{
     ChaseArchetype, MAX_STOP_WIDTH_BP, NOTIONAL_CAP_PPM, RISK_BUDGETS, STARTER_LADDER_POLICIES,
     chase_archetype, plans_starter,
@@ -2804,8 +2804,9 @@ fn invalidation_model_value(
     let confirm_below =
         x.and_then(|x| scaled(x, -i64::from(rules.confirm_buffer_bps), RoundMode::Up));
     // `manage.rs` `close_confirm_window`: KR the closing call auction (its VI
-    // extension included), US the regular session's last
-    // `US_CLOSE_CONFIRM_MINUTES` — both judged (§4-1 판정 시점 근사).
+    // extension included), US one fixed instant `US_CLOSE_JUDGEMENT_LEAD_MINUTES`
+    // before the regular session's completion — both judged (§4-1 판정 시점
+    // 근사).
     let (confirm_status, confirm_reason) = ("READY", Value::Null);
     let width_bp = h.and_then(|h| bp(c.entry, h, c.entry));
     let too_wide = h.is_some_and(|h| x_too_wide(c.entry, h, rules.width_cap_ppm));
@@ -2852,13 +2853,20 @@ fn invalidation_model_value(
             pct_abs(i64::from(rules.confirm_buffer_bps)),
             rules.confirm_bars
         ),
-        MarketId::Us => format!(
-            "보유 중 정규장 마지막 {}분의 마지막 체결가(일봉 종가 근사)가 {}(무효화선 X -{}) 미만으로 {}번 마감하면 무효 확정 → 평단 아래면 손절 청산, 평단 이상이면 익절·본절 청산(전량)",
-            US_CLOSE_CONFIRM_MINUTES,
-            confirm_below.map_or("—".into(), |p| money(market, p)),
-            pct_abs(i64::from(rules.confirm_buffer_bps)),
-            rules.confirm_bars
-        ),
+        MarketId::Us => {
+            let lead = US_CLOSE_JUDGEMENT_LEAD_MINUTES;
+            let instant = stock_data::calendar::session_complete_minute(MarketId::Us, false)
+                .minutes_since_midnight()
+                .saturating_sub(lead);
+            format!(
+                "보유 중 정규장 종료 {lead}분 전({:02}:{:02} ET, 조기폐장일은 그날 종료 {lead}분 전) 고정 시점 1회의 최신 체결가(일봉 종가 근사)가 {}(무효화선 X -{}) 미만으로 {}번 마감하면 무효 확정 → 남은 {lead}분 안에 청산 — 평단 아래면 손절 청산, 평단 이상이면 익절·본절 청산(전량)",
+                instant / 60,
+                instant % 60,
+                confirm_below.map_or("—".into(), |p| money(market, p)),
+                pct_abs(i64::from(rules.confirm_buffer_bps)),
+                rules.confirm_bars
+            )
+        }
     };
     let text = format!(
         "무효화선 X {}{} · 하드 손절 H {}(X − {} ATR) · {confirm_text} · 장중 체결가가 H 이하면 확인 없이 보호 청산 · X 위의 하락은 정상 눌림(2·3차 자리) — 지표 악화만으로는 무효화하지 않음",

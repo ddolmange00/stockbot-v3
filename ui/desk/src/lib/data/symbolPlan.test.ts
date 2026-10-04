@@ -132,7 +132,7 @@ describe('ui.symbol_plan.v1 — §4-1 무효화 모델(S04 1.3.0) 골든', () =>
     for (const r of legs) expect(Number(r.price)).toBeGreaterThan(Number(im.x));
     expect(x.ladder?.x_plan?.planned_average).not.toBeNull();
     expect(x.reward?.rr_mult).toBe(1);
-    // STR-27: the US close of X is judged (the regular session's last ten minutes).
+    // STR-27: the US close of X is judged (once, five minutes before the regular close).
     expect(us.invalidation_model?.confirm.status).toBe('READY');
     expect(us.against.map((a) => a.code)).not.toContain('X_CONFIRM_NOT_READY');
   });

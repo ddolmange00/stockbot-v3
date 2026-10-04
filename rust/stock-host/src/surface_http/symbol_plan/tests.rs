@@ -981,10 +981,12 @@ fn kr_x_model_plans_on_x_and_h() {
 
 /// US, S04 1.3.0, outside the runner's universe: the same X/H plan in
 /// dollars, and the close confirmation of X judged as the runner judges it in
-/// the US (STR-27, `STRATEGY.md` §4-1 판정 시점 근사): the last trade of the
-/// regular session's last ten minutes (`manage.rs` `US_CLOSE_CONFIRM_MINUTES`).
+/// the US (STR-27, `STRATEGY.md` §4-1 판정 시점 근사): the latest trade at one
+/// fixed instant five minutes before the regular session's completion
+/// (`manage.rs` `US_CLOSE_JUDGEMENT_LEAD_MINUTES`), the exit in the minutes
+/// left.
 #[test]
-fn us_x_model_judges_the_close_in_the_last_ten_minutes() {
+fn us_x_model_judges_the_close_at_one_fixed_instant() {
     let ir = ir(S04_130);
     let d1 = bars(&breakout_path(1), MarketId::Us, 2, WICK);
     let now_ns = at_ns("2026-09-25", 21);
@@ -1012,7 +1014,12 @@ fn us_x_model_judges_the_close_in_the_last_ten_minutes() {
     assert_eq!(model["confirm"]["status"], "READY");
     assert_eq!(model["confirm"]["blank_reason"], Value::Null);
     let confirm = model["confirm"]["text"].as_str().unwrap();
-    assert!(confirm.contains("마지막 10분"), "{confirm}");
+    assert!(
+        confirm
+            .contains("정규장 종료 5분 전(15:55 ET, 조기폐장일은 그날 종료 5분 전) 고정 시점 1회"),
+        "{confirm}"
+    );
+    assert!(!confirm.contains("마지막 10분"), "{confirm}");
     assert_eq!(model["x_source"], "base_low");
     assert_eq!(model["weakening"]["state"], Value::Null);
     let close = data["invalidation"]

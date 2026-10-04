@@ -138,8 +138,10 @@
 //!    the instrument's §3-3 sector strength; `forecast_inputs.rs`),
 //!    `on_mark` (every `S1` print of an instrument holding a lot),
 //!    `on_close_confirm` (in the KR closing-auction window and its VI span,
-//!    and the US regular session's last ten minutes, each holding's latest
-//!    print from common truth — `STRATEGY.md` §7-1 ③ and §4-1's `X`),
+//!    and from the US judgement instant — the regular session's completion
+//!    less five minutes — to the completion, each holding's latest print
+//!    from common truth, `on_close_unprinted` for one without — `STRATEGY.md`
+//!    §7-1 ③ and §4-1's `X`),
 //!    `on_clock` (every market, every tick), `on_kill` (every account, every
 //!    tick, with the switch as the capital view states it) and `on_protect`
 //!    (every unresolved human protective handoff, every tick) — before any
@@ -5562,13 +5564,18 @@ impl Runner {
     /// `STRATEGY.md` §7-1 조기청산 ③ and §4-1's close judgement of `X`
     /// (`manage.rs` "Early exits", "Invalidation model"): in each market's
     /// closing window — KR: the closing call auction and the span a VI may
-    /// extend it into; US: the regular session's last ten minutes
-    /// (`manage::in_close_confirm_span`) — every instrument of the market
-    /// holding a lot that froze a structural level and is not already leaving
-    /// is shown its latest print — common truth's `OHLCV.S1` at the instant,
-    /// which a restart restores with the truth projection — on every tick, so
-    /// a held exit is judged again. Management judges each lot on its own
-    /// window (a US lot only under §4-1). Outside the windows nothing is read.
+    /// extend it into; US: from the judgement instant, the regular session's
+    /// dated completion less `manage::US_CLOSE_JUDGEMENT_LEAD_MINUTES`, to
+    /// that completion (`manage::in_close_confirm_span`) — every instrument of
+    /// the market holding a lot that froze a structural level and is not
+    /// already leaving is shown its latest print — common truth's `OHLCV.S1`
+    /// at the instant, which a restart restores with the truth projection —
+    /// on every tick, so a held exit is tried again. Management judges each
+    /// lot on its own window (a US lot only under §4-1, once, on the first
+    /// tick at or after the instant). An instrument with no print to show is
+    /// still reported to management (`on_close_unprinted`): a US instant
+    /// without one is the day's `X_CONFIRM_NOT_READY`. Outside the windows
+    /// nothing is read.
     fn close_confirm(
         &mut self,
         gates: &ManageGates,
@@ -5625,18 +5632,46 @@ impl Runner {
                 .composition
                 .view(market, &instrument, 0, now_ns)
                 .map_err(composition)?;
-            let Some(fact) = view.facts.get(&prints) else {
-                continue;
+            let print = view.facts.get(&prints);
+            let price = match print.and_then(|fact| fact.values.get("close")) {
+                None => Err("no print of the instrument"),
+                Some(close) => match Price::new(close.raw(), close.scale()) {
+                    Ok(price) => Ok(price),
+                    Err(error) => {
+                        report.refuse("manage.on_close_confirm", "PRICE_REFUSED", &error);
+                        Err("the print's price is refused")
+                    }
+                },
             };
-            let Some(close) = fact.values.get("close") else {
-                continue;
-            };
-            let price = match Price::new(close.raw(), close.scale()) {
-                Ok(price) => price,
-                Err(error) => {
-                    report.refuse("manage.on_close_confirm", "PRICE_REFUSED", &error);
+            let (Some(fact), Ok(price)) = (print, price) else {
+                // §4-1 US: the judgement instant with nothing to judge is
+                // recorded NOT_READY, never passed in silence; KR waits for
+                // the next print as before.
+                if market != MarketId::Us {
                     continue;
                 }
+                let why = price.err().unwrap_or("no print of the instrument");
+                let mut seq = self.seq;
+                let result = self.manage.on_close_unprinted(
+                    market,
+                    &instrument,
+                    view.session,
+                    self.composition.boot.calendar(market),
+                    gates,
+                    &mut seq,
+                    at,
+                    why,
+                );
+                self.manage_result(
+                    "manage.on_close_unprinted",
+                    result,
+                    seq,
+                    &account,
+                    at,
+                    gathered,
+                    report,
+                );
+                continue;
             };
             let mut seq = self.seq;
             let result = self.manage.on_close_confirm(

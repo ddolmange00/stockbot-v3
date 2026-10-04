@@ -39,7 +39,7 @@ use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use chrono::{DateTime, Datelike, NaiveDate};
-use stock_data::calendar::{MarketCalendar, TradingDaySet, add_trading_days};
+use stock_data::calendar::{MarketCalendar, SessionState, TradingDaySet, add_trading_days};
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::candidate::CandidateId;
 use stock_domain::execution::OrderState;
@@ -5390,11 +5390,17 @@ impl Harness {
     /// `on_close_confirm` with a US print of `last` (cents) that traded a
     /// second before `at`.
     fn close_confirm_us(&mut self, at: i64, last: i64) -> ManageBatch {
+        self.close_confirm_us_traded(at, last, at - NS)
+    }
+
+    /// `on_close_confirm` with a US print of `last` (cents) that traded at
+    /// `traded`.
+    fn close_confirm_us_traded(&mut self, at: i64, last: i64, traded: i64) -> ManageBatch {
         let mut fact = fact(
             "ALPACA",
             "us-s1",
             US_INSTRUMENT,
-            (at - NS, at),
+            (traded, at),
             BTreeMap::from([("close".to_owned(), self.px(last))]),
             self.mark_quality,
         );
@@ -5419,12 +5425,45 @@ impl Harness {
         self.absorb(&batch);
         batch
     }
+
+    /// `on_close_unprinted` for `market`'s instrument of the harness at `at`:
+    /// the runner had no print to show.
+    fn close_unprinted(&mut self, market: MarketId, at: i64) -> ManageBatch {
+        let instrument = match market {
+            MarketId::Us => US_INSTRUMENT,
+            MarketId::Kr => INSTRUMENT,
+        };
+        self.refresh(at);
+        let batch = self
+            .manage
+            .on_close_unprinted(
+                market,
+                instrument,
+                self.calendar.session_state(at).ok(),
+                &self.calendar,
+                &self.gates,
+                &mut self.seq,
+                pit(at),
+                "no print of the instrument",
+            )
+            .expect("on_close_unprinted");
+        self.absorb(&batch);
+        batch
+    }
 }
 
 /// A US lot of `package` in cents: 100 at $150.00, H (the stop) $140.00, X
 /// (the structural level) $145.00.
 fn us_x_lot(package: &'static VerifiedPackage, tag: &'static str) -> (Harness, Lot) {
-    let mut h = Harness::us(package);
+    us_x_lot_in(Harness::us(package), package, tag)
+}
+
+/// [`us_x_lot`] in `h` — its calendar already set.
+fn us_x_lot_in(
+    mut h: Harness,
+    package: &'static VerifiedPackage,
+    tag: &'static str,
+) -> (Harness, Lot) {
     let lot = h.open(
         package,
         Open {
@@ -5439,28 +5478,180 @@ fn us_x_lot(package: &'static VerifiedPackage, tag: &'static str) -> (Harness, L
     (h, lot)
 }
 
-/// `STRATEGY.md` §4-1 판정 시점 근사, US (STR-27): an X-model lot's close is
-/// judged on the last trade of the regular session's last ten minutes —
-/// 15:50 to 16:00 New York. X × (1 − 50 bp) = $144.275: a print of $144.00 at
-/// 15:49:59 is before the window; at 15:50:00 it confirms the break, the
-/// stop-loss EXIT_BY_AVG of the whole lot (average $150.00) at the market.
-/// The older pins judge no US close (§7-1 ③ has no US window). (Before the
-/// fix no US close was judged at all — the X-model lot kept no X check.)
+/// `STRATEGY.md` §4-1 판정 시점 근사, US (STR-27, 9124998b): an X-model lot's
+/// close is judged once, at one fixed instant — the regular session's
+/// completion less five minutes, 15:55 New York — on the latest print known
+/// then. X × (1 − 50 bp) = $144.275. A dip to $144.00 at 15:51 that recovered
+/// to $146.00 by 15:55 decides nothing: 15:51 is not the instant, and the
+/// instant's print is above the line. Once judged, a print under the line
+/// later in the day (15:57) decides nothing either. (Before the fix the
+/// last ten minutes were judged on every print and the 15:51 dip confirmed
+/// the break: the lot sold.)
 #[test]
-fn a_us_x_model_close_is_judged_in_the_last_ten_minutes() {
+fn a_us_dip_that_recovers_by_the_instant_never_invalidates() {
+    let (mut h, lot) = us_x_lot(&X_MODEL, "US_X_DIP");
+    let dip = h.close_confirm_us(h.at(0, "15:51:00"), 14_400);
+    assert!(dip.outputs.is_empty(), "{:?}", dip.outputs);
+    assert_eq!(h.lot(&lot).memory().x_confirm(), None);
+    let instant = h.close_confirm_us(h.at(0, "15:55:00"), 14_600);
+    assert!(instant.outputs.is_empty(), "{:?}", instant.outputs);
+    let judged = h.lot(&lot).memory().x_confirm().expect("judged at 15:55");
+    assert!(!judged.broken);
+    assert_eq!(judged.price, Some(h.px(14_600)));
+    let later = h.close_confirm_us(h.at(0, "15:57:00"), 14_400);
+    assert!(later.outputs.is_empty(), "{:?}", later.outputs);
+    assert_eq!(h.lot(&lot).memory().x_confirm(), Some(judged));
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Open);
+    assert_eq!(h.lot(&lot).memory().x_exit(), None);
+}
+
+/// §4-1 US: the instant's print under the line confirms the break and the
+/// whole lot's stop-loss EXIT_BY_AVG (average $150.00) goes out at once —
+/// at 15:55, inside the five minutes before the 16:00 close, under the
+/// discretionary exit's usual order. 15:54:59 is not yet the instant. The
+/// older pins judge no US close (§7-1 ③ is KR's).
+#[test]
+fn a_us_break_at_the_instant_sells_before_the_close() {
     let (mut h, lot) = us_x_lot(&X_MODEL, "US_X");
-    let early = h.close_confirm_us(h.at(0, "15:49:59"), 14_400);
+    let early = h.close_confirm_us(h.at(0, "15:54:59"), 14_400);
     assert!(early.outputs.is_empty(), "{:?}", early.outputs);
-    let exit = h.close_confirm_us(h.at(0, "15:50:00"), 14_400);
+    let at = h.at(0, "15:55:00");
+    assert!(at < h.at(0, "16:00:00"));
+    let exit = h.close_confirm_us(at, 14_400);
     let (cause, plan) = only_plan(&exit);
     assert_eq!(cause, Cause::ExitByAvgStopLoss);
     assert_eq!(sell(&plan), (Purpose::Exit, 100, None));
     assert_eq!(h.state(&lot).phase(), PositionPhase::Exiting);
     let judged = h.lot(&lot).memory().x_confirm().expect("judged");
+    assert!(judged.broken);
     assert_eq!(judged.price, Some(h.px(14_400)));
 
     let (mut h, lot) = us_x_lot(&CANONICAL, "US_V1");
     let quiet = h.close_confirm_us(h.at(0, "15:55:00"), 14_400);
     assert!(quiet.outputs.is_empty(), "{:?}", quiet.outputs);
+    let unprinted = h.close_unprinted(MarketId::Us, h.at(0, "15:55:01"));
+    assert!(unprinted.outputs.is_empty(), "{:?}", unprinted.outputs);
     assert_eq!(h.state(&lot).phase(), PositionPhase::Open);
+    assert_eq!(h.lot(&lot).memory().x_confirm(), None);
+    assert_eq!(h.lot(&lot).memory().x_not_ready(), None);
+}
+
+/// §4-1 US on an early close (the session engine's calendar, 13:00 New York
+/// that day): the instant is that close less five minutes, 12:55. 12:54:59
+/// judges nothing; 12:55:00 confirms the break and sells. (The ten-minute
+/// window before the fix judged — and sold — at 12:54:59.)
+#[test]
+fn a_us_early_close_is_judged_five_minutes_before_it() {
+    let mut h = Harness::us(&X_MODEL);
+    let start = NaiveDate::from_ymd_opt(2026, 9, 1).expect("date");
+    let end = NaiveDate::from_ymd_opt(2026, 12, 31).expect("date");
+    let open = start
+        .iter_days()
+        .take_while(|day| *day <= end)
+        .filter(|day| day.weekday().number_from_monday() <= 5)
+        .collect();
+    h.calendar = TradingDaySet::new(
+        MarketId::Us,
+        open,
+        [day0()].into(),
+        Default::default(),
+        (start, end),
+        "manage-fixture-early-close-v1",
+    )
+    .expect("calendar");
+    let (mut h, lot) = us_x_lot_in(h, &X_MODEL, "US_X_EARLY");
+    assert_eq!(
+        h.calendar.session_state(h.at(0, "12:55:00")).ok(),
+        Some(SessionState::Regular)
+    );
+    let early = h.close_confirm_us(h.at(0, "12:54:59"), 14_400);
+    assert!(early.outputs.is_empty(), "{:?}", early.outputs);
+    assert_eq!(h.lot(&lot).memory().x_confirm(), None);
+    let exit = h.close_confirm_us(h.at(0, "12:55:00"), 14_400);
+    let (cause, plan) = only_plan(&exit);
+    assert_eq!(cause, Cause::ExitByAvgStopLoss);
+    assert_eq!(sell(&plan), (Purpose::Exit, 100, None));
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Exiting);
+}
+
+/// §4-1 US: an instant with no print to judge is recorded NOT_READY, never
+/// passed in silence — no print at all (the runner's `on_close_unprinted`),
+/// the latest print of an earlier day, or one no decision may read. The day
+/// counts as judged: a print under the line later that day decides nothing.
+/// The next day's instant is judged as usual (the run of closes untouched).
+/// Before the instant nothing is recorded; KR keeps its window (nothing
+/// recorded, the next print judged).
+#[test]
+fn a_us_instant_without_a_print_is_not_ready() {
+    let not_ready = |batch: &ManageBatch| {
+        assert_eq!(
+            held(batch)
+                .into_iter()
+                .map(|(_, cause, reason)| (cause, reason))
+                .collect::<Vec<_>>(),
+            vec![(Cause::InvalidationJudgement, HoldReason::DataNotActionable)],
+            "{:?}",
+            batch.outputs
+        );
+        let said = details(batch);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].1.starts_with("X_CONFIRM_NOT_READY "), "{said:?}");
+        said[0].1.clone()
+    };
+
+    // No print at all.
+    let (mut h, lot) = us_x_lot(&X_MODEL, "US_X_NONE");
+    let before = h.close_unprinted(MarketId::Us, h.at(0, "15:54:59"));
+    assert!(before.outputs.is_empty(), "{:?}", before.outputs);
+    let missing = h.close_unprinted(MarketId::Us, h.at(0, "15:55:00"));
+    let said = not_ready(&missing);
+    assert!(said.contains("2026-09-21 15:55 US"), "{said}");
+    assert_eq!(h.lot(&lot).memory().x_not_ready(), Some(day0()));
+    assert_eq!(h.lot(&lot).memory().x_confirm(), None);
+    let again = h.close_unprinted(MarketId::Us, h.at(0, "15:55:01"));
+    assert!(again.outputs.is_empty(), "said once: {:?}", again.outputs);
+    let late = h.close_confirm_us(h.at(0, "15:56:00"), 14_400);
+    assert!(late.outputs.is_empty(), "{:?}", late.outputs);
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Open);
+    assert_eq!(h.lot(&lot).memory().x_confirm(), None);
+    // The next day's instant judges, and the break sells.
+    let next = h.close_confirm_us(h.at(1, "15:55:00"), 14_400);
+    let (cause, _) = only_plan(&next);
+    assert_eq!(cause, Cause::ExitByAvgStopLoss);
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Exiting);
+
+    // The latest print is yesterday's.
+    let (mut h, lot) = us_x_lot(&X_MODEL, "US_X_STALE_DAY");
+    let at = h.at(1, "15:55:00");
+    let yesterday = h.close_confirm_us_traded(at, 14_400, h.at(0, "15:59:59"));
+    let said = not_ready(&yesterday);
+    assert!(said.contains("earlier day"), "{said}");
+    assert_eq!(
+        h.lot(&lot).memory().x_not_ready(),
+        add_trading_days(&h.calendar, day0(), 1).expect("calendar")
+    );
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Open);
+
+    // A print no decision may read.
+    let (mut h, lot) = us_x_lot(&X_MODEL, "US_X_STALE");
+    h.mark_quality = Quality::Stale;
+    let stale = h.close_confirm_us(h.at(0, "15:55:00"), 14_400);
+    let said = not_ready(&stale);
+    assert!(said.contains("STALE"), "{said}");
+    h.mark_quality = Quality::Healthy;
+    let late = h.close_confirm_us(h.at(0, "15:56:00"), 14_400);
+    assert!(late.outputs.is_empty(), "{:?}", late.outputs);
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Open);
+
+    // KR: no NOT_READY, the window goes on.
+    let (mut h, lot) = filled(
+        &X_MODEL,
+        Open {
+            structure_lo: Some(1_450),
+            ..Open::parity("KR_X_UNPRINTED")
+        },
+    );
+    let kr = h.close_unprinted(MarketId::Kr, h.at(0, "15:25:00"));
+    assert!(kr.outputs.is_empty(), "{:?}", kr.outputs);
+    assert_eq!(h.lot(&lot).memory().x_not_ready(), None);
 }
