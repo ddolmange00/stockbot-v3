@@ -7,8 +7,8 @@
 계산 = Rust ``stock-analysis screen-inputs --mode commit`` (`rust/stock-analysis/src/screen_inputs.rs`, 관측 전용·가중 0,
 `plan/DAT.md` DAT-24): 분석 lake ``fundamental_periods`` · ``state/acc_inputs/<M>`` 최신 문서 ·
 ``state/krx_supply_short`` · features ``us_shint`` → features ``scope=INSTRUMENT`` 세트 ``scrin_*``.
-값 1 = Present · 0 = Absent · MISSING 행 = Unknown(기준 미달·원천 결손은 Absent 가 아니다). 같은 값의 재실행은
-재관측(reobserved)으로만 남는다.
+값 1 = Present · 0 = Absent · MISSING 행 = Unknown(기준 미달·원천 결손은 Absent 가 아니다). 행의 ``ts_ns`` = 실행
+순간(지식 시점)이라 실행마다 새 스냅샷이 추가된다(재실행도 ``added``, 하루 한 번이 기본).
 
 계산기 실행 파일이 없으면(리드 배포 전) 원천 실패로 끝낸다 — 태그를 만들지 않는다.
 
