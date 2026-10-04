@@ -29,6 +29,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from stockbot.markets.kr.calendar.kr_calendar import KR_AD_HOC_CLOSURES
+from stockbot.shared.exchange_calendar_build import get_calendar
 
 _CALENDARS = {"KR": "XKRX", "US": "XNYS"}
 
@@ -170,9 +171,9 @@ def exchange_calendar(market: str) -> Any:
         name = _CALENDARS[market]
     except KeyError:
         raise SessionError(f"unknown calendar market: {market}") from None
-    import exchange_calendars as xc
-
-    return xc.get_calendar(name)
+    # Built under the shared lock: concurrent first XKRX builds corrupt the package's holiday cache
+    # (``stockbot.shared.exchange_calendar_build``).
+    return get_calendar(name)
 
 
 def is_trading_session(market: str, date_iso: str) -> bool:

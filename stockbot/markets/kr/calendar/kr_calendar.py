@@ -63,9 +63,11 @@ class XkrxHolidayCalendar:
 def xkrx_calendar_or_none() -> TradingDayCalendar | None:
     """XKRX 캘린더 어댑터 — import/구성 실패는 None(소비자는 기존 요일 폴백 유지, fail-soft)."""
     try:
-        import exchange_calendars as xcals
+        # 같은 프로세스의 다른 스레드(완료 일봉 세션 경계 `calendar_sessions`)와 같은 잠금 — XKRX 동시 첫 구성은
+        # 패키지의 음력 공휴일 캐시를 깨뜨린다(`stockbot.shared.exchange_calendar_build`).
+        from stockbot.shared.exchange_calendar_build import get_calendar
 
-        return XkrxHolidayCalendar(xcals.get_calendar("XKRX"))
+        return XkrxHolidayCalendar(get_calendar("XKRX"))
     except Exception as exc:
         log.info(
             "xkrx_calendar_unavailable",
