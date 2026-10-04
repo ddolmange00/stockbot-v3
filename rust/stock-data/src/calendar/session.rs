@@ -118,7 +118,10 @@ pub const KR_CONTINUOUS_CLOSE: LocalMinute = lm(15, 20);
 pub const KR_SESSION_COMPLETE: LocalMinute = lm(15, 30);
 /// 15:40 NXT after-market opens.
 pub const KR_NXT_AFTER_OPEN: LocalMinute = lm(15, 40);
-/// 20:00 NXT after-market closes.
+/// 20:00 NXT after-market closes — and, since 2026-09-14, the KRX after-market
+/// (16:00-20:00 continuous matching; KRX press release 2026-09-09 "주식시장
+/// 애프터마켓 개설(9.14)", noti_no 260915744 — it replaced the 16:00-18:00
+/// single-price after-hours market). Both are [`KrSessionPhase::NxtAfter`].
 pub const KR_NXT_AFTER_CLOSE: LocalMinute = lm(20, 0);
 
 /// 15:40 — end of the manage/liquidate observation window.
@@ -217,7 +220,9 @@ pub enum KrSessionPhase {
     Continuous,
     /// 15:20-15:40 KRX closing auction (bar final at 15:30) + NXT single-price.
     Closing,
-    /// 15:40-20:00 NXT after-market live.
+    /// 15:40-20:00 NXT after-market live; KRX after-market 16:00-20:00 since
+    /// 2026-09-14. An extended session ([`SessionState::AfterHours`]), never the
+    /// regular one: regular-only resampling and the fill models exclude it.
     NxtAfter,
     /// Outside any session, or not a trading day.
     Closed,

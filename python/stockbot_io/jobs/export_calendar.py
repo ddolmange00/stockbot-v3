@@ -18,12 +18,16 @@ still gets wrong is the intraday phases of those days (open, auctions,
 completion) — past days only, which no live session runs on.
 
 Cited special sessions (``normalize/kr_special_sessions.v1.json``, read by
-default): KR days whose hours a cited source states — the CSAT (수능) days
-2017-2025 from the KRX press releases, which exchange_calendars 4.13.2 knows
-only through 2020 — are written with that table. The source's open and
-completion are the day's bounds: the installed exchange calendar must either
-agree with them or still carry the standard 09:00-15:30 (it lacks the day);
-any third value is refused. A cited day wins over the standard grid, and an
+default; the loader belongs to ``stockbot.shared.calendar_sessions``, which
+gives collectors the same bounds): KR days whose hours a cited source states —
+the CSAT (수능) days 2017-2025 from the KRX press releases, which
+exchange_calendars 4.13.2 knows only through 2020, and the years' first
+sessions 2024-2026 (KRX "연말 시장운영 일정 및 연초 개장일 매매거래시간 안내":
+10:00 open, end unchanged — the exchange calendar already agrees) — are
+written with that table. The source's open and completion are the day's
+bounds: the installed exchange calendar (its own bounds, ``exchange_bounds_ns``)
+must either agree with them or still carry the standard 09:00-15:30 (it lacks
+the day); any third value is refused. A cited day wins over the standard grid, and an
 operator table (``--kr-phase-hours``) naming the same day must be identical.
 A day whose special status is announced but whose hours are not yet
 (``pending``) keeps the standard hours and is named in
@@ -49,44 +53,18 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from stockbot_io.fsio import atomic_write_json
-from stockbot_io.normalize.sessions import SessionError, exchange_sessions, session_bounds_ns
+from stockbot_io.normalize.sessions import (
+    KR_SPECIAL_SESSIONS,
+    SessionError,
+    exchange_bounds_ns,
+    exchange_sessions,
+    load_kr_special_sessions,
+    session_bounds_ns,
+)
 
-KR_SPECIAL_SESSIONS = Path(__file__).resolve().parents[1] / "normalize" / "kr_special_sessions.v1.json"
-_SPECIAL_SCHEMA = "stockbot_kr_special_sessions.v1"
-_PHASES = ("pre_open", "open_auction", "regular_open", "close_auction", "after_hours", "closed",
-           "session_complete")
-
-
-def load_kr_special_sessions(path: Path = KR_SPECIAL_SESSIONS) -> dict[str, Any]:
-    """The cited special-session file, shape-checked; hours are validated by Rust on use."""
-    document = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(document, dict) or document.get("schema") != _SPECIAL_SCHEMA:
-        raise SessionError(f"{path.name}: not a {_SPECIAL_SCHEMA} document")
-    revision = document.get("revision")
-    sources = document.get("sources")
-    sessions = document.get("sessions")
-    pending = document.get("pending", {})
-    if not isinstance(revision, str) or not revision.strip():
-        raise SessionError(f"{path.name}: blank revision")
-    if not all(isinstance(part, dict) for part in (sources, sessions, pending)):
-        raise SessionError(f"{path.name}: sources, sessions and pending must be objects")
-    if set(sessions) & set(pending):
-        raise SessionError(f"{path.name}: dates both stated and pending: {sorted(set(sessions) & set(pending))}")
-    for day, entry in [*sessions.items(), *pending.items()]:
-        if date.fromisoformat(day).isoformat() != day:
-            raise SessionError(f"{path.name}: {day!r} is not YYYY-MM-DD")
-        cited = entry.get("sources") if isinstance(entry, dict) else None
-        if not cited or not isinstance(cited, list) or any(name not in sources for name in cited):
-            raise SessionError(f"{path.name}: {day} must cite known sources")
-    for day, entry in sessions.items():
-        hours = entry.get("hours")
-        if (not isinstance(hours, dict) or set(hours) != set(_PHASES)
-                or not all(type(value) is int for value in hours.values())):
-            raise SessionError(f"{path.name}: {day} needs all seven integer phase minutes")
-    for day, entry in pending.items():
-        if "hours" in entry:
-            raise SessionError(f"{path.name}: pending {day} must not carry hours")
-    return document
+# The cited table and its loader are owned by the shared session source
+# (``stockbot.shared.calendar_sessions``), which collectors read too; re-exported here.
+__all__ = ["KR_SPECIAL_SESSIONS", "build_calendar_document", "load_kr_special_sessions", "main"]
 
 
 def _local_minute(at_ns: int, market: str) -> int:
@@ -158,7 +136,9 @@ def build_calendar_document(
     kr_hours = stockcore.calendar_session_hours_many(spec, kr)
     for day in kr:
         hours = kr_hours[day]
-        opening, closing = session_bounds_ns("KR", day)
+        # The installed exchange calendar's own bounds (before the cited table the
+        # shared session source applies), so a cited day is checked against it.
+        opening, closing = exchange_bounds_ns("KR", day)
         expected = (_local_minute(opening, "KR"), _local_minute(closing, "KR"))
         if day in cited:
             stated = (cited[day]["regular_open"], cited[day]["session_complete"])

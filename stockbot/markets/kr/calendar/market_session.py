@@ -14,6 +14,10 @@ Sessions (KST), from the NXT (넥스트레이드, launched 2025-03-04) 12-hour s
   - KRX closing auction  15:20-15:30   (today's KRX daily bar is FINAL only at 15:30)
   - NXT single-price     15:30-15:40   (handoff; folded into CLOSING below)
   - NXT after-market     15:40-20:00
+  - KRX after-market     16:00-20:00   (continuous matching, since 2026-09-14 — KRX press release
+                         2026-09-09 "주식시장 애프터마켓 개설(9.14)", noti_no 260915744; it replaced the
+                         16:00-18:00 single-price after-hours market). Inside NXT_AFTER below: an
+                         extended session, never the regular one.
 
 This module is PURE: it classifies a tz-aware instant into a SessionPhase / ScanProfile and
 picks the latest completed trading day from a CALLER-SUPPLIED set of trading days. It never
@@ -60,9 +64,9 @@ KR_CONTINUOUS_CLOSE = _CONTINUOUS_CLOSE      # 15:20 접속매매 종료
 KR_SESSION_COMPLETE = _KRX_SESSION_COMPLETE  # 15:30 마감 동시호가 완료 = 당일 일봉 확정
 # 관리·청산 관측 윈도우 종점(SH-10 자정 오청산 수리 2026-08-03): **이 시스템이 집행 대상으로 삼는**
 # 세션(정규장 = 접속매매 + 마감 동시호가)의 끝. 15:30 마감 print + 10분 관측 마진(폴링 지연으로 마감
-# print 를 15:30 직후 틱이 소비) = 15:40. ⚠️ 15:40 이후에도 시장 print 자체는 존재한다(NXT 시간외
-# 15:40-20:00·KRX 시간외 단일가 16:00-18:00) — 게이트의 근거는 "가격 동결"이 아니라 "정규장만 거래
-# 한다"는 운용 정책이다: 정규장 밖 print 위에 shadow 체결을 만들면 실계좌 운용이 하지 않을 거래를
+# print 를 15:30 직후 틱이 소비) = 15:40. ⚠️ 15:40 이후에도 시장 print 자체는 존재한다(NXT 애프터마켓
+# 15:40-20:00·KRX 애프터마켓 16:00-20:00 접속매매 — 2026-09-14~, 그 전 KRX 시간외 단일가
+# 16:00-18:00) — 게이트의 근거는 "가격 동결"이 아니라 "정규장만 거래한다"는 운용 정책이다: 정규장 밖 print 위에 shadow 체결을 만들면 실계좌 운용이 하지 않을 거래를
 # 날조한다. 시간외 거래 도입 시 이 상수 재사용 금지(별도 세션 술어 신설 — _NXT_AFTER_OPEN 과 값
 # 일치는 경계 우연이지 의미 결합이 아니다).
 KR_MANAGE_SESSION_END = dtime(15, 40)
@@ -103,7 +107,7 @@ class SessionPhase(StrEnum):
     PRE_OPEN = "pre_open"        # 08:50-09:00 KRX call auction, open imminent
     CONTINUOUS = "continuous"    # 09:00-15:20 KRX continuous (NXT main from 09:00:30)
     CLOSING = "closing"          # 15:20-15:40 KRX closing auction (15:20-15:30) + NXT single-price (15:30-15:40); KRX bar final at 15:30
-    NXT_AFTER = "nxt_after"      # 15:40-20:00 NXT after-market live
+    NXT_AFTER = "nxt_after"      # 15:40-20:00 NXT after-market (+ KRX after-market 16:00-20:00, 2026-09-14~)
     CLOSED = "closed"            # outside any session / non-trading day
 
 
