@@ -365,6 +365,7 @@ use super::forecast_inputs::{
     ForecastContext, benchmark_regime, indicator_adv, indicator_rsi, sector_strength,
 };
 use super::lake_daily::LakeDailySource;
+use super::lake_intraday::{self, IntradayHistory};
 use super::lake_tail::{LakeTailSource, TailPin, TailTape};
 use super::liquidity_floor::{self, KrFloorReading};
 use super::manage::{
@@ -458,6 +459,26 @@ pub const DAILY_PROBE_NS: i64 = 60_000_000_000;
 const DERIVE_ROUNDS: usize = 8;
 
 const MINUTE_NS: i64 = 60_000_000_000;
+/// How long before a market's regular open its intraday lanes are seeded
+/// ([`Runner::seed_intraday_due`]).
+const INTRADAY_SEED_LEAD_NS: i64 = 30 * MINUTE_NS;
+
+/// Whether a market's intraday lanes are seeded now
+/// ([`Runner::seed_intraday_due`]): once per market-local date — at the boot
+/// whatever the hour, else from [`INTRADAY_SEED_LEAD_NS`] before the regular
+/// open of `today`'s session (`open_ns`; `None` = the calendar closes the day).
+fn intraday_seed_due(
+    last: Option<NaiveDate>,
+    today: NaiveDate,
+    boot: bool,
+    open_ns: Option<i64>,
+    now_ns: i64,
+) -> bool {
+    if last.is_some_and(|last| last >= today) {
+        return false;
+    }
+    boot || open_ns.is_some_and(|open| now_ns >= open.saturating_sub(INTRADAY_SEED_LEAD_NS))
+}
 
 /// Lake generations read, per market code.
 type Generations = BTreeMap<&'static str, BTreeSet<String>>;
@@ -1792,6 +1813,16 @@ pub struct Runner {
     lake_inputs: LakeInputs,
     /// The §2 universe gate's floors (`universe_gate.rs`), a cache.
     universe_gate: UniverseGate,
+    /// The intraday lanes' lake seeds (`lake_intraday.rs`): one per daily
+    /// feed — its market and instruments, the lake root's minute history.
+    /// Empty without a lake root.
+    intraday_seeds: Vec<IntradayHistory>,
+    /// The market-local date each market's lanes were last seeded on
+    /// ([`Runner::seed_intraday_due`]), by market code.
+    intraday_seeded: BTreeMap<String, NaiveDate>,
+    /// A seed queued facts in common truth that the next tick must drain
+    /// even when it applies no input ([`Runner::seed_intraday_due`]).
+    intraday_drain_due: bool,
 }
 
 // ── helpers ──────────────────────────────────────────────────────────────────
@@ -2814,6 +2845,20 @@ impl Runner {
             config.derivations.features_lake.clone(),
         );
         let _reported_by_the_first_probe = lake_inputs.refresh(&markets, now.unix_ns);
+        // The intraday seeds: the daily backfill's instruments per market,
+        // the same lake root (`lake_intraday.rs`).
+        let intraday_seeds: Vec<IntradayHistory> = match &config.lake_root {
+            Some(root) => config
+                .daily_feeds
+                .iter()
+                .map(|feed| IntradayHistory {
+                    root: root.clone(),
+                    market: feed.market,
+                    instruments: feed.instruments.clone(),
+                })
+                .collect(),
+            None => Vec::new(),
+        };
         let mut runner = Runner {
             accounts,
             release_identity: config.release_identity,
@@ -2875,12 +2920,20 @@ impl Runner {
             grades,
             lake_inputs,
             universe_gate: UniverseGate::default(),
+            intraday_seeds,
+            intraday_seeded: BTreeMap::new(),
+            intraday_drain_due: false,
         };
         trace("restore");
         runner.warm_daily(earlier, &daily_generations, window)?;
         trace("warm_daily");
         runner.replay(host, window, first)?;
         trace("journal_replay");
+        // After the replay: a lane the journal already filled takes only
+        // older intervals, and a route with a sample takes none
+        // (`lake_intraday.rs`, "Into the bar store", "Into common truth").
+        runner.seed_intraday_due(now, true)?;
+        trace("intraday_seed");
         runner.adopt_runs(&state, &carry, &openings, now)?;
         runner.release_unplanned(&openings, now)?;
         host.note_state_recovered(now)?;
@@ -3904,9 +3957,11 @@ impl Runner {
 
         // ① ② ③ inputs, journal, drain — the derivations included.
         self.probe_daily(now, &mut report);
+        self.seed_intraday_due(now, false)?;
         self.refresh_tails(now, &mut report);
         let applied = self.drain_inputs(now, budget, &mut report)?;
-        let drained = !applied.is_empty();
+        // A seed's queued facts drain with the tick's own (`seed_intraday_due`).
+        let drained = !applied.is_empty() || std::mem::take(&mut self.intraday_drain_due);
         let mut views = if drained {
             let truth = self.drain_truth(truth_time(now), &mut report.refusals)?;
             report.bar_refusals += truth.bar_refusals;
@@ -4148,6 +4203,54 @@ impl Runner {
     /// at most once per [`DAILY_PROBE_NS`] of the engine clock. A feed that
     /// cannot be probed or reopened keeps its bytes and is reported; it is
     /// probed again at the next round.
+    /// Seeds a market's intraday lanes from the lake's minute history
+    /// (`lake_intraday.rs`) once per market-local date: at the boot, and then
+    /// [`INTRADAY_SEED_LEAD_NS`] before the market's own regular open — KR
+    /// before 09:00 KST, US before 09:30 ET — so the previous session the
+    /// minute ingest committed after its close is in (대표님 2026-10-05: each
+    /// market before its own open, not on another market's clock). A day the
+    /// calendar closes is not seeded. A seed that fails is logged and the tick
+    /// goes on: the lane then stays as the tape leaves it and the scan's gate
+    /// reports it `MISSING`, never a filled bar.
+    fn seed_intraday_due(&mut self, now: Time, boot: bool) -> Result<()> {
+        for index in 0..self.intraday_seeds.len() {
+            let market = self.intraday_seeds[index].market;
+            let today = local_date(market, now.unix_ns);
+            let last = self.intraday_seeded.get(market.code()).copied();
+            let open_ns = if boot {
+                None
+            } else {
+                session_on(self.composition.boot.calendar(market), today)?
+                    .map(|session| session.open_ns)
+            };
+            if !intraday_seed_due(last, today, boot, open_ns, now.unix_ns) {
+                continue;
+            }
+            match lake_intraday::seed_intraday_lanes(
+                &mut self.composition,
+                &mut self.bars,
+                &self.intraday_seeds[index],
+                truth_time(now),
+            ) {
+                Ok(report) => {
+                    eprintln!("{}", report.to_json(market));
+                    self.intraday_drain_due |= report.truth_queued > 0;
+                }
+                Err(error) => eprintln!(
+                    "{}",
+                    serde_json::json!({
+                        "event": "INTRADAY_SEED_FAILED",
+                        "market": market.code(),
+                        "error": error.to_string(),
+                    })
+                ),
+            }
+            self.intraday_seeded
+                .insert(market.code().to_string(), today);
+        }
+        Ok(())
+    }
+
     fn probe_daily(&mut self, now: Time, report: &mut TickReport) {
         if self
             .daily_probed_ns
@@ -7965,5 +8068,69 @@ fn decided_grade(view: &TruthView) -> Option<stock_strategy::accumulate::Grade> 
         "B" => Some(Grade::B),
         "C" => Some(Grade::C),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod intraday_seed_timing {
+    use super::{INTRADAY_SEED_LEAD_NS, MINUTE_NS, intraday_seed_due};
+    use chrono::NaiveDate;
+
+    fn day(text: &str) -> NaiveDate {
+        NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap()
+    }
+
+    const OPEN: i64 = 1_000 * MINUTE_NS;
+
+    #[test]
+    fn the_boot_seeds_whatever_the_hour_once_per_date() {
+        assert!(intraday_seed_due(None, day("2026-10-05"), true, None, 0));
+        assert!(!intraday_seed_due(
+            Some(day("2026-10-05")),
+            day("2026-10-05"),
+            true,
+            None,
+            0
+        ));
+    }
+
+    #[test]
+    fn a_tick_seeds_from_the_lead_before_the_open_of_a_new_date() {
+        let yesterday = Some(day("2026-10-04"));
+        let today = day("2026-10-05");
+        let lead = OPEN - INTRADAY_SEED_LEAD_NS;
+        assert!(!intraday_seed_due(
+            yesterday,
+            today,
+            false,
+            Some(OPEN),
+            lead - 1
+        ));
+        assert!(intraday_seed_due(yesterday, today, false, Some(OPEN), lead));
+        assert!(intraday_seed_due(
+            yesterday,
+            today,
+            false,
+            Some(OPEN),
+            OPEN + 60 * MINUTE_NS
+        ));
+        assert!(!intraday_seed_due(
+            Some(today),
+            today,
+            false,
+            Some(OPEN),
+            OPEN
+        ));
+    }
+
+    #[test]
+    fn a_closed_day_is_not_seeded_by_a_tick() {
+        assert!(!intraday_seed_due(
+            Some(day("2026-10-03")),
+            day("2026-10-04"),
+            false,
+            None,
+            OPEN
+        ));
     }
 }
