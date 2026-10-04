@@ -4004,27 +4004,24 @@ impl RunnerPaper {
     /// # Errors
     ///
     /// The ledger's opening or the admission refused: the account stays
-    /// out (a ledger opened stays open, and the next step admits it). The
-    /// status lines of the step are lost with it; the next step restates
-    /// them.
+    /// out (a ledger opened stays open, and the next step admits it). Such a
+    /// step publishes nothing; the next step that succeeds states every
+    /// status that changed since the last one published.
     pub fn step(
         &mut self,
         host: &mut HostService,
         runner: &mut Runner,
         now: Time,
     ) -> Result<Vec<String>> {
-        let mut outcome = Ok(());
         for index in 0..self.seats.len() {
             if self.seats[index].admitted {
                 continue;
             }
-            if let Err(error) = self.open_seat(index, host, runner, now) {
-                outcome = Err(error);
-                break;
-            }
+            // Nothing is published for a step that failed: the next one that
+            // does not states what changed.
+            self.open_seat(index, host, runner, now)?;
         }
-        let lines = self.publish(now);
-        outcome.map(|()| lines)
+        Ok(self.publish(now))
     }
 
     fn open_seat(
