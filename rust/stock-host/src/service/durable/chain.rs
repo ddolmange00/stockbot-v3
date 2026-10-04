@@ -2157,19 +2157,34 @@ impl DurableExecution {
             .writer
             .read(|conn| chain::broker_attempt(conn, id))?
             .ok_or(HostError::Contract("a PAPER order without a send attempt"))?;
-        let settle = match attempt.outcome.as_str() {
-            "UNKNOWN" => BrokerSettle {
+        let refused = resolution.observed == OrderState::Rejected;
+        let named = resolution
+            .broker_order_id
+            .as_ref()
+            .map(|order_id| order_id.as_str().to_owned());
+        let settle = match (attempt.outcome.as_str(), refused, &named) {
+            // The broker refused the send: the attempt is REJECTED (a refused
+            // order holds no broker id there); the event may still name it.
+            ("UNKNOWN", true, _) => BrokerSettle {
                 attempt: Some(AttemptResolution {
-                    outcome: "ACCEPTED",
-                    broker_order_id: Some(resolution.broker_order_id.as_str().to_owned()),
+                    outcome: "REJECTED",
+                    broker_order_id: None,
                     msg_cd: Some("RECONCILED".to_owned()),
                     msg: Some(format!("[RECONCILED] {}", resolution.evidence)),
                 }),
                 close_findings: true,
             },
-            "ACCEPTED"
-                if attempt.broker_order_id.as_deref()
-                    == Some(resolution.broker_order_id.as_str()) =>
+            ("UNKNOWN", false, Some(_)) => BrokerSettle {
+                attempt: Some(AttemptResolution {
+                    outcome: "ACCEPTED",
+                    broker_order_id: named.clone(),
+                    msg_cd: Some("RECONCILED".to_owned()),
+                    msg: Some(format!("[RECONCILED] {}", resolution.evidence)),
+                }),
+                close_findings: true,
+            },
+            ("ACCEPTED", false, Some(order_id))
+                if attempt.broker_order_id.as_deref() == Some(order_id.as_str()) =>
             {
                 BrokerSettle {
                     attempt: None,
@@ -2182,17 +2197,23 @@ impl DurableExecution {
                 ));
             }
         };
+        let event = OrderEvent::ReconcileResolved {
+            observed: resolution.observed,
+            order_id: resolution.broker_order_id.clone(),
+            cumulative_filled: resolution.cumulative_filled,
+            avg_fill_price: resolution.avg_fill_price,
+            observed_cancelled: resolution.cancelled,
+            counted_fill_ids: None,
+        };
+        // Judged before the write: evidence the reducer refuses is the
+        // caller's contract, not a durable failure that fences execd.
+        stock_execution::reduce_order(&record, &event).map_err(|_| {
+            HostError::Contract("the broker evidence is not a transition of this order")
+        })?;
         self.event_full(
             &format!("{id}:broker-resolve:{}", record.revision()),
             id,
-            OrderEvent::ReconcileResolved {
-                observed: resolution.observed,
-                order_id: Some(resolution.broker_order_id.clone()),
-                cumulative_filled: resolution.cumulative_filled,
-                avg_fill_price: resolution.avg_fill_price,
-                observed_cancelled: resolution.cancelled,
-                counted_fill_ids: None,
-            },
+            event,
             None,
             None,
             Some(&settle),
@@ -2291,6 +2312,31 @@ impl DurableExecution {
                     })
                 })
                 .collect()
+        })?)
+    }
+
+    /// Execd: one order as [`Self::execution_book`] states it, when execd holds it.
+    pub fn execution_order(&self, intent: &str) -> Result<Option<BookedOrder>> {
+        self.owner(ServiceKind::Execd)?;
+        Ok(self.writer.read(|conn| {
+            let submitted: Option<Option<i64>> = conn
+                .query_row(
+                    "SELECT submitted_at_ns FROM orders WHERE order_id=?1",
+                    [intent],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(submitted_at_ns) = submitted else {
+                return Ok(None);
+            };
+            let (handoff, record) = chain::load(conn, intent)?;
+            let allocator = chain::allocator(conn, &handoff, &record)?;
+            Ok(Some(BookedOrder {
+                handoff,
+                record,
+                allocator,
+                submitted_at_ns,
+            }))
         })?)
     }
 
@@ -2472,6 +2518,11 @@ impl crate::service::HostService {
     /// `since_ns`, as a venue seats them. Read-only.
     pub fn account_book(&self, account: &str, since_ns: i64) -> Result<Vec<BookedOrder>> {
         self.durable.account_book(account, since_ns)
+    }
+
+    /// Execd only: one order as `execution_book` states it. Read-only.
+    pub fn execution_order(&self, intent_id: &str) -> Result<Option<BookedOrder>> {
+        self.durable.execution_order(intent_id)
     }
 
     /// Execd only: fills execd applied to each lot of `account`. Read-only.

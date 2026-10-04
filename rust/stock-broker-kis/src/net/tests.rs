@@ -33,6 +33,9 @@ enum Reply {
     /// Read the request, then close without a byte of reply.
     #[cfg_attr(not(feature = "order"), allow(dead_code))]
     Drop,
+    /// Read the request, wait, then answer.
+    #[cfg_attr(not(feature = "order"), allow(dead_code))]
+    Delayed(Duration, Box<Reply>),
 }
 
 fn json(status: u16, body: &str) -> Reply {
@@ -156,8 +159,15 @@ async fn serve(mut stream: TcpStream, script: Script, seen: Arc<Mutex<Vec<Record
         .get_mut(&path)
         .and_then(VecDeque::pop_front)
         .unwrap_or_else(|| json(500, r#"{"rt_cd":"1","msg_cd":"MOCK","msg1":"unscripted"}"#));
+    let reply = match reply {
+        Reply::Delayed(wait, reply) => {
+            tokio::time::sleep(wait).await;
+            *reply
+        }
+        reply => reply,
+    };
     match reply {
-        Reply::Drop => drop(stream),
+        Reply::Drop | Reply::Delayed(..) => drop(stream),
         Reply::Http {
             status,
             headers,
@@ -567,4 +577,169 @@ async fn the_notice_socket_answers_pingpong_and_decodes_a_fill() {
     assert!(watch.closed_by_server);
     let rendered = serde_json::to_string(&watch).expect("json");
     assert!(!rendered.contains(KEY) && !rendered.contains("5012345601"));
+}
+
+/// The threaded service (`net::service`): the send/withdraw race, no resend,
+/// late answers kept, the account cache.
+#[cfg(feature = "order")]
+mod service_tests {
+    use super::*;
+    use crate::net::service::{PaperService, SendAnswer, ServiceConfig};
+    use crate::order::{AmbiguousStage, CashOrder, OrderOutcome, OrderPrice, OrderSide};
+
+    fn buy() -> CashOrder {
+        CashOrder {
+            pdno: Pdno::new("005930").expect("pdno"),
+            side: OrderSide::Buy,
+            qty: 1,
+            price: OrderPrice::Limit { won: 70_000 },
+        }
+    }
+
+    fn config() -> ServiceConfig {
+        ServiceConfig {
+            refresh_every: Duration::from_secs(3_600),
+            buying_power_probe: Some((Pdno::new("005930").expect("pdno"), 70_000)),
+            notice_backoff: Duration::from_secs(1),
+        }
+    }
+
+    const BALANCE: &str = include_str!("../../tests/fixtures/inquire_balance_with_holding.json");
+    const POWER: &str = r#"{"rt_cd":"0","msg_cd":"20310000","msg1":"x","output":{"ord_psbl_cash":"98765000","nrcvb_buy_amt":"98000000","nrcvb_buy_qty":"1400","max_buy_amt":"98000000","max_buy_qty":"1400","psbl_qty_calc_unpr":"70000"}}"#;
+
+    async fn started(mock: &Mock) -> PaperService {
+        mock.token_ok();
+        mock.push(tr::INQUIRE_BALANCE_PATH, json(200, BALANCE));
+        mock.push(tr::INQUIRE_PSBL_ORDER_PATH, json(200, POWER));
+        let service =
+            PaperService::spawn(client_for(mock, "1", None), None, config()).expect("service");
+        // The first refresh runs at start; wait for it so the order lane is free.
+        for _ in 0..200 {
+            if service.account_cache().buying_power.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        service
+    }
+
+    async fn submit(service: &Arc<PaperService>, wait: Duration) -> SendAnswer {
+        let service = service.clone();
+        tokio::task::spawn_blocking(move || service.submit_cash(buy(), wait))
+            .await
+            .expect("join")
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_account_cache_holds_the_first_refresh() {
+        let mock = Mock::start().await;
+        let service = started(&mock).await;
+        let cache = service.account_cache();
+        let power = cache.buying_power.expect("buying power");
+        assert!(power.value.ord_psbl_cash.is_some());
+        assert!(cache.balance.is_some());
+        assert!(power.at_ns > 0);
+        // One refresh: one balance call, one buying-power call.
+        assert_eq!(mock.requests_to(tr::INQUIRE_BALANCE_PATH).len(), 1);
+        assert_eq!(mock.requests_to(tr::INQUIRE_PSBL_ORDER_PATH).len(), 1);
+        drop(service);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_dropped_answer_is_one_post_and_is_never_sent_again() {
+        let mock = Mock::start().await;
+        mock.push(tr::ORDER_CASH_PATH, Reply::Drop);
+        let service = Arc::new(started(&mock).await);
+        let answer = submit(&service, Duration::from_secs(10)).await;
+        assert!(
+            matches!(
+                answer,
+                SendAnswer::Answered {
+                    answer: Ok(OrderOutcome::AmbiguousSubmit {
+                        stage: AmbiguousStage::Send | AmbiguousStage::ReadBody,
+                        ..
+                    }),
+                    ..
+                }
+            ),
+            "{answer:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(mock.requests_to(tr::ORDER_CASH_PATH).len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_send_withdrawn_before_the_worker_started_it_never_leaves() {
+        let mock = Mock::start().await;
+        mock.push(
+            tr::ORDER_CASH_PATH,
+            json(
+                200,
+                include_str!("../../tests/fixtures/order_cash_buy.json"),
+            ),
+        );
+        let service = Arc::new(started(&mock).await);
+        service.hold(true);
+        let answer = submit(&service, Duration::from_millis(50)).await;
+        assert!(matches!(answer, SendAnswer::Withdrawn { .. }), "{answer:?}");
+        service.hold(false);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(
+            mock.requests_to(tr::ORDER_CASH_PATH).is_empty(),
+            "a withdrawn request is never sent later"
+        );
+        assert!(service.take_late_answers().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_answer_after_the_wait_is_kept_for_reconciliation() {
+        let mock = Mock::start().await;
+        mock.push(
+            tr::ORDER_CASH_PATH,
+            Reply::Delayed(
+                Duration::from_millis(500),
+                Box::new(json(
+                    200,
+                    include_str!("../../tests/fixtures/order_cash_buy.json"),
+                )),
+            ),
+        );
+        let service = Arc::new(started(&mock).await);
+        let answer = submit(&service, Duration::from_millis(100)).await;
+        let SendAnswer::Unanswered { request } = answer else {
+            panic!("{answer:?}");
+        };
+        let mut late = Vec::new();
+        for _ in 0..100 {
+            late = service.take_late_answers();
+            if !late.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(late.len(), 1);
+        assert_eq!(late[0].request, request);
+        assert!(matches!(
+            &late[0].answer,
+            Ok(OrderOutcome::Accepted { odno, .. }) if odno == "0000032341"
+        ));
+        assert_eq!(mock.requests_to(tr::ORDER_CASH_PATH).len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn with_submit_off_nothing_is_sent_and_the_refusal_is_before_sending() {
+        let mock = Mock::start().await;
+        mock.token_ok();
+        mock.push(tr::INQUIRE_BALANCE_PATH, json(200, BALANCE));
+        mock.push(tr::INQUIRE_PSBL_ORDER_PATH, json(200, POWER));
+        let service = Arc::new(
+            PaperService::spawn(client_for(&mock, "0", None), None, config()).expect("service"),
+        );
+        let answer = submit(&service, Duration::from_secs(5)).await;
+        assert!(
+            matches!(answer, SendAnswer::Answered { answer: Err(_), .. }),
+            "{answer:?}"
+        );
+        assert!(mock.requests_to(tr::ORDER_CASH_PATH).is_empty());
+    }
 }

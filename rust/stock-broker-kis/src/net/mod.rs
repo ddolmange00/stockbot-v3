@@ -19,6 +19,8 @@
 pub mod notice;
 #[cfg(feature = "order")]
 pub mod order;
+#[cfg(feature = "order")]
+pub mod service;
 #[cfg(test)]
 mod tests;
 

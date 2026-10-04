@@ -618,8 +618,9 @@ pub trait BrokerAdapter {
 /// (`plan/LIVE.md` IN-0024).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BrokerResolution {
-    /// The broker's order identity.
-    pub broker_order_id: stock_position::OrderId,
+    /// The broker's order identity; `None` exactly when the broker refused
+    /// the send (`observed` `REJECTED`): no order exists to name.
+    pub broker_order_id: Option<stock_position::OrderId>,
     /// The state the broker reports.
     pub observed: stock_domain::execution::OrderState,
     /// What the broker says has filled, in total.

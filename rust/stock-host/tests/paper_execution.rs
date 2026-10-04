@@ -10,12 +10,20 @@
 #[path = "support/world.rs"]
 mod world;
 
+#[path = "support/paper.rs"]
+mod paper;
+
 use std::path::PathBuf;
 
+use paper::*;
 use rusqlite::Connection;
+use stock_broker_kis::net::service::{LateAnswer, SendAnswer};
+use stock_broker_kis::order::OrderOutcome;
 use stock_domain::exec_mode::ExecutionMode;
 use stock_domain::execution::OrderState;
+use stock_domain::quality::Quality;
 use stock_execution::{OrderEvent, OrderIntent, OrderRecord, PaperVenue, PaperVenueAuthority};
+use stock_host::execution::kis_venue::{KisPaperVenue, UnknownVerdict, kst_date};
 use stock_host::execution::{
     BrokerAdapter, BrokerCancelOutcome, BrokerRefusal, BrokerResolution, BrokerSubmitOutcome,
     CrashPoint, VenueDeny,
@@ -350,7 +358,7 @@ fn an_ambiguous_send_waits_in_unknown_recovery_until_reconciliation_names_the_or
         .resolve_broker_unknown(
             &id,
             &BrokerResolution {
-                broker_order_id: OrderId::new("kis-paper:20261012:0000000077").unwrap(),
+                broker_order_id: Some(OrderId::new("kis-paper:20261012:0000000077").unwrap()),
                 observed: OrderState::Ack,
                 cumulative_filled: qty(0),
                 avg_fill_price: None,
@@ -387,7 +395,7 @@ fn an_ambiguous_send_waits_in_unknown_recovery_until_reconciliation_names_the_or
             .resolve_broker_unknown(
                 &id,
                 &BrokerResolution {
-                    broker_order_id: OrderId::new("kis-paper:20261012:0000000078").unwrap(),
+                    broker_order_id: Some(OrderId::new("kis-paper:20261012:0000000078").unwrap()),
                     observed: OrderState::Ack,
                     cumulative_filled: qty(0),
                     avg_fill_price: None,
@@ -646,4 +654,501 @@ fn a_paper_cancel_is_sent_once_and_a_request_that_did_not_leave_is_asked_again()
     world.pump();
     assert_eq!(world.order_state(&id), "UNKNOWN_RECOVERY");
     assert_eq!(world.account(ACCOUNT_KR).reserved, 10 * PRICE + FEE);
+}
+
+// ── the KIS paper venue over a scripted broker ──────────────────────────────
+
+fn accepted(odno: &str) -> SendAnswer {
+    SendAnswer::Answered {
+        request: 1,
+        answer: Ok(OrderOutcome::Accepted {
+            odno: odno.to_string(),
+            org_no: Some("00950".to_string()),
+            ord_time: Some("090001".to_string()),
+            msg_cd: "40600000".to_string(),
+        }),
+    }
+}
+
+/// One drive of `intent` through the paper venue, preflight scripted.
+fn drive_venue(world: &mut World, intent: &str, venue: &mut KisPaperVenue) {
+    let authority = venue.authority().clone();
+    let mut preflight = ScriptAdapter::new(vec![Err("never".into())]);
+    let now = world.tick();
+    world
+        .execd()
+        .drive_broker_execution(
+            intent,
+            &mut preflight,
+            venue,
+            Some(&authority),
+            now,
+            CrashPoint::None,
+        )
+        .unwrap();
+    world.pump();
+}
+
+/// Every place `needle` appears in a database file: `table.column` per hit,
+/// every column read as text (frames and other blobs included).
+fn occurrences(conn: &Connection, needle: &str) -> Vec<String> {
+    let tables: Vec<String> = conn
+        .prepare("SELECT name FROM sqlite_master WHERE type='table'")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let mut hits = Vec::new();
+    for table in tables {
+        let columns: Vec<String> = conn
+            .prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        for column in columns {
+            let count: i64 = conn
+                .query_row(
+                    &format!(
+                        "SELECT count(*) FROM \"{table}\" WHERE instr(CAST(\"{column}\" AS TEXT), ?1) > 0"
+                    ),
+                    [needle],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            if count > 0 {
+                hits.push(format!("{table}.{column}"));
+            }
+        }
+    }
+    hits
+}
+
+/// (e) The request on the wire carries the paper account number; nothing
+/// execd or the runtime writes does — the would-submit payload is the same
+/// request with the account masked.
+#[test]
+fn the_wire_holds_the_account_number_and_no_execution_file_ever_does() {
+    let mut world = World::new();
+    let id = paper_buy(&mut world, "p-wire", 10);
+    let io = FakeIo::default();
+    io.healthy(world.now().unix_ns, 50_000_000, 0);
+    io.push_answer(accepted("0000032341"));
+    let mut venue = paper_venue(&io, ACCOUNT_KR, Ok(universe("005930")));
+    drive_venue(&mut world, &id, &mut venue);
+
+    assert_eq!(world.order_state(&id), "ACK");
+    let date = kst_date(world.now().unix_ns);
+    assert_eq!(
+        world.broker_order_id(&id).as_str(),
+        format!("kis-paper:{date}:0000032341")
+    );
+    let sent = io.state().sent.clone();
+    assert_eq!(sent.len(), 1);
+    assert!(
+        sent[0].contains(&format!("\"CANO\":\"{PAPER_CANO}\"")),
+        "{}",
+        sent[0]
+    );
+
+    let payload: String = world
+        .db(K::Execd)
+        .query_row(
+            "SELECT payload_json FROM execution_would_submits WHERE intent_id=?1",
+            [&id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let payload: serde_json::Value = serde_json::from_str(&payload).unwrap();
+    assert_eq!(payload["tr_id"], "VTTC0012U");
+    assert_eq!(payload["body"]["CANO"], "********");
+    assert_eq!(payload["body"]["ACNT_PRDT_CD"], "**");
+    // Everything else is the wire body, key for key.
+    let wire: serde_json::Value = serde_json::from_str(&sent[0]).unwrap();
+    for (key, value) in wire.as_object().unwrap() {
+        if key != "CANO" && key != "ACNT_PRDT_CD" {
+            assert_eq!(&payload["body"][key], value, "{key}");
+        }
+    }
+
+    for kind in [K::Execd, K::Runtime] {
+        assert_eq!(
+            occurrences(&world.db(kind), PAPER_CANO),
+            Vec::<String>::new(),
+            "{kind:?} holds the paper account number"
+        );
+    }
+}
+
+/// (f) Fill notices become fills of the order they name: a partial, a repeat
+/// of it (the same fill — dropped by the venue and, after a restart, by the
+/// reducer), then the rest. A notice of an order the venue does not know is
+/// kept as evidence and applied to nothing.
+#[test]
+fn notices_fill_the_order_partially_then_fully_and_a_repeated_notice_moves_nothing() {
+    let mut world = World::new();
+    let id = paper_buy(&mut world, "p-notices", 10);
+    let io = FakeIo::default();
+    io.healthy(world.now().unix_ns, 50_000_000, 0);
+    io.push_answer(accepted("0000032341"));
+    let mut venue = paper_venue(&io, ACCOUNT_KR, Ok(universe("005930")));
+    drive_venue(&mut world, &id, &mut venue);
+
+    let at = world.now().unix_ns;
+    io.push_notice(fill_notice("0000032341", 4, "1000", "090001"), at);
+    io.push_notice(fill_notice("32341", 4, "1000", "090001"), at);
+    io.push_notice(fill_notice("0000099999", 3, "1000", "090001"), at);
+    let poll = venue.poll(at);
+    assert_eq!(poll.fills.len(), 1, "{poll:?}");
+    assert_eq!((poll.duplicates, poll.orphans), (1, 1));
+    let first = poll.fills[0].clone();
+    assert_eq!(first.intent_id, id);
+    let OrderEvent::Fill { fill_id, fee, .. } = &first.event else {
+        panic!("{first:?}");
+    };
+    let date = kst_date(at);
+    assert_eq!(
+        fill_id.as_str(),
+        format!("kis-paper:{date}:32341:090001:4:1000")
+    );
+    // 4,000 won × 0.0140527% = 0.56 → 1 won, rounded up.
+    assert_eq!((fee.raw(), fee.scale()), (1, 0));
+    world.intake(&id, &first.event_id, first.event.clone());
+    assert_eq!(world.order_state(&id), "PARTIAL");
+
+    io.push_notice(fill_notice("0000032341", 6, "1000", "090002"), at);
+    for fill in venue.poll(at).fills {
+        world.intake(&fill.intent_id, &fill.event_id, fill.event);
+    }
+    assert_eq!(world.order_state(&id), "FILLED");
+    assert_eq!(world.count(K::Execd, "SELECT count(*) FROM fills"), 2);
+    let account = world.account(ACCOUNT_KR);
+    assert_eq!(account.deployed, 10 * PRICE);
+    assert_eq!(account.reserved, 0);
+    assert!(account.conserved(), "{account:?}");
+
+    // A restarted venue, seated from execd's book, hears the first notice
+    // again: the same fill id, a duplicate the reducer drops.
+    world.restart_execd();
+    let mut seated = paper_venue(&io, ACCOUNT_KR, Ok(universe("005930")));
+    seated.seat(&world.execd().account_book(ACCOUNT_KR, 0).unwrap());
+    io.push_notice(fill_notice("0000032341", 4, "1000", "090001"), at);
+    let again = seated.poll(at);
+    assert_eq!(again.fills.len(), 1);
+    assert_eq!(again.fills[0].event, first.event);
+    world.intake(&id, &again.fills[0].event_id, again.fills[0].event.clone());
+    assert_eq!(world.count(K::Execd, "SELECT count(*) FROM fills"), 2);
+    assert_eq!(world.account(ACCOUNT_KR), account);
+}
+
+/// (c) An ambiguous send is named only by a unique match of the broker's
+/// evidence: nothing yet waits, then goes to an operator; two candidates go
+/// to an operator; one receipt names it; the send's own late answer names it
+/// exactly. Nothing is ever sent again.
+#[test]
+fn an_ambiguous_send_is_named_only_by_a_unique_match_of_the_brokers_evidence() {
+    let mut world = World::new();
+    let id = paper_buy(&mut world, "p-match", 10);
+    let io = FakeIo::default();
+    io.healthy(0, 50_000_000, 0);
+    io.push_answer(SendAnswer::Unanswered { request: 7 });
+    let mut venue = paper_venue(&io, ACCOUNT_KR, Ok(universe("005930")));
+    drive_venue(&mut world, &id, &mut venue);
+    assert_eq!(world.order_state(&id), "UNKNOWN_RECOVERY");
+    let attempt = world.execd().broker_attempt(&id).unwrap().unwrap();
+    assert_eq!(attempt.outcome, "UNKNOWN");
+    let order = world.execd().execution_order(&id).unwrap().unwrap();
+    let at = attempt.attempt_at_ns;
+    let date = kst_date(at);
+
+    // Nothing yet: wait — and past the escalation window, an operator.
+    assert!(matches!(
+        venue.match_unknown(&attempt, &order, at + 1),
+        UnknownVerdict::Pending(_)
+    ));
+    assert!(
+        !io.state().ccld_requests.is_empty(),
+        "the daily orders are asked for"
+    );
+    assert!(matches!(
+        venue.match_unknown(&attempt, &order, at + 601_000_000_000),
+        UnknownVerdict::ManualIntervention(_)
+    ));
+
+    // Two receipts of the same product, side and quantity: an operator's.
+    let io_two = FakeIo::default();
+    io_two.healthy(0, 50_000_000, 0);
+    let mut two = paper_venue(&io_two, ACCOUNT_KR, Ok(universe("005930")));
+    io_two.push_notice(receipt_notice("0000000071", 10, false), at + 1);
+    io_two.push_notice(receipt_notice("0000000072", 10, false), at + 2);
+    // Another quantity and a receipt outside the window are no candidates.
+    io_two.push_notice(receipt_notice("0000000073", 9, false), at + 3);
+    io_two.push_notice(
+        receipt_notice("0000000074", 10, false),
+        at + 120_000_000_000,
+    );
+    two.poll(at + 3);
+    assert!(matches!(
+        two.match_unknown(&attempt, &order, at + 5),
+        UnknownVerdict::ManualIntervention(reason) if reason.starts_with("2 broker orders")
+    ));
+
+    // One receipt: named, as the broker accepted it; its fills follow.
+    let io_one = FakeIo::default();
+    io_one.healthy(0, 50_000_000, 0);
+    let mut one = paper_venue(&io_one, ACCOUNT_KR, Ok(universe("005930")));
+    io_one.push_notice(receipt_notice("0000000077", 10, false), at + 1);
+    io_one.push_notice(fill_notice("0000000077", 4, "1000", "090001"), at + 2);
+    let early = one.poll(at + 2);
+    assert_eq!((early.fills.len(), early.orphans), (0, 1));
+    let UnknownVerdict::Resolved(resolution) = one.match_unknown(&attempt, &order, at + 5) else {
+        panic!("a unique receipt names the order");
+    };
+    let named = format!("kis-paper:{date}:0000000077");
+    assert_eq!(
+        resolution.broker_order_id.as_ref().map(OrderId::as_str),
+        Some(named.as_str())
+    );
+    assert_eq!(resolution.observed, OrderState::Ack);
+    let now = world.tick();
+    world
+        .execd()
+        .resolve_broker_unknown(&id, &resolution, now)
+        .unwrap();
+    world.pump();
+    assert_eq!(world.order_state(&id), "ACK");
+    let fills = one.bind(&id, &named, &order.handoff.order).unwrap();
+    assert_eq!(
+        fills.len(),
+        1,
+        "the fill that arrived before the order was named"
+    );
+    world.intake(&id, &fills[0].event_id, fills[0].event.clone());
+    assert_eq!(world.order_state(&id), "PARTIAL");
+
+    // The send's own late answer names the order exactly.
+    io.state().late.push(LateAnswer {
+        request: 7,
+        answer: Ok(OrderOutcome::Accepted {
+            odno: "0000000088".to_string(),
+            org_no: Some("00950".to_string()),
+            ord_time: None,
+            msg_cd: "40600000".to_string(),
+        }),
+    });
+    venue.poll(at + 6);
+    let UnknownVerdict::Resolved(late) = venue.match_unknown(&attempt, &order, at + 6) else {
+        panic!("the late answer names the order");
+    };
+    assert_eq!(
+        late.broker_order_id.as_ref().map(OrderId::as_str),
+        Some(format!("kis-paper:{date}:0000000088").as_str())
+    );
+    assert_eq!(io.state().sent.len(), 1, "the one send is the only send");
+}
+
+/// (i) The contest list gates new risk only: an instrument off the list is
+/// refused, an unreadable list holds every entry, and a protective exit
+/// passes either way.
+#[test]
+fn the_contest_list_refuses_entries_off_it_and_never_blocks_an_exit() {
+    let mut world = World::new();
+    let id = paper_buy(&mut world, "p-off-list", 10);
+    let order = world
+        .execd()
+        .execution_order(&id)
+        .unwrap()
+        .unwrap()
+        .handoff
+        .order;
+    let io = FakeIo::default();
+    io.healthy(world.now().unix_ns, 50_000_000, 0);
+
+    let mut off = paper_venue(&io, ACCOUNT_KR, Ok(universe("000660")));
+    let deny = off.admit(&order, Purpose::Add).unwrap_err();
+    assert_eq!(deny.reason, "VENUE_INSTRUMENT_NOT_ELIGIBLE");
+    let unread = paper_venue(&io, ACCOUNT_KR, Err("partition not committed".into()));
+    assert_eq!(
+        unread.admit(&order, Purpose::Add).unwrap_err().reason,
+        "VENUE_UNIVERSE_NOT_READY"
+    );
+    for purpose in [Purpose::ProtectiveExit, Purpose::Exit, Purpose::Reduce] {
+        unread.admit(&order, purpose).unwrap();
+        off.admit(&order, purpose).unwrap();
+    }
+    paper_venue(&io, ACCOUNT_KR, Ok(universe("005930")))
+        .admit(&order, Purpose::Add)
+        .unwrap();
+    // A venue never takes another account's order.
+    let other = paper_venue(&io, "KR-PAPER-OTHER", Ok(universe("005930")));
+    assert_eq!(
+        other
+            .admit(&order, Purpose::ProtectiveExit)
+            .unwrap_err()
+            .reason,
+        "VENUE_ACCOUNT_MISMATCH"
+    );
+
+    // Through the chain: refused at the gate, nothing sent.
+    drive_venue(&mut world, &id, &mut off);
+    assert_eq!(world.order_state(&id), "REJECTED");
+    assert!(io.state().sent.is_empty());
+}
+
+/// The account's cash, for the runner: absent is `MISSING` with no figure,
+/// never zero; a fresh answer is `HEALTHY` and usable until its validity; an
+/// expired paper account degrades it and takes the venue's order capability.
+#[test]
+fn broker_cash_reaches_the_runtime_with_its_absence_and_age_stated() {
+    let mut world = World::new();
+    world.initialize(&kr());
+    let io = FakeIo::default();
+    let mut venue = paper_venue(&io, ACCOUNT_KR, Ok(universe("005930")));
+
+    let now = world.tick();
+    let missing = venue.cash_observation(now.unix_ns);
+    assert_eq!(missing.quality, Quality::Missing);
+    assert_eq!(missing.orderable_cash, None);
+    assert_eq!(missing.valid_until_ns, now.unix_ns);
+    assert!(
+        world
+            .execd()
+            .publish_broker_cash(missing.clone(), now)
+            .unwrap()
+    );
+    world.pump();
+    let held = world.runtime().broker_cash(ACCOUNT_KR).cloned().unwrap();
+    assert_eq!(held, missing);
+    assert!(!held.usable_at(now.unix_ns));
+
+    io.healthy(now.unix_ns, 48_000_000, 0);
+    let now = world.tick();
+    let fresh = venue.cash_observation(now.unix_ns);
+    assert_eq!(fresh.quality, Quality::Healthy);
+    assert_eq!(
+        fresh.orderable_cash.map(|cash| cash.raw()),
+        Some(48_000_000)
+    );
+    assert_eq!(fresh.deposit.map(|cash| cash.raw()), Some(48_000_000));
+    assert_eq!(fresh.source_tr, "VTTC8908R");
+    assert!(venue.cash_due(&fresh));
+    venue.note_published(&fresh);
+    assert!(!venue.cash_due(&fresh), "nothing new to say");
+    assert!(
+        world
+            .execd()
+            .publish_broker_cash(fresh.clone(), now)
+            .unwrap()
+    );
+    world.pump();
+    let held = world.runtime().broker_cash(ACCOUNT_KR).cloned().unwrap();
+    assert!(held.usable_at(now.unix_ns));
+    assert!(!held.usable_at(held.valid_until_ns + 1));
+
+    // Past the venue's tolerance: STALE, with the figure still stated.
+    let stale = venue.cash_observation(now.unix_ns + 31_000_000_000);
+    assert_eq!(stale.quality, Quality::Stale);
+    assert_eq!(
+        stale.orderable_cash.map(|cash| cash.raw()),
+        Some(48_000_000)
+    );
+
+    // An expired paper account: the venue cannot take orders.
+    let id = paper_buy_on(&mut world, "p-expired", 10);
+    io.push_answer(SendAnswer::Answered {
+        request: 2,
+        answer: Ok(OrderOutcome::AccountExpired {
+            msg_cd: "40910000".to_string(),
+            msg: "모의투자 주문이 불가한 계좌".to_string(),
+        }),
+    });
+    drive_venue(&mut world, &id, &mut venue);
+    assert_eq!(world.order_state(&id), "REJECTED");
+    assert!(venue.order_capability().is_err());
+    let degraded = venue.cash_observation(world.now().unix_ns);
+    assert_eq!(degraded.quality, Quality::Degraded);
+    let status = venue.status(world.now().unix_ns);
+    assert!(!status.order_capability && !status.new_risk_ready);
+}
+
+/// Submits one PAPER BUY on an account already initialized.
+fn paper_buy_on(world: &mut World, intent: &str, shares: i64) -> String {
+    world.reconcile(ACCOUNT_KR, 0, Vec::new());
+    let revision = world.account_revision(ACCOUNT_KR);
+    let id = world
+        .submit_as(
+            plan(
+                "W01",
+                intent,
+                "lot-1",
+                &kr(),
+                Side::Buy,
+                shares,
+                Purpose::Add,
+                revision,
+                0,
+                10,
+            ),
+            ExecutionMode::Paper,
+        )
+        .unwrap();
+    world.pump();
+    id
+}
+
+/// A cancel through the venue: one `order-rvsecncl` per episode, nothing sent
+/// again while it is in flight, and the order cancelled only once the
+/// broker's notice confirms the remainder.
+#[test]
+fn a_venue_cancel_is_sent_once_and_confirmed_by_the_brokers_notice() {
+    let lease = stock_domain::sqlite::LeasePolicy::new(10_000_000_000, 2_000_000_000, 5_000);
+    let mut world = World::with_lease(lease.unwrap());
+    let id = paper_buy(&mut world, "p-venue-cancel", 10);
+    let io = FakeIo::default();
+    io.healthy(world.now().unix_ns, 50_000_000, 0);
+    io.push_answer(accepted("0000032341"));
+    let mut venue = paper_venue(&io, ACCOUNT_KR, Ok(universe("005930")));
+    drive_venue(&mut world, &id, &mut venue);
+    world.intake(&id, "cancel-requested", OrderEvent::CancelRequested);
+
+    io.state().rvse_answers.push_back(accepted("0000032399"));
+    drive_venue(&mut world, &id, &mut venue);
+    assert_eq!(world.order_state(&id), "PENDING_CANCEL");
+    let sent = io.state().rvse_sent.clone();
+    assert_eq!(sent.len(), 1);
+    assert!(
+        sent[0].contains("\"ORGN_ODNO\":\"0000032341\""),
+        "{}",
+        sent[0]
+    );
+    assert!(
+        sent[0].contains("\"KRX_FWDG_ORD_ORGNO\":\"00950\""),
+        "{}",
+        sent[0]
+    );
+    assert!(
+        sent[0].contains("\"RVSE_CNCL_DVSN_CD\":\"02\""),
+        "{}",
+        sent[0]
+    );
+    assert!(sent[0].contains("\"ORD_QTY\":\"10\""), "{}", sent[0]);
+
+    // Asked again later: nothing confirmed, nothing sent again.
+    world.step += 2_000_000_000;
+    drive_venue(&mut world, &id, &mut venue);
+    assert_eq!(world.order_state(&id), "PENDING_CANCEL");
+    assert_eq!(io.state().rvse_sent.len(), 1);
+
+    io.push_notice(
+        cancel_confirmed("0000032399", "0000032341", 10),
+        world.now().unix_ns,
+    );
+    venue.poll(world.now().unix_ns);
+    world.step += 2_000_000_000;
+    drive_venue(&mut world, &id, &mut venue);
+    assert_eq!(world.order_state(&id), "CANCELLED");
+    assert_eq!(world.account(ACCOUNT_KR).reserved, 0);
+    assert_eq!(io.state().rvse_sent.len(), 1);
 }

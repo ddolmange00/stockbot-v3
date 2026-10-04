@@ -58,6 +58,16 @@ stock-analysis = { path = "../stock-analysis" }
 # The Toss account store the account page reads (plan/UI.md §20) — the store
 # reader only: without `net` the crate has no HTTP client and no credential loader.
 stock-broker-view = { path = "../stock-broker-view", default-features = false }
+# The KIS 모의투자 (paper) venue execd sends PAPER orders to (`execution::kis_venue`).
+# `order` is the one feature that can POST an order; whether anything is ever
+# sent is decided by the paper-venue authority (`KIS_PAPER_SUBMIT` + approver,
+# made by the env loader) and preflight, not by linkage — every bin of this crate
+# links it, because cargo features are crate-wide.
+stock-broker-kis = { path = "../stock-broker-kis", features = ["order"] }
+# The contest's tradable list is a `relations.v1` partition read straight from
+# the lake (`kis_venue::load_contest_universe`); already in the graph through
+# stock-lake.
+arrow = { workspace = true }
 chrono = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }

@@ -1,11 +1,13 @@
 //! The execution-notice websocket (feature `net`): one connection, one
-//! `H0STCNI9` subscription, a bounded watch window.
+//! `H0STCNI9` subscription.
 //!
-//! This is the probe's observation tool, not a supervised session: no
-//! reconnect, no backpressure channel. It answers `PINGPONG` with a pong of the
-//! same bytes (as `stock-stream`'s session and `kis_auth.py:698-701` do) and
-//! answers a websocket ping. The supervised notice session that feeds execd's
-//! UNKNOWN recovery belongs to U3.
+//! [`watch_notices`] is the probe's observation tool — a bounded watch window,
+//! no reconnect, no backpressure channel. [`run_session`] is the session execd
+//! runs (through `net::service`): unbounded, every event handed to the caller
+//! as it arrives, ended by the server or a stop flag; the caller reconnects and
+//! records the gap. Both answer `PINGPONG` with a pong of the same bytes (as
+//! `stock-stream`'s session and `kis_auth.py:698-701` do) and answer a
+//! websocket ping.
 
 use std::time::Duration;
 
@@ -195,5 +197,139 @@ fn note_undecodable(watch: &mut NoticeWatch, error: &KisError) {
     let reason = error.to_string();
     if !watch.undecodable_reasons.contains(&reason) {
         watch.undecodable_reasons.push(reason);
+    }
+}
+
+/// What a supervised notice session reports while it runs ([`run_session`]).
+#[derive(Clone, Debug)]
+pub enum SessionEvent {
+    /// The subscribe acknowledgement: whether KIS accepted it, and its code.
+    Subscribed {
+        /// `rt_cd == "0"` and the AES material arrived.
+        accepted: bool,
+        /// `msg_cd`.
+        msg_cd: Option<String>,
+    },
+    /// One decoded notice.
+    Notice(ExecutionNotice),
+    /// A data line that failed to decrypt or parse (the fixed reason only).
+    Undecodable(String),
+}
+
+/// Why a supervised session ended without an error.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum SessionEnd {
+    /// The server closed the connection.
+    ClosedByServer,
+    /// `stop` was raised.
+    Stopped,
+}
+
+/// How often a supervised session looks at its `stop` flag while the socket is
+/// quiet.
+pub const SESSION_POLL: Duration = Duration::from_millis(500);
+
+/// One supervised execution-notice session for execd: connects to the paper
+/// notice socket, subscribes `H0STCNI9` for `hts_id`, answers keepalives, and
+/// reports every acknowledgement, notice and undecodable line to `on_event`
+/// until the server closes the socket or `stop` is raised. No reconnect here:
+/// the caller supervises (and records the gap a reconnect leaves).
+///
+/// # Errors
+///
+/// [`KisError::HostNotPaper`] for a URL off the paper host, and
+/// [`KisError::WebSocket`] when the socket cannot be opened, written or read.
+pub async fn run_session(
+    url: &str,
+    approval: &ApprovalKey,
+    hts_id: &SecretString,
+    stop: &std::sync::atomic::AtomicBool,
+    mut on_event: impl FnMut(SessionEvent),
+) -> Result<SessionEnd, KisError> {
+    host::check_paper_ws_url(url)?;
+    session_at(url, approval, hts_id, stop, &mut on_event).await
+}
+
+/// The socket part of [`run_session`], against an already checked URL.
+pub(crate) async fn session_at(
+    url: &str,
+    approval: &ApprovalKey,
+    hts_id: &SecretString,
+    stop: &std::sync::atomic::AtomicBool,
+    on_event: &mut impl FnMut(SessionEvent),
+) -> Result<SessionEnd, KisError> {
+    use std::sync::atomic::Ordering;
+    let (socket, _) = timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async(url))
+        .await
+        .map_err(|_| KisError::WebSocket {
+            stage: "connect timed out",
+        })?
+        .map_err(|_| KisError::WebSocket {
+            stage: "connect failed",
+        })?;
+    let (mut sink, mut stream) = socket.split();
+    sink.send(Message::text(subscribe_message(approval, hts_id)))
+        .await
+        .map_err(|_| KisError::WebSocket {
+            stage: "sending the subscribe message",
+        })?;
+    let mut cipher: Option<NoticeCipher> = None;
+    loop {
+        if stop.load(Ordering::Acquire) {
+            let _ = sink.send(Message::Close(None)).await;
+            return Ok(SessionEnd::Stopped);
+        }
+        let message = match timeout(SESSION_POLL, stream.next()).await {
+            Err(_) => continue,
+            Ok(None) => return Ok(SessionEnd::ClosedByServer),
+            Ok(Some(Err(_))) => return Err(KisError::WebSocket { stage: "receiving" }),
+            Ok(Some(Ok(message))) => message,
+        };
+        match message {
+            Message::Text(text) => {
+                let raw = text.as_str();
+                if is_data_frame(raw) {
+                    match parse_data_frame(raw, cipher.as_ref()) {
+                        Ok(notices) => {
+                            for notice in notices {
+                                on_event(SessionEvent::Notice(notice));
+                            }
+                        }
+                        Err(error) => on_event(SessionEvent::Undecodable(error.to_string())),
+                    }
+                    continue;
+                }
+                match parse_control_frame(raw) {
+                    Ok(ControlFrame::PingPong) => {
+                        sink.send(Message::Pong(Bytes::from(raw.as_bytes().to_vec())))
+                            .await
+                            .map_err(|_| KisError::WebSocket {
+                                stage: "answering PINGPONG",
+                            })?;
+                    }
+                    Ok(ControlFrame::Ack(ack)) => {
+                        let accepted = ack.accepted && (ack.cipher.is_some() || cipher.is_some());
+                        if ack.cipher.is_some() {
+                            cipher = ack.cipher;
+                        }
+                        on_event(SessionEvent::Subscribed {
+                            accepted,
+                            msg_cd: ack.msg_cd,
+                        });
+                    }
+                    Ok(ControlFrame::Other) => {}
+                    Err(error) => on_event(SessionEvent::Undecodable(error.to_string())),
+                }
+            }
+            Message::Ping(payload) => {
+                sink.send(Message::Pong(payload))
+                    .await
+                    .map_err(|_| KisError::WebSocket {
+                        stage: "answering ping",
+                    })?;
+            }
+            Message::Close(_) => return Ok(SessionEnd::ClosedByServer),
+            Message::Binary(_) | Message::Pong(_) | Message::Frame(_) => {}
+        }
     }
 }

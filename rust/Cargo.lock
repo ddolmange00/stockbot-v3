@@ -2519,6 +2519,7 @@ dependencies = [
 name = "stock-host"
 version = "0.1.0"
 dependencies = [
+ "arrow",
  "axum",
  "brotli",
  "chrono",
@@ -2531,6 +2532,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "stock-analysis",
+ "stock-broker-kis",
  "stock-broker-view",
  "stock-data",
  "stock-domain",

@@ -1458,6 +1458,51 @@ impl ShadowExecutionAdapter {
     }
 
     /// The latest observation at or before `now_ns`, or a refusal.
+    /// The market half of a preflight at `now_ns`, from the tape's last point
+    /// at or before it: the session and instrument status the point's phase
+    /// states, the market state (the lane's quality, the kill latch, the
+    /// venue's stale tiers) and the quote dated at its book's own observation,
+    /// so check 13 judges its age. The Shadow venue's preflight and a paper
+    /// venue priced on this tape (`kis_venue::PaperPreflight`) read the market
+    /// through this one function, so the two are never told different stories
+    /// about one instant.
+    pub(crate) fn market_inputs(
+        &self,
+        instrument: &InstrumentId,
+        now_ns: i64,
+    ) -> std::result::Result<MarketInputs, String> {
+        let snapshot = self
+            .snapshot_at(instrument, now_ns)
+            .map_err(|error| error.to_string())?;
+        let (session_open, instrument_status) = broker_view(snapshot.point().session());
+        let quote = match snapshot.book() {
+            None => None,
+            Some((book, observed_at_ns)) => Some(
+                PreflightQuote::new(
+                    book.bid(),
+                    book.ask(),
+                    book.bid_size(),
+                    book.ask_size(),
+                    observed_at_ns,
+                    book.quality(),
+                )
+                .map_err(|deny| deny.to_string())?,
+            ),
+        };
+        Ok(MarketInputs {
+            session_open,
+            instrument_status,
+            market: MarketState::new(
+                snapshot.quality(),
+                snapshot.at_ns(),
+                self.kill,
+                self.venue.stale,
+            ),
+            quote,
+            at_ns: snapshot.at_ns(),
+        })
+    }
+
     fn snapshot_at(
         &self,
         instrument: &InstrumentId,
@@ -1526,6 +1571,21 @@ impl ShadowExecutionAdapter {
 /// `SESSION_CLOSED`. `instrument_status` is "has the exchange suspended this
 /// name": a halt, a KRX 변동성완화장치 interruption and a price-limit lock all
 /// answer yes, and check 7 denies with `INSTRUMENT_HALTED`.
+/// The market half of a preflight ([`ShadowExecutionAdapter::market_inputs`]).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MarketInputs {
+    /// The point's phase is a continuous session.
+    pub session_open: bool,
+    /// Halted in a suspended phase, tradable otherwise.
+    pub instrument_status: InstrumentStatus,
+    /// The lane's quality, the kill latch and the venue's stale tiers.
+    pub market: MarketState,
+    /// The point's book, dated at its own observation.
+    pub quote: Option<PreflightQuote>,
+    /// The point's instant.
+    pub at_ns: i64,
+}
+
 const fn broker_view(session: SessionPhase) -> (bool, InstrumentStatus) {
     if session.is_suspended() {
         return (true, InstrumentStatus::Halted);
@@ -2301,37 +2361,19 @@ impl ExecutionAdapter for ShadowExecutionAdapter {
             .account(order.account_id())
             .map_err(|error| error.to_string())?;
         let plan = OrderPlan::of(handoff).map_err(|error| error.to_string())?;
-        let snapshot = self
-            .snapshot_at(order.instrument_id(), now_ns)
-            .map_err(|error| error.to_string())?;
-        let (session_open, instrument_status) = broker_view(snapshot.point().session());
+        let inputs = self.market_inputs(order.instrument_id(), now_ns)?;
 
         let broker = BrokerSnapshot::new(
             observed.truth(),
-            session_open,
+            inputs.session_open,
             // The simulated venue has no outage of its own; a broker that cannot
             // take orders is a live-adapter observation.
             true,
-            instrument_status,
+            inputs.instrument_status,
             self.venue.lot_size,
-            snapshot.at_ns(),
+            inputs.at_ns,
         )
         .map_err(|deny| deny.to_string())?;
-        // Dated at the book's own observation, so check 13 judges its age.
-        let quote = match snapshot.book() {
-            None => None,
-            Some((book, observed_at_ns)) => Some(
-                PreflightQuote::new(
-                    book.bid(),
-                    book.ask(),
-                    book.bid_size(),
-                    book.ask_size(),
-                    observed_at_ns,
-                    book.quality(),
-                )
-                .map_err(|deny| deny.to_string())?,
-            ),
-        };
 
         // The order is submitted, if at all, by the drive this preflight is
         // part of, at this instant — which is the instant execd records the
@@ -2344,13 +2386,8 @@ impl ExecutionAdapter for ShadowExecutionAdapter {
 
         Ok(PreflightInput {
             broker,
-            market: MarketState::new(
-                snapshot.quality(),
-                snapshot.at_ns(),
-                self.kill,
-                self.venue.stale,
-            ),
-            quote,
+            market: inputs.market,
+            quote: inputs.quote,
             account: observed.snapshot().clone(),
         })
     }

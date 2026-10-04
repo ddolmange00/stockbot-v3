@@ -590,6 +590,55 @@ enum QuotesDecl {
     Absent {},
 }
 
+/// One paper venue execd sends `PAPER` orders to
+/// (`crate::execution::kis_venue::KisPaperVenue`), as a deployment declares
+/// it — the type only (U3); reading it from a file, loading the explicitly
+/// named env file into `stock_broker_kis::config::PaperCredentials`, making the
+/// `PaperVenueAuthority`, starting the broker service and handing the venue to
+/// the driver (`ExecdDriver::with_paper_venue`) is the deployment wiring's.
+///
+/// Accounts are declared one by one, apart from the Shadow `accounts` list:
+/// the Shadow book keeps one account per market, and a paper account of the
+/// same market is a second, separate account (`ExecdDriver` routes by
+/// account, never by market). Every figure is declared; nothing defaults.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PaperVenueDecl {
+    /// The internal account label (never the broker account number).
+    pub account_id: String,
+    /// `KIS_PAPER` — the one paper venue there is.
+    pub venue: String,
+    /// The account's market (`KR`).
+    pub market: MarketId,
+    /// The paper credential env file, named explicitly (absolute; no `.env`
+    /// search). Holds the account number; read by execd only.
+    pub env_file: PathBuf,
+    /// Where the access token is cached between restarts (absolute), or none.
+    pub token_cache_dir: Option<PathBuf>,
+    /// Who approved paper submission for this account.
+    pub approved_by: String,
+    /// The contest whose tradable list gates new risk (`hantoo_mtb_2026`).
+    pub contest: String,
+    /// `effective_from` of the contest cost schedule (ISO date).
+    pub cost_effective_from: String,
+    /// How long a send waits for its answer, ms.
+    pub submit_wait_ms: u64,
+    /// The account cache's refresh period, ms (paper REST: one call a second).
+    pub refresh_every_ms: u64,
+    /// Past this age a cached account answer is `STALE`, ms.
+    pub cash_max_age_ms: u64,
+    /// How long the runner may use a cash observation after the broker's
+    /// answer, ms.
+    pub cash_validity_ms: u64,
+    /// How long an unmatched ambiguous send waits before an operator is
+    /// asked, ms.
+    pub unknown_escalate_after_ms: u64,
+    /// Pause before a notice reconnect, ms.
+    pub notice_backoff_ms: u64,
+    /// The KRX code and price the buying-power query is asked with.
+    pub buying_power_probe: Option<(String, u64)>,
+}
+
 /// The runner's book, validated.
 #[derive(Clone, Debug)]
 enum Quotes {
