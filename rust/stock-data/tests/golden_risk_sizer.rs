@@ -986,6 +986,53 @@ fn a_reported_traded_value_takes_precedence_over_the_proxy() {
     assert_eq!(estimate.basis(), AdvBasis::Proxy);
 }
 
+/// A US name on the lake's dollar grid (price scale 4): a reported traded
+/// value sits on the bar's price grid, so the estimate reads it off that grid
+/// — in dollars, as the proxy's `close × volume` is — never raw. Close
+/// $125.0000 (raw 1,250,000) × 10,000 shares = $1,250,000 a proxy session;
+/// a reported $2,000,000 is raw 20,000,000,000.
+///
+/// ```text
+/// all reported          20,000,000,000 / 10⁴                 = 2,000,000
+/// one reported, 19 proxy (2,000,000 + 19 × 1,250,000) / 20  = 1,287,500
+/// ```
+///
+/// Summed raw (the 2026-10-05 defect) the first was 20,000,000,000 — 10⁴ times
+/// the money — and the 1 % participation ceiling over it never bound.
+#[test]
+fn a_reported_traded_value_is_read_off_its_price_grid() {
+    let p4 = |raw: i64| -> Price { Fixed::new(raw, 4).expect("scale 4 is in contract") };
+    let close = p4(1_250_000);
+    let session = |i: i64, turnover: Option<i64>| {
+        Bar::with_turnover(i, close, close, close, close, 10_000, turnover)
+            .expect("flat bar is valid")
+    };
+
+    let reported: Vec<Bar> = (0..20).map(|i| session(i, Some(20_000_000_000))).collect();
+    let estimate = average_daily_turnover(&reported, 20);
+    assert_eq!(estimate.value(), Some(2_000_000.0));
+    assert_eq!(estimate.basis(), AdvBasis::Official);
+    assert_eq!(estimate.official_days(), 20);
+
+    let mut mixed: Vec<Bar> = (0..20).map(|i| session(i, None)).collect();
+    mixed[0] = session(0, Some(20_000_000_000));
+    let estimate = average_daily_turnover(&mixed, 20);
+    assert_eq!(estimate.value(), Some(1_287_500.0));
+    assert_eq!(estimate.basis(), AdvBasis::Mixed);
+    assert_eq!(estimate.official_days(), 1);
+    assert_eq!(estimate.proxy_days(), 19);
+
+    // The participation ceiling over it, on the same grid: 1 % of $2,000,000
+    // = $20,000 at a $125.0000 entry is 160 shares — the cap binds (capital
+    // $100,000,000, ATR $5).
+    let mut req = SizingRequest::new(close, 5.0, p4(1_000_000_000_000), RoundMode::Nearest);
+    req.tier = MarketCapTier::Mega;
+    req.avg_daily_turnover = average_daily_turnover(&reported, 20).value();
+    let result = sized(&req);
+    assert_eq!(result.capped_by(), Some(SizingCap::Participation));
+    assert_eq!(result.qty(), 160);
+}
+
 #[test]
 fn a_short_sample_is_unavailable_and_never_the_mean_of_what_is_there() {
     // Python (C short/window0/zero-close): NaN + 'unavailable', with no day

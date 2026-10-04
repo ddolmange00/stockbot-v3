@@ -1083,6 +1083,11 @@ impl AdvEstimate {
 /// figure by the adjustment factor, while the reported traded value is the
 /// money that actually changed hands and is adjustment-independent.
 ///
+/// The estimate is in money units. A reported traded value sits on the bar's
+/// price grid (the lake's `turnover` column at `price_scale`): it is read off
+/// that grid as the proxy's close is — at scale 4 a raw 12,345,670,000 is
+/// 1,234,567 — never summed raw beside proxy sessions in money.
+///
 /// Fewer bars than `window` gives [`AdvBasis::Unavailable`], not the mean of
 /// what is there: the "average" of a three-day listing is not an average, and a
 /// participation ceiling computed from it would be a number with nothing behind
@@ -1109,7 +1114,7 @@ pub fn average_daily_turnover(bars: &[Bar], window: usize) -> AdvEstimate {
         }
         match bar.turnover() {
             Some(turnover) if turnover > 0 => {
-                total += turnover as f64;
+                total += turnover as f64 / scale_factor(bar.price_scale());
                 official_days += 1;
             }
             _ => {

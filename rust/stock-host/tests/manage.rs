@@ -4880,6 +4880,58 @@ fn the_participation_denominator_is_the_legacy_twenty_session_average() {
     );
 }
 
+/// The same denominator on another price grid, each session carrying its
+/// reported traded value on that grid (the lake's `turnover` at
+/// `price_scale`, as a US name's at scale 4): money units — closes
+/// 13.00 … 14.90 at scale 2 × 1,000 shares, reported as they traded, mean
+/// 13,950.00 — never the raw 1,395,000 a sum of grid values gives (the
+/// 2026-10-05 defect, which left the US 1 % ceiling 10⁴ times too wide).
+#[test]
+fn the_participation_denominator_reads_a_reported_value_off_its_price_grid() {
+    use stock_host::composition::forecast_inputs::indicator_adv;
+    let mut h = Harness::new(&CANONICAL);
+    h.bars = BarStore::from_capabilities(&capability::builtin())
+        .with_calendar(std::sync::Arc::new(history_calendar()))
+        .expect("calendar");
+    let d1 = CapabilityId("OHLCV.D1".to_owned());
+    let mut day = day0();
+    let mut days = Vec::new();
+    while days.len() < 30 {
+        day = day.pred_opt().expect("a day before");
+        if day.weekday().number_from_monday() <= 5 {
+            days.push(day);
+        }
+    }
+    days.reverse();
+    let cents = |raw: i64| Fixed::new(raw, 2).expect("cents");
+    for (i, day) in days.into_iter().enumerate() {
+        let close = 1_200 + 10 * i64::try_from(i).expect("index");
+        let at = kst(day, "15:30:00");
+        let values = BTreeMap::from([
+            ("open".into(), cents(close - 5)),
+            ("high".into(), cents(close + 5)),
+            ("low".into(), cents(close - 10)),
+            ("close".into(), cents(close)),
+            ("volume".into(), Fixed::new(1_000, 0).expect("volume")),
+            ("turnover".into(), cents(close * 1_000)),
+        ]);
+        let bar = fact(
+            "KRX",
+            "kr-d1",
+            INSTRUMENT,
+            (at, at + MINUTE),
+            values,
+            Quality::Healthy,
+        );
+        h.bars.admit(&d1, &bar, at + MINUTE).expect("daily bar");
+    }
+    let now = h.at(0, "09:30:00");
+    assert_eq!(
+        indicator_adv(&h.bars, INSTRUMENT, MarketId::Kr, 2, now),
+        Some(13_950.0)
+    );
+}
+
 // ── §7-1 US 관리: 계획 target 도달 전량청산 ──────────────────────────────────
 
 const US_INSTRUMENT: &str = "NASDAQ:AAPL";
