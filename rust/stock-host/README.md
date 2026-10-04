@@ -968,7 +968,7 @@ cold adds the 10-01 figures in brackets.
 | f | install (desk copy = same build), watchdog, desk dist, `release-bundle-<commit8>.json`, `deploy.toml`, `deploy init` | bundle digests = installed binaries, wheel = venv-desk `stockcore.pyd`; `rehearsal: Runner::boot passed`; `host_deployment.json` names the bundle; `stockctl.toml` pins `shadow_config.json` | deploy init 19 s |
 | g | sequential read of both databases | | s–1 min |
 | h | `schtasks /run /tn "STOCK Rust runner"`, poll `stockctl health --json` | `SERVING`, runtime + execd `host_safety_verified`, linked, no fault; `HOST_OPEN_STAGE host_migrate` for `STOCK_RUNTIME` and `STOCK_EXECD`; `SHADOW_RUNNER_BOOTED`; `user_version` = the release's generations | 68 s (runtime migrate 2.8 s + integrity 8 s; execd migrate 27.4 s + integrity 11.6 s + recover 5.3 s) [cold: integrity up to 91 s] |
-| i | `data-job.cmd desk_sections_seed`, one `desk_sections` run, task `\STOCK\STOCK Data desk_sections` (`conhost --headless cmd /c data-job.cmd desk_sections --runtime-state C:\stock\state --shadow-config C:\stock\deploy\shadow_config.json`, every 2 min, IgnoreNew, 10 min limit), `surface_refresh` deleted | exit 0; `Actions[0].Arguments` read back | seed 0.9 s; offline run 0.8 s (network run unmeasured) |
+| i | `data-job.cmd desk_sections_seed`, one `desk_sections` run, task `\STOCK\STOCK Data desk_sections` (`conhost --headless cmd /c data-job.cmd desk_sections --runtime-state C:\stock\state --shadow-config C:\stock\deploy\shadow_config.json`, every 2 min, IgnoreNew, 10 min limit), `surface_refresh` deleted | exit 0; `Actions[0].Arguments` read back | seed 0.9 s; offline run 0.8 s; networked run (keyless, isolated `--cwd`, `C:\stock\state` read-only) 59 s on 2026-10-04 — exit 0, 16 market-data axes attempted, none failed |
 | j | `desk-serve.cmd` headless | `127.0.0.1:9120/api/v1/health` 200, process = `bin\desk\stock-surface.exe` | 9–12 s |
 | k | enable the watchdog (now also restarts a Shadow `FAILED` "execution handshake was not re-established", 5 min old, twice in 6 h) and run it once | no restart logged | s |
 
@@ -1009,6 +1009,65 @@ an offline `desk_sections` run (`--cwd` copy, no env file), `stockctl stop`, the
 restore and the previous release booted on it. Not rehearsable before Monday:
 the elevated task-store scan, `schtasks` registration/deletion, the collector and
 the account reader, the cold file cache, the networked `desk_sections` run.
+
+### Logs and their rotation (audit 2026-10-04)
+
+`C:\stock\logs\stack.err.log` reached 67 MB over 2026-09-27..10-01 without
+rotation: `runner-start.cmd` redirects `stockctl`'s stderr into it, and every
+child inherits that stderr (mostly the collector's per-commit `INFO` lines).
+What writes where now:
+
+| log | writer | rotation | kept |
+|---|---|---|---|
+| `C:\stock\logs\stack.log` | `stockctl start` with `stockctl.toml` `[log]` (from `deploy.toml` `[supervisor] log_dir`/`log_max_bytes`/`log_keep`, `supervisor::log_capture`): `stockctl` points its stderr handle at a pipe before any child starts, the children inherit it, one thread drains it line by line | renamed to `stack.<YYYYMMDD-HHMMSS>[-N].log` (local time) at 64 MiB and at every local day change; a line is never split; the live file is only appended to and renamed, never truncated; a line the log cannot take goes to the launcher's stderr | newest 14 rotated |
+| `C:\stock\logs\stack.err.log` | `runner-start.cmd` (unchanged) | none — it now receives only the `==== start/exit` markers, a refusal before `[log]` is read, and `stockctl`'s final error (written to both) | the 67 MB file of 09-27..10-01 is left as it is (deleting it is the owner's call) |
+| `C:\stock\logs\watchdog.log` | `stack-watchdog.ps1` | renamed to `watchdog.<yyyyMMdd-HHmmss>.log` at 2 MB; the restart budgets read the current and the newest rotated file | newest 5 rotated |
+| `data/state/logs/<job>/[<prefix>-]<YYYY-MM-DD>.log` | the data jobs (`_common.run_job`, `_refdata.JobLog`) | one file per day (already) | 90 days by the date in the name (`_logkeep.py`); other names untouched |
+
+`deploy-20261005.ps1` step f adds `log_dir = 'C:/stock/logs'`, `log_max_bytes`
+and `log_keep` under `[supervisor]` of a `deploy.toml` that names no `log_dir`
+and checks the generated `stockctl.toml` has `[log]`. The first-boot file keeps
+the launcher's stderr. One consequence of the pipe: a child that outlives a
+crashed `stockctl` (an orphan the next start reaps) writes into a closed pipe,
+and Rust's `eprintln!` panics on that — the child is already orphaned then.
+The log volume itself (the collector's per-commit `INFO`) is unchanged.
+
+### Calendar horizon
+
+`deploy init` warns while `[calendar] end` is under 90 days ahead
+(`CALENDAR_HORIZON_DAYS`; it was 45). The furthest end the export reaches on
+2026-10-04 is 2027-01-03: XKRX opens 2027-01-04 at 10:00 and
+`export_calendar` refuses that session until its phase table is cited in
+`python/stockbot_io/normalize/kr_special_sessions.v1.json` (KRX announced the
+2024–2026 first sessions on 12-14 / 12-17 / 12-18 of the year before) or
+stated as a `provisional` `[U]` row by the owner's decision; the refusal
+names the last reachable end. exchange_calendars 4.13.2 itself answers
+through 2027-10-01 (XKRX) / 2027-10-04 (XNYS). With the 2027-01-04 table
+the export to 2027-09-30 runs (794 KR, 816 US sessions — probed 2026-10-04
+with a scratch table, not committed).
+
+### HIDDEN_GEM inputs in the analysis lake
+
+`ingest_acc_inputs` wrote one `acc_inputs.v1` JSON per run (KR ≈ 22 MB/day) and
+every runner boot re-read each file. The producer now also commits the snapshot
+to `data/lake/analysis/acc_inputs/market=<M>/snapshot=<as_of>.<produced_at_ns>`
+(`acc_inputs_rows.v1`, `stock_analysis::acc_inputs`, stockcore
+`acc_inputs_put`): the 2026-10-02 KR file, 22,363,286 bytes, is 2,064,920 bytes
+there (18,468 rows), put in 0.49 s and rebuilt in 0.33 s (release build). The
+document read back is the same `acc_inputs.v1` document, and the runner's
+parser takes it into the same inputs (`tests/acc_inputs_lake.rs`, both
+fixtures). Until the runner reads the lake the producer keeps writing the JSON
+too; the old files stay (deleting them is the owner's call; `--import-json
+FILE…` copies them into the lake without a provider call).
+
+The reader switch is in `composition/acc_inputs.rs` (`AccInputBook::refresh`):
+the directory listing becomes `stock_analysis::acc_inputs::snapshot_names(lake,
+market.code())` (the same `<as_of>.<ns>.acc_inputs.v1.json` names, oldest
+first) and the file read in `read()` becomes
+`stock_analysis::acc_inputs::snapshot_bytes(lake, market.code(), &name)`, with
+`dir` naming the analysis lake root (`paths.analysis_lake`) instead of
+`paths.acc_inputs`. A snapshot's id digest is then of the canonical bytes, not
+the file's. After that switch the scheduled `ACC inputs` tasks take `--no-json`.
 
 ## Clock health (OPS-17, IN-0014 P0-6)
 
