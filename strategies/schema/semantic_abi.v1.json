@@ -1055,7 +1055,7 @@
       "status": "IMPLEMENTED",
       "title": "러너 섹터 단면 runner_sector_rs.v1 (표시 사실, 결정 비참조)",
       "source": "ARCHITECTURE.md §8 · 데스크↔러너 감사 2026-10-04 §A",
-      "notes": "러너의 §3-3 등급이 읽는 섹터 단면을 등급 장부(GradeBook)가 기준 세션에 쥔 그대로 게시한다 — 기준 세션 = 시장 벤치마크의 최신 완료 일봉, computed_at = 장부가 단면을 계산한 시각(읽은 시각 아님), 유니버스·기준일 일봉·구성·제외 수, 순위 섹터마다 등급이 읽는 값(sector_reading_of 의 백분위 포함), 종목마다 러너가 본 섹터 또는 빠진 이유. 문서 = rust/stock-strategy runner_facts::RunnerSectorRsDoc·SectorMemberRow(reading = 그 세션 등급의 SectorReading), 저장 = runtime.sqlite 세대 17 runner_sector_rs·runner_sector_member(rust/stock-domain/migrations/runner_facts.sql, 게시 때 스냅숏 교체·UPDATE 거부·구성 행은 BUILT 단면 뒤), 생산 = stock-host 표시 발행기, 소비 = 데스크(아틀라스 rs_runner·종목 rs.runner, 기준 시각과 함께)."
+      "notes": "러너의 §3-3 등급이 읽는 섹터 단면을 등급 장부(GradeBook)가 기준 세션에 쥔 그대로 게시한다 — 기준 세션 = 시장 벤치마크의 최신 완료 일봉(basis BENCHMARK_SESSION; 벤치마크 봉이 없으면 장부가 마지막으로 쥔 단면 그대로, GRADE_LAST_HELD), computed_at = 장부가 단면을 계산한 시각(읽은 시각 아님), 유니버스·기준일 일봉·구성·제외 수, 순위 섹터마다 등급이 읽는 값(sector_reading_of 의 백분위 포함), 종목마다 러너가 본 섹터 또는 빠진 이유. 문서 = rust/stock-strategy runner_facts::RunnerSectorRsDoc·SectorMemberRow(reading = 그 세션 등급의 SectorReading), 저장 = runtime.sqlite 세대 17 runner_sector_rs·runner_sector_member(rust/stock-domain/migrations/runner_facts.sql, 게시 때 스냅숏 교체·UPDATE 거부·구성 행은 BUILT 단면 뒤), 생산 = stock-host 표시 발행기, 소비 = 데스크(아틀라스 rs_runner·종목 rs.runner, 기준 시각과 함께)."
     },
     {
       "id": "runner.structure_zone",

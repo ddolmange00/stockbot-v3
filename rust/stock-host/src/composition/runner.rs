@@ -3937,6 +3937,63 @@ impl Runner {
         Ok(pass)
     }
 
+    /// One pass of the runner's display facts (`runner_facts.rs`,
+    /// `runtime.sqlite` generation 17): per market the sector cross-section
+    /// the §3-3 grade reads ([`GradeBook::sector_snapshot`], a cache: asking
+    /// it changes no decision), and each attributed instrument's latest
+    /// `STRUCTURE.ZONES` fact in common truth. Nothing it returns is read back
+    /// by a decision.
+    pub fn runner_facts(&mut self, now_ns: i64) -> super::runner_facts::RunnerFactsPass {
+        use super::runner_facts::{RunnerFactsPass, section_publication, zone_doc};
+        let mut pass = RunnerFactsPass::default();
+        for market in [MarketId::Kr, MarketId::Us] {
+            if !self.markets.values().any(|of| *of == market) {
+                continue;
+            }
+            let markets = &self.markets;
+            let derivation = self.derivation.as_ref();
+            let universe = || -> Vec<&str> {
+                markets
+                    .iter()
+                    .filter(|(id, of)| {
+                        **of == market && !derivation.is_some_and(|d| d.is_benchmark(id))
+                    })
+                    .map(|(id, _)| id.as_str())
+                    .collect()
+            };
+            let benchmark = derivation.and_then(|d| d.benchmark_of(market));
+            if let Some(snapshot) = self
+                .grades
+                .sector_snapshot(&self.bars, market, &universe, benchmark, now_ns)
+            {
+                pass.sections
+                    .push(section_publication(market, &snapshot, now_ns));
+            }
+        }
+        let zones = CapabilityId(super::derive::ZONES.to_owned());
+        let benchmark = |id: &str| self.derivation.as_ref().is_some_and(|d| d.is_benchmark(id));
+        for (instrument, market) in &self.markets {
+            if benchmark(instrument) {
+                continue;
+            }
+            match self.composition.view(*market, instrument, 0, now_ns) {
+                Ok(view) => {
+                    if let Some(doc) = view
+                        .facts
+                        .get(&zones)
+                        .and_then(|fact| zone_doc(fact, now_ns))
+                    {
+                        pass.zones.push(doc);
+                    }
+                }
+                Err(error) => pass
+                    .refusals
+                    .push(format!("runner_facts.zones: {instrument}: {error}")),
+            }
+        }
+        pass
+    }
+
     /// One pass of the candidate tags (`candidate_tags.rs`, `runtime.sqlite`
     /// generation 15): the committed candidates of the last
     /// [`TAGS_WINDOW_NS`](super::candidate_tags::TAGS_WINDOW_NS) that have no

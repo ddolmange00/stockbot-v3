@@ -12,13 +12,16 @@
 //!   [`SectorMemberRow`] per instrument of the section: the sector the runner
 //!   matched it to, or why the section left it out.
 //! * [`RunnerZoneDoc`] — an instrument's latest `STRUCTURE.ZONES` fact as the
-//!   runner published it into common truth (`composition/derive.rs`): the
-//!   anchor (the close the zone was selected below), the nearest support zone
-//!   strictly below it when there is one, the fact's clocks and quality.
+//!   runner holds it in common truth: the anchor (the close the zone was
+//!   selected below) and the nearest support zone strictly below it — the
+//!   derived producer (`composition/derive.rs`) states both and the role; a
+//!   provider-fed route may carry the band alone, and the document says only
+//!   what the fact says — with the fact's clocks and quality.
 //!
-//! Every document says when it is of — a section its basis session and the
-//! instant it was computed, a zone its fact's clocks — so a reader can show
-//! the as-of beside the values and a stale snapshot never reads as current.
+//! Every document says when it is of — a section its basis session, how that
+//! session was named ([`SectionBasis`]) and the instant it was computed, a
+//! zone its fact's clocks — so a reader can show the as-of beside the values
+//! and a stale snapshot never reads as current.
 //!
 //! `runtime.sqlite` generation 17 (`stock-domain/migrations/runner_facts.sql`):
 //! display facts, a snapshot the runner's display pass replaces, read by no
@@ -51,6 +54,18 @@ pub enum SectionStatus {
     Built,
     /// Not built: an input it needs is not knowable (`SectorReading::NoMap`).
     NoMap,
+}
+
+/// How a section's basis session was named — so a reader can say which.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum SectionBasis {
+    /// The market benchmark's latest knowable completed daily bar: the section
+    /// a grade of that session reads at the publication.
+    BenchmarkSession,
+    /// No benchmark bar to name it: the latest section the grade book held —
+    /// what the grade last read, as it read it, its own session.
+    GradeLastHeld,
 }
 
 /// The cuts the section was ranked under ([`SectorRsParams`]) and the return
@@ -159,6 +174,8 @@ pub struct RunnerSectorRsDoc {
     pub market: String,
     /// Built or not.
     pub status: SectionStatus,
+    /// How its basis session was named.
+    pub basis: SectionBasis,
     /// Why there is no section (NO_MAP only).
     pub why: Option<String>,
     /// The basis session: the timestamp of its completed daily bar (the
@@ -376,7 +393,7 @@ pub fn member_rows(
 }
 
 /// A support zone below the anchor: its band and the role the level map
-/// gave it.
+/// gave it, when the fact states one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ZoneBand {
@@ -384,8 +401,8 @@ pub struct ZoneBand {
     pub lo: Fixed,
     /// The band's upper bound.
     pub hi: Fixed,
-    /// `zone_role` as the fact carries it.
-    pub role: String,
+    /// `zone_role` as the fact carries it (`None` when it carries none).
+    pub role: Option<String>,
 }
 
 /// One `runtime.sqlite` `runner_structure_zone.zone_json` document: an
@@ -415,8 +432,9 @@ pub struct RunnerZoneDoc {
     pub revision: u32,
     /// Its quality.
     pub quality: String,
-    /// The close the zone was selected below.
-    pub anchor: Fixed,
+    /// The close the zone was selected below (`None` when the fact states
+    /// none).
+    pub anchor: Option<Fixed>,
     /// The nearest support zone strictly below the anchor, when there is one.
     pub zone: Option<ZoneBand>,
     /// When the runner published it.
@@ -446,9 +464,12 @@ impl RunnerZoneDoc {
         {
             return Err("runner_structure_zone: occurred <= available <= ingested <= published");
         }
+        if self.anchor.is_none() && self.zone.is_none() {
+            return Err("runner_structure_zone: an anchor or a zone, at least");
+        }
         if let Some(zone) = &self.zone {
-            if zone.role.is_empty() {
-                return Err("runner_structure_zone: a zone has its role");
+            if zone.role.as_deref().is_some_and(str::is_empty) {
+                return Err("runner_structure_zone: a role, when stated, is not blank");
             }
             let scale = zone.lo.scale().max(zone.hi.scale());
             let (Ok(lo), Ok(hi)) = (zone.lo.normalize_to(scale), zone.hi.normalize_to(scale))

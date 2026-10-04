@@ -17,6 +17,7 @@ use super::{HostError, Result, Time, Wire};
 mod chain;
 mod research;
 mod runner;
+mod runner_facts;
 mod telemetry;
 mod tick;
 mod truth_checkpoint;

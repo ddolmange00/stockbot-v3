@@ -24,11 +24,13 @@ use stock_host::composition::derive_grade::{GradeBook, KR_MIN_MARKET_CAP_KRW};
 use stock_host::composition::derive_reference::{
     REFERENCE_ADMISSION_DELAY_NS, ReferenceBook, ReferenceFact, ReferenceSource,
 };
+use stock_host::composition::runner_facts::section_publication;
 use stock_provider::orchestrator::registry::ProviderId;
 use stock_strategy::candidate_grade::{
     FactorReading, RsReading, SectorReading, ZoneReading, grade_candidate,
 };
 use stock_strategy::registry::capability::{CapabilityId, builtin};
+use stock_strategy::runner_facts::SectionBasis;
 use stock_strategy::swing_ladder::StarterGrade;
 use stock_stream::facts::NormalizedFact;
 
@@ -610,4 +612,133 @@ fn an_empty_price_basis_reads_the_stored_lanes() {
             .screen(&bars, &id, MarketId::Kr, &universe, None, now);
         assert_eq!(plain, based, "{id}");
     }
+}
+
+// ── the section the runner publishes (GradeBook::sector_snapshot) ───────────
+
+/// A benchmark lane beside the members, on the same sessions (no member of
+/// the universe).
+const BENCHMARK: &str = "KRX:BENCH";
+
+fn store_with_benchmark() -> (BarStore, Vec<i64>) {
+    let (mut bars, closes) = store();
+    let d1 = CapabilityId("OHLCV.D1".into());
+    for (i, end) in closes.iter().enumerate() {
+        bars.admit(
+            &d1,
+            &fact(BENCHMARK, *end, 2_000 + i as i64, 9_000_000),
+            end + NS,
+        )
+        .expect("admitted");
+    }
+    (bars, closes)
+}
+
+/// With a benchmark, the published section is the one a grade of the
+/// benchmark's session reads at the instant (the lead's condition on the
+/// display facts, primary path): the same session, the grade's own
+/// computation instant, every member's sector reading the same from the
+/// published row as from its grade — and an unchanged book read again later
+/// keeps the computation instant.
+#[test]
+fn the_published_section_is_the_one_the_grade_reads_at_the_benchmark_session() {
+    let (bars, closes) = store_with_benchmark();
+    let ids: Vec<String> = (1..=MEMBERS).map(member).collect();
+    let universe = || ids.iter().map(String::as_str).collect::<Vec<_>>();
+    let now = closes[269] + 2 * NS + REFERENCE_ADMISSION_DELAY_NS;
+    let mut book =
+        GradeBook::default().with_references(references(kst_day(closes[269]), closes[269]));
+    let screen = book
+        .screen(&bars, LEADER, MarketId::Kr, &universe, Some(BENCHMARK), now)
+        .expect("a knowable daily bar");
+    let snapshot = book
+        .sector_snapshot(&bars, MarketId::Kr, &universe, Some(BENCHMARK), now + NS)
+        .expect("the benchmark names the session");
+    assert_eq!(snapshot.basis, SectionBasis::BenchmarkSession);
+    // A daily bar's timestamp labels its session (its UTC date, as the grade
+    // reads it): the benchmark's last session.
+    assert_eq!(
+        chrono::DateTime::from_timestamp_nanos(snapshot.as_of_ns).date_naive(),
+        kst_day(closes[269]),
+        "the benchmark's last session"
+    );
+    assert_eq!(
+        snapshot.as_of_ns, screen.as_of_bar_ns,
+        "the grade's session"
+    );
+    assert_eq!(
+        snapshot.computed_at_ns, now,
+        "the grade's computation, not the read"
+    );
+    assert_eq!((snapshot.universe, snapshot.with_bar), (MEMBERS, MEMBERS));
+    let publication = section_publication(MarketId::Kr, &snapshot, now + NS);
+    publication.doc.validate().expect("the section validates");
+    assert_eq!(publication.doc.basis, SectionBasis::BenchmarkSession);
+    for index in 1..=MEMBERS {
+        let id = member(index);
+        let theirs = book
+            .screen(&bars, &id, MarketId::Kr, &universe, Some(BENCHMARK), now)
+            .expect("screen")
+            .sector;
+        let SectorReading::Rated { sector, .. } = &theirs else {
+            panic!("{id}: {theirs:?}");
+        };
+        assert_eq!(
+            publication.doc.reading(sector).as_ref(),
+            Some(&theirs),
+            "{id}: the published row reads as its grade's"
+        );
+    }
+    let again = book
+        .sector_snapshot(
+            &bars,
+            MarketId::Kr,
+            &universe,
+            Some(BENCHMARK),
+            now + 60 * NS,
+        )
+        .expect("the same section");
+    assert_eq!(again.computed_at_ns, now, "held, not recomputed");
+}
+
+/// Without a benchmark the published section is the latest the book holds —
+/// what the grade last read, its own session and computation instant
+/// (`GRADE_LAST_HELD`); with nothing held, there is none.
+#[test]
+fn without_a_benchmark_the_published_section_is_the_one_the_grade_last_read() {
+    let (bars, closes) = store();
+    let ids: Vec<String> = (1..=MEMBERS).map(member).collect();
+    let universe = || ids.iter().map(String::as_str).collect::<Vec<_>>();
+    let now = closes[269] + 2 * NS + REFERENCE_ADMISSION_DELAY_NS;
+    let mut book =
+        GradeBook::default().with_references(references(kst_day(closes[269]), closes[269]));
+    assert!(
+        book.sector_snapshot(&bars, MarketId::Kr, &universe, None, now)
+            .is_none(),
+        "no benchmark and nothing held: no section"
+    );
+    let screen = book
+        .screen(&bars, LEADER, MarketId::Kr, &universe, None, now)
+        .expect("a knowable daily bar");
+    let later = now + 3_600 * NS;
+    let snapshot = book
+        .sector_snapshot(&bars, MarketId::Kr, &universe, None, later)
+        .expect("the held section");
+    assert_eq!(snapshot.basis, SectionBasis::GradeLastHeld);
+    assert_eq!(snapshot.as_of_ns, screen.as_of_bar_ns, "its own session");
+    assert_eq!(snapshot.computed_at_ns, now, "its own computation");
+    let publication = section_publication(MarketId::Kr, &snapshot, later);
+    publication.doc.validate().expect("the section validates");
+    let SectorReading::Rated { sector, .. } = &screen.sector else {
+        panic!("rated: {:?}", screen.sector);
+    };
+    assert_eq!(
+        publication.doc.reading(sector).as_ref(),
+        Some(&screen.sector)
+    );
+    assert!(
+        book.sector_snapshot(&bars, MarketId::Us, &universe, None, later)
+            .is_none(),
+        "a market the book holds nothing for"
+    );
 }

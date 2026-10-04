@@ -850,6 +850,19 @@ impl HostService {
         self.durable.candidate_tags_written(since_ns)
     }
 
+    /// Publishes the runner's display facts (`composition::runner_facts`,
+    /// generation 17): each given market's section with its members, and the
+    /// zone set when given — each a snapshot replacing the one before. No
+    /// decision reads the tables.
+    pub fn publish_runner_facts(
+        &mut self,
+        sections: &[&crate::composition::runner_facts::SectionPublication],
+        zones: Option<&[stock_strategy::runner_facts::RunnerZoneDoc]>,
+    ) -> Result<()> {
+        let result = self.durable.publish_runner_facts(sections, zones);
+        self.storage_result(result)
+    }
+
     /// Writes each candidate's tag row once; returns how many were written. No
     /// decision reads the table (`composition::candidate_tags`).
     pub fn record_candidate_tags(

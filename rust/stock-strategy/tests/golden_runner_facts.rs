@@ -10,7 +10,7 @@ use stock_domain::numeric::Fixed;
 use stock_strategy::candidate_grade::{SectorReading, sector_reading_of};
 use stock_strategy::runner_facts::{
     MemberReading, RUNNER_SECTOR_RS_SCHEMA, RUNNER_STRUCTURE_ZONE_SCHEMA, RunnerSectorRsDoc,
-    RunnerZoneDoc, SectionParams, SectionStatus, SectorMemberRow, SectorRow,
+    RunnerZoneDoc, SectionBasis, SectionParams, SectionStatus, SectorMemberRow, SectorRow,
     WHY_SECTOR_BELOW_FLOOR, ZONES_CAPABILITY, ZoneBand, member_rows,
 };
 
@@ -48,6 +48,7 @@ fn section(market: &str) -> (RunnerSectorRsDoc, SectorRsLookup) {
         schema: RUNNER_SECTOR_RS_SCHEMA.to_owned(),
         market: market.to_owned(),
         status: SectionStatus::Built,
+        basis: SectionBasis::BenchmarkSession,
         why: None,
         as_of_ns: T0,
         computed_at_ns: T0 + 3_600_000_000_000,
@@ -119,6 +120,7 @@ fn the_section_document_is_the_table_s_json_authority() {
         keys,
         [
             "as_of_ns",
+            "basis",
             "computed_at_ns",
             "left_out",
             "market",
@@ -134,6 +136,11 @@ fn the_section_document_is_the_table_s_json_authority() {
         ]
     );
     assert_eq!(json["status"], "BUILT");
+    assert_eq!(json["basis"], "BENCHMARK_SESSION");
+    assert_eq!(
+        serde_json::to_value(SectionBasis::GradeLastHeld).unwrap(),
+        "GRADE_LAST_HELD"
+    );
     assert!(json["why"].is_null());
     let row: Vec<&str> = json["sectors"][0]
         .as_object()
@@ -351,7 +358,7 @@ fn zone_doc(zone: Option<ZoneBand>) -> RunnerZoneDoc {
         ingested_at_ns: T0 + 2,
         revision: 0,
         quality: "HEALTHY".to_owned(),
-        anchor: price(71_500),
+        anchor: Some(price(71_500)),
         zone,
         published_at_ns: T0 + 3,
     }
@@ -362,7 +369,7 @@ fn a_zone_document_is_its_fact() {
     let band = ZoneBand {
         lo: price(69_000),
         hi: price(70_000),
-        role: "SUPPORT".to_owned(),
+        role: Some("SUPPORT".to_owned()),
     };
     let doc = zone_doc(Some(band.clone()));
     doc.validate().expect("a zone below the anchor");
@@ -428,11 +435,23 @@ fn a_zone_document_is_its_fact() {
         ..zone_doc(None)
     };
     assert!(other.validate().is_err());
-    let roleless = zone_doc(Some(ZoneBand {
-        role: String::new(),
-        ..band
+    let blank_role = zone_doc(Some(ZoneBand {
+        role: Some(String::new()),
+        ..band.clone()
     }));
-    assert!(roleless.validate().unwrap_err().contains("role"));
+    assert!(blank_role.validate().unwrap_err().contains("role"));
+    // A provider-fed fact may carry the band alone: published as it is.
+    let band_only = RunnerZoneDoc {
+        anchor: None,
+        ..zone_doc(Some(ZoneBand { role: None, ..band }))
+    };
+    band_only.validate().expect("the band alone is a fact");
+    assert!(serde_json::to_value(&band_only).unwrap()["anchor"].is_null());
+    let empty = RunnerZoneDoc {
+        anchor: None,
+        ..zone_doc(None)
+    };
+    assert!(empty.validate().unwrap_err().contains("at least"));
 }
 
 #[test]

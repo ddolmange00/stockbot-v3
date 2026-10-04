@@ -94,6 +94,12 @@
 //! other maps when the as-of session, the member count, any member lane's
 //! generation, the knowable reference rows or the price basis change, at most
 //! once per instant and market.
+//!
+//! [`GradeBook::sector_snapshot`] reads that section for the runner's display
+//! facts (`runtime.sqlite` generation 17, `runner_facts.rs`): the one a grade
+//! of the basis session reads — through the same key, memo and cache, and the
+//! instant the book computed it — never a second computation that could
+//! differ.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -113,6 +119,7 @@ use stock_data::screen::screeners::{
 };
 use stock_data::screen::trend_state::{TrendState, trend_state};
 use stock_data::screen::trend_template::trend_template;
+use stock_data::sector_rs::SectorRsSignal;
 use stock_data::sector_rs::{SectorMemberReturn, SectorRsLookup, SectorRsParams};
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::market::MarketId;
@@ -120,6 +127,7 @@ use stock_strategy::candidate_grade::{
     ENGINE_TAGS, EngineScreen, FactorReading, ReferenceReading, RsReading, ScreenFacts,
     SectorReading, ZoneReading, sector_reading_of,
 };
+use stock_strategy::runner_facts::{SectionBasis, WHY_SECTOR_BELOW_FLOOR};
 
 use super::bars::BarStore;
 use super::derive_basis::{BasisSeries, PriceBasisBook};
@@ -390,6 +398,9 @@ struct Sectors {
     members: usize,
     /// Why a member of the universe is not in it.
     left_out: BTreeMap<String, &'static str>,
+    /// The members it ranked from, as it read them (the display facts'
+    /// member rows, [`GradeBook::sector_snapshot`]).
+    rows: Vec<SectorMemberReturn>,
 }
 
 #[derive(Clone, Debug)]
@@ -404,6 +415,60 @@ struct Cross {
     rs_cut: BTreeSet<String>,
     factor_cut: BTreeSet<String>,
     sectors: Result<Sectors, &'static str>,
+    /// The instant the book computed this cross-section.
+    computed_at_ns: i64,
+    /// Instruments of the market's universe then.
+    universe: usize,
+}
+
+/// The sector cross-section the §3-3 grade reads for one market and basis
+/// session, as the grade book holds it ([`GradeBook::sector_snapshot`]).
+#[derive(Clone, Debug)]
+pub struct SectorSnapshot {
+    /// How the basis session was named: the benchmark's latest bar, or the
+    /// latest section the book held.
+    pub basis: SectionBasis,
+    /// The basis session: the timestamp of its completed `D1` bar — the
+    /// section's own session either way, never the instant it is read at.
+    pub as_of_ns: i64,
+    /// When the book computed the section — the computation, not the read.
+    pub computed_at_ns: i64,
+    /// Instruments of the market's universe then (benchmarks left out).
+    pub universe: usize,
+    /// Of them, those whose latest knowable `D1` bar was the basis session.
+    pub with_bar: usize,
+    /// The section, or why it could not be built.
+    pub sectors: Result<SectorSnapshotRows, &'static str>,
+}
+
+/// A built section: its ranked rows, the members it ranked from and the
+/// instruments it left out with why.
+#[derive(Clone, Debug)]
+pub struct SectorSnapshotRows {
+    /// Every ranked sector, rank ascending.
+    pub signals: Vec<SectorRsSignal>,
+    /// The members, as the section read them.
+    pub members: Vec<SectorMemberReturn>,
+    /// The instruments with the session's bar it left out.
+    pub left_out: BTreeMap<String, &'static str>,
+}
+
+fn snapshot_of(cross: &Cross, basis: SectionBasis) -> SectorSnapshot {
+    SectorSnapshot {
+        basis,
+        as_of_ns: cross.key.as_of,
+        computed_at_ns: cross.computed_at_ns,
+        universe: cross.universe,
+        with_bar: cross.key.members,
+        sectors: match &cross.sectors {
+            Ok(sectors) => Ok(SectorSnapshotRows {
+                signals: sectors.lookup.sector_signals().to_vec(),
+                members: sectors.rows.clone(),
+                left_out: sectors.left_out.clone(),
+            }),
+            Err(why) => Err(*why),
+        },
+    }
 }
 
 const WHY_CUT: &str = "가격 단절(분할 추정 — DAT-13 수정계수 없음)로 횡단면 창 이력이 잘림";
@@ -639,7 +704,7 @@ impl GradeBook {
                                 .left_out
                                 .get(instrument)
                                 .copied()
-                                .unwrap_or("섹터 구성종목 수가 하한(3) 미만이라 순위 없음"),
+                                .unwrap_or(WHY_SECTOR_BELOW_FLOOR),
                         },
                     },
                 };
@@ -768,6 +833,7 @@ impl GradeBook {
         let fresh = self.cross.get(&slot).is_some_and(|held| held.key == key);
         if !fresh {
             let members = Self::members(bars, key.as_of, universe, now_ns);
+            let universe_size = universe().len();
             // Only each member's recent bars: the liquidity panel and the
             // sector window read no more, and a whole lane is copied for the
             // pool alone.
@@ -858,11 +924,48 @@ impl GradeBook {
                     rs_cut,
                     factor_cut,
                     sectors,
+                    computed_at_ns: now_ns,
+                    universe: universe_size,
                 },
             );
             prune(&mut self.cross, market.code());
         }
         &self.cross[&slot]
+    }
+
+    /// The sector cross-section the §3-3 grade reads for `market` at
+    /// `now_ns`, at the basis session of the market's benchmark (its latest
+    /// knowable completed `D1` bar) — through the same key, memo and cache a
+    /// screen goes through ([`GradeBook::screen`]): what it returns is the
+    /// section a grade of that session reads at `now_ns`, the cached one while
+    /// its key holds, never a second computation that could differ. Without a
+    /// benchmark bar to name the session, the latest section the book already
+    /// holds — what the grade last read, as it read it. `None` without a
+    /// screener layer, or with neither.
+    pub fn sector_snapshot<'u>(
+        &mut self,
+        bars: &BarStore,
+        market: MarketId,
+        universe: &dyn Fn() -> Vec<&'u str>,
+        benchmark: Option<&str>,
+        now_ns: i64,
+    ) -> Option<SectorSnapshot> {
+        if !has_screener_layer(market) {
+            return None;
+        }
+        let basis = benchmark.and_then(|b| knowable(bars, b, now_ns).last().map(|bar| bar.ts_ns()));
+        if let Some(as_of) = basis {
+            let key = self.cross_key(bars, market, as_of, universe, benchmark, now_ns);
+            return Some(snapshot_of(
+                self.section(bars, market, key, universe, benchmark, now_ns),
+                SectionBasis::BenchmarkSession,
+            ));
+        }
+        self.cross
+            .iter()
+            .filter(|((of, _), _)| *of == market.code())
+            .max_by_key(|((_, as_of), _)| *as_of)
+            .map(|(_, cross)| snapshot_of(cross, SectionBasis::GradeLastHeld))
     }
 }
 
@@ -989,6 +1092,7 @@ fn sector_section(
         lookup: SectorRsLookup::new(&rows, SectorRsParams::default()),
         members,
         left_out,
+        rows,
     })
 }
 

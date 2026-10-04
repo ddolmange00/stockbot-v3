@@ -1084,6 +1084,16 @@ pub struct DisplayPublisher {
     /// never run.
     tags: bool,
     tagged_at: Option<i64>,
+    /// The runner's display facts (`runner_facts.rs`) are published; off, the
+    /// pass is never run.
+    facts: bool,
+    facts_at: Option<i64>,
+    /// Each market's section as last published (its session, computation
+    /// instant and status): a section is written again only when it changes.
+    sections_shown: BTreeMap<String, (i64, i64, stock_strategy::runner_facts::SectionStatus)>,
+    /// The zone facts last published, by identity: the set is written again
+    /// only when it changes.
+    zones_shown: Option<Vec<(String, i64, u32, i64)>>,
     faults: BTreeMap<&'static str, String>,
 }
 
@@ -1101,6 +1111,10 @@ impl DisplayPublisher {
             armed_at: None,
             tags: true,
             tagged_at: None,
+            facts: true,
+            facts_at: None,
+            sections_shown: BTreeMap::new(),
+            zones_shown: None,
             faults: BTreeMap::new(),
         }
     }
@@ -1125,6 +1139,16 @@ impl DisplayPublisher {
         self
     }
 
+    /// The same publisher with the runner's display facts on or off. They are
+    /// on by default; off, nothing else the publisher writes changes, and no
+    /// decision changes either way (`tests/runner.rs`
+    /// `the_runner_facts_change_no_decision`).
+    #[must_use]
+    pub fn with_runner_facts(mut self, on: bool) -> DisplayPublisher {
+        self.facts = on;
+        self
+    }
+
     /// The heartbeat sequence last written (0 = none).
     pub const fn sequence(&self) -> u64 {
         self.sequence
@@ -1133,9 +1157,12 @@ impl DisplayPublisher {
     /// One step at `now`: the heartbeat once a second and on every phase
     /// change, the valuation every [`PUBLISH_INTERVAL_NS`], the labels every
     /// [`LABEL_INTERVAL_NS`], the counterfactual arms every
-    /// [`ARMS_INTERVAL_NS`](super::counterfactual::ARMS_INTERVAL_NS) and the
+    /// [`ARMS_INTERVAL_NS`](super::counterfactual::ARMS_INTERVAL_NS), the
     /// candidate tags every
-    /// [`TAGS_INTERVAL_NS`](super::candidate_tags::TAGS_INTERVAL_NS) when on.
+    /// [`TAGS_INTERVAL_NS`](super::candidate_tags::TAGS_INTERVAL_NS) and the
+    /// runner's display facts every
+    /// [`RUNNER_FACTS_INTERVAL_NS`](super::runner_facts::RUNNER_FACTS_INTERVAL_NS)
+    /// — what changed of them — when on.
     /// Returns the log lines this step produced.
     pub fn step(
         &mut self,
@@ -1233,6 +1260,57 @@ impl DisplayPublisher {
                     }))
                 });
             self.settle("tags", outcome, &mut log);
+        }
+        if self.facts && due(self.facts_at, super::runner_facts::RUNNER_FACTS_INTERVAL_NS) {
+            self.facts_at = Some(now.monotonic_ns);
+            let pass = runner.runner_facts(now.unix_ns);
+            let sections: Vec<&super::runner_facts::SectionPublication> = pass
+                .sections
+                .iter()
+                .filter(|section| {
+                    self.sections_shown.get(&section.doc.market) != Some(&section.identity())
+                })
+                .collect();
+            let zone_ids: Vec<(String, i64, u32, i64)> = pass
+                .zones
+                .iter()
+                .map(super::runner_facts::zone_identity)
+                .collect();
+            let zones_changed = self.zones_shown.as_ref() != Some(&zone_ids);
+            if !sections.is_empty() || zones_changed {
+                let outcome = host
+                    .publish_runner_facts(&sections, zones_changed.then_some(pass.zones.as_slice()))
+                    .map(|()| {
+                        Some(
+                            json!({
+                                "event": "RUNNER_FACTS_PUBLISHED",
+                                "sections": sections
+                                    .iter()
+                                    .map(|section| json!({
+                                        "market": section.doc.market,
+                                        "status": section.doc.status,
+                                        "as_of_ns": section.doc.as_of_ns,
+                                        "computed_at_ns": section.doc.computed_at_ns,
+                                        "members": section.members.len(),
+                                    }))
+                                    .collect::<Vec<_>>(),
+                                "zones": zones_changed.then_some(pass.zones.len()),
+                                "refusals": pass.refusals.len(),
+                                "first_refusal": pass.refusals.first(),
+                            })
+                            .to_string(),
+                        )
+                    });
+                if self.settle("facts", outcome, &mut log) {
+                    for section in &sections {
+                        self.sections_shown
+                            .insert(section.doc.market.clone(), section.identity());
+                    }
+                    if zones_changed {
+                        self.zones_shown = Some(zone_ids);
+                    }
+                }
+            }
         }
         log
     }

@@ -1170,6 +1170,50 @@ fn the_starter_fires(m: Mkt) {
     // The engine layer ran on the leader's history: the 52-week breakout and
     // the cup are its base structure, the overhead is clear, both confluence
     // zones are decided.
+    // The runner's display facts (generation 17): the section it publishes for
+    // the market is the one this grade read — the same session, and the
+    // leader's sector read from the published row exactly as the grade reads
+    // it (the lead's condition on the publication: never a recomputation that
+    // could differ).
+    let pass = rig
+        .runner
+        .as_mut()
+        .expect("runner")
+        .runner_facts(open + HOUR + 33 * NS);
+    let section = pass
+        .sections
+        .iter()
+        .find(|s| s.doc.market == m.market.code())
+        .unwrap_or_else(|| panic!("the market's section: {:?}", pass.sections));
+    section.doc.validate().expect("the section validates");
+    // No benchmark in this world: the section the book held, its own session.
+    assert_eq!(
+        section.doc.basis,
+        stock_strategy::runner_facts::SectionBasis::GradeLastHeld
+    );
+    assert_eq!(
+        Some(section.doc.as_of_ns),
+        screen["as_of_bar_ns"].as_i64(),
+        "the session the grade read"
+    );
+    assert_eq!(
+        serde_json::to_value(
+            section
+                .doc
+                .reading(sector_of(0))
+                .expect("the leader's sector ranked")
+        )
+        .expect("a reading"),
+        screen["sector"],
+        "the published row reads as the grade's"
+    );
+    let leader = m.leader();
+    let row = section
+        .members
+        .iter()
+        .find(|row| row.instrument_id == leader)
+        .expect("the leader's member row");
+    assert_eq!(row.sector.as_deref(), Some(sector_of(0)));
     let engines = &screen["engines"];
     let present: Vec<&str> = engines["present"]
         .as_array()

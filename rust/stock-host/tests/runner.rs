@@ -1539,13 +1539,16 @@ fn one_session_runs_from_discovery_to_the_sealed_run() {
 /// `counterfactual_arm`) and the writer lease, as sorted text: the decision
 /// side's whole durable state.
 fn decision_state(rig: &Rig, file: &str) -> Vec<String> {
-    const DISPLAY: [&str; 6] = [
+    const DISPLAY: [&str; 9] = [
         "runtime_mark",
         "runtime_valuation",
         "runtime_heartbeat",
         "no_trade_outcome",
         "counterfactual_arm",
         "candidate_tag",
+        "runner_sector_rs",
+        "runner_sector_member",
+        "runner_structure_zone",
     ];
     let db = rig.db(file);
     let tables: Vec<String> = {
@@ -1968,6 +1971,82 @@ fn the_candidate_tags_change_no_decision() {
     }
     assert_eq!(with_tags.0, without_tags.0, "runtime.sqlite differs");
     assert_eq!(with_tags.1, without_tags.1, "execution.sqlite differs");
+}
+
+/// The runner's display facts (`composition/runner_facts.rs`, generation 17)
+/// are observation only: the same session with the pass on and off leaves the
+/// decision tables of both state files identical, while on, the market's
+/// sector cross-section and the instruments' zones are published — each
+/// document as its owner validates it — and off nothing is.
+#[test]
+fn the_runner_facts_change_no_decision() {
+    let lake = lake_with_later_sessions();
+    let run = |facts: bool| {
+        let mut rig = Rig::new(&lake.0);
+        rig.display = Some(DisplayPublisher::new(4_242).with_runner_facts(facts));
+        let reports = session(&mut rig, Restarts::None);
+        for (name, report) in &reports {
+            assert!(report.refused.is_none(), "{name} was refused");
+        }
+        let sections = rig.strings("SELECT map_json FROM runner_sector_rs ORDER BY market");
+        let members = rig.count("SELECT count(*) FROM runner_sector_member");
+        let zones =
+            rig.strings("SELECT zone_json FROM runner_structure_zone ORDER BY instrument_id");
+        let state = (
+            decision_state(&rig, "runtime.sqlite"),
+            decision_state(&rig, "execution.sqlite"),
+        );
+        (state, sections, members, zones)
+    };
+    let (with_facts, sections, members, zones) = run(true);
+    let (without_facts, sections_off, members_off, zones_off) = run(false);
+    assert!(
+        sections_off.is_empty() && members_off == 0 && zones_off.is_empty(),
+        "off writes nothing"
+    );
+    assert!(
+        !sections.is_empty(),
+        "on, the market's section is published"
+    );
+    let mut built_members = 0_i64;
+    for text in &sections {
+        let doc: stock_strategy::runner_facts::RunnerSectorRsDoc =
+            serde_json::from_str(text).expect("a runner_sector_rs.v1 document");
+        doc.validate().expect("the section validates");
+        assert!(doc.computed_at_ns <= doc.published_at_ns, "{doc:?}");
+        match doc.status {
+            stock_strategy::runner_facts::SectionStatus::NoMap => {
+                assert!(doc.why.is_some(), "a NO_MAP section says why: {doc:?}");
+            }
+            stock_strategy::runner_facts::SectionStatus::Built => {
+                built_members += i64::try_from(doc.members + doc.left_out).expect("small");
+            }
+        }
+    }
+    assert_eq!(
+        members, built_members,
+        "member rows are the BUILT sections' members and left out"
+    );
+    // This world's zones come in on a provider-fed route with the band alone
+    // (`tape_facts`): published as they are, no anchor or role invented.
+    assert!(!zones.is_empty(), "on, the zones are published");
+    for text in &zones {
+        let doc: stock_strategy::runner_facts::RunnerZoneDoc =
+            serde_json::from_str(text).expect("a runner_structure_zone.v1 document");
+        doc.validate().expect("the zone validates");
+        assert_eq!(doc.capability, "STRUCTURE.ZONES");
+        let band = doc.zone.as_ref().expect("the band");
+        assert_eq!(
+            (band.lo, band.hi),
+            (
+                Fixed::new(ZONE_LO, 0).expect("price"),
+                Fixed::new(ZONE_HI, 0).expect("price")
+            )
+        );
+        assert!(doc.anchor.is_none() && band.role.is_none(), "{doc:?}");
+    }
+    assert_eq!(with_facts.0, without_facts.0, "runtime.sqlite differs");
+    assert_eq!(with_facts.1, without_facts.1, "execution.sqlite differs");
 }
 
 // ── A11 공시 하드블록 ─────────────────────────────────────────────────────────
