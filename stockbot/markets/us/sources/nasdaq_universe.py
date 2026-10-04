@@ -47,7 +47,7 @@ from stockbot.shared.utils.atomic_json import read_json_or_none, write_json
 logger = logging.getLogger(__name__)
 
 US_UNIVERSE_MASTER_SCHEMA = "us_universe_master.v1"
-US_UNIVERSE_FILTER_REVISION = "common_stock_name_markers.v3"
+US_UNIVERSE_FILTER_REVISION = "common_stock_name_markers.v4"
 
 NASDAQ_LISTED_URL = "https://www.nasdaqtrader.com/dynamic/symdir/nasdaqlisted.txt"
 OTHER_LISTED_URL = "https://www.nasdaqtrader.com/dynamic/symdir/otherlisted.txt"
@@ -62,6 +62,72 @@ _OTHER_EXCHANGE = {"A": "AMEX", "N": "NYSE", "P": "ARCA", "Z": "BATS", "V": "IEX
 _SPECIAL_DOT_SUFFIXES = frozenset({"U", "W", "R", "WS", "WI", "WD", "RT", "UN"})
 _NON_COMMON_DESCRIPTOR_RE = re.compile(
     r"\b(?:warrants?|rights?)\b|\bnotes due\b|closed end fund|^units?\.?$",
+    re.IGNORECASE,
+)
+
+# v4 — listings the exchange names as an instrument other than a company's common equity,
+# read off the whole Security Name (otherlisted names carry no `` - `` descriptor). Checked in
+# this order; the first kind that matches is the drop reason (``dropped_<kind>``).
+# preferred: a preferred stock/unit, or a depositary share for a fractional (1/Nth) interest in
+#   one — an ADR ("American Depositary Shares, each representing two common shares") has no
+#   fraction and stays. A company whose name merely starts with Preferred (Preferred Bank -
+#   Common Stock) is not matched: the word must name the security.
+# debt: exchange-traded notes/debentures/bonds ("baby bonds") — a rate or a maturity with the
+#   debt word; Tennessee Valley Authority lists only power bonds (it has no common stock).
+# structured: trust-preferred and repackaged trust certificates (Capital Trust, CorTS, STRATS,
+#   PPLUS, ZONES, corporate-backed trust certificates).
+# fund: registered funds — any listing that names itself a Fund (closed-end funds, BDCs called
+#   Fund, commodity trusts the ETF flag missed), and the closed-end Trust/Portfolio whose name is
+#   an investment strategy (municipal, income, dividend, credit, ...) and not an operating trust
+#   (REIT, royalty, bank, ...). Name-based: a closed-end fund named like an operating company
+#   (Central Securities Corporation) is not caught.
+_NON_COMMON_LISTING_KINDS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "preferred",
+        re.compile(
+            r"\bpreferred (?:stock|shares?|securities|units?|class)\b|\bpreference shares?\b"
+            r"|\bterm preferred\b"
+            r"|depositary shares?\b[^-]{0,60}?\b1/[\d,]+(?:th|st|nd|rd)?\s+interest\b"
+            r"|\s-\s+depositary shares?\s*$",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "debt",
+        re.compile(
+            r"\b(?:notes?|debentures?|bonds?)\b.*\bdue\b"
+            r"|\d+(?:\.\d+)?\s*%.*\b(?:notes?|debentures?|bonds?)\b"
+            r"|\b(?:senior|subordinated) (?:notes?|debentures?)\b|\btennessee valley authority\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "structured",
+        re.compile(
+            r"\bcapital trust\b|\btrust (?:preferred )?securities\b|\bcorts\b|\bstrats\b"
+            r"|\bpplus\b|\btrust certificates?\b|\btr certs\b|\bzones\b|\bcorp(?:orate)? backed\b",
+            re.IGNORECASE,
+        ),
+    ),
+)
+_FUND_NAME_RE = re.compile(r"\bfunds?\b", re.IGNORECASE)
+# An ADR of a foreign company's preferred class (Itau, Petrobras PN, Bancolombia) is that
+# company's listed equity here, not a US preferred issue: the preferred rule skips ADRs.
+_ADR_RE = re.compile(r"american depositary|\bADRs?\b|\bADSs?\b", re.IGNORECASE)
+_CEF_VEHICLE_RE = re.compile(r"\b(?:trust|portfolio)\b", re.IGNORECASE)
+_CEF_STRATEGY_RE = re.compile(
+    r"\b(?:municipals?|income|dividend|credit|floating rate|bond|equity|opportunit\w*|utility"
+    r"|infrastructure|natural resources|resources|gold|science and technology|health sciences"
+    r"|small[- ]cap|micro[- ]cap|multi[- ]media|tax[- ]free|tax[- ]advantaged|target term"
+    r"|term trust|allocation|investment grade|limited duration|enhanced|multi[- ]sector|high yield"
+    r"|global|international)\b",
+    re.IGNORECASE,
+)
+_OPERATING_TRUST_RE = re.compile(
+    r"\b(?:realty|property|properties|reit|mortgage|bancorp|bancshares|bank|banc|royalty"
+    r"|hospitality|real estate|residential|healthcare trust|lodging|industrial|office|storage"
+    r"|apartment|homes|land|timber|net lease|financial|acquisition|holdings|technologies"
+    r"|therapeutics|energy trust|oil|gas|minerals|digital)\b",
     re.IGNORECASE,
 )
 
@@ -156,6 +222,26 @@ def _is_non_common_security_name(name: str) -> bool:
     return bool(separator and _NON_COMMON_DESCRIPTOR_RE.search(descriptor))
 
 
+def _non_common_listing_kind(name: str) -> str | None:
+    """The v4 kind of a non-common listing by its whole Security Name, or None for a common
+    equity candidate (see ``_NON_COMMON_LISTING_KINDS``)."""
+    text = str(name or "")
+    if _FUND_NAME_RE.search(text):
+        return "fund"
+    for kind, pattern in _NON_COMMON_LISTING_KINDS:
+        if kind == "preferred" and _ADR_RE.search(text):
+            continue
+        if pattern.search(text):
+            return kind
+    if (
+        _CEF_VEHICLE_RE.search(text)
+        and _CEF_STRATEGY_RE.search(text)
+        and not _OPERATING_TRUST_RE.search(text)
+    ):
+        return "fund"
+    return None
+
+
 def _parse_file(
     text: str,
     *,
@@ -186,6 +272,10 @@ def _parse_file(
             continue
         if _is_non_common_security_name(cols[name_idx].strip()):
             counts["dropped_special"] = counts.get("dropped_special", 0) + 1
+            continue
+        kind = _non_common_listing_kind(cols[name_idx].strip())
+        if kind is not None:
+            counts[f"dropped_{kind}"] = counts.get(f"dropped_{kind}", 0) + 1
             continue
         raw_symbol = cols[symbol_idx].strip()
         yf_symbol = _classify_symbol(raw_symbol)
