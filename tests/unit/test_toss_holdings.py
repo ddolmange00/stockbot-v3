@@ -212,20 +212,20 @@ def test_backfill_minute_bars_takes_the_store_as_holdings_and_logs_not_ready(tmp
     minute = _load(
         "backfill_minute_tests_for_toss", _REPO / "tests" / "unit" / "test_backfill_minute_bars.py"
     )
-    KR_DAYS, kr_handler, run = minute.KR_DAYS, minute.kr_handler, minute.run
+    KR_DAYS, KR_CALENDAR, kr_handler, run = minute.KR_DAYS, minute.KR_CALENDAR, minute.kr_handler, minute.run
 
     store = _store(tmp_path / "account" / "toss_account.sqlite",
                    positions=[("KR", "005930"), ("US", "MSFT")])  # fmt: skip
     now = int(datetime(2026, 9, 23, 12, 0, tzinfo=UTC).timestamp()) * 10**9
     seen: list[httpx.Request] = []
-    assert run(tmp_path, "KR", kr_handler(seen), now, KR_DAYS, 7, ["--holdings", str(store)]) == 0
+    assert run(tmp_path, "KR", kr_handler(seen), now, KR_DAYS, KR_CALENDAR, ["--holdings", str(store)]) == 0
     assert {r.url.params["FID_INPUT_ISCD"] for r in seen} == {"005930"}
     [log] = (tmp_path / "state" / "logs" / "backfill_minute").glob("KR-*.log")
     text = log.read_text(encoding="utf-8")
     assert "toss_account READY: KR=1 US=1" in text and '"holdings:toss_account.sqlite": 1' in text
 
     missing = tmp_path / "nowhere" / "toss_account.sqlite"
-    assert run(tmp_path, "KR", kr_handler(seen), now, KR_DAYS, 7,
+    assert run(tmp_path, "KR", kr_handler(seen), now, KR_DAYS, KR_CALENDAR,
                ["--holdings", str(missing), "--symbols", "005930"]) == 0  # fmt: skip
     text = log.read_text(encoding="utf-8")
     assert "toss_account NOT_READY: store file not found" in text
