@@ -194,6 +194,19 @@ def bars_partition(market: str, timeframe: str, date_iso: str) -> str:
     return domain_path[len(_DOMAIN_PREFIX) :]
 
 
+
+#: 연장 시간(장전·장후) 분봉 dataset — `stock_domain::lake::BARS_EXT_DATASET`.
+EXT_DATASET = "bars_ext"
+_EXT_DOMAIN_PREFIX = f"lake/canonical/{EXT_DATASET}/"
+
+
+def bars_ext_partition(market: str, timeframe: str, date_iso: str) -> str:
+    """`bars_ext` dataset 아래 상대 파티션(`market=KR/tf=M1/date=2026-10-02`) — `stockcore.bars_ext_partition`."""
+    domain_path = stockcore.bars_ext_partition(market, timeframe, date_iso)
+    if not domain_path.startswith(_EXT_DOMAIN_PREFIX):
+        raise RuntimeError(f"bars_ext 파티션 경로가 {_EXT_DOMAIN_PREFIX} 로 시작하지 않는다: {domain_path}")
+    return domain_path[len(_EXT_DOMAIN_PREFIX) :]
+
 @dataclass
 class _ProviderContext:
     """provider 를 만드는 데 필요한 것 — 자격은 provider 마다 다르다."""
@@ -343,8 +356,12 @@ def snapshot_for_commit(
     coverage: str | None = None,
     statuses: Mapping[str, str] | None = None,
     extra_markers: Sequence[str] = (),
+    extended: bool = False,
 ) -> LakeSnapshot:
     """커밋할 스냅샷을 만든다 — 기간 파티션이라 기존 세대를 읽어 합쳐야 한다.
+
+    `extended=True` = 정규장 `bars` 가 아니라 연장 시간 분봉의 `bars_ext` 파티션(`bars_ext_partition`)을
+    읽어 합친다 — 규칙은 같다.
 
     계산은 Rust 다(`stock_data::bars_ingest::snapshot`, `stockcore.bars_snapshot` — 커밋된 세대도 Rust 가
     직접 읽어 파티션 행이 파이썬 dict 로 오가지 않는다). 여기서는 달력(그날 개장 = 일봉 `ts_ns`)만 정한다.
@@ -394,6 +411,7 @@ def snapshot_for_commit(
         coverage=coverage,
         statuses=list((statuses or {}).items()),
         extra_markers=list(extra_markers),
+        extended=extended,
     )
     return LakeSnapshot(
         rows=out["rows"],

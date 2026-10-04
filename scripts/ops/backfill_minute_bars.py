@@ -4,7 +4,8 @@
     <python> scripts/ops/backfill_minute_bars.py --market KR|US --lake-root data/lake/canonical \\
         --state-dir data/state --env-file env/trade.env [--sessions 20] [--to YYYY-MM-DD] \\
         [--symbols A,B] [--top-turnover N] [--watchlist FILE] [--holdings FILE] [--candidates-dir DIR] \\
-        [--roster FILE] [--chunk-symbols 50] [--pause-seconds 0.05] [--dry-run] [gc 인자]
+        [--roster FILE] [--chunk-symbols 50] [--pause-seconds 0.05] [--revise] [--no-extended] [--dry-run] \
+        [gc 인자]
 
 왜: lake 에는 분봉이 없다. 장중 수집기(`stock-stream`)는 HOT 구독 종목(웹소켓 용량 안의 몇 종목)의 **1초봉**
 (`bars/market=<M>/tf=S1/date=<D>/bucket=<NN>`)만 쓰고, 러너가 그 1초봉에서 만드는 `M1`·`M5`… 는 메모리 안의
@@ -17,7 +18,17 @@ lake 자리(`stock_domain::lake::bars_period` — 분 단위 timeframe 은 **날
 ``<lake-root>/bars/market=<M>/tf=M1/date=<YYYY-MM-DD>/``(버킷 없음, 그 시장 현지 거래일). 행 = `bars.v1` 14 열,
 `ts_ns` = 봉 **시작**(KR KST · US ET 벽시계), 가격은 행마다의 `price_scale`(KR 0 · US 대개 4),
 `turnover` = 그 분 거래대금(KR = 그날 누적 차분 · US = ``eamt``) — 평균가가 봉의 저가~고가 밖이면 없음 +
-`DEGRADED`. 날마다 ``coverage:M1:<날>:<원천>:LISTED:<n>:<sha16>``(그날 끝까지 받은 종목) 표지.
+`DEGRADED`(US 도 같은 규칙 하나 — 2026-10-05 전에는 US 분봉을 전부 `DEGRADED` 로 썼다). 날마다
+``coverage:M1:<날>:<원천>:LISTED:<n>:<sha16>``(그날 끝까지 받은 종목) 표지. 정규장 = 개장~마감 분 **포함**
+(KR 15:30 종가 단일가, US 16:00:00 종가 크로스 · 조기 마감 13:00:00 — 마감은 달력이 거래일마다 준다).
+
+장전·장후 분봉(KR KRX 애프터마켓 15:30 뒤~20:00, US 04:00~09:30 · 마감 뒤~20:00 ET)은 **다른 dataset**
+``<lake-root>/bars_ext/market=<M>/tf=M1/date=<D>/``(`stock_domain::lake::bars_ext_partition`)에 같은 열·같은
+PIT·revision 규칙으로 쓴다 — `bars` 분봉은 모든 reader 가 정규장으로 읽는다. 장전과 장후를 **둘 다** 끝까지
+받은 종목·날만 쓰고(장후는 그날 20:00 뒤에 받아야 끝이다), 받았는데 체결이 없던 종목은
+``bar-status:M1:<날>:NO_TRADE:<종목>``(알려진 0)이다. 그날 연장 시간 행이 한 종목도 없으면 lake 가 빈 커밋을
+받지 않으므로 상태도 남지 않는다(모름). 장 구분 규칙은 `stockcore.minute_session` 하나다. KR 은 J(KRX)만 —
+NXT 는 다른 시장이라 받지 않는다. ``--no-extended`` = 정규장만.
 
 종목 고르기(합집합, 순서 = 적힌 순): ``--symbols`` · ``--holdings``(``toss_account.sqlite`` = Toss 계좌 정본의
 보유·주문 종목, 읽기 전용, 못 읽으면 NOT_READY 로그 / `manual_positions.json` 의 records / 멈춘
@@ -25,16 +36,24 @@ lake 자리(`stock_domain::lake::bars_period` — 분 단위 timeframe 은 **날
 ``--candidates-dir``(그 시장의 가장 새 ``<M>_*.json`` 후보 파일) · ``--top-turnover N``(lake D1 의 마지막
 거래일 거래대금 상위 N, HEALTHY 행). 파일은 읽기만 하고 심볼 칸 말고는 옮기지 않는다.
 
-이어 하기 = lake 자체: 그날 파티션에 그 종목 행이 이미 있으면 부르지 않는다. 받은 날이 끝까지 오지 않았으면
-(쪽 상한·호출 실패) 그날은 쓰지 않는다 — 반쪽 하루를 온전한 하루처럼 쓰지 않는다.
+이어 하기 = lake 자체: 그날 `bars` 파티션에 그 종목 행이 있고 (연장 시간을 쓰면) `bars_ext` 에 행이나
+`NO_TRADE` 가 있으면 부르지 않는다. 한쪽만 없으면 그날을 다시 받아 없는 쪽만 쓴다. 받은 날이 끝까지 오지
+않았으면(쪽 상한·호출 실패) 그날은 쓰지 않는다 — 반쪽 하루를 온전한 하루처럼 쓰지 않는다.
 
-호출(2026-09-27 실측): KR = 종목·거래일마다 4콜(``FHKST03010230``, 120행/콜). US = 종목마다 최신부터
-거슬러 연장 시간 포함 하루 ≈ 8쪽(``HHDFS76950200``) — 깊이 약 20거래일, 그보다 긴 `--sessions` 는 받을 수
-없는 날이 `incomplete` 로 남는다. 한 프로세스의 호출 간격은 `KisQuoteClient`(0.07초)가 지킨다.
+``--revise`` = 이미 있는 종목·날도 다시 받아 두 dataset 에 다시 낸다. lake 병합 규칙(`merge_with_committed`)대로
+같은 값은 그대로(첫 `pit_available_at_ns` 유지), 값이나 품질이 다르면 기존 행은 바이트 그대로 두고
+`revision + 1` 행을 덧붙이며, 없던 봉(예: 2026-10-05 전에 버려진 US 16:00 행)은 새 행이다. 2026-10-05 전의
+US 분봉은 품질만 다른 정정이 분마다 하나씩 붙는다(파티션이 대략 두 배) — 그것이 lake 의 규칙이다.
+
+호출(2026-09-27 실측): KR = 종목·거래일마다 ≈ 6콜(``FHKST03010230``, 120행/콜, 20:00 앵커부터 — 장후 포함).
+US = 종목마다 최신부터 거슬러 연장 시간 포함 하루 ≈ 8쪽(``HHDFS76950200``), 가장 이른 날의 장전까지 받으려고
+그 앞 날짜에 닿을 때까지 — 깊이 약 20거래일, 그보다 긴 `--sessions` 는 받을 수 없는 날이 `incomplete` 로
+남는다. 한 프로세스의 호출 간격은 `KisQuoteClient`(0.07초)가 지킨다.
 
 잠금 = ``<state-dir>/backfill_minute.<M>.lock``. 로그 = ``<state-dir>/logs/backfill_minute/<M>-<실행일>.log``.
 종료코드: 0 = 고른 종목·날을 모두 받았거나 이미 있다 · 2 = provider(처음 연속 실패 = 자격·네트워크) ·
-3 = lake · 4 = 남은 종목·날(호출 실패·반쪽 하루·거래 없음) · 1 = 사용법·달력·잠금·자격 파일.
+3 = lake · 4 = 남은 종목·날(호출 실패·반쪽 하루·거래 없음·깊이 밖이라 장전/장후를 끝까지 못 받음 — 그날
+장후가 아직 끝나지 않은 것은 남은 것이 아니라 다음 실행의 몫이다) · 1 = 사용법·달력·잠금·자격 파일.
 판단 권한 0. 예약 작업을 등록하지 않는다.
 """
 
@@ -132,6 +151,16 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--chunk-symbols", type=int, default=50, help="이만큼 받을 때마다 커밋")
     parser.add_argument("--pause-seconds", type=float, default=0.05, help="종목 사이 쉼")
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument(
+        "--revise",
+        action="store_true",
+        help="이미 있는 종목·날도 다시 받아 커밋한다(값·품질이 다르면 lake 규칙대로 다음 revision)",
+    )
+    parser.add_argument(
+        "--no-extended",
+        action="store_true",
+        help="장전·장후 분봉(bars_ext)을 받지도 쓰지도 않는다(정규장만)",
+    )
     add_gc_arguments(parser)
     return parser
 
@@ -225,6 +254,31 @@ def pick_sessions(now_ns: int, market: str, sessions: int, to: str | None, settl
     return done[-sessions:]
 
 
+def close_labels(market: str, window: list[date], calendar) -> dict[date, str]:
+    """거래일 → 그날 정규장 마감의 현지 ``HHMMSS``(달력의 마감 — US 조기 마감 = ``130000``)."""
+    closes = {}
+    for day, close_ns in calendar(market, window[0], window[-1]):
+        if day in window:
+            closes[day] = datetime.fromtimestamp(close_ns / 1e9, TZ[market]).strftime("%H%M%S")
+    missing = [day for day in window if day not in closes]
+    if missing:
+        raise ValueError(f"달력이 마감 시각을 주지 않은 거래일: {missing}")
+    return closes
+
+
+def extended_end_ns(market: str, day: date) -> int:
+    """그날 연장 시간이 끝나 장후 분봉이 다 나온 시각(20:01 현지)."""
+    return int(datetime(day.year, day.month, day.day, 20, 1, tzinfo=TZ[market]).timestamp()) * 1_000_000_000
+
+
+def held_ext_symbols(lake_root: Path, market: str, day: date) -> set[str]:
+    """그날 연장 시간 파티션(`bars_ext`)에 행 또는 `NO_TRADE` 상태가 있는 종목 — 받은 날로 친다."""
+    return call_kernel(
+        stockcore.bars_instruments, str(lake_root), market, TIMEFRAME, day.isoformat(), extended=True,
+        with_no_trade=True,
+    )
+
+
 def held_symbols(lake_root: Path, market: str, day: date) -> set[str]:
     """그날 분봉 파티션에 행이 있는 종목(`stock_data::bars_ingest::scan`). 격리된 파일이 있으면 오류."""
     return call_kernel(stockcore.bars_instruments, str(lake_root), market, TIMEFRAME, day.isoformat())
@@ -267,7 +321,16 @@ def main(
     except (ValueError, KeyError, ImportError) as exc:
         log(f"[backfill_minute] 거래일을 정하지 못했다: {type(exc).__name__}: {exc}")
         return EXIT_USAGE
-    log(f"[backfill_minute] 창 {window[0]}~{window[-1]} ({len(window)}거래일)")
+    try:
+        closes = close_labels(market, window, sessions)
+    except (ValueError, KeyError) as exc:
+        log(f"[backfill_minute] 정규장 마감을 정하지 못했다: {exc}")
+        return EXIT_USAGE
+    extended_on = not args.no_extended
+    log(
+        f"[backfill_minute] 창 {window[0]}~{window[-1]} ({len(window)}거래일) revise={args.revise}"
+        f" extended={extended_on}"
+    )
 
     # 종목 고르기 — 적힌 순서의 합집합.
     picked: list[str] = []
@@ -332,6 +395,7 @@ def main(
 
     try:
         held = {day: held_symbols(lake_root, market, day) for day in window}
+        held_ext = {day: held_ext_symbols(lake_root, market, day) for day in window} if extended_on else {}
     except (RuntimeError, ValueError) as exc:
         log(f"[backfill_minute] lake 를 읽지 못했다: {exc}")
         return EXIT_LAKE
@@ -351,20 +415,27 @@ def main(
     results: list[int] = []
     left: list[str] = []
     incomplete: list[str] = []
+    incomplete_ext: list[str] = []
+    ext_not_over: list[str] = []
     empty: list[str] = []
     failures = 0
     any_success = False
     stop: str | None = None
-    #: 날 → (종목 → 결과) — 청크마다 커밋.
-    pending: dict[date, dict[str, MinuteDay]] = {}
+    #: 날 → (종목 → (결과, 정규장을 쓸까, 연장 시간을 쓸까)) — 청크마다 커밋.
+    pending: dict[date, dict[str, tuple[MinuteDay, bool, bool]]] = {}
     pending_symbols = 0
-    stats = {"rows": 0, "degraded": 0, "dropped": 0}
+    stats = {"rows": 0, "degraded": 0, "dropped": 0, "extended_rows": 0, "extended_degraded": 0}
 
-    def finish(day: date, **fields: Any) -> int:
+    def finish(day: date, extended: bool, **fields: Any) -> int:
         exit_code = int(fields.pop("exit_code"))
-        partition = ingest_bars.bars_partition(market, TIMEFRAME, day.isoformat())
+        if extended:
+            # 연장 시간 파티션은 다른 dataset 이다 — 실행 기록에는 dataset 을 붙여 적는다.
+            partition = f"{ingest_bars.EXT_DATASET}/{ingest_bars.bars_ext_partition(market, TIMEFRAME, day.isoformat())}"
+        else:
+            partition = ingest_bars.bars_partition(market, TIMEFRAME, day.isoformat())
+        kind = "minute-backfill-ext" if extended else "minute-backfill"
         manifest = JobManifest(
-            job_id=f"minute-backfill-{market}-{day.isoformat()}-{started}-{uuid.uuid4().hex}",
+            job_id=f"{kind}-{market}-{day.isoformat()}-{started}-{uuid.uuid4().hex}",
             provider=SOURCE[market],
             version=PROVIDER_VERSION,
             market=market,
@@ -388,87 +459,113 @@ def main(
         )
         return exit_code
 
+    def commit_day(day: date, got: dict[str, MinuteDay], extended: bool) -> bool:
+        """한 날의 정규장(`bars`) 또는 연장 시간(`bars_ext`) 커밋. 실패면 `False`."""
+        rows = [row for result in got.values() for row in (result.extended_rows if extended else result.rows)]
+        lineage = sorted({line for result in got.values() for line in result.lineage})
+        marker = coverage_marker(TIMEFRAME, day.isoformat(), SOURCE[market], listed_scope(sorted(got)))
+        # 연장 시간을 끝까지 받았는데 체결이 없던 종목 = 알려진 0(NO_TRADE), 모름이 아니다.
+        statuses = (
+            {symbol: "NO_TRADE" for symbol, result in got.items() if not result.extended_rows} if extended else {}
+        )
+        dropped = [f"{s}: {reason}" for s, r in sorted(got.items()) for reason in r.dropped]
+        common = {
+            "rows": len(rows),
+            "source_revisions": lineage,
+            "degraded_rows": sum((r.extended_degraded if extended else r.degraded) for r in got.values()),
+            "no_trade_symbols": sorted(statuses),
+            "skipped": dropped[:200],
+        }
+        if not rows:
+            # 행 없는 커밋은 lake 가 받지 않는다 — NO_TRADE 상태만으로는 세대를 만들 수 없다(모름으로 남는다).
+            results.append(finish(day, extended, exit_code=EXIT_OK, error="행 없음 — 상태만은 커밋하지 않는다", **common))
+            return True
+        if args.dry_run:
+            results.append(finish(day, extended, exit_code=EXIT_OK, **common))
+            return True
+        if extended:
+            dataset = ingest_bars.EXT_DATASET
+            partition = ingest_bars.bars_ext_partition(market, TIMEFRAME, day.isoformat())
+        else:
+            dataset = ingest_bars.DATASET
+            partition = ingest_bars.bars_partition(market, TIMEFRAME, day.isoformat())
+        try:
+            current = stockcore.lake_current_generation(str(lake_root), dataset, partition)
+            snapshot = ingest_bars.snapshot_for_commit(
+                lake_root,
+                market,
+                TIMEFRAME,
+                day.isoformat(),
+                rows,
+                [f"{ingest_bars.ID_SCHEME_MARKER_PREFIX}{ingest_bars.ID_SCHEME_RAW}", *lineage],
+                current,
+                id_scheme=ingest_bars.ID_SCHEME_RAW,
+                statuses=statuses,
+                extra_markers=[marker],
+                extended=extended,
+            )
+            if snapshot.expected_prev is None:
+                results.append(finish(day, extended, exit_code=EXIT_OK, generation=current, **common))
+                return True
+            summary = stockcore.lake_commit_bars(
+                str(lake_root),
+                market,
+                TIMEFRAME,
+                day.isoformat(),
+                snapshot.rows,
+                writer_id=WRITER_ID,
+                source_revisions=snapshot.source_revisions,
+                expected_prev=snapshot.expected_prev,
+                extended=extended,
+            )
+        except (BarConflictError, ValueError, RuntimeError) as exc:
+            results.append(finish(day, extended, exit_code=EXIT_LAKE, error=f"커밋 거부: {exc}", **common))
+            return False
+        gc_report = (
+            None
+            if args.no_gc
+            else run_partition_gc(
+                lake_root,
+                dataset,
+                partition,
+                label="backfill_minute",
+                grace_ns=gc_grace_ns_of(args.gc_grace_hours),
+                now_ns=now_ns(),
+                pin_registry=Path(args.pin_registry) if args.pin_registry else None,
+                pin_evidence=Path(args.pin_evidence) if args.pin_evidence else None,
+                pin_binding_sha256=args.pin_binding_sha256,
+                pin_authority_db=Path(args.pin_authority_db) if args.pin_authority_db else None,
+            )
+        )
+        results.append(
+            finish(
+                day,
+                extended,
+                exit_code=EXIT_OK,
+                generation=int(summary["generation"]),
+                committed=True,
+                carried_pit_rows=snapshot.carried_pit_rows,
+                revised_bars=snapshot.revised,
+                gc=gc_report,
+                **common,
+            )
+        )
+        return True
+
     def flush() -> bool:
         nonlocal pending, pending_symbols
         ok = True
         try:
             with ingest_daily._run_lock(state_dir / f"backfill_minute.{market}.lock", lambda: now_ns() / 1e9):
                 for day in sorted(pending):
-                    got = {s: r for s, r in pending[day].items() if r.rows}
-                    if not got:
-                        continue
-                    rows = [row for result in got.values() for row in result.rows]
-                    lineage = sorted({line for result in got.values() for line in result.lineage})
-                    marker = coverage_marker(TIMEFRAME, day.isoformat(), SOURCE[market], listed_scope(sorted(got)))
-                    dropped = [f"{s}: {reason}" for s, r in sorted(got.items()) for reason in r.dropped]
-                    common = {
-                        "rows": len(rows),
-                        "source_revisions": lineage,
-                        "degraded_rows": sum(r.degraded for r in got.values()),
-                        "skipped": dropped[:200],
-                    }
-                    if args.dry_run:
-                        results.append(finish(day, exit_code=EXIT_OK, **common))
-                        continue
-                    partition = ingest_bars.bars_partition(market, TIMEFRAME, day.isoformat())
-                    try:
-                        current = stockcore.lake_current_generation(str(lake_root), ingest_bars.DATASET, partition)
-                        snapshot = ingest_bars.snapshot_for_commit(
-                            lake_root,
-                            market,
-                            TIMEFRAME,
-                            day.isoformat(),
-                            rows,
-                            [f"{ingest_bars.ID_SCHEME_MARKER_PREFIX}{ingest_bars.ID_SCHEME_RAW}", *lineage],
-                            current,
-                            id_scheme=ingest_bars.ID_SCHEME_RAW,
-                            extra_markers=[marker],
-                        )
-                        if snapshot.expected_prev is None:
-                            results.append(finish(day, exit_code=EXIT_OK, generation=current, **common))
-                            continue
-                        summary = stockcore.lake_commit_bars(
-                            str(lake_root),
-                            market,
-                            TIMEFRAME,
-                            day.isoformat(),
-                            snapshot.rows,
-                            writer_id=WRITER_ID,
-                            source_revisions=snapshot.source_revisions,
-                            expected_prev=snapshot.expected_prev,
-                        )
-                    except (BarConflictError, ValueError, RuntimeError) as exc:
-                        results.append(finish(day, exit_code=EXIT_LAKE, error=f"커밋 거부: {exc}", **common))
+                    regular = {s: r for s, (r, write, _) in pending[day].items() if write and r.rows}
+                    if regular and not commit_day(day, regular, extended=False):
                         ok = False
                         break
-                    gc_report = (
-                        None
-                        if args.no_gc
-                        else run_partition_gc(
-                            lake_root,
-                            ingest_bars.DATASET,
-                            partition,
-                            label="backfill_minute",
-                            grace_ns=gc_grace_ns_of(args.gc_grace_hours),
-                            now_ns=now_ns(),
-                            pin_registry=Path(args.pin_registry) if args.pin_registry else None,
-                            pin_evidence=Path(args.pin_evidence) if args.pin_evidence else None,
-                            pin_binding_sha256=args.pin_binding_sha256,
-                            pin_authority_db=Path(args.pin_authority_db) if args.pin_authority_db else None,
-                        )
-                    )
-                    results.append(
-                        finish(
-                            day,
-                            exit_code=EXIT_OK,
-                            generation=int(summary["generation"]),
-                            committed=True,
-                            carried_pit_rows=snapshot.carried_pit_rows,
-                            revised_bars=snapshot.revised,
-                            gc=gc_report,
-                            **common,
-                        )
-                    )
+                    extended = {s: r for s, (r, _, write) in pending[day].items() if write}
+                    if extended and not commit_day(day, extended, extended=True):
+                        ok = False
+                        break
         except RuntimeError as exc:  # 잠금
             log(f"[backfill_minute] {exc}")
             results.append(EXIT_USAGE)
@@ -479,7 +576,10 @@ def main(
 
     try:
         for index, symbol in enumerate(picked):
-            todo = [day for day in window if symbol not in held[day]]
+            # 정규장이 없는 날, 또는 (연장 시간을 쓰면) 장전·장후가 없는 날 — `--revise` 면 창 전체.
+            want_regular = {day for day in window if args.revise or symbol not in held[day]}
+            want_ext = {day for day in window if args.revise or symbol not in held_ext[day]} if extended_on else set()
+            todo = sorted(want_regular | want_ext)
             if not todo:
                 continue
             if stop is not None:
@@ -491,9 +591,9 @@ def main(
                 if market == "KR":
                     got = {}
                     for day in sorted(todo, reverse=True):
-                        got[day] = history.kr_day(symbol, day)
+                        got[day] = history.kr_day(symbol, day, closes[day])
                 else:
-                    got = history.us_days(symbol, venues[symbol], todo)
+                    got = history.us_days(symbol, venues[symbol], {day: closes[day] for day in todo})
             except ProviderError as exc:
                 failures += 1
                 left.append(symbol)
@@ -506,12 +606,25 @@ def main(
                 if not result.complete:
                     incomplete.append(f"{symbol}:{day}")
                     continue
-                if not result.rows:
+                write_regular = day in want_regular and bool(result.rows)
+                write_ext = day in want_ext and result.extended_complete
+                if day in want_regular and not result.rows:
                     empty.append(f"{symbol}:{day}")
+                if day in want_ext and not result.extended_complete:
+                    # 그날 장후가 아직 끝나지 않았다(20:00 전) = 다음 실행의 몫이지 실패가 아니다.
+                    if now_ns() < extended_end_ns(market, day):
+                        ext_not_over.append(f"{symbol}:{day}")
+                    else:
+                        incomplete_ext.append(f"{symbol}:{day}")
+                if not (write_regular or write_ext):
                     continue
-                pending.setdefault(day, {})[symbol] = result
-                stats["rows"] += len(result.rows)
-                stats["degraded"] += result.degraded
+                pending.setdefault(day, {})[symbol] = (result, write_regular, write_ext)
+                if write_regular:
+                    stats["rows"] += len(result.rows)
+                    stats["degraded"] += result.degraded
+                if write_ext:
+                    stats["extended_rows"] += len(result.extended_rows)
+                    stats["extended_degraded"] += result.extended_degraded
                 stats["dropped"] += len(result.dropped)
             pending_symbols += 1
             if pending_symbols >= args.chunk_symbols and not flush():
@@ -525,7 +638,7 @@ def main(
     if stop is not None and stop != "lake":
         results.append(EXIT_PROVIDER)
         log(f"[backfill_minute] 멈춤 — {stop}")
-    if left or incomplete or empty or unsupported:
+    if left or incomplete or incomplete_ext or empty or unsupported:
         results.append(EXIT_PARTIAL)
     worst = max([EXIT_OK, *results], key=lambda code: _SEVERITY.get(code, 3))
     summary = {
@@ -534,6 +647,9 @@ def main(
         "left": left[:10],
         "incomplete": len(incomplete),
         "incomplete_first": incomplete[:5],
+        "incomplete_extended": len(incomplete_ext),
+        "incomplete_extended_first": incomplete_ext[:5],
+        "extended_not_over": len(ext_not_over),
         "empty": len(empty),
         "empty_first": empty[:5],
         "unsupported": unsupported,

@@ -68,8 +68,8 @@ Python one-shot provider job(`python/stockbot_io`)이 **pyarrow 없이** canonic
 
 | 함수 | 답하는 질문 |
 |---|---|
-| `lake_commit_bars(root, market, tf, date_iso, rows, *, writer_id, source_revisions, expected_prev, buckets=None)` | 이 행들을 다음 generation 으로 커밋해라 (반환 = manifest 요약: `generation·partition·rows·bytes·files[{path,sha256,rows,bytes}]·source_revisions·manifest_sha256·writer_id·schema_version·committed_at_ns`) |
-| `lake_read_bars(root, market, tf, date_iso, *, buckets=None, bucket_of=None, verify="sha256")` | 지금 커밋된 행은 무엇이고 신뢰할 수 없는 파일은 무엇인가 (`{generation, rows, quarantined, source_revisions}`) |
+| `lake_commit_bars(root, market, tf, date_iso, rows, *, writer_id, source_revisions, expected_prev, buckets=None, extended=False)` (`extended` = 연장 시간 분봉 `bars_ext` 파티션) | 이 행들을 다음 generation 으로 커밋해라 (반환 = manifest 요약: `generation·partition·rows·bytes·files[{path,sha256,rows,bytes}]·source_revisions·manifest_sha256·writer_id·schema_version·committed_at_ns`) |
+| `lake_read_bars(root, market, tf, date_iso, *, buckets=None, bucket_of=None, verify="sha256", extended=False)` | 지금 커밋된 행은 무엇이고 신뢰할 수 없는 파일은 무엇인가 (`{generation, rows, quarantined, source_revisions}`) |
 | `lake_commit_rows(root, dataset, partition, rows, *, writer_id, source_revisions, expected_prev)` | canonical source 3종(`fundamentals·events·corporate_actions`) 커밋 (S8 E-5c, 반환 = bars 와 같은 manifest 요약) |
 | `lake_read_rows(root, dataset, partition, *, verify="sha256")` | 같은 3종 읽기 (`lake_read_bars` 와 같은 모양, 날짜 = ISO 문자열·다이제스트 = hex) |
 | `canonical_partition(dataset, date_iso, *, market=None)` | 그 3종의 파티션 경로 (`market=None` = 시장 전체 공지, `events` 전용) |
@@ -139,8 +139,10 @@ STR-25 S6: 수집 job 의 계산부. 파이썬은 원천 호출·원문 파싱(`
 | `bars_ticks(instrument_id, prices, turnover=None)` | `bars_row` 의 scale·정수 틱 |
 | `bars_merge(committed, fetched)` | `merge_with_committed`(반환 행 = 호출자 dict 사본, 정정은 revision 교체) |
 | `bars_coverage_marker` · `bars_listed_scope` · `bars_status_marker` · `bars_coverage_of` · `bars_id_scheme_of` | 계보 표지·해석 |
-| `bars_snapshot(root, market, tf, date_iso, rows, revisions, current, *, day_ts, id_scheme, coverage, statuses, extra_markers)` | `ingest_bars.snapshot_for_commit` — 커밋된 세대를 Rust 가 직접 읽는다 |
-| `bars_turnover_ranking` · `bars_instruments` · `bars_last_ts_of_other_sources` · `bars_bar_sources` | 백필 파티션 스캔(`backfill_minute_bars`·`backfill_us_daily`) |
+| `bars_snapshot(root, market, tf, date_iso, rows, revisions, current, *, day_ts, id_scheme, coverage, statuses, extra_markers, extended=False)` | `ingest_bars.snapshot_for_commit` — 커밋된 세대를 Rust 가 직접 읽는다 |
+| `bars_turnover_ranking` · `bars_instruments`(`extended=`, `with_no_trade=`) · `bars_last_ts_of_other_sources` · `bars_bar_sources` | 백필 파티션 스캔(`backfill_minute_bars`·`backfill_us_daily`) |
+| `bars_minute_volume(root, market, date_iso)` | 그날 종목별 분 거래량 — `regular`(`bars`, 마감 분 포함) · `pre`/`after`/`extended`(`bars_ext`) · `full_day`, 분마다 최신 revision, 모르는 쪽 = `None`(0 이 아니다), `basis` = 행 원천의 거래량 기준(`stock_data::volume_basis::day_volumes`) |
+| `bars_ext_partition(market, tf, date_iso)` · `minute_session(market, hhmmss, close_hhmmss)` · `volume_basis(market, source_id)` | 연장 시간 분봉 파티션 · 분봉 시작 라벨의 장(`PRE`/`REGULAR`/`AFTER`, 마감 분 = 정규장) · 원천의 거래량 기준(`EXCHANGE_PRINTS_ONLY`/`CONSOLIDATED`/`None`) — `stock_data::volume_basis` |
 | `bars_first_ts_of_other_sources` · `bars_sources` | 일자별 JSON 원장 이관(`scripts/ops/migrate_us_ledgers.py` — 원장 이력은 다른 원천의 첫 봉 앞에만; 원가 행이 있는 달도 이관한다 — 이관 세대가 실어 나른 원가 행은 계보가 원가로 읽는다, `stock_lake::price_basis`) · `bars_sources` = 한 파티션의 원천 목록(일반 읽기) |
 | `events_merge(existing, incoming, *, regress)` · `features_merge` · `immutable_events_merge` · `fundamentals_merge` (`src/merge_io.rs`) | `normalize/events.py` `merge_events` · `ingest_market_context.merge_rows`(+ `_open_commit`·`ingest_symbol_features`) · `ingest_events.merge_rows` · `ingest_fundamentals.merge_rows` — `stock_data::rows_merge`(CLEAN-4), 대조 = `rust/stock-data/tests/golden_rows_merge.rs` · `tests/unit/test_rows_merge_parity.py` |
 | `bars_day_states(root, market, days, *, expected, benchmark)` · `bars_held_bars(root, market, tf, date_iso)` (`src/merge_io.rs`) | `scripts/ops/ingest_daily.py` `day_states` · `scripts/ops/backfill_krx_board.py` 파티션 판독 — 월 파티션을 Rust 가 읽는다(`golden_day_states.rs`) |
@@ -150,7 +152,7 @@ STR-25 S6: 수집 job 의 계산부. 파이썬은 원천 호출·원문 파싱(`
 | `bars_kr_breadth(root, analysis_root, sessions, *, known_at_ns, membership_date, …)` (`src/panel_io.rs`) | `derive/kr_breadth.py` — `stock_analysis::market_breadth::kr_breadth`: 보드별 내부지표(종목 자신의 cut 이 가드) · KR 전체 1세션 스냅샷 · 보드별 시총 HHI. 구 Python 경로와의 동일성 = `rust/stock-data/tests/golden_kr_breadth.rs` · `tests/unit/test_kr_breadth_lake.py` |
 | `analysis_kr_reference(analysis_root, date, *, known_at_ns)` · `analysis_reference_ingest(analysis_root, staging, market)` (`src/reference_io.rs`) | KR 보드 소속(`kis_sector_master`)·시총(`krx_openapi_daily` → `kis_value_master`)을 그 날짜 기준으로 · 스테이징 참조 행 커밋(`stock-analysis ingest` 의 참조 절반) |
 | `core_screen_put(analysis_root, document)` · `core_screen_get(analysis_root, market, trading_date)` · `core_screen_dates(analysis_root, market)` (`src/screen_io.rs`) | `stockbot/shared/contracts/core_screen.py` — core 스크린 = 분석 lake `core_screen` + `core_screen_rows`(거래일별 JSON 파일을 대체, CLEAN-5) |
-| `kis_minute_day(records, cumulative)` | `providers/kis_minute.py` 봉 조립(KR 누적 거래대금 사슬 · US DEGRADED) |
+| `kis_minute_day(records, cumulative)` | `providers/kis_minute.py` 봉 조립(KR 누적 거래대금 사슬 · 품질 = 거래대금 검사 하나, 2026-10-05 전 US 는 전부 DEGRADED) |
 | `kr_highs_lows(lake_root, quotes_by_day)` · `kr_highs_lows_constants()` | `derive/kr_highs_lows.py` |
 | `kr_fear_greed(committed, incoming, session_open)` · `kr_fear_greed_scores` · `kr_fear_greed_index` · `kr_fear_greed_constants()` | `derive/kr_fear_greed.py` |
 
