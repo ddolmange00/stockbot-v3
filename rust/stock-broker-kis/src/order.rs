@@ -389,6 +389,12 @@ pub enum AmbiguousStage {
     ServerError,
     /// A status/`rt_cd` combination KIS does not document.
     Inconsistent,
+    /// A redirect (`3xx`) answered the POST, and the client does not follow
+    /// redirects (the order body and the token never go to another URL).
+    /// Not proof that nothing was processed — `303 See Other` is the answer of
+    /// a server that *did* process a POST — so the fate is unknown, and is
+    /// reconciled like any other.
+    Redirected,
 }
 
 /// What KIS did with one order POST.
@@ -477,6 +483,11 @@ pub fn classify_order_response(http_status: u16, body: &[u8]) -> OrderOutcome {
         .map(|m| bounded_msg(&m))
         .unwrap_or_default();
 
+    // A redirect is never followed (`net`), and proves nothing either way:
+    // a 303 is how a server that processed a POST points at its result.
+    if (300..400).contains(&http_status) {
+        return ambiguous(AmbiguousStage::Redirected, msg_cd);
+    }
     if http_status == 429 || msg_cd.as_deref() == Some(MSG_RATE_LIMITED) {
         return OrderOutcome::RateLimited { http_status };
     }

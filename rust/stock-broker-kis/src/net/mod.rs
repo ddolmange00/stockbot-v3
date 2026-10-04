@@ -19,7 +19,9 @@
 pub mod notice;
 #[cfg(feature = "order")]
 pub mod order;
-#[cfg(feature = "order")]
+// The threaded service for execd. Built with `net`: without `order` it holds
+// no order sender, and every send is refused before anything leaves
+// (`service::PaperService::order_capable`).
 pub mod service;
 #[cfg(test)]
 mod tests;
@@ -100,6 +102,9 @@ pub struct KisPaperClient {
     last_issued_ns: Option<i64>,
     pacer: Pacer,
     stats: ClientStats,
+    /// Whether an order waits for the REST lane (the service's queue): a
+    /// query gives way to it between pages and before a retry.
+    preempt: Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>,
 }
 
 impl std::fmt::Debug for KisPaperClient {
@@ -175,8 +180,12 @@ impl KisPaperClient {
         base: String,
         interval: Duration,
     ) -> Result<KisPaperClient, KisError> {
+        // Redirects are never followed: the token, the app secret and an order
+        // body go to the paper host's own URL or nowhere. A redirect is an
+        // answer like any other (a refused query, an unknown order fate).
         let http = reqwest::Client::builder()
             .timeout(REQUEST_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|_| KisError::Transport {
                 tr_id: "-",
@@ -199,7 +208,19 @@ impl KisPaperClient {
             last_issued_ns: None,
             pacer: Pacer::new(interval),
             stats: ClientStats::default(),
+            preempt: None,
         })
+    }
+
+    /// Makes the client's queries give way when `waiting` says an order waits
+    /// for the lane: between pages and before a retry, a query stops with
+    /// [`KisError::Preempted`] (`service`).
+    pub(crate) fn set_preempt(&mut self, waiting: std::sync::Arc<dyn Fn() -> bool + Send + Sync>) {
+        self.preempt = Some(waiting);
+    }
+
+    fn preempted(&self) -> bool {
+        self.preempt.as_ref().is_some_and(|waiting| waiting())
     }
 
     /// The counters so far.
@@ -373,6 +394,9 @@ impl KisPaperClient {
         );
         let mut attempt: u32 = 0;
         loop {
+            if attempt > 0 && self.preempted() {
+                return Err(KisError::Preempted { tr_id });
+            }
             let (token, _) = self.access_token().await?;
             self.check_url(&url)?;
             self.pace().await;
@@ -399,6 +423,13 @@ impl KisPaperClient {
                 ),
                 Ok(response) => {
                     let status = response.status().as_u16();
+                    if (300..400).contains(&status) {
+                        // Never followed, never retried.
+                        return Err(KisError::Redirected {
+                            tr_id,
+                            http_status: status,
+                        });
+                    }
                     let reply_cont = response
                         .headers()
                         .get("tr_cont")
@@ -455,6 +486,9 @@ impl KisPaperClient {
             };
             match decide(CallKind::Query, observed, attempt) {
                 Decision::Stop => return Err(failure),
+                Decision::RetryAfter(_) if self.preempted() => {
+                    return Err(KisError::Preempted { tr_id });
+                }
                 Decision::RetryAfter(wait) => {
                     self.stats.retries += 1;
                     tokio::time::sleep(wait).await;
@@ -478,29 +512,48 @@ impl KisPaperClient {
         let mut page: Option<Continuation> = None;
         let mut out = Balance::default();
         loop {
-            if out.pages == MAX_PAGES {
-                return Err(KisError::TooManyPages {
+            if out.pages > 0 && self.preempted() {
+                return Err(KisError::Preempted {
                     tr_id: tr::TR_INQUIRE_BALANCE,
-                    max_pages: MAX_PAGES,
                 });
             }
-            let request = inquiry::balance_request(&self.account, page.as_ref());
-            let reply = self
-                .get(&request, inquiry::request_tr_cont(page.as_ref()))
-                .await?;
-            let parsed: BalancePage = inquiry::parse_balance(&reply.body)?;
-            out.pages += 1;
-            out.holdings.extend(parsed.holdings);
-            if out.summary.is_none() {
-                out.summary = parsed.summary;
-            }
-            out.msg_cd = parsed.msg_cd;
-            out.last_tr_cont = reply.tr_cont.clone();
-            page = Continuation::next(reply.tr_cont.as_deref(), &reply.body);
+            page = self.balance_page(&mut out, page.as_ref()).await?;
             if page.is_none() {
                 return Ok(out);
             }
         }
+    }
+
+    /// One page of the balance added to `out`; the next page's continuation,
+    /// `None` after the last. A caller that stops between pages drops `out`:
+    /// a balance is whole or not used.
+    ///
+    /// # Errors
+    ///
+    /// Any [`KisError`] of the GET, [`KisError::Shape`] for a malformed page and
+    /// [`KisError::TooManyPages`] past [`MAX_PAGES`].
+    pub async fn balance_page(
+        &mut self,
+        out: &mut Balance,
+        page: Option<&Continuation>,
+    ) -> Result<Option<Continuation>, KisError> {
+        if out.pages == MAX_PAGES {
+            return Err(KisError::TooManyPages {
+                tr_id: tr::TR_INQUIRE_BALANCE,
+                max_pages: MAX_PAGES,
+            });
+        }
+        let request = inquiry::balance_request(&self.account, page);
+        let reply = self.get(&request, inquiry::request_tr_cont(page)).await?;
+        let parsed: BalancePage = inquiry::parse_balance(&reply.body)?;
+        out.pages += 1;
+        out.holdings.extend(parsed.holdings);
+        if out.summary.is_none() {
+            out.summary = parsed.summary;
+        }
+        out.msg_cd = parsed.msg_cd;
+        out.last_tr_cont = reply.tr_cont.clone();
+        Ok(Continuation::next(reply.tr_cont.as_deref(), &reply.body))
     }
 
     /// 매수가능조회 for `pdno` at `ord_unpr` 원.
@@ -532,6 +585,11 @@ impl KisPaperClient {
         let mut page: Option<Continuation> = None;
         let mut out = DailyCcld::default();
         loop {
+            if out.pages > 0 && self.preempted() {
+                return Err(KisError::Preempted {
+                    tr_id: tr::TR_INQUIRE_DAILY_CCLD_INNER,
+                });
+            }
             if out.pages == MAX_PAGES {
                 return Err(KisError::TooManyPages {
                     tr_id: tr::TR_INQUIRE_DAILY_CCLD_INNER,

@@ -155,16 +155,88 @@ pub enum KisError {
     /// The system clock is unusable.
     #[error("system clock is before 1970 or out of range")]
     Clock,
+    /// A query was answered with a redirect, which the client never follows
+    /// (the token and the account query never go to another URL).
+    #[error("{tr_id}: redirect (HTTP {http_status}) refused")]
+    Redirected {
+        /// The TR.
+        tr_id: &'static str,
+        /// The redirect status.
+        http_status: u16,
+    },
+    /// A query gave way to an order waiting for the one REST lane (paper
+    /// takes one call a second): abandoned, asked again later.
+    #[error("{tr_id}: gave way to an order")]
+    Preempted {
+        /// The TR.
+        tr_id: &'static str,
+    },
 }
 
-/// Bounds and trims a KIS `msg1` for an error or an outcome.
+/// Bounds and trims a KIS `msg1` for an error or an outcome, every long digit
+/// run masked ([`mask_digit_runs`]).
 pub(crate) fn bounded_msg(raw: &str) -> String {
     const MAX_CHARS: usize = 200;
-    let trimmed = raw.trim();
+    let masked = mask_digit_runs(raw);
+    let trimmed = masked.trim();
     if trimmed.chars().count() <= MAX_CHARS {
         return trimmed.to_string();
     }
     let mut out: String = trimmed.chars().take(MAX_CHARS).collect();
     out.push('…');
     out
+}
+
+/// The shortest run of ASCII digits [`mask_digit_runs`] masks: eight — a
+/// paper `CANO` is eight digits, and a shorter run (a price, a quantity, a
+/// six-digit product code) carries no account identity.
+pub const MASKED_DIGIT_RUN: usize = 8;
+
+/// `text` with every run of [`MASKED_DIGIT_RUN`] or more ASCII digits masked,
+/// digit for digit (`*`), everything else as it was. A broker's free-text
+/// message (`msg1`) may echo an account number; what this crate reports and
+/// what execd writes of such a message goes through here first. Codes
+/// (`msg_cd`, eight digits on paper) are not free text and are never passed.
+pub fn mask_digit_runs(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut run = String::new();
+    let flush = |run: &mut String, out: &mut String| {
+        if run.len() >= MASKED_DIGIT_RUN {
+            out.extend(std::iter::repeat_n('*', run.len()));
+        } else {
+            out.push_str(run);
+        }
+        run.clear();
+    };
+    for ch in text.chars() {
+        if ch.is_ascii_digit() {
+            run.push(ch);
+        } else {
+            flush(&mut run, &mut out);
+            out.push(ch);
+        }
+    }
+    flush(&mut run, &mut out);
+    out
+}
+
+#[cfg(test)]
+mod mask_tests {
+    use super::{bounded_msg, mask_digit_runs};
+
+    #[test]
+    fn eight_or_more_digits_are_masked_and_nothing_else_moves() {
+        assert_eq!(
+            mask_digit_runs("계좌 50123456-01 주문 1234567 건"),
+            "계좌 ********-01 주문 1234567 건"
+        );
+        assert_eq!(mask_digit_runs("5012345601"), "**********");
+        assert_eq!(mask_digit_runs("005930 70000원"), "005930 70000원");
+        assert_eq!(mask_digit_runs(""), "");
+        // A KIS message passes through the same mask on its way out.
+        assert_eq!(
+            bounded_msg("  모의투자 계좌(50123456) 주문불가  "),
+            "모의투자 계좌(********) 주문불가"
+        );
+    }
 }

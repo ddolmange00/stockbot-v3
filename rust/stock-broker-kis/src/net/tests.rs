@@ -344,6 +344,31 @@ async fn balance_pages_follow_the_tr_cont_header() {
     assert!(calls[1].query.contains("CTX_AREA_NK100=NEXTKEY"));
 }
 
+/// F-9c: a query answered with a redirect is refused, never followed (the
+/// token and the account query go nowhere else) and never retried.
+#[tokio::test]
+async fn a_redirected_query_is_refused_and_not_followed() {
+    let mock = Mock::start().await;
+    mock.token_ok();
+    mock.push(
+        tr::INQUIRE_BALANCE_PATH,
+        Reply::Http {
+            status: 302,
+            headers: vec![("location", "/elsewhere".to_string())],
+            body: String::new(),
+        },
+    );
+    let mut client = client_for(&mock, "0", None);
+    match client.inquire_balance().await {
+        Err(KisError::Redirected { tr_id, http_status }) => {
+            assert_eq!((tr_id, http_status), ("VTTC8434R", 302));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(mock.requests_to(tr::INQUIRE_BALANCE_PATH).len(), 1);
+    assert!(mock.requests_to("/elsewhere").is_empty());
+}
+
 #[tokio::test]
 async fn the_order_sender_exists_only_with_submit_on() {
     let mock = Mock::start().await;
@@ -462,6 +487,37 @@ mod orders {
                 mock.requests_to(tr::ORDER_CASH_PATH).len(),
                 1,
                 "{outcome:?}: the order was sent more than once"
+            );
+        }
+    }
+
+    /// F-9c: a redirect answering an order POST is never followed (the body
+    /// and the token go nowhere else), and — a 303 being how a server that
+    /// processed a POST answers — the order's fate is unknown, not refused.
+    #[tokio::test]
+    async fn a_redirected_order_post_is_not_followed_and_its_fate_is_unknown() {
+        for status in [302_u16, 303, 307, 308] {
+            let (outcome, mock) = send_once(Reply::Http {
+                status,
+                headers: vec![("location", "/elsewhere".to_string())],
+                body: String::new(),
+            })
+            .await;
+            assert!(
+                matches!(
+                    outcome,
+                    OrderOutcome::AmbiguousSubmit {
+                        stage: AmbiguousStage::Redirected,
+                        http_status: Some(code),
+                        ..
+                    } if code == status
+                ),
+                "{status}: {outcome:?}"
+            );
+            assert_eq!(mock.requests_to(tr::ORDER_CASH_PATH).len(), 1);
+            assert!(
+                mock.requests_to("/elsewhere").is_empty(),
+                "{status}: the redirect was followed"
             );
         }
     }
@@ -738,6 +794,177 @@ mod service_tests {
         let answer = submit(&service, Duration::from_secs(5)).await;
         assert!(
             matches!(answer, SendAnswer::Answered { answer: Err(_), .. }),
+            "{answer:?}"
+        );
+        assert!(mock.requests_to(tr::ORDER_CASH_PATH).is_empty());
+    }
+
+    fn sell() -> CashOrder {
+        CashOrder {
+            side: OrderSide::Sell,
+            ..buy()
+        }
+    }
+
+    const ACCEPTED: &str = include_str!("../../tests/fixtures/order_cash_buy.json");
+
+    /// F-8: an order queued while a multi-page balance refresh runs goes
+    /// between its pages — it is not withdrawn behind the whole refresh.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_order_goes_between_the_pages_of_a_balance_refresh() {
+        let mock = Mock::start().await;
+        mock.token_ok();
+        let page = |tr_cont: &str| {
+            Reply::Delayed(
+                Duration::from_millis(400),
+                Box::new(Reply::Http {
+                    status: 200,
+                    headers: vec![("tr_cont", tr_cont.to_string())],
+                    body: BALANCE.to_string(),
+                }),
+            )
+        };
+        for tr_cont in ["M", "M", "M", "D"] {
+            mock.push(tr::INQUIRE_BALANCE_PATH, page(tr_cont));
+        }
+        // The refresh starts over after the order: its pages answer at once.
+        for _ in 0..4 {
+            mock.push(
+                tr::INQUIRE_BALANCE_PATH,
+                Reply::Http {
+                    status: 200,
+                    headers: vec![("tr_cont", "D".to_string())],
+                    body: BALANCE.to_string(),
+                },
+            );
+        }
+        mock.push(tr::INQUIRE_PSBL_ORDER_PATH, json(200, POWER));
+        mock.push(tr::ORDER_CASH_PATH, json(200, ACCEPTED));
+        let service = Arc::new(
+            PaperService::spawn(client_for(&mock, "1", None), None, config()).expect("service"),
+        );
+        // The refresh's first page is in flight.
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let answer = submit(&service, Duration::from_millis(900)).await;
+        assert!(
+            matches!(
+                answer,
+                SendAnswer::Answered {
+                    answer: Ok(OrderOutcome::Accepted { .. }),
+                    ..
+                }
+            ),
+            "{answer:?}"
+        );
+        let seen: Vec<String> = mock
+            .seen
+            .lock()
+            .expect("seen")
+            .iter()
+            .map(|recorded| recorded.path.clone())
+            .collect();
+        let order_at = seen
+            .iter()
+            .position(|path| path == tr::ORDER_CASH_PATH)
+            .expect("the order went");
+        let pages_before = seen[..order_at]
+            .iter()
+            .filter(|path| *path == tr::INQUIRE_BALANCE_PATH)
+            .count();
+        assert_eq!(
+            pages_before, 1,
+            "the order waited for the page in flight only: {seen:?}"
+        );
+    }
+
+    /// F-8: a sell (or a cancel) goes ahead of a buy still queued.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_sell_goes_ahead_of_a_buy_still_queued() {
+        let mock = Mock::start().await;
+        mock.push(tr::ORDER_CASH_PATH, json(200, ACCEPTED));
+        mock.push(tr::ORDER_CASH_PATH, json(200, ACCEPTED));
+        let service = Arc::new(started(&mock).await);
+        service.hold(true);
+        let queued = |order: CashOrder| {
+            let service = service.clone();
+            tokio::task::spawn_blocking(move || service.submit_cash(order, Duration::from_secs(5)))
+        };
+        let buying = queued(buy());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let selling = queued(sell());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        service.hold(false);
+        let _ = buying.await.expect("join");
+        let _ = selling.await.expect("join");
+        let calls = mock.requests_to(tr::ORDER_CASH_PATH);
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].headers["tr_id"], tr::TR_ORDER_CASH_SELL);
+        assert_eq!(calls[1].headers["tr_id"], tr::TR_ORDER_CASH_BUY);
+    }
+
+    /// F-9a: a build with the sender and submission on can send; submission
+    /// off says so before anything is queued.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_service_states_whether_it_can_send() {
+        let mock = Mock::start().await;
+        let on = started(&mock).await;
+        assert_eq!(on.order_capable(), Ok(()));
+        drop(on);
+        let mock = Mock::start().await;
+        mock.token_ok();
+        mock.push(tr::INQUIRE_BALANCE_PATH, json(200, BALANCE));
+        mock.push(tr::INQUIRE_PSBL_ORDER_PATH, json(200, POWER));
+        let off =
+            PaperService::spawn(client_for(&mock, "0", None), None, config()).expect("service");
+        assert!(off.order_capable().is_err());
+    }
+}
+
+/// F-9a: a build without the order sender (`net` alone) runs the service —
+/// account answers, notices — and refuses every send before anything leaves.
+#[cfg(not(feature = "order"))]
+mod without_the_order_sender {
+    use super::*;
+    use crate::net::service::{NO_ORDER_SENDER, PaperService, SendAnswer, ServiceConfig};
+    use crate::order::{CashOrder, OrderPrice, OrderSide};
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn every_send_is_refused_before_it_leaves() {
+        let mock = Mock::start().await;
+        mock.token_ok();
+        mock.push(
+            tr::INQUIRE_BALANCE_PATH,
+            json(
+                200,
+                include_str!("../../tests/fixtures/inquire_balance_with_holding.json"),
+            ),
+        );
+        let service = Arc::new(
+            PaperService::spawn(
+                client_for(&mock, "1", None),
+                None,
+                ServiceConfig {
+                    refresh_every: Duration::from_secs(3_600),
+                    buying_power_probe: None,
+                    notice_backoff: Duration::from_secs(1),
+                },
+            )
+            .expect("service"),
+        );
+        assert_eq!(service.order_capable(), Err(NO_ORDER_SENDER.to_string()));
+        let order = CashOrder {
+            pdno: Pdno::new("005930").expect("pdno"),
+            side: OrderSide::Buy,
+            qty: 1,
+            price: OrderPrice::Limit { won: 70_000 },
+        };
+        let sending = service.clone();
+        let answer =
+            tokio::task::spawn_blocking(move || sending.submit_cash(order, Duration::from_secs(5)))
+                .await
+                .expect("join");
+        assert!(
+            matches!(&answer, SendAnswer::Answered { answer: Err(reason), .. } if reason == NO_ORDER_SENDER),
             "{answer:?}"
         );
         assert!(mock.requests_to(tr::ORDER_CASH_PATH).is_empty());

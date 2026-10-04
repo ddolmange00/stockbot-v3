@@ -1,5 +1,8 @@
-//! The paper broker as a service for execd (feature `order`): one I/O thread
+//! The paper broker as a service for execd (feature `net`): one I/O thread
 //! that owns the [`KisPaperClient`], a synchronous handle the execd loop calls.
+//! Only a build with feature `order` holds the order sender; without it every
+//! send is refused before anything leaves ([`PaperService::order_capable`]),
+//! so a binary that never sends orders is built without that code.
 //!
 //! # What runs on the thread
 //!
@@ -8,11 +11,19 @@
 //! * **REST worker** — the only user of the client, so every call shares one
 //!   pacer ([`crate::pacing::PAPER_MIN_INTERVAL`], paper REST one per second).
 //!   Between calls it takes, in this order: an order send (cash order or
-//!   revise/cancel), a queued query (a notice approval key, a daily-orders
-//!   page set), then — when [`ServiceConfig::refresh_every`] has passed — one
-//!   account refresh (balance, then buying power), whose answers are kept as
-//!   the [`AccountCache`] the caller reads. The caller's per-instrument
-//!   questions are answered from that cache; they never become KIS calls.
+//!   revise/cancel — a cancel or a sell ahead of any buy still queued), a
+//!   queued query (a notice approval key, a daily-orders page set), then —
+//!   when [`ServiceConfig::refresh_every`] has passed — one account refresh
+//!   (balance, then buying power), whose answers are kept as the
+//!   [`AccountCache`] the caller reads. The caller's per-instrument questions
+//!   are answered from that cache; they never become KIS calls.
+//!
+//!   A query never holds an order past one call: between the pages of a
+//!   balance or a daily-orders query, and before any retry, a queued order
+//!   preempts it ([`KisError::Preempted`]). A preempted balance is dropped
+//!   whole (a picture straddling an order is no picture) and the refresh
+//!   starts over right after the order; a preempted daily-orders query goes
+//!   back to the head of the queries.
 //! * **Notice supervisor** — runs [`super::notice::run_session`] for the HTS
 //!   id, reconnecting after [`ServiceConfig::notice_backoff`], and keeps every
 //!   decoded notice for the caller to drain. [`NoticeStatus::continuous_since_ns`]
@@ -42,7 +53,7 @@ use std::time::Duration;
 
 use tokio::sync::{Notify, oneshot};
 
-use crate::config::PaperCredentials;
+use crate::config::{PaperCredentials, SubmitMode};
 use crate::error::KisError;
 use crate::inquiry::BuyingPower;
 use crate::notice::{ApprovalKey, ExecutionNotice};
@@ -51,8 +62,13 @@ use crate::secret::SecretString;
 use crate::{host, wall_clock_ns};
 
 use super::notice::{SessionEnd, SessionEvent, run_session};
+#[cfg(feature = "order")]
 use super::order::KisPaperOrderSender;
 use super::{Balance, DailyCcld, KisPaperClient};
+
+/// Why a send is refused by a build without the order sender.
+pub const NO_ORDER_SENDER: &str =
+    "this binary is built without the paper order sender (stock-broker-kis feature `order`)";
 
 /// Most notices kept undrained; past it the oldest go and continuity restarts.
 pub const MAX_BUFFERED_NOTICES: usize = 10_000;
@@ -173,9 +189,21 @@ struct Ticket {
     ready: Condvar,
 }
 
+// Without the order sender (`order`) a job is refused unread.
+#[cfg_attr(not(feature = "order"), allow(dead_code))]
 enum OrderKind {
     Cash(CashOrder),
     RvseCncl(RvseCnclOrder),
+}
+
+impl OrderKind {
+    /// A cancel or a sell: what reduces risk goes before a buy.
+    fn urgent(&self) -> bool {
+        match self {
+            OrderKind::Cash(order) => order.side == crate::order::OrderSide::Sell,
+            OrderKind::RvseCncl(_) => true,
+        }
+    }
 }
 
 struct OrderJob {
@@ -204,6 +232,8 @@ struct Shared {
     state: Mutex<State>,
     notify: Notify,
     stop: AtomicBool,
+    /// `KIS_PAPER_SUBMIT` of the client's credentials.
+    submit: SubmitMode,
     /// Test seam: while set, the worker starts no order.
     #[cfg(test)]
     hold: AtomicBool,
@@ -253,13 +283,21 @@ impl PaperService {
         hts_id: Option<SecretString>,
         config: ServiceConfig,
     ) -> Result<PaperService, KisError> {
+        let mut client = client;
         let shared = Arc::new(Shared {
             state: Mutex::new(State::default()),
             notify: Notify::new(),
             stop: AtomicBool::new(false),
+            submit: client.submit_mode(),
             #[cfg(test)]
             hold: AtomicBool::new(false),
         });
+        let waiting = Arc::downgrade(&shared);
+        client.set_preempt(Arc::new(move || {
+            waiting
+                .upgrade()
+                .is_some_and(|shared| order_waiting(&shared))
+        }));
         lock(&shared.state).status.enabled = hts_id.is_some();
         let thread_shared = shared.clone();
         let thread = std::thread::Builder::new()
@@ -289,6 +327,24 @@ impl PaperService {
         })
     }
 
+    /// Whether this service can send an order at all: a build with the order
+    /// sender (feature `order`) and credentials that allow submission
+    /// (`KIS_PAPER_SUBMIT=1`). `Err` with why otherwise — every send is then
+    /// refused before anything leaves.
+    ///
+    /// # Errors
+    ///
+    /// The reason no order can be sent.
+    pub fn order_capable(&self) -> Result<(), String> {
+        if !cfg!(feature = "order") {
+            return Err(NO_ORDER_SENDER.to_string());
+        }
+        if self.shared.submit != SubmitMode::Submit {
+            return Err(KisError::SubmitDisabled.to_string());
+        }
+        Ok(())
+    }
+
     /// Sends one cash order and waits at most `wait` (module doc).
     pub fn submit_cash(&self, order: CashOrder, wait: Duration) -> SendAnswer {
         self.send(OrderKind::Cash(order), wait)
@@ -309,11 +365,25 @@ impl PaperService {
             let mut state = lock(&self.shared.state);
             state.next_request += 1;
             let request = state.next_request;
-            state.orders.push_back(OrderJob {
-                request,
-                kind,
-                ticket: ticket.clone(),
-            });
+            // A cancel or a sell goes ahead of every buy still queued (never
+            // ahead of another cancel or sell: those keep their order).
+            let at = if kind.urgent() {
+                state
+                    .orders
+                    .iter()
+                    .position(|job| !job.kind.urgent())
+                    .unwrap_or(state.orders.len())
+            } else {
+                state.orders.len()
+            };
+            state.orders.insert(
+                at,
+                OrderJob {
+                    request,
+                    kind,
+                    ticket: ticket.clone(),
+                },
+            );
             request
         };
         self.shared.notify.notify_one();
@@ -386,6 +456,7 @@ impl PaperService {
     }
 
     #[cfg(test)]
+    #[cfg_attr(not(feature = "order"), allow(dead_code))]
     pub(crate) fn hold(&self, held: bool) {
         self.shared.hold.store(held, Ordering::Release);
         self.shared.notify.notify_one();
@@ -423,6 +494,17 @@ async fn run(
     }
 }
 
+/// Whether an order waits that the worker may start now.
+fn order_waiting(shared: &Shared) -> bool {
+    #[cfg(test)]
+    {
+        if shared.hold.load(Ordering::Acquire) {
+            return false;
+        }
+    }
+    !lock(&shared.state).orders.is_empty()
+}
+
 fn next_order(shared: &Shared) -> Option<OrderJob> {
     #[cfg(test)]
     {
@@ -448,14 +530,7 @@ async fn worker(shared: Arc<Shared>, mut client: KisPaperClient, config: Service
             {
                 continue;
             }
-            let answer = match KisPaperOrderSender::new(&mut client) {
-                Err(error) => Err(error),
-                Ok(mut sender) => match &job.kind {
-                    OrderKind::Cash(order) => sender.submit_cash_order(order).await,
-                    OrderKind::RvseCncl(order) => sender.submit_rvsecncl(order).await,
-                },
-            }
-            .map_err(|error| error.to_string());
+            let answer = send_order(&mut client, &job.kind).await;
             deliver(&shared, &job, answer);
             continue;
         }
@@ -476,6 +551,10 @@ async fn worker(shared: Arc<Shared>, mut client: KisPaperClient, config: Service
                                 at_ns,
                             });
                         }
+                        // Gave way to an order: asked again right after it.
+                        Err(KisError::Preempted { .. }) => {
+                            state.queries.push_front(Query::DailyCcld(date));
+                        }
                         Err(error) => {
                             state.cache.last_error = Some(Stamped {
                                 value: error.to_string(),
@@ -488,8 +567,10 @@ async fn worker(shared: Arc<Shared>, mut client: KisPaperClient, config: Service
             continue;
         }
         if tokio::time::Instant::now() >= next_refresh {
-            refresh(&shared, &mut client, &config).await;
-            next_refresh = tokio::time::Instant::now() + config.refresh_every;
+            // A refresh an order preempted starts over right after it.
+            if refresh(&shared, &mut client, &config).await {
+                next_refresh = tokio::time::Instant::now() + config.refresh_every;
+            }
             continue;
         }
         tokio::select! {
@@ -497,6 +578,30 @@ async fn worker(shared: Arc<Shared>, mut client: KisPaperClient, config: Service
             () = tokio::time::sleep_until(next_refresh) => {}
         }
     }
+}
+
+/// Sends one order through the client's order sender — or, in a build without
+/// one, refuses it before anything leaves.
+#[cfg(feature = "order")]
+async fn send_order(client: &mut KisPaperClient, kind: &OrderKind) -> Result<OrderOutcome, String> {
+    match KisPaperOrderSender::new(client) {
+        Err(error) => Err(error),
+        Ok(mut sender) => match kind {
+            OrderKind::Cash(order) => sender.submit_cash_order(order).await,
+            OrderKind::RvseCncl(order) => sender.submit_rvsecncl(order).await,
+        },
+    }
+    .map_err(|error| error.to_string())
+}
+
+/// Sends one order through the client's order sender — or, in a build without
+/// one, refuses it before anything leaves.
+#[cfg(not(feature = "order"))]
+async fn send_order(
+    _client: &mut KisPaperClient,
+    _kind: &OrderKind,
+) -> Result<OrderOutcome, String> {
+    Err(NO_ORDER_SENDER.to_string())
 }
 
 /// Hands `answer` to the job's waiter, or keeps it as a late answer when the
@@ -515,7 +620,9 @@ fn deliver(shared: &Shared, job: &OrderJob, answer: Result<OrderOutcome, String>
     job.ticket.ready.notify_all();
 }
 
-async fn refresh(shared: &Shared, client: &mut KisPaperClient, config: &ServiceConfig) {
+/// One account refresh; `false` when an order preempted it (it is then
+/// started over right after the order, module doc).
+async fn refresh(shared: &Shared, client: &mut KisPaperClient, config: &ServiceConfig) -> bool {
     let balance = client.inquire_balance().await;
     let at_ns = now_ns();
     {
@@ -527,6 +634,7 @@ async fn refresh(shared: &Shared, client: &mut KisPaperClient, config: &ServiceC
                     at_ns,
                 });
             }
+            Err(KisError::Preempted { .. }) => return false,
             Err(error) => {
                 state.cache.last_error = Some(Stamped {
                     value: error.to_string(),
@@ -536,11 +644,11 @@ async fn refresh(shared: &Shared, client: &mut KisPaperClient, config: &ServiceC
         }
     }
     // An order that arrived meanwhile goes before the second query.
-    if lock(&shared.state).orders.front().is_some() {
-        return;
+    if order_waiting(shared) {
+        return false;
     }
     let Some((pdno, price)) = &config.buying_power_probe else {
-        return;
+        return true;
     };
     let power = client.inquire_buying_power(pdno, *price).await;
     let at_ns = now_ns();
@@ -552,6 +660,7 @@ async fn refresh(shared: &Shared, client: &mut KisPaperClient, config: &ServiceC
                 at_ns,
             });
         }
+        Err(KisError::Preempted { .. }) => return false,
         Err(error) => {
             state.cache.last_error = Some(Stamped {
                 value: error.to_string(),
@@ -559,6 +668,7 @@ async fn refresh(shared: &Shared, client: &mut KisPaperClient, config: &ServiceC
             });
         }
     }
+    true
 }
 
 /// Restarts the notice channel's continuity: whatever happens before `at_ns`
