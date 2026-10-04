@@ -903,6 +903,48 @@ fn a_bar_becomes_four_points_in_bar_path_order_at_the_quarter_marks() {
         && p.point().auction_price().is_none()));
 }
 
+/// A KIS US minute-history / REST-tape row is priced at the quality its values
+/// earn, not at its label (`stock_data::volume_basis::effective_bar_quality`,
+/// the readers' rule): written under the old blanket `DEGRADED` with its
+/// turnover inside the bar it is `HEALTHY`, without turnover `DEGRADED`; an S1
+/// bar's `DEGRADED` (an outage overlapped its second) stands.
+#[test]
+fn a_us_kis_minute_row_is_taken_at_the_quality_its_values_earn() {
+    let mut us = bar(
+        "US:AAPL",
+        0,
+        (2_500_000, 2_510_000, 2_490_000, 2_505_000),
+        400,
+    );
+    us.market = "US".to_string();
+    us.price_scale = 4;
+    us.source_id = "kis_overseas_minute".to_string();
+    us.quality = "DEGRADED".to_string();
+    us.turnover = Some(2_500_000 * 400);
+    let quality = |row: &BarRow| {
+        let points = bar_points(row, SessionPhase::Regular, &[None; 4], &[None; 4]).unwrap();
+        assert!(points.iter().all(|p| p.quality() == points[0].quality()));
+        points[0].quality()
+    };
+    assert_eq!(quality(&us), Quality::Healthy);
+    let mut outside = us.clone();
+    outside.turnover = Some(2_510_001 * 400);
+    assert_eq!(
+        quality(&outside),
+        Quality::Degraded,
+        "average price above the high"
+    );
+    let mut no_turnover = us.clone();
+    no_turnover.turnover = None;
+    assert_eq!(quality(&no_turnover), Quality::Degraded);
+    let mut rest = us.clone();
+    rest.source_id = "kis-rest".to_string();
+    assert_eq!(quality(&rest), Quality::Healthy);
+    let mut s1 = us.clone();
+    s1.source_id = "kis-ws".to_string();
+    assert_eq!(quality(&s1), Quality::Degraded, "an S1 outage mark stands");
+}
+
 /// Four shares print one each; three print nothing — a point states its second
 /// and no invented size. A row that cannot be true is refused, never repaired.
 #[test]

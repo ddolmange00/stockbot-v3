@@ -141,6 +141,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use stock_data::calendar::{MarketCalendar, SessionState, local_datetime, market_tz};
 use stock_data::regime::{ANNUALIZATION_TRADING_DAYS, realized_vol};
+use stock_data::volume_basis::effective_bar_quality;
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::error::DomainError;
 use stock_domain::instrument::InstrumentId;
@@ -294,7 +295,12 @@ pub fn bar_path(bar: &BarRow) -> [i64; POINTS_PER_BAR] {
 /// ([`TradeOrigin::BarClose`]); when that is zero the point carries no print at
 /// all rather than an invented size, so a bar that traded fewer than four
 /// shares states its second and nothing fillable. The snapshot quality is the
-/// bar's own (`HEALTHY`, or `DEGRADED` when an outage overlapped the second).
+/// bar's own (`HEALTHY`, or `DEGRADED` when an outage overlapped the second),
+/// except a KIS US REST-tape / minute-history row's, which is the quality its
+/// values earn whatever its label says — the readers' one rule
+/// (`stock_data::volume_basis::effective_bar_quality`, as
+/// `NormalizedFact::from_bar_of`): rows written before 2026-10-05 carry a
+/// blanket `DEGRADED`.
 ///
 /// # Errors
 ///
@@ -319,8 +325,19 @@ pub fn bar_points(
     let mut scaled = bar.clone();
     at_market_scale(&mut scaled).map_err(|error| FeedError::bar(bar, error.to_string()))?;
     let bar = &scaled;
-    let quality = Quality::from_code(&bar.quality)
+    let label = Quality::from_code(&bar.quality)
         .map_err(|error| FeedError::bar(bar, format!("quality: {error}")))?;
+    let market = MarketId::from_code(&bar.market)
+        .map_err(|error| FeedError::bar(bar, format!("market: {error}")))?;
+    let quality = effective_bar_quality(
+        market,
+        &bar.source_id,
+        label,
+        bar.low,
+        bar.high,
+        bar.volume,
+        bar.turnover,
+    );
     for (name, raw) in [
         ("open", bar.open),
         ("high", bar.high),
