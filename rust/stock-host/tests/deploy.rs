@@ -1232,6 +1232,14 @@ fn the_paper_tables_are_passed_through_only_when_declared() {
     let isolated = world.root.0.join("operator-paper.toml");
     std::fs::write(&isolated, text + &paper).expect("operator written");
     let generated = deploy::init(&isolated, at).unwrap_or_else(|error| panic!("{error}"));
+    assert!(
+        generated
+            .warnings
+            .iter()
+            .any(|warning| warning.contains(deploy::PAPER_EXECD_BUILD)),
+        "the kis-paper-order execd build is named: {:?}",
+        generated.warnings
+    );
     let path = world.out().join(deploy::SHADOW_CONFIG_FILE);
     let shadow = read_json(&path);
     assert_eq!(shadow["paper"][0]["account_id"], "KR-PAPER-1", "{shadow}");

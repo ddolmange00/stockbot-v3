@@ -94,8 +94,13 @@
 //! written and the files are the Shadow deployment's, byte for byte. A paper
 //! deployment's execd holds broker credentials, so `[[paper]]` is refused
 //! unless `[deployment]` states `execd_has_broker_credentials = true` and
-//! `isolated_service_identity = true` — the boot would refuse it anyway
-//! (`CredentialOwnership::with_paper_venues`).
+//! `isolated_service_identity = true` — caught here, before a deploy; execd
+//! itself would open no paper venue without the identity (each `DISABLED`,
+//! `PAPER_ISOLATION_REQUIRED`) and run Shadow. A paper deployment's
+//! `stock-execd.exe` must also be the `kis-paper-order` build
+//! ([`PAPER_EXECD_BUILD`], warned on every generation): a default build
+//! disables every paper venue (`PAPER_ORDER_FEATURE_ABSENT`). This generator
+//! starts no process, so it cannot ask the binary which build it is.
 //!
 //! Nothing here starts a process, opens a socket or reads the collector's,
 //! the account reader's or a paper account's env file (their paths are passed
@@ -1862,6 +1867,12 @@ fn identities(ids: &IdentitiesDecl) -> Result<()> {
     Ok(())
 }
 
+/// The build a paper deployment's `stock-execd.exe` must come from, after
+/// the default build of every other binary (`rust/stock-host/Cargo.toml`,
+/// feature `kis-paper-order`): it replaces `stock-execd.exe` alone.
+pub const PAPER_EXECD_BUILD: &str =
+    "cargo build --release --locked -p stock-host --bin stock-execd --features kis-paper-order";
+
 #[allow(clippy::too_many_lines)]
 /// `[[paper]]` needs an execd that is declared to hold broker credentials and
 /// runs as its own service identity (module doc).
@@ -1884,6 +1895,11 @@ fn generate(operator: OperatorFile, now_ns: i64) -> Result<Generated> {
     broker_view(operator.broker_view.as_ref())?;
     identities(&operator.identities)?;
     paper_identity(&operator)?;
+    if !operator.paper.is_empty() {
+        warnings.push(format!(
+            "[[paper]] declared: stock-execd.exe must be the kis-paper-order build              ({PAPER_EXECD_BUILD}, after the default build) — a default build disables              every paper venue (PAPER_ORDER_FEATURE_ABSENT) while Shadow runs"
+        ));
+    }
     let tape_from_ns = DateTime::parse_from_rfc3339(&operator.runner.tape_from)
         .ok()
         .and_then(|at| at.timestamp_nanos_opt())

@@ -645,6 +645,29 @@ async fn the_server_serves_portfolio_and_review_as_runtime_source() {
     }
     let (status, _) = get(addr, "/api/v1/runtime/review?market=JP").await;
     assert_eq!(status, 422);
+    // `account=`: the named account, unknown 404, blank 422 (the account models' rule).
+    for path in ["portfolio", "review"] {
+        let (status, body) = get(
+            addr,
+            &format!("/api/v1/runtime/{path}?market=KR&account={ACCOUNT_KR}"),
+        )
+        .await;
+        assert_eq!(status, 200, "{path}: {body}");
+        let named = if path == "portfolio" {
+            &body["data"]["account"]["account_id"]
+        } else {
+            &body["data"]["account_id"]
+        };
+        assert_eq!(named, ACCOUNT_KR, "{path}: {body}");
+        let (status, body) = get(
+            addr,
+            &format!("/api/v1/runtime/{path}?market=KR&account=KR-NOBODY"),
+        )
+        .await;
+        assert_eq!(status, 404, "{path}: {body}");
+        let (status, body) = get(addr, &format!("/api/v1/runtime/{path}?market=KR&account=")).await;
+        assert_eq!(status, 422, "{path}: {body}");
+    }
     running.stop().await.unwrap();
 }
 
@@ -684,15 +707,20 @@ fn a_paper_account_beside_the_shadow_one_leaves_the_shadow_account_the_default()
     )
     .unwrap();
     assert_eq!(data["account"]["account_id"], "KR-PAPER-1", "{data}");
-    let (data, _) =
-        review::review_for(&fx.config, &fx.names, Some("KR"), Some("KR-NOBODY"), NOW_US).unwrap();
-    assert!(data["account_id"].is_null(), "{data}");
-    assert!(
-        data["shadow_results_blank_reason"]
-            .as_str()
-            .is_some_and(|reason| reason.contains("KR-NOBODY")),
-        "{data}"
-    );
+    // `account=` as the account models take it: unknown is nothing by that
+    // id (404), blank is out of contract (422).
+    for read in [review::review_for, review::portfolio_for] {
+        match read(&fx.config, &fx.names, Some("KR"), Some("KR-NOBODY"), NOW_US) {
+            Err(runtime::Refused::NotFound(reason)) => {
+                assert!(reason.contains("KR-NOBODY"), "{reason}");
+            }
+            other => panic!("unknown account: {other:?}"),
+        }
+        assert!(matches!(
+            read(&fx.config, &fx.names, Some("KR"), Some(""), NOW_US),
+            Err(runtime::Refused::Invalid("INVALID_ACCOUNT", _))
+        ));
+    }
 
     // US: neither account has an order and the heartbeat cannot be pinned
     // on one of two — no default, and the reason says how to name one.

@@ -19,7 +19,9 @@ use crate::service::{
     Clock, HostError, HostService, ReadinessSource, Request, Result, StopSource, Time,
 };
 use crate::shadow_config::{
-    ExecdLog, KisPaperOpener, PaperVenueLog, ShadowConfig, ShadowExecd, VenueReadiness,
+    ExecdLog, KisPaperOpener, PAPER_ISOLATION_REQUIRED, PAPER_ORDER_FEATURE_ABSENT,
+    PAPER_ORDER_LINKED, PaperBrokerOpener, PaperOpenRefused, PaperStatusFile, PaperVenueLog,
+    RefusingPaperOpener, ShadowConfig, ShadowExecd, VenueReadiness,
 };
 
 const TICK: Duration = Duration::from_millis(50);
@@ -579,14 +581,18 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
         &options.deployment,
         kind,
     )?;
-    // An execd that runs declared paper venues holds broker credentials: without the
-    // isolated service identity it is refused here, before the cutover and before any
-    // database opens (`CredentialOwnership::with_paper_venues`).
+    // The measured credential ownership, before the cutover and before any database
+    // opens: a broker credential variable in this process's own environment is judged
+    // here (`Deployment::with_paper_venues`). A declared paper venue changes nothing yet —
+    // execd holds paper credentials only once it opened one, and opens one only where the
+    // deployment has the isolated service identity (`permits_paper_credentials`);
+    // otherwise its venues are DISABLED and Shadow runs (`shadow_config`, "Paper venues").
     let paper_declared = kind == ServiceKind::Execd
         && shadow
             .as_ref()
             .is_some_and(|config| !config.paper_venues().is_empty());
-    let deployment = deployment.with_paper_venues(paper_declared)?;
+    let deployment = deployment.with_paper_venues(false)?;
+    let paper_permitted = paper_declared && deployment.permits_paper_credentials();
     deployment.verify_rollback()?;
     // THE cutover step, before any SQLite file exists: a live legacy daemon, an autostart
     // residue or an unflat legacy book refuses the boot instead of latching the Python fence
@@ -703,39 +709,78 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             format!("stock-runtime:{}", std::process::id()),
         )
     });
+    let mut paper_log = PaperVenueLog::new();
+    let mut paper_file = None;
     let mut shadow_execd = match shadow {
         Some(config) if kind == ServiceKind::Execd => {
             let config_sha256 = config.sha256().to_owned();
             // Every declared paper venue's broker I/O is opened here — its env file read by
-            // the path the config names, nothing else — and nowhere else.
-            let execd = shadow_boot(
-                "venue",
-                ShadowExecd::open(config, &host, clock.sample()?, &mut KisPaperOpener::new()),
-            )?
-            .following_demand(&options.directory);
-            let paper: Vec<String> = execd
-                .paper_status(now)
-                .into_iter()
-                .map(|status| status.account_id)
-                .collect();
+            // the path the config names, nothing else — and nowhere else. A build without
+            // the order sender, or a deployment without the isolated service identity,
+            // reads no env file: every declared venue is DISABLED with that code.
+            let mut kis = KisPaperOpener::new();
+            let mut refusing;
+            let opener: &mut dyn PaperBrokerOpener = if !PAPER_ORDER_LINKED {
+                refusing = RefusingPaperOpener(PaperOpenRefused::new(
+                    PAPER_ORDER_FEATURE_ABSENT,
+                    "this stock-execd was built without the kis-paper-order feature",
+                ));
+                &mut refusing
+            } else if !paper_permitted {
+                refusing = RefusingPaperOpener(PaperOpenRefused::new(
+                    PAPER_ISOLATION_REQUIRED,
+                    "the deployment does not declare the isolated service identity a \
+                     credential-holding execd needs",
+                ));
+                &mut refusing
+            } else {
+                &mut kis
+            };
+            let at = clock.sample()?;
+            let execd = shadow_boot("venue", ShadowExecd::open(config, &host, at, opener))?
+                .following_demand(&options.directory);
+            drop(kis);
+            let statuses = execd.paper_status(at);
+            let (paper, disabled): (Vec<_>, Vec<_>) = statuses
+                .iter()
+                .partition(|status| status.reason_code.is_none());
             eprintln!(
                 "{}",
                 serde_json::json!({
                     "event": "SHADOW_VENUE_OPENED", "config_sha256": config_sha256,
                     "session": execd.session(), "watched": execd.driver().watched().len(),
-                    "paper": paper,
+                    "paper": paper.iter().map(|status| &status.account_id).collect::<Vec<_>>(),
+                    "paper_disabled": disabled
+                        .iter()
+                        .map(|status| serde_json::json!({
+                            "account_id": status.account_id, "reason_code": status.reason_code,
+                        }))
+                        .collect::<Vec<_>>(),
                 })
             );
+            let lines = paper_log.step(&statuses, at).unwrap_or_else(|_| {
+                eprintln!("paper venue status log line refused");
+                Vec::new()
+            });
+            lines.iter().for_each(|line| eprintln!("{line}"));
+            let mut file = PaperStatusFile::new(&options.directory, paper_declared);
+            if let Some(line) = file.step(&statuses, !lines.is_empty(), at) {
+                eprintln!("{line}");
+            }
+            paper_file = Some(file);
             Some(execd)
         }
         _ => None,
     };
+    // What execd holds from here on: an opened paper venue keeps its credentials, and the
+    // ownership is judged so in every host sample (`CredentialOwnership::with_paper_venues`).
+    let deployment = deployment
+        .with_paper_venues(shadow_execd.as_ref().is_some_and(ShadowExecd::paper_opened))?;
     // The last failure logged per Shadow stage, and the last rollover: each is
     // logged once per episode.
     let (mut runner_fault, mut rollover_fault, mut driver_fault) = (None, None, None);
     let mut last_rollover = None;
     let mut execd_log = ExecdLog::new();
-    let mut paper_log = PaperVenueLog::new();
     let mut stop = Stop(false);
     let mut interval = tokio::time::interval(TICK);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -1106,9 +1151,22 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                     }
                     // Each paper venue's own readiness, on change: never part of
                     // the Shadow venues' conditions below.
-                    match paper_log.step(&execd.paper_status(now), now) {
-                        Ok(lines) => lines.iter().for_each(|line| eprintln!("{line}")),
-                        Err(_) => eprintln!("paper venue status log line refused"),
+                    let statuses = execd.paper_status(now);
+                    let changed = match paper_log.step(&statuses, now) {
+                        Ok(lines) => {
+                            lines.iter().for_each(|line| eprintln!("{line}"));
+                            !lines.is_empty()
+                        }
+                        Err(_) => {
+                            eprintln!("paper venue status log line refused");
+                            false
+                        }
+                    };
+                    if let Some(line) = paper_file
+                        .as_mut()
+                        .and_then(|file| file.step(&statuses, changed, now))
+                    {
+                        eprintln!("{line}");
                     }
                     driver_fault = None;
                     Ok(())

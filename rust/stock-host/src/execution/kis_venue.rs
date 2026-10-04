@@ -79,6 +79,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::Serialize;
@@ -95,7 +96,9 @@ use stock_broker_kis::order::{
 };
 use stock_broker_kis::tr;
 use stock_broker_kis::value::KisDecimal;
+use stock_data::calendar::MarketCalendar;
 use stock_data::cost::{CostModelVersion, KrCostModel};
+use stock_data::resample::session_interval;
 use stock_domain::error::DomainError;
 use stock_domain::execution::OrderState;
 use stock_domain::instrument::{InstrumentId, VenueSymbol};
@@ -596,16 +599,28 @@ fn kst_instant(trade_date: &str, hhmmss: &str) -> Option<i64> {
 }
 
 /// The wall instant the KST trade date `YYYYMMDD` ends (the next day's
-/// 00:00 KST). A `DAY` order of that date works at the broker no later: KRX
-/// retires the regular session's unfilled orders at its close (15:30 KST, an
-/// hour later on the CSAT day), so the date's end is a bound that holds
-/// whatever the session's hours were. An earlier, session-close bound needs
-/// the market calendar, which this venue is not handed.
-fn day_end_ns(trade_date: &str) -> Option<i64> {
+/// 00:00 KST): the bound a venue handed no calendar
+/// ([`KisPaperVenue::with_calendar`]) judges a `DAY` order's end by. KRX
+/// retires the regular session's unfilled orders at its close and the
+/// after-close windows end before midnight, so the date's end is a bound
+/// that holds whatever the session's hours were — later than the session's,
+/// never earlier.
+fn date_end_ns(trade_date: &str) -> Option<i64> {
     let date = chrono::NaiveDate::parse_from_str(trade_date, "%Y%m%d").ok()?;
     let next = date.succ_opt()?;
     kst_instant(&next.format("%Y%m%d").to_string(), "000000")
 }
+
+/// How long after the regular session's completion a `DAY` order of the
+/// paper account may still fill: `[U]` the contest's rules say an unfilled
+/// order may still be filled by real prints until 16:00 KST after the close
+/// (the after-close windows), so its end is judged no earlier than 30
+/// minutes past the session's completion.
+pub const PAPER_DAY_AFTER_CLOSE_NS: i64 = 30 * 60 * 1_000_000_000;
+
+/// `[U]` The earliest KST time of a trade date a `DAY` order's end is judged
+/// at, whatever the calendar says (the contest's 16:00).
+pub const PAPER_DAY_END_FLOOR_HHMMSS: &str = "160000";
 
 /// Whether an order in `state` works at the broker (sent, its fate known,
 /// not sealed).
@@ -826,6 +841,12 @@ pub struct PaperVenueStatus {
     pub account_id: String,
     /// `KIS_PAPER`.
     pub venue: &'static str,
+    /// [`PAPER_VENUE_ENABLED`], or [`PAPER_VENUE_DISABLED`]: the declared venue
+    /// was not opened — no credential of it loaded, nothing sent — and Shadow
+    /// runs without it ([`PaperVenueStatus::disabled`]).
+    pub state: &'static str,
+    /// Why it is disabled (a `PAPER_*` code); `None` while it is enabled.
+    pub reason_code: Option<&'static str>,
     /// The broker takes orders from this venue now.
     pub order_capability: bool,
     /// Account answers fresh and the notice channel continuous: new risk may go.
@@ -836,6 +857,30 @@ pub struct PaperVenueStatus {
     pub universe_generation: Option<u64>,
     /// Orders matched to no broker evidence in time, handed to an operator.
     pub manual_intervention: Vec<String>,
+}
+
+/// [`PaperVenueStatus::state`] of an opened venue.
+pub const PAPER_VENUE_ENABLED: &str = "ENABLED";
+/// [`PaperVenueStatus::state`] of a declared venue execd did not open.
+pub const PAPER_VENUE_DISABLED: &str = "DISABLED";
+
+impl PaperVenueStatus {
+    /// The status of the declared paper account `account_id` execd did not
+    /// open: `DISABLED` for `code`, `detail` (path and key names at most,
+    /// never a value) as its one reason.
+    pub fn disabled(account_id: &str, code: &'static str, detail: &str) -> PaperVenueStatus {
+        PaperVenueStatus {
+            account_id: account_id.to_string(),
+            venue: PaperVenue::KisPaper.code(),
+            state: PAPER_VENUE_DISABLED,
+            reason_code: Some(code),
+            order_capability: false,
+            new_risk_ready: false,
+            degraded: vec![format!("{code}: {detail}")],
+            universe_generation: None,
+            manual_intervention: Vec::new(),
+        }
+    }
 }
 
 /// The KIS paper venue (module doc).
@@ -892,6 +937,9 @@ pub struct KisPaperVenue {
     /// Faults of the venue's own bookkeeping by kind (an account answer it could not
     /// state), a fixed sentence, cleared by the next good answer.
     faults: BTreeMap<String, String>,
+    /// The market calendar a `DAY` order's end is judged by
+    /// ([`KisPaperVenue::with_calendar`]); `None` = the trade date's end.
+    calendar: Option<Arc<dyn MarketCalendar + Send + Sync>>,
 }
 
 impl std::fmt::Debug for KisPaperVenue {
@@ -963,7 +1011,64 @@ impl KisPaperVenue {
             unsent: BTreeMap::new(),
             cancel_unsent: BTreeMap::new(),
             faults: BTreeMap::new(),
+            calendar: None,
         })
+    }
+
+    /// The venue judging a `DAY` order's end by `calendar`'s session
+    /// ([`KisPaperVenue::day_end_ns`]) instead of the trade date's end.
+    ///
+    /// # Errors
+    ///
+    /// [`DomainError::InvalidField`] for a calendar of another market than
+    /// the venue's.
+    pub fn with_calendar(
+        mut self,
+        calendar: Arc<dyn MarketCalendar + Send + Sync>,
+    ) -> Result<KisPaperVenue, DomainError> {
+        if calendar.market() != self.market() {
+            return Err(DomainError::InvalidField {
+                field: "kis_paper_venue".to_string(),
+                reason: "the calendar is another market's".to_string(),
+            });
+        }
+        self.calendar = Some(calendar);
+        Ok(self)
+    }
+
+    /// The wall instant from which a `DAY` order of the KST trade date
+    /// `YYYYMMDD` no longer works at the broker, so its daily-order row's
+    /// cumulative is its last:
+    ///
+    /// * with a calendar, the session's completion on that date (15:30 KST,
+    ///   later on a day the calendar shifts, the CSAT day) plus
+    ///   [`PAPER_DAY_AFTER_CLOSE_NS`], and never before 16:00 KST of the date
+    ///   (`[U]` the contest's after-close fills);
+    /// * without one, or for a date the calendar does not know as a session,
+    ///   the date's end ([`date_end_ns`]) — a later bound, never an earlier
+    ///   one.
+    pub fn day_end_ns(&self, trade_date: &str) -> Option<i64> {
+        let fallback = date_end_ns(trade_date);
+        let Some(calendar) = &self.calendar else {
+            return fallback;
+        };
+        let Ok(date) = chrono::NaiveDate::parse_from_str(trade_date, "%Y%m%d") else {
+            return fallback;
+        };
+        let Ok(Some(session)) = session_interval(
+            stock_domain::arrow_schema::Timeframe::D1,
+            calendar.as_ref(),
+            date,
+        ) else {
+            return fallback;
+        };
+        let floor = kst_instant(trade_date, PAPER_DAY_END_FLOOR_HHMMSS)?;
+        Some(
+            session
+                .end_ns
+                .saturating_add(PAPER_DAY_AFTER_CLOSE_NS)
+                .max(floor),
+        )
     }
 
     /// The account.
@@ -1344,8 +1449,8 @@ impl KisPaperVenue {
     ///   them (`unattributed_filled`, `pending_attribution`): a fill notice
     ///   cannot settle any more of the order, so its row is asked for again
     ///   every [`DAILY_CCLD_REFRESH_NS`] and each larger cumulative restated;
-    /// * a `DAY` order past its trade date: it no longer works at the broker,
-    ///   so its row's cumulative is its last, and the remainder is expired
+    /// * a `DAY` order past its session's end ([`KisPaperVenue::day_end_ns`]):
+    ///   it no longer works at the broker, so its row's cumulative is its last, and the remainder is expired
     ///   (`CANCELLED`, the fills kept). With no row past
     ///   [`KisPaperVenueConfig::unknown_escalate_after_ns`] it is held in
     ///   `UNKNOWN_RECOVERY` for an operator — never sealed unseen.
@@ -1372,7 +1477,7 @@ impl KisPaperVenue {
         let gap = self.gap.contains(&intent);
         let held =
             record.unattributed_filled().raw() > 0 || !record.pending_attribution().is_empty();
-        let expiry = day_end_ns(&trade_date).filter(|end| now_ns >= *end);
+        let expiry = self.day_end_ns(&trade_date).filter(|end| now_ns >= *end);
         if !gap && !held && expiry.is_none() {
             self.row_needs.remove(&intent);
             return WorkingVerdict::Fine;
@@ -2137,7 +2242,7 @@ impl KisPaperVenue {
         };
         let row = rows.iter().find(|row| row.odno_key == odno_key(odno));
         let expired = split_broker_order_id(broker_id)
-            .and_then(|(date, _)| day_end_ns(&date))
+            .and_then(|(date, _)| self.day_end_ns(&date))
             .is_some_and(|end| now_ns >= end);
         if continuous && !expired {
             // Accepted with nothing filled; its fill notices follow (`bind`).
@@ -2176,7 +2281,7 @@ impl KisPaperVenue {
     /// * a refused quantity (`rjct_qty`, `[U]`) with nothing filled →
     ///   `REJECTED`; with something filled → `CANCELLED`, the remainder dead;
     /// * `cncl_yn = Y` (`[U]`), or a `DAY` order past its trade date (it no
-    ///   longer works at the broker, [`day_end_ns`]) → `CANCELLED`, the fills
+    ///   longer works at the broker, [`KisPaperVenue::day_end_ns`]) → `CANCELLED`, the fills
     ///   kept, the remainder dead;
     /// * otherwise `PARTIAL` or `ACK`, the cancelled split not stated.
     fn row_resolution(
@@ -2193,7 +2298,7 @@ impl KisPaperVenue {
         }
         let refused = row.rjct_qty.is_some_and(|refused| refused > 0);
         let expired = split_broker_order_id(broker_id)
-            .and_then(|(date, _)| day_end_ns(&date))
+            .and_then(|(date, _)| self.day_end_ns(&date))
             .is_some_and(|end| now_ns >= end);
         let dead = qty - filled;
         let (observed, cancelled, why) = if filled == qty {
@@ -2294,6 +2399,8 @@ impl KisPaperVenue {
         PaperVenueStatus {
             account_id: self.config.account_id.clone(),
             venue: PaperVenue::KisPaper.code(),
+            state: PAPER_VENUE_ENABLED,
+            reason_code: None,
             order_capability: capability.is_ok(),
             new_risk_ready: degraded.is_empty(),
             degraded,

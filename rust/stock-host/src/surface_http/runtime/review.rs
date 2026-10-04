@@ -357,7 +357,7 @@ fn venue_of(
 /// The account a model shows and the deployment holding it, or why there is
 /// none — the default-account rule of the account models
 /// (`RuntimeRead::select_account`): `named` (the request's `account=`) is
-/// that account of `market`; without it a market with one account shows it
+/// that account of `market` (blank `422`, unknown `404`); without it a market with one account shows it
 /// unless its venue is known to be another than Shadow, and a market with
 /// several shows its one `SHADOW` account — a paper account beside it never
 /// empties the tabs, and when no single Shadow account stands out the reason
@@ -384,11 +384,26 @@ pub(super) fn home_for<'o>(
         }
     }
     if let Some(id) = named {
-        return Ok(found
+        // The `account=` rule of the account models (`named_read`): a blank
+        // name is out of contract (`422`), an account no deployment holds is
+        // nothing by that id (`404`).
+        if id.is_empty() {
+            return Err(Refused::Invalid(
+                "INVALID_ACCOUNT",
+                "account 는 비어 있지 않은 계좌 ID".into(),
+            ));
+        }
+        return match found
             .into_iter()
             .find(|(home, _)| home.account.account_id == id)
-            .map(|(home, _)| home)
-            .ok_or_else(|| format!("{} 계좌 {id} 없음", market_word(market))));
+        {
+            Some((home, _)) => Ok(Ok(home)),
+            None => {
+                let mut reasons = vec![format!("{} 계좌 {id} 없음", market_word(market))];
+                reasons.extend(not_ready(&opened.files));
+                Err(Refused::NotFound(reasons.join("; ")))
+            }
+        };
     }
     let mut kinds = Vec::with_capacity(found.len());
     for (home, siblings) in &found {

@@ -31,8 +31,8 @@
 //! | `GET /api/v1/instrument/plan?market=&symbol=` | `ui.symbol_plan.v1` (plan/STR.md STR-24 — the conditional plan: what the runner's S04 rule waits for, where, on what evidence, stop and ladder, in template sentences; read only; [`super::symbol_plan`]) |
 //! | `GET /api/v1/watchlist` | `ui.watchlist.v1` |
 //! | `GET /api/v1/screener` | `ui.screener.v1` |
-//! | `GET /api/v1/runtime/portfolio?market=KR\|US` | `ui.runtime_portfolio.v1` (plan/UI.md §18), read on request |
-//! | `GET /api/v1/runtime/review?market=KR\|US` | `ui.runtime_review.v1` (plan/UI.md §18), read on request |
+//! | `GET /api/v1/runtime/portfolio?market=KR\|US[&account=]` | `ui.runtime_portfolio.v1` (plan/UI.md §18), read on request; the market's Shadow account, or with `account=` that account (blank `422`, unknown `404`) |
+//! | `GET /api/v1/runtime/review?market=KR\|US[&account=]` | `ui.runtime_review.v1` (plan/UI.md §18), read on request (same `account=` rule) |
 //! | `GET /api/v1/runtime/holding-events?market=KR\|US` | `ui.runtime_holding_events.v1` — the runner's holdings joined with the collected event caches (STR-9), read on request ([`super::runtime::holding_events`]) |
 //! | `GET /api/v1/runtime/review/attribution?market=KR\|US\|ALL&period=TODAY\|WEEK\|MONTH\|ALL` | `ui.runtime_review_attribution.v1` (plan/UI.md §18.1), read on request |
 //! | `GET /api/v1/instrument?market=&symbol=[&section=]` · `/api/v1/instrument/chart?market=&symbol=[&tf=D1][&limit=]` · `/api/v1/instrument/quick?market=&symbol=` · `/api/v1/runtime/instrument?market=&symbol=` | plan/UI.md §19 종목분석, read on request ([`super::analysis`]) |
@@ -1019,7 +1019,13 @@ async fn runtime_portfolio(
         headers,
         runtime::review::RUNTIME_PORTFOLIO,
         |config, names, pairs, now| {
-            runtime::review::portfolio(config, names, last(pairs, "market"), now)
+            runtime::review::portfolio_for(
+                config,
+                names,
+                last(pairs, "market"),
+                last(pairs, "account"),
+                now,
+            )
         },
     )
     .await
@@ -1061,7 +1067,13 @@ async fn runtime_review(
         headers,
         runtime::review::RUNTIME_REVIEW,
         |config, names, pairs, now| {
-            runtime::review::review(config, names, last(pairs, "market"), now)
+            runtime::review::review_for(
+                config,
+                names,
+                last(pairs, "market"),
+                last(pairs, "account"),
+                now,
+            )
         },
     )
     .await

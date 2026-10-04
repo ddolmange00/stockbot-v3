@@ -185,17 +185,19 @@ const fn held() -> bool {
 }
 
 impl CredentialOwnership {
-    /// The ownership of an execd that runs declared paper venues
-    /// (`shadow_config.v1` `paper`, `crate::shadow_config::PaperVenueDecl`):
-    /// such an execd reads the paper credential file and so **holds** broker
+    /// The ownership of an execd that opened paper venues (`shadow_config.v1`
+    /// `paper`, `crate::shadow_config::PaperVenueDecl`): such an execd read the
+    /// paper credential file and keeps the keys, so it **holds** broker
     /// credentials whatever the manifest declared, and [`Self::verify`] then
     /// requires the isolated service identity. There is no paper exemption
-    /// (`ARCHITECTURE.md` execd paper key boundary): a paper deployment
-    /// without the isolated identity is refused at boot. An execd with no
-    /// paper venue keeps the declaration as it is.
+    /// (`ARCHITECTURE.md` execd paper key boundary). The judgment follows what
+    /// the process holds: execd reads no paper env file without the isolated
+    /// identity (`Deployment::permits_paper_credentials`) — its venues are
+    /// then disabled and Shadow runs — and one that opened none keeps the
+    /// declaration as it is.
     #[must_use]
-    pub fn with_paper_venues(mut self, declared: bool) -> Self {
-        if declared {
+    pub fn with_paper_venues(mut self, opened: bool) -> Self {
+        if opened {
             self.execd_has_broker_credentials = true;
         }
         self

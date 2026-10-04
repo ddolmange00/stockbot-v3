@@ -282,9 +282,22 @@
 //! session-bound: a Shadow rollover hands every paper venue — its broker
 //! service included, never started twice — to the new driver
 //! (`ExecdDriver::take_paper_venues`). The paper accounts take the runner's
-//! HOT demand of their market like the Shadow account does. An execd running
-//! paper venues holds broker credentials: its boot is refused without the
-//! isolated service identity (`CredentialOwnership::with_paper_venues`).
+//! HOT demand of their market like the Shadow account does.
+//!
+//! A declared venue execd cannot open is **disabled**, never the composition:
+//! Shadow runs, and the venue's status ([`ShadowExecd::paper_status`],
+//! `PAPER_VENUE_STATUS`, [`PAPER_STATUS_FILE`]) is `DISABLED` with a code —
+//! [`PAPER_ORDER_FEATURE_ABSENT`] (an execd built without `kis-paper-order`),
+//! [`PAPER_ISOLATION_REQUIRED`] (a deployment without the isolated service
+//! identity), [`PAPER_ENV_MISSING`], [`PAPER_ENV_FORBIDDEN_KEY`],
+//! [`PAPER_ENV_INVALID`] (the env file), [`PAPER_DUPLICATE_ACCOUNT`] (one
+//! broker account under two labels: both), [`PAPER_SERVICE_START_FAILED`],
+//! [`PAPER_VENUE_REFUSED`]. The first two refuse before the env file is read;
+//! a disabled venue keeps no credential. An execd that did open a paper venue
+//! holds broker credentials and is judged so from then on
+//! (`Deployment::with_paper_venues`): it opens one only where the deployment
+//! has the isolated service identity. A document error is not a venue's: the
+//! file is refused at load, as for every other key.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -823,28 +836,119 @@ pub struct PaperIo {
     pub submit_enabled: bool,
 }
 
+/// A declared paper venue's code when this execd was built without the
+/// `kis-paper-order` feature (no order sender linked): not opened, its env
+/// file not read.
+pub const PAPER_ORDER_FEATURE_ABSENT: &str = "PAPER_ORDER_FEATURE_ABSENT";
+/// The deployment lacks the isolated service identity a credential-holding
+/// execd needs (`CredentialOwnership`): not opened, its env file not read.
+pub const PAPER_ISOLATION_REQUIRED: &str = "PAPER_ISOLATION_REQUIRED";
+/// The env file could not be read (absent, unreadable).
+pub const PAPER_ENV_MISSING: &str = "PAPER_ENV_MISSING";
+/// The env file holds a key this process must not load (another KIS
+/// namespace, a live-trading lock, an unknown `KIS_*` key, a repeated key,
+/// `KIS_PAPER_ENV` other than `paper`): `stock_broker_kis::config`'s guard.
+pub const PAPER_ENV_FORBIDDEN_KEY: &str = "PAPER_ENV_FORBIDDEN_KEY";
+/// The env file is malformed, or a required key is blank or out of shape.
+pub const PAPER_ENV_INVALID: &str = "PAPER_ENV_INVALID";
+/// Two declared labels are one broker account (`CANO` and product code):
+/// every label of it is disabled.
+pub const PAPER_DUPLICATE_ACCOUNT: &str = "PAPER_DUPLICATE_ACCOUNT";
+/// The broker service did not start.
+pub const PAPER_SERVICE_START_FAILED: &str = "PAPER_SERVICE_START_FAILED";
+/// The venue refused its configuration (`KisPaperVenue::new`, a symbol, the
+/// calendar).
+pub const PAPER_VENUE_REFUSED: &str = "PAPER_VENUE_REFUSED";
+
+/// Why a declared paper venue was not opened: a `PAPER_*` code and a detail
+/// naming paths and keys at most — never a value, never the account number.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaperOpenRefused {
+    /// The code (`PAPER_ENV_MISSING`, …).
+    pub code: &'static str,
+    /// What was refused, without a value.
+    pub detail: String,
+}
+
+impl PaperOpenRefused {
+    /// A refusal for `code`.
+    pub fn new(code: &'static str, detail: impl Into<String>) -> PaperOpenRefused {
+        PaperOpenRefused {
+            code,
+            detail: detail.into(),
+        }
+    }
+
+    /// The env-file refusal `error` is (`PaperCredentials::load`): its
+    /// variant, never its text, picks the code.
+    pub fn of_env(error: &stock_broker_kis::error::KisError) -> PaperOpenRefused {
+        use stock_broker_kis::error::KisError;
+        let code = match error {
+            KisError::EnvIo { .. } => PAPER_ENV_MISSING,
+            KisError::BootRefused { .. } => PAPER_ENV_FORBIDDEN_KEY,
+            _ => PAPER_ENV_INVALID,
+        };
+        PaperOpenRefused::new(code, error.to_string())
+    }
+}
+
+impl std::fmt::Display for PaperOpenRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.code, self.detail)
+    }
+}
+
 /// What opens a declared paper account's broker I/O: [`KisPaperOpener`] in
 /// execd, a scripted broker in the goldens. [`ShadowExecd::open`] asks every
 /// declared account's [`identify`](PaperBrokerOpener::identify) before it
-/// opens any: one broker account declared under two labels is refused before
-/// a broker service starts (each label's receipts would be the other's
-/// candidates when an ambiguous send is matched).
+/// opens any: one broker account declared under two labels disables both
+/// before a broker service starts (each label's receipts would be the
+/// other's candidates when an ambiguous send is matched).
 pub trait PaperBrokerOpener {
     /// The broker account `declared` trades, as a fingerprint
     /// ([`paper_account_fingerprint`]) — never the account number itself.
     ///
     /// # Errors
     ///
-    /// The credential file refused, named without a value.
-    fn identify(&mut self, declared: &PaperVenueDecl) -> Result<String>;
+    /// Why the venue cannot be opened, named without a value.
+    fn identify(
+        &mut self,
+        declared: &PaperVenueDecl,
+    ) -> std::result::Result<String, PaperOpenRefused>;
 
     /// Opens `declared`'s I/O.
     ///
     /// # Errors
     ///
-    /// The credential file or the service refused, named without a value.
-    fn open(&mut self, declared: &PaperVenueDecl) -> Result<PaperIo>;
+    /// Why the venue cannot be opened, named without a value.
+    fn open(&mut self, declared: &PaperVenueDecl)
+    -> std::result::Result<PaperIo, PaperOpenRefused>;
+
+    /// Drops whatever `identify` read for `declared`, which will not be
+    /// opened.
+    fn release(&mut self, _declared: &PaperVenueDecl) {}
 }
+
+/// An opener that refuses every declared venue with one code before
+/// anything is read: execd's when the build or the deployment cannot hold
+/// paper credentials ([`PAPER_ORDER_FEATURE_ABSENT`],
+/// [`PAPER_ISOLATION_REQUIRED`]).
+#[derive(Clone, Debug)]
+pub struct RefusingPaperOpener(pub PaperOpenRefused);
+
+impl PaperBrokerOpener for RefusingPaperOpener {
+    fn identify(&mut self, _: &PaperVenueDecl) -> std::result::Result<String, PaperOpenRefused> {
+        Err(self.0.clone())
+    }
+
+    fn open(&mut self, _: &PaperVenueDecl) -> std::result::Result<PaperIo, PaperOpenRefused> {
+        Err(self.0.clone())
+    }
+}
+
+/// Whether this build links the KIS paper order sender (stock-host feature
+/// `kis-paper-order`).
+pub const PAPER_ORDER_LINKED: bool = cfg!(feature = "kis-paper-order");
 
 /// A broker account's fingerprint: the SHA-256 of `CANO` and the product
 /// code under a fixed domain label, hex. Compared, never shown with its
@@ -864,7 +968,9 @@ pub fn paper_account_fingerprint(cano: &str, product_code: &str) -> String {
 /// `.env` search), then `PaperService::start` with the declared token cache,
 /// refresh period, buying-power probe and notice backoff. A blank
 /// `KIS_PAPER_HTS_ID` starts no notice session: the venue then reports its
-/// notices as not connected and its account truth degraded.
+/// notices as not connected and its account truth degraded. A build without
+/// `kis-paper-order` ([`PAPER_ORDER_LINKED`]) refuses every venue with
+/// [`PAPER_ORDER_FEATURE_ABSENT`] before reading anything.
 #[derive(Default)]
 pub struct KisPaperOpener {
     /// Credentials read by `identify`, by account label, until `open`.
@@ -879,14 +985,23 @@ impl KisPaperOpener {
 
     fn credentials(
         declared: &PaperVenueDecl,
-    ) -> Result<stock_broker_kis::config::PaperCredentials> {
+    ) -> std::result::Result<stock_broker_kis::config::PaperCredentials, PaperOpenRefused> {
+        if !PAPER_ORDER_LINKED {
+            return Err(PaperOpenRefused::new(
+                PAPER_ORDER_FEATURE_ABSENT,
+                "this stock-execd was built without the kis-paper-order feature",
+            ));
+        }
         stock_broker_kis::config::PaperCredentials::load(&declared.env_file)
-            .map_err(|error| composition(format!("paper {}: {error}", declared.account_id)))
+            .map_err(|error| PaperOpenRefused::of_env(&error))
     }
 }
 
 impl PaperBrokerOpener for KisPaperOpener {
-    fn identify(&mut self, declared: &PaperVenueDecl) -> Result<String> {
+    fn identify(
+        &mut self,
+        declared: &PaperVenueDecl,
+    ) -> std::result::Result<String, PaperOpenRefused> {
         let credentials = KisPaperOpener::credentials(declared)?;
         let account = credentials.account();
         let fingerprint =
@@ -895,7 +1010,10 @@ impl PaperBrokerOpener for KisPaperOpener {
         Ok(fingerprint)
     }
 
-    fn open(&mut self, declared: &PaperVenueDecl) -> Result<PaperIo> {
+    fn open(
+        &mut self,
+        declared: &PaperVenueDecl,
+    ) -> std::result::Result<PaperIo, PaperOpenRefused> {
         use stock_broker_kis::config::SubmitMode;
         use stock_broker_kis::net::service::{PaperService, ServiceConfig};
 
@@ -905,7 +1023,9 @@ impl PaperBrokerOpener for KisPaperOpener {
         };
         let buying_power_probe = match &declared.buying_power_probe {
             Some((code, price)) => Some((
-                stock_broker_kis::order::Pdno::new(code).map_err(composition)?,
+                stock_broker_kis::order::Pdno::new(code).map_err(|error| {
+                    PaperOpenRefused::new(PAPER_VENUE_REFUSED, error.to_string())
+                })?,
                 *price,
             )),
             None => None,
@@ -917,30 +1037,22 @@ impl PaperBrokerOpener for KisPaperOpener {
         };
         let service =
             PaperService::start(&credentials, declared.token_cache_dir.as_deref(), config)
-                .map_err(|error| composition(format!("paper {}: {error}", declared.account_id)))?;
+                .map_err(|error| {
+                    PaperOpenRefused::new(PAPER_SERVICE_START_FAILED, error.to_string())
+                })?;
         Ok(PaperIo {
             io: Box::new(service),
             submit_enabled: credentials.submit() == SubmitMode::Submit,
         })
     }
-}
 
-/// The opener of a composition that declares no paper venue: asked at all,
-/// it refuses (a declared paper venue is never silently left out).
-struct NoPaperOpener;
+    fn release(&mut self, declared: &PaperVenueDecl) {
+        self.read.remove(&declared.account_id);
+    }
+}
 
 const NO_PAPER_OPENER: &str =
     "shadow config declares paper venues: execd opens them with ShadowExecd::open";
-
-impl PaperBrokerOpener for NoPaperOpener {
-    fn identify(&mut self, _: &PaperVenueDecl) -> Result<String> {
-        Err(refuse(NO_PAPER_OPENER))
-    }
-
-    fn open(&mut self, _: &PaperVenueDecl) -> Result<PaperIo> {
-        Err(refuse(NO_PAPER_OPENER))
-    }
-}
 
 /// The runner's book, validated.
 #[derive(Clone, Debug)]
@@ -2118,7 +2230,11 @@ impl ShadowConfig {
                 .map_err(composition)?,
         };
         let universe = load_contest_universe(&declared.contest_lake_root, &HANTOO_MTB_2026);
-        let mut venue = KisPaperVenue::new(config, opened.io, universe).map_err(composition)?;
+        // A DAY order's end is judged by the market's session, not the date's.
+        let calendar = self.calendar(declared.market)?;
+        let mut venue = KisPaperVenue::new(config, opened.io, universe)
+            .and_then(|venue| venue.with_calendar(calendar))
+            .map_err(composition)?;
         for instrument in &self.instruments {
             if instrument.symbol.market() == declared.market {
                 venue
@@ -2346,6 +2462,9 @@ pub struct ShadowExecd {
     markets: Vec<MarketSession>,
     driver: ExecdDriver,
     demand: Option<DemandReader>,
+    /// The declared paper venues not opened, with why (module doc, "Paper
+    /// venues"), in declaration order.
+    disabled: Vec<PaperVenueStatus>,
 }
 
 impl ShadowExecd {
@@ -2354,13 +2473,23 @@ impl ShadowExecd {
     /// submitted in — over `config`. A config that declares paper venues is
     /// refused here: it is opened with [`ShadowExecd::open`].
     pub fn new(config: ShadowConfig, host: &HostService, now: Time) -> Result<ShadowExecd> {
-        ShadowExecd::open(config, host, now, &mut NoPaperOpener)
+        if !config.paper.is_empty() {
+            return Err(refuse(NO_PAPER_OPENER));
+        }
+        ShadowExecd::open(
+            config,
+            host,
+            now,
+            &mut RefusingPaperOpener(PaperOpenRefused::new(PAPER_VENUE_REFUSED, NO_PAPER_OPENER)),
+        )
     }
 
     /// [`ShadowExecd::new`] with every declared paper venue (module doc,
     /// "Paper venues"): each account's broker I/O opened by `opener`, in
-    /// declaration order, its venue built and handed to the driver. Any
-    /// refusal refuses the composition — a declared venue is never left out.
+    /// declaration order, its venue built and handed to the driver. A venue
+    /// the opener or the venue itself refuses is left out **with its status**
+    /// (`DISABLED` and the code, [`ShadowExecd::paper_status`]) — never
+    /// silently, and never the composition: Shadow opens either way.
     pub fn open(
         config: ShadowConfig,
         host: &HostService,
@@ -2382,29 +2511,77 @@ impl ShadowExecd {
         let sessions: Vec<VenueSession> = markets.iter().map(|market| market.session).collect();
         let driver = config.driver(&sessions)?;
         // One broker account per label: every account identified before any
-        // broker service starts (`PaperBrokerOpener`).
-        let mut identities: BTreeMap<String, &str> = BTreeMap::new();
+        // broker service starts (`PaperBrokerOpener`); the labels of one
+        // account are all disabled.
+        let mut refused: BTreeMap<String, PaperOpenRefused> = BTreeMap::new();
+        let mut labels: BTreeMap<String, Vec<&str>> = BTreeMap::new();
         for declared in &config.paper {
-            let fingerprint = opener.identify(declared)?;
-            if let Some(first) = identities.insert(fingerprint, &declared.account_id) {
-                return Err(composition(format!(
-                    "paper accounts {first} and {} are one broker account (CANO and product code)",
-                    declared.account_id
-                )));
+            match opener.identify(declared) {
+                Ok(fingerprint) => labels
+                    .entry(fingerprint)
+                    .or_default()
+                    .push(&declared.account_id),
+                Err(why) => {
+                    refused.insert(declared.account_id.clone(), why);
+                }
+            }
+        }
+        for shared in labels.values().filter(|labels| labels.len() > 1) {
+            for label in shared {
+                refused.insert(
+                    (*label).to_string(),
+                    PaperOpenRefused::new(
+                        PAPER_DUPLICATE_ACCOUNT,
+                        format!(
+                            "paper accounts {} are one broker account (CANO and product code)",
+                            shared.join(", ")
+                        ),
+                    ),
+                );
             }
         }
         let mut papers = Vec::with_capacity(config.paper.len());
         for declared in &config.paper {
-            let opened = opener.open(declared)?;
-            papers.push(config.paper_venue(declared, opened)?);
+            if refused.contains_key(&declared.account_id) {
+                opener.release(declared);
+                continue;
+            }
+            let venue = opener.open(declared).and_then(|opened| {
+                config
+                    .paper_venue(declared, opened)
+                    .map_err(|error| PaperOpenRefused::new(PAPER_VENUE_REFUSED, error.to_string()))
+            });
+            match venue {
+                Ok(venue) => papers.push(venue),
+                Err(why) => {
+                    refused.insert(declared.account_id.clone(), why);
+                }
+            }
         }
+        let disabled = config
+            .paper
+            .iter()
+            .filter_map(|declared| {
+                refused.get(&declared.account_id).map(|why| {
+                    PaperVenueStatus::disabled(&declared.account_id, why.code, &why.detail)
+                })
+            })
+            .collect();
         let driver = config.with_papers(driver, papers)?;
         Ok(ShadowExecd {
             config,
             markets,
             driver,
             demand: None,
+            disabled,
         })
+    }
+
+    /// Whether a paper venue was opened — its credentials read and kept for
+    /// its broker service. What execd's credential ownership is judged on
+    /// from then on (`Deployment::with_paper_venues`).
+    pub fn paper_opened(&self) -> bool {
+        self.driver.has_paper_venues()
     }
 
     /// The composition following the runner's HOT demand under `state_dir`
@@ -2464,11 +2641,15 @@ impl ShadowExecd {
         &self.driver
     }
 
-    /// Every paper venue's own readiness at `now`, in account order — apart
-    /// from the Shadow venues' (`VenueReadiness`), which a paper fault never
-    /// takes down.
+    /// Every declared paper venue's own readiness at `now`, in account order
+    /// — an opened one's from its venue, a disabled one's `DISABLED` with its
+    /// code — apart from the Shadow venues' (`VenueReadiness`), which a paper
+    /// fault never takes down.
     pub fn paper_status(&self, now: Time) -> Vec<PaperVenueStatus> {
-        self.driver.paper_status(now)
+        let mut statuses = self.driver.paper_status(now);
+        statuses.extend(self.disabled.iter().cloned());
+        statuses.sort_by(|a, b| a.account_id.cmp(&b.account_id));
+        statuses
     }
 
     /// At the first call on a later market-local date than a market's venue
@@ -2710,10 +2891,13 @@ pub struct ExecdLevels {
     /// The runner's HOT demand could not be followed (unreadable or stale):
     /// the last demand read is followed meanwhile.
     pub demand_fault: bool,
+    /// An account no venue books is isolated (`DriverReport::isolated`): its
+    /// orders are not driven, an operator decides.
+    pub isolated: bool,
 }
 
 impl ExecdLevels {
-    const NAMES: [&'static str; 7] = [
+    const NAMES: [&'static str; 8] = [
         "reconcile_backlog",
         "drive_backlog",
         "tape_backlog",
@@ -2721,6 +2905,7 @@ impl ExecdLevels {
         "reconcile_refused",
         "clock_behind",
         "demand_fault",
+        "isolated",
     ];
 
     fn of(report: &DriverReport) -> ExecdLevels {
@@ -2732,10 +2917,11 @@ impl ExecdLevels {
             reconcile_refused: !report.reconcile_refused.is_empty(),
             clock_behind: report.reconcile_clock_skipped > 0,
             demand_fault: report.demand_fault.is_some(),
+            isolated: !report.isolated.is_empty(),
         }
     }
 
-    const fn flags(self) -> [bool; 7] {
+    const fn flags(self) -> [bool; 8] {
         [
             self.reconcile_backlog,
             self.drive_backlog,
@@ -2744,10 +2930,11 @@ impl ExecdLevels {
             self.reconcile_refused,
             self.clock_behind,
             self.demand_fault,
+            self.isolated,
         ]
     }
 
-    fn from_flags(flags: [bool; 7]) -> ExecdLevels {
+    fn from_flags(flags: [bool; 8]) -> ExecdLevels {
         ExecdLevels {
             reconcile_backlog: flags[0],
             drive_backlog: flags[1],
@@ -2756,6 +2943,7 @@ impl ExecdLevels {
             reconcile_refused: flags[4],
             clock_behind: flags[5],
             demand_fault: flags[6],
+            isolated: flags[7],
         }
     }
 
@@ -2814,6 +3002,8 @@ struct ExecdWindow {
     /// window, [`ExecdLog::SAMPLES`] of each at most.
     degraded_samples: Vec<String>,
     refusal_samples: Vec<String>,
+    /// The first distinct isolated accounts of the window, `account: why`.
+    isolated_samples: Vec<String>,
 }
 
 impl ExecdWindow {
@@ -2849,6 +3039,7 @@ impl ExecdWindow {
             &mut self.degraded_samples,
             report.demand_fault.iter().cloned(),
         );
+        sample(&mut self.isolated_samples, report.isolated.iter().cloned());
         sample(
             &mut self.refusal_samples,
             report.reconcile_refused.iter().map(|refusal| {
@@ -2889,6 +3080,7 @@ struct ExecdStateLine<'a> {
     reconcile_clock_skipped: usize,
     reconcile_scope: usize,
     demand_fault: Option<&'a str>,
+    isolated: &'a [String],
 }
 
 #[derive(Serialize)]
@@ -2973,6 +3165,7 @@ impl ExecdLog {
                 reconcile_clock_skipped: report.reconcile_clock_skipped,
                 reconcile_scope: report.reconcile_scope,
                 demand_fault: report.demand_fault.as_deref(),
+                isolated: &report.isolated,
             })?);
         }
         self.seen = self.seen.union(levels);
@@ -3205,6 +3398,114 @@ struct PaperVenueLine<'a> {
     at_ns: i64,
     #[serde(flatten)]
     status: &'a PaperVenueStatus,
+}
+
+/// The file under execd's state directory that states every declared paper
+/// venue's status ([`PaperStatusFile`]) for a reader without execd's log —
+/// the desk's read model reads it whole and closes it.
+pub const PAPER_STATUS_FILE: &str = "paper_venue_status.json";
+
+/// [`PAPER_STATUS_FILE`]'s schema.
+pub const PAPER_STATUS_SCHEMA: &str = "paper_venue_status.v1";
+
+#[derive(Serialize)]
+struct PaperStatusDocument<'a> {
+    schema: &'static str,
+    produced_at_ns: i64,
+    producer: String,
+    venues: &'a [PaperVenueStatus],
+}
+
+/// Execd's [`PAPER_STATUS_FILE`]: `{schema, produced_at_ns, producer,
+/// venues}` with `venues` the [`PaperVenueStatus`] list in account order
+/// (`state` `ENABLED`/`DISABLED`, `reason_code`, `degraded`, …), written
+/// whole — a staging file renamed over it — at boot and whenever a status
+/// changes ([`PaperVenueLog::step`] said so). A deployment declaring no
+/// paper venue writes nothing, unless a file of an earlier one is there: it
+/// is then restated with no venue, so it never speaks for venues that are
+/// gone. A write that fails is tried again at the next step.
+#[derive(Debug)]
+pub struct PaperStatusFile {
+    state_dir: PathBuf,
+    producer: String,
+    due: bool,
+    last_error: Option<String>,
+}
+
+impl PaperStatusFile {
+    /// The file under `state_dir`, due at the first [`PaperStatusFile::step`]
+    /// when `declared` or when a file is already there.
+    pub fn new(state_dir: impl Into<PathBuf>, declared: bool) -> PaperStatusFile {
+        let state_dir = state_dir.into();
+        let due = declared || state_dir.join(PAPER_STATUS_FILE).exists();
+        PaperStatusFile {
+            state_dir,
+            producer: format!("stock-execd:{}", std::process::id()),
+            due,
+            last_error: None,
+        }
+    }
+
+    /// Writes `statuses` when they `changed` or a write is still due. Returns
+    /// a line the first time a write fails (once per distinct failure).
+    pub fn step(
+        &mut self,
+        statuses: &[PaperVenueStatus],
+        changed: bool,
+        now: Time,
+    ) -> Option<String> {
+        if !(changed || self.due) {
+            return None;
+        }
+        self.due = true;
+        match self.write(statuses, now) {
+            Ok(()) => {
+                self.due = false;
+                self.last_error = None;
+                None
+            }
+            Err(error) => {
+                let reason = format!("paper venue status file not written: {}", error.kind());
+                let first = self.last_error.as_deref() != Some(reason.as_str());
+                self.last_error = Some(reason.clone());
+                first.then_some(reason)
+            }
+        }
+    }
+
+    fn write(&self, statuses: &[PaperVenueStatus], now: Time) -> std::io::Result<()> {
+        use std::io::Write;
+        let path = self.state_dir.join(PAPER_STATUS_FILE);
+        let staging = self
+            .state_dir
+            .join(format!(".{PAPER_STATUS_FILE}.tmp-{}", std::process::id()));
+        let bytes = serde_json::to_vec_pretty(&PaperStatusDocument {
+            schema: PAPER_STATUS_SCHEMA,
+            produced_at_ns: now.unix_ns,
+            producer: self.producer.clone(),
+            venues: statuses,
+        })
+        .map_err(std::io::Error::other)?;
+        {
+            let mut file = std::fs::File::create(&staging)?;
+            file.write_all(&bytes)?;
+            file.sync_all()?;
+        }
+        // A reader holding the file open for a moment makes the rename fail
+        // on Windows; the next step writes again, so a short retry is enough.
+        let mut last = None;
+        for attempt in 0..3_u64 {
+            match std::fs::rename(&staging, &path) {
+                Ok(()) => return Ok(()),
+                Err(error) => {
+                    last = Some(error);
+                    std::thread::sleep(std::time::Duration::from_millis(20 * (attempt + 1)));
+                }
+            }
+        }
+        let _ = std::fs::remove_file(&staging);
+        Err(last.unwrap_or_else(|| std::io::Error::other("rename failed")))
+    }
 }
 
 /// Each paper venue's readiness ([`ShadowExecd::paper_status`]) as execd's

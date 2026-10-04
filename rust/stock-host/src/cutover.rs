@@ -127,8 +127,8 @@ pub struct Deployment {
     /// receipt is an immutable document, so re-reading it every host sample would only
     /// create a window in which the answer could change.
     rollback_fault: Option<&'static str>,
-    /// This execd runs declared paper venues ([`Deployment::with_paper_venues`]): it holds
-    /// broker credentials whatever the manifest declared.
+    /// This execd opened paper venues ([`Deployment::with_paper_venues`]): it holds broker
+    /// credentials whatever the manifest declared.
     paper_venues: bool,
 }
 
@@ -177,18 +177,27 @@ impl Deployment {
         })
     }
 
-    /// Execd with the paper venues its shadow config declares
+    /// Execd with the paper venues it **opened** — their credentials read and kept
     /// (`CredentialOwnership::with_paper_venues`): from here on it is judged as holding
     /// broker credentials, and a deployment without the isolated service identity is
-    /// refused now — at boot, before the cutover and before any database opens — rather
-    /// than left running not READY. `declared = false` changes nothing.
-    pub fn with_paper_venues(mut self, declared: bool) -> Result<Self> {
-        if declared && self.kind != ServiceKind::Execd {
+    /// refused. Execd asks [`Deployment::permits_paper_credentials`] before it reads a paper
+    /// env file and opens none without it (the venues are then `DISABLED`,
+    /// `PAPER_ISOLATION_REQUIRED`, and Shadow runs), so this refusal is the backstop, not
+    /// the path. `opened = false` changes nothing.
+    pub fn with_paper_venues(mut self, opened: bool) -> Result<Self> {
+        if opened && self.kind != ServiceKind::Execd {
             return Err(HostError::Contract("paper venues belong to execd"));
         }
-        self.paper_venues = declared;
+        self.paper_venues = opened;
         self.credentials()?;
         Ok(self)
+    }
+
+    /// Whether this process may hold paper credentials: an execd whose ownership, judged
+    /// as holding broker credentials, verifies — the isolated service identity declared.
+    /// Asked before any paper env file is read; changes nothing.
+    pub fn permits_paper_credentials(&self) -> bool {
+        self.kind == ServiceKind::Execd && self.credentials_with(true).is_ok()
     }
 
     /// The ownership this process is held to, measured (see `credentials`), refused when
@@ -297,11 +306,15 @@ impl Deployment {
     /// and an execd that carries them holds them — so it needs the isolated identity even when
     /// the manifest declared a credential-free (Shadow) execd.
     fn credentials(&self) -> Result<CredentialOwnership> {
+        self.credentials_with(self.paper_venues)
+    }
+
+    fn credentials_with(&self, paper_venues: bool) -> Result<CredentialOwnership> {
         let mut credentials = self
             .manifest
             .credentials
             .clone()
-            .with_paper_venues(self.paper_venues);
+            .with_paper_venues(paper_venues);
         let carries = this_process_has_broker_credentials();
         match self.kind {
             ServiceKind::Runtime if carries => credentials.runtime_has_broker_credentials = true,

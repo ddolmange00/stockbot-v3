@@ -2187,7 +2187,10 @@ fn the_runtime_runs_kr_and_us_on_their_own_session_clocks() {
 mod paper;
 
 use stock_host::shadow_config::{
-    PaperBrokerOpener, PaperIo, PaperVenueDecl, PaperVenueLog, paper_account_fingerprint,
+    KisPaperOpener, PAPER_DUPLICATE_ACCOUNT, PAPER_ENV_FORBIDDEN_KEY, PAPER_ENV_INVALID,
+    PAPER_ENV_MISSING, PAPER_ISOLATION_REQUIRED, PAPER_ORDER_FEATURE_ABSENT, PAPER_ORDER_LINKED,
+    PAPER_STATUS_FILE, PAPER_STATUS_SCHEMA, PaperBrokerOpener, PaperIo, PaperOpenRefused,
+    PaperStatusFile, PaperVenueDecl, PaperVenueLog, RefusingPaperOpener, paper_account_fingerprint,
 };
 
 const PAPER_ACCOUNT: &str = "KR-PAPER-1";
@@ -2221,18 +2224,27 @@ impl Deploy {
 }
 
 /// A scripted opener: every account on the goldens' scripted broker, its
-/// broker account the one `fingerprints` names (else its own).
+/// broker account the one `fingerprints` names (else its own), or the
+/// refusal `refusals` names.
 #[derive(Default)]
 struct ScriptOpener {
     io: paper::FakeIo,
     fingerprints: BTreeMap<String, String>,
+    refusals: BTreeMap<String, PaperOpenRefused>,
     identified: Vec<String>,
     opened: Vec<String>,
+    released: Vec<String>,
 }
 
 impl PaperBrokerOpener for ScriptOpener {
-    fn identify(&mut self, declared: &PaperVenueDecl) -> HostResult<String> {
+    fn identify(
+        &mut self,
+        declared: &PaperVenueDecl,
+    ) -> std::result::Result<String, PaperOpenRefused> {
         self.identified.push(declared.account_id.clone());
+        if let Some(refused) = self.refusals.get(&declared.account_id) {
+            return Err(refused.clone());
+        }
         Ok(self
             .fingerprints
             .get(&declared.account_id)
@@ -2240,12 +2252,19 @@ impl PaperBrokerOpener for ScriptOpener {
             .unwrap_or_else(|| paper_account_fingerprint(&declared.account_id, "01")))
     }
 
-    fn open(&mut self, declared: &PaperVenueDecl) -> HostResult<PaperIo> {
+    fn open(
+        &mut self,
+        declared: &PaperVenueDecl,
+    ) -> std::result::Result<PaperIo, PaperOpenRefused> {
         self.opened.push(declared.account_id.clone());
         Ok(PaperIo {
             io: Box::new(self.io.clone()),
             submit_enabled: false,
         })
+    }
+
+    fn release(&mut self, declared: &PaperVenueDecl) {
+        self.released.push(declared.account_id.clone());
     }
 }
 
@@ -2437,12 +2456,13 @@ fn execd_opens_the_declared_paper_venues_and_keeps_them_across_a_rollover() {
     assert!(shadow.paper_status(next).is_empty());
 }
 
-/// One broker account declared under two labels is refused before any
+/// One broker account declared under two labels disables both before any
 /// broker service starts — each label's receipts would be the other's
-/// candidates when an ambiguous send is matched — and the refusal names the
-/// labels, never the account number.
+/// candidates when an ambiguous send is matched — and Shadow opens: the
+/// refusal names the labels, never the account number, and what was read to
+/// identify them is released.
 #[test]
-fn one_broker_account_under_two_labels_is_refused_before_anything_opens() {
+fn one_broker_account_under_two_labels_disables_both_and_shadow_opens() {
     let deploy = Deploy::new();
     let mut document = deploy.with_paper();
     document["paper"]
@@ -2469,19 +2489,178 @@ fn one_broker_account_under_two_labels_is_refused_before_anything_opens() {
         ]),
         ..ScriptOpener::default()
     };
-    let refused = ShadowExecd::open(config, &execd, now, &mut opener)
-        .err()
-        .expect("one broker account, two labels");
-    let text = refused.to_string();
-    assert!(
-        text.contains(PAPER_ACCOUNT) && text.contains("KR-PAPER-2"),
-        "{text}"
-    );
-    assert!(!text.contains(paper::PAPER_CANO), "{text}");
+    let venue = ShadowExecd::open(config, &execd, now, &mut opener).expect("Shadow opens");
     assert!(opener.opened.is_empty(), "no broker service started");
+    assert_eq!(opener.released, [PAPER_ACCOUNT, "KR-PAPER-2"]);
+    assert!(!venue.paper_opened());
+    let instrument = InstrumentId::new(INSTRUMENT).expect("id");
+    assert_eq!(
+        venue.driver().watched(),
+        [(ACCOUNT.to_string(), instrument)],
+        "the Shadow account alone"
+    );
+    let status = venue.paper_status(now);
+    assert_eq!(status.len(), 2, "{status:?}");
+    for paper in &status {
+        assert_eq!(
+            (paper.state, paper.reason_code),
+            ("DISABLED", Some(PAPER_DUPLICATE_ACCOUNT)),
+            "{paper:?}"
+        );
+        let text = paper.degraded.join(" ");
+        assert!(
+            text.contains(PAPER_ACCOUNT) && text.contains("KR-PAPER-2"),
+            "{text}"
+        );
+        assert!(!text.contains(paper::PAPER_CANO), "{text}");
+        assert!(!paper.order_capability && !paper.new_risk_ready);
+    }
     assert_ne!(
         paper_account_fingerprint(paper::PAPER_CANO, "01"),
         paper_account_fingerprint(paper::PAPER_CANO, "02"),
         "the product code is part of the account"
     );
+}
+
+/// A declared paper venue execd cannot open — its env file missing, holding
+/// a forbidden key, malformed; the deployment without the isolated service
+/// identity; a build without the order sender — is `DISABLED` with its code,
+/// and only it: Shadow opens and steps, another declared venue opens, the
+/// `PAPER_VENUE_STATUS` line and the status file say so.
+#[test]
+fn a_paper_venue_that_cannot_open_is_disabled_and_shadow_opens() {
+    let deploy = Deploy::new();
+    let mut document = deploy.with_paper();
+    document["paper"]
+        .as_array_mut()
+        .expect("paper")
+        .push(deploy.paper_entry("KR-PAPER-2", "paper-b.env"));
+    let config = deploy.load(&document).expect("two paper accounts");
+    let state = Temp::new();
+    let now = time(day(8, 0, 0));
+    let mut execd = HostService::open(
+        &state.0,
+        ServiceKind::Execd,
+        "shadow-config",
+        now,
+        lease(),
+        DAY,
+    )
+    .expect("execd opens");
+    let instrument = InstrumentId::new(INSTRUMENT).expect("id");
+
+    for code in [
+        PAPER_ENV_MISSING,
+        PAPER_ENV_FORBIDDEN_KEY,
+        PAPER_ENV_INVALID,
+        PAPER_ISOLATION_REQUIRED,
+        PAPER_ORDER_FEATURE_ABSENT,
+    ] {
+        let mut opener = ScriptOpener {
+            refusals: BTreeMap::from([(
+                PAPER_ACCOUNT.to_string(),
+                PaperOpenRefused::new(code, "paper-a.env"),
+            )]),
+            ..ScriptOpener::default()
+        };
+        opener.io.healthy(now.unix_ns, 50_000_000, 0);
+        let mut venue = ShadowExecd::open(config.clone(), &execd, now, &mut opener)
+            .unwrap_or_else(|error| panic!("{code}: Shadow opens: {error}"));
+        assert_eq!(opener.opened, ["KR-PAPER-2"], "{code}: the other one opens");
+        assert!(venue.paper_opened());
+        assert!(
+            venue
+                .driver()
+                .watched()
+                .contains(&(ACCOUNT.to_string(), instrument.clone())),
+            "{code}"
+        );
+        assert!(
+            !venue
+                .driver()
+                .watched()
+                .contains(&(PAPER_ACCOUNT.to_string(), instrument.clone())),
+            "{code}: a disabled account is never registered"
+        );
+        let status = venue.paper_status(now);
+        let ids: Vec<&str> = status.iter().map(|s| s.account_id.as_str()).collect();
+        assert_eq!(ids, [PAPER_ACCOUNT, "KR-PAPER-2"], "account order");
+        assert_eq!(
+            (status[0].state, status[0].reason_code),
+            ("DISABLED", Some(code))
+        );
+        assert_eq!((status[1].state, status[1].reason_code), ("ENABLED", None));
+        venue
+            .tick(&mut execd, time(day(8, 0, 1)))
+            .unwrap_or_else(|error| panic!("{code}: a step: {error}"));
+
+        let lines = PaperVenueLog::new().step(&status, now).expect("lines");
+        assert!(
+            lines[0].contains("\"state\":\"DISABLED\"")
+                && lines[0].contains(&format!("\"reason_code\":\"{code}\"")),
+            "{}",
+            lines[0]
+        );
+        let dir = Temp::new();
+        let mut file = PaperStatusFile::new(&dir.0, true);
+        assert_eq!(file.step(&status, false, now), None, "due at boot, written");
+        let written: Value =
+            serde_json::from_slice(&std::fs::read(dir.0.join(PAPER_STATUS_FILE)).expect("file"))
+                .expect("json");
+        assert_eq!(written["schema"], PAPER_STATUS_SCHEMA);
+        assert_eq!(written["venues"][0]["reason_code"], code);
+        assert_eq!(written["venues"][1]["state"], "ENABLED");
+    }
+
+    // The process's own refusals read nothing.
+    for code in [PAPER_ISOLATION_REQUIRED, PAPER_ORDER_FEATURE_ABSENT] {
+        let mut refusing = RefusingPaperOpener(PaperOpenRefused::new(code, "by the process"));
+        let venue =
+            ShadowExecd::open(config.clone(), &execd, now, &mut refusing).expect("Shadow opens");
+        assert!(!venue.paper_opened());
+        assert!(
+            venue
+                .paper_status(now)
+                .iter()
+                .all(|status| status.reason_code == Some(code))
+        );
+    }
+}
+
+/// Execd's opener reads the env file the config names — and nothing at all
+/// in a build without the order sender. Each refusal of the file has its
+/// code, by the loader's error, never by its text; nothing names a value.
+#[test]
+fn the_kis_opener_codes_each_env_refusal() {
+    let deploy = Deploy::new();
+    let config = deploy.load(&deploy.with_paper()).expect("loads");
+    let declared = config.paper_venues()[0].clone();
+    let refused = |declared: &PaperVenueDecl| {
+        KisPaperOpener::new()
+            .identify(declared)
+            .expect_err("refused")
+    };
+    if !PAPER_ORDER_LINKED {
+        // The named file does not exist: a refusal for it would be ENV_MISSING.
+        assert!(!declared.env_file.exists());
+        assert_eq!(refused(&declared).code, PAPER_ORDER_FEATURE_ABSENT);
+        return;
+    }
+    assert_eq!(refused(&declared).code, PAPER_ENV_MISSING);
+    let cases = [
+        (
+            "KIS_PAPER_ENV=paper\nKIS_APP_KEY=not-a-key\n",
+            PAPER_ENV_FORBIDDEN_KEY,
+        ),
+        ("KIS_PAPER_ENV=paper\n", PAPER_ENV_INVALID),
+        ("not a line\n", PAPER_ENV_INVALID),
+    ];
+    for (index, (text, code)) in cases.into_iter().enumerate() {
+        let mut declared = declared.clone();
+        declared.env_file = deploy.dir.0.join(format!("paper-{index}.env"));
+        std::fs::write(&declared.env_file, text).expect("env file written");
+        let refusal = refused(&declared);
+        assert_eq!(refusal.code, code, "{text:?}: {refusal}");
+        assert!(!refusal.detail.contains("not-a-key"), "{refusal}");
+    }
 }

@@ -1002,6 +1002,11 @@ impl ExecdDriver {
             .collect()
     }
 
+    /// Whether a paper venue is in place.
+    pub fn has_paper_venues(&self) -> bool {
+        !self.papers.is_empty()
+    }
+
     fn paper_index(&self, account_id: &str) -> Option<usize> {
         self.papers
             .iter()

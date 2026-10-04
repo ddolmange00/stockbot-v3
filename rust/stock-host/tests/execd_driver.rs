@@ -4514,6 +4514,64 @@ mod paper_audit {
         );
     }
 
+    /// F-6 with the session calendar (`KisPaperVenue::with_calendar`, as
+    /// execd builds every paper venue): a `DAY` order's end is the session's
+    /// completion plus the after-close window, never before 16:00 KST — not
+    /// the date's end. At 15:45 KST it may still fill and works on, whatever
+    /// its row; from 16:00 KST a row asked after it ends it.
+    #[test]
+    fn a_day_order_on_the_session_calendar_ends_after_sixteen_hundred_kst() {
+        let mut rig = Rig::new();
+        commit_rows(
+            &rig.lake,
+            &s1_partition(INSTRUMENT),
+            through_tape(INSTRUMENT),
+        );
+        let now = rig.step();
+        rig.runtime()
+            .initialize_execution_account(&paper_kr(), money(OPENING), now)
+            .unwrap();
+        let io = paper::FakeIo::default();
+        io.healthy(sec(1), 50_000_000, 0);
+        let venue = paper::paper_venue(&io, PAPER, Ok(paper::universe("005930")))
+            .with_calendar(calendar())
+            .unwrap();
+        let sixteen = close_ns() + 30 * 60 * SECOND;
+        assert_eq!(venue.day_end_ns(DATE), Some(sixteen), "16:00 KST");
+        assert_eq!(
+            venue.day_end_ns("20260919"),
+            Some(sec(15 * 3_600) + 4 * 86_400 * SECOND),
+            "a Saturday is no session: the date's end"
+        );
+        let mut driver = driver(&rig.lake).with_paper_venue(venue).unwrap();
+        assert!(driver.watch(PAPER, instrument()));
+        rig.tick(&mut driver, sec(2));
+        io.push_answer(accepted("0000032360", Some("00950")));
+        submit(&mut rig, "paper-cal");
+        rig.tick(&mut driver, sec(3));
+        assert_eq!(rig.order_state("paper-cal"), "ACK");
+        for half_hour in 1..=13 {
+            rig.tick(&mut driver, sec(half_hour * 1_800));
+        }
+        // 15:45 KST: past the regular close, inside the after-close window.
+        let quarter_to = close_ns() + 15 * 60 * SECOND;
+        rig.tick(&mut driver, quarter_to);
+        rows_at(&io, quarter_to + 1, vec![row("0000032360", "0", &[])]);
+        rig.tick(&mut driver, quarter_to + 5 * SECOND);
+        assert_eq!(
+            rig.order_state("paper-cal"),
+            "ACK",
+            "15:45 KST: it may still fill"
+        );
+        // 16:00:30 KST.
+        let after = sixteen + 30 * SECOND;
+        rig.tick(&mut driver, after);
+        rows_at(&io, after + 1, vec![row("0000032360", "3", &[])]);
+        rig.tick(&mut driver, after + 5 * SECOND);
+        assert_eq!(rig.order_state("paper-cal"), "CANCELLED");
+        assert_eq!(filled(&rig, "paper-cal"), 3, "the fills kept");
+    }
+
     /// F-6: with no row of it, a `DAY` order past its date is never sealed
     /// unseen: held `UNKNOWN_RECOVERY`, an operator told.
     #[test]

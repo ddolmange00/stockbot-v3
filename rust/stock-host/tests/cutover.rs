@@ -1250,4 +1250,9 @@ fn declared_paper_venues_need_the_isolated_identity_at_execd_boot() {
         load(&isolated, K::Runtime).with_paper_venues(true).is_err(),
         "paper venues belong to execd"
     );
+    // What execd asks before it reads a paper env file: without the isolated
+    // identity it opens none (its venues DISABLED) and boots on Shadow.
+    assert!(!load(&shadow, K::Execd).permits_paper_credentials());
+    assert!(load(&isolated, K::Execd).permits_paper_credentials());
+    assert!(!load(&isolated, K::Runtime).permits_paper_credentials());
 }

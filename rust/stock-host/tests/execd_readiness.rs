@@ -241,3 +241,29 @@ fn an_action_is_logged_at_once_and_a_condition_that_stops_is_cleared_at_the_summ
         vec!["SHADOW_EXECD_STATE"]
     );
 }
+
+/// An account no venue books (`DriverReport::isolated`) is a condition of
+/// its own: one `SHADOW_EXECD_STATE` line naming it when it sets in, its
+/// level and samples in the summary.
+#[test]
+fn an_isolated_account_is_a_condition_named_when_it_sets_in() {
+    let mut log = ExecdLog::new();
+    let why = "KR-PAPER-1: an account no venue books: its orders are not driven";
+    let isolated = DriverReport {
+        isolated: vec![why.to_string()],
+        ..DriverReport::default()
+    };
+    let lines = log.step(&isolated, at(0)).unwrap();
+    assert_eq!(events(&lines), vec!["SHADOW_EXECD_STATE"]);
+    let state: serde_json::Value = serde_json::from_str(&lines[0]).unwrap();
+    assert_eq!(state["set"], serde_json::json!(["isolated"]));
+    assert_eq!(state["isolated"], serde_json::json!([why]));
+    assert!(log.step(&isolated, at(1)).unwrap().is_empty(), "once");
+    let lines = log.step(&isolated, at(60)).unwrap();
+    let summary: serde_json::Value = serde_json::from_str(lines.last().unwrap()).unwrap();
+    assert_eq!(summary["levels"]["isolated"], true);
+    assert_eq!(
+        summary["window"]["isolated_samples"],
+        serde_json::json!([why])
+    );
+}
