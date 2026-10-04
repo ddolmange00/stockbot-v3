@@ -1032,6 +1032,35 @@ crashed `stockctl` (an orphan the next start reaps) writes into a closed pipe,
 and Rust's `eprintln!` panics on that — the child is already orphaned then.
 The log volume itself (the collector's per-commit `INFO`) is unchanged.
 
+### Scheduled tasks: the job's exit code is the task result
+
+The `\STOCK\` tasks ran `conhost.exe --headless cmd.exe /c <wrapper>.cmd …` so
+no window opened, but `conhost --headless` exits 0 whatever its child returned
+(a job that failed with 3 was recorded `LastTaskResult 0`, lead 2026-10-04).
+`stock-launch.exe` (`src/bin/stock-launch.rs`, std only) replaces it: a
+GUI-subsystem program (no console, nothing flashes) that starts the wrapper
+with `CREATE_NO_WINDOW`, waits and exits with the wrapper's code — the full
+32-bit value; 120 = no program named or it could not start
+(`tests/stock_launch.rs`). A task runs `C:\stock\bin\stock-launch.exe
+C:\stock\bin\<wrapper>.cmd [args]`.
+
+- The deploy builds and installs it with the other binaries (`$Exes`) and
+  registers `desk_sections` on it (step i).
+- `scripts/ops/deploy/relaunch-tasks.ps1` converts the registered tasks whose
+  only action is `conhost.exe --headless cmd[.exe] /c <path>.cmd [args]` with
+  no `& | < > " %` in the arguments (76 of the 83 `\STOCK\` tasks on
+  2026-10-04), after exporting each task's XML to
+  `C:\stock\bin\archive-relaunch-<time>\`; `-WhatIf` lists, `-Rollback <dir>`
+  re-registers the exports. Left as they are: `Ollaya serve`, `Deploy tiered
+  tape` and the watchdog (`conhost --headless` on an exe/PowerShell),
+  `edge stats KR/US` (`stock-analysis.exe` directly), the two one-off `cmd.exe
+  /c … &&` tasks.
+- The wrappers the tasks call now have repository sources:
+  `scripts/ops/data_jobs/data-job.cmd` and `scripts/ops/bin/*.cmd` (copies of
+  `C:\stock\bin` on 2026-10-04). `minute-us.cmd` ended `exit /b 0` — it now
+  returns the job's code, so a partial minute backfill (exit 4) shows as a
+  failed run instead of a success.
+
 ### Calendar horizon
 
 `deploy init` warns while `[calendar] end` is under 90 days ahead

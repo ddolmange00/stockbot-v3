@@ -130,7 +130,7 @@ if (-not $TargetDir) { $TargetDir = Join-Path $Repo 'rust\target' }
 $ReleaseDir = Join-Path $TargetDir 'release'
 
 $Exes = @('stockctl', 'stock-runtime', 'stock-execd', 'stock-surface', 'stock-human', 'stock-stream',
-          'stock-broker-view', 'stock-analysis', 'stock-migrate', 'release_bundle')
+          'stock-broker-view', 'stock-analysis', 'stock-migrate', 'release_bundle', 'stock-launch')
 $CargoPackages = @('stock-host', 'stock-stream', 'stock-broker-view', 'stock-analysis', 'stock-migrate')
 $DeployFiles = @('boot.json', 'shadow_config.json', 'host_deployment.json', 'stockctl.toml',
                  'stockctl.first-boot.toml', 'us_venues.json')
@@ -152,7 +152,10 @@ $TaskWatchdog = @{ Path = '\STOCK\'; Name = 'STOCK Stack watchdog' }
 $TaskRunner   = 'STOCK Rust runner'
 $TaskDeskSections = @{ Path = '\STOCK\'; Name = 'STOCK Data desk_sections' }
 $TaskSurfaceRefresh = @{ Path = '\STOCK\'; Name = 'STOCK Data surface_refresh' }
-$DeskSectionsArgs = '--headless cmd.exe /c C:\stock\bin\data-job.cmd desk_sections --runtime-state C:\stock\state --shadow-config C:\stock\deploy\shadow_config.json'
+# The task runs the wrapper through stock-launch.exe (no window; the wrapper's exit code is the task result -
+# `conhost --headless cmd /c` reported 0 for every child, lead 2026-10-04). Other tasks: relaunch-tasks.ps1.
+$Launcher = 'C:\stock\bin\stock-launch.exe'
+$DeskSectionsArgs = 'C:\stock\bin\data-job.cmd desk_sections --runtime-state C:\stock\state --shadow-config C:\stock\deploy\shadow_config.json'
 $Conhost = 'C:\Windows\System32\conhost.exe'
 $Schtasks = 'C:\Windows\System32\schtasks.exe'
 $CmdExe = 'C:\Windows\System32\cmd.exe'
@@ -926,7 +929,7 @@ function Step-I-DeskData {
         Log "task $($TaskDeskSections.Name) already registered"
     } else {
         Invoke-Change "register task $($TaskDeskSections.Path)$($TaskDeskSections.Name)" {
-            $action = New-ScheduledTaskAction -Execute $Conhost -Argument $DeskSectionsArgs
+            $action = New-ScheduledTaskAction -Execute $Launcher -Argument $DeskSectionsArgs
             $trigger = New-ScheduledTaskTrigger -Daily -At ([datetime]'2026-10-05T00:00:00')
             $repeat = New-ScheduledTaskTrigger -Once -At ([datetime]'2026-10-05T00:00:00') -RepetitionInterval (New-TimeSpan -Minutes 2) -RepetitionDuration (New-TimeSpan -Hours 23 -Minutes 59)
             $trigger.Repetition = $repeat.Repetition
@@ -940,7 +943,7 @@ function Step-I-DeskData {
     if (-not $WhatIfPreference) {
         $t = Get-ScheduledTask -TaskPath $TaskDeskSections.Path -TaskName $TaskDeskSections.Name
         Log "  task action: $($t.Actions[0].Execute) $($t.Actions[0].Arguments)"
-        Assert ($t.Actions[0].Execute -eq $Conhost) "task executes $($t.Actions[0].Execute)"
+        Assert ($t.Actions[0].Execute -eq $Launcher) "task executes $($t.Actions[0].Execute)"
         Assert ($t.Actions[0].Arguments -eq $DeskSectionsArgs) "task arguments differ: $($t.Actions[0].Arguments)"
         Assert ($t.Triggers[0].Repetition.Interval -eq 'PT2M') "task repetition $($t.Triggers[0].Repetition.Interval)"
         Assert ($t.Settings.ExecutionTimeLimit -eq 'PT10M') "task limit $($t.Settings.ExecutionTimeLimit)"

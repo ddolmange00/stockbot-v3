@@ -9,6 +9,9 @@ rem Interpreter lives OUTSIDE the repository: the cutover inventory counts any i
 rem legacy root as a legacy candidate (rust/stock-host/README.md "Monday cutover", data jobs).
 rem Every job is idempotent, holds its own lock (an overlapping launch is a logged skip, exit 0) and
 rem logs to data\state\logs\<job>\<UTC date>.log. No job has trading authority.
+rem A task runs it as  C:\stock\bin\stock-launch.exe C:\stock\bin\data-job.cmd <job> [args]  (no window; the
+rem job's exit code below is the task's LastTaskResult). Not through conhost --headless: that returned 0 for
+rem every child (scripts\ops\deploy\relaunch-tasks.ps1 converts the registered tasks).
 setlocal
 set REPO=C:\Users\ddolm\orca\stockbot-v3
 set PYTHONPATH=%REPO%\python;%REPO%

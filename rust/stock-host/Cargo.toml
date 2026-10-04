@@ -52,6 +52,12 @@ path = "src/bin/verify_platform_100.rs"
 name = "stockctl"
 path = "src/bin/stockctl.rs"
 
+# Scheduled-task launcher: runs a wrapper without a window and returns its exit
+# code (`conhost --headless` returned 0 for every child). std only.
+[[bin]]
+name = "stock-launch"
+path = "src/bin/stock-launch.rs"
+
 [dependencies]
 stock-domain = { path = "../stock-domain" }
 stock-runtime = { path = "../stock-runtime" }
