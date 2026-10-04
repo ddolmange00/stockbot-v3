@@ -939,7 +939,9 @@ fn tape_links(outputs: &[ScanOutput]) -> Vec<TapeLink> {
     let mut links = Vec::new();
     for output in outputs {
         match output {
-            ScanOutput::Armed { link, .. } => links.push((**link).clone()),
+            ScanOutput::Armed { link, .. } | ScanOutput::Weakened { link, .. } => {
+                links.push((**link).clone());
+            }
             ScanOutput::EntryIntent(draft) => links.extend(draft.links.iter().cloned()),
             ScanOutput::NoTrade(_)
             | ScanOutput::CandidateClosed { .. }
@@ -3953,4 +3955,98 @@ fn common_truth_ages_a_daily_binding_in_session_time() {
     let budget_spent = kst("2026-09-29", 12, 15);
     assert_eq!(quality_at(budget_spent), Quality::Healthy);
     assert_eq!(quality_at(budget_spent + 1), Quality::Stale);
+}
+
+// ── STRATEGY.md §4-1: a fall back under the trigger weakens (PLAN STR-27) ─────
+
+/// The declared-only S04 with its scenario pinned to the §4-1 X/H factory and
+/// no entry invalidation guard — what `S04_SWING_BREAKOUT@1.3.0` declares.
+fn x_model_member() -> ActiveMember {
+    let mut grafted = member(&S04_PACKAGE, RuntimeState::Active);
+    let ir = &mut grafted.verified.compiled.frozen.ir;
+    ir.scenario.policy_refs = vec![stock_strategy::registry::policy::PolicyRef::new(
+        "SWING_SCENARIO_FACTORY_V2",
+        "1.0.0",
+        stock_strategy::registry::policy::PolicyKind::Scenario,
+    )];
+    ir.entry.invalidate = InvalidationGuard::Absent;
+    grafted
+}
+
+/// The same package with the guard 1.0.0–1.2.0 declare: the old rule.
+fn trigger_break_member() -> ActiveMember {
+    let mut grafted = member(&S04_PACKAGE, RuntimeState::Active);
+    grafted.verified.compiled.frozen.ir.entry.invalidate =
+        InvalidationGuard::Expression("trigger_level_break_intraday".to_owned());
+    grafted
+}
+
+/// The candidate's trigger `T` = 106: a bar that touches it (high 107) and
+/// closes at 105 — under `T × 0.995 = 105.47` — is the old guard's
+/// invalidation. Under §4-1 it is `SCENARIO_WEAKENED`: one root
+/// `CANDIDATE_TRANSITION` link `scenario-weakened:…`, the candidate open and
+/// its entry state unchanged; the next close still under the line records
+/// nothing new (the transition is the event). No row is ever
+/// `THESIS_INVALIDATED`.
+#[test]
+fn a_breakout_back_under_its_trigger_weakens_and_never_invalidates() {
+    // The old rule: the same bar closes the candidate.
+    let old = active(vec![(S04, trigger_break_member())]);
+    let (mut world, id, _) = ready_world(&old, WARMUP, far);
+    // A bar that began after the candidate became ready, under the trigger.
+    world.deliver(flat_bar(WARMUP + 1, 100));
+    let outputs = world.deliver(bar_fact(WARMUP + 2, 104, 107, 103, 105, 0));
+    assert!(
+        outputs.iter().any(|output| matches!(
+            output,
+            ScanOutput::CandidateClosed {
+                why: CandidateTerminalReason::ThesisInvalidated,
+                ..
+            }
+        )),
+        "{outputs:?}"
+    );
+
+    // §4-1.
+    let set = active(vec![(S04, x_model_member())]);
+    let (mut world, id_x, _) = ready_world(&set, WARMUP, far);
+    assert_eq!(id_x, id);
+    world.deliver(flat_bar(WARMUP + 1, 100));
+    let weakened = |outputs: &[ScanOutput]| -> Vec<TapeLink> {
+        outputs
+            .iter()
+            .filter_map(|output| match output {
+                ScanOutput::Weakened { candidate_id, link } => {
+                    assert_eq!(candidate_id, &id);
+                    Some((**link).clone())
+                }
+                ScanOutput::CandidateClosed { .. } => panic!("closed: {output:?}"),
+                ScanOutput::NoTrade(row) => {
+                    assert_ne!(row.reasons(), [NoTradeReason::ThesisInvalidated]);
+                    None
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let first = world.deliver(bar_fact(WARMUP + 2, 104, 107, 103, 105, 0));
+    let links = weakened(&first);
+    assert_eq!(links.len(), 1, "{first:?}");
+    let decided_at = bar_end(WARMUP + 2) + NS;
+    assert_eq!(
+        links[0].item.id(),
+        format!("scenario-weakened:{id}@{decided_at}")
+    );
+    assert_eq!(links[0].item.kind(), StepKind::CandidateTransition);
+    assert!(links[0].parent.is_none() && !links[0].market_fact_ids.is_empty());
+    assert!(world.scan.candidates().get(&id).expect("record").is_open());
+    assert_eq!(world.entry(&id), Some(EntryState::Watch));
+    // The tape takes it as a root path of its own.
+    assert_eq!(logged_paths(tape_links(&first)).len(), 1);
+
+    // Still under the line: nothing new.
+    let second = world.deliver(flat_bar(WARMUP + 3, 104));
+    assert!(weakened(&second).is_empty(), "{second:?}");
+    assert!(world.scan.candidates().get(&id).expect("record").is_open());
+    assert_eq!(world.entry(&id), Some(EntryState::Watch));
 }

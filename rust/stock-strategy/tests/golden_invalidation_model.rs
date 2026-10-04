@@ -1,0 +1,697 @@
+//! Golden: the `STRATEGY.md` §4-1 invalidation model in the compiler and its
+//! kernels — `SWING_PM_V3`, `SWING_SCENARIO_FACTORY_V2`,
+//! `SWING_INVALIDATION_LADDER_V1` and the package `S04_SWING_BREAKOUT@1.3.0`
+//! that declares them as one unit (PLAN STR-27).
+//!
+//! New semantics, so every number below is computed by hand in the comment
+//! beside it; nothing is pinned to a Python original (the legacy had no X/H
+//! model).
+//!
+//! * **happy path** — 1.3.0 compiles to `SWING_PM_V3` with the §4-1 values;
+//!   the factory places `X` on the base zone's low and `H = X − 0.5 ATR`; the
+//!   ladder plan sizes every tranche at the planned average;
+//! * **boundary** — every new range at its edges; the cushion rounding; a leg
+//!   at `X` is not placed; the notional cap; a budget too small for a leg;
+//! * **malformed** — a half-declared model at each axis; no structure; V1's
+//!   producer on a V2 pin;
+//! * **restart / version pin** — 1.0.0–1.2.0 keep their content addresses and
+//!   fingerprints.
+
+use std::collections::BTreeSet;
+use std::sync::LazyLock;
+
+use stock_data::bar::to_f64;
+use stock_data::calendar::{TradingDaySet, local_datetime, market_tz};
+use stock_data::indicators::AtrValue;
+use stock_data::structure::key_levels::{BaseLowProvenance, BaseLowResolution};
+use stock_data::structure::level_map::{
+    LevelSource, LevelZone, Timeframe as LevelTimeframe, ZoneRole, ZoneSide,
+};
+use stock_domain::market::MarketId;
+use stock_domain::numeric::Fixed;
+use stock_strategy::compile;
+use stock_strategy::error::{CompileError, Stage};
+use stock_strategy::ir::{CompileContext, CompiledPackage};
+use stock_strategy::lifecycle::{
+    BreakoutDetection, FactoryRefusal, FloorSource, INVALIDATION_HARD_STOP, ScenarioFactory,
+    SupportZone, SwingInputs, swing_scenario_at, swing_v1_at, swing_v2_at, trigger_level,
+};
+use stock_strategy::policy_params::{
+    ConfirmTf, PositionGrammar, PositionPolicyParams, SwingPmParams,
+};
+use stock_strategy::position_policy_params;
+use stock_strategy::swing_ladder::{
+    InvalidationLadderInput, LadderGeometry, LadderRefusal, LegSource, PlannedTranche,
+    plan_invalidation_ladder,
+};
+
+fn lf(source: &str) -> String {
+    source.replace("\r\n", "\n")
+}
+
+static S04_1_0_0: LazyLock<String> = LazyLock::new(|| {
+    lf(include_str!(
+        "../../../strategies/packages/S04_SWING_BREAKOUT/1.0.0/strategy.toml"
+    ))
+});
+static S04_1_1_0: LazyLock<String> = LazyLock::new(|| {
+    lf(include_str!(
+        "../../../strategies/packages/S04_SWING_BREAKOUT/1.1.0/strategy.toml"
+    ))
+});
+static S04_1_2_0: LazyLock<String> = LazyLock::new(|| {
+    lf(include_str!(
+        "../../../strategies/packages/S04_SWING_BREAKOUT/1.2.0/strategy.toml"
+    ))
+});
+static S04_1_3_0: LazyLock<String> = LazyLock::new(|| {
+    lf(include_str!(
+        "../../../strategies/packages/S04_SWING_BREAKOUT/1.3.0/strategy.toml"
+    ))
+});
+
+/// The pins `golden_pm_v2.rs` holds — the new policies leave them where they
+/// were (an old lot's pin still verifies).
+const PIN_1_0_0: (&str, &str) = (
+    "fd3561994973af6557761c0d5ecbb18f4ceb1c10a13309403375235888c814c0",
+    "5f8d7e9c9d0b0d6d55e360b0912047f58ccd06877e2ebf8b48e4746e89e070dc",
+);
+const PIN_1_1_0: (&str, &str) = (
+    "27f2db3edc69f59aed9317d013e58e15b22b34b73775d1f9232b7d4c28dc5fc4",
+    "3a8e2d7319beff8bf38a52efca5c650337fec3a9d40cb22238217ea2be339eab",
+);
+const PIN_1_2_0: (&str, &str) = (
+    "3ae5d9e2424dcb3fa0e8636bc97a0e275fe343df956f22c73c1f0aaa4c491bc9",
+    "98027867831922919b17a221ed3e51443bfe46b8788563c5dbde21c74cff38c3",
+);
+
+fn context() -> CompileContext<'static> {
+    CompileContext::builtin("0.1.0", "0.1.0", 1_758_400_000_000_000_000)
+        .expect("the builtin registries build")
+}
+
+fn compiled(source: &str) -> CompiledPackage {
+    compile(source, &context())
+        .unwrap_or_else(|error| panic!("must compile: {} {error}", error.code()))
+}
+
+fn swing(package: &CompiledPackage) -> SwingPmParams {
+    match position_policy_params(&package.frozen.ir) {
+        Ok(PositionPolicyParams::Swing(params)) => params,
+        other => panic!("expected swing parameters, got {other:?}"),
+    }
+}
+
+/// `source` with the one line starting `key = ` replaced by `key = value`.
+fn with_key(source: &str, key: &str, value: &str) -> String {
+    let prefix = format!("{key} = ");
+    let mut found = false;
+    let lines: Vec<String> = source
+        .lines()
+        .map(|line| {
+            if line.starts_with(&prefix) {
+                found = true;
+                format!("{key} = {value}")
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect();
+    assert!(found, "{key} is declared");
+    lines.join("\n") + "\n"
+}
+
+fn refusal(source: &str) -> CompileError {
+    let error = compile(source, &context()).expect_err("must be refused");
+    assert_eq!(error.stage(), Stage::SemanticInvariants, "{error:?}");
+    error
+}
+
+// ------------------------------------------------------------- the package
+
+#[test]
+fn the_old_versions_keep_their_pins() {
+    for (source, (hash, fingerprint), version) in [
+        (&*S04_1_0_0, PIN_1_0_0, "1.0.0"),
+        (&*S04_1_1_0, PIN_1_1_0, "1.1.0"),
+        (&*S04_1_2_0, PIN_1_2_0, "1.2.0"),
+    ] {
+        let package = compiled(source);
+        assert_eq!(
+            (package.package_hash.as_str(), package.fingerprint.as_str()),
+            (hash, fingerprint),
+            "{version}"
+        );
+    }
+}
+
+/// 1.3.0 is the whole §4-1 model: `SWING_PM_V3` over 1.2.0's V2 values, the
+/// X/H factory, the §4-1 ladder and loss definition, and no entry
+/// invalidation guard.
+#[test]
+fn s04_1_3_0_declares_the_invalidation_model() {
+    let old = compiled(&S04_1_2_0);
+    let new = compiled(&S04_1_3_0);
+    let ir = &new.frozen.ir;
+    assert_eq!(ir.identity.version, "1.3.0");
+    assert_eq!(ir.position_policy.version, "3.0.0");
+    for (id, version) in [
+        ("SWING_PM_V3", "1.0.0"),
+        ("SWING_SCENARIO_FACTORY_V2", "1.0.0"),
+        ("SWING_INVALIDATION_LADDER_V1", "1.0.0"),
+        ("INVALIDATION_HARD_STOP_V1", "1.0.0"),
+    ] {
+        assert_eq!(ir.policy_refs[id].version, version, "{id}");
+    }
+    assert_eq!(
+        ScenarioFactory::of(ir),
+        Ok(ScenarioFactory::SwingV2),
+        "the X/H factory"
+    );
+    assert!(ScenarioFactory::SwingV2.is_invalidation_model());
+    assert!(!ScenarioFactory::SwingV1.is_invalidation_model());
+    assert_eq!(
+        ir.scenario.coordinates.stop.as_deref(),
+        Some(INVALIDATION_HARD_STOP)
+    );
+    assert_eq!(
+        format!("{:?}", ir.entry.invalidate),
+        "Absent",
+        "a trigger re-entry no longer invalidates (§4-1 S04 행)"
+    );
+    let specs: Vec<&str> = ir
+        .scenario
+        .invalidation
+        .iter()
+        .map(|clause| clause.spec.as_str())
+        .collect();
+    assert_eq!(
+        specs,
+        [
+            "invalidation_line_close_break",
+            "hard_stop_intraday_touch",
+            "adverse_disclosure_block"
+        ]
+    );
+
+    let (old, new) = (swing(&old), swing(&new));
+    assert_eq!(new.grammar(), PositionGrammar::SwingV3);
+    assert_eq!(new.v2(), old.v2(), "the J/K values are 1.2.0's");
+    let v3 = new.v3().expect("V3 keys");
+    // 0.5 ATR = 500 000 ppm · D1 × 1 · 50 bp · 8 % = 80 000 ppm.
+    assert_eq!(
+        (
+            v3.hard_stop_cushion_atr_ppm(),
+            v3.invalidation_confirm_tf(),
+            v3.invalidation_confirm_bars(),
+            v3.invalidation_confirm_buffer_bps(),
+            v3.stop_width_cap_ppm(),
+        ),
+        (500_000, ConfirmTf::D1, 1, 50, 80_000)
+    );
+    let old_text = PositionPolicyParams::Swing(old).canonical_text();
+    let new_text = PositionPolicyParams::Swing(new).canonical_text();
+    assert_eq!(
+        new_text,
+        format!(
+            "SWING_PM_V3{};hard_stop_cushion_atr=500000;invalidation_confirm_tf=D1;\
+             invalidation_confirm_bars=1;invalidation_confirm_buffer_bps=50;\
+             stop_width_cap_pct=80000",
+            old_text.strip_prefix("SWING_PM_V2").expect("the V2 code")
+        )
+    );
+}
+
+#[test]
+fn each_v3_range_at_its_edges() {
+    for (key, value) in [
+        ("hard_stop_cushion_atr", "0.000001"),
+        ("hard_stop_cushion_atr", "10.0"),
+        ("invalidation_confirm_bars", "5"),
+        ("invalidation_confirm_buffer_bps", "0"),
+        ("invalidation_confirm_buffer_bps", "500"),
+        ("stop_width_cap_pct", "20.0"),
+        ("stop_width_cap_pct", "0.0001"),
+    ] {
+        compiled(&with_key(&S04_1_3_0, key, value));
+    }
+    for (key, value, constraint) in [
+        ("hard_stop_cushion_atr", "0.0", "0 < value <= 10"),
+        ("invalidation_confirm_tf", "\"M15\"", "one of D1"),
+        ("invalidation_confirm_bars", "0", "1 <= value <= 5"),
+        ("invalidation_confirm_bars", "6", "1 <= value <= 5"),
+        (
+            "invalidation_confirm_buffer_bps",
+            "501",
+            "0 <= value <= 500",
+        ),
+        ("stop_width_cap_pct", "20.0001", "0 < value <= 20"),
+        ("stop_width_cap_pct", "0.0", "0 < value <= 20"),
+    ] {
+        match refusal(&with_key(&S04_1_3_0, key, value)) {
+            CompileError::PolicyParamInvalid {
+                key: found,
+                constraint: said,
+                ..
+            } => assert_eq!((found.as_str(), said.as_str()), (key, constraint)),
+            other => panic!("{key} = {value}: {other:?}"),
+        }
+    }
+}
+
+/// The model is one unit: each axis pinned alone, or left out, is refused on
+/// that axis.
+#[test]
+fn a_half_declared_model_is_refused_on_its_axis() {
+    let axis_of = |source: &str| match refusal(source) {
+        CompileError::PolicyIncompatible { axis, .. } => axis,
+        other => panic!("expected POLICY_INCOMPATIBLE, got {other:?}"),
+    };
+    // V3 with each other axis put back to 1.2.0's.
+    for (from, to, axis) in [
+        (
+            "\"SWING_SCENARIO_FACTORY_V2\"",
+            "\"SWING_SCENARIO_FACTORY_V1\"",
+            "scenario.policy_refs",
+        ),
+        (
+            "\"SWING_INVALIDATION_LADDER_V1\"",
+            "\"SWING_STARTER_LADDER_V1\"",
+            "capital_policy.tranche_policy_ref",
+        ),
+        (
+            "\"INVALIDATION_HARD_STOP_V1\"",
+            "\"STRUCTURAL_INVALIDATION_V1\"",
+            "capital_policy.loss_definition_ref",
+        ),
+    ] {
+        let source = S04_1_3_0.replacen(from, to, 1);
+        assert_ne!(source, *S04_1_3_0);
+        assert_eq!(axis_of(&source), axis, "{to}");
+    }
+    // 1.2.0 (SWING_PM_V2) with one X-model axis.
+    for (from, to, axis) in [
+        (
+            "\"SWING_SCENARIO_FACTORY_V1\"",
+            "\"SWING_SCENARIO_FACTORY_V2\"",
+            "scenario.policy_refs",
+        ),
+        (
+            "\"SWING_STARTER_LADDER_V1\"",
+            "\"SWING_INVALIDATION_LADDER_V1\"",
+            "capital_policy.tranche_policy_ref",
+        ),
+        (
+            "\"STRUCTURAL_INVALIDATION_V1\"",
+            "\"INVALIDATION_HARD_STOP_V1\"",
+            "capital_policy.loss_definition_ref",
+        ),
+    ] {
+        let source = S04_1_2_0.replacen(from, to, 1);
+        assert_ne!(source, *S04_1_2_0);
+        assert_eq!(axis_of(&source), axis, "{to}");
+    }
+}
+
+// ------------------------------------------------------------- the factory
+
+const DAY_NS: i64 = 86_400_000_000_000;
+const SECOND_NS: i64 = 1_000_000_000;
+const NOON_KST_NS: i64 = 3 * 3_600 * SECOND_NS;
+const SEP_01: i64 = 20_697;
+const OCT_30: i64 = 20_756;
+/// 2026-09-21 (Monday) 15:40 KST.
+const CREATED_NS: i64 = 1_789_972_800 * SECOND_NS;
+
+static CALENDAR: LazyLock<TradingDaySet> = LazyLock::new(|| {
+    let date =
+        |day: i64| local_datetime(day * DAY_NS + NOON_KST_NS, market_tz(MarketId::Kr)).date_naive();
+    let open: BTreeSet<_> = (SEP_01..=OCT_30)
+        .filter(|day| (1..=5).contains(&(day + 4).rem_euclid(7)))
+        .map(date)
+        .collect();
+    TradingDaySet::kr(open, (date(SEP_01), date(OCT_30)), "golden-kr").expect("KR calendar")
+});
+
+fn px(raw: i64) -> Fixed {
+    Fixed::new(raw, 0).expect("scale 0")
+}
+
+fn zone_at(lo: Fixed) -> LevelZone {
+    let stat = to_f64(lo);
+    LevelZone {
+        lo,
+        hi: lo,
+        lo_stat: stat,
+        hi_stat: stat,
+        center: lo,
+        center_stat: stat,
+        strength: 1.0,
+        sources: vec![LevelSource::WeeklySupport],
+        side: ZoneSide::Below,
+        tf: LevelTimeframe::Weekly,
+        role: ZoneRole::Auto,
+        zone_id: None,
+        raw_lo: lo,
+        raw_hi: lo,
+        touch_count: None,
+        age_bars: None,
+        is_first_touch: None,
+    }
+}
+
+/// A KR rectangle breakout at 50,000 (last close 51,000) over `resolution`,
+/// ATR `atr`.
+fn inputs(resolution: BaseLowResolution, atr: f64) -> SwingInputs {
+    let level = px(50_000);
+    SwingInputs {
+        market: MarketId::Kr,
+        last_price: px(51_000),
+        breakout: BreakoutDetection {
+            breakout_level: level,
+            base_low: Some(px(45_000)),
+            detector: "RECTANGLE".to_owned(),
+        },
+        support_zone: SupportZone {
+            anchor: trigger_level(MarketId::Kr, level).expect("entry"),
+            resolution,
+        },
+        atr_14: AtrValue::new(atr, 0).expect("atr"),
+    }
+}
+
+fn found(lo: i64) -> BaseLowResolution {
+    BaseLowResolution {
+        provenance: BaseLowProvenance::Found,
+        zone: Some(zone_at(px(lo))),
+    }
+}
+
+fn v2(inputs: &SwingInputs) -> Result<(i64, i64, i64, i64), FactoryRefusal> {
+    let ir = &compiled(&S04_1_3_0).frozen.ir;
+    let built = swing_v2_at(ir, "SCN:golden".to_owned(), CREATED_NS, inputs, &*CALENDAR)?;
+    let facts = built.facts;
+    assert_eq!(built.provenance.factory, ScenarioFactory::SwingV2);
+    assert_eq!(built.provenance.floor_source, FloorSource::BaseLow);
+    assert!(!built.provenance.atr_floor_widened);
+    let cushion = built
+        .provenance
+        .hard_stop_cushion
+        .expect("V2 states its cushion");
+    assert_eq!(facts.structure_floor, Some(built.provenance.floor));
+    assert_eq!(facts.target_price, None);
+    Ok((
+        facts.entry_price.raw(),
+        facts.stop_price.expect("H").raw(),
+        facts.structure_floor.expect("X").raw(),
+        cushion.raw(),
+    ))
+}
+
+#[test]
+fn x_is_the_base_zone_low_and_h_is_half_an_atr_under_it() {
+    // X = the base zone's low 48,000; H = 48,000 − ceil(0.5 × 1,000) = 47,500
+    // (on the 50-won tick of 20,000–50,000). V1 put its stop at
+    // 48,000 − ceil(0.4 × 1,000) = 47,600 (≥ 1 ATR under 50,000).
+    assert_eq!(
+        v2(&inputs(found(48_000), 1_000.0)),
+        Ok((50_000, 47_500, 48_000, 500))
+    );
+    // A shallow base: X = 49,500, H = 49,000 — no 1.0 ATR floor any more
+    // (V1: 49,500 − 400 = 49,100, widened to 50,000 − 1,000 = 49,000).
+    assert_eq!(
+        v2(&inputs(found(49_500), 1_000.0)),
+        Ok((50_000, 49_000, 49_500, 500))
+    );
+    // Rounding puts H lower, never higher: 0.5 × 1,234.5 = 617.25 → 618;
+    // 48,000 − 618 = 47,382 → down to the 50-won tick 47,350; X − H = 650.
+    assert_eq!(
+        v2(&inputs(found(48_000), 1_234.5)),
+        Ok((50_000, 47_350, 48_000, 650))
+    );
+}
+
+#[test]
+fn no_structure_no_scenario() {
+    let absent = BaseLowResolution {
+        provenance: BaseLowProvenance::Absent,
+        zone: None,
+    };
+    let too_deep = BaseLowResolution {
+        provenance: BaseLowProvenance::TooDeep,
+        zone: Some(zone_at(px(40_000))),
+    };
+    for (resolution, reason) in [(absent, "base_low_absent"), (too_deep, "base_low_too_deep")] {
+        let refusal = v2(&inputs(resolution, 1_000.0)).expect_err("no X");
+        assert_eq!(refusal.code(), "NO_INVALIDATION_STRUCTURE");
+        assert_eq!(
+            refusal,
+            FactoryRefusal::NoInvalidationStructure { reason },
+            "never the breakout level, never an ATR distance"
+        );
+    }
+    // An X so low that H would not be above zero.
+    let deep_cushion = with_key(&S04_1_3_0, "hard_stop_cushion_atr", "10.0");
+    let ir = &compiled(&deep_cushion).frozen.ir;
+    let refusal = swing_v2_at(
+        ir,
+        "SCN:golden".to_owned(),
+        CREATED_NS,
+        &inputs(found(48_000), 5_000.0),
+        &*CALENDAR,
+    )
+    .expect_err("H = 48,000 − 50,000 is not above zero");
+    assert_eq!(refusal.code(), "DEGENERATE_STOP");
+}
+
+#[test]
+fn each_factory_refuses_the_other_pin_and_the_dispatcher_picks_by_pin() {
+    let v3_ir = compiled(&S04_1_3_0).frozen.ir;
+    let v2_ir = compiled(&S04_1_2_0).frozen.ir;
+    let standard = inputs(found(48_000), 1_000.0);
+    let v1_on_v2 = swing_v1_at(&v3_ir, "S".to_owned(), CREATED_NS, &standard, &*CALENDAR)
+        .expect_err("V1's producer on a V2 pin");
+    assert_eq!(v1_on_v2.code(), "UNSUPPORTED_SCENARIO_FACTORY");
+    let v2_on_v1 = swing_v2_at(&v2_ir, "S".to_owned(), CREATED_NS, &standard, &*CALENDAR)
+        .expect_err("V2's producer on a V1 pin");
+    assert_eq!(v2_on_v1.code(), "UNSUPPORTED_SCENARIO_FACTORY");
+    let by_pin = |ir| {
+        swing_scenario_at(ir, "S".to_owned(), CREATED_NS, &standard, &*CALENDAR)
+            .expect("produces")
+            .facts
+            .stop_price
+            .expect("stop")
+            .raw()
+    };
+    assert_eq!(by_pin(&v2_ir), 47_600, "V1: floor − 0.4 ATR");
+    assert_eq!(by_pin(&v3_ir), 47_500, "V2: X − 0.5 ATR");
+}
+
+// -------------------------------------------------------------- the ladder
+
+#[allow(clippy::too_many_arguments)]
+fn ladder(
+    starter: i64,
+    main: Option<i64>,
+    x: i64,
+    h: i64,
+    budget: i128,
+    cap: i128,
+    supports: &[i128],
+    atr: Option<i128>,
+) -> Result<stock_strategy::swing_ladder::InvalidationLadder, LadderRefusal> {
+    plan_invalidation_ladder(&InvalidationLadderInput {
+        market: MarketId::Kr,
+        starter_limit: px(starter),
+        main_limit: main.map(px),
+        invalidation: px(x),
+        hard_stop: px(h),
+        budget_1r: budget,
+        notional_cap: cap,
+        order_cap: None,
+        supports_below: supports,
+        atr,
+        geometry: LadderGeometry::V1,
+    })
+}
+
+fn tranche(price: i64, qty: i64) -> PlannedTranche {
+    PlannedTranche {
+        price: px(price),
+        qty,
+    }
+}
+
+/// Starter 49,800, main 51,500, X 48,000, H 47,500, supports 49,500 and
+/// 49,000, ATR 1,000, 1R = 100,000 won, cap 4,000,000.
+///
+/// legs (`place_ladder` at 49,800): leg1 = max(49,500, 49,800 − 500) = 49,500
+/// (structure), leg2 = max(49,000, 49,800 − 1,000) = 49,000 (structure); both
+/// above X.
+/// Four tranches → weights 3, 2, 2, 2.
+/// p − H = 2,300 · 4,000 · 2,000 · 1,500; D = 6,900 + 8,000 + 4,000 + 3,000 =
+/// 21,900; S = 149,400 + 103,000 + 99,000 + 98,000 = 449,400.
+/// cap × D / S = 87,600,000,000 / 449,400 = 194,926 > 1R → B' = 100,000.
+/// q = floor(3 × 100,000 / 21,900) = 13 · floor(200,000 / 21,900) = 9 (× 3).
+/// Σ qᵢ (pᵢ − H) = 29,900 + 36,000 + 18,000 + 13,500 = 97,400 ≤ 100,000;
+/// Σ qᵢ = 40, Σ qᵢ pᵢ = 647,400 + 463,500 + 445,500 + 441,000 = 1,997,400 →
+/// planned average 49,935, (49,935 − 47,500) × 40 = 97,400 — the 1R
+/// denominator is the planned average less H.
+#[test]
+fn every_tranche_is_sized_at_the_planned_average() {
+    let plan = ladder(
+        49_800,
+        Some(51_500),
+        48_000,
+        47_500,
+        100_000,
+        4_000_000,
+        &[49_500, 49_000],
+        Some(1_000),
+    )
+    .expect("plans");
+    assert_eq!(plan.starter_qty, 13);
+    assert_eq!(plan.main, Some(tranche(51_500, 9)));
+    assert_eq!(plan.legs, [tranche(49_500, 9), tranche(49_000, 9)]);
+    assert_eq!(
+        plan.leg_sources,
+        [LegSource::Structure, LegSource::Structure]
+    );
+    assert_eq!(plan.sized_budget, 100_000);
+    assert_eq!(plan.planned_risk, 97_400);
+    assert_eq!((plan.planned_qty, plan.planned_notional), (40, 1_997_400));
+    let average = plan.planned_notional / i128::from(plan.planned_qty);
+    assert_eq!(average, 49_935);
+    assert_eq!((average - 47_500) * 40, plan.planned_risk);
+}
+
+/// No support and no ATR → no leg: the starter is the whole 1R —
+/// floor(100,000 / (49,800 − 47,500)) = floor(43.47) = 43 shares, 98,900 at
+/// risk — never a refused starter (§4-1).
+#[test]
+fn no_placeable_leg_is_one_1r_entry() {
+    let plan = ladder(
+        49_800,
+        Some(51_500),
+        48_000,
+        47_500,
+        100_000,
+        4_000_000,
+        &[],
+        None,
+    )
+    .expect("a single entry, not a refusal");
+    assert_eq!(plan.starter_qty, 43);
+    assert_eq!(plan.main, None);
+    assert!(plan.legs.is_empty());
+    assert_eq!(plan.planned_risk, 98_900);
+}
+
+/// X = 49,200, H = 48,700: leg1 49,500 is above X, leg2 49,000 is not —
+/// H < X < every leg. Three tranches → equal weights.
+/// p − H = 1,100 · 2,800 · 800; D = 4,700; q = floor(100,000 / 4,700) = 21
+/// each; Σ = 21 × 4,700 = 98,700.
+#[test]
+fn a_leg_at_or_under_x_is_never_placed() {
+    let plan = ladder(
+        49_800,
+        Some(51_500),
+        49_200,
+        48_700,
+        100_000,
+        4_000_000,
+        &[49_500, 49_000],
+        Some(1_000),
+    )
+    .expect("plans");
+    assert_eq!(
+        (plan.starter_qty, plan.main, plan.legs.clone()),
+        (21, Some(tranche(51_500, 21)), vec![tranche(49_500, 21)])
+    );
+    assert_eq!(plan.planned_risk, 98_700);
+    for leg in &plan.legs {
+        assert!(leg.price.raw() > 49_200, "every leg above X");
+    }
+    // X exactly at a leg's price: that leg is not placed either.
+    let at_x = ladder(
+        49_800,
+        Some(51_500),
+        49_000,
+        48_500,
+        100_000,
+        4_000_000,
+        &[49_500, 49_000],
+        Some(1_000),
+    )
+    .expect("plans");
+    // p − H = 1,300 · 3,000 · 1,000; D = 5,300; q = floor(100,000 / 5,300) = 18.
+    assert_eq!(at_x.legs, [tranche(49_500, 18)]);
+}
+
+/// Cap 1,000,000: B' = floor(1,000,000 × 21,900 / 449,400) = 48,731;
+/// q = floor(146,193 / 21,900) = 6 · floor(97,462 / 21,900) = 4 (× 3);
+/// notional 298,800 + 4 × 150,000 = 898,800 ≤ the cap; risk 13,800 + 30,000 =
+/// 43,800.
+#[test]
+fn the_notional_cap_scales_the_whole_plan() {
+    let plan = ladder(
+        49_800,
+        Some(51_500),
+        48_000,
+        47_500,
+        100_000,
+        1_000_000,
+        &[49_500, 49_000],
+        Some(1_000),
+    )
+    .expect("plans");
+    assert_eq!(plan.sized_budget, 48_731);
+    assert_eq!(plan.starter_qty, 6);
+    assert_eq!(plan.main, Some(tranche(51_500, 4)));
+    assert_eq!(plan.legs, [tranche(49_500, 4), tranche(49_000, 4)]);
+    assert_eq!(plan.planned_notional, 898_800);
+    assert_eq!(plan.planned_risk, 43_800);
+}
+
+/// 1R = 10,000: the four-tranche plan gives the legs and the main
+/// floor(20,000 / 21,900) = 0 shares, so they go and the starter is the 1R:
+/// floor(10,000 / 2,300) = 4. A budget under one starter share is no plan.
+#[test]
+fn a_budget_too_small_for_a_leg_is_one_entry_and_none_is_no_plan() {
+    let small = ladder(
+        49_800,
+        Some(51_500),
+        48_000,
+        47_500,
+        10_000,
+        4_000_000,
+        &[49_500, 49_000],
+        Some(1_000),
+    )
+    .expect("plans");
+    assert_eq!(
+        (small.starter_qty, small.main, small.legs.len()),
+        (4, None, 0)
+    );
+    assert_eq!(small.planned_risk, 9_200);
+    assert_eq!(
+        ladder(49_800, None, 48_000, 47_500, 2_000, 4_000_000, &[], None),
+        Err(LadderRefusal::NoShares)
+    );
+}
+
+#[test]
+fn the_geometry_must_be_h_under_x_under_the_starter() {
+    for (starter, main, x, h) in [
+        (49_800, Some(51_500), 48_000, 48_000),
+        (49_800, Some(51_500), 49_800, 47_500),
+        (49_800, Some(49_800), 48_000, 47_500),
+        (49_800, None, 48_000, 0),
+    ] {
+        assert_eq!(
+            ladder(starter, main, x, h, 100_000, 4_000_000, &[], None),
+            Err(LadderRefusal::Geometry),
+            "{starter} {main:?} {x} {h}"
+        );
+    }
+}

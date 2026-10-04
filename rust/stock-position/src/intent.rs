@@ -93,6 +93,9 @@ code_enum! {
         TrancheReaped => "TRANCHE_REAPED",
         /// A planned rung was written off before any order was sent for it.
         RungDiscarded => "RUNG_DISCARDED",
+        /// A ladder leg whose order ended with nothing bought was planned
+        /// again (`STRATEGY.md` §4-1 재무장).
+        RungRearmed => "RUNG_REARMED",
         /// The kill switch engaged: new risk is blocked and a cancel was
         /// *requested* for every working buy. Nothing is cancelled until the
         /// broker acknowledges it.

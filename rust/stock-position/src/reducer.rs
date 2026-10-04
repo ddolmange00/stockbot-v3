@@ -62,7 +62,7 @@ use crate::event::{BrokerTruth, ExitReason, PositionEvent, ReconciledOrder};
 use crate::fill::{FillFacts, FillLedger, FillVerdict};
 use crate::intent::{PositionIntent, Purpose, ReasonCode, Side, Transition};
 use crate::policy::{PolicyContext, PositionPolicy};
-use crate::safety::{check_invariants, check_policy_scope, check_state_wellformed};
+use crate::safety::{check_invariants_rearming, check_policy_scope, check_state_wellformed};
 use crate::state::{
     ExitOrder, FillId, KillState, LadderRung, LotOrigin, OrderId, OrderProgress, PositionPhase,
     PositionState, RungId, RungKind, RungStatus, Sleeve, ceil_div, checked_mul_qty_price,
@@ -113,7 +113,11 @@ pub fn reduce_position(
         intents.extend(reaps);
     }
     let next = settle_protection(next);
-    check_invariants(state, &next, &intents)?;
+    let rearmed = match event {
+        PositionEvent::RungRearmed { tranche_idx, .. } => Some(*tranche_idx),
+        _ => None,
+    };
+    check_invariants_rearming(state, &next, &intents, rearmed)?;
 
     Ok(Transition {
         next,
@@ -237,6 +241,7 @@ fn apply_mechanical(
             on_cancel_requested(state, order_id, ReapTrigger::PlanInvalidated)
         }
         PositionEvent::RungDiscarded { tranche_idx, .. } => on_rung_discarded(state, *tranche_idx),
+        PositionEvent::RungRearmed { tranche_idx, .. } => on_rung_rearmed(state, *tranche_idx),
         PositionEvent::ExitRequested { reason, .. } => on_exit_requested(state, *reason),
         PositionEvent::SleeveChangeRequested { to, .. } => on_sleeve_change(state, *to, ctx),
         PositionEvent::ExitOrderSubmitted {
@@ -1090,6 +1095,56 @@ fn on_rung_discarded(
         state.with_ladder(ladder),
         Vec::new(),
         ReasonCode::RungDiscarded,
+    ))
+}
+
+/// Plans a `LADDER` leg again whose order ended with nothing bought
+/// (`STRATEGY.md` §4-1 "미체결 DAY leg 는 재무장"): `REAPED`, no share filled —
+/// back to `PLANNED` at its planned price and size, no order named, so its
+/// claim is conditional again and nothing is sent. A leg that bought any
+/// share, a leg still working, a main entry or a pyramid leg, a lot that is
+/// leaving, closed or recovering, or one whose kill latch is engaged is
+/// refused: a re-arm never adds risk the plan did not own, never repeats a
+/// filled share, and never plans new risk under a kill.
+fn on_rung_rearmed(state: &PositionState, tranche_idx: usize) -> Result<Mechanical, PositionError> {
+    refuse_if_closed(state)?;
+    if !matches!(state.phase(), PositionPhase::Open | PositionPhase::Reducing) {
+        return Err(PositionError::UnplannedAdd(format!(
+            "a {} lot re-arms no leg",
+            state.phase()
+        )));
+    }
+    if state.kill() == KillState::Engaged {
+        return Err(PositionError::UnplannedAdd(
+            "the kill latch is engaged: no leg is re-armed".to_string(),
+        ));
+    }
+    let rung = state.ladder().rung(tranche_idx).ok_or_else(|| {
+        PositionError::UnplannedAdd(format!("rung index {tranche_idx} is not in the plan"))
+    })?;
+    if rung.kind() != RungKind::Ladder
+        || rung.status() != RungStatus::Reaped
+        || rung.filled_qty() != 0
+    {
+        return Err(PositionError::UnplannedAdd(format!(
+            "rung {} is a {} {} rung that bought {} shares: only a reaped ladder leg that bought nothing is re-armed",
+            rung.id(),
+            rung.kind(),
+            rung.status(),
+            rung.filled_qty()
+        )));
+    }
+    let fresh = LadderRung::new(
+        rung.id().clone(),
+        rung.kind(),
+        rung.trigger_price(),
+        rung.planned_qty(),
+    )?;
+    let ladder = state.ladder().replace(tranche_idx, fresh)?;
+    Ok((
+        state.with_ladder(ladder),
+        Vec::new(),
+        ReasonCode::RungRearmed,
     ))
 }
 

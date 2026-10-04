@@ -272,6 +272,21 @@
 //! a later view on which the guards still hold arms and triggers again — a
 //! new decision, with its own links and `entry_decision_id`.
 //!
+//! # Weakening (`STRATEGY.md` §4-1, `SWING_SCENARIO_FACTORY_V2` packages)
+//!
+//! Under the §4-1 invalidation model a breakout's fall back under its trigger
+//! is not an invalidation (the package declares no `entry.invalidate`) but a
+//! weakening: on the decision of a `WATCH`/`ARMED` candidate whose package
+//! pins the X/H factory, when the view's own trigger-lane bar is the first one
+//! since the touch whose close is under `T × 0.995`
+//! (`breakout_geometry::trigger_level_break`, the old guard's own rule) — the
+//! bar before it was not — the scan records `SCENARIO_WEAKENED`: a root
+//! `CANDIDATE_TRANSITION` link `scenario-weakened:<candidate_id>@<decision_at_ns>`
+//! ([`ScanOutput::Weakened`]) over the read set. The candidate, its entry
+//! state and its scenario are unchanged; a later bar back over the trigger may
+//! still arm and trigger it. A lane that no longer holds every bar since the
+//! candidate became ready, and showed no touch, decides nothing.
+//!
 //! # Failure isolation
 //!
 //! A view is planned before anything changes. Expiries are planned first and
@@ -347,8 +362,8 @@ use stock_strategy::ir::{
 };
 use stock_strategy::lifecycle::{
     CandidateRecord, CandidateRecordWire, CandidateRegistry, CandidateTransition, DiscoverySignal,
-    EntryAction, EntryMove, EntryStep, LifecycleError, ScenarioFacts, ScenarioRefusal, WaitReason,
-    on_candidate_ready, step_entry,
+    EntryAction, EntryMove, EntryStep, LifecycleError, ScenarioFactory, ScenarioFacts,
+    ScenarioRefusal, WaitReason, on_candidate_ready, step_entry,
 };
 use stock_strategy::registry::capability::{
     CapabilityGate, CapabilityId, CapabilityRegistry, FEATURE_FAMILY, RuntimeCapability,
@@ -414,6 +429,13 @@ pub enum ScanOutput {
     },
     /// A triggered entry.
     EntryIntent(Box<EntryIntentDraft>),
+    /// `STRATEGY.md` §4-1 `SCENARIO_WEAKENED` (module doc, "Weakening"): a
+    /// breakout back under its trigger — recorded, never an invalidation —
+    /// and its tape link, a root `CANDIDATE_TRANSITION` of its own.
+    Weakened {
+        candidate_id: CandidateId,
+        link: Box<TapeLink>,
+    },
     /// A candidate ended, with what the closing decision read (module doc,
     /// "Rows and evidence").
     CandidateClosed {
@@ -566,6 +588,9 @@ struct Package {
     /// scope.
     requirements: BTreeMap<CapabilityId, NormalizedCapabilityRequirement>,
     readiness: Readiness,
+    /// The package pins the §4-1 X/H scenario factory (module doc,
+    /// "Weakening").
+    x_model: bool,
 }
 
 impl Package {
@@ -633,6 +658,7 @@ fn load(
         no_trade_pin,
         requirements,
         readiness,
+        x_model: ScenarioFactory::of(ir).is_ok_and(ScenarioFactory::is_invalidation_model),
     })
 }
 
@@ -1192,6 +1218,7 @@ impl ScanRuntime {
                 mark,
                 steps,
                 armed,
+                weakened,
                 finish,
             } => {
                 for step in &steps {
@@ -1200,6 +1227,12 @@ impl ScanRuntime {
                 self.candidates.note_decision(id, now, &mark)?;
                 if let Some(link) = armed {
                     outputs.push(ScanOutput::Armed {
+                        candidate_id: id.clone(),
+                        link,
+                    });
+                }
+                if let Some(link) = weakened {
+                    outputs.push(ScanOutput::Weakened {
                         candidate_id: id.clone(),
                         link,
                     });
@@ -1298,6 +1331,8 @@ enum CandidatePlan {
         steps: Vec<EntryStep>,
         /// The arm's tape link, when the first step armed.
         armed: Option<Box<TapeLink>>,
+        /// §4-1 `SCENARIO_WEAKENED`'s tape link (module doc, "Weakening").
+        weakened: Option<Box<TapeLink>>,
         finish: Finish,
     },
 }
@@ -1571,6 +1606,7 @@ fn plan_decision(
         mark: read.mark.clone(),
         steps: Vec::new(),
         armed: None,
+        weakened: None,
         finish,
     };
 
@@ -1661,6 +1697,11 @@ fn plan_decision(
             )));
         }
     };
+    // §4-1: a fall back under the trigger weakens; it never invalidates.
+    let weakened = match finish {
+        Finish::Wait { .. } => weakened_link(package, record, read, context, cursor)?.map(Box::new),
+        _ => None,
+    };
     let steps = match second {
         Some(second) => vec![first, second],
         None => vec![first],
@@ -1669,8 +1710,95 @@ fn plan_decision(
         mark: read.mark.clone(),
         steps,
         armed,
+        weakened,
         finish,
     })
+}
+
+/// §4-1 `SCENARIO_WEAKENED` (module doc, "Weakening"): the link, when the
+/// view's own trigger-lane bar is the first since the touch whose close is
+/// under the trigger's break line; `None` otherwise, for a package that is
+/// not an X-model one, and when the touch cannot be known.
+fn weakened_link(
+    package: &Package,
+    record: &CandidateRecord,
+    read: &ReadSet,
+    context: &Context<'_>,
+    cursor: &mut u64,
+) -> Result<Option<TapeLink>, PlanFailure> {
+    if !package.x_model {
+        return Ok(None);
+    }
+    let (Some(scenario), Some(ready_at_ns)) = (record.scenario(), record.ready_at_ns()) else {
+        return Ok(None);
+    };
+    let timeframe = package.ir.entry.trigger_tf;
+    let capability = CapabilityId(format!("OHLCV.{}", timeframe.code()));
+    let Some(requirement) = package.requirements.get(&capability) else {
+        return Ok(None);
+    };
+    if own_bar(
+        &capability,
+        timeframe,
+        requirement,
+        context.view,
+        context.bars,
+    )?
+    .is_none()
+    {
+        return Ok(None);
+    }
+    let instrument = &context.view.instrument;
+    let held = context.bars.completed_len(instrument, timeframe);
+    let series = context
+        .bars
+        .bars(instrument, timeframe, held)
+        .map_err(|unfit| refused("BAR_STORE_UNFIT", unfit))?;
+    let trigger = scenario.coordinates().entry();
+    let broken = |bars: &[Bar]| -> Result<Option<bool>, PlanFailure> {
+        let Some(last) = bars.last() else {
+            return Ok(Some(false));
+        };
+        let touched = breakout_geometry::touched(
+            bars.iter()
+                .filter(|bar| bar.ts_ns() >= ready_at_ns)
+                .map(Bar::high),
+            trigger,
+        )
+        .map_err(geometry)?;
+        let covered = bars
+            .first()
+            .is_some_and(|oldest| oldest.ts_ns() <= ready_at_ns);
+        if !touched && !covered {
+            return Ok(None);
+        }
+        Ok(Some(
+            breakout_geometry::trigger_level_break(touched, last.close(), trigger)
+                .map_err(geometry)?,
+        ))
+    };
+    if broken(series)? != Some(true) {
+        return Ok(None);
+    }
+    let before = &series[..series.len().saturating_sub(1)];
+    if broken(before)? != Some(false) {
+        return Ok(None);
+    }
+    let market_fact_ids = decision_facts(read)?;
+    let id = format!(
+        "scenario-weakened:{}@{}",
+        record.id(),
+        context.at.decision_at_ns()
+    );
+    let item = keyed_item(
+        StepKind::CandidateTransition,
+        id,
+        EventPayloadKind::Candidate,
+        &fingerprint(package, read),
+        context.view.delivery_seq,
+        cursor,
+    )?;
+    Ok(Some(TapeLink::new(None, market_fact_ids, item)))
 }
 
 /// A wait: the row only when `code` differs from the candidate's marker.

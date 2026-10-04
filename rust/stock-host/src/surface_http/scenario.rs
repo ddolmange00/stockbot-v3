@@ -60,7 +60,7 @@ use stock_strategy::ir::{FamilyGate, InvalidationGuard, NormalizedStrategyIr, Ru
 use stock_strategy::lifecycle::{
     BASE_MAX_ATR, BreakoutDetection, FactoryRefusal, QUEUE_TTL_TRADING_DAYS, REACH_ATR_PER_SESSION,
     REACH_MAX_PERCENT_OF_PRICE, ScenarioFactory, SupportZone, SwingInputs, entry_unreachable,
-    swing_v1_at, trigger_level,
+    swing_scenario_at, trigger_level,
 };
 use stock_strategy::policy_params::PositionPolicyParams;
 use stock_strategy::registry::policy::DiscoveryRule;
@@ -834,7 +834,9 @@ pub fn evaluate(e: &Evaluation<'_>) -> Value {
         atr_14: atr,
     };
     let scenario_id = format!("REQ:{}:{}", market.code(), live.detected_at_ns);
-    match swing_v1_at(ir, scenario_id, live.detected_at_ns, &inputs, calendar) {
+    // The factory the package pins: V1, or the §4-1 X/H model (stop = H,
+    // floor = X).
+    match swing_scenario_at(ir, scenario_id, live.detected_at_ns, &inputs, calendar) {
         Err(refusal) => refused(&mut out, &refusal),
         Ok(built) => {
             let facts = &built.facts;
@@ -870,7 +872,7 @@ pub fn evaluate(e: &Evaluation<'_>) -> Value {
                 "entry_basis": "TRIGGER_LEVEL",
                 "entry_distance_bp": bp(entry, last, last),
                 "stop": stop.map(px),
-                "stop_basis": "BASE_LOW",
+                "stop_basis": if provenance.factory.is_invalidation_model() { "HARD_STOP" } else { "BASE_LOW" },
                 "floor": px(provenance.floor),
                 "floor_source": provenance.floor_source.code(),
                 "support_zone_sources": provenance.support_zone.split('+').filter(|s| !s.is_empty()).collect::<Vec<_>>(),

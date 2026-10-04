@@ -12,6 +12,9 @@
 //! [`main_leg_qty`] sizes the main entry (leg 1) against what the starter left
 //! of the frozen 1R.
 //!
+//! [`plan_invalidation_ladder`] is the `STRATEGY.md` §4-1 plan
+//! (`SWING_INVALIDATION_LADDER_V1`, module doc "The §4-1 plan").
+//!
 //! # The plan (`STRATEGY.md` §5-2)
 //!
 //! ```text
@@ -51,6 +54,31 @@
 //! Every ATR offset is exact: levels are carried as `raw × PPM` integers
 //! ([`Level`]) and only a planned leg is floored onto the market's tick grid,
 //! downward — the buy-limit direction.
+//!
+//! # The §4-1 plan (`SWING_INVALIDATION_LADDER_V1`, PLAN STR-27)
+//!
+//! One invalidation line `X` and one hard stop `H` (`H < X`) bound the whole
+//! plan; the legs are the normal pullback band between `X` and the anchor:
+//!
+//! ```text
+//! legs        = place_ladder's leg1, leg2 on the tick grid (down), kept only X < leg < the tranche above
+//! tranches    = starter (L0) · main (M, the trigger's chase limit) · the legs      — no leg: the starter alone
+//! weights     = 1 each with up to three tranches; starter 3, main 2, legs 2 with four   [U]
+//! D           = Σ wᵢ (pᵢ − H)          S = Σ wᵢ pᵢ
+//! B'          = min(B, floor(notional_cap × D / S))                                 the notional cap, exact
+//! qᵢ          = floor(wᵢ × B' / D), then ≤ floor(adv_cap / pᵢ), a leg ≤ the tranche above it
+//! a leg or the main at 0 shares is dropped and the plan sized again; the starter at 0 is no plan
+//! ```
+//!
+//! So `Σ qᵢ (pᵢ − H) ≤ Σ wᵢ B' (pᵢ − H) / D = B' ≤ 1R` — the plan's worst case
+//! with **every** tranche filled at its price and stopped at `H` is at most
+//! 1R, whatever order they fill in; equivalently the 1R denominator is the
+//! planned average `Σ qᵢ pᵢ / Σ qᵢ` less `H` (§4-1 "사이징 분모(1R) = 계획 평단 −
+//! H", "Σ qᵢ × (pᵢ − H) ≤ 1R"). The weights keep the starter at a third of the
+//! planned shares or more (§5-2 "계획 1R 의 1/3") and the descending ladder
+//! non-increasing (§5-2 "q1≥q2≥q3"); with no placeable leg the starter is the
+//! whole 1R (§4-1 "배치 가능한 leg 가 0개면 스타터를 거절하지 않고 계획 1R 단일
+//! 진입으로 바꾼다").
 //!
 //! # Where this differs from Python (`STRATEGY.md` wins)
 //!
@@ -507,6 +535,207 @@ pub fn plan_starter_ladder(input: &StarterLadderInput<'_>) -> Result<StarterLadd
         placement,
         ladder_risk,
     })
+}
+
+/// One tranche of a §4-1 plan beside the starter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct PlannedTranche {
+    /// The limit, on the tick grid.
+    pub price: Price,
+    /// Shares.
+    pub qty: i64,
+}
+
+/// [`plan_invalidation_ladder`]'s plan.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct InvalidationLadder {
+    /// Shares of the starter.
+    pub starter_qty: i64,
+    /// The main entry at the trigger; `None` when none was given, nothing was
+    /// left for it, or no leg was placeable (the starter is the whole 1R).
+    pub main: Option<PlannedTranche>,
+    /// The legs, strictly descending above `X`, quantities non-increasing.
+    pub legs: Vec<PlannedTranche>,
+    /// The leg sources, in leg order.
+    pub leg_sources: Vec<LegSource>,
+    /// The budget the plan was sized on (`B'`, raw money): 1R, or less when
+    /// the notional cap binds.
+    pub sized_budget: i128,
+    /// `Σ qᵢ (pᵢ − H)` over every tranche (raw money) — the loss with all of
+    /// them filled at their prices and stopped at `H`; `≤ sized_budget`.
+    pub planned_risk: i128,
+    /// `Σ qᵢ`.
+    pub planned_qty: i64,
+    /// `Σ qᵢ pᵢ` (raw money): the planned average is this over
+    /// [`InvalidationLadder::planned_qty`].
+    pub planned_notional: i128,
+}
+
+/// What [`plan_invalidation_ladder`] reads; prices at one scale, money at the
+/// same scale.
+#[derive(Clone, Copy, Debug)]
+pub struct InvalidationLadderInput<'a> {
+    pub market: MarketId,
+    /// The starter's limit `L0`, on the tick grid.
+    pub starter_limit: Price,
+    /// The main entry's limit at the trigger, above `L0`; `None` = no main.
+    pub main_limit: Option<Price>,
+    /// The invalidation line `X`.
+    pub invalidation: Price,
+    /// The hard stop `H`, below `X`.
+    pub hard_stop: Price,
+    /// `B`: the 1R budget (raw money).
+    pub budget_1r: i128,
+    /// The notional the plan may take in all (raw money).
+    pub notional_cap: i128,
+    /// The notional one order may take (1 % of ADV, raw money); `None` =
+    /// unknown, not clipped.
+    pub order_cap: Option<i128>,
+    /// Support levels below the starter (raw, any order).
+    pub supports_below: &'a [i128],
+    /// Daily ATR (raw), when known.
+    pub atr: Option<i128>,
+    pub geometry: LadderGeometry,
+}
+
+/// The §4-1 weights of `n` tranches (starter first): equal with up to three,
+/// the starter a third of the shares with four.
+fn tranche_weights(n: usize) -> Vec<i128> {
+    if n >= 4 {
+        let mut weights = vec![3];
+        weights.extend(std::iter::repeat_n(2, n - 1));
+        weights
+    } else {
+        vec![1; n]
+    }
+}
+
+/// The §4-1 plan (module doc, "The §4-1 plan").
+pub fn plan_invalidation_ladder(
+    input: &InvalidationLadderInput<'_>,
+) -> Result<InvalidationLadder, LadderRefusal> {
+    let scale = input.starter_limit.scale();
+    let limit = i128::from(input.starter_limit.raw());
+    let x = i128::from(input.invalidation.raw());
+    let h = i128::from(input.hard_stop.raw());
+    let main = input.main_limit.map(|main| i128::from(main.raw()));
+    if input.invalidation.scale() != scale
+        || input.hard_stop.scale() != scale
+        || input.main_limit.is_some_and(|main| main.scale() != scale)
+        || !(0 < h && h < x && x < limit)
+        || main.is_some_and(|main| main <= limit)
+        || input.budget_1r <= 0
+    {
+        return Err(LadderRefusal::Geometry);
+    }
+
+    // The legs: the placement's two levels, on the tick grid, strictly between
+    // X and the tranche above.
+    let mut legs: Vec<(i128, LegSource)> = Vec::new();
+    if let Some(placement) = place_ladder(
+        limit,
+        input.supports_below,
+        input.atr,
+        None,
+        &input.geometry,
+    ) {
+        let mut previous = limit;
+        for (level, source) in [
+            (placement.leg1, placement.leg1_source),
+            (placement.leg2, placement.leg2_source),
+        ] {
+            let raw = i64::try_from(level.div_euclid(PPM)).map_err(|_| LadderRefusal::Tick)?;
+            if i128::from(raw) <= x {
+                continue;
+            }
+            let price = Price::new(raw, scale).map_err(|_| LadderRefusal::Tick)?;
+            let price = round_to_market_tick(input.market, price, RoundMode::Down)
+                .map_err(|_| LadderRefusal::Tick)?;
+            let price_raw = i128::from(price.raw());
+            if x < price_raw && price_raw < previous {
+                legs.push((price_raw, source));
+                previous = price_raw;
+            }
+        }
+    }
+    let mut with_main = main.is_some() && !legs.is_empty();
+    loop {
+        // Tranches: starter, main, legs — no leg is the starter alone.
+        let mut prices = vec![limit];
+        if with_main && let Some(main) = main {
+            prices.push(main);
+        }
+        prices.extend(legs.iter().map(|(price, _)| *price));
+        let weights = tranche_weights(prices.len());
+        let d: i128 = weights.iter().zip(&prices).map(|(w, p)| w * (p - h)).sum();
+        let s: i128 = weights.iter().zip(&prices).map(|(w, p)| w * p).sum();
+        let budget = input.budget_1r.min(input.notional_cap.max(0) * d / s);
+        let mut quantities: Vec<i128> = weights.iter().map(|w| w * budget / d).collect();
+        if let Some(cap) = input.order_cap {
+            for (qty, price) in quantities.iter_mut().zip(&prices) {
+                *qty = (*qty).min(cap.max(0) / price);
+            }
+        }
+        // The descending ladder is non-increasing: starter ≥ leg2 ≥ leg3.
+        let first_leg = if with_main { 2 } else { 1 };
+        let mut above = quantities[0];
+        for qty in quantities.iter_mut().skip(first_leg) {
+            *qty = (*qty).min(above);
+            above = *qty;
+        }
+        if quantities[0] < 1 {
+            return Err(LadderRefusal::NoShares);
+        }
+        if let Some(zero) = quantities.iter().skip(first_leg).position(|qty| *qty < 1) {
+            // The deepest legs go first: everything from the first empty one.
+            legs.truncate(zero);
+            if legs.is_empty() {
+                with_main = false;
+            }
+            continue;
+        }
+        if with_main && quantities[1] < 1 {
+            with_main = false;
+            continue;
+        }
+        let to_i64 = |qty: i128| i64::try_from(qty).map_err(|_| LadderRefusal::Tick);
+        let price = |raw: i128| -> Result<Price, LadderRefusal> {
+            Price::new(i64::try_from(raw).map_err(|_| LadderRefusal::Tick)?, scale)
+                .map_err(|_| LadderRefusal::Tick)
+        };
+        let main_tranche = if with_main {
+            Some(PlannedTranche {
+                price: price(prices[1])?,
+                qty: to_i64(quantities[1])?,
+            })
+        } else {
+            None
+        };
+        let mut planned_legs = Vec::with_capacity(legs.len());
+        for ((leg_price, _), qty) in legs.iter().zip(quantities.iter().skip(first_leg)) {
+            planned_legs.push(PlannedTranche {
+                price: price(*leg_price)?,
+                qty: to_i64(*qty)?,
+            });
+        }
+        let planned_risk: i128 = quantities
+            .iter()
+            .zip(&prices)
+            .map(|(q, p)| q * (p - h))
+            .sum();
+        let planned_notional: i128 = quantities.iter().zip(&prices).map(|(q, p)| q * p).sum();
+        let planned_qty = to_i64(quantities.iter().sum())?;
+        return Ok(InvalidationLadder {
+            starter_qty: to_i64(quantities[0])?,
+            main: main_tranche,
+            legs: planned_legs,
+            leg_sources: legs.iter().map(|(_, source)| *source).collect(),
+            sized_budget: budget,
+            planned_risk,
+            planned_qty,
+            planned_notional,
+        });
+    }
 }
 
 /// The main entry's (leg 1) planned shares: what the 1R left after

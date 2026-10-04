@@ -561,6 +561,8 @@ fn the_builtin_library_declares_one_kind_and_tier_per_id() {
             ("ACC_SCENARIO_FACTORY_V1", "SCENARIO", "1.0.0", "B"),
             ("D1_BREAKOUT_DETECTORS_V1", "DISCOVERY", "1.0.0", "A"),
             ("EQUAL_12_TRANCHE_V1", "ACCUMULATION_PLAN", "1.0.0", "B"),
+            // STR-27 (intended): the §4-1 invalidation model's four policies.
+            ("INVALIDATION_HARD_STOP_V1", "LOSS_DEFINITION", "1.0.0", "A"),
             ("NAV_RISK_0P5PCT_V1", "RISK_BUDGET", "1.0.0", "A"),
             (
                 "STRUCTURAL_INVALIDATION_V1",
@@ -570,9 +572,12 @@ fn the_builtin_library_declares_one_kind_and_tier_per_id() {
             ),
             ("STRUCTURE_FIRST_V1", "EXIT", "1.0.0", "A"),
             ("SWING_3_TRANCHE_V1", "TRANCHE", "1.0.0", "A"),
+            ("SWING_INVALIDATION_LADDER_V1", "TRANCHE", "1.0.0", "A"),
             ("SWING_PM_V1", "POSITION", "1.0.0", "A"),
             ("SWING_PM_V2", "POSITION", "1.0.0", "A"),
+            ("SWING_PM_V3", "POSITION", "1.0.0", "A"),
             ("SWING_SCENARIO_FACTORY_V1", "SCENARIO", "1.0.0", "A"),
+            ("SWING_SCENARIO_FACTORY_V2", "SCENARIO", "1.0.0", "A"),
             ("SWING_STARTER_LADDER_V1", "TRANCHE", "1.0.0", "A"),
         ]
     );

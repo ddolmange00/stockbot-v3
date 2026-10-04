@@ -286,6 +286,18 @@ pub enum PositionEvent {
         /// Index into [`crate::PlannedLadder::rungs`].
         tranche_idx: usize,
     },
+    /// A planned ladder leg whose `DAY` order ended with nothing bought
+    /// ([`crate::RungStatus::Reaped`], no fill) is planned again at the same
+    /// price and size (`STRATEGY.md` §4-1 "미체결 DAY leg 는 재무장"). It sends
+    /// nothing: the leg holds a conditional claim again until a later
+    /// `AddRequested` sends it. Only a `LADDER` rung that bought nothing, on a
+    /// lot that can still add (open or reducing, kill latch clear).
+    RungRearmed {
+        /// Causal order.
+        ordering: OrderingKey,
+        /// Index into [`crate::PlannedLadder::rungs`].
+        tranche_idx: usize,
+    },
     /// Someone asked to cancel a working buy order — a planned rung's, or the
     /// lot's entry order.
     CancelRequested {
@@ -353,6 +365,7 @@ impl PositionEvent {
             | PositionEvent::AddRequested { ordering, .. }
             | PositionEvent::PyramidRequested { ordering, .. }
             | PositionEvent::RungDiscarded { ordering, .. }
+            | PositionEvent::RungRearmed { ordering, .. }
             | PositionEvent::CancelRequested { ordering, .. }
             | PositionEvent::ExitRequested { ordering, .. }
             | PositionEvent::SleeveChangeRequested { ordering, .. }
@@ -377,6 +390,7 @@ impl PositionEvent {
             PositionEvent::AddRequested { .. } => "ADD_REQUESTED",
             PositionEvent::PyramidRequested { .. } => "PYRAMID_REQUESTED",
             PositionEvent::RungDiscarded { .. } => "RUNG_DISCARDED",
+            PositionEvent::RungRearmed { .. } => "RUNG_REARMED",
             PositionEvent::CancelRequested { .. } => "CANCEL_REQUESTED",
             PositionEvent::ExitRequested { .. } => "EXIT_REQUESTED",
             PositionEvent::SleeveChangeRequested { .. } => "SLEEVE_CHANGE_REQUESTED",

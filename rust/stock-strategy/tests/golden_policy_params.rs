@@ -405,6 +405,11 @@ fn every_builtin_position_and_exit_definition_carries_its_grammar() {
                 "SWING_PM_V2",
                 PolicyGrammar::Position(PositionGrammar::SwingV2)
             ),
+            // STR-27 (intended): the §4-1 invalidation model's policy.
+            (
+                "SWING_PM_V3",
+                PolicyGrammar::Position(PositionGrammar::SwingV3)
+            ),
         ]
     );
 }

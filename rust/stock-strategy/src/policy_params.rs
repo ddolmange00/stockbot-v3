@@ -98,6 +98,28 @@
 //! pinned to it reads, expands and fingerprints exactly as before, and its
 //! runtime keeps `STRATEGY.md` §7-1's literals for ⑥.5 and ①.
 //!
+//! # [`PositionGrammar::SwingV3`] (`STRATEGY.md` §4-1 X·H, PLAN STR-27)
+//!
+//! Every [`PositionGrammar::SwingV2`] key with its range, then five more
+//! (`SWING_PM_V3` — the invalidation line `X` and the hard stop `H` one
+//! package declares for its stop, ladder and early exits alike):
+//!
+//! | key | type · range | §4-1 |
+//! |---|---|---|
+//! | `hard_stop_cushion_atr` | ATR multiple, `0 < v ≤ 10` | H "X − 쿠션 … 초기값 0.5 ATR [U]" — `H < X` strictly, so zero is refused |
+//! | `invalidation_confirm_tf` | `D1` only | 확인 이탈 "기본 D1 종가 1개 [U]": the closing judgement is the one series this build confirms on (another unit = 미지원 execution semantic) |
+//! | `invalidation_confirm_bars` | integer, `1 ≤ v ≤ 5` | 확인 "봉 수" [U] — closes in a row under `X` |
+//! | `invalidation_confirm_buffer_bps` | integer bp of `X`, `0 ≤ v ≤ 500` | "확인 버퍼 bp" [U]; the close must be under `X × (1 − v/10 000)` |
+//! | `stop_width_cap_pct` | percent of the anchor, `0 < v ≤ 20` | "STOP_TOO_WIDE … (진입 앵커 − H) 기준, 상한은 패키지 선언(초기값 8%)" |
+//!
+//! A `SWING_PM_V3` package is the §4-1 model as a whole, so stage 6 holds it
+//! to the policies that implement the rest of it (module doc,
+//! "Compatibility"): its scenario factory is
+//! [`X_MODEL_SCENARIO_FACTORY`] (it reads `hard_stop_cushion_atr` to place `H`),
+//! its tranche policy [`X_MODEL_TRANCHE`] and its loss definition
+//! [`X_MODEL_LOSS_DEFINITION`] — and none of the three may be pinned without
+//! it. `SWING_PM_V1`/`V2` packages read, expand and fingerprint as before.
+//!
 //! # [`PositionGrammar::Accumulate`] (`STRATEGY.md` §7-2)
 //!
 //! | key | type · range |
@@ -126,13 +148,20 @@
 //!
 //! | position grammar | capital kind | stop coordinate | exit grammar |
 //! |---|---|---|---|
-//! | [`PositionGrammar::Swing`] | `RISK_BASED` | declared | [`ExitPriority::StructureFirst`] |
+//! | [`PositionGrammar::Swing`], [`PositionGrammar::SwingV2`], [`PositionGrammar::SwingV3`] | `RISK_BASED` | declared | [`ExitPriority::StructureFirst`] |
 //! | [`PositionGrammar::Accumulate`] | `TARGET_WEIGHT` | `NONE` | [`ExitPriority::Accumulate`] |
 //!
 //! Any other pairing is [`CompileError::PolicyIncompatible`]: swing
 //! management sizes and trails in R, which needs a risk-based 1R and a price
 //! stop; accumulation has neither (`STRATEGY.md` §7-2 "stop 이 없으므로 … 1R 식을
 //! 쓰지 않는다").
+//!
+//! The §4-1 model is one unit: [`PositionGrammar::SwingV3`] ⇔ the scenario
+//! factory [`X_MODEL_SCENARIO_FACTORY`] ⇔ the tranche policy
+//! [`X_MODEL_TRANCHE`] ⇔ the loss definition [`X_MODEL_LOSS_DEFINITION`] —
+//! all four or none, else [`CompileError::PolicyIncompatible`] on the axis that
+//! breaks it (`scenario.policy_refs`, `capital_policy.tranche_policy_ref`,
+//! `capital_policy.loss_definition_ref`).
 //!
 //! # Exact values
 //!
@@ -157,7 +186,10 @@ use stock_domain::arrow_schema::Timeframe;
 use crate::error::CompileError;
 use crate::expand::NONE_SENTINEL;
 use crate::ir::{NormalizedStrategyIr, OpenSection, RawCapitalPolicy, ResolvedPackage};
-use crate::registry::policy::{PolicyKind, PolicyRef, PolicySpec};
+use crate::registry::policy::{
+    PolicyKind, PolicyRef, PolicySpec, X_MODEL_LOSS_DEFINITION, X_MODEL_SCENARIO_FACTORY,
+    X_MODEL_TRANCHE,
+};
 use crate::schema::render;
 
 /// Millionths in one: the denominator of every `_ppm` value.
@@ -183,6 +215,12 @@ const MAX_PYRAMID_ADDS: u32 = 3;
 const MAX_CONVICTION_PPM: u32 = 3 * PPM;
 /// Ceiling of `anticipatory_confirm_bars` (`[U]` prior, as `time_stop_stall_bars`).
 const MAX_CONFIRM_BARS: u32 = 100;
+/// Ceiling of `invalidation_confirm_bars` (`[U]` prior): a week of closes.
+const MAX_INVALIDATION_CONFIRM_BARS: u32 = 5;
+/// Ceiling of `invalidation_confirm_buffer_bps` (`[U]` prior): 5 % of `X`.
+const MAX_INVALIDATION_BUFFER_BPS: u32 = 500;
+/// Ceiling of `stop_width_cap_pct`, in ppm (`[U]` prior): 20 % of the anchor.
+const MAX_STOP_WIDTH_CAP_PPM: u32 = 200_000;
 
 /// Ceiling of every R multiple: 10 R (module doc, `[U]` prior).
 const MAX_R_PPM: u32 = 10 * PPM;
@@ -272,9 +310,52 @@ const SWING_V2_KEYS: [&str; 29] = [
     "anticipatory_rvol_min",
 ];
 
+/// The `SWING_V3` keys, in reading order: every `SWING_V2` key, then §4-1
+/// X·H (module doc).
+const SWING_V3_KEYS: [&str; 34] = [
+    "tp1_r",
+    "tp1_fraction",
+    "tp2_r",
+    "tp2_fraction",
+    "trail_r",
+    "chandelier_atr",
+    "stop_rule",
+    "breakeven_fallback_mfe_r",
+    "time_stop_stall_bars",
+    "holding_limit_trading_days",
+    "giveback_arm_r",
+    "giveback_frac",
+    "structure_arm_r",
+    "structure_stop_below",
+    "breakeven_lock_r",
+    "runner_structure_buffer_atr_mult",
+    "reverse_signal_min_mfe_r",
+    "reverse_signal_min_axes",
+    "time_stop_min_mfe_r",
+    "trail_defer_danger_r",
+    "tp1_anchor",
+    "pyramid_arm_mfe_r",
+    "pyramid_max_adds",
+    "pyramid_size_ratio",
+    "pyramid_conviction_min",
+    "focus_band_atr",
+    "anticipatory_observation_tf",
+    "anticipatory_confirm_bars",
+    "anticipatory_rvol_min",
+    "hard_stop_cushion_atr",
+    "invalidation_confirm_tf",
+    "invalidation_confirm_bars",
+    "invalidation_confirm_buffer_bps",
+    "stop_width_cap_pct",
+];
+
 /// The key whose presence names [`PositionGrammar::SwingV2`] in an IR body:
 /// `SWING_PM_V1` bodies never carry it (stage 6 refuses an unknown key).
 const SWING_V2_MARKER: &str = "pyramid_arm_mfe_r";
+
+/// The key whose presence names [`PositionGrammar::SwingV3`] in an IR body:
+/// `SWING_PM_V1`/`V2` bodies never carry it.
+const SWING_V3_MARKER: &str = "hard_stop_cushion_atr";
 
 const EXIT_KEYS: [&str; 1] = [PRIORITY_ORDER];
 
@@ -315,6 +396,10 @@ pub enum PositionGrammar {
     /// The §7-1 grid with §4-1 J (pyramiding) and K (focus, ①) declared by
     /// the package (`SWING_PM_V2`).
     SwingV2,
+    /// `SwingV2` with the §4-1 invalidation line `X`, hard stop `H`, the
+    /// close confirmation and the stop-width cap declared by the package
+    /// (`SWING_PM_V3`).
+    SwingV3,
     /// `STRATEGY.md` §7-2 (`ACC_PM_V1`).
     Accumulate,
 }
@@ -325,6 +410,7 @@ impl PositionGrammar {
         match self {
             Self::Swing => "SWING_PM",
             Self::SwingV2 => "SWING_PM_V2",
+            Self::SwingV3 => "SWING_PM_V3",
             Self::Accumulate => "ACCUMULATE_PM",
         }
     }
@@ -334,6 +420,7 @@ impl PositionGrammar {
         match self {
             Self::Swing => &SWING_KEYS,
             Self::SwingV2 => &SWING_V2_KEYS,
+            Self::SwingV3 => &SWING_V3_KEYS,
             Self::Accumulate => &ACC_KEYS,
         }
     }
@@ -342,7 +429,9 @@ impl PositionGrammar {
     /// this grammar must have (module doc, "Compatibility").
     const fn requires(self) -> (&'static str, bool, ExitPriority) {
         match self {
-            Self::Swing | Self::SwingV2 => ("RISK_BASED", true, ExitPriority::StructureFirst),
+            Self::Swing | Self::SwingV2 | Self::SwingV3 => {
+                ("RISK_BASED", true, ExitPriority::StructureFirst)
+            }
             Self::Accumulate => ("TARGET_WEIGHT", false, ExitPriority::Accumulate),
         }
     }
@@ -582,6 +671,83 @@ pub struct SwingPmParams {
     tp1_anchor: Tp1Anchor,
     /// The `SWING_PM_V2` keys; `None` under `SWING_PM_V1`.
     v2: Option<SwingV2Params>,
+    /// The `SWING_PM_V3` keys; `None` under `SWING_PM_V1`/`V2` (a `V3` body
+    /// always carries the `V2` keys too).
+    v3: Option<SwingV3Params>,
+}
+
+/// How the §4-1 invalidation line is confirmed (`invalidation_confirm_tf`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ConfirmTf {
+    /// The day's close — judged on the session's closing call (the runner's
+    /// closing-auction window, `stock-host` `manage.rs`).
+    D1,
+}
+
+impl ConfirmTf {
+    /// The authoring spelling.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::D1 => "D1",
+        }
+    }
+}
+
+/// The five keys [`PositionGrammar::SwingV3`] adds (module doc), read exactly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SwingV3Params {
+    hard_stop_cushion_atr_ppm: u32,
+    invalidation_confirm_tf: ConfirmTf,
+    invalidation_confirm_bars: u32,
+    invalidation_confirm_buffer_bps: u32,
+    stop_width_cap_ppm: u32,
+}
+
+impl SwingV3Params {
+    /// `H = X − cushion`: the cushion in ATR, as ppm (`> 0`).
+    pub const fn hard_stop_cushion_atr_ppm(&self) -> u32 {
+        self.hard_stop_cushion_atr_ppm
+    }
+
+    /// The series a break of `X` is confirmed on.
+    pub const fn invalidation_confirm_tf(&self) -> ConfirmTf {
+        self.invalidation_confirm_tf
+    }
+
+    /// Closes in a row under `X` that confirm the break.
+    pub const fn invalidation_confirm_bars(&self) -> u32 {
+        self.invalidation_confirm_bars
+    }
+
+    /// How far under `X` a close must be, in basis points of `X`.
+    pub const fn invalidation_confirm_buffer_bps(&self) -> u32 {
+        self.invalidation_confirm_buffer_bps
+    }
+
+    /// `STOP_TOO_WIDE`: the widest `anchor − H`, as ppm of the anchor.
+    pub const fn stop_width_cap_ppm(&self) -> u32 {
+        self.stop_width_cap_ppm
+    }
+
+    fn pairs(&self) -> [(&'static str, String); 5] {
+        let n = |value: u32| value.to_string();
+        [
+            ("hard_stop_cushion_atr", n(self.hard_stop_cushion_atr_ppm)),
+            (
+                "invalidation_confirm_tf",
+                self.invalidation_confirm_tf.code().to_owned(),
+            ),
+            (
+                "invalidation_confirm_bars",
+                n(self.invalidation_confirm_bars),
+            ),
+            (
+                "invalidation_confirm_buffer_bps",
+                n(self.invalidation_confirm_buffer_bps),
+            ),
+            ("stop_width_cap_pct", n(self.stop_width_cap_ppm)),
+        ]
+    }
 }
 
 /// The eight keys [`PositionGrammar::SwingV2`] adds (module doc), read exactly.
@@ -663,15 +829,22 @@ impl SwingV2Params {
 impl SwingPmParams {
     /// The grammar the body was read under.
     pub const fn grammar(&self) -> PositionGrammar {
-        match self.v2 {
-            Some(_) => PositionGrammar::SwingV2,
-            None => PositionGrammar::Swing,
+        match (self.v2, self.v3) {
+            (_, Some(_)) => PositionGrammar::SwingV3,
+            (Some(_), None) => PositionGrammar::SwingV2,
+            (None, None) => PositionGrammar::Swing,
         }
     }
 
     /// The `SWING_PM_V2` keys; `None` for a `SWING_PM_V1` body.
     pub const fn v2(&self) -> Option<&SwingV2Params> {
         self.v2.as_ref()
+    }
+
+    /// The `SWING_PM_V3` keys (§4-1 X·H); `None` for a `SWING_PM_V1`/`V2`
+    /// body.
+    pub const fn v3(&self) -> Option<&SwingV3Params> {
+        self.v3.as_ref()
     }
 
     /// TP1 distance in R, as ppm.
@@ -928,6 +1101,9 @@ impl PositionPolicyParams {
                 if let Some(v2) = &params.v2 {
                     pairs.extend(v2.pairs());
                 }
+                if let Some(v3) = &params.v3 {
+                    pairs.extend(v3.pairs());
+                }
                 pairs
             }
             Self::Accumulate(params) => params.pairs().into(),
@@ -973,7 +1149,9 @@ pub fn position_policy_params(
             (StopRule::NoStop.code(), PositionGrammar::Accumulate),
         ],
     )?;
-    if grammar == PositionGrammar::Swing && body.table.contains_key(SWING_V2_MARKER) {
+    if grammar == PositionGrammar::Swing && body.table.contains_key(SWING_V3_MARKER) {
+        grammar = PositionGrammar::SwingV3;
+    } else if grammar == PositionGrammar::Swing && body.table.contains_key(SWING_V2_MARKER) {
         grammar = PositionGrammar::SwingV2;
     }
     body.reject_unknown(pin, grammar.keys())?;
@@ -1062,6 +1240,8 @@ pub fn resolved_policy_reading(package: &ResolvedPackage) -> Result<PolicyReadin
         &exit_spec.reference,
         exit_grammar,
     )?;
+
+    check_x_model(package, position_grammar)?;
 
     let merged_position = merged(&position_spec.defaults, &raw.position_policy.body);
     let merged_body = Body::new(POSITION_SECTION, &merged_position);
@@ -1248,6 +1428,78 @@ fn check_compatibility(
     Ok(())
 }
 
+/// The §4-1 model is one unit (module doc, "Compatibility"): a
+/// [`PositionGrammar::SwingV3`] package pins exactly the X-model scenario
+/// factory, tranche policy and loss definition, and no other package pins any
+/// of them.
+fn check_x_model(package: &ResolvedPackage, grammar: PositionGrammar) -> Result<(), CompileError> {
+    let want = grammar == PositionGrammar::SwingV3;
+    let pinned = |path: &str| {
+        package
+            .policies
+            .get(path)
+            .map(|spec| spec.reference.clone())
+    };
+    let position = pinned(&format!("{POSITION_SECTION}.{POLICY_REF}"))
+        .map_or_else(|| grammar.code().to_owned(), |pin| pin.pin());
+    let incompatible = |axis: &str, expected: &str, actual: String| {
+        Err(CompileError::PolicyIncompatible {
+            position: position.clone(),
+            axis: axis.to_owned(),
+            expected: expected.to_owned(),
+            actual,
+        })
+    };
+    let factories: Vec<PolicyRef> = package
+        .policies
+        .iter()
+        .filter(|(path, _)| path.starts_with("scenario.policy_refs["))
+        .map(|(_, spec)| spec.reference.clone())
+        .collect();
+    let x_factory = factories
+        .iter()
+        .any(|pin| pin.id == X_MODEL_SCENARIO_FACTORY);
+    let factory_text = || {
+        factories
+            .iter()
+            .map(PolicyRef::pin)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    if want && !(x_factory && factories.len() == 1) {
+        return incompatible(
+            "scenario.policy_refs",
+            X_MODEL_SCENARIO_FACTORY,
+            factory_text(),
+        );
+    }
+    if !want && x_factory {
+        return incompatible(
+            "scenario.policy_refs",
+            "a factory other than the SWING_PM_V3 model's",
+            factory_text(),
+        );
+    }
+    for (path, id) in [
+        ("capital_policy.tranche_policy_ref", X_MODEL_TRANCHE),
+        (
+            "capital_policy.loss_definition_ref",
+            X_MODEL_LOSS_DEFINITION,
+        ),
+    ] {
+        let actual = pinned(path);
+        let is_x = actual.as_ref().is_some_and(|pin| pin.id == id);
+        let text = actual.map_or_else(|| NONE_SENTINEL.to_owned(), |pin| pin.pin());
+        if want && !is_x {
+            return incompatible(path, id, text);
+        }
+        if !want && is_x {
+            return incompatible(path, "a policy other than the SWING_PM_V3 model's", text);
+        }
+    }
+    Ok(())
+}
+
 /// `defaults` with `body` over it: the declared value wins, every other key of
 /// the grammar keeps its default.
 fn merged(defaults: &toml::Table, body: &toml::Table) -> toml::Table {
@@ -1265,13 +1517,14 @@ fn read_position(
     grammar: PositionGrammar,
 ) -> Result<PositionPolicyParams, CompileError> {
     match grammar {
-        PositionGrammar::Swing => read_swing(body, false).map(PositionPolicyParams::Swing),
-        PositionGrammar::SwingV2 => read_swing(body, true).map(PositionPolicyParams::Swing),
+        PositionGrammar::Swing => read_swing(body, false, false).map(PositionPolicyParams::Swing),
+        PositionGrammar::SwingV2 => read_swing(body, true, false).map(PositionPolicyParams::Swing),
+        PositionGrammar::SwingV3 => read_swing(body, true, true).map(PositionPolicyParams::Swing),
         PositionGrammar::Accumulate => read_accumulate(body).map(PositionPolicyParams::Accumulate),
     }
 }
 
-fn read_swing(body: &Body<'_>, v2: bool) -> Result<SwingPmParams, CompileError> {
+fn read_swing(body: &Body<'_>, v2: bool, v3: bool) -> Result<SwingPmParams, CompileError> {
     let positive_r = Span::open_low(0, MAX_R_PPM);
     let positive_atr = Span::open_low(0, MAX_ATR_PPM);
     let axes = |body: &Body<'_>| -> Result<u8, CompileError> {
@@ -1322,6 +1575,7 @@ fn read_swing(body: &Body<'_>, v2: bool) -> Result<SwingPmParams, CompileError> 
             ],
         )?,
         v2: if v2 { Some(read_swing_v2(body)?) } else { None },
+        v3: if v3 { Some(read_swing_v3(body)?) } else { None },
     };
     if params.tp2_r_ppm <= params.tp1_r_ppm {
         return Err(body.invalid(
@@ -1366,6 +1620,31 @@ fn read_swing_v2(body: &Body<'_>) -> Result<SwingV2Params, CompileError> {
         )?,
         anticipatory_confirm_bars: body.count("anticipatory_confirm_bars", 1, MAX_CONFIRM_BARS)?,
         anticipatory_rvol_min_ppm: body.ppm("anticipatory_rvol_min", positive)?,
+    })
+}
+
+fn read_swing_v3(body: &Body<'_>) -> Result<SwingV3Params, CompileError> {
+    Ok(SwingV3Params {
+        hard_stop_cushion_atr_ppm: body
+            .ppm("hard_stop_cushion_atr", Span::open_low(0, MAX_ATR_PPM))?,
+        invalidation_confirm_tf: body.code(
+            "invalidation_confirm_tf",
+            &[(ConfirmTf::D1.code(), ConfirmTf::D1)],
+        )?,
+        invalidation_confirm_bars: body.count(
+            "invalidation_confirm_bars",
+            1,
+            MAX_INVALIDATION_CONFIRM_BARS,
+        )?,
+        invalidation_confirm_buffer_bps: body.count(
+            "invalidation_confirm_buffer_bps",
+            0,
+            MAX_INVALIDATION_BUFFER_BPS,
+        )?,
+        stop_width_cap_ppm: body.percent(
+            "stop_width_cap_pct",
+            Span::open_low(0, MAX_STOP_WIDTH_CAP_PPM),
+        )?,
     })
 }
 

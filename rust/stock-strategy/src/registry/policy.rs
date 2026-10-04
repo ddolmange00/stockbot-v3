@@ -527,6 +527,23 @@ pub fn check_discovery_fit(package: &ResolvedPackage) -> Result<(), CompileError
 /// resolved pin.
 pub const BUILTIN_VERSION: &str = "1.0.0";
 
+/// The `STRATEGY.md` §4-1 invalidation model's scenario factory: the entry
+/// trigger, the invalidation line `X` (the playbook's structure — for a
+/// breakout, the base zone's low) and the hard stop `H = X − cushion`
+/// (`stock_strategy::lifecycle::swing_v2`). Pinned only beside
+/// `SWING_PM_V3` (`policy_params`, "Compatibility").
+pub const X_MODEL_SCENARIO_FACTORY: &str = "SWING_SCENARIO_FACTORY_V2";
+
+/// The §4-1 ladder (`stock_strategy::swing_ladder::plan_invalidation_ladder`):
+/// the starter, the main entry and up to two legs strictly between `X` and the
+/// anchor, every tranche sized at the planned average assuming all fill
+/// (`Σ qᵢ (pᵢ − H) ≤ 1R`); no placeable leg = one 1R entry.
+pub const X_MODEL_TRANCHE: &str = "SWING_INVALIDATION_LADDER_V1";
+
+/// The §4-1 loss definition: 1R is lost at the hard stop `H`, measured from the
+/// planned average of every tranche (`planned avg − H`).
+pub const X_MODEL_LOSS_DEFINITION: &str = "INVALIDATION_HARD_STOP_V1";
+
 fn leaf(id: &str, kind: PolicyKind, tier: Tier) -> PolicySpec {
     PolicySpec {
         reference: PolicyRef::new(id, BUILTIN_VERSION, kind),
@@ -650,6 +667,25 @@ fn swing_pm_v2_defaults() -> Vec<(&'static str, toml::Value)> {
     defaults
 }
 
+/// `SWING_PM_V3@1.0.0`: every `SWING_PM_V2` default, then the five keys of the
+/// `STRATEGY.md` §4-1 invalidation model, each a pre-registered `[U]` value.
+fn swing_pm_v3_defaults() -> Vec<(&'static str, toml::Value)> {
+    let mut defaults = swing_pm_v2_defaults();
+    defaults.extend([
+        // §4-1 H "쿠션 … 초기값 0.5 ATR [U]".
+        ("hard_stop_cushion_atr", float(0.5)),
+        // §4-1 확인 이탈 "기본 D1 종가 1개 [U]".
+        ("invalidation_confirm_tf", text("D1")),
+        ("invalidation_confirm_bars", integer(1)),
+        // §4-1 "확인 버퍼 bp [U]": the §7-1 ③ 종가확정 buffer the X
+        // confirmation replaces, 0.5 % (`CloseConfirmParams.break_buffer_pct`).
+        ("invalidation_confirm_buffer_bps", integer(50)),
+        // §4-1 STOP_TOO_WIDE "상한은 패키지 선언 … 초기값은 현행 8% 유지".
+        ("stop_width_cap_pct", float(8.0)),
+    ]);
+    defaults
+}
+
 /// `ACC_PM_V1@1.0.0`: the `STRATEGY.md` §7-2 sentences, one entry per key of
 /// [`PositionGrammar::Accumulate`].
 fn acc_pm_v1_defaults() -> Vec<(&'static str, toml::Value)> {
@@ -706,6 +742,13 @@ fn builtin_specs() -> Vec<PolicySpec> {
         //   tier B: STRATEGY.md:276 records that only the fields exist and the
         //   review schedule is unbuilt (STR-10), so a producer is still needed.
         leaf("ACC_SCENARIO_FACTORY_V1", PolicyKind::Scenario, Tier::B),
+        // §4-1 invalidation-model scenario factory: X = the playbook's
+        // invalidation structure (S04: the base zone's low, no ATR-only X),
+        // H = X − the package's cushion.
+        //   canon:  STRATEGY.md §4-1 (무효화선 X · 하드 손절 H · 플레이북별 X 표)
+        //   rust:   stock_strategy::lifecycle::swing_v2
+        //   tier A (PLAN STR-27).
+        leaf(X_MODEL_SCENARIO_FACTORY, PolicyKind::Scenario, Tier::A),
         // Risk budget: 0.5 % of NAV per position before grade multipliers.
         //   canon:  STRATEGY.md:230 (per-name risk 1R = 0.5 % NAV)
         //   python: stockbot/shared/quant/risk_sizer.py:122 risk_per_trade_pct = 0.5
@@ -737,6 +780,18 @@ fn builtin_specs() -> Vec<PolicySpec> {
         //   rust:   stock_strategy::swing_ladder (kernel), stock-host composition/plan.rs (planner)
         //   tier A.
         leaf("SWING_STARTER_LADDER_V1", PolicyKind::Tranche, Tier::A),
+        // §4-1 사다리 대역: legs strictly between X and the anchor, the plan
+        // sized at the planned average of every tranche, no leg = one 1R entry,
+        // unfilled DAY legs re-armed, the legs kept after the main entry.
+        //   canon:  STRATEGY.md §4-1 (사다리 대역) - §5-2
+        //   rust:   stock_strategy::swing_ladder::plan_invalidation_ladder,
+        //           stock-host composition/plan.rs, manage.rs
+        //   tier A (PLAN STR-27).
+        leaf(X_MODEL_TRANCHE, PolicyKind::Tranche, Tier::A),
+        // §4-1 1R = planned average − H.
+        //   canon:  STRATEGY.md §4-1 (H "사이징 분모(1R) = 계획 평단 − H")
+        //   tier A (PLAN STR-27).
+        leaf(X_MODEL_LOSS_DEFINITION, PolicyKind::LossDefinition, Tier::A),
         // Accumulation plan: target amount split into twelve equal tranches.
         //   canon:  STRATEGY.md:280 (12 tranches = target / 12, equal) - STRATEGY.md:279
         //   python: stockbot/portfolio/core_rebalance.py:159 TRANCHE_DAYS = 12
@@ -770,6 +825,20 @@ fn builtin_specs() -> Vec<PolicySpec> {
             Tier::A,
             PolicyGrammar::Position(PositionGrammar::SwingV2),
             swing_pm_v2_defaults(),
+        ),
+        // Swing position management with the §4-1 invalidation model: SWING_PM_V2
+        // plus the hard-stop cushion, the X close confirmation and the
+        // STOP_TOO_WIDE cap (owner decisions A and N, 2026-10-04). A new id for
+        // the same reason as SWING_PM_V2. Grammar PositionGrammar::SwingV3,
+        // defaults swing_pm_v3_defaults.
+        //   canon:  STRATEGY.md §4-1
+        //   rust:   stock-host composition/manage.rs (X confirmation, EXIT_BY_AVG)
+        //   tier A (PLAN STR-27).
+        governed(
+            "SWING_PM_V3",
+            Tier::A,
+            PolicyGrammar::Position(PositionGrammar::SwingV3),
+            swing_pm_v3_defaults(),
         ),
         // ACCUMULATE position management: no per-name hard stop, trim only above
         // the growth threshold, forbidden sell inputs. Grammar

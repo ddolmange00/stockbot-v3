@@ -316,6 +316,7 @@ use super::manage::{
     AccountGates, CandidateMove, Cause, DisclosureExit, EntryOpening, ExecutionFact, FocusNote,
     HoldReason, InstrumentGates, LotSnapshot, ManageBatch, ManageError, ManageGates, ManageOutput,
     ManageRuntime, ManageSnapshot, Mark, ProtectRequest, QuoteState, ViState, ViUnknown, entry_atr,
+    in_close_vi_span,
 };
 use super::plan::{
     CandidateDirective, InstrumentFacts, PlanAccount, PlanInput, PlanMarket, PlanPolicy,
@@ -1051,6 +1052,9 @@ pub struct TickReport {
     pub closed: Vec<String>,
     /// Candidates closed.
     pub candidates_closed: Vec<ClosedCandidate>,
+    /// `STRATEGY.md` §4-1 `SCENARIO_WEAKENED` of the tick (`scan.rs`
+    /// "Weakening"): each also a tape link of the commit.
+    pub weakened: Vec<CandidateId>,
     /// Intents of execution events no lot owns (`IMP-40` §18: never adopted).
     pub unowned: Vec<String>,
     /// Drafts the planner left alone.
@@ -1099,6 +1103,7 @@ impl TickReport {
             focus: Vec::new(),
             closed: Vec::new(),
             candidates_closed: Vec::new(),
+            weakened: Vec::new(),
             unowned: Vec::new(),
             skipped: Vec::new(),
             refusals: Vec::new(),
@@ -4485,6 +4490,21 @@ impl Runner {
                         ),
                     }
                 }
+                // §4-1 SCENARIO_WEAKENED: a record on the tape, never a close.
+                ScanOutput::Weakened { candidate_id, link } => {
+                    match self.account_of_candidate(&candidate_id) {
+                        Some(account) => {
+                            gathered.accounts.insert(account.clone());
+                            gathered.links.push((account, *link));
+                            report.weakened.push(candidate_id);
+                        }
+                        None => report.refuse(
+                            "scan",
+                            "NO_ACCOUNT",
+                            format!("no account trades {candidate_id}'s market"),
+                        ),
+                    }
+                }
                 // The trigger is a decision whatever capital makes of it: its
                 // three links go on the tape, and the planner's hang under
                 // them.
@@ -5520,13 +5540,14 @@ impl Runner {
     ) -> Result<()> {
         let now_ns = at.decision_at_ns();
         let market = MarketId::Kr;
-        let session = self
-            .composition
-            .boot
-            .calendar(market)
-            .session_state(now_ns)
-            .ok();
-        if session != Some(SessionState::CloseAuction) {
+        let calendar = self.composition.boot.calendar(market);
+        let session = calendar.session_state(now_ns).ok();
+        // The dated window, or the span a VI may extend the close into
+        // (`manage::in_close_vi_span`; management judges each lot on its
+        // instrument's VI state).
+        if session != Some(SessionState::CloseAuction)
+            && !in_close_vi_span(market, now_ns, calendar)
+        {
             return Ok(());
         }
         let instruments: BTreeSet<String> = self
