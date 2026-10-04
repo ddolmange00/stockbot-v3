@@ -16,6 +16,26 @@ KRX board's 10:00 rows of 2010-2024 and the 09:00 rows of the migrated history
 and later ingests alike, the off-open ones counted). What the standard grid
 still gets wrong is the intraday phases of those days (open, auctions,
 completion) — past days only, which no live session runs on.
+
+Cited special sessions (``normalize/kr_special_sessions.v1.json``, read by
+default): KR days whose hours a cited source states — the CSAT (수능) days
+2017-2025 from the KRX press releases, which exchange_calendars 4.13.2 knows
+only through 2020 — are written with that table. The source's open and
+completion are the day's bounds: the installed exchange calendar must either
+agree with them or still carry the standard 09:00-15:30 (it lacks the day);
+any third value is refused. A cited day wins over the standard grid, and an
+operator table (``--kr-phase-hours``) naming the same day must be identical.
+A day whose special status is announced but whose hours are not yet
+(``pending``) keeps the standard hours and is named in
+``source_revisions.kr_special_sessions.pending`` — the deploy check warns on a
+coming one. Dates the file does not name are untouched.
+
+Eras: exchange_calendars closes KR at 15:00 through 2016-07-29 (the KRX
+regular session ran 09:00-15:00 until it was extended to 15:30 from
+2016-08-01 — KRX press release 2016-07-28 "매매거래시간 연장에 따른 투자자
+유의사항 안내"). The Rust rule calendar has one KR table (15:30), so every
+earlier session disagrees with the exchange bounds: it is exported only under
+``--kr-standard-grid-through`` and then named in ``kr_standard_grid_days``.
 """
 
 from __future__ import annotations
@@ -30,6 +50,43 @@ from zoneinfo import ZoneInfo
 
 from stockbot_io.fsio import atomic_write_json
 from stockbot_io.normalize.sessions import SessionError, exchange_sessions, session_bounds_ns
+
+KR_SPECIAL_SESSIONS = Path(__file__).resolve().parents[1] / "normalize" / "kr_special_sessions.v1.json"
+_SPECIAL_SCHEMA = "stockbot_kr_special_sessions.v1"
+_PHASES = ("pre_open", "open_auction", "regular_open", "close_auction", "after_hours", "closed",
+           "session_complete")
+
+
+def load_kr_special_sessions(path: Path = KR_SPECIAL_SESSIONS) -> dict[str, Any]:
+    """The cited special-session file, shape-checked; hours are validated by Rust on use."""
+    document = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(document, dict) or document.get("schema") != _SPECIAL_SCHEMA:
+        raise SessionError(f"{path.name}: not a {_SPECIAL_SCHEMA} document")
+    revision = document.get("revision")
+    sources = document.get("sources")
+    sessions = document.get("sessions")
+    pending = document.get("pending", {})
+    if not isinstance(revision, str) or not revision.strip():
+        raise SessionError(f"{path.name}: blank revision")
+    if not all(isinstance(part, dict) for part in (sources, sessions, pending)):
+        raise SessionError(f"{path.name}: sources, sessions and pending must be objects")
+    if set(sessions) & set(pending):
+        raise SessionError(f"{path.name}: dates both stated and pending: {sorted(set(sessions) & set(pending))}")
+    for day, entry in [*sessions.items(), *pending.items()]:
+        if date.fromisoformat(day).isoformat() != day:
+            raise SessionError(f"{path.name}: {day!r} is not YYYY-MM-DD")
+        cited = entry.get("sources") if isinstance(entry, dict) else None
+        if not cited or not isinstance(cited, list) or any(name not in sources for name in cited):
+            raise SessionError(f"{path.name}: {day} must cite known sources")
+    for day, entry in sessions.items():
+        hours = entry.get("hours")
+        if (not isinstance(hours, dict) or set(hours) != set(_PHASES)
+                or not all(type(value) is int for value in hours.values())):
+            raise SessionError(f"{path.name}: {day} needs all seven integer phase minutes")
+    for day, entry in pending.items():
+        if "hours" in entry:
+            raise SessionError(f"{path.name}: pending {day} must not carry hours")
+    return document
 
 
 def _local_minute(at_ns: int, market: str) -> int:
@@ -48,11 +105,14 @@ def build_calendar_document(
     kr_phase_hours: dict[str, dict[str, int]] | None = None,
     phase_revision: str | None = None,
     kr_standard_grid_through: date | None = None,
+    kr_special_sessions: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build exactly the deploy CalendarFile fields plus non-secret source metadata.
 
     ``kr_standard_grid_through``: special KR sessions on or before it with no
     phase table are written on the standard grid (module doc).
+    ``kr_special_sessions``: the cited special-session document (default: the
+    checked-in ``normalize/kr_special_sessions.v1.json``).
     """
     if start > end:
         raise SessionError("calendar range is inverted")
@@ -63,18 +123,35 @@ def build_calendar_document(
     overrides = {} if kr_phase_hours is None else kr_phase_hours
     if overrides and (not isinstance(phase_revision, str) or not phase_revision.strip()):
         raise SessionError("explicit phase hours require a non-blank source revision")
+    special = load_kr_special_sessions() if kr_special_sessions is None else kr_special_sessions
+    first, last = start.isoformat(), end.isoformat()
+    cited = {day: entry["hours"] for day, entry in special["sessions"].items() if first <= day <= last}
+    pending = sorted(day for day in special.get("pending", {}) if first <= day <= last)
     kr = [day.isoformat() for day, _ in exchange_sessions("KR", start, end)]
     us = [day.isoformat() for day, _ in exchange_sessions("US", start, end)]
     stray = set(overrides) - set(kr)
     if stray:
         raise SessionError(f"phase hours name closed or uncovered KR dates: {sorted(stray)}")
+    closed_cited = (set(cited) | set(pending)) - set(kr)
+    if closed_cited:
+        raise SessionError(f"cited special sessions are not KR sessions: {sorted(closed_cited)}")
+    clash = sorted(day for day in set(cited) & set(overrides) if cited[day] != overrides[day])
+    if clash:
+        raise SessionError(f"phase hours disagree with the cited special sessions on {clash}")
+    # The standard hours of the cited days (no table), to tell "the exchange
+    # calendar lacks the day" from "it states other hours".
+    standard = stockcore.calendar_session_hours_many(
+        {"market": "KR", "revision": "standard-session-policy", "open_days": kr,
+         "range": [first, last], "session_hours": {}},
+        sorted(cited),
+    )
     # Round-trip all supplied tables through the canonical Rust validation.
     spec = {
         "market": "KR",
-        "revision": phase_revision or "standard-session-policy",
+        "revision": phase_revision or (special["revision"] if cited else "standard-session-policy"),
         "open_days": kr,
-        "range": [start.isoformat(), end.isoformat()],
-        "session_hours": overrides,
+        "range": [first, last],
+        "session_hours": {**cited, **overrides},
     }
     resolved = {}
     standard_grid = []
@@ -83,6 +160,18 @@ def build_calendar_document(
         hours = kr_hours[day]
         opening, closing = session_bounds_ns("KR", day)
         expected = (_local_minute(opening, "KR"), _local_minute(closing, "KR"))
+        if day in cited:
+            stated = (cited[day]["regular_open"], cited[day]["session_complete"])
+            lacking = (standard[day]["regular_open"], standard[day]["session_complete"])
+            if hours != cited[day]:
+                raise SessionError(f"KR {day}: the cited table did not round-trip ({hours})")
+            if expected not in (stated, lacking):
+                raise SessionError(
+                    f"KR {day}: exchange regular bounds {expected} disagree with the cited "
+                    f"special session {stated} ({special['sessions'][day]['sources']})"
+                )
+            resolved[day] = hours
+            continue
         if (hours["regular_open"], hours["session_complete"]) != expected:
             if (
                 day not in overrides
@@ -122,6 +211,14 @@ def build_calendar_document(
                 kr_standard_grid_through.isoformat() if kr_standard_grid_through else None
             ),
             "kr_standard_grid_days": standard_grid,
+            # Cited special sessions written with their table, and announced
+            # ones whose hours are not stated yet (standard hours; deploy warns).
+            "kr_special_sessions": {
+                "file": "python/stockbot_io/normalize/kr_special_sessions.v1.json",
+                "revision": special["revision"],
+                "days": sorted(cited),
+                "pending": pending,
+            },
         },
     }
 

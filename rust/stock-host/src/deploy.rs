@@ -810,6 +810,30 @@ fn calendars(
             listed(coming)
         ));
     }
+    // An announced special session (a CSAT day) whose hours no source states
+    // yet (`source_revisions.kr_special_sessions.pending`): the file carries
+    // the standard hours for it, which the exchange will not keep.
+    let pending: Vec<NaiveDate> = file
+        .source_revisions
+        .get("kr_special_sessions")
+        .and_then(|special| special.get("pending"))
+        .and_then(Value::as_array)
+        .map(|days| {
+            days.iter()
+                .filter_map(Value::as_str)
+                .filter_map(|day| day.parse().ok())
+                .filter(|day| *day >= today)
+                .collect()
+        })
+        .unwrap_or_default();
+    if !pending.is_empty() {
+        warnings.push(format!(
+            "the calendar file runs announced KR special session(s) {} on the standard hours: \
+             their trading hours are not stated yet — add the exchange's announcement to \
+             python/stockbot_io/normalize/kr_special_sessions.v1.json and re-export before then",
+            listed(pending.iter())
+        ));
+    }
     if decl.end < today {
         return Err(refuse(format!(
             "calendar ends {} — before today ({today}): every session would be CALENDAR_UNKNOWN",

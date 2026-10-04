@@ -871,8 +871,18 @@ fn deploy_round_trips_dated_session_hours_into_host_and_collector_boot() {
         .unwrap()
         .to_owned();
     // Future injected session: no historical lake row is relabelled by this fixture.
-    let mut hours = SessionHours::standard(MarketId::Kr, false);
-    hours.regular_open = LocalMinute::new(10, 0).unwrap();
+    // The table the export writes for a cited CSAT day
+    // (python/stockbot_io/normalize/kr_special_sessions.v1.json).
+    let minute = |h, m| LocalMinute::new(h, m).unwrap();
+    let hours = SessionHours {
+        pre_open: minute(9, 0),
+        open_auction: minute(9, 50),
+        regular_open: minute(10, 0),
+        close_auction: minute(16, 20),
+        after_hours: minute(16, 40),
+        closed: minute(20, 0),
+        session_complete: minute(16, 30),
+    };
     document["kr_session_hours"] = json!({date.clone(): hours});
     std::fs::write(&world.calendar, serde_json::to_vec(&document).unwrap()).unwrap();
     let generated = world
@@ -1053,7 +1063,8 @@ fn the_analysis_lake_is_passed_through_only_when_named() {
 
 /// The S04 history reaches back (2-F): the calendar export's metadata is
 /// read, not refused, and a special KR session it kept on the standard grid
-/// that is still to come is warned about; a past one's row labelled at the
+/// that is still to come is warned about (so is a coming announced special
+/// session whose hours no source states yet); a past one's row labelled at the
 /// exchange's 10:00 open is read by its session date and counted in a
 /// warning, not refused (DAT-6); the KR `LAKE_D1` universe keeps its
 /// own window (`universe.from`) while `daily_history_from` reaches further,
@@ -1076,6 +1087,7 @@ fn the_calendar_export_metadata_and_the_kr_universe_window() {
         "kr_phases": null,
         "kr_standard_grid_through": coming,
         "kr_standard_grid_days": [past, coming],
+        "kr_special_sessions": {"revision": "fixture", "days": [], "pending": [past, coming]},
     });
     std::fs::write(
         &world.calendar,
@@ -1136,6 +1148,15 @@ fn the_calendar_export_metadata_and_the_kr_universe_window() {
         .collect();
     assert_eq!(grid.len(), 1, "{:?}", generated.warnings);
     assert!(grid[0].contains(&coming.to_string()) && !grid[0].contains(&past.to_string()));
+    let announced: Vec<&String> = generated
+        .warnings
+        .iter()
+        .filter(|w| w.contains("announced KR special session"))
+        .collect();
+    assert_eq!(announced.len(), 1, "{:?}", generated.warnings);
+    assert!(
+        announced[0].contains(&coming.to_string()) && !announced[0].contains(&past.to_string())
+    );
     let off_open: Vec<&String> = generated
         .warnings
         .iter()
