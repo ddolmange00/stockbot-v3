@@ -5,17 +5,17 @@ are separate source facts: a special KR session requires an explicit full table.
 The Rust calendar validates those tables and remains their semantic owner.
 This job does no network I/O, activation or operator-config editing.
 
-Lake-label compatibility (``--kr-standard-grid-through DATE``): the canonical
-D1 lake's KR rows of special sessions on or before 2026-10-02 (the migrated
-history and every ingest before bar normalization read exchange-calendar opens)
-are labelled at the standard 09:00 open, and the runner's daily backfill reads
-a day's rows at the calendar's regular open only (`lake_daily.rs`
-``daily_fact``) — a calendar stating 10:00 for such a day refuses the whole
-month. A special session on or before ``DATE`` without a phase table is
-therefore written on the standard grid (no ``kr_session_hours`` entry) and
-named in ``source_revisions.kr_standard_grid_days``; one after it still needs
-the sourced table. ``DATE`` is the operator's statement of how far the lake's
-history carries standard labels, not a default.
+Past special sessions (``--kr-standard-grid-through DATE``): a special KR
+session on or before ``DATE`` without a phase table is written on the standard
+grid (no ``kr_session_hours`` entry) and named in
+``source_revisions.kr_standard_grid_days``; one after it still needs the sourced
+table. ``DATE`` is the operator's statement, not a default. The D1 lake does
+not depend on it: the runner reads a daily row as the bar of its session date
+whatever its label (`lake_daily.rs` "The session, not the label", DAT-6 — the
+KRX board's 10:00 rows of 2010-2024 and the 09:00 rows of the migrated history
+and later ingests alike, the off-open ones counted). What the standard grid
+still gets wrong is the intraday phases of those days (open, auctions,
+completion) — past days only, which no live session runs on.
 """
 
 from __future__ import annotations

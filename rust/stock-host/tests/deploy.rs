@@ -1053,7 +1053,9 @@ fn the_analysis_lake_is_passed_through_only_when_named() {
 
 /// The S04 history reaches back (2-F): the calendar export's metadata is
 /// read, not refused, and a special KR session it kept on the standard grid
-/// that is still to come is warned about; the KR `LAKE_D1` universe keeps its
+/// that is still to come is warned about; a past one's row labelled at the
+/// exchange's 10:00 open is read by its session date and counted in a
+/// warning, not refused (DAT-6); the KR `LAKE_D1` universe keeps its
 /// own window (`universe.from`) while `daily_history_from` reaches further,
 /// so a ticker that stopped trading before the window does not join it.
 #[test]
@@ -1099,6 +1101,21 @@ fn the_calendar_export_metadata_and_the_kr_universe_window() {
             })
             .expect("committed");
     }
+    // A ticker whose one row is the past grid day labelled at 10:00 — the
+    // KRX board's label of a delayed-open session: read by its session date
+    // (the rehearsal's runner boots on it), counted in a warning.
+    for (partition, mut rows) in daily_rows(&kr, &["999991"], past, past, 0) {
+        for row in &mut rows {
+            row.ts_ns += 3_600 * NS;
+        }
+        writer
+            .commit(&CommitUnit {
+                partition,
+                rows,
+                source_revisions: Vec::new(),
+            })
+            .expect("committed");
+    }
     let kr_instruments = |path: &Path| -> BTreeSet<String> {
         read_json(path)["instruments"]
             .as_array()
@@ -1119,8 +1136,22 @@ fn the_calendar_export_metadata_and_the_kr_universe_window() {
         .collect();
     assert_eq!(grid.len(), 1, "{:?}", generated.warnings);
     assert!(grid[0].contains(&coming.to_string()) && !grid[0].contains(&past.to_string()));
+    let off_open: Vec<&String> = generated
+        .warnings
+        .iter()
+        .filter(|w| w.contains("labelled off the calendar's regular open"))
+        .collect();
+    assert_eq!(off_open.len(), 1, "{:?}", generated.warnings);
+    assert!(
+        off_open[0].starts_with("KR lake")
+            && off_open[0].contains("1 D1 row(s)")
+            && off_open[0].contains(&format!("{past}=1")),
+        "{}",
+        off_open[0]
+    );
     let shadow = world.out().join(deploy::SHADOW_CONFIG_FILE);
     assert!(kr_instruments(&shadow).contains("999990"));
+    assert!(kr_instruments(&shadow).contains("999991"));
 
     // The window: the history still reaches back, the universe does not.
     let operator = world.operator(&world.us_universe, world.start);

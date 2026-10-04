@@ -14,8 +14,10 @@
 //!   generation recorded — the row's own (`bars.v2`) or the commit's; a
 //!   `bars.v1` generation cannot answer for a row clock;
 //! * a row the calendar cannot place — a closed day, a day it does not know, a
-//!   label that is not the regular open, a bar received before its session
-//!   completed — is refused, never guessed;
+//!   bar received before its session completed — is refused, never guessed;
+//! * a row is the bar of the session its date names: a label off the
+//!   calendar's regular open (the KRX board's 10:00 on a delayed-open day) is
+//!   read and counted, never a reason to refuse the month;
 //! * a week is rolled up from the provider's daily bars and emitted once a
 //!   daily bar witnesses it over — the bar of its last trading day, or a later
 //!   week's first when the last day printed nothing — never before; a daily
@@ -47,7 +49,8 @@ use stock_domain::numeric::Fixed;
 use stock_domain::quality::Quality;
 use stock_domain::time::Clock;
 use stock_host::composition::lake_daily::{
-    DailyHistory, DayStatus, LakeDailyBackfill, LakeDailySource, daily_fact,
+    DailyHistory, DailyLabel, DayStatus, LakeDailyBackfill, LakeDailySource, daily_fact,
+    daily_fact_labelled,
 };
 use stock_host::composition::{
     Admission, BarStore, BootDocument, BootInputs, CalendarInput, CoveredSession, IngestClock,
@@ -156,6 +159,20 @@ fn market_of(route: &str) -> MarketId {
 
 /// The boot document binding `routes`, each served by its own provider.
 fn document(routes: &[(&str, &str, &str)]) -> BootDocument {
+    document_on(
+        routes,
+        KrCalendarInput {
+            session_hours: Default::default(),
+            revision: "kr-lake-daily-fixture-v1".into(),
+            start: date(KR_FIRST),
+            end: date(KR_LAST),
+            open_days: kr_open_days(),
+        },
+    )
+}
+
+/// [`document`] on another KR table.
+fn document_on(routes: &[(&str, &str, &str)], kr: KrCalendarInput) -> BootDocument {
     let registry_routes: Vec<serde_json::Value> = routes
         .iter()
         .map(|(id, _, provider)| {
@@ -184,13 +201,7 @@ fn document(routes: &[(&str, &str, &str)]) -> BootDocument {
     let registry = json!({"route": registry_routes, "budget": budgets});
     let profile = json!({"provider": rows});
     let calendar = CalendarInput {
-        kr: KrCalendarInput {
-            session_hours: Default::default(),
-            revision: "kr-lake-daily-fixture-v1".into(),
-            start: date(KR_FIRST),
-            end: date(KR_LAST),
-            open_days: kr_open_days(),
-        },
+        kr,
         us_revision: "nyse-lake-daily-fixture-v1".into(),
         us: None,
     };
@@ -643,10 +654,11 @@ fn rows_the_calendar_cannot_place_are_refused_not_guessed() {
         kr_row(SAMSUNG, "2026-07-06", 60_000, 1),
         "no verdict",
     );
-    // Labelled an hour after the regular open.
-    let mut late_label = kr_row(SAMSUNG, "2025-06-02", 55_000, 1);
-    late_label.ts_ns += HOUR;
-    refuse(KR_JUNE, late_label, "regular open");
+    // A closed day stays closed whatever the row's label: a 10:00 label on a
+    // fixture holiday.
+    let mut closed = kr_row(SAMSUNG, "2025-06-03", 55_000, 1);
+    closed.ts_ns += HOUR;
+    refuse(KR_JUNE, closed, "not a trading day");
     // Received before its session completed.
     let mut early = kr_row(SAMSUNG, "2025-06-02", 55_000, 1);
     early.pit_available_at_ns = kst("2025-06-02", 15, 0);
@@ -1385,6 +1397,307 @@ fn a_backfill_refuses_a_hole_rather_than_read_it_as_quiet() {
         damaged.backfill(&mut bars, kst("2025-06-30", 0, 0)),
         Err(SourceError::ProvenanceMissing(_))
     ));
+}
+
+// ── the session, not the label ──────────────────────────────────────────────
+
+/// KRX holidays of 2023-10-30..=2024-02-29: Christmas, the year-end closing
+/// day, New Year's Day, Seollal (2024-02-09, the substitute 2024-02-12).
+const KRX_HOLIDAYS_2324: [&str; 5] = [
+    "2023-12-25",
+    "2023-12-29",
+    "2024-01-01",
+    "2024-02-09",
+    "2024-02-12",
+];
+/// The CSAT day of 2023 — the KRX opened at 10:00.
+const CSAT_2023: &str = "2023-11-16";
+/// The first session of 2024 — the KRX opened at 10:00.
+const FIRST_2024: &str = "2024-01-02";
+/// The table's first day: the Monday of the window's first week (the weekly
+/// lane reads from it).
+const TABLE_2324: &str = "2023-10-30";
+
+fn krx_open_days_2324() -> BTreeSet<NaiveDate> {
+    let holidays = KRX_HOLIDAYS_2324.map(date);
+    let mut open = BTreeSet::new();
+    let mut day = date(TABLE_2324);
+    while day <= date("2024-02-29") {
+        if day.weekday().num_days_from_monday() < 5 && !holidays.contains(&day) {
+            open.insert(day);
+        }
+        day = day.succ_opt().expect("next day");
+    }
+    open
+}
+
+/// The boot document on a KR table of 2023-11..2024-02 that keeps every
+/// special session on the standard grid (`export_calendar
+/// --kr-standard-grid-through`): 09:00 open, 15:30 completion.
+fn document_2324() -> BootDocument {
+    document_on(
+        &ROUTES,
+        KrCalendarInput {
+            session_hours: Default::default(),
+            revision: "kr-standard-grid-2324-fixture".into(),
+            start: date(TABLE_2324),
+            end: date("2024-02-29"),
+            open_days: krx_open_days_2324(),
+        },
+    )
+}
+
+/// A store on `inputs`' calendars (its `D1` lane holds the declared warmup,
+/// deeper than the window).
+fn store_2324(inputs: &BootInputs) -> BarStore {
+    BarStore::from_capabilities(&builtin())
+        .with_calendar(inputs.calendar_handle(MarketId::Kr))
+        .and_then(|store| store.with_calendar(inputs.calendar_handle(MarketId::Us)))
+        .expect("the boot calendars")
+}
+
+/// A row of a delayed-open session as the KRX board backfill labels it:
+/// 10:00 KST, received at 17:00.
+fn board_10(instrument: &str, day: &str, close: i64, volume: i64) -> BarRow {
+    let mut row = kr_row(instrument, day, close, volume);
+    row.ts_ns = kst(day, 10, 0);
+    row.pit_available_at_ns = kst(day, 17, 0);
+    row.ingested_at_ns = Some(kst(day, 17, 0) + NS);
+    row
+}
+
+/// 2023-11..2024-01 of SAMSUNG and HYNIX: the CSAT day labelled 10:00 for
+/// both; 2024-01-02 = SAMSUNG's 10:00 board row only, HYNIX's held twice —
+/// a 09:00 row known first and a 10:00 row of the same values.
+fn delayed_open_lake() -> Temp {
+    let lake = Temp::new();
+    let mut writer = LakeWriter::new(lake.root(), "fixture-delayed-open");
+    let open = krx_open_days_2324();
+    for (month, first, last) in [
+        ("2023-11", "2023-11-01", "2023-11-30"),
+        ("2023-12", "2023-12-01", "2023-12-31"),
+        ("2024-01", "2024-01-01", "2024-01-31"),
+    ] {
+        let mut rows = Vec::new();
+        for (k, day) in open
+            .range(date(first)..=date(last))
+            .map(|day| day.to_string())
+            .enumerate()
+        {
+            for (instrument, base) in [(SAMSUNG, 70_000), (HYNIX, 130_000)] {
+                let close = base + 10 * k as i64;
+                let volume = 1_000 + k as i64;
+                if day == CSAT_2023 || (day == FIRST_2024 && instrument == SAMSUNG) {
+                    rows.push(board_10(instrument, &day, close, volume));
+                } else if day == FIRST_2024 {
+                    let mut migrated = kr_row(instrument, &day, close, volume);
+                    migrated.source_id = "kis_daily_history".to_string();
+                    rows.push(migrated);
+                    rows.push(board_10(instrument, &day, close, volume));
+                } else {
+                    rows.push(kr_row(instrument, &day, close, volume));
+                }
+            }
+        }
+        commit(
+            &mut writer,
+            &format!("market=KR/tf=D1/period={month}"),
+            rows,
+        );
+    }
+    lake
+}
+
+/// DAT-6 (lead decision 2026-10-04): a daily row is the bar of the session
+/// its date names. A history window spanning a CSAT day and 2024-01-02 —
+/// whose board rows are labelled at the exchange's 10:00 open while the boot
+/// calendar keeps them on the 09:00 grid — loads whole: every session one
+/// bar, completed at the calendar's session end and stored at its regular
+/// open, the off-open labels counted and the second label of a session
+/// dropped by the one-bar-per-session rule and counted.
+#[test]
+fn a_window_over_delayed_opens_loads_by_session_date() {
+    let lake = delayed_open_lake();
+    let doc = document_2324();
+    let inputs = boot(&doc);
+    let mut bars = store_2324(&inputs)
+        .with_capacity(Timeframe::W1, 64)
+        .expect("W1 lane");
+    let backfill =
+        LakeDailyBackfill::new(&inputs, history(lake.root(), "2023-11-01", "2024-01-31"))
+            .expect("a backfill");
+    let report = backfill
+        .backfill(&mut bars, kst("2024-02-01", 0, 0))
+        .expect("the 10:00 rows do not refuse their months");
+
+    let sessions = krx_open_days_2324()
+        .range(date("2023-11-01")..=date("2024-01-31"))
+        .count();
+    assert_eq!(report.daily, 2 * sessions, "every session, one bar each");
+    assert_eq!(report.deferred, 0);
+    assert!(report.weekly > 0);
+    // Off the open: both CSAT rows and SAMSUNG's 2024-01-02; HYNIX's 10:00
+    // row of 2024-01-02 is not read — the rule kept its 09:00 row.
+    assert_eq!(report.off_open.rows, 3);
+    assert_eq!(
+        report.off_open.by_day,
+        BTreeMap::from([(date(CSAT_2023), 2), (date(FIRST_2024), 1)])
+    );
+    assert!(report.off_open.summary().contains("2023-11-16=2"));
+    assert_eq!(report.sessions.split_sessions, 1);
+    assert_eq!(report.sessions.agreeing_dropped, 1);
+    assert_eq!(report.sessions.rows_dropped, 1);
+    assert!(report.sessions.unknown.is_empty());
+
+    // The bar of each delayed-open session: the calendar's session, the
+    // row's values.
+    let daily: Vec<Bar> = bars
+        .completed(SAMSUNG, Timeframe::D1)
+        .map(|held| *held.bar)
+        .collect();
+    assert_eq!(daily.len(), sessions);
+    for day in [CSAT_2023, FIRST_2024] {
+        let bar = daily
+            .iter()
+            .find(|bar| bar.ts_ns() == kst(day, 9, 0))
+            .unwrap_or_else(|| panic!("{day} held at the calendar's open"));
+        let k = krx_open_days_2324()
+            .range(date("2023-11-01")..date(day))
+            .filter(|d| d.month() == date(day).month())
+            .count() as i64;
+        assert_eq!(bar.close(), fixed(70_000 + 10 * k, 0), "{day}");
+    }
+    let first = bars
+        .completed(SAMSUNG, Timeframe::D1)
+        .into_iter()
+        .find(|held| held.bar.ts_ns() == kst(FIRST_2024, 9, 0))
+        .expect("2024-01-02");
+    assert_eq!(first.provenance.occurred_at_ns, kst(FIRST_2024, 15, 30));
+    assert_eq!(first.provenance.available_at_ns, kst(FIRST_2024, 17, 0));
+
+    // The source reads the month the same way, and says so.
+    let calendar = inputs.calendar_handle(MarketId::Kr);
+    let mut source = LakeDailySource::open(
+        lake.root(),
+        "market=KR/tf=D1/period=2024-01",
+        "kr-d1",
+        provider(KRX),
+        IngestClock::Row,
+        calendar.as_ref(),
+        &board(),
+    )
+    .expect("a month with a 10:00 session");
+    assert_eq!(source.off_open_labels().rows, 1);
+    assert_eq!(source.sessions().agreeing_dropped, 1);
+    let facts = drained(&mut source, kst("2024-02-01", 0, 0));
+    let on_first: Vec<&NormalizedFact> = facts
+        .iter()
+        .filter(|fact| fact.occurred_at_ns == kst(FIRST_2024, 15, 30))
+        .collect();
+    assert_eq!(on_first.len(), 2, "one fact per instrument and session");
+
+    // The one conversion: the label is reported, not judged.
+    let (fact, label) = daily_fact_labelled(
+        &board_10(SAMSUNG, FIRST_2024, 70_000, 1),
+        calendar.as_ref(),
+        "kr-d1",
+        provider(KRX),
+        kst(FIRST_2024, 17, 1),
+    )
+    .expect("a fact");
+    assert_eq!(
+        label,
+        DailyLabel::OffOpen {
+            open_ns: kst(FIRST_2024, 9, 0)
+        }
+    );
+    assert_eq!(fact.occurred_at_ns, kst(FIRST_2024, 15, 30));
+    let (_, label) = daily_fact_labelled(
+        &kr_row(SAMSUNG, "2024-01-03", 70_000, 1),
+        calendar.as_ref(),
+        "kr-d1",
+        provider(KRX),
+        kst("2024-01-03", 16, 6),
+    )
+    .expect("a fact");
+    assert_eq!(label, DailyLabel::AtOpen);
+}
+
+/// The session date decides — so a date that is no session is still
+/// refused whatever its label, and the PIT boundary is the row's: a
+/// delayed-open row not yet received at the backfill's instant is deferred,
+/// and one received before its session completed on the calendar is refused.
+#[test]
+fn a_label_off_the_open_does_not_move_the_session_or_its_pit_boundary() {
+    let doc = document_2324();
+    let inputs = boot(&doc);
+    let calendar = inputs.calendar_handle(MarketId::Kr);
+    let january = "market=KR/tf=D1/period=2024-01";
+    let refuse = |row: BarRow, expect: &str| {
+        let lake = Temp::new();
+        let mut writer = LakeWriter::new(lake.root(), "fixture-off-open-refused");
+        commit(&mut writer, january, vec![row]);
+        let refused = LakeDailySource::open(
+            lake.root(),
+            january,
+            "kr-d1",
+            provider(KRX),
+            IngestClock::Row,
+            calendar.as_ref(),
+            &board(),
+        )
+        .expect_err(expect);
+        assert!(
+            matches!(&refused, SourceError::Row(reason) if reason.contains(expect)),
+            "{expect}: {refused}"
+        );
+    };
+    // New Year's Day at 10:00, and a Saturday at 10:00: no session.
+    refuse(
+        board_10(SAMSUNG, "2024-01-01", 70_000, 1),
+        "not a trading day",
+    );
+    refuse(
+        board_10(SAMSUNG, "2024-01-06", 70_000, 1),
+        "not a trading day",
+    );
+    // A 10:00 row received at 14:00 — before the calendar's 15:30 completion.
+    let mut early = board_10(SAMSUNG, FIRST_2024, 70_000, 1);
+    early.pit_available_at_ns = kst(FIRST_2024, 14, 0);
+    early.ingested_at_ns = Some(kst(FIRST_2024, 14, 0));
+    refuse(early, "PIT");
+
+    // The backfill at 16:00 on 2024-01-02: the 10:00 rows (received 17:00)
+    // are not yet knowable — deferred, not admitted, still counted as read.
+    let lake = delayed_open_lake();
+    let mut bars = store_2324(&inputs);
+    let backfill =
+        LakeDailyBackfill::new(&inputs, history(lake.root(), "2023-11-01", "2024-01-31"))
+            .expect("a backfill");
+    let until = kst(FIRST_2024, 16, 0);
+    let report = backfill.backfill(&mut bars, until).expect("backfilled");
+    // Every row of 2024-01-02 and after: the rows of the later sessions, and
+    // SAMSUNG's 10:00 row and HYNIX's kept 09:00 row of 2024-01-02 — HYNIX's
+    // 09:00 row (received 16:05) is knowable only after 16:00 too.
+    let later = krx_open_days_2324()
+        .range(date(FIRST_2024)..=date("2024-01-31"))
+        .count();
+    assert_eq!(report.deferred, 2 * later);
+    let latest = bars
+        .latest_completed(SAMSUNG, Timeframe::D1)
+        .expect("a held day");
+    assert_eq!(latest.provenance.occurred_at_ns, kst("2023-12-28", 15, 30));
+    assert_eq!(report.off_open.by_day.get(&date(FIRST_2024)), Some(&1));
+    // At 17:00:01 the 10:00 row is due; HYNIX's 09:00 row (16:05:01) too.
+    let mut bars = store_2324(&inputs);
+    let report = backfill
+        .backfill(&mut bars, kst(FIRST_2024, 17, 0) + NS)
+        .expect("backfilled");
+    assert_eq!(report.deferred, 2 * (later - 1));
+    let latest = bars
+        .latest_completed(SAMSUNG, Timeframe::D1)
+        .expect("a held day");
+    assert_eq!(latest.provenance.occurred_at_ns, kst(FIRST_2024, 15, 30));
 }
 
 // ── coverage: traded, no trade, missing, uncovered ──────────────────────────
