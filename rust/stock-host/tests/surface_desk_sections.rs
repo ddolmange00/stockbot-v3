@@ -118,9 +118,10 @@ fn only_newer_rows_are_read_and_the_heartbeat_redates_cutoff_sections() {
     assert_eq!(digest.field("system", "mode"), Some(&json!("shadow")));
     // The metadata blocks are never dated.
     assert!(digest.section("section_health").unwrap().as_of.is_none());
+    // A frozen section's producer is retired: its index entry says so, not the seed's health.
     assert_eq!(
         digest.field("section_health", "positions"),
-        Some(&json!("LIVE"))
+        Some(&json!("RETIRED_PRODUCER"))
     );
 
     // Unchanged store and sources: nothing re-imported.

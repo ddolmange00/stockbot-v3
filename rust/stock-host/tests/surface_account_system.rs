@@ -1088,10 +1088,17 @@ fn golden_data_health_and_log_tail() {
         d["authority"]["supervisors"][0]["attestation"],
         "matched(63)"
     );
-    assert_eq!(
-        d["sections"]["rows"][0]["health"], "BROKEN",
-        "problems first"
-    );
+    // Problems first, then LIVE, then the retired producers' frozen sections
+    // (the fixture's damaged `candidates` and stale `positions` are both frozen:
+    // their producer is retired, whatever health the export stamped).
+    let healths: Vec<&str> = d["sections"]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["health"].as_str().unwrap())
+        .collect();
+    assert_eq!(healths, ["LIVE", "RETIRED_PRODUCER", "RETIRED_PRODUCER"]);
+    assert_eq!(d["sections"]["rows"][1]["error_code"], "SECTION_BROKEN");
     assert_eq!(
         d["completeness"]["markets"]["KR"]["report"]["axes"][1]["reason"],
         "partial_fill"

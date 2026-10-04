@@ -190,15 +190,6 @@ fn recorded(data: &Value, files: &[SourceFile]) -> Value {
     json!({"data": data, "files": files})
 }
 
-fn item<'a>(events: &'a Value, id: &str) -> &'a Value {
-    events["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|item| item["id"] == id)
-        .unwrap_or_else(|| panic!("no item {id}"))
-}
-
 fn news_item<'a>(events: &'a Value, url: &str) -> &'a Value {
     events["items"]
         .as_array()
@@ -219,6 +210,49 @@ fn row<'a>(calendar: &'a Value, id: &str) -> &'a Value {
 
 fn text(value: &Value) -> &str {
     value.as_str().unwrap_or_default()
+}
+
+/// The KR instrument news tab joined with `overlay` — the desk path where a
+/// disclosure row and its semantic join live. (The briefing event radar lists
+/// no disclosure since its feed, the Python watchlist collector, is retired.)
+fn kr_news(repo: &LegacyRepo, overlay: &SemanticOverlay) -> Value {
+    let inst = analysis::instrument(Some("KR"), Some("005930")).unwrap();
+    overview::read_joined(
+        repo.root(),
+        &NameIndex::default(),
+        overlay,
+        &inst,
+        overview::Section::News,
+    )
+    .unwrap()
+    .0
+}
+
+/// The KR disclosure the fixture's semantic file fully covers (document, facts, digest).
+const KR_DISCLOSURE: &str = "DISC:KR:20260724000625";
+
+fn disclosure<'a>(news: &'a Value, id: &str) -> &'a Value {
+    news["body"]["disclosures"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == id)
+        .unwrap_or_else(|| panic!("no disclosure {id}"))
+}
+
+/// The briefing event radar lists no disclosure (retired feed) and says why.
+fn no_radar_disclosures(events: &Value) {
+    assert!(
+        events["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["type"] != "DISCLOSURE")
+    );
+    assert_eq!(
+        events["sources"]["watchlist_disclosures"]["health"],
+        "RETIRED_PRODUCER"
+    );
 }
 
 #[test]
@@ -335,9 +369,12 @@ fn the_join_carries_the_producers_facts_and_labelled_explanation_only() {
     let overlay = overlay(repo.root());
     let (calendar, events) = briefing_models(&repo, &overlay);
 
-    // KR disclosure: the original's facts with spans, the AI summary and the
+    // KR disclosure (instrument news tab — the radar's disclosure feed is
+    // retired): the original's facts with spans, the AI summary and the
     // producer's labelled explanation fill the empty slots; its reasons go.
-    let dart = item(&events, "DART:20260923000222");
+    no_radar_disclosures(&events);
+    let news = kr_news(&repo, &overlay);
+    let dart = disclosure(&news, KR_DISCLOSURE);
     let interp = &dart["interpretation"];
     assert_eq!(interp["direction_risk"]["label"], LABEL);
     assert_eq!(interp["direction_risk"]["basis"], "AI_EXPLANATION");
@@ -373,11 +410,6 @@ fn the_join_carries_the_producers_facts_and_labelled_explanation_only() {
     );
     // A DART receipt still has a date only — the join does not invent a time.
     assert!(dart["at"].is_null());
-
-    // US disclosure whose original is outside the SEC Archives: refused and said so.
-    let sec = item(&events, "SEC:AAPL:0000320193-26-000100");
-    assert_eq!(sec["interpretation"]["document"]["status"], "REFUSED");
-    assert!(sec["interpretation"]["direction_risk"].is_null());
 
     // News: body-based memo, declared importance, first-seen, mentioned instrument.
     let a1 = news_item(&events, "https://news.example.com/a1");
@@ -460,12 +492,7 @@ fn an_absent_or_unreadable_overlay_is_said_not_faked() {
     let repo = LegacyRepo::full("sem-absent");
     let missing = overlay(repo.root());
     let (calendar, events) = briefing_models(&repo, &missing);
-    let dart = item(&events, "DART:20260923000222");
-    assert!(dart["interpretation"]["direction_risk"].is_null());
-    assert!(
-        text(&dart["interpretation"]["blank_reason"])
-            .contains("공시 원문 해석 생산자가 아직 결과를 쓰지 않음")
-    );
+    no_radar_disclosures(&events);
     assert_eq!(
         events["sources"]["semantic_disclosures"]["health"],
         "PENDING"
@@ -481,9 +508,9 @@ fn an_absent_or_unreadable_overlay_is_said_not_faked() {
     let unreadable = overlay(repo.root());
     assert_eq!(unreadable.disclosures.state["health"], "BROKEN");
     let (_, events) = briefing_models(&repo, &unreadable);
-    assert!(
-        text(&item(&events, "DART:20260923000222")["interpretation"]["blank_reason"])
-            .contains("schema")
+    assert_eq!(
+        events["sources"]["semantic_disclosures"]["health"],
+        "BROKEN"
     );
 }
 
@@ -493,7 +520,7 @@ fn an_unavailable_llm_leaves_the_producers_reason_not_a_template() {
     let path = repo.root().join(semantic::DISCLOSURES_REL);
     let mut document: Value =
         serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    let digest = &mut document["items"]["KR:20260923000222"]["digest"];
+    let digest = &mut document["items"]["KR:20260724000625"]["digest"];
     *digest = serde_json::json!({
         "status": "UNAVAILABLE", "reason": "로컬 LLM 응답 없음(ConnectError)", "model": null,
         "prompt_revision": null, "created_at_utc": null, "summary": null, "key_points": null,
@@ -504,15 +531,16 @@ fn an_unavailable_llm_leaves_the_producers_reason_not_a_template() {
     std::fs::write(&path, serde_json::to_string(&document).unwrap()).unwrap();
     let overlay = overlay(repo.root());
     assert_eq!(overlay.disclosures.state["health"], "PARTIAL");
-    let (_, events) = briefing_models(&repo, &overlay);
-    let interp = &item(&events, "DART:20260923000222")["interpretation"];
-    assert!(interp["meaning"].is_null());
+    let news = kr_news(&repo, &overlay);
+    let interp = &disclosure(&news, KR_DISCLOSURE)["interpretation"];
+    // (`meaning` here is the company analysis's own reading of the filing — its
+    // producer, not the semantic digest — so it stays, and the digest status is
+    // not stamped over it.)
     // No generated explanation (label, risks) — the classifier's label is its
     // own producer and still stands.
     assert!(interp["direction_risk"]["label"].is_null());
     assert!(interp["direction_risk"]["risks"].is_null());
     assert_eq!(interp["direction_risk"]["stance_label"], CLASSIFIED);
-    assert_eq!(interp["status"], "UNAVAILABLE");
     // The facts still join — the deterministic layers did not need the LLM.
     assert!(!interp["facts"].as_array().unwrap().is_empty());
     let reason = text(&interp["blank_reason"]);
@@ -536,8 +564,11 @@ fn the_importer_thread_publishes_the_joined_models_and_keeps_the_overlay_for_req
     materializer.tick(now_a());
     let store = materializer.store();
     let body: Value = serde_json::from_slice(&store.model(Model::EventRadar).body).unwrap();
-    let dart = item(&body["data"], "DART:20260923000222");
-    assert_eq!(dart["interpretation"]["direction_risk"]["label"], LABEL);
+    no_radar_disclosures(&body["data"]);
+    assert_eq!(
+        body["data"]["sources"]["semantic_disclosures"]["health"],
+        "LIVE"
+    );
     let calendar: Value = serde_json::from_slice(&store.model(Model::Calendar).body).unwrap();
     assert_eq!(
         row(&calendar["data"], "US:FED:FOMC:2026-09-23")["importance"],

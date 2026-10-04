@@ -107,6 +107,36 @@ pub const FROZEN: [&str; 12] = [
     "interpretation",
 ];
 
+/// The health of every [`FROZEN`] section, whatever the seed (or the legacy export) stamped on it:
+/// its producer is retired, so its rows are a 2026-10-03 snapshot, not an observation. The desk
+/// shows it as such (`plan/UI.md` §15 section state, glossary `status.RETIRED_PRODUCER`) and never
+/// as `LIVE`/`STALE` — a retired section is not late, it has no producer.
+pub const RETIRED_PRODUCER: &str = "RETIRED_PRODUCER";
+
+/// Whether `name` is one of the [`FROZEN`] sections (its producer retired).
+pub fn is_frozen(name: &str) -> bool {
+    FROZEN.contains(&name)
+}
+
+/// Why a [`FROZEN`] section is not shown as current, in words (no status codes).
+pub fn retired_reason(name: &str) -> String {
+    let what = match name {
+        "positions" | "auto" => {
+            "구 Python 러너 자동매매 요약(러너 요약은 자동매매 페이지 ui.runtime_auto.v1)"
+        }
+        "watchlist" => "구 Python 관심종목 목록(data/state/watchlist.json, 쓰기 경로 legacy 전용)",
+        "candidates" | "intake_funnel" => "구 Python 국장 표시 스캔",
+        "sector_rs" => "구 Python 스캔의 국장 섹터 RS",
+        "sector_flow" | "market_flow_analysis" => "구 Python 스캔의 섹터 수급·수급 분석",
+        "watchlist_disclosures" => "구 Python 관심종목 공시 수집",
+        "external_context_features" | "benchmark_race" | "interpretation" => {
+            "구 Python 표면 export"
+        }
+        _ => "구 Python 생산자",
+    };
+    format!("{what} 생산자 퇴역(STR-25) — 2026-10-03 동결본이며 현재 관측이 아님")
+}
+
 /// The two metadata blocks the envelope never stamps.
 pub const UNENVELOPED: [&str; 2] = ["producer_roots", "section_health"];
 
@@ -874,30 +904,10 @@ fn producer_roots(
     })
 }
 
-/// The health of a digested frozen section: its stamped `health`, else `_section_health` over
-/// what the digest kept (status, freshness, error, the error rows, the kept row lists).
-fn frozen_health(section: &Section) -> String {
-    if let Some(health) = section.health.as_ref().filter(|h| truthy(h)) {
-        return py_str(health);
-    }
-    let mut map = Map::new();
-    for key in ["status", "error", "freshness"] {
-        if let Some(value) = section.get(key) {
-            map.insert(key.into(), value.clone());
-        }
-    }
-    if section.errors.object_rows > 0 {
-        map.insert(
-            "errors".into(),
-            json!(vec![json!({}); section.errors.object_rows]),
-        );
-    }
-    for key in ["rows", "items", "top", "watching", "entered"] {
-        if let Some(value) = section.fields.get(key) {
-            map.insert(key.into(), value.clone());
-        }
-    }
-    section_health(&map).0.to_string()
+/// The health of a frozen section in the index: [`RETIRED_PRODUCER`], never the health the seed
+/// stamped (that was the retired producer's verdict at seed time, not a current one).
+fn frozen_health(_section: &Section) -> String {
+    RETIRED_PRODUCER.to_string()
 }
 
 /// `reference.section_health_index`.

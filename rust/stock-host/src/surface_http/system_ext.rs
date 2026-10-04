@@ -1035,7 +1035,13 @@ fn sections_block(importer: &Importer) -> Value {
     let mut rows: Vec<Value> = Vec::new();
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     for (name, health) in &index {
-        let health_code = health.as_str().map(str::to_string);
+        // A retired producer's section is never shown with the health its seed (or the
+        // legacy export) stamped (`desk_projection::RETIRED_PRODUCER`).
+        let health_code = if crate::legacy_import::desk_projection::is_frozen(name) {
+            Some(crate::legacy_import::desk_projection::RETIRED_PRODUCER.to_string())
+        } else {
+            health.as_str().map(str::to_string)
+        };
         *counts
             .entry(health_code.clone().unwrap_or_else(|| "UNKNOWN".to_string()))
             .or_default() += 1;
@@ -1057,10 +1063,15 @@ fn sections_block(importer: &Importer) -> Value {
             "blank_reason": section.and_then(|s| s.blank_reason.clone()),
         }));
     }
-    // Problems first (anything but LIVE), then by name — the order the page shows.
+    // Problems first (anything but LIVE), then LIVE, then the retired producers' frozen
+    // sections (no producer to fix), each by name — the order the page shows.
     rows.sort_by(|a, b| {
-        let live = |row: &Value| row["health"].as_str() == Some("LIVE");
-        (live(a), a["name"].as_str()).cmp(&(live(b), b["name"].as_str()))
+        let rank = |row: &Value| match row["health"].as_str() {
+            Some("LIVE") => 1,
+            Some(crate::legacy_import::desk_projection::RETIRED_PRODUCER) => 2,
+            _ => 0,
+        };
+        (rank(a), a["name"].as_str()).cmp(&(rank(b), b["name"].as_str()))
     });
     json!({
         "export_generated_at": digest.generated_at_utc.as_ref().and_then(Value::as_str).and_then(parse_iso_text).and_then(rfc3339_micros),

@@ -14,6 +14,7 @@
 import { SCHEMA } from './contracts';
 import { parseMacroEconomicReading } from './macroEconomicReading';
 import { parseSessionBriefs, type SessionBriefs } from './sessionBriefs';
+import { parseCandidateRow, parseRuntimeSource, type CandidateRow as RunnerCandidateRow, type RuntimeSource } from './runtime';
 import {
   ContractError,
   arr,
@@ -54,8 +55,8 @@ export type { ListCut, RowDefect } from './guard';
 
 // ─────────────────────────────── 공통 ───────────────────────────────
 
-/** 생산자 `_section_health` 어휘. */
-export const SECTION_HEALTH = ['LIVE', 'PARTIAL', 'PENDING', 'EMPTY', 'UNSUPPORTED', 'STALE', 'BROKEN'] as const;
+/** 생산자 `_section_health` 어휘. `RETIRED_PRODUCER` = 생산자가 퇴역한 동결 구획(서버 desk_projection::RETIRED_PRODUCER) — 늦은 값이 아니라 현재 관측이 없는 값. */
+export const SECTION_HEALTH = ['LIVE', 'PARTIAL', 'PENDING', 'EMPTY', 'UNSUPPORTED', 'STALE', 'BROKEN', 'RETIRED_PRODUCER'] as const;
 export type SectionHealth = (typeof SECTION_HEALTH)[number];
 
 /**
@@ -1055,8 +1056,21 @@ export interface CandidateRow {
   blank_reason: string | null;
 }
 
+/**
+ * 시장 하나의 러너 후보(서버 discover::apply_runner_candidates — 러너 runtime.sqlite 열린 후보, 등급은 러너가 정한 §3-3 값 원문).
+ * 순서 = 서버 `order`(DISCOVERED_DESC = 최근 발굴 먼저) 그대로 — 화면이 순위를 매기지 않는다. top5 이면 앞 5행 + `rows_total_count`.
+ */
+export interface CandidateRunner {
+  runtime_source: RuntimeSource;
+  lanes: { state: string; entry_state: string | null; count: number }[] | null;
+  rows: (RunnerCandidateRow & { candidate_grade: JsonObject | null })[] | null;
+  rows_total_count: number | null;
+  order: string | null;
+  blank_reason: string | null;
+}
+
 export interface CandidateMarket {
-  /** 구획이 없으면 null(사유 = 시장의 blank_reason). */
+  /** 구획이 없으면 null(사유 = 시장의 blank_reason). 구 Python 스캔 퇴역 뒤로는 두 시장 모두 null. */
   scan: CandidateScan | null;
   funnel: CandidateFunnel | null;
   rows: CandidateRow[];
@@ -1065,6 +1079,8 @@ export interface CandidateMarket {
   row_defects: RowDefect[];
   /** 응답 1MB 상한으로 잘린 목록(view=full 에서). */
   list_cuts: ListCut[];
+  /** 러너 후보 — 키가 없는 옛 생산자(골든)는 null. */
+  runner: CandidateRunner | null;
 }
 
 export interface CandidateData {
@@ -1132,6 +1148,40 @@ function parseCandidateMarket(a: Obj, ap: string): CandidateMarket {
     blank_reason: blankReasonRequired(a, ap),
     row_defects: defects,
     list_cuts: cuts,
+    runner: nullableObj(opt(a, 'runner'), `${ap}.runner`, (r, rp) => {
+      const lanes = has(r, 'lanes', rp);
+      const rows = has(r, 'rows', rp);
+      return {
+        runtime_source: parseRuntimeSource(has(r, 'runtime_source', rp), `${rp}.runtime_source`),
+        lanes:
+          lanes === null
+            ? null
+            : list(lanes, `${rp}.lanes`, (l, lp) => {
+                const lo = obj(l, lp);
+                return {
+                  state: str(has(lo, 'state', lp), `${lp}.state`),
+                  entry_state: strOrNull(has(lo, 'entry_state', lp), `${lp}.entry_state`),
+                  count: intOrNull(has(lo, 'count', lp), `${lp}.count`) ?? 0,
+                };
+              }),
+        rows:
+          rows === null
+            ? null
+            : lenientList(
+                rows,
+                `${rp}.rows`,
+                (v, p) => ({
+                  ...parseCandidateRow(v, p),
+                  candidate_grade: jsonObjectOrNull(opt(obj(v, p), 'candidate_grade'), `${p}.candidate_grade`),
+                }),
+                defects,
+                looseId('candidate_id'),
+              ),
+        rows_total_count: intOrNull(opt(r, 'rows_total_count'), `${rp}.rows_total_count`),
+        order: strOrNull(opt(r, 'order'), `${rp}.order`),
+        blank_reason: blankReasonOptional(r, rp),
+      };
+    }),
   };
 }
 

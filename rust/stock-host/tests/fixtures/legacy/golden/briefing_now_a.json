@@ -19,9 +19,9 @@
           "as_of": "2026-09-23T02:59:00.000000Z",
           "as_of_basis": "SECTION",
           "as_of_date": null,
-          "blank_reason": null,
+          "blank_reason": "구 Python 표면 export 생산자 퇴역(STR-25) — 2026-10-03 동결본이며 현재 관측이 아님",
           "error_code": null,
-          "health": "LIVE",
+          "health": "RETIRED_PRODUCER",
           "status": "OBSERVED"
         },
         "top": [
@@ -2336,17 +2336,17 @@
         "kst_date": "2026-09-23",
         "model": "gemma3:12b"
       },
-      "blank_reason": null,
+      "blank_reason": "구 Python 표면 export 생산자 퇴역(STR-25) — 2026-10-03 동결본이며 현재 관측이 아님 · 퇴역 구획에 자체 시각 없음 — export·수집기 컷오프 시각은 이 구획의 관측 시각이 아님",
       "caveats": "야간선물 세션 종료로 개장 전 신호 제한.",
       "flow_summary": "외국인 5일 누적 순매수.",
       "market_thesis": "반도체 주도 속 외국인 순매수 지속.",
       "state": {
-        "as_of": "2026-09-23T03:00:00.250000Z",
-        "as_of_basis": "EXPORT_CUTOFF",
+        "as_of": null,
+        "as_of_basis": null,
         "as_of_date": null,
-        "blank_reason": null,
+        "blank_reason": "구 Python 표면 export 생산자 퇴역(STR-25) — 2026-10-03 동결본이며 현재 관측이 아님 · 퇴역 구획에 자체 시각 없음 — export·수집기 컷오프 시각은 이 구획의 관측 시각이 아님",
         "error_code": null,
-        "health": "LIVE",
+        "health": "RETIRED_PRODUCER",
         "status": null
       },
       "status": "LIVE",

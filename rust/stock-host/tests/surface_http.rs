@@ -232,10 +232,12 @@ async fn read_models_carry_the_envelope_and_answer_304() {
     let health = get(addr, "/api/v1/health").await.json();
     assert_eq!(health["schema"], "ui.health.v1");
     assert_eq!(health["data"]["bind"], addr.to_string());
-    // 17 legacy files (the US candidate file went with the US scan, STR-25 S4;
-    // quote_poll with its writer — the session is ui.market_session.v1)
+    // 12 legacy files (the US candidate file went with the US scan, STR-25 S4;
+    // quote_poll with its writer — the session is ui.market_session.v1; the
+    // retired runner's kill switch, entry pause, PID file and watchdog stamp +
+    // ledger are no model's source: `ui.safety.v1` reads the Rust runner)
     // + the two ownership producer files (kr|us_ownership_events).
-    assert_eq!(health["data"]["sources"].as_array().unwrap().len(), 19);
+    assert_eq!(health["data"]["sources"].as_array().unwrap().len(), 14);
     // 21 through §17/§18 + §20 account · data_health · log_tail + §21 atlas (4)
     // + §21.1 sector tree + §21.2 sector graph (2).
     assert_eq!(health["data"]["read_models"].as_array().unwrap().len(), 31);
@@ -817,13 +819,13 @@ async fn websocket_says_hello_then_invalidates_on_change() {
     );
     let seq = hello["seq"].as_u64().unwrap();
 
-    // The operator re-arms the kill switch with a new reason: the safety read
-    // model changes and the invalidation names the snapshot a GET then returns.
-    // (The fixture's own switch auto-releases on the wall clock, so a reason
-    // only this test writes is the change it waits for.)
+    // A new owner request lands: the safety read model changes and the
+    // invalidation names the snapshot a GET then returns. (The retired kill
+    // switch file no longer moves `ui.safety.v1` — its kill is the Rust
+    // runner's, `surface_http::safety`.)
     repo.write(
-        SourceId::KillSwitch,
-        "{\"active\": true, \"reason\": \"ws-test\"}",
+        SourceId::OwnerRequests,
+        "{\"schema\": \"owner_requests.v1\", \"requests\": [{\"request_id\": \"ws\", \"kind\": \"ws\", \"title\": \"ws-test\", \"reason\": \"r\", \"how_to\": [\"x\"], \"severity\": \"ACTION\", \"since_utc\": \"2026-09-22T00:00:00+00:00\", \"resolved_utc\": null}]}",
     );
     let mut last_seq = seq;
     loop {
@@ -841,7 +843,7 @@ async fn websocket_says_hello_then_invalidates_on_change() {
         }
         assert_eq!(message["snapshot_id"].as_str().unwrap().len(), 16);
         let safety = get(addr, "/api/v1/safety").await.json();
-        if safety["data"]["kill"]["reason"] == "ws-test" {
+        if safety["data"]["owner_requests"]["items"][0]["title"] == "ws-test" {
             assert_eq!(safety["snapshot_id"], message["snapshot_id"]);
             break;
         }

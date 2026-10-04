@@ -61,6 +61,7 @@ pub mod models;
 pub mod outlook;
 pub mod refdata;
 pub mod runtime;
+pub mod safety;
 pub mod scenario;
 pub mod semantic;
 pub mod server;

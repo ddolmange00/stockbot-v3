@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use legacy_repo::{FixedProcess, LegacyRepo};
 use rusqlite::{Connection, params};
 use serde_json::{Map, Value, json};
-use stock_host::legacy_import::desk_projection::DEFAULT_SOURCE;
+use stock_host::legacy_import::desk_projection::{DEFAULT_SOURCE, FROZEN, RETIRED_PRODUCER};
 use stock_host::legacy_import::desk_sections::REL_PATH;
 use stock_host::legacy_import::py::parse_iso_text;
 use stock_host::legacy_import::{Importer, SourceId, SourceStatus};
@@ -196,6 +196,17 @@ fn store_inputs(expected: &Value) -> (Map<String, Value>, Map<String, Value>) {
 /// brief-store error paths (`\` on Windows Python).
 fn normalized(name: &str, section: &Value) -> Value {
     let mut section = section.clone();
+    // By design the Rust index states every frozen section `RETIRED_PRODUCER` (its producer is
+    // retired), where the Python job restated the seed's health.
+    if name == "section_health"
+        && let Some(map) = section.as_object_mut()
+    {
+        for frozen in FROZEN {
+            if let Some(health) = map.get_mut(frozen) {
+                *health = json!(RETIRED_PRODUCER);
+            }
+        }
+    }
     if let Some(map) = section.as_object_mut() {
         if map
             .get("source")
@@ -334,6 +345,16 @@ fn python_export(expected: &Value, case: &str, cutoff: &str, state_dir: &Path) -
     }
     for (name, section) in expected["cases"][case]["sections"].as_object().unwrap() {
         let mut section = section.clone();
+        // The index as the Rust store path states it (frozen = `RETIRED_PRODUCER`, by design).
+        if name == "section_health"
+            && let Some(map) = section.as_object_mut()
+        {
+            for frozen in FROZEN {
+                if let Some(health) = map.get_mut(frozen) {
+                    *health = json!(RETIRED_PRODUCER);
+                }
+            }
+        }
         if !matches!(name.as_str(), "producer_roots" | "section_health")
             && let Some(map) = section.as_object_mut()
             && !map.get("as_of").is_some_and(Value::is_string)

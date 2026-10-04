@@ -103,46 +103,6 @@
       },
       {
         "ai_note": null,
-        "at": null,
-        "blank_reason": "접수 시각 없음(제출일·처음 본 시각만)",
-        "classification": {
-          "category_label": "증자",
-          "form_label": "주요사항보고서",
-          "risk_level": "HIGH"
-        },
-        "date": "2026-09-23",
-        "filed_date": "2026-09-23",
-        "id": "DART:20260923000222",
-        "importance": "CRITICAL",
-        "interpretation": {
-          "blank_reason": "원문 추출 사실 없음 · 원문 AI 요약 없음 · 방향·리스크 판단 없음 — 생산자 미제공",
-          "direction_risk": null,
-          "document_status": "NOT_FETCHED",
-          "key_changes": null,
-          "meaning": null,
-          "status": "NOT_READY",
-          "what": "유상증자결정"
-        },
-        "market": "KR",
-        "provider_text": null,
-        "reaction": null,
-        "seen_at": "2026-09-23T02:10:00.000000Z",
-        "source": {
-          "name": "OpenDART",
-          "url": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260923000222"
-        },
-        "symbols": [
-          {
-            "code": "000660",
-            "market": "KR",
-            "name": "SK하이닉스"
-          }
-        ],
-        "title": "유상증자결정",
-        "type": "DISCLOSURE"
-      },
-      {
-        "ai_note": null,
         "at": "2026-09-23T01:15:00.000000Z",
         "blank_reason": "인물 원문은 시장 귀속 없음(생산자 필드 없음) · 종목명 사전에 ZZZZ 없음",
         "classification": {
@@ -210,67 +170,6 @@
         ],
         "title": "Tariffs on chips",
         "type": "FIGURE"
-      },
-      {
-        "ai_note": null,
-        "at": null,
-        "blank_reason": "접수 시각 없음(제출일·처음 본 시각만)",
-        "classification": {
-          "category_label": "자사주",
-          "form_label": "주요사항보고서",
-          "risk_level": "LOW"
-        },
-        "date": "2026-09-23",
-        "filed_date": "2026-09-23",
-        "id": "DART:20260923000111",
-        "importance": "HIGH",
-        "interpretation": {
-          "blank_reason": "방향·리스크 판단 없음 — 생산자 미제공",
-          "direction_risk": null,
-          "document_status": "PARSED",
-          "key_changes": [
-            {
-              "category": "AMOUNT",
-              "evidence_basis": "DOCUMENT",
-              "finding_id": "f1",
-              "importance": "HIGH",
-              "source_locator": "표 2",
-              "text": "취득 예정 금액 3조원"
-            }
-          ],
-          "meaning": {
-            "basis": "DOCUMENT",
-            "cited_finding_ids": [
-              "f1"
-            ],
-            "generated_at": "2026-09-23T01:20:00.000000Z",
-            "keywords": [
-              "자사주",
-              "3조원"
-            ],
-            "model": "gemma3:12b",
-            "text": "삼성전자가 3조원 규모 자사주 취득을 결정했다(원문 실독)."
-          },
-          "status": "PRODUCED",
-          "what": "주요사항보고서(자기주식취득결정)"
-        },
-        "market": "KR",
-        "provider_text": null,
-        "reaction": null,
-        "seen_at": "2026-09-23T01:05:00.000000Z",
-        "source": {
-          "name": "OpenDART",
-          "url": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260923000111"
-        },
-        "symbols": [
-          {
-            "code": "005930",
-            "market": "KR",
-            "name": "삼성전자"
-          }
-        ],
-        "title": "주요사항보고서(자기주식취득결정)",
-        "type": "DISCLOSURE"
       },
       {
         "ai_note": null,
@@ -406,46 +305,6 @@
       },
       {
         "ai_note": null,
-        "at": "2026-09-22T20:05:00.000000Z",
-        "blank_reason": null,
-        "classification": {
-          "category_label": "기타",
-          "form_label": "수시공시",
-          "risk_level": "MEDIUM"
-        },
-        "date": "2026-09-23",
-        "filed_date": "2026-09-23",
-        "id": "SEC:AAPL:0000320193-26-000100",
-        "importance": "MEDIUM",
-        "interpretation": {
-          "blank_reason": "원문 추출 사실 없음 · 원문 AI 요약 없음 · 방향·리스크 판단 없음 — 생산자 미제공",
-          "direction_risk": null,
-          "document_status": "PARSED",
-          "key_changes": null,
-          "meaning": null,
-          "status": "PENDING",
-          "what": "8-K Current report"
-        },
-        "market": "US",
-        "provider_text": null,
-        "reaction": null,
-        "seen_at": "2026-09-22T20:10:00.000000Z",
-        "source": {
-          "name": "SEC",
-          "url": "https://www.sec.gov/ix?doc=/x.htm"
-        },
-        "symbols": [
-          {
-            "code": "AAPL",
-            "market": "US",
-            "name": "애플"
-          }
-        ],
-        "title": "8-K Current report",
-        "type": "DISCLOSURE"
-      },
-      {
-        "ai_note": null,
         "at": null,
         "blank_reason": "원천이 제출일만 줌(시각 없음)",
         "classification": {
@@ -567,86 +426,6 @@
         "symbols": [],
         "title": "원달러 환율 1350원대 등락",
         "type": "NEWS"
-      },
-      {
-        "ai_note": null,
-        "at": null,
-        "blank_reason": "접수 시각 없음(제출일·처음 본 시각만)",
-        "classification": {
-          "category_label": "수주",
-          "form_label": "주요사항보고서",
-          "risk_level": "LOW"
-        },
-        "date": "2026-09-22",
-        "filed_date": "2026-09-22",
-        "id": "DART:20260922000444",
-        "importance": "HIGH",
-        "interpretation": {
-          "blank_reason": "원문 추출 사실 없음 · 원문 AI 요약 없음 · 방향·리스크 판단 없음 — 생산자 미제공",
-          "direction_risk": null,
-          "document_status": "PARSED",
-          "key_changes": null,
-          "meaning": null,
-          "status": "PENDING",
-          "what": "단일판매ㆍ공급계약체결"
-        },
-        "market": "KR",
-        "provider_text": null,
-        "reaction": null,
-        "seen_at": "2026-09-22T07:00:00.000000Z",
-        "source": {
-          "name": "OpenDART",
-          "url": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260922000444"
-        },
-        "symbols": [
-          {
-            "code": "000100",
-            "market": "KR",
-            "name": "유한양행"
-          }
-        ],
-        "title": "단일판매ㆍ공급계약체결",
-        "type": "DISCLOSURE"
-      },
-      {
-        "ai_note": null,
-        "at": null,
-        "blank_reason": "접수 시각 없음(제출일·처음 본 시각만) · https 아닌 원문 URL 은 싣지 않음",
-        "classification": {
-          "category_label": "IR",
-          "form_label": "공정공시",
-          "risk_level": "LOW"
-        },
-        "date": "2026-09-22",
-        "filed_date": "2026-09-22",
-        "id": "DART:20260922000333",
-        "importance": "INFO",
-        "interpretation": {
-          "blank_reason": "원문 추출 사실 없음 · 원문 AI 요약 없음 · 방향·리스크 판단 없음 — 생산자 미제공",
-          "direction_risk": null,
-          "document_status": "PARSED",
-          "key_changes": null,
-          "meaning": null,
-          "status": "PENDING",
-          "what": "기업설명회(IR)개최"
-        },
-        "market": "KR",
-        "provider_text": null,
-        "reaction": null,
-        "seen_at": "2026-09-22T06:00:00.000000Z",
-        "source": {
-          "name": "OpenDART",
-          "url": null
-        },
-        "symbols": [
-          {
-            "code": "035720",
-            "market": "KR",
-            "name": "카카오"
-          }
-        ],
-        "title": "기업설명회(IR)개최",
-        "type": "DISCLOSURE"
       }
     ],
     "ownership": {
@@ -731,19 +510,16 @@
         "as_of": "2026-09-23T02:55:00.000000Z",
         "as_of_basis": "SECTION",
         "as_of_date": null,
-        "blank_reason": null,
+        "blank_reason": "구 Python 관심종목 공시 수집 생산자 퇴역(STR-25) — 2026-10-03 동결본이며 현재 관측이 아님",
         "error_code": null,
-        "health": "LIVE",
+        "health": "RETIRED_PRODUCER",
         "status": "OBSERVED"
       }
     },
     "today_kst": "2026-09-23",
     "top5": [
-      "DART:20260923000222",
       "FIGURE:p-high",
-      "DART:20260923000111",
-      "FIGURE:p-medium",
-      "SEC:AAPL:0000320193-26-000100"
+      "FIGURE:p-medium"
     ]
   },
   "files": [

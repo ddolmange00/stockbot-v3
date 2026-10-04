@@ -57,10 +57,11 @@ use sha2::{Digest, Sha256};
 use super::envelope::SourceFile;
 use super::models::{Context, ModelOutput, epoch_time, file, surface_file, symbol_files};
 use super::semantic::{self, SemanticOverlay};
+use crate::legacy_import::desk_projection;
 use crate::legacy_import::ledger::TradeEvents;
 use crate::legacy_import::py::{
-    fromisoformat_utc, is_expired, kst_date, normalized_date, parse_iso_or_none, parse_iso_text,
-    py_round, py_str, rfc3339_micros,
+    fromisoformat_utc, kst_date, normalized_date, parse_iso_or_none, parse_iso_text, py_round,
+    py_str, rfc3339_micros,
 };
 use crate::legacy_import::reports::{self, ReadError, ReportEntry};
 use crate::legacy_import::rules::text;
@@ -287,7 +288,11 @@ impl<'a> View<'a> {
             }
             Some(section) => section,
         };
+        let retired = desk_projection::is_frozen(name);
         let mut reasons = Reasons::default();
+        if retired {
+            reasons.push(desk_projection::retired_reason(name));
+        }
         reasons.text(section.blank_reason.as_ref());
         reasons.text(section.error.as_ref());
         let (as_of, as_of_date, basis) = match section.as_of.as_ref() {
@@ -295,6 +300,14 @@ impl<'a> View<'a> {
             Some(value) => match normalized_date(Some(value)) {
                 Some(date) => (Value::Null, json!(date), json!("SECTION")),
                 None => match value.as_str().map(utc_time) {
+                    // A retired section has no time of its own past its seed: the export's
+                    // (or the collector's) cutoff is not when its rows were observed.
+                    Some(Ok(_)) if retired && value.as_str() == self.cutoff() => {
+                        reasons.push(
+                            "퇴역 구획에 자체 시각 없음 — export·수집기 컷오프 시각은 이 구획의 관측 시각이 아님",
+                        );
+                        (Value::Null, Value::Null, Value::Null)
+                    }
                     Some(Ok(stamp)) => {
                         let basis = if value.as_str() == self.cutoff() {
                             "EXPORT_CUTOFF"
@@ -321,7 +334,11 @@ impl<'a> View<'a> {
             Some(section),
             json!({
                 "status": text(section.status.as_ref()),
-                "health": text(section.health.as_ref()),
+                "health": if retired {
+                    Some(desk_projection::RETIRED_PRODUCER.to_string())
+                } else {
+                    text(section.health.as_ref())
+                },
                 "error_code": text(section.error_code.as_ref()),
                 "as_of": as_of,
                 "as_of_date": as_of_date,
@@ -1019,21 +1036,28 @@ fn freshness_at(section: Option<&Section>, key: &str, now_us: i64) -> Value {
     }
 }
 
-/// `ui.sector_flow.v1` — KR sector RS, US sectors (live and daily, kept
+/// Why `ui.sector_flow.v1` `kr_rs.sectors` is `null`: the KR sector RS came
+/// from the retired Python scan (frozen `sector_rs`), and the runner's own
+/// grade sector axis (`composition/derive_grade.rs` over
+/// `derive_reference.rs`) is not published as a product the desk can read.
+pub const KR_SECTOR_RS_RETIRED: &str = "국장 섹터 RS 생산자(구 Python 스캔) 퇴역 — 러너 등급의 섹터 축은 표면이 읽을 산출물로 내보내지 않음(원천 없음)";
+
+/// `ui.sector_flow.v1` — KR sector RS (retired: [`KR_SECTOR_RS_RETIRED`]), US sectors (live and daily, kept
 /// apart), board flows (each board with the `unit` of its cumulative flows —
 /// `board_rows`), sector flows and the producer's price/flow analysis (its
 /// codes and numbers; its rule sentences are not carried).
 pub fn sector_flow(view: &View<'_>) -> ModelOutput {
     let now = view.ctx.now_us;
-    let (rs, rs_state) = view.state("sector_rs");
-    let mut rs_reasons = Reasons::default();
+    // The KR sector RS was the retired Python scan's (`sector_rs`, frozen): no
+    // row of it is shown as today's ([`KR_SECTOR_RS_RETIRED`]).
+    let (_, rs_state) = view.state("sector_rs");
     let kr_rs = json!({
         "state": rs_state,
-        "ref_date": field(rs, "ref_date"),
-        "asof": time(rs.and_then(|section| section.get("asof")), "asof", &mut rs_reasons),
-        "freshness": freshness_at(rs, "asof", now),
-        "sectors": with_market(field(rs, "sectors"), "KR"),
-        "blank_reason": rs_reasons.value(),
+        "ref_date": null,
+        "asof": null,
+        "freshness": null,
+        "sectors": null,
+        "blank_reason": KR_SECTOR_RS_RETIRED,
     });
 
     let (us, us_state) = view.state("us_market");
@@ -1588,7 +1612,13 @@ pub fn event_radar(view: &View<'_>) -> ModelOutput {
     );
     let mut items: Vec<Item> = Vec::new();
 
+    // The watchlist disclosures were the retired Python collector's (frozen
+    // `watchlist_disclosures`): its rows are not today's events and are not
+    // listed; `sources.watchlist_disclosures` says why. The runner's own A11/⑤
+    // disclosure reading (`stock_strategy::disclosure`) is not published to the
+    // desk (no source).
     let (disclosures, disclosures_state) = view.state("watchlist_disclosures");
+    let disclosures = disclosures.filter(|_| !desk_projection::is_frozen("watchlist_disclosures"));
     for row in rows_of(disclosures, "rows") {
         let mut item = disclosure_item(view, row);
         if let Some(overlay) = view.semantic {
@@ -2496,78 +2526,12 @@ fn fills(
     }
 }
 
-/// The lanes whose items are waiting entries (this contract's
-/// `waiting_count` definition).
-const WAITING_LANES: [&str; 2] = ["WATCHING", "READY"];
-
-/// One market's lanes: `lane_counts{lane: count|null}`,
-/// `lane_status{lane: {status, missing_capability}}` (the producer's) and
-/// `waiting_count`.
-struct Lanes {
-    counts: Value,
-    status: Value,
-    waiting: Value,
-}
-
-/// The KR lanes (`auto.lanes`). A lane's count is its `items` counted; it is
-/// `null` when the producer declares the lane `UNSUPPORTED` (its empty list
-/// is a missing capability, not zero — `lane_status` says which) or when the
-/// lane has no item list. `waiting_count` is `null` unless both waiting lanes
-/// are counted.
-fn kr_lanes(lanes: &Map<String, Value>, reasons: &mut Reasons) -> Lanes {
-    let mut counts = Map::new();
-    let mut status = Map::new();
-    for (lane, block) in lanes {
-        let declared = block.get("status").cloned().unwrap_or(Value::Null);
-        let missing = block
-            .get("missing_capability")
-            .cloned()
-            .unwrap_or(Value::Null);
-        let count = if !block.is_object() {
-            reasons.push(format!("레인 {lane} 이 객체가 아님 — 개수 모름"));
-            Value::Null
-        } else if declared.as_str() == Some("UNSUPPORTED") {
-            Value::Null
-        } else {
-            match block.get("count") {
-                Some(count @ Value::Number(_)) => count.clone(),
-                _ => {
-                    reasons.push(format!("레인 {lane} 에 항목 목록 없음 — 개수 모름"));
-                    Value::Null
-                }
-            }
-        };
-        counts.insert(lane.clone(), count);
-        status.insert(
-            lane.clone(),
-            json!({"status": declared, "missing_capability": missing}),
-        );
-    }
-    let known = |lane: &str| counts.get(lane).and_then(Value::as_u64);
-    let unknown: Vec<&str> = WAITING_LANES
-        .into_iter()
-        .filter(|lane| known(lane).is_none())
-        .collect();
-    let waiting = if unknown.is_empty() {
-        json!(WAITING_LANES.into_iter().filter_map(known).sum::<u64>())
-    } else {
-        reasons.push(format!(
-            "대기 수 모름 — {} 레인 개수 모름",
-            unknown.join("·")
-        ));
-        Value::Null
-    };
-    Lanes {
-        counts: Value::Object(counts),
-        status: Value::Object(status),
-        waiting,
-    }
-}
-
 /// `ui.automation.v1` summary — per market: holdings, waiting entries, lane
 /// counts and today's fills, and what `as_of` is (`as_of_basis`: KR
 /// `EXPORT_CUTOFF` — the export's cutoff; US `FILE_MTIME` — the book has no
 /// write time of its own). Mode, runner and entry pause are `ui.safety.v1`'s.
+/// The KR holdings, waiting entries and lanes are `null`: their producer (the
+/// Python runner's `positions`/`auto` export) is retired.
 pub fn automation(view: &View<'_>) -> ModelOutput {
     let importer = view.importer();
     let s = &importer.sources;
@@ -2575,37 +2539,14 @@ pub fn automation(view: &View<'_>) -> ModelOutput {
     let today = view.today_kst.as_deref();
 
     let mut kr_reasons = Reasons::default();
-    let (positions, positions_state) = view.state("positions");
-    let holding = match positions.map(|section| section.counts.get("rows")) {
-        Some(Some(count)) => json!(count),
-        Some(None) => {
-            kr_reasons.push("positions 에 rows 목록 없음");
-            Value::Null
-        }
-        None => {
-            kr_reasons.text(positions_state.get("blank_reason"));
-            Value::Null
-        }
-    };
-    let (auto, auto_state) = view.state("auto");
-    let lanes = match auto.and_then(|section| section.get("lanes")) {
-        Some(Value::Object(raw)) => kr_lanes(raw, &mut kr_reasons),
-        _ => {
-            kr_reasons.push(match auto {
-                Some(_) => "auto 에 lanes 없음".to_string(),
-                None => auto_state
-                    .get("blank_reason")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string(),
-            });
-            Lanes {
-                counts: Value::Null,
-                status: Value::Null,
-                waiting: Value::Null,
-            }
-        }
-    };
+    // The KR holdings and lanes were the retired Python runner's (frozen
+    // `positions`/`auto`, `desk_projection::FROZEN`): `null` with the
+    // sections' reasons, never the seed's counts. The runner's own summary is
+    // `ui.runtime_auto.v1`.
+    for name in ["positions", "auto"] {
+        let (_, state) = view.state(name);
+        kr_reasons.text(state.get("blank_reason"));
+    }
     let kr_fills = fills(
         &s.kr_trade_events.outcome,
         today,
@@ -2615,10 +2556,10 @@ pub fn automation(view: &View<'_>) -> ModelOutput {
     let kr_as_of = view.ctx.freshness.generated_at_us.and_then(rfc3339_micros);
     let kr = json!({
         "trading_date": market_trading_date("KR", now),
-        "holding_count": holding,
-        "waiting_count": lanes.waiting,
-        "lane_counts": lanes.counts,
-        "lane_status": lanes.status,
+        "holding_count": null,
+        "waiting_count": null,
+        "lane_counts": null,
+        "lane_status": null,
         "today_fill_count": kr_fills,
         "fill_partition_date": today,
         "as_of_basis": kr_as_of.as_ref().map(|_| "EXPORT_CUTOFF"),
@@ -2699,168 +2640,39 @@ pub fn automation(view: &View<'_>) -> ModelOutput {
 
 // -------------------------------------------------------------- candidates
 
-/// The row columns of `ui.candidate_row.v1`, in order.
-const ROW_KEYS: [&str; 15] = [
-    "display_rank",
-    "rank",
-    "symbol",
-    "name",
-    "candidate_grade",
-    "entry_strategy",
-    "scan_strategy",
-    "context_score",
-    "style",
-    "board",
-    "sector_rs_flag",
-    "scenario_match_status",
-    "current_price",
-    "current_price_asof",
-    "current_price_stale",
-];
-
 /// Why the US block of `ui.candidate_row.v1` (and the US scan of
 /// `ui.discover.v1`) has no rows: the legacy US display scan and its
 /// candidate file were retired (STR-25 S4); the market's candidates are the
 /// Rust runner's own discovery.
 pub const US_SCAN_RETIRED: &str = "미장 표시 스캔 퇴역(STR-25 S4, 2026-10-03) — 미장 후보는 러너 발굴(시장 후보 페이지의 러너 블록)";
 
+/// Why the KR block of `ui.candidate_row.v1` (and the KR scan of
+/// `ui.discover.v1`) has no rows: the Python KR display scan (`candidates`,
+/// `intake_funnel`) is retired and only its 2026-10-03 seed is left in the
+/// desk store ([`desk_projection::FROZEN`]) — its `display_rank`,
+/// `context_score` and grade are not the runner's. The market's candidates
+/// are the Rust runner's own discovery (`runner` of each market,
+/// [`super::discover::apply_runner_candidates`]).
+pub const KR_SCAN_RETIRED: &str = "국장 표시 스캔(구 Python) 퇴역(STR-25, 2026-10-03 동결본) — 그 순위·점수·등급은 러너 판단이 아님. 국장 후보는 러너 발굴(러너 블록)";
+
 /// `ui.candidate_row.v1` — `limit` = `Some(5)` for `view=top5`, `None` for
-/// `view=full`. KR rows by `display_rank`; the US block is empty with
-/// [`US_SCAN_RETIRED`].
+/// `view=full`. Both markets' scan blocks are retired ([`KR_SCAN_RETIRED`],
+/// [`US_SCAN_RETIRED`]): `scan`/`funnel` `null`, no rows. The runner's own
+/// candidates are joined per market by the materializer
+/// ([`super::discover::apply_runner_candidates`]).
 pub fn candidates(view: &View<'_>, limit: Option<usize>) -> ModelOutput {
-    let kr = kr_candidates(view, limit);
-    let us = json!({"scan": null, "funnel": null, "rows": [], "blank_reason": US_SCAN_RETIRED});
+    let retired =
+        |reason: &str| json!({"scan": null, "funnel": null, "rows": [], "blank_reason": reason});
     let mut files = vec![surface_file(view.ctx)];
     files.extend(symbol_files(view.importer()));
     ModelOutput {
         data: json!({
             "view": if limit.is_some() { "top5" } else { "full" },
-            "markets": {"KR": kr, "US": us},
+            "markets": {"KR": retired(KR_SCAN_RETIRED), "US": retired(US_SCAN_RETIRED)},
         }),
         files,
         volatile: &[],
     }
-}
-
-fn session_date(view: &View<'_>) -> Option<String> {
-    view.section("briefing_session")
-        .and_then(|section| section.get("session_date"))
-        .and_then(|value| normalized_date(Some(value)))
-}
-
-fn kr_candidates(view: &View<'_>, limit: Option<usize>) -> Value {
-    let now = view.ctx.now_us;
-    let (section, state) = view.state("candidates");
-    let Some(section) = section else {
-        return json!({
-            "scan": null, "funnel": null, "rows": [],
-            "blank_reason": state.get("blank_reason"),
-        });
-    };
-    let mut reasons = Reasons::default();
-    reasons.text(section.blank_reason.as_ref());
-    let trading_date = normalized_date(section.get("trading_date"));
-    let briefing_session = session_date(view);
-    let before_session = match (&trading_date, &briefing_session) {
-        (Some(trading), Some(session)) => json!(trading < session),
-        _ => {
-            reasons.push("스캔 거래일 또는 브리핑 세션 기준일 없음 — 세션 비교 불가");
-            Value::Null
-        }
-    };
-    let expires = section.get("expires_at").and_then(Value::as_str);
-    if expires.is_some_and(|expires| is_expired(expires, now)) {
-        reasons.push("후보 파일 만료(expires_at 경과)");
-    }
-    let mut time_reasons = Reasons::default();
-    let scan = json!({
-        "latest_file": section.get("latest_file"),
-        "trading_date": section.get("trading_date"),
-        "observed_trading_date": null,
-        "scan_mode": section.get("scan_mode"),
-        "created_at": time(section.get("created_at_utc"), "created_at_utc", &mut time_reasons),
-        "expires_at": time(section.get("expires_at"), "expires_at", &mut time_reasons),
-        "expired": expires.map(|expires| is_expired(expires, now)),
-        "freshness": scan_freshness(age_minutes(section.get("created_at_utc"), now)),
-        "before_session": before_session,
-        "count": section.get("count"),
-        "health": section.health,
-        "blank_reason": format!("국장 export 에 관측일(observed_trading_date) 없음{}", match time_reasons.value() {
-            Value::String(more) => format!(" · {more}"),
-            _ => String::new(),
-        }),
-    });
-    let evidence = section.get("scan_run_evidence").and_then(Value::as_object);
-    let (funnel_section, funnel_state) = view.state("intake_funnel");
-    let mut funnel_reasons = Reasons::default();
-    if evidence.is_none() {
-        funnel_reasons.push(format!(
-            "스캔 깔때기 근거 없음(scan_evidence_status {})",
-            text(section.get("scan_evidence_status")).unwrap_or_else(|| "미상".to_string())
-        ));
-    }
-    if funnel_section.is_none() {
-        funnel_reasons.text(funnel_state.get("blank_reason"));
-    }
-    let evidence_field = |key: &str| {
-        evidence
-            .and_then(|evidence| evidence.get(key))
-            .cloned()
-            .unwrap_or(Value::Null)
-    };
-    let funnel = json!({
-        "universe_count": evidence_field("universe_count"),
-        "filtered_count": evidence_field("filtered_count"),
-        "scout_count": evidence_field("scout_count"),
-        "candidate_count": evidence_field("candidate_count"),
-        "scenario_attempts": field(funnel_section, "scenario_attempts"),
-        "converted": field(funnel_section, "converted"),
-        "skipped_total": field(funnel_section, "skipped_total"),
-        "skipped_by_reason": field(funnel_section, "skipped_by_reason"),
-        "intake_rate": field(funnel_section, "intake_rate"),
-        "blank_reason": funnel_reasons.value(),
-    });
-    let mut items: Vec<&Map<String, Value>> = rows_of(Some(section), "items");
-    // `display_rank` ascending; a row without one after the ranked rows (stable).
-    items.sort_by_key(|row| {
-        let rank = row.get("display_rank").and_then(Value::as_i64);
-        (rank.is_none(), rank.unwrap_or(0))
-    });
-    let rows: Vec<Value> = items
-        .into_iter()
-        .take(limit.unwrap_or(usize::MAX))
-        .map(|row| kr_row(view, row))
-        .collect();
-    json!({"scan": scan, "funnel": funnel, "rows": rows, "blank_reason": reasons.value()})
-}
-
-fn kr_row(view: &View<'_>, row: &Map<String, Value>) -> Value {
-    let mut reasons = Reasons::default();
-    let symbol = row.get("symbol").and_then(Value::as_str);
-    let (name, name_reason) = view.name(Some("KR"), symbol, None);
-    reasons.extend(name_reason);
-    let mut out = Map::new();
-    for key in ROW_KEYS {
-        let value = match key {
-            "name" => name.clone(),
-            "candidate_grade" => match row.get("candidate_grade") {
-                Some(grade @ Value::Object(_)) => grade.clone(),
-                Some(Value::String(reason)) => {
-                    reasons.push(format!("등급 없음 — {reason}"));
-                    Value::Null
-                }
-                _ => Value::Null,
-            },
-            "current_price_asof" => time(row.get(key), "current_price_asof", &mut reasons),
-            _ => row.get(key).cloned().unwrap_or(Value::Null),
-        };
-        out.insert(key.to_string(), value);
-    }
-    if row.get("current_price").is_none_or(Value::is_null) {
-        reasons.push("현재가 마크 없음");
-    }
-    out.insert("blank_reason".into(), reasons.value());
-    Value::Object(out)
 }
 
 // ---------------------------------------------------------- session reports

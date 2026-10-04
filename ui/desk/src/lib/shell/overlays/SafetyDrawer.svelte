@@ -1,7 +1,7 @@
 <script lang="ts">
   /**
    * 운용 상태 드로어(P-10) — ui.safety.v1(셸) + 시장 세션 ui.market_session.v1(거래소 달력, 셸) + §16 ui.runtime_health.v1(Rust 러너 ·
-   * execd · 감독기 · 시계 · 임대).
+   * execd · 감독기 · 시계 · 임대). 진입 정지 · KILL · 러너 heartbeat 는 러너 runtime.sqlite 원천(서버 safety::apply_runtime) — 계좌별 줄을 그대로.
    * 드로어가 열려 있는 동안 러너 원천 시스템 주제를 요구한다. 운영 명령 = §22 CommandBar(국장 · 미장 · 플랫폼, 누르면 P-11)
    * + 명령 기록(이 세션의 영수증 + 서버 원장 최신 20).
    */
@@ -52,6 +52,20 @@
   function yesNo(v: boolean | null, yes: string, no: string): string {
     return v === null ? '미상' : v ? yes : no;
   }
+
+  const MARKET_WORD: Record<string, string> = { KR: '국장', US: '미장' };
+  /** 실행 장소 말(서버 venue_kind) — Shadow 계좌는 붙이지 않는다. */
+  const VENUE_WORD: Record<string, string> = { SHADOW: 'Shadow', KIS_PAPER: '모의투자', UNKNOWN: '장소 미상' };
+  function venueWord(kind: string | null): string {
+    return kind === null ? '장소 미상' : (VENUE_WORD[kind] ?? kind);
+  }
+  function accountLabel(a: { market: string | null; account_id: string; shadow: boolean | null; venue_kind: string | null }): string {
+    const venue = a.shadow === false ? `(${venueWord(a.venue_kind)})` : '';
+    return `${a.market ? (MARKET_WORD[a.market] ?? a.market) : '시장 미상'} ${a.account_id}${venue}`;
+  }
+  function scopeWord(scope: string | null): string {
+    return scope === 'SHADOW' ? 'Shadow 계좌 기준 ' : '';
+  }
 </script>
 
 <Drawer {entry} title="운용 상태">
@@ -86,6 +100,9 @@
             · heartbeat {d.runner.heartbeat_age_sec !== null ? seconds(d.runner.heartbeat_age_sec) : '—'} · watchdog <span class="mono">{d.runner.watchdog_verdict ?? '—'}</span>
             · 점검 {#if d.runner.last_check_at}{kstStamp(d.runner.last_check_at, now.ms)} ({ago(d.runner.last_check_at, now.ms)}){:else}—{/if}
             {#if d.runner.blank_reason}<span class="r">{' — '}{d.runner.blank_reason}</span>{/if}
+            {#each d.runner.heartbeats as h (h.state_dir)}
+              <span class="sl">러너 기록{#if h.venue_kind}({venueWord(h.venue_kind)}){/if} <span class="mono">{h.status ?? '—'}</span>{#if h.sent_at}{' · '}{kstStamp(h.sent_at, now.ms)} ({ago(h.sent_at, now.ms)}){/if}{#if h.phase}{' · '}<span class="mono">{h.phase}</span>{/if}{#if h.blank_reason}<span class="r">{' — '}{h.blank_reason}</span>{/if}</span>
+            {/each}
           {:else}—{/if}
         </dd>
       </div>
@@ -93,10 +110,16 @@
         <dt>진입</dt>
         <dd>
           {#if d.entry}
-            {yesNo(d.entry.paused, '정지', '개방')}
+            {scopeWord(d.entry.scope)}{yesNo(d.entry.paused, '정지', '개방')}
             {#if d.entry.reason}<span class="r">{' — '}{d.entry.reason}</span>{/if}
             {#if d.entry.since}<span class="r">{' · '}{kstStamp(d.entry.since, now.ms)}부터</span>{/if}
             {#if d.entry.blank_reason}<span class="r">{' — '}{d.entry.blank_reason}</span>{/if}
+            {#each d.entry.accounts as a (`${a.state_dir}:${a.account_id}`)}
+              <span class="sl">{accountLabel(a)} · {yesNo(a.paused, '정지', '개방')}{#if a.state === 'UNREADABLE'}{' · '}<Term domain="killState" code={a.state} />{/if}{#if a.updated_at}<span class="r">{' · 기록 '}{kstStamp(a.updated_at, now.ms)}</span>{/if}</span>
+            {/each}
+            {#each d.entry.other_venues as v (v.venue_kind)}
+              <span class="sl r">{venueWord(v.venue_kind)} 계좌 {v.account_ids.join(', ')} · {yesNo(v.on, '정지', '개방')}(머리 값과 별개)</span>
+            {/each}
           {:else}—{/if}
         </dd>
       </div>
@@ -104,9 +127,15 @@
         <dt>KILL</dt>
         <dd>
           {#if d.kill}
-            {yesNo(d.kill.active, '활성', '비활성')}
+            {scopeWord(d.kill.scope)}{yesNo(d.kill.active, '활성', '비활성')}
             {#if d.kill.reason}<span class="r">{' — '}{d.kill.reason}</span>{/if}
             {#if d.kill.blank_reason}<span class="r">{' — '}{d.kill.blank_reason}</span>{/if}
+            {#each d.kill.accounts as a (`${a.state_dir}:${a.account_id}`)}
+              <span class="sl">{accountLabel(a)} · <Term domain="killState" code={a.state} />{#if a.reason}<span class="r">{' — '}{a.reason}</span>{/if}{#if a.engaged_at}<span class="r">{' · '}{kstStamp(a.engaged_at, now.ms)}</span>{/if}{#if a.blank_reason}<span class="r">{' — '}{a.blank_reason}</span>{/if}</span>
+            {/each}
+            {#each d.kill.other_venues as v (v.venue_kind)}
+              <span class="sl r">{venueWord(v.venue_kind)} 계좌 {v.account_ids.join(', ')} · {yesNo(v.on, '활성', '비활성')}(머리 값과 별개)</span>
+            {/each}
           {:else}—{/if}
         </dd>
       </div>

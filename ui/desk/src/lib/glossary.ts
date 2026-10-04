@@ -256,6 +256,8 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     UNSUPPORTED: '미지원',
     STALE: '지연',
     BROKEN: '손상',
+    // 생산자가 퇴역한 동결 구획(구 Python 스캔·러너, 2026-10-03 동결본) — 현재 관측이 아님.
+    RETIRED_PRODUCER: '생산자 퇴역',
     // 보유 일정 축(ui.runtime_holding_events.v1): 생산자 미결합 · 절반 이상 미판독.
     ABSENT: '원천 없음',
     DEGRADED: '저하',
@@ -472,6 +474,8 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     SHADOW_READ_ONLY: '섀도 — 읽기 전용',
   },
   alert: {
+    KILL_SWITCH_ON: 'KILL 작동',
+    ENTRY_PAUSED: '신규 진입 정지',
     DATA_STALE: '데이터 지연',
     SECTION_BROKEN: '구획 손상',
     FALLBACK_IN_USE: '대체 원천 사용 중',
@@ -739,6 +743,9 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   killState: {
     CLEAR: '해제',
     ENGAGED: '작동',
+    // 러너 제어 판독(runtime.sqlite, 러너와 같은 판독기): 기록 없음 = 계좌 개설 상태 · 판독 불가 = 러너가 킬로 취급.
+    ABSENT: '기록 없음',
+    UNREADABLE: '판독 불가(킬로 취급)',
   },
   family: {
     F01_TREND_CONTINUATION: '추세 지속',

@@ -48,7 +48,7 @@ use super::models::ModelOutput;
 use super::runtime::display::{self, Display};
 use super::runtime::read::Candidate;
 use super::runtime::{self, RuntimeRead};
-use crate::legacy_import::py::{normalized_date, rfc3339_micros};
+use crate::legacy_import::py::rfc3339_micros;
 use crate::legacy_import::rules::text;
 use crate::legacy_import::{FileMeta, SourceStatus};
 
@@ -933,6 +933,50 @@ fn runner_block(
     Value::Object(out)
 }
 
+/// The order of a `runner.rows` list: newest discovered first, then candidate
+/// id ([`runner_block`]) — the runner's own `created` decision instant, not a
+/// rank.
+pub const RUNNER_ORDER: &str = "DISCOVERED_DESC";
+
+/// `ui.candidate_row.v1` (briefing H, plan/UI.md §15): each market's `runner`
+/// block — the runner's own open candidates ([`runner_block`]: lanes, rows
+/// with the §3-3 grade the runner decided) replacing the retired Python scan
+/// ([`briefing::KR_SCAN_RETIRED`]). `limit` (`view=top5`) keeps the first rows
+/// of the runner's order ([`RUNNER_ORDER`]) and says how many there were;
+/// nothing is ranked or graded here.
+pub fn apply_runner_candidates(
+    output: &mut ModelOutput,
+    read: &RuntimeRead,
+    names: &briefing::NameIndex,
+    limit: Option<usize>,
+) {
+    for market in runtime::MARKETS {
+        let mut block = runner_block(read, market, &[], names);
+        if let Value::Object(map) = &mut block {
+            map.remove("not_in_scan");
+            map.insert("order".into(), json!(RUNNER_ORDER));
+            if let (Some(limit), Some(Value::Array(rows))) = (limit, map.get_mut("rows"))
+                && rows.len() > limit
+            {
+                let total = rows.len();
+                rows.truncate(limit);
+                if !map.contains_key("rows_total_count") {
+                    map.insert("rows_total_count".into(), json!(total));
+                }
+                map.insert("rows_truncated".into(), Value::Bool(true));
+            }
+        }
+        if let Some(Value::Object(row)) = output
+            .data
+            .get_mut("markets")
+            .and_then(|markets| markets.get_mut(market))
+        {
+            row.insert("runner".into(), block);
+        }
+    }
+    output.files.extend(read.files());
+}
+
 /// D4 — the market's core screen, its first [`CORE_ROWS`] rows.
 fn core_block(view: &View<'_>, files: &DiscoverFiles, market: &str) -> Value {
     let latest = files.core(market);
@@ -997,14 +1041,14 @@ fn discover_gaps(market: &str) -> Vec<Value> {
             "core 스크린 2층(DART 정본 재무 심화) 병합 미구현 — 1층 순서 그대로",
         ),
     ];
-    if market == "KR" {
-        gaps.push(gap(
-            "sector",
-            "국장 후보 행에 섹터 이름 없음 — 생산자는 섹터 선도·부진 표시만 싣는다",
-        ));
-    } else {
-        gaps.push(gap("scan", briefing::US_SCAN_RETIRED));
-    }
+    gaps.push(gap(
+        "scan",
+        if market == "KR" {
+            briefing::KR_SCAN_RETIRED
+        } else {
+            briefing::US_SCAN_RETIRED
+        },
+    ));
     gaps
 }
 
@@ -1145,210 +1189,21 @@ pub fn discover(
 
 // ── ui.watchlist.v1 ─────────────────────────────────────────────────────────
 
-/// `"screener:A,B"` → `("screener", ["A", "B"])`; anything else → no split.
-fn registration(reason: Option<&Value>) -> Value {
-    let Some(reason) = reason.and_then(Value::as_str) else {
-        return json!({"kind": null, "codes": [], "text": null});
-    };
-    match reason.split_once(':') {
-        Some((kind, codes))
-            if !kind.is_empty()
-                && kind.chars().all(|c| c.is_ascii_lowercase() || c == '_')
-                && !codes.is_empty() =>
-        {
-            json!({
-                "kind": kind,
-                "codes": codes.split(',').map(str::trim).filter(|c| !c.is_empty()).collect::<Vec<_>>(),
-                "text": reason,
-            })
-        }
-        _ => json!({"kind": null, "codes": [], "text": reason}),
-    }
-}
+/// Why `ui.watchlist.v1` has no rows: the list was the retired Python
+/// runner's (`data/state/watchlist.json`, written only by the legacy
+/// dashboard and runner intake; untouched since 2026-09-25) and only its
+/// 2026-10-03 seed is left in the desk store. No Rust producer keeps a
+/// watchlist; the runner's own candidates are the 시장 후보 tab's runner block.
+pub const WATCHLIST_RETIRED: &str = "관심종목 목록 생산자(구 Python 러너·대시보드) 퇴역 — 2026-10-03 동결본만 남아 현재 목록이 아님, Rust 쪽 관심종목 원천 없음. 러너가 지금 보는 후보는 시장 후보 탭의 러너 블록";
 
-/// The row's market: the registration provenance, else the dictionary (KR
-/// first, as the dictionary lookup orders it) — never guessed from the code.
-fn watch_market(
-    view: &View<'_>,
-    row: &Map<String, Value>,
-    symbol: Option<&str>,
-) -> (Option<String>, Option<String>) {
-    if let Some(market @ ("KR" | "US")) = row
-        .get("registration_provenance")
-        .and_then(|p| p.get("market"))
-        .and_then(Value::as_str)
-    {
-        return (Some(market.to_string()), None);
-    }
-    let Some(symbol) = symbol else {
-        return (None, Some("종목 코드 없음".to_string()));
-    };
-    match view.names().resolve(None, symbol) {
-        Ok((_, market)) => (Some(market.to_string()), None),
-        Err(reason) => (
-            None,
-            Some(format!("시장 미상 — 등록 출처에 시장 없음 · {reason}")),
-        ),
-    }
-}
-
-/// `ui.watchlist.v1` — both markets, rows in the producer's order.
+/// `ui.watchlist.v1` — the list is retired ([`WATCHLIST_RETIRED`]): `rows`
+/// and `counts` are `null`, the section states say why. The news and
+/// disclosure heads stay (their states name their own sources).
 pub fn watchlist(view: &View<'_>, read: &RuntimeRead) -> ModelOutput {
     let ctx = view.context();
-    let (section, state) = view.state("watchlist");
+    let (_, state) = view.state("watchlist");
     let (news_section, news_state) = view.state("watchlist_news");
-    let (disclosure_section, disclosure_state) = view.state("watchlist_disclosures");
-    let kr_runner = runner_index(read, "KR");
-    let us_runner = runner_index(read, "US");
-
-    // News and disclosures by symbol, newest first.
-    let mut news: BTreeMap<String, Vec<Value>> = BTreeMap::new();
-    for row in rows_of(news_section, "rows") {
-        let Some(symbol) = row.get("symbol").and_then(Value::as_str) else {
-            continue;
-        };
-        for item in row
-            .get("items")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_object)
-        {
-            let mut reasons = Reasons::default();
-            let url = item
-                .get("url")
-                .and_then(Value::as_str)
-                .filter(|url| url.starts_with("https://"));
-            news.entry(symbol.to_string()).or_default().push(json!({
-                "title": item.get("title"),
-                "url": url,
-                "published_at": time(item.get("published_at"), "published_at", &mut reasons),
-                "source": item.get("source"),
-                "blank_reason": reasons.value(),
-            }));
-        }
-    }
-    let mut disclosures: BTreeMap<String, Vec<Value>> = BTreeMap::new();
-    for row in rows_of(disclosure_section, "rows") {
-        let Some(symbol) = row.get("symbol").and_then(Value::as_str) else {
-            continue;
-        };
-        let mut reasons = Reasons::default();
-        let url = row
-            .get("source_url")
-            .and_then(Value::as_str)
-            .filter(|url| url.starts_with("https://"));
-        disclosures
-            .entry(symbol.to_string())
-            .or_default()
-            .push(json!({
-                "event_id": row.get("event_id"),
-                "title": row.get("title"),
-                "filed_date": normalized_date(row.get("filed_date")),
-                "accepted_at": time(row.get("accepted_at"), "accepted_at", &mut reasons),
-                "category_label": row.get("category_label"),
-                "importance": row.get("importance"),
-                "risk_level": row.get("risk_level"),
-                "document_status": row.get("document_status"),
-                "url": url,
-                "blank_reason": reasons.value(),
-            }));
-    }
-    let newest = |items: &mut Vec<Value>, key: &str| {
-        items.sort_by(|a, b| {
-            b[key]
-                .as_str()
-                .unwrap_or("")
-                .cmp(a[key].as_str().unwrap_or(""))
-        });
-    };
-    for items in news.values_mut() {
-        newest(items, "published_at");
-    }
-    for items in disclosures.values_mut() {
-        newest(items, "accepted_at");
-    }
-
-    // Today's scan rank of a watched name.
-    let kr_scan: BTreeMap<String, (Value, Value)> = view
-        .section("candidates")
-        .map(|section| rows_of(Some(section), "items"))
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|row| {
-            let symbol = row.get("symbol")?.as_str()?.to_string();
-            let grade = row
-                .get("candidate_grade")
-                .and_then(|g| g.get("grade"))
-                .cloned()
-                .unwrap_or(Value::Null);
-            Some((
-                symbol,
-                (
-                    row.get("display_rank").cloned().unwrap_or(Value::Null),
-                    grade,
-                ),
-            ))
-        })
-        .collect();
-
-    let rows: Option<Vec<Value>> = section.map(|section| {
-        rows_of(Some(section), "rows")
-            .into_iter()
-            .map(|row| {
-                let mut reasons = Reasons::default();
-                let symbol = row.get("symbol").and_then(Value::as_str);
-                let (market, market_reason) = watch_market(view, row, symbol);
-                reasons.extend(market_reason);
-                let (name, name_reason) = view.name(market.as_deref(), symbol, None);
-                reasons.extend(name_reason);
-                let price_asof = time(row.get("current_price_asof"), "current_price_asof", &mut reasons);
-                let (runner, scan) = match market.as_deref() {
-                    Some("KR") => (runner_for(kr_runner.as_ref(), symbol), symbol.and_then(|s| kr_scan.get(s))),
-                    // The US has no scan rows since STR-25 S4: only the runner join.
-                    Some("US") => (runner_for(us_runner.as_ref(), symbol), None),
-                    _ => (Value::Null, None),
-                };
-                let symbol_news = symbol.and_then(|s| news.get(s));
-                let symbol_disclosures = symbol.and_then(|s| disclosures.get(s));
-                json!({
-                    "symbol": symbol,
-                    "name": name,
-                    "market": market,
-                    "active": row.get("active").filter(|v| v.is_boolean()),
-                    "registered_at": normalized_date(row.get("registered_at")),
-                    "last_seen": normalized_date(row.get("last_seen")),
-                    "registration_source": row.get("registration_source"),
-                    "registration": registration(row.get("registration_reason")),
-                    "classification": row.get("classification"),
-                    "action_state": row.get("action_state"),
-                    "scan_strategy": row.get("scan_strategy"),
-                    "price": {
-                        "current": number(row.get("current_price")),
-                        "change_pct": number(row.get("change_pct")),
-                        "as_of": price_asof,
-                        "stale": row.get("current_price_stale").filter(|v| v.is_boolean()),
-                        "basis": row.get("price_basis"),
-                    },
-                    "news": symbol_news.map_or_else(Vec::new, |items| items.iter().take(WATCH_ITEMS).cloned().collect()),
-                    "news_count": symbol_news.map_or(0, Vec::len),
-                    "disclosures": symbol_disclosures.map_or_else(Vec::new, |items| items.iter().take(WATCH_ITEMS).cloned().collect()),
-                    "disclosure_count": symbol_disclosures.map_or(0, Vec::len),
-                    "scan": scan.map(|(rank, grade)| json!({"rank": rank, "grade": grade})),
-                    "runner": runner,
-                    "blank_reason": reasons.value(),
-                })
-            })
-            .collect()
-    });
-    let counts = rows.as_ref().map(|rows| {
-        let count = |market: Option<&str>| {
-            rows.iter()
-                .filter(|row| row["market"].as_str() == market)
-                .count()
-        };
-        json!({"KR": count(Some("KR")), "US": count(Some("US")), "unknown": count(None)})
-    });
+    let (_, disclosure_state) = view.state("watchlist_disclosures");
     let mut news_reasons = Reasons::default();
     let news_head = json!({
         "state": news_state,
@@ -1361,8 +1216,9 @@ pub fn watchlist(view: &View<'_>, read: &RuntimeRead) -> ModelOutput {
     data.insert("state".into(), state);
     data.insert("news".into(), news_head);
     data.insert("disclosures".into(), json!({"state": disclosure_state}));
-    data.insert("counts".into(), counts.unwrap_or(Value::Null));
-    data.insert("rows".into(), rows.map_or(Value::Null, Value::Array));
+    data.insert("counts".into(), Value::Null);
+    data.insert("rows".into(), Value::Null);
+    data.insert("rows_blank_reason".into(), json!(WATCHLIST_RETIRED));
     data.insert(
         "runner_join_blank_reason".into(),
         runtime::candidate_blank(read).map_or(Value::Null, Value::String),
@@ -1370,6 +1226,7 @@ pub fn watchlist(view: &View<'_>, read: &RuntimeRead) -> ModelOutput {
     data.insert(
         "gaps".into(),
         json!([
+            gap("rows", WATCHLIST_RETIRED),
             gap(
                 "classification_change",
                 "분류 변경·삭제 — Rust 쓰기 경로 없음: §22 운영 명령은 제동·해제뿐이고, 관심종목 쓰기(set_classification·remove_registration)는 legacy Python(구 대시보드·러너 intake)에만 있음",
@@ -1388,54 +1245,15 @@ pub fn watchlist(view: &View<'_>, read: &RuntimeRead) -> ModelOutput {
 
 // ── ui.screener.v1 ──────────────────────────────────────────────────────────
 
+/// The KR screener receipts were the retired Python scan's
+/// (`candidates.screener_receipts`, [`briefing::KR_SCAN_RETIRED`]): `null`
+/// with the reason, never the 2026-10-03 seed as today's.
 fn receipts(view: &View<'_>) -> (Value, Value) {
-    let Some(section) = view.section("candidates") else {
-        let (_, state) = view.state("candidates");
-        return (
-            Value::Null,
-            state.get("blank_reason").cloned().unwrap_or(Value::Null),
-        );
-    };
-    let Some(receipts) = section.get("screener_receipts").and_then(Value::as_object) else {
-        return (
-            Value::Null,
-            json!("스캔 export 에 검색식 영수증(screener_receipts) 없음"),
-        );
-    };
+    let (_, state) = view.state("candidates");
     let mut reasons = Reasons::default();
-    let rows: Vec<Value> = receipts
-        .get("rows")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_object)
-        .map(|row| {
-            json!({
-                "screener": row.get("screener"),
-                "hit_count": row.get("hit_count"),
-                "died_count": row.get("died_count"),
-                "top_death_gate": row.get("top_death_gate"),
-                "top_death_count": row.get("top_death_count"),
-                "death_gates": row.get("death_gates").and_then(Value::as_array).map(|gates| {
-                    gates.iter().filter_map(Value::as_object).map(|g| json!({"gate": g.get("gate"), "count": g.get("count")})).collect::<Vec<_>>()
-                }),
-            })
-        })
-        .collect();
-    (
-        json!({
-            "status": receipts.get("status"),
-            "scanned_count": receipts.get("scanned_count"),
-            "death_tag_count": receipts.get("death_tag_count"),
-            "unknown_tags": str_list(receipts.get("unknown_tags")),
-            "scan_file": section.get("latest_file"),
-            "trading_date": section.get("trading_date"),
-            "created_at": time(section.get("created_at_utc"), "created_at_utc", &mut reasons),
-            "rows": rows,
-            "blank_reason": receipts.get("blank_reason").cloned().filter(|r| !r.is_null()).or_else(|| match reasons.value() { Value::Null => None, other => Some(other) }),
-        }),
-        Value::Null,
-    )
+    reasons.push("검색식 영수증은 구 Python 국장 표시 스캔의 산출물");
+    reasons.text(state.get("blank_reason"));
+    (Value::Null, reasons.value())
 }
 
 fn edge_block(files: &DiscoverFiles, market: &str) -> (Value, Value) {
@@ -1566,19 +1384,6 @@ pub fn screener(view: &View<'_>, files: &DiscoverFiles) -> ModelOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn registration_splits_only_a_kind_and_codes() {
-        assert_eq!(
-            registration(Some(&json!("screener:A_B,C"))),
-            json!({"kind": "screener", "codes": ["A_B", "C"], "text": "screener:A_B,C"})
-        );
-        assert_eq!(
-            registration(Some(&json!("수동 등록: 메모"))),
-            json!({"kind": null, "codes": [], "text": "수동 등록: 메모"})
-        );
-        assert_eq!(registration(None)["text"], Value::Null);
-    }
 
     #[test]
     fn facets_count_rows_and_list_items_most_frequent_first() {

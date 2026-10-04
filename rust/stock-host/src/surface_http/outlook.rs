@@ -85,6 +85,16 @@ pub const PATTERN_RULE: &str = "outlook.pattern.v1";
 pub const HORIZON_RULE: &str = "outlook.horizon_compare.v1";
 /// The ACCUMULATE entry-eligibility conjunction.
 pub const ACC_RULE: &str = "outlook.acc_eligibility.v1";
+/// The refusal the runner gives every sized ACCUMULATE tranche:
+/// `composition/plan.rs:1977` `size_tranche_one` refuses it `SAFETY_DENY`
+/// with a condition starting `ACCUMULATE_UNMANAGED:` (module table "4T …
+/// sized", `plan.rs:68`; "ACCUMULATE sizing", `plan.rs:176-181`) — no
+/// ACCUMULATE lot management exists (`manage.rs` refuses the lot), so nothing
+/// is reserved or ordered. The runner keeps it as a string literal; this is
+/// the same code, restated for `acc.runner_execution` (not a desk verdict).
+pub const ACCUMULATE_UNMANAGED: &str = "ACCUMULATE_UNMANAGED";
+/// The no-trade reason the runner records with [`ACCUMULATE_UNMANAGED`].
+pub const ACCUMULATE_UNMANAGED_REASON: &str = "SAFETY_DENY";
 /// The fact texts' revision (a change re-keys every digest).
 pub const FACTS_REVISION: &str = "outlook.facts.v1";
 /// [`HORIZON_RULE`]: the least lead, in score points, for one horizon to be
@@ -1124,6 +1134,13 @@ fn acc_block(core: AccCore<'_>, facts: &mut Facts, files: &mut Vec<SourceFile>) 
             "eligibility": {"rule": ACC_RULE, "verdict": eligibility.code(), "parts": parts,
                             "note": "정본 편입 자격 = 꿀종목 A 또는 SWING 승격(§7-3) — 승격 판정 생산자가 없어 A 경로만 본다"},
             "tranche_rule": tranche,
+            // What the runner does with a tranche today (`ACCUMULATE_UNMANAGED`).
+            "runner_execution": {
+                "status": "REFUSED",
+                "code": ACCUMULATE_UNMANAGED,
+                "no_trade_reason": ACCUMULATE_UNMANAGED_REASON,
+                "text": "러너는 모아가기 트랜치를 주문하지 않음 — 관리 경로 없음(ACCUMULATE_UNMANAGED)",
+            },
         }),
         grade,
         code: gem_code,

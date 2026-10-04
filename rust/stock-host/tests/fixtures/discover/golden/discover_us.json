@@ -48,7 +48,7 @@
     "counts": {
       "KR": {
         "runner": 3,
-        "scan": 7
+        "scan": null
       },
       "US": {
         "runner": 1,

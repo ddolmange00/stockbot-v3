@@ -285,28 +285,11 @@
     "sections": {
       "blank_reason": null,
       "counts": {
-        "BROKEN": 1,
         "LIVE": 1,
-        "STALE": 1
+        "RETIRED_PRODUCER": 2
       },
       "export_generated_at": "2026-09-25T05:59:00.000000Z",
       "rows": [
-        {
-          "as_of": null,
-          "as_of_blank_reason": "구획 시각을 읽지 못함 — 원문 「어제」",
-          "blank_reason": null,
-          "error_code": "SECTION_BROKEN",
-          "health": "BROKEN",
-          "name": "candidates"
-        },
-        {
-          "as_of": "2026-09-24T07:00:00.000000Z",
-          "as_of_blank_reason": null,
-          "blank_reason": "원장 낡음",
-          "error_code": null,
-          "health": "STALE",
-          "name": "positions"
-        },
         {
           "as_of": "2026-09-25T05:59:00.000000Z",
           "as_of_blank_reason": null,
@@ -314,6 +297,22 @@
           "error_code": null,
           "health": "LIVE",
           "name": "system"
+        },
+        {
+          "as_of": null,
+          "as_of_blank_reason": "구획 시각을 읽지 못함 — 원문 「어제」",
+          "blank_reason": null,
+          "error_code": "SECTION_BROKEN",
+          "health": "RETIRED_PRODUCER",
+          "name": "candidates"
+        },
+        {
+          "as_of": "2026-09-24T07:00:00.000000Z",
+          "as_of_blank_reason": null,
+          "blank_reason": "원장 낡음",
+          "error_code": null,
+          "health": "RETIRED_PRODUCER",
+          "name": "positions"
         }
       ]
     }

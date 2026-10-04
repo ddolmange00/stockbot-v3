@@ -1,22 +1,22 @@
 {
   "data": {
-    "counts": {
-      "KR": 2,
-      "US": 1,
-      "unknown": 1
-    },
+    "counts": null,
     "disclosures": {
       "state": {
         "as_of": "2026-09-23T02:55:00.000000Z",
         "as_of_basis": "SECTION",
         "as_of_date": null,
-        "blank_reason": null,
+        "blank_reason": "구 Python 관심종목 공시 수집 생산자 퇴역(STR-25) — 2026-10-03 동결본이며 현재 관측이 아님",
         "error_code": null,
-        "health": "LIVE",
+        "health": "RETIRED_PRODUCER",
         "status": "OBSERVED"
       }
     },
     "gaps": [
+      {
+        "field": "rows",
+        "reason": "관심종목 목록 생산자(구 Python 러너·대시보드) 퇴역 — 2026-10-03 동결본만 남아 현재 목록이 아님, Rust 쪽 관심종목 원천 없음. 러너가 지금 보는 후보는 시장 후보 탭의 러너 블록"
+      },
       {
         "field": "classification_change",
         "reason": "분류 변경·삭제 — Rust 쓰기 경로 없음: §22 운영 명령은 제동·해제뿐이고, 관심종목 쓰기(set_classification·remove_registration)는 legacy Python(구 대시보드·러너 intake)에만 있음"
@@ -37,317 +37,16 @@
         "status": "OK"
       }
     },
-    "rows": [
-      {
-        "action_state": "setup_wait",
-        "active": true,
-        "blank_reason": null,
-        "classification": null,
-        "disclosure_count": 1,
-        "disclosures": [
-          {
-            "accepted_at": null,
-            "blank_reason": null,
-            "category_label": "자사주",
-            "document_status": "PARSED",
-            "event_id": "DART:20260923000111",
-            "filed_date": "2026-09-23",
-            "importance": "HIGH",
-            "risk_level": "LOW",
-            "title": "주요사항보고서(자기주식취득결정)",
-            "url": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260923000111"
-          }
-        ],
-        "last_seen": "2026-09-23",
-        "market": "KR",
-        "name": "삼성전자",
-        "news": [
-          {
-            "blank_reason": null,
-            "published_at": "2026-09-23T01:00:00.000000Z",
-            "source": "Naver News Search",
-            "title": "newer",
-            "url": "https://news.example/2"
-          },
-          {
-            "blank_reason": null,
-            "published_at": "2026-09-22T23:00:00.000000Z",
-            "source": "Naver News Search",
-            "title": "plain http",
-            "url": null
-          },
-          {
-            "blank_reason": null,
-            "published_at": "2026-09-22T00:00:00.000000Z",
-            "source": "Naver News Search",
-            "title": "older",
-            "url": "https://news.example/1"
-          }
-        ],
-        "news_count": 4,
-        "price": {
-          "as_of": "2026-09-23T02:59:40.000000Z",
-          "basis": "live",
-          "change_pct": 0.71,
-          "current": 70500.0,
-          "stale": false
-        },
-        "registered_at": "2026-09-18",
-        "registration": {
-          "codes": [
-            "SCREENER_SEPA_STAGE2",
-            "SCREENER_THEME_LEADER"
-          ],
-          "kind": "screener",
-          "text": "screener:SCREENER_SEPA_STAGE2,SCREENER_THEME_LEADER"
-        },
-        "registration_source": "auto",
-        "runner": [
-          {
-            "candidate_grade": {
-              "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
-              "grade": null
-            },
-            "candidate_id": "KR:005930:S04@1.0.0:base-1:DAYS:1",
-            "current": {
-              "age_sec": null,
-              "as_of": null,
-              "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
-              "price": null,
-              "published_at": null,
-              "quality": null,
-              "source": null,
-              "stale": null,
-              "status": "MISSING"
-            },
-            "discovery_axis": "STRUCTURAL",
-            "distance": {
-              "basis": null,
-              "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
-              "entry": null,
-              "stop": null,
-              "target": null
-            },
-            "entry_state": "WATCH",
-            "expiry_at": "2023-11-17T22:13:20.000000Z",
-            "last_why_not": null,
-            "state": "SCENARIO_READY",
-            "strategy_id": "S04",
-            "wait_label": "M15 종가 돌파"
-          }
-        ],
-        "scan": {
-          "grade": "B",
-          "rank": 1
-        },
-        "scan_strategy": "SCREENER_SEPA_STAGE2",
-        "symbol": "005930"
-      },
-      {
-        "action_state": "monitor",
-        "active": true,
-        "blank_reason": null,
-        "classification": "CORE_ADMISSION",
-        "disclosure_count": 1,
-        "disclosures": [
-          {
-            "accepted_at": "2026-09-22T20:05:00.000000Z",
-            "blank_reason": null,
-            "category_label": "기타",
-            "document_status": "PARSED",
-            "event_id": "SEC:AAPL:0000320193-26-000100",
-            "filed_date": "2026-09-23",
-            "importance": "MEDIUM",
-            "risk_level": "MEDIUM",
-            "title": "8-K Current report",
-            "url": "https://www.sec.gov/ix?doc=/x.htm"
-          }
-        ],
-        "last_seen": "2026-09-22",
-        "market": "US",
-        "name": "애플",
-        "news": [
-          {
-            "blank_reason": null,
-            "published_at": "2026-09-22T21:00:00.000000Z",
-            "source": "Finnhub",
-            "title": "Apple",
-            "url": "https://news.example/a"
-          }
-        ],
-        "news_count": 1,
-        "price": {
-          "as_of": "2026-09-22T20:00:00.000000Z",
-          "basis": "close",
-          "change_pct": -0.4,
-          "current": 231.5,
-          "stale": true
-        },
-        "registered_at": "2026-09-19",
-        "registration": {
-          "codes": [],
-          "kind": null,
-          "text": "수동 등록"
-        },
-        "registration_source": "manual",
-        "runner": [
-          {
-            "candidate_grade": {
-              "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
-              "grade": null
-            },
-            "candidate_id": "US:AAPL:S04@1.0.0:base-1:DAYS:1",
-            "current": {
-              "age_sec": null,
-              "as_of": null,
-              "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
-              "price": null,
-              "published_at": null,
-              "quality": null,
-              "source": null,
-              "stale": null,
-              "status": "MISSING"
-            },
-            "discovery_axis": "STRUCTURAL",
-            "distance": {
-              "basis": null,
-              "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
-              "entry": null,
-              "stop": null,
-              "target": null
-            },
-            "entry_state": null,
-            "expiry_at": null,
-            "last_why_not": null,
-            "state": "DISCOVERED",
-            "strategy_id": "S04",
-            "wait_label": null
-          }
-        ],
-        "scan": null,
-        "scan_strategy": null,
-        "symbol": "AAPL"
-      },
-      {
-        "action_state": null,
-        "active": false,
-        "blank_reason": null,
-        "classification": null,
-        "disclosure_count": 1,
-        "disclosures": [
-          {
-            "accepted_at": null,
-            "blank_reason": null,
-            "category_label": "증자",
-            "document_status": "NOT_FETCHED",
-            "event_id": "DART:20260923000222",
-            "filed_date": "2026-09-23",
-            "importance": "CRITICAL",
-            "risk_level": "HIGH",
-            "title": "유상증자결정",
-            "url": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260923000222"
-          }
-        ],
-        "last_seen": "2026-09-11",
-        "market": "KR",
-        "name": "SK하이닉스",
-        "news": [],
-        "news_count": 0,
-        "price": {
-          "as_of": null,
-          "basis": "live",
-          "change_pct": null,
-          "current": null,
-          "stale": true
-        },
-        "registered_at": "2026-09-10",
-        "registration": {
-          "codes": [],
-          "kind": null,
-          "text": null
-        },
-        "registration_source": "auto",
-        "runner": [
-          {
-            "candidate_grade": {
-              "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
-              "grade": null
-            },
-            "candidate_id": "KR:000660:S04@1.0.0:base-1:DAYS:1",
-            "current": {
-              "age_sec": null,
-              "as_of": null,
-              "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
-              "price": null,
-              "published_at": null,
-              "quality": null,
-              "source": null,
-              "stale": null,
-              "status": "MISSING"
-            },
-            "discovery_axis": "STRUCTURAL",
-            "distance": {
-              "basis": null,
-              "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
-              "entry": null,
-              "stop": null,
-              "target": null
-            },
-            "entry_state": null,
-            "expiry_at": null,
-            "last_why_not": null,
-            "state": "OBSERVING",
-            "strategy_id": "S04",
-            "wait_label": null
-          }
-        ],
-        "scan": {
-          "grade": "B",
-          "rank": 2
-        },
-        "scan_strategy": null,
-        "symbol": "000660"
-      },
-      {
-        "action_state": null,
-        "active": true,
-        "blank_reason": "시장 미상 — 등록 출처에 시장 없음 · 종목명 사전에 ZZZZ9 없음 · 종목명 사전에 ZZZZ9 없음",
-        "classification": null,
-        "disclosure_count": 0,
-        "disclosures": [],
-        "last_seen": null,
-        "market": null,
-        "name": null,
-        "news": [],
-        "news_count": 0,
-        "price": {
-          "as_of": null,
-          "basis": null,
-          "change_pct": null,
-          "current": null,
-          "stale": null
-        },
-        "registered_at": "2026-09-01",
-        "registration": {
-          "codes": [],
-          "kind": null,
-          "text": null
-        },
-        "registration_source": "manual",
-        "runner": null,
-        "scan": null,
-        "scan_strategy": null,
-        "symbol": "ZZZZ9"
-      }
-    ],
+    "rows": null,
+    "rows_blank_reason": "관심종목 목록 생산자(구 Python 러너·대시보드) 퇴역 — 2026-10-03 동결본만 남아 현재 목록이 아님, Rust 쪽 관심종목 원천 없음. 러너가 지금 보는 후보는 시장 후보 탭의 러너 블록",
     "runner_join_blank_reason": null,
     "state": {
-      "as_of": "2026-09-23T03:00:00.250000Z",
-      "as_of_basis": "EXPORT_CUTOFF",
+      "as_of": null,
+      "as_of_basis": null,
       "as_of_date": null,
-      "blank_reason": null,
+      "blank_reason": "구 Python 관심종목 목록(data/state/watchlist.json, 쓰기 경로 legacy 전용) 생산자 퇴역(STR-25) — 2026-10-03 동결본이며 현재 관측이 아님 · 퇴역 구획에 자체 시각 없음 — export·수집기 컷오프 시각은 이 구획의 관측 시각이 아님",
       "error_code": null,
-      "health": "LIVE",
+      "health": "RETIRED_PRODUCER",
       "status": null
     }
   },

@@ -147,6 +147,56 @@ export interface RunnerState {
   lifecycle_state: string | null;
   broker_write_capable: boolean | null;
   deployments: { state_dir: string; alive: boolean | null; lifecycle_state: string | null; blank_reason: string | null }[];
+  /** 배포별 러너 자체 `runtime_heartbeat`(1초마다 기록) — 감독기 판정과 나란히. 상태 = LIVE · STALE · MISSING · UNREADABLE(서버 값). */
+  heartbeats: RunnerHeartbeat[];
+}
+
+export interface RunnerHeartbeat {
+  state_dir: string;
+  pid: number | null;
+  /** heartbeat 의 실행 모드와 그 장소(SHADOW · KIS_PAPER — 모의 기동은 Shadow 가 아니다). */
+  execution_mode: string | null;
+  venue_kind: string | null;
+  phase: string | null;
+  sent_at: string | null;
+  age_sec: number | null;
+  status: string | null;
+  blank_reason: string | null;
+}
+
+/** 계좌 하나의 러너 제어(runtime.sqlite kill_switch + human_account_control, 러너와 같은 판독기). state = ABSENT · CLEAR · ENGAGED · UNREADABLE. */
+export interface ControlAccount {
+  state_dir: string | null;
+  account_id: string;
+  market: string | null;
+  state: string | null;
+  blank_reason: string | null;
+  /** 저장 사실이 말하는 실행 장소(SHADOW · KIS_PAPER · UNKNOWN) — 계좌 이름으로 추측하지 않는다(서버). */
+  venue_kind: string | null;
+  /** 이 계좌가 시장의 Shadow 계좌(머리 값의 범위)인지. */
+  shadow: boolean | null;
+}
+
+/** Shadow 가 아닌 계좌들(모의투자 등)을 장소별로 — 머리 값에 합치지 않는다. */
+export interface OtherVenue {
+  venue_kind: string;
+  on: boolean | null;
+  account_ids: string[];
+}
+
+export interface KillAccount extends ControlAccount {
+  engaged: boolean | null;
+  /** 러너가 이 계좌의 신규 위험을 막는지(ENGAGED·UNREADABLE = true — 판독 불가는 킬로 취급). */
+  blocks_new_risk: boolean | null;
+  reason: string | null;
+  actor: string | null;
+  engaged_at: string | null;
+}
+
+export interface EntryAccount extends ControlAccount {
+  paused: boolean | null;
+  /** 제어 행 마지막 기록 시각(러너는 정지 시작 시각을 따로 저장하지 않는다). */
+  updated_at: string | null;
 }
 
 export interface EntryState {
@@ -154,12 +204,23 @@ export interface EntryState {
   reason: string | null;
   since: string | null;
   blank_reason: string | null;
+  /** `RUST_RUNTIME`(러너 runtime.sqlite) · `NOT_CONFIGURED`. 키가 없는 생산자(옛 골든)는 null. */
+  source: string | null;
+  /** 머리 값(paused)의 범위 — `SHADOW` = 시장별 Shadow 계좌만. */
+  scope: string | null;
+  accounts: EntryAccount[];
+  other_venues: OtherVenue[];
 }
 
 export interface KillState {
   active: boolean | null;
   reason: string | null;
   blank_reason: string | null;
+  source: string | null;
+  /** 머리 값(active)의 범위 — `SHADOW` = 시장별 Shadow 계좌만. */
+  scope: string | null;
+  accounts: KillAccount[];
+  other_venues: OtherVenue[];
 }
 
 /** 조치 요청 한 건. 원장 행에 id·제목이 없으면 null — 사유는 `owner_requests.blank_reason` 에 온다(항목 단위 허용). */
@@ -235,6 +296,43 @@ export interface SafetyData {
 
 export type SafetyEnvelope = Envelope<typeof SCHEMA.safety, SafetyData>;
 
+/** 계좌별 제어 행 목록(키가 없는 옛 생산자 = 빈 목록). */
+function controlAccounts<T extends object>(
+  value: unknown,
+  path: string,
+  extra: (o: Record<string, unknown>, p: string) => T,
+): (ControlAccount & T)[] {
+  if (value === null) return [];
+  return arr(value, path).map((a, i) => {
+    const ap = `${path}[${i}]`;
+    const ao = obj(a, ap);
+    return {
+      state_dir: strOrNull(opt(ao, 'state_dir'), `${ap}.state_dir`),
+      account_id: str(has(ao, 'account_id', ap), `${ap}.account_id`),
+      market: strOrNull(opt(ao, 'market'), `${ap}.market`),
+      state: strOrNull(opt(ao, 'state'), `${ap}.state`),
+      blank_reason: blankReasonOptional(ao, ap),
+      venue_kind: strOrNull(opt(ao, 'venue_kind'), `${ap}.venue_kind`),
+      shadow: boolOrNull(opt(ao, 'shadow'), `${ap}.shadow`),
+      ...extra(ao, ap),
+    };
+  });
+}
+
+/** Shadow 아닌 계좌의 장소별 묶음(키가 없는 옛 생산자 = 빈 목록). `flag` = 그 묶음의 값 키(active · paused). */
+function otherVenues(value: unknown, path: string, flag: 'active' | 'paused'): OtherVenue[] {
+  if (value === null) return [];
+  return arr(value, path).map((v, i) => {
+    const vp = `${path}[${i}]`;
+    const vo = obj(v, vp);
+    return {
+      venue_kind: str(has(vo, 'venue_kind', vp), `${vp}.venue_kind`),
+      on: boolOrNull(has(vo, flag, vp), `${vp}.${flag}`),
+      account_ids: arr(has(vo, 'account_ids', vp), `${vp}.account_ids`).map((x, j) => str(x, `${vp}.account_ids[${j}]`)),
+    };
+  });
+}
+
 function parseSafetyData(value: unknown, path: string): SafetyData {
   const o = obj(value, path);
   return {
@@ -267,17 +365,51 @@ function parseSafetyData(value: unknown, path: string): SafetyData {
               blank_reason: blankReasonRequired(dO, dp),
             };
           }),
+      heartbeats: opt(r, 'heartbeats') === null
+        ? []
+        : arr(opt(r, 'heartbeats'), `${p}.heartbeats`).map((h, i) => {
+            const hp = `${p}.heartbeats[${i}]`;
+            const hO = obj(h, hp);
+            return {
+              state_dir: str(has(hO, 'state_dir', hp), `${hp}.state_dir`),
+              pid: intOrNull(opt(hO, 'pid'), `${hp}.pid`),
+              execution_mode: strOrNull(opt(hO, 'execution_mode'), `${hp}.execution_mode`),
+              venue_kind: strOrNull(opt(hO, 'venue_kind'), `${hp}.venue_kind`),
+              phase: strOrNull(opt(hO, 'phase'), `${hp}.phase`),
+              sent_at: timeOrNull(opt(hO, 'sent_at'), `${hp}.sent_at`),
+              age_sec: numOrNull(opt(hO, 'age_sec'), `${hp}.age_sec`),
+              status: strOrNull(opt(hO, 'status'), `${hp}.status`),
+              blank_reason: blankReasonOptional(hO, hp),
+            };
+          }),
     })),
     entry: nullableObj(has(o, 'entry', path), `${path}.entry`, (e, p) => ({
       paused: boolOrNull(has(e, 'paused', p), `${p}.paused`),
       reason: strOrNull(has(e, 'reason', p), `${p}.reason`),
       since: timeOrNull(has(e, 'since', p), `${p}.since`),
       blank_reason: blankReasonOptional(e, p),
+      source: strOrNull(opt(e, 'source'), `${p}.source`),
+      scope: strOrNull(opt(e, 'scope'), `${p}.scope`),
+      other_venues: otherVenues(opt(e, 'other_venues'), `${p}.other_venues`, 'paused'),
+      accounts: controlAccounts(opt(e, 'accounts'), `${p}.accounts`, (a, ap) => ({
+        paused: boolOrNull(opt(a, 'paused'), `${ap}.paused`),
+        updated_at: timeOrNull(opt(a, 'updated_at'), `${ap}.updated_at`),
+      })),
     })),
     kill: nullableObj(has(o, 'kill', path), `${path}.kill`, (k, p) => ({
       active: boolOrNull(has(k, 'active', p), `${p}.active`),
       reason: strOrNull(has(k, 'reason', p), `${p}.reason`),
       blank_reason: blankReasonOptional(k, p),
+      source: strOrNull(opt(k, 'source'), `${p}.source`),
+      scope: strOrNull(opt(k, 'scope'), `${p}.scope`),
+      other_venues: otherVenues(opt(k, 'other_venues'), `${p}.other_venues`, 'active'),
+      accounts: controlAccounts(opt(k, 'accounts'), `${p}.accounts`, (a, ap) => ({
+        engaged: boolOrNull(opt(a, 'engaged'), `${ap}.engaged`),
+        blocks_new_risk: boolOrNull(opt(a, 'blocks_new_risk'), `${ap}.blocks_new_risk`),
+        reason: strOrNull(opt(a, 'reason'), `${ap}.reason`),
+        actor: strOrNull(opt(a, 'actor'), `${ap}.actor`),
+        engaged_at: timeOrNull(opt(a, 'engaged_at'), `${ap}.engaged_at`),
+      })),
     })),
     pending_control_requests: countOrNull(
       has(o, 'pending_control_requests', path),

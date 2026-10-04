@@ -633,6 +633,8 @@ export interface WatchlistData {
   disclosures: { state: SectionState };
   counts: { KR: number; US: number; unknown: number } | null;
   rows: WatchRow[] | null;
+  /** rows 가 null 인 사유(서버 — 관심종목 생산자 퇴역 · 러너 후보는 어디에). 옛 생산자는 null. */
+  rows_blank_reason: string | null;
   runner_join_blank_reason: string | null;
   gaps: Gap[];
   row_defects: RowDefect[];
@@ -664,6 +666,7 @@ export function parseWatchlist(raw: unknown): WatchlistEnvelope {
         unknown: intOrNull(has(c, 'unknown', cp), `${cp}.unknown`) ?? 0,
       })),
       rows: rows === null ? null : lenientList(rows, `${path}.rows`, parseWatchRow, defects, looseId('symbol')),
+      rows_blank_reason: strOrNull(opt(o, 'rows_blank_reason'), `${path}.rows_blank_reason`),
       runner_join_blank_reason: strOrNull(has(o, 'runner_join_blank_reason', path), `${path}.runner_join_blank_reason`),
       gaps: parseGaps(has(o, 'gaps', path), `${path}.gaps`),
       row_defects: defects,

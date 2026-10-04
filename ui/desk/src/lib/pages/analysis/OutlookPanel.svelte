@@ -145,6 +145,7 @@
           {/if}
         </dl>
         {#if d.acc.tranche_text}<p class="line">{d.acc.tranche_text}</p>{/if}
+        {#if d.acc.runner_execution?.text}<p class="line" use:tip={[d.acc.runner_execution.code, d.acc.runner_execution.no_trade_reason].filter(Boolean).join(' · ') || null}>{d.acc.runner_execution.text}</p>{/if}
       {/if}
 
       <h3 class="sub">관점별 지평 점수 <span class="dim">— 연구용 사전 점수(주문 입력 아님) · 지평끼리 합산 없음{d.horizons.analysis_basis ? ` · ${say('outlookBasis', d.horizons.analysis_basis)}` : ''}{d.horizons.pit_cutoff ? ` · ${kstStamp(d.horizons.pit_cutoff, now.minute)}` : ''}</span></h3>

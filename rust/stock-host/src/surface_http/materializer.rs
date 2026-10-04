@@ -293,6 +293,8 @@ impl Model {
             | Model::RuntimeSystem => runtime::SOURCE_KIND,
             // The scan export joined with the runner's own facts (§17).
             Model::DiscoverKr | Model::DiscoverUs | Model::Watchlist => discover::JOINED_KIND,
+            // The retired scan's heads joined with the runner's own candidates.
+            Model::CandidatesTop5 | Model::CandidatesFull => discover::JOINED_KIND,
             _ => super::envelope::SOURCE_KIND,
         }
     }
@@ -940,7 +942,17 @@ impl Materializer {
             market_context::market_context(&self.lake, now_us),
         ));
         if let Some((_, safety)) = built.iter_mut().find(|(model, _)| *model == Model::Safety) {
-            runtime::apply_runner(safety, &runtime_read);
+            super::safety::apply_runtime(safety, &runtime_read);
+        }
+        // The briefing's candidates are the runner's own (the Python scan is retired) —
+        // joined after stage 4, which reads the scan blocks of `view=full`.
+        for (model, output) in built.iter_mut() {
+            let limit = match model {
+                Model::CandidatesTop5 => Some(briefing::TOP_CANDIDATES),
+                Model::CandidatesFull => None,
+                _ => continue,
+            };
+            discover::apply_runner_candidates(output, &runtime_read, &self.names, limit);
         }
         // The briefing's per-market session briefs (§15 note 2026-09-27).
         self.session_briefs.refresh();

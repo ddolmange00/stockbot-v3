@@ -25,40 +25,43 @@ function contractPath(fn: () => unknown): string {
 }
 
 describe('생산자 골든은 §17 가드를 통과한다(두 시장 같은 깊이)', () => {
-  it('후보 국장·미장 — 스캔 행 · 러너 조인 · 토글 수 · 서버 공백', () => {
+  it('후보 국장·미장 — 표시 스캔 퇴역 · 러너 발굴 · 토글 수 · 서버 공백', () => {
     const kr = parseDiscover(raw('discoverKr')).data;
     const us = parseDiscover(raw('discoverUs')).data;
     expect(kr.market).toBe('KR');
     expect(us.market).toBe('US');
     expect(kr.counts).toEqual(us.counts);
-    expect(kr.rows?.map((r) => r.display_rank)).toEqual([1, 2, 3, 4, 5, 6, 7]);
-    const samsung = kr.rows!.find((r) => r.symbol === '005930')!;
-    expect(samsung.runner?.[0].state).toBe('SCENARIO_READY');
-    expect(samsung.match?.outcomes.map((o) => o.status)).toEqual(['REJECTED', 'SUPPORTED']);
-    // 러너가 들고 있지 않은 종목은 [] — 모름(null)과 다르다.
-    expect(kr.rows!.find((r) => r.symbol === '000100')!.runner).toEqual([]);
+    // 표시 스캔은 두 시장 모두 퇴역(국장 = 구 Python 스캔 동결본) — 스캔 행·깔때기·면 없이 사유, 후보는 러너 발굴 블록.
+    for (const d of [kr, us]) {
+      expect(d.scan).toBeNull();
+      expect(d.rows).toBeNull();
+      expect(d.facets).toBeNull();
+      expect(d.rows_blank_reason).toContain('러너 발굴');
+      expect(d.gaps.map((g) => g.field)).toEqual(expect.arrayContaining(['scan']));
+    }
+    expect(kr.counts.KR).toEqual({ scan: null, runner: 3 });
     expect(kr.runner.runtime_source.status).toBe('READY');
-    expect(kr.runner.not_in_scan).toBe(1);
-    // 미장 표시 스캔 퇴역(STR-25 S4) — 스캔 행 없이 사유, 후보는 러너 발굴 블록.
-    expect(us.scan).toBeNull();
-    expect(us.rows).toBeNull();
-    expect(us.rows_blank_reason).toContain('러너 발굴');
+    expect(kr.runner.rows?.find((c) => c.symbol === '005930')?.state).toBe('SCENARIO_READY');
     expect(us.runner.rows?.map((c) => c.symbol)).toEqual(['AAPL']);
     expect(us.core.status).toBe('PRESENT');
     expect(kr.core.status).toBe('MISSING');
     expect(kr.core.rows).toBeNull();
-    expect(us.gaps.map((g) => g.field)).toEqual(expect.arrayContaining(['scan']));
     // P-09 의 60일 일봉·밸류에이션·최근 이벤트는 칸마다 ui.symbol_quick.v1 이 채운다 — 후보 모델은 더 공백으로 선언하지 않는다.
     for (const d of [kr, us]) expect(d.gaps.map((g) => g.field).filter((f) => f.startsWith('compare_'))).toEqual([]);
     expect(kr.row_defects).toEqual([]);
   });
 
-  it('관심종목 · 검색식 — 시장 미상 행은 null 로 남고, 미장 영수증은 사유', () => {
+  it('관심종목 · 검색식 — 퇴역 생산자는 null + 사유, 미장 영수증은 사유', () => {
+    // 관심종목 목록은 퇴역 생산자(구 Python) — 행·건수 null + 사유(러너 후보가 어디 있는지), 구획 상태도 퇴역.
     const w = parseWatchlist(raw('watchlist')).data;
-    expect(w.counts).toEqual({ KR: 2, US: 1, unknown: 1 });
-    expect(w.rows!.find((r) => r.symbol === 'ZZZZ9')!.market).toBeNull();
+    expect(w.rows).toBeNull();
+    expect(w.counts).toBeNull();
+    expect(w.rows_blank_reason).toContain('러너 블록');
+    expect(w.state.health).toBe('RETIRED_PRODUCER');
     const s = parseScreener(raw('screener')).data;
-    expect(s.markets.KR.receipts?.rows.length).toBe(2);
+    // 국장 검색식 영수증도 퇴역 스캔의 산출물 — null + 사유.
+    expect(s.markets.KR.receipts).toBeNull();
+    expect(s.markets.KR.receipts_blank_reason).toContain('구 Python 국장 표시 스캔');
     expect(s.markets.US.receipts).toBeNull();
     expect(s.markets.US.receipts_blank_reason).toBeTruthy();
     expect(s.markets.US.factor_screen?.rows.length).toBe(2);
@@ -87,13 +90,7 @@ describe('생산자 골든은 §17 가드를 통과한다(두 시장 같은 깊�
 });
 
 describe('가드는 계약 밖 값을 거부하고, 행 결함은 그 행만 뺀다', () => {
-  it('러너 조인이 목록도 null 도 아니면 행 결함', () => {
-    const r = raw('discoverKr');
-    r.data.rows[0].runner = 'unknown';
-    const d = parseDiscover(r).data;
-    expect(d.rows?.length).toBe(6);
-    expect(d.row_defects[0].reason).toContain('runner');
-  });
+  // (스캔 행의 러너 조인 결함 가드 — 스캔 행을 내는 생산자가 퇴역해 골든에 행이 없다. 가드 코드는 그대로.)
 
   it('시장이 KR·US 밖이면 모델 오류', () => {
     const r = raw('discoverUs');
@@ -110,7 +107,24 @@ describe('가드는 계약 밖 값을 거부하고, 행 결함은 그 행만 뺀
 });
 
 describe('화면 계산 — 값을 만들지 않는다', () => {
-  const rows = (): ScanRow[] => parseDiscover(raw('discoverKr')).data.rows!;
+  // 순수 화면 함수의 단위 시험 — 스캔 행을 내던 생산자가 퇴역해 골든에 행이 없어, 형식이 맞는 행을 여기서 만든다.
+  const scanRow = (over: Partial<ScanRow>): ScanRow => ({
+    display_rank: null, rank: null, symbol: null, name: null, market: 'KR', sector: null, board: null, grade: null,
+    scores: { context: null, swing: null, intraday: null }, scan_strategy: null, scan_strategies: [], entry_strategy: null,
+    playbook: null, candidate_types: [], candidate_origin: null, style: null, sector_rs_flag: null, key_levels: null,
+    do_not_chase_above: null, current_price: null, current_price_asof: null, current_price_stale: null, current_price_basis: null,
+    current_price_date: null, industry: null, reference_price: { value: null, basis: 'SCAN_PRICE', as_of: null }, change: null,
+    level_distance_atr: null, thesis: null, invalidation: [], match: null, missing_capabilities: [], risk_flags: [],
+    candidate_id: null, scan_run_id: null, watchlisted: null, runner: null, blank_reason: null,
+    ...over,
+  });
+  const grade = (g: string) => ({ grade: g, axes_hit: [], axes_missing: [], basis: null });
+  const rows = (): ScanRow[] => [
+    scanRow({ display_rank: 1, symbol: '005930', grade: grade('B'), scan_strategy: 'PULLBACK_TREND', match: { status: 'VALID', outcomes: [] }, scores: { context: 88.2, swing: null, intraday: null } }),
+    scanRow({ display_rank: 2, symbol: '000660', grade: grade('B'), scan_strategy: 'PULLBACK_TREND', match: { status: 'UNSUPPORTED', outcomes: [] } }),
+    scanRow({ display_rank: 3, symbol: '035720', grade: grade('C'), scan_strategy: 'BREAKOUT', match: { status: 'VALID', outcomes: [] } }),
+    scanRow({ display_rank: 4, symbol: '123456', scan_strategy: 'BREAKOUT', scores: { context: 70, swing: null, intraday: null } }),
+  ];
 
   it('가상 스크롤: 보이는 행 + 위아래 여유만 그린다(218행 → 30행 안쪽)', () => {
     const w = virtualWindow(0, 600, 60, 218, 8);
@@ -148,19 +162,12 @@ describe('화면 계산 — 값을 만들지 않는다', () => {
   });
 
   it('목록 칸: 등급+점수 한 칸 · 변화율은 서버 % 그대로(없으면 사유와 "—")', () => {
-    const kr = parseDiscover(raw('discoverKr')).data;
-    const r = kr.rows![0];
-    expect(gradeScoreText(r)).toBe(`${r.grade?.grade ?? '—'} ${r.scores.context === null ? '—' : r.scores.context.toFixed(1)}`);
-    for (const row of kr.rows!) {
-      expect(row.change).not.toBeNull();
-      if (row.current_price !== null && row.reference_price.value !== null && row.reference_price.value > 0) {
-        expect(row.change!.pct).toBeCloseTo((row.current_price / row.reference_price.value - 1) * 100, 2);
-      }
+    for (const r of rows()) {
+      expect(gradeScoreText(r)).toBe(`${r.grade?.grade ?? '—'} ${r.scores.context === null ? '—' : r.scores.context.toFixed(1)}`);
     }
     expect(pctText(null)).toBe('—');
     expect(pctText(7.9231)).toBe('+7.92%');
     expect(pctText(-0.5)).toBe('−0.50%');
-    expect(kr.facets?.scan_strategy.length).toBeGreaterThan(0);
   });
 
   it('비교 바구니: 최대 3, 같은 행은 빼기', () => {

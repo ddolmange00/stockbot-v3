@@ -141,6 +141,8 @@ export interface OutlookData {
     eligibility: { verdict: string; parts: { part: string; label: string; verdict: string }[]; note: string | null } | null;
     tranche_text: string | null;
     package_state: string | null;
+    /** 러너가 모아가기 트랜치를 어떻게 처리하는지(서버 원문 — 지금은 ACCUMULATE_UNMANAGED 거부, composition/plan.rs). 옛 응답은 null. */
+    runner_execution: { code: string | null; no_trade_reason: string | null; text: string | null } | null;
   } | null;
   horizons: {
     scores: HorizonScore[];
@@ -321,6 +323,13 @@ export function parseOutlookData(value: unknown, path: string): OutlookData {
             : null,
           tranche_text: maybe(opt(acc, 'tranche_rule')) ? s(maybe(opt(acc, 'tranche_rule')) as Obj, 'text', path) : null,
           package_state: maybe(opt(acc, 'package')) ? s(maybe(opt(acc, 'package')) as Obj, 'runtime_state', path) : null,
+          runner_execution: maybe(opt(acc, 'runner_execution'))
+            ? {
+                code: s(maybe(opt(acc, 'runner_execution')) as Obj, 'code', path),
+                no_trade_reason: s(maybe(opt(acc, 'runner_execution')) as Obj, 'no_trade_reason', path),
+                text: s(maybe(opt(acc, 'runner_execution')) as Obj, 'text', path),
+              }
+            : null,
         }
       : null,
     horizons: {

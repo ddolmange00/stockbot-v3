@@ -82,7 +82,7 @@
       {@const d = env.data}
       {#if d.rows === null}
         <StateLine state={d.state} />
-        <p class="blank">관심종목 — {d.state.blank_reason ?? '구획 없음'}</p>
+        <p class="blank">관심종목 — {d.rows_blank_reason ?? d.state.blank_reason ?? '구획 없음'}</p>
       {:else}
         {@const rows = visible(d.rows)}
         {@const selected = rows.find((r) => keyOf(r) === st.watchSelected) ?? rows[0] ?? null}

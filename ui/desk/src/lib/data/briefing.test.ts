@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest';
 import candidatesFullB from '../../../../../rust/stock-host/tests/fixtures/legacy/golden/candidates_full_now_b.json';
 import { FIXTURE_REPORT_SCOPE, GOLDEN_NOW, fixtureFacts, fixtureReport, fixtureTopic, goldenEnvelope } from '../fixtures/index';
-import { flowCum, krw100m, laneSummary, stateLine, topRows, unknownMarketCount, unknownMarketNote } from '../pages/brief/view';
+import { flowCum, krw100m, stateLine, topRows, unknownMarketCount, unknownMarketNote } from '../pages/brief/view';
 import { calendarInterp } from '../pages/brief/calendar';
 import { axisBasisLine, steps } from '../pages/brief/event';
 import {
@@ -56,17 +56,23 @@ describe('ui.briefing.v1', () => {
     expect(g.excluded_inputs).toEqual([['kr_night_futures', '야간선물 세션 종료']]);
   });
 
-  it('세션 요약 = 서버 판정 status · 구획 as-of 는 export 시각 기준으로 구분된다', () => {
+  it('세션 요약 = 구 Python 해석(동결 구획) — 생산자 퇴역 상태 · 컷오프 시각을 관측 시각으로 쓰지 않는다', () => {
     const s = env.data.session_summary;
-    expect(s.status).toBe('LIVE');
     expect(s.ai?.kst_date).toBe('2026-09-23');
-    expect(s.state?.as_of_basis).toBe('EXPORT_CUTOFF');
-    expect(stateLine(s.state!, NOW_A).text).toBe('실시간 · export 시각 기준 12:00:00 (1분 전)');
+    expect(s.state?.health).toBe('RETIRED_PRODUCER');
+    expect(s.state?.as_of).toBeNull();
+    expect(stateLine(s.state!, NOW_A).text).toContain('생산자 퇴역');
+  });
+
+  it('구획 as-of 는 export 시각 기준으로 구분된다(머리줄 구획)', () => {
+    expect(env.data.header.state?.as_of_basis).toBe('EXPORT_CUTOFF');
+    expect(stateLine(env.data.header.state!, NOW_A).text).toBe('실시간 · export 시각 기준 12:00:00 (1분 전)');
   });
 
   it('외부 = 네 구획 각자 상태 · 제품 AI 요약', () => {
     const x = env.data.external;
-    expect([x.night_products, x.tokenized_markets, x.position_consensus, x.context_signals].map((p) => p.state.health)).toEqual(['LIVE', 'LIVE', 'LIVE', 'LIVE']);
+    // 맥락 신호(external_context_features)는 구 Python export 동결 구획 — 생산자 퇴역.
+    expect([x.night_products, x.tokenized_markets, x.position_consensus, x.context_signals].map((p) => p.state.health)).toEqual(['LIVE', 'LIVE', 'LIVE', 'RETIRED_PRODUCER']);
     expect(x.night_products.gdr).toEqual([]);
     expect(x.context_signals.top.length).toBe(6);
     expect(x.products_ai.external_products_summary).toBeTruthy();
@@ -111,7 +117,8 @@ describe('ui.sector_flow.v1', () => {
   it('미장 섹터 = 실시간·일간 두 축을 따로(합치지 않음) · 결합 거부 사유는 원문 그대로', () => {
     expect(env.data.us_sectors.live.rows?.map((r) => r.symbol)).toEqual(['XLK', 'XLE']);
     expect(env.data.us_sectors.daily.rows?.length).toBe(2);
-    expect(env.data.analysis.state).toMatchObject({ health: 'PARTIAL', error_code: 'SECTION_SOURCE_DATE_MISMATCH' });
+    // 수급 분석은 구 Python 스캔 동결 구획 — 상태는 생산자 퇴역, 생산자 오류 코드·사유 원문은 그대로.
+    expect(env.data.analysis.state).toMatchObject({ health: 'RETIRED_PRODUCER', error_code: 'SECTION_SOURCE_DATE_MISMATCH' });
     expect(env.data.analysis.state.blank_reason).toContain('같은 세션의 강세·괴리로 해석하지 않습니다');
   });
 
@@ -253,11 +260,14 @@ describe('ui.event_radar.v1', () => {
   const env = parseEventRadar(raw('eventRadar'));
 
   it('핵심 5 = 서버 top5 순서 그대로, 시장 거르기는 행의 market 으로만 — 빠지는 시장 미상(인물) 사건은 건수로 알린다', () => {
+    // 관심종목 공시(구 Python 수집) 퇴역 — 공시 사건이 없어 핵심 5 는 인물 원문뿐.
     const ids = env.data.top5;
+    expect(ids).toEqual(['FIGURE:p-high', 'FIGURE:p-medium']);
+    expect(env.data.items.some((e) => e.type === 'DISCLOSURE')).toBe(false);
     const all = topRows(env.data.items, ids, 'all');
     expect(all.map((e) => e.id)).toEqual(ids);
-    expect(topRows(env.data.items, ids, 'KR').map((e) => e.id)).toEqual(['DART:20260923000222', 'DART:20260923000111']);
-    expect(topRows(env.data.items, ids, 'US').map((e) => e.id)).toEqual(['SEC:AAPL:0000320193-26-000100']);
+    expect(topRows(env.data.items, ids, 'KR')).toEqual([]);
+    expect(topRows(env.data.items, ids, 'US')).toEqual([]);
     // 인물 원문 2건(market null)은 국장·미장에서 빠진다 — 소리 없이가 아니라 "시장 미상 2건 — 통합에서 보임"(§15 화면 규칙).
     expect(all.filter((e) => e.market === null).map((e) => e.id)).toEqual(['FIGURE:p-high', 'FIGURE:p-medium']);
     expect(unknownMarketNote(unknownMarketCount(all, 'KR'))).toBe('시장 미상 2건 — 통합에서 보임');
@@ -273,13 +283,13 @@ describe('ui.event_radar.v1', () => {
 
   it('형식 결함 사건 = 그 행만 빠지고 사유가 남는다 — top5 가 가리켜도 모델은 받아들인다(핵심 5 에서 그 사건만 빠짐)', () => {
     const bad = raw('eventRadar');
-    const i = (bad.data.items as Loose[]).findIndex((e) => e.id === 'DART:20260923000222');
+    const i = (bad.data.items as Loose[]).findIndex((e) => e.id === 'FIGURE:p-high');
     bad.data.items[i].at = '2026-09-23 10:00:00';
     const parsed = parseEventRadar(bad);
-    expect(parsed.data.items.some((e) => e.id === 'DART:20260923000222')).toBe(false);
-    expect(parsed.data.row_defects.map((d) => d.id)).toEqual(['DART:20260923000222']);
+    expect(parsed.data.items.some((e) => e.id === 'FIGURE:p-high')).toBe(false);
+    expect(parsed.data.row_defects.map((d) => d.id)).toEqual(['FIGURE:p-high']);
     expect(parsed.data.top5).toEqual(env.data.top5);
-    expect(topRows(parsed.data.items, parsed.data.top5, 'all').map((e) => e.id)).not.toContain('DART:20260923000222');
+    expect(topRows(parsed.data.items, parsed.data.top5, 'all').map((e) => e.id)).not.toContain('FIGURE:p-high');
   });
 
   it('뉴스 = 해석 null + 사유 원문 · AI 메모는 4단 밖(제목 기반)', () => {
@@ -291,12 +301,6 @@ describe('ui.event_radar.v1', () => {
 
   it('4단 = 원천 문장 그대로(공시 findings text · 인물 key_points · 입장·반응 확인 · 지분 사실)', () => {
     const byId = (id: string) => env.data.items.find((e) => e.id === id)?.interpretation ?? null;
-    expect(steps(byId('DART:20260923000111')).map((s) => s.lines)).toEqual([
-      ['주요사항보고서(자기주식취득결정)'],
-      ['취득 예정 금액 3조원'],
-      ['삼성전자가 3조원 규모 자사주 취득을 결정했다(원문 실독).'],
-      [],
-    ]);
     // 인물 핵심 변화 = key_points `{point, topic}` → "topic — point"(원문 JSON 아님) · 방향 줄 = 입장 · 근거(반응 없음).
     const high = env.data.items.find((e) => e.id === 'FIGURE:p-high')!;
     expect(high.interpretation?.key_points).toEqual([
@@ -311,7 +315,6 @@ describe('ui.event_radar.v1', () => {
       ['입장 판단 불가', '근거 관세 발언 — 통화정책 톤을 판정할 원문 근거가 없음'],
     ]);
     expect(steps(byId('DART:20260923900001'))[1]?.lines).toContain('shares_change 1000');
-    expect(byId('DART:20260923000222')?.blank_reason).toContain('원문 추출 사실 없음');
   });
 
   it('인물 반응 = 확인 코드 · 반응 축 "label_ko · +5분 p5% · +30분 p30%"(§15 변화율) — 규칙 문장(confirmation_ko)은 서버가 싣지 않는다', () => {
@@ -370,9 +373,10 @@ describe('ui.event_radar.v1', () => {
 });
 
 describe('ui.automation.v1 · ui.candidate_row.v1', () => {
-  it('자동매매 요약 = 시장별 보유·대기·오늘 체결 + 사유 원문(골든 자리표시 mtime 은 null)', () => {
+  it('자동매매 요약 = 시장별 보유·대기·오늘 체결 + 사유 원문(골든 자리표시 mtime 은 null) — 국장 보유·대기는 퇴역 생산자라 null', () => {
     const env = parseAutomation(raw('automation'));
-    expect(env.data.markets.KR).toMatchObject({ holding_count: 2, waiting_count: 3, today_fill_count: 3 });
+    expect(env.data.markets.KR).toMatchObject({ holding_count: null, waiting_count: null, today_fill_count: 3 });
+    expect(env.data.markets.KR?.blank_reason).toContain('생산자 퇴역');
     expect(env.data.markets.US?.as_of).toBeNull();
     expect(env.data.markets.US?.today_fill_count).toBe(0);
     expect(env.data.markets.US?.blank_reason).toContain('체결 원장 파티션 없음');
@@ -383,25 +387,25 @@ describe('ui.automation.v1 · ui.candidate_row.v1', () => {
     const kr = env.data.markets.KR!;
     expect(kr.as_of_basis).toBe('EXPORT_CUTOFF');
     expect(env.data.markets.US?.as_of_basis).toBe('FILE_MTIME');
-    expect(kr.lane_counts).toContainEqual(['INVALIDATED', null]);
-    expect(new Map(kr.lane_status ?? []).get('INVALIDATED')).toEqual({ status: 'UNSUPPORTED', missing_capability: 'INVALIDATION_FEED' });
-    const lanes = laneSummary(kr.lane_counts, kr.lane_status);
-    expect(lanes.unknown).toBe(1);
-    expect(lanes.text).toContain('무효 —(미지원 · INVALIDATION_FEED)');
-    expect(lanes.text).toContain('관찰 2');
+    // 국장 레인은 퇴역 생산자 — 개수를 모르면 0 이 아니라 null.
+    expect(kr.lane_counts).toBeNull();
+    expect(kr.lane_status).toBeNull();
     // lane_status 가 없는 생산자(서버 반영 전)도 받는다.
     const older = raw('automation');
-    delete older.data.markets.KR.lane_status;
-    expect(parseAutomation(older).data.markets.KR?.lane_status).toBeNull();
+    delete older.data.markets.US.lane_status;
+    expect(parseAutomation(older).data.markets.US?.lane_status).toBeNull();
   });
 
-  it('후보 top5 = 시장별 5행, 서버 판정(before_session) 그대로 — 미장은 표시 스캔 퇴역 사유만', () => {
+  it('후보 top5 = 두 시장 모두 표시 스캔 퇴역 — 행·스캔·깔때기 없이 사유(러너 발굴을 가리킨다)', () => {
     const env = parseCandidates(raw('candidates'));
     const kr = env.data.markets.KR!;
     const us = env.data.markets.US!;
-    expect(kr.rows.map((r) => r.display_rank)).toEqual([1, 2, 3, 4, 5]);
-    expect(kr.scan?.before_session).toBe(false);
-    expect(kr.funnel?.skipped_by_reason).toEqual([['EXPIRED', 1], ['NO_TEMPLATE', 3]]);
+    expect(kr.rows).toEqual([]);
+    expect(kr.scan).toBeNull();
+    expect(kr.funnel).toBeNull();
+    expect(kr.blank_reason).toContain('러너 발굴');
+    // 빌더 골든에는 러너 블록이 없다(서버 materializer 가 붙인다) — 키가 없으면 null.
+    expect(kr.runner).toBeNull();
     // STR-25 S4: 미장 표시 스캔·후보 파일 퇴역 — 행·스캔·깔때기 없음, 사유는 러너 발굴을 가리킨다.
     expect(us.rows).toEqual([]);
     expect(us.scan).toBeNull();
@@ -411,7 +415,7 @@ describe('ui.automation.v1 · ui.candidate_row.v1', () => {
 
   it('후보 전체(view=full, now_b)도 같은 가드', () => {
     const env = parseCandidates(goldenEnvelope('ui.candidate_row.v1', 'f1a0c3e5b7d90b0b', GOLDEN_NOW.b, candidatesFullB));
-    expect(env.data.markets.KR?.rows.length).toBe(7);
+    expect(env.data.markets.KR?.rows.length).toBe(0);
     expect(env.data.markets.US?.rows.length).toBe(0);
     expect(env.source.files.find((f) => f.name === 'surface_snapshot')?.status).toBe('STALE');
   });
