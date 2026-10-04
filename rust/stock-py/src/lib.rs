@@ -409,6 +409,18 @@ fn bars_partition(market: &str, tf: &str, date_iso: &str) -> PyResult<String> {
     lake::bars_partition(market, tf, date_iso).map_err(to_py_err)
 }
 
+/// `serde_json` 의 compact 직렬화 — lake 가 payload 열을 대조하는 정본 형태
+/// (`stock_lake::schema`: 파싱한 값을 다시 쓴 문자열과 같아야 한다). Python `json.dumps` 는 일부
+/// 실수를 다르게 쓴다(`3.125e-05` ↔ `0.00003125`, 1e-5 ≤ |x| < 1e-4 등) — 정본 JSON 을 쓰는
+/// Python 쪽(`stockbot_io.normalize.events.canonical_json`)은 이 함수를 거쳐 두 구현이 갈리지 않는다.
+#[pyfunction]
+fn canonical_json(text: &str) -> PyResult<String> {
+    let value: serde_json::Value = serde_json::from_str(text)
+        .map_err(|error| PyValueError::new_err(format!("canonical_json: not JSON: {error}")))?;
+    serde_json::to_string(&value)
+        .map_err(|error| PyValueError::new_err(format!("canonical_json: {error}")))
+}
+
 /// 연장 시간(장전·장후) 분봉의 lake 파티션 경로(`stock_domain::lake::bars_ext_partition`) —
 /// `bars` 와 다른 dataset(`bars_ext`)이다. intraday timeframe 만.
 #[pyfunction]
@@ -574,6 +586,7 @@ fn stockcore(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(candidate_id_parts, m)?)?;
     m.add_function(wrap_pyfunction!(bars_partition, m)?)?;
     m.add_function(wrap_pyfunction!(bars_ext_partition, m)?)?;
+    m.add_function(wrap_pyfunction!(canonical_json, m)?)?;
     m.add_function(wrap_pyfunction!(minute_session, m)?)?;
     m.add_function(wrap_pyfunction!(volume_basis, m)?)?;
     m.add_function(wrap_pyfunction!(effective_bar_quality, m)?)?;

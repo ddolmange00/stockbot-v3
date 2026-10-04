@@ -49,7 +49,11 @@ EVENT_COLUMNS = (
 
 
 def canonical_json(payload: Mapping[str, Any]) -> str:
-    return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    """The lake's canonical compact JSON: sorted keys, then ``serde_json``'s own re-serialization
+    (``stockcore.canonical_json``) — Python writes some floats differently (``3.125e-05`` where the lake
+    expects ``0.00003125``, a Tiingo 1:32000 split factor refused 2026-10-05), and the lake checks a
+    payload against its own re-serialization (``stock_lake::schema``)."""
+    return stockcore.canonical_json(json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False))
 
 
 def event_id_of(source_id: str, source_event_id: str, event_kind: str, revision: int) -> str:

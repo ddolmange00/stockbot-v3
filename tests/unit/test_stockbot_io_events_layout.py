@@ -202,3 +202,22 @@ def test_events_jobs_stop_before_any_call_until_the_layout_is_migrated(
     # 기업행위 원천 계열만 연다(kis_vi 파티션은 읽지 않는다).
     read = [r for r in manifest["source_revisions"] if r.startswith("events:")]
     assert read == ["events:market=KR/source=dart_ds005/period=2026:gen1"]
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        # Python's json.dumps writes 3.125e-05; serde_json (the lake's check) writes the decimal.
+        ({"splitFactor": 0.00003125, "date": "2026-07-17"}, '{"date":"2026-07-17","splitFactor":0.00003125}'),
+        ({"x": 1e-07}, '{"x":1e-7}'),
+        ({"x": 1e16}, '{"x":1e+16}'),
+        ({"b": 2, "a": [1.5, "가"], "c": None}, '{"a":[1.5,"가"],"b":2,"c":null}'),
+    ],
+)
+def test_canonical_json_is_the_lakes_own_reserialization(payload: dict[str, Any], expected: str) -> None:
+    from stockbot_io.normalize.events import canonical_json
+
+    text = canonical_json(payload)
+    assert text == expected
+    # The lake's check: re-serializing the parsed content gives the same text.
+    assert stockcore.canonical_json(text) == text
