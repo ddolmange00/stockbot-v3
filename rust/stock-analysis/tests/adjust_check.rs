@@ -191,6 +191,61 @@ fn a_ledger_factor_explains_its_break_and_nothing_else() {
     assert_eq!(remaining, vec!["000200", "999999"]);
 }
 
+/// DAT-13d (2026-10-04: `adjust-breaks US` failed whole on JAGX): a series whose view cannot be
+/// built — here a print of 10^15 that the 4 extra view decimals carry past `i64` on its own
+/// basis — is counted (its stored breaks remain as `VIEW_FAILED`) and named, and every other
+/// series is still measured.
+#[test]
+fn one_series_that_cannot_be_viewed_never_stops_the_market() {
+    let explained = walk(400, 11, Some(300));
+    let mut huge = walk(60, 7, None);
+    for bar in &mut huge[30..31] {
+        bar.open = 1_000_000_000_000_000;
+        bar.high = 1_000_000_000_000_000;
+        bar.low = 1_000_000_000_000_000;
+        bar.close = 1_000_000_000_000_000;
+    }
+    let actions = vec![split("KR-000000100", day_of(&explained, 300))];
+    let mut load = BarsLoad {
+        sources: vec!["krx_openapi".to_string()],
+        ..BarsLoad::default()
+    };
+    load.series.insert("000100".to_string(), explained);
+    load.series.insert("000500".to_string(), huge);
+    let instrument_of = |symbol: &str, _at: i64| Some(format!("KR-000{symbol}"));
+    let raw_print = |_source: &str| Some(false);
+    let report = measure(
+        &load,
+        &MeasureInputs {
+            market: MarketId::Kr,
+            migrated: &raw_print,
+            instrument_of: &instrument_of,
+            actions: &actions,
+            as_of: AsOf {
+                at_ns: i64::MAX,
+                market_date: 30_000,
+                mode: ReplayMode::IdealPit,
+            },
+            config: ResolveConfig::default(),
+            sample_limit: 5,
+        },
+    )
+    .expect("one series never fails the market");
+    assert_eq!(report.series, 2);
+    assert_eq!(
+        report.failed_series.keys().collect::<Vec<_>>(),
+        vec!["000500"]
+    );
+    assert!(report.failed_series["000500"].contains("out of range"));
+    // Into and out of the 10^15 print: two stored breaks, kept in the count.
+    assert_eq!(report.stored_breaks.total, 3);
+    assert_eq!(report.remaining_by_reason.get("VIEW_FAILED"), Some(&2));
+    assert_eq!(
+        report.explained.total, 1,
+        "000100's split is still explained"
+    );
+}
+
 #[test]
 fn an_action_not_yet_knowable_explains_nothing() {
     let bars = walk(120, 5, Some(60));

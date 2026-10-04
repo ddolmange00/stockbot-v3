@@ -36,10 +36,13 @@
 //!
 //! Every place the basis still changes without a factor is a [`SeriesCut`]:
 //! an action whose factor is conflicted, missing or unsupported, an unknown
-//! basis, and any remaining close ratio no session can produce (the MEA-16
-//! rule, `edge::segments::is_series_break`). [`AdjustedSeries::segments`] turns
-//! those into the segments the edge statistics and RS layers read — a break
-//! that a factor explains is no longer a cut.
+//! basis, an action whose factor the chain cannot carry back inside the
+//! fixed-point range ([`CutReason::FactorOutOfRange`] — the bars before it stay
+//! on the basis that traded just before it), and any remaining close ratio no
+//! session can produce (the MEA-16 rule, `edge::segments::is_series_break`).
+//! [`AdjustedSeries::segments`] turns those into the segments the edge
+//! statistics and RS layers read — a break that a factor explains is no longer
+//! a cut.
 
 use std::collections::BTreeMap;
 
@@ -66,7 +69,11 @@ use crate::error::KernelError;
 /// view's scale (2-G, module note above) and the remaining-break test reading
 /// the dated KRX limit table (`price_limit`) on the later bar's basis, with a
 /// re-based pair allowed one reference-price tick (HIST).
-pub const PRICE_POLICY_RULE: &str = "price-policy.2026-10-04.4";
+///
+/// `2026-10-04.5`: a chain of factors the fixed-point types cannot carry back
+/// is stopped at the nearest action (`CutReason::FactorOutOfRange`) instead of
+/// failing the whole series (DAT-13d — JAGX).
+pub const PRICE_POLICY_RULE: &str = "price-policy.2026-10-04.5";
 /// Decimals a view adds to the bars' own scale.
 pub const DEFAULT_EXTRA_SCALE: u8 = 4;
 
@@ -212,6 +219,17 @@ pub enum CutReason {
     },
     /// A close ratio no session can produce remains after adjustment.
     UnexplainedBreak,
+    /// The action has a factor, but the chain of factors from the view's last
+    /// bar back past its ex-date leaves the fixed-point range
+    /// (`KernelError::FactorOutOfRange` — a decade of reverse splits): the bars
+    /// before it are put on the basis that traded just before its ex-date
+    /// instead, and the series is cut there. Never a clamped factor.
+    FactorOutOfRange {
+        /// Its kind.
+        kind: CorporateActionKind,
+        /// Its ex-date.
+        ex_date: i32,
+    },
 }
 
 /// One cut.
@@ -242,6 +260,9 @@ pub struct AdjustedSeries {
     pub actions: Vec<ResolvedAction>,
     /// Indices into `actions` whose factor moved at least one bar.
     pub applied: Vec<usize>,
+    /// Indices into `actions` with a factor the view could not carry onto the
+    /// bars before them ([`CutReason::FactorOutOfRange`]).
+    pub out_of_range: Vec<usize>,
     /// Cuts, ascending, one per index.
     pub cuts: Vec<SeriesCut>,
     /// Indices into `actions` with no effective date to place them by whose
@@ -368,6 +389,7 @@ pub fn adjust_series(
         bars: Vec::with_capacity(bars.len()),
         actions,
         applied: Vec::new(),
+        out_of_range: Vec::new(),
         cuts: Vec::new(),
         unplaced: Vec::new(),
         lookahead_risk: false,
@@ -397,36 +419,16 @@ pub fn adjust_series(
         })?;
     series.scale = scale;
 
-    let product =
-        |set: &[ResolvedAction], after: i32, through: i32| -> Result<Ratio, KernelError> {
-            let mut acc = Ratio::ONE;
-            for action in set {
-                if let (Some(factor), Some(ex)) = (action.price_factor, action.ex_date)
-                    && action.status.has_factor()
-                    && after < ex
-                    && ex <= through
-                {
-                    acc = acc.checked_mul(factor)?;
-                }
-            }
-            Ok(acc)
-        };
-
     let mut cuts: BTreeMap<usize, CutReason> = BTreeMap::new();
     for (i, stored) in bars.iter().enumerate() {
-        let target = match policy.basis {
-            PriceBasis::BackAdjusted => product(&series.actions, stored.date, last_date)?,
-            PriceBasis::Raw => Ratio::ONE,
-        };
-        let baked = match stored.basis {
+        match stored.basis {
             BarBasis::AdjustedThrough(through) => {
                 series.migrated_volume_unverified = true;
                 if through > last_date {
                     series.lookahead_risk = true;
                 }
-                product(&ledger, stored.date, through)?
             }
-            BarBasis::Raw => Ratio::ONE,
+            BarBasis::Raw => {}
             BarBasis::Unknown => {
                 if i > 0 {
                     cuts.entry(i).or_insert(CutReason::UnknownBasis);
@@ -434,15 +436,34 @@ pub fn adjust_series(
                 if i + 1 < bars.len() {
                     cuts.entry(i + 1).or_insert(CutReason::UnknownBasis);
                 }
-                Ratio::ONE
             }
-        };
-        let multiplier = target.checked_div(baked)?;
-        series.bars.push(AdjustedBar {
-            date: stored.date,
-            bar: rebase(&stored.bar, multiplier, scale)?,
-            multiplier,
-        });
+        }
+    }
+
+    // Every bar on the view's basis, and the ex-dates where the chain of
+    // factors stops being representable (`rebase_all`, below): each is a cut.
+    let (rebased, breaks) = rebase_all(
+        bars,
+        &series.actions,
+        &ledger,
+        policy.basis,
+        last_date,
+        scale,
+    )?;
+    series.bars = rebased;
+    for ex in &breaks {
+        let index = bars.partition_point(|bar| bar.date < *ex);
+        for (position, action) in series.actions.iter().enumerate() {
+            if action.ex_date == Some(*ex) && action.status.has_factor() {
+                series.out_of_range.push(position);
+                if index > 0 && index < bars.len() {
+                    cuts.entry(index).or_insert(CutReason::FactorOutOfRange {
+                        kind: action.kind,
+                        ex_date: *ex,
+                    });
+                }
+            }
+        }
     }
 
     // Actions that change the basis without a factor, where the view spans
@@ -509,7 +530,12 @@ pub fn adjust_series(
     let reach = last_date.saturating_add(config.match_window_days);
     for (index, action) in series.actions.iter().enumerate() {
         match action.ex_date {
-            Some(ex) if action.status.has_factor() && first_date < ex && ex <= last_date => {
+            Some(ex)
+                if action.status.has_factor()
+                    && first_date < ex
+                    && ex <= last_date
+                    && !series.out_of_range.contains(&index) =>
+            {
                 series.applied.push(index);
             }
             None if action.status.breaks_basis()
@@ -536,11 +562,40 @@ pub fn adjust_series(
     // the pair is flagged `rebased` when a factor sits between the two bars.
     let kr = market == MarketId::Kr;
     for i in 1..series.bars.len() {
+        if cuts.contains_key(&i) {
+            // Already cut: the test cannot add anything (the first reason stays).
+            continue;
+        }
         let prev = close_units(&bars[i - 1].bar);
         let (now, before) = (series.bars[i].multiplier, series.bars[i - 1].multiplier);
         let rebased = now != before;
         let prev_on_basis = if rebased {
-            prev / now.checked_div(before)?.to_f64()
+            match now.checked_div(before) {
+                Ok(step) => prev / step.to_f64(),
+                Err(error) => {
+                    // The factors of this one step do not fit together: cut at
+                    // the (first) action between the two bars, never compare
+                    // against a clamped step.
+                    let action = series
+                        .actions
+                        .iter()
+                        .find(|action| {
+                            action.status.has_factor()
+                                && action
+                                    .ex_date
+                                    .is_some_and(|ex| bars[i - 1].date < ex && ex <= bars[i].date)
+                        })
+                        .ok_or(error)?;
+                    cuts.insert(
+                        i,
+                        CutReason::FactorOutOfRange {
+                            kind: action.kind,
+                            ex_date: action.ex_date.unwrap_or(bars[i].date),
+                        },
+                    );
+                    continue;
+                }
+            }
         } else {
             prev
         };
@@ -561,6 +616,117 @@ pub fn adjust_series(
         .collect();
     series.factor_revision = factor_revision(&series, &ledger_used);
     Ok(series)
+}
+
+/// `Π factor` over the actions of `set` with a factor and `after < ex ≤ through`.
+fn product(set: &[ResolvedAction], after: i32, through: i32) -> Result<Ratio, KernelError> {
+    let mut acc = Ratio::ONE;
+    for action in set {
+        if let (Some(factor), Some(ex)) = (action.price_factor, action.ex_date)
+            && action.status.has_factor()
+            && after < ex
+            && ex <= through
+        {
+            acc = acc.checked_mul(factor)?;
+        }
+    }
+    Ok(acc)
+}
+
+/// The first chain break after `day` (`i32::MAX` = none).
+fn horizon(breaks: &[i32], day: i32) -> i32 {
+    breaks
+        .iter()
+        .copied()
+        .filter(|ex| *ex > day)
+        .min()
+        .unwrap_or(i32::MAX)
+}
+
+/// Every bar of `bars` on the view's basis, with the chain breaks it needed
+/// (ex-dates, ascending).
+///
+/// Bar `i` (date `d`) is multiplied by the as-of factors with
+/// `d < ex ≤ min(L, h − 1)` — `h` = the first chain break after `d` — over the
+/// ledger factors its provider already applied (module doc). With no break
+/// that is the view's last basis. When a bar's multiplier or its rebased
+/// prices/volume leave the fixed-point range, the factor nearest after it in
+/// its chain becomes a break: the bars before that ex-date stop at the basis
+/// that traded just before it (the caller cuts the series there). Repeated
+/// until every bar fits; a bar that does not fit even with no as-of factor
+/// (its own price at the view's scale, or its provider's undo) is an error.
+fn rebase_all(
+    bars: &[SeriesBar],
+    actions: &[ResolvedAction],
+    ledger: &[ResolvedAction],
+    basis: PriceBasis,
+    last_date: i32,
+    scale: u8,
+) -> Result<(Vec<AdjustedBar>, Vec<i32>), KernelError> {
+    let mut breaks: Vec<i32> = Vec::new();
+    loop {
+        let attempt = bars
+            .iter()
+            .enumerate()
+            .map(|(i, stored)| {
+                let target = match basis {
+                    PriceBasis::BackAdjusted => {
+                        let through =
+                            last_date.min(horizon(&breaks, stored.date).saturating_sub(1));
+                        product(actions, stored.date, through)
+                    }
+                    PriceBasis::Raw => Ok(Ratio::ONE),
+                };
+                let baked = match stored.basis {
+                    BarBasis::AdjustedThrough(through) => product(ledger, stored.date, through),
+                    BarBasis::Raw | BarBasis::Unknown => Ok(Ratio::ONE),
+                };
+                target
+                    .and_then(|target| target.checked_div(baked?))
+                    .and_then(|multiplier| {
+                        Ok(AdjustedBar {
+                            date: stored.date,
+                            bar: rebase(&stored.bar, multiplier, scale)?,
+                            multiplier,
+                        })
+                    })
+                    .map_err(|error| (i, error))
+            })
+            .collect::<Result<Vec<AdjustedBar>, (usize, KernelError)>>();
+        let (index, error) = match attempt {
+            Ok(rebased) => {
+                breaks.sort_unstable();
+                return Ok((rebased, breaks));
+            }
+            Err(failure) => failure,
+        };
+        if !matches!(
+            error,
+            KernelError::Overflow | KernelError::FactorOutOfRange(_)
+        ) {
+            return Err(error);
+        }
+        let day = bars[index].date;
+        let nearest = (basis == PriceBasis::BackAdjusted)
+            .then(|| {
+                let until = horizon(&breaks, day);
+                actions
+                    .iter()
+                    .filter(|action| action.status.has_factor() && action.price_factor.is_some())
+                    .filter_map(|action| action.ex_date)
+                    .filter(|ex| day < *ex && *ex < until && *ex <= last_date)
+                    .min()
+            })
+            .flatten();
+        match nearest {
+            Some(ex) => breaks.push(ex),
+            None => {
+                return Err(KernelError::FactorOutOfRange(format!(
+                    "bar {day}: {error} (no as-of factor left to stop the chain at)"
+                )));
+            }
+        }
+    }
 }
 
 /// `bar` × `multiplier` at `scale`; volume ÷ `multiplier`; the turnover (a
@@ -614,6 +780,13 @@ fn factor_revision(series: &AdjustedSeries, ledger: &[ResolvedAction]) -> String
                 action.status.code(),
                 action.rows,
             ));
+        }
+    }
+    // Only a view that had to stop a chain carries this line (every other
+    // view's revision is what it was before the range guard).
+    for cut in &series.cuts {
+        if let CutReason::FactorOutOfRange { kind, ex_date } = &cut.reason {
+            line(format!("range|{}|{}|{ex_date}", cut.index, kind.code()));
         }
     }
     format!("adj1:{}", &hex::encode(hasher.finalize())[..32])

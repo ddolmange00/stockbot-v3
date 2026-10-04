@@ -22,6 +22,15 @@
 //!   does not belong to that series (a wrong ticker mapping, a wrong ratio)
 //!   shows up here first.
 //!
+//! One series never stops the market: a series whose view cannot be built (a
+//! price past `i64` at the view's scale even on its own basis) is named in
+//! [`BreakMeasure::failed_series`] and its stored breaks stay in the count as
+//! remaining `VIEW_FAILED`. A chain of factors past the fixed-point range is not
+//! a failure — the view cuts it (`FACTOR_OUT_OF_RANGE:<kind>`). Remaining
+//! unexplained breaks are also placed by context ([`BreakContext`]) so a reader
+//! can tell a missing ledger row from a session no factor can explain
+//! (정리매매 at a delisting, a re-opening after a long halt).
+//!
 //! The D1 lake is keyed by the provider symbol (`id-scheme:raw`), the ledger by
 //! the symbol-master id; a series is mapped by resolving its symbol at its last
 //! bar. A series the master cannot place keeps its stored breaks in the count
@@ -43,6 +52,7 @@ use stock_data::adjust::{
     RawAction, ResolveConfig, SeriesBar, adjust_series, assign_basis_received, explain_breaks,
 };
 use stock_data::bar::Bar;
+use stock_data::edge::segments::{close_units, is_series_break};
 use stock_domain::canonical::{CORPORATE_ACTIONS_DATASET, visit_corporate_action_rows};
 use stock_domain::market::MarketId;
 use stock_domain::numeric::Price;
@@ -55,7 +65,10 @@ use crate::error::{AnalysisError, Result, invalid};
 use crate::time::{date_label, date32, market_tz, session_date};
 
 /// Version of this measurement (bump when a count changes meaning).
-pub const ADJUST_CHECK_RULE: &str = "adjust-breaks.2026-10-03.2";
+///
+/// `2026-10-04.1`: `VIEW_FAILED` / `FACTOR_OUT_OF_RANGE:<kind>` reasons, per-series failure
+/// instead of a failed run, the unexplained-break context (DAT-13d).
+pub const ADJUST_CHECK_RULE: &str = "adjust-breaks.2026-10-04.1";
 
 /// Where a stored break sits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
@@ -192,8 +205,137 @@ pub struct BreakMeasure {
     pub unplaced_actions: usize,
     /// Series with migrated bars adjusted past the view's last date.
     pub lookahead_risk_series: usize,
+    /// Series whose view could not be built (their stored breaks are counted, as remaining
+    /// `VIEW_FAILED`): symbol → error. One series never aborts the market.
+    pub failed_series: BTreeMap<String, String>,
+    /// Remaining `UNEXPLAINED_BREAK`s by where they sit ([`BreakContext`]) — what the ledger
+    /// can and cannot be expected to explain.
+    pub unexplained_by_context: BTreeMap<String, usize>,
     /// First breaks of each kind, by symbol then date.
     pub samples: BTreeMap<String, Vec<BreakSample>>,
+    /// First actions without a factor per `<kind>/<status>: <reason>`, by symbol.
+    pub action_samples: BTreeMap<String, Vec<ActionSample>>,
+}
+
+/// One action without a factor, named for a reader to look up.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ActionSample {
+    /// Symbol of the D1 series.
+    pub symbol: String,
+    /// Symbol-master id.
+    pub instrument_id: String,
+    /// Ex-date, if placed.
+    pub ex_date: Option<String>,
+    /// Record date, if stated.
+    pub record_date: Option<String>,
+    /// Contributing sources.
+    pub sources: Vec<String>,
+    /// Contributing rows.
+    pub rows: Vec<String>,
+    /// For an action placed in the series: the bar on the session before its ex-date
+    /// (`<date> <RAW|MIGRATED|UNKNOWN>`), or `NO_BAR (last bar <date> <basis>)` when the series
+    /// has none there.
+    pub cum_bar: Option<String>,
+}
+
+/// Where a remaining unexplained break sits — a diagnostic of the measurement, first match
+/// wins (the window sizes are this rule's, `ADJUST_CHECK_RULE`):
+///
+/// * `SERIES_END` — within the last [`END_WINDOW_BARS`] bars of a series that ends before the
+///   market's last session (a delisting: KRX 정리매매 trades without a price limit);
+/// * `AFTER_GAP` — the bar before is more than [`GAP_CALENDAR_DAYS`] calendar days earlier (a
+///   resumption after a long halt: the reference price can be reset);
+/// * `NEAR_ACTION` — an as-of action of the instrument (any status) is anchored within
+///   [`NEAR_ACTION_DAYS`] calendar days;
+/// * `SERIES_START` — within the first [`START_WINDOW_BARS`] bars of the series;
+/// * `OTHER`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum BreakContext {
+    /// Last bars of an ended series.
+    SeriesEnd,
+    /// After a long gap.
+    AfterGap,
+    /// An action nearby.
+    NearAction,
+    /// First bars of a series.
+    SeriesStart,
+    /// None of the above.
+    Other,
+}
+
+impl BreakContext {
+    /// Stable code.
+    pub const fn code(self) -> &'static str {
+        match self {
+            BreakContext::SeriesEnd => "SERIES_END",
+            BreakContext::AfterGap => "AFTER_GAP",
+            BreakContext::NearAction => "NEAR_ACTION",
+            BreakContext::SeriesStart => "SERIES_START",
+            BreakContext::Other => "OTHER",
+        }
+    }
+}
+
+/// [`BreakContext::SeriesEnd`] window.
+pub const END_WINDOW_BARS: usize = 10;
+/// [`BreakContext::AfterGap`] threshold.
+pub const GAP_CALENDAR_DAYS: i32 = 14;
+/// [`BreakContext::NearAction`] window.
+pub const NEAR_ACTION_DAYS: i32 = 30;
+/// [`BreakContext::SeriesStart`] window.
+pub const START_WINDOW_BARS: usize = 5;
+
+fn basis_code(basis: BarBasis) -> &'static str {
+    match basis {
+        BarBasis::Raw => "RAW",
+        BarBasis::AdjustedThrough(_) => "MIGRATED",
+        BarBasis::Unknown => "UNKNOWN",
+    }
+}
+
+/// [`ActionSample::cum_bar`].
+fn cum_bar_note(bars: &[SeriesBar], sessions: &[i32], ex: i32) -> String {
+    let index = bars.partition_point(|bar| bar.date < ex);
+    let Some(last) = index.checked_sub(1).map(|i| bars[i]) else {
+        return "NO_BAR (none before)".to_string();
+    };
+    match stock_data::adjust::previous_session(sessions, ex) {
+        Some(session) if session == last.date => {
+            format!("{} {}", date_label(last.date), basis_code(last.basis))
+        }
+        _ => format!(
+            "NO_BAR (last bar {} {})",
+            date_label(last.date),
+            basis_code(last.basis)
+        ),
+    }
+}
+
+fn break_context(
+    bars: &[SeriesBar],
+    i: usize,
+    anchors: &[i32],
+    last_session: Option<i32>,
+) -> BreakContext {
+    let day = bars[i].date;
+    let ended = bars
+        .last()
+        .zip(last_session)
+        .is_some_and(|(last, session)| last.date < session);
+    if ended && bars.len() - i <= END_WINDOW_BARS {
+        BreakContext::SeriesEnd
+    } else if day - bars[i - 1].date > GAP_CALENDAR_DAYS {
+        BreakContext::AfterGap
+    } else if anchors
+        .iter()
+        .any(|anchor| (anchor - day).abs() <= NEAR_ACTION_DAYS)
+    {
+        BreakContext::NearAction
+    } else if i <= START_WINDOW_BARS {
+        BreakContext::SeriesStart
+    } else {
+        BreakContext::Other
+    }
 }
 
 /// Inputs of [`measure`] other than the bars.
@@ -235,7 +377,28 @@ fn cut_code(reason: &CutReason) -> String {
             format!("ACTION_WITHOUT_FACTOR:{}:{status}", kind.code())
         }
         CutReason::UnexplainedBreak => "UNEXPLAINED_BREAK".to_string(),
+        CutReason::FactorOutOfRange { kind, .. } => {
+            format!("FACTOR_OUT_OF_RANGE:{}", kind.code())
+        }
     }
+}
+
+/// The stored breaks of `bars` (the stored series has no factor between its bars: the
+/// reference price is the previous stored close) — what [`explain_breaks`] counts, for a
+/// series whose view could not be built.
+fn stored_breaks(bars: &[SeriesBar], market: MarketId) -> Vec<usize> {
+    let kr = market == MarketId::Kr;
+    (1..bars.len())
+        .filter(|&i| {
+            is_series_break(
+                kr,
+                bars[i].bar.ts_ns(),
+                close_units(&bars[i - 1].bar),
+                close_units(&bars[i].bar),
+                false,
+            )
+        })
+        .collect()
 }
 
 /// Measures every series of `load` against the ledger.
@@ -341,7 +504,7 @@ pub fn measure(load: &BarsLoad, inputs: &MeasureInputs<'_>) -> Result<BreakMeasu
             .as_deref()
             .and_then(|id| by_instrument.get(id))
             .unwrap_or(&empty);
-        let view = adjust_series(
+        let view = match adjust_series(
             &key,
             inputs.market,
             &bars,
@@ -350,9 +513,26 @@ pub fn measure(load: &BarsLoad, inputs: &MeasureInputs<'_>) -> Result<BreakMeasu
             &sessions,
             &policy,
             &inputs.config,
-        )
-        .map_err(|e| invalid(format!("{symbol}: {e}")))?;
+        ) {
+            Ok(view) => view,
+            Err(error) => {
+                // One series never aborts the market: its stored breaks stay in the count.
+                out.failed_series.insert(symbol.clone(), error.to_string());
+                for i in stored_breaks(&bars, inputs.market) {
+                    out.stored_breaks
+                        .add(BreakPlace::of(bars[i - 1].basis, bars[i].basis));
+                    *out.stored_by_year
+                        .entry(date_label(bars[i].date).chars().take(4).collect())
+                        .or_default() += 1;
+                    *out.remaining_by_reason
+                        .entry("VIEW_FAILED".to_string())
+                        .or_default() += 1;
+                }
+                continue;
+            }
+        };
         let report = explain_breaks(&bars, &view);
+        let anchors: Vec<i32> = view.actions.iter().filter_map(|a| a.anchor()).collect();
 
         if view.lookahead_risk {
             out.lookahead_risk_series += 1;
@@ -367,17 +547,29 @@ pub fn measure(load: &BarsLoad, inputs: &MeasureInputs<'_>) -> Result<BreakMeasu
                 FactorStatus::Conflicted { fields } => Some(fields.join(",")),
                 FactorStatus::Missing { reason }
                 | FactorStatus::Unsupported { reason }
-                | FactorStatus::NotApplicable { reason } => Some(reason.clone()),
+                | FactorStatus::NotApplicable { reason }
+                | FactorStatus::OutOfRange { reason } => Some(reason.clone()),
                 FactorStatus::Agreed { .. } | FactorStatus::SingleSource => None,
             };
             if let Some(reason) = reason {
+                let key = format!("{}/{}: {reason}", action.kind.code(), action.status.code());
                 *out.actions_without_factor_by_reason
-                    .entry(format!(
-                        "{}/{}: {reason}",
-                        action.kind.code(),
-                        action.status.code()
-                    ))
+                    .entry(key.clone())
                     .or_default() += 1;
+                if action.status.breaks_basis() {
+                    let list = out.action_samples.entry(key).or_default();
+                    if list.len() < inputs.sample_limit {
+                        list.push(ActionSample {
+                            symbol: symbol.clone(),
+                            instrument_id: action.instrument_id.clone(),
+                            ex_date: action.ex_date.map(date_label),
+                            record_date: action.record_date.map(date_label),
+                            sources: action.sources.clone(),
+                            rows: action.rows.iter().map(|(id, _)| id.clone()).collect(),
+                            cum_bar: action.ex_date.map(|ex| cum_bar_note(&bars, &sessions, ex)),
+                        });
+                    }
+                }
             }
         }
 
@@ -414,8 +606,15 @@ pub fn measure(load: &BarsLoad, inputs: &MeasureInputs<'_>) -> Result<BreakMeasu
             sample("explained", i, "EXPLAINED".to_string(), &mut out);
         }
         for (i, reason) in &report.remaining {
-            let code = cut_code(reason);
+            let mut code = cut_code(reason);
             *out.remaining_by_reason.entry(code.clone()).or_default() += 1;
+            if *reason == CutReason::UnexplainedBreak {
+                let context = break_context(&bars, *i, &anchors, sessions.last().copied());
+                *out.unexplained_by_context
+                    .entry(context.code().to_string())
+                    .or_default() += 1;
+                code = format!("{code}:{}", context.code());
+            }
             let place = BreakPlace::of(bars[i - 1].basis, bars[*i].basis);
             sample(&format!("remaining_{}", place.code()), *i, code, &mut out);
         }

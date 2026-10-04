@@ -7,6 +7,7 @@
 //! stock-analysis show    --market KR|US --data-root <data> --symbol <ticker>
 //! stock-analysis stats   --market KR|US --data-root <data>
 //! stock-analysis edge    --market KR|US --data-root <data> [--months N] [--threads N]
+//!                        [--lake-root <analysis>] [--ledger-root <canonical>]
 //!                        (MEA-16 edge events + market summaries → edge_events / edge_stats; every
 //!                        month of D1 unless --months; display/research only)
 //! stock-analysis tag-edge --market KR|US --data-root <data> --runtime-state <dir> [--runtime-state <dir>]
@@ -15,7 +16,7 @@
 //!                        only) against the forward session on the canonical D1 bars → tag_edge_obs /
 //!                        tag_edge_stats; measurement only)
 //! stock-analysis adjust-breaks --market KR|US --data-root <data> [--months N] [--as-of YYYY-MM-DD]
-//!                        [--symbol-provider kis] [--list N] [--json <file>]
+//!                        [--symbol-provider kis] [--list N] [--json <file>] [--ledger-root <canonical>]
 //!                        (DAT-13, read only: of the stored D1 breaks, how many the corporate_actions
 //!                        ledger explains on the back-adjusted basis; every month unless --months)
 //! stock-analysis convert-deep --market KR|US --data-root <data>   (observe/company_analysis JSON + the per-market layout → analysis_deep buckets)
@@ -72,6 +73,11 @@ struct Args {
     json_out: Option<PathBuf>,
     /// `adjust-breaks`: symbol-master naming of the D1 symbols.
     symbol_provider: String,
+    /// `adjust-breaks` / `edge`: read the `corporate_actions` ledger (and, for `edge`, the symbol
+    /// master its ticker windows come from) from this canonical lake instead of
+    /// `<data-root>/lake/canonical` — an isolated re-commit of a normalizer change, measured
+    /// against the real bars without writing the real lake.
+    ledger_root: Option<PathBuf>,
     /// `tag-edge`: the runner state directories whose `runtime.sqlite` is read (read-only).
     runtime_states: Vec<PathBuf>,
     /// `tag-edge`: the run's as-of instant (UTC ns; default now).
@@ -93,7 +99,7 @@ fn usage() -> ExitCode {
          convert-filings|verify-filings|convert-scores|verify-scores> --market KR|US --data-root <dir> \
          [--staging <file>] [--months N] [--threads N] [--symbol S] [--lake-root <dir>]\n       \
          stock-analysis adjust-breaks --market KR|US --data-root <dir> [--months N] [--as-of YYYY-MM-DD] \
-         [--symbol-provider kis] [--list N] [--json <file>]\n       \
+         [--symbol-provider kis] [--list N] [--json <file>] [--ledger-root <canonical>]\n       \
          stock-analysis tag-edge --market KR|US --data-root <dir> --runtime-state <dir> \
          [--as-of-ns N] [--json <file>] [--lake-root <dir>]\n       \
          stock-analysis <convert-cache|verify-cache|convert-charts|verify-charts> --data-root <dir> \
@@ -119,6 +125,7 @@ fn parse() -> Option<Args> {
         list: 20,
         json_out: None,
         symbol_provider: "kis".to_string(),
+        ledger_root: None,
         runtime_states: Vec::new(),
         as_of_ns: None,
     };
@@ -139,6 +146,7 @@ fn parse() -> Option<Args> {
             "--list" => args.list = value.parse().ok()?,
             "--json" => args.json_out = Some(PathBuf::from(value)),
             "--symbol-provider" => args.symbol_provider = value,
+            "--ledger-root" => args.ledger_root = Some(PathBuf::from(value)),
             "--runtime-state" => args.runtime_states.push(PathBuf::from(value)),
             "--as-of-ns" => args.as_of_ns = Some(value.parse().ok()?),
             _ => return None,
@@ -354,7 +362,11 @@ fn adjust_breaks(args: &Args) -> Result<(), (u8, String)> {
     let bars = load_d1(&canonical, &args.market, months).map_err(|e| (2, format!("bars: {e}")))?;
     let (migrated, unreadable) = migrated_sources(&canonical, market, &bars.months)
         .map_err(|e| (2, format!("lineage: {e}")))?;
-    let actions = load_actions(&canonical, market).map_err(|e| (2, format!("ledger: {e}")))?;
+    let ledger_root = args
+        .ledger_root
+        .clone()
+        .unwrap_or_else(|| canonical.clone());
+    let actions = load_actions(&ledger_root, market).map_err(|e| (2, format!("ledger: {e}")))?;
     let lookup =
         master_lookup(&canonical, market, &args.symbol_provider).map_err(|e| (2, e.to_string()))?;
     let tz = market_tz(&args.market).map_err(|e| (1, e.to_string()))?;
@@ -470,6 +482,17 @@ fn adjust_breaks(args: &Args) -> Result<(), (u8, String)> {
     ));
     for (reason, count) in &report.actions_without_factor_by_reason {
         log(&format!("  without factor {count:>5} {reason}"));
+    }
+    log(&format!(
+        "  unexplained by context {:?}",
+        report.unexplained_by_context
+    ));
+    log(&format!(
+        "  series whose view failed: {}",
+        report.failed_series.len()
+    ));
+    for (symbol, why) in report.failed_series.iter().take(args.list) {
+        log(&format!("    {symbol}: {why}"));
     }
     if let Some(path) = &args.json_out {
         let text = serde_json::to_string_pretty(&report).map_err(|e| (2, e.to_string()))?;
@@ -608,8 +631,17 @@ fn edge_market(args: &Args) -> Result<(), (u8, String)> {
     // DAT-13: the back-adjusted view as of now (stock_analysis::price_basis).
     let market_id = stock_domain::market::MarketId::from_code(market)
         .map_err(|e| (1, format!("market: {e}")))?;
-    let basis = edge::MarketBasis::load(&canonical, market_id, &bars, now_ns())
+    let mut basis = edge::MarketBasis::load(&canonical, market_id, &bars, now_ns())
         .map_err(|e| (2, format!("price basis: {e}")))?;
+    if let Some(root) = &args.ledger_root {
+        // An isolated ledger (and its symbol master) — the lanes' lineage stays the real lake's.
+        basis.ledger = stock_analysis::price_basis::load_ledger(root, market_id)
+            .map_err(|e| (2, format!("ledger {}: {e}", root.display())))?;
+        log(&format!(
+            "  price basis: ledger read from {}",
+            root.display()
+        ));
+    }
     log(&format!(
         "  price basis: ledger rows={} tickers={} unmapped ids={}",
         basis.ledger.row_count(),

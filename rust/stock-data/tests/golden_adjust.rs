@@ -14,6 +14,7 @@ use stock_data::adjust::{
 use stock_data::bar::Bar;
 use stock_data::edge::events::CensorReason;
 use stock_data::edge::segments::{DEFAULT_GAP_DAYS, series_segments};
+use stock_data::error::KernelError;
 use stock_domain::canonical::{CorporateActionKind, CorporateActionRow, date32_from_iso};
 use stock_domain::market::MarketId;
 use stock_domain::numeric::Price;
@@ -1342,4 +1343,186 @@ fn ratio_arithmetic_is_exact_and_rounds_half_even() {
             .expect("bounded");
     }
     assert!(acc.num() <= stock_data::adjust::ratio::TERM_LIMIT);
+}
+
+#[test]
+fn a_ratio_past_the_exact_range_is_refused_not_clamped() {
+    // 10^19 / 3: the rescale by k = 11 would leave the denominator at 0 (it
+    // became 1 before DAT-13d — a value 3.7× off, silently).
+    let huge = Ratio::new(10_000_000_000_000_000_000, 3);
+    assert!(
+        matches!(huge, Err(KernelError::FactorOutOfRange(_))),
+        "{huge:?}"
+    );
+    // A chain whose terms do not reduce stops being representable instead of
+    // drifting.
+    let mut acc = Ratio::ONE;
+    let mut refused = false;
+    for _ in 0..40 {
+        match acc.checked_mul(ratio(1_000_003, 7)) {
+            Ok(next) => acc = next,
+            Err(error) => {
+                assert!(matches!(error, KernelError::FactorOutOfRange(_)));
+                refused = true;
+                break;
+            }
+        }
+    }
+    assert!(refused);
+    // A price the factor would carry past i64 is out of range, never saturated.
+    assert!(matches!(
+        ratio(1_000_000, 1).apply(i64::MAX / 10, 0, 4),
+        Err(KernelError::FactorOutOfRange(_))
+    ));
+    // The tolerance check stays exact where diff × 10^6 alone would leave
+    // u128: (10^18 − 1)/5 vs (10^15 + 3)/(10^15 + 1).
+    assert_eq!(
+        ratio(999_999_999_999_999_999, 5)
+            .rel_diff_ppm(ratio(1_000_000_000_000_003, 1_000_000_000_000_001))
+            .expect("ppm"),
+        199_999_999_999_999_598_800_001
+    );
+    // 10^18/(10^18 − 1) vs 1 = 10^-18 → rounds up to 1 ppm.
+    assert_eq!(
+        ratio(1_000_000_000_000_000_000, 999_999_999_999_999_999)
+            .rel_diff_ppm(Ratio::ONE)
+            .expect("ppm"),
+        1
+    );
+}
+
+/// JAGX-like (2026-10-04 US lake: `adjust-breaks US` failed whole on JAGX —
+/// "integer arithmetic overflowed"): two reverse splits, 1:1,000 and
+/// 1:1,000,000, on a crashing stock. On the last bar's basis the oldest bar
+/// would be 1.5·10^15 × 10^4 ticks — past `i64`. The view must not fail: the
+/// chain stops at the nearest action after that bar (RS1), the bars before it
+/// stay on the basis that traded just before RS1, and the series is cut there
+/// with the reason.
+///
+/// Scale 0 bars, view scale 4 (limit: adjusted close ≤ 9.22·10^14):
+/// a1 1,500,000 · a2 900,000 | RS1 1:1000 | b1 900,000,000 · b2 600,000,000 |
+/// RS2 1:1,000,000 (35 days later — its own action) | c1 c2 600,000,000,000,000.
+/// a1 × 10^9 = 1.5·10^15 ✗ · a2 × 10^9 = 9·10^14 ✓ (but shares a1's chain) ·
+/// b1 × 10^6 = 9·10^14 ✓ · b2 × 10^6 = 6·10^14 ✓ · c ✓.
+#[test]
+fn a_chain_past_the_fixed_point_range_is_cut_at_the_nearest_action() {
+    let bars = series(
+        &[
+            ("2020-01-02", 1_500_000, 1_000),
+            ("2020-01-03", 900_000, 1_000),
+            ("2020-01-06", 900_000_000, 10),
+            ("2020-01-24", 600_000_000, 10),
+            ("2020-02-10", 600_000_000_000_000, 1),
+            ("2020-02-11", 600_000_000_000_000, 1),
+        ],
+        BarBasis::Raw,
+    );
+    let mut rs1 = Row::new("ca:rs1", "massive", CorporateActionKind::ReverseSplit);
+    rs1.ex = Some("2020-01-06");
+    rs1.ratio = Some((1, 1_000));
+    let mut rs2 = Row::new("ca:rs2", "massive", CorporateActionKind::ReverseSplit);
+    rs2.ex = Some("2020-02-10");
+    rs2.ratio = Some((1, 1_000_000));
+    let rows = [rs1.build(), rs2.build()];
+    let v = view(US_ID, MarketId::Us, &bars, &rows, &as_of("2020-02-12"));
+
+    let range_cut = CutReason::FactorOutOfRange {
+        kind: CorporateActionKind::ReverseSplit,
+        ex_date: d("2020-01-06"),
+    };
+    assert_eq!(v.actions.len(), 2);
+    assert!(
+        v.actions
+            .iter()
+            .all(|a| a.status == FactorStatus::SingleSource)
+    );
+    // RS1 could not be carried back; RS2 moved the bars between them.
+    assert_eq!(v.out_of_range, vec![0]);
+    assert_eq!(v.applied, vec![1]);
+    assert_eq!(
+        v.cuts
+            .iter()
+            .map(|cut| (cut.index, cut.reason.clone()))
+            .collect::<Vec<_>>(),
+        vec![(2, range_cut.clone())]
+    );
+    // Before RS1: as traded (the basis just before RS1), × 10^4 for the view
+    // scale. From RS1 on: the last bar's basis.
+    assert_eq!(
+        closes(&v),
+        vec![
+            15_000_000_000,
+            9_000_000_000,
+            9_000_000_000_000_000_000,
+            6_000_000_000_000_000_000,
+            6_000_000_000_000_000_000,
+            6_000_000_000_000_000_000,
+        ]
+    );
+    assert_eq!(v.bars[0].multiplier, Ratio::ONE);
+    assert_eq!(v.bars[2].multiplier, ratio(1_000_000, 1));
+    // Volume ÷ multiplier: 10 / 10^6 rounds to 0 (under half a share); the
+    // bars before the cut keep theirs.
+    let volumes: Vec<i64> = v.bars.iter().map(|b| b.bar.volume()).collect();
+    assert_eq!(volumes, vec![1_000, 1_000, 0, 0, 1, 1]);
+
+    // RS2's break is explained; RS1's stays, with the range as its reason.
+    let report = explain_breaks(&bars, &v);
+    assert_eq!(report.stored_breaks, vec![2, 4]);
+    assert_eq!(report.explained, vec![4]);
+    assert_eq!(report.remaining, vec![(2, range_cut)]);
+    assert!(report.introduced.is_empty());
+    assert_eq!(
+        v.segments(DEFAULT_GAP_DAYS)
+            .iter()
+            .map(|s| (s.start, s.end, s.tail))
+            .collect::<Vec<_>>(),
+        vec![
+            (0, 2, CensorReason::PriceBreak),
+            (2, 6, CensorReason::SeriesEnd)
+        ]
+    );
+
+    // A bar that does not fit even on its own basis has nothing to stop the
+    // chain at: an error for that one series, never a clamped price.
+    let alone = series(&[("2020-01-02", 1_000_000_000_000_000, 1)], BarBasis::Raw);
+    let error = adjust_series(
+        US_ID,
+        MarketId::Us,
+        &alone,
+        &[],
+        &as_of("2020-02-12"),
+        &[d("2020-01-02")],
+        &PricePolicy::back_adjusted(),
+        &ResolveConfig::default(),
+    )
+    .expect_err("past i64 on its own basis");
+    assert!(matches!(error, KernelError::FactorOutOfRange(_)));
+}
+
+/// Two statements whose cash amounts cannot be put on one scale inside
+/// `i128` (a corrupt scale): the action has no factor (`OUT_OF_RANGE`), the
+/// series is not an error.
+#[test]
+fn stated_terms_past_the_exact_range_are_a_status_not_an_error() {
+    let bars = series(
+        &[("2026-08-12", 200, 1_000), ("2026-08-13", 202, 1_000)],
+        BarBasis::Raw,
+    );
+    let mut ksd = Row::new("ca:r-ksd", "kis_ksd", CorporateActionKind::Rights);
+    ksd.instrument = KR_ID;
+    ksd.ex = Some("2026-08-13");
+    ksd.ratio = Some((6, 5));
+    ksd.cash = Some((8_000, 0, "KRW"));
+    let mut dart = Row::new("ca:r-dart", "dart_ds005", CorporateActionKind::Rights);
+    dart.instrument = KR_ID;
+    dart.ex = Some("2026-08-13");
+    dart.ratio = Some((6, 5));
+    dart.cash = Some((8_000, 40, "KRW"));
+    let rows = [ksd.build(), dart.build()];
+    let v = view(KR_ID, MarketId::Kr, &bars, &rows, &as_of("2026-08-14"));
+    assert_eq!(v.actions.len(), 1);
+    assert_eq!(v.actions[0].status.code(), "OUT_OF_RANGE");
+    assert!(v.actions[0].status.breaks_basis());
+    assert_eq!(v.actions[0].price_factor, None);
 }

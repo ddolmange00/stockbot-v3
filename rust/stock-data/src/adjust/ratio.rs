@@ -3,9 +3,17 @@
 //! A factor is `num / den` with both terms positive and reduced, so `3/2` and
 //! `6/4` are the same value and compare equal. Products of several factors grow
 //! their terms; a term past [`TERM_LIMIT`] is brought back under it by one
-//! deterministic half-even rescale (relative error below `1e-15`, far under the
-//! [`super::view::DEFAULT_EXTRA_SCALE`] decimals a view keeps), never by an
-//! `f64` round trip.
+//! deterministic half-even rescale (relative error below `1e-9`: both terms
+//! stay at least [`MIN_RESCALED_TERM`]), never by an `f64` round trip.
+//!
+//! A value the rescale cannot keep — one whose smaller term would fall under
+//! [`MIN_RESCALED_TERM`], i.e. a factor past about `10^9` or under `10^-9`
+//! whose terms do not reduce — is [`KernelError::FactorOutOfRange`], never a
+//! term clamped to one (before 2026-10-04 a term rounded to zero became 1: a
+//! change of the value by orders of magnitude, silently).
+//! So is a price or a volume a factor would carry past `i64` ([`Ratio::apply`]).
+//! The view cuts a series where its chain stops being representable
+//! (`super::view`).
 
 use serde::{Deserialize, Serialize};
 
@@ -14,6 +22,11 @@ use crate::error::KernelError;
 /// Largest term kept exactly. Share counts are ~1e10 at most, so one or two
 /// factors stay exact and only long chains are rescaled.
 pub const TERM_LIMIT: i128 = 1_000_000_000_000_000_000;
+
+/// Smallest term a rescale may leave: each term's half-even rounding moves
+/// it by at most ½, so both terms `≥ 10^9` keep the value within `10^-9`
+/// relative. A rescale that would leave less is out of range, not rounded.
+pub const MIN_RESCALED_TERM: i128 = 1_000_000_000;
 
 /// A positive rational in lowest terms.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -56,11 +69,11 @@ impl Ratio {
             });
         }
         let g = gcd(num, den);
-        Ok(Ratio {
+        Ratio {
             num: num / g,
             den: den / g,
         }
-        .bounded())
+        .bounded()
     }
 
     /// Numerator (reduced).
@@ -110,6 +123,11 @@ impl Ratio {
     }
 
     /// `|self / other − 1|` in parts per million, rounded up — exact.
+    ///
+    /// Both cross products stay under `TERM_LIMIT²` (`10^36`, inside `i128`);
+    /// `diff × 10^6` may not, so the fraction `diff / base` is expanded one
+    /// decimal digit at a time (each step `< 10 × base`, inside `u128`). Only a
+    /// difference of more than `~3·10^32` times `other` has no `u128` answer.
     pub fn rel_diff_ppm(self, other: Ratio) -> Result<u128, KernelError> {
         let left = self
             .num
@@ -121,8 +139,21 @@ impl Ratio {
             .ok_or(KernelError::Overflow)?;
         let diff = (left - right).unsigned_abs();
         let base = right.unsigned_abs();
-        let scaled = diff.checked_mul(1_000_000).ok_or(KernelError::Overflow)?;
-        Ok(scaled.div_ceil(base))
+        let mut ppm = (diff / base)
+            .checked_mul(1_000_000)
+            .ok_or(KernelError::Overflow)?;
+        let mut rest = diff % base;
+        let mut unit: u128 = 1_000_000;
+        while unit > 1 {
+            unit /= 10;
+            rest *= 10;
+            ppm += (rest / base) * unit;
+            rest %= base;
+        }
+        if rest > 0 {
+            ppm += 1;
+        }
+        Ok(ppm)
     }
 
     /// `raw` (ticks at `from_scale`) × self, expressed at `to_scale`, rounded
@@ -140,30 +171,43 @@ impl Ratio {
                 reason: format!("negative value {raw} has no price factor"),
             });
         }
+        let out_of_range = || {
+            KernelError::FactorOutOfRange(format!(
+                "{raw} at scale {from_scale} × {self} does not fit i64 at scale {to_scale}"
+            ))
+        };
         let lift = 10i128
             .checked_pow(u32::from(to_scale - from_scale))
-            .ok_or(KernelError::Overflow)?;
+            .ok_or_else(out_of_range)?;
         let n = i128::from(raw)
             .checked_mul(lift)
             .and_then(|v| v.checked_mul(self.num))
-            .ok_or(KernelError::Overflow)?;
-        i64::try_from(div_half_even(n, self.den)).map_err(|_| KernelError::Overflow)
+            .ok_or_else(out_of_range)?;
+        i64::try_from(div_half_even(n, self.den)).map_err(|_| out_of_range())
     }
 
-    /// Keeps both terms under [`TERM_LIMIT`] by one shared half-even rescale.
-    fn bounded(self) -> Ratio {
+    /// Keeps both terms under [`TERM_LIMIT`] by one shared half-even rescale;
+    /// a term the rescale would round to zero is out of range (module doc).
+    fn bounded(self) -> Result<Ratio, KernelError> {
         let top = self.num.max(self.den);
         if top <= TERM_LIMIT {
-            return self;
+            return Ok(self);
         }
         let k = top / TERM_LIMIT + 1;
-        let num = div_half_even(self.num, k).max(1);
-        let den = div_half_even(self.den, k).max(1);
+        let num = div_half_even(self.num, k);
+        let den = div_half_even(self.den, k);
+        if num.min(den) < MIN_RESCALED_TERM {
+            return Err(KernelError::FactorOutOfRange(format!(
+                "{}/{}: one term past {TERM_LIMIT}, the other too small to keep its value \
+                 when rescaled",
+                self.num, self.den
+            )));
+        }
         let g = gcd(num, den);
-        Ratio {
+        Ok(Ratio {
             num: num / g,
             den: den / g,
-        }
+        })
     }
 }
 

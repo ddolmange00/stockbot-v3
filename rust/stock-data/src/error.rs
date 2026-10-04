@@ -51,6 +51,14 @@ pub enum KernelError {
     #[error("integer arithmetic overflowed")]
     Overflow,
 
+    /// A corporate-action price factor, or a price or volume carried by one,
+    /// is outside what the fixed-point types hold exactly: a factor whose terms
+    /// cannot be brought under `adjust::ratio::TERM_LIMIT` without losing the
+    /// value, a back-adjusted price past `i64`. Never saturated or clamped —
+    /// the view cuts the series there (`adjust::view::CutReason::FactorOutOfRange`).
+    #[error("price factor out of range: {0}")]
+    FactorOutOfRange(String),
+
     /// Input bars were not in ascending timestamp order, or two bars shared a
     /// timestamp.
     #[error("bars must be strictly ascending by ts_ns (violation at index {0})")]

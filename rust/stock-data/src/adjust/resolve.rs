@@ -35,6 +35,8 @@
 //!    [`ResolvedAction::immaterial`] instead (a KR reduction: DART 감자기준일
 //!    can be a Saturday where KSD names the session before).
 //! 6. **Factor by kind** — see [`FactorStatus`] and `price_factor` below.
+//!    Arithmetic on the stated terms that leaves the exact range is
+//!    [`FactorStatus::OutOfRange`] (no factor), never an error for the series.
 //!
 //! The price factor multiplies prices **before** `ex_date` onto the basis that
 //! trades from `ex_date` on. The holder's quantity entitlement is not computed
@@ -53,7 +55,10 @@ use crate::adjust::ratio::Ratio;
 use crate::error::KernelError;
 
 /// Version of the resolution rule (bump on any change of a step above).
-pub const RESOLVE_RULE: &str = "ca-resolve.2026-10-03.2";
+///
+/// `2026-10-04.1`: step 6's out-of-range arithmetic is a status
+/// (`OUT_OF_RANGE`), not an error for the whole series (DAT-13d).
+pub const RESOLVE_RULE: &str = "ca-resolve.2026-10-04.1";
 
 /// Resolution parameters — priors fixed by [`RESOLVE_RULE`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -113,6 +118,13 @@ pub enum FactorStatus {
         /// Why.
         reason: String,
     },
+    /// The stated terms give a factor (or a comparison of two statements)
+    /// outside what exact fixed-point arithmetic holds
+    /// (`KernelError::FactorOutOfRange`); no factor — never a clamped one.
+    OutOfRange {
+        /// The arithmetic that left the range.
+        reason: String,
+    },
 }
 
 impl FactorStatus {
@@ -124,6 +136,7 @@ impl FactorStatus {
             FactorStatus::Conflicted { .. } => "CONFLICTED",
             FactorStatus::Missing { .. } => "MISSING",
             FactorStatus::Unsupported { .. } => "UNSUPPORTED",
+            FactorStatus::OutOfRange { .. } => "OUT_OF_RANGE",
             FactorStatus::NotApplicable { .. } => "NOT_APPLICABLE",
         }
     }
@@ -144,6 +157,7 @@ impl FactorStatus {
             FactorStatus::Conflicted { .. }
                 | FactorStatus::Missing { .. }
                 | FactorStatus::Unsupported { .. }
+                | FactorStatus::OutOfRange { .. }
         )
     }
 }
@@ -385,20 +399,22 @@ fn merge(
         "record_date",
         &mut record_conflict,
     );
+    // Arithmetic on stated terms that left the exact range: no factor
+    // (`FactorStatus::OutOfRange`), never an error for the whole series.
+    let mut out_of_range: Option<String> = None;
     let mut ratio: Option<Ratio> = None;
     let mut within_tolerance = false;
     for row in &members {
         let Some(stated) = row.ratio else { continue };
         match ratio {
             None => ratio = Some(stated),
-            Some(held) => {
-                let ppm = held.rel_diff_ppm(stated)?;
-                if ppm > config.equivalence_ppm {
-                    push_once(&mut conflicts, "ratio");
-                } else if ppm > 0 {
-                    within_tolerance = true;
+            Some(held) => match held.rel_diff_ppm(stated) {
+                Ok(ppm) if ppm > config.equivalence_ppm => push_once(&mut conflicts, "ratio"),
+                Ok(ppm) => within_tolerance |= ppm > 0,
+                Err(error) => {
+                    out_of_range.get_or_insert(format!("ratio {held} vs {stated}: {error}"));
                 }
-            }
+            },
         }
     }
     let mut cash: Option<(i128, u8, &str)> = None;
@@ -414,10 +430,26 @@ fn merge(
             }
             Some((raw, scale, currency)) => {
                 let top = scale.max(stated.scale);
-                let a = raw * 10i128.pow(u32::from(top - scale));
-                let b = i128::from(stated.raw) * 10i128.pow(u32::from(top - stated.scale));
-                if a != b || currency != stated.currency {
-                    push_once(&mut conflicts, "cash");
+                let at_top = |value: i128, from: u8| {
+                    10i128
+                        .checked_pow(u32::from(top - from))
+                        .and_then(|lift| value.checked_mul(lift))
+                };
+                match (
+                    at_top(raw, scale),
+                    at_top(i128::from(stated.raw), stated.scale),
+                ) {
+                    (Some(a), Some(b)) => {
+                        if a != b || currency != stated.currency {
+                            push_once(&mut conflicts, "cash");
+                        }
+                    }
+                    _ => {
+                        out_of_range.get_or_insert(format!(
+                            "cash {raw}e-{scale} vs {}e-{}: not comparable in i128",
+                            stated.raw, stated.scale
+                        ));
+                    }
                 }
             }
         }
@@ -513,6 +545,12 @@ fn merge(
                 fields: conflicts.clone(),
             },
         ),
+        _ if out_of_range.is_some() => (
+            None,
+            FactorStatus::OutOfRange {
+                reason: out_of_range.clone().unwrap_or_default(),
+            },
+        ),
         _ if ex_date.is_none() => (
             None,
             FactorStatus::Missing {
@@ -558,10 +596,15 @@ fn merge(
                     if currency == currency_of(market) && stated.num() > stated.den() =>
                 {
                     cum = Some(close);
-                    (
-                        Some(rights_factor(stated, price, price_scale, close)?),
-                        ok_status(&sources, within_tolerance),
-                    )
+                    match rights_factor(stated, price, price_scale, close) {
+                        Ok(factor) => (Some(factor), ok_status(&sources, within_tolerance)),
+                        Err(error) => (
+                            None,
+                            FactorStatus::OutOfRange {
+                                reason: format!("rights factor: {error}"),
+                            },
+                        ),
+                    }
                 }
                 (None, _, _) => (
                     None,
@@ -645,12 +688,14 @@ fn rights_factor(
     close: CumClose,
 ) -> Result<Ratio, KernelError> {
     let top = price_scale.max(close.scale);
-    let p = price_raw
-        .checked_mul(10i128.pow(u32::from(top - price_scale)))
-        .ok_or(KernelError::Overflow)?;
-    let c = i128::from(close.raw)
-        .checked_mul(10i128.pow(u32::from(top - close.scale)))
-        .ok_or(KernelError::Overflow)?;
+    let lift = |value: i128, from: u8| {
+        10i128
+            .checked_pow(u32::from(top - from))
+            .and_then(|scale| value.checked_mul(scale))
+            .ok_or(KernelError::Overflow)
+    };
+    let p = lift(price_raw, price_scale)?;
+    let c = lift(i128::from(close.raw), close.scale)?;
     let numerator = c
         .checked_mul(ratio.den())
         .and_then(|v| {
