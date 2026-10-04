@@ -1433,11 +1433,29 @@ impl HostService {
         now: Time,
         fault: CrashPoint,
     ) -> Result<TickReceipt> {
+        self.commit_tick_with_modes(commit, mode, &std::collections::BTreeMap::new(), now, fault)
+    }
+
+    /// [`HostService::commit_tick`] with the plans of the accounts in
+    /// `account_modes` handed off in that account's mode instead of `mode`
+    /// (`plan/LIVE.md` LIVE-13 U4: a runner's paper account beside its Shadow
+    /// account, one tick, one transaction). Only `PAPER` may be named, and
+    /// only beside a `SHADOW` tick; anything else is refused. An empty map is
+    /// [`HostService::commit_tick`] exactly — the same digest, so a tick
+    /// recorded before is still recognised.
+    pub fn commit_tick_with_modes(
+        &mut self,
+        commit: TickCommit,
+        mode: stock_domain::exec_mode::ExecutionMode,
+        account_modes: &std::collections::BTreeMap<String, stock_domain::exec_mode::ExecutionMode>,
+        now: Time,
+        fault: CrashPoint,
+    ) -> Result<TickReceipt> {
         self.guard(now)?;
         if self.fsm.kind() != ServiceKind::Runtime {
             return Err(HostError::Contract("only the runtime commits ticks"));
         }
-        let replayed = self.durable.replayed_tick(&commit, mode);
+        let replayed = self.durable.replayed_tick(&commit, mode, account_modes);
         if let Some(receipt) = self.storage_result(replayed)? {
             return Ok(receipt);
         }
@@ -1454,7 +1472,9 @@ impl HostService {
                 ));
             }
         }
-        let result = self.durable.commit_tick(&commit, mode, now, fault);
+        let result = self
+            .durable
+            .commit_tick(&commit, mode, account_modes, now, fault);
         let receipt = self.storage_result(result)?;
         self.refresh_counts_or_fence()?;
         Ok(receipt)

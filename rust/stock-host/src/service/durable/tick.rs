@@ -101,11 +101,44 @@ fn text(value: &impl serde::Serialize) -> std::result::Result<String, DomainErro
 }
 
 /// The tick's content address: its canonical JSON with the mode it is
-/// committed under.
-fn tick_digest(tick: &TickCommit, mode: ExecutionMode) -> Result<String> {
-    Ok(hex::encode(Sha256::digest(serde_json::to_vec(&(
-        tick, mode,
-    ))?)))
+/// committed under — and, when any account's plans go out in another mode,
+/// those accounts' modes. Without one it is the digest every tick before them
+/// was recorded under.
+fn tick_digest(
+    tick: &TickCommit,
+    mode: ExecutionMode,
+    account_modes: &BTreeMap<String, ExecutionMode>,
+) -> Result<String> {
+    let bytes = if account_modes.is_empty() {
+        serde_json::to_vec(&(tick, mode))?
+    } else {
+        serde_json::to_vec(&(tick, mode, account_modes))?
+    };
+    Ok(hex::encode(Sha256::digest(bytes)))
+}
+
+/// The mode `plan` is handed off in: its account's in `account_modes`, else
+/// the tick's. Only a `PAPER` account beside a `SHADOW` tick may differ
+/// (`plan/LIVE.md` LIVE-13 U4); any other naming is refused.
+fn plan_mode(
+    plan: &crate::execution::ExecutionPlan,
+    mode: ExecutionMode,
+    account_modes: &BTreeMap<String, ExecutionMode>,
+) -> Result<ExecutionMode> {
+    let Some(account) = plan
+        .intents
+        .first()
+        .map(|intent| intent.account().account_id())
+    else {
+        return Ok(mode);
+    };
+    match account_modes.get(account) {
+        None => Ok(mode),
+        Some(ExecutionMode::Paper) if mode == ExecutionMode::Shadow => Ok(ExecutionMode::Paper),
+        Some(_) => Err(HostError::Contract(
+            "only a paper account's plans may go out beside a Shadow tick in another mode",
+        )),
+    }
 }
 
 /// The last recorded tick: `(digest, receipt)`.
@@ -201,6 +234,7 @@ impl DurableExecution {
         &self,
         tick: &TickCommit,
         mode: ExecutionMode,
+        account_modes: &BTreeMap<String, ExecutionMode>,
     ) -> Result<Option<TickReceipt>> {
         self.runtime_seam()?;
         if tick.tick_seq == 0 {
@@ -217,7 +251,7 @@ impl DurableExecution {
                 "the tick number is below the last recorded tick",
             ));
         }
-        if digest != tick_digest(tick, mode)? {
+        if digest != tick_digest(tick, mode, account_modes)? {
             return Err(HostError::Contract(
                 "the tick number already names another tick",
             ));
@@ -236,14 +270,19 @@ impl DurableExecution {
     /// the links before it make — so a tick that passes it commits whole.
     /// `CrashPoint::BeforeCommit` (or a reserve crash point) rolls the whole
     /// tick back; `CrashPoint::AfterCommit` keeps it and returns `Err`.
+    ///
+    /// Each plan is handed off in `mode`, or in its account's mode when
+    /// `account_modes` names the account (`plan_mode`: a paper account's
+    /// `PAPER` beside a Shadow tick).
     pub fn commit_tick(
         &mut self,
         tick: &TickCommit,
         mode: ExecutionMode,
+        account_modes: &BTreeMap<String, ExecutionMode>,
         now: Time,
         fault: CrashPoint,
     ) -> Result<TickReceipt> {
-        if let Some(receipt) = self.replayed_tick(tick, mode)? {
+        if let Some(receipt) = self.replayed_tick(tick, mode, account_modes)? {
             return Ok(receipt);
         }
         if let Some(checkpoint) = &tick.truth_checkpoint {
@@ -262,7 +301,7 @@ impl DurableExecution {
                 ))
             })??;
         }
-        let digest = tick_digest(tick, mode)?;
+        let digest = tick_digest(tick, mode, account_modes)?;
         let mut handoffs = Vec::with_capacity(tick.plans.len());
         for plan in &tick.plans {
             let handoff = IntentHandoff {
@@ -270,7 +309,7 @@ impl DurableExecution {
                     HostError::Contract("execution plan does not form a valid order")
                 })?,
                 plan: plan.clone(),
-                mode,
+                mode: plan_mode(plan, mode, account_modes)?,
             };
             handoff
                 .validate()
