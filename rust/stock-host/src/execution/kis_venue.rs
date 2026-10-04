@@ -55,9 +55,27 @@
 //! quantity, whether `ODER_NO` is zero-padded like the order answer's `ODNO`
 //! (matched here with leading zeros ignored), whether paper `ODNO`s restart
 //! daily (the broker order id carries the KST trade date), and whether
-//! `KRX_FWDG_ORD_ORGNO` is constant per account (it is kept in memory only —
-//! `execution_broker_submits` has no column for it, so a restarted venue
-//! cannot cancel until a notice states the branch again).
+//! `KRX_FWDG_ORD_ORGNO` is constant per account (the accepted answer's is kept
+//! on the attempt, `execution_broker_submits.broker_org_no`, and seated back
+//! after a restart; a notice's or a daily-order row's `ord_gno_brno` fills a
+//! missing one in memory).
+//!
+//! # The broker's daily-order row
+//!
+//! What the notices cannot say — the fills of a gap in the notice channel,
+//! what a held fill is waiting on, a cancel or refusal whose notice was lost,
+//! a `DAY` order's end at its session's close — only the broker's own row of
+//! the order says (`VTTC0081R`, [`KisPaperVenue::match_unknown`],
+//! [`KisPaperVenue::check_working`]). A row is used only when it was received
+//! **after** the instant the question arose (the order's last known change,
+//! the gap's end, the session's end), so an answer from before cannot settle
+//! it; while an order needs its row the venue asks for the trade date's rows
+//! again every [`DAILY_CCLD_REFRESH_NS`]. `[U]`: the legacy paper probe
+//! (2026-05-29, `stock_broker_kis::inquiry` module doc) saw `output1` **empty**
+//! even after a fill — if paper never returns rows, these questions wait and
+//! are handed to an operator; nothing is ever inferred from an absent row.
+//! `rjct_qty` (refused quantity) and `cncl_yn` are read as the official
+//! example's column names say; their values on paper are `[U]`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -123,6 +141,18 @@ pub const UNKNOWN_MATCH_WINDOW_NS: i64 = 60 * 1_000_000_000;
 pub const MATCH_SKEW_NS: i64 = 2 * 1_000_000_000;
 /// Evidence kept for matching (receipts, orphan fills), newest last.
 pub const MAX_EVIDENCE: usize = 5_000;
+/// How often a trade date's daily orders are asked for again while an order
+/// needs its broker row (module doc, "The broker's daily-order row"). `[U]`
+/// prior: five seconds — paper REST takes one call a second and the I/O
+/// sends orders first, so the re-asks take at most a fifth of the lane.
+pub const DAILY_CCLD_REFRESH_NS: i64 = 5 * 1_000_000_000;
+/// Consecutive cancels of one order that did not leave (no branch number,
+/// the I/O busy) before an operator is told; past it the cancel is tried
+/// again only every [`CANCEL_RETRY_BACKOFF_NS`]. `[U]` prior: ten.
+pub const CANCEL_NOT_SENT_LIMIT: u32 = 10;
+/// The pause between cancel tries once [`CANCEL_NOT_SENT_LIMIT`] is reached.
+/// `[U]` prior: one minute.
+pub const CANCEL_RETRY_BACKOFF_NS: i64 = 60 * 1_000_000_000;
 
 /// The masked `CANO` a would-submit payload carries.
 pub const MASKED_CANO: &str = "********";
@@ -149,9 +179,18 @@ pub trait PaperBrokerIo {
     fn take_late_answers(&mut self) -> Vec<LateAnswer>;
     /// Asks for the daily orders of `trade_date` (`YYYYMMDD`).
     fn request_daily_ccld(&mut self, trade_date: &str);
+    /// Whether this build of the I/O can send an order at all (`Err` with
+    /// why when it cannot — a binary built without the order sender).
+    fn order_capable(&self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 impl PaperBrokerIo for PaperService {
+    fn order_capable(&self) -> Result<(), String> {
+        PaperService::order_capable(self)
+    }
+
     fn submit_cash(&mut self, order: CashOrder, wait: Duration) -> SendAnswer {
         PaperService::submit_cash(self, order, wait)
     }
@@ -556,6 +595,27 @@ fn kst_instant(trade_date: &str, hhmmss: &str) -> Option<i64> {
     (local - 9 * 3_600).checked_mul(1_000_000_000)
 }
 
+/// The wall instant the KST trade date `YYYYMMDD` ends (the next day's
+/// 00:00 KST). A `DAY` order of that date works at the broker no later: KRX
+/// retires the regular session's unfilled orders at its close (15:30 KST, an
+/// hour later on the CSAT day), so the date's end is a bound that holds
+/// whatever the session's hours were. An earlier, session-close bound needs
+/// the market calendar, which this venue is not handed.
+fn day_end_ns(trade_date: &str) -> Option<i64> {
+    let date = chrono::NaiveDate::parse_from_str(trade_date, "%Y%m%d").ok()?;
+    let next = date.succ_opt()?;
+    kst_instant(&next.format("%Y%m%d").to_string(), "000000")
+}
+
+/// Whether an order in `state` works at the broker (sent, its fate known,
+/// not sealed).
+const fn working_at_broker(state: OrderState) -> bool {
+    matches!(
+        state,
+        OrderState::Submitted | OrderState::Ack | OrderState::Partial | OrderState::PendingCancel
+    )
+}
+
 /// `ODNO` with its leading zeros dropped: the order answer pads to ten digits,
 /// and whether the notice's `ODER_NO` does is `[U]`.
 fn odno_key(odno: &str) -> String {
@@ -637,6 +697,49 @@ pub struct KisPaperVenueConfig {
     pub unknown_escalate_after_ns: i64,
     /// The account's cost schedule.
     pub costs: PaperCostSchedule,
+}
+
+/// Since when an order needs the broker's row of it: the record's revision
+/// the need was registered at, the instant a row must postdate, and when the
+/// need first arose (what an operator is told after).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RowNeed {
+    revision: u64,
+    since_ns: i64,
+    first_ns: i64,
+}
+
+/// What the broker's row says about one order, against execd's record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum RowVerdict {
+    /// The row restates the order: apply it.
+    Resolve(BrokerResolution),
+    /// The row agrees with the record: nothing to apply.
+    Agrees,
+    /// No usable row yet (none newer than the need, or one behind the fills
+    /// execd already holds): asked again, and waited for.
+    Wait(&'static str),
+    /// The broker's rows of the date, newer than the need, have none of the
+    /// order.
+    NoRow,
+    /// The row contradicts the order: an operator's.
+    Manual(String),
+}
+
+/// What [`KisPaperVenue::check_working`] says about a working order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WorkingVerdict {
+    /// Nothing to establish, or the broker agrees.
+    Fine,
+    /// The broker's row restates the order
+    /// (`HostService::resolve_broker_row`).
+    Resolve(BrokerResolution),
+    /// The row is awaited.
+    Waiting(String),
+    /// What became of the order cannot be established: it is held in
+    /// `UNKNOWN_RECOVERY` (`HostService::hold_broker_unknown`) and an
+    /// operator is told. Never a resolution.
+    Hold(String),
 }
 
 /// One order the venue knows the broker's identity of.
@@ -771,6 +874,24 @@ pub struct KisPaperVenue {
     deferred: BTreeMap<String, Vec<PaperFill>>,
     /// Repeated fill notices dropped since the last poll.
     duplicates: usize,
+    /// Orders that need the broker's row of them, by intent.
+    row_needs: BTreeMap<String, RowNeed>,
+    /// When each trade date's daily orders were last asked for.
+    ccld_asked: BTreeMap<String, i64>,
+    /// The notice channel's continuity as last seen (`None` before the first
+    /// look; `Some(None)` while it is not continuous).
+    continuity_seen: Option<Option<i64>>,
+    /// Working orders a break in the notice channel may have hidden fills
+    /// of, until their broker row is reconciled.
+    gap: BTreeSet<String>,
+    /// Intents whose last send this venue withdrew before it left, since when.
+    unsent: BTreeMap<String, i64>,
+    /// Cancels that did not leave, by intent: how many in a row, and the
+    /// earliest instant the next may be tried.
+    cancel_unsent: BTreeMap<String, (u32, i64)>,
+    /// Faults of the venue's own bookkeeping by kind (an account answer it could not
+    /// state), a fixed sentence, cleared by the next good answer.
+    faults: BTreeMap<String, String>,
 }
 
 impl std::fmt::Debug for KisPaperVenue {
@@ -835,6 +956,13 @@ impl KisPaperVenue {
             manual: BTreeMap::new(),
             deferred: BTreeMap::new(),
             duplicates: 0,
+            row_needs: BTreeMap::new(),
+            ccld_asked: BTreeMap::new(),
+            continuity_seen: None,
+            gap: BTreeSet::new(),
+            unsent: BTreeMap::new(),
+            cancel_unsent: BTreeMap::new(),
+            faults: BTreeMap::new(),
         })
     }
 
@@ -877,6 +1005,11 @@ impl KisPaperVenue {
         }
         self.symbols.insert(instrument.as_str().to_string(), symbol);
         Ok(())
+    }
+
+    /// Whether a KRX code is declared for `instrument`.
+    pub fn symbol_declared(&self, instrument: &InstrumentId) -> bool {
+        self.symbols.contains_key(instrument.as_str())
     }
 
     fn pdno(&self, instrument: &InstrumentId, at_ns: Option<i64>) -> Result<Pdno, String> {
@@ -982,6 +1115,314 @@ impl KisPaperVenue {
                 && split_broker_order_id(id.as_str()).is_some()
             {
                 let _ = self.bind(order.intent_id(), id.as_str(), order);
+            }
+        }
+    }
+
+    /// The branch (`KRX_FWDG_ORD_ORGNO`) of `intent_id`'s order, as the
+    /// accepted answer on file stated it (`BrokerAttempt::broker_org_no`):
+    /// what a cancel after a restart names. A branch already known is kept.
+    pub fn note_branch(&mut self, intent_id: &str, org_no: &str) {
+        let org_no = org_no.trim();
+        if org_no.is_empty() {
+            return;
+        }
+        if let Some(key) = self.by_intent.get(intent_id)
+            && let Some(order) = self.orders.get_mut(key)
+            && order.org_no.is_none()
+        {
+            order.org_no = Some(org_no.to_string());
+        }
+    }
+
+    /// Hands `intent_id` to an operator with `reason` (a fixed sentence), as
+    /// [`KisPaperVenue::status`] lists it.
+    pub fn escalate(&mut self, intent_id: &str, reason: &str) {
+        self.manual
+            .insert(intent_id.to_string(), reason.to_string());
+    }
+
+    /// Records a fault of kind `kind` in the venue's own bookkeeping (a fixed
+    /// sentence): the venue is degraded — its account truth `DEGRADED`, new
+    /// risk held — until [`KisPaperVenue::clear_fault`] of the same kind.
+    pub fn note_fault(&mut self, kind: &str, reason: &str) {
+        self.faults.insert(kind.to_string(), reason.to_string());
+    }
+
+    /// The venue's bookkeeping of kind `kind` is sound again.
+    pub fn clear_fault(&mut self, kind: &str) {
+        self.faults.remove(kind);
+    }
+
+    /// Marks `intent_id`'s working order as needing its broker row (a
+    /// refusal notice it could not take, a notice that contradicts it).
+    pub fn require_row(&mut self, intent_id: &str) {
+        self.gap.insert(intent_id.to_string());
+    }
+
+    /// Whether a working order still waits for a broker row after a break in
+    /// the notice channel — the account's truth is `DEGRADED` meanwhile.
+    pub fn gap_pending(&self) -> bool {
+        !self.gap.is_empty()
+    }
+
+    /// Follows the notice channel's continuity against execd's orders of the
+    /// account (`book`): whenever it breaks — a reconnect, a lost line, an
+    /// overflow, or the first connection of this venue — every order that
+    /// was working at the broker before the new continuity began may have
+    /// filled unheard, and waits for its broker row
+    /// ([`KisPaperVenue::check_working`]). Orders no longer working leave the
+    /// set; so do intents the book no longer holds.
+    pub fn track_continuity(&mut self, book: &[BookedOrder], now_ns: i64) {
+        let status = self.io.notice_status();
+        let current = if status.connected {
+            status.continuous_since_ns
+        } else {
+            None
+        };
+        if self.continuity_seen != Some(current) {
+            let until = current.unwrap_or(now_ns);
+            for booked in book {
+                let order = &booked.handoff.order;
+                if order.account_id() == self.config.account_id
+                    && working_at_broker(booked.record.state())
+                    && booked
+                        .record
+                        .order_id()
+                        .is_some_and(|id| split_broker_order_id(id.as_str()).is_some())
+                    && booked.submitted_at_ns.is_some_and(|at| at < until)
+                {
+                    // A new break is a new question, whatever was asked before.
+                    self.gap.insert(order.intent_id().to_string());
+                    self.row_needs.remove(order.intent_id());
+                }
+            }
+            self.continuity_seen = Some(current);
+        }
+        let working: BTreeSet<&str> = book
+            .iter()
+            .filter(|booked| working_at_broker(booked.record.state()))
+            .map(|booked| booked.handoff.order.intent_id())
+            .collect();
+        self.gap.retain(|intent| working.contains(intent.as_str()));
+        let open: BTreeSet<&str> = book
+            .iter()
+            .filter(|booked| !booked.record.state().is_terminal())
+            .map(|booked| booked.handoff.order.intent_id())
+            .collect();
+        self.row_needs
+            .retain(|intent, _| open.contains(intent.as_str()));
+        self.cancel_unsent
+            .retain(|intent, _| open.contains(intent.as_str()));
+        self.unsent
+            .retain(|intent, _| open.contains(intent.as_str()));
+        // A sealed order leaves nothing for an operator to decide.
+        let sealed: BTreeSet<&str> = book
+            .iter()
+            .filter(|booked| booked.record.state().is_terminal())
+            .map(|booked| booked.handoff.order.intent_id())
+            .collect();
+        self.manual
+            .retain(|intent, _| !sealed.contains(intent.as_str()));
+    }
+
+    /// Registers that `intent_id` at `revision` needs a row received after
+    /// now, or returns the question already standing; the record's next
+    /// revision is a new question (a row must postdate it), though the
+    /// operator's clock (`first_ns`) keeps running.
+    fn need(&mut self, intent_id: &str, revision: u64, now_ns: i64) -> RowNeed {
+        let need = self
+            .row_needs
+            .entry(intent_id.to_string())
+            .or_insert(RowNeed {
+                revision,
+                since_ns: now_ns,
+                first_ns: now_ns,
+            });
+        if need.revision != revision {
+            need.revision = revision;
+            need.since_ns = now_ns;
+        }
+        *need
+    }
+
+    /// Asks for `trade_date`'s daily orders, at most once every
+    /// [`DAILY_CCLD_REFRESH_NS`].
+    fn ask_ccld(&mut self, trade_date: &str, now_ns: i64) {
+        let due = self
+            .ccld_asked
+            .get(trade_date)
+            .is_none_or(|at| now_ns.saturating_sub(*at) >= DAILY_CCLD_REFRESH_NS);
+        if due {
+            self.io.request_daily_ccld(trade_date);
+            self.ccld_asked.insert(trade_date.to_string(), now_ns);
+        }
+    }
+
+    /// The broker's rows of `trade_date`, when an answer received after
+    /// `since_ns` (and not after `now_ns`) is held.
+    fn rows_after(&self, trade_date: &str, since_ns: i64, now_ns: i64) -> Option<Vec<CcldOrder>> {
+        self.io
+            .account_cache()
+            .daily_ccld
+            .filter(|stamped| {
+                stamped.value.0 == trade_date && stamped.at_ns > since_ns && stamped.at_ns <= now_ns
+            })
+            .map(|stamped| {
+                stamped
+                    .value
+                    .1
+                    .rows
+                    .iter()
+                    .filter_map(CcldOrder::of)
+                    .collect()
+            })
+    }
+
+    /// What the broker's row of `order` (named `broker_id`) says, from an
+    /// answer received after `since_ns` (module doc).
+    fn row_verdict(
+        &mut self,
+        order: &BookedOrder,
+        broker_id: &str,
+        since_ns: i64,
+        now_ns: i64,
+    ) -> RowVerdict {
+        let Some((trade_date, odno)) = split_broker_order_id(broker_id) else {
+            return RowVerdict::Manual(format!("{broker_id} is not a KIS paper order id"));
+        };
+        // Asked again on every look while the question stands: the rows are
+        // the broker's, and the next answer may be the one.
+        self.ask_ccld(&trade_date, now_ns);
+        let Some(rows) = self.rows_after(&trade_date, since_ns, now_ns) else {
+            return RowVerdict::Wait("waiting for a daily-order answer newer than the question");
+        };
+        let Some(row) = rows.iter().find(|row| row.odno_key == odno_key(&odno)) else {
+            return RowVerdict::NoRow;
+        };
+        if let Some(org_no) = row.org_no.clone() {
+            let key = (trade_date.clone(), odno_key(&odno));
+            if let Some(held) = self.orders.get_mut(&key)
+                && held.org_no.is_none()
+            {
+                held.org_no = Some(org_no);
+            }
+        }
+        let record = &order.record;
+        let Ok(filled) = i64::try_from(row.tot_ccld_qty) else {
+            return RowVerdict::Manual("a cumulative out of range".to_string());
+        };
+        if filled < record.cumulative_filled().raw() {
+            // Behind the fills execd already took from notices: an older
+            // picture than the record, never applied.
+            return RowVerdict::Wait("the broker's row is behind the fills execd holds");
+        }
+        let resolution = match self.row_resolution(broker_id, row, order, now_ns) {
+            Ok(resolution) => resolution,
+            Err(reason) => return RowVerdict::Manual(reason),
+        };
+        let agrees = record.state() != OrderState::UnknownRecovery
+            && !resolution.observed.is_terminal()
+            && resolution.cumulative_filled == record.cumulative_filled();
+        if agrees {
+            RowVerdict::Agrees
+        } else {
+            RowVerdict::Resolve(resolution)
+        }
+    }
+
+    /// What execd should do about a **working** `PAPER` order of this
+    /// account (`ACK`, `PARTIAL`, `PENDING_CANCEL`, `SUBMITTED`), from its
+    /// broker row, when the notices alone cannot say:
+    ///
+    /// * a break in the notice channel while it worked
+    ///   ([`KisPaperVenue::track_continuity`]): its fills there were never
+    ///   heard — the row's cumulative restates them (no fill identity), and
+    ///   the account's truth stays `DEGRADED` until every such order agrees
+    ///   or is restated;
+    /// * shares reconciliation counted without a name, or a fill held over
+    ///   them (`unattributed_filled`, `pending_attribution`): a fill notice
+    ///   cannot settle any more of the order, so its row is asked for again
+    ///   every [`DAILY_CCLD_REFRESH_NS`] and each larger cumulative restated;
+    /// * a `DAY` order past its trade date: it no longer works at the broker,
+    ///   so its row's cumulative is its last, and the remainder is expired
+    ///   (`CANCELLED`, the fills kept). With no row past
+    ///   [`KisPaperVenueConfig::unknown_escalate_after_ns`] it is held in
+    ///   `UNKNOWN_RECOVERY` for an operator — never sealed unseen.
+    ///
+    /// A row must postdate the question (module doc).
+    pub fn check_working(&mut self, order: &BookedOrder, now_ns: i64) -> WorkingVerdict {
+        let intent = order.handoff.order.intent_id().to_string();
+        let record = &order.record;
+        let Some(broker_id) = record
+            .order_id()
+            .map(|id| id.as_str().to_string())
+            .filter(|id| split_broker_order_id(id).is_some())
+        else {
+            return WorkingVerdict::Fine;
+        };
+        if order.handoff.order.account_id() != self.config.account_id
+            || !working_at_broker(record.state())
+        {
+            return WorkingVerdict::Fine;
+        }
+        let Some((trade_date, _)) = split_broker_order_id(&broker_id) else {
+            return WorkingVerdict::Fine;
+        };
+        let gap = self.gap.contains(&intent);
+        let held =
+            record.unattributed_filled().raw() > 0 || !record.pending_attribution().is_empty();
+        let expiry = day_end_ns(&trade_date).filter(|end| now_ns >= *end);
+        if !gap && !held && expiry.is_none() {
+            self.row_needs.remove(&intent);
+            return WorkingVerdict::Fine;
+        }
+        // A gap is reconciled once it has closed: a row asked for while the
+        // channel is still down could miss fills still to come unheard.
+        if gap && self.continuity_seen.flatten().is_none() {
+            return WorkingVerdict::Waiting(
+                "the notice channel is not continuous: the gap has not closed".into(),
+            );
+        }
+        // The question is registered now (after the gap closed, after the
+        // session ended, after the hold), so a row must postdate it.
+        let need = self.need(&intent, record.revision(), now_ns);
+        let verdict = self.row_verdict(order, &broker_id, need.since_ns, now_ns);
+        let overdue = now_ns.saturating_sub(need.first_ns) > self.config.unknown_escalate_after_ns;
+        match verdict {
+            // A row received after the gap closed restates the gap's fills:
+            // the gap is answered (`require_row` marks it again if execd
+            // refuses the restatement).
+            RowVerdict::Resolve(resolution) => {
+                self.gap.remove(&intent);
+                WorkingVerdict::Resolve(resolution)
+            }
+            RowVerdict::Agrees => {
+                self.gap.remove(&intent);
+                WorkingVerdict::Fine
+            }
+            RowVerdict::Manual(reason) => {
+                self.escalate(&intent, &reason);
+                WorkingVerdict::Waiting(reason)
+            }
+            RowVerdict::Wait(why) if !overdue => WorkingVerdict::Waiting(why.to_string()),
+            RowVerdict::NoRow if !overdue => {
+                WorkingVerdict::Waiting("the broker's rows do not list the order yet".into())
+            }
+            RowVerdict::Wait(_) | RowVerdict::NoRow if expiry.is_some() => {
+                let reason = "a DAY order past its session whose broker row never came: held \
+                              UNKNOWN, an operator decides";
+                self.escalate(&intent, reason);
+                WorkingVerdict::Hold(reason.to_string())
+            }
+            RowVerdict::Wait(_) | RowVerdict::NoRow => {
+                let reason = if gap {
+                    "fills of a notice gap cannot be confirmed: no broker row, an operator decides"
+                } else {
+                    "a held fill cannot be confirmed: no broker row, an operator decides"
+                };
+                self.escalate(&intent, reason);
+                WorkingVerdict::Waiting(reason.to_string())
             }
         }
     }
@@ -1194,6 +1635,7 @@ impl KisPaperVenue {
     /// the paper account cannot trade, not while its token is refused (until a
     /// newer account answer shows the venue reaching the broker again).
     pub fn order_capability(&self) -> Result<(), String> {
+        self.io.order_capable()?;
         if self.account_expired {
             return Err("the paper account cannot take orders (40910000)".to_string());
         }
@@ -1271,8 +1713,12 @@ impl KisPaperVenue {
             reason: deny.to_string(),
         })?
         .with_lot_revisions(lots);
+        // Blind (no notices), or fills of a past gap not yet reconciled from
+        // the broker's rows: the account's truth is not whole.
         let notices = self.io.notice_status();
-        let truth = if observation.quality == Quality::Healthy && !notices.connected {
+        let truth = if observation.quality == Quality::Healthy
+            && (!notices.connected || self.gap_pending() || !self.faults.is_empty())
+        {
             Quality::Degraded
         } else {
             observation.quality
@@ -1446,6 +1892,10 @@ impl KisPaperVenue {
     /// not know (`BrokerAttempt` `UNKNOWN`, or an accepted one a restart left
     /// in `UNKNOWN_RECOVERY`), for `order` as execd holds it.
     ///
+    /// * An order with a known broker id: its daily-order row
+    ///   ([`KisPaperVenue::check_working`]'s rule — a row received after the
+    ///   question arose, the cumulative never behind the record, a `DAY`
+    ///   order past its date expired).
     /// * The send's own late answer names it exactly.
     /// * Otherwise receipt notices and daily-order rows of the same product,
     ///   side and quantity, stamped inside the attempt's window
@@ -1453,14 +1903,20 @@ impl KisPaperVenue {
     ///   candidates: exactly one resolves it; several are an operator's.
     /// * None: not grounds to send again (`IN-0024`) — the evidence may be
     ///   late, so it waits, and past
-    ///   [`KisPaperVenueConfig::unknown_escalate_after_ns`] it is handed to an
-    ///   operator.
+    ///   [`KisPaperVenueConfig::unknown_escalate_after_ns`] (counted from the
+    ///   later of the attempt and the instant the question arose) it is
+    ///   handed to an operator.
     ///
     /// A resolution names the order as the broker accepted it (`ACK`, nothing
     /// filled) when the notice channel was continuous across the whole attempt
     /// — its fill notices then follow as ordinary fills
     /// ([`KisPaperVenue::bind`]); otherwise only a daily-order row's cumulative
     /// may name what filled, with no fill identity.
+    ///
+    /// The question is the order at its revision: a held fill moves the
+    /// record on, and only a row received after that may answer it — so an
+    /// answer from before never restates the order again (the cache is asked
+    /// again every [`DAILY_CCLD_REFRESH_NS`] while it stands).
     pub fn match_unknown(
         &mut self,
         attempt: &BrokerAttempt,
@@ -1468,63 +1924,63 @@ impl KisPaperVenue {
         now_ns: i64,
     ) -> UnknownVerdict {
         let intent = &order.handoff.order;
+        let need = self.need(intent.intent_id(), order.record.revision(), now_ns);
+        let since = need.since_ns.max(attempt.attempt_at_ns);
+        let asked_from = need.first_ns.max(attempt.attempt_at_ns);
         let trade_date = kst_date(attempt.attempt_at_ns);
-        let ccld = self
-            .io
-            .account_cache()
-            .daily_ccld
-            .filter(|stamped| stamped.value.0 == trade_date);
-        if ccld
-            .as_ref()
-            .is_none_or(|stamped| stamped.at_ns <= attempt.attempt_at_ns)
-        {
-            self.io.request_daily_ccld(&trade_date);
+
+        // A known broker id (an accepted send a restart left unknown, or an
+        // order a hold put back here): its own row.
+        let known = attempt
+            .broker_order_id
+            .clone()
+            .or_else(|| order.record.order_id().map(|id| id.as_str().to_string()));
+        if let Some(known) = known {
+            return match self.row_verdict(order, &known, since, now_ns) {
+                RowVerdict::Resolve(resolution) => UnknownVerdict::Resolved(resolution),
+                // An order still unknown always takes the row's answer; a row
+                // that agrees cannot happen here, and is waited past.
+                RowVerdict::Agrees | RowVerdict::Wait(_) => self.wait_or_escalate(
+                    attempt,
+                    asked_from,
+                    now_ns,
+                    "no daily-order answer of the accepted order newer than the question yet",
+                ),
+                RowVerdict::NoRow => self.wait_or_escalate(
+                    attempt,
+                    asked_from,
+                    now_ns,
+                    "no daily-order row of the accepted order yet",
+                ),
+                RowVerdict::Manual(reason) => {
+                    self.escalate(&attempt.intent_id, &reason);
+                    UnknownVerdict::ManualIntervention(reason)
+                }
+            };
         }
-        let rows: Vec<CcldOrder> = ccld
-            .as_ref()
-            .map(|stamped| {
-                stamped
-                    .value
-                    .1
-                    .rows
-                    .iter()
-                    .filter_map(CcldOrder::of)
-                    .collect()
-            })
+
+        self.ask_ccld(&trade_date, now_ns);
+        let rows: Vec<CcldOrder> = self
+            .rows_after(&trade_date, since, now_ns)
             .unwrap_or_default();
         let notices = self.io.notice_status();
         let continuous = notices
             .continuous_since_ns
             .is_some_and(|since| since <= attempt.attempt_at_ns.saturating_sub(MATCH_SKEW_NS));
 
-        // A known broker id (an accepted send a restart left unknown).
-        if let Some(known) = attempt.broker_order_id.as_deref() {
-            let Some((_, odno)) = split_broker_order_id(known) else {
-                return UnknownVerdict::ManualIntervention(format!(
-                    "{known} is not a KIS paper order id"
-                ));
-            };
-            return match rows.iter().find(|row| row.odno_key == odno_key(&odno)) {
-                Some(row) => self.resolution_from_row(known, row, order),
-                None => self.wait_or_escalate(
-                    attempt,
-                    now_ns,
-                    "no daily-order row of the accepted order yet",
-                ),
-            };
-        }
-
         // The send's own late answer.
         if let Some(answer) = self.late.get(intent.intent_id()).cloned() {
             return match answer {
-                Ok(OrderOutcome::Accepted { odno, .. }) => {
+                Ok(OrderOutcome::Accepted { odno, org_no, .. }) => {
                     let id = broker_order_id(&trade_date, &odno);
                     self.resolution_for(
                         &id,
                         &odno,
+                        org_no,
                         continuous,
                         &rows,
                         order,
+                        now_ns,
                         "the send's own late answer",
                     )
                 }
@@ -1542,13 +1998,17 @@ impl KisPaperVenue {
                         cumulative_filled: zero,
                         avg_fill_price: None,
                         cancelled: None,
+                        broker_org_no: None,
                         evidence: "the send's own late answer: refused".to_string(),
                     }),
                     Err(_) => UnknownVerdict::Pending("zero quantity".into()),
                 },
-                Ok(OrderOutcome::AmbiguousSubmit { .. }) | Err(_) => {
-                    self.wait_or_escalate(attempt, now_ns, "the late answer was itself ambiguous")
-                }
+                Ok(OrderOutcome::AmbiguousSubmit { .. }) | Err(_) => self.wait_or_escalate(
+                    attempt,
+                    asked_from,
+                    now_ns,
+                    "the late answer was itself ambiguous",
+                ),
             };
         }
 
@@ -1610,6 +2070,7 @@ impl KisPaperVenue {
                             cumulative_filled: zero,
                             avg_fill_price: None,
                             cancelled: None,
+                            broker_org_no: None,
                             evidence: "a unique receipt match: the broker refused the order"
                                 .to_string(),
                         }),
@@ -1619,21 +2080,23 @@ impl KisPaperVenue {
                 self.resolution_for(
                     &id,
                     &odno,
+                    None,
                     continuous,
                     &rows,
                     order,
+                    now_ns,
                     "a unique receipt/daily-order match",
                 )
             }
             0 => self.wait_or_escalate(
                 attempt,
+                asked_from,
                 now_ns,
                 "no broker order matches the send yet (not grounds to send again)",
             ),
             many => {
                 let reason = format!("{many} broker orders match the send: an operator decides");
-                self.manual
-                    .insert(intent.intent_id().to_string(), reason.clone());
+                self.escalate(intent.intent_id(), &reason);
                 UnknownVerdict::ManualIntervention(reason)
             }
         }
@@ -1642,10 +2105,11 @@ impl KisPaperVenue {
     fn wait_or_escalate(
         &mut self,
         attempt: &BrokerAttempt,
+        asked_from_ns: i64,
         now_ns: i64,
         why: &str,
     ) -> UnknownVerdict {
-        if now_ns.saturating_sub(attempt.attempt_at_ns) > self.config.unknown_escalate_after_ns {
+        if now_ns.saturating_sub(asked_from_ns) > self.config.unknown_escalate_after_ns {
             let reason = format!("{why}; past the escalation window: an operator decides");
             self.manual
                 .insert(attempt.intent_id.clone(), reason.clone());
@@ -1656,19 +2120,26 @@ impl KisPaperVenue {
     }
 
     /// The resolution for a uniquely named order `odno`.
+    #[allow(clippy::too_many_arguments)]
     fn resolution_for(
         &mut self,
         broker_id: &str,
         odno: &str,
+        org_no: Option<String>,
         continuous: bool,
         rows: &[CcldOrder],
         order: &BookedOrder,
+        now_ns: i64,
         evidence: &str,
     ) -> UnknownVerdict {
         let Ok(id) = OrderId::new(broker_id) else {
             return UnknownVerdict::ManualIntervention(format!("{broker_id} is not an order id"));
         };
-        if continuous {
+        let row = rows.iter().find(|row| row.odno_key == odno_key(odno));
+        let expired = split_broker_order_id(broker_id)
+            .and_then(|(date, _)| day_end_ns(&date))
+            .is_some_and(|end| now_ns >= end);
+        if continuous && !expired {
             // Accepted with nothing filled; its fill notices follow (`bind`).
             return UnknownVerdict::Resolved(BrokerResolution {
                 broker_order_id: Some(id),
@@ -1679,11 +2150,18 @@ impl KisPaperVenue {
                 },
                 avg_fill_price: None,
                 cancelled: None,
+                broker_org_no: org_no.or_else(|| row.and_then(|row| row.org_no.clone())),
                 evidence: format!("{evidence}; notices continuous since before the send"),
             });
         }
-        match rows.iter().find(|row| row.odno_key == odno_key(odno)) {
-            Some(row) => self.resolution_from_row(broker_id, row, order),
+        match row {
+            Some(row) => match self.row_resolution(broker_id, row, order, now_ns) {
+                Ok(mut resolution) => {
+                    resolution.broker_org_no = org_no.or(resolution.broker_org_no);
+                    UnknownVerdict::Resolved(resolution)
+                }
+                Err(reason) => UnknownVerdict::ManualIntervention(reason),
+            },
             None => UnknownVerdict::Pending(format!(
                 "{evidence}, but the notice channel was not continuous: waiting for the \
                  broker's daily-order row"
@@ -1691,49 +2169,70 @@ impl KisPaperVenue {
         }
     }
 
-    /// The resolution a daily-order row states: its cumulative and cancelled
-    /// quantities, with no fill identity.
-    fn resolution_from_row(
-        &mut self,
+    /// The resolution a daily-order row states: its cumulative, the state it
+    /// implies and the cancelled split, with no fill identity.
+    ///
+    /// * everything filled → `FILLED`;
+    /// * a refused quantity (`rjct_qty`, `[U]`) with nothing filled →
+    ///   `REJECTED`; with something filled → `CANCELLED`, the remainder dead;
+    /// * `cncl_yn = Y` (`[U]`), or a `DAY` order past its trade date (it no
+    ///   longer works at the broker, [`day_end_ns`]) → `CANCELLED`, the fills
+    ///   kept, the remainder dead;
+    /// * otherwise `PARTIAL` or `ACK`, the cancelled split not stated.
+    fn row_resolution(
+        &self,
         broker_id: &str,
         row: &CcldOrder,
         order: &BookedOrder,
-    ) -> UnknownVerdict {
+        now_ns: i64,
+    ) -> Result<BrokerResolution, String> {
         let qty = order.handoff.order.qty().raw();
-        let Ok(filled) = i64::try_from(row.tot_ccld_qty) else {
-            return UnknownVerdict::ManualIntervention("a cumulative out of range".into());
-        };
-        let cancelled = if row.cncl_yn == "Y" {
-            qty.checked_sub(filled)
-        } else {
-            Some(0)
-        };
-        let Some(cancelled) = cancelled.filter(|c| *c >= 0) else {
-            return UnknownVerdict::ManualIntervention("cancelled exceeds the order".into());
-        };
-        let observed = if filled == qty {
-            OrderState::Filled
+        let filled = i64::try_from(row.tot_ccld_qty).map_err(|_| "a cumulative out of range")?;
+        if filled > qty {
+            return Err("the broker's row fills more than the order".to_string());
+        }
+        let refused = row.rjct_qty.is_some_and(|refused| refused > 0);
+        let expired = split_broker_order_id(broker_id)
+            .and_then(|(date, _)| day_end_ns(&date))
+            .is_some_and(|end| now_ns >= end);
+        let dead = qty - filled;
+        let (observed, cancelled, why) = if filled == qty {
+            (OrderState::Filled, Some(0), "filled")
+        } else if refused && filled == 0 {
+            (OrderState::Rejected, Some(qty), "refused (rjct_qty)")
+        } else if refused {
+            (
+                OrderState::Cancelled,
+                Some(dead),
+                "the remainder refused (rjct_qty)",
+            )
         } else if row.cncl_yn == "Y" {
-            OrderState::Cancelled
+            (OrderState::Cancelled, Some(dead), "cancelled (cncl_yn)")
+        } else if expired {
+            (
+                OrderState::Cancelled,
+                Some(dead),
+                "a DAY order past its trade date: the remainder expired",
+            )
         } else if filled > 0 {
-            OrderState::Partial
+            (OrderState::Partial, None, "working, part filled")
         } else {
-            OrderState::Ack
+            (OrderState::Ack, None, "working")
         };
-        let (Ok(id), Ok(filled), Ok(cancelled)) = (
-            OrderId::new(broker_id),
-            Qty::new(filled, 0),
-            Qty::new(cancelled, 0),
-        ) else {
-            return UnknownVerdict::ManualIntervention("unrepresentable broker row".into());
-        };
-        UnknownVerdict::Resolved(BrokerResolution {
+        let id = OrderId::new(broker_id).map_err(|_| format!("{broker_id} is not an order id"))?;
+        let filled = Qty::new(filled, 0).map_err(|e| e.to_string())?;
+        let cancelled = cancelled
+            .map(|qty| Qty::new(qty, 0))
+            .transpose()
+            .map_err(|e| e.to_string())?;
+        Ok(BrokerResolution {
             broker_order_id: Some(id),
             observed,
             cumulative_filled: filled,
             avg_fill_price: row.avg_prvs.and_then(won_price),
-            cancelled: Some(cancelled),
-            evidence: "the broker's daily-order row (cumulative, no fill identity)".to_string(),
+            cancelled,
+            broker_org_no: row.org_no.clone(),
+            evidence: format!("the broker's daily-order row (cumulative, no fill identity): {why}"),
         })
     }
 
@@ -1785,6 +2284,13 @@ impl KisPaperVenue {
         if let Err(reason) = &self.universe {
             degraded.push(format!("contest list NOT_READY: {reason}"));
         }
+        if self.gap_pending() {
+            degraded.push(
+                "a break in the notice channel: working orders await their daily-order rows"
+                    .to_string(),
+            );
+        }
+        degraded.extend(self.faults.values().cloned());
         PaperVenueStatus {
             account_id: self.config.account_id.clone(),
             venue: PaperVenue::KisPaper.code(),
@@ -1818,6 +2324,10 @@ struct CcldOrder {
     tot_ccld_qty: u64,
     cncl_yn: String,
     avg_prvs: Option<KisDecimal>,
+    /// `ord_gno_brno` — the order's branch, what a cancel names.
+    org_no: Option<String>,
+    /// `rjct_qty` — the quantity the broker refused (`[U]` on paper).
+    rjct_qty: Option<u64>,
 }
 
 impl CcldOrder {
@@ -1837,6 +2347,8 @@ impl CcldOrder {
             tot_ccld_qty: count("tot_ccld_qty")?,
             cncl_yn: field("cncl_yn").unwrap_or_default(),
             avg_prvs: field("avg_prvs").and_then(|value| KisDecimal::parse(&value)),
+            org_no: field("ord_gno_brno").filter(|value| !value.is_empty()),
+            rjct_qty: count("rjct_qty"),
         })
     }
 }
@@ -1859,8 +2371,22 @@ impl BrokerAdapter for KisPaperVenue {
             ));
         }
         // Reducing risk is never blocked here (AGENTS.md §2: an entry block
-        // must not stop a protective exit).
+        // must not stop a protective exit) — except by the one thing that
+        // makes any send impossible: no KRX code to send it under. That is
+        // refused outright and an operator is asked (`escalate`), rather than
+        // left in `PREFLIGHT` holding its reservation forever.
         if !purpose.is_new_risk() {
+            if !self.symbol_declared(order.instrument_id()) {
+                return Err(VenueDeny::new(
+                    "VENUE_SYMBOL_UNKNOWN",
+                    format!(
+                        "no KRX code declared for {}: the exit cannot be sent, an operator \
+                         decides",
+                        order.instrument_id().as_str()
+                    ),
+                    true,
+                ));
+            }
             return Ok(());
         }
         let universe = self.universe.as_ref().map_err(|reason| {
@@ -1914,10 +2440,26 @@ impl BrokerAdapter for KisPaperVenue {
             Ok(cash) => cash,
             Err(reason) => return BrokerSubmitOutcome::NotSent { reason },
         };
+        let trade_date = kst_date(now_ns);
+        let answer = self.io.submit_cash(cash, self.config.submit_wait);
+        if matches!(answer, SendAnswer::Withdrawn { .. }) {
+            // Proven: the I/O gave the request up before starting it and
+            // never sends it (`SendAnswer::Withdrawn`). The proof is this
+            // process's; the same intent may go again while it holds.
+            self.unsent
+                .entry(order.intent_id().to_string())
+                .or_insert(now_ns);
+            return BrokerSubmitOutcome::Withdrawn {
+                reason: "the I/O thread did not start the send within the wait".to_string(),
+            };
+        }
+        self.unsent.remove(order.intent_id());
+        // The send started (or was refused before it): the pair's balance
+        // must postdate this instant before it states the pair's truth. A
+        // withdrawn send above moved nothing at the broker.
         self.activity
             .insert(order.instrument_id().as_str().to_string(), now_ns);
-        let trade_date = kst_date(now_ns);
-        match self.io.submit_cash(cash, self.config.submit_wait) {
+        match answer {
             SendAnswer::Withdrawn { .. } => BrokerSubmitOutcome::NotSent {
                 reason: "the I/O thread did not start the send within the wait".to_string(),
             },
@@ -1953,12 +2495,16 @@ impl BrokerAdapter for KisPaperVenue {
                             };
                         };
                         let _ = self.bind(order.intent_id(), &id, order);
+                        let org_no = org_no
+                            .map(|org| org.trim().to_string())
+                            .filter(|org| !org.is_empty());
                         if let Some(held) = self.orders.get_mut(&(trade_date, odno_key(&odno))) {
-                            held.org_no = org_no.or(held.org_no.take());
+                            held.org_no = org_no.clone().or(held.org_no.take());
                         }
                         BrokerSubmitOutcome::Accepted {
                             broker_order_id,
                             msg_cd,
+                            broker_org_no: org_no,
                         }
                     }
                     OrderOutcome::Rejected {
@@ -2005,6 +2551,61 @@ impl BrokerAdapter for KisPaperVenue {
 
     fn cancel(&mut self, record: &OrderRecord, now_ns: i64) -> BrokerCancelOutcome {
         let intent_id = record.intent().intent_id().to_string();
+        // Past the limit of cancels that did not leave, tried again only
+        // after the backoff — no I/O, no wait, meanwhile.
+        if let Some((count, next_ns)) = self.cancel_unsent.get(&intent_id)
+            && *count >= CANCEL_NOT_SENT_LIMIT
+            && now_ns < *next_ns
+        {
+            return BrokerCancelOutcome::NotSent {
+                reason: "cancels that did not leave reached their limit: waiting out the \
+                         backoff, an operator decides"
+                    .to_string(),
+            };
+        }
+        let outcome = self.cancel_once(record, now_ns);
+        if let BrokerCancelOutcome::NotSent { reason } = &outcome {
+            let entry = self
+                .cancel_unsent
+                .entry(intent_id.clone())
+                .or_insert((0, now_ns));
+            entry.0 = entry.0.saturating_add(1);
+            if entry.0 >= CANCEL_NOT_SENT_LIMIT {
+                entry.1 = now_ns.saturating_add(CANCEL_RETRY_BACKOFF_NS);
+                let reason = format!(
+                    "the cancel could not be sent {CANCEL_NOT_SENT_LIMIT} times ({}): an \
+                     operator decides",
+                    reason_class(reason)
+                );
+                self.escalate(&intent_id, &reason);
+            }
+        } else {
+            self.cancel_unsent.remove(&intent_id);
+        }
+        outcome
+    }
+
+    fn unsent_since(&self, intent_id: &str) -> Option<i64> {
+        self.unsent.get(intent_id).copied()
+    }
+}
+
+/// The fixed class of a cancel's not-sent reason, for an operator line that
+/// does not change with every try.
+fn reason_class(reason: &str) -> &'static str {
+    if reason.contains("KRX_FWDG_ORD_ORGNO") {
+        "the order's branch number is not known"
+    } else if reason.contains("did not leave") {
+        "the broker I/O did not start it"
+    } else {
+        "the venue could not name the order"
+    }
+}
+
+impl KisPaperVenue {
+    /// One cancel try of [`BrokerAdapter::cancel`].
+    fn cancel_once(&mut self, record: &OrderRecord, now_ns: i64) -> BrokerCancelOutcome {
+        let intent_id = record.intent().intent_id().to_string();
         if let Some(episode) = self.cancels.get_mut(&intent_id) {
             let events = std::mem::take(&mut episode.events);
             // A confirmation for another quantity than what is working now:
@@ -2042,10 +2643,32 @@ impl BrokerAdapter for KisPaperVenue {
                 reason: "the venue does not know the order".to_string(),
             };
         };
-        let Some(org_no) = order.org_no.clone() else {
-            return BrokerCancelOutcome::NotSent {
-                reason: "the order's branch number (KRX_FWDG_ORD_ORGNO) is not known".to_string(),
-            };
+        // The branch: the accepted answer's (on file, seated back after a
+        // restart), a notice's, or the broker's daily-order row of the order.
+        let org_no = match order.org_no.clone() {
+            Some(org_no) => org_no,
+            None => {
+                let from_rows = self.rows_after(&key.0, i64::MIN, now_ns).and_then(|rows| {
+                    rows.into_iter()
+                        .find(|row| row.odno_key == key.1)
+                        .and_then(|row| row.org_no)
+                });
+                match from_rows {
+                    Some(org_no) => {
+                        if let Some(held) = self.orders.get_mut(&key) {
+                            held.org_no = Some(org_no.clone());
+                        }
+                        org_no
+                    }
+                    None => {
+                        self.ask_ccld(&key.0, now_ns);
+                        return BrokerCancelOutcome::NotSent {
+                            reason: "the order's branch number (KRX_FWDG_ORD_ORGNO) is not known"
+                                .to_string(),
+                        };
+                    }
+                }
+            }
         };
         let Ok(remaining) = u64::try_from(record.remaining().raw()) else {
             return BrokerCancelOutcome::NotSent {

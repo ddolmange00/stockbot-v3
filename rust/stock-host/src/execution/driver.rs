@@ -112,11 +112,30 @@
 //! (the one send path), its fills arrive as notices
 //! ([`KisPaperVenue::poll`](super::kis_venue::KisPaperVenue::poll)) and are
 //! taken with `HostService::intake_execution`, its ambiguous sends are matched
-//! to the broker's evidence and resolved only on a unique match, and its cash
-//! goes to the runtime as `Wire::BrokerCash`. Its faults are its own
-//! ([`ExecdDriver::paper_status`]): the whole-book reconcile Shadow readiness is
-//! judged on ([`ExecdDriver::reconcile_book`]) never looks at a paper account,
-//! so a paper outage cannot take the Shadow venue's READY down.
+//! to the broker's evidence and resolved only on a unique match, a working
+//! order the notices cannot speak for (a gap in them, held fills, a `DAY`
+//! order past its date) is restated from the broker's daily-order row
+//! (`KisPaperVenue::check_working`), and its cash goes to the runtime as
+//! `Wire::BrokerCash`. Its faults are its own ([`ExecdDriver::paper_status`]):
+//! the whole-book reconcile Shadow readiness is judged on
+//! ([`ExecdDriver::reconcile_book`]) never looks at a paper order, so a paper
+//! outage cannot take the Shadow venue's READY down, and an answer a paper
+//! venue cannot state degrades that venue — it never fails the tick.
+//!
+//! A paper send waits for the broker's answer (up to the venue's submit
+//! wait), so a tick makes at most [`MAX_PAPER_SENDS_PER_TICK`] paper drives
+//! that may send — protective exits and cancels before new risk — and the
+//! Shadow loop is held up by one wait at most.
+//!
+//! # Accounts no venue books
+//!
+//! execd's book may hold orders of an account no venue of this driver books
+//! (a paper venue left out of the deployment, an account dropped from the
+//! Shadow config). A sealed order of it is left alone; a working one is never
+//! seated into another account's book, and its intents are never answered by
+//! a venue: the account is **isolated** ([`ExecdDriver::isolated`],
+//! [`DriverReport::isolated`]) for an operator, and the tick goes on for every
+//! other account.
 //!
 //! # The whole-book reconcile, and draining
 //!
@@ -153,7 +172,9 @@ use stock_domain::market::MarketId;
 use stock_domain::numeric::Money;
 use stock_execution::{FillAllocator, OrderEvent, OrderIntent, OrderRecord};
 
-use super::kis_venue::{KisPaperVenue, PaperPreflight, PaperVenueStatus, UnknownVerdict};
+use super::kis_venue::{
+    KisPaperVenue, PaperPreflight, PaperVenueStatus, UnknownVerdict, WorkingVerdict,
+};
 use super::market_feed::{FeedAdvance, FeedError, ShadowMarketFeed};
 use super::{
     ArmResults, BookReconcile, CrashPoint, ExecutionAdapter, IntentHandoff, PreflightInput,
@@ -166,6 +187,42 @@ use stock_domain::execution::OrderState;
 /// (working ones are always seated): late notices of a day's orders still
 /// find their intent.
 pub const PAPER_SEAT_WINDOW_NS: i64 = 2 * 86_400 * 1_000_000_000;
+
+/// Most paper drives that may send (a new order, a cancel) one tick makes
+/// (module doc, "One Shadow venue per market, and paper venues beside
+/// them"): each waits up to its venue's submit wait for the broker's answer,
+/// so this bounds what a paper send costs the Shadow loop to one wait.
+pub const MAX_PAPER_SENDS_PER_TICK: usize = 1;
+
+/// Why an account is isolated: execd's book holds an order of it that is
+/// still working, and no venue books the account.
+pub const ISOLATED_WORKING: &str =
+    "a working order of an account no venue books: isolated, an operator decides";
+/// Why an account is isolated: execd's book holds evidence of it (a three-arm
+/// result, an intent) and no venue books the account.
+pub const ISOLATED_NO_VENUE: &str = "an account no venue books: its orders are not driven";
+
+/// The paper venue fault an account answer it cannot state raises.
+const FAULT_ACCOUNT: &str = "account";
+/// The paper venue fault a cash observation execd refused raises.
+const FAULT_CASH: &str = "cash";
+
+/// Whether an order in `state` works at the broker.
+const fn working_order(state: OrderState) -> bool {
+    matches!(
+        state,
+        OrderState::Submitted | OrderState::Ack | OrderState::Partial | OrderState::PendingCancel
+    )
+}
+
+/// What one queued intent would ask of a paper venue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PaperDrive {
+    /// The drive may send (a new order, a cancel): it may wait on the broker.
+    may_send: bool,
+    /// The order is new risk (it waits behind protective exits).
+    new_risk: bool,
+}
 
 /// The accounts a Shadow venue books, each with the cash it opens with.
 ///
@@ -412,6 +469,9 @@ pub struct DriverReport {
     pub demand_fault: Option<String>,
     /// What each paper venue did this tick, in account order.
     pub paper: Vec<PaperTickReport>,
+    /// Accounts isolated because no venue books them, `account: why` (module
+    /// doc, "Accounts no venue books"). The tick went on without them.
+    pub isolated: Vec<String>,
 }
 
 /// What one paper venue did in one tick.
@@ -438,8 +498,20 @@ pub struct PaperTickReport {
     pub unknown_pending: usize,
     /// Ambiguous sends handed to an operator, with why.
     pub unknown_manual: Vec<String>,
+    /// Working orders restated from the broker's daily-order row (a notice
+    /// gap, held fills, a `DAY` order's end).
+    pub rows_resolved: usize,
+    /// Working orders still waiting for their broker row.
+    pub rows_waiting: usize,
+    /// Working orders held in `UNKNOWN_RECOVERY` because their broker row
+    /// never came, with why.
+    pub held_unknown: Vec<String>,
     /// A broker cash observation was sent to the runtime.
     pub cash_published: bool,
+    /// The venue's own faults this tick (an account answer it could not
+    /// state, a cash observation execd refused): the venue is degraded, the
+    /// tick went on.
+    pub faults: Vec<String>,
 }
 
 impl DriverReport {
@@ -752,6 +824,12 @@ pub struct ExecdDriver {
     cursor: Option<(String, String)>,
     restored: bool,
     seated: bool,
+    /// Accounts no venue books that execd's book holds orders of, with why
+    /// (module doc, "Accounts no venue books").
+    isolated: BTreeMap<String, String>,
+    /// Each paper account's lot revisions, and the execution event sequence
+    /// they were read at.
+    lot_cache: BTreeMap<String, (i64, BTreeMap<stock_execution::LotId, u64>)>,
 }
 
 impl ExecdDriver {
@@ -781,7 +859,55 @@ impl ExecdDriver {
             cursor: None,
             restored: false,
             seated: false,
+            isolated: BTreeMap::new(),
+            lot_cache: BTreeMap::new(),
         })
+    }
+
+    /// The accounts isolated because no venue books them, with why (module
+    /// doc, "Accounts no venue books").
+    pub fn isolated(&self) -> &BTreeMap<String, String> {
+        &self.isolated
+    }
+
+    /// Isolates `account`: its orders are neither seated nor driven, the
+    /// reason is kept (the first, a working order's above all) for the report
+    /// and an operator.
+    fn isolate(&mut self, account: &str, reason: &str) {
+        let held = self.isolated.entry(account.to_string()).or_default();
+        if held.is_empty() || reason == ISOLATED_WORKING {
+            *held = reason.to_string();
+        }
+    }
+
+    /// What `intent_id` asks of a paper venue this tick, when its account is
+    /// a paper account: whether the drive may send (an order not yet sent, a
+    /// cancel to send), and whether it is new risk.
+    fn paper_drive(
+        &self,
+        host: &HostService,
+        intent_id: &str,
+    ) -> Result<Option<PaperDrive>, DriverError> {
+        let account = match self.orders.get(intent_id) {
+            Some((account, _)) => account.clone(),
+            None => match host.execution_pair(intent_id)? {
+                Some((account, _)) => account,
+                None => return Ok(None),
+            },
+        };
+        if !matches!(self.route(&account), Some(Route::Paper(_))) {
+            return Ok(None);
+        }
+        let Some(order) = host.execution_order(intent_id)? else {
+            return Ok(None);
+        };
+        Ok(Some(PaperDrive {
+            may_send: matches!(
+                order.record.state(),
+                OrderState::Intent | OrderState::Preflight | OrderState::PendingCancel
+            ),
+            new_risk: order.handoff.plan.purpose.is_new_risk(),
+        }))
     }
 
     /// The driver with another market's venue: `venue`, its tape `feed`, its
@@ -1070,7 +1196,9 @@ impl ExecdDriver {
             host.execution_book()?
         };
         if !self.restored {
-            // Each triple goes back to the venue of its order's account.
+            // Each triple goes back to the venue of its order's account; a
+            // triple of an account no venue books has no venue to go to, and
+            // that account is isolated (module doc, "Accounts no venue books").
             let accounts: BTreeMap<&str, &str> = book
                 .iter()
                 .map(|order| {
@@ -1081,9 +1209,18 @@ impl ExecdDriver {
                 })
                 .collect();
             for arms in host.shadow_results()? {
-                let venue = self.venue_for_intent(&accounts, arms.intent_id())?;
-                self.venues.venues[venue].adapter.restore(arms)?;
-                report.restored += 1;
+                match self.venue_for_intent(&accounts, arms.intent_id()) {
+                    Ok(venue) => {
+                        self.venues.venues[venue].adapter.restore(arms)?;
+                        report.restored += 1;
+                    }
+                    Err(reason) => match accounts.get(arms.intent_id()) {
+                        Some(account) if self.route(account).is_none() => {
+                            self.isolate(account, ISOLATED_NO_VENUE);
+                        }
+                        _ => return Err(reason.into()),
+                    },
+                }
             }
             self.restored = true;
         }
@@ -1101,16 +1238,14 @@ impl ExecdDriver {
                     // A paper order is its broker's; its venue seats it from
                     // execd's account book (`process_paper`).
                     Some(Route::Paper(_)) => continue,
+                    // A sealed order of an account no venue books has
+                    // nothing left to route; a working one is never seated
+                    // into a book that is not its account's — the account is
+                    // isolated, the tick goes on (module doc).
+                    None if order.record.state().is_terminal() => continue,
                     None => {
-                        return Err(DomainError::InvalidField {
-                            field: "execution_book".to_string(),
-                            reason: format!(
-                                "{} is an order of account {}, which no venue books",
-                                order.handoff.order.intent_id(),
-                                order.handoff.order.account_id()
-                            ),
-                        }
-                        .into());
+                        self.isolate(order.handoff.order.account_id(), ISOLATED_WORKING);
+                        continue;
                     }
                 };
                 self.venues.venues[index]
@@ -1165,8 +1300,20 @@ impl ExecdDriver {
             .collect();
         self.reconcile_due(host, now, &held, &requested, &mut report)?;
 
-        let mut halted = false;
+        // A paper drive that may send blocks the loop up to the venue's
+        // submit wait, so a tick makes at most `MAX_PAPER_SENDS_PER_TICK` of
+        // them — protective exits and cancels before new risk — and the rest
+        // wait for the next tick: the Shadow loop is held up by one send at
+        // most.
+        let mut ranked = Vec::with_capacity(known.len() + new.len());
         for intent_id in known.iter().chain(new.iter()) {
+            let paper = self.paper_drive(host, intent_id)?;
+            ranked.push((paper, intent_id.clone()));
+        }
+        ranked.sort_by_key(|(paper, _)| paper.is_some_and(|drive| drive.new_risk));
+        let mut halted = false;
+        let mut paper_sends = 0_usize;
+        for (paper, intent_id) in &ranked {
             if halted
                 || report.drives >= MAX_DRIVES_PER_TICK
                 || host.snapshot().unacked_frames > OUTBOX_BUDGET
@@ -1174,8 +1321,20 @@ impl ExecdDriver {
                 report.deferred += 1;
                 continue;
             }
+            if paper.is_some_and(|drive| drive.may_send) {
+                if paper_sends >= MAX_PAPER_SENDS_PER_TICK {
+                    report.deferred += 1;
+                    continue;
+                }
+                paper_sends += 1;
+            }
             halted = !self.drive(host, now, intent_id, &mut report)?;
         }
+        report.isolated = self
+            .isolated
+            .iter()
+            .map(|(account, reason)| format!("{account}: {reason}"))
+            .collect();
         // Working orders last: a poll's news can wait a tick, a new exit cannot.
         if !halted {
             for intent_id in host.progress_queue(now)? {
@@ -1209,9 +1368,14 @@ impl ExecdDriver {
         }
         // A paper account's orders are its broker's, judged by the paper
         // venue's own reconcile (`KisPaperVenue::observe`), never here: a
-        // paper fault must not hold the Shadow venues' readiness.
+        // paper fault must not hold the Shadow venues' readiness — nor does a
+        // `PAPER` order of an account whose paper venue left the deployment
+        // (it is isolated, `ExecdDriver::isolated`).
         for order in book {
             let intent = order.record.intent();
+            if order.handoff.mode == stock_domain::exec_mode::ExecutionMode::Paper {
+                continue;
+            }
             if order.record.order_id().is_some() && self.route(intent.account_id()).is_none() {
                 report.orders += 1;
                 report.divergences.push(format!(
@@ -1257,8 +1421,14 @@ impl ExecdDriver {
             Some((account, _)) => Some(account.clone()),
             None => host.execution_pair(intent_id)?.map(|(account, _)| account),
         };
-        if let Some(Route::Paper(paper)) = account.as_deref().and_then(|a| self.route(a)) {
-            return self.drive_paper(host, now, intent_id, paper, report);
+        match account.as_deref().map(|a| (a, self.route(a))) {
+            Some((_, Some(Route::Paper(paper)))) => {
+                return self.drive_paper(host, now, intent_id, paper, report);
+            }
+            // No venue books it: the chain refuses it below (no venue answers
+            // it), and the account is isolated for the report.
+            Some((account, None)) => self.isolate(account, ISOLATED_NO_VENUE),
+            _ => {}
         }
         let mut probe = Probe {
             venues: &mut self.venues,
@@ -1487,10 +1657,19 @@ impl ExecdDriver {
     // ─────────────────────────────────────────────── the paper venues
 
     /// Each paper venue's news (module doc): seats execd's orders at the
-    /// first tick, takes the fills and refusals the notices brought, matches
-    /// every order in `UNKNOWN_RECOVERY` to the broker's evidence and
-    /// resolves it only on a unique match, and sends the account's cash to
-    /// the runtime when the broker said something new.
+    /// first tick (with the branch each accepted answer stated), takes the
+    /// fills and refusals the notices brought, follows the notice channel's
+    /// continuity, matches every order in `UNKNOWN_RECOVERY` to the broker's
+    /// evidence and resolves it only on a unique match, restates a working
+    /// order from its broker row when the notices cannot say (a gap, held
+    /// fills, a `DAY` order past its date — `KisPaperVenue::check_working`),
+    /// and sends the account's cash to the runtime when the broker said
+    /// something new.
+    ///
+    /// A paper venue's own trouble never fails the tick: an answer it cannot
+    /// state or execd refuses degrades the venue (`PaperTickReport::faults`)
+    /// and the Shadow venues go on. Only a durable failure — execd fenced —
+    /// ends the tick.
     fn process_paper(
         &mut self,
         host: &mut HostService,
@@ -1507,6 +1686,17 @@ impl ExecdDriver {
                 host.account_book(&account, now.unix_ns.saturating_sub(PAPER_SEAT_WINDOW_NS))?;
             if !self.papers[paper].seated {
                 self.papers[paper].venue.seat(&book);
+                // The branch each accepted answer stated, on file: a cancel
+                // after a restart names it.
+                for booked in &book {
+                    let intent = booked.handoff.order.intent_id();
+                    if let Some(org_no) = host
+                        .broker_attempt(intent)?
+                        .and_then(|attempt| attempt.broker_org_no)
+                    {
+                        self.papers[paper].venue.note_branch(intent, &org_no);
+                    }
+                }
                 self.papers[paper].seated = true;
             }
             for booked in &book {
@@ -1541,87 +1731,191 @@ impl ExecdDriver {
                     &mut tick,
                 )?;
             }
+            self.papers[paper]
+                .venue
+                .track_continuity(&book, now.unix_ns);
             for booked in &book {
-                if booked.record.state() != OrderState::UnknownRecovery {
+                // Sealed before this tick: nothing to establish (a fill or a
+                // refusal this tick applied seals, never unseals).
+                if booked.record.state().is_terminal() {
                     continue;
                 }
                 let intent = booked.handoff.order.intent_id();
-                let Some(attempt) = host.broker_attempt(intent)? else {
-                    continue;
-                };
                 let Some(current) = host.execution_order(intent)? else {
                     continue;
                 };
-                if current.record.state() != OrderState::UnknownRecovery {
-                    continue;
-                }
-                let verdict =
-                    self.papers[paper]
-                        .venue
-                        .match_unknown(&attempt, &current, now.unix_ns);
-                match verdict {
-                    UnknownVerdict::Resolved(resolution) => {
-                        match host.resolve_broker_unknown(intent, &resolution, now) {
-                            Ok(()) => {
-                                tick.unknown_resolved += 1;
-                                let fills = match &resolution.broker_order_id {
-                                    Some(id) => self.papers[paper].venue.bind(
-                                        intent,
-                                        id.as_str(),
-                                        &current.handoff.order,
-                                    ),
-                                    None => Ok(Vec::new()),
-                                };
-                                let mut fills = match fills {
-                                    Ok(fills) => fills,
-                                    Err(reason) => {
-                                        tick.anomalies.push(format!("{intent}: {reason}"));
-                                        Vec::new()
-                                    }
-                                };
-                                fills.extend(self.papers[paper].venue.take_deferred(intent));
-                                for fill in fills {
-                                    self.apply_paper(
-                                        host,
-                                        now,
-                                        paper,
-                                        &fill.intent_id,
-                                        &fill.event_id,
-                                        fill.event,
-                                        fill.received_at_ns,
-                                        &mut tick,
-                                    )?;
-                                }
-                            }
-                            Err(HostError::Contract(reason)) => {
-                                tick.events_refused.push(format!("{intent}: {reason}"));
-                            }
-                            Err(error) => return Err(error.into()),
-                        }
+                match current.record.state() {
+                    OrderState::UnknownRecovery => {
+                        self.paper_unknown(host, now, paper, &current, &mut tick)?;
                     }
-                    UnknownVerdict::Pending(_) => tick.unknown_pending += 1,
-                    UnknownVerdict::ManualIntervention(reason) => {
-                        tick.unknown_manual.push(format!("{intent}: {reason}"));
+                    state
+                        if !state.is_terminal()
+                            && !matches!(state, OrderState::Intent | OrderState::Preflight) =>
+                    {
+                        self.paper_working(host, now, paper, &current, &mut tick)?;
                     }
+                    _ => {}
                 }
             }
             let cash = self.papers[paper].venue.cash_observation(now.unix_ns);
-            if self.papers[paper].venue.cash_due(&cash)
-                && host.publish_broker_cash(cash.clone(), now)?
-            {
-                self.papers[paper].venue.note_published(&cash);
-                tick.cash_published = true;
+            if self.papers[paper].venue.cash_due(&cash) {
+                match host.publish_broker_cash(cash.clone(), now) {
+                    Ok(true) => {
+                        self.papers[paper].venue.note_published(&cash);
+                        self.papers[paper].venue.clear_fault(FAULT_CASH);
+                        tick.cash_published = true;
+                    }
+                    Ok(false) => {}
+                    Err(HostError::Contract(reason)) => {
+                        self.papers[paper].venue.note_fault(
+                            FAULT_CASH,
+                            "execd refused the broker cash observation: the runner's copy ages",
+                        );
+                        tick.faults.push(format!("cash: {reason}"));
+                    }
+                    Err(error) => return Err(error.into()),
+                }
             }
             report.paper.push(tick);
         }
         Ok(())
     }
 
+    /// One paper order in `UNKNOWN_RECOVERY`: matched to the broker's
+    /// evidence and resolved only on a unique match
+    /// (`KisPaperVenue::match_unknown`); the fills kept while it was unknown
+    /// follow its naming.
+    fn paper_unknown(
+        &mut self,
+        host: &mut HostService,
+        now: Time,
+        paper: usize,
+        current: &BookedOrder,
+        tick: &mut PaperTickReport,
+    ) -> Result<(), DriverError> {
+        let intent = current.handoff.order.intent_id();
+        let Some(attempt) = host.broker_attempt(intent)? else {
+            return Ok(());
+        };
+        let verdict = self.papers[paper]
+            .venue
+            .match_unknown(&attempt, current, now.unix_ns);
+        match verdict {
+            UnknownVerdict::Resolved(resolution) => {
+                match host.resolve_broker_unknown(intent, &resolution, now) {
+                    Ok(()) => {
+                        tick.unknown_resolved += 1;
+                        let fills = match &resolution.broker_order_id {
+                            Some(id) => self.papers[paper].venue.bind(
+                                intent,
+                                id.as_str(),
+                                &current.handoff.order,
+                            ),
+                            None => Ok(Vec::new()),
+                        };
+                        let mut fills = match fills {
+                            Ok(fills) => fills,
+                            Err(reason) => {
+                                tick.anomalies.push(format!("{intent}: {reason}"));
+                                Vec::new()
+                            }
+                        };
+                        if let Some(org_no) = &resolution.broker_org_no {
+                            self.papers[paper].venue.note_branch(intent, org_no);
+                        }
+                        fills.extend(self.papers[paper].venue.take_deferred(intent));
+                        for fill in fills {
+                            self.apply_paper(
+                                host,
+                                now,
+                                paper,
+                                &fill.intent_id,
+                                &fill.event_id,
+                                fill.event,
+                                fill.received_at_ns,
+                                tick,
+                            )?;
+                        }
+                    }
+                    Err(HostError::Contract(reason)) => {
+                        tick.events_refused.push(format!("{intent}: {reason}"));
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            UnknownVerdict::Pending(_) => tick.unknown_pending += 1,
+            UnknownVerdict::ManualIntervention(reason) => {
+                tick.unknown_manual.push(format!("{intent}: {reason}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// One working paper order: restated from its broker row when the
+    /// notices cannot say what became of it (`KisPaperVenue::check_working`),
+    /// or held in `UNKNOWN_RECOVERY` when that row never comes for an order
+    /// past its session.
+    fn paper_working(
+        &mut self,
+        host: &mut HostService,
+        now: Time,
+        paper: usize,
+        current: &BookedOrder,
+        tick: &mut PaperTickReport,
+    ) -> Result<(), DriverError> {
+        let intent = current.handoff.order.intent_id();
+        match self.papers[paper].venue.check_working(current, now.unix_ns) {
+            WorkingVerdict::Fine => {}
+            WorkingVerdict::Waiting(_) => tick.rows_waiting += 1,
+            WorkingVerdict::Resolve(resolution) => {
+                match host.resolve_broker_row(intent, &resolution, now) {
+                    Ok(()) => {
+                        tick.rows_resolved += 1;
+                        self.touch(&current.handoff.order);
+                    }
+                    Err(HostError::Contract(reason)) => {
+                        self.papers[paper].venue.require_row(intent);
+                        tick.events_refused.push(format!("{intent}: {reason}"));
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            WorkingVerdict::Hold(reason) => match host.hold_broker_unknown(intent, &reason, now) {
+                Ok(()) => {
+                    tick.held_unknown.push(format!("{intent}: {reason}"));
+                    self.touch(&current.handoff.order);
+                }
+                Err(HostError::Contract(refusal)) => {
+                    tick.events_refused.push(format!("{intent}: {refusal}"));
+                }
+                Err(error) => return Err(error.into()),
+            },
+        }
+        Ok(())
+    }
+
+    /// Notes that something moved `order`'s pair at execd: it is registered
+    /// and restated at the next chance.
+    fn touch(&mut self, order: &OrderIntent) {
+        let account = order.account_id().to_string();
+        let instrument = order.instrument_id().clone();
+        let key = (account.clone(), instrument.as_str().to_string());
+        self.register(&account, instrument);
+        self.orders
+            .insert(order.intent_id().to_string(), key.clone());
+        if let Some(pair) = self.pairs.get_mut(&key) {
+            pair.dirty = true;
+        }
+    }
+
     /// Takes one broker event of a paper order: judged against execd's
     /// record first, so a notice the order cannot take is reported and left —
     /// never a durable failure that would fence execd (and its Shadow venues)
     /// for a paper notice. A fill of an order in `UNKNOWN_RECOVERY` waits in
-    /// the venue until reconciliation names the order.
+    /// the venue until reconciliation names the order; a refusal of one is
+    /// that naming (the broker refused the order it accepted). A refusal the
+    /// order cannot take as it stands (it filled in part) is left to the
+    /// order's broker row (`KisPaperVenue::require_row`).
     #[allow(clippy::too_many_arguments)]
     fn apply_paper(
         &mut self,
@@ -1639,18 +1933,29 @@ impl ExecdDriver {
                 .push(format!("{intent_id}: execd holds no such order"));
             return Ok(());
         };
-        if order.record.state() == OrderState::UnknownRecovery
-            && matches!(event, OrderEvent::Fill { .. })
-        {
-            self.papers[paper].venue.defer(super::kis_venue::PaperFill {
-                intent_id: intent_id.to_string(),
-                event_id: event_id.to_string(),
-                event,
-                received_at_ns,
-            });
+        if order.record.state() == OrderState::UnknownRecovery {
+            match event {
+                OrderEvent::Fill { .. } => {
+                    self.papers[paper].venue.defer(super::kis_venue::PaperFill {
+                        intent_id: intent_id.to_string(),
+                        event_id: event_id.to_string(),
+                        event,
+                        received_at_ns,
+                    });
+                }
+                OrderEvent::Rejected { reason } => {
+                    self.refused_unknown(host, now, &order, &reason, tick)?;
+                }
+                other => tick.events_refused.push(format!(
+                    "{intent_id}: {other:?} of an order awaiting reconciliation"
+                )),
+            }
             return Ok(());
         }
         if let Err(error) = stock_execution::reduce_order(&order.record, &event) {
+            if matches!(event, OrderEvent::Rejected { .. }) && working_order(order.record.state()) {
+                self.papers[paper].venue.require_row(intent_id);
+            }
             tick.events_refused.push(format!("{intent_id}: {error}"));
             return Ok(());
         }
@@ -1662,13 +1967,49 @@ impl ExecdDriver {
             }
             Err(error) => return Err(error.into()),
         }
-        let account = order.handoff.order.account_id().to_string();
-        let instrument = order.handoff.order.instrument_id().clone();
-        let key = (account.clone(), instrument.as_str().to_string());
-        self.register(&account, instrument);
-        self.orders.insert(intent_id.to_string(), key.clone());
-        if let Some(pair) = self.pairs.get_mut(&key) {
-            pair.dirty = true;
+        self.touch(&order.handoff.order);
+        Ok(())
+    }
+
+    /// The broker refused an order execd holds in `UNKNOWN_RECOVERY` (its
+    /// refusal notice): the order is named `REJECTED` through
+    /// reconciliation — the one way out of `UNKNOWN_RECOVERY` — when nothing
+    /// of it filled. One that filled in part cannot be a refusal of the
+    /// whole; it waits for its broker row.
+    fn refused_unknown(
+        &mut self,
+        host: &mut HostService,
+        now: Time,
+        order: &BookedOrder,
+        reason: &str,
+        tick: &mut PaperTickReport,
+    ) -> Result<(), DriverError> {
+        let intent_id = order.handoff.order.intent_id();
+        if order.record.cumulative_filled().raw() != 0 {
+            tick.events_refused.push(format!(
+                "{intent_id}: a refusal of an order that filled in part: its broker row decides"
+            ));
+            return Ok(());
+        }
+        let zero = stock_domain::numeric::Qty::new(0, 0)?;
+        let resolution = super::BrokerResolution {
+            broker_order_id: order.record.order_id().cloned(),
+            observed: OrderState::Rejected,
+            cumulative_filled: zero,
+            avg_fill_price: None,
+            cancelled: None,
+            broker_org_no: None,
+            evidence: format!("the broker's refusal notice: {reason}"),
+        };
+        match host.resolve_broker_unknown(intent_id, &resolution, now) {
+            Ok(()) => {
+                tick.events_applied += 1;
+                self.touch(&order.handoff.order);
+            }
+            Err(HostError::Contract(refusal)) => {
+                tick.events_refused.push(format!("{intent_id}: {refusal}"));
+            }
+            Err(error) => return Err(error.into()),
         }
         Ok(())
     }
@@ -1676,7 +2017,10 @@ impl ExecdDriver {
     /// Drives one paper intent through `HostService::drive_broker_execution`:
     /// preflight on the market's Shadow tape and the venue's account answer,
     /// the venue's own authority, one send. The pair is restated once the
-    /// broker's balance has caught up with it.
+    /// broker's balance has caught up with it. A protective exit on an
+    /// instrument with no KRX code declared is refused by the venue and
+    /// handed to an operator. An account answer the venue cannot state
+    /// degrades the venue and drives nothing — the tick goes on.
     fn drive_paper(
         &mut self,
         host: &mut HostService,
@@ -1699,10 +2043,37 @@ impl ExecdDriver {
         let account = order.handoff.order.account_id().to_string();
         let instrument = order.handoff.order.instrument_id().clone();
         let book = host.account_book(&account, now.unix_ns.saturating_sub(PAPER_SEAT_WINDOW_NS))?;
-        let lots = host.lot_revisions(&account)?;
-        let observed = self.papers[paper]
+        // The account's lot revisions read every record of its history: kept
+        // until the next execution event (`execution_event_seq`).
+        let seq = host.execution_event_seq()?;
+        let lots = match self.lot_cache.get(&account) {
+            Some((at, lots)) if *at == seq => lots.clone(),
+            _ => {
+                let lots = host.lot_revisions(&account)?;
+                self.lot_cache.insert(account.clone(), (seq, lots.clone()));
+                lots
+            }
+        };
+        let observed = match self.papers[paper]
             .venue
-            .account_snapshot(&book, lots, now.unix_ns)?;
+            .account_snapshot(&book, lots, now.unix_ns)
+        {
+            Ok(observed) => {
+                self.papers[paper].venue.clear_fault(FAULT_ACCOUNT);
+                observed
+            }
+            Err(error) => {
+                self.papers[paper].venue.note_fault(
+                    FAULT_ACCOUNT,
+                    "the paper account answer cannot be stated: nothing is driven",
+                );
+                report.refused.push(DriveRefusal {
+                    intent_id: intent_id.to_string(),
+                    reason: format!("the paper account answer cannot be stated: {error}"),
+                });
+                return Ok(true);
+            }
+        };
         let capability = self.papers[paper].venue.order_capability().is_ok();
         let authority = self.papers[paper].venue.authority().clone();
         let lot_size = self.papers[paper].venue.lot_size();
@@ -1711,6 +2082,15 @@ impl ExecdDriver {
             OrderState::Intent | OrderState::Preflight
         ) {
             report.intents_driven += 1;
+            if !order.handoff.plan.purpose.is_new_risk()
+                && !self.papers[paper].venue.symbol_declared(&instrument)
+            {
+                self.papers[paper].venue.escalate(
+                    intent_id,
+                    "a protective exit on an instrument with no KRX code declared: refused, \
+                     an operator decides",
+                );
+            }
         }
         let mut view = PaperPreflight::new(
             &self.venues.venues[tape].adapter,
@@ -1726,12 +2106,7 @@ impl ExecdDriver {
             now,
             CrashPoint::None,
         );
-        let key = (account.clone(), instrument.as_str().to_string());
-        self.register(&account, instrument);
-        self.orders.insert(intent_id.to_string(), key.clone());
-        if let Some(pair) = self.pairs.get_mut(&key) {
-            pair.dirty = true;
-        }
+        self.touch(&order.handoff.order);
         let slot = self
             .papers
             .get(paper)

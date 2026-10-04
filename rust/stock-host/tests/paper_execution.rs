@@ -48,6 +48,8 @@ struct FakeBroker {
     cancels: Vec<BrokerCancelOutcome>,
     cancel_sends: usize,
     deny: Option<VenueDeny>,
+    /// The order cannot be expressed by the venue (`payload` refuses).
+    payload_error: Option<String>,
     /// execution.sqlite, read at the instant of each send.
     ledger: PathBuf,
     at_send: Vec<AtSend>,
@@ -61,6 +63,7 @@ impl FakeBroker {
             cancels: Vec::new(),
             cancel_sends: 0,
             deny: None,
+            payload_error: None,
             ledger: world.dir.0.join("execution.sqlite"),
             at_send: Vec::new(),
         }
@@ -72,6 +75,7 @@ impl FakeBroker {
             vec![BrokerSubmitOutcome::Accepted {
                 broker_order_id: OrderId::new(odno).unwrap(),
                 msg_cd: "40600000".into(),
+                broker_org_no: Some("00950".into()),
             }],
         )
     }
@@ -90,6 +94,9 @@ impl BrokerAdapter for FakeBroker {
     }
 
     fn payload(&mut self, order: &OrderIntent) -> Result<serde_json::Value, String> {
+        if let Some(reason) = &self.payload_error {
+            return Err(reason.clone());
+        }
         Ok(serde_json::json!({
             "tr_id": "VTTC0012U",
             "body": {"CANO": "********", "ACNT_PRDT_CD": "**", "ORD_QTY": order.qty().raw().to_string()},
@@ -363,6 +370,7 @@ fn an_ambiguous_send_waits_in_unknown_recovery_until_reconciliation_names_the_or
                 cumulative_filled: qty(0),
                 avg_fill_price: None,
                 cancelled: None,
+                broker_org_no: Some("00950".into()),
                 evidence: "receipt notice".into(),
             },
             now,
@@ -400,6 +408,7 @@ fn an_ambiguous_send_waits_in_unknown_recovery_until_reconciliation_names_the_or
                     cumulative_filled: qty(0),
                     avg_fill_price: None,
                     cancelled: None,
+                    broker_org_no: None,
                     evidence: "second".into(),
                 },
                 now,
@@ -1403,4 +1412,158 @@ fn broker_cash_is_published_on_change_and_as_a_heartbeat() {
     // The same figure, half the validity (60 s) after the last frame: due.
     io.healthy(29_000_000_000, 48_000_000, 0);
     assert!(venue.cash_due(&venue.cash_observation(30_000_002_000)));
+}
+
+// ── (FX) the paper audit at the chain ───────────────────────────────────────
+
+/// F-4: a would-submit row that cannot take the send (another payload on
+/// file for the intent, a crash between its two transactions) rejects that
+/// one intent — nothing having left — and never fences execd.
+#[test]
+fn a_would_submit_that_cannot_take_the_send_rejects_the_intent_and_never_fences() {
+    let mut world = World::new();
+    let id = paper_buy(&mut world, "p-payload", 10);
+    world
+        .db(K::Execd)
+        .execute(
+            "INSERT INTO execution_would_submits VALUES (?1, '{\"other\":1}', ?2, 'PAPER', 1, 0)",
+            rusqlite::params![id, "a".repeat(64)],
+        )
+        .unwrap();
+    let mut broker = FakeBroker::accepting(&world, "kis-paper:20261012:0000000009");
+    drive_paper(&mut world, &id, &mut broker, CrashPoint::None).unwrap();
+    world.pump();
+    assert_eq!(broker.sends, 0, "nothing left");
+    assert_eq!(world.order_state(&id), "REJECTED");
+    assert!(event_reason(&world, &id, "Rejected").contains("WOULD_SUBMIT_PAYLOAD_CHANGED"));
+    assert_eq!(world.account(ACCOUNT_KR).reserved, 0);
+    assert_eq!(
+        world.count(K::Execd, "SELECT count(*) FROM execution_broker_submits"),
+        0,
+        "no attempt for a send that never went"
+    );
+    // execd still works: the next intent goes.
+    world.reconcile(ACCOUNT_KR, 0, Vec::new());
+    let revision = world.account_revision(ACCOUNT_KR);
+    let next = world
+        .submit_as(
+            plan(
+                "W01",
+                "p-payload-next",
+                "lot-2",
+                &kr(),
+                Side::Buy,
+                10,
+                Purpose::Add,
+                revision,
+                0,
+                10,
+            ),
+            ExecutionMode::Paper,
+        )
+        .unwrap();
+    world.pump();
+    let mut broker = FakeBroker::accepting(&world, "kis-paper:20261012:0000000010");
+    drive_paper(&mut world, &next, &mut broker, CrashPoint::None).unwrap();
+    world.pump();
+    assert_eq!(world.order_state(&next), "ACK");
+}
+
+/// F-8: an order the venue cannot express (no KRX code for a protective
+/// exit) is refused for good and named for an operator — not left in
+/// `PREFLIGHT` holding its reservation, re-driven every tick.
+#[test]
+fn an_order_the_venue_cannot_express_is_refused_for_good_and_named() {
+    let mut world = World::new();
+    let id = paper_buy(&mut world, "p-unbuildable", 10);
+    let mut broker = FakeBroker::accepting(&world, "kis-paper:20261012:0000000011");
+    broker.payload_error = Some("no KRX code declared for KR:005930".into());
+    drive_paper(&mut world, &id, &mut broker, CrashPoint::None).unwrap();
+    world.pump();
+    assert_eq!(world.order_state(&id), "REJECTED");
+    let reason = event_reason(&world, &id, "PreflightDenied");
+    assert!(
+        reason.contains("VENUE_PAYLOAD_UNBUILDABLE") && reason.contains(r#"\"escalate\":true"#),
+        "{reason}"
+    );
+    assert_eq!(broker.sends, 0);
+    assert_eq!(world.account(ACCOUNT_KR).reserved, 0);
+
+    // The venue itself refuses a protective exit it has no code for, and
+    // says an operator must hear of it.
+    let io = FakeIo::default();
+    let order = world
+        .execd()
+        .execution_order(&id)
+        .unwrap()
+        .unwrap()
+        .handoff
+        .order;
+    let venue = KisPaperVenue::new(
+        stock_host::execution::kis_venue::KisPaperVenueConfig {
+            account_id: ACCOUNT_KR.to_string(),
+            authority: PaperVenueAuthority::new(
+                PaperVenue::KisPaper,
+                ACCOUNT_KR,
+                true,
+                Some("owner"),
+            ),
+            lot_size: 1,
+            money_scale: 0,
+            submit_wait: std::time::Duration::from_secs(1),
+            cash_max_age_ns: 30_000_000_000,
+            cash_validity_ns: 60_000_000_000,
+            unknown_escalate_after_ns: 600_000_000_000,
+            costs: stock_host::execution::kis_venue::PaperCostSchedule::kis_contest_2026(
+                "2026-09-01",
+            )
+            .unwrap(),
+        },
+        Box::new(io),
+        Ok(universe("005930")),
+    )
+    .unwrap();
+    for purpose in [Purpose::ProtectiveExit, Purpose::Exit] {
+        let deny = venue.admit(&order, purpose).unwrap_err();
+        assert_eq!((deny.reason, deny.escalate), ("VENUE_SYMBOL_UNKNOWN", true));
+    }
+}
+
+/// F-9b: a broker's free-text message is written with every run of eight
+/// or more digits masked — the attempt's `msg` and the `Rejected` reason —
+/// while its code stays as the broker stated it.
+#[test]
+fn a_brokers_message_is_written_with_long_digit_runs_masked() {
+    let mut world = World::new();
+    let id = paper_buy(&mut world, "p-masked", 10);
+    let mut broker = FakeBroker::new(
+        &world,
+        vec![BrokerSubmitOutcome::Refused {
+            refusal: BrokerRefusal::PermanentReject,
+            code: "40250000".into(),
+            msg: "계좌 50123456-01 주문가능금액을 초과".into(),
+        }],
+    );
+    drive_paper(&mut world, &id, &mut broker, CrashPoint::None).unwrap();
+    world.pump();
+    assert_eq!(world.order_state(&id), "REJECTED");
+    let (code, msg): (String, String) = world
+        .db(K::Execd)
+        .query_row(
+            "SELECT msg_cd, msg FROM execution_broker_submits WHERE intent_id=?1",
+            [&id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(code, "40250000", "a code is not free text");
+    assert!(msg.contains("********-01"), "{msg}");
+    let reason = event_reason(&world, &id, "Rejected");
+    assert!(reason.contains("********-01"), "{reason}");
+    for kind in [K::Execd, K::Runtime] {
+        assert_eq!(
+            occurrences(&world.db(kind), "50123456"),
+            Vec::<String>::new(),
+            "{kind:?}"
+        );
+    }
 }

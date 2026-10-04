@@ -3981,19 +3981,643 @@ fn an_account_no_venue_declares_is_refused_and_never_reaches_a_shadow_book() {
     );
     assert!(driver.venue().account(NOBODY).is_err());
 
-    // A restarted driver will not seat it into the Shadow book.
+    // A restarted driver will not seat it into the Shadow book — and does not
+    // stop either: the account is isolated, named in the report, and the
+    // Shadow venue's own pair is still answered (F-4).
     let mut restarted = self::driver(&rig.lake);
-    let now = rig.to(sec(4));
-    let refused = restarted
-        .tick(rig.execd(), now)
-        .err()
-        .map(|e| e.to_string());
+    let report = rig.tick(&mut restarted, sec(4));
     assert!(
-        refused
-            .as_deref()
-            .is_some_and(|reason| reason.contains(NOBODY) && reason.contains("no venue")),
-        "{refused:?}"
+        report
+            .isolated
+            .iter()
+            .any(|line| line.starts_with(NOBODY) && line.contains("no venue")),
+        "{report:?}"
     );
+    assert!(restarted.isolated().contains_key(NOBODY));
+    assert!(
+        report.reconciled.iter().any(|r| r.account_id == ACCOUNT),
+        "the Shadow pair is still answered: {report:?}"
+    );
+    assert!(
+        restarted
+            .venue()
+            .booked_pairs()
+            .iter()
+            .all(|(account, _)| account != NOBODY)
+    );
+    assert!(restarted.venue().account(NOBODY).is_err());
+    assert_eq!(rig.order_state("nobody-1"), "INTENT");
+}
+
+// ── paper venue audit (FX): what the driver does when the notices cannot say ─
+
+/// The paper-venue audit findings, each pinned at the driver: a held fill,
+/// a gap in the notice channel, a restart's lost branch number, a venue left
+/// out of the deployment, a cancel before anything left, a `DAY` order past
+/// its date, a refusal of an order held unknown, a send the I/O withdrew.
+mod paper_audit {
+    use super::*;
+    use stock_broker_kis::net::service::{SendAnswer, Stamped};
+    use stock_broker_kis::order::OrderOutcome;
+    use stock_host::execution::driver::{ISOLATED_WORKING, MAX_PAPER_SENDS_PER_TICK};
+    use stock_host::execution::kis_venue::{
+        ContestDefinition, ContestUniverse, KisPaperVenue, KisPaperVenueConfig, PaperCostSchedule,
+    };
+
+    /// The KST trade date of the session the goldens trade on.
+    const DATE: &str = "20260915";
+
+    fn accepted(odno: &str, branch: Option<&str>) -> SendAnswer {
+        SendAnswer::Answered {
+            request: 1,
+            answer: Ok(OrderOutcome::Accepted {
+                odno: odno.to_string(),
+                org_no: branch.map(str::to_string),
+                ord_time: None,
+                msg_cd: "40600000".to_string(),
+            }),
+        }
+    }
+
+    /// A driver over the rig's lake with a paper venue over `io`.
+    fn paper_driver(rig: &Rig, io: &paper::FakeIo) -> ExecdDriver {
+        let mut driver = driver(&rig.lake)
+            .with_paper_venue(paper::paper_venue(io, PAPER, Ok(paper::universe("005930"))))
+            .unwrap();
+        assert!(driver.watch(PAPER, instrument()));
+        driver
+    }
+
+    /// The tape, the paper account, and a paper venue answered as of `sec(1)`.
+    fn paper_world() -> (Rig, paper::FakeIo, ExecdDriver) {
+        let mut rig = Rig::new();
+        commit_rows(
+            &rig.lake,
+            &s1_partition(INSTRUMENT),
+            through_tape(INSTRUMENT),
+        );
+        let now = rig.step();
+        rig.runtime()
+            .initialize_execution_account(&paper_kr(), money(OPENING), now)
+            .unwrap();
+        let io = paper::FakeIo::default();
+        io.healthy(sec(1), 50_000_000, 0);
+        let mut driver = paper_driver(&rig, &io);
+        rig.tick(&mut driver, sec(2));
+        (rig, io, driver)
+    }
+
+    /// Submits one PAPER BUY of `SHARES` at `LIMIT` named `intent`.
+    fn submit(rig: &mut Rig, intent: &str) {
+        let revision = revision_of(rig, PAPER);
+        let now = rig.step();
+        rig.runtime()
+            .submit_execution_plan(
+                entry_on(&paper_kr(), intent, LIMIT, revision),
+                ExecutionMode::Paper,
+                now,
+                CrashPoint::None,
+            )
+            .unwrap();
+        rig.pump();
+    }
+
+    /// A paper world with one PAPER BUY the broker accepted as `odno`
+    /// (branch `branch`), `ACK` at `sec(3)`.
+    fn acked(intent: &str, odno: &str, branch: Option<&str>) -> (Rig, paper::FakeIo, ExecdDriver) {
+        let (mut rig, io, mut driver) = paper_world();
+        io.push_answer(accepted(odno, branch));
+        submit(&mut rig, intent);
+        let report = rig.tick(&mut driver, sec(3));
+        assert_eq!(rig.order_state(intent), "ACK", "{report:?}");
+        (rig, io, driver)
+    }
+
+    /// The same broker after an execd restart: the order is held in
+    /// `UNKNOWN_RECOVERY`, and a new driver and venue run over the broker.
+    fn restarted(rig: &mut Rig, io: &paper::FakeIo, intent: &str) -> ExecdDriver {
+        rig.restart_execd();
+        rig.pump();
+        assert_eq!(rig.order_state(intent), "UNKNOWN_RECOVERY");
+        paper_driver(rig, io)
+    }
+
+    /// One daily-order row of the trade date.
+    fn row(
+        odno: &'static str,
+        filled: &'static str,
+        extra: &[(&'static str, &'static str)],
+    ) -> Vec<(&'static str, &'static str)> {
+        let mut fields = vec![
+            ("odno", odno),
+            ("orgn_odno", ""),
+            ("pdno", "005930"),
+            ("sll_buy_dvsn_cd", "02"),
+            ("ord_qty", "10"),
+            ("ord_tmd", "090003"),
+            ("tot_ccld_qty", filled),
+            ("cncl_yn", "N"),
+            ("avg_prvs", "69900"),
+        ];
+        fields.extend_from_slice(extra);
+        fields
+    }
+
+    /// The broker's daily-order answer, received at `at_ns`.
+    fn rows_at(io: &paper::FakeIo, at_ns: i64, rows: Vec<Vec<(&'static str, &'static str)>>) {
+        io.state().cache.daily_ccld = Some(Stamped {
+            value: paper::daily_ccld(DATE, rows),
+            at_ns,
+        });
+    }
+
+    fn filled(rig: &Rig, intent: &str) -> i64 {
+        rig.db(K::Execd)
+            .query_row(
+                "SELECT filled_qty_raw FROM orders WHERE order_id=?1",
+                [intent],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    /// Ticks every half hour from the session into the late evening (the
+    /// writers' leases are renewed on the way), up to 23:30 KST.
+    fn through_the_evening(rig: &mut Rig, driver: &mut ExecdDriver) {
+        for half_hour in 1..=29 {
+            rig.tick(driver, sec(half_hour * 1_800));
+        }
+    }
+
+    fn paper_reserved(rig: &Rig) -> i64 {
+        rig.db(K::Runtime)
+            .query_row(
+                "SELECT reserved_raw FROM execution_accounts WHERE account_id=?1",
+                [PAPER],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    /// F-1: a fill held over shares reconciliation counted without a name
+    /// is never settled from the daily-order answer it came after — the venue
+    /// asks again, and the broker's next, larger cumulative is restated.
+    #[test]
+    fn a_held_fill_asks_the_broker_again_and_its_next_cumulative_is_counted() {
+        let (mut rig, io, driver) = acked("paper-held", "0000032341", Some("00950"));
+        drop(driver);
+        let mut driver = restarted(&mut rig, &io, "paper-held");
+        rig.tick(&mut driver, sec(30));
+        // 3 of 10 filled while execd was down: counted, unnamed.
+        rows_at(&io, sec(30) + 1, vec![row("0000032341", "3", &[])]);
+        rig.tick(&mut driver, sec(31));
+        assert_eq!(rig.order_state("paper-held"), "PARTIAL");
+        assert_eq!(filled(&rig, "paper-held"), 3);
+        let asked = io.state().ccld_requests.len();
+
+        // A fill notice of two shares: held over the three unnamed ones.
+        io.push_notice(
+            paper::fill_notice("0000032341", 2, "69900", "090040"),
+            sec(40),
+        );
+        rig.tick(&mut driver, sec(41));
+        assert_eq!(
+            rig.order_state("paper-held"),
+            "UNKNOWN_RECOVERY",
+            "the held fill waits for the broker, not for the answer it came after"
+        );
+        assert!(
+            io.state().ccld_requests.len() > asked,
+            "the daily orders are asked for again"
+        );
+
+        // The broker's next answer counts them: 5 filled.
+        rows_at(&io, sec(41) + 1, vec![row("0000032341", "5", &[])]);
+        rig.tick(&mut driver, sec(47));
+        assert_eq!(rig.order_state("paper-held"), "PARTIAL");
+        assert_eq!(filled(&rig, "paper-held"), 5);
+    }
+
+    /// F-2: a break in the notice channel while an order worked holds the
+    /// account's truth degraded until the broker's row of the order — asked
+    /// for after the break closed — restates what filled unheard.
+    #[test]
+    fn a_notice_gap_holds_paper_truth_degraded_until_the_rows_restate_it() {
+        let (mut rig, io, mut driver) = acked("paper-gap", "0000032342", Some("00950"));
+        rig.tick(&mut driver, sec(6));
+        assert!(driver.paper_status(rig.now())[0].new_risk_ready);
+        // The channel reconnects at sec(10): what filled before was not heard.
+        {
+            let mut state = io.state();
+            state.status.continuous_since_ns = Some(sec(10));
+            state.status.sessions = 2;
+        }
+        rig.tick(&mut driver, sec(11));
+        let status = driver.paper_status(rig.now()).remove(0);
+        assert!(
+            !status.new_risk_ready
+                && status
+                    .degraded
+                    .iter()
+                    .any(|reason| reason.contains("notice channel")),
+            "{status:?}"
+        );
+        assert!(!io.state().ccld_requests.is_empty());
+        // The broker's row: 4 filled in the gap.
+        rows_at(&io, sec(11) + 1, vec![row("0000032342", "4", &[])]);
+        rig.tick(&mut driver, sec(16));
+        assert_eq!(rig.order_state("paper-gap"), "PARTIAL");
+        assert_eq!(filled(&rig, "paper-gap"), 4);
+        let status = driver.paper_status(rig.now()).remove(0);
+        assert!(
+            status
+                .degraded
+                .iter()
+                .all(|reason| !reason.contains("notice channel")),
+            "{status:?}"
+        );
+    }
+
+    /// F-3: the branch the accepted answer stated is on file, so a restarted
+    /// venue can still cancel the order.
+    #[test]
+    fn a_restarted_paper_venue_cancels_with_the_branch_on_file() {
+        let (mut rig, io, driver) = acked("paper-branch", "0000032343", Some("00950"));
+        drop(driver);
+        let mut driver = restarted(&mut rig, &io, "paper-branch");
+        rig.tick(&mut driver, sec(30));
+        // The broker's row names the order, without its branch.
+        rows_at(&io, sec(30) + 1, vec![row("0000032343", "0", &[])]);
+        rig.tick(&mut driver, sec(31));
+        assert_eq!(rig.order_state("paper-branch"), "ACK");
+        rig.commit(
+            Vec::new(),
+            vec![CancelRequest {
+                intent_id: "paper-branch".into(),
+                reason: "exit".into(),
+            }],
+        );
+        io.state()
+            .rvse_answers
+            .push_back(accepted("0000099001", None));
+        rig.tick(&mut driver, sec(33));
+        let sent = io.state().rvse_sent.clone();
+        assert_eq!(sent.len(), 1, "the cancel left");
+        assert!(
+            sent[0].contains("\"KRX_FWDG_ORD_ORGNO\":\"00950\""),
+            "{sent:?}"
+        );
+    }
+
+    /// F-3: a cancel that cannot be sent (no branch anywhere) is not re-tried
+    /// every second forever: past its limit an operator is told.
+    #[test]
+    fn a_cancel_that_cannot_leave_is_handed_to_an_operator_after_its_limit() {
+        let (mut rig, io, mut driver) = acked("paper-nobranch", "0000032345", None);
+        rig.commit(
+            Vec::new(),
+            vec![CancelRequest {
+                intent_id: "paper-nobranch".into(),
+                reason: "exit".into(),
+            }],
+        );
+        for second in 0..12 {
+            rig.tick(&mut driver, sec(10 + 2 * second));
+        }
+        assert!(io.state().rvse_sent.is_empty());
+        assert_eq!(rig.order_state("paper-nobranch"), "PENDING_CANCEL");
+        let status = driver.paper_status(rig.now()).remove(0);
+        assert!(
+            status
+                .manual_intervention
+                .contains(&"paper-nobranch".to_string()),
+            "{status:?}"
+        );
+    }
+
+    /// F-4: a paper venue left out of the deployment never stops execd: its
+    /// account is isolated and reported, the Shadow pair is still answered,
+    /// and the Shadow venues' whole-book reconcile is not taken down.
+    #[test]
+    fn a_paper_venue_left_out_isolates_its_account_and_the_shadow_tick_goes_on() {
+        let (mut rig, _io, driver) = acked("paper-orphan", "0000032346", Some("00950"));
+        drop(driver);
+        let mut driver = self::driver(&rig.lake);
+        let report = rig.tick(&mut driver, sec(30));
+        assert!(
+            report
+                .isolated
+                .iter()
+                .any(|line| line == &format!("{PAPER}: {ISOLATED_WORKING}")),
+            "{report:?}"
+        );
+        assert!(
+            report.reconciled.iter().any(|r| r.account_id == ACCOUNT),
+            "{report:?}"
+        );
+        let book = rig.execd().execution_book().unwrap();
+        let judged = driver.reconcile_book(&book).unwrap();
+        assert!(judged.matched(), "{:?}", judged.divergences);
+        assert_eq!(rig.order_state("paper-orphan"), "ACK");
+    }
+
+    /// One LIMIT BUY of `SHARES` at `LIMIT` of `instrument` on the paper
+    /// account.
+    fn entry_of(intent_id: &str, instrument: &InstrumentId, revision: u64) -> ExecutionPlan {
+        let mut plan = entry(intent_id, instrument, LIMIT, revision);
+        let intent = StrategyIntent::new(
+            IntentId::new(intent_id).unwrap(),
+            StrategyId::new("S04").unwrap(),
+            pin("S04"),
+            Some(LotId::new(format!("lot-{intent_id}")).unwrap()),
+            paper_kr(),
+            instrument.clone(),
+            Side::Buy,
+            qty(SHARES),
+            Some(price(LIMIT)),
+            ordering(1),
+        )
+        .unwrap()
+        .with_provenance(ActionProvenance {
+            book: EconomicBook::Shadow,
+            actor: ActionActor::Auto,
+        });
+        plan.intents = vec![intent];
+        plan
+    }
+
+    const TWO_CODES: ContestDefinition = ContestDefinition {
+        contest_id: "golden_two",
+        base_date: "2026-09-21",
+        indexes: &[("KOSPI200", 2)],
+    };
+
+    /// F-4: a tick sends at most one paper order, so a paper send holds the
+    /// Shadow loop up by one submit wait at most; the next goes a tick later.
+    #[test]
+    fn one_paper_send_per_tick_and_the_next_goes_a_tick_later() {
+        let mut rig = Rig::new();
+        for code in [INSTRUMENT, OTHER] {
+            commit_rows(&rig.lake, &s1_partition(code), through_tape(code));
+        }
+        let now = rig.step();
+        rig.runtime()
+            .initialize_execution_account(&paper_kr(), money(OPENING), now)
+            .unwrap();
+        let io = paper::FakeIo::default();
+        io.healthy(sec(1), 50_000_000, 0);
+        let config = KisPaperVenueConfig {
+            account_id: PAPER.to_string(),
+            authority: stock_execution::PaperVenueAuthority::new(
+                stock_execution::PaperVenue::KisPaper,
+                PAPER,
+                true,
+                Some("owner"),
+            ),
+            lot_size: 1,
+            money_scale: 0,
+            submit_wait: std::time::Duration::from_secs(1),
+            cash_max_age_ns: 30 * SECOND,
+            cash_validity_ns: 60 * SECOND,
+            unknown_escalate_after_ns: 600 * SECOND,
+            costs: PaperCostSchedule::kis_contest_2026("2026-09-01").unwrap(),
+        };
+        let universe = ContestUniverse::from_codes(
+            &TWO_CODES,
+            1,
+            &[(
+                "KOSPI200".to_string(),
+                vec!["005930".to_string(), "000660".to_string()],
+            )]
+            .into_iter()
+            .collect(),
+        )
+        .unwrap();
+        let mut venue = KisPaperVenue::new(config, Box::new(io.clone()), Ok(universe)).unwrap();
+        for (id, code) in [(INSTRUMENT, "005930"), (OTHER, "000660")] {
+            venue
+                .declare_symbol(
+                    &InstrumentId::new(id).unwrap(),
+                    VenueSymbol::new(MarketId::Kr, code, 0, None).unwrap(),
+                )
+                .unwrap();
+        }
+        let mut driver = driver(&rig.lake).with_paper_venue(venue).unwrap();
+        assert!(driver.watch(PAPER, instrument()));
+        assert!(driver.watch(PAPER, other()));
+        rig.tick(&mut driver, sec(2));
+        io.push_answer(accepted("0000032351", Some("00950")));
+        io.push_answer(accepted("0000032352", Some("00950")));
+        let revision = revision_of(&rig, PAPER);
+        let now = rig.step();
+        rig.runtime()
+            .submit_execution_plan(
+                entry_of("paper-one", &instrument(), revision),
+                ExecutionMode::Paper,
+                now,
+                CrashPoint::None,
+            )
+            .unwrap();
+        let revision = revision_of(&rig, PAPER);
+        let now = rig.step();
+        rig.runtime()
+            .submit_execution_plan(
+                entry_of("paper-two", &other(), revision),
+                ExecutionMode::Paper,
+                now,
+                CrashPoint::None,
+            )
+            .unwrap();
+        rig.pump();
+        let report = rig.tick(&mut driver, sec(3));
+        assert_eq!(MAX_PAPER_SENDS_PER_TICK, 1);
+        assert_eq!(io.state().sent.len(), 1, "{report:?}");
+        assert!(report.deferred >= 1, "{report:?}");
+        rig.tick(&mut driver, sec(4));
+        assert_eq!(io.state().sent.len(), 2);
+        assert_eq!(rig.order_state("paper-one"), "ACK");
+        assert_eq!(rig.order_state("paper-two"), "ACK");
+    }
+
+    /// F-5: an order execd holds a cancel request of before anything left is
+    /// cancelled here — never sent, its reservation released.
+    ///
+    /// The runtime today asks to cancel only an order it holds as working
+    /// (`SUBMITTED`/`ACK`/`PARTIAL`), so the request is put on execd's file
+    /// by hand, as execd records a `Cancel` frame it took (`receive_cancel`
+    /// gates attempts on their order, not on the order's state): what pins
+    /// here is execd's own rule, whatever a runtime's view.
+    #[test]
+    fn a_paper_order_cancelled_before_it_left_is_never_sent() {
+        let (mut rig, io, mut driver) = paper_world();
+        io.push_answer(accepted("0000032347", Some("00950")));
+        submit(&mut rig, "paper-early");
+        assert!(paper_reserved(&rig) > 0);
+        rig.db(K::Execd)
+            .execute(
+                "INSERT INTO idempotency_keys \
+                   (idempotency_key, scope, request_hash, order_id, outcome, created_at_ns, \
+                    settled_at_ns) \
+                 VALUES ('stock-host.reconcile.v1:cancel:paper-early:1', \
+                         'stock-host.reconcile.v1', 'hash', NULL, 'CANCEL_REQUESTED', ?1, NULL)",
+                [rig.now().unix_ns],
+            )
+            .unwrap();
+        rig.tick(&mut driver, sec(3));
+        assert!(io.state().sent.is_empty(), "nothing left");
+        assert_eq!(rig.order_state("paper-early"), "CANCELLED");
+        assert_eq!(paper_reserved(&rig), 0);
+        let attempts: i64 = rig
+            .db(K::Execd)
+            .query_row(
+                "SELECT count(*) FROM execution_broker_submits WHERE intent_id='paper-early'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(attempts, 0, "no send attempt is recorded");
+    }
+
+    /// F-6: a `DAY` order still working when its trade date has ended is no
+    /// longer working at the broker: its row's cumulative is its last and the
+    /// remainder expired (`CANCELLED`, fills kept, reservation released).
+    #[test]
+    fn a_day_order_past_its_date_expires_from_its_row() {
+        let (mut rig, io, mut driver) = acked("paper-day", "0000032348", Some("00950"));
+        let before = paper_reserved(&rig);
+        // The lease is renewed on the way through the evening.
+        through_the_evening(&mut rig, &mut driver);
+        assert_eq!(rig.order_state("paper-day"), "ACK");
+        // 00:00:30 KST the next day.
+        let next_day = open_ns() + 15 * 3_600 * SECOND + 30 * SECOND;
+        rig.tick(&mut driver, next_day);
+        assert_eq!(rig.order_state("paper-day"), "ACK", "no row yet: it waits");
+        rows_at(&io, next_day + 1, vec![row("0000032348", "3", &[])]);
+        rig.tick(&mut driver, next_day + 5 * SECOND);
+        assert_eq!(rig.order_state("paper-day"), "CANCELLED");
+        assert_eq!(filled(&rig, "paper-day"), 3);
+        let order = rig.execd().execution_order("paper-day").unwrap().unwrap();
+        assert_eq!(
+            (
+                order.record.cancelled().raw(),
+                order.record.remaining().raw()
+            ),
+            (7, 0),
+            "the remainder expired, the fills kept"
+        );
+        // The expired remainder's cash is released; the three counted shares
+        // stay held until their fills are named.
+        assert!(
+            paper_reserved(&rig) < before,
+            "{} {before}",
+            paper_reserved(&rig)
+        );
+    }
+
+    /// F-6: with no row of it, a `DAY` order past its date is never sealed
+    /// unseen: held `UNKNOWN_RECOVERY`, an operator told.
+    #[test]
+    fn a_day_order_past_its_date_with_no_row_is_held_for_an_operator() {
+        let (mut rig, _io, mut driver) = acked("paper-norow", "0000032349", Some("00950"));
+        through_the_evening(&mut rig, &mut driver);
+        let next_day = open_ns() + 15 * 3_600 * SECOND + 30 * SECOND;
+        rig.tick(&mut driver, next_day);
+        rig.tick(&mut driver, next_day + 601 * SECOND);
+        assert_eq!(rig.order_state("paper-norow"), "UNKNOWN_RECOVERY");
+        assert!(paper_reserved(&rig) > 0, "held, not released");
+        let status = driver.paper_status(rig.now()).remove(0);
+        assert!(
+            status
+                .manual_intervention
+                .contains(&"paper-norow".to_string()),
+            "{status:?}"
+        );
+    }
+
+    /// F-7: the broker's refusal notice of an order held unknown seals it
+    /// `REJECTED` through reconciliation instead of being dropped.
+    #[test]
+    fn a_refusal_notice_of_an_order_held_unknown_rejects_it() {
+        let (mut rig, io, driver) = acked("paper-refused", "0000032350", Some("00950"));
+        drop(driver);
+        let mut driver = restarted(&mut rig, &io, "paper-refused");
+        io.push_notice(paper::receipt_notice("0000032350", 10, true), sec(30));
+        rig.tick(&mut driver, sec(31));
+        assert_eq!(rig.order_state("paper-refused"), "REJECTED");
+        assert_eq!(paper_reserved(&rig), 0);
+    }
+
+    /// F-7: a daily-order row that says the broker refused the order seals it
+    /// `REJECTED`, never back to working.
+    #[test]
+    fn a_refused_row_of_an_order_held_unknown_rejects_it() {
+        let (mut rig, io, driver) = acked("paper-rjct", "0000032353", Some("00950"));
+        drop(driver);
+        let mut driver = restarted(&mut rig, &io, "paper-rjct");
+        rig.tick(&mut driver, sec(30));
+        rows_at(
+            &io,
+            sec(30) + 1,
+            vec![row("0000032353", "0", &[("rjct_qty", "10")])],
+        );
+        rig.tick(&mut driver, sec(31));
+        assert_eq!(rig.order_state("paper-rjct"), "REJECTED");
+        assert_eq!(paper_reserved(&rig), 0);
+    }
+
+    /// F-8: a send the I/O withdrew before it left is not a refusal: the
+    /// order waits in `PREFLIGHT`, its attempt `PENDING`, and the next tick
+    /// sends it — the one send that leaves.
+    #[test]
+    fn a_withdrawn_send_goes_again_next_tick() {
+        let (mut rig, io, mut driver) = paper_world();
+        io.push_answer(SendAnswer::Withdrawn { request: 1 });
+        io.push_answer(accepted("0000032354", Some("00950")));
+        submit(&mut rig, "paper-busy");
+        rig.tick(&mut driver, sec(3));
+        assert_eq!(rig.order_state("paper-busy"), "PREFLIGHT");
+        let outcome: String = rig
+            .db(K::Execd)
+            .query_row(
+                "SELECT outcome FROM execution_broker_submits WHERE intent_id='paper-busy'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(outcome, "PENDING");
+        // The broker's next account answer restates the pair (nothing was
+        // sent, so nothing moved): new risk is judged on fresh truth again.
+        io.healthy(sec(3) + SECOND / 2, 50_000_000, 0);
+        let report = rig.tick(&mut driver, sec(4));
+        let events: Vec<String> = {
+            let db = rig.db(K::Execd);
+            let mut stmt = db
+                .prepare("SELECT event_json FROM execution_events WHERE intent_id='paper-busy'")
+                .unwrap();
+            stmt.query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        assert_eq!(
+            rig.order_state("paper-busy"),
+            "ACK",
+            "{report:?} {events:?}"
+        );
+        let (outcome, branch): (String, Option<String>) = rig
+            .db(K::Execd)
+            .query_row(
+                "SELECT outcome, broker_org_no FROM execution_broker_submits \
+                 WHERE intent_id='paper-busy'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            (outcome.as_str(), branch.as_deref()),
+            ("ACCEPTED", Some("00950"))
+        );
+    }
 }
 
 /// (i) A declared paper venue whose account the runtime has not opened yet

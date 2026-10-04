@@ -31,8 +31,8 @@ pub use shadow_adapter::{
     KIS_ORDER_CASH_PATH, KIS_US_ORDER_PATH, KrOrderRouting, MarketSnapshot, OrderRouting,
     ShadowExecutionAdapter, ShadowVenue, US_MARKET_SELL_AGGRESSION_BP, UsExchange, UsOrderRouting,
 };
-pub use storage::BrokerAttempt;
 pub(crate) use storage::*;
+pub use storage::{BrokerAttempt, mask_digit_runs};
 pub use tick::{
     AllocationCommit, CancelRequest, CandidateCommit, OpenRun, PositionCommit, RunLink, RunOpening,
     RunnerState, StoredCandidate, StoredPosition, TickCommit, TickReceipt,
@@ -488,6 +488,10 @@ pub enum BrokerSubmitOutcome {
         broker_order_id: stock_position::OrderId,
         /// The broker's message code.
         msg_cd: String,
+        /// The branch the broker forwarded the order to, when the answer
+        /// stated it (KIS `KRX_FWDG_ORD_ORGNO`): what a cancel names, kept on
+        /// the attempt so a restarted execd can still cancel.
+        broker_org_no: Option<String>,
     },
     /// The broker refused the order before taking it.
     Refused {
@@ -503,6 +507,17 @@ pub enum BrokerSubmitOutcome {
     /// (no token, a host check, a malformed body, a request withdrawn before
     /// the I/O thread started it). The order is `REJECTED`; nothing is unknown.
     NotSent {
+        /// Why.
+        reason: String,
+    },
+    /// The request was withdrawn before the broker I/O started it — proven:
+    /// the I/O's queue gave it up and will never send it
+    /// (`stock_broker_kis::net::service::SendAnswer::Withdrawn`). Nothing
+    /// left, and nothing is decided: the attempt stays `PENDING` and the same
+    /// intent may be sent again by this process while the adapter still holds
+    /// the proof ([`BrokerAdapter::unsent_since`]). A restart loses the proof,
+    /// and the `PENDING` attempt becomes `UNKNOWN` as any other.
+    Withdrawn {
         /// Why.
         reason: String,
     },
@@ -601,8 +616,18 @@ pub trait BrokerAdapter {
     /// An order the venue cannot express.
     fn payload(&mut self, order: &OrderIntent) -> std::result::Result<serde_json::Value, String>;
 
-    /// Sends `order` once — never again, whatever the answer.
+    /// Sends `order` once — never again, whatever the answer, except after a
+    /// proven non-send ([`BrokerSubmitOutcome::Withdrawn`]).
     fn submit(&mut self, order: &OrderIntent, now_ns: i64) -> BrokerSubmitOutcome;
+
+    /// When this adapter withdrew `intent_id`'s last send before it left
+    /// ([`BrokerSubmitOutcome::Withdrawn`]), and still holds that proof: the
+    /// one case a `PENDING` attempt may be sent again. `None` — the default,
+    /// and always after a restart — means no proof: a `PENDING` attempt is
+    /// then `UNKNOWN`.
+    fn unsent_since(&self, _intent_id: &str) -> Option<i64> {
+        None
+    }
 
     /// Asks the broker to cancel what is still working of `record` (in
     /// `PENDING_CANCEL`), sending the request at most once per cancel episode
@@ -629,6 +654,10 @@ pub struct BrokerResolution {
     pub avg_fill_price: Option<Price>,
     /// What the broker says it cancelled, in total, when it states it.
     pub cancelled: Option<stock_domain::numeric::Qty>,
+    /// The branch the broker forwarded the order to, when the evidence states
+    /// it (a daily-order row's `ord_gno_brno`, a notice's branch): kept on an
+    /// attempt this resolution moves to `ACCEPTED`.
+    pub broker_org_no: Option<String>,
     /// Which evidence named it (for the record), never an account number.
     pub evidence: String,
 }

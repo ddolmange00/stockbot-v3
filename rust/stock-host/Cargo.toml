@@ -8,6 +8,17 @@ autobins = false
 
 # Process composition lives above the semantic libraries. Future execution
 # dependencies belong here, never in stock-runtime just to support a bin.
+[features]
+default = []
+# Links the KIS paper order sender (stock-broker-kis `order`): the one build in
+# which `stock-execd` can send a PAPER order. Cargo features are package-wide,
+# so it is turned on only for the execd build, in its own invocation:
+#   cargo build --release -p stock-host --bins
+#   cargo build --release -p stock-host --bin stock-execd --features kis-paper-order
+# Every other bin (stock-runtime, stock-surface, stockctl, stock-human, …) comes
+# from the first, default build and holds no order-sending code.
+kis-paper-order = ["stock-broker-kis/order"]
+
 [[bin]]
 name = "stock-runtime"
 path = "src/bin/stock-runtime.rs"
@@ -59,11 +70,12 @@ stock-analysis = { path = "../stock-analysis" }
 # reader only: without `net` the crate has no HTTP client and no credential loader.
 stock-broker-view = { path = "../stock-broker-view", default-features = false }
 # The KIS 모의투자 (paper) venue execd sends PAPER orders to (`execution::kis_venue`).
-# `order` is the one feature that can POST an order; whether anything is ever
-# sent is decided by the paper-venue authority (`KIS_PAPER_SUBMIT` + approver,
-# made by the env loader) and preflight, not by linkage — every bin of this crate
-# links it, because cargo features are crate-wide.
-stock-broker-kis = { path = "../stock-broker-kis", features = ["order"] }
+# `net` is the read side and the threaded service; the order POST itself is
+# stock-broker-kis's `order` feature, which only `kis-paper-order` below turns on
+# (default off): a default build of every bin of this crate holds no order
+# sender, and its paper venue refuses every send before anything leaves
+# (`PaperService::order_capable`, stated in the venue's status).
+stock-broker-kis = { path = "../stock-broker-kis", features = ["net"] }
 # The contest's tradable list is a `relations.v1` partition read straight from
 # the lake (`kis_venue::load_contest_universe`); already in the graph through
 # stock-lake.

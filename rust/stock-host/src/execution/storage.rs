@@ -392,14 +392,19 @@ pub struct BrokerAttempt {
     pub broker_order_id: Option<String>,
     /// The broker's (or execd's) code for the outcome.
     pub msg_cd: Option<String>,
-    /// The broker's message, bounded, without account identity.
+    /// The broker's message, bounded, without account identity (every run
+    /// of eight or more digits masked, [`mask_digit_runs`]).
     pub msg: Option<String>,
     /// When the outcome was recorded; `None` while `PENDING`.
     pub resolved_at_ns: Option<i64>,
+    /// The branch the broker forwarded the order to (`KRX_FWDG_ORD_ORGNO`),
+    /// when the answer that named the order stated it — what a cancel after
+    /// a restart names.
+    pub broker_org_no: Option<String>,
 }
 
 const ATTEMPT_COLUMNS: &str = "intent_id,account_id,venue,payload_hash,attempt_at_ns,outcome,\
-     broker_order_id,msg_cd,msg,resolved_at_ns";
+     broker_order_id,msg_cd,msg,resolved_at_ns,broker_org_no";
 
 fn attempt_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<BrokerAttempt> {
     Ok(BrokerAttempt {
@@ -413,6 +418,7 @@ fn attempt_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<BrokerAttempt> {
         msg_cd: r.get(7)?,
         msg: r.get(8)?,
         resolved_at_ns: r.get(9)?,
+        broker_org_no: r.get(10)?,
     })
 }
 
@@ -441,6 +447,44 @@ pub(crate) fn open_broker_attempts(
         .query_map([account_id], attempt_row)?
         .collect::<std::result::Result<Vec<_>, _>>()?;
     Ok(rows)
+}
+
+/// Why a `PAPER` intent with no send attempt on file cannot record one now:
+/// its would-submit row is missing, already counts a send, or holds another
+/// payload than `payload_hash`. `None` when the attempt may be recorded.
+///
+/// Judged before the write, so the refusal is the intent's alone (it is
+/// `REJECTED` with this code, nothing having left the process) rather than a
+/// failed transaction that fences execd. [`insert_broker_pending`] keeps the
+/// same guard inside its transaction.
+pub(crate) fn pending_refusal(
+    conn: &Connection,
+    intent_id: &str,
+    payload_hash: &str,
+) -> Result<Option<&'static str>> {
+    let row: Option<(String, i64, String)> = conn
+        .query_row(
+            "SELECT mode, real_submit_count, payload_hash FROM execution_would_submits \
+             WHERE intent_id=?1",
+            [intent_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    Ok(match row {
+        None => Some("WOULD_SUBMIT_MISSING"),
+        Some((mode, _, _)) if mode != "PAPER" => Some("WOULD_SUBMIT_NOT_PAPER"),
+        Some((_, count, _)) if count != 0 => Some("WOULD_SUBMIT_ALREADY_COUNTED"),
+        Some((_, _, hash)) if hash != payload_hash => Some("WOULD_SUBMIT_PAYLOAD_CHANGED"),
+        Some(_) => None,
+    })
+}
+
+/// `text` with every run of eight or more ASCII digits masked, digit for
+/// digit (`stock_broker_kis::error::mask_digit_runs`): what execd writes of a
+/// broker's free-text message, so an account number the broker echoed never
+/// lands in a file.
+pub fn mask_digit_runs(text: &str) -> String {
+    stock_broker_kis::error::mask_digit_runs(text)
 }
 
 /// Records the attempt `PENDING` before the request leaves the process, and
@@ -483,10 +527,13 @@ pub(crate) struct AttemptResolution {
     pub broker_order_id: Option<String>,
     pub msg_cd: Option<String>,
     pub msg: Option<String>,
+    /// The branch the answer stated (written on `ACCEPTED` only).
+    pub broker_org_no: Option<String>,
 }
 
 /// Moves an open attempt (`PENDING`, or `UNKNOWN` once reconciliation names
 /// it) to `resolution`. An attempt already answered is not answered again.
+/// The message is written masked ([`mask_digit_runs`]).
 pub(crate) fn resolve_broker_attempt(
     tx: &Transaction<'_>,
     intent_id: &str,
@@ -495,15 +542,21 @@ pub(crate) fn resolve_broker_attempt(
 ) -> Result<()> {
     let moved = tx.execute(
         "UPDATE execution_broker_submits \
-         SET outcome=?2, broker_order_id=?3, msg_cd=?4, msg=?5, resolved_at_ns=?6 \
+         SET outcome=?2, broker_order_id=?3, msg_cd=?4, msg=?5, resolved_at_ns=?6, \
+             broker_org_no=?7 \
          WHERE intent_id=?1 AND outcome IN ('PENDING','UNKNOWN')",
         params![
             intent_id,
             resolution.outcome,
             resolution.broker_order_id,
             resolution.msg_cd,
-            resolution.msg,
-            at_ns
+            resolution.msg.as_deref().map(mask_digit_runs),
+            at_ns,
+            resolution
+                .broker_org_no
+                .as_deref()
+                .map(str::trim)
+                .filter(|org| !org.is_empty() && resolution.outcome == "ACCEPTED"),
         ],
     )?;
     if moved != 1 {
