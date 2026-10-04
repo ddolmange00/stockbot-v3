@@ -124,7 +124,9 @@ use stock_domain::quality::Quality;
 use stock_provider::orchestrator::registry::ProviderId;
 use stock_strategy::registry::capability::{CapabilityId, OHLCV_FAMILY};
 use stock_stream::facts::NormalizedFact;
-use stock_stream::pipeline::{BARS_DATASET, BARS_V1, BARS_V2, BarRow, read_committed_bars_within};
+use stock_stream::pipeline::{
+    BARS_DATASET, BARS_V1, BARS_V2, BarRow, read_committed_bars_within, read_generation_bars_within,
+};
 
 use super::bars::{Admitted, BarLanes, BarRejected, BarStore, HeldBar, LaneOutput, derived_fact};
 use super::source::at_market_scale;
@@ -512,6 +514,7 @@ fn read_one(
         now,
         Some(&history.instruments),
         &label,
+        None,
     )?;
     for reason in dropped {
         report.dropped += 1;
@@ -525,8 +528,11 @@ fn read_one(
 /// says what was read or why not, the session when its generation can be used
 /// — the minutes of the instruments `wanted` names (every one when `None`),
 /// labelled `label` — and why each instrument's day that could not be read
-/// whole was dropped. Shared by the seed and the regular-session totals
-/// (`regular_sessions.rs`), so both read a day by the same rules.
+/// whole was dropped. `generation` = `CURRENT` when `None`, else that one —
+/// an earlier generation, as it was committed. Shared by the seed and the
+/// regular-session totals (`regular_sessions.rs`), so both read a day by the
+/// same rules.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn read_minute_partition(
     root: &std::path::Path,
     market: MarketId,
@@ -535,6 +541,7 @@ pub(super) fn read_minute_partition(
     now: Time,
     wanted: Option<&BTreeSet<String>>,
     label: &MinuteLabel,
+    generation: Option<u64>,
 ) -> Result<(SeedSession, Option<ReadSession>, Vec<String>), SourceError> {
     let partition = minute_partition(market, date)?;
     let mut entry = SeedSession {
@@ -547,7 +554,17 @@ pub(super) fn read_minute_partition(
         rows: 0,
     };
     let mut drops = Vec::new();
-    let Some(committed) = read_committed_bars_within(root, &partition, MAX_PARTITION_ROWS)? else {
+    let committed = match generation {
+        None => read_committed_bars_within(root, &partition, MAX_PARTITION_ROWS)?,
+        Some(generation) => read_generation_bars_within(
+            root,
+            BARS_DATASET,
+            &partition,
+            generation,
+            MAX_PARTITION_ROWS,
+        )?,
+    };
+    let Some(committed) = committed else {
         entry.skipped = Some(SessionSkip::NotCommitted);
         return Ok((entry, None, drops));
     };

@@ -2524,7 +2524,7 @@ fn us_history(bars: &mut BarStore) {
 /// session in New York time (09:30 EDT open), the pace over its baseline, the
 /// turnover at the USD money scale (cents) against its X-1 floor — 10,000,000
 /// USD × its regular share, here 5,234,375 USD — under
-/// `regular_share_of_threshold`, and each `M15` boundary of the US session.
+/// `regular_volume_share_of_threshold`, and each `M15` boundary of the US session.
 #[test]
 fn session_activity_runs_on_each_markets_session_against_its_inputs() {
     let world = session_world();
@@ -2542,7 +2542,7 @@ fn session_activity_runs_on_each_markets_session_against_its_inputs() {
         assert_eq!(fact.values[derived::TURNOVER_FLOOR], fixed(523_437_500, 2));
         assert_eq!(
             fact.codes[derived::TURNOVER_FLOOR_BASIS],
-            "regular_share_of_threshold"
+            "regular_volume_share_of_threshold"
         );
         assert_eq!(fact.codes[derived::RVOL_BASELINE_BASIS], "regular_session");
         assert_eq!(
@@ -2566,7 +2566,7 @@ fn session_activity_runs_on_each_markets_session_against_its_inputs() {
         baseline: BaselineTerms::Ready(fixed(1_000, 0)),
         floor: FloorTerms::Ready {
             floor_raw: 523_437_500,
-            basis: "regular_share_of_threshold",
+            basis: "regular_volume_share_of_threshold",
         },
     };
     let mut us = world.derivation(0);
@@ -3046,13 +3046,13 @@ fn session_inputs_are_one_per_instrument_and_session_and_ride_the_checkpoint() {
         SessionInputs::from_readings(
             MarketId::Us,
             &baseline,
-            &reading(5_234_375.001, X1Basis::RegularShareOfThreshold)
+            &reading(5_234_375.001, X1Basis::RegularVolumeShareOfThreshold)
         )
         .expect("inputs")
         .floor,
         FloorTerms::Ready {
             floor_raw: 523_437_501,
-            basis: "regular_share_of_threshold",
+            basis: "regular_volume_share_of_threshold",
         }
     );
     let not_ready = SessionInputs::from_readings(

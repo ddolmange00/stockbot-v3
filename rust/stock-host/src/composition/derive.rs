@@ -404,7 +404,7 @@ pub(crate) fn x1_basis(code: &str) -> Option<&'static str> {
         X1Basis::RegularQuantileRecalibrated,
         X1Basis::RegularQuantileClampedLow,
         X1Basis::RegularQuantileClampedHigh,
-        X1Basis::RegularShareOfThreshold,
+        X1Basis::RegularVolumeShareOfThreshold,
     ]
     .into_iter()
     .map(X1Basis::code)

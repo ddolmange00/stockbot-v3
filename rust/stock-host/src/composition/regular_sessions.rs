@@ -19,15 +19,32 @@
 //!
 //! # What is held
 //!
-//! [`RegularDay`]s of past sessions, per market, date and instrument: what the
-//! live accumulation would have summed of the instrument's minutes that day —
-//! the day's minutes through [`regular_session_totals`] (the accumulator
-//! itself), so a baseline counts exactly what a session's accumulation
-//! counts. A minute whose turnover is not trusted leaves its day's turnover
-//! unknown, never a partial sum. Each held day carries the instant its
-//! generation was committed; a question asked as of a cutoff reads only the
-//! days committed at or before it — the session's regular open — so every
-//! decision of a session reads the same days whenever it is asked.
+//! [`RegularDay`]s of past sessions, per market, date, generation and
+//! instrument: what the live accumulation would have summed of the
+//! instrument's minutes that day — the day's minutes through
+//! [`regular_session_totals`] (the accumulator itself), so a baseline counts
+//! exactly what a session's accumulation counts. A minute whose turnover is not
+//! trusted leaves its day's turnover unknown, never a partial sum.
+//!
+//! # As of the open
+//!
+//! For each date the book holds the newest generation committed at or before
+//! the instant a session's decisions are measured as of: the regular open of
+//! the session in progress, or — between sessions — the instant of the read.
+//! A day re-committed after a session opened (a `--revise` backfill) is not
+//! that session's: every decision of the session, a restart's journal replay
+//! included, reads the generation that was current at its open — the lake's
+//! earlier generation (`stock_lake::reader::read_generation`), or the
+//! [`cache`]'s when the lake collected it. The next session reads the new one.
+//!
+//! # The cache
+//!
+//! What a refresh read is kept per market in one Arrow IPC file under the
+//! runtime's state directory (`regular_sessions_<market>.arrow`), keyed by
+//! `(date, generation)`, with the rule it was summed under and a SHA-256 of
+//! its content: a boot reads only the dates whose generation the cache does
+//! not hold. A cache of another rule, another market or another content is
+//! not trusted — recomputed from the lake, and said so.
 //!
 //! # The answers
 //!
@@ -42,10 +59,13 @@
 //!   the latest completed session (`liquidity_floor.rs`, as the §2 universe
 //!   floor), each instrument's regular turnover beside its market cap.
 //! * [`RegularSessionBook::us_x1_floor`] — `stock_strategy::x1_floor::us_x1_floor`
-//!   over the instrument's sessions before the session: its regular turnover
-//!   beside the consolidated day's official traded value.
+//!   over the instrument's sessions before the session: its regular volume
+//!   beside the consolidated day's volume.
+
+mod cache;
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use chrono::NaiveDate;
 use serde::Serialize;
@@ -66,6 +86,8 @@ pub const BASELINE_SESSIONS: usize = 20;
 pub const BASELINE_LOOKBACK_SESSIONS: usize = 3 * BASELINE_SESSIONS;
 /// Sessions an X-1 floor reads at most: the kernels' `3 × LOOKBACK_SESSIONS`.
 const X1_SESSIONS_READ: usize = 3 * LOOKBACK_SESSIONS;
+/// Generations walked back from `CURRENT` for the one knowable at an instant.
+const GENERATIONS_BACK: u64 = 16;
 
 /// What the live accumulation would have summed of one instrument's minutes
 /// of one past session.
@@ -91,9 +113,6 @@ impl RegularDay {
 /// One past session's days, as one committed generation gave them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct HeldSession {
-    /// The generation read; 0 for a day stated directly
-    /// ([`RegularSessionBook::hold`]).
-    generation: u64,
     committed_at_ns: i64,
     days: BTreeMap<String, RegularDay>,
 }
@@ -135,14 +154,30 @@ pub struct KrX1Reading {
 /// The past sessions' regular totals (module doc).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RegularSessionBook {
-    sessions: BTreeMap<(&'static str, NaiveDate), HeldSession>,
+    /// Every generation read or loaded, by `(market, date, generation)`.
+    store: BTreeMap<(&'static str, NaiveDate, u64), HeldSession>,
+    /// The generation each date is read at (module doc, "As of the open").
+    chosen: BTreeMap<(&'static str, NaiveDate), u64>,
+    /// Where the cache files live; `None` = no cache.
+    cache_dir: Option<PathBuf>,
+    /// Markets whose cache file was loaded (or found wanting).
+    cache_loaded: Vec<&'static str>,
 }
 
 impl RegularSessionBook {
+    /// A book whose reads are kept in `cache_dir` (module doc, "The cache");
+    /// `None` = no cache: every boot reads its window from the lake.
+    pub fn with_cache(cache_dir: Option<PathBuf>) -> RegularSessionBook {
+        RegularSessionBook {
+            cache_dir,
+            ..RegularSessionBook::default()
+        }
+    }
+
     /// Holds `days` — one past session's regular totals by instrument — of
     /// `market`'s `date`, as committed at `committed_at_ns` — a day stated
-    /// directly (a test, a replay), which the next refresh replaces with the
-    /// lake's generation when it holds one.
+    /// directly (a test, a replay), generation 0, which the next refresh
+    /// replaces with the lake's generation when it holds one.
     pub fn hold(
         &mut self,
         market: MarketId,
@@ -150,26 +185,49 @@ impl RegularSessionBook {
         committed_at_ns: i64,
         days: BTreeMap<String, RegularDay>,
     ) {
-        self.sessions.insert(
-            (market.code(), date),
+        self.store.insert(
+            (market.code(), date, 0),
             HeldSession {
-                generation: 0,
                 committed_at_ns,
                 days,
             },
         );
+        self.chosen.insert((market.code(), date), 0);
     }
 
-    /// Whether `market`'s `date` is held, and its generation's commit instant.
-    pub fn held(&self, market: MarketId, date: NaiveDate) -> Option<i64> {
-        self.sessions
-            .get(&(market.code(), date))
-            .map(|held| held.committed_at_ns)
+    /// The generation `market`'s `date` is read at, when one is.
+    pub fn held(&self, market: MarketId, date: NaiveDate) -> Option<u64> {
+        self.chosen.get(&(market.code(), date)).copied()
+    }
+
+    fn session(&self, market: MarketId, date: NaiveDate) -> Option<&HeldSession> {
+        let generation = self.chosen.get(&(market.code(), date))?;
+        self.store.get(&(market.code(), date, *generation))
+    }
+
+    /// What is held of `market`, oldest first: each date's instruments and
+    /// how many of them carry a known regular turnover.
+    pub fn held_days(&self, market: MarketId) -> Vec<(NaiveDate, usize, usize)> {
+        self.chosen
+            .keys()
+            .filter(|(code, _)| *code == market.code())
+            .filter_map(|(_, date)| {
+                let held = self.session(market, *date)?;
+                let known = held
+                    .days
+                    .values()
+                    .filter(|day| day.turnover.is_some())
+                    .count();
+                Some((*date, held.days.len(), known))
+            })
+            .collect()
     }
 
     /// Forgets `market`'s days before `oldest`.
     pub fn forget_before(&mut self, market: MarketId, oldest: NaiveDate) {
-        self.sessions
+        self.store
+            .retain(|(code, date, _), _| *code != market.code() || *date >= oldest);
+        self.chosen
             .retain(|(code, date), _| *code != market.code() || *date >= oldest);
     }
 
@@ -181,8 +239,7 @@ impl RegularSessionBook {
         instrument: &str,
         cutoff_ns: i64,
     ) -> Option<&RegularDay> {
-        self.sessions
-            .get(&(market.code(), date))
+        self.session(market, date)
             .filter(|held| held.committed_at_ns <= cutoff_ns)
             .and_then(|held| held.days.get(instrument))
     }
@@ -261,8 +318,7 @@ impl RegularSessionBook {
         }
         let newest_first = sessions.into_iter().map(|date| {
             let cross = self
-                .sessions
-                .get(&(MarketId::Kr.code(), date))
+                .session(MarketId::Kr, date)
                 .filter(|held| held.committed_at_ns <= cutoff_ns)
                 .map(|held| {
                     held.days
@@ -285,8 +341,8 @@ impl RegularSessionBook {
     }
 
     /// The US X-1 floor of `instrument` for `session`, as knowable at
-    /// `cutoff_ns`; `consolidated` = the official traded value of its
-    /// consolidated `D1` bar of a session, in dollars (module doc).
+    /// `cutoff_ns`; `consolidated` = the volume of its consolidated `D1` bar
+    /// of a session (module doc).
     pub fn us_x1_floor(
         &self,
         calendar: &dyn MarketCalendar,
@@ -305,12 +361,14 @@ impl RegularSessionBook {
             day = before;
         }
         us_x1_floor(sessions.into_iter().map(|date| {
+            #[allow(clippy::cast_precision_loss)]
+            let regular = self
+                .day(MarketId::Us, date, instrument, cutoff_ns)
+                .map(|held| held.volume as f64);
             (
                 date,
                 ShareRow {
-                    regular: self
-                        .day(MarketId::Us, date, instrument, cutoff_ns)
-                        .and_then(RegularDay::turnover_money),
+                    regular,
                     consolidated: consolidated(date),
                 },
             )
@@ -327,27 +385,47 @@ pub const READ_SESSIONS: usize = 90;
 /// What one [`RegularSessionBook::refresh`] did.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct RegularReadReport {
-    /// Sessions read and held: date, generation, instruments.
+    /// The instant each date was read as of (module doc, "As of the open").
+    pub as_of_ns: i64,
+    /// Sessions read from the lake and held: date, generation, instruments.
     pub read: Vec<(NaiveDate, u64, usize)>,
-    /// Sessions whose committed generation could not be used, and why
-    /// (`lake_intraday::SessionSkip` codes).
+    /// Sessions taken from the cache: date, generation.
+    pub cached: Vec<(NaiveDate, u64)>,
+    /// Sessions whose generation could not be used, and why
+    /// (`lake_intraday::SessionSkip` codes, `NOT_YET_KNOWABLE` for a date with
+    /// no generation committed by the instant).
     pub skipped: Vec<(NaiveDate, &'static str)>,
     /// Instrument-days not read whole, and why.
     pub dropped: Vec<String>,
+    /// What the cache file said: loaded, not there, refused (and why), written.
+    pub cache: Vec<String>,
+}
+
+impl RegularReadReport {
+    /// Whether the refresh did nothing worth reporting.
+    pub fn is_quiet(&self) -> bool {
+        self.read.is_empty()
+            && self.cached.is_empty()
+            && self.skipped.is_empty()
+            && self.dropped.is_empty()
+            && self.cache.is_empty()
+    }
 }
 
 impl RegularSessionBook {
     /// Reads `market`'s past sessions under the canonical lake `root` as
     /// knowable at `now` (module doc): back from the session before `now`'s
-    /// local date over at most [`READ_SESSIONS`] sessions, a day whose
-    /// committed generation the book does not hold is read by the seed's own
+    /// local date over at most [`READ_SESSIONS`] sessions, each date at the
+    /// newest generation committed at or before the regular open of the
+    /// session in progress at `now` — or `now` itself between sessions —
+    /// taken from the cache when it holds it, else read by the seed's own
     /// rules (`lake_intraday::read_minute_partition`: a whole day, committed
-    /// after its close and at or before `now`, an instrument's day with a row
-    /// that cannot be read dropped whole) and held; a day held at its current
-    /// generation is not read again, and days before the window are
-    /// forgotten. A minute whose turnover is not trusted (its quality other
-    /// than `HEALTHY`) is summed without it. Refused: a partition that cannot
-    /// be read, or a day whose minutes the accumulator refuses.
+    /// after its close, an instrument's day with a row that cannot be read
+    /// dropped whole). A date held at that generation is not read again; days
+    /// before the window are forgotten; what was read is written to the cache.
+    /// A minute whose turnover is not trusted (its quality other than
+    /// `HEALTHY`) is summed without it. Refused: a partition that cannot be
+    /// read, or a day whose minutes the accumulator refuses.
     pub fn refresh(
         &mut self,
         root: &std::path::Path,
@@ -358,6 +436,7 @@ impl RegularSessionBook {
         use stock_data::calendar::{local_datetime, market_tz};
         use stock_data::resample::session_interval;
         use stock_provider::orchestrator::registry::ProviderId;
+        use stock_stream::pipeline::BARS_DATASET;
 
         use super::lake_intraday::{MinuteLabel, minute_partition, read_minute_partition};
 
@@ -366,7 +445,40 @@ impl RegularSessionBook {
             route: "OHLCV.M1".to_owned(),
         };
         let today = local_datetime(now.unix_ns, market_tz(market)).date_naive();
-        let mut report = RegularReadReport::default();
+        let as_of = match session_interval(Timeframe::D1, calendar, today) {
+            Ok(Some(open)) if open.start_ns <= now.unix_ns && now.unix_ns < open.end_ns => {
+                open.start_ns
+            }
+            _ => now.unix_ns,
+        };
+        let mut report = RegularReadReport {
+            as_of_ns: as_of,
+            ..RegularReadReport::default()
+        };
+        let mut dirty = false;
+        if let Some(dir) = self.cache_dir.clone()
+            && !self.cache_loaded.contains(&market.code())
+        {
+            self.cache_loaded.push(market.code());
+            match cache::load(&dir, market) {
+                Ok(Some(sessions)) => {
+                    report
+                        .cache
+                        .push(format!("loaded {} sessions", sessions.len()));
+                    for ((date, generation), held) in sessions {
+                        self.store
+                            .entry((market.code(), date, generation))
+                            .or_insert(held);
+                    }
+                }
+                Ok(None) => report.cache.push("none".to_owned()),
+                Err(why) => {
+                    report.cache.push(format!("REGULAR_CACHE_REFUSED: {why}"));
+                    // Rewritten from what is read now.
+                    dirty = true;
+                }
+            }
+        }
         let mut window: Vec<NaiveDate> = Vec::new();
         let mut day = today;
         while window.len() < READ_SESSIONS {
@@ -378,22 +490,61 @@ impl RegularSessionBook {
         }
         for date in &window {
             let partition = minute_partition(market, *date).map_err(|error| error.to_string())?;
-            let dir = stock_lake::layout::partition_dir(
-                root,
-                stock_stream::pipeline::BARS_DATASET,
-                &partition,
-            )
-            .map_err(|error| error.to_string())?;
+            let dir = stock_lake::layout::partition_dir(root, BARS_DATASET, &partition)
+                .map_err(|error| error.to_string())?;
             let current =
                 stock_lake::layout::read_current(&dir).map_err(|error| error.to_string())?;
             let Some(current) = current else {
                 continue;
             };
-            if self
-                .sessions
-                .get(&(market.code(), *date))
-                .is_some_and(|held| held.generation == current)
-            {
+            // The newest generation committed by the instant: the store's own
+            // instant where it holds it, else the generation's manifest; a
+            // collected one ends the walk.
+            let mut chosen: Option<u64> = None;
+            let mut generation = current;
+            for _ in 0..GENERATIONS_BACK {
+                let committed = match self.store.get(&(market.code(), *date, generation)) {
+                    Some(held) => Some(held.committed_at_ns),
+                    None => match stock_lake::reader::read_manifest_at(
+                        root,
+                        BARS_DATASET,
+                        &partition,
+                        generation,
+                    ) {
+                        Ok(manifest) => Some(manifest.committed_at_ns()),
+                        Err(stock_lake::LakeError::ManifestMissing { .. }) => None,
+                        Err(error) => return Err(error.to_string()),
+                    },
+                };
+                match committed {
+                    Some(at) if at <= as_of => {
+                        chosen = Some(generation);
+                        break;
+                    }
+                    Some(_) if generation > 1 => generation -= 1,
+                    _ => break,
+                }
+            }
+            // The lake collected it: the cache's newest one knowable then.
+            if chosen.is_none() {
+                chosen = self
+                    .store
+                    .range((market.code(), *date, 0)..=(market.code(), *date, current))
+                    .filter(|(_, held)| held.committed_at_ns <= as_of)
+                    .map(|((_, _, generation), _)| *generation)
+                    .next_back();
+            }
+            let Some(generation) = chosen else {
+                report.skipped.push((*date, "NOT_YET_KNOWABLE"));
+                self.chosen.remove(&(market.code(), *date));
+                continue;
+            };
+            if self.chosen.get(&(market.code(), *date)) == Some(&generation) && generation != 0 {
+                continue;
+            }
+            if self.store.contains_key(&(market.code(), *date, generation)) {
+                self.chosen.insert((market.code(), *date), generation);
+                report.cached.push((*date, generation));
                 continue;
             }
             let Some(close_ns) = session_interval(Timeframe::D1, calendar, *date)
@@ -402,9 +553,17 @@ impl RegularSessionBook {
             else {
                 continue;
             };
-            let (entry, used, dropped) =
-                read_minute_partition(root, market, *date, close_ns, now, None, &label)
-                    .map_err(|error| error.to_string())?;
+            let (entry, used, dropped) = read_minute_partition(
+                root,
+                market,
+                *date,
+                close_ns,
+                now,
+                None,
+                &label,
+                Some(generation),
+            )
+            .map_err(|error| error.to_string())?;
             report.dropped.extend(dropped);
             let Some(session) = used else {
                 if let Some(skip) = entry.skipped {
@@ -441,18 +600,37 @@ impl RegularSessionBook {
                 .collect::<std::result::Result<_, String>>()?;
             let days = regular_days(market, calendar, *date, &minutes)
                 .map_err(|error| error.to_string())?;
-            report.read.push((*date, current, days.len()));
-            self.sessions.insert(
-                (market.code(), *date),
+            report.read.push((*date, generation, days.len()));
+            self.store.insert(
+                (market.code(), *date, generation),
                 HeldSession {
-                    generation: current,
                     committed_at_ns: session.received_ns,
                     days,
                 },
             );
+            self.chosen.insert((market.code(), *date), generation);
+            dirty = true;
         }
         if let Some(oldest) = window.last() {
+            let before = self.store.len();
             self.forget_before(market, *oldest);
+            dirty |= self.store.len() != before;
+        }
+        if dirty && let Some(dir) = self.cache_dir.clone() {
+            let sessions: Vec<((NaiveDate, u64), &HeldSession)> = self
+                .store
+                .iter()
+                .filter(|((code, _, generation), _)| *code == market.code() && *generation != 0)
+                .map(|((_, date, generation), held)| ((*date, *generation), held))
+                .collect();
+            match cache::save(&dir, market, &sessions) {
+                Ok(()) => report
+                    .cache
+                    .push(format!("written {} sessions", sessions.len())),
+                Err(why) => report
+                    .cache
+                    .push(format!("REGULAR_CACHE_NOT_WRITTEN: {why}")),
+            }
         }
         Ok(report)
     }

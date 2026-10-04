@@ -672,7 +672,11 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                 config.initialize_accounts(&mut host, at).and_then(|()| {
                     stage.mark("accounts");
                     let declared = config.runner_paper(&host, &options.directory, at)?;
-                    let runner_config = config.runner_config(&release, at)?;
+                    let mut runner_config = config.runner_config(&release, at)?;
+                    // The past sessions' regular totals are cached beside the
+                    // runtime's state (`composition::regular_sessions`).
+                    runner_config.derivations.regular_cache =
+                        Some(options.directory.join("regular_sessions"));
                     stage.mark("config");
                     let booted = Runner::boot_with_paper(
                         &mut host,

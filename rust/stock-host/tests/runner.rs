@@ -845,6 +845,7 @@ fn config(lake: &Path, until: &Rc<RefCell<Vec<i64>>>) -> RunnerConfig {
             acc_inputs: Some(acc_inputs(&lake.join("acc_inputs"), &[])),
             analysis_lake: Some(analysis),
             features_lake: Some(features),
+            regular_cache: None,
         },
         release_identity: RELEASE.into(),
         mode: ExecutionMode::Shadow,
@@ -1746,6 +1747,86 @@ fn the_first_print_of_a_session_measures_it_against_its_regular_inputs() {
         Fixed::new(1_000_000_000, 0).expect("won")
     );
     assert!(activity.values.contains_key("tick_rvol"));
+}
+
+/// Restart = continuous across a re-collect (`regular_sessions.rs`, "As of
+/// the open"): a past day re-committed after the session opened — a
+/// `--revise` backfill of 2026-09-21 at 09:02:30 — is not the session's. The
+/// run measured the session at its first print, before the re-collect; a
+/// restart at 09:03 replays the journal against the book it reads then, as of
+/// the open, and measures the session the same: one baseline, one pace. The
+/// instrument's k-th newest session traded `1,000,000 + 1,000 k`, so the
+/// baseline — `1,000,000 + 1,000 × (0 + … + 19) / 20` = 1,009,500 — would move
+/// had the restart walked past the re-collected day.
+#[test]
+fn a_restart_after_an_after_open_recollect_measures_the_session_as_the_run_did() {
+    use stock_host::composition::regular_sessions::RvolBaseline;
+
+    let run = |restart: bool| {
+        let minutes = lake();
+        let sessions: Vec<NaiveDate> = open_days()
+            .range(..date("2026-09-22"))
+            .rev()
+            .take(30)
+            .copied()
+            .collect();
+        let days: Vec<(NaiveDate, Vec<regular_history::Day>)> = sessions
+            .iter()
+            .enumerate()
+            .map(|(k, session)| {
+                let k = i64::try_from(k).expect("index");
+                (
+                    *session,
+                    vec![
+                        (INSTRUMENT.to_owned(), 10_000, DAILY_VOLUME + 1_000 * k),
+                        (OTHER.to_owned(), 10_000, DAILY_VOLUME),
+                    ],
+                )
+            })
+            .collect();
+        regular_history::commit_sessions(&minutes.0, MarketId::Kr, &days);
+        let mut rig = Rig::new(&minutes.0);
+        rig.boot(day(8, 55, 0));
+        let mut reports = Vec::new();
+        for at in [day(9, 0, 1), day(9, 0, 2), day(9, 1, 0), day(9, 2, 0)] {
+            reports.push(rig.tick(at));
+        }
+        regular_history::commit_session_at(
+            &minutes.0,
+            MarketId::Kr,
+            date("2026-09-21"),
+            &[(INSTRUMENT.to_owned(), 10_000, 5 * DAILY_VOLUME)],
+            1,
+            day(9, 2, 30),
+        );
+        if restart {
+            rig.restart(day(9, 3, 0));
+        }
+        reports.push(rig.tick(day(9, 4, 0)));
+        let baselines: Vec<RvolBaseline> = reports
+            .iter()
+            .flat_map(|report| report.session_inputs.iter())
+            .filter(|record| record.instrument == INSTRUMENT)
+            .map(|record| record.baseline.clone())
+            .collect();
+        let activity = rig.activity(day(9, 4, 0));
+        (baselines, activity)
+    };
+    let (continuous, measured) = run(false);
+    let [baseline] = continuous.as_slice() else {
+        panic!("one baseline for the session: {continuous:?}");
+    };
+    assert!(
+        matches!(baseline, RvolBaseline::Ready { mean_volume, .. } if *mean_volume == 1_009_500.0),
+        "{baseline:?}"
+    );
+    let (restarted, remeasured) = run(true);
+    assert!(
+        !restarted.is_empty() && restarted.iter().all(|again| again == baseline),
+        "{restarted:?}"
+    );
+    assert_eq!(remeasured.values["tick_rvol"], measured.values["tick_rvol"]);
+    assert_eq!(remeasured.codes, measured.codes);
 }
 
 #[test]

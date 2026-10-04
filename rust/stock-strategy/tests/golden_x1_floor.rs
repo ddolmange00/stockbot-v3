@@ -110,8 +110,8 @@ fn too_few_kr_cross_sections_are_not_ready_never_the_fixed_floor() {
 
 // ── US ──────────────────────────────────────────────────────────────────────
 
-/// A session trading `regular` million on the exchanges in the regular
-/// session, of a consolidated 64 million: a share of `regular / 64`.
+/// A session trading `regular` million shares on the exchanges in the
+/// regular session, of a consolidated 64 million: a share of `regular / 64`.
 fn us_session(regular: i64) -> ShareRow {
     ShareRow {
         regular: Some(regular as f64 * 1e6),
@@ -132,12 +132,12 @@ fn the_us_floor_is_the_threshold_times_the_median_regular_share() {
             .rev()
             .map(|i| (day(i), us_session(if i >= 5 { 19 + i } else { 1 }))),
     );
-    assert_eq!(floor.basis_code(), "regular_share_of_threshold");
+    assert_eq!(floor.basis_code(), "regular_volume_share_of_threshold");
     let floor = ready(floor);
     assert_eq!(floor.regular_share, Some(0.523_437_5));
     assert_eq!(floor.value, 5_234_375.0);
     assert_eq!(floor.value, US_X1_THRESHOLD_USD * 67.0 / 128.0);
-    assert_eq!(floor.basis, X1Basis::RegularShareOfThreshold);
+    assert_eq!(floor.basis, X1Basis::RegularVolumeShareOfThreshold);
     assert_eq!(floor.raw_quantile, None);
     assert_eq!((floor.sample_sessions, floor.skipped_sessions), (20, 0));
     assert_eq!(

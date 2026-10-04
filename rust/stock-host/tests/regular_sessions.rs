@@ -4,6 +4,11 @@
 //! known sessions within sixty as knowable at the cutoff, and the X-1 floors
 //! over the book are the kernels' over the same numbers.
 
+#[path = "support/regular_history.rs"]
+mod regular_history;
+#[path = "support/world.rs"]
+mod world;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{Datelike, FixedOffset, NaiveDate, TimeZone};
@@ -200,9 +205,10 @@ fn the_kr_x1_floor_reads_the_cross_sections_ending_at_the_month_anchor() {
     assert_eq!((floor.sample_sessions, floor.skipped_sessions), (19, 41));
 }
 
-/// The US X-1 floor over the book is the kernel's: the k-th session back
-/// trades `43 − k` million dollars in the regular session of a consolidated
-/// 64 million — a median share of 67/128, a floor of 5,234,375.
+/// The US X-1 floor over the book is the kernel's, on volume: the k-th
+/// session back trades `43 − k` million shares on the exchanges in the
+/// regular session of a consolidated 64 million — a median share of 67/128, a
+/// floor of 5,234,375 dollars.
 #[test]
 fn the_us_x1_floor_reads_the_regular_share_of_each_session() {
     let calendar = UsRuleCalendar::nyse("regular-sessions-fixture").expect("NYSE rules");
@@ -210,7 +216,7 @@ fn the_us_x1_floor_reads_the_regular_share_of_each_session() {
     let before = sessions_before(&calendar, session, 20);
     let mut book = RegularSessionBook::default();
     for (k, day) in before.iter().enumerate() {
-        let dollars = 43 - i64::try_from(k).expect("index");
+        let millions = 43 - i64::try_from(k).expect("index");
         book.hold(
             MarketId::Us,
             *day,
@@ -218,8 +224,9 @@ fn the_us_x1_floor_reads_the_regular_share_of_each_session() {
             BTreeMap::from([(
                 "NASDAQ:AAPL".to_owned(),
                 RegularDay {
-                    volume: dollars * 1_000,
-                    turnover: Some(dollars * 1_000_000 * 10_000),
+                    volume: millions * 1_000_000,
+                    // The turnover is not what the share reads.
+                    turnover: None,
                     price_scale: 4,
                 },
             )]),
@@ -232,9 +239,9 @@ fn the_us_x1_floor_reads_the_regular_share_of_each_session() {
     };
     assert_eq!(reading.regular_share, Some(0.523_437_5));
     assert_eq!(reading.value, 5_234_375.0);
-    assert_eq!(reading.basis, X1Basis::RegularShareOfThreshold);
+    assert_eq!(reading.basis, X1Basis::RegularVolumeShareOfThreshold);
 
-    // No consolidated official value: every session skipped, not ready.
+    // No consolidated volume: every session skipped, not ready.
     let floor = book.us_x1_floor(&calendar, "NASDAQ:AAPL", session, open, |_| None);
     assert!(matches!(floor, X1Floor::NotReady(_)), "{floor:?}");
 }
@@ -293,5 +300,270 @@ fn a_past_days_totals_are_the_live_accumulations() {
             turnover: None,
             price_scale: 0,
         }
+    );
+}
+
+/// Measurement, not a golden: the book read over a real canonical lake as of
+/// now — `STOCK_REGULAR_SESSIONS_LAKE` names it, read only — per market: the
+/// sessions read and skipped, the instruments of each day and how many carry a
+/// known regular turnover, the time taken. By hand, once:
+/// `STOCK_REGULAR_SESSIONS_LAKE=<lake>/canonical cargo test -p stock-host
+/// --test regular_sessions -- --ignored --nocapture`.
+#[test]
+#[ignore = "reads a real canonical lake named by STOCK_REGULAR_SESSIONS_LAKE"]
+fn measure_the_book_over_a_real_lake() {
+    let root = std::path::PathBuf::from(
+        std::env::var("STOCK_REGULAR_SESSIONS_LAKE").expect("STOCK_REGULAR_SESSIONS_LAKE"),
+    );
+    let unix_ns = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("after the epoch")
+            .as_nanos(),
+    )
+    .expect("an instant");
+    let now = stock_host::service::Time {
+        monotonic_ns: 0,
+        unix_ns,
+    };
+    let us = UsRuleCalendar::nyse("measurement").expect("NYSE rules");
+    let kr = {
+        let (start, end) = (date("2026-01-01"), date("2026-12-31"));
+        let open: BTreeSet<NaiveDate> = start
+            .iter_days()
+            .take_while(|day| *day <= end)
+            .filter(|day| day.weekday().number_from_monday() <= 5)
+            .collect();
+        TradingDaySet::kr(open, (start, end), "measurement").expect("calendar")
+    };
+    let markets: [(MarketId, &dyn MarketCalendar); 2] = [(MarketId::Kr, &kr), (MarketId::Us, &us)];
+    let cache = world::Temp::new();
+    for (market, calendar) in markets {
+        // A boot without the cache: every day of the window from the lake.
+        let mut book = RegularSessionBook::with_cache(Some(cache.0.clone()));
+        let started = std::time::Instant::now();
+        let report = book
+            .refresh(&root, market, calendar, now)
+            .expect("the lake reads");
+        let elapsed = started.elapsed();
+        println!(
+            "{market} cold: {} sessions read, {} skipped {:?}, {} instrument-days dropped, cache {:?}, {:.2} s",
+            report.read.len(),
+            report.skipped.len(),
+            report.skipped,
+            report.dropped.len(),
+            report.cache,
+            elapsed.as_secs_f64()
+        );
+        for (day, instruments, with_turnover) in book.held_days(market) {
+            println!("  {day}: {instruments} instruments, {with_turnover} with turnover");
+        }
+        // The probe after it: nothing moved.
+        let again = std::time::Instant::now();
+        let report = book
+            .refresh(&root, market, calendar, now)
+            .expect("the lake reads");
+        println!(
+            "  probe: {} read, {:.3} s",
+            report.read.len(),
+            again.elapsed().as_secs_f64()
+        );
+        // A boot with the cache the cold read wrote.
+        let mut warm = RegularSessionBook::with_cache(Some(cache.0.clone()));
+        let started = std::time::Instant::now();
+        let report = warm
+            .refresh(&root, market, calendar, now)
+            .expect("the lake reads");
+        println!(
+            "{market} warm: {} read, {} from the cache, cache {:?}, {:.2} s",
+            report.read.len(),
+            report.cached.len(),
+            report.cache,
+            started.elapsed().as_secs_f64()
+        );
+    }
+}
+
+fn time(unix_ns: i64) -> stock_host::service::Time {
+    stock_host::service::Time {
+        monotonic_ns: 0,
+        unix_ns,
+    }
+}
+
+/// A canonical lake of twenty-five past KR sessions of [`ONE`] before
+/// 2026-10-05: the k-th newest trades `1,000 × (k + 1)` shares — generation 1
+/// of each day, committed at 18:00 KST that day.
+fn kr_lake(calendar: &TradingDaySet) -> (world::Temp, Vec<NaiveDate>) {
+    let lake = world::Temp::new();
+    let before = sessions_before(calendar, date("2026-10-05"), 25);
+    let days: Vec<(NaiveDate, Vec<regular_history::Day>)> = before
+        .iter()
+        .enumerate()
+        .map(|(k, day)| {
+            let k = i64::try_from(k).expect("index");
+            (*day, vec![(ONE.to_owned(), 10_000, 1_000 * (k + 1))])
+        })
+        .collect();
+    regular_history::commit_sessions(&lake.0, MarketId::Kr, &days);
+    (lake, before)
+}
+
+fn minute_dir(lake: &std::path::Path, day: NaiveDate) -> std::path::PathBuf {
+    stock_lake::layout::partition_dir(
+        lake,
+        stock_stream::pipeline::BARS_DATASET,
+        &format!("market=KR/tf=M1/date={day}"),
+    )
+    .expect("partition")
+}
+
+/// A day re-collected after the session opened (a `--revise` backfill at
+/// 09:30) is not that session's: read during the session, the book holds the
+/// generation current at the open — every decision of the session, a
+/// restart's included, measures against it — and after the close the new one,
+/// for the next session.
+///
+/// ```text
+/// the session's baseline   1,000 × (1 + … + 20) / 20                = 10,500
+/// the next one's           (999 + 1,000 × (2 + … + 20)) / 20         = 10,499.95
+/// ```
+#[test]
+fn a_day_recollected_after_the_open_is_read_at_the_generation_current_at_the_open() {
+    let calendar = kr_calendar();
+    let session = date("2026-10-05");
+    let (lake, before) = kr_lake(&calendar);
+    regular_history::commit_session_at(
+        &lake.0,
+        MarketId::Kr,
+        before[0],
+        &[(ONE.to_owned(), 10_000, 999)],
+        1,
+        kst(session, 9, 30),
+    );
+    let open = kst(session, 9, 0);
+    let mut book = RegularSessionBook::default();
+    let read = book
+        .refresh(&lake.0, MarketId::Kr, &calendar, time(kst(session, 10, 0)))
+        .expect("the lake reads");
+    assert_eq!(read.as_of_ns, open);
+    assert_eq!(book.held(MarketId::Kr, before[0]), Some(1));
+    assert_eq!(
+        book.rvol_baseline(MarketId::Kr, &calendar, ONE, session, open),
+        RvolBaseline::Ready {
+            mean_volume: 10_500.0,
+            sessions: BASELINE_SESSIONS,
+            first: before[19],
+            last: before[0],
+            skipped: 0,
+        }
+    );
+
+    // After the close the re-collect is the day's.
+    let evening = kst(session, 16, 0);
+    let read = book
+        .refresh(&lake.0, MarketId::Kr, &calendar, time(evening))
+        .expect("the lake reads");
+    assert_eq!(read.as_of_ns, evening);
+    assert_eq!(read.read, vec![(before[0], 2, 1)]);
+    let next = date("2026-10-06");
+    assert!(matches!(
+        book.rvol_baseline(MarketId::Kr, &calendar, ONE, next, kst(next, 9, 0)),
+        RvolBaseline::Ready { mean_volume, .. } if mean_volume == 209_999.0 / 20.0
+    ));
+}
+
+/// The cache (module doc, "The cache"): a cold read writes it, a warm boot
+/// takes every day from it and reads nothing, and both measure the same; a
+/// cache that does not read whole is refused, said so, and the days read from
+/// the lake again — and written again.
+#[test]
+fn the_cache_serves_a_boot_and_a_damaged_one_is_read_again() {
+    let calendar = kr_calendar();
+    let session = date("2026-10-05");
+    let (lake, _) = kr_lake(&calendar);
+    let cache = world::Temp::new();
+    let now = time(kst(session, 8, 0));
+    let open = kst(session, 9, 0);
+
+    let mut cold = RegularSessionBook::with_cache(Some(cache.0.clone()));
+    let read = cold
+        .refresh(&lake.0, MarketId::Kr, &calendar, now)
+        .expect("the lake reads");
+    assert_eq!(read.read.len(), 25);
+    assert!(read.cached.is_empty());
+    assert_eq!(read.cache, ["none", "written 25 sessions"]);
+
+    let mut warm = RegularSessionBook::with_cache(Some(cache.0.clone()));
+    let read = warm
+        .refresh(&lake.0, MarketId::Kr, &calendar, now)
+        .expect("the lake reads");
+    assert!(read.read.is_empty(), "{read:?}");
+    assert_eq!(read.cached.len(), 25);
+    assert_eq!(read.cache, ["loaded 25 sessions"]);
+    assert_eq!(
+        warm.rvol_baseline(MarketId::Kr, &calendar, ONE, session, open),
+        cold.rvol_baseline(MarketId::Kr, &calendar, ONE, session, open)
+    );
+
+    let file = cache.0.join("regular_sessions_KR.arrow");
+    let bytes = std::fs::read(&file).expect("the cache");
+    std::fs::write(&file, &bytes[..bytes.len() / 2]).expect("damaged");
+    let mut again = RegularSessionBook::with_cache(Some(cache.0.clone()));
+    let read = again
+        .refresh(&lake.0, MarketId::Kr, &calendar, now)
+        .expect("the lake reads");
+    assert_eq!(read.read.len(), 25);
+    assert!(
+        read.cache[0].starts_with("REGULAR_CACHE_REFUSED"),
+        "{:?}",
+        read.cache
+    );
+    assert_eq!(read.cache[1], "written 25 sessions");
+    assert_eq!(
+        again.rvol_baseline(MarketId::Kr, &calendar, ONE, session, open),
+        cold.rvol_baseline(MarketId::Kr, &calendar, ONE, session, open)
+    );
+}
+
+/// The generation current at the open survives the lake's collecting it:
+/// re-collected twice after the open (generations 2 and 3) and generation 2
+/// collected, a restart during the session finds generation 1 in the cache.
+#[test]
+fn a_generation_the_lake_collected_is_served_from_the_cache() {
+    let calendar = kr_calendar();
+    let session = date("2026-10-05");
+    let (lake, before) = kr_lake(&calendar);
+    let cache = world::Temp::new();
+    let mut booted = RegularSessionBook::with_cache(Some(cache.0.clone()));
+    booted
+        .refresh(&lake.0, MarketId::Kr, &calendar, time(kst(session, 8, 0)))
+        .expect("the lake reads");
+    for (revision, at) in [(1, kst(session, 9, 20)), (2, kst(session, 9, 40))] {
+        regular_history::commit_session_at(
+            &lake.0,
+            MarketId::Kr,
+            before[0],
+            &[(ONE.to_owned(), 10_000, 777)],
+            revision,
+            at,
+        );
+    }
+    std::fs::remove_file(stock_lake::layout::manifest_path(
+        &minute_dir(&lake.0, before[0]),
+        2,
+    ))
+    .expect("generation 2 collected");
+
+    let mut restarted = RegularSessionBook::with_cache(Some(cache.0.clone()));
+    let read = restarted
+        .refresh(&lake.0, MarketId::Kr, &calendar, time(kst(session, 10, 0)))
+        .expect("the lake reads");
+    assert_eq!(restarted.held(MarketId::Kr, before[0]), Some(1));
+    assert!(read.cached.contains(&(before[0], 1)), "{read:?}");
+    let open = kst(session, 9, 0);
+    assert_eq!(
+        restarted.rvol_baseline(MarketId::Kr, &calendar, ONE, session, open),
+        booted.rvol_baseline(MarketId::Kr, &calendar, ONE, session, open)
     );
 }

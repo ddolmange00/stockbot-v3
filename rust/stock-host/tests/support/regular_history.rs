@@ -33,63 +33,77 @@ fn local(market: MarketId, day: NaiveDate, hour: u32, minute: u32) -> i64 {
 /// the canonical lake `canonical`: each instrument's one minute at 10:00
 /// local, received and committed at 18:00 local that day.
 pub fn commit_sessions(canonical: &Path, market: MarketId, sessions: &[(NaiveDate, Vec<Day>)]) {
-    let scale = market.price_scale();
     for (day, rows) in sessions {
-        let start = local(market, *day, 10, 0);
-        let received = local(market, *day, 18, 0);
-        let rows: Vec<BarRow> = rows
-            .iter()
-            .map(|(instrument, price, volume)| BarRow {
-                instrument_id: instrument.clone(),
-                market: market.code().to_string(),
-                ts_ns: start,
-                open: *price,
-                high: *price,
-                low: *price,
-                close: *price,
-                price_scale: scale,
-                volume: *volume,
-                turnover: Some(price * volume),
-                pit_available_at_ns: received,
-                quality: "HEALTHY".to_string(),
-                source_id: "regular-history-fixture".to_string(),
-                revision: 0,
-                ingested_at_ns: Some(received),
-            })
-            .collect();
-        let partition = format!("market={}/tf=M1/date={day}", market.code());
-        let mut writer = LakeWriter::for_dataset(
-            canonical.to_path_buf(),
-            "regular-history-fixture",
-            BARS_DATASET,
-            Timeframe::M1,
-        );
-        let manifest = writer
-            .commit(&CommitUnit {
-                partition: partition.clone(),
-                rows,
-                source_revisions: Vec::new(),
-            })
-            .expect("a minute generation");
-        // The generation dated the evening of its day, as the ingest commits it.
-        let sealed = GenerationManifest::seal(ManifestDraft {
-            dataset: manifest.dataset().to_string(),
-            partition: manifest.partition().to_string(),
-            generation: manifest.generation(),
-            schema_version: manifest.schema_version().to_string(),
-            files: manifest.files().to_vec(),
-            committed_at_ns: received,
-            source_revisions: manifest.source_revisions().to_vec(),
-            writer_id: manifest.writer_id().to_string(),
-        })
-        .expect("sealed");
-        let dir = layout::partition_dir(canonical, BARS_DATASET, &partition).expect("partition");
-        fs::write(
-            layout::manifest_path(&dir, manifest.generation()),
-            sealed.to_json_bytes().expect("manifest bytes"),
-        )
-        .expect("manifest dated");
+        commit_session_at(canonical, market, *day, rows, 0, local(market, *day, 18, 0));
     }
+}
+
+/// [`commit_sessions`] of one session at `revision`, its generation received
+/// and committed at `committed_at_ns` — the next generation when the
+/// partition holds one: a revision (`revision` above the held rows') is a
+/// re-collect of the day.
+pub fn commit_session_at(
+    canonical: &Path,
+    market: MarketId,
+    day: NaiveDate,
+    rows: &[Day],
+    revision: u32,
+    committed_at_ns: i64,
+) {
+    let scale = market.price_scale();
+    let start = local(market, day, 10, 0);
+    let rows: Vec<BarRow> = rows
+        .iter()
+        .map(|(instrument, price, volume)| BarRow {
+            instrument_id: instrument.clone(),
+            market: market.code().to_string(),
+            ts_ns: start,
+            open: *price,
+            high: *price,
+            low: *price,
+            close: *price,
+            price_scale: scale,
+            volume: *volume,
+            turnover: Some(price * volume),
+            pit_available_at_ns: committed_at_ns,
+            quality: "HEALTHY".to_string(),
+            source_id: "regular-history-fixture".to_string(),
+            revision,
+            ingested_at_ns: Some(committed_at_ns),
+        })
+        .collect();
+    let partition = format!("market={}/tf=M1/date={day}", market.code());
+    let mut writer = LakeWriter::for_dataset(
+        canonical.to_path_buf(),
+        "regular-history-fixture",
+        BARS_DATASET,
+        Timeframe::M1,
+    );
+    let manifest = writer
+        .commit(&CommitUnit {
+            partition: partition.clone(),
+            rows,
+            source_revisions: Vec::new(),
+        })
+        .expect("a minute generation");
+    // The generation dated as the ingest commits it.
+    let sealed = GenerationManifest::seal(ManifestDraft {
+        dataset: manifest.dataset().to_string(),
+        partition: manifest.partition().to_string(),
+        generation: manifest.generation(),
+        schema_version: manifest.schema_version().to_string(),
+        files: manifest.files().to_vec(),
+        committed_at_ns,
+        source_revisions: manifest.source_revisions().to_vec(),
+        writer_id: manifest.writer_id().to_string(),
+    })
+    .expect("sealed");
+    let dir = layout::partition_dir(canonical, BARS_DATASET, &partition).expect("partition");
+    fs::write(
+        layout::manifest_path(&dir, manifest.generation()),
+        sealed.to_json_bytes().expect("manifest bytes"),
+    )
+    .expect("manifest dated");
 }
 
 /// The KR cohort a regular-session X-1 floor reads: `size` cap-eligible

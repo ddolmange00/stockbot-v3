@@ -505,6 +505,7 @@ fn config(lake: &Path, history: &History, tape_from_ns: i64) -> RunnerConfig {
             acc_inputs: None,
             analysis_lake: None,
             features_lake: None,
+            regular_cache: None,
         },
         release_identity: RELEASE.into(),
         mode: ExecutionMode::Shadow,

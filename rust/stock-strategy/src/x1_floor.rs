@@ -26,10 +26,14 @@
 //!   [`X1Floor::NotReady`] — never the fixed 50억, a full-day number.
 //! * **US** ([`us_x1_floor`]): per symbol, [`US_X1_THRESHOLD_USD`] × the
 //!   median over its newest 20 usable sessions of the regular share — its
-//!   exchange-only regular-session turnover (Σ of its minutes, the 16:00
-//!   closing cross included) ÷ its consolidated daily turnover. A session
-//!   missing either, or whose share is not in (0, 1], is skipped and counted;
-//!   fewer than [`MIN_SAMPLE_SESSIONS`] usable is [`X1Floor::NotReady`].
+//!   exchange-only regular-session **volume** (Σ of the minutes the session's
+//!   accumulation admits: the 16:00:00 closing cross excluded, as the live
+//!   accumulation excludes it) ÷ its consolidated daily volume (lead decision
+//!   2026-10-05: the KIS US minute history's turnover is unknown on most days —
+//!   one untrusted minute makes a day's unknown — while both volumes always
+//!   are; within a day the price moves the share little). A session missing
+//!   either, or whose share is not in (0, 1], is skipped and counted; fewer
+//!   than [`MIN_SAMPLE_SESSIONS`] usable is [`X1Floor::NotReady`].
 //!
 //! Both read the sessions completed before the session the floor is for —
 //! newest first, at most `3 × LOOKBACK_SESSIONS` of them — and say what they
@@ -71,8 +75,8 @@ pub enum X1Basis {
     RegularQuantileClampedLow,
     /// KR: the regular-session cohort quantile over 50억: lowered to it.
     RegularQuantileClampedHigh,
-    /// US: the threshold times the symbol's regular share.
-    RegularShareOfThreshold,
+    /// US: the threshold times the symbol's regular volume share.
+    RegularVolumeShareOfThreshold,
 }
 
 impl X1Basis {
@@ -82,7 +86,7 @@ impl X1Basis {
             X1Basis::RegularQuantileRecalibrated => "regular_quantile_recalibrated",
             X1Basis::RegularQuantileClampedLow => "regular_quantile_clamped_low",
             X1Basis::RegularQuantileClampedHigh => "regular_quantile_clamped_high",
-            X1Basis::RegularShareOfThreshold => "regular_share_of_threshold",
+            X1Basis::RegularVolumeShareOfThreshold => "regular_volume_share_of_threshold",
         }
     }
 }
@@ -173,13 +177,13 @@ where
     })
 }
 
-/// One US session of one symbol (module doc), USD; `None` = not known.
+/// One US session of one symbol (module doc), in shares; `None` = not known.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShareRow {
-    /// Exchange-only regular-session turnover: the Σ of the session's minutes,
-    /// the 16:00 closing cross included.
+    /// Exchange-only regular-session volume: the Σ of the session's minutes
+    /// the accumulation admits (the closing cross excluded).
     pub regular: Option<f64>,
-    /// The consolidated daily turnover (off-exchange prints included).
+    /// The consolidated daily volume (off-exchange prints included).
     pub consolidated: Option<f64>,
 }
 
@@ -235,7 +239,7 @@ where
     };
     X1Floor::Ready(X1FloorReading {
         value: US_X1_THRESHOLD_USD * share,
-        basis: X1Basis::RegularShareOfThreshold,
+        basis: X1Basis::RegularVolumeShareOfThreshold,
         raw_quantile: None,
         regular_share: Some(share),
         sample_sessions: shares.len(),

@@ -1800,6 +1800,8 @@ impl ShadowConfig {
             acc_inputs: runner.derivations.acc_inputs,
             analysis_lake: runner.derivations.analysis_lake,
             features_lake: runner.derivations.features_lake,
+            // The runtime names its state directory (`local.rs`).
+            regular_cache: None,
         };
         for feed in &mut daily_feeds {
             feed.instruments = daily_universe(&instruments, &derivations.benchmarks, feed.market);

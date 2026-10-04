@@ -451,6 +451,7 @@ fn config(series: &[Row], inputs: Box<dyn DecisionInputs>, dir: &Path) -> Runner
             acc_inputs: None,
             analysis_lake: Some(analysis),
             features_lake: Some(features),
+            regular_cache: None,
         },
         release_identity: RELEASE.into(),
         mode: ExecutionMode::Shadow,

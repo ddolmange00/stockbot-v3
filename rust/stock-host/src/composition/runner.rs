@@ -312,7 +312,6 @@ use std::path::{Path, PathBuf};
 
 use chrono::{Datelike, Days, Months, NaiveDate};
 use serde::{Deserialize, Serialize};
-use stock_data::bar::scale_factor;
 use stock_data::calendar::{MarketCalendar, SessionState, local_datetime, market_tz};
 use stock_data::macro_window::MacroWindow;
 use stock_data::resample::{SessionPolicy, session_interval};
@@ -694,6 +693,10 @@ pub struct Derivations {
     /// unknown (KR new risk refused `DESIGNATION_UNKNOWN`, KR discoveries
     /// left out `NOT_READY`) and the input tags stay undecided.
     pub features_lake: Option<PathBuf>,
+    /// The directory the past sessions' regular totals are cached in
+    /// (`regular_sessions.rs`, "The cache" — the runtime's state directory);
+    /// `None` = no cache: every boot reads its window from the lake.
+    pub regular_cache: Option<PathBuf>,
 }
 
 /// What a Shadow trial states that the runtime cannot prove: the deployment's
@@ -1905,10 +1908,10 @@ fn designation_of(reading: DesignationReading) -> DesignationGate {
     }
 }
 
-/// The official traded value of `instrument`'s `D1` bar of `day` in money
-/// units — the consolidated day's (KIS US daily) — knowable at `cutoff_ns`;
-/// `None` without one (never `close × volume`, `regular_sessions.rs`).
-fn official_turnover(
+/// The volume of `instrument`'s consolidated `D1` bar of `day` — the KIS US
+/// daily's — knowable at `cutoff_ns`; `None` without one, or a non-positive
+/// one (`regular_sessions.rs`, the US share's denominator).
+fn consolidated_volume(
     bars: &BarStore,
     market: MarketId,
     instrument: &str,
@@ -1920,12 +1923,9 @@ fn official_turnover(
         .find(|completed| {
             local_datetime(completed.bar.ts_ns(), market_tz(market)).date_naive() == day
         })
-        .and_then(|completed| {
-            completed
-                .bar
-                .turnover()
-                .map(|raw| raw as f64 / scale_factor(completed.bar.price_scale()))
-        })
+        .map(|completed| completed.bar.volume())
+        .filter(|volume| *volume > 0)
+        .map(|volume| volume as f64)
 }
 
 /// The deployment's universe of `market`: every instrument its daily feeds
@@ -2933,11 +2933,17 @@ impl Runner {
         // what was knowable at its open; a lake that cannot be read is no day
         // (every input not ready), reported by the first probe
         // (`REGULAR_SESSIONS_NOT_READ`).
-        let mut regular = RegularSessionBook::default();
+        let mut regular = RegularSessionBook::with_cache(config.derivations.regular_cache.clone());
+        // What the boot read (and took from the cache), reported by the first
+        // tick; a refusal is reported by the first probe's own read.
+        let mut regular_booted = Vec::new();
         if let Some(root) = &config.lake_root {
             for market in &markets {
-                let _reported_by_the_first_probe =
-                    regular.refresh(root, *market, truth.boot.calendar(*market), now);
+                if let Ok(read) = regular.refresh(root, *market, truth.boot.calendar(*market), now)
+                    && !read.is_quiet()
+                {
+                    regular_booted.push((*market, read));
+                }
             }
         }
         let mut runner = Runner {
@@ -2975,7 +2981,7 @@ impl Runner {
             kr_x1: BTreeMap::new(),
             x1_set: Vec::new(),
             inputs_set: Vec::new(),
-            regular_read: Vec::new(),
+            regular_read: regular_booted,
             market_events: BTreeMap::new(),
             disclosure_exits: disclosure::ExitMemo::default(),
             critical,
@@ -4377,8 +4383,7 @@ impl Runner {
                 .refresh(&root, market, self.composition.boot.calendar(market), now)
             {
                 Ok(read) => {
-                    if !(read.read.is_empty() && read.skipped.is_empty() && read.dropped.is_empty())
-                    {
+                    if !read.is_quiet() {
                         self.regular_read.push((market, read));
                     }
                 }
@@ -4499,8 +4504,8 @@ impl Runner {
     /// session's regular open — so the journal replay and a restart read the
     /// same — once per instrument and session. KR's floor is one reading per
     /// session (the §2 rule over the cohort's regular-session turnover at the
-    /// month anchor); a US instrument's is its own, over the consolidated
-    /// day's official traded value (never `close × volume`). Inputs that
+    /// month anchor); a US instrument's is its own, its regular volume's share
+    /// of the consolidated day's volume. Inputs that
     /// cannot be stated, or that the derivation refuses, are reported
     /// (`SESSION_INPUTS_REFUSED`); the session is then published not ready.
     fn ensure_session_inputs(&mut self, view: &TruthView, refusals: &mut Vec<String>) {
@@ -4556,7 +4561,7 @@ impl Runner {
                 let floor =
                     self.regular
                         .us_x1_floor(calendar, instrument, session, cutoff, |day| {
-                            official_turnover(bars, market, instrument, day, cutoff)
+                            consolidated_volume(bars, market, instrument, day, cutoff)
                         });
                 (floor.clone(), Some(floor))
             }
@@ -4703,6 +4708,9 @@ impl Runner {
                 .composition
                 .view(market, &instrument, 0, at.unix_ns)
                 .map_err(composition)?;
+            // A served print of the view is summed: its session's inputs first,
+            // as the drain sets them (`Runner::ensure_session_inputs`).
+            self.ensure_session_inputs(&view, refusals);
             match self
                 .derivation
                 .as_mut()
