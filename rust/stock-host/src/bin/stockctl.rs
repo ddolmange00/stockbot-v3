@@ -233,7 +233,22 @@ fn run() -> Result<ExitCode> {
             let args = Args::parse(input, &[])?;
             args.reject_unknown(&["--config"])?;
             let config = load_config(args.value("--config")?)?;
-            supervisor::run(&args.state_dir, config)?;
+            // `[log]`: the stack's stderr into the rotated log before any child
+            // starts; dropped (original stderr back) when `run` returns, so the
+            // launcher's file still gets the final error from `main`.
+            let capture =
+                match &config.log {
+                    Some(log) => Some(supervisor::log_capture::install(log).map_err(|error| {
+                        refused(format!("[log] {}: {error}", log.dir.display()))
+                    })?),
+                    None => None,
+                };
+            let result = supervisor::run(&args.state_dir, config);
+            if let (Some(_), Err(error)) = (&capture, &result) {
+                eprintln!("{error}");
+            }
+            drop(capture);
+            result?;
             Ok(ExitCode::SUCCESS)
         }
         "health" => {

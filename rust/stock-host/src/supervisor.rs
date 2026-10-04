@@ -69,6 +69,7 @@ pub mod config;
 pub mod health;
 pub mod legacy;
 pub mod lock;
+pub mod log_capture;
 pub mod scheduling;
 pub mod stack;
 // Also read by the legacy importer's runner liveness rule (`legacy_import::rules`).

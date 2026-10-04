@@ -170,8 +170,10 @@ const BENCHMARKS_SCHEMA: &str = "stockbot_benchmarks.v1";
 const SESSION_SEARCH_DAYS: u64 = 14;
 /// A listing in a refusal or a warning names at most this many items.
 const LISTED: usize = 10;
-/// Warn when the calendar ends within this many days of today.
-const CALENDAR_HORIZON_DAYS: u64 = 45;
+/// Warn when the calendar ends within this many days of today: a quarter, so
+/// the next export (a coming special session's table, `export_calendar`) and a
+/// redeploy fit before sessions turn `CALENDAR_UNKNOWN`.
+pub const CALENDAR_HORIZON_DAYS: u64 = 90;
 
 /// The Shadow venue's declared `[U]` inputs, as `shadow_config.rs` states
 /// them (module doc example; `STRATEGY.md` §15): one share lots, no added
@@ -441,6 +443,17 @@ pub struct SupervisorDecl {
     /// A child with no snapshot for this long is stale. Absent = `stockctl`'s default (5 s).
     #[serde(default)]
     pub health_stale_after_ms: Option<u64>,
+    /// The stack's stderr into `<log_dir>/stack.log`, rotated
+    /// (`supervisor::log_capture`, the Shadow `stockctl.toml`'s `[log]`).
+    /// Absent = no `[log]` (stderr stays the launcher's).
+    #[serde(default)]
+    pub log_dir: Option<PathBuf>,
+    /// Rotate the live log at this size. Absent = `stockctl`'s default (64 MiB).
+    #[serde(default)]
+    pub log_max_bytes: Option<u64>,
+    /// Rotated logs kept. Absent = `stockctl`'s default (14).
+    #[serde(default)]
+    pub log_keep: Option<usize>,
 }
 
 impl OperatorFile {
@@ -909,8 +922,10 @@ fn calendars(
     }
     if decl.end < today + Days::new(CALENDAR_HORIZON_DAYS) {
         warnings.push(format!(
-            "calendar ends {}: extend it before then (sessions after it are CALENDAR_UNKNOWN)",
-            decl.end
+            "calendar ends {} ({} days ahead, under {CALENDAR_HORIZON_DAYS}): extend it before \
+             then (sessions after it are CALENDAR_UNKNOWN)",
+            decl.end,
+            (decl.end - today).num_days()
         ));
     }
     let input = CalendarInput {
@@ -1485,6 +1500,17 @@ struct StockctlToml {
     collector: Option<CollectorToml>,
     #[serde(skip_serializing_if = "Option::is_none")]
     broker_view: Option<CollectorToml>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    log: Option<LogToml>,
+}
+
+#[derive(Serialize)]
+struct LogToml {
+    dir: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    keep: Option<usize>,
 }
 
 #[derive(Serialize)]
@@ -1612,6 +1638,22 @@ fn stockctl_files(
         start_timeout_ms: operator.supervisor.start_timeout_ms,
         stop_timeout_ms: operator.supervisor.stop_timeout_ms,
         health_stale_after_ms: operator.supervisor.health_stale_after_ms,
+        log: match (&operator.supervisor.log_dir, shadow) {
+            (Some(dir), Some(_)) => Some(LogToml {
+                dir: dir.clone(),
+                max_bytes: operator.supervisor.log_max_bytes,
+                keep: operator.supervisor.log_keep,
+            }),
+            (None, _)
+                if operator.supervisor.log_max_bytes.is_some()
+                    || operator.supervisor.log_keep.is_some() =>
+            {
+                return Err(refuse(
+                    "[supervisor] log_max_bytes / log_keep without log_dir: name the directory",
+                ));
+            }
+            _ => None,
+        },
         collector,
         broker_view,
     };

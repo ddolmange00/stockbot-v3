@@ -148,6 +148,46 @@ pub struct Config {
     /// supervises one. Absent = not started, no health row.
     #[serde(default)]
     pub broker_view: Option<BrokerViewConfig>,
+    /// `[log]`: the supervisor's and its children's stderr into rotated files
+    /// (`supervisor::log_capture`). Absent = stderr stays whatever the
+    /// launcher gave `stockctl` (the 2026-09-27..10-01 `stack.err.log` grew to
+    /// 67 MB that way, unrotated).
+    #[serde(default)]
+    pub log: Option<LogConfig>,
+}
+
+const fn default_log_max_bytes() -> u64 {
+    64 * 1024 * 1024
+}
+const fn default_log_keep() -> usize {
+    14
+}
+fn default_log_stem() -> String {
+    "stack".to_string()
+}
+
+/// `[log]`: where `stockctl start` writes the stack's stderr, and how it rotates.
+///
+/// One live file `<dir>/<stem>.log`; it is renamed to
+/// `<stem>.<YYYYMMDD-HHMMSS>.log` (local time of the rotation) once it reaches
+/// `max_bytes` or the local day changes, and the newest `keep` rotated files
+/// are kept. A line is never split across files and the live file is never
+/// truncated.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LogConfig {
+    /// Directory of the live and the rotated files (created when missing).
+    pub dir: PathBuf,
+    /// File stem (`stack` = `stack.log`). Not `stack.err` — that file stays the
+    /// launcher's own redirect.
+    #[serde(default = "default_log_stem")]
+    pub stem: String,
+    /// Rotate once the live file reaches this size.
+    #[serde(default = "default_log_max_bytes")]
+    pub max_bytes: u64,
+    /// Rotated files kept (oldest removed first; only this stem's rotated names).
+    #[serde(default = "default_log_keep")]
+    pub keep: usize,
 }
 
 /// `[broker_view]`: the `stock-broker-view.exe` child — the real Toss
@@ -212,6 +252,7 @@ impl Default for Config {
             legacy_task_store: None,
             collector: None,
             broker_view: None,
+            log: None,
         }
     }
 }
@@ -247,6 +288,25 @@ impl Config {
                  reported stale between two healthy answers"
                     .to_string(),
             );
+        }
+        if let Some(log) = &self.log {
+            if log.dir.as_os_str().is_empty() {
+                return Err("[log] dir must not be blank".to_string());
+            }
+            if log.stem.is_empty()
+                || !log
+                    .stem
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+            {
+                return Err("[log] stem must be letters, digits, `_` or `-`".to_string());
+            }
+            if log.max_bytes < 1024 * 1024 {
+                return Err("[log] max_bytes must be at least 1 MiB".to_string());
+            }
+            if log.keep == 0 {
+                return Err("[log] keep must be at least 1".to_string());
+            }
         }
         if self.legacy_markers.iter().any(|m| m.trim().is_empty()) {
             return Err("legacy_markers must not contain a blank fragment".to_string());

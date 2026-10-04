@@ -229,6 +229,9 @@ restart_limit = 10                    # the collector runs for weeks; each resta
 start_timeout_ms = 300_000             # boot order incl. the runner's full-board D1 backfill (measured > 30 s on 2,848 KR names, 2026-09-27)
 stop_timeout_ms = 120_000
 health_stale_after_ms = 15_000
+log_dir = 'C:/stock/logs'             # the stack's stderr -> stack.log, rotated (stockctl.toml [log]); omit = the launcher's redirect (stack.err.log grew to 67 MB unrotated, 2026-09-27..10-01)
+log_max_bytes = 67_108_864            # rotate at 64 MiB (and at every local day change)
+log_keep = 14                         # rotated files kept (stack.<YYYYMMDD-HHMMSS>.log)
 
 # The Toss account reader (stock-broker-view.exe, supervised like the collector): GET-only
 # (accounts, holdings, buying-power, order history) into <paths.repo>/data/state/toss_account.sqlite,

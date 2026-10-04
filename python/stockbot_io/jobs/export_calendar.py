@@ -52,7 +52,7 @@ from __future__ import annotations
 
 import argparse
 import json
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from importlib.metadata import version
 from pathlib import Path
 from typing import Any
@@ -175,7 +175,10 @@ def build_calendar_document(
                 continue
             raise SessionError(
                 f"KR {day}: phase hours do not match exchange regular bounds {expected}; "
-                "an explicit sourced phase table is required"
+                "an explicit sourced phase table is required — without one the calendar can end "
+                f"{date.fromisoformat(day) - timedelta(days=1)} at the latest (cite the day's hours "
+                "in kr_special_sessions.v1.json `sessions`, or a `provisional` [U] row by the "
+                "owner's decision, then export again)"
             )
         if day in overrides:
             resolved[day] = hours

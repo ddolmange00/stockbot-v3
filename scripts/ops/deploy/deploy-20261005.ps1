@@ -18,7 +18,7 @@
     e  archive    current binaries, deploy files, deploy.toml, watchdog, desk dist, surface_refresh task XML
                   -> C:\stock\bin\archive-<stamp>\
     f  install    binaries (desk copy included), watchdog, desk dist, ReleaseBundle, deploy.toml
-                  (release_bundle + [supervisor] start_timeout_ms; unless -SkipHistory the S04 grade's D1
+                  (release_bundle + [supervisor] start_timeout_ms + log_dir (rotated stack.log); unless -SkipHistory the S04 grade's D1
                   history: an exported calendar C:\stock\etc\calendar_<start>_<end>.json, [paths] calendar +
                   analysis_lake, [calendar] range/revisions, daily_history_from, the KR LAKE_D1 universe window)
                   -> stockctl deploy init (regenerates boot/shadow_config/host_deployment/stockctl.toml as on
@@ -62,6 +62,10 @@ param(
     [string]$StockRoot = 'C:\stock',
     [string]$Stamp = '20261005',
     [int]$StartTimeoutMs = 900000,
+    # [supervisor] log_dir / log_max_bytes / log_keep written into deploy.toml when it names no log_dir (step f).
+    [string]$StackLogDir = 'C:/stock/logs',
+    [long]$StackLogMaxBytes = 67108864,
+    [int]$StackLogKeep = 14,
     # Stop a running desk serve process in step c (it is not supervised; read-only).
     [switch]$StopDesk,
     # Skip the desk dist rebuild in a/f (the installed dist stays as it is).
@@ -84,9 +88,16 @@ param(
     [string]$AnalysisLake = 'C:/Users/ddolm/orca/stockbot-v3/data/lake/analysis',
     # The exported calendar (stockbot_io.jobs.export_calendar from the release checkout) -> C:\stock\etc.
     [string]$CalendarStart = '2024-07-01',
+    # The furthest end the export reaches today: XKRX opens 2027-01-04 at 10:00 and KRX has not announced that
+    # day's phases (it did on 2023-12-14 / 2024-12-17 / 2025-12-18), so the export refuses any end after
+    # 2027-01-03 until the day is cited in kr_special_sessions.v1.json (or a provisional [U] row by the owner's
+    # decision). exchange_calendars 4.13.2 itself answers through 2027-10-01 (XKRX) / 2027-10-04 (XNYS) from
+    # 2026-10-04. Deploy init warns while the end is under 90 days ahead (deploy.rs CALENDAR_HORIZON_DAYS).
     [string]$CalendarEnd = '2026-12-31',
-    # Special KR sessions on or before this day stay on the standard 09:00 grid: the lake's D1 rows of those days
-    # carry that label (2025-01-02, 2026-01-02). A later special session (2027-01-04) needs a sourced phase table.
+    # Special KR sessions on or before this day without a cited table stay on the standard 09:00 grid. Since
+    # 4479a328 the cited table (kr_special_sessions.v1.json) states 2024-01-02, 2025-01-02 and 2026-01-02 (10:00
+    # open) and the CSAT days, so no day of 2024-07-01.. falls back to the grid; a later special session
+    # (2027-01-04) needs a cited table.
     [string]$StandardGridThrough = '2026-10-02'
 )
 
@@ -386,6 +397,12 @@ function Set-TomlLine([string]$Text, [string]$Pattern, [string]$Line, [int]$Coun
 # stockbot_io.jobs.export_calendar (venv-desk; no network) into the work directory - a temp file under -WhatIf,
 # removed again - and installed as a new file in C:\stock\etc (an existing one must be the same bytes).
 function Export-HistoryCalendar {
+    $daysLeft = ([datetime]::ParseExact($CalendarEnd, 'yyyy-MM-dd', $null) - (Get-Date).Date).Days
+    if ($daysLeft -lt 90) {
+        $text = 'WARNING: calendar ends {0}, {1} days ahead (under 90): sessions after it are CALENDAR_UNKNOWN - ' +
+                'export a longer range (-CalendarEnd) once the next special session is cited, and redeploy before then'
+        Log ($text -f $CalendarEnd, $daysLeft)
+    }
     $name = 'calendar_{0}_{1}.json' -f $CalendarStart.Replace('-', ''), $CalendarEnd.Replace('-', '')
     $target = Join-Path $Etc $name
     $module = Join-Path $SrcTree 'python\stockbot_io\jobs\export_calendar.py'
@@ -767,6 +784,15 @@ function Step-F-Install {
     $after = [regex]::Replace($before, $rbPattern, "release_bundle = '$bundleFwd'")
     $after = [regex]::Replace($after, $toPattern, ('start_timeout_ms = {0}' -f $StartTimeoutMs))
     $edits = "release_bundle, start_timeout_ms=$StartTimeoutMs"
+    # [supervisor] log_dir (stockctl.toml [log]): the stack's stderr into C:\stock\logs\stack.log, rotated at
+    # 64 MiB / each local day, 14 kept - stack.err.log keeps only runner-start.cmd's markers and the final error.
+    # Added once; a deploy.toml that already names log_dir is left as it is.
+    if (-not [regex]::IsMatch($after, '(?m)^log_dir = ')) {
+        $nl = if ($after -match "`r`n") { "`r`n" } else { "`n" }
+        $logLines = "log_dir = '$StackLogDir'{0}log_max_bytes = {1}{0}log_keep = {2}" -f $nl, $StackLogMaxBytes, $StackLogKeep
+        $after = ([regex]'(?m)^(start_timeout_ms = [0-9_]+[^\r\n]*)').Replace($after, ('$1' + $nl + $logLines), 1)
+        $edits += ", log_dir=$StackLogDir"
+    }
     if (-not $SkipHistory) {
         # 5a. the S04 grade's D1 history (2-F): calendar file, [calendar], daily_history_from, KR universe window,
         #     analysis_lake. The archive (step e) holds the previous deploy.toml; -Rollback restores it.
@@ -793,6 +819,7 @@ function Step-F-Install {
         Assert (([string]$hd.release_bundle).Replace('\', '/') -eq $bundleFwd) "host_deployment.json names $($hd.release_bundle)"
         $toml = [System.IO.File]::ReadAllText($CtlCfg)
         Assert ($toml -match ("(?m)^start_timeout_ms = {0}\s*$" -f $StartTimeoutMs)) "stockctl.toml start_timeout_ms is not $StartTimeoutMs"
+        Assert ($toml -match '(?m)^\[log\]\s*$') 'stockctl.toml has no [log] table (deploy.toml [supervisor] log_dir)'
         $shadowSha = Get-Sha (Join-Path $DeployDir 'shadow_config.json')
         Assert ($toml -match $shadowSha) 'stockctl.toml does not pin the shadow_config.json on disk'
         Assert ((Get-Sha $DeskExe) -eq (Get-Sha (Join-Path $Bin 'stock-surface.exe'))) 'desk copy is not the installed stock-surface build'

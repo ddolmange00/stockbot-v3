@@ -19,7 +19,8 @@ job keeps:
   legacy (``rust/stock-host/README.md`` "Monday cutover").
 * **One run at a time, visible.** An OS file lock under ``<state>/data_jobs/`` makes a second
   overlapping launch a logged skip (exit 0); every line goes to
-  ``<state>/logs/<job>/<UTC date>.log`` with a UTC stamp and to stdout.
+  ``<state>/logs/<job>/<UTC date>.log`` with a UTC stamp and to stdout; a run removes its job's
+  dated logs older than 90 days (``_logkeep.py``).
 
 Exit codes: 0 = done (or nothing due, or skipped because a run is in progress) · 1 = usage or
 configuration (missing credential file for a credentialed job, bad argument) · 2 = a provider or
@@ -42,6 +43,11 @@ from pathlib import Path
 from typing import IO
 
 REPO = Path(__file__).resolve().parents[3]
+
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _logkeep import KEEP_DAYS as LOG_KEEP_DAYS  # noqa: E402
+from _logkeep import prune_dated_logs  # noqa: E402
 
 EXIT_OK = 0
 EXIT_USAGE = 1
@@ -191,6 +197,9 @@ def run_job(
             log(f"[{job}] skip — another run holds the lock ({lock_name or job})")
             return EXIT_OK
         log(f"[{job}] start pid={os.getpid()} cwd={Path.cwd()}")
+        removed = prune_dated_logs(log.path.parent, datetime.now(UTC).date())
+        if removed:
+            log(f"[{job}] dated logs older than {LOG_KEEP_DAYS} days removed: {len(removed)} ({removed[0]}..)")
         return guarded(job, log, body)
 
 

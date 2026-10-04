@@ -99,6 +99,25 @@ def test_lake_labelled_special_sessions_stay_on_the_standard_grid_only_through_t
     assert sourced["source_revisions"]["kr_standard_grid_days"] == []
 
 
+def test_an_uncited_coming_first_session_names_the_last_end_the_calendar_can_reach() -> None:
+    """Audit 2026-10-04: the deploy export ends 2026-12-31 because XKRX opens 2027-01-04 at 10:00
+    and KRX has not announced the day's phases — the refusal says how far the calendar can reach
+    without a table, and the range up to it exports."""
+    with pytest.raises(SessionError, match=r"2027-01-04: .*explicit sourced phase table.*"
+                       r"can end 2027-01-03 at the latest"):
+        build_calendar_document(date(2026, 12, 1), date(2027, 1, 8),
+                                kr_standard_grid_through=date(2026, 10, 2))
+    reached = build_calendar_document(date(2026, 12, 1), date(2027, 1, 3),
+                                      kr_standard_grid_through=date(2026, 10, 2))
+    assert reached["kr"][-1] == "2026-12-30" and reached["us"][-1] == "2026-12-31"
+    # With the day's table stated (here an operator table), the range runs past it.
+    stated = build_calendar_document(date(2026, 12, 1), date(2027, 1, 8),
+                                     kr_phase_hours={"2027-01-04": FIRST},
+                                     phase_revision="fixture-first-session-2027",
+                                     kr_standard_grid_through=date(2026, 10, 2))
+    assert stated["kr_session_hours"]["2027-01-04"] == FIRST
+
+
 CSAT = {"pre_open": 540, "open_auction": 590, "regular_open": 600, "close_auction": 980,
         "after_hours": 1000, "closed": 1200, "session_complete": 990}
 # Years' first sessions (KRX "연말 시장운영 일정 및 연초 개장일 매매거래시간 안내"): open 10:00,

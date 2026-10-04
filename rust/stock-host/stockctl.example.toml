@@ -57,3 +57,10 @@ legacy_markers = [
 ]
 # Empty = %APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup.
 legacy_autostart_dirs = []
+
+# Optional: the stack's stderr (stockctl and every child) into rotated files
+# (supervisor::log_capture). Absent = stderr stays the launcher's.
+# [log]
+# dir = "C:/stock/logs"     # live file stack.log, rotated to stack.<YYYYMMDD-HHMMSS>.log
+# max_bytes = 67108864       # rotate at this size, and at every local day change
+# keep = 14                  # rotated files kept

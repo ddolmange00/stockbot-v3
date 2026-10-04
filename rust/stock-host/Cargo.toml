@@ -112,7 +112,9 @@ stock-symbol = { path = "../stock-symbol" }
 # shelling out, Registry = Run/RunOnce autostart residue, Storage_FileSystem =
 # atomic no-replace rename and free-space read, NetworkManagement_IpHelper =
 # GetExtendedTcpTable (the owner PID of a loopback connection to
-# `stock-surface serve`, plan/UI.md §22). All read-only queries; only
+# `stock-surface serve`, plan/UI.md §22), Console + Pipes = `stockctl start`'s
+# stderr pipe into the rotated stack log (`supervisor::log_capture`). All
+# read-only queries but that one; only
 # feature gates on the windows-sys the workspace already pins.
 windows-sys = { workspace = true, features = [
   "Win32_NetworkManagement_IpHelper",
@@ -121,6 +123,8 @@ windows-sys = { workspace = true, features = [
   "Win32_System_Diagnostics_ToolHelp",
   "Win32_System_Registry",
   "Win32_System_WindowsProgramming",
+  "Win32_System_Console",
+  "Win32_System_Pipes",
   "Wdk_System_Threading",
   "Win32_System_Threading",
 ] }

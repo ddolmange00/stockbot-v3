@@ -11,9 +11,29 @@
 #           both only while C:\stock\deploy\boot.json states mode SHADOW (owner decision 2026-09-29: Shadow only)
 #   desk:   http://127.0.0.1:9120/api/v1/health unreachable -> desk-serve.cmd started headless (not a child of
 #           any interactive session)
+#   log:    watchdog.log is renamed to watchdog.<yyyyMMdd-HHmmss>.log once it reaches 2 MB (5 kept); the restart
+#           budgets read the current file and the newest rotated one, so a rotation does not reset them
 $ErrorActionPreference = 'Continue'
-$log = 'C:\stock\logs\watchdog.log'
+$logDir = 'C:\stock\logs'
+$log = Join-Path $logDir 'watchdog.log'
 function Log([string]$m) { Add-Content -Path $log -Value ('{0} {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $m) -Encoding UTF8 }
+function Get-RotatedLogs {
+    @(Get-ChildItem -LiteralPath $logDir -Filter 'watchdog.*.log' -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -match '^watchdog\.\d{8}-\d{6}\.log$' } | Sort-Object Name)
+}
+# The lines the restart budgets count: the newest rotated file, then the current one.
+function Get-RecentLog {
+    $newest = Get-RotatedLogs | Select-Object -Last 1
+    if ($newest) { Get-Content -LiteralPath $newest.FullName }
+    if (Test-Path $log) { Get-Content -LiteralPath $log }
+}
+if ((Test-Path $log) -and (Get-Item -LiteralPath $log).Length -ge 2MB) {
+    $rotated = Join-Path $logDir ('watchdog.{0}.log' -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
+    try {
+        Move-Item -LiteralPath $log -Destination $rotated -ErrorAction Stop
+        Get-RotatedLogs | Select-Object -SkipLast 5 | Remove-Item -ErrorAction SilentlyContinue
+    } catch { }
+}
 
 # ---- runner ----
 $health = & 'C:\stock\bin\stockctl.exe' health C:/stock/state --config C:/stock/deploy/stockctl.toml 2>&1 | Out-String
@@ -21,8 +41,8 @@ $line = ($health -split "`n" | Where-Object { $_ -match '^stockctl\.json' } | Se
 if ($line -and $line -match 'NOT_RUNNING' -and $line -match 'phase=(SERVING|STARTING|DRAINING)') {
     $since = (Get-Date).AddMinutes(-60)
     $recent = @()
-    if (Test-Path $log) {
-        $recent = Get-Content $log | Where-Object { $_ -match 'restart runner' } | Where-Object {
+    if ($true) {  # Get-RecentLog reads the rotated file too (the current one may be new)
+        $recent = @(Get-RecentLog) | Where-Object { $_ -match 'restart runner' } | Where-Object {
             try { [datetime]::ParseExact($_.Substring(0, 19), 'yyyy-MM-dd HH:mm:ss', $null) -ge $since } catch { $false }
         }
     }
@@ -50,8 +70,8 @@ elseif ($line -and $line -match 'NOT_RUNNING' -and $line -match 'phase=FAILED' -
     elseif ($age -ge 300000) {
         $since = (Get-Date).AddHours(-6)
         $recent = @()
-        if (Test-Path $log) {
-            $recent = Get-Content $log | Where-Object { $_ -match 'restart runner - (restart budget|execution handshake)' } | Where-Object {
+        if ($true) {  # as above
+            $recent = @(Get-RecentLog) | Where-Object { $_ -match 'restart runner - (restart budget|execution handshake)' } | Where-Object {
                 try { [datetime]::ParseExact($_.Substring(0, 19), 'yyyy-MM-dd HH:mm:ss', $null) -ge $since } catch { $false }
             }
         }

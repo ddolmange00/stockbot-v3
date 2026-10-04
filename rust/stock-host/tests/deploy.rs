@@ -392,6 +392,8 @@ observation_max_age_ns = 60000000000
 [supervisor]
 restart_limit = 10
 restart_reset_after_ms = 600000
+log_dir = {logs}
+log_keep = 7
 
 [broker_view]
 env_file = {toss_env}
@@ -399,6 +401,7 @@ salt_file = {toss_salt}
 account_seq = 1
 "#,
             toss_env = path_of(&self.root.0.join("toss-credentials").join("toss.env")),
+            logs = path_of(&self.root.0.join("logs")),
             toss_salt = path_of(&self.root.0.join("toss-credentials").join("toss.salt")),
             repo = path_of(&self.legacy),
             bin = path_of(&self.root.0.join("bin")),
@@ -716,6 +719,12 @@ fn one_operator_file_renders_a_kr_and_us_deployment_every_loader_takes_and_the_r
             .expect("stockctl.first-boot.toml");
     assert!(first.collector.is_none());
     assert!(first.broker_view.is_none(), "not a first-boot child");
+    // `[supervisor] log_dir`: the Shadow file rotates the stack's stderr there; the first boot
+    // keeps the launcher's stderr.
+    let log = config.log.as_ref().expect("[log]");
+    assert_eq!(log.dir, world.root.0.join("logs"));
+    assert_eq!((log.stem.as_str(), log.keep), ("stack", 7));
+    assert!(first.log.is_none());
     assert!(!args(&first.runtime_args).contains(&"--shadow-config"));
     assert!(has(&first.runtime_args, "--pipe", "stockbot-golden"));
     assert!(has(&first.runtime_args, "--human-account", "KR-SHADOW-1"));
@@ -1024,6 +1033,70 @@ fn a_provisional_special_session_is_carried_warned_and_shown_provisional() {
     if row["day"] == "TRADING_DAY" {
         assert_eq!(row["special"], Value::Null, "{row}");
     }
+}
+
+/// The calendar horizon (audit 2026-10-04: the export ended 2026-12-31 and
+/// sessions from 2027-01-04 would be `CALENDAR_UNKNOWN`): a calendar ending
+/// within `CALENDAR_HORIZON_DAYS` of today is warned about with its end and
+/// the days left; one reaching further is not.
+#[test]
+fn a_calendar_ending_within_the_horizon_is_warned_about() {
+    let horizon = |generated: &Generated| -> Vec<String> {
+        generated
+            .warnings
+            .iter()
+            .filter(|w| w.starts_with("calendar ends "))
+            .cloned()
+            .collect()
+    };
+    let world = World::new();
+    let far = world
+        .init(&world.us_universe, world.start)
+        .unwrap_or_else(|error| panic!("deploy init: {error}"));
+    assert!(horizon(&far).is_empty(), "{:?}", far.warnings);
+
+    // The same deployment with the calendar cut to end inside the horizon.
+    let mut world = world;
+    let today = local(MarketId::Kr, wall_ns());
+    let end = today + Days::new(deploy::CALENDAR_HORIZON_DAYS - 30);
+    let mut document = read_json(&world.calendar);
+    for key in ["kr", "us", "us_early_closes"] {
+        let kept: Vec<Value> = document[key]
+            .as_array()
+            .expect("days")
+            .iter()
+            .filter(|d| {
+                d.as_str()
+                    .expect("date")
+                    .parse::<NaiveDate>()
+                    .expect("date")
+                    <= end
+            })
+            .cloned()
+            .collect();
+        document[key] = Value::Array(kept);
+    }
+    std::fs::write(
+        &world.calendar,
+        serde_json::to_vec(&document).expect("json"),
+    )
+    .expect("calendar written");
+    world.end = end;
+    let near = world
+        .init(&world.us_universe, world.start)
+        .unwrap_or_else(|error| panic!("deploy init: {error}"));
+    let warned = horizon(&near);
+    assert_eq!(warned.len(), 1, "{:?}", near.warnings);
+    assert!(
+        warned[0].contains(&end.to_string())
+            && warned[0].contains(&format!(
+                "({} days ahead, under {})",
+                deploy::CALENDAR_HORIZON_DAYS - 30,
+                deploy::CALENDAR_HORIZON_DAYS
+            )),
+        "{}",
+        warned[0]
+    );
 }
 
 /// The tiered tape: an operator file that states `OHLCV.M1` on the REST
