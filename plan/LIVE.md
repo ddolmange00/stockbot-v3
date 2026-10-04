@@ -1,7 +1,7 @@
 # plan/LIVE — 실거래 게이트 (사다리 80 SHADOW REALISM dry-run `[100]` vs 승격 `[L]`)
 
 > 열린 항목만. 닫히면 지우고 `CHANGELOG.md` 한 줄. 레인 태그·사다리 = `PLAN.md`. 설계 원문을 길이 때문에 요약하지 않는다.
-> 불변: **실주문 0 은 PLATFORM-100 까지 그대로**. IN-0013 §7 — 수익이 확인된 뒤 코딩을 다시 하지 않도록 LIVE 엔지니어링(dry-run·preflight·would-submit·reconcile·권한 모드·부트 가드)은 100 전에 끝내고, 100 이후에는 성과 표본(LIVE-8)과 대표님 승인·micro-live 사이즈(LIVE-9)만 남긴다. production 전환 = 소스 변경이 아니라 config/approval 이벤트. broker write authority = `stock-execd` 하나(ARCH §2).
+> 불변: **실주문(실돈) 0 은 PLATFORM-100 까지 그대로**. KIS 모의투자(`PAPER`, 실돈 0) 전송은 대표님 2026-10-04 승인으로 예외 — LIVE-13. IN-0013 §7 — 수익이 확인된 뒤 코딩을 다시 하지 않도록 LIVE 엔지니어링(dry-run·preflight·would-submit·reconcile·권한 모드·부트 가드)은 100 전에 끝내고, 100 이후에는 성과 표본(LIVE-8)과 대표님 승인·micro-live 사이즈(LIVE-9)만 남긴다. production 전환 = 소스 변경이 아니라 config/approval 이벤트. broker write authority = `stock-execd` 하나(ARCH §2).
 
 ## 6. LIVE — 실거래 게이트 (전부 통과 + 대표님 명시 승인 전 실주문 0)
 
@@ -21,6 +21,7 @@
 - [ ] LIVE-6 `[100·C]` live 관리루프 세션 게이트 전면화(Session Engine KRX·NXT·US, ARCH §2-b).
 - [ ] LIVE-7 `[100·C]` 포지션 ↔ `originating_scenario_id/revision` 단일 귀속(`PositionPin`, 10 A 완료) · confirmation/block/invalidation/expiry 분리 fail-closed 검증 · lot 당 `management_owner_strategy` 1(`STRATEGY.md` §3-5).
   - (IN-0078) revision 동시성: 동시 revision 생성은 compare-and-swap 로 하나만 commit · pending entry 가 참조한 revision 이 stale 되면 cancel/재평가 정책 명시(stale revision 주문 0) · invalidated scenario revive 금지, 새 기회는 새 discovery_epoch.
+- [ ] LIVE-13 `[100·C]` **KIS 모의투자(PAPER) venue** (대표님 2026-10-04: "섀도우 주문 체결할 때 한투 모의투자 계좌랑 연동해서 주문도 동시에 넣고 관리" · 한투모투배틀 AI리그 10/12~11/20 · "라이브도 모의에서 실계좌로만 바꾸면 되는 것"). 브랜치 `paper-lane`(본선 병합 = 업그레이드 레인 배포 뒤). 완료: U1 `ExecutionMode::Paper`·execution 세대 8(`execution_broker_submits` 전송 원장: PENDING→ACCEPTED/REJECTED/UNKNOWN 전진만, 계좌번호 컬럼 0)·`preflight_with_paper` · U2 `rust/stock-broker-kis`(모의 TR VTTC0012U/0011U/0013U/8434R/8908R/0081R·H0STCNI9 복호, 공식 저장소 277ec0eb 파일:줄 근거, 주문 POST 재시도 0, 읽기 전용 프로브 `kis-paper-probe`) · U6 데스크 자동매매 '모의투자' 탭 1단계(`account=` 조회) · U8 대회 종목 목록(코스피200 201 + 코스닥150 150, 2026-09-21 KRX 지수 홈페이지 원문, lake relations). 진행: U3 execd PAPER 경로(PENDING durable → POST → ODNO, 재시작 PENDING = UNKNOWN 재전송 0, 체결통보 fill, venue 별 READY, 대회 종목·비용) → U4 러너 계좌별 intent(업그레이드 레인) → U5 배선(deploy·cutover·safety·서비스 계정·review 탭). 결정 대기: 격리 서비스 계정 생성 · 대회 계좌 무보유 시작 · 대회 계좌 앱키 연결 방식(한투 미공개). 인수 = 프로브 실측(일별체결 output1·체결통보 구독 키·주문 본문 수락·호출 한도) + LIVE-5 골든 'restart during pending order' + 모의 장애 시 Shadow READY 유지.
 - [ ] LIVE-8 `[L]` 사전 고정 기준 통과: Shadow 표본·국면·net 성과·MDD(Tier 2 = `STRATEGY.md` §11, **realistic/stressed 체결 arm 기준**) · 무인운영 안정성(가용성≥99%·heartbeat 단절 0) · live-dry-run parity. 100 이후 전략 튜닝 단계의 산출물.
   - (IN-0030) realistic arm calibration error 임계 미달 = execution model NOT_READY(전략 alpha 문제 아님) — 승격 판정에서 분리.
 - [ ] LIVE-9 `[L]` 점화 직전 safety-auditor + 외부 모델 교차 검수 + 최소 시드·종목당 한도·일손실·DD·동시 포지션 확정 + 대표님 승인(approval 이벤트 = config, 코드 변경 0). S5 실주문 어댑터 활성은 이 시점.
