@@ -40,6 +40,7 @@ symbol_dictionary = _load("symbol_dictionary")
 sector_etf_holdings = _load("sector_etf_holdings")
 open_gap_series = _load("open_gap_series")
 tag_edge = _load("tag_edge")
+screen_inputs = _load("screen_inputs")
 
 
 # ── 투자자 수급 ─────────────────────────────────────────────────────────────
@@ -386,3 +387,33 @@ def test_tag_edge_only_launches_the_rust_measurement(
     assert f"tag-edge --market {market} --data-root {tmp_path / 'data'}" in args_line
     assert f"--runtime-state {state_a} --runtime-state {state_b}" in args_line
     assert f"exit={exit_code}" in log
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the stand-in binary is a .cmd script")
+@pytest.mark.parametrize(("market", "exit_code", "expected"), [("KR", 0, 0), ("US", 3, 4), ("KR", 2, 2)])
+def test_screen_inputs_commits_through_the_rust_producer_only(
+    tmp_path: Path, market: str, exit_code: int, expected: int
+) -> None:
+    fake = tmp_path / "bin" / "stock-analysis.cmd"
+    fake.parent.mkdir(parents=True)
+    fake.write_text(f"@echo off\r\necho ARGS %*\r\nexit /b {exit_code}\r\n", encoding="ascii")
+    rc = screen_inputs.main([
+        "--market", market, "--data-root", str(tmp_path / "data"), "--compute-bin", str(fake),
+        "--families", "fund,flow",
+    ])
+    assert rc == expected
+    log = next((tmp_path / "data" / "state" / "logs" / "screen_inputs").glob(f"{market}-*.log")).read_text(
+        encoding="utf-8"
+    )
+    args_line = next(line for line in log.splitlines() if "ARGS" in line)
+    assert f"screen-inputs --market {market} --data-root {tmp_path / 'data'} --mode commit --families fund,flow" in args_line
+    assert f"exit={exit_code}" in log
+
+
+def test_screen_inputs_without_its_rust_binary_writes_no_tag(tmp_path: Path) -> None:
+    missing = tmp_path / "bin" / "stock-analysis.exe"
+    rc = screen_inputs.main(["--market", "US", "--data-root", str(tmp_path), "--compute-bin", str(missing)])
+    assert rc == 2
+    log = next((tmp_path / "state" / "logs" / "screen_inputs").glob("US-*.log")).read_text(encoding="utf-8")
+    assert "계산기 없음" in log
+    assert not (tmp_path / "lake").exists()
