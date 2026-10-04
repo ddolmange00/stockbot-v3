@@ -105,7 +105,8 @@
 //! trading sessions the lot was observed in while holding, the entry's
 //! session being bar 0 (the Python `seen_trading_dates` rule);
 //! `trading_days_held` is `trading_days_between(entry day, today)` on the
-//! calendar; `high_water` takes each evaluated bar's high — the close of the
+//! calendar, the entry day being the first fill's trading day (the plan's
+//! until a share is held); `high_water` takes each evaluated bar's high — the close of the
 //! bar the entry filled in, whose high may predate the fill; the ATR is the
 //! one frozen at the entry, and an absent one keeps every ATR-derived leg off.
 //!
@@ -3630,7 +3631,16 @@ fn manage_facts(
     forecast: Option<Forecast>,
     pyramid: Option<PyramidFacts>,
 ) -> Result<ManageFacts, ManageError> {
-    let trading_days_held = match (lot.memory.entry_date, trading_date(calendar, now)) {
+    // The holding horizon counts from the first fill's trading day (STRATEGY
+    // §7-1 "보유"): a plan made the evening before, or on a day the market's
+    // own calendar closes (a US plan on a Sunday ET), would count early or
+    // never. The plan's day stands only until a share is held.
+    let entry_day = lot
+        .memory
+        .first_fill_ns
+        .and_then(|first| trading_date(calendar, first))
+        .or(lot.memory.entry_date);
+    let trading_days_held = match (entry_day, trading_date(calendar, now)) {
         (Some(entry), Some(today)) => trading_days_between(calendar, entry, today)
             .map_err(|error| ManageError::Calendar(error.to_string()))?,
         _ => None,

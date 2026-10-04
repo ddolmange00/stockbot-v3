@@ -40,7 +40,7 @@
   - 결정 뒤: ①②③ 코드·패키지 수정 → Shadow 에서 KR A 등급 수·후보·트랜치 계획 실측 보고. 실거래 여부는 별도 결정.
   - 30 C: `CapitalPolicy` 에서 SWING = `RISK_BASED`, ACCUMULATE = `TARGET_WEIGHT`(12 tranche 균등, `STRATEGY.md` §7-2) 로 선언.
   - 40 D: runtime 이 `CapitalRequest` 인스턴스 생성 — 곱수 5축(§5-3)은 SWING 만, ACCUMULATE 는 grade×regime 2축.
-- [ ] STR-16 `[100·C]` 잔여: US `trading_days_held` 미주입(보유 상한 US 미발화) · §7-3 승격 조건 입력이 `ManageContext` 에 없어 60일 초과 시 기본 청산 · `decide_scenario_verdict` 큐 상태 전이 미소비.
+- [ ] STR-16 `[100·C]` 잔여: ~~US `trading_days_held` 미주입~~ **[코드 2026-10-05]** 레거시 Python 시절 기록 — Rust 러너는 429aefc4(09-24)부터 모든 시장에 계산; 실제 결함은 보유 시작일 = 계획 순간의 거래일(전날 저녁 계획은 하루 일찍, US 일요일 ET 계획은 영영 None) → 첫 체결의 거래일로 정정(`composition/manage.rs` `manage_facts`, 테스트 `the_holding_limit_counts_from_the_first_fill_not_the_plan`) · §7-3 승격 조건 입력이 `ManageContext` 에 없어 60일 초과 시 기본 청산 · `decide_scenario_verdict` 큐 상태 전이 미소비.
   - 2026-10-01 검수 반영 상세: [STR 실행 범위·선행 조건·인수 기준](STR.md#검수-반영--s04-실배선과-교체-연구-2026-10-01). 기존 ID에 병합하며 규칙 변경·운영 승인은 별도다.
   - 40 D: `ManageContext` 를 Rust 타입으로(§7-2 논지 영향 축 포함), 세션 달력 기반 `trading_days_held` 는 `stock-data` calendar 커널(20 B).
 - [ ] STR-10 `[100·C]` 잔여: §7-2 "재평가 미처리 시 신규 트랜치 정지" 집행 미배선 — `forced_agenda`(`enforced:false`) 만, 트랜치 경로가 기한을 읽지 않음.

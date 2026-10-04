@@ -1552,6 +1552,31 @@ fn the_holding_limit_holds_at_59_trading_days_and_exits_at_60() {
     assert_eq!(sell(&plan), (Purpose::Exit, 100, None));
 }
 
+#[test]
+fn the_holding_limit_counts_from_the_first_fill_not_the_plan() {
+    let mut h = Harness::new(&CANONICAL);
+    let lot = h.open(&CANONICAL, Open::parity("LATEFILL"));
+    // Planned on day 0, filled on day 2: the horizon starts at the fill.
+    let at = h.open_at(2, 2);
+    h.submit(&lot.entry, at);
+    let qty = h.orders[&lot.entry].qty;
+    h.fill(
+        &lot.entry,
+        &format!("fill-{}", lot.entry),
+        qty,
+        lot.limit,
+        at,
+    );
+    let day61 = h.bar(61, 1, STALL_BAR);
+    assert!(
+        plans(&day61).is_empty(),
+        "61 trading days after the plan, 59 after the fill"
+    );
+    let day62 = h.bar(62, 1, STALL_BAR);
+    let (cause, _) = only_plan(&day62);
+    assert_eq!(cause, Cause::Rule(Rule::HoldingLimit));
+}
+
 // ── 7. kill ─────────────────────────────────────────────────────────────────
 
 #[test]
