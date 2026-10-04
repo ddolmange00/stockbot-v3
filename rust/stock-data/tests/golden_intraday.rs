@@ -32,8 +32,8 @@ use stock_data::error::KernelError;
 use stock_data::intraday::SessionAdmission::{Admitted, Excluded};
 use stock_data::intraday::{
     ELAPSED_FRACTION_FLOOR_BP, RVOL_BANDS_COLD_START, RVOL_SCALE, RvolBand, RvolBands,
-    SessionAccumulator, SessionFraction, rvol_band, rvol_pace, session_elapsed_fraction,
-    session_elapsed_ns,
+    SessionAccumulator, SessionFraction, regular_session_totals, rvol_band, rvol_pace,
+    session_elapsed_fraction, session_elapsed_ns,
 };
 use stock_data::resample::{
     SessionInterval, SessionPolicy, SessionResampleSpec, resample_sessions,
@@ -371,6 +371,91 @@ fn a_finished_session_equals_the_resampled_daily_bar() {
     // 1 200 + 300 + 4 500 + 800 — the call auction, the closing print and the
     // after-market bar are outside continuous matching.
     assert_eq!(acc.session_volume(), Some(fx(6_800, 0)));
+}
+
+/// A finished session's totals from its minute bars count what the live
+/// accumulation counts: the KR closing auction's print and the after-market
+/// left out, the US 16:00:00 closing-cross minute left out (the AAPL
+/// 2026-10-02 probe's volumes). An admitted minute without turnover leaves
+/// the turnover unknown; a bar of another date is refused; a closed date and
+/// no bar are no totals.
+#[test]
+fn a_finished_sessions_totals_count_what_the_live_accumulation_counts() {
+    let kr_cal = kr();
+    let day = "2026-09-22";
+    let minutes: Vec<Bar> = [
+        (kst(day, 8, 59, 0), 7),
+        (kst(day, 9, 0, 0), 1_200),
+        (kst(day, 12, 0, 0), 300),
+        (kst(day, 15, 19, 0), 800),
+        (kst(day, 15, 30, 0), 9_000),
+        (kst(day, 18, 0, 0), 55),
+    ]
+    .into_iter()
+    .map(|(ts, volume)| traded(ts, 10_000, volume))
+    .collect();
+    let totals = regular_session_totals(MarketId::Kr, Timeframe::M1, &kr_cal, date(day), &minutes)
+        .expect("totals")
+        .expect("a session");
+    assert_eq!(totals.session_start_ns, kst(day, 9, 0, 0));
+    assert_eq!(totals.volume, fx(2_300, 0));
+    assert_eq!(totals.turnover, Some(fx(23_000_000, 0)));
+    assert_eq!((totals.admitted, totals.excluded), (3, 3));
+    let mut live = SessionAccumulator::new(MarketId::Kr, Timeframe::M1).expect("M1");
+    for minute in &minutes {
+        live.push(minute, &kr_cal).expect("in order");
+    }
+    assert_eq!(Some(totals.volume), live.session_volume());
+    assert_eq!(totals.turnover, live.session_turnover());
+
+    let us_cal = nyse();
+    let us: Vec<Bar> = [
+        (et(day, 9, 29, 0), 10),
+        (et(day, 9, 30, 0), 4_000),
+        (et(day, 15, 59, 0), 501_129),
+        (et(day, 16, 0, 0), 7_981_514),
+        (et(day, 16, 1, 0), 1_313),
+    ]
+    .into_iter()
+    .map(|(ts, volume)| traded(ts, 250, volume))
+    .collect();
+    let totals = regular_session_totals(MarketId::Us, Timeframe::M1, &us_cal, date(day), &us)
+        .expect("totals")
+        .expect("a session");
+    assert_eq!(totals.session_start_ns, et(day, 9, 30, 0));
+    assert_eq!(totals.volume, fx(505_129, 0));
+    assert_eq!((totals.admitted, totals.excluded), (2, 3));
+
+    let mut unreported = minutes.clone();
+    unreported[2] = bar(kst(day, 12, 0, 0), 10_000, 300, None);
+    let totals =
+        regular_session_totals(MarketId::Kr, Timeframe::M1, &kr_cal, date(day), &unreported)
+            .expect("totals")
+            .expect("a session");
+    assert_eq!(totals.volume, fx(2_300, 0));
+    assert_eq!(totals.turnover, None);
+
+    let mut stray = minutes.clone();
+    stray.push(traded(kst("2026-09-23", 9, 0, 0), 10_000, 1));
+    assert!(matches!(
+        regular_session_totals(MarketId::Kr, Timeframe::M1, &kr_cal, date(day), &stray),
+        Err(KernelError::InvalidParameter { name: "bars", .. })
+    ));
+    let chuseok = [traded(kst("2026-09-24", 10, 0, 0), 10_000, 5)];
+    assert_eq!(
+        regular_session_totals(
+            MarketId::Kr,
+            Timeframe::M1,
+            &kr_cal,
+            date("2026-09-24"),
+            &chuseok
+        ),
+        Ok(None)
+    );
+    assert_eq!(
+        regular_session_totals(MarketId::Kr, Timeframe::M1, &kr_cal, date(day), &[]),
+        Ok(None)
+    );
 }
 
 /// The first bar of the next trading day — here a pre-market print — opens

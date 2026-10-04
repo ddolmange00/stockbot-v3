@@ -344,6 +344,68 @@ impl SessionAccumulator {
     }
 }
 
+// ── a finished session's totals ───────────────────────────────────────────────
+
+/// What continuous matching printed in one finished session of one
+/// instrument ([`regular_session_totals`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RegularTotals {
+    /// The session's regular open.
+    pub session_start_ns: i64,
+    /// Volume admitted (scale 0).
+    pub volume: Qty,
+    /// Traded value admitted, at the bars' price scale; `None` when an
+    /// admitted bar reported none.
+    pub turnover: Option<Money>,
+    /// Bars admitted.
+    pub admitted: u32,
+    /// Bars of the date not admitted: the closing auction, pre- and
+    /// after-hours prints.
+    pub excluded: u32,
+}
+
+/// One instrument's totals of the finished session of `date` from its bars of
+/// that date, in strictly increasing time: the bars through a fresh
+/// [`SessionAccumulator`] — the live accumulation's own rule, so a baseline
+/// built of these counts exactly what a session's accumulation counts (the KR
+/// 15:30 closing auction, the US 16:00:00 closing cross and every pre- and
+/// after-hours print left out).
+///
+/// `None` when no bar is given or `date` holds no session. Refused: a bar of
+/// another local date, and every [`SessionAccumulator::push`] refusal.
+pub fn regular_session_totals(
+    market: MarketId,
+    source_tf: Timeframe,
+    calendar: &dyn MarketCalendar,
+    date: NaiveDate,
+    bars: &[Bar],
+) -> Result<Option<RegularTotals>, KernelError> {
+    let tz = market_tz(market);
+    let mut accumulator = SessionAccumulator::new(market, source_tf)?;
+    for bar in bars {
+        let day = local_datetime(bar.ts_ns(), tz).date_naive();
+        if day != date {
+            return Err(KernelError::InvalidParameter {
+                name: "bars",
+                reason: format!("a bar of {day} among the bars of {date}"),
+            });
+        }
+        accumulator.push(bar, calendar)?;
+    }
+    let (Some(session_start_ns), Some(volume)) =
+        (accumulator.session_start_ns(), accumulator.session_volume())
+    else {
+        return Ok(None);
+    };
+    Ok(Some(RegularTotals {
+        session_start_ns,
+        volume,
+        turnover: accumulator.session_turnover(),
+        admitted: accumulator.admitted(),
+        excluded: accumulator.excluded(),
+    }))
+}
+
 // ── session time ──────────────────────────────────────────────────────────────
 
 /// Regular-session time between two instants: the length of `[from_ns, to_ns)`
