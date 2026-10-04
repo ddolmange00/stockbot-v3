@@ -3175,8 +3175,17 @@ fn commit_book(lake: &Path, rows: Vec<QuoteRow>) {
 
 /// [`driver`] with the lake's book on its tape — the runner's own reader
 /// (`LakeQuotes`), held to the venue's tolerance — as `ShadowExecd` builds it
-/// from a `LAKE` book.
+/// from a `LAKE` book. The same reader states the VI lane, so the
+/// collector's VI poll answers clear every 10 s from 08:59:50 through the
+/// scenarios' last second, as it polls an instrument with a position or a
+/// pending order: without it every point's VI is unknown (`MISSING`).
 fn booked_driver(lake: &Path) -> ExecdDriver {
+    vi_tape::commit_vi(lake, vi_tape::every_10s(-10, 120, "N"));
+    vi_driver(lake)
+}
+
+/// [`booked_driver`] over whatever VI lane the lake already holds.
+fn vi_driver(lake: &Path) -> ExecdDriver {
     let feed = feed_over(lake, Box::new(LakeDailyHints::new(lake, MarketId::Kr)))
         .with_book(Box::new(LakeQuotes::new(lake)), BOOK_TOLERANCE)
         .unwrap();
@@ -4710,4 +4719,297 @@ fn a_paper_venue_whose_account_the_runtime_has_not_opened_faults_nothing() {
         report.reconciled.iter().any(|r| r.account_id == PAPER),
         "{report:?}"
     );
+}
+
+// ── the VI lane on the tape ─────────────────────────────────────────────────
+
+mod vi_tape {
+    use sha2::{Digest, Sha256};
+    use stock_stream::config::SessionSpec;
+    use stock_stream::vi::{ViRow, ViWriter, parse_kr_vi, vi_commit_units};
+
+    use super::*;
+
+    /// The poll's answer for `INSTRUMENT` received at `at`: `vi_cls_code`
+    /// as given (`None`: the field absent, an unreadable answer).
+    pub(super) fn answer(at: i64, code: Option<&str>) -> ViRow {
+        let output = match code {
+            Some(code) => serde_json::json!({"vi_cls_code": code, "ovtm_vi_cls_code": "N"}),
+            None => serde_json::json!({"stck_prpr": "70000"}),
+        };
+        parse_kr_vi(
+            &serde_json::json!({"rt_cd": "0", "output": output}),
+            INSTRUMENT,
+            at,
+        )
+        .unwrap()
+    }
+
+    /// Commits `rows` as the collector's VI poll does.
+    pub(super) fn commit_vi(lake: &Path, rows: Vec<ViRow>) {
+        let session = SessionSpec::resolve(MarketId::Kr, &day().to_string(), true, false).unwrap();
+        let mut writer = ViWriter::new(lake, "execd-driver-vi");
+        for unit in vi_commit_units(rows, &session, INTRADAY_DEFAULT_BUCKETS).unwrap() {
+            writer.commit(&unit).unwrap();
+        }
+    }
+
+    /// `vi_cls_code` answers every 10 s from second `from` through `to`.
+    pub(super) fn every_10s(from: i64, to: i64, code: &str) -> Vec<ViRow> {
+        (0..)
+            .map(|k| from + k * 10)
+            .take_while(|second| *second <= to)
+            .map(|second| answer(sec(second), Some(code)))
+            .collect()
+    }
+
+    /// `sha256` over the venue's tape of `INSTRUMENT`, every row two equally
+    /// driven rigs agree on (orders, the three arms with their market path
+    /// hash, fills, truth) and every tick's report with its lake reads
+    /// dropped (a read pins a commit instant).
+    fn witness(rig: &Rig, driver: &ExecdDriver, reports: &[(String, DriverReport)]) -> String {
+        let mut hasher = Sha256::new();
+        hasher.update(driver.feed().tape_digest(&instrument()).unwrap());
+        for row in rig.books() {
+            hasher.update(row.len().to_string());
+            hasher.update(row);
+        }
+        for (tick, report) in reports {
+            let mut report = report.clone();
+            report.feed.partitions.clear();
+            let line = serde_json::json!({ "tick": tick, "report": report }).to_string();
+            hasher.update(line.len().to_string());
+            hasher.update(line);
+        }
+        hex::encode(hasher.finalize())
+    }
+
+    /// The witness of the booked market-sell scenario (a LIMIT entry filled on
+    /// the second-8 print, then a discretionary MARKET SELL on the book),
+    /// with the VI poll answering clear every 10 s from 08:59:50.
+    const CLEAR_VI_WITNESS: &str =
+        "76e51b63681b1567cd91011c17ca8bede36674d6f3e3f690e18d19b122f16c20";
+
+    /// A VI lane that states no VI leaves the venue's tape, the three arms,
+    /// the fills and every report byte for byte what they were before the
+    /// feed read VI at all: the witness was taken on the tree before the VI
+    /// projection, on the same fixture.
+    #[test]
+    fn a_clear_vi_lane_leaves_the_tape_and_the_arms_byte_identical() {
+        let mut rig = Rig::new();
+        commit_rows(&rig.lake, &s1_partition(INSTRUMENT), tape_through(20));
+        commit_daily(&rig.lake, history(INSTRUMENT, 21));
+        commit_book(
+            &rig.lake,
+            (0..20)
+                .map(|second| book_row(second, (PRICE - 500, 400), (PRICE, 400)))
+                .collect(),
+        );
+        commit_vi(&rig.lake, every_10s(-10, 30, "N"));
+        let mut driver = vi_driver(&rig.lake);
+        let reports = sell_on_the_book(&mut rig, &mut driver, Purpose::Exit, 10, 3);
+        assert_eq!(rig.order_state("int-sell"), "FILLED");
+        assert_eq!(witness(&rig, &driver, &reports), CLEAR_VI_WITNESS);
+    }
+
+    /// The price a VI call matched at, and every print after it.
+    const MATCH: i64 = PRICE - 1_000;
+
+    /// Seconds 0..=19 as [`tape_through`] (the entry fills on second 8), no
+    /// print through the call (20..=41: a call prints nothing), the call's
+    /// match on second 42 — 8 shares, two a point — then seconds 43..=70 flat
+    /// at the match price.
+    fn call_tape() -> Vec<BarRow> {
+        let mut rows = tape_through(20);
+        rows.push(bar(INSTRUMENT, 42, (MATCH, MATCH, MATCH, MATCH), 8));
+        rows.extend(
+            (43..=70).map(|second| bar(INSTRUMENT, second, (MATCH, MATCH, MATCH, MATCH), 400)),
+        );
+        rows
+    }
+
+    /// The poll around the call: clear through 09:00:10, the call answered at
+    /// 09:00:20, :30 and :40, clear again from 09:00:50 — so the seconds that
+    /// printed after the match, 42..=49, are still called a call (the poll's
+    /// 10 s grain).
+    fn call_answers() -> Vec<ViRow> {
+        let mut rows = every_10s(-10, 10, "N");
+        rows.extend(every_10s(20, 40, "1"));
+        rows.extend(every_10s(50, 120, "N"));
+        rows
+    }
+
+    /// The lot of [`sell_on_the_book`] on [`call_tape`], with `answers` as the
+    /// VI lane and no book, and a protective MARKET SELL of it committed at
+    /// second `sell_at`: the rig and every tick's report.
+    fn stop_loss_through_a_call(
+        answers: Vec<ViRow>,
+        sell_at: i64,
+        after: i64,
+    ) -> (Rig, Vec<(String, DriverReport)>) {
+        let mut rig = Rig::new();
+        commit_rows(&rig.lake, &s1_partition(INSTRUMENT), call_tape());
+        commit_daily(&rig.lake, history(INSTRUMENT, 21));
+        commit_vi(&rig.lake, answers);
+        let mut driver = vi_driver(&rig.lake);
+        let reports = sell_on_the_book(
+            &mut rig,
+            &mut driver,
+            Purpose::ProtectiveExit,
+            sell_at,
+            after,
+        );
+        (rig, reports)
+    }
+
+    /// The first tick whose report booked a fill.
+    fn first_fill(reports: &[(String, DriverReport)]) -> Option<&str> {
+        reports
+            .iter()
+            .find(|(tick, report)| tick.starts_with("sell-") && report.fills > 0)
+            .map(|(tick, _)| tick.as_str())
+    }
+
+    /// A stop-loss sent inside a VI call fills nothing while the call is in
+    /// force and fills whole at the call's match: the first print after the
+    /// call began (second 42, 9,000 won lower), less the impact of its ten
+    /// shares onto the grid — in one fill, though the print showed two shares a
+    /// point. The same tape with a lane that never saw the call fills it two
+    /// shares a point, in five fills, the continuous book's way.
+    #[test]
+    fn a_stop_loss_sent_inside_a_vi_call_fills_whole_at_the_calls_match() {
+        let (rig, reports) = stop_loss_through_a_call(call_answers(), 25, 20);
+        let events = rig.events("int-sell");
+        assert!(
+            events
+                .iter()
+                .all(|event| !event.contains("PreflightDenied")),
+            "{events:?}"
+        );
+        assert_eq!(rig.order_state("int-sell"), "FILLED");
+        let fills = rig.fills("int-sell");
+        assert_eq!(
+            fills
+                .iter()
+                .map(|fill| (fill.1, fill.2))
+                .collect::<Vec<_>>(),
+            [(SHARES, MATCH - 100)],
+            "one fill, the whole lot, at the call's price less its impact"
+        );
+        assert_eq!(
+            first_fill(&reports),
+            Some("sell-43"),
+            "second 42 is knowable at 43.2"
+        );
+        assert!(
+            reports
+                .iter()
+                .any(|(_, report)| report.feed.points_in_vi_call > 0)
+        );
+        assert_eq!(rig.realistic_precision("int-sell"), "BAR_ONLY");
+        assert_eq!(rig.held(), 0);
+
+        let (control, _) = stop_loss_through_a_call(every_10s(-10, 120, "N"), 25, 20);
+        assert_eq!(control.order_state("int-sell"), "FILLED");
+        assert_eq!(
+            control.fills("int-sell").len(),
+            5,
+            "without the call the print's two shares a point fill it"
+        );
+    }
+
+    /// A stop-loss sent after the call's match printed, while the poll still
+    /// calls a call, passes preflight — the exchange takes orders in a call —
+    /// missed the match, fills nothing on the seconds still called a call, and
+    /// fills on the first continuous second, 50.
+    #[test]
+    fn a_stop_loss_sent_after_the_match_waits_for_the_continuous_book() {
+        let (rig, reports) = stop_loss_through_a_call(call_answers(), 44, 8);
+        let events = rig.events("int-sell");
+        assert!(
+            events
+                .iter()
+                .all(|event| !event.contains("PreflightDenied")),
+            "{events:?}"
+        );
+        assert_eq!(rig.order_state("int-sell"), "FILLED");
+        assert_eq!(
+            rig.fills("int-sell")
+                .iter()
+                .map(|fill| (fill.1, fill.2))
+                .collect::<Vec<_>>(),
+            [(SHARES, MATCH - 100)]
+        );
+        assert_eq!(
+            first_fill(&reports),
+            Some("sell-51"),
+            "second 50 is knowable at 51.2"
+        );
+    }
+
+    /// A VI lane that is not known is neither a call nor a clear state: the
+    /// points keep the calendar's phase, so a working order keeps trading,
+    /// and their quality says so — `STALE` once the poll fell silent for more
+    /// than 30 s, `MISSING` with no answer today. New risk is refused there
+    /// (`MARKET_QUALITY_NOT_HEALTHY`) and a protective exit passes
+    /// (`PROTECTIVE_OVERRIDE`) and fills on the continuous print.
+    #[test]
+    fn an_unknown_vi_lane_refuses_new_risk_and_lets_a_stop_loss_trade() {
+        let run = |answers: Vec<ViRow>| {
+            let rig = Rig::new();
+            commit_rows(&rig.lake, &s1_partition(INSTRUMENT), tape_through(60));
+            commit_daily(&rig.lake, history(INSTRUMENT, 21));
+            commit_vi(&rig.lake, answers);
+            let driver = vi_driver(&rig.lake);
+            (rig, driver)
+        };
+
+        // The poll answered through 09:00:10 and fell silent: from 40.75 on
+        // the newest answer is older than 30 s.
+        let (mut rig, mut driver) = run(every_10s(-10, 10, "N"));
+        let reports = sell_on_the_book(&mut rig, &mut driver, Purpose::ProtectiveExit, 45, 2);
+        assert!(
+            reports
+                .iter()
+                .any(|(_, report)| report.feed.points_vi_unknown > 0)
+        );
+        assert_eq!(rig.order_state("int-sell"), "FILLED");
+        assert_eq!(
+            rig.preflight_warnings("int-sell"),
+            ["PROTECTIVE_OVERRIDE", "QUOTE_ABSENT"],
+            "the lane's STALE quality, and no book, passed by the protective exit"
+        );
+        assert_eq!(
+            rig.fills("int-sell")
+                .iter()
+                .map(|fill| (fill.1, fill.2))
+                .collect::<Vec<_>>(),
+            [(SHARES, PRICE - 100)]
+        );
+        rig.enter(&instrument(), &["int-late"], LIMIT);
+        rig.tick(&mut driver, sec(48) + 500_000_000);
+        assert_eq!(rig.order_state("int-late"), "REJECTED");
+        let events = rig.events("int-late");
+        assert!(
+            events.iter().any(
+                |event| event.contains("MARKET_QUALITY_NOT_HEALTHY") && event.contains("STALE")
+            ),
+            "{events:?}"
+        );
+
+        // No answer today: the first entry is refused.
+        let (mut rig, mut driver) = run(Vec::new());
+        rig.tick(&mut driver, sec(2));
+        rig.enter(&instrument(), &["int-lot"], LIMIT);
+        rig.tick(&mut driver, sec(5) + 500_000_000);
+        assert_eq!(rig.order_state("int-lot"), "REJECTED");
+        let events = rig.events("int-lot");
+        assert!(
+            events
+                .iter()
+                .any(|event| event.contains("MARKET_QUALITY_NOT_HEALTHY")
+                    && event.contains("MISSING")),
+            "{events:?}"
+        );
+    }
 }

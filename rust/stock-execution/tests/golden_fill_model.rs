@@ -43,7 +43,10 @@
 //! Three arms x MARKET/LIMIT; the conservation equation on every outcome; the
 //! partial-fill carry; all four TIF/deadline rules; an auction without its
 //! price (no fill, order kept) and one with it; zero
-//! fills through a halt and a fill after it resumes; the close auction against
+//! fills through a halt and a fill after it resumes; a KRX VI call — nothing
+//! continuous inside it, one whole match at its first print, a protective
+//! sell no exception, an order arriving after the match, a call ended before
+//! its match printed, an IOC against it; the close auction against
 //! the daily close; the resting-limit queue rule at each boundary, buy and
 //! sell, including how a later size shortens it and never lengthens it; a
 //! LIMIT with no usable quote; a MARKET order with no usable quote against the
@@ -1618,19 +1621,22 @@ fn an_auction_fills_at_the_auction_price_and_flags_the_unknown_size() {
     }
 }
 
-/// Halt, VI and price lock all suppress matching; the order survives and fills
-/// at the first regular point after the suspension.
+/// Halt and price lock suppress matching; the order survives and fills at the
+/// first regular point after the suspension. A VI is not a suspension: it is
+/// a single-price call ([`a_vi_call_fills_nothing_continuously_and_matches_once_at_its_first_print`]).
 #[test]
 fn nothing_fills_during_a_suspension_and_the_order_resumes_after_it() {
-    for suspended in [
-        SessionPhase::Halt,
-        SessionPhase::Vi,
-        SessionPhase::PriceLock,
-    ] {
+    assert!(
+        !SessionPhase::Vi.is_suspended(),
+        "a VI is a call, not a halt"
+    );
+    assert!(SessionPhase::Vi.is_vi_call());
+    for suspended in [SessionPhase::Halt, SessionPhase::PriceLock] {
         assert!(
             suspended.is_suspended(),
             "{suspended} must suspend matching"
         );
+        assert!(!suspended.is_vi_call());
 
         let tape = path(vec![
             bare(t(1), suspended),
@@ -1648,6 +1654,251 @@ fn nothing_fills_during_a_suspension_and_the_order_resumes_after_it() {
             outcome.notes(),
             [Reason::TradingSuspended, Reason::MarketImpactApplied],
             "{suspended}"
+        );
+    }
+}
+
+// ───────────────────────────────────────────────── a KRX VI call
+
+/// A point the VI source called a single-price call, with the hints, and a
+/// book and a print when given.
+fn vi_point(
+    at_ns: i64,
+    quote_snapshot: Option<QuoteSnapshot>,
+    trade: Option<Trade>,
+) -> MarketPoint {
+    MarketPoint::new(
+        at_ns,
+        quote_snapshot,
+        trade,
+        SessionPhase::Vi,
+        None,
+        Some(shares(VOLUME_HINT)),
+        Some(ppm(VOLATILITY_PPM)),
+    )
+    .expect("point")
+}
+
+/// A call from `t(1)`: a marketable book at `t(1)` and none at `t(2)`, then
+/// the first print — a bar at 72,000, the call's stand-in single price — at
+/// `t(3)` while the poll still calls a call, another print at `t(4)` still
+/// called a call, and the continuous book at `t(5)`, 71,800 / 71,900.
+fn vi_call_tape() -> MarketPath {
+    path(vec![
+        vi_point(t(1), Some(quote(71_400, 71_600, 500, 500)), None),
+        vi_point(t(2), None, None),
+        vi_point(
+            t(3),
+            Some(quote(71_900, 72_100, 500, 500)),
+            Some(bar(72_000, 40)),
+        ),
+        vi_point(
+            t(4),
+            Some(quote(71_700, 71_900, 500, 500)),
+            Some(bar(71_800, 40)),
+        ),
+        regular(t(5), quote(71_800, 71_900, 500, 500)),
+    ])
+}
+
+/// A KRX VI call matches nothing continuously — not the marketable book at
+/// `t(1)`, not the print at `t(4)` the poll still called a call — and the
+/// order meets the call's match once, at the first print at or after the call
+/// began (`t(3)`, 72,000, `[U]` stand-in): every arm fills the whole MARKET
+/// order there, the realistic and stressed arms at the print plus the impact
+/// of 100 shares (`72,000 + ceil(72,000 x 200 / 1e6) = 72,015`, up to the grid:
+/// 72,100), the ideal arm at the print; a LIMIT at 72,000 fills there at
+/// 72,000 in every arm; the fill rests on the bar's precision.
+#[test]
+fn a_vi_call_fills_nothing_continuously_and_matches_once_at_its_first_print() {
+    let tape = vi_call_tape();
+    for model in arms() {
+        let arm = model.arm();
+        let outcome = evaluate(model.as_ref(), &market_buy(100, TimeInForce::Day), &tape);
+        let (price, fee, notes) = match arm {
+            Arm::Ideal => (
+                72_000,
+                108_000_000,
+                vec![
+                    Reason::ViSinglePriceCall,
+                    Reason::ViUncrossApproximated,
+                    Reason::PrecisionBarOnly,
+                    Reason::AuctionSizeUnknown,
+                ],
+            ),
+            Arm::Realistic | Arm::Stressed => (
+                72_100,
+                108_150_000,
+                vec![
+                    Reason::ViSinglePriceCall,
+                    Reason::ViUncrossApproximated,
+                    Reason::MarketImpactApplied,
+                    Reason::PrecisionBarOnly,
+                    Reason::AuctionSizeUnknown,
+                ],
+            ),
+        };
+        assert_eq!(fill_rows(&outcome), vec![(t(3), 100, price, fee)], "{arm}");
+        assert_eq!(outcome.notes(), notes.as_slice(), "{arm}");
+        assert_eq!(outcome.precision(), PrecisionTier::BarOnly, "{arm}");
+        assert_eq!(outcome.remainder(), Remainder::Filled, "{arm}");
+
+        let limit = evaluate(
+            model.as_ref(),
+            &limit_buy(100, 72_000, TimeInForce::Day),
+            &tape,
+        );
+        assert_eq!(
+            fill_rows(&limit),
+            vec![(t(3), 100, 72_000, 108_000_000)],
+            "{arm}: a limit the single price satisfies fills there, whole"
+        );
+        assert_eq!(limit.precision(), PrecisionTier::BarOnly, "{arm}");
+    }
+}
+
+/// A LIMIT the call's single price does not satisfy does not fill in the
+/// call, nor on a later print the poll still called a call; it goes on to the
+/// continuous book at `t(5)`, where the realistic and ideal arms cross the
+/// 71,900 offer and the stressed arm's doubled spread keeps it resting.
+#[test]
+fn a_limit_the_vi_price_misses_waits_out_the_call_for_the_continuous_book() {
+    let tape = vi_call_tape();
+    let intent = limit_buy(100, 71_900, TimeInForce::Day);
+    for model in arms() {
+        let arm = model.arm();
+        let outcome = evaluate(model.as_ref(), &intent, &tape);
+        assert!(
+            outcome.fills().iter().all(|fill| fill.at_ns() == t(5)),
+            "{arm}: nothing fills inside the call: {:?}",
+            fill_rows(&outcome)
+        );
+        assert_eq!(
+            &outcome.notes()[..2],
+            [Reason::ViSinglePriceCall, Reason::ViUncrossApproximated],
+            "{arm}"
+        );
+        match arm {
+            Arm::Ideal | Arm::Realistic => {
+                assert_eq!(
+                    fill_rows(&outcome),
+                    vec![(t(5), 100, 71_900, 107_850_000)],
+                    "{arm}"
+                );
+                assert_eq!(outcome.precision(), PrecisionTier::Quote, "{arm}");
+            }
+            Arm::Stressed => assert_eq!(outcome.remainder(), Remainder::Open),
+        }
+    }
+}
+
+/// A protective MARKET SELL sent inside a call — a stop-loss — is no
+/// exception: a healthy book in the call does not fill it, and it fills whole
+/// at the call's stand-in print, 69,000 less the impact of 100 shares
+/// (`69,000 − ceil(69,000 x 200 / 1e6) = 68,986`, down to the grid: 68,900), at
+/// `t(3)` and not before.
+#[test]
+fn a_stop_loss_sent_inside_a_vi_call_fills_at_the_calls_match_and_not_before() {
+    let tape = path(vec![
+        vi_point(t(1), None, None),
+        vi_point(t(2), Some(quote(69_400, 69_600, 500, 500)), None),
+        vi_point(t(3), None, Some(bar(69_000, 40))),
+        regular(t(4), quote(68_800, 69_000, 500, 500)),
+    ]);
+    let intent = market_sell(100, TimeInForce::Day);
+    for model in arms() {
+        let arm = model.arm();
+        let outcome = evaluate(model.as_ref(), &intent, &tape);
+        let price = match arm {
+            Arm::Ideal => 69_000,
+            Arm::Realistic | Arm::Stressed => 68_900,
+        };
+        assert_eq!(
+            fill_rows(&outcome),
+            vec![(t(3), 100, price, price * 100 * 215)],
+            "{arm}"
+        );
+    }
+}
+
+/// The poll may call the book continuous before any print showed the call's
+/// match: that point fills nothing — its book is not the single price — and
+/// the first print, on a continuous point, is the match: the whole order at
+/// the print plus impact (`71,500 + 15`, up to 71,600), on the tick's
+/// precision, though the print showed only 10 shares.
+#[test]
+fn a_call_that_ends_before_its_match_printed_waits_for_the_first_print() {
+    let tape = path(vec![
+        vi_point(t(1), None, None),
+        regular(t(2), quote(71_400, 71_600, 500, 500)),
+        regular_with_print(t(3), quote(71_400, 71_600, 500, 500), tick(71_500, 10)),
+    ]);
+    let outcome = evaluate(
+        &RealisticFillModel::new(),
+        &market_buy(100, TimeInForce::Day),
+        &tape,
+    );
+    assert_eq!(fill_rows(&outcome), vec![(t(3), 100, 71_600, 107_400_000)]);
+    assert_eq!(
+        outcome.notes(),
+        [
+            Reason::ViSinglePriceCall,
+            Reason::ViUncrossUnobserved,
+            Reason::ViUncrossApproximated,
+            Reason::MarketImpactApplied,
+            Reason::PrecisionTradeOnly,
+            Reason::AuctionSizeUnknown,
+        ]
+    );
+    assert_eq!(outcome.precision(), PrecisionTier::TradeOnly);
+}
+
+/// An order that arrives after the call's stand-in print — the last point
+/// before it was a call point with a print — missed the match: the points
+/// the poll still calls a call fill nothing, and it trades on the continuous
+/// book at `t(2)` as any order would.
+#[test]
+fn an_order_that_arrives_after_the_calls_match_waits_for_the_continuous_book() {
+    let tape = path(vec![
+        vi_point(
+            NOW_NS - SEC,
+            Some(quote(71_400, 71_600, 500, 500)),
+            Some(bar(72_000, 40)),
+        ),
+        vi_point(
+            t(1),
+            Some(quote(71_400, 71_600, 500, 500)),
+            Some(bar(71_600, 40)),
+        ),
+        regular(t(2), quote(71_400, 71_600, 500, 500)),
+    ]);
+    let intent = market_buy(100, TimeInForce::Day);
+    let realistic = evaluate(&RealisticFillModel::new(), &intent, &tape);
+    assert_eq!(
+        fill_rows(&realistic),
+        vec![(t(2), 100, 71_700, 107_550_000)]
+    );
+    assert_eq!(
+        realistic.notes(),
+        [Reason::ViSinglePriceCall, Reason::MarketImpactApplied]
+    );
+    let ideal = evaluate(&IdealFillModel::new(), &intent, &tape);
+    assert_eq!(fill_rows(&ideal), vec![(t(2), 100, 71_500, 107_250_000)]);
+}
+
+/// An IOC meeting a call resolves there, as at any point: nothing matched
+/// immediately, so it is cancelled whole.
+#[test]
+fn an_ioc_meeting_a_vi_call_is_cancelled() {
+    let intent = market_buy(100, TimeInForce::Ioc);
+    for model in arms() {
+        let outcome = evaluate(model.as_ref(), &intent, &vi_call_tape());
+        assert!(outcome.fills().is_empty(), "{}", model.arm());
+        assert_eq!(
+            outcome.remainder(),
+            Remainder::Cancelled(CancelCause::Ioc),
+            "{}",
+            model.arm()
         );
     }
 }

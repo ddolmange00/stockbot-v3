@@ -1219,13 +1219,14 @@ fn a_protective_market_sell_without_a_usable_quote_fills_or_closes_and_never_goe
 
 /// `IMP-80` §6: an auction call and a halted instrument are not a regular book.
 /// Both are refused **at the gate**, each naming the datum that refused, and no
-/// would-submit payload is ever written for a denied order.
+/// would-submit payload is ever written for a denied order. A KRX VI call is
+/// neither: [`a_vi_call_takes_the_order_and_fills_it_at_the_calls_match`].
 #[test]
 fn auction_or_halt_session_denies_at_preflight_with_data_reason() {
     for (session, auction, reason) in [
         (SessionPhase::OpeningAuction, Some(PRICE), "SESSION_CLOSED"),
         (SessionPhase::Halt, None, "INSTRUMENT_HALTED"),
-        (SessionPhase::Vi, None, "INSTRUMENT_HALTED"),
+        (SessionPhase::PriceLock, None, "INSTRUMENT_HALTED"),
         (SessionPhase::Closed, None, "SESSION_CLOSED"),
     ] {
         let mut world = World::new();
@@ -1258,6 +1259,76 @@ fn auction_or_halt_session_denies_at_preflight_with_data_reason() {
         assert!(
             adapter.arms(&id).is_none(),
             "a denied order is never priced"
+        );
+    }
+}
+
+/// A VI call point: no book, the impact hints, and a print when given.
+fn vi_call(at_ns: i64, print: Option<i64>) -> MarketSnapshot {
+    MarketSnapshot::new(
+        MarketPoint::new(
+            at_ns,
+            None,
+            print.map(|raw| Trade::new(price(raw), qty(40), TradeOrigin::Tick).unwrap()),
+            SessionPhase::Vi,
+            None,
+            Some(qty(1_000_000)),
+            Some(Ppm::new(20_000).unwrap()),
+        )
+        .unwrap(),
+        Quality::Healthy,
+    )
+}
+
+/// The exchange keeps taking orders through a KRX VI call and matches them
+/// when it ends: an order sent inside one passes preflight (neither
+/// `SESSION_CLOSED` nor `INSTRUMENT_HALTED`), a would-submit payload is
+/// written, and it fills nothing while the call is in force and all of it at
+/// the call's match — the first print at or after the call began, 995 (a
+/// LIMIT at 1,000 fills at the single price, not at its limit), though the
+/// print showed 40 shares and the book after it shows more.
+#[test]
+fn a_vi_call_takes_the_order_and_fills_it_at_the_calls_match() {
+    let mut world = World::new();
+    let mut adapter = shadow_adapter();
+    let (id, result) = run_buy(
+        &mut world,
+        &mut adapter,
+        "int-vi",
+        SHARES,
+        Some(price(PRICE)),
+        |at| {
+            vec![
+                vi_call(at, None),
+                vi_call(at + 1, Some(995)),
+                regular(at + 2, BID, PRICE, 10_000, Quality::Healthy),
+            ]
+        },
+    );
+    result.unwrap();
+    let events = world.events(&id);
+    assert!(
+        events
+            .iter()
+            .all(|event| !event.contains("PreflightDenied")),
+        "{events:?}"
+    );
+    assert!(world.payload(&id).is_some(), "the order reached the venue");
+    assert_eq!(world.order_state(&id), "FILLED");
+    let fills = world.fills(&id);
+    assert_eq!(
+        fills
+            .iter()
+            .map(|fill| (fill.1, fill.2))
+            .collect::<Vec<_>>(),
+        [(SHARES, 995)]
+    );
+    let arms = adapter.arms(&id).expect("three arms");
+    for arm in [Arm::Ideal, Arm::Realistic, Arm::Stressed] {
+        assert_eq!(
+            arms.get(arm).avg_fill().map(|p| p.raw()),
+            Some(995),
+            "{arm}"
         );
     }
 }

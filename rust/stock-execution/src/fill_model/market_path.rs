@@ -40,7 +40,10 @@ code_enum! {
     ///
     /// Only [`SessionPhase::Regular`] matches continuously; the two auctions
     /// match at a single price that must arrive as
-    /// [`MarketPoint::auction_price`]; the remaining four never produce a fill.
+    /// [`MarketPoint::auction_price`]; a [`SessionPhase::Vi`] call ends in a
+    /// single-price match the fill models approximate
+    /// ([`SessionPhase::is_vi_call`]); the remaining three never produce a
+    /// fill.
     pub enum SessionPhase {
         /// Before the opening auction. Orders may rest; nothing matches.
         PreOpen => "PRE_OPEN",
@@ -77,18 +80,28 @@ impl SessionPhase {
         )
     }
 
-    /// Whether the exchange has suspended matching (`IMP-80` §6).
+    /// Whether the exchange has suspended matching (`IMP-80` §6): a halt or a
+    /// price-limit lock.
     ///
     /// Distinct from [`SessionPhase::Closed`] and [`SessionPhase::PreOpen`],
     /// which are ordinary times of day: a suspension is an event, and a resting
     /// order survives it. Resumption carries no modelled delay — the order is
     /// executable again at the first [`SessionPhase::Regular`] point after the
     /// suspension, because no datum in the tape supports a longer one.
+    ///
+    /// A VI is not a suspension: the venue keeps taking orders through it and
+    /// ends it with one single-price match ([`SessionPhase::is_vi_call`]).
     pub const fn is_suspended(self) -> bool {
-        matches!(
-            self,
-            SessionPhase::Halt | SessionPhase::Vi | SessionPhase::PriceLock
-        )
+        matches!(self, SessionPhase::Halt | SessionPhase::PriceLock)
+    }
+
+    /// Whether a KRX VI single-price call is in force: the continuous book is
+    /// not matching, orders are still taken (new, amended and cancelled), and
+    /// the call ends in one match at a single price — 2 minutes plus a random
+    /// end of up to 30 s (KRX 업무규정; 121–149 s observed). How the fill models
+    /// price that match is [`Reason::ViUncrossApproximated`](super::Reason).
+    pub const fn is_vi_call(self) -> bool {
+        matches!(self, SessionPhase::Vi)
     }
 }
 

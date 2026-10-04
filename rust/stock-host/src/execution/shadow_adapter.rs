@@ -1569,8 +1569,9 @@ impl ShadowExecutionAdapter {
 /// one. `session_open` is "is the continuous book matching": a pre-open, an
 /// auction call and a closed market all answer no, and check 6 denies with
 /// `SESSION_CLOSED`. `instrument_status` is "has the exchange suspended this
-/// name": a halt, a KRX 변동성완화장치 interruption and a price-limit lock all
-/// answer yes, and check 7 denies with `INSTRUMENT_HALTED`.
+/// name": a halt and a price-limit lock answer yes, and check 7 denies with
+/// `INSTRUMENT_HALTED`. A KRX 변동성완화장치 (VI) call answers no to both
+/// questions' refusals: the exchange takes orders through it.
 /// The market half of a preflight ([`ShadowExecutionAdapter::market_inputs`]).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct MarketInputs {
@@ -1586,7 +1587,19 @@ pub(crate) struct MarketInputs {
     pub at_ns: i64,
 }
 
+/// The broker gate's two answers for a phase: `(session_open,
+/// instrument_status)`, as the doc on [`MarketInputs`] reads them.
+///
+/// A KRX VI single-price call is neither closed nor suspended: the exchange keeps taking new,
+/// amended and cancelled orders through it and matches them when it ends, so
+/// an order passes both checks and the fill models hold it to the call's
+/// match (`stock_execution` `SessionPhase::is_vi_call`). New risk inside and
+/// just after a call is the runner's to hold (`STRATEGY.md` §5-1 X-3,
+/// `composition/vi.rs`); a protective exit is never held by one.
 const fn broker_view(session: SessionPhase) -> (bool, InstrumentStatus) {
+    if session.is_vi_call() {
+        return (true, InstrumentStatus::Tradable);
+    }
     if session.is_suspended() {
         return (true, InstrumentStatus::Halted);
     }

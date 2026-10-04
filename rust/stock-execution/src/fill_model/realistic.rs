@@ -47,6 +47,13 @@
 //!   it off the regular book. The point fills nothing and the order stays live
 //!   ([`Reason::AuctionUnobserved`]).
 //!
+//! * **A VI call's price.** A KRX VI call ends in one match whose price the
+//!   tape does not carry; the first print at or after the call began stands
+//!   in for it (`ViCall`, [`Reason::ViUncrossApproximated`], `[U]`). Nothing
+//!   fills continuously inside the call; at the stand-in a LIMIT the print
+//!   satisfies fills at the print, a MARKET at the print plus impact, each for
+//!   its whole remainder (`uncross_step`).
+//!
 //! A tape that never supplies what a fill needs leaves the order open, or
 //! cancelled at its deadline — an honest non-fill, never an invented price. A
 //! protective market sell that preflight passed without a usable quote, and a
@@ -122,9 +129,9 @@ use super::market_path::{
 };
 use super::{
     Arm, CancelCause, FillContext, FillIntent, FillKind, FillModel, FillModelError, FillOutcome,
-    PPM, Ppm, Reason, Remainder, SessionPhase, SimFill, WalkEnd, ceil_div_i128, degrade_precision,
-    note_precision, push_note, resolve_remainder, scale_ppm_ceil, shares, tick_against,
-    usable_quote,
+    PPM, Ppm, Reason, Remainder, SessionPhase, SimFill, ViCall, ViStep, WalkEnd,
+    accepts_single_price, ceil_div_i128, degrade_precision, note_precision, push_note,
+    resolve_remainder, scale_ppm_ceil, shares, tick_against, usable_quote,
 };
 use crate::order::TimeInForce;
 
@@ -354,6 +361,8 @@ struct Walk {
     precision: PrecisionTier,
     /// A limit order's place at its price; [`None`] until it meets the book.
     queue: Option<Queue>,
+    /// Where the order stands against a VI call.
+    vi: ViCall,
 }
 
 /// The book walk shared by the realistic and stressed arms.
@@ -369,6 +378,7 @@ pub(crate) fn evaluate_book(
         notes: Vec::new(),
         precision,
         queue: None,
+        vi: ViCall::Off,
     };
     note_precision(&mut walk.notes, precision);
 
@@ -394,6 +404,7 @@ pub(crate) fn evaluate_book(
             if let Some(quote) = point.quote() {
                 submit_touch = Some(opposite_touch(intent.side(), quote));
             }
+            walk.vi.pass(point);
             continue;
         }
         if point.at_ns() > deadline {
@@ -494,6 +505,13 @@ fn step_at(
 ) -> Result<Option<Step>, FillModelError> {
     let session = point.session();
 
+    match walk.vi.step(point, &mut walk.notes) {
+        ViStep::NotVi => {}
+        ViStep::Wait => return Ok(None),
+        ViStep::Uncross(trade) => {
+            return uncross_step(intent, point, trade, market, remaining, walk);
+        }
+    }
     if session.is_suspended() {
         push_note(&mut walk.notes, Reason::TradingSuspended);
         return Ok(None);
@@ -505,14 +523,7 @@ fn step_at(
             push_note(&mut walk.notes, Reason::AuctionUnobserved);
             return Ok(None);
         };
-        let allowed = match intent.kind() {
-            FillKind::Market => true,
-            FillKind::Limit { limit } => match intent.side() {
-                Side::Buy => auction.raw() <= limit.raw(),
-                Side::Sell => auction.raw() >= limit.raw(),
-            },
-        };
-        if !allowed {
+        if !accepts_single_price(intent, auction) {
             return Ok(None);
         }
         // An auction prints one price and no depth. Filling the remainder is an
@@ -600,7 +611,28 @@ fn market_step(
         }
     };
     let available = reduce(size, knobs, &mut walk.notes)?;
-    let impact = impact_ppm(shares(remaining)?, volume, volatility)?;
+    let price = impacted(
+        side,
+        reference,
+        remaining,
+        (volume, volatility),
+        market,
+        &mut walk.notes,
+    )?;
+    Ok(Some(Step { price, available }))
+}
+
+/// `reference` moved against the order by the square-root impact of `qty`
+/// shares, then snapped onto the grid against the order.
+fn impacted(
+    side: Side,
+    reference: Price,
+    qty: i64,
+    (volume, volatility): (Qty, Ppm),
+    market: MarketId,
+    notes: &mut Vec<Reason>,
+) -> Result<Price, FillModelError> {
+    let impact = impact_ppm(shares(qty)?, volume, volatility)?;
     let delta = ceil_div_i128(
         i128::from(reference.raw())
             .checked_mul(i128::from(impact.get()))
@@ -609,11 +641,63 @@ fn market_step(
     )?;
     let delta = i64::try_from(delta).map_err(|_| FillModelError::Overflow("impact.delta"))?;
     if delta > 0 {
-        push_note(&mut walk.notes, Reason::MarketImpactApplied);
+        push_note(notes, Reason::MarketImpactApplied);
     }
     let raw = against(side, reference.raw(), delta)?;
-    let price = tick_against(market, side, Price::new(raw, reference.scale())?)?;
-    Ok(Some(Step { price, available }))
+    tick_against(market, side, Price::new(raw, reference.scale())?)
+}
+
+/// The match of a VI call the order was live through, at `trade` — the first
+/// print at or after the call began, standing in for the call's single price
+/// (`ViCall`, [`Reason::ViUncrossApproximated`], `[U]`).
+///
+/// A LIMIT the print satisfies fills at the print; a MARKET fills at the
+/// print moved against it by the square-root impact of the remainder, the
+/// rule a quote-less MARKET order is priced by — and, as there, a point
+/// without the impact hints prices nothing ([`Reason::LiquidityHintMissing`]),
+/// so the order goes on to the continuous book. Either way the whole
+/// remainder fills ([`Reason::AuctionSizeUnknown`]): a single-price match
+/// states no depth. The fill rests on the print's precision.
+fn uncross_step(
+    intent: &FillIntent,
+    point: &MarketPoint,
+    trade: Trade,
+    market: MarketId,
+    remaining: i64,
+    walk: &mut Walk,
+) -> Result<Option<Step>, FillModelError> {
+    let print = trade.price();
+    if !accepts_single_price(intent, print) {
+        return Ok(None);
+    }
+    let price = match intent.kind() {
+        FillKind::Limit { .. } => print,
+        FillKind::Market => {
+            let (Some(volume), Some(volatility)) = (point.volume_hint(), point.volatility_hint())
+            else {
+                push_note(&mut walk.notes, Reason::LiquidityHintMissing);
+                return Ok(None);
+            };
+            impacted(
+                intent.side(),
+                print,
+                remaining,
+                (volume, volatility),
+                market,
+                &mut walk.notes,
+            )?
+        }
+    };
+    degrade_precision(
+        &mut walk.precision,
+        &mut walk.notes,
+        trade.origin().precision_tier(),
+    );
+    push_note(&mut walk.notes, Reason::AuctionSizeUnknown);
+    Ok(Some(Step {
+        price,
+        available: remaining,
+    }))
 }
 
 /// A LIMIT order at a continuous point.

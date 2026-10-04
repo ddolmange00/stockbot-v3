@@ -30,6 +30,21 @@
 //! market order does not wait for a book, and a LIMIT order without one cannot
 //! be judged marketable and waits for a print through its price.
 //!
+//! # A KRX VI call
+//!
+//! A `VI` point is a single-price call, not a halt: nothing matches
+//! continuously, the order stays live, and the call ends in one match. Its
+//! price is not on the tape, so every arm takes the first print at or after
+//! the call began in its place (`ViCall`, [`Reason::ViUncrossApproximated`],
+//! `[U]`): a LIMIT whose price that print satisfies fills there, at the print,
+//! for its whole remainder; a MARKET fills there at the print — plus the
+//! square-root impact on the realistic and stressed arms, as a quote-less
+//! MARKET order is priced off a print — for its whole remainder. A protective
+//! sell is no exception: nothing fills it inside a call. Like an auction fill,
+//! the match applies no spread, size or adverse-selection lever of a
+//! [`StressProfile`]; the stressed arm's longer latency still decides which
+//! point the order meets.
+//!
 //! # Conservation
 //!
 //! Every outcome satisfies `sum(fills.qty) == filled <= intent.qty`, checked in
@@ -232,8 +247,26 @@ code_enum! {
         PrecisionBarOnly => "PRECISION_BAR_ONLY",
         /// No point at or after the effective submission instant.
         NoExecutablePoint => "NO_EXECUTABLE_POINT",
-        /// A halt, VI or price-lock point was skipped; the order stayed live.
+        /// A halt or price-lock point was skipped; the order stayed live.
         TradingSuspended => "TRADING_SUSPENDED",
+        /// A point inside a KRX VI single-price call — or one the VI source
+        /// still called a call after the print that stood in for its match —
+        /// was skipped: nothing matches continuously in a call, and the order
+        /// stayed live for the call's single price ([`ViCall`]).
+        ViSinglePriceCall => "VI_SINGLE_PRICE_CALL",
+        /// The order was live through a VI call and met the call's match. The
+        /// tape carries no single price for a VI call, so the **first print at
+        /// or after the call began** stands in for it — a call prints nothing
+        /// until it matches, so that print is the match or the first trade
+        /// after it. `[U]`: an approximation, not the call's price. The order
+        /// was matched there at that one price — a LIMIT whose price the print
+        /// satisfied, a MARKET at the print plus the arm's impact — for its
+        /// whole remainder ([`Reason::AuctionSizeUnknown`]), or not at all.
+        ViUncrossApproximated => "VI_UNCROSS_APPROXIMATED",
+        /// The VI source no longer called a call, but no print had shown the
+        /// call's match yet: the point filled nothing — a book there is not
+        /// the single price — and the order waited for the first print.
+        ViUncrossUnobserved => "VI_UNCROSS_UNOBSERVED",
         /// A pre-open point was skipped: orders rest, nothing matches.
         PreOpenNotExecutable => "PRE_OPEN_NOT_EXECUTABLE",
         /// A closed-session point was skipped even though it carried a print —
@@ -960,6 +993,115 @@ pub(crate) fn usable_quote(point: &MarketPoint) -> Option<QuoteSnapshot> {
     point
         .quote()
         .filter(|quote| quote.quality() == Quality::Healthy)
+}
+
+/// Where an order stands against a KRX VI single-price call on its tape
+/// (`SessionPhase::Vi`).
+///
+/// A call matches nothing continuously and ends in one match at a single
+/// price the tape does not carry. A call prints nothing until that match, so
+/// the first print at or after a call began is the match or the first trade
+/// after it, and every arm takes it as the call's price
+/// ([`Reason::ViUncrossApproximated`], `[U]`). The VI source is polled, so it
+/// may still call a point a call after that print, and may already call one
+/// clear before any print showed the match; the walk is:
+///
+/// | point | `Off` | `InCall` | `Uncrossed` |
+/// |---|---|---|---|
+/// | `VI`, a print | match → `Uncrossed` | match → `Uncrossed` | wait |
+/// | `VI`, no print | wait → `InCall` | wait | wait |
+/// | `REGULAR`, a print | continuous | match → `Off` | continuous → `Off` |
+/// | `REGULAR`, no print | continuous | wait ([`Reason::ViUncrossUnobserved`]) | continuous → `Off` |
+/// | any other phase | as that phase | as that phase | as that phase |
+///
+/// "Wait" fills nothing and keeps the order live; "match" is the one point
+/// the order may fill at the call's price; "continuous" is the arm's ordinary
+/// rule. Points before the order became effective move the state too, without
+/// a fill: an order that arrives after the call's match missed it and waits
+/// for the continuous book, and one that arrives inside a call joins its
+/// match.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ViCall {
+    /// No call has been seen, or the book is continuous again.
+    #[default]
+    Off,
+    /// A call is in force and its match has not printed.
+    InCall,
+    /// The call's match has printed; the VI source still calls a call.
+    Uncrossed,
+}
+
+/// What [`ViCall::step`] makes of one point.
+pub(crate) enum ViStep {
+    /// Not a VI matter: the arm's rule for the point's phase applies.
+    NotVi,
+    /// Nothing fills at this point.
+    Wait,
+    /// The call's match, approximated by this print.
+    Uncross(Trade),
+}
+
+impl ViCall {
+    /// Moves the state over `point` and says what it means for the order
+    /// (the table on [`ViCall`]), noting why in `notes`.
+    pub(crate) fn step(&mut self, point: &MarketPoint, notes: &mut Vec<Reason>) -> ViStep {
+        let session = point.session();
+        if session.is_vi_call() {
+            match (*self, point.trade()) {
+                (ViCall::Off | ViCall::InCall, Some(trade)) => {
+                    *self = ViCall::Uncrossed;
+                    push_note(notes, Reason::ViUncrossApproximated);
+                    ViStep::Uncross(trade)
+                }
+                (ViCall::Off | ViCall::InCall, None) => {
+                    *self = ViCall::InCall;
+                    push_note(notes, Reason::ViSinglePriceCall);
+                    ViStep::Wait
+                }
+                (ViCall::Uncrossed, _) => {
+                    push_note(notes, Reason::ViSinglePriceCall);
+                    ViStep::Wait
+                }
+            }
+        } else if session.is_continuous() {
+            match (*self, point.trade()) {
+                (ViCall::InCall, Some(trade)) => {
+                    *self = ViCall::Off;
+                    push_note(notes, Reason::ViUncrossApproximated);
+                    ViStep::Uncross(trade)
+                }
+                (ViCall::InCall, None) => {
+                    push_note(notes, Reason::ViUncrossUnobserved);
+                    ViStep::Wait
+                }
+                (ViCall::Uncrossed | ViCall::Off, _) => {
+                    *self = ViCall::Off;
+                    ViStep::NotVi
+                }
+            }
+        } else {
+            ViStep::NotVi
+        }
+    }
+
+    /// Moves the state over a point before the order became effective: the
+    /// order fills nothing there and no note is recorded.
+    pub(crate) fn pass(&mut self, point: &MarketPoint) {
+        let _ = self.step(point, &mut Vec::new());
+    }
+}
+
+/// Whether a LIMIT on `side` at `limit` accepts a single match at `price`
+/// (an auction's or a VI call's): at or below a buy, at or above a sell. A
+/// MARKET order accepts any.
+pub(crate) fn accepts_single_price(intent: &FillIntent, price: Price) -> bool {
+    match intent.kind() {
+        FillKind::Market => true,
+        FillKind::Limit { limit } => match intent.side() {
+            Side::Buy => price.raw() <= limit.raw(),
+            Side::Sell => price.raw() >= limit.raw(),
+        },
+    }
 }
 
 /// How a walk over the tape ended, once the loop is done.

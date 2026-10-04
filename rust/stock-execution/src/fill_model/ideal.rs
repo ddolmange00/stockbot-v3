@@ -14,9 +14,11 @@
 //! [`TradeOnly`](super::PrecisionTier::TradeOnly) and a tape of bars
 //! [`BarOnly`](super::PrecisionTier::BarOnly), with the matching
 //! [`Reason`] note, even though the arm is `IDEAL`. And it obeys every
-//! structural rule the other arms do: no fill inside a halt, VI or price lock;
-//! no fill in an auction without an auction price; no fill from a closed
-//! session's print (`IMP-80` §6).
+//! structural rule the other arms do: no fill inside a halt or price lock; no
+//! continuous fill inside a VI call, whose match it takes at the same stand-in
+//! print as the other arms, without impact (module doc of [`super`], "A KRX
+//! VI call"); no fill in an auction without an auction price; no fill from a
+//! closed session's print (`IMP-80` §6).
 //!
 //! It reads a quote only when it is usable — the same test the realistic arm
 //! applies: without one a MARKET order fills at the point's print
@@ -34,8 +36,9 @@ use stock_position::Side;
 use super::market_path::{MarketPath, MarketPoint, PrecisionTier, opposite_touch};
 use super::{
     Arm, CancelCause, FillContext, FillIntent, FillKind, FillModel, FillModelError, FillOutcome,
-    Reason, Remainder, SessionPhase, SimFill, WalkEnd, degrade_precision, note_precision,
-    push_note, resolve_remainder, shares, tick_nearest, usable_quote,
+    Reason, Remainder, SessionPhase, SimFill, ViCall, ViStep, WalkEnd, accepts_single_price,
+    degrade_precision, note_precision, push_note, resolve_remainder, shares, tick_nearest,
+    usable_quote,
 };
 use crate::order::TimeInForce;
 
@@ -76,9 +79,11 @@ impl FillModel for IdealFillModel {
         let mut remaining = intent.qty().raw();
         let mut saw_point = false;
         let mut terminal: Option<Remainder> = None;
+        let mut call = ViCall::Off;
 
         for point in path.points() {
             if point.at_ns() < effective_at {
+                call.pass(point);
                 continue;
             }
             if point.at_ns() > deadline {
@@ -86,7 +91,26 @@ impl FillModel for IdealFillModel {
             }
             saw_point = true;
 
-            let price = executable_price(intent, point, market, &mut precision, &mut notes)?;
+            let price = match call.step(point, &mut notes) {
+                ViStep::NotVi => {
+                    executable_price(intent, point, market, &mut precision, &mut notes)?
+                }
+                ViStep::Wait => None,
+                ViStep::Uncross(trade) => {
+                    let price = trade.price();
+                    if accepts_single_price(intent, price) {
+                        degrade_precision(
+                            &mut precision,
+                            &mut notes,
+                            trade.origin().precision_tier(),
+                        );
+                        push_note(&mut notes, Reason::AuctionSizeUnknown);
+                        Some(price)
+                    } else {
+                        None
+                    }
+                }
+            };
             let immediate = matches!(intent.tif(), TimeInForce::Ioc | TimeInForce::Fok);
 
             if let Some(price) = price {
@@ -225,14 +249,7 @@ fn executable_price(
 
 /// Auction fill: the single auction price, taken in full, if the limit allows.
 fn auction_fill(intent: &FillIntent, auction: Price, notes: &mut Vec<Reason>) -> Option<Price> {
-    let allowed = match intent.kind() {
-        FillKind::Market => true,
-        FillKind::Limit { limit } => match intent.side() {
-            Side::Buy => auction.raw() <= limit.raw(),
-            Side::Sell => auction.raw() >= limit.raw(),
-        },
-    };
-    if !allowed {
+    if !accepts_single_price(intent, auction) {
         return None;
     }
     push_note(notes, Reason::AuctionFill);

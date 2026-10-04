@@ -66,11 +66,44 @@
 //! none.
 //!
 //! The session phase of a point is the market calendar's state at the bar's
-//! second ([`phase_of`]). The pipeline aggregates regular-session prints only
+//! second ([`phase_of`]), restated by the VI lane in the regular session
+//! ("The VI lane" below). The pipeline aggregates regular-session prints only
 //! (`PipelineConfig::for_session`), so the phase is `REGULAR` in practice; a bar
 //! from any other state keeps that state, and an auction point carries no
 //! auction price because a bar cannot say which print was the match (`IMP-80`
 //! §6: it then fills nothing).
+//!
+//! # The VI lane
+//!
+//! The book source also states the instrument's KRX VI (변동성완화장치) state
+//! (`QuoteSource::vi`: `LakeQuotes` reads the collector's polled `vi_state`
+//! below the same lake root — the runner's own reader and rule,
+//! `composition/vi.rs`). A point the calendar places in the regular session
+//! is restated by what that source answers at the point's own instant
+//! ([`PointVi`]):
+//!
+//! | answer | the point |
+//! |---|---|
+//! | `ACTIVE` | `VI` — a single-price call; its book and print are kept |
+//! | `CLEAR`, `NotApplicable` (US) | unchanged |
+//! | unknown: no VI source (`NO_VI_SOURCE`) | unchanged — the source keeps no VI lane, as a feed without a book states no book |
+//! | unknown: the newest answer older than `VI_MAX_AGE_NS` | unchanged phase, quality `STALE` |
+//! | unknown: no answer today, an unreadable answer or partition | unchanged phase, quality `MISSING` |
+//!
+//! An unknown state is never a call and never a clear one: the phase stays
+//! the calendar's, so a working order keeps trading on the tape, and the
+//! lane's quality says the VI is not known, so preflight check 8 refuses new
+//! risk there and passes a protective exit (`MARKET_QUALITY_NOT_HEALTHY`,
+//! `PROTECTIVE_OVERRIDE`) — the X-3 reading the runner already holds
+//! (`STRATEGY.md` §5-1). A call prints nothing until it matches, so on the
+//! tape a call is seen mostly on the seconds that printed after its match,
+//! before the 10 s poll answered clear; the fill models take the first print
+//! at or after a call began as its single price (`stock_execution`
+//! `Reason::ViUncrossApproximated`, `[U]`). A call the poll saw clear before
+//! any second printed leaves no `VI` point at all, and the order trades as if
+//! there had been none (`[U]`: the poll's 10 s grain, not the venue's
+//! instant). Calendar phases other than the regular session are not restated:
+//! a VI in the closing call lengthens an auction this tape gives no price for.
 //!
 //! When the calendar says the session is complete, the feed adds one price-less
 //! `CLOSED` point at that instant ([`FeedAdvance::markers`]): the tape then
@@ -123,6 +156,7 @@ use stock_stream::pipeline::{BARS_DATASET, BarRow, CommittedBars, read_committed
 use super::{MarketSnapshot, ShadowExecutionAdapter};
 use crate::composition::at_market_scale;
 use crate::composition::runner::QuoteSource;
+use crate::composition::vi::{ViState, ViUnknown};
 use crate::service::Time;
 
 /// One S1 interval.
@@ -354,6 +388,83 @@ pub fn bar_points(
     points
         .try_into()
         .map_err(|_| FeedError::bar(bar, "a bar is four points"))
+}
+
+// ─────────────────────────────────────────────────────────── the VI lane
+
+/// What the VI lane says about one regular-session point (module doc, "The VI
+/// lane").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PointVi {
+    /// Nothing to restate: no VI in force, a market without VI, or a source
+    /// that keeps no VI lane.
+    Unstated,
+    /// A VI single-price call is in force: the point is `VI`.
+    Call,
+    /// The VI state is not known: the point's quality is at best this.
+    Unknown(Quality),
+}
+
+impl PointVi {
+    /// The restatement a VI answer calls for (module doc, "The VI lane").
+    pub const fn of(state: ViState) -> PointVi {
+        match state {
+            ViState::Active => PointVi::Call,
+            ViState::NotApplicable
+            | ViState::Clear { .. }
+            | ViState::Unknown {
+                why: ViUnknown::NoSource,
+            } => PointVi::Unstated,
+            ViState::Unknown {
+                why: ViUnknown::Stale,
+            } => PointVi::Unknown(Quality::Stale),
+            ViState::Unknown {
+                why: ViUnknown::NoObservation | ViUnknown::Unreadable | ViUnknown::LakeUnreadable,
+            } => PointVi::Unknown(Quality::Missing),
+        }
+    }
+
+    /// `snapshot` as the VI lane restates it. [`PointVi::Unstated`] returns it
+    /// untouched, so a tape whose VI lane states nothing is the tape the feed
+    /// built before it read VI at all.
+    ///
+    /// # Errors
+    ///
+    /// [`FeedError::Contract`] when the restated point cannot be built — it
+    /// is the same evidence under another phase, so this is a defect.
+    pub fn restate(self, snapshot: MarketSnapshot) -> Result<MarketSnapshot, FeedError> {
+        let (session, quality) = match self {
+            PointVi::Unstated => return Ok(snapshot),
+            PointVi::Call => (SessionPhase::Vi, snapshot.quality()),
+            // A lane already below `DEGRADED` keeps its own word; a usable one
+            // is not usable while the VI is unknown.
+            PointVi::Unknown(unknown) => (
+                snapshot.point().session(),
+                match snapshot.quality() {
+                    Quality::Healthy | Quality::Degraded => unknown,
+                    other => other,
+                },
+            ),
+        };
+        let point = snapshot.point();
+        let restated = MarketPoint::new(
+            point.at_ns(),
+            point.quote(),
+            point.trade(),
+            session,
+            point.auction_price(),
+            point.volume_hint(),
+            point.volatility_hint(),
+        )
+        .map_err(|error| FeedError::Contract(format!("VI restatement: {error}")))?;
+        match snapshot.book() {
+            Some((_, observed_at_ns)) => {
+                MarketSnapshot::with_book_at(restated, quality, observed_at_ns)
+                    .map_err(|error| FeedError::Contract(format!("VI restatement: {error}")))
+            }
+            None => Ok(MarketSnapshot::new(restated, quality)),
+        }
+    }
 }
 
 // ─────────────────────────────────────────────────────────── impact hints
@@ -757,6 +868,15 @@ pub struct FeedAdvance {
     /// Books stated `STALE` at a point because they were older than the
     /// quote tolerance at its instant.
     pub books_past_tolerance: usize,
+    /// Of the points admitted, those the VI lane stated inside a VI call
+    /// (module doc, "The VI lane"). Left out of the serialized report while
+    /// zero, so a report without a VI reads as it did before the lane.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub points_in_vi_call: usize,
+    /// Of the points admitted, those whose VI state was unknown and whose
+    /// quality says so. Left out of the serialized report while zero.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub points_vi_unknown: usize,
     /// Session-close markers handed to the venue.
     pub markers: usize,
     /// Bars knowable at `now` and held back by [`MAX_BARS_PER_ADVANCE`].
@@ -787,6 +907,8 @@ impl FeedAdvance {
         self.hints_missing += other.hints_missing;
         self.points_quoted += other.points_quoted;
         self.books_past_tolerance += other.books_past_tolerance;
+        self.points_in_vi_call += other.points_in_vi_call;
+        self.points_vi_unknown += other.points_vi_unknown;
         self.markers += other.markers;
         self.backlog += other.backlog;
         self.revisions_ignored += other.revisions_ignored;
@@ -797,6 +919,12 @@ impl FeedAdvance {
         self.partitions.extend(other.partitions);
         self.degraded.extend(other.degraded);
     }
+}
+
+/// `serde` skip predicate of the VI counters.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+const fn is_zero(count: &usize) -> bool {
+    *count == 0
 }
 
 /// One registered instrument's position on its tape.
@@ -1449,9 +1577,11 @@ fn release(
         };
         let mut point_hints = [None; POINTS_PER_BAR];
         let mut point_books = [None; POINTS_PER_BAR];
-        for ((hint, book), offset) in point_hints
+        let mut point_vi = [PointVi::Unstated; POINTS_PER_BAR];
+        for (((hint, book), vi), offset) in point_hints
             .iter_mut()
             .zip(point_books.iter_mut())
+            .zip(point_vi.iter_mut())
             .zip(POINT_OFFSETS_NS)
         {
             let at_ns = ts
@@ -1467,6 +1597,13 @@ fn release(
             let Some(source) = sources.book.as_deref_mut() else {
                 continue;
             };
+            if session == SessionPhase::Regular {
+                *vi = PointVi::of(source.quotes.vi(
+                    sources.market,
+                    tape.instrument.as_str(),
+                    at_ns,
+                ));
+            }
             *book = match source.at(sources.market, &tape.instrument, row.price_scale, at_ns) {
                 Ok(Some(stated)) => {
                     report.books_past_tolerance += usize::from(stated.aged);
@@ -1488,10 +1625,13 @@ fn release(
             }
         };
         report.bars_released += 1;
-        for snapshot in points {
+        for (snapshot, vi) in points.into_iter().zip(point_vi) {
+            let snapshot = vi.restate(snapshot)?;
             if tape.admit(adapter, snapshot, report)? {
                 report.hints_missing += usize::from(snapshot.point().volume_hint().is_none());
                 report.points_quoted += usize::from(snapshot.point().quote().is_some());
+                report.points_in_vi_call += usize::from(vi == PointVi::Call);
+                report.points_vi_unknown += usize::from(matches!(vi, PointVi::Unknown(_)));
             }
         }
     }
