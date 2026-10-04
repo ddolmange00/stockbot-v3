@@ -611,7 +611,7 @@ def _ddl() -> str:
     CREATE TABLE IF NOT EXISTS sec_status (
         symbol TEXT PRIMARY KEY, cik INTEGER, fetched_at_ns INTEGER NOT NULL, status TEXT NOT NULL,
         reason TEXT, periods INTEGER NOT NULL, equity REAL, equity_as_of TEXT, shares REAL,
-        shares_basis TEXT, shares_as_of TEXT);
+        shares_basis TEXT, shares_as_of TEXT, annual_depth INTEGER);
     CREATE TABLE IF NOT EXISTS krx_daily (
         bas_dd TEXT NOT NULL, isu_cd TEXT NOT NULL, name TEXT, board TEXT, market_cap REAL,
         listed_shares REAL, close REAL, fetched_at_ns INTEGER NOT NULL,
@@ -638,6 +638,9 @@ def open_staging(path: Path) -> sqlite3.Connection:
         for name in REFERENCE_VALUATION_FIELDS:
             if name not in reference_columns:
                 conn.execute(f"ALTER TABLE reference_rows ADD COLUMN {name} TEXT")
+        # 연간 깊이(`analysis_universe.ANNUAL_YEARS`)로 받은 SEC 정규화 — 없으면(NULL) 그 전 깊이(3개년)로 받은 행.
+        if "annual_depth" not in {row[1] for row in conn.execute("PRAGMA table_info(sec_status)")}:
+            conn.execute("ALTER TABLE sec_status ADD COLUMN annual_depth INTEGER")
     return conn
 
 

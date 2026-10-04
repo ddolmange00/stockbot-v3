@@ -36,7 +36,8 @@ def producer_cases():
         }}
         book = latest_book_value_inputs(parse_company_facts(payload))
         assert book is not None
-        conn.execute("INSERT INTO sec_status VALUES (?, ?, ?, 'OK', NULL, 0, ?, ?, ?, ?, ?)",
+        conn.execute("INSERT INTO sec_status (symbol, cik, fetched_at_ns, status, reason, periods, equity, "
+                     "equity_as_of, shares, shares_basis, shares_as_of) VALUES (?, ?, ?, 'OK', NULL, 0, ?, ?, ?, ?, ?)",
             (symbol, 1, stamp, book.equity, book.equity_end.isoformat(), book.shares,
              book.shares_basis, book.shares_end.isoformat()))
         cases.append({"symbol": symbol, "payload": payload, "book": {

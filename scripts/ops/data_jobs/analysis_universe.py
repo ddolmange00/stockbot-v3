@@ -18,7 +18,7 @@
 2. **부족분만 일괄 원천** — KR: KRX Open API 일별(유가·코스닥 2콜 = 전 종목 상장주식수·시가총액) · OpenDART 다중회사
    주요계정(``fnlttMultiAcnt``, 1콜 = 100사, 보고서 슬롯마다 ~28콜; 재무제표 캐시가 없는 보고서만 쓴다). US: SEC
    companyfacts(종목당 1콜 · 10 req/s 공용 스로틀) — 처음 보는 종목 · EDGAR 일별 색인에 새 10-K/10-Q/20-F/40-F 가 뜬
-   종목 · 30일 넘은 종목 순, 실행당 ``--sec-limit`` 까지(이어 하기).
+   종목 · 연간 깊이가 ``ANNUAL_YEARS`` 보다 얕게 받은 종목 · 30일 넘은 종목 순, 실행당 ``--sec-limit`` 까지(이어 하기).
 3. SQLite 스테이징(``state/analysis_universe/<M>.sqlite``) 교체 → ``stock-analysis run --market <M>`` 이 lake
    (``lake/analysis``)에 적재(``instrument_reference.v1``·``fundamental_periods.v1``)하고 전 종목을 계산해
    ``analysis_universe.v1``·``analysis_evaluations.v1`` 을 쓴다. JSON 파일은 새로 쓰지 않는다.
@@ -73,6 +73,10 @@ SEC_REFRESH_DAYS = 30
 #: (before 2026-10-04) and the us-gaap + ifrs-full one. A V1 row is read again once.
 SEC_NO_PERIOD_REASON_V1 = "정규화 가능한 기간 없음"
 SEC_NO_PERIOD_REASON = "정규화 가능한 기간 없음(us-gaap·ifrs-full)"
+#: 연간 재무 깊이(최근 사업연도 포함). 검색식 SUE(`stock_data::screen::inputs`)는 연속 연간 EPS 4개년 이상·최근 5개년까지
+#: 읽고(분석 계산은 최근 3개년), 7 = 과거 시점 재생 여유 2년. KR 은 1단 슬롯(3개년) 밖의 해를 전체 재무제표 **캐시에서만**
+#: 읽는다(받는 일 = `dart_annual_backfill.py`), US 는 SEC companyfacts 한 응답에 이미 들어 있다.
+ANNUAL_YEARS = 7
 SEC_FORMS = frozenset({"10-K", "10-K/A", "10-Q", "10-Q/A", "20-F", "20-F/A", "40-F", "40-F/A", "10-KT", "10-QT"})
 _KST = ZoneInfo("Asia/Seoul")
 _ET = ZoneInfo("America/New_York")
@@ -149,6 +153,12 @@ def dart_slots(today: date) -> list[tuple[int, str, date]]:
             if end < today:
                 quarterly.append((year, code, end))
     return slots + quarterly[:8]
+
+
+def history_slots(today: date, annual_years: int = ANNUAL_YEARS) -> list[tuple[int, str, date]]:
+    """:func:`dart_slots` 의 사업보고서 3개년보다 이른 해(최근 ``annual_years`` 개년까지) — 전체 재무제표 캐시만 읽는다
+    (주요계정을 받지 않는다: EPS 가 없고, 이 해들은 SUE 의 EPS 를 위해 읽는다)."""
+    return [(year, "11011", date(year, 12, 31)) for year in range(today.year - 4, today.year - annual_years - 1, -1)]
 
 
 def slot_due(fetched_at_ns: int | None, period_end: date, now: datetime) -> bool:
@@ -359,9 +369,10 @@ def kr_collect(
         cached = ui.load_multi_slot(conn, year, code)
         if cached:
             multi[(year, code)] = ui.multi_account_reports(cached[0], business_year=year, report_code=code)
+    read_slots = slots + history_slots(today)
     full_reports = ui.cached_full_reports(
         cache_dir,
-        [(corp_map[s], year, code) for s in sorted(universe) if s in corp_map for year, code, _end in slots],
+        [(corp_map[s], year, code) for s in sorted(universe) if s in corp_map for year, code, _end in read_slots],
     )
     period_rows: list[dict[str, Any]] = []
     full_used = multi_used = companies_with = 0
@@ -371,7 +382,7 @@ def kr_collect(
         if corp_code is None:
             continue
         candidates: list[list[tuple[Any, str]]] = []
-        for year, code, _end in slots:
+        for year, code, _end in read_slots:
             choices: list[tuple[Any, str]] = []
             full = full_reports.get((corp_code, year, code))
             if full is not None:
@@ -548,6 +559,11 @@ def us_collect(
     calls = 0
     if not args.no_network and args.sec_limit > 0:
         status = {row[0]: (row[1], row[2]) for row in conn.execute("SELECT symbol, fetched_at_ns, status FROM sec_status")}
+        # 연간 깊이가 지금보다 얕게 받은 종목(ANNUAL_YEARS 도입 전 = 3개년) — 새 제출 다음, 나이순 앞. 실행당 상한으로 이어 간다.
+        shallow_set = {row[0] for row in conn.execute(
+            "SELECT symbol FROM sec_status WHERE status = 'OK' AND (annual_depth IS NULL OR annual_depth < ?)",
+            (ANNUAL_YEARS,),
+        )}  # fmt: skip
         watermark_row = conn.execute("SELECT value FROM run_counts WHERE run_id = 'edgar_index' AND key = 'through'").fetchone()
         through = date.fromordinal(watermark_row[0]) if watermark_row else None
         changed: set[int] | None = None
@@ -560,6 +576,8 @@ def us_collect(
         news = [s for s in universe if s in status and changed is not None and cik_of(s) in changed]
         stale_cut = time.time_ns() - SEC_REFRESH_DAYS * 86_400 * 1_000_000_000
         stale = sorted((s for s in universe if s in status and status[s][0] < stale_cut), key=lambda s: status[s][0])
+        shallow = sorted((s for s in universe if s in shallow_set and cik_of(s) is not None),
+                         key=lambda s: -caps.get(s, 0.0))  # fmt: skip
         # Fetched under the us-gaap-only normalizer and found nothing: read once more with ifrs-full
         # (its rows say SEC_NO_PERIOD_REASON_V1; a re-read writes SEC_NO_PERIOD_REASON).
         us_gaap_only = {
@@ -570,8 +588,9 @@ def us_collect(
         }
         reread = sorted((s for s in universe if s in us_gaap_only), key=lambda s: -caps.get(s, 0.0))
         order = list(dict.fromkeys([
-            *forced, *sorted(never, key=lambda s: -caps.get(s, 0.0)), *news, *reread, *stale,
+            *forced, *sorted(never, key=lambda s: -caps.get(s, 0.0)), *news, *reread, *shallow, *stale,
         ]))
+        counts["sec_shallow"] = len(shallow)
         client = SecEdgarClient(cik_map_path=state / "us_cik_map.json", now=now)
         filed_before = (now.astimezone(UTC) + timedelta(days=1)).date()
         started = time.monotonic()
@@ -590,16 +609,18 @@ def us_collect(
             # IFRS filers (20-F/40-F) carry their statements under ifrs-full in the same payload —
             # periods in their reporting currency, no EPS (sec_edgar_client._IFRS_TAGS). The Rust
             # compute gates valuation on the USD price and compares sizes only within a currency.
-            periods = normalize_sec_financials(facts, include_ifrs=True)
+            periods = normalize_sec_financials(facts, include_ifrs=True, max_annuals=ANNUAL_YEARS)
             book = latest_book_value_inputs(facts)
             ui.replace_period_rows(conn, "US", ui.sec_period_rows(symbol, periods, ingested_at_ns=stamp), instruments=[symbol])
             with conn:
                 conn.execute(
-                    "INSERT OR REPLACE INTO sec_status VALUES (?, ?, ?, 'OK', ?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT OR REPLACE INTO sec_status (symbol, cik, fetched_at_ns, status, reason, periods, equity, "
+                    "equity_as_of, shares, shares_basis, shares_as_of, annual_depth) "
+                    "VALUES (?, ?, ?, 'OK', ?, ?, ?, ?, ?, ?, ?, ?)",
                     (symbol, cik, stamp, None if periods else SEC_NO_PERIOD_REASON, len(periods),
                      book.equity if book else None, book.equity_end.isoformat() if book else None,
                      book.shares if book else None, book.shares_basis if book else None,
-                     book.shares_end.isoformat() if book else None),
+                     book.shares_end.isoformat() if book else None, ANNUAL_YEARS),
                 )
         if changed is not None or through is None:
             with conn:
