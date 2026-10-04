@@ -19,7 +19,7 @@ OpenDART **전체 재무제표**(``fnlttSinglAcntAll``) 캐시가 있는 회사�
 어떤 연도가 ``NO_DATA``(연결·별도 모두 013 — 그해 사업보고서 없음, 예: 그 뒤 상장)면 그보다 이전 연도는 부르지 않는다
 (``BEYOND_GAP``): SUE 는 연속 연도만 읽고 첫 공백에서 멈춘다.
 
-원장(SQLite, 기본 ``<data>/state/analysis_universe/dart_annual_backfill.sqlite``): 호출 **전에** UTC 날짜별 사용량을
+원장(SQLite, 기본 ``<data>/state/analysis_universe/dart_annual_backfill.sqlite``): 호출 **전에** 한국 날짜(KST)별 사용량을
 예약해 커밋한다(reserve-then-call — 기업행위 백필 원장과 같은 규약, 죽어도 쓴 것으로 남는다). 일 상한(기본 15,000 —
 OpenDART 개인 일 20,000 에서 공시 폴 4,000 · 1단 주요계정 ~100 을 뺀 몫)에 닿으면 그 단위를 끝내지 않고 멈춘다(다음
 실행이 그 단위부터). 단위 = (고유번호, 사업연도): ``DONE``(받음) · ``CACHED``(이미 있음) · ``NO_DATA``(013, 90일 뒤 다시) ·
@@ -37,6 +37,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 SCHEMA = "dart_annual_backfill.v1"
 ANNUAL_CODE = "11011"
@@ -58,8 +59,13 @@ class DartLimitReached(RuntimeError):
     """OpenDART 가 키의 사용 한도(status 020)를 알렸다 — 같은 키를 쓰는 다른 수집도 멈춘 상태다."""
 
 
-def _utc_day(at_ns: int) -> str:
-    return datetime.fromtimestamp(at_ns / 1_000_000_000, UTC).date().isoformat()
+#: OpenDART 의 일 한도는 한국 날짜 단위로 본다 — UTC 날짜로 세면 KST 09:00 에 원장만 0 으로 돌아가 같은 한국 날짜에
+#: 상한의 두 배를 쓸 수 있다(기업행위 백필 원장의 UTC 규약과 다른 이유).
+_KST = ZoneInfo("Asia/Seoul")
+
+
+def _kst_day(at_ns: int) -> str:
+    return datetime.fromtimestamp(at_ns / 1_000_000_000, UTC).astimezone(_KST).date().isoformat()
 
 
 def latest_due_year(today_kst: date) -> int:
@@ -86,7 +92,7 @@ class BackfillLedger:
             self.conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-                CREATE TABLE IF NOT EXISTS calls_by_utc_day (utc_day TEXT PRIMARY KEY, used INTEGER NOT NULL);
+                CREATE TABLE IF NOT EXISTS calls_by_kst_day (kst_day TEXT PRIMARY KEY, used INTEGER NOT NULL);
                 CREATE TABLE IF NOT EXISTS units (
                     corp_code TEXT NOT NULL, business_year INTEGER NOT NULL, status TEXT NOT NULL,
                     fs_div TEXT, receipt_no TEXT, calls INTEGER NOT NULL, attempts INTEGER NOT NULL,
@@ -106,22 +112,22 @@ class BackfillLedger:
     # ── 예산 ───────────────────────────────────────────────────────────────
     def used_today(self) -> int:
         row = self.conn.execute(
-            "SELECT used FROM calls_by_utc_day WHERE utc_day = ?", (_utc_day(int(self._now_ns())),)
+            "SELECT used FROM calls_by_kst_day WHERE kst_day = ?", (_kst_day(int(self._now_ns())),)
         ).fetchone()
         return int(row[0]) if row else 0
 
     def reserve(self) -> bool:
         """오늘 상한 안이면 하나를 쓰고 커밋한 뒤 True. 넘으면 아무것도 쓰지 않고 False."""
-        day = _utc_day(int(self._now_ns()))
+        day = _kst_day(int(self._now_ns()))
         with self.conn:
             row = self.conn.execute(
-                "SELECT used FROM calls_by_utc_day WHERE utc_day = ?", (day,)
+                "SELECT used FROM calls_by_kst_day WHERE kst_day = ?", (day,)
             ).fetchone()
             used = int(row[0]) if row else 0
             if used + 1 > self.daily_cap:
                 return False
             self.conn.execute(
-                "INSERT INTO calls_by_utc_day VALUES (?, 1) ON CONFLICT(utc_day) DO UPDATE SET used = used + 1",
+                "INSERT INTO calls_by_kst_day VALUES (?, 1) ON CONFLICT(kst_day) DO UPDATE SET used = used + 1",
                 (day,),
             )
         return True

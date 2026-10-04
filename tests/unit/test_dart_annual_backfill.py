@@ -61,14 +61,21 @@ def _annual_payload(corp: str, year: int, eps: float, *, seq: int = 1) -> dict:
 # ── ledger + run (pure) ─────────────────────────────────────────────────────
 
 
-def test_ledger_reserves_before_the_call_and_resets_each_utc_day(tmp_path: Path) -> None:
-    clock = [1_791_100_000_000_000_000]
+def _ns(*parts: int) -> int:
+    return int(datetime(*parts, tzinfo=UTC).timestamp()) * 1_000_000_000
+
+
+def test_ledger_reserves_before_the_call_and_resets_each_kst_day(tmp_path: Path) -> None:
+    clock = [_ns(2026, 10, 3, 23, 59)]  # 2026-10-04 08:59 KST
     ledger = bf.BackfillLedger(tmp_path / "l.sqlite", daily_cap=2, now_ns=lambda: clock[0])
     assert ledger.reserve() and ledger.reserve() and not ledger.reserve()
     ledger.close()
     reopened = bf.BackfillLedger(tmp_path / "l.sqlite", daily_cap=2, now_ns=lambda: clock[0])
     assert reopened.used_today() == 2 and not reopened.reserve()  # survives a restart
-    clock[0] += DAY_NS
+    # UTC midnight (09:01 KST) is the same Korean day: the cap still holds.
+    clock[0] = _ns(2026, 10, 4, 0, 1)
+    assert reopened.used_today() == 2 and not reopened.reserve()
+    clock[0] = _ns(2026, 10, 4, 15, 1)  # 2026-10-05 00:01 KST
     assert reopened.used_today() == 0 and reopened.reserve()
     reopened.close()
 

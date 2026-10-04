@@ -61,7 +61,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--daily-cap",
         type=int,
         default=bf.DEFAULT_DAILY_CAP,
-        help="UTC 하루 이 백필의 호출 상한(원장)",
+        help="한국 날짜(KST) 하루 이 백필의 호출 상한(원장)",
     )
     parser.add_argument("--max-calls", type=int, default=None, help="이번 실행의 호출 상한")
     parser.add_argument(
