@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?><edgarSubmission xmlns="http://www.sec.gov/edgar/schedule13D" xmlns:com="http://www.sec.gov/edgar/common">
+  <headerData>
+    <submissionType>SCHEDULE 13D/A</submissionType>
+    <previousAccessionNumber>0000902664-21-004063</previousAccessionNumber>
+    <filerInfo>
+      <filer>
+        <filerCredentials>
+          <cik>0001647251</cik>
+          <ccc>XXXXXXXX</ccc>
+        </filerCredentials>
+      </filer>
+      <liveTestFlag>LIVE</liveTestFlag>
+    </filerInfo>
+  </headerData>
+  <formData>
+    <coverPageHeader>
+      <amendmentNo>10</amendmentNo>
+      <securitiesClassTitle>Common Shares, No Par Value</securitiesClassTitle>
+      <dateOfEvent>04/28/2025</dateOfEvent>
+      <previouslyFiledFlag>false</previouslyFiledFlag>
+      <issuerInfo>
+        <issuerCIK>0000016868</issuerCIK>
+        <issuerCUSIP>136375102</issuerCUSIP>
+        <issuerName>CANADIAN NATIONAL RAILWAY CO</issuerName>
+        <address>
+          <com:street1>935 DE LA GAUCHETIERE ST W</com:street1>
+          <com:city>CANADA, QUEBEC</com:city>
+          <com:stateOrCountry>A8</com:stateOrCountry>
+        </address>
+      </issuerInfo>
+    </coverPageHeader>
+    <reportingPersons>
+      <reportingPersonInfo>
+        <reportingPersonCIK>0001647251</reportingPersonCIK>
+        <reportingPersonNoCIK>N</reportingPersonNoCIK>
+        <reportingPersonName>TCI Fund Management Limited</reportingPersonName>
+        <fundType>AF</fundType>
+        <citizenshipOrOrganization>X0</citizenshipOrOrganization>
+        <soleVotingPower>0.00</soleVotingPower>
+        <sharedVotingPower>26166798.00</sharedVotingPower>
+        <soleDispositivePower>0.00</soleDispositivePower>
+        <sharedDispositivePower>26166798.00</sharedDispositivePower>
+        <aggregateAmountOwned>26166798.00</aggregateAmountOwned>
+        <isAggregateExcludeShares>N</isAggregateExcludeShares>
+        <percentOfClass>4.2</percentOfClass>
+        <typeOfReportingPerson>CO</typeOfReportingPerson>
+      </reportingPersonInfo>
+      <reportingPersonInfo>
+        <reportingPersonCIK>0001440704</reportingPersonCIK>
+        <reportingPersonNoCIK>N</reportingPersonNoCIK>
+        <reportingPersonName>Christopher Hohn</reportingPersonName>
+        <aggregateAmountOwned>26166798.00</aggregateAmountOwned>
+        <percentOfClass>4.2</percentOfClass>
+        <typeOfReportingPerson>IN</typeOfReportingPerson>
+      </reportingPersonInfo>
+    </reportingPersons>
+  </formData>
+</edgarSubmission>

@@ -7,7 +7,8 @@ import io
 import json
 import sqlite3
 import zipfile
-from datetime import UTC, datetime
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -159,11 +160,24 @@ def build_sec_ftd_index(
     return manifest
 
 
+@dataclass(frozen=True)
+class SecFtdCusip:
+    """The CUSIP the SEC fails-to-deliver file printed beside a ticker (its latest row before the
+    cutoff) — a symbol-specific CUSIP source that needs no 13D/G filing."""
+
+    cusip: str
+    settlement_date: str
+    generation: str
+    #: Other CUSIPs the same ticker carried inside the look-back (a reverse split or a holding-company
+    #: reorganisation issues a new CUSIP; the latest row is the security trading under the ticker).
+    earlier_cusips: tuple[str, ...] = ()
+
+
 class SecFtdCacheClient:
     def __init__(self, root: Path) -> None:
         self.root = Path(root).resolve()
 
-    def fetch_component(self, symbol: str, *, pit_cutoff: str, limit: int = 24) -> UsResearchComponent:
+    def _open(self, pit_cutoff: str) -> tuple[dict[str, Any], datetime, sqlite3.Connection]:
         manifest = read_json_or_none(self.root / "current.json")
         if not isinstance(manifest, dict) or manifest.get("schema_version") != SEC_FTD_SCHEMA:
             raise FileNotFoundError("SEC FTD current generation is not ingested")
@@ -174,7 +188,36 @@ class SecFtdCacheClient:
         db_path = Path(str(manifest["index_path"]))
         if not db_path.is_file() or _sha256(db_path) != manifest.get("index_sha256"):
             raise ValueError("SEC FTD index digest mismatch")
-        connection = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
+        return manifest, cutoff, sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
+
+    def cusip_for(
+        self, symbol: str, *, pit_cutoff: str, lookback_days: int = 365
+    ) -> SecFtdCusip | None:
+        """The ticker's CUSIP from its latest FTD row settled before the cutoff (within
+        ``lookback_days``), or ``None`` when the ticker has no row there. Same PIT and digest gates
+        as :meth:`fetch_component`."""
+        manifest, cutoff, connection = self._open(pit_cutoff)
+        until = cutoff.date().isoformat()
+        since = (cutoff.date() - timedelta(days=lookback_days)).isoformat()
+        try:
+            rows = connection.execute(
+                """SELECT cusip, MAX(settlement_date) AS last FROM ftd
+                   WHERE symbol=? AND settlement_date < ? AND settlement_date >= ?
+                   GROUP BY cusip ORDER BY last DESC, cusip""",
+                (symbol.strip().upper(), until, since),
+            ).fetchall()
+        finally:
+            connection.close()
+        if not rows:
+            return None
+        return SecFtdCusip(
+            cusip=str(rows[0][0]), settlement_date=str(rows[0][1]),
+            generation=str(manifest["generation"]),
+            earlier_cusips=tuple(str(row[0]) for row in rows[1:]),
+        )
+
+    def fetch_component(self, symbol: str, *, pit_cutoff: str, limit: int = 24) -> UsResearchComponent:
+        manifest, cutoff, connection = self._open(pit_cutoff)
         try:
             rows = connection.execute(
                 """SELECT settlement_date,cusip,quantity,description,price FROM ftd
@@ -204,4 +247,4 @@ class SecFtdCacheClient:
         )
 
 
-__all__ = ["SEC_FTD_SCHEMA", "SecFtdCacheClient", "build_sec_ftd_index"]
+__all__ = ["SEC_FTD_SCHEMA", "SecFtdCacheClient", "SecFtdCusip", "build_sec_ftd_index"]

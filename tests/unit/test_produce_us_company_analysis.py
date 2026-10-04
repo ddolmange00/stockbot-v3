@@ -1071,6 +1071,70 @@ def test_us_producer_wires_finra_short_axes_and_sec_form4_without_inventing_13f(
     assert "13F" in (_section(analysis, "investor_flow").blank_reason or "")
 
 
+class _NoHoldersSchedule13Client:
+    """A company no structured 13D/G names as subject in the window (KO, XOM, ARM in the 10-04 audit)."""
+
+    def __init__(self, holders=()) -> None:
+        self.holders = holders
+
+    def fetch_major_holders(self, cik: int, *, pit_cutoff: str, max_filings: int = 40):
+        return self.holders
+
+
+def _ftd_index(tmp_path, rows: str):
+    import zipfile
+
+    from stockbot.markets.us.sources.sec_ftd import SecFtdCacheClient, build_sec_ftd_index
+
+    source = tmp_path / "cnsfails202607a.zip"
+    with zipfile.ZipFile(source, "w") as archive:  # the official pipe-delimited member
+        archive.writestr(
+            "cnsfails202607a.txt", "SETTLEMENT DATE|CUSIP|SYMBOL|QUANTITY (FAILS)|DESCRIPTION|PRICE\n" + rows,
+        )
+    build_sec_ftd_index((source,), tmp_path / "sec_ftd", downloaded_at="2026-07-20T00:00:00+00:00")
+    return SecFtdCacheClient(tmp_path / "sec_ftd")
+
+
+def test_13f_links_through_the_ftd_ticker_cusip_when_no_13dg_names_the_company(tmp_path) -> None:
+    ftd = _ftd_index(tmp_path, (
+        "20260601|037999999|AAPL|10|APPLE INC OLD CLASS|190.00\n"  # an earlier CUSIP of the ticker
+        "20260701|037833100|AAPL|1200|APPLE INC|210.50\n"
+    ))
+    analysis = _produce(
+        tmp_path / "store", _FakeUsQuoteClient(), sec_client=_sec_client(tmp_path),
+        schedule13_client=_NoHoldersSchedule13Client(), sec13f_client=_Fake13FClient(),
+        sec_ftd_client=ftd,
+    )
+    assert analysis.institutional_ownership is not None
+    section = _section(analysis, "institutional_ownership")
+    assert section.source == "sec_form13f_bulk"
+    assert any(member.startswith("sec_ftd:ftd_") for member in section.member_revisions)
+    assert "SEC FTD 티커 표기(2026-07-01" in (section.blank_reason or "")
+    assert "037999999" in (section.blank_reason or "")  # the superseded CUSIP is named, not used
+
+
+def test_13f_refuses_two_issuer_cusips_without_a_ticker_cusip(tmp_path) -> None:
+    def holder(receipt, cusip, title):
+        return MajorHolderChange(
+            filed_date="2026-04-29", receipt_no=receipt, reporter="Holder", report_type="SCHEDULE 13G",
+            shares=1.0, holding_pct=6.0, issuer_cik=_AAPL_CIK, cusip=cusip, security_title=title,
+        )
+
+    ftd = _ftd_index(tmp_path, "20260701|594918104|MSFT|5|MICROSOFT|400.00\n")  # no AAPL row
+    analysis = _produce(
+        tmp_path / "store", _FakeUsQuoteClient(), sec_client=_sec_client(tmp_path),
+        schedule13_client=_NoHoldersSchedule13Client((
+            holder("0001", "037833100", "Class A"), holder("0002", "037833209", "Class B"),
+        )),
+        sec13f_client=_Fake13FClient(), sec_ftd_client=ftd,
+    )
+    assert analysis.institutional_ownership is None
+    section = _section(analysis, "institutional_ownership")
+    assert section.health is EvidenceHealth.UNSUPPORTED
+    assert "SEC FTD 최근 1년에 이 티커 행 없음" in section.blank_reason
+    assert "CUSIP 2개" in section.blank_reason
+
+
 def test_us_producer_uses_latest_available_regsho_file_when_publication_lags(tmp_path) -> None:
     finra = _LaggingFinraClient()
 

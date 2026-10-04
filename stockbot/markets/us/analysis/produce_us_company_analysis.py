@@ -35,6 +35,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import math
+import sqlite3
 import threading
 from collections.abc import Sequence
 from dataclasses import replace
@@ -1170,27 +1171,49 @@ def produce_us_company_analysis(
     def institutional_ownership_loader(inner: CompanyAnalysisRequest):
         if sec13f_client is None:
             raise SectionUnavailable("SEC Form 13F bulk cache client가 이 실행에 미주입.")
+        # CUSIP 연결 순서: ① SEC FTD 파일이 이 티커 옆에 찍은 CUSIP(종목 표기 — 13D/G 가 없는 대형주도 있다,
+        # 2026-10-04 실측 유니버스 6,179 중 6,086 티커) ② 이 회사가 **대상**인 13D/G 의 CUSIP 이 하나뿐일 때.
+        ftd = None
+        ftd_reason = "SEC FTD 클라이언트 미주입"
+        if sec_ftd_client is not None:
+            try:
+                ftd = sec_ftd_client.cusip_for(inner.symbol, pit_cutoff=inner.pit_cutoff)
+                ftd_reason = None if ftd is not None else "SEC FTD 최근 1년에 이 티커 행 없음"
+            except (OSError, ValueError, sqlite3.Error) as exc:
+                ftd_reason = f"SEC FTD 색인 사용 불가({type(exc).__name__})"
         holders = _major_holders()
         cusips = {
             row.cusip for row in holders or ()
             if isinstance(row.cusip, str) and row.cusip.strip()
         }
-        if len(cusips) != 1:
-            raise SectionUnavailable(
-                "PIT-valid structured Schedule 13D/G에서 단일 CUSIP을 확정하지 못해 13F를 종목에 연결할 수 없음."
+        if ftd is not None:
+            cusip = ftd.cusip
+            link = (
+                f"CUSIP {cusip} = SEC FTD 티커 표기({ftd.settlement_date} 결제분)"
+                + (f" · 이전 CUSIP {', '.join(ftd.earlier_cusips)} 은 쓰지 않음" if ftd.earlier_cusips else "")
             )
-        snapshot = sec13f_client.fetch(next(iter(cusips)), pit_cutoff=inner.pit_cutoff)
+            link_members: tuple[str, ...] = (f"sec_ftd:{ftd.generation}",)
+        elif len(cusips) == 1:
+            cusip = next(iter(cusips))
+            link = f"CUSIP {cusip} = 이 회사가 대상인 Schedule 13D/G"
+            link_members = ()
+        else:
+            raise SectionUnavailable(
+                f"13F 를 종목에 연결할 CUSIP 없음 — {ftd_reason}; "
+                f"이 회사가 대상인 PIT 이전 structured Schedule 13D/G 의 CUSIP {len(cusips)}개(하나여야 함)."
+            )
+        snapshot = sec13f_client.fetch(cusip, pit_cutoff=inner.pit_cutoff)
         if snapshot is None:
-            raise SectionUnavailable("해당 CUSIP의 SEC 13F bulk cache가 아직 인제스트되지 않음.")
+            raise SectionUnavailable(f"CUSIP {cusip} 의 SEC 13F bulk cache가 아직 인제스트되지 않음({link}).")
         gap_days = (cutoff_et.date() - datetime.fromisoformat(snapshot.report_period).date()).days
         return SectionLoad(
             evidence=SourceEvidence(
                 source="sec_form13f_bulk", section="institutional_ownership",
                 revision=snapshot.source_revision,
-                member_revisions=(snapshot.source_revision,), as_of=inner.pit_cutoff,
+                member_revisions=(snapshot.source_revision, *link_members), as_of=inner.pit_cutoff,
                 health=EvidenceHealth.STALE if gap_days > 180 else EvidenceHealth.LIVE,
                 coverage=1.0,
-                blank_reason="분기 보고 보유량이며 매매 유량이 아님; SEC as-filed value 품질 경고 적용",
+                blank_reason=f"분기 보고 보유량이며 매매 유량이 아님; SEC as-filed value 품질 경고 적용; {link}",
             ),
             payload=snapshot,
         )

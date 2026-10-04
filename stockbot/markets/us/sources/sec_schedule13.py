@@ -135,6 +135,28 @@ def _event_date(value: str | None) -> str | None:
     return None
 
 
+#: Element names of the two EDGAR schedules, read from the cached filings (2026-10-04, 381 13G and
+#: 60 13D primary documents in ``observe/sec_documents.sqlite3``): 13G ``issuerCik`` · ``issuerCusip``
+#: (225) or ``issuerCusips/issuerCusipNumber`` (156) · ``eventDateRequiresFilingThisStatement`` ·
+#: ``reportingPersonBeneficiallyOwnedAggregateNumberOfShares`` · ``classPercent``; 13D ``issuerCIK`` ·
+#: ``issuerCUSIP`` (45) or ``issuerCusips/issuerCusipNumber`` (15) · ``dateOfEvent`` ·
+#: ``aggregateAmountOwned`` · ``percentOfClass``. Reading only the 13G spellings left every 13D
+#: without issuer, shares and percent, and 279 of 13G rows without CUSIP.
+_ISSUER_CIK_TAGS = ("issuerCik", "issuerCIK")
+_CUSIP_TAGS = frozenset({"issuerCusipNumber", "issuerCusip", "issuerCUSIP"})
+
+
+def _cusip(root: ET.Element) -> str | None:
+    """The filing's one CUSIP; ``None`` when absent or when it names several (a multi-class filing
+    is not attributable to one security)."""
+    found = {
+        element.text.strip().upper()
+        for element in root.iter()
+        if _local(element) in _CUSIP_TAGS and element.text and element.text.strip()
+    }
+    return next(iter(found)) if len(found) == 1 else None
+
+
 def parse_schedule13_xml(
     text: str, *, accession_number: str, filed_date: str, form: str
 ) -> Schedule13Holding | None:
@@ -147,21 +169,22 @@ def parse_schedule13_xml(
     reporter = _first_text(root, "reportingPersonName", "filingPersonName")
     if reporter is None:
         return None
-    cik_text = _first_text(root, "issuerCik")
+    cik_text = _first_text(root, *_ISSUER_CIK_TAGS)
     try:
         issuer_cik = int(cik_text) if cik_text is not None else None
     except ValueError:
         issuer_cik = None
     return Schedule13Holding(
         accession_number=accession_number, filed_date=filed_date, form=form,
-        reporter=reporter, issuer_cik=issuer_cik,
-        cusip=_first_text(root, "issuerCusipNumber"),
+        reporter=reporter, issuer_cik=issuer_cik if issuer_cik and issuer_cik > 0 else None,
+        cusip=_cusip(root),
         security_title=_first_text(root, "securitiesClassTitle"),
-        event_date=_event_date(_first_text(root, "eventDateRequiresFilingThisStatement")),
+        event_date=_event_date(_first_text(root, "eventDateRequiresFilingThisStatement", "dateOfEvent")),
         shares=_number(_first_text(
-            root, "reportingPersonBeneficiallyOwnedAggregateNumberOfShares", "amountBeneficiallyOwned"
+            root, "reportingPersonBeneficiallyOwnedAggregateNumberOfShares", "amountBeneficiallyOwned",
+            "aggregateAmountOwned",
         )),
-        holding_pct=_number(_first_text(root, "classPercent")),
+        holding_pct=_number(_first_text(root, "classPercent", "percentOfClass")),
         previous_accession=_first_text(root, "previousAccessionNumber"),
         rule=_first_text(root, "designateRulePursuantThisScheduleFiled"),
         sole_voting_power=_number(_first_text(root, "soleVotingPower", "solePowerOrDirectToVote")),
@@ -217,6 +240,12 @@ class SecSchedule13Client:
             )
             if row is None:
                 continue
+            if row.issuer_cik is not None and row.issuer_cik != int(cik):
+                # EDGAR indexes a schedule under the filer's CIK as well as the subject's: a company
+                # that itself files 13D/G (a bank, an asset manager, a corporate holder — TCI on CNI,
+                # NVIDIA on its own stakes) lists its holdings *in other issuers* here. Those are not
+                # holders of this company.
+                continue
             previous = by_accession.get(row.previous_accession or "")
             if previous is None and filing.form.endswith("/A"):
                 reporter_matches = tuple(
@@ -238,8 +267,10 @@ class SecSchedule13Client:
             key = (row.reporter, row.cusip, row.security_title)
             states[key] = row
             by_accession[row.accession_number] = row
+        # A row whose subject is still unknown after amendment chaining cannot be attributed to
+        # this company (its own filing as a holder of another issuer looks the same) — not shown.
         return tuple(sorted(
-            (row.to_major_holder() for row in states.values()),
+            (row.to_major_holder() for row in states.values() if row.issuer_cik == int(cik)),
             key=lambda row: row.filed_date, reverse=True,
         ))
 

@@ -515,7 +515,8 @@ def test_producer_isolates_provider_exception_as_broken_without_faking_financial
     assert analysis.financial_periods == ()
     assert evidence.health is EvidenceHealth.BROKEN
     assert evidence.error_code == "PROVIDER_ERROR"
-    assert evidence.blank_reason == "fundamentals provider failed"
+    # The exception class is kept (which failure it was), never its message.
+    assert evidence.blank_reason == "fundamentals provider failed (RuntimeError)"
     assert "secret-like" not in str(analysis.to_dict())
 
 

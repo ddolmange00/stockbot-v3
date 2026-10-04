@@ -132,14 +132,17 @@ def _empty(section: str, reason: str) -> SourceEvidence:
     )
 
 
-def _broken(section: str, source: str) -> SourceEvidence:
+def _broken(section: str, source: str, exc: BaseException | None = None) -> SourceEvidence:
+    """A provider exception as a BROKEN receipt. The exception class is kept (never its message —
+    it can carry a URL or a key): 9 US governance sections were stored as a bare "provider failed"
+    by 2026-10-04 and nothing left said which failure it was."""
     return SourceEvidence(
         source=source,
         section=section,
         revision=None,
         as_of=None,
         health=EvidenceHealth.BROKEN,
-        blank_reason=f"{section} provider failed",
+        blank_reason=f"{section} provider failed" + (f" ({type(exc).__name__})" if exc is not None else ""),
         error_code="PROVIDER_ERROR",
     )
 
@@ -184,8 +187,8 @@ def _load_tuple_section(
         return (), _empty(section, str(exc))
     except SectionUnavailable as exc:
         return (), _unsupported(section, str(exc))
-    except Exception:
-        return (), _broken(section, f"{section}_provider")
+    except Exception as exc:
+        return (), _broken(section, f"{section}_provider", exc)
     load = _validate_load(raw_load, section)
     payload = load.payload
     if not isinstance(payload, tuple) or any(not isinstance(item, item_type) for item in payload):
@@ -216,8 +219,8 @@ def _load_payload_section(
         return None, _empty(section, str(exc))
     except SectionUnavailable as exc:
         return None, _unsupported(section, str(exc))
-    except Exception:
-        return None, _broken(section, f"{section}_provider")
+    except Exception as exc:
+        return None, _broken(section, f"{section}_provider", exc)
     load = _validate_load(raw_load, section)
     payload = load.payload
     if not isinstance(payload, payload_type):
@@ -352,11 +355,11 @@ def produce_company_analysis(
             symbol=request.symbol, market=request.market, name=request.fallback_name
         )
         identity_evidence = _unsupported("identity", str(exc))
-    except Exception:
+    except Exception as exc:
         identity = CompanyIdentity(
             symbol=request.symbol, market=request.market, name=request.fallback_name
         )
-        identity_evidence = _broken("identity", "identity_provider")
+        identity_evidence = _broken("identity", "identity_provider", exc)
     else:
         identity_load = _validate_load(raw_identity_load, "identity")
         identity = identity_load.payload
@@ -374,8 +377,8 @@ def produce_company_analysis(
             fundamentals_evidence = _empty("fundamentals", str(exc))
         except SectionUnavailable as exc:
             fundamentals_evidence = _unsupported("fundamentals", str(exc))
-        except Exception:
-            fundamentals_evidence = _broken("fundamentals", "fundamentals_provider")
+        except Exception as exc:
+            fundamentals_evidence = _broken("fundamentals", "fundamentals_provider", exc)
         else:
             fundamentals_load = _validate_load(raw_fundamentals_load, "fundamentals")
             periods = fundamentals_load.payload
@@ -402,8 +405,8 @@ def produce_company_analysis(
             market_evidence = _empty("price_bars", str(exc))
         except SectionUnavailable as exc:
             market_evidence = _unsupported("price_bars", str(exc))
-        except Exception:
-            market_evidence = _broken("price_bars", "market_provider")
+        except Exception as exc:
+            market_evidence = _broken("price_bars", "market_provider", exc)
         else:
             market_load = _validate_load(raw_market_load, "price_bars")
             market_snapshot = market_load.payload
@@ -442,8 +445,8 @@ def produce_company_analysis(
             supply_evidence = _empty("ownership", str(exc))
         except SectionUnavailable as exc:
             supply_evidence = _unsupported("ownership", str(exc))
-        except Exception:
-            supply_evidence = _broken("ownership", "ownership_provider")
+        except Exception as exc:
+            supply_evidence = _broken("ownership", "ownership_provider", exc)
         else:
             supply_load = _validate_load(raw_supply_load, "ownership")
             if not isinstance(supply_load.payload, SupplySnapshot):
@@ -467,8 +470,8 @@ def produce_company_analysis(
             short_evidence = _empty("short", str(exc))
         except SectionUnavailable as exc:
             short_evidence = _unsupported("short", str(exc))
-        except Exception:
-            short_evidence = _broken("short", "short_provider")
+        except Exception as exc:
+            short_evidence = _broken("short", "short_provider", exc)
         else:
             short_load = _validate_load(raw_short_load, "short")
             if not isinstance(short_load.payload, ShortInterestSnapshot):
