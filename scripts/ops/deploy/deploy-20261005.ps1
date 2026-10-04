@@ -33,8 +33,8 @@
     l  summary
 
   Rollback (-Rollback): watchdog off -> desk_sections off -> desk stop -> stockctl stop (audited human
-  pipe) -> DB restore from the backup -> archived binaries/deploy files/deploy.toml/watchdog/desk dist
-  -> surface_refresh task back (as it was: disabled) -> runner start -> health -> desk -> watchdog on.
+  pipe, re-issued every 15 s while a stack process lives) -> DB restore from the backup -> archived
+  binaries/deploy files/deploy.toml/watchdog/desk dist -> surface_refresh task back (as it was: disabled) -> runner start -> health -> desk -> watchdog on.
 
   NO BINARY-ONLY ROLLBACK past commit a6b3860e (pyramiding) once any lot has pyramided: its
   position_state sidecar carries risk_anchor and PYRAMID rungs a pre-a6b3860e binary refuses to
@@ -368,22 +368,45 @@ function Get-TreeManifest([string]$Root) {
     return (($lines -join "`n") + "`n")
 }
 
-function Stop-Stack([int]$TimeoutSeconds) {
-    $alive = @(Get-StackProcesses | Where-Object { $_.Name -ne 'stock-surface.exe' -or -not ($_.CommandLine -match ' serve ') })
+function Get-RunnerProcesses {
+    return @(Get-StackProcesses | Where-Object { $_.Name -ne 'stock-surface.exe' -or -not ($_.CommandLine -match ' serve ') })
+}
+
+# The audited stop, re-issued every $RetrySeconds while a stack process is alive, up to $TimeoutSeconds.
+# One `stockctl stop` can fail with "human IPC timeout; command remains recoverable" when the runtime's
+# loop is slow (2026-10-04: five in a row, the sixth applied). Re-issuing is safe: each attempt is a new
+# audited STOP command (60 s TTL), stock-human first re-sends every command still pending in human.sqlite,
+# and a runtime that already took a STOP returns its receipt instead of taking it again.
+function Stop-Stack([int]$TimeoutSeconds, [int]$RetrySeconds = 15) {
+    $alive = @(Get-RunnerProcesses)
     if ($alive.Count -eq 0) { Log 'stack: no runner process'; return $true }
     Log ("stack processes: " + (($alive | ForEach-Object { "$($_.Name)#$($_.Pid)" }) -join ', '))
-    Invoke-Change 'stockctl stop (audited human pipe)' {
-        $r = Invoke-Native $Ctl @('stop', 'C:/stock/state', '--namespace', $Namespace, '--runtime-sid', $RuntimeSid,
-                                  '--account', $Account, '--config', 'C:/stock/deploy/stockctl.toml')
-        Log "stockctl stop exit=$($r.ExitCode): $($r.Text)"
+    $started = Get-Date
+    $attempt = 0
+    while ($true) {
+        $attempt++
+        $issued = Get-Date
+        Invoke-Change "stockctl stop (audited human pipe), attempt $attempt" {
+            $r = Invoke-Native $Ctl @('stop', 'C:/stock/state', '--namespace', $Namespace, '--runtime-sid', $RuntimeSid,
+                                      '--account', $Account, '--config', 'C:/stock/deploy/stockctl.toml')
+            Log ("stockctl stop attempt {0} exit={1} after {2:N0} s: {3}" -f $attempt, $r.ExitCode, ((Get-Date) - $issued).TotalSeconds, $r.Text)
+        }
+        if ($WhatIfPreference) { return $true }
+        # Until the next attempt is due: poll the processes every 2 s.
+        while (((Get-Date) - $issued).TotalSeconds -lt $RetrySeconds) {
+            if (@(Get-RunnerProcesses).Count -eq 0) { Log "stack stopped (attempt $attempt)"; return $true }
+            if (((Get-Date) - $started).TotalSeconds -ge $TimeoutSeconds) { break }
+            Start-Sleep -Seconds 2
+        }
+        $alive = @(Get-RunnerProcesses)
+        if ($alive.Count -eq 0) { Log "stack stopped (attempt $attempt)"; return $true }
+        if (((Get-Date) - $started).TotalSeconds -ge $TimeoutSeconds) {
+            Log ("stack still alive after {0} s and {1} stop attempts: {2}" -f $TimeoutSeconds, $attempt,
+                 (($alive | ForEach-Object { "$($_.Name)#$($_.Pid)" }) -join ', '))
+            return $false
+        }
+        Log ("stack still alive after attempt {0}: {1}" -f $attempt, (($alive | ForEach-Object { "$($_.Name)#$($_.Pid)" }) -join ', '))
     }
-    if ($WhatIfPreference) { return $true }
-    for ($i = 0; $i -lt $TimeoutSeconds; $i += 10) {
-        $alive = @(Get-StackProcesses | Where-Object { $_.Name -ne 'stock-surface.exe' -or -not ($_.CommandLine -match ' serve ') })
-        if ($alive.Count -eq 0) { Log 'stack stopped'; return $true }
-        Start-Sleep -Seconds 10
-    }
-    return $false
 }
 
 # ---------------------------------------------------------------- S04 history (2-F)

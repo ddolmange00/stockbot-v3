@@ -859,8 +859,9 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
         }
         // A late interval tick is ready at once, so back-to-back long steps
         // (a runner catching up on the full board) never gave the tasks on this
-        // thread a turn. The pipe worker has its own thread now (`pipe_worker`);
-        // the human command server's tasks still run here.
+        // thread a turn. The execution pipe worker (`pipe_worker`) and the human
+        // pipe's listener (`HumanServer::start`) have their own threads; this
+        // loop only takes what they queued.
         tokio::task::yield_now().await;
         // Frames the pipe worker took off the connection while this loop was
         // busy wait in its queue, and the step below judges the peer timeout
@@ -937,6 +938,9 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
         #[cfg(windows)]
         if let Some(server) = human.as_mut() {
             // At most one command per tick: console load cannot starve leases.
+            // The listener waits `LOOP_REPLY_WAIT` for this answer, which is
+            // what bounds how long one tick may take for a console to be
+            // answered (`human_ipc::windows`).
             if let Ok(incoming) = server.incoming.try_recv() {
                 server.handle(incoming, &mut host, now)?;
             }
