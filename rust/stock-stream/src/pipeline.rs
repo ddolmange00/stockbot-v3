@@ -1953,6 +1953,64 @@ pub fn read_committed_bars_as_of(
     })
 }
 
+/// [`read_committed_bars_in`] of one given `generation` of a partition that
+/// is not a `D1` one — an earlier generation than `CURRENT`, as it was
+/// committed (`stock_lake::reader::read_generation`): what a reader as of an
+/// earlier instant reads. `None` when that generation's manifest is not there
+/// (never written, or its data collected); its files are verified as the
+/// current ones are, a missing or corrupt one quarantined.
+pub fn read_generation_bars_within(
+    root: &Path,
+    dataset: &str,
+    partition: &str,
+    generation: u64,
+    max_rows: u64,
+) -> Result<Option<CommittedBars>, StreamError> {
+    if dataset == BARS_DATASET && d1_session::is_d1_partition(partition) {
+        return Err(StreamError::BarRow {
+            reason: format!(
+                "{partition}: a D1 partition is read as of an instant \
+                 (read_committed_bars_as_of), not by generation"
+            ),
+        });
+    }
+    let manifest = match stock_lake::reader::read_manifest_at(root, dataset, partition, generation)
+    {
+        Ok(manifest) => manifest,
+        Err(stock_lake::LakeError::ManifestMissing { .. }) => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let recorded = manifest.total_rows();
+    if recorded > max_rows {
+        return Err(StreamError::BarRow {
+            reason: format!(
+                "{partition} generation {generation} records {recorded} rows, over the \
+                 {max_rows} this reader holds"
+            ),
+        });
+    }
+    let outcome =
+        stock_lake::reader::read_generation(root, dataset, partition, generation, Verify::Sha256)?;
+    let quarantined = outcome
+        .quarantined
+        .iter()
+        .map(|file| format!("{}: {}", file.path, file.reason))
+        .collect();
+    let mut rows = Vec::new();
+    for batch in outcome.batches {
+        rows.append(&mut batch_to_rows(&batch)?);
+    }
+    Ok(Some(CommittedBars {
+        generation,
+        committed_at_ns: manifest.committed_at_ns(),
+        schema_version: manifest.schema_version().to_string(),
+        source_revisions: manifest.source_revisions().to_vec(),
+        rows,
+        quarantined,
+        sessions: SessionReport::default(),
+    }))
+}
+
 /// What the writer knows about one partition.
 #[derive(Debug, Default)]
 struct PartitionState {
