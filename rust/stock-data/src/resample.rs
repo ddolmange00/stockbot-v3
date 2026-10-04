@@ -1196,6 +1196,29 @@ pub fn resample_sessions(
     })
 }
 
+/// Does `policy` admit a bar printed at `ts_ns` — the check [`resample`] and
+/// [`resample_sessions`] apply to every bar: the session state of its local
+/// minute on `calendar`'s dated hours (`Closed` on a day the calendar closes).
+/// For a caller that holds a bucket's members itself (the live bar lanes) and
+/// must tell which of them the aggregate holds. A date `calendar` does not
+/// know is [`KernelError::CalendarUnknown`].
+pub fn policy_admits(
+    policy: SessionPolicy,
+    calendar: &dyn MarketCalendar,
+    ts_ns: i64,
+) -> Result<bool, KernelError> {
+    let tz = market_tz(calendar.market());
+    let date = local_datetime(ts_ns, tz).date_naive();
+    let state = if open_verdict(calendar, date)? {
+        calendar
+            .session_hours(date)?
+            .state_at(local_minute(ts_ns, tz))
+    } else {
+        SessionState::Closed
+    };
+    Ok(policy.admits(state))
+}
+
 const fn calendar_key(interval: SessionInterval) -> BucketKey {
     BucketKey {
         day_index: 0,

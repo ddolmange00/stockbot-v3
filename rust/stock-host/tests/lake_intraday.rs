@@ -885,14 +885,14 @@ fn old_and_new_us_minute_history_labels_read_alike_and_the_close_minute_is_exclu
     assert_eq!(values[4], expected);
 }
 
-/// What a `DEGRADED` close minute does to the hour it is excluded from: the
-/// derived lane folds the worst quality over every member it holds, the
-/// policy-excluded ones included (`bars.rs` `DerivedLane::derive`), so the
-/// cut hour — whose values do not change — is re-emitted `DEGRADED` as
-/// revision 1. KR's 15:30 row has the same exposure. Pinned as found
-/// (2026-10-05) for the lead's decision, not as a contract.
+/// A `DEGRADED` close minute lends the hour it is excluded from nothing: the
+/// derived lane takes the worst quality of the members the session policy
+/// admitted (`bars.rs` `DerivedLane::derive`), so the cut hour — whose values
+/// the close minute does not change — stays `HEALTHY`, emitted once. Found
+/// 2026-10-05 as a re-emission `DEGRADED` at revision 1; the lead's decision:
+/// quality comes only from the admitted members.
 #[test]
-fn a_degraded_close_minute_degrades_the_cut_hour_it_is_not_in() {
+fn a_degraded_close_minute_lends_the_cut_hour_it_is_not_in_nothing() {
     let lake = Temp::new();
     commit(
         lake.root(),
@@ -916,11 +916,65 @@ fn a_degraded_close_minute_degrades_the_cut_hour_it_is_not_in() {
     assert_eq!(values[4], expected, "the close minute is not in the hour");
     assert_eq!(
         (last.quality, last.revision),
-        (Quality::Degraded, 1),
-        "the excluded close minute's quality reaches the hour"
+        (Quality::Healthy, 0),
+        "the excluded close minute's quality does not reach the hour"
     );
+    assert!(last.session_truncated);
     assert!(
-        hours[..hours.len() - 1]
+        hours
+            .iter()
+            .all(|(_, _, provenance)| provenance.quality == Quality::Healthy)
+    );
+}
+
+/// The same on KR: a `DEGRADED` 15:30 closing-auction row is outside
+/// `REGULAR_ONLY`, so the hour it would fall in — `[15:00, 16:00)`, cut at
+/// the 15:30 completion — holds 15:00–15:19 only and stays `HEALTHY`, emitted
+/// once.
+#[test]
+fn a_degraded_kr_closing_auction_row_lends_the_cut_hour_nothing() {
+    let lake = Temp::new();
+    let day = "2026-06-08";
+    let mut rows = kr_day(SAMSUNG, day, 0, 0..0);
+    let close = rows.last_mut().expect("the closing-auction row");
+    assert_eq!(close.ts_ns, kst(day, 15, 30));
+    close.quality = "DEGRADED".to_string();
+    commit(
+        lake.root(),
+        &kr_partition(day),
+        rows.clone(),
+        kr_commit(day),
+        true,
+    );
+    let boot = kst("2026-06-09", 8, 30);
+    let mut world = World::new([26, 13, 7]);
+    world.truth.tick(time(boot)).expect("boot clock");
+    let report = world.seed(lake.root(), MarketId::Kr, &[SAMSUNG], boot);
+    assert_eq!(
+        (report.dropped, report.lane_refused, report.store_refused),
+        (0, 0, 0)
+    );
+    let hours = world.lane(SAMSUNG, Timeframe::H1);
+    let (start, values, last) = *hours.last().expect("an hour");
+    assert_eq!(start, kst(day, 15, 0));
+    let hour = kst(day, 15, 0)..kst(day, 15, 30);
+    let expected: i64 = rows
+        .iter()
+        .filter(|row| hour.contains(&row.ts_ns))
+        .map(|row| row.volume)
+        .sum();
+    assert_eq!(
+        values[4], expected,
+        "the closing-auction row is not in the hour"
+    );
+    assert_eq!(
+        (last.quality, last.revision),
+        (Quality::Healthy, 0),
+        "the excluded closing-auction row's quality does not reach the hour"
+    );
+    assert!(last.session_truncated);
+    assert!(
+        hours
             .iter()
             .all(|(_, _, provenance)| provenance.quality == Quality::Healthy)
     );

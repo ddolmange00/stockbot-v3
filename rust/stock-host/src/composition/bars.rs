@@ -175,8 +175,8 @@ use stock_data::calendar::{MarketCalendar, local_datetime, market_tz};
 use stock_data::error::KernelError;
 use stock_data::feature_registry::MissingReason;
 use stock_data::resample::{
-    ResampleSpec, SessionPolicy, SessionResampleSpec, fixed_width_ns, resample_sessions,
-    resample_until, session_interval,
+    ResampleSpec, SessionPolicy, SessionResampleSpec, fixed_width_ns, policy_admits,
+    resample_sessions, resample_until, session_interval,
 };
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::market::MarketId;
@@ -2027,15 +2027,20 @@ impl DerivedLane {
         };
         let mut available_at_ns = witness.available_at_ns;
         let mut ingested_at_ns = witness.ingested_at_ns;
-        // The aggregate holds every member, so it takes the worst member
-        // quality. A DEGRADED `S1` bar is the stream aggregator's mark of a
-        // feed outage overlapping that second; the mark carries no reason, so
-        // a lane has nothing to weigh it by and does not guess.
+        // The aggregate holds the members the session policy admitted, so it
+        // takes their worst quality; a member the policy excluded — a
+        // close-auction minute under `RegularOnly` (KR 15:30, US 16:00) — is
+        // in no part of the bar and lends it none. A DEGRADED `S1` bar is the
+        // stream aggregator's mark of a feed outage overlapping that second;
+        // the mark carries no reason, so a lane has nothing to weigh it by and
+        // does not guess.
         let mut quality = Quality::Healthy;
         for member in interval.members.values() {
             available_at_ns = available_at_ns.max(member.provenance.available_at_ns);
             ingested_at_ns = ingested_at_ns.max(member.provenance.ingested_at_ns);
-            quality = worse_of(quality, member.provenance.quality);
+            if policy_admits(policy, calendar, member.bar.ts_ns()).map_err(kernel_refusal)? {
+                quality = worse_of(quality, member.provenance.quality);
+            }
         }
         let revision = match interval.emitted {
             None => 0,
