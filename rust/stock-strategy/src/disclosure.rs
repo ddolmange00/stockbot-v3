@@ -55,7 +55,31 @@
 //! `unfaithful_disclosure` (불성실공시); the canon names seven, and this module
 //! follows the canon. The legacy polls only the current day's filings every
 //! 300 s; a date-only feed is usable from the next session, so the exit fires
-//! at the first decision of the next session at the earliest.
+//! at the first decision of the next session at the earliest — unless the
+//! filing was also polled (below).
+//!
+//! # Polled filings — the same session ([`entry_gate_polled`], [`exit_trigger_polled`])
+//!
+//! `STRATEGY.md` §7-1 ⑤ "폴 300초" and §9 "DART 공시 화이트리스트(… HOT 보유
+//! 300s)": the poller (`stockbot_io.jobs.poll_adverse_disclosures`, lake
+//! `events` `source=dart_list_poll`) records the instant **this system** first
+//! saw each of today's filings of the instruments it watches
+//! ([`PolledFiling::available_at_ns`], `EXACT`). Such a filing is usable by a
+//! decision at or after that instant — the same session — whatever its date:
+//! the DAT-11 next-session rule is for a filing whose instant is unknown, and
+//! this one's is known.
+//!
+//! * **A11.** A usable polled block filing in `[D − 90, …]` blocks like a held
+//!   one. Polls watch a few instruments for one day: they never complete the
+//!   window, so coverage is still the date feed's — a block they hold blocks,
+//!   their silence proves nothing.
+//! * **⑤.** A usable polled filing of the seven exits a lot when it became
+//!   known **after the lot was entered**: after the entry decision's instant
+//!   when the caller knows it, else (as for the date feed) dated on or after
+//!   the entry date — protection errs toward leaving. A filing the poll had
+//!   already seen when the lot was entered was known then, so the date feed's
+//!   copy of it (the same `rcept_no`) is not news either. A polled filing is an
+//!   assessment of its own: it fires with the date feed missing.
 //!
 //! # Choice among several filings
 //!
@@ -295,13 +319,21 @@ fn feed_of(input: &Input<Feed<Disclosure>>) -> Result<&Feed<Disclosure>, String>
 
 /// The worst filing among `hits` (module doc, "Choice").
 fn worst(hits: impl Iterator<Item = Hit>) -> Option<Hit> {
-    hits.min_by(|a, b| {
-        a.classification
-            .severity
-            .cmp(&b.classification.severity)
-            .then_with(|| b.date.cmp(&a.date))
-            .then_with(|| b.filing.cmp(&a.filing))
-    })
+    hits.min_by(rank)
+}
+
+/// The "Choice" order: the worse filing first.
+fn rank(a: &Hit, b: &Hit) -> std::cmp::Ordering {
+    a.classification
+        .severity
+        .cmp(&b.classification.severity)
+        .then_with(|| b.date.cmp(&a.date))
+        .then_with(|| b.filing.cmp(&a.filing))
+}
+
+/// The worse of two filings ([`rank`]).
+fn worse(a: Hit, b: Hit) -> Hit {
+    if rank(&b, &a).is_lt() { b } else { a }
 }
 
 fn hits<'a>(
@@ -364,5 +396,104 @@ pub fn exit_trigger(
     match worst(hits(feed, from, day, Classification::exits)) {
         Some(hit) => ExitTrigger::Exit(hit),
         None => ExitTrigger::None,
+    }
+}
+
+/// One filing a poll saw at a known instant (module doc, "Polled filings").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PolledFiling {
+    /// The receipt date (`rcept_dt`).
+    pub date: NaiveDate,
+    /// The filing id (`rcept_no`).
+    pub filing: String,
+    pub title: String,
+    /// The first poll that saw it: the earliest instant this system knew it.
+    pub available_at_ns: i64,
+}
+
+impl PolledFiling {
+    fn hit(&self) -> Hit {
+        Hit {
+            date: self.date,
+            filing: self.filing.clone(),
+            title: self.title.clone(),
+            classification: classify(&self.title),
+        }
+    }
+}
+
+/// A11 on `day` at `at_ns` over the date feed and the polled filings (module
+/// doc, "Polled filings"): a usable polled block filing blocks; otherwise the
+/// date feed decides, as [`entry_gate`].
+pub fn entry_gate_polled(
+    disclosures: &Input<Feed<Disclosure>>,
+    polled: &[PolledFiling],
+    day: DecisionDay,
+    at_ns: i64,
+) -> EntryGate {
+    let start = day.date.checked_sub_days(Days::new(BLOCK_WINDOW_DAYS));
+    let polled_block = worst(
+        polled
+            .iter()
+            .filter(|p| p.available_at_ns <= at_ns && start.is_some_and(|start| p.date >= start))
+            .map(PolledFiling::hit)
+            .filter(|hit| hit.classification.blocks_entry()),
+    );
+    let dated = entry_gate(disclosures, day);
+    let Some(polled_block) = polled_block else {
+        return dated;
+    };
+    match dated {
+        EntryGate::Blocked(held) => EntryGate::Blocked(worse(held, polled_block)),
+        EntryGate::Clear | EntryGate::Unknown(_) => EntryGate::Blocked(polled_block),
+    }
+}
+
+/// §7-1 ⑤ on `day` at `at_ns` for a lot entered on `entered` — at
+/// `entered_at_ns` when the caller knows the entry decision's instant — over
+/// the date feed and the polled filings (module doc, "Polled filings").
+pub fn exit_trigger_polled(
+    disclosures: &Input<Feed<Disclosure>>,
+    polled: &[PolledFiling],
+    day: DecisionDay,
+    entered: Option<NaiveDate>,
+    entered_at_ns: Option<i64>,
+    at_ns: i64,
+) -> ExitTrigger {
+    let usable = polled.iter().filter(|p| p.available_at_ns <= at_ns);
+    // Known when the lot was entered: not news, in either feed.
+    let known_at_entry: Vec<&str> = match entered_at_ns {
+        Some(entry) => usable
+            .clone()
+            .filter(|p| p.available_at_ns <= entry)
+            .map(|p| p.filing.as_str())
+            .collect(),
+        None => Vec::new(),
+    };
+    let window_from = entered.or_else(|| day.date.checked_sub_days(Days::new(BLOCK_WINDOW_DAYS)));
+    let polled_exit = worst(
+        usable
+            .filter(|p| match entered_at_ns {
+                Some(entry) => p.available_at_ns > entry,
+                None => window_from.is_some_and(|from| p.date >= from),
+            })
+            .map(PolledFiling::hit)
+            .filter(|hit| hit.classification.exits()),
+    );
+    // The date feed, without the filings the poll had seen by the entry.
+    let dated = match (disclosures, window_from) {
+        (Input::Present(feed), Some(from)) if !known_at_entry.is_empty() => match worst(
+            hits(feed, from, day, Classification::exits)
+                .filter(|hit| !known_at_entry.contains(&hit.filing.as_str())),
+        ) {
+            Some(hit) => ExitTrigger::Exit(hit),
+            None => ExitTrigger::None,
+        },
+        _ => exit_trigger(disclosures, day, entered),
+    };
+    match (dated, polled_exit) {
+        (ExitTrigger::Exit(held), Some(polled)) => ExitTrigger::Exit(worse(held, polled)),
+        (_, Some(polled)) => ExitTrigger::Exit(polled),
+        (dated, None) => dated,
     }
 }

@@ -21,7 +21,8 @@ use stock_domain::quality::Quality;
 use stock_strategy::accumulate::thesis::{Disclosure, block_category};
 use stock_strategy::accumulate::{DecisionDay, Feed, Input};
 use stock_strategy::disclosure::{
-    EXIT_CATEGORIES, EntryGate, ExitTrigger, classify, entry_gate, exit_trigger,
+    EXIT_CATEGORIES, EntryGate, ExitTrigger, PolledFiling, classify, entry_gate, entry_gate_polled,
+    exit_trigger, exit_trigger_polled,
 };
 
 const FIXTURE: &str = include_str!("fixtures/disclosure_parity.json");
@@ -349,6 +350,148 @@ fn no_feed_never_exits() {
     let missing: Input<Feed<Disclosure>> = Input::Missing("not produced".into());
     assert!(matches!(
         exit_trigger(&missing, monday(), Some(day("2026-09-30"))),
+        ExitTrigger::Unknown(_)
+    ));
+}
+
+// ── polled filings: the same session (`STRATEGY.md` §7-1 ⑤ "폴 300초") ──────
+
+/// 2026-10-05 KST `hh:mm` as a UTC nanosecond instant.
+fn kst(hh: i64, mm: i64) -> i64 {
+    // 2026-10-05T00:00:00+09:00 = 2026-10-04T15:00:00Z.
+    const MIDNIGHT_KST: i64 = 1_791_126_000;
+    (MIDNIGHT_KST + hh * 3_600 + mm * 60) * 1_000_000_000
+}
+
+fn polled(title: &str, id: &str, at: i64) -> PolledFiling {
+    PolledFiling {
+        date: day("2026-10-05"),
+        filing: id.to_owned(),
+        title: title.to_owned(),
+        available_at_ns: at,
+    }
+}
+
+/// A block filing a poll saw at 10:00 blocks new risk from 10:00 on, the same
+/// session — the date feed alone would use it only from the next session.
+#[test]
+fn a_polled_block_filing_blocks_from_its_receipt_the_same_session() {
+    let complete = feed("2026-06-01", "2026-10-02", Vec::new());
+    let polls = [polled("주권매매거래정지", "P1", kst(10, 0))];
+    assert_eq!(
+        entry_gate_polled(&complete, &polls, monday(), kst(9, 59)),
+        EntryGate::Clear
+    );
+    let EntryGate::Blocked(hit) = entry_gate_polled(&complete, &polls, monday(), kst(10, 0)) else {
+        panic!("blocked at the receipt");
+    };
+    assert_eq!(
+        (hit.filing.as_str(), hit.classification.category),
+        ("P1", "trading_halt")
+    );
+    // The date feed alone (no poll): the same-day filing is not used yet.
+    let dated_only = feed(
+        "2026-06-01",
+        "2026-10-02",
+        vec![filing("2026-10-05", "주권매매거래정지", "P1")],
+    );
+    assert_eq!(entry_gate(&dated_only, monday()), EntryGate::Clear);
+}
+
+/// Polls watch a few instruments for one day: they never complete the
+/// window. A feed short of it stays unknown under a quiet poll, and a polled
+/// block blocks whatever the coverage; a warn filing never blocks.
+#[test]
+fn polls_block_but_never_clear_a_short_window() {
+    let missing: Input<Feed<Disclosure>> = Input::Missing("not produced".into());
+    let quiet = [polled("주요사항보고서(유상증자결정)", "W", kst(9, 0))];
+    assert!(matches!(
+        entry_gate_polled(&missing, &quiet, monday(), kst(11, 0)),
+        EntryGate::Unknown(_)
+    ));
+    let block = [polled("감사보고서(감사의견 거절)", "B", kst(9, 0))];
+    assert!(matches!(
+        entry_gate_polled(&missing, &block, monday(), kst(11, 0)),
+        EntryGate::Blocked(hit) if hit.filing == "B"
+    ));
+    // Held and polled block filings: the worse is named.
+    let held = feed(
+        "2026-06-01",
+        "2026-10-02",
+        vec![filing("2026-09-10", "주권매매거래정지", "OLD")],
+    );
+    assert!(matches!(
+        entry_gate_polled(&held, &block, monday(), kst(11, 0)),
+        EntryGate::Blocked(hit) if hit.filing == "B"
+    ));
+}
+
+/// A lot entered at 09:30 leaves on a filing of the seven the poll saw at
+/// 10:05 — at 10:05, not the next session; one seen at 09:00 was known when
+/// the lot was entered and is not news (its date-feed copy neither), unless
+/// the entry instant is unknown — then protection errs toward leaving.
+#[test]
+fn a_polled_exit_fires_the_same_session_and_only_on_news_since_the_entry() {
+    let entered = Some(day("2026-10-05"));
+    let entered_at = Some(kst(9, 30));
+    let none = feed("2026-06-01", "2026-10-02", Vec::new());
+    let news = [polled("주요사항보고서(감자결정)", "N", kst(10, 5))];
+    assert_eq!(
+        exit_trigger_polled(&none, &news, monday(), entered, entered_at, kst(10, 4)),
+        ExitTrigger::None
+    );
+    assert!(matches!(
+        exit_trigger_polled(&none, &news, monday(), entered, entered_at, kst(10, 5)),
+        ExitTrigger::Exit(hit) if hit.filing == "N"
+            && hit.classification.category == "capital_reduction"
+    ));
+    let known = [polled("주요사항보고서(유상증자결정)", "K", kst(9, 0))];
+    assert_eq!(
+        exit_trigger_polled(&none, &known, monday(), entered, entered_at, kst(11, 0)),
+        ExitTrigger::None
+    );
+    // The next session's date feed carries the same filing: still not news.
+    let tuesday = DecisionDay {
+        date: day("2026-10-06"),
+        previous_session: day("2026-10-05"),
+    };
+    let copied = feed(
+        "2026-06-01",
+        "2026-10-05",
+        vec![filing("2026-10-05", "주요사항보고서(유상증자결정)", "K")],
+    );
+    let tuesday_open = kst(24 + 9, 0);
+    assert_eq!(
+        exit_trigger_polled(&copied, &known, tuesday, entered, entered_at, tuesday_open),
+        ExitTrigger::None
+    );
+    // The entry instant unknown: dated on the entry date, it exits.
+    assert!(matches!(
+        exit_trigger_polled(&copied, &known, tuesday, entered, None, tuesday_open),
+        ExitTrigger::Exit(hit) if hit.filing == "K"
+    ));
+}
+
+/// A polled filing is an assessment of its own: it fires with the date feed
+/// missing, and a missing feed with no poll still never fires.
+#[test]
+fn a_polled_exit_fires_without_the_date_feed() {
+    let missing: Input<Feed<Disclosure>> = Input::Missing("not produced".into());
+    let entered = Some(day("2026-10-05"));
+    let halt = [polled("주권매매거래정지", "H", kst(13, 0))];
+    assert!(matches!(
+        exit_trigger_polled(&missing, &halt, monday(), entered, Some(kst(9, 30)), kst(13, 0)),
+        ExitTrigger::Exit(hit) if hit.filing == "H"
+    ));
+    assert!(matches!(
+        exit_trigger_polled(
+            &missing,
+            &[],
+            monday(),
+            entered,
+            Some(kst(9, 30)),
+            kst(13, 0)
+        ),
         ExitTrigger::Unknown(_)
     ));
 }
