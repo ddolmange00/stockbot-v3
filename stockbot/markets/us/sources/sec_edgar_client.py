@@ -1151,12 +1151,16 @@ def normalize_sec_capital_observations(
     """Extract actual repurchase aggregates and an EPS-denominator dilution proxy.
 
     Periods remain exactly as filed (quarter, YTD or annual); cumulative rows are never relabelled
-    as a standalone quarter. Rows without accession/filed provenance are skipped.
+    as a standalone quarter. Rows without accession/filed provenance are skipped, and so is a
+    negative repurchase amount or share count: both concepts are outflow magnitudes, a negative
+    filed value contradicts the concept (a sign error or a net reversal) and is not turned into a
+    repurchase. Before 2026-10-04 such a row raised the contract error and took the whole governance
+    section down with it ("governance provider failed": GWW, BPOP amount · ET, CNI, CNO shares).
     """
     amounts = facts.us_gaap.get(_REPURCHASE_AMOUNT_TAG, {}).get(_UNIT_USD, ())
     shares = facts.us_gaap.get(_REPURCHASE_SHARES_TAG, {}).get(_UNIT_SHARES, ())
-    amount_by_period = {(row.start, row.end): row for row in amounts if row.start is not None}
-    shares_by_period = {(row.start, row.end): row for row in shares if row.start is not None}
+    amount_by_period = {(row.start, row.end): row for row in amounts if row.start is not None and row.val >= 0}
+    shares_by_period = {(row.start, row.end): row for row in shares if row.start is not None and row.val >= 0}
     repurchases: list[RepurchasePeriod] = []
     for key in sorted(set(amount_by_period) | set(shares_by_period), reverse=True):
         amount_row = amount_by_period.get(key)

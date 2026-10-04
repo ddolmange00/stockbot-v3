@@ -381,6 +381,30 @@ def test_sec_capital_observations_are_newest_filing_first_after_comparatives() -
     ]
 
 
+def test_a_negative_repurchase_fact_is_not_a_repurchase_and_does_not_break_the_rest() -> None:
+    # GWW/BPOP (amount) and ET/CNI/CNO (shares) filed a negative value for these outflow concepts;
+    # the contract refused it and the whole governance section was stored as "provider failed".
+    payload = _facts_payload()
+    concepts = payload["facts"]["us-gaap"]
+    concepts["PaymentsForRepurchaseOfCommonStock"] = _concept("USD", [
+        {**_dur("2026-01-01", "2026-03-31", -4e6, "2026-04-30"), "accn": "sign-error"},
+        {**_dur("2025-10-01", "2025-12-31", 30e6, "2026-02-15"), "accn": "good"},
+    ])
+    concepts["StockRepurchasedAndRetiredDuringPeriodShares"] = _concept("shares", [
+        {**_dur("2026-01-01", "2026-03-31", 2e5, "2026-04-30"), "accn": "sign-error"},
+        {**_dur("2025-07-01", "2025-09-30", -1e5, "2025-10-30"), "accn": "negative-shares-only"},
+    ])
+    facts = parse_company_facts(payload)
+    assert facts is not None
+
+    repurchases, _ = normalize_sec_capital_observations(facts)
+
+    rows = {row.accession_number: row for row in repurchases}
+    assert rows["sign-error"].amount is None and rows["sign-error"].shares == 2e5
+    assert rows["good"].amount == 30e6
+    assert "negative-shares-only" not in rows
+
+
 # ── 클라이언트: 티커→CIK 맵 + 캐시 ─────────────────────────────────────────────────
 
 def test_cik_map_resolves_and_caches_to_disk(tmp_path) -> None:
