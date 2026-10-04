@@ -10,6 +10,9 @@ the provider (``kis_us_rights`` = US).
         --token-cache-dir data/state [--dry-run | --commit]
     python -m stockbot_io.jobs.ingest_kr_events --provider kis_vi [--back-days 7] \
         --lake-root data/lake/canonical --symbol-master data/lake/canonical --token-cache-dir data/state
+    python -m stockbot_io.jobs.ingest_kr_events --provider kis_vi --from 2026-09-14 [--to 2026-10-02] \
+        --ledger data/state/kis_vi_backfill/kis_vi.json [--daily-cap 3000] [--max-calls 400] \
+        --lake-root data/lake/canonical --symbol-master data/lake/canonical --token-cache-dir data/state --commit
     python -m stockbot_io.jobs.ingest_kr_events --provider kis_us_rights [--universe <stockbot_universe.v1>] \
         [--back-days 7 --ahead-days 90] --lake-root data/lake/canonical --symbol-master data/lake/canonical \
         --token-cache-dir data/state
@@ -40,6 +43,13 @@ split / consolidation decisions DS005 does not carry (``DART_I:주식분할결�
 
 The per-partition merge-and-commit (:func:`commit_partition_events`) is shared with the history
 backfill (`stockbot_io.jobs.backfill_corporate_actions`).
+
+kis_vi re-collection (``--from``/``--to``, weekdays only, instead of the ``--back-days`` window) is
+resumable with ``--ledger`` (`stockbot_io.backfill_ledger`, one unit per date): a date is ``DONE``
+only when every slice of it ended below the page cap and passed the split checks
+(`kis_events.KisEventsProvider.vi_days`) **and** its rows committed; an incomplete or budget-cut
+date is ``FAILED`` with the reasons and is asked again by the next run. Every call reserves one
+unit of the ledger's UTC-day cap (``--daily-cap``) before it goes out.
 """
 
 from __future__ import annotations
@@ -60,6 +70,7 @@ import httpx
 import stockcore
 
 from .. import events_layout
+from ..backfill_ledger import DONE, FAILED, BackfillLedger, LedgerBudget, LedgerError
 from ..manifest import (
     JobManifest,
     add_gc_arguments,
@@ -102,6 +113,8 @@ KEY_NAMES = {
     "dart_ds005": ("DART_API_KEY", ("DART_",)),
     "massive_ca": ("POLYGON_API_KEY", ("POLYGON_", "MASSIVE_")),
 }
+#: kis_vi 재수집 원장의 UTC 날짜별 호출 상한 기본값 — 날짜 하나 ≤ 19회(+연속조회 쪽), 150 평일 ≈ 2,850.
+VI_LEDGER_DAILY_CAP = 3_000
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -137,6 +150,31 @@ def build_parser() -> argparse.ArgumentParser:
         help="kis_us_rights: stockbot_universe.v1(기본 = 패키지 US 유니버스)",
     )
     parser.add_argument("--max-calls", type=int, default=None, help="세부·쪽 호출 상한")
+    parser.add_argument(
+        "--from",
+        dest="date_from",
+        type=date.fromisoformat,
+        default=None,
+        help="kis_vi: 이 날짜부터의 평일을 묻는다(--back-days 대신, YYYY-MM-DD)",
+    )
+    parser.add_argument(
+        "--to",
+        dest="date_to",
+        type=date.fromisoformat,
+        default=None,
+        help="kis_vi: --from 의 끝 날짜(기본 = 실행 날짜)",
+    )
+    parser.add_argument(
+        "--ledger",
+        default=None,
+        help="kis_vi: 날짜별 진행·일 호출 원장(재개 — DONE 날짜는 다시 묻지 않는다)",
+    )
+    parser.add_argument(
+        "--daily-cap",
+        type=int,
+        default=VI_LEDGER_DAILY_CAP,
+        help="kis_vi --ledger: UTC 날짜별 호출 상한",
+    )
     parser.add_argument("--allow-market-hours", action="store_true")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", dest="dry_run", action="store_true")
@@ -258,6 +296,12 @@ def main(
     if args.max_calls is not None and args.max_calls < 1:
         print("[ingest_kr_events] --max-calls 는 1 이상이어야 한다", file=sys.stderr)
         return EXIT_PROVIDER
+    if args.provider != "kis_vi" and (args.date_from or args.date_to or args.ledger):
+        print("[ingest_kr_events] --from/--to/--ledger 는 kis_vi 만 받는다", file=sys.stderr)
+        return EXIT_PROVIDER
+    if args.date_to and not args.date_from:
+        print("[ingest_kr_events] --to 는 --from 과 함께", file=sys.stderr)
+        return EXIT_PROVIDER
     started = now_ns()
     market = MARKETS[args.provider]
     date_iso = datetime.fromtimestamp(started / 1_000_000_000, ZONES[market]).date().isoformat()
@@ -274,6 +318,51 @@ def main(
     revisions: list[str] = []
     token: dict[str, Any] | None = None
     regresses = dart.regresses if args.provider == "dart_ds005" else None
+    vi_dates: list[date] | None = None
+    ledger: BackfillLedger | None = None
+    vi_source: kis_events.KisEventsProvider | None = None
+    if args.date_from:
+        end = args.date_to or date.fromisoformat(date_iso)
+        if end < args.date_from:
+            print("[ingest_kr_events] --to 가 --from 앞이다", file=sys.stderr)
+            return EXIT_PROVIDER
+        vi_dates = [
+            args.date_from + timedelta(days=n)
+            for n in range((end - args.date_from).days + 1)
+            if (args.date_from + timedelta(days=n)).weekday() < 5
+        ]
+    if args.ledger:
+        try:
+            ledger = BackfillLedger(
+                Path(args.ledger), source="kis_vi", daily_cap=args.daily_cap, now_ns=now_ns
+            )
+        except (LedgerError, OSError, ValueError) as exc:
+            print(f"[ingest_kr_events] 원장: {exc}", file=sys.stderr)
+            return EXIT_PROVIDER
+        if vi_dates is None:
+            print("[ingest_kr_events] --ledger 는 --from 과 함께(날짜 단위 재개)", file=sys.stderr)
+            return EXIT_PROVIDER
+        done = len(vi_dates)
+        vi_dates = [d for d in vi_dates if not ledger.done(d.isoformat())]
+        skipped.append(f"원장: 평일 {done}일 중 DONE {done - len(vi_dates)}일은 묻지 않는다")
+        if not vi_dates:
+            print("[ingest_kr_events] 원장: 남은 날짜 없음", file=sys.stderr)
+            return EXIT_OK
+
+    def record_ledger(committed: bool, note: str | None = None) -> None:
+        if ledger is None or vi_source is None:
+            return
+        for day_iso, day in sorted(vi_source.vi_days.items()):
+            if not day.complete:
+                status = FAILED
+            elif committed:
+                status = DONE
+            elif args.dry_run:
+                status = "DRY_RUN"
+            else:
+                status = FAILED  # 다 받았지만 커밋하지 못했다 — 다음 실행이 다시 묻는다.
+            notes = [*day.notes, *([note] if note else [])]
+            ledger.record(day_iso, status, calls=day.calls, raw_rows=day.raw_rows, notes=notes)
 
     def emit(code, written, partition="", *, generation=None, gc=None, error=None, notes=None):
         manifest = JobManifest(
@@ -390,19 +479,21 @@ def main(
                     sleep=sleep,
                     min_interval_s=KIS_MIN_INTERVAL_S,
                 )
+                limit = args.max_calls or kis_events.DEFAULT_MAX_CALLS[args.provider]
                 source = kis_events.KisEventsProvider(
                     args.provider,
                     kis,
                     symbol_master=args.symbol_master,
                     symbol_provider=args.symbol_provider,
-                    budget=CallBudget(
-                        args.max_calls or kis_events.DEFAULT_MAX_CALLS[args.provider]
-                    ),
+                    budget=LedgerBudget(ledger, limit) if ledger else CallBudget(limit),
                     now_ns=now_ns,
                     back_days=args.back_days,
                     ahead_days=args.ahead_days,
                     members=members,
+                    dates=vi_dates,
                 )
+                if args.provider == "kis_vi":
+                    vi_source = source
                 try:
                     report = source.normalize_report(source.fetch(RawRequest(market, date_iso)))
                 finally:
@@ -411,6 +502,14 @@ def main(
                     f"{args.provider} 호출 {source.budget.used}/{source.budget.limit}회 · 행 "
                     + json.dumps(report.counts, ensure_ascii=False, sort_keys=True)
                 )
+                if args.provider == "kis_vi":
+                    days = source.vi_days
+                    skipped.append(
+                        f"kis_vi 날짜 {len(days)}일 · 완료 {sum(d.complete for d in days.values())}일 · 미완 "
+                        + json.dumps(
+                            sorted(k for k, d in days.items() if not d.complete), ensure_ascii=False
+                        )
+                    )
             else:
                 window = None if args.allow_market_hours else runner_window(started)
                 if window is not None:
@@ -456,11 +555,14 @@ def main(
             groups = group_by_partition(rows)
         except (ProviderError, ValueError, OverflowError) as exc:
             # ProviderError 문구 = TR·HTTP·msg_cd·DART status 뿐(키·토큰 없음).
+            record_ledger(False, f"수집 실패 — {type(exc).__name__}")
             return emit(EXIT_PROVIDER, [], error=f"{type(exc).__name__}: {exc}")
 
         if not groups:
+            record_ledger(not args.dry_run)
             return emit(EXIT_OK, [])
         if args.dry_run:
+            record_ledger(False)
             return max(emit(EXIT_OK, part, partition) for partition, part in sorted(groups.items()))
         for partition, part in sorted(groups.items()):
             try:
@@ -473,6 +575,7 @@ def main(
                     regresses=regresses,
                 )
             except (ValueError, RuntimeError, OSError) as exc:
+                record_ledger(False, f"lake 실패 — {type(exc).__name__}")
                 return emit(
                     EXIT_LAKE,
                     [],
@@ -504,7 +607,9 @@ def main(
                 notes=merged.notes,
             )
             if code:
+                record_ledger(False, "manifest 실패")
                 return code
+        record_ledger(True)
         return EXIT_OK
     finally:
         if owned:

@@ -390,6 +390,29 @@ def test_kr_events_hands_the_collector_only_its_phase_names(
     assert sorted(environ) == expected_names
 
 
+def test_kr_events_forwards_the_vi_recollection_window(in_process, capsys):
+    """kis_vi 재수집(2026-10-04): 날짜 창 · 원장 · 호출 상한을 수집기에 그대로 넘긴다 — 다른 phase 는 거부."""
+    module = _load("kr_events")
+    env = _env_file(in_process / "trade.env", {
+        "KIS_QUOTE_APP_KEY": "q", "KIS_QUOTE_APP_SECRET": "qs", "KIS_QUOTE_ENV": "prod",
+        "KIS_QUOTE_BASE_URL": "https://openapi.koreainvestment.com:9443",
+    })  # fmt: skip
+    common = ["--cwd", str(in_process), "--env-file", str(env), "--state-dir", str(in_process / "state")]
+    calls: list = []
+    code = module.main(
+        ["--phase", "kis_vi", *common, "--vi-from", "2026-09-14", "--vi-to", "2026-10-02",
+         "--vi-ledger", "data/state/kis_vi_backfill/kis_vi.json", "--max-calls", "400", "--dry-run"],
+        collector=_collector(calls),
+    )  # fmt: skip
+    assert code == 0
+    [(argv, _environ)] = calls
+    assert argv[argv.index("--from") + 1] == "2026-09-14" and argv[argv.index("--to") + 1] == "2026-10-02"
+    assert argv[argv.index("--ledger") + 1] == "data/state/kis_vi_backfill/kis_vi.json"
+    assert argv[argv.index("--max-calls") + 1] == "400" and argv[-1] == "--dry-run"
+    code = module.main(["--phase", "kis_ksd", *common, "--vi-from", "2026-09-14"], collector=_collector(calls))
+    assert code != 0 and len(calls) == 1 and "kis_vi only" in capsys.readouterr().err
+
+
 def test_corporate_actions_commit_needs_no_credential_and_takes_its_own_lock(in_process):
     """DAT-13: the ledger commit reads only the lake — no env file, no names, its own per-market lock."""
     module = _load("corporate_actions")

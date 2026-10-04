@@ -176,6 +176,8 @@ class KisQuoteClient:
         self.issued_token = False
         #: 발급한 토큰을 캐시에 쓰지 못한 사유(예외 종류). None = 썼거나 발급하지 않았다.
         self.cache_error: str | None = None
+        #: 마지막 성공 응답의 헤더 ``tr_cont`` 원문(공백 제거, 없으면 ``""``) — 연속조회가 실제로 무엇을 말했는지의 계보.
+        self.last_tr_cont: str | None = None
 
     # ── public ─────────────────────────────────────────────────────────────
     def get(self, path: str, tr_id: str, params: Mapping[str, str]) -> dict[str, Any]:
@@ -223,7 +225,8 @@ class KisQuoteClient:
             body = _json_object(response)
             msg_cd = str(body.get("msg_cd") or "") if body is not None else ""
             if response.status_code == 200 and body is not None and body.get("rt_cd") == "0":
-                more = response.headers.get("tr_cont", "").strip() in MORE_PAGES
+                self.last_tr_cont = response.headers.get("tr_cont", "").strip()
+                more = self.last_tr_cont in MORE_PAGES
                 return body, more
             msg1 = _msg1_of(body)
             last = (

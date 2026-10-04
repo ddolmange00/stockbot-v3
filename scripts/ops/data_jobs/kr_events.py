@@ -4,12 +4,13 @@
     C:\\stock\\venv-desk\\Scripts\\python.exe scripts\\ops\\data_jobs\\kr_events.py
         --phase dart_ds005|kis_ksd|kis_vi|kis_us_rights|massive_ca [--env-file env\\trade.env] [--lake-root data\\lake\\canonical]
         [--symbol-master data\\lake\\canonical] [--state-dir data\\state] [--days N] [--dry-run]
+        [--vi-from YYYY-MM-DD [--vi-to YYYY-MM-DD] --vi-ledger data\\state\\kis_vi_backfill\\kis_vi.json] [--max-calls N]
 
 | phase | collector call | when |
 |---|---|---|
 | ``dart_ds005`` | ``--provider dart_ds005 --split-filings`` (OpenDART 주요사항보고서 36종 + 거래소공시 주식분할·병합 결정, 최근 3일 재수집) | KR 19:40 KST weekdays (DART 접수 마감 뒤) |
 | ``kis_ksd`` | ``--provider kis_ksd --back-days 90`` (예탁원 일정 12종, 기준일 -90 ~ +90일 — 확정발행가·변경상장일은 기준일 뒤에 채워진다) | KR 20:00 KST weekdays (outside both session windows) |
-| ``kis_vi`` | ``--provider kis_vi`` (VI 현황, 최근 7일의 평일 — 재수집 = 재관측) | KR 16:10 KST weekdays (after the KR window, before the US one) |
+| ``kis_vi`` | ``--provider kis_vi`` (VI 현황, 최근 7일의 평일 — 재수집 = 재관측; ``--vi-from/--vi-to/--vi-ledger`` = 날짜 단위 재개 재수집, 수동) | KR 16:10 KST weekdays (after the KR window, before the US one) |
 | ``kis_us_rights`` | ``--provider kis_us_rights`` (해외 권리종합, 패키지 US 유니버스 135종목 · -7 ~ +90일) | 07:10 KST Tue-Sat (``market=US`` partition, its own lock) |
 | ``massive_ca`` | ``--provider massive_ca`` (Massive 분할·배당 전 종목, 효력일 -7 ~ +90일, 무료 5회/분 — 보통 3~4회) | 07:20 KST Tue-Sat (after ``kis_us_rights``; same ``kr_events-US`` lock) |
 
@@ -83,6 +84,10 @@ def collector_argv(
     state_dir: str,
     dry_run: bool,
     days: int | None = None,
+    vi_from: str | None = None,
+    vi_to: str | None = None,
+    vi_ledger: str | None = None,
+    max_calls: int | None = None,
 ) -> list[str]:
     argv = ["--provider", phase, "--lake-root", lake_root, "--symbol-master", symbol_master]
     if phase.startswith("kis_"):
@@ -94,6 +99,12 @@ def collector_argv(
     if phase == "dart_ds005":
         # DAT-13: 액면분할·병합 결정은 DS005 에 없다 — 거래소공시 목록에서(예탁원 액면교체와 교차 확인).
         argv.append("--split-filings")
+    if phase == "kis_vi" and vi_from:
+        argv += ["--from", vi_from, *(["--to", vi_to] if vi_to else [])]
+        if vi_ledger:
+            argv += ["--ledger", vi_ledger]
+    if max_calls is not None:
+        argv += ["--max-calls", str(max_calls)]
     argv.append("--dry-run" if dry_run else "--commit")
     return argv
 
@@ -107,11 +118,18 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--state-dir", default="data/state", help="token cache · logs · lock")
     parser.add_argument("--days", type=int, default=None, help="dart_ds005 one-off backfill window")
     parser.add_argument("--dry-run", action="store_true", help="collector dry-run (no commit)")
+    parser.add_argument("--vi-from", default=None, help="kis_vi: re-collect weekdays from this date")
+    parser.add_argument("--vi-to", default=None, help="kis_vi: last date of --vi-from (default today)")
+    parser.add_argument("--vi-ledger", default=None, help="kis_vi: per-date resume ledger")
+    parser.add_argument("--max-calls", type=int, default=None, help="collector call cap of this run")
     return parser
 
 
 def main(argv: list[str] | None = None, *, collector=None) -> int:
     args = build_parser().parse_args(argv)
+    if (args.vi_from or args.vi_to or args.vi_ledger) and args.phase != "kis_vi":
+        print(f"[{JOB}] --vi-from/--vi-to/--vi-ledger are kis_vi only", file=sys.stderr)
+        return EXIT_USAGE
     enter_cwd(args.cwd)
     state_dir = Path(args.state_dir)
 
@@ -135,6 +153,10 @@ def main(argv: list[str] | None = None, *, collector=None) -> int:
                 state_dir=str(state_dir),
                 dry_run=args.dry_run,
                 days=args.days,
+                vi_from=args.vi_from,
+                vi_to=args.vi_to,
+                vi_ledger=args.vi_ledger,
+                max_calls=args.max_calls,
             ),
             environ=environ,
         )
