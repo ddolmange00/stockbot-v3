@@ -266,6 +266,15 @@ pub enum Wire {
         reason: String,
         attempt: u32,
     },
+    /// Execd → runtime: one broker account's spendable cash, as the broker
+    /// last stated it (`crate::execution::BrokerCashObservation`). A
+    /// restatement of broker truth like `ExecutionTruth` — the same receipt
+    /// class and retention — that the runtime keeps as the newest per account
+    /// (`HostService::broker_cash`). Absence and age travel in the value; the
+    /// runtime never reads a missing figure as zero.
+    BrokerCash {
+        observation: Box<crate::execution::BrokerCashObservation>,
+    },
 }
 
 impl Wire {
@@ -281,6 +290,7 @@ impl Wire {
                 | Self::ExecutionTruthRenewal { .. }
                 | Self::HumanHandoff { .. }
                 | Self::Cancel { .. }
+                | Self::BrokerCash { .. }
         ) {
             return Err(HostError::Contract("data must be durably enqueued"));
         }
@@ -371,6 +381,11 @@ pub struct HostService {
     reconcile_requests: u64,
     /// [`Snapshot::shutdown_hold`].
     shutdown_hold: Option<String>,
+    /// Runtime: the newest broker cash observation per account execd sent
+    /// (`Wire::BrokerCash`). A process's own memory: a restarted runtime holds
+    /// none until execd's next restatement, and a runner reads that absence
+    /// as `NOT_READY`, never as zero cash.
+    broker_cash: std::collections::BTreeMap<String, crate::execution::BrokerCashObservation>,
     selected: Option<Compatibility>,
     host_observation: Option<(HostObservation, i64)>,
     /// `verify_storage` ran since the last `observe_host`; the sample reuses that check
@@ -582,6 +597,7 @@ impl HostService {
             host_observation: None,
             storage_checked: false,
             state_recovered: false,
+            broker_cash: std::collections::BTreeMap::new(),
         };
         host.refresh_counts()?;
         host.observe(Vec::new(), now)?;
@@ -1207,7 +1223,8 @@ impl HostService {
             | Wire::ExecutionTruth { .. }
             | Wire::ExecutionTruthRenewal { .. }
             | Wire::HumanHandoff { .. }
-            | Wire::Cancel { .. } => {
+            | Wire::Cancel { .. }
+            | Wire::BrokerCash { .. } => {
                 // Execd consumes reconcile, intents, cancels and human handoffs;
                 // the runtime consumes execution events and broker truth. Nothing
                 // crosses over.
@@ -1236,6 +1253,9 @@ impl HostService {
                         self.durable.advance_cancel(intent_id, now)
                 {
                     self.storage_result(Err::<(), _>(error))?;
+                }
+                if let Wire::BrokerCash { observation } = wire {
+                    self.note_broker_cash(*observation);
                 }
                 Some(
                     Wire::Ack {
@@ -1582,6 +1602,38 @@ impl HostService {
         let result = self.durable.intake(event_id, intent_id, event, now, fault);
         self.storage_result(result)?;
         self.refresh_counts_or_fence()
+    }
+
+    /// Runtime: the newest broker cash observation execd sent for
+    /// `account_id` (`Wire::BrokerCash`), when one arrived in this process's
+    /// life. `None` is "not known" — a runner holds new risk on the account
+    /// (`NOT_READY`) — and a present one may still be stale or past its
+    /// validity (`BrokerCashObservation::usable_at`).
+    pub fn broker_cash(
+        &self,
+        account_id: &str,
+    ) -> Option<&crate::execution::BrokerCashObservation> {
+        self.broker_cash.get(account_id)
+    }
+
+    /// Runtime: every account's newest broker cash observation, in account order.
+    pub fn broker_cash_all(
+        &self,
+    ) -> impl Iterator<Item = &crate::execution::BrokerCashObservation> {
+        self.broker_cash.values()
+    }
+
+    /// Keeps `observation` when it is the newest for its account: a replayed
+    /// or reordered older one never replaces a newer one.
+    fn note_broker_cash(&mut self, observation: crate::execution::BrokerCashObservation) {
+        let newer = self
+            .broker_cash
+            .get(&observation.account_id)
+            .is_none_or(|held| held.observed_at_ns < observation.observed_at_ns);
+        if newer {
+            self.broker_cash
+                .insert(observation.account_id.clone(), observation);
+        }
     }
 
     pub fn reconcile_execution(

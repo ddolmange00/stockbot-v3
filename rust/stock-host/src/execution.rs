@@ -2,6 +2,7 @@
 //! storage functions. Adapters supply observations, never connections or SQL.
 pub mod driver;
 mod execd;
+pub mod kis_venue;
 pub mod market_feed;
 mod runtime;
 mod shadow_adapter;
@@ -30,6 +31,7 @@ pub use shadow_adapter::{
     KIS_ORDER_CASH_PATH, KIS_US_ORDER_PATH, KrOrderRouting, MarketSnapshot, OrderRouting,
     ShadowExecutionAdapter, ShadowVenue, US_MARKET_SELL_AGGRESSION_BP, UsExchange, UsOrderRouting,
 };
+pub use storage::BrokerAttempt;
 pub(crate) use storage::*;
 pub use tick::{
     AllocationCommit, CancelRequest, CandidateCommit, OpenRun, PositionCommit, RunLink, RunOpening,
@@ -135,11 +137,19 @@ pub struct IntentHandoff {
     pub mode: ExecutionMode,
 }
 impl IntentHandoff {
+    /// The plan and the order agree, and the mode is one this build drives:
+    /// the three counterfactual modes, and `PAPER` — which is sent to a
+    /// broker's simulated venue only through [`BrokerAdapter`] and its own
+    /// authority (`DurableExecution::drive_broker`); every other drive refuses
+    /// it. The live modes stay refused here.
     pub(crate) fn validate(&self) -> Result<()> {
         if self.plan.order()? != self.order
             || !matches!(
                 self.mode,
-                ExecutionMode::Replay | ExecutionMode::Shadow | ExecutionMode::LiveDryRun
+                ExecutionMode::Replay
+                    | ExecutionMode::Shadow
+                    | ExecutionMode::LiveDryRun
+                    | ExecutionMode::Paper
             )
         {
             return Err(invalid("handoff mismatch or broker write mode disabled"));
@@ -345,7 +355,9 @@ pub struct ObservedFill {
     pub fee: Money,
 }
 
-/// Non-network seam: physical submit is not a method on this interface.
+/// Non-network seam: physical submit is not a method on this interface (the
+/// broker send is [`BrokerAdapter`], a separate trait the Shadow and live-dry
+/// drives never take).
 /// Shadow/replay/backtest adapters can evaluate a fill model; live-dry only
 /// builds the payload and never calls simulate. Broker observations enter via
 /// the same intake/reconcile methods, with explicit evidence origins.
@@ -418,6 +430,275 @@ pub struct PreflightInput {
     pub market: stock_execution::MarketState,
     pub quote: Option<stock_execution::PreflightQuote>,
     pub account: stock_execution::CapitalAccountSnapshot,
+}
+
+// ───────────────────────────────────────────── the broker boundary (PAPER)
+
+/// How a broker refused an order before taking it — the `IN-0058` categories
+/// a refusal can carry. None of them is retried by execd: the order is
+/// `REJECTED` with the category and the broker's own code, and a new decision
+/// is the runner's, as a new intent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum BrokerRefusal {
+    /// A business refusal (`rt_cd != "0"`): price, quantity, cash, session.
+    PermanentReject,
+    /// The broker's per-second limit (`EGW00201`/HTTP 429): refused before
+    /// acceptance.
+    RateLimit,
+    /// The access token was refused. New broker actions stop until the venue
+    /// has a usable token again.
+    Auth,
+    /// The paper account can no longer take orders (`40910000`).
+    AccountExpired,
+}
+
+impl BrokerRefusal {
+    /// The contract spelling.
+    pub const fn code(self) -> &'static str {
+        match self {
+            BrokerRefusal::PermanentReject => "PERMANENT_REJECT",
+            BrokerRefusal::RateLimit => "RATE_LIMIT",
+            BrokerRefusal::Auth => "AUTH",
+            BrokerRefusal::AccountExpired => "ACCOUNT_EXPIRED",
+        }
+    }
+
+    /// The `IN-0058` class (`stock_execution::BrokerErrorClass`). An expired
+    /// paper account is an `AUTH` failure: no order exists and none will
+    /// until a human renews the account.
+    pub const fn class(self) -> stock_execution::BrokerErrorClass {
+        match self {
+            BrokerRefusal::PermanentReject => stock_execution::BrokerErrorClass::PermanentReject,
+            BrokerRefusal::RateLimit => stock_execution::BrokerErrorClass::RateLimit,
+            BrokerRefusal::Auth | BrokerRefusal::AccountExpired => {
+                stock_execution::BrokerErrorClass::Auth
+            }
+        }
+    }
+}
+
+/// What one order send became. Exactly one send per intent: nothing here is a
+/// reason to send again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BrokerSubmitOutcome {
+    /// The broker took the order and named it.
+    Accepted {
+        /// The broker's order identity, as execd records it.
+        broker_order_id: stock_position::OrderId,
+        /// The broker's message code.
+        msg_cd: String,
+    },
+    /// The broker refused the order before taking it.
+    Refused {
+        /// Which kind of refusal.
+        refusal: BrokerRefusal,
+        /// The broker's own code (`msg_cd`, or the HTTP status when it sent
+        /// none).
+        code: String,
+        /// The broker's message, bounded, without account identity.
+        msg: String,
+    },
+    /// Nothing left this process: a refusal of the request before it was sent
+    /// (no token, a host check, a malformed body, a request withdrawn before
+    /// the I/O thread started it). The order is `REJECTED`; nothing is unknown.
+    NotSent {
+        /// Why.
+        reason: String,
+    },
+    /// The request may have reached the broker and its fate is unknown: the
+    /// order is `UNKNOWN_RECOVERY` until reconciliation names it.
+    Ambiguous {
+        /// Where certainty was lost.
+        stage: String,
+        /// The broker's code, when a reply carried one.
+        code: Option<String>,
+    },
+}
+
+/// What a venue answered to a cancel of a working order execd holds in
+/// `PENDING_CANCEL`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BrokerCancelOutcome {
+    /// Broker truth since the venue last answered, in the order it happened:
+    /// fills, then `CancelAck` once the broker confirmed the cancel, or
+    /// `CancelRejected` when it refused it. Empty: nothing confirmed yet — the
+    /// cancel is in flight and is not sent again.
+    Answered(Vec<OrderEvent>),
+    /// Nothing was sent this time (no usable token, the venue down, the
+    /// branch number unknown): the order stays `PENDING_CANCEL` and the venue
+    /// is asked again later. Never `UNKNOWN`: nothing is unknown.
+    NotSent {
+        /// Why.
+        reason: String,
+    },
+    /// The cancel request may have reached the broker and its answer was
+    /// lost: `UNKNOWN_RECOVERY` until reconciliation.
+    Ambiguous {
+        /// Where certainty was lost.
+        reason: String,
+    },
+}
+
+/// A venue's own refusal of an order before preflight — a capability of the
+/// venue the order does not meet (the paper contest's tradable list). Recorded
+/// as `PreflightDenied` with this value as its reason, in the same shape as a
+/// `stock_execution::PreflightDeny` (`reason`, `detail`, `escalate`), and a
+/// `check` naming where it came from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct VenueDeny {
+    /// Always `VENUE_CAPABILITY`.
+    pub check: &'static str,
+    /// The refusal's contract code.
+    pub reason: &'static str,
+    /// What exactly, with the offending values. Never an account number.
+    pub detail: String,
+    /// Whether an operator must be told.
+    pub escalate: bool,
+}
+
+impl VenueDeny {
+    /// A capability refusal.
+    pub fn new(reason: &'static str, detail: impl Into<String>, escalate: bool) -> VenueDeny {
+        VenueDeny {
+            check: "VENUE_CAPABILITY",
+            reason,
+            detail: detail.into(),
+            escalate,
+        }
+    }
+}
+
+/// The physical boundary to a broker — separate from [`ExecutionAdapter`],
+/// which stays a non-network seam, so the Shadow and live-dry paths cannot
+/// reach a send by type.
+///
+/// Only `DurableExecution::drive_broker` calls it, for a `PAPER` intent whose
+/// preflight (`stock_execution::preflight_with_paper`) routed it to
+/// [`stock_execution::Route::Broker`] on a [`stock_execution::PaperVenueAuthority`]
+/// the deployment's environment loader made. The adapter is the one place the
+/// broker account number lives; nothing it returns carries it.
+pub trait BrokerAdapter {
+    /// The simulated venue this adapter sends to — the value
+    /// `execution_broker_submits.venue` records.
+    fn venue(&self) -> stock_execution::PaperVenue;
+
+    /// Whether the venue takes this order at all (a capability of the venue,
+    /// judged before preflight). `purpose` lets a venue refuse new risk and
+    /// still pass a protective exit.
+    ///
+    /// # Errors
+    ///
+    /// The venue's refusal.
+    fn admit(&self, order: &OrderIntent, purpose: Purpose) -> std::result::Result<(), VenueDeny>;
+
+    /// The request the venue would send for `order`, with every broker
+    /// account field masked — the `execution_would_submits` payload. A
+    /// function of the intent alone, so a re-drive states it again unchanged.
+    ///
+    /// # Errors
+    ///
+    /// An order the venue cannot express.
+    fn payload(&mut self, order: &OrderIntent) -> std::result::Result<serde_json::Value, String>;
+
+    /// Sends `order` once — never again, whatever the answer.
+    fn submit(&mut self, order: &OrderIntent, now_ns: i64) -> BrokerSubmitOutcome;
+
+    /// Asks the broker to cancel what is still working of `record` (in
+    /// `PENDING_CANCEL`), sending the request at most once per cancel episode
+    /// (`record.revision()`), and answers with what the broker confirmed since.
+    fn cancel(&mut self, record: &OrderRecord, now_ns: i64) -> BrokerCancelOutcome;
+}
+
+/// What reconciliation established about a `PAPER` order whose send was
+/// ambiguous (or whose answer a restart lost): the broker's order identity and
+/// what the broker says became of it. Only a **unique** match of the broker's
+/// own evidence to the attempt may produce one (`kis_venue`);
+/// "no order found" is never one — that is not grounds to send again
+/// (`plan/LIVE.md` IN-0024).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrokerResolution {
+    /// The broker's order identity.
+    pub broker_order_id: stock_position::OrderId,
+    /// The state the broker reports.
+    pub observed: stock_domain::execution::OrderState,
+    /// What the broker says has filled, in total.
+    pub cumulative_filled: stock_domain::numeric::Qty,
+    /// The broker's average fill price, when it states one.
+    pub avg_fill_price: Option<Price>,
+    /// What the broker says it cancelled, in total, when it states it.
+    pub cancelled: Option<stock_domain::numeric::Qty>,
+    /// Which evidence named it (for the record), never an account number.
+    pub evidence: String,
+}
+
+/// Execd → runtime: what one broker account can spend, as the broker last
+/// said (`Wire::BrokerCash`). The runner sizes new risk on a paper account
+/// from this, never from a figure of its own.
+///
+/// Absence is structural, never a zero: an account the broker has not
+/// answered for carries `orderable_cash: None` and a quality that says why.
+/// `valid_until_ns` is execd's statement of how long the answer may be used;
+/// past it the runner holds new risk (`NOT_READY`) rather than trust it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BrokerCashObservation {
+    /// The internal account label (never the broker account number).
+    pub account_id: String,
+    /// The account's market.
+    pub market: stock_domain::market::MarketId,
+    /// The venue that answered (`KIS_PAPER`).
+    pub venue: String,
+    /// 주문가능현금 — what a new buy may spend now, as the broker stated it.
+    pub orderable_cash: Option<Money>,
+    /// 예수금 — the cash deposit, when the broker stated it.
+    pub deposit: Option<Money>,
+    /// When the broker's answer was received (wall ns); `None` before any.
+    pub as_of_ns: Option<i64>,
+    /// When execd stated this observation (wall ns).
+    pub observed_at_ns: i64,
+    /// The last instant the runner may use it (wall ns).
+    pub valid_until_ns: i64,
+    /// The broker TR the orderable figure came from (`VTTC8908R`).
+    pub source_tr: String,
+    /// `HEALTHY` (fresh), `STALE` (older than the venue's tolerance),
+    /// `MISSING` (no answer) — the runner sizes only on `HEALTHY`.
+    pub quality: stock_domain::quality::Quality,
+    /// Why the quality is not `HEALTHY`, when it is not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+impl BrokerCashObservation {
+    /// Whether the runner may size new risk on it at `now_ns`: `HEALTHY`, a
+    /// figure present, and `now_ns` inside its validity.
+    pub fn usable_at(&self, now_ns: i64) -> bool {
+        self.quality == stock_domain::quality::Quality::Healthy
+            && self.orderable_cash.is_some()
+            && self.as_of_ns.is_some_and(|at| at <= now_ns)
+            && now_ns <= self.valid_until_ns
+    }
+
+    /// The contract checks a frame must pass: a named account, instants in
+    /// order, a figure exactly when the quality claims one.
+    pub(crate) fn validate(&self) -> Result<()> {
+        let healthy = self.quality == stock_domain::quality::Quality::Healthy;
+        if self.account_id.trim().is_empty()
+            || self.venue.trim().is_empty()
+            || self.source_tr.trim().is_empty()
+            || self.observed_at_ns < 0
+            || self.valid_until_ns < self.observed_at_ns
+            || self
+                .as_of_ns
+                .is_some_and(|at| at < 0 || at > self.observed_at_ns)
+            || healthy && (self.orderable_cash.is_none() || self.as_of_ns.is_none())
+            || self.orderable_cash.is_some_and(|cash| cash.raw() < 0)
+            || self.deposit.is_some_and(|cash| cash.raw() < 0)
+        {
+            return Err(invalid("invalid broker cash observation"));
+        }
+        Ok(())
+    }
 }
 
 /// Injected deterministic crash points. BeforeCommit rolls back the whole

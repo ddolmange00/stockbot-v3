@@ -1,8 +1,9 @@
 use super::*;
 use crate::execution::driver::BookedOrder;
 use crate::execution::{
-    self as chain, ArmResults, CrashPoint, ExecutionAdapter, ExecutionPlan, ExecutionUpdate,
-    IntentHandoff, ObservationScope, ReconcileObservation,
+    self as chain, ArmResults, AttemptResolution, BrokerAdapter, BrokerAttempt,
+    BrokerCancelOutcome, BrokerResolution, BrokerSubmitOutcome, CrashPoint, ExecutionAdapter,
+    ExecutionPlan, ExecutionUpdate, IntentHandoff, ObservationScope, ReconcileObservation,
 };
 use rusqlite::{OptionalExtension, Transaction, params};
 use stock_domain::{
@@ -14,8 +15,10 @@ use stock_domain::{
 };
 use stock_execution::{
     ApprovalEvidence, BrokerOrderView, BrokerTermination, ExpectedOrder, FillProgress, LagBudget,
-    OrderEvent, OrderKey, PositionTruth, PreflightClock, PreflightIntent, classify, preflight,
+    LotId, OrderEvent, OrderKey, PaperVenueAuthority, PositionTruth, PreflightClock, PreflightDeny,
+    PreflightIntent, PreflightPermit, Route, classify, preflight, preflight_with_paper,
 };
+use stock_position::OrderId;
 use stock_runtime::lifecycle::ServiceKind;
 
 /// Longest reason a cancel request may carry.
@@ -180,6 +183,18 @@ fn settle_after_event(
     }
 }
 
+/// Whether execd holds `intent` as a `PAPER` order (`orders.execution_mode`).
+fn paper_order(conn: &Connection, intent: &str) -> std::result::Result<bool, DomainError> {
+    Ok(conn
+        .query_row(
+            "SELECT execution_mode='PAPER' FROM orders WHERE order_id=?1",
+            [intent],
+            |r| r.get::<_, bool>(0),
+        )
+        .optional()?
+        .unwrap_or(false))
+}
+
 /// Writes the `IMP-80` §13 triple the venue priced for `intent`, when the event
 /// just applied in this transaction sealed the order — so a sealed order and
 /// its three arms commit together, once (`insert_shadow_results` keeps an
@@ -276,6 +291,14 @@ impl DurableExecution {
                 }
                 cancel_identity(intent_id, *attempt)
             }
+            // One account's answer at one instant: execd states it once.
+            Wire::BrokerCash { observation } => {
+                observation.validate()?;
+                format!(
+                    "cash:{}:{}",
+                    observation.account_id, observation.observed_at_ns
+                )
+            }
             _ => return Err(HostError::Contract("not a durable execution message")),
         })
     }
@@ -315,6 +338,14 @@ impl DurableExecution {
             }
             (ServiceKind::Runtime, Wire::ExecutionTruthRenewal { renewal }) => {
                 chain::runtime_renewal(tx, renewal, now.unix_ns)
+            }
+            // The receipt is the whole durable effect; the runtime keeps the
+            // newest per account in memory (`HostService::broker_cash`).
+            (ServiceKind::Runtime, Wire::BrokerCash { observation }) => {
+                if observation.observed_at_ns > now.unix_ns {
+                    return Err(chain::invalid("future broker cash observation"));
+                }
+                Ok(())
             }
             _ => Err(chain::invalid(
                 "execution producer/consumer ownership violation",
@@ -531,6 +562,24 @@ impl DurableExecution {
         now: Time,
         fault: CrashPoint,
     ) -> Result<()> {
+        self.event_full(id, intent, event, preflight, seal, None, now, fault)
+    }
+
+    /// [`Self::event_with`], resolving the intent's broker send attempt
+    /// (`execution_broker_submits`) in the event's own transaction — so the
+    /// ledger's answer and the order's state never disagree after a crash.
+    #[allow(clippy::too_many_arguments)]
+    fn event_full(
+        &mut self,
+        id: &str,
+        intent: &str,
+        event: OrderEvent,
+        preflight: Option<crate::execution::PreflightRecord>,
+        seal: Option<&ArmResults>,
+        settle: Option<&BrokerSettle>,
+        now: Time,
+        fault: CrashPoint,
+    ) -> Result<()> {
         self.owner(ServiceKind::Execd)?;
         // Semantic retries use the original revision/time, not the state now
         // reached by this event. Changed facts under that id are a conflict.
@@ -568,6 +617,9 @@ impl DurableExecution {
             |tx| {
                 chain::execd_event(tx, &update)?;
                 settle_after_event(tx, &update, now.unix_ns)?;
+                if let Some(settle) = settle {
+                    settle.apply(tx, &update.intent_id, now.unix_ns)?;
+                }
                 match seal {
                     Some(arms) => seal_shadow_results(tx, &update.intent_id, arms),
                     None => Ok(()),
@@ -649,6 +701,14 @@ impl DurableExecution {
         fault: CrashPoint,
     ) -> Result<()> {
         self.owner(ServiceKind::Execd)?;
+        // A PAPER order goes to a broker only through `drive_broker`, its
+        // send ledger and its own authority. Here it would be "submitted" to a
+        // counterfactual venue, so it is refused before anything moves.
+        if self.writer.read(|conn| paper_order(conn, id))? {
+            return Err(HostError::Contract(
+                "a PAPER order is driven only through its broker adapter",
+            ));
+        }
         self.advance_cancel(id, now)?;
         let (request, record) = self.writer.read(|conn| chain::load(conn, id))?;
         match record.state() {
@@ -667,51 +727,7 @@ impl DurableExecution {
         let prepared = adapter
             .preflight(&request, now.unix_ns)
             .map_err(|_| HostError::Contract("adapter preflight observation unavailable"))?;
-        let fresh = self.writer.read(|conn| {
-            chain::fresh(
-                conn,
-                request.order.account_id(),
-                request.order.instrument_id().as_str(),
-                now.unix_ns,
-            )
-        })?;
-        let truth = PositionTruth::new(
-            !fresh,
-            true,
-            Some(if fresh {
-                stock_domain::reconcile::ReconcileState::Matched
-            } else {
-                stock_domain::reconcile::ReconcileState::Recovering
-            }),
-            now.unix_ns,
-        )
-        .map_err(|_| HostError::Contract("invalid position truth"))?;
-        // Check 12 holds the order to the revision of the lots it trades
-        // (`PreflightIntent::with_lots`), not the account's.
-        let intent = PreflightIntent::from_order_intent(
-            &request.order,
-            request.account().market(),
-            request.plan.purpose,
-            request.mode,
-        )
-        .map_err(chain::invalid)?
-        .with_lots(
-            request
-                .plan
-                .intents
-                .iter()
-                .filter_map(|intent| intent.lot_id().cloned()),
-        );
-        let permit = preflight(
-            &intent,
-            &prepared.broker,
-            &prepared.market,
-            prepared.quote.as_ref(),
-            &prepared.account,
-            Some(&truth),
-            &ApprovalEvidence::none(),
-            PreflightClock::new(now.unix_ns),
-        );
+        let permit = self.preflight_answer(&request, &prepared, None, now)?;
         let permit = match permit {
             Ok(permit) => crate::execution::PreflightRecord::from(&permit),
             Err(deny) => {
@@ -824,6 +840,79 @@ impl DurableExecution {
                 Ok(())
             }
         }
+    }
+
+    /// The thirteen checks of `IMP-40` §10 for `request` on the venue's
+    /// observations: execd's own broker truth for the pair (`chain::fresh`) as
+    /// the position truth, the lots the order trades for check 12, no live
+    /// approval, and `paper` — the paper-venue authority, read for a `PAPER`
+    /// intent only (`preflight_with_paper`; with `None` this is exactly
+    /// `stock_execution::preflight`).
+    fn preflight_answer(
+        &self,
+        request: &IntentHandoff,
+        prepared: &crate::execution::PreflightInput,
+        paper: Option<&PaperVenueAuthority>,
+        now: Time,
+    ) -> Result<std::result::Result<PreflightPermit, PreflightDeny>> {
+        let fresh = self.writer.read(|conn| {
+            chain::fresh(
+                conn,
+                request.order.account_id(),
+                request.order.instrument_id().as_str(),
+                now.unix_ns,
+            )
+        })?;
+        let truth = PositionTruth::new(
+            !fresh,
+            true,
+            Some(if fresh {
+                stock_domain::reconcile::ReconcileState::Matched
+            } else {
+                stock_domain::reconcile::ReconcileState::Recovering
+            }),
+            now.unix_ns,
+        )
+        .map_err(|_| HostError::Contract("invalid position truth"))?;
+        // Check 12 holds the order to the revision of the lots it trades
+        // (`PreflightIntent::with_lots`), not the account's.
+        let intent = PreflightIntent::from_order_intent(
+            &request.order,
+            request.account().market(),
+            request.plan.purpose,
+            request.mode,
+        )
+        .map_err(chain::invalid)?
+        .with_lots(
+            request
+                .plan
+                .intents
+                .iter()
+                .filter_map(|intent| intent.lot_id().cloned()),
+        );
+        Ok(match paper {
+            None => preflight(
+                &intent,
+                &prepared.broker,
+                &prepared.market,
+                prepared.quote.as_ref(),
+                &prepared.account,
+                Some(&truth),
+                &ApprovalEvidence::none(),
+                PreflightClock::new(now.unix_ns),
+            ),
+            Some(_) => preflight_with_paper(
+                &intent,
+                &prepared.broker,
+                &prepared.market,
+                prepared.quote.as_ref(),
+                &prepared.account,
+                Some(&truth),
+                &ApprovalEvidence::none(),
+                paper,
+                PreflightClock::new(now.unix_ns),
+            ),
+        })
     }
 
     /// Turns execd's open cancel attempt for `id` into order events, as far as
@@ -1009,8 +1098,13 @@ impl DurableExecution {
     pub fn progress_queue(&self, now: Time) -> Result<Vec<String>> {
         self.owner(ServiceKind::Execd)?;
         let working = self.writer.read(|conn| {
-            let mut stmt =
-                conn.prepare("SELECT order_id FROM orders WHERE state IN ('ACK','PARTIAL')")?;
+            // A PAPER order's news is pushed by its broker (execution notices,
+            // `HostService::intake_execution`); a poll would ask the
+            // counterfactual venue about a real order.
+            let mut stmt = conn.prepare(
+                "SELECT order_id FROM orders WHERE state IN ('ACK','PARTIAL') \
+                 AND execution_mode<>'PAPER'",
+            )?;
             Ok(stmt
                 .query_map([], |r| r.get::<_, String>(0))?
                 .collect::<std::result::Result<std::collections::BTreeSet<_>, _>>()?)
@@ -1177,7 +1271,11 @@ impl DurableExecution {
                 .collect::<std::result::Result<Vec<_>, _>>()?)
         })?;
         for id in ids {
-            let (_, record) = self.writer.read(|conn| chain::load(conn, &id))?;
+            let (request, record) = self.writer.read(|conn| chain::load(conn, &id))?;
+            if self.kind == ServiceKind::Execd && request.mode == ExecutionMode::Paper {
+                self.recover_paper(&id, &record, now)?;
+                continue;
+            }
             if self.kind == ServiceKind::Execd
                 && matches!(
                     record.state(),
@@ -1537,6 +1635,699 @@ impl DurableExecution {
     }
 }
 
+// ───────────────────────────────────────────── PAPER: the broker send path
+
+/// What a broker-side event also settles in its own transaction: the intent's
+/// send attempt (`execution_broker_submits`), and — when reconciliation named
+/// the order — the open reconcile findings its `Unknown` left.
+#[derive(Debug, Default)]
+pub(super) struct BrokerSettle {
+    attempt: Option<AttemptResolution>,
+    close_findings: bool,
+}
+
+impl BrokerSettle {
+    fn attempt(resolution: AttemptResolution) -> BrokerSettle {
+        BrokerSettle {
+            attempt: Some(resolution),
+            close_findings: false,
+        }
+    }
+
+    fn apply(
+        &self,
+        tx: &Transaction<'_>,
+        intent: &str,
+        now: i64,
+    ) -> std::result::Result<(), DomainError> {
+        if let Some(resolution) = &self.attempt {
+            chain::resolve_broker_attempt(tx, intent, resolution, now)?;
+        }
+        if self.close_findings {
+            tx.execute(
+                "UPDATE execution_reconcile SET resolved_at_ns=?2 \
+                 WHERE order_id=?1 AND resolved_at_ns IS NULL",
+                params![intent, now],
+            )?;
+        }
+        Ok(())
+    }
+}
+
+/// The reason a `PAPER` order's `Rejected` event carries: the venue, the
+/// `IN-0058` class, the refusal and the broker's own code and message.
+fn broker_rejection(
+    venue: &str,
+    class: &str,
+    refusal: &str,
+    code: &str,
+    msg: &str,
+) -> Result<String> {
+    Ok(serde_json::to_string(&serde_json::json!({
+        "venue": venue,
+        "class": class,
+        "refusal": refusal,
+        "code": code,
+        "msg": msg,
+    }))?)
+}
+
+impl DurableExecution {
+    /// Execd: drives a `PAPER` intent to the broker's simulated venue — the
+    /// one path on which an order leaves the process (`IMP-40` §10, owner
+    /// approval 2026-10-04).
+    ///
+    /// The order of what becomes durable is the contract:
+    ///
+    /// 1. the venue's capability (`BrokerAdapter::admit`, the contest's
+    ///    tradable list) and the thirteen checks with the paper authority
+    ///    (`preflight_with_paper`), which must route to the broker — a refusal
+    ///    is `PreflightDenied`, terminal;
+    /// 2. `PreflightPassed`, with the permit;
+    /// 3. the would-submit row: the request with every account field masked;
+    /// 4. **in its own committed transaction**, the send attempt `PENDING` and
+    ///    the would-submit's send count — before the request leaves;
+    /// 5. one send (`BrokerAdapter::submit`), never retried;
+    /// 6. the answer, in the transaction of the event it becomes: `Accepted`
+    ///    → `Submitted` with the broker's order id, then `Ack`; a refusal or a
+    ///    request that never left → `Rejected` with its class and code (a rate
+    ///    refusal too: the next decision is the runner's, as a new intent); an
+    ///    ambiguous send → `UNKNOWN_RECOVERY`, the attempt `UNKNOWN`.
+    ///
+    /// An intent with a recorded attempt is never sent again, whatever the
+    /// attempt says: a `PENDING` one (a crash between 4 and 6) becomes
+    /// `UNKNOWN`, an answered one is applied from the row. A working order
+    /// takes its cancel here too ([`Self::drive_broker_cancel`]); its fills
+    /// arrive pushed (`intake`), never polled.
+    ///
+    /// `adapter` supplies the preflight observations only — nothing else of
+    /// it is called.
+    #[allow(clippy::too_many_arguments)]
+    pub fn drive_broker(
+        &mut self,
+        id: &str,
+        adapter: &mut impl ExecutionAdapter,
+        broker: &mut dyn BrokerAdapter,
+        authority: Option<&PaperVenueAuthority>,
+        now: Time,
+        fault: CrashPoint,
+    ) -> Result<()> {
+        self.owner(ServiceKind::Execd)?;
+        if !self.writer.read(|conn| paper_order(conn, id))? {
+            return Err(HostError::Contract(
+                "only a PAPER order is driven to a broker",
+            ));
+        }
+        self.advance_cancel(id, now)?;
+        let (request, record) = self.writer.read(|conn| chain::load(conn, id))?;
+        match record.state() {
+            OrderState::Intent | OrderState::Preflight => {}
+            OrderState::PendingCancel => return self.drive_broker_cancel(id, broker, now, fault),
+            _ => {
+                self.cancel_asked.remove(id);
+                return Ok(());
+            }
+        }
+        // One send per intent, ever: an attempt on file is settled from the
+        // file, never repeated.
+        if let Some(attempt) = self.writer.read(|conn| chain::broker_attempt(conn, id))? {
+            return self.settle_attempt(id, &attempt, now);
+        }
+        if let Err(deny) = broker.admit(&request.order, request.plan.purpose) {
+            return self.event(
+                &format!("{id}:venue-denied"),
+                id,
+                OrderEvent::PreflightDenied {
+                    reason: chain::json(&deny)?,
+                },
+                now,
+                fault,
+            );
+        }
+        let prepared = adapter
+            .preflight(&request, now.unix_ns)
+            .map_err(|_| HostError::Contract("adapter preflight observation unavailable"))?;
+        let permit = match self.preflight_answer(&request, &prepared, authority, now)? {
+            Ok(permit) => permit,
+            Err(deny) => {
+                return self.event(
+                    &format!("{id}:preflight-denied"),
+                    id,
+                    OrderEvent::PreflightDenied {
+                        reason: chain::json(&deny)?,
+                    },
+                    now,
+                    fault,
+                );
+            }
+        };
+        if permit.route != Route::Broker {
+            return Err(HostError::Contract(
+                "a PAPER permit must route the order to the broker",
+            ));
+        }
+        let permit = crate::execution::PreflightRecord::from(&permit);
+        if record.state() == OrderState::Intent {
+            self.event_with(
+                &format!("{id}:preflight"),
+                id,
+                OrderEvent::PreflightPassed,
+                Some(permit.clone()),
+                None,
+                now,
+                CrashPoint::None,
+            )?;
+        }
+        let payload = broker
+            .payload(&request.order)
+            .map_err(|_| HostError::Contract("broker payload build failed"))?;
+        let payload_json = chain::json(&payload)?;
+        let payload_hash = chain::digest(&payload)?;
+        self.writer.write_transaction(|tx| {
+            let old: Option<String> = tx
+                .query_row(
+                    "SELECT payload_json FROM execution_would_submits WHERE intent_id=?1",
+                    [id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            match old {
+                Some(old) if old != payload_json => {
+                    Err(chain::invalid("would-submit payload changed on retry"))
+                }
+                Some(_) => Ok(()),
+                None => {
+                    tx.execute(
+                        "INSERT INTO execution_would_submits VALUES (?1,?2,?3,?4,?5,0)",
+                        params![
+                            id,
+                            payload_json,
+                            payload_hash,
+                            ExecutionMode::Paper.code(),
+                            now.unix_ns
+                        ],
+                    )?;
+                    Ok(())
+                }
+            }
+        })?;
+        let venue = broker.venue().code();
+        self.writer.write_transaction(|tx| {
+            chain::insert_broker_pending(
+                tx,
+                id,
+                request.order.account_id(),
+                venue,
+                &payload_hash,
+                now.unix_ns,
+            )
+        })?;
+        chain::crash(fault, CrashPoint::BeforeAdapter)?;
+        let outcome = broker.submit(&request.order, now.unix_ns);
+        chain::crash(fault, CrashPoint::AfterAdapter)?;
+        self.apply_submit(id, venue, outcome, Some(permit), now)
+    }
+
+    /// Turns the one send's answer into the order's next event, resolving the
+    /// attempt in that event's transaction ([`Self::drive_broker`] step 6).
+    fn apply_submit(
+        &mut self,
+        id: &str,
+        venue: &str,
+        outcome: BrokerSubmitOutcome,
+        permit: Option<crate::execution::PreflightRecord>,
+        now: Time,
+    ) -> Result<()> {
+        match outcome {
+            BrokerSubmitOutcome::Accepted {
+                broker_order_id,
+                msg_cd,
+            } => {
+                let settle = BrokerSettle::attempt(AttemptResolution {
+                    outcome: "ACCEPTED",
+                    broker_order_id: Some(broker_order_id.as_str().to_owned()),
+                    msg_cd: (!msg_cd.is_empty()).then_some(msg_cd),
+                    msg: None,
+                });
+                self.event_full(
+                    &format!("{id}:submit"),
+                    id,
+                    OrderEvent::Submitted {
+                        order_id: broker_order_id,
+                    },
+                    permit,
+                    None,
+                    Some(&settle),
+                    now,
+                    CrashPoint::None,
+                )?;
+                // The broker took the order: it rests at the venue.
+                self.event(
+                    &format!("{id}:ack"),
+                    id,
+                    OrderEvent::Ack,
+                    now,
+                    CrashPoint::None,
+                )
+            }
+            BrokerSubmitOutcome::Refused { refusal, code, msg } => {
+                let reason =
+                    broker_rejection(venue, refusal.class().code(), refusal.code(), &code, &msg)?;
+                let settle = BrokerSettle::attempt(AttemptResolution {
+                    outcome: "REJECTED",
+                    broker_order_id: None,
+                    msg_cd: Some(code),
+                    msg: Some(format!("[{}] {msg}", refusal.code())),
+                });
+                self.event_full(
+                    &format!("{id}:broker-rejected"),
+                    id,
+                    OrderEvent::Rejected { reason },
+                    None,
+                    None,
+                    Some(&settle),
+                    now,
+                    CrashPoint::None,
+                )
+            }
+            BrokerSubmitOutcome::NotSent { reason } => {
+                let rejection =
+                    broker_rejection(venue, "NOT_SENT", "NOT_SENT", "NOT_SENT", &reason)?;
+                let settle = BrokerSettle::attempt(AttemptResolution {
+                    outcome: "REJECTED",
+                    broker_order_id: None,
+                    msg_cd: Some("NOT_SENT".to_owned()),
+                    msg: Some(format!("[NOT_SENT] {reason}")),
+                });
+                self.event_full(
+                    &format!("{id}:broker-rejected"),
+                    id,
+                    OrderEvent::Rejected { reason: rejection },
+                    None,
+                    None,
+                    Some(&settle),
+                    now,
+                    CrashPoint::None,
+                )
+            }
+            BrokerSubmitOutcome::Ambiguous { stage, code } => {
+                let settle = BrokerSettle::attempt(AttemptResolution {
+                    outcome: "UNKNOWN",
+                    broker_order_id: None,
+                    msg_cd: code,
+                    msg: Some(format!("[AMBIGUOUS_SUBMIT] {stage}")),
+                });
+                self.event_full(
+                    &format!("{id}:ambiguous"),
+                    id,
+                    OrderEvent::Unknown {
+                        reason: format!(
+                            "AMBIGUOUS_SUBMIT at {stage}: the broker may hold the order"
+                        ),
+                    },
+                    None,
+                    None,
+                    Some(&settle),
+                    now,
+                    CrashPoint::None,
+                )
+            }
+        }
+    }
+
+    /// An intent still `INTENT`/`PREFLIGHT` with a send attempt on file:
+    /// settled from the file, never sent again. `PENDING` — the attempt's
+    /// answer was never recorded, so the broker may hold the order — becomes
+    /// `UNKNOWN_RECOVERY` and the attempt `UNKNOWN`; an answered attempt is
+    /// applied as it was answered.
+    fn settle_attempt(&mut self, id: &str, attempt: &BrokerAttempt, now: Time) -> Result<()> {
+        match attempt.outcome.as_str() {
+            "PENDING" => {
+                let settle = BrokerSettle::attempt(AttemptResolution {
+                    outcome: "UNKNOWN",
+                    broker_order_id: None,
+                    msg_cd: Some("NO_ANSWER_RECORDED".to_owned()),
+                    msg: Some("[AMBIGUOUS_SUBMIT] the send's answer was never recorded".to_owned()),
+                });
+                self.event_full(
+                    &format!("{id}:attempt-pending"),
+                    id,
+                    OrderEvent::Unknown {
+                        reason: "a send attempt with no recorded answer: the broker may hold the \
+                                 order, and it is never sent again"
+                            .into(),
+                    },
+                    None,
+                    None,
+                    Some(&settle),
+                    now,
+                    CrashPoint::None,
+                )
+            }
+            "ACCEPTED" => {
+                let order_id = attempt
+                    .broker_order_id
+                    .clone()
+                    .ok_or(HostError::Contract(
+                        "an accepted attempt without an order id",
+                    ))
+                    .and_then(|id| {
+                        OrderId::new(id).map_err(|_| HostError::Contract("invalid broker order id"))
+                    })?;
+                self.event(
+                    &format!("{id}:attempt-accepted"),
+                    id,
+                    OrderEvent::Submitted { order_id },
+                    now,
+                    CrashPoint::None,
+                )?;
+                self.event(
+                    &format!("{id}:ack"),
+                    id,
+                    OrderEvent::Ack,
+                    now,
+                    CrashPoint::None,
+                )
+            }
+            "REJECTED" => self.event(
+                &format!("{id}:attempt-rejected"),
+                id,
+                OrderEvent::Rejected {
+                    reason: broker_rejection(
+                        &attempt.venue,
+                        "RECORDED",
+                        "RECORDED",
+                        attempt.msg_cd.as_deref().unwrap_or("-"),
+                        attempt.msg.as_deref().unwrap_or(""),
+                    )?,
+                },
+                now,
+                CrashPoint::None,
+            ),
+            "UNKNOWN" => self.event(
+                &format!("{id}:attempt-unknown"),
+                id,
+                OrderEvent::Unknown {
+                    reason: "the send attempt's outcome is UNKNOWN".into(),
+                },
+                now,
+                CrashPoint::None,
+            ),
+            _ => Err(HostError::Contract("unknown broker attempt outcome")),
+        }
+    }
+
+    /// A restarted execd's step for a `PAPER` order (`recover_chain`): an
+    /// attempt left `PENDING` becomes `UNKNOWN` — the broker may hold the
+    /// order, and it is not sent again (`LIVE-5` "restart during pending
+    /// order"); an order the broker accepted before the restart is acknowledged
+    /// from the attempt on file; a cancel in flight, or a submission whose
+    /// answer is not on file, waits for reconciliation exactly as a Shadow
+    /// order's does.
+    fn recover_paper(
+        &mut self,
+        id: &str,
+        record: &stock_execution::OrderRecord,
+        now: Time,
+    ) -> Result<()> {
+        let attempt = self.writer.read(|conn| chain::broker_attempt(conn, id))?;
+        match (record.state(), attempt) {
+            (OrderState::Intent | OrderState::Preflight, Some(attempt)) => {
+                self.settle_attempt(id, &attempt, now)
+            }
+            (OrderState::Submitted, Some(attempt)) if attempt.outcome == "ACCEPTED" => self.event(
+                &format!("{id}:restart-ack:{}", record.revision()),
+                id,
+                OrderEvent::Ack,
+                now,
+                CrashPoint::None,
+            ),
+            (OrderState::Submitted | OrderState::PendingCancel, _) => self.event(
+                &format!("{id}:restart:{}", record.revision()),
+                id,
+                OrderEvent::Unknown {
+                    reason: "restart at unresolved broker boundary".into(),
+                },
+                now,
+                CrashPoint::None,
+            ),
+            _ => Ok(()),
+        }
+    }
+
+    /// Asks the broker to cancel a `PAPER` order in `PENDING_CANCEL` and
+    /// applies its answer (`BrokerAdapter::cancel`): broker truth events in
+    /// order, nothing yet (the cancel is in flight and is not sent again), a
+    /// request that did not go out (asked again after
+    /// [`CANCEL_REDRIVE_INTERVAL_NS`]), or a lost answer —
+    /// `UNKNOWN_RECOVERY`, every reservation held.
+    fn drive_broker_cancel(
+        &mut self,
+        id: &str,
+        broker: &mut dyn BrokerAdapter,
+        now: Time,
+        fault: CrashPoint,
+    ) -> Result<()> {
+        if self.cancel_asked.get(id).is_some_and(|asked| {
+            now.monotonic_ns.saturating_sub(*asked) < CANCEL_REDRIVE_INTERVAL_NS
+        }) {
+            return Ok(());
+        }
+        let (_, record) = self.writer.read(|conn| chain::load(conn, id))?;
+        let attempt = record.revision();
+        chain::crash(fault, CrashPoint::BeforeAdapter)?;
+        self.cancel_asked.insert(id.to_owned(), now.monotonic_ns);
+        let outcome = broker.cancel(&record, now.unix_ns);
+        chain::crash(fault, CrashPoint::AfterAdapter)?;
+        match outcome {
+            BrokerCancelOutcome::NotSent { .. } => Ok(()),
+            BrokerCancelOutcome::Ambiguous { reason } => self.event(
+                &format!("{id}:cancel-ambiguous:{attempt}"),
+                id,
+                OrderEvent::Unknown { reason },
+                now,
+                CrashPoint::None,
+            ),
+            BrokerCancelOutcome::Answered(events) if events.len() > 16 => self.event(
+                &format!("{id}:cancel-overflow:{attempt}"),
+                id,
+                OrderEvent::Unknown {
+                    reason: "broker cancel answer exceeds bounded batch".into(),
+                },
+                now,
+                CrashPoint::None,
+            ),
+            BrokerCancelOutcome::Answered(events) => {
+                for (index, event) in events.into_iter().enumerate() {
+                    self.intake_sealing(
+                        &format!("{id}:cancel-response:{attempt}:{index}"),
+                        id,
+                        event,
+                        None,
+                        now,
+                        fault,
+                    )?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Execd: names a `PAPER` order held in `UNKNOWN_RECOVERY` from
+    /// reconciliation's unique match (`BrokerResolution`): one
+    /// `ReconcileResolved` carrying the broker's order id and what it says
+    /// became of the order, with no fill identity (`counted_fill_ids: None` —
+    /// a REST cumulative never claims to name the fills, `plan/S8.md` D ④-c),
+    /// the attempt moved `UNKNOWN → ACCEPTED`, and the reconcile findings the
+    /// `Unknown` left closed — all in one transaction.
+    pub fn resolve_broker_unknown(
+        &mut self,
+        id: &str,
+        resolution: &BrokerResolution,
+        now: Time,
+    ) -> Result<()> {
+        self.owner(ServiceKind::Execd)?;
+        let (request, record) = self.writer.read(|conn| chain::load(conn, id))?;
+        if request.mode != ExecutionMode::Paper || record.state() != OrderState::UnknownRecovery {
+            return Err(HostError::Contract(
+                "only a PAPER order in UNKNOWN_RECOVERY is resolved from broker evidence",
+            ));
+        }
+        let attempt = self
+            .writer
+            .read(|conn| chain::broker_attempt(conn, id))?
+            .ok_or(HostError::Contract("a PAPER order without a send attempt"))?;
+        let settle = match attempt.outcome.as_str() {
+            "UNKNOWN" => BrokerSettle {
+                attempt: Some(AttemptResolution {
+                    outcome: "ACCEPTED",
+                    broker_order_id: Some(resolution.broker_order_id.as_str().to_owned()),
+                    msg_cd: Some("RECONCILED".to_owned()),
+                    msg: Some(format!("[RECONCILED] {}", resolution.evidence)),
+                }),
+                close_findings: true,
+            },
+            "ACCEPTED"
+                if attempt.broker_order_id.as_deref()
+                    == Some(resolution.broker_order_id.as_str()) =>
+            {
+                BrokerSettle {
+                    attempt: None,
+                    close_findings: true,
+                }
+            }
+            _ => {
+                return Err(HostError::Contract(
+                    "the broker evidence contradicts the send attempt on file",
+                ));
+            }
+        };
+        self.event_full(
+            &format!("{id}:broker-resolve:{}", record.revision()),
+            id,
+            OrderEvent::ReconcileResolved {
+                observed: resolution.observed,
+                order_id: Some(resolution.broker_order_id.clone()),
+                cumulative_filled: resolution.cumulative_filled,
+                avg_fill_price: resolution.avg_fill_price,
+                observed_cancelled: resolution.cancelled,
+                counted_fill_ids: None,
+            },
+            None,
+            None,
+            Some(&settle),
+            now,
+            CrashPoint::None,
+        )
+    }
+
+    /// Execd: sends one broker cash observation to the runtime
+    /// (`Wire::BrokerCash`). A restatement, so it never takes either of the
+    /// outbox's last two slots (they stay with frames a peer has to act on):
+    /// `Ok(false)` when it had no room and was not sent — the runtime's copy
+    /// then only ages toward its `valid_until_ns`.
+    pub fn publish_broker_cash(
+        &mut self,
+        observation: crate::execution::BrokerCashObservation,
+        now: Time,
+    ) -> Result<bool> {
+        self.owner(ServiceKind::Execd)?;
+        observation.validate()?;
+        if observation.observed_at_ns > now.unix_ns {
+            return Err(HostError::Contract("future broker cash observation"));
+        }
+        if self.counts()?.1.saturating_add(2) >= MAX_UNACKED {
+            return Ok(false);
+        }
+        let wire = Wire::BrokerCash {
+            observation: Box::new(observation),
+        };
+        self.enqueue_chain(&wire, now, CrashPoint::None, |_| Ok(()))?;
+        Ok(true)
+    }
+
+    /// Execd: the send attempt of `intent`, when one is on file.
+    pub fn broker_attempt(&self, intent: &str) -> Result<Option<BrokerAttempt>> {
+        self.owner(ServiceKind::Execd)?;
+        Ok(self
+            .writer
+            .read(|conn| chain::broker_attempt(conn, intent))?)
+    }
+
+    /// Execd: every attempt of `account` still `PENDING` or `UNKNOWN`.
+    pub fn open_broker_attempts(&self, account: &str) -> Result<Vec<BrokerAttempt>> {
+        self.owner(ServiceKind::Execd)?;
+        Ok(self
+            .writer
+            .read(|conn| chain::open_broker_attempts(conn, account))?)
+    }
+
+    /// Execd: the intent whose order the broker names `broker_order_id` on
+    /// `account`, when execd holds one.
+    pub fn intent_of_broker_order(
+        &self,
+        account: &str,
+        broker_order_id: &str,
+    ) -> Result<Option<String>> {
+        self.owner(ServiceKind::Execd)?;
+        Ok(self.writer.read(|conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT order_id FROM orders WHERE account_id=?1 AND broker_order_id=?2",
+                    params![account, broker_order_id],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()?)
+        })?)
+    }
+
+    /// Execd: the orders of `account` a venue seats — every order still
+    /// working (not `FILLED`/`CANCELLED`/`REJECTED`) and every one updated at
+    /// or after `since_ns` — as [`Self::execution_book`] states them.
+    pub fn account_book(&self, account: &str, since_ns: i64) -> Result<Vec<BookedOrder>> {
+        self.owner(ServiceKind::Execd)?;
+        Ok(self.writer.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT i.intent_id, o.submitted_at_ns FROM execution_intents i \
+                 JOIN orders o ON o.order_id=i.intent_id \
+                 WHERE i.account_id=?1 \
+                   AND (o.state NOT IN ('FILLED','CANCELLED','REJECTED') OR o.updated_at_ns >= ?2) \
+                 ORDER BY i.intent_id",
+            )?;
+            let rows = stmt
+                .query_map(params![account, since_ns], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?))
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            rows.into_iter()
+                .map(|(id, submitted_at_ns)| {
+                    let (handoff, record) = chain::load(conn, &id)?;
+                    let allocator = chain::allocator(conn, &handoff, &record)?;
+                    Ok(BookedOrder {
+                        handoff,
+                        record,
+                        allocator,
+                        submitted_at_ns,
+                    })
+                })
+                .collect()
+        })?)
+    }
+
+    /// Execd: how many fills execd's own attribution applied to each lot of
+    /// `account` — the lot revisions a paper venue's account answer states
+    /// (`stock_execution::CapitalAccountSnapshot::with_lot_revisions`). The
+    /// broker knows no lots, so on a paper account this is execd's own book,
+    /// not the broker's.
+    pub fn lot_revisions(&self, account: &str) -> Result<BTreeMap<LotId, u64>> {
+        self.owner(ServiceKind::Execd)?;
+        Ok(self.writer.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT intent_id FROM execution_intents \
+                 WHERE account_id=?1 AND allocator_json IS NOT NULL ORDER BY intent_id",
+            )?;
+            let ids = stmt
+                .query_map([account], |r| r.get::<_, String>(0))?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            let mut lots: BTreeMap<LotId, u64> = BTreeMap::new();
+            for id in ids {
+                let (handoff, record) = chain::load(conn, &id)?;
+                let Some(allocator) = chain::allocator(conn, &handoff, &record)? else {
+                    continue;
+                };
+                for fill_id in record.fills().ids() {
+                    for row in allocator.applied(fill_id).unwrap_or_default() {
+                        if let Some(lot) = row.lot_id() {
+                            *lots.entry(lot.clone()).or_default() += 1;
+                        }
+                    }
+                }
+            }
+            Ok(lots)
+        })?)
+    }
+}
+
 // Execd's Shadow-venue seam on `HostService`, beside the durable code it
 // wraps: `HostService` keeps `DurableExecution` private, and these two read and
 // write only through it, under the same guard and fencing rule as every other
@@ -1596,5 +2387,95 @@ impl crate::service::HostService {
         let result = self.durable.flush_renewals(now, false);
         self.storage_result(result)?;
         self.refresh_counts_or_fence()
+    }
+}
+
+// Execd's broker seam on `HostService` (`PAPER`), under the same guard and
+// fencing rule as every other execution call.
+impl crate::service::HostService {
+    /// Execd only: drives one `PAPER` intent to the broker's simulated venue
+    /// (`DurableExecution::drive_broker`). `adapter` supplies the preflight
+    /// observations; `broker` is the one send; `authority` is the paper-venue
+    /// authority the deployment's environment loader made — never read from
+    /// the environment here.
+    #[allow(clippy::too_many_arguments)]
+    pub fn drive_broker_execution(
+        &mut self,
+        intent_id: &str,
+        adapter: &mut impl ExecutionAdapter,
+        broker: &mut dyn BrokerAdapter,
+        authority: Option<&PaperVenueAuthority>,
+        now: Time,
+        fault: CrashPoint,
+    ) -> Result<()> {
+        self.guard(now)?;
+        let result = self
+            .durable
+            .drive_broker(intent_id, adapter, broker, authority, now, fault);
+        self.storage_result(result)?;
+        self.refresh_counts_or_fence()
+    }
+
+    /// Execd only: names a `PAPER` order in `UNKNOWN_RECOVERY` from a unique
+    /// match of the broker's evidence (`DurableExecution::resolve_broker_unknown`).
+    pub fn resolve_broker_unknown(
+        &mut self,
+        intent_id: &str,
+        resolution: &BrokerResolution,
+        now: Time,
+    ) -> Result<()> {
+        self.guard(now)?;
+        let result = self
+            .durable
+            .resolve_broker_unknown(intent_id, resolution, now);
+        self.storage_result(result)?;
+        self.refresh_counts_or_fence()
+    }
+
+    /// Execd only: sends one broker cash observation to the runtime
+    /// (`DurableExecution::publish_broker_cash`); `Ok(false)` when the outbox
+    /// had no room for a restatement.
+    pub fn publish_broker_cash(
+        &mut self,
+        observation: crate::execution::BrokerCashObservation,
+        now: Time,
+    ) -> Result<bool> {
+        self.guard(now)?;
+        let result = self.durable.publish_broker_cash(observation, now);
+        let sent = self.storage_result(result)?;
+        self.refresh_counts_or_fence()?;
+        Ok(sent)
+    }
+
+    /// Execd only: the send attempt of `intent_id`, when one is on file. Read-only.
+    pub fn broker_attempt(&self, intent_id: &str) -> Result<Option<BrokerAttempt>> {
+        self.durable.broker_attempt(intent_id)
+    }
+
+    /// Execd only: the attempts of `account` still `PENDING` or `UNKNOWN`. Read-only.
+    pub fn open_broker_attempts(&self, account: &str) -> Result<Vec<BrokerAttempt>> {
+        self.durable.open_broker_attempts(account)
+    }
+
+    /// Execd only: the intent whose broker order is `broker_order_id` on
+    /// `account`, when execd holds one. Read-only.
+    pub fn intent_of_broker_order(
+        &self,
+        account: &str,
+        broker_order_id: &str,
+    ) -> Result<Option<String>> {
+        self.durable
+            .intent_of_broker_order(account, broker_order_id)
+    }
+
+    /// Execd only: `account`'s working orders and those updated at or after
+    /// `since_ns`, as a venue seats them. Read-only.
+    pub fn account_book(&self, account: &str, since_ns: i64) -> Result<Vec<BookedOrder>> {
+        self.durable.account_book(account, since_ns)
+    }
+
+    /// Execd only: fills execd applied to each lot of `account`. Read-only.
+    pub fn lot_revisions(&self, account: &str) -> Result<BTreeMap<LotId, u64>> {
+        self.durable.lot_revisions(account)
     }
 }

@@ -368,3 +368,146 @@ pub(crate) fn invalidate_truth(
     )?;
     Ok(())
 }
+
+// ───────────────────────────── the paper send ledger (`execution_broker_submits`)
+
+/// One row of `execution_broker_submits` (execution.sqlite generation 8): the
+/// one send attempt of one `PAPER` intent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrokerAttempt {
+    /// The intent the attempt sent.
+    pub intent_id: String,
+    /// The internal account label (never the broker account number).
+    pub account_id: String,
+    /// The simulated venue (`KIS_PAPER`).
+    pub venue: String,
+    /// sha256 of the masked would-submit payload — the same hash
+    /// `execution_would_submits.payload_hash` holds.
+    pub payload_hash: String,
+    /// When the attempt was recorded, before the request left the process.
+    pub attempt_at_ns: i64,
+    /// `PENDING`, `ACCEPTED`, `REJECTED` or `UNKNOWN`.
+    pub outcome: String,
+    /// The broker's order identity, once known.
+    pub broker_order_id: Option<String>,
+    /// The broker's (or execd's) code for the outcome.
+    pub msg_cd: Option<String>,
+    /// The broker's message, bounded, without account identity.
+    pub msg: Option<String>,
+    /// When the outcome was recorded; `None` while `PENDING`.
+    pub resolved_at_ns: Option<i64>,
+}
+
+const ATTEMPT_COLUMNS: &str = "intent_id,account_id,venue,payload_hash,attempt_at_ns,outcome,\
+     broker_order_id,msg_cd,msg,resolved_at_ns";
+
+fn attempt_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<BrokerAttempt> {
+    Ok(BrokerAttempt {
+        intent_id: r.get(0)?,
+        account_id: r.get(1)?,
+        venue: r.get(2)?,
+        payload_hash: r.get(3)?,
+        attempt_at_ns: r.get(4)?,
+        outcome: r.get(5)?,
+        broker_order_id: r.get(6)?,
+        msg_cd: r.get(7)?,
+        msg: r.get(8)?,
+        resolved_at_ns: r.get(9)?,
+    })
+}
+
+/// The send attempt of `intent_id`, when one was recorded.
+pub(crate) fn broker_attempt(conn: &Connection, intent_id: &str) -> Result<Option<BrokerAttempt>> {
+    Ok(conn
+        .query_row(
+            &format!("SELECT {ATTEMPT_COLUMNS} FROM execution_broker_submits WHERE intent_id=?1"),
+            [intent_id],
+            attempt_row,
+        )
+        .optional()?)
+}
+
+/// Every attempt of `account_id` whose outcome is `PENDING` or `UNKNOWN`, in
+/// attempt order — what reconciliation still has to name.
+pub(crate) fn open_broker_attempts(
+    conn: &Connection,
+    account_id: &str,
+) -> Result<Vec<BrokerAttempt>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {ATTEMPT_COLUMNS} FROM execution_broker_submits \
+         WHERE account_id=?1 AND outcome IN ('PENDING','UNKNOWN') ORDER BY attempt_at_ns, intent_id"
+    ))?;
+    let rows = stmt
+        .query_map([account_id], attempt_row)?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+/// Records the attempt `PENDING` before the request leaves the process, and
+/// counts the send on the would-submit row in the same transaction: from this
+/// commit on, a restart that finds the row does not know whether the broker
+/// took the order and never sends it again.
+pub(crate) fn insert_broker_pending(
+    tx: &Transaction<'_>,
+    intent_id: &str,
+    account_id: &str,
+    venue: &str,
+    payload_hash: &str,
+    at_ns: i64,
+) -> Result<()> {
+    tx.execute(
+        "INSERT INTO execution_broker_submits \
+           (intent_id,account_id,venue,payload_hash,attempt_at_ns,outcome) \
+         VALUES (?1,?2,?3,?4,?5,'PENDING')",
+        params![intent_id, account_id, venue, payload_hash, at_ns],
+    )?;
+    let counted = tx.execute(
+        "UPDATE execution_would_submits SET real_submit_count=1 \
+         WHERE intent_id=?1 AND mode='PAPER' AND real_submit_count=0 AND payload_hash=?2",
+        params![intent_id, payload_hash],
+    )?;
+    if counted != 1 {
+        return Err(invalid(
+            "a paper send needs its would-submit row, uncounted and with the same payload",
+        ));
+    }
+    Ok(())
+}
+
+/// What an attempt became. Only these columns move: the attempt itself
+/// (intent, account, venue, payload, instant) is immutable by trigger, and a
+/// `SET` naming one of them would trip it even with the same value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AttemptResolution {
+    pub outcome: &'static str,
+    pub broker_order_id: Option<String>,
+    pub msg_cd: Option<String>,
+    pub msg: Option<String>,
+}
+
+/// Moves an open attempt (`PENDING`, or `UNKNOWN` once reconciliation names
+/// it) to `resolution`. An attempt already answered is not answered again.
+pub(crate) fn resolve_broker_attempt(
+    tx: &Transaction<'_>,
+    intent_id: &str,
+    resolution: &AttemptResolution,
+    at_ns: i64,
+) -> Result<()> {
+    let moved = tx.execute(
+        "UPDATE execution_broker_submits \
+         SET outcome=?2, broker_order_id=?3, msg_cd=?4, msg=?5, resolved_at_ns=?6 \
+         WHERE intent_id=?1 AND outcome IN ('PENDING','UNKNOWN')",
+        params![
+            intent_id,
+            resolution.outcome,
+            resolution.broker_order_id,
+            resolution.msg_cd,
+            resolution.msg,
+            at_ns
+        ],
+    )?;
+    if moved != 1 {
+        return Err(invalid("no open broker send attempt to resolve"));
+    }
+    Ok(())
+}

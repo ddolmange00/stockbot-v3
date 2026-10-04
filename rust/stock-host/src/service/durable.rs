@@ -633,7 +633,9 @@ impl DurableExecution {
                 && frame.get(HEADER_BYTES..).is_some_and(|payload| {
                     matches!(
                         serde_json::from_slice::<Wire>(payload),
-                        Ok(Wire::ExecutionTruth { .. } | Wire::ExecutionTruthRenewal { .. })
+                        Ok(Wire::ExecutionTruth { .. }
+                            | Wire::ExecutionTruthRenewal { .. }
+                            | Wire::BrokerCash { .. })
                     )
                 })
         };
@@ -812,7 +814,10 @@ fn record(
             Wire::ExecutionUpdate { .. } => "EXECUTION_EVENT",
             // A renewal is a restatement too: the same receipt class, and so
             // the same bounded retention.
-            Wire::ExecutionTruth { .. } | Wire::ExecutionTruthRenewal { .. } => "EXECUTION_TRUTH",
+            // A broker cash statement restates broker truth too.
+            Wire::ExecutionTruth { .. }
+            | Wire::ExecutionTruthRenewal { .. }
+            | Wire::BrokerCash { .. } => "EXECUTION_TRUTH",
             // Open until execd settles it with what answered it
             // (`chain::settle_cancel`); the runtime's copy only proves it was sent.
             Wire::Cancel { .. } => "CANCEL_REQUESTED",

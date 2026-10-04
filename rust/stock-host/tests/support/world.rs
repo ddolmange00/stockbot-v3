@@ -660,9 +660,18 @@ impl World {
     }
 
     pub fn submit(&mut self, plan: ExecutionPlan) -> Result<String, HostError> {
+        self.submit_as(plan, ExecutionMode::Shadow)
+    }
+
+    /// `submit` in another execution mode (`PAPER` for the broker-send goldens).
+    pub fn submit_as(
+        &mut self,
+        plan: ExecutionPlan,
+        mode: ExecutionMode,
+    ) -> Result<String, HostError> {
         let now = self.tick();
         self.runtime()
-            .submit_execution_plan(plan, ExecutionMode::Shadow, now, CrashPoint::None)
+            .submit_execution_plan(plan, mode, now, CrashPoint::None)
     }
 
     pub fn drive(&mut self, intent: &str, adapter: &mut ScriptAdapter) -> Result<(), HostError> {
