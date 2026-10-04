@@ -1,7 +1,9 @@
 /**
  * `ui.instrument_outlook.v1` — the guard reads a real server answer (isolated `stock-surface` over the
  * real lake, AMD 2026-09-28, S04 scenario built, AI summary READY from the local model), and the one-line
- * conclusions the desk draws from it carry no raw producer code.
+ * conclusions the desk draws from it carry no raw producer code. 2026-10-05: the horizon comparison
+ * (`outlook.horizon_compare.v1` — its rule, conclusion, block field, fact and the one summary sentence
+ * citing only that fact) is cut from the captured answer, as the server no longer makes it.
  */
 import { describe, expect, it } from 'vitest';
 import raw from './__fixtures__/instrument_outlook_us.json';
@@ -33,11 +35,14 @@ describe('ui.instrument_outlook.v1', () => {
     }
   });
 
-  it('draws the four conclusion rows in words, not codes', () => {
+  it('draws the three conclusion rows in words, not codes — and no horizon comparison', () => {
     const lines = outlookLines(d);
     for (const text of Object.values(lines)) expect(text).not.toMatch(RAW_CODE);
     expect(lines.pattern).toContain('최근 돌파');
     expect(outlookOneLine(d)).not.toMatch(RAW_CODE);
+    expect(Object.keys(lines)).toEqual(['pattern', 'scenario', 'gem']);
+    expect(d.rules && 'horizon' in d.rules).toBe(false);
+    expect(d.facts.some((f) => f.id === 'horizon.compare')).toBe(false);
     for (const rule of Object.values(d.rules ?? {}) as { id?: string; rows?: { code?: string; part?: string }[] }[]) {
       for (const row of rule.rows ?? []) expect(ruleRowLabel(rule.id, row)).not.toMatch(RAW_CODE);
     }

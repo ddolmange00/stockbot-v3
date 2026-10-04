@@ -192,21 +192,6 @@
     "grade": null,
     "met": null
    },
-   "horizon": {
-    "code": "NO_JUDGMENT",
-    "eligible": [
-     "SWING",
-     "LONG_TERM"
-    ],
-    "favored": null,
-    "lead": 0.0,
-    "lead_min": 10.0,
-    "reason": "1·2위 차이 0.0점 < 10점 — 동점권, 판단 없음",
-    "reason_code": "TIE",
-    "rule": "outlook.horizon_compare.v1",
-    "second": "LONG_TERM",
-    "top": "SWING"
-   },
    "pattern": {
     "code": "BREAKOUT_LIVE",
     "detector": "MOMENTUM_52W",
@@ -256,13 +241,6 @@
     "id": "horizon.long_term",
     "source": "HORIZON_SCORES",
     "text": "중장기 지평 점수 59.9 (등급 C, 근거 충족률 100%) — 축: 재무 안정성 88 · 사업·공시 근거 20 · 자본 배분 40 · 재무 품질 86 · 성장 지속성 88 · 밸류에이션 25"
-   },
-   {
-    "as_of": "2026-09-27T17:04:54.220351Z",
-    "group": "horizon",
-    "id": "horizon.compare",
-    "source": "RULE",
-    "text": "지평 비교 규칙: 판단 없음 — 1·2위 차이 0.0점 < 10점 — 동점권, 판단 없음"
    },
    {
     "as_of": "2026-09-27T17:04:54.220351Z",
@@ -412,21 +390,6 @@
    "analysis_basis": "ANALYSIS",
    "authority": "RESEARCH_ONLY_THEORY_PRIOR_NOT_EXECUTION",
    "blank_reason": null,
-   "compare": {
-    "code": "NO_JUDGMENT",
-    "eligible": [
-     "SWING",
-     "LONG_TERM"
-    ],
-    "favored": null,
-    "lead": 0.0,
-    "lead_min": 10.0,
-    "reason": "1·2위 차이 0.0점 < 10점 — 동점권, 판단 없음",
-    "reason_code": "TIE",
-    "rule": "outlook.horizon_compare.v1",
-    "second": "LONG_TERM",
-    "top": "SWING"
-   },
    "formula_revision": "cb50b0de4af2860e",
    "pit_cutoff": "2026-09-27T17:04:54.220351Z",
    "scores": [
@@ -553,7 +516,8 @@
     }
    ],
    "stale": true,
-   "stale_after_hours": 20
+   "stale_after_hours": 20,
+   "note": "생산자 점수 그대로 — 데스크는 지평을 서로 견주어 판정하지 않음(러너 미사용). 단타는 정본에서 폐기된 전략, 그 점수는 연구용 참고"
   },
   "instrument": "AMD",
   "market": "US",
@@ -764,28 +728,6 @@
      {
       "part": "THESIS_INTACT",
       "when": "논지 무효 아님(①·③ 충족 ∧ 90일 공시 목록 완전)"
-     }
-    ]
-   },
-   "horizon": {
-    "id": "outlook.horizon_compare.v1",
-    "note": "점수는 생산자(horizon_scoring.py) 값 그대로 — 새 가중·합산 없음. 연구용 사전 점수이며 주문 입력이 아님",
-    "rows": [
-     {
-      "code": "NOT_READY",
-      "when": "저장된 지평 점수가 없거나 지금 분석 정본과 판본이 다름"
-     },
-     {
-      "code": "NO_JUDGMENT/INSUFFICIENT_HORIZONS",
-      "when": "상태 SCORED 인 지평이 2개 미만"
-     },
-     {
-      "code": "NO_JUDGMENT/TIE",
-      "when": "1위 − 2위 < 10점(생산자 등급 폭 20점의 절반)"
-     },
-     {
-      "code": "FAVORED",
-      "when": "1위 − 2위 ≥ 10점 — 1위 지평이 상대적으로 유리"
      }
     ]
    },
@@ -1181,12 +1123,6 @@
         "horizon.long_term"
        ],
        "text": "스윙 지평 점수는 59.9로 등급 C이며, 중장기 지평 점수 또한 59.9로 등급 C입니다."
-      },
-      {
-       "fact_ids": [
-        "horizon.compare"
-       ],
-       "text": "지평 비교 규칙에 따른 판단은 동점권으로 판단이 없습니다."
       }
      ],
      "text": "단타 지평 점수는 근거 부족으로 인해 점수가 없습니다. 스윙 지평 점수는 59.9로 등급 C이며, 중장기 지평 점수 또한 59.9로 등급 C입니다. 지평 비교 규칙에 따른 판단은 동점권으로 판단이 없습니다.",

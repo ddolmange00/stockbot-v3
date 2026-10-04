@@ -225,8 +225,6 @@ export type Domain =
   // §19.2 종목 종합 전망(ui.instrument_outlook.v1, 2026-09-28) — 서버 규칙표 결과 코드·사실 출처만
   | 'outlookStatus'
   | 'outlookPattern'
-  | 'outlookHorizon'
-  | 'outlookHorizonReason'
   | 'outlookGem'
   | 'outlookAcc'
   | 'outlookVerdict'
@@ -2266,16 +2264,6 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     TREND_TEMPLATE: '상승 추세(정배열)',
     NO_PATTERN: '뚜렷한 패턴 없음',
     NOT_READY: '일봉 부족 — 판정 불가',
-  },
-  /** `outlook.horizon_compare.v1` — 저장 지평 점수 비교(1·2위 차이 10점 이상일 때만). */
-  outlookHorizon: {
-    FAVORED: '상대적으로 유리',
-    NO_JUDGMENT: '판단 없음',
-    NOT_READY: '점수 없음',
-  },
-  outlookHorizonReason: {
-    TIE: '점수 차이가 작음(동점권)',
-    INSUFFICIENT_HORIZONS: '점수가 난 관점이 하나 이하',
   },
   /** 꿀종목(HIDDEN_GEM) 등급 — 러너 커널 등급 그대로. */
   outlookGem: {

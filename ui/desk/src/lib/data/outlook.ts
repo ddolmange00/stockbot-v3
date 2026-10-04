@@ -2,7 +2,7 @@
  * plan/UI.md §19.2 종목 종합 전망 — `ui.instrument_outlook.v1` 타입·가드와 요청 함수.
  *
  * - 사실은 전부 서버가 러너와 같은 함수·같은 lake 완료 일봉으로 만든다(패턴 · S04 시나리오 · 모아가기/꿀종목 · 지평 점수).
- *   세 결론(패턴 · 관점 비교 · 모아가기 편입 자격)은 서버의 판본 있는 규칙표(`rules`) 결과 코드다 — 화면은 판정하지 않고
+ *   두 결론(패턴 · 모아가기 편입 자격)은 서버의 판본 있는 규칙표(`rules`) 결과 코드다(지평 점수는 생산자 값 그대로 — 비교 판정 없음) — 화면은 판정하지 않고
  *   코드를 사전(glossary)으로 옮긴다.
  * - AI 요약(`summary`)은 로컬 LLM 해설(authority EXPLANATION_ONLY) — 문장마다 근거 사실 id 가 달려 있다. 없으면 없음과 사유.
  * - 쓰기는 `POST /api/v1/instrument/outlook/summary {market, symbol}` 하나(요약 요청 한 행 — 매매 명령 아님). 서버가 GET 으로
@@ -40,22 +40,9 @@ export interface OutlookFact {
   source: string | null;
 }
 
-export interface HorizonCompare {
-  rule: string | null;
-  code: string;
-  reason_code: string | null;
-  favored: string | null;
-  top: string | null;
-  second: string | null;
-  lead: number | null;
-  lead_min: number | null;
-  reason: string | null;
-}
-
 export interface Conclusions {
   pattern: { code: string; tags: string[]; detector: string | null };
   scenario: { s04: { status: string | null; code: string | null; state: string | null }; acc: { code: string } };
-  horizon: HorizonCompare | null;
   hidden_gem: { code: string; grade: string | null; chart: string | null; met: number | null };
 }
 
@@ -150,7 +137,8 @@ export interface OutlookData {
     age_hours: number | null;
     stale: boolean | null;
     analysis_basis: string | null;
-    compare: HorizonCompare | null;
+    /** 서버 문장 — 생산자 점수 그대로, 지평 비교 판정 없음(러너 미사용, 단타는 폐기된 전략). 옛 응답은 null. */
+    note: string | null;
     blank_reason: string | null;
   };
   rules: Readonly<Record<string, unknown>> | null;
@@ -171,22 +159,6 @@ const b = (o: Obj, k: string): boolean | null => {
 };
 const strs = (value: unknown, path: string): string[] => (value === null || value === undefined ? [] : list(value, path, (v, p) => str(v, p)));
 const maybe = (value: unknown): Obj | null => (value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Obj) : null);
-
-function compare(value: unknown, path: string): HorizonCompare | null {
-  const o = maybe(value);
-  if (!o) return null;
-  return {
-    rule: s(o, 'rule', path),
-    code: str(has(o, 'code', path), `${path}.code`),
-    reason_code: s(o, 'reason_code', path),
-    favored: s(o, 'favored', path),
-    top: s(o, 'top', path),
-    second: s(o, 'second', path),
-    lead: n(o, 'lead', path),
-    lead_min: n(o, 'lead_min', path),
-    reason: s(o, 'reason', path),
-  };
-}
 
 function values(value: unknown): Record<string, string | number | null> {
   const o = maybe(value);
@@ -274,7 +246,6 @@ export function parseOutlookData(value: unknown, path: string): OutlookData {
         s04: { status: s(s04c, 'status', cp), code: s(s04c, 'code', cp), state: s(s04c, 'state', cp) },
         acc: { code: s(accc, 'code', cp) ?? 'UNKNOWN' },
       },
-      horizon: compare(opt(co, 'horizon'), `${cp}.horizon`),
       hidden_gem: { code: str(has(go, 'code', cp), `${cp}.hidden_gem.code`), grade: s(go, 'grade', cp), chart: s(go, 'chart', cp), met: n(go, 'met', cp) },
     },
     pattern: pattern
@@ -348,7 +319,7 @@ export function parseOutlookData(value: unknown, path: string): OutlookData {
       age_hours: n(ho, 'age_hours', hp),
       stale: b(ho, 'stale'),
       analysis_basis: s(ho, 'analysis_basis', hp),
-      compare: compare(opt(ho, 'compare'), `${hp}.compare`),
+      note: s(ho, 'note', hp),
       blank_reason: s(ho, 'blank_reason', hp),
     },
     rules: maybe(opt(o, 'rules')),

@@ -2,7 +2,7 @@
   /**
    * 종목 요약 맨 위 — 종목 종합 전망(§19.2 `ui.instrument_outlook.v1`, 2026-09-28 대표님 "종목을 검색하면 자체 시나리오 생성 알고리즘을
    * 그 종목에 대입해 바로 시나리오 산출 … 요약에 다 들어가야").
-   * ① 한 줄 결론 네 행(패턴 · 시나리오 · 관점 · 꿀종목) — 서버 결론 코드를 사전으로 옮긴 글자(판정은 서버 규칙표).
+   * ① 한 줄 결론 세 행(패턴 · 시나리오 · 꿀종목) + 지평 점수(생산자 값 그대로, 비교 판정 없음) — 서버 결론 코드를 사전으로 옮긴 글자(판정은 서버 규칙표).
    * ② AI 요약(로컬 LLM 해설, 문장마다 근거 사실 — 올리면 사실 원문) — 없으면 없음과 사유, 생성 중이면 생성 중.
    * ③ [근거 펼치기] — 추세 템플릿·박스·52주 · S04 시나리오(시장 후보 카드와 같은 그리기) · 모아가기/꿀종목 · 지평 점수 · 규칙표 · 사실 원문.
    * 원천은 자동매매와 같다: 러너와 같은 함수·같은 lake 완료 일봉(서버가 보장). 화면은 값·판정을 만들지 않는다.
@@ -65,10 +65,10 @@
         </dd>
       </div>
       <div class="row">
-        <dt>관점</dt>
+        <dt>지평 점수</dt>
         <dd>
-          <b>{lines.horizon}</b>
-          {#if hs}<span class="k tnum">{hs}</span>{/if}
+          {#if hs}<b class="tnum">{hs}</b>{/if}
+          {#if d.horizons.note}<span class="k">{d.horizons.note}</span>{/if}
           {#if d.horizons.stale}<Mark reason={`지평 점수 분석 기준 ${d.horizons.age_hours ?? '?'}시간 전 — 오래된 분석`} tone="warn" />{/if}
           {#if !hs && d.horizons.blank_reason}<span class="k">{d.horizons.blank_reason}</span>{/if}
         </dd>
@@ -161,7 +161,6 @@
       {:else}
         <p class="line">{d.horizons.blank_reason ?? '지평 점수 없음'}</p>
       {/if}
-      {#if d.horizons.compare}<p class="line">비교 — <Term domain="outlookHorizon" code={d.horizons.compare.code} />{d.horizons.compare.reason ? ` · ${d.horizons.compare.reason}` : ''}</p>{/if}
 
       <h3 class="sub">규칙표 <span class="dim">— 서버가 판정에 쓴 판본</span></h3>
       {#each Object.values(d.rules ?? {}) as r, i (i)}

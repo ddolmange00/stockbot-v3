@@ -11,8 +11,12 @@
 //! Read only, like `ui.scenario_request.v1`: nothing is recorded, reserved,
 //! ordered or changed in the runner; the POST writes one queue row and nothing
 //! else. No new judgment is made here — every verdict is a kernel's, and the
-//! three places this module combines verdicts are versioned rule tables stated
-//! in the answer ([`PATTERN_RULE`], [`HORIZON_RULE`], [`ACC_RULE`]).
+//! two places this module combines verdicts are versioned rule tables stated
+//! in the answer ([`PATTERN_RULE`], [`ACC_RULE`]). The stored horizon scores
+//! are shown as their producer wrote them and never compared: a "relatively
+//! favoured horizon" would be a judgement of the desk alone — the runner uses
+//! none, and 단타 is a strategy the 2026-09-14 direction discontinued (the
+//! desk-vs-runner audit, 2026-10-04 §A; the comparison rule is gone).
 //!
 //! # The same functions as the runner
 //!
@@ -81,8 +85,6 @@ use crate::shadow_config::ShadowConfig;
 pub const INSTRUMENT_OUTLOOK: &str = "ui.instrument_outlook.v1";
 /// The pattern conclusion's rule table.
 pub const PATTERN_RULE: &str = "outlook.pattern.v1";
-/// The horizon comparison's rule table.
-pub const HORIZON_RULE: &str = "outlook.horizon_compare.v1";
 /// The ACCUMULATE entry-eligibility conjunction.
 pub const ACC_RULE: &str = "outlook.acc_eligibility.v1";
 /// The refusal the runner gives every sized ACCUMULATE tranche:
@@ -95,12 +97,11 @@ pub const ACC_RULE: &str = "outlook.acc_eligibility.v1";
 pub const ACCUMULATE_UNMANAGED: &str = "ACCUMULATE_UNMANAGED";
 /// The no-trade reason the runner records with [`ACCUMULATE_UNMANAGED`].
 pub const ACCUMULATE_UNMANAGED_REASON: &str = "SAFETY_DENY";
-/// The fact texts' revision (a change re-keys every digest).
-pub const FACTS_REVISION: &str = "outlook.facts.v1";
-/// [`HORIZON_RULE`]: the least lead, in score points, for one horizon to be
-/// the relatively favoured one — half the producer's grade band (its grades
-/// are 20-point bands: `A ≥ 80`, `B 60–79.9`, `C < 60`).
-pub const HORIZON_LEAD_MIN: f64 = 10.0;
+/// The fact texts' revision (a change re-keys every digest): v2 = no
+/// horizon comparison fact.
+pub const FACTS_REVISION: &str = "outlook.facts.v2";
+/// The horizons block's note (`horizons.note`).
+pub const HORIZONS_NOTE: &str = "생산자 점수 그대로 — 데스크는 지평을 서로 견주어 판정하지 않음(러너 미사용). 단타는 정본에서 폐기된 전략, 그 점수는 연구용 참고";
 /// A stored analysis older than this (its `pit_cutoff`) is stale — the
 /// analysis request route's own rule.
 pub const SCORES_STALE_AFTER_HOURS: i64 = super::analysis_request::STALE_AFTER_HOURS;
@@ -444,7 +445,7 @@ impl Facts {
 fn digest(facts: &[Fact]) -> String {
     let body = json!({
         "revision": FACTS_REVISION,
-        "rules": [PATTERN_RULE, HORIZON_RULE, ACC_RULE],
+        "rules": [PATTERN_RULE, ACC_RULE],
         "facts": facts.iter().map(Fact::json).collect::<Vec<_>>(),
     });
     hex::encode(Sha256::digest(body.to_string().as_bytes()))
@@ -1150,8 +1151,8 @@ fn acc_block(core: AccCore<'_>, facts: &mut Facts, files: &mut Vec<SourceFile>) 
 
 // ── horizons ────────────────────────────────────────────────────────────────
 
-/// The stored horizon scores as the overview page reads them, and the
-/// [`HORIZON_RULE`] comparison.
+/// The stored horizon scores as the overview page reads them — shown, never
+/// compared (module doc).
 fn horizon_block(
     root: &Path,
     names: &super::briefing::NameIndex,
@@ -1166,13 +1167,13 @@ fn horizon_block(
         Err(_) => {
             let why = "종목분석을 지금 읽지 못함(잠시 뒤 다시)".to_string();
             facts.push(
-                "horizon.compare",
+                "horizon.missing",
                 "horizon",
                 format!("지평 점수 없음 — {why}"),
                 None,
                 "HORIZON_SCORES",
             );
-            return json!({"scores": [], "compare": compare_value("NOT_READY", None, None, None, &[], Some(&why)), "blank_reason": why});
+            return json!({"scores": [], "note": HORIZONS_NOTE, "blank_reason": why});
         }
     };
     files.extend(read_files);
@@ -1220,13 +1221,13 @@ fn horizon_block(
     let Some(hs) = hs else {
         let why = gap.unwrap_or_else(|| "지평 점수 없음".to_string());
         facts.push(
-            "horizon.compare",
+            "horizon.missing",
             "horizon",
             format!("단타·스윙·중장기 지평 점수 없음 — {why}"),
             None,
             "HORIZON_SCORES",
         );
-        return json!({"scores": [], "compare": compare_value("NOT_READY", None, None, None, &[], Some(&why)), "blank_reason": why});
+        return json!({"scores": [], "note": HORIZONS_NOTE, "blank_reason": why});
     };
     let pit = str_of(hs, "pit_cutoff").map(str::to_string);
     let pit_ns = pit
@@ -1236,7 +1237,6 @@ fn horizon_block(
     let age_hours = pit_ns.map(|p| (now_ns - p) / 3_600_000_000_000);
     let stale = age_hours.map(|h| h > SCORES_STALE_AFTER_HOURS);
     let mut rows = Vec::new();
-    let mut eligible: Vec<(&str, f64)> = Vec::new();
     for horizon in HORIZONS {
         let score = hs.get("scores").and_then(|s| s.get(horizon));
         let status = score.and_then(|s| str_of(s, "status")).unwrap_or("MISSING");
@@ -1280,11 +1280,6 @@ fn horizon_block(
                     .collect()
             })
             .unwrap_or_default();
-        if status == "SCORED"
-            && let Some(v) = value
-        {
-            eligible.push((horizon, v));
-        }
         let word = horizon_word(horizon);
         let axes_text: Vec<String> = axes
             .iter()
@@ -1339,26 +1334,6 @@ fn horizon_block(
             "missing_evidence": missing, "gates": gates, "axes": axes,
         }));
     }
-    // HORIZON_RULE.
-    let compare = compare_horizons(eligible);
-    facts.push(
-        "horizon.compare",
-        "horizon",
-        match str_of(&compare, "code") {
-            Some("FAVORED") => format!(
-                "지평 비교 규칙: {} 점수가 {} 보다 {}점 높아 상대적으로 유리 (차이 {HORIZON_LEAD_MIN}점 이상일 때만 판정)",
-                horizon_word(str_of(&compare, "favored").unwrap_or("")),
-                horizon_word(str_of(&compare, "second").unwrap_or("")),
-                compare.get("lead").and_then(Value::as_f64).map_or("—".into(), |l| num(l, 1))
-            ),
-            _ => format!(
-                "지평 비교 규칙: 판단 없음 — {}",
-                str_of(&compare, "reason").unwrap_or("—")
-            ),
-        },
-        pit.as_deref(),
-        "RULE",
-    );
     if basis == "DEEP_ANALYSIS" {
         facts.push(
             "horizon.basis",
@@ -1390,70 +1365,8 @@ fn horizon_block(
         "authority": str_of(hs, "authority"),
         "aggregation_rule": str_of(hs, "aggregation_rule"),
         "formula_revision": str_of(hs, "formula_revision"),
-        "compare": compare,
+        "note": HORIZONS_NOTE,
         "blank_reason": null,
-    })
-}
-
-/// [`HORIZON_RULE`] over the horizons whose status is `SCORED`
-/// (`(horizon, score)`, any order).
-pub fn compare_horizons(mut eligible: Vec<(&str, f64)>) -> Value {
-    // Stable: equal scores keep the producer's horizon order (a tie is no
-    // judgment anyway).
-    eligible.sort_by(|a, b| b.1.total_cmp(&a.1));
-    let names: Vec<&str> = eligible.iter().map(|(h, _)| *h).collect();
-    if eligible.len() < 2 {
-        return compare_value(
-            "NO_JUDGMENT",
-            Some("INSUFFICIENT_HORIZONS"),
-            eligible.first().copied(),
-            None,
-            &names,
-            Some("점수가 난 지평이 둘보다 적음 — 상대 비교 없음"),
-        );
-    }
-    let (top, second) = (eligible[0], eligible[1]);
-    let lead = ((top.1 - second.1) * 10.0).round() / 10.0;
-    if lead < HORIZON_LEAD_MIN {
-        compare_value(
-            "NO_JUDGMENT",
-            Some("TIE"),
-            Some(top),
-            Some(second),
-            &names,
-            Some(&format!(
-                "1·2위 차이 {}점 < {HORIZON_LEAD_MIN}점 — 동점권, 판단 없음",
-                num(lead, 1)
-            )),
-        )
-    } else {
-        compare_value("FAVORED", None, Some(top), Some(second), &names, None)
-    }
-}
-
-fn compare_value(
-    code: &str,
-    reason_code: Option<&str>,
-    top: Option<(&str, f64)>,
-    second: Option<(&str, f64)>,
-    eligible: &[&str],
-    reason: Option<&str>,
-) -> Value {
-    let lead = match (top, second) {
-        (Some(a), Some(b)) => Some(((a.1 - b.1) * 10.0).round() / 10.0),
-        _ => None,
-    };
-    json!({
-        "rule": HORIZON_RULE,
-        "code": code,
-        "reason_code": reason_code,
-        "favored": (code == "FAVORED").then(|| top.map(|t| t.0)).flatten(),
-        "top": top.map(|t| t.0),
-        "second": second.map(|s| s.0),
-        "lead": lead,
-        "lead_min": HORIZON_LEAD_MIN,
-        "eligible": eligible,
-        "reason": reason,
     })
 }
 
@@ -1550,16 +1463,6 @@ fn rules_value() -> Value {
             ],
             "note": "여러 개가 성립하면 모두 tags 에 싣고, 대표 코드는 위 순서의 첫 것",
         },
-        "horizon": {
-            "id": HORIZON_RULE,
-            "rows": [
-                {"code": "NOT_READY", "when": "저장된 지평 점수가 없거나 지금 분석 정본과 판본이 다름"},
-                {"code": "NO_JUDGMENT/INSUFFICIENT_HORIZONS", "when": "상태 SCORED 인 지평이 2개 미만"},
-                {"code": "NO_JUDGMENT/TIE", "when": format!("1위 − 2위 < {HORIZON_LEAD_MIN}점(생산자 등급 폭 20점의 절반)")},
-                {"code": "FAVORED", "when": format!("1위 − 2위 ≥ {HORIZON_LEAD_MIN}점 — 1위 지평이 상대적으로 유리")},
-            ],
-            "note": "점수는 생산자(horizon_scoring.py) 값 그대로 — 새 가중·합산 없음. 연구용 사전 점수이며 주문 입력이 아님",
-        },
         "acc": {
             "id": ACC_RULE,
             "rows": [
@@ -1618,7 +1521,6 @@ pub fn outlook(
             json!({
                 "pattern": {"rule": PATTERN_RULE, "code": "NOT_READY", "tags": [], "detector": null},
                 "scenario": {"s04": {"status": "NOT_READY", "code": code}, "acc": {"code": "NOT_READY"}},
-                "horizon": horizons.get("compare").cloned().unwrap_or(Value::Null),
                 "hidden_gem": {"code": "NOT_READY", "grade": null},
             }),
         );
@@ -1838,7 +1740,6 @@ pub fn outlook(
                         "state": s04.get("scenario").and_then(|s| str_of(s, "state"))},
                 "acc": {"code": acc.eligibility.code(), "rule": ACC_RULE},
             },
-            "horizon": horizons.get("compare").cloned().unwrap_or(Value::Null),
             "hidden_gem": {
                 "code": acc.code,
                 "grade": acc.grade,
@@ -2411,42 +2312,6 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
-    }
-
-    /// `HORIZON_RULE` boundaries: a lead of exactly ten points favours the
-    /// leader, 9.9 is a tie, one scored horizon (or none) is no comparison,
-    /// and only the first two count. Float noise in the difference does not
-    /// move a boundary (the producer's scores have one decimal).
-    #[test]
-    fn the_horizon_rule_favours_only_a_ten_point_lead() {
-        let c = compare_horizons(vec![("LONG_TERM", 60.0), ("SWING", 70.0)]);
-        assert_eq!(c["code"], "FAVORED");
-        assert_eq!(c["favored"], "SWING");
-        assert_eq!(c["second"], "LONG_TERM");
-        assert_eq!(c["lead"], 10.0);
-        let c = compare_horizons(vec![("SWING", 70.3), ("LONG_TERM", 60.3)]);
-        assert_eq!(c["code"], "FAVORED", "{c}");
-        let c = compare_horizons(vec![("SWING", 69.9), ("LONG_TERM", 60.0)]);
-        assert_eq!(c["code"], "NO_JUDGMENT");
-        assert_eq!(c["reason_code"], "TIE");
-        assert_eq!(c["favored"], Value::Null);
-        assert_eq!(c["top"], "SWING");
-        let c = compare_horizons(vec![("SWING", 60.0), ("LONG_TERM", 60.0)]);
-        assert_eq!(c["reason_code"], "TIE");
-        for scored in [vec![("SWING", 95.0)], vec![]] {
-            let c = compare_horizons(scored);
-            assert_eq!(c["code"], "NO_JUDGMENT");
-            assert_eq!(c["reason_code"], "INSUFFICIENT_HORIZONS");
-            assert_eq!(c["favored"], Value::Null);
-        }
-        let c = compare_horizons(vec![
-            ("INTRADAY", 50.0),
-            ("SWING", 85.0),
-            ("LONG_TERM", 74.9),
-        ]);
-        assert_eq!(c["favored"], "SWING");
-        assert_eq!(c["second"], "LONG_TERM");
-        assert_eq!(c["lead"], 10.1);
     }
 
     fn detectors(evaluated: bool) -> Value {
