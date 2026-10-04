@@ -2,7 +2,10 @@
 """Company analysis refresh — one market, one bounded batch (replaces the worker's analysis drain).
 
     C:\\stock\\venv-desk\\Scripts\\python.exe scripts\\ops\\data_jobs\\company_analysis.py
-        --market KR|US [--limit 8] [--max-age-hours 20] [--env-file env\\trade.env]
+        --market KR|US [--limit 8] [--daily-budget 300] [--max-age-hours 20]
+        [--coverage-max-age-hours 120] [--us-coverage 500]
+        [--runtime-state C:/stock/state --shadow-config C:/stock/deploy/shadow_config.json]
+        [--env-file env\\trade.env]
 
 ``stock-surface`` shows the instrument's stored analysis (the analysis lake, ``analysis_deep.v1`` —
 ``CompanyAnalysisStore``) on the instrument page (``/api/v1/instrument``). Until the cutover almost all of them were produced for candidates the
@@ -12,11 +15,19 @@ runner, and the worker that drained the queue stops at cutover. One run of this 
 
 1. drains the market's pending desk requests (``data/state/analysis_jobs``, any actor — the owner's
    desk requests, the Toss poller's holdings), oldest first;
-2. then refreshes the names the desk shows for that market whose stored analysis is missing or
-   older than ``--max-age-hours`` (its ``pit_cutoff``): the active watchlist, then the latest
-   unexpired scan-candidate file of the market, in the producer's order. Each gets one
-   deterministic request per market trading date (``data-analyze-<m>-<symbol>-<yyyymmdd>``,
-   actor ``data_jobs``), so a re-run the same day never repeats a success or retries a failure.
+2. then refreshes the due names of the refresh population (``stockbot/analysis/
+   analysis_refresh_universe.py``), in tier order — the runner's holdings and live candidates
+   (``--runtime-state``/``--shadow-config``, read-only), the owner's desk requests of the last 30
+   days, the active watchlist, the newest unexpired scan-candidate file, the ranked coverage set (KR
+   KOSPI200 + KOSDAQ150 constituents, US ``--us-coverage`` common stocks, both by lake 20-session
+   turnover) and every other stored analysis — retired-path records (a section stored as "provider
+   not configured") first inside each tier. Due = missing, retired-path, or older than
+   ``--max-age-hours`` (``--coverage-max-age-hours`` for the coverage set and the rest). At most
+   ``--daily-budget`` refresh runs per market trading date (all runs together) and ``--limit`` per
+   run. Each gets one deterministic request per market trading date
+   (``data-analyze-<m>-<symbol>-<yyyymmdd>``, actor ``data_jobs``), so a re-run the same day never
+   repeats a success or retries a failure. The log names every source that could not be read and
+   how many due names were left for the next run.
 
 3. with ``--sec-refill-before DATE`` (US), then re-runs stored analyses whose financials are not SEC
    companyfacts (``non_sec_fundamentals_symbols`` — the names the padded-``cik`` parser defect left
@@ -35,9 +46,6 @@ At most ``--limit`` analyses run per call. Each one is ``scripts/analyze_stock.p
 and SEC/Finnhub) — the same producer, called without ``TraderEnvGuard`` (the S8-H fence refuses it
 after the cutover) and with the producer view of the settings. The surface projection of the job
 states is left to ``surface_refresh``.
-
-Not covered (a gap to close in the runtime, not here): the Rust runner's own candidates
-(``candidate_record``) are not a population yet — no producer-readable export of them exists.
 
 Exit: 0 = every run succeeded or nothing was due · 1 = the ``KIS_QUOTE_*`` split is missing ·
 2 = at least one analysis failed (its job carries the reason) · 5 = fenced.
@@ -68,6 +76,13 @@ from _common import (
 
 JOB = "company_analysis"
 ACTOR = "data_jobs"
+#: Refresh analyses per market and trading date (all runs together). Measured 2026-10-01..03: one
+#: analysis takes 11-30 s (8 per run in 1.5-4 min), so 300 is ~1.5 h of producer time a day per
+#: market; the steady population (holdings + live candidates + desk demand + watchlist daily, the
+#: coverage set and the rest every 5 days) fits in it once the retired backlog is through.
+DEFAULT_DAILY_BUDGET = 300
+DEFAULT_COVERAGE_MAX_AGE_HOURS = 120.0
+DEFAULT_US_COVERAGE = 500
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -82,6 +97,37 @@ def build_parser() -> argparse.ArgumentParser:
         help="an analysis whose pit_cutoff is older than this is refreshed (default 20)",
     )
     parser.add_argument("--no-drain", action="store_true", help="skip pending desk requests")
+    parser.add_argument(
+        "--daily-budget",
+        type=int,
+        default=DEFAULT_DAILY_BUDGET,
+        help=(
+            "refresh analyses per market trading date across all runs (default "
+            f"{DEFAULT_DAILY_BUDGET}); pending desk requests do not count"
+        ),
+    )
+    parser.add_argument(
+        "--coverage-max-age-hours",
+        type=float,
+        default=DEFAULT_COVERAGE_MAX_AGE_HOURS,
+        help=(
+            "age limit of the coverage set and of the other stored analyses (default "
+            f"{DEFAULT_COVERAGE_MAX_AGE_HOURS:g}); holdings, runner candidates, desk demand, the "
+            "watchlist and candidate files use --max-age-hours"
+        ),
+    )
+    parser.add_argument(
+        "--us-coverage", type=int, default=DEFAULT_US_COVERAGE,
+        help=f"US coverage = this many common stocks by 20-session turnover (default {DEFAULT_US_COVERAGE})",
+    )
+    parser.add_argument("--runtime-state", action="append", default=[],
+                        help="Rust runner state directory (runtime.sqlite, read-only) — paired with --shadow-config")
+    parser.add_argument("--shadow-config", action="append", default=[],
+                        help="that runner's shadow_config.v1 (instrument → symbol)")
+    parser.add_argument(
+        "--canonical-root", default=None,
+        help="lake canonical root (default: <observe>/../lake/canonical) — index constituents and D1 turnover",
+    )
     parser.add_argument(
         "--sec-refill-before",
         default=None,
@@ -255,11 +301,94 @@ def candidate_symbols(settings: Any, market: str, *, now: datetime) -> tuple[lis
     return [], None
 
 
+def refresh_runs_today(state_dir: Path, market: str, trading_date: str) -> int:
+    """Refresh analyses this job already ran for ``market`` on ``trading_date`` (its own request ids
+    that reached SUCCEEDED or FAILED) — what the daily budget has spent."""
+    from stockbot.analysis.analyze_symbol_jobs import AnalyzeSymbolJobStatus, AnalyzeSymbolJobStore
+    from stockbot.shared.paths import analysis_jobs_dir
+
+    suffix = trading_date.replace("-", "")
+    store = AnalyzeSymbolJobStore(state_dir)
+    used = 0
+    for path in analysis_jobs_dir(state_dir).glob(f"data-analyze-{market.lower()}-*-{suffix}.json"):
+        try:
+            job = store.load(path.stem)
+        except ValueError:
+            continue
+        if job is not None and job.status in (
+            AnalyzeSymbolJobStatus.SUCCEEDED, AnalyzeSymbolJobStatus.FAILED,
+        ):
+            used += 1
+    return used
+
+
+def stored_analysis_states(observe_dir: Path, market: str):
+    from stockbot.analysis.analysis_refresh_universe import stored_states
+    from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
+
+    return stored_states(CompanyAnalysisStore(observe_dir).texts(market))
+
+
+def refresh_sources(
+    args: argparse.Namespace, settings: Any, market: str, *, state_dir: Path, observe_dir: Path,
+    now: datetime,
+) -> tuple[dict[str, list[str]], list[str], str | None]:
+    """The refresh population by tier (``analysis_refresh_universe`` docstring), the notes of every
+    source that could not be read (logged — an unreadable source is never an empty one silently), and
+    the candidate file used."""
+    from stockbot.analysis import analysis_refresh_universe as universe
+    from stockbot.shared.utils.atomic_json import read_json_or_none
+
+    sources: dict[str, list[str]] = {}
+    notes: list[str] = []
+
+    def read(tier: str, reader) -> None:
+        try:
+            sources[tier] = list(reader())
+        except Exception as exc:  # one unreadable source must not stop the others
+            notes.append(f"{tier} 읽지 못함 — {type(exc).__name__}: {str(exc)[:160]}")
+
+    if len(args.runtime_state) != len(args.shadow_config):
+        notes.append("--runtime-state 와 --shadow-config 의 수가 다르다 — 러너 보유·후보 없이 진행")
+    elif args.runtime_state:
+        held, live, runner_notes = universe.runner_symbols(
+            [(Path(s), (Path(c),)) for s, c in zip(args.runtime_state, args.shadow_config, strict=True)],
+            market,
+        )
+        sources["HOLDING"], sources["RUNNER_CANDIDATE"] = held, live
+        notes.extend(runner_notes)
+    else:
+        notes.append("러너 배포 미지정(--runtime-state · --shadow-config) — 러너 보유·후보 없음")
+    read("DESK_DEMAND", lambda: universe.desk_demand_symbols(
+        Path(state_dir) / "analysis_requests.sqlite", market, now=now,
+    ))
+    read("WATCHLIST", lambda: watchlist_symbols(settings, market))
+    cand, cand_file = candidate_symbols(settings, market, now=now)
+    sources["CANDIDATE_FILE"] = cand
+    canonical = Path(args.canonical_root) if args.canonical_root else Path(observe_dir).parent / "lake" / "canonical"
+    try:
+        if market == "KR":
+            members, label = universe.kr_index_constituents(canonical)
+        else:
+            master = read_json_or_none(Path(state_dir) / "us_universe_master.json")
+            members = universe.us_common_symbols(master if isinstance(master, dict) else None)
+            label = f"미장 명부 보통주 {len(members)}"
+        if not members:
+            raise ValueError("구성 종목 0")
+        order, rank_note = universe.lake_turnover_rank(canonical, market, members, now=now)
+        sources["COVERAGE"] = order if market == "KR" else order[: max(args.us_coverage, 0)]
+        notes.append(f"COVERAGE {label} · {rank_note} · 실행 대상 {len(sources['COVERAGE'])}")
+    except Exception as exc:
+        notes.append(f"COVERAGE 읽지 못함 — {type(exc).__name__}: {str(exc)[:160]}")
+    return sources, notes, cand_file
+
+
 def main(argv: list[str] | None = None, *, now: datetime | None = None, runner=None) -> int:
     args = build_parser().parse_args(argv)
     enter_cwd(args.cwd)
     market = args.market
 
+    from stockbot.analysis.analysis_refresh_universe import TIERS, refresh_plan
     from stockbot.analysis.analyze_symbol_jobs import (
         AnalyzeSymbolJobError,
         AnalyzeSymbolJobStatus,
@@ -325,24 +454,43 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None, runner=N
             )
             queue.extend(job.request_id for job in pending)
         trading_date = market_trading_date(market, moment)
-        max_age = timedelta(hours=args.max_age_hours)
-        fresh = 0
-        cand, cand_file = candidate_symbols(settings, market, now=moment)
-        seen: set[str] = set()
-        for raw_symbol in [*watchlist_symbols(settings, market), *cand]:
-            if len(queue) >= args.limit:
-                break
+        drained = len(queue)
+        used = refresh_runs_today(state_dir, market, trading_date)
+        room = max(min(args.limit - drained, args.daily_budget - used), 0)
+
+        def normalize(raw_symbol: str) -> str | None:
             try:
-                symbol = normalize_analysis_symbol(market, raw_symbol)
+                return normalize_analysis_symbol(market, raw_symbol)
             except (AnalyzeSymbolJobError, ValueError):
                 log(f"[{JOB}] skip unusable symbol {raw_symbol!r}")
-                continue
+                return None
+
+        sources, notes, cand_file = refresh_sources(
+            args, settings, market, state_dir=state_dir, observe_dir=observe_dir, now=moment,
+        )
+        for note in notes:
+            log(f"[{JOB}] {market} source: {note}")
+        plan = refresh_plan(
+            sources, stored_analysis_states(observe_dir, market),
+            now=moment, max_age=timedelta(hours=args.max_age_hours),
+            long_max_age=timedelta(hours=args.coverage_max_age_hours), normalize=normalize,
+        )
+        due: list[tuple[str, str]] = [(item.symbol, f"{item.tier}/{item.reason}") for item in plan.due]
+        if args.sec_refill_before and market == "US":
+            # Freshness does not matter here: a fresh analysis on Finnhub ratios is still the gap.
+            due.extend(
+                (symbol, "SEC_REFILL/NON_SEC")
+                for symbol in non_sec_fundamentals_symbols(observe_dir, market, args.sec_refill_before)
+            )
+        picked: dict[str, int] = {}
+        seen: set[str] = set()
+        terminal_today = 0
+        for symbol, why in due:
+            if room <= 0:
+                break
             if symbol in seen:
                 continue
             seen.add(symbol)
-            if analysis_is_fresh(observe_dir, market, symbol, now=moment, max_age=max_age):
-                fresh += 1
-                continue
             request_id = request_id_for(market, symbol, trading_date)
             job = store.load(request_id) or submit_analyze_symbol(
                 state_dir,
@@ -360,31 +508,29 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None, runner=N
                 and request_id not in queue
             ):
                 queue.append(request_id)
-        refill = 0
-        if args.sec_refill_before and market == "US":
-            # Freshness does not matter here: a fresh analysis on Finnhub ratios is still the gap.
-            for symbol in non_sec_fundamentals_symbols(observe_dir, market, args.sec_refill_before):
-                if len(queue) >= args.limit:
-                    break
-                if symbol in seen:
-                    continue
-                seen.add(symbol)
-                request_id = request_id_for(market, symbol, trading_date)
-                job = store.load(request_id) or submit_analyze_symbol(
-                    state_dir,
-                    symbol=symbol,
-                    fallback_name=symbol,
-                    actor=ACTOR,
-                    market=market,
-                    request_id=request_id,
-                    requested_at=moment.isoformat(),
-                )
-                if (
-                    job.status in (AnalyzeSymbolJobStatus.PENDING, AnalyzeSymbolJobStatus.RUNNING)
-                    and request_id not in queue
-                ):
-                    queue.append(request_id)
-                    refill += 1
+                picked[why] = picked.get(why, 0) + 1
+                room -= 1
+            else:
+                terminal_today += 1
+        # Due names this run did not reach (budget or --limit) and that have not run today either.
+        left = 0
+        for symbol in dict.fromkeys(s for s, _ in due):
+            if symbol in seen:
+                continue
+            job = store.load(request_id_for(market, symbol, trading_date))
+            if job is None or job.status in (
+                AnalyzeSymbolJobStatus.PENDING, AnalyzeSymbolJobStatus.RUNNING,
+            ):
+                left += 1
+        refill = sum(n for why, n in picked.items() if why.startswith("SEC_REFILL"))
+        fresh = sum(plan.fresh.values())
+        log(
+            f"[{JOB}] {market} plan "
+            + " ".join(f"{tier}={plan.seen.get(tier, 0)}(fresh {plan.fresh.get(tier, 0)})"
+                       for tier in TIERS if plan.seen.get(tier))
+            + f" · due={len({s for s, _ in due})} · today ran={used} budget={args.daily_budget}"
+            + " · picked " + (", ".join(f"{why}={n}" for why, n in sorted(picked.items())) or "none")
+        )
         succeeded = failed = 0
         for request_id in queue[: args.limit]:
             try:
@@ -394,10 +540,13 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None, runner=N
                 log(f"[{JOB}] {request_id} failed — {type(exc).__name__}")
                 continue
             succeeded += 1
+        # left = due names this run did not reach (budget or --limit), plus queued requests past
+        # --limit; already-run-today names are not "left" (they ran).
         log(
             f"[{JOB}] {market} candidates_file={cand_file} fresh={fresh} sec_refill={refill} "
-            f"ran={succeeded + failed} succeeded={succeeded} failed={failed} "
-            f"left={max(len(queue) - args.limit, 0)}"
+            f"drained={drained} ran={succeeded + failed} succeeded={succeeded} failed={failed} "
+            f"already_ran_today={terminal_today} "
+            f"left={left + max(len(queue) - args.limit, 0)}"
         )
         return EXIT_PROVIDER if failed else EXIT_OK
 

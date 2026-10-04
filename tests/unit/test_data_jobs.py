@@ -762,6 +762,93 @@ def test_company_analysis_refreshes_only_stale_names_once_per_day(in_process):
     assert ran == []
 
 
+def test_company_analysis_refreshes_the_current_population_within_the_daily_budget(in_process):
+    """10-04 audit: the KR batch saw only the watchlist (candidate files stopped 09-25) and the log
+    always said left=0. Now: runner holdings → live candidates → desk demand → watchlist → … →
+    stored backlog (retired path first), at most --limit per run and --daily-budget per day, and
+    the log says how many due names are left."""
+    import sqlite3
+
+    from tests.unit._analysis_lake import store_raw_analysis
+
+    from stockbot.analysis.analyze_symbol_jobs import AnalyzeSymbolJobStore
+    from stockbot.shared.paths import watchlist_path
+    from stockbot.shared.watchlist import WatchlistCurationStore, add_registration
+
+    module = _load("company_analysis")
+    requests_job = _load("analysis_requests")
+    state, observe = in_process / "state", in_process / "observe"
+    now = datetime(2026, 10, 5, 0, 30, tzinfo=UTC)
+    # runner: one open position, a SCENARIO_READY and an OBSERVING candidate (read-only reader)
+    runner = in_process / "runner"
+    runner.mkdir()
+    conn = sqlite3.connect(runner / "runtime.sqlite")
+    conn.executescript("""
+        CREATE TABLE candidate_record (candidate_id TEXT PRIMARY KEY, instrument_id TEXT, state TEXT,
+          created_at_ns INTEGER, terminal_reason TEXT, ended_at_ns INTEGER);
+        CREATE TABLE position_state (position_id TEXT PRIMARY KEY, instrument_id TEXT,
+          updated_at_ns INTEGER, state_json TEXT);
+        INSERT INTO candidate_record VALUES ('c1', 'i300', 'OBSERVING', 9, NULL, NULL),
+                                            ('c2', 'i200', 'SCENARIO_READY', 5, NULL, NULL);
+        INSERT INTO position_state VALUES ('p1', 'i100', 1, '{"phase": "OPEN"}');
+    """)
+    conn.commit()
+    conn.close()
+    config = in_process / "shadow_config.json"
+    config.write_text(json.dumps({"instruments": [
+        {"instrument_id": f"i{n}", "venue_symbol": {"market": "KR", "symbol": f"000{n}"}} for n in (100, 200, 300)
+    ]}), encoding="utf-8")
+    # desk demand: one request 2 days ago, one 40 days ago (out of the window)
+    state.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(state / "analysis_requests.sqlite")
+    conn.executescript(requests_job.DDL)
+    for rid, symbol, days in (("r1", "000500", 2), ("r2", "000600", 40)):
+        conn.execute(
+            "INSERT INTO requests (request_id, market, symbol, state, requested_at_us) VALUES (?, 'KR', ?, 'DONE', ?)",
+            (rid, symbol, int((now - timedelta(days=days)).timestamp() * 1_000_000)),
+        )
+    conn.commit()
+    conn.close()
+    records: dict = {}
+    for symbol in ("005930", "000660"):
+        records = add_registration(records, symbol, "manual", "test", on_date="2026-09-25")
+    WatchlistCurationStore(watchlist_path(state)).save(records)
+    _analysis(observe, "KR", "005930", now - timedelta(hours=1))      # watchlist, fresh
+    _analysis(observe, "KR", "000660", now - timedelta(hours=30))     # watchlist, stale
+    store_raw_analysis(observe, "KR", "000700", {"evidence": {"sections": [   # the retired producer's
+        {"section": "investor_flow", "blank_reason": "investor_flow provider not configured"},
+    ]}}, pit_cutoff=(now - timedelta(days=20)).isoformat())
+    _analysis(observe, "KR", "000800", now - timedelta(hours=50))     # stored only, inside 120 h
+    _analysis(observe, "KR", "000900", now - timedelta(hours=200))    # stored only, past 120 h
+    env = _env_file(in_process / "trade.env", {
+        "DATA_STATE_DIR": str(state), "DATA_OBSERVE_DIR": str(observe), "DASHBOARD_STATE_DIR": str(state),
+    })
+    store = AnalyzeSymbolJobStore(state)
+    ran: list[str] = []
+
+    def run(request_id: str) -> None:
+        ran.append(request_id.split("-")[3])
+        store.start(request_id, started_at=now.isoformat())
+        store.fail(request_id, completed_at=now.isoformat(), detail="ANALYSIS_FAILED: test")
+
+    argv = ["--market", "KR", "--cwd", str(in_process), "--env-file", str(env), "--limit", "4",
+            "--daily-budget", "6", "--runtime-state", str(runner), "--shadow-config", str(config)]
+    assert module.main(argv, now=now, runner=run) == _common.EXIT_OK
+    assert ran == ["000100", "000200", "000300", "000500"]   # holding → ready → observing → desk demand
+    ran.clear()
+    assert module.main(argv, now=now + timedelta(minutes=5), runner=run) == _common.EXIT_OK
+    assert ran == ["000660", "000700"]                        # watchlist stale → retired path; budget 6 spent
+    ran.clear()
+    assert module.main(argv, now=now + timedelta(minutes=10), runner=run) == _common.EXIT_OK
+    assert ran == []
+    [log] = (state / "logs" / "company_analysis").glob("*.log")
+    text = log.read_text(encoding="utf-8")
+    lefts = [line.rsplit("left=", 1)[1] for line in text.splitlines() if " left=" in line]
+    assert lefts == ["3", "1", "1"]   # 000660 000700 000900 → 000900 → 000900 (budget spent, not run)
+    assert "COVERAGE 읽지 못함" in text                         # no lake here: said, not silently empty
+    assert "today ran=6 budget=6" in text
+
+
 def test_company_analysis_respects_the_batch_limit(in_process):
     from stockbot.shared.paths import watchlist_path
     from stockbot.shared.watchlist import WatchlistCurationStore, add_registration
