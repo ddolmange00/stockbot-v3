@@ -12,6 +12,7 @@ const LINE_TONE: Readonly<Record<string, Level['tone']>> = {
   TRIGGER: 'entry',
   CHASE: 'chase',
   STOP: 'stop',
+  X_LINE: 'stop',
   LEG2: 'leg',
   LEG3: 'leg',
   TP1: 'target',
@@ -29,7 +30,13 @@ export function mergeLevels(first: readonly Level[], plan: readonly Level[]): Le
   return [...first, ...plan.filter((l) => !seen.has(Number(l.price)))];
 }
 
-/** 계획 존 → 차트 상자. 시작 = 존이 생긴 거래일(그 날 봉이 없으면 그 뒤 첫 봉, 보이는 구간 앞이면 첫 봉), 끝 = 현재까지. */
+/** 손절 쪽 색으로 그리는 계획 상자 역할 — 손절 근거 존, §4-1 쿠션(H~X). 나머지(기다리는 자리·정상 눌림 대역)는 자리 색. */
+const STOP_BOX_ROLES: ReadonlySet<string> = new Set(['STOP_ZONE', 'HARD_STOP_CUSHION']);
+
+/**
+ * 계획 존 → 차트 상자. 시작 = 존이 생긴 거래일(그 날 봉이 없으면 그 뒤 첫 봉, 보이는 구간 앞이면 첫 봉), 끝 = 현재까지.
+ * §4-1 대역(정상 눌림 X~트리거 · 쿠션 H~X)도 서버가 준 lo·hi 그대로 — 여기서 X·H 를 계산하지 않는다.
+ */
 export function planBoxes(plan: SymbolPlanData | null, bars: readonly Bar[]): PlanBox[] {
   if (!plan || bars.length === 0) return [];
   const out: PlanBox[] = [];
@@ -38,7 +45,7 @@ export function planBoxes(plan: SymbolPlanData | null, bars: readonly Bar[]): Pl
     const hi = Number(z.hi);
     if (!Number.isFinite(lo) || !Number.isFinite(hi)) continue;
     const at = z.from === null ? 0 : bars.findIndex((b) => b.date >= (z.from as string));
-    out.push({ key: z.key, lo, hi, from: at < 0 ? bars.length - 1 : at, label: z.label, tone: z.role === 'STOP_ZONE' ? 'stop' : 'wait' });
+    out.push({ key: z.key, lo, hi, from: at < 0 ? bars.length - 1 : at, label: z.label, tone: STOP_BOX_ROLES.has(z.role) ? 'stop' : 'wait' });
   }
   return out;
 }

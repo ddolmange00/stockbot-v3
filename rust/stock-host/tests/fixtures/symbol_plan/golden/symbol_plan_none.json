@@ -91,10 +91,12 @@
     ],
     "instrument": "000002",
     "invalidation": [],
+    "invalidation_model": null,
     "ladder": {
       "active": false,
       "blank_reason": "시나리오가 없어 진입 사다리도 없음",
       "if_active": null,
+      "model": "ONE_TRANCHE",
       "rows": [],
       "share_rule": "스타터 = 계획 수량의 1/3(올림) · 2차 ≤ 스타터 · 3차 = 나머지(≤ 2차) — 세 칸 합계가 1R 계획 수량, 본진입은 스타터가 남긴 1R 잔여(2·3차와 같은 잔여의 다른 갈래), 손절은 하나",
       "text": null,
@@ -137,8 +139,11 @@
       }
     },
     "package": {
+      "active_version": "1.0.0",
       "ladder_policy": "SWING_STARTER_LADDER_V1",
       "ladder_version": "1.1.0",
+      "pinned_version": null,
+      "plan_model": "ONE_TRANCHE",
       "plans_starter": false,
       "strategy_id": "S04_SWING_BREAKOUT",
       "tranche_policy": "SWING_3_TRANCHE_V1",
@@ -158,7 +163,7 @@
       "target": null,
       "text": null
     },
-    "rule": "symbol_plan.2026-10-03.1",
+    "rule": "symbol_plan.2026-10-04.1",
     "rules": {
       "against": [
         {
@@ -215,14 +220,26 @@
         },
         {
           "code": "STOP_TOO_WIDE",
-          "when": "(추격 상한 − 손절) / 추격 상한 > 8% — 러너 거부 규칙과 같음"
+          "when": "(추격 상한 − 손절) / 추격 상한 > 8% — 무효화 모델 판본은 (트리거 − 하드 손절 H) / 트리거 > 패키지 상한 — 러너 거부 규칙과 같음"
         },
         {
           "code": "STRUCTURE_BEAR",
           "when": "마지막 스윙 깊이 구조 돌파가 하락"
+        },
+        {
+          "code": "PIN_NOT_ACTIVE",
+          "when": "러너 후보가 고정된 판본이 지금 활성 판본이 아님"
+        },
+        {
+          "code": "SCENARIO_WEAKENED",
+          "when": "러너가 이 후보의 약화(돌파 뒤 트리거 아래 되밀림)를 기록함"
+        },
+        {
+          "code": "X_CONFIRM_NOT_READY",
+          "when": "무효화선 X 종가 확인을 하지 않는 시장(미국장)"
         }
       ],
-      "id": "symbol_plan.2026-10-03.1",
+      "id": "symbol_plan.2026-10-04.1",
       "note": "읽기 규칙일 뿐 진입·사이징·차단 입력이 아님. 통계는 관측 전용"
     },
     "runner": {

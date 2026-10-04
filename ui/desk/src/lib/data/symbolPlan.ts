@@ -3,6 +3,8 @@
  *
  * - 러너의 S04 규칙이 지금 무엇을·어디서 기다리는지, 그 자리의 근거(존·구조·조건부 빈도), 손절(현행 산식 값 그대로), 진입 사다리
  *   (활성 판본 · 사다리 판본 활성 시), 손익·무효화·만료·반대 근거. 문장은 서버의 코드 틀(LLM 없음), 숫자는 서버 값만.
+ * - 계획 모델은 시나리오가 고정된 판본의 것(서버 `package.plan_model`): §4-1 무효화 모델 판본(S04 1.3.0~)은 무효화선 X·하드 손절 H·
+ *   쿠션·종가 확인·평단 기준 청산 갈래·약화 기록(`invalidation_model`)과 계획 평단 사다리(`ladder.x_plan`)를 싣는다.
  * - 화면은 문장을 그대로 보이고 코드는 사전(glossary)으로만 옮긴다 — 판정·점수·가격을 만들지 않는다. 없는 값은 서버 사유.
  * - Worker 캐시를 거치지 않는다(요청 때 계산 — 종합 전망과 같은 무거운 조회).
  */
@@ -65,6 +67,8 @@ export interface PlanRow {
   share: string;
   source: string | null;
   condition: string;
+  /** §4-1 계획: 이 칸이 계획 위험(Σ 수량×(가격 − H))에서 차지하는 몫 — 서버 글자. */
+  risk_share: string | null;
 }
 
 export interface PlanStarter {
@@ -83,7 +87,44 @@ export interface PlanLadder {
   starter: PlanStarter | null;
   refusal: { code: string; text: string } | null;
   if_active: { version: string | null; tranche_policy: string | null; rows: PlanRow[]; starter: PlanStarter | null; refusal: { code: string; text: string } | null; text: string | null } | null;
+  /** 계획 모델(`X_MODEL` · `STARTER_LADDER` · `ONE_TRANCHE`) — 시나리오가 고정된 판본의 것. */
+  model: string | null;
+  /** §4-1 계획의 계획 평단·1주당 위험(기준 계좌로 잰 값) — 무효화 모델 판본만. */
+  x_plan: PlanXPlan | null;
+  /** §4-1: 스타터 없이 트리거로 들어갈 때의 본진입(1R 전부, 2·3차 없음). */
+  single_entry: { price: string | null; price_to: string | null; share: string; text: string } | null;
   share_rule: string | null;
+  text: string | null;
+  blank_reason: string | null;
+}
+
+export interface PlanXPlan {
+  basis: string | null;
+  planned_average: string | null;
+  risk_per_share: string | null;
+  x_line: string | null;
+  hard_stop: string | null;
+  tranches: number | null;
+  rr: number | null;
+  rr_mult: number | null;
+  notional_capped: boolean | null;
+  text: string | null;
+}
+
+/** §4-1 무효화 모델(서버 `invalidation_model`) — X·H·쿠션·종가 확인·청산 갈래·폭 규칙·약화 기록. 값·문장은 서버 것. */
+export interface PlanInvalidationModel {
+  x: string | null;
+  x_source: string | null;
+  hard_stop: string | null;
+  cushion: string | null;
+  cushion_atr: number | null;
+  rule_spec: string | null;
+  hard_stop_spec: string | null;
+  confirm: { tf: string | null; bars: number | null; buffer_bps: number | null; below: string | null; status: string | null; blank_reason: string | null; text: string | null };
+  exits: { code: string; when: string }[];
+  width: { basis: string | null; bp: number | null; cap_bp: number | null; too_wide: boolean | null };
+  weakening: { code: string | null; state: string | null; count: number | null; last_at: string | null; below: string | null; blank_reason: string | null };
+  weakening_text: string | null;
   text: string | null;
   blank_reason: string | null;
 }
@@ -113,7 +154,7 @@ export interface SymbolPlanData {
   status: PlanStatus;
   status_reason: { code: string | null; reason: string | null } | null;
   basis: { last_trade_date: string | null; last_close: string | null; coordinates: string | null; fresh: boolean | null; evaluated_at: string | null } | null;
-  package: { strategy_id: string | null; version: string | null; tranche_policy: string | null; plans_starter: boolean | null; ladder_version: string | null } | null;
+  package: { strategy_id: string | null; version: string | null; tranche_policy: string | null; plans_starter: boolean | null; ladder_version: string | null; plan_model: string | null; pinned_version: string | null; active_version: string | null } | null;
   summary: PlanLine[];
   now: {
     scenario_state: string | null;
@@ -123,9 +164,10 @@ export interface SymbolPlanData {
   wait: { trigger: string | null; arm_price: string | null; chase_limit: string | null; distance_bp: number | null; zone: PlanZone | null; zone_blank_reason: string | null; conditions: PlanCondition[]; nearest_resistance: PlanZone | null; text: string | null } | null;
   evidence: { items: PlanEdgeItem[]; rule: string | null; last_swing_break: { type: string; direction: string; level: string; at: string | null } | null; text: string | null } | null;
   stop: { price: string | null; source: string | null; floor: string | null; width_bp_from_trigger: number | null; width_bp_from_limit: number | null; max_width_bp: number | null; formula: string | null; zone: PlanZone | null; text: string | null; blank_reason: string | null } | null;
+  invalidation_model: PlanInvalidationModel | null;
   ladder: PlanLadder | null;
-  reward: { target: string | null; take_profit: { rung: string; r: number | null; fraction: number | null; price: string | null }[]; text: string | null; blank_reason: string | null } | null;
-  invalidation: { kind: string; spec: string; price: string | null; evaluated_by_runner: boolean; text: string }[];
+  reward: { target: string | null; take_profit: { rung: string; r: number | null; fraction: number | null; price: string | null }[]; rr_basis: string | null; rr_mult: number | null; text: string | null; blank_reason: string | null } | null;
+  invalidation: { kind: string; spec: string; price: string | null; evaluated_by_runner: boolean; stage: string | null; text: string }[];
   expiry: { at: string | null; local: string | null; expired: boolean | null; text: string | null; blank_reason: string | null } | null;
   against: { code: string; text: string }[];
   chart: { lines: PlanChartLine[]; zones: PlanChartZone[] };
@@ -166,8 +208,56 @@ function rows(value: unknown, path: string): PlanRow[] {
       share: str(has(o, 'share', p), `${p}.share`),
       source: s(o, 'source', p),
       condition: str(has(o, 'condition', p), `${p}.condition`),
+      risk_share: s(o, 'risk_share', p),
     };
   });
+}
+
+function xPlan(value: unknown, path: string): PlanXPlan | null {
+  const o = maybe(value);
+  if (!o) return null;
+  return {
+    basis: s(o, 'basis', path),
+    planned_average: d(o, 'planned_average', path),
+    risk_per_share: d(o, 'risk_per_share', path),
+    x_line: d(o, 'x_line', path),
+    hard_stop: d(o, 'hard_stop', path),
+    tranches: n(o, 'tranches', path),
+    rr: n(o, 'rr', path),
+    rr_mult: n(o, 'rr_mult', path),
+    notional_capped: b(o, 'notional_capped'),
+    text: s(o, 'text', path),
+  };
+}
+
+function invalidationModel(value: unknown, path: string): PlanInvalidationModel | null {
+  const o = maybe(value);
+  if (!o) return null;
+  const c: Obj = maybe(opt(o, 'confirm')) ?? {};
+  const w: Obj = maybe(opt(o, 'width')) ?? {};
+  const k: Obj = maybe(opt(o, 'weakening')) ?? {};
+  const cp = `${path}.confirm`;
+  const wp = `${path}.width`;
+  const kp = `${path}.weakening`;
+  return {
+    x: d(o, 'x', path),
+    x_source: s(o, 'x_source', path),
+    hard_stop: d(o, 'hard_stop', path),
+    cushion: d(o, 'cushion', path),
+    cushion_atr: n(o, 'cushion_atr', path),
+    rule_spec: s(o, 'rule_spec', path),
+    hard_stop_spec: s(o, 'hard_stop_spec', path),
+    confirm: { tf: s(c, 'tf', cp), bars: n(c, 'bars', cp), buffer_bps: n(c, 'buffer_bps', cp), below: d(c, 'below', cp), status: s(c, 'status', cp), blank_reason: s(c, 'blank_reason', cp), text: s(c, 'text', cp) },
+    exits: list(opt(o, 'exits') ?? [], `${path}.exits`, (v, p) => {
+      const x = obj(v, p);
+      return { code: str(has(x, 'code', p), `${p}.code`), when: str(has(x, 'when', p), `${p}.when`) };
+    }),
+    width: { basis: s(w, 'basis', wp), bp: n(w, 'bp', wp), cap_bp: n(w, 'cap_bp', wp), too_wide: b(w, 'too_wide') },
+    weakening: { code: s(k, 'code', kp), state: s(k, 'state', kp), count: n(k, 'count', kp), last_at: s(k, 'last_at', kp), below: d(k, 'below', kp), blank_reason: s(k, 'blank_reason', kp) },
+    weakening_text: s(o, 'weakening_text', path),
+    text: s(o, 'text', path),
+    blank_reason: s(o, 'blank_reason', path),
+  };
 }
 
 function starter(value: unknown, path: string): PlanStarter | null {
@@ -187,6 +277,8 @@ function ladder(value: unknown, path: string): PlanLadder | null {
   if (!o) return null;
   const ia = maybe(opt(o, 'if_active'));
   const ip = `${path}.if_active`;
+  const se = maybe(opt(o, 'single_entry'));
+  const sp = `${path}.single_entry`;
   return {
     active: b(o, 'active') === true,
     version: s(o, 'version', path),
@@ -203,6 +295,11 @@ function ladder(value: unknown, path: string): PlanLadder | null {
           refusal: refusal(opt(ia, 'refusal'), `${ip}.refusal`),
           text: s(ia, 'text', ip),
         }
+      : null,
+    model: s(o, 'model', path),
+    x_plan: xPlan(opt(o, 'x_plan'), `${path}.x_plan`),
+    single_entry: se
+      ? { price: d(se, 'price', sp), price_to: d(se, 'price_to', sp), share: str(has(se, 'share', sp), `${sp}.share`), text: str(has(se, 'text', sp), `${sp}.text`) }
       : null,
     share_rule: s(o, 'share_rule', path),
     text: s(o, 'text', path),
@@ -240,7 +337,16 @@ export function parseSymbolPlanData(value: unknown, path: string): SymbolPlanDat
       ? { last_trade_date: s(basis, 'last_trade_date', path), last_close: d(basis, 'last_close', path), coordinates: s(basis, 'coordinates', path), fresh: b(basis, 'fresh'), evaluated_at: s(basis, 'evaluated_at', path) }
       : null,
     package: pkg
-      ? { strategy_id: s(pkg, 'strategy_id', path), version: s(pkg, 'version', path), tranche_policy: s(pkg, 'tranche_policy', path), plans_starter: b(pkg, 'plans_starter'), ladder_version: s(pkg, 'ladder_version', path) }
+      ? {
+          strategy_id: s(pkg, 'strategy_id', path),
+          version: s(pkg, 'version', path),
+          tranche_policy: s(pkg, 'tranche_policy', path),
+          plans_starter: b(pkg, 'plans_starter'),
+          ladder_version: s(pkg, 'ladder_version', path),
+          plan_model: s(pkg, 'plan_model', path),
+          pinned_version: s(pkg, 'pinned_version', path),
+          active_version: s(pkg, 'active_version', path),
+        }
       : null,
     summary: list(has(o, 'summary', path), `${path}.summary`, (v, p) => {
       const x = obj(v, p);
@@ -332,6 +438,7 @@ export function parseSymbolPlanData(value: unknown, path: string): SymbolPlanDat
           blank_reason: s(stop, 'blank_reason', path),
         }
       : null,
+    invalidation_model: invalidationModel(opt(o, 'invalidation_model'), `${path}.invalidation_model`),
     ladder: ladder(opt(o, 'ladder'), `${path}.ladder`),
     reward: reward
       ? {
@@ -340,13 +447,22 @@ export function parseSymbolPlanData(value: unknown, path: string): SymbolPlanDat
             const x = obj(v, p);
             return { rung: str(has(x, 'rung', p), `${p}.rung`), r: n(x, 'r', p), fraction: n(x, 'fraction', p), price: d(x, 'price', p) };
           }),
+          rr_basis: s(reward, 'rr_basis', path),
+          rr_mult: n(reward, 'rr_mult', path),
           text: s(reward, 'text', path),
           blank_reason: s(reward, 'blank_reason', path),
         }
       : null,
     invalidation: list(opt(o, 'invalidation') ?? [], `${path}.invalidation`, (v, p) => {
       const x = obj(v, p);
-      return { kind: str(has(x, 'kind', p), `${p}.kind`), spec: str(has(x, 'spec', p), `${p}.spec`), price: d(x, 'price', p), evaluated_by_runner: b(x, 'evaluated_by_runner') === true, text: str(has(x, 'text', p), `${p}.text`) };
+      return {
+        kind: str(has(x, 'kind', p), `${p}.kind`),
+        spec: str(has(x, 'spec', p), `${p}.spec`),
+        price: d(x, 'price', p),
+        evaluated_by_runner: b(x, 'evaluated_by_runner') === true,
+        stage: s(x, 'stage', p),
+        text: str(has(x, 'text', p), `${p}.text`),
+      };
     }),
     expiry: expiry ? { at: s(expiry, 'at', path), local: s(expiry, 'local', path), expired: b(expiry, 'expired'), text: s(expiry, 'text', path), blank_reason: s(expiry, 'blank_reason', path) } : null,
     against: list(opt(o, 'against') ?? [], `${path}.against`, (v, p) => {

@@ -196,6 +196,7 @@
         "kind": "PRICE_STOP",
         "price": "10000",
         "spec": "trigger_level_break_intraday",
+        "stage": "PRE_ENTRY",
         "text": "트리거에 한 번 닿은 뒤 15분봉 종가가 10,000원(트리거 -0.5%) 미만이면 무효"
       },
       {
@@ -203,6 +204,7 @@
         "kind": "PRICE_STOP",
         "price": null,
         "spec": "structure_break_intraday",
+        "stage": "DECLARED",
         "text": "베이스 저점 상실(시나리오 선언 — 러너가 진입 전에 판정하는 무효화는 트리거 재이탈 하나)"
       },
       {
@@ -210,13 +212,16 @@
         "kind": "THESIS",
         "price": null,
         "spec": "rvol_collapse",
+        "stage": "DECLARED",
         "text": "돌파 거래량 소멸(시나리오 선언 — 러너가 진입 전에 판정하는 무효화는 트리거 재이탈 하나)"
       }
     ],
+    "invalidation_model": null,
     "ladder": {
       "active": true,
       "blank_reason": null,
       "if_active": null,
+      "model": "STARTER_LADDER",
       "refusal": null,
       "rows": [
         {
@@ -263,12 +268,19 @@
         2
       ],
       "starter": {
+        "atr": "136",
         "band_basis": "RUNNER_FAMILY",
         "band_bp": 300,
         "band_lo": "9750",
         "eligible_now": true,
+        "limit": "9960",
         "limit_basis": "D1_CLOSE",
-        "reason": "STARTER_IMMEDIATE"
+        "reason": "STARTER_IMMEDIATE",
+        "supports_below": [
+          "9950",
+          "9793",
+          "9779"
+        ]
       },
       "text": "진입(판본 1.1.0): 스타터 9,750원~10,050원 미만에서 1/3(마지막 종가 기준 지금 조건 충족) → 본진입 10,050원~10,350원 → 2차 9,950원 → 3차 9,820원",
       "tranche_policy": "SWING_STARTER_LADDER_V1",
@@ -336,8 +348,11 @@
       }
     },
     "package": {
+      "active_version": "1.1.0",
       "ladder_policy": "SWING_STARTER_LADDER_V1",
       "ladder_version": "1.1.0",
+      "pinned_version": null,
+      "plan_model": "STARTER_LADDER",
       "plans_starter": true,
       "strategy_id": "S04_SWING_BREAKOUT",
       "tranche_policy": "SWING_STARTER_LADDER_V1",
@@ -355,6 +370,10 @@
       "blank_reason": null,
       "risk_per_share": "490",
       "rr": null,
+      "rr_basis": "TRIGGER",
+      "rr_floor": 1.5,
+      "rr_mult": null,
+      "rr_planned_average": null,
       "take_profit": [
         {
           "fraction": 0.25,
@@ -378,7 +397,7 @@
         "trail_r": 2.0
       }
     },
-    "rule": "symbol_plan.2026-10-03.1",
+    "rule": "symbol_plan.2026-10-04.1",
     "rules": {
       "against": [
         {
@@ -435,14 +454,26 @@
         },
         {
           "code": "STOP_TOO_WIDE",
-          "when": "(추격 상한 − 손절) / 추격 상한 > 8% — 러너 거부 규칙과 같음"
+          "when": "(추격 상한 − 손절) / 추격 상한 > 8% — 무효화 모델 판본은 (트리거 − 하드 손절 H) / 트리거 > 패키지 상한 — 러너 거부 규칙과 같음"
         },
         {
           "code": "STRUCTURE_BEAR",
           "when": "마지막 스윙 깊이 구조 돌파가 하락"
+        },
+        {
+          "code": "PIN_NOT_ACTIVE",
+          "when": "러너 후보가 고정된 판본이 지금 활성 판본이 아님"
+        },
+        {
+          "code": "SCENARIO_WEAKENED",
+          "when": "러너가 이 후보의 약화(돌파 뒤 트리거 아래 되밀림)를 기록함"
+        },
+        {
+          "code": "X_CONFIRM_NOT_READY",
+          "when": "무효화선 X 종가 확인을 하지 않는 시장(미국장)"
         }
       ],
-      "id": "symbol_plan.2026-10-03.1",
+      "id": "symbol_plan.2026-10-04.1",
       "note": "읽기 규칙일 뿐 진입·사이징·차단 입력이 아님. 통계는 관측 전용"
     },
     "runner": {
@@ -466,6 +497,7 @@
       "source": "RUNNER_CANDIDATE",
       "support_zone_sources": null,
       "text": "손절 9,560원(트리거 대비 -4.9%)",
+      "width_basis": "LIMIT_MINUS_STOP",
       "width_bp_from_limit": 763,
       "width_bp_from_trigger": 487,
       "zone": {

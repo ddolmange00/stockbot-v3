@@ -228,7 +228,10 @@ export type Domain =
   | 'planLegSource'
   | 'planCondition'
   | 'planAgainst'
-  | 'planStarter';
+  | 'planStarter'
+  // 지금 계획 §4-1 무효화 모델(2026-10-04 STR-27) — 서버 계획 모델·X/H 규칙·청산 갈래·약화 기록 코드
+  | 'planModel'
+  | 'planInvalidation';
 
 const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   status: {
@@ -1149,6 +1152,9 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     structure_break_intraday: '장중 구조 이탈',
     rvol_collapse: '상대 거래량 붕괴',
     sector_rs_break: '섹터 상대강도 이탈',
+    invalidation_line_close_break: '무효화선 X 종가 이탈',
+    hard_stop_intraday_touch: '하드 손절 H 장중 터치',
+    adverse_disclosure_block: '차단 악재 공시',
   },
   watchAction: {
     setup_wait: '셋업 대기',
@@ -1892,6 +1898,8 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     DEGENERATE_ENTRY: '진입가 성립 안 함',
     NOT_POSITIVE: '가격이 양수가 아님',
     SUPPORT_ZONE_INCONSISTENT: '지지 구간 판정 불일치',
+    NO_INVALIDATION_STRUCTURE: '무효화선으로 쓸 베이스 존 없음',
+    NO_HARD_STOP_CUSHION: '패키지에 하드 손절 쿠션 없음',
   },
   scenarioState: {
     BELOW_TRIGGER: '트리거 아래 — 돌파 대기',
@@ -2005,6 +2013,8 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     TAKE_PROFIT_1: '1차 익절',
     TAKE_PROFIT_2: '2차 익절',
     TARGET_REACHED: '계획 목표가 도달 청산',
+    EXIT_BY_AVG_STOP_LOSS: '무효화 확정 — 평단 아래 손절 청산',
+    EXIT_BY_AVG_TAKE_PROFIT: '무효화 확정 — 평단 이상 익절·본절 청산',
     TIME_STOP: '시간 손절',
     HOLDING_LIMIT: '보유 한도 청산',
     HUMAN: '수동 청산',
@@ -2273,6 +2283,9 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     RESISTANCE_BEFORE_TP1: '1차 익절 전 저항',
     STOP_TOO_WIDE: '손절 폭 상한 초과',
     STRUCTURE_BEAR: '하락 구조',
+    PIN_NOT_ACTIVE: '활성 판본 아님',
+    SCENARIO_WEAKENED: '약화 기록',
+    X_CONFIRM_NOT_READY: 'X 종가 확인 없음',
   },
   planStarter: {
     STARTER_IMMEDIATE: '지금 조건 충족',
@@ -2285,6 +2298,25 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     ALREADY_CROSSED_ANCHOR: '이미 트리거 이상',
     THESIS_INVALIDATED_BELOW_ANCHOR: '기준선 아래',
     OUTSIDE_PROXIMITY_BAND: '밴드 밖',
+  },
+  /** 계획 모델 — 시나리오가 고정된 판본의 패키지가 정한다(서버 `package.plan_model`). */
+  planModel: {
+    X_MODEL: '무효화 모델(X·H)',
+    STARTER_LADDER: '스타터 + 사다리',
+    ONE_TRANCHE: '1트랜치',
+  },
+  /** §4-1 무효화 모델의 규칙·청산 갈래·약화 기록(서버 `invalidation_model`) — 문장은 서버 것, 여기는 이름표만. */
+  planInvalidation: {
+    invalidation_line_close_break: '무효화선 X 종가 이탈',
+    hard_stop_intraday_touch: '하드 손절 H 장중 터치',
+    adverse_disclosure_block: '차단 악재 공시',
+    EXIT_BY_AVG_STOP_LOSS: '평단 아래 손절 청산',
+    EXIT_BY_AVG_TAKE_PROFIT: '평단 이상 익절·본절 청산',
+    SCENARIO_WEAKENED: '약화(무효화 아님)',
+    RECORDED: '기록 있음',
+    NOT_RECORDED: '기록 없음',
+    READY: '판정함',
+    NOT_READY: '판정 안 함',
   },
 };
 
