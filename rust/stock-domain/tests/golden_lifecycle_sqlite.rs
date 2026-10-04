@@ -874,23 +874,25 @@ fn the_lifecycle_tables_are_part_of_the_runtime_file_and_reopen_unchanged() {
     // Generation 10 appends the valuation tables after it, generation 11 the
     // IPC retention index, generation 12 the common-truth checkpoint and
     // generation 13 the receipt retention index, generation 14 the
-    // counterfactual arm ledger and generation 15 the candidate tags; the
-    // lifecycle DDL is still applied whole, in place, right before them.
+    // counterfactual arm ledger, generation 15 the candidate tags and
+    // generation 17 the runner's display facts; the lifecycle DDL is still
+    // applied whole, in place, right before them.
     assert!(
         sqlite::RUNTIME_DDL.ends_with(&format!(
-            "{}{}{}{}{}{}{}",
+            "{}{}{}{}{}{}{}{}",
             sqlite::LIFECYCLE_DDL,
             sqlite::VALUATION_DDL,
             sqlite::IPC_RETENTION_DDL,
             sqlite::TRUTH_CHECKPOINT_DDL,
             sqlite::RECEIPT_RETENTION_DDL,
             sqlite::COUNTERFACTUAL_DDL,
-            sqlite::CANDIDATE_TAG_DDL
+            sqlite::CANDIDATE_TAG_DDL,
+            sqlite::RUNNER_FACTS_DDL
         )),
         "the lifecycle DDL is followed only by the generation-10 valuation, \
          generation-11 IPC retention, generation-12 truth checkpoint, \
-         generation-13 receipt retention, generation-14 counterfactual and \
-         generation-15 candidate tag DDL"
+         generation-13 receipt retention, generation-14 counterfactual, \
+         generation-15 candidate tag and generation-17 runner fact DDL"
     );
     let scratch = Scratch::new("schema");
     let objects = |writer: &WriterConnection| -> Vec<(String, String)> {
@@ -3481,4 +3483,434 @@ fn candidate_tags_name_a_recorded_candidate_once_and_never_change() {
         assert_immutable(exec(&mut writer, statement, []), "candidate_tag");
     }
     assert_eq!(count(&writer, "candidate_tag"), 1);
+}
+
+// ── runner display facts (generation 17) ────────────────────────────────────
+
+/// A `runner_sector_rs.v1` document (`stock_strategy::runner_facts`): the
+/// fields the DDL mirrors and `sectors` ranks `1..=sectors`.
+fn section_json(
+    market: &str,
+    status: &str,
+    clocks: (i64, i64, i64),
+    why: Option<&str>,
+    sectors: usize,
+) -> String {
+    let (as_of, computed, published) = clocks;
+    let rows: Vec<String> = (1..=sectors)
+        .map(|rank| format!("{{\"sector\":\"S{rank}\",\"rank\":{rank}}}"))
+        .collect();
+    format!(
+        "{{\"schema\":\"runner_sector_rs.v1\",\"market\":\"{market}\",\"status\":\"{status}\",\
+         \"why\":{},\"as_of_ns\":{as_of},\"computed_at_ns\":{computed},\
+         \"published_at_ns\":{published},\"sectors\":[{}]}}",
+        why.map_or_else(|| "null".to_owned(), |why| format!("\"{why}\"")),
+        rows.join(",")
+    )
+}
+
+fn insert_section(
+    writer: &mut WriterConnection,
+    market: &str,
+    status: &str,
+    clocks: (i64, i64, i64),
+    json: &str,
+) -> Result<usize, DomainError> {
+    exec(
+        writer,
+        "INSERT INTO runner_sector_rs
+           (market, status, as_of_ns, computed_at_ns, published_at_ns, map_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![market, status, clocks.0, clocks.1, clocks.2, json],
+    )
+}
+
+fn insert_member(
+    writer: &mut WriterConnection,
+    market: &str,
+    instrument: &str,
+    member: (Option<&str>, Option<f64>, Option<f64>),
+    left_out: Option<&str>,
+) -> Result<usize, DomainError> {
+    exec(
+        writer,
+        "INSERT INTO runner_sector_member
+           (market, instrument_id, sector, return_pct, market_cap, left_out)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![market, instrument, member.0, member.1, member.2, left_out],
+    )
+}
+
+/// A section says when it is of — its basis session, the instant it was
+/// computed, the publication — and why when it could not be built; its
+/// members follow a BUILT section and go before it; nothing is ever edited.
+#[test]
+fn a_runner_sector_section_says_when_it_is_of_and_carries_its_members() {
+    let scratch = Scratch::new("runner-sector");
+    let mut writer = scratch.open();
+    let clocks = (T0, T0 + 60_000_000_000, T0 + 61_000_000_000);
+    let built = section_json("KR", "BUILT", clocks, None, 2);
+    let member = (Some("전기·전자"), Some(3.25), Some(4.1e14));
+    // No section yet: a member cannot precede it.
+    assert_refused(
+        insert_member(&mut writer, "KR", "KR:005930", member, None),
+        "runner_sector_member must belong to a BUILT runner_sector_rs",
+    );
+    // Computed before its basis session, published before it was computed.
+    let early = (T0, T0 - 1, T0);
+    assert_check(
+        insert_section(
+            &mut writer,
+            "KR",
+            "BUILT",
+            early,
+            &section_json("KR", "BUILT", early, None, 2),
+        ),
+        "computed_at_ns >= as_of_ns",
+    );
+    let unpublished = (T0, T0 + 2, T0 + 1);
+    assert_check(
+        insert_section(
+            &mut writer,
+            "KR",
+            "BUILT",
+            unpublished,
+            &section_json("KR", "BUILT", unpublished, None, 2),
+        ),
+        "published_at_ns >= computed_at_ns",
+    );
+    // The columns are the document's.
+    assert_check(
+        insert_section(
+            &mut writer,
+            "KR",
+            "BUILT",
+            (T0 + 1, clocks.1, clocks.2),
+            &built,
+        ),
+        "as_of_ns IS json_extract",
+    );
+    assert_check(
+        insert_section(
+            &mut writer,
+            "KR",
+            "RANKED",
+            clocks,
+            &section_json("KR", "RANKED", clocks, None, 2),
+        ),
+        "status IN",
+    );
+    // A BUILT section has no why; a NO_MAP one says why and ranks nothing.
+    assert_check(
+        insert_section(
+            &mut writer,
+            "KR",
+            "BUILT",
+            clocks,
+            &section_json("KR", "BUILT", clocks, Some("섹터 소속 스냅샷 없음"), 2),
+        ),
+        "json_type(map_json, '$.why')",
+    );
+    assert_check(
+        insert_section(
+            &mut writer,
+            "US",
+            "NO_MAP",
+            clocks,
+            &section_json("US", "NO_MAP", clocks, None, 0),
+        ),
+        "json_type(map_json, '$.why')",
+    );
+    assert_check(
+        insert_section(
+            &mut writer,
+            "US",
+            "NO_MAP",
+            clocks,
+            &section_json("US", "NO_MAP", clocks, Some("시총 스냅샷 없음"), 1),
+        ),
+        "json_array_length",
+    );
+    insert_section(&mut writer, "KR", "BUILT", clocks, &built).expect("a BUILT section");
+    insert_section(
+        &mut writer,
+        "US",
+        "NO_MAP",
+        clocks,
+        &section_json("US", "NO_MAP", clocks, Some("시총 스냅샷 없음"), 0),
+    )
+    .expect("a NO_MAP section");
+    // One section per market.
+    assert_refused(
+        insert_section(&mut writer, "KR", "BUILT", clocks, &built),
+        "UNIQUE constraint failed: runner_sector_rs.market",
+    );
+    // A NO_MAP section has no members.
+    assert_refused(
+        insert_member(
+            &mut writer,
+            "US",
+            "US:AAPL",
+            (Some("Technology"), Some(1.0), Some(3.0e12)),
+            None,
+        ),
+        "runner_sector_member must belong to a BUILT runner_sector_rs",
+    );
+    // A member names its sector (its own figures absent where they were not
+    // finite); a left-out instrument names why and nothing it was not ranked
+    // from; never both, never neither.
+    insert_member(&mut writer, "KR", "KR:005930", member, None).expect("a member");
+    insert_member(
+        &mut writer,
+        "KR",
+        "KR:000660",
+        (Some("전기·전자"), None, None),
+        None,
+    )
+    .expect("a member whose own figures were not finite");
+    insert_member(
+        &mut writer,
+        "KR",
+        "KR:035720",
+        (None, None, None),
+        Some("시총 없음"),
+    )
+    .expect("a left-out instrument");
+    assert_check(
+        insert_member(
+            &mut writer,
+            "KR",
+            "KR:000001",
+            (Some("화학"), None, None),
+            Some("시총 없음"),
+        ),
+        "(left_out IS NULL) IS (sector IS NOT NULL)",
+    );
+    assert_check(
+        insert_member(&mut writer, "KR", "KR:000002", (None, None, None), None),
+        "(left_out IS NULL) IS (sector IS NOT NULL)",
+    );
+    assert_check(
+        insert_member(
+            &mut writer,
+            "KR",
+            "KR:000003",
+            (None, Some(1.0), None),
+            Some("섹터 분류 없음"),
+        ),
+        "return_pct IS NULL AND market_cap IS NULL",
+    );
+    assert_refused(
+        insert_member(&mut writer, "KR", "KR:005930", member, None),
+        "UNIQUE constraint failed: runner_sector_member.market, runner_sector_member.instrument_id",
+    );
+    // Never edited.
+    assert_immutable(
+        exec(
+            &mut writer,
+            "UPDATE runner_sector_rs SET published_at_ns = published_at_ns + 1",
+            [],
+        ),
+        "runner_sector_rs",
+    );
+    assert_immutable(
+        exec(
+            &mut writer,
+            "UPDATE runner_sector_member SET sector = '화학'",
+            [],
+        ),
+        "runner_sector_member",
+    );
+    // A section goes after its members, never under them …
+    assert_refused(
+        exec(
+            &mut writer,
+            "DELETE FROM runner_sector_rs WHERE market = 'KR'",
+            [],
+        ),
+        "runner_sector_rs keeps its members",
+    );
+    // … and a publication replaces a market's section with its members in one
+    // transaction, the other market untouched.
+    let next = (
+        T0 + 86_400_000_000_000,
+        T0 + 86_460_000_000_000,
+        T0 + 86_461_000_000_000,
+    );
+    let next_json = section_json("KR", "BUILT", next, None, 1);
+    writer
+        .write_transaction(|tx| {
+            tx.execute("DELETE FROM runner_sector_member WHERE market = 'KR'", [])?;
+            tx.execute("DELETE FROM runner_sector_rs WHERE market = 'KR'", [])?;
+            tx.execute(
+                "INSERT INTO runner_sector_rs
+                   (market, status, as_of_ns, computed_at_ns, published_at_ns, map_json)
+                 VALUES ('KR', 'BUILT', ?1, ?2, ?3, ?4)",
+                params![next.0, next.1, next.2, next_json],
+            )?;
+            tx.execute(
+                "INSERT INTO runner_sector_member (market, instrument_id, sector, return_pct, market_cap)
+                 VALUES ('KR', 'KR:005930', '전기·전자', 1.5, 4.2e14)",
+                [],
+            )?;
+            Ok(())
+        })
+        .expect("a publication replaces the market's section");
+    assert_eq!(count(&writer, "runner_sector_rs"), 2);
+    assert_eq!(count(&writer, "runner_sector_member"), 1);
+}
+
+/// A `runner_structure_zone.v1` document: the fields the DDL mirrors, the
+/// anchor, and the zone when there is one.
+fn zone_json(instrument: &str, clocks: (i64, i64, i64), capability: &str, zone: bool) -> String {
+    let (occurred, available, published) = clocks;
+    format!(
+        "{{\"schema\":\"runner_structure_zone.v1\",\"capability\":\"{capability}\",\
+         \"instrument_id\":\"{instrument}\",\"market\":\"KR\",\"occurred_at_ns\":{occurred},\
+         \"available_at_ns\":{available},\"published_at_ns\":{published},\
+         \"anchor\":{{\"raw\":7150000,\"scale\":2}},\"zone\":{}}}",
+        if zone {
+            "{\"lo\":{\"raw\":6900000,\"scale\":2},\"hi\":{\"raw\":7000000,\"scale\":2},\"role\":\"SUPPORT\"}"
+        } else {
+            "null"
+        }
+    )
+}
+
+fn insert_zone(
+    writer: &mut WriterConnection,
+    instrument: &str,
+    clocks: (i64, i64, i64),
+    has_zone: i64,
+    json: &str,
+) -> Result<usize, DomainError> {
+    exec(
+        writer,
+        "INSERT INTO runner_structure_zone
+           (instrument_id, market, occurred_at_ns, available_at_ns, published_at_ns, has_zone,
+            zone_json)
+         VALUES (?1, 'KR', ?2, ?3, ?4, ?5, ?6)",
+        params![instrument, clocks.0, clocks.1, clocks.2, has_zone, json],
+    )
+}
+
+/// A zone row is one instrument's latest STRUCTURE.ZONES fact with its own
+/// clocks; `has_zone` is the document's zone; a publication replaces the set.
+#[test]
+fn a_runner_zone_is_its_fact_with_its_clocks_and_a_publication_replaces_the_set() {
+    let scratch = Scratch::new("runner-zone");
+    let mut writer = scratch.open();
+    let clocks = (T0, T0 + 1_000_000_000, T0 + 2_000_000_000);
+    // The fact's clocks run forward, then the publication.
+    let backwards = (T0, T0 - 1, T0);
+    assert_check(
+        insert_zone(
+            &mut writer,
+            "KR:005930",
+            backwards,
+            1,
+            &zone_json("KR:005930", backwards, "STRUCTURE.ZONES", true),
+        ),
+        "available_at_ns >= occurred_at_ns",
+    );
+    let unpublished = (T0, T0 + 2, T0 + 1);
+    assert_check(
+        insert_zone(
+            &mut writer,
+            "KR:005930",
+            unpublished,
+            1,
+            &zone_json("KR:005930", unpublished, "STRUCTURE.ZONES", true),
+        ),
+        "published_at_ns >= available_at_ns",
+    );
+    // It is the zones capability's fact, and `has_zone` is the document's zone.
+    assert_check(
+        insert_zone(
+            &mut writer,
+            "KR:005930",
+            clocks,
+            1,
+            &zone_json("KR:005930", clocks, "STRUCTURE.BREAKOUT", true),
+        ),
+        // SQLite names a CHECK that opens with a literal by that literal.
+        "STRUCTURE.ZONES",
+    );
+    assert_check(
+        insert_zone(
+            &mut writer,
+            "KR:005930",
+            clocks,
+            1,
+            &zone_json("KR:005930", clocks, "STRUCTURE.ZONES", false),
+        ),
+        "has_zone IS",
+    );
+    assert_check(
+        insert_zone(
+            &mut writer,
+            "KR:005930",
+            clocks,
+            0,
+            &zone_json("KR:005930", clocks, "STRUCTURE.ZONES", true),
+        ),
+        "has_zone IS",
+    );
+    insert_zone(
+        &mut writer,
+        "KR:005930",
+        clocks,
+        1,
+        &zone_json("KR:005930", clocks, "STRUCTURE.ZONES", true),
+    )
+    .expect("a zone below the anchor");
+    insert_zone(
+        &mut writer,
+        "KR:000660",
+        clocks,
+        0,
+        &zone_json("KR:000660", clocks, "STRUCTURE.ZONES", false),
+    )
+    .expect("an anchor with no support zone below it");
+    // One row per instrument.
+    assert_refused(
+        insert_zone(
+            &mut writer,
+            "KR:005930",
+            clocks,
+            1,
+            &zone_json("KR:005930", clocks, "STRUCTURE.ZONES", true),
+        ),
+        "UNIQUE constraint failed: runner_structure_zone.instrument_id",
+    );
+    // Never edited …
+    assert_immutable(
+        exec(
+            &mut writer,
+            "UPDATE runner_structure_zone SET published_at_ns = published_at_ns + 1",
+            [],
+        ),
+        "runner_structure_zone",
+    );
+    // … replaced: an instrument the runner stopped deriving disappears.
+    let later = (
+        T0 + 3_600_000_000_000,
+        T0 + 3_601_000_000_000,
+        T0 + 3_602_000_000_000,
+    );
+    let later_json = zone_json("KR:005930", later, "STRUCTURE.ZONES", true);
+    writer
+        .write_transaction(|tx| {
+            tx.execute("DELETE FROM runner_structure_zone", [])?;
+            tx.execute(
+                "INSERT INTO runner_structure_zone
+                   (instrument_id, market, occurred_at_ns, available_at_ns, published_at_ns,
+                    has_zone, zone_json)
+                 VALUES ('KR:005930', 'KR', ?1, ?2, ?3, 1, ?4)",
+                params![later.0, later.1, later.2, later_json],
+            )?;
+            Ok(())
+        })
+        .expect("a publication replaces the zone set");
+    assert_eq!(count(&writer, "runner_structure_zone"), 1);
 }

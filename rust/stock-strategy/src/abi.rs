@@ -26,11 +26,20 @@ use stock_domain::schema_status::{ContractItem, SchemaStatus};
 /// Ids are byte-identical to the corresponding `id` in
 /// `strategies/schema/semantic_abi.v1.json`.
 pub fn contract_items() -> Vec<ContractItem> {
-    const IDS: [&str; 5] = [
+    const IDS: [&str; 7] = [
         // `candidate_tags`: the tags a discovered candidate's screen decided
         // (`candidate_tags.v1`, `runtime.sqlite` generation 15) — measurement
         // input, read by no decision.
         "candidate.tags",
+        // `runner_facts`: the sector cross-section the §3-3 grade reads, as
+        // the grade book holds it for its basis session, with each
+        // instrument's sector (`runner_sector_rs.v1`, `runtime.sqlite`
+        // generation 17) — a display fact, read by no decision.
+        "runner.sector_rs",
+        // `runner_facts`: an instrument's latest `STRUCTURE.ZONES` fact as the
+        // runner published it (`runner_structure_zone.v1`, generation 17) — a
+        // display fact, read by no decision.
+        "runner.structure_zone",
         // `capability_check` (stage 4) returns a verified manifest: every
         // declaration bound to the timeframe the registry resolved for it.
         "capability_manifest",

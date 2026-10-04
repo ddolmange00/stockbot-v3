@@ -674,7 +674,7 @@ DROP TABLE runtime_heartbeat;
 ALTER TABLE runtime_heartbeat_migrated RENAME TO runtime_heartbeat;
 ";
 
-/// `runtime.sqlite` generation 1 → 16.
+/// `runtime.sqlite` generation 1 → 17.
 ///
 /// Generation 2 is skipped because no generation-2 file can exist: it added the
 /// registry tables and lived in a working tree only — `git` has generation 1
@@ -787,6 +787,14 @@ pub const RUNTIME_MIGRATIONS: &[Migration] = &[
         from: 15,
         to: 16,
         steps: &[RUNTIME_HEARTBEAT_PAPER_15_TO_16],
+    },
+    // Additive: the runner's display facts start empty — no section or zone
+    // is invented for the time before the generation; the runner's display
+    // pass publishes its current ones at its first pass.
+    Migration {
+        from: 16,
+        to: 17,
+        steps: &[super::RUNNER_FACTS_DDL],
     },
 ];
 

@@ -1202,6 +1202,52 @@
         "golden_candidate_tags"
       ],
       "crate": "stock-strategy"
+    },
+    {
+      "id": "runner.sector_rs",
+      "source": "ARCH",
+      "section": "§8",
+      "quote": "러너는 §3-3 등급이 읽는 섹터 단면을 기준 세션·계산 시각과 함께 게시하고(`runner_sector_rs.v1`), 결정은 그 기록을 읽지 않는다",
+      "status": "IMPLEMENTED",
+      "symbols": [
+        {
+          "file": "src/runner_facts.rs",
+          "pattern": "pub struct RunnerSectorRsDoc"
+        },
+        {
+          "file": "src/runner_facts.rs",
+          "pattern": "pub fn reading"
+        },
+        {
+          "file": "src/runner_facts.rs",
+          "pattern": "pub fn member_rows"
+        }
+      ],
+      "tests": [
+        "golden_runner_facts"
+      ],
+      "crate": "stock-strategy"
+    },
+    {
+      "id": "runner.structure_zone",
+      "source": "ARCH",
+      "section": "§8",
+      "quote": "러너는 종목마다 공통 진실에 게시한 최신 STRUCTURE.ZONES 사실을 기록하고(`runner_structure_zone.v1`), 결정은 그 기록을 읽지 않는다",
+      "status": "IMPLEMENTED",
+      "symbols": [
+        {
+          "file": "src/runner_facts.rs",
+          "pattern": "pub struct RunnerZoneDoc"
+        },
+        {
+          "file": "src/runner_facts.rs",
+          "pattern": "pub struct ZoneBand"
+        }
+      ],
+      "tests": [
+        "golden_runner_facts"
+      ],
+      "crate": "stock-strategy"
     }
   ]
 }

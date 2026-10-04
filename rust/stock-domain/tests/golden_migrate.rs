@@ -1003,7 +1003,8 @@ fn the_declared_paths_match_the_committed_generations() {
             (12, 13),
             (13, 14),
             (14, 15),
-            (15, sqlite::RUNTIME_SCHEMA_VERSION)
+            (15, 16),
+            (16, sqlite::RUNTIME_SCHEMA_VERSION)
         ]
     );
 
@@ -1567,6 +1568,54 @@ fn runtime_generation_15_to_16_lets_the_heartbeat_say_paper_and_carries_its_row(
     assert_eq!(
         columns(&conn, "runtime_heartbeat"),
         columns(&fresh_conn, "runtime_heartbeat")
+    );
+}
+
+/// Generation 16 → 17 adds the runner's display facts and nothing else: the
+/// three tables start empty — no section or zone is invented for the time
+/// before the generation; the runner's display pass publishes its current ones
+/// — and every older row comes across unchanged.
+#[test]
+fn runtime_generation_16_to_17_adds_the_runner_display_facts_empty() {
+    const TABLES: [&str; 3] = [
+        "runner_sector_rs",
+        "runner_sector_member",
+        "runner_structure_zone",
+    ];
+    let scratch = Scratch::new("runtime-16-to-17");
+    write_generation_one(scratch.path(), RUNTIME_V1, &runtime_rows(&["CONSUMED"]));
+    let mut conn = Connection::open(scratch.path()).expect("open");
+    migrate::migrate(&mut conn, DbKind::Runtime, 1, 16).expect("reach generation 16");
+    for table in TABLES {
+        let present: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name = ?1",
+                [table],
+                |row| row.get(0),
+            )
+            .expect("master");
+        assert_eq!(present, 0, "generation 16 has no {table}");
+    }
+    let positions = dump(&conn, "open_positions");
+    let reservations = dump(&conn, "capital_reservations");
+    assert!(!positions.is_empty() && !reservations.is_empty());
+
+    let report =
+        migrate::migrate(&mut conn, DbKind::Runtime, 16, 17).expect("generation 16 migrates");
+    assert_eq!((report.from, report.to, report.steps_applied), (16, 17, 1));
+    assert_eq!(user_version(scratch.path()), 17);
+    for table in TABLES {
+        assert!(dump(&conn, table).is_empty(), "{table} starts empty");
+    }
+    assert_eq!(
+        dump(&conn, "open_positions"),
+        positions,
+        "the positions are carried"
+    );
+    assert_eq!(
+        dump(&conn, "capital_reservations"),
+        reservations,
+        "the reservations are carried"
     );
 }
 
@@ -2330,13 +2379,14 @@ fn a_generation_five_file_repairs_only_at_the_step_that_needs_it() {
             (12, 13),
             (13, 14),
             (14, 15),
-            (15, sqlite::RUNTIME_SCHEMA_VERSION)
+            (15, 16),
+            (16, sqlite::RUNTIME_SCHEMA_VERSION)
         ],
         "the repair is offered every step of the path, named by generation"
     );
     assert_eq!(
         outside_versions,
-        vec![5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5],
+        vec![5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5],
         "nothing is published until the whole path commits"
     );
 

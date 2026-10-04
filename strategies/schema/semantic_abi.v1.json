@@ -1051,6 +1051,20 @@
       "notes": "러너가 발견한 후보마다 그 종목 스크린(§3-3 등급의 생산자)이 결정한 태그와 판정 불가 태그를 한 번 기록한다 — 문서 = rust/stock-strategy candidate_tags::CandidateTagsDoc(registry = 태그→계열), 저장 = runtime.sqlite 세대 15 candidate_tag(rust/stock-domain/migrations/candidate_tags.sql, 불변·후보 기록 선행), 생산 = stock-host composition/candidate_tags.rs(표시 발행기), 소비 = stock-analysis tag_edge(측정 전용). screened_at_ns ≥ decided_at_ns 가 forward 측정의 기준 시각이다."
     },
     {
+      "id": "runner.sector_rs",
+      "status": "IMPLEMENTED",
+      "title": "러너 섹터 단면 runner_sector_rs.v1 (표시 사실, 결정 비참조)",
+      "source": "ARCHITECTURE.md §8 · 데스크↔러너 감사 2026-10-04 §A",
+      "notes": "러너의 §3-3 등급이 읽는 섹터 단면을 등급 장부(GradeBook)가 기준 세션에 쥔 그대로 게시한다 — 기준 세션 = 시장 벤치마크의 최신 완료 일봉, computed_at = 장부가 단면을 계산한 시각(읽은 시각 아님), 유니버스·기준일 일봉·구성·제외 수, 순위 섹터마다 등급이 읽는 값(sector_reading_of 의 백분위 포함), 종목마다 러너가 본 섹터 또는 빠진 이유. 문서 = rust/stock-strategy runner_facts::RunnerSectorRsDoc·SectorMemberRow(reading = 그 세션 등급의 SectorReading), 저장 = runtime.sqlite 세대 17 runner_sector_rs·runner_sector_member(rust/stock-domain/migrations/runner_facts.sql, 게시 때 스냅숏 교체·UPDATE 거부·구성 행은 BUILT 단면 뒤), 생산 = stock-host 표시 발행기, 소비 = 데스크(아틀라스 rs_runner·종목 rs.runner, 기준 시각과 함께)."
+    },
+    {
+      "id": "runner.structure_zone",
+      "status": "IMPLEMENTED",
+      "title": "러너 지지 존 runner_structure_zone.v1 (표시 사실, 결정 비참조)",
+      "source": "ARCHITECTURE.md §8 · 데스크↔러너 감사 2026-10-04 §A",
+      "notes": "러너가 공통 진실에 게시한 종목별 최신 STRUCTURE.ZONES 사실 — 기준가(존을 고른 종가), 그 아래 가장 가까운 지지 존의 하한·상한·역할(없으면 기준가만), 사실의 시각(occurred·available·ingested)·revision·quality — 을 기록한다. 문서 = rust/stock-strategy runner_facts::RunnerZoneDoc, 저장 = runtime.sqlite 세대 17 runner_structure_zone(게시 때 스냅숏 교체, 러너가 더 파생하지 않는 종목은 사라짐), 생산 = stock-host 표시 발행기, 소비 = 데스크 차트(러너 존을 먼저, 기준 시각과 함께)."
+    },
+    {
       "id": "management_owner",
       "status": "LOCKED_TARGET",
       "title": "lot 당 관리자 1 · 조언자 N",

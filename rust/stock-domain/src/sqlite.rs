@@ -192,6 +192,12 @@ pub const COUNTERFACTUAL_DDL: &str = include_str!("../migrations/counterfactual.
 /// runner's display pass and read by no decision — the input of the tag-edge
 /// measurement (`plan/MEA.md` MEA-5).
 pub const CANDIDATE_TAG_DDL: &str = include_str!("../migrations/candidate_tags.sql");
+/// The runner's display facts (`migrations/runner_facts.sql`, generation 17):
+/// the sector cross-section its §3-3 grade reads, with each instrument's
+/// sector, and each instrument's latest `STRUCTURE.ZONES` fact — a snapshot
+/// the Shadow runner's display pass replaces and no decision reads (the
+/// desk-vs-runner audit, 2026-10-04 §A).
+pub const RUNNER_FACTS_DDL: &str = include_str!("../migrations/runner_facts.sql");
 
 /// DDL for `runtime.sqlite`: mutable runtime state followed by [`REGISTRY_DDL`].
 pub const RUNTIME_DDL: &str = concat!(
@@ -210,6 +216,7 @@ pub const RUNTIME_DDL: &str = concat!(
     include_str!("../migrations/receipt_retention.sql"),
     include_str!("../migrations/counterfactual.sql"),
     include_str!("../migrations/candidate_tags.sql"),
+    include_str!("../migrations/runner_facts.sql"),
 );
 /// Schema generation of [`RUNTIME_DDL`]; bump it with any incompatible change.
 ///
@@ -283,7 +290,11 @@ pub const RUNTIME_DDL: &str = concat!(
 /// (`ExecutionMode::Paper`, `plan/LIVE.md` LIVE-13 U4): the table is rebuilt
 /// with its CHECK widened and every row copied unchanged — no value is
 /// translated, none is refused.
-pub const RUNTIME_SCHEMA_VERSION: i64 = 16;
+/// Generation 17 adds [`RUNNER_FACTS_DDL`] (`runner_sector_rs`,
+/// `runner_sector_member`, `runner_structure_zone`: the runner's display facts
+/// the desk projects instead of labelling them "not the runner's"): additive,
+/// empty at migration, read by no decision — no existing table changes.
+pub const RUNTIME_SCHEMA_VERSION: i64 = 17;
 
 /// DDL for `execution.sqlite`.
 pub const EXECUTION_DDL: &str = concat!(

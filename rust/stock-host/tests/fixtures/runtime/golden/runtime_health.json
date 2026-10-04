@@ -17,8 +17,8 @@
       {
         "blank_reason": null,
         "db": "runtime.sqlite",
-        "expected_generation": 16,
-        "generation": 16,
+        "expected_generation": 17,
+        "generation": 17,
         "state_dir": "<state>",
         "status": "OK"
       },
@@ -95,8 +95,8 @@
           ],
           "runtime": {
             "blank_reason": null,
-            "expected_generation": 16,
-            "generation": 16,
+            "expected_generation": 17,
+            "generation": 17,
             "status": "OK"
           },
           "state_dir": "<state>"
