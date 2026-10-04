@@ -883,7 +883,10 @@ type QuoteIn = (String, String, String, String, String);
 /// KOSPI 52-week highs/lows over the lake (`derive/kr_highs_lows.py` `derive_rows`):
 /// `quotes_by_day` = `{YYYY-MM-DD: [(symbol, high, low, close, change) as str(Decimal)]}`. Returns
 /// the day events in day order: `("skip", line)` or `("count", day, highs, lows, counted,
-/// note | None)`.
+/// note | None)`; then, whenever there were days to count, one `("d1_sessions", report)` — what the
+/// one-bar-per-session view dropped from the months read ([`sessions_dict`]) plus
+/// `"history_split_labels"` (rows of a session a symbol still held under another label, counted
+/// by the kernel; zero through the view).
 #[pyfunction]
 fn kr_highs_lows<'py>(
     py: Python<'py>,
@@ -915,6 +918,7 @@ fn kr_highs_lows<'py>(
         .collect();
     let mut builder = highs_lows::HistoryBuilder::new(start, end, wanted);
     let root = Path::new(lake_root);
+    let mut sessions = SessionReport::default();
     for month in highs_lows::HistoryBuilder::month_starts(start, end) {
         let date_iso = month.to_string();
         let partition = bars_partition_of(MarketId::Kr, Timeframe::D1, &date_iso)?;
@@ -926,7 +930,7 @@ fn kr_highs_lows<'py>(
         {
             continue;
         }
-        let (read, _sessions) = read_d1_view(py, root, &partition, None)?;
+        let (read, split) = read_d1_view(py, root, &partition, None)?;
         if !read.quarantined.is_empty() {
             return Err(PyValueError::new_err((
                 "RuntimeError",
@@ -936,6 +940,7 @@ fn kr_highs_lows<'py>(
                 ),
             )));
         }
+        sessions.absorb(split);
         builder
             .add_lineage(&read.source_revisions)
             .map_err(kernel_err)?;
@@ -969,6 +974,9 @@ fn kr_highs_lows<'py>(
             }
         }
     }
+    let report = sessions_dict(py, &sessions)?;
+    report.set_item("history_split_labels", history.split_labels)?;
+    out.append(("d1_sessions", report))?;
     Ok(out)
 }
 

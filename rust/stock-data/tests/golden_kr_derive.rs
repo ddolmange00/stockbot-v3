@@ -104,6 +104,7 @@ fn highs_lows_match_python() {
             }
         }
         let history = builder.finish();
+        assert_eq!(history.split_labels, 0, "{name}: one label per session");
         let events = derive_days(&quotes, &history).unwrap();
         let now = scenario["now_ns"].as_i64().unwrap();
         let mut rows: Vec<Vec<Value>> = Vec::new();
@@ -144,6 +145,39 @@ fn highs_lows_match_python() {
             "{name}: skipped"
         );
     }
+}
+
+/// One bar per symbol and session date (DAT-6): a session the symbol already holds under another
+/// label (the migrated 09:00 row and the KRX board's 10:00 row of 2024-01-02) is counted, not
+/// dropped without a trace; a revision under the same label is not a second label; a symbol not
+/// wanted is not counted.
+#[test]
+fn highs_lows_counts_a_second_label_of_a_session() {
+    const NS: i64 = 1_000_000_000;
+    // 2024-01-02 09:00 KST = 00:00 UTC; 10:00 KST an hour later; 2024-01-03 09:00 a day later.
+    let nine = 1_704_153_600 * NS;
+    let ten = nine + 3_600 * NS;
+    let next = nine + 86_400 * NS;
+    let day = |s: &str| s.parse().unwrap();
+    let wanted: HashSet<String> = ["005930".to_string()].into();
+    let mut builder = HistoryBuilder::new(day("2024-01-01"), day("2024-01-31"), wanted);
+    let row = |instrument_id, ts_ns, close, revision| BarPoint {
+        instrument_id,
+        ts_ns,
+        high: close + 100,
+        low: close - 100,
+        close,
+        price_scale: 0,
+        revision,
+    };
+    builder.add_row(row("005930", nine, 78_000, 0));
+    builder.add_row(row("005930", nine, 78_100, 1));
+    builder.add_row(row("005930", ten, 78_200, 0));
+    builder.add_row(row("005930", next, 79_000, 0));
+    builder.add_row(row("000660", nine, 140_000, 0));
+    builder.add_row(row("000660", ten, 140_500, 0));
+    let history = builder.finish();
+    assert_eq!(history.split_labels, 1);
 }
 
 fn feature_of(v: &Value) -> FeatureInput {
