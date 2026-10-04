@@ -21,13 +21,14 @@
 //!   market through `shadow_config.v1` `instruments[]`, so the adapter reads
 //!   that list ([`InstrumentMap`]) and never guesses.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde_json::Value;
 use stock_position::PositionState;
+use stock_runtime::tape::StepItem;
 use stock_strategy::lifecycle::CandidateRecordWire;
 
 use crate::composition::valuation::MarkDoc;
@@ -1098,6 +1099,154 @@ pub fn tape_links_naming(conn: &Connection, needle: &str) -> Sql<Vec<Row>> {
         );
         Ok(row)
     })?;
+    rows.collect()
+}
+
+/// Links one decision-tree read carries at most, newest first (a bound, not
+/// a tuned figure): past it the newest are kept and the read says so.
+pub const TREE_CAP: usize = 300;
+
+/// Where a decision tree is read from ([`decision_tree`]).
+#[derive(Clone, Copy, Debug)]
+pub enum TreeAnchor<'a> {
+    /// Every path a candidate's decisions opened: its `CANDIDATE_TRANSITION`
+    /// roots in every run — `<candidate_id>@<ns>`, an arm's
+    /// `entry-arm:<candidate_id>@<ns>` (`composition/scan.rs` "Tape links")
+    /// — and every link below them.
+    Candidate(&'a str),
+    /// A position's entry, in its account's runs: the entry's
+    /// `SCENARIO_REVISION` link (the parent of
+    /// `ENTRY_PM_INTENT:<entry_decision_id>`), every link above it and every
+    /// link below it — the entry with its capital decision, order, fill,
+    /// mutations and outcome, and the lot's PM decisions, whose parent is the
+    /// entry's scenario link (`composition/manage.rs` "Tape links").
+    Entry {
+        entry_decision_id: &'a str,
+        account_id: &'a str,
+    },
+}
+
+/// One `decision_tape_link` row of a decision tree and its run's account:
+/// the StepItem through its owner's parse (`stock_runtime::tape::StepItem`),
+/// the market fact ids as stored. A document that does not parse is the
+/// row's reason, never a dropped link.
+#[derive(Clone, Debug)]
+pub struct TapeRow {
+    pub run_id: String,
+    pub account_id: String,
+    pub link_id: String,
+    pub parent_link_id: Option<String>,
+    pub after_link_id: Option<String>,
+    pub kind: String,
+    pub engine_delivery_seq: i64,
+    pub item: Result<StepItem, String>,
+    pub market_fact_ids: Result<Vec<String>, String>,
+}
+
+/// The decision tree at `anchor`, newest first (the tape's ordering key), at
+/// most [`TREE_CAP`] links, and whether more were there (request-time, P-02 ·
+/// P-03).
+pub fn decision_tree(conn: &Connection, anchor: TreeAnchor<'_>) -> Sql<(Vec<TapeRow>, bool)> {
+    const SELECT: &str = "SELECT l.run_id, r.account_id, l.link_id, l.parent_link_id, l.after_link_id, \
+         l.kind, l.engine_delivery_seq, l.item_json, l.market_fact_ids_json FROM tree t \
+         JOIN decision_tape_link l ON l.run_id = t.run_id AND l.link_id = t.link_id \
+         JOIN decision_run r ON r.run_id = l.run_id \
+         ORDER BY l.engine_delivery_seq DESC, l.priority_class DESC, l.source_seq DESC, l.stable_id DESC \
+         LIMIT ?3";
+    let (sql, first, second) = match anchor {
+        // A root's id is the prefix and the decision instant's digits, nothing
+        // else: a candidate id is never matched as part of a longer one.
+        TreeAnchor::Candidate(candidate_id) => (
+            format!(
+                "WITH RECURSIVE \
+                 named(run_id, link_id, rest) AS ( \
+                   SELECT run_id, link_id, substr(link_id, length(?1) + 1) FROM decision_tape_link \
+                    WHERE kind = 'CANDIDATE_TRANSITION' AND substr(link_id, 1, length(?1)) = ?1 \
+                   UNION ALL \
+                   SELECT run_id, link_id, substr(link_id, length(?2) + 1) FROM decision_tape_link \
+                    WHERE kind = 'CANDIDATE_TRANSITION' AND substr(link_id, 1, length(?2)) = ?2), \
+                 tree(run_id, link_id) AS ( \
+                   SELECT run_id, link_id FROM named \
+                    WHERE rest GLOB '[0-9]*' AND rest NOT GLOB '*[^0-9]*' \
+                   UNION \
+                   SELECT l.run_id, l.link_id FROM decision_tape_link l \
+                     JOIN tree t ON l.run_id = t.run_id AND l.parent_link_id = t.link_id) {SELECT}"
+            ),
+            format!("CANDIDATE_TRANSITION:{candidate_id}@"),
+            format!("CANDIDATE_TRANSITION:entry-arm:{candidate_id}@"),
+        ),
+        TreeAnchor::Entry {
+            entry_decision_id,
+            account_id,
+        } => (
+            format!(
+                "WITH RECURSIVE \
+                 entry(run_id, anchor) AS ( \
+                   SELECT l.run_id, l.parent_link_id FROM decision_tape_link l \
+                     JOIN decision_run r ON r.run_id = l.run_id \
+                    WHERE l.link_id = ?1 AND r.account_id = ?2 AND l.parent_link_id IS NOT NULL), \
+                 down(run_id, link_id) AS ( \
+                   SELECT run_id, anchor FROM entry \
+                   UNION \
+                   SELECT l.run_id, l.link_id FROM decision_tape_link l \
+                     JOIN down d ON l.run_id = d.run_id AND l.parent_link_id = d.link_id), \
+                 up(run_id, link_id) AS ( \
+                   SELECT run_id, anchor FROM entry \
+                   UNION \
+                   SELECT l.run_id, l.parent_link_id FROM decision_tape_link l \
+                     JOIN up u ON l.run_id = u.run_id AND l.link_id = u.link_id \
+                    WHERE l.parent_link_id IS NOT NULL), \
+                 tree(run_id, link_id) AS ( \
+                   SELECT run_id, link_id FROM down UNION SELECT run_id, link_id FROM up) {SELECT}"
+            ),
+            format!("ENTRY_PM_INTENT:{entry_decision_id}"),
+            account_id.to_string(),
+        ),
+    };
+    let cap = i64::try_from(TREE_CAP + 1).unwrap_or(i64::MAX);
+    let mut stmt = conn.prepare(&sql)?;
+    let mut rows = stmt
+        .query_map(params![first, second, cap], |r| {
+            let item: String = r.get(7)?;
+            let facts: String = r.get(8)?;
+            Ok(TapeRow {
+                run_id: r.get(0)?,
+                account_id: r.get(1)?,
+                link_id: r.get(2)?,
+                parent_link_id: r.get(3)?,
+                after_link_id: r.get(4)?,
+                kind: r.get(5)?,
+                engine_delivery_seq: r.get(6)?,
+                item: serde_json::from_str::<StepItem>(&item)
+                    .map_err(|error| format!("item_json 을 결정 항목으로 읽지 못함 — {error}")),
+                market_fact_ids: serde_json::from_str::<Vec<String>>(&facts)
+                    .map_err(|error| format!("market_fact_ids_json 을 읽지 못함 — {error}")),
+            })
+        })?
+        .collect::<Sql<Vec<_>>>()?;
+    let cut = rows.len() > TREE_CAP;
+    rows.truncate(TREE_CAP);
+    Ok((rows, cut))
+}
+
+/// `execution_accounts` `(account_id, market)` (request-time venue,
+/// `runtime::request_venue`).
+pub fn account_markets(conn: &Connection) -> Sql<Vec<(String, String)>> {
+    let mut stmt = conn
+        .prepare("SELECT account_id, market FROM execution_accounts ORDER BY market, account_id")?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    rows.collect()
+}
+
+/// The `execution_mode` of one account's newest [`ROW_CAP`] orders
+/// (request-time venue, `runtime::request_venue`).
+pub fn order_modes_of(conn: &Connection, account_id: &str) -> Sql<BTreeSet<String>> {
+    let cap = i64::try_from(ROW_CAP).unwrap_or(i64::MAX);
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT execution_mode FROM (SELECT execution_mode FROM orders WHERE account_id = ?1 \
+         ORDER BY updated_at_ns DESC, order_id LIMIT ?2)",
+    )?;
+    let rows = stmt.query_map(params![account_id, cap], |r| r.get::<_, String>(0))?;
     rows.collect()
 }
 

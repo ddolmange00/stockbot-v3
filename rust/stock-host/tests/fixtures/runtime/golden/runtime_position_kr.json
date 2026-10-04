@@ -1,5 +1,264 @@
 {
   "data": {
+    "decision_evidence": {
+      "cap": 300,
+      "gaps": [
+        {
+          "field": "regime_label",
+          "reason": "레짐 라벨(KOSPI 추세 상승·횡보·하락) — 러너가 결정 링크에 남기지 않음, 그 라벨로 정한 regime_mult 곱수만 남김"
+        },
+        {
+          "field": "realized_vol",
+          "reason": "벤치마크 실현변동성(연율 %) — 러너가 결정 링크에 남기지 않음, 그 값으로 정한 vol_mult 곱수만 남김"
+        },
+        {
+          "field": "rsi_14",
+          "reason": "일봉 RSI(14) — 러너가 결정 링크에 남기지 않음, 그 값으로 정한 overheat_mult 곱수만 남김"
+        },
+        {
+          "field": "session_activity",
+          "reason": "진입 순간 RVOL·RVOL 구간·장중 누적 거래대금·거래대금 하한(SESSION.ACTIVITY) — 러너가 결정 링크에 남기지 않음, 결정이 읽은 시장 기록의 id 만 남김"
+        },
+        {
+          "field": "vi_state",
+          "reason": "진입 순간 VI 상태 — 러너가 결정 링크에 남기지 않음, VI 를 관측하지 못했을 때 vi_unobserved 표지만 남김"
+        },
+        {
+          "field": "fact_values",
+          "reason": "결정이 읽은 시장 기록의 값 — runtime.sqlite 에 없음(러너는 기록 id 만 보관)"
+        }
+      ],
+      "groups": [
+        {
+          "account_id": "KR-ACCT-1",
+          "blank_reason": null,
+          "execution_mode": "SHADOW",
+          "execution_mode_source": "ORDERS",
+          "links": [
+            {
+              "after_link_id": null,
+              "decided_at": "2023-11-14T19:13:20.000000Z",
+              "defects": [],
+              "engine_delivery_seq": 6,
+              "item_id": "pm:lot-kr-1:RAISE_STOP:1699989200000000001",
+              "kind": "ENTRY_PM_INTENT",
+              "link_id": "ENTRY_PM_INTENT:pm:lot-kr-1:RAISE_STOP:1699989200000000001",
+              "market_fact_ids": null,
+              "numbers": [
+                {
+                  "label": "stop",
+                  "raw": "69500",
+                  "scale": 0,
+                  "state": null,
+                  "subject": null,
+                  "value": "69500"
+                }
+              ],
+              "parent_link_id": "SCENARIO_REVISION:scn-kr-1@1@1699989200000000000",
+              "root": false,
+              "run_id": "run-kr-1"
+            },
+            {
+              "after_link_id": null,
+              "decided_at": null,
+              "defects": [],
+              "engine_delivery_seq": 5,
+              "item_id": "i-kr-1",
+              "kind": "ORDER_INTENT",
+              "link_id": "ORDER_INTENT:i-kr-1",
+              "market_fact_ids": null,
+              "numbers": [
+                {
+                  "label": "qty",
+                  "raw": "30",
+                  "scale": 0,
+                  "state": null,
+                  "subject": null,
+                  "value": "30"
+                },
+                {
+                  "label": "limit",
+                  "raw": "71000",
+                  "scale": 0,
+                  "state": null,
+                  "subject": null,
+                  "value": "71000"
+                },
+                {
+                  "label": "fee_budget",
+                  "raw": "320",
+                  "scale": 0,
+                  "state": null,
+                  "subject": null,
+                  "value": "320"
+                }
+              ],
+              "parent_link_id": "CAPITAL_DECISION:capital:KR:005930:W01@1.0.0:base-1:DAYS:1@1699989200000000000",
+              "root": false,
+              "run_id": "run-kr-1"
+            },
+            {
+              "after_link_id": null,
+              "decided_at": "2023-11-14T19:13:20.000000Z",
+              "defects": [],
+              "engine_delivery_seq": 4,
+              "item_id": "capital:KR:005930:W01@1.0.0:base-1:DAYS:1@1699989200000000000",
+              "kind": "CAPITAL_DECISION",
+              "link_id": "CAPITAL_DECISION:capital:KR:005930:W01@1.0.0:base-1:DAYS:1@1699989200000000000",
+              "market_fact_ids": null,
+              "numbers": [
+                {
+                  "label": "qty",
+                  "raw": "30",
+                  "scale": 0,
+                  "state": null,
+                  "subject": null,
+                  "value": "30"
+                },
+                {
+                  "label": "limit",
+                  "raw": "71000",
+                  "scale": 0,
+                  "state": null,
+                  "subject": null,
+                  "value": "71000"
+                },
+                {
+                  "label": "requested",
+                  "raw": "2130000",
+                  "scale": 0,
+                  "state": null,
+                  "subject": null,
+                  "value": "2130000"
+                },
+                {
+                  "label": "granted",
+                  "raw": "2130000",
+                  "scale": 0,
+                  "state": null,
+                  "subject": null,
+                  "value": "2130000"
+                },
+                {
+                  "label": "budget_1r",
+                  "raw": "75000",
+                  "scale": 0,
+                  "state": null,
+                  "subject": null,
+                  "value": "75000"
+                },
+                {
+                  "label": "final_mult",
+                  "raw": "1080000",
+                  "scale": 6,
+                  "state": null,
+                  "subject": null,
+                  "value": "1.080000"
+                },
+                {
+                  "label": "vol_mult",
+                  "raw": "1200000",
+                  "scale": 6,
+                  "state": null,
+                  "subject": null,
+                  "value": "1.200000"
+                },
+                {
+                  "label": "regime_mult",
+                  "raw": "900000",
+                  "scale": 6,
+                  "state": null,
+                  "subject": null,
+                  "value": "0.900000"
+                },
+                {
+                  "label": "overheat_mult_not_ready",
+                  "raw": "1",
+                  "scale": 0,
+                  "state": "NOT_READY",
+                  "subject": "overheat_mult",
+                  "value": "1"
+                },
+                {
+                  "label": "adv_cap_qty",
+                  "raw": "4200",
+                  "scale": 0,
+                  "state": null,
+                  "subject": null,
+                  "value": "4200"
+                },
+                {
+                  "label": "spread_unobserved",
+                  "raw": "1",
+                  "scale": 0,
+                  "state": "UNOBSERVED",
+                  "subject": "spread",
+                  "value": "1"
+                },
+                {
+                  "label": "vi_unobserved",
+                  "raw": "1",
+                  "scale": 0,
+                  "state": "UNOBSERVED",
+                  "subject": "vi",
+                  "value": "1"
+                }
+              ],
+              "parent_link_id": "ENTRY_PM_INTENT:dec-W01",
+              "root": false,
+              "run_id": "run-kr-1"
+            },
+            {
+              "after_link_id": null,
+              "decided_at": null,
+              "defects": [],
+              "engine_delivery_seq": 3,
+              "item_id": "dec-W01",
+              "kind": "ENTRY_PM_INTENT",
+              "link_id": "ENTRY_PM_INTENT:dec-W01",
+              "market_fact_ids": null,
+              "numbers": [],
+              "parent_link_id": "SCENARIO_REVISION:scn-kr-1@1@1699989200000000000",
+              "root": false,
+              "run_id": "run-kr-1"
+            },
+            {
+              "after_link_id": null,
+              "decided_at": "2023-11-14T19:13:20.000000Z",
+              "defects": [],
+              "engine_delivery_seq": 2,
+              "item_id": "scn-kr-1@1@1699989200000000000",
+              "kind": "SCENARIO_REVISION",
+              "link_id": "SCENARIO_REVISION:scn-kr-1@1@1699989200000000000",
+              "market_fact_ids": null,
+              "numbers": [],
+              "parent_link_id": "CANDIDATE_TRANSITION:KR:005930:W01@1.0.0:base-1:DAYS:1@1699989200000000000",
+              "root": false,
+              "run_id": "run-kr-1"
+            },
+            {
+              "after_link_id": null,
+              "decided_at": "2023-11-14T19:13:20.000000Z",
+              "defects": [],
+              "engine_delivery_seq": 1,
+              "item_id": "KR:005930:W01@1.0.0:base-1:DAYS:1@1699989200000000000",
+              "kind": "CANDIDATE_TRANSITION",
+              "link_id": "CANDIDATE_TRANSITION:KR:005930:W01@1.0.0:base-1:DAYS:1@1699989200000000000",
+              "market_fact_ids": [
+                "fact-KR:005930:W01@1.0.0:base-1:DAYS:1@1699989200000000000"
+              ],
+              "numbers": [],
+              "parent_link_id": null,
+              "root": true,
+              "run_id": "run-kr-1"
+            }
+          ],
+          "venue_kind": "SHADOW"
+        }
+      ],
+      "link_count": 6,
+      "truncated": false
+    },
     "fills": [
       {
         "attribution": "ORDER_ID",

@@ -1158,11 +1158,120 @@ export function parseRuntimeLane(raw: unknown): RuntimeLaneEnvelope {
   });
 }
 
+// ─────────────────────────────── 결정 근거(§16 decision_evidence) ───────────────────────────────
+
+export const TAPE_STATES = ['NOT_READY', 'UNOBSERVED', 'ABSENT'] as const;
+export type TapeState = (typeof TAPE_STATES)[number];
+
+/** 러너가 결정 링크에 각인한 이름 붙은 수 하나 — 서버가 고르거나 빼지 않는다(새 label 도 그대로 온다). */
+export interface TapeNumber {
+  label: string;
+  /** 정확한 10진 문자열(raw / 10^scale). */
+  value: string;
+  raw: string;
+  scale: number;
+  /** 값이 아닌 표지(label 접미사 _not_ready·_unobserved·_absent + 값 1·scale 0) — 화면은 값 대신 상태로 보인다. */
+  state: TapeState | null;
+  /** 표지의 대상(접미사 앞 label). */
+  subject: string | null;
+}
+
+export interface EvidenceLink {
+  run_id: string;
+  link_id: string;
+  parent_link_id: string | null;
+  after_link_id: string | null;
+  kind: string;
+  engine_delivery_seq: number;
+  item_id: string | null;
+  /** 항목 id 형식이 결정 시각을 담는 링크만(아니면 null — 화면이 짐작하지 않는다). */
+  decided_at: string | null;
+  root: boolean;
+  /** null = 항목을 읽지 못함(`defects`). 빈 목록 = 러너가 이 링크에 수를 남기지 않음. */
+  numbers: TapeNumber[] | null;
+  /** 루트 링크만 — 그 아래 링크는 루트의 기록을 잇는다(null). */
+  market_fact_ids: string[] | null;
+  defects: string[];
+}
+
+export interface EvidenceGroup {
+  account_id: string;
+  /** 서버 venue 판정(저장된 주문 모드 → 배포 설정 paper 선언 → heartbeat) — 계좌 이름을 해석하지 않는다. */
+  venue_kind: string;
+  execution_mode: string | null;
+  execution_mode_source: string | null;
+  blank_reason: string | null;
+  links: EvidenceLink[];
+}
+
+export interface DecisionEvidence {
+  groups: EvidenceGroup[];
+  link_count: number;
+  truncated: boolean;
+  cap: number;
+  /** 러너가 결정에 쓰지만 링크에 남기지 않는 것(레짐 라벨·실현변동성·RSI·진입 순간 활동량·VI·시장 기록 값). */
+  gaps: Gap[];
+}
+
+function parseTapeNumber(value: unknown, path: string): TapeNumber {
+  const n = obj(value, path);
+  return {
+    label: str(has(n, 'label', path), `${path}.label`),
+    value: decimal(has(n, 'value', path), `${path}.value`),
+    raw: decimal(has(n, 'raw', path), `${path}.raw`),
+    scale: num(has(n, 'scale', path), `${path}.scale`),
+    state: oneOfOrNull(has(n, 'state', path), `${path}.state`, TAPE_STATES),
+    subject: strOrNull(has(n, 'subject', path), `${path}.subject`),
+  };
+}
+
+function parseEvidenceLink(value: unknown, path: string): EvidenceLink {
+  const l = obj(value, path);
+  const numbers = has(l, 'numbers', path);
+  const facts = has(l, 'market_fact_ids', path);
+  return {
+    run_id: str(has(l, 'run_id', path), `${path}.run_id`),
+    link_id: str(has(l, 'link_id', path), `${path}.link_id`),
+    parent_link_id: strOrNull(has(l, 'parent_link_id', path), `${path}.parent_link_id`),
+    after_link_id: strOrNull(has(l, 'after_link_id', path), `${path}.after_link_id`),
+    kind: str(has(l, 'kind', path), `${path}.kind`),
+    engine_delivery_seq: num(has(l, 'engine_delivery_seq', path), `${path}.engine_delivery_seq`),
+    item_id: strOrNull(has(l, 'item_id', path), `${path}.item_id`),
+    decided_at: timeOrNull(has(l, 'decided_at', path), `${path}.decided_at`),
+    root: bool(has(l, 'root', path), `${path}.root`),
+    numbers: numbers === null ? null : list(numbers, `${path}.numbers`, parseTapeNumber),
+    market_fact_ids: facts === null ? null : strList(facts, `${path}.market_fact_ids`),
+    defects: strList(has(l, 'defects', path), `${path}.defects`),
+  };
+}
+
+export function parseDecisionEvidence(value: unknown, path: string): DecisionEvidence {
+  const o = obj(value, path);
+  return {
+    groups: list(has(o, 'groups', path), `${path}.groups`, (v, p) => {
+      const g = obj(v, p);
+      return {
+        account_id: str(has(g, 'account_id', p), `${p}.account_id`),
+        venue_kind: str(has(g, 'venue_kind', p), `${p}.venue_kind`),
+        execution_mode: strOrNull(has(g, 'execution_mode', p), `${p}.execution_mode`),
+        execution_mode_source: strOrNull(has(g, 'execution_mode_source', p), `${p}.execution_mode_source`),
+        blank_reason: strOrNull(has(g, 'blank_reason', p), `${p}.blank_reason`),
+        links: list(has(g, 'links', p), `${p}.links`, parseEvidenceLink),
+      };
+    }),
+    link_count: num(has(o, 'link_count', path), `${path}.link_count`),
+    truncated: bool(has(o, 'truncated', path), `${path}.truncated`),
+    cap: num(has(o, 'cap', path), `${path}.cap`),
+    gaps: parseGaps(has(o, 'gaps', path), `${path}.gaps`),
+  };
+}
+
 export interface RuntimeCandidateData {
   market: string | null;
   candidate: CandidateRow;
   no_trades: NoTradeRow[];
   tape_links: { run_id: string; link_id: string; parent_link_id: string | null; kind: string; engine_delivery_seq: number }[];
+  decision_evidence: DecisionEvidence;
   positions: { position_id: string; account_id: string }[];
   row_defects: ServerDefect[];
   defects: RowDefect[];
@@ -1187,6 +1296,7 @@ export function parseRuntimeCandidate(raw: unknown): RuntimeCandidateEnvelope {
           engine_delivery_seq: num(has(l, 'engine_delivery_seq', p), `${p}.engine_delivery_seq`),
         };
       }),
+      decision_evidence: parseDecisionEvidence(has(o, 'decision_evidence', path), `${path}.decision_evidence`),
       positions: list(has(o, 'positions', path), `${path}.positions`, (v, p) => {
         const l = obj(v, p);
         return { position_id: str(has(l, 'position_id', p), `${p}.position_id`), account_id: str(has(l, 'account_id', p), `${p}.account_id`) };
@@ -1203,6 +1313,7 @@ export interface RuntimePositionData {
   lot_events: { causal_seq: number; fill_id: string; price: string; allocator: unknown }[];
   fills: FillRow[] | null;
   fills_blank_reason: string | null;
+  decision_evidence: DecisionEvidence;
   defects: RowDefect[];
 }
 export type RuntimePositionEnvelope = Envelope<typeof RUNTIME_SCHEMA.position, RuntimePositionData>;
@@ -1226,6 +1337,7 @@ export function parseRuntimePosition(raw: unknown): RuntimePositionEnvelope {
       }),
       fills: fills === null ? null : lenientList(fills, `${path}.fills`, parseFillRow, defects, looseId('fill_id')),
       fills_blank_reason: strOrNull(has(o, 'fills_blank_reason', path), `${path}.fills_blank_reason`),
+      decision_evidence: parseDecisionEvidence(has(o, 'decision_evidence', path), `${path}.decision_evidence`),
       defects,
     };
   });

@@ -22,6 +22,7 @@
 
 pub mod attribution;
 pub mod display;
+pub mod evidence;
 pub mod holding_events;
 pub mod paper;
 pub mod read;
@@ -269,6 +270,105 @@ impl Venue {
     }
 }
 
+/// What an account's venue is judged on ([`judge_venue`]): the poll's
+/// ([`RuntimeRead::venue`]) or one request's ([`request_venue`]).
+pub(crate) struct VenueEvidence<'a> {
+    /// The account's market (`execution_accounts.market`).
+    pub market: &'a str,
+    /// The `execution_mode` of the account's own orders.
+    pub order_modes: BTreeSet<&'a str>,
+    /// The deployment's runner heartbeat mode.
+    pub heartbeat: Option<&'a str>,
+    /// The deployment's accounts of the market the shadow config does not
+    /// declare paper.
+    pub siblings: usize,
+    /// The account's `shadow_config.v1` `paper[]` declaration.
+    pub paper: Option<&'a read::PaperDecl>,
+}
+
+/// The rule [`RuntimeRead::venue`] states, over its evidence.
+pub(crate) fn judge_venue(evidence: &VenueEvidence<'_>) -> Venue {
+    let VenueEvidence {
+        market,
+        order_modes: modes,
+        heartbeat,
+        siblings,
+        paper,
+    } = evidence;
+    let (heartbeat, siblings, paper) = (*heartbeat, *siblings, *paper);
+    if let Some(decl) = paper
+        && decl.market.as_deref().is_some_and(|m| m != *market)
+    {
+        return Venue::unknown(format!(
+            "배포 설정의 paper 선언 시장 {} 와 이 계좌의 시장 {market} 가 다름",
+            decl.market.as_deref().unwrap_or_default(),
+        ));
+    }
+    let attributable = heartbeat.filter(|_| siblings == 1 && paper.is_none());
+    let mut ordered = modes.iter();
+    match (ordered.next(), ordered.next(), attributable) {
+        (Some(_), Some(_), _) => Venue::unknown(format!(
+            "이 계좌 주문의 실행 모드가 섞임 — {}",
+            modes.iter().copied().collect::<Vec<_>>().join(", ")
+        )),
+        (Some(order), None, Some(beat)) if *order != beat => Venue::unknown(format!(
+            "이 계좌 주문의 실행 모드 {order} 와 러너 heartbeat 의 {beat} 가 다름"
+        )),
+        (Some(order), None, _) if paper.is_some() && *order != "PAPER" => Venue::unknown(format!(
+            "배포 설정은 이 계좌를 모의 venue 로 선언했으나 이 계좌 주문의 실행 모드는 {order}"
+        )),
+        (Some(order), None, _) => Venue::stated(order, "ORDERS"),
+        (None, _, _) if paper.is_some() => Venue::stated("PAPER", "SHADOW_CONFIG"),
+        (None, _, Some(beat)) => Venue::stated(beat, "RUNTIME_HEARTBEAT"),
+        (None, _, None) => Venue::unknown(match heartbeat {
+            Some(_) => format!(
+                "한 배포에 이 시장 계좌가 {siblings}개 — 러너 heartbeat 의 실행 모드를 이 계좌에 귀속할 수 없고 이 계좌의 주문 기록 없음"
+            ),
+            None => "이 계좌의 주문 기록도 러너 heartbeat 도 없음".to_string(),
+        }),
+    }
+}
+
+/// [`Venue`] of `account_id` at request time ([`open_all`]): [`judge_venue`]
+/// over what one request reads — the deployment's accounts and runner
+/// heartbeat (`runtime.sqlite`) and the account's own newest orders
+/// (`execution.sqlite`, [`read::order_modes_of`]). A read that fails is the
+/// reason of an `UNKNOWN` venue.
+pub(crate) fn request_venue(
+    runtime: &rusqlite::Connection,
+    execution: Option<&rusqlite::Connection>,
+    instruments: &InstrumentMap,
+    account_id: &str,
+) -> Venue {
+    let accounts = match read::account_markets(runtime) {
+        Ok(accounts) => accounts,
+        Err(error) => return Venue::unknown(format!("execution_accounts 읽기 실패 — {error}")),
+    };
+    let Some((_, market)) = accounts.iter().find(|(id, _)| id == account_id) else {
+        return Venue::unknown("이 계좌의 장부가 execution_accounts 에 없음".to_string());
+    };
+    let siblings = accounts
+        .iter()
+        .filter(|(id, m)| m == market && instruments.paper_decl(id).is_none())
+        .count();
+    let heartbeat = match read::heartbeat(runtime) {
+        Ok(heartbeat) => heartbeat,
+        Err(error) => return Venue::unknown(format!("runtime_heartbeat 읽기 실패 — {error}")),
+    };
+    let modes = match execution.map(|exec| read::order_modes_of(exec, account_id)) {
+        Some(Ok(modes)) => modes,
+        Some(Err(error)) => return Venue::unknown(format!("orders 읽기 실패 — {error}")),
+        None => BTreeSet::new(),
+    };
+    judge_venue(&VenueEvidence {
+        market,
+        order_modes: modes.iter().map(String::as_str).collect(),
+        heartbeat: heartbeat.as_ref().map(|h| h.execution_mode.as_str()),
+        siblings,
+        paper: instruments.paper_decl(account_id),
+    })
+}
+
 /// One poll of every configured deployment.
 #[derive(Debug)]
 pub struct RuntimeRead {
@@ -408,41 +508,13 @@ impl RuntimeRead {
             .as_ref()
             .and_then(|facts| facts.heartbeat.as_ref())
             .map(|h| h.execution_mode.as_str());
-        let paper = self.instruments.paper_decl(&account.account_id);
-        if let Some(decl) = paper
-            && decl.market.as_deref().is_some_and(|m| m != account.market)
-        {
-            return Venue::unknown(format!(
-                "배포 설정의 paper 선언 시장 {} 와 이 계좌의 시장 {} 가 다름",
-                decl.market.as_deref().unwrap_or_default(),
-                account.market
-            ));
-        }
-        let attributable = heartbeat.filter(|_| siblings == 1 && paper.is_none());
-        let mut ordered = modes.iter();
-        match (ordered.next(), ordered.next(), attributable) {
-            (Some(_), Some(_), _) => Venue::unknown(format!(
-                "이 계좌 주문의 실행 모드가 섞임 — {}",
-                modes.iter().copied().collect::<Vec<_>>().join(", ")
-            )),
-            (Some(order), None, Some(beat)) if *order != beat => Venue::unknown(format!(
-                "이 계좌 주문의 실행 모드 {order} 와 러너 heartbeat 의 {beat} 가 다름"
-            )),
-            (Some(order), None, _) if paper.is_some() && *order != "PAPER" => {
-                Venue::unknown(format!(
-                    "배포 설정은 이 계좌를 모의 venue 로 선언했으나 이 계좌 주문의 실행 모드는 {order}"
-                ))
-            }
-            (Some(order), None, _) => Venue::stated(order, "ORDERS"),
-            (None, _, _) if paper.is_some() => Venue::stated("PAPER", "SHADOW_CONFIG"),
-            (None, _, Some(beat)) => Venue::stated(beat, "RUNTIME_HEARTBEAT"),
-            (None, _, None) => Venue::unknown(match heartbeat {
-                Some(_) => format!(
-                    "한 배포에 이 시장 계좌가 {siblings}개 — 러너 heartbeat 의 실행 모드를 이 계좌에 귀속할 수 없고 이 계좌의 주문 기록 없음"
-                ),
-                None => "이 계좌의 주문 기록도 러너 heartbeat 도 없음".to_string(),
-            }),
-        }
+        judge_venue(&VenueEvidence {
+            market: &account.market,
+            order_modes: modes,
+            heartbeat,
+            siblings,
+            paper: self.instruments.paper_decl(&account.account_id),
+        })
     }
 
     /// The account a market model shows, and the deployment holding it, or
@@ -2669,6 +2741,8 @@ pub fn lane(
 }
 
 /// `ui.runtime_candidate.v1` (P-02); `now_us` judges the display facts' age.
+/// `decision_evidence` = every link of the candidate's decision tree with
+/// what the runner stamped on it ([`evidence`], [`read::TreeAnchor::Candidate`]).
 pub fn candidate(
     config: &RuntimeConfig,
     names: &NameIndex,
@@ -2679,7 +2753,7 @@ pub fn candidate(
         .filter(|id| !id.trim().is_empty())
         .ok_or_else(|| Refused::Invalid("INVALID_ID", "id 필요".into()))?;
     let opened = open_all(config);
-    for (_, runtime, _) in &opened.deployments {
+    for (_, runtime, execution) in &opened.deployments {
         let Some(conn) = runtime else { continue };
         let Some(found) = read::candidate_by_id(conn, id).map_err(sql_refused)? else {
             continue;
@@ -2693,6 +2767,11 @@ pub fn candidate(
             .map(|r| no_trade_row(r, &opened.instruments, names))
             .collect();
         let links = read::tape_links_naming(conn, id).map_err(sql_refused)?;
+        let (tree, cut) =
+            read::decision_tree(conn, read::TreeAnchor::Candidate(id)).map_err(sql_refused)?;
+        let decision_evidence = evidence::evidence_json(&tree, cut, |account| {
+            request_venue(conn, execution.as_ref(), &opened.instruments, account)
+        });
         let positions: Vec<Value> = read::position_ids_for(conn, &candidate.instrument_id)
             .map_err(sql_refused)?
             .into_iter()
@@ -2711,6 +2790,7 @@ pub fn candidate(
                 "candidate": row,
                 "no_trades": no_trades,
                 "tape_links": links,
+                "decision_evidence": decision_evidence,
                 "positions": positions,
                 "row_defects": defects.iter().map(|d| json!({"table": d.table, "key": d.key, "reason": d.reason})).collect::<Vec<_>>(),
             }),
@@ -2721,6 +2801,9 @@ pub fn candidate(
 }
 
 /// `ui.runtime_position.v1` (P-03); `now_us` judges the display facts' age.
+/// `decision_evidence` = the position's entry decision tree — the entry and
+/// what followed it, the lot's PM decisions, and the links above the entry —
+/// with what the runner stamped on each ([`evidence`], [`read::TreeAnchor::Entry`]).
 pub fn position(
     config: &RuntimeConfig,
     names: &NameIndex,
@@ -2757,6 +2840,17 @@ pub fn position(
                 Value::String(format!("{} 를 읽지 못함", read::EXECUTION_DB)),
             ),
         };
+        let (tree, cut) = read::decision_tree(
+            conn,
+            read::TreeAnchor::Entry {
+                entry_decision_id: position.state.pin().entry_decision_id(),
+                account_id: &position.account_id,
+            },
+        )
+        .map_err(sql_refused)?;
+        let decision_evidence = evidence::evidence_json(&tree, cut, |account| {
+            request_venue(conn, execution.as_ref(), &opened.instruments, account)
+        });
         let mut row = position_row(&position, &opened.instruments, names);
         let mut defects = Vec::new();
         let shown = read::display_facts(conn, &mut defects).map_err(sql_refused)?;
@@ -2783,6 +2877,7 @@ pub fn position(
                 "lot_events": lot_events,
                 "fills": fills,
                 "fills_blank_reason": fills_reason,
+                "decision_evidence": decision_evidence,
                 "row_defects": defects.iter().map(|d| json!({"table": d.table, "key": d.key, "reason": d.reason})).collect::<Vec<_>>(),
             }),
             opened.files,

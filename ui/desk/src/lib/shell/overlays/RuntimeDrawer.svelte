@@ -29,6 +29,7 @@
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import Term from '../../widgets/Term.svelte';
   import Drawer from '../Drawer.svelte';
+  import DecisionEvidence from './DecisionEvidence.svelte';
   import { overlays, type OverlayContent, type OverlayEntry } from '../overlay.svelte';
   import { tip } from '../tooltip.svelte';
 
@@ -192,13 +193,8 @@
         <li>{stamp(r.decided_at)} · {#each r.reasons as reason, j (reason)}{j > 0 ? ' · ' : ''}<Term domain="noTrade" code={reason} />{/each} · <Term domain="counterfactual" code={r.counterfactual} /> · 데이터 <Term domain="dataQuality" code={r.data_quality} />{#if r.missing_condition} · 빠진 조건 <span class="mono">{r.missing_condition}</span>{/if}</li>
       {/each}
     </ul>
-    <h3>결정 기록 링크 {candidate.tape_links.length}</h3>
-    {#if candidate.tape_links.length === 0}<p class="dim">이 후보 id 를 이름에 담은 링크 없음 — 러너는 진입 결정 링크에만 후보 id 를 쓴다</p>{/if}
-    <ul class="rows">
-      {#each candidate.tape_links as l (l.link_id)}
-        <li><Term domain="tapeKind" code={l.kind} /> · 순번 <span class="tnum">{l.engine_delivery_seq}</span> · <span class="mono dim">{l.run_id}</span></li>
-      {/each}
-    </ul>
+    <h3>결정 근거 {candidate.decision_evidence.link_count}</h3>
+    <DecisionEvidence evidence={candidate.decision_evidence} {stamp} />
     {#if candidate.positions.length}
       <h3>이 종목의 포지션</h3>
       <ul class="rows">
@@ -241,6 +237,8 @@
       <div><dt>반영 커서 · 행 버전</dt><dd class="tnum">{p.applied_cursor} · {p.row_version}</dd></div>
       <div><dt>갱신</dt><dd class="tnum">{stamp(p.updated_at)}</dd></div>
     </dl>
+    <h3>결정 근거 {position.decision_evidence.link_count}</h3>
+    <DecisionEvidence evidence={position.decision_evidence} {stamp} />
     <h3>관리 메모(러너 원문)</h3>
     <ValueView value={p.sidecar} />
     <h3>사다리 · 청산 주문 · 체결 원장(러너 원문)</h3>

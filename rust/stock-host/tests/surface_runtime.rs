@@ -57,7 +57,7 @@ use stock_position::{
 use stock_runtime::event::EventId;
 use stock_runtime::no_trade::{Counterfactual, NoTradeReason, NoTradeRecord, NoTradeRecordDraft};
 use stock_runtime::replay::ReplayMode;
-use stock_runtime::tape::{StepItem, StepKind, TapeLink};
+use stock_runtime::tape::{NumericObservation, StepItem, StepKind, TapeLink};
 use stock_runtime::trial::PackagePin;
 use stock_strategy::ir::RawIdentity;
 use stock_strategy::lifecycle::{CandidateRecordWire, CandidateRegistry, DiscoverySignal};
@@ -182,6 +182,18 @@ fn position_state(instrument: &str, qty_raw: i64, avg: i64, stop: i64) -> Positi
 }
 
 fn link(run_id: &str, kind: StepKind, item: &str, seq: u64, parent: Option<&str>) -> RunLink {
+    link_with(run_id, kind, item, seq, parent, Vec::new())
+}
+
+/// [`link`] carrying the named numbers the runner stamps on it.
+fn link_with(
+    run_id: &str,
+    kind: StepKind,
+    item: &str,
+    seq: u64,
+    parent: Option<&str>,
+    numbers: Vec<NumericObservation>,
+) -> RunLink {
     let facts = if parent.is_none() {
         vec![EventId::new(format!("fact-{item}")).unwrap()]
     } else {
@@ -192,9 +204,13 @@ fn link(run_id: &str, kind: StepKind, item: &str, seq: u64, parent: Option<&str>
         link: TapeLink::new(
             parent.map(str::to_string),
             facts,
-            StepItem::new(kind, item, "c".repeat(64), ordering(seq), Vec::new()).unwrap(),
+            StepItem::new(kind, item, "c".repeat(64), ordering(seq), numbers).unwrap(),
         ),
     }
+}
+
+fn number(label: &str, raw: i128, scale: u8) -> NumericObservation {
+    NumericObservation::new(label, raw, scale).unwrap()
 }
 
 /// The shadow config instruments the runner maps markets from (the test
@@ -570,6 +586,74 @@ fn fixture() -> Fixture {
         seq,
         Some(&root_id),
     );
+    // Under the scenario link: the entry the KR position's pin names
+    // (`dec-W01`), its capital decision with the sizing numbers
+    // `composition/plan.rs` stamps — an axis not ready and two inputs
+    // unobserved among them — its order, and a PM decision of the lot.
+    let scenario_id = format!("SCENARIO_REVISION:scn-kr-1@1@{decided}");
+    let capital_item = format!("capital:{}@{decided}", kr_ready.as_str());
+    seq += 1;
+    let entry = link(
+        "run-kr-1",
+        StepKind::EntryPmIntent,
+        "dec-W01",
+        seq,
+        Some(&scenario_id),
+    );
+    seq += 1;
+    let capital = link_with(
+        "run-kr-1",
+        StepKind::CapitalDecision,
+        &capital_item,
+        seq,
+        Some("ENTRY_PM_INTENT:dec-W01"),
+        vec![
+            number("qty", 30, 0),
+            number("limit", 71_000, 0),
+            number("requested", 2_130_000, 0),
+            number("granted", 2_130_000, 0),
+            number("budget_1r", 75_000, 0),
+            number("final_mult", 1_080_000, 6),
+            number("vol_mult", 1_200_000, 6),
+            number("regime_mult", 900_000, 6),
+            number("overheat_mult_not_ready", 1, 0),
+            number("adv_cap_qty", 4_200, 0),
+            number("spread_unobserved", 1, 0),
+            number("vi_unobserved", 1, 0),
+        ],
+    );
+    seq += 1;
+    let order = link_with(
+        "run-kr-1",
+        StepKind::OrderIntent,
+        "i-kr-1",
+        seq,
+        Some(&format!("CAPITAL_DECISION:{capital_item}")),
+        vec![
+            number("qty", 30, 0),
+            number("limit", 71_000, 0),
+            number("fee_budget", 320, 0),
+        ],
+    );
+    seq += 1;
+    let pm = link_with(
+        "run-kr-1",
+        StepKind::EntryPmIntent,
+        &format!("pm:lot-kr-1:RAISE_STOP:{}", decided + 1),
+        seq,
+        Some(&scenario_id),
+        vec![number("stop", 69_500, 0)],
+    );
+    // A later revision of the candidate's scenario: in the candidate's tree,
+    // not in the position's (the entry was judged against revision 1).
+    seq += 1;
+    let revision = link(
+        "run-kr-1",
+        StepKind::ScenarioRevision,
+        &format!("scn-kr-1@2@{}", decided + 2),
+        seq,
+        Some(&root_id),
+    );
     let kr_position = format!("{ACCOUNT_KR}:lot-kr-1");
     let tick = TickCommit {
         tick_seq: 0,
@@ -606,7 +690,7 @@ fn fixture() -> Fixture {
             replay_mode: ReplayMode::Shadow,
             release_identity: "a".repeat(64),
         }],
-        links: vec![root, child],
+        links: vec![root, child, entry, capital, order, pm, revision],
         positions: vec![
             PositionCommit {
                 position_id: kr_position.clone(),
@@ -917,16 +1001,104 @@ fn golden_runner_models_for_both_markets() {
     );
     assert_eq!(
         candidate["data"]["tape_links"].as_array().unwrap().len(),
-        1,
-        "the entry link names the candidate"
+        2,
+        "the candidate transition and the capital decision name the candidate"
     );
     assert_eq!(candidate["data"]["no_trades"].as_array().unwrap().len(), 1);
+    // The candidate's decision tree, newest first, in its one (Shadow) account.
+    let kinds = |evidence: &Value| -> Vec<String> {
+        let groups = evidence["groups"].as_array().unwrap();
+        assert_eq!(groups.len(), 1, "one account decided: {evidence}");
+        assert_eq!(groups[0]["account_id"], ACCOUNT_KR);
+        assert_eq!(groups[0]["venue_kind"], "SHADOW");
+        groups[0]["links"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|link| link["kind"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let evidence = &candidate["data"]["decision_evidence"];
+    assert_eq!(
+        kinds(evidence),
+        [
+            "SCENARIO_REVISION",
+            "ENTRY_PM_INTENT",
+            "ORDER_INTENT",
+            "CAPITAL_DECISION",
+            "ENTRY_PM_INTENT",
+            "SCENARIO_REVISION",
+            "CANDIDATE_TRANSITION",
+        ]
+    );
+    assert_eq!(evidence["truncated"], false);
+    let links = evidence["groups"][0]["links"].as_array().unwrap();
+    let capital = links
+        .iter()
+        .find(|link| link["kind"] == "CAPITAL_DECISION")
+        .unwrap();
+    let stamped = |label: &str| {
+        capital["numbers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["label"] == label)
+            .unwrap_or_else(|| panic!("{label} not in {capital}"))
+            .clone()
+    };
+    // Every number the runner stamped, in its order, as the exact decimal.
+    assert_eq!(capital["numbers"].as_array().unwrap().len(), 12);
+    assert_eq!(stamped("final_mult")["value"], "1.080000");
+    assert_eq!(stamped("final_mult")["state"], Value::Null);
+    assert_eq!(stamped("budget_1r")["value"], "75000");
+    // A flag is a state of its subject, not a value.
+    assert_eq!(stamped("overheat_mult_not_ready")["state"], "NOT_READY");
+    assert_eq!(
+        stamped("overheat_mult_not_ready")["subject"],
+        "overheat_mult"
+    );
+    assert_eq!(stamped("vi_unobserved")["state"], "UNOBSERVED");
+    assert!(
+        capital["decided_at"].is_string(),
+        "capital:<candidate>@<ns> states its instant"
+    );
+    let order = links
+        .iter()
+        .find(|link| link["kind"] == "ORDER_INTENT")
+        .unwrap();
+    assert_eq!(order["decided_at"], Value::Null, "an intent id states none");
+    // Only a root names the facts its decision read.
+    assert_eq!(capital["market_fact_ids"], Value::Null);
+    let root = links.last().unwrap();
+    assert_eq!(root["root"], true);
+    assert_eq!(root["market_fact_ids"].as_array().unwrap().len(), 1);
+    let gaps: Vec<&str> = evidence["gaps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| g["field"].as_str().unwrap())
+        .collect();
+    assert!(gaps.contains(&"regime_label") && gaps.contains(&"session_activity"));
     let position = answer_golden(
         "runtime_position_kr",
         runtime::position(&fx.config, &fx.names, Some(&fx.kr_position), NOW_US),
         &state,
     );
     assert_eq!(position["data"]["position"]["qty"], "30");
+    // The position's entry tree: the root and the scenario revision the entry
+    // was judged against, the entry, its capital decision and order, and the
+    // lot's PM decision — not the later revision.
+    assert_eq!(
+        kinds(&position["data"]["decision_evidence"]),
+        [
+            "ENTRY_PM_INTENT",
+            "ORDER_INTENT",
+            "CAPITAL_DECISION",
+            "ENTRY_PM_INTENT",
+            "SCENARIO_REVISION",
+            "CANDIDATE_TRANSITION",
+        ]
+    );
 
     // The runner's display facts, as the rows carry them (generation 10).
     let kr_row = &kr.data["waiting"][0];

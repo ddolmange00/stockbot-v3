@@ -63,6 +63,8 @@ export type Domain =
   | 'clock'
   | 'readiness'
   | 'tapeKind'
+  | 'tapeNumber'
+  | 'tapeState'
   | 'replayMode'
   | 'invalidation'
   | 'attribution'
@@ -853,6 +855,43 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     FILL: '체결',
     POSITION_MUTATION: '포지션 변경',
     OUTCOME: '결과',
+  },
+  /** 러너가 결정 링크에 각인하는 수의 이름(composition plan.rs·manage.rs "Tape links") — 사전에 없는 이름은 원 label 그대로 보인다. */
+  tapeNumber: {
+    qty: '수량',
+    limit: '지정가',
+    price: '가격',
+    requested: '요청 금액',
+    granted: '배정 금액',
+    budget_1r: '1R 예산(손절 때 잃는 금액)',
+    final_mult: '최종 사이징 곱수',
+    vol_mult: '변동성 곱수',
+    regime_mult: '레짐 곱수',
+    overheat_mult: '과열 곱수',
+    macro_mult: '매크로 일정 곱수',
+    adv_cap_qty: '평균 거래대금 상한 수량',
+    adv: '평균 거래대금',
+    spread: '호가 스프레드',
+    vi: 'VI 상태',
+    fee_budget: '수수료 예산',
+    stop: '손절가',
+    qty_after: '바뀐 뒤 수량',
+    stop_after: '바뀐 뒤 손절가',
+    forecast_score: '예측 점수',
+    projected_stop_full_fill: '전량 체결 때 손절가',
+    x_line: '무효화선 X',
+    planned_qty: '계획 수량(3차까지)',
+    planned_notional: '계획 금액(3차까지)',
+    planned_risk: '계획 위험 금액(3차까지)',
+    x_judged_print: 'X 판정 가격',
+    x_actual_close: 'X 실제 종가',
+    x_close_gap_bp: 'X 판정·종가 차이(bp)',
+  },
+  /** 결정 링크의 표지(값이 아닌 상태 — label 접미사 _not_ready·_unobserved·_absent). */
+  tapeState: {
+    NOT_READY: '입력 준비 안 됨',
+    UNOBSERVED: '관측 못 함',
+    ABSENT: '값 없음',
   },
   replayMode: {
     IDEAL_PIT_REPLAY: '이상 재현',
