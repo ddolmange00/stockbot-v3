@@ -393,44 +393,44 @@ pub fn scan(bars: &[Bar], days: &[i32]) -> Vec<SetupHit> {
             ));
         }
     }
-    if let Some(v) = bases::detect_cup_handle(&ohlcv) {
-        if v.is_cup_handle || v.near_pivot {
-            push(ctx.hit(
-                "A3_CUP_HANDLE",
-                A::Breakout,
-                "S04",
-                T::LineCross,
-                v.pivot_price,
-                v.handle_low,
-                v.is_cup_handle && ctx.c > v.pivot_price,
-            ));
-        }
+    if let Some(v) = bases::detect_cup_handle(&ohlcv)
+        && (v.is_cup_handle || v.near_pivot)
+    {
+        push(ctx.hit(
+            "A3_CUP_HANDLE",
+            A::Breakout,
+            "S04",
+            T::LineCross,
+            v.pivot_price,
+            v.handle_low,
+            v.is_cup_handle && ctx.c > v.pivot_price,
+        ));
     }
-    if let Some(v) = bases::detect_vcp(&ohlcv) {
-        if v.is_vcp || v.near_pivot {
-            push(ctx.hit(
-                "A3_VCP",
-                A::Breakout,
-                "S04",
-                T::LineCross,
-                v.pivot_price,
-                v.base_low,
-                ctx.c > v.pivot_price,
-            ));
-        }
+    if let Some(v) = bases::detect_vcp(&ohlcv)
+        && (v.is_vcp || v.near_pivot)
+    {
+        push(ctx.hit(
+            "A3_VCP",
+            A::Breakout,
+            "S04",
+            T::LineCross,
+            v.pivot_price,
+            v.base_low,
+            ctx.c > v.pivot_price,
+        ));
     }
-    if let Some(v) = reversals::detect_double_bottom(&ohlcv) {
-        if v.detected || v.near {
-            push(ctx.hit(
-                "A3_DOUBLE_BOTTOM",
-                A::Breakout,
-                "S04",
-                T::LineCross,
-                v.resistance,
-                v.support,
-                ctx.c > v.resistance,
-            ));
-        }
+    if let Some(v) = reversals::detect_double_bottom(&ohlcv)
+        && (v.detected || v.near)
+    {
+        push(ctx.hit(
+            "A3_DOUBLE_BOTTOM",
+            A::Breakout,
+            "S04",
+            T::LineCross,
+            v.resistance,
+            v.support,
+            ctx.c > v.resistance,
+        ));
     }
     // A3 flat base: last 25 bars (5 weeks) within 15 %, after a ≥ 30 % rise into it.
     if t >= 25 + 60 {
@@ -608,18 +608,21 @@ pub fn scan(bars: &[Bar], days: &[i32]) -> Vec<SetupHit> {
     if up && t > 30 {
         let a_now = adx(bars, 14).ok().flatten();
         let a_prev = adx(&bars[..t], 14).ok().flatten();
-        if let (Some(a), Some(p), Some(e20)) = (a_now, a_prev, s.ema_c(t, 20)) {
-            if a > 30.0 && a > p && s.l(t) <= e20 && ctx.c >= e20 - 0.25 * atr {
-                push(ctx.hit(
-                    "C1_HOLY_GRAIL",
-                    A::Pullback,
-                    "S06",
-                    T::SignalBar,
-                    s.h(t),
-                    s.l(t),
-                    true,
-                ));
-            }
+        if let (Some(a), Some(p), Some(e20)) = (a_now, a_prev, s.ema_c(t, 20))
+            && a > 30.0
+            && a > p
+            && s.l(t) <= e20
+            && ctx.c >= e20 - 0.25 * atr
+        {
+            push(ctx.hit(
+                "C1_HOLY_GRAIL",
+                A::Pullback,
+                "S06",
+                T::SignalBar,
+                s.h(t),
+                s.l(t),
+                true,
+            ));
         }
     }
     // C2 EMA10/21 surfing pullback.
@@ -640,23 +643,27 @@ pub fn scan(bars: &[Bar], days: &[i32]) -> Vec<SetupHit> {
         }
     }
     // C3 first SMA50 touch after a 55-bar breakout within 60 bars.
-    if up && t >= 120 {
-        if let Some(m50) = s.sma_c(t, 50) {
-            let broke = (t - 60..t).any(|k| s.c(k) > s.max_h(k - 55, k - 1));
-            let first = (t - 20..t).all(|i| s.sma_c(i, 50).is_some_and(|m| s.l(i) > m));
-            if broke && first && s.l(t) <= m50 + 0.25 * atr && ctx.c >= m50 - 0.25 * atr {
-                if let Some(x) = swing_low_under(&s, t, m50, 120) {
-                    push(ctx.hit(
-                        "C3_SMA50_FIRST_TOUCH",
-                        A::Pullback,
-                        "S03s",
-                        T::LimitAtLine,
-                        m50,
-                        x,
-                        false,
-                    ));
-                }
-            }
+    if up
+        && t >= 120
+        && let Some(m50) = s.sma_c(t, 50)
+    {
+        let broke = (t - 60..t).any(|k| s.c(k) > s.max_h(k - 55, k - 1));
+        let first = (t - 20..t).all(|i| s.sma_c(i, 50).is_some_and(|m| s.l(i) > m));
+        if broke
+            && first
+            && s.l(t) <= m50 + 0.25 * atr
+            && ctx.c >= m50 - 0.25 * atr
+            && let Some(x) = swing_low_under(&s, t, m50, 120)
+        {
+            push(ctx.hit(
+                "C3_SMA50_FIRST_TOUCH",
+                A::Pullback,
+                "S03s",
+                T::LimitAtLine,
+                m50,
+                x,
+                false,
+            ));
         }
     }
     // C5 daily H2: a pullback from a swing high ≥ 3 bars ago with one failed H1 already; today a lower-high bar.
@@ -667,55 +674,53 @@ pub fn scan(bars: &[Bar], days: &[i32]) -> Vec<SetupHit> {
             .rev()
             .find(|w| w.kind == Kind::High)
             .map(|w| w.idx + t - 20)
+            && p + 3 <= t
         {
-            if p + 3 <= t {
-                let h1 = (p + 1..t).filter(|&i| s.h(i) > s.h(i - 1)).count();
-                if h1 >= 1 && s.h(t) < s.h(t - 1) {
-                    let x = s.min_l(p, t);
-                    push(ctx.hit(
-                        "C5_H2_PULLBACK",
-                        A::Pullback,
-                        "S03s",
-                        T::SignalBar,
-                        s.h(t),
-                        x,
-                        true,
-                    ));
-                }
-            }
-        }
-    }
-    // C6 pullback after a money surge (S06).
-    if let Some(daily::Outcome::Decided(m)) = daily::detect_momentum_pullback(&ohlcv, Some(0.0)) {
-        if m.is_pullback {
-            if let Some(e) = m.sma_fast {
+            let h1 = (p + 1..t).filter(|&i| s.h(i) > s.h(i - 1)).count();
+            if h1 >= 1 && s.h(t) < s.h(t - 1) {
+                let x = s.min_l(p, t);
                 push(ctx.hit(
-                    "C6_SURGE_PULLBACK",
+                    "C5_H2_PULLBACK",
                     A::Pullback,
-                    "S06",
-                    T::LimitAtLine,
-                    e,
-                    m.surge_low,
-                    false,
+                    "S03s",
+                    T::SignalBar,
+                    s.h(t),
+                    x,
+                    true,
                 ));
             }
         }
     }
+    // C6 pullback after a money surge (S06).
+    if let Some(daily::Outcome::Decided(m)) = daily::detect_momentum_pullback(&ohlcv, Some(0.0))
+        && m.is_pullback
+        && let Some(e) = m.sma_fast
+    {
+        push(ctx.hit(
+            "C6_SURGE_PULLBACK",
+            A::Pullback,
+            "S06",
+            T::LimitAtLine,
+            e,
+            m.surge_low,
+            false,
+        ));
+    }
 
     // ── E. reversal ──
-    if let Some(sp) = daily::detect_wyckoff_spring(&ohlcv) {
-        if sp.detected {
-            let x = s.min_l(t.saturating_sub(4), t);
-            push(ctx.hit(
-                "E1_SPRING",
-                A::Reversal,
-                "S10",
-                T::CloseConfirm,
-                sp.support,
-                x,
-                ctx.c >= sp.support,
-            ));
-        }
+    if let Some(sp) = daily::detect_wyckoff_spring(&ohlcv)
+        && sp.detected
+    {
+        let x = s.min_l(t.saturating_sub(4), t);
+        push(ctx.hit(
+            "E1_SPRING",
+            A::Reversal,
+            "S10",
+            T::CloseConfirm,
+            sp.support,
+            x,
+            ctx.c >= sp.support,
+        ));
     }
     // E2 failed breakdown: a low under the prior 20-bar low within the last 2 bars, today's close back over it.
     if t > 25 {
@@ -736,21 +741,39 @@ pub fn scan(bars: &[Bar], days: &[i32]) -> Vec<SetupHit> {
             }
         }
     }
-    if let Some(cr) = daily::detect_crr(&ohlcv, None) {
-        if cr.is_crr {
-            let x = s.min_l(t.saturating_sub(9), t);
-            // The design lists T3 and T6 for E3: both are measured, one row each.
+    if let Some(cr) = daily::detect_crr(&ohlcv, None)
+        && cr.is_crr
+    {
+        let x = s.min_l(t.saturating_sub(9), t);
+        // The design lists T3 and T6 for E3: both are measured, one row each.
+        push(ctx.hit(
+            "E3_CRR_RECLAIM",
+            A::Reversal,
+            "S09",
+            T::CloseConfirm,
+            cr.reclaim_ref.max(ctx.c),
+            x,
+            ctx.c >= cr.reclaim_ref,
+        ));
+        push(ctx.hit(
+            "E3_CRR_RECLAIM",
+            A::Reversal,
+            "S09",
+            T::AtClose,
+            ctx.c,
+            x,
+            true,
+        ));
+    }
+    // E4 RSI(2) < 10 over SMA200 (Connors): fill at the close; X = the 5-bar low.
+    if let (Some(r2), Some(m200)) = (s.rsi(t, 2), s.sma_c(t, 200))
+        && r2 < 10.0
+        && ctx.c > m200
+    {
+        let x = s.min_l(t.saturating_sub(4), t);
+        if x < ctx.c {
             push(ctx.hit(
-                "E3_CRR_RECLAIM",
-                A::Reversal,
-                "S09",
-                T::CloseConfirm,
-                cr.reclaim_ref.max(ctx.c),
-                x,
-                ctx.c >= cr.reclaim_ref,
-            ));
-            push(ctx.hit(
-                "E3_CRR_RECLAIM",
+                "E4_RSI2_OVERSOLD",
                 A::Reversal,
                 "S09",
                 T::AtClose,
@@ -758,23 +781,6 @@ pub fn scan(bars: &[Bar], days: &[i32]) -> Vec<SetupHit> {
                 x,
                 true,
             ));
-        }
-    }
-    // E4 RSI(2) < 10 over SMA200 (Connors): fill at the close; X = the 5-bar low.
-    if let (Some(r2), Some(m200)) = (s.rsi(t, 2), s.sma_c(t, 200)) {
-        if r2 < 10.0 && ctx.c > m200 {
-            let x = s.min_l(t.saturating_sub(4), t);
-            if x < ctx.c {
-                push(ctx.hit(
-                    "E4_RSI2_OVERSOLD",
-                    A::Reversal,
-                    "S09",
-                    T::AtClose,
-                    ctx.c,
-                    x,
-                    true,
-                ));
-            }
         }
     }
 
@@ -797,23 +803,23 @@ pub fn scan(bars: &[Bar], days: &[i32]) -> Vec<SetupHit> {
             true,
         ));
     }
-    if t > 21 {
-        if let Some(k) = (t - 20..t).rev().find(|&k| ep(k)) {
-            let untouched = (k + 1..t).all(|i| s.ema_c(i, 20).is_some_and(|e| s.l(i) > e));
-            for w in [10usize, 20] {
-                let Some(e) = s.ema_c(t, w) else { continue };
-                if untouched && s.l(t) <= e + 0.25 * atr && ctx.c >= e - 0.25 * atr {
-                    push(ctx.hit(
-                        "F2_POST_GAP_PULLBACK",
-                        A::Event,
-                        "S08",
-                        T::LimitAtLine,
-                        e,
-                        s.l(k),
-                        false,
-                    ));
-                    break;
-                }
+    if t > 21
+        && let Some(k) = (t - 20..t).rev().find(|&k| ep(k))
+    {
+        let untouched = (k + 1..t).all(|i| s.ema_c(i, 20).is_some_and(|e| s.l(i) > e));
+        for w in [10usize, 20] {
+            let Some(e) = s.ema_c(t, w) else { continue };
+            if untouched && s.l(t) <= e + 0.25 * atr && ctx.c >= e - 0.25 * atr {
+                push(ctx.hit(
+                    "F2_POST_GAP_PULLBACK",
+                    A::Event,
+                    "S08",
+                    T::LimitAtLine,
+                    e,
+                    s.l(k),
+                    false,
+                ));
+                break;
             }
         }
     }

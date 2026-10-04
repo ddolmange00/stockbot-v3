@@ -185,7 +185,7 @@ pub fn run(
     ids.sort_unstable();
     let mut floors = params.floors.clone();
     floors.sort_by(f64::total_cmp);
-    if floors.is_empty() || !floors.iter().any(|f| *f == params.primary_floor) {
+    if floors.is_empty() || !floors.contains(&params.primary_floor) {
         return Err(invalid(
             "scan-setups: the primary floor must be one of the floors",
         ));
