@@ -32,6 +32,7 @@ use stock_data::kr_derive::{fear_greed, highs_lows};
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::lake as domain_lake;
 use stock_domain::market::MarketId;
+use stock_lake::d1_session::{SessionReport, read_d1_partition};
 use stock_lake::error::LakeError;
 use stock_lake::layout;
 use stock_lake::reader::Verify;
@@ -450,24 +451,77 @@ pub(crate) struct ReadBack {
     pub(crate) source_revisions: Vec<String>,
 }
 
-/// `lake_read_bars` without the dicts: the committed generation's batches and lineage.
+/// `lake_read_bars` without the dicts: the committed generation's batches and lineage — every
+/// committed row, as a writer's snapshot must carry them. A reader of a `D1` partition reads
+/// [`read_d1_view`] instead.
 pub(crate) fn read_partition(py: Python<'_>, root: &Path, partition: &str) -> PyResult<ReadBack> {
     py.detach(|| {
         let outcome = stock_lake::read_partition(root, DATASET, partition, Verify::Sha256)?;
-        let manifest =
-            stock_lake::reader::read_manifest_at(root, DATASET, partition, outcome.generation)?;
-        Ok::<_, LakeError>(ReadBack {
-            generation: outcome.generation,
-            quarantined: outcome
-                .quarantined
-                .iter()
-                .map(|q| (q.path.to_string(), q.reason.to_string()))
-                .collect(),
-            batches: outcome.batches,
-            source_revisions: manifest.source_revisions().to_vec(),
-        })
+        read_back(root, partition, outcome)
     })
     .map_err(lake_err)
+}
+
+fn read_back(
+    root: &Path,
+    partition: &str,
+    outcome: stock_lake::ReadOutcome,
+) -> Result<ReadBack, LakeError> {
+    let manifest =
+        stock_lake::reader::read_manifest_at(root, DATASET, partition, outcome.generation)?;
+    Ok(ReadBack {
+        generation: outcome.generation,
+        quarantined: outcome
+            .quarantined
+            .iter()
+            .map(|q| (q.path.to_string(), q.reason.to_string()))
+            .collect(),
+        batches: outcome.batches,
+        source_revisions: manifest.source_revisions().to_vec(),
+    })
+}
+
+/// A `D1` partition as a reader sees it: one bar per instrument and session date
+/// (`stock_lake::d1_session` — the exchange print over migrated history, two disagreeing prints
+/// of a session = no bar), split sessions resolved from what was known at `as_of` (`None` = every
+/// committed row). What the rule dropped comes back beside the read.
+pub(crate) fn read_d1_view(
+    py: Python<'_>,
+    root: &Path,
+    partition: &str,
+    as_of: Option<i64>,
+) -> PyResult<(ReadBack, SessionReport)> {
+    py.detach(|| {
+        let read = read_d1_partition(root, DATASET, partition, Verify::Sha256, as_of)?;
+        Ok::<_, LakeError>((read_back(root, partition, read.outcome)?, read.sessions))
+    })
+    .map_err(lake_err)
+}
+
+/// `{"rule", "split_sessions", "migrated_dropped", "agreeing_dropped", "later_dropped",
+/// "rows_dropped", "unknown": [{"instrument_id", "day": "YYYY-MM-DD", "reason"}]}` — what the
+/// one-bar-per-session rule did to a read.
+pub(crate) fn sessions_dict<'py>(
+    py: Python<'py>,
+    report: &SessionReport,
+) -> PyResult<Bound<'py, PyDict>> {
+    let out = PyDict::new(py);
+    out.set_item("rule", stock_lake::d1_session::D1_SESSION_RULE)?;
+    out.set_item("split_sessions", report.split_sessions)?;
+    out.set_item("migrated_dropped", report.migrated_dropped)?;
+    out.set_item("agreeing_dropped", report.agreeing_dropped)?;
+    out.set_item("later_dropped", report.later_dropped)?;
+    out.set_item("rows_dropped", report.rows_dropped)?;
+    let unknown = PyList::empty(py);
+    for session in &report.unknown {
+        let item = PyDict::new(py);
+        item.set_item("instrument_id", &session.instrument_id)?;
+        item.set_item("day", stock_lake::d1_session::day_label(session.day))?;
+        item.set_item("reason", &session.reason)?;
+        unknown.append(item)?;
+    }
+    out.set_item("unknown", unknown)?;
+    Ok(out)
 }
 
 /// The committed generation of one `bars` partition, or `None` when nothing is committed.
@@ -872,7 +926,7 @@ fn kr_highs_lows<'py>(
         {
             continue;
         }
-        let read = read_partition(py, root, &partition)?;
+        let (read, _sessions) = read_d1_view(py, root, &partition, None)?;
         if !read.quarantined.is_empty() {
             return Err(PyValueError::new_err((
                 "RuntimeError",

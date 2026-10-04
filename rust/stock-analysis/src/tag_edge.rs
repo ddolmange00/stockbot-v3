@@ -71,8 +71,9 @@ use stock_lake::analysis_schema::{
     TAG_EDGE_OBS_DATASET, TAG_EDGE_OBS_V1, TAG_EDGE_STATS_DATASET, TAG_EDGE_STATS_V1,
     tag_edge_obs_schema_v1, tag_edge_stats_schema_v1,
 };
+use stock_lake::d1_session::{SessionReport, read_d1_partition};
 use stock_lake::layout;
-use stock_lake::reader::{Verify, read_partition};
+use stock_lake::reader::Verify;
 use stock_strategy::candidate_tags::{
     CANDIDATE_TAGS_SCHEMA, CandidateTagsDoc, TagStatus, family_of, registry,
 };
@@ -319,6 +320,9 @@ pub struct Tape {
     pub sessions: Vec<Session>,
     /// Instrument → day → bar.
     pub bars: HashMap<String, BTreeMap<i32, DayBar>>,
+    /// What the one-bar-per-session rule (`stock_lake::d1_session`, as of the run) dropped from
+    /// the months read.
+    pub d1_sessions: SessionReport,
 }
 
 impl Tape {
@@ -875,6 +879,7 @@ pub fn load_tape(
     // (day → ts → instruments with a positive close) for the session probe.
     let mut counts: BTreeMap<i32, BTreeMap<i64, usize>> = BTreeMap::new();
     let mut lanes: HashMap<String, BTreeMap<i32, (u32, DayBar)>> = HashMap::new();
+    let mut d1_sessions = SessionReport::default();
     for month in month_partitions(canonical_root, market)? {
         let label = month.trim_start_matches("period=");
         if label < first_month.as_str() {
@@ -885,13 +890,21 @@ pub fn load_tape(
         if layout::read_current(&dir)?.is_none() {
             continue;
         }
-        let outcome = read_partition(canonical_root, BARS_DATASET, &partition, Verify::Sha256)?;
+        let read = read_d1_partition(
+            canonical_root,
+            BARS_DATASET,
+            &partition,
+            Verify::Sha256,
+            Some(as_of_ns),
+        )?;
+        let outcome = read.outcome;
         if !outcome.quarantined.is_empty() {
             return Err(invalid(format!(
                 "bars/{partition}: generation {} has files that do not verify — the sessions of this month cannot be read",
                 outcome.generation
             )));
         }
+        d1_sessions.absorb(read.sessions);
         for batch in &outcome.batches {
             let ids = column::<StringArray>(batch, "instrument_id")?;
             let ts = column::<Int64Array>(batch, "ts_ns")?;
@@ -963,7 +976,11 @@ pub fn load_tape(
         .into_iter()
         .map(|(id, lane)| (id, lane.into_iter().map(|(d, (_, b))| (d, b)).collect()))
         .collect();
-    Ok(Tape { sessions, bars })
+    Ok(Tape {
+        sessions,
+        bars,
+        d1_sessions,
+    })
 }
 
 // ── one market's run ─────────────────────────────────────────────────────────
@@ -991,6 +1008,8 @@ pub struct MarketRun {
     pub lake_last_day: Option<i32>,
     pub sessions: usize,
     pub blank_reason: Option<String>,
+    /// What the one-bar-per-session rule dropped from the tape's months ([`Tape::d1_sessions`]).
+    pub d1_sessions: SessionReport,
 }
 
 fn count_by<'a>(items: impl Iterator<Item = &'a str>) -> BTreeMap<String, usize> {
@@ -1091,6 +1110,7 @@ pub fn run_market(
         lake_last_day: None,
         sessions: 0,
         blank_reason: None,
+        d1_sessions: SessionReport::default(),
     };
     // Rows written after the as-of are not knowable to this run.
     let docs: Vec<CandidateTagsDoc> = docs
@@ -1127,6 +1147,7 @@ pub fn run_market(
     let tape = load_tape(canonical_root, market, from_day, &instruments, as_of_ns)?;
     run.lake_last_day = tape.last_day();
     run.sessions = tape.sessions.len();
+    run.d1_sessions = tape.d1_sessions.clone();
     let kr = market == "KR";
     for doc in docs {
         let anchor_ns = doc.screened_at_ns.max(doc.decided_at_ns);

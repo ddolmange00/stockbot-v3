@@ -284,7 +284,7 @@ const UNIX_EPOCH_DAYS_FROM_CE: i64 = 719_163;
 /// Korean date, a US filing date a New York one — in the zones the trading
 /// calendar keeps (`stock_data::calendar::market_tz`: Asia/Seoul,
 /// America/New_York; the IANA rules, daylight saving included).
-pub(crate) fn local_day_of_instant(market: MarketId, ns: i64) -> i64 {
+pub fn local_day_of_instant(market: MarketId, ns: i64) -> i64 {
     let local = chrono::DateTime::from_timestamp_nanos(ns);
     let date = match market {
         MarketId::Kr => local.with_timezone(&chrono_tz::Asia::Seoul).date_naive(),

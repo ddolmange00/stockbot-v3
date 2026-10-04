@@ -170,6 +170,23 @@ fn log(message: &str) {
     println!("[stock-analysis] {message}");
 }
 
+/// What the one-bar-per-session rule dropped from the D1 read (nothing logged when it dropped
+/// nothing); every unknown session is named.
+fn log_sessions(report: &stock_lake::d1_session::SessionReport) {
+    if report.is_clean() {
+        return;
+    }
+    log(&format!("  D1 sessions: {}", report.summary()));
+    for unknown in &report.unknown {
+        log(&format!(
+            "  D1 session unknown: {} {} — {}",
+            unknown.instrument_id,
+            stock_lake::d1_session::day_label(unknown.day),
+            unknown.reason
+        ));
+    }
+}
+
 /// Peak working set of this process in MiB (Windows; `None` elsewhere).
 #[cfg(windows)]
 fn peak_memory_mib() -> Option<f64> {
@@ -265,6 +282,7 @@ fn compute_market(args: &Args) -> Result<(), (u8, String)> {
         bars.skipped_months,
         started.elapsed().as_secs_f64()
     ));
+    log_sessions(&bars.sessions);
     let lake = args.lake();
     let benchmark = lake_closes(&bars, tz, lake_benchmark(market));
     let benchmark_kosdaq = if market == "KR" {
@@ -400,6 +418,7 @@ fn adjust_breaks(args: &Args) -> Result<(), (u8, String)> {
         unreadable.len(),
         started.elapsed().as_secs_f64()
     ));
+    log_sessions(&bars.sessions);
     for line in &unreadable {
         log(&format!("  unreadable migration lineage: {line}"));
     }
@@ -543,6 +562,7 @@ fn tag_edge_market(args: &Args) -> Result<(), (u8, String)> {
         head["unknown_reasons"],
         started.elapsed().as_secs_f64()
     ));
+    log_sessions(&run.d1_sessions);
     if let Some(reason) = &run.blank_reason {
         log(&format!("tag-edge {market} blank: {reason}"));
     }
@@ -626,6 +646,7 @@ fn edge_market(args: &Args) -> Result<(), (u8, String)> {
         bar_count,
         bars.skipped_months,
     ));
+    log_sessions(&bars.sessions);
     let exclude: std::collections::HashSet<&str> = [lake_benchmark(market)].into_iter().collect();
     let params = stock_data::edge::events::EdgeParams::default();
     // DAT-13: the back-adjusted view as of now (stock_analysis::price_basis).
@@ -713,6 +734,18 @@ fn edge_market(args: &Args) -> Result<(), (u8, String)> {
         t.elapsed().as_secs_f64()
     ));
     let adjusted = stock_analysis::price_basis::lineage_line(&run.price_basis);
+    // Only when a split session was resolved: a clean read keeps its lineage.
+    let sessions = (!bars.sessions.is_clean()).then(|| {
+        format!(
+            "edge-input:{}:split={}:migrated_dropped={}:agreeing_dropped={}:later_dropped={}:unknown={}",
+            stock_lake::d1_session::D1_SESSION_RULE,
+            bars.sessions.split_sessions,
+            bars.sessions.migrated_dropped,
+            bars.sessions.agreeing_dropped,
+            bars.sessions.later_dropped,
+            bars.sessions.unknown.len()
+        )
+    });
     drop(run);
     drop(bars);
     let mut lineage = vec![format!(
@@ -725,6 +758,7 @@ fn edge_market(args: &Args) -> Result<(), (u8, String)> {
     )];
     // Only when a factor moved a bar: a run on an empty ledger keeps its lineage.
     lineage.extend(adjusted);
+    lineage.extend(sessions);
     let t = Instant::now();
     let reports = edge::commit_market(&args.lake(), market, events_batch, stats_batch, &lineage)
         .map_err(|e| (3, e.to_string()))?;

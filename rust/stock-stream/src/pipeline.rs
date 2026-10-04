@@ -110,6 +110,7 @@ use stock_feed::IdScheme;
 use stock_feed::dedup::{DedupKey, DedupStore, EventRef, Verdict};
 use stock_feed::sequence::{SeqState, SeqTracker};
 use stock_lake::commit::{CommitRequest, commit_partition};
+use stock_lake::d1_session::{self, SessionReport};
 use stock_lake::layout;
 use stock_lake::manifest::GenerationManifest;
 use stock_lake::reader::{Verify, read_partition};
@@ -1813,6 +1814,11 @@ pub struct CommittedBars {
     /// consumer that cannot tell a short partition from a complete one will
     /// treat a corrupt file as an absence of trades.
     pub quarantined: Vec<String>,
+    /// A `D1` partition is read one bar per instrument and session
+    /// (`stock_lake::d1_session`): what that rule dropped. Empty for every
+    /// other timeframe and for a partition no session of which carries two
+    /// labels.
+    pub sessions: SessionReport,
 }
 
 /// Reads the committed generation of a bars partition.
@@ -1875,6 +1881,22 @@ pub fn read_committed_bars_in(
     partition: &str,
     max_rows: u64,
 ) -> Result<Option<CommittedBars>, StreamError> {
+    read_committed_bars_as_of(root, dataset, partition, max_rows, None)
+}
+
+/// [`read_committed_bars_in`] read **as of** an instant: a `D1` partition of
+/// [`BARS_DATASET`] comes back one bar per instrument and session
+/// (`stock_lake::d1_session`), its split sessions resolved from what was known
+/// at `as_of` (`None` = every committed row, the view of a reader without an
+/// instant). Every other partition is read whole, as before.
+pub fn read_committed_bars_as_of(
+    root: &Path,
+    dataset: &str,
+    partition: &str,
+    max_rows: u64,
+    as_of: Option<i64>,
+) -> Result<Option<CommittedBars>, StreamError> {
+    let daily = dataset == BARS_DATASET && d1_session::is_d1_partition(partition);
     let partition_dir = layout::partition_dir(root, dataset, partition)?;
     let mut moved = Vec::with_capacity(COMMITTED_READ_ATTEMPTS);
     for _ in 0..COMMITTED_READ_ATTEMPTS {
@@ -1896,6 +1918,12 @@ pub fn read_committed_bars_in(
             moved.push(format!("{generation}->{}", outcome.generation));
             continue;
         }
+        let (outcome, sessions) = if daily {
+            let read = d1_session::normalize_outcome(root, dataset, partition, outcome, as_of)?;
+            (read.outcome, read.sessions)
+        } else {
+            (outcome, SessionReport::default())
+        };
         let quarantined = outcome
             .quarantined
             .iter()
@@ -1914,6 +1942,7 @@ pub fn read_committed_bars_in(
             source_revisions: manifest.source_revisions().to_vec(),
             rows,
             quarantined,
+            sessions,
         }));
     }
     Err(StreamError::BarRow {

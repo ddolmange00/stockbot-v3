@@ -43,9 +43,12 @@ use stock_data::market_breadth::{MarketBreadthParams, MarketBreadthSnapshot};
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::Fixed;
+use stock_lake::d1_session::SessionReport;
 use stock_lake::layout;
 
-use crate::bars_io::{DATASET, bars_partition_of, kernel_err, lake_err, read_partition, typed};
+use crate::bars_io::{
+    DATASET, bars_partition_of, kernel_err, lake_err, read_d1_view, sessions_dict, typed,
+};
 
 fn date_of(text: &str, what: &str) -> PyResult<NaiveDate> {
     NaiveDate::parse_from_str(text, "%Y-%m-%d")
@@ -59,8 +62,14 @@ fn key_of(day: NaiveDate) -> String {
     day.format("%Y%m%d").to_string()
 }
 
+/// A panel, the `(partition, generation)` pairs it read, and what the one-bar-per-session rule
+/// dropped from them.
+type PanelRead = (DailyPanel, Vec<(String, u64)>, SessionReport);
+
 /// Reads the `D1` month partitions `start..=end` touches into a panel. A partition with
-/// quarantined files is refused (a short history read as whole would be a false fact).
+/// quarantined files is refused (a short history read as whole would be a false fact). Each
+/// partition is read one bar per instrument and session as of `known_at_ns`
+/// ([`read_d1_view`]); what that dropped comes back third.
 fn read_panel(
     py: Python<'_>,
     root: &str,
@@ -69,7 +78,7 @@ fn read_panel(
     end: NaiveDate,
     wanted: Option<HashSet<String>>,
     known_at_ns: Option<i64>,
-) -> PyResult<(DailyPanel, Vec<(String, u64)>)> {
+) -> PyResult<PanelRead> {
     if end < start {
         return Err(PyValueError::new_err(format!(
             "끝 {end} 가 시작 {start} 보다 앞이다"
@@ -80,6 +89,7 @@ fn read_panel(
     let mut builder = DailyPanelBuilder::new(market_tz(market_id), start, end, wanted, known_at_ns);
     let root_path = Path::new(root);
     let mut generations = Vec::new();
+    let mut sessions = SessionReport::default();
     for month in DailyPanelBuilder::month_starts(start, end) {
         let partition = bars_partition_of(market_id, Timeframe::D1, &month.to_string())?;
         let dir = layout::partition_dir(root_path, DATASET, &partition).map_err(lake_err)?;
@@ -90,13 +100,14 @@ fn read_panel(
         {
             continue;
         }
-        let read = read_partition(py, root_path, &partition)?;
+        let (read, split) = read_d1_view(py, root_path, &partition, known_at_ns)?;
         if !read.quarantined.is_empty() {
             return Err(PyRuntimeError::new_err(format!(
                 "bars {partition} generation {} 에 격리된 파일이 있다 — 짧아진 이력을 온전한 것으로 읽지 않는다",
                 read.generation
             )));
         }
+        sessions.absorb(split);
         builder
             .add_lineage(&read.source_revisions)
             .map_err(kernel_err)?;
@@ -132,13 +143,14 @@ fn read_panel(
         }
         generations.push((partition, read.generation));
     }
-    Ok((builder.finish(), generations))
+    Ok((builder.finish(), generations, sessions))
 }
 
 fn common_dict<'py>(
     py: Python<'py>,
     panel: &DailyPanel,
     generations: Vec<(String, u64)>,
+    sessions: &SessionReport,
 ) -> PyResult<Bound<'py, PyDict>> {
     let out = PyDict::new(py);
     let rows = PyDict::new(py);
@@ -152,6 +164,7 @@ fn common_dict<'py>(
     )?;
     out.set_item("generations", generations)?;
     out.set_item("unknown_yet", panel.unknown_yet)?;
+    out.set_item("d1_sessions", sessions_dict(py, sessions)?)?;
     Ok(out)
 }
 
@@ -180,7 +193,8 @@ fn bars_daily_panel<'py>(
     let start = date_of(start, "start")?;
     let end = date_of(end, "end")?;
     let wanted = symbols.map(|list| list.into_iter().collect::<HashSet<String>>());
-    let (panel, generations) = read_panel(py, root, market, start, end, wanted, known_at_ns)?;
+    let (panel, generations, sessions) =
+        read_panel(py, root, market, start, end, wanted, known_at_ns)?;
     let sources: Vec<Bound<'py, PyString>> =
         panel.sources.iter().map(|s| PyString::new(py, s)).collect();
     let bars = PyDict::new(py);
@@ -215,7 +229,7 @@ fn bars_daily_panel<'py>(
         entry.set_item("source", source)?;
         bars.set_item(instrument, entry)?;
     }
-    let out = common_dict(py, &panel, generations)?;
+    let out = common_dict(py, &panel, generations, &sessions)?;
     out.set_item("bars", bars)?;
     Ok(out)
 }
@@ -269,7 +283,8 @@ fn bars_breadth_internals<'py>(
         return Err(PyValueError::new_err("sessions 가 비었다"));
     };
     let wanted = symbols.map(|list| list.into_iter().collect::<HashSet<String>>());
-    let (panel, generations) = read_panel(py, root, market, first, last, wanted, known_at_ns)?;
+    let (panel, generations, sessions) =
+        read_panel(py, root, market, first, last, wanted, known_at_ns)?;
     let guard = ca_log_return_limit
         .map(|limit| move |series: &[(NaiveDate, f64)]| log_return_jump(series, limit));
     let guard_ref: Option<CaJump<'_>> = guard.as_ref().map(|g| g as CaJump<'_>);
@@ -306,7 +321,7 @@ fn bars_breadth_internals<'py>(
             .add(instrument, &bars)
             .map_err(|err| PyValueError::new_err(err.to_string()))?;
     }
-    let out = common_dict(py, &panel, generations)?;
+    let out = common_dict(py, &panel, generations, &sessions)?;
     out.set_item("symbols_seen", accumulator.symbols_seen())?;
     out.set_item("invalid_bars", invalid)?;
     match accumulator.snapshot() {
@@ -385,7 +400,8 @@ fn bars_view_panel<'py>(
         MarketId::from_code(market).map_err(|err| PyValueError::new_err(err.to_string()))?;
     let tz = market_tz(market_id);
     let wanted = symbols.map(|list| list.into_iter().collect::<HashSet<String>>());
-    let (panel, generations) = read_panel(py, root, market, start, end, wanted, Some(known_at_ns))?;
+    let (panel, generations, sessions) =
+        read_panel(py, root, market, start, end, wanted, Some(known_at_ns))?;
     let basis = py
         .detach(|| {
             PanelBasis::load(
@@ -446,7 +462,7 @@ fn bars_view_panel<'py>(
         entry.set_item("factor_revision", view.factor_revision)?;
         bars.set_item(instrument, entry)?;
     }
-    let out = common_dict(py, &panel, generations)?;
+    let out = common_dict(py, &panel, generations, &sessions)?;
     out.set_item("bars", bars)?;
     out.set_item("lanes_adjusted", adjusted)?;
     out.set_item("invalid_bars", invalid)?;
@@ -528,7 +544,7 @@ fn bars_kr_breadth<'py>(
         .into_iter()
         .map(str::to_string)
         .collect();
-    let (panel, generations) =
+    let (panel, generations, sessions) =
         read_panel(py, root, "KR", first, last, Some(wanted), Some(known_at_ns))?;
     let basis = py
         .detach(|| {
@@ -544,7 +560,7 @@ fn bars_kr_breadth<'py>(
     let reading = py
         .detach(|| kr_breadth(&panel, &basis, &axis, &membership, &params))
         .map_err(analysis_err)?;
-    let out = common_dict(py, &panel, generations)?;
+    let out = common_dict(py, &panel, generations, &sessions)?;
     out.set_item("rule", KR_BREADTH_RULE)?;
     out.set_item("session", key_of(reading.session))?;
     let boards = PyDict::new(py);

@@ -3,14 +3,18 @@
 //! Month partitions (`bars/market=<M>/tf=D1/period=YYYY-MM`) are read newest first through the
 //! sha256-verified committed-generation reader; a month with a quarantined file is not used
 //! (the instruments' series would be short without saying so) and is named in
-//! [`BarsLoad::skipped_months`]. Of several revisions of one day the highest is taken.
+//! [`BarsLoad::skipped_months`]. Each month is read one bar per instrument and session date
+//! (`stock_lake::d1_session`: the exchange print over migrated history, two disagreeing prints =
+//! no bar), what that dropped summed in [`BarsLoad::sessions`]. Of several revisions of one bar the
+//! highest is taken.
 
 use std::collections::HashMap;
 use std::path::Path;
 
 use arrow::array::{Int64Array, StringArray, UInt8Array, UInt32Array};
+use stock_lake::d1_session::{SessionReport, read_d1_partition};
 use stock_lake::layout;
-use stock_lake::reader::{Verify, read_partition};
+use stock_lake::reader::Verify;
 
 use crate::error::Result;
 use crate::table::column;
@@ -63,6 +67,8 @@ pub struct BarsLoad {
     pub skipped_months: Vec<String>,
     /// Rows decoded.
     pub rows: usize,
+    /// What the one-bar-per-session rule dropped, over every month read.
+    pub sessions: SessionReport,
 }
 
 /// `period=YYYY-MM` month partitions of the market's D1 directory, newest first.
@@ -103,7 +109,8 @@ pub fn load_d1(root: &Path, market: &str, max_months: usize) -> Result<BarsLoad>
                 .push(format!("{month}: 커밋된 세대 없음"));
             continue;
         }
-        let outcome = read_partition(root, BARS_DATASET, &partition, Verify::Sha256)?;
+        let read = read_d1_partition(root, BARS_DATASET, &partition, Verify::Sha256, None)?;
+        let outcome = read.outcome;
         if !outcome.quarantined.is_empty() {
             load.skipped_months.push(format!(
                 "{month}: 세대 {} 에 검증 실패 파일 {}개 — 이 달은 쓰지 않음",
@@ -113,6 +120,7 @@ pub fn load_d1(root: &Path, market: &str, max_months: usize) -> Result<BarsLoad>
             continue;
         }
         load.months.push(month.clone());
+        load.sessions.absorb(read.sessions);
         for batch in &outcome.batches {
             let ids = column::<StringArray>(batch, "instrument_id")?;
             let ts = column::<Int64Array>(batch, "ts_ns")?;

@@ -33,6 +33,11 @@
 //! | [`compaction::compact`] | rewrite the current generation with duplicates collapsed |
 //! | [`compaction::gc`] | delete superseded generations that are past their grace window |
 //!
+//! Every reader of a daily `bars` partition reads it through
+//! [`d1_session::read_d1_partition`] (or [`d1_session::normalize_outcome`]):
+//! one bar per instrument and session date, the exchange print over migrated
+//! history, two disagreeing prints of a session = unknown.
+//!
 //! # Invariants
 //!
 //! * A `schema_version` **resolves to an Arrow schema** ([`schema`]); writer and
@@ -56,6 +61,7 @@
 pub mod analysis_schema;
 pub mod commit;
 pub mod compaction;
+pub mod d1_session;
 pub mod error;
 pub mod layout;
 pub mod manifest;

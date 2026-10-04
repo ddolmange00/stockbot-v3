@@ -406,6 +406,7 @@ fn legacy() -> LegacyRepo {
         lake_last_day: None,
         sessions: 0,
         blank_reason: None,
+        d1_sessions: Default::default(),
     };
     stock_analysis::tag_edge::commit_run(&lake, &run).expect("store the KR tag edge");
     repo

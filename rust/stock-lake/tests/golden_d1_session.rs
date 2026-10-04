@@ -1,0 +1,377 @@
+//! Golden: one `D1` bar per instrument and session date (`stock_lake::d1_session`, DAT-6 ·
+//! DAT-13, lead decision 2026-10-04).
+//!
+//! The case the rule exists for is real: on 2024-01-02 (the year's first session — KRX opened
+//! 10:00) the KR lake holds, for 912 instruments, the migrated history row labelled 09:00 and the
+//! KRX board row labelled 10:00.
+
+mod common;
+
+use std::cell::Cell;
+use std::sync::Arc;
+
+use arrow::array::{ArrayRef, Int64Array, RecordBatch, StringArray, UInt8Array, UInt32Array};
+use common::{TempRoot, rows_of, schema};
+use stock_domain::market::MarketId;
+use stock_lake::commit::{CommitRequest, commit_partition};
+use stock_lake::d1_session::{
+    SessionReport, SessionRow, SourceBasis, normalize, read_d1_partition, select,
+};
+use stock_lake::reader::{Verify, read_partition};
+
+const DATASET: &str = "bars";
+const PARTITION: &str = "market=KR/tf=D1/period=2024-01";
+/// 2024-01-02 09:00 KST — the migration's label for every KR session.
+const OPEN_0900: i64 = 1_704_153_600_000_000_000;
+/// 2024-01-02 10:00 KST — the calendar's open of the year's first session.
+const OPEN_1000: i64 = 1_704_157_200_000_000_000;
+/// 2024-01-03 09:00 KST.
+const NEXT_0900: i64 = OPEN_0900 + 86_400_000_000_000;
+/// The migrated rows' receipt (2026-09-18) and the board backfill's (2026-10-03).
+const MIGRATED_AT: i64 = 1_789_713_653_882_800_000;
+const BOARD_AT: i64 = 1_791_050_977_586_875_400;
+
+#[derive(Clone, Copy)]
+struct Row {
+    instrument: &'static str,
+    ts_ns: i64,
+    close: i64,
+    available: i64,
+    source: &'static str,
+    revision: u32,
+}
+
+fn row(
+    instrument: &'static str,
+    ts_ns: i64,
+    close: i64,
+    available: i64,
+    source: &'static str,
+) -> Row {
+    Row {
+        instrument,
+        ts_ns,
+        close,
+        available,
+        source,
+        revision: 0,
+    }
+}
+
+fn batch(rows: &[Row]) -> RecordBatch {
+    let columns: Vec<ArrayRef> = vec![
+        Arc::new(
+            rows.iter()
+                .map(|r| Some(r.instrument))
+                .collect::<StringArray>(),
+        ),
+        Arc::new(rows.iter().map(|_| Some("KR")).collect::<StringArray>()),
+        Arc::new(rows.iter().map(|r| Some(r.ts_ns)).collect::<Int64Array>()),
+        Arc::new(
+            rows.iter()
+                .map(|r| Some(r.close - 100))
+                .collect::<Int64Array>(),
+        ),
+        Arc::new(
+            rows.iter()
+                .map(|r| Some(r.close + 200))
+                .collect::<Int64Array>(),
+        ),
+        Arc::new(
+            rows.iter()
+                .map(|r| Some(r.close - 300))
+                .collect::<Int64Array>(),
+        ),
+        Arc::new(rows.iter().map(|r| Some(r.close)).collect::<Int64Array>()),
+        Arc::new(rows.iter().map(|_| Some(0_u8)).collect::<UInt8Array>()),
+        Arc::new(
+            rows.iter()
+                .map(|r| Some(r.close * 10))
+                .collect::<Int64Array>(),
+        ),
+        Arc::new(rows.iter().map(|_| None::<i64>).collect::<Int64Array>()),
+        Arc::new(
+            rows.iter()
+                .map(|r| Some(r.available))
+                .collect::<Int64Array>(),
+        ),
+        Arc::new(
+            rows.iter()
+                .map(|_| Some("HEALTHY"))
+                .collect::<StringArray>(),
+        ),
+        Arc::new(rows.iter().map(|r| Some(r.source)).collect::<StringArray>()),
+        Arc::new(
+            rows.iter()
+                .map(|r| Some(r.revision))
+                .collect::<UInt32Array>(),
+        ),
+    ];
+    RecordBatch::try_new(Arc::new(schema()), columns).expect("bars batch")
+}
+
+fn session_rows(rows: &[Row]) -> Vec<SessionRow<'_>> {
+    rows.iter()
+        .map(|r| SessionRow {
+            instrument_id: r.instrument,
+            ts_ns: r.ts_ns,
+            revision: r.revision,
+            available_ns: r.available,
+            source_id: r.source,
+            open: r.close - 100,
+            high: r.close + 200,
+            low: r.close - 300,
+            close: r.close,
+            price_scale: 0,
+            volume: r.close * 10,
+        })
+        .collect()
+}
+
+/// `krx_daily_history` is the migration's source, everything else a raw print.
+fn lineage(source: &str) -> SourceBasis {
+    if source == "krx_daily_history" {
+        SourceBasis::Migrated
+    } else {
+        SourceBasis::Raw
+    }
+}
+
+#[test]
+fn a_delayed_open_session_reads_its_raw_print_and_counts_the_migrated_drop() {
+    let rows = [
+        row(
+            "000100",
+            OPEN_0900,
+            67_800,
+            MIGRATED_AT,
+            "krx_daily_history",
+        ),
+        row("000100", OPEN_1000, 67_800, BOARD_AT, "krx_openapi"),
+        row("000100", NEXT_0900, 68_000, BOARD_AT, "krx_openapi"),
+        row("000200", OPEN_0900, 5_000, MIGRATED_AT, "krx_daily_history"),
+    ];
+    let selection = select(MarketId::Kr, &session_rows(&rows), &lineage, None);
+    assert_eq!(selection.keep, vec![false, true, true, true]);
+    let report = &selection.report;
+    assert_eq!(report.split_sessions, 1);
+    assert_eq!(report.migrated_dropped, 1);
+    assert_eq!(report.rows_dropped, 1);
+    assert!(report.unknown.is_empty());
+    assert_eq!(
+        report
+            .by_day
+            .keys()
+            .map(|d| stock_lake::d1_session::day_label(*d))
+            .collect::<Vec<_>>(),
+        vec!["2024-01-02".to_string()]
+    );
+    assert_eq!(
+        report.by_sources.get("krx_daily_history -> krx_openapi"),
+        Some(&1)
+    );
+}
+
+#[test]
+fn the_migrated_row_holds_the_session_until_the_raw_print_is_known() {
+    let rows = [
+        row(
+            "000100",
+            OPEN_0900,
+            67_800,
+            MIGRATED_AT,
+            "krx_daily_history",
+        ),
+        row("000100", OPEN_1000, 67_800, BOARD_AT, "krx_openapi"),
+    ];
+    // Between the migration and the board backfill: the raw print is not known yet.
+    let before = select(
+        MarketId::Kr,
+        &session_rows(&rows),
+        &lineage,
+        Some(BOARD_AT - 1),
+    );
+    assert_eq!(before.keep, vec![true, false]);
+    assert_eq!(before.report.later_dropped, 1);
+    assert_eq!(before.report.migrated_dropped, 0);
+    // Once it is, it is the session's bar.
+    let after = select(MarketId::Kr, &session_rows(&rows), &lineage, Some(BOARD_AT));
+    assert_eq!(after.keep, vec![false, true]);
+    assert_eq!(after.report.migrated_dropped, 1);
+}
+
+#[test]
+fn two_raw_prints_that_disagree_leave_the_session_unknown() {
+    let rows = [
+        row("000100", OPEN_0900, 67_800, MIGRATED_AT, "kis_daily_raw"),
+        row("000100", OPEN_1000, 67_900, BOARD_AT, "krx_openapi"),
+        row("000100", NEXT_0900, 68_000, BOARD_AT, "krx_openapi"),
+    ];
+    let selection = select(MarketId::Kr, &session_rows(&rows), &lineage, None);
+    assert_eq!(
+        selection.keep,
+        vec![false, false, true],
+        "no winner is picked"
+    );
+    let report = &selection.report;
+    assert_eq!(report.unknown.len(), 1);
+    let unknown = &report.unknown[0];
+    assert_eq!(unknown.instrument_id, "000100");
+    assert_eq!(stock_lake::d1_session::day_label(unknown.day), "2024-01-02");
+    assert_eq!(
+        unknown.labels,
+        vec![
+            (OPEN_0900, "kis_daily_raw".to_string()),
+            (OPEN_1000, "krx_openapi".to_string())
+        ]
+    );
+    assert!(unknown.reason.contains("disagree"), "{}", unknown.reason);
+    assert_eq!(report.rows_dropped, 2);
+}
+
+#[test]
+fn two_raw_prints_that_agree_keep_the_one_known_first() {
+    let rows = [
+        row("000100", OPEN_1000, 67_800, BOARD_AT, "krx_openapi"),
+        row("000100", OPEN_0900, 67_800, MIGRATED_AT, "kis_daily_raw"),
+    ];
+    let selection = select(MarketId::Kr, &session_rows(&rows), &lineage, None);
+    assert_eq!(selection.keep, vec![false, true]);
+    assert_eq!(selection.report.agreeing_dropped, 1);
+    assert!(selection.report.unknown.is_empty());
+}
+
+#[test]
+fn a_kept_chain_keeps_every_revision_and_an_unknown_lineage_is_no_raw_print() {
+    let mut corrected = row("000100", OPEN_1000, 67_900, BOARD_AT + 10, "krx_openapi");
+    corrected.revision = 1;
+    let rows = [
+        row(
+            "000100",
+            OPEN_0900,
+            67_800,
+            MIGRATED_AT,
+            "krx_daily_history",
+        ),
+        row("000100", OPEN_1000, 67_800, BOARD_AT, "krx_openapi"),
+        corrected,
+    ];
+    let selection = select(MarketId::Kr, &session_rows(&rows), &lineage, None);
+    assert_eq!(selection.keep, vec![false, true, true]);
+    // The lineage cannot tell the sources apart: the two values are two unclassified prints.
+    let unknown_lineage = |_: &str| SourceBasis::Unknown;
+    let blind = select(MarketId::Kr, &session_rows(&rows), &unknown_lineage, None);
+    assert_eq!(blind.keep, vec![false, false, false]);
+    assert_eq!(blind.report.unknown.len(), 1);
+}
+
+#[test]
+fn a_clean_read_is_untouched_and_never_reads_the_lineage() {
+    let rows = [
+        row("000100", OPEN_1000, 67_800, BOARD_AT, "krx_openapi"),
+        row("000100", NEXT_0900, 68_000, BOARD_AT, "krx_openapi"),
+    ];
+    let asked = Cell::new(0);
+    let (out, report) = normalize(
+        MarketId::Kr,
+        vec![batch(&rows)],
+        &mut || {
+            asked.set(asked.get() + 1);
+            Ok(Box::new(lineage))
+        },
+        None,
+    )
+    .expect("normalize");
+    assert_eq!(asked.get(), 0, "no split session, no lineage read");
+    assert_eq!(report, SessionReport::default());
+    assert_eq!(rows_of(&out).len(), 2);
+}
+
+fn commit(root: &std::path::Path, batches: &[RecordBatch], prev: u64, lineage: &[&str]) {
+    let lineage: Vec<String> = lineage.iter().map(|s| (*s).to_string()).collect();
+    commit_partition(&CommitRequest {
+        root,
+        dataset: DATASET,
+        partition: PARTITION,
+        batches,
+        schema_version: stock_lake::schema::BARS_V1,
+        key_columns: &["instrument_id", "ts_ns", "revision"],
+        expected_prev: prev,
+        writer_id: "golden-d1-session",
+        source_revisions: &lineage,
+        heartbeat_rows: None,
+    })
+    .expect("commit");
+}
+
+/// The lake as it is: generation 1 = the migration (09:00 rows), generation 2 = the KRX board
+/// backfill that added a 10:00 row beside one of them.
+#[test]
+fn the_lake_read_resolves_the_split_session_from_the_migration_lineage() {
+    let temp = TempRoot::new("d1-session");
+    let root = temp.path();
+    let migrated = batch(&[
+        row(
+            "000100",
+            OPEN_0900,
+            67_800,
+            MIGRATED_AT,
+            "krx_daily_history",
+        ),
+        row(
+            "000100",
+            NEXT_0900,
+            68_000,
+            MIGRATED_AT,
+            "krx_daily_history",
+        ),
+        row("000200", OPEN_0900, 5_000, MIGRATED_AT, "krx_daily_history"),
+    ]);
+    commit(
+        root,
+        std::slice::from_ref(&migrated),
+        0,
+        &["id-scheme:raw", "legacy-chart-series:bars_kr"],
+    );
+    let board = batch(&[row("000100", OPEN_1000, 67_800, BOARD_AT, "krx_openapi")]);
+    commit(
+        root,
+        &[migrated, board],
+        1,
+        &[
+            "coverage:D1:2024-01-02:krx_openapi:ALL",
+            "id-scheme:raw",
+            "legacy-chart-series:bars_kr",
+        ],
+    );
+
+    let raw = read_partition(root, DATASET, PARTITION, Verify::Sha256).expect("raw read");
+    assert_eq!(rows_of(&raw.batches).len(), 4, "the lake keeps both rows");
+
+    let read = read_d1_partition(root, DATASET, PARTITION, Verify::Sha256, None).expect("read");
+    let kept: Vec<(String, i64)> = rows_of(&read.outcome.batches)
+        .into_iter()
+        .map(|(id, ts, _, _)| (id, ts))
+        .collect();
+    assert_eq!(
+        kept,
+        vec![
+            ("000100".to_string(), NEXT_0900),
+            ("000200".to_string(), OPEN_0900),
+            ("000100".to_string(), OPEN_1000),
+        ]
+    );
+    assert_eq!(read.sessions.split_sessions, 1);
+    assert_eq!(read.sessions.migrated_dropped, 1);
+    assert_eq!(read.sessions.rows_dropped, 1);
+
+    // As of an instant before the board backfill, the migrated row is the session.
+    let then = read_d1_partition(root, DATASET, PARTITION, Verify::Sha256, Some(BOARD_AT - 1))
+        .expect("read then");
+    assert!(
+        rows_of(&then.outcome.batches)
+            .iter()
+            .any(|(id, ts, _, _)| id == "000100" && *ts == OPEN_0900)
+    );
+    assert_eq!(then.sessions.later_dropped, 1);
+}

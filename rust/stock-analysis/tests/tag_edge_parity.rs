@@ -235,7 +235,11 @@ fn every_candidate_and_both_layers_are_the_legacy_verdicts() {
                 .insert(day, bar_of(row));
         }
     }
-    let tape = Tape { sessions, bars };
+    let tape = Tape {
+        sessions,
+        bars,
+        ..Tape::default()
+    };
     let cost = CostBasis::Kr(KrMeasurementCost::legacy());
     let records = v["records"].as_array().unwrap();
     let outcomes = v["outcomes"].as_array().unwrap();
