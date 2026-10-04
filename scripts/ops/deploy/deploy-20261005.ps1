@@ -36,8 +36,8 @@
   pipe) -> DB restore from the backup -> archived binaries/deploy files/deploy.toml/watchdog/desk dist
   -> surface_refresh task back (as it was: disabled) -> runner start -> health -> desk -> watchdog on.
 
-  NO BINARY-ONLY ROLLBACK past commit e3f662d4 (pyramiding) once any lot has pyramided: its
-  position_state sidecar carries risk_anchor and PYRAMID rungs a pre-e3f662d4 binary refuses to
+  NO BINARY-ONLY ROLLBACK past commit a6b3860e (pyramiding) once any lot has pyramided: its
+  position_state sidecar carries risk_anchor and PYRAMID rungs a pre-a6b3860e binary refuses to
   restore (deny_unknown_fields - kept, it is a safety contract), so that runtime would not boot.
   Roll back only with -Rollback (it restores the pre-deploy database backup, which holds no such
   lot), or fix forward.
