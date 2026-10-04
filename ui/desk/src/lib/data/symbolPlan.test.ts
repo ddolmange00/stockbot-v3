@@ -9,6 +9,9 @@ import krRunner from '../../../../../rust/stock-host/tests/fixtures/symbol_plan/
 import us from '../../../../../rust/stock-host/tests/fixtures/symbol_plan/golden/symbol_plan_us.json';
 import none from '../../../../../rust/stock-host/tests/fixtures/symbol_plan/golden/symbol_plan_none.json';
 import gaps from '../../../../../rust/stock-host/tests/fixtures/symbol_plan/golden/symbol_plan_gaps.json';
+import krX from '../../../../../rust/stock-host/tests/fixtures/symbol_plan/golden/symbol_plan_kr_x.json';
+import usX from '../../../../../rust/stock-host/tests/fixtures/symbol_plan/golden/symbol_plan_us_x.json';
+import { term } from '../glossary';
 import { goldenEnvelope } from '../fixtures/index';
 import { ContractError } from './guard';
 import { parseSymbolPlan, SYMBOL_PLAN_SCHEMA, type SymbolPlanData } from './symbolPlan';
@@ -100,6 +103,68 @@ describe('ui.symbol_plan.v1 — 골든 다섯', () => {
   it('계약을 벗어난 값은 거부(사다리 칸 이름)', () => {
     const bad = structuredClone(krRunner) as { data: { ladder: { rows: { leg: string }[] } } };
     bad.data.ladder.rows[0].leg = 'LEG9';
+    expect(() => parse(bad as Golden)).toThrow(ContractError);
+  });
+});
+
+describe('ui.symbol_plan.v1 — §4-1 무효화 모델(S04 1.3.0) 골든', () => {
+  const x = parse(krX as Golden);
+  const us = parse(usX as Golden);
+
+  it('판본별 계획 모델 = 서버 값(1.0.0 1트랜치 · 1.1.0 스타터 사다리 · 1.3.0 무효화 모델)', () => {
+    expect(parse(kr as Golden).package?.plan_model).toBe('ONE_TRANCHE');
+    expect(parse(krRunner as Golden).package?.plan_model).toBe('STARTER_LADDER');
+    expect(x.package?.plan_model).toBe('X_MODEL');
+    expect(x.ladder?.model).toBe('X_MODEL');
+    expect(parse(krRunner as Golden).invalidation_model).toBeNull();
+  });
+
+  it('X·H·쿠션·확인 = 서버 값, 손절 = H, 사다리 2·3차는 X 위·스타터 아래', () => {
+    const im = x.invalidation_model!;
+    expect(im.x).not.toBeNull();
+    expect(im.hard_stop).toBe(x.stop?.price);
+    expect(Number(im.hard_stop)).toBeLessThan(Number(im.x));
+    expect(Number(im.x) - Number(im.hard_stop)).toBe(Number(im.cushion));
+    expect(im.confirm.status).toBe('READY');
+    expect(im.exits.map((e) => e.code)).toEqual(['EXIT_BY_AVG_STOP_LOSS', 'EXIT_BY_AVG_TAKE_PROFIT']);
+    const legs = x.ladder?.rows.filter((r) => r.leg === 'LEG2' || r.leg === 'LEG3') ?? [];
+    expect(legs.length).toBeGreaterThan(0);
+    for (const r of legs) expect(Number(r.price)).toBeGreaterThan(Number(im.x));
+    expect(x.ladder?.x_plan?.planned_average).not.toBeNull();
+    expect(x.reward?.rr_mult).toBe(1);
+    // STR-27: the US close of X is judged (once, five minutes before the regular close).
+    expect(us.invalidation_model?.confirm.status).toBe('READY');
+    expect(us.against.map((a) => a.code)).not.toContain('X_CONFIRM_NOT_READY');
+  });
+
+  it('차트: X·H 선과 정상 눌림·쿠션 상자 = 서버 lo·hi 그대로(화면 계산 없음)', () => {
+    const im = x.invalidation_model!;
+    const lv = planLevels(x.chart.lines);
+    expect(lv.find((l) => l.key === 'plan:x')).toMatchObject({ price: im.x, tone: 'stop' });
+    expect(lv.find((l) => l.key === 'plan:stop')).toMatchObject({ price: im.hard_stop, tone: 'stop' });
+    const bars = [{ date: '2000-01-03', time: null }] as never[];
+    const boxes = planBoxes(x, bars);
+    const band = boxes.find((b) => b.key === 'plan:ladder_band');
+    const cushion = boxes.find((b) => b.key === 'plan:cushion');
+    expect(band).toMatchObject({ lo: Number(im.x), hi: Number(x.wait?.trigger), tone: 'wait' });
+    expect(cushion).toMatchObject({ lo: Number(im.hard_stop), hi: Number(im.x), tone: 'stop' });
+  });
+
+  it('새 코드는 사전에 있다(청산 갈래·약화·반대 근거·계획 모델)', () => {
+    for (const c of ['EXIT_BY_AVG_STOP_LOSS', 'EXIT_BY_AVG_TAKE_PROFIT', 'SCENARIO_WEAKENED', 'invalidation_line_close_break', 'hard_stop_intraday_touch', 'READY', 'NOT_READY', 'RECORDED', 'NOT_RECORDED'])
+      expect(term('planInvalidation', c)?.known, c).toBe(true);
+    for (const c of ['EXIT_BY_AVG_STOP_LOSS', 'EXIT_BY_AVG_TAKE_PROFIT']) expect(term('exitClass', c)?.known, c).toBe(true);
+    for (const p of [x, us]) {
+      for (const a of p.against) expect(term('planAgainst', a.code)?.known, a.code).toBe(true);
+      expect(term('planModel', p.package?.plan_model)?.known).toBe(true);
+      for (const inv of p.invalidation) expect(term('invalidationCode', inv.spec)?.known, inv.spec).toBe(true);
+    }
+    for (const line of [...x.summary, ...us.summary]) expect(line.text).not.toMatch(RAW_CODE);
+  });
+
+  it('계약을 벗어난 값은 거부(X 청산 갈래 이름 없음)', () => {
+    const bad = structuredClone(krX) as { data: { invalidation_model: { exits: { code?: string }[] } } };
+    delete bad.data.invalidation_model.exits[0].code;
     expect(() => parse(bad as Golden)).toThrow(ContractError);
   });
 });

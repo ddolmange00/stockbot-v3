@@ -28,12 +28,13 @@ use serde_json::{Value, json};
 
 use super::Instrument;
 use crate::legacy_import::SourceStatus;
+use crate::legacy_import::py::rfc3339_micros;
 use crate::surface_http::briefing::NameIndex;
 use crate::surface_http::envelope::SourceFile;
 use crate::surface_http::runtime::display::{self, Display};
 use crate::surface_http::runtime::read::{
     Candidate, Defect, DisplayFacts, NoTrade, POSITION_COLUMNS, Position, candidate_rows,
-    display_facts, no_trade_rows, position_rows,
+    display_facts, no_trade_rows, position_rows, tape_links_naming,
 };
 use crate::surface_http::runtime::{
     Answer, Refused, RuntimeConfig, candidate_row, no_trade_row, open_all, position_row,
@@ -198,7 +199,7 @@ fn timeline(candidates: &[Value], no_trades: &[Value]) -> Vec<Value> {
 
 /// `ui.runtime_instrument.v1`; `now_us` judges the display facts' age.
 pub fn read(config: &RuntimeConfig, names: &NameIndex, inst: &Instrument, now_us: i64) -> Answer {
-    read_detailed(config, names, inst, now_us).map(|read| (read.data, read.files))
+    read_detailed(config, names, inst, now_us, false).map(|read| (read.data, read.files))
 }
 
 /// [`read`] and, beside it, the §3-3 grade document the runner restated for
@@ -209,6 +210,13 @@ pub(crate) struct Detailed {
     pub data: Value,
     pub files: Vec<SourceFile>,
     pub grades: BTreeMap<String, Value>,
+    /// Each open candidate with a scenario → its `SCENARIO_WEAKENED` tape
+    /// links' decision instants (`scan.rs` "Weakening": link
+    /// `CANDIDATE_TRANSITION:scenario-weakened:<candidate_id>@<ns>`), RFC
+    /// 3339, newest first — the plan (`ui.symbol_plan.v1`) reads it; empty
+    /// unless [`read_detailed`] was asked for it (the tape read scans the
+    /// link table, which `ui.runtime_instrument.v1` does not need).
+    pub weakened: BTreeMap<String, Vec<String>>,
 }
 
 /// [`read`] with the open candidates' grade documents ([`Detailed`]).
@@ -217,6 +225,7 @@ pub(crate) fn read_detailed(
     names: &NameIndex,
     inst: &Instrument,
     now_us: i64,
+    with_weakened: bool,
 ) -> Result<Detailed, Refused> {
     let opened = open_all(config);
     let ids = opened.instruments.ids_of(inst.market, &inst.symbol);
@@ -372,6 +381,37 @@ pub(crate) fn read_detailed(
             (id.to_string(), shown.candidate_grade(id))
         })
         .collect();
+    let mut weakened: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for c in open
+        .iter()
+        .filter(|c| with_weakened && c.record.scenario.is_some())
+    {
+        let id = c.record.id.as_str();
+        let needle = format!("scenario-weakened:{id}@");
+        let mut instants: Vec<i64> = Vec::new();
+        for (_, runtime, _) in &opened.deployments {
+            let Some(conn) = runtime else { continue };
+            for link in tape_links_naming(conn, &needle).map_err(sql_refused)? {
+                if let Some(ns) = link
+                    .get("link_id")
+                    .and_then(Value::as_str)
+                    .and_then(|link_id| link_id.rsplit_once('@'))
+                    .and_then(|(_, ns)| ns.parse::<i64>().ok())
+                {
+                    instants.push(ns);
+                }
+            }
+        }
+        instants.sort_unstable_by(|a, b| b.cmp(a));
+        instants.dedup();
+        weakened.insert(
+            id.to_string(),
+            instants
+                .into_iter()
+                .filter_map(|ns| rfc3339_micros(ns.div_euclid(1_000)))
+                .collect(),
+        );
+    }
     let (name, name_reason) = super::overview::dictionary_name(names, inst);
     let data = json!({
             "market": inst.market,
@@ -402,5 +442,6 @@ pub(crate) fn read_detailed(
         data,
         files: opened.files,
         grades,
+        weakened,
     })
 }

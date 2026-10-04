@@ -37,6 +37,7 @@ import type {
   SectorGraphEnvelope,
 } from './atlas';
 import type { MarketContextEnvelope } from './market_context';
+import type { MarketSessionEnvelope } from './marketSession';
 import type { RuntimeAccountEnvelope, RuntimeAutoEnvelope, RuntimeDetailEnvelope, RuntimeHealthEnvelope, RuntimeRequest } from './runtime';
 import type { InstrumentEnvelope, InstrumentRequest } from './instrument';
 import type { DetailEnvelope, DetailRequest } from './candidateDetail';
@@ -46,10 +47,12 @@ import type { LiveError, LiveMessage } from './live';
 /**
  * 구독 주제. `path` = §14·§15 GET 경로, `ws` = `/ws/v1` invalidate 의 topic 값(health 는 주제가 아니라 주기 조회).
  * `symbols` 는 사전과 검색이 함께 쓰는 원천이다(검색은 캐시하지 않아 사전만 다시 받는다).
- * 셸 주제(health·safety·indexStrip)는 부팅부터 늘, 브리핑 주제(§15)는 브리핑 페이지가 열려 있는 동안만 받는다.
+ * 셸 주제(health·safety·indexStrip·marketSession)는 부팅부터 늘, 브리핑 주제(§15)는 브리핑 페이지가 열려 있는 동안만 받는다.
  */
 export const TOPICS = {
   health: { path: '/api/v1/health', schema: SCHEMA.health, ws: null },
+  /** T4 세션 칩 — 서버가 요청 때 거래소 달력으로 계산(WS 주제 아님, health 처럼 주기 조회). */
+  marketSession: { path: '/api/v1/market-session', schema: SCHEMA.marketSession, ws: null },
   safety: { path: '/api/v1/safety', schema: SCHEMA.safety, ws: 'safety' },
   indexStrip: { path: '/api/v1/index-strip', schema: SCHEMA.indexStrip, ws: 'index_strip' },
   symbolDictionary: { path: '/api/v1/symbols/dictionary', schema: SCHEMA.symbolDictionary, ws: 'symbols' },
@@ -133,6 +136,8 @@ export const ONE_SHOT_RETRIES = 2;
 
 /** §14 화면의 재조회: health 는 15초마다, WS 가 5초 넘게 끊기면 주의 한 건 + safety·index_strip 도 15초마다. */
 export const HEALTH_POLL_MS = 15_000;
+/** 세션 칩: 15초마다(304 가 대부분) — 전환 시각이 지나면 다음 조회에서 바뀐다. */
+export const MARKET_SESSION_POLL_MS = 15_000;
 export const FALLBACK_POLL_MS = 15_000;
 export const STREAM_DOWN_CAUTION_MS = 5_000;
 
@@ -144,6 +149,7 @@ export const WS_PATH = '/ws/v1';
 
 export interface TopicEnvelopes {
   health: HealthEnvelope;
+  marketSession: MarketSessionEnvelope;
   safety: SafetyEnvelope;
   indexStrip: IndexStripEnvelope;
   symbolDictionary: SymbolDictionaryEnvelope;
@@ -326,6 +332,7 @@ export type ToWorker =
 
 export type FromWorker =
   | { t: 'health'; state: TopicWire<HealthEnvelope> }
+  | { t: 'marketSession'; state: TopicWire<MarketSessionEnvelope> }
   | { t: 'safety'; state: TopicWire<SafetyEnvelope> }
   | { t: 'indexStrip'; state: TopicWire<IndexStripEnvelope> }
   | { t: 'briefing'; state: TopicWire<BriefingEnvelope> }

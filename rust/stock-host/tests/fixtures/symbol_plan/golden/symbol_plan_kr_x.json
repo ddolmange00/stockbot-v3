@@ -1,0 +1,763 @@
+{
+  "data": {
+    "against": [
+      {
+        "code": "SCENARIO_WEAKENED",
+        "text": "돌파 뒤 트리거 아래로 되밀린 약화 기록 1건(마지막 09-24 11:15) — 무효화는 아님"
+      },
+      {
+        "code": "EDGE_LOW_SAMPLE",
+        "text": "돌파 뒤 리테스트 반등 — 이 종목 유효 표본 30 미만"
+      }
+    ],
+    "basis": {
+      "bars": "LAKE_COMPLETED_D1",
+      "coordinates": "RUNNER_CANDIDATE",
+      "d1_count": 288,
+      "evaluated_at": "2026-09-25T09:00:00.000000Z",
+      "expected_session": "2026-09-24",
+      "fresh": true,
+      "last_close": "9960",
+      "last_price_basis": "D1_CLOSE",
+      "last_trade_date": "2026-09-25"
+    },
+    "chart": {
+      "lines": [
+        {
+          "key": "plan:trigger",
+          "label": "트리거 10,050원",
+          "price": "10050",
+          "role": "TRIGGER"
+        },
+        {
+          "key": "plan:chase",
+          "label": "추격 상한 10,350원",
+          "price": "10350",
+          "role": "CHASE"
+        },
+        {
+          "key": "plan:stop",
+          "label": "하드 손절 H 9,480원",
+          "price": "9480",
+          "role": "STOP"
+        },
+        {
+          "key": "plan:x",
+          "label": "무효화선 X 9,550원",
+          "price": "9550",
+          "role": "X_LINE"
+        },
+        {
+          "key": "plan:leg2",
+          "label": "2차 9,950원",
+          "price": "9950",
+          "role": "LEG2"
+        },
+        {
+          "key": "plan:leg3",
+          "label": "3차 9,820원",
+          "price": "9820",
+          "role": "LEG3"
+        },
+        {
+          "key": "plan:tp1",
+          "label": "1차 익절 10,620원",
+          "price": "10620",
+          "role": "TP1"
+        },
+        {
+          "key": "plan:tp2",
+          "label": "2차 익절 11,760원",
+          "price": "11760",
+          "role": "TP2"
+        }
+      ],
+      "zones": [
+        {
+          "from": "2026-07-22",
+          "hi": "10050",
+          "key": "plan:trigger_zone",
+          "label": "기다리는 자리",
+          "lo": "10000",
+          "role": "TRIGGER_ZONE",
+          "zone_id": "z29"
+        },
+        {
+          "from": "2026-08-04",
+          "hi": "9550",
+          "key": "plan:stop_zone",
+          "label": "무효화 근거 존",
+          "lo": "9500",
+          "role": "STOP_ZONE",
+          "zone_id": "z30"
+        },
+        {
+          "from": "2026-09-22",
+          "hi": "10050",
+          "key": "plan:ladder_band",
+          "label": "정상 눌림 대역(X~트리거, 2·3차 자리)",
+          "lo": "9550",
+          "role": "LADDER_BAND",
+          "zone_id": null
+        },
+        {
+          "from": "2026-09-22",
+          "hi": "9550",
+          "key": "plan:cushion",
+          "label": "쿠션(H~X, 확인 대기 구간)",
+          "lo": "9480",
+          "role": "HARD_STOP_CUSHION",
+          "zone_id": null
+        }
+      ]
+    },
+    "evidence": {
+      "edge": {
+        "blank_reason": null,
+        "items": [
+          {
+            "id": "trigger_zone",
+            "label": "트리거 존",
+            "market": null,
+            "self": null,
+            "text": "트리거 존 통계 없음 — 첫 종가 이탈 뒤의 존 — 이 규칙판(이탈 전 리테스트)의 사건 밖"
+          },
+          {
+            "condition": "SWING",
+            "id": "breakout_retest",
+            "kind": "BOS_RETEST",
+            "label": "돌파 뒤 리테스트 반등",
+            "market": null,
+            "market_as_of": null,
+            "market_blank_reason": "시장 단면 통계를 읽을 수 없음 — partition unreadable (golden)",
+            "meaning": "스윙 고점을 종가로 넘은 뒤 10봉 안 되돌림에서 위로 1 ATR 반등이 먼저 나온 비율",
+            "measured": true,
+            "self": {
+              "ci_hi": 0.9881,
+              "ci_lo": 0.7018,
+              "clusters": 15,
+              "hits": 14,
+              "n": 15,
+              "n_eff": 15.0,
+              "rate": 0.9333,
+              "status": "LOW_SAMPLE"
+            },
+            "self_blank_reason": null,
+            "self_events": 15,
+            "short": "돌파 뒤 리테스트 반등 — 이 종목 93%(표본 15건·유효 15.0, 95% 구간 70%~99%) · 표본 적음 · 시장 단면 통계 없음",
+            "side": "BULL",
+            "text": "돌파 뒤 리테스트 반등 — 이 종목 93%(표본 15건·유효 15.0, 95% 구간 70%~99%) · 표본 적음 · 시장 단면 통계 없음(시장 단면 통계를 읽을 수 없음 — partition unreadable (golden))"
+          },
+          {
+            "condition": "REPEAT",
+            "id": "stop_zone",
+            "kind": "ZONE_RETEST",
+            "label": "손절 근거 존 지지 반응",
+            "market": null,
+            "market_as_of": null,
+            "market_blank_reason": "시장 단면 통계를 읽을 수 없음 — partition unreadable (golden)",
+            "meaning": "존에 다시 닿은 뒤 10봉 안에 위로 1 ATR 반등한 비율",
+            "measured": false,
+            "self": null,
+            "self_blank_reason": null,
+            "self_events": null,
+            "short": "손절 근거 존 지지 반응 — 이 종목 같은 조건의 사건 없음 · 시장 단면 통계 없음",
+            "side": "BULL",
+            "text": "손절 근거 존 지지 반응 — 이 종목 같은 조건의 사건 없음 · 시장 단면 통계 없음(시장 단면 통계를 읽을 수 없음 — partition unreadable (golden))"
+          }
+        ],
+        "market_as_of": null,
+        "role": "OBSERVE_ONLY",
+        "rule": "조건부 빈도(MEA-16, stock_data::edge, LuxAlgo edge-stats 방법론의 독립 구현) — 표시·연구 전용, 매매 판단·순위·손절 입력 아님. 사건: 존 리테스트(확정 뒤 존에 다시 닿은 봉, 첫 종가 이탈 전까지 · 첫 번째/그 뒤), 오더블록 재방문, BOS 뒤 10봉 안 리테스트, 유동성 스윕, FVG(차트 봉). 결과: 사건 봉부터 10봉 안에 존 밖 1 ATR(사건 전 봉의 ATR) 반응이 먼저면 적중, 반대쪽 종가 이탈이 먼저면 실패, 둘 다 없으면 무반응, 한 봉에 둘 다면 판정 불가, 창이 데이터 끝·가격 단절·20일 넘는 공백·거래량 0 봉에 걸리면 중도 절단(승패로 세지 않음). 사건 봉은 종가만 봄(봉 안 접촉 이전 고저는 안 씀). FVG = 20봉 안 채움. 비율 = 적중 ÷ (적중+실패+무반응). 유효 표본 = 같은 존·겹치는 창(종목 안), 같은 날(시장 단면)을 군집으로 본 분산 보정값. 유효 표본 10 미만 = 추정 안 함, 30 미만 = 표본 적음. 신뢰구간 = Wilson 95%. 전후반 = 시간순 반으로 나눈 두 추정의 일치 검정. 최근 = 마지막 250세션",
+        "rule_version": "edge-stats.2026-10-03.1"
+      },
+      "headline": "근거(관측 통계, 진입 조건 아님): 돌파 뒤 리테스트 반등 — 이 종목 93%(표본 15건·유효 15.0, 95% 구간 70%~99%) · 표본 적음 · 시장 단면 통계 없음 · 마지막 스윙 구조 2026-09-22 상승 BOS",
+      "structure": {
+        "blank_reason": null,
+        "last_swing_break": {
+          "at": "2026-09-22",
+          "direction": "BULL",
+          "level": "10040",
+          "type": "BOS"
+        },
+        "role": "OBSERVE_ONLY",
+        "rule_version": "market-structure.2026-10-03.1",
+        "stop_zone_sources": [
+          "equal_lows",
+          "fair_value_gap",
+          "order_block"
+        ],
+        "trigger_zone_sources": [
+          "bos",
+          "equal_highs"
+        ]
+      },
+      "text": "근거(관측 통계, 진입 조건 아님): 트리거 저항 존 10,000원~10,050원(접촉 3회·근거 위 이동평균·검출 돌파선·스윙 고점·위 추세선) · 시장구조 구조 돌파(BOS)·동일 고점 · 마지막 스윙 구조 2026-09-22 상승 BOS · 트리거 존 통계 없음 — 첫 종가 이탈 뒤의 존 — 이 규칙판(이탈 전 리테스트)의 사건 밖 · 돌파 뒤 리테스트 반등 — 이 종목 93%(표본 15건·유효 15.0, 95% 구간 70%~99%) · 표본 적음 · 시장 단면 통계 없음(시장 단면 통계를 읽을 수 없음 — partition unreadable (golden)) · 손절 근거 존 지지 반응 — 이 종목 같은 조건의 사건 없음 · 시장 단면 통계 없음(시장 단면 통계를 읽을 수 없음 — partition unreadable (golden))",
+      "zone_rule": "sr-zones.2026-10-03.1"
+    },
+    "expiry": {
+      "at": "2026-09-29T06:30:00.000000Z",
+      "basis": "DETECTION_SESSION_END_PLUS_5_TRADING_DAYS",
+      "blank_reason": null,
+      "expired": false,
+      "local": "09-29 15:30",
+      "text": "만료 09-29 15:30(검출 뒤 5거래일) — 그때까지 진입 신호가 없으면 후보 종료, 새 검출이면 새 시나리오"
+    },
+    "gaps": [
+      {
+        "field": "last_price",
+        "reason": "마지막 가격 = 마지막 완료 일봉 종가 — 러너는 15분봉 종가·실시간 호가로 판정한다(저장된 분봉 없음)"
+      },
+      {
+        "field": "quantity",
+        "reason": "수량은 러너 계좌 자본·호가·거래대금으로 발주 직전에 정함 — 계획은 비중 규칙만 싣는다"
+      },
+      {
+        "field": "x_plan",
+        "reason": "무효화 모델 계획의 비중·계획 평단은 기준 계좌(1R = 순자산 0.5%, 종목당 한도 20%, 곱수 중립)로 잰 값 — 실제 수량은 러너 1R·호가·거래대금 1% 한도로 정하고 1주 미만 칸은 빠진다"
+      },
+      {
+        "field": "coordinates",
+        "reason": "러너 후보의 좌표와 지금 일봉으로 다시 계산한 좌표가 다름 — 러너 값(후보가 만들어질 때 고정)을 싣는다"
+      }
+    ],
+    "instrument": "000001",
+    "invalidation": [
+      {
+        "evaluated_by_runner": true,
+        "kind": "PRICE_STOP",
+        "price": "9503",
+        "spec": "invalidation_line_close_break",
+        "stage": "HOLDING",
+        "text": "보유 중 종가 단일가 직전 마지막 체결가(일봉 종가 근사 — VI 로 단일가가 연장되면 연장 종료까지)가 9,503원(무효화선 X -0.5%) 미만으로 1번 마감하면 무효 확정 → 평단 아래면 손절 청산, 평단 이상이면 익절·본절 청산(전량)"
+      },
+      {
+        "evaluated_by_runner": true,
+        "kind": "PRICE_STOP",
+        "price": "9480",
+        "spec": "hard_stop_intraday_touch",
+        "stage": "HOLDING",
+        "text": "장중 체결가가 하드 손절 H 9,480원 이하면 확인 없이 보호 청산"
+      },
+      {
+        "evaluated_by_runner": true,
+        "kind": "THESIS",
+        "price": null,
+        "spec": "adverse_disclosure_block",
+        "stage": "HOLDING",
+        "text": "차단 대상 악재 공시가 나오면 즉시 보호 청산"
+      }
+    ],
+    "invalidation_model": {
+      "blank_reason": null,
+      "confirm": {
+        "bars": 1,
+        "below": "9503",
+        "blank_reason": null,
+        "buffer_bps": 50,
+        "status": "READY",
+        "text": "보유 중 종가 단일가 직전 마지막 체결가(일봉 종가 근사 — VI 로 단일가가 연장되면 연장 종료까지)가 9,503원(무효화선 X -0.5%) 미만으로 1번 마감하면 무효 확정 → 평단 아래면 손절 청산, 평단 이상이면 익절·본절 청산(전량)",
+        "tf": "D1"
+      },
+      "cushion": "70",
+      "cushion_atr": 0.5,
+      "exits": [
+        {
+          "code": "EXIT_BY_AVG_STOP_LOSS",
+          "when": "무효 확정 때 가격 < 평단 — 손절 청산(전량, 시장가)"
+        },
+        {
+          "code": "EXIT_BY_AVG_TAKE_PROFIT",
+          "when": "무효 확정 때 가격 ≥ 평단 — 익절·본절 청산(전량, 시장가)"
+        }
+      ],
+      "hard_stop": "9480",
+      "hard_stop_spec": "hard_stop_intraday_touch",
+      "rule_spec": "invalidation_line_close_break",
+      "text": "무효화선 X 9,550원(러너 시나리오가 고정한 구조 레벨) · 하드 손절 H 9,480원(X − 0.5 ATR) · 보유 중 종가 단일가 직전 마지막 체결가(일봉 종가 근사 — VI 로 단일가가 연장되면 연장 종료까지)가 9,503원(무효화선 X -0.5%) 미만으로 1번 마감하면 무효 확정 → 평단 아래면 손절 청산, 평단 이상이면 익절·본절 청산(전량) · 장중 체결가가 H 이하면 확인 없이 보호 청산 · X 위의 하락은 정상 눌림(2·3차 자리) — 지표 악화만으로는 무효화하지 않음",
+      "weakening": {
+        "below": "10000",
+        "blank_reason": null,
+        "code": "SCENARIO_WEAKENED",
+        "count": 1,
+        "last_at": "2026-09-24T02:15:00.000000Z",
+        "state": "RECORDED"
+      },
+      "weakening_text": "돌파 뒤 15분봉 종가가 10,000원(트리거 -0.5%) 미만이면 약화로 기록만 한다(무효화 아님 — 진입·2·3차 그대로) · 러너 약화 기록 1건(마지막 09-24 11:15)",
+      "width": {
+        "basis": "ANCHOR_MINUS_H",
+        "bp": 567,
+        "cap_bp": 800,
+        "too_wide": false
+      },
+      "x": "9550",
+      "x_source": "RUNNER_STRUCTURE_FLOOR"
+    },
+    "ladder": {
+      "active": true,
+      "blank_reason": null,
+      "if_active": null,
+      "model": "X_MODEL",
+      "refusal": null,
+      "rows": [
+        {
+          "condition": "후보 등급 A·출처(꿀종목·SEPA·MEGA·스윙 품질 검색식) 충족, 가격이 트리거 아래 3.0% 안(9,750원~10,050원 미만)이면 그때 호가로 즉시 — 마지막 종가 기준 9,960원",
+          "leg": "STARTER",
+          "order": "LIMIT",
+          "price": "9750",
+          "price_to": "10050",
+          "qty_ref": 6250000,
+          "risk_share": "30.0%",
+          "share": "33.3%",
+          "source": "band"
+        },
+        {
+          "condition": "트리거 10,050원 돌파 확인 시 지정가 10,350원까지 — 2·3차 주문은 그대로 둔다",
+          "leg": "MAIN",
+          "order": "LIMIT",
+          "price": "10050",
+          "price_to": "10350",
+          "qty_ref": 4166666,
+          "risk_share": "36.2%",
+          "share": "22.2%",
+          "source": "trigger"
+        },
+        {
+          "condition": "9,950원 지정가 대기(스타터 체결 뒤, 무효화선 X 9,550원 위 아래 지지 레벨) · 체결 안 되면 다음 거래일 같은 값으로 다시 건다(X 유지·유효기간 안)",
+          "leg": "LEG2",
+          "order": "LIMIT",
+          "price": "9950",
+          "price_to": null,
+          "qty_ref": 4166666,
+          "risk_share": "19.6%",
+          "share": "22.2%",
+          "source": "structure"
+        },
+        {
+          "condition": "9,820원 지정가 대기(스타터 체결 뒤, 무효화선 X 9,550원 위 ATR 바닥) · 체결 안 되면 다음 거래일 같은 값으로 다시 건다(X 유지·유효기간 안)",
+          "leg": "LEG3",
+          "order": "LIMIT",
+          "price": "9820",
+          "price_to": null,
+          "qty_ref": 4166666,
+          "risk_share": "14.2%",
+          "share": "22.2%",
+          "source": "atr"
+        }
+      ],
+      "share_rule": "전 트랜치(스타터·본진입·2·3차)가 모두 체결된다고 보고 계획 평단 기준 Σ 수량×(가격 − 하드 손절 H) ≤ 1R — 비중은 트랜치 3개 이하면 균등, 4개면 3:2:2:2 · 2·3차는 무효화선 X 위·스타터 아래에만 · 2·3차 자리가 없으면 스타터 1/3 + 본진입(트리거 확인) 2/3 — 1R 전부를 스타터에 즉시 싣지 않는다(본진입 자리도 없으면 스타터만 1R 의 1/3) · 본진입 뒤에도 2·3차 유지 · 기간 안에 만료된 2·3차는 다음 거래일 같은 값으로 다시 건다(X 유지·시나리오 유효·kill 이력 없음)",
+      "single_entry": {
+        "basis": "NO_STARTER",
+        "leg": "MAIN",
+        "price": "10050",
+        "price_to": "10350",
+        "share": "1R 전부",
+        "text": "스타터를 걸지 않았을 때만: 트리거 10,050원 돌파 확인으로 지정가 10,350원까지 본진입 한 번에 1R 전부(사다리 없음, 1주당 위험 = 지정가 − 하드 손절 H) — 스타터를 건 계획은 1R 전부를 스타터에 싣지 않는다(2·3차 자리가 없으면 스타터 1/3 + 본진입 2/3)"
+      },
+      "split_example": null,
+      "starter": {
+        "atr": "136",
+        "band_basis": "RUNNER_FAMILY",
+        "band_bp": 300,
+        "band_lo": "9750",
+        "eligible_now": true,
+        "limit": "9960",
+        "limit_basis": "D1_CLOSE",
+        "reason": "STARTER_IMMEDIATE",
+        "supports_below": [
+          "9950",
+          "9793",
+          "9779"
+        ]
+      },
+      "text": "진입(판본 1.3.0, 무효화 모델): 스타터 9,750원~10,050원 미만에서 33.3%(마지막 종가 기준 지금 조건 충족) → 본진입 10,050원~10,350원(22.2%) → 2차 9,950원(22.2%) → 3차 9,820원(22.2%) · 계획 평단 10,013.33원(전 트랜치 체결 가정) − 하드 손절 H 9,480원 = 1주당 위험 533.33원 · 트랜치 4개 Σ 수량×(가격 − H) ≤ 1R",
+      "tranche_policy": "SWING_INVALIDATION_LADDER_V1",
+      "version": "1.3.0",
+      "x_plan": {
+        "basis": "REFERENCE_NAV",
+        "budget_1r": "10000000000",
+        "hard_stop": "9480",
+        "notional_cap": "400000000000",
+        "notional_capped": false,
+        "planned_average": "10013.33",
+        "planned_notional": "187749979920",
+        "planned_qty": 18749998,
+        "planned_risk": "9999998880",
+        "reference_nav": "2000000000000",
+        "risk_per_share": "533.33",
+        "rr": null,
+        "rr_mult": 1.0,
+        "sized_budget": "10000000000",
+        "text": "계획 평단 10,013.33원(전 트랜치 체결 가정) − 하드 손절 H 9,480원 = 1주당 위험 533.33원 · 트랜치 4개 Σ 수량×(가격 − H) ≤ 1R",
+        "tranches": 4,
+        "within_1r": true,
+        "x_line": "9550"
+      }
+    },
+    "market": "KR",
+    "name": null,
+    "name_blank_reason": "골든 — 종목 사전 없음",
+    "now": {
+      "grade": {
+        "a_reachable": false,
+        "axes_hit": [
+          "SCREENER_HIT",
+          "CANDIDATE_TYPES",
+          "PLAYBOOK_SCORE"
+        ],
+        "axes_missing": [],
+        "blank_reason": null,
+        "grade": "A",
+        "playbook_axes": [],
+        "playbook_range": [
+          71.25,
+          71.25
+        ],
+        "playbook_score": 71.25,
+        "rule_version": "axes5:a3:b2:pb50",
+        "source_eligible": true,
+        "source_tags": [
+          "SEPA_STAGE2"
+        ],
+        "starter_grade": "A"
+      },
+      "runner": {
+        "blank_reason": null,
+        "candidate_blank_reason": null,
+        "candidate_id": "000001:S04_SWING_BREAKOUT:1",
+        "eligible_families": [
+          "F02_BREAKOUT_CONTINUATION"
+        ],
+        "entry_state": "WATCH",
+        "family": "F02_BREAKOUT_CONTINUATION",
+        "family_at": "2026-09-25T00:00:00.000000Z",
+        "family_blank_reason": null,
+        "family_eligible": true,
+        "last_why_not": null,
+        "state": "SCENARIO_READY",
+        "status": "READY",
+        "tracked": true,
+        "tracked_blank_reason": null
+      },
+      "scenario": {
+        "code": "SCENARIO_BUILT",
+        "detection": {
+          "age_trading_days": 3,
+          "base_low": null,
+          "breakout_level": "10050",
+          "detected_at": "2026-09-22T06:30:00.000000Z",
+          "detected_date": "2026-09-22",
+          "detector": "MOMENTUM_52W",
+          "live_window_trading_days": 5
+        },
+        "reason": "S04 시나리오 좌표 성립",
+        "state": "BELOW_TRIGGER",
+        "status": "SCENARIO"
+      }
+    },
+    "package": {
+      "active_version": "1.3.0",
+      "ladder_policy": "SWING_STARTER_LADDER_V1",
+      "ladder_version": "1.1.0",
+      "pinned_version": "1.3.0",
+      "plan_model": "X_MODEL",
+      "plans_starter": true,
+      "strategy_id": "S04_SWING_BREAKOUT",
+      "tranche_policy": "SWING_INVALIDATION_LADDER_V1",
+      "version": "1.3.0"
+    },
+    "read_only": {
+      "analysis_only": true,
+      "bot_candidate": false,
+      "note": "분석용 계산 — 봇 후보 등록·주문·예약·러너 상태 변경 없음",
+      "orders": false,
+      "reservations": false,
+      "runner_state_changed": false
+    },
+    "reward": {
+      "blank_reason": null,
+      "risk_per_share": "570",
+      "rr": null,
+      "rr_basis": "PLANNED_AVERAGE",
+      "rr_floor": null,
+      "rr_mult": 1.0,
+      "rr_planned_average": null,
+      "take_profit": [
+        {
+          "fraction": 0.25,
+          "price": "10620",
+          "r": 1.0,
+          "rung": "TP1"
+        },
+        {
+          "fraction": 0.33,
+          "price": "11760",
+          "r": 3.0,
+          "rung": "TP2"
+        }
+      ],
+      "take_profit_basis": "TRIGGER_PLUS_R",
+      "target": null,
+      "target_rule": "TRAIL",
+      "text": "목표가 없음(추적 청산, 손익비 곱수 ×1) — 부분 익절 1차 10,620원(+1.0R·25%), 2차 11,760원(+3.0R·33%)",
+      "trail": {
+        "chandelier_atr": 3.0,
+        "trail_r": 2.0
+      }
+    },
+    "rule": "symbol_plan.2026-10-04.1",
+    "rules": {
+      "against": [
+        {
+          "code": "NOT_TRACKED",
+          "when": "러너 배포 설정에 이 종목이 없음"
+        },
+        {
+          "code": "BARS_STALE",
+          "when": "마지막 완료 일봉 < 직전 거래일"
+        },
+        {
+          "code": "GRADE_UNKNOWN",
+          "when": "러너가 이 종목 후보 등급을 게시하지 않음"
+        },
+        {
+          "code": "GRADE_AXES_MISSING",
+          "when": "등급 문서의 결손 축이 하나 이상"
+        },
+        {
+          "code": "GRADE_NOT_A",
+          "when": "스타터가 읽는 등급이 A 아님"
+        },
+        {
+          "code": "GRADE_UNDECIDED",
+          "when": "측정 못 한 축이 A 로 올릴 수 있어 스타터 등급 미확정"
+        },
+        {
+          "code": "FAMILY_NOT_ELIGIBLE",
+          "when": "러너가 찍은 Family 가 패키지 허용 목록 밖"
+        },
+        {
+          "code": "EDGE_NO_ESTIMATE",
+          "when": "이 종목 유효 표본 < 10"
+        },
+        {
+          "code": "EDGE_LOW_SAMPLE",
+          "when": "이 종목 유효 표본 10~30"
+        },
+        {
+          "code": "EDGE_CI_LOW",
+          "when": "반등 쪽(BULL) 항목의 95% 구간 하단 < 50%"
+        },
+        {
+          "code": "TRIGGER_ZONE_REJECTS",
+          "when": "트리거 존이 저항(BEAR)이고 되밀림 95% 구간 하단 ≥ 50%"
+        },
+        {
+          "code": "RESISTANCE_IN_CHASE",
+          "when": "트리거 위 첫 저항 존 하단 ≤ 추격 상한"
+        },
+        {
+          "code": "RESISTANCE_BEFORE_TP1",
+          "when": "트리거 위 첫 저항 존 하단 < 1차 익절가"
+        },
+        {
+          "code": "STOP_TOO_WIDE",
+          "when": "(추격 상한 − 손절) / 추격 상한 > 8% — 무효화 모델 판본은 (트리거 − 하드 손절 H) / 트리거 > 패키지 상한 — 러너 거부 규칙과 같음"
+        },
+        {
+          "code": "STRUCTURE_BEAR",
+          "when": "마지막 스윙 깊이 구조 돌파가 하락"
+        },
+        {
+          "code": "PIN_NOT_ACTIVE",
+          "when": "러너 후보가 고정된 판본이 지금 활성 판본이 아님"
+        },
+        {
+          "code": "SCENARIO_WEAKENED",
+          "when": "러너가 이 후보의 약화(돌파 뒤 트리거 아래 되밀림)를 기록함"
+        }
+      ],
+      "id": "symbol_plan.2026-10-04.1",
+      "note": "읽기 규칙일 뿐 진입·사이징·차단 입력이 아님. 통계는 관측 전용"
+    },
+    "runner": {
+      "tracked": true,
+      "tracked_blank_reason": null
+    },
+    "status": "PLAN",
+    "status_reason": {
+      "code": null,
+      "reason": null
+    },
+    "stop": {
+      "atr_floor_widened": null,
+      "basis": "HARD_STOP",
+      "blank_reason": null,
+      "floor": "9550",
+      "floor_source": null,
+      "formula": "하드 손절 H = 무효화선 X(돌파한 베이스 존 하단, 3 ATR 안) − 쿠션 0.5 ATR, 호가 단위 내림 — X 구조가 없으면 시나리오를 만들지 않음 · 손절 폭 = (트리거 − H) ÷ 트리거 ≤ 8% · 장중 체결가가 H 이하면 확인 없이 보호 청산 — 현행 산식 그대로(이 화면은 손절을 바꾸지 않음)",
+      "max_width_bp": 800,
+      "price": "9480",
+      "source": "RUNNER_CANDIDATE",
+      "support_zone_sources": null,
+      "text": "하드 손절 H 9,480원(트리거 대비 -5.7%) — 무효화선 X 9,550원(베이스 존 하단) − 쿠션 70원(0.5 ATR)",
+      "width_basis": "ANCHOR_MINUS_H",
+      "width_bp_from_limit": 840,
+      "width_bp_from_trigger": 567,
+      "zone": {
+        "age_bars": 38,
+        "broken_at": null,
+        "confirm_lag_bars": 8,
+        "confirmed_at": "2026-08-14",
+        "created_at": "2026-08-04",
+        "families": 1,
+        "flips": 0,
+        "hi": "9550",
+        "id": "z30",
+        "last_reaction": {
+          "at": "2026-09-07",
+          "direction": "UP"
+        },
+        "lo": "9500",
+        "origin": "SWING_LOW",
+        "pivots": [
+          {
+            "at": "2026-08-04",
+            "confirmed_at": "2026-08-14",
+            "kind": "LOW",
+            "price": "9500"
+          },
+          {
+            "at": "2026-09-03",
+            "confirmed_at": "2026-09-18",
+            "kind": "LOW",
+            "price": "9510"
+          }
+        ],
+        "rank": 1,
+        "role": "SUPPORT",
+        "sources": [
+          "swing_low"
+        ],
+        "state": "ACTIVE",
+        "state_since": "2026-08-14",
+        "strength": 3,
+        "structure_sources": [
+          "equal_lows",
+          "fair_value_gap",
+          "order_block"
+        ],
+        "touches": 2
+      },
+      "zone_blank_reason": null
+    },
+    "summary": [
+      {
+        "id": "now",
+        "text": "지금: 돌파 대기 — 마지막 종가 9,960원(09-25), 트리거 10,050원보다 0.9% 아래 · 러너 후보 시나리오 준비·진입 감시 · 등급 A(플레이북 71.2)"
+      },
+      {
+        "id": "wait",
+        "text": "기다리는 자리: 트리거 10,050원 — 저항 존 10,000원~10,050원(접촉 3회·근거 위 이동평균·검출 돌파선·스윙 고점·위 추세선) · 조건: 15분봉 종가 10,061원 이상 마감(무장) → 15분봉 종가 10,050원 이상·발화 틱 거래량 2배 이상·장중 거래대금 50억원 이상이면 진입 → 지정가 상한 10,350원"
+      },
+      {
+        "id": "evidence",
+        "text": "근거(관측 통계, 진입 조건 아님): 돌파 뒤 리테스트 반등 — 이 종목 93%(표본 15건·유효 15.0, 95% 구간 70%~99%) · 표본 적음 · 시장 단면 통계 없음 · 마지막 스윙 구조 2026-09-22 상승 BOS"
+      },
+      {
+        "id": "stop_ladder",
+        "text": "하드 손절 H 9,480원(트리거 대비 -5.7%) — 무효화선 X 9,550원(베이스 존 하단) − 쿠션 70원(0.5 ATR) · 진입(판본 1.3.0, 무효화 모델): 스타터 9,750원~10,050원 미만에서 33.3%(마지막 종가 기준 지금 조건 충족) → 본진입 10,050원~10,350원(22.2%) → 2차 9,950원(22.2%) → 3차 9,820원(22.2%) · 계획 평단 10,013.33원(전 트랜치 체결 가정) − 하드 손절 H 9,480원 = 1주당 위험 533.33원 · 트랜치 4개 Σ 수량×(가격 − H) ≤ 1R"
+      },
+      {
+        "id": "reward_expiry",
+        "text": "목표가 없음(추적 청산, 손익비 곱수 ×1) — 부분 익절 1차 10,620원(+1.0R·25%), 2차 11,760원(+3.0R·33%) · 무효화: 보유 중 종가 단일가 직전 마지막 체결가(일봉 종가 근사 — VI 로 단일가가 연장되면 연장 종료까지)가 9,503원(무효화선 X -0.5%) 미만으로 1번 마감하면 무효 확정 → 평단 아래면 손절 청산, 평단 이상이면 익절·본절 청산(전량) · 만료 09-29 15:30(검출 뒤 5거래일) — 그때까지 진입 신호가 없으면 후보 종료, 새 검출이면 새 시나리오"
+      }
+    ],
+    "symbol": "000001",
+    "wait": {
+      "arm_price": "10061",
+      "chase_cap_bp": 300,
+      "chase_limit": "10350",
+      "conditions": [
+        {
+          "blank_reason": null,
+          "code": "ARM",
+          "expression": "level_respect AND (rvol_band == 'CONFIRMED' OR rvol_band == 'SOFT_ZONE')",
+          "text": "15분봉 종가가 10,061원(트리거 +0.1%) 이상으로 마감하고 거래량 배수 구간이 '확인' 또는 '중간'이면 무장"
+        },
+        {
+          "blank_reason": null,
+          "code": "TRIGGER",
+          "expression": "resistance_break AND tick_rvol >= 2.0 AND session_turnover >= turnover_floor",
+          "text": "무장 뒤 15분봉 종가 10,050원 이상 · 발화 틱 거래량 배수 2.0 이상 · 장중 누적 거래대금 50억원 이상이면 진입 신호"
+        },
+        {
+          "blank_reason": null,
+          "code": "FAMILY",
+          "expression": null,
+          "text": "60분봉 가격 행동 유형이 '돌파 지속'일 때만 진입(패키지 허용 유형)"
+        },
+        {
+          "blank_reason": null,
+          "code": "ORDER",
+          "expression": null,
+          "text": "진입 주문 = 지정가 10,350원 매수(트리거 +3.0% 추격 상한 — 그보다 비싸게 사지 않음)"
+        }
+      ],
+      "detectors": [],
+      "distance_bp": 90,
+      "nearest_resistance": null,
+      "text": "기다리는 자리: 트리거 10,050원 — 저항 존 10,000원~10,050원(접촉 3회·근거 위 이동평균·검출 돌파선·스윙 고점·위 추세선) · 조건: 15분봉 종가 10,061원 이상 마감(무장) → 15분봉 종가 10,050원 이상·발화 틱 거래량 2배 이상·장중 거래대금 50억원 이상이면 진입 → 지정가 상한 10,350원",
+      "trigger": "10050",
+      "zone": {
+        "age_bars": 47,
+        "broken_at": "2026-09-22",
+        "confirm_lag_bars": 7,
+        "confirmed_at": "2026-07-31",
+        "created_at": "2026-07-22",
+        "families": 4,
+        "flips": 0,
+        "hi": "10050",
+        "id": "z29",
+        "last_reaction": {
+          "at": "2026-08-21",
+          "direction": "DOWN"
+        },
+        "lo": "10000",
+        "origin": "SWING_HIGH",
+        "pivots": [
+          {
+            "at": "2026-07-22",
+            "confirmed_at": "2026-07-31",
+            "kind": "HIGH",
+            "price": "10050"
+          },
+          {
+            "at": "2026-08-19",
+            "confirmed_at": "2026-08-31",
+            "kind": "HIGH",
+            "price": "10040"
+          }
+        ],
+        "rank": 1,
+        "role": "RESISTANCE",
+        "sources": [
+          "ma_resistance",
+          "resistance",
+          "swing_high",
+          "trendline_resistance"
+        ],
+        "state": "ACTIVE",
+        "state_since": "2026-09-25",
+        "strength": 7,
+        "structure_sources": [
+          "bos",
+          "equal_highs"
+        ],
+        "touches": 3
+      },
+      "zone_blank_reason": null
+    }
+  },
+  "files": []
+}

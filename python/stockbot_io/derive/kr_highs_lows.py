@@ -5,7 +5,8 @@
 * 보드 = 그날 KRX 유가증권 일별(`sto/stk_bydd_trd`, `providers.kr.krx_market_context.board_quotes`)의 KOSPI 종목 중
   체결이 있고 전일 대비가 있는 종목. 그날 값(고가·저가·종가·전일 대비)은 그 응답 그대로다.
 * 이력 = lake `bars`(`market=KR/tf=D1`)의 **D 이전** 52주(D - 364일 ≤ 날 < D) 일봉 — 원천과 무관하게 봉 하나의 가장
-  높은 revision. D 당일과 그 뒤의 봉은 읽지 않는다(미래 값 없음).
+  높은 revision. D 당일과 그 뒤의 봉은 읽지 않는다(미래 값 없음). 봉 = 종목·세션 날짜당 하나(`stock_lake::d1_session`,
+  DAT-6): 한 세션이 두 라벨로 있으면 규칙이 하나만 남기고, 버린 것은 ``skipped`` 에 수로 남긴다(조용히 버리지 않는다).
 * 신고가 = D 고가 > 창 안 고가의 최댓값 · 신저가 = D 저가 < 창 안 저가의 최솟값(같으면 세지 않는다).
 
 행을 쓰는 조건(하나라도 못 미치면 **행 없이** 사유만 남긴다 — 값 없음(MISSING) 행은 첫 수신으로 자리를 잡아 나중의
@@ -60,6 +61,25 @@ MIN_SHARE: float = _KERNEL["min_share"]
 PRICE_LIMIT: float = _KERNEL["price_limit"]
 
 
+def _sessions_line(sessions: Mapping[str, object]) -> str | None:
+    """52주 이력을 읽으며 세션당 봉 하나 규칙이 버린 것 — 없으면 ``None``. 두 라벨 세션·버린 행·UNKNOWN 세션(원가
+    둘이 달라 봉 없음)·커널이 센 두 번째 라벨을 수로 적는다."""
+    split = int(sessions.get("split_sessions", 0) or 0)
+    kernel = int(sessions.get("history_split_labels", 0) or 0)
+    if split == 0 and kernel == 0:
+        return None
+    unknown = sessions.get("unknown") or []
+    days = sorted({str(item.get("day")) for item in unknown if isinstance(item, Mapping)})
+    return (
+        f"{HIGH_ID}·{LOW_ID} 52주 이력: 한 세션 두 라벨 {split}건 — 세션당 봉 하나"
+        f"({sessions.get('rule')}: 이관분 버림 {sessions.get('migrated_dropped', 0)} · "
+        f"같은 값 버림 {sessions.get('agreeing_dropped', 0)} · 늦게 안 것 버림 {sessions.get('later_dropped', 0)} · "
+        f"행 {sessions.get('rows_dropped', 0)}) · 원가 불일치로 봉 없음 {len(unknown)}"
+        + (f"({', '.join(days)})" if days else "")
+        + (f" · 커널이 본 두 번째 라벨 {kernel}" if kernel else "")
+    )
+
+
 def derive_rows(
     lake_root: Path, quotes_by_day: Mapping[str, list[BoardQuote]], now_ns: int
 ) -> NormalizedFeatures:
@@ -77,6 +97,11 @@ def derive_rows(
     for event in events:
         if event[0] == "skip":
             report.skipped.append(event[1])
+            continue
+        if event[0] == "d1_sessions":
+            line = _sessions_line(event[1])
+            if line:
+                report.skipped.append(line)
             continue
         _kind, day_iso, highs, lows, counted, note = event
         at = session_open_ns(MARKET, day_iso)

@@ -1,0 +1,67 @@
+{
+  "data": {
+    "blank_reason": null,
+    "markets": [
+      {
+        "blank_reason": null,
+        "calendar_revision": "XKRX:fixture:2025-11-03..2026-12-31",
+        "day": "HOLIDAY",
+        "day_reason": "거래소 휴장일 — 달력(XKRX:fixture:2025-11-03..2026-12-31)에 개장일로 없음(휴일 이름은 달력에 없음)",
+        "market": "KR",
+        "next": {
+          "at": "2026-09-27T23:00:00.000000Z",
+          "state": "PRE_OPEN"
+        },
+        "phases": [],
+        "session_complete": null,
+        "session_date": "2026-09-25",
+        "special": null,
+        "state": "CLOSED",
+        "status": "READY",
+        "time_zone": "Asia/Seoul"
+      },
+      {
+        "blank_reason": null,
+        "calendar_revision": "XNYS-rule:fixture",
+        "day": "TRADING_DAY",
+        "day_reason": null,
+        "market": "US",
+        "next": {
+          "at": "2026-09-25T08:00:00.000000Z",
+          "state": "PRE_OPEN"
+        },
+        "phases": [
+          {
+            "from": "2026-09-24T08:00:00.000000Z",
+            "state": "PRE_OPEN",
+            "until": "2026-09-24T13:30:00.000000Z"
+          },
+          {
+            "from": "2026-09-24T13:30:00.000000Z",
+            "state": "REGULAR",
+            "until": "2026-09-24T20:00:00.000000Z"
+          },
+          {
+            "from": "2026-09-24T20:00:00.000000Z",
+            "state": "AFTER_HOURS",
+            "until": "2026-09-25T00:00:00.000000Z"
+          }
+        ],
+        "session_complete": "2026-09-24T20:00:00.000000Z",
+        "session_date": "2026-09-24",
+        "special": null,
+        "state": "CLOSED",
+        "status": "READY",
+        "time_zone": "America/New_York"
+      }
+    ]
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "name": "shadow_config",
+      "path": "C:/stock/deploy/shadow_config.json",
+      "status": "OK"
+    }
+  ]
+}

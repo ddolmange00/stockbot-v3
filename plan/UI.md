@@ -208,7 +208,7 @@
 |---|---|---|---|
 | T2 검색 | 평소 = 캡슐(돋보기 · "종목·페이지 검색" · 단축키). 누르거나 `/`·`Ctrl K` = 캡슐이 제자리에서 넓어지며(왼쪽 고정, 폭 640px, 테이프 위를 덮음, 폰 = 전폭) 돋보기가 입력 커서로 모핑 → 바로 아래 결과 묶음(P-14). 종목명·코드·초성(국장)·티커(미장) 자동완성, 최근 본 종목, 페이지 이동. Esc·바깥 클릭 = 캡슐로 되돌아감 | `/api/universe/search`, `/api/universe/names` → `ui.symbol_search.v1` | Enter = 종목분석, Shift+Enter = 퀵 드로어(P-01) |
 | T3 지수 테이프 | 한 줄 요약(값·등락, 한국 관례 색) — 칩 없음. 낡은 값(STALE) = 값 옆 호박 점 · 값 없음(MISSING) = 빈 원, 실시간·마감 = 표지 없음. 상태·as-of·거래일·사유 전문은 그 항목의 툴팁(올림·포커스)과 P-08. 갱신 실패 = 테이프 앞 호박 점 하나(누르면 다시 시도). 칸을 넘칠 때만 흐름(기본 36px/s), 가장자리 흐림, 마우스 올리면 멈춤. 테이프 위 휠·드래그 = 그 속도·방향으로 감아 보기(최대 6배, 조정값), 손을 떼면 스프링(강성 400·감쇠 50, 튐 없음)으로 기본 흐름(마우스가 위에 있으면 정지)에 복귀. 멈춘 채 읽는 정본 = 보드 A 타일 · P-08. 모션 줄이기 = 흐름 없이 손으로 가로 스크롤 | `/api/indices`, `kr_night_live`(야간선물·USDKRW), `us_market.futures_live`, `/api/market/vix_term` → `ui.index_strip.v1` | 지수 클릭 = 지수 팝오버(P-08). 드래그로 끝난 누름은 클릭으로 치지 않음 |
-| T4 세션 칩 | 국장 장전·정규·장후·야간 / 미장 프리·정규·애프터. **백엔드 `session` 값을 그대로** 표시(시간표로 추정 금지) | `/api/quotes`의 `session`·`expected_session` → 셸 상태 | KST ↔ ET 전환 |
+| T4 세션 칩 | 국장 장전·정규·장후·야간 / 미장 프리·정규·애프터. **백엔드 `session` 값을 그대로** 표시(시간표로 추정 금지) | `ui.market_session.v1`(2026-10-04 — 러너 부팅 거래소 달력으로 서버가 요청 때 계산; 구 `/api/quotes`·`quote_poll.json` 은 writer 삭제로 폐기) | KST ↔ ET 전환 |
 | T4 모드 배지 | "SHADOW · 주문 없음" 맥박 배지. live 전환 전까지 항상 표시 | `/api/auto` status: `mode`, `order_capability`, `order_capability_reason` | 운용 상태 드로어(P-10) |
 | T4 마스터 경보 | 정상 = 꺼짐, 미확인 경보 = 호박색 점멸, 확인 후 = 고정 호박 | `/api/alerts`, `/api/owner_requests`, 데이터 신선도 → `ui.safety.v1` | 주의 띠의 원인 드로어로 이동 |
 
@@ -1024,17 +1024,23 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
 - `ETag = W/"<snapshot_id>"`(약한 검증자 — search 는 요청마다 `generated_at` 이 달라 본문이 같지 않다), `If-None-Match` 일치 = 304. `snapshot_id` 는 `data` 와 `source.files` 의 상태·사유(수정 시각 제외)를 덮는 내용 해시. 값을 모르면 `null` + 같은 객체의 `blank_reason`(0·false·빈 문자열·"UNKNOWN" 으로 바꾸지 않음).
 - 시각 필드는 전부 RFC3339 UTC 또는 `null` + 사유. 날짜만 있는 값(일봉 종가)은 `trade_date: "YYYY-MM-DD"` 에 싣고 `as_of` 는 `null` + "일봉 종가 — 시각 없음".
 - 압축: 1KB 넘는 응답은 게시할 때 한 번 br·gzip 으로 만들어 두고 `Accept-Encoding` 에 맞춰 보낸다(`Vary: Accept-Encoding`). 2026-09-29: 직전 게시가 60초 안인 조회 모델(러너 실시간 사실·기준가로 매 틱 바뀌는 자동매매·후보·관심종목·시스템 등)은 게시 때 압축하지 않고 **그 스냅샷의 첫 요청 때** 빠른 품질(br 4·gzip 6)로 한 번 만들어 둔다 — 아무도 읽지 않고 다음 틱에 바뀌는 스냅샷은 압축 비용 0(실측: 게시 때 br 10 압축이 데스크 CPU 0.4코어의 대부분). 임포터 주기 = `--poll-ms`(기본 1초), 요청·WS 클라이언트가 30초 없으면 5초(첫 요청이 깨운다) · `importer.alive` 창 = 주기 3배(최소 15초). `/assets/*`(해시 파일명)도 기동 때 압축해 두고 `Cache-Control: public, max-age=31536000, immutable`, `index.html` 은 `no-cache`. 압축 라이브러리는 이미 의존성 트리에 있는 brotli·flate2 만 쓴다.
-- `ui.health.v1.data` = `service`·`build`·`bind`·`pid`·`started_at`·`process_mode`·`source_kind`·`poll_interval_ms`·`assets`·`read_models`·`sources[]`(이름·경로·상태·수정 시각·바이트·파싱 ms·사유)·`retired_sources[]`(2026-09-27 — Rust 권한 표지 `data/state/rust-authority.v1` 가 형식대로 있으면 구 파이썬 봇만 쓰는 kill_switch · control_requests · runner_pid · quote_poll(구 시세 워커, 컷오버 뒤 멈춤 — 2026-09-29 추가) · 국장/미장 trade_events 를 `sources`·`source.files` 에서 빼고 여기에 이름·경로·상태·"구 봇 · 은퇴" 사유로 — 결손 경고 아님. 안전 모델은 전과 같이 읽는다)·`ws`(클라이언트·송신·끊김)·`importer{alive, last_tick_at}` — 임포터 스레드가 멈추면 `alive:false`(게시된 스냅샷이 동결된 채 LIVE 로 남지 않게).
-- `ui.safety.v1.data` = `mode`·`env`·`order_capability`·`order_capability_reason` · `runner{alive, pid, last_check_at, heartbeat_age_sec, watchdog_verdict, blank_reason}` · `entry{paused, reason, since}` · `kill{active, reason}` · `pending_control_requests` · `owner_requests{open, attention, items[{id, title, severity, since}]}` · `alerts[{code, severity, detail, as_of}]` · `surface_snapshot{as_of, age_sec, status}` · `market_session{kr_phase, us_phase, as_of, status, blank_reason}` · `blank_reason`.
+- `ui.health.v1.data` = `service`·`build`·`bind`·`pid`·`started_at`·`process_mode`·`source_kind`·`poll_interval_ms`·`assets`·`read_models`·`sources[]`(이름·경로·상태·수정 시각·바이트·파싱 ms·사유)·`retired_sources[]`(2026-09-27 — Rust 권한 표지 `data/state/rust-authority.v1` 가 형식대로 있으면 구 파이썬 봇만 쓰는 kill_switch · control_requests · runner_pid · 국장/미장 trade_events 를 `sources`·`source.files` 에서 빼고 여기에 이름·경로·상태·"구 봇 · 은퇴" 사유로 — 결손 경고 아님. 안전 모델은 전과 같이 읽는다)·`ws`(클라이언트·송신·끊김)·`importer{alive, last_tick_at}` — 임포터 스레드가 멈추면 `alive:false`(게시된 스냅샷이 동결된 채 LIVE 로 남지 않게).
+- `ui.safety.v1.data` = `mode`·`env`·`order_capability`·`order_capability_reason` · `runner{alive, pid, last_check_at, heartbeat_age_sec, watchdog_verdict, blank_reason}` · `entry{paused, reason, since}` · `kill{active, reason}` · `pending_control_requests` · `owner_requests{open, attention, items[{id, title, severity, since}]}` · `alerts[{code, severity, detail, as_of}]` · `surface_snapshot{as_of, age_sec, status}` · `blank_reason`. (2026-10-04: `market_session` 은 빠졌다 — 원천 `quote_poll.json` 의 writer 가 aec59df4(STR-25 S3)에서 삭제됨. 세션은 `ui.market_session.v1`.)
   - `runner.alive`: PID 파일의 프로세스가 살아 있고 명령줄에 `stockbot.app.runner` 가 있으면 true(읽기 전용 OS 조회 — Python `_proc_row` 와 같은 판정). PID 파일 없음 = false, 판독 불가 = `null` + 사유.
   - `runner.watchdog_verdict`·`heartbeat_age_sec`: 워치독 점검 시각(`last_check_at`)이 점검 주기의 3배를 넘으면 `null` + "워치독 점검 N분 전 — 낡음". `heartbeat_age_sec` 는 `last_check_at` 시점의 나이.
-  - `market_session`: `quote_poll.json` 의 `session`(워커의 kr·us phase) — 상단 바 T4 세션 칩의 원천. 파일이 5분 넘게 갱신되지 않으면 phase 는 `null`, `status: "STALE"` + 사유.
   - 경로 대조: export 의 `producer_roots.state_dir_resolved` 와 표면이 읽는 state 디렉터리가 다르면 `kill.active`·`entry.paused`·`pending_control_requests` 를 `null` + "경로 불일치 — 생산자 〈a〉 ≠ 표면 〈b〉"로 낸다(다른 kill 파일을 읽고 "정상"으로 표시하지 않게).
   - `entry_pause.json` 의 `auto_release_at` 은 적용하지 않는다(코어 `read_pause_active` 와 같게). export 가 STALE 이면 최상위 `blank_reason` 에 적고, export 에서 온 경보는 `as_of` 를 단다. `order_capability` 를 모르면 `null` + 사유.
 - `ui.index_strip.v1.data.items[]` = `key`·`label`·`market`·`kind(INDEX|FUTURES|FX|VOLATILITY|SENTIMENT)`·`value`·`change`·`change_pct`·`change_basis`·`as_of`·`trade_date`·`session`·`status(LIVE|STALE|CLOSE|MISSING)`·`blank_reason`·`source`. 항목 12 = `KOSPI`·`KOSDAQ`·`KR_NIGHT_FUTURES`·`KR200_PERP`·`USDKRW`·`US_SPY`·`US_QQQ`·`US_DIA`·`US_ES`·`US_NQ`·`VIX`·`KR_FEAR_GREED`. 상단 테이프(T3)는 `KOSPI`·`KOSDAQ`·`KR_NIGHT_FUTURES`·`USDKRW`·`US_ES`·`US_NQ`·`VIX`, 보드 A·P-08 은 12 전부.
   - 판정 순서: 값 없음(의심 행 포함) = `MISSING` → 끝난 세션 값 = `CLOSE`(`COMPLETED_DAILY_BAR`·`LAST_MEANINGFUL_CAPTURE`·일 캐시 폴백 — `us_market.quotes` 는 생산자가 "전일 확정 종가"로 명시 — ·야간선물 `session_state == CLOSED`) → `STALE`(export 나 그 구획이 STALE, 값의 기준시각 없음, 실시간 값의 기준시각이 5분 넘음, VIX 36시간 넘음) → 그 밖 = `LIVE`.
   - `change_basis`: 야간선물·perp 의 등락 기준(생산자 값 그대로). 없으면 그 두 항목의 `change`·`change_pct` 는 `null` + 사유(기준 없는 숫자는 싣지 않는다).
-  - `session`: 백엔드 값만 — 행의 `session_state` 또는 신선한 `market_session` phase. 그 밖은 `null` + 사유.
+  - `session`: 백엔드 값만 — 행의 `session_state`(야간선물·perp). 그 밖은 `null` + 사유(라이브 KIS 행 = "행에 세션 값 없음 — 장 구분은 거래소 달력(ui.market_session.v1)").
+- `ui.market_session.v1.data`(2026-10-04, `GET /api/v1/market-session`, T4 세션 칩·브리핑 머리줄·오늘 보드 세션 규칙·P-10) = `markets[{market, status(READY|NOT_READY), state, session_date, day(TRADING_DAY|WEEKEND|HOLIDAY|AD_HOC_CLOSURE), day_reason, time_zone, phases[{state, from, until}], session_complete, special{note, changes[{boundary, standard, stated}]}, next{state, at}, calendar_revision, blank_reason}]` · `blank_reason`. `source.kind = RUNTIME`, `source.files` = 배포 설정(`shadow_config`).
+  - 원천 = 러너가 부팅한 거래소 달력(`--shadow-config` → `boot.json` 의 KR 개장일 + 날짜별 `kr_session_hours`(KRX 인용 특별 장시간, 예: 수능일 10:00 개장) · NYSE 규칙). 요청 때 계산 — JSON 파일·Python writer 없음. WS 주제가 아니라 화면이 15초마다 묻는다(바뀌지 않았으면 304).
+  - `state` = 달력 `SessionState` 코드(`PRE_OPEN`·`OPEN_AUCTION`·`REGULAR`·`CLOSE_AUCTION`·`AFTER_HOURS`·`CLOSED`; `HALTED` 는 거래소 사건이라 달력이 내지 않는다). 국장 15:40~20:00(NXT 애프터 · 2026-09-14 부터 KRX 애프터마켓) = `AFTER_HOURS`.
+  - `day_reason`: 주말은 "주말(토요일) 휴장", 달력이 개장일로 두지 않은 평일은 "거래소 휴장일 — 달력(〈revision〉)에 개장일로 없음(휴일 이름은 달력에 없음)" — 휴일 이름을 지어내지 않는다. `AD_HOC_CLOSURE` = 커널 개별 휴장 목록.
+  - `special`: 그날 시각이 표준표와 다를 때만 — 바뀐 경계(시장 현지 HH:MM, 표준 → 지정)와 한 문장("달력 지정 특별 장시간(KST) — 정규장 개장 10:00(평소 09:00) · 정규장 종료 16:30(평소 15:30)"). 달력은 시각만 싣고 사유(수능 등)는 싣지 않는다. 미장 조기 폐장도 같은 형식.
+  - `next` = 지금 상태와 다른 첫 경계(그날 또는 다음 거래일, 14일 안). 가는 길의 날짜를 달력이 모르면 `null` + `blank_reason`.
+  - 배포 설정 없음·판독 불가·그 시장을 거래하지 않음·달력 범위 밖 = 그 시장 `NOT_READY` + 사유(닫힘으로 바꾸지 않음). 화면은 시각을 KST 로 적는다.
 - `ui.symbol_dictionary.v1.data` = `columns`(`code`·`name`·`name_en`·`market`·`analysis_market`·`name_ko`) · `rows[[…]]`(열 순서 배열) · `universe_count` · `blank_reason`. `name_ko` 는 `name` 과 다를 때만 값, 같으면 `null`. 단일 응답 본문 1MB 이하(§11).
 - `ui.symbol_search.v1.data` = `query`·`results[{code, name, market, analysis_market}]`·`universe_count`·`blank_reason`.
 - WS: 클라이언트별 송신 큐 상한 64 — 넘치면 그 클라이언트만 끊고(느린 소비자) 생산자는 막지 않는다. `seq` 가 건너뛰면 클라이언트가 전체 GET 재요청(IMP-60 §6). `invalidate.topic` = `safety` · `index_strip` · `symbols`(사전·검색). health 는 주제가 아니다.
@@ -1077,7 +1083,7 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
 모델별 필드:
 
 - `ui.briefing.v1`
-  - `header{session_date, basis, status(OBSERVED|UNAVAILABLE), anchor_dates{market_context, market_flows, sector_flow, sector_rs}, stale_sources[{section, source_date, session_date}], export_as_of, blank_reason}`. 세션 칩은 복제하지 않는다(`ui.safety.v1.market_session`).
+  - `header{session_date, basis, status(OBSERVED|UNAVAILABLE), anchor_dates{market_context, market_flows, sector_flow, sector_rs}, stale_sources[{section, source_date, session_date}], export_as_of, blank_reason}`. 세션 칩은 복제하지 않는다(`ui.market_session.v1`).
   - `gap_forecast{state, forecast_pct, interval_low, interval_high, prob_gap_up, model_version, training_end_session, n_train, walk_forward_mae, direction_hit_rate, authority:"OBSERVE_ONLY", inputs_used{}, excluded_inputs{}}` — 현재 생산자 상태 `UNAVAILABLE_NO_APPROVED_MODEL` + 사유 원문.
   - `session_summary{status(LIVE|STALE|MISSING), market_thesis, us_impact_on_kr, flow_summary, caveats, ai{model, generated_at, kst_date}, blank_reason}` — "AI 보조 해설" 표기.
   - `reports{status, session_date, kinds{PREMARKET|INTRADAY|POSTMARKET:{status, item_count, last_successful_at, last_successful_session_date}}, available_dates[], non_trading_dates[], error_count, blank_reason}` — 본문은 싣지 않는다.
@@ -1100,14 +1106,15 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
 
 세션별 순서(§5.1)의 세션 값 매핑 — 생산자 값만 쓴다(D5):
 
-| 백엔드 세션 | §5.1 행 |
+| 백엔드 세션(`ui.market_session.v1` `state`, 2026-10-04) | §5.1 행 |
 |---|---|
-| 국장 `REGULAR` | 국장 정규 |
-| 국장 `NXT` | **NXT(장전·장후 공통)** — A(야간선물·환율·美 마감) · E · F · I · C 먼저, D·B 접음 |
-| 국장 `CLOSED` + 미장 `PRE`·`REGULAR`·`AFTER`·`DAY` | 야간(미장) |
-| 그 밖·모름 | 기본 순서(A→J) |
+| 국장 `PRE_OPEN`·`OPEN_AUCTION` | 국장 장전 |
+| 국장 `REGULAR`·`CLOSE_AUCTION` | 국장 정규 |
+| 국장 `AFTER_HOURS` | 국장 장후 |
+| 국장 `CLOSED` + 미장 `PRE_OPEN`·`REGULAR`·`AFTER_HOURS` | 야간(미장) |
+| 그 밖·모름(`NOT_READY`) | 기본 순서(A→J) |
 
-국장 장전/장후를 생산자가 나눠 주면(`NXT_PRE`/`NXT_AFTER`) §5.1 의 장전·장후 행을 쓴다 — 이 분리는 Rust 런타임(S8)의 세션 생산자 잔여로 둔다.
+장전/장후 분리는 거래소 달력이 상태를 나눠 주면서 충족됐다(구 `NXT` 공통 행 폐기).
 
 구현 반영(2026-09-24 — 서버 구현 중 생산자 실물에 맞춰 정한 것, 위 필드 목록에 더한다):
 

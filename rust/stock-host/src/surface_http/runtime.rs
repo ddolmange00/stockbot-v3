@@ -701,6 +701,10 @@ pub fn candidate_row(
             "entry": fixed(c.entry()),
             "stop": c.stop().map(fixed),
             "target": c.target().map(fixed),
+            // The structure level the scenario froze (`STRATEGY.md` §4-1:
+            // the invalidation line X of a `SWING_SCENARIO_FACTORY_V2`
+            // scenario, whose `stop` is the hard stop H).
+            "structure_floor": c.structure_floor().map(fixed),
             "wait_label": c.wait_label(),
             "expiry_at": at_ns(c.expiry_at_ns()),
             "market_sentence": s.market_sentence(),

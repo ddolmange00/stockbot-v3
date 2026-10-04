@@ -39,7 +39,12 @@
 //! lot's invalidated scenario (`THESIS_INVALIDATED`, §5-2) are discretionary
 //! structure exits: the `SIGNAL` family beside `REVERSE_SIGNAL`, measured.
 //! The US book's planned target reached (`TARGET_REACHED`, §7-1 US 관리) is a
-//! `PROFIT` exit followed as the take-profits are.
+//! `PROFIT` exit followed as the take-profits are. The `STRATEGY.md` §4-1
+//! EXIT_BY_AVG of a confirmed break of the invalidation line `X` is split by
+//! its branch: under the average (`EXIT_BY_AVG_STOP_LOSS`) a loss stop of the
+//! `STOP` family, followed as the initial stop is ("손절 후 반등"); at or above
+//! it (`EXIT_BY_AVG_TAKE_PROFIT`) a `PROFIT` exit followed as the
+//! take-profits are.
 //!
 //! # Path metrics (completed daily bars — `PATH_BASIS`)
 //!
@@ -294,6 +299,8 @@ pub enum ExitClass {
     TakeProfit1,
     TakeProfit2,
     TargetReached,
+    ExitByAvgStopLoss,
+    ExitByAvgTakeProfit,
     TimeStop,
     HoldingLimit,
     Human,
@@ -302,7 +309,7 @@ pub enum ExitClass {
 
 impl ExitClass {
     /// Every class, in the order the model lists them.
-    pub const ALL: [ExitClass; 19] = [
+    pub const ALL: [ExitClass; 21] = [
         ExitClass::InitialStop,
         ExitClass::RaisedStop,
         ExitClass::BreakevenStop,
@@ -318,6 +325,8 @@ impl ExitClass {
         ExitClass::TakeProfit1,
         ExitClass::TakeProfit2,
         ExitClass::TargetReached,
+        ExitClass::ExitByAvgStopLoss,
+        ExitClass::ExitByAvgTakeProfit,
         ExitClass::TimeStop,
         ExitClass::HoldingLimit,
         ExitClass::Human,
@@ -342,6 +351,8 @@ impl ExitClass {
             ExitClass::TakeProfit1 => "TAKE_PROFIT_1",
             ExitClass::TakeProfit2 => "TAKE_PROFIT_2",
             ExitClass::TargetReached => "TARGET_REACHED",
+            ExitClass::ExitByAvgStopLoss => "EXIT_BY_AVG_STOP_LOSS",
+            ExitClass::ExitByAvgTakeProfit => "EXIT_BY_AVG_TAKE_PROFIT",
             ExitClass::TimeStop => "TIME_STOP",
             ExitClass::HoldingLimit => "HOLDING_LIMIT",
             ExitClass::Human => "HUMAN",
@@ -358,11 +369,13 @@ impl ExitClass {
             | ExitClass::TrailStop
             | ExitClass::StopUnclassified
             | ExitClass::ProtectionFallback
-            | ExitClass::AdverseDisclosure => "STOP",
+            | ExitClass::AdverseDisclosure
+            | ExitClass::ExitByAvgStopLoss => "STOP",
             ExitClass::Giveback
             | ExitClass::TakeProfit1
             | ExitClass::TakeProfit2
-            | ExitClass::TargetReached => "PROFIT",
+            | ExitClass::TargetReached
+            | ExitClass::ExitByAvgTakeProfit => "PROFIT",
             ExitClass::ReverseSignal
             | ExitClass::AnticipatoryStop
             | ExitClass::CloseConfirmBreak
@@ -381,7 +394,10 @@ impl ExitClass {
 
     /// The loss stops "손절 후 반등" follows.
     const fn after_stop(self) -> bool {
-        matches!(self, ExitClass::InitialStop | ExitClass::ProtectionFallback)
+        matches!(
+            self,
+            ExitClass::InitialStop | ExitClass::ProtectionFallback | ExitClass::ExitByAvgStopLoss
+        )
     }
 
     /// The profit exits "익절 후 추가 상승" follows.
@@ -391,6 +407,7 @@ impl ExitClass {
             ExitClass::TakeProfit1
                 | ExitClass::TakeProfit2
                 | ExitClass::TargetReached
+                | ExitClass::ExitByAvgTakeProfit
                 | ExitClass::TrailStop
                 | ExitClass::Giveback
         )
@@ -436,6 +453,8 @@ pub fn classify(
         Some("TAKE_PROFIT_1") => ExitClass::TakeProfit1,
         Some("TAKE_PROFIT_2") => ExitClass::TakeProfit2,
         Some("TARGET_REACHED") => ExitClass::TargetReached,
+        Some("EXIT_BY_AVG_STOP_LOSS") => ExitClass::ExitByAvgStopLoss,
+        Some("EXIT_BY_AVG_TAKE_PROFIT") => ExitClass::ExitByAvgTakeProfit,
         Some("TIME_STOP") => ExitClass::TimeStop,
         Some("HOLDING_LIMIT") => ExitClass::HoldingLimit,
         Some("HUMAN_PROTECT" | "HUMAN_REDUCE") => ExitClass::Human,
@@ -1710,6 +1729,22 @@ mod tests {
         assert_eq!(target, ExitClass::TargetReached);
         assert_eq!(target.family(), "PROFIT");
         assert!(target.eligible() && target.after_take());
+        // §4-1 EXIT_BY_AVG: a loss stop under the average, a profit exit at or
+        // above it — both measured.
+        let below = classify(Some("EXIT_BY_AVG_STOP_LOSS"), &[], first, raised);
+        assert_eq!(below, ExitClass::ExitByAvgStopLoss);
+        assert_eq!(
+            (below.code(), below.family()),
+            ("EXIT_BY_AVG_STOP_LOSS", "STOP")
+        );
+        assert!(below.eligible() && below.after_stop() && !below.after_take());
+        let above = classify(Some("EXIT_BY_AVG_TAKE_PROFIT"), &[], first, raised);
+        assert_eq!(above, ExitClass::ExitByAvgTakeProfit);
+        assert_eq!(
+            (above.code(), above.family()),
+            ("EXIT_BY_AVG_TAKE_PROFIT", "PROFIT")
+        );
+        assert!(above.eligible() && above.after_take() && !above.after_stop());
         assert_eq!(classify(None, &[], first, first), ExitClass::Unknown);
         assert_eq!(
             classify(Some("NEW_RUNG"), &[], first, first),

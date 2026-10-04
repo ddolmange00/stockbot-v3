@@ -54,8 +54,8 @@
 //!    stated range, which must reach back to the Monday of the earliest KR
 //!    `daily_history_from` — the daily backfill and the weekly lane refuse a
 //!    day the table does not hold. A KR special session the export kept on
-//!    the standard grid (`kr_standard_grid_days`, the lake's labels) that is
-//!    still to come is warned about. US runs on the
+//!    the standard grid (`kr_standard_grid_days`) that is still to come is
+//!    warned about (its phases would be the standard ones). US runs on the
 //!    NYSE rule: the collector's `--calendar` reader takes a boot calendar
 //!    with no US table, so the file's US days and early closes are checked
 //!    against the rule instead, and any disagreement refuses.
@@ -67,7 +67,8 @@
 //!    `KRX:005930` included) is refused. A benchmark (`benchmarks.v1.json`) is
 //!    context, never a universe member. Every row of the range must fall on an
 //!    open day of its market's calendar; an open day with no row at all is
-//!    reported as a lake hole.
+//!    reported as a lake hole, and rows labelled off their session's regular
+//!    open (read by their session date) are counted in a warning.
 //! 5. **Written, then loaded.** `boot.json` → `BootInputs::load` and the
 //!    collector's `schedule::calendars_from_boot`, `shadow_config.json` →
 //!    `ShadowConfig::load`, `host_deployment.json` → `Deployment::load`,
@@ -125,12 +126,13 @@ use stock_domain::market::MarketId;
 use stock_domain::numeric::{Fixed, Money};
 use stock_domain::sqlite::{self, LeaseClock, LeasePolicy, WriterId};
 use stock_domain::time::Clock;
+use stock_lake::d1_session::SessionReport;
 use stock_provider::orchestrator::registry::ProviderRegistry;
 use stock_runtime::config::{CONFIG_SCHEMA, CapabilityBinding, RuntimeConfigSnapshot, digest};
 use stock_runtime::lifecycle::ServiceKind;
 use stock_stream::pipeline::{BARS_DATASET, read_committed_bars};
 
-use crate::composition::lake_daily::daily_fact;
+use crate::composition::lake_daily::{DailyLabel, OffOpenLabels, daily_fact_labelled};
 use crate::composition::runner::Runner;
 use crate::composition::{
     BootDocument, BootInputs, CalendarInput, KrCalendarInput, derive, derive_acc, derive_grade,
@@ -466,6 +468,12 @@ struct CalendarFile {
     us_early_closes: BTreeSet<NaiveDate>,
     #[serde(default)]
     kr_session_hours: BTreeMap<NaiveDate, stock_data::calendar::SessionHours>,
+    /// Days of `kr_session_hours` whose table is provisional (`[U]`, the
+    /// pattern of cited days, no exchange announcement yet — the exporter's
+    /// `provisional` rows): carried into the boot calendar
+    /// (`KrCalendarInput::provisional_days`) and warned about while coming.
+    #[serde(default)]
+    kr_provisional_days: BTreeSet<NaiveDate>,
     /// The exporter's source metadata (`stockbot_io.jobs.export_calendar`):
     /// not a table, read for what it says about the KR special sessions it
     /// kept on the standard grid (`kr_standard_grid_days`).
@@ -802,9 +810,11 @@ fn calendars(
         )));
     }
     let today = local_date(MarketId::Kr, now_ns);
-    // A special KR session the exporter kept on the standard grid matches the
-    // lake's labels of the days already ingested; a coming one does not — the
-    // daily ingest labels it at the exchange's open, which this table refuses.
+    // A special KR session the exporter kept on the standard grid is read by
+    // its session date whatever its rows' labels (`lake_daily.rs`, "The
+    // session, not the label"), but on a coming one the runtime would run the
+    // standard phases (open, auctions, completion) while the exchange opens
+    // late — the table needs the day's sourced hours before then.
     let grid_days: Vec<NaiveDate> = file
         .source_revisions
         .get("kr_standard_grid_days")
@@ -820,10 +830,75 @@ fn calendars(
     if !coming.is_empty() {
         warnings.push(format!(
             "the calendar file keeps KR special session(s) {} on the standard 09:00 grid: the \
-             daily ingest labels those days at the exchange's own open, which this table \
-             refuses — state their sourced phase hours (export_calendar --kr-phase-hours) \
-             before then",
+             exchange opens those days late, so the runtime's session phases and completion \
+             would be the standard ones — state their sourced phase hours (export_calendar \
+             --kr-phase-hours) before then",
             listed(coming)
+        ));
+    }
+    // An announced special session (a CSAT day) whose hours no source states
+    // yet (`source_revisions.kr_special_sessions.pending`): the file carries
+    // the standard hours for it, which the exchange will not keep.
+    let pending: Vec<NaiveDate> = file
+        .source_revisions
+        .get("kr_special_sessions")
+        .and_then(|special| special.get("pending"))
+        .and_then(Value::as_array)
+        .map(|days| {
+            days.iter()
+                .filter_map(Value::as_str)
+                .filter_map(|day| day.parse().ok())
+                .filter(|day| *day >= today)
+                .collect()
+        })
+        .unwrap_or_default();
+    if !pending.is_empty() {
+        warnings.push(format!(
+            "the calendar file runs announced KR special session(s) {} on the standard hours: \
+             their trading hours are not stated yet — add the exchange's announcement to \
+             python/stockbot_io/normalize/kr_special_sessions.v1.json and re-export before then",
+            listed(pending.iter())
+        ));
+    }
+    // A provisional special session (`kr_provisional_days`): dated hours
+    // taken from the pattern of cited days, marked [U] — the exchange has not
+    // announced them. The runtime runs them; the cited release replaces them.
+    let unstated: Vec<&NaiveDate> = file
+        .kr_provisional_days
+        .iter()
+        .filter(|day| !file.kr_session_hours.contains_key(day))
+        .collect();
+    if !unstated.is_empty() {
+        return Err(refuse(format!(
+            "calendar file lists provisional KR special session(s) {} without dated hours in \
+             `kr_session_hours`",
+            listed(unstated)
+        )));
+    }
+    let provisional: Vec<&NaiveDate> = file
+        .kr_provisional_days
+        .iter()
+        .filter(|day| **day >= today)
+        .collect();
+    if !provisional.is_empty() {
+        warnings.push(format!(
+            "provisional special session (KRX not yet announced): the calendar file runs KR \
+             day(s) {} on [U] hours taken from the pattern of the cited special sessions \
+             (regular {}) — when the exchange announces them, replace the provisional row in \
+             python/stockbot_io/normalize/kr_special_sessions.v1.json with the cited one and \
+             re-export",
+            listed(provisional.iter()),
+            listed(provisional.iter().filter_map(|day| {
+                file.kr_session_hours.get(day).map(|hours| {
+                    format!(
+                        "{day} {:02}:{:02}-{:02}:{:02}",
+                        hours.regular_open.hour(),
+                        hours.regular_open.minute(),
+                        hours.session_complete.hour(),
+                        hours.session_complete.minute()
+                    )
+                })
+            }))
         ));
     }
     if decl.end < today {
@@ -841,6 +916,7 @@ fn calendars(
     let input = CalendarInput {
         kr: KrCalendarInput {
             session_hours: file.kr_session_hours,
+            provisional_days: file.kr_provisional_days,
             revision: decl.kr_revision.clone(),
             start: decl.start,
             end: decl.end,
@@ -870,12 +946,19 @@ struct LakeScan {
     /// Per instrument, the latest commit instant of a generation holding a
     /// row of it: the instant its history became knowable to the runner.
     committed: BTreeMap<String, i64>,
+    /// Per instrument, its rows labelled off the calendar's regular open of
+    /// their session — read by their session date
+    /// (`lake_daily::daily_fact_labelled`), counted, not refused.
+    off_open: BTreeMap<String, OffOpenLabels>,
+    /// What the one-bar-per-session rule dropped from the generations read.
+    sessions: SessionReport,
 }
 
 /// Reads the committed `D1` generation of every month of `from..=to`, and
 /// puts each row of the range through the conversion the runner's backfill
-/// applies (`lake_daily::daily_fact`, the generation's commit instant as its
-/// ingest): a row it refuses refuses the runner's boot.
+/// applies (`lake_daily::daily_fact_labelled`, the generation's commit instant
+/// as its ingest): a row it refuses refuses the runner's boot; a row labelled
+/// off its session's regular open is counted.
 fn scan_lake(
     root: &Path,
     calendar: &dyn MarketCalendar,
@@ -926,19 +1009,29 @@ fn scan_lake(
             *committed_at = (*committed_at).max(committed.committed_at_ns);
             scan.days.insert(day);
             scan.scales.insert(row.price_scale);
-            if let Err(error) = daily_fact(
+            match daily_fact_labelled(
                 row,
                 calendar,
                 "deploy-scan",
                 provider.clone(),
                 committed.committed_at_ns,
             ) {
-                scan.refused
+                Ok((_, label)) => {
+                    if label != DailyLabel::AtOpen {
+                        scan.off_open
+                            .entry(row.instrument_id.clone())
+                            .or_default()
+                            .note(day, label);
+                    }
+                }
+                Err(error) => scan
+                    .refused
                     .entry(row.instrument_id.clone())
                     .or_default()
-                    .push(error.to_string());
+                    .push(error.to_string()),
             }
         }
+        scan.sessions.absorb(committed.sessions);
         month = month
             .checked_add_months(Months::new(1))
             .ok_or_else(|| refuse("month overflow"))?;
@@ -2014,6 +2107,31 @@ fn generate(operator: OperatorFile, now_ns: i64) -> Result<Generated> {
                 refused.len(),
                 listed(refused)
             )));
+        }
+        // Read by their session date, not refused (`lake_daily.rs`, "The
+        // session, not the label") — said, so the labels are not mistaken for
+        // the calendar's.
+        let mut off_open = OffOpenLabels::default();
+        for (_, labels) in scan
+            .off_open
+            .iter()
+            .filter(|(id, _)| read.contains(id.as_str()))
+        {
+            off_open.absorb(labels);
+        }
+        if !off_open.is_empty() {
+            warnings.push(format!(
+                "{market} lake {from}..={to}: {} — the runner's daily backfill takes each as the \
+                 bar of that session (the lake rows are kept as written)",
+                off_open.summary()
+            ));
+        }
+        if !scan.sessions.is_clean() {
+            warnings.push(format!(
+                "{market} lake {from}..={to}: sessions held under two labels are read one bar \
+                 per session — {}",
+                scan.sessions.summary()
+            ));
         }
         let mut holes = Vec::new();
         let mut day = from;

@@ -283,7 +283,11 @@ fn the_factory_is_selected_by_its_exact_pin_never_by_strategy_id() {
     assert_eq!(ScenarioFactory::of(&S04), Ok(ScenarioFactory::SwingV1));
     let swing = ScenarioFactory::SwingV1;
     assert_eq!(swing.pin(), "SWING_SCENARIO_FACTORY_V1@1.0.0");
-    assert_eq!(ScenarioFactory::ALL, [ScenarioFactory::SwingV1]);
+    // STR-27 (intended): the §4-1 X/H factory joins V1; V1 is unchanged.
+    assert_eq!(
+        ScenarioFactory::ALL,
+        [ScenarioFactory::SwingV1, ScenarioFactory::SwingV2]
+    );
 
     // The pin is the registry's own Scenario policy, not a second vocabulary.
     let registered = policy::builtin();

@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * T4 세션 칩 — plan/UI.md §4.2. 세션 풀이는 session.ts(ui.safety.v1 `market_session` 원문만, 시간표 추정 없음).
+   * T4 세션 칩 — plan/UI.md §4.2. 세션 풀이는 session.ts(ui.market_session.v1 — 서버가 거래소 달력으로 계산한 값만, 시간표 추정 없음).
    * 사유는 마우스 올림·키보드 포커스 모두에서 툴팁으로 보인다. 누르면 시계 KST ↔ ET(§4.2 T4 클릭).
    * 칸 폭은 고정 — 골격 → 값으로 바뀌어도 옆 칸이 움직이지 않는다(§4.6).
    */
@@ -12,20 +12,20 @@
   import { sessionView } from './session';
   import { tip } from './tooltip.svelte';
 
-  const safety = $derived(desk.safety);
+  const session = $derived(desk.marketSession);
 
   const view = $derived.by(() => {
-    const d = safety.env?.data;
+    const d = session.env?.data;
     return d ? sessionView(d, now.ms) : null;
   });
 
   const tipText = $derived(
-    view?.text ?? (safety.kind === 'error' ? `안전 조회 실패 — ${describeError(safety.error)}` : '세션 불러오는 중'),
+    view?.text ?? (session.kind === 'error' ? `세션 조회 실패 — ${describeError(session.error)}` : '세션 불러오는 중'),
   );
   const label = $derived(
     view === null
-      ? safety.kind === 'error'
-        ? '세션 — 안전 조회 실패'
+      ? session.kind === 'error'
+        ? '세션 — 조회 실패'
         : '세션 불러오는 중'
       : view.kr === null
         ? '세션 미상'
@@ -42,7 +42,7 @@
   aria-label="{label}. 누르면 시계 {prefs.clockZone === 'KST' ? 'ET' : 'KST'}로 전환"
 >
   {#if view === null}
-    {#if safety.kind === 'error'}
+    {#if session.kind === 'error'}
       <span class="one">세션 —</span>
     {:else}
       <Skeleton width="56px" height="10px" />

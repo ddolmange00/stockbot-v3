@@ -405,6 +405,20 @@ pub fn check_invariants(
     next: &PositionState,
     intents: &[PositionIntent],
 ) -> Result<(), PositionError> {
+    check_invariants_rearming(prev, next, intents, None)
+}
+
+/// [`check_invariants`] for a transition that may re-arm the ladder leg at
+/// `rearmed` (`PositionEvent::RungRearmed`, `STRATEGY.md` §4-1 재무장): the
+/// one exception to "the rung lifecycle only moves forward" — a `LADDER` rung
+/// that was `REAPED` having bought nothing may become `PLANNED` again at its
+/// planned price and size, naming no order. Nothing else about the rule moves.
+pub(crate) fn check_invariants_rearming(
+    prev: &PositionState,
+    next: &PositionState,
+    intents: &[PositionIntent],
+    rearmed: Option<usize>,
+) -> Result<(), PositionError> {
     // 1, 2, 6 — the stop is monotone upward.
     match (prev.stop(), next.stop()) {
         (Some(before), Some(after)) if after.raw() < before.raw() => {
@@ -518,6 +532,19 @@ pub fn check_invariants(
         let Some(after) = next.ladder().rung(index) else {
             return Err(PositionError::PolicyScopeViolation("ladder (rung removed)"));
         };
+        if rearmed == Some(index)
+            && before.kind() == RungKind::Ladder
+            && before.status() == RungStatus::Reaped
+            && before.filled_qty() == 0
+            && after.status() == RungStatus::Planned
+            && after.order().is_none()
+            && after.kind() == before.kind()
+            && after.id() == before.id()
+            && after.trigger_price() == before.trigger_price()
+            && after.planned_qty() == before.planned_qty()
+        {
+            continue;
+        }
         if before.status() != RungStatus::Planned && after.status() == RungStatus::Planned {
             return Err(PositionError::InvariantViolated(
                 Invariant::PlannedLadderOnly,

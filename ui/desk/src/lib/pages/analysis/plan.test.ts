@@ -7,6 +7,7 @@ import { render } from 'svelte/server';
 import kr from '../../../../../../rust/stock-host/tests/fixtures/symbol_plan/golden/symbol_plan_kr.json';
 import krRunner from '../../../../../../rust/stock-host/tests/fixtures/symbol_plan/golden/symbol_plan_kr_runner.json';
 import none from '../../../../../../rust/stock-host/tests/fixtures/symbol_plan/golden/symbol_plan_none.json';
+import krX from '../../../../../../rust/stock-host/tests/fixtures/symbol_plan/golden/symbol_plan_kr_x.json';
 import { goldenEnvelope } from '../../fixtures/index';
 import { parseSymbolPlan, SYMBOL_PLAN_SCHEMA, type SymbolPlanData } from '../../data/symbolPlan';
 import PlanBlock from './PlanBlock.svelte';
@@ -45,6 +46,18 @@ describe('PlanBlock', () => {
     for (const r of plan.ladder?.rows ?? []) if (r.leg === 'LEG2' || r.leg === 'LEG3') expect(body).toContain(r.condition);
     expect(body).toContain('2차');
     expect(body).toContain('3차');
+  });
+
+  it('무효화 모델(1.3.0) = X·H 블록, 청산 갈래·약화는 사전 말, 계획 평단 문장은 서버 것', () => {
+    const plan = parse(krX as Golden);
+    const body = text(html(plan));
+    expect(body).toContain('무효화선 X · 하드 손절 H');
+    expect(body).toContain(plan.invalidation_model?.text as string);
+    expect(body).toContain('평단 아래 손절 청산');
+    expect(body).toContain('평단 이상 익절·본절 청산');
+    expect(body).toContain('약화(무효화 아님)');
+    expect(body).toContain(plan.ladder?.x_plan?.text as string);
+    expect(body).not.toMatch(/EXIT_BY_AVG|SCENARIO_WEAKENED|X_MODEL|invalidation_line_close_break/);
   });
 
   it('시나리오 없음 = 기다리는 검출 조건 문장, 받는 중 = 진행 줄, 실패 = 사유와 [다시]', () => {

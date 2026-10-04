@@ -21,11 +21,15 @@
 //! the named calendar): it measures the backfill, it is not a deployment.
 //! | `MEASURE_D1_DEPTH` / `MEASURE_W1_DEPTH` | store capacities (default 501 / 104 — the S04 grade's US depth) |
 //! | `MEASURE_OUT` | optional: file the JSON result is written to |
+//! | `MEASURE_MARKETS` | optional: market codes measured, comma separated (`KR`) — else every market |
 //!
 //! ```text
 //! MEASURE_SHADOW_CONFIG=C:/stock/deploy/shadow_config.json MEASURE_TO=2026-10-02 \
 //! cargo test --release -p stock-host --test lake_daily_measure -- --ignored --nocapture
 //! ```
+//!
+//! Per market it also records the rows read off the calendar's regular open
+//! (by session date) and what the one-bar-per-session rule dropped.
 //!
 //! The digest covers, per instrument of the universe in id order and per lane
 //! (`D1`, `W1`): every completed bar (label, prices, scale, volume, turnover)
@@ -197,6 +201,12 @@ fn measure_daily_backfill() {
                     file.get("kr_session_hours").cloned().unwrap_or(json!({})),
                 )
                 .expect("session hours"),
+                provisional_days: serde_json::from_value(
+                    file.get("kr_provisional_days")
+                        .cloned()
+                        .unwrap_or(json!([])),
+                )
+                .expect("provisional days"),
                 revision: format!("measure:{path}"),
                 start: day(start),
                 end: day(end),
@@ -258,6 +268,9 @@ fn measure_daily_backfill() {
         .expect("daily_history")
     {
         let code = history["market"].as_str().expect("market");
+        if env("MEASURE_MARKETS").is_some_and(|only| !only.split(',').any(|m| m.trim() == code)) {
+            continue;
+        }
         let market = MarketId::from_code(code).expect("market code");
         let mut instruments: BTreeSet<String> = document["instruments"]
             .as_array()
@@ -313,6 +326,14 @@ fn measure_daily_backfill() {
             "deferred": report.deferred,
             "partitions": report.partitions.len(),
             "restated": report.restated,
+            "off_open_rows": report.off_open.rows,
+            "off_open_by_day": report
+                .off_open
+                .by_day
+                .iter()
+                .map(|(day, n)| (day.to_string(), json!(n)))
+                .collect::<serde_json::Map<String, Value>>(),
+            "d1_sessions": report.sessions.summary(),
             "seconds": one.elapsed().as_secs_f64(),
         }));
         everything.extend(instruments);

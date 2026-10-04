@@ -160,6 +160,7 @@
           "revision": 1,
           "scenario_id": "scn-kr-a",
           "stop": "269500",
+          "structure_floor": null,
           "target": "292000",
           "wait_label": "M15 종가 돌파"
         },
@@ -224,6 +225,7 @@
           "revision": 1,
           "scenario_id": "scn-kr-b",
           "stop": "268000",
+          "structure_floor": null,
           "target": "300000",
           "wait_label": "M15 종가 돌파"
         },
@@ -401,6 +403,7 @@
             "revision": 1,
             "scenario_id": "scn-kr-a",
             "stop": "269500",
+            "structure_floor": null,
             "target": "292000",
             "wait_label": "M15 종가 돌파"
           },
@@ -468,6 +471,7 @@
             "revision": 1,
             "scenario_id": "scn-kr-b",
             "stop": "268000",
+            "structure_floor": null,
             "target": "300000",
             "wait_label": "M15 종가 돌파"
           },

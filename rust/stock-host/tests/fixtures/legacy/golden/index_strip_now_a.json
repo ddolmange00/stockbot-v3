@@ -3,7 +3,7 @@
     "items": [
       {
         "as_of": "2026-09-23T02:59:30.000000Z",
-        "blank_reason": null,
+        "blank_reason": "행에 세션 값 없음 — 장 구분은 거래소 달력(ui.market_session.v1)",
         "change": 10.25,
         "change_basis": null,
         "change_pct": 0.39,
@@ -11,7 +11,7 @@
         "kind": "INDEX",
         "label": "KOSPI",
         "market": "KR",
-        "session": "REGULAR",
+        "session": null,
         "source": "surface_snapshot:kr_index_live.index · kis",
         "status": "LIVE",
         "trade_date": null,
@@ -83,7 +83,7 @@
       },
       {
         "as_of": "2026-09-23T02:59:00.000000Z",
-        "blank_reason": null,
+        "blank_reason": "행에 세션 값 없음 — 장 구분은 거래소 달력(ui.market_session.v1)",
         "change": 1.1,
         "change_basis": null,
         "change_pct": 0.22,
@@ -91,7 +91,7 @@
         "kind": "INDEX",
         "label": "S&P 500 (SPY)",
         "market": "US",
-        "session": "DAY",
+        "session": null,
         "source": "surface_snapshot:us_market.index_live · kis",
         "status": "LIVE",
         "trade_date": null,
@@ -99,7 +99,7 @@
       },
       {
         "as_of": "2026-09-23T02:59:00.000000Z",
-        "blank_reason": null,
+        "blank_reason": "행에 세션 값 없음 — 장 구분은 거래소 달력(ui.market_session.v1)",
         "change": -1.5,
         "change_basis": null,
         "change_pct": -0.35,
@@ -107,7 +107,7 @@
         "kind": "INDEX",
         "label": "NASDAQ 100 (QQQ)",
         "market": "US",
-        "session": "DAY",
+        "session": null,
         "source": "surface_snapshot:us_market.index_live · kis",
         "status": "LIVE",
         "trade_date": null,
@@ -218,12 +218,6 @@
       "blank_reason": null,
       "name": "vix_term_structure",
       "path": "data/observe/vix_term_structure.json",
-      "status": "OK"
-    },
-    {
-      "blank_reason": null,
-      "name": "quote_poll",
-      "path": "data/state/quote_poll.json",
       "status": "OK"
     }
   ]

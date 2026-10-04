@@ -198,6 +198,7 @@ fn document() -> BootDocument {
     let calendar = CalendarInput {
         kr: KrCalendarInput {
             session_hours: Default::default(),
+            provisional_days: Default::default(),
             revision: "kr-restated-daily-v1".into(),
             start: date("2024-01-01"),
             end: date("2030-12-31"),

@@ -11,6 +11,7 @@
 //! | pin | labels it reads | producer |
 //! |---|---|---|
 //! | `SWING_SCENARIO_FACTORY_V1@1.0.0` | entry `trigger_level` · stop `base_low` · target `NONE` · expiry `queue_ttl_5_trading_days` | [`swing_v1`] |
+//! | `SWING_SCENARIO_FACTORY_V2@1.0.0` | entry `trigger_level` · stop `invalidation_hard_stop` · target `NONE` · expiry `queue_ttl_5_trading_days` | [`swing_v2`] |
 //!
 //! Any other pin (`ACC_SCENARIO_FACTORY_V1` is Tier B: its review schedule is
 //! unbuilt) and any label the factory has no rule for are refused, never
@@ -63,6 +64,21 @@
 //!   then land on the stop legacy's float pipeline rounds to: flooring onto
 //!   the finer grid first never changes a floor onto the coarser tick grid.
 //!
+//! # `SWING_SCENARIO_FACTORY_V2@1.0.0` (`STRATEGY.md` §4-1, PLAN STR-27)
+//!
+//! The §4-1 invalidation model for the same breakout detection: every step of
+//! [`swing_v1`] up to the support zone, then
+//!
+//! | step | rule | §4-1 |
+//! |---|---|---|
+//! | invalidation line `X` | the found base zone's low — the kernel's `base_low` verdict, strictly between zero and the entry; the scenario's `structure_floor` | S04 행 "X = 돌파한 베이스 존 하단(멀티TF 최근접 지지존 하단)" |
+//! | no structure | no zone below the entry (`base_low_absent`) or only one deeper than [`BASE_MAX_ATR`] (`base_low_too_deep`) is `NO_INVALIDATION_STRUCTURE` — never the breakout level, never an ATR distance | "구조가 없으면 시나리오를 만들지 않는다(ATR 만으로 X 날조 금지)" |
+//! | hard stop `H` (stop `invalidation_hard_stop`) | `X − cushion × ATR`, the cushion the package's `hard_stop_cushion_atr` (`SWING_PM_V3`), the delta rounded **up** onto the price grid and `H` **down** onto the tick grid; `0 < H < X` | "H = X − 쿠션 … 초기값 0.5 ATR [U]" |
+//! | no ATR floor | the `1.0 ATR` minimum distance and the `0.4 ATR` buffer of V1 are gone | §6 "0.4 ATR·1.0 ATR floor·tier 폴백은 폐기 대상" |
+//!
+//! `H < X < entry` holds by construction. The stop width cap (`STOP_TOO_WIDE`,
+//! `anchor − H`) is the planner's, on the package's `stop_width_cap_pct`.
+//!
 //! The stale gate compares exact integers (the kernel's `(last − entry) ×
 //! 10 000 > 1 000 × last`). So does the reach gate's price cap (`gap × 100 >
 //! last × 30`);
@@ -105,7 +121,9 @@
 //! | `ENTRY_UNREACHABLE` | the reach gate |
 //! | `ZONE_ANCHOR_MISMATCH` | the support zone was selected at another price than the entry |
 //! | `SUPPORT_ZONE_INCONSISTENT` | a base-low resolution the kernel cannot give at the entry: a found or too-deep verdict without its zone, or with a low not strictly between zero and the entry; an absent verdict with a zone; a verdict that measured nothing (`base_low_no_input` — the factory always has its anchor and ATR) |
-//! | `DEGENERATE_STOP` | the stop is not above zero, or not below the entry |
+//! | `NO_INVALIDATION_STRUCTURE` | V2: no base zone below the entry, or only a too-deep one |
+//! | `NO_HARD_STOP_CUSHION` | V2: the package declares no `hard_stop_cushion_atr` (not `SWING_PM_V3`) |
+//! | `DEGENERATE_STOP` | the stop is not above zero, or not below the entry (V2: not below `X`) |
 //! | `CALENDAR_UNKNOWN` | an unknown day before the 5th trading day, or an expiry local time the zone does not have on that day |
 //! | `KERNEL_REFUSED` | a `stock-data` kernel refused (an ATR whose reach horizon or stop buffer leaves `i64`, …) |
 
@@ -125,7 +143,8 @@ use thiserror::Error;
 
 use super::{CandidateRecord, ScenarioFacts};
 use crate::ir::{NormalizedCoordinates, NormalizedStrategyIr};
-use crate::registry::policy::PolicyKind;
+use crate::policy_params::{PPM, PositionPolicyParams, position_policy_params};
+use crate::registry::policy::{PolicyKind, X_MODEL_SCENARIO_FACTORY};
 
 /// Coordinate label: the breakout trigger (entry).
 pub const TRIGGER_LEVEL: &str = "trigger_level";
@@ -133,6 +152,8 @@ pub const TRIGGER_LEVEL: &str = "trigger_level";
 pub const BASE_LOW: &str = "base_low";
 /// Coordinate label: the queue lifetime of five trading days (expiry).
 pub const QUEUE_TTL_5_TRADING_DAYS: &str = "queue_ttl_5_trading_days";
+/// Coordinate label: the §4-1 hard stop `H = X − cushion` (stop, V2).
+pub const INVALIDATION_HARD_STOP: &str = "invalidation_hard_stop";
 
 /// Stop buffer below the structural floor, in ATR — the sizer's own constant
 /// (`STRUCTURAL_INVALIDATION_V1`, legacy `trade_plan.py:88` `_K_STOP_ATR`,
@@ -174,24 +195,33 @@ pub const REACH_MAX_PERCENT_OF_PRICE: i64 = 30;
 pub enum ScenarioFactory {
     /// `SWING_SCENARIO_FACTORY_V1@1.0.0` ([`swing_v1`]).
     SwingV1,
+    /// `SWING_SCENARIO_FACTORY_V2@1.0.0` ([`swing_v2`], `STRATEGY.md` §4-1).
+    SwingV2,
 }
 
 impl ScenarioFactory {
     /// Every factory with a producer.
-    pub const ALL: [ScenarioFactory; 1] = [ScenarioFactory::SwingV1];
+    pub const ALL: [ScenarioFactory; 2] = [ScenarioFactory::SwingV1, ScenarioFactory::SwingV2];
 
     /// The policy id a package pins.
     pub const fn id(self) -> &'static str {
         match self {
             Self::SwingV1 => "SWING_SCENARIO_FACTORY_V1",
+            Self::SwingV2 => X_MODEL_SCENARIO_FACTORY,
         }
     }
 
     /// The one version the producer implements.
     pub const fn version(self) -> &'static str {
         match self {
-            Self::SwingV1 => "1.0.0",
+            Self::SwingV1 | Self::SwingV2 => "1.0.0",
         }
+    }
+
+    /// Whether the factory states the §4-1 invalidation model: its stop is the
+    /// hard stop `H` and its structure floor the invalidation line `X`.
+    pub const fn is_invalidation_model(self) -> bool {
+        matches!(self, Self::SwingV2)
     }
 
     /// `ID@VERSION`, the spelling of [`crate::registry::policy::PolicyRef::pin`].
@@ -327,6 +357,9 @@ pub struct SwingProvenance {
     pub support_zone: String,
     /// Whether the [`MIN_STOP_ATR`] floor moved the stop on the price grid.
     pub atr_floor_widened: bool,
+    /// V2: the distance `X − H` on the price grid (`hard_stop_cushion_atr` ×
+    /// ATR, rounded up, then `H` down onto the tick grid); `None` for V1.
+    pub hard_stop_cushion: Option<Price>,
 }
 
 /// A candidate's coordinate facts and how they were reached.
@@ -389,6 +422,13 @@ pub enum FactoryRefusal {
     /// The base-low resolution is not one the kernel gives at the entry.
     #[error("inconsistent base-low resolution: {reason}")]
     SupportZoneInconsistent { reason: &'static str },
+    /// V2: no base zone below the entry, or only one deeper than
+    /// [`BASE_MAX_ATR`]: no structure to invalidate on.
+    #[error("no invalidation structure: {reason}")]
+    NoInvalidationStructure { reason: &'static str },
+    /// V2: the package declares no hard-stop cushion (`SWING_PM_V3`).
+    #[error("the package declares no hard_stop_cushion_atr")]
+    NoHardStopCushion,
     /// The stop is not strictly between zero and the entry.
     #[error("degenerate stop: {reason}")]
     DegenerateStop { reason: &'static str },
@@ -418,6 +458,8 @@ impl FactoryRefusal {
             Self::EntryUnreachable { .. } => "ENTRY_UNREACHABLE",
             Self::ZoneAnchorMismatch { .. } => "ZONE_ANCHOR_MISMATCH",
             Self::SupportZoneInconsistent { .. } => "SUPPORT_ZONE_INCONSISTENT",
+            Self::NoInvalidationStructure { .. } => "NO_INVALIDATION_STRUCTURE",
+            Self::NoHardStopCushion => "NO_HARD_STOP_CUSHION",
             Self::DegenerateStop { .. } => "DEGENERATE_STOP",
             Self::CalendarUnknown { .. } => "CALENDAR_UNKNOWN",
             Self::Kernel(_) => "KERNEL_REFUSED",
@@ -520,7 +562,165 @@ pub fn swing_v1_at(
     calendar: &dyn MarketCalendar,
 ) -> Result<SwingScenario, FactoryRefusal> {
     let factory = ScenarioFactory::of(ir)?;
-    swing_labels(&ir.scenario.coordinates)?;
+    if factory != ScenarioFactory::SwingV1 {
+        return Err(FactoryRefusal::UnsupportedFactory { pin: factory.pin() });
+    }
+    swing_labels(&ir.scenario.coordinates, BASE_LOW)?;
+    let (entry, zone_resolution) = breakout_entry(inputs, calendar)?;
+    let (floor, floor_source) = stop_floor(entry, inputs.breakout.breakout_level, zone_resolution)?;
+    let (stop, atr_floor_widened) = stop_price(inputs.market, entry, floor, inputs.atr_14)?;
+    let expiry_at_ns = queue_expiry(calendar, created_at_ns)?;
+    Ok(SwingScenario {
+        facts: ScenarioFacts {
+            scenario_id,
+            entry_price: entry,
+            stop_price: Some(stop),
+            target_price: None,
+            expiry_at_ns,
+            structure_floor: Some(floor),
+        },
+        provenance: provenance(
+            factory,
+            inputs,
+            floor,
+            floor_source,
+            atr_floor_widened,
+            None,
+        ),
+    })
+}
+
+/// [`swing_v1`] or [`swing_v2`], whichever the IR's scenario pin names.
+pub fn swing_scenario(
+    ir: &NormalizedStrategyIr,
+    candidate: &CandidateRecord,
+    inputs: &SwingInputs,
+    calendar: &dyn MarketCalendar,
+) -> Result<SwingScenario, FactoryRefusal> {
+    swing_scenario_at(
+        ir,
+        scenario_id(candidate.id()),
+        candidate.created().decision_at_ns(),
+        inputs,
+        calendar,
+    )
+}
+
+/// [`swing_v1_at`] or [`swing_v2_at`], whichever the IR's scenario pin names.
+pub fn swing_scenario_at(
+    ir: &NormalizedStrategyIr,
+    scenario_id: String,
+    created_at_ns: i64,
+    inputs: &SwingInputs,
+    calendar: &dyn MarketCalendar,
+) -> Result<SwingScenario, FactoryRefusal> {
+    match ScenarioFactory::of(ir)? {
+        ScenarioFactory::SwingV1 => swing_v1_at(ir, scenario_id, created_at_ns, inputs, calendar),
+        ScenarioFactory::SwingV2 => swing_v2_at(ir, scenario_id, created_at_ns, inputs, calendar),
+    }
+}
+
+/// `SWING_SCENARIO_FACTORY_V2@1.0.0` (module doc): the §4-1 invalidation
+/// model's facts of `candidate`.
+pub fn swing_v2(
+    ir: &NormalizedStrategyIr,
+    candidate: &CandidateRecord,
+    inputs: &SwingInputs,
+    calendar: &dyn MarketCalendar,
+) -> Result<SwingScenario, FactoryRefusal> {
+    swing_v2_at(
+        ir,
+        scenario_id(candidate.id()),
+        candidate.created().decision_at_ns(),
+        inputs,
+        calendar,
+    )
+}
+
+/// [`swing_v2`] for a scenario no candidate record names (as [`swing_v1_at`]).
+pub fn swing_v2_at(
+    ir: &NormalizedStrategyIr,
+    scenario_id: String,
+    created_at_ns: i64,
+    inputs: &SwingInputs,
+    calendar: &dyn MarketCalendar,
+) -> Result<SwingScenario, FactoryRefusal> {
+    let factory = ScenarioFactory::of(ir)?;
+    if factory != ScenarioFactory::SwingV2 {
+        return Err(FactoryRefusal::UnsupportedFactory { pin: factory.pin() });
+    }
+    swing_labels(&ir.scenario.coordinates, INVALIDATION_HARD_STOP)?;
+    let cushion_ppm = match position_policy_params(ir) {
+        Ok(PositionPolicyParams::Swing(params)) => params
+            .v3()
+            .map(|v3| v3.hard_stop_cushion_atr_ppm())
+            .ok_or(FactoryRefusal::NoHardStopCushion)?,
+        _ => return Err(FactoryRefusal::NoHardStopCushion),
+    };
+    let (entry, resolution) = breakout_entry(inputs, calendar)?;
+    let x = invalidation_line(entry, resolution)?;
+    let (stop, cushion) = hard_stop(inputs.market, x, inputs.atr_14, cushion_ppm)?;
+    let expiry_at_ns = queue_expiry(calendar, created_at_ns)?;
+    Ok(SwingScenario {
+        facts: ScenarioFacts {
+            scenario_id,
+            entry_price: entry,
+            stop_price: Some(stop),
+            target_price: None,
+            expiry_at_ns,
+            structure_floor: Some(x),
+        },
+        provenance: provenance(
+            factory,
+            inputs,
+            x,
+            FloorSource::BaseLow,
+            false,
+            Some(cushion),
+        ),
+    })
+}
+
+/// The evidence both swing factories record.
+fn provenance(
+    factory: ScenarioFactory,
+    inputs: &SwingInputs,
+    floor: Price,
+    floor_source: FloorSource,
+    atr_floor_widened: bool,
+    hard_stop_cushion: Option<Price>,
+) -> SwingProvenance {
+    let breakout = &inputs.breakout;
+    SwingProvenance {
+        factory,
+        breakout_level: breakout.breakout_level,
+        breakout_detector: breakout.detector.clone(),
+        detector_base_low: breakout.base_low,
+        floor,
+        floor_source,
+        support_zone: inputs.support_zone.resolution.zone.as_ref().map_or_else(
+            String::new,
+            |measured| {
+                measured
+                    .sources
+                    .iter()
+                    .map(|source| source.name())
+                    .collect::<Vec<_>>()
+                    .join("+")
+            },
+        ),
+        atr_floor_widened,
+        hard_stop_cushion,
+    }
+}
+
+/// The steps both swing factories share, in the refusal order of the module
+/// doc: the calendar, the scales, the entry, the stale and reach gates and the
+/// zone's anchor. Returns the entry and the base-low resolution.
+fn breakout_entry<'i>(
+    inputs: &'i SwingInputs,
+    calendar: &dyn MarketCalendar,
+) -> Result<(Price, &'i BaseLowResolution), FactoryRefusal> {
     if calendar.market() != inputs.market {
         return Err(FactoryRefusal::CalendarMarketMismatch {
             instrument: inputs.market,
@@ -571,47 +771,92 @@ pub fn swing_v1_at(
             entry,
         });
     }
-    let (floor, floor_source) = stop_floor(entry, breakout.breakout_level, &zone.resolution)?;
-    let (stop, atr_floor_widened) = stop_price(inputs.market, entry, floor, inputs.atr_14)?;
-    let expiry_at_ns = queue_expiry(calendar, created_at_ns)?;
-    Ok(SwingScenario {
-        facts: ScenarioFacts {
-            scenario_id,
-            entry_price: entry,
-            stop_price: Some(stop),
-            target_price: None,
-            expiry_at_ns,
-            structure_floor: Some(floor),
-        },
-        provenance: SwingProvenance {
-            factory,
-            breakout_level: breakout.breakout_level,
-            breakout_detector: breakout.detector.clone(),
-            detector_base_low: breakout.base_low,
-            floor,
-            floor_source,
-            support_zone: measured.map_or_else(String::new, |measured| {
-                measured
-                    .sources
-                    .iter()
-                    .map(|source| source.name())
-                    .collect::<Vec<_>>()
-                    .join("+")
-            }),
-            atr_floor_widened,
-        },
-    })
+    Ok((entry, &zone.resolution))
 }
 
-/// The labels the swing factory has rules for, checked in coordinate order.
-fn swing_labels(coordinates: &NormalizedCoordinates) -> Result<(), FactoryRefusal> {
+/// V2's `X` (module doc): the found base zone's low, strictly between zero and
+/// the entry. No zone, or only a too-deep one, is no structure; a verdict the
+/// kernel cannot give is refused as V1 refuses it.
+fn invalidation_line(
+    entry: Price,
+    resolution: &BaseLowResolution,
+) -> Result<Price, FactoryRefusal> {
+    let inconsistent = |reason| FactoryRefusal::SupportZoneInconsistent { reason };
+    let measured = resolution
+        .zone
+        .as_ref()
+        .map(|zone| (zone.lo, zone.lo.raw() > 0 && zone.lo.raw() < entry.raw()));
+    match (resolution.provenance, measured) {
+        (BaseLowProvenance::Found, Some((low, true))) => Ok(low),
+        (BaseLowProvenance::TooDeep, Some((_, true))) => {
+            Err(FactoryRefusal::NoInvalidationStructure {
+                reason: FloorSource::BaseLowTooDeep.code(),
+            })
+        }
+        (BaseLowProvenance::Absent, None) => Err(FactoryRefusal::NoInvalidationStructure {
+            reason: FloorSource::BaseLowAbsent.code(),
+        }),
+        (BaseLowProvenance::Found | BaseLowProvenance::TooDeep, None) => {
+            Err(inconsistent("a found or too-deep verdict carries no zone"))
+        }
+        (BaseLowProvenance::Found | BaseLowProvenance::TooDeep, Some((_, false))) => Err(
+            inconsistent("the measured zone's low is not strictly between zero and the entry"),
+        ),
+        (BaseLowProvenance::Absent, Some(_)) => {
+            Err(inconsistent("an absent verdict carries a zone"))
+        }
+        (BaseLowProvenance::NoInput, _) => Err(inconsistent(
+            "the resolution measured nothing (no anchor or no ATR)",
+        )),
+    }
+}
+
+/// V2's `H = X − cushion × ATR`: the delta rounded up onto the price grid,
+/// `H` down onto the tick grid — both roundings put `H` lower, never higher.
+/// Returns `H` and `X − H`.
+fn hard_stop(
+    market: MarketId,
+    x: Price,
+    atr: AtrValue,
+    cushion_ppm: u32,
+) -> Result<(Price, Price), FactoryRefusal> {
+    let cushion = f64::from(cushion_ppm) / f64::from(PPM);
+    let delta =
+        AtrValue::new(cushion * atr.stat(), atr.price_scale())?.to_price_delta(RoundMode::Up)?;
+    let not_above_zero = FactoryRefusal::DegenerateStop {
+        reason: "the hard stop is not above zero",
+    };
+    let raw = x
+        .raw()
+        .checked_sub(delta.raw())
+        .ok_or(not_above_zero.clone())?;
+    if raw <= 0 {
+        return Err(not_above_zero);
+    }
+    let unrounded = Fixed::new(raw, x.scale()).map_err(KernelError::from)?;
+    let stop = round_to_market_tick(market, unrounded, RoundMode::Down)?;
+    if stop.raw() <= 0 {
+        return Err(not_above_zero);
+    }
+    if stop.raw() >= x.raw() {
+        return Err(FactoryRefusal::DegenerateStop {
+            reason: "the hard stop is not below the invalidation line",
+        });
+    }
+    let cushion = Fixed::new(x.raw() - stop.raw(), x.scale()).map_err(KernelError::from)?;
+    Ok((stop, cushion))
+}
+
+/// The labels the swing factories have rules for, checked in coordinate order;
+/// `stop` = the factory's stop label.
+fn swing_labels(coordinates: &NormalizedCoordinates, stop: &str) -> Result<(), FactoryRefusal> {
     let rules: [(&'static str, Option<&str>, Option<&str>); 4] = [
         (
             "entry",
             Some(coordinates.entry.as_str()),
             Some(TRIGGER_LEVEL),
         ),
-        ("stop", coordinates.stop.as_deref(), Some(BASE_LOW)),
+        ("stop", coordinates.stop.as_deref(), Some(stop)),
         // A breakout runs on the PM trail: the factory produces no target.
         ("target", coordinates.target.as_deref(), None),
         (

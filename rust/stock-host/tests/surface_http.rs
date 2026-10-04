@@ -232,9 +232,10 @@ async fn read_models_carry_the_envelope_and_answer_304() {
     let health = get(addr, "/api/v1/health").await.json();
     assert_eq!(health["schema"], "ui.health.v1");
     assert_eq!(health["data"]["bind"], addr.to_string());
-    // 18 legacy files (the US candidate file went with the US scan, STR-25 S4)
+    // 17 legacy files (the US candidate file went with the US scan, STR-25 S4;
+    // quote_poll with its writer — the session is ui.market_session.v1)
     // + the two ownership producer files (kr|us_ownership_events).
-    assert_eq!(health["data"]["sources"].as_array().unwrap().len(), 20);
+    assert_eq!(health["data"]["sources"].as_array().unwrap().len(), 19);
     // 21 through §17/§18 + §20 account · data_health · log_tail + §21 atlas (4)
     // + §21.1 sector tree + §21.2 sector graph (2).
     assert_eq!(health["data"]["read_models"].as_array().unwrap().len(), 31);
@@ -301,6 +302,31 @@ async fn read_models_carry_the_envelope_and_answer_304() {
     assert_eq!(blank["data"]["query"], "");
     assert_eq!(blank["data"]["results"], json!([]));
 
+    running.stop().await.unwrap();
+}
+
+/// T4: the session chip's model is computed on request from the deployment's
+/// boot calendars; without a deployment both markets are `NOT_READY` (never
+/// closed), and an unchanged answer is `304`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn market_session_route_answers_on_request() {
+    let repo = LegacyRepo::full("http-market-session");
+    let running = serve(&repo).await;
+    let addr = running.addr;
+    let reply = get(addr, "/api/v1/market-session").await;
+    assert_eq!(reply.status, 200);
+    let body = reply.json();
+    assert_eq!(body["schema"], "ui.market_session.v1");
+    assert_eq!(body["source"]["kind"], "RUNTIME");
+    assert_eq!(rehash(&body), body["snapshot_id"]);
+    for row in body["data"]["markets"].as_array().unwrap() {
+        assert_eq!(row["status"], "NOT_READY", "{}", row["market"]);
+        assert_eq!(row["state"], Value::Null);
+    }
+    assert_eq!(body["source"]["files"][0]["status"], "MISSING");
+    let tag = reply.header("etag").unwrap().to_string();
+    let cached = get_with(addr, "/api/v1/market-session", &[("If-None-Match", &tag)]).await;
+    assert_eq!(cached.status, 304);
     running.stop().await.unwrap();
 }
 

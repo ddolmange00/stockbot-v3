@@ -6,6 +6,7 @@ import { untrack } from 'svelte';
 import type { DiscoverEnvelope, ScreenerEnvelope, WatchlistEnvelope } from './discover';
 import type { FieldRequest, KnowledgeEnvelope, MarketMapEnvelope, RelationsRequest, ReportLibraryEnvelope, SectorGraphEnvelope, SectorTreeEnvelope } from './atlas';
 import type { MarketContextEnvelope } from './market_context';
+import type { MarketSessionEnvelope } from './marketSession';
 import type {
   AutomationEnvelope,
   BriefingEnvelope,
@@ -54,6 +55,8 @@ const IDLE = { kind: 'idle', env: null } as const;
 
 class DeskData {
   health = $state.raw<TopicState<HealthEnvelope>>(IDLE);
+  /** T4 세션 칩 — ui.market_session.v1(거래소 달력, 셸 주제). */
+  marketSession = $state.raw<TopicState<MarketSessionEnvelope>>(IDLE);
   safety = $state.raw<TopicState<SafetyEnvelope>>(IDLE);
   indexStrip = $state.raw<TopicState<IndexStripEnvelope>>(IDLE);
   dictionary = $state.raw<TopicState<DictionaryMeta>>(IDLE);
@@ -140,6 +143,9 @@ function handle(message: FromWorker): void {
   switch (message.t) {
     case 'health':
       desk.health = mergeTopic(desk.health, message.state);
+      break;
+    case 'marketSession':
+      desk.marketSession = mergeTopic(desk.marketSession, message.state);
       break;
     case 'safety':
       desk.safety = mergeTopic(desk.safety, message.state);
@@ -329,6 +335,7 @@ function workerFailed(reason: string): void {
   const error: FetchError = { kind: 'worker', status: null, message: `데이터 Worker 오류 — ${reason}`, path: '', retrying: false };
   const at = Date.now();
   desk.health = { kind: 'error', env: desk.health.env, error, at, retryAt: null };
+  desk.marketSession = { kind: 'error', env: desk.marketSession.env, error, at, retryAt: null };
   desk.safety = { kind: 'error', env: desk.safety.env, error, at, retryAt: null };
   desk.indexStrip = { kind: 'error', env: desk.indexStrip.env, error, at, retryAt: null };
   desk.dictionary = { kind: 'error', env: desk.dictionary.env, error, at, retryAt: null };

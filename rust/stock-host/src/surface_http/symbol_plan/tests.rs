@@ -19,6 +19,10 @@ const S04_100: &str =
     include_str!("../../../../../strategies/packages/S04_SWING_BREAKOUT/1.0.0/strategy.toml");
 const S04_110: &str =
     include_str!("../../../../../strategies/packages/S04_SWING_BREAKOUT/1.1.0/strategy.toml");
+const S04_130: &str =
+    include_str!("../../../../../strategies/packages/S04_SWING_BREAKOUT/1.3.0/strategy.toml");
+
+mod runner_parity;
 
 /// The breakout fixture's wick above and below each body (raw units).
 const WICK: i64 = 50;
@@ -219,6 +223,7 @@ fn untracked() -> RunnerView {
         ),
         candidate: None,
         grade: None,
+        weakened: None,
     }
 }
 
@@ -244,6 +249,7 @@ struct Case<'a> {
     runner: RunnerView,
     market_edge: Result<Option<Arc<MarketEdge>>, String>,
     now_ns: i64,
+    active_version: Option<&'a str>,
 }
 
 fn run(case: &Case<'_>) -> Value {
@@ -258,6 +264,7 @@ fn run(case: &Case<'_>) -> Value {
         now_ns: case.now_ns,
         runner: &case.runner,
         market_edge: &case.market_edge,
+        active_version: case.active_version,
     })
 }
 
@@ -369,6 +376,7 @@ fn kr_live_breakout_one_tranche_with_the_ladder_if_active() {
         d1,
         runner: untracked(),
         market_edge: Ok(None),
+        active_version: None,
         now_ns: at_ns("2026-09-25", 9),
     };
     let data = run(&case);
@@ -483,6 +491,7 @@ fn kr_runner_candidate_with_the_starter_version_active() {
         d1,
         runner,
         market_edge: Err("partition unreadable (golden)".into()),
+        active_version: None,
         now_ns,
     });
     assert_eq!(data["status"], "PLAN", "{data:#}");
@@ -548,6 +557,7 @@ fn us_live_breakout() {
         d1,
         runner: untracked(),
         market_edge: Ok(None),
+        active_version: None,
         now_ns: at_ns("2026-09-25", 21),
     });
     assert_eq!(data["status"], "PLAN", "{data:#}");
@@ -580,6 +590,7 @@ fn no_scenario_says_what_it_waits_for() {
         d1,
         runner: untracked(),
         market_edge: Ok(None),
+        active_version: None,
         now_ns: at_ns("2026-09-25", 9),
     });
     assert_eq!(data["status"], "NO_PLAN", "{data:#}");
@@ -612,6 +623,7 @@ fn too_little_history_is_not_ready() {
         d1,
         runner: untracked(),
         market_edge: Ok(None),
+        active_version: None,
         now_ns: at_ns("2026-09-25", 9),
     });
     assert_eq!(data["status"], "NOT_READY", "{data:#}");
@@ -635,6 +647,7 @@ fn a_plan_with_missing_evidence_says_what_is_missing() {
             "러너 상태 DB 를 읽지 못함 — 러너 후보·등급 없이 계산".into(),
         ),
         market_edge: Err("partition unreadable (golden)".into()),
+        active_version: None,
         now_ns: at_ns("2026-09-25", 9),
     });
     assert_eq!(data["status"], "PLAN", "{data:#}");
@@ -746,4 +759,382 @@ fn the_runner_view_reads_the_s04_candidate_with_a_scenario() {
     );
     assert_eq!(view.grade.unwrap()["grade"], "B");
     assert_eq!(view.tracked, Some(true));
+}
+
+// ── the §4-1 invalidation model (S04 1.3.0) ─────────────────────────────────
+
+const CANDIDATE: &str = "000001:S04_SWING_BREAKOUT:1";
+/// The X/H the runner froze when its 1.3.0 candidate became ready (under the
+/// base, on an earlier day): X = the base's 9,550 floor, H = X − 0.5 × ATR
+/// 136 = 9,482 → 9,480 on the KRX tick. Today's evaluation of the same bars
+/// finds the nearer 9,950 zone (no room for a leg above it).
+const FROZEN_X: &str = "9550";
+const FROZEN_H: &str = "9480";
+
+/// The runner's open candidate of `ir`'s version on today's evaluation of
+/// the same bars — the scenario as the runner froze it (entry, stop, the
+/// structure floor; `froze` = the `(floor, stop)` it froze on an earlier
+/// day instead), graded A with an eligible source, Family F02 — and its
+/// `SCENARIO_WEAKENED` records.
+fn runner_on(
+    ir: &NormalizedStrategyIr,
+    market: MarketId,
+    d1: &[Bar],
+    now_ns: i64,
+    froze: Option<(Option<&str>, &str)>,
+    weakened: Option<Vec<String>>,
+) -> RunnerView {
+    let cal = calendar(market);
+    let s04 = scenario::evaluate(&Evaluation {
+        market,
+        ir,
+        d1,
+        w1: &[],
+        calendar: &cal,
+        now_ns,
+    });
+    let s = &s04["scenario"];
+    assert!(s.is_object(), "{s04:#}");
+    let (floor, stop) = match froze {
+        Some((floor, stop)) => (json!(floor), json!(stop)),
+        None => (s["floor"].clone(), s["stop"].clone()),
+    };
+    let row = json!({
+        "candidate_id": CANDIDATE,
+        "strategy_id": "S04_SWING_BREAKOUT",
+        "strategy_version": ir.identity.version,
+        "state": "SCENARIO_READY",
+        "entry_state": "WATCH",
+        "last_why_not": null,
+        "family": {"family": "F02_BREAKOUT_CONTINUATION", "at": "2026-09-25T00:00:00.000000Z"},
+        "scenario": {
+            "entry": s["entry"], "stop": stop, "structure_floor": floor, "target": null,
+            "expiry_at": s["expiry_at"], "wait_label": "await_break_accept",
+            "invalidation": ir.scenario.invalidation.iter()
+                .map(|i| json!({"kind": i.kind.code(), "spec": i.spec}))
+                .collect::<Vec<_>>(),
+        },
+    });
+    let grade = json!({
+        "grade": "A", "starter_grade": "A", "rule_version": "axes5:a3:b2:pb50",
+        "a_reachable": false,
+        "axes_hit": ["SCREENER_HIT", "CANDIDATE_TYPES", "PLAYBOOK_SCORE"],
+        "axes_missing": [],
+        "playbook": {"score": 71.25, "range": [71.25, 71.25], "axes": []},
+        "source_eligible": true, "source_tags": ["SEPA_STAGE2"],
+        "blank_reason": null,
+    });
+    let data = json!({
+        "runtime_source": {"status": "READY", "blank_reason": null},
+        "tracked": true, "tracked_blank_reason": null,
+        "open": [row],
+    });
+    let grades = BTreeMap::from([(CANDIDATE.to_string(), grade)]);
+    let weakened = weakened.map_or_else(BTreeMap::new, |list| {
+        BTreeMap::from([(CANDIDATE.to_string(), list)])
+    });
+    RunnerView::from_read(&data, &grades, "S04_SWING_BREAKOUT").with_weakened(&weakened)
+}
+
+fn raw(value: &Value) -> i64 {
+    value
+        .as_str()
+        .unwrap_or_else(|| panic!("a price, got {value}"))
+        .parse()
+        .unwrap()
+}
+
+/// KR, S04 1.3.0 active, the runner's candidate on the breakout: the stop is
+/// the hard stop H, X the frozen structure floor, the ladder the §4-1 kernel's
+/// (legs strictly between X and the starter, every tranche within 1R at the
+/// planned average), reward/risk a multiplier, the three invalidations judged
+/// on a held lot, the recorded weakening against, and X/H and the two bands
+/// on the chart.
+#[test]
+fn kr_x_model_plans_on_x_and_h() {
+    let ir = ir(S04_130);
+    assert!(matches!(plan_model(&ir), PlanModel::XModel(_)));
+    let d1 = bars(&breakout_path(1), MarketId::Kr, 0, WICK);
+    let now_ns = at_ns("2026-09-25", 9);
+    let runner = runner_on(
+        &ir,
+        MarketId::Kr,
+        &d1,
+        now_ns,
+        Some((Some(FROZEN_X), FROZEN_H)),
+        Some(vec!["2026-09-24T02:15:00.000000Z".to_string()]),
+    );
+    let row = runner.candidate.clone().unwrap();
+    let data = run(&Case {
+        market: MarketId::Kr,
+        ir: &ir,
+        d1,
+        runner,
+        market_edge: Err("partition unreadable (golden)".into()),
+        now_ns,
+        active_version: None,
+    });
+    assert_eq!(data["status"], "PLAN", "{data:#}");
+    assert_eq!(data["basis"]["coordinates"], "RUNNER_CANDIDATE");
+    assert_eq!(data["package"]["plan_model"], "X_MODEL");
+    assert_eq!(data["package"]["version"], "1.3.0");
+    let (x, h, trigger) = (
+        raw(&row["scenario"]["structure_floor"]),
+        raw(&row["scenario"]["stop"]),
+        raw(&row["scenario"]["entry"]),
+    );
+    assert!(h < x && x < trigger, "H {h} < X {x} < T {trigger}");
+    // Stop = H, X = the frozen floor, the cushion X − H.
+    assert_eq!(data["stop"]["basis"], "HARD_STOP");
+    assert_eq!(raw(&data["stop"]["price"]), h);
+    let model = &data["invalidation_model"];
+    assert_eq!(raw(&model["x"]), x);
+    assert_eq!(raw(&model["hard_stop"]), h);
+    assert_eq!(raw(&model["cushion"]), x - h);
+    assert_eq!(model["cushion_atr"], 0.5);
+    assert_eq!(model["confirm"]["status"], "READY");
+    // The confirmation threshold is the runner's own (`manage.rs` x_broken).
+    let below = raw(&model["confirm"]["below"]);
+    let xp = Fixed::new(x, 0).unwrap();
+    assert!(crate::composition::manage::x_broken(
+        Fixed::new(below - 1, 0).unwrap(),
+        xp,
+        50
+    ));
+    assert!(!crate::composition::manage::x_broken(
+        Fixed::new(below, 0).unwrap(),
+        xp,
+        50
+    ));
+    assert_eq!(model["width"]["too_wide"], false);
+    assert_eq!(model["weakening"]["state"], "RECORDED");
+    assert_eq!(model["weakening"]["count"], 1);
+    // The ladder: the §4-1 kernel's, legs strictly between X and the starter.
+    let ladder = &data["ladder"];
+    assert_eq!(ladder["model"], "X_MODEL", "{ladder:#}");
+    assert_eq!(ladder["refusal"], Value::Null, "{ladder:#}");
+    let rows = ladder["rows"].as_array().unwrap();
+    assert_eq!(rows[0]["leg"], "STARTER");
+    let starter_limit = raw(&ladder["starter"]["limit"]);
+    let mut above = starter_limit;
+    let mut legs = 0;
+    for r in rows
+        .iter()
+        .filter(|r| r["leg"] == "LEG2" || r["leg"] == "LEG3")
+    {
+        let p = raw(&r["price"]);
+        assert!(x < p && p < above, "X {x} < {p} < {above}: {ladder:#}");
+        above = p;
+        legs += 1;
+    }
+    assert!(legs >= 1, "{ladder:#}");
+    let plan = &ladder["x_plan"];
+    assert_eq!(plan["within_1r"], true);
+    assert!(raw(&plan["planned_risk"]) <= raw(&plan["budget_1r"]));
+    let qty: i64 = rows.iter().map(|r| r["qty_ref"].as_i64().unwrap()).sum();
+    assert_eq!(qty, plan["planned_qty"].as_i64().unwrap());
+    // Reward/risk: a multiplier, no floor (no target → ×1).
+    assert_eq!(data["reward"]["rr_mult"], 1.0);
+    assert_eq!(data["reward"]["rr_floor"], Value::Null);
+    // The three invalidations, judged on a held lot.
+    let inv = data["invalidation"].as_array().unwrap();
+    assert_eq!(inv.len(), 3);
+    assert!(
+        inv.iter()
+            .all(|i| i["evaluated_by_runner"] == true && i["stage"] == "HOLDING")
+    );
+    let codes: Vec<&str> = data["against"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["code"].as_str().unwrap())
+        .collect();
+    assert!(codes.contains(&"SCENARIO_WEAKENED"), "{codes:?}");
+    assert!(!codes.contains(&"STOP_TOO_WIDE"), "{codes:?}");
+    // The chart: X and H lines, the pullback band and the cushion.
+    let lines = data["chart"]["lines"].as_array().unwrap();
+    let line = |key: &str| {
+        lines
+            .iter()
+            .find(|l| l["key"] == key)
+            .map(|l| raw(&l["price"]))
+    };
+    assert_eq!(line("plan:x"), Some(x));
+    assert_eq!(line("plan:stop"), Some(h));
+    let zones = data["chart"]["zones"].as_array().unwrap();
+    let zone = |key: &str| {
+        zones
+            .iter()
+            .find(|z| z["key"] == key)
+            .map(|z| (raw(&z["lo"]), raw(&z["hi"])))
+    };
+    assert_eq!(zone("plan:ladder_band"), Some((x, trigger)));
+    assert_eq!(zone("plan:cushion"), Some((h, x)));
+    assert_sentences(&data);
+    assert_chart_is_the_plan(&data);
+    golden(
+        "symbol_plan_kr_x",
+        identity(MarketId::Kr, "000001", Some(true)),
+        &data,
+    );
+}
+
+/// US, S04 1.3.0, outside the runner's universe: the same X/H plan in
+/// dollars, and the close confirmation of X judged as the runner judges it in
+/// the US (STR-27, `STRATEGY.md` §4-1 판정 시점 근사): the latest trade at one
+/// fixed instant five minutes before the regular session's completion
+/// (`manage.rs` `US_CLOSE_JUDGEMENT_LEAD_MINUTES`), the exit in the minutes
+/// left.
+#[test]
+fn us_x_model_judges_the_close_at_one_fixed_instant() {
+    let ir = ir(S04_130);
+    let d1 = bars(&breakout_path(1), MarketId::Us, 2, WICK);
+    let now_ns = at_ns("2026-09-25", 21);
+    let cal = calendar(MarketId::Us);
+    let s04 = scenario::evaluate(&Evaluation {
+        market: MarketId::Us,
+        ir: &ir,
+        d1: &d1,
+        w1: &[],
+        calendar: &cal,
+        now_ns,
+    });
+    let data = run(&Case {
+        market: MarketId::Us,
+        ir: &ir,
+        d1,
+        runner: untracked(),
+        market_edge: Ok(None),
+        now_ns,
+        active_version: None,
+    });
+    assert_eq!(data["status"], "PLAN", "{data:#}");
+    assert_eq!(data["basis"]["coordinates"], "REQUEST_EVALUATION");
+    let model = &data["invalidation_model"];
+    assert_eq!(model["confirm"]["status"], "READY");
+    assert_eq!(model["confirm"]["blank_reason"], Value::Null);
+    let confirm = model["confirm"]["text"].as_str().unwrap();
+    assert!(
+        confirm
+            .contains("정규장 종료 5분 전(15:55 ET, 조기폐장일은 그날 종료 5분 전) 고정 시점 1회"),
+        "{confirm}"
+    );
+    assert!(!confirm.contains("마지막 10분"), "{confirm}");
+    assert_eq!(model["x_source"], "base_low");
+    assert_eq!(model["weakening"]["state"], Value::Null);
+    let close = data["invalidation"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["spec"] == "invalidation_line_close_break")
+        .unwrap();
+    assert_eq!(close["evaluated_by_runner"], true);
+    assert!(
+        !data["against"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["code"] == "X_CONFIRM_NOT_READY")
+    );
+    // The request evaluation's floor is X, its stop H.
+    assert_eq!(s04["scenario"]["stop_basis"], "HARD_STOP");
+    assert_eq!(model["x"], s04["scenario"]["floor"]);
+    assert_eq!(data["stop"]["price"], s04["scenario"]["stop"]);
+    let first = data["summary"][0]["text"].as_str().unwrap();
+    assert!(first.contains('$') && !first.contains('원'), "{first}");
+    assert_sentences(&data);
+    assert_chart_is_the_plan(&data);
+    golden(
+        "symbol_plan_us_x",
+        identity(MarketId::Us, "TEST", Some(false)),
+        &data,
+    );
+}
+
+/// Version-aware: a runner candidate pinned to 1.1.0 while 1.3.0 is active is
+/// planned under 1.1.0's package (`read` passes it when the registry has it)
+/// and says the runner does not work it; when that package cannot be read,
+/// the pinned coordinates are not mixed with 1.3.0's model — the request
+/// evaluation under the active package, with a gap.
+#[test]
+fn a_candidate_pinned_to_another_version_keeps_its_own_plan() {
+    let old = ir(S04_110);
+    let new = ir(S04_130);
+    let d1 = bars(&breakout_path(1), MarketId::Kr, 0, WICK);
+    let now_ns = at_ns("2026-09-25", 9);
+    let data = run(&Case {
+        market: MarketId::Kr,
+        ir: &old,
+        d1: d1.clone(),
+        runner: runner_on(&old, MarketId::Kr, &d1, now_ns, None, None),
+        market_edge: Ok(None),
+        now_ns,
+        active_version: Some("1.3.0"),
+    });
+    assert_eq!(data["basis"]["coordinates"], "RUNNER_CANDIDATE");
+    assert_eq!(data["package"]["plan_model"], "STARTER_LADDER");
+    assert_eq!(data["package"]["pinned_version"], "1.1.0");
+    assert_eq!(data["package"]["active_version"], "1.3.0");
+    assert_eq!(data["invalidation_model"], Value::Null);
+    assert_eq!(data["stop"]["basis"], "BASE_LOW");
+    assert_eq!(data["ladder"]["model"], "STARTER_LADDER");
+    assert!(
+        data["against"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["code"] == "PIN_NOT_ACTIVE")
+    );
+    assert_sentences(&data);
+    let data = run(&Case {
+        market: MarketId::Kr,
+        ir: &new,
+        d1: d1.clone(),
+        runner: runner_on(&old, MarketId::Kr, &d1, now_ns, None, None),
+        market_edge: Ok(None),
+        now_ns,
+        active_version: None,
+    });
+    assert_eq!(data["basis"]["coordinates"], "REQUEST_EVALUATION");
+    assert_eq!(data["package"]["plan_model"], "X_MODEL");
+    assert_eq!(data["stop"]["basis"], "HARD_STOP");
+    assert!(
+        data["gaps"].as_array().unwrap().iter().any(|g| g["field"]
+            == "coordinates"
+            && g["reason"].as_str().unwrap().contains("1.1.0")),
+        "{:#}",
+        data["gaps"]
+    );
+    assert_sentences(&data);
+}
+
+/// The §4-1 width rule is the runner's (`plan.rs` `x_width_refusal`, the
+/// `invalidation_model` golden's numbers): anchor 10,200, cap 8 % — H 9,384
+/// (816 = 8.0 %) passes, H 9,380 (820) refuses; and every version's plan
+/// model is the one the runner decides.
+#[test]
+fn the_width_rule_and_the_plan_models_are_the_runners() {
+    let p = |raw: i64| Fixed::new(raw, 0).unwrap();
+    assert!(!x_too_wide(p(10_200), p(9_384), 80_000));
+    assert!(x_too_wide(p(10_200), p(9_380), 80_000));
+    assert_eq!(plan_model(&ir(S04_100)), PlanModel::OneTranche);
+    assert_eq!(plan_model(&ir(S04_110)), PlanModel::StarterLadder);
+    let PlanModel::XModel(rules) = plan_model(&ir(S04_130)) else {
+        panic!("1.3.0 is the X model");
+    };
+    assert_eq!(
+        rules,
+        XRules {
+            width_cap_ppm: 80_000,
+            cushion_atr_ppm: 500_000,
+            confirm_tf: "D1",
+            confirm_bars: 1,
+            confirm_buffer_bps: 50,
+        }
+    );
+    assert_eq!(risk_budget_bp(&ir(S04_130)), Some(50));
+    assert_eq!(ppm_ratio(500_000), "0.5");
+    assert_eq!(ppm_ratio(1_250_000), "1.25");
+    assert_eq!(ppm_pct(80_000), "8%");
+    assert_eq!(part_pct(71, 212), "33.5%");
 }

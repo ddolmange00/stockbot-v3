@@ -30,12 +30,12 @@
 
   /** 보드가 그리는 주제 — 값이 있거나 오류로 확정되면 도착. */
   const settled = $derived(
-    [desk.briefing, desk.sectorFlow, desk.calendar, desk.eventRadar, desk.candidates, desk.indexStrip, desk.safety, desk.marketContext, desk.runtimeAutoKr, desk.runtimeAutoUs].every(
+    [desk.briefing, desk.sectorFlow, desk.calendar, desk.eventRadar, desk.candidates, desk.indexStrip, desk.marketSession, desk.marketContext, desk.runtimeAutoKr, desk.runtimeAutoUs].every(
       (t) => t.env !== null || t.kind === 'error',
     ),
   );
 
-  const rule = $derived(desk.safety.env ? boardBasis(desk.safety.env.data.market_session, desk.safety.env.data.blank_reason).rule : DEFAULT_RULE);
+  const rule = $derived(desk.marketSession.env ? boardBasis(desk.marketSession.env.data).rule : DEFAULT_RULE);
 
   /** 세션 규칙이 접은 야간·외부를 이 화면에서 펼쳤는가. */
   let nightOpen = $state(false);

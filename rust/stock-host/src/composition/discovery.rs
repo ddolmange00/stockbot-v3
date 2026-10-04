@@ -56,7 +56,8 @@
 //!    detection as the detector levels), the entry
 //!    ([`factory::trigger_level`]) and the base-low resolution there
 //!    (`key_levels::resolve_base_low`, [`BASE_MAX_ATR`]) — and the pinned
-//!    factory ([`ScenarioFactory::of`], [`swing_v1`]) builds the facts, which
+//!    factory ([`ScenarioFactory::of`], [`swing_scenario`]: `swing_v1`, or the
+//!    `STRATEGY.md` §4-1 X/H model `swing_v2`) builds the facts, which
 //!    attach at `at`. A missing input waits (the candidate stays `OBSERVING`).
 //! 3. **Family.** [`classify_family_v0`] over the live detection and the latest
 //!    completed close of each planned package's `discovery.primary_tf`:
@@ -115,7 +116,7 @@ use stock_strategy::ir::{NormalizedStrategyIr, RawIdentity};
 use stock_strategy::lifecycle::{
     BASE_MAX_ATR, BreakoutDetection, CandidateRecord, CandidateRegistry, DiscoverySignal,
     FIRST_EPOCH, ScenarioFactory, ScenarioFacts, SupportZone, SwingInputs, classify_family_v0,
-    swing_v1, trigger_level,
+    swing_scenario, trigger_level,
 };
 use stock_strategy::registry::capability::CapabilityId;
 use stock_strategy::registry::policy::DiscoveryRule;
@@ -633,7 +634,8 @@ fn compose(
         },
         atr_14: atr,
     };
-    match swing_v1(ir, record, &inputs, calendar) {
+    // The factory the package pins: V1, or the §4-1 X/H model (V2).
+    match swing_scenario(ir, record, &inputs, calendar) {
         Ok(scenario) if scenario.facts.expiry_at_ns <= at.decision_at_ns() => Step::Close(
             CandidateTerminalReason::HorizonExpired,
             HORIZON_EXPIRED.to_string(),

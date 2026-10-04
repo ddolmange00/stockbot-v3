@@ -8,7 +8,10 @@
 //!   high, low, close and change as published;
 //! * the history = lake `bars` (`market=KR/tf=D1`) **before** `D`, the 52 weeks
 //!   `D − 364 days ≤ day < D`, each bar's highest revision whatever the source. `D` itself and
-//!   anything after it is never read;
+//!   anything after it is never read. A bar is one per symbol and session date: the reader hands
+//!   in the lake's one-bar-per-session view (`stock_lake::d1_session`, reported beside the
+//!   result), and a second label of a session that still arrives is counted
+//!   ([`BarsHistory::split_labels`]);
 //! * a new high = `D`'s high above every high in the window; a new low = `D`'s low below every low
 //!   (equal is not counted).
 //!
@@ -105,6 +108,11 @@ pub struct BarsHistory {
     series: HashMap<String, Series>,
     /// Partitions read.
     pub partitions: usize,
+    /// A wanted symbol's rows of a session it already held under another label
+    /// ([`HistoryBuilder::add_row`]) — one bar per session was kept, the count says how many
+    /// others there were. Zero for a history read through the lake's one-bar-per-session view
+    /// (`stock_lake::d1_session`); any other count is a reader that skipped it.
+    pub split_labels: usize,
 }
 
 /// One bar row as the history reads it.
@@ -126,8 +134,8 @@ pub struct BarPoint<'a> {
     pub revision: i64,
 }
 
-/// Day → (revision, high, low, close) of one symbol.
-type Points = BTreeMap<i64, (i64, f64, f64, f64)>;
+/// Day → (revision, label `ts_ns`, high, low, close) of one symbol.
+type Points = BTreeMap<i64, (i64, i64, f64, f64, f64)>;
 
 /// Collects partitions into a [`BarsHistory`] (`load_history`).
 #[derive(Clone, Debug)]
@@ -190,7 +198,10 @@ impl HistoryBuilder {
         Ok(())
     }
 
-    /// One bar row.
+    /// One bar row. A bar is one per symbol and session (the Korean date of its label); of a
+    /// session's rows the highest revision is kept (the first of equals). A row of a session the
+    /// symbol already holds under **another label** is counted in
+    /// [`BarsHistory::split_labels`] — never dropped without a trace.
     pub fn add_row(&mut self, bar: BarPoint<'_>) {
         let BarPoint {
             instrument_id,
@@ -210,12 +221,17 @@ impl HistoryBuilder {
             return;
         }
         let points = self.raw.entry(instrument_id.to_string()).or_default();
-        let replace = points.get(&day).is_none_or(|held| revision > held.0);
+        let held = points.get(&day);
+        if held.is_some_and(|held| held.1 != ts_ns) {
+            self.history.split_labels += 1;
+        }
+        let replace = held.is_none_or(|held| revision > held.0);
         if replace {
             points.insert(
                 day,
                 (
                     revision,
+                    ts_ns,
                     ticks_to_f64(high, price_scale),
                     ticks_to_f64(low, price_scale),
                     ticks_to_f64(close, price_scale),
@@ -230,7 +246,7 @@ impl HistoryBuilder {
         let high_ratio = 1.0 + PRICE_LIMIT + RATIO_SLACK;
         for (symbol, points) in self.raw {
             let mut series = Series::default();
-            for (day, (_rev, high, low, close)) in points {
+            for (day, (_rev, _label, high, low, close)) in points {
                 series.days.push(day);
                 series.highs.push(high);
                 series.lows.push(low);

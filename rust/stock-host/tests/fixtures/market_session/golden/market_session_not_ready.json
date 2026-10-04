@@ -1,0 +1,45 @@
+{
+  "data": {
+    "blank_reason": "배포 설정(--shadow-config) 미지정 — 일봉 이력·거래일 달력을 읽을 곳이 없음",
+    "markets": [
+      {
+        "blank_reason": "배포 설정(--shadow-config) 미지정 — 일봉 이력·거래일 달력을 읽을 곳이 없음",
+        "calendar_revision": null,
+        "day": null,
+        "day_reason": null,
+        "market": "KR",
+        "next": null,
+        "phases": [],
+        "session_complete": null,
+        "session_date": null,
+        "special": null,
+        "state": null,
+        "status": "NOT_READY",
+        "time_zone": "Asia/Seoul"
+      },
+      {
+        "blank_reason": "배포 설정(--shadow-config) 미지정 — 일봉 이력·거래일 달력을 읽을 곳이 없음",
+        "calendar_revision": null,
+        "day": null,
+        "day_reason": null,
+        "market": "US",
+        "next": null,
+        "phases": [],
+        "session_complete": null,
+        "session_date": null,
+        "special": null,
+        "state": null,
+        "status": "NOT_READY",
+        "time_zone": "America/New_York"
+      }
+    ]
+  },
+  "files": [
+    {
+      "blank_reason": "배포 설정(--shadow-config) 미지정 — 일봉 이력·거래일 달력을 읽을 곳이 없음",
+      "name": "shadow_config",
+      "path": "--shadow-config",
+      "status": "MISSING"
+    }
+  ]
+}

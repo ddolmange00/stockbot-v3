@@ -55,6 +55,7 @@ pub mod hidden_gem;
 pub mod hub;
 pub mod live;
 pub mod market_context;
+pub mod market_session;
 pub mod materializer;
 pub mod models;
 pub mod outlook;

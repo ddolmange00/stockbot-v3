@@ -158,6 +158,7 @@
         "kind": "PRICE_STOP",
         "price": "100.00",
         "spec": "trigger_level_break_intraday",
+        "stage": "PRE_ENTRY",
         "text": "트리거에 한 번 닿은 뒤 15분봉 종가가 $100.00(트리거 -0.5%) 미만이면 무효"
       },
       {
@@ -165,6 +166,7 @@
         "kind": "PRICE_STOP",
         "price": "99.50",
         "spec": "structure_break_intraday",
+        "stage": "DECLARED",
         "text": "베이스 저점(지지 겹침 구간 하단) $99.50 상실(시나리오 선언 — 러너가 진입 전에 판정하는 무효화는 트리거 재이탈 하나)"
       },
       {
@@ -172,16 +174,18 @@
         "kind": "THESIS",
         "price": null,
         "spec": "rvol_collapse",
+        "stage": "DECLARED",
         "text": "돌파 거래량 소멸(시나리오 선언 — 러너가 진입 전에 판정하는 무효화는 트리거 재이탈 하나)"
       }
     ],
+    "invalidation_model": null,
     "ladder": {
       "active": false,
       "blank_reason": null,
       "if_active": {
         "refusal": {
           "code": "LADDER_LEGS_UNPLACEABLE",
-          "text": "손절 위·스타터 아래에 2·3차를 차례로 놓을 자리가 없음"
+          "text": "손절 위·스타터 아래에 2·3차를 차례로 놓을 자리가 없음 — 러너는 이 스타터를 받지 않음(트리거 진입만)"
         },
         "rows": [
           {
@@ -204,17 +208,25 @@
           }
         ],
         "starter": {
+          "atr": "136",
           "band_basis": "FAMILY_UNKNOWN",
           "band_bp": 100,
           "band_lo": "99.50",
           "eligible_now": false,
+          "limit": "99.60",
           "limit_basis": "D1_CLOSE",
-          "reason": "GRADE_UNKNOWN"
+          "reason": "GRADE_UNKNOWN",
+          "supports_below": [
+            "9950",
+            "9793",
+            "9779"
+          ]
         },
-        "text": "스타터 $99.50~$100.50 미만에서 1/3(지금 미충족: 후보 등급 없음) → 본진입 $100.50~$103.51 (2·3차: 손절 위·스타터 아래에 2·3차를 차례로 놓을 자리가 없음)",
+        "text": "스타터 $99.50~$100.50 미만에서 1/3(지금 미충족: 후보 등급 없음) → 본진입 $100.50~$103.51 (스타터·2·3차: 손절 위·스타터 아래에 2·3차를 차례로 놓을 자리가 없음 — 러너는 이 스타터를 받지 않음(트리거 진입만))",
         "tranche_policy": "SWING_STARTER_LADDER_V1",
         "version": "1.1.0"
       },
+      "model": "ONE_TRANCHE",
       "refusal": null,
       "rows": [
         {
@@ -234,7 +246,7 @@
         2
       ],
       "starter": null,
-      "text": "진입: 지금 판본 1.0.0은 1트랜치(트리거에서 1R 한 번, 사다리 판본 1.1.0 미활성) · 1.1.0 활성 시 스타터 $99.50~$100.50 미만에서 1/3(지금 미충족: 후보 등급 없음) → 본진입 $100.50~$103.51 (2·3차: 손절 위·스타터 아래에 2·3차를 차례로 놓을 자리가 없음)",
+      "text": "진입: 지금 판본 1.0.0은 1트랜치(트리거에서 1R 한 번, 사다리 판본 1.1.0 미활성) · 1.1.0 활성 시 스타터 $99.50~$100.50 미만에서 1/3(지금 미충족: 후보 등급 없음) → 본진입 $100.50~$103.51 (스타터·2·3차: 손절 위·스타터 아래에 2·3차를 차례로 놓을 자리가 없음 — 러너는 이 스타터를 받지 않음(트리거 진입만))",
       "tranche_policy": "SWING_3_TRANCHE_V1",
       "version": "1.0.0"
     },
@@ -282,8 +294,11 @@
       }
     },
     "package": {
+      "active_version": "1.0.0",
       "ladder_policy": "SWING_STARTER_LADDER_V1",
       "ladder_version": "1.1.0",
+      "pinned_version": null,
+      "plan_model": "ONE_TRANCHE",
       "plans_starter": false,
       "strategy_id": "S04_SWING_BREAKOUT",
       "tranche_policy": "SWING_3_TRANCHE_V1",
@@ -301,6 +316,10 @@
       "blank_reason": null,
       "risk_per_share": "1.55",
       "rr": null,
+      "rr_basis": "TRIGGER",
+      "rr_floor": 1.5,
+      "rr_mult": null,
+      "rr_planned_average": null,
       "take_profit": [
         {
           "fraction": 0.25,
@@ -324,7 +343,7 @@
         "trail_r": 2.0
       }
     },
-    "rule": "symbol_plan.2026-10-03.1",
+    "rule": "symbol_plan.2026-10-04.1",
     "rules": {
       "against": [
         {
@@ -381,14 +400,22 @@
         },
         {
           "code": "STOP_TOO_WIDE",
-          "when": "(추격 상한 − 손절) / 추격 상한 > 8% — 러너 거부 규칙과 같음"
+          "when": "(추격 상한 − 손절) / 추격 상한 > 8% — 무효화 모델 판본은 (트리거 − 하드 손절 H) / 트리거 > 패키지 상한 — 러너 거부 규칙과 같음"
         },
         {
           "code": "STRUCTURE_BEAR",
           "when": "마지막 스윙 깊이 구조 돌파가 하락"
+        },
+        {
+          "code": "PIN_NOT_ACTIVE",
+          "when": "러너 후보가 고정된 판본이 지금 활성 판본이 아님"
+        },
+        {
+          "code": "SCENARIO_WEAKENED",
+          "when": "러너가 이 후보의 약화(돌파 뒤 트리거 아래 되밀림)를 기록함"
         }
       ],
-      "id": "symbol_plan.2026-10-03.1",
+      "id": "symbol_plan.2026-10-04.1",
       "note": "읽기 규칙일 뿐 진입·사이징·차단 입력이 아님. 통계는 관측 전용"
     },
     "runner": {
@@ -415,6 +442,7 @@
         "ma_resistance"
       ],
       "text": "손절 $98.95(트리거 대비 -1.5%) — 지지 겹침 구간 하단 $99.50 − 0.4 ATR",
+      "width_basis": "LIMIT_MINUS_STOP",
       "width_bp_from_limit": 440,
       "width_bp_from_trigger": 154,
       "zone": null,
@@ -435,7 +463,7 @@
       },
       {
         "id": "stop_ladder",
-        "text": "손절 $98.95(트리거 대비 -1.5%) — 지지 겹침 구간 하단 $99.50 − 0.4 ATR · 진입: 지금 판본 1.0.0은 1트랜치(트리거에서 1R 한 번, 사다리 판본 1.1.0 미활성) · 1.1.0 활성 시 스타터 $99.50~$100.50 미만에서 1/3(지금 미충족: 후보 등급 없음) → 본진입 $100.50~$103.51 (2·3차: 손절 위·스타터 아래에 2·3차를 차례로 놓을 자리가 없음)"
+        "text": "손절 $98.95(트리거 대비 -1.5%) — 지지 겹침 구간 하단 $99.50 − 0.4 ATR · 진입: 지금 판본 1.0.0은 1트랜치(트리거에서 1R 한 번, 사다리 판본 1.1.0 미활성) · 1.1.0 활성 시 스타터 $99.50~$100.50 미만에서 1/3(지금 미충족: 후보 등급 없음) → 본진입 $100.50~$103.51 (스타터·2·3차: 손절 위·스타터 아래에 2·3차를 차례로 놓을 자리가 없음 — 러너는 이 스타터를 받지 않음(트리거 진입만))"
       },
       {
         "id": "reward_expiry",

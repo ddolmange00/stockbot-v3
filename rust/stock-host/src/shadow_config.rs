@@ -1145,6 +1145,8 @@ pub struct ShadowConfig {
     queue_capacity: usize,
     /// The boot document's calendar of every account's market.
     calendars: BTreeMap<&'static str, Arc<dyn MarketCalendar + Send + Sync>>,
+    /// The boot calendar's provisional KR days (`calendar.kr.provisional_days`).
+    kr_provisional: BTreeSet<NaiveDate>,
     lake_root: PathBuf,
     quote_max_age_ns: i64,
     stale: StaleThresholds,
@@ -1370,6 +1372,7 @@ impl ShadowConfig {
         }
         let queue_capacity = boot.config().queue_capacity;
         let bindings = boot.config().bindings.clone();
+        let kr_provisional = boot.kr_provisional_days().clone();
 
         if !document.lake_root.is_absolute() || !document.lake_root.is_dir() {
             return Err(refuse(
@@ -1843,6 +1846,7 @@ impl ShadowConfig {
             boot_sha256: document.boot.sha256,
             queue_capacity,
             calendars,
+            kr_provisional,
             lake_root: document.lake_root,
             quote_max_age_ns: document.quote_max_age_ns,
             stale,
@@ -1945,6 +1949,16 @@ impl ShadowConfig {
         market: MarketId,
     ) -> Option<Arc<dyn MarketCalendar + Send + Sync>> {
         self.calendars.get(market.code()).cloned()
+    }
+
+    /// The days of `market`'s boot calendar whose dated hours are provisional
+    /// (`[U]`, no exchange announcement yet — KR only; the US table states none).
+    pub fn provisional_session_days(&self, market: MarketId) -> &BTreeSet<NaiveDate> {
+        static NONE: BTreeSet<NaiveDate> = BTreeSet::new();
+        match market {
+            MarketId::Kr => &self.kr_provisional,
+            MarketId::Us => &NONE,
+        }
     }
 
     /// The instrument `market`'s `BENCHMARK.MA50_MA200` is read from, when the

@@ -59,7 +59,7 @@
 //! | 3 | quote absent, from the future, older than the policy's quote tolerance (`STALE`), or not `HEALTHY` — except a replay without a quote, which records `spread_unobserved` and passes | `DATA_NOT_READY` |
 //! | 3 | `STRATEGY.md` §5-1 X-3 (`vi.rs`): a KRX VI single-price call in force (`VI_ACTIVE`), or one that may have ended less than 60 s ago (`VI_RESUME_HOLD`) | `SAFETY_DENY` |
 //! | 3 | X-3's input cannot show the instrument clear: no VI row, the newest older than 30 s, an unreadable answer or partition (`VI_UNKNOWN`; a market without VI, US, passes) — except a replay with no VI recorded at all, which records `vi_unobserved` and passes | `DATA_NOT_READY` |
-//! | 4 | the chase limit cannot be placed; the limit is not above the stop; the stop is wider than 8 % of the limit (`STOP_TOO_WIDE`); reward/risk below 1.5 (`HARD_GATE`) | `SAFETY_DENY` |
+//! | 4 | the chase limit cannot be placed; the limit is not above the stop; the stop is wider than 8 % of the limit (`STOP_TOO_WIDE`); reward/risk below 1.5 (`HARD_GATE`) — a `SWING_PM_V3` package's width and reward/risk are the §4-1 rules ("§4-1 invalidation model") | `SAFETY_DENY` |
 //! | 4 | the 1R budget sizes below one share | `CAPITAL_DENY` (policy) |
 //! | 5 | spread above 50 bp of the mid; ADV 1 % leaves below one share | `LIQUIDITY_DENY` |
 //! | 5 | the notional cap leaves below one share | `CAPITAL_DENY` (policy) |
@@ -135,6 +135,26 @@
 //! | stale quote | above [`PlanPolicy::quote_max_age_ns`] | the venue's preflight check 13 (`StaleThresholds::quote_ns`) |
 //! | notional cap | 20 % of capital (`per_instrument_ppm` 200 000) | `STRATEGY.md` §6 |
 //! | sector · pending | 1 000 000 ppm (non-binding) | `STRATEGY.md` §6 경고선 |
+//!
+//! # §4-1 invalidation model (`SWING_PM_V3`, PLAN STR-27)
+//!
+//! A package whose position policy is `SWING_PM_V3` (with its X/H scenario
+//! factory, `SWING_INVALIDATION_LADDER_V1` and `INVALIDATION_HARD_STOP_V1` —
+//! the compiler holds the four together) is sized on the hard stop `H` (the
+//! scenario's stop) and its invalidation line `X` (the scenario's
+//! `structure_floor`):
+//!
+//! | rule | single entry ([`plan`]) | starter ([`plan_starters`]) |
+//! |---|---|---|
+//! | width (`STOP_TOO_WIDE`) | `(anchor − H) × 10⁶ > stop_width_cap_pct × anchor` refuses, the anchor being the scenario's entry — not the limit | the same |
+//! | reward/risk | no floor: under 3 is ×0.5, else ×1.0, no target ×1.0 — on the limit, the single entry's planned average | the same on the plan's planned average (`(target − avg) / (avg − H)`) |
+//! | 1R denominator | `limit − H` | the planned average `Σ qᵢ pᵢ / Σ qᵢ` less `H`, every tranche assumed filled (`stock_strategy::swing_ladder::plan_invalidation_ladder`): `Σ qᵢ (pᵢ − H) ≤ 1R` |
+//! | legs | none | strictly above `X` and below the starter; none placeable makes the plan the starter (a third) and the main entry at the trigger (two thirds), never the whole 1R at once — with no main either, the starter alone on a third |
+//!
+//! The starter's limit must lie above `X` (`INSIDE_INVALIDATION`) and the
+//! scenario must state `X` (`NO_INVALIDATION_LINE`). The `CAPITAL_DECISION`
+//! link of a starter carries `x_line`, `planned_qty`, `planned_notional` and
+//! `planned_risk`. Every other package is sized as below, unchanged.
 //!
 //! # ACCUMULATE sizing (`TARGET_WEIGHT`, `STRATEGY.md` §7-2)
 //!
@@ -292,11 +312,15 @@ use stock_runtime::tape::{DecisionStep, NumericObservation, StepItem, StepKind, 
 use stock_runtime::trial::PackagePin;
 use stock_strategy::accumulate::Grade;
 use stock_strategy::accumulate::tranche::{TRANCHES, TrancheSizing, size_tranche};
+use stock_strategy::ir::NormalizedStrategyIr;
 use stock_strategy::lifecycle::CandidateRegistry;
+use stock_strategy::policy_params::{PositionPolicyParams, position_policy_params};
+use stock_strategy::registry::policy::X_MODEL_TRANCHE;
 use stock_strategy::registry::store::ActiveSet;
 use stock_strategy::swing_ladder::{
-    ApproachSide, LadderGeometry, StarterFacts, StarterGrade, StarterLadderInput, decide_starter,
-    main_leg_qty, plan_starter_ladder,
+    ApproachSide, InvalidationLadderInput, LadderGeometry, StarterFacts, StarterGrade,
+    StarterLadderInput, decide_starter, main_leg_qty, plan_invalidation_ladder,
+    plan_starter_ladder,
 };
 
 use super::disclosure::DisclosureGate;
@@ -881,6 +905,26 @@ struct Prepared<'a> {
 struct Usable<'a> {
     facts: &'a InstrumentFacts,
     sizing: Sizing,
+    /// The package's §4-1 invalidation model (`SWING_PM_V3`); `None` for
+    /// every other package (module doc, "§4-1 invalidation model").
+    x_model: Option<XModel>,
+}
+
+/// What sizing reads of a `SWING_PM_V3` package (`STRATEGY.md` §4-1).
+#[derive(Clone, Copy)]
+struct XModel {
+    /// `STOP_TOO_WIDE`: the widest `anchor − H`, ppm of the anchor.
+    cap_ppm: u32,
+}
+
+/// The §4-1 model a package declares, if it does.
+fn x_model_of(ir: &NormalizedStrategyIr) -> Option<XModel> {
+    match position_policy_params(ir) {
+        Ok(PositionPolicyParams::Swing(params)) => params.v3().map(|v3| XModel {
+            cap_ppm: v3.stop_width_cap_ppm(),
+        }),
+        _ => None,
+    }
 }
 
 /// How the package sizes.
@@ -1249,7 +1293,7 @@ fn prepare<'a>(
     });
     let usable = usability(
         candidate,
-        &compiled.frozen.ir.capital_policy,
+        &compiled.frozen.ir,
         facts,
         draft,
         input.account,
@@ -1280,13 +1324,13 @@ fn prepare<'a>(
 /// instrument's facts are the account's to size with.
 fn usability<'a>(
     candidate: &CandidateId,
-    capital_policy: &CapitalPolicy,
+    ir: &NormalizedStrategyIr,
     facts: Option<&'a InstrumentFacts>,
     draft: &EntryIntentDraft,
     account: &PlanAccount,
     quality: Quality,
 ) -> Result<Usable<'a>, Refusal> {
-    let sizing = match capital_policy {
+    let sizing = match &ir.capital_policy {
         CapitalPolicy::RiskBased {
             risk_budget_policy_ref,
             ..
@@ -1390,7 +1434,11 @@ fn usability<'a>(
             format!("ADV {} of {instrument} is negative", adv.raw()),
         );
     }
-    Ok(Usable { facts, sizing })
+    Ok(Usable {
+        facts,
+        sizing,
+        x_model: x_model_of(ir),
+    })
 }
 
 /// Whether the candidate's record is still the draft's trigger; `None` = it
@@ -1720,7 +1768,12 @@ fn size(
     }
     let limit_raw = i128::from(limit.raw());
     let risk = limit_raw - i128::from(stop.raw());
-    if risk * BP > i128::from(MAX_STOP_WIDTH_BP) * limit_raw {
+    if let Some(x_model) = usable.x_model {
+        // §4-1: the width is the anchor's distance to H, capped by the package.
+        if let Some(condition) = x_width_refusal(coordinates.entry(), stop, x_model) {
+            return refuse(NoTradeReason::SafetyDeny, condition);
+        }
+    } else if risk * BP > i128::from(MAX_STOP_WIDTH_BP) * limit_raw {
         return refuse(
             NoTradeReason::SafetyDeny,
             format!(
@@ -1735,7 +1788,9 @@ fn size(
         None => PPM,
         Some(target) => {
             let reward = i128::from(target.raw()) - limit_raw;
-            if 2 * reward < 3 * risk {
+            // §4-1 "손익비는 진입 거절 사유가 아니다": an X-model package has no
+            // floor; its single entry's planned average is the limit.
+            if usable.x_model.is_none() && 2 * reward < 3 * risk {
                 return refuse(
                     NoTradeReason::SafetyDeny,
                     format!(
@@ -2007,7 +2062,7 @@ fn request(
 /// (`stock_strategy::registry::policy`). Every other `RISK_BASED` tranche
 /// policy — `SWING_3_TRANCHE_V1` included — is planned as one leg carrying the
 /// whole 1R (module doc, "Not decided here").
-pub const STARTER_LADDER_POLICIES: [&str; 1] = ["SWING_STARTER_LADDER_V1"];
+pub const STARTER_LADDER_POLICIES: [&str; 2] = ["SWING_STARTER_LADDER_V1", X_MODEL_TRANCHE];
 
 /// Whether `package`'s capital policy plans a starter and a ladder.
 pub fn plans_starter(capital_policy: &CapitalPolicy) -> bool {
@@ -2215,6 +2270,10 @@ struct StarterSized {
     starter: StarterPlan,
     conditional_claim: i128,
     planned_tranches: u8,
+    /// The §4-1 plan's numbers for the `CAPITAL_DECISION` link (`x_line`,
+    /// `planned_qty`, `planned_notional`, `planned_risk`); empty for every
+    /// other package.
+    x_numbers: Vec<(&'static str, i128)>,
 }
 
 /// Plans the tick's starters (`STRATEGY.md` §5-2 스타터 + 사다리) for one
@@ -2441,6 +2500,14 @@ pub fn plan_starters(input: &StarterInput<'_>, seq: &mut u64) -> Result<StarterB
             result.sized.requested.scale(),
         )?;
         capital = with_number(capital, claim)?;
+        for (label, raw) in &result.x_numbers {
+            let scale = if *label == "planned_qty" {
+                0
+            } else {
+                result.sized.requested.scale()
+            };
+            capital = with_number(capital, number(label, *raw, scale)?)?;
+        }
         let capital_id = capital.link_id.clone();
         let (plan, order) = entry_plan(entry, &result.sized, account, &capital_id, &mut cursor)?;
         batch.links.extend(starter.draft.links.iter().cloned());
@@ -2573,7 +2640,7 @@ fn prepare_starter<'a>(
     });
     let usable = usability(
         candidate,
-        &compiled.frozen.ir.capital_policy,
+        &compiled.frozen.ir,
         facts,
         draft,
         input.account,
@@ -2654,6 +2721,9 @@ fn size_starter(
     stop: Price,
     risk_bp: u32,
 ) -> Result<Result<StarterSized, Refusal>, PlanError> {
+    if let Some(x_model) = usable.x_model {
+        return size_starter_x(entry, starter, usable, input, base, stop, risk_bp, x_model);
+    }
     let refuse =
         |reason: NoTradeReason, condition: String| Ok(Err(entry.refusal(reason, condition)));
     let facts = usable.facts;
@@ -2864,6 +2934,254 @@ fn size_starter(
         },
         conditional_claim,
         planned_tranches,
+        x_numbers: Vec::new(),
+    }))
+}
+
+/// §4-1 `STOP_TOO_WIDE` (`STRATEGY.md` §4-1 "손절 폭 상한"): the anchor's
+/// distance to `H` wider than the package's cap of the anchor —
+/// `(anchor − H) × 10⁶ > cap_ppm × anchor`, exact. `None` = within it.
+fn x_width_refusal(anchor: Price, hard_stop: Price, x_model: XModel) -> Option<String> {
+    let anchor_raw = i128::from(anchor.raw());
+    let width = anchor_raw - i128::from(hard_stop.raw());
+    (width * PPM > i128::from(x_model.cap_ppm) * anchor_raw).then(|| {
+        format!(
+            "STOP_TOO_WIDE: the anchor {} is {width} above H {}, wider than {} ppm of it \
+             (STRATEGY.md §4-1)",
+            anchor.raw(),
+            hard_stop.raw(),
+            x_model.cap_ppm
+        )
+    })
+}
+
+/// [`size_starter`] for a `SWING_PM_V3` package (`STRATEGY.md` §4-1, module
+/// doc "§4-1 invalidation model"): the starter, the main entry and the legs
+/// strictly between `X` and the anchor, every tranche sized at the planned
+/// average with all of them filled (`plan_invalidation_ladder`); no placeable
+/// leg makes the plan a third now and two thirds at the trigger (§4-1, STR-27
+/// ⑥). The width is `anchor − H` under the
+/// package's cap; reward/risk has no floor — with a target it scales by the
+/// planned average (`(target − avg) / (avg − H)` under 3 → ×0.5), without one
+/// it is 1.0.
+#[allow(clippy::too_many_arguments)]
+fn size_starter_x(
+    entry: &Prepared<'_>,
+    starter: &StarterDraft,
+    usable: &Usable<'_>,
+    input: &PlanInput<'_>,
+    base: i64,
+    stop: Price,
+    risk_bp: u32,
+    x_model: XModel,
+) -> Result<Result<StarterSized, Refusal>, PlanError> {
+    let refuse =
+        |reason: NoTradeReason, condition: String| Ok(Err(entry.refusal(reason, condition)));
+    let facts = usable.facts;
+    let market = input.account.account.market();
+    let coordinates = entry.draft.scenario.coordinates();
+    let trigger = coordinates.entry();
+    let limit = match facts.quote {
+        Some(quote) => quote.ask(),
+        None => match round_to_market_tick(market, starter.price, RoundMode::Nearest) {
+            Ok(limit) => limit,
+            Err(error) => {
+                return refuse(
+                    NoTradeReason::SafetyDeny,
+                    format!(
+                        "the starter price {} is off the tick grid: {error}",
+                        starter.price.raw()
+                    ),
+                );
+            }
+        },
+    };
+    if limit.scale() != trigger.scale() || limit.raw() >= trigger.raw() {
+        return refuse(
+            NoTradeReason::SafetyDeny,
+            format!(
+                "ALREADY_CROSSED_ANCHOR: the starter limit {} is not below the trigger {}",
+                limit.raw(),
+                trigger.raw()
+            ),
+        );
+    }
+    let Some(x) = coordinates.structure_floor() else {
+        return refuse(
+            NoTradeReason::SafetyDeny,
+            "NO_INVALIDATION_LINE: an X-model scenario states its X (STRATEGY.md §4-1)".to_owned(),
+        );
+    };
+    if !(stop.raw() < x.raw() && x.raw() < limit.raw()) {
+        return refuse(
+            NoTradeReason::SafetyDeny,
+            format!(
+                "INSIDE_INVALIDATION: the starter limit {} is not above X {} over H {} \
+                 (STRATEGY.md §4-1 H < X < leg < anchor)",
+                limit.raw(),
+                x.raw(),
+                stop.raw()
+            ),
+        );
+    }
+    if let Some(condition) = x_width_refusal(trigger, stop, x_model) {
+        return refuse(NoTradeReason::SafetyDeny, condition);
+    }
+    let limit_raw = i128::from(limit.raw());
+    let context = context_axes(facts)?;
+    let base = i128::from(base);
+    let budget_for = |rr_ppm: i128| -> (i128, i128) {
+        let mult = (context.product_ppm * rr_ppm / PPM).clamp(MULT_MIN_PPM, MULT_MAX_PPM);
+        (base * i128::from(risk_bp) * mult / (BP * PPM), mult)
+    };
+    let cap = base * i128::from(input.policy.limits.per_instrument_ppm()) / PPM;
+    if cap / limit_raw < 1 {
+        return refuse(
+            NoTradeReason::CapitalDeny,
+            format!(
+                "the notional cap {cap} is below one share at {}",
+                limit.raw()
+            ),
+        );
+    }
+    let adv_cap = facts
+        .adv_turnover
+        .map(|adv| i128::from(adv.raw()) * i128::from(ADV_PARTICIPATION_BP) / BP);
+    if let Some(order_cap) = adv_cap
+        && order_cap / limit_raw < 1
+    {
+        return refuse(
+            NoTradeReason::LiquidityDeny,
+            format!(
+                "{ADV_PARTICIPATION_BP} bp of ADV is {order_cap}, below one share at {}",
+                limit.raw()
+            ),
+        );
+    }
+    let archetype = chase_archetype(facts.family);
+    let main_limit = chase_limit(trigger, archetype, market)
+        .ok()
+        .filter(|main| main.scale() == limit.scale() && main.raw() > limit.raw());
+    let ladder_at = |budget: i128| {
+        plan_invalidation_ladder(&InvalidationLadderInput {
+            market,
+            starter_limit: limit,
+            main_limit,
+            invalidation: x,
+            hard_stop: stop,
+            budget_1r: budget,
+            notional_cap: cap,
+            order_cap: adv_cap,
+            supports_below: &starter.supports_below,
+            atr: starter.atr,
+            geometry: LadderGeometry::V1,
+        })
+    };
+    let refused_ladder = |refusal: stock_strategy::swing_ladder::LadderRefusal, budget: i128| {
+        let reason = match refusal {
+            stock_strategy::swing_ladder::LadderRefusal::NoShares => NoTradeReason::CapitalDeny,
+            _ => NoTradeReason::SafetyDeny,
+        };
+        Ok(Err(entry.refusal(
+            reason,
+            format!(
+                "{}: no §4-1 plan for 1R {budget} at the starter {} over H {}",
+                refusal.code(),
+                limit.raw(),
+                stop.raw()
+            ),
+        )))
+    };
+    let (full_budget, _) = budget_for(PPM);
+    let first = match ladder_at(full_budget) {
+        Ok(ladder) => ladder,
+        Err(refusal) => return refused_ladder(refusal, full_budget),
+    };
+    // Reward/risk on the planned average: a multiplier only (§4-1).
+    let rr_ppm = match coordinates.target() {
+        None => PPM,
+        Some(target) => {
+            let qty = i128::from(first.planned_qty);
+            let average = first.planned_notional / qty;
+            let reward = i128::from(target.raw()) - average;
+            let risk = average - i128::from(stop.raw());
+            if reward < 3 * risk { RR_HALF_PPM } else { PPM }
+        }
+    };
+    let (budget, final_mult) = budget_for(rr_ppm);
+    let ladder = if rr_ppm == PPM {
+        first
+    } else {
+        match ladder_at(budget) {
+            Ok(ladder) => ladder,
+            Err(refusal) => return refused_ladder(refusal, budget),
+        }
+    };
+    if let Some(condition) = spread_refusal(facts.quote) {
+        return refuse(NoTradeReason::LiquidityDeny, condition);
+    }
+    let qty = i128::from(ladder.starter_qty);
+    let scale = input.account.snapshot.scale();
+    let money = |raw: i128| -> Result<Money, PlanError> {
+        Money::new(i64::try_from(raw).map_err(internal)?, scale).map_err(internal)
+    };
+    let mut rungs = Vec::with_capacity(1 + ladder.legs.len());
+    let mut conditional_claim: i128 = 0;
+    if let Some(main) = ladder.main {
+        conditional_claim += i128::from(main.qty) * i128::from(main.price.raw());
+        rungs.push(PlannedRung {
+            id: "main".to_owned(),
+            kind: RungKind::Main,
+            price: main.price,
+            qty: Qty::new(main.qty, 0).map_err(internal)?,
+        });
+    }
+    for (position, leg) in ladder.legs.iter().enumerate() {
+        conditional_claim += i128::from(leg.qty) * i128::from(leg.price.raw());
+        rungs.push(PlannedRung {
+            id: format!("leg{}", position + 2),
+            kind: RungKind::Ladder,
+            price: leg.price,
+            qty: Qty::new(leg.qty, 0).map_err(internal)?,
+        });
+    }
+    let notional = qty * limit_raw;
+    let fee_budget = money(fee_budget(notional, qty, &input.policy.fees))?;
+    let sector = match &facts.sector {
+        Some(sector) => sector.clone(),
+        None => SectorId::new(UNCLASSIFIED_SECTOR).map_err(internal)?,
+    };
+    let planned_tranches = u8::try_from(1 + ladder.legs.len()).map_err(internal)?;
+    Ok(Ok(StarterSized {
+        sized: Sized {
+            qty: i64::try_from(qty).map_err(internal)?,
+            limit,
+            sector,
+            budget_1r: i64::try_from(budget).map_err(internal)?,
+            final_mult_ppm: i64::try_from(final_mult).map_err(internal)?,
+            axes: context.numbers,
+            requested: money(notional + i128::from(fee_budget.raw()))?,
+            exposure: money(notional)?,
+            loss: money(qty * (limit_raw - i128::from(stop.raw())))?,
+            fee_budget,
+            adv_cap_qty: adv_cap
+                .map(|order_cap| i64::try_from(order_cap / limit_raw).map_err(internal))
+                .transpose()?,
+            spread_unobserved: facts.quote.is_none(),
+            vi_unobserved: vi_unobserved(facts.vi),
+        },
+        starter: StarterPlan {
+            budget_1r: money(budget)?,
+            rungs,
+        },
+        conditional_claim,
+        planned_tranches,
+        x_numbers: vec![
+            ("x_line", i128::from(x.raw())),
+            ("planned_qty", i128::from(ladder.planned_qty)),
+            ("planned_notional", ladder.planned_notional),
+            ("planned_risk", ladder.planned_risk),
+        ],
     }))
 }
 

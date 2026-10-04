@@ -871,8 +871,18 @@ fn deploy_round_trips_dated_session_hours_into_host_and_collector_boot() {
         .unwrap()
         .to_owned();
     // Future injected session: no historical lake row is relabelled by this fixture.
-    let mut hours = SessionHours::standard(MarketId::Kr, false);
-    hours.regular_open = LocalMinute::new(10, 0).unwrap();
+    // The table the export writes for a cited CSAT day
+    // (python/stockbot_io/normalize/kr_special_sessions.v1.json).
+    let minute = |h, m| LocalMinute::new(h, m).unwrap();
+    let hours = SessionHours {
+        pre_open: minute(9, 0),
+        open_auction: minute(9, 50),
+        regular_open: minute(10, 0),
+        close_auction: minute(16, 20),
+        after_hours: minute(16, 40),
+        closed: minute(20, 0),
+        session_complete: minute(16, 30),
+    };
     document["kr_session_hours"] = json!({date.clone(): hours});
     std::fs::write(&world.calendar, serde_json::to_vec(&document).unwrap()).unwrap();
     let generated = world
@@ -889,6 +899,131 @@ fn deploy_round_trips_dated_session_hours_into_host_and_collector_boot() {
             .unwrap(),
         hours
     );
+}
+
+/// A provisional special session (the export's `kr_provisional_days` — a
+/// `[U]` row of `kr_special_sessions.v1.json`, the hours KRX has not
+/// announced yet taken from the cited CSAT pattern): a provisional day with
+/// no dated hours is refused; with them, the boot calendar runs the hours and
+/// carries the marker (the collector reads the boot too), a coming one is
+/// warned about, and the desk session chip shows the hours as provisional.
+#[test]
+fn a_provisional_special_session_is_carried_warned_and_shown_provisional() {
+    use chrono::TimeZone;
+    use stock_data::calendar::{LocalMinute, SessionHours};
+    use stock_host::surface_http::market_session;
+    use stock_host::surface_http::runtime::RuntimeConfig;
+    let world = World::new();
+    let mut document = read_json(&world.calendar);
+    let day: NaiveDate = document["kr"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(day > local(MarketId::Kr, wall_ns()), "a coming day");
+    let minute = |h, m| LocalMinute::new(h, m).unwrap();
+    // The 2026-11-19 provisional table: regular 10:00-16:30 (pattern),
+    // auctions 09:50/16:20 (derived), 08:00/16:30/20:00 placeholders.
+    let hours = SessionHours {
+        pre_open: minute(8, 0),
+        open_auction: minute(9, 50),
+        regular_open: minute(10, 0),
+        close_auction: minute(16, 20),
+        after_hours: minute(16, 30),
+        closed: minute(20, 0),
+        session_complete: minute(16, 30),
+    };
+    document["kr_provisional_days"] = json!([day]);
+    std::fs::write(&world.calendar, serde_json::to_vec(&document).unwrap()).unwrap();
+    let error = world
+        .init_at(&world.us_universe, world.start, wall_ns() + NS)
+        .expect_err("a provisional day without dated hours");
+    assert!(error.to_string().contains("without dated hours"), "{error}");
+
+    document["kr_session_hours"] = json!({day.to_string(): hours});
+    std::fs::write(&world.calendar, serde_json::to_vec(&document).unwrap()).unwrap();
+    let generated = world
+        .init_at(&world.us_universe, world.start, wall_ns() + NS)
+        .unwrap_or_else(|error| panic!("deploy init: {error}"));
+    let warned: Vec<&String> = generated
+        .warnings
+        .iter()
+        .filter(|w| w.starts_with("provisional special session (KRX not yet announced)"))
+        .collect();
+    assert_eq!(warned.len(), 1, "{:?}", generated.warnings);
+    assert!(
+        warned[0].contains(&format!("{day} 10:00-16:30")),
+        "{}",
+        warned[0]
+    );
+    // Not the pending warning: the day runs dated hours, not the standard ones.
+    assert!(
+        !generated
+            .warnings
+            .iter()
+            .any(|w| w.contains("announced KR special session")),
+        "{:?}",
+        generated.warnings
+    );
+
+    let bytes = std::fs::read(world.out().join(deploy::BOOT_FILE)).unwrap();
+    assert_eq!(
+        boot_json_of(&bytes)["calendar"]["kr"]["provisional_days"],
+        json!([day])
+    );
+    let boot = BootInputs::load(&bytes, &generated.boot_sha256).unwrap();
+    assert_eq!(boot.kr_provisional_days(), &BTreeSet::from([day]));
+    assert_eq!(
+        boot.calendar_handle(MarketId::Kr)
+            .session_hours(day)
+            .unwrap(),
+        hours
+    );
+    let (kr, _) = stock_stream::schedule::calendars_from_boot(&bytes).unwrap();
+    assert_eq!(kr.session_hours(day).unwrap(), hours);
+
+    // The desk session chip, read from the deployment at 10:30 KST that day.
+    let config = RuntimeConfig {
+        state_dirs: Vec::new(),
+        shadow_configs: vec![world.out().join(deploy::SHADOW_CONFIG_FILE)],
+    };
+    let at = market_tz(MarketId::Kr)
+        .from_local_datetime(&day.and_hms_opt(10, 30, 0).unwrap())
+        .single()
+        .unwrap()
+        .timestamp_nanos_opt()
+        .unwrap();
+    let (data, _) = market_session::read(&config, at);
+    let row = data["markets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["market"] == "KR")
+        .unwrap();
+    assert_eq!(row["status"], "READY", "{row}");
+    assert_eq!(row["state"], "REGULAR");
+    assert_eq!(row["special"]["provisional"], true);
+    assert_eq!(
+        row["special"]["note"],
+        "잠정 특별 장시간(KST · 거래소 미발표, 과거 공표 패턴 [U]) — 정규장 개장 10:00(평소 09:00) · \
+         정규장 종료 16:30(평소 15:30)"
+    );
+    // The day before is a standard day: no special hours.
+    let before = at - 24 * 3_600 * NS;
+    let (data, _) = market_session::read(&config, before);
+    let row = data["markets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["market"] == "KR")
+        .unwrap();
+    if row["day"] == "TRADING_DAY" {
+        assert_eq!(row["special"], Value::Null, "{row}");
+    }
 }
 
 /// The tiered tape: an operator file that states `OHLCV.M1` on the REST
@@ -1053,7 +1188,10 @@ fn the_analysis_lake_is_passed_through_only_when_named() {
 
 /// The S04 history reaches back (2-F): the calendar export's metadata is
 /// read, not refused, and a special KR session it kept on the standard grid
-/// that is still to come is warned about; the KR `LAKE_D1` universe keeps its
+/// that is still to come is warned about (so is a coming announced special
+/// session whose hours no source states yet); a past one's row labelled at the
+/// exchange's 10:00 open is read by its session date and counted in a
+/// warning, not refused (DAT-6); the KR `LAKE_D1` universe keeps its
 /// own window (`universe.from`) while `daily_history_from` reaches further,
 /// so a ticker that stopped trading before the window does not join it.
 #[test]
@@ -1074,6 +1212,7 @@ fn the_calendar_export_metadata_and_the_kr_universe_window() {
         "kr_phases": null,
         "kr_standard_grid_through": coming,
         "kr_standard_grid_days": [past, coming],
+        "kr_special_sessions": {"revision": "fixture", "days": [], "pending": [past, coming]},
     });
     std::fs::write(
         &world.calendar,
@@ -1091,6 +1230,21 @@ fn the_calendar_export_metadata_and_the_kr_universe_window() {
     let stopped = world.from + Days::new(10);
     let mut writer = LakeWriter::new(world.lake.clone(), "deploy-golden-delisted");
     for (partition, rows) in daily_rows(&kr, &["999990"], world.from, stopped, 0) {
+        writer
+            .commit(&CommitUnit {
+                partition,
+                rows,
+                source_revisions: Vec::new(),
+            })
+            .expect("committed");
+    }
+    // A ticker whose one row is the past grid day labelled at 10:00 — the
+    // KRX board's label of a delayed-open session: read by its session date
+    // (the rehearsal's runner boots on it), counted in a warning.
+    for (partition, mut rows) in daily_rows(&kr, &["999991"], past, past, 0) {
+        for row in &mut rows {
+            row.ts_ns += 3_600 * NS;
+        }
         writer
             .commit(&CommitUnit {
                 partition,
@@ -1119,8 +1273,31 @@ fn the_calendar_export_metadata_and_the_kr_universe_window() {
         .collect();
     assert_eq!(grid.len(), 1, "{:?}", generated.warnings);
     assert!(grid[0].contains(&coming.to_string()) && !grid[0].contains(&past.to_string()));
+    let announced: Vec<&String> = generated
+        .warnings
+        .iter()
+        .filter(|w| w.contains("announced KR special session"))
+        .collect();
+    assert_eq!(announced.len(), 1, "{:?}", generated.warnings);
+    assert!(
+        announced[0].contains(&coming.to_string()) && !announced[0].contains(&past.to_string())
+    );
+    let off_open: Vec<&String> = generated
+        .warnings
+        .iter()
+        .filter(|w| w.contains("labelled off the calendar's regular open"))
+        .collect();
+    assert_eq!(off_open.len(), 1, "{:?}", generated.warnings);
+    assert!(
+        off_open[0].starts_with("KR lake")
+            && off_open[0].contains("1 D1 row(s)")
+            && off_open[0].contains(&format!("{past}=1")),
+        "{}",
+        off_open[0]
+    );
     let shadow = world.out().join(deploy::SHADOW_CONFIG_FILE);
     assert!(kr_instruments(&shadow).contains("999990"));
+    assert!(kr_instruments(&shadow).contains("999991"));
 
     // The window: the history still reaches back, the universe does not.
     let operator = world.operator(&world.us_universe, world.start);

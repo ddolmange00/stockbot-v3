@@ -61,17 +61,37 @@ export function tradeDay(date: string): string {
 }
 
 /**
- * 세션 칩 이름표 — 백엔드 phase 원문(워커 quote_poll `session`: 국장 NXT·REGULAR·CLOSED, 미장 DAY·PRE·REGULAR·AFTER·CLOSED)을
- * 짧은 한국어로. 모르는 값은 원문 그대로(판정·추정 없음).
+ * 세션 이름 — 백엔드 달력 상태 코드(ui.market_session.v1 `state`: PRE_OPEN·OPEN_AUCTION·REGULAR·CLOSE_AUCTION·AFTER_HOURS·
+ * CLOSED·HALTED)를 한국어로. `short` = 칩의 짧은 이름표, 그 밖은 풀이용 이름. 모르는 값은 원문 그대로(판정·추정 없음).
  */
 const SESSION_LABEL: Record<'KR' | 'US', Record<string, string>> = {
-  KR: { NXT: 'NXT', REGULAR: '정규', CLOSED: '마감' },
-  US: { DAY: '주간', PRE: '프리', REGULAR: '정규', AFTER: '애프터', CLOSED: '마감' },
+  KR: { PRE_OPEN: '장전', OPEN_AUCTION: '시가호가', REGULAR: '정규', CLOSE_AUCTION: '종가호가', AFTER_HOURS: '장후', CLOSED: '마감', HALTED: '정지' },
+  US: { PRE_OPEN: '프리', OPEN_AUCTION: '시가호가', REGULAR: '정규', CLOSE_AUCTION: '종가호가', AFTER_HOURS: '애프터', CLOSED: '마감', HALTED: '정지' },
+};
+const SESSION_NAME: Record<'KR' | 'US', Record<string, string>> = {
+  KR: {
+    PRE_OPEN: '장전 시간외',
+    OPEN_AUCTION: '시가 동시호가',
+    REGULAR: '정규장',
+    CLOSE_AUCTION: '종가 동시호가',
+    AFTER_HOURS: '장후 시간외',
+    CLOSED: '장 닫힘',
+    HALTED: '거래 정지',
+  },
+  US: {
+    PRE_OPEN: '프리마켓',
+    OPEN_AUCTION: '시가 동시호가',
+    REGULAR: '정규장',
+    CLOSE_AUCTION: '종가 동시호가',
+    AFTER_HOURS: '애프터마켓',
+    CLOSED: '장 닫힘',
+    HALTED: '거래 정지',
+  },
 };
 
-export function sessionLabel(market: 'KR' | 'US', phase: string): string {
-  const labels = SESSION_LABEL[market];
-  return Object.hasOwn(labels, phase) ? labels[phase] : phase;
+export function sessionLabel(market: 'KR' | 'US', state: string, short = true): string {
+  const labels = (short ? SESSION_LABEL : SESSION_NAME)[market];
+  return Object.hasOwn(labels, state) ? labels[state] : state;
 }
 
 /** KST 날짜 "YYYY-MM-DD" — 스플래시의 "같은 날 재실행" 판정용. */

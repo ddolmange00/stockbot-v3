@@ -966,6 +966,7 @@
             "revision": 1,
             "scenario_id": "scn-kr-1",
             "stop": "68500",
+            "structure_floor": null,
             "target": "76000",
             "wait_label": "M15 종가 돌파"
           },

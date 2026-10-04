@@ -651,6 +651,7 @@
           "revision": 1,
           "scenario_id": "scn-us-1",
           "stop": "22400",
+          "structure_floor": null,
           "target": "24800",
           "wait_label": "M15 종가 돌파"
         },

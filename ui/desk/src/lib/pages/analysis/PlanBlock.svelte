@@ -4,7 +4,8 @@
    * 원천 = `ui.symbol_plan.v1`: 러너의 S04 규칙이 기다리는 자리·조건, 그 자리의 근거(존·구조·조건부 빈도), 손절(현행 산식 값),
    * 진입 사다리(활성 판본 · 사다리 판본 활성 시), 손익·무효화·만료, 반대 근거. 문장은 서버의 코드 틀 그대로(LLM 없음),
    * 화면은 문장을 보이고 코드를 사전 말로 옮길 뿐이다 — 판정·점수·가격을 만들지 않는다. 차트의 계획 선·상자도 서버 좌표.
-   * 구성: 요약 줄(3~5) → [계획 펼쳐 보기] 조건 · 근거 통계 · 손절 · 사다리 · 손익 · 무효화·만료 · 반대 근거.
+   * 구성: 요약 줄(3~5) → [계획 펼쳐 보기] 조건 · 근거 통계 · 손절 · (§4-1 판본) 무효화선 X·하드 손절 H · 사다리 · 손익 · 무효화·만료 · 반대 근거.
+   * §4-1 무효화 모델 판본(S04 1.3.0~)의 X·H·쿠션·종가 확인·청산 갈래·약화 기록·계획 평단은 서버 `invalidation_model`·`ladder.x_plan` 그대로.
    */
   import { say } from '../../glossary';
   import { tip } from '../../shell/tooltip.svelte';
@@ -154,6 +155,43 @@
           {#if plan.stop.formula}<p class="line dim">{plan.stop.formula}</p>{/if}
         {/if}
 
+        {#if plan.invalidation_model}
+          {@const im = plan.invalidation_model}
+          <h3 class="sub">무효화선 X · 하드 손절 H <span class="dim">— <Term domain="planModel" code="X_MODEL" />, 값은 러너 규칙 그대로</span></h3>
+          {#if im.text}<p class="line">{im.text}</p>{:else if im.blank_reason}<p class="line dim">{im.blank_reason}</p>{/if}
+          <dl class="read">
+            <div>
+              <dt>무효화선 X</dt>
+              <dd><span class="tnum">{im.x ? priceText(im.x) : '—'}</span>{#if im.cushion}<span class="tnum">쿠션 {priceText(im.cushion)}{#if im.cushion_atr !== null} · {im.cushion_atr} ATR{/if}</span>{/if}</dd>
+            </div>
+            <div>
+              <dt>하드 손절 H</dt>
+              <dd><span class="tnum">{im.hard_stop ? priceText(im.hard_stop) : '—'}</span>{#if im.hard_stop_spec}<span><Term domain="planInvalidation" code={im.hard_stop_spec} /></span>{/if}</dd>
+            </div>
+            <div>
+              <dt><Term domain="planInvalidation" code={im.rule_spec ?? 'invalidation_line_close_break'} /></dt>
+              <dd>
+                {#if im.confirm.status}<span><Term domain="planInvalidation" code={im.confirm.status} /></span>{/if}
+                {#if im.confirm.below}<span class="tnum">종가 {priceText(im.confirm.below)} 미만</span>{/if}
+                {#if im.confirm.blank_reason}<span class="dim">{im.confirm.blank_reason}</span>{/if}
+              </dd>
+            </div>
+            {#each im.exits as ex (ex.code)}
+              <div>
+                <dt><Term domain="planInvalidation" code={ex.code} /></dt>
+                <dd>{ex.when}</dd>
+              </div>
+            {/each}
+            <div>
+              <dt><Term domain="planInvalidation" code={im.weakening.code ?? 'SCENARIO_WEAKENED'} /></dt>
+              <dd>
+                {#if im.weakening.state}<span><Term domain="planInvalidation" code={im.weakening.state} /></span>{:else if im.weakening.blank_reason}<span class="dim">{im.weakening.blank_reason}</span>{/if}
+                {#if im.weakening_text}<span class="dim">{im.weakening_text}</span>{/if}
+              </dd>
+            </div>
+          </dl>
+        {/if}
+
         {#each columns as col (col.title)}
           <h3 class="sub">진입 사다리 · {col.title}</h3>
           <div class="ladder">
@@ -161,13 +199,15 @@
               <div class="rung">
                 <span class="leg"><Term domain="planLeg" code={r.leg} /></span>
                 <span class="px tnum">{rowPrice(r)}</span>
-                <span class="share">{r.share}</span>
+                <span class="share" use:tip={r.risk_share ? `계획 위험 중 ${r.risk_share}` : null}>{r.share}</span>
                 <span class="cond">{r.condition}{#if r.source && r.leg !== 'MAIN' && r.leg !== 'STARTER'} · {say('planLegSource', r.source)}{/if}</span>
               </div>
             {/each}
           </div>
-          {#if col.note}<p class="line dim">2·3차 — {col.note}</p>{/if}
+          {#if col.note}<p class="line dim">스타터·2·3차 — {col.note}</p>{/if}
         {/each}
+        {#if plan.ladder?.x_plan?.text}<p class="line">{plan.ladder.x_plan.text}</p>{/if}
+        {#if plan.ladder?.single_entry}<p class="line dim">{plan.ladder.single_entry.text}</p>{/if}
         {#if plan.ladder?.share_rule}<p class="line dim">{plan.ladder.share_rule}</p>{/if}
 
         {#if plan.reward?.text}

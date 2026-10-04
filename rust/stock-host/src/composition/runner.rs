@@ -137,8 +137,11 @@
 //!    regime over the market benchmark's daily bars, read once per tick, and
 //!    the instrument's §3-3 sector strength; `forecast_inputs.rs`),
 //!    `on_mark` (every `S1` print of an instrument holding a lot),
-//!    `on_close_confirm` (in the KR closing-auction window, each KR holding's
-//!    latest print from common truth — `STRATEGY.md` §7-1 ③),
+//!    `on_close_confirm` (in the KR closing-auction window and its VI span,
+//!    and from the US judgement instant — the regular session's completion
+//!    less five minutes — to the completion, each holding's latest print
+//!    from common truth, `on_close_unprinted` for one without — `STRATEGY.md`
+//!    §7-1 ③ and §4-1's `X`),
 //!    `on_clock` (every market, every tick), `on_kill` (every account, every
 //!    tick, with the switch as the capital view states it) and `on_protect`
 //!    (every unresolved human protective handoff, every tick) — before any
@@ -316,6 +319,7 @@ use super::manage::{
     AccountGates, CandidateMove, Cause, DisclosureExit, EntryOpening, ExecutionFact, FocusNote,
     HoldReason, InstrumentGates, LotSnapshot, ManageBatch, ManageError, ManageGates, ManageOutput,
     ManageRuntime, ManageSnapshot, Mark, ProtectRequest, QuoteState, ViState, ViUnknown, entry_atr,
+    in_close_confirm_span,
 };
 use super::plan::{
     CandidateDirective, InstrumentFacts, PlanAccount, PlanInput, PlanMarket, PlanPolicy,
@@ -1051,6 +1055,9 @@ pub struct TickReport {
     pub closed: Vec<String>,
     /// Candidates closed.
     pub candidates_closed: Vec<ClosedCandidate>,
+    /// `STRATEGY.md` §4-1 `SCENARIO_WEAKENED` of the tick (`scan.rs`
+    /// "Weakening"): each also a tape link of the commit.
+    pub weakened: Vec<CandidateId>,
     /// Intents of execution events no lot owns (`IMP-40` §18: never adopted).
     pub unowned: Vec<String>,
     /// Drafts the planner left alone.
@@ -1099,6 +1106,7 @@ impl TickReport {
             focus: Vec::new(),
             closed: Vec::new(),
             candidates_closed: Vec::new(),
+            weakened: Vec::new(),
             unowned: Vec::new(),
             skipped: Vec::new(),
             refusals: Vec::new(),
@@ -4357,6 +4365,39 @@ impl Runner {
                         report.refuse("scan.release_trigger", error.code(), &error);
                     }
                 }
+                // §4-1: an invalidated scenario's candidate closes, under the
+                // registry's usual cooldown; one closed already stays closed.
+                ManageOutput::Candidate(CandidateMove::Invalidated { candidate, cause }) => {
+                    let open = self
+                        .scan
+                        .candidates()
+                        .get(&candidate)
+                        .is_some_and(|record| record.is_open());
+                    if !open {
+                        continue;
+                    }
+                    match self.scan.close_candidate(
+                        &candidate,
+                        CandidateTerminalReason::ThesisInvalidated,
+                        at,
+                    ) {
+                        Ok(ScanOutput::CandidateClosed {
+                            id,
+                            why,
+                            mut evidence_refs,
+                        }) => {
+                            evidence_refs.push(format!("close_code:{cause}"));
+                            report.scan_outputs += 1;
+                            report.candidates_closed.push(ClosedCandidate {
+                                candidate_id: id,
+                                why,
+                                evidence_refs,
+                            });
+                        }
+                        Ok(_) => {}
+                        Err(error) => report.refuse("scan.close_candidate", error.code(), &error),
+                    }
+                }
                 ManageOutput::Closed { position_id } => report.closed.push(position_id),
                 ManageOutput::Focus(note) => report.focus.push(note),
             }
@@ -4477,6 +4518,21 @@ impl Runner {
                         Some(account) => {
                             gathered.accounts.insert(account.clone());
                             gathered.links.push((account, *link));
+                        }
+                        None => report.refuse(
+                            "scan",
+                            "NO_ACCOUNT",
+                            format!("no account trades {candidate_id}'s market"),
+                        ),
+                    }
+                }
+                // §4-1 SCENARIO_WEAKENED: a record on the tape, never a close.
+                ScanOutput::Weakened { candidate_id, link } => {
+                    match self.account_of_candidate(&candidate_id) {
+                        Some(account) => {
+                            gathered.accounts.insert(account.clone());
+                            gathered.links.push((account, *link));
+                            report.weakened.push(candidate_id);
                         }
                         None => report.refuse(
                             "scan",
@@ -5505,12 +5561,21 @@ impl Runner {
         Ok(())
     }
 
-    /// `STRATEGY.md` §7-1 조기청산 ③ (`manage.rs` "Early exits"): in the KR
-    /// closing-auction window, every KR instrument holding a lot that froze a
-    /// structural level and is not already leaving is shown its latest print —
-    /// common truth's `OHLCV.S1` at the instant, which a restart restores
-    /// with the truth projection — on every tick, so a held exit is judged
-    /// again. Outside the window nothing is read.
+    /// `STRATEGY.md` §7-1 조기청산 ③ and §4-1's close judgement of `X`
+    /// (`manage.rs` "Early exits", "Invalidation model"): in each market's
+    /// closing window — KR: the closing call auction and the span a VI may
+    /// extend it into; US: from the judgement instant, the regular session's
+    /// dated completion less `manage::US_CLOSE_JUDGEMENT_LEAD_MINUTES`, to
+    /// that completion (`manage::in_close_confirm_span`) — every instrument of
+    /// the market holding a lot that froze a structural level and is not
+    /// already leaving is shown its latest print — common truth's `OHLCV.S1`
+    /// at the instant, which a restart restores with the truth projection —
+    /// on every tick, so a held exit is tried again. Management judges each
+    /// lot on its own window (a US lot only under §4-1, once, on the first
+    /// tick at or after the instant). An instrument with no print to show is
+    /// still reported to management (`on_close_unprinted`): a US instant
+    /// without one is the day's `X_CONFIRM_NOT_READY`. Outside the windows
+    /// nothing is read.
     fn close_confirm(
         &mut self,
         gates: &ManageGates,
@@ -5518,15 +5583,25 @@ impl Runner {
         gathered: &mut Gathered,
         report: &mut TickReport,
     ) -> Result<()> {
+        for market in [MarketId::Kr, MarketId::Us] {
+            self.close_confirm_market(market, gates, at, gathered, report)?;
+        }
+        Ok(())
+    }
+
+    /// [`Self::close_confirm`] for one market.
+    fn close_confirm_market(
+        &mut self,
+        market: MarketId,
+        gates: &ManageGates,
+        at: Pit4,
+        gathered: &mut Gathered,
+        report: &mut TickReport,
+    ) -> Result<()> {
         let now_ns = at.decision_at_ns();
-        let market = MarketId::Kr;
-        let session = self
-            .composition
-            .boot
-            .calendar(market)
-            .session_state(now_ns)
-            .ok();
-        if session != Some(SessionState::CloseAuction) {
+        let calendar = self.composition.boot.calendar(market);
+        let session = calendar.session_state(now_ns).ok();
+        if !in_close_confirm_span(market, session, now_ns, calendar) {
             return Ok(());
         }
         let instruments: BTreeSet<String> = self
@@ -5537,6 +5612,11 @@ impl Runner {
                     && !lot.state().phase().is_terminal()
                     && lot.state().phase() != PositionPhase::Exiting
                     && lot.memory().entry_structure_lo().is_some()
+                    // A US close is judged under §4-1 only.
+                    && (market == MarketId::Kr
+                        || self
+                            .manage
+                            .judges_invalidation(lot.state().pin().package_hash()))
             })
             .map(|lot| lot.state().instrument_id().as_str().to_owned())
             .collect();
@@ -5552,18 +5632,46 @@ impl Runner {
                 .composition
                 .view(market, &instrument, 0, now_ns)
                 .map_err(composition)?;
-            let Some(fact) = view.facts.get(&prints) else {
-                continue;
+            let print = view.facts.get(&prints);
+            let price = match print.and_then(|fact| fact.values.get("close")) {
+                None => Err("no print of the instrument"),
+                Some(close) => match Price::new(close.raw(), close.scale()) {
+                    Ok(price) => Ok(price),
+                    Err(error) => {
+                        report.refuse("manage.on_close_confirm", "PRICE_REFUSED", &error);
+                        Err("the print's price is refused")
+                    }
+                },
             };
-            let Some(close) = fact.values.get("close") else {
-                continue;
-            };
-            let price = match Price::new(close.raw(), close.scale()) {
-                Ok(price) => price,
-                Err(error) => {
-                    report.refuse("manage.on_close_confirm", "PRICE_REFUSED", &error);
+            let (Some(fact), Ok(price)) = (print, price) else {
+                // §4-1 US: the judgement instant with nothing to judge is
+                // recorded NOT_READY, never passed in silence; KR waits for
+                // the next print as before.
+                if market != MarketId::Us {
                     continue;
                 }
+                let why = price.err().unwrap_or("no print of the instrument");
+                let mut seq = self.seq;
+                let result = self.manage.on_close_unprinted(
+                    market,
+                    &instrument,
+                    view.session,
+                    self.composition.boot.calendar(market),
+                    gates,
+                    &mut seq,
+                    at,
+                    why,
+                );
+                self.manage_result(
+                    "manage.on_close_unprinted",
+                    result,
+                    seq,
+                    &account,
+                    at,
+                    gathered,
+                    report,
+                );
+                continue;
             };
             let mut seq = self.seq;
             let result = self.manage.on_close_confirm(

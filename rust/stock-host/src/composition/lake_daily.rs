@@ -30,10 +30,28 @@
 //! | `revision`, `quality`, values | the row's, as `NormalizedFact::from_bar` names them (`open` `high` `low` `close` at the market's price scale — `MarketId::price_scale`, `source.rs` "One price scale per market" —, `volume` at scale 0, `turnover` at that scale when the row has one) |
 //!
 //! A row on a day the calendar does not know is refused — the calendar is not
-//! asked to guess — and so is a row on a closed day or one not labelled at its
-//! day's regular open. The PIT-4 order (`occurred <= available <= ingested`)
-//! is checked on the result: a daily bar received before its session completed
-//! is refused, not re-stamped.
+//! asked to guess — and so is a row on a closed day. The PIT-4 order
+//! (`occurred <= available <= ingested`) is checked on the result: a daily bar
+//! received before its session completed is refused, not re-stamped.
+//!
+//! # The session, not the label
+//!
+//! A daily bar is identified by its instrument and its **session date** — the
+//! market-local date of `ts_ns` (`stock_lake::d1_session`, DAT-6, lead
+//! decision 2026-10-04) — and every reader here reads a partition through that
+//! rule (`read_committed_bars`), one bar per instrument and session. The label's
+//! time of day is not a validity criterion: the lake's KR history labels a
+//! delayed-open session (the first session of a year, a CSAT day) at 10:00 in
+//! the KRX board rows of 2010–2024 and at 09:00 in the migrated history and the
+//! later ingests, while the boot calendar keeps those days on one grid
+//! (`export_calendar --kr-standard-grid-through`). A row is read as the fact of
+//! the session its date names — completed at the calendar's session end —
+//! whatever instant of that date it is labelled at, and a row whose label is
+//! not the calendar's regular open is **counted** ([`OffOpenLabels`]: the
+//! backfill's [`BackfillReport::off_open`], the source's
+//! [`LakeDailySource::off_open_labels`]), never dropped. What the
+//! one-bar-per-session rule itself dropped is carried beside it
+//! ([`BackfillReport::sessions`], [`LakeDailySource::sessions`]).
 //!
 //! # Coverage: a traded day, a day without a trade, a day not received
 //!
@@ -101,6 +119,7 @@ use stock_domain::lake::{LAKE_CANONICAL, bars_partition};
 use stock_domain::market::MarketId;
 use stock_domain::numeric::Fixed;
 use stock_domain::quality::Quality;
+use stock_lake::d1_session::SessionReport;
 use stock_provider::orchestrator::registry::ProviderId;
 use stock_runtime::config::digest;
 use stock_strategy::registry::capability::CapabilityId;
@@ -514,17 +533,73 @@ fn covered_sessions(
 
 // ── one row ─────────────────────────────────────────────────────────────────
 
+/// How a daily row's label stands to its session's regular open on the
+/// calendar (module doc, "The session, not the label").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DailyLabel {
+    /// Labelled at the calendar's regular open of its session.
+    AtOpen,
+    /// Labelled at another instant of its session date; `open_ns` is the
+    /// calendar's regular open of that session.
+    OffOpen {
+        /// The calendar's regular open of the row's session.
+        open_ns: i64,
+    },
+}
+
+/// Rows read whose label is not their session's regular open on the calendar
+/// (module doc, "The session, not the label") — a diagnostic: every one of
+/// them was read as the fact of its session date.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OffOpenLabels {
+    /// Such rows.
+    pub rows: usize,
+    /// Session date → such rows of it.
+    pub by_day: BTreeMap<NaiveDate, usize>,
+}
+
+impl OffOpenLabels {
+    /// No row was off the open.
+    pub fn is_empty(&self) -> bool {
+        self.rows == 0
+    }
+
+    /// Counts one row of `date` when `label` is off the open.
+    pub fn note(&mut self, date: NaiveDate, label: DailyLabel) {
+        if let DailyLabel::OffOpen { .. } = label {
+            self.rows += 1;
+            *self.by_day.entry(date).or_insert(0) += 1;
+        }
+    }
+
+    /// Adds another read's count.
+    pub fn absorb(&mut self, other: &OffOpenLabels) {
+        self.rows += other.rows;
+        for (day, n) in &other.by_day {
+            *self.by_day.entry(*day).or_insert(0) += n;
+        }
+    }
+
+    /// One line: the count and the sessions, `YYYY-MM-DD=n` each.
+    pub fn summary(&self) -> String {
+        let days: Vec<String> = self
+            .by_day
+            .iter()
+            .map(|(day, n)| format!("{day}={n}"))
+            .collect();
+        format!(
+            "{} D1 row(s) labelled off the calendar's regular open, read by their session date \
+             ({} session(s): {})",
+            self.rows,
+            self.by_day.len(),
+            days.join(", ")
+        )
+    }
+}
+
 /// The daily fact of one committed `D1` row (module doc, "A lake row as a
-/// daily fact"), on `route` under `provider`, received at `ingested_at_ns`.
-///
-/// `calendar` is the row's market's — the boot calendar. Refused
-/// ([`SourceError::Row`]): a market code the calendar is not for, a day the
-/// calendar does not know, a closed day, a label that is not the day's
-/// regular open, a quality or market code outside the contract, a price
-/// scale finer than the market's and the lake's finest, and a result that
-/// breaks the PIT-4 order.
-/// Prices and turnover are the row's at the market's one price scale
-/// (`source.rs`, "One price scale per market").
+/// daily fact"), on `route` under `provider`, received at `ingested_at_ns` —
+/// [`daily_fact_labelled`] without the label.
 pub fn daily_fact(
     row: &BarRow,
     calendar: &dyn MarketCalendar,
@@ -532,6 +607,30 @@ pub fn daily_fact(
     provider: ProviderId,
     ingested_at_ns: i64,
 ) -> Result<NormalizedFact, SourceError> {
+    daily_fact_labelled(row, calendar, route, provider, ingested_at_ns).map(|(fact, _)| fact)
+}
+
+/// The daily fact of one committed `D1` row (module doc, "A lake row as a
+/// daily fact"), on `route` under `provider`, received at `ingested_at_ns`,
+/// and how its label stands to the calendar's regular open of its session.
+///
+/// `calendar` is the row's market's — the boot calendar. The row is the fact
+/// of the session its market-local date names (module doc, "The session, not
+/// the label"): its label's time of day is reported ([`DailyLabel`]), not
+/// judged. Refused ([`SourceError::Row`]): a market code the calendar is not
+/// for, a day the calendar does not know, a closed day, a quality or market
+/// code outside the contract, a price scale finer than the market's and the
+/// lake's finest, and a result that breaks the PIT-4 order (a bar received
+/// before its session completed).
+/// Prices and turnover are the row's at the market's one price scale
+/// (`source.rs`, "One price scale per market").
+pub fn daily_fact_labelled(
+    row: &BarRow,
+    calendar: &dyn MarketCalendar,
+    route: &str,
+    provider: ProviderId,
+    ingested_at_ns: i64,
+) -> Result<(NormalizedFact, DailyLabel), SourceError> {
     let mut scaled = row.clone();
     at_market_scale(&mut scaled)?;
     let row = &scaled;
@@ -567,13 +666,14 @@ pub fn daily_fact(
         }
         Err(other) => return Err(SourceError::Row(format!("{}: {other}", at()))),
     };
-    if day.start_ns != row.ts_ns {
-        return Err(SourceError::Row(format!(
-            "{}: a daily row is labelled at its day's regular open {}",
-            at(),
-            day.start_ns
-        )));
-    }
+    // The session is the row's date; its label's time of day is reported.
+    let label = if day.start_ns == row.ts_ns {
+        DailyLabel::AtOpen
+    } else {
+        DailyLabel::OffOpen {
+            open_ns: day.start_ns,
+        }
+    };
     let price = |raw: i64| {
         Fixed::new(raw, row.price_scale).map_err(|error| SourceError::Row(error.to_string()))
     };
@@ -607,7 +707,7 @@ pub fn daily_fact(
     };
     fact.validate(ingested_at_ns)
         .map_err(|error| SourceError::Row(format!("{}: {error}", at())))?;
-    Ok(fact)
+    Ok((fact, label))
 }
 
 /// Opens the committed generation of a daily partition and checks what the
@@ -720,6 +820,8 @@ pub struct LakeDailySource {
     pending: VecDeque<NormalizedFact>,
     coverage: DailyCoverage,
     covered: Vec<CoveredSession>,
+    off_open: OffOpenLabels,
+    sessions: SessionReport,
 }
 
 impl LakeDailySource {
@@ -757,13 +859,17 @@ impl LakeDailySource {
         let covered = covered_sessions(partition, &coverage, &committed, calendar)?;
         let mut ordered: Vec<(i64, u64, String, NormalizedFact)> =
             Vec::with_capacity(committed.rows.len().min(universe.len().saturating_mul(31)));
+        let mut off_open = OffOpenLabels::default();
+        let zone = market_tz(calendar.market());
         for (index, row) in committed.rows.iter().enumerate() {
             if !universe.contains(&row.instrument_id) {
                 left.row(&row.instrument_id);
                 continue;
             }
             let ingested_at_ns = ingest_of(row, &committed, ingest)?;
-            let fact = daily_fact(row, calendar, route, provider.clone(), ingested_at_ns)?;
+            let (fact, label) =
+                daily_fact_labelled(row, calendar, route, provider.clone(), ingested_at_ns)?;
+            off_open.note(local_datetime(row.ts_ns, zone).date_naive(), label);
             let source_seq = u64::try_from(index)
                 .map_err(|_| SourceError::Contract("generation row index overflows".into()))?;
             let stable_id = format!("{}|{}|{}", row.instrument_id, row.ts_ns, row.revision);
@@ -783,6 +889,8 @@ impl LakeDailySource {
             pending: ordered.into_iter().map(|(_, _, _, fact)| fact).collect(),
             coverage,
             covered,
+            off_open,
+            sessions: committed.sessions,
         })
     }
 
@@ -802,6 +910,20 @@ impl LakeDailySource {
     /// "Coverage").
     pub fn covered_sessions(&self) -> &[CoveredSession] {
         &self.covered
+    }
+
+    /// The universe's rows labelled off the calendar's regular open of their
+    /// session — each read by its session date (module doc, "The session,
+    /// not the label").
+    pub const fn off_open_labels(&self) -> &OffOpenLabels {
+        &self.off_open
+    }
+
+    /// What the one-bar-per-session rule (`stock_lake::d1_session`) dropped
+    /// from the generation when it was read — of every instrument, the
+    /// universe's or not.
+    pub const fn sessions(&self) -> &SessionReport {
+        &self.sessions
     }
 }
 
@@ -850,6 +972,14 @@ pub struct BackfillReport {
     /// What they state about each session of the range (module doc,
     /// "Coverage"), for the history's instruments.
     pub coverage: DailyCoverage,
+    /// The range's rows of the history's instruments labelled off the
+    /// calendar's regular open of their session — each read by its session
+    /// date (module doc, "The session, not the label"), deferred ones
+    /// included.
+    pub off_open: OffOpenLabels,
+    /// What the one-bar-per-session rule (`stock_lake::d1_session`) dropped
+    /// from the generations read, every instrument's, all months absorbed.
+    pub sessions: SessionReport,
 }
 
 impl BackfillReport {
@@ -998,6 +1128,8 @@ impl LakeDailyBackfill {
         };
         let mut restated = false;
         let mut deferred = 0;
+        let mut off_open = OffOpenLabels::default();
+        let mut sessions = SessionReport::default();
         let daily_capability = CapabilityId(DAILY.to_string());
         let weekly_capability = CapabilityId(WEEKLY.to_string());
         let keeps_weeks = bars.capacity(Timeframe::W1).is_some();
@@ -1071,13 +1203,14 @@ impl LakeDailyBackfill {
                 }
                 read += 1;
                 let ingested_at_ns = ingest_of(row, &committed, history.ingest)?;
-                let fact = daily_fact(
+                let (fact, label) = daily_fact_labelled(
                     row,
                     calendar,
                     &history.route,
                     history.provider.clone(),
                     ingested_at_ns,
                 )?;
+                off_open.note(date, label);
                 if fact.ingested_at_ns > read_ns {
                     deferred += 1;
                     continue;
@@ -1100,8 +1233,9 @@ impl LakeDailyBackfill {
                 read,
                 left.scope(&history.instruments),
             ));
+            sessions.absorb(committed.sessions);
             // The generation's rows go before its days are admitted.
-            drop(committed);
+            drop(committed.rows);
             admission.admit(bars, &days, read_ns, history, calendar)?;
             drop(days);
             month = month.checked_add_months(Months::new(1)).ok_or_else(|| {
@@ -1115,6 +1249,8 @@ impl LakeDailyBackfill {
             deferred,
             partitions,
             coverage,
+            off_open,
+            sessions,
         })
     }
 }
@@ -1237,6 +1373,24 @@ impl super::runner::DailyBackfill for LakeDailyBackfill {
     ) -> crate::service::Result<super::runner::DailyWarmup> {
         let report = LakeDailyBackfill::backfill_as_of(self, bars, until_ns, now_ns)
             .map_err(|error| crate::service::HostError::Composition(error.to_string()))?;
+        // The warmup's one record of what it read differently from the rows'
+        // labels (module doc, "The session, not the label"): the runner keeps
+        // only its counts of bars, so the diagnostic goes to the log here.
+        if !report.off_open.is_empty() || !report.sessions.is_clean() {
+            eprintln!(
+                "{}",
+                serde_json::json!({
+                    "event": "DAILY_BACKFILL_SESSIONS",
+                    "market": self.history.market.code(),
+                    "from": self.history.from.to_string(),
+                    "to": self.history.to.to_string(),
+                    "off_open_rows": report.off_open.rows,
+                    "off_open_sessions": report.off_open.by_day.len(),
+                    "off_open": report.off_open.summary(),
+                    "d1_sessions": report.sessions.summary(),
+                })
+            );
+        }
         let mut restated = BTreeSet::new();
         if report.restated {
             restated.insert(self.history.market.code());

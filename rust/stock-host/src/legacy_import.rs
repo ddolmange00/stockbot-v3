@@ -129,8 +129,6 @@ pub enum SourceId {
     KosdaqIndexHistory,
     /// `vix_term_structure_path()` (`load_term_structure`).
     VixTermStructure,
-    /// `<state>/quote_poll.json` (`quotes_snapshot` — only its `session` block).
-    QuotePoll,
     /// `kis_sector_master_cache_path()` (`UniverseReader._load`).
     KisSectorMaster,
     /// `us_universe_master_cache_path()` (`UniverseReader._load_us`).
@@ -152,7 +150,7 @@ pub enum SourceId {
 
 impl SourceId {
     /// Every source, in the order the health model lists them.
-    pub const ALL: [SourceId; 20] = [
+    pub const ALL: [SourceId; 19] = [
         SourceId::SurfaceSnapshot,
         SourceId::KillSwitch,
         SourceId::EntryPause,
@@ -164,7 +162,6 @@ impl SourceId {
         SourceId::KospiIndexHistory,
         SourceId::KosdaqIndexHistory,
         SourceId::VixTermStructure,
-        SourceId::QuotePoll,
         SourceId::KisSectorMaster,
         SourceId::UsUniverseMaster,
         SourceId::UsShadowBook,
@@ -189,7 +186,6 @@ impl SourceId {
             SourceId::KospiIndexHistory => "kospi_index_history",
             SourceId::KosdaqIndexHistory => "kosdaq_index_history",
             SourceId::VixTermStructure => "vix_term_structure",
-            SourceId::QuotePoll => "quote_poll",
             SourceId::KisSectorMaster => "kis_sector_master",
             SourceId::UsUniverseMaster => "us_universe_master",
             SourceId::UsShadowBook => "us_shadow_book",
@@ -217,7 +213,6 @@ impl SourceId {
             SourceId::KospiIndexHistory => "data/state/kospi_index_history.json",
             SourceId::KosdaqIndexHistory => "data/state/kosdaq_index_history.json",
             SourceId::VixTermStructure => "data/observe/vix_term_structure.json",
-            SourceId::QuotePoll => "data/state/quote_poll.json",
             SourceId::KisSectorMaster => "data/state/kis_sector_master.json",
             SourceId::UsUniverseMaster => "data/state/us_universe_master.json",
             SourceId::UsShadowBook => "data/us/state/us_shadow_book.json",
@@ -554,30 +549,6 @@ pub fn parse_ledger_tail(bytes: &[u8]) -> Result<LedgerTail, String> {
     })
 }
 
-/// `quote_poll.json`, reduced to the two top-level keys the index strip reads.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct QuoteSession {
-    /// Whether the document is an object.
-    pub is_object: bool,
-    /// `document.get("session")` (the worker's `kr_phase`/`us_phase` block).
-    pub session: Option<Value>,
-    /// `document.get("generated_at_utc")`.
-    pub generated_at_utc: Option<Value>,
-}
-
-/// Parses `quote_poll.json` without materialising its `quotes`/`failures`.
-pub fn parse_quote_session(bytes: &[u8]) -> Result<QuoteSession, String> {
-    let digest = surface::parse_picked(bytes, &["session", "generated_at_utc"])?;
-    Ok(match digest {
-        None => QuoteSession::default(),
-        Some(mut fields) => QuoteSession {
-            is_object: true,
-            session: fields.remove("session"),
-            generated_at_utc: fields.remove("generated_at_utc"),
-        },
-    })
-}
-
 /// `sorted(p.name for p in control_requests_dir.glob("*.json"))`.
 ///
 /// Missing directory = `[]` (the Python glob yields nothing). A listing that
@@ -635,8 +606,6 @@ pub struct Sources {
     pub kosdaq_history: Slot<Value>,
     /// `vix_term_structure.json`.
     pub vix: Slot<Value>,
-    /// `quote_poll.json` session block.
-    pub quote_poll: Slot<QuoteSession>,
     /// KR universe index.
     pub kr_master: Slot<Vec<UniverseItem>>,
     /// US universe index.
@@ -710,7 +679,6 @@ impl Importer {
                 kospi_history: Slot::new(SourceId::KospiIndexHistory),
                 kosdaq_history: Slot::new(SourceId::KosdaqIndexHistory),
                 vix: Slot::new(SourceId::VixTermStructure),
-                quote_poll: Slot::new(SourceId::QuotePoll),
                 kr_master: Slot::new(SourceId::KisSectorMaster),
                 us_master: Slot::new(SourceId::UsUniverseMaster),
                 us_book: Slot::new(SourceId::UsShadowBook),
@@ -795,10 +763,6 @@ impl Importer {
         note(
             SourceId::VixTermStructure,
             sources.vix.poll_file(&root, parse_json),
-        );
-        note(
-            SourceId::QuotePoll,
-            sources.quote_poll.poll_file(&root, parse_quote_session),
         );
         note(
             SourceId::KisSectorMaster,
@@ -894,7 +858,6 @@ impl Importer {
             SourceId::KospiIndexHistory => FileState::of(&s.kospi_history),
             SourceId::KosdaqIndexHistory => FileState::of(&s.kosdaq_history),
             SourceId::VixTermStructure => FileState::of(&s.vix),
-            SourceId::QuotePoll => FileState::of(&s.quote_poll),
             SourceId::KisSectorMaster => FileState::of(&s.kr_master),
             SourceId::UsUniverseMaster => FileState::of(&s.us_master),
             SourceId::UsShadowBook => FileState::of(&s.us_book),

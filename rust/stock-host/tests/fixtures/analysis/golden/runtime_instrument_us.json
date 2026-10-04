@@ -160,6 +160,7 @@
           "revision": 1,
           "scenario_id": "scn-us-a",
           "stop": "224.00",
+          "structure_floor": null,
           "target": "248.00",
           "wait_label": "M15 종가 돌파"
         },
@@ -235,6 +236,7 @@
             "revision": 1,
             "scenario_id": "scn-us-a",
             "stop": "224.00",
+            "structure_floor": null,
             "target": "248.00",
             "wait_label": "M15 종가 돌파"
           },

@@ -1,0 +1,128 @@
+{
+  "data": {
+    "blank_reason": null,
+    "markets": [
+      {
+        "blank_reason": null,
+        "calendar_revision": "XKRX:fixture:2025-11-03..2026-12-31",
+        "day": "TRADING_DAY",
+        "day_reason": null,
+        "market": "KR",
+        "next": {
+          "at": "2025-11-13T00:50:00.000000Z",
+          "state": "OPEN_AUCTION"
+        },
+        "phases": [
+          {
+            "from": "2025-11-13T00:00:00.000000Z",
+            "state": "PRE_OPEN",
+            "until": "2025-11-13T00:50:00.000000Z"
+          },
+          {
+            "from": "2025-11-13T00:50:00.000000Z",
+            "state": "OPEN_AUCTION",
+            "until": "2025-11-13T01:00:00.000000Z"
+          },
+          {
+            "from": "2025-11-13T01:00:00.000000Z",
+            "state": "REGULAR",
+            "until": "2025-11-13T07:20:00.000000Z"
+          },
+          {
+            "from": "2025-11-13T07:20:00.000000Z",
+            "state": "CLOSE_AUCTION",
+            "until": "2025-11-13T07:40:00.000000Z"
+          },
+          {
+            "from": "2025-11-13T07:40:00.000000Z",
+            "state": "AFTER_HOURS",
+            "until": "2025-11-13T11:00:00.000000Z"
+          }
+        ],
+        "session_complete": "2025-11-13T07:30:00.000000Z",
+        "session_date": "2025-11-13",
+        "special": {
+          "changes": [
+            {
+              "boundary": "pre_open",
+              "standard": "08:00",
+              "stated": "09:00"
+            },
+            {
+              "boundary": "open_auction",
+              "standard": "08:50",
+              "stated": "09:50"
+            },
+            {
+              "boundary": "regular_open",
+              "standard": "09:00",
+              "stated": "10:00"
+            },
+            {
+              "boundary": "close_auction",
+              "standard": "15:20",
+              "stated": "16:20"
+            },
+            {
+              "boundary": "after_hours",
+              "standard": "15:40",
+              "stated": "16:40"
+            },
+            {
+              "boundary": "session_complete",
+              "standard": "15:30",
+              "stated": "16:30"
+            }
+          ],
+          "note": "달력 지정 특별 장시간(KST) — 정규장 개장 10:00(평소 09:00) · 정규장 종료 16:30(평소 15:30)",
+          "provisional": false
+        },
+        "state": "PRE_OPEN",
+        "status": "READY",
+        "time_zone": "Asia/Seoul"
+      },
+      {
+        "blank_reason": null,
+        "calendar_revision": "XNYS-rule:fixture",
+        "day": "TRADING_DAY",
+        "day_reason": null,
+        "market": "US",
+        "next": {
+          "at": "2025-11-13T01:00:00.000000Z",
+          "state": "CLOSED"
+        },
+        "phases": [
+          {
+            "from": "2025-11-12T09:00:00.000000Z",
+            "state": "PRE_OPEN",
+            "until": "2025-11-12T14:30:00.000000Z"
+          },
+          {
+            "from": "2025-11-12T14:30:00.000000Z",
+            "state": "REGULAR",
+            "until": "2025-11-12T21:00:00.000000Z"
+          },
+          {
+            "from": "2025-11-12T21:00:00.000000Z",
+            "state": "AFTER_HOURS",
+            "until": "2025-11-13T01:00:00.000000Z"
+          }
+        ],
+        "session_complete": "2025-11-12T21:00:00.000000Z",
+        "session_date": "2025-11-12",
+        "special": null,
+        "state": "AFTER_HOURS",
+        "status": "READY",
+        "time_zone": "America/New_York"
+      }
+    ]
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "name": "shadow_config",
+      "path": "C:/stock/deploy/shadow_config.json",
+      "status": "OK"
+    }
+  ]
+}

@@ -21,17 +21,52 @@
 //! | `wait.zone` · `stop.zone` | the support/resistance zone at the trigger / at the stop's floor | `stock_data::structure::zones` over the completed bars (the chart overlay's wire form, `chart::zone_value`), nearest within the engine's own merge tolerance |
 //! | `evidence.structure` | structure sources at those zones, the latest swing break | `market_structure` (observe-only, DAT-25) |
 //! | `evidence.edge` | conditional frequencies with sample size and interval | the chart's MEA-16 overlay (`chart::edge::edge_overlay`) — the instrument's own events and the committed market cross-section; observe-only, never a gate |
-//! | `stop` | the stop **as the current rule computes it** | the coordinates above — floor (`base_low`) − 0.4 ATR, at least 1.0 ATR under the entry; this module restates the formula, it never moves the stop |
-//! | `ladder` | starter · main · leg 2 · leg 3 | the active package's tranche policy (`plans_starter`): `SWING_3_TRANCHE_V1` = one leg, the whole 1R; the starter-and-ladder kernel (`stock_strategy::swing_ladder` — `decide_starter`, `plan_starter_ladder`) on the runner's own inputs (key-level supports below the price, `FEATURE.atr_14` on the price grid), shown as the active plan or, when the active version does not plan it, in the `if_active` column |
-//! | `reward` | target or none, TP rungs in R | the coordinates and the package's position policy (`tp1_r`, `tp2_r`, trail) |
-//! | `against` | the evidence against | the facts above read by the fixed rules in [`rules_value`] (missing grade axes, small samples, an interval under one half, resistance inside the chase band or before the first take-profit, a stop wider than the 8 % cap, an ineligible Family, an untracked instrument, a bearish last swing break) |
+//! | `stop` | the stop **as the pinned package's rule computes it** | the coordinates above — V1 scenarios: floor (`base_low`) − 0.4 ATR, at least 1.0 ATR under the entry; §4-1 scenarios: the hard stop `H = X − cushion`; this module restates the formula, it never moves the stop |
+//! | `invalidation_model` | `X`, `H`, the cushion, the close confirmation, EXIT_BY_AVG, `STOP_TOO_WIDE` on `anchor − H`, the weakening record | §4-1 packages only (`SWING_PM_V3`, "Plan models" below): `X` = the scenario's structure floor (the runner's frozen `structure_floor`, or the request evaluation's `floor`), `H` = its stop, the package's `SWING_PM_V3` keys, `manage.rs` `x_broken` for the threshold, the runner's `SCENARIO_WEAKENED` tape links of the candidate (`scan.rs` "Weakening") |
+//! | `ladder` | starter · main · leg 2 · leg 3 | the pinned package's plan model ("Plan models"): `SWING_3_TRANCHE_V1` = one leg, the whole 1R; `SWING_STARTER_LADDER_V1` = `stock_strategy::swing_ladder` `decide_starter`, `plan_starter_ladder`; `SWING_INVALIDATION_LADDER_V1` = `plan_invalidation_ladder` ([`x_plan`]) — on the runner's own inputs (key-level supports below the price, `FEATURE.atr_14` on the price grid), shown as the active plan or, when the active version does not plan a ladder, in the `if_active` column |
+//! | `reward` | target or none, TP rungs in R; §4-1: reward/risk on the planned average, a multiplier only | the coordinates and the package's position policy (`tp1_r`, `tp2_r`, trail) |
+//! | `against` | the evidence against | the facts above read by the fixed rules in [`rules_value`] (missing grade axes, small samples, an interval under one half, resistance inside the chase band or before the first take-profit, a stop wider than the package's cap, an ineligible Family, an untracked instrument, a bearish last swing break, a candidate pinned to a version that is not active, a recorded weakening) |
 //!
 //! The last price is the latest completed daily close (the lake has no
 //! intraday bars), as in the scenario route; `gaps[]` says so.
+//!
+//! # Plan models (version-aware)
+//!
+//! The plan is the one the package **the scenario is pinned to** declares,
+//! decided as the runner decides it ([`plan_model`]): a `SWING_PM_V3` position
+//! policy is the §4-1 invalidation model (`plan.rs` `x_model_of` — the
+//! compiler holds it together with `SWING_SCENARIO_FACTORY_V2`,
+//! `SWING_INVALIDATION_LADDER_V1` and `INVALIDATION_HARD_STOP_V1`), else a
+//! starter-planning tranche policy (`plans_starter`) is the §5-2 starter
+//! ladder, else one tranche. A runner candidate pinned to another version than
+//! the active one is planned under its own version's registered package
+//! (`read` resolves it read-only from `package_record` and re-verifies it as
+//! the active set's members are), and the answer says the runner does not
+//! work it (`PIN_NOT_ACTIVE`); a version that cannot be read falls back to the
+//! request-time evaluation under the active package, with a gap.
+//!
+//! # The §4-1 plan ([`x_plan`])
+//!
+//! The runner's starter sizing (`plan.rs` `size_starter_x`), step for step,
+//! on a **reference account** — no account is read here: NAV
+//! [`REFERENCE_NAV`] (raw money at the price scale), 1R = the package's risk
+//! budget of it (`RISK_BUDGETS`, 50 bp), the notional cap the runner's
+//! `NOTIONAL_CAP_PPM` (20 %), no ADV clip, every sizing axis neutral. The
+//! refusals in the runner's order (`ALREADY_CROSSED_ANCHOR`,
+//! `NO_INVALIDATION_LINE`, `INSIDE_INVALIDATION`, `STOP_TOO_WIDE` =
+//! `(anchor − H) × 10⁶ > cap_ppm × anchor`, the notional cap below one share),
+//! then `stock_strategy::swing_ladder::plan_invalidation_ladder` itself, then
+//! reward/risk on the planned average (`(target − avg) / (avg − H)` under 3
+//! halves the budget and plans again; no target = ×1.0). The quantities are
+//! the reference account's; the screen shows their shares of the plan and the
+//! planned average, which a real account reproduces up to whole-share
+//! rounding (`gaps[]` `quantity`). The main entry's limit is the trigger's
+//! breakout chase limit — the cap of the package's only eligible Family
+//! (`F02`); another Family is not entered at all (the `FAMILY` condition).
 
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::Router;
 use axum::extract::rejection::QueryRejection;
@@ -58,32 +93,49 @@ use stock_domain::arrow_schema::Timeframe;
 use stock_domain::family::Family;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::{Fixed, Price, RoundMode};
+use stock_strategy::VerifiedPackage;
 use stock_strategy::ir::NormalizedStrategyIr;
 use stock_strategy::policy_params::PositionPolicyParams;
 use stock_strategy::swing_ladder::{
-    ApproachSide, LadderGeometry, StarterFacts, StarterGrade, StarterLadderInput, decide_starter,
+    ApproachSide, InvalidationLadder, InvalidationLadderInput, LadderGeometry, LadderRefusal,
+    StarterFacts, StarterGrade, StarterLadderInput, decide_starter, plan_invalidation_ladder,
     plan_starter_ladder, split_quantities,
 };
 
 use super::analysis::chart::edge::{EdgeInput, edge_overlay};
 use super::analysis::{self, COMPOSITE_KIND, bot, chart, last, read_model};
 use super::outlook::{self, px_text, reason_word, zone_px};
-use super::runtime::Answer;
+use super::runtime::read as runtime_db;
+use super::runtime::{Answer, RuntimeConfig};
 use super::scenario::{self, Evaluation, bp, feature_atr, local_date_text, px};
 use super::server::AppState;
 use crate::composition::derive::{KR_TURNOVER_FLOOR_KRW, US_TURNOVER_FLOOR_USD, lane_breakout};
 use crate::composition::derive_acc::walk;
 use crate::composition::discovery::weeks_before;
+use crate::composition::manage::US_CLOSE_JUDGEMENT_LEAD_MINUTES;
 use crate::composition::plan::{
-    ChaseArchetype, MAX_STOP_WIDTH_BP, STARTER_LADDER_POLICIES, chase_archetype, plans_starter,
+    ChaseArchetype, MAX_STOP_WIDTH_BP, NOTIONAL_CAP_PPM, RISK_BUDGETS, STARTER_LADDER_POLICIES,
+    chase_archetype, plans_starter,
 };
 use crate::legacy_import::SourceStatus;
+use rusqlite::OptionalExtension;
+use stock_domain::sqlite::RUNTIME_SCHEMA_VERSION;
+use stock_domain::sqlite::registry;
 
 /// `ui.symbol_plan.v1`.
 pub const SYMBOL_PLAN: &str = "ui.symbol_plan.v1";
 /// The template and reading-rule revision of this model (a change of any
 /// sentence, rule or field bumps it).
-pub const PLAN_RULE: &str = "symbol_plan.2026-10-03.1";
+pub const PLAN_RULE: &str = "symbol_plan.2026-10-04.1";
+/// The reference account the §4-1 plan is sized on (module doc, "The §4-1
+/// plan"): raw money at the price scale — 1R of it is 10¹⁰ raw units at the
+/// 50 bp budget, so the kernel's whole-share floors move a tranche's share of
+/// the plan by well under 0.01 %.
+pub const REFERENCE_NAV: i128 = 2_000_000_000_000;
+/// Parts per million in one.
+const PPM: i128 = 1_000_000;
+/// `plan.rs` `RR_HALF_PPM`: reward/risk under 3 halves the budget.
+const RR_HALF_PPM: i128 = 500_000;
 /// The authored S04 version whose capital policy plans the starter and the
 /// ladder (`strategies/packages/S04_SWING_BREAKOUT/1.1.0` — the test below
 /// compiles it and checks its tranche policy).
@@ -159,6 +211,9 @@ pub struct RunnerView {
     pub candidate: Option<Value>,
     /// The candidate's grade document (`Display::candidate_grade`).
     pub grade: Option<Value>,
+    /// The candidate's `SCENARIO_WEAKENED` records (`scan.rs` "Weakening"),
+    /// RFC 3339, newest first; `None` = not read (no candidate, or no tape).
+    pub weakened: Option<Vec<String>>,
 }
 
 impl RunnerView {
@@ -197,8 +252,350 @@ impl RunnerView {
             tracked_blank_reason: data["tracked_blank_reason"].as_str().map(str::to_string),
             candidate,
             grade,
+            weakened: None,
         }
     }
+
+    /// The chosen candidate's `SCENARIO_WEAKENED` records, from the runner's
+    /// tape read beside the candidates (candidate id → RFC 3339, newest
+    /// first). A candidate the map does not name was not read.
+    #[must_use]
+    pub fn with_weakened(mut self, weakened: &BTreeMap<String, Vec<String>>) -> Self {
+        self.weakened = self
+            .candidate
+            .as_ref()
+            .and_then(|row| row["candidate_id"].as_str())
+            .and_then(|id| weakened.get(id))
+            .cloned();
+        self
+    }
+
+    /// The version the candidate's package pin names (`strategy_version`).
+    pub fn pinned_version(&self) -> Option<&str> {
+        self.candidate
+            .as_ref()
+            .and_then(|row| row["strategy_version"].as_str())
+    }
+}
+
+// ── the plan model ──────────────────────────────────────────────────────────
+
+/// The §4-1 keys of a `SWING_PM_V3` package the plan states.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct XRules {
+    /// `stop_width_cap_pct`, ppm of the anchor.
+    pub width_cap_ppm: u32,
+    /// `hard_stop_cushion_atr`, ppm of the ATR.
+    pub cushion_atr_ppm: u32,
+    /// `invalidation_confirm_tf` (`D1`).
+    pub confirm_tf: &'static str,
+    /// `invalidation_confirm_bars`.
+    pub confirm_bars: u32,
+    /// `invalidation_confirm_buffer_bps`.
+    pub confirm_buffer_bps: u32,
+}
+
+/// How the pinned package plans its entry (module doc, "Plan models").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlanModel {
+    /// `SWING_PM_V3`: the §4-1 invalidation model.
+    XModel(XRules),
+    /// A starter-planning tranche policy (`SWING_STARTER_LADDER_V1`).
+    StarterLadder,
+    /// One tranche, the whole 1R at the trigger.
+    OneTranche,
+}
+
+impl PlanModel {
+    /// Stable contract string.
+    pub const fn code(self) -> &'static str {
+        match self {
+            PlanModel::XModel(_) => "X_MODEL",
+            PlanModel::StarterLadder => "STARTER_LADDER",
+            PlanModel::OneTranche => "ONE_TRANCHE",
+        }
+    }
+}
+
+/// The plan model of `ir`, decided as the runner decides it (`plan.rs`
+/// `x_model_of`, then `plans_starter`).
+pub fn plan_model(ir: &NormalizedStrategyIr) -> PlanModel {
+    if let Ok(PositionPolicyParams::Swing(params)) = stock_strategy::position_policy_params(ir)
+        && let Some(v3) = params.v3()
+    {
+        return PlanModel::XModel(XRules {
+            width_cap_ppm: v3.stop_width_cap_ppm(),
+            cushion_atr_ppm: v3.hard_stop_cushion_atr_ppm(),
+            confirm_tf: v3.invalidation_confirm_tf().code(),
+            confirm_bars: v3.invalidation_confirm_bars(),
+            confirm_buffer_bps: v3.invalidation_confirm_buffer_bps(),
+        });
+    }
+    if plans_starter(&ir.capital_policy) {
+        PlanModel::StarterLadder
+    } else {
+        PlanModel::OneTranche
+    }
+}
+
+/// The 1R budget, in basis points of NAV, the package's risk policy names
+/// (`plan.rs` `RISK_BUDGETS`); `None` = not one the runner sizes with.
+pub fn risk_budget_bp(ir: &NormalizedStrategyIr) -> Option<u32> {
+    match &ir.capital_policy {
+        stock_domain::capital::CapitalPolicy::RiskBased {
+            risk_budget_policy_ref,
+            ..
+        } => RISK_BUDGETS
+            .iter()
+            .find(|(id, _)| *id == risk_budget_policy_ref.as_str())
+            .map(|(_, bp)| *bp),
+        _ => None,
+    }
+}
+
+// ── the §4-1 plan ───────────────────────────────────────────────────────────
+
+/// What [`x_plan`] reads — the runner's starter inputs (`plan.rs`
+/// `size_starter_x`) and the account it is sized on.
+#[derive(Clone, Copy, Debug)]
+pub struct XPlanInput<'a> {
+    pub market: MarketId,
+    /// The scenario's entry (the anchor).
+    pub trigger: Price,
+    /// The scenario's stop: the hard stop `H`.
+    pub hard_stop: Price,
+    /// The scenario's structure floor: the invalidation line `X`.
+    pub x: Option<Price>,
+    /// The starter's limit, on the tick grid.
+    pub starter_limit: Price,
+    /// The main entry's limit (the trigger's chase limit); `None` = none.
+    pub main_limit: Option<Price>,
+    pub target: Option<Price>,
+    /// Support levels below the starter (raw).
+    pub supports_below: &'a [i128],
+    /// Daily ATR on the price grid (raw).
+    pub atr: Option<i128>,
+    pub rules: XRules,
+    /// The 1R budget in basis points of NAV.
+    pub risk_bp: u32,
+    /// NAV (raw money at the price scale).
+    pub nav: i128,
+    /// The notional one order may take (raw money); `None` = not clipped.
+    pub order_cap: Option<i128>,
+}
+
+/// [`x_plan`]'s plan.
+#[derive(Clone, Debug, PartialEq)]
+pub struct XPlan {
+    /// The kernel's plan at the final budget.
+    pub ladder: InvalidationLadder,
+    /// 1R after the reward/risk multiplier (raw money).
+    pub budget_1r: i128,
+    /// The notional cap (raw money).
+    pub notional_cap: i128,
+    /// The reward/risk multiplier, ppm (1.0 or 0.5).
+    pub rr_mult_ppm: i128,
+    /// `(target − avg) / (avg − H)` on the first plan's average; `None`
+    /// without a target.
+    pub rr: Option<f64>,
+}
+
+/// Why [`x_plan`] plans nothing: the runner's refusal code and the sentence.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct XRefusal {
+    pub code: String,
+    pub text: String,
+}
+
+fn x_refusal(code: &str, text: String) -> XRefusal {
+    XRefusal {
+        code: code.to_string(),
+        text,
+    }
+}
+
+/// §4-1 `STOP_TOO_WIDE` (`plan.rs` `x_width_refusal`, the same exact
+/// comparison): `(anchor − H) × 10⁶ > cap_ppm × anchor`.
+pub fn x_too_wide(anchor: Price, hard_stop: Price, cap_ppm: u32) -> bool {
+    let anchor_raw = i128::from(anchor.raw());
+    (anchor_raw - i128::from(hard_stop.raw())) * PPM > i128::from(cap_ppm) * anchor_raw
+}
+
+/// The runner's §4-1 starter plan (`plan.rs` `size_starter_x`) over
+/// `input` — module doc, "The §4-1 plan". The ladder is
+/// `plan_invalidation_ladder`'s; nothing of it is recomputed here.
+pub fn x_plan(input: &XPlanInput<'_>) -> Result<XPlan, XRefusal> {
+    let market = input.market;
+    let limit = input.starter_limit;
+    let trigger = input.trigger;
+    let stop = input.hard_stop;
+    if limit.scale() != trigger.scale() || limit.raw() >= trigger.raw() {
+        return Err(x_refusal(
+            "ALREADY_CROSSED_ANCHOR",
+            format!(
+                "스타터 가격 {}이 트리거 {} 아래가 아님 — 스타터·사다리는 트리거 아래에서만",
+                money(market, limit),
+                money(market, trigger)
+            ),
+        ));
+    }
+    let Some(x) = input.x else {
+        return Err(x_refusal(
+            "NO_INVALIDATION_LINE",
+            "시나리오에 무효화선 X 가 없음 — 러너는 X 없는 계획을 세우지 않음".to_string(),
+        ));
+    };
+    if !(stop.raw() < x.raw() && x.raw() < limit.raw()) {
+        return Err(x_refusal(
+            "INSIDE_INVALIDATION",
+            format!(
+                "스타터 가격 {}이 무효화선 X {} 위가 아님 — X 아래 자리는 무효화 구간이라 사지 않음",
+                money(market, limit),
+                money(market, x)
+            ),
+        ));
+    }
+    if x_too_wide(trigger, stop, input.rules.width_cap_ppm) {
+        return Err(x_refusal(
+            "STOP_TOO_WIDE",
+            format!(
+                "트리거 {} 에서 하드 손절 H {}까지가 트리거의 {} 를 넘음 — 러너는 이 진입을 거부",
+                money(market, trigger),
+                money(market, stop),
+                ppm_pct(input.rules.width_cap_ppm)
+            ),
+        ));
+    }
+    let limit_raw = i128::from(limit.raw());
+    let budget_for = |mult_ppm: i128| input.nav * i128::from(input.risk_bp) * mult_ppm / (BP * PPM);
+    let cap = input.nav * i128::from(NOTIONAL_CAP_PPM) / PPM;
+    if cap / limit_raw < 1 {
+        return Err(x_refusal(
+            "NOTIONAL_CAP",
+            format!(
+                "종목당 한도로 스타터 가격 {}에 1주도 못 삼",
+                money(market, limit)
+            ),
+        ));
+    }
+    if let Some(order_cap) = input.order_cap
+        && order_cap / limit_raw < 1
+    {
+        return Err(x_refusal(
+            "ADV_CAP",
+            format!(
+                "거래대금 1% 한도로 스타터 가격 {}에 1주도 못 삼",
+                money(market, limit)
+            ),
+        ));
+    }
+    let ladder_at = |budget: i128| {
+        plan_invalidation_ladder(&InvalidationLadderInput {
+            market,
+            starter_limit: limit,
+            main_limit: input.main_limit,
+            invalidation: x,
+            hard_stop: stop,
+            budget_1r: budget,
+            notional_cap: cap,
+            order_cap: input.order_cap,
+            supports_below: input.supports_below,
+            atr: input.atr,
+            geometry: LadderGeometry::V1,
+        })
+        .map_err(|refusal| {
+            x_refusal(
+                refusal.code(),
+                match refusal {
+                    LadderRefusal::NoShares => "1R 로 스타터 1주도 못 삼".to_string(),
+                    LadderRefusal::Geometry => {
+                        "H < X < 스타터 순서가 아님 — 계획을 세우지 않음".to_string()
+                    }
+                    _ => format!("사다리 커널 거부 {}", refusal.code()),
+                },
+            )
+        })
+    };
+    let full = budget_for(PPM);
+    let first = ladder_at(full)?;
+    let (rr, rr_mult_ppm) = match input.target {
+        None => (None, PPM),
+        Some(target) => {
+            let qty = i128::from(first.planned_qty);
+            let average = first.planned_notional / qty;
+            let reward = i128::from(target.raw()) - average;
+            let risk = average - i128::from(stop.raw());
+            let rr = (risk > 0).then(|| reward as f64 / risk as f64);
+            (rr, if reward < 3 * risk { RR_HALF_PPM } else { PPM })
+        }
+    };
+    let budget_1r = budget_for(rr_mult_ppm);
+    let ladder = if rr_mult_ppm == PPM {
+        first
+    } else {
+        ladder_at(budget_1r)?
+    };
+    Ok(XPlan {
+        ladder,
+        budget_1r,
+        notional_cap: cap,
+        rr_mult_ppm,
+        rr,
+    })
+}
+
+/// A ppm share as a percent with up to one decimal (`80 000` → `8%`).
+fn ppm_pct(ppm: u32) -> String {
+    let tenths = (ppm + 500) / 1_000;
+    if tenths.is_multiple_of(10) {
+        format!("{}%", tenths / 10)
+    } else {
+        format!("{}.{}%", tenths / 10, tenths % 10)
+    }
+}
+
+/// An RFC 3339 instant as the market's local `MM-DD HH:MM` (the text as
+/// given when it does not parse).
+fn local_at(market: MarketId, text: &str) -> String {
+    chrono::DateTime::parse_from_rfc3339(text).map_or_else(
+        |_| text.to_string(),
+        |t| {
+            t.with_timezone(&market_tz(market))
+                .format("%m-%d %H:%M")
+                .to_string()
+        },
+    )
+}
+
+/// A ppm ratio as a decimal (`500 000` → `0.5`, `1 250 000` → `1.25`).
+fn ppm_ratio(ppm: u32) -> String {
+    let whole = ppm / 1_000_000;
+    let frac = format!("{:06}", ppm % 1_000_000);
+    let frac = frac.trim_end_matches('0');
+    if frac.is_empty() {
+        format!("{whole}")
+    } else {
+        format!("{whole}.{frac}")
+    }
+}
+
+/// `part / whole` as a percent with one decimal (half up); `—` when empty.
+fn part_pct(part: i128, whole: i128) -> String {
+    if whole <= 0 || part < 0 {
+        return "—".to_string();
+    }
+    let tenths = (part * 1_000 + whole / 2) / whole;
+    format!("{}.{}%", tenths / 10, tenths % 10)
+}
+
+/// `numerator / denominator` at the price scale plus two digits, truncated
+/// toward zero (a planned average for reading).
+fn ratio_price(numerator: i128, denominator: i128, scale: u8) -> Option<Fixed> {
+    if denominator <= 0 {
+        return None;
+    }
+    let raw = numerator * 100 / denominator;
+    Fixed::new(i64::try_from(raw).ok()?, scale + 2).ok()
 }
 
 // ── small helpers ───────────────────────────────────────────────────────────
@@ -587,6 +984,10 @@ pub struct PlanInput<'a> {
     pub runner: &'a RunnerView,
     /// The market's committed MEA-16 summaries (`None` = never computed).
     pub market_edge: &'a Result<Option<Arc<MarketEdge>>, String>,
+    /// The active package's version when `ir` is another one — the runner
+    /// candidate's pinned version (module doc, "Plan models"); `None` = `ir`
+    /// is the active package.
+    pub active_version: Option<&'a str>,
 }
 
 /// The coordinates the plan states and where they came from.
@@ -595,9 +996,21 @@ struct Coordinates {
     entry: Price,
     stop: Option<Price>,
     target: Option<Price>,
+    /// The scenario's structure floor: the runner's frozen
+    /// `structure_floor`, or the request evaluation's `floor` (§4-1: `X`).
+    floor: Option<Price>,
     expiry_at: Value,
     expired: bool,
     invalidation: Vec<(String, String)>,
+}
+
+/// Whether the runner candidate's pin names `ir`'s version (a row without
+/// `strategy_version` is taken as the plan's own).
+fn pin_matches(input: &PlanInput<'_>) -> bool {
+    input
+        .runner
+        .pinned_version()
+        .is_none_or(|version| version == input.ir.identity.version)
 }
 
 fn coordinates(input: &PlanInput<'_>, s04: &Value, scale: u8) -> Option<Coordinates> {
@@ -606,7 +1019,8 @@ fn coordinates(input: &PlanInput<'_>, s04: &Value, scale: u8) -> Option<Coordina
         .candidate
         .as_ref()
         .and_then(|row| row.get("scenario"))
-        .filter(|s| s.is_object());
+        .filter(|s| s.is_object())
+        .filter(|_| pin_matches(input));
     if let Some(s) = runner
         && let Some(entry) = str_of(s, "entry").and_then(|t| parse_price(t, scale))
     {
@@ -621,6 +1035,7 @@ fn coordinates(input: &PlanInput<'_>, s04: &Value, scale: u8) -> Option<Coordina
             entry,
             stop: str_of(s, "stop").and_then(|t| parse_price(t, scale)),
             target: str_of(s, "target").and_then(|t| parse_price(t, scale)),
+            floor: str_of(s, "structure_floor").and_then(|t| parse_price(t, scale)),
             expiry_at: expiry,
             expired,
             invalidation: s["invalidation"]
@@ -643,6 +1058,7 @@ fn coordinates(input: &PlanInput<'_>, s04: &Value, scale: u8) -> Option<Coordina
         entry,
         stop: str_of(s, "stop").and_then(|t| parse_price(t, scale)),
         target: str_of(s, "target").and_then(|t| parse_price(t, scale)),
+        floor: str_of(s, "floor").and_then(|t| parse_price(t, scale)),
         expiry_at: s["expiry_at"].clone(),
         expired: s["expired"].as_bool().unwrap_or(false),
         invalidation: input
@@ -731,6 +1147,12 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
             "수량은 러너 계좌 자본·호가·거래대금으로 발주 직전에 정함 — 계획은 비중 규칙만 싣는다",
         ),
     ];
+    if matches!(plan_model(input.ir), PlanModel::XModel(_)) {
+        gaps.push(gap(
+            "x_plan",
+            "무효화 모델 계획의 비중·계획 평단은 기준 계좌(1R = 순자산 0.5%, 종목당 한도 20%, 곱수 중립)로 잰 값 — 실제 수량은 러너 1R·호가·거래대금 1% 한도로 정하고 1주 미만 칸은 빠진다",
+        ));
+    }
     let package = package_facts(input);
     let Some(latest) = input.d1.last() else {
         return not_ready(&s04, package, gaps, "lake 에 이 종목의 완료 일봉이 없음");
@@ -850,7 +1272,18 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
     let grade_doc = runner.grade.as_ref().filter(|g| !g["grade"].is_null());
     let grade_value = grade_value(runner, grade_doc);
 
+    let model = plan_model(input.ir);
     let coords = coordinates(input, &s04, scale);
+    if !pin_matches(input) {
+        gaps.push(gap(
+            "coordinates",
+            &format!(
+                "러너 후보는 판본 {}에 고정 — 그 판본 패키지를 읽지 못해 판본 {} 규칙으로 다시 계산한 좌표를 싣는다",
+                input.runner.pinned_version().unwrap_or("—"),
+                input.ir.identity.version
+            ),
+        ));
+    }
     let s04_status = str_of(&s04, "status").unwrap_or("NOT_READY");
     let s04_code = s04["verdict"]["code"].clone();
     let s04_reason = str_of(&s04["verdict"], "reason").map(str::to_string);
@@ -924,9 +1357,12 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
         .and_then(|s| str_of(s, "floor_source"))
         .map(str::to_string);
     // The stop's zone: at the support floor the stop hangs from (a found
-    // `base_low`), else at the stop itself — never the trigger's own zone.
+    // `base_low`; §4-1: X), else at the stop itself — never the trigger's own
+    // zone.
     let stop_anchor = coords.as_ref().and_then(|c| {
-        if c.source == "REQUEST_EVALUATION" && floor_source.as_deref() == Some("base_low") {
+        if matches!(model, PlanModel::XModel(_)) && c.floor.is_some() {
+            c.floor
+        } else if c.source == "REQUEST_EVALUATION" && floor_source.as_deref() == Some("base_low") {
             floor.or(c.stop)
         } else {
             c.stop
@@ -1026,6 +1462,7 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
     // ── stop ──
     let stop = stop_value(
         market,
+        model,
         coords.as_ref(),
         chase,
         floor,
@@ -1035,32 +1472,90 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
     );
 
     // ── ladder ──
+    let starter = coords.as_ref().map(|c| {
+        starter_inputs(
+            market,
+            c,
+            close,
+            atr.map(|(fact, _)| fact),
+            family.as_ref().map(|(f, _)| *f),
+            grade_doc,
+            &key_levels(breakout.as_ref().map_or(&[][..], |b| &b.today[..])),
+        )
+    });
+    let x_planned = match (model, coords.as_ref(), starter.as_ref()) {
+        (PlanModel::XModel(rules), Some(c), Some(st)) => Some(match (c.stop, st.limit) {
+            (Some(stop), Some(limit)) => match risk_budget_bp(input.ir) {
+                Some(risk_bp) => x_plan(&XPlanInput {
+                    market,
+                    trigger: c.entry,
+                    hard_stop: stop,
+                    x: c.floor,
+                    starter_limit: limit,
+                    main_limit: chase,
+                    target: c.target,
+                    supports_below: &st.supports,
+                    atr: st.atr,
+                    rules,
+                    risk_bp,
+                    nav: REFERENCE_NAV,
+                    order_cap: None,
+                }),
+                None => Err(x_refusal(
+                    "RISK_BUDGET_UNKNOWN",
+                    "패키지의 1R 예산 정책을 러너가 모름 — 계획을 세우지 않음".to_string(),
+                )),
+            },
+            (None, _) => Err(x_refusal(
+                "NO_STOP",
+                "하드 손절 H 가 없어 계획을 세우지 않음".to_string(),
+            )),
+            (_, None) => Err(x_refusal(
+                "TICK",
+                "마지막 종가를 호가 단위에 놓을 수 없음".to_string(),
+            )),
+        }),
+        _ => None,
+    };
     let ladder = ladder_value(
         input,
         &package,
+        model,
         coords.as_ref(),
-        close,
         chase,
-        atr.map(|(fact, _)| fact),
-        family.as_ref().map(|(f, _)| *f),
-        grade_doc,
-        &key_levels(breakout.as_ref().map_or(&[][..], |b| &b.today[..])),
+        starter.as_ref(),
+        x_planned.as_ref(),
     );
 
+    // ── the §4-1 invalidation model ──
+    let invalidation_model = match model {
+        PlanModel::XModel(rules) => invalidation_model_value(
+            input,
+            rules,
+            coords.as_ref(),
+            floor_source.as_deref(),
+            invalid_price,
+        ),
+        _ => Value::Null,
+    };
+
     // ── reward · invalidation · expiry ──
-    let reward = reward_value(input, coords.as_ref());
+    let reward = reward_value(input, model, coords.as_ref(), x_planned.as_ref());
     let invalidation = invalidation_value(
         input,
+        model,
         coords.as_ref(),
         invalid_price,
         floor,
         floor_source.as_deref(),
+        &invalidation_model,
     );
     let expiry = expiry_value(market, coords.as_ref(), &s04);
 
     // ── against ──
     let against = against_value(
         input,
+        model,
         coords.as_ref(),
         chase,
         zone_set.as_ref(),
@@ -1070,6 +1565,7 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
         &items,
         last_swing_break.as_ref(),
         &reward,
+        &invalidation_model,
         fresh,
     );
 
@@ -1080,8 +1576,10 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
         chase,
         &ladder,
         &reward,
+        &invalidation_model,
         trigger_zone.map(&zone_json),
         stop_zone.map(&zone_json),
+        s04["detection"]["detected_date"].clone(),
     );
 
     let basis = json!({
@@ -1112,6 +1610,7 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
         "wait": wait,
         "evidence": evidence,
         "stop": stop,
+        "invalidation_model": invalidation_model,
         "ladder": ladder,
         "reward": reward,
         "invalidation": invalidation,
@@ -1141,6 +1640,9 @@ fn package_facts(input: &PlanInput<'_>) -> Value {
         "plans_starter": plans_starter(&input.ir.capital_policy),
         "ladder_policy": STARTER_LADDER_POLICIES[0],
         "ladder_version": LADDER_PACKAGE_VERSION,
+        "plan_model": plan_model(input.ir).code(),
+        "pinned_version": input.runner.pinned_version(),
+        "active_version": input.active_version.unwrap_or(&input.ir.identity.version),
     })
 }
 
@@ -1153,7 +1655,7 @@ fn not_ready(s04: &Value, package: Value, gaps: Vec<Value>, reason: &str) -> Val
         "basis": null,
         "package": package,
         "summary": [{"id": "now", "text": format!("지금: 계획을 세울 수 없음 — {reason}")}],
-        "now": null, "wait": null, "evidence": null, "stop": null, "ladder": null,
+        "now": null, "wait": null, "evidence": null, "stop": null, "invalidation_model": null, "ladder": null,
         "reward": null, "invalidation": [], "expiry": null, "against": [],
         "chart": {"lines": [], "zones": []},
         "rules": rules_value(),
@@ -1477,8 +1979,10 @@ fn evidence_headline(items: &[Value], last_break: Option<&Value>) -> String {
     format!("근거(관측 통계, 진입 조건 아님): {}", parts.join(" · "))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn stop_value(
     market: MarketId,
+    model: PlanModel,
     coords: Option<&Coordinates>,
     chase: Option<Price>,
     floor: Option<Price>,
@@ -1494,6 +1998,49 @@ fn stop_value(
     };
     let width_trigger = bp(c.entry, stop, c.entry);
     let width_limit = chase.and_then(|limit| bp(limit, stop, limit));
+    if let PlanModel::XModel(rules) = model {
+        // §4-1: the stop is the hard stop H = X − cushion.
+        let cushion = c
+            .floor
+            .and_then(|x| Fixed::new(x.raw() - stop.raw(), x.scale()).ok())
+            .filter(|cushion| cushion.raw() > 0);
+        let text = format!(
+            "하드 손절 H {}(트리거 대비 {}){}",
+            money(market, stop),
+            width_trigger.map_or("—".into(), |b| pct(-b)),
+            match (c.floor, cushion) {
+                (Some(x), Some(cushion)) => format!(
+                    " — 무효화선 X {}(베이스 존 하단) − 쿠션 {}({} ATR)",
+                    money(market, x),
+                    money(market, cushion),
+                    ppm_ratio(rules.cushion_atr_ppm)
+                ),
+                _ => " — 무효화선 X 없음".to_string(),
+            }
+        );
+        return json!({
+            "price": px(stop),
+            "source": c.source,
+            "basis": "HARD_STOP",
+            "floor": c.floor.map(px),
+            "floor_source": floor_source.filter(|_| c.source == "REQUEST_EVALUATION"),
+            "support_zone_sources": s04.get("scenario").filter(|s| s.is_object() && c.source == "REQUEST_EVALUATION").map(|s| s["support_zone_sources"].clone()),
+            "atr_floor_widened": null,
+            "width_bp_from_trigger": width_trigger,
+            "width_bp_from_limit": width_limit,
+            "max_width_bp": rules.width_cap_ppm / 100,
+            "width_basis": "ANCHOR_MINUS_H",
+            "formula": format!(
+                "하드 손절 H = 무효화선 X(돌파한 베이스 존 하단, 3 ATR 안) − 쿠션 {} ATR, 호가 단위 내림 — X 구조가 없으면 시나리오를 만들지 않음 · 손절 폭 = (트리거 − H) ÷ 트리거 ≤ {} · 장중 체결가가 H 이하면 확인 없이 보호 청산 — 현행 산식 그대로(이 화면은 손절을 바꾸지 않음)",
+                ppm_ratio(rules.cushion_atr_ppm),
+                ppm_pct(rules.width_cap_ppm)
+            ),
+            "zone": zone,
+            "zone_blank_reason": if zone.is_none() { json!("무효화선 근처에 겹치는 지지 존 없음") } else { Value::Null },
+            "text": text,
+            "blank_reason": null,
+        });
+    }
     let scenario = s04.get("scenario").filter(|s| s.is_object());
     let request = c.source == "REQUEST_EVALUATION";
     let floor_words = match (request, floor_source) {
@@ -1539,6 +2086,7 @@ fn stop_value(
         "width_bp_from_trigger": width_trigger,
         "width_bp_from_limit": width_limit,
         "max_width_bp": MAX_STOP_WIDTH_BP,
+        "width_basis": "LIMIT_MINUS_STOP",
         "formula": "손절 = 지지 겹침 구간 하단(3 ATR 안, 없으면 돌파선) − 0.4 ATR, 트리거보다 최소 1.0 ATR 아래, 호가 단위 내림 — 현행 산식 그대로(이 화면은 손절을 바꾸지 않음)",
         "zone": zone,
         "zone_blank_reason": if zone.is_none() { json!("손절 근처에 겹치는 지지 존 없음") } else { Value::Null },
@@ -1567,30 +2115,421 @@ fn row(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn ladder_value(
-    input: &PlanInput<'_>,
-    package: &Value,
-    coords: Option<&Coordinates>,
+/// The starter's inputs as the runner hands them to the planner
+/// (`runner.rs` starters, `plan.rs` `plan_starters`): the band, the limit (the
+/// last close on the tick grid — the runner's is the ask), the §5-2 decision,
+/// the key-level supports below the price and `FEATURE.atr_14` on the price
+/// grid.
+struct StarterInputs {
+    band_bp: u32,
+    band_lo: Option<Price>,
+    family_known: bool,
+    limit: Option<Price>,
+    eligible: bool,
+    reason: &'static str,
+    supports: Vec<i128>,
+    atr: Option<i128>,
+}
+
+fn starter_inputs(
+    market: MarketId,
+    c: &Coordinates,
     close: Price,
-    chase: Option<Price>,
     atr_fact: Option<Fixed>,
     family: Option<Family>,
     grade: Option<&Value>,
     runner_levels: &Option<KeyLevels>,
+) -> StarterInputs {
+    let band_bp = chase_archetype(family).cap_bp();
+    let band_lo = scaled(c.entry, -i64::from(band_bp), RoundMode::Up)
+        .and_then(|p| round_to_market_tick(market, p, RoundMode::Up).ok());
+    let decision = decide_starter(&StarterFacts {
+        grade: starter_grade(grade),
+        source_eligible: grade.and_then(|g| g["source_eligible"].as_bool()),
+        extended: None,
+        price: i128::from(close.raw()),
+        anchor: i128::from(c.entry.raw()),
+        approach: ApproachSide::Below,
+        band_bp,
+    });
+    let supports: Vec<i128> = runner_levels
+        .as_ref()
+        .and_then(|levels| build_structures_below(levels, Some(close), None).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|p| i128::from(p.raw()))
+        .collect();
+    StarterInputs {
+        band_bp,
+        band_lo,
+        family_known: family.is_some(),
+        limit: round_to_market_tick(market, close, RoundMode::Nearest).ok(),
+        eligible: decision.eligible,
+        reason: decision.reason,
+        supports,
+        atr: atr_fact.and_then(|f| atr_on_grid(f, close.scale())),
+    }
+}
+
+/// The starter block of the ladder.
+fn starter_json(st: &StarterInputs) -> Value {
+    json!({
+        "eligible_now": st.eligible,
+        "reason": st.reason,
+        "band_bp": st.band_bp,
+        "band_lo": st.band_lo.map(px),
+        "band_basis": if st.family_known { "RUNNER_FAMILY" } else { "FAMILY_UNKNOWN" },
+        "limit_basis": "D1_CLOSE",
+        "limit": st.limit.map(px),
+        "supports_below": st.supports.iter().map(|raw| raw.to_string()).collect::<Vec<_>>(),
+        "atr": st.atr.map(|raw| raw.to_string()),
+    })
+}
+
+/// The starter row: the band under the trigger and when it is taken.
+fn starter_row(
+    market: MarketId,
+    c: &Coordinates,
+    st: &StarterInputs,
+    share: &str,
+    planned_limit: Option<Price>,
 ) -> Value {
-    let market = input.market;
+    row(
+        "STARTER",
+        st.band_lo,
+        Some(c.entry),
+        share,
+        Some("band"),
+        format!(
+            "후보 등급 A·출처(꿀종목·SEPA·MEGA·스윙 품질 검색식) 충족, 가격이 트리거 아래 {} 안({}~{} 미만)이면 그때 호가로 즉시{}",
+            pct_abs(i64::from(st.band_bp)),
+            st.band_lo.map_or("—".into(), |p| money(market, p)),
+            money(market, c.entry),
+            planned_limit.map_or(String::new(), |limit| format!(
+                " — 마지막 종가 기준 {}",
+                money(market, limit)
+            ))
+        ),
+    )
+}
+
+/// The ladder rows in one line; `with_share` adds each tranche's share.
+fn ladder_words(
+    market: MarketId,
+    rows: &[Value],
+    st: &StarterInputs,
+    scale: u8,
+    with_share: bool,
+) -> String {
+    rows.iter()
+        .map(|r| {
+            let leg = match str_of(r, "leg") {
+                Some("STARTER") => "스타터",
+                Some("MAIN") => "본진입",
+                Some("LEG2") => "2차",
+                Some("LEG3") => "3차",
+                _ => "—",
+            };
+            let price = str_of(r, "price").and_then(|t| parse_price(t, scale));
+            let to = str_of(r, "price_to").and_then(|t| parse_price(t, scale));
+            let share = str_of(r, "share").unwrap_or("");
+            let tail = if with_share && str_of(r, "leg") != Some("STARTER") {
+                format!("({share})")
+            } else {
+                String::new()
+            };
+            match (str_of(r, "leg"), price, to) {
+                (Some("STARTER"), lo, Some(t)) => format!(
+                    "{leg} {}~{} 미만에서 {share}({})",
+                    lo.map_or("—".into(), |p| money(market, p)),
+                    money(market, t),
+                    if st.eligible {
+                        "마지막 종가 기준 지금 조건 충족".to_string()
+                    } else {
+                        format!("지금 미충족: {}", starter_reason_word(st.reason))
+                    }
+                ),
+                (_, Some(p), Some(t)) => {
+                    format!("{leg} {}~{}{tail}", money(market, p), money(market, t))
+                }
+                (_, Some(p), None) => format!("{leg} {}{tail}", money(market, p)),
+                _ => format!("{leg} —"),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" → ")
+}
+
+/// A leg's source in words.
+fn leg_source_words(code: &str) -> &'static str {
+    match code {
+        "structure" => "아래 지지 레벨",
+        "atr" => "ATR 바닥",
+        _ => "되돌림 구간",
+    }
+}
+
+fn ladder_value(
+    input: &PlanInput<'_>,
+    package: &Value,
+    model: PlanModel,
+    coords: Option<&Coordinates>,
+    chase: Option<Price>,
+    starter: Option<&StarterInputs>,
+    x_planned: Option<&Result<XPlan, XRefusal>>,
+) -> Value {
     let active = package["plans_starter"].as_bool().unwrap_or(false);
     let version = str_of(package, "version").unwrap_or("—").to_string();
     let tranche = str_of(package, "tranche_policy").unwrap_or("—").to_string();
-    let share_rule = "스타터 = 계획 수량의 1/3(올림) · 2차 ≤ 스타터 · 3차 = 나머지(≤ 2차) — 세 칸 합계가 1R 계획 수량, 본진입은 스타터가 남긴 1R 잔여(2·3차와 같은 잔여의 다른 갈래), 손절은 하나";
-    let Some(c) = coords else {
+    let (Some(c), Some(st)) = (coords, starter) else {
         return json!({
             "active": active, "version": version, "tranche_policy": tranche,
-            "rows": [], "if_active": null, "share_rule": share_rule,
+            "model": model.code(),
+            "rows": [], "if_active": null,
+            "share_rule": if matches!(model, PlanModel::XModel(_)) { X_SHARE_RULE } else { V1_SHARE_RULE },
             "text": null, "blank_reason": "시나리오가 없어 진입 사다리도 없음",
         });
     };
+    match (model, x_planned) {
+        (PlanModel::XModel(_), Some(planned)) => {
+            x_ladder_value(input.market, &version, &tranche, c, chase, st, planned)
+        }
+        _ => v1_ladder_value(input.market, active, &version, &tranche, c, chase, st),
+    }
+}
+
+const V1_SHARE_RULE: &str = "스타터 = 계획 수량의 1/3(올림) · 2차 ≤ 스타터 · 3차 = 나머지(≤ 2차) — 세 칸 합계가 1R 계획 수량, 본진입은 스타터가 남긴 1R 잔여(2·3차와 같은 잔여의 다른 갈래), 손절은 하나";
+const X_SHARE_RULE: &str = "전 트랜치(스타터·본진입·2·3차)가 모두 체결된다고 보고 계획 평단 기준 Σ 수량×(가격 − 하드 손절 H) ≤ 1R — 비중은 트랜치 3개 이하면 균등, 4개면 3:2:2:2 · 2·3차는 무효화선 X 위·스타터 아래에만 · 2·3차 자리가 없으면 스타터 1/3 + 본진입(트리거 확인) 2/3 — 1R 전부를 스타터에 즉시 싣지 않는다(본진입 자리도 없으면 스타터만 1R 의 1/3) · 본진입 뒤에도 2·3차 유지 · 기간 안에 만료된 2·3차는 다음 거래일 같은 값으로 다시 건다(X 유지·시나리오 유효·kill 이력 없음)";
+
+/// The §4-1 ladder (module doc, "The §4-1 plan"): [`x_plan`]'s tranches as
+/// shares of the plan.
+fn x_ladder_value(
+    market: MarketId,
+    version: &str,
+    tranche: &str,
+    c: &Coordinates,
+    chase: Option<Price>,
+    st: &StarterInputs,
+    planned: &Result<XPlan, XRefusal>,
+) -> Value {
+    // The runner's trigger path when no starter was placed (`plan.rs` `size`,
+    // X-model branch): one entry of the whole 1R at the chase limit. A starter
+    // plan never puts the whole 1R in at once — with no ladder room it is a
+    // third now and two thirds at the trigger (§4-1, STR-27 M6).
+    let single_entry = json!({
+        "leg": "MAIN",
+        "basis": "NO_STARTER",
+        "price": px(c.entry),
+        "price_to": chase.map(px),
+        "share": "1R 전부",
+        "text": format!(
+            "스타터를 걸지 않았을 때만: 트리거 {} 돌파 확인으로 지정가 {}까지 본진입 한 번에 1R 전부(사다리 없음, 1주당 위험 = 지정가 − 하드 손절 H) — 스타터를 건 계획은 1R 전부를 스타터에 싣지 않는다(2·3차 자리가 없으면 스타터 1/3 + 본진입 2/3)",
+            money(market, c.entry),
+            chase.map_or("—".into(), |p| money(market, p))
+        ),
+    });
+    let starter = starter_json(st);
+    let (Ok(plan), Some(h)) = (planned, c.stop) else {
+        let refusal = planned.as_ref().err().map_or_else(
+            || json!({"code": "NO_STOP", "text": "하드 손절 H 가 없어 계획을 세우지 않음"}),
+            |r| json!({"code": r.code, "text": r.text}),
+        );
+        let rows = vec![
+            starter_row(market, c, st, "—", None),
+            row(
+                "MAIN",
+                Some(c.entry),
+                chase,
+                "1R 전부",
+                Some("trigger"),
+                str_of(&single_entry, "text").unwrap_or("").to_string(),
+            ),
+        ];
+        let text = format!(
+            "진입(판본 {version}, 무효화 모델): {} (스타터·2·3차: {})",
+            ladder_words(market, &rows, st, c.entry.scale(), false),
+            str_of(&refusal, "text").unwrap_or("—")
+        );
+        return json!({
+            "active": true,
+            "version": version,
+            "tranche_policy": tranche,
+            "model": "X_MODEL",
+            "rows": rows,
+            "starter": starter,
+            "refusal": refusal,
+            "x_plan": null,
+            "single_entry": single_entry,
+            "if_active": null,
+            "share_rule": X_SHARE_RULE,
+            "split_example": null,
+            "text": text,
+            "blank_reason": null,
+        });
+    };
+    let l = &plan.ladder;
+    let h_raw = i128::from(h.raw());
+    let total_qty = i128::from(l.planned_qty);
+    let scale = c.entry.scale();
+    let tag = |mut r: Value, qty: i64, price: Price| {
+        let q = i128::from(qty);
+        r["qty_ref"] = json!(qty);
+        r["risk_share"] = json!(part_pct(
+            q * (i128::from(price.raw()) - h_raw),
+            l.planned_risk
+        ));
+        r
+    };
+    let mut rows = Vec::new();
+    rows.push(tag(
+        starter_row(
+            market,
+            c,
+            st,
+            &part_pct(i128::from(l.starter_qty), total_qty),
+            st.limit,
+        ),
+        l.starter_qty,
+        st.limit.unwrap_or(c.entry),
+    ));
+    if let Some(main) = l.main {
+        rows.push(tag(
+            row(
+                "MAIN",
+                Some(c.entry),
+                Some(main.price),
+                &part_pct(i128::from(main.qty), total_qty),
+                Some("trigger"),
+                format!(
+                    "트리거 {} 돌파 확인 시 지정가 {}까지 — 2·3차 주문은 그대로 둔다",
+                    money(market, c.entry),
+                    money(market, main.price)
+                ),
+            ),
+            main.qty,
+            main.price,
+        ));
+    }
+    for (i, (leg, source)) in l.legs.iter().zip(&l.leg_sources).enumerate() {
+        rows.push(tag(
+            row(
+                if i == 0 { "LEG2" } else { "LEG3" },
+                Some(leg.price),
+                None,
+                &part_pct(i128::from(leg.qty), total_qty),
+                Some(source.code()),
+                format!(
+                    "{} 지정가 대기(스타터 체결 뒤, 무효화선 X {} 위 {}) · 체결 안 되면 다음 거래일 같은 값으로 다시 건다(X 유지·유효기간 안)",
+                    money(market, leg.price),
+                    c.floor.map_or("—".into(), |x| money(market, x)),
+                    leg_source_words(source.code())
+                ),
+            ),
+            leg.qty,
+            leg.price,
+        ));
+    }
+    let money_at = |raw: i128| -> Value {
+        i64::try_from(raw)
+            .ok()
+            .and_then(|raw| Fixed::new(raw, scale).ok())
+            .map_or(Value::Null, |m| json!(px(m)))
+    };
+    let average = ratio_price(l.planned_notional, total_qty, scale);
+    let per_share = ratio_price(l.planned_notional - h_raw * total_qty, total_qty, scale);
+    let tranches = 1 + usize::from(l.main.is_some()) + l.legs.len();
+    // §4-1: no ladder room is a third now and two thirds at the trigger;
+    // with no main either, the starter alone on a third.
+    let split = match (l.legs.is_empty(), l.main.is_some()) {
+        (false, _) => "",
+        (true, true) => {
+            " — 무효화선 X 위·스타터 아래에 놓을 2·3차 자리가 없어 스타터 1/3 + 트리거 확인 본진입 2/3(1R 전부를 스타터에 즉시 싣지 않음)"
+        }
+        (true, false) => {
+            " — 2·3차 자리도 본진입 자리도 없어 스타터만 1R 의 1/3(나머지 2/3 는 계획하지 않음)"
+        }
+    };
+    // The notional cap binds when the plan was sized on less than 1R
+    // (`plan_invalidation_ladder` `B' = min(B, cap × D / S)`).
+    let capped = l.sized_budget < plan.budget_1r;
+    let x_text = format!(
+        "계획 평단 {}(전 트랜치 체결 가정) − 하드 손절 H {} = 1주당 위험 {} · 트랜치 {tranches}개 Σ 수량×(가격 − H) ≤ 1R{}{}",
+        average.map_or("—".into(), |p| money(market, p)),
+        money(market, h),
+        per_share.map_or("—".into(), |p| money(market, p)),
+        split,
+        if capped {
+            format!(
+                " · 종목당 한도({})에 묶여 계획 위험은 1R 의 {}",
+                ppm_pct(NOTIONAL_CAP_PPM),
+                part_pct(l.planned_risk, plan.budget_1r)
+            )
+        } else {
+            String::new()
+        }
+    );
+    let x_plan = json!({
+        "basis": "REFERENCE_NAV",
+        "reference_nav": money_at(REFERENCE_NAV),
+        "budget_1r": money_at(plan.budget_1r),
+        "notional_cap": money_at(plan.notional_cap),
+        "planned_qty": l.planned_qty,
+        "planned_notional": money_at(l.planned_notional),
+        "planned_risk": money_at(l.planned_risk),
+        "within_1r": l.planned_risk <= plan.budget_1r,
+        "sized_budget": money_at(l.sized_budget),
+        "notional_capped": capped,
+        "planned_average": average.map(px),
+        "risk_per_share": per_share.map(px),
+        "x_line": c.floor.map(px),
+        "hard_stop": px(h),
+        "tranches": tranches,
+        "rr": plan.rr,
+        "rr_mult": plan.rr_mult_ppm as f64 / PPM as f64,
+        "text": x_text,
+    });
+    let text = format!(
+        "진입(판본 {version}, 무효화 모델): {} · {x_text}{}",
+        ladder_words(market, &rows, st, c.entry.scale(), true),
+        if st.eligible {
+            String::new()
+        } else {
+            format!(
+                " · 스타터 없이 트리거 돌파 확인으로 들어가면 지정가 {}까지 본진입 1R 전부(2·3차 없음)",
+                chase.map_or("—".into(), |p| money(market, p))
+            )
+        }
+    );
+    json!({
+        "active": true,
+        "version": version,
+        "tranche_policy": tranche,
+        "model": "X_MODEL",
+        "rows": rows,
+        "starter": starter,
+        "refusal": null,
+        "x_plan": x_plan,
+        "single_entry": single_entry,
+        "if_active": null,
+        "share_rule": X_SHARE_RULE,
+        "split_example": null,
+        "text": text,
+        "blank_reason": null,
+    })
+}
+
+/// The §5-2 starter ladder (`SWING_STARTER_LADDER_V1`) — or, for a version
+/// that plans one tranche, that tranche and the starter version's ladder in
+/// the `if_active` column.
+fn v1_ladder_value(
+    market: MarketId,
+    active: bool,
+    version: &str,
+    tranche: &str,
+    c: &Coordinates,
+    chase: Option<Price>,
+    st: &StarterInputs,
+) -> Value {
     // The planner refuses an entry whose stop lies more than 8 % under its
     // limit — the chase limit (`plan.rs` `size`, and the starter's main rung).
     let main_width_ok = match (chase, c.stop) {
@@ -1623,29 +2562,7 @@ fn ladder_value(
         )
     };
     // The starter-and-ladder plan on the runner's own inputs.
-    let band_bp = chase_archetype(family).cap_bp();
-    let band_lo = scaled(c.entry, -i64::from(band_bp), RoundMode::Up)
-        .and_then(|p| round_to_market_tick(market, p, RoundMode::Up).ok());
-    let starter_limit = round_to_market_tick(market, close, RoundMode::Nearest).ok();
-    let grade_doc = grade;
-    let decision = decide_starter(&StarterFacts {
-        grade: starter_grade(grade_doc),
-        source_eligible: grade_doc.and_then(|g| g["source_eligible"].as_bool()),
-        extended: None,
-        price: i128::from(close.raw()),
-        anchor: i128::from(c.entry.raw()),
-        approach: ApproachSide::Below,
-        band_bp,
-    });
-    let supports: Vec<i128> = runner_levels
-        .as_ref()
-        .and_then(|levels| build_structures_below(levels, Some(close), None).ok())
-        .unwrap_or_default()
-        .into_iter()
-        .map(|p| i128::from(p.raw()))
-        .collect();
-    let atr_raw = atr_fact.and_then(|f| atr_on_grid(f, close.scale()));
-    let plan = match (starter_limit, c.stop) {
+    let plan = match (st.limit, c.stop) {
         (Some(limit), Some(stop)) if limit.raw() < c.entry.raw() => {
             let width_ok = (i128::from(limit.raw()) - i128::from(stop.raw())) * BP
                 <= i128::from(MAX_STOP_WIDTH_BP) * i128::from(limit.raw());
@@ -1660,16 +2577,16 @@ fn ladder_value(
                     starter_limit: limit,
                     stop,
                     planned_qty: 3,
-                    supports_below: &supports,
-                    atr: atr_raw,
+                    supports_below: &st.supports,
+                    atr: st.atr,
                     impulse: None,
                     geometry: LadderGeometry::V1,
                 })
                 .map(|ladder| (limit, ladder))
                 .map_err(|refusal| {
                     (refusal.code().to_string(), match refusal.code() {
-                        "NO_LADDER_STRUCTURE" => "스타터 아래 지지 레벨·ATR 이 없어 2·3차 자리를 정하지 못함(ATR 만으로 자리를 만들지 않음)".to_string(),
-                        "LADDER_LEGS_UNPLACEABLE" => "손절 위·스타터 아래에 2·3차를 차례로 놓을 자리가 없음".to_string(),
+                        "NO_LADDER_STRUCTURE" => "스타터 아래 지지 레벨·ATR 이 없어 2·3차 자리를 정하지 못함(ATR 만으로 자리를 만들지 않음) — 러너는 이 스타터를 받지 않음(트리거 진입만)".to_string(),
+                        "LADDER_LEGS_UNPLACEABLE" => "손절 위·스타터 아래에 2·3차를 차례로 놓을 자리가 없음 — 러너는 이 스타터를 받지 않음(트리거 진입만)".to_string(),
                         "LADDER_GEOMETRY" => "스타터 가격이 손절보다 높지 않음".to_string(),
                         other => format!("사다리 커널 거부 {other}"),
                     })
@@ -1684,22 +2601,12 @@ fn ladder_value(
         (None, _) => Err(("TICK".to_string(), "마지막 종가를 호가 단위에 놓을 수 없음".to_string())),
     };
     let ladder_rows: Vec<Value> = {
-        let mut rows = vec![row(
-            "STARTER",
-            band_lo,
-            Some(c.entry),
+        let mut rows = vec![starter_row(
+            market,
+            c,
+            st,
             "1/3",
-            Some("band"),
-            format!(
-                "후보 등급 A·출처(꿀종목·SEPA·MEGA·스윙 품질 검색식) 충족, 가격이 트리거 아래 {} 안({}~{} 미만)이면 그때 호가로 즉시{}",
-                pct_abs(i64::from(band_bp)),
-                band_lo.map_or("—".into(), |p| money(market, p)),
-                money(market, c.entry),
-                match &plan {
-                    Ok((limit, _)) => format!(" — 마지막 종가 기준 {}", money(market, *limit)),
-                    Err(_) => String::new(),
-                }
-            ),
+            plan.as_ref().ok().map(|(limit, _)| *limit),
         )];
         rows.push(main_row("1R 잔여"));
         if let Ok((_, ladder)) = &plan {
@@ -1713,81 +2620,37 @@ fn ladder_value(
                     format!(
                         "{} 지정가 대기(스타터 체결 뒤, {})",
                         money(market, leg.price),
-                        match leg.source.code() {
-                            "structure" => "아래 지지 레벨",
-                            "atr" => "ATR 바닥",
-                            _ => "되돌림 구간",
-                        }
+                        leg_source_words(leg.source.code())
                     ),
                 ));
             }
         }
         rows
     };
-    let starter = json!({
-        "eligible_now": decision.eligible,
-        "reason": decision.reason,
-        "band_bp": band_bp,
-        "band_lo": band_lo.map(px),
-        "band_basis": if family.is_some() { "RUNNER_FAMILY" } else { "FAMILY_UNKNOWN" },
-        "limit_basis": "D1_CLOSE",
-    });
+    let starter = starter_json(st);
     let refusal = plan
         .as_ref()
         .err()
         .map(|(code, text)| json!({"code": code, "text": text}));
-    let ladder_text = |rows: &[Value]| -> String {
-        rows.iter()
-            .map(|r| {
-                let leg = match str_of(r, "leg") {
-                    Some("STARTER") => "스타터",
-                    Some("MAIN") => "본진입",
-                    Some("LEG2") => "2차",
-                    Some("LEG3") => "3차",
-                    _ => "—",
-                };
-                let price = str_of(r, "price").and_then(|t| parse_price(t, close.scale()));
-                let to = str_of(r, "price_to").and_then(|t| parse_price(t, close.scale()));
-                match (str_of(r, "leg"), price, to) {
-                    (Some("STARTER"), lo, Some(t)) => format!(
-                        "{leg} {}~{} 미만에서 {}({})",
-                        lo.map_or("—".into(), |p| money(market, p)),
-                        money(market, t),
-                        str_of(r, "share").unwrap_or(""),
-                        if decision.eligible {
-                            "마지막 종가 기준 지금 조건 충족".to_string()
-                        } else {
-                            format!("지금 미충족: {}", starter_reason_word(decision.reason))
-                        }
-                    ),
-                    (_, Some(p), Some(t)) => {
-                        format!("{leg} {}~{}", money(market, p), money(market, t))
-                    }
-                    (_, Some(p), None) => format!("{leg} {}", money(market, p)),
-                    _ => format!("{leg} —"),
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(" → ")
-    };
     let full_text = format!(
         "{}{}",
-        ladder_text(&ladder_rows),
+        ladder_words(market, &ladder_rows, st, c.entry.scale(), false),
         refusal
             .as_ref()
             .and_then(|r| str_of(r, "text"))
-            .map_or(String::new(), |t| format!(" (2·3차: {t})"))
+            .map_or(String::new(), |t| format!(" (스타터·2·3차: {t})"))
     );
     if active {
         json!({
             "active": true,
             "version": version,
             "tranche_policy": tranche,
+            "model": "STARTER_LADDER",
             "rows": ladder_rows,
             "starter": starter,
             "refusal": refusal,
             "if_active": null,
-            "share_rule": share_rule,
+            "share_rule": V1_SHARE_RULE,
             "split_example": split_quantities(10),
             "text": format!("진입(판본 {version}): {full_text}"),
             "blank_reason": null,
@@ -1798,6 +2661,7 @@ fn ladder_value(
             "active": false,
             "version": version,
             "tranche_policy": tranche,
+            "model": "ONE_TRANCHE",
             "rows": current,
             "starter": null,
             "refusal": null,
@@ -1809,7 +2673,7 @@ fn ladder_value(
                 "refusal": refusal,
                 "text": full_text,
             },
-            "share_rule": share_rule,
+            "share_rule": V1_SHARE_RULE,
             "split_example": split_quantities(10),
             "text": format!(
                 "진입: 지금 판본 {version}은 1트랜치(트리거에서 1R 한 번, 사다리 판본 {LADDER_PACKAGE_VERSION} 미활성) · {LADDER_PACKAGE_VERSION} 활성 시 {full_text}"
@@ -1819,7 +2683,12 @@ fn ladder_value(
     }
 }
 
-fn reward_value(input: &PlanInput<'_>, coords: Option<&Coordinates>) -> Value {
+fn reward_value(
+    input: &PlanInput<'_>,
+    model: PlanModel,
+    coords: Option<&Coordinates>,
+    x_planned: Option<&Result<XPlan, XRefusal>>,
+) -> Value {
     let market = input.market;
     let params = stock_strategy::position_policy_params(input.ir).ok();
     let Some(c) = coords else {
@@ -1867,10 +2736,22 @@ fn reward_value(input: &PlanInput<'_>, coords: Option<&Coordinates>) -> Value {
             ))
         })
         .collect();
-    let target_text = match (c.target, rr) {
-        (Some(t), Some(rr)) => format!("목표 {}(손익비 {rr:.1})", money(market, t)),
-        (Some(t), None) => format!("목표 {}", money(market, t)),
-        (None, _) => "목표가 없음(추적 청산)".to_string(),
+    // §4-1 "손익비는 진입 거절 사유가 아니다": the X model's reward/risk is on
+    // the planned average and only scales the budget.
+    let x_rr = match (model, x_planned) {
+        (PlanModel::XModel(_), Some(Ok(plan))) => Some((plan.rr, plan.rr_mult_ppm)),
+        _ => None,
+    };
+    let target_text = match (c.target, rr, x_rr) {
+        (Some(t), _, Some((Some(rr), mult))) => format!(
+            "목표 {}(계획 평단 기준 손익비 {rr:.1} — 곱수 ×{}, 진입 거절 사유 아님)",
+            money(market, t),
+            ppm_ratio(u32::try_from(mult).unwrap_or(0))
+        ),
+        (Some(t), Some(rr), _) => format!("목표 {}(손익비 {rr:.1})", money(market, t)),
+        (Some(t), None, _) => format!("목표 {}", money(market, t)),
+        (None, _, Some(_)) => "목표가 없음(추적 청산, 손익비 곱수 ×1)".to_string(),
+        (None, _, None) => "목표가 없음(추적 청산)".to_string(),
     };
     let text = format!(
         "{target_text}{}",
@@ -1884,6 +2765,10 @@ fn reward_value(input: &PlanInput<'_>, coords: Option<&Coordinates>) -> Value {
         "target": c.target.map(px),
         "target_rule": if c.target.is_none() { json!("TRAIL") } else { json!("PRICE") },
         "rr": rr,
+        "rr_basis": if x_rr.is_some() { "PLANNED_AVERAGE" } else { "TRIGGER" },
+        "rr_planned_average": x_rr.and_then(|(rr, _)| rr),
+        "rr_mult": x_rr.map(|(_, mult)| mult as f64 / PPM as f64),
+        "rr_floor": if matches!(model, PlanModel::XModel(_)) { Value::Null } else { json!(1.5) },
         "risk_per_share": risk.map(px),
         "take_profit": rungs,
         "take_profit_basis": "TRIGGER_PLUS_R",
@@ -1893,17 +2778,200 @@ fn reward_value(input: &PlanInput<'_>, coords: Option<&Coordinates>) -> Value {
     })
 }
 
+/// The §4-1 block (`invalidation_model`): `X`, `H`, the cushion, the close
+/// confirmation and its exits, the width rule, the weakening record.
+fn invalidation_model_value(
+    input: &PlanInput<'_>,
+    rules: XRules,
+    coords: Option<&Coordinates>,
+    floor_source: Option<&str>,
+    weak_below: Option<Price>,
+) -> Value {
+    let market = input.market;
+    let Some(c) = coords else {
+        return json!({"x": null, "hard_stop": null, "text": null, "blank_reason": "시나리오가 없어 무효화선도 없음"});
+    };
+    let x = c.floor;
+    let h = c.stop;
+    let cushion = match (x, h) {
+        (Some(x), Some(h)) => Fixed::new(x.raw() - h.raw(), x.scale())
+            .ok()
+            .filter(|d| d.raw() > 0),
+        _ => None,
+    };
+    // `manage.rs` `x_broken`: a close under `X × (1 − buffer)` — shown as the
+    // first price on the grid that is not under it.
+    let confirm_below =
+        x.and_then(|x| scaled(x, -i64::from(rules.confirm_buffer_bps), RoundMode::Up));
+    // `manage.rs` `close_confirm_window`: KR the closing call auction (its VI
+    // extension included), US one fixed instant `US_CLOSE_JUDGEMENT_LEAD_MINUTES`
+    // before the regular session's completion — both judged (§4-1 판정 시점
+    // 근사).
+    let (confirm_status, confirm_reason) = ("READY", Value::Null);
+    let width_bp = h.and_then(|h| bp(c.entry, h, c.entry));
+    let too_wide = h.is_some_and(|h| x_too_wide(c.entry, h, rules.width_cap_ppm));
+    let weakening = match (&input.runner.weakened, input.runner.candidate.is_some()) {
+        (Some(list), true) if c.source == "RUNNER_CANDIDATE" => json!({
+            "code": "SCENARIO_WEAKENED",
+            "state": if list.is_empty() { "NOT_RECORDED" } else { "RECORDED" },
+            "count": list.len(),
+            "last_at": list.first(),
+            "below": weak_below.map(px),
+            "blank_reason": null,
+        }),
+        _ => json!({
+            "code": "SCENARIO_WEAKENED",
+            "state": null,
+            "count": null,
+            "last_at": null,
+            "below": weak_below.map(px),
+            "blank_reason": if c.source == "RUNNER_CANDIDATE" {
+                "러너 기록(결정 테이프)을 읽지 못함"
+            } else {
+                "약화 기록은 러너 후보에만 남는다 — 이 종목은 지금 러너 후보가 아님"
+            },
+        }),
+    };
+    let weak_text = format!(
+        "돌파 뒤 15분봉 종가가 {}(트리거 -{}) 미만이면 약화로 기록만 한다(무효화 아님 — 진입·2·3차 그대로){}",
+        weak_below.map_or("—".into(), |p| money(market, p)),
+        pct_abs(TRIGGER_BREAK_BUFFER_BP),
+        match (weakening["state"].as_str(), weakening["last_at"].as_str()) {
+            (Some("RECORDED"), Some(at)) => format!(
+                " · 러너 약화 기록 {}건(마지막 {})",
+                weakening["count"],
+                local_at(market, at)
+            ),
+            (Some("NOT_RECORDED"), _) => " · 러너 약화 기록 없음".to_string(),
+            _ => String::new(),
+        }
+    );
+    let confirm_text = match market {
+        MarketId::Kr => format!(
+            "보유 중 종가 단일가 직전 마지막 체결가(일봉 종가 근사 — VI 로 단일가가 연장되면 연장 종료까지)가 {}(무효화선 X -{}) 미만으로 {}번 마감하면 무효 확정 → 평단 아래면 손절 청산, 평단 이상이면 익절·본절 청산(전량)",
+            confirm_below.map_or("—".into(), |p| money(market, p)),
+            pct_abs(i64::from(rules.confirm_buffer_bps)),
+            rules.confirm_bars
+        ),
+        MarketId::Us => {
+            let lead = US_CLOSE_JUDGEMENT_LEAD_MINUTES;
+            let instant = stock_data::calendar::session_complete_minute(MarketId::Us, false)
+                .minutes_since_midnight()
+                .saturating_sub(lead);
+            format!(
+                "보유 중 정규장 종료 {lead}분 전({:02}:{:02} ET, 조기폐장일은 그날 종료 {lead}분 전) 고정 시점 1회의 최신 체결가(일봉 종가 근사)가 {}(무효화선 X -{}) 미만으로 {}번 마감하면 무효 확정 → 남은 {lead}분 안에 청산 — 평단 아래면 손절 청산, 평단 이상이면 익절·본절 청산(전량)",
+                instant / 60,
+                instant % 60,
+                confirm_below.map_or("—".into(), |p| money(market, p)),
+                pct_abs(i64::from(rules.confirm_buffer_bps)),
+                rules.confirm_bars
+            )
+        }
+    };
+    let text = format!(
+        "무효화선 X {}{} · 하드 손절 H {}(X − {} ATR) · {confirm_text} · 장중 체결가가 H 이하면 확인 없이 보호 청산 · X 위의 하락은 정상 눌림(2·3차 자리) — 지표 악화만으로는 무효화하지 않음",
+        x.map_or("—".into(), |p| money(market, p)),
+        match (c.source, floor_source) {
+            ("REQUEST_EVALUATION", Some("base_low")) => "(돌파한 베이스 존 하단)".to_string(),
+            ("RUNNER_CANDIDATE", _) => "(러너 시나리오가 고정한 구조 레벨)".to_string(),
+            _ => String::new(),
+        },
+        h.map_or("—".into(), |p| money(market, p)),
+        ppm_ratio(rules.cushion_atr_ppm),
+    );
+    json!({
+        "x": x.map(px),
+        "x_source": if c.source == "RUNNER_CANDIDATE" { json!("RUNNER_STRUCTURE_FLOOR") } else { json!(floor_source) },
+        "hard_stop": h.map(px),
+        "cushion": cushion.map(px),
+        "cushion_atr": f64::from(rules.cushion_atr_ppm) / 1_000_000.0,
+        "rule_spec": "invalidation_line_close_break",
+        "hard_stop_spec": "hard_stop_intraday_touch",
+        "confirm": {
+            "tf": rules.confirm_tf,
+            "bars": rules.confirm_bars,
+            "buffer_bps": rules.confirm_buffer_bps,
+            "below": confirm_below.map(px),
+            "status": confirm_status,
+            "blank_reason": confirm_reason,
+            "text": confirm_text,
+        },
+        "exits": [
+            {"code": "EXIT_BY_AVG_STOP_LOSS", "when": "무효 확정 때 가격 < 평단 — 손절 청산(전량, 시장가)"},
+            {"code": "EXIT_BY_AVG_TAKE_PROFIT", "when": "무효 확정 때 가격 ≥ 평단 — 익절·본절 청산(전량, 시장가)"},
+        ],
+        "width": {
+            "basis": "ANCHOR_MINUS_H",
+            "bp": width_bp,
+            "cap_bp": rules.width_cap_ppm / 100,
+            "too_wide": too_wide,
+        },
+        "weakening": weakening,
+        "weakening_text": weak_text,
+        "text": text,
+        "blank_reason": if x.is_none() { json!("시나리오에 무효화선 X 가 없음 — 러너는 X 없는 계획을 세우지 않음") } else { Value::Null },
+    })
+}
+
 fn invalidation_value(
     input: &PlanInput<'_>,
+    model: PlanModel,
     coords: Option<&Coordinates>,
     invalid_price: Option<Price>,
     floor: Option<Price>,
     floor_source: Option<&str>,
+    x_model: &Value,
 ) -> Value {
     let market = input.market;
     let Some(c) = coords else {
         return json!([]);
     };
+    if let PlanModel::XModel(_) = model {
+        // §4-1: no pre-entry guard; the three are judged on a held lot.
+        let confirm_ready = x_model["confirm"]["status"] == "READY";
+        let out: Vec<Value> = c
+            .invalidation
+            .iter()
+            .map(|(kind, spec)| {
+                let (price, evaluated, text) = match spec.as_str() {
+                    "invalidation_line_close_break" => (
+                        x_model["confirm"]["below"].clone(),
+                        confirm_ready,
+                        str_of(&x_model["confirm"], "text")
+                            .unwrap_or("무효화선 X 종가 이탈")
+                            .to_string(),
+                    ),
+                    "hard_stop_intraday_touch" => (
+                        c.stop.map_or(Value::Null, |p| json!(px(p))),
+                        true,
+                        format!(
+                            "장중 체결가가 하드 손절 H {} 이하면 확인 없이 보호 청산",
+                            c.stop.map_or("—".into(), |p| money(market, p))
+                        ),
+                    ),
+                    "adverse_disclosure_block" => (
+                        Value::Null,
+                        true,
+                        "차단 대상 악재 공시가 나오면 즉시 보호 청산".to_string(),
+                    ),
+                    other => (
+                        Value::Null,
+                        false,
+                        format!("{other}(문장 틀 없음 — 원 코드)"),
+                    ),
+                };
+                json!({
+                    "kind": kind,
+                    "spec": spec,
+                    "price": price,
+                    "evaluated_by_runner": evaluated,
+                    "stage": "HOLDING",
+                    "text": text,
+                })
+            })
+            .collect();
+        return Value::Array(out);
+    }
     let guard = match &input.ir.entry.invalidate {
         stock_strategy::ir::InvalidationGuard::Expression(expression) => Some(expression.as_str()),
         stock_strategy::ir::InvalidationGuard::Absent => None,
@@ -1941,6 +3009,7 @@ fn invalidation_value(
             "spec": spec,
             "price": price.map(px),
             "evaluated_by_runner": evaluated,
+            "stage": if evaluated { "PRE_ENTRY" } else { "DECLARED" },
             "text": if evaluated { text } else { format!("{text}(시나리오 선언 — 러너가 진입 전에 판정하는 무효화는 트리거 재이탈 하나)") },
         }));
     }
@@ -1976,6 +3045,7 @@ fn expiry_value(market: MarketId, coords: Option<&Coordinates>, s04: &Value) -> 
 #[allow(clippy::too_many_arguments)]
 fn against_value(
     input: &PlanInput<'_>,
+    model: PlanModel,
     coords: Option<&Coordinates>,
     chase: Option<Price>,
     zone_set: Option<&ZoneSet>,
@@ -1985,6 +3055,7 @@ fn against_value(
     items: &[Value],
     last_break: Option<&Value>,
     reward: &Value,
+    x_model: &Value,
     fresh: Option<bool>,
 ) -> Value {
     let market = input.market;
@@ -1995,6 +3066,28 @@ fn against_value(
             "NOT_TRACKED",
             "러너 유니버스 밖 종목 — 러너는 이 계획대로 매매하지 않음(같은 규칙의 분석용 계산)"
                 .into(),
+        );
+    }
+    if let Some(active) = input.active_version
+        && active != input.ir.identity.version
+    {
+        push(
+            "PIN_NOT_ACTIVE",
+            format!(
+                "러너 후보는 판본 {}에 고정 — 활성 판본 {active}이 아니라 러너는 이 후보로 진입하지 않음(이 계획은 그 판본 규칙)",
+                input.ir.identity.version
+            ),
+        );
+    }
+    if x_model["weakening"]["state"] == "RECORDED" {
+        push(
+            "SCENARIO_WEAKENED",
+            format!(
+                "돌파 뒤 트리거 아래로 되밀린 약화 기록 {}건(마지막 {}) — 무효화는 아님",
+                x_model["weakening"]["count"],
+                str_of(&x_model["weakening"], "last_at")
+                    .map_or("—".to_string(), |at| local_at(market, at))
+            ),
         );
     }
     if fresh == Some(false) {
@@ -2105,7 +3198,20 @@ fn against_value(
             }
             break;
         }
-        if let (Some(stop), Some(limit)) = (c.stop, chase)
+        if let PlanModel::XModel(rules) = model {
+            if let Some(stop) = c.stop
+                && x_too_wide(c.entry, stop, rules.width_cap_ppm)
+            {
+                push(
+                    "STOP_TOO_WIDE",
+                    format!(
+                        "트리거 {} 대비 하드 손절 H 폭이 {} 를 넘음 — 러너는 이 진입을 거부",
+                        money(market, c.entry),
+                        ppm_pct(rules.width_cap_ppm)
+                    ),
+                );
+            }
+        } else if let (Some(stop), Some(limit)) = (c.stop, chase)
             && (i128::from(limit.raw()) - i128::from(stop.raw())) * BP
                 > i128::from(MAX_STOP_WIDTH_BP) * i128::from(limit.raw())
         {
@@ -2163,14 +3269,17 @@ fn grade_axis_word(code: &str) -> &str {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn chart_value(
     market: MarketId,
     coords: Option<&Coordinates>,
     chase: Option<Price>,
     ladder: &Value,
     reward: &Value,
+    x_model: &Value,
     trigger_zone: Option<Value>,
     stop_zone: Option<Value>,
+    detected: Value,
 ) -> Value {
     let mut lines = Vec::new();
     let mut line = |key: &str, role: &str, price: Option<String>, label: String| {
@@ -2178,6 +3287,7 @@ fn chart_value(
             lines.push(json!({"key": key, "role": role, "price": price, "label": label}));
         }
     };
+    let x_line = str_of(x_model, "x").map(str::to_string);
     if let Some(c) = coords {
         line(
             "plan:trigger",
@@ -2198,7 +3308,26 @@ fn chart_value(
             "plan:stop",
             "STOP",
             c.stop.map(px),
-            format!("손절 {}", c.stop.map_or("—".into(), |p| money(market, p))),
+            format!(
+                "{} {}",
+                if x_model.is_null() {
+                    "손절"
+                } else {
+                    "하드 손절 H"
+                },
+                c.stop.map_or("—".into(), |p| money(market, p))
+            ),
+        );
+        line(
+            "plan:x",
+            "X_LINE",
+            x_line.clone(),
+            format!(
+                "무효화선 X {}",
+                x_line
+                    .as_deref()
+                    .map_or("—".into(), |t| zone_money(market, t))
+            ),
         );
     }
     let rows = if ladder["active"] == Value::Bool(true) {
@@ -2250,13 +3379,38 @@ fn chart_value(
             "기다리는 자리",
             trigger_zone,
         ),
-        ("plan:stop_zone", "STOP_ZONE", "손절 근거", stop_zone),
+        (
+            "plan:stop_zone",
+            "STOP_ZONE",
+            if x_model.is_null() {
+                "손절 근거"
+            } else {
+                "무효화 근거 존"
+            },
+            stop_zone,
+        ),
     ] {
         if let Some(z) = zone {
             zones.push(json!({
                 "key": key, "role": role, "label": label,
                 "zone_id": z["id"].clone(), "lo": z["lo"].clone(), "hi": z["hi"].clone(),
                 "from": z["created_at"].clone(),
+            }));
+        }
+    }
+    // §4-1 bands: the normal pullback band (X to the trigger — where the
+    // legs wait) and the cushion (H to X — under the line, not yet the stop).
+    if let (Some(c), Some(x)) = (coords, x_line.as_deref()) {
+        zones.push(json!({
+            "key": "plan:ladder_band", "role": "LADDER_BAND",
+            "label": "정상 눌림 대역(X~트리거, 2·3차 자리)",
+            "zone_id": null, "lo": x, "hi": px(c.entry), "from": detected,
+        }));
+        if let Some(h) = c.stop {
+            zones.push(json!({
+                "key": "plan:cushion", "role": "HARD_STOP_CUSHION",
+                "label": "쿠션(H~X, 확인 대기 구간)",
+                "zone_id": null, "lo": px(h), "hi": x, "from": detected,
             }));
         }
     }
@@ -2281,8 +3435,10 @@ pub fn rules_value() -> Value {
             {"code": "TRIGGER_ZONE_REJECTS", "when": format!("트리거 존이 저항(BEAR)이고 되밀림 95% 구간 하단 ≥ {}", share(CI_HALF))},
             {"code": "RESISTANCE_IN_CHASE", "when": "트리거 위 첫 저항 존 하단 ≤ 추격 상한"},
             {"code": "RESISTANCE_BEFORE_TP1", "when": "트리거 위 첫 저항 존 하단 < 1차 익절가"},
-            {"code": "STOP_TOO_WIDE", "when": "(추격 상한 − 손절) / 추격 상한 > 8% — 러너 거부 규칙과 같음"},
+            {"code": "STOP_TOO_WIDE", "when": "(추격 상한 − 손절) / 추격 상한 > 8% — 무효화 모델 판본은 (트리거 − 하드 손절 H) / 트리거 > 패키지 상한 — 러너 거부 규칙과 같음"},
             {"code": "STRUCTURE_BEAR", "when": "마지막 스윙 깊이 구조 돌파가 하락"},
+            {"code": "PIN_NOT_ACTIVE", "when": "러너 후보가 고정된 판본이 지금 활성 판본이 아님"},
+            {"code": "SCENARIO_WEAKENED", "when": "러너가 이 후보의 약화(돌파 뒤 트리거 아래 되밀림)를 기록함"},
         ],
         "note": "읽기 규칙일 뿐 진입·사이징·차단 입력이 아님. 통계는 관측 전용",
     })
@@ -2297,6 +3453,7 @@ fn no_plan_reason<'a>(status_reason: &'a Value, s04: &'a Value) -> &'a str {
         Some("ENTRY_UNREACHABLE") => "트리거가 도달 범위 밖",
         Some("HORIZON_EXPIRED") => "검출 뒤 5거래일 유효기간 지남",
         Some("CALENDAR_UNKNOWN") => "거래일 달력이 마지막 주를 모름",
+        Some("NO_INVALIDATION_STRUCTURE") => "트리거 아래 무효화선으로 쓸 베이스 존 없음",
         _ => str_of(status_reason, "reason")
             .or_else(|| str_of(&s04["verdict"], "reason"))
             .unwrap_or("사유 미상"),
@@ -2430,6 +3587,82 @@ fn summary_lines(
 
 // ── the request ─────────────────────────────────────────────────────────────
 
+/// Packages of pinned versions read back, by `(state dir, package id)`: a
+/// package row never changes once registered, so its verification need not
+/// be repeated.
+static PINNED: Mutex<BTreeMap<String, Arc<VerifiedPackage>>> = Mutex::new(BTreeMap::new());
+
+/// The registered package of `strategy_id@version` (module doc, "Plan
+/// models"), read through a read-only connection and verified as the active
+/// set's members are: its stored bytes through `load_spkg` under this
+/// build's registries, and the proof compared back against the row's
+/// identity. `Err` = why there is none to plan with.
+fn pinned_package(
+    config: &RuntimeConfig,
+    strategy_id: &str,
+    version: &str,
+    now_ns: i64,
+) -> Result<Arc<VerifiedPackage>, String> {
+    let Some(dir) = config.state_dirs.first() else {
+        return Err("러너 배포(--runtime-state) 미지정".into());
+    };
+    let (file, conn) =
+        runtime_db::open_checked(dir, runtime_db::RUNTIME_DB, RUNTIME_SCHEMA_VERSION);
+    let Some(conn) = conn else {
+        return Err(file
+            .reason
+            .unwrap_or_else(|| format!("{} 을 열 수 없음", runtime_db::RUNTIME_DB)));
+    };
+    let package_id: Option<String> = conn
+        .query_row(
+            "SELECT package_id FROM package_record WHERE strategy_id = ?1 AND version = ?2",
+            rusqlite::params![strategy_id, version],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?;
+    let Some(package_id) = package_id else {
+        return Err(format!(
+            "러너 후보가 고정된 {strategy_id}@{version} 패키지가 등록돼 있지 않음"
+        ));
+    };
+    let key = format!("{}|{package_id}", dir.display());
+    if let Some(held) = PINNED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&key)
+    {
+        return Ok(Arc::clone(held));
+    }
+    let record = registry::package_record(&conn, &package_id)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("패키지 {package_id} 를 읽지 못함"))?;
+    let ctx = crate::packages::context(now_ns).map_err(|error| error.to_string())?;
+    let verified = stock_strategy::load_spkg(&record.spkg_pb, &ctx).map_err(|error| {
+        format!(
+            "{strategy_id}@{version} 패키지가 이 빌드에서 검증되지 않음 — {}",
+            error.code()
+        )
+    })?;
+    let identity = &verified.compiled.frozen.ir.identity;
+    if verified.compiled.package_hash != record.package_id
+        || identity.strategy_id != strategy_id
+        || identity.version != version
+        || record.strategy_id != strategy_id
+        || record.version != version
+    {
+        return Err(format!(
+            "패키지 {package_id} 의 기록과 내용이 {strategy_id}@{version} 로 일치하지 않음"
+        ));
+    }
+    let verified = Arc::new(verified);
+    PINNED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(key, Arc::clone(&verified));
+    Ok(verified)
+}
+
 /// `ui.symbol_plan.v1` for one instrument at `now_us`.
 pub fn read(inputs: &outlook::Inputs<'_>, inst: &analysis::Instrument, now_us: i64) -> Answer {
     let now_ns = now_us.saturating_mul(1_000);
@@ -2451,7 +3684,7 @@ pub fn read(inputs: &outlook::Inputs<'_>, inst: &analysis::Instrument, now_us: i
             "status_reason": {"code": code, "reason": reason},
             "basis": null, "package": null,
             "summary": [{"id": "now", "text": format!("지금: 계획을 세울 수 없음 — {reason}")}],
-            "now": null, "wait": null, "evidence": null, "stop": null, "ladder": null,
+            "now": null, "wait": null, "evidence": null, "stop": null, "invalidation_model": null, "ladder": null,
             "reward": null, "invalidation": [], "expiry": null, "against": [],
             "chart": {"lines": [], "zones": []},
             "rules": rules_value(), "gaps": [],
@@ -2539,15 +3772,38 @@ pub fn read(inputs: &outlook::Inputs<'_>, inst: &analysis::Instrument, now_us: i
     ));
     let d1 = history.lane(instrument, Timeframe::D1);
     let w1 = history.lane(instrument, Timeframe::W1);
-    let runner = match bot::read_detailed(inputs.config, inputs.names, inst, now_us) {
+    let runner = match bot::read_detailed(inputs.config, inputs.names, inst, now_us, true) {
         Ok(read) => {
             files.extend(read.files);
             RunnerView::from_read(&read.data, &read.grades, strategy_id)
+                .with_weakened(&read.weakened)
         }
         Err(_) => RunnerView::unavailable(
             "UNREADABLE",
             "러너 상태 DB 를 읽지 못함 — 러너 후보·등급 없이 계산".to_string(),
         ),
+    };
+    // Version-aware (module doc, "Plan models"): a candidate pinned to
+    // another version is planned under that version's registered package.
+    let pinned = runner
+        .pinned_version()
+        .filter(|version| *version != ir.identity.version)
+        .map(|version| pinned_package(inputs.config, strategy_id, version, now_ns));
+    let (plan_ir, active_version) = match &pinned {
+        Some(Ok(verified)) => (
+            &verified.compiled.frozen.ir,
+            Some(ir.identity.version.as_str()),
+        ),
+        Some(Err(reason)) => {
+            files.push(scenario::file(
+                "pinned_package",
+                &dir,
+                SourceStatus::Unreadable,
+                Some(reason.clone()),
+            ));
+            (ir, None)
+        }
+        None => (ir, None),
     };
     let lake = inputs.root.join("data").join(stock_analysis::ANALYSIS_LAKE);
     let market_edge = stock_analysis::edge::MarketEdgeCache::global()
@@ -2556,13 +3812,14 @@ pub fn read(inputs: &outlook::Inputs<'_>, inst: &analysis::Instrument, now_us: i
     let mut data = compose(&PlanInput {
         market,
         strategy_id,
-        ir,
+        ir: plan_ir,
         d1: &d1,
         w1: &w1,
         calendar: history.calendar.as_ref(),
         now_ns,
         runner: &runner,
         market_edge: &market_edge,
+        active_version,
     });
     if let Value::Object(map) = &mut data {
         for (key, value) in &identity {

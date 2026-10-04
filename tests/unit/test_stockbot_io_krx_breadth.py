@@ -388,6 +388,35 @@ def test_a_late_ingest_of_yesterday_is_not_silently_dropped_from_the_window(tmp_
     assert any(f"{DAY}: 52주 창" in line and "없는 날 1일" in line for line in report.skipped)
 
 
+def test_what_the_one_bar_per_session_rule_dropped_is_reported_not_silent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """DAT-6: 커널이 52주 이력을 세션당 봉 하나로 읽으며 버린 것(``("d1_sessions", report)``)은 ``skipped`` 에 수로
+    남는다 — 버린 것이 없으면 줄도 없다."""
+    report_of = {
+        "rule": "d1-session.2026-10-04.1", "split_sessions": 912, "migrated_dropped": 912,
+        "agreeing_dropped": 0, "later_dropped": 0, "rows_dropped": 912,
+        "unknown": [{"instrument_id": "005930", "day": "2024-01-02", "reason": "x"}],
+        "history_split_labels": 0,
+    }  # fmt: skip
+    events: list[tuple[Any, ...]] = [("skip", "어떤 날"), ("d1_sessions", report_of)]
+    monkeypatch.setattr(hl.stockcore, "kr_highs_lows", lambda root, quotes: list(events))
+    report = hl.derive_rows(tmp_path, {DAY.isoformat(): day_quotes()}, 1)
+    assert report.rows == []
+    assert report.skipped[0] == "어떤 날"
+    assert len(report.skipped) == 2
+    line = report.skipped[1]
+    assert "두 라벨 912건" in line and "이관분 버림 912" in line and "행 912" in line
+    assert "봉 없음 1(2024-01-02)" in line and "커널" not in line
+
+    clean = dict(report_of, split_sessions=0, migrated_dropped=0, rows_dropped=0, unknown=[])
+    events[1] = ("d1_sessions", clean)
+    assert hl.derive_rows(tmp_path, {DAY.isoformat(): day_quotes()}, 1).skipped == ["어떤 날"]
+    events[1] = ("d1_sessions", dict(clean, history_split_labels=2))
+    (line,) = hl.derive_rows(tmp_path, {DAY.isoformat(): day_quotes()}, 1).skipped[1:]
+    assert "커널이 본 두 번째 라벨 2" in line
+
+
 def test_a_lake_that_does_not_reach_back_52_weeks_writes_no_row(tmp_path: Path) -> None:
     root = tmp_path / "canonical"
     fill_lake(root, skip=set(WINDOW[:30]))
