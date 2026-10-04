@@ -47,6 +47,10 @@ export interface SrZone {
 
 export interface ZoneList {
   rule_version: string | null;
+  /** `OBSERVE_ONLY` — 관측(러너 미사용). 옛 응답은 null. */
+  role: string | null;
+  /** 러너에게 이 존이 무엇인지(서버 문장, "러너 미사용 관측 — …"). 옛 응답은 null. */
+  runner: string | null;
   per_side: number | null;
   as_of: string | null;
   as_of_close: string | null;
@@ -111,6 +115,8 @@ export function parseZoneList(value: unknown, path: string): ZoneList | null {
   const counts = opt(o, 'counts');
   return {
     rule_version: strOrNull(opt(o, 'rule_version'), `${path}.rule_version`),
+    role: strOrNull(opt(o, 'role'), `${path}.role`),
+    runner: strOrNull(opt(o, 'runner'), `${path}.runner`),
     per_side: numOrNull(opt(o, 'per_side'), `${path}.per_side`),
     as_of: strOrNull(opt(o, 'as_of'), `${path}.as_of`),
     as_of_close: decimalOrNull(opt(o, 'as_of_close'), `${path}.as_of_close`),

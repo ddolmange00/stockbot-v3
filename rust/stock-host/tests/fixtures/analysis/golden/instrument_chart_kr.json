@@ -382,7 +382,9 @@
         "level_sources": "D1_ASOF_PRIOR_MA_TRENDLINE",
         "per_side": 3,
         "resistances": [],
+        "role": "OBSERVE_ONLY",
         "rule_version": "sr-zones.2026-10-03.1",
+        "runner": "러너 미사용 관측 — 러너는 주간 스윙·검출 레벨까지 넣은 가장 가까운 지지 존 하나(STRUCTURE.ZONES)를 쓰고 그 값을 DB에 남기지 않음 · 러너 시나리오·포지션 레벨 선이 먼저",
         "supports": []
       }
     },

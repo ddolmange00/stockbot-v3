@@ -1463,6 +1463,14 @@ fn swings(series: &[Row], from: usize, labels: &[String], scale: u8) -> Value {
 }
 
 /// The `zones` overlay rule in words (the desk shows it as the source note).
+/// What the chart's zones are to the runner (`zones.runner`, the
+/// desk-vs-runner audit, 2026-10-04 §A): the runner reads one nearest support
+/// zone of its own — weekly swings and the detection levels included
+/// (`composition/derive.rs` `nearest_support_zone`, `STRUCTURE.ZONES`) — and
+/// keeps no value of it in its database, so the chart cannot draw it; its
+/// scenario and position levels are drawn first (the desk's `levelsOf`).
+pub const ZONES_RUNNER: &str = "러너 미사용 관측 — 러너는 주간 스윙·검출 레벨까지 넣은 가장 가까운 지지 존 하나(STRUCTURE.ZONES)를 쓰고 그 값을 DB에 남기지 않음 · 러너 시나리오·포지션 레벨 선이 먼저";
+
 pub const ZONES_RULE_TEXT: &str = "지지·저항 존(stock_data::structure::zones) — 확정 스윙 저점·고점(스윙 겹침과 같은 규칙)마다 \
     상자 하나: 저점 존 = [저점, 저점+폭], 고점 존 = [고점−폭, 고점], 폭 = 그 봉의 꼬리를 확정 봉 ATR 0.25~0.5배로 묶음(존끼리 겹치지 않게 자름). \
     피벗은 확정 봉부터 존재(확정 지연), 0.25 ATR 안의 새 피벗은 기존 존에 합류(상자는 그대로). 상태 = 종가 기준: 반대편 마감 = 이탈(BROKEN), \
@@ -1544,6 +1552,8 @@ pub fn zones_value(set: &ZoneSet, visible_from: usize, label: &dyn Fn(usize) -> 
     };
     json!({
         "rule_version": ZONE_RULE,
+        "role": "OBSERVE_ONLY",
+        "runner": ZONES_RUNNER,
         "per_side": n,
         "as_of": as_of.map_or(Value::Null, label),
         "as_of_close": set.as_of_close.map(|p| decimal(p.raw(), i64::from(p.scale()))),

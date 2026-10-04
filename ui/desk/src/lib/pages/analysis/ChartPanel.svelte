@@ -314,7 +314,8 @@
         {#if show.bollinger}<span class="lg"><i class="dash"></i>볼린저 20·2σ</span>{/if}
         {#if data.volume_bases?.length}<span class="lg">거래량: {data.volume_bases.map((b) => b.text).join(' · ')}</span>{/if}
         {#if show.profile && ov?.volume_profile}<span class="lg"><i class="box"></i>매물대 최근 {ov.volume_profile.bars_used}봉{ov.volume_profile.volume_bases?.length ? ` · ${ov.volume_profile.volume_bases.map((b) => b.text).join(' · ')}` : ''}</span>{/if}
-        {#if show.zones && ov?.zones}<span class="lg"><i class="zsup"></i>지지 존 <i class="zres"></i>저항 존 · 진할수록 근거 많음 · 점선 = 이탈·역할 전환</span>{/if}
+        {#if show.zones && ov?.zones}<span class="lg"><i class="zsup"></i>지지 존 <i class="zres"></i>저항 존 · 진할수록 근거 많음 · 점선 = 이탈·역할 전환{ov.zones.runner ? ` — ${ov.zones.runner}` : ''}</span>{/if}
+        {#if planZones.length && ov?.zones?.runner}<span class="lg"><i class="box"></i>계획 자리 상자(같은 존 계산) — {ov.zones.runner}</span>{/if}
         {#if show.swings}<span class="lg"><i class="sup"></i>지지 <i class="res"></i>저항 · ▲▼ 확정 스윙</span>{/if}
         {#if show.structure}<span class="lg">▲▼ BOS·CHoCH(큰 글자 = 스윙, 작은 글자 = 내부) · 스윕 · 추세선 돌파 · 점선 EQH/EQL</span>{/if}
         {#if show.orderBlocks || show.fvg}<span class="lg"><i class="box"></i>{[show.orderBlocks ? '오더블록 실선' : null, show.fvg ? 'FVG 점선' : null].filter(Boolean).join(' · ')} · ↑ 상승 ↓ 하락</span>{/if}

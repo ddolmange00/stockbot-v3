@@ -23,6 +23,9 @@ describe('차트 겹침 · 분봉', () => {
     expect(o?.ma[3].values.every((v) => v === null)).toBe(true);
     expect(o?.volume_profile?.bins).toBeNull();
     expect(o?.volume_profile?.blank_reason).toContain('60');
+    // 지지·저항 존은 러너 미사용 관측 — 서버가 그렇게 밝힌다(범례가 그 문장 그대로).
+    expect(o?.zones?.role).toBe('OBSERVE_ONLY');
+    expect(o?.zones?.runner).toContain('러너 미사용');
     expect(env.data.timeframes.map((t) => t.tf)).toEqual(['D1', 'M5', 'M1', 'W1', 'MN1']);
   });
 
