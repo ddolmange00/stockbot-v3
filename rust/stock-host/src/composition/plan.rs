@@ -877,6 +877,43 @@ pub fn entry_lot_id(candidate: &CandidateId, decided_at_ns: i64) -> String {
     format!("lot:{candidate}@{decided_at_ns}")
 }
 
+/// What every id an account's decision produces ends in (`plan/LIVE.md`
+/// LIVE-13 U4): nothing for an account whose orders stay counterfactual —
+/// `SHADOW` (and `REPLAY`, `LIVE_DRY_RUN`) — so a Shadow account's intents,
+/// lots and exits keep exactly the ids a restarted runner looks them up by;
+/// `#<account_id>` for an account whose orders reach a broker
+/// ([`ExecutionMode::submits_to_broker`]: the runner's `PAPER` accounts), so
+/// one decision taken for the Shadow account and for a paper account beside
+/// it names two intents and two lots (`buy:<candidate>@<ts>#KR-PAPER-1`).
+pub fn account_suffix(account_id: &str, mode: ExecutionMode) -> String {
+    if mode.submits_to_broker() {
+        format!("#{account_id}")
+    } else {
+        String::new()
+    }
+}
+
+/// Whether `lot_id` carries `account_id`'s [`account_suffix`]: a lot opened
+/// for an account whose orders reach a broker. A lot keeps the id it was
+/// opened under for life, so management reads the account's kind off it —
+/// across a restart too — gives every id it derives from the lot (an exit, a
+/// leg, a main entry) the same suffix, and never lets such a lot move its
+/// candidate: the candidate follows the Shadow account's fills only.
+pub fn is_suffixed_lot(lot_id: &str, account_id: &str) -> bool {
+    lot_id
+        .strip_suffix(account_id)
+        .is_some_and(|rest| rest.ends_with('#'))
+}
+
+/// The suffix the ids derived from `lot_id` carry ([`is_suffixed_lot`]).
+pub fn lot_suffix(lot_id: &str, account_id: &str) -> String {
+    if is_suffixed_lot(lot_id, account_id) {
+        format!("#{account_id}")
+    } else {
+        String::new()
+    }
+}
+
 // ── planning ─────────────────────────────────────────────────────────────────
 
 /// A draft that passed gate 0, with what the other gates read.
@@ -996,6 +1033,20 @@ enum Outcome {
     Request(Box<Sized>),
 }
 
+/// The modes a plan may be handed off under (`IntentHandoff::validate`): the
+/// three counterfactual ones, and `PAPER` — a paper account's plans, which
+/// reach the broker's simulated venue only through execd's paper authority.
+/// The live modes stay refused.
+const fn hands_off(mode: ExecutionMode) -> bool {
+    matches!(
+        mode,
+        ExecutionMode::Replay
+            | ExecutionMode::Shadow
+            | ExecutionMode::LiveDryRun
+            | ExecutionMode::Paper
+    )
+}
+
 /// Plans the tick's drafts (module doc). `seq` advances by the links the batch
 /// carries; on `Err` it is unchanged and nothing is returned.
 pub fn plan(input: &PlanInput<'_>, seq: &mut u64) -> Result<PlanBatch, PlanError> {
@@ -1009,10 +1060,7 @@ pub fn plan(input: &PlanInput<'_>, seq: &mut u64) -> Result<PlanBatch, PlanError
         frame_budget,
         ..
     } = *input;
-    if !matches!(
-        mode,
-        ExecutionMode::Replay | ExecutionMode::Shadow | ExecutionMode::LiveDryRun
-    ) {
+    if !hands_off(mode) {
         return Err(PlanError::UnsupportedMode(mode));
     }
     if account.snapshot.account_id().as_str() != account.account.account_id() {
@@ -1299,14 +1347,15 @@ fn prepare<'a>(
         input.account,
         quality,
     );
+    let suffix = account_suffix(input.account.account.account_id(), input.mode);
     Ok(Prepared {
         draft,
         instrument: InstrumentId::new(candidate.instrument_id()).map_err(internal)?,
         entry_link,
         entry_key: entry.ordering().clone(),
         fingerprint: entry.semantic_fingerprint().to_string(),
-        intent_id: entry_intent_id(candidate, now),
-        lot_id: entry_lot_id(candidate, now),
+        intent_id: format!("{}{suffix}", entry_intent_id(candidate, now)),
+        lot_id: format!("{}{suffix}", entry_lot_id(candidate, now)),
         capital_id: format!("capital:{stem}"),
         pin: PackagePin::new(
             pin.strategy_package_id(),
@@ -2310,10 +2359,7 @@ pub fn plan_starters(input: &StarterInput<'_>, seq: &mut u64) -> Result<StarterB
         started,
         ..
     } = *input;
-    if !matches!(
-        mode,
-        ExecutionMode::Replay | ExecutionMode::Shadow | ExecutionMode::LiveDryRun
-    ) {
+    if !hands_off(mode) {
         return Err(PlanError::UnsupportedMode(mode));
     }
     if policy.fees.market() != account.account.market() {
@@ -2646,14 +2692,15 @@ fn prepare_starter<'a>(
         input.account,
         quality,
     );
+    let suffix = account_suffix(input.account.account.account_id(), input.mode);
     Ok(Prepared {
         draft,
         instrument: InstrumentId::new(candidate.instrument_id()).map_err(internal)?,
         entry_link,
         entry_key: entry.ordering().clone(),
         fingerprint: entry.semantic_fingerprint().to_string(),
-        intent_id: starter_intent_id(candidate, now),
-        lot_id: starter_lot_id(candidate, now),
+        intent_id: format!("{}{suffix}", starter_intent_id(candidate, now)),
+        lot_id: format!("{}{suffix}", starter_lot_id(candidate, now)),
         capital_id: format!("capital:starter:{candidate}@{now}"),
         pin: PackagePin::new(
             pin.strategy_package_id(),

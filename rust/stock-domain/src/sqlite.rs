@@ -279,7 +279,11 @@ pub const RUNTIME_DDL: &str = concat!(
 /// Generation 15 adds [`CANDIDATE_TAG_DDL`] (`candidate_tag`, the tags each
 /// candidate's screen decided): additive, empty at migration, read by no
 /// decision — no existing table changes.
-pub const RUNTIME_SCHEMA_VERSION: i64 = 15;
+/// Generation 16 lets `runtime_heartbeat.execution_mode` say `PAPER`
+/// (`ExecutionMode::Paper`, `plan/LIVE.md` LIVE-13 U4): the table is rebuilt
+/// with its CHECK widened and every row copied unchanged — no value is
+/// translated, none is refused.
+pub const RUNTIME_SCHEMA_VERSION: i64 = 16;
 
 /// DDL for `execution.sqlite`.
 pub const EXECUTION_DDL: &str = concat!(

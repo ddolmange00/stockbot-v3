@@ -647,7 +647,34 @@ ALTER TABLE runtime_heartbeat
     'STARTING', 'RECOVERING', 'READY', 'DEGRADED', 'DRAINING', 'STOPPED', 'UNKNOWN'));
 ";
 
-/// `runtime.sqlite` generation 1 → 15.
+/// `runtime_heartbeat.execution_mode` admits `PAPER` (generation 16).
+///
+/// SQLite cannot widen a CHECK in place, so the table is rebuilt: the
+/// generation-16 shape (`migrations/runtime.sql`), every row copied as it is,
+/// the old table dropped and the new one renamed in its place. Nothing else
+/// references the table — no index, trigger or foreign key.
+const RUNTIME_HEARTBEAT_PAPER_15_TO_16: &str = "\
+CREATE TABLE runtime_heartbeat_migrated (
+  writer         TEXT    NOT NULL PRIMARY KEY,
+  pid            INTEGER NOT NULL,
+  sequence       INTEGER NOT NULL,
+  execution_mode TEXT    NOT NULL CHECK (execution_mode IN (
+                   'REPLAY', 'SHADOW', 'LIVE_DRY_RUN', 'LIMITED_LIVE', 'PRODUCTION_LIVE',
+                   'PAPER')),
+  sent_at_ns     INTEGER NOT NULL,
+  phase          TEXT    NOT NULL DEFAULT 'UNKNOWN' CHECK (phase IN (
+                   'STARTING', 'RECOVERING', 'READY', 'DEGRADED', 'DRAINING', 'STOPPED',
+                   'UNKNOWN'))
+) STRICT;
+INSERT INTO runtime_heartbeat_migrated
+  (writer, pid, sequence, execution_mode, sent_at_ns, phase)
+  SELECT writer, pid, sequence, execution_mode, sent_at_ns, phase
+  FROM runtime_heartbeat;
+DROP TABLE runtime_heartbeat;
+ALTER TABLE runtime_heartbeat_migrated RENAME TO runtime_heartbeat;
+";
+
+/// `runtime.sqlite` generation 1 → 16.
 ///
 /// Generation 2 is skipped because no generation-2 file can exist: it added the
 /// registry tables and lived in a working tree only — `git` has generation 1
@@ -753,6 +780,13 @@ pub const RUNTIME_MIGRATIONS: &[Migration] = &[
         from: 14,
         to: 15,
         steps: &[super::CANDIDATE_TAG_DDL],
+    },
+    // The heartbeat's mode vocabulary widens by `PAPER`: a table rebuild, every
+    // row carried unchanged.
+    Migration {
+        from: 15,
+        to: 16,
+        steps: &[RUNTIME_HEARTBEAT_PAPER_15_TO_16],
     },
 ];
 

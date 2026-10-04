@@ -243,6 +243,49 @@
 //! snapshot of every row before it — and the seal instant as the end of its
 //! window.
 //!
+//! # Paper accounts
+//!
+//! `plan/LIVE.md` LIVE-13 U4: a KIS 모의투자 account ([`RunnerPaperAccount`],
+//! [`Runner::boot_with_paper`]) is planned beside its market's Shadow account.
+//! The scan, the scenario and the trigger are decided once per candidate; the
+//! planner runs once per account — the Shadow account first, so a paper batch
+//! never takes outbox room a Shadow decision needed — each on its own ledger,
+//! and each grant is one `OrderIntent` and one lot of that account. Every gate
+//! an entry has applies per account (kill, pause, drain, the clock, A11, VI,
+//! stale data and quote, broker truth `MATCHED` for that account, cash with
+//! the tick's earlier buys of that account, exposure caps, duplicates,
+//! registered intents).
+//!
+//! * **Ids.** A Shadow account's intents, lots and exits keep exactly their
+//!   ids — a restart finds a trigger's intent where it always did. A paper
+//!   account's carry `#<account_id>` (`plan::account_suffix`):
+//!   `buy:<candidate>@<ts>#KR-PAPER-1`, `lot:<candidate>@<ts>#KR-PAPER-1`,
+//!   and every exit, leg and main entry derived from such a lot carries it
+//!   through the lot id (`pm:lot:<candidate>@<ts>#KR-PAPER-1:<cause>:<ts>`).
+//! * **The candidate follows the Shadow account.** Its `ORDER_PENDING`,
+//!   `ACTIVE` and `WATCH` moves come from the Shadow account's order only; a
+//!   paper account's grant, refusal, rejection, fill or unfilled end moves
+//!   nothing (`manage.rs` `moves_candidate`). A paper account plans against
+//!   the candidates as the scan left them, before the Shadow account's answer
+//!   moved one, and its refusals commit no no-trade row — the ledger is the
+//!   candidate's — but are reported ([`TickReport::paper_notes`]).
+//! * **Cash.** The sizing denominator is the lesser of the ledger's free cash
+//!   and the broker's orderable cash (`HostService::broker_cash`, execd's
+//!   `Wire::BrokerCash`). No observation, one `STALE` or `MISSING` or past its
+//!   validity, one of another market or money scale, or no tradable list
+//!   holds the account's new risk `NOT_READY` ([`TickReport::paper_not_ready`])
+//!   — never cash 0, never the ledger alone. New risk only: the account's
+//!   exits, and the Shadow account, never read it.
+//! * **Tradable list.** A paper account opens new risk only in the
+//!   instruments of its contest's list ([`RunnerPaperAccount::tradable`]); an
+//!   exit is always allowed.
+//! * **Hand-off.** Each plan goes out in its account's mode — a paper
+//!   account's `PAPER` (`HostService::commit_tick_with_modes`) — in the
+//!   tick's one commit.
+//! * **Runs.** A paper account has its own decision run (its plans pair with
+//!   `ORDER_INTENT` links on its own tape, the trigger's links carried onto
+//!   it) and declares no Shadow trial.
+//!
 //! # SLA samples
 //!
 //! On the engine clock ([`Clock`], its monotonic axis): REACTION = the tick's
@@ -298,7 +341,9 @@ use stock_runtime::trial::{
 };
 use stock_strategy::VerifiedPackage;
 use stock_strategy::candidate_grade::{CandidateGradeReport, S04_STRATEGY_ID, grade_candidate};
-use stock_strategy::lifecycle::{CandidateRecordWire, DiscoverySignal, ScenarioFacts};
+use stock_strategy::lifecycle::{
+    CandidateRecordWire, CandidateRegistry, DiscoverySignal, ScenarioFacts,
+};
 use stock_strategy::registry::capability::{self, CapabilityId, CapabilityRegistry};
 use stock_strategy::registry::store::ActiveSet;
 use stock_strategy::swing_ladder::{ApproachSide, StarterFacts, decide_starter};
@@ -322,9 +367,10 @@ use super::manage::{
     in_close_confirm_span,
 };
 use super::plan::{
-    CandidateDirective, InstrumentFacts, PlanAccount, PlanInput, PlanMarket, PlanPolicy,
+    CandidateDirective, InstrumentFacts, PlanAccount, PlanBatch, PlanInput, PlanMarket, PlanPolicy,
     SizingContext, SkippedDraft, StarterDraft, StarterInput, Statistic, UNCLASSIFIED_SECTOR,
-    chase_archetype, entry_intent_id, plan, plan_starters, plans_starter, starter_draft,
+    account_suffix, chase_archetype, entry_intent_id, plan, plan_starters, plans_starter,
+    starter_draft,
 };
 use super::scan::{
     EntryIntentDraft, FamilyFact, ScanOutput, ScanRuntime, ScanSnapshot, fact_event_id,
@@ -425,6 +471,42 @@ pub struct RunnerAccount {
     /// The fee schedule of the account's market, as the venue charges it: the
     /// planner reserves an entry's fee budget from it ([`PlanPolicy::v1`]).
     pub fees: FeeSchedule,
+}
+
+/// A KIS 모의투자 account the runner plans beside its market's Shadow
+/// account (`plan/LIVE.md` LIVE-13 U4, module doc "Paper accounts"): every
+/// decision the Shadow account takes is planned for it too, on its own
+/// ledger, and handed off `PAPER`.
+#[derive(Clone, Debug)]
+pub struct RunnerPaperAccount {
+    /// The account: its own label (never a Shadow account's), in a market a
+    /// Shadow account of this runner trades.
+    pub key: AccountKey,
+    /// The fee schedule the paper venue charges (`PaperCostSchedule`):
+    /// what an entry's fee budget is reserved from.
+    pub fees: FeeSchedule,
+    /// The instruments the account may open new risk in — the contest's
+    /// tradable list (`execution::kis_venue::load_contest_universe`) as the
+    /// deployment's instrument ids — or why the list is not known: then the
+    /// account's new risk is `NOT_READY` (its exits never are).
+    pub tradable: std::result::Result<BTreeSet<String>, String>,
+}
+
+/// [`RunnerPaperAccount::tradable`] from a contest's list as read
+/// (`load_contest_universe`) and the deployment's instrument → KRX code
+/// table: every instrument whose code the list holds. A list that did not
+/// read stays the error it was — never an empty list, which would read as
+/// "nothing tradable" rather than "not known".
+pub fn contest_tradable<'a>(
+    universe: &std::result::Result<crate::execution::kis_venue::ContestUniverse, String>,
+    codes: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> std::result::Result<BTreeSet<String>, String> {
+    let universe = universe.as_ref().map_err(Clone::clone)?;
+    Ok(codes
+        .into_iter()
+        .filter(|(_, code)| universe.contains(code))
+        .map(|(instrument, _)| instrument.to_owned())
+        .collect())
 }
 
 /// One committed lake partition replayed as a market source
@@ -1082,6 +1164,31 @@ pub struct TickReport {
     /// ([`DailyFeed`]): the source's name and the provenance of what it
     /// opened, what the universe left out of it included.
     pub daily_opened: Vec<(String, SourceProvenance)>,
+    /// Paper accounts whose new risk this tick held `NOT_READY`, with why
+    /// (module doc, "Paper accounts"): no usable broker cash, no tradable
+    /// list. Their exits, and every Shadow decision, went on.
+    pub paper_not_ready: BTreeMap<String, String>,
+    /// What a paper account's planning left undone this tick, account by
+    /// account — a refusal's row, a skipped draft, an instrument off its
+    /// tradable list. Never committed: the no-trade ledger is the
+    /// candidate's, and the candidate is the Shadow account's.
+    pub paper_notes: Vec<PaperNote>,
+}
+
+/// One thing a paper account's planning left undone ([`TickReport::paper_notes`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaperNote {
+    /// The paper account.
+    pub account_id: String,
+    /// The candidate.
+    pub candidate_id: String,
+    /// `NOT_TRADABLE` (off the account's tradable list), `NO_TRADE` (the
+    /// planner refused it; `detail` = the row's reasons), `SKIPPED` (the
+    /// planner left it alone), `PLAN_REFUSED` (the account's batch broke the
+    /// planner's contract).
+    pub code: &'static str,
+    /// What was said.
+    pub detail: String,
 }
 
 impl TickReport {
@@ -1118,11 +1225,28 @@ impl TickReport {
             reaction_ns: Vec::new(),
             position_ns: Vec::new(),
             daily_opened: Vec::new(),
+            paper_not_ready: BTreeMap::new(),
+            paper_notes: Vec::new(),
         }
     }
 
     fn refuse(&mut self, stage: &str, code: &str, error: impl core::fmt::Display) {
         self.refusals.push(format!("{stage}: {code}: {error}"));
+    }
+
+    fn paper_note(
+        &mut self,
+        account_id: &str,
+        candidate: &CandidateId,
+        code: &'static str,
+        detail: impl Into<String>,
+    ) {
+        self.paper_notes.push(PaperNote {
+            account_id: account_id.to_owned(),
+            candidate_id: candidate.as_str().to_owned(),
+            code,
+            detail: detail.into(),
+        });
     }
 }
 
@@ -1477,15 +1601,42 @@ struct RunState {
 struct Account {
     key: AccountKey,
     policy: PlanPolicy,
+    /// The mode its plans are handed off under: `SHADOW`, or `PAPER` for a
+    /// [`RunnerPaperAccount`].
+    mode: ExecutionMode,
+    /// A paper account's tradable list ([`RunnerPaperAccount::tradable`]);
+    /// `None` for a Shadow account, which trades its market's universe.
+    tradable: Option<std::result::Result<BTreeSet<String>, String>>,
+}
+
+impl Account {
+    const fn is_shadow(&self) -> bool {
+        matches!(self.mode, ExecutionMode::Shadow)
+    }
 }
 
 /// One account's reads of this tick: one snapshot for the planner, the gates
 /// and the plans' expected revision.
+///
+/// A paper account's `view` states as free cash the lesser of its ledger's
+/// and its broker's orderable cash (module doc, "Paper accounts"): the
+/// denominator its sizing and its gates read.
 struct AccountRead {
     key: AccountKey,
     policy: PlanPolicy,
     view: CapitalView,
     lots: Vec<OpenLot>,
+    mode: ExecutionMode,
+    /// `Err(why)` = the account's new risk is `NOT_READY` this tick (a paper
+    /// account without usable broker cash or tradable list); a Shadow
+    /// account's is always `Ok`.
+    new_risk: std::result::Result<(), String>,
+}
+
+impl AccountRead {
+    const fn is_shadow(&self) -> bool {
+        matches!(self.mode, ExecutionMode::Shadow)
+    }
 }
 
 /// What one tick commits, gathered as the producers answer.
@@ -1844,9 +1995,11 @@ const MAIN_REFUSED: &str = "MAIN_ENTRY_REFUSED";
 /// `ATR(14)`'s capability (`derive.rs` `ATR_14`).
 const ATR_FEATURE: &str = "FEATURE.atr_14";
 
-/// The view with the BUY plans of `plans` reserved: what durable admission
-/// deducts before the next plan of the tick (`notional + fee_budget` each,
-/// moved from free cash to hard reservations).
+/// The view with the BUY plans of `plans` that are its account's reserved:
+/// what durable admission deducts before the next plan of the tick
+/// (`notional + fee_budget` each, moved from free cash to hard reservations).
+/// Another account's buys are its own cash's — the tick's accumulation is
+/// per account.
 fn spent(view: &CapitalView, plans: &[ExecutionPlan]) -> Result<CapitalView> {
     let mut amount: i64 = 0;
     for plan in plans {
@@ -1854,7 +2007,9 @@ fn spent(view: &CapitalView, plans: &[ExecutionPlan]) -> Result<CapitalView> {
             continue;
         }
         for intent in &plan.intents {
-            if intent.side() != stock_position::Side::Buy {
+            if intent.side() != stock_position::Side::Buy
+                || intent.account().account_id() != view.account_id
+            {
                 continue;
             }
             let notional = intent
@@ -1881,6 +2036,110 @@ fn spent(view: &CapitalView, plans: &[ExecutionPlan]) -> Result<CapitalView> {
         view.scale,
     )?;
     Ok(view)
+}
+
+/// A paper account's new-risk readiness this tick, and its sizing cash
+/// (module doc, "Paper accounts"): the view's free cash becomes the lesser of
+/// the ledger's and the broker's orderable cash — the newest observation
+/// execd sent (`HostService::broker_cash`). No tradable list, no observation,
+/// one not usable at `now_ns` (`STALE`, `MISSING`, past its validity), or one
+/// of another market or money scale: `Err(why)`, the account's new risk
+/// `NOT_READY` and its view left as the ledger states it — never cash 0, and
+/// never the ledger alone as if the broker had agreed. No exit reads it.
+fn paper_cash(
+    account: &Account,
+    view: &mut CapitalView,
+    host: &HostService,
+    now_ns: i64,
+) -> std::result::Result<(), String> {
+    if let Some(Err(reason)) = &account.tradable {
+        return Err(format!("PAPER_UNIVERSE_NOT_READY: {reason}"));
+    }
+    let Some(cash) = host.broker_cash(account.key.account_id()) else {
+        return Err("BROKER_CASH_ABSENT: execd has sent no broker cash for the account".to_owned());
+    };
+    if cash.market != account.key.market() {
+        return Err(format!(
+            "BROKER_CASH_MARKET: the broker cash is {}'s, the account trades {}",
+            cash.market.code(),
+            account.key.market().code()
+        ));
+    }
+    if !cash.usable_at(now_ns) {
+        let why = cash.reason.as_deref().unwrap_or("not usable");
+        return Err(if cash.quality == Quality::Healthy {
+            format!(
+                "BROKER_CASH_EXPIRED: observed at {}, valid until {}, now {now_ns}",
+                cash.observed_at_ns, cash.valid_until_ns
+            )
+        } else {
+            format!("BROKER_CASH_{}: {why}", cash.quality.code())
+        });
+    }
+    let Some(orderable) = cash.orderable_cash else {
+        return Err("BROKER_CASH_MISSING: no orderable cash stated".to_owned());
+    };
+    if orderable.scale() != view.scale {
+        return Err(format!(
+            "BROKER_CASH_SCALE: the broker states scale {}, the ledger {}",
+            orderable.scale(),
+            view.scale
+        ));
+    }
+    if orderable.raw() < view.cash_available.raw() {
+        view.cash_available = orderable;
+    }
+    Ok(())
+}
+
+/// Puts a paper account's planner `links` on its tape with the trigger links
+/// they hang under: each draft of `mine` one of `links` names as its parent
+/// carries its own links onto the account's run first — the Shadow account's
+/// run has them from the scan, and a link's parent must be on its run.
+fn push_with_drafts(
+    account: &str,
+    mine: &[EntryIntentDraft],
+    links: Vec<TapeLink>,
+    gathered: &mut Gathered,
+) {
+    if links.is_empty() {
+        return;
+    }
+    let parents: BTreeSet<&str> = links
+        .iter()
+        .filter_map(|link| link.parent.as_deref())
+        .collect();
+    for draft in mine {
+        if draft
+            .links
+            .iter()
+            .any(|link| parents.contains(link.link_id.as_str()))
+        {
+            gathered.links.extend(
+                draft
+                    .links
+                    .iter()
+                    .map(|link| (account.to_owned(), link.clone())),
+            );
+        }
+    }
+    gathered.accounts.insert(account.to_owned());
+    gathered
+        .links
+        .extend(links.into_iter().map(|link| (account.to_owned(), link)));
+}
+
+/// What step ⑦ plans from ([`Runner::plan_entries`]).
+struct Entries<'a> {
+    /// The scan's triggers of the tick.
+    drafts: &'a [EntryIntentDraft],
+    /// `(account, candidate)` whose trigger was the account's starter lot's
+    /// main entry (step ⑥½): not that account's draft.
+    mains: &'a BTreeSet<(String, String)>,
+    /// The candidates as the scan left them, before any account's planning
+    /// moved one — what a paper account plans against; `None` without paper
+    /// accounts.
+    triggered: Option<&'a CandidateRegistry>,
 }
 
 /// Protective exits first, then every other exit, each group in the order it
@@ -1936,7 +2195,23 @@ impl Runner {
     /// (`crate::local` times them; the runner reads no clock of its own).
     pub fn boot_traced(
         host: &mut HostService,
+        config: RunnerConfig,
+        now: Time,
+        trace: &mut dyn FnMut(&'static str),
+    ) -> Result<Runner> {
+        Self::boot_with_paper(host, config, Vec::new(), now, trace)
+    }
+
+    /// [`Runner::boot_traced`] with `paper` planned beside the Shadow
+    /// accounts (module doc, "Paper accounts"). Refused besides: a paper
+    /// account of a market no Shadow account trades, a label taken twice or a
+    /// Shadow account's, a fee schedule of another market, and an account the
+    /// runtime never initialized (its ledger is opened before the boot, as a
+    /// Shadow account's is).
+    pub fn boot_with_paper(
+        host: &mut HostService,
         mut config: RunnerConfig,
+        paper: Vec<RunnerPaperAccount>,
         now: Time,
         trace: &mut dyn FnMut(&'static str),
     ) -> Result<Runner> {
@@ -1981,6 +2256,36 @@ impl Runner {
                 policy: PlanPolicy::v1(account.fees, config.quote_max_age_ns)
                     .map_err(composition)?,
                 key: account.key,
+                mode: ExecutionMode::Shadow,
+                tradable: None,
+            });
+        }
+        // The paper accounts after every Shadow account: each tick plans the
+        // Shadow accounts first, so a paper batch never takes the outbox room
+        // a Shadow decision needed.
+        for account in paper {
+            if !markets.contains(account.key.market().code()) {
+                return Err(HostError::Contract(
+                    "a paper account's market has no Shadow account",
+                ));
+            }
+            if accounts
+                .iter()
+                .any(|held: &Account| held.key.account_id() == account.key.account_id())
+            {
+                return Err(HostError::Contract("an account label is taken twice"));
+            }
+            if account.fees.market() != account.key.market() {
+                return Err(HostError::Contract(
+                    "an account's fee schedule is another market's",
+                ));
+            }
+            accounts.push(Account {
+                policy: PlanPolicy::v1(account.fees, config.quote_max_age_ns)
+                    .map_err(composition)?,
+                key: account.key,
+                mode: ExecutionMode::Paper,
+                tradable: Some(account.tradable),
             });
         }
         let mut daily_markets = BTreeSet::new();
@@ -2036,7 +2341,8 @@ impl Runner {
             BootInputs::load(&config.boot.bytes, &config.boot.sha256).map_err(composition)?;
         let queue_capacity = boot.config().queue_capacity;
         let mut bars = BarStore::from_capabilities(&capabilities);
-        for account in &accounts {
+        // One calendar per market: a paper account trades its Shadow account's.
+        for account in accounts.iter().filter(|account| account.is_shadow()) {
             bars = bars
                 .with_calendar(boot.calendar_handle(account.key.market()))
                 .map_err(composition)?;
@@ -2369,7 +2675,11 @@ impl Runner {
         // tick's probe reads it again and reports why
         // (`REFERENCE_NOT_READ`).
         let mut grades = GradeBook::default();
-        let markets: Vec<MarketId> = accounts.iter().map(|a| a.key.market()).collect();
+        let markets: Vec<MarketId> = accounts
+            .iter()
+            .filter(|a| a.is_shadow())
+            .map(|a| a.key.market())
+            .collect();
         if let Some(root) = &config.derivations.analysis_lake {
             let mut book = ReferenceBook::from_lake(root.clone());
             let _reported_by_the_first_probe = book.refresh(&markets, now.unix_ns);
@@ -2630,7 +2940,13 @@ impl Runner {
                 generations.extend(history.iter().cloned());
             }
             let mut trials = held.trials;
-            for joined in self.declare(market, now.unix_ns) {
+            // A paper account's run declares no Shadow trial ("Paper accounts").
+            let joining = if self.is_shadow_account(&run.account_id) {
+                self.declare(market, now.unix_ns)
+            } else {
+                Vec::new()
+            };
+            for joined in joining {
                 if !trials.iter().any(|declared| {
                     declared.strategy_id == joined.strategy_id
                         && declared.package_hash == joined.package_hash
@@ -2692,16 +3008,63 @@ impl Runner {
     // ── observation ──────────────────────────────────────────────────────────
 
     /// The market an instrument trades on: the market of the views it arrived
-    /// on, or the runner's only market; `None` when neither says
-    /// (`hot_set.rs` lists such an instrument as unplaced).
+    /// on, or the runner's only market — a paper account beside the market's
+    /// Shadow account trades no other; `None` when neither says (`hot_set.rs`
+    /// lists such an instrument as unplaced).
     pub fn instrument_market(&self, instrument: &str) -> Option<MarketId> {
         self.markets
             .get(instrument)
             .copied()
-            .or(match self.accounts.as_slice() {
-                [only] => Some(only.key.market()),
-                _ => None,
-            })
+            .or_else(|| self.only_market())
+    }
+
+    /// The one market every account trades, when there is one.
+    fn only_market(&self) -> Option<MarketId> {
+        match self.markets_traded().as_slice() {
+            [only] => Some(*only),
+            _ => None,
+        }
+    }
+
+    /// The markets the runner trades: its Shadow accounts', one each.
+    fn markets_traded(&self) -> Vec<MarketId> {
+        self.accounts
+            .iter()
+            .filter(|account| account.is_shadow())
+            .map(|account| account.key.market())
+            .collect()
+    }
+
+    /// The account labelled `account_id`.
+    fn account(&self, account_id: &str) -> Option<&Account> {
+        self.accounts
+            .iter()
+            .find(|account| account.key.account_id() == account_id)
+    }
+
+    /// Whether `account_id` is one of the Shadow accounts — the accounts a
+    /// candidate follows and Shadow trials are declared for.
+    fn is_shadow_account(&self, account_id: &str) -> bool {
+        self.account(account_id).is_some_and(Account::is_shadow)
+    }
+
+    /// The paper accounts' labels and modes, for the commit's hand-off
+    /// ([`HostService::commit_tick_with_modes`]); empty without one.
+    fn account_modes(&self) -> BTreeMap<String, ExecutionMode> {
+        self.accounts
+            .iter()
+            .filter(|account| !account.is_shadow())
+            .map(|account| (account.key.account_id().to_owned(), account.mode))
+            .collect()
+    }
+
+    /// The accounts of this runner: each label with its market and the mode
+    /// its plans are handed off under (Shadow accounts first).
+    pub fn accounts(&self) -> Vec<(AccountKey, ExecutionMode)> {
+        self.accounts
+            .iter()
+            .map(|account| (account.key.clone(), account.mode))
+            .collect()
     }
 
     /// The scan, as it stands.
@@ -2757,7 +3120,9 @@ impl Runner {
         self.exits_first
     }
 
-    /// The execution mode every run of this runner executes in.
+    /// The runner's execution mode (`SHADOW`): what its Shadow accounts'
+    /// plans are handed off under. A paper account's go out `PAPER`
+    /// ([`Runner::accounts`], module doc "Paper accounts").
     pub const fn mode(&self) -> ExecutionMode {
         self.mode
     }
@@ -2777,10 +3142,7 @@ impl Runner {
             .get(instrument)
             .or_else(|| self.declared_markets.get(instrument))
             .copied()
-            .or(match self.accounts.as_slice() {
-                [only] => Some(only.key.market()),
-                _ => None,
-            })
+            .or_else(|| self.only_market())
     }
 
     /// The display valuation at `now` (`valuation.rs`): a mark per tracked
@@ -3421,6 +3783,13 @@ impl Runner {
 
         // ④ one read of every account, and the execution events.
         let reads = self.read_accounts(host, now)?;
+        for read in &reads {
+            if let Err(why) = &read.new_risk {
+                report
+                    .paper_not_ready
+                    .insert(read.key.account_id().to_owned(), why.clone());
+            }
+        }
         let events_mono = clock.sample()?.monotonic_ns;
         let (execution_cursor, filled) = self.execution(host, at, &mut gathered, &mut report)?;
 
@@ -3471,11 +3840,19 @@ impl Runner {
             }
         }
 
+        // The candidates as the scan left them, before any account's planning
+        // moved one: what a paper account's planner judges its drafts and
+        // starters against, so the Shadow account's answer to a trigger
+        // (ordered, released) never decides whether a paper account sees it.
+        let triggered = (decides && self.accounts.iter().any(|account| !account.is_shadow()))
+            .then(|| self.scan.candidates().clone());
+
         // ⑥½ starter lots (`STRATEGY.md` §5-2): a scenario that ended takes its
         // plan with it, and a trigger of a candidate with an open starter lot
-        // is that lot's main entry, not a new lot.
+        // is that lot's main entry — of that account's lot — not a new lot.
+        let mut mains = BTreeSet::new();
         if decides {
-            self.starter_lots(host, &reads, &mut drafts, at, &mut gathered, &mut report)?;
+            mains = self.starter_lots(host, &reads, &drafts, at, &mut gathered, &mut report)?;
         }
 
         // ⑦ one planner batch per account, in the room the exits left — the
@@ -3486,7 +3863,11 @@ impl Runner {
             let room = usize::try_from(host.outbox_room()?.saturating_sub(frames))
                 .map_err(|_| HostError::Contract("the outbox room overflows"))?;
             self.plan_entries(
-                &drafts,
+                &Entries {
+                    drafts: &drafts,
+                    mains: &mains,
+                    triggered: triggered.as_ref(),
+                },
                 &views,
                 &reads,
                 room,
@@ -3547,7 +3928,20 @@ impl Runner {
             report.commit_digest = Some(digest(&serde_json::to_vec(&commit)?));
             report.no_trades = commit.no_trades.len();
             report.cancels = commit.cancels.len();
-            match host.commit_tick(commit, self.mode, now, CrashPoint::None) {
+            // Each plan is handed off in its account's mode: a paper account's
+            // `PAPER`, every other the runner's (module doc, "Paper accounts").
+            let committed = if self.accounts.iter().all(Account::is_shadow) {
+                host.commit_tick(commit, self.mode, now, CrashPoint::None)
+            } else {
+                host.commit_tick_with_modes(
+                    commit,
+                    self.mode,
+                    &self.account_modes(),
+                    now,
+                    CrashPoint::None,
+                )
+            };
+            match committed {
                 Ok(receipt) => {
                     let committed_mono = clock.sample()?.monotonic_ns;
                     self.committed(tick_seq, &receipt, &candidates, &positions);
@@ -3617,7 +4011,7 @@ impl Runner {
         {
             report.refuse("acc_inputs", "ACC_INPUTS_NOT_READ", error);
         }
-        let markets: Vec<MarketId> = self.accounts.iter().map(|a| a.key.market()).collect();
+        let markets = self.markets_traded();
         if let Err(error) = self.grades.references_mut().refresh(&markets, now.unix_ns) {
             report.refuse("instrument_reference", "REFERENCE_NOT_READ", error);
         }
@@ -4149,14 +4543,33 @@ impl Runner {
     fn read_accounts(&self, host: &HostService, now: Time) -> Result<Vec<AccountRead>> {
         let mut reads = Vec::with_capacity(self.accounts.len());
         for account in &self.accounts {
+            let mut view = host.capital_view(&account.key, now)?;
+            let new_risk = if account.is_shadow() {
+                Ok(())
+            } else {
+                paper_cash(account, &mut view, host, now.unix_ns)
+            };
             reads.push(AccountRead {
                 key: account.key.clone(),
                 policy: account.policy.clone(),
-                view: host.capital_view(&account.key, now)?,
+                view,
                 lots: host.open_lots(&account.key)?,
+                mode: account.mode,
+                new_risk,
             });
         }
         Ok(reads)
+    }
+
+    /// Whether `account` may open new risk in `instrument`: a Shadow account
+    /// in its market's every instrument, a paper account in those of its
+    /// tradable list only — none while the list is not known.
+    fn tradable(&self, account_id: &str, instrument: &str) -> bool {
+        match self.account(account_id).map(|account| &account.tradable) {
+            Some(None) => true,
+            Some(Some(Ok(list))) => list.contains(instrument),
+            Some(Some(Err(_))) | None => false,
+        }
     }
 
     /// The `STRATEGY.md` §5-3 sizing axes' inputs of `instrument` at `now_ns`
@@ -4216,10 +4629,12 @@ impl Runner {
         Money::new(raw, scale).ok()
     }
 
+    /// The market's Shadow account: the one the scan's links go on and a
+    /// candidate follows.
     fn account_of(&self, market: MarketId) -> Option<String> {
         self.accounts
             .iter()
-            .find(|account| account.key.market() == market)
+            .find(|account| account.is_shadow() && account.key.market() == market)
             .map(|account| account.key.account_id().to_owned())
     }
 
@@ -4301,7 +4716,10 @@ impl Runner {
             .map(|lot| lot.position_id().to_owned())
     }
 
-    /// One management batch into the tick.
+    /// One management batch into the tick. Each plan and each link goes to
+    /// the account of the lot that decided it — one call may decide for the
+    /// lots of several accounts of a market — and `account` only names the
+    /// one a link without its account would go to (none does).
     fn absorb(
         &mut self,
         batch: ManageBatch,
@@ -4316,7 +4734,11 @@ impl Runner {
                     position_id, plan, ..
                 } => {
                     gathered.planned_lots.insert(position_id);
-                    gathered.accounts.insert(account.to_owned());
+                    let owner = plan
+                        .intents
+                        .first()
+                        .map_or(account, |intent| intent.account().account_id());
+                    gathered.accounts.insert(owner.to_owned());
                     gathered.exits.push(*plan);
                 }
                 ManageOutput::Cancel {
@@ -4402,15 +4824,12 @@ impl Runner {
                 ManageOutput::Focus(note) => report.focus.push(note),
             }
         }
-        if !batch.links.is_empty() {
-            gathered.accounts.insert(account.to_owned());
+        let mut owners = batch.link_accounts.into_iter();
+        for link in batch.links {
+            let owner = owners.next().unwrap_or_else(|| account.to_owned());
+            gathered.accounts.insert(owner.clone());
+            gathered.links.push((owner, link));
         }
-        gathered.links.extend(
-            batch
-                .links
-                .into_iter()
-                .map(|link| (account.to_owned(), link)),
-        );
         gathered.positions.extend(batch.changed);
         for intent in batch.unowned {
             if !report.unowned.contains(&intent) {
@@ -4592,10 +5011,18 @@ impl Runner {
     /// to the outbox `room` management's frames left (`PlanInput::frame_budget`:
     /// the planner refuses what does not fit `OUTBOX_BACKPRESSURE`); each
     /// granted plan opens its lot in the same tick.
+    ///
+    /// Every account of the draft's market plans it — the Shadow account
+    /// first, then each paper account on its own ledger, against the
+    /// candidates as the scan left them (`entries.triggered`), and only for an
+    /// instrument on its tradable list while its new risk is ready (module
+    /// doc, "Paper accounts"). A paper account's batch moves no candidate and
+    /// commits no no-trade row: what it refused is reported
+    /// ([`TickReport::paper_notes`]).
     #[allow(clippy::too_many_arguments)]
     fn plan_entries(
         &mut self,
-        drafts: &[EntryIntentDraft],
+        entries: &Entries<'_>,
         views: &[TruthView],
         reads: &[AccountRead],
         room: usize,
@@ -4609,22 +5036,48 @@ impl Runner {
         for read in reads {
             let account = read.key.account_id().to_owned();
             let market = read.key.market();
-            let mine: Vec<EntryIntentDraft> = drafts
-                .iter()
-                .filter(|draft| {
-                    self.markets.get(draft.candidate_id.instrument_id()) == Some(&market)
-                })
-                .cloned()
-                .collect();
+            let shadow = read.is_shadow();
+            let mut mine: Vec<EntryIntentDraft> = Vec::new();
+            for draft in entries.drafts {
+                let candidate = &draft.candidate_id;
+                if self.markets.get(candidate.instrument_id()) != Some(&market)
+                    || entries
+                        .mains
+                        .contains(&(account.clone(), candidate.as_str().to_owned()))
+                {
+                    continue;
+                }
+                if !shadow
+                    && read.new_risk.is_ok()
+                    && !self.tradable(&account, candidate.instrument_id())
+                {
+                    report.paper_note(
+                        &account,
+                        candidate,
+                        "NOT_TRADABLE",
+                        format!(
+                            "{} is not on the account's tradable list",
+                            candidate.instrument_id()
+                        ),
+                    );
+                    continue;
+                }
+                mine.push(draft.clone());
+            }
+            // A paper account whose new risk is not ready plans nothing new:
+            // its reason is the tick's (`TickReport::paper_not_ready`).
+            if read.new_risk.is_err() {
+                continue;
+            }
             // Management's planned adds of this tick reserve before any
             // entry: durable admission deducts them first (`commit_tick`
             // applies the exits' plans before the entries').
             let mut view = spent(&read.view, &gathered.exits)?;
             if mine.is_empty() {
                 self.plan_account_starters(
-                    &read.key,
+                    read,
                     &view,
-                    &read.policy,
+                    entries.triggered,
                     &last,
                     &mut room,
                     at,
@@ -4678,17 +5131,21 @@ impl Runner {
                     },
                 );
             }
+            let candidates = match entries.triggered {
+                Some(triggered) if !shadow => triggered,
+                _ => self.scan.candidates(),
+            };
             let planned = PlanAccount::from_view(&view, &facts).and_then(|planned| {
                 let mut seq = self.seq;
                 plan(
                     &PlanInput {
                         drafts: &mine,
-                        candidates: self.scan.candidates(),
+                        candidates,
                         active: &self.active,
                         account: &planned,
                         market: &facts,
                         policy: &read.policy,
-                        mode: self.mode,
+                        mode: read.mode,
                         at,
                         frame_budget: room,
                     },
@@ -4700,6 +5157,17 @@ impl Runner {
                 Ok((batch, seq)) => {
                     self.seq = seq;
                     batch
+                }
+                Err(error) if !shadow => {
+                    for draft in &mine {
+                        report.paper_note(
+                            &account,
+                            &draft.candidate_id,
+                            "PLAN_REFUSED",
+                            format!("{}: {error}", error.code()),
+                        );
+                    }
+                    continue;
                 }
                 Err(error) => {
                     report.refuse("plan", error.code(), &error);
@@ -4715,9 +5183,24 @@ impl Runner {
                 }
             };
             room = room.saturating_sub(batch.plans.len());
+            gathered.allocations.extend(batch.allocation.clone());
+            if !shadow {
+                self.paper_entries(&account, market, &mine, batch, &last, at, gathered, report)?;
+                view = spent(&view, &gathered.entries)?;
+                self.plan_account_starters(
+                    read,
+                    &view,
+                    entries.triggered,
+                    &last,
+                    &mut room,
+                    at,
+                    gathered,
+                    report,
+                )?;
+                continue;
+            }
             report.skipped.extend(batch.skipped);
             gathered.no_trades.extend(batch.no_trades);
-            gathered.allocations.extend(batch.allocation);
             let planned: BTreeSet<String> = batch
                 .plans
                 .iter()
@@ -4820,9 +5303,9 @@ impl Runner {
             );
             view = spent(&view, &gathered.entries)?;
             self.plan_account_starters(
-                &read.key,
+                read,
                 &view,
-                &read.policy,
+                entries.triggered,
                 &last,
                 &mut room,
                 at,
@@ -4833,22 +5316,121 @@ impl Runner {
         Ok(())
     }
 
-    /// Step ⑥½ (`STRATEGY.md` §5-2): each candidate the scan closed this tick
-    /// writes off its open starter lot's plan — and leaves the lot when its
-    /// scenario was invalidated — and each trigger of a candidate with an open
-    /// starter lot whose main entry is planned becomes that main entry
-    /// (`ManageRuntime::on_main_trigger`) instead of a new lot. A trigger
-    /// management neither ordered nor released is released here.
-    fn starter_lots(
+    /// A paper account's planner batch into the tick: each granted plan opens
+    /// the account's own lot (its id suffixed, `plan::account_suffix`) with no
+    /// candidate move, the drafts it hangs under go on the account's tape, and
+    /// what it refused or left alone is reported, not committed.
+    #[allow(clippy::too_many_arguments)]
+    fn paper_entries(
         &mut self,
-        host: &HostService,
-        reads: &[AccountRead],
-        drafts: &mut Vec<EntryIntentDraft>,
+        account: &str,
+        market: MarketId,
+        mine: &[EntryIntentDraft],
+        batch: PlanBatch,
+        last: &BTreeMap<&str, &TruthView>,
         at: Pit4,
         gathered: &mut Gathered,
         report: &mut TickReport,
     ) -> Result<()> {
         let now_ns = at.decision_at_ns();
+        let suffix = account_suffix(account, ExecutionMode::Paper);
+        for skipped in batch.skipped {
+            report.paper_note(
+                account,
+                &skipped.candidate,
+                "SKIPPED",
+                format!("{}: {}", skipped.code, skipped.detail),
+            );
+        }
+        for row in batch.no_trades {
+            let reasons: Vec<&str> = row.reasons().iter().map(|reason| reason.code()).collect();
+            let mut detail = reasons.join(",");
+            if let Some(condition) = row.missing_condition() {
+                detail = format!("{detail}: {condition}");
+            }
+            report.paper_note(account, row.candidate_id(), "NO_TRADE", detail);
+        }
+        let mut dropped = BTreeSet::new();
+        for plan in batch.plans {
+            let Some(intent_id) = plan
+                .intents
+                .first()
+                .map(|intent| intent.intent_id().as_str().to_owned())
+            else {
+                continue;
+            };
+            let Some(draft) = mine.iter().find(|draft| {
+                format!("{}{suffix}", entry_intent_id(&draft.candidate_id, now_ns)) == intent_id
+            }) else {
+                report.refuse("plan", "PLAN_WITHOUT_DRAFT", &intent_id);
+                dropped.insert(intent_id);
+                continue;
+            };
+            let atr = last
+                .get(draft.candidate_id.instrument_id())
+                .and_then(|view| entry_atr(view));
+            let mut seq = self.seq;
+            let opened = self.manage.open_entry(
+                &EntryOpening {
+                    plan: &plan,
+                    draft,
+                    atr,
+                    starter: None,
+                },
+                self.composition.boot.calendar(market),
+                &mut seq,
+                at,
+            );
+            match opened {
+                Ok(opened) => {
+                    self.seq = seq;
+                    self.absorb(opened, account, at, gathered, report);
+                    gathered.accounts.insert(account.to_owned());
+                    gathered.entries.push(plan);
+                }
+                Err(error) => {
+                    report.paper_note(
+                        account,
+                        &draft.candidate_id,
+                        "LOT_REFUSED",
+                        format!("{}: {error}", error.code()),
+                    );
+                    dropped.insert(intent_id);
+                }
+            }
+        }
+        let links: Vec<TapeLink> = batch
+            .links
+            .into_iter()
+            .filter(|link| {
+                !(link.item.kind() == StepKind::OrderIntent && dropped.contains(link.item.id()))
+            })
+            .collect();
+        push_with_drafts(account, mine, links, gathered);
+        Ok(())
+    }
+
+    /// Step ⑥½ (`STRATEGY.md` §5-2): each candidate the scan closed this tick
+    /// writes off its open starter lot's plan — and leaves the lot when its
+    /// scenario was invalidated — and each trigger of a candidate with an open
+    /// starter lot whose main entry is planned becomes that main entry
+    /// (`ManageRuntime::on_main_trigger_of`) instead of a new lot — account by
+    /// account: each account's own starter lot. A trigger the Shadow
+    /// account's management neither ordered nor released is released here; a
+    /// paper account's answer moves no candidate. Returns the `(account,
+    /// candidate)` pairs whose trigger was such a main entry: not that
+    /// account's draft.
+    fn starter_lots(
+        &mut self,
+        host: &HostService,
+        reads: &[AccountRead],
+        drafts: &[EntryIntentDraft],
+        at: Pit4,
+        gathered: &mut Gathered,
+        report: &mut TickReport,
+    ) -> Result<BTreeSet<(String, String)>> {
+        let now_ns = at.decision_at_ns();
+        let mut handled = BTreeSet::new();
         let closes: Vec<ClosedCandidate> = report
             .candidates_closed
             .iter()
@@ -4861,13 +5443,23 @@ impl Runner {
             })
             .cloned()
             .collect();
-        let mains: Vec<EntryIntentDraft> = drafts
-            .iter()
-            .filter(|draft| self.manage.starter_lot_for(&draft.candidate_id).is_some())
-            .cloned()
-            .collect();
+        // Each account's own starter lot of a triggered candidate; a lot of
+        // an account that is not of the draft's market cannot exist.
+        let mut mains: Vec<(String, bool, EntryIntentDraft)> = Vec::new();
+        for draft in drafts {
+            for read in reads {
+                let account = read.key.account_id();
+                if self
+                    .manage
+                    .starter_lot_of(&draft.candidate_id, account)
+                    .is_some()
+                {
+                    mains.push((account.to_owned(), read.is_shadow(), draft.clone()));
+                }
+            }
+        }
         if closes.is_empty() && mains.is_empty() {
-            return Ok(());
+            return Ok(handled);
         }
         let gates = self.gates(host, reads, now_ns)?;
         for closed in closes {
@@ -4909,10 +5501,7 @@ impl Runner {
                 report,
             );
         }
-        for draft in &mains {
-            let Some(account) = self.account_of_candidate(&draft.candidate_id) else {
-                continue;
-            };
+        for (account, shadow, draft) in &mains {
             let Some(market) = self
                 .markets
                 .get(draft.candidate_id.instrument_id())
@@ -4920,12 +5509,13 @@ impl Runner {
             else {
                 continue;
             };
+            handled.insert((account.clone(), draft.candidate_id.as_str().to_owned()));
             let calendar = self.composition.boot.calendar(market);
             let session = calendar.session_state(now_ns).ok();
             let mut seq = self.seq;
             let answered = match self
                 .manage
-                .on_main_trigger(draft, session, calendar, &gates, &mut seq, at)
+                .on_main_trigger_of(draft, account, session, calendar, &gates, &mut seq, at)
             {
                 Ok(Some(batch)) => {
                     let answered = batch.outputs.iter().any(|output| {
@@ -4938,16 +5528,43 @@ impl Runner {
                         )
                     });
                     self.seq = seq;
-                    self.absorb(batch, &account, at, gathered, report);
+                    // A paper lot's main entry hangs under the trigger's links,
+                    // which go on the paper account's tape too (the Shadow
+                    // account's has them from the scan).
+                    if !*shadow
+                        && batch.links.iter().any(|link| {
+                            link.parent.as_deref().is_some_and(|parent| {
+                                draft.links.iter().any(|own| own.link_id == parent)
+                            })
+                        })
+                    {
+                        gathered.links.extend(
+                            draft
+                                .links
+                                .iter()
+                                .map(|link| (account.clone(), link.clone())),
+                        );
+                    }
+                    self.absorb(batch, account, at, gathered, report);
                     answered
                 }
                 Ok(None) => false,
+                Err(error) if !*shadow => {
+                    report.paper_note(
+                        account,
+                        &draft.candidate_id,
+                        "MAIN_REFUSED",
+                        format!("{}: {error}", error.code()),
+                    );
+                    true
+                }
                 Err(error) => {
                     report.refuse("manage.on_main_trigger", error.code(), &error);
                     false
                 }
             };
-            if !answered
+            if *shadow
+                && !answered
                 && let Err(error) = self
                     .scan
                     .release_trigger(&draft.candidate_id, MAIN_REFUSED, at)
@@ -4955,12 +5572,7 @@ impl Runner {
                 report.refuse("scan.release_trigger", error.code(), &error);
             }
         }
-        drafts.retain(|draft| {
-            !mains
-                .iter()
-                .any(|main| main.candidate_id == draft.candidate_id)
-        });
-        Ok(())
+        Ok(handled)
     }
 
     /// The §3-3 grade of an S04 candidate at `now_ns` (`derive_grade.rs`,
@@ -5033,31 +5645,40 @@ impl Runner {
     #[allow(clippy::too_many_arguments)]
     fn plan_account_starters(
         &mut self,
-        key: &AccountKey,
+        read: &AccountRead,
         view: &CapitalView,
-        policy: &PlanPolicy,
+        triggered: Option<&CandidateRegistry>,
         last: &BTreeMap<&str, &TruthView>,
         room: &mut usize,
         at: Pit4,
         gathered: &mut Gathered,
         report: &mut TickReport,
     ) -> Result<()> {
+        let key = &read.key;
+        let policy = &read.policy;
+        let shadow = read.is_shadow();
         let account = key.account_id().to_owned();
         let market = key.market();
         let now_ns = at.decision_at_ns();
-        let started = self.manage.started_candidates();
+        // One starter per scenario and account.
+        let started = self.manage.started_candidates_of(&account);
         let prints = CapabilityId(PRINTS.to_owned());
         let mut starters = Vec::new();
         let mut facts = PlanMarket::default();
-        let records: Vec<(CandidateId, ScenarioEnvelope)> = self
-            .scan
-            .candidates()
+        // A paper account waits on the candidates as the scan left them, and
+        // starts only what its tradable list holds.
+        let registry = match triggered {
+            Some(triggered) if !shadow => triggered,
+            _ => self.scan.candidates(),
+        };
+        let records: Vec<(CandidateId, ScenarioEnvelope)> = registry
             .iter()
             .filter(|record| {
                 record.is_open()
                     && matches!(record.entry(), Some(EntryState::Watch | EntryState::Armed))
                     && !started.contains(record.id().as_str())
                     && self.markets.get(record.id().instrument_id()) == Some(&market)
+                    && (shadow || self.tradable(&account, record.id().instrument_id()))
                     && self
                         .active
                         .members
@@ -5219,17 +5840,21 @@ impl Runner {
         if starters.is_empty() {
             return Ok(());
         }
+        let candidates = match triggered {
+            Some(triggered) if !shadow => triggered,
+            _ => self.scan.candidates(),
+        };
         let planned = PlanAccount::from_view(view, &facts).and_then(|planned| {
             let mut seq = self.seq;
             plan_starters(
                 &StarterInput {
                     starters: &starters,
-                    candidates: self.scan.candidates(),
+                    candidates,
                     active: &self.active,
                     account: &planned,
                     market: &facts,
                     policy,
-                    mode: self.mode,
+                    mode: read.mode,
                     at,
                     frame_budget: *room,
                     started: &started,
@@ -5243,13 +5868,35 @@ impl Runner {
                 self.seq = seq;
                 batch
             }
+            Err(error) if !shadow => {
+                for starter in &starters {
+                    report.paper_note(
+                        &account,
+                        &starter.draft.candidate_id,
+                        "PLAN_REFUSED",
+                        format!("{}: {error}", error.code()),
+                    );
+                }
+                return Ok(());
+            }
             Err(error) => {
                 report.refuse("plan.starters", error.code(), &error);
                 return Ok(());
             }
         };
         *room = room.saturating_sub(batch.grants.len());
-        report.skipped.extend(batch.skipped);
+        if shadow {
+            report.skipped.extend(batch.skipped);
+        } else {
+            for skipped in batch.skipped {
+                report.paper_note(
+                    &account,
+                    &skipped.candidate,
+                    "SKIPPED",
+                    format!("{}: {}", skipped.code, skipped.detail),
+                );
+            }
+        }
         gathered.allocations.extend(batch.allocation);
         let mut dropped = BTreeSet::new();
         for grant in batch.grants {
@@ -5795,11 +6442,25 @@ impl Runner {
                     },
                 );
             }
+            // A paper account adds only in what its tradable list holds.
+            if !read.is_shadow() {
+                for instrument in instruments.keys() {
+                    if !self.tradable(account, instrument) {
+                        add_blocks.entry(instrument.clone()).or_insert_with(|| {
+                            format!("PAPER_NOT_TRADABLE: {instrument} is not on the account's tradable list")
+                        });
+                    }
+                }
+            }
             let new_risk_block = if self.exits_first {
                 // The last commit was refused: this tick carries exits and
                 // cancels only, so a buy that may have been the cause cannot
                 // keep a protective exit from going out again.
                 Some("exits first: the last commit was refused".to_owned())
+            } else if let Err(why) = &read.new_risk {
+                // A paper account without usable broker cash or tradable
+                // list: its adds hold, its exits do not read either.
+                Some(format!("paper new risk NOT_READY: {why}"))
             } else {
                 read.view.blocks_new_risk().then(|| {
                     format!(
@@ -5880,7 +6541,12 @@ impl Runner {
                     opened_at_ns: now.unix_ns,
                     opening: opening_of(&read.view)?,
                     generations: self.history.get(market.code()).cloned().unwrap_or_default(),
-                    trials: self.declare(market, now.unix_ns),
+                    // A paper account's run declares no Shadow trial.
+                    trials: if read.is_shadow() {
+                        self.declare(market, now.unix_ns)
+                    } else {
+                        Vec::new()
+                    },
                 },
             );
         }
@@ -5896,7 +6562,7 @@ impl Runner {
         let cost_model_version = self
             .accounts
             .iter()
-            .find(|account| account.key.market() == market)
+            .find(|account| account.is_shadow() && account.key.market() == market)
             .map(|account| match &account.policy.fees {
                 FeeSchedule::Kr(model) => model.version().as_str().to_owned(),
                 FeeSchedule::Us(model) => model.version().as_str().to_owned(),
@@ -6220,7 +6886,10 @@ impl Runner {
                         accounting_hash,
                     });
                     self.runs.remove(&account);
-                    self.record_trials(host, &run, now, report)?;
+                    // A paper account's run registers no Shadow trial.
+                    if self.is_shadow_account(&account) {
+                        self.record_trials(host, &run, now, report)?;
+                    }
                 }
                 Err(HostError::Contract(reason)) => {
                     self.seal_refused.insert(run.run_id.clone());

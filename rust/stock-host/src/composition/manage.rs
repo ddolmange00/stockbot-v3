@@ -556,7 +556,9 @@ use super::derive::{
 };
 pub use super::forecast_inputs::ForecastContext;
 use super::forecast_inputs::indicator_rsi;
-use super::plan::{ADV_PARTICIPATION_BP, entry_intent_id, spread_refusal};
+use super::plan::{
+    ADV_PARTICIPATION_BP, entry_intent_id, is_suffixed_lot, lot_suffix, spread_refusal,
+};
 use super::scan::{EntryIntentDraft, fact_event_id};
 pub use super::vi::{VI_RESUME_HOLD_NS, ViState, ViUnknown};
 use super::vi::{ViHold, vi_hold};
@@ -1373,6 +1375,11 @@ pub struct ManageBatch {
     pub outputs: Vec<ManageOutput>,
     /// Tape links, in issuance order (parents first).
     pub links: Vec<TapeLink>,
+    /// The account whose lot issued each of [`ManageBatch::links`], index for
+    /// index: the run a link goes on. One call may decide for lots of several
+    /// accounts of a market (a bar, a mark, the clock), and each lot's links
+    /// belong on its own account's tape.
+    pub link_accounts: Vec<String>,
     /// Position ids whose state, sidecar or cursor changed: the rows to commit.
     pub changed: Vec<String>,
     /// Intent ids of execution facts no lot owns (`IMP-40` §18: never adopted).
@@ -2264,6 +2271,32 @@ impl ManagedLot {
         &self.position_id
     }
 
+    /// An open starter lot of `candidate` whose main entry is still planned.
+    fn awaits_main_of(&self, candidate: &CandidateId) -> bool {
+        self.memory.ladder.is_some()
+            && &self.memory.candidate_id == candidate
+            && !self.state.phase().is_terminal()
+            && self
+                .state
+                .ladder()
+                .rungs()
+                .iter()
+                .any(|rung| rung.kind() == RungKind::Main && rung.status() == RungStatus::Planned)
+    }
+
+    /// A starter lot that counts as its candidate's starter: still open, or
+    /// its starter bought.
+    fn started(&self) -> bool {
+        self.memory.ladder.is_some()
+            && (!self.state.phase().is_terminal() || self.memory.entry.filled)
+    }
+
+    /// Whether this lot's fills and ends move its candidate: a Shadow
+    /// account's lot, not a paper account's ([`crate::composition::plan::is_suffixed_lot`]).
+    pub fn moves_candidate(&self) -> bool {
+        moves_candidate(self)
+    }
+
     /// The account.
     pub const fn account(&self) -> &AccountKey {
         &self.account
@@ -3012,14 +3045,19 @@ impl ManageRuntime {
     /// (`STRATEGY.md` §5-2): the lot a trigger of the candidate is the main
     /// entry of.
     pub fn starter_lot_for(&self, candidate: &CandidateId) -> Option<&ManagedLot> {
-        self.book.lots.values().find(|lot| {
-            lot.memory.ladder.is_some()
-                && &lot.memory.candidate_id == candidate
-                && !lot.state.phase().is_terminal()
-                && lot.state.ladder().rungs().iter().any(|rung| {
-                    rung.kind() == RungKind::Main && rung.status() == RungStatus::Planned
-                })
-        })
+        self.book
+            .lots
+            .values()
+            .find(|lot| lot.awaits_main_of(candidate))
+    }
+
+    /// [`ManageRuntime::starter_lot_for`] of one account: every account keeps
+    /// its own starter lot of a candidate (`plan/LIVE.md` LIVE-13 U4).
+    pub fn starter_lot_of(&self, candidate: &CandidateId, account_id: &str) -> Option<&ManagedLot> {
+        self.book
+            .lots
+            .values()
+            .find(|lot| lot.account.account_id() == account_id && lot.awaits_main_of(candidate))
     }
 
     /// Candidates that have had their starter (`STRATEGY.md` §5-2: one starter
@@ -3029,10 +3067,18 @@ impl ManageRuntime {
         self.book
             .lots
             .values()
-            .filter(|lot| {
-                lot.memory.ladder.is_some()
-                    && (!lot.state.phase().is_terminal() || lot.memory.entry.filled)
-            })
+            .filter(|lot| lot.started())
+            .map(|lot| lot.memory.candidate_id.as_str().to_owned())
+            .collect()
+    }
+
+    /// [`ManageRuntime::started_candidates`] of one account: one starter per
+    /// scenario and account.
+    pub fn started_candidates_of(&self, account_id: &str) -> BTreeSet<String> {
+        self.book
+            .lots
+            .values()
+            .filter(|lot| lot.account.account_id() == account_id && lot.started())
             .map(|lot| lot.memory.candidate_id.as_str().to_owned())
             .collect()
     }
@@ -3058,13 +3104,48 @@ impl ManageRuntime {
         seq: &mut u64,
         at: Pit4,
     ) -> Result<Option<ManageBatch>, ManageError> {
+        let id = self
+            .starter_lot_for(&draft.candidate_id)
+            .map(|lot| lot.position_id.clone());
+        self.main_trigger(id, draft, session, calendar, gates, seq, at)
+    }
+
+    /// [`ManageRuntime::on_main_trigger`] for `account_id`'s starter lot of the
+    /// candidate ([`ManageRuntime::starter_lot_of`]). A lot of an account
+    /// whose ids carry a suffix (a paper account's) answers with no
+    /// candidate move: the trigger stays the Shadow account's to answer.
+    #[allow(clippy::too_many_arguments)]
+    pub fn on_main_trigger_of(
+        &mut self,
+        draft: &EntryIntentDraft,
+        account_id: &str,
+        session: Option<SessionState>,
+        calendar: &dyn MarketCalendar,
+        gates: &ManageGates,
+        seq: &mut u64,
+        at: Pit4,
+    ) -> Result<Option<ManageBatch>, ManageError> {
+        let id = self
+            .starter_lot_of(&draft.candidate_id, account_id)
+            .map(|lot| lot.position_id.clone());
+        self.main_trigger(id, draft, session, calendar, gates, seq, at)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn main_trigger(
+        &mut self,
+        id: Option<String>,
+        draft: &EntryIntentDraft,
+        session: Option<SessionState>,
+        calendar: &dyn MarketCalendar,
+        gates: &ManageGates,
+        seq: &mut u64,
+        at: Pit4,
+    ) -> Result<Option<ManageBatch>, ManageError> {
         if gates.writer_fenced {
             return Err(ManageError::WriterFenced);
         }
-        let Some(id) = self
-            .starter_lot_for(&draft.candidate_id)
-            .map(|lot| lot.position_id.clone())
-        else {
+        let Some(id) = id else {
             return Ok(None);
         };
         let what = format!("MAIN of {} at {}", draft.candidate_id, at.decision_at_ns());
@@ -3307,8 +3388,11 @@ impl<'p> Work<'p> {
         self.batch.outputs.push(output);
     }
 
-    fn link(&mut self, link: TapeLink) {
+    fn link(&mut self, account: &AccountKey, link: TapeLink) {
         self.batch.links.push(link);
+        self.batch
+            .link_accounts
+            .push(account.account_id().to_owned());
     }
 
     /// Whether a sell of `lot`'s account and instrument is still working —
@@ -4004,6 +4088,8 @@ fn hard_stop_invalidates(
         Cause::Rule(Rule::ProtectiveStop) | Cause::ProtectionDeadline
     ) || work.package(lot)?.invalidation.is_none()
         || lot.state.stop() != lot.state.initial_stop()
+        // A paper account's lot leaves the candidate to the Shadow account's.
+        || !moves_candidate(lot)
     {
         return Ok(());
     }
@@ -4051,7 +4137,7 @@ fn emit_raise(
     to: Price,
 ) -> Result<(), ManageError> {
     let (link, _) = pm_link(work, lot, decision, vec![observation("stop", to)?])?;
-    work.link(link);
+    work.link(&lot.account, link);
     Ok(())
 }
 
@@ -4207,8 +4293,8 @@ fn emit_exit(
         },
     );
     work.book.intents.insert(intent_id, lot.position_id.clone());
-    work.link(pm);
-    work.link(order);
+    work.link(&lot.account, pm);
+    work.link(&lot.account, order);
     work.output(ManageOutput::Plan {
         position_id: lot.position_id.clone(),
         cause: decision.cause,
@@ -4775,6 +4861,7 @@ impl Checkpoint {
         }
         work.batch.outputs.truncate(self.outputs);
         work.batch.links.truncate(self.links);
+        work.batch.link_accounts.truncate(self.links);
         work.cursor = self.cursor;
         // An order the failed step indexed that the restored lot does not
         // know would make every later fact of it a defect.
@@ -5469,8 +5556,8 @@ fn fill_links(
     .map_err(tape_error)?;
     let mutation = TapeLink::new(Some(fill.link_id.clone()), Vec::new(), mutation_item);
     lot.memory.last_mutation_link = Some(mutation.link_id.clone());
-    work.link(fill);
-    work.link(mutation);
+    work.link(&lot.account, fill);
+    work.link(&lot.account, mutation);
     Ok(())
 }
 
@@ -5486,11 +5573,12 @@ fn settle(
         .entry()
         .is_some_and(|entry| entry.order().cumulative_filled().raw() > 0);
     let starter = lot.memory.ladder.is_some();
+    let moves = moves_candidate(lot);
     if bought && !lot.memory.entry.filled {
         lot.memory.entry.filled = true;
         // A starter is bought while its candidate still waits for the
         // trigger (`WATCH`): the candidate is the main entry's to move.
-        if !starter {
+        if !starter && moves {
             work.output(ManageOutput::Candidate(CandidateMove::Active {
                 candidate: lot.memory.candidate_id.clone(),
             }));
@@ -5503,7 +5591,7 @@ fn settle(
         return Ok(());
     }
     lot.memory.closed = true;
-    if !lot.memory.entry.filled && !starter {
+    if !lot.memory.entry.filled && !starter && moves {
         work.output(ManageOutput::Candidate(CandidateMove::Released {
             candidate: lot.memory.candidate_id.clone(),
             reason: ENTRY_UNFILLED,
@@ -5531,7 +5619,7 @@ fn settle(
             Vec::new(),
         )
         .map_err(tape_error)?;
-        work.link(TapeLink::new(Some(parent), Vec::new(), item));
+        work.link(&lot.account, TapeLink::new(Some(parent), Vec::new(), item));
     }
     work.output(ManageOutput::Closed {
         position_id: lot.position_id.clone(),
@@ -5563,20 +5651,34 @@ fn settle_main(work: &mut Work<'_>, lot: &mut ManagedLot) {
         .is_some_and(|order| order.cumulative_filled().raw() > 0);
     let ended = main.status().is_terminal();
     let candidate = lot.memory.candidate_id.clone();
+    let moves = moves_candidate(lot);
     let Some(memory) = lot.memory.ladder.as_mut() else {
         return;
     };
     if filled && !memory.main_filled {
         memory.main_filled = true;
         memory.main_settled = true;
-        work.output(ManageOutput::Candidate(CandidateMove::Active { candidate }));
+        if moves {
+            work.output(ManageOutput::Candidate(CandidateMove::Active { candidate }));
+        }
     } else if ended && !filled {
         memory.main_settled = true;
-        work.output(ManageOutput::Candidate(CandidateMove::Released {
-            candidate,
-            reason: MAIN_UNFILLED,
-        }));
+        if moves {
+            work.output(ManageOutput::Candidate(CandidateMove::Released {
+                candidate,
+                reason: MAIN_UNFILLED,
+            }));
+        }
     }
+}
+
+/// Whether `lot`'s fills and ends move its candidate: a Shadow account's lot.
+/// A lot whose id carries its account's suffix (`plan::is_suffixed_lot`, a
+/// paper account's) never does — its fill, its rejection or its unfilled end
+/// leave the candidate as the Shadow account's orders left it (`plan/LIVE.md`
+/// LIVE-13 U4).
+fn moves_candidate(lot: &ManagedLot) -> bool {
+    !is_suffixed_lot(lot.lot_id.as_str(), lot.account.account_id())
 }
 
 /// One order's broker figures, as a reconciliation states them.
@@ -6843,9 +6945,9 @@ fn emit_add(
         .entry(lot.account.account_id().to_owned())
         .or_insert(0) += amount;
     if let Some(pm) = pm {
-        work.link(pm);
+        work.link(&lot.account, pm);
     }
-    work.link(order);
+    work.link(&lot.account, order);
     work.output(ManageOutput::Plan {
         position_id: lot.position_id.clone(),
         cause: decision.cause,
@@ -6898,7 +7000,7 @@ fn discard_rungs(
         )?;
     }
     let (link, _) = pm_link(work, lot, decision, numeric)?;
-    work.link(link);
+    work.link(&lot.account, link);
     Ok(())
 }
 
@@ -7178,7 +7280,7 @@ fn rearm_legs(
         )?;
     }
     let (link, _) = pm_link(work, lot, &decision, numeric)?;
-    work.link(link);
+    work.link(&lot.account, link);
     Ok(())
 }
 
@@ -7213,12 +7315,16 @@ fn main_step(
     } else {
         add_gate(lot, account, &judge)
     };
+    // A paper account's lot answers the trigger for its own account only.
+    let moves = moves_candidate(lot);
     if let Some((reason, detail)) = held {
         hold_with(work, lot, Cause::MainEntry, reason, detail);
-        work.output(ManageOutput::Candidate(CandidateMove::TriggerReleased {
-            candidate,
-            reason: reason.code(),
-        }));
+        if moves {
+            work.output(ManageOutput::Candidate(CandidateMove::TriggerReleased {
+                candidate,
+                reason: reason.code(),
+            }));
+        }
         return Ok(());
     }
     let Some(index) = planned(lot, &[RungKind::Main]).first().copied() else {
@@ -7240,7 +7346,13 @@ fn main_step(
         account,
         context: judge.context(),
     };
-    let intent_id = entry_intent_id(&candidate, now);
+    // A paper account's main entry carries its lot's account suffix: the
+    // Shadow account's main entry of the same trigger is the plain id.
+    let intent_id = format!(
+        "{}{}",
+        entry_intent_id(&candidate, now),
+        lot_suffix(lot.lot_id.as_str(), lot.account.account_id())
+    );
     match emit_add(
         work,
         lot,
@@ -7255,17 +7367,21 @@ fn main_step(
             if let Some(memory) = lot.memory.ladder.as_mut() {
                 memory.main_intent = Some(intent_id.clone());
             }
-            work.output(ManageOutput::Candidate(CandidateMove::Ordered {
-                candidate,
-                intent_id,
-            }));
+            if moves {
+                work.output(ManageOutput::Candidate(CandidateMove::Ordered {
+                    candidate,
+                    intent_id,
+                }));
+            }
         }
         Added::Held(reason, detail) => {
             hold_with(work, lot, Cause::MainEntry, reason, detail);
-            work.output(ManageOutput::Candidate(CandidateMove::TriggerReleased {
-                candidate,
-                reason: reason.code(),
-            }));
+            if moves {
+                work.output(ManageOutput::Candidate(CandidateMove::TriggerReleased {
+                    candidate,
+                    reason: reason.code(),
+                }));
+            }
             return Ok(());
         }
         Added::NoBudget => {
@@ -7275,10 +7391,12 @@ fn main_step(
                 &recaused(&decision, Cause::LadderDiscard),
                 &[index],
             )?;
-            work.output(ManageOutput::Candidate(CandidateMove::TriggerReleased {
-                candidate,
-                reason: MAIN_NO_BUDGET,
-            }));
+            if moves {
+                work.output(ManageOutput::Candidate(CandidateMove::TriggerReleased {
+                    candidate,
+                    reason: MAIN_NO_BUDGET,
+                }));
+            }
             return Ok(());
         }
     }
@@ -8602,7 +8720,7 @@ fn x_close_check(
         NumericObservation::new("x_close_gap_bp", gap_bp, 0).map_err(tape_error)?,
     ];
     let (link, _) = pm_link(work, lot, &decision, numeric)?;
-    work.link(link);
+    work.link(&lot.account, link);
     Ok(())
 }
 
@@ -8694,10 +8812,14 @@ fn x_confirm_step(
     }
     let (cause, _) = exit_by_avg(mark.price, lot.state.avg_price());
     lot.memory.x_exit = Some(cause);
-    work.output(ManageOutput::Candidate(CandidateMove::Invalidated {
-        candidate: lot.memory.candidate_id.clone(),
-        cause: cause.code(),
-    }));
+    // A paper account's lot exits on its own and leaves the candidate to the
+    // Shadow account's.
+    if moves_candidate(lot) {
+        work.output(ManageOutput::Candidate(CandidateMove::Invalidated {
+            candidate: lot.memory.candidate_id.clone(),
+            cause: cause.code(),
+        }));
+    }
     retry_x_exit(work, lot, judge, account, mark, &facts)
 }
 

@@ -1002,7 +1002,8 @@ fn the_declared_paths_match_the_committed_generations() {
             (11, 12),
             (12, 13),
             (13, 14),
-            (14, sqlite::RUNTIME_SCHEMA_VERSION)
+            (14, 15),
+            (15, sqlite::RUNTIME_SCHEMA_VERSION)
         ]
     );
 
@@ -1475,6 +1476,98 @@ fn runtime_generation_9_to_10_carries_every_row() {
         Ok(())
     })
     .expect("readable");
+}
+
+/// Generation 15 → 16 lets the runtime heartbeat say `PAPER`
+/// (`plan/LIVE.md` LIVE-13 U4):
+///
+/// * generation 15 itself refuses `PAPER` — the migration is what moves that;
+/// * the table is rebuilt and its row comes across unchanged, every column;
+/// * a failure after the rebuild leaves generation 15 exactly as it was;
+/// * the migrated table and a freshly created generation-16 one carry the
+///   same vocabulary: `PAPER` accepted, an unknown mode and an unknown phase
+///   still refused.
+#[test]
+fn runtime_generation_15_to_16_lets_the_heartbeat_say_paper_and_carries_its_row() {
+    let scratch = Scratch::new("runtime-15-to-16");
+    write_generation_one(scratch.path(), RUNTIME_V1, &runtime_rows(&["CONSUMED"]));
+    let mut conn = Connection::open(scratch.path()).expect("open");
+    migrate::migrate(&mut conn, DbKind::Runtime, 1, 15).expect("reach generation 15");
+    conn.execute("UPDATE runtime_heartbeat SET phase = 'READY'", [])
+        .expect("a lifecycle state is a phase");
+    assert!(
+        conn.execute("UPDATE runtime_heartbeat SET execution_mode = 'PAPER'", [])
+            .is_err(),
+        "generation 15 must not already admit PAPER"
+    );
+    let before = dump(&conn, "runtime_heartbeat");
+    let before_sql = table_sql(&conn, "runtime_heartbeat");
+    assert_eq!(before.len(), 1);
+
+    let step = DbKind::Runtime
+        .migrations()
+        .iter()
+        .find(|migration| migration.from == 15)
+        .expect("the 15 -> 16 step is declared");
+    assert_eq!(step.to, 16);
+    let fail = Migration {
+        from: 16,
+        to: 16,
+        steps: &["INSERT INTO missing_heartbeat_migration_table VALUES (1)"],
+    };
+    assert!(migrate::apply_plan(&mut conn, &[step, &fail], 15, 16).is_err());
+    assert_eq!(user_version(scratch.path()), 15);
+    assert_eq!(dump(&conn, "runtime_heartbeat"), before);
+    assert_eq!(
+        table_sql(&conn, "runtime_heartbeat"),
+        before_sql,
+        "a rolled-back rebuild leaves the old table"
+    );
+
+    let report =
+        migrate::migrate(&mut conn, DbKind::Runtime, 15, 16).expect("generation 15 migrates");
+    assert_eq!((report.from, report.to, report.steps_applied), (15, 16, 1));
+    assert_eq!(user_version(scratch.path()), 16);
+    assert_eq!(
+        dump(&conn, "runtime_heartbeat"),
+        before,
+        "the row is carried"
+    );
+
+    let fresh = Scratch::new("runtime-16-fresh");
+    let fresh_conn = Connection::open(fresh.path()).expect("open");
+    fresh_conn
+        .execute_batch(sqlite::RUNTIME_DDL)
+        .expect("generation 16 DDL");
+    for conn in [&conn, &fresh_conn] {
+        conn.execute(
+            "INSERT INTO runtime_heartbeat (writer, pid, sequence, execution_mode, sent_at_ns) \
+             VALUES ('PAPER_PROBE', 1, 1, 'PAPER', 0)",
+            [],
+        )
+        .expect("PAPER is a mode");
+        assert!(
+            conn.execute(
+                "INSERT INTO runtime_heartbeat (writer, pid, sequence, execution_mode, sent_at_ns) \
+                 VALUES ('BAD_MODE', 1, 1, 'LIVE', 0)",
+                [],
+            )
+            .is_err(),
+            "an unknown mode is still refused"
+        );
+        assert!(
+            conn.execute(
+                "UPDATE runtime_heartbeat SET phase = 'RUNNING' WHERE writer = 'PAPER_PROBE'",
+                []
+            )
+            .is_err(),
+            "the phase vocabulary is kept"
+        );
+    }
+    assert_eq!(
+        columns(&conn, "runtime_heartbeat"),
+        columns(&fresh_conn, "runtime_heartbeat")
+    );
 }
 
 /// Generation 4 → 5 adds `execution_shadow_results` and nothing else: every row
@@ -2236,13 +2329,14 @@ fn a_generation_five_file_repairs_only_at_the_step_that_needs_it() {
             (11, 12),
             (12, 13),
             (13, 14),
-            (14, sqlite::RUNTIME_SCHEMA_VERSION)
+            (14, 15),
+            (15, sqlite::RUNTIME_SCHEMA_VERSION)
         ],
         "the repair is offered every step of the path, named by generation"
     );
     assert_eq!(
         outside_versions,
-        vec![5, 5, 5, 5, 5, 5, 5, 5, 5, 5],
+        vec![5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5],
         "nothing is published until the whole path commits"
     );
 

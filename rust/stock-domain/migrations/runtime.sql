@@ -220,13 +220,17 @@ CREATE INDEX IF NOT EXISTS ix_idempotency_reconcile_requested
 -- the service lifecycle state (stock_runtime::lifecycle::ServiceState, §8)
 -- at the instant of the row. 'UNKNOWN' is the value of a row written before
 -- the column existed — generation 9 had a table and no writer, so no real
--- file carries one — and the runtime never writes it.
+-- file carries one — and the runtime never writes it. `execution_mode` admits
+-- 'PAPER' from generation 16 (`ExecutionMode::Paper`, plan/LIVE.md LIVE-13:
+-- a runtime whose runner plans a KIS 모의투자 account beside its Shadow one);
+-- sqlite/migrate.rs rebuilds the table of an older file with every row.
 CREATE TABLE IF NOT EXISTS runtime_heartbeat (
   writer         TEXT    NOT NULL PRIMARY KEY,
   pid            INTEGER NOT NULL,
   sequence       INTEGER NOT NULL,
   execution_mode TEXT    NOT NULL CHECK (execution_mode IN (
-                   'REPLAY', 'SHADOW', 'LIVE_DRY_RUN', 'LIMITED_LIVE', 'PRODUCTION_LIVE')),
+                   'REPLAY', 'SHADOW', 'LIVE_DRY_RUN', 'LIMITED_LIVE', 'PRODUCTION_LIVE',
+                   'PAPER')),
   sent_at_ns     INTEGER NOT NULL,
   phase          TEXT    NOT NULL DEFAULT 'UNKNOWN' CHECK (phase IN (
                    'STARTING', 'RECOVERING', 'READY', 'DEGRADED', 'DRAINING', 'STOPPED',

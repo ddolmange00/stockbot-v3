@@ -455,8 +455,8 @@
           ],
           "runtime": {
             "blank_reason": null,
-            "expected_generation": 15,
-            "generation": 15,
+            "expected_generation": 16,
+            "generation": 16,
             "status": "OK"
           },
           "state_dir": "<state>"

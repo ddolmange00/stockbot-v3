@@ -60,7 +60,7 @@ use stock_host::composition::manage::HoldReason;
 use stock_host::composition::runner::{
     DailyBackfill, DailyFeed, Derivations, JsonlDecisionInputs, LakeFeed, LaneDeclaration,
     NamedSource, NoDecisionInputs, NoQuotes, PinnedBoot, QuoteSource, Runner, RunnerAccount,
-    RunnerConfig, TailFeed, TickBudget, TickReport, TrialProvenance,
+    RunnerConfig, RunnerPaperAccount, TailFeed, TickBudget, TickReport, TrialProvenance,
 };
 use stock_host::composition::valuation::DisplayPublisher;
 use stock_host::composition::vi::{LakeVi, ViState};
@@ -929,6 +929,9 @@ struct Rig {
     /// The configuration every boot of this rig takes ([`config`] unless a
     /// test names another).
     make: fn(&Path, &Rc<RefCell<Vec<i64>>>) -> RunnerConfig,
+    /// The paper accounts every boot plans beside the Shadow account
+    /// ([`Runner::boot_with_paper`]); none unless a test opens one.
+    paper: Vec<RunnerPaperAccount>,
     dir: Temp,
 }
 
@@ -970,6 +973,7 @@ impl Rig {
             backfilled: Rc::new(RefCell::new(Vec::new())),
             display: None,
             make: config,
+            paper: Vec::new(),
             dir,
         };
         rig.open_runtime(now);
@@ -1015,7 +1019,11 @@ impl Rig {
 
     fn boot_with(&mut self, config: RunnerConfig, at: i64) -> HostResult<()> {
         let runtime = self.runtime.as_mut().expect("runtime");
-        self.runner = Some(Runner::boot(runtime, config, time(at))?);
+        self.runner = Some(if self.paper.is_empty() {
+            Runner::boot(runtime, config, time(at))?
+        } else {
+            Runner::boot_with_paper(runtime, config, self.paper.clone(), time(at), &mut |_| {})?
+        });
         Ok(())
     }
 
@@ -1077,9 +1085,18 @@ impl Rig {
     /// The broker's position and orders, handed to the runtime — what execd's
     /// preflight classifies ownership from.
     fn reconcile(&mut self, held: i64, orders: Vec<ObservedOrder>, at: i64) {
+        self.reconcile_account(ACCOUNT, held, orders, at);
+    }
+
+    /// [`Rig::reconcile`] of `account`.
+    fn reconcile_account(&mut self, account: &str, held: i64, orders: Vec<ObservedOrder>, at: i64) {
         let observation = ReconcileObservation {
-            observation_id: format!("obs-{at}"),
-            account_id: ACCOUNT.to_string(),
+            observation_id: if account == ACCOUNT {
+                format!("obs-{at}")
+            } else {
+                format!("obs-{account}-{at}")
+            },
+            account_id: account.to_string(),
             instrument_id: InstrumentId::new(INSTRUMENT).unwrap(),
             observed_at_ns: at,
             valid_until_ns: at + 10 * MINUTE,
@@ -3168,4 +3185,544 @@ fn a_runtime_booted_before_the_open_follows_the_day_as_it_is_committed() {
         lines.push('\n');
     }
     std::fs::write(dir.join("lake_tail_journal.jsonl"), lines).expect("artifact written");
+}
+
+// ── paper accounts (`plan/LIVE.md` LIVE-13 U4) ──────────────────────────────
+
+/// The KIS 모의투자 account the runner plans beside the Shadow account.
+const PAPER: &str = "KR-PAPER-1";
+
+fn paper_key() -> AccountKey {
+    AccountKey::new(PAPER, MarketId::Kr).expect("the paper account")
+}
+
+/// Both of the fixture's instruments are on the contest's list.
+fn on_the_list() -> std::result::Result<BTreeSet<String>, String> {
+    Ok(BTreeSet::from([INSTRUMENT.to_owned(), OTHER.to_owned()]))
+}
+
+/// The trigger's instant, and the ids its entry is ordered under.
+fn trigger_at() -> i64 {
+    day(9, 15, 1)
+}
+
+fn shadow_entry() -> String {
+    stock_host::composition::plan::entry_intent_id(&candidate(), trigger_at())
+}
+
+fn paper_entry() -> String {
+    format!("{}#{PAPER}", shadow_entry())
+}
+
+impl Rig {
+    /// A rig whose runner plans [`PAPER`] beside the Shadow account, the
+    /// paper ledger opened with the Shadow account's cash before the boot —
+    /// as the deployment opens every account it declares.
+    fn with_paper(lake: &Path, tradable: std::result::Result<BTreeSet<String>, String>) -> Rig {
+        let mut rig = Rig::new(lake);
+        rig.runtime()
+            .initialize_execution_account(
+                &paper_key(),
+                Money::new(OPENING, 0).unwrap(),
+                time(day(8, 50, 0)),
+            )
+            .expect("the paper ledger opens");
+        rig.paper = vec![RunnerPaperAccount {
+            key: paper_key(),
+            fees: fees(),
+            tradable,
+        }];
+        rig
+    }
+
+    /// execd states the paper account's broker cash as of `at`
+    /// (`Wire::BrokerCash`), valid for a minute.
+    fn broker_cash(&mut self, quality: Quality, orderable: i64, at: i64) {
+        let cash = Money::new(orderable, 0).unwrap();
+        let observation = stock_host::execution::BrokerCashObservation {
+            account_id: PAPER.to_owned(),
+            market: MarketId::Kr,
+            venue: "KIS_PAPER".to_owned(),
+            orderable_cash: Some(cash),
+            deposit: Some(cash),
+            as_of_ns: Some(at),
+            observed_at_ns: at,
+            valid_until_ns: at + MINUTE,
+            source_tr: "VTTC8908R".to_owned(),
+            quality,
+            reason: (quality != Quality::Healthy)
+                .then(|| "older than the venue's tolerance".to_owned()),
+        };
+        assert!(
+            self.execd()
+                .publish_broker_cash(observation, time(at))
+                .expect("published")
+        );
+        self.pump(at);
+    }
+
+    fn execd_strings(&self, sql: &str) -> Vec<String> {
+        let db = self.db("execution.sqlite");
+        let mut stmt = db.prepare(sql).unwrap();
+        stmt.query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+}
+
+/// The morning up to the trigger with both accounts reconciled flat and, when
+/// `cash` names a quality, the paper account's broker cash stated just before
+/// it; returns the trigger's report.
+fn paper_trigger(rig: &mut Rig, cash: Option<Quality>) -> TickReport {
+    rig.boot(day(8, 55, 0));
+    for at in [day(9, 0, 1), day(9, 0, 2), day(9, 1, 0), day(9, 2, 0)] {
+        rig.tick(at);
+    }
+    let before = day(9, 15, 0) + NS / 2;
+    rig.reconcile(0, Vec::new(), before);
+    rig.reconcile_account(PAPER, 0, Vec::new(), before);
+    if let Some(quality) = cash {
+        rig.broker_cash(quality, OPENING, before);
+    }
+    rig.tick(trigger_at())
+}
+
+/// A scripted KIS paper broker: every send gets `outcome`.
+struct PaperBroker(stock_host::execution::BrokerSubmitOutcome);
+
+impl stock_host::execution::BrokerAdapter for PaperBroker {
+    fn venue(&self) -> stock_execution::PaperVenue {
+        stock_execution::PaperVenue::KisPaper
+    }
+
+    fn admit(
+        &self,
+        _order: &stock_execution::OrderIntent,
+        _purpose: stock_position::Purpose,
+    ) -> std::result::Result<(), stock_host::execution::VenueDeny> {
+        Ok(())
+    }
+
+    fn payload(
+        &mut self,
+        order: &stock_execution::OrderIntent,
+    ) -> std::result::Result<Value, String> {
+        Ok(json!({"tr_id": "VTTC0012U", "body": {"ORD_QTY": order.qty().raw().to_string()}}))
+    }
+
+    fn submit(
+        &mut self,
+        _order: &stock_execution::OrderIntent,
+        _now_ns: i64,
+    ) -> stock_host::execution::BrokerSubmitOutcome {
+        self.0.clone()
+    }
+
+    fn cancel(
+        &mut self,
+        _record: &OrderRecord,
+        _now_ns: i64,
+    ) -> stock_host::execution::BrokerCancelOutcome {
+        stock_host::execution::BrokerCancelOutcome::Answered(Vec::new())
+    }
+}
+
+/// execd sends the paper intent to `broker` under the account's paper
+/// authority, and the frames settle.
+fn drive_paper(rig: &mut Rig, intent: &str, broker: &mut PaperBroker, at: i64) {
+    let authority = stock_execution::PaperVenueAuthority::new(
+        stock_execution::PaperVenue::KisPaper,
+        PAPER,
+        true,
+        Some("owner"),
+    );
+    let mut never = ScriptAdapter::new(vec![Err("a paper order is never simulated".into())]);
+    rig.execd()
+        .drive_broker_execution(
+            intent,
+            &mut never,
+            broker,
+            Some(&authority),
+            time(at),
+            CrashPoint::None,
+        )
+        .expect("driven");
+    rig.pump(at);
+}
+
+/// U4: the trigger is judged once — one entry decision, on both accounts'
+/// tapes — and planned once per account: two intents, the Shadow one under
+/// the id it always had and the paper one suffixed with its account, two
+/// lots, each handed off in its account's mode (`SHADOW`, `PAPER`) in the
+/// tick's one commit. The candidate is the Shadow account's: `ORDER_PENDING`
+/// under the Shadow intent. The paper run declares no Shadow trial.
+#[test]
+fn one_trigger_is_planned_once_per_account_and_handed_off_in_each_accounts_mode() {
+    let lake = lake();
+    let mut rig = Rig::with_paper(&lake.0, on_the_list());
+    let report = paper_trigger(&mut rig, Some(Quality::Healthy));
+    let receipt = report.receipt.as_ref().expect("the trigger committed");
+    assert_eq!(
+        receipt.admitted,
+        vec![shadow_entry(), paper_entry()],
+        "{report:?}\n{}",
+        explain(&rig)
+    );
+    assert!(report.paper_not_ready.is_empty(), "{report:?}");
+    assert!(report.paper_notes.is_empty(), "{:?}", report.paper_notes);
+    assert_eq!(rig.entry(), Some(EntryState::OrderPending));
+    assert_eq!(
+        rig.strings("SELECT json_extract(record_json, '$.order.intent_id') FROM candidate_record"),
+        [shadow_entry()],
+        "the candidate is ordered under the Shadow intent"
+    );
+
+    // One judgement: the trigger's entry decision is one link id, carried on
+    // each account's run.
+    assert_eq!(
+        rig.strings(
+            "SELECT DISTINCT link_id FROM decision_tape_link WHERE kind = 'ENTRY_PM_INTENT'"
+        )
+        .len(),
+        1
+    );
+    assert_eq!(
+        rig.strings(
+            "SELECT DISTINCT r.account_id FROM decision_tape_link l \
+             JOIN decision_run r ON r.run_id = l.run_id \
+             WHERE l.kind = 'ENTRY_PM_INTENT' ORDER BY 1"
+        ),
+        [PAPER, ACCOUNT]
+    );
+    // One lot per account, the paper one's id suffixed.
+    let lot = stock_host::composition::plan::entry_lot_id(&candidate(), trigger_at());
+    assert_eq!(
+        rig.strings("SELECT account_id || ' ' || lot_id FROM position_state ORDER BY account_id"),
+        [format!("{PAPER} {lot}#{PAPER}"), format!("{ACCOUNT} {lot}")]
+    );
+    assert_eq!(
+        rig.count(&format!(
+            "SELECT count(*) FROM no_trade_record WHERE decided_at_ns = {}",
+            trigger_at()
+        )),
+        0,
+        "no row for the trigger"
+    );
+
+    // The hand-off: each intent in its account's mode.
+    rig.pump(trigger_at() + 100 * MS);
+    assert_eq!(
+        rig.execd_strings(
+            "SELECT intent_id || ' ' || execution_mode FROM orders ORDER BY intent_id"
+        ),
+        [
+            format!("{} SHADOW", shadow_entry()),
+            format!("{} PAPER", paper_entry())
+        ]
+    );
+    // The paper account's run is open, and declares no trial.
+    let runs = rig.runner().accounts();
+    assert_eq!(
+        runs.iter()
+            .map(|(key, mode)| (key.account_id().to_owned(), *mode))
+            .collect::<Vec<_>>(),
+        [
+            (ACCOUNT.to_owned(), ExecutionMode::Shadow),
+            (PAPER.to_owned(), ExecutionMode::Paper)
+        ]
+    );
+    assert!(rig.runner().run_of(PAPER).is_some());
+}
+
+/// U4: the candidate follows the Shadow account's fills only. The broker
+/// refuses the paper entry: its lot closes unfilled and the candidate stays
+/// `ORDER_PENDING` under the Shadow intent; the Shadow entry fills: `ACTIVE`.
+#[test]
+fn the_candidate_follows_the_shadow_fill_and_never_the_paper_rejection() {
+    let lake = lake();
+    let mut rig = Rig::with_paper(&lake.0, on_the_list());
+    paper_trigger(&mut rig, Some(Quality::Healthy));
+    rig.pump(trigger_at() + 100 * MS);
+
+    let mut broker = PaperBroker(stock_host::execution::BrokerSubmitOutcome::Refused {
+        refusal: stock_host::execution::BrokerRefusal::PermanentReject,
+        code: "40650000".to_owned(),
+        msg: "golden refusal".to_owned(),
+    });
+    drive_paper(
+        &mut rig,
+        &paper_entry(),
+        &mut broker,
+        trigger_at() + 200 * MS,
+    );
+    let after = rig.tick(day(9, 15, 2));
+    assert_eq!(
+        rig.entry(),
+        Some(EntryState::OrderPending),
+        "a paper rejection moves no candidate: {after:?}"
+    );
+    assert_eq!(
+        rig.strings(
+            "SELECT json_extract(state_json, '$.phase') FROM position_state \
+             WHERE account_id = 'KR-PAPER-1'"
+        ),
+        ["CLOSED"],
+        "the paper lot ended unfilled"
+    );
+
+    rig.drive(
+        &shadow_entry(),
+        &mut ScriptAdapter::filling_at("F-IN", 10_560, 10),
+        day(9, 15, 2) + 200 * MS,
+    );
+    rig.tick(day(9, 15, 3));
+    assert_eq!(
+        rig.entry(),
+        Some(EntryState::Active),
+        "the Shadow fill does"
+    );
+}
+
+/// U4: a paper account's new risk needs usable broker cash. None stated, or
+/// one `STALE`: the paper account is `NOT_READY` with the reason, plans
+/// nothing and writes nothing — and the Shadow account plans exactly as
+/// alone.
+#[test]
+fn a_paper_account_without_usable_broker_cash_holds_its_new_risk_and_nothing_else() {
+    for (cash, code) in [
+        (None, "BROKER_CASH_ABSENT"),
+        (Some(Quality::Stale), "BROKER_CASH_STALE"),
+    ] {
+        let lake = lake();
+        let mut rig = Rig::with_paper(&lake.0, on_the_list());
+        let report = paper_trigger(&mut rig, cash);
+        let receipt = report.receipt.as_ref().expect("the trigger committed");
+        assert_eq!(receipt.admitted, vec![shadow_entry()], "{code}");
+        let why = report.paper_not_ready.get(PAPER).expect("NOT_READY");
+        assert!(why.starts_with(code), "{why}");
+        assert_eq!(rig.entry(), Some(EntryState::OrderPending));
+        assert_eq!(
+            rig.count("SELECT count(*) FROM position_state WHERE account_id = 'KR-PAPER-1'"),
+            0
+        );
+        assert_eq!(
+            rig.count(&format!(
+                "SELECT count(*) FROM no_trade_record WHERE decided_at_ns = {}",
+                trigger_at()
+            )),
+            0,
+            "no row for the trigger"
+        );
+    }
+}
+
+/// U4: a paper account opens new risk only in its contest's list. An
+/// instrument off the list: no paper intent, the Shadow one as ever. No list
+/// at all: the paper account is `NOT_READY`.
+#[test]
+fn a_paper_entry_needs_the_instrument_on_the_tradable_list() {
+    let lake = lake();
+    let mut rig = Rig::with_paper(&lake.0, Ok(BTreeSet::from([OTHER.to_owned()])));
+    let report = paper_trigger(&mut rig, Some(Quality::Healthy));
+    let receipt = report.receipt.as_ref().expect("the trigger committed");
+    assert_eq!(receipt.admitted, vec![shadow_entry()]);
+    assert!(report.paper_not_ready.is_empty(), "{report:?}");
+    assert_eq!(
+        report
+            .paper_notes
+            .iter()
+            .map(|note| (note.account_id.as_str(), note.code))
+            .collect::<Vec<_>>(),
+        [(PAPER, "NOT_TRADABLE")]
+    );
+
+    let second = crate::lake();
+    let mut rig = Rig::with_paper(&second.0, Err("relations partition not committed".into()));
+    let report = paper_trigger(&mut rig, Some(Quality::Healthy));
+    assert_eq!(
+        report.receipt.as_ref().expect("committed").admitted,
+        vec![shadow_entry()]
+    );
+    let why = report.paper_not_ready.get(PAPER).expect("NOT_READY");
+    assert!(why.starts_with("PAPER_UNIVERSE_NOT_READY"), "{why}");
+}
+
+/// U4: every gate applies per account. The paper account's kill reads
+/// engaged: only its entry is refused (reported, not committed as a row).
+/// The Shadow account's: the Shadow entry is refused and the trigger
+/// released, and the paper account still enters — its working order is the
+/// instrument's HOT demand, so the collector keeps polling its VI (a paper
+/// lot or order the demand left out would hold the paper account's next
+/// entry `VI_UNKNOWN`).
+#[test]
+fn a_kill_holds_its_own_account_and_a_paper_order_keeps_the_instrument_hot() {
+    use stock_host::composition::hot_set::demand;
+    use stock_stream::hot_demand::{DemandReason, HotDemandDocument};
+
+    // A control row no receipt wrote reads as an unreadable kill: active.
+    let kill = |rig: &Rig, account: &str| {
+        rig.db("runtime.sqlite")
+            .execute(
+                "INSERT INTO kill_switch (account_id, engaged, reason, engaged_at_unix_s, actor) \
+                 VALUES (?1, 1, 'golden', 0, 'golden')",
+                [account],
+            )
+            .expect("kill row");
+    };
+
+    let lake = lake();
+    let mut rig = Rig::with_paper(&lake.0, on_the_list());
+    kill(&rig, PAPER);
+    let report = paper_trigger(&mut rig, Some(Quality::Healthy));
+    assert_eq!(
+        report.receipt.as_ref().expect("committed").admitted,
+        vec![shadow_entry()]
+    );
+    assert!(
+        report
+            .paper_notes
+            .iter()
+            .any(|note| note.account_id == PAPER
+                && note.code == "NO_TRADE"
+                && note.detail.contains("SAFETY_DENY")),
+        "{:?}",
+        report.paper_notes
+    );
+    assert_eq!(rig.entry(), Some(EntryState::OrderPending));
+
+    let second = crate::lake();
+    let mut rig = Rig::with_paper(&second.0, on_the_list());
+    kill(&rig, ACCOUNT);
+    let report = paper_trigger(&mut rig, Some(Quality::Healthy));
+    assert_eq!(
+        report.receipt.as_ref().expect("committed").admitted,
+        vec![paper_entry()]
+    );
+    assert_ne!(
+        rig.entry(),
+        Some(EntryState::OrderPending),
+        "the Shadow refusal released the trigger"
+    );
+    let runner: &Runner = rig.runner();
+    let mut seen = BTreeMap::new();
+    let (entries, unplaced) = demand(
+        runner.scan(),
+        runner.manage(),
+        &|instrument| runner.instrument_market(instrument),
+        trigger_at(),
+        &mut seen,
+    );
+    assert!(unplaced.is_empty(), "{unplaced:?}");
+    assert_eq!(
+        entries
+            .iter()
+            .map(|entry| (entry.instrument_id.as_str(), entry.market, entry.reason))
+            .collect::<Vec<_>>(),
+        [(INSTRUMENT, MarketId::Kr, DemandReason::PendingOrder)],
+        "the paper account's working entry claims the instrument"
+    );
+    let document = HotDemandDocument::new(trigger_at(), "runner-golden", entries, unplaced);
+    let demands = document.demands(MarketId::Kr).expect("demands");
+    assert_eq!(
+        stock_stream::vi::vi_targets(MarketId::Kr, &demands, &[]),
+        [INSTRUMENT.to_owned()],
+        "its VI is polled"
+    );
+}
+
+/// U4: a restart finds the Shadow intent under the id it always had — the
+/// trigger is not released — and the paper lot with its suffixed id; the
+/// Shadow fill after the restart makes the candidate `ACTIVE`.
+#[test]
+fn a_restart_finds_the_shadow_intent_where_it_always_did() {
+    let lake = lake();
+    let mut rig = Rig::with_paper(&lake.0, on_the_list());
+    paper_trigger(&mut rig, Some(Quality::Healthy));
+    rig.pump(trigger_at() + 100 * MS);
+    rig.restart(trigger_at() + 300 * MS);
+    assert_eq!(rig.entry(), Some(EntryState::OrderPending));
+    assert!(
+        rig.runner()
+            .manage()
+            .lots()
+            .any(|lot| lot.lot_id().as_str().ends_with("#KR-PAPER-1") && !lot.moves_candidate())
+    );
+    rig.drive(
+        &shadow_entry(),
+        &mut ScriptAdapter::filling_at("F-IN", 10_560, 10),
+        trigger_at() + 400 * MS,
+    );
+    rig.tick(day(9, 15, 2));
+    assert_eq!(rig.entry(), Some(EntryState::Active));
+}
+
+/// U4: each account's lot is protected on its own: both entries fill, the
+/// print breaks the stop, and each lot's protective exit goes out on its own
+/// account — the paper one in `PAPER`, though the paper account's broker cash
+/// is long past its validity (an exit never reads it).
+#[test]
+fn each_accounts_lot_takes_its_own_protective_exit() {
+    let lake = lake();
+    let mut rig = Rig::with_paper(&lake.0, on_the_list());
+    paper_trigger(&mut rig, Some(Quality::Healthy));
+    rig.pump(trigger_at() + 100 * MS);
+    let mut broker = PaperBroker(stock_host::execution::BrokerSubmitOutcome::Accepted {
+        broker_order_id: stock_position::OrderId::new("0000032341").unwrap(),
+        msg_cd: "40600000".to_owned(),
+        broker_org_no: Some("00950".to_owned()),
+    });
+    drive_paper(
+        &mut rig,
+        &paper_entry(),
+        &mut broker,
+        trigger_at() + 200 * MS,
+    );
+    let filled_at = trigger_at() + 300 * MS;
+    rig.execd()
+        .intake_execution(
+            "kis-paper-notice-1",
+            &paper_entry(),
+            stock_execution::OrderEvent::Fill {
+                fill_id: FillId::new("kis-paper:F-IN").unwrap(),
+                qty: qty(SHARES),
+                price: price(10_560),
+                fee: Money::new(10, 0).unwrap(),
+            },
+            time(filled_at),
+            CrashPoint::None,
+        )
+        .expect("the paper fill");
+    rig.pump(filled_at);
+    rig.drive(
+        &shadow_entry(),
+        &mut ScriptAdapter::filling_at("F-IN", 10_560, 10),
+        filled_at + 100 * MS,
+    );
+    rig.tick(day(9, 15, 2));
+    assert_eq!(rig.entry(), Some(EntryState::Active));
+
+    let breach = rig.tick(day(9, 20, 1));
+    assert!(breach.paper_not_ready.contains_key(PAPER), "{breach:?}");
+    let admitted = &breach.receipt.as_ref().expect("committed").admitted;
+    assert_eq!(admitted.len(), 2, "{admitted:?}");
+    let lot = stock_host::composition::plan::entry_lot_id(&candidate(), trigger_at());
+    assert!(
+        admitted
+            .iter()
+            .any(|id| id.starts_with(&format!("pm:{lot}:")) && !id.contains('#')),
+        "{admitted:?}"
+    );
+    assert!(
+        admitted
+            .iter()
+            .any(|id| id.starts_with(&format!("pm:{lot}#{PAPER}:"))),
+        "{admitted:?}"
+    );
+    rig.pump(day(9, 20, 1) + 100 * MS);
+    let modes = rig.execd_strings(
+        "SELECT execution_mode || ' ' || (instr(intent_id, '#') > 0) FROM orders \
+         WHERE intent_id LIKE 'pm:%' ORDER BY execution_mode",
+    );
+    assert_eq!(modes, ["PAPER 1", "SHADOW 0"]);
 }

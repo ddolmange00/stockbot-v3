@@ -383,7 +383,7 @@ def _runtime(path: Path, *, version: int = 10) -> None:
         CREATE TABLE candidate_record (candidate_id TEXT PRIMARY KEY, instrument_id TEXT, state TEXT,
             entry_state TEXT, terminal_reason TEXT, created_at_ns INTEGER, ended_at_ns INTEGER, record_json TEXT);
         CREATE TABLE position_state (position_id TEXT PRIMARY KEY, account_id TEXT, instrument_id TEXT,
-            updated_at_ns INTEGER, state_json TEXT);
+            lot_id TEXT, updated_at_ns INTEGER, state_json TEXT);
         """
     )
     rows = [
@@ -395,7 +395,11 @@ def _runtime(path: Path, *, version: int = 10) -> None:
     conn.executemany(
         "INSERT INTO candidate_record VALUES (?, ?, ?, NULL, ?, ?, ?, '{}')", rows,
     )
-    conn.execute("INSERT INTO position_state VALUES ('p1', 'acct-kr', 'KR:005930', ?, ?)",
+    conn.execute("INSERT INTO position_state VALUES ('p1', 'acct-kr', 'KR:005930', 'lot-1', ?, ?)",
+                 (_at("2026-09-23T00:20:00Z"), json.dumps({"phase": "OPEN"})))
+    # A paper account's lot beside the Shadow book (plan/LIVE.md LIVE-13 U4): not the brief's.
+    conn.execute("INSERT INTO position_state VALUES ('p2', 'KR-PAPER-1', 'KR:000660', "
+                 "'lot-2#KR-PAPER-1', ?, ?)",
                  (_at("2026-09-23T00:20:00Z"), json.dumps({"phase": "OPEN"})))
     conn.execute(f"PRAGMA user_version = {version}")
     conn.commit()
@@ -411,7 +415,7 @@ def _shadow_config(path: Path) -> None:
     ]})
 
 
-@pytest.mark.parametrize("version", [10, 11])
+@pytest.mark.parametrize("version", [10, 11, 16])
 def test_runner_state_is_read_per_market_and_never_written(tmp_path: Path, version: int) -> None:
     db = tmp_path / "rt" / "runtime.sqlite"
     config = tmp_path / "rt" / "shadow_config.json"

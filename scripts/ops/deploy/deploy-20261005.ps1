@@ -132,8 +132,8 @@ $ServiceImages = @('stockctl.exe', 'stock-runtime.exe', 'stock-execd.exe', 'stoc
 $StateDbs = [ordered]@{ 'runtime.sqlite' = 'RUNTIME_SCHEMA_VERSION'; 'execution.sqlite' = 'EXECUTION_SCHEMA_VERSION' }
 $GenerationSource = 'rust/stock-domain/src/sqlite.rs'
 # The first commit of the generation change this redeploy began with (runtime 13 / execution 7); a
-# release must contain it - later generations (U5: runtime 14, candidate tags: runtime 15) are read,
-# not listed.
+# release must contain it - later generations (U5: runtime 14, candidate tags: runtime 15, paper
+# heartbeat mode: runtime 16) are read, not listed.
 $BaselineCommit = '4872bbdb'
 # C:\stock\bin\stack-watchdog.ps1 as installed 2026-09-29 10:21 (restart-budget rule).
 $OldWatchdogSha = '1823368953bf5e30117b880deb40edb4e62789079c19e94b194bc995cc1cff53'

@@ -36,11 +36,14 @@ MINUTE_NS = 60 * NS
 #: collects the last print a few minutes around it).
 CLOSE_TOLERANCE_NS = 10 * MINUTE_NS
 #: The Rust runtime generation this reader understands (``stock_domain::sqlite::RUNTIME_SCHEMA_VERSION``).
-RUNTIME_SCHEMA_VERSION = 15
+RUNTIME_SCHEMA_VERSION = 16
 # Generations 11-15 add the IPC retention index, the truth checkpoint table, the restatement
-# receipt index, the counterfactual arm ledger (14) and the candidate tag ledger (15); none touches
-# candidate_record or position_state, so the read contract is unchanged.
-SUPPORTED_RUNTIME_SCHEMA_VERSIONS = (10, 11, 12, 13, 14, RUNTIME_SCHEMA_VERSION)
+# receipt index, the counterfactual arm ledger (14) and the candidate tag ledger (15); 16 lets the
+# heartbeat say PAPER. None touches candidate_record or position_state, so the read contract is
+# unchanged. A runner may now plan a KIS paper account beside its Shadow one (plan/LIVE.md
+# LIVE-13 U4): that account's lots are position_state rows whose lot_id ends in '#<account_id>',
+# and this brief reads the Shadow book only (_runner_rows).
+SUPPORTED_RUNTIME_SCHEMA_VERSIONS = (10, 11, 12, 13, 14, 15, RUNTIME_SCHEMA_VERSION)
 
 
 @dataclass(frozen=True)
@@ -905,7 +908,9 @@ def _runner_rows(db: Path) -> dict[str, list[dict[str, Any]]]:
         positions = [
             {"instrument_id": r[0], "updated_at_ns": r[1], "phase": r[2]}
             for r in conn.execute(
+                # A paper account's lot (its id suffixed '#<account_id>') is not the Shadow book's.
                 "SELECT instrument_id, updated_at_ns, json_extract(state_json, '$.phase') FROM position_state"
+                " WHERE substr(lot_id, -length(account_id) - 1) IS NOT '#' || account_id"
             )
         ]
         conn.execute("COMMIT")
