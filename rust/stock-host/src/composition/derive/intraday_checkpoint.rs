@@ -8,6 +8,10 @@ use stock_data::intraday::SessionAccumulatorCheckpoint;
 
 use super::*;
 
+/// Schema of [`IntradayDerivationCheckpoint`]; v2 carries the KR session
+/// floors.
+const SCHEMA: &str = "intraday_derivation.v2";
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IntradayDerivationCheckpoint {
@@ -17,6 +21,17 @@ pub struct IntradayDerivationCheckpoint {
     tape_from_ns: i64,
     instruments: Vec<InstrumentCheckpoint>,
     boundaries: Vec<BoundaryCheckpoint>,
+    /// The KR sessions' recalibrated turnover floors the publications were
+    /// made under (`Derivation::set_session_floor`), by session.
+    floors: Vec<FloorCheckpoint>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FloorCheckpoint {
+    session: chrono::NaiveDate,
+    floor_raw: i64,
+    basis: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -181,6 +196,8 @@ impl Derivation {
             .iter()
             .map(|(code, calendar)| (*code, calendar.revision().as_str().to_owned()))
             .collect();
+        // The fixed terms, and the rule a KR session's recalibrated floor
+        // follows (its values are state: `floors`).
         let terms: Vec<_> = MarketId::ALL
             .into_iter()
             .map(|market| {
@@ -188,6 +205,7 @@ impl Derivation {
                 (market, term.floor_raw, term.money_scale, term.basis)
             })
             .collect();
+        let terms = (terms, stock_strategy::universe::LIQUIDITY_FLOOR_RULE);
         let encoded = serde_json::to_vec(&(
             "intraday_derivation_config.v1",
             routes,
@@ -248,13 +266,23 @@ impl Derivation {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
+        let floors = self
+            .floors
+            .iter()
+            .map(|(session, terms)| FloorCheckpoint {
+                session: *session,
+                floor_raw: terms.floor_raw,
+                basis: terms.basis.to_owned(),
+            })
+            .collect();
         let saved = IntradayDerivationCheckpoint {
-            schema: "intraday_derivation.v1".into(),
+            schema: SCHEMA.into(),
             configuration_hash: self.intraday_configuration_hash()?,
             captured_at_ns,
             tape_from_ns: self.tape_from_ns,
             instruments,
             boundaries,
+            floors,
         };
         self.stage_intraday_checkpoint(&saved, captured_at_ns)?;
         Ok(saved)
@@ -279,11 +307,12 @@ impl Derivation {
                 "intraday restore would overwrite an observed owner",
             ));
         }
-        let (instruments, boundaries) = self.stage_intraday_checkpoint(saved, now_ns)?;
+        let (instruments, boundaries, floors) = self.stage_intraday_checkpoint(saved, now_ns)?;
         for (id, state) in instruments {
             self.instruments.insert(id, state);
         }
         self.boundaries = boundaries;
+        self.floors.extend(floors);
         Ok(())
     }
 
@@ -292,7 +321,7 @@ impl Derivation {
         saved: &IntradayDerivationCheckpoint,
         now: i64,
     ) -> Result<IntradayStage> {
-        if saved.schema != "intraday_derivation.v1"
+        if saved.schema != SCHEMA
             || saved.configuration_hash != self.intraday_configuration_hash()?
             || saved.tape_from_ns != self.tape_from_ns
             || saved.captured_at_ns < 0
@@ -301,6 +330,37 @@ impl Derivation {
             return Err(contract("intraday schema, config or capture mismatch"));
         }
         let capture = saved.captured_at_ns;
+        let mut floors = BTreeMap::new();
+        for row in &saved.floors {
+            let basis = floor_basis(&row.basis);
+            let terms = basis.map(|basis| SessionTerms {
+                floor_raw: row.floor_raw,
+                money_scale: 0,
+                basis,
+            });
+            #[allow(clippy::cast_precision_loss)]
+            let raw = row.floor_raw as f64;
+            if floors
+                .keys()
+                .next_back()
+                .is_some_and(|last| *last >= row.session)
+                || self.route(MarketId::Kr, SESSION_ACTIVITY).is_none()
+                || !(CLAMP_LOW_KRW..=FIXED_FLOOR_KRW).contains(&raw)
+                || terms.is_none()
+                || self
+                    .floors
+                    .get(&row.session)
+                    .is_some_and(|held| Some(*held) != terms)
+            {
+                return Err(contract(
+                    "intraday session floors are unordered, outside the clamp, of an unknown \
+                     basis or not the ones this owner holds",
+                ));
+            }
+            if let Some(terms) = terms {
+                floors.insert(row.session, terms);
+            }
+        }
         let mut instruments = BTreeMap::new();
         let mut previous: Option<&str> = None;
         for row in &saved.instruments {
@@ -367,7 +427,9 @@ impl Derivation {
                         "intraday publication identity, quality or PIT mismatch",
                     ));
                 }
-                validate_publication(fact, calendar)?;
+                let mut known = self.floors.clone();
+                known.extend(floors.iter().map(|(session, terms)| (*session, *terms)));
+                validate_publication(fact, calendar, &known)?;
                 state.published.insert(SESSION_ACTIVITY, fact.clone());
             }
             state.session = session;
@@ -390,20 +452,48 @@ impl Derivation {
             previous = Some(code);
             boundaries.insert(code, row.boundary_ns);
         }
-        Ok((instruments, boundaries))
+        Ok((instruments, boundaries, floors))
     }
 }
 
-type IntradayStage = (BTreeMap<String, Instrument>, BTreeMap<&'static str, i64>);
+type IntradayStage = (
+    BTreeMap<String, Instrument>,
+    BTreeMap<&'static str, i64>,
+    BTreeMap<chrono::NaiveDate, SessionTerms>,
+);
 
-fn validate_publication(fact: &NormalizedFact, calendar: &dyn MarketCalendar) -> Result<()> {
-    let terms = session_terms(fact.market);
+/// The basis code of a recalibrated KR floor, as the derivation's own
+/// `&'static` code; `None` for any other text.
+fn floor_basis(code: &str) -> Option<&'static str> {
+    [
+        FloorBasis::QuantileRecalibrated,
+        FloorBasis::QuantileClampedLow,
+        FloorBasis::QuantileClampedHigh,
+        FloorBasis::FixedFallback,
+    ]
+    .into_iter()
+    .map(FloorBasis::code)
+    .find(|known| *known == code)
+}
+
+fn validate_publication(
+    fact: &NormalizedFact,
+    calendar: &dyn MarketCalendar,
+    floors: &BTreeMap<chrono::NaiveDate, SessionTerms>,
+) -> Result<()> {
     let session = session_interval(
         Timeframe::D1,
         calendar,
         local_date(fact.market, fact.occurred_at_ns),
     )?
     .ok_or_else(|| contract("intraday publication is on a closed date"))?;
+    let terms = match fact.market {
+        MarketId::Kr => floors
+            .get(&local_date(fact.market, session.start_ns))
+            .copied()
+            .unwrap_or_else(|| session_terms(fact.market)),
+        MarketId::Us => session_terms(fact.market),
+    };
     let valid_qty = fact
         .values
         .get(SESSION_VOLUME)

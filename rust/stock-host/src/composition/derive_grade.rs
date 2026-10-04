@@ -529,6 +529,12 @@ impl GradeBook {
         &mut self.references
     }
 
+    /// The reference rows this book reads — also the caps of the KR session
+    /// floor's cross-sections (`liquidity_floor.rs`).
+    pub fn references(&self) -> &ReferenceBook {
+        &self.references
+    }
+
     /// A book that reads its lanes on `basis` (`derive_basis.rs`).
     pub fn with_price_basis(mut self, basis: PriceBasisBook) -> GradeBook {
         self.basis = basis;

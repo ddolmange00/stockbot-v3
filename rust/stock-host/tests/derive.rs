@@ -62,6 +62,7 @@ use stock_host::service::Time;
 use stock_provider::orchestrator::registry::{ProviderId, ProviderRegistry};
 use stock_runtime::config::{CONFIG_SCHEMA, CapabilityBinding, RuntimeConfigSnapshot, digest};
 use stock_strategy::registry::capability::{CapabilityId, builtin};
+use stock_strategy::universe::FloorBasis;
 use stock_stream::facts::NormalizedFact;
 use stock_stream::pipeline::{BarRow, CommitUnit, LakeWriter};
 
@@ -2871,4 +2872,118 @@ fn with_the_minute_tape_the_session_activity_accumulates_its_minutes_not_the_pri
         Some(2 * 50_000 * 5_000),
     );
     assert_eq!(fact.quality, Quality::Healthy);
+}
+
+/// `STRATEGY.md` §2 / §5-1 X-1: a KR session whose recalibrated floor is set
+/// (`liquidity_floor.rs`, the runner) publishes it in `SESSION.ACTIVITY` —
+/// rounded up to the whole won, so a session total at or above it is at or
+/// above the recalibrated value — under the recalibration's basis; a session
+/// without one publishes the fixed 50억 `fixed_fallback`. One value per
+/// session; a value outside the clamp and a US floor are refused; the
+/// intraday checkpoint carries the floor, and a tampered one is refused.
+#[test]
+fn a_kr_session_publishes_its_recalibrated_turnover_floor() {
+    use derived::IntradayDerivationCheckpoint;
+    let world = session_world();
+    let mut derivation = world.derivation(0);
+    let session = date(SESSION);
+    assert!(!derivation.has_session_floor(MarketId::Kr, session));
+    derivation
+        .set_session_floor(
+            MarketId::Kr,
+            session,
+            2_807_123_456.2,
+            FloorBasis::QuantileRecalibrated,
+        )
+        .expect("set");
+    // The same value again is nothing; another for the session is refused.
+    derivation
+        .set_session_floor(
+            MarketId::Kr,
+            session,
+            2_807_123_456.2,
+            FloorBasis::QuantileRecalibrated,
+        )
+        .expect("the same value");
+    assert!(
+        derivation
+            .set_session_floor(MarketId::Kr, session, 3e9, FloorBasis::QuantileRecalibrated)
+            .is_err()
+    );
+    // Outside the clamp [10억, 50억], and the US floor fixed by rule.
+    let next = session.succ_opt().expect("next");
+    assert!(
+        derivation
+            .set_session_floor(MarketId::Kr, next, 9e8, FloorBasis::QuantileClampedLow)
+            .is_err()
+    );
+    assert!(
+        derivation
+            .set_session_floor(MarketId::Us, next, 3e9, FloorBasis::QuantileRecalibrated)
+            .is_err()
+    );
+    assert!(derivation.has_session_floor(MarketId::Kr, session));
+    assert!(!derivation.has_session_floor(MarketId::Kr, next));
+
+    let first = print(FLOW, kst(SESSION, 9, 0), 50_000, 10_000);
+    let out = derivation
+        .on_view(&printed(&first), &world.bars)
+        .expect("derived");
+    let fact = one(&out, "kr-session");
+    assert_eq!(
+        fact.values[derived::TURNOVER_FLOOR],
+        fixed(2_807_123_457, 0)
+    );
+    assert_eq!(
+        fact.codes[derived::TURNOVER_FLOOR_BASIS],
+        "quantile_recalibrated"
+    );
+
+    // Another derivation without the session's floor: the fixed fallback.
+    let mut unset = world.derivation(0);
+    let out = unset
+        .on_view(&printed(&first), &world.bars)
+        .expect("derived");
+    let fact = one(&out, "kr-session");
+    assert_eq!(
+        fact.values[derived::TURNOVER_FLOOR],
+        fixed(derived::KR_TURNOVER_FLOOR_KRW, 0)
+    );
+    assert_eq!(fact.codes[derived::TURNOVER_FLOOR_BASIS], "fixed_fallback");
+
+    // The checkpoint carries the floor its publication was made under.
+    let capture = first.occurred_at_ns + NS;
+    let saved = derivation.intraday_checkpoint(capture).expect("captured");
+    let wire = serde_json::to_value(&saved).expect("encoded");
+    assert_eq!(wire["floors"][0]["floor_raw"], json!(2_807_123_457_i64));
+    assert_eq!(wire["floors"][0]["basis"], json!("quantile_recalibrated"));
+    let mut recipient = world.derivation(0);
+    recipient
+        .restore_intraday_checkpoint(&saved, capture)
+        .expect("restored");
+    assert!(recipient.has_session_floor(MarketId::Kr, session));
+    assert_eq!(
+        recipient.intraday_checkpoint(capture).expect("re-captured"),
+        saved
+    );
+    // A floor that is not the one the publication states, outside the clamp,
+    // or of an unknown basis is refused, and nothing is restored.
+    for (path, replacement) in [
+        ("/floors/0/floor_raw", json!(2_807_123_458_i64)),
+        ("/floors/0/floor_raw", json!(999_999_999_i64)),
+        ("/floors/0/basis", json!("ledger_absent")),
+    ] {
+        let mut changed = wire.clone();
+        *changed.pointer_mut(path).expect("path") = replacement;
+        let decoded: IntradayDerivationCheckpoint =
+            serde_json::from_value(changed).expect("decoded");
+        let mut fresh = world.derivation(0);
+        assert!(
+            fresh
+                .restore_intraday_checkpoint(&decoded, capture)
+                .is_err(),
+            "accepted {path}"
+        );
+        assert!(!fresh.has_session_floor(MarketId::Kr, session), "{path}");
+    }
 }

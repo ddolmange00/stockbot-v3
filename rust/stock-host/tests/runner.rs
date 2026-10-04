@@ -80,6 +80,7 @@ use stock_provider::orchestrator::registry::{ProviderId, ProviderRegistry};
 use stock_runtime::config::{CONFIG_SCHEMA, CapabilityBinding, RuntimeConfigSnapshot, digest};
 use stock_runtime::lifecycle::{ReadyCondition, ServiceKind};
 use stock_strategy::registry::capability::CapabilityId;
+use stock_strategy::universe::FloorBasis;
 use stock_stream::config::SessionSpec;
 use stock_stream::facts::NormalizedFact;
 use stock_stream::pipeline::{BarRow, CommitUnit, LakeWriter, SOURCE_ID};
@@ -1606,6 +1607,46 @@ fn lake_with_later_sessions() -> Temp {
 /// rows, tape, journal, intents, orders, fills, lots, positions, capital,
 /// seal and trial — while the arms written are the candidate's three, read
 /// off the runner's own lot and the daily bars of the next two sessions.
+/// `STRATEGY.md` §2 / §5-1 X-1 (`liquidity_floor.rs`): the first drain at
+/// or after the KR session's open sets the session's turnover floor — read at
+/// the open, for the session before as the latest completed one — and the
+/// tick reports it once with its lineage. The cross-section is the daily
+/// feed's universe — both instruments, whether or not a view has shown them
+/// by the open. Two instruments are no 500-row cross-section: the floor is
+/// the fixed 50억, the reading says no session was usable, and
+/// `SESSION.ACTIVITY` publishes it.
+#[test]
+fn the_first_drain_of_a_kr_session_sets_and_reports_its_floor() {
+    let lake = lake();
+    let mut rig = Rig::new(&lake.0);
+    let reports = morning(&mut rig, Restarts::None);
+    let floors: Vec<(&str, _)> = reports
+        .iter()
+        .flat_map(|(name, report)| {
+            report
+                .liquidity_floors
+                .iter()
+                .map(move |reading| (*name, reading))
+        })
+        .collect();
+    assert_eq!(floors.len(), 1, "one reading for the session: {floors:?}");
+    let (name, reading) = floors[0];
+    assert_eq!(name, "warm-1", "the first drain at or after 09:00");
+    assert_eq!(reading.latest, date("2026-09-21"));
+    assert_eq!(reading.anchor, Some(date("2026-09-01")));
+    assert_eq!(reading.cutoff_ns, day(9, 0, 0));
+    assert_eq!(reading.instruments, universe().len());
+    assert_eq!(reading.floor.basis, FloorBasis::FixedFallback);
+    assert_eq!(reading.floor.value_krw, 5e9);
+    assert_eq!(reading.floor.sample_sessions, 0);
+    let activity = rig.activity(day(9, 15, 2));
+    assert_eq!(activity.codes["turnover_floor_basis"], "fixed_fallback");
+    assert_eq!(
+        activity.values["turnover_floor"],
+        Fixed::new(5_000_000_000, 0).expect("won")
+    );
+}
+
 #[test]
 fn the_counterfactual_arms_change_no_decision() {
     let lake = lake_with_later_sessions();

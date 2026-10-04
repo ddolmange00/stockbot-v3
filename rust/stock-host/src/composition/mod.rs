@@ -19,6 +19,7 @@ mod identity;
 mod input;
 pub mod lake_daily;
 pub mod lake_tail;
+pub mod liquidity_floor;
 pub mod manage;
 pub mod plan;
 pub mod quotes;

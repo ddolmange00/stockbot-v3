@@ -2825,6 +2825,10 @@ struct RunnerLine<'a> {
     candidates_closed: Vec<ClosedLine<'a>>,
     sealed: Vec<SealedLine<'a>>,
     trials: Vec<TrialLine<'a>>,
+    /// The KR session floors set this tick (`liquidity_floor.rs`): empty on
+    /// every tick but a session's first.
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    liquidity_floors: &'a [crate::composition::liquidity_floor::KrFloorReading],
 }
 
 #[derive(Serialize)]
@@ -2876,8 +2880,9 @@ pub fn daily_feed_log(name: &str, provenance: &SourceProvenance) -> serde_json::
 
 /// One runner tick as a structured log line (`SHADOW_RUNNER_TICK`) when it
 /// carries what an operator acts on: a refused commit, a producer refusal, a
-/// management escalation, a closed candidate, a sealed run or a registered
-/// trial. `None` for a tick that carries none of them.
+/// management escalation, a closed candidate, a sealed run, a registered
+/// trial or a KR session floor set. `None` for a tick that carries none of
+/// them.
 pub fn runner_log(report: &TickReport) -> serde_json::Result<Option<String>> {
     if report.refused.is_none()
         && report.refusals.is_empty()
@@ -2885,6 +2890,7 @@ pub fn runner_log(report: &TickReport) -> serde_json::Result<Option<String>> {
         && report.candidates_closed.is_empty()
         && report.sealed.is_empty()
         && report.trials.is_empty()
+        && report.liquidity_floors.is_empty()
     {
         return Ok(None);
     }
@@ -2936,6 +2942,7 @@ pub fn runner_log(report: &TickReport) -> serde_json::Result<Option<String>> {
                 },
             })
             .collect(),
+        liquidity_floors: &report.liquidity_floors,
     })
     .map(Some)
 }

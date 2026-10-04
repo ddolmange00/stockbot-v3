@@ -18,8 +18,8 @@
 
 | 상태 | 건수 |
 |---|---|
-| PRESENT | 62 |
-| IMPLEMENTED | 25 (+ 측정 분류 1건 부분, 11.1) |
+| PRESENT | 61 |
+| IMPLEMENTED | 26 (+ 측정 분류 1건 부분, 11.1) |
 | NOT_READY | 8 |
 | DIFFERENT (유지) | 5 |
 | N/A | 4 |
@@ -85,7 +85,7 @@
 | 5.12 | A12 청산 여유 · A14 매매 팔 · A16 종목 상태 · A17 dirty · A19/A20 US | §5-1 | 실행 모드 핸드오프(plan gate 0) · capability `DATA_NOT_READY` · 유니버스 상태 제외 · preflight(`stock-execution/src/preflight.rs`) | PRESENT | A-번호 ↔ 레거시 enum 대응표가 저장소에 없어 정본의 명칭으로 대조. A16 은 발견 유니버스의 상태 제외로만 확인 |
 | 5.13 | A15 세션 창(신규 진입 = 정규장) | §5-1 | `plan.rs:1587` `SessionState::Regular` | PRESENT | |
 | 5.14 | RR < 1.5 차단, 1.5~3.0 ×0.5, ≥ 3.0 ×1.0, target 없음 ×1.0 | §5-1 B | `plan.rs:1734-1753` · 스타터 `:2712` (정수 정확 비교) | IMPLEMENTED | **§4-1 (1.3.0)**: floor 차단 폐지 — RR 은 곱수로만. 단일 진입은 지정가가 계획 평단, 스타터 계획은 `plan_invalidation_ladder` 계획 평단 기준 `(target − avg)/(avg − H)` < 3 이면 ×0.5(1.5 미만도 ×0.5 — 정본이 floor 폐지만 정하고 1.5 미만 구간 값은 정하지 않음 [U]). S04 는 target 없음 → ×1.0. 골든: `stock-host/tests/invalidation_model.rs` `the_trigger_entry_is_sized_on_h_without_a_reward_risk_floor`(RR 1.0 → ×0.5, 45주). 구 핀은 floor 유지 |
-| 5.15 | X-1 발화 틱 RVOL ≥ 2.0 · 장중 누적 거래대금 ≥ 하한(KR 50억 고정, US 1,000만 USD) | §5-1 | S04 `can_trigger`(`strategies/packages/S04_SWING_BREAKOUT/1.1.0/strategy.toml:152`) · `derive.rs:112-120,262` | PRESENT | |
+| 5.15 | X-1 발화 틱 RVOL ≥ 2.0 · 장중 누적 거래대금 ≥ 하한(KR §2 재교정 하한, US 1,000만 USD) | §5-1 | S04 `can_trigger`(`strategies/packages/S04_SWING_BREAKOUT/1.1.0/strategy.toml:152`) · `derive.rs` `Derivation::set_session_floor` · `liquidity_floor.rs` `kr_floor` · `runner.rs` `ensure_session_floor` | IMPLEMENTED | 2026-10-04 `wk/runner-wiring-a`: KR 하한 = 세션마다 레거시 재교정 규칙(`stock_strategy::universe`, 골든 `golden_universe` = 레거시 Python 출력) — 그 달 첫 세션에서 끝나는 20세션 시총적격(1,000억) 공식 거래대금 0.6513 분위의 중앙값, [10억, 50억] 클램프, 세션 개장 시점에 알던 D1·참조 시총만. 표본 10세션 미만 = 고정 50억 `fixed_fallback`(사유는 `TickReport.liquidity_floors`·러너 로그). 골든 `liquidity_floor.rs` 5 · `derive.rs` `a_kr_session_publishes_its_recalibrated_turnover_floor` · `runner.rs` `the_first_drain_of_a_kr_session_sets_and_reports_its_floor` |
 | 5.16 | X-3 VI 발동/재개 60초 보류(KR) | §5-1 | `rust/stock-host/src/composition/vi.rs:70` · plan gate 3 · `manage.rs` `add_gate` | PRESENT | |
 | 5.17 | RVOL tri-band(CONFIRMED / SOFT_ZONE+level_respect / WEAK) · NA ≠ PASS | §5-1 | S04 `can_arm` (`strategy.toml:151`) · `SESSION.ACTIVITY` `rvol_band` | PRESENT | |
 | 5.18 | 미상 시총 tier 의 활성화 행(spread 25 bp · VWAP 확장 22 %) — tier 표 | §5-1 | `plan.rs:348` `MAX_SPREAD_BP = 50` (평탄) | DIFFERENT | 레거시 `activation/conditions.py:62-77` 은 tier 별 spread(mega 25·large 30·mid 40·small/micro 50·미상 25 bp). Rust 는 `WAVE2_CONTRACT` §6 이 채택한 50 bp 단일. 미상 tier 가 레거시보다 느슨. 시총 tier 입력(`derive_reference.rs` market_cap)은 있으나 채택 계약 변경 = 대표님/lead 결정 |

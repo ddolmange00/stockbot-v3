@@ -380,6 +380,30 @@ impl ReferenceBook {
             .max_by_key(|fact| fact.revision)
     }
 
+    /// The row of `instrument`'s `source` stated for the newest date on or
+    /// before `date` that is knowable at `now_ns` — of that date the highest
+    /// knowable revision. The legacy daily cross-section's reading of a cap as
+    /// of a session (`stock_analysis::market_breadth::kr_membership`: a date
+    /// the collection did not reach reads the latest row known as of it),
+    /// within the rows held (the window of [`ReferenceBook::refresh`]).
+    pub fn latest_on_or_before(
+        &self,
+        source: ReferenceSource,
+        instrument: &str,
+        date: NaiveDate,
+        now_ns: i64,
+    ) -> Option<&ReferenceFact> {
+        self.markets
+            .get(source.market().code())?
+            .facts
+            .get(instrument)?
+            .iter()
+            .filter(|fact| {
+                fact.source == source && fact.as_of <= date && fact.knowable_ns <= now_ns
+            })
+            .max_by_key(|fact| (fact.as_of, fact.revision))
+    }
+
     /// `instrument`'s row in `source`'s snapshot at `now_ns`: `Err(())` when
     /// there is no snapshot, `Ok(None)` when the snapshot does not list it.
     #[allow(clippy::result_unit_err)]

@@ -364,6 +364,7 @@ use super::forecast_inputs::{
 };
 use super::lake_daily::LakeDailySource;
 use super::lake_tail::{LakeTailSource, TailPin, TailTape};
+use super::liquidity_floor::{self, KrFloorReading};
 use super::manage::{
     AccountGates, CandidateMove, Cause, DisclosureExit, EntryOpening, ExecutionFact, FocusNote,
     HoldReason, InstrumentGates, LotSnapshot, ManageBatch, ManageError, ManageGates, ManageOutput,
@@ -1177,6 +1178,10 @@ pub struct TickReport {
     /// tradable list. Never committed: the no-trade ledger is the
     /// candidate's, and the candidate is the Shadow account's.
     pub paper_notes: Vec<PaperNote>,
+    /// The KR session floors set since the last report (`liquidity_floor.rs`:
+    /// the `SESSION.ACTIVITY` turnover floor of a session and its lineage) —
+    /// one per session, the fixed fallback's reason included.
+    pub liquidity_floors: Vec<KrFloorReading>,
 }
 
 /// One thing a paper account's planning left undone ([`TickReport::paper_notes`]).
@@ -1231,6 +1236,7 @@ impl TickReport {
             daily_opened: Vec::new(),
             paper_not_ready: BTreeMap::new(),
             paper_notes: Vec::new(),
+            liquidity_floors: Vec::new(),
         }
     }
 
@@ -1703,6 +1709,9 @@ pub struct Runner {
     families: BTreeMap<String, FamilyFact>,
     /// Instrument → market, from the views.
     markets: BTreeMap<String, MarketId>,
+    /// KR session floors set since the last report
+    /// ([`TickReport::liquidity_floors`]).
+    floors_set: Vec<KrFloorReading>,
     /// Instrument → its latest execution-critical market event.
     market_events: BTreeMap<String, i64>,
     /// The §7-1 ⑤ verdict of each open lot, per admissible snapshot and date
@@ -2745,6 +2754,7 @@ impl Runner {
             runs: BTreeMap::new(),
             families: families_of(&state),
             markets: BTreeMap::new(),
+            floors_set: Vec::new(),
             market_events: BTreeMap::new(),
             disclosure_exits: disclosure::ExitMemo::default(),
             critical,
@@ -4035,6 +4045,7 @@ impl Runner {
             self.withheld.clear();
         }
 
+        report.liquidity_floors = std::mem::take(&mut self.floors_set);
         // ⑨ sessions over: seal and register trials.
         self.seal_runs(host, now, &mut report)?;
         Ok(report)
@@ -4174,6 +4185,85 @@ impl Runner {
         Ok(Some(provenance))
     }
 
+    /// `STRATEGY.md` §2 / §5-1 X-1: the KR session's turnover floor
+    /// `SESSION.ACTIVITY` publishes (`liquidity_floor.rs`), set on the
+    /// derivation at the first drain at or after the session's regular open,
+    /// over the bars and reference rows knowable at the open — before any of
+    /// the session's activity is derived. The cross-section is the
+    /// deployment's KR universe — the daily feeds' instruments, whose history
+    /// the bar store holds from boot, and any instrument a view attributed to
+    /// KR — never only the instruments a view has shown yet: the first drain
+    /// after a boot comes before the daily feeds have delivered. The journal replay drains through
+    /// here at its recorded instants and sets the same value. Every reading
+    /// is reported with its lineage ([`TickReport::liquidity_floors`]) — the
+    /// fixed 50억 fallback's usable and skipped sessions included; only a
+    /// session the calendar cannot place or a floor the derivation refuses is
+    /// a refusal.
+    fn ensure_session_floor(&mut self, at_ns: i64, refusals: &mut Vec<String>) {
+        if !self.markets_traded().contains(&MarketId::Kr) {
+            return;
+        }
+        let calendar = self.composition.boot.calendar(MarketId::Kr);
+        let session = local_datetime(at_ns, market_tz(MarketId::Kr)).date_naive();
+        let Some(derivation) = self.derivation.as_mut() else {
+            return;
+        };
+        if derivation.has_session_floor(MarketId::Kr, session)
+            || calendar.is_open_day(session) != Some(true)
+        {
+            return;
+        }
+        let Some(cutoff) = liquidity_floor::session_cutoff(calendar, session) else {
+            return;
+        };
+        if at_ns < cutoff {
+            return;
+        }
+        let Some(latest) = liquidity_floor::previous_session(calendar, session) else {
+            refusals.push(format!(
+                "liquidity_floor: LIQUIDITY_FLOOR_UNPLACED: the calendar cannot place the KR \
+                 session before {session}; the fixed floor stands"
+            ));
+            return;
+        };
+        let universe: Vec<&str> = self
+            .sources
+            .values()
+            .filter_map(|slot| slot.daily.as_ref())
+            .filter(|daily| daily.feed.market == MarketId::Kr)
+            .flat_map(|daily| daily.feed.instruments.iter().map(String::as_str))
+            .chain(
+                self.markets
+                    .iter()
+                    .filter(|(_, market)| **market == MarketId::Kr)
+                    .map(|(id, _)| id.as_str()),
+            )
+            .filter(|id| !derivation.is_benchmark(id))
+            .collect::<BTreeSet<&str>>()
+            .into_iter()
+            .collect();
+        let reading = liquidity_floor::kr_floor(
+            &self.bars,
+            self.grades.references(),
+            calendar,
+            &universe,
+            latest,
+            cutoff,
+        );
+        if let Err(error) = derivation.set_session_floor(
+            MarketId::Kr,
+            session,
+            reading.floor.value_krw,
+            reading.floor.basis,
+        ) {
+            refusals.push(format!(
+                "liquidity_floor: LIQUIDITY_FLOOR_REFUSED: {session}: {error}"
+            ));
+            return;
+        }
+        self.floors_set.push(reading);
+    }
+
     /// Drains common truth at `at` and walks every view in delivery order:
     /// into the bar store, then to the derivation, whose facts are published
     /// and drained in turn, until a drain yields no view (module doc, step 3;
@@ -4181,6 +4271,7 @@ impl Runner {
     /// publication, are reported in `refusals` and the drain goes on: a
     /// derivation that refuses changes nothing, and replays refuse alike.
     fn drain_truth(&mut self, at: Time, refusals: &mut Vec<String>) -> Result<Drained> {
+        self.ensure_session_floor(at.unix_ns, refusals);
         let mut drained = Drained::default();
         for _ in 0..DERIVE_ROUNDS {
             let views = self.composition.drain(at).map_err(composition)?;

@@ -109,14 +109,14 @@
 //! * `session_turnover` is the exact sum of the bars' traded value at the
 //!   market money scale (floored, so a floor comparison never passes on a
 //!   rounded-up sum), absent once an admitted bar reported none;
-//!   `turnover_floor` is the market's v1 fixed floor ([`SessionTerms`]):
-//!   each market reuses its own universe's daily liquidity floor as the
-//!   intraday cumulative floor, the way the legacy X-1 gate does
-//!   (`stockbot/entry/watch/entry_confirm.py:112-120`).
+//!   `turnover_floor` is the market's universe floor for the session
+//!   ([`SessionTerms`]): each market reuses its own universe's daily
+//!   liquidity floor as the intraday cumulative floor, the way the legacy X-1
+//!   gate does (`stockbot/entry/watch/entry_confirm.py:112-120`).
 //!
 //!   | market | floor | money scale | `turnover_floor_basis` |
 //!   |---|---|---|---|
-//!   | KR | 5,000,000,000 KRW ([`KR_TURNOVER_FLOOR_KRW`]) | 0 (whole won) | `fixed_fallback` — v1 does not recalibrate (legacy `FLOOR_BASIS_FIXED_FALLBACK`) |
+//!   | KR | the session's recalibrated floor ([`Derivation::set_session_floor`], `liquidity_floor.rs` — `STRATEGY.md` §2: the 20-session traded-value quantile 0.6513, clamped to [10억, 50억]), else 5,000,000,000 KRW ([`KR_TURNOVER_FLOOR_KRW`]) | 0 (whole won) | the recalibration's basis (`quantile_recalibrated` · `quantile_clamped_low` · `quantile_clamped_high` · `fixed_fallback`); `fixed_fallback` also when no floor was set for the session (legacy `FLOOR_BASIS_FIXED_FALLBACK`) |
 //!   | US | 10,000,000 USD ([`US_TURNOVER_FLOOR_USD`]) | 2 (cents) | `fixed_mode` — the US floor is fixed by rule, it has no recalibration (legacy `FLOOR_BASIS_FIXED_MODE`) |
 //! * Quality: the worst of the session's admitted bars. Its totals are
 //!   `DEGRADED` when they miss bars: the session opened before the tape this
@@ -179,6 +179,7 @@ use stock_provider::orchestrator::registry::ProviderId;
 use stock_strategy::accumulate::tranche::AccPlan;
 use stock_strategy::lifecycle::QUEUE_TTL_TRADING_DAYS;
 use stock_strategy::registry::capability::CapabilityId;
+use stock_strategy::universe::{CLAMP_LOW_KRW, FIXED_FLOOR_KRW, FloorBasis};
 use stock_stream::facts::NormalizedFact;
 
 use super::acc_inputs::{AccInputBook, AccSnapshot};
@@ -255,12 +256,13 @@ pub const SESSION_VOLUME: &str = "session_volume";
 /// describes (scale 0) — the consumer's session check (C12 amendment).
 pub const SESSION_START_NS: &str = "session_start_ns";
 
-/// The KR turnover floor v1: 5,000,000,000 KRW, the legacy fixed floor
+/// The KR fixed turnover floor: 5,000,000,000 KRW, the legacy fixed floor
 /// (`stockbot/entry/watch/entry_confirm.py:112-120`,
-/// `stockbot/markets/kr/sources/krx_universe.py` `KR_MIN_TURNOVER_KRW`). The
-/// recalibrated quantile floor is v2 (`S4B_MAP` §1.5).
+/// `stockbot/markets/kr/sources/krx_universe.py` `KR_MIN_TURNOVER_KRW`) —
+/// what a KR session without a recalibrated floor publishes
+/// ([`Derivation::set_session_floor`]).
 pub const KR_TURNOVER_FLOOR_KRW: i64 = 5_000_000_000;
-/// `turnover_floor_basis` of the KR v1 floor — the legacy
+/// `turnover_floor_basis` of the KR fixed floor — the legacy
 /// `FLOOR_BASIS_FIXED_FALLBACK` (`krx_universe.py:345`), verbatim.
 pub const FIXED_FALLBACK: &str = "fixed_fallback";
 /// The US turnover floor v1: 10,000,000 USD, the legacy US scanner's
@@ -299,7 +301,7 @@ const HOURS: &str = "OHLCV.H1";
 
 /// The terms a market's session activity is published under (module doc,
 /// "Session activity").
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct SessionTerms {
     /// The turnover floor, in whole units of the money scale below.
     floor_raw: i64,
@@ -311,6 +313,13 @@ struct SessionTerms {
     basis: &'static str,
 }
 
+/// Calendar days of KR session floors a derivation keeps before the latest
+/// one it was given ([`Derivation::set_session_floor`]): the session being
+/// accumulated and its predecessors over a long weekend.
+pub const FLOOR_SESSIONS_KEPT_DAYS: u64 = 10;
+
+/// The fixed terms of `market`: the US rule, and the KR fallback a session
+/// without a recalibrated floor is published under.
 const fn session_terms(market: MarketId) -> SessionTerms {
     match market {
         MarketId::Kr => SessionTerms {
@@ -352,6 +361,9 @@ pub struct Derivation {
     axis: TradingDayAxis,
     /// The weekly tranche schedule (`derive_acc.rs`).
     schedule: TrancheSchedule,
+    /// KR sessions' recalibrated turnover floors, by session date
+    /// ([`Derivation::set_session_floor`]).
+    floors: BTreeMap<chrono::NaiveDate, SessionTerms>,
 }
 
 impl core::fmt::Debug for Derivation {
@@ -601,7 +613,78 @@ impl Derivation {
             grade: HiddenGemGrade::default(),
             axis: TradingDayAxis::default(),
             schedule: TrancheSchedule::default(),
+            floors: BTreeMap::new(),
         })
+    }
+
+    /// Sets the KR turnover floor `SESSION.ACTIVITY` publishes for `session`
+    /// (module doc, "Session activity"; `liquidity_floor.rs`): `floor_krw`
+    /// rounded up to the whole won — a session total at or above the
+    /// published floor is at or above the recalibrated one — under `basis`.
+    /// One value per session: the same one again is nothing, another is
+    /// refused. Sessions more than [`FLOOR_SESSIONS_KEPT_DAYS`] calendar days
+    /// before `session` are forgotten. The US floor is fixed by rule and is
+    /// refused here.
+    pub fn set_session_floor(
+        &mut self,
+        market: MarketId,
+        session: chrono::NaiveDate,
+        floor_krw: f64,
+        basis: FloorBasis,
+    ) -> Result<()> {
+        if market != MarketId::Kr {
+            return Err(contract(format!(
+                "the {market} turnover floor is fixed by rule; only KR's is recalibrated"
+            )));
+        }
+        let rounded = floor_krw.ceil();
+        if !(rounded.is_finite() && (CLAMP_LOW_KRW..=FIXED_FLOOR_KRW).contains(&rounded)) {
+            return Err(contract(format!(
+                "a KR turnover floor of {floor_krw} is outside the clamp [{CLAMP_LOW_KRW}, {FIXED_FLOOR_KRW}]"
+            )));
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        let terms = SessionTerms {
+            floor_raw: rounded as i64,
+            money_scale: 0,
+            basis: basis.code(),
+        };
+        match self.floors.get(&session) {
+            Some(held) if *held == terms => return Ok(()),
+            Some(held) => {
+                return Err(contract(format!(
+                    "{session} already publishes the floor {} ({}), not {} ({})",
+                    held.floor_raw, held.basis, terms.floor_raw, terms.basis
+                )));
+            }
+            None => {}
+        }
+        if let Some(oldest) = session.checked_sub_days(chrono::Days::new(FLOOR_SESSIONS_KEPT_DAYS))
+        {
+            self.floors.retain(|held, _| *held >= oldest);
+        }
+        self.floors.insert(session, terms);
+        Ok(())
+    }
+
+    /// Whether `market`'s `session` has its recalibrated floor
+    /// ([`Derivation::set_session_floor`]).
+    pub fn has_session_floor(&self, market: MarketId, session: chrono::NaiveDate) -> bool {
+        market == MarketId::Kr && self.floors.contains_key(&session)
+    }
+
+    /// The terms `market`'s `session` publishes under (module doc, "Session
+    /// activity"): KR's recalibrated floor when one is set, else the fixed
+    /// terms.
+    fn terms(&self, market: MarketId, session: chrono::NaiveDate) -> SessionTerms {
+        match market {
+            MarketId::Kr => self
+                .floors
+                .get(&session)
+                .copied()
+                .unwrap_or_else(|| session_terms(market)),
+            MarketId::Us => session_terms(market),
+        }
     }
 
     /// Names the directory the `acc_inputs.v1` snapshots are read from
@@ -945,12 +1028,12 @@ impl Derivation {
         now: i64,
         bars: &BarStore,
     ) -> Result<Option<NormalizedFact>> {
-        let terms = session_terms(market);
         let calendar = self.calendar(market)?;
         let Some(fraction) = session_elapsed_fraction(calendar, market, at_ns) else {
             return Ok(None);
         };
         let session_start = fraction.session_start_ns();
+        let terms = self.terms(market, local_date(market, session_start));
         let Some((baseline, baseline_available, baseline_quality)) =
             volume_baseline(bars, instrument, session_start, now)?
         else {
