@@ -101,7 +101,7 @@ use crate::live::watch::{LiveCalendars, LiveConfig, LiveInput, LiveView};
 use crate::pipeline::{CommitUnit, LakeWriter, Pipeline, PipelineConfig};
 use crate::quotes::{QuoteCommitUnit, QuoteWriter};
 use crate::rest::{KisRest, RestConfig, SharedRest};
-use crate::schedule::{self, Plan, Window};
+use crate::schedule::{self, ClampReason, Plan, Window};
 use crate::session::{
     ApprovalSource, KisApproval, KisWsSession, SessionConfig, SessionEvent, SessionMetrics,
     SubscribeAction, Subscription,
@@ -405,6 +405,17 @@ pub struct WindowView {
     pub start_ns: i64,
     /// Socket closes, Unix ns.
     pub end_ns: i64,
+    /// Where the market's schedule opens the window, before a clamp
+    /// (`crate::schedule`, "One window at a time, KR first").
+    pub planned_start_ns: i64,
+    /// Where the market's schedule closes the window, before a clamp.
+    pub planned_end_ns: i64,
+    /// Why the start moved (`KR_WINDOW_END` · `KR_DAY_UNKNOWN`), when it did:
+    /// the live tape does not cover `planned_start_ns..start_ns`.
+    pub start_clamp: Option<&'static str>,
+    /// Why the end moved (`NEXT_KR_WINDOW` · `KR_DAY_UNKNOWN`), when it did:
+    /// the live tape does not cover `end_ns..planned_end_ns`.
+    pub end_clamp: Option<&'static str>,
 }
 
 impl From<&Window> for WindowView {
@@ -415,6 +426,10 @@ impl From<&Window> for WindowView {
             early_close: window.early_close,
             start_ns: window.start_ns,
             end_ns: window.end_ns,
+            planned_start_ns: window.planned_start_ns,
+            planned_end_ns: window.planned_end_ns,
+            start_clamp: window.start_clamp.map(ClampReason::code),
+            end_clamp: window.end_clamp.map(ClampReason::code),
         }
     }
 }

@@ -7,19 +7,39 @@
 //!
 //! | market | window (local, exchange zone) | why |
 //! |---|---|---|
-//! | KR | continuous open − [`WINDOW_LEAD_MINUTES`] … session complete + [`WINDOW_LAG_MINUTES`] = 08:50–15:40 KST | the book of the pre-open auction, the whole regular session and its 15:30 closing print |
-//! | US | regular open − lead … regular close (13:00 on an early-close day) + lag = 09:20–16:10 ET | `SessionPolicy::RegularOnly` admits regular-session prints only |
+//! | KR | continuous open − [`WINDOW_LEAD_MINUTES`] … after-market close + [`WINDOW_LAG_MINUTES`] = 08:50–20:10 KST | the book of the pre-open auction, the whole regular session and its 15:30 closing print, and the KRX after-market to 20:00 for the REST tape (`crate::tape`, "Extended sessions") |
+//! | US | pre-market open − lead … after-market close + lag = 03:50–20:10 ET, clamped (below) | the regular session, and the pre- and post-market for the REST tape |
 //!
-//! Every boundary is one of `stock_data::calendar::session`'s named minutes,
-//! resolved to an instant by `chrono-tz` for that date, so daylight saving
-//! moves the US window in Korean time (22:20–05:10 KST in summer, 23:20–06:10
-//! in winter) without a single hour of offset written here.
+//! `SessionPolicy::RegularOnly` keeps the websocket pipeline's bars the
+//! regular session's whatever the window; the extended minutes are the REST
+//! tape's (`bars_rest_ext`). Every boundary is one of
+//! `stock_data::calendar::session`'s named minutes (the dated
+//! `SessionHours`: `regular_open`, `pre_open`, `closed`), resolved to an
+//! instant by `chrono-tz` for that date, so daylight saving moves the US
+//! window in Korean time without a single hour of offset written here.
 //!
-//! The two windows never overlap — KR ends at 15:40 KST, US starts at the
-//! earliest at 22:20 KST — which is what lets one KIS websocket session and its
-//! one subscription cap serve both markets in turn. [`plan`] still refuses to
-//! guess if a configuration ever made them overlap: the window that began
-//! first is served and the other is reported.
+//! # One window at a time, KR first
+//!
+//! One KIS websocket session and its one subscription cap serve both markets
+//! in turn, so two windows never overlap — and the extended windows would:
+//! the US pre-market (04:00 ET) opens while the KR after-market runs, and the
+//! US post-market (to 20:00 ET) runs into the next KR morning. A US window is
+//! therefore clamped to the KR windows of the KR dates its edges fall on:
+//!
+//! * its start waits for a KR window that is open then — [`ClampReason::KrWindowEnd`];
+//! * its end comes at the start of a KR window that opens before it —
+//!   [`ClampReason::NextKrWindow`];
+//! * an edge on a KR date the KR calendar cannot answer narrows to the US
+//!   regular window's edge (open − lead, close + lag) — [`ClampReason::KrDayUnknown`].
+//!
+//! In summer that is 20:10–08:50 KST (07:10–19:50 EDT), in winter 20:10–08:50
+//! KST (06:10–18:50 EST); before a KR holiday or a weekend the edge is not
+//! clamped. Each window states where its market's schedule put it
+//! (`planned_start_ns`, `planned_end_ns`) and why an edge moved — the live
+//! tape does not cover the minutes outside, which the evening minute
+//! backfill writes to `bars_ext` whole. [`plan`] still refuses to guess if a
+//! configuration ever made two windows overlap: the window that began first
+//! is served and the other is reported.
 //!
 //! # Unknown is not closed
 //!
@@ -46,6 +66,30 @@ pub const LOOKAHEAD_DAYS: u64 = 14;
 
 const NS_PER_MINUTE: i64 = 60 * 1_000_000_000;
 
+/// Why a window's edge is not where its market's schedule put it (module
+/// doc, "One window at a time, KR first").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClampReason {
+    /// The start waits for the end of a KR window open then.
+    KrWindowEnd,
+    /// The end comes at the start of the next KR window.
+    NextKrWindow,
+    /// The KR calendar cannot answer for the KR date of that edge: the edge is
+    /// the US regular window's.
+    KrDayUnknown,
+}
+
+impl ClampReason {
+    /// Contract string.
+    pub const fn code(self) -> &'static str {
+        match self {
+            ClampReason::KrWindowEnd => "KR_WINDOW_END",
+            ClampReason::NextKrWindow => "NEXT_KR_WINDOW",
+            ClampReason::KrDayUnknown => "KR_DAY_UNKNOWN",
+        }
+    }
+}
+
 /// One market session the collector serves.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Window {
@@ -59,6 +103,14 @@ pub struct Window {
     pub start_ns: i64,
     /// Socket closes, Unix nanoseconds.
     pub end_ns: i64,
+    /// Where the market's schedule opens the window, before a clamp.
+    pub planned_start_ns: i64,
+    /// Where the market's schedule closes the window, before a clamp.
+    pub planned_end_ns: i64,
+    /// Why `start_ns` is later than `planned_start_ns`, when it is.
+    pub start_clamp: Option<ClampReason>,
+    /// Why `end_ns` is earlier than `planned_end_ns`, when it is.
+    pub end_clamp: Option<ClampReason>,
 }
 
 impl Window {
@@ -158,17 +210,78 @@ fn window_with_hours(
         field: "session hours",
         reason: error.to_string(),
     })?;
-    let open = hours.regular_open;
-    let complete = hours.session_complete;
+    let open = match market {
+        MarketId::Kr => hours.regular_open,
+        MarketId::Us => hours.pre_open,
+    };
     let lead = i64::from(WINDOW_LEAD_MINUTES) * NS_PER_MINUTE;
     let lag = i64::from(WINDOW_LAG_MINUTES) * NS_PER_MINUTE;
+    let start_ns = local_instant(market, date, open)? - lead;
+    let end_ns = local_instant(market, date, hours.closed)? + lag;
     Ok(Window {
         market,
         date,
         early_close,
-        start_ns: local_instant(market, date, open)? - lead,
-        end_ns: local_instant(market, date, complete)? + lag,
+        start_ns,
+        end_ns,
+        planned_start_ns: start_ns,
+        planned_end_ns: end_ns,
+        start_clamp: None,
+        end_clamp: None,
     })
+}
+
+/// `window` (a US window) clamped to the KR windows of the KR dates its
+/// planned edges fall on (module doc, "One window at a time, KR first").
+fn clamp_to_kr(
+    window: Window,
+    hours: stock_data::calendar::SessionHours,
+    kr: &dyn MarketCalendar,
+) -> Result<Window, StreamError> {
+    let lead = i64::from(WINDOW_LEAD_MINUTES) * NS_PER_MINUTE;
+    let lag = i64::from(WINDOW_LAG_MINUTES) * NS_PER_MINUTE;
+    let regular_start = local_instant(window.market, window.date, hours.regular_open)? - lead;
+    let regular_end = local_instant(window.market, window.date, hours.session_complete)? + lag;
+    let mut clamped = window;
+    for (edge_ns, is_start) in [
+        (clamped.planned_start_ns, true),
+        (clamped.planned_end_ns, false),
+    ] {
+        let kr_date = local_datetime(edge_ns, market_tz(MarketId::Kr)).date_naive();
+        match verdict(kr, kr_date)? {
+            None if is_start => {
+                if clamped.start_ns < regular_start {
+                    clamped.start_ns = regular_start;
+                    clamped.start_clamp = Some(ClampReason::KrDayUnknown);
+                }
+            }
+            None => {
+                if clamped.end_ns > regular_end {
+                    clamped.end_ns = regular_end;
+                    clamped.end_clamp = Some(ClampReason::KrDayUnknown);
+                }
+            }
+            Some(None) => {}
+            Some(Some(early_close)) => {
+                let kr_hours = kr
+                    .session_hours(kr_date)
+                    .map_err(|error| StreamError::Config {
+                        field: "session hours",
+                        reason: error.to_string(),
+                    })?;
+                let other = window_with_hours(MarketId::Kr, kr_date, early_close, kr_hours)?;
+                if other.start_ns <= clamped.start_ns && clamped.start_ns < other.end_ns {
+                    clamped.start_ns = other.end_ns;
+                    clamped.start_clamp = Some(ClampReason::KrWindowEnd);
+                }
+                if clamped.start_ns < other.start_ns && other.start_ns < clamped.end_ns {
+                    clamped.end_ns = other.start_ns;
+                    clamped.end_clamp = Some(ClampReason::NextKrWindow);
+                }
+            }
+        }
+    }
+    Ok(clamped)
 }
 
 /// A market's verdict on one date: open (and whether early), closed, or
@@ -207,6 +320,10 @@ pub(crate) fn verdict(
 pub fn plan(now_ns: i64, calendars: &[&dyn MarketCalendar]) -> Result<Plan, StreamError> {
     let mut plan = Plan::default();
     let mut live: Vec<Window> = Vec::new();
+    let kr = calendars
+        .iter()
+        .copied()
+        .find(|calendar| calendar.market() == MarketId::Kr);
     for calendar in calendars {
         let market = calendar.market();
         let today = local_datetime(now_ns, market_tz(market)).date_naive();
@@ -228,6 +345,10 @@ pub fn plan(now_ns: i64, calendars: &[&dyn MarketCalendar]) -> Result<Plan, Stre
                     reason: error.to_string(),
                 })?;
             let window = window_with_hours(market, date, early_close, hours)?;
+            let window = match (market, kr) {
+                (MarketId::Us, Some(kr)) => clamp_to_kr(window, hours, kr)?,
+                _ => window,
+            };
             if window.end_ns <= now_ns {
                 continue;
             }
@@ -374,7 +495,8 @@ mod tests {
             .unwrap()
             .active
             .unwrap();
-        assert_eq!(actual.end_ns, kst("2026-09-23 16:40"));
+        // The window runs to the after-market's close (`closed`) + lag.
+        assert_eq!(actual.end_ns, kst("2026-09-23 20:10"));
     }
 
     #[test]
@@ -407,40 +529,100 @@ mod tests {
         let next = idle.next.expect("next");
         assert_eq!((next.market, next.date), (MarketId::Kr, date("2026-09-28")));
         assert_eq!(next.start_ns, kst("2026-09-28 08:50"));
-        assert_eq!(next.end_ns, kst("2026-09-28 15:40"));
+        assert_eq!(next.end_ns, kst("2026-09-28 20:10"));
+        assert_eq!((next.start_clamp, next.end_clamp), (None, None));
 
-        // Monday 10:00 KST: KR live.
-        let live = plan(kst("2026-09-28 10:00"), &calendars).expect("plan");
-        assert_eq!(live.active.map(|w| w.market), Some(MarketId::Kr));
-        assert_eq!(live.overlapping, None);
+        // Monday 10:00 and 16:00 KST: KR live (the after-market runs to 20:00).
+        for at in ["2026-09-28 10:00", "2026-09-28 16:00", "2026-09-28 20:09"] {
+            let live = plan(kst(at), &calendars).expect("plan");
+            assert_eq!(live.active.map(|w| w.market), Some(MarketId::Kr), "{at}");
+            assert_eq!(live.overlapping, None, "{at}");
+        }
 
-        // Monday 23:00 KST = 10:00 EDT: the US session of 09-28 (ET), whose
-        // window is 22:20–05:10 KST under daylight saving.
-        let us_live = plan(kst("2026-09-28 23:00"), &calendars).expect("plan");
+        // The US session of 09-28 (ET): planned 03:50–20:10 EDT = 16:50 KST –
+        // 09:10 KST, clamped to 20:10 KST (the KR window's end) – 08:50 KST
+        // (the next KR window's start), live from 20:10 KST.
+        let us_live = plan(kst("2026-09-28 20:10"), &calendars).expect("plan");
         let window = us_live.active.expect("US live");
         assert_eq!(
             (window.market, window.date),
             (MarketId::Us, date("2026-09-28"))
         );
-        assert_eq!(window.start_ns, kst("2026-09-28 22:20"));
-        assert_eq!(window.end_ns, kst("2026-09-29 05:10"));
+        assert_eq!(window.start_ns, kst("2026-09-28 20:10"));
+        assert_eq!(window.end_ns, kst("2026-09-29 08:50"));
+        assert_eq!(window.planned_start_ns, kst("2026-09-28 16:50"));
+        assert_eq!(window.planned_end_ns, kst("2026-09-29 09:10"));
+        assert_eq!(window.start_clamp, Some(ClampReason::KrWindowEnd));
+        assert_eq!(window.end_clamp, Some(ClampReason::NextKrWindow));
+        assert_eq!(us_live.overlapping, None);
 
-        // Between them: 16:00 KST is idle, the next one is the US session.
-        let gap = plan(kst("2026-09-28 16:00"), &calendars).expect("plan");
-        assert_eq!(gap.active, None);
-        assert_eq!(gap.next.map(|w| w.market), Some(MarketId::Us));
+        // While KR runs, the next US window is the clamped one.
+        let ahead = plan(kst("2026-09-28 16:00"), &calendars).expect("plan");
+        assert_eq!(
+            ahead.next.map(|w| (w.market, w.start_ns)),
+            Some((MarketId::Us, kst("2026-09-28 20:10")))
+        );
+    }
+
+    #[test]
+    fn a_us_window_is_clamped_only_where_a_kr_window_is() {
+        let kr = kr();
+        let us = UsRuleCalendar::nyse("test").expect("us");
+        let calendars: [&dyn MarketCalendar; 2] = [&kr, &us];
+        let us_window = |at: &str| {
+            plan(kst(at), &calendars)
+                .expect("plan")
+                .active
+                .filter(|w| w.market == MarketId::Us)
+                .expect("US live")
+        };
+        // 2026-09-23 (Wed): KR open that day, Chuseok (09-24) the next — the
+        // start waits for the KR window, the post-market runs to 20:10 EDT.
+        let wednesday = us_window("2026-09-23 23:00");
+        assert_eq!(wednesday.start_ns, kst("2026-09-23 20:10"));
+        assert_eq!(wednesday.start_clamp, Some(ClampReason::KrWindowEnd));
+        assert_eq!(wednesday.end_ns, kst("2026-09-24 09:10"));
+        assert_eq!(wednesday.end_clamp, None);
+        // 2026-09-25 (Fri): KR closed both days — the planned window whole,
+        // from the 04:00 EDT pre-market.
+        let friday = us_window("2026-09-25 23:00");
+        assert_eq!(friday.start_ns, kst("2026-09-25 16:50"));
+        assert_eq!(friday.end_ns, kst("2026-09-26 09:10"));
+        assert_eq!((friday.start_clamp, friday.end_clamp), (None, None));
+        // 2026-09-30 (Wed): its end falls on 10-01, beyond the KR table — the
+        // end narrows to the regular close + lag (16:10 EDT = 05:10 KST).
+        let edge = us_window("2026-09-30 23:00");
+        assert_eq!(edge.start_clamp, Some(ClampReason::KrWindowEnd));
+        assert_eq!(edge.end_ns, kst("2026-10-01 05:10"));
+        assert_eq!(edge.end_clamp, Some(ClampReason::KrDayUnknown));
     }
 
     #[test]
     fn winter_time_moves_the_us_window_an_hour_in_korea() {
         let us = UsRuleCalendar::nyse("test").expect("us");
-        // 2026-11-02 is a Monday after the US leaves daylight saving (11-01).
+        // 2026-11-02 is a Monday after the US leaves daylight saving (11-01):
+        // the planned window 03:50–20:10 EST = 17:50 KST – 10:10 KST.
         let window = window_on(MarketId::Us, date("2026-11-02"), false).expect("window");
-        assert_eq!(window.start_ns, kst("2026-11-02 23:20"));
-        assert_eq!(window.end_ns, kst("2026-11-03 06:10"));
-        // Early close: 13:00 ET + 10 min.
+        assert_eq!(window.start_ns, kst("2026-11-02 17:50"));
+        assert_eq!(window.end_ns, kst("2026-11-03 10:10"));
+        // Clamped by the KR windows of 11-02 and 11-03 (both open):
+        // 20:10 KST = 06:10 EST to 08:50 KST = 18:50 EST.
+        let kr_open: BTreeSet<NaiveDate> =
+            ["2026-11-02", "2026-11-03"].into_iter().map(date).collect();
+        let kr = TradingDaySet::kr(kr_open, (date("2026-10-26"), date("2026-11-08")), "test")
+            .expect("kr");
+        let calendars: [&dyn MarketCalendar; 2] = [&kr, &us];
+        let live = plan(kst("2026-11-02 23:30"), &calendars)
+            .expect("plan")
+            .active
+            .expect("US live");
+        assert_eq!(live.market, MarketId::Us);
+        assert_eq!(live.start_ns, kst("2026-11-02 20:10"));
+        assert_eq!(live.end_ns, kst("2026-11-03 08:50"));
+        // Early close: the after-market's close still bounds the window
+        // (20:00 ET + 10 min) — the calendar's `closed`, not the 13:00 close.
         let early = window_on(MarketId::Us, date("2026-11-27"), true).expect("window");
-        assert_eq!(early.end_ns, kst("2026-11-28 03:10"));
+        assert_eq!(early.end_ns, kst("2026-11-28 10:10"));
         assert!(us.is_early_close_day(date("2026-11-27")).expect("verdict"));
     }
 
