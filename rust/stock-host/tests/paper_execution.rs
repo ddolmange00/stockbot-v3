@@ -1310,3 +1310,97 @@ fn the_contest_list_is_read_from_the_lake_at_its_exact_counts() {
         load_contest_universe(&root.0, &stock_host::execution::kis_venue::HANTOO_MTB_2026).is_err()
     );
 }
+
+/// A paper order working at the broker when execd restarts: its notices of
+/// the downtime were never heard, so it waits in `UNKNOWN_RECOVERY` — never
+/// sent again — until the broker's daily-order row of its order number says
+/// what it became.
+#[test]
+fn a_working_paper_order_across_a_restart_waits_for_the_brokers_row() {
+    use stock_broker_kis::net::service::Stamped;
+    let mut world = World::new();
+    let id = paper_buy(&mut world, "p-working-restart", 10);
+    let io = FakeIo::default();
+    io.healthy(world.now().unix_ns, 50_000_000, 0);
+    io.push_answer(accepted("0000032341"));
+    let mut venue = paper_venue(&io, ACCOUNT_KR, Ok(universe("005930")));
+    drive_venue(&mut world, &id, &mut venue);
+    assert_eq!(world.order_state(&id), "ACK");
+
+    world.restart_execd();
+    world.pump();
+    assert_eq!(world.order_state(&id), "UNKNOWN_RECOVERY");
+    let attempt = world.execd().broker_attempt(&id).unwrap().unwrap();
+    assert_eq!(attempt.outcome, "ACCEPTED", "the acceptance stays on file");
+    assert_eq!(world.account(ACCOUNT_KR).reserved, 10 * PRICE + FEE);
+    let mut seated = paper_venue(&io, ACCOUNT_KR, Ok(universe("005930")));
+    seated.seat(&world.execd().account_book(ACCOUNT_KR, 0).unwrap());
+    drive_venue(&mut world, &id, &mut seated);
+    assert_eq!(io.state().sent.len(), 1, "never sent again");
+
+    // No row yet: it waits.
+    let order = world.execd().execution_order(&id).unwrap().unwrap();
+    let at = attempt.attempt_at_ns;
+    assert!(matches!(
+        seated.match_unknown(&attempt, &order, at + 1),
+        UnknownVerdict::Pending(_)
+    ));
+    // The broker's row: accepted, nothing filled, nothing cancelled.
+    let date = kst_date(at);
+    io.state().cache.daily_ccld = Some(Stamped {
+        value: daily_ccld(
+            &date,
+            vec![vec![
+                ("odno", "0000032341"),
+                ("orgn_odno", ""),
+                ("pdno", "005930"),
+                ("sll_buy_dvsn_cd", "02"),
+                ("ord_qty", "10"),
+                ("ord_tmd", "090001"),
+                ("tot_ccld_qty", "0"),
+                ("cncl_yn", "N"),
+                ("avg_prvs", "0"),
+            ]],
+        ),
+        at_ns: at + 2,
+    });
+    let UnknownVerdict::Resolved(resolution) = seated.match_unknown(&attempt, &order, at + 3)
+    else {
+        panic!("the row names the order");
+    };
+    assert_eq!(resolution.observed, OrderState::Ack);
+    assert_eq!(resolution.cumulative_filled.raw(), 0);
+    let now = world.tick();
+    world
+        .execd()
+        .resolve_broker_unknown(&id, &resolution, now)
+        .unwrap();
+    world.pump();
+    assert_eq!(world.order_state(&id), "ACK");
+    assert_eq!(
+        world.execd().broker_attempt(&id).unwrap().unwrap().outcome,
+        "ACCEPTED"
+    );
+    assert_eq!(io.state().sent.len(), 1);
+}
+
+/// The runner hears a cash figure when it changes, and otherwise at half its
+/// validity — not on every account refresh.
+#[test]
+fn broker_cash_is_published_on_change_and_as_a_heartbeat() {
+    let io = FakeIo::default();
+    let mut venue = paper_venue(&io, ACCOUNT_KR, Ok(universe("005930")));
+    io.healthy(1_000, 48_000_000, 0);
+    let first = venue.cash_observation(2_000);
+    assert!(venue.cash_due(&first));
+    venue.note_published(&first);
+    // A refresh that restates the figure: not due.
+    io.healthy(5_000_000_000, 48_000_000, 0);
+    assert!(!venue.cash_due(&venue.cash_observation(5_000_000_001)));
+    // Another figure: due.
+    io.healthy(6_000_000_000, 47_000_000, 0);
+    assert!(venue.cash_due(&venue.cash_observation(6_000_000_001)));
+    // The same figure, half the validity (60 s) after the last frame: due.
+    io.healthy(29_000_000_000, 48_000_000, 0);
+    assert!(venue.cash_due(&venue.cash_observation(30_000_002_000)));
+}

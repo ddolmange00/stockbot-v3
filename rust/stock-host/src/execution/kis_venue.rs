@@ -763,8 +763,8 @@ pub struct KisPaperVenue {
     auth_failed_at_ns: Option<i64>,
     /// The broker said the paper account cannot trade (`40910000`).
     account_expired: bool,
-    /// The last cash observation the driver published (as_of, quality, cash).
-    published: Option<(Option<i64>, Quality, Option<Money>)>,
+    /// The last cash observation the driver published (quality, cash, when).
+    published: Option<(Quality, Option<Money>, i64)>,
     /// Orders handed to an operator.
     manual: BTreeMap<String, String>,
     /// Fills of orders held in `UNKNOWN_RECOVERY`, by intent.
@@ -1356,23 +1356,31 @@ impl KisPaperVenue {
         }
     }
 
-    /// Whether `observation` says something the runner has not been told: a
-    /// new broker answer, another quality or another figure.
+    /// Whether `observation` is worth a frame to the runner: another quality
+    /// or another figure than the last one published, or the last one half
+    /// way to the end of its validity — a heartbeat, so the runner's copy
+    /// never lapses while the broker keeps saying the same thing. A refresh
+    /// that only restates the figure is not sent: the account refreshes every
+    /// few seconds, and a frame per refresh would be a durable outbox row and
+    /// two receipts each, all day.
     pub fn cash_due(&self, observation: &BrokerCashObservation) -> bool {
-        self.published
-            != Some((
-                observation.as_of_ns,
-                observation.quality,
-                observation.orderable_cash,
-            ))
+        match &self.published {
+            None => true,
+            Some((quality, cash, observed_at_ns)) => {
+                *quality != observation.quality
+                    || *cash != observation.orderable_cash
+                    || observation.observed_at_ns.saturating_sub(*observed_at_ns)
+                        >= self.config.cash_validity_ns / 2
+            }
+        }
     }
 
     /// Records that `observation` was published.
     pub fn note_published(&mut self, observation: &BrokerCashObservation) {
         self.published = Some((
-            observation.as_of_ns,
             observation.quality,
             observation.orderable_cash,
+            observation.observed_at_ns,
         ));
     }
 

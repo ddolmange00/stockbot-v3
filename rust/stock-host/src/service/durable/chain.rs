@@ -2040,10 +2040,16 @@ impl DurableExecution {
     /// A restarted execd's step for a `PAPER` order (`recover_chain`): an
     /// attempt left `PENDING` becomes `UNKNOWN` — the broker may hold the
     /// order, and it is not sent again (`LIVE-5` "restart during pending
-    /// order"); an order the broker accepted before the restart is acknowledged
-    /// from the attempt on file; a cancel in flight, or a submission whose
-    /// answer is not on file, waits for reconciliation exactly as a Shadow
-    /// order's does.
+    /// order"); an answered attempt of an order still `INTENT`/`PREFLIGHT` is
+    /// applied from the file.
+    ///
+    /// Every order working at the broker (`SUBMITTED`, `ACK`, `PARTIAL`,
+    /// `PENDING_CANCEL`) becomes `UNKNOWN_RECOVERY` too. Unlike the Shadow
+    /// venue, which re-derives a working order from the tape, the broker
+    /// pushed its news as notices while execd was down and nobody heard them:
+    /// the order may have filled or been cancelled. Only reconciliation — the
+    /// broker's daily-order row of its order number, or an operator — says
+    /// what it became, and meanwhile every reservation stays held.
     fn recover_paper(
         &mut self,
         id: &str,
@@ -2055,18 +2061,19 @@ impl DurableExecution {
             (OrderState::Intent | OrderState::Preflight, Some(attempt)) => {
                 self.settle_attempt(id, &attempt, now)
             }
-            (OrderState::Submitted, Some(attempt)) if attempt.outcome == "ACCEPTED" => self.event(
-                &format!("{id}:restart-ack:{}", record.revision()),
-                id,
-                OrderEvent::Ack,
-                now,
-                CrashPoint::None,
-            ),
-            (OrderState::Submitted | OrderState::PendingCancel, _) => self.event(
+            (
+                OrderState::Submitted
+                | OrderState::Ack
+                | OrderState::Partial
+                | OrderState::PendingCancel,
+                _,
+            ) => self.event(
                 &format!("{id}:restart:{}", record.revision()),
                 id,
                 OrderEvent::Unknown {
-                    reason: "restart at unresolved broker boundary".into(),
+                    reason: "restart at unresolved broker boundary: the broker's notices \
+                             while execd was down were not heard"
+                        .into(),
                 },
                 now,
                 CrashPoint::None,
