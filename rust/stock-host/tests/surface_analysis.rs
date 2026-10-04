@@ -2200,6 +2200,25 @@ fn intraday_reads_the_extended_minutes_the_backfill_stored_apart() {
             source_revisions: Vec::new(),
         })
         .unwrap();
+    // The REST tape's minutes of the day (`bars_rest_ext`, bucketed): 16:01
+    // again (the backfill's stays) and 16:02, which only the tape has.
+    let rest = |h: u32, m: u32, volume: i64| BarRow {
+        source_id: "kis-rest".to_string(),
+        quality: "HEALTHY".to_string(),
+        ..minute(h, m, volume)
+    };
+    LakeWriter::for_dataset(
+        &lake,
+        "fixture-analysis",
+        stock_lake::schema::BARS_REST_EXT_DATASET,
+        Timeframe::M1,
+    )
+    .commit(&CommitUnit {
+        partition: format!("{partition}/bucket=03"),
+        rows: vec![rest(16, 1, 999), rest(16, 2, 908)],
+        source_revisions: Vec::new(),
+    })
+    .unwrap();
     let reads = analysis::InstrumentReads::new(root);
     let column = |data: &Value, key: &str| -> Vec<String> {
         data[key]
@@ -2231,20 +2250,30 @@ fn intraday_reads_the_extended_minutes_the_backfill_stored_apart() {
         ["EXCHANGE_PRINTS_ONLY", "EXCHANGE_PRINTS_ONLY"]
     );
     assert_eq!(data["extended"]["lake_rows"], 0);
+    assert_eq!(data["extended"]["rest_rows"], 0);
     assert!(!files.iter().any(|f| f.name == "lake_bars_ext_m1"));
 
     let (data, files) = chart::read_tf(&reads, &us_nvda(), chart::Tf::M1, 100, true).unwrap();
-    assert_eq!(cells(&data, 1), ["08:00", "15:59", "16:00", "16:01"]);
+    assert_eq!(
+        cells(&data, 1),
+        ["08:00", "15:59", "16:00", "16:01", "16:02"]
+    );
     assert_eq!(
         column(&data, "sessions"),
-        ["PRE", "REGULAR", "REGULAR", "AFTER"]
+        ["PRE", "REGULAR", "REGULAR", "AFTER", "AFTER"]
     );
-    assert_eq!(
-        column(&data, "row_sources"),
-        ["LAKE", "LAKE", "LAKE", "LAKE"]
-    );
-    assert_eq!(cells(&data, 8), ["HEALTHY"; 4]);
+    assert_eq!(column(&data, "row_sources"), ["LAKE"; 5]);
+    assert_eq!(cells(&data, 8), ["HEALTHY"; 5]);
+    // 16:01 is the backfill's (1,313), 16:02 the tape's.
+    let volumes: Vec<i64> = data["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row[6].as_i64().unwrap())
+        .collect();
+    assert_eq!(volumes[3..], [1_313, 908]);
     assert_eq!(data["extended"]["lake_rows"], 2);
+    assert_eq!(data["extended"]["rest_rows"], 1);
     assert_eq!(
         data["volume_bases"],
         json!([{"code": "EXCHANGE_PRINTS_ONLY", "text": "거래소 체결만(장외 제외)"}])
@@ -2260,6 +2289,11 @@ fn intraday_reads_the_extended_minutes_the_backfill_stored_apart() {
         files
             .iter()
             .any(|f| f.name == "lake_bars_ext_m1" && f.status.code() == "OK")
+    );
+    assert!(
+        files
+            .iter()
+            .any(|f| f.name == "lake_bars_rest_ext_m1" && f.status.code() == "OK")
     );
 }
 

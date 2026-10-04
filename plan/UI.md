@@ -1714,8 +1714,9 @@ SEC 재무 계정별 기간 후속(10-02): 기존 `financialComparison.ts`는 v1
   문자열(현재가·전일 종가·당일 시고저·최우선 호가·수신 시각), 등락 = 서버가 현재가·전일 종가로 계산. `day_bar` = 정규장 진행 중 일봉(공급자 당일 값,
   정규 장소일 때만). `bars` = 마지막으로 알린 뒤 바뀐 분봉 `[trade_date, local_time, open, high, low, close, volume, session, complete, ts]`, 한 번에
   240개 넘으면 `reload: true`(차트를 다시 받으라). 거절 = `{"type":"live_error",code,message}`.
-- **차트**(`ui.instrument_chart.v1` 추가 필드, 옛 화면과 호환): 분봉 = lake(정규장 `bars`, `ext=1` 이면 백필이 따로 둔 장외 분봉 `bars_ext` —
-  읽은 정규장 거래일 범위, 2026-10-05) + 캐시 병합(lake 분 우선), `extended.lake_rows`·`live_rows`, 행마다 `sessions[]` · `row_sources[]`
+- **차트**(`ui.instrument_chart.v1` 추가 필드, 옛 화면과 호환): 분봉 = lake(정규장 `bars`, `ext=1` 이면 백필이 따로 둔 장외 분봉 `bars_ext` →
+  수집기 REST 테이프의 오늘 장외 분봉 `bars_rest_ext`(수집기 창 안만 — 국장 우선으로 잘린 미장 구간은 봉 없음) — 읽은 정규장 거래일 범위, 2026-10-05)
+  + 캐시 병합(lake 분 우선), `extended.lake_rows`·`rest_rows`·`live_rows`, 행마다 `sessions[]` · `row_sources[]`
   (`LAKE`/`LIVE`) · `row_ts[]`(유닉스 초) · `forming_last`, `ext=1` = 장외 세션 포함, `session_rule` 한 줄. 일봉은 정규장 그대로.
   거래량 기준(2026-10-05, `docs/research/2026-10-05-volume-basis.md`): 행마다 `row_volume_basis[]`(코드) · 응답 분봉의 기준 목록
   `volume_bases[{code, text}]` · 매물대 창의 기준 `overlays.volume_profile.volume_bases` — 원천별 기준은 `stock_data::volume_basis`

@@ -53,8 +53,10 @@
 //! With `ext=1` an intraday answer takes the extended-session minutes the
 //! provider backfill stores apart (`bars_ext/market=<M>/tf=<tf>/date=…`,
 //! `stock_domain::lake::bars_ext_partition` — never in `bars`, whose minutes
-//! every reader takes as the regular session) over the trading days the
-//! regular read covered, a row's session its start's
+//! every reader takes as the regular session), then the ones the collector's
+//! REST tape wrote today (`bars_rest_ext`, inside the collector's window
+//! only — a clamped span is not covered and shows no bar), over the trading
+//! days the regular read covered, a row's session its start's
 //! (`stock_data::volume_basis::extended_session_of`). Every answer also takes
 //! the minutes of the collector's live cache
 //! (`<runtime-state>/live_view.v1.sqlite`, `stock_stream::live`) — the
@@ -131,6 +133,7 @@ use stock_domain::market::MarketId;
 use stock_domain::numeric::Price;
 use stock_domain::quality::Quality;
 use stock_lake::layout;
+use stock_lake::schema::BARS_REST_EXT_DATASET;
 use stock_stream::live::DisplaySession;
 use stock_stream::live::session::{kr_division, session_at};
 use stock_stream::pipeline::{BARS_DATASET, read_committed_bars_in};
@@ -2143,8 +2146,9 @@ fn market_id(market: &str) -> MarketId {
 /// The session rule the `sessions[]` of an intraday answer follows.
 const SESSION_RULE: &str = "봉 시작 시각(시장 현지) 기준 — 국장 PRE 08:00–08:49(NXT) · REGULAR 09:00–15:30(15:30 = 종가 단일가) · AFTER 15:31–19:59, \
 미장 DAY 20:00–03:59 ET(주간거래, 다음 거래일) · PRE 04:00–09:29 · REGULAR 09:30–16:00(16:00 = 종가 동시호가, 조기 폐장일 13:00) · AFTER 16:01–19:59. \
-정규장 봉 = lake(분봉 백필) 또는 수집기 캐시의 KRX(J)·상장 거래소, 장외 봉 = lake 장외 분봉(bars_ext, 분봉 백필의 지난 거래일) 또는 \
-수집기 캐시(국장 통합 UN, 미장 상장 거래소·주간거래 거래소) — 장외 봉은 러너 판단에 들어가지 않는다";
+정규장 봉 = lake(분봉 백필) 또는 수집기 캐시의 KRX(J)·상장 거래소, 장외 봉 = lake 장외 분봉(bars_ext: 분봉 백필의 지난 거래일 → \
+bars_rest_ext: 수집기 REST 테이프의 오늘, 수집기 창 안만) 또는 수집기 캐시(국장 통합 UN, 미장 상장 거래소·주간거래 거래소) — \
+장외 봉은 러너 판단에 들어가지 않는다";
 
 fn read_intraday(
     reads: &InstrumentReads,
@@ -2246,21 +2250,34 @@ fn read_intraday(
             break;
         }
     }
-    // The extended-session minutes the provider backfill stores apart
-    // (`bars_ext`), over the trading days the regular read covered.
-    let ext_read = if ext {
-        Some(read_extended(
-            reads,
-            &lake,
-            inst,
-            market,
-            read_tf,
-            read_parts.last().map(|day| label_of(day)),
-            &mut by_ts,
-            &mut schemas,
-        ))
+    // The extended-session minutes over the trading days the regular read
+    // covered: the provider backfill's (`bars_ext`, whole days), then the
+    // collector's REST tape's (`bars_rest_ext`, today's, inside its window).
+    let ext_reads: Vec<ExtendedRead> = if ext {
+        let oldest = read_parts.last().map(|day| label_of(day));
+        [BARS_EXT_DATASET, BARS_REST_EXT_DATASET]
+            .into_iter()
+            .map(|dataset| {
+                read_extended(
+                    reads,
+                    &lake,
+                    inst,
+                    (dataset, market, read_tf),
+                    oldest,
+                    &mut by_ts,
+                    &mut schemas,
+                )
+            })
+            .collect()
     } else {
-        None
+        Vec::new()
+    };
+    let ext_rows = |dataset: &str| {
+        ext_reads
+            .iter()
+            .filter(|read| read.dataset == dataset)
+            .map(|read| read.rows)
+            .sum::<usize>()
     };
     // The live cache: the minutes the lake does not hold (today's, the US day
     // market's). A minute the lake holds — in either dataset — is the lake's.
@@ -2432,7 +2449,8 @@ fn read_intraday(
             "session_rule": SESSION_RULE,
             "extended": {
                 "included": ext,
-                "lake_rows": ext_read.as_ref().map_or(0, |read| read.rows),
+                "lake_rows": ext_rows(BARS_EXT_DATASET),
+                "rest_rows": ext_rows(BARS_REST_EXT_DATASET),
                 "live_rows": live_rows,
             },
             "completeness": "COMPLETE",
@@ -2447,12 +2465,12 @@ fn read_intraday(
             "months_read": read_parts
                 .iter()
                 .cloned()
-                .chain(ext_read.iter().flat_map(|read| read.days.iter().cloned()))
+                .chain(ext_reads.iter().flat_map(|read| read.days.iter().cloned()))
                 .collect::<Vec<_>>(),
             "unread": unread
                 .iter()
                 .cloned()
-                .chain(ext_read.iter().flat_map(|read| read.unread.iter().cloned()))
+                .chain(ext_reads.iter().flat_map(|read| read.unread.iter().cloned()))
                 .collect::<Vec<_>>(),
             "schema_versions": schemas,
             "id_schemes": [],
@@ -2470,16 +2488,18 @@ fn read_intraday(
             cache_file,
         ]
         .into_iter()
-        .chain(ext_read.map(|read| read.file))
+        .chain(ext_reads.into_iter().map(|read| read.file))
         .collect(),
     ))
 }
 
 /// What [`read_extended`] read.
 struct ExtendedRead {
+    /// The dataset read.
+    dataset: &'static str,
     /// Rows it added.
     rows: usize,
-    /// `bars_ext/<day>` of every partition day read.
+    /// `<dataset>/<day>` of every partition day read.
     days: Vec<String>,
     /// The partitions and files it could not read.
     unread: Vec<String>,
@@ -2487,36 +2507,34 @@ struct ExtendedRead {
     file: SourceFile,
 }
 
-/// Adds the extended-session minutes of `inst` the provider backfill stores
-/// apart (`bars_ext/market=<M>/tf=<tf>/date=…`,
-/// `stock_domain::lake::bars_ext_partition`) to `by_ts`, over the trading days
-/// from `oldest` (the oldest day the regular read covered; none = no day to
-/// align to, nothing read). A row's session is its start's
-/// (`stock_data::volume_basis::extended_session_of`), its quality and volume
-/// basis its source's, as a regular lake row's; a minute `by_ts` already holds
-/// stays (the regular dataset's).
-#[allow(clippy::too_many_arguments)]
+/// Adds the extended-session minutes of `inst` from `dataset` — the provider
+/// backfill's `bars_ext` (`stock_domain::lake::bars_ext_partition`) or the
+/// REST tape's `bars_rest_ext` (`stock_stream::tape`, "Extended sessions") —
+/// to `by_ts`, over the trading days from `oldest` (the oldest day the regular
+/// read covered; none = no day to align to, nothing read). A row's session is
+/// its start's (`stock_data::volume_basis::extended_session_of`), its quality
+/// and volume basis its source's, as a regular lake row's; a minute `by_ts`
+/// already holds stays (the regular dataset's, or the dataset read before).
 fn read_extended(
     reads: &InstrumentReads,
     lake: &Path,
     inst: &Instrument,
-    market: &str,
-    tf: Tf,
+    (dataset, market, tf): (&'static str, &str, Tf),
     oldest: Option<&str>,
     by_ts: &mut BTreeMap<i64, Minute>,
     schemas: &mut Vec<String>,
 ) -> ExtendedRead {
     let market_id = market_id(market);
     let tz = market_tz(market_id);
-    let name = match tf {
-        Tf::M5 => "lake_bars_ext_m5",
+    let name = match (dataset, tf) {
+        (BARS_REST_EXT_DATASET, Tf::M5) => "lake_bars_rest_ext_m5",
+        (BARS_REST_EXT_DATASET, _) => "lake_bars_rest_ext_m1",
+        (_, Tf::M5) => "lake_bars_ext_m5",
         _ => "lake_bars_ext_m1",
     };
-    let path = format!(
-        "{LAKE_ROOT}/{BARS_EXT_DATASET}/market={market}/tf={}",
-        tf.code()
-    );
+    let path = format!("{LAKE_ROOT}/{dataset}/market={market}/tf={}", tf.code());
     let mut read = ExtendedRead {
+        dataset,
         rows: 0,
         days: Vec::new(),
         unread: Vec::new(),
@@ -2528,7 +2546,7 @@ fn read_extended(
             blank_reason: None,
         },
     };
-    let listing = match intraday_listing(lake, BARS_EXT_DATASET, market, tf) {
+    let listing = match intraday_listing(lake, dataset, market, tf) {
         Ok(listing) => listing,
         Err(error) => {
             read.file.status = if error.kind() == std::io::ErrorKind::NotFound {
@@ -2537,7 +2555,7 @@ fn read_extended(
                 SourceStatus::Unreadable
             };
             read.file.blank_reason = Some(format!(
-                "lake 장외 분봉({BARS_EXT_DATASET}) 폴더 없음·읽기 실패 — 장외 봉은 수집기 캐시만 ({error})"
+                "lake 장외 분봉({dataset}) 폴더 없음·읽기 실패 ({error})"
             ));
             return read;
         }
@@ -2550,13 +2568,10 @@ fn read_extended(
     };
     for (day, parts) in listing.iter().filter(|(day, _)| label_of(day) >= oldest) {
         for (partition, generation) in parts {
-            match reads.intraday().get_or_load(
-                lake,
-                BARS_EXT_DATASET,
-                partition,
-                *generation,
-                &inst.symbol,
-            ) {
+            match reads
+                .intraday()
+                .get_or_load(lake, dataset, partition, *generation, &inst.symbol)
+            {
                 Ok(Some(month)) => {
                     if !schemas.contains(&month.schema) {
                         schemas.push(month.schema.clone());
@@ -2565,7 +2580,7 @@ fn read_extended(
                         month
                             .quarantined
                             .iter()
-                            .map(|q| format!("{BARS_EXT_DATASET}/{day}: {q}")),
+                            .map(|q| format!("{dataset}/{day}: {q}")),
                     );
                     for row in month.of(&inst.symbol) {
                         if by_ts.contains_key(&row.ts_ns) {
@@ -2606,10 +2621,10 @@ fn read_extended(
                     }
                 }
                 Ok(None) => {}
-                Err(why) => read.unread.push(format!("{BARS_EXT_DATASET}/{day}: {why}")),
+                Err(why) => read.unread.push(format!("{dataset}/{day}: {why}")),
             }
         }
-        read.days.push(format!("{BARS_EXT_DATASET}/{day}"));
+        read.days.push(format!("{dataset}/{day}"));
     }
     if !read.unread.is_empty() {
         read.file.status = SourceStatus::Unreadable;

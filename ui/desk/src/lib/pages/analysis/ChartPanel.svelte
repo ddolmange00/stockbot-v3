@@ -243,7 +243,7 @@
         {/each}
       </div>
       {#if intraday && !tvMode}
-        <button type="button" class="tf" class:on={chartPrefs.ext} aria-pressed={chartPrefs.ext} use:tip={'프리·애프터·주간거래 분봉(지난 거래일의 프리·애프터 = lake 장외 분봉, 오늘·주간거래 = 수집기가 이 종목을 보는 동안 받은 것 — 러너 판단에는 들어가지 않는다)'} onclick={toggleExt}>장외 포함</button>
+        <button type="button" class="tf" class:on={chartPrefs.ext} aria-pressed={chartPrefs.ext} use:tip={'프리·애프터·주간거래 분봉(지난 거래일 = 분봉 백필, 오늘 = 수집기 REST 테이프·이 종목을 보는 동안 받은 것 — 러너 판단에는 들어가지 않는다)'} onclick={toggleExt}>장외 포함</button>
       {/if}
       {#if data.market === 'US'}
         <div class="tfs" role="group" aria-label="차트 원천">
