@@ -19,13 +19,15 @@
 | 상태 | 건수 |
 |---|---|
 | PRESENT | 67 |
-| IMPLEMENTED | 7 (+ 측정 분류 1건 부분, 11.1) |
+| IMPLEMENTED | 9 (+ 측정 분류 1건 부분, 11.1) |
 | NOT_READY | 7 |
 | DIFFERENT (유지) | 6 |
 | N/A | 4 |
-| 합계 | 92 행 |
+| 합계 | 94 행 |
 
-`IMPLEMENTED` 7 = ① 선제손절(7.17) · ③ 종가확정 이탈(7.19) · US 계획 target 도달 전량청산(7.26) · §5-3 `vol_mult`(6.3) · `regime_mult`(6.4) · `overheat_mult`(6.5) · §6 참여율 ADV 분모 생산(6.8, 이전 `None`). ①·③ 은 구현했지만 각각 관측 단위·판정 창 끝에 레거시와의 차이를 비고에 남겼고, US target 단은 활성 팩토리가 target 을 두지 않아 운영에선 아직 발화 대상이 없다. 청산 분류 4종(`ANTICIPATORY_STOP`·`CLOSE_CONFIRM_BREAK`·`THESIS_INVALIDATED`·`TARGET_REACHED`)을 측정 표본에 넣었다(11.1).
+> 2026-10-04 갱신(`wk/pkg-pyramid-watch`, `STRATEGY.md` §4-1 J·K): 7.31(⑥.5 값 패키지 키)·7.32(집중관찰 구간)를 더했고 7.10·7.17 비고를 고쳤다. 새 행의 위치는 `S04_SWING_BREAKOUT@1.2.0`(관리 정책 `SWING_PM_V2`) 기준이며 1.0.0·1.1.0(`SWING_PM_V1`) lot 은 이전 행 그대로 관리된다.
+
+`IMPLEMENTED` 9 = §4-1 J 피라미딩 패키지 키(7.31) · §4-1 K 집중관찰(7.32, 부분) · ① 선제손절(7.17) · ③ 종가확정 이탈(7.19) · US 계획 target 도달 전량청산(7.26) · §5-3 `vol_mult`(6.3) · `regime_mult`(6.4) · `overheat_mult`(6.5) · §6 참여율 ADV 분모 생산(6.8, 이전 `None`). ①·③ 은 구현했지만 각각 관측 단위·판정 창 끝에 레거시와의 차이를 비고에 남겼고, US target 단은 활성 팩토리가 target 을 두지 않아 운영에선 아직 발화 대상이 없다. 청산 분류 4종(`ANTICIPATORY_STOP`·`CLOSE_CONFIRM_BREAK`·`THESIS_INVALIDATED`·`TARGET_REACHED`)을 측정 표본에 넣었다(11.1).
 
 ---
 
@@ -116,7 +118,7 @@
 | 7.7 | ③.5 본절 arm 폴백 MFE ≥ 0.75R(0.35R 폐지) | §7-1 | `breakeven.rs:116` · `mod.rs:800` | PRESENT | 정본대로 "유효 구조 0개일 때만" |
 | 7.8 | ④ TP1 · ⑤ TP2 | §7-1 · §3-2b | `take_profit.rs:75,101` · `mod.rs:823,840` | PRESENT | S04 패키지 값 = §3-2b S04 행(1.0R·25 % / 3.0R·33 % / trail 2.0R·chandelier 3.0). §7-1 표의 40 %/50 %/1.0R 은 공통 격자 기본(`StrategyParams::canonical`)이고 플레이북 행이 우선 |
 | 7.9 | ⑥ 트레일: max(고정 R, 고점 − 3 ATR, 확정 스윙저 − 0.3 ATR) raise-only | §7-1 | `trail.rs:80` · `mod.rs:873` · defer `trail.rs:201` | PRESENT | |
-| 7.10 | ⑥.5 피라미딩(MFE ≥ 1R · 최대 3 · ×0.5 · conviction lean · stop = new_avg − 1R/new_qty · 미체결 leg 회수 먼저) | §7-1 | `pyramid.rs:185` · `manage.rs:6621` `pyramid_step` · reducer `stock-position/src/reducer.rs:1592-1606` | PRESENT | KR 만(`manage.rs:5493`, §7-1 US 관리 off) |
+| 7.10 | ⑥.5 피라미딩(MFE ≥ 1R · 최대 3 · ×0.5 · conviction lean · stop = new_avg − 1R/new_qty · 미체결 leg 회수 먼저) | §7-1 | `pyramid.rs:185` · `manage.rs:6621` `pyramid_step` · reducer `stock-position/src/reducer.rs:1592-1606` | PRESENT | KR 만(`manage.rs:5493`, §7-1 US 관리 off). 값(arm 1.0R·최대 3·×0.5·conviction 1.2)의 출처 = `SWING_PM_V1` 핀이면 §7-1 리터럴(`PyramidParams::canonical`), `SWING_PM_V2` 핀(S04 1.2.0)이면 패키지 키 — 7.31 |
 | 7.11 | ⑥.6 재시나리오 | §7-1 | `policies/mod.rs:117` `RESCENARIO_NOT_READY` | NOT_READY | 정본이 이름만 두고 트리거·입력·효과를 정의하지 않음 |
 | 7.12 | ⑦ 보유 상한 60거래일 | §7-1 | `mod.rs:909` · `manage.rs:3066` `trading_days_between` | PRESENT | §7-3 승격 판정 입력 부재 → 정본 서술대로 "승격 미충족"으로 청산. ACCUMULATE 제외 |
 | 7.13 | ⑧ time-stop 5봉 정체 ∧ MFE < 0.5R | §7-1 | `time_stop.rs:51` · `mod.rs:924` · `bars_held` = 보유 중 관측한 거래 세션 수 | PRESENT | "봉" = 세션(레거시 `seen_trading_dates`) |
@@ -128,7 +130,7 @@
 | 7.14 | stop 불변식 raise-only · current < initial = 오류 | §7-1 | `stock-position/src/safety.rs:411-425` `Invariant::StopRaiseOnly` · `breakeven.rs:25` `raise_only` | PRESENT | |
 | 7.15 | 당일 청산은 3경우뿐(EOD 강제청산 없음) | §7-1 | EOD flatten 경로 없음 | PRESENT | |
 | 7.16 | 물타기 = 계획 사다리 외 금지 | §7-1 | `Invariant::PlannedLadderOnly` · `PyramidWhileLosing` | PRESENT | |
-| 7.17 | 조기청산 ① 선제손절: 연속 3폴 관측가 < 구조 레벨 ∧ RVOL ≥ 1.5 | §7-1 | `manage.rs:5531-5568`(bar_step) · `:7359` `early_exit` · streak `:5486` · 상수 `ANTICIPATORY_CONFIRM_POLLS`/`ANTICIPATORY_RVOL_MIN` | IMPLEMENTED | 원본 13dc15eb `position/anticipatory_exit.py`(3 · 1.5). 격자가 청산·익절·주문을 내지 않은 봉(올림·추가만)에서 평가, 재량 `MARKET` 전량(`ANTICIPATORY_STOP`), kill·A11·VI 가 막지 않음, RVOL 미상 = HOLD. 골든: `tests/manage.rs` `the_anticipatory_stop_follows_the_python_close_by_close`(fixture `anticipatory_exit` 4 케이스) · `the_anticipatory_stop_ignores_the_entry_gates_and_waits_for_fresh_truth` · `no_frozen_level_no_anticipatory_stop`. **차이**: "폴" = 레거시 5초 KIS 폴(3폴 ≈ 15초)인데 러너엔 폴이 없어 관측 = 닫힌 트리거 봉(M15) 종가(3봉 = 45분, ad2f6d68 의 streak 정의) — 대표님 결정 항목 |
+| 7.17 | 조기청산 ① 선제손절: 연속 3폴 관측가 < 구조 레벨 ∧ RVOL ≥ 1.5 | §7-1 | `manage.rs:5531-5568`(bar_step) · `:7359` `early_exit` · streak `:5486` · 상수 `ANTICIPATORY_CONFIRM_POLLS`/`ANTICIPATORY_RVOL_MIN` | IMPLEMENTED | 원본 13dc15eb `position/anticipatory_exit.py`(3 · 1.5). 격자가 청산·익절·주문을 내지 않은 봉(올림·추가만)에서 평가, 재량 `MARKET` 전량(`ANTICIPATORY_STOP`), kill·A11·VI 가 막지 않음, RVOL 미상 = HOLD. 골든: `tests/manage.rs` `the_anticipatory_stop_follows_the_python_close_by_close`(fixture `anticipatory_exit` 4 케이스) · `the_anticipatory_stop_ignores_the_entry_gates_and_waits_for_fresh_truth` · `no_frozen_level_no_anticipatory_stop`. **차이**: "폴" = 레거시 5초 KIS 폴(3폴 ≈ 15초)인데 러너엔 폴이 없어 관측 = 닫힌 트리거 봉(M15) 종가(3봉 = 45분, ad2f6d68 의 streak 정의). **대표님 결정 K(2026-10-04) → §4-1**: 단일 단위 선택이 아니라 근접 단계 관찰 — `SWING_PM_V2`(S04 1.2.0)에서 관측 단위·봉 수·RVOL 은 패키지 키(`anticipatory_observation_tf` = `entry.trigger_tf` 강제·`anticipatory_confirm_bars`·`anticipatory_rvol_min`, 초기값 M15·3·1.5 [U])이고 ① 은 **X(진입 동결 구조 레벨) 집중관찰 구간(X ± 0.3 ATR) 안의 종가만** 세고 그 안에서만 판정한다 — X 아래라도 구간 밖 종가는 streak 를 0 으로(7.32). 오늘의 M15×3 과의 차이 = X − 0.3 ATR 보다 깊은 종가가 더는 ① 을 채우지 않는다(그 깊이는 H·③ 의 몫), ATR 없는 lot 은 구간이 없어 ① 이 없다. `SWING_PM_V1` lot 은 이전 정의 그대로. 골든 `the_anticipatory_stop_counts_only_inside_the_invalidation_zone`(V1 = 3번째 종가 청산, V2 = 구간 밖 종가에서 리셋 후 3 종가 뒤 청산, 재시작 연속) |
 | 7.18 | ② giveback | §7-1 | 7.4 | PRESENT | |
 | 7.19 | 조기청산 ③ 종가확정 이탈: 15:20~15:30 종가 < 구조 하단 × (1 − 0.5 %) | §7-1 | `manage.rs:2482` `on_close_confirm` · `:7442` `close_confirm_window` · `:7454` `close_confirm_step` · `runner.rs:5509` `close_confirm` | IMPLEMENTED | 원본 13dc15eb `position/close_confirm_break.py` + `limit_reaper.decide_support_lost`(0.5). 창 = 달력의 종가 단일가(15:20) ~ 체결 가능(15:30), 기준가 = 같은 거래일의 최신 `OHLCV.S1` 체결가(공통 진실, 재시작 복원). 재량 `MARKET` 전량이 단일가에 들어가 종가 체결. 미체결 진입만 있는 lot 은 진입 취소. KR 만(US 창 정의 없음). 골든: `tests/manage.rs` `the_close_confirm_break_follows_the_python_in_the_closing_auction` · `…reads_today_and_retries_while_held` · `a_close_confirm_break_withdraws_an_unfilled_entry` · `a_restored_runtime_takes_the_same_close_confirm_exit` · `tests/forecast_inputs.rs` `the_close_confirm_judgement_is_the_legacy_support_lost_rule` · `tests/runner.rs` `the_close_confirm_break_sells_into_the_closing_auction_across_a_restart`. **차이**: 레거시 섀도는 15:30~15:40 에도 반사실 체결로 판정했으나 그 시각엔 주문이 체결될 수 없어 러너는 15:30 에서 닫는다 |
 | 7.20 | ④ time-stop | §7-1 | 7.13 | PRESENT | |
@@ -139,6 +141,8 @@
 | 7.25 | US 관리: 같은 격자, 피라미딩·승격·재시나리오 off | §7-1 | `manage.rs:5493` (⑥.5 KR 만) | PRESENT | |
 | 7.26 | US 고유 단: 계획 target 도달 → 잔량 전량 | §7-1 | `manage.rs:5499-5530` bar_step "§7-1 US 관리" 블록(격자 평가 직후, ③ stop 다음·나머지 앞) · `early_exit` (`TARGET_REACHED`, `ExitRequested{TAKE_PROFIT}`) | IMPLEMENTED | 원본 13dc15eb `execution/us_shadow_book.py:2213-2257` (stop → target → 위임 격자 → 세션 time-stop). 레거시는 target 가격 체결로 기록했고 러너는 재량 `MARKET` 전량. **현재 활성 S04 팩토리는 `target = NONE` 이라 운영에선 발화 대상이 없다**(target 을 선언한 시나리오에서만). 골든: `tests/manage.rs` `a_us_close_at_the_planned_target_sells_the_whole_lot_before_the_grid` · `the_us_target_exit_waits_for_fresh_truth_and_never_preempts_the_stop` · `a_kr_close_over_the_target_takes_the_ladder_not_the_us_rung` (US 하네스 = 센트·뉴욕 세션을 이번에 추가) |
 | 7.27 | US 고유 단: 보유 **세션** 수 time-stop | §7-1 | `bars_held` = 세션 수(양 시장 공통) | PRESENT | |
+| 7.31 | §4-1 J 피라미딩 파라미터 = 패키지 키(새 정책 버전·새 패키지 버전, 기존 lot 핀 유지, 리듀서 최대 3회 = 안전 상한) | §4-1 · §7-1 | 문법 `stock-strategy/src/policy_params.rs` `PositionGrammar::SwingV2`(`pyramid_arm_mfe_r`·`pyramid_max_adds` 1..=3·`pyramid_size_ratio` 0<v<1·`pyramid_conviction_min` 0<v≤3) · 정의 `registry/policy.rs` `SWING_PM_V2@1.0.0` · 패키지 `strategies/packages/S04_SWING_BREAKOUT/1.2.0`(position_policy 2.0.0) · 러너 `manage.rs` `swing_params`·`swing_watch`(conviction = forecast `add_thr`, ⑥ defer 도 같은 문턱 — Python `add_thr` 와 같음) | IMPLEMENTED | 값 = §7-1 리터럴 그대로라 거동 불변. 골든: `stock-strategy/tests/golden_pm_v2.rs`(1.0.0·1.1.0 package hash·fingerprint 고정, 1.2.0 = 1.1.0 + position_policy 만, 범위 경계, V1 본문의 V2 키 거부, 값 변경 = 새 fingerprint) · `stock-host/tests/manage.rs` `the_package_pyramid_values_reach_the_lattice` · `the_declared_conviction_threshold_gates_the_add`(1.2/1.5 추가, 1.6 무추가) · `a_lot_far_from_every_level_decides_what_the_v1_lot_decides` |
+| 7.32 | §4-1 K 집중관찰 구간: 레벨(H·X·leg·TP rung·트리거·존 경계) ± 근접폭 진입 시 `FOCUS_ENTER`, 문제 없으면 `FOCUS_EXIT` 만, ① 은 X 구간 안에서만 | §4-1 | 커널 `stock-position/src/policies/focus.rs` · 러너 `manage.rs` "Focus"(`focus_levels`·`observe_focus`·`in_invalidation_zone`, mark_step·bar_step) · 출력 `ManageOutput::Focus` → `TickReport::focus` · sidecar `focus`(빈 값 미기록) | IMPLEMENTED(부분) | 근접폭 = `focus_band_atr` × 진입 동결 D1 ATR(0.3 [U]), 양쪽 대칭·올림. 체결 틱은 진입만, 닫힌 트리거 봉 종가가 진입·이탈(경계 깜빡임 방지). 레벨: H = 현재 stop, X = 진입 동결 구조 레벨(S04 = 베이스 존 하단, STR-27 X 모델이 생산자를 대체할 자리), leg = PLANNED/WORKING 사다리, TP = 남은 다음 rung, 트리거 = 스타터 lot 의 계획 본진입. **NOT_READY 잔여**: 존 경계 레벨 생산자 없음(종류 자리만), leg·TP·트리거 근처의 "종류별 판단(상위 TF 조회)" 은 §4-1 이 규칙을 정의하지 않아 기록만(행동 없음), `FOCUS_ENTER/EXIT` 는 틱 리포트·sidecar 에만 있고 결정 테이프·내구 원장 행이 아니다(Shadow 측정 "집중관찰 진입 대비 행동률" 은 내구 기록 필요 — STR-27). ATR 없는 lot = 구간 없음. ③ 은 구간과 무관하게 매 체결 틱. 골든: `golden_focus.rs` 7 · `manage.rs` `a_print_enters_the_stop_zone_and_only_a_close_outside_leaves_it`(재시작 보존·V1 sidecar 불변) · `the_protective_stop_fires_on_a_mark_in_either_focus_state` · 7.17 골든 |
 
 ## §7-2 · §7-3 ACCUMULATE · 승격
 
@@ -173,7 +177,7 @@
 ## 대표님 결정 대기 (이 표에서 나온 것)
 
 1. **conviction 등급(6.2)** — 정본 §3-3 6축 vs 코드 3축. 정해지면 `grade_mult`(사이징)·워치리스트 C 강등 만료(4.7)·추격 강등의 등급 축이 같이 열린다.
-2. **① 관측 단위(7.17)** — "3폴": 레거시 5초 폴(≈15초) vs 러너 M15 종가(45분). 대안 = `S1` 체결 5초 슬롯(재시작 결정성 위해 sidecar 영속) 또는 `M1` 종가.
+2. ~~**① 관측 단위(7.17)**~~ — 대표님 결정 K(2026-10-04) → `STRATEGY.md` §4-1 집중관찰로 해소, S04 1.2.0 에 구현(7.17·7.32). 남은 [U] = 근접폭 0.3 ATR · M15 종가 3개 · RVOL 1.5(Shadow 표본으로 조정).
 3. **추격 강등·IMMEDIATE/QUEUE·리테스트 사다리(5.19·5.20·5.27)** — 새 entry policy/version 과 연구 필요(`plan/STR.md` §3).
 4. **활성화 spread tier 표(5.18)** — `WAVE2_CONTRACT` §6 의 50 bp 단일 vs 레거시 tier 표(미상 25 bp).
 5. **초기 stop 버퍼 0.4 vs 0.5 ATR(4.9)** — MEA-12.

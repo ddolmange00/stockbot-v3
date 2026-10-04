@@ -99,6 +99,7 @@ use crate::policy::{PolicyContext, PositionPolicy};
 use crate::state::{PositionPhase, PositionState, PyramidBook, Sleeve};
 
 pub mod breakeven;
+pub mod focus;
 pub mod forecast;
 pub mod giveback;
 pub mod protective;
@@ -353,9 +354,11 @@ pub struct StrategyParams {
     /// SWING holding horizon in trading days. §7-1 `보유 상한`: `60거래일`.
     /// `0` disables the rung.
     pub holding_limit_trading_days: u32,
-    /// ⑥.5 피라미딩. §7-1 불타기: `MFE ≥ 1.0R` · `최대 3회` · `× 0.5`. Not a
-    /// package key: the position grammar declares none for it, and these are
-    /// `STRATEGY.md`'s literals, like [`crate::state::MAX_PYRAMID_ADDS`].
+    /// ⑥.5 피라미딩. §7-1 불타기: `MFE ≥ 1.0R` · `최대 3회` · `× 0.5`. Under
+    /// `SWING_PM_V1` these are `STRATEGY.md`'s literals
+    /// ([`PyramidParams::canonical`]); under `SWING_PM_V2` they are the
+    /// package's keys (`STRATEGY.md` §4-1 "피라미딩 파라미터 (J)"), at most
+    /// [`crate::state::MAX_PYRAMID_ADDS`] adds — the reducer's ceiling.
     pub pyramid: PyramidParams,
 }
 

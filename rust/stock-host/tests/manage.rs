@@ -66,9 +66,12 @@ use stock_host::composition::manage::{
 use stock_host::composition::scan::EntryIntentDraft;
 use stock_host::composition::{BarStore, TruthView};
 use stock_host::execution::ExecutionPlan;
+use stock_position::policies::focus::{FocusEvent, LevelKind};
 use stock_position::policies::forecast::ForecastRegime;
+use stock_position::policies::pyramid::PyramidParams;
 use stock_position::{
-    FillId, KillState, LadderStage, OrderId, PositionPhase, PositionState, Purpose, Rule, Side,
+    FillId, KillState, LadderStage, OrderId, PositionPhase, PositionState, Purpose, Ratio, Rule,
+    Side,
 };
 use stock_provider::orchestrator::registry::ProviderId;
 use stock_runtime::event::EventId;
@@ -3841,7 +3844,12 @@ const STRONG: Activity = Activity {
 /// passes open: a 1-won book, 10,000,000 free, the 20 % notional cap of a
 /// 10,000,000 capital base, the lot's 150,000 already committed.
 fn pyramid_lot() -> (Harness, Lot) {
-    let (mut h, lot) = parity();
+    pyramid_lot_of(&CANONICAL)
+}
+
+/// [`pyramid_lot`] under `package`.
+fn pyramid_lot_of(package: &'static VerifiedPackage) -> (Harness, Lot) {
+    let (mut h, lot) = filled(package, Open::parity("BASE"));
     h.bars = BarStore::from_capabilities(&capability::builtin())
         .with_capacity(Timeframe::M15, 512)
         .expect("M15 capacity")
@@ -4994,4 +5002,354 @@ fn a_restored_runtime_takes_the_same_close_confirm_exit() {
         intent_of(&only_plan(&batch).1)
     };
     assert_eq!(decide(false), decide(true));
+}
+
+// ── STRATEGY.md §4-1 J · K: SWING_PM_V2 (package-declared ⑥.5, focus, ①) ────
+
+/// The §4-1 keys at the values `S04_SWING_BREAKOUT@1.2.0` declares.
+const V2_KEYS: &str = "pyramid_arm_mfe_r = 1.0\npyramid_max_adds = 3\npyramid_size_ratio = 0.5\n\
+pyramid_conviction_min = 1.2\nfocus_band_atr = 0.3\nanticipatory_observation_tf = \"M15\"\n\
+anticipatory_confirm_bars = 3\nanticipatory_rvol_min = 1.5";
+
+/// The canonical fixture under `SWING_PM_V2` with `keys`.
+fn v2_source(keys: &str) -> String {
+    let keyed = format!("holding_limit_trading_days = 60\n{keys}");
+    substituted(
+        canonical_source(),
+        &[
+            ("version = \"1.0.0\"", "version = \"1.2.0\""),
+            (
+                "policy_ref = \"SWING_PM_V1\"",
+                "policy_ref = \"SWING_PM_V2\"",
+            ),
+            ("holding_limit_trading_days = 60", &keyed),
+        ],
+    )
+}
+
+static V2: LazyLock<VerifiedPackage> = LazyLock::new(|| verified(&v2_source(V2_KEYS)));
+static V2_CONVICTION_15: LazyLock<VerifiedPackage> = LazyLock::new(|| {
+    verified(&v2_source(&V2_KEYS.replace(
+        "pyramid_conviction_min = 1.2",
+        "pyramid_conviction_min = 1.5",
+    )))
+});
+static V2_CONVICTION_16: LazyLock<VerifiedPackage> = LazyLock::new(|| {
+    verified(&v2_source(&V2_KEYS.replace(
+        "pyramid_conviction_min = 1.2",
+        "pyramid_conviction_min = 1.6",
+    )))
+});
+static V2_PYRAMID: LazyLock<VerifiedPackage> = LazyLock::new(|| {
+    verified(&v2_source(
+        &V2_KEYS
+            .replace("pyramid_arm_mfe_r = 1.0", "pyramid_arm_mfe_r = 1.5")
+            .replace("pyramid_max_adds = 3", "pyramid_max_adds = 2")
+            .replace("pyramid_size_ratio = 0.5", "pyramid_size_ratio = 0.4"),
+    ))
+});
+
+/// `(event, kind, level, price)` of every focus record of a batch.
+fn focus_notes(batch: &ManageBatch) -> Vec<(FocusEvent, LevelKind, i64, i64)> {
+    batch
+        .outputs
+        .iter()
+        .filter_map(|output| match output {
+            ManageOutput::Focus(note) => {
+                Some((note.event, note.kind, note.level.raw(), note.price.raw()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// A batch's decisions without its focus records: what the lot did.
+fn decisions(batch: &ManageBatch) -> Vec<String> {
+    batch
+        .outputs
+        .iter()
+        .filter_map(|output| match output {
+            ManageOutput::Focus(_) => None,
+            ManageOutput::Plan {
+                position_id,
+                cause,
+                plan,
+            } => Some(format!("PLAN {position_id} {cause:?} {:?}", order_of(plan))),
+            other => Some(format!("{other:?}")),
+        })
+        .collect()
+}
+
+/// `num / den` of a ratio, as millionths.
+fn ppm_of(ratio: Ratio) -> i64 {
+    ratio.num() * 1_000_000 / ratio.den()
+}
+
+/// J — the package's ⑥.5 values reach the lattice exactly: §7-1's literals
+/// under `SWING_PM_V1`, the declared keys under `SWING_PM_V2` (equal to them
+/// for 1.2.0's values, different for a package that declares others); every
+/// other threshold is the same.
+#[test]
+fn the_package_pyramid_values_reach_the_lattice() {
+    let h = Harness::with(vec![&CANONICAL, &V2, &V2_PYRAMID]);
+    let params = |package: &VerifiedPackage| {
+        h.manage
+            .swing_params(&package.compiled.package_hash)
+            .expect("a swing package")
+    };
+    let pyramid = |package: &VerifiedPackage| {
+        let p = params(package).pyramid;
+        (ppm_of(p.arm_r), p.max_adds, ppm_of(p.size_ratio))
+    };
+    assert_eq!(pyramid(&CANONICAL), (1_000_000, 3, 500_000));
+    assert_eq!(pyramid(&V2), (1_000_000, 3, 500_000));
+    assert_eq!(pyramid(&V2_PYRAMID), (1_500_000, 2, 400_000));
+    let literal = PyramidParams::canonical().expect("literals");
+    assert_eq!(pyramid(&CANONICAL).1, literal.max_adds);
+    let without_pyramid = |package: &VerifiedPackage| {
+        let mut p = params(package);
+        p.pyramid = literal;
+        p
+    };
+    assert_eq!(without_pyramid(&V2), without_pyramid(&CANONICAL));
+    assert_eq!(without_pyramid(&V2_PYRAMID), without_pyramid(&CANONICAL));
+}
+
+/// J — the declared conviction threshold is the forecast's `ADD` threshold:
+/// the calm strong close that scores 1.5 adds under 1.2 and at exactly 1.5,
+/// and does not under 1.6.
+#[test]
+fn the_declared_conviction_threshold_gates_the_add() {
+    let packages: [(&'static LazyLock<VerifiedPackage>, bool); 3] = [
+        (&V2, true),
+        (&V2_CONVICTION_15, true),
+        (&V2_CONVICTION_16, false),
+    ];
+    for (package, adds) in packages {
+        let (mut h, _lot) = pyramid_lot_of(package);
+        take_tp1(&mut h);
+        let batch = h.bar_with(mild(0, 2, [1_610, 1_655, 1_605, 1_650]));
+        if adds {
+            let (cause, plan) = only_plan(&batch);
+            assert_eq!(cause, Cause::Rule(Rule::Pyramid));
+            assert_eq!(order_of(&plan), (Side::Buy, 50, Some(1_650), Purpose::Add));
+        } else {
+            assert!(plans(&batch).is_empty(), "{:?}", batch.outputs);
+        }
+    }
+}
+
+/// K — a lot that stays far from every level is never in focus and decides
+/// exactly what the same lot under `SWING_PM_V1` decides: the time-stop
+/// script and the ⑥.5 add.
+#[test]
+fn a_lot_far_from_every_level_decides_what_the_v1_lot_decides() {
+    let stall = |package: &'static VerifiedPackage| {
+        let (mut h, lot) = filled(package, Open::parity("FAR"));
+        let mut out = Vec::new();
+        let mut notes = Vec::new();
+        for day in 0..6 {
+            let mark = h.mark(INSTRUMENT, h.at(day, "09:20:00"), 1_520);
+            let bar = h.bar(day, 1, STALL_BAR);
+            for batch in [&mark, &bar] {
+                out.push(decisions(batch));
+                notes.extend(focus_notes(batch));
+            }
+        }
+        let state = h.state(&lot);
+        (out, notes, state.qty(), state.stop(), state.phase())
+    };
+    let v1 = stall(&CANONICAL);
+    let v2 = stall(&V2);
+    assert!(v2.1.is_empty(), "never in focus: {:?}", v2.1);
+    assert_eq!(v1, v2);
+    assert!(
+        v2.0.iter().flatten().any(|d| d.contains("TimeStop")),
+        "{:?}",
+        v2.0
+    );
+
+    let add = |package: &'static VerifiedPackage| {
+        let (mut h, lot) = pyramid_lot_of(package);
+        take_tp1(&mut h);
+        let batch = h.bar_with(mild(0, 2, [1_610, 1_655, 1_605, 1_650]));
+        (decisions(&batch), h.lot(&lot).memory().focus().to_vec())
+    };
+    let (v1_add, _) = add(&CANONICAL);
+    let (v2_add, v2_focus) = add(&V2);
+    assert_eq!(v1_add, v2_add);
+    assert!(
+        v2_focus.is_empty(),
+        "1,650 is far from TP2 at 1,700: {v2_focus:?}"
+    );
+}
+
+/// K — a print in the stop's zone enters focus; prints never leave it; a
+/// closed bar outside every zone does. The zones persist across a restart,
+/// and a `SWING_PM_V1` lot has none (its sidecar is the document it was).
+#[test]
+fn a_print_enters_the_stop_zone_and_only_a_close_outside_leaves_it() {
+    let (mut h, lot) = filled(
+        &V2,
+        Open {
+            structure_lo: Some(1_450),
+            ..Open::parity("FOCUS")
+        },
+    );
+    // Band = ceil(0.3 × ATR 30) = 9: the stop's zone is 1,391 … 1,409.
+    let outside = h.mark(INSTRUMENT, h.at(0, "09:04:00"), 1_410);
+    assert!(focus_notes(&outside).is_empty());
+    let enter = h.mark(INSTRUMENT, h.at(0, "09:05:00"), 1_409);
+    assert_eq!(
+        focus_notes(&enter),
+        vec![(FocusEvent::Enter, LevelKind::HardStop, 1_400, 1_409)]
+    );
+    assert!(plans(&enter).is_empty(), "focus trades nothing");
+    let away = h.mark(INSTRUMENT, h.at(0, "09:06:00"), 1_500);
+    assert!(focus_notes(&away).is_empty(), "a print never leaves");
+    h.restart();
+    assert_eq!(
+        h.lot(&lot)
+            .memory()
+            .focus()
+            .iter()
+            .map(|mark| (mark.kind, mark.level.raw(), mark.since_ns))
+            .collect::<Vec<_>>(),
+        vec![(LevelKind::HardStop, 1_400, h.at(0, "09:05:00"))]
+    );
+    let close = h.bar(0, 0, [1_500, 1_510, 1_495, 1_505]);
+    assert_eq!(
+        focus_notes(&close),
+        vec![(FocusEvent::Exit, LevelKind::HardStop, 1_400, 1_505)]
+    );
+    assert!(plans(&close).is_empty());
+    assert!(h.lot(&lot).memory().focus().is_empty());
+    let sidecar = h.lot(&lot).sidecar().expect("sidecar");
+    assert!(
+        sidecar.get("focus").is_none(),
+        "an empty focus is not written"
+    );
+
+    // A close in X's zone enters it.
+    let x = h.bar(0, 1, [1_450, 1_455, 1_440, 1_449]);
+    assert_eq!(
+        focus_notes(&x),
+        vec![(FocusEvent::Enter, LevelKind::Invalidation, 1_450, 1_449)]
+    );
+    assert!(
+        h.lot(&lot)
+            .sidecar()
+            .expect("sidecar")
+            .get("focus")
+            .is_some()
+    );
+
+    let (mut v1, v1_lot) = filled(
+        &CANONICAL,
+        Open {
+            structure_lo: Some(1_450),
+            ..Open::parity("FOCUS_V1")
+        },
+    );
+    let batch = v1.mark(INSTRUMENT, v1.at(0, "09:05:00"), 1_405);
+    assert!(focus_notes(&batch).is_empty());
+    assert!(
+        v1.lot(&v1_lot)
+            .sidecar()
+            .expect("sidecar")
+            .get("focus")
+            .is_none()
+    );
+}
+
+/// K — ③ is judged on every print whatever the focus: a print at the stop
+/// that also enters its zone exits in the same call, and so does one after
+/// the zone was entered; a `SWING_PM_V1` lot exits as before.
+#[test]
+fn the_protective_stop_fires_on_a_mark_in_either_focus_state() {
+    let cases: [(&'static LazyLock<VerifiedPackage>, bool, bool); 3] = [
+        (&V2, false, true),
+        (&V2, true, true),
+        (&CANONICAL, false, false),
+    ];
+    for (package, pre_focus, watched) in cases {
+        let (mut h, lot) = filled(package, Open::parity("STOP_FOCUS"));
+        if pre_focus {
+            let enter = h.mark(INSTRUMENT, h.at(0, "09:05:00"), 1_405);
+            assert_eq!(
+                focus_notes(&enter),
+                vec![(FocusEvent::Enter, LevelKind::HardStop, 1_400, 1_405)]
+            );
+            assert!(plans(&enter).is_empty());
+        }
+        let breach = h.mark(INSTRUMENT, h.at(0, "09:06:00"), 1_398);
+        let (cause, plan) = only_plan(&breach);
+        assert_eq!(cause, Cause::Rule(Rule::ProtectiveStop));
+        assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 100, None));
+        assert_eq!(h.state(&lot).phase(), PositionPhase::Exiting);
+        let expected = if watched && !pre_focus {
+            vec![(FocusEvent::Enter, LevelKind::HardStop, 1_400, 1_398)]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(focus_notes(&breach), expected);
+    }
+}
+
+/// K — ① counts, and is judged, only inside `X`'s zone (§4-1): under
+/// `SWING_PM_V2` a close below `X` but outside its zone resets the streak and
+/// leaves the zone, so the exit comes three in-zone closes later; the
+/// `SWING_PM_V1` lot on the same closes exits on the third close under the
+/// level, as before. The streak and the zone survive a restart.
+#[test]
+fn the_anticipatory_stop_counts_only_inside_the_invalidation_zone() {
+    // X = 1,450, band 9: the zone is 1,441 … 1,459; 1,440 is under X and
+    // outside it.
+    let closes = [1_445, 1_440, 1_444, 1_443, 1_442];
+    let run = |package: &'static VerifiedPackage, restart_after: Option<usize>| {
+        let (mut h, lot) = filled(
+            package,
+            Open {
+                structure_lo: Some(1_450),
+                ..Open::parity("ANT_ZONE")
+            },
+        );
+        let first = h.bar_with(mild(0, 1, [1_500, 1_560, 1_495, 1_555]));
+        assert!(plans(&first).is_empty());
+        let mut streaks = Vec::new();
+        let mut exit_at = None;
+        let mut notes = Vec::new();
+        for (index, close) in closes.into_iter().enumerate() {
+            let bar = i64::try_from(index + 2).expect("index");
+            let batch = h.bar_with(under(0, bar, close, Some(2.0)));
+            streaks.push(h.lot(&lot).memory().below_streak());
+            notes.extend(focus_notes(&batch));
+            if let Some((_, cause, plan)) = plans(&batch).into_iter().next() {
+                assert_eq!(cause, Cause::AnticipatoryStop);
+                assert_eq!(sell(&plan), (Purpose::Exit, 100, None));
+                exit_at = Some(close);
+                break;
+            }
+            if restart_after == Some(index) {
+                h.restart();
+            }
+        }
+        (streaks, exit_at, notes)
+    };
+    let (v1, v1_exit, v1_notes) = run(&CANONICAL, None);
+    assert_eq!(v1, vec![1, 2, 3]);
+    assert_eq!(v1_exit, Some(1_444));
+    assert!(v1_notes.is_empty());
+
+    let expected = (
+        vec![1, 0, 1, 2, 3],
+        Some(1_442),
+        vec![
+            (FocusEvent::Enter, LevelKind::Invalidation, 1_450, 1_445),
+            (FocusEvent::Exit, LevelKind::Invalidation, 1_450, 1_440),
+            (FocusEvent::Enter, LevelKind::Invalidation, 1_450, 1_444),
+        ],
+    );
+    assert_eq!(run(&V2, None), expected);
+    assert_eq!(run(&V2, Some(3)), expected, "a restart continues the count");
 }

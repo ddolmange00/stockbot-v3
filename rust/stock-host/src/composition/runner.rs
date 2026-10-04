@@ -313,8 +313,8 @@ use super::forecast_inputs::{
 use super::lake_daily::LakeDailySource;
 use super::lake_tail::{LakeTailSource, TailPin, TailTape};
 use super::manage::{
-    AccountGates, CandidateMove, Cause, DisclosureExit, EntryOpening, ExecutionFact, HoldReason,
-    InstrumentGates, LotSnapshot, ManageBatch, ManageError, ManageGates, ManageOutput,
+    AccountGates, CandidateMove, Cause, DisclosureExit, EntryOpening, ExecutionFact, FocusNote,
+    HoldReason, InstrumentGates, LotSnapshot, ManageBatch, ManageError, ManageGates, ManageOutput,
     ManageRuntime, ManageSnapshot, Mark, ProtectRequest, QuoteState, ViState, ViUnknown, entry_atr,
 };
 use super::plan::{
@@ -1044,6 +1044,9 @@ pub struct TickReport {
     pub holds: usize,
     /// Management escalations.
     pub escalations: Vec<Escalation>,
+    /// `STRATEGY.md` §4-1 `FOCUS_ENTER` / `FOCUS_EXIT` of the tick's lots
+    /// (the zones a lot is in also persist in its sidecar).
+    pub focus: Vec<FocusNote>,
     /// Lots closed.
     pub closed: Vec<String>,
     /// Candidates closed.
@@ -1093,6 +1096,7 @@ impl TickReport {
             cancels: 0,
             holds: 0,
             escalations: Vec::new(),
+            focus: Vec::new(),
             closed: Vec::new(),
             candidates_closed: Vec::new(),
             unowned: Vec::new(),
@@ -4354,6 +4358,7 @@ impl Runner {
                     }
                 }
                 ManageOutput::Closed { position_id } => report.closed.push(position_id),
+                ManageOutput::Focus(note) => report.focus.push(note),
             }
         }
         if !batch.links.is_empty() {

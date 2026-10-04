@@ -401,6 +401,10 @@ fn every_builtin_position_and_exit_definition_carries_its_grammar() {
                 "SWING_PM_V1",
                 PolicyGrammar::Position(PositionGrammar::Swing)
             ),
+            (
+                "SWING_PM_V2",
+                PolicyGrammar::Position(PositionGrammar::SwingV2)
+            ),
         ]
     );
 }

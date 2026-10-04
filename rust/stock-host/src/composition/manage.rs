@@ -49,8 +49,8 @@
 //! |---|---|---|
 //! | [`ManageRuntime::open_entry`] | the committed entry plan and the scan's draft | `open_entry` |
 //! | [`ManageRuntime::on_execution`] | [`ExecutionFact`]s after each lot's applied cursor | fills, cancels, rejections, lost acks, reconciliations — held back while the lot's truth is unknown or its books contradicted |
-//! | [`ManageRuntime::on_bar`] | the view's closed `entry.trigger_tf` bar, the session's activity, completed bars and the runner's [`ForecastContext`] (the exit forecast) | `Clock`, then `MarketData` under the full lattice; `PyramidRequested` for a ⑥.5 add (module doc, "Pyramiding") |
-//! | [`ManageRuntime::on_mark`] | one price | `Clock`, then `MarketData` for ③ only, and only on a breach; a working ⑥.5 add at or below the average asked to cancel |
+//! | [`ManageRuntime::on_bar`] | the view's closed `entry.trigger_tf` bar, the session's activity, completed bars and the runner's [`ForecastContext`] (the exit forecast) | `Clock`, then `MarketData` under the full lattice; `PyramidRequested` for a ⑥.5 add (module doc, "Pyramiding"); under a §4-1 focus watch the close moves the focus set first ("Focus") |
+//! | [`ManageRuntime::on_mark`] | one price | `Clock`, then `MarketData` for ③ only, and only on a breach; a working ⑥.5 add at or below the average asked to cancel; under a §4-1 focus watch the print may enter a zone ("Focus") |
 //! | [`ManageRuntime::on_clock`] | the engine clock | `Clock` for a lot whose `PM_PROTECTION` deadline has passed |
 //! | [`ManageRuntime::on_kill`] | the account's kill switch | `Kill` |
 //! | [`ManageRuntime::on_protect`] | a human protective command | `ExitRequested`, or a partial protective sell |
@@ -324,7 +324,7 @@
 //! | bars held, entry, R, high water | the lot | – |
 //! | regime | [`ForecastContext::regime`]: the KR manage regime over the market benchmark's completed daily bars (`forecast_inputs.rs`, the legacy `KospiRegimeFeed` → `effective_manage_regime`) | US (no defined regime); the benchmark's window short or stale |
 //! | sector strength | [`ForecastContext::sector_strength`]: the §3-3 grade's sector rank, normalised (`forecast_inputs.rs`) | unranked, or no cross-section |
-//! | anticipatory streak | `below_streak` in the sidecar: bar decisions in a row whose close was under the frozen level (§7-1 ① 연속 관측, confirm 3), the decision reading the streak before its own close; counted on actionable bars in the manage window | no frozen level |
+//! | anticipatory streak | `below_streak` in the sidecar: bar decisions in a row whose close was under the frozen level (§7-1 ① 연속 관측, confirm 3 — the package's count under `SWING_PM_V2`, whose closes count only inside the `X` focus zone, "Focus"), the decision reading the streak before its own close; counted on actionable bars in the manage window | no frozen level |
 //! | positive catalyst, news velocity | **none** — `STRATEGY.md` §9: DART 촉매 CONFIRMATORY (weight 0 until [U]), 뉴스 CONTEXT_ONLY | always |
 //!
 //! The LLM interpretation channel of the Python is not an input at all
@@ -361,12 +361,42 @@
 //!
 //! ①'s observation is a closed trigger bar, not the legacy's 5-second KIS
 //! poll: the runner has no polls, and `below_streak` already counts closes for
-//! the forecast. Three `M15` closes confirm in 45 minutes where three polls
-//! confirmed in about 15 seconds — recorded in
-//! `plan/impl/strategy-conformance.md` as the owner's to decide.
+//! the forecast. Under `SWING_PM_V1` three closes of any distance below the
+//! level confirm, the literals [`ANTICIPATORY_CONFIRM_POLLS`] ·
+//! [`ANTICIPATORY_RVOL_MIN`]. Under `SWING_PM_V2` (`STRATEGY.md` §4-1, owner
+//! decision K) the package declares the unit (= `entry.trigger_tf`), the count
+//! and the RVOL floor, and ① counts and is judged only on closes inside the
+//! `X` focus zone ("Focus").
+//!
+//! # Focus (`STRATEGY.md` §4-1 집중관찰 구간, `SWING_PM_V2`)
+//!
+//! Normally a lot is watched as before: every print for ③ against the stop in
+//! force, the lattice on each closed trigger bar. Around each level — `H` (the
+//! stop in force), `X` (the entry-frozen structure level), every planned or
+//! working ladder leg, the take-profit rung still ahead, a starter lot's
+//! planned main entry as its trigger — lies a zone of `± focus_band_atr ×` the
+//! entry ATR (`stock_position::policies::focus`). A print inside one enters it
+//! (`FOCUS_ENTER`, [`ManageOutput::Focus`]); only a closed trigger bar's close
+//! outside it leaves it (`FOCUS_EXIT`), so a print bouncing over a band edge
+//! records nothing. The zones a lot is in persist in its sidecar
+//! ([`FocusMark`]) and come back on restore. Focus trades nothing: it sends no
+//! order, moves no stop and never holds ③, which reads every print whatever
+//! the focus. Its one consumer today is ①: inside the `X` zone the closes
+//! below `X` count, any other close resets the streak, and ① is judged only on
+//! a close in that zone. A lot without an entry ATR has no zone — and so no ①.
+//! The judgement §4-1 assigns to the other kinds (a leg: ready to fill; a
+//! take-profit or trigger: breakout or rejection) defines no rule yet, so
+//! their zones are recorded and change no decision. `X` and `H` are today's
+//! structure level and stop; the §4-1 invalidation model (PLAN STR-27) gives
+//! them their own producers and keeps these slots.
 //!
 //! # Pyramiding (⑥.5, `STRATEGY.md` §7-1 불타기)
 //!
+//! The numbers below are §7-1's literals, which a `SWING_PM_V1` package
+//! manages by; a `SWING_PM_V2` package declares them (`pyramid_arm_mfe_r`,
+//! `pyramid_max_adds` ≤ the reducer's 3, `pyramid_size_ratio`,
+//! `pyramid_conviction_min` — the forecast's `ADD` threshold, which the ⑥
+//! defer reads too, as the Python's `add_thr` did; `STRATEGY.md` §4-1 J).
 //! The walk proposes an add on a bar whose close is a new high above every
 //! earlier mark, at `MFE ≥ 1.0R` measured at that close, on an `ADD` lean
 //! (score ≥ 1.2), with fewer than three adds bought or live, sized
@@ -455,6 +485,9 @@ use stock_execution::{
     StrategyId, StrategyIntent, TimeInForce,
 };
 use stock_position::policies::Fired;
+use stock_position::policies::focus::{
+    self as focus_kernel, FocusEvent, FocusLevel, LevelKind, NextTakeProfit, Observation,
+};
 use stock_position::policies::forecast::{
     ExitForecastParams, ForecastInputs, compute_exit_forecast,
 };
@@ -1186,11 +1219,32 @@ pub enum ManageOutput {
     },
     /// A move of the entry's candidate for the scan.
     Candidate(CandidateMove),
+    /// A lot came into, or left, a §4-1 focus zone (module doc, "Focus"):
+    /// a record, never an order.
+    Focus(FocusNote),
     /// The lot closed.
     Closed {
         /// The lot.
         position_id: String,
     },
+}
+
+/// One `FOCUS_ENTER` / `FOCUS_EXIT` (`STRATEGY.md` §4-1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FocusNote {
+    /// The lot.
+    pub position_id: String,
+    /// Entered or left.
+    pub event: FocusEvent,
+    /// The level's kind.
+    pub kind: LevelKind,
+    /// The level (for an exit: as it was when the zone was entered).
+    pub level: Price,
+    /// The price that moved the focus: a print for an entry, a completed
+    /// bar's close for either.
+    pub price: Price,
+    /// The decision instant.
+    pub at_ns: i64,
 }
 
 /// A candidate move the runner applies to the scan's registry.
@@ -1471,16 +1525,58 @@ struct PmPackage {
     abi: SemanticAbiV1,
     trigger_tf: Timeframe,
     grid: Grid,
+    /// The exit forecast's knobs: the Python defaults, with the ⑥.5
+    /// conviction threshold the package declares under `SWING_PM_V2`
+    /// (`ManageParams.pyramid_conviction_add_thr` was the forecast's `add_thr`
+    /// in the Python, so the one number gates the add and the ⑥ defer alike).
+    forecast: ExitForecastParams,
+    /// §7-1 ① 선제손절's confirm count and RVOL floor.
+    anticipatory: Anticipatory,
+    /// `STRATEGY.md` §4-1 집중관찰 (`SWING_PM_V2`); `None` = the package
+    /// declares none (`SWING_PM_V1`): ① counts every close as before §4-1.
+    focus: Option<FocusPolicy>,
 }
 
-/// `SWING_PM_V1` as the lattice's thresholds — the one place a package's
-/// position policy becomes `StrategyParams`.
+/// §7-1 조기청산 ① 선제손절's parameters.
+#[derive(Clone, Copy, Debug)]
+struct Anticipatory {
+    /// Closes in a row under the level.
+    confirm: u32,
+    /// The RVOL floor.
+    rvol_min: f64,
+}
+
+impl Anticipatory {
+    /// `SWING_PM_V1`: `STRATEGY.md` §7-1's literals.
+    const LITERAL: Anticipatory = Anticipatory {
+        confirm: ANTICIPATORY_CONFIRM_POLLS,
+        rvol_min: ANTICIPATORY_RVOL_MIN,
+    };
+}
+
+/// A package's §4-1 focus watch (module doc, "Focus").
+#[derive(Clone, Copy, Debug)]
+struct FocusPolicy {
+    /// Half-width of every zone, in ATR.
+    band_atr: Ratio,
+}
+
+/// A ppm statistic threshold as the `f64` the forecast compares in: an exact
+/// quotient of two integers, so `1_200_000 / 10⁶` is the literal `1.2`.
+fn ppm_f64(value: u32) -> f64 {
+    f64::from(value) / f64::from(PPM)
+}
+
+/// `SWING_PM_V1` / `SWING_PM_V2` as the lattice's thresholds — the one place
+/// a package's position policy becomes `StrategyParams`.
 ///
-/// Every field is the IR's: `EXPAND_DEFAULTS` writes all 21 keys of the grammar
+/// Every field is the IR's: `EXPAND_DEFAULTS` writes every key of the grammar
 /// into the normalized IR (the declared value, else the pinned definition's),
 /// `stock_strategy::policy_params` reads them as exact ppm, and nothing is
 /// filled in here. The grammar's ranges keep every rung reachable (`> 0`
-/// wherever zero would switch one off), so both ATR legs are always on.
+/// wherever zero would switch one off), so both ATR legs are always on. ⑥.5's
+/// values are the package's under `SWING_PM_V2` (`STRATEGY.md` §4-1 J) and
+/// §7-1's literals under `SWING_PM_V1`, which declares none.
 fn swing_params(declared: &SwingPmParams) -> Result<StrategyParams, PositionError> {
     let ppm = |value: u32| Ratio::new(i64::from(value), i64::from(PPM));
     Ok(StrategyParams {
@@ -1509,9 +1605,40 @@ fn swing_params(declared: &SwingPmParams) -> Result<StrategyParams, PositionErro
         time_stop_min_mfe_r: ppm(declared.time_stop_min_mfe_r_ppm())?,
         trail_defer_danger_r: ppm(declared.trail_defer_danger_r_ppm())?,
         holding_limit_trading_days: declared.holding_limit_trading_days(),
-        // The position grammar declares no pyramid key; §7-1's literals.
-        pyramid: PyramidParams::canonical()?,
+        pyramid: match declared.v2() {
+            Some(v2) => PyramidParams {
+                arm_r: ppm(v2.pyramid_arm_mfe_r_ppm())?,
+                max_adds: v2.pyramid_max_adds(),
+                size_ratio: ppm(v2.pyramid_size_ratio_ppm())?,
+            },
+            // `SWING_PM_V1` declares no pyramid key: §7-1's literals.
+            None => PyramidParams::canonical()?,
+        },
     })
+}
+
+/// The forecast knobs, ① and the focus watch a swing package declares
+/// (`SWING_PM_V2`), or the §7-1 literals and no focus (`SWING_PM_V1`).
+fn swing_watch(
+    declared: &SwingPmParams,
+) -> Result<(ExitForecastParams, Anticipatory, Option<FocusPolicy>), PositionError> {
+    let canonical = ExitForecastParams::canonical();
+    let Some(v2) = declared.v2() else {
+        return Ok((canonical, Anticipatory::LITERAL, None));
+    };
+    Ok((
+        ExitForecastParams {
+            add_thr: ppm_f64(v2.pyramid_conviction_min_ppm()),
+            ..canonical
+        },
+        Anticipatory {
+            confirm: v2.anticipatory_confirm_bars(),
+            rvol_min: ppm_f64(v2.anticipatory_rvol_min_ppm()),
+        },
+        Some(FocusPolicy {
+            band_atr: Ratio::new(i64::from(v2.focus_band_atr_ppm()), i64::from(PPM))?,
+        }),
+    ))
 }
 
 fn load(package: &VerifiedPackage) -> Result<PmPackage, ManageError> {
@@ -1521,12 +1648,19 @@ fn load(package: &VerifiedPackage) -> Result<PmPackage, ManageError> {
         package_hash: compiled.package_hash.clone(),
         reason,
     };
-    let grid = match position_policy_params(ir).map_err(|error| unreadable(error.to_string()))? {
-        PositionPolicyParams::Swing(declared) => Grid::Swing(Box::new(
-            swing_params(&declared).map_err(|error| unreadable(error.to_string()))?,
-        )),
-        PositionPolicyParams::Accumulate(_) => Grid::Accumulate,
-    };
+    let (grid, (forecast, anticipatory, focus)) =
+        match position_policy_params(ir).map_err(|error| unreadable(error.to_string()))? {
+            PositionPolicyParams::Swing(declared) => (
+                Grid::Swing(Box::new(
+                    swing_params(&declared).map_err(|error| unreadable(error.to_string()))?,
+                )),
+                swing_watch(&declared).map_err(|error| unreadable(error.to_string()))?,
+            ),
+            PositionPolicyParams::Accumulate(_) => (
+                Grid::Accumulate,
+                (ExitForecastParams::canonical(), Anticipatory::LITERAL, None),
+            ),
+        };
     // The lots are managed by the order the package declares, or not at all.
     let priority = exit_policy_priority(ir).map_err(|error| unreadable(error.to_string()))?;
     let declared = match grid {
@@ -1543,6 +1677,9 @@ fn load(package: &VerifiedPackage) -> Result<PmPackage, ManageError> {
         abi: compiled.abi.clone(),
         trigger_tf: ir.entry.trigger_tf,
         grid,
+        forecast,
+        anticipatory,
+        focus,
     })
 }
 
@@ -1736,6 +1873,25 @@ pub struct ManageMemory {
     /// written before it reads and writes as it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     risk_anchor: Option<Price>,
+    /// The §4-1 focus zones the lot is in (module doc, "Focus"), in
+    /// [`LevelKind::ALL`] order, each with the level and the instant it was
+    /// entered. Only a `SWING_PM_V2` lot ever has one; absent from the
+    /// document while empty, so every sidecar written before it — and every
+    /// `SWING_PM_V1` lot's — reads and writes as it did.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    focus: Vec<FocusMark>,
+}
+
+/// One focus zone a lot is in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FocusMark {
+    /// The level's kind.
+    pub kind: LevelKind,
+    /// The level, as it was when the zone was entered.
+    pub level: Price,
+    /// When the zone was entered (`FOCUS_ENTER`).
+    pub since_ns: i64,
 }
 
 /// What a starter lot remembers about its plan beside the reducer's rungs.
@@ -1818,6 +1974,11 @@ impl ManageMemory {
     /// level (§7-1 ① 연속 관측).
     pub const fn below_streak(&self) -> u32 {
         self.below_streak
+    }
+
+    /// The §4-1 focus zones the lot is in (module doc, "Focus").
+    pub fn focus(&self) -> &[FocusMark] {
+        &self.focus
     }
 
     /// The candidate the entry came from.
@@ -4071,6 +4232,7 @@ fn open_lot(
         closed: false,
         ladder: opening.starter.map(|_| LadderMemory::default()),
         risk_anchor: None,
+        focus: Vec::new(),
     };
     work.book.intents.insert(intent_id, position_id.clone());
     work.put(ManagedLot {
@@ -5253,6 +5415,7 @@ fn exit_forecast(
     bars: &BarStore,
     calendar: &dyn MarketCalendar,
     context: &ForecastContext,
+    package: &PmPackage,
     tf: Timeframe,
     close: Price,
     now: i64,
@@ -5319,7 +5482,7 @@ fn exit_forecast(
             .memory
             .entry_structure_lo
             .map(|_| lot.memory.below_streak),
-        anticipatory_confirm_polls: ANTICIPATORY_CONFIRM_POLLS,
+        anticipatory_confirm_polls: package.anticipatory.confirm,
         bars_held: lot.memory.bars_held(),
         entry_price: to_f64(lot.state.avg_price()),
         per_share_risk: managed_risk(lot).map_or(0.0, to_f64),
@@ -5331,11 +5494,155 @@ fn exit_forecast(
         news_catalyst_age_sec: None,
         sector_strength: context.sector_strength,
     };
-    let forecast = compute_exit_forecast(&inputs, &ExitForecastParams::canonical());
+    let forecast = compute_exit_forecast(&inputs, &package.forecast);
     Forecast {
         lean: forecast.lean,
         axes: forecast.n_axes_present,
         score: forecast.score,
+    }
+}
+
+// ── focus (STRATEGY.md §4-1 집중관찰) ─────────────────────────────────────────
+
+/// The levels a lot watches now (module doc, "Focus"): `H` = the stop in
+/// force, `X` = the entry-frozen structure level, every planned or working
+/// ladder leg, the take-profit rung still ahead, and a starter lot's planned
+/// main entry as its trigger. Zone boundaries have no producer on a lot yet
+/// and are absent.
+fn focus_levels(lot: &ManagedLot, params: &StrategyParams) -> Result<Vec<FocusLevel>, ManageError> {
+    let mut levels = Vec::new();
+    if let Some(stop) = lot.state.stop() {
+        levels.push(FocusLevel {
+            kind: LevelKind::HardStop,
+            price: stop,
+        });
+    }
+    if let Some(level) = lot.memory.entry_structure_lo {
+        levels.push(FocusLevel {
+            kind: LevelKind::Invalidation,
+            price: level,
+        });
+    }
+    for rung in lot.state.ladder().rungs() {
+        if !matches!(rung.status(), RungStatus::Planned | RungStatus::Working) {
+            continue;
+        }
+        let kind = match rung.kind() {
+            RungKind::Ladder => LevelKind::Ladder,
+            RungKind::Main => LevelKind::Trigger,
+            RungKind::Pyramid => continue,
+        };
+        levels.push(FocusLevel {
+            kind,
+            price: rung.trigger_price(),
+        });
+    }
+    if let Some(risk) = managed_risk(lot).filter(|risk| risk.raw() > 0)
+        && let Some(level) = focus_kernel::next_take_profit(
+            lot.memory.stage,
+            &NextTakeProfit {
+                entry: lot.state.avg_price(),
+                per_share_risk: risk,
+                tp1_r: params.tp1_r,
+                tp1_anchor: params.tp1_anchor,
+                target_at_entry: lot.memory.target_at_entry,
+                tp2_r: params.tp2_r,
+            },
+        )?
+    {
+        levels.push(FocusLevel {
+            kind: LevelKind::TakeProfit,
+            price: level,
+        });
+    }
+    Ok(levels)
+}
+
+/// The zones' half-width on the lot's price grid, or `None` without an entry
+/// ATR (§4-1 근접폭 is in ATR: no ATR, no zone — never a guessed one).
+fn focus_band(lot: &ManagedLot, focus: &FocusPolicy) -> Result<Option<i64>, ManageError> {
+    match lot.memory.atr_at_entry {
+        Some(atr) => Ok(Some(focus_kernel::band(focus.band_atr, atr)?)),
+        None => Ok(None),
+    }
+}
+
+/// Moves the lot's focus set on one observation (module doc, "Focus") and
+/// records each `FOCUS_ENTER` / `FOCUS_EXIT`. Trades nothing.
+#[allow(clippy::too_many_arguments)]
+fn observe_focus(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    focus: &FocusPolicy,
+    params: &StrategyParams,
+    price: Price,
+    observation: Observation,
+    now: i64,
+) -> Result<(), ManageError> {
+    let levels = focus_levels(lot, params)?;
+    let near = match focus_band(lot, focus)? {
+        Some(band) => focus_kernel::kinds_near(&levels, band, price)?,
+        None => Vec::new(),
+    };
+    let before: Vec<LevelKind> = lot.memory.focus.iter().map(|mark| mark.kind).collect();
+    let after = focus_kernel::next_focus(&before, observation, &near);
+    let events = focus_kernel::focus_events(&before, &after);
+    if events.is_empty() {
+        return Ok(());
+    }
+    let band = focus_band(lot, focus)?.unwrap_or(0);
+    let mut next = Vec::with_capacity(after.len());
+    for kind in &after {
+        let kept = lot.memory.focus.iter().find(|mark| mark.kind == *kind);
+        let mark = match kept {
+            Some(mark) => *mark,
+            None => {
+                // The first level of the kind whose zone holds the price.
+                let level = levels
+                    .iter()
+                    .find(|level| {
+                        level.kind == *kind && focus_kernel::in_zone(level.price, band, price)
+                    })
+                    .ok_or_else(|| lot.contract("a focus entry without its level"))?;
+                FocusMark {
+                    kind: *kind,
+                    level: level.price,
+                    since_ns: now,
+                }
+            }
+        };
+        next.push(mark);
+    }
+    for (event, kind) in events {
+        let level = match event {
+            FocusEvent::Enter => next.iter().find(|mark| mark.kind == kind),
+            FocusEvent::Exit => lot.memory.focus.iter().find(|mark| mark.kind == kind),
+        }
+        .map(|mark| mark.level)
+        .ok_or_else(|| lot.contract("a focus event without its level"))?;
+        work.output(ManageOutput::Focus(FocusNote {
+            position_id: lot.position_id.clone(),
+            event,
+            kind,
+            level,
+            price,
+            at_ns: now,
+        }));
+    }
+    lot.memory.focus = next;
+    Ok(())
+}
+
+/// Whether `close` is in the zone of the lot's `X` (§4-1 "① 선제손절은 X
+/// 집중관찰 구간 안에서만 평가"): never without a level or an ATR.
+fn in_invalidation_zone(
+    lot: &ManagedLot,
+    focus: &FocusPolicy,
+    close: Price,
+) -> Result<bool, ManageError> {
+    match (lot.memory.entry_structure_lo, focus_band(lot, focus)?) {
+        (Some(level), Some(band)) => Ok(focus_kernel::in_zone(level, band, close)),
+        _ => Ok(false),
     }
 }
 
@@ -5471,6 +5778,7 @@ fn bar_step(
         input.bars,
         input.calendar,
         input.context,
+        package,
         tf,
         close,
         now,
@@ -5478,16 +5786,24 @@ fn bar_step(
     // ① this close against the frozen level, for the next decision's forecast
     // (the legacy `evaluate_anticipatory_exit` transition): below extends the
     // streak, at or above resets it. Only a close a decision may read, in the
-    // manage window, counts.
-    if judge.session_ok
-        && actionable(quality)
-        && let Some(level) = lot.memory.entry_structure_lo
-    {
-        lot.memory.below_streak = if close.raw() < level.raw() {
-            lot.memory.below_streak.saturating_add(1)
-        } else {
-            0
-        };
+    // manage window, counts. Under a §4-1 focus watch the close first moves
+    // the focus set, and ① counts — and is judged — only inside the `X` zone
+    // (module doc, "Focus"); without one every close counts, as before §4-1.
+    let mut x_focus = package.focus.is_none();
+    if judge.session_ok && actionable(quality) {
+        if let Some(focus) = &package.focus {
+            observe_focus(work, lot, focus, params, close, Observation::Close, now)?;
+            x_focus = in_invalidation_zone(lot, focus, close)?;
+        }
+        if let Some(level) = lot.memory.entry_structure_lo {
+            lot.memory.below_streak = if package.focus.is_some() {
+                focus_kernel::anticipatory_streak(lot.memory.below_streak, close, level, x_focus)
+            } else if close.raw() < level.raw() {
+                lot.memory.below_streak.saturating_add(1)
+            } else {
+                0
+            };
+        }
     }
     // `STRATEGY.md` §7-1 US 관리: the US book runs the grid with ⑥.5 off.
     let pyramid = (lot.market() == MarketId::Kr).then_some(PyramidFacts { prior_high_water });
@@ -5540,13 +5856,14 @@ fn bar_step(
                 ..
             })
         )
+        && x_focus
         && lot.memory.entry_structure_lo.is_some()
-        && lot.memory.below_streak >= ANTICIPATORY_CONFIRM_POLLS
+        && lot.memory.below_streak >= package.anticipatory.confirm
         && let Some((activity, activity_quality)) = session_activity(view, input.calendar, now)
         && actionable(activity_quality)
         && let Some(rvol) = activity.values.get(TICK_RVOL).map(|rvol| to_f64(*rvol))
         && rvol.is_finite()
-        && rvol >= ANTICIPATORY_RVOL_MIN
+        && rvol >= package.anticipatory.rvol_min
     {
         let mut facts = read.clone();
         facts.push(fact_event_id(activity).map_err(tape_error)?);
@@ -5729,6 +6046,14 @@ fn mark_step(
             "a mark of {} is not on its price grid",
             lot.position_id
         )));
+    }
+    // §4-1: a print may start a focus watch (module doc, "Focus"). It moves
+    // nothing below: ③ reads this price whatever the focus.
+    if let Some(focus) = &package.focus
+        && judge.session_ok
+        && actionable(mark.fact.quality)
+    {
+        observe_focus(work, lot, focus, params, mark.price, Observation::Mark, now)?;
     }
     if deadline_passed(lot, now) {
         return fallback(work, lot, &judge, account, now);

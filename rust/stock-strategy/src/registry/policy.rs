@@ -625,6 +625,31 @@ fn swing_pm_v1_defaults() -> Vec<(&'static str, toml::Value)> {
     ]
 }
 
+/// `SWING_PM_V2@1.0.0`: every `SWING_PM_V1` default, then the eight keys of
+/// `STRATEGY.md` §4-1 J (pyramiding — the §7-1 불타기 literals, so a package
+/// that omits them manages exactly as `SWING_PM_V1` did) and K (focus and ①;
+/// the §4-1 initial values, each `[U]`).
+fn swing_pm_v2_defaults() -> Vec<(&'static str, toml::Value)> {
+    let mut defaults = swing_pm_v1_defaults();
+    defaults.extend([
+        // §4-1 J / §7-1 불타기 "MFE ≥ 1.0R arm".
+        ("pyramid_arm_mfe_r", float(1.0)),
+        // §4-1 J / §7-1 "최대 3회" — the reducer's ceiling.
+        ("pyramid_max_adds", integer(3)),
+        // §4-1 J / §7-1 "직전 leg × 0.5 축소".
+        ("pyramid_size_ratio", float(0.5)),
+        // §4-1 J / §7-1 "conviction ≥ 1.2 게이트".
+        ("pyramid_conviction_min", float(1.2)),
+        // §4-1 K "근접폭 … 초기값 0.3 ATR [U]".
+        ("focus_band_atr", float(0.3)),
+        // §4-1 K "① … 현행 M15 종가 3개 ∧ RVOL ≥ 1.5 를 초기값으로 [U]".
+        ("anticipatory_observation_tf", text("M15")),
+        ("anticipatory_confirm_bars", integer(3)),
+        ("anticipatory_rvol_min", float(1.5)),
+    ]);
+    defaults
+}
+
 /// `ACC_PM_V1@1.0.0`: the `STRATEGY.md` §7-2 sentences, one entry per key of
 /// [`PositionGrammar::Accumulate`].
 fn acc_pm_v1_defaults() -> Vec<(&'static str, toml::Value)> {
@@ -730,6 +755,21 @@ fn builtin_specs() -> Vec<PolicySpec> {
             Tier::A,
             PolicyGrammar::Position(PositionGrammar::Swing),
             swing_pm_v1_defaults(),
+        ),
+        // Swing position management with the §4-1 package keys: SWING_PM_V1's
+        // grid, ⑥.5 pyramiding values and the focus watch / ① unit declared by
+        // the package (owner decisions J and K, 2026-10-04). A new id, not a new
+        // version of SWING_PM_V1: a bare `SWING_PM_V1` resolves to its highest
+        // version, so republishing it would move every package already pinned
+        // to it. Grammar PositionGrammar::SwingV2, defaults swing_pm_v2_defaults.
+        //   canon:  STRATEGY.md §4-1 (J 피라미딩 파라미터 · K 집중관찰 구간)
+        //   rust:   stock-host composition/manage.rs (Grid::Swing + Focus)
+        //   tier A.
+        governed(
+            "SWING_PM_V2",
+            Tier::A,
+            PolicyGrammar::Position(PositionGrammar::SwingV2),
+            swing_pm_v2_defaults(),
         ),
         // ACCUMULATE position management: no per-name hard stop, trim only above
         // the growth threshold, forbidden sell inputs. Grammar

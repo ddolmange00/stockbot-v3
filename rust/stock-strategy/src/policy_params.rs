@@ -74,6 +74,30 @@
 //!   breakeven_fallback_mfe_r` — the lock sits below the excursion that arms it,
 //!   or the raise-only stop would jump above the price that armed it.
 //!
+//! # [`PositionGrammar::SwingV2`] (`STRATEGY.md` §4-1 J · K)
+//!
+//! Every [`PositionGrammar::Swing`] key with its range, then eight more
+//! (`SWING_PM_V2`):
+//!
+//! | key | type · range | §4-1 |
+//! |---|---|---|
+//! | `pyramid_arm_mfe_r` | R, `0 < v ≤ 10` | J "arm MFE 1.0R" |
+//! | `pyramid_max_adds` | integer, `1 ≤ v ≤ 3` | J "최대 3회" — "리듀서의 최대 3회는 안전 상한으로 남고 패키지는 그 이하만 선언" |
+//! | `pyramid_size_ratio` | fraction of the previous leg, `0 < v < 1` | J "직전 leg ×0.5" — an add never matches its previous leg |
+//! | `pyramid_conviction_min` | exit-forecast score, `0 < v ≤ 3` | J "conviction 문턱 1.2"; `3` is the forecast's score clamp, above it nothing is ever `ADD` |
+//! | `focus_band_atr` | ATR multiple, `0 < v ≤ 10` | K "근접폭 … 초기값 0.3 ATR [U]" |
+//! | `anticipatory_observation_tf` | a timeframe code, `= entry.trigger_tf` | K "① … 관측 단위 … 패키지 선언" |
+//! | `anticipatory_confirm_bars` | integer, `1 ≤ v ≤ 100` | K "M15 종가 3개" |
+//! | `anticipatory_rvol_min` | RVOL multiple, `0 < v ≤ 10` | K "RVOL ≥ 1.5" |
+//!
+//! `anticipatory_observation_tf` must be the package's `entry.trigger_tf`:
+//! the runner evaluates ① on the closed bars the §7-1 lattice runs on and on
+//! no other series yet, so another unit is a semantic this build cannot
+//! execute (`STRATEGY.md` §3-5 "미지원 execution semantic" — refused, not run
+//! on the wrong bars). `SWING_PM_V1` is not changed by any of this: a package
+//! pinned to it reads, expands and fingerprints exactly as before, and its
+//! runtime keeps `STRATEGY.md` §7-1's literals for ⑥.5 and ①.
+//!
 //! # [`PositionGrammar::Accumulate`] (`STRATEGY.md` §7-2)
 //!
 //! | key | type · range |
@@ -128,6 +152,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use stock_domain::arrow_schema::Timeframe;
 
 use crate::error::CompileError;
 use crate::expand::NONE_SENTINEL;
@@ -149,6 +174,15 @@ const PRIORITY_ORDER: &str = "priority_order";
 const PPM_DIGITS: u32 = 6;
 /// Decimal places a percent carries: percent × 10 000 = ppm.
 const PERCENT_DIGITS: u32 = 4;
+
+/// The reducer's ceiling on ⑥.5 adds (`stock-position` `MAX_PYRAMID_ADDS`):
+/// a package declares this many or fewer (`STRATEGY.md` §4-1 J).
+const MAX_PYRAMID_ADDS: u32 = 3;
+/// Ceiling of `pyramid_conviction_min`: the exit forecast's score clamp
+/// (`stock-position` `ExitForecastParams::score_clip` = 3.0), in ppm.
+const MAX_CONVICTION_PPM: u32 = 3 * PPM;
+/// Ceiling of `anticipatory_confirm_bars` (`[U]` prior, as `time_stop_stall_bars`).
+const MAX_CONFIRM_BARS: u32 = 100;
 
 /// Ceiling of every R multiple: 10 R (module doc, `[U]` prior).
 const MAX_R_PPM: u32 = 10 * PPM;
@@ -204,6 +238,44 @@ const ACC_KEYS: [&str; 7] = [
     "deferred_tranche_catchup",
 ];
 
+/// The `SWING_V2` keys, in reading order: every `SWING` key, then §4-1 J
+/// (pyramiding) and K (focus, ①).
+const SWING_V2_KEYS: [&str; 29] = [
+    "tp1_r",
+    "tp1_fraction",
+    "tp2_r",
+    "tp2_fraction",
+    "trail_r",
+    "chandelier_atr",
+    "stop_rule",
+    "breakeven_fallback_mfe_r",
+    "time_stop_stall_bars",
+    "holding_limit_trading_days",
+    "giveback_arm_r",
+    "giveback_frac",
+    "structure_arm_r",
+    "structure_stop_below",
+    "breakeven_lock_r",
+    "runner_structure_buffer_atr_mult",
+    "reverse_signal_min_mfe_r",
+    "reverse_signal_min_axes",
+    "time_stop_min_mfe_r",
+    "trail_defer_danger_r",
+    "tp1_anchor",
+    "pyramid_arm_mfe_r",
+    "pyramid_max_adds",
+    "pyramid_size_ratio",
+    "pyramid_conviction_min",
+    "focus_band_atr",
+    "anticipatory_observation_tf",
+    "anticipatory_confirm_bars",
+    "anticipatory_rvol_min",
+];
+
+/// The key whose presence names [`PositionGrammar::SwingV2`] in an IR body:
+/// `SWING_PM_V1` bodies never carry it (stage 6 refuses an unknown key).
+const SWING_V2_MARKER: &str = "pyramid_arm_mfe_r";
+
 const EXIT_KEYS: [&str; 1] = [PRIORITY_ORDER];
 
 // ------------------------------------------------------------------ grammars
@@ -240,6 +312,9 @@ impl PolicyGrammar {
 pub enum PositionGrammar {
     /// The `STRATEGY.md` §7-1 grid (`SWING_PM_V1`).
     Swing,
+    /// The §7-1 grid with §4-1 J (pyramiding) and K (focus, ①) declared by
+    /// the package (`SWING_PM_V2`).
+    SwingV2,
     /// `STRATEGY.md` §7-2 (`ACC_PM_V1`).
     Accumulate,
 }
@@ -249,6 +324,7 @@ impl PositionGrammar {
     pub const fn code(self) -> &'static str {
         match self {
             Self::Swing => "SWING_PM",
+            Self::SwingV2 => "SWING_PM_V2",
             Self::Accumulate => "ACCUMULATE_PM",
         }
     }
@@ -257,6 +333,7 @@ impl PositionGrammar {
     pub const fn keys(self) -> &'static [&'static str] {
         match self {
             Self::Swing => &SWING_KEYS,
+            Self::SwingV2 => &SWING_V2_KEYS,
             Self::Accumulate => &ACC_KEYS,
         }
     }
@@ -265,7 +342,7 @@ impl PositionGrammar {
     /// this grammar must have (module doc, "Compatibility").
     const fn requires(self) -> (&'static str, bool, ExitPriority) {
         match self {
-            Self::Swing => ("RISK_BASED", true, ExitPriority::StructureFirst),
+            Self::Swing | Self::SwingV2 => ("RISK_BASED", true, ExitPriority::StructureFirst),
             Self::Accumulate => ("TARGET_WEIGHT", false, ExitPriority::Accumulate),
         }
     }
@@ -503,9 +580,100 @@ pub struct SwingPmParams {
     time_stop_min_mfe_r_ppm: u32,
     trail_defer_danger_r_ppm: u32,
     tp1_anchor: Tp1Anchor,
+    /// The `SWING_PM_V2` keys; `None` under `SWING_PM_V1`.
+    v2: Option<SwingV2Params>,
+}
+
+/// The eight keys [`PositionGrammar::SwingV2`] adds (module doc), read exactly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SwingV2Params {
+    pyramid_arm_mfe_r_ppm: u32,
+    pyramid_max_adds: u32,
+    pyramid_size_ratio_ppm: u32,
+    pyramid_conviction_min_ppm: u32,
+    focus_band_atr_ppm: u32,
+    anticipatory_observation_tf: Timeframe,
+    anticipatory_confirm_bars: u32,
+    anticipatory_rvol_min_ppm: u32,
+}
+
+impl SwingV2Params {
+    /// ⑥.5 arm: MFE in R, as ppm.
+    pub const fn pyramid_arm_mfe_r_ppm(&self) -> u32 {
+        self.pyramid_arm_mfe_r_ppm
+    }
+
+    /// ⑥.5 adds per lot, `1..=3`.
+    pub const fn pyramid_max_adds(&self) -> u32 {
+        self.pyramid_max_adds
+    }
+
+    /// ⑥.5 add size as a fraction of the previous leg, as ppm.
+    pub const fn pyramid_size_ratio_ppm(&self) -> u32 {
+        self.pyramid_size_ratio_ppm
+    }
+
+    /// ⑥.5 conviction threshold: the exit-forecast score at or above which the
+    /// lean is `ADD`, as ppm.
+    pub const fn pyramid_conviction_min_ppm(&self) -> u32 {
+        self.pyramid_conviction_min_ppm
+    }
+
+    /// Half-width of every focus zone in ATR, as ppm.
+    pub const fn focus_band_atr_ppm(&self) -> u32 {
+        self.focus_band_atr_ppm
+    }
+
+    /// The bars ① counts (always the package's `entry.trigger_tf`).
+    pub const fn anticipatory_observation_tf(&self) -> Timeframe {
+        self.anticipatory_observation_tf
+    }
+
+    /// Closes in a row ① needs.
+    pub const fn anticipatory_confirm_bars(&self) -> u32 {
+        self.anticipatory_confirm_bars
+    }
+
+    /// The RVOL at or above which a confirmed ① exits, as ppm.
+    pub const fn anticipatory_rvol_min_ppm(&self) -> u32 {
+        self.anticipatory_rvol_min_ppm
+    }
+
+    fn pairs(&self) -> [(&'static str, String); 8] {
+        let n = |value: u32| value.to_string();
+        [
+            ("pyramid_arm_mfe_r", n(self.pyramid_arm_mfe_r_ppm)),
+            ("pyramid_max_adds", n(self.pyramid_max_adds)),
+            ("pyramid_size_ratio", n(self.pyramid_size_ratio_ppm)),
+            ("pyramid_conviction_min", n(self.pyramid_conviction_min_ppm)),
+            ("focus_band_atr", n(self.focus_band_atr_ppm)),
+            (
+                "anticipatory_observation_tf",
+                self.anticipatory_observation_tf.code().to_owned(),
+            ),
+            (
+                "anticipatory_confirm_bars",
+                n(self.anticipatory_confirm_bars),
+            ),
+            ("anticipatory_rvol_min", n(self.anticipatory_rvol_min_ppm)),
+        ]
+    }
 }
 
 impl SwingPmParams {
+    /// The grammar the body was read under.
+    pub const fn grammar(&self) -> PositionGrammar {
+        match self.v2 {
+            Some(_) => PositionGrammar::SwingV2,
+            None => PositionGrammar::Swing,
+        }
+    }
+
+    /// The `SWING_PM_V2` keys; `None` for a `SWING_PM_V1` body.
+    pub const fn v2(&self) -> Option<&SwingV2Params> {
+        self.v2.as_ref()
+    }
+
     /// TP1 distance in R, as ppm.
     pub const fn tp1_r_ppm(&self) -> u32 {
         self.tp1_r_ppm
@@ -745,7 +913,7 @@ impl PositionPolicyParams {
     /// The grammar the parameters were read under.
     pub const fn grammar(&self) -> PositionGrammar {
         match self {
-            Self::Swing(_) => PositionGrammar::Swing,
+            Self::Swing(params) => params.grammar(),
             Self::Accumulate(_) => PositionGrammar::Accumulate,
         }
     }
@@ -755,7 +923,13 @@ impl PositionPolicyParams {
     /// spelling. The fingerprint's PM axis digests it.
     pub fn canonical_text(&self) -> String {
         let pairs: Vec<(&str, String)> = match self {
-            Self::Swing(params) => params.pairs().into(),
+            Self::Swing(params) => {
+                let mut pairs: Vec<(&str, String)> = params.pairs().into();
+                if let Some(v2) = &params.v2 {
+                    pairs.extend(v2.pairs());
+                }
+                pairs
+            }
             Self::Accumulate(params) => params.pairs().into(),
         };
         let mut text = self.grammar().code().to_owned();
@@ -792,15 +966,48 @@ pub fn position_policy_params(
 ) -> Result<PositionPolicyParams, CompileError> {
     let body = Body::new(POSITION_SECTION, &ir.position_policy.body);
     let pin = ir_pin(&body, &ir.policy_refs)?;
-    let grammar = body.code(
+    let mut grammar = body.code(
         "stop_rule",
         &[
             (StopRule::RaiseOnly.code(), PositionGrammar::Swing),
             (StopRule::NoStop.code(), PositionGrammar::Accumulate),
         ],
     )?;
+    if grammar == PositionGrammar::Swing && body.table.contains_key(SWING_V2_MARKER) {
+        grammar = PositionGrammar::SwingV2;
+    }
     body.reject_unknown(pin, grammar.keys())?;
-    read_position(&body, grammar)
+    let params = read_position(&body, grammar)?;
+    check_observation_tf(&body, &params, Some(ir.entry.trigger_tf))?;
+    Ok(params)
+}
+
+/// `anticipatory_observation_tf` must be the trigger timeframe (module doc,
+/// [`PositionGrammar::SwingV2`]). `None` = not declared yet: stage 7 refuses
+/// the package for it.
+fn check_observation_tf(
+    body: &Body<'_>,
+    params: &PositionPolicyParams,
+    trigger_tf: Option<Timeframe>,
+) -> Result<(), CompileError> {
+    let PositionPolicyParams::Swing(SwingPmParams { v2: Some(v2), .. }) = params else {
+        return Ok(());
+    };
+    let Some(trigger_tf) = trigger_tf else {
+        return Ok(());
+    };
+    if v2.anticipatory_observation_tf != trigger_tf {
+        let key = "anticipatory_observation_tf";
+        return Err(body.invalid(
+            key,
+            body.table.get(key),
+            format!(
+                "= entry.trigger_tf ({}): ① runs on the lattice's closed bars only",
+                trigger_tf.code()
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// The exit grammar `ir` pins, read from the IR alone: its `priority_order`
@@ -857,10 +1064,9 @@ pub fn resolved_policy_reading(package: &ResolvedPackage) -> Result<PolicyReadin
     )?;
 
     let merged_position = merged(&position_spec.defaults, &raw.position_policy.body);
-    let params = read_position(
-        &Body::new(POSITION_SECTION, &merged_position),
-        position_grammar,
-    )?;
+    let merged_body = Body::new(POSITION_SECTION, &merged_position);
+    let params = read_position(&merged_body, position_grammar)?;
+    check_observation_tf(&merged_body, &params, raw.entry.trigger_tf)?;
     let merged_exit = merged(&exit_spec.defaults, &raw.exit_policy.body);
     check_order(
         &Body::new(EXIT_SECTION, &merged_exit),
@@ -1059,12 +1265,13 @@ fn read_position(
     grammar: PositionGrammar,
 ) -> Result<PositionPolicyParams, CompileError> {
     match grammar {
-        PositionGrammar::Swing => read_swing(body).map(PositionPolicyParams::Swing),
+        PositionGrammar::Swing => read_swing(body, false).map(PositionPolicyParams::Swing),
+        PositionGrammar::SwingV2 => read_swing(body, true).map(PositionPolicyParams::Swing),
         PositionGrammar::Accumulate => read_accumulate(body).map(PositionPolicyParams::Accumulate),
     }
 }
 
-fn read_swing(body: &Body<'_>) -> Result<SwingPmParams, CompileError> {
+fn read_swing(body: &Body<'_>, v2: bool) -> Result<SwingPmParams, CompileError> {
     let positive_r = Span::open_low(0, MAX_R_PPM);
     let positive_atr = Span::open_low(0, MAX_ATR_PPM);
     let axes = |body: &Body<'_>| -> Result<u8, CompileError> {
@@ -1114,6 +1321,7 @@ fn read_swing(body: &Body<'_>) -> Result<SwingPmParams, CompileError> {
                 ),
             ],
         )?,
+        v2: if v2 { Some(read_swing_v2(body)?) } else { None },
     };
     if params.tp2_r_ppm <= params.tp1_r_ppm {
         return Err(body.invalid(
@@ -1133,6 +1341,32 @@ fn read_swing(body: &Body<'_>) -> Result<SwingPmParams, CompileError> {
         ));
     }
     Ok(params)
+}
+
+fn read_swing_v2(body: &Body<'_>) -> Result<SwingV2Params, CompileError> {
+    let positive = Span::open_low(0, MAX_R_PPM);
+    Ok(SwingV2Params {
+        pyramid_arm_mfe_r_ppm: body.ppm("pyramid_arm_mfe_r", positive)?,
+        pyramid_max_adds: body.count("pyramid_max_adds", 1, MAX_PYRAMID_ADDS)?,
+        pyramid_size_ratio_ppm: body.ppm("pyramid_size_ratio", Span::open(0, PPM))?,
+        pyramid_conviction_min_ppm: body.ppm(
+            "pyramid_conviction_min",
+            Span::open_low(0, MAX_CONVICTION_PPM),
+        )?,
+        focus_band_atr_ppm: body.ppm("focus_band_atr", Span::open_low(0, MAX_ATR_PPM))?,
+        anticipatory_observation_tf: body.code(
+            "anticipatory_observation_tf",
+            &[
+                (Timeframe::M1.code(), Timeframe::M1),
+                (Timeframe::M5.code(), Timeframe::M5),
+                (Timeframe::M15.code(), Timeframe::M15),
+                (Timeframe::M30.code(), Timeframe::M30),
+                (Timeframe::H1.code(), Timeframe::H1),
+            ],
+        )?,
+        anticipatory_confirm_bars: body.count("anticipatory_confirm_bars", 1, MAX_CONFIRM_BARS)?,
+        anticipatory_rvol_min_ppm: body.ppm("anticipatory_rvol_min", positive)?,
+    })
 }
 
 fn read_accumulate(body: &Body<'_>) -> Result<AccPmParams, CompileError> {
