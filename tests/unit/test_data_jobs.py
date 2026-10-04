@@ -449,6 +449,24 @@ def test_corporate_actions_backfill_hands_only_its_source_names(in_process, sour
     assert (state / "data_jobs" / f"{lock}.lock").exists()
 
 
+def test_corporate_actions_backfill_ledger_tag_starts_a_fresh_ledger(in_process):
+    # DAT-13d: 예탁원 행 판정 규칙이 바뀌어 같은 기간을 다시 받는다 — 기존 원장(전부 DONE)은 그대로 두고 새 원장으로.
+    module = _load("corporate_actions")
+    env = _env_file(in_process / "trade.env", {
+        "KIS_QUOTE_APP_KEY": "q", "KIS_QUOTE_APP_SECRET": "qs", "KIS_QUOTE_ENV": "prod",
+        "KIS_QUOTE_BASE_URL": "https://openapi.koreainvestment.com:9443",
+    })  # fmt: skip
+    calls: list = []
+    state = in_process / "state"
+    assert module.main(
+        ["--phase", "backfill", "--source", "kis_ksd", "--from", "2010-01-04", "--cwd", str(in_process),
+         "--env-file", str(env), "--state-dir", str(state), "--ledger-tag", "resolve-at-event"],
+        collector=_collector(calls),
+    ) == 0  # fmt: skip
+    [(argv, _environ)] = calls
+    assert argv[argv.index("--ledger") + 1] == str(state / "ca_backfill" / "kis_ksd.resolve-at-event.json")
+
+
 @pytest.mark.parametrize(
     ("phase", "sets", "universe"),
     [("kr_est", ["kr_est"], True), ("kr_flow", ["kr_pgm_stk", "kr_trdvol"], True),

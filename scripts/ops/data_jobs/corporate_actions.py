@@ -76,12 +76,14 @@ def backfill_argv(
     start: str | None,
     end: str | None,
     dry_run: bool,
+    ledger_tag: str | None = None,
 ) -> list[str]:
+    ledger = f"{source}.{ledger_tag}.json" if ledger_tag else f"{source}.json"
     argv = [
         "--source", source,
         "--lake-root", lake_root,
         "--symbol-master", symbol_master,
-        "--ledger", str(Path(state_dir) / "ca_backfill" / f"{source}.json"),
+        "--ledger", str(Path(state_dir) / "ca_backfill" / ledger),
     ]  # fmt: skip
     if start:
         argv += ["--from", start]
@@ -105,6 +107,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--symbol-master", default="data/lake/canonical")
     parser.add_argument("--state-dir", default="data/state", help="token cache · ledger · logs · lock")
     parser.add_argument("--dry-run", action="store_true", help="collector dry-run (no commit)")
+    parser.add_argument(
+        "--ledger-tag",
+        default=None,
+        help="backfill: 원장 = <state>/ca_backfill/<source>.<tag>.json — 판정·파싱 규칙이 바뀌어 같은 기간을 처음부터 다시 받을 때"
+        "(예: DAT-13d 예탁원 행 = 행 날짜 기준 판정 → resolve-at-event). 기존 원장은 그대로 남는다",
+    )
     return parser
 
 
@@ -157,6 +165,7 @@ def main(argv: list[str] | None = None, *, collector=None) -> int:
                 start=args.start,
                 end=args.end,
                 dry_run=args.dry_run,
+                ledger_tag=args.ledger_tag,
             ),
             environ=environ,
         )
