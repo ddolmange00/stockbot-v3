@@ -137,10 +137,10 @@ describe('live view', () => {
   });
 
   it('keeps the volume basis the server stated per row and states none for an appended minute', () => {
-    const data = chart({ row_volume_basis: ['UNSTATED', 'UNSTATED'], volume_bases: [{ code: 'UNSTATED', text: '거래량 기준 미상(원천별 기준 미등록)' }] });
+    const data = chart({ row_volume_basis: ['KRX_ONLY', 'KRX_ONLY'], volume_bases: [{ code: 'KRX_ONLY', text: 'KRX 체결만(넥스트레이드 제외)' }] });
     // 09:01 (a cache row) is replaced by its newer value and keeps the server's basis; 09:02 is appended — no basis until the server says.
     const view = withLive(data, message(), [bar(1060, '150'), bar(1120, '102', 'AFTER', false)], true);
-    expect(view.bases).toEqual(['UNSTATED', 'UNSTATED', null]);
+    expect(view.bases).toEqual(['KRX_ONLY', 'KRX_ONLY', null]);
     expect(view.bases).toHaveLength(view.bars.length);
     // An older server without per-row bases: none are made up.
     expect(withLive(chart(), message(), [bar(1120, '1')], true).bases).toBeNull();

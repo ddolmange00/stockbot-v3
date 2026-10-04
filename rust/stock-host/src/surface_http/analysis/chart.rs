@@ -48,19 +48,25 @@
 //! is `200` with `rows: null` and "분봉 적재 전"; `timeframes[]` marks `M5` /
 //! `M1` available only when a committed partition exists.
 //!
-//! # The live cache (`ext`, `sessions[]`)
+//! # The live cache and the extended sessions (`ext`, `sessions[]`)
 //!
-//! An intraday answer also takes the minutes of the collector's live cache
+//! With `ext=1` an intraday answer takes the extended-session minutes the
+//! provider backfill stores apart (`bars_ext/market=<M>/tf=<tf>/date=…`,
+//! `stock_domain::lake::bars_ext_partition` — never in `bars`, whose minutes
+//! every reader takes as the regular session) over the trading days the
+//! regular read covered, a row's session its start's
+//! (`stock_data::volume_basis::extended_session_of`). Every answer also takes
+//! the minutes of the collector's live cache
 //! (`<runtime-state>/live_view.v1.sqlite`, `stock_stream::live`) — the
 //! instrument's minutes the collector fetched while someone looked at it:
 //! today's, and with `ext=1` every extended session's (KR NXT pre/after, US
-//! day/pre/after). A minute the lake holds is the lake's; the cache fills
-//! only what the lake does not. Every row is labelled: `sessions[]`
-//! (`DAY`/`PRE`/`REGULAR`/`AFTER`, [`SESSION_RULE`]), `row_sources[]`
-//! (`LAKE`/`LIVE`), `row_ts[]` (the bar's start, Unix seconds — a US day-market
-//! minute's `trade_date` is the next day's, so the date and time columns
-//! alone do not order the rows) and `forming_last` (the newest minute is
-//! still forming).
+//! day/pre/after). A minute the lake holds — in either dataset — is the
+//! lake's; the cache fills only what the lake does not. Every row is
+//! labelled: `sessions[]` (`DAY`/`PRE`/`REGULAR`/`AFTER`, [`SESSION_RULE`]),
+//! `row_sources[]` (`LAKE`/`LIVE`), `row_ts[]` (the bar's start, Unix seconds
+//! — a US day-market minute's `trade_date` is the next day's, so the date and
+//! time columns alone do not order the rows) and `forming_last` (the newest
+//! minute is still forming).
 //! Forming candles remain visible but do not enter the overlays. The daily
 //! bars stay the regular session's (`ext` is ignored there).
 //!
@@ -105,6 +111,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use stock_data::bar::{Bar, to_f64};
+use stock_data::calendar::session::local_minute;
 use stock_data::calendar::{local_datetime, market_tz};
 use stock_data::indicators::{bollinger_bands, sma, wilder_atr};
 use stock_data::structure::fvg::{Bias, GapFrame};
@@ -116,15 +123,17 @@ use stock_data::structure::market_structure::{
 use stock_data::structure::zones::{ZONE_RULE, Zone, ZoneSet, build_zones};
 use stock_data::structure::{SwingKind, SwingParams, detect_swings, nearest_swing_levels};
 use stock_data::volume_basis::{
-    KIS_REST_SOURCE_ID, VolumeBasis, effective_bar_quality, kis_minute_quality, volume_basis,
+    KIS_REST_SOURCE_ID, MinuteSession, VolumeBasis, effective_bar_quality, extended_session_of,
+    kis_kr_division_basis, kis_minute_quality, volume_basis,
 };
+use stock_domain::lake::BARS_EXT_DATASET;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::Price;
 use stock_domain::quality::Quality;
 use stock_lake::layout;
 use stock_stream::live::DisplaySession;
-use stock_stream::live::session::session_at;
-use stock_stream::pipeline::{BARS_DATASET, read_committed_bars_within};
+use stock_stream::live::session::{kr_division, session_at};
+use stock_stream::pipeline::{BARS_DATASET, read_committed_bars_in};
 
 use super::{Instrument, InstrumentReads};
 
@@ -319,16 +328,27 @@ impl Month {
 }
 
 fn decode(market: &str, month: &str, lake: &Path) -> Result<Option<Month>, String> {
-    decode_partition(lake, &format!("market={market}/tf=D1/{month}"), u64::MAX)
+    decode_partition(
+        lake,
+        BARS_DATASET,
+        &format!("market={market}/tf=D1/{month}"),
+        u64::MAX,
+    )
 }
 
-/// Verifies and decodes one committed partition (`partition` below the bars
-/// dataset), refusing a generation of more than `max_rows` rows. Of several
+/// Verifies and decodes one committed partition (`partition` below the
+/// bars-shaped `dataset` — `bars`, or the extended-session minutes'
+/// `bars_ext`), refusing a generation of more than `max_rows` rows. Of several
 /// revisions of one instrument's bar label the highest is kept (what every
 /// answer takes of them), so the month holds one row per bar.
-fn decode_partition(lake: &Path, partition: &str, max_rows: u64) -> Result<Option<Month>, String> {
+fn decode_partition(
+    lake: &Path,
+    dataset: &str,
+    partition: &str,
+    max_rows: u64,
+) -> Result<Option<Month>, String> {
     let Some(committed) =
-        read_committed_bars_within(lake, partition, max_rows).map_err(|e| e.to_string())?
+        read_committed_bars_in(lake, dataset, partition, max_rows).map_err(|e| e.to_string())?
     else {
         return Ok(None);
     };
@@ -778,14 +798,15 @@ struct IntradayHeld {
     clock: u64,
 }
 
-/// Intraday partitions, shared by requests, keyed by the partition path below
-/// the dataset and the generation `CURRENT` names (a moved generation is
-/// decoded again). A KR minute partition holds about a million rows of every
-/// instrument, so a partition is kept **thinned** to the instruments asked
-/// for lately ([`INTRADAY_SYMBOLS`]): a second chart of an instrument — or
-/// its other timeframe — is answered from memory, and memory stays a few MB
-/// instead of whole partitions (2026-09-29: the whole-partition cache held
-/// about one KR day, so every M5 answer decoded ten partitions again, ~3 s).
+/// Intraday partitions, shared by requests, keyed by the dataset, the
+/// partition path below it and the generation `CURRENT` names (a moved
+/// generation is decoded again). A KR minute partition holds about a million
+/// rows of every instrument, so a partition is kept **thinned** to the
+/// instruments asked for lately ([`INTRADAY_SYMBOLS`]): a second chart of an
+/// instrument — or its other timeframe — is answered from memory, and memory
+/// stays a few MB instead of whole partitions (2026-09-29: the whole-partition
+/// cache held about one KR day, so every M5 answer decoded ten partitions
+/// again, ~3 s).
 #[derive(Debug, Default)]
 pub struct IntradayCache {
     held: Mutex<IntradayHeld>,
@@ -795,10 +816,12 @@ impl IntradayCache {
     fn get_or_load(
         &self,
         lake: &Path,
+        dataset: &str,
         partition: &str,
         generation: u64,
         symbol: &str,
     ) -> Result<Option<Arc<Month>>, String> {
+        let key = format!("{dataset}/{partition}");
         let wanted: Vec<Box<str>> = {
             let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(at) = held.recent.iter().position(|s| &**s == symbol) {
@@ -810,7 +833,7 @@ impl IntradayCache {
                     held.recent.pop_front();
                 }
             }
-            if let Some(thin) = held.parts.get(partition)
+            if let Some(thin) = held.parts.get(&key)
                 && thin.month.generation == generation
                 && thin.covered.contains(symbol)
             {
@@ -818,7 +841,8 @@ impl IntradayCache {
             }
             held.recent.iter().cloned().collect()
         };
-        let Some(full) = decode_partition(lake, partition, INTRADAY_MAX_PARTITION_ROWS)? else {
+        let Some(full) = decode_partition(lake, dataset, partition, INTRADAY_MAX_PARTITION_ROWS)?
+        else {
             return Ok(None);
         };
         let month = Arc::new(full.thin(&wanted));
@@ -827,7 +851,7 @@ impl IntradayCache {
         held.clock += 1;
         let stamp = held.clock;
         held.parts.insert(
-            partition.to_string(),
+            key,
             Thin {
                 month: Arc::clone(&month),
                 covered: wanted.into_iter().collect(),
@@ -865,8 +889,13 @@ impl IntradayCache {
 /// A trading day's committed partitions: `(day directory, [(partition, generation)])`.
 type DayPartitions = (String, Vec<(String, u64)>);
 
-fn intraday_listing(lake: &Path, market: &str, tf: Tf) -> std::io::Result<Vec<DayPartitions>> {
-    let base = prefix(market, tf.code());
+fn intraday_listing(
+    lake: &Path,
+    dataset: &str,
+    market: &str,
+    tf: Tf,
+) -> std::io::Result<Vec<DayPartitions>> {
+    let base = format!("{dataset}/market={market}/tf={}", tf.code());
     let dir = lake.join(&base);
     let mut days: Vec<String> = std::fs::read_dir(&dir)?
         .filter_map(Result::ok)
@@ -908,7 +937,7 @@ fn label_of(name: &str) -> &str {
 
 /// Whether `market` has any committed `tf` partition (the timeframe list).
 fn intraday_available(lake: &Path, market: &str, tf: Tf) -> bool {
-    intraday_listing(lake, market, tf).is_ok_and(|listing| !listing.is_empty())
+    intraday_listing(lake, BARS_DATASET, market, tf).is_ok_and(|listing| !listing.is_empty())
 }
 
 fn intraday_blank(market: &str, tf: Tf) -> String {
@@ -1855,8 +1884,9 @@ pub fn read(reads: &InstrumentReads, inst: &Instrument, limit: usize) -> Answer 
 }
 
 /// `ui.instrument_chart.v1` for a request's `tf`, overlays included (the
-/// chart route). `ext` = intraday also takes the extended sessions from the
-/// live cache (module notes, "The live cache"); the daily bars ignore it.
+/// chart route). `ext` = intraday also takes the extended sessions, from the
+/// lake's `bars_ext` and the live cache (module notes, "The live cache"); the
+/// daily bars ignore it.
 pub fn read_tf(
     reads: &InstrumentReads,
     inst: &Instrument,
@@ -1903,16 +1933,20 @@ impl Source {
 /// What an intraday bar's volume counts, as the desk labels it: the basis
 /// `stock_data::volume_basis` states for the bar's source — the one table of
 /// `(market, source_id)` → basis (`docs/research/2026-10-05-volume-basis.md`:
-/// every KIS US intraday source is the exchanges' prints only) — a
-/// five-minute bar over minutes of different bases, or no stated basis. A
-/// source that table does not name (the KR sources, the US day market) is
-/// stated as unstated, never assumed.
+/// every KIS US intraday source is the exchanges' prints only, every KR one
+/// KRX's prints only, NXT apart) — a five-minute bar over minutes of
+/// different bases, or no stated basis. A source that table does not name
+/// (the US day market) is stated as unstated, never assumed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum RowBasis {
     /// [`VolumeBasis::ExchangePrintsOnly`].
     ExchangePrintsOnly,
     /// [`VolumeBasis::Consolidated`].
     Consolidated,
+    /// [`VolumeBasis::KrxOnly`].
+    KrxOnly,
+    /// [`VolumeBasis::KrxAndNxt`].
+    KrxAndNxt,
     /// A five-minute bar whose minutes carry different bases.
     Mixed,
     /// A source `stock_data::volume_basis` states no basis for.
@@ -1920,18 +1954,27 @@ enum RowBasis {
 }
 
 impl RowBasis {
-    const ALL: [RowBasis; 4] = [
+    const ALL: [RowBasis; 6] = [
         RowBasis::ExchangePrintsOnly,
         RowBasis::Consolidated,
+        RowBasis::KrxOnly,
+        RowBasis::KrxAndNxt,
         RowBasis::Mixed,
         RowBasis::Unstated,
     ];
 
     /// The stated basis of `source_id` rows of `market`.
     fn of(market: MarketId, source_id: Option<&str>) -> RowBasis {
-        match source_id.and_then(|id| volume_basis(market, id)) {
+        RowBasis::stated(source_id.and_then(|id| volume_basis(market, id)))
+    }
+
+    /// A stated basis, or [`RowBasis::Unstated`].
+    fn stated(basis: Option<VolumeBasis>) -> RowBasis {
+        match basis {
             Some(VolumeBasis::ExchangePrintsOnly) => RowBasis::ExchangePrintsOnly,
             Some(VolumeBasis::Consolidated) => RowBasis::Consolidated,
+            Some(VolumeBasis::KrxOnly) => RowBasis::KrxOnly,
+            Some(VolumeBasis::KrxAndNxt) => RowBasis::KrxAndNxt,
             None => RowBasis::Unstated,
         }
     }
@@ -1941,6 +1984,8 @@ impl RowBasis {
         match self {
             RowBasis::ExchangePrintsOnly => VolumeBasis::ExchangePrintsOnly.code(),
             RowBasis::Consolidated => VolumeBasis::Consolidated.code(),
+            RowBasis::KrxOnly => VolumeBasis::KrxOnly.code(),
+            RowBasis::KrxAndNxt => VolumeBasis::KrxAndNxt.code(),
             RowBasis::Mixed => "MIXED",
             RowBasis::Unstated => "UNSTATED",
         }
@@ -1951,23 +1996,26 @@ impl RowBasis {
         match self {
             RowBasis::ExchangePrintsOnly => "거래소 체결만(장외 제외)",
             RowBasis::Consolidated => "장내·장외 통합 체결",
+            RowBasis::KrxOnly => "KRX 체결만(넥스트레이드 제외)",
+            RowBasis::KrxAndNxt => "KRX·넥스트레이드 통합",
             RowBasis::Mixed => "거래량 기준이 다른 분봉이 섞임",
             RowBasis::Unstated => "거래량 기준 미상(원천별 기준 미등록)",
         }
     }
 }
 
-/// The `source_id` whose stated basis a live-cache minute carries: the
-/// collector fetches a US listing-exchange session (`PRE`/`REGULAR`/`AFTER`)
-/// and the KR regular session (division `J`) from the same KIS minute
-/// endpoint as its REST tape (`kis-rest`); the US day market
-/// (`BAQ`/`BAY`/`BAA`) and the KR integrated division (`UN`) are no source
-/// the table names (`stock_stream::live::session::kr_division`, `us_exchange`).
-fn live_minute_source(market: MarketId, session: DisplaySession) -> Option<&'static str> {
+/// The stated basis of a live-cache minute, by where the collector fetched
+/// its session (`stock_stream::live::session::{kr_division, us_exchange}`): a
+/// US listing-exchange session (`PRE`/`REGULAR`/`AFTER`) from the KIS minute
+/// endpoint of the REST tape (`kis-rest`), a KR session from its division
+/// (`J` = KRX only, `UN` = KRX and NXT —
+/// `stock_data::volume_basis::kis_kr_division_basis`); the US day market
+/// (`BAQ`/`BAY`/`BAA`) is no source the table names.
+fn live_minute_basis(market: MarketId, session: DisplaySession) -> RowBasis {
     match (market, session) {
-        (MarketId::Us, DisplaySession::Day) => None,
-        (MarketId::Us, _) | (MarketId::Kr, DisplaySession::Regular) => Some(KIS_REST_SOURCE_ID),
-        (MarketId::Kr, _) => None,
+        (MarketId::Us, DisplaySession::Day) => RowBasis::Unstated,
+        (MarketId::Us, _) => RowBasis::of(market, Some(KIS_REST_SOURCE_ID)),
+        (MarketId::Kr, _) => RowBasis::stated(kis_kr_division_basis(kr_division(session))),
     }
 }
 
@@ -2095,8 +2143,8 @@ fn market_id(market: &str) -> MarketId {
 /// The session rule the `sessions[]` of an intraday answer follows.
 const SESSION_RULE: &str = "봉 시작 시각(시장 현지) 기준 — 국장 PRE 08:00–08:49(NXT) · REGULAR 09:00–15:30(15:30 = 종가 단일가) · AFTER 15:31–19:59, \
 미장 DAY 20:00–03:59 ET(주간거래, 다음 거래일) · PRE 04:00–09:29 · REGULAR 09:30–16:00(16:00 = 종가 동시호가, 조기 폐장일 13:00) · AFTER 16:01–19:59. \
-정규장 봉 = lake(분봉 백필) 또는 수집기 캐시의 KRX(J)·상장 거래소, 장외 봉 = 수집기 캐시(국장 통합 UN, 미장 상장 거래소·주간거래 거래소) — \
-장외 봉은 lake 에 없고 러너 판단에 들어가지 않는다";
+정규장 봉 = lake(분봉 백필) 또는 수집기 캐시의 KRX(J)·상장 거래소, 장외 봉 = lake 장외 분봉(bars_ext, 분봉 백필의 지난 거래일) 또는 \
+수집기 캐시(국장 통합 UN, 미장 상장 거래소·주간거래 거래소) — 장외 봉은 러너 판단에 들어가지 않는다";
 
 fn read_intraday(
     reads: &InstrumentReads,
@@ -2121,7 +2169,7 @@ fn read_intraday(
         _ => "lake_bars_m5",
     };
     let tz = market_tz(market_id);
-    let listing = match intraday_listing(&lake, market, read_tf) {
+    let listing = match intraday_listing(&lake, BARS_DATASET, market, read_tf) {
         Ok(listing) => listing,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(error) => {
@@ -2136,10 +2184,13 @@ fn read_intraday(
     let mut by_ts: BTreeMap<i64, Minute> = BTreeMap::new();
     for (day, parts) in listing.iter().take(INTRADAY_PARTITIONS) {
         for (partition, generation) in parts {
-            match reads
-                .intraday()
-                .get_or_load(&lake, partition, *generation, &inst.symbol)
-            {
+            match reads.intraday().get_or_load(
+                &lake,
+                BARS_DATASET,
+                partition,
+                *generation,
+                &inst.symbol,
+            ) {
                 Ok(Some(month)) => {
                     if !schemas.contains(&month.schema) {
                         schemas.push(month.schema.clone());
@@ -2195,12 +2246,24 @@ fn read_intraday(
             break;
         }
     }
-    // The live cache: the minutes the lake does not hold (today's, and every
-    // extended session's). A minute the lake holds is the lake's.
-    // TODO(extended-minutes): the extended-session minutes are stored apart
-    // now (the `bars_ext` dataset, a046988d — `stock_data::volume_basis`
-    // `VolumeScope::Extended`); read the PRE/AFTER bars from it instead of
-    // this short-lived cache (the lead's next desk item after this one).
+    // The extended-session minutes the provider backfill stores apart
+    // (`bars_ext`), over the trading days the regular read covered.
+    let ext_read = if ext {
+        Some(read_extended(
+            reads,
+            &lake,
+            inst,
+            market,
+            read_tf,
+            read_parts.last().map(|day| label_of(day)),
+            &mut by_ts,
+            &mut schemas,
+        ))
+    } else {
+        None
+    };
+    // The live cache: the minutes the lake does not hold (today's, the US day
+    // market's). A minute the lake holds — in either dataset — is the lake's.
     let (cached, cache_file) = reads.live_minutes(market_id, &inst.symbol);
     let mut live_rows = 0usize;
     for bar in cached {
@@ -2243,7 +2306,7 @@ fn read_intraday(
                 },
                 session: Some(session.code()),
                 source: Source::Live,
-                basis: RowBasis::of(market_id, live_minute_source(market_id, session)),
+                basis: live_minute_basis(market_id, session),
                 complete: b.complete,
             },
         );
@@ -2369,6 +2432,7 @@ fn read_intraday(
             "session_rule": SESSION_RULE,
             "extended": {
                 "included": ext,
+                "lake_rows": ext_read.as_ref().map_or(0, |read| read.rows),
                 "live_rows": live_rows,
             },
             "completeness": "COMPLETE",
@@ -2380,14 +2444,22 @@ fn read_intraday(
             "as_of": null,
             "as_of_blank_reason": "분봉 — 봉 시작 시각(시장 현지)만",
             "received_at": received.and_then(|ns| rfc3339_micros(ns.div_euclid(1_000))),
-            "months_read": read_parts,
-            "unread": unread,
+            "months_read": read_parts
+                .iter()
+                .cloned()
+                .chain(ext_read.iter().flat_map(|read| read.days.iter().cloned()))
+                .collect::<Vec<_>>(),
+            "unread": unread
+                .iter()
+                .cloned()
+                .chain(ext_read.iter().flat_map(|read| read.unread.iter().cloned()))
+                .collect::<Vec<_>>(),
             "schema_versions": schemas,
             "id_schemes": [],
             "timeframes": timeframes,
             "overlays": overlays_value,
         }),
-        vec![
+        [
             SourceFile {
                 name,
                 path,
@@ -2396,8 +2468,157 @@ fn read_intraday(
                 blank_reason: reason,
             },
             cache_file,
-        ],
+        ]
+        .into_iter()
+        .chain(ext_read.map(|read| read.file))
+        .collect(),
     ))
+}
+
+/// What [`read_extended`] read.
+struct ExtendedRead {
+    /// Rows it added.
+    rows: usize,
+    /// `bars_ext/<day>` of every partition day read.
+    days: Vec<String>,
+    /// The partitions and files it could not read.
+    unread: Vec<String>,
+    /// Its source entry.
+    file: SourceFile,
+}
+
+/// Adds the extended-session minutes of `inst` the provider backfill stores
+/// apart (`bars_ext/market=<M>/tf=<tf>/date=…`,
+/// `stock_domain::lake::bars_ext_partition`) to `by_ts`, over the trading days
+/// from `oldest` (the oldest day the regular read covered; none = no day to
+/// align to, nothing read). A row's session is its start's
+/// (`stock_data::volume_basis::extended_session_of`), its quality and volume
+/// basis its source's, as a regular lake row's; a minute `by_ts` already holds
+/// stays (the regular dataset's).
+#[allow(clippy::too_many_arguments)]
+fn read_extended(
+    reads: &InstrumentReads,
+    lake: &Path,
+    inst: &Instrument,
+    market: &str,
+    tf: Tf,
+    oldest: Option<&str>,
+    by_ts: &mut BTreeMap<i64, Minute>,
+    schemas: &mut Vec<String>,
+) -> ExtendedRead {
+    let market_id = market_id(market);
+    let tz = market_tz(market_id);
+    let name = match tf {
+        Tf::M5 => "lake_bars_ext_m5",
+        _ => "lake_bars_ext_m1",
+    };
+    let path = format!(
+        "{LAKE_ROOT}/{BARS_EXT_DATASET}/market={market}/tf={}",
+        tf.code()
+    );
+    let mut read = ExtendedRead {
+        rows: 0,
+        days: Vec::new(),
+        unread: Vec::new(),
+        file: SourceFile {
+            name,
+            path,
+            mtime: None,
+            status: SourceStatus::Ok,
+            blank_reason: None,
+        },
+    };
+    let listing = match intraday_listing(lake, BARS_EXT_DATASET, market, tf) {
+        Ok(listing) => listing,
+        Err(error) => {
+            read.file.status = if error.kind() == std::io::ErrorKind::NotFound {
+                SourceStatus::Missing
+            } else {
+                SourceStatus::Unreadable
+            };
+            read.file.blank_reason = Some(format!(
+                "lake 장외 분봉({BARS_EXT_DATASET}) 폴더 없음·읽기 실패 — 장외 봉은 수집기 캐시만 ({error})"
+            ));
+            return read;
+        }
+    };
+    let Some(oldest) = oldest else {
+        read.file.status = SourceStatus::Missing;
+        read.file.blank_reason =
+            Some("읽은 정규장 분봉 거래일이 없어 장외 분봉을 맞출 날이 없음".to_string());
+        return read;
+    };
+    for (day, parts) in listing.iter().filter(|(day, _)| label_of(day) >= oldest) {
+        for (partition, generation) in parts {
+            match reads.intraday().get_or_load(
+                lake,
+                BARS_EXT_DATASET,
+                partition,
+                *generation,
+                &inst.symbol,
+            ) {
+                Ok(Some(month)) => {
+                    if !schemas.contains(&month.schema) {
+                        schemas.push(month.schema.clone());
+                    }
+                    read.unread.extend(
+                        month
+                            .quarantined
+                            .iter()
+                            .map(|q| format!("{BARS_EXT_DATASET}/{day}: {q}")),
+                    );
+                    for row in month.of(&inst.symbol) {
+                        if by_ts.contains_key(&row.ts_ns) {
+                            continue;
+                        }
+                        let start_s =
+                            u32::from(local_minute(row.ts_ns, tz).minutes_since_midnight()) * 60;
+                        let session = match extended_session_of(market_id, start_s) {
+                            MinuteSession::Pre => DisplaySession::Pre,
+                            MinuteSession::Regular => DisplaySession::Regular,
+                            MinuteSession::After => DisplaySession::After,
+                        };
+                        let source_id = month
+                            .sources
+                            .get(usize::from(row.source))
+                            .filter(|_| row.source != NO_SOURCE)
+                            .map(String::as_str);
+                        let label = month
+                            .qualities
+                            .get(usize::from(row.quality))
+                            .cloned()
+                            .unwrap_or_default();
+                        by_ts.insert(
+                            row.ts_ns,
+                            Minute {
+                                row: *row,
+                                trade_date: local_datetime(row.ts_ns, tz)
+                                    .format("%Y-%m-%d")
+                                    .to_string(),
+                                quality: lake_minute_quality(market_id, source_id, label, row),
+                                session: Some(session.code()),
+                                source: Source::Lake,
+                                basis: RowBasis::of(market_id, source_id),
+                                complete: true,
+                            },
+                        );
+                        read.rows += 1;
+                    }
+                }
+                Ok(None) => {}
+                Err(why) => read.unread.push(format!("{BARS_EXT_DATASET}/{day}: {why}")),
+            }
+        }
+        read.days.push(format!("{BARS_EXT_DATASET}/{day}"));
+    }
+    if !read.unread.is_empty() {
+        read.file.status = SourceStatus::Unreadable;
+        read.file.blank_reason = Some(format!(
+            "읽지 못한 장외 분봉 파티션·파일 {}건 — 그 봉은 빠져 있음",
+            read.unread.len()
+        ));
+    }
+    read
 }
 
 /// The last completed daily bar of each of `symbols` in `market`, from the
@@ -3022,9 +3243,9 @@ mod completion_tests {
     }
 
     /// A minute's basis is what `stock_data::volume_basis` states for its
-    /// source — a lake row's `source_id`, a live minute's endpoint — and a
-    /// source the table does not name is stated as unstated (every KR
-    /// source, the US day market); a five-minute bar over two bases says so.
+    /// source — a lake row's `source_id`, a live minute's endpoint or KR
+    /// division — and a source the table does not name is stated as unstated
+    /// (the US day market); a five-minute bar over two bases says so.
     #[test]
     fn minute_volume_bases_are_the_stated_ones() {
         assert_eq!(
@@ -3033,47 +3254,59 @@ mod completion_tests {
         );
         assert_eq!(
             RowBasis::of(MarketId::Kr, Some("kis_domestic_minute_history")),
-            RowBasis::Unstated
+            RowBasis::KrxOnly
         );
         assert_eq!(
             RowBasis::of(MarketId::Us, Some("somewhere_else")),
             RowBasis::Unstated
         );
         assert_eq!(RowBasis::of(MarketId::Us, None), RowBasis::Unstated);
-        let live = |market, session| RowBasis::of(market, live_minute_source(market, session));
         assert_eq!(
-            live(MarketId::Us, DisplaySession::Regular),
+            live_minute_basis(MarketId::Us, DisplaySession::Regular),
             RowBasis::ExchangePrintsOnly
         );
         assert_eq!(
-            live(MarketId::Us, DisplaySession::After),
+            live_minute_basis(MarketId::Us, DisplaySession::After),
             RowBasis::ExchangePrintsOnly
         );
-        assert_eq!(live(MarketId::Us, DisplaySession::Day), RowBasis::Unstated);
         assert_eq!(
-            live(MarketId::Kr, DisplaySession::Regular),
+            live_minute_basis(MarketId::Us, DisplaySession::Day),
             RowBasis::Unstated
         );
+        // KR: the regular session from division J (KRX only), the extended
+        // ones from UN (KRX and NXT).
         assert_eq!(
-            live(MarketId::Kr, DisplaySession::After),
-            RowBasis::Unstated
+            live_minute_basis(MarketId::Kr, DisplaySession::Regular),
+            RowBasis::KrxOnly
+        );
+        assert_eq!(
+            live_minute_basis(MarketId::Kr, DisplaySession::Pre),
+            RowBasis::KrxAndNxt
+        );
+        assert_eq!(
+            live_minute_basis(MarketId::Kr, DisplaySession::After),
+            RowBasis::KrxAndNxt
         );
         assert_eq!(RowBasis::ExchangePrintsOnly.code(), "EXCHANGE_PRINTS_ONLY");
         assert_eq!(
             RowBasis::ExchangePrintsOnly.text(),
             "거래소 체결만(장외 제외)"
         );
+        assert_eq!(RowBasis::KrxOnly.code(), "KRX_ONLY");
+        assert_eq!(RowBasis::KrxOnly.text(), "KRX 체결만(넥스트레이드 제외)");
         let mut mixed: Vec<Minute> = (0..5).map(|i| minute(i, true)).collect();
-        mixed[4].basis = RowBasis::Unstated;
+        mixed[4].basis = RowBasis::KrxAndNxt;
         assert_eq!(five_minute(mixed.into_iter())[0].basis, RowBasis::Mixed);
         assert_eq!(
             volume_bases_json([
                 RowBasis::Unstated,
-                RowBasis::ExchangePrintsOnly,
-                RowBasis::ExchangePrintsOnly
+                RowBasis::KrxAndNxt,
+                RowBasis::KrxOnly,
+                RowBasis::KrxOnly
             ]),
             json!([
-                {"code": "EXCHANGE_PRINTS_ONLY", "text": "거래소 체결만(장외 제외)"},
+                {"code": "KRX_ONLY", "text": "KRX 체결만(넥스트레이드 제외)"},
+                {"code": "KRX_AND_NXT", "text": "KRX·넥스트레이드 통합"},
                 {"code": "UNSTATED", "text": "거래량 기준 미상(원천별 기준 미등록)"},
             ])
         );

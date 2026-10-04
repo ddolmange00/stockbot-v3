@@ -2149,6 +2149,120 @@ fn intraday_merges_the_live_cache_by_session() {
     drop(store);
 }
 
+/// The extended-session minutes the backfill stores apart (`bars_ext`) join
+/// the regular minutes with `ext=1` — each labelled by its start (pre-market
+/// before the open, after-market from it), `LAKE`, with its source's volume
+/// basis and quality — and stay out with `ext=0`. The 16:00 closing-cross
+/// minute is regular; a US minute-history row written under the old blanket
+/// `DEGRADED` is served at the quality its values earn.
+#[test]
+fn intraday_reads_the_extended_minutes_the_backfill_stored_apart() {
+    use stock_domain::arrow_schema::Timeframe;
+    use stock_domain::lake::BARS_EXT_DATASET;
+
+    let repo = legacy_repo::LegacyRepo::empty("analysis-bars-ext");
+    let root = repo.root();
+    let lake = chart::lake_root(root);
+    std::fs::create_dir_all(&lake).unwrap();
+    let day = "2026-10-02";
+    let minute = |h: u32, m: u32, volume: i64| {
+        let ts = local(day, h, m, -4);
+        BarRow {
+            instrument_id: "NVDA".to_string(),
+            market: "US".to_string(),
+            ts_ns: ts,
+            open: 1_800_000,
+            high: 1_810_000,
+            low: 1_790_000,
+            close: 1_805_000,
+            price_scale: 4,
+            volume,
+            turnover: Some(1_800_000 * volume),
+            pit_available_at_ns: ts + 61 * NS,
+            quality: "DEGRADED".to_string(),
+            source_id: "kis_overseas_minute".to_string(),
+            revision: 0,
+            ingested_at_ns: Some(ts + 62 * NS),
+        }
+    };
+    let partition = format!("market=US/tf=M1/date={day}");
+    commit(
+        &lake,
+        &partition,
+        vec![minute(15, 59, 501_129), minute(16, 0, 7_981_514)],
+    );
+    let mut extended = vec![minute(8, 0, 1_200), minute(16, 1, 1_313)];
+    extended.sort_by_key(BarRow::key);
+    LakeWriter::for_dataset(&lake, "fixture-analysis", BARS_EXT_DATASET, Timeframe::M1)
+        .commit(&CommitUnit {
+            partition: partition.clone(),
+            rows: extended,
+            source_revisions: Vec::new(),
+        })
+        .unwrap();
+    let reads = analysis::InstrumentReads::new(root);
+    let column = |data: &Value, key: &str| -> Vec<String> {
+        data[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect()
+    };
+    let cells = |data: &Value, index: usize| -> Vec<String> {
+        data["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r[index].as_str().unwrap().to_string())
+            .collect()
+    };
+
+    let (data, files) = chart::read_tf(&reads, &us_nvda(), chart::Tf::M1, 100, false).unwrap();
+    assert_eq!(cells(&data, 1), ["15:59", "16:00"]);
+    assert_eq!(column(&data, "sessions"), ["REGULAR", "REGULAR"]);
+    assert_eq!(
+        cells(&data, 8),
+        ["HEALTHY", "HEALTHY"],
+        "re-derived, not the old label"
+    );
+    assert_eq!(
+        column(&data, "row_volume_basis"),
+        ["EXCHANGE_PRINTS_ONLY", "EXCHANGE_PRINTS_ONLY"]
+    );
+    assert_eq!(data["extended"]["lake_rows"], 0);
+    assert!(!files.iter().any(|f| f.name == "lake_bars_ext_m1"));
+
+    let (data, files) = chart::read_tf(&reads, &us_nvda(), chart::Tf::M1, 100, true).unwrap();
+    assert_eq!(cells(&data, 1), ["08:00", "15:59", "16:00", "16:01"]);
+    assert_eq!(
+        column(&data, "sessions"),
+        ["PRE", "REGULAR", "REGULAR", "AFTER"]
+    );
+    assert_eq!(
+        column(&data, "row_sources"),
+        ["LAKE", "LAKE", "LAKE", "LAKE"]
+    );
+    assert_eq!(cells(&data, 8), ["HEALTHY"; 4]);
+    assert_eq!(data["extended"]["lake_rows"], 2);
+    assert_eq!(
+        data["volume_bases"],
+        json!([{"code": "EXCHANGE_PRINTS_ONLY", "text": "거래소 체결만(장외 제외)"}])
+    );
+    assert!(
+        data["months_read"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d == &format!("bars_ext/date={day}"))
+    );
+    assert!(
+        files
+            .iter()
+            .any(|f| f.name == "lake_bars_ext_m1" && f.status.code() == "OK")
+    );
+}
+
 // ── the routes ──────────────────────────────────────────────────────────────
 
 async fn get(addr: SocketAddr, path: &str) -> (u16, Value) {

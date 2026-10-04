@@ -188,7 +188,7 @@ def test_kr_regular_day_and_after_market_go_to_separate_datasets_and_a_rerun_cal
         assert (samsung["pre"], samsung["after"]) == (0, sum(r["volume"] for r in after))
         assert samsung["full_day"] == samsung["regular"] + samsung["extended"]
         assert quiet["extended"] == 0 and quiet["full_day"] == quiet["regular"]
-        assert samsung["basis"] is None  # KR 거래량 기준은 명시되지 않았다 — 가정하지 않는다
+        assert samsung["basis"] == "KRX_ONLY"  # J 구분 = KRX 체결만, 넥스트레이드 제외(2026-10-05 리드)
     seen.clear()
     assert run(tmp_path, "KR", kr_handler(seen), now, KR_DAYS, KR_CALENDAR, ["--symbols", f"005930,{QUIET}"]) == 0
     assert seen == []

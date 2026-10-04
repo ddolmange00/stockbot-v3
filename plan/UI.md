@@ -1714,12 +1714,14 @@ SEC 재무 계정별 기간 후속(10-02): 기존 `financialComparison.ts`는 v1
   문자열(현재가·전일 종가·당일 시고저·최우선 호가·수신 시각), 등락 = 서버가 현재가·전일 종가로 계산. `day_bar` = 정규장 진행 중 일봉(공급자 당일 값,
   정규 장소일 때만). `bars` = 마지막으로 알린 뒤 바뀐 분봉 `[trade_date, local_time, open, high, low, close, volume, session, complete, ts]`, 한 번에
   240개 넘으면 `reload: true`(차트를 다시 받으라). 거절 = `{"type":"live_error",code,message}`.
-- **차트**(`ui.instrument_chart.v1` 추가 필드, 옛 화면과 호환): 분봉 = lake + 캐시 병합(lake 분 우선), 행마다 `sessions[]` · `row_sources[]`
+- **차트**(`ui.instrument_chart.v1` 추가 필드, 옛 화면과 호환): 분봉 = lake(정규장 `bars`, `ext=1` 이면 백필이 따로 둔 장외 분봉 `bars_ext` —
+  읽은 정규장 거래일 범위, 2026-10-05) + 캐시 병합(lake 분 우선), `extended.lake_rows`·`live_rows`, 행마다 `sessions[]` · `row_sources[]`
   (`LAKE`/`LIVE`) · `row_ts[]`(유닉스 초) · `forming_last`, `ext=1` = 장외 세션 포함, `session_rule` 한 줄. 일봉은 정규장 그대로.
   거래량 기준(2026-10-05, `docs/research/2026-10-05-volume-basis.md`): 행마다 `row_volume_basis[]`(코드) · 응답 분봉의 기준 목록
   `volume_bases[{code, text}]` · 매물대 창의 기준 `overlays.volume_profile.volume_bases` — 원천별 기준은 `stock_data::volume_basis`
-  (`VOLUME_BASES`) 한 곳: `EXCHANGE_PRINTS_ONLY`(미장 KIS 장중 원천 — 상장 거래소 체결만, 장외 제외) · `CONSOLIDATED` · 그 표가 밝히지 않은 원천
-  (국장 전부·미장 주간거래) = `UNSTATED` · `MIXED`(5분봉이 기준이 다른 분을 묶음). 화면은 `text` 를 그대로 쓰고 기준을 짓지 않는다.
+  (`VOLUME_BASES`) 한 곳: `EXCHANGE_PRINTS_ONLY`(미장 KIS 장중 원천 — 상장 거래소 체결만, 장외 제외) · `CONSOLIDATED` · `KRX_ONLY`(국장 KIS
+  `J`·KRX 일봉 — 넥스트레이드 제외) · `KRX_AND_NXT`(국장 통합 `UN`, 수집기 캐시 장외) · 그 표가 밝히지 않은 원천(미장 주간거래) = `UNSTATED` ·
+  `MIXED`(5분봉이 기준이 다른 분을 묶음). 화면은 `text` 를 그대로 쓰고 기준을 짓지 않는다.
   미장 `kis-rest`·`kis_overseas_minute` 행의 품질은 값으로 다시 판정(`effective_bar_quality` — 옛 일괄 DEGRADED 무시).
 - **화면**: 차트 = TradingView Lightweight Charts(Apache-2.0, 로고 유지) — 장외 구간 배경 음영 · 형성 중 봉 속 빈 캔들 · 같은 보기에서 마지막 봉만
   `series.update` · 거래량을 모르는 봉(공급자가 안 준 형성 중 봉)은 판독 "—"·막대 없음(0 아님) · 범례·툴팁·매물대 옆에 서버 거래량 기준 글자. 1분봉 = 받은 분봉 덧붙임, 일봉 = `day_bar`, 5분봉 = 서버 재조회. 종목 머리·차트 위 한 줄 = 현재가·등락·호가·세션·장소·수집 계층
