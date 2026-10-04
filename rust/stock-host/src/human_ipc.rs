@@ -170,9 +170,10 @@ pub mod windows {
     /// answer ([`LOOP_REPLY_WAIT`]) and the reply written back
     /// ([`IO_DEADLINE`]), with a second to spare for its own write, so the
     /// listener gives up first. A new command is two exchanges (Inspect,
-    /// Apply), so a command over the slowest answered tick stays inside the
-    /// desk's 30 s `stock-human` run (`surface_http::command` `DOOR_TIMEOUT`),
-    /// which kills a console that overruns it and leaves its ledger lease held.
+    /// Apply), so a command over the slowest answered tick, with nothing else
+    /// pending to recover first, stays inside the desk's 30 s `stock-human`
+    /// run (`surface_http::command` `DOOR_TIMEOUT`), which kills a console
+    /// that overruns it and leaves its ledger lease held.
     pub const EXCHANGE_DEADLINE: Duration = Duration::from_secs(10);
     const _: () = assert!(
         EXCHANGE_DEADLINE.as_millis() > LOOP_REPLY_WAIT.as_millis() + IO_DEADLINE.as_millis()
