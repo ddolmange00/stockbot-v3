@@ -132,6 +132,19 @@ fn plan_mode(
     else {
         return Ok(mode);
     };
+    // The mode is the account's, so a plan is one account's: a plan whose
+    // intents name two accounts would go out in its first account's mode.
+    // Refused here, on its own, before any write — whatever netting later
+    // says of the batch.
+    if plan
+        .intents
+        .iter()
+        .any(|intent| intent.account().account_id() != account)
+    {
+        return Err(HostError::Contract(
+            "an execution plan's intents name more than one account",
+        ));
+    }
     match account_modes.get(account) {
         None => Ok(mode),
         Some(ExecutionMode::Paper) if mode == ExecutionMode::Shadow => Ok(ExecutionMode::Paper),
@@ -304,12 +317,15 @@ impl DurableExecution {
         let digest = tick_digest(tick, mode, account_modes)?;
         let mut handoffs = Vec::with_capacity(tick.plans.len());
         for plan in &tick.plans {
+            // The plan's mode first: a plan of two accounts is refused as
+            // such, before netting judges its order.
+            let plan_mode = plan_mode(plan, mode, account_modes)?;
             let handoff = IntentHandoff {
                 order: plan.order().map_err(|_| {
                     HostError::Contract("execution plan does not form a valid order")
                 })?,
                 plan: plan.clone(),
-                mode: plan_mode(plan, mode, account_modes)?,
+                mode: plan_mode,
             };
             handoff
                 .validate()

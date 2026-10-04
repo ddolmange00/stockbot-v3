@@ -635,6 +635,87 @@ fn a_batch_is_judged_cumulatively_against_one_account_snapshot() {
     balanced(&after);
 }
 
+/// `plan/LIVE.md` LIVE-13 U4: a plan's hand-off mode is its account's, so a
+/// plan whose intents name two accounts is refused before any write — with
+/// or without an account in another mode, and whichever account comes first
+/// (else it would go out in its first account's mode). A one-account plan
+/// commits as it always did, and `commit_tick_with_modes` with no account
+/// named is `commit_tick` exactly: the same tick handed in again through it
+/// is recognised as the one recorded.
+#[test]
+fn a_plan_of_two_accounts_is_refused_before_any_write() {
+    let mut world = World::new();
+    world.initialize(&kr());
+    world.reconcile(ACCOUNT_KR, 0, Vec::new());
+    let before = footprint(&world);
+    let paper = AccountKey::new("KR-PAPER-1", stock_domain::market::MarketId::Kr).unwrap();
+    let paper_modes =
+        std::collections::BTreeMap::from([("KR-PAPER-1".to_owned(), ExecutionMode::Paper)]);
+
+    let single = buy_plan(&mut world, "i-1", "lot-1", 10, 10);
+    let revision = view(&mut world).account_revision;
+    let other = plan(
+        "W01",
+        "i-1-paper",
+        "lot-1-paper",
+        &paper,
+        Side::Buy,
+        10,
+        Purpose::Add,
+        revision,
+        0,
+        10,
+    );
+    let mut shadow_first = single.clone();
+    shadow_first.intents.push(other.intents[0].clone());
+    let mut paper_first = other.clone();
+    paper_first.intents.push(single.intents[0].clone());
+    for mixed in [shadow_first, paper_first] {
+        for modes in [std::collections::BTreeMap::new(), paper_modes.clone()] {
+            let tick = plans(&mut world, vec![mixed.clone()]);
+            let now = world.tick();
+            let mut tick = tick;
+            tick.tick_seq = u64::try_from(now.monotonic_ns).unwrap();
+            refused(
+                world.runtime().commit_tick_with_modes(
+                    tick,
+                    ExecutionMode::Shadow,
+                    &modes,
+                    now,
+                    CrashPoint::None,
+                ),
+                "an execution plan's intents name more than one account",
+            );
+        }
+    }
+    assert_eq!(footprint(&world), before, "a refusal writes nothing");
+    assert!(!world.runtime().snapshot().fenced);
+
+    let mut tick = plans(&mut world, vec![single]);
+    tick.tick_seq = number(&world);
+    let now = world.tick();
+    let receipt = world
+        .runtime()
+        .commit_tick(tick.clone(), ExecutionMode::Shadow, now, CrashPoint::None)
+        .expect("a one-account plan commits");
+    assert_eq!(receipt.admitted, vec!["i-1".to_string()]);
+    let again = world
+        .runtime()
+        .commit_tick_with_modes(
+            tick,
+            ExecutionMode::Shadow,
+            &std::collections::BTreeMap::new(),
+            now,
+            CrashPoint::None,
+        )
+        .expect("the recorded tick");
+    assert!(
+        again.replayed,
+        "no account named: the digest commit_tick recorded"
+    );
+    assert_eq!(again.admitted, receipt.admitted);
+}
+
 /// Every refusal the runner is supposed to pre-judge is found before the
 /// transaction: stale broker truth, a stale account revision, a plan that
 /// forms no order, a reservation the plan's own figures overflow, a mode that
