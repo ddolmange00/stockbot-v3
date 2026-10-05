@@ -3011,3 +3011,96 @@ fn the_runner_zone_is_carried_with_its_instants() {
         "{none}"
     );
 }
+
+/// The runner's session X-1 floor (`runtime.sqlite` generation 17) reaches the
+/// runner model as the runner published it — KR the session's own, for every
+/// KR instrument; US the instrument's — with its session, what it rests on
+/// and its instants, and an instrument it published none for says why
+/// instead of showing a figure.
+#[test]
+fn the_runner_session_floor_is_carried_with_its_session_and_instants() {
+    use stock_domain::market::MarketId;
+    use stock_strategy::runner_facts::RunnerSessionFloorDoc;
+    use stock_strategy::x1_floor::{X1Basis, X1Floor, X1FloorReading};
+
+    let fx = fixture("runner-floor");
+    let day = |text: &str| -> NaiveDate { text.parse().unwrap() };
+    // 2023-11-14 11:13:20 KST, inside that session; set a second later.
+    let as_of = BASE_NS - 20 * HOUR;
+    let reading = X1Floor::Ready(X1FloorReading {
+        value: 2.48e9,
+        basis: X1Basis::RegularQuantileRecalibrated,
+        raw_quantile: Some(2.48e9),
+        regular_share: None,
+        sample_sessions: 14,
+        sample_first: Some(day("2023-10-24")),
+        sample_last: Some(day("2023-11-13")),
+        skipped_sessions: 0,
+    });
+    let doc = RunnerSessionFloorDoc {
+        published_at_ns: as_of + 61 * NS,
+        ..RunnerSessionFloorDoc::of(
+            MarketId::Kr,
+            day("2023-11-14"),
+            None,
+            &reading,
+            Some(day("2023-11-01")),
+            as_of,
+            as_of + NS,
+        )
+    };
+    doc.validate().unwrap();
+    let conn = rusqlite::Connection::open(fx.world.dir.0.join("runtime.sqlite")).unwrap();
+    conn.execute(
+        "INSERT INTO runner_session_floor
+           (market, session, instrument_id, status, floor_value, basis, regular_share,
+            raw_quantile, sample_sessions, skipped_sessions, as_of_ns, computed_at_ns,
+            published_at_ns, floor_json)
+         VALUES ('KR', '2023-11-14', NULL, 'READY', ?1, ?2, NULL, ?3, 14, 0, ?4, ?5, ?6, ?7)",
+        rusqlite::params![
+            doc.value,
+            doc.basis,
+            doc.raw_quantile,
+            doc.as_of_ns,
+            doc.computed_at_ns,
+            doc.published_at_ns,
+            serde_json::to_string(&doc).unwrap(),
+        ],
+    )
+    .unwrap();
+    drop(conn);
+
+    let (data, _) = bot::read(&fx.config, &fx.names, &kr_samsung(), ANALYSIS_NOW_US).unwrap();
+    let floor = &data["session_floor"];
+    assert_eq!(floor["status"], "READY", "{floor}");
+    assert_eq!(
+        (&floor["market"], &floor["session"], &floor["instrument_id"]),
+        (&json!("KR"), &json!("2023-11-14"), &Value::Null)
+    );
+    assert_eq!(floor["floor_status"], "READY");
+    assert_eq!(floor["value"], 2.48e9);
+    assert_eq!(floor["basis"], "regular_quantile_recalibrated");
+    assert_eq!(
+        (&floor["sample_sessions"], &floor["anchor"]),
+        (&json!(14), &json!("2023-11-01"))
+    );
+    assert!(
+        floor["as_of"]
+            .as_str()
+            .unwrap()
+            .starts_with("2023-11-14T02:13:20"),
+        "{floor}"
+    );
+    // NVDA is the runner's and has no floor published: why, no figure.
+    let (nvda, _) = bot::read(&fx.config, &fx.names, &us_nvda(), ANALYSIS_NOW_US).unwrap();
+    let none = &nvda["session_floor"];
+    assert_eq!(none["status"], "NOT_READY");
+    assert!(none["value"].is_null() && none["session"].is_null());
+    assert!(
+        none["blank_reason"]
+            .as_str()
+            .unwrap()
+            .contains("세션 하한을 아직 게시하지 않음"),
+        "{none}"
+    );
+}

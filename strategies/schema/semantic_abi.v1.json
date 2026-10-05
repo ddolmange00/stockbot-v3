@@ -1069,7 +1069,7 @@
       "status": "IMPLEMENTED",
       "title": "러너 세션 X-1 하한 runner_session_floor.v1 (표시 사실, 결정 비참조)",
       "source": "ARCHITECTURE.md §8 · STRATEGY.md §5-1",
-      "notes": "러너가 세션마다 정한 X-1 하한 — 국장은 세션 하나(정규장 거래대금 코호트 분위, [10억, 50억] 클램프), 미장은 종목마다(1000만 달러 × 정규장 거래소 체결 거래량 비중, 최근 20세션 중앙값) — 의 값·기준 코드·읽은 세션(사용·건너뜀·처음·끝)·분위 또는 비중·국장 월 앵커, 또는 정하지 못한 이유를 세션·기준 시각(그 세션 정규장 개장)·계산 시각과 함께 기록한다. 문서 = rust/stock-strategy runner_facts::RunnerSessionFloorDoc(그 세션 입력이 실은 X1Floor 그대로), 저장 = runtime.sqlite 세대 17 runner_session_floor(국장 세션당 1행·미장 종목·세션당 1행, 수정 거부; 세대 17 에 제자리 추가 — 라이브 파일이 17 에 닿기 전이며 17 인 파일은 다음 열 때 생성)."
+      "notes": "러너가 세션마다 정한 X-1 하한 — 국장은 세션 하나(정규장 거래대금 코호트 분위, [10억, 50억] 클램프), 미장은 종목마다(1000만 달러 × 정규장 거래소 체결 거래량 비중, 최근 20세션 중앙값) — 의 값·기준 코드·읽은 세션(사용·건너뜀·처음·끝)·분위 또는 비중·국장 월 앵커, 또는 정하지 못한 이유를 세션·기준 시각(그 세션 정규장 개장)·계산 시각과 함께 기록한다. 문서 = rust/stock-strategy runner_facts::RunnerSessionFloorDoc(그 세션 입력이 실은 X1Floor 그대로), 저장 = runtime.sqlite 세대 17 runner_session_floor(국장 세션당 1행·미장 종목·세션당 1행, 수정 거부; 세대 17 에 제자리 추가 — 라이브 파일이 17 에 닿기 전이며 17 인 파일은 다음 열 때 생성), 생산 = stock-host 표시 발행기(세션 입력을 정할 때 보관한 하한을 시장마다 최신 세션만 1분마다, 바뀐 것이 있을 때 교체), 소비 = 데스크 ui.runtime_instrument.v1 session_floor 와 ui.symbol_plan.v1 진입 문장(진행 중 세션의 하한만 숫자로, 아니면 이유를 gaps 에)."
     },
     {
       "id": "management_owner",

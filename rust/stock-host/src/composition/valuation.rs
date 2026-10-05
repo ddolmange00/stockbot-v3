@@ -1094,6 +1094,10 @@ pub struct DisplayPublisher {
     /// The zone facts last published, by identity: the set is written again
     /// only when it changes.
     zones_shown: Option<Vec<(String, i64, u32, i64)>>,
+    /// The session floors last published, by identity
+    /// ([`floor_identity`](super::runner_facts::floor_identity)): the set is
+    /// written again only when it changes.
+    floors_shown: Option<Vec<super::runner_facts::FloorIdentity>>,
     faults: BTreeMap<&'static str, String>,
 }
 
@@ -1115,6 +1119,7 @@ impl DisplayPublisher {
             facts_at: None,
             sections_shown: BTreeMap::new(),
             zones_shown: None,
+            floors_shown: None,
             faults: BTreeMap::new(),
         }
     }
@@ -1277,9 +1282,19 @@ impl DisplayPublisher {
                 .map(super::runner_facts::zone_identity)
                 .collect();
             let zones_changed = self.zones_shown.as_ref() != Some(&zone_ids);
-            if !sections.is_empty() || zones_changed {
+            let floor_ids: Vec<_> = pass
+                .floors
+                .iter()
+                .map(super::runner_facts::floor_identity)
+                .collect();
+            let floors_changed = self.floors_shown.as_ref() != Some(&floor_ids);
+            if !sections.is_empty() || zones_changed || floors_changed {
                 let outcome = host
-                    .publish_runner_facts(&sections, zones_changed.then_some(pass.zones.as_slice()))
+                    .publish_runner_facts(
+                        &sections,
+                        zones_changed.then_some(pass.zones.as_slice()),
+                        floors_changed.then_some(pass.floors.as_slice()),
+                    )
                     .map(|()| {
                         Some(
                             json!({
@@ -1295,6 +1310,7 @@ impl DisplayPublisher {
                                     }))
                                     .collect::<Vec<_>>(),
                                 "zones": zones_changed.then_some(pass.zones.len()),
+                                "floors": floors_changed.then_some(pass.floors.len()),
                                 "refusals": pass.refusals.len(),
                                 "first_refusal": pass.refusals.first(),
                             })
@@ -1308,6 +1324,9 @@ impl DisplayPublisher {
                     }
                     if zones_changed {
                         self.zones_shown = Some(zone_ids);
+                    }
+                    if floors_changed {
+                        self.floors_shown = Some(floor_ids);
                     }
                 }
             }

@@ -30,7 +30,7 @@ use serde_json::Value;
 use stock_position::PositionState;
 use stock_runtime::tape::StepItem;
 use stock_strategy::lifecycle::CandidateRecordWire;
-use stock_strategy::runner_facts::{RunnerSectorRsDoc, RunnerZoneDoc};
+use stock_strategy::runner_facts::{RunnerSectorRsDoc, RunnerSessionFloorDoc, RunnerZoneDoc};
 
 use crate::composition::valuation::MarkDoc;
 use crate::legacy_import::SourceStatus;
@@ -1763,6 +1763,58 @@ pub fn runner_zones(
                 table: "runner_structure_zone",
                 key: id.clone(),
                 reason: format!("RunnerZoneDoc 로 읽을 수 없음 — {reason}"),
+            }),
+        }
+    }
+    Ok(out)
+}
+
+/// The runner's published X-1 floors (generation 17, `runner_session_floor`)
+/// that apply to an instrument of `market` named by `instrument_ids`: KR's
+/// session floor (one for every instrument), a US instrument's own — each
+/// read through its owner (`RunnerSessionFloorDoc`, validated); one that does
+/// not parse or validate is a [`Defect`].
+pub fn runner_floors(
+    conn: &Connection,
+    market: &str,
+    instrument_ids: &[String],
+    defects: &mut Vec<Defect>,
+) -> Sql<Vec<RunnerSessionFloorDoc>> {
+    let mut rows: Vec<(String, String)> = Vec::new();
+    if market == "KR" {
+        let mut stmt = conn.prepare(
+            "SELECT session, floor_json FROM runner_session_floor
+              WHERE market = 'KR' AND instrument_id IS NULL ORDER BY session",
+        )?;
+        for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+            let (session, text) = row?;
+            rows.push((format!("KR {session}"), text));
+        }
+    } else {
+        let mut stmt = conn.prepare(
+            "SELECT session, floor_json FROM runner_session_floor
+              WHERE market = ?1 AND instrument_id = ?2 ORDER BY session",
+        )?;
+        for id in instrument_ids {
+            for row in stmt.query_map(params![market, id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })? {
+                let (session, text) = row?;
+                rows.push((format!("{market} {session} {id}"), text));
+            }
+        }
+    }
+    let mut out = Vec::with_capacity(rows.len());
+    for (key, text) in rows {
+        let doc = serde_json::from_str::<RunnerSessionFloorDoc>(&text)
+            .map_err(|error| error.to_string())
+            .and_then(|doc| doc.validate().map(|()| doc).map_err(str::to_owned));
+        match doc {
+            Ok(doc) => out.push(doc),
+            Err(reason) => defects.push(Defect {
+                table: "runner_session_floor",
+                key,
+                reason: format!("RunnerSessionFloorDoc 로 읽을 수 없음 — {reason}"),
             }),
         }
     }

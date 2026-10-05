@@ -851,15 +851,16 @@ impl HostService {
     }
 
     /// Publishes the runner's display facts (`composition::runner_facts`,
-    /// generation 17): each given market's section with its members, and the
-    /// zone set when given — each a snapshot replacing the one before. No
-    /// decision reads the tables.
+    /// generation 17): each given market's section with its members, the zone
+    /// set when given, and the session floors when given — each a snapshot
+    /// replacing the one before. No decision reads the tables.
     pub fn publish_runner_facts(
         &mut self,
         sections: &[&crate::composition::runner_facts::SectionPublication],
         zones: Option<&[stock_strategy::runner_facts::RunnerZoneDoc]>,
+        floors: Option<&[stock_strategy::runner_facts::RunnerSessionFloorDoc]>,
     ) -> Result<()> {
-        let result = self.durable.publish_runner_facts(sections, zones);
+        let result = self.durable.publish_runner_facts(sections, zones, floors);
         self.storage_result(result)
     }
 

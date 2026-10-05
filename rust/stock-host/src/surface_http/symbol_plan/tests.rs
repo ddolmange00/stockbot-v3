@@ -224,6 +224,7 @@ fn untracked() -> RunnerView {
         candidate: None,
         grade: None,
         weakened: None,
+        floor: None,
     }
 }
 
@@ -1154,4 +1155,264 @@ fn the_width_rule_and_the_plan_models_are_the_runners() {
     assert_eq!(ppm_ratio(1_250_000), "1.25");
     assert_eq!(ppm_pct(80_000), "8%");
     assert_eq!(part_pct(71, 212), "33.5%");
+}
+
+// ── the X-1 floor ───────────────────────────────────────────────────────────
+
+/// A `ui.runtime_instrument.v1` `session_floor` as the runner published it.
+fn session_floor(session: &str, set: Option<(f64, &str, Option<f64>, Option<f64>)>) -> Value {
+    match set {
+        Some((value, basis, quantile, share)) => json!({
+            "status": "READY", "blank_reason": null, "session": session,
+            "floor_status": "READY", "value": value, "basis": basis,
+            "raw_quantile": quantile, "regular_share": share,
+            "sample_sessions": if share.is_some() { 20 } else { 14 },
+            "skipped_sessions": 0, "why": null,
+        }),
+        None => json!({
+            "status": "READY", "blank_reason": null, "session": session,
+            "floor_status": "NOT_READY", "value": null, "basis": null,
+            "raw_quantile": null, "regular_share": null, "sample_sessions": 4,
+            "skipped_sessions": 0,
+            "why": "4 usable regular-session cross-sections, fewer than 10 (0 skipped)",
+        }),
+    }
+}
+
+fn tracked_with(floor: Option<Value>) -> RunnerView {
+    RunnerView {
+        status: "READY".into(),
+        tracked: Some(true),
+        floor,
+        ..RunnerView::default()
+    }
+}
+
+const KR_SET: (f64, &str, Option<f64>, Option<f64>) = (
+    2_480_000_000.0,
+    "regular_quantile_recalibrated",
+    Some(2_480_000_000.0),
+    None,
+);
+const KR_SET_WORDS: &str = "하한 24.8억 원(정규장 거래대금 분위, 단면 14개)";
+
+/// The plan names the runner's floor for the session in progress — the
+/// number and what it rests on — and otherwise the plain words and why:
+/// not set (the runner's why), not set yet this session, outside the session,
+/// the runner not read, the instrument not the runner's. Nothing here
+/// computes a floor.
+#[test]
+fn the_turnover_floor_is_the_runners_for_the_session_in_progress() {
+    let ir = ir(S04_100);
+    let floor_of = |market: MarketId, runner: &RunnerView, now_ns: i64| {
+        let cal = calendar(market);
+        FloorView::of(&PlanInput {
+            market,
+            strategy_id: "S04_SWING_BREAKOUT",
+            ir: &ir,
+            d1: &[],
+            w1: &[],
+            calendar: &cal,
+            now_ns,
+            runner,
+            market_edge: &Ok(None),
+            active_version: None,
+        })
+    };
+    // 11:00 KST and 18:00 KST of Friday 2026-09-25; 11:00 EDT of that day.
+    let kr_open = at_ns("2026-09-25", 2);
+    let kr_closed = at_ns("2026-09-25", 9);
+    let us_open = at_ns("2026-09-25", 15);
+
+    let kr = floor_of(
+        MarketId::Kr,
+        &tracked_with(Some(session_floor("2026-09-25", Some(KR_SET)))),
+        kr_open,
+    );
+    assert_eq!(
+        kr,
+        FloorView::Set(format!("러너가 이 세션에 정한 {KR_SET_WORDS}"))
+    );
+    assert_eq!(kr.gap(), None);
+    assert_eq!(
+        kr.words(MarketId::Kr),
+        format!("러너가 이 세션에 정한 {KR_SET_WORDS}")
+    );
+
+    let clamped = floor_of(
+        MarketId::Kr,
+        &tracked_with(Some(session_floor(
+            "2026-09-25",
+            Some((
+                1_000_000_000.0,
+                "regular_quantile_clamped_low",
+                Some(820_000_000.0),
+                None,
+            )),
+        ))),
+        kr_open,
+    );
+    assert_eq!(
+        clamped,
+        FloorView::Set(
+            "러너가 이 세션에 정한 하한 10.0억 원(정규장 거래대금 분위 8.2억을 하한까지 올림, 단면 14개)"
+                .into()
+        )
+    );
+
+    let us = floor_of(
+        MarketId::Us,
+        &tracked_with(Some(session_floor(
+            "2026-09-25",
+            Some((
+                4_300_000.0,
+                "regular_volume_share_of_threshold",
+                None,
+                Some(0.43),
+            )),
+        ))),
+        us_open,
+    );
+    assert_eq!(
+        us,
+        FloorView::Set(
+            "러너가 이 세션에 정한 하한 430만 달러(1000만 달러 × 정규장 거래소 체결 거래량 비중 43%, 최근 20세션 중앙값)"
+                .into()
+        )
+    );
+
+    // Not set: the runner's why.
+    let unset = floor_of(
+        MarketId::Kr,
+        &tracked_with(Some(session_floor("2026-09-25", None))),
+        kr_open,
+    );
+    assert_eq!(
+        unset.gap(),
+        Some(
+            "러너가 이 세션(2026-09-25) 하한을 정하지 못함 — 4 usable regular-session cross-sections, fewer than 10 (0 skipped)"
+        )
+    );
+    assert_eq!(unset.words(MarketId::Kr), "러너가 그 세션에 정한 하한");
+
+    // Only an earlier session's: not this session's number.
+    let earlier = floor_of(
+        MarketId::Kr,
+        &tracked_with(Some(session_floor("2026-09-24", Some(KR_SET)))),
+        kr_open,
+    );
+    assert_eq!(
+        earlier.gap(),
+        Some(
+            format!(
+                "이 세션(2026-09-25) 하한은 러너가 아직 정하지 않음 — 개장 뒤 국장 첫 체결 때 정함 · 지난 세션(2026-09-24) {KR_SET_WORDS}"
+            )
+            .as_str()
+        )
+    );
+    let none_yet = floor_of(MarketId::Us, &tracked_with(None), us_open);
+    assert_eq!(
+        none_yet.gap(),
+        Some(
+            "이 세션(2026-09-25) 하한은 러너가 아직 정하지 않음 — 개장 뒤 이 종목 첫 체결 때 정함"
+        )
+    );
+
+    // Outside the session: the next one's is not set; the last one's is told.
+    let closed = floor_of(
+        MarketId::Kr,
+        &tracked_with(Some(session_floor("2026-09-25", Some(KR_SET)))),
+        kr_closed,
+    );
+    assert_eq!(
+        closed.gap(),
+        Some(
+            format!(
+                "장중이 아님 — 다음 세션 하한은 그 세션 개장 뒤 러너가 정함 · 지난 세션(2026-09-25) {KR_SET_WORDS}"
+            )
+            .as_str()
+        )
+    );
+
+    // The runner not read; the instrument not the runner's.
+    let unread = floor_of(
+        MarketId::Kr,
+        &RunnerView::unavailable("UNREADABLE", "runtime.sqlite 를 열 수 없음".into()),
+        kr_open,
+    );
+    assert_eq!(
+        unread.gap(),
+        Some("러너 상태를 읽지 못해 세션 하한을 보일 수 없음 — runtime.sqlite 를 열 수 없음")
+    );
+    let outside = floor_of(MarketId::Kr, &untracked(), kr_open);
+    assert!(
+        outside
+            .gap()
+            .is_some_and(|why| why.starts_with("러너가 보지 않는 종목이라 세션 하한이 없음 — ")),
+        "{outside:?}"
+    );
+}
+
+/// A set floor reaches the plan's sentences — the trigger condition and the
+/// waiting line carry its number — and the plan has no floor gap; unset, the
+/// sentences keep the plain words and the gap says why.
+#[test]
+fn a_plan_names_the_runners_floor_in_its_entry_sentences() {
+    let ir = ir(S04_100);
+    let d1 = bars(&breakout_path(1), MarketId::Kr, 0, WICK);
+    let plan = |runner: RunnerView| {
+        run(&Case {
+            market: MarketId::Kr,
+            ir: &ir,
+            d1: d1.clone(),
+            runner,
+            market_edge: Ok(None),
+            active_version: None,
+            now_ns: at_ns("2026-09-25", 2),
+        })
+    };
+    let trigger_text = |data: &Value| -> String {
+        data["wait"]["conditions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["code"] == "TRIGGER")
+            .and_then(|c| c["text"].as_str())
+            .unwrap_or_default()
+            .to_string()
+    };
+    let floor_gaps = |data: &Value| -> Vec<String> {
+        data["gaps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|g| g["field"] == "turnover_floor")
+            .filter_map(|g| g["reason"].as_str().map(str::to_string))
+            .collect()
+    };
+
+    let set = plan(tracked_with(Some(session_floor(
+        "2026-09-25",
+        Some(KR_SET),
+    ))));
+    assert_eq!(set["status"], "PLAN", "{set:#}");
+    assert!(!set["wait"]["trigger"].is_null(), "{set:#}");
+    assert!(trigger_text(&set).contains(KR_SET_WORDS), "{set:#}");
+    assert!(
+        set["wait"]["text"].as_str().unwrap().contains(KR_SET_WORDS),
+        "{set:#}"
+    );
+    assert!(floor_gaps(&set).is_empty(), "{set:#}");
+
+    let unset = plan(tracked_with(Some(session_floor("2026-09-25", None))));
+    assert!(
+        trigger_text(&unset).contains("러너가 그 세션에 정한 하한 이상"),
+        "{unset:#}"
+    );
+    assert_eq!(
+        floor_gaps(&unset),
+        [
+            "러너가 이 세션(2026-09-25) 하한을 정하지 못함 — 4 usable regular-session cross-sections, fewer than 10 (0 skipped)"
+        ]
+    );
 }

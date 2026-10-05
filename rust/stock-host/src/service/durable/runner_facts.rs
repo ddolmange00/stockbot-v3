@@ -1,13 +1,15 @@
 //! The runner's display facts on the runtime's single writer (`runtime.sqlite`
 //! generation 17, `composition::runner_facts`): each market's sector
-//! cross-section with its members, and the zone set. As with the valuation
-//! snapshot (`valuation.rs`), a publication replaces the one before in one
-//! transaction under the writer's lease, a fenced process writes none, and no
-//! decision reads the rows back.
+//! cross-section with its members, the zone set, and the session floors. As
+//! with the valuation snapshot (`valuation.rs`), a publication replaces the
+//! one before in one transaction under the writer's lease, a fenced process
+//! writes none, and no decision reads the rows back.
 
 use rusqlite::params;
 use stock_domain::error::DomainError;
-use stock_strategy::runner_facts::{RunnerZoneDoc, SectionStatus};
+use stock_strategy::runner_facts::{
+    FloorStatus, RunnerSessionFloorDoc, RunnerZoneDoc, SectionStatus,
+};
 
 use super::DurableExecution;
 use crate::composition::runner_facts::SectionPublication;
@@ -27,11 +29,18 @@ const fn status_code(status: SectionStatus) -> &'static str {
     }
 }
 
+const fn floor_status_code(status: FloorStatus) -> &'static str {
+    match status {
+        FloorStatus::Ready => "READY",
+        FloorStatus::NotReady => "NOT_READY",
+    }
+}
+
 impl DurableExecution {
-    /// Replaces each given market's section with its members, and the zone
-    /// set when given, in one transaction — a reader sees one publication or
-    /// the other, never a mix. A document or row that does not validate is
-    /// refused before the transaction.
+    /// Replaces each given market's section with its members, the zone set
+    /// when given, and the session floors when given, in one transaction — a
+    /// reader sees one publication or the other, never a mix. A document or
+    /// row that does not validate is refused before the transaction.
     ///
     /// # Errors
     ///
@@ -42,6 +51,7 @@ impl DurableExecution {
         &mut self,
         sections: &[&SectionPublication],
         zones: Option<&[RunnerZoneDoc]>,
+        floors: Option<&[RunnerSessionFloorDoc]>,
     ) -> Result<()> {
         self.runtime_seam()?;
         let mut prepared = Vec::with_capacity(sections.len());
@@ -65,6 +75,14 @@ impl DurableExecution {
             zone_rows.push((zone, text));
         }
         let replace_zones = zones.is_some();
+        let mut floor_rows = Vec::new();
+        for floor in floors.unwrap_or_default() {
+            floor.validate().map_err(HostError::Contract)?;
+            let text = serde_json::to_string(floor)
+                .map_err(|e| invalid("runner_session_floor.floor_json", e))?;
+            floor_rows.push((floor, text));
+        }
+        let replace_floors = floors.is_some();
         Ok(self.writer.write_transaction(|tx| {
             for (section, text) in &prepared {
                 let doc = &section.doc;
@@ -121,6 +139,34 @@ impl DurableExecution {
                         zone.available_at_ns,
                         zone.published_at_ns,
                         i64::from(zone.zone.is_some()),
+                        text,
+                    ])?;
+                }
+            }
+            if replace_floors {
+                tx.execute("DELETE FROM runner_session_floor", [])?;
+                let mut insert = tx.prepare_cached(
+                    "INSERT INTO runner_session_floor
+                       (market, session, instrument_id, status, floor_value, basis,
+                        regular_share, raw_quantile, sample_sessions, skipped_sessions,
+                        as_of_ns, computed_at_ns, published_at_ns, floor_json)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                )?;
+                for (floor, text) in &floor_rows {
+                    insert.execute(params![
+                        floor.market,
+                        floor.session.format("%Y-%m-%d").to_string(),
+                        floor.instrument_id,
+                        floor_status_code(floor.status),
+                        floor.value,
+                        floor.basis,
+                        floor.regular_share,
+                        floor.raw_quantile,
+                        i64::try_from(floor.sample_sessions).unwrap_or(i64::MAX),
+                        i64::try_from(floor.skipped_sessions).unwrap_or(i64::MAX),
+                        floor.as_of_ns,
+                        floor.computed_at_ns,
+                        floor.published_at_ns,
                         text,
                     ])?;
                 }

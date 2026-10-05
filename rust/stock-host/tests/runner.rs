@@ -1539,7 +1539,7 @@ fn one_session_runs_from_discovery_to_the_sealed_run() {
 /// `counterfactual_arm`) and the writer lease, as sorted text: the decision
 /// side's whole durable state.
 fn decision_state(rig: &Rig, file: &str) -> Vec<String> {
-    const DISPLAY: [&str; 9] = [
+    const DISPLAY: [&str; 10] = [
         "runtime_mark",
         "runtime_valuation",
         "runtime_heartbeat",
@@ -1549,6 +1549,7 @@ fn decision_state(rig: &Rig, file: &str) -> Vec<String> {
         "runner_sector_rs",
         "runner_sector_member",
         "runner_structure_zone",
+        "runner_session_floor",
     ];
     let db = rig.db(file);
     let tables: Vec<String> = {
@@ -1976,8 +1977,9 @@ fn the_candidate_tags_change_no_decision() {
 /// The runner's display facts (`composition/runner_facts.rs`, generation 17)
 /// are observation only: the same session with the pass on and off leaves the
 /// decision tables of both state files identical, while on, the market's
-/// sector cross-section and the instruments' zones are published — each
-/// document as its owner validates it — and off nothing is.
+/// sector cross-section, the instruments' zones and the session's X-1 floor
+/// are published — each document as its owner validates it — and off nothing
+/// is.
 #[test]
 fn the_runner_facts_change_no_decision() {
     let lake = lake_with_later_sessions();
@@ -1992,18 +1994,44 @@ fn the_runner_facts_change_no_decision() {
         let members = rig.count("SELECT count(*) FROM runner_sector_member");
         let zones =
             rig.strings("SELECT zone_json FROM runner_structure_zone ORDER BY instrument_id");
+        let floors = rig.strings(
+            "SELECT floor_json FROM runner_session_floor ORDER BY market, session, instrument_id",
+        );
         let state = (
             decision_state(&rig, "runtime.sqlite"),
             decision_state(&rig, "execution.sqlite"),
         );
-        (state, sections, members, zones)
+        (state, sections, members, zones, floors)
     };
-    let (with_facts, sections, members, zones) = run(true);
-    let (without_facts, sections_off, members_off, zones_off) = run(false);
+    let (with_facts, sections, members, zones, floors) = run(true);
+    let (without_facts, sections_off, members_off, zones_off, floors_off) = run(false);
     assert!(
-        sections_off.is_empty() && members_off == 0 && zones_off.is_empty(),
+        sections_off.is_empty()
+            && members_off == 0
+            && zones_off.is_empty()
+            && floors_off.is_empty(),
         "off writes nothing"
     );
+    // The session's KR floor, as its inputs were set: this world's lake holds
+    // no cohort to place it, so the runner says why.
+    assert!(!floors.is_empty(), "on, the session floor is published");
+    for text in &floors {
+        let doc: stock_strategy::runner_facts::RunnerSessionFloorDoc =
+            serde_json::from_str(text).expect("a runner_session_floor.v1 document");
+        doc.validate().expect("the floor validates");
+        assert_eq!(
+            (doc.market.as_str(), doc.instrument_id.as_deref()),
+            ("KR", None)
+        );
+        assert_eq!(
+            doc.status,
+            stock_strategy::runner_facts::FloorStatus::NotReady,
+            "{doc:?}"
+        );
+        assert!(doc.why.is_some(), "{doc:?}");
+        assert!(doc.as_of_ns <= doc.computed_at_ns, "{doc:?}");
+        assert!(doc.computed_at_ns <= doc.published_at_ns, "{doc:?}");
+    }
     assert!(
         !sections.is_empty(),
         "on, the market's section is published"
@@ -2047,6 +2075,139 @@ fn the_runner_facts_change_no_decision() {
     }
     assert_eq!(with_facts.0, without_facts.0, "runtime.sqlite differs");
     assert_eq!(with_facts.1, without_facts.1, "execution.sqlite differs");
+}
+
+/// The display pass's copy of the session floors (`runner_facts.rs`
+/// `hold_floor`, `floor_docs`): the first setting of a session is the one it
+/// measures against, a market keeps only its newest session — the other
+/// market's stand — and each held floor is published as the very floor the
+/// inputs carry, stamped with the publication; one that would not validate is
+/// a refusal, not a row.
+#[test]
+fn the_session_floors_held_are_each_markets_newest_as_first_set() {
+    use stock_host::composition::runner_facts::{
+        FloorIdentity, HeldFloor, HeldFloors, floor_docs, floor_identity, hold_floor,
+    };
+    use stock_strategy::runner_facts::FloorStatus;
+    use stock_strategy::x1_floor::{X1Basis, X1Floor, X1FloorReading, X1NotReady};
+
+    let day = |text: &str| -> NaiveDate { text.parse().expect("date") };
+    let set = |share: f64| {
+        X1Floor::Ready(X1FloorReading {
+            value: 10_000_000.0 * share,
+            basis: X1Basis::RegularVolumeShareOfThreshold,
+            raw_quantile: None,
+            regular_share: Some(share),
+            sample_sessions: 20,
+            sample_first: Some(day("2026-09-04")),
+            sample_last: Some(day("2026-10-01")),
+            skipped_sessions: 0,
+        })
+    };
+    let unset = X1Floor::NotReady(X1NotReady {
+        reason: "4 usable regular-session cross-sections, fewer than 10 (0 skipped)".to_owned(),
+        sample_sessions: 4,
+        skipped_sessions: 0,
+    });
+    let held_at = |market, floor, as_of_ns, computed_at_ns| HeldFloor {
+        market,
+        floor,
+        anchor: None,
+        as_of_ns,
+        computed_at_ns,
+    };
+    let mut held = HeldFloors::new();
+    let kr_open = 1_000;
+    hold_floor(
+        &mut held,
+        day("2026-10-02"),
+        None,
+        held_at(MarketId::Kr, unset.clone(), kr_open, kr_open + 5),
+    );
+    let us_open = 9_000;
+    hold_floor(
+        &mut held,
+        day("2026-10-01"),
+        Some("US:NVDA"),
+        held_at(MarketId::Us, set(0.43), us_open, us_open + 1),
+    );
+    hold_floor(
+        &mut held,
+        day("2026-10-01"),
+        Some("US:AAPL"),
+        held_at(MarketId::Us, set(0.38), us_open, us_open + 2),
+    );
+    // Set again later in the session (a second view): the first stands.
+    hold_floor(
+        &mut held,
+        day("2026-10-01"),
+        Some("US:NVDA"),
+        held_at(MarketId::Us, set(0.99), us_open, us_open + 50),
+    );
+    assert_eq!(held.len(), 3);
+    // The next US session: the last one's floors give way, KR's stand.
+    let next_open = 99_000;
+    hold_floor(
+        &mut held,
+        day("2026-10-02"),
+        Some("US:NVDA"),
+        held_at(MarketId::Us, set(0.44), next_open, next_open + 1),
+    );
+    let keys: Vec<(&str, NaiveDate, Option<&str>)> = held
+        .keys()
+        .map(|(market, session, id)| (*market, *session, id.as_deref()))
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            ("KR", day("2026-10-02"), None),
+            ("US", day("2026-10-02"), Some("US:NVDA"))
+        ]
+    );
+
+    let published_at = 120_000;
+    let mut refusals = Vec::new();
+    let docs = floor_docs(&held, published_at, &mut refusals);
+    assert!(refusals.is_empty(), "{refusals:?}");
+    assert_eq!(docs.len(), 2);
+    let kr = &docs[0];
+    assert_eq!(
+        (kr.status, kr.why.as_deref(), kr.instrument_id.as_deref()),
+        (
+            FloorStatus::NotReady,
+            Some("4 usable regular-session cross-sections, fewer than 10 (0 skipped)"),
+            None
+        )
+    );
+    let us = &docs[1];
+    assert_eq!(us.status, FloorStatus::Ready);
+    assert_eq!(
+        (us.value, us.regular_share),
+        (Some(4_400_000.0), Some(0.44))
+    );
+    assert_eq!(
+        (us.as_of_ns, us.computed_at_ns, us.published_at_ns),
+        (next_open, next_open + 1, published_at)
+    );
+    let ids: Vec<FloorIdentity> = docs.iter().map(floor_identity).collect();
+    assert_eq!(
+        ids[1],
+        (
+            "US".to_owned(),
+            day("2026-10-02"),
+            Some("US:NVDA".to_owned()),
+            next_open + 1
+        )
+    );
+
+    // Published before it was set: not a row, a refusal naming it.
+    let docs = floor_docs(&held, next_open, &mut refusals);
+    assert_eq!(docs.len(), 1, "KR's still validates");
+    assert_eq!(refusals.len(), 1, "{refusals:?}");
+    assert!(
+        refusals[0].contains("US 2026-10-02 US:NVDA"),
+        "{refusals:?}"
+    );
 }
 
 // ── A11 공시 하드블록 ─────────────────────────────────────────────────────────

@@ -23,6 +23,11 @@
 //! runner's own support zone of the instrument — its latest `STRUCTURE.ZONES`
 //! fact as it published it (generation 17, `runner_structure_zone`), with the
 //! fact's instants — which the chart draws before the desk's zones.
+//! `session_floor` is the X-1 floor the runner set for the instrument's newest
+//! session — KR the session's own, US the instrument's — as it published it
+//! (generation 17, `runner_session_floor`), with the session, the open it is
+//! knowable at and the instant it was set; the plan (`ui.symbol_plan.v1`)
+//! names its number only for the session in progress.
 
 use std::collections::BTreeMap;
 
@@ -37,14 +42,14 @@ use crate::surface_http::envelope::SourceFile;
 use crate::surface_http::runtime::display::{self, Display};
 use crate::surface_http::runtime::read::{
     Candidate, Defect, DisplayFacts, NoTrade, POSITION_COLUMNS, Position, candidate_rows, decimal,
-    display_facts, no_trade_rows, position_rows, runner_zones, tape_links_naming,
+    display_facts, no_trade_rows, position_rows, runner_floors, runner_zones, tape_links_naming,
 };
 use crate::surface_http::runtime::{
     Answer, Refused, RuntimeConfig, candidate_row, no_trade_row, open_all, position_row,
     sql_refused, waiting_order,
 };
 use stock_domain::numeric::Fixed;
-use stock_strategy::runner_facts::RunnerZoneDoc;
+use stock_strategy::runner_facts::{RunnerSessionFloorDoc, RunnerZoneDoc};
 
 /// Candidates read per deployment (newest first).
 const CANDIDATES: usize = 200;
@@ -60,6 +65,10 @@ const CARDS: [&str; 3] = ["A", "B", "C"];
 pub const ZONE_TEXT: &str = "러너 지지 존 — 러너가 계산해 판정에 쓰는 STRUCTURE.ZONES 최신 값(기준가 = 그 시각의 종가, 그 아래 가장 가까운 지지 존) · 기준 시각이 그 값의 시점";
 /// Why a tracked instrument has no `structure_zone` while the runner was read.
 pub const ZONE_ABSENT: &str = "러너가 이 종목의 지지 존을 아직 게시하지 않음 — 세대 17 러너의 표시 발행기가 1분마다 게시(존은 일봉 ATR 이 선 뒤 계산)";
+/// What `session_floor` is.
+pub const FLOOR_TEXT: &str = "러너 X-1 하한 — 러너가 세션마다 정한 장중 누적 거래대금 하한(국장 = 세션 하나, 미장 = 종목마다) · 기준 시각 = 그 세션 정규장 개장";
+/// Why a tracked instrument has no `session_floor` while the runner was read.
+pub const FLOOR_ABSENT: &str = "러너가 이 종목에 적용할 세션 하한을 아직 게시하지 않음 — 러너가 개장 뒤 첫 체결 때 세션 입력을 정하고, 표시 발행기가 1분마다 게시";
 
 /// What one deployment holds for the instrument.
 #[derive(Default)]
@@ -74,9 +83,17 @@ struct Held {
     display: DisplayFacts,
     /// The runner's zone facts of the instrument's ids, every deployment's.
     zones: Vec<RunnerZoneDoc>,
+    /// The runner's session floors that apply to the instrument, every
+    /// deployment's.
+    floors: Vec<RunnerSessionFloorDoc>,
 }
 
-fn read_held(conn: &Connection, ids: &[String], held: &mut Held) -> rusqlite::Result<()> {
+fn read_held(
+    conn: &Connection,
+    market: &str,
+    ids: &[String],
+    held: &mut Held,
+) -> rusqlite::Result<()> {
     let tx = conn.unchecked_transaction()?;
     for id in ids {
         let sql = format!(
@@ -128,7 +145,39 @@ fn read_held(conn: &Connection, ids: &[String], held: &mut Held) -> rusqlite::Re
     held.display.valuations.extend(shown.valuations);
     let zones = runner_zones(&tx, ids, &mut held.defects)?;
     held.zones.extend(zones);
+    let floors = runner_floors(&tx, market, ids, &mut held.defects)?;
+    held.floors.extend(floors);
     tx.finish()
+}
+
+/// `session_floor` of a published floor: its session, the runner's status of
+/// it (`floor_status`), the value with its basis and what it read or why not,
+/// and its instants.
+fn floor_json(f: &RunnerSessionFloorDoc) -> Value {
+    let at = |ns: i64| rfc3339_micros(ns.div_euclid(1_000));
+    let day = |d: chrono::NaiveDate| d.format("%Y-%m-%d").to_string();
+    json!({
+        "status": "READY",
+        "blank_reason": null,
+        "text": FLOOR_TEXT,
+        "market": f.market,
+        "session": day(f.session),
+        "instrument_id": f.instrument_id,
+        "floor_status": f.status,
+        "value": f.value,
+        "basis": f.basis,
+        "raw_quantile": f.raw_quantile,
+        "regular_share": f.regular_share,
+        "sample_sessions": f.sample_sessions,
+        "sample_first": f.sample_first.map(day),
+        "sample_last": f.sample_last.map(day),
+        "skipped_sessions": f.skipped_sessions,
+        "anchor": f.anchor.map(day),
+        "why": f.why,
+        "as_of": at(f.as_of_ns),
+        "computed_at": at(f.computed_at_ns),
+        "published_at": at(f.published_at_ns),
+    })
 }
 
 /// `structure_zone` of a published zone fact: the anchor, the band below it
@@ -270,7 +319,7 @@ pub(crate) fn read_detailed(
     let mut held = Held::default();
     for (_, runtime, _) in &opened.deployments {
         if let Some(conn) = runtime {
-            read_held(conn, &ids, &mut held).map_err(sql_refused)?;
+            read_held(conn, inst.market, &ids, &mut held).map_err(sql_refused)?;
         }
     }
     let db_reasons: Vec<String> = opened
@@ -473,6 +522,30 @@ pub(crate) fn read_detailed(
             })
         }
     };
+    // The runner's session floor for the instrument: the newest session among
+    // the deployments' publications.
+    let session_floor = match held
+        .floors
+        .iter()
+        .max_by_key(|f| (f.session, f.published_at_ns))
+    {
+        Some(floor) => floor_json(floor),
+        None => {
+            let reason = blank
+                .clone()
+                .filter(|_| !ready)
+                .or_else(|| tracked_reason.clone())
+                .unwrap_or_else(|| FLOOR_ABSENT.to_string());
+            json!({
+                "status": "NOT_READY", "blank_reason": reason, "text": FLOOR_TEXT,
+                "market": inst.market, "session": null, "instrument_id": null,
+                "floor_status": null, "value": null, "basis": null, "raw_quantile": null,
+                "regular_share": null, "sample_sessions": null, "sample_first": null,
+                "sample_last": null, "skipped_sessions": null, "anchor": null, "why": null,
+                "as_of": null, "computed_at": null, "published_at": null,
+            })
+        }
+    };
     let (name, name_reason) = super::overview::dictionary_name(names, inst);
     let data = json!({
             "market": inst.market,
@@ -486,6 +559,7 @@ pub(crate) fn read_detailed(
             "current": current,
             "week52": week52,
             "structure_zone": structure_zone,
+            "session_floor": session_floor,
             "scenario_cards": cards,
             "scenario_cards_total_count": with_scenario,
             "scenario_blank_reason": scenario_blank,

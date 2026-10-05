@@ -383,6 +383,7 @@ use super::plan::{
     plans_starter, starter_draft,
 };
 use super::regular_sessions::{KrX1Reading, RegularReadReport, RegularSessionBook, RvolBaseline};
+use super::runner_facts::{HeldFloor, hold_floor};
 use super::runner_inputs::{DesignationReading, LakeInputs};
 use super::scan::{
     EntryIntentDraft, FamilyFact, ScanOutput, ScanRuntime, ScanSnapshot, fact_event_id,
@@ -1791,6 +1792,9 @@ pub struct Runner {
     regular: RegularSessionBook,
     /// The KR X-1 floor reading of each session, by session date.
     kr_x1: BTreeMap<NaiveDate, KrX1Reading>,
+    /// The X-1 floors each market's newest session was set with, for the
+    /// display pass only (`runner_facts.rs`, [`Runner::runner_facts`]).
+    held_floors: super::runner_facts::HeldFloors,
     /// KR X-1 readings computed since the last report
     /// ([`TickReport::x1_floors`]).
     x1_set: Vec<KrX1Reading>,
@@ -2979,6 +2983,7 @@ impl Runner {
             floors_set: Vec::new(),
             regular,
             kr_x1: BTreeMap::new(),
+            held_floors: BTreeMap::new(),
             x1_set: Vec::new(),
             inputs_set: Vec::new(),
             regular_read: regular_booted,
@@ -3940,12 +3945,19 @@ impl Runner {
     /// One pass of the runner's display facts (`runner_facts.rs`,
     /// `runtime.sqlite` generation 17): per market the sector cross-section
     /// the §3-3 grade reads ([`GradeBook::sector_snapshot`], a cache: asking
-    /// it changes no decision), and each attributed instrument's latest
-    /// `STRUCTURE.ZONES` fact in common truth. Nothing it returns is read back
-    /// by a decision.
+    /// it changes no decision), each attributed instrument's latest
+    /// `STRUCTURE.ZONES` fact in common truth, and the X-1 floors of each
+    /// market's newest session as its inputs were set. Nothing it returns is
+    /// read back by a decision.
     pub fn runner_facts(&mut self, now_ns: i64) -> super::runner_facts::RunnerFactsPass {
-        use super::runner_facts::{RunnerFactsPass, section_publication, zone_doc};
-        let mut pass = RunnerFactsPass::default();
+        use super::runner_facts::{RunnerFactsPass, floor_docs, section_publication, zone_doc};
+        let mut refusals = Vec::new();
+        let floors = floor_docs(&self.held_floors, now_ns, &mut refusals);
+        let mut pass = RunnerFactsPass {
+            floors,
+            refusals,
+            ..RunnerFactsPass::default()
+        };
         for market in [MarketId::Kr, MarketId::Us] {
             if !self.markets.values().any(|of| *of == market) {
                 continue;
@@ -4641,6 +4653,33 @@ impl Runner {
                 view.instrument
             ));
             return;
+        }
+        // The display pass's copy of the floor the session measures against
+        // (`runner_facts.rs`): KR the session's reading, US the instrument's.
+        let held = match market {
+            MarketId::Kr => self.kr_x1.get(&session).map(|reading| {
+                let floor = HeldFloor {
+                    market,
+                    floor: reading.floor.clone(),
+                    anchor: reading.anchor,
+                    as_of_ns: reading.cutoff_ns,
+                    computed_at_ns: view.decision_at_ns,
+                };
+                (None, floor)
+            }),
+            MarketId::Us => own_floor.clone().map(|floor| {
+                let floor = HeldFloor {
+                    market,
+                    floor,
+                    anchor: None,
+                    as_of_ns: cutoff,
+                    computed_at_ns: view.decision_at_ns,
+                };
+                (Some(view.instrument.as_str()), floor)
+            }),
+        };
+        if let Some((instrument, floor)) = held {
+            hold_floor(&mut self.held_floors, session, instrument, floor);
         }
         self.inputs_set.push(SessionInputsRecord {
             instrument: view.instrument.clone(),

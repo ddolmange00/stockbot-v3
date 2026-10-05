@@ -81,6 +81,7 @@ use stock_analysis::edge::MarketEdge;
 use stock_data::bar::Bar;
 use stock_data::calendar::{MarketCalendar, local_datetime, market_tz};
 use stock_data::edge::stats::EDGE_STATS_RULE;
+use stock_data::resample::session_interval;
 use stock_data::structure::breakout::Detection;
 use stock_data::structure::breakout_geometry::{LEVEL_BUFFER_BP, TRIGGER_BREAK_BUFFER_BP};
 use stock_data::structure::key_levels::{KeyLevelInputs, build_key_levels};
@@ -215,6 +216,10 @@ pub struct RunnerView {
     /// The candidate's `SCENARIO_WEAKENED` records (`scan.rs` "Weakening"),
     /// RFC 3339, newest first; `None` = not read (no candidate, or no tape).
     pub weakened: Option<Vec<String>>,
+    /// The runner's session X-1 floor for the instrument
+    /// (`ui.runtime_instrument.v1` `session_floor`, a published
+    /// `runner_session_floor` row); `None` when it published none.
+    pub floor: Option<Value>,
 }
 
 impl RunnerView {
@@ -254,6 +259,8 @@ impl RunnerView {
             candidate,
             grade,
             weakened: None,
+            floor: (data["session_floor"]["status"].as_str() == Some("READY"))
+                .then(|| data["session_floor"].clone()),
         }
     }
 
@@ -724,37 +731,143 @@ fn atr_on_grid(fact: Fixed, scale: u8) -> Option<i128> {
     Some(i128::from(value.raw()))
 }
 
-/// The X-1 floor as the plan's sentences name it. The runner sets it per
-/// session on the basis of the session's own accumulation (2026-10-05:
-/// `composition::regular_sessions`, `stock_strategy::x1_floor`) — KR one per
-/// session from the cohort's regular-session turnover, US one per instrument
-/// from its regular share of the consolidated day — reported only on its log
-/// line (`TickReport::x1_floors`, `TickReport::session_inputs`) and in the
-/// session activity it publishes; so no number is written here and the plan
-/// states the gap ([`floor_gap`]).
-fn turnover_floor_text(market: MarketId) -> String {
-    match market {
-        MarketId::Kr => "러너가 그 세션에 정한 하한".to_string(),
-        MarketId::Us => "러너가 그 종목·세션에 정한 하한".to_string(),
+/// The X-1 floor as the plan's sentences name it — the number the runner set
+/// for the session in progress, or the plain words and a `gaps[]` reason that
+/// says why there is none. The runner sets it per session on its own
+/// accumulation's basis (2026-10-05, `composition::regular_sessions`,
+/// `stock_strategy::x1_floor`) — KR one per session from the cohort's
+/// regular-session turnover, US one per instrument from its regular volume
+/// share — and publishes it (`runner_session_floor`, read here through
+/// `ui.runtime_instrument.v1` `session_floor`); nothing here computes one.
+#[derive(Clone, Debug, PartialEq)]
+enum FloorView {
+    /// Set for the session in progress: the sentence's words.
+    Set(String),
+    /// No number for the session in progress, and why.
+    Gap(String),
+}
+
+impl FloorView {
+    fn of(input: &PlanInput<'_>) -> FloorView {
+        let market = input.market;
+        let runner = input.runner;
+        if runner.status != "READY" {
+            return FloorView::Gap(format!(
+                "러너 상태를 읽지 못해 세션 하한을 보일 수 없음 — {}",
+                runner.blank_reason.as_deref().unwrap_or("이유 없음")
+            ));
+        }
+        if runner.tracked == Some(false) {
+            return FloorView::Gap(format!(
+                "러너가 보지 않는 종목이라 세션 하한이 없음 — {}",
+                runner
+                    .tracked_blank_reason
+                    .as_deref()
+                    .unwrap_or("러너 유니버스 밖")
+            ));
+        }
+        let today = local_datetime(input.now_ns, market_tz(market)).date_naive();
+        let in_progress = match session_interval(Timeframe::D1, input.calendar, today) {
+            Ok(Some(open)) if open.start_ns <= input.now_ns && input.now_ns < open.end_ns => {
+                Some(today.format("%Y-%m-%d").to_string())
+            }
+            _ => None,
+        };
+        let floor = runner.floor.as_ref();
+        let earlier = floor.map_or(String::new(), |f| {
+            let session = f["session"].as_str().unwrap_or("?");
+            match floor_words(market, f) {
+                Some(words) => format!(" · 지난 세션({session}) {words}"),
+                None => format!(
+                    " · 지난 세션({session}) 하한은 정하지 못했음 — {}",
+                    f["why"].as_str().unwrap_or("이유 없음")
+                ),
+            }
+        });
+        match (in_progress, floor) {
+            (Some(today), Some(f)) if f["session"].as_str() == Some(today.as_str()) => {
+                match f["floor_status"].as_str() {
+                    Some("READY") => floor_words(market, f).map_or_else(
+                        || FloorView::Gap("러너가 게시한 이 세션 하한 값을 읽지 못함".to_string()),
+                        |words| FloorView::Set(format!("러너가 이 세션에 정한 {words}")),
+                    ),
+                    _ => FloorView::Gap(format!(
+                        "러너가 이 세션({today}) 하한을 정하지 못함 — {}",
+                        f["why"].as_str().unwrap_or("이유 없음")
+                    )),
+                }
+            }
+            (Some(today), _) => FloorView::Gap(format!(
+                "이 세션({today}) 하한은 러너가 아직 정하지 않음 — {}{earlier}",
+                match market {
+                    MarketId::Kr => "개장 뒤 국장 첫 체결 때 정함",
+                    MarketId::Us => "개장 뒤 이 종목 첫 체결 때 정함",
+                }
+            )),
+            (None, _) => FloorView::Gap(format!(
+                "장중이 아님 — 다음 세션 하한은 그 세션 개장 뒤 러너가 정함{earlier}"
+            )),
+        }
+    }
+
+    /// What the plan's sentences say of the floor.
+    fn words(&self, market: MarketId) -> String {
+        match self {
+            FloorView::Set(words) => words.clone(),
+            FloorView::Gap(_) => match market {
+                MarketId::Kr => "러너가 그 세션에 정한 하한".to_string(),
+                MarketId::Us => "러너가 그 종목·세션에 정한 하한".to_string(),
+            },
+        }
+    }
+
+    /// The plan's `gaps[]` reason when there is no number (the desk shows it
+    /// as written, so it names no code identifier).
+    fn gap(&self) -> Option<&str> {
+        match self {
+            FloorView::Set(_) => None,
+            FloorView::Gap(why) => Some(why),
+        }
     }
 }
 
-/// The plan's `gaps[]` entry for the X-1 floor of `market`, on a plan whose
-/// entry sentences name it (the desk shows it as written, so it names no code
-/// identifier).
-const fn floor_gap(market: MarketId) -> &'static str {
+/// A set floor's words — the amount and what it rests on — from its
+/// `session_floor`; `None` when it is not a readable set floor.
+fn floor_words(market: MarketId, floor: &Value) -> Option<String> {
+    if floor["floor_status"].as_str() != Some("READY") {
+        return None;
+    }
+    let value = floor["value"].as_f64()?;
+    let sessions = floor["sample_sessions"].as_u64()?;
     match market {
-        MarketId::Kr => KR_FLOOR_GAP,
-        MarketId::Us => US_FLOOR_GAP,
+        MarketId::Kr => {
+            let eok = |v: f64| format!("{:.1}억", v / 1e8);
+            let quantile = floor["raw_quantile"].as_f64();
+            let basis = match (floor["basis"].as_str()?, quantile) {
+                ("regular_quantile_recalibrated", _) => "정규장 거래대금 분위".to_string(),
+                ("regular_quantile_clamped_low", Some(q)) => {
+                    format!("정규장 거래대금 분위 {}을 하한까지 올림", eok(q))
+                }
+                ("regular_quantile_clamped_high", Some(q)) => {
+                    format!("정규장 거래대금 분위 {}을 상한까지 내림", eok(q))
+                }
+                _ => return None,
+            };
+            Some(format!(
+                "하한 {} 원({basis}, 단면 {sessions}개)",
+                eok(value)
+            ))
+        }
+        MarketId::Us => {
+            let regular = floor["regular_share"].as_f64()?;
+            Some(format!(
+                "하한 {:.0}만 달러(1000만 달러 × 정규장 거래소 체결 거래량 비중 {}, 최근 {sessions}세션 중앙값)",
+                value / 1e4,
+                share(regular)
+            ))
+        }
     }
 }
-
-const KR_FLOOR_GAP: &str = "국장 장중 거래대금 하한은 러너가 세션마다 정규장 거래대금(분봉 합) 분포로 \
-다시 정한다 — 그 세션 값은 러너 상태 DB 에 남지 않고 러너 로그에만 있어 숫자를 보여 줄 수 없음";
-
-const US_FLOOR_GAP: &str = "미장 장중 거래대금 하한은 러너가 세션마다 종목별로 1000만 달러에 그 종목의 \
-정규장 거래소 체결 거래량 비중(최근 20세션 중앙값)을 곱해 정한다 — 그 값은 러너 상태 DB 에 남지 않고 러너 \
-로그에만 있어 숫자를 보여 줄 수 없음";
 
 fn gap(field: &str, reason: &str) -> Value {
     json!({"field": field, "reason": reason})
@@ -1121,6 +1234,7 @@ fn condition_value(
     expression: Option<&str>,
     entry: Price,
     arm: Option<Price>,
+    floor_words: &str,
 ) -> Value {
     let Some(expression) = expression else {
         return json!({"code": role, "expression": null, "text": null, "blank_reason": "패키지에 이 조건식이 없음"});
@@ -1138,7 +1252,7 @@ fn condition_value(
         Some("TRIGGER") => Some(format!(
             "무장 뒤 15분봉 종가 {} 이상 · 발화 틱 거래량 배수 2.0 이상 · 장중 누적 거래대금 {} 이상이면 진입 신호",
             money(market, entry),
-            turnover_floor_text(market)
+            floor_words
         )),
         _ => None,
     };
@@ -1413,8 +1527,10 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
     let invalid_price = coords
         .as_ref()
         .and_then(|c| scaled(c.entry, -TRIGGER_BREAK_BUFFER_BP, RoundMode::Up));
+    let turnover_floor = FloorView::of(input);
     let wait = wait_value(
         input,
+        &turnover_floor,
         coords.as_ref(),
         close,
         chase,
@@ -1426,9 +1542,12 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
         &zone_json,
     );
     // The X-1 floor is named only in the entry sentences of a plan with a
-    // trigger ([`turnover_floor_text`]); where it is named, its number is a gap.
-    if !wait["trigger"].is_null() {
-        gaps.push(gap("turnover_floor", floor_gap(market)));
+    // trigger ([`FloorView`]); where it is named without its number, the plan
+    // says why.
+    if !wait["trigger"].is_null()
+        && let Some(why) = turnover_floor.gap()
+    {
+        gaps.push(gap("turnover_floor", why));
     }
 
     // ── evidence ──
@@ -1744,6 +1863,7 @@ fn grade_value(runner: &RunnerView, grade: Option<&Value>) -> Value {
 #[allow(clippy::too_many_arguments)]
 fn wait_value(
     input: &PlanInput<'_>,
+    floor: &FloorView,
     coords: Option<&Coordinates>,
     close: Price,
     chase: Option<Price>,
@@ -1797,6 +1917,7 @@ fn wait_value(
             "text": text,
         });
     };
+    let floor_words = floor.words(market);
     let conditions = vec![
         condition_value(
             market,
@@ -1804,6 +1925,7 @@ fn wait_value(
             Some(input.ir.entry.can_arm.as_str()),
             c.entry,
             arm,
+            &floor_words,
         ),
         condition_value(
             market,
@@ -1811,6 +1933,7 @@ fn wait_value(
             Some(input.ir.entry.can_trigger.as_str()),
             c.entry,
             arm,
+            &floor_words,
         ),
         json!({
             "code": "FAMILY",
@@ -1848,7 +1971,7 @@ fn wait_value(
             Some(format!(
                 "15분봉 종가 {} 이상·발화 틱 거래량 2배 이상·장중 거래대금 {} 이상이면 진입",
                 money(market, c.entry),
-                turnover_floor_text(market)
+                floor_words
             )),
             chase.map(|p| format!("지정가 상한 {}", money(market, p))),
         ]
