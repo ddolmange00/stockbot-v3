@@ -109,6 +109,7 @@ from stockbot_io.providers.kis_minute import (  # noqa: E402
     KisMinuteHistory,
     MinuteDay,
 )
+from stockbot_io.universe import resolve_universe_path  # noqa: E402
 
 WRITER_ID = "stockbot_io.minute_backfill"
 TZ = {"KR": ZoneInfo("Asia/Seoul"), "US": ZoneInfo("America/New_York")}
@@ -199,7 +200,9 @@ def watchlist_symbols(path: Path, market: str) -> list[str]:
 
 
 def universe_symbols(path: Path, market: str) -> list[str]:
-    """`stockbot_universe.v1` members of ``market`` — the runner's own universe file (a shadow_config FILE source)."""
+    """`stockbot_universe.v1` members of ``market`` — the runner's own universe file (a shadow_config FILE source),
+    or of the version valid today in a versions folder (`data/state/us_universe`, `resolve_universe_path`)."""
+    path = resolve_universe_path(path)
     doc = _read(path)
     if not isinstance(doc, dict) or doc.get("schema") != "stockbot_universe.v1":
         raise ValueError(f"{path}: not a stockbot_universe.v1 document")

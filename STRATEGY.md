@@ -43,8 +43,9 @@
 
 | 항목 | KR | US |
 |---|---|---|
-| 시총 하한 | 1,000억 KRW [코드 `krx_universe.py`] | 3억 USD(방향 등급 계약값) [코드] |
-| 유동성 하한 | 20세션 거래대금 분위 0.6513 재교정, 클램프 [10억, 50억], 넓히기만 [코드] (2026-09 실값 28.07억) | 20일 ADV ≥ 1,000만 USD [코드] |
+| 시총 하한 | 1,000억 KRW [코드 `krx_universe.py`] | 3억 USD — NASDAQ 스크리너 시총, as-of 세션 기준 [코드 `stock_strategy::us_universe`] |
+| 유동성 하한 | 20세션 거래대금 분위 0.6513 재교정, 클램프 [10억, 50억], 넓히기만 [코드] (2026-09 실값 28.07억) | 20세션 평균 **공식** 거래대금 ≥ 1,000만 USD — 봉이 아니라 세션 기준 평균: 원천이 무체결로 밝힌 세션(무체결 표지, 또는 거래량 0·거래대금 없는 봉) = 0, 봉도 표지도 없는 세션·체결이 있는데 공식 거래대금이 없는 봉(`close × volume` 대용) = `NOT_READY`(통과 아님) (대표님·리드 2026-10-05) [코드 `stock_strategy::us_universe`] |
+| 구성·갱신 | 일봉이 있는 전 종목(`LAKE_D1`) + 발견 신호마다 §2 게이트 [코드 `universe_gate.rs`] | 상장 마스터(NASDAQ Symbol Directory 보통주) 중 NASDAQ·NYSE·AMEX 상장 + 위 두 하한 — **월 1회 판본** `US_LIQUIDITY_FLOOR@<valid_from>.json`(근거 Parquet 동봉, 판본 전부 보존·덮어쓰기 없음, 135 종목 레거시 목록 대체, 대표님 2026-10-05) [코드 `stock-host` `us_universe` · bin `us-universe`] · 발견 신호마다 같은 두 하한 [코드 `us_universe_gate.rs`] · 보유 lot 종목은 판본에서 빠져도 배포에 남는다 [코드 `deploy.rs` `keep_held`] |
 | 하한의 의미 | "들어갈 수 있는가"가 아니라 **"참여율 1% 로 5거래일 안에 나올 수 있는가"**. 포지션 notional ≤ ADV × 1% × 5 | 시장충격 √법칙: 참여율 1% 에서 충격은 가격 노이즈에 묻힘(R² ≈ 2.5×10⁻³) [C] |
 | 종목 상태 | 거래정지·관리·투자위험·경고·정리매매 HARD 제외 [코드] | 동일 |
 | 데이터 품질 | STALE/CORRUPT 병렬 판정, 둘 다 보고, dirty 심볼 scout 제외 [코드] | yfinance 벌크는 구조적 WARN [코드] |

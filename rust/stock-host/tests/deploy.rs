@@ -217,7 +217,14 @@ impl World {
                 last(&kr, MarketId::Kr),
                 0,
             ),
-            daily_rows(&rule, &["AAPL", "SPY"], from, last(&rule, MarketId::Us), 4),
+            // MSFT is in no universe file of the fixture but one's held lot.
+            daily_rows(
+                &rule,
+                &["AAPL", "MSFT", "SPY"],
+                from,
+                last(&rule, MarketId::Us),
+                4,
+            ),
         ] {
             for (partition, rows) in months {
                 writer
@@ -1500,4 +1507,149 @@ fn the_paper_tables_are_passed_through_only_when_declared() {
     let config =
         ShadowConfig::load(&path, &generated.shadow_config_sha256).expect("the config loads");
     assert_eq!(config.paper_venues().len(), 1);
+}
+
+/// The US universe from a folder of versions (the §2 producer's,
+/// `stock_host::us_universe`): the version valid on the session the
+/// deployment trades next. An instrument the target holds an open lot of stays
+/// in the universe whatever that version says — on the venue the running
+/// deployment gives it — and is reported; a held lot no venue is known of
+/// refuses rather than lose its exit.
+#[test]
+fn a_versions_folder_reads_the_version_valid_next_and_a_held_lot_stays() {
+    let world = World::new();
+    let today = local(MarketId::Us, wall_ns());
+    let folder = world.root.0.join("us_universe");
+    std::fs::create_dir(&folder).expect("folder");
+    let version = |valid_from: NaiveDate, ids: &[&str]| {
+        let members: Vec<Value> = ids
+            .iter()
+            .map(|id| {
+                json!({"instrument_id": id, "symbol": id, "kis_excd": "NAS",
+                       "listing_exchange": "NASDAQ", "name": id})
+            })
+            .collect();
+        let path = folder.join(format!("US_LIQUIDITY_FLOOR@{valid_from}.json"));
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&json!({
+                "schema": "stockbot_universe.v1", "universe_id": "US_LIQUIDITY_FLOOR",
+                "version": valid_from.to_string(), "market": "US", "id_scheme": "raw",
+                "valid_from": valid_from.to_string(), "members": members,
+            }))
+            .expect("json"),
+        )
+        .expect("version written");
+        path
+    };
+    version(today - Days::new(60), &["AAPL", "MSFT"]);
+    let current = version(today - Days::new(10), &["AAPL"]);
+    // Not valid yet: not read.
+    version(today + Days::new(300), &["MSFT"]);
+
+    let generated = world
+        .init(&folder, world.start)
+        .unwrap_or_else(|error| panic!("{error}"));
+    let (_, source, instruments, ..) = generated
+        .universes
+        .iter()
+        .find(|(market, ..)| *market == MarketId::Us)
+        .expect("US universe");
+    assert!(
+        source.starts_with(&current.display().to_string()) && source.contains("valid on"),
+        "{source}"
+    );
+    assert_eq!(*instruments, 1);
+    let venues = world.out().join(deploy::US_VENUES_FILE);
+    assert_eq!(read_json(&venues), json!({"AAPL": "NAS"}));
+
+    // MSFT is held: an open lot in the target's runtime database (AMZN's lot
+    // is closed, the KR one's ticker is listed by the KR universe already).
+    let state = world.root.0.join("state");
+    std::fs::create_dir_all(&state).expect("state");
+    let db = rusqlite::Connection::open(state.join("runtime.sqlite")).expect("database");
+    db.execute_batch(
+        "CREATE TABLE open_positions (position_id TEXT PRIMARY KEY, market TEXT NOT NULL, \
+         instrument_id TEXT NOT NULL, qty_raw INTEGER NOT NULL);
+         INSERT INTO open_positions VALUES ('p-msft', 'US', 'MSFT', 10), \
+         ('p-amzn', 'US', 'AMZN', 0), ('p-kr', 'KR', '005930', 3);",
+    )
+    .expect("lots");
+    drop(db);
+    // The running deployment's venue map does not name it: refused, not
+    // dropped.
+    let error = world
+        .init(&folder, world.start)
+        .expect_err("a held lot without a venue");
+    let message = error.to_string();
+    assert!(
+        message.contains("MSFT is held") && message.contains("names no venue"),
+        "{message}"
+    );
+    // The deployment that held it ran MSFT on NAS.
+    std::fs::write(
+        &venues,
+        serde_json::to_vec(&json!({"AAPL": "NAS", "MSFT": "NAS"})).expect("json"),
+    )
+    .expect("running venues");
+    let generated = world
+        .init(&folder, world.start)
+        .unwrap_or_else(|error| panic!("{error}"));
+    let shadow = read_json(&world.out().join(deploy::SHADOW_CONFIG_FILE));
+    let us: Vec<(String, Value)> = shadow["instruments"]
+        .as_array()
+        .expect("instruments")
+        .iter()
+        .filter(|instrument| instrument["venue_symbol"]["market"] == "US")
+        .map(|instrument| {
+            (
+                instrument["instrument_id"].as_str().expect("id").to_owned(),
+                instrument["exchange"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        us,
+        [
+            ("AAPL".to_owned(), json!("NASD")),
+            ("MSFT".to_owned(), json!("NASD"))
+        ]
+    );
+    assert_eq!(read_json(&venues), json!({"AAPL": "NAS", "MSFT": "NAS"}));
+    assert!(
+        generated
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("MSFT is held") && warning.contains("kept for its lot")),
+        "{:?}",
+        generated.warnings
+    );
+    assert!(
+        !generated
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("AMZN") || warning.contains("005930 is held")),
+        "{:?}",
+        generated.warnings
+    );
+
+    // A folder with no version valid yet is refused.
+    let early = world.root.0.join("us_universe_early");
+    std::fs::create_dir(&early).expect("folder");
+    std::fs::copy(
+        folder.join(format!(
+            "US_LIQUIDITY_FLOOR@{}.json",
+            today + Days::new(300)
+        )),
+        early.join(format!(
+            "US_LIQUIDITY_FLOOR@{}.json",
+            today + Days::new(300)
+        )),
+    )
+    .expect("copied");
+    let error = world.init(&early, world.start).expect_err("nothing valid");
+    assert!(
+        error.to_string().contains("no universe version is valid"),
+        "{error}"
+    );
 }

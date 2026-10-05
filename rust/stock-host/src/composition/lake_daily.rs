@@ -1034,6 +1034,19 @@ impl LakeDailyBackfill {
     /// its market — never a second table. Refused: no instrument, a blank one,
     /// a blank route, and a range whose first date is after its last.
     pub fn new(boot: &BootInputs, history: DailyHistory) -> Result<Self, SourceError> {
+        let calendar = boot.calendar_handle(history.market);
+        Self::with_calendar(calendar, history)
+    }
+
+    /// [`LakeDailyBackfill::new`] judged against `calendar` — for a reader
+    /// with no boot artifact that reads the market on its rule calendar (the
+    /// US universe producer, `crate::us_universe`, on the NYSE rule the
+    /// deployment's US calendar is). The same refusals, and a calendar of
+    /// another market is refused too.
+    pub fn with_calendar(
+        calendar: Arc<dyn MarketCalendar + Send + Sync>,
+        history: DailyHistory,
+    ) -> Result<Self, SourceError> {
         if history.from > history.to {
             return Err(SourceError::Contract(format!(
                 "the backfill range {}..={} is inverted",
@@ -1044,7 +1057,13 @@ impl LakeDailyBackfill {
         if history.route.trim().is_empty() {
             return Err(SourceError::Contract("a backfill names its route".into()));
         }
-        let calendar = boot.calendar_handle(history.market);
+        if calendar.market() != history.market {
+            return Err(SourceError::Contract(format!(
+                "a {} backfill reads a {} calendar",
+                history.market,
+                calendar.market()
+            )));
+        }
         Ok(Self { history, calendar })
     }
 
@@ -1427,4 +1446,18 @@ fn daily_partition(market: MarketId, month: NaiveDate) -> Result<String, SourceE
     path.strip_prefix(&prefix)
         .map(str::to_string)
         .ok_or_else(|| SourceError::Contract(format!("{path} is not below {prefix}")))
+}
+
+/// Whether the lake at `root` (the `bars` dataset's root, as
+/// [`DailyHistory::root`]) holds a committed daily generation of `market` for
+/// the month of `day` — the month [`LakeDailyBackfill::backfill`] reads, or
+/// refuses without ([`SourceError::ProvenanceMissing`]).
+pub fn month_committed(root: &Path, market: MarketId, day: NaiveDate) -> Result<bool, SourceError> {
+    let month = day
+        .with_day(1)
+        .ok_or_else(|| SourceError::Contract(format!("{day} has no first of the month")))?;
+    let partition = daily_partition(market, month)?;
+    let dir = stock_lake::layout::partition_dir(root, BARS_DATASET, &partition)
+        .map_err(|error| SourceError::Contract(error.to_string()))?;
+    Ok(dir.join(stock_lake::layout::CURRENT_FILE).is_file())
 }

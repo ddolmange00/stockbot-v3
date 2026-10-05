@@ -68,7 +68,14 @@
 //!    context, never a universe member. Every row of the range must fall on an
 //!    open day of its market's calendar; an open day with no row at all is
 //!    reported as a lake hole, and rows labelled off their session's regular
-//!    open (read by their session date) are counted in a warning.
+//!    open (read by their session date) are counted in a warning. A `FILE`
+//!    path naming a folder of versions (the US universe's,
+//!    `crate::us_universe`) reads the version valid on the session the
+//!    deployment trades next (`us_universe::latest_valid`). Every instrument
+//!    the target holds an open lot of (`<state_dir>/runtime.sqlite`,
+//!    `open_positions`, read-only) stays in the universe whatever the file
+//!    says, each one reported: its protective exit is the runner's to manage —
+//!    a US one on the venue the running deployment's `us_venues.json` gives it.
 //! 5. **Written, then loaded.** `boot.json` → `BootInputs::load` and the
 //!    collector's `schedule::calendars_from_boot`, `shadow_config.json` →
 //!    `ShadowConfig::load`, `host_deployment.json` → `Deployment::load`,
@@ -361,7 +368,10 @@ pub enum UniverseDecl {
         #[serde(default)]
         from: Option<NaiveDate>,
     },
-    /// The members of a `stockbot_universe.v1` file.
+    /// The members of a `stockbot_universe.v1` file — or, when `path` is a
+    /// folder of versions (`<universe id>@<valid_from>.json`, the US
+    /// universe's), of the version valid on the session the deployment trades
+    /// next.
     #[serde(rename = "FILE")]
     File { path: PathBuf },
 }
@@ -708,6 +718,13 @@ impl Calendars {
             MarketId::Us => self.us.is_trading_day(day).ok(),
         };
         verdict.ok_or_else(|| refuse(format!("the {market} calendar has no verdict for {day}")))
+    }
+
+    /// The session a deployment made at `now_ns` trades next: the market-local
+    /// day's while its regular session has not closed, else the next one.
+    /// (`us_universe::session_traded_next`, the bin's `latest --next-session`).
+    fn next_session(&self, market: MarketId, now_ns: i64) -> Result<NaiveDate> {
+        crate::us_universe::session_traded_next(self.calendar(market), now_ns).map_err(refuse)
     }
 
     /// The last trading day before `now`'s market-local date.
@@ -1088,6 +1105,31 @@ struct Universe {
     /// `{ticker: NAS|NYS|AMS}`, US only.
     venues: BTreeMap<String, String>,
     source: String,
+    /// The held instruments the source did not list, kept for their lots
+    /// ([`keep_held`]).
+    kept: Vec<String>,
+}
+
+/// An instrument's `venue_symbol`, as `shadow_config.v1` declares it.
+fn venue_symbol(market: MarketId, id: &str) -> Value {
+    json!({"market": market.code(), "symbol": id, "valid_from_ns": 0, "valid_to_ns": null})
+}
+
+/// A universe file: `path` itself, or the version of the folder `path` valid
+/// on `on` (`us_universe::latest_valid`).
+fn universe_file(path: &Path, on: NaiveDate) -> Result<PathBuf> {
+    if !path.is_dir() {
+        return Ok(path.to_path_buf());
+    }
+    crate::us_universe::latest_valid(path, on)
+        .map_err(refuse)?
+        .ok_or_else(|| {
+            refuse(format!(
+                "{}: no universe version is valid on {on} (the session the deployment trades \
+                 next)",
+                path.display()
+            ))
+        })
 }
 
 fn universe(
@@ -1095,10 +1137,10 @@ fn universe(
     decl: &UniverseDecl,
     scan: &LakeScan,
     benchmark: Option<&str>,
-    from: NaiveDate,
-    to: NaiveDate,
+    (from, to): (NaiveDate, NaiveDate),
+    on: NaiveDate,
 ) -> Result<Universe> {
-    let symbol = |id: &str| json!({"market": market.code(), "symbol": id, "valid_from_ns": 0, "valid_to_ns": null});
+    let symbol = |id: &str| venue_symbol(market, id);
     match decl {
         UniverseDecl::LakeD1 { from: window } => {
             if market == MarketId::Us {
@@ -1132,9 +1174,12 @@ fn universe(
                 instruments,
                 venues: BTreeMap::new(),
                 source: format!("LAKE_D1 {first}..={to}"),
+                kept: Vec::new(),
             })
         }
-        UniverseDecl::File { path } => {
+        UniverseDecl::File { path: named } => {
+            let resolved = universe_file(named, on)?;
+            let path = &resolved;
             let file: UniverseFile = json_file(path, "universe file")?;
             if file.schema != UNIVERSE_SCHEMA || file.market != market.code() {
                 return Err(refuse(format!(
@@ -1198,10 +1243,124 @@ fn universe(
             Ok(Universe {
                 instruments,
                 venues,
-                source: path.display().to_string(),
+                source: if resolved == *named {
+                    path.display().to_string()
+                } else {
+                    format!(
+                        "{} (the version of {} valid on {on})",
+                        path.display(),
+                        named.display()
+                    )
+                },
+                kept: Vec::new(),
             })
         }
     }
+}
+
+/// The instruments the target deployment holds open lots of, and the venue
+/// map it runs on ([`held_instruments`], [`running_venues`]).
+struct Held {
+    ids: BTreeSet<String>,
+    venues: BTreeMap<String, String>,
+}
+
+/// The instruments of `market` the target's runtime holds an open lot of —
+/// `open_positions` rows with a quantity, `<state_dir>/runtime.sqlite` opened
+/// read-only; none when there is no database yet (a first deployment). A
+/// database that cannot be read refuses: a held lot whose instrument the
+/// universe dropped would lose its protective exit.
+fn held_instruments(state_dir: &Path, market: MarketId) -> Result<BTreeSet<String>> {
+    let path = state_dir.join(packages::RUNTIME_DATABASE);
+    if !path.is_file() {
+        return Ok(BTreeSet::new());
+    }
+    let unread = |error: rusqlite::Error| {
+        refuse(format!(
+            "{}: the open lots cannot be read ({error}) — a lot the universe dropped would lose \
+             its protective exit",
+            path.display()
+        ))
+    };
+    let connection = rusqlite::Connection::open_with_flags(
+        &path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(unread)?;
+    let mut statement = connection
+        .prepare(
+            "SELECT DISTINCT instrument_id FROM open_positions \
+             WHERE market = ?1 AND qty_raw != 0 ORDER BY instrument_id",
+        )
+        .map_err(unread)?;
+    let ids = statement
+        .query_map([market.code()], |row| row.get::<_, String>(0))
+        .map_err(unread)?
+        .collect::<std::result::Result<BTreeSet<String>, _>>()
+        .map_err(unread)?;
+    Ok(ids)
+}
+
+/// The venue map the deployment in `output_dir` runs on now (its
+/// `us_venues.json`, the last `deploy init`'s); empty when there is none.
+fn running_venues(output_dir: &Path) -> Result<BTreeMap<String, String>> {
+    let path = output_dir.join(US_VENUES_FILE);
+    if !path.is_file() {
+        return Ok(BTreeMap::new());
+    }
+    json_file(&path, "the running deployment's venue map")
+}
+
+/// Adds to `universe` each instrument of `market` the target holds an open
+/// lot of that the universe does not list (4f 2026-10-05: the runner manages
+/// a held lot whatever the next universe file says; the §2 gate stands before
+/// a new entry only). A held instrument needs its daily rows like any member,
+/// and a US one a venue — the running deployment's.
+fn keep_held(
+    universe: &mut Universe,
+    market: MarketId,
+    scan: &LakeScan,
+    held: &Held,
+) -> Result<()> {
+    let listed: BTreeSet<String> = universe
+        .instruments
+        .iter()
+        .map(|instrument| instrument.instrument_id.clone())
+        .collect();
+    for id in held.ids.iter().filter(|id| !listed.contains(*id)) {
+        if !scan.rows.contains_key(id) {
+            return Err(refuse(format!(
+                "{id} is held (an open {market} lot) and the lake holds no committed D1 row of \
+                 it in the backfill range: the runner could not value the lot"
+            )));
+        }
+        let exchange = match market {
+            MarketId::Kr => None,
+            MarketId::Us => {
+                let code = held.venues.get(id).ok_or_else(|| {
+                    refuse(format!(
+                        "{id} is held (an open US lot), {} does not list it, and the running \
+                         deployment's {US_VENUES_FILE} names no venue of it",
+                        universe.source
+                    ))
+                })?;
+                let exchange = us_exchange(code).ok_or_else(|| {
+                    refuse(format!(
+                        "{id} is held (an open US lot) on venue `{code}`, not NAS/NYS/AMS"
+                    ))
+                })?;
+                universe.venues.insert(id.clone(), code.clone());
+                Some(exchange)
+            }
+        };
+        universe.instruments.push(InstrumentOut {
+            instrument_id: id.clone(),
+            venue_symbol: venue_symbol(market, id),
+            exchange,
+        });
+        universe.kept.push(id.clone());
+    }
+    Ok(())
 }
 
 // ── the documents ────────────────────────────────────────────────────────────
@@ -2128,16 +2287,33 @@ fn generate(operator: OperatorFile, now_ns: i64) -> Result<Generated> {
             )));
         }
         let benchmark = benchmark.filter(|_| gate);
-        let universe = universe(
+        let mut universe = universe(
             market,
             &decl.universe,
             &scan,
             benchmark.as_deref(),
-            from,
-            to,
+            (from, to),
+            calendars.next_session(market, now_ns)?,
         )?;
         if universe.instruments.is_empty() {
             return Err(refuse(format!("markets.{code}: the universe is empty")));
+        }
+        let held = Held {
+            ids: held_instruments(&operator.paths.state_dir, market)?,
+            venues: running_venues(&operator.paths.output_dir)?,
+        };
+        keep_held(&mut universe, market, &scan, &held)?;
+        for id in &universe.kept {
+            warnings.push(format!(
+                "markets.{code}.universe: {id} is held (an open lot in {}) and not in {} — kept \
+                 for its lot; the §2 gate stands before any new entry",
+                operator
+                    .paths
+                    .state_dir
+                    .join(packages::RUNTIME_DATABASE)
+                    .display(),
+                universe.source
+            ));
         }
         // Every row the backfill reads — the universe's and the benchmark's —
         // converts; an open day with no row at all is a lake hole.

@@ -46,7 +46,8 @@ use super::derive_reference::ReferenceBook;
 use super::liquidity_floor::{KrFloorReading, cap_as_of, kr_floor, month_anchor};
 use super::runner_inputs::{DesignationReading, LakeInputs};
 
-/// One KR discovery the gate left out (`runner.rs`
+/// One discovery a §2 universe gate left out — this KR gate's or the US
+/// floors' (`us_universe_gate.rs`) — (`runner.rs`
 /// `TickReport::universe_excluded`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct UniverseExclusion {
@@ -56,7 +57,8 @@ pub struct UniverseExclusion {
     pub strategy: String,
     /// The session of the detection's daily bar.
     pub session: NaiveDate,
-    /// `BELOW_MARKET_CAP` · `BELOW_LIQUIDITY` · `DESIGNATED` · `NOT_READY`.
+    /// `BELOW_MARKET_CAP` · `BELOW_LIQUIDITY` · `DESIGNATED` (KR) ·
+    /// `NOT_READY`.
     pub code: &'static str,
     /// What was read.
     pub detail: String,

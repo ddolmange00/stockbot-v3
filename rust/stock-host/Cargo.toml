@@ -58,6 +58,12 @@ path = "src/bin/stockctl.rs"
 name = "stock-launch"
 path = "src/bin/stock-launch.rs"
 
+# The STRATEGY §2 US universe file, monthly (`us_universe`): `build` writes a
+# version from the lake, `latest` names the version valid on a date.
+[[bin]]
+name = "us-universe"
+path = "src/bin/us-universe.rs"
+
 [dependencies]
 stock-domain = { path = "../stock-domain" }
 stock-runtime = { path = "../stock-runtime" }
@@ -90,6 +96,9 @@ stock-broker-kis = { path = "../stock-broker-kis", features = ["net"] }
 # the lake (`kis_venue::load_contest_universe`); already in the graph through
 # stock-lake.
 arrow = { workspace = true }
+# The US universe's evidence file (`us_universe`); already in the graph
+# through stock-lake and stock-analysis.
+parquet = { workspace = true }
 chrono = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }

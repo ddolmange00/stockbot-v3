@@ -11,6 +11,11 @@
   의 상장 거래소를 붙였다. 선별된 유니버스가 아니라 레거시 선정을 물려받은 집합이다(파일의
   ``construction_rule``). 정본(STRATEGY §2)에는 US 하한(시총 3억 USD · 20일 ADV 1,000만 USD)만 있고
   멤버 목록은 없다.
+* ``US_LIQUIDITY_FLOOR@<valid_from>.json`` — 그 §2 US 하한으로 매달 만드는 판본(대표님 2026-10-05,
+  135 종목 대체). 생성기는 Rust ``us-universe build``(``rust/stock-host/src/us_universe.rs``), 판본은
+  ``data/state/us_universe/`` 에 모두 남고 덮어쓰지 않는다. 판본 폴더를 넘기면 그날 유효한 판본
+  (``valid_from`` ≤ 날짜 중 가장 늦은 것)을 읽는다 — :func:`latest_valid`, Rust ``us_universe::latest_valid``
+  와 같은 규칙.
 
 검증은 읽을 때 한다 — 파일이 틀리면 수집이 조용히 줄지 않고 오류다.
 """
@@ -20,8 +25,10 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 SCHEMA = "stockbot_universe.v1"
 #: KIS 해외 시세 TR 의 거래소 코드(`EXCD`). 미국은 이 셋뿐이다(`rust/stock-stream/src/hot.rs` `UsVenue`).
@@ -78,8 +85,74 @@ def _text(item: dict[str, Any], key: str, where: str) -> str:
     return value
 
 
+def latest_valid(directory: Path | str, on: date) -> Path | None:
+    """판본 폴더에서 ``on`` 에 유효한 판본 — ``<universe_id>@<valid_from>.json`` 중 ``valid_from`` ≤ ``on``
+    인 가장 늦은 것. 아직 유효한 판본이 없으면 None.
+
+    두 유니버스의 판본이 한 폴더에 있으면(어느 쪽인지 추측하지 않는다), 고른 파일의 이름과 내용
+    (``universe_id`` · ``valid_from``)이 다르면(이름을 바꾼 판본) :class:`UniverseError`.
+    """
+    folder = Path(directory)
+    ids: set[str] = set()
+    best: tuple[date, str, Path] | None = None
+    for path in folder.iterdir():
+        if not path.is_file() or not path.name.endswith(".json") or "@" not in path.name:
+            continue
+        universe_id, _, day = path.name[: -len(".json")].rpartition("@")
+        try:
+            valid_from = datetime.strptime(day, "%Y-%m-%d").date()
+        except ValueError:
+            continue
+        ids.add(universe_id)
+        if valid_from <= on and (best is None or valid_from > best[0]):
+            best = (valid_from, universe_id, path)
+    if len(ids) > 1:
+        raise UniverseError(
+            f"{folder}: {len(ids)} 유니버스의 판본이 섞여 있다({sorted(ids)}) — 파일을 이름하라"
+        )
+    if best is None:
+        return None
+    valid_from, universe_id, path = best
+    try:
+        doc = json.loads(path.read_bytes().decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise UniverseError(f"{path}: JSON 이 아니다 ({type(exc).__name__})") from exc
+    if (
+        not isinstance(doc, dict)
+        or doc.get("schema") != SCHEMA
+        or doc.get("universe_id") != universe_id
+        or doc.get("valid_from") != valid_from.isoformat()
+    ):
+        raise UniverseError(
+            f"{path}: 이름은 {universe_id} {valid_from} 부터, 내용은 "
+            f"{doc.get('universe_id') if isinstance(doc, dict) else None} "
+            f"{doc.get('valid_from') if isinstance(doc, dict) else None} 부터 — 이름을 바꾼 판본은 읽지 않는다"
+        )
+    return path
+
+
+def us_today() -> date:
+    """뉴욕의 오늘 — 판본 폴더를 날짜 없이 읽을 때의 기준일(Rust ``us-universe latest`` 의 기본값과 같다)."""
+    return datetime.now(ZoneInfo("America/New_York")).date()
+
+
+def resolve_universe_path(path: Path | str, on: date | None = None) -> Path:
+    """파일이면 그대로, 판본 폴더면 ``on``(기본 :func:`us_today`)에 유효한 판본. 유효한 판본이 없으면
+    :class:`UniverseError` — 빈 유니버스로 읽지 않는다."""
+    target = Path(path)
+    if not target.is_dir():
+        return target
+    day = on if on is not None else us_today()
+    found = latest_valid(target, day)
+    if found is None:
+        raise UniverseError(f"{target}: {day} 에 유효한 판본이 없다")
+    return found
+
+
 def load_universe(path: Path | str = US_DEFAULT_UNIVERSE) -> Universe:
-    """파일을 읽어 검증한다. 형식·중복·거래소 코드 위반은 :class:`UniverseError`."""
+    """파일을 읽어 검증한다(판본 폴더면 오늘 유효한 판본, :func:`resolve_universe_path`).
+    형식·중복·거래소 코드 위반은 :class:`UniverseError`."""
+    path = resolve_universe_path(path)
     raw = Path(path).read_bytes()
     try:
         doc = json.loads(raw.decode("utf-8"))
@@ -257,7 +330,10 @@ __all__ = [
     "Universe",
     "UniverseError",
     "UniverseMember",
+    "latest_valid",
     "load_benchmarks",
     "load_reference_etfs",
     "load_universe",
+    "resolve_universe_path",
+    "us_today",
 ]

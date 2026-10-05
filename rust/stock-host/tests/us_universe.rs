@@ -1,0 +1,732 @@
+//! Golden: the `STRATEGY.md` §2 US universe (owner 2026-10-05) — the
+//! runner's discovery gate (`composition::us_universe_gate`: the floors at the
+//! detection's session, in the KR gate's exclusion codes) and the monthly
+//! producer (`us_universe`: a version from the lake, its evidence, the
+//! version valid on a date).
+//!
+//! The producer reads the US daily lake under the commit clock — a
+//! `GENERATION_COMMIT` bar is knowable from its commit instant, the wall clock
+//! when the fixture is written — so its fixture is laid out around today, as
+//! the deploy golden's is.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use chrono::{DateTime, Datelike, NaiveDate};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use stock_data::calendar::{MarketCalendar, UsRuleCalendar};
+use stock_data::resample::session_interval;
+use stock_domain::arrow_schema::Timeframe;
+use stock_domain::market::MarketId;
+use stock_domain::numeric::Fixed;
+use stock_domain::quality::Quality;
+use stock_host::composition::BarStore;
+use stock_host::composition::derive_reference::{ReferenceBook, ReferenceFact, ReferenceSource};
+use stock_host::composition::universe_gate::completed_session;
+use stock_host::composition::us_universe_gate::{detail, exclusion_code, judge};
+use stock_host::us_universe::{BuildRequest, Outcome, build, latest_valid, session_traded_next};
+use stock_provider::orchestrator::registry::ProviderId;
+use stock_strategy::registry::capability::{CapabilityId, builtin};
+use stock_strategy::us_universe::{US_ADV_SESSIONS, UsVerdict};
+use stock_stream::facts::NormalizedFact;
+use stock_stream::pipeline::{BarRow, CommitUnit, LakeWriter};
+
+const NS: i64 = 1_000_000_000;
+const MINUTE: i64 = 60 * NS;
+const HOUR: i64 = 60 * MINUTE;
+const DAY: i64 = 24 * HOUR;
+
+fn date(text: &str) -> NaiveDate {
+    text.parse().expect("date")
+}
+
+fn nyse() -> Arc<dyn MarketCalendar + Send + Sync> {
+    Arc::new(UsRuleCalendar::nyse("us-universe-golden").expect("the NYSE rule"))
+}
+
+/// `(regular open, completion)` of the US session on `day`.
+fn session(calendar: &dyn MarketCalendar, day: NaiveDate) -> (i64, i64) {
+    let interval = session_interval(Timeframe::D1, calendar, day)
+        .expect("a verdict")
+        .expect("a session");
+    (interval.start_ns, interval.end_ns)
+}
+
+// ── the runner's gate ───────────────────────────────────────────────────────
+
+/// The detection's session: its window is 2026-09-04 ..= 2026-10-02, Labor
+/// Day left out.
+const DETECTED: &str = "2026-10-02";
+
+/// A completed US `D1` fact of `instrument` on `day` whose official traded
+/// value is `usd`, or none — available at the session's completion.
+fn gate_bar(
+    calendar: &dyn MarketCalendar,
+    instrument: &str,
+    day: NaiveDate,
+    usd: Option<f64>,
+) -> NormalizedFact {
+    let (_, end) = session(calendar, day);
+    let p = |raw: i64| Fixed::new(raw, 4).expect("price");
+    let mut values = BTreeMap::from([
+        ("open".to_string(), p(500_000)),
+        ("high".to_string(), p(510_000)),
+        ("low".to_string(), p(495_000)),
+        ("close".to_string(), p(505_000)),
+        ("volume".to_string(), Fixed::new(200_000, 0).expect("count")),
+    ]);
+    if let Some(usd) = usd {
+        values.insert("turnover".to_string(), p((usd * 10_000.0) as i64));
+    }
+    NormalizedFact {
+        provider: ProviderId::new("US_DAILY").expect("provider"),
+        route: "us-d1".into(),
+        instrument: instrument.into(),
+        market: MarketId::Us,
+        occurred_at_ns: end,
+        available_at_ns: end,
+        ingested_at_ns: end + NS,
+        revision: 0,
+        quality: Quality::Healthy,
+        values,
+        codes: BTreeMap::new(),
+        flags: BTreeMap::new(),
+    }
+}
+
+#[test]
+fn a_us_discovery_must_clear_the_floors_or_says_why_not() {
+    let calendar = nyse();
+    let detected = date(DETECTED);
+    let (_, close) = session(calendar.as_ref(), detected);
+    let window =
+        stock_strategy::us_universe::session_window(calendar.as_ref(), detected, US_ADV_SESSIONS)
+            .expect("window");
+    assert_eq!(window.first(), Some(&date("2026-09-04")));
+
+    let mut store = BarStore::from_capabilities(&builtin())
+        .with_calendar(calendar.clone())
+        .expect("calendar");
+    let d1 = CapabilityId("OHLCV.D1".into());
+    // `(ticker, usd per session, the session without a bar, the session
+    // without an official value)`.
+    let traded: [(&str, f64, Option<usize>, Option<usize>); 6] = [
+        ("LIQUID", 20_000_000.0, None, None),
+        ("SMALL", 20_000_000.0, None, None),
+        ("THIN", 8_000_000.0, None, None),
+        ("HALTED", 20_000_000.0, Some(11), None),
+        ("PROXY", 20_000_000.0, None, Some(3)),
+        ("LATECAP", 20_000_000.0, None, None),
+    ];
+    for (ticker, usd, missing, proxy) in traded {
+        for (index, day) in window.iter().enumerate() {
+            if missing == Some(index) {
+                continue;
+            }
+            let fact = gate_bar(
+                calendar.as_ref(),
+                ticker,
+                *day,
+                (proxy != Some(index)).then_some(usd),
+            );
+            let at = fact.ingested_at_ns;
+            store.admit(&d1, &fact, at).expect("admitted");
+        }
+    }
+    let cap = |ticker: &str| if ticker == "SMALL" { 1.0e8 } else { 5.0e9 };
+    let refs = ReferenceBook::from_rows(
+        traded
+            .iter()
+            .map(|(ticker, ..)| {
+                (
+                    MarketId::Us,
+                    (*ticker).to_string(),
+                    ReferenceFact {
+                        source: ReferenceSource::NasdaqScreener,
+                        as_of: detected,
+                        revision: 0,
+                        // LATECAP's row is admitted only after the decision.
+                        knowable_ns: if *ticker == "LATECAP" {
+                            close + 6 * HOUR
+                        } else {
+                            close + HOUR
+                        },
+                        sector: None,
+                        market_cap: Some(cap(ticker)),
+                    },
+                )
+            })
+            .collect(),
+    );
+    let at = close + 3 * HOUR;
+    let decide = |ticker: &str| {
+        let reading = judge(&store, &refs, calendar.as_ref(), ticker, detected, at);
+        (
+            exclusion_code(reading.verdict),
+            detail(&reading, detected),
+            reading,
+        )
+    };
+
+    let (code, _, reading) = decide("LIQUID");
+    assert_eq!(code, None, "{reading:?}");
+    assert_eq!(reading.adv_usd, Some(20_000_000.0));
+    assert_eq!(reading.market_cap_usd, Some(5.0e9));
+
+    let (code, text, _) = decide("SMALL");
+    assert_eq!(code, Some("BELOW_MARKET_CAP"));
+    assert_eq!(text, "MARKET_CAP 100000000 < 300000000 USD on 2026-10-02");
+    let (code, text, _) = decide("THIN");
+    assert_eq!(code, Some("BELOW_LIQUIDITY"));
+    assert!(text.starts_with("ADV20 8000000 < 10000000 USD"), "{text}");
+
+    // A session the store holds no bar of is not known: the store has no
+    // no-trade statement to count it 0 by.
+    let (code, text, reading) = decide("HALTED");
+    assert_eq!(code, Some("NOT_READY"), "{text}");
+    assert_eq!((reading.missing_sessions, reading.adv_usd), (1, None));
+    assert!(text.contains("거래대금 미상"), "{text}");
+    // `close × volume` is a proxy, never the rule's figure.
+    let (code, _, reading) = decide("PROXY");
+    assert_eq!(code, Some("NOT_READY"));
+    assert_eq!(reading.unofficial_sessions, 1);
+    // A cap admitted after the decision is not known at it.
+    let (code, text, reading) = decide("LATECAP");
+    assert_eq!(code, Some("NOT_READY"));
+    assert_eq!(reading.market_cap_usd, None);
+    assert!(text.starts_with("시총 미상"), "{text}");
+    // So is a bar received after it: at the session's own close nothing of
+    // the detection's day has arrived.
+    let early = judge(
+        &store,
+        &refs,
+        calendar.as_ref(),
+        "LIQUID",
+        detected,
+        close - 1,
+    );
+    assert_eq!(early.verdict, UsVerdict::NotReady);
+    assert_eq!(early.missing_sessions, 1);
+}
+
+/// The day a deployment reads a versions folder on: the session it trades
+/// next on the NYSE rule — today's until its regular close, then the next.
+#[test]
+fn a_deployment_reads_the_version_of_the_session_it_trades_next() {
+    let calendar = nyse();
+    let et = |day: &str, hour: u32| {
+        // 2026-10 is EDT: UTC-4.
+        let start = date(day)
+            .and_hms_opt(hour, 0, 0)
+            .expect("time")
+            .and_utc()
+            .timestamp_nanos_opt()
+            .expect("ns");
+        start + 4 * HOUR
+    };
+    let next = |at: i64| session_traded_next(calendar.as_ref(), at).expect("a session");
+    // Friday 2026-10-02: open, closed; the weekend; Monday before the open.
+    assert_eq!(next(et("2026-10-02", 10)), date("2026-10-02"));
+    assert_eq!(next(et("2026-10-02", 17)), date("2026-10-05"));
+    assert_eq!(next(et("2026-10-03", 12)), date("2026-10-05"));
+    assert_eq!(next(et("2026-10-05", 7)), date("2026-10-05"));
+    // A morning in Seoul is the US evening before: the next US session.
+    assert_eq!(next(et("2026-10-05", 18)), date("2026-10-06"));
+}
+
+// ── the producer ────────────────────────────────────────────────────────────
+
+fn wall_ns() -> i64 {
+    i64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("after the epoch")
+            .as_nanos(),
+    )
+    .expect("nanoseconds")
+}
+
+struct Temp(PathBuf);
+
+impl Temp {
+    fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "host-us-universe-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&path).expect("scratch directory");
+        Self(path)
+    }
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        assert_eq!(self.0.parent(), Some(std::env::temp_dir().as_path()));
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A candidate of the fixture: `(symbol, listing exchange, cap, usd per
+/// session)`. `ETFX` is a lake ticker the master does not list.
+const SPECS: [(&str, &str, Option<f64>, f64); 10] = [
+    ("BIG", "NASDAQ", Some(5.0e9), 50_000_000.0),
+    // Both floors met exactly: they are inclusive.
+    ("EDGE", "NYSE", Some(3.0e8), 10_000_000.0),
+    ("SMALL", "NYSE", Some(2.0e8), 50_000_000.0),
+    ("THIN", "NASDAQ", Some(1.0e9), 5_000_000.0),
+    // 19 sessions of 10.4M and one the source stated without a trade.
+    ("QUIET", "AMEX", Some(1.0e9), 10_400_000.0),
+    ("HALTED", "NASDAQ", Some(1.0e9), 50_000_000.0),
+    ("PROXY", "NYSE", Some(1.0e9), 50_000_000.0),
+    ("NOCAP", "NASDAQ", None, 50_000_000.0),
+    // Listed where KIS cannot address it: the collector holds no bar of it.
+    ("ARCAX", "ARCA", Some(5.0e9), 50_000_000.0),
+    ("ETFX", "-", None, 50_000_000.0),
+];
+
+/// Sessions laid out, oldest first: the last is collected for `BIG` only (the
+/// daily job still running), so a build without an as-of steps back over it.
+const SESSIONS: usize = 27;
+
+struct World {
+    _dir: Temp,
+    lake: PathBuf,
+    analysis: PathBuf,
+    master: PathBuf,
+    out: PathBuf,
+    sessions: Vec<NaiveDate>,
+    known_at: i64,
+}
+
+impl World {
+    /// The fixture; `gap` = a session (index into `sessions`) collected for
+    /// `BIG` and `EDGE` only.
+    fn new(gap: Option<usize>) -> World {
+        let dir = Temp::new();
+        let calendar = nyse();
+        let now = wall_ns();
+        // Every instant of the fixture lies days before the build's.
+        let last = completed_session(calendar.as_ref(), now - 2 * DAY).expect("a session");
+        let sessions =
+            stock_strategy::us_universe::session_window(calendar.as_ref(), last, SESSIONS)
+                .expect("sessions");
+        let n = sessions.len();
+        let quiet = n - 5;
+        let halted = n - 10;
+        let proxy = n - 15;
+
+        let lake = dir.0.join("lake");
+        let mut months: BTreeMap<String, (Vec<BarRow>, Vec<String>)> = BTreeMap::new();
+        for (index, day) in sessions.iter().enumerate() {
+            let (open, end) = session(calendar.as_ref(), *day);
+            let partition = format!(
+                "market=US/tf=D1/period={:04}-{:02}",
+                day.year(),
+                day.month()
+            );
+            let (rows, lineage) = months.entry(partition).or_default();
+            let only: Option<&[&str]> = if index == n - 1 {
+                Some(&["BIG"][..])
+            } else if gap == Some(index) {
+                Some(&["BIG", "EDGE"][..])
+            } else {
+                None
+            };
+            lineage.push(match only {
+                None => format!("coverage:D1:{day}:us_daily:ALL"),
+                Some(listed) => format!(
+                    "coverage:D1:{day}:us_daily:LISTED:{}:0123456789abcdef",
+                    listed.len()
+                ),
+            });
+            for (symbol, _, _, usd) in SPECS {
+                if symbol == "ARCAX" || only.is_some_and(|listed| !listed.contains(&symbol)) {
+                    continue;
+                }
+                if (symbol == "QUIET" && index == quiet) || (symbol == "HALTED" && index == halted)
+                {
+                    if symbol == "QUIET" {
+                        lineage.push(format!("bar-status:D1:{day}:NO_TRADE:QUIET"));
+                    }
+                    continue;
+                }
+                // $100.00 at price scale 2; the traded value at the same scale.
+                let turnover =
+                    (symbol != "PROXY" || index != proxy).then_some((usd * 100.0) as i64);
+                rows.push(BarRow {
+                    instrument_id: symbol.to_string(),
+                    market: "US".to_string(),
+                    ts_ns: open,
+                    open: 9_990,
+                    high: 10_020,
+                    low: 9_970,
+                    close: 10_000,
+                    price_scale: 2,
+                    volume: (usd / 100.0) as i64,
+                    turnover,
+                    pit_available_at_ns: end + 30 * MINUTE,
+                    quality: "HEALTHY".to_string(),
+                    source_id: "us_daily".to_string(),
+                    revision: 0,
+                    ingested_at_ns: Some(end + 30 * MINUTE + NS),
+                });
+            }
+        }
+        let mut writer = LakeWriter::new(lake.clone(), "us-universe-golden");
+        for (partition, (mut rows, lineage)) in months {
+            rows.sort_by(|a, b| (&a.instrument_id, a.ts_ns).cmp(&(&b.instrument_id, b.ts_ns)));
+            writer
+                .commit(&CommitUnit {
+                    partition,
+                    rows,
+                    source_revisions: lineage,
+                })
+                .expect("committed generation");
+        }
+
+        // The screener: a snapshot five sessions before the last, and one of
+        // the last session.
+        let analysis = dir.0.join("analysis");
+        let epoch = date("1970-01-01");
+        let mut references = Vec::new();
+        for day in [sessions[n - 6], sessions[n - 1]] {
+            let (_, end) = session(calendar.as_ref(), day);
+            for (symbol, _, cap, _) in SPECS {
+                let Some(cap) = cap else {
+                    continue;
+                };
+                references.push(screener_row(
+                    symbol,
+                    (day - epoch).num_days(),
+                    cap,
+                    end + HOUR,
+                ));
+            }
+        }
+        stock_analysis::ingest::ingest_reference(&analysis, "US", &references)
+            .expect("the screener rows are committed");
+
+        let master = dir.0.join("us_universe_master.json");
+        write_master(&master, now - 3 * DAY, |symbol| symbol != "ETFX");
+        let out = dir.0.join("universe");
+        World {
+            _dir: dir,
+            lake,
+            analysis,
+            master,
+            out,
+            sessions,
+            known_at: wall_ns(),
+        }
+    }
+
+    fn request(&self, as_of: Option<NaiveDate>) -> BuildRequest {
+        BuildRequest {
+            lake_root: self.lake.clone(),
+            analysis_root: self.analysis.clone(),
+            master: self.master.clone(),
+            out_dir: self.out.clone(),
+            known_at_ns: self.known_at,
+            as_of,
+        }
+    }
+}
+
+fn screener_row(
+    symbol: &str,
+    as_of_days: i64,
+    cap: f64,
+    staged: i64,
+) -> stock_analysis::staging::ReferenceRow {
+    use stock_lake::analysis_schema::{REFERENCE_NUMBER_COLUMNS, REFERENCE_TEXT_COLUMNS};
+    let mut numbers = vec![None; REFERENCE_NUMBER_COLUMNS.len()];
+    let at = REFERENCE_NUMBER_COLUMNS
+        .iter()
+        .position(|column| *column == "market_cap")
+        .expect("market_cap");
+    numbers[at] = Some(cap);
+    stock_analysis::staging::ReferenceRow {
+        instrument_id: symbol.to_string(),
+        market: "US".to_string(),
+        as_of_date: i32::try_from(as_of_days).expect("days"),
+        source_id: "nasdaq_screener".to_string(),
+        source_revision: format!("nasdaq_screener:{as_of_days}:us-universe-golden"),
+        texts: vec![None; REFERENCE_TEXT_COLUMNS.len()],
+        numbers,
+        shares_basis: None,
+        shares_as_of: None,
+        equity_as_of: None,
+        available_at_ns: Some(staged),
+        ingested_at_ns: staged,
+        quality: "HEALTHY".to_string(),
+        revision: 0,
+    }
+}
+
+/// The listing master, fetched at `fetched_ns`, of the symbols `keep` keeps.
+fn write_master(path: &Path, fetched_ns: i64, keep: impl Fn(&str) -> bool) {
+    let symbols: Vec<Value> = SPECS
+        .iter()
+        .filter(|(symbol, ..)| keep(symbol))
+        .map(|(symbol, exchange, ..)| {
+            json!({
+                "symbol": symbol, "name": format!("{symbol} Inc. - Common Stock"),
+                "name_ko": symbol, "name_en": symbol, "exchange": exchange,
+            })
+        })
+        .collect();
+    let document = json!({
+        "schema_version": "us_universe_master.v1",
+        "source": "nasdaqtrader_symbol_directory",
+        "source_date": "20261001",
+        "filter_revision": "common_stock_name_markers.v4",
+        "fetched_at_utc": DateTime::from_timestamp_nanos(fetched_ns).to_rfc3339(),
+        "counts": {}, "korean_names": {},
+        "symbols": symbols,
+    });
+    fs::write(path, serde_json::to_vec_pretty(&document).expect("json")).expect("master");
+}
+
+/// An evidence row: `(verdict, adv20_usd, traded, no-trade, unofficial,
+/// missing sessions)`.
+type EvidenceRow = (String, Option<f64>, u32, u32, u32, u32);
+
+fn evidence_rows(path: &Path) -> BTreeMap<String, EvidenceRow> {
+    use arrow::array::{Array, Float64Array, StringArray, UInt32Array};
+    use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+    let reader = ParquetRecordBatchReaderBuilder::try_new(fs::File::open(path).expect("evidence"))
+        .expect("parquet")
+        .build()
+        .expect("reader");
+    let mut out = BTreeMap::new();
+    for batch in reader {
+        let batch = batch.expect("batch");
+        let text = |name: &str| {
+            batch
+                .column_by_name(name)
+                .and_then(|column| column.as_any().downcast_ref::<StringArray>())
+                .expect(name)
+                .clone()
+        };
+        let count = |name: &str| {
+            batch
+                .column_by_name(name)
+                .and_then(|column| column.as_any().downcast_ref::<UInt32Array>())
+                .expect(name)
+                .clone()
+        };
+        let ids = text("instrument_id");
+        let verdicts = text("verdict");
+        let adv = batch
+            .column_by_name("adv20_usd")
+            .and_then(|column| column.as_any().downcast_ref::<Float64Array>())
+            .expect("adv20_usd")
+            .clone();
+        let (traded, quiet, unofficial, missing) = (
+            count("traded_sessions"),
+            count("no_trade_sessions"),
+            count("unofficial_sessions"),
+            count("missing_sessions"),
+        );
+        for row in 0..batch.num_rows() {
+            out.insert(
+                ids.value(row).to_string(),
+                (
+                    verdicts.value(row).to_string(),
+                    (!adv.is_null(row)).then(|| adv.value(row)),
+                    traded.value(row),
+                    quiet.value(row),
+                    unofficial.value(row),
+                    missing.value(row),
+                ),
+            );
+        }
+    }
+    out
+}
+
+#[test]
+fn a_version_is_every_candidate_judged_over_the_sessions_the_lake_collected() {
+    let world = World::new(None);
+    let s = &world.sessions;
+    let n = s.len();
+    let built = build(&world.request(None)).expect("built");
+
+    // The last session is collected for one candidate of eight: the as-of
+    // steps back to the session before it, and the version is valid from
+    // the session after that.
+    assert_eq!(built.outcome, Outcome::Written);
+    assert_eq!(built.as_of, s[n - 2]);
+    assert!(built.as_of_requested >= s[n - 1]);
+    assert_eq!(built.valid_from, s[n - 1]);
+    assert_eq!(built.window, (s[n - 1 - US_ADV_SESSIONS], s[n - 2]));
+    assert_eq!(
+        built.file,
+        world
+            .out
+            .join(format!("US_LIQUIDITY_FLOOR@{}.json", s[n - 1]))
+    );
+    assert_eq!(built.candidates, 9, "ETFX is not listed: no candidate");
+    let counts: Vec<(&str, usize)> = built.counts.iter().map(|(k, v)| (*k, *v)).collect();
+    assert_eq!(
+        counts,
+        [
+            ("BELOW_ADV", 2),
+            ("BELOW_CAP", 1),
+            ("MEMBER", 2),
+            ("NOT_COMMON", 0),
+            ("NOT_READY", 3),
+            ("UNSUPPORTED_EXCHANGE", 1),
+        ]
+    );
+    assert_eq!(
+        (
+            built.not_ready.session_missing,
+            built.not_ready.session_unofficial,
+            built.not_ready.cap_unknown
+        ),
+        (1, 1, 1)
+    );
+    assert_eq!(built.sessions.len(), US_ADV_SESSIONS);
+
+    // The file: a stockbot_universe.v1 of the members, with their figures.
+    let file: Value = serde_json::from_slice(&fs::read(&built.file).expect("file")).expect("json");
+    assert_eq!(file["schema"], "stockbot_universe.v1");
+    assert_eq!(file["universe_id"], "US_LIQUIDITY_FLOOR");
+    assert_eq!(file["market"], "US");
+    assert_eq!(file["id_scheme"], "raw");
+    assert_eq!(file["valid_from"], s[n - 1].to_string());
+    assert_eq!(file["version"], s[n - 1].to_string());
+    assert_eq!(file["as_of"], s[n - 2].to_string());
+    assert_eq!(file["rule"], "us_liquidity_floor.v1");
+    assert_eq!(
+        file["exchange_source"]["filter_revision"],
+        "common_stock_name_markers.v4"
+    );
+    let members: Vec<(&str, &str, f64, f64)> = file["members"]
+        .as_array()
+        .expect("members")
+        .iter()
+        .map(|member| {
+            (
+                member["instrument_id"].as_str().expect("id"),
+                member["kis_excd"].as_str().expect("excd"),
+                member["adv20_usd"].as_f64().expect("adv"),
+                member["market_cap_usd"].as_f64().expect("cap"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        members,
+        [("BIG", "NAS", 5.0e7, 5.0e9), ("EDGE", "NYS", 1.0e7, 3.0e8)]
+    );
+
+    // The evidence: every candidate, named by its bytes and by the file.
+    let bytes = fs::read(&built.evidence).expect("evidence");
+    let sha = hex::encode(Sha256::digest(&bytes));
+    assert_eq!(file["evidence"]["sha256"], sha.as_str());
+    assert_eq!(
+        built.evidence.file_name().and_then(|name| name.to_str()),
+        Some(
+            format!(
+                "US_LIQUIDITY_FLOOR@{}.{}.evidence.parquet",
+                s[n - 1],
+                &sha[..16]
+            )
+            .as_str()
+        )
+    );
+    let rows = evidence_rows(&built.evidence);
+    let verdict = |symbol: &str| rows[symbol].0.as_str();
+    assert_eq!(rows.len(), 9);
+    assert_eq!(verdict("BIG"), "MEMBER");
+    assert_eq!(verdict("SMALL"), "BELOW_CAP");
+    assert_eq!(verdict("THIN"), "BELOW_ADV");
+    assert_eq!(verdict("ARCAX"), "UNSUPPORTED_EXCHANGE");
+    assert_eq!(verdict("NOCAP"), "NOT_READY");
+    // The stated no-trade session counts 0: 19 × 10.4M / 20 under the floor.
+    assert_eq!(
+        rows["QUIET"],
+        (
+            "BELOW_ADV".to_string(),
+            Some(19.0 * 10_400_000.0 / 20.0),
+            19,
+            1,
+            0,
+            0
+        )
+    );
+    // A session neither traded nor stated is not known; neither is a value
+    // the bar does not carry.
+    assert_eq!(rows["HALTED"], ("NOT_READY".to_string(), None, 19, 0, 0, 1));
+    assert_eq!(rows["PROXY"], ("NOT_READY".to_string(), None, 20, 0, 1, 0));
+
+    // Built again: the same version, nothing written.
+    let again = build(&world.request(Some(s[n - 2]))).expect("built again");
+    assert_eq!(again.outcome, Outcome::Unchanged);
+    assert_eq!(again.evidence, built.evidence);
+    // An as-of the lake has not collected is refused, not stepped back from.
+    let error = build(&world.request(Some(s[n - 1]))).expect_err("not collected");
+    assert!(error.contains("not collected"), "{error}");
+
+    // A version is never rewritten: other members refuse, the file stays.
+    let held = fs::read(&built.file).expect("file");
+    write_master(&world.master, world.known_at - DAY, |symbol| {
+        !matches!(symbol, "ETFX" | "BIG")
+    });
+    let error = build(&world.request(None)).expect_err("other members");
+    assert!(error.contains("never rewritten"), "{error}");
+    assert_eq!(fs::read(&built.file).expect("file"), held);
+
+    // The version valid on a date.
+    assert_eq!(latest_valid(&world.out, s[n - 2]).expect("read"), None);
+    assert_eq!(
+        latest_valid(&world.out, s[n - 1]).expect("read"),
+        Some(built.file.clone())
+    );
+    let later = s[n - 1] + chrono::Days::new(40);
+    assert_eq!(
+        latest_valid(&world.out, later).expect("read"),
+        Some(built.file.clone())
+    );
+    // A renamed version is not read; two universes in one directory are not
+    // guessed between.
+    let renamed = world.out.join(format!(
+        "US_LIQUIDITY_FLOOR@{}.json",
+        s[n - 1] + chrono::Days::new(30)
+    ));
+    fs::copy(&built.file, &renamed).expect("copied");
+    let error = latest_valid(&world.out, later).expect_err("renamed");
+    assert!(error.contains("renamed"), "{error}");
+    fs::remove_file(&renamed).expect("removed");
+    fs::write(world.out.join("OTHER@2026-01-02.json"), b"{}").expect("other");
+    let error = latest_valid(&world.out, later).expect_err("two universes");
+    assert!(error.contains("2 universes"), "{error}");
+}
+
+#[test]
+fn a_collection_gap_or_a_listing_from_the_future_writes_nothing() {
+    let n = SESSIONS;
+    let world = World::new(Some(n - 9));
+    let error = build(&world.request(None)).expect_err("a gap in the window");
+    assert!(
+        error.contains(&format!("a collection gap on {}", world.sessions[n - 9])),
+        "{error}"
+    );
+    assert!(!world.out.exists(), "nothing written");
+
+    let world = World::new(None);
+    write_master(&world.master, world.known_at + HOUR, |symbol| {
+        symbol != "ETFX"
+    });
+    let error = build(&world.request(None)).expect_err("a master from the future");
+    assert!(error.contains("version's future"), "{error}");
+    assert!(!world.out.exists(), "nothing written");
+}

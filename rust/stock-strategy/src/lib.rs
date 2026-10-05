@@ -77,6 +77,7 @@ pub mod swing_ladder;
 pub mod typecheck;
 pub mod units;
 pub mod universe;
+pub mod us_universe;
 pub mod wait_better;
 pub mod x1_floor;
 

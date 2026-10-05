@@ -390,6 +390,25 @@ def test_the_runners_universe_file_joins_the_symbols_and_another_market_is_refus
         job.universe_symbols(bad, "US")
 
 
+def test_a_versions_folder_joins_the_members_of_the_version_valid_today(tmp_path: Path) -> None:
+    import json
+
+    folder = tmp_path / "us_universe"
+    folder.mkdir()
+    for valid_from, symbols in (("2026-01-02", ["AAPL"]), ("2099-01-02", ["AAPL", "MSFT"])):
+        doc = {
+            "schema": "stockbot_universe.v1",
+            "universe_id": "US_LIQUIDITY_FLOOR",
+            "market": "US",
+            "valid_from": valid_from,
+            "members": [{"instrument_id": s, "symbol": s} for s in symbols],
+        }
+        (folder / f"US_LIQUIDITY_FLOOR@{valid_from}.json").write_text(
+            json.dumps(doc), encoding="utf-8"
+        )
+    assert job.universe_symbols(folder, "US") == ["AAPL"]
+
+
 def test_a_universe_file_selects_the_minutes_the_runner_seeds_from(tmp_path: Path) -> None:
     us_roster(tmp_path)
     seen: list[httpx.Request] = []

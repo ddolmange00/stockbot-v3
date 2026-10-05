@@ -389,6 +389,7 @@ use super::scan::{
     EntryIntentDraft, FamilyFact, ScanOutput, ScanRuntime, ScanSnapshot, fact_event_id,
 };
 use super::universe_gate::{GateInputs, UniverseExclusion, UniverseGate, completed_session};
+use super::us_universe_gate;
 use super::valuation::{
     ForwardBar, ForwardLabel, MarkBook, OUTCOME_BATCH, OUTCOME_GENERATOR_VERSION,
     OUTCOME_WINDOW_NS, Observation, ValuationSnapshot, account_row, choose_mark, instrument_row,
@@ -1226,8 +1227,8 @@ pub struct TickReport {
     /// reason included. The X-1 floor is not this one since 2026-10-05
     /// ([`TickReport::x1_floors`]).
     pub liquidity_floors: Vec<KrFloorReading>,
-    /// The KR discoveries the §2 universe gate left out this tick
-    /// (`universe_gate.rs`), each with why.
+    /// The discoveries the §2 universe gates left out this tick — KR
+    /// (`universe_gate.rs`) and US (`us_universe_gate.rs`) — each with why.
     pub universe_excluded: Vec<UniverseExclusion>,
     /// The KR sessions' X-1 floor readings computed since the last report
     /// (`regular_sessions.rs`): one per session, its basis and what it read,
@@ -5500,6 +5501,7 @@ impl Runner {
         match self.inputs.on_views(views, &self.bars, &self.scan, at) {
             Ok(mut fresh) => {
                 self.gate_kr_discoveries(&mut fresh, at, report);
+                self.gate_us_discoveries(&mut fresh, at, report);
                 injected.extend(fresh);
             }
             Err(error) => report.refuse("decision_inputs", "PRODUCER_REFUSED", &error),
@@ -5572,6 +5574,61 @@ impl Runner {
         }
         fresh.signals = kept;
         self.floors_set.extend(self.universe_gate.take_computed());
+    }
+
+    /// `STRATEGY.md` §2 US: each US discovery the producers signal now is
+    /// kept only for an instrument at or above the US floors at the
+    /// detection's session (`us_universe_gate.rs`: market cap 3억 USD, the
+    /// 20-session average official traded value 1,000만 USD — the rule the
+    /// deployment's universe file was built with); one left out is reported
+    /// with why ([`TickReport::universe_excluded`]) and never becomes a
+    /// candidate.
+    fn gate_us_discoveries(&self, fresh: &mut Injected, at: Pit4, report: &mut TickReport) {
+        let us = |markets: &BTreeMap<String, MarketId>, signal: &DiscoverySignal| {
+            markets.get(signal.instrument_id().as_str()) == Some(&MarketId::Us)
+        };
+        if !fresh
+            .signals
+            .iter()
+            .any(|(signal, _)| us(&self.markets, signal))
+        {
+            return;
+        }
+        let at_ns = at.decision_at_ns();
+        let calendar = self.composition.boot.calendar(MarketId::Us);
+        let refs = self.grades.references();
+        let mut kept = Vec::with_capacity(fresh.signals.len());
+        for (signal, strategy) in std::mem::take(&mut fresh.signals) {
+            if !us(&self.markets, &signal) {
+                kept.push((signal, strategy));
+                continue;
+            }
+            let instrument = signal.instrument_id().as_str().to_owned();
+            let Some(session) = completed_session(calendar, signal.at().occurred_at_ns()) else {
+                report.universe_excluded.push(UniverseExclusion {
+                    instrument,
+                    strategy,
+                    session: local_datetime(signal.at().occurred_at_ns(), market_tz(MarketId::Us))
+                        .date_naive(),
+                    code: "NOT_READY",
+                    detail: "the calendar cannot place the detection's session".to_owned(),
+                });
+                continue;
+            };
+            let reading =
+                us_universe_gate::judge(&self.bars, refs, calendar, &instrument, session, at_ns);
+            match us_universe_gate::exclusion_code(reading.verdict) {
+                None => kept.push((signal, strategy)),
+                Some(code) => report.universe_excluded.push(UniverseExclusion {
+                    instrument,
+                    strategy,
+                    session,
+                    code,
+                    detail: us_universe_gate::detail(&reading, session),
+                }),
+            }
+        }
+        fresh.signals = kept;
     }
 
     /// Applies the decision inputs to the scan: signals, Families, scenarios,

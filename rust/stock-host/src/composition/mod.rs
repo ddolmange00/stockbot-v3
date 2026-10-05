@@ -32,6 +32,7 @@ pub mod scan;
 mod source;
 mod truth;
 pub mod universe_gate;
+pub mod us_universe_gate;
 pub mod valuation;
 pub mod vi;
 pub use bars::{

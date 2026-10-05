@@ -17,3 +17,4 @@ pub mod service;
 pub mod shadow_config;
 pub mod supervisor;
 pub mod surface_http;
+pub mod us_universe;
