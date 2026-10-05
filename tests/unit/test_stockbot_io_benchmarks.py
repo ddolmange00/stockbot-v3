@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import pytest
 
 _REPO = Path(__file__).resolve().parents[2]
 if str(_REPO / "python") not in sys.path:
@@ -29,7 +30,12 @@ import stockcore  # noqa: E402
 from stockbot_io.jobs.ingest_benchmarks import main  # noqa: E402
 from stockbot_io.normalize.bars import bar_coverage_of, session_open_ns  # noqa: E402
 from stockbot_io.normalize.sessions import is_trading_session  # noqa: E402
-from stockbot_io.universe import load_benchmarks, load_universe  # noqa: E402
+from stockbot_io.universe import (  # noqa: E402
+    UniverseError,
+    load_benchmarks,
+    load_reference_etfs,
+    load_universe,
+)
 
 QUOTE_ENV = {
     "KIS_QUOTE_APP_KEY": "fictional-app-key",
@@ -448,3 +454,55 @@ def test_daily_run_backfills_benchmark_history_once_when_the_gate_window_is_shor
     with kis_handler(table, seen=seen, krx=krx_boards) as client:
         assert ingest_daily.main(argv, client=client, **run) == 0
     assert not [r for r in seen if r.url.path == INDEX_PATH], "이력이 차면 다시 부르지 않는다"
+
+
+def test_reference_etfs_are_qqq_and_the_sector_spdrs_observe_only() -> None:
+    etfs = load_reference_etfs()
+    assert set(etfs) == {"QQQ", "XLK", "XLC", "XLY", "XLF", "XLV", "XLI", "XLE", "XLP", "XLU", "XLRE", "XLB"}
+    assert etfs["QQQ"].kis_excd == "NAS" and {e.kis_excd for s, e in etfs.items() if s != "QQQ"} == {"AMS"}
+    assert all(e.source == "kis_overseas_dailyprice" and e.market == "US" for e in etfs.values())
+    # Context, never the market benchmark or the scan universe.
+    assert load_benchmarks()["US"].instrument_id == "SPY"
+    assert not set(etfs) & {m.instrument_id for m in load_universe().members}
+
+
+def test_a_reference_list_with_an_unknown_role_or_venue_is_refused(tmp_path: Path) -> None:
+    doc = {"schema": "stockbot_reference_etfs.v1", "market": "US", "source": "kis_overseas_dailyprice",
+           "etfs": [{"instrument_id": "QQQ", "kis_excd": "NAS", "role": "TRADE_ME"}]}
+    path = tmp_path / "etfs.json"
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    with pytest.raises(UniverseError, match="role"):
+        load_reference_etfs(path)
+    doc["etfs"][0].update(role="SECTOR_OBSERVED", kis_excd="XNAS")
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    with pytest.raises(UniverseError, match="kis_excd"):
+        load_reference_etfs(path)
+
+
+def test_qqq_history_is_fetched_on_nas_like_spy(tmp_path: Path) -> None:
+    days = weekdays_until(date(2026, 9, 25), 30, market="US")
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/oauth2/tokenP":
+            return httpx.Response(200, json={"access_token": "fictional-token", "expires_in": 86_400})
+        seen.append(request)
+        end = datetime.strptime(request.url.params["BYMD"], "%Y%m%d").date()
+        rows = sorted((d for d in days if d <= end), reverse=True)[:100]
+        return httpx.Response(200, json={"rt_cd": "0", "output1": {"rsym": "DNASQQQ", "zdiv": "4", "nrec": str(len(rows))},
+                                         "output2": [spy_row(d) for d in rows]})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        code = main(
+            ["--market", "US", "--reference-etf", "QQQ", "--to", "2026-09-25", "--lake-root", str(tmp_path / "canonical"),
+             "--token-cache-dir", str(tmp_path / "state"), "--history-sessions", "260"],
+            client=client, now_ns=Clock(US_NOW), environ=QUOTE_ENV, sleep=lambda _s: None,
+        )
+    assert code == 0
+    (request,) = seen
+    assert (request.url.params["EXCD"], request.url.params["SYMB"]) == ("NAS", "QQQ")
+    rows = all_rows(tmp_path / "canonical", "US", ["2026-08", "2026-09"])
+    assert len(rows) == 30 and {r["instrument_id"] for r in rows} == {"QQQ"}
+    # --reference-etf is US only.
+    assert main(["--market", "KR", "--reference-etf", "QQQ", "--to", "2026-09-25", "--lake-root", str(tmp_path / "x"),
+                 "--token-cache-dir", str(tmp_path / "s")], environ=QUOTE_ENV) == 2

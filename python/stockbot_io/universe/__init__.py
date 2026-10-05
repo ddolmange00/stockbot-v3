@@ -198,10 +198,58 @@ def load_benchmarks(path: Path | str = DEFAULT_BENCHMARKS) -> dict[str, Benchmar
     return out
 
 
+REFERENCE_ETFS_SCHEMA = "stockbot_reference_etfs.v1"
+#: 관측 전용 미장 맥락 ETF(QQQ·섹터 SPDR 11) — 기준지수도 유니버스도 아니다.
+DEFAULT_REFERENCE_ETFS = Path(__file__).with_name("us_reference_etfs.v1.json")
+#: 목록의 역할 값.
+REFERENCE_ETF_ROLES = frozenset({"REGIME_BASIS_CANDIDATE", "SECTOR_OBSERVED"})
+
+
+def load_reference_etfs(path: Path | str = DEFAULT_REFERENCE_ETFS) -> dict[str, Benchmark]:
+    """instrument_id → 관측 ETF(``Benchmark`` 와 같은 수집 모양 — US·KIS 해외 일봉·거래소 코드).
+
+    기준지수(:func:`load_benchmarks`)와 달리 시장에 여럿이다. 러너 규칙은 이 목록을 읽지 않는다 — 수집만."""
+    try:
+        doc = json.loads(Path(path).read_bytes().decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise UniverseError(f"{path}: JSON 이 아니다 ({type(exc).__name__})") from exc
+    if not isinstance(doc, dict) or doc.get("schema") != REFERENCE_ETFS_SCHEMA:
+        raise UniverseError(f"{path}: schema 가 {REFERENCE_ETFS_SCHEMA} 가 아니다")
+    if doc.get("market") != "US" or doc.get("source") != BENCHMARK_SOURCES["US"]:
+        raise UniverseError(f"{path}: market US · source {BENCHMARK_SOURCES['US']} 만 받는다")
+    items = doc.get("etfs")
+    if not isinstance(items, list) or not items:
+        raise UniverseError(f"{path}: etfs 가 비어 있다")
+    out: dict[str, Benchmark] = {}
+    for index, item in enumerate(items):
+        where = f"{path} etfs[{index}]"
+        if not isinstance(item, dict):
+            raise UniverseError(f"{where}: 객체가 아니다")
+        instrument = _text(item, "instrument_id", where)
+        if instrument in out:
+            raise UniverseError(f"{where}: {instrument} 가 둘이다")
+        excd = item.get("kis_excd")
+        if excd not in US_KIS_EXCD:
+            raise UniverseError(f"{where}: kis_excd 는 NAS·NYS·AMS 중 하나다({excd!r})")
+        if item.get("role") not in REFERENCE_ETF_ROLES:
+            raise UniverseError(f"{where}: role {item.get('role')!r} 를 모른다")
+        out[instrument] = Benchmark(
+            market="US",
+            instrument_id=instrument,
+            source=BENCHMARK_SOURCES["US"],
+            kis_index_code=None,
+            kis_excd=excd,
+        )
+    return out
+
+
 __all__ = [
     "BENCHMARKS_SCHEMA",
     "BENCHMARK_SOURCES",
     "DEFAULT_BENCHMARKS",
+    "DEFAULT_REFERENCE_ETFS",
+    "REFERENCE_ETFS_SCHEMA",
+    "REFERENCE_ETF_ROLES",
     "SCHEMA",
     "US_DEFAULT_UNIVERSE",
     "US_KIS_EXCD",
@@ -210,5 +258,6 @@ __all__ = [
     "UniverseError",
     "UniverseMember",
     "load_benchmarks",
+    "load_reference_etfs",
     "load_universe",
 ]

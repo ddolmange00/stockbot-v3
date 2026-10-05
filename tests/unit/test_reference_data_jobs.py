@@ -13,7 +13,7 @@ import io
 import json
 import sys
 import zipfile
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
@@ -417,3 +417,32 @@ def test_screen_inputs_without_its_rust_binary_writes_no_tag(tmp_path: Path) -> 
     log = next((tmp_path / "state" / "logs" / "screen_inputs").glob("US-*.log")).read_text(encoding="utf-8")
     assert "계산기 없음" in log
     assert not (tmp_path / "lake").exists()
+
+
+reference_etfs = _load("reference_etfs")
+
+
+def test_reference_etfs_tries_every_etf_and_returns_the_first_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)  # the job enters --cwd; the test restores the process cwd
+    calls: list[list[str]] = []
+
+    def ingest(argv: list[str]) -> int:
+        calls.append(argv)
+        return 2 if argv[argv.index("--reference-etf") + 1] == "XLF" else 0
+
+    # Two US sessions; the newest one closed an hour and a half ago.
+    def sessions(market: str, start, end):
+        return [(date(2026, 10, 1), 10**18), (date(2026, 10, 2), 2 * 10**18)]
+
+    code = reference_etfs.main(
+        ["--cwd", str(tmp_path), "--state-dir", str(tmp_path / "state"), "--env-file", str(tmp_path / "none.env")],
+        ingest=ingest, sessions=sessions, now_ns=lambda: 2 * 10**18 + 90 * 60 * 10**9,
+    )  # fmt: skip
+    assert code == 2
+    assert len(calls) == 12  # every ETF is tried after XLF fails
+    first = calls[0]
+    assert first[first.index("--to") + 1] == "2026-10-02"
+    assert first[first.index("--history-sessions") + 1] == "5"
+    assert "--env-file" not in first  # no credential file -> the ingest job reads the process environment

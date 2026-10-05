@@ -71,7 +71,13 @@ from ..providers.kis_benchmark_daily import (
     PROVIDER_VERSION,
     KisBenchmarkDailyProvider,
 )
-from ..universe import DEFAULT_BENCHMARKS, UniverseError, load_benchmarks
+from ..universe import (
+    DEFAULT_BENCHMARKS,
+    DEFAULT_REFERENCE_ETFS,
+    UniverseError,
+    load_benchmarks,
+    load_reference_etfs,
+)
 from ._state_job import read_env_file
 from .ingest_bars import (
     DATASET,
@@ -141,6 +147,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="이 파일에서 원천에 필요한 이름만 읽는다(py-module.cmd 가 넘김)",
     )
     parser.add_argument("--benchmarks", default=None, help="기준지수 목록(생략 = 커밋된 기본)")
+    parser.add_argument(
+        "--reference-etf",
+        default=None,
+        help="기준지수 대신 관측 ETF 하나(US, universe/us_reference_etfs.v1.json — QQQ·섹터 SPDR)",
+    )
+    parser.add_argument("--reference-etfs", default=None, help="관측 ETF 목록(생략 = 커밋된 기본)")
     parser.add_argument("--dry-run", action="store_true")
     add_gc_arguments(parser)
     return parser
@@ -219,9 +231,16 @@ def main(
     started = now_ns()
     lake_root = Path(args.lake_root)
     try:
-        benchmark = load_benchmarks(
-            Path(args.benchmarks) if args.benchmarks else DEFAULT_BENCHMARKS
-        )[args.market]
+        if args.reference_etf:
+            if args.market != "US" or args.benchmarks:
+                raise UniverseError("--reference-etf 는 --market US 이고 --benchmarks 와 함께 쓰지 않는다")
+            benchmark = load_reference_etfs(
+                Path(args.reference_etfs) if args.reference_etfs else DEFAULT_REFERENCE_ETFS
+            )[args.reference_etf]
+        else:
+            benchmark = load_benchmarks(
+                Path(args.benchmarks) if args.benchmarks else DEFAULT_BENCHMARKS
+            )[args.market]
     except (OSError, UniverseError, KeyError) as exc:
         print(f"[ingest_benchmarks] 기준지수 목록: {type(exc).__name__}: {exc}", file=sys.stderr)
         return EXIT_PROVIDER

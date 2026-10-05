@@ -1,0 +1,21 @@
+{
+ "schema": "stockbot_reference_etfs.v1",
+ "version": "1.0.0",
+ "market": "US",
+ "source": "kis_overseas_dailyprice",
+ "note": "Observe-only US context ETFs (docs/research/2026-10-05-us-regime-design.md 2-1): QQQ as the candidate regime basis next to SPY, and the eleven sector SPDRs as observed sector context. D1 bars in the canonical lake like SPY. Never a scan-universe, shadow_config instruments[] or benchmark member; no runner rule reads them until the owner approves the sector-to-basis table.",
+ "etfs": [
+  {"instrument_id": "QQQ", "kis_excd": "NAS", "name": "Invesco QQQ Trust", "role": "REGIME_BASIS_CANDIDATE"},
+  {"instrument_id": "XLK", "kis_excd": "AMS", "name": "Technology Select Sector SPDR", "role": "SECTOR_OBSERVED"},
+  {"instrument_id": "XLC", "kis_excd": "AMS", "name": "Communication Services Select Sector SPDR", "role": "SECTOR_OBSERVED"},
+  {"instrument_id": "XLY", "kis_excd": "AMS", "name": "Consumer Discretionary Select Sector SPDR", "role": "SECTOR_OBSERVED"},
+  {"instrument_id": "XLF", "kis_excd": "AMS", "name": "Financial Select Sector SPDR", "role": "SECTOR_OBSERVED"},
+  {"instrument_id": "XLV", "kis_excd": "AMS", "name": "Health Care Select Sector SPDR", "role": "SECTOR_OBSERVED"},
+  {"instrument_id": "XLI", "kis_excd": "AMS", "name": "Industrial Select Sector SPDR", "role": "SECTOR_OBSERVED"},
+  {"instrument_id": "XLE", "kis_excd": "AMS", "name": "Energy Select Sector SPDR", "role": "SECTOR_OBSERVED"},
+  {"instrument_id": "XLP", "kis_excd": "AMS", "name": "Consumer Staples Select Sector SPDR", "role": "SECTOR_OBSERVED"},
+  {"instrument_id": "XLU", "kis_excd": "AMS", "name": "Utilities Select Sector SPDR", "role": "SECTOR_OBSERVED"},
+  {"instrument_id": "XLRE", "kis_excd": "AMS", "name": "Real Estate Select Sector SPDR", "role": "SECTOR_OBSERVED"},
+  {"instrument_id": "XLB", "kis_excd": "AMS", "name": "Materials Select Sector SPDR", "role": "SECTOR_OBSERVED"}
+ ]
+}
