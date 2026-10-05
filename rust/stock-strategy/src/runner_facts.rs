@@ -17,11 +17,19 @@
 //!   derived producer (`composition/derive.rs`) states both and the role; a
 //!   provider-fed route may carry the band alone, and the document says only
 //!   what the fact says — with the fact's clocks and quality.
+//! * [`RunnerSessionFloorDoc`] — the X-1 floor the runner set for a session
+//!   (`STRATEGY.md` §5-1, [`crate::x1_floor`]; `stock-host`
+//!   `composition/regular_sessions.rs`): KR one per session from the cohort's
+//!   regular-session turnover, US one per instrument from its regular volume
+//!   share — the value and its basis with what it read, or why there is none
+//!   ([`RunnerSessionFloorDoc::of`] maps the very [`X1Floor`] the session's
+//!   inputs carry).
 //!
 //! Every document says when it is of — a section its basis session, how that
 //! session was named ([`SectionBasis`]) and the instant it was computed, a
-//! zone its fact's clocks — so a reader can show the as-of beside the values
-//! and a stale snapshot never reads as current.
+//! zone its fact's clocks, a floor its session, the open it is knowable at and
+//! the instant the runner set it — so a reader can show the as-of beside the
+//! values and a stale snapshot never reads as current.
 //!
 //! `runtime.sqlite` generation 17 (`stock-domain/migrations/runner_facts.sql`):
 //! display facts, a snapshot the runner's display pass replaces, read by no
@@ -29,16 +37,21 @@
 
 use std::collections::BTreeMap;
 
+use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use stock_data::sector_rs::{SectorMemberReturn, SectorRsParams, SectorRsSignal};
+use stock_domain::market::MarketId;
 use stock_domain::numeric::Fixed;
 
 use crate::candidate_grade::{SectorReading, sector_reading_of};
+use crate::x1_floor::{X1Basis, X1Floor};
 
 /// Document schema of a `runner_sector_rs` row.
 pub const RUNNER_SECTOR_RS_SCHEMA: &str = "runner_sector_rs.v1";
 /// Document schema of a `runner_structure_zone` row.
 pub const RUNNER_STRUCTURE_ZONE_SCHEMA: &str = "runner_structure_zone.v1";
+/// Document schema of a `runner_session_floor` row.
+pub const RUNNER_SESSION_FLOOR_SCHEMA: &str = "runner_session_floor.v1";
 /// The capability a zone row is the fact of.
 pub const ZONES_CAPABILITY: &str = "STRUCTURE.ZONES";
 /// Why a member whose sector the section dropped (fewer members than
@@ -481,5 +494,212 @@ impl RunnerZoneDoc {
             }
         }
         Ok(())
+    }
+}
+
+/// Whether the runner could set a session's X-1 floor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum FloorStatus {
+    /// Set: its value and basis follow, with what it read.
+    Ready,
+    /// Not set (too few usable sessions, ...): the session's activity is
+    /// published not ready and the X-1 guard cannot decide.
+    NotReady,
+}
+
+/// One `runtime.sqlite` `runner_session_floor.floor_json` document: the X-1
+/// floor the runner set for a session, as its [`X1Floor`] gave it — KR one
+/// per session (`instrument_id` `None`), US one per instrument and session.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunnerSessionFloorDoc {
+    /// [`RUNNER_SESSION_FLOOR_SCHEMA`].
+    pub schema: String,
+    /// `KR` or `US`.
+    pub market: String,
+    /// The session: the exchange's local trading date.
+    pub session: NaiveDate,
+    /// US: the instrument the floor is of; KR: `None` — one floor for every
+    /// instrument of the session.
+    pub instrument_id: Option<String>,
+    /// Set, or not.
+    pub status: FloorStatus,
+    /// The floor, in the market's money units (KRW, USD).
+    pub value: Option<f64>,
+    /// Where it comes from ([`X1Basis::code`]).
+    pub basis: Option<String>,
+    /// KR: the cohort quantile before the clamp.
+    pub raw_quantile: Option<f64>,
+    /// US: the median regular volume share.
+    pub regular_share: Option<f64>,
+    /// Usable sessions read.
+    pub sample_sessions: usize,
+    /// The oldest usable session read (a set floor).
+    pub sample_first: Option<NaiveDate>,
+    /// The newest usable session read (a set floor).
+    pub sample_last: Option<NaiveDate>,
+    /// Sessions read and skipped.
+    pub skipped_sessions: usize,
+    /// Why there is no floor.
+    pub why: Option<String>,
+    /// KR: the month anchor the cross-sections end at (`None` when the
+    /// calendar did not know a day of the month).
+    pub anchor: Option<NaiveDate>,
+    /// What was knowable: the session's regular open — the days committed
+    /// and the caps at or before it.
+    pub as_of_ns: i64,
+    /// When the runner set it: the decision instant of the view that set the
+    /// session's inputs.
+    pub computed_at_ns: i64,
+    /// When the runner published it.
+    pub published_at_ns: i64,
+}
+
+impl RunnerSessionFloorDoc {
+    /// The document of `floor`, `market`'s X-1 floor for `session` — of
+    /// `instrument_id` for US, `None` for KR — knowable at `as_of_ns` (the
+    /// session's regular open) and set at `computed_at_ns`; `anchor` is KR's
+    /// month anchor. Published at `computed_at_ns` until a publisher stamps
+    /// its own instant.
+    pub fn of(
+        market: MarketId,
+        session: NaiveDate,
+        instrument_id: Option<&str>,
+        floor: &X1Floor,
+        anchor: Option<NaiveDate>,
+        as_of_ns: i64,
+        computed_at_ns: i64,
+    ) -> RunnerSessionFloorDoc {
+        let base = RunnerSessionFloorDoc {
+            schema: RUNNER_SESSION_FLOOR_SCHEMA.to_owned(),
+            market: market.code().to_owned(),
+            session,
+            instrument_id: instrument_id.map(str::to_owned),
+            status: FloorStatus::NotReady,
+            value: None,
+            basis: None,
+            raw_quantile: None,
+            regular_share: None,
+            sample_sessions: 0,
+            sample_first: None,
+            sample_last: None,
+            skipped_sessions: 0,
+            why: None,
+            anchor,
+            as_of_ns,
+            computed_at_ns,
+            published_at_ns: computed_at_ns,
+        };
+        match floor {
+            X1Floor::Ready(reading) => RunnerSessionFloorDoc {
+                status: FloorStatus::Ready,
+                value: Some(reading.value),
+                basis: Some(reading.basis.code().to_owned()),
+                raw_quantile: reading.raw_quantile,
+                regular_share: reading.regular_share,
+                sample_sessions: reading.sample_sessions,
+                sample_first: reading.sample_first,
+                sample_last: reading.sample_last,
+                skipped_sessions: reading.skipped_sessions,
+                ..base
+            },
+            X1Floor::NotReady(not_ready) => RunnerSessionFloorDoc {
+                why: Some(not_ready.reason.clone()),
+                sample_sessions: not_ready.sample_sessions,
+                skipped_sessions: not_ready.skipped_sessions,
+                ..base
+            },
+        }
+    }
+
+    /// The document's own consistency: one floor per KR session and per US
+    /// instrument and session, its clocks in order, a set floor with its
+    /// value, its market's basis and the sessions it read, an unset one with
+    /// why and no figure.
+    ///
+    /// # Errors
+    ///
+    /// The first rule the document breaks.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.schema != RUNNER_SESSION_FLOOR_SCHEMA {
+            return Err("runner_session_floor: schema is not runner_session_floor.v1");
+        }
+        let us = match self.market.as_str() {
+            "KR" => false,
+            "US" => true,
+            _ => return Err("runner_session_floor: market is KR or US"),
+        };
+        match &self.instrument_id {
+            None if !us => {}
+            Some(id) if us && !id.is_empty() => {}
+            _ => return Err("runner_session_floor: KR one per session, US one per instrument"),
+        }
+        if us && self.anchor.is_some() {
+            return Err("runner_session_floor: a month anchor is KR's");
+        }
+        if self.as_of_ns < 0
+            || self.computed_at_ns < self.as_of_ns
+            || self.published_at_ns < self.computed_at_ns
+        {
+            return Err("runner_session_floor: as_of <= computed_at <= published_at");
+        }
+        match self.status {
+            FloorStatus::Ready => self.validate_set(us),
+            FloorStatus::NotReady => {
+                if !self.why.as_deref().is_some_and(|why| !why.is_empty()) {
+                    return Err("runner_session_floor: an unset floor says why");
+                }
+                if self.value.is_some()
+                    || self.basis.is_some()
+                    || self.raw_quantile.is_some()
+                    || self.regular_share.is_some()
+                    || self.sample_first.is_some()
+                    || self.sample_last.is_some()
+                {
+                    return Err("runner_session_floor: an unset floor carries no figure");
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn validate_set(&self, us: bool) -> Result<(), &'static str> {
+        if self.why.is_some() {
+            return Err("runner_session_floor: a set floor has no why");
+        }
+        if !self
+            .value
+            .is_some_and(|value| value.is_finite() && value > 0.0)
+        {
+            return Err("runner_session_floor: a set floor is positive and finite");
+        }
+        let bases: &[X1Basis] = if us {
+            &[X1Basis::RegularVolumeShareOfThreshold]
+        } else {
+            &[
+                X1Basis::RegularQuantileRecalibrated,
+                X1Basis::RegularQuantileClampedLow,
+                X1Basis::RegularQuantileClampedHigh,
+            ]
+        };
+        if !bases
+            .iter()
+            .any(|basis| self.basis.as_deref() == Some(basis.code()))
+        {
+            return Err("runner_session_floor: a set floor names its market's basis");
+        }
+        let terms = match (us, self.regular_share, self.raw_quantile) {
+            (true, Some(share), None) => share > 0.0 && share <= 1.0,
+            (false, None, quantile) => quantile.is_none_or(f64::is_finite),
+            _ => false,
+        };
+        if !terms {
+            return Err("runner_session_floor: US carries its share in (0, 1], KR its quantile");
+        }
+        match (self.sample_first, self.sample_last) {
+            (Some(first), Some(last)) if first <= last && self.sample_sessions > 0 => Ok(()),
+            _ => Err("runner_session_floor: a set floor names the sessions it read"),
+        }
     }
 }

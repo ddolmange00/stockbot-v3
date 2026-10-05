@@ -194,9 +194,9 @@ pub const COUNTERFACTUAL_DDL: &str = include_str!("../migrations/counterfactual.
 pub const CANDIDATE_TAG_DDL: &str = include_str!("../migrations/candidate_tags.sql");
 /// The runner's display facts (`migrations/runner_facts.sql`, generation 17):
 /// the sector cross-section its §3-3 grade reads, with each instrument's
-/// sector, and each instrument's latest `STRUCTURE.ZONES` fact — a snapshot
-/// the Shadow runner's display pass replaces and no decision reads (the
-/// desk-vs-runner audit, 2026-10-04 §A).
+/// sector, each instrument's latest `STRUCTURE.ZONES` fact, and the X-1 floor
+/// it set for a session — a snapshot the Shadow runner's display pass
+/// replaces and no decision reads (the desk-vs-runner audit, 2026-10-04 §A).
 pub const RUNNER_FACTS_DDL: &str = include_str!("../migrations/runner_facts.sql");
 
 /// DDL for `runtime.sqlite`: mutable runtime state followed by [`REGISTRY_DDL`].
@@ -291,9 +291,12 @@ pub const RUNTIME_DDL: &str = concat!(
 /// with its CHECK widened and every row copied unchanged — no value is
 /// translated, none is refused.
 /// Generation 17 adds [`RUNNER_FACTS_DDL`] (`runner_sector_rs`,
-/// `runner_sector_member`, `runner_structure_zone`: the runner's display facts
-/// the desk projects instead of labelling them "not the runner's"): additive,
-/// empty at migration, read by no decision — no existing table changes.
+/// `runner_sector_member`, `runner_structure_zone`, `runner_session_floor`:
+/// the runner's display facts the desk projects instead of labelling them
+/// "not the runner's"): additive, empty at migration, read by no decision — no
+/// existing table changes. `runner_session_floor` joined generation 17 in
+/// place (2026-10-05) before any live file reached 17; a file already at 17
+/// creates it on its next open, since the DDL runs on every open.
 pub const RUNTIME_SCHEMA_VERSION: i64 = 17;
 
 /// DDL for `execution.sqlite`.

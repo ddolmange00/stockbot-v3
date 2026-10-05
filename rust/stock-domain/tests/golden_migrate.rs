@@ -1572,15 +1572,16 @@ fn runtime_generation_15_to_16_lets_the_heartbeat_say_paper_and_carries_its_row(
 }
 
 /// Generation 16 → 17 adds the runner's display facts and nothing else: the
-/// three tables start empty — no section or zone is invented for the time
-/// before the generation; the runner's display pass publishes its current ones
-/// — and every older row comes across unchanged.
+/// four tables start empty — no section, zone or session floor is invented for
+/// the time before the generation; the runner's display pass publishes its
+/// current ones — and every older row comes across unchanged.
 #[test]
 fn runtime_generation_16_to_17_adds_the_runner_display_facts_empty() {
-    const TABLES: [&str; 3] = [
+    const TABLES: [&str; 4] = [
         "runner_sector_rs",
         "runner_sector_member",
         "runner_structure_zone",
+        "runner_session_floor",
     ];
     let scratch = Scratch::new("runtime-16-to-17");
     write_generation_one(scratch.path(), RUNTIME_V1, &runtime_rows(&["CONSUMED"]));
@@ -1617,6 +1618,64 @@ fn runtime_generation_16_to_17_adds_the_runner_display_facts_empty() {
         reservations,
         "the reservations are carried"
     );
+}
+
+/// `runner_session_floor` joined generation 17 in place (2026-10-05), before any
+/// live file had reached 17. A file already at 17 without it — the rehearsal's
+/// scratch copy — gains it, empty, on its next open, and stays at 17: the open
+/// runs the whole DDL (`CREATE … IF NOT EXISTS`) on a file of any generation.
+#[test]
+fn a_generation_17_file_from_before_the_session_floor_gains_it_on_open() {
+    let before = sqlite::RUNTIME_DDL
+        .split_once("-- The X-1 floor the runner set for a session")
+        .expect("the session floor closes the generation-17 DDL")
+        .0;
+    let scratch = Scratch::new("runtime-17-session-floor");
+    {
+        let conn = Connection::open(scratch.path()).expect("open");
+        conn.execute_batch(before)
+            .expect("generation 17 as it was before the floor");
+        conn.pragma_update(None, "user_version", 17)
+            .expect("stamp generation 17");
+        let present: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE tbl_name = 'runner_session_floor'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("master");
+        assert_eq!(present, 0, "the file predates the floor");
+    }
+
+    let db = sqlite::open_with_wal(
+        scratch.path(),
+        WriterId::StockRuntime,
+        sqlite::RUNTIME_DDL,
+        sqlite::RUNTIME_SCHEMA_VERSION,
+        Durability::Normal,
+    )
+    .expect("a generation-17 file opens");
+    drop(db);
+    assert_eq!(user_version(scratch.path()), 17, "no generation moved");
+    let conn = Connection::open(scratch.path()).expect("open");
+    let objects: Vec<String> = conn
+        .prepare(
+            "SELECT name FROM sqlite_master WHERE tbl_name = 'runner_session_floor' ORDER BY name",
+        )
+        .expect("prepare")
+        .query_map([], |row| row.get(0))
+        .expect("query")
+        .collect::<Result<_, _>>()
+        .expect("names");
+    assert_eq!(
+        objects,
+        [
+            "runner_session_floor",
+            "runner_session_floor_no_update",
+            "ux_runner_session_floor"
+        ]
+    );
+    assert_eq!(count(&conn, "runner_session_floor"), 0, "it starts empty");
 }
 
 /// Generation 4 → 5 adds `execution_shadow_results` and nothing else: every row

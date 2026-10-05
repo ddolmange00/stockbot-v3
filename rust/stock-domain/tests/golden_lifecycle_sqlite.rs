@@ -3914,3 +3914,254 @@ fn a_runner_zone_is_its_fact_with_its_clocks_and_a_publication_replaces_the_set(
         .expect("a publication replaces the zone set");
     assert_eq!(count(&writer, "runner_structure_zone"), 1);
 }
+
+/// One `runner_session_floor` row: the columns and the `runner_session_floor.v1`
+/// document (`stock_strategy::runner_facts`) they mirror.
+struct FloorRow {
+    market: &'static str,
+    session: &'static str,
+    instrument: Option<&'static str>,
+    status: &'static str,
+    value: Option<f64>,
+    basis: Option<&'static str>,
+    share: Option<f64>,
+    quantile: Option<f64>,
+    clocks: (i64, i64, i64),
+    json: String,
+}
+
+/// A floor set — `(value, basis, share, quantile)` — or why not.
+type FloorSet = Result<(f64, &'static str, Option<f64>, Option<f64>), &'static str>;
+
+/// A row of `market`'s floor for `session` (of `instrument` for US).
+fn floor_row(
+    market: &'static str,
+    session: &'static str,
+    instrument: Option<&'static str>,
+    set: FloorSet,
+    clocks: (i64, i64, i64),
+) -> FloorRow {
+    let (status, value, basis, share, quantile, why) = match set {
+        Ok((value, basis, share, quantile)) => {
+            ("READY", Some(value), Some(basis), share, quantile, None)
+        }
+        Err(why) => ("NOT_READY", None, None, None, None, Some(why)),
+    };
+    let json = serde_json::json!({
+        "schema": "runner_session_floor.v1",
+        "market": market,
+        "session": session,
+        "instrument_id": instrument,
+        "status": status,
+        "value": value,
+        "basis": basis,
+        "raw_quantile": quantile,
+        "regular_share": share,
+        "sample_sessions": 14,
+        "sample_first": value.map(|_| "2026-09-10"),
+        "sample_last": value.map(|_| "2026-10-02"),
+        "skipped_sessions": 0,
+        "why": why,
+        "anchor": null,
+        "as_of_ns": clocks.0,
+        "computed_at_ns": clocks.1,
+        "published_at_ns": clocks.2,
+    })
+    .to_string();
+    FloorRow {
+        market,
+        session,
+        instrument,
+        status,
+        value,
+        basis,
+        share,
+        quantile,
+        clocks,
+        json,
+    }
+}
+
+fn insert_floor(writer: &mut WriterConnection, row: &FloorRow) -> Result<usize, DomainError> {
+    exec(
+        writer,
+        "INSERT INTO runner_session_floor
+           (market, session, instrument_id, status, floor_value, basis, regular_share,
+            raw_quantile, sample_sessions, skipped_sessions, as_of_ns, computed_at_ns,
+            published_at_ns, floor_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 14, 0, ?9, ?10, ?11, ?12)",
+        params![
+            row.market,
+            row.session,
+            row.instrument,
+            row.status,
+            row.value,
+            row.basis,
+            row.share,
+            row.quantile,
+            row.clocks.0,
+            row.clocks.1,
+            row.clocks.2,
+            row.json,
+        ],
+    )
+}
+
+/// A session floor is the runner's X-1 floor for one KR session or one US
+/// instrument and session: set with its value and its market's term, or not
+/// and why; it says when it is of; a market's publication replaces its rows;
+/// nothing is ever edited.
+#[test]
+fn a_runner_session_floor_is_one_per_kr_session_and_us_instrument_and_says_when() {
+    let scratch = Scratch::new("runner-session-floor");
+    let mut writer = scratch.open();
+    let clocks = (T0, T0 + 1_000_000_000, T0 + 61_000_000_000);
+    let kr = Ok((2.5e9, "regular_quantile_recalibrated", None, Some(2.5e9)));
+    let us = Ok((4.1e6, "regular_volume_share_of_threshold", Some(0.41), None));
+    insert_floor(
+        &mut writer,
+        &floor_row("KR", "2026-10-05", None, kr, clocks),
+    )
+    .expect("KR's floor for the session");
+    insert_floor(
+        &mut writer,
+        &floor_row("US", "2026-10-05", Some("US:NVDA"), us, clocks),
+    )
+    .expect("an instrument's US floor");
+    insert_floor(
+        &mut writer,
+        &floor_row(
+            "US",
+            "2026-10-05",
+            Some("US:AAPL"),
+            Err("9 usable sessions of the regular share, fewer than 10 (0 skipped)"),
+            clocks,
+        ),
+    )
+    .expect("an instrument's unset US floor, with why");
+
+    // One per KR session, one per US instrument and session.
+    for duplicate in [
+        floor_row("KR", "2026-10-05", None, kr, clocks),
+        floor_row("US", "2026-10-05", Some("US:NVDA"), us, clocks),
+    ] {
+        assert_refused(
+            insert_floor(&mut writer, &duplicate),
+            "UNIQUE constraint failed: index 'ux_runner_session_floor'",
+        );
+    }
+    assert_check(
+        insert_floor(
+            &mut writer,
+            &floor_row("KR", "2026-10-06", Some("KR:005930"), kr, clocks),
+        ),
+        "(market = 'KR') IS (instrument_id IS NULL)",
+    );
+    assert_check(
+        insert_floor(
+            &mut writer,
+            &floor_row("US", "2026-10-06", None, us, clocks),
+        ),
+        "(market = 'KR') IS (instrument_id IS NULL)",
+    );
+    // Its clocks in order.
+    let early = (T0, T0 - 1, T0);
+    assert_check(
+        insert_floor(&mut writer, &floor_row("KR", "2026-10-07", None, kr, early)),
+        "computed_at_ns >= as_of_ns",
+    );
+    let unpublished = (T0, T0 + 2, T0 + 1);
+    assert_check(
+        insert_floor(
+            &mut writer,
+            &floor_row("KR", "2026-10-07", None, kr, unpublished),
+        ),
+        "published_at_ns >= computed_at_ns",
+    );
+    // The columns are the document's.
+    let mut drifted = floor_row("KR", "2026-10-07", None, kr, clocks);
+    drifted.value = Some(2.6e9);
+    assert_check(
+        insert_floor(&mut writer, &drifted),
+        "floor_value IS json_extract",
+    );
+    // A set floor has its value and basis, an unset one why and neither; the
+    // share is US's, the quantile KR's.
+    let mut bare = floor_row("KR", "2026-10-07", None, kr, clocks);
+    bare.basis = None;
+    bare.json = bare
+        .json
+        .replace("\"regular_quantile_recalibrated\"", "null");
+    assert_check(
+        insert_floor(&mut writer, &bare),
+        "(status = 'READY') IS (basis IS NOT NULL)",
+    );
+    let mut silent = floor_row("KR", "2026-10-07", None, Err("x"), clocks);
+    silent.json = silent.json.replace("\"why\":\"x\"", "\"why\":null");
+    assert_check(
+        insert_floor(&mut writer, &silent),
+        "(status = 'NOT_READY') IS (json_type(floor_json, '$.why') IS 'text')",
+    );
+    assert_check(
+        insert_floor(
+            &mut writer,
+            &floor_row(
+                "KR",
+                "2026-10-07",
+                None,
+                Ok((2.5e9, "regular_quantile_recalibrated", Some(0.4), None)),
+                clocks,
+            ),
+        ),
+        "regular_share IS NULL OR market = 'US'",
+    );
+    assert_eq!(count(&writer, "runner_session_floor"), 3);
+
+    // Never edited …
+    assert_immutable(
+        exec(
+            &mut writer,
+            "UPDATE runner_session_floor SET published_at_ns = published_at_ns + 1",
+            [],
+        ),
+        "runner_session_floor",
+    );
+    // … replaced, one market at a time: the next session's rows take the
+    // market's place and the other market's stand.
+    let next = floor_row(
+        "US",
+        "2026-10-06",
+        Some("US:NVDA"),
+        us,
+        (
+            T0 + 86_400_000_000_000,
+            T0 + 86_401_000_000_000,
+            T0 + 86_402_000_000_000,
+        ),
+    );
+    writer
+        .write_transaction(|tx| {
+            tx.execute("DELETE FROM runner_session_floor WHERE market = 'US'", [])?;
+            tx.execute(
+                "INSERT INTO runner_session_floor
+                   (market, session, instrument_id, status, floor_value, basis, regular_share,
+                    raw_quantile, sample_sessions, skipped_sessions, as_of_ns, computed_at_ns,
+                    published_at_ns, floor_json)
+                 VALUES ('US', ?1, ?2, 'READY', ?3, ?4, ?5, NULL, 14, 0, ?6, ?7, ?8, ?9)",
+                params![
+                    next.session,
+                    next.instrument,
+                    next.value,
+                    next.basis,
+                    next.share,
+                    next.clocks.0,
+                    next.clocks.1,
+                    next.clocks.2,
+                    next.json,
+                ],
+            )?;
+            Ok(())
+        })
+        .expect("a publication replaces the market's floors");
+    assert_eq!(count(&writer, "runner_session_floor"), 2);
+}

@@ -4,25 +4,27 @@
 --
 -- What these rows are: facts of the Shadow runner's own that a reader would
 -- otherwise have to re-derive, or label "not the runner's" — the sector
--- cross-section its §3-3 grade reads, and each instrument's latest
--- STRUCTURE.ZONES fact. Display facts, as valuation.sql's: published beside
--- the decisions and never read back by them
--- (`stock_strategy::runner_facts`, documents `runner_sector_rs.v1` and
--- `runner_structure_zone.v1`).
+-- cross-section its §3-3 grade reads, each instrument's latest
+-- STRUCTURE.ZONES fact, and the X-1 floor it set for a session. Display
+-- facts, as valuation.sql's: published beside the decisions and never read
+-- back by them (`stock_strategy::runner_facts`, documents
+-- `runner_sector_rs.v1`, `runner_structure_zone.v1` and
+-- `runner_session_floor.v1`).
 --
 -- One snapshot at a time. A publication replaces what it publishes in one
--- transaction (DELETE then INSERT): a market's section with its members, or
--- the whole zone set, so a reader never sees half of one snapshot and half of
--- another, and an instrument the runner stopped deriving disappears rather
--- than aging in place. DELETE is therefore the publication path and only
--- ordered by a trigger (members before their section); UPDATE is refused,
--- since a publication never edits a row.
+-- transaction (DELETE then INSERT): a market's section with its members, the
+-- whole zone set, or a market's session floors, so a reader never sees half
+-- of one snapshot and half of another, and an instrument the runner stopped
+-- deriving disappears rather than aging in place. DELETE is therefore the
+-- publication path and only ordered by a trigger (members before their
+-- section); UPDATE is refused, since a publication never edits a row.
 --
 -- Every row says when it is of: a section its basis session (`as_of_ns`, the
 -- completed daily bar's timestamp) and the instant the grade book computed it
 -- (`computed_at_ns` — the original computation, not the read), a zone its
--- fact's own clocks. A reader shows them beside the values, so a stale
--- snapshot never reads as current.
+-- fact's own clocks, a floor its session, the open it is knowable at
+-- (`as_of_ns`) and the instant the runner set it (`computed_at_ns`). A reader
+-- shows them beside the values, so a stale snapshot never reads as current.
 --
 -- The JSON column is the authority and the columns beside it are the keys a
 -- reader selects on, each CHECKed against the field it mirrors with `IS`
@@ -122,3 +124,60 @@ CREATE INDEX IF NOT EXISTS ix_runner_structure_zone_market
 CREATE TRIGGER IF NOT EXISTS runner_structure_zone_no_update
   BEFORE UPDATE ON runner_structure_zone
   BEGIN SELECT RAISE(ABORT, 'runner_structure_zone is immutable'); END;
+
+-- The X-1 floor the runner set for a session (STRATEGY.md §5-1; stock-host
+-- composition/regular_sessions.rs): KR one for the session (`instrument_id`
+-- NULL), US one per instrument and session — READY with its value, basis and
+-- what it read, or NOT_READY with why. A market's publication is the latest
+-- session the runner set floors for; between sessions the last one's rows
+-- stand, their session and as-of beside them. Added to generation 17 in place,
+-- before any live file reached it: a file already at 17 creates it on its next
+-- open (RUNTIME_DDL runs on every open), every older one in the 16 -> 17 step.
+-- No PRIMARY KEY: a STRICT key column is NOT NULL, and KR's has no instrument;
+-- the unique index keys the NULL as ''.
+CREATE TABLE IF NOT EXISTS runner_session_floor (
+  market           TEXT    NOT NULL CHECK (market IN ('KR', 'US')),
+  session          TEXT    NOT NULL
+                           CHECK (session GLOB '[0-9][0-9][0-9][0-9]-[0-1][0-9]-[0-3][0-9]'),
+  instrument_id    TEXT    CHECK (instrument_id IS NULL OR length(instrument_id) > 0),
+  status           TEXT    NOT NULL CHECK (status IN ('READY', 'NOT_READY')),
+  floor_value      REAL    CHECK (floor_value IS NULL OR floor_value > 0),
+  basis            TEXT    CHECK (basis IS NULL OR length(basis) > 0),
+  regular_share    REAL,
+  raw_quantile     REAL,
+  sample_sessions  INTEGER NOT NULL CHECK (sample_sessions >= 0),
+  skipped_sessions INTEGER NOT NULL CHECK (skipped_sessions >= 0),
+  as_of_ns         INTEGER NOT NULL CHECK (as_of_ns >= 0),
+  computed_at_ns   INTEGER NOT NULL CHECK (computed_at_ns >= as_of_ns),
+  published_at_ns  INTEGER NOT NULL CHECK (published_at_ns >= computed_at_ns),
+  floor_json       TEXT    NOT NULL CHECK (json_valid(floor_json)),
+  CHECK ('runner_session_floor.v1' IS json_extract(floor_json, '$.schema')),
+  CHECK (market IS json_extract(floor_json, '$.market')),
+  CHECK (session IS json_extract(floor_json, '$.session')),
+  CHECK (instrument_id IS json_extract(floor_json, '$.instrument_id')),
+  CHECK (status IS json_extract(floor_json, '$.status')),
+  CHECK (floor_value IS json_extract(floor_json, '$.value')),
+  CHECK (basis IS json_extract(floor_json, '$.basis')),
+  CHECK (regular_share IS json_extract(floor_json, '$.regular_share')),
+  CHECK (raw_quantile IS json_extract(floor_json, '$.raw_quantile')),
+  CHECK (sample_sessions IS json_extract(floor_json, '$.sample_sessions')),
+  CHECK (skipped_sessions IS json_extract(floor_json, '$.skipped_sessions')),
+  CHECK (as_of_ns IS json_extract(floor_json, '$.as_of_ns')),
+  CHECK (computed_at_ns IS json_extract(floor_json, '$.computed_at_ns')),
+  CHECK (published_at_ns IS json_extract(floor_json, '$.published_at_ns')),
+  -- KR one floor for the session, US one per instrument.
+  CHECK ((market = 'KR') IS (instrument_id IS NULL)),
+  -- A READY floor has its value and basis and no why; a NOT_READY one says
+  -- why and has neither.
+  CHECK ((status = 'READY') IS (floor_value IS NOT NULL)),
+  CHECK ((status = 'READY') IS (basis IS NOT NULL)),
+  CHECK ((status = 'NOT_READY') IS (json_type(floor_json, '$.why') IS 'text')),
+  -- The share is US's, the quantile KR's.
+  CHECK (regular_share IS NULL OR market = 'US'),
+  CHECK (raw_quantile IS NULL OR market = 'KR')
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS ux_runner_session_floor
+  ON runner_session_floor (market, session, ifnull(instrument_id, ''));
+CREATE TRIGGER IF NOT EXISTS runner_session_floor_no_update
+  BEFORE UPDATE ON runner_session_floor
+  BEGIN SELECT RAISE(ABORT, 'runner_session_floor is immutable'); END;

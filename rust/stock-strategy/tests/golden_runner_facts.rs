@@ -1,18 +1,23 @@
 //! Golden: the runner's display facts (`runner_sector_rs.v1`, `runner_structure_zone.v1`,
-//! `runtime.sqlite` generation 17) — a published section reads back as the very sector reading
-//! a grade of its session carries, its member rows follow the section's own lookup, each
+//! `runner_session_floor.v1`, `runtime.sqlite` generation 17) — a published section reads back
+//! as the very sector reading a grade of its session carries, its member rows follow the
+//! section's own lookup, a session floor is the very X-1 floor the session's inputs carry, each
 //! document refuses what its table refuses, and the vocabulary is the DDL's.
 
 use std::collections::BTreeMap;
 
+use chrono::NaiveDate;
 use stock_data::sector_rs::{SectorMemberReturn, SectorRsLookup, SectorRsParams};
+use stock_domain::market::MarketId;
 use stock_domain::numeric::Fixed;
 use stock_strategy::candidate_grade::{SectorReading, sector_reading_of};
 use stock_strategy::runner_facts::{
-    MemberReading, RUNNER_SECTOR_RS_SCHEMA, RUNNER_STRUCTURE_ZONE_SCHEMA, RunnerSectorRsDoc,
-    RunnerZoneDoc, SectionBasis, SectionParams, SectionStatus, SectorMemberRow, SectorRow,
-    WHY_SECTOR_BELOW_FLOOR, ZONES_CAPABILITY, ZoneBand, member_rows,
+    FloorStatus, MemberReading, RUNNER_SECTOR_RS_SCHEMA, RUNNER_SESSION_FLOOR_SCHEMA,
+    RUNNER_STRUCTURE_ZONE_SCHEMA, RunnerSectorRsDoc, RunnerSessionFloorDoc, RunnerZoneDoc,
+    SectionBasis, SectionParams, SectionStatus, SectorMemberRow, SectorRow, WHY_SECTOR_BELOW_FLOOR,
+    ZONES_CAPABILITY, ZoneBand, member_rows,
 };
+use stock_strategy::x1_floor::{X1Basis, X1Floor, X1FloorReading, X1NotReady};
 
 const T0: i64 = 1_759_500_000_000_000_000;
 
@@ -474,10 +479,298 @@ fn the_vocabulary_is_the_ddl_s() {
     assert!(ddl.contains(&format!(
         "'{ZONES_CAPABILITY}' IS json_extract(zone_json, '$.capability')"
     )));
+    for status in [FloorStatus::Ready, FloorStatus::NotReady] {
+        let code = serde_json::to_value(status).unwrap();
+        assert!(
+            ddl.contains(&format!("'{}'", code.as_str().unwrap())),
+            "{code}"
+        );
+    }
+    assert!(ddl.contains("status IN ('READY', 'NOT_READY')"));
+    assert!(ddl.contains(&format!(
+        "'{RUNNER_SESSION_FLOOR_SCHEMA}' IS json_extract(floor_json, '$.schema')"
+    )));
+    // Every document field the table mirrors is one the document has.
+    let fields = serde_json::to_value(kr_floor()).unwrap();
+    for field in [
+        "market",
+        "session",
+        "instrument_id",
+        "status",
+        "value",
+        "basis",
+        "regular_share",
+        "raw_quantile",
+        "sample_sessions",
+        "skipped_sessions",
+        "as_of_ns",
+        "computed_at_ns",
+        "published_at_ns",
+        "why",
+    ] {
+        assert!(
+            ddl.contains(&format!("json_extract(floor_json, '$.{field}')"))
+                || ddl.contains(&format!("json_type(floor_json, '$.{field}')")),
+            "the DDL reads {field}"
+        );
+        assert!(fields.get(field).is_some(), "the document has {field}");
+    }
     // A Rated reading is what the section gives; nothing here invents an Unranked one.
     let (doc, _) = section("KR");
     assert!(matches!(
         doc.reading("전기·전자"),
         Some(SectorReading::Rated { .. })
     ));
+}
+
+// ── session floors ──────────────────────────────────────────────────────────
+
+fn date(text: &str) -> NaiveDate {
+    text.parse().expect("date")
+}
+
+/// The session 2026-10-05 opens at `T0` (as of), the runner sets its inputs a
+/// second later.
+const OPEN: i64 = T0;
+const SET: i64 = T0 + 1_000_000_000;
+
+/// KR's set floor for 2026-10-05: the clamped-in cohort quantile over 14
+/// cross-sections ending at the October anchor.
+fn kr_reading() -> X1Floor {
+    X1Floor::Ready(X1FloorReading {
+        value: 2_480_000_000.0,
+        basis: X1Basis::RegularQuantileRecalibrated,
+        raw_quantile: Some(2_480_000_000.0),
+        regular_share: None,
+        sample_sessions: 14,
+        sample_first: Some(date("2026-09-10")),
+        sample_last: Some(date("2026-10-02")),
+        skipped_sessions: 1,
+    })
+}
+
+fn kr_floor() -> RunnerSessionFloorDoc {
+    RunnerSessionFloorDoc::of(
+        MarketId::Kr,
+        date("2026-10-05"),
+        None,
+        &kr_reading(),
+        Some(date("2026-10-01")),
+        OPEN,
+        SET,
+    )
+}
+
+/// NVDA's set floor: $10M × its 0.43 median regular volume share.
+fn us_floor() -> RunnerSessionFloorDoc {
+    let reading = X1Floor::Ready(X1FloorReading {
+        value: 4_300_000.0,
+        basis: X1Basis::RegularVolumeShareOfThreshold,
+        raw_quantile: None,
+        regular_share: Some(0.43),
+        sample_sessions: 20,
+        sample_first: Some(date("2026-09-08")),
+        sample_last: Some(date("2026-10-03")),
+        skipped_sessions: 0,
+    });
+    RunnerSessionFloorDoc::of(
+        MarketId::Us,
+        date("2026-10-05"),
+        Some("US:NVDA"),
+        &reading,
+        None,
+        OPEN,
+        SET,
+    )
+}
+
+#[test]
+fn a_session_floor_is_the_floor_the_session_s_inputs_carry() {
+    let kr = kr_floor();
+    assert_eq!(kr.validate(), Ok(()));
+    assert_eq!(
+        (
+            kr.schema.as_str(),
+            kr.market.as_str(),
+            kr.instrument_id.as_deref()
+        ),
+        (RUNNER_SESSION_FLOOR_SCHEMA, "KR", None)
+    );
+    assert_eq!(kr.status, FloorStatus::Ready);
+    assert_eq!(kr.value, Some(2_480_000_000.0));
+    assert_eq!(kr.basis.as_deref(), Some("regular_quantile_recalibrated"));
+    assert_eq!((kr.sample_sessions, kr.skipped_sessions), (14, 1));
+    assert_eq!(kr.anchor, Some(date("2026-10-01")));
+    // Published at its setting until a publisher stamps its own instant.
+    assert_eq!(
+        (kr.as_of_ns, kr.computed_at_ns, kr.published_at_ns),
+        (OPEN, SET, SET)
+    );
+
+    let us = us_floor();
+    assert_eq!(us.validate(), Ok(()));
+    assert_eq!(us.instrument_id.as_deref(), Some("US:NVDA"));
+    assert_eq!(us.regular_share, Some(0.43));
+    assert_eq!(
+        us.basis.as_deref(),
+        Some("regular_volume_share_of_threshold")
+    );
+
+    // Not set: why, with what was read, and no figure.
+    let unset = RunnerSessionFloorDoc::of(
+        MarketId::Us,
+        date("2026-10-05"),
+        Some("US:AAPL"),
+        &X1Floor::NotReady(X1NotReady {
+            reason: "9 usable sessions of the regular share, fewer than 10 (2 skipped)".to_owned(),
+            sample_sessions: 9,
+            skipped_sessions: 2,
+        }),
+        None,
+        OPEN,
+        SET,
+    );
+    assert_eq!(unset.validate(), Ok(()));
+    assert_eq!(unset.status, FloorStatus::NotReady);
+    assert_eq!((unset.value, unset.basis.as_deref()), (None, None));
+    assert_eq!((unset.sample_sessions, unset.skipped_sessions), (9, 2));
+    assert!(unset.why.as_deref().unwrap().contains("fewer than 10"));
+
+    // The table's JSON authority: it reads back as itself, the session as the
+    // exchange's date.
+    for doc in [kr, us, unset] {
+        let text = serde_json::to_string(&doc).unwrap();
+        let back: RunnerSessionFloorDoc = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, doc);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&text).unwrap()["session"],
+            "2026-10-05"
+        );
+    }
+}
+
+#[test]
+fn a_session_floor_refuses_what_its_table_refuses() {
+    let refuses = |doc: RunnerSessionFloorDoc, fragment: &str| {
+        let error = doc.validate().expect_err(fragment);
+        assert!(error.contains(fragment), "{error} ∌ {fragment}");
+    };
+    refuses(
+        RunnerSessionFloorDoc {
+            schema: "runner_session_floor.v0".to_owned(),
+            ..kr_floor()
+        },
+        "schema",
+    );
+    refuses(
+        RunnerSessionFloorDoc {
+            instrument_id: Some("KR:005930".to_owned()),
+            ..kr_floor()
+        },
+        "KR one per session",
+    );
+    refuses(
+        RunnerSessionFloorDoc {
+            instrument_id: None,
+            ..us_floor()
+        },
+        "US one per instrument",
+    );
+    refuses(
+        RunnerSessionFloorDoc {
+            anchor: Some(date("2026-10-01")),
+            ..us_floor()
+        },
+        "anchor",
+    );
+    refuses(
+        RunnerSessionFloorDoc {
+            computed_at_ns: OPEN - 1,
+            ..kr_floor()
+        },
+        "as_of <= computed_at",
+    );
+    refuses(
+        RunnerSessionFloorDoc {
+            published_at_ns: SET - 1,
+            ..kr_floor()
+        },
+        "computed_at <= published_at",
+    );
+    refuses(
+        RunnerSessionFloorDoc {
+            why: Some("x".to_owned()),
+            ..kr_floor()
+        },
+        "a set floor has no why",
+    );
+    for value in [None, Some(0.0), Some(f64::NAN), Some(f64::INFINITY)] {
+        refuses(
+            RunnerSessionFloorDoc {
+                value,
+                ..kr_floor()
+            },
+            "positive and finite",
+        );
+    }
+    refuses(
+        RunnerSessionFloorDoc {
+            basis: Some("regular_volume_share_of_threshold".to_owned()),
+            ..kr_floor()
+        },
+        "its market's basis",
+    );
+    refuses(
+        RunnerSessionFloorDoc {
+            basis: Some("regular_quantile_recalibrated".to_owned()),
+            ..us_floor()
+        },
+        "its market's basis",
+    );
+    refuses(
+        RunnerSessionFloorDoc {
+            regular_share: Some(1.2),
+            ..us_floor()
+        },
+        "share in (0, 1]",
+    );
+    refuses(
+        RunnerSessionFloorDoc {
+            regular_share: Some(0.4),
+            ..kr_floor()
+        },
+        "KR its quantile",
+    );
+    refuses(
+        RunnerSessionFloorDoc {
+            sample_first: Some(date("2026-10-03")),
+            ..kr_floor()
+        },
+        "the sessions it read",
+    );
+    let unset = || RunnerSessionFloorDoc {
+        status: FloorStatus::NotReady,
+        value: None,
+        basis: None,
+        raw_quantile: None,
+        sample_first: None,
+        sample_last: None,
+        why: Some("fewer than 10 usable cross-sections".to_owned()),
+        ..kr_floor()
+    };
+    assert_eq!(unset().validate(), Ok(()));
+    refuses(
+        RunnerSessionFloorDoc {
+            why: None,
+            ..unset()
+        },
+        "says why",
+    );
+    refuses(
+        RunnerSessionFloorDoc {
+            value: Some(2.0e9),
+            ..unset()
+        },
+        "carries no figure",
+    );
 }

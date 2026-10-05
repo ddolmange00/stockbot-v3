@@ -1248,6 +1248,27 @@
         "golden_runner_facts"
       ],
       "crate": "stock-strategy"
+    },
+    {
+      "id": "runner.session_floor",
+      "source": "ARCH",
+      "section": "§8",
+      "quote": "러너는 세션마다 정한 X-1 하한(국장 세션 하나·미장 종목마다)을 세션·기준 시각·계산 시각과 함께 기록하고(`runner_session_floor.v1`), 결정은 그 기록을 읽지 않는다",
+      "status": "IMPLEMENTED",
+      "symbols": [
+        {
+          "file": "src/runner_facts.rs",
+          "pattern": "pub struct RunnerSessionFloorDoc"
+        },
+        {
+          "file": "src/runner_facts.rs",
+          "pattern": "pub enum FloorStatus"
+        }
+      ],
+      "tests": [
+        "golden_runner_facts"
+      ],
+      "crate": "stock-strategy"
     }
   ]
 }
