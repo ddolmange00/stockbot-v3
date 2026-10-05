@@ -2,7 +2,7 @@
 """수집기 단독 감독 — 러너(stockctl) 없이 ``stock-stream`` 하나만 띄워 데스크 실시간 분봉·호가를 살린다.
 
     <python> scripts/ops/collector_standalone.py [--state-dir C:/stock/state] \\
-        [--stockctl-config C:/stock/deploy/stockctl.toml] [--log C:/stock/logs/collector-standalone.log]
+        [--stockctl-config C:/stock/deploy/stockctl.toml] [--child collector|broker_view] [--log …]
 
 왜: 데스크가 종목을 열면 ``ui_demand.v1`` 을 내고, 수집기의 live watch 가 그 종목의 오늘 분봉·형성 중 봉·호가를
 ``live_view.v1.sqlite`` 에 채운다(`rust/stock-stream/src/collector.rs` "The desk"). 수집기는 stockctl 의 자식이라
@@ -28,6 +28,10 @@
    ``STOP`` 을 보내고 파일을 지우고 끝난다. 예약 작업 종료는 stock-launch·cmd 만 끝내고 이 프로세스는 남는다
    (2026-10-06 실측) — 이 프로세스가 죽으면 파이프가 닫혀 수집기는 정리 종료한다.
 
+6. ``--child broker_view`` = 같은 방식으로 토스 계좌 읽기(``stock-broker-view``, stockctl ``[broker_view]`` 인자 그대로,
+   빼는 인자 없음 — 읽기 전용, 주문 0). 러너를 내린 동안 데스크 계좌 화면의 토스 관측이 멈추지 않게 한다(10-04 22:49
+   이후 STALE, 2026-10-06 점검). 정지 파일 ``broker-view-standalone.stop`` · 로그 ``broker-view-standalone.log``.
+
 종료코드: 0 = 정지 파일로 끝남 · 1 = 설정 파일·인자 문제.
 판단 권한 0 · 주문 능력 0 · 예약 작업을 등록하지 않는다(등록 = ``C:/stock/bin/register-collector-standalone.ps1``).
 """
@@ -45,6 +49,7 @@ import tomllib
 from collections import deque
 from datetime import datetime
 from pathlib import Path
+from typing import NamedTuple
 
 HEALTH_EVERY_S = 60
 POLL_S = 5
@@ -57,8 +62,21 @@ FLAP_REST_S = 1800
 LOG_MAX_BYTES = 64 * 1024 * 1024
 LOG_KEEP = 3
 REPEAT_QUIET_S = 600
-STOP_FILE = "collector-standalone.stop"
-DROPPED_ARGS = ("--rest-tape",)
+
+
+class Child(NamedTuple):
+    """stockctl 이 띄우는 비-§1 자식 하나: ``stockctl.toml`` 의 절, 프로세스 이름, 빼는 인자, 로그·정지 파일 이름."""
+
+    section: str
+    image: str
+    dropped: tuple[str, ...]
+    name: str
+
+
+CHILDREN = {
+    "collector": Child("collector", "stock-stream.exe", ("--rest-tape",), "collector"),
+    "broker_view": Child("broker_view", "stock-broker-view.exe", (), "broker-view"),
+}
 
 
 class Log:
@@ -87,17 +105,17 @@ class Log:
                 print(f"{stamp} log write failed: {error}: {line.rstrip()}", file=sys.stderr)
 
 
-def collector_command(config: Path, state_dir: Path) -> list[str]:
+def child_command(config: Path, state_dir: Path, child: Child) -> list[str]:
     with config.open("rb") as fh:
         doc = tomllib.load(fh)
-    section = doc.get("collector")
+    section = doc.get(child.section)
     if (
         not isinstance(section, dict)
         or not section.get("exe")
         or not isinstance(section.get("args"), list)
     ):
-        raise SystemExit(f"{config}: [collector] exe/args 가 없다")
-    args = [str(a) for a in section["args"] if a not in DROPPED_ARGS]
+        raise SystemExit(f"{config}: [{child.section}] exe/args 가 없다")
+    args = [str(a) for a in section["args"] if a not in child.dropped]
     return [str(section["exe"]), str(state_dir), *args]
 
 
@@ -180,15 +198,15 @@ def send(proc: subprocess.Popen, request: str) -> bool:
         return False
 
 
-def stop(proc: subprocess.Popen, log: Log, why: str) -> None:
-    log.write(f"stop collector pid {proc.pid}: {why}")
+def stop(proc: subprocess.Popen, log: Log, why: str, name: str) -> None:
+    log.write(f"stop {name} pid {proc.pid}: {why}")
     send(proc, "STOP")
     try:
         code = proc.wait(timeout=STOP_GRACE_S)
-        log.write(f"collector exited {code} after STOP")
+        log.write(f"{name} exited {code} after STOP")
     except subprocess.TimeoutExpired:
         proc.kill()
-        log.write(f"collector did not stop in {STOP_GRACE_S} s - killed")
+        log.write(f"{name} did not stop in {STOP_GRACE_S} s - killed")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -197,20 +215,24 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--stockctl-config", type=Path, default=Path("C:/stock/deploy/stockctl.toml")
     )
-    parser.add_argument("--log", type=Path, default=Path("C:/stock/logs/collector-standalone.log"))
+    parser.add_argument("--child", choices=sorted(CHILDREN), default="collector")
+    parser.add_argument(
+        "--log", type=Path, default=None, help="기본 C:/stock/logs/<이름>-standalone.log"
+    )
     opts = parser.parse_args(argv)
+    child = CHILDREN[opts.child]
 
-    log = Log(opts.log)
+    log = Log(opts.log or Path(f"C:/stock/logs/{child.name}-standalone.log"))
     try:
-        command = collector_command(opts.stockctl_config, opts.state_dir)
+        command = child_command(opts.stockctl_config, opts.state_dir, child)
     except (OSError, tomllib.TOMLDecodeError) as error:
         log.write(f"config unreadable: {error}")
         return 1
     log.write(
-        f"supervisor pid {os.getpid()} up; collector = {command[0]} (args from {opts.stockctl_config}, minus {DROPPED_ARGS})"
+        f"supervisor pid {os.getpid()} up; {child.name} = {command[0]} (args from {opts.stockctl_config} [{child.section}], minus {child.dropped})"
     )
 
-    stop_file = opts.state_dir / STOP_FILE
+    stop_file = opts.state_dir / f"{child.name}-standalone.stop"
 
     def stop_requested() -> bool:
         if not stop_file.exists():
@@ -234,15 +256,15 @@ def main(argv: list[str] | None = None) -> int:
         if stop_requested():
             return 0
         if stockctl_supervising(opts.state_dir):
-            log.write("stockctl is running - it owns the collector; waiting")
+            log.write(f"stockctl is running - it owns the {child.name}; waiting")
             while stockctl_supervising(opts.state_dir):
                 if rest(30):
                     return 0
             log.write("stockctl gone")
-        others = running("stock-stream.exe")
+        others = running(child.image)
         if others:
             log.write(
-                f"another stock-stream.exe is running ({others}) - not starting a second; retry in 60 s"
+                f"another {child.image} is running ({others}) - not starting a second; retry in 60 s"
             )
             if rest(60):
                 return 0
@@ -256,24 +278,24 @@ def main(argv: list[str] | None = None) -> int:
             stderr=subprocess.PIPE,
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
-        log.write(f"collector started pid {proc.pid}")
+        log.write(f"{child.name} started pid {proc.pid}")
         threading.Thread(target=pump, args=(proc.stdout, log, "out"), daemon=True).start()
         threading.Thread(target=pump, args=(proc.stderr, log, "err"), daemon=True).start()
         started = time.monotonic()
         last_health = 0.0
         while proc.poll() is None:
             if stockctl_supervising(opts.state_dir):
-                stop(proc, log, "stockctl started")
+                stop(proc, log, "stockctl started", child.name)
                 break
             if stop_requested():
-                stop(proc, log, "stop file")
+                stop(proc, log, "stop file", child.name)
                 return 0
             if time.monotonic() - last_health >= HEALTH_EVERY_S:
                 send(proc, "HEALTH")
                 last_health = time.monotonic()
             time.sleep(POLL_S)
         code = proc.wait()
-        log.write(f"collector pid {proc.pid} ended with {code}")
+        log.write(f"{child.name} pid {proc.pid} ended with {code}")
         if stockctl_supervising(opts.state_dir):
             continue
 
