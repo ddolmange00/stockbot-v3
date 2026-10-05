@@ -78,9 +78,13 @@ impl DurableExecution {
         let mut floor_rows = Vec::new();
         for floor in floors.unwrap_or_default() {
             floor.validate().map_err(HostError::Contract)?;
+            let sample = i64::try_from(floor.sample_sessions)
+                .map_err(|e| invalid("runner_session_floor.sample_sessions", e))?;
+            let skipped = i64::try_from(floor.skipped_sessions)
+                .map_err(|e| invalid("runner_session_floor.skipped_sessions", e))?;
             let text = serde_json::to_string(floor)
                 .map_err(|e| invalid("runner_session_floor.floor_json", e))?;
-            floor_rows.push((floor, text));
+            floor_rows.push((floor, (sample, skipped), text));
         }
         let replace_floors = floors.is_some();
         Ok(self.writer.write_transaction(|tx| {
@@ -152,7 +156,7 @@ impl DurableExecution {
                         as_of_ns, computed_at_ns, published_at_ns, floor_json)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
                 )?;
-                for (floor, text) in &floor_rows {
+                for (floor, (sample, skipped), text) in &floor_rows {
                     insert.execute(params![
                         floor.market,
                         floor.session.format("%Y-%m-%d").to_string(),
@@ -162,8 +166,8 @@ impl DurableExecution {
                         floor.basis,
                         floor.regular_share,
                         floor.raw_quantile,
-                        i64::try_from(floor.sample_sessions).unwrap_or(i64::MAX),
-                        i64::try_from(floor.skipped_sessions).unwrap_or(i64::MAX),
+                        sample,
+                        skipped,
                         floor.as_of_ns,
                         floor.computed_at_ns,
                         floor.published_at_ns,
