@@ -875,11 +875,12 @@ fn the_lifecycle_tables_are_part_of_the_runtime_file_and_reopen_unchanged() {
     // IPC retention index, generation 12 the common-truth checkpoint and
     // generation 13 the receipt retention index, generation 14 the
     // counterfactual arm ledger, generation 15 the candidate tags and
-    // generation 17 the runner's display facts; the lifecycle DDL is still
-    // applied whole, in place, right before them.
+    // generation 17 the runner's display facts and the candidate
+    // supersessions; the lifecycle DDL is still applied whole, in place,
+    // right before them.
     assert!(
         sqlite::RUNTIME_DDL.ends_with(&format!(
-            "{}{}{}{}{}{}{}{}",
+            "{}{}{}{}{}{}{}{}{}",
             sqlite::LIFECYCLE_DDL,
             sqlite::VALUATION_DDL,
             sqlite::IPC_RETENTION_DDL,
@@ -887,12 +888,14 @@ fn the_lifecycle_tables_are_part_of_the_runtime_file_and_reopen_unchanged() {
             sqlite::RECEIPT_RETENTION_DDL,
             sqlite::COUNTERFACTUAL_DDL,
             sqlite::CANDIDATE_TAG_DDL,
-            sqlite::RUNNER_FACTS_DDL
+            sqlite::RUNNER_FACTS_DDL,
+            sqlite::CANDIDATE_SUPERSESSION_DDL
         )),
         "the lifecycle DDL is followed only by the generation-10 valuation, \
          generation-11 IPC retention, generation-12 truth checkpoint, \
          generation-13 receipt retention, generation-14 counterfactual, \
-         generation-15 candidate tag and generation-17 runner fact DDL"
+         generation-15 candidate tag and generation-17 runner fact and \
+         candidate supersession DDL"
     );
     let scratch = Scratch::new("schema");
     let objects = |writer: &WriterConnection| -> Vec<(String, String)> {
@@ -4164,4 +4167,147 @@ fn a_runner_session_floor_is_one_per_kr_session_and_us_instrument_and_says_when(
         })
         .expect("a publication replaces the market's floors");
     assert_eq!(count(&writer, "runner_session_floor"), 2);
+}
+
+// ── candidate supersession (generation 17) ──────────────────────────────────
+
+/// A registered package row of `S04_SWING_BREAKOUT@version`, id `package_id`.
+fn register_package(writer: &mut WriterConnection, package_id: &str, version: &str) {
+    exec(
+        writer,
+        "INSERT INTO package_record (package_id, strategy_id, version, package_hash,
+           fingerprint, ir_hash, manifest_json, spkg_pb, created_at_ns)
+         VALUES (?1, 'S04_SWING_BREAKOUT', ?2, ?1, 'fp', 'ir', '{}', ?3, ?4)",
+        params![package_id, version, vec![1_u8], T0],
+    )
+    .expect("a registered package");
+}
+
+fn insert_supersession(
+    writer: &mut WriterConnection,
+    candidate: &Candidate,
+    (from, to, package): (&str, &str, &str),
+    decided_at_ns: i64,
+    actor: &str,
+) -> Result<usize, DomainError> {
+    exec(
+        writer,
+        "INSERT INTO candidate_supersession (candidate_id, strategy_id, from_version,
+           to_version, to_package_id, decided_at_ns, actor, reason)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'stockctl packages supersede')",
+        params![
+            candidate.id(),
+            candidate.strategy,
+            from,
+            to,
+            package,
+            decided_at_ns,
+            actor
+        ],
+    )
+}
+
+/// A supersession links a candidate closed `SUPERSEDED` at its instant, of
+/// the strategy and version it names, to a registered package of that
+/// strategy at another version — once, and never edited.
+#[test]
+fn a_supersession_links_a_superseded_candidate_to_the_registered_successor_once() {
+    let scratch = Scratch::new("candidate-supersession");
+    let mut writer = scratch.open();
+    register_package(&mut writer, "pkg-100", "1.0.0");
+    register_package(&mut writer, "pkg-130", "1.3.0");
+    let at = T0 + 5_000_000_000;
+    let superseded = Candidate::discovered(1);
+    let expired = Candidate {
+        scope: "OTHER_BASE".to_owned(),
+        ..Candidate::discovered(1)
+    };
+    let open = Candidate {
+        scope: "OPEN_BASE".to_owned(),
+        ..Candidate::discovered(1)
+    };
+    for candidate in [&superseded, &expired, &open] {
+        candidate.insert(&mut writer).expect("the candidate");
+    }
+    let link = ("1.0.0", "1.3.0", "pkg-130");
+    let names_the_close = "must name a candidate of its strategy and version closed SUPERSEDED";
+    // Only a candidate closed SUPERSEDED is linked: not one still open, not
+    // one closed for another reason.
+    assert_refused(
+        insert_supersession(&mut writer, &superseded, link, at, "golden"),
+        names_the_close,
+    );
+    superseded
+        .clone()
+        .closed("SUPERSEDED", at)
+        .next()
+        .update(&mut writer)
+        .expect("closed SUPERSEDED");
+    expired
+        .clone()
+        .closed("HORIZON_EXPIRED", at)
+        .next()
+        .update(&mut writer)
+        .expect("closed HORIZON_EXPIRED");
+    for candidate in [&expired, &open] {
+        assert_refused(
+            insert_supersession(&mut writer, candidate, link, at, "golden"),
+            names_the_close,
+        );
+    }
+    // At the close's own instant, of the version the candidate is pinned to.
+    assert_refused(
+        insert_supersession(&mut writer, &superseded, link, at + 1, "golden"),
+        names_the_close,
+    );
+    assert_refused(
+        insert_supersession(
+            &mut writer,
+            &superseded,
+            ("1.2.0", "1.3.0", "pkg-130"),
+            at,
+            "golden",
+        ),
+        names_the_close,
+    );
+    // The successor is a registered package of the strategy at the version
+    // the row names, and another version than the candidate's.
+    assert_refused(
+        insert_supersession(
+            &mut writer,
+            &superseded,
+            ("1.0.0", "1.3.0", "pkg-100"),
+            at,
+            "golden",
+        ),
+        "must name a registered package of its strategy at its version",
+    );
+    assert_check(
+        insert_supersession(
+            &mut writer,
+            &superseded,
+            ("1.0.0", "1.0.0", "pkg-100"),
+            at,
+            "golden",
+        ),
+        "to_version <> from_version",
+    );
+    // Someone decided it.
+    assert_check(
+        insert_supersession(&mut writer, &superseded, link, at, " "),
+        "trim(actor",
+    );
+    insert_supersession(&mut writer, &superseded, link, at, "golden").expect("the link");
+    // Once.
+    assert_refused(
+        insert_supersession(&mut writer, &superseded, link, at, "golden"),
+        "UNIQUE constraint failed: candidate_supersession.candidate_id",
+    );
+    for statement in [
+        "UPDATE candidate_supersession SET actor = 'someone else'",
+        "DELETE FROM candidate_supersession",
+    ] {
+        assert_immutable(exec(&mut writer, statement, []), "candidate_supersession");
+    }
+    assert_eq!(count(&writer, "candidate_supersession"), 1);
 }

@@ -26,7 +26,7 @@ use stock_domain::schema_status::{ContractItem, SchemaStatus};
 /// Ids are byte-identical to the corresponding `id` in
 /// `strategies/schema/semantic_abi.v1.json`.
 pub fn contract_items() -> Vec<ContractItem> {
-    const IDS: [&str; 8] = [
+    const IDS: [&str; 9] = [
         // `candidate_tags`: the tags a discovered candidate's screen decided
         // (`candidate_tags.v1`, `runtime.sqlite` generation 15) — measurement
         // input, read by no decision.
@@ -53,6 +53,12 @@ pub fn contract_items() -> Vec<ContractItem> {
         // Immutable revisions behind one compare-and-swapped pointer:
         // `registry::store::{DeploymentSetDraft, activate, rollback_to}`.
         "deployment_set",
+        // A strategy's deployed version handing its open candidates to a new
+        // version: each closed `SUPERSEDED` by `lifecycle::CandidateRegistry`'s
+        // own transition and linked to the new version's registered package
+        // (`candidate_supersession`, `runtime.sqlite` generation 17) — the
+        // operator path is `stock-host` `packages::supersede`.
+        "candidate.supersession",
         // `expand_defaults` (stage 7) produces the fully expanded IR: no
         // `SAME_AS`, no inheritance, no hidden defaults, no unresolved refs.
         "strategy_ir",

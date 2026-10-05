@@ -893,6 +893,31 @@
       "crate": "stock-strategy"
     },
     {
+      "id": "candidate.supersession",
+      "source": "ARCH",
+      "section": "§6",
+      "quote": "열린 lot·작업 중 주문이 없고 후보만 남았으면 운영자가 옛 버전의 열린 후보를 후보 수명주기 전이로 `SUPERSEDED` 종료하고 새 버전의 등록 패키지에 잇는다",
+      "status": "IMPLEMENTED",
+      "symbols": [
+        {
+          "file": "src/packages.rs",
+          "pattern": "pub fn supersede"
+        },
+        {
+          "file": "src/packages.rs",
+          "pattern": ".close(id, CandidateTerminalReason::Superseded, at)"
+        },
+        {
+          "file": "src/bin/stockctl.rs",
+          "pattern": "\"supersede\" => emit("
+        }
+      ],
+      "tests": [
+        "stockctl_packages"
+      ],
+      "crate": "stock-host"
+    },
+    {
       "id": "lake.atomic_commit",
       "source": "ARCH",
       "section": "§6",

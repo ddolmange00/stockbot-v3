@@ -37,8 +37,11 @@
                   active before the runner starts: deploy.toml names it and deploy init rehearses it; a first boot
                   without the runner (stockctl.first-boot.toml) migrates the databases when they are behind, since
                   stockctl packages reads only this release's generation; stockctl packages handover (read-only) -
-                  open candidates or lots of the old version stop the run with the drain order; else register and
-                  activate, every other member as it was
+                  an open lot of the old version stops the run with the drain order; else register, close the old
+                  version's open candidates SUPERSEDED by the new one (stockctl packages supersede, refused while an
+                  entry is past its trigger or a working order remains), read the handover again (clear) and
+                  activate, every other member as it was - a failure after the supersession says the runner must not
+                  start before o is run again
     h  start      [Shadow] schtasks /run "STOCK Rust runner"; stockctl health until SERVING; HOST_OPEN_STAGE
                   host_migrate for both services; user_version = the release's generations
     i  desk-data  desk_sections_seed, one desk_sections run, task "STOCK Data desk_sections" registered or enabled
@@ -1301,9 +1304,12 @@ function Invoke-FirstBoot {
 
 # Step o [Shadow]: -PackageStrategy@-PackageVersion (S04_SWING_BREAKOUT@1.3.0, owner decision 2026-10-05) active
 # before the runner starts, by the handover packages.rs documents: the registry deploys one package per strategy and
-# refuses to re-version one that still owns open candidates or lots, so the old version must have nothing open; when
-# it has, this stops and prints the drain (old version NO_NEW, the runtime run until nothing is open - a runtime start
-# the owner approves - then the new version ACTIVE). Every other member keeps its version and state.
+# refuses to re-version one that still owns open candidates or lots, so the old version must have nothing open. Open
+# candidates and no lot: they are closed SUPERSEDED by the new version (`stockctl packages supersede`, refused while an
+# entry is past its trigger or the runtime holds a working order), the count logged, and the handover read again. An
+# open lot stays on the version it entered under: this stops and prints the drain (old version NO_NEW, the runtime run
+# until nothing is open - a runtime start the owner approves - then the new version ACTIVE). Every other member keeps
+# its version and state.
 function Step-O-ActivatePackage {
     $target = '{0}@{1}' -f $PackageStrategy, $PackageVersion
     Assert (@(Get-StackProcesses).Count -eq 0) 'a runner/desk process is up (step c): the registry is written only while the platform is stopped'
@@ -1344,7 +1350,7 @@ function Step-O-ActivatePackage {
              $gen['runtime.sqlite'], $gen['execution.sqlite'], $want['runtime.sqlite'], $want['execution.sqlite'])
         Invoke-FirstBoot
         if ($WhatIfPreference) {
-            Log "WHATIF: the handover is read after the first boot (stockctl packages reads generation $($want['runtime.sqlite']) only); then register / activate $target"
+            Log "WHATIF: the handover is read after the first boot (stockctl packages reads generation $($want['runtime.sqlite']) only); then register $target, supersede the open candidates when no lot is open, and activate"
             return
         }
     }
@@ -1364,13 +1370,13 @@ function Step-O-ActivatePackage {
         Set-DeployState 'package' ([pscustomobject]@{ target = $target; revision = $h.active_revision; from = $current })
         return
     }
-    if ($candidates -gt 0 -or [int64]$h.open_lots -gt 0) {
+    if ([int64]$h.open_lots -gt 0) {
         foreach ($step in @($h.steps)) { if ($step) { Log "  drain step: $step" } }
-        Fail ("{0} still owns {1} open candidate(s) and {2} open lot(s): the drain comes first (steps above; the runtime start it needs is the owner's approval) - {3} is not activated" -f
-              $current, $candidates, $h.open_lots, $target)
+        Fail ("{0} still owns {1} open lot(s) and {2} open candidate(s): a lot stays on the version it entered under, so the drain comes first (steps above; the runtime start it needs is the owner's approval) - {3} is not activated" -f
+              $current, $h.open_lots, $candidates, $target)
     }
 
-    # 5. registered (idempotent), then the set with this strategy re-versioned and every other member as it is
+    # 5. registered (idempotent): the supersession links to its package, the activation deploys it
     if (-not $h.target_registered) {
         Invoke-Change "stockctl packages register C:/stock/state $source" {
             $reg = Invoke-PackagesJson @('register', 'C:/stock/state', $source)
@@ -1378,26 +1384,71 @@ function Step-O-ActivatePackage {
             foreach ($pkg in @($reg.packages)) { if ($pkg) { Log "  register: $($pkg.strategy) $($pkg.outcome) $($pkg.package_hash)" } }
         }
     }
-    $list = Invoke-PackagesJson @('list', 'C:/stock/state')
-    Assert ($list.ok -eq $true) "stockctl packages list: $($list.reason) $($list.detail)"
-    $revision = if ($list.active) { [int64]$list.active.revision } else { [int64]0 }
-    $others = @(if ($list.active) { @($list.active.members) | Where-Object { $_ -and -not ([string]$_.strategy).StartsWith("$PackageStrategy@") } })
-    $kept = @($others | ForEach-Object { '{0}={1}' -f $_.strategy, $_.state })
-    $tokens = @($target) + $kept
-    Invoke-Change ("stockctl packages activate C:/stock/state {0} --expected-revision {1}" -f ($tokens -join ' '), $revision) {
-        $act = Invoke-PackagesJson (@('activate', 'C:/stock/state') + $tokens + @('--expected-revision', [string]$revision))
-        Assert ($act.ok -eq $true) "stockctl packages activate: $($act.reason) $($act.detail)"
-        Log "  activate: revision $($act.previous_revision) -> $($act.revision)"
+
+    # 6. open candidates and no lot: the deployed version's candidates closed SUPERSEDED by the target (packages.rs
+    #    `supersede`, each linked to the target's package with the operator and the instant); a refusal stops here
+    $script:SupersededNote = $null
+    if ($candidates -gt 0) {
+        Assert ($null -ne $h.current) "$candidates open $PackageStrategy candidate(s) and no deployed $PackageStrategy version to supersede"
+        $old = [string]$h.current.strategy
+        $foreign = @(@($h.open_candidates) | Where-Object { $_ -and ('{0}@{1}' -f $PackageStrategy, $_.version) -ne $old })
+        Assert ($foreign.Count -eq 0) ("open candidates of a version other than {0}: {1}" -f $old, (($foreign | ForEach-Object { '{0} x{1}' -f $_.version, $_.count }) -join ', '))
+        Invoke-Change "stockctl packages supersede C:/stock/state $old --by $PackageVersion" {
+            $sup = Invoke-PackagesJson @('supersede', 'C:/stock/state', $old, '--by', $PackageVersion)
+            Assert ($sup.ok -eq $true) "stockctl packages supersede: $($sup.reason) $($sup.detail)"
+            $groups = (@($sup.closed_groups) | Where-Object { $_ } | ForEach-Object {
+                '{0}{1} x{2}' -f $_.state, $(if ($_.entry_state) { '/' + $_.entry_state } else { '' }), $_.count }) -join ', '
+            Log ("  supersede: {0} open candidate(s) of {1} closed SUPERSEDED by {2} ({3}); {4} linked by an earlier run" -f
+                 $sup.closed, $old, $sup.by, $groups, $sup.previously_superseded)
+            Log ("  supersede: {0} already past their scenario expiry at the instant: closed SUPERSEDED, not HORIZON_EXPIRED" -f $sup.past_expiry)
+            $script:SupersededNote = ("{0} open candidate(s) of {1} were closed SUPERSEDED by {2} while {1} stays the deployed version: a runner started now runs {1} with no open {3} candidate (their watch records end, no order is affected, new discoveries go on) - run step o again, which activates {2}" -f
+                                      $sup.closed, $old, $sup.by, $PackageStrategy)
+        }
+        if ($WhatIfPreference) {
+            Log "WHATIF: the handover is read again after the supersession; then activate $target"
+            return
+        }
     }
-    if (-not $WhatIfPreference) {
-        $after = Invoke-PackagesJson @('list', 'C:/stock/state')
-        Assert ($after.ok -eq $true -and $null -ne $after.active) "stockctl packages list after activate: $($after.reason) $($after.detail)"
-        $mine = @(@($after.active.members) | Where-Object { $_ -and ([string]$_.strategy).StartsWith("$PackageStrategy@") })
-        Assert ($mine.Count -eq 1 -and [string]$mine[0].strategy -eq $target -and [string]$mine[0].state -eq 'ACTIVE') ("after activate {0} reads {1}" -f $PackageStrategy, (($mine | ForEach-Object { "$($_.strategy)=$($_.state)" }) -join ', '))
-        $now = @(@($after.active.members) | Where-Object { $_ -and -not ([string]$_.strategy).StartsWith("$PackageStrategy@") } | ForEach-Object { '{0}={1}' -f $_.strategy, $_.state })
-        Assert (($now -join ' ') -eq ($kept -join ' ')) "the other members changed: before '$($kept -join ' ')', after '$($now -join ' ')'"
-        Log ("{0} ACTIVE in revision {1} (was {2}); kept {3}" -f $target, $after.active.revision, $current, ($now -join ' '))
-        Set-DeployState 'package' ([pscustomobject]@{ target = $target; revision = $after.active.revision; from = $current })
+
+    # 7. the set with this strategy re-versioned and every other member as it is. After a supersession every failure
+    #    from here stops loudly: the strategy's candidates are closed and the old version is still the deployed one.
+    try {
+        if ($script:SupersededNote) {
+            $h = Invoke-PackagesJson @('handover', 'C:/stock/state', $target)
+            Assert ($h.ok -eq $true) "stockctl packages handover after supersede: $($h.reason) $($h.detail)"
+            $left = [int64]0
+            foreach ($g in @($h.open_candidates)) { if ($g) { $left += [int64]$g.count } }
+            Assert ($left -eq 0 -and [int64]$h.open_lots -eq 0) "after supersede the handover reads $left open candidate(s) and $($h.open_lots) open lot(s)"
+            $blocked = @(@($h.blocked_by) | Where-Object { $_ })
+            Assert ($blocked.Count -eq 0) "after supersede the handover is blocked by: $($blocked -join '; ')"
+            Log "  handover after supersede: clear"
+        }
+        $list = Invoke-PackagesJson @('list', 'C:/stock/state')
+        Assert ($list.ok -eq $true) "stockctl packages list: $($list.reason) $($list.detail)"
+        $revision = if ($list.active) { [int64]$list.active.revision } else { [int64]0 }
+        $others = @(if ($list.active) { @($list.active.members) | Where-Object { $_ -and -not ([string]$_.strategy).StartsWith("$PackageStrategy@") } })
+        $kept = @($others | ForEach-Object { '{0}={1}' -f $_.strategy, $_.state })
+        $tokens = @($target) + $kept
+        Invoke-Change ("stockctl packages activate C:/stock/state {0} --expected-revision {1}" -f ($tokens -join ' '), $revision) {
+            $act = Invoke-PackagesJson (@('activate', 'C:/stock/state') + $tokens + @('--expected-revision', [string]$revision))
+            Assert ($act.ok -eq $true) "stockctl packages activate: $($act.reason) $($act.detail)"
+            Log "  activate: revision $($act.previous_revision) -> $($act.revision)"
+        }
+        if (-not $WhatIfPreference) {
+            $after = Invoke-PackagesJson @('list', 'C:/stock/state')
+            Assert ($after.ok -eq $true -and $null -ne $after.active) "stockctl packages list after activate: $($after.reason) $($after.detail)"
+            $mine = @(@($after.active.members) | Where-Object { $_ -and ([string]$_.strategy).StartsWith("$PackageStrategy@") })
+            Assert ($mine.Count -eq 1 -and [string]$mine[0].strategy -eq $target -and [string]$mine[0].state -eq 'ACTIVE') ("after activate {0} reads {1}" -f $PackageStrategy, (($mine | ForEach-Object { "$($_.strategy)=$($_.state)" }) -join ', '))
+            $now = @(@($after.active.members) | Where-Object { $_ -and -not ([string]$_.strategy).StartsWith("$PackageStrategy@") } | ForEach-Object { '{0}={1}' -f $_.strategy, $_.state })
+            Assert (($now -join ' ') -eq ($kept -join ' ')) "the other members changed: before '$($kept -join ' ')', after '$($now -join ' ')'"
+            Log ("{0} ACTIVE in revision {1} (was {2}); kept {3}" -f $target, $after.active.revision, $current, ($now -join ' '))
+            Set-DeployState 'package' ([pscustomobject]@{ target = $target; revision = $after.active.revision; from = $current })
+        }
+    } catch {
+        if ($script:SupersededNote) {
+            Fail ("NOT ACTIVATED AFTER THE SUPERSESSION - DO NOT START THE RUNNER: {0}. Cause: {1}" -f $script:SupersededNote, "$_")
+        }
+        throw
     }
 }
 

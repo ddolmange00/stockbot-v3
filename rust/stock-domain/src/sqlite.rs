@@ -198,6 +198,13 @@ pub const CANDIDATE_TAG_DDL: &str = include_str!("../migrations/candidate_tags.s
 /// it set for a session — a snapshot the Shadow runner's display pass
 /// replaces and no decision reads (the desk-vs-runner audit, 2026-10-04 §A).
 pub const RUNNER_FACTS_DDL: &str = include_str!("../migrations/runner_facts.sql");
+/// The candidate supersessions (`migrations/candidate_supersession.sql`,
+/// generation 17 in place): for each open candidate an operator closed
+/// `SUPERSEDED` by a new version of its strategy (`stockctl packages
+/// supersede`), the registered package of that version, who decided it and
+/// when — the link the candidate's own record has no field for.
+pub const CANDIDATE_SUPERSESSION_DDL: &str =
+    include_str!("../migrations/candidate_supersession.sql");
 
 /// DDL for `runtime.sqlite`: mutable runtime state followed by [`REGISTRY_DDL`].
 pub const RUNTIME_DDL: &str = concat!(
@@ -217,6 +224,7 @@ pub const RUNTIME_DDL: &str = concat!(
     include_str!("../migrations/counterfactual.sql"),
     include_str!("../migrations/candidate_tags.sql"),
     include_str!("../migrations/runner_facts.sql"),
+    include_str!("../migrations/candidate_supersession.sql"),
 );
 /// Schema generation of [`RUNTIME_DDL`]; bump it with any incompatible change.
 ///
@@ -297,6 +305,10 @@ pub const RUNTIME_DDL: &str = concat!(
 /// existing table changes. `runner_session_floor` joined generation 17 in
 /// place (2026-10-05) before any live file reached 17; a file already at 17
 /// creates it on its next open, since the DDL runs on every open.
+/// [`CANDIDATE_SUPERSESSION_DDL`] (`candidate_supersession`, the link from a
+/// candidate an operator closed `SUPERSEDED` to the version that supersedes
+/// it) joined generation 17 in place the same way and on the same day: an
+/// additive table that starts empty, read by no decision.
 pub const RUNTIME_SCHEMA_VERSION: i64 = 17;
 
 /// DDL for `execution.sqlite`.

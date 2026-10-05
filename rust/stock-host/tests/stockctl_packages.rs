@@ -29,6 +29,14 @@
 //!    unreadable clock refuses before anything is claimed.
 //! 5. **The command line** prints one JSON line per outcome and exits 1 unless
 //!    it is `ok` (the `stockctl` binary itself, driven as a process).
+//! 6. **Supersession**: the deployed version's open candidates close
+//!    `SUPERSEDED` through the lifecycle kernel's own transition, linked to
+//!    the new version's registered package with who decided it; nothing else
+//!    is written, the rows restore as the runner restores them, the handover
+//!    then reads clear, and a second run writes nothing. An open lot
+//!    (`OPEN_LOTS`) or anything working toward an order (`WORKING_ORDERS`)
+//!    refuses it, as do an unregistered version and a strategy the active set
+//!    does not deploy at either version (`NOT_CURRENT`).
 //!
 //! Every test owns a temporary state directory; nothing reads or writes
 //! `data/`.
@@ -39,15 +47,28 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde_json::{Value, json};
+use stock_domain::candidate::{CandidateId, CandidateState, CandidateTerminalReason};
+use stock_domain::discovery::DiscoveryAxis;
+use stock_domain::entry::EntryState;
 use stock_domain::error::DomainError;
+use stock_domain::instrument::InstrumentId;
+use stock_domain::numeric::Price;
+use stock_domain::scenario::{
+    Horizon, Invalidation, InvalidationKind, ScenarioCoordinates, ScenarioEnvelope,
+};
 use stock_domain::sqlite::{self, LeaseClock, LeasePolicy, WriterConnection, WriterId};
+use stock_domain::time::Pit4;
 use stock_host::packages::{
     self, ACTIVATE_REASON, ActivateReport, DeploymentView, ListReport, Member, MemberView,
-    OpenLots, PackageRef, PackagesError, Registration, RollbackReport,
+    OpenLots, PackageRef, PackagesError, Registration, RollbackReport, SUPERSEDE_REASON,
+    SupersedeReport, SupersededGroup,
 };
-use stock_strategy::ir::RuntimeState;
+use stock_strategy::ir::{RawIdentity, RuntimeState};
+use stock_strategy::lifecycle::{
+    CandidateRecordWire, CandidateRegistry, DiscoverySignal, OrderMark,
+};
 use stock_strategy::registry::store::{self, OpenPositionCount};
 
 const STOCKCTL: &str = env!("CARGO_BIN_EXE_stockctl");
@@ -316,6 +337,98 @@ impl State {
         assert_eq!(changed, 1);
     }
 
+    /// A record the lifecycle kernel produced, inserted as the durable tick
+    /// inserts a candidate (row version 1).
+    fn record(&self, wire: &CandidateRecordWire) {
+        let id = &wire.id;
+        self.raw()
+            .execute(
+                "INSERT INTO candidate_record (candidate_id, instrument_id, strategy_id,
+                   strategy_version, structural_scope, horizon, discovery_epoch, state,
+                   entry_state, discovery_axis, created_at_ns, revision, row_version,
+                   terminal_reason, ended_at_ns, record_json)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 1, ?13, ?14, ?15)",
+                params![
+                    id.as_str(),
+                    id.instrument_id(),
+                    id.strategy_id(),
+                    id.strategy_version(),
+                    id.structural_scope(),
+                    id.horizon().code(),
+                    id.discovery_epoch(),
+                    wire.state.code(),
+                    wire.entry.map(|entry| entry.code()),
+                    wire.discovery_axis.code(),
+                    wire.created.decision_at_ns(),
+                    wire.revision,
+                    wire.terminal.map(|end| end.reason.code()),
+                    wire.terminal.map(|end| end.at_ns),
+                    serde_json::to_string(wire).expect("the record encodes"),
+                ],
+            )
+            .expect("candidate recorded");
+    }
+
+    /// `(state, terminal_reason, ended_at_ns, revision, row_version)` of one
+    /// candidate row.
+    fn candidate_row(&self, candidate_id: &str) -> (String, Option<String>, Option<i64>, i64, i64) {
+        self.read_only()
+            .query_row(
+                "SELECT state, terminal_reason, ended_at_ns, revision, row_version
+                   FROM candidate_record WHERE candidate_id = ?1",
+                [candidate_id],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
+            )
+            .expect("the candidate row")
+    }
+
+    /// `(from_version, to_version, to_package_id, decided_at_ns, actor,
+    /// reason)` of a candidate's supersession link, if it has one.
+    fn supersession(
+        &self,
+        candidate_id: &str,
+    ) -> Option<(String, String, String, i64, String, String)> {
+        self.read_only()
+            .query_row(
+                "SELECT from_version, to_version, to_package_id, decided_at_ns, actor, reason
+                   FROM candidate_supersession WHERE candidate_id = ?1",
+                [candidate_id],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                    ))
+                },
+            )
+            .optional()
+            .expect("readable")
+    }
+
+    /// Every candidate document, as the runner reads them back.
+    fn candidate_wires(&self) -> Vec<CandidateRecordWire> {
+        let conn = self.read_only();
+        let mut statement = conn
+            .prepare("SELECT record_json FROM candidate_record ORDER BY candidate_id")
+            .expect("prepared");
+        statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .expect("queried")
+            .map(|json| serde_json::from_str(&json.expect("a row")).expect("a record"))
+            .collect()
+    }
+
     /// A raw writer with the foreign keys turned off — the hostile or broken
     /// writer the ledger checks exist for.
     fn hostile(&self) -> Connection {
@@ -378,6 +491,120 @@ impl Drop for State {
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
+}
+
+/// The Shadow runner's lifecycle kernel: candidates exactly as
+/// `CandidateRegistry` discovers, observes, readies and closes them, at
+/// `T0 + seconds`.
+struct Kernel(CandidateRegistry);
+
+impl Kernel {
+    fn new() -> Kernel {
+        Kernel(CandidateRegistry::new())
+    }
+
+    /// A `DISCOVERED` candidate of `token` (`strategy_id@version`) on
+    /// `instrument` in `scope`.
+    fn discover(
+        &mut self,
+        token: &str,
+        instrument: &str,
+        scope: &str,
+        seconds: i64,
+    ) -> CandidateId {
+        let package = PackageRef::parse(token).expect("a token");
+        let at = T0 + seconds * SECOND;
+        let signal = DiscoverySignal::new(
+            InstrumentId::new(instrument).expect("an instrument"),
+            scope,
+            Horizon::Days,
+            Pit4::new(at, at, at, at).expect("four clocks"),
+        )
+        .expect("a signal");
+        let identity = RawIdentity {
+            strategy_id: package.strategy_id,
+            version: package.version,
+        };
+        self.0
+            .discover(&signal, &identity, DiscoveryAxis::Structural)
+            .expect("discovered")
+            .candidate_id
+    }
+
+    fn observe(&mut self, id: &CandidateId, seconds: i64) {
+        self.0
+            .advance(id, CandidateState::Observing, T0 + seconds * SECOND)
+            .expect("observing");
+    }
+
+    /// `SCENARIO_READY` at `WATCH` at `T0 + seconds`, under scenario
+    /// `scenario_id`, which expires at `T0 + expires`.
+    fn ready(&mut self, id: &CandidateId, scenario_id: &str, seconds: i64, expires: i64) {
+        let at = T0 + seconds * SECOND;
+        let price = |raw| Price::new(raw, 0).expect("a price");
+        let scenario = ScenarioEnvelope::new(
+            scenario_id.to_owned(),
+            1,
+            id.clone(),
+            Horizon::Days,
+            String::new(),
+            vec!["BREAKOUT_RETEST".to_owned()],
+            ScenarioCoordinates::new(
+                price(10_000),
+                Some(price(9_500)),
+                Some(price(11_000)),
+                "M15 close above the base".to_owned(),
+                T0 + expires * SECOND,
+            )
+            .expect("coordinates"),
+            vec![Invalidation {
+                kind: InvalidationKind::Thesis,
+                spec: "base lost".to_owned(),
+            }],
+            "S04.pm.v1".to_owned(),
+            vec![],
+        )
+        .expect("a scenario");
+        self.0
+            .attach_scenario(id, scenario, at)
+            .expect("scenario ready");
+    }
+
+    fn expire(&mut self, id: &CandidateId, seconds: i64) {
+        self.0
+            .close(
+                id,
+                CandidateTerminalReason::HorizonExpired,
+                T0 + seconds * SECOND,
+            )
+            .expect("expired");
+    }
+
+    fn wire(&self, id: &CandidateId) -> CandidateRecordWire {
+        self.0
+            .records()
+            .into_iter()
+            .find(|wire| wire.id == *id)
+            .expect("recorded")
+    }
+}
+
+fn group(state: &str, entry_state: &str, count: u64) -> SupersededGroup {
+    SupersededGroup {
+        state: state.to_owned(),
+        entry_state: entry_state.to_owned(),
+        count,
+    }
+}
+
+fn supersede(
+    state: &State,
+    token: &str,
+    by: &str,
+    seconds: i64,
+) -> Result<SupersedeReport, PackagesError> {
+    let superseded = PackageRef::parse(token).expect("a token");
+    packages::supersede(state.path(), &superseded, by, &at(seconds), ACTOR)
 }
 
 /// Registers `sources` at `T0 + seconds`; their hashes by strategy token.
@@ -1020,6 +1247,13 @@ fn the_handover_report_reads_where_the_drain_stands() {
         report.steps[0]
     );
     assert!(report.steps[2].contains(S04_V2), "{}", report.steps[2]);
+    // No lot is open: the candidates can be superseded instead of drained.
+    assert_eq!(report.alternatives.len(), 1, "{:?}", report.alternatives);
+    assert!(
+        report.alternatives[0].contains(&format!("supersede <state-dir> {S04} --by 2.0.0")),
+        "{}",
+        report.alternatives[0]
+    );
     assert_eq!(report.owner_decisions.len(), 2);
     assert!(
         report
@@ -1047,6 +1281,7 @@ fn the_handover_report_reads_where_the_drain_stands() {
     let report = packages::handover(state.path(), &target).expect("read");
     assert!(report.blocked_by.is_empty(), "{:?}", report.blocked_by);
     assert!(report.open_candidates.is_empty());
+    assert!(report.alternatives.is_empty(), "{:?}", report.alternatives);
     assert_eq!(report.steps.len(), 1, "{:?}", report.steps);
     assert!(
         report.steps[0].contains("--expected-revision 2"),
@@ -1696,7 +1931,7 @@ fn a_refused_command_line_is_a_usage_line_and_exit_one() {
     let dir = state.path().to_str().expect("utf-8 path");
     let paused = format!("{S04}=PAUSED");
     let no_new = format!("{S04}=NO_NEW");
-    let cases: [&[&str]; 14] = [
+    let cases: [&[&str]; 19] = [
         &["packages"],
         &["packages", "bogus", dir],
         &[
@@ -1757,6 +1992,11 @@ fn a_refused_command_line_is_a_usage_line_and_exit_one() {
             "0",
         ],
         &["packages", "list"],
+        &["packages", "supersede", dir, S04],
+        &["packages", "supersede", dir, "--by", "2.0.0"],
+        &["packages", "supersede", dir, S04, ACC, "--by", "2.0.0"],
+        &["packages", "supersede", dir, S04, "--by", "1.0.0"],
+        &["packages", "supersede", dir, S04, "--by", "2@0"],
     ];
     for args in cases {
         let (code, line) = one(args);
@@ -1801,4 +2041,288 @@ fn the_cli_refuses_to_write_while_the_runtime_holds_the_lease() {
     runtime.release_lease().expect("the runtime stops");
     let (code, line) = one(&["packages", "register", dir, s04.to_str().expect("path")]);
     assert_eq!(code, 0, "{line}");
+}
+
+// ----------------------------------------------------------- ⑦ supersession
+
+/// `supersede` closes every open candidate of the deployed version through
+/// the lifecycle kernel's own transition — `SUPERSEDED` at the command's
+/// instant, one more revision, the next row version, a link to the new
+/// version's registered package with who decided it — and nothing else: a
+/// candidate already closed and another strategy's keep their rows. One whose
+/// scenario had already expired closes `SUPERSEDED` too, and the report counts
+/// it. The rows restore as the runner restores them, the handover then reads
+/// clear and the new version activates; a second run finds nothing open and
+/// writes nothing.
+#[test]
+fn supersede_closes_the_deployed_versions_open_candidates_and_links_the_successor() {
+    let state = State::booted("supersede");
+    let hashes = register_all(&state);
+    activate(&state, &format!("{S04} {ACC}"), 0, 2).expect("revision 1");
+    let mut kernel = Kernel::new();
+    let discovered = kernel.discover(S04, "KR:005930", "BASE_A", 3);
+    let observing = kernel.discover(S04, "KR:000660", "BASE_B", 3);
+    kernel.observe(&observing, 4);
+    let ready = kernel.discover(S04, "KR:035420", "BASE_C", 3);
+    kernel.observe(&ready, 4);
+    kernel.ready(&ready, "scn-c", 5, 86_405);
+    let stale = kernel.discover(S04, "KR:068270", "BASE_E", 3);
+    kernel.observe(&stale, 4);
+    kernel.ready(&stale, "scn-e", 5, 8);
+    let expired = kernel.discover(S04, "KR:005380", "BASE_D", 3);
+    kernel.expire(&expired, 6);
+    let other = kernel.discover(ACC, "KR:005930", "BASE_A", 3);
+    for id in [&discovered, &observing, &ready, &stale, &expired, &other] {
+        state.record(&kernel.wire(id));
+    }
+    let instant = T0 + 10 * SECOND;
+
+    let report = supersede(&state, S04, "2.0.0", 10).expect("superseded");
+    assert_eq!(
+        report,
+        SupersedeReport {
+            superseded: S04.to_owned(),
+            by: S04_V2.to_owned(),
+            by_package_hash: hashes[S04_V2].clone(),
+            decided_at_ns: instant,
+            closed: 4,
+            closed_groups: vec![
+                group("DISCOVERED", "", 1),
+                group("OBSERVING", "", 1),
+                group("SCENARIO_READY", "WATCH", 2),
+            ],
+            past_expiry: 1,
+            previously_superseded: 0,
+        }
+    );
+    for id in [&discovered, &observing, &ready, &stale] {
+        let revision = i64::from(kernel.wire(id).revision) + 1;
+        assert_eq!(
+            state.candidate_row(id.as_str()),
+            (
+                "CLOSED".to_owned(),
+                Some("SUPERSEDED".to_owned()),
+                Some(instant),
+                revision,
+                2
+            ),
+            "{id}"
+        );
+        assert_eq!(
+            state.supersession(id.as_str()),
+            Some((
+                "1.0.0".to_owned(),
+                "2.0.0".to_owned(),
+                hashes[S04_V2].clone(),
+                instant,
+                ACTOR.to_owned(),
+                SUPERSEDE_REASON.to_owned()
+            )),
+            "{id}"
+        );
+    }
+    let (_, reason, _, _, row_version) = state.candidate_row(expired.as_str());
+    assert_eq!(
+        (reason.as_deref(), row_version),
+        (Some("HORIZON_EXPIRED"), 1)
+    );
+    let (other_state, _, _, _, row_version) = state.candidate_row(other.as_str());
+    assert_eq!((other_state.as_str(), row_version), ("DISCOVERED", 1));
+    assert_eq!(state.supersession(expired.as_str()), None);
+    assert_eq!(state.count("candidate_supersession"), 4);
+    let restored =
+        CandidateRegistry::restore(state.candidate_wires()).expect("the runner restores them");
+    assert_eq!(
+        restored.get(&ready).and_then(|record| record.terminal()),
+        Some((CandidateTerminalReason::Superseded, instant))
+    );
+    assert!(restored.get(&other).is_some_and(|record| record.is_open()));
+    assert_eq!(state.lease().1, 0, "released");
+
+    let target = PackageRef::parse(S04_V2).expect("a token");
+    let report = packages::handover(state.path(), &target).expect("read");
+    assert!(report.blocked_by.is_empty(), "{:?}", report.blocked_by);
+    assert!(report.open_candidates.is_empty());
+    assert!(report.alternatives.is_empty(), "{:?}", report.alternatives);
+    assert_eq!(report.steps.len(), 1, "{:?}", report.steps);
+    activate(&state, &format!("{S04_V2} {ACC}"), 1, 11).expect("the step the report named");
+
+    let again = supersede(&state, S04, "2.0.0", 12).expect("a second run");
+    assert_eq!(
+        (again.closed, again.past_expiry, again.previously_superseded),
+        (0, 0, 4)
+    );
+    assert!(again.closed_groups.is_empty());
+    assert_eq!(state.count("candidate_supersession"), 4);
+    assert_eq!(
+        state.candidate_row(discovered.as_str()).4,
+        2,
+        "not written again"
+    );
+}
+
+/// An open lot refuses the supersession — a lot stays on the version it
+/// entered under — with nothing written and the lease released; once the lot
+/// has closed, the same command goes through.
+#[test]
+fn supersede_is_refused_while_the_strategy_owns_a_lot() {
+    let state = State::booted("supersede-lot");
+    let hashes = register_all(&state);
+    activate(&state, &format!("{S04} {ACC}"), 0, 2).expect("revision 1");
+    let mut kernel = Kernel::new();
+    let watched = kernel.discover(S04, "KR:005930", "BASE_A", 3);
+    state.record(&kernel.wire(&watched));
+    state.open_lot("KR-1:lot-s04", "S04_SWING_BREAKOUT", &hashes[S04], 10);
+
+    let refusal = supersede(&state, S04, "2.0.0", 10).expect_err("a lot is open");
+    assert_eq!(refusal.code(), "OPEN_LOTS", "{refusal}");
+    assert_eq!(state.candidate_row(watched.as_str()).0, "DISCOVERED");
+    assert_eq!(state.count("candidate_supersession"), 0);
+    assert_eq!(state.lease().1, 0, "released");
+
+    state.close_lot("KR-1:lot-s04");
+    let report = supersede(&state, S04, "2.0.0", 11).expect("no lot is open");
+    assert_eq!(report.closed, 1);
+}
+
+/// Anything working toward an order refuses the supersession, with nothing
+/// written: a candidate of the strategy whose entry is past its trigger (it
+/// holds an order intent), and the runtime's pending work — an order not
+/// final, a live capital reservation. Once the order is final and the
+/// reservation released, the same command goes through.
+#[test]
+fn supersede_is_refused_while_anything_works_toward_an_order() {
+    let state = State::booted("supersede-entry");
+    register_all(&state);
+    activate(&state, &format!("{S04} {ACC}"), 0, 2).expect("revision 1");
+    let mut kernel = Kernel::new();
+    let pending = kernel.discover(S04, "KR:000660", "BASE_B", 3);
+    kernel.observe(&pending, 4);
+    kernel.ready(&pending, "scn-b", 5, 86_405);
+    let mut ordered = kernel.wire(&pending);
+    ordered.entry = Some(EntryState::OrderPending);
+    ordered.last_step_at_ns = Some(T0 + 6 * SECOND);
+    ordered.order = Some(OrderMark {
+        intent_id: "INT-1".to_owned(),
+        at_ns: T0 + 6 * SECOND,
+    });
+    ordered.revision = 5;
+    state.record(&ordered);
+    let refusal = supersede(&state, S04, "2.0.0", 10).expect_err("an entry is ordered");
+    assert_eq!(refusal.code(), "WORKING_ORDERS", "{refusal}");
+    assert!(refusal.to_string().contains(pending.as_str()), "{refusal}");
+    assert_eq!(state.candidate_row(pending.as_str()).0, "SCENARIO_READY");
+    assert_eq!(state.count("candidate_supersession"), 0);
+    assert_eq!(state.lease().1, 0, "released");
+
+    let state = State::booted("supersede-pending-work");
+    register_all(&state);
+    activate(&state, &format!("{S04} {ACC}"), 0, 2).expect("revision 1");
+    let mut kernel = Kernel::new();
+    let watched = kernel.discover(S04, "KR:005930", "BASE_A", 3);
+    state.record(&kernel.wire(&watched));
+    state
+        .raw()
+        .execute(
+            "INSERT INTO open_orders VALUES ('INT-9', 'IDEM-9', 'KR-1', '005930', 'BUY', \
+             'LIMIT', 10, 0, 70000, 0, 'SUBMITTED', 'SC-9', 1, NULL, ?1, ?1)",
+            [T0],
+        )
+        .expect("an order at the venue");
+    let refusal = supersede(&state, S04, "2.0.0", 10).expect_err("an order works");
+    assert_eq!(refusal.code(), "WORKING_ORDERS", "{refusal}");
+    assert!(
+        refusal.to_string().contains("1 pending order(s)"),
+        "{refusal}"
+    );
+    state
+        .raw()
+        .execute("UPDATE open_orders SET state = 'FILLED'", [])
+        .expect("the order filled");
+    state
+        .raw()
+        .execute(
+            "INSERT INTO capital_reservations VALUES ('R-9', 'KR-1', 'ACC_HIDDEN_GEM', 'SC-8', \
+             1, 700000, 0, 'KRW', 'HARD_RESERVED', 'PREPARED', ?1, ?2)",
+            params![T0, T0 + 3_600 * SECOND],
+        )
+        .expect("a reservation");
+    let refusal = supersede(&state, S04, "2.0.0", 11).expect_err("a reservation is live");
+    assert_eq!(refusal.code(), "WORKING_ORDERS", "{refusal}");
+    assert!(
+        refusal
+            .to_string()
+            .contains("1 live capital reservation(s)"),
+        "{refusal}"
+    );
+    assert_eq!(state.candidate_row(watched.as_str()).0, "DISCOVERED");
+    state
+        .raw()
+        .execute("UPDATE capital_reservations SET state = 'RELEASED'", [])
+        .expect("the reservation released");
+    let report = supersede(&state, S04, "2.0.0", 12).expect("nothing works");
+    assert_eq!(report.closed, 1);
+}
+
+/// The successor is a registered version of the same strategy, the superseded
+/// version is registered, and the active set deploys the strategy at one of
+/// the two; each refusal writes nothing.
+#[test]
+fn supersede_names_a_registered_successor_and_the_deployed_version() {
+    let state = State::booted("supersede-names");
+    register_all(&state);
+    let mut kernel = Kernel::new();
+    let watched = kernel.discover(S04, "KR:005930", "BASE_A", 3);
+    state.record(&kernel.wire(&watched));
+
+    let refusal = supersede(&state, S04, "2.0.0", 4).expect_err("nothing is deployed");
+    assert_eq!(refusal.code(), "NOT_CURRENT", "{refusal}");
+    activate(&state, &format!("{S04} {ACC}"), 0, 5).expect("revision 1");
+    for (seconds, token, by, code) in [
+        (6, S04, "9.9.9", "NOT_REGISTERED"),
+        (7, "S04_SWING_BREAKOUT@0.9.0", "2.0.0", "NOT_REGISTERED"),
+        (8, S04, "1.0.0", "USAGE"),
+        (9, S04, " ", "USAGE"),
+    ] {
+        let refusal = supersede(&state, token, by, seconds).expect_err("refused");
+        assert_eq!(refusal.code(), code, "{token} --by {by}: {refusal}");
+    }
+    assert_eq!(state.candidate_row(watched.as_str()).0, "DISCOVERED");
+    assert_eq!(state.count("candidate_supersession"), 0);
+    assert_eq!(state.lease().1, 0, "released");
+}
+
+/// The binary supersedes on the host clock with one JSON line, records the
+/// operator's principal as the actor, and a second run closes nothing.
+#[test]
+fn the_cli_supersedes_with_one_json_line_and_the_operator_as_actor() {
+    let state = State::booted("cli-supersede");
+    let hashes = register_all(&state);
+    activate(&state, &format!("{S04} {ACC}"), 0, 2).expect("revision 1");
+    let mut kernel = Kernel::new();
+    let watched = kernel.discover(S04, "KR:005930", "BASE_A", 3);
+    state.record(&kernel.wire(&watched));
+    let dir = state.path().to_str().expect("utf-8 path");
+
+    let (code, line) = one(&["packages", "supersede", dir, S04, "--by", "2.0.0"]);
+    assert_eq!(code, 0, "{line}");
+    assert_eq!(line["verb"], "packages.supersede");
+    assert_eq!(line["superseded"], S04);
+    assert_eq!(line["by"], S04_V2);
+    assert_eq!(line["by_package_hash"], hashes[S04_V2].as_str());
+    assert_eq!(line["closed"], 1);
+    assert_eq!(
+        line["closed_groups"],
+        json!([{"state": "DISCOVERED", "entry_state": "", "count": 1}])
+    );
+    assert_eq!(line["past_expiry"], 0);
+    let (.., actor, reason) = state.supersession(watched.as_str()).expect("linked");
+    assert!(actor.starts_with("stockctl"), "{actor}");
+    assert_eq!(reason, SUPERSEDE_REASON);
+
+    let (code, line) = one(&["packages", "supersede", dir, S04, "--by", "2.0.0"]);
+    assert_eq!(code, 0, "{line}");
+    assert_eq!(line["closed"], 0);
+    assert_eq!(line["previously_superseded"], 1);
+    assert_eq!(state.lease().1, 0);
 }

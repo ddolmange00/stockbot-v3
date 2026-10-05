@@ -790,11 +790,13 @@ pub const RUNTIME_MIGRATIONS: &[Migration] = &[
     },
     // Additive: the runner's display facts start empty — no section or zone
     // is invented for the time before the generation; the runner's display
-    // pass publishes its current ones at its first pass.
+    // pass publishes its current ones at its first pass. The candidate
+    // supersessions start empty too: no close is attributed to an operator
+    // after the fact.
     Migration {
         from: 16,
         to: 17,
-        steps: &[super::RUNNER_FACTS_DDL],
+        steps: &[super::RUNNER_FACTS_DDL, super::CANDIDATE_SUPERSESSION_DDL],
     },
 ];
 

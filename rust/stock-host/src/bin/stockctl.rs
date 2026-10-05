@@ -12,6 +12,8 @@
 //! stockctl packages register <state-dir> <strategy.toml>...
 //! stockctl packages activate <state-dir> <strategy_id@version[=ACTIVE|NO_NEW|RETIRED]>... --expected-revision N
 //! stockctl packages list <state-dir>
+//! stockctl packages handover <state-dir> <strategy_id@version>
+//! stockctl packages supersede <state-dir> <strategy_id@version> --by <version>
 //! stockctl packages rollback <state-dir> --to-revision N --expected-revision M
 //! stockctl deploy init <operator.toml> [--at <RFC 3339>]  write + verify the Shadow deployment's files
 //! ```
@@ -41,9 +43,13 @@
 //! `activate` swaps in the full desired set of registered packages — each token
 //! with its own state, `ACTIVE` when omitted — if `--expected-revision` is still
 //! active (`0` = nothing activated yet), `rollback` re-activates an earlier
-//! revision's membership, and `list` reads the active revision. The three
-//! writers run only while the platform is stopped: they claim the runtime's
-//! released writer lease and never take one over. Each prints exactly one JSON
+//! revision's membership, `supersede` closes the open candidates of a
+//! strategy's deployed version `SUPERSEDED` by a registered new version
+//! (refused while the strategy owns a lot or anything works toward an order),
+//! `list` reads the active revision and `handover` what stands between it and
+//! a new version. The four writers run only while the platform is stopped:
+//! they claim the runtime's released writer lease, never take one over, and
+//! record the operator's principal as their actor. Each prints exactly one JSON
 //! line — `{"verb":"packages.<verb>","ok":true,…}` or
 //! `{"verb":…,"ok":false,"reason":<code>,"detail":…}` — and exits 1 unless `ok`,
 //! including when the clock (`CLOCK`) or, on Windows, the operator's principal
@@ -58,7 +64,7 @@ use serde_json::{Value, json};
 use stock_domain::sqlite::SystemClock;
 use stock_host::packages::{
     self, ActivateReport, HandoverReport, ListReport, Member, PackageRef, PackagesError,
-    RegisterReport, RollbackReport,
+    RegisterReport, RollbackReport, SupersedeReport,
 };
 use stock_host::supervisor::{
     self, SupervisorError,
@@ -82,6 +88,7 @@ const USAGE: &str = "usage:
   stockctl packages activate <state-dir> <strategy_id@version[=ACTIVE|NO_NEW|RETIRED]>... --expected-revision <n>
   stockctl packages list <state-dir>
   stockctl packages handover <state-dir> <strategy_id@version>
+  stockctl packages supersede <state-dir> <strategy_id@version> --by <version>
   stockctl packages rollback <state-dir> --to-revision <n> --expected-revision <n>
   stockctl deploy init <operator.toml> [--at <RFC 3339>]";
 
@@ -694,6 +701,10 @@ fn packages_command(mut input: impl Iterator<Item = String>) -> Result<ExitCode>
         ),
         "list" => emit("packages.list", packages_list(input)),
         "handover" => emit("packages.handover", packages_handover(input)),
+        "supersede" => emit(
+            "packages.supersede",
+            operator().and_then(|actor| packages_supersede(input, &actor)),
+        ),
         "rollback" => emit(
             "packages.rollback",
             operator().and_then(|actor| packages_rollback(input, &actor)),
@@ -789,6 +800,27 @@ fn packages_handover(
         ));
     };
     packages::handover(&args.state_dir, &PackageRef::parse(token)?)
+}
+
+fn packages_supersede(
+    input: impl Iterator<Item = String>,
+    actor: &str,
+) -> std::result::Result<SupersedeReport, PackagesError> {
+    let args = Args::with_operands(input, &[]).map_err(usage)?;
+    args.reject_unknown(&["--by"]).map_err(usage)?;
+    let [token] = args.operands.as_slice() else {
+        return Err(PackagesError::Usage(
+            "supersede needs exactly one <strategy_id>@<version>".to_owned(),
+        ));
+    };
+    let by = args.required("--by").map_err(usage)?;
+    packages::supersede(
+        &args.state_dir,
+        &PackageRef::parse(token)?,
+        by,
+        &SystemClock,
+        actor,
+    )
 }
 
 fn packages_rollback(

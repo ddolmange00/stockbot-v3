@@ -1140,6 +1140,13 @@
       "notes": "전략 상태 3단(활성/신규 중단/종료)을 revision 단위 불변 집합으로 기록하고 active_pointer 한 행의 CAS(UPDATE ... WHERE revision = expected) 로만 바꾼다. rollback 은 새 revision 을 만들지 않고 기존 revision 으로 재지정한다. RETIRED 는 해당 package_id 의 잔여 포지션 0 일 때만 terminal. DDL = rust/stock-domain/migrations/registry.sql, 활성화 입구의 타입 게이트(VerifiedPackage 만 insert 가능) = rust/stock-strategy registry::store::{DeploymentSetDraft, activate, rollback_to}. values 는 deployment_member.runtime_state 이며 rust/stock-domain golden_registry_sqlite 의 runtime_state CHECK 대조가 Rust enum 과 묶는다."
     },
     {
+      "id": "candidate.supersession",
+      "status": "IMPLEMENTED",
+      "title": "버전 교체 때 열린 후보를 SUPERSEDED 로 닫고 새 버전 등록 패키지에 잇는 운영자 명령",
+      "source": "ARCHITECTURE.md §6 · plan/S8.md §C · 대표님 결정 2026-10-05",
+      "notes": "배포 집합은 전략마다 패키지 하나라서 옛 버전에 열린 후보·lot 이 있으면 새 버전 활성이 거부된다. 열린 lot·작업 중 주문이 없고 후보만 남았으면 `stockctl packages supersede <state> <전략>@<옛 버전> --by <새 버전>` 이 옛 버전의 열린 후보 전부를 후보 수명주기 커널의 전이(stock-strategy lifecycle CandidateRegistry::close, SUPERSEDED)로 닫고 durable tick 과 같은 낙관적 UPDATE(row_version + 1)로 쓴다. 연결 = runtime.sqlite 세대 17 candidate_supersession(후보마다 1행: 새 버전 등록 package_id·결정자·시각·사유, 닫힌 SUPERSEDED 후보와 같은 시각만, 수정·삭제 거부; 라이브 파일이 17 에 닿기 전 제자리 추가). 거부 = 보유 lot(OPEN_LOTS), 트리거 지난 진입·미종결 주문·대기 매수·살아 있는 자본 예약·미확인 실행 프레임(WORKING_ORDERS), 미등록·검증 실패 버전, 배포 버전 불일치(NOT_CURRENT), 커널 거부(LIFECYCLE_REFUSED) — 전부 무기록. 새 버전은 후보를 이어받지 않고 자기 발견으로 다시 찾는다. 두 번째 실행은 열린 후보가 없어 아무것도 쓰지 않는다. 운영자 경로 = rust/stock-host packages::supersede, 배포 = deploy-20261006 o 단계(후보만 남았을 때)."
+    },
+    {
       "id": "arrow.fundamentals",
       "status": "IMPLEMENTED",
       "title": "canonical fundamentals Arrow 스키마 (long format)",

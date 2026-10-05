@@ -14,6 +14,7 @@
 //! | [`list`] | reads the active pointer and its members, read-only |
 //! | [`rollback`] | re-activates an earlier revision's membership ([`store::rollback_to`]) |
 //! | [`handover`] | reads, without claiming anything, what stands between the active set and a new version of a strategy, and the operator sequence of the handover the canon defines |
+//! | [`supersede`] | closes the open candidates of a strategy's deployed version `SUPERSEDED` by a registered new version, linked to it with who decided it — refused while the strategy owns a lot or anything works toward an order |
 //!
 //! The package gates are the store's. Only a [`VerifiedPackage`] can enter a
 //! draft, and the only producer of one is [`load_spkg`], so an activation here
@@ -58,16 +59,26 @@
 //! 3. the runtime runs until [`handover`] shows nothing of the strategy open;
 //! 4. the new version `ACTIVE` (`activate <strategy>@<new> …`), admitted then.
 //!
-//! [`handover`] states where a deployment stands on that path. Two other
-//! paths the canon names are not built and are 대표님's to decide
+//! When the old version owns open candidates and no lot, [`supersede`] is the
+//! shorter path — the explicit event `plan/S8.md` allows for an open
+//! candidate, which 대표님 chose on 2026-10-05 for S04 1.3.0 before the first
+//! start. Each open candidate of the old version closes `SUPERSEDED` through
+//! the lifecycle kernel's own transition ([`CandidateRegistry::close`]),
+//! written as the durable tick writes a candidate; `candidate_supersession`
+//! links it to the new version's registered package with the actor and the
+//! instant; nothing is carried over — the new version discovers its own
+//! candidates. Then step 4. A lot is never superseded: it stays on the
+//! version it entered under, so a strategy with an open lot drains.
+//!
+//! [`handover`] states where a deployment stands on these paths. Two others
+//! the canon names are not built and are 대표님's to decide
 //! ([`HandoverReport::owner_decisions`]): the old version `NO_NEW` beside the
 //! new one `ACTIVE` in one set (new discoveries during the drain — a change
-//! to the one-package-per-strategy contract), and an explicit transition of
-//! an open candidate (closed `SUPERSEDED` and rediscovered under the new pin,
-//! after checking its thesis, expiry and reservations — a write the runtime's
-//! durable tick owns). It reads the file at this build's generation only
-//! ([`PackagesError::SchemaGeneration`] otherwise): a runtime of this build
-//! migrates it at its first boot.
+//! to the one-package-per-strategy contract), and an open candidate carried
+//! over to the new pin with its thesis kept (re-pinned after its thesis,
+//! expiry and reservations are checked). It reads the file at this build's
+//! generation only ([`PackagesError::SchemaGeneration`] otherwise): a runtime
+//! of this build migrates it at its first boot.
 //!
 //! # The file is the runtime's
 //!
@@ -102,7 +113,9 @@
 //!   or unacknowledged execution frames remain
 //!   (`HostService::advance_shutdown`). So against the only lease state these
 //!   commands accept, counting open lots is the whole of `STRATEGY.md` §3-5's
-//!   "잔여 포지션·주문 0" condition for `RETIRED`.
+//!   "잔여 포지션·주문 0" condition for `RETIRED`. [`supersede`] counts the
+//!   working orders all the same, by the runtime's own definition of pending
+//!   work: there the lease is the argument and the count is the check.
 //!
 //! While the lease is held no other writer that goes through the lease can
 //! commit to the file, which is what makes every count above and the swap it
@@ -124,10 +137,15 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::Serialize;
 use serde_json::Value;
 use stock_data::error::KernelError;
+use stock_domain::candidate::{CandidateId, CandidateState, CandidateTerminalReason};
+use stock_domain::entry::EntryState;
 use stock_domain::error::DomainError;
 use stock_domain::sqlite::registry::{self, PackageRecordRow};
 use stock_domain::sqlite::{self, LeaseClock, LeasePolicy, WriterConnection, WriterId};
 use stock_strategy::ir::{CompileContext, CompiledPackage, RuntimeState};
+use stock_strategy::lifecycle::{
+    CandidateRecordWire, CandidateRegistry, CandidateTerminalWire, LifecycleError,
+};
 use stock_strategy::lower::Artifacts;
 use stock_strategy::registry::store::{self, DeploymentSetDraft, OpenPositionCount, RegistryError};
 use stock_strategy::{
@@ -142,6 +160,9 @@ pub const RUNTIME_DATABASE: &str = "runtime.sqlite";
 /// `deployment_set.reason` of a revision written by [`activate`].
 /// [`store::rollback_to`] writes its own (`rollback to revision N`).
 pub const ACTIVATE_REASON: &str = "stockctl packages activate";
+
+/// `candidate_supersession.reason` of a link written by [`supersede`].
+pub const SUPERSEDE_REASON: &str = "stockctl packages supersede";
 
 /// Open lots of one strategy: rows of `open_positions` it manages that still
 /// hold shares. A closed lot keeps its row at zero shares (the lot ledger lists
@@ -162,6 +183,39 @@ const OPEN_CANDIDATE_GROUPS: &str = "SELECT strategy_version, state, coalesce(en
      count(*), min(created_at_ns) FROM candidate_record WHERE strategy_id = ?1 \
      AND state <> 'CLOSED' GROUP BY strategy_version, state, entry_state \
      ORDER BY strategy_version, state, entry_state";
+
+/// The runtime's pending work, as its shutdown plan counts it before it
+/// releases the lease (`service/durable.rs` `counts`): orders not final and
+/// buys not yet handed to execution — neither table names a strategy — …
+const PENDING_ORDERS: &str = "SELECT (SELECT count(*) FROM open_orders WHERE state NOT IN \
+     ('FILLED','CANCELLED','REJECTED')) + (SELECT count(*) FROM pending_buys)";
+/// … capital reservations neither released nor deployed …
+const LIVE_RESERVATIONS: &str = "SELECT count(*) FROM capital_reservations \
+     WHERE state NOT IN ('REJECT','COMMITTED','RELEASED','EXPIRED')";
+/// … and execution frames the peer has not acknowledged.
+const UNACKED_FRAMES: &str =
+    "SELECT count(*) FROM ipc_outbox WHERE channel = 'EXECUTION' AND acked_at_ns IS NULL";
+
+/// Every candidate with its row version, as the runner restores them
+/// (`service/durable/runner.rs` `runner_state`).
+const CANDIDATE_ROWS: &str =
+    "SELECT record_json, row_version FROM candidate_record ORDER BY candidate_id";
+
+/// The durable tick's write of a candidate that moved
+/// (`service/durable/tick.rs` `write_lifecycle`): the row read at
+/// `row_version` ?9 becomes ?5 = ?9 + 1, or nothing is written.
+const CANDIDATE_UPDATE: &str = "UPDATE candidate_record SET state=?2, entry_state=?3, \
+     revision=?4, row_version=?5, terminal_reason=?6, ended_at_ns=?7, record_json=?8 \
+     WHERE candidate_id=?1 AND row_version=?9";
+
+/// One link of [`supersede`] (`migrations/candidate_supersession.sql`).
+const SUPERSESSION_INSERT: &str = "INSERT INTO candidate_supersession (candidate_id, \
+     strategy_id, from_version, to_version, to_package_id, decided_at_ns, actor, reason) \
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)";
+
+/// Links an earlier [`supersede`] wrote from one version to another.
+const SUPERSEDED_BEFORE: &str = "SELECT count(*) FROM candidate_supersession \
+     WHERE strategy_id = ?1 AND from_version = ?2 AND to_version = ?3";
 
 /// Why a `stockctl packages` command did not do what it was asked.
 ///
@@ -281,6 +335,41 @@ pub enum PackagesError {
         /// Its `candidate_record` rows that are not `CLOSED`.
         open_candidates: u64,
     },
+    /// [`supersede`] was asked for a strategy that still owns open lots: a lot
+    /// stays on the version it entered under, so the strategy drains instead.
+    #[error(
+        "strategy {strategy_id} still owns {count} open lot(s), and a lot stays on the version it \
+         entered under: drain it instead (the old version NO_NEW, the runtime until no lot is \
+         open), or wait for the lots to close"
+    )]
+    OpenLots {
+        /// The strategy whose candidates were to be superseded.
+        strategy_id: String,
+        /// Its `open_positions` rows with shares.
+        count: u64,
+    },
+    /// [`supersede`] was asked while something still works toward an order.
+    #[error("strategy {strategy_id}'s candidates are not superseded while {detail}")]
+    WorkingOrders {
+        /// The strategy whose candidates were to be superseded.
+        strategy_id: String,
+        /// What is working, counted.
+        detail: String,
+    },
+    /// [`supersede`] named a version the active set does not deploy.
+    #[error(
+        "{package} is not its strategy's deployed version ({current}); only the deployed \
+         version's candidates are superseded, by the version that replaces it"
+    )]
+    NotCurrent {
+        /// `strategy_id@version` as the operator named it.
+        package: String,
+        /// What the active set deploys instead.
+        current: String,
+    },
+    /// The candidate lifecycle kernel refused a transition. Nothing was written.
+    #[error("the candidate lifecycle refused ({}): {}", .0.code(), .0)]
+    Lifecycle(Box<LifecycleError>),
     /// A package once deployed `RETIRED` was proposed `ACTIVE` or `NO_NEW`.
     #[error(
         "{package} was deployed RETIRED in revision {retired_in}, and RETIRED is terminal: it \
@@ -350,6 +439,10 @@ impl PackagesError {
             Self::NotReady { .. } => "NOT_READY",
             Self::RetireWithOpenPositions { .. } => "RETIRE_WITH_OPEN_POSITIONS",
             Self::OpenOwners { .. } => "OPEN_OWNERS",
+            Self::OpenLots { .. } => "OPEN_LOTS",
+            Self::WorkingOrders { .. } => "WORKING_ORDERS",
+            Self::NotCurrent { .. } => "NOT_CURRENT",
+            Self::Lifecycle(_) => "LIFECYCLE_REFUSED",
             Self::RetiredTerminal { .. } => "RETIRED_TERMINAL",
             Self::StaleRevision { .. } => "STALE_REVISION",
             Self::UnknownRevision { .. } => "UNKNOWN_REVISION",
@@ -518,6 +611,10 @@ pub struct HandoverReport {
     pub blocked_by: Vec<String>,
     /// The drain's next steps from here, in order.
     pub steps: Vec<String>,
+    /// The other path from here, when there is one: no lot is open, so the
+    /// open candidates can be closed `SUPERSEDED` instead of drained
+    /// ([`supersede`], module doc).
+    pub alternatives: Vec<String>,
     /// What the canon leaves to 대표님 (module doc).
     pub owner_decisions: Vec<String>,
 }
@@ -590,6 +687,41 @@ pub struct RollbackReport {
     /// Why the read-back failed, when it did.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub readback_error: Option<String>,
+}
+
+/// One group of the candidates [`supersede`] closed, as they were before.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SupersededGroup {
+    /// `DISCOVERED` · `OBSERVING` · `SCENARIO_READY`.
+    pub state: String,
+    /// The entry state; `""` before a scenario.
+    pub entry_state: String,
+    /// How many.
+    pub count: u64,
+}
+
+/// What [`supersede`] did.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SupersedeReport {
+    /// `strategy_id@version` whose open candidates were closed.
+    pub superseded: String,
+    /// `strategy_id@version` that supersedes it.
+    pub by: String,
+    /// Content address of `by`'s registered package: what each link names.
+    pub by_package_hash: String,
+    /// The instant of the closes: each candidate's `ended_at_ns`.
+    pub decided_at_ns: i64,
+    /// Candidates closed `SUPERSEDED` now; `0` when none was open.
+    pub closed: u64,
+    /// What they were before the close, by state and entry state.
+    pub closed_groups: Vec<SupersededGroup>,
+    /// Of `closed`, those whose scenario had already expired at the instant
+    /// (the scan's own rule, `now >= expiry_at_ns`): closed `SUPERSEDED`
+    /// here, where the runner's next tick would have closed them
+    /// `HORIZON_EXPIRED` with a No-Trade row — stated, not hidden.
+    pub past_expiry: u64,
+    /// Candidates of `superseded` an earlier run already linked to `by`.
+    pub previously_superseded: u64,
 }
 
 /// The one JSON line `stockctl packages` prints for an outcome:
@@ -843,6 +975,7 @@ pub fn handover(state_dir: &Path, target: &PackageRef) -> Result<HandoverReport,
     let revision = active.unwrap_or(0);
     let mut blocked_by = Vec::new();
     let mut steps = Vec::new();
+    let mut alternatives = Vec::new();
     if !registered {
         blocked_by.push(format!("TARGET_NOT_REGISTERED: {target} is not registered"));
         steps.push(format!(
@@ -878,6 +1011,23 @@ pub fn handover(state_dir: &Path, target: &PackageRef) -> Result<HandoverReport,
                 "stockctl packages activate <state-dir> {} --expected-revision <the revision then>",
                 set(target.to_string())
             ));
+            if open_lots == 0
+                && open_candidates
+                    .iter()
+                    .all(|group| group.version == member.version)
+            {
+                alternatives.push(format!(
+                    "stockctl packages supersede <state-dir> {}@{} --by {}, then stockctl \
+                     packages activate <state-dir> {} --expected-revision {revision}  (no lot is \
+                     open: the {candidates} open candidate(s) close SUPERSEDED, linked to \
+                     {target}, which discovers its own; refused while one has an entry past its \
+                     trigger or the runtime holds a working order)",
+                    member.strategy_id,
+                    member.version,
+                    target.version,
+                    set(target.to_string())
+                ));
+            }
         }
         _ => {
             steps.push(format!(
@@ -899,13 +1049,15 @@ pub fn handover(state_dir: &Path, target: &PackageRef) -> Result<HandoverReport,
         open_lots,
         blocked_by,
         steps,
+        alternatives,
         owner_decisions: vec![
             "NOT_READY: the old version NO_NEW beside the new one ACTIVE in one set (new \
              discoveries during the drain) — the registry deploys one package per strategy"
                 .to_owned(),
-            "NOT_READY: an explicit transition of an open candidate (closed SUPERSEDED, \
-             rediscovered under the new pin, after its thesis, expiry and reservations are \
-             checked — plan/S8.md) — no write path for it is built"
+            "NOT_READY: an open candidate carried over to the new pin with its thesis kept \
+             (re-pinned after its thesis, expiry and reservations are checked — plan/S8.md) — \
+             `supersede` closes the old version's open candidates SUPERSEDED instead, and the \
+             new version discovers its own"
                 .to_owned(),
         ],
     })
@@ -956,6 +1108,117 @@ pub fn rollback(
             revision,
             active,
             readback_error,
+        })
+    })
+}
+
+/// Closes every open candidate of `superseded` (`strategy_id@version`)
+/// `SUPERSEDED` by `by_version` of the same strategy, and links each to
+/// `by_version`'s registered package with `actor` and the instant (module
+/// doc, "Handing a strategy to a new version").
+///
+/// Refused, with nothing written, unless:
+///
+/// * `by_version` is another version, registered, and its stored artifact
+///   still verifies under [`context`] — the package the links name is one an
+///   activation would load;
+/// * `superseded` is registered and the active set deploys the strategy at it,
+///   or at `by_version` already ([`PackagesError::NotCurrent`]);
+/// * the strategy owns no open lot ([`PackagesError::OpenLots`]);
+/// * nothing works toward an order ([`PackagesError::WorkingOrders`]): no open
+///   candidate of the strategy, of any version, has an entry past its trigger
+///   (`TRIGGERED`, `ORDER_PENDING`, `ACTIVE`), and the runtime holds none of
+///   the pending work its shutdown plan drains before it releases the lease —
+///   an order not final, a pending buy, a live capital reservation, an
+///   unacknowledged execution frame. Orders and pending buys name no
+///   strategy, so any of them refuses;
+/// * every candidate row restores ([`CandidateRegistry::restore`], as the
+///   runner restores them) and the kernel accepts each close at the
+///   command's instant ([`PackagesError::Lifecycle`]).
+///
+/// Each close is [`CandidateRegistry::close`]'s transition and nothing else
+/// (checked before it is written), stored with the durable tick's own
+/// optimistic `UPDATE`; the links follow in the same transaction. A closed
+/// candidate is final, so a second run finds nothing open and writes nothing.
+/// A candidate whose scenario had already expired at the instant closes
+/// `SUPERSEDED` all the same, and the report counts it
+/// ([`SupersedeReport::past_expiry`]).
+pub fn supersede(
+    state_dir: &Path,
+    superseded: &PackageRef,
+    by_version: &str,
+    clock: &dyn LeaseClock,
+    actor: &str,
+) -> Result<SupersedeReport, PackagesError> {
+    let successor = PackageRef::parse(&format!("{}@{by_version}", superseded.strategy_id))
+        .map_err(|_| PackagesError::Usage(format!("--by `{by_version}` is not a version")))?;
+    if successor.version == superseded.version {
+        return Err(PackagesError::Usage(format!(
+            "{superseded} cannot be superseded by itself"
+        )));
+    }
+    with_writer(state_dir, clock, |db, at| {
+        let ctx = context(at)?;
+        let (_, record) = verify_registered(db, &successor, &ctx)?;
+        let plan = reading(db, |conn| {
+            plan_supersession(conn, superseded, &successor, at)
+        })?;
+        if !plan.closes.is_empty() {
+            db.write_transaction(|tx| {
+                for close in &plan.closes {
+                    let after = &close.after;
+                    let terminal = after.terminal.as_ref();
+                    let changed = tx.execute(
+                        CANDIDATE_UPDATE,
+                        params![
+                            after.id.as_str(),
+                            after.state.code(),
+                            after.entry.map(|state| state.code()),
+                            after.revision,
+                            close.next_row_version,
+                            terminal.map(|end| end.reason.code()),
+                            terminal.map(|end| end.at_ns),
+                            close.json,
+                            close.row_version
+                        ],
+                    )?;
+                    if changed != 1 {
+                        return Err(DomainError::InvalidField {
+                            field: "candidate_record.row_version".to_owned(),
+                            reason: format!(
+                                "{} moved after the supersession read it",
+                                after.id.as_str()
+                            ),
+                        });
+                    }
+                    tx.execute(
+                        SUPERSESSION_INSERT,
+                        params![
+                            after.id.as_str(),
+                            superseded.strategy_id,
+                            superseded.version,
+                            successor.version,
+                            record.package_id,
+                            at,
+                            actor,
+                            SUPERSEDE_REASON
+                        ],
+                    )?;
+                }
+                Ok(())
+            })
+            .map_err(PackagesError::Storage)?;
+        }
+        Ok(SupersedeReport {
+            superseded: superseded.to_string(),
+            by: successor.to_string(),
+            by_package_hash: record.package_id,
+            decided_at_ns: at,
+            closed: u64::try_from(plan.closes.len())
+                .map_err(|_| PackagesError::Storage(DomainError::NumericOverflow))?,
+            closed_groups: plan.groups,
+            past_expiry: plan.past_expiry,
+            previously_superseded: plan.previously,
         })
     })
 }
@@ -1309,6 +1572,249 @@ fn count(conn: &Connection, sql: &str, strategy_id: &str) -> Result<u64, Package
         .query_row(sql, params![strategy_id], |row| row.get(0))
         .map_err(storage)?;
     u64::try_from(counted).map_err(|_| PackagesError::Storage(DomainError::NumericOverflow))
+}
+
+/// One `count(*)` of `sql`, which takes no parameter.
+fn count_all(conn: &Connection, sql: &str) -> Result<u64, PackagesError> {
+    let counted: i64 = conn.query_row(sql, [], |row| row.get(0)).map_err(storage)?;
+    u64::try_from(counted).map_err(|_| PackagesError::Storage(DomainError::NumericOverflow))
+}
+
+/// One candidate [`supersede`] closes: the row version it was read at and is
+/// written at, and the record the kernel made of it.
+struct Superseding {
+    row_version: i64,
+    next_row_version: i64,
+    after: CandidateRecordWire,
+    json: String,
+}
+
+/// What [`supersede`] writes, decided under the lease before the write.
+struct Supersession {
+    closes: Vec<Superseding>,
+    groups: Vec<SupersededGroup>,
+    past_expiry: u64,
+    previously: u64,
+}
+
+/// The gates of [`supersede`], in its documented order, and the closes they
+/// admit.
+fn plan_supersession(
+    conn: &Connection,
+    superseded: &PackageRef,
+    successor: &PackageRef,
+    at: i64,
+) -> Result<Supersession, PackagesError> {
+    let strategy_id = superseded.strategy_id.as_str();
+    if registered_id(conn, superseded)
+        .map_err(PackagesError::Storage)?
+        .is_none()
+    {
+        return Err(PackagesError::NotRegistered {
+            package: superseded.to_string(),
+        });
+    }
+    let active = registry::active_revision(conn).map_err(PackagesError::Storage)?;
+    let current = match active {
+        Some(revision) => deployed(conn, revision)
+            .map_err(|error| pointed(error, revision))?
+            .into_iter()
+            .find(|member| member.strategy_id == strategy_id),
+        None => None,
+    };
+    match current {
+        Some(member)
+            if member.version == superseded.version || member.version == successor.version => {}
+        Some(member) => {
+            return Err(PackagesError::NotCurrent {
+                package: superseded.to_string(),
+                current: format!(
+                    "revision {} deploys {}@{}={}",
+                    active.unwrap_or(0),
+                    member.strategy_id,
+                    member.version,
+                    member.state
+                ),
+            });
+        }
+        None => {
+            return Err(PackagesError::NotCurrent {
+                package: superseded.to_string(),
+                current: format!("no active revision deploys {strategy_id}"),
+            });
+        }
+    }
+    let open_lots = count(conn, OPEN_LOTS, strategy_id)?;
+    if open_lots != 0 {
+        return Err(PackagesError::OpenLots {
+            strategy_id: strategy_id.to_owned(),
+            count: open_lots,
+        });
+    }
+    let (mut candidates, mut rows) = restored(conn)?;
+    let in_flight: Vec<&str> = candidates
+        .iter()
+        .filter(|record| {
+            record.is_open()
+                && record.id().strategy_id() == strategy_id
+                && matches!(
+                    record.entry(),
+                    Some(EntryState::Triggered | EntryState::OrderPending | EntryState::Active)
+                )
+        })
+        .map(|record| record.id().as_str())
+        .collect();
+    let orders = count_all(conn, PENDING_ORDERS)?;
+    let reservations = count_all(conn, LIVE_RESERVATIONS)?;
+    let frames = count_all(conn, UNACKED_FRAMES)?;
+    if !in_flight.is_empty() || orders != 0 || reservations != 0 || frames != 0 {
+        return Err(PackagesError::WorkingOrders {
+            strategy_id: strategy_id.to_owned(),
+            detail: format!(
+                "{} of them have an entry past its trigger{}, and the runtime holds {orders} \
+                 pending order(s) or buy(s), {reservations} live capital reservation(s) and \
+                 {frames} unacknowledged execution frame(s)",
+                in_flight.len(),
+                in_flight
+                    .first()
+                    .map_or_else(String::new, |id| format!(" ({id} first)")),
+            ),
+        });
+    }
+    let targets: Vec<CandidateId> = candidates
+        .iter()
+        .filter(|record| {
+            record.is_open()
+                && record.id().strategy_id() == strategy_id
+                && record.id().strategy_version() == superseded.version
+        })
+        .map(|record| record.id().clone())
+        .collect();
+    let mut groups: BTreeMap<(&'static str, &'static str), u64> = BTreeMap::new();
+    let mut past_expiry = 0_u64;
+    for record in targets.iter().filter_map(|id| candidates.get(id)) {
+        let key = (
+            record.state().code(),
+            record.entry().map_or("", |entry| entry.code()),
+        );
+        *groups.entry(key).or_default() += 1;
+        if record
+            .scenario()
+            .is_some_and(|scenario| at >= scenario.coordinates().expiry_at_ns())
+        {
+            past_expiry += 1;
+        }
+    }
+    for id in &targets {
+        candidates
+            .close(id, CandidateTerminalReason::Superseded, at)
+            .map_err(|error| PackagesError::Lifecycle(Box::new(error)))?;
+    }
+    let mut after: BTreeMap<String, CandidateRecordWire> = candidates
+        .records()
+        .into_iter()
+        .map(|wire| (wire.id.as_str().to_owned(), wire))
+        .collect();
+    let mut closes = Vec::with_capacity(targets.len());
+    for id in &targets {
+        let defect = |what: String| PackagesError::Corrupt {
+            reason: format!("{}: {what}", id.as_str()),
+        };
+        let (row_version, before) = rows
+            .remove(id.as_str())
+            .ok_or_else(|| defect("the restored candidate has no row".to_owned()))?;
+        let closed = after
+            .remove(id.as_str())
+            .ok_or_else(|| defect("the closed candidate left the registry".to_owned()))?;
+        if !closes_only(&before, &closed, at) {
+            return Err(defect(
+                "the lifecycle kernel's close is not the move a supersession writes".to_owned(),
+            ));
+        }
+        let next_row_version = row_version
+            .checked_add(1)
+            .ok_or(PackagesError::Storage(DomainError::NumericOverflow))?;
+        let json = serde_json::to_string(&closed)
+            .map_err(|error| defect(format!("its record does not encode: {error}")))?;
+        closes.push(Superseding {
+            row_version,
+            next_row_version,
+            after: closed,
+            json,
+        });
+    }
+    let previously: i64 = conn
+        .query_row(
+            SUPERSEDED_BEFORE,
+            params![strategy_id, superseded.version, successor.version],
+            |row| row.get(0),
+        )
+        .map_err(storage)?;
+    Ok(Supersession {
+        closes,
+        groups: groups
+            .into_iter()
+            .map(|((state, entry_state), count)| SupersededGroup {
+                state: state.to_owned(),
+                entry_state: entry_state.to_owned(),
+                count,
+            })
+            .collect(),
+        past_expiry,
+        previously: u64::try_from(previously)
+            .map_err(|_| PackagesError::Storage(DomainError::NumericOverflow))?,
+    })
+}
+
+/// Each candidate row's version and record, by candidate id.
+type StoredCandidates = BTreeMap<String, (i64, CandidateRecordWire)>;
+
+/// Every candidate row, restored as the runner restores them, and each row's
+/// version and record.
+fn restored(conn: &Connection) -> Result<(CandidateRegistry, StoredCandidates), PackagesError> {
+    let mut statement = conn.prepare(CANDIDATE_ROWS).map_err(storage)?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })
+        .map_err(storage)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(storage)?;
+    let mut stored = BTreeMap::new();
+    let mut wires = Vec::with_capacity(rows.len());
+    for (json, row_version) in rows {
+        let wire: CandidateRecordWire =
+            serde_json::from_str(&json).map_err(|error| PackagesError::Corrupt {
+                reason: format!("a candidate_record document does not decode: {error}"),
+            })?;
+        stored.insert(wire.id.as_str().to_owned(), (row_version, wire.clone()));
+        wires.push(wire);
+    }
+    let registry = CandidateRegistry::restore(wires).map_err(|error| PackagesError::Corrupt {
+        reason: format!(
+            "candidate_record is not a snapshot the lifecycle kernel restores ({}): {error}",
+            error.code()
+        ),
+    })?;
+    Ok((registry, stored))
+}
+
+/// Whether `after` is `before` closed `SUPERSEDED` at `at` and nothing else:
+/// one more revision and the terminal pair, every other field as it was —
+/// the durable tick's history rule, and more.
+fn closes_only(before: &CandidateRecordWire, after: &CandidateRecordWire, at: i64) -> bool {
+    before.revision.checked_add(1).is_some_and(|revision| {
+        *after
+            == CandidateRecordWire {
+                state: CandidateState::Closed,
+                revision,
+                terminal: Some(CandidateTerminalWire {
+                    reason: CandidateTerminalReason::Superseded,
+                    at_ns: at,
+                }),
+                ..before.clone()
+            }
+    })
 }
 
 /// A store refusal as the operator's reason.

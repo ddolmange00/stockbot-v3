@@ -1571,17 +1571,19 @@ fn runtime_generation_15_to_16_lets_the_heartbeat_say_paper_and_carries_its_row(
     );
 }
 
-/// Generation 16 → 17 adds the runner's display facts and nothing else: the
-/// four tables start empty — no section, zone or session floor is invented for
-/// the time before the generation; the runner's display pass publishes its
-/// current ones — and every older row comes across unchanged.
+/// Generation 16 → 17 adds the runner's display facts and the candidate
+/// supersessions and nothing else: the five tables start empty — no section,
+/// zone or session floor is invented for the time before the generation (the
+/// runner's display pass publishes its current ones), no close is attributed
+/// to an operator after the fact — and every older row comes across unchanged.
 #[test]
 fn runtime_generation_16_to_17_adds_the_runner_display_facts_empty() {
-    const TABLES: [&str; 4] = [
+    const TABLES: [&str; 5] = [
         "runner_sector_rs",
         "runner_sector_member",
         "runner_structure_zone",
         "runner_session_floor",
+        "candidate_supersession",
     ];
     let scratch = Scratch::new("runtime-16-to-17");
     write_generation_one(scratch.path(), RUNTIME_V1, &runtime_rows(&["CONSUMED"]));
@@ -1603,7 +1605,7 @@ fn runtime_generation_16_to_17_adds_the_runner_display_facts_empty() {
 
     let report =
         migrate::migrate(&mut conn, DbKind::Runtime, 16, 17).expect("generation 16 migrates");
-    assert_eq!((report.from, report.to, report.steps_applied), (16, 17, 1));
+    assert_eq!((report.from, report.to, report.steps_applied), (16, 17, 2));
     assert_eq!(user_version(scratch.path()), 17);
     for table in TABLES {
         assert!(dump(&conn, table).is_empty(), "{table} starts empty");
