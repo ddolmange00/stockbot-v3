@@ -147,8 +147,8 @@ use stock_stream::pipeline::{BARS_DATASET, read_committed_bars};
 use crate::composition::lake_daily::{DailyLabel, OffOpenLabels, daily_fact_labelled};
 use crate::composition::runner::Runner;
 use crate::composition::{
-    BootDocument, BootInputs, CalendarInput, KrCalendarInput, derive, derive_acc, derive_grade,
-    session_revision,
+    BootDocument, BootInputs, CalendarInput, KrCalendarInput, at_market_scale, derive, derive_acc,
+    derive_grade, session_revision,
 };
 use crate::cutover::Deployment;
 use crate::packages::{self, Member};
@@ -992,8 +992,13 @@ struct LakeScan {
     last: BTreeMap<String, NaiveDate>,
     /// Days with any row.
     days: BTreeSet<NaiveDate>,
-    /// Price scales of the rows.
-    scales: BTreeSet<u8>,
+    /// Per instrument, the price scales of its rows as the runner reads them:
+    /// after the market-scale normalization every lake reader of the runner
+    /// applies (`source::at_market_scale` — a coarser row raised to the
+    /// market's scale, a finer one kept as a context lane in points). A row
+    /// the normalization refuses is not here; the backfill's conversion
+    /// refuses it ([`LakeScan::refused`]).
+    read_scales: BTreeMap<String, BTreeSet<u8>>,
     /// Why the backfill's own conversion refuses a row, per instrument.
     refused: BTreeMap<String, Vec<String>>,
     /// Per instrument, the latest commit instant of a generation holding a
@@ -1061,7 +1066,13 @@ fn scan_lake(
                 .or_insert(committed.committed_at_ns);
             *committed_at = (*committed_at).max(committed.committed_at_ns);
             scan.days.insert(day);
-            scan.scales.insert(row.price_scale);
+            let mut read = row.clone();
+            if at_market_scale(&mut read).is_ok() {
+                scan.read_scales
+                    .entry(row.instrument_id.clone())
+                    .or_default()
+                    .insert(read.price_scale);
+            }
             match daily_fact_labelled(
                 row,
                 calendar,
@@ -1385,6 +1396,58 @@ struct MarketPlan {
     scan: LakeScan,
     universe: Universe,
     benchmark: Option<String>,
+}
+
+/// The price scales of the D1 rows the runner reads — the universe's and the
+/// benchmark's — after its market-scale normalization ([`LakeScan::read_scales`]).
+struct ReadScales {
+    /// Every scale of such a row.
+    all: BTreeSet<u8>,
+    /// `<id> at scale <s>` of each universe instrument with a row off the
+    /// account's money scale: the planner refuses its scenarios.
+    tradable_off: Vec<String>,
+    /// The same for a read instrument the universe does not trade — the
+    /// benchmark index, a context lane in points that sizes nothing.
+    context_off: Vec<String>,
+}
+
+impl MarketPlan {
+    fn read_scales(&self) -> ReadScales {
+        let money = self.decl.opening_cash.scale();
+        let tradable: BTreeSet<&str> = self
+            .universe
+            .instruments
+            .iter()
+            .map(|instrument| instrument.instrument_id.as_str())
+            .collect();
+        let read = tradable
+            .iter()
+            .copied()
+            .chain(self.benchmark.as_deref())
+            .collect::<BTreeSet<&str>>();
+        let mut scales = ReadScales {
+            all: BTreeSet::new(),
+            tradable_off: Vec::new(),
+            context_off: Vec::new(),
+        };
+        for id in read {
+            let Some(of) = self.scan.read_scales.get(id) else {
+                continue;
+            };
+            scales.all.extend(of.iter().copied());
+            let off: Vec<u8> = of.iter().copied().filter(|s| *s != money).collect();
+            if off.is_empty() {
+                continue;
+            }
+            let named = format!("{id} at scale {}", listed(off));
+            if tradable.contains(id) {
+                scales.tradable_off.push(named);
+            } else {
+                scales.context_off.push(named);
+            }
+        }
+        scales
+    }
 }
 
 fn boot_document(
@@ -2093,6 +2156,9 @@ fn rehearse_in(
 
 // ── the generator ────────────────────────────────────────────────────────────
 
+/// One market's line of [`Generated::universes`].
+pub type UniverseSummary = (MarketId, String, usize, usize, Vec<u8>, u8, Vec<String>);
+
 /// What `deploy init` wrote and verified.
 #[derive(Debug)]
 pub struct Generated {
@@ -2100,8 +2166,13 @@ pub struct Generated {
     pub files: Vec<(PathBuf, String)>,
     pub boot_sha256: String,
     pub shadow_config_sha256: String,
-    /// `(market, universe source, instruments, rows, price scales, account scale)`.
-    pub universes: Vec<(MarketId, String, usize, usize, Vec<u8>, u8)>,
+    /// `(market, universe source, instruments, rows, price scales, account
+    /// scale, context lanes off it)`: the price scales are those of the rows
+    /// the runner reads (the universe's and the benchmark's) after its
+    /// market-scale normalization; a context lane is a read instrument the
+    /// universe does not trade (the benchmark index, in points), named with
+    /// its scales off the account's — it sizes nothing, so it is not warned.
+    pub universes: Vec<UniverseSummary>,
     pub bound: Vec<String>,
     pub unbound: Vec<String>,
     pub warnings: Vec<String>,
@@ -2494,21 +2565,31 @@ fn generate(operator: OperatorFile, now_ns: i64) -> Result<Generated> {
                  input tags stay undecided"
             ));
         }
-        let scale = decl.opening_cash.scale();
-        if scan.scales.iter().any(|s| *s != scale) {
-            warnings.push(format!(
-                "{market}: the lake's D1 price scales {:?} are not the account's money scale \
-                 {scale}; the planner sizes only a scenario whose prices share it",
-                scan.scales
-            ));
-        }
-        markets.push(MarketPlan {
+        let plan = MarketPlan {
             market,
             decl: decl.clone(),
             scan,
             universe,
             benchmark,
-        });
+        };
+        // The prices as the runner reads them (`source::at_market_scale`):
+        // only a tradable still off the account's money scale after it is
+        // refused by the planner. A context lane in points (the benchmark
+        // index) sizes nothing; the summary names it.
+        let scales = plan.read_scales();
+        if !scales.tradable_off.is_empty() {
+            warnings.push(format!(
+                "{market}: {} tradable instrument(s) of the universe have D1 prices off the \
+                 account's money scale {} after the runner's market-scale normalization (the \
+                 {market} price scale is {}); the planner refuses their scenarios \
+                 (SCALE_MISMATCH): {}",
+                scales.tradable_off.len(),
+                decl.opening_cash.scale(),
+                market.price_scale(),
+                listed(&scales.tradable_off)
+            ));
+        }
+        markets.push(plan);
     }
     markets.sort_by_key(|market| market.market.code());
 
@@ -2626,13 +2707,15 @@ fn generate(operator: OperatorFile, now_ns: i64) -> Result<Generated> {
     let universes = markets
         .iter()
         .map(|market| {
+            let scales = market.read_scales();
             (
                 market.market,
                 market.universe.source.clone(),
                 market.universe.instruments.len(),
                 market.scan.rows.values().sum(),
-                market.scan.scales.iter().copied().collect(),
+                scales.all.into_iter().collect(),
                 market.decl.opening_cash.scale(),
+                scales.context_off,
             )
         })
         .collect();
@@ -2719,11 +2802,19 @@ impl Generated {
         }
         let _ = writeln!(out, "boot sha256          {}", self.boot_sha256);
         let _ = writeln!(out, "shadow config sha256 {}", self.shadow_config_sha256);
-        for (market, source, instruments, rows, scales, scale) in &self.universes {
+        for (market, source, instruments, rows, scales, scale, context) in &self.universes {
+            let lanes = if context.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "; context lanes in points off it (they size nothing): {}",
+                    listed(context)
+                )
+            };
             let _ = writeln!(
                 out,
                 "{market}: {instruments} instruments ({source}); {rows} D1 rows in range; \
-                 price scales {scales:?}, account scale {scale}"
+                 price scales {scales:?} as the runner reads them, account scale {scale}{lanes}"
             );
         }
         let _ = writeln!(out, "bound per market: {}", self.bound.join(", "));

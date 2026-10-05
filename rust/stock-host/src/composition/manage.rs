@@ -195,14 +195,18 @@
 //! or a mark at an instant before the engine clock of a lot it decides about
 //! (`INSTANT_REGRESSION`: the runner's clock went back); where a lot's
 //! decision first reads them, gates without the lot's account or position
-//! revision, a bar store without its trigger timeframe, a price off the lot's
-//! grid; an exhausted sequence.
+//! revision, a bar store without its trigger timeframe, the account's free
+//! cash off its money scale (`SCALE_MISMATCH`); an exhausted sequence.
 //!
 //! Anything else one lot's books cannot take is that lot's alone: a fact the
 //! reducer refuses, shares moving after the lot closed (a raced fill of a
 //! cancelled remainder), a closed lot's record the broker contradicts; a
-//! decision the reducer refuses, or one about a lot its package's contract
-//! cannot produce. The lot, the lots its decision touched (the account's
+//! decision the reducer refuses, one about a lot its package's contract
+//! cannot produce, or one that reads a price off the grid it has to be on —
+//! the lot's own prices or a sell's limit off the account's money scale, its
+//! instrument's bar, swing level, mark or print off the lot's price grid
+//! (`LOT_SCALE_MISMATCH`), so one lot's grid never holds back another lot's
+//! protective exit. The lot, the lots its decision touched (the account's
 //! other lots of the instrument, whose resting take-profits a protective
 //! decision asks to cancel) and the call's outputs, links and sequence stay as
 //! they were before it; a fact's applied cursor moves past it; the lot is
@@ -469,7 +473,8 @@
 //! raises the stop to `new_avg − 1R/new_qty` rounded up onto the tick grid. A
 //! refusal there — the gates mirror every check, so a defect — is held
 //! `ADD_REFUSED` with the refusal as evidence, never a `LOT_CONTRADICTION`
-//! freeze that would hold the lot's protection too. Restart attribution is the
+//! freeze that would hold the lot's protection too — and so is an add whose
+//! limit is off the account's money scale. Restart attribution is the
 //! rung's order id, as for every rung. The add's PM link carries
 //! `projected_stop_full_fill` — the stop if the whole order fills at its
 //! limit; each fill's `POSITION_MUTATION` link carries the `stop_after` it
@@ -1469,9 +1474,23 @@ pub enum ManageError {
         /// The lot.
         lot_id: String,
     },
-    /// A price is not on the grid it has to be on.
+    /// A number of the caller's own inputs is not on the grid it has to be
+    /// on: the account's free cash off its money scale, every lot of the
+    /// account reading it; an entry's prices off its limit's grid. The
+    /// caller's (module doc, "Contradictions").
     #[error("manage: scale mismatch: {0}")]
     ScaleMismatch(String),
+    /// One lot's price is not on the grid it has to be on: the lot's own
+    /// prices or a sell's limit off the account's money scale, its
+    /// instrument's bar, swing level, mark or print off the lot's price grid.
+    /// That lot's alone (module doc, "Contradictions").
+    #[error("manage: position {position_id}: scale mismatch: {reason}")]
+    LotScaleMismatch {
+        /// The lot.
+        position_id: String,
+        /// Why.
+        reason: String,
+    },
     /// An execution fact contradicts the lot it names.
     #[error("manage: execution fact {causal_seq}: {reason}")]
     Execution {
@@ -1554,6 +1573,7 @@ impl ManageError {
             Self::AccountGatesMissing { .. } => "ACCOUNT_GATES_MISSING",
             Self::PositionRevisionMissing { .. } => "POSITION_REVISION_MISSING",
             Self::ScaleMismatch(_) => "SCALE_MISMATCH",
+            Self::LotScaleMismatch { .. } => "LOT_SCALE_MISMATCH",
             Self::Execution { .. } => "EXECUTION_MISMATCH",
             Self::ViewInstantMismatch { .. } => "VIEW_INSTANT_MISMATCH",
             Self::InstantRegression { .. } => "INSTANT_REGRESSION",
@@ -2338,6 +2358,15 @@ impl ManagedLot {
 
     fn contract(&self, reason: &'static str) -> ManageError {
         ManageError::ContractViolated {
+            position_id: self.position_id.clone(),
+            reason,
+        }
+    }
+
+    /// A price of this lot's decision off the grid it has to be on: the
+    /// lot's alone (module doc, "Contradictions").
+    fn off_grid(&self, reason: String) -> ManageError {
+        ManageError::LotScaleMismatch {
             position_id: self.position_id.clone(),
             reason,
         }
@@ -4170,9 +4199,8 @@ fn emit_exit(
         .or(lot.state.mark())
         .unwrap_or(lot.state.avg_price());
     if reservation.scale() != decision.account.money_scale {
-        return Err(ManageError::ScaleMismatch(format!(
-            "{} prices are at scale {}, the account's money at {}",
-            lot.position_id,
+        return Err(lot.off_grid(format!(
+            "its prices are at scale {}, the account's money at {}",
             reservation.scale(),
             decision.account.money_scale
         )));
@@ -6207,10 +6235,7 @@ fn bar_step(
     }
     let close = bar.bar.close();
     if close.scale() != lot.state.avg_price().scale() {
-        return Err(ManageError::ScaleMismatch(format!(
-            "{} bars are not on {}'s price grid",
-            tf, lot.position_id
-        )));
+        return Err(lot.off_grid(format!("{tf} bars are not on its price grid")));
     }
     if deadline_passed(lot, now) {
         return fallback(work, lot, &judge, account, now);
@@ -6229,10 +6254,7 @@ fn bar_step(
     let swing_low = match swings.and_then(|swings| swings.values.get(SWING_LOW).copied()) {
         Some(low) if low.scale() == close.scale() => Some(low),
         Some(_) => {
-            return Err(ManageError::ScaleMismatch(format!(
-                "{SWINGS} is not on {}'s price grid",
-                lot.position_id
-            )));
+            return Err(lot.off_grid(format!("{SWINGS} is not on its price grid")));
         }
         None => None,
     };
@@ -6530,9 +6552,10 @@ fn mark_step(
         .stop()
         .ok_or_else(|| lot.contract("a SWING lot without a stop"))?;
     if mark.price.scale() != lot.state.avg_price().scale() {
-        return Err(ManageError::ScaleMismatch(format!(
-            "a mark of {} is not on its price grid",
-            lot.position_id
+        return Err(lot.off_grid(format!(
+            "a mark at scale {} is not on its price grid (scale {})",
+            mark.price.scale(),
+            lot.state.avg_price().scale()
         )));
     }
     // §4-1: a print may start a focus watch (module doc, "Focus"). It moves
@@ -6816,11 +6839,24 @@ fn emit_add(
     }) else {
         return Err(ManageError::Internal("an add emitted no LIMIT BUY"));
     };
-    if limit.scale() != account.money_scale || cash.scale() != account.money_scale {
+    // The account's cash is every lot's — the caller's; the add's limit is
+    // this lot's grid, and an add is new risk: held, never a freeze that
+    // would hold the lot's protection too (module doc, "Pyramiding").
+    if cash.scale() != account.money_scale {
         return Err(ManageError::ScaleMismatch(format!(
-            "{}: an add's limit or the free cash is off the account's money scale {}",
+            "{}: the free cash is off the account's money scale {}",
             lot.position_id, account.money_scale
         )));
+    }
+    if limit.scale() != account.money_scale {
+        return Ok(Added::Held(
+            HoldReason::AddRefused,
+            Some(format!(
+                "the add's limit is at scale {}, the account's money at {}",
+                limit.scale(),
+                account.money_scale
+            )),
+        ));
     }
     let notional = i128::from(qty.raw()) * i128::from(limit.raw());
     let fee = buy_fee_budget(notional, i128::from(qty.raw()), rate);
@@ -7087,10 +7123,7 @@ fn ladder_step(
         return Err(lot.contract("a SWING lot without a stop"));
     };
     if price.scale() != lot.state.avg_price().scale() {
-        return Err(ManageError::ScaleMismatch(format!(
-            "a price of {} is not on its grid",
-            lot.position_id
-        )));
+        return Err(lot.off_grid("a price is not on its grid".to_owned()));
     }
     if price.raw() <= stop.raw() {
         return Ok(());
@@ -7805,10 +7838,16 @@ fn pyramid_gate(
     if book.add_live {
         return Ok(Some((HoldReason::AddLive, None)));
     }
+    // An add is new risk: its limit off the account's money scale holds it,
+    // and freezes nothing (module doc, "Pyramiding").
     if add.limit.scale() != account.money_scale {
-        return Err(ManageError::ScaleMismatch(format!(
-            "{}: an add's limit is off the account's money scale {}",
-            lot.position_id, account.money_scale
+        return Ok(Some((
+            HoldReason::AddRefused,
+            Some(format!(
+                "the add's limit is at scale {}, the account's money at {}",
+                add.limit.scale(),
+                account.money_scale
+            )),
         )));
     }
     Ok(None)
@@ -8602,10 +8641,7 @@ fn close_confirm_step(
         return Ok(());
     };
     if mark.price.scale() != level.scale() {
-        return Err(ManageError::ScaleMismatch(format!(
-            "a print of {} is not on its price grid",
-            lot.position_id
-        )));
+        return Err(lot.off_grid("a print is not on its price grid".to_owned()));
     }
     let now = at.decision_at_ns();
     let account = gates_of(gates, lot)?;
@@ -8917,10 +8953,7 @@ fn retry_x_exit(
         return Ok(());
     }
     if mark.price.scale() != lot.state.avg_price().scale() {
-        return Err(ManageError::ScaleMismatch(format!(
-            "a print of {} is not on its price grid",
-            lot.position_id
-        )));
+        return Err(lot.off_grid("a print is not on its price grid".to_owned()));
     }
     let unsent = planned(lot, &[RungKind::Main, RungKind::Ladder]);
     if !unsent.is_empty() {

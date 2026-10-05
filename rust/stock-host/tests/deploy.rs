@@ -1765,3 +1765,151 @@ fn a_versions_folder_reads_the_version_valid_next_and_a_held_lot_stays() {
         "{error}"
     );
 }
+
+/// The last session of `calendar` before today in its market.
+fn last_session(calendar: &dyn MarketCalendar, market: MarketId) -> NaiveDate {
+    let mut day = local(market, wall_ns());
+    loop {
+        day = day.pred_opt().expect("a day");
+        if session_interval(Timeframe::D1, calendar, day)
+            .expect("a verdict")
+            .is_some()
+        {
+            return day;
+        }
+    }
+}
+
+/// The scale warning reads the prices as the runner does (2026-10-06: the KR
+/// benchmark index at 2 and one US name at 2 warned on every init though no
+/// tradable was off the account's scale). A US tradable written at cents is
+/// raised to the US scale 4 by the runner's normalization — no warning; a KR
+/// benchmark index at 2 is a context lane in points — named in the summary,
+/// not warned; a KR tradable at 2 stays off the whole-won account and the
+/// planner would refuse its scenarios — warned, by name.
+#[test]
+fn the_scale_warning_names_only_tradables_off_the_account_scale_as_read() {
+    let world = World::new();
+    let kr_days: BTreeSet<NaiveDate> = read_json(&world.calendar)["kr"]
+        .as_array()
+        .expect("kr")
+        .iter()
+        .map(|d| d.as_str().expect("date").parse().expect("date"))
+        .collect();
+    let kr = TradingDaySet::kr(kr_days, (world.start, world.end), KR_REVISION).expect("kr table");
+    let rule = UsRuleCalendar::nyse(US_REVISION).expect("rule");
+    let mut writer = LakeWriter::new(world.lake.clone(), "deploy-golden-scales");
+    let mut write = |months: BTreeMap<String, Vec<BarRow>>| {
+        for (partition, rows) in months {
+            writer
+                .commit(&CommitUnit {
+                    partition,
+                    rows,
+                    source_revisions: Vec::new(),
+                })
+                .expect("committed");
+        }
+    };
+    // KR: a benchmark index in points at 2; US: a universe name at cents.
+    write(daily_rows(
+        &kr,
+        &["KOSPI2"],
+        world.from,
+        last_session(&kr, MarketId::Kr),
+        2,
+    ));
+    write(daily_rows(
+        &rule,
+        &["BRKA"],
+        world.from,
+        last_session(&rule, MarketId::Us),
+        2,
+    ));
+    std::fs::write(
+        &world.benchmarks,
+        serde_json::to_vec(&json!({
+            "schema": "stockbot_benchmarks.v1", "version": "1.0.0",
+            "benchmarks": [
+                {"market": "KR", "instrument_id": "KOSPI2"},
+                {"market": "US", "instrument_id": "SPY"}
+            ]
+        }))
+        .expect("json"),
+    )
+    .expect("benchmarks written");
+    let us_universe = world.root.0.join("us-universe-scales.json");
+    std::fs::write(
+        &us_universe,
+        serde_json::to_vec(&json!({
+            "schema": "stockbot_universe.v1", "universe_id": "GOLDEN", "version": "1.0.0",
+            "market": "US", "id_scheme": "raw",
+            "members": [
+                {"instrument_id": "AAPL", "symbol": "AAPL", "kis_excd": "NAS",
+                 "listing_exchange": "NASDAQ", "name": "Apple Inc."},
+                {"instrument_id": "BRKA", "symbol": "BRKA", "kis_excd": "NYS",
+                 "listing_exchange": "NYSE", "name": "Berkshire Hathaway A"}
+            ]
+        }))
+        .expect("json"),
+    )
+    .expect("universe written");
+    let scale_warnings = |generated: &Generated| -> Vec<String> {
+        generated
+            .warnings
+            .iter()
+            .filter(|w| w.contains("money scale"))
+            .cloned()
+            .collect()
+    };
+    let summary = |generated: &Generated, market: MarketId| {
+        generated
+            .universes
+            .iter()
+            .find(|(m, ..)| *m == market)
+            .map(|(_, _, _, _, scales, account, lanes)| (scales.clone(), *account, lanes.clone()))
+            .expect("the market's summary")
+    };
+
+    let generated = world
+        .init(&us_universe, world.start)
+        .unwrap_or_else(|error| panic!("deploy init: {error}"));
+    assert!(
+        scale_warnings(&generated).is_empty(),
+        "{:?}",
+        generated.warnings
+    );
+    assert_eq!(
+        summary(&generated, MarketId::Kr),
+        (vec![0, 2], 0, vec!["KOSPI2 at scale 2".to_owned()])
+    );
+    assert_eq!(summary(&generated, MarketId::Us), (vec![4], 4, Vec::new()));
+    assert!(
+        generated
+            .render()
+            .contains("context lanes in points off it (they size nothing): KOSPI2 at scale 2"),
+        "{}",
+        generated.render()
+    );
+
+    // A KR tradable at 2: the KR LAKE_D1 universe lists it, and the runner
+    // keeps it at 2 off the whole-won account.
+    write(daily_rows(
+        &kr,
+        &["999992"],
+        world.from,
+        last_session(&kr, MarketId::Kr),
+        2,
+    ));
+    let generated = world
+        .init(&us_universe, world.start)
+        .unwrap_or_else(|error| panic!("deploy init: {error}"));
+    let warned = scale_warnings(&generated);
+    assert_eq!(warned.len(), 1, "{:?}", generated.warnings);
+    assert!(
+        warned[0].starts_with("KR: 1 tradable instrument(s)")
+            && warned[0].contains("SCALE_MISMATCH): 999992 at scale 2")
+            && !warned[0].contains("KOSPI2"),
+        "{}",
+        warned[0]
+    );
+}

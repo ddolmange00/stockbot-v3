@@ -3460,6 +3460,59 @@ fn a_decision_one_lots_books_refuse_freezes_that_lot_and_the_other_still_exits()
     assert_frozen(&again, &a, Cause::Lattice);
 }
 
+/// `AGENTS.md` §2 (blocking one lot never blocks another's protection): a
+/// price off one lot's grid is that lot's (`LOT_SCALE_MISMATCH`), not the
+/// caller's. A's books are at tenths of a won, B's at whole won; one mark at
+/// whole won breaches B's stop. A is frozen and escalated once, its books as
+/// they were; B's protective exit comes out of the same call.
+#[test]
+fn one_lots_price_grid_freezes_that_lot_and_the_other_still_exits() {
+    let mut h = Harness::new(&CANONICAL);
+    h.venue.scale = 1;
+    let a = h.open(
+        &CANONICAL,
+        Open {
+            entry: 15_000,
+            stop: 14_000,
+            atr: None,
+            ..Open::parity("LOTA")
+        },
+    );
+    h.fill_entry(&a);
+    h.venue.scale = 0;
+    let b = h.open(&CANONICAL, Open::parity("LOTB"));
+    h.fill_entry(&b);
+    assert!(a.position_id < b.position_id, "a is decided first");
+    assert_eq!(h.state(&a).avg_price().scale(), 1);
+    let before = h.state(&a).clone();
+    let t = h.at(0, "10:00:00");
+    let breach = h.mark(INSTRUMENT, t, 1_390);
+    let all = plans(&breach);
+    assert_eq!(all.len(), 1, "{:?}", breach.outputs);
+    assert_eq!(all[0].0, b.position_id);
+    assert_eq!(all[0].1, Cause::Rule(Rule::ProtectiveStop));
+    assert_eq!(sell(&all[0].2), (Purpose::ProtectiveExit, 100, None));
+    assert_frozen(&breach, &a, Cause::Lattice);
+    assert_eq!(
+        details(&breach),
+        vec![(
+            HoldReason::LotContradiction,
+            format!(
+                "MARK at {t}: manage: position {}: scale mismatch: a mark at scale 0 is not \
+                 on its price grid (scale 1)",
+                a.position_id
+            )
+        )]
+    );
+    assert!(h.lot(&a).memory().contradicted());
+    assert_eq!(h.state(&a), &before, "A's books as they were");
+    h.assert_tape();
+    // A holds every later decision, and none refuses the call.
+    let again = h.mark(INSTRUMENT, t + NS, 1_380);
+    assert!(plans(&again).is_empty());
+    assert_frozen(&again, &a, Cause::Lattice);
+}
+
 #[test]
 fn every_decision_call_keeps_a_lots_refusal_to_that_lot() {
     // on_bar: ③ on the trigger bar, B's exit beside A's refusal.
@@ -3633,7 +3686,6 @@ fn a_callers_input_refuses_the_decision_call_and_freezes_no_lot() {
         .expect("account gates")
         .position_revisions
         .clear();
-    let off_grid = Price::new(13_900, 1).expect("price");
     let breach = price(1_390);
     for (result, code) in [
         // Before any lot: the runner's clock went back, another market's
@@ -3647,7 +3699,8 @@ fn a_callers_input_refuses_the_decision_call_and_freezes_no_lot() {
             "CALENDAR_REFUSED",
         ),
         // Where the lot's decision first reads them: gates without its
-        // account or its position revision, a price off its grid.
+        // account or its position revision. (A price off the lot's grid is
+        // the lot's: `one_lots_price_grid_freezes_that_lot_and_the_other_still_exits`.)
         (
             try_mark(&mut h, later, breach, &kr, &no_account),
             "ACCOUNT_GATES_MISSING",
@@ -3655,10 +3708,6 @@ fn a_callers_input_refuses_the_decision_call_and_freezes_no_lot() {
         (
             try_mark(&mut h, later, breach, &kr, &no_revision),
             "POSITION_REVISION_MISSING",
-        ),
-        (
-            try_mark(&mut h, later, off_grid, &kr, &gates),
-            "SCALE_MISMATCH",
         ),
     ] {
         assert_eq!(result.expect_err(code).code(), code);
