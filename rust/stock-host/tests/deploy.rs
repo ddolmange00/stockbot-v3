@@ -1509,6 +1509,118 @@ fn the_paper_tables_are_passed_through_only_when_declared() {
     assert_eq!(config.paper_venues().len(), 1);
 }
 
+/// 대표님's paper identity exemption (2026-10-05): `[[paper]]` without the
+/// isolated identity, execd declared to hold no other broker credential —
+/// accepted, warned, and carried into the manifest's credentials; without
+/// `[[paper]]` it is recorded and exempts nothing. Beside the isolated
+/// identity, with another credential declared, or without an approver and a
+/// date, it is refused before anything is written.
+#[test]
+fn the_paper_identity_exemption_covers_paper_venues_alone() {
+    let world = World::new();
+    let operator = world.operator(&world.us_universe, world.start);
+    let text = std::fs::read_to_string(&operator).expect("operator");
+    assert!(text.contains("isolated_service_identity = true"));
+    let paper = format!(
+        "\n[[paper]]\naccount_id = \"KR-PAPER-1\"\nvenue = \"KIS_PAPER\"\nmarket = \"KR\"\n\
+         env_file = '{env}'\ntoken_cache_dir = '{cache}'\napproved_by = \"owner\"\n\
+         contest = \"hantoo_mtb_2026\"\ncontest_lake_root = '{lake}'\n\
+         cost_schedule = \"KR-KIS-PAPER-CONTEST-2026\"\ncost_effective_from = \"2026-10-12\"\n\
+         submit_wait_ms = 5_000\nrefresh_every_ms = 5_000\ncash_max_age_ms = 30_000\n\
+         cash_validity_ms = 60_000\nunknown_escalate_after_ms = 600_000\n\
+         notice_backoff_ms = 5_000\nbuying_power_probe = [\"005930\", 70_000]\n",
+        env = world
+            .root
+            .0
+            .join("paper-credentials")
+            .join("paper.env")
+            .display(),
+        cache = world.root.0.join("paper-token").display(),
+        lake = world.lake.display(),
+    );
+    let deployment = |held: &str, isolated: &str, approved_by: &str, decided_on: &str| {
+        text.replace(
+            "isolated_service_identity = true",
+            &format!(
+                "execd_has_broker_credentials = {held}\nisolated_service_identity = {isolated}\n\
+                 paper_identity_exemption = {{ approved_by = \"{approved_by}\", \
+                 decided_on = \"{decided_on}\" }}"
+            ),
+        )
+    };
+    let at = wall_ns() + NS;
+    let init = |name: &str, body: String| {
+        let path = world.root.0.join(name);
+        std::fs::write(&path, body).expect("operator written");
+        deploy::init(&path, at)
+    };
+
+    let generated = init(
+        "operator-paper-exempted.toml",
+        deployment("false", "false", "대표님", "2026-10-05") + &paper,
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    assert!(
+        generated
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("paper identity exemption (대표님, 2026-10-05)")),
+        "{:?}",
+        generated.warnings
+    );
+    let manifest = read_json(&world.out().join(deploy::DEPLOYMENT_FILE));
+    assert_eq!(
+        manifest["credentials"]["paper_identity_exemption"],
+        json!({"approved_by": "대표님", "decided_on": "2026-10-05"}),
+        "{manifest}"
+    );
+    assert_eq!(
+        manifest["credentials"]["execd_has_broker_credentials"],
+        false
+    );
+    assert_eq!(manifest["credentials"]["isolated_service_identity"], false);
+
+    let recorded = init(
+        "operator-exemption-without-paper.toml",
+        deployment("false", "false", "대표님", "2026-10-05"),
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    assert!(
+        recorded
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("exempts nothing until one is")),
+        "{:?}",
+        recorded.warnings
+    );
+
+    for (name, body, expected) in [
+        (
+            "operator-exemption-isolated.toml",
+            deployment("false", "true", "대표님", "2026-10-05") + &paper,
+            "beside isolated_service_identity = true",
+        ),
+        (
+            "operator-exemption-other-credentials.toml",
+            deployment("true", "false", "대표님", "2026-10-05") + &paper,
+            "execd_has_broker_credentials states any other",
+        ),
+        (
+            "operator-exemption-nameless.toml",
+            deployment("false", "false", " ", "2026-10-05") + &paper,
+            "non-blank approved_by",
+        ),
+        (
+            "operator-exemption-undated.toml",
+            deployment("false", "false", "대표님", "2026-10") + &paper,
+            "decided_on date",
+        ),
+    ] {
+        let error = init(name, body).expect_err(name);
+        assert!(error.to_string().contains(expected), "{name}: {error}");
+    }
+}
+
 /// The US universe from a folder of versions (the §2 producer's,
 /// `stock_host::us_universe`): the version valid on the session the
 /// deployment trades next. An instrument the target holds an open lot of stays

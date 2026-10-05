@@ -169,6 +169,14 @@ impl Compatibility {
 /// process measures about itself (`cutover.rs`): an execd that carries a credential
 /// variable is treated as holding credentials and then needs the isolation. A
 /// document that omits the field is read as holding them — the stricter reading.
+///
+/// The one exception is 대표님's, and it is narrow ([`PaperIdentityExemption`]):
+/// the credentials of KIS 모의투자 (paper) venues alone may be held by an execd
+/// that runs as the runtime's own user. [`Self::execd_has_broker_credentials`]
+/// then states every *other* broker credential execd holds, and any of them —
+/// declared, or carried in the process's own environment — still needs the
+/// isolated identity; the paper venues' are judged from what execd opens
+/// ([`Self::with_paper_venues`], [`Self::execd_paper_credentials`]).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CredentialOwnership {
@@ -178,6 +186,39 @@ pub struct CredentialOwnership {
     #[serde(default = "held")]
     pub execd_has_broker_credentials: bool,
     pub isolated_service_identity: bool,
+    /// 대표님's exemption for paper venue credentials, when granted. Omitted
+    /// when absent, so a document without it reads and writes as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paper_identity_exemption: Option<PaperIdentityExemption>,
+    /// Whether execd opened paper venues and holds their credentials
+    /// ([`Self::with_paper_venues`]): measured by the process, never declared,
+    /// never written.
+    #[serde(skip)]
+    pub execd_paper_credentials: bool,
+}
+
+/// 대표님's decision that execd may hold KIS 모의투자 (paper) venue credentials
+/// without the isolated service identity — named and dated, and nothing more:
+/// it covers no other broker credential, and an isolated deployment needs none.
+///
+/// Mock-account keys move no real money, while stockctl starts execd as the
+/// runtime's own user (`supervisor.rs`); the exemption states that choice
+/// instead of an isolation the host does not have.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PaperIdentityExemption {
+    /// Who decided it; non-blank.
+    pub approved_by: String,
+    /// When, `YYYY-MM-DD`.
+    pub decided_on: String,
+}
+
+impl PaperIdentityExemption {
+    /// Whether it names its approver and a valid date.
+    pub fn is_stated(&self) -> bool {
+        !self.approved_by.trim().is_empty()
+            && chrono::NaiveDate::parse_from_str(&self.decided_on, "%Y-%m-%d").is_ok()
+    }
 }
 
 const fn held() -> bool {
@@ -187,18 +228,19 @@ const fn held() -> bool {
 impl CredentialOwnership {
     /// The ownership of an execd that opened paper venues (`shadow_config.v1`
     /// `paper`, `crate::shadow_config::PaperVenueDecl`): such an execd read the
-    /// paper credential file and keeps the keys, so it **holds** broker
+    /// paper credential file and keeps the keys, so it **holds** paper venue
     /// credentials whatever the manifest declared, and [`Self::verify`] then
-    /// requires the isolated service identity. There is no paper exemption
+    /// requires the isolated service identity — or 대표님's
+    /// [`PaperIdentityExemption`], which covers these keys and no others
     /// (`ARCHITECTURE.md` execd paper key boundary). The judgment follows what
-    /// the process holds: execd reads no paper env file without the isolated
-    /// identity (`Deployment::permits_paper_credentials`) — its venues are
-    /// then disabled and Shadow runs — and one that opened none keeps the
-    /// declaration as it is.
+    /// the process holds: execd reads no paper env file without one of the two
+    /// (`Deployment::permits_paper_credentials`) — its venues are then disabled
+    /// and Shadow runs — and one that opened none keeps the declaration as it
+    /// is.
     #[must_use]
     pub fn with_paper_venues(mut self, opened: bool) -> Self {
         if opened {
-            self.execd_has_broker_credentials = true;
+            self.execd_paper_credentials = true;
         }
         self
     }
@@ -208,6 +250,21 @@ impl CredentialOwnership {
             || self.runtime_has_broker_credentials
             || self.surface_has_broker_credentials
             || (self.execd_has_broker_credentials && !self.isolated_service_identity)
+        {
+            return Err(HostError::Contract("broker credential ownership violation"));
+        }
+        if self
+            .paper_identity_exemption
+            .as_ref()
+            .is_some_and(|exemption| !exemption.is_stated())
+        {
+            return Err(HostError::Contract(
+                "paper identity exemption must name its approver and date",
+            ));
+        }
+        if self.execd_paper_credentials
+            && !self.isolated_service_identity
+            && self.paper_identity_exemption.is_none()
         {
             return Err(HostError::Contract("broker credential ownership violation"));
         }
@@ -295,6 +352,18 @@ mod tests {
             surface_has_broker_credentials: false,
             execd_has_broker_credentials: execd_holds,
             isolated_service_identity: isolated,
+            paper_identity_exemption: None,
+            execd_paper_credentials: false,
+        }
+    }
+
+    fn exempted(execd_holds: bool, isolated: bool) -> CredentialOwnership {
+        CredentialOwnership {
+            paper_identity_exemption: Some(PaperIdentityExemption {
+                approved_by: "대표님".to_owned(),
+                decided_on: "2026-10-05".to_owned(),
+            }),
+            ..ownership(execd_holds, isolated)
         }
     }
 
@@ -329,11 +398,60 @@ mod tests {
                 .is_err()
         );
         let isolated = ownership(false, true).with_paper_venues(true);
-        assert!(isolated.execd_has_broker_credentials);
+        assert!(isolated.execd_paper_credentials);
         assert!(isolated.verify().is_ok());
         let shadow = ownership(false, false).with_paper_venues(false);
-        assert!(!shadow.execd_has_broker_credentials);
+        assert!(!shadow.execd_paper_credentials);
         assert!(shadow.verify().is_ok(), "the Shadow deployment boots");
+    }
+
+    /// 대표님's paper exemption lets execd hold the paper venues' keys as the
+    /// runtime's user — those and no others: a declared or carried broker
+    /// credential still needs the isolated identity, and an exemption that
+    /// names no approver or date is refused.
+    #[test]
+    fn the_paper_exemption_covers_paper_venue_credentials_alone() {
+        assert!(
+            exempted(false, false)
+                .with_paper_venues(true)
+                .verify()
+                .is_ok()
+        );
+        assert!(
+            exempted(true, false)
+                .with_paper_venues(true)
+                .verify()
+                .is_err(),
+            "another broker credential is not exempted"
+        );
+        assert!(exempted(true, false).verify().is_err());
+        let mut nameless = exempted(false, false);
+        if let Some(exemption) = nameless.paper_identity_exemption.as_mut() {
+            exemption.approved_by = " ".to_owned();
+        }
+        assert!(nameless.with_paper_venues(true).verify().is_err());
+        let mut undated = exempted(false, false);
+        if let Some(exemption) = undated.paper_identity_exemption.as_mut() {
+            exemption.decided_on = "2026-13-01".to_owned();
+        }
+        assert!(undated.verify().is_err());
+    }
+
+    /// The exemption is written only when granted, and read back as written;
+    /// the measured paper flag is never written.
+    #[test]
+    fn the_paper_exemption_round_trips_and_the_measured_flag_is_never_written() {
+        let plain = serde_json::to_value(ownership(false, false).with_paper_venues(true))
+            .expect("serializes");
+        assert!(plain.get("paper_identity_exemption").is_none(), "{plain}");
+        assert!(plain.get("execd_paper_credentials").is_none(), "{plain}");
+        let text = serde_json::to_string(&exempted(false, false)).expect("serializes");
+        let parsed: CredentialOwnership = serde_json::from_str(&text).expect("parses");
+        assert_eq!(
+            parsed.paper_identity_exemption,
+            exempted(false, false).paper_identity_exemption
+        );
+        assert!(!parsed.execd_paper_credentials);
     }
 
     #[test]

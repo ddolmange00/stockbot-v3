@@ -302,15 +302,16 @@
 //! Shadow runs, and the venue's status ([`ShadowExecd::paper_status`],
 //! `PAPER_VENUE_STATUS`, [`PAPER_STATUS_FILE`]) is `DISABLED` with a code —
 //! [`PAPER_ORDER_FEATURE_ABSENT`] (an execd built without `kis-paper-order`),
-//! [`PAPER_ISOLATION_REQUIRED`] (a deployment without the isolated service
-//! identity), [`PAPER_ENV_MISSING`], [`PAPER_ENV_FORBIDDEN_KEY`],
+//! [`PAPER_ISOLATION_REQUIRED`] (a deployment with neither the isolated service
+//! identity nor the paper identity exemption), [`PAPER_ENV_MISSING`], [`PAPER_ENV_FORBIDDEN_KEY`],
 //! [`PAPER_ENV_INVALID`] (the env file), [`PAPER_DUPLICATE_ACCOUNT`] (one
 //! broker account under two labels: both), [`PAPER_SERVICE_START_FAILED`],
 //! [`PAPER_VENUE_REFUSED`]. The first two refuse before the env file is read;
 //! a disabled venue keeps no credential. An execd that did open a paper venue
 //! holds broker credentials and is judged so from then on
 //! (`Deployment::with_paper_venues`): it opens one only where the deployment
-//! has the isolated service identity. A document error is not a venue's: the
+//! has the isolated service identity or 대표님's paper identity exemption
+//! (`safety::PaperIdentityExemption`, the paper venues' keys alone). A document error is not a venue's: the
 //! file is refused at load, as for every other key.
 //!
 //! The runtime plans the same entries ([`ShadowConfig::runner_paper`],
@@ -871,7 +872,8 @@ pub struct PaperIo {
 /// file not read.
 pub const PAPER_ORDER_FEATURE_ABSENT: &str = "PAPER_ORDER_FEATURE_ABSENT";
 /// The deployment lacks the isolated service identity a credential-holding
-/// execd needs (`CredentialOwnership`): not opened, its env file not read.
+/// execd needs, and 대표님's paper identity exemption (`CredentialOwnership`):
+/// not opened, its env file not read.
 pub const PAPER_ISOLATION_REQUIRED: &str = "PAPER_ISOLATION_REQUIRED";
 /// The env file could not be read (absent, unreadable).
 pub const PAPER_ENV_MISSING: &str = "PAPER_ENV_MISSING";

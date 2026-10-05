@@ -222,6 +222,7 @@ tests/
 5. 발주 유일 지점 = Rust `stock-execd`(브로커 자격증명 단독 소유). Python 주문 클라이언트는 삭제됐다(STR-25 S1). 토스는 `stock-broker-view` 조회 전용(주문 endpoint 0).
    KIS 해외(US) 종목 표기: KIS 는 클래스 주식을 `/` 로 적는다(`BRK/B` — 2026-10-05 시세 실측, 마스터·lake·유니버스·러너의 id 는 `BRK.B`). KIS 로 **보내는** 것(실시간 키·REST `SYMB`·US 주문 본문 `PDNO`)은 `stock_provider::kis::symbols::to_kis_us`, KIS 가 **돌려준** 종목(시세 프레임 `SYMB`)은 `from_kis_us` 로 마스터 id 로 되돌린다(Python = `stockbot_io.providers.us.kis_symbols`, 같은 규칙). 현재 US 주문 응답·체결·잔고를 읽는 코드는 없다(Shadow, 주문 본문은 증거로만 렌더) — US 모의·실전 venue 를 만들 때 그 체결·잔고·미체결 판독은 반드시 `from_kis_us` 로 되돌려야 한다(그렇지 않으면 `BRK/B` 체결이 장부가 모르는 id 로 들어온다).
 6. env 는 명시 경로 `load_env(path)` 만. 한 프로세스에 거래 가능 키 1종. 비밀 값은 어디에도 출력하지 않는다.
+   모의투자(PAPER) 키 경계: 모의 계좌 키 파일(`env/kis-paper.env`)은 `stock-execd` 만 읽는다(러너·데스크·표면·수집기는 읽지 않는다) · 모의 키와 실전(prod) 키는 한 프로세스에 함께 두지 않는다 · 모의 키를 쥔 execd 는 별도 Windows 서비스 계정 없이 러너와 같은 사용자로 돈다(대표님 2026-10-05 "내 컴퓨터에서 자동매매 돌리는데 격리된 윈도우 계정이 왜 필요하냐" — `deploy.toml` `[deployment] paper_identity_exemption` 에 승인자·날짜로 기록, 모의 키에만 적용) · 실전 키는 격리 서비스 계정 요건(`isolated_service_identity`)을 그대로 두고 라이브 게이트에서 대표님이 정한다.
 7. 원장 쓰기는 fsync → replace 락(`stockbot/shared/utils/atomic_json.py`), crash-only 복구.
 8. Pending exposure: kill·일손실 발동 시 ACK 된 미체결 신규위험 주문도 노출이다 — resting BUY 전량 취소, 취소 확인 전 상태 전이 금지
    (Rust `stock-execution` 집행 FSM 소유, legacy shadow `ShadowBook.reap_open_entries_on_halt`).

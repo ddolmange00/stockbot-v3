@@ -1256,3 +1256,35 @@ fn declared_paper_venues_need_the_isolated_identity_at_execd_boot() {
     assert!(load(&isolated, K::Execd).permits_paper_credentials());
     assert!(!load(&isolated, K::Runtime).permits_paper_credentials());
 }
+
+/// 대표님's paper identity exemption stands in for the isolated identity for
+/// the paper venues' keys alone: execd may open them and boots; an execd also
+/// declared to hold other broker credentials is still refused; and the
+/// exemption belongs to execd as the paper venues do.
+#[test]
+fn the_paper_identity_exemption_permits_paper_venues_and_nothing_else() {
+    let fixture = Fixture::new(None);
+    let write = |tag: &str, held: bool| {
+        let mut document: serde_json::Value =
+            serde_json::from_slice(&fs::read(&fixture.deployment).unwrap()).unwrap();
+        document["credentials"]["execd_has_broker_credentials"] = serde_json::json!(held);
+        document["credentials"]["isolated_service_identity"] = serde_json::json!(false);
+        document["credentials"]["paper_identity_exemption"] =
+            serde_json::json!({"approved_by": "대표님", "decided_on": "2026-10-05"});
+        let path = fixture.temp.0.join(format!("deployment-{tag}.json"));
+        fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+        path
+    };
+    let load = |path: &Path, kind: K| {
+        Deployment::load(&fixture.temp.0, &fixture.temp.0, path, kind).unwrap()
+    };
+    let exempted = write("exempted", false);
+    assert!(load(&exempted, K::Execd).permits_paper_credentials());
+    assert!(load(&exempted, K::Execd).with_paper_venues(true).is_ok());
+    assert!(!load(&exempted, K::Runtime).permits_paper_credentials());
+    let holding = write("holding", true);
+    assert!(
+        Deployment::load(&fixture.temp.0, &fixture.temp.0, &holding, K::Execd).is_err(),
+        "another broker credential is not exempted: the manifest is refused at load"
+    );
+}

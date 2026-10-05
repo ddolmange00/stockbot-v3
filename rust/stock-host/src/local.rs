@@ -585,7 +585,8 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
     // opens: a broker credential variable in this process's own environment is judged
     // here (`Deployment::with_paper_venues`). A declared paper venue changes nothing yet —
     // execd holds paper credentials only once it opened one, and opens one only where the
-    // deployment has the isolated service identity (`permits_paper_credentials`);
+    // deployment has the isolated service identity or 대표님's paper identity exemption
+    // (`permits_paper_credentials`);
     // otherwise its venues are DISABLED and Shadow runs (`shadow_config`, "Paper venues").
     let paper_declared = kind == ServiceKind::Execd
         && shadow
@@ -755,8 +756,9 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             let config_sha256 = config.sha256().to_owned();
             // Every declared paper venue's broker I/O is opened here — its env file read by
             // the path the config names, nothing else — and nowhere else. A build without
-            // the order sender, or a deployment without the isolated service identity,
-            // reads no env file: every declared venue is DISABLED with that code.
+            // the order sender, or a deployment with neither the isolated service identity
+            // nor 대표님's paper identity exemption, reads no env file: every declared venue
+            // is DISABLED with that code.
             let mut kis = KisPaperOpener::new();
             let mut refusing;
             let opener: &mut dyn PaperBrokerOpener = if !PAPER_ORDER_LINKED {
@@ -768,8 +770,8 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             } else if !paper_permitted {
                 refusing = RefusingPaperOpener(PaperOpenRefused::new(
                     PAPER_ISOLATION_REQUIRED,
-                    "the deployment does not declare the isolated service identity a \
-                     credential-holding execd needs",
+                    "the deployment declares neither the isolated service identity a \
+                     credential-holding execd needs nor the paper identity exemption",
                 ));
                 &mut refusing
             } else {

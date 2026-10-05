@@ -104,7 +104,12 @@
 //! unless `[deployment]` states `execd_has_broker_credentials = true` and
 //! `isolated_service_identity = true` — caught here, before a deploy; execd
 //! itself would open no paper venue without the identity (each `DISABLED`,
-//! `PAPER_ISOLATION_REQUIRED`) and run Shadow. A paper deployment's
+//! `PAPER_ISOLATION_REQUIRED`) and run Shadow. The one alternative is
+//! 대표님's `paper_identity_exemption = { approved_by, decided_on }`: execd
+//! holds the paper venues' keys as the runtime's own user, `isolated_service_identity`
+//! and `execd_has_broker_credentials` both `false` (the latter states every
+//! other credential, which the exemption never covers), warned on every
+//! generation (without `[[paper]]` it is recorded and exempts nothing). A paper deployment's
 //! `stock-execd.exe` must also be the `kis-paper-order` build
 //! ([`PAPER_EXECD_BUILD`], warned on every generation): a default build
 //! disables every paper venue (`PAPER_ORDER_FEATURE_ABSENT`). This generator
@@ -425,12 +430,20 @@ const fn execd_holds_credentials() -> bool {
 pub struct DeploymentDecl {
     /// Whether execd holds broker credentials (`CredentialOwnership`). A Shadow
     /// deployment's execd holds none: `false`. Absent = `true`, the stricter reading.
+    /// Under [`Self::paper_identity_exemption`] it states the credentials other
+    /// than the paper venues', which the exemption does not cover: `false`.
     #[serde(default = "execd_holds_credentials")]
     pub execd_has_broker_credentials: bool,
     /// The installer's attestation (`CredentialOwnership`): execd runs as its own
     /// service identity. Required (`false` refuses) whenever execd holds broker
     /// credentials; a credential-free Shadow execd states the truth, normally `false`.
     pub isolated_service_identity: bool,
+    /// 대표님's exemption from the isolated identity for `[[paper]]` venue
+    /// credentials alone (`safety::PaperIdentityExemption`: `approved_by`,
+    /// `decided_on`). Absent = none; refused beside the
+    /// isolated identity, or with execd declared to hold other credentials.
+    #[serde(default)]
+    pub paper_identity_exemption: Option<crate::safety::PaperIdentityExemption>,
     pub minimum_disk_bytes: u64,
     pub observation_max_age_ns: i64,
     /// Absent = `ClockSyncPolicy::default()`.
@@ -1638,6 +1651,12 @@ fn host_deployment(operator: &OperatorFile) -> Value {
         "minimum_disk_bytes": operator.deployment.minimum_disk_bytes,
         "observation_max_age_ns": operator.deployment.observation_max_age_ns,
     });
+    if let Some(exemption) = &operator.deployment.paper_identity_exemption {
+        document["credentials"]["paper_identity_exemption"] = json!({
+            "approved_by": exemption.approved_by,
+            "decided_on": exemption.decided_on,
+        });
+    }
     if let Some(clock_sync) = &operator.deployment.clock_sync {
         document["clock_sync"] = clock_sync.clone();
     }
@@ -2181,18 +2200,55 @@ pub const PAPER_EXECD_BUILD: &str =
 
 #[allow(clippy::too_many_lines)]
 /// `[[paper]]` needs an execd that is declared to hold broker credentials and
-/// runs as its own service identity (module doc).
-fn paper_identity(operator: &OperatorFile) -> Result<()> {
-    if !operator.paper.is_empty()
-        && !(operator.deployment.execd_has_broker_credentials
-            && operator.deployment.isolated_service_identity)
-    {
+/// runs as its own service identity — or 대표님's paper identity exemption,
+/// which covers the paper venues' credentials alone (module doc). Returns the
+/// warning an exempted deployment carries on every generation.
+fn paper_identity(operator: &OperatorFile) -> Result<Option<String>> {
+    let deployment = &operator.deployment;
+    let Some(exemption) = &deployment.paper_identity_exemption else {
+        if !operator.paper.is_empty()
+            && !(deployment.execd_has_broker_credentials && deployment.isolated_service_identity)
+        {
+            return Err(refuse(
+                "[[paper]] needs deployment.execd_has_broker_credentials = true and \
+                 deployment.isolated_service_identity = true: execd then holds the paper \
+                 credentials (or 대표님's deployment.paper_identity_exemption)",
+            ));
+        }
+        return Ok(None);
+    };
+    if !exemption.is_stated() {
         return Err(refuse(
-            "[[paper]] needs deployment.execd_has_broker_credentials = true and \
-             deployment.isolated_service_identity = true: execd then holds the paper credentials",
+            "deployment.paper_identity_exemption needs a non-blank approved_by and a \
+             decided_on date (YYYY-MM-DD)",
         ));
     }
-    Ok(())
+    if deployment.isolated_service_identity {
+        return Err(refuse(
+            "deployment.paper_identity_exemption beside isolated_service_identity = true: an \
+             isolated execd needs no exemption, so state one of the two",
+        ));
+    }
+    if deployment.execd_has_broker_credentials {
+        return Err(refuse(
+            "deployment.paper_identity_exemption covers the [[paper]] venues' credentials alone: \
+             execd_has_broker_credentials states any other execd holds, which need the isolated \
+             service identity, and must be false",
+        ));
+    }
+    if operator.paper.is_empty() {
+        return Ok(Some(format!(
+            "paper identity exemption ({}, {}) recorded, and no [[paper]] venue declared: it \
+             exempts nothing until one is",
+            exemption.approved_by, exemption.decided_on
+        )));
+    }
+    Ok(Some(format!(
+        "[[paper]] runs under 대표님's paper identity exemption ({}, {}): execd holds the \
+         모의투자 keys as the runtime's own user, without the isolated service identity; any \
+         other broker credential still needs it",
+        exemption.approved_by, exemption.decided_on
+    )))
 }
 
 fn generate(operator: OperatorFile, now_ns: i64) -> Result<Generated> {
@@ -2200,7 +2256,9 @@ fn generate(operator: OperatorFile, now_ns: i64) -> Result<Generated> {
     absolute(&operator.paths)?;
     broker_view(operator.broker_view.as_ref())?;
     identities(&operator.identities)?;
-    paper_identity(&operator)?;
+    if let Some(exempted) = paper_identity(&operator)? {
+        warnings.push(exempted);
+    }
     if !operator.paper.is_empty() {
         warnings.push(format!(
             "[[paper]] declared: stock-execd.exe must be the kis-paper-order build              ({PAPER_EXECD_BUILD}, after the default build) — a default build disables              every paper venue (PAPER_ORDER_FEATURE_ABSENT) while Shadow runs"

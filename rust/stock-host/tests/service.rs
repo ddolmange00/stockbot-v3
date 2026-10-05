@@ -109,6 +109,8 @@ fn host_observation(time: i64) -> HostObservation {
             surface_has_broker_credentials: false,
             execd_has_broker_credentials: true,
             isolated_service_identity: true,
+            paper_identity_exemption: None,
+            execd_paper_credentials: false,
         },
         available_disk_bytes: Some(2_000),
         minimum_disk_bytes: 1_000,
