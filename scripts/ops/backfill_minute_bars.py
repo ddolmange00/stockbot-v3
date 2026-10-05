@@ -33,8 +33,9 @@ NXT 는 다른 시장이라 받지 않는다. ``--no-extended`` = 정규장만.
 종목 고르기(합집합, 순서 = 적힌 순): ``--symbols`` · ``--holdings``(``toss_account.sqlite`` = Toss 계좌 정본의
 보유·주문 종목, 읽기 전용, 못 읽으면 NOT_READY 로그 / `manual_positions.json` 의 records / 멈춘
 `external_broker_snapshot.json` 의 positions — 그 시장 것만) · ``--watchlist``(`watchlist.json` 의 active 기록) ·
-``--candidates-dir``(그 시장의 가장 새 ``<M>_*.json`` 후보 파일) · ``--top-turnover N``(lake D1 의 마지막
-거래일 거래대금 상위 N, HEALTHY 행). 파일은 읽기만 하고 심볼 칸 말고는 옮기지 않는다.
+``--candidates-dir``(그 시장의 가장 새 ``<M>_*.json`` 후보 파일) · ``--universe-file``(러너가 읽는
+`stockbot_universe.v1` 유니버스 파일의 members — 러너의 장중 레인 시드가 이 종목들의 분봉을 읽는다) ·
+``--top-turnover N``(lake D1 의 마지막 거래일 거래대금 상위 N, HEALTHY 행). 파일은 읽기만 하고 심볼 칸 말고는 옮기지 않는다.
 
 이어 하기 = lake 자체: 그날 `bars` 파티션에 그 종목 행이 있고 (연장 시간을 쓰면) `bars_ext` 에 행이나
 `NO_TRADE` 가 있으면 부르지 않는다. 한쪽만 없으면 그날을 다시 받아 없는 쪽만 쓴다. 받은 날이 끝까지 오지
@@ -146,6 +147,12 @@ def build_parser() -> argparse.ArgumentParser:
         "(external_broker_snapshot.json 은 2026-09-29 에 멈췄다), 반복"
     )
     parser.add_argument("--candidates-dir", default=None, help="후보 파일 폴더(가장 새 <M>_*.json)")
+    parser.add_argument(
+        "--universe-file",
+        action="append",
+        default=[],
+        help="러너 유니버스 파일(stockbot_universe.v1)의 members, 그 시장 것만 · 반복",
+    )
     parser.add_argument("--roster", default=None, help="US: 명부(기본 <state-dir>/us_universe_master.json)")
     parser.add_argument("--max-symbols", type=int, default=0, help="고른 종목 수 상한(0 = 없음)")
     parser.add_argument("--chunk-symbols", type=int, default=50, help="이만큼 받을 때마다 커밋")
@@ -186,6 +193,21 @@ def watchlist_symbols(path: Path, market: str) -> list[str]:
         if not isinstance(record, dict) or not record.get("active"):
             continue
         symbol = str(record.get("symbol") or "").strip().upper()
+        if _is_symbol(market, symbol):
+            out.append(symbol)
+    return out
+
+
+def universe_symbols(path: Path, market: str) -> list[str]:
+    """`stockbot_universe.v1` members of ``market`` — the runner's own universe file (a shadow_config FILE source)."""
+    doc = _read(path)
+    if not isinstance(doc, dict) or doc.get("schema") != "stockbot_universe.v1":
+        raise ValueError(f"{path}: not a stockbot_universe.v1 document")
+    if doc.get("market") != market:
+        raise ValueError(f"{path}: the universe's market {doc.get('market')!r} is not {market}")
+    out: list[str] = []
+    for member in doc.get("members") or []:
+        symbol = str(member.get("symbol") or "").strip().upper() if isinstance(member, dict) else ""
         if _is_symbol(market, symbol):
             out.append(symbol)
     return out
@@ -362,6 +384,8 @@ def main(
         if args.candidates_dir:
             found, name = candidate_symbols(Path(args.candidates_dir), market)
             add(f"candidates:{name}", found)
+        for path in args.universe_file:
+            add(f"universe:{Path(path).name}", universe_symbols(Path(path), market))
         if args.top_turnover > 0:
             add("top_turnover", top_turnover(lake_root, market, args.top_turnover, window[-1]))
     except (OSError, ValueError, RuntimeError) as exc:

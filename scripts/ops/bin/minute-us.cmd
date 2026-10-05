@@ -5,7 +5,7 @@ rem   one-off 2026-09-28: minute-us.cmd 5 500 / daily after the US close: minute
 setlocal
 set LOG=C:\Users\ddolm\orca\stockbot-v3\data\state\logs\minute_us.log
 echo ==== %DATE% %TIME% us minute sessions=%1 top=%2 >> %LOG%
-call C:\stock\bin\py-module.cmd scripts.ops.backfill_minute_bars --market US --lake-root data\lake\canonical --state-dir data\state --sessions %1 --top-turnover %2 >> %LOG% 2>&1
+call C:\stock\bin\py-module.cmd scripts.ops.backfill_minute_bars --market US --lake-root data\lake\canonical --state-dir data\state --sessions %1 --top-turnover %2 --universe-file python\stockbot_io\universe\us_legacy_chart_series.v1.json >> %LOG% 2>&1
 set RC=%ERRORLEVEL%
 echo ==== %DATE% %TIME% us minute exit=%RC% >> %LOG%
 rem The job's own code (was exit /b 0, which hid every failure from the task result).

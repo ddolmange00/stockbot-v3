@@ -21,6 +21,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import httpx
+import pytest
 
 _REPO = Path(__file__).resolve().parents[2]
 for extra in (_REPO / "python", _REPO / "scripts" / "ops"):
@@ -367,3 +368,34 @@ def test_us_revise_publishes_the_corrected_sessions_as_new_revisions(tmp_path: P
     # 같은 값으로 한 번 더: 새 행 없음.
     assert run(tmp_path, "US", handler, US_NOW, [day], calendar, ["--symbols", "AAPL", "--revise"]) == 0
     assert len(read(tmp_path, "US", day)["rows"]) == 781
+
+
+def _universe(path: Path, market: str, symbols: list[str]) -> Path:
+    import json
+
+    members = [{"instrument_id": s, "symbol": s} for s in symbols]
+    doc = {"schema": "stockbot_universe.v1", "market": market, "members": members}
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    return path
+
+
+def test_the_runners_universe_file_joins_the_symbols_and_another_market_is_refused(tmp_path: Path) -> None:
+    us = _universe(tmp_path / "us.json", "US", ["AAPL", "msft", ""])
+    assert job.universe_symbols(us, "US") == ["AAPL", "MSFT"]
+    with pytest.raises(ValueError, match="is not KR"):
+        job.universe_symbols(us, "KR")
+    bad = tmp_path / "bad.json"
+    bad.write_text('{"schema": "other"}', encoding="utf-8")
+    with pytest.raises(ValueError, match=r"stockbot_universe\.v1"):
+        job.universe_symbols(bad, "US")
+
+
+def test_a_universe_file_selects_the_minutes_the_runner_seeds_from(tmp_path: Path) -> None:
+    us_roster(tmp_path)
+    seen: list[httpx.Request] = []
+    handler = us_handler(seen, datetime(2026, 9, 23, 11, 0))
+    universe = _universe(tmp_path / "us_universe.json", "US", ["AAPL"])
+    run(tmp_path, "US", handler, US_NOW, US_DAYS, calendar_of(US_DAYS, ET, (16, 0)), ["--universe-file", str(universe)])
+    assert {r.url.params["SYMB"] for r in seen} == {"AAPL"}
+    [log] = (tmp_path / "state" / "logs" / "backfill_minute").glob("US-*.log")
+    assert '"universe:us_universe.json": 1' in log.read_text(encoding="utf-8")
