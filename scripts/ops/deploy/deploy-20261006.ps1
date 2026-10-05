@@ -34,7 +34,9 @@
                   analysis_lake + features_lake, [calendar] range/revisions, daily_history_from, the KR LAKE_D1
                   universe window; [markets.US] universe = the file of the US liquidity universe's version valid on
                   the next US session, us-universe.exe latest, or the 135-name file with a WARNING while no version
-                  exists) -> stockctl deploy init; its S04 history warnings are reported
+                  exists; [deployment] paper_identity_exemption = the owner's of 2026-10-05, written when absent,
+                  kept when the same, any other one stopping the step) -> stockctl deploy init; its S04 history
+                  warnings are reported; host_deployment.json must carry the exemption
     g  warm       sequential read of runtime.sqlite and execution.sqlite; row counts of the tables the first start
                   rewrites
     o  package    [Shadow] -PackageStrategy@-PackageVersion (S04_SWING_BREAKOUT@1.3.0, owner decision 2026-10-05)
@@ -242,6 +244,11 @@ $TaskDeskSections = @{ Path = '\STOCK\'; Name = 'STOCK Data desk_sections' }
 $TaskSurfaceRefresh = @{ Path = '\STOCK\'; Name = 'STOCK Data surface_refresh' }
 # STRATEGY 2's US universe, built monthly (owner 2026-10-05): the 1st at 08:00 KST, us-universe.cmd (step f).
 $TaskUsUniverse = @{ Path = '\STOCK\'; Name = 'STOCK US universe monthly' }
+# Step f, deploy.toml [deployment] paper_identity_exemption: the owner's decision of 2026-10-05 - execd may hold the
+# KIS paper keys as the runtime's own Windows user (deploy.rs paper_identity). The approver is built from code
+# points: this script stays ASCII.
+$PaperExemptionBy = -join ([char[]]@(0xB300, 0xD45C, 0xB2D8))
+$PaperExemptionOn = '2026-10-05'
 # The runner-input tasks registered disabled on 2026-10-04, to run once Shadow runs: matched by the --phase their
 # wrapper takes (scripts/ops/data_jobs/symbol_features.py, runner_inputs.py) - the task names are not in the repo.
 $ShadowInputPhases = @('kr_status_hot', 'disclosures_kr', 'disclosures_us')
@@ -856,6 +863,33 @@ function Resolve-UsUniverse {
     Fail "us-universe latest --dir $given refused (exit $($r.ExitCode)): $($r.Text.Trim())"
 }
 
+# Step f's deploy.toml [deployment] paper_identity_exemption = { approved_by, decided_on }, the owner's (constants
+# above). Absent - no line names the key, as a key, a dotted key or a table - it is written on the line after
+# [deployment]'s isolated_service_identity, in that line's own line ending. Present as one inline table with the
+# same approver and date (spacing and a trailing comment aside): left as it is. Present in any other form, or with
+# another approver or date: the step stops before deploy init - a recorded exemption is the owner's to change.
+function Set-PaperIdentityExemption([string]$Text) {
+    $named = [regex]::Matches($Text, '^[ \t]*\[*[ \t]*(?:deployment[ \t]*\.[ \t]*)?["'']?paper_identity_exemption\b[^\r\n]*', 'Multiline')
+    if ($named.Count -eq 0) {
+        $line = ('paper_identity_exemption = {{ approved_by = "{0}", decided_on = "{1}" }}   # owner decision: execd may ' +
+                 'hold the [[paper]] venues'' KIS keys as the runtime''s own user; no other broker key') -f $PaperExemptionBy, $PaperExemptionOn
+        $pattern = '^(isolated_service_identity = (?:true|false)[^\r\n]*)(\r?\n)'
+        Assert ([regex]::Matches($Text, $pattern, 'Multiline').Count -eq 1) 'deploy.toml: expected one [deployment] isolated_service_identity line to put paper_identity_exemption after'
+        $evaluator = [System.Text.RegularExpressions.MatchEvaluator] { param($hit) $hit.Groups[1].Value + $hit.Groups[2].Value + $line + $hit.Groups[2].Value }
+        return [regex]::Replace($Text, $pattern, $evaluator, 'Multiline')
+    }
+    $inline = [regex]::Match($Text, ('^[ \t]*paper_identity_exemption[ \t]*=[ \t]*\{[ \t]*approved_by[ \t]*=[ \t]*"([^"\\\r\n]*)"[ \t]*,' +
+                                     '[ \t]*decided_on[ \t]*=[ \t]*"([^"\\\r\n]*)"[ \t]*\}[ \t]*(?:#[^\r\n]*)?(?=\r?$)'), 'Multiline')
+    $seen = @($named | ForEach-Object { $_.Value.Trim() }) -join ' | '
+    Assert ($named.Count -eq 1 -and $inline.Success) "deploy.toml names paper_identity_exemption in a form step f does not read ($seen) - a recorded exemption is the owner's to change: check it by hand"
+    if (-not $inline.Success) { return $Text }
+    $by = $inline.Groups[1].Value
+    $on = $inline.Groups[2].Value
+    Assert ($by -ceq $PaperExemptionBy -and $on -ceq $PaperExemptionOn) "deploy.toml records paper_identity_exemption approved_by=$by decided_on=$on, not $PaperExemptionBy $PaperExemptionOn - a recorded exemption is the owner's to change"
+    Log "  deploy.toml keeps paper_identity_exemption ($by, $on)"
+    return $Text
+}
+
 # The monthly US universe task as XML: ScheduledTasks in Windows PowerShell 5.1 has no monthly trigger. The 1st of
 # every month at 08:00 local (KST), from the next such instant after $Now (registering it never runs it at once);
 # stock-launch.exe runs the wrapper, as for every \STOCK\ task; the runtime's interactive user; 1 hour limit,
@@ -1328,10 +1362,19 @@ function Step-F-Install {
         $after = Set-TomlLine $after '^universe = \{ source = "FILE", path = ''[^'']*'' \}' ("universe = {{ source = `"FILE`", path = '{0}' }}" -f $us.Path) 1 '[markets.US] FILE universe'
         $edits += ", US universe=$($us.Path)"
     }
+    # 5c. [deployment] paper_identity_exemption: the owner's of 2026-10-05, for the new binaries' deploy init to
+    #     validate (Set-PaperIdentityExemption; the ea03c83f binaries refuse the field, so the live file is not
+    #     edited by hand and -Rollback's deploy.toml from the archive has none)
+    $exempted = Set-PaperIdentityExemption $after
+    if ($exempted -cne $after) { $edits += ', paper_identity_exemption' }
+    $after = $exempted
     if ($after -ne $before) {
         $changed = @(Compare-Object @($before -split "`r?`n") @($after -split "`r?`n") | ForEach-Object { '{0} {1}' -f $_.SideIndicator, $_.InputObject })
         foreach ($c in $changed) { Log "  deploy.toml $c" }
-        Invoke-Change "edit $OperatorToml ($edits)" { Write-Utf8 $OperatorToml $after }
+        Invoke-Change "edit $OperatorToml ($edits)" {
+            Write-Utf8 $OperatorToml $after
+            Assert ([System.IO.File]::ReadAllText($OperatorToml, [System.Text.Encoding]::UTF8) -ceq $after) 'deploy.toml read back is not the text written'
+        }
     }
     $started = Get-Date
     Invoke-Change "stockctl deploy init $OperatorToml" {
@@ -1345,6 +1388,11 @@ function Step-F-Install {
     if (-not $WhatIfPreference) {
         $hd = Read-Json (Join-Path $DeployDir 'host_deployment.json')
         Assert (([string]$hd.release_bundle).Replace('\', '/') -eq $bundleFwd) "host_deployment.json names $($hd.release_bundle)"
+        # deploy.rs writes the exemption there only once the new binaries' deploy init has read and validated it
+        $exemption = $hd.credentials.paper_identity_exemption
+        $exemptionText = if ($exemption) { "$($exemption.approved_by), $($exemption.decided_on)" } else { 'absent' }
+        Assert ($exemption -and [string]$exemption.approved_by -ceq $PaperExemptionBy -and [string]$exemption.decided_on -ceq $PaperExemptionOn) "host_deployment.json credentials.paper_identity_exemption is $exemptionText, not $PaperExemptionBy, $PaperExemptionOn"
+        Log "host_deployment.json paper_identity_exemption ($exemptionText)"
         $toml = [System.IO.File]::ReadAllText($CtlCfg)
         Assert ($toml -match ("(?m)^start_timeout_ms = {0}\s*$" -f $StartTimeoutMs)) "stockctl.toml start_timeout_ms is not $StartTimeoutMs"
         Assert ($toml -match '(?m)^\[log\]\s*$') 'stockctl.toml has no [log] table (deploy.toml [supervisor] log_dir)'
