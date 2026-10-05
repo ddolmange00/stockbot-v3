@@ -63,6 +63,7 @@ use stock_position::policies::forecast::ForecastRegime;
 use stock_strategy::candidate_grade::SectorReading;
 
 use super::BarStore;
+use super::daily_values::{DailyValueBook, filled};
 
 /// `KospiRegimeFeed._FETCH_CALENDAR_DAYS`: the index history window.
 pub const REGIME_WINDOW_DAYS: i64 = 420;
@@ -312,14 +313,31 @@ pub fn indicator_rsi(
 /// `close × volume` otherwise), in the instrument's currency; `None` without
 /// a baseline or with fewer than [`ADV_WINDOW`] sessions in it (the legacy
 /// `NaN`: not clipped, stamped `adv_absent`).
+///
+/// A bar of a trade without its reported value takes the official value
+/// observed beside it and received by `now` (`daily_values.rs`, the US
+/// universe floors' reading) before `close × volume` stands in for it. The
+/// baseline is taken first and filled after: a filled bar may sit on a finer
+/// grid, and the RSI's baseline keeps one price scale.
 pub fn indicator_adv(
     bars: &BarStore,
+    values: &DailyValueBook,
     instrument: &str,
     market: MarketId,
     price_scale: u8,
     now: i64,
 ) -> Option<f64> {
-    let baseline = indicator_baseline(bars, instrument, market, price_scale, now)?;
+    let tz = market_tz(market);
+    let baseline: Vec<Bar> = indicator_baseline(bars, instrument, market, price_scale, now)?
+        .into_iter()
+        .map(|bar| {
+            let session = local_datetime(bar.ts_ns(), tz).date_naive();
+            values
+                .value(market, instrument, session, now)
+                .and_then(|value| filled(&bar, &value))
+                .unwrap_or(bar)
+        })
+        .collect();
     average_daily_turnover(&baseline, ADV_WINDOW).value()
 }
 

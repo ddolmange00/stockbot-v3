@@ -111,6 +111,7 @@ fn run_build(args: Vec<(String, String)>) -> Result<ExitCode> {
         "not_ready": built.not_ready,
         "sessions": built.sessions,
         "lake_rows_deferred": built.deferred,
+        "daily_values": built.side_values,
     });
     println!("{summary}");
     Ok(ExitCode::SUCCESS)

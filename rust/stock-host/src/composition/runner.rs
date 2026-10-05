@@ -357,6 +357,7 @@ use stock_strategy::x1_floor::X1Floor;
 use stock_stream::facts::NormalizedFact;
 use stock_stream::pipeline::BARS_DATASET;
 
+use super::daily_values::DailyValueBook;
 use super::derive::{Derivation, SessionInputs};
 use super::derive_basis::PriceBasisBook;
 use super::derive_grade::GradeBook;
@@ -1865,6 +1866,10 @@ pub struct Runner {
     /// The DAT-24 lake inputs (`runner_inputs.rs`): the KR designation the
     /// A16 and universe gates read, refreshed at every daily probe.
     lake_inputs: LakeInputs,
+    /// The official traded values observed beside the bars that carry none
+    /// (`daily_values.rs`): the US universe gate's and the §6 ADV's,
+    /// refreshed at every daily probe.
+    daily_values: DailyValueBook,
     /// The §2 universe gate's floors (`universe_gate.rs`), a cache.
     universe_gate: UniverseGate,
     /// The intraday lanes' lake seeds (`lake_intraday.rs`): one per daily
@@ -2919,6 +2924,12 @@ impl Runner {
             config.derivations.features_lake.clone(),
         );
         let _reported_by_the_first_probe = lake_inputs.refresh(&markets, now.unix_ns);
+        // The official values beside the bars that carry none
+        // (`daily_values.rs`): a lake that cannot be read is no value — a bar
+        // without its own stays unofficial — reported by the first probe
+        // (`DAILY_VALUES_NOT_READ`).
+        let mut daily_values = DailyValueBook::from_lake(config.lake_root.clone());
+        let _reported_by_the_first_probe = daily_values.refresh(&markets);
         // The intraday seeds: the daily backfill's instruments per market,
         // the same lake root (`lake_intraday.rs`).
         let intraday_seeds: Vec<IntradayHistory> = match &config.lake_root {
@@ -3017,6 +3028,7 @@ impl Runner {
             declared_markets: BTreeMap::new(),
             grades,
             lake_inputs,
+            daily_values,
             universe_gate: UniverseGate::default(),
             intraday_seeds,
             intraday_seeded: BTreeMap::new(),
@@ -4442,6 +4454,11 @@ impl Runner {
         if let Err(error) = self.lake_inputs.refresh(&markets, now.unix_ns) {
             report.refuse("lake_inputs", "LAKE_INPUTS_NOT_READ", error);
         }
+        // Reads only the partitions whose generation moved
+        // (`DailyValueBook::refresh`).
+        if let Err(error) = self.daily_values.refresh(&markets) {
+            report.refuse("daily_values", "DAILY_VALUES_NOT_READ", error);
+        }
         let Some(root) = self.lake_root.clone() else {
             return;
         };
@@ -5269,7 +5286,14 @@ impl Runner {
         scale: u8,
         now_ns: i64,
     ) -> Option<Money> {
-        let adv = indicator_adv(&self.bars, instrument, market, scale, now_ns)?;
+        let adv = indicator_adv(
+            &self.bars,
+            &self.daily_values,
+            instrument,
+            market,
+            scale,
+            now_ns,
+        )?;
         let unit = 10_f64.powi(i32::from(scale));
         let raw = (adv * unit).floor();
         #[allow(clippy::cast_possible_truncation)]
@@ -5615,8 +5639,15 @@ impl Runner {
                 });
                 continue;
             };
-            let reading =
-                us_universe_gate::judge(&self.bars, refs, calendar, &instrument, session, at_ns);
+            let reading = us_universe_gate::judge(
+                &self.bars,
+                refs,
+                &self.daily_values,
+                calendar,
+                &instrument,
+                session,
+                at_ns,
+            );
             match us_universe_gate::exclusion_code(reading.verdict) {
                 None => kept.push((signal, strategy)),
                 Some(code) => report.universe_excluded.push(UniverseExclusion {

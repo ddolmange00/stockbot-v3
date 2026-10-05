@@ -11,6 +11,7 @@
 //! |---|---|
 //! | the listing master | `us_universe_master.v1` (`data/state/us_universe_master.json`): the NASDAQ Symbol Directory's common stocks by its own filter (`filter_revision`), each with its listing exchange — the candidates, every one |
 //! | the daily bars | the canonical lake's US `D1` generations through [`LakeDailyBackfill`] — the reader the runner warms its store with, one bar per session — and their coverage (the sessions the source stated without a trade) |
+//! | the official values beside them | the canonical lake's US `daily_values` generations ([`DailyValueBook`]): for a bar of a trade without its own official value, the one observed beside it and received by `known_at` — the bar's own statement wins, and where both state a session they are compared ([`Disagreements`]) |
 //! | the market cap | the analysis lake's NASDAQ screener rows ([`ReferenceBook`], `us_universe_gate::us_cap`), the book the runner's grade and gate read |
 //!
 //! and judges every candidate by the rule ([`us_universe`]: its venue, then
@@ -45,7 +46,9 @@
 //!
 //! # Refused rather than written
 //!
-//! A master fetched after `known_at` (a listing from the version's future); an
+//! A master fetched after `known_at` (a listing from the version's future); a
+//! `daily_values` partition that cannot be read whole (its values would read
+//! as never observed); an
 //! as-of session the lake holds bars of for fewer than half the candidates its
 //! median session holds — not collected yet — and, inside the window, such a
 //! session (a collection gap: a whole market does not stop trading for a
@@ -59,7 +62,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use arrow::array::{ArrayRef, Date32Array, Float64Array, StringArray, UInt32Array};
+use arrow::array::{ArrayRef, Date32Array, Float64Array, Int64Array, StringArray, UInt32Array};
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 use chrono::{DateTime, Datelike, NaiveDate, SecondsFormat};
@@ -73,6 +76,7 @@ use sha2::{Digest, Sha256};
 use stock_data::calendar::{MarketCalendar, UsRuleCalendar, local_datetime, market_tz};
 use stock_data::resample::session_interval;
 use stock_domain::arrow_schema::Timeframe;
+use stock_domain::lake::canonical_partition_segment;
 use stock_domain::market::MarketId;
 use stock_provider::orchestrator::registry::ProviderId;
 use stock_strategy::registry::capability::builtin;
@@ -81,6 +85,9 @@ use stock_strategy::us_universe::{
     UsVerdict, session_window, us_universe,
 };
 
+use crate::composition::daily_values::{
+    Comparison, DISAGREEMENT_THRESHOLD, DailyValue, DailyValueBook, Disagreements,
+};
 use crate::composition::derive_reference::ReferenceBook;
 use crate::composition::lake_daily::{DailyHistory, DayStatus, LakeDailyBackfill, month_committed};
 use crate::composition::universe_gate::completed_session;
@@ -114,9 +121,10 @@ const CONSTRUCTION_RULE: &str = "STRATEGY.md §2 US (owner 2026-10-05): a common
     listing master (the NASDAQ Symbol Directory's common stocks by its filter_revision) listed on \
     NASDAQ, NYSE or AMEX, with a market cap of at least 300,000,000 USD (the NASDAQ screener's, as \
     of the as-of session) and an average official traded value of at least 10,000,000 USD over the \
-    20 sessions ending at the as-of session (each session's consolidated daily bar's own value; a \
-    session the source stated without a trade counts 0). A figure not known excludes \
-    (NOT_READY), never admits.";
+    20 sessions ending at the as-of session (each session's consolidated daily bar's own value, or, \
+    for a bar of a trade without one, the consolidated value observed beside it in daily_values and \
+    received by known_at; a session the source stated without a trade counts 0). A figure not \
+    known excludes (NOT_READY), never admits.";
 const RETENTION: &str = "Every version is kept: a deployment names the version it read, and a \
     version is never rewritten.";
 
@@ -258,6 +266,24 @@ pub struct Candidate {
     pub reading: UsReading,
     /// The date the screener stated the cap for.
     pub cap_as_of: Option<NaiveDate>,
+    /// The book's values its window read, by session.
+    pub side_valued: Vec<(NaiveDate, DailyValue)>,
+    /// The sessions of its window both the bar and the book stated.
+    pub compared: Vec<Comparison>,
+}
+
+/// What a build read of the `daily_values` book.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct SideValues {
+    /// Every partition held, `market=US/period=<YYYY>`, with the generation
+    /// read.
+    pub partitions: Vec<(String, u64)>,
+    /// Sessions whose bar took its official value from the book.
+    pub sessions: usize,
+    /// Candidates with at least one.
+    pub candidates: usize,
+    /// The sessions both a bar and the book stated, compared.
+    pub disagreements: Disagreements,
 }
 
 /// What a build did.
@@ -283,6 +309,8 @@ pub struct Built {
     /// committed after it (another job writing while the build read): they
     /// read as not received.
     pub deferred: usize,
+    /// What the `daily_values` book gave the windows.
+    pub side_values: SideValues,
 }
 
 const VERDICTS: [UsVerdict; 6] = [
@@ -450,13 +478,18 @@ pub fn build(request: &BuildRequest) -> Result<Built, String> {
     let mut refs = ReferenceBook::from_lake(request.analysis_root.clone());
     refs.refresh(&[MarketId::Us], request.known_at_ns)
         .map_err(|error| format!("the NASDAQ screener rows: {error}"))?;
+    let mut values = DailyValueBook::from_lake(Some(request.lake_root.clone()));
+    values
+        .refresh(&[MarketId::Us])
+        .map_err(|error| format!("the daily values: {error}"))?;
     let mut candidates: Vec<Candidate> = master
         .listings
         .iter()
         .map(|listing| {
             let symbol = listing.symbol.as_str();
-            let window_sessions = window_from_store(
+            let read = window_from_store(
                 &store,
+                &values,
                 symbol,
                 MarketId::Us,
                 &window,
@@ -467,7 +500,7 @@ pub fn build(request: &BuildRequest) -> Result<Built, String> {
             let excd = kis_excd(&listing.exchange, symbol);
             // A master listing is a common stock by the master's filter.
             let reading = us_universe(
-                &window_sessions,
+                &read.sessions,
                 cap.map(|(cap, _)| cap),
                 UsListing {
                     common_stock: true,
@@ -479,12 +512,25 @@ pub fn build(request: &BuildRequest) -> Result<Built, String> {
                 kis_excd: excd,
                 reading,
                 cap_as_of: cap.map(|(_, day)| day),
+                side_valued: read.side_valued,
+                compared: read.compared,
             }
         })
         .collect();
     // In symbol order whatever the master's: the evidence and the members are
     // the same bytes for the same readings.
     candidates.sort_by(|a, b| a.listing.symbol.cmp(&b.listing.symbol));
+    let mut side_values = SideValues {
+        partitions: values.read(),
+        ..SideValues::default()
+    };
+    for candidate in &candidates {
+        side_values.sessions += candidate.side_valued.len();
+        side_values.candidates += usize::from(!candidate.side_valued.is_empty());
+        for comparison in &candidate.compared {
+            side_values.disagreements.add(comparison);
+        }
+    }
     if candidates
         .iter()
         .all(|candidate| candidate.reading.market_cap_usd.is_none())
@@ -537,6 +583,7 @@ pub fn build(request: &BuildRequest) -> Result<Built, String> {
         not_ready,
         sessions,
         deferred: report.deferred,
+        side_values,
     };
     let member_ids: Vec<(&str, &str)> = members
         .iter()
@@ -606,6 +653,18 @@ pub fn build(request: &BuildRequest) -> Result<Built, String> {
         "counts": built.counts,
         "not_ready": built.not_ready,
         "lake_rows_deferred": built.deferred,
+        "daily_values": {
+            "dataset": "daily_values.v1",
+            "precedence": "the bar's own official value; the book's only for a bar of a trade \
+                without one",
+            "partitions": built.side_values.partitions.iter().map(|(partition, generation)| json!({
+                "partition": partition, "generation": generation,
+            })).collect::<Vec<_>>(),
+            "side_valued_sessions": built.side_values.sessions,
+            "side_valued_candidates": built.side_values.candidates,
+            "disagreement_threshold": DISAGREEMENT_THRESHOLD,
+            "disagreements": built.side_values.disagreements,
+        },
         "evidence": {"file": evidence_name, "sha256": sha, "rows": candidates.len()},
         "retention": RETENTION,
         "members": members.iter().map(|member| json!({
@@ -698,6 +757,12 @@ fn evidence_parquet(
         Field::new("unofficial_sessions", DataType::UInt32, false),
         Field::new("missing_sessions", DataType::UInt32, false),
         Field::new("why", DataType::Utf8, true),
+        // The sessions whose official value came from the `daily_values`
+        // book, the partitions (`<partition>@<generation>`) and the latest
+        // `available_at_ns` of the values read.
+        Field::new("side_valued_sessions", DataType::UInt32, false),
+        Field::new("daily_values_read", DataType::Utf8, true),
+        Field::new("daily_values_available_at_ns", DataType::Int64, true),
     ]));
     let epoch = NaiveDate::from_ymd_opt(1970, 1, 1).ok_or("the epoch")?;
     let count = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
@@ -749,6 +814,42 @@ fn evidence_parquet(
         Arc::new(StringArray::from(
             readings()
                 .map(|reading| reading.why.as_deref())
+                .collect::<Vec<_>>(),
+        )),
+        Arc::new(UInt32Array::from_iter_values(
+            candidates.iter().map(|c| count(c.side_valued.len())),
+        )),
+        Arc::new(StringArray::from(
+            candidates
+                .iter()
+                .map(|c| {
+                    let read: BTreeSet<String> = c
+                        .side_valued
+                        .iter()
+                        .map(|(session, value)| {
+                            format!(
+                                "{}@{}",
+                                canonical_partition_segment(
+                                    MarketId::Us.code(),
+                                    &format!("{:04}", session.year())
+                                ),
+                                value.generation
+                            )
+                        })
+                        .collect();
+                    (!read.is_empty()).then(|| read.into_iter().collect::<Vec<_>>().join(";"))
+                })
+                .collect::<Vec<_>>(),
+        )),
+        Arc::new(Int64Array::from(
+            candidates
+                .iter()
+                .map(|c| {
+                    c.side_valued
+                        .iter()
+                        .map(|(_, value)| value.available_at_ns)
+                        .max()
+                })
                 .collect::<Vec<_>>(),
         )),
     ];

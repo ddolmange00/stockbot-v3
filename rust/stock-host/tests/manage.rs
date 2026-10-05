@@ -4876,7 +4876,9 @@ fn a_close_confirm_break_withdraws_an_unfilled_entry() {
 /// fewer than 20 sessions is no average.
 #[test]
 fn the_participation_denominator_is_the_legacy_twenty_session_average() {
+    use stock_host::composition::daily_values::DailyValueBook;
     use stock_host::composition::forecast_inputs::{indicator_adv, indicator_rsi};
+    let none = DailyValueBook::default();
     let mut h = Harness::new(&CANONICAL);
     h.bars = BarStore::from_capabilities(&capability::builtin())
         .with_calendar(std::sync::Arc::new(history_calendar()))
@@ -4884,22 +4886,22 @@ fn the_participation_denominator_is_the_legacy_twenty_session_average() {
     rising_history(&mut h, INSTRUMENT);
     let now = h.at(0, "09:30:00");
     assert_eq!(
-        indicator_adv(&h.bars, INSTRUMENT, MarketId::Kr, 0, now),
+        indicator_adv(&h.bars, &none, INSTRUMENT, MarketId::Kr, 0, now),
         Some(1_395_000.0)
     );
     assert!(indicator_rsi(&h.bars, INSTRUMENT, MarketId::Kr, 0, now).is_some());
     let later = kst(day0() + chrono::Duration::days(10), "09:30:00");
     assert_eq!(
-        indicator_adv(&h.bars, INSTRUMENT, MarketId::Kr, 0, later),
+        indicator_adv(&h.bars, &none, INSTRUMENT, MarketId::Kr, 0, later),
         None
     );
     assert_eq!(
-        indicator_adv(&h.bars, INSTRUMENT, MarketId::Kr, 2, now),
+        indicator_adv(&h.bars, &none, INSTRUMENT, MarketId::Kr, 2, now),
         None,
         "another price grid"
     );
     assert_eq!(
-        indicator_adv(&h.bars, OTHER, MarketId::Kr, 0, now),
+        indicator_adv(&h.bars, &none, OTHER, MarketId::Kr, 0, now),
         None,
         "no history"
     );
@@ -4913,7 +4915,9 @@ fn the_participation_denominator_is_the_legacy_twenty_session_average() {
 /// 2026-10-05 defect, which left the US 1 % ceiling 10⁴ times too wide).
 #[test]
 fn the_participation_denominator_reads_a_reported_value_off_its_price_grid() {
+    use stock_host::composition::daily_values::DailyValueBook;
     use stock_host::composition::forecast_inputs::indicator_adv;
+    let none = DailyValueBook::default();
     let mut h = Harness::new(&CANONICAL);
     h.bars = BarStore::from_capabilities(&capability::builtin())
         .with_calendar(std::sync::Arc::new(history_calendar()))
@@ -4952,7 +4956,7 @@ fn the_participation_denominator_reads_a_reported_value_off_its_price_grid() {
     }
     let now = h.at(0, "09:30:00");
     assert_eq!(
-        indicator_adv(&h.bars, INSTRUMENT, MarketId::Kr, 2, now),
+        indicator_adv(&h.bars, &none, INSTRUMENT, MarketId::Kr, 2, now),
         Some(13_950.0)
     );
 }

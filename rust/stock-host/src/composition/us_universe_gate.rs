@@ -21,6 +21,8 @@
 //! | input | reading |
 //! |---|---|
 //! | the window | the [`US_ADV_SESSIONS`] sessions ending at `L` on the boot calendar ([`session_window`]); each session's completed `D1` bar in the store, knowable at the decision ([`window_from_store`]) — the store holds no no-trade statement, so a session without a bar is not known and the average is not ready |
+//! | a session's official value | the bar's own; for a bar of a trade without one, the value observed beside it ([`DailyValueBook`], `daily_values.rs`) received by the decision — the bar's own statement wins, and where both state the session they are compared, not chosen between |
+//! | market cap | the NASDAQ screener's as of `L`, knowable at the decision ([`us_cap`], the reference book the §3-3 grade reads) |
 //!
 //! The one difference from the producer's reading: the producer reads the
 //! lake's coverage beside the bars and counts a session the source stated
@@ -29,7 +31,6 @@
 //! 2026-10 holds none), so the two read the same windows; were it to, a quiet
 //! session would hold a discovery `NOT_READY` here until it leaves the window
 //! — never a pass.
-//! | market cap | the NASDAQ screener's as of `L`, knowable at the decision ([`us_cap`], the reference book the §3-3 grade reads) |
 //!
 //! A floor failed or an input not known leaves the discovery out with the
 //! reason — never a pass; a discovery left out signals again at its next view.
@@ -48,21 +49,39 @@ use stock_strategy::us_universe::{
 };
 
 use super::BarStore;
+use super::daily_values::{Comparison, DailyValue, DailyValueBook, bar_value, filled};
 use super::derive_reference::{ReferenceBook, ReferenceSource};
 
+/// One instrument's window as the floors read it, with what the book did
+/// beside it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Window {
+    /// The sessions, oldest first.
+    pub sessions: Vec<WindowSession>,
+    /// The book's values that gave a bar of a trade its official value, by
+    /// session.
+    pub side_valued: Vec<(NaiveDate, DailyValue)>,
+    /// The sessions both the bar and the book stated.
+    pub compared: Vec<Comparison>,
+}
+
 /// The window's sessions of `instrument` (of `market`) from the completed
-/// `D1` bars of `bars` knowable at `cutoff_ns`: a session with a bar is traded,
-/// one `no_trade` states is a session without a trade, any other is missing.
+/// `D1` bars of `bars` knowable at `cutoff_ns`: a session with a bar is
+/// traded — its official value the bar's own, else the one `values` holds of
+/// it received by `cutoff_ns` —, one `no_trade` states is a session without a
+/// trade, any other is missing.
 pub fn window_from_store(
     bars: &BarStore,
+    values: &DailyValueBook,
     instrument: &str,
     market: MarketId,
     sessions: &[NaiveDate],
     cutoff_ns: i64,
     no_trade: impl Fn(NaiveDate) -> bool,
-) -> Vec<WindowSession> {
+) -> Window {
+    let mut window = Window::default();
     let (Some(first), Some(last)) = (sessions.first(), sessions.last()) else {
-        return Vec::new();
+        return window;
     };
     let tz = market_tz(market);
     // A daily bar is its session's by the market-local date of its label
@@ -78,14 +97,36 @@ pub fn window_from_store(
         })
         .filter(|(date, _)| first <= date && date <= last)
         .collect();
-    sessions
-        .iter()
-        .map(|session| match traded.get(session) {
-            Some(bar) => WindowSession::Traded(**bar),
+    for session in sessions {
+        let read = match traded.get(session) {
+            Some(bar) => {
+                let bar = **bar;
+                match values.value(market, instrument, *session, cutoff_ns) {
+                    None => WindowSession::Traded(bar),
+                    Some(value) => {
+                        if let Some(with_value) = filled(&bar, &value) {
+                            window.side_valued.push((*session, value));
+                            WindowSession::Traded(with_value)
+                        } else {
+                            if let Some(own) = bar_value(&bar) {
+                                window.compared.push(Comparison {
+                                    instrument: instrument.to_owned(),
+                                    session: *session,
+                                    bar: own,
+                                    book: value.amount(),
+                                });
+                            }
+                            WindowSession::Traded(bar)
+                        }
+                    }
+                }
+            }
             None if no_trade(*session) => WindowSession::NoTrade,
             None => WindowSession::Missing,
-        })
-        .collect()
+        };
+        window.sessions.push(read);
+    }
+    window
 }
 
 /// `instrument`'s market cap, USD, as of `session`, knowable at `cutoff_ns`,
@@ -111,6 +152,7 @@ pub fn us_cap(
 pub fn judge(
     bars: &BarStore,
     refs: &ReferenceBook,
+    values: &DailyValueBook,
     calendar: &dyn MarketCalendar,
     instrument: &str,
     session: NaiveDate,
@@ -118,9 +160,16 @@ pub fn judge(
 ) -> UsReading {
     let window = session_window(calendar, session, US_ADV_SESSIONS)
         .map(|sessions| {
-            window_from_store(bars, instrument, MarketId::Us, &sessions, cutoff_ns, |_| {
-                false
-            })
+            window_from_store(
+                bars,
+                values,
+                instrument,
+                MarketId::Us,
+                &sessions,
+                cutoff_ns,
+                |_| false,
+            )
+            .sessions
         })
         .unwrap_or_default();
     let cap = us_cap(refs, instrument, session, cutoff_ns).map(|(cap, _)| cap);
@@ -151,7 +200,8 @@ pub fn detail(reading: &UsReading, session: NaiveDate) -> String {
             known(reading.market_cap_usd)
         ),
         UsVerdict::BelowAdv => format!(
-            "ADV{US_ADV_SESSIONS} {} < {US_MIN_ADV_USD:.0} USD over the sessions ending {session}              (no-trade sessions {})",
+            "ADV{US_ADV_SESSIONS} {} < {US_MIN_ADV_USD:.0} USD over the sessions ending {session} \
+             (no-trade sessions {})",
             known(reading.adv_usd),
             reading.no_trade_sessions
         ),

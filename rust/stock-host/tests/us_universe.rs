@@ -26,9 +26,11 @@ use stock_domain::market::MarketId;
 use stock_domain::numeric::Fixed;
 use stock_domain::quality::Quality;
 use stock_host::composition::BarStore;
+use stock_host::composition::daily_values::{DailyValueBook, Disagreements};
 use stock_host::composition::derive_reference::{ReferenceBook, ReferenceFact, ReferenceSource};
+use stock_host::composition::forecast_inputs::indicator_adv;
 use stock_host::composition::universe_gate::completed_session;
-use stock_host::composition::us_universe_gate::{detail, exclusion_code, judge};
+use stock_host::composition::us_universe_gate::{detail, exclusion_code, judge, window_from_store};
 use stock_host::us_universe::{BuildRequest, Outcome, build, latest_valid, session_traded_next};
 use stock_provider::orchestrator::registry::ProviderId;
 use stock_strategy::registry::capability::{CapabilityId, builtin};
@@ -164,8 +166,18 @@ fn a_us_discovery_must_clear_the_floors_or_says_why_not() {
             .collect(),
     );
     let at = close + 3 * HOUR;
+    // No value observed beside the bars: each bar's own statement alone.
+    let none = DailyValueBook::default();
     let decide = |ticker: &str| {
-        let reading = judge(&store, &refs, calendar.as_ref(), ticker, detected, at);
+        let reading = judge(
+            &store,
+            &refs,
+            &none,
+            calendar.as_ref(),
+            ticker,
+            detected,
+            at,
+        );
         (
             exclusion_code(reading.verdict),
             detail(&reading, detected),
@@ -205,6 +217,7 @@ fn a_us_discovery_must_clear_the_floors_or_says_why_not() {
     let early = judge(
         &store,
         &refs,
+        &none,
         calendar.as_ref(),
         "LIQUID",
         detected,
@@ -735,4 +748,466 @@ fn a_collection_gap_or_a_listing_from_the_future_writes_nothing() {
     let error = build(&world.request(None)).expect_err("a master from the future");
     assert!(error.contains("version's future"), "{error}");
     assert!(!world.out.exists(), "nothing written");
+}
+
+// ── the official values observed beside the bars (`daily_values`) ───────────
+
+/// One value observed beside a bar: `(ticker, session, usd, received,
+/// revision)`.
+type Observed<'a> = (&'a str, NaiveDate, i64, i64, u32);
+
+/// Commits `observed` under `lake` as `daily_values` rows — one partition per
+/// session year, each at `expected_prev` — and returns each partition with
+/// the generation committed. A revision above 0 restates the one below it.
+fn commit_values(
+    lake: &Path,
+    calendar: &dyn MarketCalendar,
+    observed: &[Observed<'_>],
+    expected_prev: u64,
+) -> Vec<(String, u64)> {
+    use stock_domain::canonical::{DailyValueRow, daily_value_id, daily_values_batch};
+    use stock_lake::commit::{CommitRequest, commit_partition};
+    let epoch = date("1970-01-01");
+    let ids: Vec<(String, Option<String>)> = observed
+        .iter()
+        .map(|(ticker, day, _, _, revision)| {
+            let id = |revision: u32| {
+                daily_value_id(
+                    "kis_overseas_dailyprice",
+                    "US",
+                    ticker,
+                    &day.to_string(),
+                    "TRADED_VALUE",
+                    revision,
+                )
+            };
+            (id(*revision), revision.checked_sub(1).map(id))
+        })
+        .collect();
+    let mut years: BTreeMap<i32, Vec<DailyValueRow<'_>>> = BTreeMap::new();
+    for ((ticker, day, usd, received, revision), (id, supersedes)) in observed.iter().zip(&ids) {
+        let (_, end) = session(calendar, *day);
+        years.entry(day.year()).or_default().push(DailyValueRow {
+            value_id: id,
+            market: "US",
+            instrument_id: ticker,
+            id_scheme: "TICKER",
+            permanent_id: None,
+            session_date: i32::try_from((*day - epoch).num_days()).expect("days"),
+            metric_id: "TRADED_VALUE",
+            source_metric_id: "tamt",
+            value_raw: *usd,
+            value_scale: 0,
+            currency: "USD",
+            basis: "CONSOLIDATED",
+            volume: None,
+            source_id: "kis_overseas_dailyprice",
+            source_revision: "kis_overseas_dailyprice:us-universe-golden",
+            occurred_at_ns: end,
+            available_at_ns: *received,
+            ingested_at_ns: *received + NS,
+            quality: "HEALTHY",
+            revision: *revision,
+            supersedes: supersedes.as_deref(),
+        });
+    }
+    let lineage: [String; 0] = [];
+    years
+        .into_iter()
+        .map(|(year, rows)| {
+            let partition = format!("market=US/period={year:04}");
+            let batches = [daily_values_batch(&rows).expect("valid values")];
+            let manifest = commit_partition(&CommitRequest {
+                root: lake,
+                dataset: "daily_values",
+                partition: &partition,
+                batches: &batches,
+                schema_version: stock_lake::schema::DAILY_VALUES_V1,
+                key_columns: &["value_id"],
+                expected_prev,
+                writer_id: "us-universe-golden",
+                source_revisions: &lineage,
+                heartbeat_rows: None,
+            })
+            .expect("committed values");
+            (partition, manifest.generation())
+        })
+        .collect()
+}
+
+/// The gate's reading with a book: a bar of a trade without its official
+/// value takes the one observed beside it and received by the decision — not
+/// one nanosecond before —, the highest revision so received; a bar's own
+/// statement stands and is compared, a bar of no trade included.
+#[test]
+fn a_bar_without_its_official_value_takes_the_one_received_beside_it_by_the_decision() {
+    let calendar = nyse();
+    let detected = date(DETECTED);
+    let (_, close) = session(calendar.as_ref(), detected);
+    let window =
+        stock_strategy::us_universe::session_window(calendar.as_ref(), detected, US_ADV_SESSIONS)
+            .expect("window");
+    let at = close + 3 * HOUR;
+
+    let mut store = BarStore::from_capabilities(&builtin())
+        .with_calendar(calendar.clone())
+        .expect("calendar");
+    let d1 = CapabilityId("OHLCV.D1".into());
+    for ticker in ["FILLED", "OWN", "STILL"] {
+        for (index, day) in window.iter().enumerate() {
+            let own = ticker == "OWN" || index != 3;
+            let mut fact = gate_bar(calendar.as_ref(), ticker, *day, own.then_some(20_000_000.0));
+            if ticker == "STILL" && index == 3 {
+                // Nothing traded: the bar's own statement of an official 0.
+                fact.values
+                    .insert("volume".to_string(), Fixed::new(0, 0).expect("count"));
+            }
+            let admitted = fact.ingested_at_ns;
+            store.admit(&d1, &fact, admitted).expect("admitted");
+        }
+    }
+    let refs = ReferenceBook::from_rows(
+        ["FILLED", "OWN", "STILL"]
+            .iter()
+            .map(|ticker| {
+                (
+                    MarketId::Us,
+                    (*ticker).to_string(),
+                    ReferenceFact {
+                        source: ReferenceSource::NasdaqScreener,
+                        as_of: detected,
+                        revision: 0,
+                        knowable_ns: close + HOUR,
+                        sector: None,
+                        market_cap: Some(5.0e9),
+                    },
+                )
+            })
+            .collect(),
+    );
+
+    let dir = Temp::new();
+    let lake = dir.0.join("lake");
+    let mut observed = vec![
+        ("FILLED", window[3], 30_000_000, at - 1, 0),
+        // OWN's bars carry their own: 2 % off is over the threshold, 0.25 %
+        // is not.
+        ("OWN", window[5], 20_400_000, at - HOUR, 0),
+        ("OWN", window[6], 20_050_000, at - HOUR, 0),
+        // STILL's bar states nothing traded on the session the book values.
+        ("STILL", window[3], 5_000_000, at - HOUR, 0),
+    ];
+    let partitions = commit_values(&lake, calendar.as_ref(), &observed, 0);
+    assert_eq!(partitions, [("market=US/period=2026".to_string(), 1)]);
+    let mut values = DailyValueBook::from_lake(Some(lake.clone()));
+    assert_eq!(values.refresh(&[MarketId::Us]).expect("read"), partitions);
+    assert!(
+        values.refresh(&[MarketId::Us]).expect("read").is_empty(),
+        "nothing moved, nothing read again"
+    );
+    let reading = |values: &DailyValueBook, ticker: &str, cutoff: i64| {
+        judge(
+            &store,
+            &refs,
+            values,
+            calendar.as_ref(),
+            ticker,
+            detected,
+            cutoff,
+        )
+    };
+
+    // Received by the decision: the session is official. (19 × 20M + 30M) / 20.
+    let filled = reading(&values, "FILLED", at - 1);
+    assert_eq!(
+        (filled.verdict, filled.adv_usd, filled.unofficial_sessions),
+        (UsVerdict::Member, Some(20_500_000.0), 0)
+    );
+    let read = window_from_store(
+        &store,
+        &values,
+        "FILLED",
+        MarketId::Us,
+        &window,
+        at - 1,
+        |_| false,
+    );
+    assert_eq!(read.side_valued.len(), 1);
+    let (session_filled, value) = read.side_valued[0];
+    assert_eq!(
+        (
+            session_filled,
+            value.value_raw,
+            value.available_at_ns,
+            value.generation
+        ),
+        (window[3], 30_000_000, at - 1, 1)
+    );
+    // One nanosecond before it was received, it is not known: never 0,
+    // never the proxy.
+    let early = reading(&values, "FILLED", at - 2);
+    assert_eq!(
+        (early.verdict, early.adv_usd, early.unofficial_sessions),
+        (UsVerdict::NotReady, None, 1)
+    );
+    // Without the book, the same.
+    assert_eq!(
+        reading(&DailyValueBook::default(), "FILLED", at).verdict,
+        UsVerdict::NotReady
+    );
+
+    // A bar's own value stands; where the book states the session too, the
+    // two are compared, not chosen between.
+    let own = reading(&values, "OWN", at);
+    assert_eq!(
+        (own.verdict, own.adv_usd),
+        (UsVerdict::Member, Some(20_000_000.0))
+    );
+    let read = window_from_store(&store, &values, "OWN", MarketId::Us, &window, at, |_| false);
+    assert!(read.side_valued.is_empty());
+    let mut seen = Disagreements::default();
+    for comparison in &read.compared {
+        seen.add(comparison);
+    }
+    assert_eq!((seen.compared, seen.over_threshold), (2, 1));
+    let worst = seen.worst.expect("worst");
+    assert_eq!(
+        (
+            worst.instrument_id.as_str(),
+            worst.session,
+            worst.bar_value,
+            worst.book_value
+        ),
+        ("OWN", window[5], 20_000_000.0, 20_400_000.0)
+    );
+    // So does a bar's statement that nothing traded: 19 × 20M / 20.
+    let still = reading(&values, "STILL", at);
+    assert_eq!(
+        (still.verdict, still.no_trade_sessions, still.adv_usd),
+        (UsVerdict::Member, 1, Some(19_000_000.0))
+    );
+    let read = window_from_store(&store, &values, "STILL", MarketId::Us, &window, at, |_| {
+        false
+    });
+    assert!(read.side_valued.is_empty());
+    assert_eq!(read.compared.len(), 1);
+    assert_eq!(read.compared[0].delta(), 1.0);
+
+    // A restatement is read once its generation moved, and taken from the
+    // instant it was received.
+    observed.push(("FILLED", window[3], 40_000_000, at + HOUR, 1));
+    let restated = commit_values(&lake, calendar.as_ref(), &observed, 1);
+    assert_eq!(values.refresh(&[MarketId::Us]).expect("read"), restated);
+    assert_eq!(
+        reading(&values, "FILLED", at).adv_usd,
+        Some(20_500_000.0),
+        "revision 0 until revision 1 was received"
+    );
+    assert_eq!(
+        reading(&values, "FILLED", at + HOUR).adv_usd,
+        Some(21_000_000.0)
+    );
+}
+
+/// The `STRATEGY.md` §6 participation ADV (`forecast_inputs::indicator_adv`)
+/// reads the same value: a bar of a trade without its reported value takes
+/// the one received beside it by the instant; before that, `close × volume`
+/// stands in, as without a book.
+#[test]
+fn the_participation_adv_takes_the_official_value_received_beside_a_bar_without_one() {
+    let calendar = nyse();
+    let detected = date(DETECTED);
+    let window =
+        stock_strategy::us_universe::session_window(calendar.as_ref(), detected, US_ADV_SESSIONS)
+            .expect("window");
+    let mut store = BarStore::from_capabilities(&builtin())
+        .with_calendar(calendar.clone())
+        .expect("calendar");
+    let d1 = CapabilityId("OHLCV.D1".into());
+    for (index, day) in window.iter().enumerate() {
+        let fact = gate_bar(
+            calendar.as_ref(),
+            "SIDE",
+            *day,
+            (index != 3 && index != 7).then_some(20_000_000.0),
+        );
+        let admitted = fact.ingested_at_ns;
+        store.admit(&d1, &fact, admitted).expect("admitted");
+    }
+    // The next morning in New York (EDT, UTC-4): the 20 sessions through
+    // the detection's are the baseline.
+    let now = date("2026-10-03")
+        .and_hms_opt(14, 0, 0)
+        .expect("time")
+        .and_utc()
+        .timestamp_nanos_opt()
+        .expect("ns");
+    let dir = Temp::new();
+    let lake = dir.0.join("lake");
+    commit_values(
+        &lake,
+        calendar.as_ref(),
+        &[
+            ("SIDE", window[3], 40_000_000, now, 0),
+            ("SIDE", window[7], 40_000_000, now + 1, 0),
+        ],
+        0,
+    );
+    let mut values = DailyValueBook::from_lake(Some(lake));
+    values.refresh(&[MarketId::Us]).expect("read");
+    let adv = |values: &DailyValueBook, at: i64| {
+        indicator_adv(&store, values, "SIDE", MarketId::Us, 4, at)
+    };
+    // The close $50.50 × 200,000 shares = 10.1M stands in for a session
+    // without a value.
+    assert_eq!(
+        adv(&DailyValueBook::default(), now),
+        Some((18.0 * 2.0e7 + 2.0 * 1.01e7) / 20.0)
+    );
+    assert_eq!(
+        adv(&values, now),
+        Some((18.0 * 2.0e7 + 4.0e7 + 1.01e7) / 20.0)
+    );
+    assert_eq!(adv(&values, now + 1), Some((18.0 * 2.0e7 + 8.0e7) / 20.0));
+}
+
+/// `(side-valued sessions, daily_values read, latest available_at_ns)` of
+/// each evidence row.
+type SideRow = (u32, Option<String>, Option<i64>);
+
+fn side_evidence(path: &Path) -> BTreeMap<String, SideRow> {
+    use arrow::array::{Array, Int64Array, StringArray, UInt32Array};
+    use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+    let reader = ParquetRecordBatchReaderBuilder::try_new(fs::File::open(path).expect("evidence"))
+        .expect("parquet")
+        .build()
+        .expect("reader");
+    let mut out = BTreeMap::new();
+    for batch in reader {
+        let batch = batch.expect("batch");
+        let column = |name: &str| batch.column_by_name(name).expect(name).clone();
+        let ids = column("instrument_id");
+        let ids = ids.as_any().downcast_ref::<StringArray>().expect("ids");
+        let sessions = column("side_valued_sessions");
+        let sessions = sessions
+            .as_any()
+            .downcast_ref::<UInt32Array>()
+            .expect("sessions");
+        let read = column("daily_values_read");
+        let read = read.as_any().downcast_ref::<StringArray>().expect("read");
+        let received = column("daily_values_available_at_ns");
+        let received = received
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .expect("received");
+        for row in 0..batch.num_rows() {
+            out.insert(
+                ids.value(row).to_string(),
+                (
+                    sessions.value(row),
+                    (!read.is_null(row)).then(|| read.value(row).to_string()),
+                    (!received.is_null(row)).then(|| received.value(row)),
+                ),
+            );
+        }
+    }
+    out
+}
+
+/// A build reads the values observed beside the bars and received by its
+/// `known_at` — the same value one nanosecond later is not read —, records in
+/// a candidate's evidence the sessions they gave a value, the generation and
+/// when they were received, and reports where a bar's own value and the
+/// book's disagree.
+#[test]
+fn a_version_takes_the_official_values_received_beside_the_bars_by_its_known_at() {
+    let world = World::new(None);
+    let calendar = nyse();
+    let s = &world.sessions;
+    let n = s.len();
+    let received = world.known_at + 1;
+    let partitions = commit_values(
+        &world.lake,
+        calendar.as_ref(),
+        &[
+            // PROXY's session without a value, received one nanosecond after
+            // the build's instant.
+            ("PROXY", s[n - 15], 50_000_000, received, 0),
+            // BIG's bars carry their own: 1 % off is over the threshold,
+            // 0.2 % is not.
+            ("BIG", s[n - 3], 50_500_000, world.known_at - HOUR, 0),
+            ("BIG", s[n - 4], 50_100_000, world.known_at - HOUR, 0),
+        ],
+        0,
+    );
+
+    let before = build(&world.request(None)).expect("built");
+    assert_eq!(
+        (before.counts["MEMBER"], before.counts["NOT_READY"]),
+        (3, 3)
+    );
+    assert_eq!(before.not_ready.session_unofficial, 1);
+    assert_eq!(before.side_values.partitions, partitions);
+    assert_eq!(
+        (before.side_values.sessions, before.side_values.candidates),
+        (0, 0)
+    );
+    let seen = &before.side_values.disagreements;
+    assert_eq!((seen.compared, seen.over_threshold), (2, 1));
+    let worst = seen.worst.as_ref().expect("worst");
+    assert_eq!(
+        (worst.instrument_id.as_str(), worst.session),
+        ("BIG", s[n - 3])
+    );
+
+    // Built at the instant it was received (into another folder: the
+    // version above is never rewritten), PROXY's window is official.
+    let after = build(&BuildRequest {
+        known_at_ns: received,
+        out_dir: world.out.join("received"),
+        ..world.request(None)
+    })
+    .expect("built");
+    assert_eq!((after.counts["MEMBER"], after.counts["NOT_READY"]), (4, 2));
+    assert_eq!(after.not_ready.session_unofficial, 0);
+    assert_eq!(
+        (after.side_values.sessions, after.side_values.candidates),
+        (1, 1)
+    );
+    let rows = evidence_rows(&after.evidence);
+    assert_eq!(
+        rows["PROXY"],
+        ("MEMBER".to_string(), Some(5.0e7), 20, 0, 0, 0)
+    );
+    let side = side_evidence(&after.evidence);
+    assert_eq!(
+        side["PROXY"],
+        (
+            1,
+            Some(format!("market=US/period={:04}@1", s[n - 15].year())),
+            Some(received)
+        )
+    );
+    assert_eq!(side["BIG"], (0, None, None));
+    let file: Value = serde_json::from_slice(&fs::read(&after.file).expect("file")).expect("json");
+    let block = &file["daily_values"];
+    assert_eq!(block["dataset"], "daily_values.v1");
+    assert_eq!(block["side_valued_sessions"], 1);
+    assert_eq!(block["side_valued_candidates"], 1);
+    assert_eq!(block["disagreement_threshold"], 0.005);
+    assert_eq!(block["disagreements"]["compared"], 2);
+    assert_eq!(block["disagreements"]["over_threshold"], 1);
+    assert_eq!(block["disagreements"]["worst"]["instrument_id"], "BIG");
+    let held: Vec<(String, u64)> = block["partitions"]
+        .as_array()
+        .expect("partitions")
+        .iter()
+        .map(|held| {
+            (
+                held["partition"].as_str().expect("partition").to_string(),
+                held["generation"].as_u64().expect("generation"),
+            )
+        })
+        .collect();
+    assert_eq!(held, partitions);
 }
