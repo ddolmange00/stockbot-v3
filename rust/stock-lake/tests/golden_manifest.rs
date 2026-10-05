@@ -599,6 +599,8 @@ fn the_symbol_master_dataset_is_registered() {
             "corporate_actions",
             // DAT-24: company relationship edges (canonical source dataset).
             "relations",
+            // A session's official traded value beside its bar, keyed by ticker.
+            "daily_values",
             "quotes",
             // `stock_stream::vi`: the polled KRX VI state (STRATEGY.md §5-1 X-3).
             "vi_state",

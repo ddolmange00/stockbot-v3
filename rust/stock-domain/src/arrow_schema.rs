@@ -398,6 +398,37 @@ pub fn relations_schema() -> Schema {
     ])
 }
 
+/// One source's statement of a per-session value of one instrument, beside
+/// that session's bar (`daily_values.v1`, `crate::canonical` — the dataset's
+/// rules and why it is keyed by the raw ticker).
+pub fn daily_values_schema() -> Schema {
+    Schema::new(vec![
+        Field::new("value_id", DataType::Utf8, false),
+        Field::new("market", DataType::Utf8, false),
+        // The raw ticker the `bars` dataset is keyed by (`id_scheme` = TICKER).
+        Field::new("instrument_id", DataType::Utf8, false),
+        Field::new("id_scheme", DataType::Utf8, false),
+        // NULL until a point-in-time resolution exists.
+        Field::new("permanent_id", DataType::Utf8, true),
+        Field::new("session_date", DataType::Date32, false),
+        Field::new("metric_id", DataType::Utf8, false),
+        Field::new("source_metric_id", DataType::Utf8, false),
+        Field::new("value_raw", DataType::Int64, false),
+        Field::new("value_scale", DataType::UInt8, false),
+        Field::new("currency", DataType::Utf8, false),
+        Field::new("basis", DataType::Utf8, false),
+        Field::new("volume", DataType::Int64, true),
+        Field::new("source_id", DataType::Utf8, false),
+        Field::new("source_revision", DataType::Utf8, false),
+        Field::new("occurred_at_ns", DataType::Int64, false),
+        Field::new("available_at_ns", DataType::Int64, false),
+        Field::new("ingested_at_ns", DataType::Int64, false),
+        Field::new("quality", DataType::Utf8, false),
+        Field::new("revision", DataType::UInt32, false),
+        Field::new("supersedes", DataType::Utf8, true),
+    ])
+}
+
 /// Durable decision transitions (`ARCHITECTURE.md` §8 event sourcing).
 ///
 /// `ordering_seq` is the causal engine sequence; the four `pit_*` columns keep

@@ -1255,7 +1255,7 @@ fn symbol_resolve(
 /// 키가 행 id 하나인 것은 계약이다: `fact_id`·`event_id`·`action_row_id` 는 "source 신원 +
 /// revision" 으로 만들어진 **불변 행 식별자**라 정정판(revision+1)은 다른 행이고, 논리 신원으로
 /// 키를 잡으면 정정이 원본을 덮어쓴다.
-const CANONICAL_DATASETS: [(&str, &str, &str); 4] = [
+const CANONICAL_DATASETS: [(&str, &str, &str); 5] = [
     (
         domain_canonical::FUNDAMENTALS_DATASET,
         lake_schema::FUNDAMENTALS_V1,
@@ -1275,6 +1275,11 @@ const CANONICAL_DATASETS: [(&str, &str, &str); 4] = [
         domain_canonical::RELATIONS_DATASET,
         lake_schema::RELATIONS_V1,
         "edge_id",
+    ),
+    (
+        domain_canonical::DAILY_VALUES_DATASET,
+        lake_schema::DAILY_VALUES_V1,
+        "value_id",
     ),
 ];
 
@@ -1685,6 +1690,12 @@ fn canonical_partition(
                 "relations 파티션은 시장·날짜가 아니라 source·period 다 — relations_partition 을 쓴다",
             ));
         }
+        domain_canonical::DAILY_VALUES_DATASET => {
+            let market_id = market_id.ok_or_else(|| {
+                PyValueError::new_err("daily_values 파티션에는 market 이 필요하다")
+            })?;
+            domain_lake::daily_values_partition(market_id, date_iso).map_err(arg_err)?
+        }
         other => {
             canonical_binding(other)?;
             unreachable!("canonical_binding accepted an unhandled dataset")
@@ -1695,7 +1706,8 @@ fn canonical_partition(
 
 /// 정규화된 canonical source 행을 한 파티션의 다음 generation 으로 커밋한다 (S8 E-5c).
 ///
-/// `dataset` = `fundamentals` · `events` · `corporate_actions`. 행 dict 의 키 집합은 그
+/// `dataset` = `fundamentals` · `events` · `corporate_actions` · `relations` ·
+/// `daily_values`(티커 키 — `stock_domain::canonical::DAILY_VALUES_DATASET`). 행 dict 의 키 집합은 그
 /// dataset 의 Arrow 스키마 열과 **정확히** 같아야 하고, 값 표기는 열 타입이 정한다:
 /// `Date32` 열은 `YYYY-MM-DD` 문자열, `payload_sha256` 은 64 자 hex, 정수 열은 Python `int`
 /// (`bool` 거부), 없는 값은 `None` 명시.

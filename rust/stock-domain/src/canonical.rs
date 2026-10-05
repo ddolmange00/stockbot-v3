@@ -46,7 +46,8 @@ use arrow::datatypes::{ArrowPrimitiveType, Schema};
 use sha2::{Digest, Sha256};
 
 use crate::arrow_schema::{
-    corporate_actions_schema, events_schema, fundamentals_schema, relations_schema,
+    corporate_actions_schema, daily_values_schema, events_schema, fundamentals_schema,
+    relations_schema,
 };
 use crate::error::DomainError;
 use crate::market::MarketId;
@@ -61,6 +62,38 @@ pub const EVENTS_DATASET: &str = "events";
 pub const CORPORATE_ACTIONS_DATASET: &str = "corporate_actions";
 /// Dataset name of `relations.v1` (company relationship edges, DAT-24).
 pub const RELATIONS_DATASET: &str = "relations";
+/// Dataset name of `daily_values.v1`: one source's statement of a per-session
+/// value of one instrument — today the official traded value of a US session
+/// whose bar in `bars` does not carry one (4f-approved shape, 2026-10-05).
+///
+/// # Keyed by the ticker, not a permanent id
+///
+/// Every other canonical dataset is keyed by a permanent id
+/// (`^(KR|US)-[0-9]{9}$`). This one is keyed like the `bars` it sits beside:
+/// `instrument_id` is the raw ticker, `id_scheme` says so ([`ID_SCHEME_TICKER`])
+/// and no reader may take it for a permanent id. The value exists to be joined
+/// with a bar by (ticker, session), and the US symbol master's history begins
+/// 2026-10-02 — a September session resolves to nothing there, so a
+/// permanent-id key would need today's ticker for a past session, which is not
+/// point-in-time. `permanent_id` is NULL until a point-in-time resolution
+/// exists; it is never filled from today's master for a past session.
+///
+/// A ticker change inside a window (a rename, a class change) has the same
+/// limit here as in `bars`: the rows of the old ticker stay under it.
+///
+/// # The value's basis
+///
+/// [`DAILY_VALUE_BASES`]: `CONSOLIDATED` — the KIS daily bar (`HHDFS76240000`,
+/// `tamt`) is the consolidated session, closing auction included (the 10-05
+/// volume-basis note); a reader knows the basis from the row, not from the
+/// source name.
+pub const DAILY_VALUES_DATASET: &str = "daily_values";
+/// The `id_scheme` of a `daily_values` row: the raw ticker ([`DAILY_VALUES_DATASET`]).
+pub const ID_SCHEME_TICKER: &str = "TICKER";
+/// The per-session values a `daily_values` row may state.
+pub const DAILY_VALUE_METRICS: [&str; 1] = ["TRADED_VALUE"];
+/// The bases a `daily_values` value may be stated on.
+pub const DAILY_VALUE_BASES: [&str; 1] = ["CONSOLIDATED"];
 
 /// Nanoseconds in one day. Used only to recognise a fabricated midnight and to
 /// place a nanosecond instant on the UTC calendar.
@@ -557,6 +590,54 @@ pub struct RelationRow<'a> {
     pub attrs_sha256: &'a [u8],
     /// [`Quality`] code.
     pub quality: &'a str,
+}
+
+/// One per-session value of one instrument (`daily_values.v1`,
+/// [`DAILY_VALUES_DATASET`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DailyValueRow<'a> {
+    /// Immutable row identity ([`daily_value_id`]).
+    pub value_id: &'a str,
+    /// `KR` · `US`.
+    pub market: &'a str,
+    /// The raw ticker, as `bars` keys the session's bar.
+    pub instrument_id: &'a str,
+    /// [`ID_SCHEME_TICKER`].
+    pub id_scheme: &'a str,
+    /// The permanent id, only from a point-in-time resolution.
+    pub permanent_id: Option<&'a str>,
+    /// The market-local session the value is of.
+    pub session_date: i32,
+    /// One of [`DAILY_VALUE_METRICS`].
+    pub metric_id: &'a str,
+    /// The provider's own name of the value (`tamt`).
+    pub source_metric_id: &'a str,
+    /// Exact scaled value.
+    pub value_raw: i64,
+    /// Decimal scale of `value_raw`.
+    pub value_scale: u8,
+    /// The market's money (`USD`, `KRW`).
+    pub currency: &'a str,
+    /// One of [`DAILY_VALUE_BASES`].
+    pub basis: &'a str,
+    /// The source's own share count of the session, when it states one.
+    pub volume: Option<i64>,
+    /// Provider id (`[a-z0-9]+(_[a-z0-9]+)*`).
+    pub source_id: &'a str,
+    /// Digest-bearing identity of the response the value was read from.
+    pub source_revision: &'a str,
+    /// The session's completion.
+    pub occurred_at_ns: i64,
+    /// When the value was received.
+    pub available_at_ns: i64,
+    /// Our receipt / normalize time.
+    pub ingested_at_ns: i64,
+    /// [`Quality`] code.
+    pub quality: &'a str,
+    /// Revision, starting at 0.
+    pub revision: u32,
+    /// Prior `value_id` this row restates.
+    pub supersedes: Option<&'a str>,
 }
 
 // ── shared checks ──────────────────────────────────────────────────────────
@@ -1557,6 +1638,152 @@ pub fn validate_relation_row(row: &RelationRow<'_>) -> Result<(), DomainError> {
     validate_revision(row.edge_id, row.revision, row.supersedes)
 }
 
+/// The `value_id` of a `daily_values` row: source, market, ticker, session,
+/// metric and revision — the same fields always make the same id, so a
+/// re-observation is the same row and a restatement a new one.
+pub fn daily_value_id(
+    source_id: &str,
+    market: &str,
+    instrument_id: &str,
+    session_iso: &str,
+    metric_id: &str,
+    revision: u32,
+) -> String {
+    format!("{source_id}:{market}:{instrument_id}:{session_iso}:{metric_id}:{revision}")
+}
+
+/// A raw ticker as `bars` keys it: ASCII letters, digits, `.` and `-` only — a
+/// provider's own spelling (KIS's `BRK/B`) is never stored.
+fn require_ticker(field: &str, value: &str) -> Result<(), DomainError> {
+    require_text(field, value)?;
+    if !value
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'.' || byte == b'-')
+    {
+        return Err(invalid(
+            field,
+            format!("{value:?} is not a ticker (ASCII letters, digits, '.', '-')"),
+        ));
+    }
+    Ok(())
+}
+
+/// Validates one `daily_values.v1` row ([`DAILY_VALUES_DATASET`]).
+pub fn validate_daily_value_row(row: &DailyValueRow<'_>) -> Result<(), DomainError> {
+    let market = MarketId::from_code(row.market)
+        .map_err(|_| invalid("market", format!("{:?} is not KR or US", row.market)))?;
+    require_ticker("instrument_id", row.instrument_id)?;
+    if row.id_scheme != ID_SCHEME_TICKER {
+        return Err(invalid(
+            "id_scheme",
+            format!(
+                "{:?} — a daily_values row is keyed by the ticker ({ID_SCHEME_TICKER})",
+                row.id_scheme
+            ),
+        ));
+    }
+    if let Some(id) = row.permanent_id {
+        require_instrument_id("permanent_id", id)?;
+        if market_id_of(id)? != market {
+            return Err(invalid(
+                "permanent_id",
+                format!("{id:?} is not an id of market {}", row.market),
+            ));
+        }
+    }
+    let session_iso = date32_to_iso(row.session_date)
+        .map_err(|_| invalid("session_date", "not a calendar date"))?;
+    if !DAILY_VALUE_METRICS.contains(&row.metric_id) {
+        return Err(invalid(
+            "metric_id",
+            format!(
+                "unknown metric {:?} (one of {})",
+                row.metric_id,
+                codes(&DAILY_VALUE_METRICS)
+            ),
+        ));
+    }
+    require_text("source_metric_id", row.source_metric_id)?;
+    if row.value_raw < 0 {
+        return Err(invalid("value_raw", "a traded value is never negative"));
+    }
+    require_scale("value_scale", row.value_scale)?;
+    let money = match market {
+        MarketId::Kr => "KRW",
+        MarketId::Us => "USD",
+    };
+    if row.currency != money {
+        return Err(invalid(
+            "currency",
+            format!("{:?} — a {} value is in {money}", row.currency, row.market),
+        ));
+    }
+    if !DAILY_VALUE_BASES.contains(&row.basis) {
+        return Err(invalid(
+            "basis",
+            format!(
+                "unknown basis {:?} (one of {})",
+                row.basis,
+                codes(&DAILY_VALUE_BASES)
+            ),
+        ));
+    }
+    if let Some(volume) = row.volume {
+        if volume < 0 {
+            return Err(invalid("volume", "a share count is never negative"));
+        }
+        if volume == 0 && row.value_raw != 0 {
+            return Err(invalid(
+                "value_raw",
+                "a session without a share traded has no traded value",
+            ));
+        }
+    }
+    require_text("source_id", row.source_id)?;
+    if !crate::lake::is_feature_set(row.source_id) {
+        return Err(invalid(
+            "source_id",
+            format!("{:?} is not [a-z0-9]+(_[a-z0-9]+)*", row.source_id),
+        ));
+    }
+    require_text("source_revision", row.source_revision)?;
+    if local_day_of_instant(market, row.occurred_at_ns) != i64::from(row.session_date) {
+        return Err(invalid(
+            "occurred_at_ns",
+            format!("is not on the session {session_iso} (market-local)"),
+        ));
+    }
+    if row.available_at_ns < row.occurred_at_ns {
+        return Err(invalid(
+            "available_at_ns",
+            "received before the session completed",
+        ));
+    }
+    if row.ingested_at_ns < row.available_at_ns {
+        return Err(invalid("ingested_at_ns", "ingested before it was received"));
+    }
+    require_quality("quality", row.quality)?;
+    validate_revision(row.value_id, row.revision, row.supersedes)?;
+    let expected = daily_value_id(
+        row.source_id,
+        row.market,
+        row.instrument_id,
+        &session_iso,
+        row.metric_id,
+        row.revision,
+    );
+    if row.value_id != expected {
+        return Err(invalid(
+            "value_id",
+            format!(
+                "{:?} — the row's own fields make {expected:?}",
+                row.value_id
+            ),
+        ));
+    }
+    Ok(())
+}
+
 // ── batch validation ───────────────────────────────────────────────────────
 
 pub(crate) fn column<'a, T: 'static>(
@@ -1962,6 +2189,84 @@ impl<'a> RelationColumns<'a> {
     }
 }
 
+struct DailyValueColumns<'a> {
+    value_id: &'a StringArray,
+    market: &'a StringArray,
+    instrument_id: &'a StringArray,
+    id_scheme: &'a StringArray,
+    permanent_id: &'a StringArray,
+    session_date: &'a Date32Array,
+    metric_id: &'a StringArray,
+    source_metric_id: &'a StringArray,
+    value_raw: &'a Int64Array,
+    value_scale: &'a UInt8Array,
+    currency: &'a StringArray,
+    basis: &'a StringArray,
+    volume: &'a Int64Array,
+    source_id: &'a StringArray,
+    source_revision: &'a StringArray,
+    occurred_at_ns: &'a Int64Array,
+    available_at_ns: &'a Int64Array,
+    ingested_at_ns: &'a Int64Array,
+    quality: &'a StringArray,
+    revision: &'a UInt32Array,
+    supersedes: &'a StringArray,
+}
+
+impl<'a> DailyValueColumns<'a> {
+    fn new(batch: &'a RecordBatch) -> Result<Self, DomainError> {
+        Ok(DailyValueColumns {
+            value_id: column(batch, "value_id")?,
+            market: column(batch, "market")?,
+            instrument_id: column(batch, "instrument_id")?,
+            id_scheme: column(batch, "id_scheme")?,
+            permanent_id: column(batch, "permanent_id")?,
+            session_date: column(batch, "session_date")?,
+            metric_id: column(batch, "metric_id")?,
+            source_metric_id: column(batch, "source_metric_id")?,
+            value_raw: column(batch, "value_raw")?,
+            value_scale: column(batch, "value_scale")?,
+            currency: column(batch, "currency")?,
+            basis: column(batch, "basis")?,
+            volume: column(batch, "volume")?,
+            source_id: column(batch, "source_id")?,
+            source_revision: column(batch, "source_revision")?,
+            occurred_at_ns: column(batch, "occurred_at_ns")?,
+            available_at_ns: column(batch, "available_at_ns")?,
+            ingested_at_ns: column(batch, "ingested_at_ns")?,
+            quality: column(batch, "quality")?,
+            revision: column(batch, "revision")?,
+            supersedes: column(batch, "supersedes")?,
+        })
+    }
+
+    fn row(&self, index: usize) -> Result<DailyValueRow<'a>, DomainError> {
+        Ok(DailyValueRow {
+            value_id: text(self.value_id, index, "value_id")?,
+            market: text(self.market, index, "market")?,
+            instrument_id: text(self.instrument_id, index, "instrument_id")?,
+            id_scheme: text(self.id_scheme, index, "id_scheme")?,
+            permanent_id: opt_text(self.permanent_id, index),
+            session_date: number(self.session_date, index, "session_date")?,
+            metric_id: text(self.metric_id, index, "metric_id")?,
+            source_metric_id: text(self.source_metric_id, index, "source_metric_id")?,
+            value_raw: number(self.value_raw, index, "value_raw")?,
+            value_scale: number(self.value_scale, index, "value_scale")?,
+            currency: text(self.currency, index, "currency")?,
+            basis: text(self.basis, index, "basis")?,
+            volume: opt_number(self.volume, index),
+            source_id: text(self.source_id, index, "source_id")?,
+            source_revision: text(self.source_revision, index, "source_revision")?,
+            occurred_at_ns: number(self.occurred_at_ns, index, "occurred_at_ns")?,
+            available_at_ns: number(self.available_at_ns, index, "available_at_ns")?,
+            ingested_at_ns: number(self.ingested_at_ns, index, "ingested_at_ns")?,
+            quality: text(self.quality, index, "quality")?,
+            revision: number(self.revision, index, "revision")?,
+            supersedes: opt_text(self.supersedes, index),
+        })
+    }
+}
+
 // ── cross-row rules ────────────────────────────────────────────────────────
 
 /// Length-framed join, so that two different field lists can never produce the
@@ -2009,6 +2314,18 @@ fn corporate_action_logical_key(row: &CorporateActionRow<'_>) -> String {
 /// of the same logical edge.
 fn relation_logical_key(row: &RelationRow<'_>) -> String {
     logical_key(&[row.source_id, row.source_edge_id, row.relation_kind])
+}
+
+/// One source's value of one metric of one ticker's session, without the
+/// revision.
+fn daily_value_logical_key(row: &DailyValueRow<'_>) -> String {
+    logical_key(&[
+        row.source_id,
+        row.market,
+        row.instrument_id,
+        &row.session_date.to_string(),
+        row.metric_id,
+    ])
 }
 
 /// Append-only lineage across the rows of one commit request.
@@ -2291,6 +2608,51 @@ pub fn validate_relations_batches(batches: &[RecordBatch]) -> Result<(), DomainE
     lineage.resolve("edge_id")
 }
 
+/// Hands every row of a committed `daily_values.v1` batch to `visit`, in
+/// batch order, after the same per-row validation a commit runs — the
+/// reader's side (a row that no longer validates is an error, never skipped).
+pub fn visit_daily_value_rows(
+    batch: &RecordBatch,
+    mut visit: impl FnMut(&DailyValueRow<'_>) -> Result<(), DomainError>,
+) -> Result<(), DomainError> {
+    let columns = DailyValueColumns::new(batch)?;
+    for position in 0..batch.num_rows() {
+        let row = columns.row(position).map_err(|err| at_row(position, err))?;
+        validate_daily_value_row(&row).map_err(|err| at_row(position, err))?;
+        visit(&row)?;
+    }
+    Ok(())
+}
+
+/// Validates every row of a `daily_values.v1` batch.
+pub fn validate_daily_values_batch(batch: &RecordBatch) -> Result<(), DomainError> {
+    validate_daily_values_batches(std::slice::from_ref(batch))
+}
+
+/// Validates every row of every `daily_values.v1` batch of one commit request,
+/// plus one row per (logical value, revision) and in-request lineage.
+pub fn validate_daily_values_batches(batches: &[RecordBatch]) -> Result<(), DomainError> {
+    let mut lineage = Lineage::new();
+    let mut index = 0;
+    for batch in batches {
+        let columns = DailyValueColumns::new(batch)?;
+        for position in 0..batch.num_rows() {
+            let row = columns.row(position).map_err(|err| at_row(index, err))?;
+            validate_daily_value_row(&row).map_err(|err| at_row(index, err))?;
+            lineage.observe(
+                index,
+                row.value_id,
+                daily_value_logical_key(&row),
+                row.revision,
+                row.supersedes,
+                true,
+            )?;
+            index += 1;
+        }
+    }
+    lineage.resolve("value_id")
+}
+
 // ── lineage across generations ─────────────────────────────────────────────
 
 /// A row of a commit request whose `supersedes` names a row the request does
@@ -2320,7 +2682,11 @@ type LineageRow = (String, String, u32, Option<String>);
 pub fn has_supersedes_lineage(dataset: &str) -> bool {
     matches!(
         dataset,
-        FUNDAMENTALS_DATASET | EVENTS_DATASET | CORPORATE_ACTIONS_DATASET | RELATIONS_DATASET
+        FUNDAMENTALS_DATASET
+            | EVENTS_DATASET
+            | CORPORATE_ACTIONS_DATASET
+            | RELATIONS_DATASET
+            | DAILY_VALUES_DATASET
     )
 }
 
@@ -2376,6 +2742,19 @@ fn lineage_rows(dataset: &str, batches: &[RecordBatch]) -> Result<Vec<LineageRow
                     out.push((
                         row.edge_id.to_owned(),
                         relation_logical_key(&row),
+                        row.revision,
+                        row.supersedes.map(str::to_owned),
+                    ));
+                    index += 1;
+                }
+            }
+            DAILY_VALUES_DATASET => {
+                let columns = DailyValueColumns::new(batch)?;
+                for position in 0..batch.num_rows() {
+                    let row = columns.row(position).map_err(|err| at_row(index, err))?;
+                    out.push((
+                        row.value_id.to_owned(),
+                        daily_value_logical_key(&row),
                         row.revision,
                         row.supersedes.map(str::to_owned),
                     ));
@@ -2665,6 +3044,20 @@ pub fn validate_partition(
                     index += 1;
                 }
             }
+            DAILY_VALUES_DATASET => {
+                let columns = DailyValueColumns::new(batch)?;
+                for position in 0..batch.num_rows() {
+                    let row = columns.row(position).map_err(|err| at_row(index, err))?;
+                    check_partition(
+                        index,
+                        partition,
+                        row.market,
+                        row.session_date,
+                        "session_date",
+                    )?;
+                    index += 1;
+                }
+            }
             other => {
                 return Err(invalid(
                     "dataset",
@@ -2935,6 +3328,42 @@ pub fn relations_batch(rows: &[RelationRow<'_>]) -> Result<RecordBatch, DomainEr
     ];
     let encoded = batch(relations_schema(), columns)?;
     validate_relations_batch(&encoded)?;
+    Ok(encoded)
+}
+
+/// Encodes `daily_values.v1` rows (validated first, then as a batch).
+pub fn daily_values_batch(rows: &[DailyValueRow<'_>]) -> Result<RecordBatch, DomainError> {
+    require_rows(rows.len())?;
+    for (index, row) in rows.iter().enumerate() {
+        validate_daily_value_row(row).map_err(|err| at_row(index, err))?;
+    }
+    let columns: Vec<ArrayRef> = vec![
+        utf8(rows.iter().map(|row| row.value_id)),
+        utf8(rows.iter().map(|row| row.market)),
+        utf8(rows.iter().map(|row| row.instrument_id)),
+        utf8(rows.iter().map(|row| row.id_scheme)),
+        opt_utf8(rows.iter().map(|row| row.permanent_id)),
+        date32(rows.iter().map(|row| row.session_date)),
+        utf8(rows.iter().map(|row| row.metric_id)),
+        utf8(rows.iter().map(|row| row.source_metric_id)),
+        i64(rows.iter().map(|row| row.value_raw)),
+        Arc::new(UInt8Array::from_iter_values(
+            rows.iter().map(|row| row.value_scale),
+        )),
+        utf8(rows.iter().map(|row| row.currency)),
+        utf8(rows.iter().map(|row| row.basis)),
+        opt_i64(rows.iter().map(|row| row.volume)),
+        utf8(rows.iter().map(|row| row.source_id)),
+        utf8(rows.iter().map(|row| row.source_revision)),
+        i64(rows.iter().map(|row| row.occurred_at_ns)),
+        i64(rows.iter().map(|row| row.available_at_ns)),
+        i64(rows.iter().map(|row| row.ingested_at_ns)),
+        utf8(rows.iter().map(|row| row.quality)),
+        u32(rows.iter().map(|row| row.revision)),
+        opt_utf8(rows.iter().map(|row| row.supersedes)),
+    ];
+    let encoded = batch(daily_values_schema(), columns)?;
+    validate_daily_values_batch(&encoded)?;
     Ok(encoded)
 }
 

@@ -498,6 +498,21 @@ pub fn relations_partition(source_id: &str, period: &str) -> Result<String, Doma
     ))
 }
 
+/// Partition directory of one market's `daily_values.v1` rows for the year of
+/// their session (`crate::canonical::DAILY_VALUES_DATASET`).
+///
+/// ```text
+/// lake/canonical/daily_values/market=US/period=2026
+/// ```
+pub fn daily_values_partition(market: MarketId, session_iso: &str) -> Result<String, DomainError> {
+    let period = canonical_period(session_iso)?;
+    Ok(format!(
+        "{LAKE_CANONICAL}/{}/{}",
+        crate::canonical::DAILY_VALUES_DATASET,
+        canonical_partition_segment(market.code(), &period.label)
+    ))
+}
+
 /// Market segment of an events partition that belongs to no single market.
 pub const MARKETWIDE: &str = "GLOBAL";
 
