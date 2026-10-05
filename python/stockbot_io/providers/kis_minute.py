@@ -88,6 +88,7 @@ from ..normalize.bars import (
 )
 from .base import RawPayload, as_text, payload_sha256, source_revision
 from .kis import KisQuoteClient
+from .us.kis_symbols import kis_symbol
 
 PROVIDER_VERSION = "1.1.0"
 TIMEFRAME = "M1"
@@ -319,11 +320,13 @@ class KisMinuteHistory:
         keyb, next_flag = "", ""
         earliest_seen: tuple[str, str] | None = None
         latest_seen: tuple[str, str] | None = None
+        # KIS 의 표기로 보내고(BRK.B → BRK/B), 계보는 보낸 표기를 남긴다 — 행은 마스터 id(`symbol`)다.
+        sent = kis_symbol(symbol)
         for _ in range(US_MAX_PAGES):
             params = {
                 "AUTH": "",
                 "EXCD": excd,
-                "SYMB": symbol,
+                "SYMB": sent,
                 "NMIN": "1",
                 "PINC": "1",
                 "NEXT": next_flag,
@@ -331,7 +334,7 @@ class KisMinuteHistory:
                 "FILL": "",
                 "KEYB": keyb,
             }
-            payload = self._get(US_PATH, US_TR, params, f"itemchartprice-minute:{excd}:{symbol}:{keyb or 'latest'}")
+            payload = self._get(US_PATH, US_TR, params, f"itemchartprice-minute:{excd}:{sent}:{keyb or 'latest'}")
             pages.append(payload)
             rows = [
                 r

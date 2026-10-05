@@ -48,6 +48,7 @@ from ...normalize.bars import (
 from ...universe import US_KIS_EXCD
 from ..base import ProviderError, RawBatch, RawPayload, RawRequest, as_text, payload_sha256
 from ..kis import KisQuoteClient
+from .kis_symbols import kis_symbol, master_symbol
 
 PROVIDER_ID = "kis_overseas_dailyprice"
 PROVIDER_VERSION = "1.0.0"
@@ -118,10 +119,12 @@ class KisUsDailyProvider:
         failures: list[tuple[str, str]] = []
         for symbol in symbols:
             excd = self._venues[symbol]
+            # KIS 의 표기로 보낸다(BRK.B → BRK/B, `kis_symbols`); 행은 받을 때 마스터 id 로 되돌린다.
+            sent = kis_symbol(symbol)
             params = {
                 "AUTH": "",
                 "EXCD": excd,
-                "SYMB": symbol,
+                "SYMB": sent,
                 "GUBN": GUBN_DAILY,
                 "BYMD": bymd,
                 "MODP": MODP_RAW,
@@ -139,7 +142,7 @@ class KisUsDailyProvider:
                 continue
             payloads.append(
                 RawPayload(
-                    endpoint=_endpoint(excd, symbol),
+                    endpoint=_endpoint(excd, sent),
                     params=params,
                     body=body,
                     sha256=payload_sha256(body),
@@ -168,7 +171,7 @@ class KisUsDailyProvider:
         for symbol, reason in getattr(raw, "failures", ()):
             report.missing[symbol] = f"호출 실패: {reason}"
         for payload in raw.payloads:
-            symbol = str(payload.params["SYMB"])
+            symbol = master_symbol(str(payload.params["SYMB"]))
             excd = str(payload.params["EXCD"])
             try:
                 row = self._row(payload, symbol, excd, xymd, ts_ns)
@@ -195,8 +198,10 @@ class KisUsDailyProvider:
         if isinstance(head, dict):
             rsym = as_text(head.get("rsym"))
             # 실시간조회종목코드 = `D` + 거래소 + 심볼(예: DNASAAPL). 다른 종목의 응답을 받지 않는다.
-            if rsym and not rsym.endswith(f"{excd}{symbol}"):
-                raise NormalizeError(f"응답 종목 {rsym!r} 이 요청 {excd}:{symbol} 가 아니다")
+            if rsym and not rsym.endswith(f"{excd}{kis_symbol(symbol)}"):
+                raise NormalizeError(
+                    f"응답 종목 {rsym!r} 이 요청 {excd}:{kis_symbol(symbol)} 가 아니다"
+                )
         rows = body.get("output2")
         if not isinstance(rows, list):
             raise NormalizeError(f"output2 가 목록이 아니다 ({type(rows).__name__})")

@@ -56,6 +56,7 @@ from .base import (
     source_revision,
 )
 from .kis import KisQuoteClient
+from .us.kis_symbols import kis_symbol
 
 PROVIDER_VERSION = "1.0.0"
 #: 한 페이지 행 수(KIS 일별 TR 공통). 이보다 적게 오면 이력의 끝이다.
@@ -168,16 +169,18 @@ class KisBenchmarkDailyProvider:
             label = f"index-daily:{benchmark.kis_index_code}:{cursor}"
         else:
             path, tr_id = US_DAILY
+            # KIS 의 표기로 보내고(BRK.B → BRK/B), 계보는 보낸 표기를 남긴다 — 행은 마스터 id 다.
+            sent = kis_symbol(benchmark.instrument_id)
             params = {
                 "AUTH": "",
                 "EXCD": str(benchmark.kis_excd),
-                "SYMB": benchmark.instrument_id,
+                "SYMB": sent,
                 "GUBN": "0",
                 "BYMD": cursor,
                 "MODP": "0",
                 "KEYB": "",
             }
-            label = f"dailyprice:{benchmark.kis_excd}:{benchmark.instrument_id}:{cursor}"
+            label = f"dailyprice:{benchmark.kis_excd}:{sent}:{cursor}"
         body = self._kis.get(path, tr_id, params)
         return RawPayload(
             endpoint=label,
@@ -199,7 +202,7 @@ class KisBenchmarkDailyProvider:
             if benchmark.market == "US":
                 head = payload.body.get("output1")
                 rsym = as_text(head.get("rsym")) if isinstance(head, dict) else ""
-                expected = f"{benchmark.kis_excd}{benchmark.instrument_id}"
+                expected = f"{benchmark.kis_excd}{kis_symbol(benchmark.instrument_id)}"
                 if rsym and not rsym.endswith(expected):
                     raise NormalizeError(f"{where}: 응답 종목 {rsym!r} 이 {expected} 가 아니다")
             rows = payload.body.get("output2")

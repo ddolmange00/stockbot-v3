@@ -108,6 +108,7 @@ from stockbot_io.providers.kis_benchmark_daily import (  # noqa: E402
     KisBenchmarkDailyProvider,
 )
 from stockbot_io.providers.us.kis_daily import PROVIDER_ID, PROVIDER_VERSION  # noqa: E402
+from stockbot_io.providers.us.kis_symbols import VERIFIED_VENUES  # noqa: E402
 from stockbot_io.universe import Benchmark  # noqa: E402
 
 MARKET = "US"
@@ -198,7 +199,8 @@ def load_roster(path: Path) -> Roster:
         if not symbol or symbol in members or symbol in unsupported:
             continue
         listing = str(row.get("exchange") or "").strip().upper()
-        excd = KIS_EXCD_BY_LISTING.get(listing)
+        # 상장소 표 밖(BATS 등)은 실측으로 확인한 종목만(`kis_symbols.VERIFIED_VENUES`) — 추측하지 않는다.
+        excd = KIS_EXCD_BY_LISTING.get(listing) or VERIFIED_VENUES.get(symbol)
         if excd is None:
             unsupported[symbol] = f"상장소 {listing or '없음'} 의 KIS 거래소 코드를 정하지 않는다(추측 금지)"
             continue

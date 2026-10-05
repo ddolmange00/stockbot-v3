@@ -228,6 +228,27 @@ def test_us_daily_commits_traded_and_marks_no_trade_and_missing(tmp_path: Path) 
     )
 
 
+def test_us_daily_calls_a_class_share_by_its_kis_symbol_and_writes_the_master_id(tmp_path: Path) -> None:
+    # KIS writes share classes with "/" (2026-10-05 probe: BRK/B has rows, BRK.B is empty).
+    lake_root = tmp_path / "canonical"
+    universe = universe_file(tmp_path, [("BRK.B", "NYS")])
+    seen: list[httpx.Request] = []
+    with kis_client({"BRK/B": [us_row()]}, seen) as client:
+        code = main(
+            us_argv(lake_root, tmp_path, universe),
+            client=client,
+            now_ns=Clock(US_NOW),
+            environ=QUOTE_ENV,
+            sleep=lambda _s: None,
+        )
+    assert code == 0
+    assert [r.url.params["SYMB"] for r in seen] == ["BRK/B"]
+    (row,) = stockcore.lake_read_bars(str(lake_root), "US", "D1", US_DATE)["rows"]
+    assert row["instrument_id"] == "BRK.B"
+    (manifest,) = job_manifests(lake_root)
+    assert any(":BRK/B:" in line for line in manifest["source_revisions"]), manifest["source_revisions"]
+
+
 @pytest.mark.parametrize("after_close", [False, True])
 def test_us_early_close_is_used_by_the_actual_ingest_job(tmp_path: Path, after_close: bool) -> None:
     lake_root = tmp_path / "canonical"

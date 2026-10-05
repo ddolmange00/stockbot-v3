@@ -390,6 +390,35 @@ def test_the_runners_universe_file_joins_the_symbols_and_another_market_is_refus
         job.universe_symbols(bad, "US")
 
 
+def test_the_benchmark_and_reference_etfs_have_their_venues_and_a_class_share_its_kis_symbol(
+    tmp_path: Path,
+) -> None:
+    # SPY · QQQ · XLK are in no common-stock roster: the committed benchmark and reference ETF lists name
+    # their venues. BRK.B goes out as KIS writes it, BRK/B, and its rows keep the master id.
+    roster = tmp_path / "state" / "us_universe_master.json"
+    roster.parent.mkdir(parents=True, exist_ok=True)
+    roster.write_text(
+        '{"schema_version":"us_universe_master.v1","symbols":[{"symbol":"BRK.B","exchange":"NYSE"}]}',
+        encoding="utf-8",
+    )
+    seen: list[httpx.Request] = []
+    handler = us_handler(seen, datetime(2026, 9, 23, 11, 0))
+    run(
+        tmp_path, "US", handler, US_NOW, US_DAYS, calendar_of(US_DAYS, ET, (16, 0)),
+        ["--symbols", "SPY,QQQ,XLK,BRK.B"],
+    )
+    assert {(r.url.params["SYMB"], r.url.params["EXCD"]) for r in seen} == {
+        ("SPY", "AMS"),
+        ("QQQ", "NAS"),
+        ("XLK", "AMS"),
+        ("BRK/B", "NYS"),
+    }
+    [log] = (tmp_path / "state" / "logs" / "backfill_minute").glob("US-*.log")
+    assert '"unsupported": []' in log.read_text(encoding="utf-8")
+    held = {row["instrument_id"] for row in read(tmp_path, "US", US_DAYS[-1])["rows"]}
+    assert held == {"SPY", "QQQ", "XLK", "BRK.B"}
+
+
 def test_a_versions_folder_joins_the_members_of_the_version_valid_today(tmp_path: Path) -> None:
     import json
 

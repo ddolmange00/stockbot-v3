@@ -237,6 +237,32 @@ def test_a_symbol_with_another_sources_history_keeps_it_untouched(tmp_path: Path
     assert len(fresh) == 10 and all(r["ts_ns"] > cut for r in fresh)
 
 
+def test_a_class_share_goes_out_as_kis_writes_it_and_comes_back_under_the_master_id(tmp_path: Path) -> None:
+    # The master writes BRK.B; KIS answers BRK/B only (2026-10-05 probe). BATS: CBOE is verified on AMS,
+    # VXX is not and stays uncalled.
+    roster(tmp_path, [("BRK.B", "NYSE"), ("CBOE", "BATS"), ("VXX", "BATS")])
+    listing = {"BRK/B": DAYS, "CBOE": DAYS}  # what KIS knows them by
+    seen: list[httpx.Request] = []
+    assert run(tmp_path, seen, listing) == 0
+    assert sorted({(r.url.params["SYMB"], r.url.params["EXCD"]) for r in seen}) == [
+        ("BRK/B", "NYS"),
+        ("CBOE", "AMS"),
+    ]
+    rows = []
+    for month in sorted({d.strftime("%Y-%m") for d in DAYS[-30:]}):
+        rows += read(tmp_path, date.fromisoformat(f"{month}-01"))["rows"]
+    assert {r["instrument_id"] for r in rows} == {"BRK.B", "CBOE"}
+    assert sum(1 for r in rows if r["instrument_id"] == "BRK.B") == 30
+    # The lineage keeps what was sent.
+    lineage = [
+        line
+        for path in (tmp_path / "jobs").glob("*.json")
+        for line in json.loads(path.read_text(encoding="utf-8"))["source_revisions"]
+    ]
+    assert any(":dailyprice:NYS:BRK/B:" in line for line in lineage), lineage[:3]
+    assert not any("BRK.B" in line for line in lineage)
+
+
 def test_first_symbols_all_failing_stop_without_a_commit(tmp_path: Path) -> None:
     roster(tmp_path, [(f"S{i}", "NASDAQ") for i in range(8)])
     seen: list[httpx.Request] = []

@@ -109,7 +109,12 @@ from stockbot_io.providers.kis_minute import (  # noqa: E402
     KisMinuteHistory,
     MinuteDay,
 )
-from stockbot_io.universe import resolve_universe_path  # noqa: E402
+from stockbot_io.universe import (  # noqa: E402
+    UniverseError,
+    load_benchmarks,
+    load_reference_etfs,
+    resolve_universe_path,
+)
 
 WRITER_ID = "stockbot_io.minute_backfill"
 TZ = {"KR": ZoneInfo("Asia/Seoul"), "US": ZoneInfo("America/New_York")}
@@ -415,6 +420,16 @@ def main(
             log(f"[backfill_minute] 명부를 읽지 못했다: {exc}")
             return EXIT_USAGE
         venues = dict(roster.members)
+        # 기준지수·관측 ETF(SPY · QQQ · XL*)는 보통주 명부에 없다 — 커밋된 목록이 그 거래소를 말한다
+        # (benchmarks.v1 · us_reference_etfs.v1, 추측하지 않는다).
+        try:
+            listed = [*load_benchmarks().values(), *load_reference_etfs().values()]
+        except (OSError, UniverseError) as exc:
+            log(f"[backfill_minute] 기준지수·관측 ETF 목록을 읽지 못했다: {exc}")
+            return EXIT_USAGE
+        for etf in listed:
+            if etf.market == "US" and etf.kis_excd:
+                venues.setdefault(etf.instrument_id, etf.kis_excd)
         unsupported = [s for s in picked if s not in venues]
         picked = [s for s in picked if s in venues]
         if unsupported:
