@@ -33,6 +33,12 @@
                   universe window) -> stockctl deploy init; its S04 history warnings are reported
     g  warm       sequential read of runtime.sqlite and execution.sqlite; row counts of the tables the first start
                   rewrites
+    o  package    [Shadow] -PackageStrategy@-PackageVersion (S04_SWING_BREAKOUT@1.3.0, owner decision 2026-10-05)
+                  active before the runner starts: deploy.toml names it and deploy init rehearses it; a first boot
+                  without the runner (stockctl.first-boot.toml) migrates the databases when they are behind, since
+                  stockctl packages reads only this release's generation; stockctl packages handover (read-only) -
+                  open candidates or lots of the old version stop the run with the drain order; else register and
+                  activate, every other member as it was
     h  start      [Shadow] schtasks /run "STOCK Rust runner"; stockctl health until SERVING; HOST_OPEN_STAGE
                   host_migrate for both services; user_version = the release's generations
     i  desk-data  desk_sections_seed, one desk_sections run, task "STOCK Data desk_sections" registered or enabled
@@ -49,7 +55,7 @@
 
   [Shadow] steps start the runner or make it start on its own: the owner's Shadow approval. They run only with
   -ShadowStart. Without -Step the run is the install phase - a b c d e f g j k l; with -ShadowStart every step.
-  The Shadow phase over an installed release: -Step b,c,g,h,i,j,k,m,n,l -StopDesk -ShadowStart - the desk is
+  The Shadow phase over an installed release: -Step b,c,g,o,h,i,j,k,m,n,l -StopDesk -ShadowStart - the desk is
   down while the runner boots (h refuses a desk serve process; on 09-29 execd's lease health failed under the
   desk's load) and comes back in j.
 
@@ -85,12 +91,12 @@
 .EXAMPLE
   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\ops\deploy\deploy-20261006.ps1 -WhatIf
   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\ops\deploy\deploy-20261006.ps1 -StopDesk
-  powershell -NoProfile -ExecutionPolicy Bypass -File scripts\ops\deploy\deploy-20261006.ps1 -Step b,c,g,h,i,j,k,m,n,l -StopDesk -ShadowStart
+  powershell -NoProfile -ExecutionPolicy Bypass -File scripts\ops\deploy\deploy-20261006.ps1 -Step b,c,g,o,h,i,j,k,m,n,l -StopDesk -ShadowStart
   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\ops\deploy\deploy-20261006.ps1 -Rollback
 #>
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
-    # Steps to run: a..n, or 1..14 in run order (a b c d e f g h i j k m n l); several allowed. Absent = the install
+    # Steps to run: a..o, or 1..15 in run order (a b c d e f g o h i j k m n l); several allowed. Absent = the install
     # phase (a b c d e f g j k l), every step with -ShadowStart.
     [string[]]$Step = @(),
     # Release commit. Absent = HEAD of -Repo, which must be clean under rust/ and ui/desk/.
@@ -155,7 +161,11 @@ param(
     # maturin, for a release no wheel serves yet. Absent = maturin on PATH.
     [string]$Maturin = '',
     # stack-boot.cmd as it was before its runner line was held (2026-10-04).
-    [string]$StackBootBackup = 'C:\stock\bin\stack-boot.cmd.bak-20261004'
+    [string]$StackBootBackup = 'C:\stock\bin\stack-boot.cmd.bak-20261004',
+    # Step o: the strategy package the Shadow phase activates before the runner starts (owner decision 2026-10-05:
+    # S04 1.3.0 before the first start). Its source is <Repo>\strategies\packages\<strategy>\<version>\strategy.toml.
+    [string]$PackageStrategy = 'S04_SWING_BREAKOUT',
+    [string]$PackageVersion = '1.3.0'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -180,6 +190,7 @@ $SrcTree    = Join-Path $StockRoot 'src'
 $OperatorToml = Join-Path $Etc 'deploy.toml'
 $Ctl        = Join-Path $Bin 'stockctl.exe'
 $CtlCfg     = (Join-Path $DeployDir 'stockctl.toml')
+$FirstBootCfg = Join-Path $DeployDir 'stockctl.first-boot.toml'
 $StackErrLog = Join-Path $Logs 'stack.err.log'
 $DeskExe    = Join-Path $Bin 'desk\stock-surface.exe'
 $DeskDist   = Join-Path $Repo 'ui\desk\dist'
@@ -330,8 +341,8 @@ function Get-DeskServeProcesses {
         Where-Object { $_.CommandLine -and $_.CommandLine -match ' serve ' })
 }
 
-function Get-Health {
-    $result = Invoke-Native $Ctl @('health', 'C:/stock/state', '--config', 'C:/stock/deploy/stockctl.toml', '--json')
+function Get-Health([string]$Config = 'C:/stock/deploy/stockctl.toml') {
+    $result = Invoke-Native $Ctl @('health', 'C:/stock/state', '--config', $Config, '--json')
     try { return ($result.Text | ConvertFrom-Json) } catch { return $null }
 }
 
@@ -460,7 +471,7 @@ function Get-RunnerProcesses {
 # loop is slow (2026-10-04: five in a row, the sixth applied). Re-issuing is safe: each attempt is a new
 # audited STOP command (60 s TTL), stock-human first re-sends every command still pending in human.sqlite,
 # and a runtime that already took a STOP returns its receipt instead of taking it again.
-function Stop-Stack([int]$TimeoutSeconds, [int]$RetrySeconds = 15) {
+function Stop-Stack([int]$TimeoutSeconds, [int]$RetrySeconds = 15, [string]$Config = 'C:/stock/deploy/stockctl.toml') {
     $alive = @(Get-RunnerProcesses)
     if ($alive.Count -eq 0) { Log 'stack: no runner process'; return $true }
     Log ("stack processes: " + (($alive | ForEach-Object { "$($_.Name)#$($_.Pid)" }) -join ', '))
@@ -471,7 +482,7 @@ function Stop-Stack([int]$TimeoutSeconds, [int]$RetrySeconds = 15) {
         $issued = Get-Date
         Invoke-Change "stockctl stop (audited human pipe), attempt $attempt" {
             $r = Invoke-Native $Ctl @('stop', 'C:/stock/state', '--namespace', $Namespace, '--runtime-sid', $RuntimeSid,
-                                      '--account', $Account, '--config', 'C:/stock/deploy/stockctl.toml')
+                                      '--account', $Account, '--config', $Config)
             Log ("stockctl stop attempt {0} exit={1} after {2:N0} s: {3}" -f $attempt, $r.ExitCode, ((Get-Date) - $issued).TotalSeconds, $r.Text)
         }
         if ($WhatIfPreference) { return $true }
@@ -1212,6 +1223,184 @@ function Step-G-Warm {
     Log ("  rows the first start rewrites: {0}" -f $(if ($c.ExitCode -eq 0) { ($c.Text -replace '\s+', ' ').Trim() } else { "unavailable ($($c.Text))" }))
 }
 
+# ---------------------------------------------------------------- strategy package (step o)
+# One `stockctl packages <verb>`: its one JSON line (`{"verb":...,"ok":true,...}` or `{"ok":false,"reason":...}`,
+# packages.rs `render`), parsed. A refusal comes back as it is, for the caller to judge.
+function Invoke-PackagesJson([string[]]$PackageArgs) {
+    $r = Invoke-Native $Ctl (@('packages') + $PackageArgs)
+    $line = @($r.Lines | Where-Object { "$_".TrimStart().StartsWith('{') }) | Select-Object -Last 1
+    if (-not $line) { return [pscustomobject]@{ ok = $false; reason = 'NO_JSON'; detail = $r.Text } }
+    try { return ($line | ConvertFrom-Json) } catch { return [pscustomobject]@{ ok = $false; reason = 'BAD_JSON'; detail = $line } }
+}
+
+# deploy init over the edited deploy.toml: the rehearsal registers and activates the listed packages in a scratch
+# directory and boots the runner over the real lake (deploy.rs step 6), so a package that does not compile or boot is
+# refused here, before the live registry is touched.
+function Invoke-DeployInit([string]$OutName, [string]$Expect) {
+    $out = Join-Path $Work $OutName
+    $started = Get-Date
+    Invoke-Change "stockctl deploy init $OperatorToml (rehearses $Expect)" {
+        $r = Invoke-Native $Ctl @('deploy', 'init', $OperatorToml.Replace('\', '/')) $out
+        foreach ($l in $r.Lines) { if ($l -match 'WARNING|refus|rehearsal|shadow config sha256') { Log "  $l" } }
+        Assert ($r.ExitCode -eq 0) "deploy init exit $($r.ExitCode); output in $out"
+        Assert ($r.Text -match 'rehearsal: Runner::boot passed') 'deploy init did not pass its rehearsal'
+        Assert ($r.Text -match [regex]::Escape($Expect)) "deploy init's output names no $Expect"
+    }
+    Log ("deploy init {0:n0} s" -f ((Get-Date) - $started).TotalSeconds)
+    if (-not $WhatIfPreference) {
+        $toml = [System.IO.File]::ReadAllText($CtlCfg)
+        Assert ($toml -match ("(?m)^start_timeout_ms = {0}\s*$" -f $StartTimeoutMs)) "stockctl.toml start_timeout_ms is not $StartTimeoutMs"
+        Assert ($toml -match (Get-Sha (Join-Path $DeployDir 'shadow_config.json'))) 'stockctl.toml does not pin the shadow_config.json on disk'
+    }
+}
+
+# The first-boot platform (stockctl.first-boot.toml: runtime and execd without the Shadow runner, its venue or the
+# collector - deploy.rs `stockctl_files`) opens both databases, so each migrates to this release's generation as at a
+# runner start (HOST_OPEN_STAGE host_migrate, the runtime's own repairs), and nothing discovers, decides or trades.
+# Then the audited stop. `stockctl packages` reads and writes only a file at this build's generation and never
+# migrates one (packages.rs `inspect`, "Never migrated"), which is why this comes first.
+function Invoke-FirstBoot {
+    $want = Get-ReleaseGenerations
+    Assert (Test-Path -LiteralPath $FirstBootCfg) "missing $FirstBootCfg (deploy init writes it, step f)"
+    $cfg = $FirstBootCfg.Replace('\', '/')
+    $t0ns = [int64]([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) * 1000000
+    $started = Get-Date
+    Invoke-Change "stockctl start C:/stock/state --config $cfg (first boot: no runner, venue or collector)" {
+        $script:FirstBoot = Start-Process -FilePath $Ctl -ArgumentList @('start', 'C:/stock/state', '--config', $cfg) -WindowStyle Hidden -PassThru `
+            -RedirectStandardOutput (Join-Path $Work 'first-boot.out.log') -RedirectStandardError (Join-Path $Work 'first-boot.err.log')
+        Log "  first-boot supervisor pid $($script:FirstBoot.Id)"
+    }
+    if ($WhatIfPreference) { return }
+    $deadline = $started.AddMilliseconds($StartTimeoutMs + 180000)
+    $ready = $false
+    $phase = ''
+    while ((Get-Date) -lt $deadline) {
+        Start-Sleep -Seconds 5
+        $h = Get-Health $cfg
+        $sup = if ($h) { $h.documents.stockctl } else { $null }
+        if ($sup -and [int64]$sup.started_at_ns -ge ($t0ns - 5000000000)) {
+            if ([string]$sup.phase -ne $phase) {
+                $phase = [string]$sup.phase
+                Log ("  +{0:n0} s first boot: phase {1}" -f ((Get-Date) - $started).TotalSeconds, $phase)
+            }
+            if (@('FAILED', 'STOPPED', 'STOPPING') -contains $phase) { Fail "first boot: stockctl phase ${phase}: $($sup.fault)" }
+            if ($phase -eq 'SERVING') { $ready = $true; break }
+        } elseif ($script:FirstBoot -and $script:FirstBoot.HasExited) {
+            Fail "first boot: stockctl exited with $($script:FirstBoot.ExitCode) (see $(Join-Path $Work 'first-boot.err.log'))"
+        }
+    }
+    $gen = Get-Generations
+    Log ("  generations after the first boot: runtime {0}, execution {1}" -f $gen['runtime.sqlite'], $gen['execution.sqlite'])
+    $stopped = Stop-Stack 300 15 $cfg
+    Assert $stopped 'the first-boot platform did not stop within 5 minutes - stop it by hand, then run o again'
+    Assert $ready ("the first-boot platform was not SERVING within {0:n0} s (last phase '{1}')" -f (($StartTimeoutMs + 180000) / 1000), $phase)
+    foreach ($name in $StateDbs.Keys) {
+        Assert ($gen[$name] -eq $want[$name]) "$name is at generation $($gen[$name]) after the first boot, the release's is $($want[$name])"
+    }
+}
+
+# Step o [Shadow]: -PackageStrategy@-PackageVersion (S04_SWING_BREAKOUT@1.3.0, owner decision 2026-10-05) active
+# before the runner starts, by the handover packages.rs documents: the registry deploys one package per strategy and
+# refuses to re-version one that still owns open candidates or lots, so the old version must have nothing open; when
+# it has, this stops and prints the drain (old version NO_NEW, the runtime run until nothing is open - a runtime start
+# the owner approves - then the new version ACTIVE). Every other member keeps its version and state.
+function Step-O-ActivatePackage {
+    $target = '{0}@{1}' -f $PackageStrategy, $PackageVersion
+    Assert (@(Get-StackProcesses).Count -eq 0) 'a runner/desk process is up (step c): the registry is written only while the platform is stopped'
+    $wd = Get-TaskOrNull $TaskWatchdog.Path $TaskWatchdog.Name
+    Assert ($wd -and $wd.State -eq 'Disabled') 'the watchdog is not disabled (step b)'
+    $st = Get-DeployState
+    $release = if ($st.commit) { [string]$st.commit } else { (Invoke-Native 'git' @('-C', $Repo, 'rev-parse', 'HEAD')).Text.Trim() }
+
+    # 1. the package is the release's, byte for byte
+    $rel = 'strategies/packages/{0}/{1}' -f $PackageStrategy, $PackageVersion
+    $source = (Join-Path $Repo ($rel + '/strategy.toml')).Replace('\', '/')
+    Assert (Test-Path -LiteralPath $source) "missing $source"
+    Assert ((Invoke-Native 'git' @('-C', $Repo, 'diff', '--quiet', $release, '--', $rel)).ExitCode -eq 0) "$rel in $Repo differs from the release $release"
+    $dirty = (Invoke-Native 'git' @('-C', $Repo, 'status', '--porcelain', '--untracked-files=all', '--', $rel)).Text.Trim()
+    Assert ($dirty -eq '') "$rel has uncommitted changes in ${Repo}: $dirty"
+
+    # 2. deploy.toml names it and deploy init rehearses the set with it (a refusal stops before the live registry)
+    $text = [System.IO.File]::ReadAllText($OperatorToml, [System.Text.Encoding]::UTF8)
+    $pattern = "'(?<pre>[^']*/strategies/packages/{0}/)(?<ver>[^/']+)(?<post>/strategy\.toml)'" -f [regex]::Escape($PackageStrategy)
+    $hits = [regex]::Matches($text, $pattern)
+    Assert ($hits.Count -eq 1) "deploy.toml: expected one $PackageStrategy package source, found $($hits.Count)"
+    if ($hits.Count -eq 1 -and $hits[0].Groups['ver'].Value -ne $PackageVersion) {
+        $from = $hits[0].Groups['ver'].Value
+        $evaluator = [System.Text.RegularExpressions.MatchEvaluator] { param($m) "'" + $m.Groups['pre'].Value + $PackageVersion + $m.Groups['post'].Value + "'" }
+        $edited = [regex]::Replace($text, $pattern, $evaluator)
+        Log "  deploy.toml $PackageStrategy $from -> $PackageVersion"
+        Invoke-Change "edit $OperatorToml ($PackageStrategy $from -> $PackageVersion)" { Write-Utf8 $OperatorToml $edited }
+        Invoke-DeployInit 'deploy-init-package.txt' $target
+    } elseif ($hits.Count -eq 1) {
+        Log "  deploy.toml already names $target"
+    }
+
+    # 3. the databases at this release's generations: a first boot without the runner when they are not
+    $gen = Get-Generations
+    $want = Get-ReleaseGenerations
+    if (@($StateDbs.Keys | Where-Object { $gen[$_] -ne $want[$_] }).Count -gt 0) {
+        Log ("  generations runtime {0} / execution {1}, the release's {2} / {3}: a first boot migrates them" -f
+             $gen['runtime.sqlite'], $gen['execution.sqlite'], $want['runtime.sqlite'], $want['execution.sqlite'])
+        Invoke-FirstBoot
+        if ($WhatIfPreference) {
+            Log "WHATIF: the handover is read after the first boot (stockctl packages reads generation $($want['runtime.sqlite']) only); then register / activate $target"
+            return
+        }
+    }
+
+    # 4. the handover, read-only
+    $h = Invoke-PackagesJson @('handover', 'C:/stock/state', $target)
+    Assert ($h.ok -eq $true) "stockctl packages handover: $($h.reason) $($h.detail)"
+    if ($h.ok -ne $true) { return }
+    $current = if ($h.current) { [string]$h.current.strategy } else { '(none)' }
+    $candidates = [int64]0
+    foreach ($g in @($h.open_candidates)) { if ($g) { $candidates += [int64]$g.count } }
+    Log ("  handover: revision {0}, {1} now {2} {3}, open candidates {4}, open lots {5}, {6} registered {7}" -f
+         $h.active_revision, $PackageStrategy, $current, $(if ($h.current) { $h.current.state } else { '' }), $candidates, $h.open_lots, $target, $h.target_registered)
+    foreach ($b in @($h.blocked_by)) { if ($b) { Log "  blocked by: $b" } }
+    if ($h.current -and [string]$h.current.strategy -eq $target) {
+        Log "$target is already $($h.current.state) in revision $($h.active_revision)"
+        Set-DeployState 'package' ([pscustomobject]@{ target = $target; revision = $h.active_revision; from = $current })
+        return
+    }
+    if ($candidates -gt 0 -or [int64]$h.open_lots -gt 0) {
+        foreach ($step in @($h.steps)) { if ($step) { Log "  drain step: $step" } }
+        Fail ("{0} still owns {1} open candidate(s) and {2} open lot(s): the drain comes first (steps above; the runtime start it needs is the owner's approval) - {3} is not activated" -f
+              $current, $candidates, $h.open_lots, $target)
+    }
+
+    # 5. registered (idempotent), then the set with this strategy re-versioned and every other member as it is
+    if (-not $h.target_registered) {
+        Invoke-Change "stockctl packages register C:/stock/state $source" {
+            $reg = Invoke-PackagesJson @('register', 'C:/stock/state', $source)
+            Assert ($reg.ok -eq $true) "stockctl packages register: $($reg.reason) $($reg.detail)"
+            foreach ($pkg in @($reg.packages)) { if ($pkg) { Log "  register: $($pkg.strategy) $($pkg.outcome) $($pkg.package_hash)" } }
+        }
+    }
+    $list = Invoke-PackagesJson @('list', 'C:/stock/state')
+    Assert ($list.ok -eq $true) "stockctl packages list: $($list.reason) $($list.detail)"
+    $revision = if ($list.active) { [int64]$list.active.revision } else { [int64]0 }
+    $others = @(if ($list.active) { @($list.active.members) | Where-Object { $_ -and -not ([string]$_.strategy).StartsWith("$PackageStrategy@") } })
+    $kept = @($others | ForEach-Object { '{0}={1}' -f $_.strategy, $_.state })
+    $tokens = @($target) + $kept
+    Invoke-Change ("stockctl packages activate C:/stock/state {0} --expected-revision {1}" -f ($tokens -join ' '), $revision) {
+        $act = Invoke-PackagesJson (@('activate', 'C:/stock/state') + $tokens + @('--expected-revision', [string]$revision))
+        Assert ($act.ok -eq $true) "stockctl packages activate: $($act.reason) $($act.detail)"
+        Log "  activate: revision $($act.previous_revision) -> $($act.revision)"
+    }
+    if (-not $WhatIfPreference) {
+        $after = Invoke-PackagesJson @('list', 'C:/stock/state')
+        Assert ($after.ok -eq $true -and $null -ne $after.active) "stockctl packages list after activate: $($after.reason) $($after.detail)"
+        $mine = @(@($after.active.members) | Where-Object { $_ -and ([string]$_.strategy).StartsWith("$PackageStrategy@") })
+        Assert ($mine.Count -eq 1 -and [string]$mine[0].strategy -eq $target -and [string]$mine[0].state -eq 'ACTIVE') ("after activate {0} reads {1}" -f $PackageStrategy, (($mine | ForEach-Object { "$($_.strategy)=$($_.state)" }) -join ', '))
+        $now = @(@($after.active.members) | Where-Object { $_ -and -not ([string]$_.strategy).StartsWith("$PackageStrategy@") } | ForEach-Object { '{0}={1}' -f $_.strategy, $_.state })
+        Assert (($now -join ' ') -eq ($kept -join ' ')) "the other members changed: before '$($kept -join ' ')', after '$($now -join ' ')'"
+        Log ("{0} ACTIVE in revision {1} (was {2}); kept {3}" -f $target, $after.active.revision, $current, ($now -join ' '))
+        Set-DeployState 'package' ([pscustomobject]@{ target = $target; revision = $after.active.revision; from = $current })
+    }
+}
+
 function Step-H-Start {
     Assert (@(Get-StackProcesses).Count -eq 0) 'a runner/desk process is already up'
     $hd = Read-Json (Join-Path $DeployDir 'host_deployment.json')
@@ -1481,6 +1670,12 @@ function Step-L-Summary {
     }
     $boot = Get-StackBootState
     Log ("stack-boot.cmd: {0} - {1}" -f $boot.State, $boot.Why)
+    $pk = Invoke-PackagesJson @('list', 'C:/stock/state')
+    if ($pk.ok -eq $true -and $pk.active) {
+        Log ("packages revision {0}: {1}" -f $pk.active.revision, ((@($pk.active.members) | ForEach-Object { "$($_.strategy)=$($_.state)" }) -join ' '))
+    } else {
+        Log "packages: not read ($($pk.reason))"
+    }
     $desk = @(Get-DeskServeProcesses)
     Log ("desk serve: {0}" -f $(if ($desk.Count) { "pid $($desk[0].ProcessId)" } else { 'not running' }))
 }
@@ -1613,22 +1808,24 @@ function Step-H-StartPrevious([long]$Offset) {
 # ---------------------------------------------------------------- main
 $order = [ordered]@{
     'a' = { Step-A-Build }; 'b' = { Step-B-Quiet }; 'c' = { Step-C-NoProcesses }; 'd' = { Step-D-Backup }
-    'e' = { Step-E-Archive }; 'f' = { Step-F-Install }; 'g' = { Step-G-Warm }; 'h' = { Step-H-Start }
+    'e' = { Step-E-Archive }; 'f' = { Step-F-Install }; 'g' = { Step-G-Warm }; 'o' = { Step-O-ActivatePackage }
+    'h' = { Step-H-Start }
     'i' = { Step-I-DeskData }; 'j' = { Step-J-Desk }; 'k' = { Step-K-WatchdogOn }; 'm' = { Step-M-ShadowInputs }
     'n' = { Step-N-LogonRunner }; 'l' = { Step-L-Summary }
 }
 $letters = @($order.Keys)
-# [Shadow] steps: the runner starts (h), or starts on its own later (m feeds it, n at the next logon).
-$shadowSteps = @('h', 'm', 'n')
+# [Shadow] steps: the runner starts (h), or starts on its own later (m feeds it, n at the next logon), or the package
+# it starts with changes (o).
+$shadowSteps = @('o', 'h', 'm', 'n')
 $selected = @()
 if ($Step.Count -eq 0) {
-    # The install phase leaves out what needs a serving runner (h, i, m, n) unless -ShadowStart.
-    $selected = if ($ShadowStart) { $letters } else { @($letters | Where-Object { @('h', 'i', 'm', 'n') -notcontains $_ }) }
+    # The install phase leaves out the Shadow steps and what needs a serving runner (o, h, i, m, n) unless -ShadowStart.
+    $selected = if ($ShadowStart) { $letters } else { @($letters | Where-Object { @('o', 'h', 'i', 'm', 'n') -notcontains $_ }) }
 } else {
     foreach ($s in ($Step | ForEach-Object { $_ -split ',' })) {
         $k = $s.Trim().ToLowerInvariant()
         if ($k -match '^\d+$') { $n = [int]$k; if ($n -ge 1 -and $n -le $letters.Count) { $k = $letters[$n - 1] } }
-        if (-not $order.Contains($k)) { throw "unknown step '$s' (a..n, or 1..$($letters.Count) in run order $($letters -join ' '))" }
+        if (-not $order.Contains($k)) { throw "unknown step '$s' (a..o, or 1..$($letters.Count) in run order $($letters -join ' '))" }
         $selected += $k
     }
 }
