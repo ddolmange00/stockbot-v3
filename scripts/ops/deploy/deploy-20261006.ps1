@@ -21,16 +21,20 @@
     d  backup     SQLite backup API -> C:\stock\backup\pre-deploy-<stamp>\ (size, sha256, quick_check, and the
                   live file's sha256 for a resumed d); the source generation must be at most the release's (a newer
                   one cannot be opened by it) and is recorded in backup_manifest.json - the rollback restores exactly that
-    e  archive    current binaries, deploy files, deploy.toml, watchdog, desk dist, surface_refresh / desk_sections
-                  task XML -> C:\stock\bin\archive-<stamp>\ (this run's record; -Rollback restores -RollbackArchive)
+    e  archive    current binaries, deploy files, deploy.toml, watchdog, us-universe.cmd, desk dist, surface_refresh /
+                  desk_sections task XML -> C:\stock\bin\archive-<stamp>\ (this run's record; -Rollback restores
+                  -RollbackArchive)
     f  install    binaries (desk copy included; a binary a task is running - stock-launch.exe runs every \STOCK\ task -
-                  is renamed aside, never overwritten), watchdog, desk dist, the stockcore wheel into every -WheelVenvs
+                  is renamed aside, never overwritten), watchdog, us-universe.cmd and the task "STOCK US universe
+                  monthly" (the 1st at 08:00, registered once us-universe.exe is in place), desk dist, the stockcore wheel into every -WheelVenvs
                   environment whose stockcore.pyd is not the wheel's (the loaded one renamed aside likewise, busy or
                   not), ReleaseBundle, deploy.toml (release_bundle +
                   [supervisor] start_timeout_ms + log_dir (rotated stack.log); unless -SkipHistory the S04 grade's D1
                   history: an exported calendar C:\stock\etc\calendar_<start>_<end>.json, [paths] calendar +
                   analysis_lake + features_lake, [calendar] range/revisions, daily_history_from, the KR LAKE_D1
-                  universe window) -> stockctl deploy init; its S04 history warnings are reported
+                  universe window; [markets.US] universe = the file of the US liquidity universe's version valid on
+                  the next US session, us-universe.exe latest, or the 135-name file with a WARNING while no version
+                  exists) -> stockctl deploy init; its S04 history warnings are reported
     g  warm       sequential read of runtime.sqlite and execution.sqlite; row counts of the tables the first start
                   rewrites
     o  package    [Shadow] -PackageStrategy@-PackageVersion (S04_SWING_BREAKOUT@1.3.0, owner decision 2026-10-05)
@@ -81,7 +85,9 @@
   this run's backup holds) -> its tasks as it holds them (surface_refresh back, desk_sections absent) -> m and n
   undone (input tasks off, the logon runner line held again) -> the previous release started only if this
   deploy's h started a runner (or -RollbackStart) -> desk -> watchdog on. The stockcore wheel in the venvs stays:
-  the Python jobs run the repository's code, which needs the repository's stockcore.
+  the Python jobs run the repository's code, which needs the repository's stockcore. us-universe.exe,
+  us-universe.cmd and the task "STOCK US universe monthly" stay too (no archive before this run holds them): the
+  monthly build writes a data file the previous release does not read.
 
   NO BINARY-ONLY ROLLBACK past commit a6b3860e (pyramiding) once any lot has pyramided: its
   position_state sidecar carries risk_anchor and PYRAMID rungs a pre-a6b3860e binary refuses to
@@ -168,7 +174,15 @@ param(
     # Step o: the strategy package the Shadow phase activates before the runner starts (owner decision 2026-10-05:
     # S04 1.3.0 before the first start). Its source is <Repo>\strategies\packages\<strategy>\<version>\strategy.toml.
     [string]$PackageStrategy = 'S04_SWING_BREAKOUT',
-    [string]$PackageVersion = '1.3.0'
+    [string]$PackageVersion = '1.3.0',
+    # Step f, deploy.toml [markets.US] universe: the US liquidity universe the owner decided. Absent = the version
+    # of -UsUniverseDir valid on the session the deployment trades next (us-universe.exe latest --next-session,
+    # deploy init's own date), its file path written so the version logged is the one deploy reads; a file is
+    # written as given, a folder resolved the same way. A folder that is absent or holds no version valid yet
+    # keeps -UsUniverseFallback (the 135 legacy names) with a WARNING; a refused folder stops the step.
+    [string]$UsUniverse = '',
+    [string]$UsUniverseDir = 'C:/Users/ddolm/orca/stockbot-v3/data/state/us_universe',
+    [string]$UsUniverseFallback = 'C:/Users/ddolm/orca/stockbot-v3/python/stockbot_io/universe/us_legacy_chart_series.v1.json'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -202,7 +216,7 @@ $ReleaseDir = Join-Path $TargetDir 'release'
 if ($WheelVenvs.Count -eq 0) { $WheelVenvs = @((Join-Path $StockRoot 'venv-desk'), (Join-Path $StockRoot 'venv-dev'), (Join-Path $Repo '.venv')) }
 
 $Exes = @('stockctl', 'stock-runtime', 'stock-execd', 'stock-surface', 'stock-human', 'stock-stream',
-          'stock-broker-view', 'stock-analysis', 'stock-migrate', 'release_bundle', 'stock-launch')
+          'stock-broker-view', 'stock-analysis', 'stock-migrate', 'release_bundle', 'stock-launch', 'us-universe')
 $CargoPackages = @('stock-host', 'stock-stream', 'stock-broker-view', 'stock-analysis', 'stock-migrate')
 $DeployFiles = @('boot.json', 'shadow_config.json', 'host_deployment.json', 'stockctl.toml',
                  'stockctl.first-boot.toml', 'us_venues.json')
@@ -223,6 +237,8 @@ $TaskWatchdog = @{ Path = '\STOCK\'; Name = 'STOCK Stack watchdog' }
 $TaskRunner   = 'STOCK Rust runner'
 $TaskDeskSections = @{ Path = '\STOCK\'; Name = 'STOCK Data desk_sections' }
 $TaskSurfaceRefresh = @{ Path = '\STOCK\'; Name = 'STOCK Data surface_refresh' }
+# STRATEGY 2's US universe, built monthly (owner 2026-10-05): the 1st at 08:00 KST, us-universe.cmd (step f).
+$TaskUsUniverse = @{ Path = '\STOCK\'; Name = 'STOCK US universe monthly' }
 # The runner-input tasks registered disabled on 2026-10-04, to run once Shadow runs: matched by the --phase their
 # wrapper takes (scripts/ops/data_jobs/symbol_features.py, runner_inputs.py) - the task names are not in the repo.
 $ShadowInputPhases = @('kr_status_hot', 'disclosures_kr', 'disclosures_us')
@@ -234,6 +250,7 @@ $WheelInputExcludes = @(':(exclude,glob)rust/*/tests/**', ':(exclude,glob)rust/*
 # `conhost --headless cmd /c` reported 0 for every child, lead 2026-10-04). Other tasks: relaunch-tasks.ps1.
 $Launcher = 'C:\stock\bin\stock-launch.exe'
 $DeskSectionsArgs = 'C:\stock\bin\data-job.cmd desk_sections --runtime-state C:\stock\state --shadow-config C:\stock\deploy\shadow_config.json'
+$UsUniverseCmd = 'C:\stock\bin\us-universe.cmd'
 $Conhost = 'C:\Windows\System32\conhost.exe'
 $Schtasks = 'C:\Windows\System32\schtasks.exe'
 $CmdExe = 'C:\Windows\System32\cmd.exe'
@@ -799,6 +816,124 @@ function Get-HistoryOperatorText([string]$Text, $Calendar) {
     return $Text
 }
 
+# Step f's deploy.toml [markets.US] universe path: a -UsUniverse file as given; else the folder's (-UsUniverse or
+# -UsUniverseDir) version valid on the session the deployment trades next, as deploy init reads it -
+# us-universe.exe latest --dir <folder> --next-session: exit 0 = that version's path on stdout, 3 = none valid
+# yet, anything else = refused (a folder that does not exist is a refusal too, so it is checked first). No folder
+# or no valid version keeps -UsUniverseFallback, said with a WARNING; a refusal stops. Returns the path written
+# and how it was chosen; $null under -WhatIf before the reader is installed.
+function Resolve-UsUniverse {
+    $given = if ($UsUniverse) { $UsUniverse } else { $UsUniverseDir }
+    if (Test-Path -LiteralPath $given -PathType Leaf) {
+        return [pscustomobject]@{ Path = $given.Replace('\', '/'); How = 'the file -UsUniverse names' }
+    }
+    $fallback = [pscustomobject]@{ Path = $UsUniverseFallback.Replace('\', '/'); How = 'the 135-name fallback' }
+    if (-not (Test-Path -LiteralPath $given -PathType Container)) {
+        Log "WARNING: US universe: $given does not exist - deploy.toml keeps $($fallback.How) $($fallback.Path)"
+        return $fallback
+    }
+    $reader = Join-Path $Bin 'us-universe.exe'
+    if (-not (Test-Path -LiteralPath $reader)) {
+        if ($WhatIfPreference) {
+            Log "WHATIF: the US universe version is read with $reader once step f has installed it"
+            return $null
+        }
+        Fail "missing $reader (step f installs it with the other binaries)"
+    }
+    $r = Invoke-Native $reader @('latest', '--dir', $given.Replace('\', '/'), '--next-session')
+    if ($r.ExitCode -eq 0) {
+        $path = [string](@($r.Lines | ForEach-Object { "$_".Trim() } | Where-Object { $_ -match '\.json$' }) | Select-Object -Last 1)
+        Assert ($path -and (Test-Path -LiteralPath $path -PathType Leaf)) "us-universe latest printed no version file: $($r.Text.Trim())"
+        return [pscustomobject]@{ Path = $path.Replace('\', '/'); How = "the version of $given valid on the next US session" }
+    }
+    if ($r.ExitCode -eq 3) {
+        Log "WARNING: US universe: no version of $given is valid on the next US session ($($r.Text.Trim())) - deploy.toml keeps $($fallback.How) $($fallback.Path)"
+        return $fallback
+    }
+    Fail "us-universe latest --dir $given refused (exit $($r.ExitCode)): $($r.Text.Trim())"
+}
+
+# The monthly US universe task as XML: ScheduledTasks in Windows PowerShell 5.1 has no monthly trigger. The 1st of
+# every month at 08:00 local (KST), from the next such instant after $Now (registering it never runs it at once);
+# stock-launch.exe runs the wrapper, as for every \STOCK\ task; the runtime's interactive user; 1 hour limit,
+# IgnoreNew, StartWhenAvailable (a 1st the PC was off runs once it is on).
+function Get-UsUniverseTaskXml([datetime]$Now) {
+    $first = Get-Date -Year $Now.Year -Month $Now.Month -Day 1 -Hour 8 -Minute 0 -Second 0 -Millisecond 0
+    if ($Now -ge $first) { $first = $first.AddMonths(1) }
+    $user = (New-Object System.Security.Principal.SecurityIdentifier($RuntimeSid)).Translate([System.Security.Principal.NTAccount]).Value
+    $months = (@('January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October',
+                 'November', 'December') | ForEach-Object { "<$_ />" }) -join ''
+    $start = $first.ToString('yyyy-MM-ddTHH:mm:ss') + (Get-Date -Date $first -Format 'zzz')
+    return @"
+<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.3" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>STRATEGY 2 US universe, monthly (owner 2026-10-05): us-universe.cmd writes data\state\us_universe\US_LIQUIDITY_FLOOR@valid_from.json (no trading authority), 2026-10-06 redeploy</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <CalendarTrigger>
+      <StartBoundary>$start</StartBoundary>
+      <Enabled>true</Enabled>
+      <ScheduleByMonth>
+        <DaysOfMonth><Day>1</Day></DaysOfMonth>
+        <Months>$months</Months>
+      </ScheduleByMonth>
+    </CalendarTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <UserId>$user</UserId>
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <ExecutionTimeLimit>PT1H</ExecutionTimeLimit>
+    <Enabled>true</Enabled>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>$Launcher</Command>
+      <Arguments>$UsUniverseCmd</Arguments>
+    </Exec>
+  </Actions>
+</Task>
+"@
+}
+
+# Step f: the monthly US universe task, registered once us-universe.exe and us-universe.cmd are installed. A task
+# already there must run the same wrapper the same way; it is left as it is (its state too).
+function Register-UsUniverseTask {
+    $exe = Join-Path $Bin 'us-universe.exe'
+    if (-not $WhatIfPreference) {
+        Assert (Test-Path -LiteralPath $exe) "missing ${exe}: the monthly task is registered only after it is installed"
+        Assert (Test-Path -LiteralPath $UsUniverseCmd) "missing ${UsUniverseCmd}: the monthly task is registered only after it is installed"
+    }
+    $existing = Get-TaskOrNull $TaskUsUniverse.Path $TaskUsUniverse.Name
+    if ($existing) {
+        Assert ($existing.Actions[0].Execute -eq $Launcher -and $existing.Actions[0].Arguments -eq $UsUniverseCmd) ("task {0} exists with another action: {1} {2}" -f
+                $TaskUsUniverse.Name, $existing.Actions[0].Execute, $existing.Actions[0].Arguments)
+        Log "task $($TaskUsUniverse.Name) already registered ($($existing.State))"
+    } else {
+        Invoke-Change "register task $($TaskUsUniverse.Path)$($TaskUsUniverse.Name) (the 1st of each month, 08:00)" {
+            Register-ScheduledTask -TaskPath $TaskUsUniverse.Path -TaskName $TaskUsUniverse.Name -Xml (Get-UsUniverseTaskXml (Get-Date)) | Out-Null
+        }
+    }
+    if (-not $WhatIfPreference) {
+        $t = Get-ScheduledTask -TaskPath $TaskUsUniverse.Path -TaskName $TaskUsUniverse.Name
+        $xml = [xml](Export-ScheduledTask -TaskPath $TaskUsUniverse.Path -TaskName $TaskUsUniverse.Name)
+        $trigger = $xml.Task.Triggers.CalendarTrigger
+        Assert ($t.Actions[0].Execute -eq $Launcher -and $t.Actions[0].Arguments -eq $UsUniverseCmd) "task action: $($t.Actions[0].Execute) $($t.Actions[0].Arguments)"
+        Assert ($null -ne $trigger -and [string]$trigger.ScheduleByMonth.DaysOfMonth.Day -eq '1' -and ([string]$trigger.StartBoundary) -match 'T08:00:00') "task trigger is not the 1st at 08:00: $($xml.Task.Triggers.OuterXml)"
+        Assert ($t.Settings.ExecutionTimeLimit -eq 'PT1H' -and [string]$t.Settings.MultipleInstances -eq 'IgnoreNew' -and $t.Settings.StartWhenAvailable) "task settings: limit $($t.Settings.ExecutionTimeLimit), $($t.Settings.MultipleInstances), StartWhenAvailable $($t.Settings.StartWhenAvailable)"
+        Log ("  task {0}: {1}, next run {2}" -f $TaskUsUniverse.Name, $t.State, (Get-ScheduledTaskInfo -TaskPath $TaskUsUniverse.Path -TaskName $TaskUsUniverse.Name).NextRunTime)
+    }
+}
+
 # The three warnings deploy init gives while the S04 grade's history is short (deploy.rs generate): reported,
 # not fatal - the benchmark one stays until the benchmark backfill (ingest_benchmarks --from) has committed.
 function Write-HistoryWarnings([string[]]$Lines) {
@@ -1025,6 +1160,7 @@ function Step-E-Archive {
     $pairs += ,@((Join-Path $Bin 'stock-analysis.exe.new'), (Join-Path $ArchiveDir 'stock-analysis.exe.new'))
     $pairs += ,@($DeskExe, (Join-Path $ArchiveDir 'desk\stock-surface.exe'))
     $pairs += ,@((Join-Path $Bin 'stack-watchdog.ps1'), (Join-Path $ArchiveDir 'stack-watchdog.ps1'))
+    $pairs += ,@($UsUniverseCmd, (Join-Path $ArchiveDir 'us-universe.cmd'))
     foreach ($f in $DeployFiles) { $pairs += ,@((Join-Path $DeployDir $f), (Join-Path $ArchiveDir "deploy\$f")) }
     $pairs += ,@($OperatorToml, (Join-Path $ArchiveDir 'etc\deploy.toml'))
     $files = @()
@@ -1089,6 +1225,10 @@ function Step-F-Install {
     $newWd = Get-Sha $NewWatchdog
     Assert ($installedWd -eq $OldWatchdogSha -or $installedWd -eq $newWd) "C:\stock\bin\stack-watchdog.ps1 is neither the 09-29 version nor this one (sha $installedWd) - merge by hand"
     [void](Copy-Verified $NewWatchdog (Join-Path $Bin 'stack-watchdog.ps1'))
+    # 2b. STRATEGY 2's US universe, monthly (owner 2026-10-05): the release's us-universe.cmd beside us-universe.exe
+    #     (installed in 1), then the task "STOCK US universe monthly" - registered only once both are in place
+    [void](Copy-Verified (Join-Path $SrcTree 'scripts\ops\bin\us-universe.cmd') $UsUniverseCmd)
+    Register-UsUniverseTask
     # 3. desk dist
     $assetManifest = Join-Path $Etc "desk-asset-manifest-$Stamp.txt"
     if ($st.desk_stage) {
@@ -1177,6 +1317,13 @@ function Step-F-Install {
         $calendar = Export-HistoryCalendar
         $after = Get-HistoryOperatorText $after $calendar
         $edits += ", daily_history_from=$HistoryFrom, calendar=$($calendar.Path), universe from=$UniverseFrom, analysis_lake=$AnalysisLake, features_lake=$FeaturesLake"
+    }
+    # 5b. [markets.US] universe: the US liquidity universe's version valid on the next US session (Resolve-UsUniverse)
+    $us = Resolve-UsUniverse
+    if ($us) {
+        Log "  US universe: $($us.Path) ($($us.How))"
+        $after = Set-TomlLine $after '^universe = \{ source = "FILE", path = ''[^'']*'' \}' ("universe = {{ source = `"FILE`", path = '{0}' }}" -f $us.Path) 1 '[markets.US] FILE universe'
+        $edits += ", US universe=$($us.Path)"
     }
     if ($after -ne $before) {
         $changed = @(Compare-Object @($before -split "`r?`n") @($after -split "`r?`n") | ForEach-Object { '{0} {1}' -f $_.SideIndicator, $_.InputObject })
@@ -1710,7 +1857,7 @@ function Step-L-Summary {
     $gen = Get-Generations
     Log ("generations runtime {0} execution {1}" -f $gen['runtime.sqlite'], $gen['execution.sqlite'])
     Log (Get-HealthRows)
-    foreach ($t in @($TaskWatchdog, $TaskDeskSections, $TaskSurfaceRefresh)) {
+    foreach ($t in @($TaskWatchdog, $TaskDeskSections, $TaskSurfaceRefresh, $TaskUsUniverse)) {
         $task = Get-TaskOrNull $t.Path $t.Name
         Log ("task {0}: {1}" -f $t.Name, $(if ($task) { $task.State } else { 'absent' }))
     }
