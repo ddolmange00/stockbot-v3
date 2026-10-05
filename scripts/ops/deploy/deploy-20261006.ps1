@@ -11,9 +11,10 @@
   (nothing is rolled back automatically -- that is the lead's call: -Rollback).
 
     a  build      cargo build --release (CARGO_BUILD_JOBS=2) of every installed binary; the release's stockcore
-                  wheel (reused from <WheelRoot>\<commit> when no stock-py build input differs from the release,
-                  else built with maturin into <WheelRoot>\<release>); desk dist into a staging dir; C:\stock\src
-                  checked out at the release commit
+                  wheel (reused from <WheelRoot>\<commit> when no stock-py build input differs from the release -
+                  crates' tests/, benches/ and examples/ aside - the one venv-desk holds first; else built with
+                  maturin into <WheelRoot>\<release>); desk dist into a staging dir; C:\stock\src checked out at the
+                  release commit
     b  quiet      disable "\STOCK\STOCK Stack watchdog" and "\STOCK\STOCK Data desk_sections" (registered by hand
                   2026-10-04 23:07; it reads runtime.sqlite every 2 minutes)
     c  processes  no runner/desk process (stops only the desk serve, and only with -StopDesk)
@@ -24,7 +25,8 @@
                   task XML -> C:\stock\bin\archive-<stamp>\ (this run's record; -Rollback restores -RollbackArchive)
     f  install    binaries (desk copy included; a binary a task is running - stock-launch.exe runs every \STOCK\ task -
                   is renamed aside, never overwritten), watchdog, desk dist, the stockcore wheel into every -WheelVenvs
-                  environment whose stockcore.pyd is not the wheel's, ReleaseBundle, deploy.toml (release_bundle +
+                  environment whose stockcore.pyd is not the wheel's (the loaded one renamed aside likewise, busy or
+                  not), ReleaseBundle, deploy.toml (release_bundle +
                   [supervisor] start_timeout_ms + log_dir (rotated stack.log); unless -SkipHistory the S04 grade's D1
                   history: an exported calendar C:\stock\etc\calendar_<start>_<end>.json, [paths] calendar +
                   analysis_lake + features_lake, [calendar] range/revisions, daily_history_from, the KR LAKE_D1
@@ -210,6 +212,10 @@ $TaskSurfaceRefresh = @{ Path = '\STOCK\'; Name = 'STOCK Data surface_refresh' }
 # The runner-input tasks registered disabled on 2026-10-04, to run once Shadow runs: matched by the --phase their
 # wrapper takes (scripts/ops/data_jobs/symbol_features.py, runner_inputs.py) - the task names are not in the repo.
 $ShadowInputPhases = @('kr_status_hot', 'disclosures_kr', 'disclosures_us')
+# What no crate's library build reads (no src/ or build.rs include reaches into them - checked 2026-10-05): a
+# change there leaves a stockcore wheel as it was. The 6b97a409 rehearsal test (rust/stock-domain/tests) made
+# step a rebuild a wheel whose inputs had not moved.
+$WheelInputExcludes = @(':(exclude,glob)rust/*/tests/**', ':(exclude,glob)rust/*/benches/**', ':(exclude,glob)rust/*/examples/**')
 # The task runs the wrapper through stock-launch.exe (no window; the wrapper's exit code is the task result -
 # `conhost --headless cmd /c` reported 0 for every child, lead 2026-10-04). Other tasks: relaunch-tasks.ps1.
 $Launcher = 'C:\stock\bin\stock-launch.exe'
@@ -532,12 +538,16 @@ function Get-VenvPydSha([string]$Venv) {
 }
 
 # The wheel this release uses: one under -WheelRoot whose directory names a commit (an ancestor of the release)
-# from which no stock-py build input differs - the release's own directory first, else the newest such commit -
-# or, none, one built here from this tree (clean under rust/, checked in a) into <WheelRoot>\<release short>.
-# A directory's name is the commit its wheel was built from, on a clean tree: the convention this relies on.
+# from which no stock-py build input differs ($WheelInputExcludes aside) - first the one whose stockcore.pyd
+# venv-desk already holds (f then installs nothing; a rebuild from the same inputs is another pyd, its PE
+# timestamp), then the release's own directory, then the newest such commit - or, none, one built here from this
+# tree (clean under rust/, checked in a) into <WheelRoot>\<release short>. A directory's name is the commit its
+# wheel was built from, on a clean tree: the convention this relies on. Step a picks again on every run, so a
+# re-run replaces the wheel deploy-state.json recorded.
 function Resolve-ReleaseWheel([string]$Release) {
     $inputs = Get-StockPyInputs
-    Log ("stock-py build inputs: {0}" -f ($inputs -join ' '))
+    Log ("stock-py build inputs: {0} (less {1})" -f ($inputs -join ' '), ($WheelInputExcludes -join ' '))
+    $held = Get-VenvPydSha (Join-Path $StockRoot 'venv-desk')
     $best = $null
     $dirs = @(if (Test-Path -LiteralPath $WheelRoot) { Get-ChildItem -LiteralPath $WheelRoot -Directory })
     foreach ($dir in $dirs) {
@@ -547,16 +557,22 @@ function Resolve-ReleaseWheel([string]$Release) {
         if ($rev.ExitCode -ne 0) { continue }
         $commit = $rev.Text.Trim()
         if ((Invoke-Native 'git' @('-C', $Repo, 'merge-base', '--is-ancestor', $commit, $Release)).ExitCode -ne 0) { continue }
-        $same = Invoke-Native 'git' (@('-C', $Repo, 'diff', '--quiet', $commit, $Release, '--') + $inputs)
+        $same = Invoke-Native 'git' (@('-C', $Repo, 'diff', '--quiet', $commit, $Release, '--') + $inputs + $WheelInputExcludes)
         if ($same.ExitCode -ne 0) { Log "  wheel $($dir.Name): stock-py inputs differ from the release"; continue }
         $time = [long]((Invoke-Native 'git' @('-C', $Repo, 'log', '-1', '--format=%ct', $commit)).Text.Trim())
         $own = ($commit -eq $Release)
-        if (-not $best -or ($own -and -not $best.Own) -or ($own -eq $best.Own -and $time -gt $best.Time)) {
-            $best = [pscustomobject]@{ Path = $files[0].FullName; Commit = $commit; Time = $time; Own = $own }
+        $pyd = $null
+        try { $pyd = Get-WheelPydSha $files[0].FullName } catch { }
+        $inVenv = ($null -ne $held -and $pyd -eq $held)
+        $better = (-not $best) -or ($inVenv -and -not $best.InVenv) -or
+                  ($inVenv -eq $best.InVenv -and (($own -and -not $best.Own) -or ($own -eq $best.Own -and $time -gt $best.Time)))
+        if ($better) {
+            $best = [pscustomobject]@{ Path = $files[0].FullName; Commit = $commit; Time = $time; Own = $own; InVenv = $inVenv }
         }
     }
     if ($best) {
-        Log ("stockcore wheel {0} (built at {1}; no stock-py input differs in the release) sha256 {2}" -f $best.Path, $best.Commit.Substring(0, 8), (Get-Sha $best.Path))
+        $why = if ($best.InVenv) { 'venv-desk holds its stockcore.pyd' } elseif ($best.Own) { "the release's own" } else { 'the newest with the same inputs' }
+        Log ("stockcore wheel {0} (built at {1}; no stock-py input differs in the release; {2}) sha256 {3}" -f $best.Path, $best.Commit.Substring(0, 8), $why, (Get-Sha $best.Path))
         return $best.Path
     }
     $out = Join-Path $WheelRoot $Release.Substring(0, 8)
@@ -579,15 +595,20 @@ function Resolve-ReleaseWheel([string]$Release) {
 }
 
 # An environment's Python processes: its Scripts\python.exe / pythonw.exe launchers (the interpreter each starts is
-# its child). A one-off job importing stockcore while it was replaced was cut off on 2026-10-05.
+# its child). Counted for the log: they keep the stockcore.pyd they loaded until they exit.
 function Get-VenvPythons([string]$Venv) {
     $scripts = (Join-Path $Venv 'Scripts').TrimEnd('\') + '\'
     return @(Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe'" |
         Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($scripts, [System.StringComparison]::OrdinalIgnoreCase) })
 }
 
-# The wheel into every -WheelVenvs environment whose stockcore.pyd is not the wheel's: after its Python processes
-# are gone (10 minutes at most), pip --force-reinstall --no-deps --no-index, read back, imported once.
+# The wheel into every -WheelVenvs environment whose stockcore.pyd is not the wheel's, busy or not: venv-desk is
+# never idle (the analysis_requests watcher, hours of minute backfill). The loaded stockcore.pyd is renamed aside
+# first - Windows refuses to overwrite a loaded image, not to rename it, and a job holding it keeps the renamed
+# file - then pip --force-reinstall --no-deps --no-index puts the new one in (pip skips the RECORD path that is
+# gone), it is read back and imported once, and the renamed files nothing holds are deleted; one still held stays
+# for a later sweep (Remove-OldPyds; l lists them). A failed pip puts the renamed pyd back. A job starting in those
+# seconds can miss the module once; the import here is the guard that the environment imports again.
 function Install-WheelIntoVenvs([string]$WheelPath) {
     $want = Get-WheelPydSha $WheelPath
     Assert ($null -ne $want) "$WheelPath holds no stockcore/stockcore.pyd"
@@ -595,16 +616,22 @@ function Install-WheelIntoVenvs([string]$WheelPath) {
         $py = Join-Path $venv 'Scripts\python.exe'
         Assert (Test-Path -LiteralPath $py) "missing $py (-WheelVenvs)"
         $have = Get-VenvPydSha $venv
-        if ($null -ne $have -and $have -eq $want) { Log "  stockcore in $venv is the wheel's"; continue }
-        for ($i = 0; $i -lt 60 -and -not $WhatIfPreference; $i++) {
-            $busy = @(Get-VenvPythons $venv)
-            if ($busy.Count -eq 0) { break }
-            Log ("  {0}: python running ({1}) - waiting 10 s ({2}/60)" -f $venv, (($busy | ForEach-Object { "#$($_.ProcessId)" }) -join ' '), ($i + 1))
-            Start-Sleep -Seconds 10
+        if ($null -ne $have -and $have -eq $want) { Log "  stockcore in $venv is the wheel's"; Remove-OldPyds $venv; continue }
+        $pyd = Join-Path $venv 'Lib\site-packages\stockcore\stockcore.pyd'
+        $aside = $null
+        if (Test-Path -LiteralPath $pyd -PathType Leaf) {
+            $aside = '{0}.old-{1}-{2}' -f $pyd, $Stamp, (Get-Date -Format 'HHmmss')
+            $busy = @(Get-VenvPythons $venv).Count
+            Invoke-Change "rename $pyd -> $(Split-Path -Leaf $aside) ($busy python process(es) of $venv running)" {
+                Rename-Item -LiteralPath $pyd -NewName (Split-Path -Leaf $aside)
+            }
         }
-        Assert (@(Get-VenvPythons $venv).Count -eq 0) "$venv still runs python after 10 minutes - stockcore is not replaced under a running job"
         Invoke-Change "pip install --force-reinstall --no-deps --no-index $WheelPath into $venv" {
             $r = Invoke-Native $py @('-m', 'pip', 'install', '--force-reinstall', '--no-deps', '--no-index', '--disable-pip-version-check', $WheelPath)
+            if ($r.ExitCode -ne 0 -and $aside -and -not (Test-Path -LiteralPath $pyd) -and (Test-Path -LiteralPath $aside)) {
+                Rename-Item -LiteralPath $aside -NewName (Split-Path -Leaf $pyd)
+                Log "  pip failed: the previous stockcore.pyd is back in $venv"
+            }
             Assert ($r.ExitCode -eq 0) "pip install into $venv exit $($r.ExitCode): $($r.Text)"
         }
         if (-not $WhatIfPreference) {
@@ -613,7 +640,18 @@ function Install-WheelIntoVenvs([string]$WheelPath) {
             $probe = Invoke-Native $py @('-c', 'import stockcore; print(stockcore.__file__)')
             Assert ($probe.ExitCode -eq 0) "import stockcore in ${venv}: $($probe.Text)"
             Log "  stockcore in $venv replaced ($have -> $want): $($probe.Text.Trim())"
+            Remove-OldPyds $venv
         }
+    }
+}
+
+# The renamed stockcore.pyd files of an environment: deleted when nothing holds them any more; one a running job
+# still holds is left, and said, for a later sweep.
+function Remove-OldPyds([string]$Venv) {
+    $dir = Join-Path $Venv 'Lib\site-packages\stockcore'
+    foreach ($old in @(Get-ChildItem -LiteralPath $dir -Filter 'stockcore.pyd.old-*' -File -ErrorAction SilentlyContinue)) {
+        if (Test-FileInUse $old.FullName) { Log "  $($old.FullName) is still held by a running job - left for a later sweep"; continue }
+        Invoke-Change "delete $($old.FullName) (nothing holds it)" { Remove-Item -LiteralPath $old.FullName -Force }
     }
 }
 
@@ -1422,7 +1460,12 @@ function Step-L-Summary {
     Log "wheel    $($st.wheel)"
     if ($st.wheel -and (Test-Path -LiteralPath ([string]$st.wheel))) {
         $wantPyd = Get-WheelPydSha ([string]$st.wheel)
-        foreach ($venv in $WheelVenvs) { Log ("  stockcore {0}: {1}" -f $venv, $(if ((Get-VenvPydSha $venv) -eq $wantPyd) { 'the wheel' } else { 'NOT the wheel' })) }
+        foreach ($venv in $WheelVenvs) {
+            Log ("  stockcore {0}: {1}" -f $venv, $(if ((Get-VenvPydSha $venv) -eq $wantPyd) { 'the wheel' } else { 'NOT the wheel' }))
+            foreach ($old in @(Get-ChildItem -LiteralPath (Join-Path $venv 'Lib\site-packages\stockcore') -Filter 'stockcore.pyd.old-*' -File -ErrorAction SilentlyContinue)) {
+                Log "    renamed aside in f, delete once its job has exited: $($old.FullName)"
+            }
+        }
     }
     $gen = Get-Generations
     Log ("generations runtime {0} execution {1}" -f $gen['runtime.sqlite'], $gen['execution.sqlite'])
