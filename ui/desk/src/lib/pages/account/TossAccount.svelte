@@ -98,7 +98,7 @@
             </div>
             <div>
               <dt>USD/KRW</dt>
-              <dd class="tnum">{c?.fx.rate ? plainText(c.fx.rate) : '—'}{#if c?.fx.status && c.fx.status !== 'OK'} <Mark label="환율" reason={`${say('capital', c.fx.status)}${c.fx.as_of ? ` · 기준 ${kstStamp(c.fx.as_of, now.ms)}` : ''} — 6시간을 넘긴 환율로는 원화 환산하지 않음`} />{/if}</dd>
+              <dd class="tnum">{c?.fx.rate ? plainText(c.fx.rate) : '—'}{#if c?.fx.status && c.fx.status !== 'OK'} <Mark label="환율" reason={`${say('capital', c.fx.status)}${c.fx.as_of ? ` · 기준 ${kstStamp(c.fx.as_of, now.ms)}` : ''} — ${c.fx.status === 'MARKET_CLOSED_CLOSE' ? '외환 휴장 동안 마지막 마감 환율로 원화 환산함' : '6시간을 넘긴 환율로는 원화 환산하지 않음'}`} />{/if}</dd>
             </div>
           </dl>
           {#each gapsFor(d, ['combined_realized']) as g (g.field)}<ContractGap field={GAP_LABEL[g.field] ?? g.field} reason={g.reason} compact />{/each}

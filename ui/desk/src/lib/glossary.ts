@@ -1056,6 +1056,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     INCOMPLETE: '구성 값 부족',
     USD_CASH_UNKNOWN: 'USD 예수금 모름',
     FX_UNUSABLE: '환율 사용 불가',
+    MARKET_CLOSED_CLOSE: '휴장 중 종가',
     STALE: '낡음',
     MISSING: '없음',
   },

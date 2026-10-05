@@ -48,6 +48,68 @@ pub const ANALYSIS_JOB_SCHEMA: &str = "analyze_symbol_job.v1";
 pub const CAPITAL_FLOW_MIN_KRW: &str = "10000";
 /// `CAPITAL_FX_MAX_AGE_SEC`: six hours.
 pub const CAPITAL_FX_MAX_AGE_US: i64 = 6 * 3600 * 1_000_000;
+/// How long after the FX week's close (Friday 17:00 New York) the last
+/// quote's own instant may fall and still be the week's closing rate.
+pub const CAPITAL_FX_CLOSE_GRACE_US: i64 = 15 * 60 * 1_000_000;
+
+/// Whether a USD/KRW rate `fx_age_us` old at `now_us` converts USD cash, and
+/// the capital snapshot's `fx.status`: `OK` (six hours at most), the week's
+/// `MARKET_CLOSED_CLOSE` while the FX market is closed ([`fx_weekend_closure`]),
+/// else `STALE`; `MISSING` without a positive rate.
+pub fn fx_verdict(
+    rate_positive: bool,
+    fx_age_us: Option<i64>,
+    now_us: i64,
+) -> (bool, &'static str) {
+    if !rate_positive {
+        return (false, "MISSING");
+    }
+    let Some(age) = fx_age_us else {
+        return (false, "STALE");
+    };
+    if age <= CAPITAL_FX_MAX_AGE_US {
+        return (true, "OK");
+    }
+    // A quote from the last six hours before the FX week closed stands as
+    // the closing rate while the market is closed.
+    let as_of_us = now_us - age;
+    let closing = fx_weekend_closure(now_us).is_some_and(|(start_us, _)| {
+        as_of_us >= start_us - CAPITAL_FX_MAX_AGE_US
+            && as_of_us <= start_us + CAPITAL_FX_CLOSE_GRACE_US
+    });
+    if closing {
+        (true, "MARKET_CLOSED_CLOSE")
+    } else {
+        (false, "STALE")
+    }
+}
+
+/// The FX week's closure the instant `now_us` falls in — Friday 17:00 to
+/// Sunday 17:00 New York, as `(start_us, end_us)` in UTC µs — or `None` when
+/// the market is open. USD/KRW does not trade then, so no quote is younger
+/// than the closing one (대표님 2026-10-05: the closing rate stands through
+/// the closure). Holidays are not modelled: the six-hour rule applies.
+pub fn fx_weekend_closure(now_us: i64) -> Option<(i64, i64)> {
+    use chrono::{Datelike, Duration, TimeZone, Weekday};
+    use chrono_tz::America::New_York;
+    let now = chrono::DateTime::from_timestamp_micros(now_us)?.with_timezone(&New_York);
+    let back = match now.weekday() {
+        Weekday::Fri => 0,
+        Weekday::Sat => 1,
+        Weekday::Sun => 2,
+        _ => return None,
+    };
+    let friday = now.date_naive() - Duration::days(back);
+    let start = New_York
+        .from_local_datetime(&friday.and_hms_opt(17, 0, 0)?)
+        .single()?;
+    let end = New_York
+        .from_local_datetime(&(friday + Duration::days(2)).and_hms_opt(17, 0, 0)?)
+        .single()?;
+    let (start_us, end_us) = (start.timestamp_micros(), end.timestamp_micros());
+    (start_us <= now_us && now_us < end_us).then_some((start_us, end_us))
+}
+
 /// `_SETTLEMENT_LAG_MAX_DAYS`.
 pub const SETTLEMENT_LAG_MAX_DAYS: i64 = 10;
 /// The analysis job's provenance: the process that opens the review.
@@ -411,14 +473,7 @@ pub fn capital_snapshot(snapshot: &StoredSnapshot, fx: Option<&UsdKrw>) -> Optio
         .and_then(fromisoformat_utc)
         .map(|(at, _)| now_us - at);
     let rate_positive = rate.is_some_and(PyDec::is_positive);
-    let fx_usable = rate_positive && fx_age_us.is_some_and(|age| age <= CAPITAL_FX_MAX_AGE_US);
-    let fx_status = if fx_usable {
-        "OK"
-    } else if rate_positive {
-        "STALE"
-    } else {
-        "MISSING"
-    };
+    let (fx_usable, fx_status) = fx_verdict(rate_positive, fx_age_us, now_us);
     let mut cash_usd_krw: Option<PyDec> = None;
     let mut nav: Option<PyDec> = None;
     let (status, blank_reason) = match (&holdings, &cash_krw, &cash_usd) {
