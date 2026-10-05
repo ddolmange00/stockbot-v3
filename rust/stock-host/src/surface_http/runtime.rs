@@ -7,7 +7,7 @@
 //! | `ui.runtime_account.v1` | `/api/v1/runtime/account?market=[&account=]` | every tick, per market; with `account=` on request ([`account_named`]) |
 //! | `ui.runtime_health.v1` | `/api/v1/runtime/system` | every tick |
 //! | `ui.runtime_holding_events.v1` | `/api/v1/runtime/holding-events?market=` | request time ([`holding_events`]) |
-//! | `ui.runtime_paper.v1` · `ui.runtime_venue_compare.v1` | `/api/v1/runtime/paper?market=&account=` · `/api/v1/runtime/venue-compare?market=&account=` | request time ([`paper`]) |
+//! | `ui.runtime_paper.v1` · `ui.runtime_venue_compare.v1` · `ui.runtime_paper_accounts.v1` | `/api/v1/runtime/paper?market=&account=` · `/api/v1/runtime/venue-compare?market=&account=` · `/api/v1/runtime/paper-accounts` | request time ([`paper`]) |
 //! | `ui.runtime_lane.v1` · `ui.runtime_candidate.v1` · `ui.runtime_position.v1` · `ui.runtime_no_trade.v1` | request time | [`lane`], [`candidate`], [`position`], [`no_trade`] |
 //!
 //! Nothing here computes a price, a P&L, a score or a verdict: the current

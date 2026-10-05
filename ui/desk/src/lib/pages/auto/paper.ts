@@ -755,3 +755,143 @@ export function signedText(value: string | number | null, currency: string | nul
   const plus = !text.startsWith('-') && /[1-9]/.test(text) ? '+' : '';
   return currency === null ? `${plus}${decimalText(text)}` : `${plus}${moneyText(text, currency)}`;
 }
+
+// ─────────────── ui.runtime_paper_accounts.v1 (요청 때 읽음, 계좌 선택 없음) ───────────────
+//
+// 러너의 모의 계좌 상태 파일(`paper_account_status.json`) 투영 — 계좌마다 러너 편입(OPEN) · 제외(EXCLUDED)와 그 사유 코드 · 문장, 장부 개설
+// 기록, 대회 목록 종목 수, 배포 설정의 선언 여부, 그리고 그 파일을 지금 러너 프로세스가 썼는지(서버 판정). 선언도 기록도 없으면 서버가
+// NOT_DECLARED + 사유를 싣는다 — 화면은 그 줄만 그리고, 없는 값을 채우지 않는다.
+
+export const PAPER_ACCOUNTS_SCHEMA = 'ui.runtime_paper_accounts.v1';
+
+/** 배포 하나의 러너 상태 파일(서버 `files[]`, 계좌 행의 `file`). */
+export interface RunnerFile extends VenueFile {
+  status: string;
+  accounts: number | null;
+  blank_reason: string | null;
+}
+
+/** 러너가 장부를 연 근거(서버 `opening` — 개설 현금은 10진 문자열, 시각은 ISO). */
+export interface RunnerOpening {
+  opening_cash: string | null;
+  venue: string | null;
+  deposit_source_tr: string | null;
+  deposit_as_of: string | null;
+  held_instruments: number | null;
+  cash_source_tr: string | null;
+  cash_as_of: string | null;
+  observed_at: string | null;
+  opened_at: string | null;
+  config_sha256: string | null;
+}
+
+/** 계좌 한 줄 — 러너 기록(REPORTED) 또는 선언됐으나 기록 없음(NOT_REPORTED · UNREADABLE). */
+export interface RunnerAccount {
+  account_id: string;
+  market: string | null;
+  declared: boolean;
+  contest: string | null;
+  status: string;
+  execution_mode: string | null;
+  state: string | null;
+  reason_code: string | null;
+  detail: string | null;
+  opening: RunnerOpening | null;
+  tradable_instruments: number | null;
+  tradable_not_ready: string | null;
+  file: RunnerFile | null;
+  blank_reason: string | null;
+}
+
+export interface PaperAccountsData {
+  status: string;
+  blank_reason: string | null;
+  accounts: RunnerAccount[];
+  files: RunnerFile[];
+  gaps: PaperGap[];
+}
+
+function parseRunnerFile(value: unknown, path: string): RunnerFile {
+  const base = parseVenueFile(value, path);
+  if (base === null) fail(path, '러너 상태 파일 객체', value);
+  const f = obj(value, path);
+  return {
+    ...base,
+    status: str(has(f, 'status', path), `${path}.status`),
+    accounts: intOrNullOf(has(f, 'accounts', path), `${path}.accounts`),
+    blank_reason: strOrNull(has(f, 'blank_reason', path), `${path}.blank_reason`),
+  };
+}
+
+function parseRunnerOpening(value: unknown, path: string): RunnerOpening | null {
+  if (value === null) return null;
+  const o = obj(value, path);
+  const s = (k: string) => strOrNull(has(o, k, path), `${path}.${k}`);
+  const t = (k: string) => timeOrNull(has(o, k, path), `${path}.${k}`);
+  return {
+    opening_cash: decimalOrNull(has(o, 'opening_cash', path), `${path}.opening_cash`),
+    venue: s('venue'),
+    deposit_source_tr: s('deposit_source_tr'),
+    deposit_as_of: t('deposit_as_of'),
+    held_instruments: intOrNullOf(has(o, 'held_instruments', path), `${path}.held_instruments`),
+    cash_source_tr: s('cash_source_tr'),
+    cash_as_of: t('cash_as_of'),
+    observed_at: t('observed_at'),
+    opened_at: t('opened_at'),
+    config_sha256: s('config_sha256'),
+  };
+}
+
+function parseRunnerAccount(value: unknown, path: string): RunnerAccount {
+  const o = obj(value, path);
+  const s = (k: string) => strOrNull(has(o, k, path), `${path}.${k}`);
+  const file = has(o, 'file', path);
+  return {
+    account_id: str(has(o, 'account_id', path), `${path}.account_id`),
+    market: s('market'),
+    declared: boolOf(has(o, 'declared', path), `${path}.declared`),
+    contest: s('contest'),
+    status: str(has(o, 'status', path), `${path}.status`),
+    execution_mode: s('execution_mode'),
+    state: s('state'),
+    reason_code: s('reason_code'),
+    detail: s('detail'),
+    opening: parseRunnerOpening(has(o, 'opening', path), `${path}.opening`),
+    tradable_instruments: intOrNullOf(has(o, 'tradable_instruments', path), `${path}.tradable_instruments`),
+    tradable_not_ready: s('tradable_not_ready'),
+    file: file === null ? null : parseRunnerFile(file, `${path}.file`),
+    blank_reason: s('blank_reason'),
+  };
+}
+
+function parsePaperAccountsData(value: unknown, path: string): PaperAccountsData {
+  const o = obj(value, path);
+  return {
+    status: str(has(o, 'status', path), `${path}.status`),
+    blank_reason: strOrNull(has(o, 'blank_reason', path), `${path}.blank_reason`),
+    accounts: list(has(o, 'accounts', path), `${path}.accounts`, parseRunnerAccount),
+    files: list(has(o, 'files', path), `${path}.files`, parseRunnerFile),
+    gaps: parseGapList(has(o, 'gaps', path), `${path}.gaps`),
+  };
+}
+
+export type PaperAccountsEnvelope = Envelope<typeof PAPER_ACCOUNTS_SCHEMA, PaperAccountsData>;
+
+export function parsePaperAccountsModel(raw: unknown): PaperAccountsEnvelope {
+  return parseEnvelope(raw, PAPER_ACCOUNTS_SCHEMA, parsePaperAccountsData);
+}
+
+/** `ui.runtime_paper_accounts.v1` 주소(인자 없음 — 모든 배포의 모의 계좌). */
+export function paperAccountsPath(): string {
+  return '/api/v1/runtime/paper-accounts';
+}
+
+/** 고른 계좌의 러너 줄 — 계좌 ID 가 같고 시장이 같거나 서버가 시장을 싣지 못한 줄. */
+export function runnerRow(data: PaperAccountsData | null, account: Pick<VenueAccount, 'market' | 'account_id'>): RunnerAccount | null {
+  return data?.accounts.find((r) => r.account_id === account.account_id && (r.market === null || r.market === account.market)) ?? null;
+}
+
+/** 계좌 목록이 KIS 모의투자로 싣지 않은 러너 · 선언 계좌 — 데스크와 자동매매가 어긋나는 자리라 숨기지 않는다. */
+export function unlistedRunnerAccounts(data: PaperAccountsData | null, paper: readonly VenueAccount[]): RunnerAccount[] {
+  return (data?.accounts ?? []).filter((r) => !paper.some((a) => a.account_id === r.account_id && (r.market === null || r.market === a.market)));
+}

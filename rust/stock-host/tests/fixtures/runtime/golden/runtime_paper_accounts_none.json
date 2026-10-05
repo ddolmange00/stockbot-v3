@@ -1,0 +1,77 @@
+{
+  "data": {
+    "accounts": [],
+    "blank_reason": "모의 계좌 미선언 — 배포 설정에 paper 선언이 없고 러너 상태 파일(paper_account_status.json)도 없음",
+    "files": [
+      {
+        "accounts": null,
+        "age_sec": null,
+        "blank_reason": "러너 모의 계좌 상태 파일 없음 — 모의 계좌를 선언한 배포의 러너가 기동하면 씀",
+        "freshness": "NOT_JUDGED",
+        "freshness_reason": null,
+        "path": "<state>/paper_account_status.json",
+        "produced_at": null,
+        "producer": null,
+        "stale_after_sec": null,
+        "status": "MISSING"
+      }
+    ],
+    "gaps": [
+      {
+        "field": "account_as_of",
+        "reason": "러너 상태 파일은 계좌별 시각을 싣지 않음 — 그 계좌 상태의 시각은 파일 기록 시각(produced_at)"
+      }
+    ],
+    "status": "NOT_DECLARED"
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "name": "shadow_config",
+      "path": "<state>/shadow_config.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "runtime_db",
+      "path": "<state>/runtime.sqlite",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "execution_db",
+      "path": "<state>/execution.sqlite",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "health_stockctl",
+      "path": "<state>/health/stockctl.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "health_service",
+      "path": "<state>/health/stock-execd.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "health_service",
+      "path": "<state>/health/stock-runtime.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "health_service",
+      "path": "<state>/health/stock-surface.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": "러너 모의 계좌 상태 파일 없음 — 모의 계좌를 선언한 배포의 러너가 기동하면 씀",
+      "name": "paper_account_status",
+      "path": "<state>/paper_account_status.json",
+      "status": "MISSING"
+    }
+  ]
+}

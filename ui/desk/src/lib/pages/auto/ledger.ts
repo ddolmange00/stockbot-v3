@@ -60,6 +60,8 @@ export const GAP_LABEL: Readonly<Record<string, string>> = {
   // 모의투자 탭 2단계(ui.runtime_paper.v1)
   broker_total_eval: '브로커 총평가금액',
   broker_holdings: '브로커 잔고의 종목별 보유',
+  // 러너 모의 계좌(ui.runtime_paper_accounts.v1)
+  account_as_of: '러너 모의 계좌 상태의 계좌별 시각',
 };
 
 export function gapLabel(field: string): string {

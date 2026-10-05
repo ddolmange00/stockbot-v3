@@ -7,20 +7,28 @@ import { ContractError } from '../../data/guard';
 import { fixtureTopic, goldenEnvelope } from '../../fixtures/index';
 import paperGolden from '../../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_paper_kr.json';
 import compareGolden from '../../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_venue_compare_kr.json';
+import runnerGolden from '../../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_paper_accounts_kr.json';
+import runnerNoneGolden from '../../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_paper_accounts_none.json';
+import runnerRestatedGolden from '../../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_paper_accounts_restated.json';
 import {
   COMPARE_SCHEMA,
+  PAPER_ACCOUNTS_SCHEMA,
   PAPER_SCHEMA,
   accountPath,
   comparePath,
   conditionText,
   paperAccounts,
+  paperAccountsPath,
   paperPath,
   parseAccountList,
   parseCompareModel,
+  parsePaperAccountsModel,
   parsePaperBook,
   parsePaperModel,
+  runnerRow,
   signedText,
   undeterminedAccounts,
+  unlistedRunnerAccounts,
   venueWord,
   type VenueAccount,
 } from './paper';
@@ -207,5 +215,90 @@ describe('Shadow 대 모의 비교(ui.runtime_venue_compare.v1)', () => {
   it('주소', () => {
     expect(paperPath('KR', 'KR-PAPER-1')).toBe('/api/v1/runtime/paper?market=KR&account=KR-PAPER-1');
     expect(comparePath('KR', 'KR-PAPER-1')).toBe('/api/v1/runtime/venue-compare?market=KR&account=KR-PAPER-1');
+  });
+});
+
+// ── 러너 모의 계좌(ui.runtime_paper_accounts.v1) — 입력은 Rust 생산자 골든(surface_runtime.rs) ──
+
+const runnerEnv = (golden: unknown): Loose =>
+  structuredClone(goldenEnvelope(PAPER_ACCOUNTS_SCHEMA, 'f1a0c3e5b7d91b03', RUNTIME_NOW, golden as GoldenArg)) as Loose;
+
+const PAPER_LISTED: VenueAccount = {
+  market: 'KR',
+  account_id: 'KR-PAPER-1',
+  venue_kind: 'KIS_PAPER',
+  execution_mode: 'PAPER',
+  execution_mode_source: 'SHADOW_CONFIG',
+  blank_reason: null,
+};
+
+describe('러너 모의 계좌(ui.runtime_paper_accounts.v1)', () => {
+  it('모의 계좌 미선언 ① 러너 상태 파일 없음(생산자 골든) — 서버 NOT_DECLARED + 사유, 계좌 없음', () => {
+    const d = parsePaperAccountsModel(runnerEnv(runnerNoneGolden)).data;
+    expect(d.status).toBe('NOT_DECLARED');
+    expect(d.blank_reason).toMatch(/^모의 계좌 미선언 — /);
+    expect(d.blank_reason).toMatch(/paper_account_status\.json\)도 없음/);
+    expect(d.accounts).toEqual([]);
+    expect(d.files.map((f) => f.status)).toEqual(['MISSING']);
+    expect(d.files[0].produced_at).toBeNull();
+    expect(unlistedRunnerAccounts(d, [])).toEqual([]);
+  });
+
+  it('모의 계좌 미선언 ② 러너가 계좌 없음으로 다시 쓴 파일(생산자 골든) — 같은 상태, 사유에 기록 시각', () => {
+    const d = parsePaperAccountsModel(runnerEnv(runnerRestatedGolden)).data;
+    expect(d.status).toBe('NOT_DECLARED');
+    expect(d.blank_reason).toMatch(/러너가 모의 계좌 없음으로 기록\(/);
+    expect(d.accounts).toEqual([]);
+    expect(d.files.map((f) => [f.status, f.accounts])).toEqual([
+      ['MISSING', null],
+      ['LOADED', 0],
+    ]);
+    expect(d.files[1].freshness).toBe('FRESH');
+    expect(d.files[1].produced_at).not.toBeNull();
+  });
+
+  it('선언 · 러너 편입(생산자 골든) — 상태 · 개설 기록 · 기록 프로세스 판정은 서버 값 그대로', () => {
+    const d = parsePaperAccountsModel(runnerEnv(runnerGolden)).data;
+    expect(d.status).toBe('DECLARED');
+    expect(d.blank_reason).toBeNull();
+    const r = runnerRow(d, PAPER_LISTED)!;
+    expect(r.status).toBe('REPORTED');
+    expect(r.declared).toBe(true);
+    expect(r.contest).toBe('hantoo_mtb_2026');
+    expect(r.state).toBe('OPEN');
+    expect(r.reason_code).toBeNull();
+    expect(r.opening?.opening_cash).toBe('100000000');
+    expect(r.opening?.deposit_source_tr).toBe('VTTC8434R');
+    expect(r.opening?.held_instruments).toBe(0);
+    expect(r.opening?.opened_at).not.toBeNull();
+    expect(r.tradable_instruments).toBe(3);
+    expect(r.file?.freshness).toBe('FRESH');
+    expect(r.file?.freshness_reason).toMatch(/pid 4201/);
+    expect(d.gaps.map((g) => g.field)).toEqual(['account_as_of']);
+    // 시장이 다르면 같은 ID 라도 그 계좌가 아니다.
+    expect(runnerRow(d, { market: 'US', account_id: 'KR-PAPER-1' })).toBeNull();
+  });
+
+  it('계좌 목록이 KIS 모의투자로 싣지 않은 러너 계좌는 따로 드러난다(데스크 · 자동매매가 어긋나는 자리)', () => {
+    const d = parsePaperAccountsModel(runnerEnv(runnerGolden)).data;
+    expect(unlistedRunnerAccounts(d, [PAPER_LISTED])).toEqual([]);
+    expect(unlistedRunnerAccounts(d, []).map((r) => r.account_id)).toEqual(['KR-PAPER-1']);
+    expect(unlistedRunnerAccounts(d, [{ ...PAPER_LISTED, market: 'US' }]).map((r) => r.account_id)).toEqual(['KR-PAPER-1']);
+  });
+
+  it('계약 밖 응답은 ContractError(필드 누락 · 선언 여부가 불리언 아님 · 개설 현금이 빈 문자열)', () => {
+    const missing = runnerEnv(runnerGolden);
+    delete missing.data.accounts[0].state;
+    expect(() => parsePaperAccountsModel(missing)).toThrow(ContractError);
+    const odd = runnerEnv(runnerGolden);
+    odd.data.accounts[0].declared = 'yes';
+    expect(() => parsePaperAccountsModel(odd)).toThrow(ContractError);
+    const blank = runnerEnv(runnerGolden);
+    blank.data.accounts[0].opening.opening_cash = '';
+    expect(() => parsePaperAccountsModel(blank)).toThrow(ContractError);
+  });
+
+  it('주소는 인자 없음(모든 배포의 모의 계좌)', () => {
+    expect(paperAccountsPath()).toBe('/api/v1/runtime/paper-accounts');
   });
 });

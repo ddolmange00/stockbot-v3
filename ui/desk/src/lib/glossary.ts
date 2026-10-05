@@ -188,6 +188,11 @@ export type Domain =
   | 'reconcileState'
   | 'conditionStatus'
   | 'presence'
+  // 러너 모의 계좌(ui.runtime_paper_accounts.v1) — 러너 상태 파일 `paper_account_status.v1` 코드 · 선언 상태
+  | 'runnerPaperState'
+  | 'runnerPaperReason'
+  | 'runnerReport'
+  | 'paperDeclaration'
   | 'thesisType'
   | 'expectedPath'
   | 'predicate'
@@ -2439,6 +2444,29 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     BOTH: '양쪽',
     PAPER_ONLY: '모의만',
     SHADOW_ONLY: 'Shadow 만',
+  },
+  /** 러너가 모의 계좌를 계획하는지(`paper_account_status.v1` state). */
+  runnerPaperState: {
+    OPEN: '러너 편입',
+    EXCLUDED: '러너 제외',
+  },
+  /** 러너가 모의 계좌를 뺀 사유 코드(`PAPER_ACCOUNT_*`). */
+  runnerPaperReason: {
+    PAPER_ACCOUNT_NOT_OPENED: '모의 장부 미개설',
+    PAPER_ACCOUNT_HOLDINGS_PRESENT: '브로커 잔고에 보유 종목 있음',
+  },
+  /** 러너 상태 파일에 이 계좌가 어떻게 있는지(서버 `accounts[].status`). */
+  runnerReport: {
+    REPORTED: '러너 기록 있음',
+    NOT_REPORTED: '선언됐으나 러너 기록 없음',
+    UNREADABLE: '러너 상태 파일을 읽지 못함',
+  },
+  /** 모의 계좌 선언 상태(서버 `status`). */
+  paperDeclaration: {
+    DECLARED: '모의 계좌 선언됨',
+    NOT_DECLARED: '모의 계좌 미선언',
+    UNREADABLE: '선언 여부 확인 불가',
+    NOT_CONFIGURED: '러너 상태 폴더 미지정',
   },
   planStarter: {
     STARTER_IMMEDIATE: '지금 조건 충족',

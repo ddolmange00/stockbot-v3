@@ -1,0 +1,158 @@
+{
+  "data": {
+    "accounts": [
+      {
+        "account_id": "KR-PAPER-1",
+        "blank_reason": null,
+        "contest": "hantoo_mtb_2026",
+        "declared": true,
+        "detail": null,
+        "execution_mode": "PAPER",
+        "file": {
+          "accounts": 1,
+          "age_sec": 60,
+          "blank_reason": null,
+          "freshness": "FRESH",
+          "freshness_reason": "러너 heartbeat 의 프로세스(pid 4201)가 쓴 기록 — 러너는 기동 직후와 상태가 바뀔 때만 다시 씀",
+          "path": "<paper-state>/paper_account_status.json",
+          "produced_at": "2023-11-14T22:12:21.000000Z",
+          "producer": "stock-runtime:4201",
+          "stale_after_sec": null,
+          "status": "LOADED"
+        },
+        "market": "KR",
+        "opening": {
+          "cash_as_of": "2023-11-14T22:11:22.000000Z",
+          "cash_source_tr": "VTTC8908R",
+          "config_sha256": "c0ffee",
+          "deposit_as_of": "2023-11-14T22:11:21.000000Z",
+          "deposit_source_tr": "VTTC8434R",
+          "held_instruments": 0,
+          "observed_at": "2023-11-14T22:11:23.000000Z",
+          "opened_at": "2023-11-14T22:11:24.000000Z",
+          "opening_cash": "100000000",
+          "venue": "KIS_PAPER"
+        },
+        "reason_code": null,
+        "state": "OPEN",
+        "status": "REPORTED",
+        "tradable_instruments": 3,
+        "tradable_not_ready": null
+      }
+    ],
+    "blank_reason": null,
+    "files": [
+      {
+        "accounts": null,
+        "age_sec": null,
+        "blank_reason": "러너 모의 계좌 상태 파일 없음 — 모의 계좌를 선언한 배포의 러너가 기동하면 씀",
+        "freshness": "NOT_JUDGED",
+        "freshness_reason": null,
+        "path": "<state>/paper_account_status.json",
+        "produced_at": null,
+        "producer": null,
+        "stale_after_sec": null,
+        "status": "MISSING"
+      },
+      {
+        "accounts": 1,
+        "age_sec": 60,
+        "blank_reason": null,
+        "freshness": "FRESH",
+        "freshness_reason": "러너 heartbeat 의 프로세스(pid 4201)가 쓴 기록 — 러너는 기동 직후와 상태가 바뀔 때만 다시 씀",
+        "path": "<paper-state>/paper_account_status.json",
+        "produced_at": "2023-11-14T22:12:21.000000Z",
+        "producer": "stock-runtime:4201",
+        "stale_after_sec": null,
+        "status": "LOADED"
+      }
+    ],
+    "gaps": [
+      {
+        "field": "account_as_of",
+        "reason": "러너 상태 파일은 계좌별 시각을 싣지 않음 — 그 계좌 상태의 시각은 파일 기록 시각(produced_at)"
+      }
+    ],
+    "status": "DECLARED"
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "name": "shadow_config",
+      "path": "<state>/shadow_config.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "shadow_config",
+      "path": "<paper-state>/paper_shadow_config.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "runtime_db",
+      "path": "<state>/runtime.sqlite",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "execution_db",
+      "path": "<state>/execution.sqlite",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "health_stockctl",
+      "path": "<state>/health/stockctl.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "health_service",
+      "path": "<state>/health/stock-execd.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "health_service",
+      "path": "<state>/health/stock-runtime.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "health_service",
+      "path": "<state>/health/stock-surface.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "runtime_db",
+      "path": "<paper-state>/runtime.sqlite",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "execution_db",
+      "path": "<paper-state>/execution.sqlite",
+      "status": "OK"
+    },
+    {
+      "blank_reason": "감독기가 이 문서를 게시하지 않음",
+      "name": "health_stockctl",
+      "path": "<paper-state>/health/stockctl.json",
+      "status": "MISSING"
+    },
+    {
+      "blank_reason": "러너 모의 계좌 상태 파일 없음 — 모의 계좌를 선언한 배포의 러너가 기동하면 씀",
+      "name": "paper_account_status",
+      "path": "<state>/paper_account_status.json",
+      "status": "MISSING"
+    },
+    {
+      "blank_reason": null,
+      "name": "paper_account_status",
+      "path": "<paper-state>/paper_account_status.json",
+      "status": "OK"
+    }
+  ]
+}

@@ -2200,6 +2200,322 @@ fn the_paper_models_read_execds_status_the_fills_and_the_shadow_book() {
     drop(paper);
 }
 
+// ── the runner's paper accounts (ui.runtime_paper_accounts.v1) ─────────────
+
+/// One account's line as the runner writes it (`shadow_config::RunnerPaper`):
+/// `EXCLUDED` before its ledger opens, `OPEN` with the record it opened on.
+fn runner_status(account: &str, open: bool) -> stock_host::shadow_config::PaperAccountStatus {
+    use stock_host::shadow_config::{
+        PAPER_ACCOUNT_EXCLUDED, PAPER_ACCOUNT_NOT_OPENED, PAPER_ACCOUNT_OPEN,
+        PAPER_ACCOUNT_OPENING_SCHEMA, PaperAccountStatus, PaperOpeningRecord,
+    };
+    let now_ns = NOW_US * 1_000;
+    PaperAccountStatus {
+        account_id: account.to_string(),
+        market: "KR",
+        execution_mode: "PAPER",
+        state: if open {
+            PAPER_ACCOUNT_OPEN
+        } else {
+            PAPER_ACCOUNT_EXCLUDED
+        },
+        reason_code: (!open).then_some(PAPER_ACCOUNT_NOT_OPENED),
+        detail: (!open).then(|| {
+            "execd has sent no broker cash for the account (its venue not opened, DISABLED, or \
+             not reporting yet)"
+                .to_string()
+        }),
+        opening: open.then(|| PaperOpeningRecord {
+            schema: PAPER_ACCOUNT_OPENING_SCHEMA.to_string(),
+            account_id: account.to_string(),
+            market: MarketId::Kr,
+            execution_mode: "PAPER".to_string(),
+            venue: "KIS_PAPER".to_string(),
+            opening_cash: Money::new(100_000_000, 0).unwrap(),
+            deposit_source_tr: "VTTC8434R".to_string(),
+            deposit_as_of_ns: now_ns - 120_000_000_000,
+            held_instruments: 0,
+            cash_source_tr: "VTTC8908R".to_string(),
+            cash_as_of_ns: now_ns - 119_000_000_000,
+            observed_at_ns: now_ns - 118_000_000_000,
+            opened_at_ns: now_ns - 117_000_000_000,
+            config_sha256: "c0ffee".to_string(),
+        }),
+        tradable_instruments: open.then_some(3),
+        // A stand-in for `load_contest_universe`'s refusal text.
+        tradable_not_ready: (!open)
+            .then(|| "the contest list's lake holds no relations".to_string()),
+    }
+}
+
+/// `paper_account_status.json` as the runner writes it whole: the document
+/// around the production status lines.
+fn write_runner_accounts(
+    dir: &Path,
+    at_ns: i64,
+    producer: &str,
+    statuses: &[stock_host::shadow_config::PaperAccountStatus],
+) {
+    let document = json!({
+        "schema": stock_host::shadow_config::PAPER_ACCOUNT_STATUS_SCHEMA,
+        "produced_at_ns": at_ns,
+        "producer": producer,
+        "accounts": statuses,
+    });
+    std::fs::write(
+        dir.join(stock_host::shadow_config::PAPER_ACCOUNT_STATUS_FILE),
+        serde_json::to_vec_pretty(&document).unwrap(),
+    )
+    .unwrap();
+}
+
+fn runner_row<'v>(data: &'v Value, account: &str) -> &'v Value {
+    data["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["account_id"] == account)
+        .unwrap_or_else(|| panic!("{account} not in {}", data["accounts"]))
+}
+
+/// `ui.runtime_paper_accounts.v1` over the fixture's Shadow deployment and a
+/// paper deployment (runtime heartbeat pid 4201): "모의 계좌 미선언" both from
+/// no file and from a file the runner restated with no account; a declared
+/// account `EXCLUDED`, then `OPEN` with its opening record, as the runner's
+/// file states it, judged by whether the heartbeat's process wrote the file
+/// (`FRESH`, another process `STALE`, no heartbeat or an odd producer
+/// `NOT_JUDGED`); a declared account the file lacks or no file at all; an
+/// unreadable file with and without a declaration.
+#[test]
+fn the_paper_accounts_model_reads_the_runners_status_file() {
+    let fx = fixture();
+    let state = fx.world.dir.0.clone();
+    let paper = paper_deployment("PAPER");
+    let now_ns = NOW_US * 1_000;
+    let written_at = now_ns - 60_000_000_000;
+    let status_file = paper
+        .dir
+        .0
+        .join(stock_host::shadow_config::PAPER_ACCOUNT_STATUS_FILE);
+
+    // The Shadow deployment alone: no declaration, no file.
+    let alone = runtime::paper::paper_accounts_for(&fx.config, NOW_US);
+    let (data, files) = alone.as_ref().map(|(d, f)| (d.clone(), f.clone())).unwrap();
+    assert_eq!(data["status"], "NOT_DECLARED", "{data}");
+    assert!(
+        data["blank_reason"]
+            .as_str()
+            .unwrap()
+            .contains("러너 상태 파일(paper_account_status.json)도 없음"),
+        "{data}"
+    );
+    assert_eq!(data["accounts"], json!([]));
+    assert_eq!(data["files"][0]["status"], "MISSING");
+    assert!(
+        files
+            .iter()
+            .any(|f| f.name == "paper_account_status" && f.status.code() == "MISSING")
+    );
+    answer_golden("runtime_paper_accounts_none", alone, &state);
+
+    // A file an earlier deployment's runner restated with no account.
+    let mut both = fx.config.clone();
+    both.state_dirs.push(paper.dir.0.clone());
+    write_runner_accounts(&paper.dir.0, written_at, "stock-runtime:4201", &[]);
+    let (data, _) = runtime::paper::paper_accounts_for(&both, NOW_US).unwrap();
+    assert_eq!(data["status"], "NOT_DECLARED", "{data}");
+    assert!(
+        data["blank_reason"]
+            .as_str()
+            .unwrap()
+            .contains("러너가 모의 계좌 없음으로 기록("),
+        "{data}"
+    );
+    assert_eq!(data["files"][0]["status"], "MISSING");
+    assert_eq!(data["files"][1]["status"], "LOADED");
+    assert_eq!(data["files"][1]["accounts"], 0);
+    assert_eq!(data["files"][1]["freshness"], "FRESH");
+    paper_golden(
+        "runtime_paper_accounts_restated",
+        runtime::paper::paper_accounts_for(&both, NOW_US),
+        &state,
+        &paper.dir.0,
+    );
+
+    // Declared, and the runner left it out: no ledger yet.
+    let mut config = both.clone();
+    config
+        .shadow_configs
+        .push(paper_shadow_config(&paper.dir.0, 60_000));
+    write_runner_accounts(
+        &paper.dir.0,
+        written_at,
+        "stock-runtime:4201",
+        &[runner_status(PAPER_ACCOUNT, false)],
+    );
+    let (data, files) = runtime::paper::paper_accounts_for(&config, NOW_US).unwrap();
+    assert_eq!(data["status"], "DECLARED");
+    assert_eq!(data["blank_reason"], Value::Null);
+    let row = runner_row(&data, PAPER_ACCOUNT);
+    assert_eq!(row["status"], "REPORTED");
+    assert_eq!(row["declared"], true);
+    assert_eq!(row["contest"], "hantoo_mtb_2026");
+    assert_eq!(row["market"], "KR");
+    assert_eq!(row["execution_mode"], "PAPER");
+    assert_eq!(row["state"], "EXCLUDED");
+    assert_eq!(row["reason_code"], "PAPER_ACCOUNT_NOT_OPENED");
+    assert!(row["detail"].as_str().unwrap().contains("no broker cash"));
+    assert_eq!(row["opening"], Value::Null);
+    assert_eq!(row["tradable_instruments"], Value::Null);
+    assert!(row["tradable_not_ready"].is_string());
+    assert_eq!(row["file"]["freshness"], "FRESH");
+    assert!(
+        row["file"]["freshness_reason"]
+            .as_str()
+            .unwrap()
+            .contains("pid 4201")
+    );
+    assert_eq!(row["file"]["age_sec"], 60);
+    assert_eq!(row["blank_reason"], Value::Null);
+    assert!(
+        files
+            .iter()
+            .any(|f| f.name == "paper_account_status" && f.status.code() == "OK")
+    );
+
+    // Opened: planned, with the record its ledger opened on.
+    write_runner_accounts(
+        &paper.dir.0,
+        written_at,
+        "stock-runtime:4201",
+        &[runner_status(PAPER_ACCOUNT, true)],
+    );
+    let out = paper_golden(
+        "runtime_paper_accounts_kr",
+        runtime::paper::paper_accounts_for(&config, NOW_US),
+        &state,
+        &paper.dir.0,
+    );
+    let row = runner_row(&out["data"], PAPER_ACCOUNT);
+    assert_eq!(row["state"], "OPEN");
+    assert_eq!(row["reason_code"], Value::Null);
+    assert_eq!(row["opening"]["opening_cash"], "100000000");
+    assert_eq!(row["opening"]["deposit_source_tr"], "VTTC8434R");
+    assert_eq!(row["opening"]["cash_source_tr"], "VTTC8908R");
+    assert_eq!(row["opening"]["held_instruments"], 0);
+    assert!(row["opening"]["opened_at"].is_string());
+    assert_eq!(row["tradable_instruments"], 3);
+    assert_eq!(out["data"]["gaps"][0]["field"], "account_as_of");
+
+    // Written by another process than the one beating now: STALE.
+    write_runner_accounts(
+        &paper.dir.0,
+        written_at,
+        "stock-runtime:999",
+        &[runner_status(PAPER_ACCOUNT, true)],
+    );
+    let (data, files) = runtime::paper::paper_accounts_for(&config, NOW_US).unwrap();
+    let row = runner_row(&data, PAPER_ACCOUNT);
+    assert_eq!(row["file"]["freshness"], "STALE");
+    let why = row["blank_reason"].as_str().unwrap();
+    assert!(why.contains("pid 4201") && why.contains("pid 999"), "{why}");
+    assert!(
+        files
+            .iter()
+            .any(|f| f.name == "paper_account_status" && f.status.code() == "STALE")
+    );
+
+    // A producer that names no runtime pid: not judged.
+    write_runner_accounts(
+        &paper.dir.0,
+        written_at,
+        "someone",
+        &[runner_status(PAPER_ACCOUNT, true)],
+    );
+    let (data, _) = runtime::paper::paper_accounts_for(&config, NOW_US).unwrap();
+    assert_eq!(
+        runner_row(&data, PAPER_ACCOUNT)["file"]["freshness"],
+        "NOT_JUDGED"
+    );
+
+    // A deployment whose runtime never beat: not judged either.
+    let quiet = World::new();
+    write_runner_accounts(
+        &quiet.dir.0,
+        written_at,
+        "stock-runtime:4201",
+        &[runner_status(PAPER_ACCOUNT, false)],
+    );
+    let mut lone = fx.config.clone();
+    lone.state_dirs = vec![quiet.dir.0.clone()];
+    let (data, _) = runtime::paper::paper_accounts_for(&lone, NOW_US).unwrap();
+    let row = runner_row(&data, PAPER_ACCOUNT);
+    assert_eq!(row["file"]["freshness"], "NOT_JUDGED");
+    assert!(
+        row["file"]["freshness_reason"]
+            .as_str()
+            .unwrap()
+            .contains("heartbeat 없음")
+    );
+    drop(quiet);
+
+    // Declared, the file states another account only.
+    write_runner_accounts(
+        &paper.dir.0,
+        written_at,
+        "stock-runtime:4201",
+        &[runner_status("KR-PAPER-2", false)],
+    );
+    let (data, _) = runtime::paper::paper_accounts_for(&config, NOW_US).unwrap();
+    assert_eq!(runner_row(&data, "KR-PAPER-2")["declared"], false);
+    let row = runner_row(&data, PAPER_ACCOUNT);
+    assert_eq!(row["status"], "NOT_REPORTED");
+    assert_eq!(row["state"], Value::Null);
+    assert!(
+        row["blank_reason"]
+            .as_str()
+            .unwrap()
+            .contains("기록된 계좌: KR-PAPER-2")
+    );
+
+    // Declared, no file at all.
+    std::fs::remove_file(&status_file).unwrap();
+    let (data, _) = runtime::paper::paper_accounts_for(&config, NOW_US).unwrap();
+    assert_eq!(data["status"], "DECLARED");
+    let row = runner_row(&data, PAPER_ACCOUNT);
+    assert_eq!(row["status"], "NOT_REPORTED");
+    assert!(
+        row["blank_reason"]
+            .as_str()
+            .unwrap()
+            .contains("러너 상태 파일 없음")
+    );
+
+    // An unreadable file: the declared account cannot be said absent, and
+    // without a declaration neither can "미선언".
+    std::fs::write(
+        &status_file,
+        br#"{"schema":"paper_account_status.v0","accounts":[]}"#,
+    )
+    .unwrap();
+    let (data, files) = runtime::paper::paper_accounts_for(&config, NOW_US).unwrap();
+    assert_eq!(runner_row(&data, PAPER_ACCOUNT)["status"], "UNREADABLE");
+    assert!(
+        files
+            .iter()
+            .any(|f| f.name == "paper_account_status" && f.status.code() == "UNREADABLE")
+    );
+    let (data, _) = runtime::paper::paper_accounts_for(&both, NOW_US).unwrap();
+    assert_eq!(data["status"], "UNREADABLE", "{data}");
+    assert!(
+        data["blank_reason"]
+            .as_str()
+            .unwrap()
+            .contains("paper_account_status.v1")
+    );
+    drop(paper);
+}
+
 /// The deployed layout: the paper account beside the Shadow account in one
 /// runtime. Before its first order the heartbeat cannot be pinned on it, so
 /// only the `shadow_config.v1` `paper[]` declaration says it is the KIS paper
@@ -2392,6 +2708,14 @@ async fn the_server_serves_runner_models_as_runtime_source() {
         let (status, _) = get(addr, &format!("/api/v1/runtime/{route}?market=KR")).await;
         assert_eq!(status, 422, "account= is required");
     }
+    let (status, body) = get(addr, "/api/v1/runtime/paper-accounts").await;
+    assert_eq!(
+        (status, body["schema"].as_str()),
+        (200, Some("ui.runtime_paper_accounts.v1")),
+        "{body}"
+    );
+    assert_eq!(body["source"]["kind"], "RUNTIME");
+    assert!(body["data"]["status"].is_string(), "{body}");
     let (status, body) = get(addr, "/api/v1/runtime/system").await;
     assert_eq!(
         (status, body["schema"].as_str()),

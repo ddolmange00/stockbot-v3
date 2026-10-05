@@ -1,10 +1,12 @@
 //! The desk's 모의투자 tab models (자동매매 · 모의투자, DESK2), read on
-//! request for one paper account `account=` names:
+//! request — the first two for one paper account `account=` names, the last
+//! for every paper account at once:
 //!
 //! | model | route |
 //! |---|---|
 //! | `ui.runtime_paper.v1` | `/api/v1/runtime/paper?market=&account=` ([`paper_for`]) |
 //! | `ui.runtime_venue_compare.v1` | `/api/v1/runtime/venue-compare?market=&account=` ([`venue_compare_for`]) |
+//! | `ui.runtime_paper_accounts.v1` | `/api/v1/runtime/paper-accounts` ([`paper_accounts_for`]) |
 //!
 //! `ui.runtime_paper.v1` projects what execd stated and stored:
 //!
@@ -34,6 +36,19 @@
 //! under one scenario id. Each side states its own times; a side or a figure
 //! that cannot be read is `null` with its reason, never a zero difference.
 //!
+//! `ui.runtime_paper_accounts.v1` is the runner's side, with no account
+//! selected: each deployment's `paper_account_status.json`
+//! (`crate::shadow_config::RunnerPaper` — `OPEN`, the runner plans the
+//! account, or `EXCLUDED` with its `PAPER_ACCOUNT_*` code and sentence; the
+//! ledger's opening record; how many instruments are on the contest list, or
+//! why it did not read) beside the accounts the deployment's `shadow_config.v1`
+//! declares. The runner writes the file at its first step after a boot and
+//! whenever a status changes, never on a clock, so its age says nothing: it
+//! is `FRESH` when the runtime process `runtime_heartbeat` names wrote it
+//! (`producer` = `stock-runtime:<pid>`), `STALE` when another process did,
+//! else `NOT_JUDGED`. No declaration and no account on file — the file
+//! absent, or restated with none — is "모의 계좌 미선언".
+//!
 //! Nothing here sizes, scores or judges a trade; the figures are counts and
 //! sums of stored rows, and the contest's targets are the rules' own numbers.
 
@@ -58,7 +73,9 @@ use crate::execution::kis_venue::{
     CONTEST_SOURCE_ID, ContestUniverse, HANTOO_MTB_2026, load_contest_universe,
 };
 use crate::legacy_import::SourceStatus;
-use crate::shadow_config::{PAPER_STATUS_FILE, PAPER_STATUS_SCHEMA};
+use crate::shadow_config::{
+    PAPER_ACCOUNT_STATUS_FILE, PAPER_ACCOUNT_STATUS_SCHEMA, PAPER_STATUS_FILE, PAPER_STATUS_SCHEMA,
+};
 use crate::surface_http::briefing::NameIndex;
 use crate::surface_http::envelope::SourceFile;
 
@@ -66,6 +83,8 @@ use crate::surface_http::envelope::SourceFile;
 pub const RUNTIME_PAPER: &str = "ui.runtime_paper.v1";
 /// `ui.runtime_venue_compare.v1`.
 pub const RUNTIME_VENUE_COMPARE: &str = "ui.runtime_venue_compare.v1";
+/// `ui.runtime_paper_accounts.v1`.
+pub const RUNTIME_PAPER_ACCOUNTS: &str = "ui.runtime_paper_accounts.v1";
 
 /// Rows of a list in these models.
 pub const LIST_CAP: usize = 200;
@@ -508,18 +527,20 @@ fn contest_universe(root: &Path) -> Result<Arc<ContestUniverse>, String> {
 
 // ── execd's status file ─────────────────────────────────────────────────────
 
-/// `paper_venue_status.json` as one read found it.
+/// A status file written whole (`{schema, produced_at_ns, producer, <list>}`:
+/// execd's `paper_venue_status.json`, the runner's `paper_account_status.json`)
+/// as one read found it.
 enum StatusFile {
     Missing,
     Unreadable(String),
     Loaded {
         produced_at_ns: Option<i64>,
         producer: Option<String>,
-        venues: Vec<Value>,
+        items: Vec<Value>,
     },
 }
 
-fn read_status_file(path: &Path) -> StatusFile {
+fn read_status_file(path: &Path, schema: &str, list: &str) -> StatusFile {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return StatusFile::Missing,
@@ -529,11 +550,11 @@ fn read_status_file(path: &Path) -> StatusFile {
         Ok(doc) => doc,
         Err(error) => return StatusFile::Unreadable(format!("JSON 아님 — {error}")),
     };
-    if doc.get("schema").and_then(Value::as_str) != Some(PAPER_STATUS_SCHEMA) {
-        return StatusFile::Unreadable(format!("스키마가 {PAPER_STATUS_SCHEMA} 아님"));
+    if doc.get("schema").and_then(Value::as_str) != Some(schema) {
+        return StatusFile::Unreadable(format!("스키마가 {schema} 아님"));
     }
-    let Some(venues) = doc.get("venues").and_then(Value::as_array) else {
-        return StatusFile::Unreadable("venues 목록 없음".to_string());
+    let Some(items) = doc.get(list).and_then(Value::as_array) else {
+        return StatusFile::Unreadable(format!("{list} 목록 없음"));
     };
     StatusFile::Loaded {
         produced_at_ns: doc.get("produced_at_ns").and_then(Value::as_i64),
@@ -541,7 +562,7 @@ fn read_status_file(path: &Path) -> StatusFile {
             .get("producer")
             .and_then(Value::as_str)
             .map(str::to_string),
-        venues: venues.clone(),
+        items: items.clone(),
     }
 }
 
@@ -578,7 +599,7 @@ fn venue_read(
     now_ns: i64,
 ) -> VenueRead {
     let path = state_dir.join(PAPER_STATUS_FILE);
-    let read = read_status_file(&path);
+    let read = read_status_file(&path, PAPER_STATUS_SCHEMA, "venues");
     let declared = decl.is_some();
     let blank = |status: &str, reason: String, file: Value| {
         json!({
@@ -631,7 +652,7 @@ fn venue_read(
         StatusFile::Loaded {
             produced_at_ns,
             producer,
-            venues,
+            items: venues,
         } => {
             let entry = venues
                 .iter()
@@ -1619,6 +1640,320 @@ pub fn venue_compare_for(
         }),
     );
     Ok((Value::Object(data), read.files()))
+}
+
+// ── ui.runtime_paper_accounts.v1 ────────────────────────────────────────────
+
+/// Whether the runtime process now beating wrote `paper_account_status.json`
+/// (`producer` = `stock-runtime:<pid>` against `runtime_heartbeat.pid`): the
+/// runner writes the file at its first step after a boot and whenever a
+/// status changes, never on a clock, so its age says nothing.
+fn runner_provenance(
+    producer: Option<&str>,
+    heartbeat: Option<&read::Heartbeat>,
+) -> (Freshness, String) {
+    let pid = producer
+        .and_then(|p| p.strip_prefix("stock-runtime:"))
+        .and_then(|p| p.parse::<i64>().ok());
+    match (pid, heartbeat) {
+        (None, _) => (
+            Freshness::NotJudged,
+            format!(
+                "기록자 {} 가 stock-runtime:<pid> 형식이 아님 — 어느 러너 프로세스가 썼는지 대조할 수 없음",
+                producer.unwrap_or("없음")
+            ),
+        ),
+        (Some(_), None) => (
+            Freshness::NotJudged,
+            "러너 heartbeat 없음 — 어느 러너 프로세스가 썼는지 대조할 수 없어 기록 시각만 표기"
+                .to_string(),
+        ),
+        (Some(pid), Some(beat)) if pid == beat.pid => (
+            Freshness::Fresh,
+            format!(
+                "러너 heartbeat 의 프로세스(pid {pid})가 쓴 기록 — 러너는 기동 직후와 상태가 바뀔 때만 다시 씀"
+            ),
+        ),
+        (Some(pid), Some(beat)) => (
+            Freshness::Stale,
+            format!(
+                "러너 heartbeat 의 프로세스(pid {})가 아직 다시 쓰지 않은 pid {pid} 의 기록 — 이전 러너 기동의 상태일 수 있음",
+                beat.pid
+            ),
+        ),
+    }
+}
+
+/// One deployment's `paper_account_status.json`, as the model states it.
+struct RunnerFile {
+    /// Its `files[]` entry, and each of its accounts' `file`.
+    json: Value,
+    /// Its accounts' entries (each with a non-blank `account_id`).
+    entries: Vec<Value>,
+    /// `LOADED` · `MISSING` · `UNREADABLE`.
+    status: &'static str,
+    /// Why it is not loaded, or what it left out.
+    reason: Option<String>,
+    produced_at_ns: Option<i64>,
+    freshness: Freshness,
+    source: SourceFile,
+}
+
+fn runner_file(deployment: &super::Deployment, now_ns: i64) -> RunnerFile {
+    let path = deployment.state_dir.join(PAPER_ACCOUNT_STATUS_FILE);
+    let file_entry = |status: SourceStatus, reason: Option<String>| SourceFile {
+        name: "paper_account_status",
+        path: path.display().to_string(),
+        mtime: None,
+        status,
+        blank_reason: reason,
+    };
+    let unloaded = |status: &'static str, source: SourceStatus, reason: String| RunnerFile {
+        json: json!({
+            "path": path.display().to_string(), "status": status,
+            "produced_at": null, "producer": null, "age_sec": null,
+            "freshness": Freshness::NotJudged.code(), "stale_after_sec": null,
+            "freshness_reason": null, "accounts": null, "blank_reason": reason,
+        }),
+        entries: Vec::new(),
+        status,
+        reason: Some(reason.clone()),
+        produced_at_ns: None,
+        freshness: Freshness::NotJudged,
+        source: file_entry(source, Some(reason)),
+    };
+    match read_status_file(&path, PAPER_ACCOUNT_STATUS_SCHEMA, "accounts") {
+        StatusFile::Missing => unloaded(
+            "MISSING",
+            SourceStatus::Missing,
+            "러너 모의 계좌 상태 파일 없음 — 모의 계좌를 선언한 배포의 러너가 기동하면 씀"
+                .to_string(),
+        ),
+        StatusFile::Unreadable(reason) => unloaded(
+            "UNREADABLE",
+            SourceStatus::Unreadable,
+            format!("러너 모의 계좌 상태 파일 {reason}"),
+        ),
+        StatusFile::Loaded {
+            produced_at_ns,
+            producer,
+            items,
+        } => {
+            let total = items.len();
+            let entries: Vec<Value> = items
+                .into_iter()
+                .filter(|entry| {
+                    entry
+                        .get("account_id")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| !id.is_empty())
+                })
+                .collect();
+            let dropped = total - entries.len();
+            let heartbeat = deployment
+                .facts
+                .as_ref()
+                .and_then(|facts| facts.heartbeat.as_ref());
+            let (freshness, why) = runner_provenance(producer.as_deref(), heartbeat);
+            let reason = (dropped > 0).then(|| format!("account_id 없는 항목 {dropped}건 제외"));
+            let stale = (freshness == Freshness::Stale).then(|| why.clone());
+            RunnerFile {
+                json: json!({
+                    "path": path.display().to_string(), "status": "LOADED",
+                    "produced_at": at_value(produced_at_ns), "producer": producer,
+                    "age_sec": produced_at_ns.map(|at| now_ns.saturating_sub(at) / 1_000_000_000),
+                    "freshness": freshness.code(), "stale_after_sec": null,
+                    "freshness_reason": why, "accounts": entries.len(), "blank_reason": reason,
+                }),
+                entries,
+                status: "LOADED",
+                reason,
+                produced_at_ns,
+                freshness,
+                source: file_entry(
+                    if stale.is_some() {
+                        SourceStatus::Stale
+                    } else {
+                        SourceStatus::Ok
+                    },
+                    stale,
+                ),
+            }
+        }
+    }
+}
+
+/// The ledger's opening record (`shadow_config::PaperOpeningRecord`) as the
+/// desk reads it: the deposit as a decimal, each instant as a time.
+fn opening_json(opening: Option<&Value>) -> Value {
+    let Some(record) = opening.filter(|value| value.is_object()) else {
+        return Value::Null;
+    };
+    let at = |key: &str| at_value(record.get(key).and_then(Value::as_i64));
+    let field = |key: &str| record.get(key).cloned().unwrap_or(Value::Null);
+    json!({
+        "opening_cash": record.get("opening_cash").and_then(money_of).map(Exact::text),
+        "venue": field("venue"),
+        "deposit_source_tr": field("deposit_source_tr"),
+        "deposit_as_of": at("deposit_as_of_ns"),
+        "held_instruments": field("held_instruments"),
+        "cash_source_tr": field("cash_source_tr"),
+        "cash_as_of": at("cash_as_of_ns"),
+        "observed_at": at("observed_at_ns"),
+        "opened_at": at("opened_at_ns"),
+        "config_sha256": field("config_sha256"),
+    })
+}
+
+/// An account the runner's file states, as written, beside what the
+/// deployment declares of it.
+fn reported_row(entry: &Value, file: &RunnerFile, decl: Option<&PaperDecl>) -> Value {
+    let field = |key: &str| entry.get(key).cloned().unwrap_or(Value::Null);
+    json!({
+        "account_id": field("account_id"),
+        "market": field("market"),
+        "declared": decl.is_some(),
+        "contest": decl.and_then(|d| d.contest.clone()),
+        "status": "REPORTED",
+        "execution_mode": field("execution_mode"),
+        "state": field("state"),
+        "reason_code": field("reason_code"),
+        "detail": field("detail"),
+        "opening": opening_json(entry.get("opening")),
+        "tradable_instruments": field("tradable_instruments"),
+        "tradable_not_ready": field("tradable_not_ready"),
+        "file": file.json.clone(),
+        "blank_reason": (file.freshness == Freshness::Stale).then(|| file.json["freshness_reason"].clone()),
+    })
+}
+
+/// A declared account no runner file states, and why.
+fn unreported_row(decl: &PaperDecl, status: &str, reason: String) -> Value {
+    json!({
+        "account_id": decl.account_id,
+        "market": decl.market,
+        "declared": true,
+        "contest": decl.contest,
+        "status": status,
+        "execution_mode": null, "state": null, "reason_code": null, "detail": null,
+        "opening": null, "tradable_instruments": null, "tradable_not_ready": null,
+        "file": null,
+        "blank_reason": reason,
+    })
+}
+
+/// `ui.runtime_paper_accounts.v1`: every paper account a runner's
+/// `paper_account_status.json` states or the deployment declares, read on
+/// request (module doc).
+pub fn paper_accounts_for(config: &super::RuntimeConfig, now_us: i64) -> Answer {
+    let read = RuntimeRead::poll(config, now_us);
+    let now_ns = read.now_ns();
+    let runner: Vec<RunnerFile> = read
+        .deployments
+        .iter()
+        .map(|deployment| runner_file(deployment, now_ns))
+        .collect();
+    let mut accounts = Vec::new();
+    let mut reported: BTreeSet<String> = BTreeSet::new();
+    for file in &runner {
+        for entry in &file.entries {
+            let id = entry["account_id"].as_str().unwrap_or_default();
+            reported.insert(id.to_string());
+            accounts.push(reported_row(entry, file, read.instruments.paper_decl(id)));
+        }
+    }
+    let unreadable: Vec<&str> = runner
+        .iter()
+        .filter(|file| file.status == "UNREADABLE")
+        .filter_map(|file| file.reason.as_deref())
+        .collect();
+    let loaded = runner.iter().any(|file| file.status == "LOADED");
+    let listed = reported.iter().cloned().collect::<Vec<_>>().join(", ");
+    let mut declared: BTreeSet<&str> = BTreeSet::new();
+    for decl in &read.instruments.paper {
+        if reported.contains(&decl.account_id) || !declared.insert(decl.account_id.as_str()) {
+            continue;
+        }
+        let (status, reason) = if !unreadable.is_empty() {
+            (
+                "UNREADABLE",
+                format!(
+                    "배포 설정이 이 계좌를 모의 계좌로 선언함 — {}",
+                    unreadable.join("; ")
+                ),
+            )
+        } else if !loaded {
+            (
+                "NOT_REPORTED",
+                "배포 설정이 이 계좌를 모의 계좌로 선언했으나 러너 상태 파일 없음 — 러너 미기동 또는 상태 파일을 쓰기 전 빌드".to_string(),
+            )
+        } else {
+            (
+                "NOT_REPORTED",
+                format!(
+                    "배포 설정이 이 계좌를 모의 계좌로 선언했으나 러너 상태 파일에 없음(기록된 계좌: {}) — 이 선언 전에 기동한 러너의 기록일 수 있음",
+                    if listed.is_empty() {
+                        "없음"
+                    } else {
+                        listed.as_str()
+                    }
+                ),
+            )
+        };
+        accounts.push(unreported_row(decl, status, reason));
+    }
+    let (status, blank_reason) = if !accounts.is_empty() {
+        ("DECLARED", None)
+    } else if !read.config.configured() {
+        (
+            "NOT_CONFIGURED",
+            Some(
+                "러너 상태 폴더가 지정되지 않음 — stock-surface serve --runtime-state".to_string(),
+            ),
+        )
+    } else if !unreadable.is_empty() {
+        (
+            "UNREADABLE",
+            Some(format!(
+                "배포 설정에 paper 선언은 없으나 러너 상태 파일을 읽지 못해 모의 계좌가 없다고 할 수 없음 — {}",
+                unreadable.join("; ")
+            )),
+        )
+    } else {
+        let restated: Vec<String> = runner
+            .iter()
+            .filter(|file| file.status == "LOADED")
+            .map(|file| {
+                file.produced_at_ns
+                    .and_then(at_ns)
+                    .unwrap_or_else(|| "시각 미상".to_string())
+            })
+            .collect();
+        (
+            "NOT_DECLARED",
+            Some(if restated.is_empty() {
+                "모의 계좌 미선언 — 배포 설정에 paper 선언이 없고 러너 상태 파일(paper_account_status.json)도 없음".to_string()
+            } else {
+                format!(
+                    "모의 계좌 미선언 — 배포 설정에 paper 선언이 없고, 러너가 모의 계좌 없음으로 기록({})",
+                    restated.join(", ")
+                )
+            }),
+        )
+    };
+    let mut files = read.files();
+    files.extend(runner.iter().map(|file| file.source.clone()));
+    let data = json!({
+        "status": status,
+        "blank_reason": blank_reason,
+        "accounts": accounts,
+        "files": runner.iter().map(|file| file.json.clone()).collect::<Vec<_>>(),
+        "gaps": [gap(
+            "account_as_of",
+            "러너 상태 파일은 계좌별 시각을 싣지 않음 — 그 계좌 상태의 시각은 파일 기록 시각(produced_at)",
+        )],
+    });
+    Ok((data, files))
 }
 
 #[cfg(test)]
