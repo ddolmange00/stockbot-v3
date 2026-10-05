@@ -419,6 +419,48 @@ def test_the_benchmark_and_reference_etfs_have_their_venues_and_a_class_share_it
     assert held == {"SPY", "QQQ", "XLK", "BRK.B"}
 
 
+def test_a_holding_spelled_unlike_the_master_is_reported_with_its_source_and_the_rest_runs(
+    tmp_path: Path,
+) -> None:
+    # The Toss store spells a class share its own way (unobserved; "BRK/B" stands in): that one
+    # symbol is not called and is reported with the source that named it — the run goes on.
+    import json
+    import sqlite3
+
+    us_roster(tmp_path)
+    store = tmp_path / "state" / "toss_account.sqlite"
+    db = sqlite3.connect(store)
+    db.executescript(
+        """
+        CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
+        CREATE TABLE snapshot_latest (id INTEGER PRIMARY KEY CHECK (id = 1), sync_id TEXT,
+          snapshot_id TEXT NOT NULL, observed_at TEXT NOT NULL, doc TEXT NOT NULL,
+          written_at_us INTEGER NOT NULL) STRICT;
+        CREATE TABLE orders (order_id TEXT PRIMARY KEY, sort_stamp TEXT NOT NULL, doc TEXT NOT NULL,
+          written_at_us INTEGER NOT NULL) STRICT;
+        """
+    )
+    db.execute("INSERT INTO meta (key, value) VALUES ('schema', 'toss_account.v1')")
+    positions = [{"symbol": s, "market": "US", "quantity": 1, "name": "x"} for s in ("AAPL", "BRK/B")]
+    doc = {"observed_at": "2026-10-04T10:00:00Z", "positions": positions}
+    db.execute(
+        "INSERT INTO snapshot_latest VALUES (1, 's1', 'snap-1', '2026-10-04T10:00:00Z', ?, 1)",
+        (json.dumps(doc),),
+    )
+    db.commit()
+    db.close()
+    seen: list[httpx.Request] = []
+    handler = us_handler(seen, datetime(2026, 9, 23, 11, 0))
+    code = run(
+        tmp_path, "US", handler, US_NOW, US_DAYS, calendar_of(US_DAYS, ET, (16, 0)), ["--holdings", str(store)]
+    )
+    assert code == 4
+    assert {r.url.params["SYMB"] for r in seen} == {"AAPL"}
+    [log] = (tmp_path / "state" / "logs" / "backfill_minute").glob("US-*.log")
+    text = log.read_text(encoding="utf-8")
+    assert '"unsupported_sources": {"BRK/B": ["holdings:toss_account.sqlite"]}' in text, text[-600:]
+
+
 def test_a_versions_folder_joins_the_members_of_the_version_valid_today(tmp_path: Path) -> None:
     import json
 

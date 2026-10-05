@@ -365,8 +365,14 @@ def main(
     # 종목 고르기 — 적힌 순서의 합집합.
     picked: list[str] = []
     sources: dict[str, int | str] = {}
+    # 종목 → 그 종목을 고른 출처들 — 부르지 못한 종목을 출처와 함께 남기려고.
+    named_by: dict[str, list[str]] = {}
 
     def add(label: str, symbols: list[str]) -> None:
+        for symbol in symbols:
+            labels = named_by.setdefault(symbol, [])
+            if label not in labels:
+                labels.append(label)
         fresh = [s for s in symbols if s not in picked]
         picked.extend(dict.fromkeys(fresh))
         sources[label] = len(fresh)
@@ -384,7 +390,9 @@ def main(
                 if not held.ready:
                     sources[label] = toss_holdings.NOT_READY
                     continue
-                add(label, sorted(s for s in held.symbols[market] if _is_symbol(market, s)))
+                # 꼴이 아닌 표기(예: 클래스 주식 `BRK/B`)도 버리지 않는다 — 아래에서 출처와 함께
+                # 부르지 못한 종목으로 남는다.
+                add(label, sorted(held.symbols[market]))
             else:
                 add(label, holding_symbols(Path(path), market))
         if args.watchlist:
@@ -399,19 +407,26 @@ def main(
     except (OSError, ValueError, RuntimeError) as exc:
         log(f"[backfill_minute] 종목 목록을 읽지 못했다: {type(exc).__name__}: {exc}")
         return EXIT_USAGE
+    # 한 종목의 표기가 틀렸다고 나머지 종목의 분봉을 잃지 않는다: 꼴이 아닌 종목은 그 출처와 함께
+    # 부르지 못한 종목(`unsupported`)으로 남고 실행은 이어진다(끝의 종료코드가 4 다).
+    unsupported: list[str] = []
     bad = [s for s in picked if not _is_symbol(market, s)]
     if bad:
-        log(f"[backfill_minute] {market} 종목 꼴이 아니다: {bad}")
-        return EXIT_USAGE
+        log(
+            f"[backfill_minute] {market} 종목 꼴이 아니다(부르지 않음): "
+            + json.dumps({s: named_by.get(s, []) for s in bad}, ensure_ascii=False)
+        )
+        unsupported.extend(bad)
+        picked = [s for s in picked if s not in set(bad)]
     if args.max_symbols > 0:
         picked = picked[: args.max_symbols]
     log(f"[backfill_minute] 종목 {len(picked)} {json.dumps(sources, ensure_ascii=False)}")
     if not picked:
         log("[backfill_minute] 고른 종목이 없다 — 할 일 없음")
-        return EXIT_OK
+        # 고른 것이 모두 꼴이 아니었다면 할 일이 없었던 것이 아니다.
+        return EXIT_PARTIAL if unsupported else EXIT_OK
 
     venues: dict[str, str] = {}
-    unsupported: list[str] = []
     if market == "US":
         roster_path = Path(args.roster) if args.roster else state_dir / "us_universe_master.json"
         try:
@@ -430,10 +445,14 @@ def main(
         for etf in listed:
             if etf.market == "US" and etf.kis_excd:
                 venues.setdefault(etf.instrument_id, etf.kis_excd)
-        unsupported = [s for s in picked if s not in venues]
+        no_venue = [s for s in picked if s not in venues]
         picked = [s for s in picked if s in venues]
-        if unsupported:
-            log(f"[backfill_minute] KIS 거래소를 정하지 못한 종목(부르지 않음): {unsupported}")
+        if no_venue:
+            log(
+                "[backfill_minute] KIS 거래소를 정하지 못한 종목(부르지 않음): "
+                + json.dumps({s: named_by.get(s, []) for s in no_venue}, ensure_ascii=False)
+            )
+        unsupported.extend(no_venue)
 
     try:
         held = {day: held_symbols(lake_root, market, day) for day in window}
@@ -695,6 +714,7 @@ def main(
         "empty": len(empty),
         "empty_first": empty[:5],
         "unsupported": unsupported,
+        "unsupported_sources": {s: named_by.get(s, []) for s in unsupported},
         "token_issued": kis.issued_token,
     }
     log(f"[backfill_minute] done exit={worst} {json.dumps(summary, ensure_ascii=False)}")
