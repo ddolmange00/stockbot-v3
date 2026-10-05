@@ -581,7 +581,7 @@ class SizeMultParams:
     """
 
     vol_target_annual_pct: float = 12.0
-    vol_mult_lo: float = 0.5
+    vol_mult_lo: float = 1.0  # 대표님 2026-10-05: 변동성은 축소 사유가 아니다 (Rust 와 같은 값)
     vol_mult_hi: float = 1.5
     regime_mult_bear_breakout: float = 0.6
     regime_mult_sideways_breakout: float = 0.8

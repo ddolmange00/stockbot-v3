@@ -1119,10 +1119,11 @@ fn an_empty_chain_is_neutral() {
 
 #[test]
 fn vol_targeting_is_the_target_over_the_realised_vol_within_its_clamps() {
-    // Hand: 12 / 24 = 0.5; 12 / 6 = 2.0 clamped to the 1.5 ceiling;
-    // 12 / 120 = 0.1 clamped to the 0.5 floor.
-    // Python (D2/D3/D4): 0.5 / 1.5 / 0.5.
-    for (realized, expected) in [(24.0, 0.5), (6.0, 1.5), (120.0, 0.5), (12.0, 1.0)] {
+    // Hand: 12 / 24 = 0.5 and 12 / 120 = 0.1 both clamped to the 1.0 floor —
+    // a volatile name is not sized down (대표님 2026-10-05); 12 / 6 = 2.0
+    // clamped to the 1.5 ceiling. (Python D2/D4 measured 0.5 / 0.5 under the
+    // old 0.5 floor; D3 1.5.)
+    for (realized, expected) in [(24.0, 1.0), (6.0, 1.5), (120.0, 1.0), (12.0, 1.0)] {
         let inputs = SizeMultInputs {
             realized_vol_annual_pct: Some(realized),
             ..Default::default()
@@ -1283,7 +1284,8 @@ fn the_chain_clamps_at_both_ends_and_keeps_the_raw_product() {
     assert_eq!(breakdown.raw_multiplier, 2.25);
     assert_eq!(breakdown.final_multiplier, 2.0);
 
-    // Python (D29): every axis damped ⇒ raw 0.005625, clamped to 0.25. The
+    // Python (D29, old 0.5 vol floor: raw 0.005625): every other axis damped,
+    // vol at its 1.0 floor ⇒ raw 0.01125, clamped to 0.25. The
     // raw product survives in the breakdown, so the ledger can still show how
     // far past the floor the chain went.
     let inputs = SizeMultInputs {
@@ -1298,11 +1300,11 @@ fn the_chain_clamps_at_both_ends_and_keeps_the_raw_product() {
         loss_streak: Some(6),
     };
     let (value, breakdown) = final_size_multiplier(&inputs, &params).expect("defaults validate");
-    assert_eq!(breakdown.raw_multiplier, 0.005625);
+    assert_eq!(breakdown.raw_multiplier, 0.01125);
     assert_eq!(value, 0.25);
     assert_eq!(
         breakdown.axes().map(|(_, v)| v),
-        [0.5, 0.5, 0.6, 0.6, 0.5, 0.5, 0.5, 0.5, 0.005625, 0.25]
+        [0.5, 1.0, 0.6, 0.6, 0.5, 0.5, 0.5, 0.5, 0.01125, 0.25]
     );
 }
 

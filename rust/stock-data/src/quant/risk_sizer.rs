@@ -1213,7 +1213,9 @@ impl RegimeState {
 pub struct SizeMultParams {
     /// Annualised volatility the vol-targeting axis aims at, in percent.
     pub vol_target_annual_pct: f64,
-    /// Lower clamp of the vol-targeting multiplier.
+    /// Lower clamp of the vol-targeting multiplier — 1.0: a volatile name is
+    /// not sized down (대표님 2026-10-05: volatility is the opportunity, not a
+    /// reason to shrink; the stop distance already sets the 1R quantity).
     pub vol_mult_lo: f64,
     /// Upper clamp of the vol-targeting multiplier.
     pub vol_mult_hi: f64,
@@ -1254,12 +1256,12 @@ pub struct SizeMultParams {
 }
 
 impl Default for SizeMultParams {
-    /// The Python dataclass defaults, which satisfy
-    /// [`SizeMultParams::validate`] by inspection.
+    /// The Python dataclass defaults (`vol_mult_lo` 1.0 since 2026-10-05, both
+    /// sides), which satisfy [`SizeMultParams::validate`] by inspection.
     fn default() -> Self {
         SizeMultParams {
             vol_target_annual_pct: 12.0,
-            vol_mult_lo: 0.5,
+            vol_mult_lo: 1.0,
             vol_mult_hi: 1.5,
             regime_mult_bear_breakout: 0.6,
             regime_mult_sideways_breakout: 0.8,

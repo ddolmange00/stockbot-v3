@@ -732,11 +732,13 @@ fn the_vol_regime_and_overheat_axes_size_by_hand() {
         },
         Family::F02BreakoutContinuation,
     );
-    assert_eq!(qty, 18);
-    assert_eq!(capital["vol_mult"], (750_000, 6));
+    // 12 % / 16 % = 0.75 clamps to the vol floor 1.0 — a volatile name is not
+    // sized down (대표님 2026-10-05); final = 1.0 × 0.8 × 0.5 = 0.4.
+    assert_eq!(qty, 25);
+    assert_eq!(capital["vol_mult"], (1_000_000, 6));
     assert_eq!(capital["regime_mult"], (800_000, 6));
     assert!(!capital.contains_key("overheat_mult"));
-    assert_eq!(capital["final_mult"], (300_000, 6));
+    assert_eq!(capital["final_mult"], (400_000, 6));
 
     let (qty, capital) = sized(
         SizingContext {
@@ -746,9 +748,10 @@ fn the_vol_regime_and_overheat_axes_size_by_hand() {
         },
         Family::F02BreakoutContinuation,
     );
-    assert_eq!(qty, 15);
+    // 1.0 × 0.8 × 0.8 × 0.5 = 0.32 — above the 0.25 chain floor now.
+    assert_eq!(qty, 20);
     assert_eq!(capital["overheat_mult"], (800_000, 6));
-    assert_eq!(capital["final_mult"], (250_000, 6), "clamped at 0.25");
+    assert_eq!(capital["final_mult"], (320_000, 6));
 
     // `regime_mult` by archetype: a pullback Family in a bear market 0.8, a
     // bull market none; the pullback chase cap (100 bp) moves the limit, so
@@ -911,8 +914,9 @@ fn the_macro_dial_halves_the_budget_while_a_window_is_open() {
             rsi_14: Some(Statistic(77.5)),
         },
     );
-    assert_eq!(capital["final_mult"], (250_000, 6));
-    assert_eq!(qty, 7, "the dial halves the clamped budget");
+    // The vol floor 1.0 (대표님 2026-10-05): final 0.32, halved by the dial.
+    assert_eq!(capital["final_mult"], (320_000, 6));
+    assert_eq!(qty, 10, "the dial halves the chain's budget");
 }
 
 /// The chase cap follows the Family: breakout 300 bp, recovery 150 bp,
