@@ -315,7 +315,7 @@ pub fn indicator_rsi(
 /// `NaN`: not clipped, stamped `adv_absent`).
 ///
 /// A bar of a trade without its reported value takes the official value
-/// observed beside it and received by `now` (`daily_values.rs`, the US
+/// observed beside it and knowable at `now` (`daily_values.rs`, the US
 /// universe floors' reading) before `close × volume` stands in for it. The
 /// baseline is taken first and filled after: a filled bar may sit on a finer
 /// grid, and the RSI's baseline keeps one price scale.

@@ -11,7 +11,7 @@
 //! |---|---|
 //! | the listing master | `us_universe_master.v1` (`data/state/us_universe_master.json`): the NASDAQ Symbol Directory's common stocks by its own filter (`filter_revision`), each with its listing exchange — the candidates, every one |
 //! | the daily bars | the canonical lake's US `D1` generations through [`LakeDailyBackfill`] — the reader the runner warms its store with, one bar per session — and their coverage (the sessions the source stated without a trade) |
-//! | the official values beside them | the canonical lake's US `daily_values` generations ([`DailyValueBook`]): for a bar of a trade without its own official value, the one observed beside it and received by `known_at` — the bar's own statement wins, and where both state a session they are compared ([`Disagreements`]) |
+//! | the official values beside them | the canonical lake's US `daily_values` generations ([`DailyValueBook`]): for a bar of a trade without its own official value, the one observed beside it and knowable at `known_at` (staged 15 minutes before it, the reference book's grace) — the bar's own statement wins, and where both state a session they are compared ([`Disagreements`]) |
 //! | the market cap | the analysis lake's NASDAQ screener rows ([`ReferenceBook`], `us_universe_gate::us_cap`), the book the runner's grade and gate read |
 //!
 //! and judges every candidate by the rule ([`us_universe`]: its venue, then
@@ -123,7 +123,7 @@ const CONSTRUCTION_RULE: &str = "STRATEGY.md §2 US (owner 2026-10-05): a common
     of the as-of session) and an average official traded value of at least 10,000,000 USD over the \
     20 sessions ending at the as-of session (each session's consolidated daily bar's own value, or, \
     for a bar of a trade without one, the consolidated value observed beside it in daily_values and \
-    received by known_at; a session the source stated without a trade counts 0). A figure not \
+    knowable at known_at; a session the source stated without a trade counts 0). A figure not \
     known excludes (NOT_READY), never admits.";
 const RETENTION: &str = "Every version is kept: a deployment names the version it read, and a \
     version is never rewritten.";

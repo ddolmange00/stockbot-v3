@@ -29,7 +29,8 @@ canonical ``daily_values`` 에 적는다. 봉은 건드리지 않는다.
    쓰지 않고 사유를 남긴다. 읽는 쪽은 0 이하의 값으로 봉을 채우지 않는다.
 5. 행 = 티커 키(``id_scheme = TICKER``, ``permanent_id`` 비움 — 9월 세션을 오늘의 마스터로 영구 id 화하지 않는다),
    ``CONSOLIDATED``, 값 = ``tamt`` 의 정확한 십진(봉 행의 틱 → 최소 자릿수 정수, 반올림 없음). occurred = 세션 마감
-   (XNYS 달력), available = 그 응답을 받은 시각, ingested = 행을 만든 시각.
+   (XNYS 달력), available = 그 응답을 받은 시각, ingested = 커밋 잠금을 쥐고 행을 넘기는 시각 — 읽는 쪽은 ingested +
+   15분(참조 책과 같은 유예, `daily_values.rs`)부터 읽으므로, 받기에 걸린 시간·잠금 대기가 그 유예를 먹지 않는다.
 6. 커밋 = 세션 연도 파티션(``market=US/period=<YYYY>``)마다 `_open_commit.commit_partition` — 읽기 → 병합 → CAS →
    gc. 같은 값 = 재관측(첫 수신 유지), 다른 값 = 다음 revision(``supersedes``), 더 늦게 받은 revision 이 있는데 더
    이른 관측 = 쓰지 않음. 세대 계보 = 기존 계보 + 이번 행을 만든 응답들. 잠금 = ``<state-dir>/backfill_us_values.lock``
@@ -501,6 +502,12 @@ def main(
                 args.lock_wait_seconds,
                 sleep,
             ):
+                # 잠금을 쥔 지금이 적재 시각이다 — 읽는 쪽은 이 시각 + 유예(참조 책과 같은 15분)부터 읽으므로
+                # (`daily_values.rs` "Point in time"), 받기에 걸린 시간·잠금 대기가 유예를 먹지 않게 여기서 찍는다.
+                staged = now_ns()
+                for rows in values.rows.values():
+                    for row in rows:
+                        row["ingested_at_ns"] = max(staged, int(row["available_at_ns"]))
                 for partition in sorted(values.rows):
                     try:
                         outcome = commit_partition(

@@ -21,7 +21,7 @@
 //! | input | reading |
 //! |---|---|
 //! | the window | the [`US_ADV_SESSIONS`] sessions ending at `L` on the boot calendar ([`session_window`]); each session's completed `D1` bar in the store, knowable at the decision ([`window_from_store`]) — the store holds no no-trade statement, so a session without a bar is not known and the average is not ready |
-//! | a session's official value | the bar's own; for a bar of a trade without one, the value observed beside it ([`DailyValueBook`], `daily_values.rs`) received by the decision — the bar's own statement wins, and where both state the session they are compared, not chosen between |
+//! | a session's official value | the bar's own; for a bar of a trade without one, the value observed beside it ([`DailyValueBook`], `daily_values.rs`) knowable at the decision (staged 15 minutes before it, the reference book's grace) — the bar's own statement wins, and where both state the session they are compared, not chosen between |
 //! | market cap | the NASDAQ screener's as of `L`, knowable at the decision ([`us_cap`], the reference book the §3-3 grade reads) |
 //!
 //! The one difference from the producer's reading: the producer reads the
@@ -68,7 +68,7 @@ pub struct Window {
 /// The window's sessions of `instrument` (of `market`) from the completed
 /// `D1` bars of `bars` knowable at `cutoff_ns`: a session with a bar is
 /// traded — its official value the bar's own, else the one `values` holds of
-/// it received by `cutoff_ns` —, one `no_trade` states is a session without a
+/// it knowable at `cutoff_ns` —, one `no_trade` states is a session without a
 /// trade, any other is missing.
 pub fn window_from_store(
     bars: &BarStore,

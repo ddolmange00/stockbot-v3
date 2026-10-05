@@ -26,7 +26,9 @@ use stock_domain::market::MarketId;
 use stock_domain::numeric::Fixed;
 use stock_domain::quality::Quality;
 use stock_host::composition::BarStore;
-use stock_host::composition::daily_values::{DailyValueBook, Disagreements};
+use stock_host::composition::daily_values::{
+    DAILY_VALUE_ADMISSION_DELAY_NS, DailyValueBook, Disagreements,
+};
 use stock_host::composition::derive_reference::{ReferenceBook, ReferenceFact, ReferenceSource};
 use stock_host::composition::forecast_inputs::indicator_adv;
 use stock_host::composition::universe_gate::completed_session;
@@ -752,9 +754,19 @@ fn a_collection_gap_or_a_listing_from_the_future_writes_nothing() {
 
 // ── the official values observed beside the bars (`daily_values`) ───────────
 
-/// One value observed beside a bar: `(ticker, session, usd, received,
-/// revision)`.
+/// One value observed beside a bar: `(ticker, session, usd, knowable,
+/// revision)` — knowable at that instant: staged (`ingested_at_ns`) the
+/// admission grace before it, fetched (`available_at_ns`) a minute before
+/// staging.
 type Observed<'a> = (&'a str, NaiveDate, i64, i64, u32);
+
+/// The book's admission grace (`daily_values.rs`, the reference book's).
+const GRACE: i64 = DAILY_VALUE_ADMISSION_DELAY_NS;
+
+/// When an [`Observed`] value knowable at `knowable` was fetched.
+const fn fetched(knowable: i64) -> i64 {
+    knowable - GRACE - MINUTE
+}
 
 /// Commits `observed` under `lake` as `daily_values` rows — one partition per
 /// session year, each at `expected_prev` — and returns each partition with
@@ -785,7 +797,7 @@ fn commit_values(
         })
         .collect();
     let mut years: BTreeMap<i32, Vec<DailyValueRow<'_>>> = BTreeMap::new();
-    for ((ticker, day, usd, received, revision), (id, supersedes)) in observed.iter().zip(&ids) {
+    for ((ticker, day, usd, knowable, revision), (id, supersedes)) in observed.iter().zip(&ids) {
         let (_, end) = session(calendar, *day);
         years.entry(day.year()).or_default().push(DailyValueRow {
             value_id: id,
@@ -804,8 +816,8 @@ fn commit_values(
             source_id: "kis_overseas_dailyprice",
             source_revision: "kis_overseas_dailyprice:us-universe-golden",
             occurred_at_ns: end,
-            available_at_ns: *received,
-            ingested_at_ns: *received + NS,
+            available_at_ns: fetched(*knowable),
+            ingested_at_ns: *knowable - GRACE,
             quality: "HEALTHY",
             revision: *revision,
             supersedes: supersedes.as_deref(),
@@ -836,11 +848,13 @@ fn commit_values(
 }
 
 /// The gate's reading with a book: a bar of a trade without its official
-/// value takes the one observed beside it and received by the decision — not
-/// one nanosecond before —, the highest revision so received; a bar's own
-/// statement stands and is compared, a bar of no trade included.
+/// value takes the one observed beside it and knowable at the decision — not
+/// one nanosecond before, and not one fetched before the decision but staged
+/// within the grace of it (committed after it: a live host had not read it)
+/// —, the highest revision so knowable; a bar's own statement stands and is
+/// compared, a bar of no trade included.
 #[test]
-fn a_bar_without_its_official_value_takes_the_one_received_beside_it_by_the_decision() {
+fn a_bar_without_its_official_value_takes_the_one_knowable_beside_it_at_the_decision() {
     let calendar = nyse();
     let detected = date(DETECTED);
     let (_, close) = session(calendar.as_ref(), detected);
@@ -853,7 +867,7 @@ fn a_bar_without_its_official_value_takes_the_one_received_beside_it_by_the_deci
         .with_calendar(calendar.clone())
         .expect("calendar");
     let d1 = CapabilityId("OHLCV.D1".into());
-    for ticker in ["FILLED", "OWN", "STILL"] {
+    for ticker in ["FILLED", "LATE", "OWN", "STILL"] {
         for (index, day) in window.iter().enumerate() {
             let own = ticker == "OWN" || index != 3;
             let mut fact = gate_bar(calendar.as_ref(), ticker, *day, own.then_some(20_000_000.0));
@@ -867,7 +881,7 @@ fn a_bar_without_its_official_value_takes_the_one_received_beside_it_by_the_deci
         }
     }
     let refs = ReferenceBook::from_rows(
-        ["FILLED", "OWN", "STILL"]
+        ["FILLED", "LATE", "OWN", "STILL"]
             .iter()
             .map(|ticker| {
                 (
@@ -890,6 +904,9 @@ fn a_bar_without_its_official_value_takes_the_one_received_beside_it_by_the_deci
     let lake = dir.0.join("lake");
     let mut observed = vec![
         ("FILLED", window[3], 30_000_000, at - 1, 0),
+        // Fetched two minutes before the decision, staged one minute before
+        // it: committed after it, so knowable only once the grace has run.
+        ("LATE", window[3], 30_000_000, at - MINUTE + GRACE, 0),
         // OWN's bars carry their own: 2 % off is over the threshold, 0.25 %
         // is not.
         ("OWN", window[5], 20_400_000, at - HOUR, 0),
@@ -917,7 +934,7 @@ fn a_bar_without_its_official_value_takes_the_one_received_beside_it_by_the_deci
         )
     };
 
-    // Received by the decision: the session is official. (19 × 20M + 30M) / 20.
+    // Knowable at the decision: the session is official. (19 × 20M + 30M) / 20.
     let filled = reading(&values, "FILLED", at - 1);
     assert_eq!(
         (filled.verdict, filled.adv_usd, filled.unofficial_sessions),
@@ -939,12 +956,13 @@ fn a_bar_without_its_official_value_takes_the_one_received_beside_it_by_the_deci
             session_filled,
             value.value_raw,
             value.available_at_ns,
+            value.knowable_ns,
             value.generation
         ),
-        (window[3], 30_000_000, at - 1, 1)
+        (window[3], 30_000_000, fetched(at - 1), at - 1, 1)
     );
-    // One nanosecond before it was received, it is not known: never 0,
-    // never the proxy.
+    // One nanosecond before it is knowable, it is not known: never 0, never
+    // the proxy.
     let early = reading(&values, "FILLED", at - 2);
     assert_eq!(
         (early.verdict, early.adv_usd, early.unofficial_sessions),
@@ -954,6 +972,18 @@ fn a_bar_without_its_official_value_takes_the_one_received_beside_it_by_the_deci
     assert_eq!(
         reading(&DailyValueBook::default(), "FILLED", at).verdict,
         UsVerdict::NotReady
+    );
+    // Fetched before the decision, staged within the grace of it: not read
+    // at it — by the live host, which had not read it, nor by a replay.
+    let late = reading(&values, "LATE", at);
+    assert!(fetched(at - MINUTE + GRACE) < at);
+    assert_eq!(
+        (late.verdict, late.unofficial_sessions),
+        (UsVerdict::NotReady, 1)
+    );
+    assert_eq!(
+        reading(&values, "LATE", at - MINUTE + GRACE).adv_usd,
+        Some(20_500_000.0)
     );
 
     // A bar's own value stands; where the book states the session too, the
@@ -994,14 +1024,14 @@ fn a_bar_without_its_official_value_takes_the_one_received_beside_it_by_the_deci
     assert_eq!(read.compared[0].delta(), 1.0);
 
     // A restatement is read once its generation moved, and taken from the
-    // instant it was received.
+    // instant it is knowable.
     observed.push(("FILLED", window[3], 40_000_000, at + HOUR, 1));
     let restated = commit_values(&lake, calendar.as_ref(), &observed, 1);
     assert_eq!(values.refresh(&[MarketId::Us]).expect("read"), restated);
     assert_eq!(
         reading(&values, "FILLED", at).adv_usd,
         Some(20_500_000.0),
-        "revision 0 until revision 1 was received"
+        "revision 0 until revision 1 is knowable"
     );
     assert_eq!(
         reading(&values, "FILLED", at + HOUR).adv_usd,
@@ -1011,10 +1041,10 @@ fn a_bar_without_its_official_value_takes_the_one_received_beside_it_by_the_deci
 
 /// The `STRATEGY.md` §6 participation ADV (`forecast_inputs::indicator_adv`)
 /// reads the same value: a bar of a trade without its reported value takes
-/// the one received beside it by the instant; before that, `close × volume`
+/// the one knowable beside it at the instant; before that, `close × volume`
 /// stands in, as without a book.
 #[test]
-fn the_participation_adv_takes_the_official_value_received_beside_a_bar_without_one() {
+fn the_participation_adv_takes_the_official_value_knowable_beside_a_bar_without_one() {
     let calendar = nyse();
     let detected = date(DETECTED);
     let window =
@@ -1114,25 +1144,25 @@ fn side_evidence(path: &Path) -> BTreeMap<String, SideRow> {
     out
 }
 
-/// A build reads the values observed beside the bars and received by its
-/// `known_at` — the same value one nanosecond later is not read —, records in
-/// a candidate's evidence the sessions they gave a value, the generation and
-/// when they were received, and reports where a bar's own value and the
-/// book's disagree.
+/// A build reads the values observed beside the bars and knowable at its
+/// `known_at` — the same value knowable one nanosecond later is not read —,
+/// records in a candidate's evidence the sessions they gave a value, the
+/// generation and when they were fetched, and reports where a bar's own value
+/// and the book's disagree.
 #[test]
-fn a_version_takes_the_official_values_received_beside_the_bars_by_its_known_at() {
+fn a_version_takes_the_official_values_knowable_beside_the_bars_at_its_known_at() {
     let world = World::new(None);
     let calendar = nyse();
     let s = &world.sessions;
     let n = s.len();
-    let received = world.known_at + 1;
+    let knowable = world.known_at + 1;
     let partitions = commit_values(
         &world.lake,
         calendar.as_ref(),
         &[
-            // PROXY's session without a value, received one nanosecond after
-            // the build's instant.
-            ("PROXY", s[n - 15], 50_000_000, received, 0),
+            // PROXY's session without a value, knowable one nanosecond after
+            // the build's instant (fetched before it).
+            ("PROXY", s[n - 15], 50_000_000, knowable, 0),
             // BIG's bars carry their own: 1 % off is over the threshold,
             // 0.2 % is not.
             ("BIG", s[n - 3], 50_500_000, world.known_at - HOUR, 0),
@@ -1160,11 +1190,11 @@ fn a_version_takes_the_official_values_received_beside_the_bars_by_its_known_at(
         ("BIG", s[n - 3])
     );
 
-    // Built at the instant it was received (into another folder: the
-    // version above is never rewritten), PROXY's window is official.
+    // Built at the instant it is knowable (into another folder: the version
+    // above is never rewritten), PROXY's window is official.
     let after = build(&BuildRequest {
-        known_at_ns: received,
-        out_dir: world.out.join("received"),
+        known_at_ns: knowable,
+        out_dir: world.out.join("knowable"),
         ..world.request(None)
     })
     .expect("built");
@@ -1185,7 +1215,7 @@ fn a_version_takes_the_official_values_received_beside_the_bars_by_its_known_at(
         (
             1,
             Some(format!("market=US/period={:04}@1", s[n - 15].year())),
-            Some(received)
+            Some(fetched(knowable))
         )
     );
     assert_eq!(side["BIG"], (0, None, None));

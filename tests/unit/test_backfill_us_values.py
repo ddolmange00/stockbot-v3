@@ -402,6 +402,10 @@ def test_fills_the_targets_window_beside_untouched_bars_and_a_rerun_calls_nothin
     read = read_values(tmp_path)
     rows = read["rows"]
     assert {r["instrument_id"] for r in rows} == {"AAA", "BRK.B"}
+    # Staged once, holding the commit lock, after every fetch: the readers admit them a grace after it.
+    staged = {r["ingested_at_ns"] for r in rows}
+    assert len(staged) == 1
+    assert max(r["available_at_ns"] for r in rows) < staged.pop()
     # Every window session of a target, the ones whose bar carries a value included.
     assert sum(1 for r in rows if r["instrument_id"] == "AAA") == len(WINDOW)
     target = next(

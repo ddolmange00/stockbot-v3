@@ -20,16 +20,18 @@
 //! # Point in time
 //!
 //! A value is read at a knowledge instant — the producer's `known_at`, the
-//! gate's decision instant, the sizer's now — when it was received by then
-//! (`available_at_ns <=` the instant), and of a session's revisions the
-//! highest so received ([`DailyValueBook::value`]). The value read carries the
-//! generation it was read from and its `available_at_ns`, which the
-//! producer's evidence records.
-//!
-//! The reference book the gate reads the market cap from admits a row later,
-//! at its `ingested_at_ns` plus 15 minutes (`derive_reference.rs`): a value
-//! received before an instant but committed after it is one a live host
-//! deciding then had not read, and a replay of that instant reads.
+//! gate's decision instant, the sizer's now — when it was knowable by then,
+//! and of a session's revisions the highest so knowable
+//! ([`DailyValueBook::value`]). A value is knowable from its `ingested_at_ns`
+//! plus [`DAILY_VALUE_ADMISSION_DELAY_NS`], the grace the reference book the
+//! gate reads the market cap from admits its rows with (`derive_reference.rs`,
+//! lead decision 2026-10-05): a live host at an instant reads only what was
+//! committed by it, so a value received before the instant but committed
+//! after it is not read there — by the live host or by a replay of the
+//! instant. The writer stages its rows (`ingested_at_ns`) when it holds the
+//! commit lock, so the grace covers staging to commit and the probe. The value
+//! read carries the generation it was read from and its `available_at_ns`,
+//! which the producer's evidence records.
 //!
 //! # Reading
 //!
@@ -53,9 +55,16 @@ use stock_domain::numeric::Fixed;
 use stock_lake::layout;
 use stock_lake::reader::{Verify, read_partition};
 
+use super::derive_reference::REFERENCE_ADMISSION_DELAY_NS;
+
 /// A comparison whose [`Comparison::delta`] exceeds this disagrees (lead
 /// decision 2026-10-05: 0.5 %).
 pub const DISAGREEMENT_THRESHOLD: f64 = 0.005;
+
+/// A value is knowable from its `ingested_at_ns` plus this (module doc,
+/// "Point in time"): the reference book's grace, one number for the gate's
+/// two books. `[U]`.
+pub const DAILY_VALUE_ADMISSION_DELAY_NS: i64 = REFERENCE_ADMISSION_DELAY_NS;
 
 /// One session's value as the book read it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,6 +74,9 @@ pub struct DailyValue {
     pub value_scale: u8,
     /// When the value was received.
     pub available_at_ns: i64,
+    /// When the book may read it: `ingested_at_ns` plus
+    /// [`DAILY_VALUE_ADMISSION_DELAY_NS`].
+    pub knowable_ns: i64,
     pub revision: u32,
     /// The generation of the partition it was read from.
     pub generation: u64,
@@ -245,6 +257,9 @@ impl DailyValueBook {
                         value_raw: row.value_raw,
                         value_scale: row.value_scale,
                         available_at_ns: row.available_at_ns,
+                        knowable_ns: row
+                            .ingested_at_ns
+                            .saturating_add(DAILY_VALUE_ADMISSION_DELAY_NS),
                         revision: row.revision,
                         generation: outcome.generation,
                     });
@@ -274,7 +289,7 @@ impl DailyValueBook {
     }
 
     /// `instrument`'s value of `session` in `market` knowable at `cutoff_ns`:
-    /// of the revisions received by then the highest (module doc, "Point in
+    /// of the revisions knowable by then the highest (module doc, "Point in
     /// time"); `None` when none was.
     pub fn value(
         &self,
@@ -290,7 +305,7 @@ impl DailyValueBook {
             .get(&session)?
             .iter()
             .rev()
-            .find(|value| value.available_at_ns <= cutoff_ns)
+            .find(|value| value.knowable_ns <= cutoff_ns)
             .copied()
     }
 
@@ -437,6 +452,7 @@ mod tests {
             value_raw: raw,
             value_scale: scale,
             available_at_ns: 0,
+            knowable_ns: DAILY_VALUE_ADMISSION_DELAY_NS,
             revision: 0,
             generation: 1,
         }
