@@ -28,7 +28,7 @@
                   is renamed aside, never overwritten), watchdog, us-universe.cmd and the task "STOCK US universe
                   monthly" (the 1st at 08:00, registered once us-universe.exe is in place), desk dist, the stockcore wheel into every -WheelVenvs
                   environment whose stockcore.pyd is not the wheel's (the loaded one renamed aside likewise, busy or
-                  not), ReleaseBundle, deploy.toml (release_bundle +
+                  not; its pip, or uv pip where it has none - venv-desk), ReleaseBundle, deploy.toml (release_bundle +
                   [supervisor] start_timeout_ms + log_dir (rotated stack.log); unless -SkipHistory the S04 grade's D1
                   history: an exported calendar C:\stock\etc\calendar_<start>_<end>.json, [paths] calendar +
                   analysis_lake + features_lake, [calendar] range/revisions, daily_history_from, the KR LAKE_D1
@@ -174,6 +174,8 @@ param(
     [string[]]$WheelVenvs = @(),
     # maturin, for a release no wheel serves yet. Absent = maturin on PATH.
     [string]$Maturin = '',
+    # uv, for a -WheelVenvs environment without pip (uv created venv-desk; it has none). Absent = uv on PATH.
+    [string]$Uv = '',
     # stack-boot.cmd as it was before its runner line was held (2026-10-04).
     [string]$StackBootBackup = 'C:\stock\bin\stack-boot.cmd.bak-20261004',
     # Step o: the strategy package the Shadow phase activates before the runner starts (owner decision 2026-10-05:
@@ -643,13 +645,29 @@ function Get-VenvPythons([string]$Venv) {
         Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($scripts, [System.StringComparison]::OrdinalIgnoreCase) })
 }
 
+# How the wheel goes into the environment whose python is $Python: its own pip when `python -m pip --version`
+# answers; else uv (an environment uv created has no pip - venv-desk), `uv pip install --python <that python>`.
+# Asked before anything is renamed, so an environment with neither stops the step with its stockcore.pyd in place.
+function Get-WheelInstaller([string]$Python) {
+    $pip = Invoke-Native $Python @('-m', 'pip', '--version', '--disable-pip-version-check')
+    if ($pip.ExitCode -eq 0) {
+        return [pscustomobject]@{ Name = 'pip'; Exe = $Python
+                                  Args = @('-m', 'pip', 'install', '--force-reinstall', '--no-deps', '--no-index', '--disable-pip-version-check') }
+    }
+    $tool = if ($Uv) { $Uv } else { [string](Get-Command uv -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source) }
+    Assert ([bool]$tool) "no pip in $Python ($($pip.Text.Trim())) and no uv (-Uv, or uv on PATH) to install the wheel with"
+    return [pscustomobject]@{ Name = 'uv pip'; Exe = $tool; Args = @('pip', 'install', '--python', $Python, '--reinstall', '--no-deps', '--offline') }
+}
+
 # The wheel into every -WheelVenvs environment whose stockcore.pyd is not the wheel's, busy or not: venv-desk is
 # never idle (the analysis_requests watcher, hours of minute backfill). The loaded stockcore.pyd is renamed aside
 # first - Windows refuses to overwrite a loaded image, not to rename it, and a job holding it keeps the renamed
-# file - then pip --force-reinstall --no-deps --no-index puts the new one in (pip skips the RECORD path that is
-# gone), it is read back and imported once, and the renamed files nothing holds are deleted; one still held stays
-# for a later sweep (Remove-OldPyds; l lists them). A failed pip puts the renamed pyd back. A job starting in those
-# seconds can miss the module once; the import here is the guard that the environment imports again.
+# file - then the environment's installer (Get-WheelInstaller: pip --force-reinstall --no-deps --no-index, or uv
+# pip install --reinstall --no-deps --offline where there is no pip; each skips the RECORD path that is gone) puts
+# the new one in, it is read back and imported once, and the renamed files nothing holds are deleted; one still
+# held stays for a later sweep (Remove-OldPyds; l lists them). A failed install puts the renamed pyd back. A job
+# starting in those seconds can miss the module once; the import here is the guard that the environment imports
+# again.
 function Install-WheelIntoVenvs([string]$WheelPath) {
     $want = Get-WheelPydSha $WheelPath
     Assert ($null -ne $want) "$WheelPath holds no stockcore/stockcore.pyd"
@@ -658,6 +676,7 @@ function Install-WheelIntoVenvs([string]$WheelPath) {
         Assert (Test-Path -LiteralPath $py) "missing $py (-WheelVenvs)"
         $have = Get-VenvPydSha $venv
         if ($null -ne $have -and $have -eq $want) { Log "  stockcore in $venv is the wheel's"; Remove-OldPyds $venv; continue }
+        $installer = Get-WheelInstaller $py
         $pyd = Join-Path $venv 'Lib\site-packages\stockcore\stockcore.pyd'
         $aside = $null
         if (Test-Path -LiteralPath $pyd -PathType Leaf) {
@@ -667,13 +686,13 @@ function Install-WheelIntoVenvs([string]$WheelPath) {
                 Rename-Item -LiteralPath $pyd -NewName (Split-Path -Leaf $aside)
             }
         }
-        Invoke-Change "pip install --force-reinstall --no-deps --no-index $WheelPath into $venv" {
-            $r = Invoke-Native $py @('-m', 'pip', 'install', '--force-reinstall', '--no-deps', '--no-index', '--disable-pip-version-check', $WheelPath)
+        Invoke-Change ("{0} {1} {2} (into {3})" -f $installer.Exe, ($installer.Args -join ' '), $WheelPath, $venv) {
+            $r = Invoke-Native $installer.Exe ($installer.Args + @($WheelPath))
             if ($r.ExitCode -ne 0 -and $aside -and -not (Test-Path -LiteralPath $pyd) -and (Test-Path -LiteralPath $aside)) {
                 Rename-Item -LiteralPath $aside -NewName (Split-Path -Leaf $pyd)
-                Log "  pip failed: the previous stockcore.pyd is back in $venv"
+                Log "  $($installer.Name) failed: the previous stockcore.pyd is back in $venv"
             }
-            Assert ($r.ExitCode -eq 0) "pip install into $venv exit $($r.ExitCode): $($r.Text)"
+            Assert ($r.ExitCode -eq 0) "$($installer.Name) install into $venv exit $($r.ExitCode): $($r.Text)"
         }
         if (-not $WhatIfPreference) {
             $now = Get-VenvPydSha $venv
