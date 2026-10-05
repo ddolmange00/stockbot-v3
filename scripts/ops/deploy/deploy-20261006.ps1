@@ -152,16 +152,19 @@ param(
     [string]$FeaturesLake = 'C:/Users/ddolm/orca/stockbot-v3/data/lake/features',
     # The exported calendar (stockbot_io.jobs.export_calendar from the release checkout) -> C:\stock\etc.
     [string]$CalendarStart = '2024-07-01',
-    # The furthest end the export reaches today: XKRX opens 2027-01-04 at 10:00 and KRX has not announced that
-    # day's phases (it did on 2023-12-14 / 2024-12-17 / 2025-12-18), so the export refuses any end after
-    # 2027-01-03 until the day is cited in kr_special_sessions.v1.json (or a provisional [U] row by the owner's
-    # decision). exchange_calendars 4.13.2 itself answers through 2027-10-01 (XKRX) / 2027-10-04 (XNYS) from
-    # 2026-10-04. Deploy init warns while the end is under 90 days ahead (deploy.rs CALENDAR_HORIZON_DAYS).
-    [string]$CalendarEnd = '2026-12-31',
+    # The furthest end the export reaches: exchange_calendars 4.13.2 answers one year ahead of the day it runs
+    # (through 2027-10-01 XKRX / 2027-10-04 XNYS from 2026-10-04). XKRX opens 2027-01-04 at 10:00 and KRX
+    # announces that day's phases in mid-December (2023-12-14 / 2024-12-17 / 2025-12-18); until then
+    # kr_special_sessions.v1.json carries it as a provisional [U] row (lead 2026-10-05, the cited 2024-2026
+    # first-session table), without which the export refuses any end after 2027-01-03. The 2027 KR closures
+    # the package lacks (2027-05-03, 2027-07-19, KASA's 2027 official calendar) are in KR_AD_HOC_CLOSURES; the 2027 CSAT day
+    # (MOE plan ~2027-03, KRX hours ~2027-10) lies after this end. Deploy init warns while the end is under
+    # 90 days ahead (deploy.rs CALENDAR_HORIZON_DAYS).
+    [string]$CalendarEnd = '2027-09-30',
     # Special KR sessions on or before this day without a cited table stay on the standard 09:00 grid. Since
     # 4479a328 the cited table (kr_special_sessions.v1.json) states 2024-01-02, 2025-01-02 and 2026-01-02 (10:00
     # open) and the CSAT days, so no day of 2024-07-01.. falls back to the grid; a later special session
-    # (2027-01-04) needs a cited table.
+    # needs a cited table or a provisional [U] row (2026-11-19 and 2027-01-04 have the latter).
     [string]$StandardGridThrough = '2026-10-02',
     # stockcore wheels, one directory per commit (<WheelRoot>\<commit>\stockcore-*.whl, built from that commit's
     # clean tree), and the Python environments that import stockcore. Absent = venv-desk, venv-dev, <Repo>\.venv.

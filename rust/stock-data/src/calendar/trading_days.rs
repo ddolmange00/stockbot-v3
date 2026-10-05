@@ -36,14 +36,23 @@ use super::{CalendarRevision, MarketCalendar, SessionHours, TradingDay};
 /// terminate. Reaching it yields `None` — unknown, not a fabricated date.
 pub const MAX_CALENDAR_SCAN_DAYS: u32 = 400;
 
-/// KR closures the packaged XKRX table calls open days but on which **no
-/// instrument traded** (three independent zero-row measurements).
+/// KR closures the packaged XKRX table (exchange_calendars 4.13.2) calls open
+/// days. The same set as `stockbot.markets.kr.calendar.kr_calendar`
+/// `KR_AD_HOC_CLOSURES`, whose comment carries the full citations.
 ///
-/// `20260603` = the 9th local elections (a public holiday the package release
-/// had not absorbed). `20260717` has an unconfirmed reason — an ad-hoc closure
-/// is the assumption; the absence of trading is the measured fact. Remove an
-/// entry once the packaged table carries it.
-pub const KR_AD_HOC_CLOSURES: [(i32, u32, u32); 2] = [(2026, 6, 3), (2026, 7, 17)];
+/// * `20260603` (the 9th local elections) and `20260717` (제헌절, a public
+///   holiday from 2026): **measured** — no instrument traded (three
+///   independent zero-row measurements) — and announced by KRX's release of
+///   2026-05-20.
+/// * `20270503` (노동절) and `20270719` (제헌절): **stated in advance**, not
+///   measured and not KRX's own 2027 list (due in December 2026). Both
+///   holidays fall on a Saturday in 2027, and both are 관공서 공휴일 with a
+///   Monday 대체공휴일 (우주항공청 「2027년 월력요항」, 2026-06-29); KRX closes on
+///   every such 공휴일 (유가증권시장 업무규정 제5조).
+///
+/// Remove an entry once the packaged table carries it.
+pub const KR_AD_HOC_CLOSURES: [(i32, u32, u32); 4] =
+    [(2026, 6, 3), (2026, 7, 17), (2027, 5, 3), (2027, 7, 19)];
 
 /// Open-day verdict for one date.
 ///

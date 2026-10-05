@@ -60,6 +60,7 @@ from zoneinfo import ZoneInfo
 
 from stockbot_io.fsio import atomic_write_json
 from stockbot_io.normalize.sessions import (
+    KR_AD_HOC_CLOSURES,
     KR_SPECIAL_SESSIONS,
     SessionError,
     exchange_bounds_ns,
@@ -205,7 +206,9 @@ def build_calendar_document(
         "source_revisions": {
             "exchange_calendars": version("exchange-calendars"),
             "kr_phases": phase_revision,
-            "kr_ad_hoc_closures": "existing-measured-20260603-20260717",
+            # The KR closures the packaged exchange calendar lacks, as the shared session source
+            # applies them (kr_calendar.KR_AD_HOC_CLOSURES: measured, or stated in advance).
+            "kr_ad_hoc_closures": ",".join(sorted(KR_AD_HOC_CLOSURES)),
             "kr_standard_grid_through": (
                 kr_standard_grid_through.isoformat() if kr_standard_grid_through else None
             ),

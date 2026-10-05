@@ -350,7 +350,7 @@ fn day_kind(
         Weekday::Sun => return ("WEEKEND", Some("주말(일요일) 휴장".to_string())),
         _ => {}
     }
-    let ad_hoc = match market {
+    let ad_hoc: &[(i32, u32, u32)] = match market {
         MarketId::Kr => &KR_AD_HOC_CLOSURES,
         MarketId::Us => &US_AD_HOC_CLOSURES,
     };
@@ -360,7 +360,7 @@ fn day_kind(
     {
         return (
             "AD_HOC_CLOSURE",
-            Some("휴장 — 커널의 개별 휴장일 목록(전 종목 거래 0건 실측으로 닫은 날)".to_string()),
+            Some("휴장 — 커널의 개별 휴장일 목록(패키지 달력에 없는 공휴일·휴장)".to_string()),
         );
     }
     (

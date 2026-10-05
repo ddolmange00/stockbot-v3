@@ -800,8 +800,8 @@ fn calendars(
         // `TradingDaySet::kr` closes them whatever the table says, in the
         // runtime and the collector alike: stated, not refused.
         warnings.push(format!(
-            "the calendar file opens KR days the kernel closes (KR_AD_HOC_CLOSURES, no \
-             instrument traded): {} — closed in the runtime and the collector",
+            "the calendar file opens KR days the kernel closes (KR_AD_HOC_CLOSURES, closures \
+             the packaged exchange calendar lacks): {} — closed in the runtime and the collector",
             listed(closed_by_kernel)
         ));
     }
