@@ -27,6 +27,9 @@ ANALYSIS_MARKETS = ("KR", "US")
 # 미장 티커: 대문자 시작 + 클래스주 구분자(. -) 허용, 최대 6자(BRK.A · BRK-A · GOOGL).
 # NASDAQ 심볼 디렉터리 실측 형태이며, 기호 문자 집합은 analysis_symbol 이 2차로 막는다.
 _US_SYMBOL_RE = re.compile(r"[A-Z][A-Z.\-]{0,5}")
+#: KRX 단축코드 6자 — 2024 년부터 신규 코드는 영문 대문자를 섞는다(``0220W0`` · ``0009K0``). 숫자만 받으면
+#: 그런 종목이 든 배치 전체가 멈춘다(2026-10-04~05 국장 심층분석 3회 실패, 대회 목록 351 중 3종목).
+_KR_SYMBOL_RE = re.compile(r"[0-9A-Z]{6}")
 
 
 class AnalyzeSymbolJobError(ValueError):
@@ -57,8 +60,11 @@ def validate_analysis_symbol(market: str, symbol: str) -> str:
         )
     normalized = normalize_analysis_symbol(normalized_market, symbol)
     if normalized_market == "KR":
-        if len(normalized) != 6 or not normalized.isdigit():
-            raise AnalyzeSymbolJobError("KR symbol must be exactly six digits")
+        if _KR_SYMBOL_RE.fullmatch(normalized) is None:
+            raise AnalyzeSymbolJobError(
+                "KR symbol must be a six-character KRX short code of digits and uppercase letters "
+                "(e.g. 005930, 0220W0)"
+            )
     elif _US_SYMBOL_RE.fullmatch(normalized) is None:
         raise AnalyzeSymbolJobError(
             "US symbol must be 1-6 uppercase letters with optional . or - (e.g. AAPL, BRK.A)"

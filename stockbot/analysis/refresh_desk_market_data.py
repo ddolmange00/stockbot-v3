@@ -585,8 +585,8 @@ def refresh_kr_market_news(
 
 
 def _is_kr_symbol(symbol: str) -> bool:
-    """KR 상장코드 판정(6자리 숫자) — ``analyze_symbol_jobs`` 와 같은 규약."""
-    return len(symbol) == 6 and symbol.isdigit()
+    """KR 상장코드 판정(KRX 6자 단축코드, 숫자·영문 대문자) — ``analyze_symbol_jobs`` 와 같은 규약."""
+    return re.fullmatch(r"[0-9A-Z]{6}", symbol) is not None
 
 
 def _existing_watchlist_news(path: Path) -> dict[str, dict[str, object]]:

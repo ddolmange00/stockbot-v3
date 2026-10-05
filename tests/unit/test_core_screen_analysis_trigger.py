@@ -213,9 +213,10 @@ def test_skipped_plans_are_recorded_without_creating_jobs(tmp_path):
 
 
 def test_invalid_symbol_becomes_a_skipped_receipt_not_a_crash(tmp_path):
-    """새 KRX 코드 체계(문자 포함)는 job 계약이 거부한다 — 조용히 사라지면 화면이 거짓말한다."""
+    """job 계약이 거부하는 코드(KRX 6자 단축코드가 아닌 것)는 건너뜀 영수증이 된다 — 조용히 사라지면 화면이
+    거짓말한다. 영문을 섞은 단축코드(``0013V0``)는 2026-10-06 부터 정상 코드다."""
     plans = plan_analysis_triggers(
-        [_row("0013V0")], analysis_pit_by_symbol={}, jobs=[], now=_NOW
+        [_row("0013v0")], analysis_pit_by_symbol={}, jobs=[], now=_NOW
     )
 
     receipts = submit_analysis_triggers(tmp_path, plans, now=_NOW)

@@ -393,8 +393,8 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None, runner=N
         AnalyzeSymbolJobError,
         AnalyzeSymbolJobStatus,
         AnalyzeSymbolJobStore,
-        normalize_analysis_symbol,
         submit_analyze_symbol,
+        validate_analysis_symbol,
     )
     from stockbot.shared.paths import resolve_observe_dir, resolve_state_dir
     from stockbot.shared.utils.time_utils import market_trading_date
@@ -459,8 +459,10 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None, runner=N
         room = max(min(args.limit - drained, args.daily_budget - used), 0)
 
         def normalize(raw_symbol: str) -> str | None:
+            # 검증까지 여기서 한다: job 계약이 거부할 코드는 이 종목만 건너뛴다(정규화만 하고 넘기면 job 을
+            # 만들 때 예외가 배치 전체를 멈춘다 — 2026-10-04~05 국장 3회, 영문 섞인 KRX 코드).
             try:
-                return normalize_analysis_symbol(market, raw_symbol)
+                return validate_analysis_symbol(market, raw_symbol)
             except (AnalyzeSymbolJobError, ValueError):
                 log(f"[{JOB}] skip unusable symbol {raw_symbol!r}")
                 return None

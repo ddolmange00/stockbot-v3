@@ -30,6 +30,7 @@ id 만 읽고, 배포의 ``shadow_config.v1`` 로 종목코드에 귀속한다. 
 """
 from __future__ import annotations
 
+import re
 import sqlite3
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
@@ -63,8 +64,9 @@ Deployment = tuple[Path, Sequence[Path]]
 
 
 def _kr_symbol(symbol: object) -> str | None:
-    """KR 6자리 코드만 통과(이 수집의 소스가 KR 전용이라 미장 티커는 섞지 않는다)."""
-    if isinstance(symbol, str) and len(symbol) == 6 and symbol.isdigit():
+    """KRX 6자 단축코드만 통과(이 수집의 소스가 KR 전용이라 미장 티커는 섞지 않는다). 영문을 섞은 코드
+    (``0220W0``)도 국장 종목이다 — ``analyze_symbol_jobs`` 와 같은 규약."""
+    if isinstance(symbol, str) and re.fullmatch(r"[0-9A-Z]{6}", symbol):
         return symbol
     return None
 

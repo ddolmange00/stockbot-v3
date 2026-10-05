@@ -188,13 +188,23 @@ def test_us_job_accepts_class_share_tickers(tmp_path) -> None:
     assert job.symbol == "BRK.A"
 
 
+def test_kr_job_accepts_an_alphanumeric_krx_short_code(tmp_path) -> None:
+    """2024 년부터 KRX 신규 코드는 영문을 섞는다 — 숫자만 받으면 대회 목록(0220W0 등)이 든 배치가 통째로 멈췄다."""
+    job = submit_analyze_symbol(
+        tmp_path, symbol="0220W0", fallback_name="한화머시너리앤서비스홀딩스", actor="desk", market="KR",
+        request_id="analysis-job-0220w0", requested_at="2026-10-06T01:00:00+00:00",
+    )
+    assert job.symbol == "0220W0"
+
+
 @pytest.mark.parametrize(
     ("market", "symbol"),
     [
         ("US", "005930"),        # 숫자 티커는 미장 문법이 아니다
         ("US", "TOOLONGX"),      # 6자 초과
         ("US", ".AAPL"),         # 경로 조작 형태
-        ("KR", "AAPL"),          # 국장은 6자리 숫자만
+        ("KR", "AAPL"),          # 국장은 KRX 6자 단축코드만
+        ("KR", "0220w0"),        # 단축코드의 영문은 대문자다
         ("JP", "7203"),          # 미지원 시장
     ],
 )
