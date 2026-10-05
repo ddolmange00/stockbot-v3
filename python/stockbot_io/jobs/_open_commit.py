@@ -11,6 +11,7 @@ import hashlib
 import json
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -168,11 +169,86 @@ def merge_feature_rows(existing, rows):
     return snapshot, added, notes
 
 
+#: `daily_values` 의 논리 사실 — 같은 원천·시장·티커·세션·지표(`stock_domain::canonical`
+#: `daily_value_logical_key`).
+DAILY_VALUE_LOGICAL = ("source_id", "market", "instrument_id", "session_date", "metric_id")
+
+
+def daily_value_id(row: Mapping[str, Any]) -> str:
+    """불변 행 id = ``원천:시장:티커:세션:지표:revision`` (`stock_domain::canonical::daily_value_id`)."""
+    return (
+        f"{row['source_id']}:{row['market']}:{row['instrument_id']}:{row['session_date']}"
+        f":{row['metric_id']}:{row['revision']}"
+    )
+
+
+def _daily_value(row: Mapping[str, Any]) -> tuple[Any, ...]:
+    """비교하는 값 — 정확한 십진 값(자릿수 표기와 무관)·거래량·기준·통화."""
+    return (
+        Decimal(int(row["value_raw"])).scaleb(-int(row["value_scale"])),
+        row["volume"],
+        row["basis"],
+        row["currency"],
+    )
+
+
+def merge_daily_value_rows(existing, rows):
+    """세션 값: 같은 값 = 재관측(첫 수신 유지), 다른 값 = 다음 revision(나중 수신이 정정, ``supersedes``).
+
+    이미 더 늦게 받은 revision 이 있는데 더 이른 관측이 뒤늦게 오면 쓰지 않고 사유만 남긴다 — 읽는 쪽은 판단 시각까지
+    받은 가장 높은 revision 을 읽으므로(`daily_values.rs`), revision 순서가 수신 순서와 어긋나면 정정 전 값을 정정 뒤
+    값으로 읽는다. 새 행의 ``revision``·``supersedes``·``value_id`` 는 여기서 정한다.
+    """
+    merged = [dict(row) for row in existing]
+    latest: dict[tuple[Any, ...], dict[str, Any]] = {}
+    for row in merged:
+        key = tuple(row[c] for c in DAILY_VALUE_LOGICAL)
+        if key not in latest or row["revision"] > latest[key]["revision"]:
+            latest[key] = row
+    added: list[dict[str, Any]] = []
+    reobserved = revised = held = 0
+    ordered = sorted(
+        rows, key=lambda r: (r["available_at_ns"], r["instrument_id"], r["session_date"])
+    )
+    for source in ordered:
+        key = tuple(source[c] for c in DAILY_VALUE_LOGICAL)
+        previous = latest.get(key)
+        row = dict(source)
+        row["revision"] = 0
+        row["supersedes"] = None
+        if previous is not None:
+            if _daily_value(previous) == _daily_value(row):
+                reobserved += 1
+                continue
+            if row["available_at_ns"] < previous["available_at_ns"]:
+                held += 1
+                continue
+            row["revision"] = int(previous["revision"]) + 1
+            row["supersedes"] = previous["value_id"]
+            revised += 1
+        row["value_id"] = daily_value_id(row)
+        merged.append(row)
+        added.append(row)
+        latest[key] = row
+    merged.sort(
+        key=lambda r: (r["instrument_id"], r["session_date"], r["metric_id"], r["revision"])
+    )
+    notes = []
+    if reobserved:
+        notes.append(f"재관측 세션 값 {reobserved}건 — 같은 값, 첫 수신 유지")
+    if revised:
+        notes.append(f"정정 revision {revised}건(나중 수신의 다른 값)")
+    if held:
+        notes.append(f"더 이른 관측이 뒤늦게 옴 {held}건 — revision 순서를 지키려 쓰지 않음")
+    return merged, added, notes
+
+
 MERGES: dict[str, Callable[[list, list], tuple[list, list, list[str]]]] = {
     "events": merge_event_rows,
     "relations": merge_relation_rows,
     "fundamentals": merge_fundamental_rows,
     "features": merge_feature_rows,
+    "daily_values": merge_daily_value_rows,
 }
 
 
@@ -240,13 +316,16 @@ def commit_partition(
 
 
 __all__ = [
+    "DAILY_VALUE_LOGICAL",
     "FUNDAMENTALS_LOGICAL",
     "MERGES",
     "REV_KEY",
     "PartitionOutcome",
     "commit_partition",
+    "daily_value_id",
     "fundamentals_fact_id",
     "lineage_of",
+    "merge_daily_value_rows",
     "merge_event_rows",
     "merge_feature_rows",
     "merge_fundamental_rows",
