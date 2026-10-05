@@ -275,7 +275,7 @@ impl Drop for Temp {
 
 /// A candidate of the fixture: `(symbol, listing exchange, cap, usd per
 /// session)`. `ETFX` is a lake ticker the master does not list.
-const SPECS: [(&str, &str, Option<f64>, f64); 10] = [
+const SPECS: [(&str, &str, Option<f64>, f64); 11] = [
     ("BIG", "NASDAQ", Some(5.0e9), 50_000_000.0),
     // Both floors met exactly: they are inclusive.
     ("EDGE", "NYSE", Some(3.0e8), 10_000_000.0),
@@ -288,6 +288,8 @@ const SPECS: [(&str, &str, Option<f64>, f64); 10] = [
     ("NOCAP", "NASDAQ", None, 50_000_000.0),
     // Listed where KIS cannot address it: the collector holds no bar of it.
     ("ARCAX", "ARCA", Some(5.0e9), 50_000_000.0),
+    // BATS, but verified on AMS one by one (`VERIFIED_VENUES`).
+    ("CBOE", "BATS", Some(2.0e10), 50_000_000.0),
     ("ETFX", "-", None, 50_000_000.0),
 ];
 
@@ -573,14 +575,14 @@ fn a_version_is_every_candidate_judged_over_the_sessions_the_lake_collected() {
             .out
             .join(format!("US_LIQUIDITY_FLOOR@{}.json", s[n - 1]))
     );
-    assert_eq!(built.candidates, 9, "ETFX is not listed: no candidate");
+    assert_eq!(built.candidates, 10, "ETFX is not listed: no candidate");
     let counts: Vec<(&str, usize)> = built.counts.iter().map(|(k, v)| (*k, *v)).collect();
     assert_eq!(
         counts,
         [
             ("BELOW_ADV", 2),
             ("BELOW_CAP", 1),
-            ("MEMBER", 2),
+            ("MEMBER", 3),
             ("NOT_COMMON", 0),
             ("NOT_READY", 3),
             ("UNSUPPORTED_EXCHANGE", 1),
@@ -625,7 +627,11 @@ fn a_version_is_every_candidate_judged_over_the_sessions_the_lake_collected() {
         .collect();
     assert_eq!(
         members,
-        [("BIG", "NAS", 5.0e7, 5.0e9), ("EDGE", "NYS", 1.0e7, 3.0e8)]
+        [
+            ("BIG", "NAS", 5.0e7, 5.0e9),
+            ("CBOE", "AMS", 5.0e7, 2.0e10),
+            ("EDGE", "NYS", 1.0e7, 3.0e8)
+        ]
     );
 
     // The evidence: every candidate, named by its bytes and by the file.
@@ -645,7 +651,7 @@ fn a_version_is_every_candidate_judged_over_the_sessions_the_lake_collected() {
     );
     let rows = evidence_rows(&built.evidence);
     let verdict = |symbol: &str| rows[symbol].0.as_str();
-    assert_eq!(rows.len(), 9);
+    assert_eq!(rows.len(), 10);
     assert_eq!(verdict("BIG"), "MEMBER");
     assert_eq!(verdict("SMALL"), "BELOW_CAP");
     assert_eq!(verdict("THIN"), "BELOW_ADV");

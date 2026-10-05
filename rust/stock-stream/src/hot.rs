@@ -58,6 +58,7 @@ use stock_domain::instrument::InstrumentId;
 use stock_domain::market::MarketId;
 use stock_feed::IdScheme;
 use stock_feed::alloc::{Allocation, Allocator, CapacityBreach, Demand};
+use stock_provider::kis::symbols::to_kis_us;
 use stock_symbol::CanonicalId;
 use stock_symbol::resolver::Resolver;
 use stock_symbol::venue::Venue as SymbolVenue;
@@ -336,12 +337,16 @@ impl HotConfig {
                         reason: format!("US symbol {code:?} has no known venue"),
                     }
                 })?;
-                let realtime_key = format!("D{}{code}", venue.realtime_code());
+                // The key spells the ticker KIS's way (`BRK.B` → `BRK/B`,
+                // `stock_provider::kis::symbols`); the frames come back under
+                // the master's.
+                let wire = to_kis_us(&code);
+                let realtime_key = format!("D{}{wire}", venue.realtime_code());
                 let mut out = vec![Subscription::new(TR_OVERSEAS_TRADE, &realtime_key)?];
                 if self.include_day_market {
                     out.push(Subscription::new(
                         TR_OVERSEAS_TRADE,
-                        format!("R{}{code}", venue.day_code()),
+                        format!("R{}{wire}", venue.day_code()),
                     )?);
                 }
                 if self.include_quote {

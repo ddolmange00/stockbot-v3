@@ -61,6 +61,7 @@ use crate::kis::fields::{
     OVERSEAS_TRADE_FIELDS, OVERSEAS_TRADE_LEGACY_FIELD_COUNT, OVERSEAS_TRADE_LEGACY_SCHEMA,
     QUOTE_FIELDS, TRADE_FIELDS, index_of,
 };
+use crate::kis::symbols::from_kis_us;
 
 /// KRX trade (체결) TR id.
 pub const TRADE_TR_ID: &str = "H0STCNT0";
@@ -1181,7 +1182,9 @@ fn parse_overseas_trade(
     clock: SessionClock,
 ) -> Result<OverseasTradeFrame, ProviderError> {
     let tr = OVERSEAS_TRADE_TR_ID;
-    let instrument_id = instrument(tr, fields[O_SYMBOL])?;
+    // KIS's spelling back to the master's (`BRK/B` → `BRK.B`, `symbols.rs`);
+    // `raw` keeps what was received.
+    let instrument_id = instrument(tr, &from_kis_us(fields[O_SYMBOL]))?;
     let price_scale = overseas_scale(tr, fields[O_SCALE])?;
     let time_of_day = TimeOfDay::parse(tr, "XHMS", fields[O_LOCAL_TIME])?;
     let business_date = date_string(tr, "TYMD", fields[O_BUSINESS_DATE])?;
@@ -1212,7 +1215,7 @@ fn parse_overseas_quote(
     clock: SessionClock,
 ) -> Result<OverseasQuoteFrame, ProviderError> {
     let tr = OVERSEAS_QUOTE_TR_ID;
-    let instrument_id = instrument(tr, fields[OQ_SYMBOL])?;
+    let instrument_id = instrument(tr, &from_kis_us(fields[OQ_SYMBOL]))?;
     let price_scale = overseas_scale(tr, fields[OQ_SCALE])?;
     let local_date = date_string(tr, "xymd", fields[OQ_LOCAL_DATE])?;
     let time_of_day = TimeOfDay::parse(tr, "xhms", fields[OQ_LOCAL_TIME])?;

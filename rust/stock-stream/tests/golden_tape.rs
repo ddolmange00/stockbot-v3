@@ -521,6 +521,35 @@ async fn us_writes_the_closing_cross_minute_and_nothing_after_it() {
     );
 }
 
+/// A class share is asked for as KIS spells it (`SYMB` `BRK/B`) and written
+/// under the instrument (`BRK.B`).
+#[tokio::test]
+async fn a_us_class_share_is_asked_for_as_kis_spells_it_and_written_as_the_instrument() {
+    let session = SessionSpec::resolve(MarketId::Us, "2026-10-02", true, false).expect("session");
+    let mut page_rows = vec![
+        us_row("20200101", "155900", "1", "1", "1"),
+        us_row("20261002", "155900", "502.6500", "1000", "502650"),
+    ];
+    page_rows.reverse();
+    let mut tape = Tape::new(session.clone(), 16, false);
+    let mut api = Scripted::new(at(&session, 16, 1, 2));
+    api.answer(US_MINUTE_TR, json!({"rt_cd": "0", "output2": page_rows}));
+    let target = TapeTarget {
+        instrument_id: "BRK.B".to_string(),
+        us_venue: Some(UsVenue::Nys),
+        ws_held: false,
+    };
+    let written = run_cycle(&mut tape, &mut api, &[target], false).await;
+    assert_eq!(api.param(0, "SYMB"), "BRK/B");
+    assert_eq!(api.param(0, "EXCD"), "NYS");
+    let rows = bars(&written);
+    assert!(!rows.is_empty(), "the minute is written");
+    assert!(
+        rows.iter().all(|row| row.instrument_id == "BRK.B"),
+        "{rows:?}"
+    );
+}
+
 fn us_target(id: &str) -> TapeTarget {
     TapeTarget {
         instrument_id: id.to_string(),

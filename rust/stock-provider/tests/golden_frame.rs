@@ -683,6 +683,22 @@ fn the_key_prefixed_overseas_trade_decodes_by_its_named_leading_column() {
     assert!(parse_frame(&keyed_overseas_line("RBAQAAPL", "AAPL", 1), clock()).is_ok());
 }
 
+/// KIS spells a class share `BRK/B` on the wire (its realtime key
+/// `DNYSBRK/B` and its `SYMB`); the record is the master's `BRK.B`, and `raw`
+/// keeps what was received.
+#[test]
+fn a_class_share_on_the_wire_is_the_master_ticker_in_the_record() {
+    let records = parse_frame(&keyed_overseas_line("DNYSBRK/B", "BRK/B", 1), clock())
+        .expect("the KIS spelling parses");
+    let KisRecord::OverseasTrade(frame) = &records[0] else {
+        panic!("expected an overseas trade, got {:?}", records[0]);
+    };
+    assert_eq!(frame.instrument_id().as_str(), "BRK.B");
+    assert!(frame.raw().iter().any(|column| column == "BRK/B"));
+    // The key still has to be the record's own.
+    assert!(parse_frame(&keyed_overseas_line("DNYSBRK.B", "BRK/B", 1), clock()).is_err());
+}
+
 #[test]
 fn a_leading_column_that_is_not_the_records_own_key_is_refused_by_schema() {
     for key in ["DNASMSFT", "RTSYMB", "XNASAAPL", "DNAAPL", ""] {
@@ -783,6 +799,17 @@ fn the_key_prefixed_overseas_book_decodes_by_its_named_leading_column() {
     );
     assert_eq!(frame.ask().size, won(200));
     assert_eq!(frame.raw().len(), OVERSEAS_QUOTE_FIELD_COUNT);
+
+    // A class share's book: KIS's `BRK/B` on the wire, the master's `BRK.B`
+    // in the record.
+    let class_share = payload.replacen("AAPL", "BRK/B", 1);
+    let line = format!("0|HDFSASP0|1|DNYSBRK/B^{class_share}");
+    match parse_frame(&line, clock()).expect("parses").pop() {
+        Some(KisRecord::OverseasQuote(frame)) => {
+            assert_eq!(frame.instrument_id().as_str(), "BRK.B");
+        }
+        other => panic!("expected an overseas book, got {other:?}"),
+    }
 
     // A day-market key has no book, and a key naming another symbol is not
     // this record's.

@@ -2360,6 +2360,51 @@ fn a_us_order_builds_the_overseas_order_request() {
     );
 }
 
+/// A class share's order body spells its ticker as KIS does: the declared
+/// venue symbol `BRK.B` is `PDNO` `BRK/B` (`stock_provider::kis::symbols`,
+/// the 2026-10-05 quote probe), on its declared exchange.
+#[test]
+fn a_us_class_share_order_spells_its_ticker_as_kis_does() {
+    let mut world = World::new();
+    let now = world.tick();
+    world
+        .runtime()
+        .initialize_execution_account(&us(), Money::new(1_500_000, 2).unwrap(), now)
+        .unwrap();
+    let mut adapter = ShadowExecutionAdapter::new(us_venue());
+    adapter
+        .open_account(US_ACCOUNT, Money::new(1_500_000, 2).unwrap())
+        .unwrap();
+    adapter
+        .declare_symbol(
+            &aapl(),
+            VenueSymbol::new(MarketId::Us, "BRK.B", 0, None).unwrap(),
+        )
+        .unwrap();
+    adapter.declare_exchange(&aapl(), UsExchange::Nyse).unwrap();
+    world.reconcile_on(&mut adapter, US_ACCOUNT, &aapl());
+
+    let revision = world.account_revision_of(US_ACCOUNT);
+    let buy = world.submit(us_plan(
+        "us-brk",
+        "lot-brk",
+        Side::Buy,
+        SHARES,
+        Some(usd(15_010)),
+        usd(15_010),
+        (revision, 0),
+    ));
+    let at = world.reserve();
+    adapter
+        .observe_market(&aapl(), us_regular(at.unix_ns))
+        .unwrap();
+    world.drive(&buy, &mut adapter, at).unwrap();
+    let (payload, _) = world.payload(&buy).expect("a US buy builds a payload");
+    let request: Value = serde_json::from_str(&payload).unwrap();
+    assert_eq!(request["body"]["PDNO"], "BRK/B");
+    assert_eq!(request["body"]["OVRS_EXCG_CD"], "NYSE");
+}
+
 /// What a US payload cannot state is refused, never guessed: a MARKET buy
 /// (no regular-session market code), an instrument whose exchange was never
 /// declared (no `OVRS_EXCG_CD` from a ticker); a KR venue takes no US

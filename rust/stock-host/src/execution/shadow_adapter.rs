@@ -125,6 +125,7 @@ use stock_execution::{
     StressedFillModel, TimeInForce, net_intents, reduce_order,
 };
 use stock_position::{FillId, KillState, OrderId, Side};
+use stock_provider::kis::symbols::to_kis_us;
 
 use super::driver::BookedOrder;
 use super::{
@@ -1859,7 +1860,10 @@ impl ShadowExecutionAdapter {
                 "CANO": routing.cano,
                 "ACNT_PRDT_CD": routing.account_product_code,
                 "OVRS_EXCG_CD": exchange.code(),
-                "PDNO": symbol.symbol(),
+                // KIS spells a class share `BRK/B` (`stock_provider::kis::
+                // symbols`, the 2026-10-05 quote probe); the venue symbol the
+                // deployment declares stays the master's `BRK.B`.
+                "PDNO": to_kis_us(symbol.symbol()),
                 "ORD_QTY": order.qty().raw().to_string(),
                 "OVRS_ORD_UNPR": kis_us_price(price)?,
                 "CTAC_TLNO": "",

@@ -95,6 +95,12 @@ pub const UNIVERSE_SCHEMA: &str = "stockbot_universe.v1";
 pub const MASTER_SCHEMA: &str = "us_universe_master.v1";
 /// The master's listing exchange → the KIS overseas exchange code (`EXCD`).
 pub const KIS_EXCD_MAP: [(&str, &str); 3] = [("NASDAQ", "NAS"), ("NYSE", "NYS"), ("AMEX", "AMS")];
+/// A listing outside [`KIS_EXCD_MAP`] whose KIS code was verified one by one —
+/// symbol → `EXCD` (`stockbot_io.providers.us.kis_symbols.VERIFIED_VENUES`,
+/// the same table). CBOE (BATS): one `HHDFS76240000` call on `AMS`,
+/// 2026-10-05 — its quotes; the order exchange the deploy derives from the code
+/// is not verified by it (Shadow).
+pub const VERIFIED_VENUES: [(&str, &str); 1] = [("CBOE", "AMS")];
 /// Sessions a build without an as-of steps back over to the latest the lake
 /// has collected.
 pub const STEP_BACK_SESSIONS: usize = 5;
@@ -190,12 +196,19 @@ pub fn load_master(path: &Path) -> Result<Master, String> {
     })
 }
 
-/// The KIS exchange code of a master listing exchange; `None` for a venue
-/// KIS cannot address (the daily collector does not guess one either).
-pub fn kis_excd(listing_exchange: &str) -> Option<&'static str> {
+/// The KIS exchange code of `symbol` listed on `listing_exchange`: the
+/// exchange's ([`KIS_EXCD_MAP`]), else the symbol's verified one
+/// ([`VERIFIED_VENUES`]); `None` for a venue KIS cannot address (the daily
+/// collector does not guess one either).
+pub fn kis_excd(listing_exchange: &str, symbol: &str) -> Option<&'static str> {
     KIS_EXCD_MAP
         .iter()
         .find(|(exchange, _)| *exchange == listing_exchange)
+        .or_else(|| {
+            VERIFIED_VENUES
+                .iter()
+                .find(|(verified, _)| *verified == symbol)
+        })
         .map(|(_, code)| *code)
 }
 
@@ -451,7 +464,7 @@ pub fn build(request: &BuildRequest) -> Result<Built, String> {
                 |day| report.coverage.status(symbol, day) == DayStatus::NoTrade,
             );
             let cap = us_cap(&refs, symbol, as_of, request.known_at_ns);
-            let excd = kis_excd(&listing.exchange);
+            let excd = kis_excd(&listing.exchange, symbol);
             // A master listing is a common stock by the master's filter.
             let reading = us_universe(
                 &window_sessions,
@@ -580,6 +593,7 @@ pub fn build(request: &BuildRequest) -> Result<Built, String> {
             "fetched_at_utc": master.fetched_at_utc,
         },
         "kis_excd_map": KIS_EXCD_MAP.iter().copied().collect::<BTreeMap<&str, &str>>(),
+        "verified_venues": VERIFIED_VENUES.iter().copied().collect::<BTreeMap<&str, &str>>(),
         "lake": report.partitions.iter().map(|partition| json!({
             "partition": partition.partition,
             "generation": partition.generation,

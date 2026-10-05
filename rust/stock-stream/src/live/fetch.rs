@@ -32,6 +32,7 @@ use serde::Serialize;
 use serde_json::Value;
 use stock_data::calendar::session::{LocalMinute, local_datetime, market_tz};
 use stock_domain::market::MarketId;
+use stock_provider::kis::symbols::to_kis_us;
 
 use crate::error::StreamError;
 use crate::live::session::{DisplaySession, session_of_minute_with_hours};
@@ -532,6 +533,8 @@ pub async fn us_page<A: QuoteApi>(
         Some(key) => ("1", key),
         None => ("", ""),
     };
+    // KIS's spelling of the ticker (`BRK.B` → `BRK/B`).
+    let symb = to_kis_us(symbol);
     let body = api
         .get(
             US_MINUTE_PATH,
@@ -539,7 +542,7 @@ pub async fn us_page<A: QuoteApi>(
             &[
                 ("AUTH", ""),
                 ("EXCD", exchange),
-                ("SYMB", symbol),
+                ("SYMB", &symb),
                 ("NMIN", "1"),
                 ("PINC", "1"),
                 ("NEXT", next),
@@ -562,11 +565,12 @@ pub async fn us_book<A: QuoteApi>(
     symbol: &str,
     exchange: &str,
 ) -> Result<(Value, i64), StreamError> {
+    let symb = to_kis_us(symbol);
     let body = api
         .get(
             US_BOOK_PATH,
             US_BOOK_TR,
-            &[("AUTH", ""), ("EXCD", exchange), ("SYMB", symbol)],
+            &[("AUTH", ""), ("EXCD", exchange), ("SYMB", &symb)],
         )
         .await?;
     Ok((body, api.now_ns()?))

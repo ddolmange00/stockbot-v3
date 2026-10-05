@@ -434,6 +434,28 @@ fn us_instrument_becomes_the_two_overseas_feeds() {
     );
 }
 
+/// KIS keys a class share the way it spells it: `BRK.B` is `DNYSBRK/B` and
+/// `RBAYBRK/B` on the wire (`stock_provider::kis::symbols`, the 2026-10-05
+/// probe), while the instrument stays `BRK.B`.
+#[test]
+fn a_us_class_share_is_keyed_as_kis_spells_it() {
+    let config = HotConfig::us(BTreeMap::from([("BRK.B".to_string(), UsVenue::Nys)]));
+    let mut hot = HotSet::new(config, 8, 0).expect("allocator builds");
+    let update = hot
+        .apply(
+            &[demand("BRK.B", DemandReason::OpenPosition, SECOND)],
+            SECOND,
+        )
+        .expect("allocation succeeds");
+    assert_eq!(
+        feeds(&update.targets),
+        vec![
+            format!("{TR_OVERSEAS_TRADE}:DNYSBRK/B"),
+            format!("{TR_OVERSEAS_TRADE}:RBAYBRK/B"),
+        ]
+    );
+}
+
 /// A US instrument costs two feeds, so the same cap holds twenty.
 #[test]
 fn the_default_cap_holds_twenty_us_instruments() {

@@ -137,6 +137,7 @@ use stock_domain::market::MarketId;
 use stock_feed::IdScheme;
 use stock_lake::layout;
 use stock_provider::kis::frame::{VENUE_KRX, VENUE_OVERSEAS};
+use stock_provider::kis::symbols::to_kis_us;
 use stock_provider::quote::QuoteQualityKind;
 use tokio::sync::{mpsc, watch};
 
@@ -1149,6 +1150,9 @@ impl Tape {
             }
             MarketId::Us => {
                 let venue = us_venue(target)?;
+                // KIS's spelling of the ticker (`BRK.B` → `BRK/B`); the rows
+                // keep the instrument's.
+                let symb = to_kis_us(instrument);
                 let body = api
                     .get(
                         US_BOOK_PATH,
@@ -1156,7 +1160,7 @@ impl Tape {
                         &[
                             ("AUTH", ""),
                             ("EXCD", venue.realtime_code()),
-                            ("SYMB", instrument),
+                            ("SYMB", &symb),
                         ],
                     )
                     .await?;
@@ -1240,6 +1244,7 @@ impl Tape {
                     _ => None,
                 };
                 let limit = US_PAGE_ROWS.to_string();
+                let symb = to_kis_us(&instrument);
                 for _ in 0..US_MAX_PAGES {
                     let (next, keyb) = match &cursor {
                         Some(keyb) => ("1", keyb.as_str()),
@@ -1252,7 +1257,7 @@ impl Tape {
                             &[
                                 ("AUTH", ""),
                                 ("EXCD", venue.realtime_code()),
-                                ("SYMB", &instrument),
+                                ("SYMB", &symb),
                                 ("NMIN", "1"),
                                 ("PINC", "1"),
                                 ("NEXT", next),
