@@ -38,16 +38,37 @@ fn ticks_to_f64(ticks: i64, scale: i64) -> f64 {
     }
 }
 
-/// The turnover ranking of the partition's last session at or before `limit_ns`: every symbol's
-/// `HEALTHY` row with a turnover on that session (its highest revision; of equal revisions, the
-/// first read), as `(symbol, turnover)`, highest turnover first, then by symbol. `None` when no
+/// Rankable rows (`HEALTHY` with a turnover) a session needs to be the ranked one when the
+/// partition has such a session ([`turnover_ranking`]) — the board's cross-section, as tag edge's
+/// session probe (`stock_analysis::tag_edge::MIN_SESSION_INSTRUMENTS`).
+pub const MIN_RANKED_INSTRUMENTS: usize = 100;
+
+/// The turnover ranking of the partition's last **board** session at or before `limit_ns`: every
+/// symbol's `HEALTHY` row with a turnover on that session (its highest revision; of equal
+/// revisions, the first read), as `(symbol, turnover)`, highest turnover first, then by symbol.
+///
+/// The session is the newest one with at least [`MIN_RANKED_INSTRUMENTS`] rankable rows, else (a
+/// partition with no such session) the newest with any. A session holding only a benchmark bar
+/// (the KR index row, which states no turnover) is never it: on 2026-10-06 the 18:30 ingest
+/// committed KOSPI for the session whose board KRX publishes the next morning, and a ranking of
+/// "the newest row" picked that session and no name (lead 2026-10-06). `None` when no rankable
 /// row is at or before `limit_ns`.
 pub fn turnover_ranking<'a>(rows: &[ScanRow<'a>], limit_ns: i64) -> Option<Vec<(String, f64)>> {
-    let last = rows
+    let mut rankable: HashMap<i64, HashSet<&str>> = HashMap::new();
+    for row in rows {
+        if row.ts_ns <= limit_ns && row.quality == "HEALTHY" && row.turnover.is_some() {
+            rankable
+                .entry(row.ts_ns)
+                .or_default()
+                .insert(row.instrument_id);
+        }
+    }
+    let board = rankable
         .iter()
-        .map(|r| r.ts_ns)
-        .filter(|ts| *ts <= limit_ns)
-        .max()?;
+        .filter(|(_, names)| names.len() >= MIN_RANKED_INSTRUMENTS)
+        .map(|(ts, _)| *ts)
+        .max();
+    let last = board.or_else(|| rankable.keys().copied().max())?;
     let mut best: HashMap<&str, (i64, f64)> = HashMap::new();
     for row in rows {
         if row.ts_ns != last || row.quality != "HEALTHY" {
@@ -284,4 +305,58 @@ pub fn held_bars(
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row<'a>(id: &'a str, ts_ns: i64, turnover: Option<i64>) -> ScanRow<'a> {
+        ScanRow {
+            instrument_id: id,
+            ts_ns,
+            price_scale: 0,
+            turnover,
+            quality: if turnover.is_some() {
+                "HEALTHY"
+            } else {
+                "DEGRADED"
+            },
+            source_id: "krx_openapi",
+            revision: 0,
+        }
+    }
+
+    /// 2026-10-06: the evening ingest committed only KOSPI (no turnover) for session S; the
+    /// ranking is the previous board session's, not an empty one.
+    #[test]
+    fn a_benchmark_only_session_is_not_the_ranked_one() {
+        let ids: Vec<String> = (0..150).map(|i| format!("{i:06}")).collect();
+        let (prev, s) = (1_000, 2_000);
+        let mut rows: Vec<ScanRow<'_>> = ids
+            .iter()
+            .enumerate()
+            .map(|(i, id)| row(id, prev, Some(1_000 + i as i64)))
+            .collect();
+        rows.push(row("KOSPI", s, None));
+        let ranked = turnover_ranking(&rows, 3_000).expect("a board session");
+        assert_eq!(ranked.len(), 150);
+        assert_eq!(ranked[0].0, "000149");
+    }
+
+    /// A newer session with a few rankable rows does not displace the board session; a
+    /// partition without any board-sized session keeps the newest rankable one.
+    #[test]
+    fn the_board_session_wins_over_a_thin_newer_one() {
+        let ids: Vec<String> = (0..120).map(|i| format!("{i:06}")).collect();
+        let mut rows: Vec<ScanRow<'_>> = ids.iter().map(|id| row(id, 1_000, Some(10))).collect();
+        rows.push(row("999999", 2_000, Some(99)));
+        assert_eq!(turnover_ranking(&rows, 3_000).unwrap().len(), 120);
+        let thin = [row("A", 1_000, Some(1)), row("B", 2_000, Some(2))];
+        assert_eq!(
+            turnover_ranking(&thin, 3_000).unwrap(),
+            vec![("B".to_string(), 2.0)]
+        );
+        assert_eq!(turnover_ranking(&[row("KOSPI", 2_000, None)], 3_000), None);
+    }
 }
