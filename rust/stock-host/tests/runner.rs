@@ -845,7 +845,7 @@ fn config(lake: &Path, until: &Rc<RefCell<Vec<i64>>>) -> RunnerConfig {
             acc_inputs: Some(acc_inputs(&lake.join("acc_inputs"), &[])),
             analysis_lake: Some(analysis),
             features_lake: Some(features),
-            us_regime_basis: None,
+            regime_basis: None,
             regular_cache: None,
         },
         release_identity: RELEASE.into(),

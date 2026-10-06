@@ -106,7 +106,7 @@
 //! | axis | input (the runner's, `forecast_inputs.rs`) | rule |
 //! |---|---|---|
 //! | `grade` | **none** — the §3-3 conviction grade is an owner decision (`plan/impl/strategy-conformance.md`) | 1.0 |
-//! | `vol` | the KR benchmark's realized annual volatility (the legacy `KospiRegime.realized_vol_annual_pct`); a US instrument's regime basis's | `clamp(target / vol, 1.0, 1.5)` — KR target 12, a US basis's its own ([`BasisEvidence`]) |
+//! | `vol` | the KR benchmark's realized annual volatility (the legacy `KospiRegime.realized_vol_annual_pct`); a US instrument's regime basis's | `clamp(target / vol, 1.0, 1.5)` — `target` the basis's own ([`BasisEvidence`]); no basis, or none measured: not ready |
 //! | `regime` | the KR benchmark's trend label (`compute_trend_state`, the legacy `classify_kospi_state`); a US instrument's regime basis's — by the Family's archetype | breakout bear 0.6 · sideways 0.8; other bear 0.8 · sideways 0.9 |
 //! | `overheat` | the instrument's daily RSI(14) (the legacy indicator feed) | 1.0 to RSI 70, linear to 0.6 at 85 |
 //!
@@ -116,11 +116,14 @@
 //! (`vol_mult_not_ready`, `regime_mult_not_ready`, `overheat_mult_not_ready`)
 //! — never silently.
 //!
-//! A US instrument's `vol` and `regime` read its regime basis (대표님
-//! 2026-10-06, `regime_basis.rs`): the deployment's sector table picks `SPY`
-//! or `QQQ`, and the basis's own target replaces the 12. The link states the
-//! basis beside the axes ([`BasisEvidence`]): `regime_basis_<id>` = 1 (`spy`,
-//! `qqq`), `regime_basis_bars` (the window read), `regime_basis_as_of`
+//! `vol` and `regime` read the instrument's regime basis (대표님 2026-10-06,
+//! `regime_basis.rs`): KR the benchmark (`KOSPI`), US `SPY` or `QQQ` by the
+//! deployment's sector table; the basis's own target — its long-run median —
+//! replaces the legacy 12, and there is no default: an instant that states no
+//! basis, or a basis whose target is not measured, has `vol` 1.0
+//! `vol_mult_not_ready`. The link states the basis beside the axes
+//! ([`BasisEvidence`]): `regime_basis_<id>` = 1 (`kospi`, `spy`, `qqq`),
+//! `regime_basis_bars` (the window read), `regime_basis_as_of`
 //! (`YYYYMMDD`, its newest session), `vol_target_annual_pct` at scale 4 — or
 //! `vol_target_unmeasured` = 1, the basis's target not measured: `vol` is 1.0
 //! `vol_mult_not_ready` while the realized volatility read is still stamped —
@@ -129,7 +132,8 @@
 //! = 1 when it is read but the trend kernel decides no label (fewer than 264
 //! bars). How the sector picked it: `regime_basis_no_sector` = 1 (no sector
 //! known) or `regime_basis_sector_unmapped` = 1 (one the table does not
-//! name), each the table's default basis. A KR link states none of it.
+//! name), each the table's default basis (US only — a KR instrument reads the
+//! market's one basis).
 //!
 //! The §9 macro dial ("이벤트 창 사이징 다이얼 0.5", [`MacroDial`]) multiplies
 //! the 1R budget outside the §5-3 clamp, as the legacy multiplied its risk per
@@ -726,18 +730,18 @@ pub struct SizingContext {
     pub realized_vol_annual_pct: Option<Statistic>,
     /// The instrument's daily Wilder RSI(14) at the instant.
     pub rsi_14: Option<Statistic>,
-    /// The US regime basis `regime` and `realized_vol_annual_pct` were read
-    /// from (module doc, "Sizing"); `None` = the market's benchmark (KR), the
-    /// vol target 12, nothing more stamped.
+    /// The regime basis `regime` and `realized_vol_annual_pct` were read
+    /// from, with its vol target (module doc, "Sizing"); `None` = none is
+    /// stated: no vol target, `vol` not ready, nothing more stamped.
     pub basis: Option<BasisEvidence>,
 }
 
-/// The US regime basis behind an instrument's `regime_mult` and `vol_mult`
+/// The regime basis behind an instrument's `regime_mult` and `vol_mult`
 /// (module doc, "Sizing"; `regime_basis.rs`): which basis the deployment's
-/// sector table picked, what of it was read, and its vol target.
+/// table picked, what of it was read, and its vol target.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BasisEvidence {
-    /// The basis instrument (`SPY`, `QQQ`): the lake's raw ticker.
+    /// The basis instrument (`KOSPI`, `SPY`, `QQQ`): the lake's raw id.
     pub basis: String,
     /// How the instrument's sector picked it.
     pub sector: BasisSector,
@@ -756,6 +760,8 @@ pub struct BasisEvidence {
 /// How an instrument's sector picked its regime basis.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BasisSector {
+    /// The market has one basis for every instrument (KR): no sector read.
+    Market,
     /// The table names the sector.
     Mapped,
     /// No sector is known for the instrument: the table's default basis.
@@ -795,13 +801,15 @@ struct ContextAxes {
 /// abolished (`STRATEGY.md` §5-3, §8) and stay `None`.
 fn context_axes(facts: &InstrumentFacts) -> Result<ContextAxes, PlanError> {
     let sizing = &facts.sizing;
-    // The vol target: KR's 12, a US regime basis's own — none when it is not
-    // measured, and then the axis reads nothing (module doc, "Sizing").
+    // The vol target: the regime basis's own — none without a basis or when
+    // it is not measured, and then the axis reads nothing (module doc,
+    // "Sizing"). The kernel's default target is never read.
     let defaults = SizeMultParams::default();
-    let vol_target = match &sizing.basis {
-        None => Some(defaults.vol_target_annual_pct),
-        Some(basis) => basis.vol_target_annual_pct.map(|target| target.0),
-    };
+    let vol_target = sizing
+        .basis
+        .as_ref()
+        .and_then(|basis| basis.vol_target_annual_pct)
+        .map(|target| target.0);
     let vol_read = sizing
         .realized_vol_annual_pct
         .filter(|_| vol_target.is_some());
@@ -944,7 +952,7 @@ fn basis_evidence(
         evidence.push(("regime_basis_as_of".into(), yyyymmdd, 0));
     }
     match basis.sector {
-        BasisSector::Mapped => {}
+        BasisSector::Market | BasisSector::Mapped => {}
         BasisSector::Absent => evidence.push(("regime_basis_no_sector".into(), 1, 0)),
         BasisSector::Unmapped => evidence.push(("regime_basis_sector_unmapped".into(), 1, 0)),
     }

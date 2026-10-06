@@ -1,0 +1,43 @@
+{
+ "schema": "stockbot_regime_basis.v1",
+ "version": "1.2.0",
+ "decided": "owner decisions 2026-10-06 (docs/research/2026-10-05-owner-decisions.md top section: item 3 US regime, and the KR vol target 'same principle'; design docs/research/2026-10-05-us-regime-design.md 2-1)",
+ "note": "The STRATEGY 5-3 regime_mult and vol_mult of an instrument read its regime basis. KR: every instrument reads markets.KR.basis, the KR benchmark (benchmarks.v1.json). US: the NASDAQ screener sector (analysis lake instrument_reference, source nasdaq_screener) picks the basis by markets.US.sectors; a sector the table does not name and no sector read markets.US.default_basis. regime_mult = the 3-4 labeler (SMA200 5-factor vote + ADX14 >= 20) and table over the basis's completed D1 bars. vol_mult = clamp(vol_target_annual_pct / realized_vol_annual_pct(basis), 1.0, 1.5) with the runner's realized vol (rust/stock-host/src/composition/forecast_inputs.rs realized_vol_annual_pct); the target is the basis's long-run median, and a null target is not measured: vol_mult stays NOT_READY (1.0) for that basis while its regime label is read - there is no default target. Sector ETFs (us_reference_etfs.v1.json) are observation only, weight 0, not read here. History: 1.0.0 and 1.1.0 were us_regime_basis.v1.json (US only; 1.1.0 measured QQQ 16.2); 1.2.0 adds KR (KOSPI, not measured yet) and replaces the legacy 12 % KR target.",
+ "markets": {
+  "KR": {
+   "basis": "KOSPI"
+  },
+  "US": {
+   "sector_source": "nasdaq_screener.sector",
+   "default_basis": "SPY",
+   "sectors": {
+    "Technology": "QQQ",
+    "Telecommunications": "QQQ",
+    "Consumer Discretionary": "SPY",
+    "Finance": "SPY",
+    "Health Care": "SPY",
+    "Industrials": "SPY",
+    "Energy": "SPY",
+    "Consumer Staples": "SPY",
+    "Utilities": "SPY",
+    "Real Estate": "SPY",
+    "Basic Materials": "SPY",
+    "Miscellaneous": "SPY"
+   }
+  }
+ },
+ "bases": {
+  "KOSPI": {
+   "vol_target_annual_pct": null,
+   "measured": "not measured yet: the lake's KOSPI D1 begins 2024-07 (549 sessions, 22.2 % over them), not a long-run value; re-measured with the runner's definition after the one-off KRX Open API history fill 2010-01-04..2024-06-28 (lead, 2026-10-06). Until then the KR vol_mult is NOT_READY (1.0) - the legacy 12 % is retired (owner 2026-10-06)"
+  },
+  "SPY": {
+   "vol_target_annual_pct": 12.4,
+   "measured": "long-run median of the runner's realized_vol_annual_pct (the last 21 closes' 20 simple returns, sample standard deviation x sqrt(252) x 100) over the canonical lake D1, 2010-01-04..2026-10-05, 4,214 sessions, sources tiingo_eod and kis; p10 7.3, p25 9.4, p75 17.3, p90 24.3 (lead 4f, 2026-10-06; commit 44c50af9)"
+  },
+  "QQQ": {
+   "vol_target_annual_pct": 16.2,
+   "measured": "long-run median of the runner's realized_vol_annual_pct (the last 21 closes' 20 simple returns, sample standard deviation x sqrt(252) x 100) over the canonical lake D1, 2010-01-04..2026-10-05, 4,214 sessions, sources kis_overseas_dailyprice and tiingo_eod (the one-off Tiingo history backfill, 3,953 rows); p10 9.5, p25 12.0, p75 22.0, p90 30.1 (lead 4f, 2026-10-06)"
+  }
+ }
+}

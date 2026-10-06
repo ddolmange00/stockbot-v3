@@ -18,9 +18,10 @@
 //!   consumer seen before it;
 //! * a fact is clocked at the benchmark bar and carries window quality; the same
 //!   datum is not repeated, a correction is the next revision;
-//! * the benchmark derives nothing for itself, a deployment must name exactly
-//!   the benchmarks its gate routes need, and the ACCUMULATE capability
-//!   with no producer cannot be declared derived.
+//! * the benchmark derives nothing for itself, a deployment must name the
+//!   benchmarks its gate routes need — and may name one for a market that
+//!   derives no gate, which publishes nothing there — and the ACCUMULATE
+//!   capability with no producer cannot be declared derived.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -841,8 +842,10 @@ fn an_unchanged_benchmark_gate_retains_its_input_revision() {
     }
 }
 
-/// Every market deriving the gate names exactly one benchmark, no other market
-/// names one, and an id is never blank.
+/// Every market deriving the gate names exactly one benchmark, and an id is
+/// never blank. A market that derives no gate may name one: the KR regime and
+/// vol axes, the KR exit regime and the S04 grade read it — and it is still
+/// context, never a consumer.
 #[test]
 fn a_deployment_names_exactly_the_benchmarks_its_gate_routes_need() {
     let world = World::new();
@@ -872,17 +875,17 @@ fn a_deployment_names_exactly_the_benchmarks_its_gate_routes_need() {
     }
     assert!(derivation().with_benchmarks(&[kr.clone(), us]).is_ok());
 
-    // A benchmark for a market that derives no gate is refused too.
+    // A benchmark for a market that derives no gate is held all the same.
     let kr_only = truth(&[ROUTES[0], ROUTES[1], ROUTES[2]], &[BENCHMARK_GATE]);
     let bars = BarStore::from_capabilities(&builtin())
         .with_calendar(kr_only.calendar_handle(MarketId::Kr))
         .expect("the store");
     let derivation = || Derivation::new(&kr_only, &bars, 0).expect("a derivation");
-    assert!(
-        derivation()
-            .with_benchmarks(&[kr.clone(), (MarketId::Us, SPY.to_string())])
-            .is_err()
-    );
+    let both = derivation()
+        .with_benchmarks(&[kr.clone(), (MarketId::Us, SPY.to_string())])
+        .expect("a benchmark without a gate route is context");
+    assert_eq!(both.benchmark_of(MarketId::Us), Some(SPY));
+    assert!(both.is_benchmark(SPY) && both.is_benchmark(KOSPI));
     assert!(derivation().with_benchmarks(&[kr]).is_ok());
 }
 

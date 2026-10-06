@@ -1,47 +1,51 @@
-//! The US regime basis: which index a US instrument's `STRATEGY.md` §5-3
-//! `regime_mult` and `vol_mult` read (대표님 2026-10-06,
-//! `docs/research/2026-10-05-owner-decisions.md` — 3번 미장 레짐;
-//! `docs/research/2026-10-05-us-regime-design.md` §2-1).
+//! The regime basis: which index an instrument's `STRATEGY.md` §5-3
+//! `regime_mult` and `vol_mult` read, and each index's vol target (대표님
+//! 2026-10-06, `docs/research/2026-10-05-owner-decisions.md` — 3번 미장 레짐
+//! and "국장 변동성 목표도 같은 원칙"; `docs/research/2026-10-05-us-regime-design.md`
+//! §2-1).
 //!
-//! KR reads its benchmark (KOSPI) for every instrument (`forecast_inputs.rs`,
-//! untouched here). A US instrument reads the basis its NASDAQ screener
-//! sector picks — the same §3-4 labeler and table over the basis's completed
+//! A KR instrument reads the KR basis — the market's benchmark, KOSPI — from
+//! the bar store (`forecast_inputs.rs`, `runner.rs`); a US instrument reads the
+//! basis its NASDAQ screener sector picks, from the lake ([`RegimeBasisBook`]).
+//! Either way the same §3-4 labeler and table over the basis's completed
 //! daily bars, and the same realized volatility against the basis's own
 //! target:
 //!
 //! | what | from |
 //! |---|---|
-//! | sector → basis | the deployment's table ([`RegimeBasisTable`], `python/stockbot_io/universe/us_regime_basis.v1.json`): Technology · Telecommunications → `QQQ`, the other nine and Miscellaneous → `SPY`; a sector the table does not name, and no sector, → its `default_basis` (`SPY`) |
-//! | the sector | the S04 grade's membership snapshot (`derive_grade::sector_of`: the analysis lake's `nasdaq_screener` row knowable at the instant) |
-//! | `regime_mult` | `forecast_inputs::basis_regime_of` → `compute_trend_state` over the basis's window (420 calendar days, today's bar never, 21-bar floor, the stale rule) |
-//! | `vol_mult` | `clamp(target / realized, 1.0, 1.5)`, `realized` = `forecast_inputs::realized_vol_annual_pct` of the same window, `target` the table's — `SPY` 12.4 (measured 2010–2026), `QQQ` not measured (`null`): its `vol` axis stays not ready while its label is read |
+//! | the basis | the deployment's table ([`RegimeBasisTable`], `python/stockbot_io/universe/regime_basis.v1.json`): KR `markets.KR.basis` (`KOSPI`, which must be the KR benchmark); US by sector — Technology · Telecommunications → `QQQ`, the other nine and Miscellaneous → `SPY`; a sector the table does not name, and no sector, → `markets.US.default_basis` (`SPY`) |
+//! | the US sector | the S04 grade's membership snapshot (`derive_grade::sector_of`: the analysis lake's `nasdaq_screener` row knowable at the instant) |
+//! | `regime_mult` | `compute_trend_state` over the basis's window (420 calendar days, today's bar never, 21-bar floor, the stale rule) — KR through `forecast_inputs::regime_of`, unchanged; US through `forecast_inputs::basis_regime_of`, the same steps |
+//! | `vol_mult` | `clamp(target / realized, 1.0, 1.5)`, `realized` = `forecast_inputs::realized_vol_annual_pct` of the same window, `target` the table's — each basis's long-run median: `SPY` 12.4, `QQQ` 16.2 (2010–2026); `KOSPI` not measured yet. A basis whose target is `null` keeps its `vol` axis not ready (1.0) while its label is read — there is no default target |
 //!
 //! Sector ETFs (`us_reference_etfs.v1.json`) are observed elsewhere, weight 0;
 //! nothing here reads them.
 //!
 //! # The table is data
 //!
-//! `stockctl deploy init` reads the file (`paths.us_regime_basis`, by default
+//! `stockctl deploy init` reads the file (`paths.regime_basis`, by default
 //! the repository's), checks it here ([`RegimeBasisTable::parse`]) and writes
 //! it into the shadow config with the file's sha256
-//! (`runner.derivations.us_regime_basis`), which the shadow config's own
-//! digest then pins: the runner never reads the repository file, and a change
-//! to it takes a new deployment. A deployment without the key reads no basis:
-//! every US `regime_mult` and `vol_mult` is 1.0 `NOT_READY`, as before.
+//! (`runner.derivations.regime_basis`), which the shadow config's own digest
+//! then pins: the runner never reads the repository file, and a change to it
+//! takes a new deployment. A deployment without the key reads no basis: every
+//! `vol_mult` is 1.0 `NOT_READY` in both markets, every US `regime_mult` too
+//! (the KR `regime_mult` reads the benchmark as before).
 //!
-//! # The bars: read from the lake, not common truth
+//! # The US bars: read from the lake, not common truth
 //!
-//! A basis is context, never a universe member, and is not the market's
-//! `BENCHMARK.MA50_MA200` instrument (`derive_acc.rs` names exactly one, and
-//! only while the gate is derived). [`RegimeBasisBook`] therefore reads the
-//! bases' rows of the canonical lake's `market=US/tf=D1` partitions itself —
-//! each row through the daily feed's own conversion (`lake_daily::daily_fact`
-//! → `HeldBar::from_d1`: the session, the market's price scale, the PIT
-//! order), received at its generation's commit instant
+//! A US basis is context, never a universe member, and is not always the
+//! market's benchmark (`QQQ` never is). [`RegimeBasisBook`] therefore reads
+//! the US bases' rows of the canonical lake's `market=US/tf=D1` partitions
+//! itself — each row through the daily feed's own conversion
+//! (`lake_daily::daily_fact` → `HeldBar::from_d1`: the session, the market's
+//! price scale, the PIT order), received at its generation's commit instant
 //! (`IngestClock::GenerationCommit`, the shadow config's daily ingest) — at
 //! boot and at every daily probe, re-reading only a partition whose committed
 //! generation moved. A decision at `now` reads a bar once it occurred, was
-//! available and was committed by `now`.
+//! available and was committed by `now`. `SPY` is also the US benchmark the
+//! bar store holds (the S04 grade's market series); both read the same lake
+//! rows, and the US sizing axes read only this book's.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -64,15 +68,15 @@ use super::lake_daily::daily_fact;
 use super::plan::{BasisEvidence, BasisNotReady, BasisSector, Statistic};
 
 /// Schema id of the table file.
-pub const US_REGIME_BASIS_SCHEMA: &str = "stockbot_us_regime_basis.v1";
+pub const REGIME_BASIS_SCHEMA: &str = "stockbot_regime_basis.v1";
 /// The table's place in the repository (`paths.repo`), the deployment's
 /// default.
-pub const US_REGIME_BASIS_FILE: &str = "python/stockbot_io/universe/us_regime_basis.v1.json";
+pub const REGIME_BASIS_FILE: &str = "python/stockbot_io/universe/regime_basis.v1.json";
 /// The route and provider the read rows are attributed to — labels of the
 /// conversion only: no route of common truth carries them.
 const BASIS_ROUTE: &str = "us-regime-basis";
 const BASIS_PROVIDER: &str = "LAKE_D1";
-/// The longest basis id (a raw US ticker).
+/// The longest basis id (a raw ticker or index id).
 const BASIS_ID_MAX: usize = 12;
 /// Ids a basis may not take: the capital link states a basis as
 /// `regime_basis_<id>` beside `regime_basis_bars`, `_stale` and
@@ -81,23 +85,45 @@ const RESERVED_BASIS_IDS: [&str; 3] = ["BARS", "STALE", "INSUFFICIENT"];
 
 // ── the table ────────────────────────────────────────────────────────────────
 
-/// `stockbot_us_regime_basis.v1`, as written. The free text is carried, not
+/// `stockbot_regime_basis.v1`, as written. The free text is carried, not
 /// read.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TableFile {
     schema: String,
     version: String,
-    market: String,
     #[serde(default, rename = "decided")]
     _decided: Option<String>,
     #[serde(default, rename = "note")]
     _note: Option<String>,
+    markets: MarketsFile,
+    bases: BTreeMap<String, BasisFile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MarketsFile {
+    #[serde(rename = "KR")]
+    kr: KrFile,
+    #[serde(rename = "US")]
+    us: UsFile,
+}
+
+/// KR: one basis for every instrument — the market's benchmark.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KrFile {
+    basis: String,
+}
+
+/// US: the basis by sector.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UsFile {
     #[serde(default, rename = "sector_source")]
     _sector_source: Option<String>,
     default_basis: String,
     sectors: BTreeMap<String, String>,
-    bases: BTreeMap<String, BasisFile>,
 }
 
 #[derive(Deserialize)]
@@ -120,12 +146,13 @@ where
     Option::<T>::deserialize(deserializer)
 }
 
-/// The deployment's sector → basis table and per-basis vol targets (module
-/// doc), checked.
+/// The deployment's basis table — the KR basis, the US sector → basis table —
+/// and the per-basis vol targets (module doc), checked.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RegimeBasisTable {
     version: String,
     sha256: String,
+    kr_basis: String,
     default_basis: String,
     sectors: BTreeMap<String, String>,
     targets: BTreeMap<String, Option<f64>>,
@@ -148,22 +175,19 @@ impl RegimeBasisTable {
     ///
     /// A key outside the schema or one missing (a basis's
     /// `vol_target_annual_pct` included — `null` is a statement, absence is
-    /// not); another schema or market; a blank version or sector; a basis id
-    /// that is not 1–12 of `A-Z0-9`, or one whose capital link label another
-    /// label already is (`BARS`, `STALE`, `INSUFFICIENT`); no basis; a target
-    /// that is not a positive finite percent; a sector or the default naming a
-    /// basis the table does not hold; a `sha256` that is not 64 lowercase hex
-    /// digits.
+    /// not; both markets); another schema; a blank version or sector; a basis
+    /// id that is not 1–12 of `A-Z0-9`, or one whose capital link label
+    /// another label already is (`BARS`, `STALE`, `INSUFFICIENT`); no basis; a
+    /// target that is not a positive finite percent; the KR basis, a sector or
+    /// the US default naming a basis the table does not hold; a `sha256` that
+    /// is not 64 lowercase hex digits.
     pub fn from_value(value: &Value, sha256: &str) -> Result<RegimeBasisTable, String> {
         let file = TableFile::deserialize(value).map_err(|error| error.to_string())?;
-        if file.schema != US_REGIME_BASIS_SCHEMA {
+        if file.schema != REGIME_BASIS_SCHEMA {
             return Err(format!(
-                "schema `{}` is not {US_REGIME_BASIS_SCHEMA}",
+                "schema `{}` is not {REGIME_BASIS_SCHEMA}",
                 file.schema
             ));
-        }
-        if file.market != MarketId::Us.code() {
-            return Err(format!("market `{}` is not US", file.market));
         }
         if file.version.trim().is_empty() {
             return Err("a blank version".into());
@@ -202,13 +226,20 @@ impl RegimeBasisTable {
             }
             targets.insert(id.clone(), basis.vol_target_annual_pct);
         }
-        if !targets.contains_key(&file.default_basis) {
+        let MarketsFile { kr, us } = file.markets;
+        if !targets.contains_key(&kr.basis) {
             return Err(format!(
-                "default_basis `{}` is not a basis of the table",
-                file.default_basis
+                "markets.KR.basis `{}` is not a basis of the table",
+                kr.basis
             ));
         }
-        for (sector, basis) in &file.sectors {
+        if !targets.contains_key(&us.default_basis) {
+            return Err(format!(
+                "markets.US.default_basis `{}` is not a basis of the table",
+                us.default_basis
+            ));
+        }
+        for (sector, basis) in &us.sectors {
             if sector.trim().is_empty() {
                 return Err("a blank sector".into());
             }
@@ -221,8 +252,9 @@ impl RegimeBasisTable {
         Ok(RegimeBasisTable {
             version: file.version,
             sha256: sha256.to_owned(),
-            default_basis: file.default_basis,
-            sectors: file.sectors,
+            kr_basis: kr.basis,
+            default_basis: us.default_basis,
+            sectors: us.sectors,
             targets,
         })
     }
@@ -242,7 +274,21 @@ impl RegimeBasisTable {
         self.targets.keys().map(String::as_str).collect()
     }
 
-    /// The basis `sector` picks (module doc), and how.
+    /// The bases a US instrument may read: the default and every sector's.
+    pub fn us_bases(&self) -> BTreeSet<&str> {
+        self.sectors
+            .values()
+            .map(String::as_str)
+            .chain([self.default_basis.as_str()])
+            .collect()
+    }
+
+    /// The KR basis: every KR instrument's (the KR benchmark).
+    pub fn kr_basis(&self) -> &str {
+        &self.kr_basis
+    }
+
+    /// The US basis `sector` picks (module doc), and how.
     pub fn basis_of(&self, sector: Option<&str>) -> (&str, BasisSector) {
         match sector {
             None => (&self.default_basis, BasisSector::Absent),
@@ -319,7 +365,7 @@ impl RegimeBasisBook {
         let (Some(root), Some(table)) = (self.root.clone(), self.table.as_ref()) else {
             return Ok(0);
         };
-        let wanted: BTreeSet<String> = table.bases().into_iter().map(str::to_owned).collect();
+        let wanted: BTreeSet<String> = table.us_bases().into_iter().map(str::to_owned).collect();
         let today = local_datetime(now_ns, market_tz(MarketId::Us)).date_naive();
         let window = window_partitions(today);
         self.partitions

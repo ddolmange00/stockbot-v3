@@ -337,9 +337,15 @@ impl BenchmarkGate {
     /// The gate over `benchmarks` (market, instrument id), for the markets
     /// `routed` names — the markets with a `BENCHMARK.MA50_MA200` route.
     ///
-    /// Refused: a blank id, a market named twice, a benchmark for a market
-    /// without a route (it would never be read) and a routed market without a
-    /// benchmark (its gate would stay unknown for a reason no fact shows).
+    /// A benchmark is the market's context whether or not the gate is
+    /// derived: the §5-3 regime and vol axes, the KR exit regime
+    /// (`forecast_inputs.rs`) and the S04 grade's residual momentum
+    /// (`derive_grade.rs`) read it, and [`BenchmarkGate::is_benchmark`] keeps
+    /// it out of the universe. A market without a route publishes no gate
+    /// fact ([`BenchmarkGate::on_view`]).
+    ///
+    /// Refused: a blank id, a market named twice and a routed market without
+    /// a benchmark (its gate would stay unknown for a reason no fact shows).
     pub fn new(routed: &BTreeSet<&'static str>, benchmarks: &[(MarketId, String)]) -> Result<Self> {
         let mut named = BTreeMap::new();
         for (market, instrument) in benchmarks {
@@ -348,11 +354,6 @@ impl BenchmarkGate {
             }
             if named.insert(market.code(), instrument.clone()).is_some() {
                 return Err(contract(format!("{market} names two benchmarks")));
-            }
-            if !routed.contains(market.code()) {
-                return Err(contract(format!(
-                    "{market} names a benchmark and derives no {BENCHMARK_GATE}"
-                )));
             }
         }
         if let Some(missing) = routed.iter().find(|code| !named.contains_key(*code)) {

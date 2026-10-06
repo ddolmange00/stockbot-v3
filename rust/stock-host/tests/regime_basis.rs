@@ -1,7 +1,8 @@
-//! The US regime basis (`composition/regime_basis.rs`, 대표님 2026-10-06):
-//! the repository's table (`python/stockbot_io/universe/us_regime_basis.v1.json`)
-//! as data — Technology and Telecommunications read `QQQ`, every other sector
-//! and no sector read `SPY`, `SPY`'s vol target 12.4, `QQQ`'s not measured —
+//! The regime basis (`composition/regime_basis.rs`, 대표님 2026-10-06): the
+//! repository's table (`python/stockbot_io/universe/regime_basis.v1.json`)
+//! as data — KR reads `KOSPI` (target not measured yet: no default, never the
+//! legacy 12), US Technology and Telecommunications read `QQQ`, every other
+//! sector and no sector read `SPY`, `SPY`'s vol target 12.4, `QQQ`'s 16.2 —
 //! the basis reading as the KOSPI regime's labeler step for step (the legacy
 //! parity fixture of `tests/forecast_inputs.rs`), and the book over a lake:
 //! the bases' committed `D1` rows read at an instant, too few or stale bars
@@ -31,7 +32,7 @@ use stock_host::composition::regime_basis::{RegimeBasisBook, RegimeBasisTable};
 use stock_stream::pipeline::{BarRow, CommitUnit, LakeWriter};
 
 const NS: i64 = 1_000_000_000;
-const TABLE: &[u8] = include_bytes!("../../../python/stockbot_io/universe/us_regime_basis.v1.json");
+const TABLE: &[u8] = include_bytes!("../../../python/stockbot_io/universe/regime_basis.v1.json");
 const PARITY: &str = include_str!("fixtures/forecast_inputs/parity.json");
 const SHA: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
@@ -42,9 +43,14 @@ fn table() -> RegimeBasisTable {
 #[test]
 fn the_repository_table_maps_sectors_to_their_basis() {
     let table = table();
-    assert_eq!(table.version(), "1.0.0");
+    assert_eq!(table.version(), "1.2.0");
     assert_eq!(table.sha256().len(), 64);
-    assert_eq!(table.bases(), BTreeSet::from(["QQQ", "SPY"]));
+    assert_eq!(table.bases(), BTreeSet::from(["KOSPI", "QQQ", "SPY"]));
+    assert_eq!(table.us_bases(), BTreeSet::from(["QQQ", "SPY"]));
+    // Owner decision 2026-10-06 (국장도 같은 원칙): KR reads KOSPI, its target
+    // not measured yet — the KR vol axis is not ready, never 12.
+    assert_eq!(table.kr_basis(), "KOSPI");
+    assert_eq!(table.vol_target_annual_pct("KOSPI"), None);
     // Owner decision 2026-10-06 (가'): Technology · Telecommunications → QQQ.
     assert_eq!(
         table.basis_of(Some("Technology")),
@@ -79,9 +85,9 @@ fn the_repository_table_maps_sectors_to_their_basis() {
         table.basis_of(Some("Widgets")),
         ("SPY", BasisSector::Unmapped)
     );
-    // Per-basis long-run median (measured 2010–2026); QQQ not measured yet.
+    // Per-basis long-run median, each measured over 2010-01-04..2026-10-05.
     assert_eq!(table.vol_target_annual_pct("SPY"), Some(12.4));
-    assert_eq!(table.vol_target_annual_pct("QQQ"), None);
+    assert_eq!(table.vol_target_annual_pct("QQQ"), Some(16.2));
 }
 
 #[test]
@@ -93,6 +99,11 @@ fn a_table_it_cannot_read_is_refused() {
         RegimeBasisTable::from_value(&value, SHA).expect_err("refused")
     };
     assert!(RegimeBasisTable::from_value(&base, SHA).is_ok());
+    // `null` is a statement: not measured.
+    let mut unmeasured = base.clone();
+    unmeasured["bases"]["QQQ"]["vol_target_annual_pct"] = Value::Null;
+    let unmeasured = RegimeBasisTable::from_value(&unmeasured, SHA).expect("null is stated");
+    assert_eq!(unmeasured.vol_target_annual_pct("QQQ"), None);
     // A target is stated, `null` included — never left out.
     refused(&|value| {
         value["bases"]["QQQ"]
@@ -101,10 +112,17 @@ fn a_table_it_cannot_read_is_refused() {
             .remove("vol_target_annual_pct");
     });
     refused(&|value| value["bases"]["SPY"]["vol_target_annual_pct"] = json!(0.0));
-    refused(&|value| value["sectors"]["Technology"] = json!("IWM"));
-    refused(&|value| value["default_basis"] = json!("DIA"));
-    refused(&|value| value["schema"] = json!("stockbot_benchmarks.v1"));
-    refused(&|value| value["market"] = json!("KR"));
+    refused(&|value| value["markets"]["US"]["sectors"]["Technology"] = json!("IWM"));
+    refused(&|value| value["markets"]["US"]["default_basis"] = json!("DIA"));
+    refused(&|value| value["markets"]["KR"]["basis"] = json!("KOSDAQ"));
+    refused(&|value| {
+        value["markets"]
+            .as_object_mut()
+            .expect("object")
+            .remove("KR");
+    });
+    refused(&|value| value["schema"] = json!("stockbot_us_regime_basis.v1"));
+    refused(&|value| value["market"] = json!("US"));
     refused(&|value| value["weights"] = json!({}));
     refused(&|value| value["bases"] = json!({}));
     refused(&|value| value["bases"]["qqq"] = json!({"vol_target_annual_pct": null}));
@@ -363,7 +381,7 @@ fn the_book_reads_each_sector_its_basis_from_the_lake() {
     assert_eq!(unknown.regime, Some(TrendState::Bull));
 
     // Technology → QQQ: 40 bars — a realized volatility, no 264-bar label —
-    // and no measured target (the vol axis is the planner's to refuse).
+    // against QQQ's own target.
     let tech = book
         .read(Some("Technology"), &calendar, now)
         .expect("a table");
@@ -372,7 +390,10 @@ fn the_book_reads_each_sector_its_basis_from_the_lake() {
     assert_eq!(tech.evidence.not_ready, None);
     assert_eq!(tech.regime, None);
     assert!(tech.realized_vol_annual_pct.is_some());
-    assert_eq!(tech.evidence.vol_target_annual_pct, None);
+    assert_eq!(
+        tech.evidence.vol_target_annual_pct.map(|target| target.0),
+        Some(16.2)
+    );
 
     // Before the generation was committed nothing of it is knowable.
     let early = book
@@ -395,8 +416,9 @@ fn the_book_reads_each_sector_its_basis_from_the_lake() {
     // A basis the lake holds no bar of: insufficient, nothing read.
     let absent = RegimeBasisTable::from_value(
         &json!({
-            "schema": "stockbot_us_regime_basis.v1", "version": "test", "market": "US",
-            "default_basis": "IWM", "sectors": {},
+            "schema": "stockbot_regime_basis.v1", "version": "test",
+            "markets": {"KR": {"basis": "IWM"},
+                        "US": {"default_basis": "IWM", "sectors": {}}},
             "bases": {"IWM": {"vol_target_annual_pct": 20.0}}
         }),
         SHA,

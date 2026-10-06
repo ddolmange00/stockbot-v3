@@ -535,6 +535,20 @@ fn numbers(link: &TapeLink) -> BTreeMap<String, (i128, u8)> {
         .collect()
 }
 
+/// A KR instant's regime basis: KOSPI read whole (270 bars, as of
+/// 2026-10-05) with `target` — the hand calculations' fixture value, the
+/// table's own when there is one (`regime_basis.rs`).
+fn kospi(target: Option<f64>) -> Option<BasisEvidence> {
+    Some(BasisEvidence {
+        basis: "KOSPI".to_owned(),
+        sector: BasisSector::Market,
+        bars: 270,
+        as_of: NaiveDate::from_ymd_opt(2026, 10, 5),
+        vol_target_annual_pct: target.map(Statistic),
+        not_ready: None,
+    })
+}
+
 fn capital_links(batch: &PlanBatch) -> Vec<&TapeLink> {
     batch
         .links
@@ -697,7 +711,8 @@ fn one_trigger_is_sized_by_hand_and_ordered() {
 
 /// `STRATEGY.md` §5-3: the legacy chain's `vol`, `regime` and `overheat`
 /// axes over the instant's [`SizingContext`], times the exact `rr` axis, by
-/// hand on the base geometry (`rr` 0.5, risk 800, 1R 50 000):
+/// hand on the base geometry (`rr` 0.5, risk 800, 1R 50 000) — the vol
+/// target 12 is the stated KOSPI basis's ([`kospi`], a fixture value):
 ///
 /// ```text
 /// vol 16 %            clamp(12 / 16, 0.5, 1.5)          = 0.75
@@ -730,7 +745,7 @@ fn the_vol_regime_and_overheat_axes_size_by_hand() {
             regime: Some(TrendState::Sideways),
             realized_vol_annual_pct: vol,
             rsi_14: None,
-            basis: None,
+            basis: kospi(Some(12.0)),
         },
         Family::F02BreakoutContinuation,
     );
@@ -747,7 +762,7 @@ fn the_vol_regime_and_overheat_axes_size_by_hand() {
             regime: Some(TrendState::Sideways),
             realized_vol_annual_pct: vol,
             rsi_14: Some(Statistic(77.5)),
-            basis: None,
+            basis: kospi(Some(12.0)),
         },
         Family::F02BreakoutContinuation,
     );
@@ -838,7 +853,7 @@ fn missing_axis_inputs_are_stamped_not_ready() {
             regime: Some(TrendState::Sideways),
             realized_vol_annual_pct: Some(Statistic(16.0)),
             rsi_14: Some(Statistic(77.5)),
-            basis: None,
+            basis: kospi(Some(12.0)),
         },
         Some(Family::F02BreakoutContinuation),
     );
@@ -875,8 +890,9 @@ fn missing_axis_inputs_are_stamped_not_ready() {
 /// QQQ, 261 bars               realized read, no label: regime_basis_trend_unread
 /// ```
 ///
-/// A KR link (no basis) states none of the `regime_basis_*` /
-/// `vol_target_*` labels — its numbers are the tests above, unchanged.
+/// KR reads KOSPI by the same rule, its target not yet measured: vol not
+/// ready, the regime axis unchanged. An instant with no basis states none of
+/// the `regime_basis_*` / `vol_target_*` labels and has no vol axis.
 #[test]
 fn a_us_regime_basis_is_read_and_stated_on_the_capital_link() {
     let at = at_default();
@@ -1016,14 +1032,43 @@ fn a_us_regime_basis_is_read_and_stated_on_the_capital_link() {
     assert_eq!(capital["regime_mult_not_ready"], (1, 0));
     assert_eq!(capital["vol_mult_not_ready"], (1, 0));
 
-    // KR: no basis, nothing of it stated.
+    // KR (대표님 2026-10-06, the same rule): KOSPI's target not measured yet —
+    // vol 1.0 not ready, never the legacy 12; the regime axis as before, no
+    // sector stamp (one basis for the market).
+    let (qty, capital) = sized(SizingContext {
+        regime: Some(TrendState::Sideways),
+        realized_vol_annual_pct: Some(Statistic(10.0)),
+        rsi_14: None,
+        basis: kospi(None),
+    });
+    assert!(!capital.contains_key("vol_mult"));
+    assert_eq!(capital["vol_mult_not_ready"], (1, 0));
+    assert_eq!(capital["regime_mult"], (800_000, 6));
+    assert_eq!(qty, 25);
+    assert_eq!(
+        stated(&capital),
+        BTreeSet::from(
+            [
+                "regime_basis_kospi",
+                "regime_basis_bars",
+                "regime_basis_as_of",
+                "vol_target_unmeasured"
+            ]
+            .map(String::from)
+        )
+    );
+
+    // No basis stated at all (no table deployed): no target, so no vol axis —
+    // nothing of a basis stamped.
     let (_, capital) = sized(SizingContext {
         regime: Some(TrendState::Bull),
         realized_vol_annual_pct: Some(Statistic(10.0)),
         ..SizingContext::default()
     });
     assert!(stated(&capital).is_empty(), "{:?}", stated(&capital));
-    assert_eq!(capital["vol_mult"], (1_200_000, 6), "12 / 10");
+    assert!(!capital.contains_key("vol_mult"));
+    assert_eq!(capital["vol_mult_not_ready"], (1, 0));
+    assert_eq!(capital["realized_vol_annual_pct"], (100_000, 4));
 }
 
 /// `STRATEGY.md` §9 "이벤트 창 사이징 다이얼 0.5": while a scheduled release's

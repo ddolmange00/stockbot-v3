@@ -302,6 +302,32 @@ pub fn benchmark_regime(
     calendar: &dyn MarketCalendar,
     now_ns: i64,
 ) -> Option<RegimeReading> {
+    let (dated, today) = benchmark_bars(bars, benchmark, calendar, now_ns);
+    regime_of(&dated, today, calendar)
+}
+
+/// The same bars as [`benchmark_regime`], read as a regime basis
+/// ([`basis_regime_of`]: the window's size and as-of, and why it is refused)
+/// — the KR basis's evidence on the capital link (`regime_basis.rs`). Its
+/// trend and realized volatility are [`benchmark_regime`]'s, step for step.
+pub fn benchmark_basis(
+    bars: &BarStore,
+    benchmark: &str,
+    calendar: &dyn MarketCalendar,
+    now_ns: i64,
+) -> Result<BasisRegime, WindowRefusal> {
+    let (dated, today) = benchmark_bars(bars, benchmark, calendar, now_ns);
+    basis_regime_of(&dated, today, calendar)
+}
+
+/// `benchmark`'s completed `D1` bars knowable at `now_ns`, each with its
+/// market-local session date, and that market-local date.
+fn benchmark_bars(
+    bars: &BarStore,
+    benchmark: &str,
+    calendar: &dyn MarketCalendar,
+    now_ns: i64,
+) -> (Vec<(NaiveDate, Bar)>, NaiveDate) {
     let tz = market_tz(calendar.market());
     let today = local_datetime(now_ns, tz).date_naive();
     let dated: Vec<(NaiveDate, Bar)> = bars
@@ -311,7 +337,7 @@ pub fn benchmark_regime(
         })
         .map(|bar| (local_datetime(bar.bar.ts_ns(), tz).date_naive(), *bar.bar))
         .collect();
-    regime_of(&dated, today, calendar)
+    (dated, today)
 }
 
 /// Completed daily closes the indicator RSI reads: the legacy indicator feed

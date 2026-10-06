@@ -65,7 +65,10 @@
 //!    (`LAKE_D1`), or the members of a `stockbot_universe.v1` file, each of
 //!    which must have such a row — an id the lake does not hold (a prefixed
 //!    `KRX:005930` included) is refused. A benchmark (`benchmarks.v1.json`) is
-//!    context, never a universe member. Every row of the range must fall on an
+//!    context, never a universe member, and is named for every market
+//!    deployed whatever the packages derive (the KR regime and vol axes, the
+//!    KR exit regime and the S04 grade read it; `BENCHMARK.MA50_MA200`
+//!    refuses a market the file names none for). Every row of the range must fall on an
 //!    open day of its market's calendar; an open day with no row at all is
 //!    reported as a lake hole, and rows labelled off their session's regular
 //!    open (read by their session date) are counted in a warning. A `FILE`
@@ -76,11 +79,12 @@
 //!    `open_positions`, read-only) stays in the universe whatever the file
 //!    says, each one reported: its protective exit is the runner's to manage —
 //!    a US one on the venue the running deployment's `us_venues.json` gives it.
-//!    With the US deployed, the US regime basis table (`paths.us_regime_basis`,
-//!    else the repository's `python/stockbot_io/universe/us_regime_basis.v1.json`
-//!    when it exists; `composition/regime_basis.rs`) is checked and written
-//!    into the shadow config with its sha256; a basis the lake holds fewer
-//!    than 264 `D1` rows of, or whose vol target is not measured, is warned.
+//!    The regime basis table (`paths.regime_basis`, else the repository's
+//!    `python/stockbot_io/universe/regime_basis.v1.json` when it exists;
+//!    `composition/regime_basis.rs`) is checked and written into the shadow
+//!    config with its sha256; its KR basis must be the KR benchmark, and a
+//!    deployed market's basis the lake holds fewer than 264 `D1` rows of, or
+//!    whose vol target is not measured, is warned.
 //! 5. **Written, then loaded.** `boot.json` → `BootInputs::load` and the
 //!    collector's `schedule::calendars_from_boot`, `shadow_config.json` →
 //!    `ShadowConfig::load`, `host_deployment.json` → `Deployment::load`,
@@ -149,7 +153,9 @@ use stock_runtime::config::{CONFIG_SCHEMA, CapabilityBinding, RuntimeConfigSnaps
 use stock_runtime::lifecycle::ServiceKind;
 use stock_stream::pipeline::{BARS_DATASET, read_committed_bars};
 
+use crate::composition::forecast_inputs::RegimeReading;
 use crate::composition::lake_daily::{DailyLabel, OffOpenLabels, daily_fact_labelled};
+use crate::composition::plan::BasisEvidence;
 use crate::composition::regime_basis::RegimeBasisTable;
 use crate::composition::runner::Runner;
 use crate::composition::{
@@ -318,16 +324,16 @@ pub struct PathsDecl {
     /// yet.
     #[serde(default)]
     pub features_lake: Option<PathBuf>,
-    /// The US regime basis table (`stockbot_us_regime_basis.v1`,
-    /// `composition/regime_basis.rs`): the sector → `SPY`/`QQQ` table and the
-    /// per-basis vol targets of a US instrument's §5-3 `regime_mult` and
-    /// `vol_mult`. Absent = the repository's
-    /// (`<repo>/python/stockbot_io/universe/us_regime_basis.v1.json`), read
-    /// when it exists. Written into the shadow config with its sha256
-    /// (`runner.derivations.us_regime_basis`) when the US is deployed; a named
-    /// file that does not load refuses.
+    /// The regime basis table (`stockbot_regime_basis.v1`,
+    /// `composition/regime_basis.rs`): the KR basis, the US sector →
+    /// `SPY`/`QQQ` table and the per-basis vol targets of the §5-3
+    /// `regime_mult` and `vol_mult`. Absent = the repository's
+    /// (`<repo>/python/stockbot_io/universe/regime_basis.v1.json`), read when
+    /// it exists. Written into the shadow config with its sha256
+    /// (`runner.derivations.regime_basis`); a named file that does not load
+    /// refuses.
     #[serde(default)]
-    pub us_regime_basis: Option<PathBuf>,
+    pub regime_basis: Option<PathBuf>,
     /// The collector's `--env-file`; passed through, never read.
     pub collector_env_file: PathBuf,
     /// The strategy sources to register and activate.
@@ -1579,7 +1585,7 @@ fn shadow_config(
     boot_path: &Path,
     boot_sha256: &str,
     tape_from_ns: i64,
-    us_regime_basis: Option<&RegimeBasisPin>,
+    regime_basis: Option<&RegimeBasisPin>,
 ) -> Result<Value> {
     let provider = |capability: &str| -> Result<&str> {
         operator
@@ -1707,10 +1713,10 @@ fn shadow_config(
     if let Some(lake) = &operator.paths.features_lake {
         document["runner"]["derivations"]["features_lake"] = json!(lake);
     }
-    // Likewise the US regime basis table (`shadow_config.rs`, "US regime
+    // Likewise the regime basis table (`shadow_config.rs`, "Regime
     // basis"): its content, pinned by this document's digest.
-    if let Some(pin) = us_regime_basis {
-        document["runner"]["derivations"]["us_regime_basis"] = json!({
+    if let Some(pin) = regime_basis {
+        document["runner"]["derivations"]["regime_basis"] = json!({
             "path": pin.path, "sha256": pin.sha256, "table": pin.document
         });
     }
@@ -1965,6 +1971,15 @@ pub struct Rehearsal {
     pub daily: Vec<(MarketId, usize, usize, usize)>,
     /// `(market, benchmark, D1 bars held)`.
     pub benchmarks: Vec<(MarketId, String, usize)>,
+    /// `(market, the benchmark's regime as the runner reads it at the
+    /// rehearsal instant)` — every market with a benchmark
+    /// (`Runner::market_regime`: the KR §5-3 regime and vol axes and the KR
+    /// exit regime).
+    pub regimes: Vec<(MarketId, Option<RegimeReading>)>,
+    /// `(market, instrument, the regime basis its §5-3 vol axis reads at the
+    /// rehearsal instant)` — each market's first universe instrument
+    /// (`Runner::sizing_basis`; `None` = none stated, the axis not ready).
+    pub bases: Vec<(MarketId, String, Option<BasisEvidence>)>,
     /// `strategy@version` activated.
     pub activated: Vec<String>,
     /// `(market, instruments the lake holds D1 rows of but the runner's store
@@ -2108,6 +2123,8 @@ fn rehearse_in(
     let bars = runner.bars();
     let mut daily = Vec::new();
     let mut benchmarks = Vec::new();
+    let mut regimes = Vec::new();
+    let mut bases = Vec::new();
     let mut without_history = Vec::new();
     for market in markets {
         // An instrument the lake holds rows of and the store holds none of
@@ -2161,10 +2178,25 @@ fn rehearse_in(
                 .count(),
         ));
         if let Some(benchmark) = &market.benchmark {
+            // Context, never a candidate, whatever the packages derive.
+            if !runner.is_benchmark(benchmark) {
+                return Err(refuse(format!(
+                    "rehearsal: the runner does not hold {benchmark} as the {} benchmark — it                      would be read as a universe member",
+                    market.market
+                )));
+            }
             benchmarks.push((
                 market.market,
                 benchmark.clone(),
                 bars.completed_len(benchmark, Timeframe::D1),
+            ));
+            regimes.push((market.market, runner.market_regime(market.market, now_ns)));
+        }
+        if let Some(first) = market.universe.instruments.first() {
+            bases.push((
+                market.market,
+                first.instrument_id.clone(),
+                runner.sizing_basis(market.market, &first.instrument_id, now_ns),
             ));
         }
     }
@@ -2173,6 +2205,8 @@ fn rehearse_in(
     Ok(Rehearsal {
         daily,
         benchmarks,
+        regimes,
+        bases,
         activated,
         without_history,
     })
@@ -2203,9 +2237,9 @@ pub struct Generated {
     pub rehearsal: Rehearsal,
     /// The Monday commands, in order.
     pub commands: Vec<String>,
-    /// The US regime basis table pinned (`runner.derivations.us_regime_basis`):
+    /// The regime basis table pinned (`runner.derivations.regime_basis`):
     /// `(file, version, sha256)`; `None` = none.
-    pub us_regime_basis: Option<(PathBuf, String, String)>,
+    pub regime_basis: Option<(PathBuf, String, String)>,
 }
 
 /// Reads the operator file at `path`, writes the deployment's files into its
@@ -2234,7 +2268,7 @@ fn absolute(paths: &PathsDecl) -> Result<()> {
     all.extend(paths.acc_inputs.iter().map(|p| ("acc_inputs", p)));
     all.extend(paths.analysis_lake.iter().map(|p| ("analysis_lake", p)));
     all.extend(paths.features_lake.iter().map(|p| ("features_lake", p)));
-    all.extend(paths.us_regime_basis.iter().map(|p| ("us_regime_basis", p)));
+    all.extend(paths.regime_basis.iter().map(|p| ("regime_basis", p)));
     all.extend(paths.packages.iter().map(|p| ("packages", p)));
     for (name, path) in all {
         if !path.is_absolute() {
@@ -2443,7 +2477,21 @@ fn generate(operator: OperatorFile, now_ns: i64) -> Result<Generated> {
                 derive_acc::BENCHMARK_GATE
             )));
         }
-        let benchmark = benchmark.filter(|_| gate);
+        // The market's benchmark is held whether or not the gate is derived:
+        // the KR §5-3 regime and vol axes, the KR exit regime and the S04
+        // grade's residual momentum read it (`shadow_config.rs`,
+        // "Benchmarks"); it stays out of the universe either way.
+        if benchmark.is_none() {
+            warnings.push(format!(
+                "{} names no {market} benchmark — {}the S04 grade's residual momentum has                  no market series",
+                operator.paths.benchmarks.display(),
+                if market == MarketId::Kr {
+                    "the KR regime_mult and vol_mult and the KR exit regime stay NOT_READY; "
+                } else {
+                    ""
+                }
+            ));
+        }
         let mut universe = universe(
             market,
             &decl.universe,
@@ -2534,7 +2582,7 @@ fn generate(operator: OperatorFile, now_ns: i64) -> Result<Generated> {
                 listed(holes)
             ));
         }
-        if let Some(id) = &benchmark {
+        if let Some(id) = benchmark.as_ref().filter(|_| gate) {
             let rows = scan.rows.get(id).copied().unwrap_or(0);
             if rows < derive_acc::SLOW_WINDOW {
                 warnings.push(format!(
@@ -2620,7 +2668,7 @@ fn generate(operator: OperatorFile, now_ns: i64) -> Result<Generated> {
         markets.push(plan);
     }
     markets.sort_by_key(|market| market.market.code());
-    let us_regime_basis = us_regime_basis(&operator, &markets, &mut warnings)?;
+    let regime_basis = regime_basis(&operator, &markets, &mut warnings)?;
 
     // 5: render every document before writing any.
     let out = &operator.paths.output_dir;
@@ -2641,7 +2689,7 @@ fn generate(operator: OperatorFile, now_ns: i64) -> Result<Generated> {
         &boot_path,
         &boot_sha256,
         tape_from_ns,
-        us_regime_basis.as_ref(),
+        regime_basis.as_ref(),
     )?;
     let shadow_bytes = serde_json::to_vec_pretty(&shadow).map_err(|e| refuse(e.to_string()))?;
     let shadow_sha256 = digest(&shadow_bytes);
@@ -2766,11 +2814,11 @@ fn generate(operator: OperatorFile, now_ns: i64) -> Result<Generated> {
         warnings,
         rehearsal,
         commands,
-        us_regime_basis: us_regime_basis.map(|pin| (pin.path, pin.version, pin.sha256)),
+        regime_basis: regime_basis.map(|pin| (pin.path, pin.version, pin.sha256)),
     })
 }
 
-/// The US regime basis table a deployment pins (`composition/regime_basis.rs`):
+/// The regime basis table a deployment pins (`composition/regime_basis.rs`):
 /// the file read, its sha256 and version, and its content.
 struct RegimeBasisPin {
     path: PathBuf,
@@ -2779,72 +2827,89 @@ struct RegimeBasisPin {
     document: Value,
 }
 
-/// The US regime basis table of the deployment (`paths.us_regime_basis`,
-/// else the repository's): `None` when the US is not deployed, or when no
-/// table is named and the repository holds none (warned — every US
-/// `regime_mult` and `vol_mult` stays 1.0 `NOT_READY`). A basis the lake holds
-/// too few `D1` rows of for a label, or whose target is not measured, is
-/// warned.
-fn us_regime_basis(
+/// The regime basis table of the deployment (`paths.regime_basis`, else the
+/// repository's): `None` when no table is named and the repository holds none
+/// (warned — every `vol_mult` and every US `regime_mult` stays 1.0
+/// `NOT_READY`). Per market deployed: a KR basis that is not the KR benchmark
+/// refuses (its target would be read against another series); a basis the
+/// lake holds too few `D1` rows of for a label, rows of it the runner's
+/// conversion refuses, or a target not measured, are warned.
+fn regime_basis(
     operator: &OperatorFile,
     markets: &[MarketPlan],
     warnings: &mut Vec<String>,
 ) -> Result<Option<RegimeBasisPin>> {
-    let named = operator.paths.us_regime_basis.as_ref();
-    let Some(us) = markets.iter().find(|market| market.market == MarketId::Us) else {
-        if let Some(path) = named {
-            warnings.push(format!(
-                "paths.us_regime_basis {}: the US is not deployed — not read",
-                path.display()
-            ));
-        }
-        return Ok(None);
-    };
+    let named = operator.paths.regime_basis.as_ref();
     let path = named.cloned().unwrap_or_else(|| {
         operator
             .paths
             .repo
-            .join(crate::composition::regime_basis::US_REGIME_BASIS_FILE)
+            .join(crate::composition::regime_basis::REGIME_BASIS_FILE)
     });
     if named.is_none() && !path.is_file() {
         warnings.push(format!(
-            "US: no regime basis table ({} does not exist and paths.us_regime_basis names none) \
-             — every US regime_mult and vol_mult stays 1.0 NOT_READY",
+            "no regime basis table ({} does not exist and paths.regime_basis names none) — every \
+             vol_mult and every US regime_mult stays 1.0 NOT_READY",
             path.display()
         ));
         return Ok(None);
     }
-    let bytes = read(&path, "US regime basis table")?;
+    let bytes = read(&path, "regime basis table")?;
     let table = RegimeBasisTable::parse(&bytes)
         .map_err(|error| refuse(format!("{}: {error}", path.display())))?;
     let document: Value = serde_json::from_slice(&bytes)
         .map_err(|error| refuse(format!("{}: {error}", path.display())))?;
-    let from = us.decl.daily_history_from;
-    for basis in table.bases() {
-        let rows = us.scan.rows.get(basis).copied().unwrap_or(0);
-        if rows < stock_data::regime::MIN_TREND_BARS {
-            warnings.push(format!(
-                "US regime basis {basis}: {rows} D1 rows from {from} — its §3-4 label needs {} \
-                 sessions in the 420-day window (the realized volatility {}): until the lake \
-                 holds them its instruments' regime_mult is NOT_READY",
-                stock_data::regime::MIN_TREND_BARS,
-                crate::composition::forecast_inputs::REGIME_MIN_BARS
-            ));
-        }
-        if let Some(reasons) = us.scan.refused.get(basis) {
-            warnings.push(format!(
-                "US regime basis {basis}: the lake holds {} D1 row(s) the runner's conversion \
-                 refuses, so its partition is not read (REGIME_BASIS_NOT_READ): {}",
-                reasons.len(),
-                listed(reasons)
-            ));
-        }
-        if table.vol_target_annual_pct(basis).is_none() {
-            warnings.push(format!(
-                "US regime basis {basis}: vol target not measured (null in {}) — vol_mult of its \
-                 instruments is 1.0 NOT_READY",
-                path.display()
-            ));
+    for market in markets {
+        let bases: Vec<&str> = match market.market {
+            MarketId::Kr => {
+                let basis = table.kr_basis();
+                match market.benchmark.as_deref() {
+                    Some(benchmark) if benchmark != basis => {
+                        return Err(refuse(format!(
+                            "{}: markets.KR.basis {basis} is not the KR benchmark {benchmark} \
+                             ({}) — the KR vol target would be read against another series",
+                            path.display(),
+                            operator.paths.benchmarks.display()
+                        )));
+                    }
+                    Some(_) => {}
+                    None => warnings.push(format!(
+                        "KR regime basis {basis}: no KR benchmark is held — the KR vol_mult is \
+                         1.0 NOT_READY"
+                    )),
+                }
+                vec![basis]
+            }
+            MarketId::Us => table.us_bases().into_iter().collect(),
+        };
+        let code = market.market;
+        let from = market.decl.daily_history_from;
+        for basis in bases {
+            let rows = market.scan.rows.get(basis).copied().unwrap_or(0);
+            if rows < stock_data::regime::MIN_TREND_BARS {
+                warnings.push(format!(
+                    "{code} regime basis {basis}: {rows} D1 rows from {from} — its §3-4 label \
+                     needs {} sessions in the 420-day window (the realized volatility {}): \
+                     until the lake holds them its instruments' regime_mult is NOT_READY",
+                    stock_data::regime::MIN_TREND_BARS,
+                    crate::composition::forecast_inputs::REGIME_MIN_BARS
+                ));
+            }
+            if let Some(reasons) = market.scan.refused.get(basis) {
+                warnings.push(format!(
+                    "{code} regime basis {basis}: the lake holds {} D1 row(s) the runner's \
+                     conversion refuses: {}",
+                    reasons.len(),
+                    listed(reasons)
+                ));
+            }
+            if table.vol_target_annual_pct(basis).is_none() {
+                warnings.push(format!(
+                    "{code} regime basis {basis}: vol target not measured (null in {}) — \
+                     vol_mult of its instruments is 1.0 NOT_READY",
+                    path.display()
+                ));
+            }
         }
     }
     Ok(Some(RegimeBasisPin {
@@ -2918,10 +2983,10 @@ impl Generated {
         }
         let _ = writeln!(out, "boot sha256          {}", self.boot_sha256);
         let _ = writeln!(out, "shadow config sha256 {}", self.shadow_config_sha256);
-        if let Some((path, version, sha256)) = &self.us_regime_basis {
+        if let Some((path, version, sha256)) = &self.regime_basis {
             let _ = writeln!(
                 out,
-                "US regime basis      {} version {version} sha256={sha256}",
+                "regime basis         {} version {version} sha256={sha256}",
                 path.display()
             );
         }
@@ -2966,8 +3031,49 @@ impl Generated {
         for (market, id, held) in &self.rehearsal.benchmarks {
             let _ = writeln!(
                 out,
-                "  {market} benchmark {id}: {held} D1 bars held (gate needs {})",
+                "  {market} benchmark {id}: {held} D1 bars held (the §3-4 trend label needs {} \
+                 in its 420-day window, the ACC gate {})",
+                stock_data::regime::MIN_TREND_BARS,
                 derive_acc::SLOW_WINDOW
+            );
+        }
+        for (market, reading) in &self.rehearsal.regimes {
+            let _ = writeln!(
+                out,
+                "  {market} benchmark regime at the rehearsal instant: {}",
+                reading.map_or_else(
+                    || "none (too few bars, or stale) — NOT_READY".to_owned(),
+                    |reading| format!(
+                        "trend {}, realized vol {}",
+                        reading
+                            .trend
+                            .map_or("undecided (fewer than 264 bars)", |state| state.code()),
+                        reading
+                            .realized_vol_annual_pct
+                            .map_or_else(|| "none".to_owned(), |vol| format!("{vol:.1} %"))
+                    )
+                )
+            );
+        }
+        for (market, instrument, basis) in &self.rehearsal.bases {
+            let _ = writeln!(
+                out,
+                "  {market} {instrument}: vol axis basis {}",
+                basis.as_ref().map_or_else(
+                    || "none — vol_mult NOT_READY".to_owned(),
+                    |basis| format!(
+                        "{} ({} bars, as of {}), target {}",
+                        basis.basis,
+                        basis.bars,
+                        basis
+                            .as_of
+                            .map_or_else(|| "none".to_owned(), |day| day.to_string()),
+                        basis.vol_target_annual_pct.map_or_else(
+                            || "not measured — vol_mult NOT_READY".to_owned(),
+                            |target| format!("{} %", target.0)
+                        )
+                    )
+                )
             );
         }
         for (market, count, why) in &self.rehearsal.without_history {

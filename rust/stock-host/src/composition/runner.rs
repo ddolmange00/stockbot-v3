@@ -364,7 +364,8 @@ use super::derive_grade::GradeBook;
 use super::derive_reference::ReferenceBook;
 use super::disclosure::{self, DisclosureGate};
 use super::forecast_inputs::{
-    ForecastContext, benchmark_regime, indicator_adv, indicator_rsi, sector_strength,
+    ForecastContext, RegimeReading, WindowRefusal, benchmark_basis, benchmark_regime,
+    indicator_adv, indicator_rsi, sector_strength,
 };
 use super::lake_daily::LakeDailySource;
 use super::lake_intraday::{self, IntradayHistory};
@@ -377,13 +378,13 @@ use super::manage::{
     in_close_confirm_span,
 };
 use super::plan::{
-    CandidateDirective, DesignationGate, InstrumentFacts, MacroDial, PlanAccount, PlanBatch,
-    PlanInput, PlanMarket, PlanPolicy, SUPPORTS_NO_KEY_LEVELS, SUPPORTS_NONE_BELOW,
-    SUPPORTS_UNREADABLE, SizingContext, SkippedDraft, StarterDraft, StarterInput, Statistic,
-    UNCLASSIFIED_SECTOR, account_suffix, chase_archetype, entry_intent_id, plan, plan_starters,
-    plans_starter, starter_draft,
+    BasisEvidence, BasisNotReady, BasisSector, CandidateDirective, DesignationGate,
+    InstrumentFacts, MacroDial, PlanAccount, PlanBatch, PlanInput, PlanMarket, PlanPolicy,
+    SUPPORTS_NO_KEY_LEVELS, SUPPORTS_NONE_BELOW, SUPPORTS_UNREADABLE, SizingContext, SkippedDraft,
+    StarterDraft, StarterInput, Statistic, UNCLASSIFIED_SECTOR, account_suffix, chase_archetype,
+    entry_intent_id, plan, plan_starters, plans_starter, starter_draft,
 };
-use super::regime_basis::{RegimeBasisBook, RegimeBasisTable};
+use super::regime_basis::{BasisRead, RegimeBasisBook, RegimeBasisTable};
 use super::regular_sessions::{KrX1Reading, RegularReadReport, RegularSessionBook, RvolBaseline};
 use super::runner_facts::{HeldFloor, hold_floor};
 use super::runner_inputs::{DesignationReading, LakeInputs};
@@ -697,13 +698,13 @@ pub struct Derivations {
     /// unknown (KR new risk refused `DESIGNATION_UNKNOWN`, KR discoveries
     /// left out `NOT_READY`) and the input tags stay undecided.
     pub features_lake: Option<PathBuf>,
-    /// The US regime basis table (`regime_basis.rs`, 대표님 2026-10-06): the
-    /// sector → `SPY`/`QQQ` table and each basis's vol target a US
-    /// instrument's §5-3 `regime_mult` and `vol_mult` read, the bases' daily
-    /// bars read from the lake root at boot and at every daily probe. `None`
-    /// reads none — every US `regime_mult` and `vol_mult` stays 1.0
-    /// `NOT_READY`.
-    pub us_regime_basis: Option<RegimeBasisTable>,
+    /// The regime basis table (`regime_basis.rs`, 대표님 2026-10-06): the KR
+    /// basis (the KR benchmark), the US sector → `SPY`/`QQQ` table and each
+    /// basis's vol target the §5-3 `regime_mult` and `vol_mult` read, the US
+    /// bases' daily bars read from the lake root at boot and at every daily
+    /// probe. `None` reads none — every `vol_mult` and every US `regime_mult`
+    /// stays 1.0 `NOT_READY` (the KR `regime_mult` reads the benchmark).
+    pub regime_basis: Option<RegimeBasisTable>,
     /// The directory the past sessions' regular totals are cached in
     /// (`regular_sessions.rs`, "The cache" — the runtime's state directory);
     /// `None` = no cache: every boot reads its window from the lake.
@@ -2951,7 +2952,7 @@ impl Runner {
         // reported by the first probe (`REGIME_BASIS_NOT_READ`).
         let mut regime_basis = RegimeBasisBook::new(
             config.lake_root.clone(),
-            config.derivations.us_regime_basis.clone(),
+            config.derivations.regime_basis.clone(),
         );
         if markets.contains(&MarketId::Us) {
             let _reported_by_the_first_probe =
@@ -3420,6 +3421,30 @@ impl Runner {
     /// The bar store.
     pub fn bars(&self) -> &BarStore {
         &self.bars
+    }
+
+    /// The regime of `market`'s benchmark at `now_ns`
+    /// (`forecast_inputs::benchmark_regime`): what the KR §5-3 `regime_mult`
+    /// and `vol_mult` and the KR exit regime read — `None` when the
+    /// deployment names no benchmark for the market or its bars give none.
+    /// The benchmark is named whatever the packages derive
+    /// (`shadow_config.rs`, "Benchmarks").
+    pub fn market_regime(&self, market: MarketId, now_ns: i64) -> Option<RegimeReading> {
+        let benchmark = self.derivation.as_ref()?.benchmark_of(market)?;
+        benchmark_regime(
+            &self.bars,
+            benchmark,
+            self.composition.boot.calendar(market),
+            now_ns,
+        )
+    }
+
+    /// Whether `instrument` is a market's benchmark: context, never a
+    /// candidate (`derive_acc.rs`, `universe_of`).
+    pub fn is_benchmark(&self, instrument: &str) -> bool {
+        self.derivation
+            .as_ref()
+            .is_some_and(|derivation| derivation.is_benchmark(instrument))
     }
 
     /// The corporate-action price basis the grade reads its lanes on
@@ -4494,7 +4519,7 @@ impl Runner {
                 .regime_basis
                 .refresh(self.composition.boot.calendar(MarketId::Us), now.unix_ns)
         {
-            report.refuse("us_regime_basis", "REGIME_BASIS_NOT_READ", error);
+            report.refuse("regime_basis", "REGIME_BASIS_NOT_READ", error);
         }
         let Some(root) = self.lake_root.clone() else {
             return;
@@ -5289,17 +5314,7 @@ impl Runner {
         now_ns: i64,
     ) -> SizingContext {
         let regime = if market == MarketId::Kr {
-            self.derivation
-                .as_ref()
-                .and_then(|derivation| derivation.benchmark_of(MarketId::Kr))
-                .and_then(|benchmark| {
-                    benchmark_regime(
-                        &self.bars,
-                        benchmark,
-                        self.composition.boot.calendar(MarketId::Kr),
-                        now_ns,
-                    )
-                })
+            self.market_regime(MarketId::Kr, now_ns)
         } else {
             None
         };
@@ -5308,18 +5323,7 @@ impl Runner {
         if market == MarketId::Us {
             // The instrument's regime basis by its NASDAQ sector
             // (`regime_basis.rs`); no table, none — both axes not ready.
-            let sector = super::derive_grade::sector_of(
-                self.grades.references(),
-                market,
-                instrument,
-                now_ns,
-            );
-            let read = self.regime_basis.read(
-                sector.as_deref(),
-                self.composition.boot.calendar(MarketId::Us),
-                now_ns,
-            );
-            return match read {
+            return match self.us_basis(instrument, now_ns) {
                 Some(read) => SizingContext {
                     regime: read.regime,
                     realized_vol_annual_pct: read.realized_vol_annual_pct.map(Statistic),
@@ -5338,8 +5342,75 @@ impl Runner {
                 .and_then(|reading| reading.realized_vol_annual_pct)
                 .map(Statistic),
             rsi_14,
-            basis: None,
+            basis: (market == MarketId::Kr)
+                .then(|| self.kr_basis(now_ns))
+                .flatten(),
         }
+    }
+
+    /// The regime basis the §5-3 `vol` (and, US, `regime`) axes of
+    /// `instrument` read at `now_ns`, as the capital link states it
+    /// (`plan.rs` [`BasisEvidence`]); `None` = none is stated — no table, or
+    /// no KR benchmark — and the `vol` axis is not ready.
+    pub fn sizing_basis(
+        &self,
+        market: MarketId,
+        instrument: &str,
+        now_ns: i64,
+    ) -> Option<BasisEvidence> {
+        match market {
+            MarketId::Kr => self.kr_basis(now_ns),
+            MarketId::Us => self.us_basis(instrument, now_ns).map(|read| read.evidence),
+        }
+    }
+
+    /// A US instrument's regime basis at `now_ns`: the one its NASDAQ sector
+    /// picks (`regime_basis.rs`); `None` without a table.
+    fn us_basis(&self, instrument: &str, now_ns: i64) -> Option<BasisRead> {
+        let sector = super::derive_grade::sector_of(
+            self.grades.references(),
+            MarketId::Us,
+            instrument,
+            now_ns,
+        );
+        self.regime_basis.read(
+            sector.as_deref(),
+            self.composition.boot.calendar(MarketId::Us),
+            now_ns,
+        )
+    }
+
+    /// The KR regime basis at `now_ns` (`regime_basis.rs`): the KR benchmark,
+    /// read as a basis (`forecast_inputs::benchmark_basis` — the window behind
+    /// [`Runner::market_regime`], whose label and volatility the axes read),
+    /// with the table's target for it. `None` without a table or a benchmark:
+    /// the KR `vol` axis is then not ready. A table whose KR basis is not the
+    /// benchmark held states no target for it (`deploy init` refuses that).
+    fn kr_basis(&self, now_ns: i64) -> Option<BasisEvidence> {
+        let table = self.regime_basis.table()?;
+        let benchmark = self.derivation.as_ref()?.benchmark_of(MarketId::Kr)?;
+        let calendar = self.composition.boot.calendar(MarketId::Kr);
+        let (bars, as_of, not_ready) =
+            match benchmark_basis(&self.bars, benchmark, calendar, now_ns) {
+                Ok(reading) => (reading.bars, Some(reading.as_of), None),
+                Err(WindowRefusal::Insufficient { bars }) => {
+                    (bars, None, Some(BasisNotReady::Insufficient))
+                }
+                Err(WindowRefusal::Stale { bars, newest }) => {
+                    (bars, Some(newest), Some(BasisNotReady::Stale))
+                }
+            };
+        let target = (table.kr_basis() == benchmark)
+            .then(|| table.vol_target_annual_pct(benchmark))
+            .flatten();
+        Some(BasisEvidence {
+            basis: benchmark.to_owned(),
+            sector: BasisSector::Market,
+            bars,
+            as_of,
+            vol_target_annual_pct: target.map(Statistic),
+            not_ready,
+        })
     }
 
     /// The `STRATEGY.md` §6 participation denominator of `instrument` at
@@ -6885,17 +6956,7 @@ impl Runner {
         // The KR manage regime, read once per tick over the market's benchmark
         // (`forecast_inputs.rs`; KR only — the US has no defined one).
         let kr_regime = self
-            .derivation
-            .as_ref()
-            .and_then(|derivation| derivation.benchmark_of(MarketId::Kr))
-            .and_then(|benchmark| {
-                benchmark_regime(
-                    &self.bars,
-                    benchmark,
-                    self.composition.boot.calendar(MarketId::Kr),
-                    now_ns,
-                )
-            })
+            .market_regime(MarketId::Kr, now_ns)
             .and_then(|reading| reading.manage_regime());
         for (instrument, view) in last_views(views) {
             if !holding.contains(instrument) {

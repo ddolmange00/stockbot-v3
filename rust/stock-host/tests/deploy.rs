@@ -27,6 +27,7 @@ use stock_data::resample::session_interval;
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::market::MarketId;
 use stock_host::composition::BootInputs;
+use stock_host::composition::plan::BasisSector;
 use stock_host::cutover::Deployment;
 use stock_host::deploy::{self, DeployError, Generated};
 use stock_host::shadow_config::ShadowConfig;
@@ -98,8 +99,10 @@ struct World {
     legacy: PathBuf,
     /// `paths.analysis_lake`, when the operator names one.
     analysis_lake: Option<PathBuf>,
-    /// `paths.us_regime_basis`, when the operator names one.
-    us_regime_basis: Option<PathBuf>,
+    /// `paths.regime_basis`, when the operator names one.
+    regime_basis: Option<PathBuf>,
+    /// ACC_HIDDEN_GEM deployed beside S04 (and its capabilities stated).
+    with_acc: bool,
 }
 
 /// Daily rows of `ids` on every open day of `calendar` in `from..=to`, the
@@ -267,7 +270,8 @@ impl World {
             release_bundle,
             legacy,
             analysis_lake: None,
-            us_regime_basis: None,
+            regime_basis: None,
+            with_acc: true,
             root,
         }
     }
@@ -311,6 +315,15 @@ impl World {
             )
         };
         let minute = 60 * NS;
+        // ACC's own capabilities: stated only when ACC is deployed (the
+        // generator refuses an extra one).
+        let acc_only = [
+            "BENCHMARK.MA50_MA200",
+            "HIDDEN_GEM.GRADE",
+            "CALENDAR.TRADING_DAYS",
+            "THESIS.INVALIDATION",
+            "ACCUMULATION.TRANCHE_DUE",
+        ];
         let capabilities = [
             capability("OHLCV.S1", "KIS_WS", 5 * minute),
             capability("OHLCV.M15", "KIS_WS", 1_350_000_000_000),
@@ -328,6 +341,14 @@ impl World {
             capability("THESIS.INVALIDATION", "LAKE_D1", 35_100_000_000_000),
             capability("ACCUMULATION.TRANCHE_DUE", "LAKE_D1", 35_100_000_000_000),
         ]
+        .into_iter()
+        .filter(|block| {
+            self.with_acc
+                || !acc_only
+                    .iter()
+                    .any(|id| block.starts_with(&format!("[capabilities.\"{id}\"]")))
+        })
+        .collect::<Vec<_>>()
         .join("\n");
         let path_of = |path: &Path| format!("'{}'", path.display());
         let tape_from =
@@ -346,8 +367,8 @@ release_bundle = {bundle}
 calendar = {calendar}
 benchmarks = {benchmarks}
 acc_inputs = {acc_inputs}
-{analysis_lake}{us_regime_basis}collector_env_file = {env}
-packages = [{s04}, {acc}]
+{analysis_lake}{regime_basis}collector_env_file = {env}
+packages = [{packages}]
 
 [calendar]
 start = "{start}"
@@ -427,16 +448,20 @@ account_seq = 1
                 .analysis_lake
                 .as_ref()
                 .map_or_else(String::new, |p| format!("analysis_lake = {}\n", path_of(p))),
-            us_regime_basis = self
-                .us_regime_basis
+            regime_basis = self
+                .regime_basis
                 .as_ref()
-                .map_or_else(String::new, |p| format!(
-                    "us_regime_basis = {}\n",
-                    path_of(p)
-                )),
+                .map_or_else(String::new, |p| format!("regime_basis = {}\n", path_of(p))),
             env = path_of(&self.root.0.join("stream.env")),
-            s04 = path_of(&package("S04_SWING_BREAKOUT")),
-            acc = path_of(&package("ACC_HIDDEN_GEM")),
+            packages = if self.with_acc {
+                format!(
+                    "{}, {}",
+                    path_of(&package("S04_SWING_BREAKOUT")),
+                    path_of(&package("ACC_HIDDEN_GEM"))
+                )
+            } else {
+                path_of(&package("S04_SWING_BREAKOUT"))
+            },
             start = calendar_start,
             end = self.end,
             from = self.from,
@@ -779,6 +804,15 @@ fn one_operator_file_renders_a_kr_and_us_deployment_every_loader_takes_and_the_r
             "{market} benchmark history reached the store: {held}"
         );
     }
+    assert!(
+        generated
+            .rehearsal
+            .regimes
+            .iter()
+            .all(|(_, reading)| reading.is_some_and(|r| r.realized_vol_annual_pct.is_some())),
+        "{:?}",
+        generated.rehearsal.regimes
+    );
     assert!(generated.rehearsal.without_history.is_empty());
     assert!(
         !std::env::temp_dir()
@@ -788,6 +822,142 @@ fn one_operator_file_renders_a_kr_and_us_deployment_every_loader_takes_and_the_r
             ))
             .exists(),
         "the rehearsal's scratch directory is removed"
+    );
+}
+
+/// The ACC retirement (deploy step o): a deployment of S04 alone derives no
+/// `BENCHMARK.MA50_MA200`, and still holds each market's benchmark — KOSPI
+/// and SPY — because the KR §5-3 `regime_mult` / `vol_mult`, the KR exit
+/// regime and the S04 grade's residual momentum read it. The benchmark stays
+/// context: KOSPI is not a member of the KR `LAKE_D1` universe though the lake
+/// holds its rows, and the booted runner holds it as a benchmark. The KR
+/// regime is read at the rehearsal instant (the fixture's ~100 sessions give
+/// a realized volatility; the 264-bar trend label stays undecided). With ACC,
+/// a market the benchmarks file names none for is still refused; without it,
+/// warned.
+#[test]
+fn a_deployment_without_acc_still_holds_each_markets_benchmark() {
+    let mut world = World::new();
+    world.with_acc = false;
+    world.regime_basis = Some(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../python/stockbot_io/universe/regime_basis.v1.json"),
+    );
+    let generated = world
+        .init(&world.us_universe, world.start)
+        .unwrap_or_else(|error| panic!("deploy init: {error}"));
+    let shadow_path = world.out().join(deploy::SHADOW_CONFIG_FILE);
+    let shadow = read_json(&shadow_path);
+    ShadowConfig::load(&shadow_path, &generated.shadow_config_sha256).expect("the config loads");
+    assert_eq!(
+        shadow["runner"]["derivations"]["benchmarks"],
+        json!([{"market": "KR", "instrument_id": "KOSPI"},
+               {"market": "US", "instrument_id": "SPY"}])
+    );
+    let facts: Vec<&str> = shadow["runner"]["derivations"]["facts"]
+        .as_array()
+        .expect("facts")
+        .iter()
+        .map(|fact| fact.as_str().expect("id"))
+        .collect();
+    assert!(!facts.contains(&"BENCHMARK.MA50_MA200"), "{facts:?}");
+    let instruments: Vec<&str> = shadow["instruments"]
+        .as_array()
+        .expect("instruments")
+        .iter()
+        .map(|i| i["instrument_id"].as_str().expect("id"))
+        .collect();
+    assert_eq!(
+        instruments,
+        ["000660", "005930", "AAPL"],
+        "no benchmark trades"
+    );
+    assert_eq!(generated.rehearsal.activated, ["S04_SWING_BREAKOUT@1.0.0"]);
+    let held: Vec<(MarketId, &str)> = generated
+        .rehearsal
+        .benchmarks
+        .iter()
+        .map(|(market, id, held)| {
+            assert!(*held > 50, "{market} {id}: {held} D1 bars held");
+            (*market, id.as_str())
+        })
+        .collect();
+    assert_eq!(held, [(MarketId::Kr, "KOSPI"), (MarketId::Us, "SPY")]);
+    let regimes: BTreeMap<&str, _> = generated
+        .rehearsal
+        .regimes
+        .iter()
+        .map(|(market, reading)| (market.code(), *reading))
+        .collect();
+    let kr = regimes["KR"].expect("the KR benchmark's regime is read");
+    assert!(kr.realized_vol_annual_pct.is_some(), "{kr:?}");
+    assert_eq!(kr.trend, None, "the fixture holds fewer than 264 sessions");
+    assert!(regimes["US"].is_some());
+    // The vol axis's basis as the runner states it: KR the benchmark, its
+    // target not measured yet (no 12); US SPY (no sector known here) at 12.4.
+    let bases: BTreeMap<&str, _> = generated
+        .rehearsal
+        .bases
+        .iter()
+        .map(|(market, instrument, basis)| (market.code(), (instrument.as_str(), basis.clone())))
+        .collect();
+    let (instrument, kr_basis) = &bases["KR"];
+    assert_eq!(*instrument, "000660");
+    let kr_basis = kr_basis.as_ref().expect("the KR basis is stated");
+    assert_eq!(kr_basis.basis, "KOSPI");
+    assert_eq!(kr_basis.sector, BasisSector::Market);
+    assert_eq!(kr_basis.vol_target_annual_pct, None);
+    assert!(
+        kr_basis.bars > 50 && kr_basis.not_ready.is_none(),
+        "{kr_basis:?}"
+    );
+    let us_basis = bases["US"].1.as_ref().expect("the US basis is stated");
+    assert_eq!(
+        (us_basis.basis.as_str(), us_basis.sector),
+        ("SPY", BasisSector::Absent)
+    );
+    assert_eq!(
+        us_basis.vol_target_annual_pct.map(|target| target.0),
+        Some(12.4)
+    );
+    assert!(
+        !generated
+            .warnings
+            .iter()
+            .any(|w| w.contains("names no KR benchmark") || w.contains("names no US benchmark")),
+        "{:?}",
+        generated.warnings
+    );
+
+    // A benchmarks file naming no KR benchmark: warned without the gate…
+    std::fs::write(
+        &world.benchmarks,
+        serde_json::to_vec(&json!({
+            "schema": "stockbot_benchmarks.v1", "version": "1.0.0",
+            "benchmarks": [{"market": "US", "instrument_id": "SPY"}]
+        }))
+        .expect("json"),
+    )
+    .expect("benchmarks written");
+    let generated = world
+        .init(&world.us_universe, world.start)
+        .unwrap_or_else(|error| panic!("deploy init: {error}"));
+    assert!(
+        generated
+            .warnings
+            .iter()
+            .any(|w| w.contains("names no KR benchmark") && w.contains("regime_mult")),
+        "{:?}",
+        generated.warnings
+    );
+    // …and refused while ACC's gate is derived.
+    world.with_acc = true;
+    let error = world
+        .init(&world.us_universe, world.start)
+        .expect_err("the gate needs its benchmark");
+    assert!(
+        error.to_string().contains("names no KR benchmark"),
+        "{error}"
     );
 }
 
@@ -1276,16 +1446,16 @@ fn the_analysis_lake_is_passed_through_only_when_named() {
     );
 }
 
-/// 대표님 2026-10-06: the US regime basis table (`composition/regime_basis.rs`)
+/// 대표님 2026-10-06: the regime basis table (`composition/regime_basis.rs`)
 /// is data the deployment pins. With no table named and none in the
-/// repository the shadow config carries no key (every US `regime_mult` and
-/// `vol_mult` stays `NOT_READY`, said so); named, its content and sha256 are
-/// written into `runner.derivations.us_regime_basis`, the config loads and the
-/// rehearsal boots on it, and the bases the lake holds too few rows of — or
-/// whose target is not measured — are warned. A named table that does not
-/// load refuses.
+/// repository the shadow config carries no key (every `vol_mult` and every US
+/// `regime_mult` stays `NOT_READY`, said so); named, its content and sha256
+/// are written into `runner.derivations.regime_basis`, the config loads and the
+/// rehearsal boots on it, and the bases the lake holds too few rows of — or,
+/// in a table of its own, whose target is not measured — are warned. A named
+/// table that does not load refuses.
 #[test]
-fn the_us_regime_basis_table_is_pinned_into_the_shadow_config() {
+fn the_regime_basis_table_is_pinned_into_the_shadow_config() {
     let mut world = World::new();
     let generated = world
         .init(&world.us_universe, world.start)
@@ -1293,31 +1463,31 @@ fn the_us_regime_basis_table_is_pinned_into_the_shadow_config() {
     let shadow = read_json(&world.out().join(deploy::SHADOW_CONFIG_FILE));
     assert!(
         shadow["runner"]["derivations"]
-            .get("us_regime_basis")
+            .get("regime_basis")
             .is_none(),
         "{}",
         shadow["runner"]["derivations"]
     );
-    assert!(generated.us_regime_basis.is_none());
+    assert!(generated.regime_basis.is_none());
     assert!(
         generated
             .warnings
             .iter()
-            .any(|w| w.contains("US: no regime basis table")),
+            .any(|w| w.contains("no regime basis table")),
         "{:?}",
         generated.warnings
     );
 
     let table = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../python/stockbot_io/universe/us_regime_basis.v1.json");
+        .join("../../python/stockbot_io/universe/regime_basis.v1.json");
     let bytes = std::fs::read(&table).expect("the repository's table");
-    world.us_regime_basis = Some(table.clone());
+    world.regime_basis = Some(table.clone());
     let generated = world
         .init(&world.us_universe, world.start)
         .unwrap_or_else(|error| panic!("deploy init: {error}"));
     let path = world.out().join(deploy::SHADOW_CONFIG_FILE);
     let shadow = read_json(&path);
-    let pinned = &shadow["runner"]["derivations"]["us_regime_basis"];
+    let pinned = &shadow["runner"]["derivations"]["regime_basis"];
     assert_eq!(pinned["sha256"], json!(digest(&bytes)));
     assert_eq!(pinned["path"], json!(table));
     assert_eq!(
@@ -1326,19 +1496,20 @@ fn the_us_regime_basis_table_is_pinned_into_the_shadow_config() {
     );
     ShadowConfig::load(&path, &generated.shadow_config_sha256).expect("the config loads");
     assert_eq!(
-        generated.us_regime_basis,
-        Some((table.clone(), "1.0.0".to_owned(), digest(&bytes)))
+        generated.regime_basis,
+        Some((table.clone(), "1.2.0".to_owned(), digest(&bytes)))
     );
     for (basis, why) in [
-        ("SPY", "D1 rows from"),
-        ("QQQ", "0 D1 rows from"),
-        ("QQQ", "vol target not measured"),
+        ("KR regime basis KOSPI", "D1 rows from"),
+        ("KR regime basis KOSPI", "vol target not measured"),
+        ("US regime basis SPY", "D1 rows from"),
+        ("US regime basis QQQ", "0 D1 rows from"),
     ] {
         assert!(
             generated
                 .warnings
                 .iter()
-                .any(|w| w.contains(&format!("US regime basis {basis}: ")) && w.contains(why)),
+                .any(|w| w.contains(&format!("{basis}: ")) && w.contains(why)),
             "{basis} {why}: {:?}",
             generated.warnings
         );
@@ -1347,9 +1518,42 @@ fn the_us_regime_basis_table_is_pinned_into_the_shadow_config() {
         !generated
             .warnings
             .iter()
-            .any(|w| w.contains("US regime basis SPY: vol target")),
+            .any(|w| w.contains("US regime basis") && w.contains("vol target not measured")),
+        "both US targets are measured: {:?}",
+        generated.warnings
+    );
+
+    // A table of its own with QQQ's target not measured (`null`): warned.
+    let mut unmeasured: Value = serde_json::from_slice(&bytes).expect("json");
+    unmeasured["bases"]["QQQ"]["vol_target_annual_pct"] = Value::Null;
+    let named = world.root.0.join("regime_basis.unmeasured.json");
+    std::fs::write(&named, serde_json::to_vec(&unmeasured).expect("json")).expect("written");
+    world.regime_basis = Some(named);
+    let generated = world
+        .init(&world.us_universe, world.start)
+        .unwrap_or_else(|error| panic!("deploy init: {error}"));
+    assert!(
+        generated
+            .warnings
+            .iter()
+            .any(|w| w.contains("US regime basis QQQ: vol target not measured")),
         "{:?}",
         generated.warnings
+    );
+
+    // A KR basis that is not the KR benchmark: refused — its target would be
+    // read against another series.
+    let mut other: Value = serde_json::from_slice(&bytes).expect("json");
+    other["markets"]["KR"]["basis"] = json!("SPY");
+    let named = world.root.0.join("regime_basis.kr_mismatch.json");
+    std::fs::write(&named, serde_json::to_vec(&other).expect("json")).expect("written");
+    world.regime_basis = Some(named);
+    let error = world
+        .init(&world.us_universe, world.start)
+        .expect_err("the KR basis is the KR benchmark");
+    assert!(
+        error.to_string().contains("is not the KR benchmark KOSPI"),
+        "{error}"
     );
 
     // A target left out (not `null`) is no statement: refused.
@@ -1358,9 +1562,9 @@ fn the_us_regime_basis_table_is_pinned_into_the_shadow_config() {
         .as_object_mut()
         .expect("object")
         .remove("vol_target_annual_pct");
-    let named = world.root.0.join("us_regime_basis.broken.json");
+    let named = world.root.0.join("regime_basis.broken.json");
     std::fs::write(&named, serde_json::to_vec(&broken).expect("json")).expect("written");
-    world.us_regime_basis = Some(named);
+    world.regime_basis = Some(named);
     let error = world
         .init(&world.us_universe, world.start)
         .expect_err("a table that does not load refuses");

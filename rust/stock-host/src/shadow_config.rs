@@ -139,13 +139,18 @@
 //!
 //! `runner.derivations.benchmarks` — `[{ "market": "KR", "instrument_id":
 //! "<id>" }]`, the one key a document may omit (it then names none) — names
-//! the instrument whose completed `D1` bars each market's
+//! each market's benchmark: the instrument whose completed `D1` bars the KR
+//! §5-3 `regime_mult` / `vol_mult` and exit regime
+//! (`composition/forecast_inputs.rs`), the S04 grade's residual momentum
+//! (`composition/derive_grade.rs`) and, where it is derived,
 //! `BENCHMARK.MA50_MA200` (the ACCUMULATE market-direction gate,
-//! `composition/derive_acc.rs`) is read from. Every market whose derived facts
-//! include the gate names exactly one, and no other market names any. The
-//! daily backfill reads a benchmark's history with its market's universe; a
-//! benchmark is context, not universe — it is not an `instruments` entry, and
-//! the host derives nothing tradable from it.
+//! `composition/derive_acc.rs`) read. A market names at most one, of a market
+//! an account trades; every market whose derived facts include the gate must
+//! name one, and a market that derives no gate may name one all the same
+//! (`stockctl deploy init` names the benchmarks file's for every market it
+//! deploys). The daily backfill reads a benchmark's history with its market's
+//! universe; a benchmark is context, not universe — it is not an
+//! `instruments` entry, and the host derives nothing tradable from it.
 //!
 //! # ACCUMULATE inputs
 //!
@@ -185,18 +190,18 @@
 //! `stockctl deploy init` writes the key only when the operator names
 //! `paths.features_lake`.
 //!
-//! # US regime basis
+//! # Regime basis
 //!
-//! `runner.derivations.us_regime_basis` — `{ "path", "sha256", "table" }`, a
-//! key a document may omit — is the sector → `SPY`/`QQQ` table and the
-//! per-basis vol targets a US instrument's §5-3 `regime_mult` and `vol_mult`
-//! read (`composition/regime_basis.rs`, 대표님 2026-10-06): `table` the
-//! `stockbot_us_regime_basis.v1` file's content as `deploy init` read it,
+//! `runner.derivations.regime_basis` — `{ "path", "sha256", "table" }`, a key
+//! a document may omit — is the KR basis (the KR benchmark), the US sector →
+//! `SPY`/`QQQ` table and the per-basis vol targets the §5-3 `regime_mult` and
+//! `vol_mult` read (`composition/regime_basis.rs`, 대표님 2026-10-06): `table`
+//! the `stockbot_regime_basis.v1` file's content as `deploy init` read it,
 //! `path` and `sha256` that file's (provenance — the runner reads the table
 //! here, never the file, and this document's digest pins it). Checked at load
-//! as the file is; refused without a US account. Without it no basis is read:
-//! every US `regime_mult` and `vol_mult` stays 1.0 `NOT_READY`. `stockctl
-//! deploy init` writes it when the US is deployed and the table file exists.
+//! as the file is. Without it no basis is read: every `vol_mult` stays 1.0
+//! `NOT_READY` (there is no default target), and every US `regime_mult` too.
+//! `stockctl deploy init` writes it whenever the table file exists.
 //!
 //! # Validated at load
 //!
@@ -616,8 +621,8 @@ struct DerivationsDecl {
     weekly_from_daily: bool,
     facts: Vec<String>,
     tape_from_ns: i64,
-    /// The one key a document may leave out: a deployment that derives no
-    /// `BENCHMARK.MA50_MA200` names no benchmark (module doc, "Benchmarks").
+    /// The one key a document may leave out: it then names no benchmark
+    /// (module doc, "Benchmarks").
     #[serde(default)]
     benchmarks: Vec<BenchmarkDecl>,
     /// Required when `HIDDEN_GEM.GRADE` or `THESIS.INVALIDATION` is derived;
@@ -634,13 +639,13 @@ struct DerivationsDecl {
     /// doc, "Runner inputs"); a key a document may omit — it then names none.
     #[serde(default)]
     features_lake: Option<PathBuf>,
-    /// The US regime basis table (module doc, "US regime basis"); a key a
+    /// The regime basis table (module doc, "Regime basis"); a key a
     /// document may omit — it then names none.
     #[serde(default)]
-    us_regime_basis: Option<RegimeBasisDecl>,
+    regime_basis: Option<RegimeBasisDecl>,
 }
 
-/// `runner.derivations.us_regime_basis`: the table file `deploy init` read,
+/// `runner.derivations.regime_basis`: the table file `deploy init` read,
 /// by path and sha256 (provenance), and its content.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1818,19 +1823,11 @@ impl ShadowConfig {
                 "shadow config: derivations.features_lake must be an absolute path",
             ));
         }
-        let us_regime_basis = match runner.derivations.us_regime_basis {
+        let regime_basis = match runner.derivations.regime_basis {
             None => None,
-            Some(_) if !markets.contains(MarketId::Us.code()) => {
-                return Err(refuse(
-                    "shadow config: derivations.us_regime_basis names a US table and no US \
-                     account trades",
-                ));
-            }
             Some(decl) => Some(
                 RegimeBasisTable::from_value(&decl.table, &decl.sha256).map_err(|error| {
-                    composition(format!(
-                        "shadow config: derivations.us_regime_basis: {error}"
-                    ))
+                    composition(format!("shadow config: derivations.regime_basis: {error}"))
                 })?,
             ),
         };
@@ -1847,7 +1844,7 @@ impl ShadowConfig {
             acc_inputs: runner.derivations.acc_inputs,
             analysis_lake: runner.derivations.analysis_lake,
             features_lake: runner.derivations.features_lake,
-            us_regime_basis,
+            regime_basis,
             // The runtime names its state directory (`local.rs`).
             regular_cache: None,
         };
@@ -1915,7 +1912,17 @@ impl ShadowConfig {
                 .with_derived_facts(&derivations.facts)
                 .map_err(composition)?;
         }
-        // Every market deriving the gate names its benchmark, and only those.
+        // A benchmark is of a market an account trades; every market deriving
+        // the gate names one (module doc, "Benchmarks").
+        if derivations
+            .benchmarks
+            .iter()
+            .any(|(market, _)| !markets.contains(market.code()))
+        {
+            return Err(refuse(
+                "shadow config: a benchmark names a market no account trades",
+            ));
+        }
         let routed = truth
             .derived_routes()
             .into_iter()

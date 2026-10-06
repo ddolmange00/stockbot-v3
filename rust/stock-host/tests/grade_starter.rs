@@ -860,7 +860,7 @@ fn config(m: Mkt, dir: &Path, variant: &Variant) -> RunnerConfig {
             acc_inputs: acc_inputs(m, &dir.join("acc_inputs")),
             analysis_lake: Some(analysis_lake(m, dir)),
             features_lake: features,
-            us_regime_basis: None,
+            regime_basis: None,
             regular_cache: None,
         },
         release_identity: "release-grade-starter".into(),
