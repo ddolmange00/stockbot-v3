@@ -1311,6 +1311,74 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     TTM_SQUEEZE_FIRE_DETECTED: 'TTM 스퀴즈 발화',
     LIMIT_UP_NEAR: '상한가 근접',
     LIMIT_UP_MID: '상한가 중간',
+    MPL_T3_DETECTED: '급등 뒤 3차 눌림',
+    // 러너 후보 태그의 검색식 셋업(stock_strategy::candidate_tags, 가중 0 관측 — 2026-10-06). 이름 = 셋업 연구
+    // docs/research/2026-10-04-scan-setups §2·§3. 발화 = 그 세션에 셋업이 걸림 · 진입권 = 준비됨 ∧ 진입선 0.5 ATR 안
+    // ∧ 관찰 전용 아님(C5 H2 는 관찰 전용이라 진입권 태그가 없다).
+    SCAN_SETUP_SCANNED: '검색식 셋업 판정됨',
+    SETUP_A1_52W_HIGH_T2: '셋업 발화 · 52주 신고가 근접 돌파(장중 진입선 돌파)',
+    SETUP_A1_52W_HIGH_T2_SHAPED: '셋업 진입권 · 52주 신고가 근접 돌파(장중 진입선 돌파)',
+    SETUP_A2_BOX_BREAKOUT_T2: '셋업 발화 · 박스 돌파(장중 진입선 돌파)',
+    SETUP_A2_BOX_BREAKOUT_T2_SHAPED: '셋업 진입권 · 박스 돌파(장중 진입선 돌파)',
+    SETUP_D1_BOX_BOTTOM_T4: '셋업 발화 · 박스 하단 리테스트(진입선 지정가)',
+    SETUP_D1_BOX_BOTTOM_T4_SHAPED: '셋업 진입권 · 박스 하단 리테스트(진입선 지정가)',
+    SETUP_A3_CUP_HANDLE_T2: '셋업 발화 · 컵앤핸들 돌파(장중 진입선 돌파)',
+    SETUP_A3_CUP_HANDLE_T2_SHAPED: '셋업 진입권 · 컵앤핸들 돌파(장중 진입선 돌파)',
+    SETUP_A3_VCP_T2: '셋업 발화 · VCP 돌파(장중 진입선 돌파)',
+    SETUP_A3_VCP_T2_SHAPED: '셋업 진입권 · VCP 돌파(장중 진입선 돌파)',
+    SETUP_A3_DOUBLE_BOTTOM_T2: '셋업 발화 · 쌍바닥 돌파(장중 진입선 돌파)',
+    SETUP_A3_DOUBLE_BOTTOM_T2_SHAPED: '셋업 진입권 · 쌍바닥 돌파(장중 진입선 돌파)',
+    SETUP_A3_FLAT_BASE_T2: '셋업 발화 · 플랫 베이스 돌파(장중 진입선 돌파)',
+    SETUP_A3_FLAT_BASE_T2_SHAPED: '셋업 진입권 · 플랫 베이스 돌파(장중 진입선 돌파)',
+    SETUP_A4_TIGHT_AFTER_MOVE_T2: '셋업 발화 · 상승 뒤 타이트 조정 돌파(장중 진입선 돌파)',
+    SETUP_A4_TIGHT_AFTER_MOVE_T2_SHAPED: '셋업 진입권 · 상승 뒤 타이트 조정 돌파(장중 진입선 돌파)',
+    SETUP_A5_HIGH_TIGHT_FLAG_T2: '셋업 발화 · 하이 타이트 플래그(장중 진입선 돌파)',
+    SETUP_A5_HIGH_TIGHT_FLAG_T2_SHAPED: '셋업 진입권 · 하이 타이트 플래그(장중 진입선 돌파)',
+    SETUP_A5_HIGH_TIGHT_FLAG_T3: '셋업 발화 · 하이 타이트 플래그(종가 확인)',
+    SETUP_A5_HIGH_TIGHT_FLAG_T3_SHAPED: '셋업 진입권 · 하이 타이트 플래그(종가 확인)',
+    SETUP_A6_DONCHIAN_20_T2: '셋업 발화 · 20일 채널 돌파(장중 진입선 돌파)',
+    SETUP_A6_DONCHIAN_20_T2_SHAPED: '셋업 진입권 · 20일 채널 돌파(장중 진입선 돌파)',
+    SETUP_A7_DONCHIAN_55_T2: '셋업 발화 · 55일 채널 돌파(장중 진입선 돌파)',
+    SETUP_A7_DONCHIAN_55_T2_SHAPED: '셋업 진입권 · 55일 채널 돌파(장중 진입선 돌파)',
+    SETUP_A8_STAGE2_WEEKLY_T3: '셋업 발화 · 주봉 2단계 돌파(종가 확인)',
+    SETUP_A8_STAGE2_WEEKLY_T3_SHAPED: '셋업 진입권 · 주봉 2단계 돌파(종가 확인)',
+    SETUP_A9_CONVERGING_LINES_T2: '셋업 발화 · 수렴형 추세선 돌파(장중 진입선 돌파)',
+    SETUP_A9_CONVERGING_LINES_T2_SHAPED: '셋업 진입권 · 수렴형 추세선 돌파(장중 진입선 돌파)',
+    SETUP_B1_PIVOT_RETEST_T4: '셋업 발화 · 피벗 리테스트(진입선 지정가)',
+    SETUP_B1_PIVOT_RETEST_T4_SHAPED: '셋업 진입권 · 피벗 리테스트(진입선 지정가)',
+    SETUP_B2_FLIP_RETEST_T4: '셋업 발화 · 저항→지지 전환 리테스트(진입선 지정가)',
+    SETUP_B2_FLIP_RETEST_T4_SHAPED: '셋업 진입권 · 저항→지지 전환 리테스트(진입선 지정가)',
+    SETUP_D2_CONFLUENCE_ZONE_T4: '셋업 발화 · 존 중첩 분할(진입선 지정가)',
+    SETUP_D2_CONFLUENCE_ZONE_T4_SHAPED: '셋업 진입권 · 존 중첩 분할(진입선 지정가)',
+    SETUP_C4_SUPPORT_ZONE_T4: '셋업 발화 · 지지존 분할 매수(진입선 지정가)',
+    SETUP_C4_SUPPORT_ZONE_T4_SHAPED: '셋업 진입권 · 지지존 분할 매수(진입선 지정가)',
+    SETUP_C1_HOLY_GRAIL_T5: '셋업 발화 · ADX 추세 20일선 눌림(신호봉 고가 매수 스톱)',
+    SETUP_C1_HOLY_GRAIL_T5_SHAPED: '셋업 진입권 · ADX 추세 20일선 눌림(신호봉 고가 매수 스톱)',
+    SETUP_C2_EMA10_PULLBACK_T4: '셋업 발화 · 10일 지수선 눌림(진입선 지정가)',
+    SETUP_C2_EMA10_PULLBACK_T4_SHAPED: '셋업 진입권 · 10일 지수선 눌림(진입선 지정가)',
+    SETUP_C2_EMA21_PULLBACK_T4: '셋업 발화 · 21일 지수선 눌림(진입선 지정가)',
+    SETUP_C2_EMA21_PULLBACK_T4_SHAPED: '셋업 진입권 · 21일 지수선 눌림(진입선 지정가)',
+    SETUP_C3_SMA50_FIRST_TOUCH_T4: '셋업 발화 · 50일선 첫 터치(진입선 지정가)',
+    SETUP_C3_SMA50_FIRST_TOUCH_T4_SHAPED: '셋업 진입권 · 50일선 첫 터치(진입선 지정가)',
+    SETUP_C5_H2_PULLBACK_T5: '셋업 발화 · 일봉 H2 눌림(신호봉 고가 매수 스톱)',
+    SETUP_C6_SURGE_PULLBACK_T4: '셋업 발화 · 급등 뒤 눌림(진입선 지정가)',
+    SETUP_C6_SURGE_PULLBACK_T4_SHAPED: '셋업 진입권 · 급등 뒤 눌림(진입선 지정가)',
+    SETUP_E1_SPRING_T3: '셋업 발화 · 와이코프 스프링(종가 확인)',
+    SETUP_E1_SPRING_T3_SHAPED: '셋업 진입권 · 와이코프 스프링(종가 확인)',
+    SETUP_E2_FAILED_BREAKDOWN_T3: '셋업 발화 · 실패한 하향 이탈 회복(종가 확인)',
+    SETUP_E2_FAILED_BREAKDOWN_T3_SHAPED: '셋업 진입권 · 실패한 하향 이탈 회복(종가 확인)',
+    SETUP_E3_CRR_RECLAIM_T3: '셋업 발화 · 투매 소진 리클레임(종가 확인)',
+    SETUP_E3_CRR_RECLAIM_T3_SHAPED: '셋업 진입권 · 투매 소진 리클레임(종가 확인)',
+    SETUP_E3_CRR_RECLAIM_T6: '셋업 발화 · 투매 소진 리클레임(종가 진입)',
+    SETUP_E3_CRR_RECLAIM_T6_SHAPED: '셋업 진입권 · 투매 소진 리클레임(종가 진입)',
+    SETUP_E4_RSI2_OVERSOLD_T6: '셋업 발화 · 상승추세 속 RSI(2) 과매도(종가 진입)',
+    SETUP_E4_RSI2_OVERSOLD_T6_SHAPED: '셋업 진입권 · 상승추세 속 RSI(2) 과매도(종가 진입)',
+    SETUP_F1_EPISODIC_PIVOT_T1: '셋업 발화 · 에피소딕 피벗(시가·개장 범위)',
+    SETUP_F1_EPISODIC_PIVOT_T1_SHAPED: '셋업 진입권 · 에피소딕 피벗(시가·개장 범위)',
+    SETUP_F2_POST_GAP_PULLBACK_T4: '셋업 발화 · 갭 뒤 첫 이평 되돌림(진입선 지정가)',
+    SETUP_F2_POST_GAP_PULLBACK_T4_SHAPED: '셋업 진입권 · 갭 뒤 첫 이평 되돌림(진입선 지정가)',
+    SETUP_F3_GAPDOWN_RECLAIM_T6: '셋업 발화 · 갭다운 리클레임(종가 진입)',
+    SETUP_F3_GAPDOWN_RECLAIM_T6_SHAPED: '셋업 진입권 · 갭다운 리클레임(종가 진입)',
   },
   /** §22 운영 명령 이름표(대표님 2026-09-26 "명칭을 명확하게") — 뜻은 러너 실제 동작 그대로(아래 COMMAND_EFFECT). */
   humanCommand: {
@@ -2538,11 +2606,19 @@ export interface Term {
  * 코드 한 개. `KIND:detail` 꼴(경보 `SECTION_BROKEN:instrument_workspaces`)은 앞부분만 번역하고 뒷부분은 원문으로 붙인다.
  * null·빈 문자열은 null(화면이 제 공백 규칙을 쓴다).
  */
+/**
+ * 한 사전에 없을 때 이어서 찾는 사전(앞이 이긴다). 태그 edge 표의 `tag` = 러너 후보 태그 레지스트리
+ * (`stock_strategy::candidate_tags::registry`) — 그 태그 이름은 이미 화면 신호·엔진·검색식·Family·등급 축 사전에 있다.
+ */
+const FALLBACK: Partial<Record<Domain, readonly Domain[]>> = {
+  tag: ['signal', 'engineVote', 'strategy', 'family', 'axis'],
+};
+
 export function term(domain: Domain, code: string | null | undefined): Term | null {
   if (code === null || code === undefined || code === '') return null;
   const [head, ...rest] = code.split(':');
-  const dict = DICT[domain];
-  if (!Object.hasOwn(dict, head)) return { text: code, code, known: false };
+  const dict = [domain, ...(FALLBACK[domain] ?? [])].map((d) => DICT[d]).find((d) => Object.hasOwn(d, head));
+  if (dict === undefined) return { text: code, code, known: false };
   const tail = rest.join(':');
   return { text: tail ? `${dict[head]} · ${tail}` : dict[head], code, known: true };
 }
