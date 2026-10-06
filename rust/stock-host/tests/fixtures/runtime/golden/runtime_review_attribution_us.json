@@ -155,6 +155,44 @@
             "pending": 0,
             "up": 0
           },
+          "alternative_exits": [
+            {
+              "better": 0,
+              "fired": 0,
+              "lots": 0,
+              "mean_vs_actual_bp": null,
+              "median_vs_actual_bp": null,
+              "rule": "CLIMAX_EMA20_3ATR",
+              "worse": 0
+            },
+            {
+              "better": 0,
+              "fired": 0,
+              "lots": 0,
+              "mean_vs_actual_bp": null,
+              "median_vs_actual_bp": null,
+              "rule": "CLIMAX_EMA20_4ATR",
+              "worse": 0
+            },
+            {
+              "better": 0,
+              "fired": 0,
+              "lots": 0,
+              "mean_vs_actual_bp": null,
+              "median_vs_actual_bp": null,
+              "rule": "ONEIL_25PCT_15S",
+              "worse": 0
+            },
+            {
+              "better": 0,
+              "fired": 0,
+              "lots": 0,
+              "mean_vs_actual_bp": null,
+              "median_vs_actual_bp": null,
+              "rule": "RUN_7OF8_15PCT",
+              "worse": 0
+            }
+          ],
           "capture": {
             "median_bp": null,
             "n": 0,

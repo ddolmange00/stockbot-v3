@@ -29,7 +29,9 @@
 //! runner's trail (`TRAIL_STOP`), after a TP1 sell the break-even stop TP1
 //! armed (`BREAKEVEN_STOP`), otherwise a stop raised above the initial one
 //! (`RAISED_STOP` — break-even arm or structure trail) or the initial stop
-//! itself (`INITIAL_STOP`). A stop sell whose stops are unknown is
+//! itself (`INITIAL_STOP`); before any take-profit, a stop raised above the
+//! average entry is a profit exit (`PROFIT_STOP`, the `PROFIT` family — the
+//! `SWING_PM_V4` ladder takes profit this way, STR-28). A stop sell whose stops are unknown is
 //! `STOP_UNCLASSIFIED`; a sell whose cause cannot be read is `UNKNOWN`. The
 //! lot's class is its last sell's. The `STRATEGY.md` §7-1 ⑤ adverse-filing
 //! exit (`ADVERSE_DISCLOSURE`, a protective `AUTO` exit of the runner) is its
@@ -61,6 +63,21 @@
 //! Fewer sessions than the horizon is `complete: false` and stays out of every
 //! roll-up.
 //!
+//! # Alternative exits (`ALT_EXIT_RULE`, owner 2026-10-06)
+//!
+//! For an R-bearing lot, four profit-taking rules the management does **not**
+//! use (`STRATEGY.md` §7: no fixed take-profit — the 2026-10-06 measurement
+//! found none better than the structural ladder) are replayed on the lot's
+//! completed daily bars from the entry session through the exit session: the
+//! first session a rule would have sold the whole lot at its close, that
+//! close in R against the average entry, and the difference to the lot's
+//! actual gross R. A rule that never fired before the exit is `fired: false`.
+//! Rules: `CLIMAX_EMA20_3ATR` / `CLIMAX_EMA20_4ATR` (close > EMA20 + k ×
+//! Wilder ATR14), `ONEIL_25PCT_15S` (within 15 sessions of the entry, close ≥
+//! +25 %), `RUN_7OF8_15PCT` (7 of the last 8 closes up and close ≥ +15 %).
+//! Gross of fees, daily closes only — a review figure for the owner's 매매
+//! 회고, never a decision input.
+//!
 //! # Roll-ups and verdicts
 //!
 //! Every ratio is basis points floored toward negative infinity over exact
@@ -87,6 +104,15 @@ pub const ATTRIBUTION_RULE: &str = "review_attribution.v1";
 pub const VERDICT_RULE: &str = "review_verdict.v1";
 /// Completed sessions followed after a sell.
 pub const POST_EXIT_SESSIONS: usize = 10;
+/// Identity of the alternative-exit replay (module doc).
+pub const ALT_EXIT_RULE: &str = "review_alternative_exits.v1";
+/// The replayed rules, in display order (module doc).
+pub const ALT_EXIT_RULES: [&str; 4] = [
+    "CLIMAX_EMA20_3ATR",
+    "CLIMAX_EMA20_4ATR",
+    "ONEIL_25PCT_15S",
+    "RUN_7OF8_15PCT",
+];
 /// How the holding path is read.
 pub const PATH_BASIS: &str = "D1_SESSION_RANGE";
 /// Closed lots (strategy exits, R-bearing) before an R verdict is stated —
@@ -288,6 +314,9 @@ pub enum ExitClass {
     RaisedStop,
     BreakevenStop,
     TrailStop,
+    /// STR-28: a stop raised above the average entry, touched — the
+    /// `SWING_PM_V4` way of taking profit (no take-profit rung).
+    ProfitStop,
     StopUnclassified,
     ProtectionFallback,
     AdverseDisclosure,
@@ -309,11 +338,12 @@ pub enum ExitClass {
 
 impl ExitClass {
     /// Every class, in the order the model lists them.
-    pub const ALL: [ExitClass; 21] = [
+    pub const ALL: [ExitClass; 22] = [
         ExitClass::InitialStop,
         ExitClass::RaisedStop,
         ExitClass::BreakevenStop,
         ExitClass::TrailStop,
+        ExitClass::ProfitStop,
         ExitClass::StopUnclassified,
         ExitClass::ProtectionFallback,
         ExitClass::AdverseDisclosure,
@@ -340,6 +370,7 @@ impl ExitClass {
             ExitClass::RaisedStop => "RAISED_STOP",
             ExitClass::BreakevenStop => "BREAKEVEN_STOP",
             ExitClass::TrailStop => "TRAIL_STOP",
+            ExitClass::ProfitStop => "PROFIT_STOP",
             ExitClass::StopUnclassified => "STOP_UNCLASSIFIED",
             ExitClass::ProtectionFallback => "PROTECTION_FALLBACK",
             ExitClass::AdverseDisclosure => "ADVERSE_DISCLOSURE",
@@ -372,6 +403,7 @@ impl ExitClass {
             | ExitClass::AdverseDisclosure
             | ExitClass::ExitByAvgStopLoss => "STOP",
             ExitClass::Giveback
+            | ExitClass::ProfitStop
             | ExitClass::TakeProfit1
             | ExitClass::TakeProfit2
             | ExitClass::TargetReached
@@ -409,6 +441,7 @@ impl ExitClass {
                 | ExitClass::TargetReached
                 | ExitClass::ExitByAvgTakeProfit
                 | ExitClass::TrailStop
+                | ExitClass::ProfitStop
                 | ExitClass::Giveback
         )
     }
@@ -420,12 +453,17 @@ impl ExitClass {
 }
 
 /// A sell's class from its management cause (`composition::manage::Cause`
-/// codes), the causes of the lot's earlier sells and its stops.
+/// codes), the causes of the lot's earlier sells, its stops and its average
+/// entry. A stop that had been raised **above** the average entry and was then
+/// touched is a profit exit (`PROFIT_STOP`): under `SWING_PM_V4` there is no
+/// take-profit rung, so the raised stop is how profit is taken (`STRATEGY.md`
+/// §7 "손절선이 평단 위에 있으면 ①이 곧 익절이다", PLAN STR-28).
 pub fn classify(
     cause: Option<&str>,
     earlier: &[&str],
     initial_stop: Option<Fixed>,
     last_stop: Option<Fixed>,
+    avg_entry: Option<Q>,
 ) -> ExitClass {
     match cause {
         Some("PROTECTIVE_STOP" | "RUNNER_TRAIL" | "BREAKEVEN_ARM" | "STRUCTURE_BREAKEVEN") => {
@@ -435,6 +473,9 @@ pub fn classify(
                 ExitClass::BreakevenStop
             } else {
                 match (initial_stop, last_stop) {
+                    (_, Some(last)) if avg_entry.is_some_and(|avg| Q::of(last) > avg) => {
+                        ExitClass::ProfitStop
+                    }
                     (Some(first), Some(last)) if Q::of(last) > Q::of(first) => {
                         ExitClass::RaisedStop
                     }
@@ -631,6 +672,91 @@ struct ExitRow {
     post_blank: Option<String>,
 }
 
+/// One alternative exit of one lot (module doc, "Alternative exits").
+#[derive(Clone, Debug)]
+struct AltExit {
+    rule: &'static str,
+    /// The session it would have sold at, when it fired before the exit.
+    date: Option<NaiveDate>,
+    /// That session's close.
+    price: Option<Fixed>,
+    /// That close against the average entry, in R bp.
+    r_bp: Option<i64>,
+    /// `r_bp` − the lot's actual gross R bp.
+    vs_actual_bp: Option<i64>,
+}
+
+/// The four rules over `lane` (completed D1, oldest first) from the session
+/// of `from` through `to`, against the average entry `avg` and the R `unit`.
+/// `None` when the held sessions are not in the lane.
+fn alternative_exits(
+    lane: &[Bar],
+    market: MarketId,
+    (from, to): (NaiveDate, NaiveDate),
+    avg: Q,
+    unit: Q,
+    actual_r: Option<i64>,
+) -> Option<Vec<AltExit>> {
+    let held: Vec<usize> = (0..lane.len())
+        .filter(|&i| {
+            let d = local_date(market, lane[i].ts_ns());
+            d >= from && d <= to
+        })
+        .collect();
+    let first = *held.first()?;
+    let closes: Vec<stock_domain::numeric::Price> = lane.iter().map(Bar::close).collect();
+    let ema = stock_data::indicators::ema_series(&closes, 20).ok()?;
+    let atr = stock_data::indicators::wilder_atr_prefixes(lane, 14).ok()?;
+    #[allow(clippy::cast_precision_loss)]
+    let avg_f = avg.num as f64 / avg.den as f64;
+    let close_f = |i: usize| stock_data::bar::to_f64(lane[i].close());
+    let fires = |rule: &str, i: usize| -> bool {
+        let c = close_f(i);
+        let line = |k: f64| match (ema.get(i).copied().flatten(), atr.get(i).copied().flatten()) {
+            (Some(e), Some(a)) => c > e + k * a.stat(),
+            _ => false,
+        };
+        match rule {
+            "CLIMAX_EMA20_3ATR" => line(3.0),
+            "CLIMAX_EMA20_4ATR" => line(4.0),
+            "ONEIL_25PCT_15S" => i - first < 15 && c >= avg_f * 1.25,
+            "RUN_7OF8_15PCT" => {
+                i >= 8
+                    && c >= avg_f * 1.15
+                    && (i - 7..=i).filter(|&j| close_f(j) > close_f(j - 1)).count() >= 7
+            }
+            _ => false,
+        }
+    };
+    Some(
+        ALT_EXIT_RULES
+            .iter()
+            .map(
+                |&rule| match held.iter().copied().find(|&i| fires(rule, i)) {
+                    Some(i) => {
+                        let price = lane[i].close();
+                        let r_bp = Q::of(price).sub(avg).and_then(|d| d.bp(unit));
+                        AltExit {
+                            rule,
+                            date: Some(local_date(market, lane[i].ts_ns())),
+                            price: Some(price),
+                            r_bp,
+                            vs_actual_bp: r_bp.zip(actual_r).map(|(alt, act)| alt - act),
+                        }
+                    }
+                    None => AltExit {
+                        rule,
+                        date: None,
+                        price: None,
+                        r_bp: None,
+                        vs_actual_bp: None,
+                    },
+                },
+            )
+            .collect(),
+    )
+}
+
 /// One trade measured.
 #[derive(Clone, Debug)]
 struct Measured {
@@ -651,6 +777,9 @@ struct Measured {
     path_complete: bool,
     holding: Option<u32>,
     exits: Vec<ExitRow>,
+    /// Alternative exits of an R-bearing lot whose held sessions are in the
+    /// lane (module doc); empty otherwise.
+    alternatives: Vec<AltExit>,
     row: Value,
 }
 
@@ -719,6 +848,7 @@ fn measure(trade: &TradeInput, bars: &Bars) -> Measured {
             &earlier,
             trade.initial_stop,
             trade.last_stop,
+            avg_entry,
         ));
         if let Some(cause) = leg.cause.as_deref() {
             earlier.push(cause);
@@ -851,6 +981,12 @@ fn measure(trade: &TradeInput, bars: &Bars) -> Measured {
         (Some(exit), Some(entry), Some(unit)) => exit.sub(entry).and_then(|d| d.bp(unit)),
         _ => None,
     };
+    let alternatives = match (lane, entry_date, exit_date, avg_entry, r_unit) {
+        (Some(lane), Some(from), Some(to), Some(avg), Some(unit)) if trade.closed => {
+            alternative_exits(lane, market, (from, to), avg, unit, gross_r).unwrap_or_default()
+        }
+        _ => Vec::new(),
+    };
     if trade.sleeve.is_none() {
         notes.push("러너 관리 상태 없음 — 슬리브·손절·1R 을 모름".into());
     }
@@ -884,6 +1020,19 @@ fn measure(trade: &TradeInput, bars: &Bars) -> Measured {
             })
         })
         .collect();
+    let alternative_json = json!({
+        "rule": ALT_EXIT_RULE,
+        "basis": "D1_CLOSE_GROSS",
+        "rows": alternatives.iter().map(|a| json!({
+            "rule": a.rule,
+            "fired": a.date.is_some(),
+            "date": a.date.map(|d| d.to_string()),
+            "price": a.price.map(super::super::read::fixed),
+            "r_bp": a.r_bp,
+            "vs_actual_bp": a.vs_actual_bp,
+        })).collect::<Vec<_>>(),
+        "blank_reason": alternatives.is_empty().then_some("청산 전이거나 R·일봉이 없어 대안 청산을 재지 않음"),
+    });
     let mut row = json!({
         "position_id": trade.position_id,
         "market": market.code(),
@@ -926,6 +1075,7 @@ fn measure(trade: &TradeInput, bars: &Bars) -> Measured {
             "blank_reason": path_blank,
         },
         "exits": exit_rows,
+        "alternative_exits": alternative_json,
         "blank_reason": (!notes.is_empty()).then(|| notes.join("; ")),
     });
     if let (Value::Object(map), Value::Object(display)) = (&mut row, &trade.display) {
@@ -951,6 +1101,7 @@ fn measure(trade: &TradeInput, bars: &Bars) -> Measured {
         path_complete: path_status == "COMPLETE",
         holding,
         exits,
+        alternatives,
         row,
     }
 }
@@ -1286,6 +1437,26 @@ fn management_json(trades: &[&Measured], figures: &mut Figures) -> Value {
     let closes: Vec<i64> = times.iter().filter_map(|p| p.close).collect();
     figures.time_n = closes.len() as u64;
     figures.time_median = median(&closes);
+    let alternative_rollup: Vec<Value> = ALT_EXIT_RULES
+        .iter()
+        .map(|&rule| {
+            let rows: Vec<&AltExit> = r_trades
+                .iter()
+                .filter(|t| t.path_complete)
+                .filter_map(|t| t.alternatives.iter().find(|a| a.rule == rule))
+                .collect();
+            let diffs: Vec<i64> = rows.iter().filter_map(|a| a.vs_actual_bp).collect();
+            json!({
+                "rule": rule,
+                "lots": rows.len(),
+                "fired": rows.iter().filter(|a| a.date.is_some()).count(),
+                "better": diffs.iter().filter(|d| **d > 0).count(),
+                "worse": diffs.iter().filter(|d| **d < 0).count(),
+                "median_vs_actual_bp": median(&diffs),
+                "mean_vs_actual_bp": mean(&diffs),
+            })
+        })
+        .collect::<Vec<_>>();
     json!({
         "unit": "R",
         "exits": exits,
@@ -1304,6 +1475,7 @@ fn management_json(trades: &[&Measured], figures: &mut Figures) -> Value {
         },
         "horizon_sessions": POST_EXIT_SESSIONS,
         "path_basis": PATH_BASIS,
+        "alternative_exits": alternative_rollup,
     })
 }
 
@@ -1668,15 +1840,21 @@ mod tests {
     fn a_stop_is_classified_by_what_the_stop_was() {
         let (first, raised) = (Some(f(950, 0)), Some(f(1_000, 0)));
         assert_eq!(
-            classify(Some("PROTECTIVE_STOP"), &[], first, first),
+            classify(Some("PROTECTIVE_STOP"), &[], first, first, None),
             ExitClass::InitialStop
         );
         assert_eq!(
-            classify(Some("PROTECTIVE_STOP"), &[], first, raised),
+            classify(Some("PROTECTIVE_STOP"), &[], first, raised, None),
             ExitClass::RaisedStop
         );
         assert_eq!(
-            classify(Some("PROTECTIVE_STOP"), &["TAKE_PROFIT_1"], first, raised),
+            classify(
+                Some("PROTECTIVE_STOP"),
+                &["TAKE_PROFIT_1"],
+                first,
+                raised,
+                None
+            ),
             ExitClass::BreakevenStop
         );
         assert_eq!(
@@ -1684,16 +1862,40 @@ mod tests {
                 Some("PROTECTIVE_STOP"),
                 &["TAKE_PROFIT_1", "TAKE_PROFIT_2"],
                 first,
-                raised
+                raised,
+                None
             ),
             ExitClass::TrailStop
         );
+        // STR-28: a stop raised above the average entry and touched is a profit
+        // exit; at or under the average it stays a raised stop.
+        let above_avg = classify(
+            Some("PROTECTIVE_STOP"),
+            &[],
+            first,
+            raised,
+            Some(Q::of(f(990, 0))),
+        );
+        assert_eq!(above_avg, ExitClass::ProfitStop);
+        assert_eq!(above_avg.code(), "PROFIT_STOP");
+        assert!(above_avg.eligible() && above_avg.after_take() && !above_avg.after_stop());
+        assert_eq!(above_avg.family(), "PROFIT");
         assert_eq!(
-            classify(Some("PROTECTIVE_STOP"), &[], None, None),
+            classify(
+                Some("PROTECTIVE_STOP"),
+                &[],
+                first,
+                raised,
+                Some(Q::of(f(1_000, 0)))
+            ),
+            ExitClass::RaisedStop
+        );
+        assert_eq!(
+            classify(Some("PROTECTIVE_STOP"), &[], None, None, None),
             ExitClass::StopUnclassified
         );
         assert_eq!(
-            classify(Some("HUMAN_PROTECT"), &[], first, first),
+            classify(Some("HUMAN_PROTECT"), &[], first, first, None),
             ExitClass::Human
         );
         // §7-1 ⑤: the adverse-filing exit is a protective strategy exit, not a price stop.
@@ -1702,6 +1904,7 @@ mod tests {
             &["TAKE_PROFIT_1"],
             first,
             raised,
+            None,
         );
         assert_eq!(adverse, ExitClass::AdverseDisclosure);
         assert_eq!(adverse.code(), "ADVERSE_DISCLOSURE");
@@ -1716,7 +1919,7 @@ mod tests {
             ("CLOSE_CONFIRM_BREAK", ExitClass::CloseConfirmBreak),
             ("THESIS_INVALIDATED", ExitClass::ThesisInvalidated),
         ] {
-            let got = classify(Some(cause), &[], first, raised);
+            let got = classify(Some(cause), &[], first, raised, None);
             assert_eq!(got, class);
             assert_eq!(got.code(), cause);
             assert_eq!(got.family(), "SIGNAL");
@@ -1725,29 +1928,29 @@ mod tests {
         }
         // §7-1 US 관리: the planned target reached is a profit exit, followed
         // as the take-profits are.
-        let target = classify(Some("TARGET_REACHED"), &[], first, raised);
+        let target = classify(Some("TARGET_REACHED"), &[], first, raised, None);
         assert_eq!(target, ExitClass::TargetReached);
         assert_eq!(target.family(), "PROFIT");
         assert!(target.eligible() && target.after_take());
         // §4-1 EXIT_BY_AVG: a loss stop under the average, a profit exit at or
         // above it — both measured.
-        let below = classify(Some("EXIT_BY_AVG_STOP_LOSS"), &[], first, raised);
+        let below = classify(Some("EXIT_BY_AVG_STOP_LOSS"), &[], first, raised, None);
         assert_eq!(below, ExitClass::ExitByAvgStopLoss);
         assert_eq!(
             (below.code(), below.family()),
             ("EXIT_BY_AVG_STOP_LOSS", "STOP")
         );
         assert!(below.eligible() && below.after_stop() && !below.after_take());
-        let above = classify(Some("EXIT_BY_AVG_TAKE_PROFIT"), &[], first, raised);
+        let above = classify(Some("EXIT_BY_AVG_TAKE_PROFIT"), &[], first, raised, None);
         assert_eq!(above, ExitClass::ExitByAvgTakeProfit);
         assert_eq!(
             (above.code(), above.family()),
             ("EXIT_BY_AVG_TAKE_PROFIT", "PROFIT")
         );
         assert!(above.eligible() && above.after_take() && !above.after_stop());
-        assert_eq!(classify(None, &[], first, first), ExitClass::Unknown);
+        assert_eq!(classify(None, &[], first, first, None), ExitClass::Unknown);
         assert_eq!(
-            classify(Some("NEW_RUNG"), &[], first, first),
+            classify(Some("NEW_RUNG"), &[], first, first, None),
             ExitClass::Unknown
         );
     }

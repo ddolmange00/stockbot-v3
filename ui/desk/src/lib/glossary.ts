@@ -211,6 +211,8 @@ export type Domain =
   | 'scenarioGate'
   // §18.1 복기 귀인(ui.runtime_review_attribution.v1, 2026-09-28) — 서버 코드만
   | 'exitClass'
+  // 회고의 대안 청산 규칙(review_alternative_exits.v1, 2026-10-06) — 서버 코드만
+  | 'altExitRule'
   | 'exitFamily'
   | 'verdict'
   | 'verdictStatus'
@@ -2097,11 +2099,18 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     ENTRY_UNREACHABLE: '트리거 도달 가능성',
   },
   /** §18.1 청산 분류 — 러너 매도 사유 + 그때의 손절(최초·올림·TP1 뒤 본전·TP2 뒤 추적)으로 서버가 정한 코드. */
+  altExitRule: {
+    CLIMAX_EMA20_3ATR: '과열 전량 익절(종가가 20일 평균 + 3 ATR 위)',
+    CLIMAX_EMA20_4ATR: '과열 전량 익절(종가가 20일 평균 + 4 ATR 위)',
+    ONEIL_25PCT_15S: '진입 15거래일 안 +25% 전량 익절',
+    RUN_7OF8_15PCT: '8일 중 7일 상승 ∧ +15% 전량 익절',
+  },
   exitClass: {
     INITIAL_STOP: '최초 손절',
     RAISED_STOP: '올린 손절',
     BREAKEVEN_STOP: 'TP1 뒤 본전 손절',
     TRAIL_STOP: '추적 손절',
+    PROFIT_STOP: '평단 위로 올린 손절선 익절',
     STOP_UNCLASSIFIED: '손절(손절값 미상)',
     PROTECTION_FALLBACK: '보호 기한 청산',
     ADVERSE_DISCLOSURE: '악재 공시 청산',

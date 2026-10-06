@@ -570,9 +570,11 @@ fn every_exit_is_classified_and_measured_by_hand() {
     assert_eq!(trade(t, "F")["exit_class"], "HUMAN");
     assert_eq!(trade(t, "F")["eligible"], false);
 
-    // G · US raised stop at price scale 4.
+    // G · US stop raised above the 100.0000 average and touched: a profit exit
+    // (`PROFIT_STOP`, STR-28 — no longer a plain raised stop).
     let g = trade(t, "G");
-    assert_eq!(g["exit_class"], "RAISED_STOP");
+    assert_eq!(g["exit_class"], "PROFIT_STOP");
+    assert_eq!(g["exit_family"], "PROFIT");
     assert_eq!(g["net_r_bp"], 600); // 1.5 / 25
     assert_eq!(g["avg_entry"], "100.0000");
 

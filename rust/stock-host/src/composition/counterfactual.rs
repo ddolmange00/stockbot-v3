@@ -67,6 +67,12 @@
 //! in the runner today. The ATR is the lot's frozen one (`ACTIVE_RULE`) or
 //! Wilder's 14 on the sessions before the entry (`IMMEDIATE`).
 //!
+//! A `SWING_PM_V4` package (`STRATEGY.md` §7, PLAN STR-28) is managed by its
+//! ladder: the arm's own completed bars from the entry's session give the
+//! daily higher low (`manage::daily_higher_low`, the runner's rule) and the
+//! ATR above is the cushion's unit; there is no intraday stage (no intraday
+//! bars here) and no structural add (an arm never adds).
+//!
 //! # Outcomes
 //!
 //! * `CLOSED` — every share sold: `r_net_bp = ⌊net × 10 000 / 1R⌋`, `net` =
@@ -101,6 +107,7 @@ use stock_domain::package::PositionPin;
 use stock_domain::time::OrderingKey;
 use stock_execution::FeeSchedule;
 use stock_position::policies::Fired;
+use stock_position::policies::ladder::LadderFacts;
 use stock_position::{
     LadderStage, ManageFacts, ManageFactsInput, PlannedLadder, PositionEvent, PositionOpen,
     PositionState, Proposal, Reservation, ReservationClass, Side, Sleeve, StrategyParams,
@@ -933,9 +940,20 @@ pub fn simulate(input: &SimInput<'_>) -> SimOutcome {
             // An arm sells and raises; it never adds (⑥.5 off).
             risk_anchor_stop: None,
             pyramid: None,
-            // A `SWING_PM_V4` arm reads no structure here: only ③, ③.42 and the
-            // MFE break-even can fire in a counterfactual (PLAN STR-28).
-            ladder: None,
+            // A `SWING_PM_V4` arm reads the daily stage of the ladder from its own
+            // completed bars since the entry (the runner's rule,
+            // `manage::daily_higher_low`) with the entry ATR as the cushion's
+            // unit; it has no intraday bars (no stage 1) and never adds.
+            ladder: input.params.ladder.map(|params| LadderFacts {
+                daily_higher_low: {
+                    let daily: Vec<Bar> = path[..=index].iter().map(|bar| bar.bar).collect();
+                    super::manage::daily_higher_low(&daily, 0, params.pivot_bars)
+                        .map(|(_, low)| low)
+                },
+                daily_atr: atr,
+                intraday_low: None,
+                add: None,
+            }),
         });
         let Ok(facts) = facts else {
             return SimOutcome::Unfollowable("FACTS_REFUSED");

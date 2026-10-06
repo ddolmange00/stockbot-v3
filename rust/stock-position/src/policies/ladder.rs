@@ -61,6 +61,10 @@ pub struct LadderParams {
     pub max_adds: u32,
     /// §7-1b each add as a fraction of the previous leg (`≤ 0.5`).
     pub size_ratio: Ratio,
+    /// Completed bars each side of a confirmed low (`ladder_pivot_bars`) —
+    /// what a caller reading structure from bars (the host, the
+    /// counterfactual arms) needs; this module reads levels only.
+    pub pivot_bars: usize,
 }
 
 /// The structure one decision sees (host-computed, completed bars only).
@@ -223,6 +227,7 @@ mod tests {
             overheat_atr: Ratio::new(3, 1).unwrap(),
             max_adds: 3,
             size_ratio: Ratio::new(1, 2).unwrap(),
+            pivot_bars: 2,
         }
     }
 

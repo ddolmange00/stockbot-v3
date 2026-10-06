@@ -1806,6 +1806,7 @@ fn ladder_params(declared: &SwingLadderParams) -> Result<StrategyParams, Positio
             overheat_atr: ppm(declared.pyramid_overheat_atr_ppm())?,
             max_adds: declared.pyramid_max_adds(),
             size_ratio,
+            pivot_bars: usize::try_from(declared.pivot_bars()).unwrap_or(usize::MAX),
         }),
         ..canonical
     })
@@ -3787,6 +3788,31 @@ fn manage_facts(
     })?)
 }
 
+/// The latest daily higher low of `daily` (completed bars, oldest first) whose
+/// pivot bar is at or after index `from` (the entry's session): confirmed lows
+/// of `pivot_bars` bars each side (`fractal_pivots`), the first one from
+/// `from` on, then every low above the previous one (`STRATEGY.md` §7-1 단계
+/// 2). The runner ([`ladder_facts`]) and the counterfactual arms read the
+/// same rule.
+pub(crate) fn daily_higher_low(
+    daily: &[Bar],
+    from: usize,
+    pivot_bars: usize,
+) -> Option<(usize, Price)> {
+    let mut last_low: Option<i64> = None;
+    let mut higher: Option<(usize, Price)> = None;
+    for pivot in fractal_pivots(daily, pivot_bars) {
+        if pivot.kind != SwingKind::Low || pivot.idx < from {
+            continue;
+        }
+        if last_low.is_none_or(|low| pivot.price.raw() > low) {
+            higher = Some((pivot.idx, pivot.price));
+        }
+        last_low = Some(pivot.price.raw());
+    }
+    higher
+}
+
 /// `SWING_PM_V4`'s structure at one bar decision (`STRATEGY.md` §7-1,
 /// `stock_position::policies::ladder`): confirmed lows of `pivot_bars`
 /// completed bars each side (`fractal_pivots`) on `D1` and on the intraday
@@ -3829,17 +3855,11 @@ fn ladder_facts(
         (out, ends)
     };
     let (daily, daily_end) = series(Timeframe::D1);
-    let mut last_low: Option<i64> = None;
-    let mut higher: Option<(usize, Price)> = None;
-    for pivot in fractal_pivots(&daily, spec.pivot_bars) {
-        if pivot.kind != SwingKind::Low || daily_end[pivot.idx] <= first {
-            continue;
-        }
-        if last_low.is_none_or(|low| pivot.price.raw() > low) {
-            higher = Some((pivot.idx, pivot.price));
-        }
-        last_low = Some(pivot.price.raw());
-    }
+    let from = daily_end
+        .iter()
+        .position(|&end| end > first)
+        .unwrap_or(daily.len());
+    let higher = daily_higher_low(&daily, from, spec.pivot_bars);
     let to_price = |value: f64| -> Result<Option<Price>, ManageError> {
         let scaled = (value * 10f64.powi(i32::from(scale))).round();
         if !scaled.is_finite() || scaled <= 0.0 || scaled >= 9.0e15 {
@@ -9253,6 +9273,35 @@ fn withdrawable(lot: &ManagedLot) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `daily_higher_low` (STR-28): lows of `[L]` with two bars each side,
+    /// counting from `from`; the first confirmed low after it, then only a
+    /// higher one; an unconfirmed tail is not a pivot.
+    #[test]
+    fn the_daily_higher_low_is_the_latest_low_above_the_previous_one() {
+        let bars: Vec<Bar> = [100, 98, 95, 97, 99, 96, 94, 97, 99, 98, 97, 99, 100, 96]
+            .iter()
+            .enumerate()
+            .map(|(i, &low)| {
+                let px = |raw: i64| Price::new(raw, 0).expect("price");
+                Bar::new(
+                    i64::try_from(i).expect("index"),
+                    px(low + 2),
+                    px(low + 5),
+                    px(low),
+                    px(low + 3),
+                    1,
+                )
+                .expect("bar")
+            })
+            .collect();
+        // Pivots: 95 (idx 2), 94 (idx 6, lower), 97 (idx 10, higher than 94).
+        // idx 13 = 96 has no two bars after it.
+        let low = |from| daily_higher_low(&bars, from, 2).map(|(i, p)| (i, p.raw()));
+        assert_eq!(low(0), Some((10, 97)));
+        assert_eq!(low(7), Some((10, 97)), "from after 94: 97 is the first");
+        assert_eq!(low(11), None);
+    }
 
     #[test]
     fn the_manage_window_is_the_regular_session_and_the_kr_closing_auction() {

@@ -5977,3 +5977,41 @@ fn no_structural_add_while_the_lot_can_still_lose() {
     let next = h.bar(7, 2, [1_540, 1_544, 1_539, 1_542]);
     assert!(plans(&next).is_empty(), "{:?}", plans(&next));
 }
+
+/// §7-1 단계 1: the entry day's H1 low 1,507 (the third hour, 11:00–12:00 KST)
+/// is confirmed by the two hours after it, sits above break-even
+/// 1,500 + ⌈1,500 × 0.003⌉ = 1,505, and no daily higher low exists yet: the
+/// stop goes to break-even and no higher — the intraday stage lifts to
+/// break-even only.
+#[test]
+fn an_intraday_confirmed_low_above_break_even_lifts_the_stop_to_break_even_only() {
+    let (mut h, lot) = ladder_lot("LADDER_H1");
+    let h1 = CapabilityId("OHLCV.H1".to_owned());
+    let open = h.open_at(0, 0);
+    for (hour, [low, high, close]) in [
+        [1_512, 1_525, 1_520],
+        [1_510, 1_524, 1_515],
+        [1_507, 1_520, 1_512],
+        [1_509, 1_522, 1_518],
+        [1_511, 1_526, 1_522],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let end = open + (i64::try_from(hour).expect("hour") + 1) * 60 * MINUTE;
+        let bar = fact(
+            "KIS_WS",
+            "kr-h1",
+            INSTRUMENT,
+            (end, end + NS),
+            ohlcv([close, high, low, close]),
+            Quality::Healthy,
+        );
+        h.bars.admit(&h1, &bar, end + NS).expect("H1 bar");
+    }
+    // The decision after the fifth hour: MFE 26 is far under 1.5R = 150.
+    let batch = h.bar(0, 20, [1_520, 1_526, 1_518, 1_522]);
+    assert_eq!(rung(&batch), Some(Rule::BreakevenArm));
+    assert_eq!(moved_stop(&batch), Some(1_505));
+    assert_eq!(h.state(&lot).stop(), Some(price(1_505)));
+}

@@ -19,8 +19,8 @@
 | 상태 | 건수 |
 |---|---|
 | PRESENT | 58 |
-| IMPLEMENTED | 37 (+ 측정 분류 1건 부분, 11.1) |
-| NOT_READY | 8 |
+| IMPLEMENTED | 38 (+ 측정 분류 1건 부분, 11.1) |
+| NOT_READY | 7 |
 | DIFFERENT (유지) | 5 |
 | N/A | 6 |
 | 합계 | 115 행 |
@@ -181,12 +181,12 @@
 | 7.40 | 보유 시간으로 청산 안 함(보유 상한·time-stop·재평가 기한 없음) | §7 원칙 · §7-1d | `walk_ladder` 가 ⑦·⑧ 을 평가하지 않음 · 문법에 `time_stop_*`·`holding_limit_*` 키 없음(선언하면 컴파일 거부) | IMPLEMENTED | 골든 `tests/manage.rs` `time_alone_never_exits_a_ladder_lot`(70 거래일) · `golden_structure_ladder.rs` `a_take_profit_or_holding_key_is_not_in_the_ladder_grammar` |
 | 7.41 | 고정 익절 없음(TP1·TP2·giveback·chandelier 없음) | §7-1d | `walk_ladder` · 문법에 해당 키 없음 | IMPLEMENTED | 골든 `a_ladder_lot_takes_no_profit_and_locks_break_even_at_one_and_a_half_r`. 근거 연구: 9개 익절 규칙 모두 L0 보다 낫지 않음(`docs/research/2026-10-06-acc-factor-search/README.md` "전략 유형별 익절 규칙") |
 | 7.42 | 단계 0: H = X − 쿠션, X 위 하락 = 정상 눌림 | §7-1 · §4-1 | 1.3.0 과 같음(`SWING_SCENARIO_FACTORY_V2`, `invalidation_model()`) | IMPLEMENTED | |
-| 7.43 | 단계 1: H1 확정 저점 ≥ 평단 + 왕복비용 → 본절까지만(일봉 HL 전) | §7-1 | `ladder.rs` `raise_candidate` · `manage.rs` `ladder_facts`(`ladder_intraday_tf`, 러너 H1 보관 70봉) | IMPLEMENTED | 단위 골든 `ladder.rs` `an_intraday_low_lifts_only_to_breakeven_and_only_before_a_daily_higher_low`. 러너 골든 없음(STR-28 잔여) |
+| 7.43 | 단계 1: H1 확정 저점 ≥ 평단 + 왕복비용 → 본절까지만(일봉 HL 전) | §7-1 | `ladder.rs` `raise_candidate` · `manage.rs` `ladder_facts`(`ladder_intraday_tf`, 러너 H1 보관 70봉) | IMPLEMENTED | 단위 골든 `ladder.rs` `an_intraday_low_lifts_only_to_breakeven_and_only_before_a_daily_higher_low` · 러너 골든 `an_intraday_confirmed_low_above_break_even_lifts_the_stop_to_break_even_only`(1,505) |
 | 7.44 | 단계 1′: MFE ≥ 1.5R → 본절(평단 + 30bp) | §7-1 | `raise_candidate` | IMPLEMENTED | 러너 골든 1,505. 30bp = KR 왕복, US 는 낮게 잡힘 [U] |
 | 7.45 | 단계 2: 일봉 HL − 0.3 × D1 ATR14 | §7-1 | `raise_candidate` · `ladder_facts`(`fractal_pivots` 좌우 2봉, 진입일부터, Wilder ATR14) | IMPLEMENTED | 러너 골든 `a_daily_higher_low_raises_the_stop_under_it`(1,476). 완료 일봉만 → 오늘 확정된 HL 은 다음 세션 첫 판정 봉에 반영(정본 §7-1 판단 시점) |
 | 7.46 | 단계 3: 과열 조임 [U, 기본 끔] | §7-1 | 없음 | NOT_READY | 측정(`CLX_TIGHT3`)에서 L0 보다 낫지 않음 — 넣지 않음 |
 | 7.47 | 구조 불타기: 손절선 ≥ 평단 ∧ 새 HL ∧ 일봉 종가·결정가 > 직전 스윙 고점 ∧ 종가 ≤ EMA20 + 3 ATR, 직전 leg × 0.5, ≤ 3, HL 하나에 1회 | §7-1b | `ladder.rs` `propose_structural_add` · `manage.rs` `ladder_add_pivot_ns` · 리듀서 "새 손절선 < 추가 매수가" | IMPLEMENTED | 러너 골든 `a_structural_add_follows_a_higher_low_and_a_close_above_the_swing_high`(50 @ 1,542, 같은 HL 재추가 0) · `no_structural_add_while_the_lot_can_still_lose`. KR 만(US 장부 미집행) |
-| 7.48 | 손절선이 평단 위일 때 터치 = 익절 기록 | §7-1 | 현재 `ProtectiveStop` 으로 기록 | NOT_READY | STR-28 잔여(귀속) |
+| 7.48 | 손절선이 평단 위일 때 터치 = 익절 기록 | §7-1 | 회고 귀속 `attribution/kernel.rs` `classify`: TP 전 평단 위 손절선 터치 = `PROFIT_STOP`(PROFIT 묶음, 익절 뒤 추적 대상) | IMPLEMENTED | 매도 원인 코드는 `PROTECTIVE_STOP` 그대로(주문 경로 불변), 회고 분류만 익절. 기존 골든의 평단 위 RAISED_STOP 행이 PROFIT_STOP 으로 바뀜 |
 | 7.49 | US: 계획 target 전량청산·세션 time-stop 없음 | §7-1c | `bar_step` US target 블록이 V4 에서 생략 · 7.40 | IMPLEMENTED | 대표님 확인 "미장도 같은 원칙"(2026-10-06) |
 
 ## §7-2 · §7-3 ACCUMULATE · 승격

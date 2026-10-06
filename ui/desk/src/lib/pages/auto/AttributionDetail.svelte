@@ -214,6 +214,24 @@
       <div><dt>익절 뒤 추가 상승 중앙</dt><dd class="tnum">{rText(m.after_take.median_further_bp) ?? '—'} <span class="dim">n {m.after_take.complete} · 대기 {m.after_take.pending}</span></dd></div>
       <div><dt>시간 청산 뒤 종가 중앙</dt><dd class="tnum">{rText(m.after_time.median_close_bp) ?? '—'} <span class="dim">오름 {m.after_time.up} · 내림 {m.after_time.down} · 대기 {m.after_time.pending}</span></dd></div>
     </dl>
+    {#if m.alternative_exits.length}
+      <div class="rows exits" role="table" aria-label="다른 청산 규칙이었다면">
+        <div class="r head" role="row">
+          <span role="columnheader">다른 청산 규칙이었다면 <span class="dim">(쓰지 않은 규칙 · 일봉 종가 · 수수료 전)</span></span>
+          <span role="columnheader" class="num">발동/거래</span>
+          <span role="columnheader" class="num">나음 · 나쁨</span>
+          <span role="columnheader" class="num">실제 대비 R 중앙 · 평균</span>
+        </div>
+        {#each m.alternative_exits as a (a.rule)}
+          <div class="r" role="row">
+            <span role="cell"><Term domain="altExitRule" code={a.rule} /></span>
+            <span role="cell" class="num tnum">{a.fired}/{a.lots}</span>
+            <span role="cell" class="num tnum">{a.better} · {a.worse}</span>
+            <span role="cell" class="num tnum">{a.median_vs_actual_bp === null ? '—' : `${rText(a.median_vs_actual_bp)} · ${rText(a.mean_vs_actual_bp)}`}</span>
+          </div>
+        {/each}
+      </div>
+    {/if}
 
     <div class="charts">
       <figure>

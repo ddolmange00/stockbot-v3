@@ -5,7 +5,7 @@
  * 판정 문장(`verdicts[].text`)·표본 게이트(`n/required`)·비율 bp·R bp 는 서버 값 그대로, 모르는 값은 null + 사유.
  * 금액은 10진 문자열(반올림 없음), bp 는 정수(음수 가능).
  */
-import { fail, has, lenientList, list, looseId, nullableObj, num, obj, oneOf, str, strOrNull, timeOrNull, dateOrNull, type Obj, type RowDefect } from './guard';
+import { fail, has, lenientList, list, looseId, nullableObj, num, obj, oneOf, opt, str, strOrNull, timeOrNull, dateOrNull, type Obj, type RowDefect } from './guard';
 import { signedIntOrNull } from './valuation';
 
 export const REVIEW_SCOPES = ['KR', 'US', 'ALL'] as const;
@@ -130,6 +130,18 @@ export interface Management {
   after_time: { complete: number; pending: number; median_close_bp: number | null; up: number; down: number };
   horizon_sessions: number;
   path_basis: string;
+  /** 쓰지 않은 익절 규칙을 청산된 거래의 일봉에 다시 대 본 값(서버 `review_alternative_exits.v1`); 없는 서버면 []. */
+  alternative_exits: AltExitRollup[];
+}
+
+export interface AltExitRollup {
+  rule: string;
+  lots: number;
+  fired: number;
+  better: number;
+  worse: number;
+  median_vs_actual_bp: number | null;
+  mean_vs_actual_bp: number | null;
 }
 
 export interface AttrGroup {
@@ -373,6 +385,22 @@ function parseGroup(value: unknown, p: string): AttrGroup {
       after_time: { complete: n(ati, 'complete', mp), pending: n(ati, 'pending', mp), median_close_bp: bp(ati, 'median_close_bp', mp), up: n(ati, 'up', mp), down: n(ati, 'down', mp) },
       horizon_sessions: n(m, 'horizon_sessions', mp),
       path_basis: s(m, 'path_basis', mp),
+      alternative_exits: (() => {
+        const raw = opt(m, 'alternative_exits');
+        if (raw === null) return [];
+        return list(raw, `${mp}.alternative_exits`, (x, xp) => {
+          const e = obj(x, xp);
+          return {
+            rule: s(e, 'rule', xp),
+            lots: n(e, 'lots', xp),
+            fired: n(e, 'fired', xp),
+            better: n(e, 'better', xp),
+            worse: n(e, 'worse', xp),
+            median_vs_actual_bp: bp(e, 'median_vs_actual_bp', xp),
+            mean_vs_actual_bp: bp(e, 'mean_vs_actual_bp', xp),
+          };
+        });
+      })(),
     },
     verdicts: list(has(o, 'verdicts', p), `${p}.verdicts`, parseVerdict),
     fired: n(o, 'fired', p),

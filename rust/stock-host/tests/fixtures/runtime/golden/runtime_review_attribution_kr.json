@@ -81,6 +81,44 @@
             "pending": 0,
             "up": 0
           },
+          "alternative_exits": [
+            {
+              "better": 0,
+              "fired": 0,
+              "lots": 3,
+              "mean_vs_actual_bp": null,
+              "median_vs_actual_bp": null,
+              "rule": "CLIMAX_EMA20_3ATR",
+              "worse": 0
+            },
+            {
+              "better": 0,
+              "fired": 0,
+              "lots": 3,
+              "mean_vs_actual_bp": null,
+              "median_vs_actual_bp": null,
+              "rule": "CLIMAX_EMA20_4ATR",
+              "worse": 0
+            },
+            {
+              "better": 0,
+              "fired": 0,
+              "lots": 3,
+              "mean_vs_actual_bp": null,
+              "median_vs_actual_bp": null,
+              "rule": "ONEIL_25PCT_15S",
+              "worse": 0
+            },
+            {
+              "better": 0,
+              "fired": 0,
+              "lots": 3,
+              "mean_vs_actual_bp": null,
+              "median_vs_actual_bp": null,
+              "rule": "RUN_7OF8_15PCT",
+              "worse": 0
+            }
+          ],
           "capture": {
             "median_bp": 3333,
             "n": 3,
@@ -443,6 +481,44 @@
             "pending": 0,
             "up": 0
           },
+          "alternative_exits": [
+            {
+              "better": 0,
+              "fired": 0,
+              "lots": 0,
+              "mean_vs_actual_bp": null,
+              "median_vs_actual_bp": null,
+              "rule": "CLIMAX_EMA20_3ATR",
+              "worse": 0
+            },
+            {
+              "better": 0,
+              "fired": 0,
+              "lots": 0,
+              "mean_vs_actual_bp": null,
+              "median_vs_actual_bp": null,
+              "rule": "CLIMAX_EMA20_4ATR",
+              "worse": 0
+            },
+            {
+              "better": 0,
+              "fired": 0,
+              "lots": 0,
+              "mean_vs_actual_bp": null,
+              "median_vs_actual_bp": null,
+              "rule": "ONEIL_25PCT_15S",
+              "worse": 0
+            },
+            {
+              "better": 0,
+              "fired": 0,
+              "lots": 0,
+              "mean_vs_actual_bp": null,
+              "median_vs_actual_bp": null,
+              "rule": "RUN_7OF8_15PCT",
+              "worse": 0
+            }
+          ],
           "capture": {
             "median_bp": null,
             "n": 0,
@@ -803,6 +879,44 @@
             "pending": 0,
             "up": 0
           },
+          "alternative_exits": [
+            {
+              "better": 0,
+              "fired": 0,
+              "lots": 3,
+              "mean_vs_actual_bp": null,
+              "median_vs_actual_bp": null,
+              "rule": "CLIMAX_EMA20_3ATR",
+              "worse": 0
+            },
+            {
+              "better": 0,
+              "fired": 0,
+              "lots": 3,
+              "mean_vs_actual_bp": null,
+              "median_vs_actual_bp": null,
+              "rule": "CLIMAX_EMA20_4ATR",
+              "worse": 0
+            },
+            {
+              "better": 0,
+              "fired": 0,
+              "lots": 3,
+              "mean_vs_actual_bp": null,
+              "median_vs_actual_bp": null,
+              "rule": "ONEIL_25PCT_15S",
+              "worse": 0
+            },
+            {
+              "better": 0,
+              "fired": 0,
+              "lots": 3,
+              "mean_vs_actual_bp": null,
+              "median_vs_actual_bp": null,
+              "rule": "RUN_7OF8_15PCT",
+              "worse": 0
+            }
+          ],
           "capture": {
             "median_bp": 3333,
             "n": 3,
@@ -1122,6 +1236,45 @@
     ],
     "trades": [
       {
+        "alternative_exits": {
+          "basis": "D1_CLOSE_GROSS",
+          "blank_reason": null,
+          "rows": [
+            {
+              "date": null,
+              "fired": false,
+              "price": null,
+              "r_bp": null,
+              "rule": "CLIMAX_EMA20_3ATR",
+              "vs_actual_bp": null
+            },
+            {
+              "date": null,
+              "fired": false,
+              "price": null,
+              "r_bp": null,
+              "rule": "CLIMAX_EMA20_4ATR",
+              "vs_actual_bp": null
+            },
+            {
+              "date": null,
+              "fired": false,
+              "price": null,
+              "r_bp": null,
+              "rule": "ONEIL_25PCT_15S",
+              "vs_actual_bp": null
+            },
+            {
+              "date": null,
+              "fired": false,
+              "price": null,
+              "r_bp": null,
+              "rule": "RUN_7OF8_15PCT",
+              "vs_actual_bp": null
+            }
+          ],
+          "rule": "review_alternative_exits.v1"
+        },
         "avg_entry": "1000",
         "avg_exit": "990",
         "blank_reason": null,
@@ -1207,6 +1360,45 @@
         "symbol": "005930"
       },
       {
+        "alternative_exits": {
+          "basis": "D1_CLOSE_GROSS",
+          "blank_reason": null,
+          "rows": [
+            {
+              "date": null,
+              "fired": false,
+              "price": null,
+              "r_bp": null,
+              "rule": "CLIMAX_EMA20_3ATR",
+              "vs_actual_bp": null
+            },
+            {
+              "date": null,
+              "fired": false,
+              "price": null,
+              "r_bp": null,
+              "rule": "CLIMAX_EMA20_4ATR",
+              "vs_actual_bp": null
+            },
+            {
+              "date": null,
+              "fired": false,
+              "price": null,
+              "r_bp": null,
+              "rule": "ONEIL_25PCT_15S",
+              "vs_actual_bp": null
+            },
+            {
+              "date": null,
+              "fired": false,
+              "price": null,
+              "r_bp": null,
+              "rule": "RUN_7OF8_15PCT",
+              "vs_actual_bp": null
+            }
+          ],
+          "rule": "review_alternative_exits.v1"
+        },
         "avg_entry": "1000",
         "avg_exit": "1010",
         "blank_reason": null,
@@ -1292,6 +1484,45 @@
         "symbol": "005930"
       },
       {
+        "alternative_exits": {
+          "basis": "D1_CLOSE_GROSS",
+          "blank_reason": null,
+          "rows": [
+            {
+              "date": null,
+              "fired": false,
+              "price": null,
+              "r_bp": null,
+              "rule": "CLIMAX_EMA20_3ATR",
+              "vs_actual_bp": null
+            },
+            {
+              "date": null,
+              "fired": false,
+              "price": null,
+              "r_bp": null,
+              "rule": "CLIMAX_EMA20_4ATR",
+              "vs_actual_bp": null
+            },
+            {
+              "date": null,
+              "fired": false,
+              "price": null,
+              "r_bp": null,
+              "rule": "ONEIL_25PCT_15S",
+              "vs_actual_bp": null
+            },
+            {
+              "date": null,
+              "fired": false,
+              "price": null,
+              "r_bp": null,
+              "rule": "RUN_7OF8_15PCT",
+              "vs_actual_bp": null
+            }
+          ],
+          "rule": "review_alternative_exits.v1"
+        },
         "avg_entry": "1000",
         "avg_exit": "1020",
         "blank_reason": null,
@@ -1409,6 +1640,45 @@
         "symbol": "005930"
       },
       {
+        "alternative_exits": {
+          "basis": "D1_CLOSE_GROSS",
+          "blank_reason": null,
+          "rows": [
+            {
+              "date": null,
+              "fired": false,
+              "price": null,
+              "r_bp": null,
+              "rule": "CLIMAX_EMA20_3ATR",
+              "vs_actual_bp": null
+            },
+            {
+              "date": null,
+              "fired": false,
+              "price": null,
+              "r_bp": null,
+              "rule": "CLIMAX_EMA20_4ATR",
+              "vs_actual_bp": null
+            },
+            {
+              "date": null,
+              "fired": false,
+              "price": null,
+              "r_bp": null,
+              "rule": "ONEIL_25PCT_15S",
+              "vs_actual_bp": null
+            },
+            {
+              "date": null,
+              "fired": false,
+              "price": null,
+              "r_bp": null,
+              "rule": "RUN_7OF8_15PCT",
+              "vs_actual_bp": null
+            }
+          ],
+          "rule": "review_alternative_exits.v1"
+        },
         "avg_entry": "1000",
         "avg_exit": "950",
         "blank_reason": null,
