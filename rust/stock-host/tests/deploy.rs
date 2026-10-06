@@ -906,7 +906,10 @@ fn a_deployment_without_acc_still_holds_each_markets_benchmark() {
     let kr_basis = kr_basis.as_ref().expect("the KR basis is stated");
     assert_eq!(kr_basis.basis, "KOSPI");
     assert_eq!(kr_basis.sector, BasisSector::Market);
-    assert_eq!(kr_basis.vol_target_annual_pct.map(|target| target.0), Some(14.0));
+    assert_eq!(
+        kr_basis.vol_target_annual_pct.map(|target| target.0),
+        Some(14.0)
+    );
     assert!(
         kr_basis.bars > 50 && kr_basis.not_ready.is_none(),
         "{kr_basis:?}"
