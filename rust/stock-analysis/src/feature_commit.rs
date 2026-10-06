@@ -105,6 +105,54 @@ impl OwnedFeature {
         }
     }
 
+    /// A float of a `value`-stored kind (`RATIO` · `STAT` · `PROB`).
+    pub fn float(
+        instrument_id: &str,
+        ts_ns: i64,
+        feature_id: String,
+        value_kind: &'static str,
+        value: f64,
+        available_at_ns: i64,
+        quality: &'static str,
+    ) -> OwnedFeature {
+        OwnedFeature {
+            value_kind,
+            ..OwnedFeature::stat(
+                instrument_id,
+                ts_ns,
+                feature_id,
+                value,
+                available_at_ns,
+                quality,
+            )
+        }
+    }
+
+    /// A `PRICE` as `value_raw` = `round(price × 10^scale)` at `scale`.
+    pub fn price(
+        instrument_id: &str,
+        ts_ns: i64,
+        feature_id: String,
+        price: f64,
+        scale: u8,
+        available_at_ns: i64,
+        quality: &'static str,
+    ) -> OwnedFeature {
+        OwnedFeature {
+            value_kind: "PRICE",
+            value_raw: Some((price * 10f64.powi(i32::from(scale))).round() as i64),
+            value_scale: Some(scale),
+            ..OwnedFeature::qty(
+                instrument_id,
+                ts_ns,
+                feature_id,
+                0,
+                available_at_ns,
+                quality,
+            )
+        }
+    }
+
     /// A row stating that the value could not be decided (`MISSING`, no value).
     pub fn missing(
         instrument_id: &str,

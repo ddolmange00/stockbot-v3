@@ -47,6 +47,7 @@ pub mod read;
 pub mod scan_setups;
 pub mod scores;
 pub mod screen_inputs;
+pub mod setup_facts;
 pub mod staging;
 pub mod table;
 pub mod tag_edge;

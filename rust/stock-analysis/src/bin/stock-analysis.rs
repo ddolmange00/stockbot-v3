@@ -130,6 +130,8 @@ fn usage() -> ExitCode {
          stock-analysis scan-setups --market KR|US --data-root <dir> --out <file.parquet> \
          [--offsets 20,25,30] [--horizon 20] [--min-turnover N] [--floors a,b] [--min-price P] [--allow-file <master.json>] \
          [--months N] [--threads N]\n       \
+         stock-analysis setup-facts --market KR|US --data-root <dir> [--mode dry-run|commit] \
+         [--min-turnover N] [--min-price P] [--symbol-provider kis] [--json <file>] [--threads N]\n       \
          stock-analysis <convert-cache|verify-cache|convert-charts|verify-charts> --data-root <dir> \
          [--lake-root <dir>]"
     );
@@ -1445,6 +1447,109 @@ fn scan_setups_market(args: &Args) -> Result<(), (u8, String)> {
     Ok(())
 }
 
+/// `setup-facts`: today's `scan-setups` judgement published as features set `scan_setup`
+/// (`plan/impl/IMP-50-DATA.md` §19). The latest session only, the design's primary floor only.
+fn setup_facts(args: &Args) -> Result<(), (u8, String)> {
+    use stock_analysis::{edge, scan_setups, setup_facts as sf};
+    let market = args.market.as_str();
+    let market_id = stock_domain::market::MarketId::from_code(market)
+        .map_err(|e| (1, format!("market: {e}")))?;
+    let started = Instant::now();
+    let now = args.as_of_ns.unwrap_or_else(now_ns);
+    let canonical = args.data_root.join(CANONICAL_LAKE);
+    let bars = load_d1(&canonical, market, args.months_given.unwrap_or(18))
+        .map_err(|e| (2, format!("bars: {e}")))?;
+    let basis = edge::MarketBasis::load(&canonical, market_id, &bars, now)
+        .map_err(|e| (2, format!("price basis: {e}")))?;
+    // Owner decision ③ (2026-10-06): KR ₩5bn · US $10m.
+    let floor = args.min_turnover.unwrap_or(if market == "KR" {
+        5_000_000_000.0
+    } else {
+        10_000_000.0
+    });
+    let params = scan_setups::ScanParams {
+        offsets: vec![0],
+        horizon: 0,
+        floors: vec![floor],
+        primary_floor: floor,
+        min_price: args.min_price,
+        allow: None,
+        exclude: [lake_benchmark(market).to_string()].into_iter().collect(),
+    };
+    let run = scan_setups::run(market, &bars, &basis, &params, args.threads)
+        .map_err(|e| (2, e.to_string()))?;
+    let resolve =
+        stock_analysis::adjust_check::master_lookup(&canonical, market_id, &args.symbol_provider)
+            .map_err(|e| (2, e.to_string()))?;
+    let (rows, mut report) =
+        sf::facts_rows(&run, floor, &resolve, now, now).map_err(|e| (2, e.to_string()))?;
+    let lineage = vec![
+        format!("rule:{}", stock_data::screen::setups::SETUP_RULE),
+        format!("input:lake/canonical/bars/market={market}/tf=D1"),
+    ];
+    let dry_run = args.mode != "commit";
+    report.writes = sf::publish(
+        &args.data_root.join("lake").join("features"),
+        market_id,
+        rows,
+        &lineage,
+        dry_run,
+    )
+    .map_err(|e| {
+        let code = if matches!(e, stock_analysis::AnalysisError::Lake(_)) {
+            3
+        } else {
+            2
+        };
+        (code, e.to_string())
+    })?;
+    log(&format!(
+        "setup-facts {market} as_of={} mode={} rule={} floor={floor} scanned={} with_setups={} hits={} \
+         missing={} rows={} unresolved={} skips={:?}",
+        date_label(report.as_of),
+        args.mode,
+        stock_data::screen::setups::SETUP_RULE,
+        report.scanned,
+        report.with_setups,
+        report.hits,
+        report.missing,
+        report.rows,
+        report.unresolved.len(),
+        run.skips.by_reason,
+    ));
+    for w in &report.writes {
+        log(&format!(
+            "  {} offered={} added={} reobserved={} conflicts={} generation={:?}",
+            w.partition, w.offered, w.added, w.reobserved, w.conflicts, w.generation
+        ));
+    }
+    if let Some(path) = &args.json_out {
+        let doc = serde_json::json!({
+            "schema": "setup_facts_report.v1",
+            "rule": stock_data::screen::setups::SETUP_RULE,
+            "market": market,
+            "as_of": date_label(report.as_of),
+            "mode": args.mode,
+            "floor": floor,
+            "scanned": report.scanned,
+            "with_setups": report.with_setups,
+            "hits": report.hits,
+            "missing": report.missing,
+            "rows": report.rows,
+            "unresolved": report.unresolved,
+            "skips": run.skips.by_reason,
+            "writes": report.writes.iter().map(|w| serde_json::json!({
+                "partition": w.partition, "offered": w.offered, "added": w.added,
+                "reobserved": w.reobserved, "conflicts": w.conflicts, "generation": w.generation,
+            })).collect::<Vec<_>>(),
+        });
+        let bytes = serde_json::to_vec_pretty(&doc).map_err(|e| (2, e.to_string()))?;
+        std::fs::write(path, bytes).map_err(|e| (2, format!("{}: {e}", path.display())))?;
+    }
+    log(&format!("  done ({:.2}s)", started.elapsed().as_secs_f64()));
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let Some(args) = parse() else {
         return usage();
@@ -1458,6 +1563,7 @@ fn main() -> ExitCode {
         "edge" => edge_market(&args),
         "tag-edge" => tag_edge_market(&args),
         "scan-setups" => scan_setups_market(&args),
+        "setup-facts" => setup_facts(&args),
         "adjust-breaks" => adjust_breaks(&args),
         "convert-deep" => convert_deep(&args),
         "verify-deep" => verify_deep(&args),

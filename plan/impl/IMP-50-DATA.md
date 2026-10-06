@@ -317,8 +317,11 @@ provider 약관 위반 파일을 Google Drive에 올리지 않는다.
 `stock_analysis::scan_setups`, 이 절의 두 데이터셋) · **소비자 = 리드 레인**(`stock-strategy` DiscoveryRule · `stock-host` discovery).
 셋업 정의는 `docs/research/2026-10-04-scan-setups/README.md` §2 표(구현 차이는 그 문서 §6 "검수에서 찾은 다른 구현")를 따른다.
 
-**생산 명령**: `stock-analysis scan-setups --market KR|US --data-root data --mode commit` — 마지막 완료 일봉(as-of) 하루만 판정해 아래 A 를
-쓰고, 그 전 날짜들에 열린 B 사건의 결과를 갱신한다. 기존 연구 출력(`--offsets` 여러 날 → Parquet 파일)은 그대로 둔다.
+**생산 명령**: `stock-analysis setup-facts --market KR|US --data-root data [--mode commit]`(기본 dry-run = 쓰지 않고 보고만,
+`--json <file>` 보고서) — 마지막 완료 일봉(as-of) 하루만 판정해 아래 A 를 쓴다(구현 `stock_analysis::setup_facts`, 2026-10-06). B 는 다음
+단계(과거 날짜도 lake 일봉으로 다시 계산되므로 늦게 시작해도 표본을 잃지 않는다). 기존 연구 출력 `scan-setups --out`(여러 날 → Parquet)은
+그대로다. 10-06 dry-run 실측: KR as-of 10-02 판정 407·셋업 있는 종목 322·셋업 915·판정 불가 29·9,107행 · US as-of 10-05 판정 2,434·
+2,067·5,577·220·55,501행, 해석 실패 0, 같은 키 중복 0.
 
 **판정 범위(③)**: as-of 의 20세션 평균 거래대금 ≥ KR ₩5,000,000,000 · US $10,000,000(거래대금 없는 봉은 종가 × 거래량) 인 보통주.
 하한 밖 종목은 행을 쓰지 않는다(범위 밖 = 판정 대상 아님, Unknown 아님).
@@ -335,10 +338,13 @@ provider 약관 위반 파일을 Google Drive에 올리지 않는다.
   - `scan_setup__scanned` · `QTY` · 1 = 판정함. **발화한 셋업이 하나도 없는 판정 종목은 `scan_setup__as_of` 와 `scan_setup__scanned` = 1
     두 행만 갖는다** — 이것이 "판정했고 셋업 없음"이다. 범위 안이지만 봉·ATR 이 부족해 판정 못 하면 `scanned` 를 0 으로 쓰지 않고 `MISSING`
     품질 행으로 쓴다(그때 셋업 행 없음 = Unknown). 행이 아예 없는 종목 = 하한 밖이거나 해석 못 한 코드(판정 대상 아님 — "셋업 없음"이 아니다).
-- 발화한 셋업마다(`<ID>` = `SetupHit.setup` 문자열 그대로, 예 `C5_H2_PULLBACK`) 다음 행. 셋업이 없으면 그 셋업 행은 없다:
+- 발화한 셋업마다(`<ID>` = `SetupHit.setup` 소문자 + `_` + 타이밍 `t1`~`t6`, 예 `c5_h2_pullback_t5` — 한 셋업이 같은 선을 두 타이밍으로
+  내는 경우(`A5_HIGH_TIGHT_FLAG` = T2·T3)가 있고 타이밍마다 근접·버킷이 다르다. feature_id 는 `[a-z0-9_]+` 규칙) 다음 행. 셋업이 없으면 그
+  셋업 행은 없다:
   - `scan_setup__<ID>__bucket` · `QTY` · 1 = READY · 0 = WATCH — `setups.rs` 의 판정 그대로(READY = 신호가 오늘 성립(`fired`) ∨ 아래
     근접 조건 ∨ 타이밍 `AtClose`).
-  - `scan_setup__<ID>__entry` · `PRICE`(정수 틱, `value_raw`/`value_scale`) · 진입선 E.
+  - `scan_setup__<ID>__entry` · `PRICE`(`value_raw` = round(가격 × 10⁴), `value_scale` = 4) · 진입선 E(as-of 기준 수정주가 = 그날 기업행위가
+    없으면 실제 가격).
   - `scan_setup__<ID>__invalidation` · `PRICE` · 무효화선 X.
   - `scan_setup__<ID>__hard_stop` · `PRICE` · H = X − 0.5 ATR(셋업 표의 H 규칙).
   - `scan_setup__<ID>__atr` · `PRICE` · as-of 의 ATR14.
@@ -349,7 +355,7 @@ provider 약관 위반 파일을 Google Drive에 올리지 않는다.
     ①의 거리 상한은 소비자가 이 칸으로 건다.
   - `scan_setup__<ID>__proximity_score` · `PROB` · max(0, 1 − |`entry_dist_atr`| ÷ 0.5) — 진입선에 붙을수록 1, 0.5 ATR 에서 0. **표시·정렬용
     사실이며 매매 가중이 아니다**(가중은 B 의 기저율이 쌓인 뒤 별도 결정).
-  - `scan_setup__<ID>__observe_only` · `QTY` · 1 = 관찰 전용(②: `C5_H2_PULLBACK` 은 늘 1, 그 밖은 0). 소비자는 1 인 셋업으로 후보를 만들지
+  - `scan_setup__<ID>__observe_only` · `QTY` · 1 = 관찰 전용(②: `C5_H2_PULLBACK` 은 늘 1, 그 밖은 0 — `setups::OBSERVE_ONLY`). 소비자는 1 인 셋업으로 후보를 만들지
     않는다(표시·B 누적만).
 - 품질: 값을 계산했으면 HEALTHY. 입력 봉이 수정주가 단절(cut)을 건너면 그 셋업 행을 쓰지 않는다(정상 0 으로 쓰지 않음).
 

@@ -100,6 +100,16 @@ pub struct Member {
     pub baseline: bool,
 }
 
+/// An instrument over the lowest floor at a judged session that could not be judged (short
+/// history, a price break or gap in the window) — `Unknown`, not "no setup".
+#[derive(Clone, Debug)]
+pub struct Unjudged {
+    pub as_of: i32,
+    pub instrument: String,
+    pub turnover20: f64,
+    pub reason: &'static str,
+}
+
 /// Why lanes were not judged, by reason and session.
 #[derive(Clone, Debug, Default)]
 pub struct Skips {
@@ -121,6 +131,8 @@ pub struct ScanRun {
     pub rows: Vec<Row>,
     /// Every instrument over the lowest floor, per judged session.
     pub members: Vec<Member>,
+    /// Over the lowest floor but not judgeable, per judged session.
+    pub unjudged: Vec<Unjudged>,
     pub skips: Skips,
     /// Round-trip cost fraction applied to `net`.
     pub round_trip_cost: f64,
@@ -193,6 +205,7 @@ pub fn run(
     let next = AtomicUsize::new(0);
     let rows: Mutex<Vec<Row>> = Mutex::new(Vec::new());
     let members: Mutex<Vec<Member>> = Mutex::new(Vec::new());
+    let unjudged: Mutex<Vec<Unjudged>> = Mutex::new(Vec::new());
     let skips: Mutex<Skips> = Mutex::new(Skips::default());
     let sessions = Arc::new(sessions);
     std::thread::scope(|scope| {
@@ -200,6 +213,7 @@ pub fn run(
             scope.spawn(|| {
                 let (mut local_rows, mut local_skips) = (Vec::new(), Skips::default());
                 let mut local_members: Vec<Member> = Vec::new();
+                let mut local_unjudged: Vec<Unjudged> = Vec::new();
                 loop {
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(id) = ids.get(i) else { break };
@@ -216,6 +230,7 @@ pub fn run(
                         &mut local_rows,
                         &mut local_skips,
                         &mut local_members,
+                        &mut local_unjudged,
                     );
                 }
                 rows.lock()
@@ -225,6 +240,10 @@ pub fn run(
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .extend(local_members);
+                unjudged
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .extend(local_unjudged);
                 let mut s = skips.lock().unwrap_or_else(PoisonError::into_inner);
                 for (k, v) in local_skips.by_reason {
                     *s.by_reason.entry(k).or_default() += v;
@@ -243,11 +262,16 @@ pub fn run(
     });
     let mut members = members.into_inner().unwrap_or_else(PoisonError::into_inner);
     members.sort_by(|a, b| (a.as_of, &a.instrument).cmp(&(b.as_of, &b.instrument)));
+    let mut unjudged = unjudged
+        .into_inner()
+        .unwrap_or_else(PoisonError::into_inner);
+    unjudged.sort_by(|a, b| (a.as_of, &a.instrument).cmp(&(b.as_of, &b.instrument)));
     Ok(ScanRun {
         market: market.to_string(),
         sessions: sessions.to_vec(),
         rows,
         members,
+        unjudged,
         skips: skips.into_inner().unwrap_or_else(PoisonError::into_inner),
         round_trip_cost: cost,
         floors,
@@ -271,6 +295,7 @@ fn one(
     rows: &mut Vec<Row>,
     skips: &mut Skips,
     members: &mut Vec<Member>,
+    unjudged: &mut Vec<Unjudged>,
 ) {
     if params.allow.as_ref().is_some_and(|a| !a.contains(id)) {
         skips.add("not_in_allow_list");
@@ -296,8 +321,28 @@ fn one(
             skips.add("no_bar_on_session");
             continue;
         };
+        // The 20-session turnover whenever the bars allow it: an unjudgeable lane over the floor is
+        // stated (`Unjudged`), one under it is simply out of range.
+        let turnover = (t + 1 >= 20).then(|| {
+            ohlcv[t + 1 - 20..=t]
+                .iter()
+                .map(|b| b.close * b.volume)
+                .sum::<f64>()
+                / 20.0
+        });
+        let mut unjudgeable = |why: &'static str| {
+            skips.add(why);
+            if let Some(tv) = turnover.filter(|&tv| tv >= lowest_floor) {
+                unjudged.push(Unjudged {
+                    as_of: day,
+                    instrument: id.to_string(),
+                    turnover20: tv,
+                    reason: why,
+                });
+            }
+        };
         if t + 1 < LOOKBACK {
-            skips.add("short_history");
+            unjudgeable("short_history");
             continue;
         }
         let from = (t + 1).saturating_sub(SCAN_WINDOW);
@@ -305,11 +350,10 @@ fn one(
         // One continuous segment over what the scan reads and the horizon.
         let continuous = segments.iter().any(|s| s.start <= from && s.end > end);
         if !continuous {
-            skips.add("price_break_or_gap_in_window");
+            unjudgeable("price_break_or_gap_in_window");
             continue;
         }
-        let w = &ohlcv[t + 1 - 20..=t];
-        let turnover = w.iter().map(|b| b.close * b.volume).sum::<f64>() / 20.0;
+        let turnover = turnover.unwrap_or(f64::NAN);
         let multiplier = view.bars[t].multiplier;
         // The adjusted close over the exact multiplier: the as-traded close (f64 is enough for a
         // floor test); no usable multiplier fails the price floor.
@@ -318,7 +362,11 @@ fn one(
         } else {
             f64::NAN
         };
-        if close_raw.is_nan() || close_raw < params.min_price || turnover < lowest_floor {
+        if close_raw.is_nan()
+            || close_raw < params.min_price
+            || turnover.is_nan()
+            || turnover < lowest_floor
+        {
             skips.add("below_liquidity_floor");
             continue;
         }

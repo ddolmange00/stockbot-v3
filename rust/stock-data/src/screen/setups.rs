@@ -130,6 +130,52 @@ pub struct SetupHit {
     pub bucket: Bucket,
 }
 
+/// Setups published with weight 0 (owner 2026-10-06, scan-measurement decision ②): their facts are
+/// observed and accumulated, never a discovery candidate.
+pub const OBSERVE_ONLY: [&str; 1] = ["C5_H2_PULLBACK"];
+
+/// The timing's entry-line proximity on the judged close (`READY_ATR`; owner decision ①), without
+/// the `fired` short-cut of [`Bucket::Ready`].
+pub fn within_reach(timing: Timing, entry: f64, invalidation: f64, close: f64, atr: f64) -> bool {
+    match timing {
+        Timing::LineCross | Timing::SignalBar | Timing::OpenRange => {
+            (entry - close) <= READY_ATR * atr && close <= entry * (1.0 + CHASE_CAP)
+        }
+        Timing::LimitAtLine => close >= entry - 0.25 * atr && (close - entry) <= READY_ATR * atr,
+        Timing::CloseConfirm => (entry - close) <= READY_ATR * atr && close >= invalidation,
+        Timing::AtClose => true,
+    }
+}
+
+impl SetupHit {
+    /// `(E − close) / ATR`; positive = the close sits under the entry line.
+    pub fn entry_dist_atr(&self) -> f64 {
+        (self.entry - self.close) / self.atr
+    }
+
+    /// The entry line is within the timing's reach (decision ①).
+    pub fn proximity_ok(&self) -> bool {
+        within_reach(
+            self.timing,
+            self.entry,
+            self.invalidation,
+            self.close,
+            self.atr,
+        )
+    }
+
+    /// `max(0, 1 − |entry_dist_atr| / READY_ATR)`: 1 on the line, 0 at `READY_ATR` away. A
+    /// display/ordering fact, not a trading weight.
+    pub fn proximity_score(&self) -> f64 {
+        (1.0 - self.entry_dist_atr().abs() / READY_ATR).max(0.0)
+    }
+
+    /// Published with weight 0 (decision ②).
+    pub fn observe_only(&self) -> bool {
+        OBSERVE_ONLY.contains(&self.setup)
+    }
+}
+
 // ── series helpers (f64 statistics over one instrument) ─────────────────────
 
 struct S<'a> {
@@ -294,19 +340,7 @@ impl Ctx {
         if self.c < invalidation * (1.0 - X_BUFFER) {
             return None;
         }
-        let ready = fired
-            || match timing {
-                Timing::LineCross | Timing::SignalBar | Timing::OpenRange => {
-                    (entry - self.c) <= READY_ATR * self.atr && self.c <= entry * (1.0 + CHASE_CAP)
-                }
-                Timing::LimitAtLine => {
-                    self.c >= entry - 0.25 * self.atr && (self.c - entry) <= READY_ATR * self.atr
-                }
-                Timing::CloseConfirm => {
-                    (entry - self.c) <= READY_ATR * self.atr && self.c >= invalidation
-                }
-                Timing::AtClose => true,
-            };
+        let ready = fired || within_reach(timing, entry, invalidation, self.c, self.atr);
         // A breakout line already left behind beyond the chase cap is no longer this setup's entry.
         if matches!(timing, Timing::LineCross | Timing::OpenRange)
             && self.c > entry * (1.0 + CHASE_CAP)
