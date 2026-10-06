@@ -21,12 +21,13 @@
     d  backup     SQLite backup API -> C:\stock\backup\pre-deploy-<stamp>\ (size, sha256, quick_check, and the
                   live file's sha256 for a resumed d); the source generation must be at most the release's (a newer
                   one cannot be opened by it) and is recorded in backup_manifest.json - the rollback restores exactly that
-    e  archive    current binaries, deploy files, deploy.toml, watchdog, us-universe.cmd, desk dist, surface_refresh /
+    e  archive    current binaries, deploy files, deploy.toml, watchdog, the US universe wrappers, desk dist, surface_refresh /
                   desk_sections task XML -> C:\stock\bin\archive-<stamp>\ (this run's record; -Rollback restores
                   -RollbackArchive)
     f  install    binaries (desk copy included; a binary a task is running - stock-launch.exe runs every \STOCK\ task -
-                  is renamed aside, never overwritten), watchdog, us-universe.cmd and the task "STOCK US universe
-                  monthly" (the 1st at 08:00, registered once us-universe.exe is in place), desk dist, the stockcore wheel into every -WheelVenvs
+                  is renamed aside, never overwritten), watchdog, us-universe.cmd, us-universe-refresh.ps1,
+                  us-universe-monthly.cmd and the task "STOCK US universe monthly" (the 1st at 08:00, the monthly
+                  wrapper: build + deploy.toml + deploy init; registered once us-universe.exe is in place), desk dist, the stockcore wheel into every -WheelVenvs
                   environment whose stockcore.pyd is not the wheel's (the loaded one renamed aside likewise, busy or
                   not; its pip, or uv pip where it has none - venv-desk), ReleaseBundle, deploy.toml (release_bundle +
                   [supervisor] start_timeout_ms + log_dir (rotated stack.log); unless -SkipHistory the S04 grade's D1
@@ -90,8 +91,8 @@
   this run's backup holds) -> its tasks as it holds them (surface_refresh back, desk_sections absent) -> m and n
   undone (input tasks off, the logon runner line held again) -> the previous release started only if this
   deploy's h started a runner (or -RollbackStart) -> desk -> watchdog on. The stockcore wheel in the venvs stays:
-  the Python jobs run the repository's code, which needs the repository's stockcore. us-universe.exe,
-  us-universe.cmd and the task "STOCK US universe monthly" stay too (no archive before this run holds them): the
+  the Python jobs run the repository's code, which needs the repository's stockcore. us-universe.exe, its
+  wrappers and the task "STOCK US universe monthly" stay too (no archive before this run holds them): the
   monthly build writes a data file the previous release does not read.
 
   NO BINARY-ONLY ROLLBACK past commit a6b3860e (pyramiding) once any lot has pyramided: its
@@ -247,7 +248,9 @@ $TaskWatchdog = @{ Path = '\STOCK\'; Name = 'STOCK Stack watchdog' }
 $TaskRunner   = 'STOCK Rust runner'
 $TaskDeskSections = @{ Path = '\STOCK\'; Name = 'STOCK Data desk_sections' }
 $TaskSurfaceRefresh = @{ Path = '\STOCK\'; Name = 'STOCK Data surface_refresh' }
-# STRATEGY 2's US universe, built monthly (owner 2026-10-05): the 1st at 08:00 KST, us-universe.cmd (step f).
+# STRATEGY 2's US universe, built monthly (owner 2026-10-05): the 1st at 08:00 KST, us-universe-monthly.cmd (step f) =
+# us-universe-refresh.ps1 -SkipWait: us-universe.cmd builds, deploy.toml names the version, deploy init. The task ran
+# us-universe.cmd alone until 2026-10-06, which left deploy.toml on the version step f had pinned.
 $TaskUsUniverse = @{ Path = '\STOCK\'; Name = 'STOCK US universe monthly' }
 # Step f, deploy.toml [deployment] paper_identity_exemption: the owner's decision of 2026-10-05 - execd may hold the
 # KIS paper keys as the runtime's own Windows user (deploy.rs paper_identity). The approver is built from code
@@ -266,6 +269,8 @@ $WheelInputExcludes = @(':(exclude,glob)rust/*/tests/**', ':(exclude,glob)rust/*
 $Launcher = 'C:\stock\bin\stock-launch.exe'
 $DeskSectionsArgs = 'C:\stock\bin\data-job.cmd desk_sections --runtime-state C:\stock\state --shadow-config C:\stock\deploy\shadow_config.json'
 $UsUniverseCmd = 'C:\stock\bin\us-universe.cmd'
+$UsUniverseRefresh = 'C:\stock\bin\us-universe-refresh.ps1'
+$UsUniverseMonthlyCmd = 'C:\stock\bin\us-universe-monthly.cmd'
 $Conhost = 'C:\Windows\System32\conhost.exe'
 $Schtasks = 'C:\Windows\System32\schtasks.exe'
 $CmdExe = 'C:\Windows\System32\cmd.exe'
@@ -938,7 +943,7 @@ function Get-UsUniverseTaskXml([datetime]$Now) {
 <?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.3" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
-    <Description>STRATEGY 2 US universe, monthly (owner 2026-10-05): us-universe.cmd writes data\state\us_universe\US_LIQUIDITY_FLOOR@valid_from.json (no trading authority), 2026-10-06 redeploy</Description>
+    <Description>STRATEGY 2 US universe, monthly (owner 2026-10-05): us-universe-monthly.cmd builds data\state\us_universe\US_LIQUIDITY_FLOOR@valid_from.json, names the version valid on the next US session in deploy.toml and re-runs deploy init (no runner start, no trading authority)</Description>
   </RegistrationInfo>
   <Triggers>
     <CalendarTrigger>
@@ -968,7 +973,7 @@ function Get-UsUniverseTaskXml([datetime]$Now) {
   <Actions Context="Author">
     <Exec>
       <Command>$Launcher</Command>
-      <Arguments>$UsUniverseCmd</Arguments>
+      <Arguments>$UsUniverseMonthlyCmd</Arguments>
     </Exec>
   </Actions>
 </Task>
@@ -992,21 +997,23 @@ function Get-AssetManifestText($State) {
 function Assert-UsUniverseTask {
     $existing = Get-TaskOrNull $TaskUsUniverse.Path $TaskUsUniverse.Name
     if (-not $existing) { return }
-    Assert ($existing.Actions[0].Execute -eq $Launcher -and $existing.Actions[0].Arguments -eq $UsUniverseCmd) ("task {0} exists with another action: {1} {2} (nothing is installed yet)" -f
+    Assert ($existing.Actions[0].Execute -eq $Launcher -and $existing.Actions[0].Arguments -eq $UsUniverseMonthlyCmd) ("task {0} exists with another action: {1} {2} (nothing is installed yet)" -f
             $TaskUsUniverse.Name, $existing.Actions[0].Execute, $existing.Actions[0].Arguments)
 }
 
-# Step f: the monthly US universe task, registered once us-universe.exe and us-universe.cmd are installed. A task
+# Step f: the monthly US universe task, registered once us-universe.exe and its wrappers are installed. A task
 # already there must run the same wrapper the same way; it is left as it is (its state too).
 function Register-UsUniverseTask {
     $exe = Join-Path $Bin 'us-universe.exe'
     if (-not $WhatIfPreference) {
         Assert (Test-Path -LiteralPath $exe) "missing ${exe}: the monthly task is registered only after it is installed"
-        Assert (Test-Path -LiteralPath $UsUniverseCmd) "missing ${UsUniverseCmd}: the monthly task is registered only after it is installed"
+        foreach ($w in @($UsUniverseCmd, $UsUniverseRefresh, $UsUniverseMonthlyCmd)) {
+            Assert (Test-Path -LiteralPath $w) "missing ${w}: the monthly task is registered only after it is installed"
+        }
     }
     $existing = Get-TaskOrNull $TaskUsUniverse.Path $TaskUsUniverse.Name
     if ($existing) {
-        Assert ($existing.Actions[0].Execute -eq $Launcher -and $existing.Actions[0].Arguments -eq $UsUniverseCmd) ("task {0} exists with another action: {1} {2}" -f
+        Assert ($existing.Actions[0].Execute -eq $Launcher -and $existing.Actions[0].Arguments -eq $UsUniverseMonthlyCmd) ("task {0} exists with another action: {1} {2}" -f
                 $TaskUsUniverse.Name, $existing.Actions[0].Execute, $existing.Actions[0].Arguments)
         Log "task $($TaskUsUniverse.Name) already registered ($($existing.State))"
     } else {
@@ -1018,7 +1025,7 @@ function Register-UsUniverseTask {
         $t = Get-ScheduledTask -TaskPath $TaskUsUniverse.Path -TaskName $TaskUsUniverse.Name
         $xml = [xml](Export-ScheduledTask -TaskPath $TaskUsUniverse.Path -TaskName $TaskUsUniverse.Name)
         $trigger = $xml.Task.Triggers.CalendarTrigger
-        Assert ($t.Actions[0].Execute -eq $Launcher -and $t.Actions[0].Arguments -eq $UsUniverseCmd) "task action: $($t.Actions[0].Execute) $($t.Actions[0].Arguments)"
+        Assert ($t.Actions[0].Execute -eq $Launcher -and $t.Actions[0].Arguments -eq $UsUniverseMonthlyCmd) "task action: $($t.Actions[0].Execute) $($t.Actions[0].Arguments)"
         Assert ($null -ne $trigger -and [string]$trigger.ScheduleByMonth.DaysOfMonth.Day -eq '1' -and ([string]$trigger.StartBoundary) -match 'T08:00:00') "task trigger is not the 1st at 08:00: $($xml.Task.Triggers.OuterXml)"
         Assert ($t.Settings.ExecutionTimeLimit -eq 'PT1H' -and [string]$t.Settings.MultipleInstances -eq 'IgnoreNew' -and $t.Settings.StartWhenAvailable) "task settings: limit $($t.Settings.ExecutionTimeLimit), $($t.Settings.MultipleInstances), StartWhenAvailable $($t.Settings.StartWhenAvailable)"
         Log ("  task {0}: {1}, next run {2}" -f $TaskUsUniverse.Name, $t.State, (Get-ScheduledTaskInfo -TaskPath $TaskUsUniverse.Path -TaskName $TaskUsUniverse.Name).NextRunTime)
@@ -1251,7 +1258,7 @@ function Step-E-Archive {
     $pairs += ,@((Join-Path $Bin 'stock-analysis.exe.new'), (Join-Path $ArchiveDir 'stock-analysis.exe.new'))
     $pairs += ,@($DeskExe, (Join-Path $ArchiveDir 'desk\stock-surface.exe'))
     $pairs += ,@((Join-Path $Bin 'stack-watchdog.ps1'), (Join-Path $ArchiveDir 'stack-watchdog.ps1'))
-    $pairs += ,@($UsUniverseCmd, (Join-Path $ArchiveDir 'us-universe.cmd'))
+    foreach ($w in @($UsUniverseCmd, $UsUniverseRefresh, $UsUniverseMonthlyCmd)) { $pairs += ,@($w, (Join-Path $ArchiveDir (Split-Path -Leaf $w))) }
     foreach ($f in $DeployFiles) { $pairs += ,@((Join-Path $DeployDir $f), (Join-Path $ArchiveDir "deploy\$f")) }
     $pairs += ,@($OperatorToml, (Join-Path $ArchiveDir 'etc\deploy.toml'))
     $files = @()
@@ -1334,9 +1341,12 @@ function Step-F-Install {
     $newWd = Get-Sha $NewWatchdog
     Assert ($installedWd -eq $OldWatchdogSha -or $installedWd -eq $newWd) "C:\stock\bin\stack-watchdog.ps1 is neither the 09-29 version nor this one (sha $installedWd) - merge by hand"
     [void](Copy-Verified $NewWatchdog (Join-Path $Bin 'stack-watchdog.ps1'))
-    # 2b. STRATEGY 2's US universe, monthly (owner 2026-10-05): the release's us-universe.cmd beside us-universe.exe
-    #     (installed in 1), then the task "STOCK US universe monthly" - registered only once both are in place
-    [void](Copy-Verified (Join-Path $SrcTree 'scripts\ops\bin\us-universe.cmd') $UsUniverseCmd)
+    # 2b. STRATEGY 2's US universe, monthly (owner 2026-10-05): the release's us-universe.cmd, us-universe-refresh.ps1
+    #     and us-universe-monthly.cmd beside us-universe.exe (installed in 1), then the task "STOCK US universe
+    #     monthly" - registered only once all are in place
+    foreach ($w in @($UsUniverseCmd, $UsUniverseRefresh, $UsUniverseMonthlyCmd)) {
+        [void](Copy-Verified (Join-Path $SrcTree ('scripts\ops\bin\' + (Split-Path -Leaf $w))) $w)
+    }
     Register-UsUniverseTask
     # 3. desk dist
     if ($st.desk_stage) {
