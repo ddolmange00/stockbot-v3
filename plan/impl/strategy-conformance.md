@@ -19,11 +19,13 @@
 | 상태 | 건수 |
 |---|---|
 | PRESENT | 58 |
-| IMPLEMENTED | 29 (+ 측정 분류 1건 부분, 11.1) |
+| IMPLEMENTED | 37 (+ 측정 분류 1건 부분, 11.1) |
 | NOT_READY | 8 |
 | DIFFERENT (유지) | 5 |
-| N/A | 4 |
-| 합계 | 105 행 |
+| N/A | 6 |
+| 합계 | 115 행 |
+
+> 2026-10-06 갱신(STR-28, `a690c3d7`, 정본 §7 보유 시간·고정 익절 폐지): §7 구조 손절선 사다리 절(7.40~7.49)을 더했다 — IMPLEMENTED 8 · NOT_READY 2(7.46 과열 조임 = 측정에서 이득 없음, 7.48 익절 귀속). 7.28·7.29 는 ACC 경로 폐지로 N/A. 1.0.0~1.3.0 lot 은 7.1~7.32 그대로.
 
 > 2026-10-05 갱신(`wk/runner-wiring-a`, 감사 `screeners-strategies.md` 1.3·1.15·1.17 · `desk-vs-runner.md`): 5.6·5.11·7.21 → IMPLEMENTED, 5.12(A16)·6.3~6.5·6.12 비고 갱신. 표에 행이 없는 것: §9 매크로 이벤트 창 다이얼(`plan.rs` `MacroDial` — 창 열림 = 1R 예산 ×0.5 · `macro_mult` 500000, 닫힘 = ×1.0 · `macro_mult` 1000000, 판정 불가 = ×1.0 · `macro_mult_not_ready` 각인, 판정 불가 때 적용값 = 대표님 결정 대기, `TARGET_WEIGHT` 미적용 — 골든 `tests/plan.rs` `the_macro_dial_halves_the_budget_while_a_window_is_open`) · §5-2 스타터의 지지 근거(`CAPITAL_DECISION` `supports_below`·`planned_rungs_main`·`planned_rungs_ladder`, 지지 없음 = `supports_absent_<no_key_levels|unreadable|none_below|unstated>`; V1 사다리가 지지 없음으로 거절한 스타터는 `STARTER_REFUSED` 사유 끝에 같은 표기 — 골든 `tests/invalidation_model.rs` `no_placeable_leg_is_a_third_now_and_two_thirds_at_the_trigger` · `tests/starter_ladder.rs` `no_support_below_means_no_starter_never_an_atr_invented_ladder`) · §3-3 검색식 입력 태그(DAT-24 `scrin_*`, 등급 규칙 v4 — US 공매도 FINRA 변형은 대표님 결정 대기로 미결) · 패키지 버전 전환 보고(`stockctl packages handover`, 정본 = NO_NEW 소진 후 재버전, 공존·명시 전환은 NOT_READY).
 
@@ -129,6 +131,8 @@
 
 ## §7-1 SWING 관리 — 분기 우선순위
 
+> **2026-10-06 (STR-28)**: 정본 §7 이 보유 시간·고정 익절을 폐지했다. 아래 7.1~7.32 는 1.0.0~1.3.0 핀(`SWING_PM_V1~V3`)의 격자이고 그 lot 은 진입 시점 핀대로 관리된다. `S04_SWING_BREAKOUT@1.4.0`(`SWING_PM_V4`) 은 아래 "§7 (2026-10-06) 구조 손절선 사다리" 절(7.40~)을 따른다.
+
 `STRATEGY.md` §7-1 순서 = `rust/stock-host/src/composition/manage.rs:554` `LATTICE_ORDER` = 패키지 `STRUCTURE_FIRST_V1` `priority_order`(불일치 패키지는 `PACKAGE_UNREADABLE`). 격자 = `rust/stock-position/src/policies/mod.rs:718` `walk`.
 
 | # | 규칙 | 정본 값 | Rust 위치 | 상태 | 비고 |
@@ -168,12 +172,29 @@
 | 7.31 | §4-1 J 피라미딩 파라미터 = 패키지 키(새 정책 버전·새 패키지 버전, 기존 lot 핀 유지, 리듀서 최대 3회 = 안전 상한) | §4-1 · §7-1 | 문법 `stock-strategy/src/policy_params.rs` `PositionGrammar::SwingV2`(`pyramid_arm_mfe_r`·`pyramid_max_adds` 1..=3·`pyramid_size_ratio` 0<v<1·`pyramid_conviction_min` 0<v≤3) · 정의 `registry/policy.rs` `SWING_PM_V2@1.0.0` · 패키지 `strategies/packages/S04_SWING_BREAKOUT/1.2.0`(position_policy 2.0.0) · 러너 `manage.rs` `swing_params`·`swing_watch`(conviction = forecast `add_thr`, ⑥ defer 도 같은 문턱 — Python `add_thr` 와 같음) | IMPLEMENTED | 값 = §7-1 리터럴 그대로라 거동 불변. 골든: `stock-strategy/tests/golden_pm_v2.rs`(1.0.0·1.1.0 package hash·fingerprint 고정, 1.2.0 = 1.1.0 + position_policy 만, 범위 경계, V1 본문의 V2 키 거부, 값 변경 = 새 fingerprint) · `stock-host/tests/manage.rs` `the_package_pyramid_values_reach_the_lattice` · `the_declared_conviction_threshold_gates_the_add`(1.2/1.5 추가, 1.6 무추가) · `a_lot_far_from_every_level_decides_what_the_v1_lot_decides` |
 | 7.32 | §4-1 K 집중관찰 구간: 레벨(H·X·leg·TP rung·트리거·존 경계) ± 근접폭 진입 시 `FOCUS_ENTER`, 문제 없으면 `FOCUS_EXIT` 만, ① 은 X 구간 안에서만 | §4-1 | 커널 `stock-position/src/policies/focus.rs` · 러너 `manage.rs` "Focus"(`focus_levels`·`observe_focus`·`in_invalidation_zone`, mark_step·bar_step) · 출력 `ManageOutput::Focus` → `TickReport::focus` · sidecar `focus`(빈 값 미기록) | IMPLEMENTED(부분) | 근접폭 = `focus_band_atr` × 진입 동결 D1 ATR(0.3 [U]), 양쪽 대칭·올림. 체결 틱은 진입만, 닫힌 트리거 봉 종가가 진입·이탈(경계 깜빡임 방지). 레벨: H = 현재 stop, X = 진입 동결 구조 레벨(S04 = 베이스 존 하단, STR-27 X 모델이 생산자를 대체할 자리), leg = PLANNED/WORKING 사다리, TP = 남은 다음 rung, 트리거 = 스타터 lot 의 계획 본진입. **NOT_READY 잔여**: 존 경계 레벨 생산자 없음(종류 자리만), leg·TP·트리거 근처의 "종류별 판단(상위 TF 조회)" 은 §4-1 이 규칙을 정의하지 않아 기록만(행동 없음), `FOCUS_ENTER/EXIT` 는 틱 리포트·sidecar 에만 있고 결정 테이프·내구 원장 행이 아니다(Shadow 측정 "집중관찰 진입 대비 행동률" 은 내구 기록 필요 — STR-27). ATR 없는 lot = 구간 없음. ③ 은 구간과 무관하게 매 체결 틱. 골든: `golden_focus.rs` 7 · `manage.rs` `a_print_enters_the_stop_zone_and_only_a_close_outside_leaves_it`(재시작 보존·V1 sidecar 불변) · `the_protective_stop_fires_on_a_mark_in_either_focus_state` · 7.17 골든 |
 
+## §7 (2026-10-06) 구조 손절선 사다리 — `SWING_PM_V4` · `STRUCTURE_LADDER_V1` · S04 1.4.0 (STR-28)
+
+청산 순서 = 패키지 `STRUCTURE_LADDER_V1` `priority_order`(EXITED · DATA_BAD_HOLD · STOP_HIT · REVERSE_SIGNAL · STRUCT_TRAIL · BREAKEVEN_ARM · PYRAMID · RESCENARIO); `manage.rs` `load` 는 V4 격자에 이 순서만 받는다. 격자 = `stock-position/src/policies/mod.rs` `walk` → `walk_ladder`, 커널 `policies/ladder.rs`.
+
+| # | 규칙 | 정본 값 | Rust 위치 | 상태 | 비고 |
+|---|---|---|---|---|---|
+| 7.40 | 보유 시간으로 청산 안 함(보유 상한·time-stop·재평가 기한 없음) | §7 원칙 · §7-1d | `walk_ladder` 가 ⑦·⑧ 을 평가하지 않음 · 문법에 `time_stop_*`·`holding_limit_*` 키 없음(선언하면 컴파일 거부) | IMPLEMENTED | 골든 `tests/manage.rs` `time_alone_never_exits_a_ladder_lot`(70 거래일) · `golden_structure_ladder.rs` `a_take_profit_or_holding_key_is_not_in_the_ladder_grammar` |
+| 7.41 | 고정 익절 없음(TP1·TP2·giveback·chandelier 없음) | §7-1d | `walk_ladder` · 문법에 해당 키 없음 | IMPLEMENTED | 골든 `a_ladder_lot_takes_no_profit_and_locks_break_even_at_one_and_a_half_r`. 근거 연구: 9개 익절 규칙 모두 L0 보다 낫지 않음(`docs/research/2026-10-06-acc-factor-search/README.md` "전략 유형별 익절 규칙") |
+| 7.42 | 단계 0: H = X − 쿠션, X 위 하락 = 정상 눌림 | §7-1 · §4-1 | 1.3.0 과 같음(`SWING_SCENARIO_FACTORY_V2`, `invalidation_model()`) | IMPLEMENTED | |
+| 7.43 | 단계 1: H1 확정 저점 ≥ 평단 + 왕복비용 → 본절까지만(일봉 HL 전) | §7-1 | `ladder.rs` `raise_candidate` · `manage.rs` `ladder_facts`(`ladder_intraday_tf`, 러너 H1 보관 70봉) | IMPLEMENTED | 단위 골든 `ladder.rs` `an_intraday_low_lifts_only_to_breakeven_and_only_before_a_daily_higher_low`. 러너 골든 없음(STR-28 잔여) |
+| 7.44 | 단계 1′: MFE ≥ 1.5R → 본절(평단 + 30bp) | §7-1 | `raise_candidate` | IMPLEMENTED | 러너 골든 1,505. 30bp = KR 왕복, US 는 낮게 잡힘 [U] |
+| 7.45 | 단계 2: 일봉 HL − 0.3 × D1 ATR14 | §7-1 | `raise_candidate` · `ladder_facts`(`fractal_pivots` 좌우 2봉, 진입일부터, Wilder ATR14) | IMPLEMENTED | 러너 골든 `a_daily_higher_low_raises_the_stop_under_it`(1,476). 완료 일봉만 → 오늘 확정된 HL 은 다음 세션 첫 판정 봉에 반영(정본 §7-1 판단 시점) |
+| 7.46 | 단계 3: 과열 조임 [U, 기본 끔] | §7-1 | 없음 | NOT_READY | 측정(`CLX_TIGHT3`)에서 L0 보다 낫지 않음 — 넣지 않음 |
+| 7.47 | 구조 불타기: 손절선 ≥ 평단 ∧ 새 HL ∧ 일봉 종가·결정가 > 직전 스윙 고점 ∧ 종가 ≤ EMA20 + 3 ATR, 직전 leg × 0.5, ≤ 3, HL 하나에 1회 | §7-1b | `ladder.rs` `propose_structural_add` · `manage.rs` `ladder_add_pivot_ns` · 리듀서 "새 손절선 < 추가 매수가" | IMPLEMENTED | 러너 골든 `a_structural_add_follows_a_higher_low_and_a_close_above_the_swing_high`(50 @ 1,542, 같은 HL 재추가 0) · `no_structural_add_while_the_lot_can_still_lose`. KR 만(US 장부 미집행) |
+| 7.48 | 손절선이 평단 위일 때 터치 = 익절 기록 | §7-1 | 현재 `ProtectiveStop` 으로 기록 | NOT_READY | STR-28 잔여(귀속) |
+| 7.49 | US: 계획 target 전량청산·세션 time-stop 없음 | §7-1c | `bar_step` US target 블록이 V4 에서 생략 · 7.40 | IMPLEMENTED | 대표님 확인 "미장도 같은 원칙"(2026-10-06) |
+
 ## §7-2 · §7-3 ACCUMULATE · 승격
 
 | # | 규칙 | Rust 위치 | 상태 | 비고 |
 |---|---|---|---|---|
-| 7.28 | ACC 편입·트랜치·재평가·청산 사유 ①~④ | `plan.rs:2107` 거부(`ACCUMULATE_UNMANAGED`) · `manage.rs` `NO_STOP_ACCUMULATE` | NOT_READY | STR-23 대표님 결정 4건(발견 규칙·승격 입력·W1 200봉·보유율 원천) |
-| 7.29 | §7-3 승격(TP1 ∧ HIDDEN_GEM ≥ 3 ∧ 시장 방향) | `PROMOTION.SWING_TO_ACCUMULATE` 생산자 없음 | NOT_READY | 같은 결정 |
+| 7.28 | ACC 편입·트랜치·재평가·청산 사유 ①~④ | `plan.rs:2107` 거부(`ACCUMULATE_UNMANAGED`) · `manage.rs` `NO_STOP_ACCUMULATE` | N/A | **2026-10-06 폐지**(정본 §7-2: 장투 = 관리 결과, ACC Shadow 제외) |
+| 7.29 | §7-3 승격(TP1 ∧ HIDDEN_GEM ≥ 3 ∧ 시장 방향) | `PROMOTION.SWING_TO_ACCUMULATE` 생산자 없음 | N/A | **2026-10-06 폐지**(정본 §7-3 삭제) |
 | 7.30 | 강등 금지·손실 중 승격 금지 | `stock-position/src/error.rs` `SleeveDowngrade`·`PromotionWhileLosing` | PRESENT | 불변식만 |
 
 ## §8 리스크·서킷
