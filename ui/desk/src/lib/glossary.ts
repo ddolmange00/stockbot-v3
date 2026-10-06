@@ -1679,6 +1679,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     DISCLOSURE_BLOCK_RISK: '공시 차단 위험',
     DISCLOSURE_WARN_RISK: '공시 경고',
     SHORT_SURGE_RISK: '공매도 급증',
+    SHORT_SURGE_PROXY: '공매도 급증 추정(대차·공매도 체결)',
     FOREIGN_MEMBER_DISTRIBUTION: '외국인 분산매도',
     FUND_QUALITY_WEAK: '펀더 약함',
     SUE_EARNINGS_DRIFT_DOWN: '실적 하향 드리프트',
