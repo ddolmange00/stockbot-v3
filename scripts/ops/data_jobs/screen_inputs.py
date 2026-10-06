@@ -63,6 +63,12 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None) -> int:
                "--mode", "commit"]  # fmt: skip
     if args.families:
         command += ["--families", args.families]
+    return run_compute(command, log)
+
+
+def run_compute(command: list[str], log) -> int:
+    """``stock-analysis <verb> …`` 한 번 — 출력은 job 로그로, 종료코드는 job 종료코드로(``setup_facts`` 도 쓴다)."""
+    verb = command[1]
     started = time.monotonic()
     try:
         proc = subprocess.run(
@@ -75,11 +81,11 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None) -> int:
             timeout=TIMEOUT_SECONDS,
         )
     except subprocess.TimeoutExpired:
-        log(f"stock-analysis screen-inputs 시간 초과({TIMEOUT_SECONDS}s)")
+        log(f"stock-analysis {verb} 시간 초과({TIMEOUT_SECONDS}s)")
         return rd.EXIT_SOURCE
     for line in (proc.stdout + proc.stderr).splitlines():
         log(line)
-    log(f"stock-analysis screen-inputs exit={proc.returncode} ({time.monotonic() - started:.1f}s)")
+    log(f"stock-analysis {verb} exit={proc.returncode} ({time.monotonic() - started:.1f}s)")
     return EXIT_OF.get(proc.returncode, rd.EXIT_SOURCE)
 
 
