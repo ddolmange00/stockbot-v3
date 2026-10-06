@@ -22,6 +22,7 @@
 //! | `corporate_actions` | `corporate_actions.v1` | [`corporate_actions_schema`] |
 //! | `relations` | `relations.v1` | [`relations_schema`] |
 //! | `daily_values` | `daily_values.v1` | [`daily_values_schema`] — per-session values beside the bars, keyed by ticker |
+//! | `investor_flows` | `investor_flows.v1` | [`investor_flows_schema`] — KR sessions by investor type, keyed by ticker (DAT-29) |
 //! | `quotes` | `quotes.v1` | [`quotes_schema_v1`] (this module) |
 //! | `quotes` | `quotes.v2` | [`quotes_schema_v2`] — additive top-five depth sums |
 //! | `vi_state` | `vi_state.v1` | [`vi_state_schema_v1`] — the collector's polled KRX VI state (`stock_stream::vi`) |
@@ -61,7 +62,7 @@ use arrow::datatypes::{DataType, Field, Schema};
 use stock_domain::arrow_schema::{
     Timeframe, bars_schema, bars_schema_v2, candidates_schema, corporate_actions_schema,
     daily_values_schema, decisions_schema, events_schema, features_schema, fundamentals_schema,
-    relations_schema, symbol_master_schema,
+    investor_flows_schema, relations_schema, symbol_master_schema,
 };
 use stock_domain::canonical;
 use stock_domain::feature_rows;
@@ -121,6 +122,9 @@ pub const RELATIONS_V1: &str = "relations.v1";
 /// Per-session values beside the bars, keyed by ticker, first contract
 /// (`stock_domain::canonical::DAILY_VALUES_DATASET`).
 pub const DAILY_VALUES_V1: &str = "daily_values.v1";
+/// KR sessions by investor type, keyed by ticker, first contract
+/// (`stock_domain::canonical::INVESTOR_FLOWS_DATASET`, DAT-29).
+pub const INVESTOR_FLOWS_V1: &str = "investor_flows.v1";
 /// End-of-second top of book of the HOT stream, first contract
 /// (`stock_stream::quotes`).
 pub const QUOTES_V1: &str = "quotes.v1";
@@ -135,7 +139,7 @@ pub const VI_STATE_DATASET: &str = "vi_state";
 pub const VI_STATE_V1: &str = "vi_state.v1";
 
 /// Datasets this build can read or write, with every version it understands.
-pub const KNOWN: [(&str, &[&str]); 37] = [
+pub const KNOWN: [(&str, &[&str]); 38] = [
     ("bars", &[BARS_V1, BARS_V2]),
     // Extended-session (pre-/after-market) minutes: the `bars` columns, kept
     // out of `bars` whose minutes every reader takes as the regular session
@@ -164,6 +168,7 @@ pub const KNOWN: [(&str, &[&str]); 37] = [
     ),
     (canonical::RELATIONS_DATASET, &[RELATIONS_V1]),
     (canonical::DAILY_VALUES_DATASET, &[DAILY_VALUES_V1]),
+    (canonical::INVESTOR_FLOWS_DATASET, &[INVESTOR_FLOWS_V1]),
     ("quotes", &[QUOTES_V1, QUOTES_V2]),
     // The collector's polled KRX VI state: what the runner's §5-1 X-3 hold reads.
     (VI_STATE_DATASET, &[VI_STATE_V1]),
@@ -365,6 +370,7 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
         }
         (canonical::RELATIONS_DATASET, RELATIONS_V1) => Ok(relations_schema()),
         (canonical::DAILY_VALUES_DATASET, DAILY_VALUES_V1) => Ok(daily_values_schema()),
+        (canonical::INVESTOR_FLOWS_DATASET, INVESTOR_FLOWS_V1) => Ok(investor_flows_schema()),
         ("quotes", QUOTES_V1) => Ok(quotes_schema_v1()),
         ("quotes", QUOTES_V2) => Ok(quotes_schema_v2()),
         (VI_STATE_DATASET, VI_STATE_V1) => Ok(vi_state_schema_v1()),
@@ -449,6 +455,8 @@ pub fn validate_rows(
         canonical::RELATIONS_DATASET => canonical::validate_relations_batches(batches)
             .and_then(|()| canonical::validate_partition(dataset, partition, batches)),
         canonical::DAILY_VALUES_DATASET => canonical::validate_daily_values_batches(batches)
+            .and_then(|()| canonical::validate_partition(dataset, partition, batches)),
+        canonical::INVESTOR_FLOWS_DATASET => canonical::validate_investor_flows_batches(batches)
             .and_then(|()| canonical::validate_partition(dataset, partition, batches)),
         FEATURES_DATASET => feature_rows::validate_features_batches(batches)
             .and_then(|()| feature_rows::validate_features_partition(partition, batches)),

@@ -47,7 +47,7 @@ use sha2::{Digest, Sha256};
 
 use crate::arrow_schema::{
     corporate_actions_schema, daily_values_schema, events_schema, fundamentals_schema,
-    relations_schema,
+    investor_flows_schema, relations_schema,
 };
 use crate::error::DomainError;
 use crate::market::MarketId;
@@ -111,6 +111,69 @@ pub const fn daily_value_basis(market: MarketId) -> &'static str {
         MarketId::Us => "CONSOLIDATED",
     }
 }
+
+/// Dataset name of `investor_flows.v1`: one source's statement of a KR
+/// session's trading by investor type for one instrument (`plan/DAT.md`
+/// DAT-29, lead-approved 2026-10-06).
+///
+/// # Shape
+///
+/// One wide row per (ticker, session, revision): for each of the
+/// [`INVESTOR_FLOW_GROUPS`] the bought and sold share counts (raw shares, never
+/// adjusted for a corporate action — the volume the session traded), the bought
+/// and sold amounts and the source's own net amount. Amounts are **KRW**: a
+/// source stating them in millions (KIS `FHPTJ04160001` `*_tr_pbmn`) is
+/// multiplied exactly at write and says so in `source_value_unit`
+/// ([`INVESTOR_FLOW_VALUE_UNITS`]). The net share count is not stored — it is
+/// buy − sell exactly for every group (measured 2026-10-06 over the 2010~
+/// backfill); the net amount is, because the source rounds each amount to a
+/// million on its own, so net − (buy − sell) may be one unit off.
+///
+/// # Keyed by the ticker
+///
+/// Like `daily_values` ([`DAILY_VALUES_DATASET`], "Keyed by the ticker, not a
+/// permanent id"): `instrument_id` is the raw ticker ([`ID_SCHEME_TICKER`]),
+/// `permanent_id` stays NULL until a point-in-time resolution exists.
+///
+/// # Acquisition
+///
+/// [`INVESTOR_FLOW_ACQUISITIONS`]: `DAILY` = the regular collection after the
+/// session settled; `BACKFILL` = a later bulk fetch of past sessions, whose
+/// values nobody held at the time. A live or replay reader reads every row by
+/// its `ingested_at_ns` only; a research reader may place a `BACKFILL` row at
+/// its session's settlement, and states that it did.
+pub const INVESTOR_FLOWS_DATASET: &str = "investor_flows";
+/// The investor groups of an `investor_flows` row, in column order.
+pub const INVESTOR_FLOW_GROUPS: [&str; 15] = [
+    "foreign",
+    "foreign_registered",
+    "foreign_unregistered",
+    "individual",
+    "institution",
+    "securities",
+    "investment_trust",
+    "private_fund",
+    "bank",
+    "insurance",
+    "merchant_bank",
+    "pension",
+    "other_financial",
+    "other_corporation",
+    "other",
+];
+/// The per-group fields of an `investor_flows` row, in column order
+/// (`<group>_<field>`).
+pub const INVESTOR_FLOW_FIELDS: [&str; 5] = [
+    "buy_qty",
+    "sell_qty",
+    "buy_value",
+    "sell_value",
+    "net_value",
+];
+/// The units a source states its amounts in.
+pub const INVESTOR_FLOW_VALUE_UNITS: [&str; 2] = ["KRW", "KRW_MILLION"];
+/// How a row was acquired ([`INVESTOR_FLOWS_DATASET`], "Acquisition").
+pub const INVESTOR_FLOW_ACQUISITIONS: [&str; 2] = ["DAILY", "BACKFILL"];
 
 /// Nanoseconds in one day. Used only to recognise a fabricated midnight and to
 /// place a nanosecond instant on the UTC calendar.
@@ -654,6 +717,71 @@ pub struct DailyValueRow<'a> {
     /// Revision, starting at 0.
     pub revision: u32,
     /// Prior `value_id` this row restates.
+    pub supersedes: Option<&'a str>,
+}
+
+/// One investor group's trading of a session (`investor_flows.v1`); `None` =
+/// the source left the field blank (never 0).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FlowGroup {
+    /// Shares bought.
+    pub buy_qty: Option<i64>,
+    /// Shares sold.
+    pub sell_qty: Option<i64>,
+    /// KRW bought.
+    pub buy_value: Option<i64>,
+    /// KRW sold.
+    pub sell_value: Option<i64>,
+    /// The source's own net KRW (bought − sold, each rounded by the source).
+    pub net_value: Option<i64>,
+}
+
+impl FlowGroup {
+    /// Net shares (bought − sold), when both are stated.
+    pub fn net_qty(&self) -> Option<i64> {
+        Some(self.buy_qty? - self.sell_qty?)
+    }
+}
+
+/// One session of one instrument by investor type (`investor_flows.v1`,
+/// [`INVESTOR_FLOWS_DATASET`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InvestorFlowRow<'a> {
+    /// Immutable row identity ([`investor_flow_id`]).
+    pub flow_id: &'a str,
+    /// `KR`.
+    pub market: &'a str,
+    /// The raw ticker, as `bars` keys the session's bar.
+    pub instrument_id: &'a str,
+    /// [`ID_SCHEME_TICKER`].
+    pub id_scheme: &'a str,
+    /// The permanent id, only from a point-in-time resolution.
+    pub permanent_id: Option<&'a str>,
+    /// The market-local session.
+    pub session_date: i32,
+    /// Provider id (`[a-z0-9]+(_[a-z0-9]+)*`).
+    pub source_id: &'a str,
+    /// The provider's request (TR id) the row was read from.
+    pub source_request: &'a str,
+    /// One of [`INVESTOR_FLOW_VALUE_UNITS`]: the unit the source stated.
+    pub source_value_unit: &'a str,
+    /// One of [`INVESTOR_FLOW_ACQUISITIONS`].
+    pub acquisition: &'a str,
+    /// Digest-bearing identity of the response the row was read from.
+    pub source_revision: &'a str,
+    /// The groups, in [`INVESTOR_FLOW_GROUPS`] order.
+    pub groups: [FlowGroup; 15],
+    /// The session's completion.
+    pub occurred_at_ns: i64,
+    /// When the response was received.
+    pub available_at_ns: i64,
+    /// Our receipt / normalize time.
+    pub ingested_at_ns: i64,
+    /// [`Quality`] code.
+    pub quality: &'a str,
+    /// Revision, starting at 0.
+    pub revision: u32,
+    /// Prior `flow_id` this row restates.
     pub supersedes: Option<&'a str>,
 }
 
@@ -1811,6 +1939,162 @@ pub fn validate_daily_value_row(row: &DailyValueRow<'_>) -> Result<(), DomainErr
     Ok(())
 }
 
+/// The `flow_id` of an `investor_flows` row: source, market, ticker, session and
+/// revision — a re-observation is the same row, a restatement a new one.
+pub fn investor_flow_id(
+    source_id: &str,
+    market: &str,
+    instrument_id: &str,
+    session_iso: &str,
+    revision: u32,
+) -> String {
+    format!("{source_id}:{market}:{instrument_id}:{session_iso}:{revision}")
+}
+
+/// KRW per one unit of `source_value_unit`.
+fn flow_unit_krw(unit: &str) -> Option<i64> {
+    match unit {
+        "KRW" => Some(1),
+        "KRW_MILLION" => Some(1_000_000),
+        _ => None,
+    }
+}
+
+/// Validates one `investor_flows.v1` row ([`INVESTOR_FLOWS_DATASET`]).
+pub fn validate_investor_flow_row(row: &InvestorFlowRow<'_>) -> Result<(), DomainError> {
+    let market = MarketId::from_code(row.market)
+        .map_err(|_| invalid("market", format!("{:?} is not KR or US", row.market)))?;
+    if market != MarketId::Kr {
+        return Err(invalid(
+            "market",
+            "investor_flows states KR sessions only (no US source states trading by investor type)",
+        ));
+    }
+    require_ticker("instrument_id", row.instrument_id)?;
+    if row.id_scheme != ID_SCHEME_TICKER {
+        return Err(invalid(
+            "id_scheme",
+            format!(
+                "{:?} — an investor_flows row is keyed by the ticker ({ID_SCHEME_TICKER})",
+                row.id_scheme
+            ),
+        ));
+    }
+    if let Some(id) = row.permanent_id {
+        require_instrument_id("permanent_id", id)?;
+        if market_id_of(id)? != market {
+            return Err(invalid(
+                "permanent_id",
+                format!("{id:?} is not an id of market {}", row.market),
+            ));
+        }
+    }
+    let session_iso = date32_to_iso(row.session_date)
+        .map_err(|_| invalid("session_date", "not a calendar date"))?;
+    require_text("source_id", row.source_id)?;
+    if !crate::lake::is_feature_set(row.source_id) {
+        return Err(invalid(
+            "source_id",
+            format!("{:?} is not [a-z0-9]+(_[a-z0-9]+)*", row.source_id),
+        ));
+    }
+    require_text("source_request", row.source_request)?;
+    let unit = flow_unit_krw(row.source_value_unit).ok_or_else(|| {
+        invalid(
+            "source_value_unit",
+            format!(
+                "unknown unit {:?} (one of {})",
+                row.source_value_unit,
+                codes(&INVESTOR_FLOW_VALUE_UNITS)
+            ),
+        )
+    })?;
+    if !INVESTOR_FLOW_ACQUISITIONS.contains(&row.acquisition) {
+        return Err(invalid(
+            "acquisition",
+            format!(
+                "unknown acquisition {:?} (one of {})",
+                row.acquisition,
+                codes(&INVESTOR_FLOW_ACQUISITIONS)
+            ),
+        ));
+    }
+    require_text("source_revision", row.source_revision)?;
+    for (name, group) in INVESTOR_FLOW_GROUPS.iter().zip(&row.groups) {
+        let field = |f: &str| format!("{name}_{f}");
+        for (f, v) in [("buy_qty", group.buy_qty), ("sell_qty", group.sell_qty)] {
+            if v.is_some_and(|v| v < 0) {
+                return Err(invalid(&field(f), "a share count is never negative"));
+            }
+        }
+        for (f, v) in [
+            ("buy_value", group.buy_value),
+            ("sell_value", group.sell_value),
+            ("net_value", group.net_value),
+        ] {
+            let Some(v) = v else { continue };
+            if f != "net_value" && v < 0 {
+                return Err(invalid(
+                    &field(f),
+                    "an amount bought or sold is never negative",
+                ));
+            }
+            if v % unit != 0 {
+                return Err(invalid(
+                    &field(f),
+                    format!("{v} KRW is not a whole {}", row.source_value_unit),
+                ));
+            }
+        }
+        if let (Some(buy), Some(sell), Some(net)) =
+            (group.buy_value, group.sell_value, group.net_value)
+        {
+            // The source rounds each amount by itself: one unit apart at most.
+            if (net - (buy - sell)).abs() > unit {
+                return Err(invalid(
+                    &field("net_value"),
+                    format!(
+                        "{net} is more than one {} away from bought − sold ({})",
+                        row.source_value_unit,
+                        buy - sell
+                    ),
+                ));
+            }
+        }
+    }
+    if local_day_of_instant(market, row.occurred_at_ns) != i64::from(row.session_date) {
+        return Err(invalid(
+            "occurred_at_ns",
+            format!("is not on the session {session_iso} (market-local)"),
+        ));
+    }
+    if row.available_at_ns < row.occurred_at_ns {
+        return Err(invalid(
+            "available_at_ns",
+            "received before the session completed",
+        ));
+    }
+    if row.ingested_at_ns < row.available_at_ns {
+        return Err(invalid("ingested_at_ns", "ingested before it was received"));
+    }
+    require_quality("quality", row.quality)?;
+    validate_revision(row.flow_id, row.revision, row.supersedes)?;
+    let expected = investor_flow_id(
+        row.source_id,
+        row.market,
+        row.instrument_id,
+        &session_iso,
+        row.revision,
+    );
+    if row.flow_id != expected {
+        return Err(invalid(
+            "flow_id",
+            format!("{:?} — the row's own fields make {expected:?}", row.flow_id),
+        ));
+    }
+    Ok(())
+}
+
 // ── batch validation ───────────────────────────────────────────────────────
 
 pub(crate) fn column<'a, T: 'static>(
@@ -2294,6 +2578,97 @@ impl<'a> DailyValueColumns<'a> {
     }
 }
 
+struct InvestorFlowColumns<'a> {
+    flow_id: &'a StringArray,
+    market: &'a StringArray,
+    instrument_id: &'a StringArray,
+    id_scheme: &'a StringArray,
+    permanent_id: &'a StringArray,
+    session_date: &'a Date32Array,
+    source_id: &'a StringArray,
+    source_request: &'a StringArray,
+    source_value_unit: &'a StringArray,
+    acquisition: &'a StringArray,
+    source_revision: &'a StringArray,
+    /// Per group, the [`INVESTOR_FLOW_FIELDS`] columns.
+    groups: Vec<[&'a Int64Array; 5]>,
+    occurred_at_ns: &'a Int64Array,
+    available_at_ns: &'a Int64Array,
+    ingested_at_ns: &'a Int64Array,
+    quality: &'a StringArray,
+    revision: &'a UInt32Array,
+    supersedes: &'a StringArray,
+}
+
+impl<'a> InvestorFlowColumns<'a> {
+    fn new(batch: &'a RecordBatch) -> Result<Self, DomainError> {
+        let mut groups = Vec::with_capacity(INVESTOR_FLOW_GROUPS.len());
+        for group in INVESTOR_FLOW_GROUPS {
+            let col = |f: &str| column::<Int64Array>(batch, &format!("{group}_{f}"));
+            groups.push([
+                col(INVESTOR_FLOW_FIELDS[0])?,
+                col(INVESTOR_FLOW_FIELDS[1])?,
+                col(INVESTOR_FLOW_FIELDS[2])?,
+                col(INVESTOR_FLOW_FIELDS[3])?,
+                col(INVESTOR_FLOW_FIELDS[4])?,
+            ]);
+        }
+        Ok(InvestorFlowColumns {
+            flow_id: column(batch, "flow_id")?,
+            market: column(batch, "market")?,
+            instrument_id: column(batch, "instrument_id")?,
+            id_scheme: column(batch, "id_scheme")?,
+            permanent_id: column(batch, "permanent_id")?,
+            session_date: column(batch, "session_date")?,
+            source_id: column(batch, "source_id")?,
+            source_request: column(batch, "source_request")?,
+            source_value_unit: column(batch, "source_value_unit")?,
+            acquisition: column(batch, "acquisition")?,
+            source_revision: column(batch, "source_revision")?,
+            groups,
+            occurred_at_ns: column(batch, "occurred_at_ns")?,
+            available_at_ns: column(batch, "available_at_ns")?,
+            ingested_at_ns: column(batch, "ingested_at_ns")?,
+            quality: column(batch, "quality")?,
+            revision: column(batch, "revision")?,
+            supersedes: column(batch, "supersedes")?,
+        })
+    }
+
+    fn row(&self, index: usize) -> Result<InvestorFlowRow<'a>, DomainError> {
+        let mut groups = [FlowGroup::default(); 15];
+        for (slot, cols) in groups.iter_mut().zip(&self.groups) {
+            *slot = FlowGroup {
+                buy_qty: opt_number(cols[0], index),
+                sell_qty: opt_number(cols[1], index),
+                buy_value: opt_number(cols[2], index),
+                sell_value: opt_number(cols[3], index),
+                net_value: opt_number(cols[4], index),
+            };
+        }
+        Ok(InvestorFlowRow {
+            flow_id: text(self.flow_id, index, "flow_id")?,
+            market: text(self.market, index, "market")?,
+            instrument_id: text(self.instrument_id, index, "instrument_id")?,
+            id_scheme: text(self.id_scheme, index, "id_scheme")?,
+            permanent_id: opt_text(self.permanent_id, index),
+            session_date: number(self.session_date, index, "session_date")?,
+            source_id: text(self.source_id, index, "source_id")?,
+            source_request: text(self.source_request, index, "source_request")?,
+            source_value_unit: text(self.source_value_unit, index, "source_value_unit")?,
+            acquisition: text(self.acquisition, index, "acquisition")?,
+            source_revision: text(self.source_revision, index, "source_revision")?,
+            groups,
+            occurred_at_ns: number(self.occurred_at_ns, index, "occurred_at_ns")?,
+            available_at_ns: number(self.available_at_ns, index, "available_at_ns")?,
+            ingested_at_ns: number(self.ingested_at_ns, index, "ingested_at_ns")?,
+            quality: text(self.quality, index, "quality")?,
+            revision: number(self.revision, index, "revision")?,
+            supersedes: opt_text(self.supersedes, index),
+        })
+    }
+}
+
 // ── cross-row rules ────────────────────────────────────────────────────────
 
 /// Length-framed join, so that two different field lists can never produce the
@@ -2352,6 +2727,17 @@ fn daily_value_logical_key(row: &DailyValueRow<'_>) -> String {
         row.instrument_id,
         &row.session_date.to_string(),
         row.metric_id,
+    ])
+}
+
+/// One source's statement of one ticker's session by investor type, without
+/// the revision.
+fn investor_flow_logical_key(row: &InvestorFlowRow<'_>) -> String {
+    logical_key(&[
+        row.source_id,
+        row.market,
+        row.instrument_id,
+        &row.session_date.to_string(),
     ])
 }
 
@@ -2680,6 +3066,50 @@ pub fn validate_daily_values_batches(batches: &[RecordBatch]) -> Result<(), Doma
     lineage.resolve("value_id")
 }
 
+/// Hands every row of a committed `investor_flows.v1` batch to `visit`, in
+/// batch order, after the per-row validation a commit runs.
+pub fn visit_investor_flow_rows(
+    batch: &RecordBatch,
+    mut visit: impl FnMut(&InvestorFlowRow<'_>) -> Result<(), DomainError>,
+) -> Result<(), DomainError> {
+    let columns = InvestorFlowColumns::new(batch)?;
+    for position in 0..batch.num_rows() {
+        let row = columns.row(position).map_err(|err| at_row(position, err))?;
+        validate_investor_flow_row(&row).map_err(|err| at_row(position, err))?;
+        visit(&row)?;
+    }
+    Ok(())
+}
+
+/// Validates every row of an `investor_flows.v1` batch.
+pub fn validate_investor_flows_batch(batch: &RecordBatch) -> Result<(), DomainError> {
+    validate_investor_flows_batches(std::slice::from_ref(batch))
+}
+
+/// Validates every row of every `investor_flows.v1` batch of one commit
+/// request, plus one row per (logical session, revision) and in-request lineage.
+pub fn validate_investor_flows_batches(batches: &[RecordBatch]) -> Result<(), DomainError> {
+    let mut lineage = Lineage::new();
+    let mut index = 0;
+    for batch in batches {
+        let columns = InvestorFlowColumns::new(batch)?;
+        for position in 0..batch.num_rows() {
+            let row = columns.row(position).map_err(|err| at_row(index, err))?;
+            validate_investor_flow_row(&row).map_err(|err| at_row(index, err))?;
+            lineage.observe(
+                index,
+                row.flow_id,
+                investor_flow_logical_key(&row),
+                row.revision,
+                row.supersedes,
+                true,
+            )?;
+            index += 1;
+        }
+    }
+    lineage.resolve("flow_id")
+}
+
 // ── lineage across generations ─────────────────────────────────────────────
 
 /// A row of a commit request whose `supersedes` names a row the request does
@@ -2714,6 +3144,7 @@ pub fn has_supersedes_lineage(dataset: &str) -> bool {
             | CORPORATE_ACTIONS_DATASET
             | RELATIONS_DATASET
             | DAILY_VALUES_DATASET
+            | INVESTOR_FLOWS_DATASET
     )
 }
 
@@ -2782,6 +3213,19 @@ fn lineage_rows(dataset: &str, batches: &[RecordBatch]) -> Result<Vec<LineageRow
                     out.push((
                         row.value_id.to_owned(),
                         daily_value_logical_key(&row),
+                        row.revision,
+                        row.supersedes.map(str::to_owned),
+                    ));
+                    index += 1;
+                }
+            }
+            INVESTOR_FLOWS_DATASET => {
+                let columns = InvestorFlowColumns::new(batch)?;
+                for position in 0..batch.num_rows() {
+                    let row = columns.row(position).map_err(|err| at_row(index, err))?;
+                    out.push((
+                        row.flow_id.to_owned(),
+                        investor_flow_logical_key(&row),
                         row.revision,
                         row.supersedes.map(str::to_owned),
                     ));
@@ -3073,6 +3517,20 @@ pub fn validate_partition(
             }
             DAILY_VALUES_DATASET => {
                 let columns = DailyValueColumns::new(batch)?;
+                for position in 0..batch.num_rows() {
+                    let row = columns.row(position).map_err(|err| at_row(index, err))?;
+                    check_partition(
+                        index,
+                        partition,
+                        row.market,
+                        row.session_date,
+                        "session_date",
+                    )?;
+                    index += 1;
+                }
+            }
+            INVESTOR_FLOWS_DATASET => {
+                let columns = InvestorFlowColumns::new(batch)?;
                 for position in 0..batch.num_rows() {
                     let row = columns.row(position).map_err(|err| at_row(index, err))?;
                     check_partition(
@@ -3391,6 +3849,45 @@ pub fn daily_values_batch(rows: &[DailyValueRow<'_>]) -> Result<RecordBatch, Dom
     ];
     let encoded = batch(daily_values_schema(), columns)?;
     validate_daily_values_batch(&encoded)?;
+    Ok(encoded)
+}
+
+/// Encodes `investor_flows.v1` rows (validated first, then as a batch).
+pub fn investor_flows_batch(rows: &[InvestorFlowRow<'_>]) -> Result<RecordBatch, DomainError> {
+    require_rows(rows.len())?;
+    for (index, row) in rows.iter().enumerate() {
+        validate_investor_flow_row(row).map_err(|err| at_row(index, err))?;
+    }
+    let mut columns: Vec<ArrayRef> = vec![
+        utf8(rows.iter().map(|row| row.flow_id)),
+        utf8(rows.iter().map(|row| row.market)),
+        utf8(rows.iter().map(|row| row.instrument_id)),
+        utf8(rows.iter().map(|row| row.id_scheme)),
+        opt_utf8(rows.iter().map(|row| row.permanent_id)),
+        date32(rows.iter().map(|row| row.session_date)),
+        utf8(rows.iter().map(|row| row.source_id)),
+        utf8(rows.iter().map(|row| row.source_request)),
+        utf8(rows.iter().map(|row| row.source_value_unit)),
+        utf8(rows.iter().map(|row| row.acquisition)),
+        utf8(rows.iter().map(|row| row.source_revision)),
+    ];
+    for g in 0..INVESTOR_FLOW_GROUPS.len() {
+        columns.push(opt_i64(rows.iter().map(|row| row.groups[g].buy_qty)));
+        columns.push(opt_i64(rows.iter().map(|row| row.groups[g].sell_qty)));
+        columns.push(opt_i64(rows.iter().map(|row| row.groups[g].buy_value)));
+        columns.push(opt_i64(rows.iter().map(|row| row.groups[g].sell_value)));
+        columns.push(opt_i64(rows.iter().map(|row| row.groups[g].net_value)));
+    }
+    columns.extend([
+        i64(rows.iter().map(|row| row.occurred_at_ns)),
+        i64(rows.iter().map(|row| row.available_at_ns)),
+        i64(rows.iter().map(|row| row.ingested_at_ns)),
+        utf8(rows.iter().map(|row| row.quality)),
+        u32(rows.iter().map(|row| row.revision)),
+        opt_utf8(rows.iter().map(|row| row.supersedes)),
+    ]);
+    let encoded = batch(investor_flows_schema(), columns)?;
+    validate_investor_flows_batch(&encoded)?;
     Ok(encoded)
 }
 

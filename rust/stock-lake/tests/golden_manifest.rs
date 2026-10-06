@@ -601,6 +601,7 @@ fn the_symbol_master_dataset_is_registered() {
             "relations",
             // A session's official traded value beside its bar, keyed by ticker.
             "daily_values",
+            "investor_flows",
             "quotes",
             // `stock_stream::vi`: the polled KRX VI state (STRATEGY.md §5-1 X-3).
             "vi_state",

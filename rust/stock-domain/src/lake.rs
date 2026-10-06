@@ -513,6 +513,24 @@ pub fn daily_values_partition(market: MarketId, session_iso: &str) -> Result<Str
     ))
 }
 
+/// Partition directory of one market's `investor_flows.v1` rows for the year
+/// of their session (`crate::canonical::INVESTOR_FLOWS_DATASET`).
+///
+/// ```text
+/// lake/canonical/investor_flows/market=KR/period=2026
+/// ```
+pub fn investor_flows_partition(
+    market: MarketId,
+    session_iso: &str,
+) -> Result<String, DomainError> {
+    let period = canonical_period(session_iso)?;
+    Ok(format!(
+        "{LAKE_CANONICAL}/{}/{}",
+        crate::canonical::INVESTOR_FLOWS_DATASET,
+        canonical_partition_segment(market.code(), &period.label)
+    ))
+}
+
 /// Market segment of an events partition that belongs to no single market.
 pub const MARKETWIDE: &str = "GLOBAL";
 

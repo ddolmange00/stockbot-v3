@@ -429,6 +429,45 @@ pub fn daily_values_schema() -> Schema {
     ])
 }
 
+/// One source's statement of a KR session by investor type for one instrument
+/// (`investor_flows.v1`, `crate::canonical` — shape, units and acquisition).
+/// Per group of `INVESTOR_FLOW_GROUPS`: `<group>_buy_qty` · `_sell_qty` (raw
+/// shares) · `_buy_value` · `_sell_value` · `_net_value` (KRW), all nullable
+/// (a blank source field is NULL, never 0).
+pub fn investor_flows_schema() -> Schema {
+    let mut fields = vec![
+        Field::new("flow_id", DataType::Utf8, false),
+        Field::new("market", DataType::Utf8, false),
+        Field::new("instrument_id", DataType::Utf8, false),
+        Field::new("id_scheme", DataType::Utf8, false),
+        Field::new("permanent_id", DataType::Utf8, true),
+        Field::new("session_date", DataType::Date32, false),
+        Field::new("source_id", DataType::Utf8, false),
+        Field::new("source_request", DataType::Utf8, false),
+        Field::new("source_value_unit", DataType::Utf8, false),
+        Field::new("acquisition", DataType::Utf8, false),
+        Field::new("source_revision", DataType::Utf8, false),
+    ];
+    for group in crate::canonical::INVESTOR_FLOW_GROUPS {
+        for field in crate::canonical::INVESTOR_FLOW_FIELDS {
+            fields.push(Field::new(
+                format!("{group}_{field}"),
+                DataType::Int64,
+                true,
+            ));
+        }
+    }
+    fields.extend([
+        Field::new("occurred_at_ns", DataType::Int64, false),
+        Field::new("available_at_ns", DataType::Int64, false),
+        Field::new("ingested_at_ns", DataType::Int64, false),
+        Field::new("quality", DataType::Utf8, false),
+        Field::new("revision", DataType::UInt32, false),
+        Field::new("supersedes", DataType::Utf8, true),
+    ]);
+    Schema::new(fields)
+}
+
 /// Durable decision transitions (`ARCHITECTURE.md` §8 event sourcing).
 ///
 /// `ordering_seq` is the causal engine sequence; the four `pit_*` columns keep
