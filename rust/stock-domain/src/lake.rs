@@ -513,21 +513,26 @@ pub fn daily_values_partition(market: MarketId, session_iso: &str) -> Result<Str
     ))
 }
 
-/// Partition directory of one market's `investor_flows.v1` rows for the year
-/// of their session (`crate::canonical::INVESTOR_FLOWS_DATASET`).
+/// Partition directory of one market's `investor_flows.v1` rows for the
+/// **month** of their session (`crate::canonical::INVESTOR_FLOWS_DATASET`) —
+/// unlike the year grain of the other canonical sources: a commit is a full
+/// snapshot of its partition, and one KR year is ~675k wide rows, so the daily
+/// collection rewrites a month (~56k), not a year.
 ///
 /// ```text
-/// lake/canonical/investor_flows/market=KR/period=2026
+/// lake/canonical/investor_flows/market=KR/period=2026-09
 /// ```
 pub fn investor_flows_partition(
     market: MarketId,
     session_iso: &str,
 ) -> Result<String, DomainError> {
-    let period = canonical_period(session_iso)?;
+    if !is_iso_date(session_iso) {
+        return Err(DomainError::InvalidDate);
+    }
     Ok(format!(
         "{LAKE_CANONICAL}/{}/{}",
         crate::canonical::INVESTOR_FLOWS_DATASET,
-        canonical_partition_segment(market.code(), &period.label)
+        canonical_partition_segment(market.code(), &session_iso[..7])
     ))
 }
 

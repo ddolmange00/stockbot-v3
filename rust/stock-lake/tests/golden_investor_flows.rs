@@ -2,7 +2,7 @@
 //! investor type for one instrument, keyed by the ticker like the bars
 //! (`stock_domain::canonical::INVESTOR_FLOWS_DATASET`, `plan/DAT.md` DAT-29).
 //!
-//! The rows round-trip through Parquet under `market=KR/period=<session year>`;
+//! The rows round-trip through Parquet under `market=KR/period=<session month>`;
 //! a restatement is the next revision proven against the committed generation;
 //! amounts are KRW, whole multiples of the source's stated unit, the source's
 //! net amount within one unit of bought − sold; a US row, a row filed under
@@ -29,7 +29,7 @@ const SESSION: i32 = 20_710;
 const CLOSED: i64 = 1_789_367_400_000_000_000;
 /// 2026-09-14 18:40 KST, when the response was received (after settlement).
 const RECEIVED: i64 = CLOSED + 190 * 60 * 1_000_000_000;
-const PARTITION: &str = "market=KR/period=2026";
+const PARTITION: &str = "market=KR/period=2026-09";
 const MILLION: i64 = 1_000_000;
 
 fn commit(
@@ -110,7 +110,7 @@ fn id(revision: u32) -> String {
 }
 
 #[test]
-fn flows_round_trip_under_their_session_year() {
+fn flows_round_trip_under_their_session_month() {
     let root = TempRoot::new("investor-flows-round-trip");
     let first = id(0);
     assert_eq!(first, "kis:KR:005930:2026-09-14:0");
@@ -245,8 +245,10 @@ fn a_misplaced_row_and_an_orphan_restatement_never_commit() {
     let root = TempRoot::new("investor-flows-misplaced");
     let first = id(0);
     let batch = investor_flows_batch(&[flow(&first, 0, None)]).expect("valid");
-    assert!(commit(root.path(), "market=KR/period=2025", &batch, 0).is_err());
-    assert!(commit(root.path(), "market=US/period=2026", &batch, 0).is_err());
+    assert!(commit(root.path(), "market=KR/period=2026-08", &batch, 0).is_err());
+    // The year grain of the other canonical sources is not this dataset's.
+    assert!(commit(root.path(), "market=KR/period=2026", &batch, 0).is_err());
+    assert!(commit(root.path(), "market=US/period=2026-09", &batch, 0).is_err());
     // A restatement of a row no generation holds.
     let second = id(1);
     let orphan = investor_flows_batch(&[flow(&second, 1, Some(&first))]).expect("in itself valid");

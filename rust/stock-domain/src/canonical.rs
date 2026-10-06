@@ -135,6 +135,12 @@ pub const fn daily_value_basis(market: MarketId) -> &'static str {
 /// permanent id"): `instrument_id` is the raw ticker ([`ID_SCHEME_TICKER`]),
 /// `permanent_id` stays NULL until a point-in-time resolution exists.
 ///
+/// # Partitioned by month
+///
+/// `market=KR/period=<YYYY-MM>` (`crate::lake::investor_flows_partition`), not
+/// the year of the other canonical sources: a commit is a full snapshot of its
+/// partition and the daily collection must not rewrite a year of wide rows.
+///
 /// # Acquisition
 ///
 /// [`INVESTOR_FLOW_ACQUISITIONS`]: `DAILY` = the regular collection after the
@@ -3533,13 +3539,7 @@ pub fn validate_partition(
                 let columns = InvestorFlowColumns::new(batch)?;
                 for position in 0..batch.num_rows() {
                     let row = columns.row(position).map_err(|err| at_row(index, err))?;
-                    check_partition(
-                        index,
-                        partition,
-                        row.market,
-                        row.session_date,
-                        "session_date",
-                    )?;
+                    check_month_partition(index, partition, row.market, row.session_date)?;
                     index += 1;
                 }
             }
@@ -3610,6 +3610,36 @@ fn check_partition(
                     "row belongs in partition {expected:?} ({axis} = {}, market = {market}) but \
                      the commit addresses {partition:?}",
                     date_label(day)
+                ),
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// The `market=<M>/period=<YYYY-MM>` partition of an `investor_flows.v1` row
+/// (`crate::lake::investor_flows_partition`).
+fn check_month_partition(
+    index: usize,
+    partition: &str,
+    market: &str,
+    day: i32,
+) -> Result<(), DomainError> {
+    let iso = date32_to_iso(day).map_err(|_| {
+        at_row(
+            index,
+            invalid("session_date", format!("day count {day} is not a date")),
+        )
+    })?;
+    let expected = crate::lake::canonical_partition_segment(market, &iso[..7]);
+    if partition != expected {
+        return Err(at_row(
+            index,
+            invalid(
+                "session_date",
+                format!(
+                    "row belongs in partition {expected:?} (session_date = {iso}, market = \
+                     {market}) but the commit addresses {partition:?}"
                 ),
             ),
         ));

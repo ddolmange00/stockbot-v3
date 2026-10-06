@@ -151,7 +151,7 @@
   `scripts/ops/data_jobs/investor_flow.py` 가 약 780종목만 종목당 JSON(`observe/investor_flow/KR/<sym>.json`, `investor_flow.v1`)으로 쓰고, ACC 입력은
   자기 KIS 호출 + JSON 캐시(`state/acc_inputs/cache/KR/kis_flows`)로 따로 받는다 — 같은 사실이 두 원천·대량 JSON(원칙 위반). 2010~ 전 종목 이력은
   연구 백필(`data/research/kr-flow-history`, 3,486종목·실패 0·1.1 GB, `scripts/research/kr_flow_backfill.py`)에만 있다.
-  - **데이터셋**: canonical 원천 `investor_flows`(`market=KR/period=<YYYY>`, `daily_values` 와 같은 티커 키·세대·revision 규칙). 행 = (티커, 세션,
+  - **데이터셋**: canonical 원천 `investor_flows`(`market=KR/period=<YYYY-MM>` **월 파티션** — 커밋 = 파티션 전체 스냅샷이라 연 단위면 매일 약 67만 행을 다시 씀, `daily_values` 와 같은 티커 키·세대·revision 규칙). 행 = (티커, 세션,
     revision). 칸 = 투자자 15군(외국인·등록·비등록·개인·기관 계·증권·투신·사모·은행·보험·종금·연기금·기타금융·기타법인·기타) × {매수 수량·매도 수량
     (주, **원 단위 — 기업행위 미조정**)·매수 금액·매도 금액·순매수 금액(**원 KRW** — 원천 백만원 × 10⁶ 정확히, 원천 단위 `source_value_unit` =
     `KRW_MILLION` 을 행에 남김, 리드 10-06)} = 75칸 + 원천 TR·응답 sha256. 실측(10-06, 백필 3 part): 순매수 수량 = 매수 − 매도 15군 모두 100 % 정확
@@ -163,10 +163,10 @@
     `BACKFILL` 을 세션 정산 시각(마감 + 150 분)으로 읽되 그 사실을 표지로 운반한다(연구 결과에 적는다).
   - **정정**: 정기 수집 1콜 = 최근 30 세션 → 같은 값 = 재관측, 다른 값 = 다음 revision(값을 지우지 않는다). 정산 전(마감 + 150 분 전) 세션 행은 쓰지
     않는다(지금 job 과 같은 규칙).
-  - **단계 ①** 스키마·검증기(`stock_domain::canonical`) + 등록(`stock-lake` KNOWN) + PIT 읽기(`stock-lake`, `daily_values` 책 구조) + Python 정기
+  - **단계 ①** 스키마·검증기(`stock_domain::canonical`) + 등록(`stock-lake` KNOWN)(fd32a07b) + Python 정기
     수집기(`stockbot_io.jobs.ingest_investor_flows`, 전 보통주 ~2,700 × 1콜, 0.35 초 간격 ≈ 16 분, 정산 뒤 — 예약은 리드가 KIS 20/s 예산과 함께 등록)
     + 연구 백필 1회 반입(`acquisition = BACKFILL`, available = 그 part 를 받은 시각). **②** 소비자 이관: `investor_flow.v1` JSON 을 읽는 23개 파일
-    (종목 분석 KR/US 공통 경로·시장 맥락·호스트 refdata/overview·`stock-analysis` read) + ACC 입력 수급 블록(자체 호출·캐시 폐기, screen-inputs
+    (종목 분석 KR/US 공통 경로·시장 맥락·호스트 refdata/overview·`stock-analysis` read) + ACC 입력 수급 블록 + **PIT 읽기**(`stock-lake`, 투자자군 × 세션 창 투영 — 1년 전체를 메모리에 두는 `daily_values` 책 구조는 러너에 과함, 첫 소비자에 맞춰 정한다)(자체 호출·캐시 폐기, screen-inputs
     `scrin_flow` 가 그 문서를 읽음) → 데이터셋 읽기. **③** 종목 JSON job 퇴역(시장 합계 `KR_market.json`·장중 추정 가집계는 ② 에서 같이 정함).
   - 인수(①): 반입 뒤 3,486종목·2010~ 행 수 = 연구 백필과 같음, 검증기 거절 0, 순매수 대조 불일치 0(불일치 행은 거절 사유로 센다), PIT 읽기 골든
     (정정 revision·ingested + 15 분·BACKFILL 표지), 정기 수집 dry-run(키 필요 실행은 예약 작업으로).
