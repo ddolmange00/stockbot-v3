@@ -402,9 +402,11 @@ def test_analyze_once_missing_dart_mapping_stops_before_kis_query(tmp_path) -> N
 
 
 def test_preferred_share_without_dart_mapping_fails_with_its_issuer(tmp_path, monkeypatch) -> None:
-    """OpenDART maps the issuer's common code only (2026-10-06: 002790 mapped, 002795 not): a
-    preferred share's job closes FAILED with the reason naming the issuer, before any KIS call; a
-    common share missing from the mapping stays the plain LookupError."""
+    """OpenDART maps the issuer's common code only (2026-10-06: 002790 mapped, 002795 not). Without
+    the KRX listing-history issuer link (owner 2026-10-06: preferreds read the issuer's filings through
+    the ISIN issuer, never a guess from the code or name) a preferred share's job closes FAILED with
+    the reason naming the guessed issuer, before any KIS call; a common share missing from the
+    mapping stays the plain LookupError."""
     from stockbot.markets.kr.analysis.produce_kr_company_analysis import PreferredShareNotAnalyzed
 
     monkeypatch.setattr(analyze_stock, "_load_cached_sector_taxonomy", lambda _s: _taxonomy_with_preferred())
@@ -455,6 +457,56 @@ def test_preferred_share_without_dart_mapping_fails_with_its_issuer(tmp_path, mo
             now=datetime(2026, 7, 30, 1, 2, tzinfo=UTC),
         )
     assert not isinstance(plain.value, PreferredShareNotAnalyzed)
+
+
+def test_a_linked_preferred_share_is_analysed_with_its_issuer_filings(tmp_path, monkeypatch) -> None:
+    """Owner 2026-10-06: a preferred share stays in the universe and reads its issuer's filings. The
+    KRX listing history links 005935 to 005930 through the ISIN issuer (KR7005930003 /
+    KR7005931001), so the analysis runs with 005930's OpenDART corp code; the prices stay 005935's."""
+    import json as _json
+
+    state = tmp_path / "state"
+    (state / "symbol_master").mkdir(parents=True)
+    row = {"first_snapshot": "2010-01-04", "last_snapshot": "2026-07-01", "security_group": "주권"}
+    (state / "symbol_master" / "kr_listing_history.json").write_text(
+        _json.dumps({
+            "schema_version": "kr_listing_history.v1",
+            "snapshots": ["2026-07-01"],
+            "source_revision": "test",
+            "observations": [
+                {**row, "isin": "KR7005930003", "symbol": "005930", "share_kind": "보통주"},
+                {**row, "isin": "KR7005931001", "symbol": "005935", "share_kind": "구형우선주"},
+            ],
+        }),
+        encoding="utf-8",
+    )
+    settings = Settings(
+        {"DART_API_KEY": "secret", "DATA_OBSERVE_DIR": str(tmp_path / "observe"), "DATA_STATE_DIR": str(state)},
+        "test",
+    )
+    seen: dict[str, object] = {}
+
+    class Stop(Exception):
+        pass
+
+    def produce(request, **kwargs):
+        seen["symbol"] = request.symbol
+        seen["corp_code"] = kwargs["corp_code"]
+        raise Stop
+
+    monkeypatch.setattr(analyze_stock, "produce_kr_company_analysis", produce)
+    with pytest.raises(Stop):
+        analyze_once(
+            settings,
+            symbol="005935",
+            fallback_name="삼성전자우",
+            quote_client=_FakeQuoteClient(),
+            dart_get_bytes=lambda _url, _params: _corp_zip(stock_code="005930", corp_code="00126380"),
+            dart_get_json=_dart_get_json,
+            now=datetime(2026, 7, 30, 1, 1, tzinfo=UTC),
+            short_provider=None,
+        )
+    assert seen == {"symbol": "005935", "corp_code": "00126380"}
 
 
 def test_isolated_settings_moves_every_mutable_data_root(tmp_path) -> None:

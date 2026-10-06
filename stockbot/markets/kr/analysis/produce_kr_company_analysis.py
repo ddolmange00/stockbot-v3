@@ -224,16 +224,17 @@ def preferred_issuer_code(rows: Mapping[str, KisSectorRow], symbol: str) -> str 
 
 
 class PreferredShareNotAnalyzed(LookupError):
-    """우선주: OpenDART 상장사 매핑은 발행사 보통주 코드만 갖는다(2026-10-06 실측 — 002790 있음 ·
-    002795 없음). 우선주를 발행사 공시로 분석할지·제외할지는 대표님 결정 대기라 이 경로는 분석하지 않고
-    사유를 남긴다. 메시지는 종목 코드만 담는다(job detail 로 그대로 나간다)."""
+    """우선주인데 발행사 공시로 이을 수 없다. OpenDART 상장사 매핑은 보통주 코드만 갖고(2026-10-06 실측 —
+    002790 있음 · 002795 없음), 대표님 결정(2026-10-06)대로 우선주는 KRX 상장 이력의 ISIN 발행체로 이은 발행사
+    공시로 분석한다(``scripts/analyze_stock.py`` ``_listed_issuer``). 이 예외는 그 연결이 없거나(종목명 규칙으로만
+    짐작한 발행사) 발행사의 고유번호가 매핑에 없을 때다. 메시지는 종목 코드만 담는다(job detail 로 그대로 나간다)."""
 
     def __init__(self, symbol: str, issuer: str) -> None:
         self.symbol = symbol
         self.issuer = issuer
         super().__init__(
-            f"우선주 {symbol}: OpenDART 공시는 발행사 보통주 {issuer} 기준 — "
-            "우선주 분석 경로 미정(대표님 결정 대기)"
+            f"우선주 {symbol}: 발행사 보통주 {issuer} 의 공시로 잇지 못함 — "
+            "KRX 상장 이력 발행체 연결 또는 OpenDART 고유번호 없음"
         )
 
 # 동종 시총 순위를 만들 소스가 아예 주입되지 않은 경우의 사유(후보 pin 재분석·구 호출부).

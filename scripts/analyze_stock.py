@@ -29,8 +29,9 @@ import httpx
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
 _REPO = Path(__file__).resolve().parent.parent
-if str(_REPO) not in sys.path:
-    sys.path.insert(0, str(_REPO))
+for _path in (_REPO, _REPO / "python"):
+    if str(_path) not in sys.path:
+        sys.path.insert(0, str(_path))
 
 from stockbot.analysis.analyze_symbol_jobs import (  # noqa: E402
     SHADOW_PREMARKET_ACTOR,
@@ -189,6 +190,26 @@ def _isolated_settings(settings: Settings, output_dir: str | Path) -> _SettingsO
             "DATA_LEARNING_DIR": str(root / "learning"),
         },
     )
+
+
+def _listed_issuer(
+    settings: Settings | _SettingsOverlay, symbol: str, now: datetime
+) -> str | None:
+    """우선주·종류주의 발행사 보통주 단축코드(대표님 결정 2026-10-06: 우선주는 유니버스에 두고 발행사 공시로 본다).
+
+    연결 = KRX 상장 이력(``<state>/symbol_master/kr_listing_history.json``)의 ISIN 발행체 — acc_inputs 와 같은 규칙
+    (``stockbot_io.jobs.ingest_acc_inputs.issuer_links``), 단축코드 모양으로 추정하지 않는다. 문서가 없거나 읽을 수
+    없거나 연결이 하나로 정해지지 않으면 None(분석하지 않고 사유를 남긴다).
+    """
+    from stockbot_io.jobs.ingest_acc_inputs import issuer_links
+
+    path = resolve_state_dir(settings) / "symbol_master" / "kr_listing_history.json"
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        links, _unlinked, _base, _revision = issuer_links(doc, now.astimezone(_KST).date())
+    except (OSError, ValueError):
+        return None
+    return links.get(symbol)
 
 
 def _load_cached_sector_taxonomy(
@@ -501,11 +522,21 @@ def analyze_once(
         current.astimezone(_KST).strftime("%Y%m%d"),
     )
     corp_code = corp_map.get(normalized_symbol)
+    # 대표님 결정 2026-10-06: OpenDART 는 보통주 코드에만 붙으므로 우선주는 상장 이력의 ISIN 발행체로 이은 발행사
+    # 보통주의 고유번호로 공시·재무를 읽는다(시세·차트는 우선주 자신의 것).
+    filings_issuer: str | None = None
     if corp_code is None:
-        taxonomy = _load_cached_sector_taxonomy(settings)
-        issuer = preferred_issuer_code(taxonomy.rows, normalized_symbol) if taxonomy else None
-        if issuer is not None:
-            raise PreferredShareNotAnalyzed(normalized_symbol, issuer)
+        filings_issuer = _listed_issuer(settings, normalized_symbol, current)
+        if filings_issuer is not None:
+            corp_code = corp_map.get(filings_issuer)
+    if corp_code is None:
+        if filings_issuer is None:
+            taxonomy = _load_cached_sector_taxonomy(settings)
+            filings_issuer = (
+                preferred_issuer_code(taxonomy.rows, normalized_symbol) if taxonomy else None
+            )
+        if filings_issuer is not None:
+            raise PreferredShareNotAnalyzed(normalized_symbol, filings_issuer)
         raise LookupError(f"OpenDART listed-company mapping has no symbol {normalized_symbol}")
 
     request = CompanyAnalysisRequest(
@@ -595,6 +626,8 @@ def analyze_once(
         "status": "SUCCEEDED",
         "symbol": normalized_symbol,
         "corp_code": corp_code,
+        # 우선주: 공시·재무를 읽은 발행사 보통주(그 외 None).
+        "filings_issuer": filings_issuer,
         "analysis_id": analysis.analysis_id,
         "analysis_revision": analysis.revision,
         "evidence_set_id": analysis.evidence.evidence_set_id,
