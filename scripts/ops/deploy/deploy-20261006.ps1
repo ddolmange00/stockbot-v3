@@ -1354,6 +1354,12 @@ function Step-F-Install {
         [void](Copy-Verified (Join-Path $SrcTree ('scripts\ops\bin\' + (Split-Path -Leaf $w))) $w)
     }
     Register-UsUniverseTask
+    # 2c. Wrappers the tasks call that live beside the binaries (installed by hand on 2026-10-06, now part of the
+    #     release): the KR morning chain ("STOCK Ingest D1 KR morning", owner 2026-10-06 - KR main scan right after
+    #     KRX publishes, STRATEGY 12) and the standalone collector / Toss reader supervisors' launchers.
+    foreach ($leaf in @('kr-morning-chain.cmd', 'collector-standalone.cmd', 'broker-view-standalone.cmd', 'register-collector-standalone.ps1')) {
+        [void](Copy-Verified (Join-Path $SrcTree ('scripts\ops\bin\' + $leaf)) (Join-Path (Join-Path $StockRoot 'bin') $leaf))
+    }
     # 3. desk dist
     if ($st.desk_stage) {
         Invoke-Change "install desk dist $($st.desk_stage) -> $DeskDist" { Invoke-Robocopy ([string]$st.desk_stage) $DeskDist }
