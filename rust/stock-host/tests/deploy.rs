@@ -893,8 +893,8 @@ fn a_deployment_without_acc_still_holds_each_markets_benchmark() {
     assert!(kr.realized_vol_annual_pct.is_some(), "{kr:?}");
     assert_eq!(kr.trend, None, "the fixture holds fewer than 264 sessions");
     assert!(regimes["US"].is_some());
-    // The vol axis's basis as the runner states it: KR the benchmark, its
-    // target not measured yet (no 12); US SPY (no sector known here) at 12.4.
+    // The vol axis's basis as the runner states it: KR the benchmark at its
+    // long-run median 14.0 (never the legacy 12); US SPY (no sector known here) at 12.4.
     let bases: BTreeMap<&str, _> = generated
         .rehearsal
         .bases
@@ -906,7 +906,7 @@ fn a_deployment_without_acc_still_holds_each_markets_benchmark() {
     let kr_basis = kr_basis.as_ref().expect("the KR basis is stated");
     assert_eq!(kr_basis.basis, "KOSPI");
     assert_eq!(kr_basis.sector, BasisSector::Market);
-    assert_eq!(kr_basis.vol_target_annual_pct, None);
+    assert_eq!(kr_basis.vol_target_annual_pct.map(|target| target.0), Some(14.0));
     assert!(
         kr_basis.bars > 50 && kr_basis.not_ready.is_none(),
         "{kr_basis:?}"
@@ -1497,11 +1497,10 @@ fn the_regime_basis_table_is_pinned_into_the_shadow_config() {
     ShadowConfig::load(&path, &generated.shadow_config_sha256).expect("the config loads");
     assert_eq!(
         generated.regime_basis,
-        Some((table.clone(), "1.2.0".to_owned(), digest(&bytes)))
+        Some((table.clone(), "1.3.0".to_owned(), digest(&bytes)))
     );
     for (basis, why) in [
         ("KR regime basis KOSPI", "D1 rows from"),
-        ("KR regime basis KOSPI", "vol target not measured"),
         ("US regime basis SPY", "D1 rows from"),
         ("US regime basis QQQ", "0 D1 rows from"),
     ] {

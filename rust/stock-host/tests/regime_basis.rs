@@ -43,14 +43,14 @@ fn table() -> RegimeBasisTable {
 #[test]
 fn the_repository_table_maps_sectors_to_their_basis() {
     let table = table();
-    assert_eq!(table.version(), "1.2.0");
+    assert_eq!(table.version(), "1.3.0");
     assert_eq!(table.sha256().len(), 64);
     assert_eq!(table.bases(), BTreeSet::from(["KOSPI", "QQQ", "SPY"]));
     assert_eq!(table.us_bases(), BTreeSet::from(["QQQ", "SPY"]));
-    // Owner decision 2026-10-06 (국장도 같은 원칙): KR reads KOSPI, its target
-    // not measured yet — the KR vol axis is not ready, never 12.
+    // Owner decision 2026-10-06 (국장도 같은 원칙): KR reads KOSPI at its
+    // long-run median (14.0, measured 2010-2026) — never the legacy 12.
     assert_eq!(table.kr_basis(), "KOSPI");
-    assert_eq!(table.vol_target_annual_pct("KOSPI"), None);
+    assert_eq!(table.vol_target_annual_pct("KOSPI"), Some(14.0));
     // Owner decision 2026-10-06 (가'): Technology · Telecommunications → QQQ.
     assert_eq!(
         table.basis_of(Some("Technology")),
