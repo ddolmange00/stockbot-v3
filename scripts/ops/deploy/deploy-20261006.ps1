@@ -44,6 +44,7 @@
     g  warm       sequential read of runtime.sqlite and execution.sqlite; row counts of the tables the first start
                   rewrites
     o  package    [Shadow] -PackageStrategy@-PackageVersion (S04_SWING_BREAKOUT@1.4.0 - no holding time, structural ladder; owner decision 2026-10-06, PLAN STR-28)
+                  and -RetireStrategies (ACC_HIDDEN_GEM, owner 2026-10-06) out of deploy.toml and RETIRED in the registry;
                   active before the runner starts: deploy.toml names it and deploy init rehearses it; a first boot
                   without the runner (stockctl.first-boot.toml) migrates the databases when they are behind, since
                   stockctl packages reads only this release's generation; stockctl packages handover (read-only) -
@@ -187,6 +188,10 @@ param(
     # is <Repo>\strategies\packages\<strategy>\<version>\strategy.toml.
     [string]$PackageStrategy = 'S04_SWING_BREAKOUT',
     [string]$PackageVersion = '1.4.0',
+    # Step o [Shadow], second half: strategies that leave the deployment for good - their deploy.toml package line
+    # goes and the live registry marks them RETIRED (terminal). ACC_HIDDEN_GEM: owner decision 2026-10-06, no separate
+    # long-hold path, Shadow without it (docs/research/2026-10-06-owner-decision-no-holding-time.md, PLAN STR-23).
+    [string[]]$RetireStrategies = @('ACC_HIDDEN_GEM'),
     # Step f, deploy.toml [markets.US] universe: the US liquidity universe the owner decided. Absent = the version
     # of -UsUniverseDir valid on the session the deployment trades next (us-universe.exe latest --next-session,
     # deploy init's own date), its file path written so the version logged is the one deploy reads; a file is
@@ -1727,6 +1732,62 @@ function Step-O-ActivatePackage {
     }
 }
 
+# Step o [Shadow], second half: every strategy of -RetireStrategies leaves deploy.toml's packages (deploy init then
+# rehearses the set without it) and is RETIRED in the live registry, every other member kept as it is. RETIRED is
+# terminal (packages.rs: a retired package is never ACTIVE or NO_NEW again) and the store refuses it while the
+# strategy still owns an open lot - a refusal stops here with the registry as it was. Runs on its own even when the
+# first half found -PackageStrategy already at -PackageVersion and returned early.
+function Step-O-RetireStrategies {
+    $retire = @($RetireStrategies | Where-Object { $_ })
+    if ($retire.Count -eq 0) { Log '  retire: no strategy listed'; return }
+    Assert (@(Get-StackProcesses).Count -eq 0) 'a runner/desk process is up (step c): the registry is written only while the platform is stopped'
+    $names = $retire -join ', '
+
+    # 1. deploy.toml: the package lines go, deploy init rehearses the set without them
+    $text = [System.IO.File]::ReadAllText($OperatorToml, [System.Text.Encoding]::UTF8)
+    $edited = $text
+    foreach ($s in $retire) {
+        $line = "(?m)^[ \t]*'[^']*/strategies/packages/{0}/[^/']+/strategy\.toml',?[ \t]*(#[^\r\n]*)?\r?\n" -f [regex]::Escape($s)
+        $edited = [regex]::Replace($edited, $line, '')
+    }
+    if ($edited -ne $text) {
+        Log "  deploy.toml: the package line(s) of $names removed"
+        Invoke-Change "edit $OperatorToml (retire $names)" { Write-Utf8 $OperatorToml $edited }
+        Invoke-DeployInit 'deploy-init-retire.txt' ('{0}@{1}' -f $PackageStrategy, $PackageVersion)
+        if (-not $WhatIfPreference) {
+            $out = [System.IO.File]::ReadAllText((Join-Path $Work 'deploy-init-retire.txt'))
+            foreach ($s in $retire) { Assert (-not ($out -match ('rehearsal: Runner::boot passed with[^\r\n]*' + [regex]::Escape($s) + '@'))) "deploy init still rehearses $s" }
+        }
+    } else {
+        Log "  deploy.toml names none of $names"
+    }
+    if ($WhatIfPreference) { Log "WHATIF: then $names RETIRED in the live registry (stockctl packages activate ... =RETIRED)"; return }
+
+    # 2. the live registry: one activate, the retired members =RETIRED, every other member at its state
+    $list = Invoke-PackagesJson @('list', 'C:/stock/state')
+    Assert ($list.ok -eq $true) "stockctl packages list: $($list.reason) $($list.detail)"
+    if ($null -eq $list.active) { Log '  registry: no active revision - nothing to retire'; return }
+    $members = @(@($list.active.members) | Where-Object { $_ })
+    $leaving = { param($m) $retire -contains ([string]$m.strategy).Split('@')[0] }
+    $todo = @($members | Where-Object { (& $leaving $_) -and [string]$_.state -ne 'RETIRED' })
+    if ($todo.Count -eq 0) { Log "  registry: none of $names deployed, or already RETIRED"; return }
+    $tokens = @($members | ForEach-Object { if (& $leaving $_) { '{0}=RETIRED' -f $_.strategy } else { '{0}={1}' -f $_.strategy, $_.state } })
+    $kept = @($members | Where-Object { -not (& $leaving $_) } | ForEach-Object { '{0}={1}' -f $_.strategy, $_.state })
+    $revision = [int64]$list.active.revision
+    Invoke-Change ("stockctl packages activate C:/stock/state {0} --expected-revision {1}" -f ($tokens -join ' '), $revision) {
+        $act = Invoke-PackagesJson (@('activate', 'C:/stock/state') + $tokens + @('--expected-revision', [string]$revision))
+        Assert ($act.ok -eq $true) "stockctl packages activate (retire $names): $($act.reason) $($act.detail)"
+        Log "  retire: revision $($act.previous_revision) -> $($act.revision)"
+    }
+    $after = Invoke-PackagesJson @('list', 'C:/stock/state')
+    Assert ($after.ok -eq $true -and $null -ne $after.active) "stockctl packages list after retire: $($after.reason) $($after.detail)"
+    $am = @(@($after.active.members) | Where-Object { $_ })
+    foreach ($m in @($am | Where-Object { & $leaving $_ })) { Assert ([string]$m.state -eq 'RETIRED') "after retire $($m.strategy) reads $($m.state)" }
+    $now = @($am | Where-Object { -not (& $leaving $_) } | ForEach-Object { '{0}={1}' -f $_.strategy, $_.state })
+    Assert (($now -join ' ') -eq ($kept -join ' ')) "the other members changed: before '$($kept -join ' ')', after '$($now -join ' ')'"
+    Log ("{0} RETIRED in revision {1}; kept {2}" -f (($todo | ForEach-Object { $_.strategy }) -join ', '), $after.active.revision, ($now -join ' '))
+}
+
 function Step-H-Start {
     Assert (@(Get-StackProcesses).Count -eq 0) 'a runner/desk process is already up'
     $hd = Read-Json (Join-Path $DeployDir 'host_deployment.json')
@@ -2134,7 +2195,7 @@ function Step-H-StartPrevious([long]$Offset) {
 # ---------------------------------------------------------------- main
 $order = [ordered]@{
     'a' = { Step-A-Build }; 'b' = { Step-B-Quiet }; 'c' = { Step-C-NoProcesses }; 'd' = { Step-D-Backup }
-    'e' = { Step-E-Archive }; 'f' = { Step-F-Install }; 'g' = { Step-G-Warm }; 'o' = { Step-O-ActivatePackage }
+    'e' = { Step-E-Archive }; 'f' = { Step-F-Install }; 'g' = { Step-G-Warm }; 'o' = { Step-O-ActivatePackage; Step-O-RetireStrategies }
     'h' = { Step-H-Start }
     'i' = { Step-I-DeskData }; 'j' = { Step-J-Desk }; 'k' = { Step-K-WatchdogOn }; 'm' = { Step-M-ShadowInputs }
     'n' = { Step-N-LogonRunner }; 'l' = { Step-L-Summary }
