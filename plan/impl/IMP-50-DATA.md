@@ -310,6 +310,62 @@ data class별:
 
 provider 약관 위반 파일을 Google Drive에 올리지 않는다.
 
+## 19. 검색식 셋업 사실 (scan setup facts) — 생산자 계약 v1 (2026-10-06, STR-29 축)
+
+대표님 결정 10-06(`docs/research/2026-10-05-owner-decisions.md` 맨 위 4번: ① 진입선 거리 상한 0.5 ATR + 점수화 ② C5 H2 가중 0 관찰
+③ 하한 KR ₩50억·US $1천만 ④ 셋업별 기저율 장기 누적). 소유: **생산자 = STR-29 레인**(`stock_data::screen::setups`,
+`stock_analysis::scan_setups`, 이 절의 두 데이터셋) · **소비자 = 리드 레인**(`stock-strategy` DiscoveryRule · `stock-host` discovery).
+셋업 정의는 `docs/research/2026-10-04-scan-setups/README.md` §2 표(구현 차이는 그 문서 §6 "검수에서 찾은 다른 구현")를 따른다.
+
+**생산 명령**: `stock-analysis scan-setups --market KR|US --data-root data --mode commit` — 마지막 완료 일봉(as-of) 하루만 판정해 아래 A 를
+쓰고, 그 전 날짜들에 열린 B 사건의 결과를 갱신한다. 기존 연구 출력(`--offsets` 여러 날 → Parquet 파일)은 그대로 둔다.
+
+**판정 범위(③)**: as-of 의 20세션 평균 거래대금 ≥ KR ₩5,000,000,000 · US $10,000,000(거래대금 없는 봉은 종가 × 거래량) 인 보통주.
+하한 밖 종목은 행을 쓰지 않는다(범위 밖 = 판정 대상 아님, Unknown 아님).
+
+### A. 러너가 읽는 사실 — features `scope=INSTRUMENT`, 세트 `scan_setup`, `feature_version` 1.0.0
+
+- `ts_ns` = `available_at_ns` = 생산 실행 순간(`screen-inputs` 와 같음). as-of 는 아래 `as_of` 행이 운반한다.
+- 판정한 종목마다 늘 쓰는 행:
+  - `scan_setup__as_of` · `QTY` · 판정 세션 `YYYYMMDD` · HEALTHY.
+  - `scan_setup__scanned` · `QTY` · 1 = 판정함(이 종목에 셋업 행이 없으면 "판정했고 셋업 없음"). 범위 안이지만 봉·ATR 이 부족해 판정 못 하면
+    0 이 아니라 `MISSING` 품질 행 하나만 쓴다(그때 셋업 행 없음 = Unknown).
+- 발화한 셋업마다(`<ID>` = `SetupHit.setup` 문자열 그대로, 예 `C5_H2_PULLBACK`) 다음 행. 셋업이 없으면 그 셋업 행은 없다:
+  - `scan_setup__<ID>__bucket` · `QTY` · 1 = READY · 0 = WATCH — `setups.rs` 의 판정 그대로(READY = 신호가 오늘 성립(`fired`) ∨ 아래
+    근접 조건 ∨ 타이밍 `AtClose`).
+  - `scan_setup__<ID>__entry` · `PRICE`(정수 틱, `value_raw`/`value_scale`) · 진입선 E.
+  - `scan_setup__<ID>__invalidation` · `PRICE` · 무효화선 X.
+  - `scan_setup__<ID>__hard_stop` · `PRICE` · H = X − 0.5 ATR(셋업 표의 H 규칙).
+  - `scan_setup__<ID>__atr` · `PRICE` · as-of 의 ATR14.
+  - `scan_setup__<ID>__entry_dist_atr` · `RATIO` · (E − as-of 종가) ÷ ATR, 부호 있음(양수 = 종가가 E 아래).
+  - `scan_setup__<ID>__proximity_ok` · `QTY` · 1 = 진입선 근접 조건 안(①, `READY_ATR` = 0.5): 타이밍 `LineCross`·`SignalBar`·`OpenRange` =
+    종가가 E 아래 0.5 ATR 안 ∧ E × 1.05(`CHASE_CAP`) 이하 · `LimitAtLine` = 종가가 E − 0.25 ATR 이상 ∧ E 위 0.5 ATR 안 · `CloseConfirm` =
+    E 아래 0.5 ATR 안 ∧ 종가 ≥ X · `AtClose` = 1. **READY 와 다를 수 있다**: 신호가 오늘 성립한(`fired`) 셋업은 거리와 무관하게 READY 이므로,
+    ①의 거리 상한은 소비자가 이 칸으로 건다.
+  - `scan_setup__<ID>__proximity_score` · `PROB` · max(0, 1 − |`entry_dist_atr`| ÷ 0.5) — 진입선에 붙을수록 1, 0.5 ATR 에서 0. **표시·정렬용
+    사실이며 매매 가중이 아니다**(가중은 B 의 기저율이 쌓인 뒤 별도 결정).
+  - `scan_setup__<ID>__observe_only` · `QTY` · 1 = 관찰 전용(②: `C5_H2_PULLBACK` 은 늘 1, 그 밖은 0). 소비자는 1 인 셋업으로 후보를 만들지
+    않는다(표시·B 누적만).
+- 품질: 값을 계산했으면 HEALTHY. 입력 봉이 수정주가 단절(cut)을 건너면 그 셋업 행을 쓰지 않는다(정상 0 으로 쓰지 않음).
+
+### B. 기저율 원장(④) — analysis lake `setup_events`(`market=KR|US`), 러너는 읽지 않는다
+
+- 사건 = (종목, as-of, 셋업) 첫 발화. `event_id` = `<market>:<instrument>:<as_of>:<setup>`. 같은 종목·셋업이 다음 날 다시 발화하면 사건을 새로
+  열지 않고 열린 사건을 잇는다(무효화·체결·종결 전까지).
+- 열 때 쓰는 칸: `setup`·`archetype`·`timing`·`bucket`·`close`·`entry`·`invalidation`·`hard_stop`·`atr`·`entry_dist_atr`·`turnover20`·
+  `observe_only`·`proximity_ok`·`rule_version`(`setups.rs` `SETUP_RULE`, 지금 `scan-setups.2026-10-04.2`).
+- 결과(연구 하네스와 같은 정의, `setups.rs` `Outcome`): `WATCH_INVALIDATED`·`WATCH_OPEN`·`STOP`·`INVALIDATED`·`TARGET`(+2R)·`TIMEOUT`,
+  `fill_after`·`fill`·`exit`·`r`·`mfe_r`·`mae_r`·`fwd`·`resolved_as_of`. 결과는 같은 `event_id` 의 새 판본 행으로 덧붙이고 이전 행을 지우지 않는다.
+- 이 원장은 MEA-16 `edge_events` 와 같은 결과 어휘·같은 lake 세대 규칙을 쓰지만 별도 데이터셋이다 — `EdgeKind`/`EdgeEvent` 는 구조물(존·블록·
+  갭)의 앵커 번호를 전제하고 호스트 차트가 그 enum 을 읽으므로, 셋업 22종을 그 enum 에 넣지 않는다.
+- 가중 0: 기저율 표(셋업 × 시장 × 버킷별 n·체결률·기대 R)는 연구 출력이다. 매매 가중·후보 순위 반영은 대표님 결정 뒤.
+
+### 소비자 쪽 경계(참고 — 리드 레인이 소유)
+
+- 후보 생성 = `bucket` 1 ∧ `proximity_ok` 1 ∧ `observe_only` 0 인 셋업만. 셋업 사실은 기존 S04 게이트·§4-1 무효화·§5 사이징을 우회하지 않는다.
+- `scan_setup__as_of` 가 러너의 결정 세션 직전 완료 세션이 아니면(늦은 생산) 그 종목의 셋업 사실은 오래된 것 = Unknown 으로 다룬다.
+- STR-29 측정(10-06): 급등 후보 조건은 방향 기대값이 0 이라 이 데이터셋에 넣지 않는다(`docs/research/2026-10-06-mover-precursors` §7·§8).
+
 ## Acceptance
 
 - PIT lookahead fixture
