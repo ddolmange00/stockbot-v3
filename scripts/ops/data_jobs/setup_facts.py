@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """검색식 셋업 사실 — 러너가 읽는 features 세트 ``scan_setup``(국장·미장 각각). Python 은 실행만 한다.
 
-    python scripts/ops/data_jobs/setup_facts.py --market KR|US [--data-root data]
+    python scripts/ops/data_jobs/setup_facts.py --market KR|US [--data-root data] [--part facts|events]
         [--compute-bin C:\\stock\\bin\\stock-analysis.exe]
 
 계산 = Rust ``stock-analysis setup-facts --mode commit`` (`rust/stock-analysis/src/setup_facts.rs`, 계약 =
@@ -13,7 +13,11 @@
 
 계산기 실행 파일이 없거나 ``setup-facts`` 를 모르는 판이면(리드 배포 전) 끝낸다 — 사실을 만들지 않는다.
 
-권장 일정: ``screen_inputs`` 바로 뒤 — 국장 평일 21:40 KST(그날 일봉·분석 유니버스 뒤) · 미장 매일 10:10 KST(07:15 미장
+``--part events`` = ``stock-analysis setup-events --mode commit``: 셋업별 기저율 장부(분석 lake ``setup_events.v1``, 최근 250
+세션 창 · 20세션 추적 — 결정 ④ "기저율 누적"; 러너 입력이 아니다). 창 전체를 한 스냅샷으로 쓰고 내용이 같으면 쓰지 않는다.
+미장은 약 2분·1.5 GB(79 측정 2026-10-06)라 주 1회 한가한 시각에 돌린다.
+
+권장 일정(facts): ``screen_inputs`` 바로 뒤 — 국장 평일 21:40 KST(그날 일봉·분석 유니버스 뒤) · 미장 매일 10:10 KST(07:15 미장
 아틀라스 뒤, 22:30 개장 전). 예약 등록 = 이 판을 담은 배포 뒤(리드).
 """
 
@@ -36,6 +40,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--market", required=True, choices=("KR", "US"))
     parser.add_argument("--data-root", default=str(rd.default_data_root()))
     parser.add_argument(
+        "--part", choices=("facts", "events"), default="facts", help="facts = 셋업 사실 · events = 기저율 장부"
+    )
+    parser.add_argument(
         "--compute-bin", default=DEFAULT_COMPUTE_BIN, help="stock-analysis 실행 파일"
     )
     return parser
@@ -48,9 +55,10 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None) -> int:
     log = rd.JobLog(data_root, JOB, args.market, moment)
     binary = Path(args.compute_bin)
     if not binary.is_file():
-        log(f"계산기 없음: {binary} — stock-analysis setup-facts 가 배포되기 전에는 사실을 만들지 않는다")
+        log(f"계산기 없음: {binary} — stock-analysis 셋업 사실·기저율이 배포되기 전에는 만들지 않는다")
         return rd.EXIT_SOURCE
-    command = [str(binary), "setup-facts", "--market", args.market, "--data-root", str(data_root),
+    verb = "setup-facts" if args.part == "facts" else "setup-events"
+    command = [str(binary), verb, "--market", args.market, "--data-root", str(data_root),
                "--mode", "commit"]  # fmt: skip
     return run_compute(command, log)
 

@@ -44,3 +44,13 @@ def test_done_is_ok(tmp_path: Path) -> None:
         ["--market", "KR", "--data-root", str(tmp_path), "--compute-bin", str(_fake_bin(tmp_path, 0))], now=_NOW
     )
     assert code == rd.EXIT_OK
+
+
+def test_the_events_part_calls_setup_events(tmp_path: Path) -> None:
+    code = setup_facts.main(
+        ["--market", "KR", "--data-root", str(tmp_path), "--part", "events", "--compute-bin", str(_fake_bin(tmp_path, 0))],
+        now=_NOW,
+    )
+    assert code == rd.EXIT_OK
+    log = next((tmp_path / "state" / "logs" / "setup_facts").glob("KR-*.log")).read_text(encoding="utf-8")
+    assert "ARGS setup-events --market KR" in log and "--mode commit" in log
