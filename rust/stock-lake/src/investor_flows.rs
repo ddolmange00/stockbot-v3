@@ -327,6 +327,94 @@ pub fn read_window(
     })
 }
 
+/// The newest `n` sessions covered at `cutoff_ns` (by any acquisition) of
+/// `ticker`, oldest first — for a surface without a session calendar of its
+/// own. Sessions come from the dataset: the month partitions on disk at or
+/// before the cutoff's month (KST), newest first, until `n` covered sessions
+/// are found. A session no acquisition covered (a holiday, or one not yet
+/// ingested) is simply not a session here; [`FlowWindow::complete_through`]
+/// says how far the dataset reached. `Ok` with no sessions when nothing is
+/// covered.
+pub fn read_recent(
+    root: &Path,
+    ticker: &str,
+    n: usize,
+    cutoff_ns: i64,
+    mode: FlowReadMode,
+) -> Result<FlowWindow, String> {
+    let empty = || FlowWindow {
+        sessions: Vec::new(),
+        covered: Vec::new(),
+        cells: BTreeMap::from([(ticker.to_owned(), Vec::new())]),
+        partitions: Vec::new(),
+        backfill_placed: false,
+    };
+    let market = root.join(INVESTOR_FLOWS_DATASET).join("market=KR");
+    let cutoff_month = chrono::DateTime::from_timestamp_nanos(cutoff_ns)
+        .with_timezone(&chrono::FixedOffset::east_opt(9 * 3600).ok_or("KST")?)
+        .date_naive()
+        .with_day(1)
+        .ok_or("month start")?;
+    let mut months: Vec<NaiveDate> = match std::fs::read_dir(&market) {
+        Ok(entries) => entries
+            .filter_map(|e| e.ok())
+            .filter_map(|e| {
+                let name = e.file_name().into_string().ok()?;
+                let ym = name.strip_prefix("period=")?;
+                NaiveDate::parse_from_str(&format!("{ym}-01"), "%Y-%m-%d").ok()
+            })
+            .filter(|m| *m <= cutoff_month)
+            .collect(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(empty()),
+        Err(e) => return Err(format!("{}: {e}", market.display())),
+    };
+    months.sort_unstable_by(|a, b| b.cmp(a));
+    // Two months hold ~40 sessions; widen one month at a time while short.
+    let mut take = 2.min(months.len());
+    loop {
+        if take == 0 {
+            return Ok(empty());
+        }
+        let mut days: Vec<NaiveDate> = Vec::new();
+        for month in months[..take].iter().rev() {
+            let mut day = *month;
+            while day.month() == month.month() {
+                days.push(day);
+                day = day.succ_opt().ok_or("calendar end")?;
+            }
+        }
+        let window = read_window(root, Some(&[ticker]), &days, cutoff_ns, mode)?;
+        let covered = window.covered.iter().filter(|c| **c).count();
+        if covered >= n || take == months.len() {
+            let keep: Vec<usize> = window
+                .covered
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| **c)
+                .map(|(i, _)| i)
+                .collect();
+            let keep = &keep[keep.len().saturating_sub(n)..];
+            let mut cells = window.cells;
+            for row in cells.values_mut() {
+                let old = std::mem::take(row);
+                *row = keep.iter().map(|i| old[*i].clone()).collect();
+            }
+            let backfill_placed = cells
+                .values()
+                .flatten()
+                .any(|c| matches!(c, FlowCell::Flow(f) if f.backfill_placed));
+            return Ok(FlowWindow {
+                sessions: keep.iter().map(|i| window.sessions[*i]).collect(),
+                covered: vec![true; keep.len()],
+                cells,
+                partitions: window.partitions,
+                backfill_placed,
+            });
+        }
+        take += 1;
+    }
+}
+
 /// The canonical lake root a host reads from, kept for symmetry with
 /// `daily_values` callers that hold a path.
 #[derive(Clone, Debug, Default)]

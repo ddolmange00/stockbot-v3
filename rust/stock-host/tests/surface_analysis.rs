@@ -111,6 +111,138 @@ fn install_analyses(root: &Path) {
     .unwrap();
 }
 
+/// The canonical `investor_flows` the flow tab reads (DAT-29): 005930's four
+/// settled sessions of `investor_flow_KR_005930.json` (million won → won; the
+/// groups that file leaves blank are 0 here, the dataset has all 15) plus 100
+/// filler tickers so every session is covered.
+fn install_investor_flows(root: &Path) {
+    use stock_domain::canonical::{
+        FlowGroup, INVESTOR_FLOW_GROUPS, InvestorFlowRow, investor_flow_id, investor_flows_batch,
+    };
+    use stock_lake::commit::{CommitRequest, commit_partition};
+    const MILLION: i64 = 1_000_000;
+    let net = |qty: i64, million: i64| FlowGroup {
+        buy_qty: Some(qty.max(0)),
+        sell_qty: Some((-qty).max(0)),
+        buy_value: Some(million.max(0) * MILLION),
+        sell_value: Some((-million).max(0) * MILLION),
+        net_value: Some(million * MILLION),
+    };
+    // (session, foreign, individual, institution, pension) as (qty, million won).
+    let samsung: [(&str, [(i64, i64); 4]); 4] = [
+        (
+            "2026-08-28",
+            [
+                (120_000, 8_400),
+                (-70_000, -4_900),
+                (-50_000, -3_500),
+                (12_000, 840),
+            ],
+        ),
+        (
+            "2026-08-31",
+            [
+                (-80_000, -5_600),
+                (50_000, 3_500),
+                (30_000, 2_100),
+                (12_000, 840),
+            ],
+        ),
+        (
+            "2026-09-01",
+            [
+                (50_000, 3_500),
+                (-60_000, -4_200),
+                (10_000, 700),
+                (12_000, 840),
+            ],
+        ),
+        (
+            "2026-09-02",
+            [
+                (210_000, 14_700),
+                (-170_000, -11_900),
+                (-40_000, -2_800),
+                (12_000, 840),
+            ],
+        ),
+    ];
+    let index = |name: &str| {
+        INVESTOR_FLOW_GROUPS
+            .iter()
+            .position(|g| *g == name)
+            .unwrap()
+    };
+    let epoch = NaiveDate::from_ymd_opt(1970, 1, 1).unwrap();
+    for month in ["2026-08", "2026-09"] {
+        let mut specs: Vec<(String, String, [FlowGroup; 15], i32, i64)> = Vec::new();
+        for (session, values) in samsung.iter().filter(|(s, _)| s.starts_with(month)) {
+            let day = NaiveDate::parse_from_str(session, "%Y-%m-%d").unwrap();
+            let close = local(session, 15, 30, 9);
+            let mut groups = [net(0, 0); 15];
+            for (name, (qty, million)) in ["foreign", "individual", "institution", "pension"]
+                .iter()
+                .zip(values)
+            {
+                groups[index(name)] = net(*qty, *million);
+            }
+            let days = i32::try_from((day - epoch).num_days()).unwrap();
+            specs.push(("005930".into(), (*session).to_owned(), groups, days, close));
+            for filler in 1..=100 {
+                specs.push((
+                    format!("9{filler:05}"),
+                    (*session).to_owned(),
+                    [net(0, 0); 15],
+                    days,
+                    close,
+                ));
+            }
+        }
+        let ids: Vec<String> = specs
+            .iter()
+            .map(|(ticker, session, ..)| investor_flow_id("kis", "KR", ticker, session, 0))
+            .collect();
+        let rows: Vec<InvestorFlowRow<'_>> = specs
+            .iter()
+            .zip(&ids)
+            .map(|((ticker, _, groups, days, close), id)| InvestorFlowRow {
+                flow_id: id,
+                market: "KR",
+                instrument_id: ticker,
+                id_scheme: "TICKER",
+                permanent_id: None,
+                session_date: *days,
+                source_id: "kis",
+                source_request: "FHPTJ04160001",
+                source_value_unit: "KRW_MILLION",
+                acquisition: "DAILY",
+                source_revision: "kis:FHPTJ04160001:fixture",
+                groups: *groups,
+                occurred_at_ns: *close,
+                available_at_ns: close + 3 * HOUR,
+                ingested_at_ns: close + 3 * HOUR,
+                quality: "HEALTHY",
+                revision: 0,
+                supersedes: None,
+            })
+            .collect();
+        let batch = investor_flows_batch(&rows).expect("valid fixture rows");
+        commit_partition(&CommitRequest {
+            root: &root.join("data/lake/canonical"),
+            dataset: "investor_flows",
+            partition: &format!("market=KR/period={month}"),
+            batches: &[batch],
+            schema_version: stock_lake::schema::INVESTOR_FLOWS_V1,
+            key_columns: &["flow_id"],
+            expected_prev: 0,
+            writer_id: "surface-analysis-fixture",
+            source_revisions: &[],
+            heartbeat_rows: None,
+        })
+        .expect("commit investor_flows fixture");
+    }
+}
+
 // ── the lake ────────────────────────────────────────────────────────────────
 
 /// `day` at `hour:minute` in a zone `offset_h` hours east of UTC.
@@ -461,6 +593,7 @@ fn fixture(tag: &str) -> Fixture {
     let repo = legacy_repo::LegacyRepo::full(tag);
     install_analyses(repo.root());
     install_lake(repo.root());
+    install_investor_flows(repo.root());
     let mut importer = Importer::new(repo.root());
     importer.poll_at(legacy_repo::now_a());
     let names = NameIndex::build(
@@ -911,9 +1044,14 @@ fn golden_instrument_models_for_both_markets() {
     let latest = &kr_overview["body"]["investor_latest"];
     assert_eq!(
         latest["date"], "2026-09-02",
-        "the unsettled 09-03 row never reached the file"
+        "only settled sessions are in investor_flows"
     );
-    assert_eq!(latest["value_unit"], "KIS_TR_PBMN");
+    // The settled rows come from the canonical dataset (won); the side file
+    // still carries the intraday estimate.
+    assert_eq!(latest["source"], "investor_flows");
+    assert_eq!(latest["value_unit"], "KRW");
+    assert_eq!(latest["foreign_net_value"], 14_700_000_000_i64);
+    assert!(kr_files.iter().any(|f| f.name == "investor_flows"));
     assert!(kr_files.iter().any(|f| f.name == "investor_flow"));
     // Scores of another analysis are not shown: the gap names both ids.
     let original =

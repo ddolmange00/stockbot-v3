@@ -349,27 +349,28 @@
         "source": "HHPTJ04160200"
       },
       "investor_latest": {
+        "complete_through": "2026-09-02",
         "date": "2026-09-02",
         "decomposed": true,
-        "foreign_net_qty": 210000.0,
-        "foreign_net_value": 14700.0,
-        "individual_net_qty": -170000.0,
-        "individual_net_value": -11900.0,
-        "institution_net_qty": -40000.0,
-        "institution_net_value": -2800.0,
-        "investment_trust_net_qty": null,
-        "investment_trust_net_value": null,
-        "other_corporation_net_qty": null,
-        "other_corporation_net_value": null,
-        "pension_net_qty": 12000.0,
-        "pension_net_value": 840.0,
-        "private_fund_net_qty": null,
-        "private_fund_net_value": null,
+        "foreign_net_qty": 210000,
+        "foreign_net_value": 14700000000,
+        "individual_net_qty": -170000,
+        "individual_net_value": -11900000000,
+        "institution_net_qty": -40000,
+        "institution_net_value": -2800000000,
+        "investment_trust_net_qty": 0,
+        "investment_trust_net_value": 0,
+        "other_corporation_net_qty": 0,
+        "other_corporation_net_value": 0,
+        "pension_net_qty": 12000,
+        "pension_net_value": 840000000,
+        "private_fund_net_qty": 0,
+        "private_fund_net_value": 0,
         "qty_unit": "SHARES",
-        "source": "FHPTJ04160001",
+        "source": "investor_flows",
         "through_session": "2026-09-02",
-        "value_unit": "KIS_TR_PBMN",
-        "value_unit_note": "백만원(FHPTJ04160001 실측 2026-08-02 — 3분류 폴백도 같은 표기)"
+        "value_unit": "KRW",
+        "value_unit_note": null
       },
       "latest_disclosures": [
         {
@@ -1401,6 +1402,12 @@
       "blank_reason": null,
       "name": "company_analysis_scores",
       "path": "data/lake/analysis/analysis_scores/market=KR/bucket=00",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "investor_flows",
+      "path": "data/lake/canonical/investor_flows",
       "status": "OK"
     },
     {

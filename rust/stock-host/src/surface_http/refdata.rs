@@ -6,7 +6,8 @@
 //! | `data/state/symbol_dictionary.json` (`symbol_dictionary.v1`) | `symbol_dictionary.py` | the name dictionary every model joins ([`NameIndex`] — behind the two masters) |
 //! | `data/observe/investor_flow/KR_market.json` (`market_investor_flow.v1`) | `investor_flow.py --market KR --phase close` | `ui.sector_flow.v1.investor_market` |
 //! | `data/us/observe/finra_short_volume/US_<date>.json` (`finra_short_volume.v1`, latest name) | `investor_flow.py --market US` | `ui.sector_flow.v1.us_short_volume` |
-//! | `data/observe/investor_flow/KR/<S>.json` (`investor_flow.v1`) | `investor_flow.py` | `ui.instrument_overview.v1` overview · flow (per request) |
+//! | canonical lake `investor_flows` (`data/lake/canonical/investor_flows/market=KR/period=<YYYY-MM>`, `investor_flows.v1`, DAT-29) | `scripts/ops/ingest_investor_flows.py` | `ui.instrument_overview.v1` overview · flow — the settled daily rows (per request, LIVE at the request instant) |
+//! | `data/observe/investor_flow/KR/<S>.json` (`investor_flow.v1`) | `investor_flow.py` | `ui.instrument_overview.v1` flow — the intraday estimate only |
 //! | analysis lake `analysis_scores` (`data/lake/analysis/analysis_scores/market=<M>/bucket=<NN>`, documents `company_analysis_scores.v1`) | `analysis_scores.py` | `ui.instrument_overview.v1` overview (per request) — horizon scores, sleeves and the `metric_evaluations.v1` block (sector / own-history verdicts per metric) |
 //!
 //! Nothing here computes: every number is the producer's, carried with its
@@ -17,7 +18,9 @@
 
 use std::path::{Path, PathBuf};
 
+use chrono::NaiveDate;
 use serde_json::{Map, Value, json};
+use stock_lake::investor_flows::{FlowCell, FlowReadMode, read_recent};
 
 use super::analysis::Instrument;
 use super::briefing::utc_time;
@@ -33,6 +36,8 @@ pub const DICTIONARY_REL: &str = "data/state/symbol_dictionary.json";
 pub const KR_MARKET_FLOW_REL: &str = "data/observe/investor_flow/KR_market.json";
 /// The FINRA short-volume folder (one file per US session).
 pub const FINRA_DIR_REL: &str = "data/us/observe/finra_short_volume";
+/// The canonical lake (`investor_flows`, DAT-29).
+pub const CANONICAL_LAKE_REL: &str = "data/lake/canonical";
 
 const DICTIONARY_SCHEMA: &str = "symbol_dictionary.v1";
 const MARKET_FLOW_SCHEMA: &str = "market_investor_flow.v1";
@@ -751,43 +756,10 @@ fn metric_block(doc: Option<&Map<String, Value>>) -> (Value, Option<String>) {
     )
 }
 
-fn investor_blocks(doc: Option<&Map<String, Value>>) -> (Value, Value, Value, Option<String>) {
-    let Some(doc) = doc else {
-        return (
-            Value::Null,
-            Value::Null,
-            Value::Null,
-            Some(KR_INVESTOR_MISSING.to_string()),
-        );
-    };
-    let daily = doc.get("daily").and_then(Value::as_object);
-    let (latest, daily_value) = match daily {
-        Some(d) => {
-            let (rows, total) = last_rows(d.get("rows"), DAILY_ROWS);
-            let head = json!({
-                "source": text(d.get("source")),
-                "decomposed": d.get("decomposed").and_then(Value::as_bool),
-                "through_session": text(d.get("through_session")),
-                "value_unit": text(d.get("value_unit")),
-                "value_unit_note": text(d.get("value_unit_note")),
-                "qty_unit": text(d.get("qty_unit")),
-            });
-            let latest = rows.last().map_or(Value::Null, |row| {
-                let mut out = head.clone();
-                if let (Some(o), Some(r)) = (out.as_object_mut(), row.as_object()) {
-                    o.extend(r.clone());
-                }
-                out
-            });
-            let mut all = head;
-            all["rows"] = Value::Array(rows);
-            all["rows_total_count"] = json!(total);
-            (latest, all)
-        }
-        None => (Value::Null, Value::Null),
-    };
-    let estimate = doc
-        .get("intraday_estimate")
+/// The intraday estimate of the `investor_flow.v1` side file (the settled
+/// daily rows come from `investor_flows`, [`dataset_daily`]).
+fn investor_estimate(doc: Option<&Map<String, Value>>) -> Value {
+    doc.and_then(|d| d.get("intraday_estimate"))
         .and_then(Value::as_object)
         .map_or(Value::Null, |e| {
             json!({
@@ -798,16 +770,105 @@ fn investor_blocks(doc: Option<&Map<String, Value>>) -> (Value, Value, Value, Op
                 "qty_unit": text(e.get("qty_unit")),
                 "rows": e.get("rows").cloned().unwrap_or(json!([])),
             })
-        });
-    let reason = latest.is_null().then(|| {
-        doc.get("daily_blank_reason")
-            .and_then(Value::as_str)
-            .map_or_else(
-                || "외국인·기관 — 종목 수급 파일에 정산된 일별 행 없음".to_string(),
-                |r| format!("외국인·기관 — {r}"),
-            )
+        })
+}
+
+/// One flow row of a dataset cell (`None` = a group's source field is blank).
+fn dataset_row(date: NaiveDate, cell: &FlowCell) -> Option<Value> {
+    let mut out = Map::new();
+    out.insert("date".into(), json!(date.format("%Y-%m-%d").to_string()));
+    for group in GROUPS {
+        let (qty, value) = match cell {
+            FlowCell::NoTrade => (Some(0), Some(0)),
+            FlowCell::Flow(flow) => {
+                let g = flow.group(group)?;
+                (g.net_qty(), g.net_value)
+            }
+            FlowCell::Unknown => return None,
+        };
+        out.insert(format!("{group}_net_qty"), json!(qty?));
+        out.insert(format!("{group}_net_value"), json!(value?));
+    }
+    Some(Value::Object(out))
+}
+
+/// The settled daily rows of `inst` from the canonical `investor_flows`
+/// dataset, read LIVE at the request instant: the newest [`DAILY_ROWS`]
+/// sessions the dataset covers ([`read_recent`]), the ticker's contiguous
+/// known span ending at the newest (a not-traded session is 0 in every group,
+/// an unknown one ends the span). → (latest, daily, why `latest` is null, receipt).
+fn dataset_daily(root: &Path, inst: &Instrument) -> (Value, Value, Option<String>, SourceFile) {
+    let rel = format!("{CANONICAL_LAKE_REL}/investor_flows");
+    let receipt = |status, reason: Option<String>| SourceFile {
+        name: "investor_flows",
+        path: rel.clone(),
+        mtime: None,
+        status,
+        blank_reason: reason,
+    };
+    let now_ns = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_nanos()).ok())
+        .unwrap_or(i64::MAX);
+    let window = match read_recent(
+        &root.join(CANONICAL_LAKE_REL),
+        &inst.symbol,
+        DAILY_ROWS,
+        now_ns,
+        FlowReadMode::Live,
+    ) {
+        Ok(window) => window,
+        Err(error) => {
+            let why = format!("외국인·기관 — investor_flows 를 읽지 못함: {error}");
+            return (
+                Value::Null,
+                Value::Null,
+                Some(why.clone()),
+                receipt(SourceStatus::Unreadable, Some(why)),
+            );
+        }
+    };
+    let cells = window
+        .cells
+        .get(&inst.symbol)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let mut rows: Vec<Value> = Vec::new();
+    for (date, cell) in window.sessions.iter().zip(cells).rev() {
+        match dataset_row(*date, cell) {
+            Some(row) => rows.push(row),
+            None if rows.is_empty() => {}
+            None => break,
+        }
+    }
+    rows.reverse();
+    let Some(last) = rows.last().cloned() else {
+        let why = "외국인·기관 — investor_flows 에 이 종목의 정산된 일별 행 없음(적재 전이거나 수집 대상 밖)".to_string();
+        return (
+            Value::Null,
+            Value::Null,
+            Some(why.clone()),
+            receipt(SourceStatus::Missing, Some(why)),
+        );
+    };
+    let head = json!({
+        "source": "investor_flows",
+        "decomposed": true,
+        "through_session": last["date"],
+        "complete_through": window.complete_through().map(|d| d.format("%Y-%m-%d").to_string()),
+        "value_unit": "KRW",
+        "value_unit_note": null,
+        "qty_unit": "SHARES",
     });
-    (latest, estimate, daily_value, reason)
+    let mut latest = head.clone();
+    if let (Some(o), Some(r)) = (latest.as_object_mut(), last.as_object()) {
+        o.extend(r.clone());
+    }
+    let mut daily = head;
+    daily["rows_total_count"] = json!(rows.len());
+    daily["rows"] = Value::Array(rows);
+    (latest, daily, None, receipt(SourceStatus::Ok, None))
 }
 
 /// Reads the side files of `inst` for the overview (`scores` true) or flow tab.
@@ -857,11 +918,12 @@ pub fn instrument_extras(
             INVESTOR_SCHEMA,
             KR_INVESTOR_MISSING,
         );
-        let (latest, estimate, daily, reason) = investor_blocks(doc.as_ref());
+        let (latest, daily, reason, lake) = dataset_daily(root, inst);
         out.investor_latest = latest;
-        out.investor_estimate = estimate;
+        out.investor_estimate = investor_estimate(doc.as_ref());
         out.investor_daily = daily;
         out.investor_reason = reason;
+        out.files.push(lake);
         out.files.push(file);
     } else {
         out.investor_reason = Some(US_INVESTOR_REASON.to_string());

@@ -744,6 +744,12 @@
     },
     {
       "blank_reason": null,
+      "name": "investor_flows",
+      "path": "data/lake/canonical/investor_flows",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
       "name": "investor_flow",
       "path": "data/observe/investor_flow/KR/005930.json",
       "status": "OK"

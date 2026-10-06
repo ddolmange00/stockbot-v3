@@ -20,7 +20,7 @@ use stock_domain::canonical::{
 use stock_lake::commit::{CommitRequest, commit_partition};
 use stock_lake::investor_flows::{
     FlowCell, FlowReadMode, INVESTOR_FLOW_ADMISSION_DELAY_NS, INVESTOR_FLOW_SETTLEMENT_NS,
-    read_window,
+    read_recent, read_window,
 };
 use stock_lake::schema;
 
@@ -312,4 +312,29 @@ fn a_session_covered_by_one_acquisition_is_no_trade_only_for_the_tickers_it_trac
     assert_eq!(all.cells["005935"], w.cells["005935"]);
     assert_eq!(all.cells["000555"], w.cells["000555"]);
     assert_eq!(all.cells.len(), 122);
+}
+
+#[test]
+fn the_newest_covered_sessions_come_from_the_partitions_on_disk() {
+    let root = lake();
+    let cutoff = CLOSE1 + 3 * 86_400_000_000_000;
+    // S1 is covered, S2 is not (two rows): one session, the ticker's cell kept.
+    let w = read_recent(root.path(), "000777", 30, cutoff, FlowReadMode::Live).expect("read");
+    assert_eq!(w.sessions, vec![day(S1)]);
+    assert_eq!(w.covered, vec![true]);
+    assert_eq!(w.cells["000777"], vec![FlowCell::NoTrade]);
+    assert_eq!(w.complete_through(), Some(day(S1)));
+    // A cutoff before the partition's month reads nothing; so does a lake without the dataset.
+    let before = read_recent(
+        root.path(),
+        "000777",
+        30,
+        CLOSE1 - 40 * 86_400_000_000_000,
+        FlowReadMode::Live,
+    )
+    .expect("read");
+    assert!(before.sessions.is_empty() && before.cells["000777"].is_empty());
+    let bare = TempRoot::new("investor-flow-reader-bare");
+    let none = read_recent(bare.path(), "000777", 30, cutoff, FlowReadMode::Live).expect("read");
+    assert!(none.sessions.is_empty() && none.complete_through().is_none());
 }
