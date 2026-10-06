@@ -332,8 +332,9 @@ provider 약관 위반 파일을 Google Drive에 올리지 않는다.
   `unresolved` 목록에 남긴다.
 - 판정한 종목마다 늘 쓰는 행:
   - `scan_setup__as_of` · `QTY` · 판정 세션 `YYYYMMDD` · HEALTHY.
-  - `scan_setup__scanned` · `QTY` · 1 = 판정함(이 종목에 셋업 행이 없으면 "판정했고 셋업 없음"). 범위 안이지만 봉·ATR 이 부족해 판정 못 하면
-    0 이 아니라 `MISSING` 품질 행 하나만 쓴다(그때 셋업 행 없음 = Unknown).
+  - `scan_setup__scanned` · `QTY` · 1 = 판정함. **발화한 셋업이 하나도 없는 판정 종목은 `scan_setup__as_of` 와 `scan_setup__scanned` = 1
+    두 행만 갖는다** — 이것이 "판정했고 셋업 없음"이다. 범위 안이지만 봉·ATR 이 부족해 판정 못 하면 `scanned` 를 0 으로 쓰지 않고 `MISSING`
+    품질 행으로 쓴다(그때 셋업 행 없음 = Unknown). 행이 아예 없는 종목 = 하한 밖이거나 해석 못 한 코드(판정 대상 아님 — "셋업 없음"이 아니다).
 - 발화한 셋업마다(`<ID>` = `SetupHit.setup` 문자열 그대로, 예 `C5_H2_PULLBACK`) 다음 행. 셋업이 없으면 그 셋업 행은 없다:
   - `scan_setup__<ID>__bucket` · `QTY` · 1 = READY · 0 = WATCH — `setups.rs` 의 판정 그대로(READY = 신호가 오늘 성립(`fired`) ∨ 아래
     근접 조건 ∨ 타이밍 `AtClose`).
