@@ -326,6 +326,10 @@ provider 약관 위반 파일을 Google Drive에 올리지 않는다.
 ### A. 러너가 읽는 사실 — features `scope=INSTRUMENT`, 세트 `scan_setup`, `feature_version` 1.0.0
 
 - `ts_ns` = `available_at_ns` = 생산 실행 순간(`screen-inputs` 와 같음). as-of 는 아래 `as_of` 행이 운반한다.
+- **종목 키**: `instrument_id` = 종목 마스터 내부 id(`KR-…`/`US-…`). lake 일봉의 원천 코드를 `adjust_check::master_lookup`(screen-inputs 와 같은
+  해석기, 컷오프 = as-of)으로 바꾼다. KR 은 `[0-9A-Z]{6}` 원 코드 그대로(영문 섞인 코드 `0220W0` 포함, 대소문자·자릿수 변형 없음), US 클래스주는
+  마스터 표기(`BRK.B`)로만 찾는다(KIS 표기 `BRK/B` 는 이 경로에 들어오지 않는다). 해석 못 한 코드는 행을 쓰지 않고 실행 보고서의
+  `unresolved` 목록에 남긴다.
 - 판정한 종목마다 늘 쓰는 행:
   - `scan_setup__as_of` · `QTY` · 판정 세션 `YYYYMMDD` · HEALTHY.
   - `scan_setup__scanned` · `QTY` · 1 = 판정함(이 종목에 셋업 행이 없으면 "판정했고 셋업 없음"). 범위 안이지만 봉·ATR 이 부족해 판정 못 하면
