@@ -9,7 +9,9 @@ KIS 에 섹터-레벨 투자자 TR 이 없으므로(2026-08-01 공식 repo 실�
 단위 규율(중요): per-symbol KIS flow 는 순매수 **거래대금**(``frgn_ntby_tr_pbmn``/``orgn_ntby_tr_pbmn``,
 백만원)이다. :class:`SupplySnapshot` 과 동일하게 native 값 + ``source_unit="KIS_TR_PBMN"`` 로 저장하고
 KRW 로 임의 환산하지 않는다(백만원 단위는 실응답 산술로 확인했으나 공식 문서 미확인 — 환산은 그 미확인
-스케일을 곱하는 것이라 정직하지 않다). foreign_net 과 inst_net 은 동일 단위이므로 합산이 유효하다.
+스케일을 곱하는 것이라 정직하지 않다). 정본 ``investor_flows``(DAT-29) 를 읽는 배치는 ``source_unit="KRW"``
+(원 — 데이터셋이 원천 백만원 × 10⁶ 을 검증기로 강제해 저장한다). foreign_net 과 inst_net 은 동일 단위이므로
+합산이 유효하다.
 
 정직성: 업종 미부여(``blank_reason`` 있는 ``sector==""``) 종목은 존재하지 않는 섹터를 만들지 않도록
 집계에서 제외한다. 섹터별 covered/총 종목 수를 함께 실어 커버리지를 정직 표기한다(flow 결측을 0 순매수로
@@ -27,7 +29,7 @@ from stockbot.strategies.signals.flow_signals.supply_flow import InvestorFlowDay
 
 SECTOR_FLOW_SCHEMA_VERSION = "sector_flow.v1"
 _MARKETS = frozenset({"KR", "US"})
-_SOURCE_UNITS = frozenset({"KIS_TR_PBMN"})
+_SOURCE_UNITS = frozenset({"KIS_TR_PBMN", "KRW"})
 
 
 class SectorFlowError(ValueError):

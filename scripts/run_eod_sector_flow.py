@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """EOD 섹터 자금흐름 배치 — 장마감 후 전 유니버스 종목별 투자자 순매수를 업종으로 합산.
 
-KIS 에 섹터-레벨 투자자 TR 이 없어(2026-08-01 공식 repo 실조회), 유일 경로는 종목별 투자자
-순매수(``fetch_kis_investor_flow`` = TR FHKST01010900, **무계좌 quote**)를 업종 분류로 합산하는
-것이다. 투자자 순매수는 일 단위 지표라 장중 실시간이 불요 — 하루 1회 EOD 배치로 충분하고, 스캔이
-회피한 전-유니버스 호출을 오프아워에 몰아서 한다.
+KIS 에 섹터-레벨 투자자 TR 이 없어(2026-08-01 공식 repo 실조회), 종목별 투자자 순매수를 업종
+분류로 합산한다. 종목별 값 = 정본 ``investor_flows`` 데이터셋(DAT-29 ②, 정기 수집 18:40 + 적재 15 분)의
+그 세션 단면 한 번 읽기 — 종목별 KIS 호출(구 ``FHKST01010900`` 전 유니버스)은 하지 않는다. 금액 = 원
+(``source_unit = KRW``), 거래 없음(세션을 덮은 수집이 추적했는데 행 없음) = 0, 모름 = 합산 제외.
+세션이 아직 적재되지 않았으면 covered 0 → last-good 유지(exit 2).
 
-read-only: 주문/잔고 능력 0의 quote-only 키(``KIS_QUOTE_*``)만 쓴다. 산출 = ``sector_flow.v1``
+read-only: 수급은 lake 에서 읽고, KIS 는 업종 분류(캐시 없을 때 마스터)에만 — 주문/잔고 능력 0의 quote-only
+키(``KIS_QUOTE_*``)만 쓴다. 산출 = ``sector_flow.v1``
 snapshot atomic write. launchd plist 활성화·실제 라이브 실행은 대표님 승인 대상(security.md).
 
 - 순수 조립(``build_sector_flow_snapshot``)은 fetch 를 주입받아 오프라인 테스트된다.
@@ -61,6 +63,7 @@ def build_sector_flow_snapshot(
     calls_per_sec: float | None = None,
     sleep: Callable[[float], None] = time.sleep,
     on_error: Callable[[str, Exception], None] | None = None,
+    source_unit: str = "KIS_TR_PBMN",
 ) -> SectorFlowSnapshot:
     """유니버스(taxonomy)를 순회하며 종목별 flow 를 취득해 업종 합산 snapshot 을 만든다.
 
@@ -87,7 +90,31 @@ def build_sector_flow_snapshot(
             sleep(interval)
     return aggregate_sector_flow(
         market=market, data_date=data_date, asof=asof, taxonomy=taxonomy, flows=flows,
+        source_unit=source_unit,
     )
+
+
+def dataset_flows(
+    window: dict, data_date: str
+) -> dict[str, InvestorFlowDay]:
+    """``investor_flows`` 단면(세션 1개) → 종목별 외국인·기관 순매수 금액(원). 거래 없음 = 0, 모름 = 빠짐."""
+    if list(window.get("sessions") or []) != [data_date]:
+        raise ValueError(f"창 세션 {window.get('sessions')} ≠ {data_date}")
+    yyyymmdd = data_date.replace("-", "")
+    out: dict[str, InvestorFlowDay] = {}
+    for code, cells in (window.get("cells") or {}).items():
+        cell = cells[0] if cells else None
+        if cell == "NO_TRADE":
+            out[code] = InvestorFlowDay(date=yyyymmdd, foreign_net=0.0, inst_net=0.0)
+        elif isinstance(cell, dict):
+            groups = cell.get("groups") or {}
+            foreign = (groups.get("foreign") or {}).get("net_value")
+            institution = (groups.get("institution") or {}).get("net_value")
+            if foreign is not None and institution is not None:  # 군·칸이 비면 모름 — 합산에서 뺀다
+                out[code] = InvestorFlowDay(
+                    date=yyyymmdd, foreign_net=float(foreign), inst_net=float(institution)
+                )
+    return out
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -95,19 +122,21 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--date", default=None, help="대상 거래일 YYYY-MM-DD(미지정=오늘 KST 완성일)")
     p.add_argument(
         "--kis-env-file", default=None,
-        help="KIS_QUOTE_* 무계좌 quote env. 미지정=no-op(라이브 전유니버스 호출 우발 실행 방지)",
+        help="KIS_QUOTE_* 무계좌 quote env — 업종 분류(캐시 없을 때 KIS 마스터)에 필요. 미지정=no-op",
     )
-    p.add_argument("--calls-per-sec", type=float, default=8.0, help="전유니버스 호출 페이싱 상한")
+    p.add_argument(
+        "--canonical-lake", default=None,
+        help="investor_flows 가 있는 canonical lake(기본 = observe 옆 data/lake/canonical)",
+    )
     args = p.parse_args(argv)
 
     if not args.kis_env_file:
-        print("no --kis-env-file — skip(라이브 전유니버스 호출은 승인된 quote env 로만). exit 0")
+        print("no --kis-env-file — skip(업종 분류는 quote env 가 필요 — 캐시 없을 때 KIS 마스터). exit 0")
         return 0
 
     # 라이브 배선은 승인 실행 지점에서만 import 한다(무env 실행이 여기까지 오지 않음).
     from stockbot.markets.kr.sources.kis_quote_feed import build_quote_client
     from stockbot.markets.kr.sources.kis_sector_master import load_or_build_taxonomy
-    from stockbot.markets.kr.sources.kis_supply_short_providers import fetch_kis_investor_flow
     from stockbot.shared.paths import (
         kis_sector_master_cache_path,
         kis_sector_names_cache_path,
@@ -136,16 +165,28 @@ def main(argv: list[str] | None = None) -> int:
         print("sector taxonomy unavailable — skip(분류 없이는 섹터 합산 불가). exit 0")
         return 0
 
-    yyyymmdd = data_date.replace("-", "")
+    from stockbot.markets.kr.sources.investor_flows_dataset import stockcore_window
+
+    lake = (
+        Path(args.canonical_lake)
+        if args.canonical_lake
+        else resolve_observe_dir(settings).parent / "lake" / "canonical"
+    )
+    window = stockcore_window()(
+        str(lake), [data_date], time.time_ns(),
+        tickers=sorted(taxonomy.rows), mode="LIVE", groups=["foreign", "institution"],
+    )
+    by_code = dataset_flows(window, data_date)
 
     def fetch_flow(code: str) -> Sequence[InvestorFlowDay]:
-        return fetch_kis_investor_flow(client, code, yyyymmdd, yyyymmdd)
+        day = by_code.get(code)
+        return (day,) if day is not None else ()
 
     errors: list[str] = []
     snapshot = build_sector_flow_snapshot(
         taxonomy=taxonomy, fetch_flow=fetch_flow, market=_MARKET,
-        data_date=data_date, asof=asof, calls_per_sec=args.calls_per_sec,
-        on_error=lambda code, exc: errors.append(code),
+        data_date=data_date, asof=asof, on_error=lambda code, exc: errors.append(code),
+        source_unit="KRW",
     )
     if snapshot.covered_count == 0:
         print(

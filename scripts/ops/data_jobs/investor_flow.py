@@ -17,10 +17,10 @@ conhost 래퍼가 0 으로 덮으므로 성공 여부는 이 줄로 본다).
     두 날짜 모두 끝 날 — `kis_market_investor_flow` 에 적힌 앵커 규칙). 외국인·기관·개인·기관 분해의
     순매수 **수량**과 **금액**(`kis_research_axes.parse_market_investor_daily`). 수량 단위(주)·금액 단위는
     시장 TR 에서 실측되지 않았다 → ``*_unit_verified: false``.
-  - 종목 = ``FHPTJ04160001`` 종목별 투자자매매동향(일별, 기관 분해) 1차 · 실패 시 ``FHKST01010900``
-    3분류 폴백(`kis_research_axes.fetch_investor_flow_rows` — 분석 정본과 같은 함수·같은 행 계약).
-    금액 = 백만원(종목 TR 실측 2026-08-02).
   - 끝나지 않았거나 정산 전인 날의 행은 싣지 않는다(``dropped_unsettled`` 로 센다).
+  - 종목 일별은 더 받지 않는다(DAT-29 ③) — 정본 = ``investor_flows`` 데이터셋(`scripts/ops/ingest_investor_flows.py`,
+    전 종목 18:40). 종목 분석·데스크·ACC 입력·업종 합산이 그 데이터셋을 읽는다. 종목 파일의 지난 ``daily`` 블록은
+    지우지 않고 두며(읽는 곳 없음), 이 단계는 더 쓰지 않는다.
 * ``--phase intraday`` — 정규장 안에서만: 종목별 외인·기관 **추정 가집계** ``HHPTJ04160200``
   (증권사 직원이 장중 입력한 수치의 단순 누계 — 입력 시각 외국인 09:30·11:20·13:20·14:30, 기관
   10:00·11:20·13:20·14:30, KIS 문서). 확정치가 아니다 — 파일에 그 문장을 싣고 표면도 "추정"으로 보인다.
@@ -31,8 +31,8 @@ conhost 래퍼가 0 으로 덮으므로 성공 여부는 이 줄로 본다).
 출력(원자 쓰기):
 
 * ``<data-root>/observe/investor_flow/KR_market.json``(`market_investor_flow.v1`)
-* ``<data-root>/observe/investor_flow/KR/<종목>.json``(`investor_flow.v1` — ``daily`` · ``intraday_estimate``
-  두 블록. 한 단계가 다른 단계의 블록을 지우지 않는다)
+* ``<data-root>/observe/investor_flow/KR/<종목>.json``(`investor_flow.v1` — ``intraday_estimate``. 지난 ``daily``
+  블록은 남아 있을 수 있으나 갱신하지 않는다)
 
 미장: 투자자 유형별(외국인·기관·개인) 순매수는 **공개 원천이 없다**(거래소·FINRA 가 공표하지 않음,
 13F 는 분기 보유 잔고·45일 지연 — 흐름이 아니다). 그래서 "수급"을 만들지 않는다. 대신 무료 공개 원천
@@ -176,11 +176,9 @@ def _merge_symbol(data_root: Path, symbol: str, now: datetime, **blocks: Any) ->
 
 
 def run_kr_close(
-    data_root: Path, query: Any, symbols: list[str], now: datetime, settle_minutes: int,
+    data_root: Path, query: Any, now: datetime, settle_minutes: int,
     log: Callable[[str], None],
 ) -> int:
-    from stockbot.markets.kr.sources.kis_research_axes import fetch_investor_flow_rows
-
     sessions = rd.completed_sessions("KR", now, settle_minutes=settle_minutes)
     if not sessions:
         log("창 안에 정산된 거래일이 없다 — 할 일 없음")
@@ -220,35 +218,7 @@ def run_kr_close(
     rd.write_json(data_root / "observe" / "investor_flow" / "KR_market.json", market_doc)
     log(f"시장 합계 through={through} " + ", ".join(f"{b['board']}={len(b['rows'])}" for b in boards))
 
-    for symbol in symbols:
-        try:
-            rows, source, decomposed = fetch_investor_flow_rows(query, symbol, through.replace("-", ""))
-            dicts = [_row_dict(r) for r in rows]
-            dropped = sum(1 for r in dicts if r["date"] > through)
-            dicts = [r for r in dicts if r["date"] <= through]
-            daily = {
-                "source": source,
-                "decomposed": decomposed,
-                "through_session": through,
-                "value_unit": "KIS_TR_PBMN",
-                "value_unit_note": "백만원(FHPTJ04160001 실측 2026-08-02 — 3분류 폴백도 같은 표기)",
-                "qty_unit": "SHARES",
-                "dropped_unsettled": dropped,
-                "rows": dicts,
-            }
-            _merge_symbol(
-                data_root, symbol, now, daily=daily if dicts else None,
-                daily_blank_reason=None if dicts else "KIS 응답에 정산된 행 없음",
-            )
-        except Exception as exc:
-            failures += 1
-            log(f"{symbol} 일별 수급 실패 {type(exc).__name__}: {str(exc)[:120]}")
-            _merge_symbol(
-                data_root, symbol, now,
-                daily_blank_reason=f"이번 조회 실패({type(exc).__name__}) — 이전 행은 그대로",
-            )
-    log(f"종목 {len(symbols)} · 실패 {failures}")
-    if failures and failures >= len(symbols) + len(BOARDS):
+    if failures and failures >= len(BOARDS):
         return rd.EXIT_SOURCE
     return rd.EXIT_PARTIAL if failures else rd.EXIT_OK
 
@@ -461,7 +431,7 @@ def _run(
     log(f"종목 {len(symbols)}" + (f" · 상한 {args.max_symbols} 으로 {cut}개 제외(분석 정본 쪽 코드 순 끝)" if cut else ""))
     if args.phase == "intraday":
         return run_kr_intraday(data_root, client.get, symbols, moment, log)
-    return run_kr_close(data_root, rd.QueryAdapter(client), symbols, moment, args.settle_minutes, log)
+    return run_kr_close(data_root, rd.QueryAdapter(client), moment, args.settle_minutes, log)
 
 
 if __name__ == "__main__":

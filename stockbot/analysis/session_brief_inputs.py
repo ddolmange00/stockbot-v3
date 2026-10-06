@@ -572,7 +572,7 @@ def read_kr_sector_flow(need: Need, roots: Roots, now_ns: int, *, role: str = "P
     rows.sort(key=lambda r: float(r["total_net"]), reverse=True)
     picked = rows[:4] + [r for r in rows[-3:] if r not in rows[:4]]
     basis = "SESSION_CLOSE" if need.kind == "CLOSE_OF" and day == need.session.day else "PREV_CLOSE"
-    unit = "백만원" if doc.get("source_unit") == "KIS_TR_PBMN" else None
+    unit = {"KIS_TR_PBMN": "백만원", "KRW": "원"}.get(str(doc.get("source_unit")))
     facts: list[Fact] = []
     for r in picked:
         sector = str(r.get("sector") or "")

@@ -121,3 +121,35 @@ def test_build_snapshot_loops_universe_fail_soft_and_paces() -> None:
     assert errors == ["051910"]
     # 업종 미부여(900000)는 조회 안 함 → fetch 호출 3건(005930·000660·051910)만 페이싱
     assert len(sleeps) == 3 and all(s > 0 for s in sleeps)
+
+
+def test_dataset_cross_section_feeds_the_sector_sum_in_won() -> None:
+    """investor_flows 단면(DAT-29 ②): 행 = 원 금액, 거래 없음 = 0 으로 합산, 모름 = 빠짐(0 으로 둔갑 안 함)."""
+    from scripts.run_eod_sector_flow import build_sector_flow_snapshot, dataset_flows
+
+    def cell(foreign, institution):
+        return {"groups": {"foreign": {"net_value": foreign}, "institution": {"net_value": institution}}}
+
+    window = {
+        "sessions": ["2026-07-30"],
+        "cells": {
+            "005930": [cell(1_000_000_000, 500_000_000)],
+            "000660": ["NO_TRADE"],
+            "051910": [None],
+            "035420": [{"groups": {"foreign": {"net_value": 1}}}],  # 기관 군 없음 → 모름
+        },
+    }
+    flows = dataset_flows(window, "2026-07-30")
+    assert flows["005930"].foreign_net == 1_000_000_000.0
+    assert flows["000660"].foreign_net == 0.0 and flows["000660"].inst_net == 0.0
+    assert "051910" not in flows and "035420" not in flows
+    snap = build_sector_flow_snapshot(
+        taxonomy=_taxonomy(), fetch_flow=lambda code: (flows[code],) if code in flows else (),
+        market="KR", data_date="2026-07-30", asof="2026-07-30T19:00:00+09:00", source_unit="KRW",
+    )
+    assert snap.source_unit == "KRW"
+    by_code = {row.sector_code: row for row in snap.sectors}
+    assert by_code["013"].covered_count == 2 and by_code["013"].total_net == 1_500_000_000.0
+    assert by_code["009"].covered_count == 0
+    with pytest.raises(ValueError):
+        dataset_flows({"sessions": ["2026-07-29"], "cells": {}}, "2026-07-30")

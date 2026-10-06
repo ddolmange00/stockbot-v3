@@ -119,11 +119,12 @@ class _Kis:
 def test_an_unsettled_session_never_reaches_the_flow_files(tmp_path: Path) -> None:
     # 2026-09-03 15:40 KST — the session closed but the 150-minute settle has not passed.
     now = datetime(2026, 9, 3, 6, 40, tzinfo=UTC)
-    rc = investor_flow.main(["--market", "KR", "--data-root", str(tmp_path), "--symbols", "005930"], client=_Kis(), now=now)
+    kis = _Kis()
+    rc = investor_flow.main(["--market", "KR", "--data-root", str(tmp_path), "--symbols", "005930"], client=kis, now=now)
     assert rc == 0
-    symbol = json.loads((tmp_path / "observe" / "investor_flow" / "KR" / "005930.json").read_text(encoding="utf-8"))
-    assert [r["date"] for r in symbol["daily"]["rows"]] == ["2026-09-01", "2026-09-02"]
-    assert symbol["daily"]["through_session"] == "2026-09-02"
+    # 종목 일별은 정본 investor_flows 데이터셋이 맡는다(DAT-29 ③) — 이 단계는 종목 TR 을 부르지도, 쓰지도 않는다.
+    assert "FHPTJ04160001" not in kis.calls
+    assert not (tmp_path / "observe" / "investor_flow" / "KR" / "005930.json").exists()
     market = json.loads((tmp_path / "observe" / "investor_flow" / "KR_market.json").read_text(encoding="utf-8"))
     assert all(r["date"] <= "2026-09-02" for b in market["boards"] for r in b["rows"])
     assert market["qty_unit_verified"] is False  # 시장 TR 단위는 실측 전
