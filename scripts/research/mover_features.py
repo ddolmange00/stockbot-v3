@@ -5,7 +5,9 @@
 
     .venv/Scripts/python.exe scripts/research/mover_features.py build    --market KR   # 특성 + MEA-17 라벨 → Parquet
     .venv/Scripts/python.exe scripts/research/mover_features.py search   --market KR   # 탐색·검증 구간만(홀드아웃 미계산)
-    .venv/Scripts/python.exe scripts/research/mover_features.py holdout  --market KR   # search 합격 조건만, 홀드아웃 1회
+    .venv/Scripts/python.exe scripts/research/mover_features.py buyability --market KR # §8-1 합격 조건의 매수 가능성(측정만)
+    .venv/Scripts/python.exe scripts/research/mover_features.py holdout  --market KR   # §8-3 계열 대표만, 홀드아웃 1회
+    (--pop fresh = §8-2 최근 60세션 상한가 마감 0 인 모집단, 산출물 이름 <market>_fresh)
 
 * 특성은 결정 세션 T 의 종가까지만 쓴다(T 행 = T 까지의 봉). 라벨 = `mover_labels.py`(T+1 부터).
 * 모집단 = MEA-17 기준선과 같다: 보통주, 종가 ≥ 1,000원, 20세션 평균 거래대금 ≥ 10억 원(라벨 원장의 값).
@@ -131,6 +133,12 @@ def chunk_features(p: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
     f["log_close"] = np.log(c)
     f["log_tv20"] = np.log(tv20)
     f["_tv20"], f["_tv20_lag20"] = tv20, tv20.shift(20).where(ok(20))
+    # 사전등록 §8-1 결과 열(특성 아님): 진입 = T+1 시가, T+1..T+5 가 한 세그먼트일 때만.
+    fwd_ok = seg.eq(seg.shift(-5))
+    open1 = o.shift(-1)
+    f["fwd_unbuyable"] = (open1 / c).ge(lim.shift(-1) - LIMIT_TOL, axis=0).astype(np.float32).where(fwd_ok & open1.notna())
+    f["fwd_close5"] = (c.shift(-5) / open1).where(fwd_ok)
+    f["fwd_maxh5"] = (h[::-1].rolling(5, min_periods=5).max()[::-1].shift(-1) / open1).where(fwd_ok)
     return f
 
 
@@ -177,7 +185,7 @@ def build(market: str) -> Path:
 # ---------------------------------------------------------------- search
 
 def feature_names(df: pd.DataFrame) -> list[str]:
-    return [c for c in df.columns if c not in ("instrument", "T", *LABELS)]
+    return [c for c in df.columns if c not in ("instrument", "T", *LABELS) and not c.startswith("fwd_")]
 
 
 def conditions(disc: pd.DataFrame, names: list[str]) -> list[dict]:
@@ -221,13 +229,27 @@ def label_arrays(df: pd.DataFrame, label: str) -> tuple[np.ndarray, np.ndarray]:
     return s.fillna(False).astype(bool).to_numpy(), known
 
 
-def search(market: str) -> None:
+def population(df: pd.DataFrame, pop: str) -> pd.DataFrame:
+    """사전등록 §2 모집단(`all`) 또는 §8-2 처음 터지는 종목(`fresh` = 최근 60세션 상한가 마감 0)."""
+    return df if pop == "all" else df[df["ul_cnt_60"] == 0].reset_index(drop=True)
+
+
+def tag(market: str, pop: str) -> str:
+    return market if pop == "all" else f"{market}_{pop}"
+
+
+def search(market: str, pop: str = "all") -> None:
     df = pd.read_parquet(OUT / f"features_{market}.parquet")
     names = feature_names(df)
     disc = df[(df["T"] >= DISCOVER[0]) & (df["T"] <= DISCOVER[1])].reset_index(drop=True)
     val = df[(df["T"] >= VALIDATE[0]) & (df["T"] <= VALIDATE[1])].reset_index(drop=True)
     del df
-    log(f"탐색 {len(disc):,} · 검증 {len(val):,} 종목-세션 · 특성 {len(names)}")
+    full_base = {}
+    for label in LABELS:
+        y, k = label_arrays(val, label)
+        full_base[label] = y[k].mean()
+    disc, val = population(disc, pop), population(val, pop)
+    log(f"[{pop}] 탐색 {len(disc):,} · 검증 {len(val):,} 종목-세션 · 특성 {len(names)}")
     conds = conditions(disc, names)
     yd, kd = label_arrays(disc, PRIMARY)
     md = {c["name"]: mask(disc, c) for c in conds}
@@ -285,6 +307,7 @@ def search(market: str) -> None:
             y, k = label_arrays(val, label)
             s = stats(m, y, k)
             row.update({f"v_{label}_{key}": s[key] for key in ("n", "events", "precision", "recall", "lift", "z")})
+            row[f"v_{label}_lift_fullbase"] = s["precision"] / full_base[label] if s["n"] else np.nan
         y, k = label_arrays(val, PRIMARY)
         yr = val["T"].to_numpy() // 10000
         ylifts = [stats(m & (yr == yy), y, k & (yr == yy))["lift"] for yy in years]
@@ -298,16 +321,17 @@ def search(market: str) -> None:
                        & (res["v_min_year_lift"] >= MIN_VALIDATE_YEAR_LIFT))
         res = res.sort_values([f"v_{PRIMARY}_lift"], ascending=False)
     res.attrs["n_trials"] = n_trials
-    single_df.to_csv(OUT / f"singles_{market}.csv", index=False)
-    res.to_csv(OUT / f"search_{market}.csv", index=False)
-    (OUT / f"search_{market}.meta.json").write_text(json.dumps(
+    t = tag(market, pop)
+    single_df.to_csv(OUT / f"singles_{t}.csv", index=False)
+    res.to_csv(OUT / f"search_{t}.csv", index=False)
+    (OUT / f"search_{t}.meta.json").write_text(json.dumps(
         {"n_trials": n_trials, "n_discover_pass": len(cand), "n_validate_pass": int(res["pass"].sum()) if len(res) else 0,
          "conditions": conds, "discover": DISCOVER, "validate": VALIDATE}, ensure_ascii=False, indent=1), encoding="utf-8")
-    log(f"검증 합격 {int(res['pass'].sum()) if len(res) else 0} → {OUT / f'search_{market}.csv'}")
-    validate_reference(market, val)
+    log(f"검증 합격 {int(res['pass'].sum()) if len(res) else 0} → {OUT / f'search_{t}.csv'}")
+    validate_reference(market, val, t)
 
 
-def validate_reference(market: str, val: pd.DataFrame) -> None:
+def validate_reference(market: str, val: pd.DataFrame, t: str) -> None:
     """비교 기준: 검증 구간 중 scan-setups 출력이 있는 세션(2023-08-16~)의 C6·러너 2검색식, 같은 모집단."""
     scan = pd.read_parquet(LABELS_DIR / f"scan_{market}.parquet", columns=["as_of", "instrument", "setup"])
     mem = pd.read_parquet(LABELS_DIR / f"scan_{market}.members.parquet", columns=["as_of", "instrument", "baseline"])
@@ -325,44 +349,87 @@ def validate_reference(market: str, val: pd.DataFrame) -> None:
             y, k = label_arrays(sub, label)
             out.append({"group": g, "label": label, **stats(m, y, k)})
     ref = pd.DataFrame(out)
-    ref.to_csv(OUT / f"reference_{market}.csv", index=False)
+    ref.to_csv(OUT / f"reference_{t}.csv", index=False)
     log(f"비교 기준(검증 구간 {sub['T'].min()}~{sub['T'].max()}):\n{ref.to_string(index=False)}")
 
 
-def holdout(market: str) -> None:
-    res = pd.read_csv(OUT / f"search_{market}.csv")
-    passed = res[res["pass"]]
-    if passed.empty:
-        log("검증 합격 조건이 없다 — 홀드아웃을 열지 않는다.")
-        return
-    meta = json.loads((OUT / f"search_{market}.meta.json").read_text(encoding="utf-8"))
+def representatives(res: pd.DataFrame) -> pd.DataFrame:
+    """사전등록 §8-3: 검증 합격 조건을 특성 집합으로 묶고 묶음마다 검증 크기(n)가 가장 큰 조건 하나."""
+    passed = res[res["pass"]].copy()
+    passed["feature_set"] = passed["rule"].map(
+        lambda r: "+".join(sorted({p.split("<=")[0].split(">=")[0] for p in r.split(" & ")})))
+    return passed.sort_values(f"v_{PRIMARY}_n", ascending=False).drop_duplicates("feature_set")
+
+
+def outcome(sub: pd.DataFrame) -> dict:
+    """T+1 시가 진입 결과 — 매수 불가 비율·매수 가능 사례의 5세션 총수익(손절·관리 없음)."""
+    known = sub["fwd_unbuyable"].notna()
+    buy = sub[known & (sub["fwd_unbuyable"] == 0)]
+    c5 = buy["fwd_close5"].dropna()
+    return {"unbuyable_share": float(sub.loc[known, "fwd_unbuyable"].mean()) if known.any() else np.nan,
+            "buy_n": len(c5), "close5_mean": c5.mean() - 1, "close5_median": c5.median() - 1,
+            "close5_net_mean": c5.mean() - 1 - afs.COST, "maxh5_median": buy["fwd_maxh5"].median() - 1,
+            "buy_ul_w1_precision": float(buy[PRIMARY].dropna().astype(bool).mean())}
+
+
+def buyability(market: str, pop: str = "all") -> None:
+    """사전등록 §8-1: 검증 합격 조건마다 검증 구간에서 측정(선택에 쓰지 않는다)."""
+    t = tag(market, pop)
+    res = pd.read_csv(OUT / f"search_{t}.csv")
+    meta = json.loads((OUT / f"search_{t}.meta.json").read_text(encoding="utf-8"))
     cmap = {c["name"]: c for c in meta["conditions"]}
     df = pd.read_parquet(OUT / f"features_{market}.parquet")
-    ho = df[df["T"] >= HOLDOUT_FROM].reset_index(drop=True)
+    val = population(df[(df["T"] >= VALIDATE[0]) & (df["T"] <= VALIDATE[1])].reset_index(drop=True), pop)
     del df
     rows = []
-    for r in passed.itertuples():
-        parts = r.rule.split(" & ")
-        m = np.logical_and.reduce([mask(ho, cmap[p]) for p in parts])
-        row = {"rule": r.rule}
+    for r in res[res["pass"]].itertuples():
+        m = np.logical_and.reduce([mask(val, cmap[p]) for p in r.rule.split(" & ")])
+        rows.append({"rule": r.rule, "n": int(m.sum()), "v_lift": getattr(r, f"v_{PRIMARY}_lift"), **outcome(val[m])})
+    out = pd.DataFrame(rows)
+    base = outcome(val)
+    log(f"[{pop}] 모집단 전체(검증): {json.dumps({k: round(float(v), 4) for k, v in base.items()})}")
+    out.to_csv(OUT / f"buyability_{t}.csv", index=False)
+    log(f"[{pop}] 매수 가능성 {len(out)}개 조건 → {OUT / f'buyability_{t}.csv'}")
+
+
+def holdout(market: str, pop: str = "all") -> None:
+    t = tag(market, pop)
+    reps = representatives(pd.read_csv(OUT / f"search_{t}.csv"))
+    if reps.empty:
+        log("검증 합격 조건이 없다 — 홀드아웃을 열지 않는다.")
+        return
+    meta = json.loads((OUT / f"search_{t}.meta.json").read_text(encoding="utf-8"))
+    cmap = {c["name"]: c for c in meta["conditions"]}
+    df = pd.read_parquet(OUT / f"features_{market}.parquet")
+    ho = population(df[df["T"] >= HOLDOUT_FROM].reset_index(drop=True), pop)
+    del df
+    rows = []
+    for r in reps.itertuples():
+        m = np.logical_and.reduce([mask(ho, cmap[p]) for p in r.rule.split(" & ")])
+        row = {"rule": r.rule, "feature_set": r.feature_set, "v_lift": getattr(r, f"v_{PRIMARY}_lift")}
         for label in LABELS:
             y, k = label_arrays(ho, label)
             s = stats(m, y, k)
             row.update({f"h_{label}_{key}": s[key] for key in ("n", "events", "precision", "recall", "lift", "z")})
+        row.update({f"h_{k}": v for k, v in outcome(ho[m]).items()})
         row["h_hits_per_session"] = int(m.sum()) / ho["T"].nunique()
         row["h_pass"] = (row[f"h_{PRIMARY}_lift"] >= HOLDOUT_MIN_LIFT) and (row[f"h_{PRIMARY}_z"] >= HOLDOUT_MIN_Z)
         rows.append(row)
     out = pd.DataFrame(rows)
-    out.to_csv(OUT / f"holdout_{market}.csv", index=False)
-    log(f"홀드아웃 {ho['T'].min()}~{ho['T'].max()} · 합격 {int(out['h_pass'].sum())}/{len(out)}")
+    out.to_csv(OUT / f"holdout_{t}.csv", index=False)
+    log(f"[{pop}] 홀드아웃 {ho['T'].min()}~{ho['T'].max()} · 대표 {len(out)} · 합격 {int(out['h_pass'].sum())}")
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("step", choices=("build", "search", "holdout"))
+    ap.add_argument("step", choices=("build", "search", "buyability", "holdout"))
     ap.add_argument("--market", choices=("KR", "US"), required=True)
+    ap.add_argument("--pop", choices=("all", "fresh"), default="all", help="all = §2 모집단, fresh = §8-2")
     a = ap.parse_args()
-    {"build": build, "search": search, "holdout": holdout}[a.step](a.market)
+    if a.step == "build":
+        build(a.market)
+    else:
+        {"search": search, "buyability": buyability, "holdout": holdout}[a.step](a.market, a.pop)
     return 0
 
 

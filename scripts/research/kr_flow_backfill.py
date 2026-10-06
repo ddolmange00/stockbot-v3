@@ -50,16 +50,16 @@ def symbol_ranges() -> pd.DataFrame:
 
 
 def to_frame(symbol: str, rows: list[dict]) -> pd.DataFrame:
-    df = pd.DataFrame(rows)
-    for c in df.columns:
+    raw = pd.DataFrame(rows)
+    cols: dict[str, pd.Series] = {"instrument": pd.Series([symbol] * len(raw), dtype=object)}
+    for c in raw.columns:
         if c == "stck_bsop_date":
-            df[c] = df[c].astype(str).str.strip().astype("int32")
+            cols[c] = raw[c].astype(str).str.strip().astype("int32")
         elif c in TEXT_FIELDS:
-            df[c] = df[c].astype(str)
+            cols[c] = raw[c].astype(str)
         else:
-            df[c] = pd.to_numeric(df[c].astype(str).str.strip().replace("", None), errors="coerce").astype("float64")
-    df.insert(0, "instrument", symbol)
-    return df
+            cols[c] = pd.to_numeric(raw[c].astype(str).str.strip().replace("", None), errors="coerce").astype("float64")
+    return pd.DataFrame(cols)
 
 
 def fetch_symbol(client, symbol: str, first: int, last: int) -> tuple[pd.DataFrame | None, str | None, int]:
