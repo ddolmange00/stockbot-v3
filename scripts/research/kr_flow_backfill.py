@@ -10,6 +10,8 @@
 * 종목 = MEA-17 라벨 원장(`labels_KR.parquet`)의 보통주 전부, 범위 = 그 종목의 lake 첫·마지막 봉.
 * 출력 = data/research/kr-flow-history/shard<i>-part<NNNN>.parquet(종목 25개 단위), 이어하기 = 이미 쓴 part 의 종목은 건너뛴다.
   실패 종목은 shard<i>-failed.json 에 사유와 함께 남기고 다음 실행이 다시 시도한다.
+* 일시정지 = `kr-flow-history/PAUSE` 파일. 종목 사이에서 보면 버퍼를 쓰고 끝낸다. 다른 KIS 시세 작업(M1 분봉 수집 등)과 앱키 합산
+  한도(초당 20건)를 나눠 쓰므로 그 창에서는 `kr_flow_backfill_gate.ps1` 가 멈췄다가 다시 띄운다.
 """
 
 from __future__ import annotations
@@ -155,7 +157,11 @@ def main() -> int:
         part_no += 1
         buf = []
 
+    pause = OUT / "PAUSE"
     for i, r in enumerate(todo.itertuples(), 1):
+        if pause.exists():
+            log(f"  {pause} 있음 — 지금까지를 쓰고 멈춘다(다음 실행이 이어서 받는다)")
+            break
         frame, err, calls = fetch_symbol(client, r.instrument, int(r.first), int(r.last))
         total_calls += calls
         if err:
