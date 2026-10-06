@@ -1,0 +1,74 @@
+@echo off
+rem KR morning chain (owner + lead 2026-10-06, STRATEGY section 12): the KR main scan runs right after KRX publishes.
+rem KRX publishes session S's board the next morning (measured: 18:30 always 0 rows, 07:30 next day still 0, 08:15 there),
+rem so every KR job that needs S's D1 runs here, after the D1 ingest, and is ready before the open (the runner reacts when
+rem a feed lands, seeds intraday lanes at 08:30, enters from 09:15). Scheduled 08:15 with a 09:20 retry; the steps are
+rem idempotent and hold their own locks, so the retry redoes only what is missing.
+rem
+rem 1. D1 ingest (ingest-daily.cmd KR). Exit 5 = S not yet published (ingest_daily honest skip, until 09:00 next day):
+rem    nothing ran on S, the dependents are skipped and the 09:20 run retries. Exit 1/2/3 = the D1 failed: the
+rem    dependents would compute on S-1 (the runner reads setup facts of another session as Unknown), so they are
+rem    skipped too. Exit 0 or 4 (some names missing, the board is in) = go on.
+rem 2. The dependents, each run whatever the one before it did (independent inputs), each exit logged:
+rem    setup_facts KR (~10 s) - screen_inputs KR (~20 s, S's lending settled at 07:00) - market_context krx breadth
+rem    (~60 s) - analysis_universe KR (~2 min) - core_screen KR (seconds) - KR daily_values (0 KRX calls while every
+rem    traded bar states its turnover; fills a future gap, DAT-28).
+rem Exit code = the D1 ingest's, unless a dependent fails: then the first failing dependent's.
+rem Log = data\state\logs\kr_morning_chain.log (each job keeps its own log too). No trading authority.
+setlocal EnableDelayedExpansion
+set REPO=C:\Users\ddolm\orca\stockbot-v3
+set BIN=C:\stock\bin
+set LOG=%REPO%\data\state\logs\kr_morning_chain.log
+rem Test seam only (tests/unit/test_kr_morning_chain.py): stub commands and a scratch log.
+if defined KR_CHAIN_TEST_BIN set BIN=%KR_CHAIN_TEST_BIN%
+if defined KR_CHAIN_TEST_LOG set LOG=%KR_CHAIN_TEST_LOG%
+cd /d %REPO%
+set RESULT=0
+
+call :say "start"
+call "%BIN%\ingest-daily.cmd" KR
+set D1=!ERRORLEVEL!
+call :say "1 ingest-daily KR exit !D1!"
+if !D1! EQU 5 (
+    call :say "S not yet published - dependents skipped, the next run retries"
+    exit /b 5
+)
+if !D1! NEQ 0 if !D1! NEQ 4 (
+    call :say "D1 ingest failed - dependents skipped (they would compute on the previous session)"
+    exit /b !D1!
+)
+set RESULT=!D1!
+
+call :step "2 setup_facts KR" "%BIN%\data-job.cmd" setup_facts --market KR
+call :step "3 screen_inputs KR" "%BIN%\data-job.cmd" screen_inputs --market KR
+call :step "4 market_context krx" "%BIN%\data-job.cmd" market_context --phase krx
+call :step "5 analysis_universe KR" "%BIN%\analysis-universe.cmd" KR
+call :step "6 core_screen KR" "%BIN%\data-job.cmd" core_screen --market KR --refresh-prices --env-file env\trade.env
+call :step "7 kr daily_values" "%BIN%\py-module.cmd" scripts.ops.backfill_kr_values --lake-root data\lake\canonical --state-dir data\state
+
+call :say "done exit !RESULT!"
+exit /b !RESULT!
+
+:step
+rem %1 = label, %2.. = the command. A failure is logged and remembered (first one wins); the chain goes on.
+set LABEL=%~1
+shift
+set CMD=
+:collect
+if "%~1"=="" goto run
+set CMD=!CMD! %1
+shift
+goto collect
+:run
+call !CMD!
+set CODE=!ERRORLEVEL!
+call :say "!LABEL! exit !CODE!"
+if !CODE! NEQ 0 if !FAILED!.==. (
+    set FAILED=!LABEL!
+    set RESULT=!CODE!
+)
+exit /b 0
+
+:say
+>> "%LOG%" echo [%DATE% %TIME%] [kr_morning_chain] %~1
+exit /b 0
