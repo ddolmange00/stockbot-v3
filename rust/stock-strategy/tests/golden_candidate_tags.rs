@@ -18,7 +18,7 @@ use stock_strategy::candidate_tags::{
 };
 
 /// The registered vocabulary, family by family, in registry order.
-const EXPECTED: [(&str, &str); 57] = [
+const EXPECTED: [(&str, &str); 121] = [
     ("TREND_TEMPLATE_PASS", "trend_template"),
     ("TREND_TEMPLATE_NEAR", "trend_template"),
     ("TREND_TEMPLATE_FAIL", "trend_template"),
@@ -76,6 +76,70 @@ const EXPECTED: [(&str, &str); 57] = [
     ("F07_RANGE_STATE", "family"),
     ("F08_RECLAIM_RECOVERY", "family"),
     ("UNRESOLVED", "family"),
+    ("SCAN_SETUP_SCANNED", "scan_setup"),
+    ("SETUP_A1_52W_HIGH_T2", "scan_setup"),
+    ("SETUP_A2_BOX_BREAKOUT_T2", "scan_setup"),
+    ("SETUP_D1_BOX_BOTTOM_T4", "scan_setup"),
+    ("SETUP_A3_CUP_HANDLE_T2", "scan_setup"),
+    ("SETUP_A3_VCP_T2", "scan_setup"),
+    ("SETUP_A3_DOUBLE_BOTTOM_T2", "scan_setup"),
+    ("SETUP_A3_FLAT_BASE_T2", "scan_setup"),
+    ("SETUP_A4_TIGHT_AFTER_MOVE_T2", "scan_setup"),
+    ("SETUP_A5_HIGH_TIGHT_FLAG_T2", "scan_setup"),
+    ("SETUP_A5_HIGH_TIGHT_FLAG_T3", "scan_setup"),
+    ("SETUP_A6_DONCHIAN_20_T2", "scan_setup"),
+    ("SETUP_A7_DONCHIAN_55_T2", "scan_setup"),
+    ("SETUP_A8_STAGE2_WEEKLY_T3", "scan_setup"),
+    ("SETUP_A9_CONVERGING_LINES_T2", "scan_setup"),
+    ("SETUP_B1_PIVOT_RETEST_T4", "scan_setup"),
+    ("SETUP_B2_FLIP_RETEST_T4", "scan_setup"),
+    ("SETUP_D2_CONFLUENCE_ZONE_T4", "scan_setup"),
+    ("SETUP_C4_SUPPORT_ZONE_T4", "scan_setup"),
+    ("SETUP_C1_HOLY_GRAIL_T5", "scan_setup"),
+    ("SETUP_C2_EMA10_PULLBACK_T4", "scan_setup"),
+    ("SETUP_C2_EMA21_PULLBACK_T4", "scan_setup"),
+    ("SETUP_C3_SMA50_FIRST_TOUCH_T4", "scan_setup"),
+    ("SETUP_C5_H2_PULLBACK_T5", "scan_setup"),
+    ("SETUP_C6_SURGE_PULLBACK_T4", "scan_setup"),
+    ("SETUP_E1_SPRING_T3", "scan_setup"),
+    ("SETUP_E2_FAILED_BREAKDOWN_T3", "scan_setup"),
+    ("SETUP_E3_CRR_RECLAIM_T3", "scan_setup"),
+    ("SETUP_E3_CRR_RECLAIM_T6", "scan_setup"),
+    ("SETUP_E4_RSI2_OVERSOLD_T6", "scan_setup"),
+    ("SETUP_F1_EPISODIC_PIVOT_T1", "scan_setup"),
+    ("SETUP_F2_POST_GAP_PULLBACK_T4", "scan_setup"),
+    ("SETUP_F3_GAPDOWN_RECLAIM_T6", "scan_setup"),
+    ("SETUP_A1_52W_HIGH_T2_SHAPED", "scan_setup_shaped"),
+    ("SETUP_A2_BOX_BREAKOUT_T2_SHAPED", "scan_setup_shaped"),
+    ("SETUP_D1_BOX_BOTTOM_T4_SHAPED", "scan_setup_shaped"),
+    ("SETUP_A3_CUP_HANDLE_T2_SHAPED", "scan_setup_shaped"),
+    ("SETUP_A3_VCP_T2_SHAPED", "scan_setup_shaped"),
+    ("SETUP_A3_DOUBLE_BOTTOM_T2_SHAPED", "scan_setup_shaped"),
+    ("SETUP_A3_FLAT_BASE_T2_SHAPED", "scan_setup_shaped"),
+    ("SETUP_A4_TIGHT_AFTER_MOVE_T2_SHAPED", "scan_setup_shaped"),
+    ("SETUP_A5_HIGH_TIGHT_FLAG_T2_SHAPED", "scan_setup_shaped"),
+    ("SETUP_A5_HIGH_TIGHT_FLAG_T3_SHAPED", "scan_setup_shaped"),
+    ("SETUP_A6_DONCHIAN_20_T2_SHAPED", "scan_setup_shaped"),
+    ("SETUP_A7_DONCHIAN_55_T2_SHAPED", "scan_setup_shaped"),
+    ("SETUP_A8_STAGE2_WEEKLY_T3_SHAPED", "scan_setup_shaped"),
+    ("SETUP_A9_CONVERGING_LINES_T2_SHAPED", "scan_setup_shaped"),
+    ("SETUP_B1_PIVOT_RETEST_T4_SHAPED", "scan_setup_shaped"),
+    ("SETUP_B2_FLIP_RETEST_T4_SHAPED", "scan_setup_shaped"),
+    ("SETUP_D2_CONFLUENCE_ZONE_T4_SHAPED", "scan_setup_shaped"),
+    ("SETUP_C4_SUPPORT_ZONE_T4_SHAPED", "scan_setup_shaped"),
+    ("SETUP_C1_HOLY_GRAIL_T5_SHAPED", "scan_setup_shaped"),
+    ("SETUP_C2_EMA10_PULLBACK_T4_SHAPED", "scan_setup_shaped"),
+    ("SETUP_C2_EMA21_PULLBACK_T4_SHAPED", "scan_setup_shaped"),
+    ("SETUP_C3_SMA50_FIRST_TOUCH_T4_SHAPED", "scan_setup_shaped"),
+    ("SETUP_C6_SURGE_PULLBACK_T4_SHAPED", "scan_setup_shaped"),
+    ("SETUP_E1_SPRING_T3_SHAPED", "scan_setup_shaped"),
+    ("SETUP_E2_FAILED_BREAKDOWN_T3_SHAPED", "scan_setup_shaped"),
+    ("SETUP_E3_CRR_RECLAIM_T3_SHAPED", "scan_setup_shaped"),
+    ("SETUP_E3_CRR_RECLAIM_T6_SHAPED", "scan_setup_shaped"),
+    ("SETUP_E4_RSI2_OVERSOLD_T6_SHAPED", "scan_setup_shaped"),
+    ("SETUP_F1_EPISODIC_PIVOT_T1_SHAPED", "scan_setup_shaped"),
+    ("SETUP_F2_POST_GAP_PULLBACK_T4_SHAPED", "scan_setup_shaped"),
+    ("SETUP_F3_GAPDOWN_RECLAIM_T6_SHAPED", "scan_setup_shaped"),
 ];
 
 #[test]
@@ -84,7 +148,7 @@ fn the_vocabulary_and_its_families_are_pinned() {
     assert_eq!(family_of("LEVEL_CONFLUENCE_4"), LEVEL_CONFLUENCE_FAMILY);
     assert_eq!(family_of("ENGINE_VOTE_NOBODY_EMITS"), "unregistered");
     assert_eq!(CANDIDATE_TAGS_SCHEMA, "candidate_tags.v1");
-    assert_eq!(CANDIDATE_TAGS_RULE, "candidate-tags.2026-10-06.1");
+    assert_eq!(CANDIDATE_TAGS_RULE, "candidate-tags.2026-10-06.2");
 }
 
 fn zone(count: usize, at: f64) -> ConfluenceZone {

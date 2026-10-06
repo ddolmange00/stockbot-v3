@@ -55,11 +55,9 @@ pub struct FactsReport {
 /// `scan_setup__<setup>_<t1..t6>__<name>`: one setup can state the same lines under two timings
 /// (`A5_HIGH_TIGHT_FLAG` = T2 and T3), whose reach and bucket differ.
 fn fid(h: &SetupHit, name: &str) -> String {
-    let timing = h.timing.code().split('_').next().unwrap_or("t0");
     format!(
-        "{SET}__{}_{}__{name}",
-        h.setup.to_ascii_lowercase(),
-        timing.to_ascii_lowercase()
+        "{SET}__{}__{name}",
+        stock_data::screen::setups::fact_id(h.setup, h.timing)
     )
 }
 

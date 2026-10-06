@@ -40,6 +40,19 @@
 //! covering [`POLL_HISTORY_DAYS`], the macro schedule's receipt years. Only
 //! the features a consumer reads are kept ([`STATUS_FIELDS`],
 //! [`SCREEN_TAGS`]); everything older than the history window is dropped.
+//!
+//! # Scan setup facts
+//!
+//! The `scan_setup` set (`plan/impl/IMP-50-DATA.md` §19 A, `stock-analysis
+//! setup-facts`, KR and US) is read the same way but folded, row batch by row
+//! batch, into one compact run per instrument and producer instant: its
+//! `as_of`, its `scanned` and each fired setup's `bucket` · `proximity_ok` ·
+//! `observe_only` — the lines and scores are not kept (no consumer here reads
+//! them). A partition is applied only once every batch of it was read.
+//! [`LakeInputs::scan_setups`] answers from the latest knowable run, whole —
+//! never one run's setups beside another's — and only when that run judged the
+//! session asked (`as_of`), else unknown (§19: stale = unknown). Observation
+//! only: its one consumer is the candidate tag pass (`candidate_tags.rs`).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -52,11 +65,13 @@ use stock_data::calendar::{local_datetime, market_tz};
 use stock_data::event_windows::MacroReleaseRow;
 use stock_data::kr_status::{Designation, REQUIRED_FIELDS, classify_features};
 use stock_data::macro_window::{MAX_LEDGER_AGE_NS, MacroWindow, ScheduleRow, macro_window};
+use stock_data::screen::setups::{SETUP_TIMINGS, fact_id};
 use stock_domain::feature_rows::feature_rows;
 use stock_domain::lake::{FEATURES_DATASET, MARKETWIDE, instrument_features_segment};
 use stock_domain::market::MarketId;
 use stock_lake::layout;
 use stock_strategy::candidate_grade::ScreenInputs;
+use stock_strategy::candidate_tags::{SetupFired, SetupReading};
 use stock_strategy::disclosure::PolledFiling;
 use stock_symbol::{ResolveQuery, Resolver, SymbolMaster};
 
@@ -141,6 +156,150 @@ pub const SCREEN_TAGS: [(&str, &str, &str, &[MarketId]); 7] = [
     ),
 ];
 
+/// The scan setup facts set (module doc, "Scan setup facts").
+pub const SETUP_SET: &str = "scan_setup";
+/// The `feature_version` major this reader knows (§19: `1.0.0`); a row of
+/// another major is not read.
+const SETUP_MAJOR: &str = "1.";
+
+/// One fired setup's three flags in one run; `None` = no row or `MISSING`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct SetupFlags {
+    bucket: Option<f64>,
+    proximity_ok: Option<f64>,
+    observe_only: Option<f64>,
+}
+
+/// What one producer run (one `ts_ns`) said of one instrument.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct SetupRun {
+    /// The latest admission instant of its rows.
+    knowable_ns: i64,
+    /// `scan_setup__as_of` (`YYYYMMDD`); `None` = no row or `MISSING`.
+    as_of: Option<f64>,
+    /// `scan_setup__scanned`: `None` = no row, `Some(None)` = `MISSING`.
+    scanned: Option<Option<f64>>,
+    /// [`SETUP_TIMINGS`] index → flags.
+    setups: BTreeMap<usize, SetupFlags>,
+    /// Setup ids the vocabulary does not list.
+    unlisted: BTreeSet<String>,
+}
+
+/// One of [`SetupFlags`].
+#[derive(Clone, Copy)]
+enum FlagName {
+    Bucket,
+    ProximityOk,
+    ObserveOnly,
+}
+
+impl SetupFlags {
+    fn slot(&mut self, name: FlagName) -> &mut Option<f64> {
+        match name {
+            FlagName::Bucket => &mut self.bucket,
+            FlagName::ProximityOk => &mut self.proximity_ok,
+            FlagName::ObserveOnly => &mut self.observe_only,
+        }
+    }
+}
+
+/// Which part of a run one `scan_setup` row states.
+enum SetupField {
+    AsOf,
+    Scanned,
+    Flag(usize, FlagName),
+    Unlisted(String),
+    /// A line or score: not kept.
+    Skipped,
+}
+
+fn setup_field(feature_id: &str, pairs: &HashMap<String, usize>) -> Option<SetupField> {
+    let rest = feature_id.strip_prefix(SETUP_SET)?.strip_prefix("__")?;
+    Some(match rest {
+        "as_of" => SetupField::AsOf,
+        "scanned" => SetupField::Scanned,
+        _ => {
+            let (id, field) = rest.split_once("__")?;
+            let Some(&pair) = pairs.get(id) else {
+                return Some(SetupField::Unlisted(id.to_owned()));
+            };
+            match field {
+                "bucket" => SetupField::Flag(pair, FlagName::Bucket),
+                "proximity_ok" => SetupField::Flag(pair, FlagName::ProximityOk),
+                "observe_only" => SetupField::Flag(pair, FlagName::ObserveOnly),
+                _ => SetupField::Skipped,
+            }
+        }
+    })
+}
+
+/// The `scan_setup` runs of one partition's batches: master id → `ts_ns` →
+/// run, rows before `oldest` left out.
+fn setup_runs(
+    batches: &[RecordBatch],
+    oldest: i64,
+) -> Result<HashMap<String, BTreeMap<i64, SetupRun>>, String> {
+    let pairs: HashMap<String, usize> = SETUP_TIMINGS
+        .iter()
+        .enumerate()
+        .map(|(index, (setup, timing))| (fact_id(setup, *timing), index))
+        .collect();
+    let mut runs: HashMap<String, BTreeMap<i64, SetupRun>> = HashMap::new();
+    for batch in batches {
+        // One batch at a time: the borrowed rows of a whole month are not held.
+        let rows = feature_rows(std::slice::from_ref(batch)).map_err(|e| e.to_string())?;
+        for row in rows {
+            if row.ts_ns < oldest || !row.feature_version.starts_with(SETUP_MAJOR) {
+                continue;
+            }
+            let Some(field) = setup_field(row.feature_id, &pairs) else {
+                continue;
+            };
+            if matches!(field, SetupField::Skipped) {
+                continue;
+            }
+            let value = match row.quality {
+                "MISSING" | "UNSUPPORTED" => None,
+                _ => row.value.or_else(|| {
+                    row.value_raw.map(|raw| {
+                        raw as f64 / 10_f64.powi(i32::from(row.value_scale.unwrap_or(0)))
+                    })
+                }),
+            };
+            let run = runs
+                .entry(row.instrument_id.to_owned())
+                .or_default()
+                .entry(row.ts_ns)
+                .or_default();
+            run.knowable_ns = run.knowable_ns.max(
+                row.available_at_ns
+                    .saturating_add(FEATURE_ADMISSION_DELAY_NS),
+            );
+            match field {
+                SetupField::AsOf => run.as_of = value,
+                SetupField::Scanned => run.scanned = Some(value),
+                SetupField::Flag(pair, name) => {
+                    *run.setups.entry(pair).or_default().slot(name) = value;
+                }
+                SetupField::Unlisted(id) => {
+                    run.unlisted.insert(id);
+                }
+                SetupField::Skipped => {}
+            }
+        }
+    }
+    Ok(runs)
+}
+
+/// A flag of a fired setup: 1 or 0, else `None`.
+fn flag(value: Option<f64>) -> Option<bool> {
+    match value {
+        Some(1.0) => Some(true),
+        Some(0.0) => Some(false),
+        _ => None,
+    }
+}
+
 /// One observation of one feature of one instrument.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Observation {
@@ -166,6 +325,8 @@ struct MarketInputs {
     features: HashMap<String, BTreeMap<String, Vec<Observation>>>,
     /// master id → its polled filings.
     polled: HashMap<String, Vec<Polled>>,
+    /// master id → `scan_setup` runs by `ts_ns` (module doc, "Scan setup facts").
+    setups: HashMap<String, BTreeMap<i64, SetupRun>>,
     /// The market's committed symbol master (module doc, "Identity").
     master: Option<SymbolMaster>,
     /// Local date the resolver was loaded on.
@@ -310,6 +471,9 @@ impl LakeInputs {
             if let Err(problem) = self.refresh_features(market, now_ns) {
                 problems.push(problem);
             }
+            if let Err(problem) = self.refresh_setups(market, now_ns) {
+                problems.push(problem);
+            }
             if market == MarketId::Kr
                 && let Err(problem) = self.refresh_polled(now_ns)
             {
@@ -452,6 +616,57 @@ impl LakeInputs {
                 features.retain(|_, observations| !observations.is_empty());
             }
             held.features.retain(|_, features| !features.is_empty());
+        }
+        if problems.is_empty() {
+            Ok(())
+        } else {
+            Err(problems.join("; "))
+        }
+    }
+
+    /// Reads again the `scan_setup` partitions of the history window whose
+    /// generation moved (module doc, "Scan setup facts"); a partition with a
+    /// row it cannot read is not applied, and is read again at the next probe.
+    fn refresh_setups(&mut self, market: MarketId, now_ns: i64) -> Result<(), String> {
+        let Some(root) = self.features.clone() else {
+            return Ok(());
+        };
+        let oldest = now_ns.saturating_sub(FEATURE_HISTORY_DAYS * DAY_NS);
+        let mut changed = false;
+        let mut problems = Vec::new();
+        for month in utc_months(oldest, now_ns) {
+            let partition = instrument_features_segment(market, SETUP_SET, &month);
+            let generation = match self.moved(&root, FEATURES_DATASET, &partition) {
+                Ok(Some(generation)) => generation,
+                Ok(None) => continue,
+                Err(problem) => {
+                    problems.push(problem);
+                    continue;
+                }
+            };
+            let runs = match read_committed(&root, FEATURES_DATASET, &partition) {
+                Ok(Some((_, batches))) => setup_runs(&batches, oldest),
+                Ok(None) => continue,
+                Err(error) => Err(error.to_string()),
+            };
+            match runs {
+                Ok(runs) => {
+                    let held = self.markets.entry(market.code()).or_default();
+                    for (id, by_ts) in runs {
+                        held.setups.entry(id).or_default().extend(by_ts);
+                    }
+                    self.read
+                        .insert(format!("{FEATURES_DATASET}/{partition}"), generation);
+                    changed = true;
+                }
+                Err(problem) => problems.push(format!("{FEATURES_DATASET}/{partition}: {problem}")),
+            }
+        }
+        if changed && let Some(held) = self.markets.get_mut(market.code()) {
+            for runs in held.setups.values_mut() {
+                runs.retain(|ts, _| *ts >= oldest);
+            }
+            held.setups.retain(|_, runs| !runs.is_empty());
         }
         if problems.is_empty() {
             Ok(())
@@ -665,6 +880,79 @@ impl LakeInputs {
             }
         }
         inputs
+    }
+
+    /// The scan setup facts of `ticker` in `market` at `at_ns` for the
+    /// session `session` (market-local) — the screen's as-of session, the one
+    /// before the decision's: the latest run knowable at `at_ns`, whole, when
+    /// it judged `session`; unknown with why otherwise (module doc, "Scan
+    /// setup facts"). A run without rows for the instrument (under the floor,
+    /// unresolved by the producer) is unknown too, never "no setup".
+    pub fn scan_setups(
+        &self,
+        market: MarketId,
+        ticker: &str,
+        at_ns: i64,
+        session: NaiveDate,
+    ) -> SetupReading {
+        let unknown = |why: String| SetupReading::Unknown(why);
+        if self.features.is_none() {
+            return unknown("features lake 미지정".to_owned());
+        }
+        let Some(id) = self.master_id(market, ticker, at_ns) else {
+            return unknown(format!("심볼 마스터 미해결 ({ticker})"));
+        };
+        let Some(run) = self
+            .markets
+            .get(market.code())
+            .and_then(|held| held.setups.get(&id))
+            .and_then(|runs| runs.values().rev().find(|run| run.knowable_ns <= at_ns))
+        else {
+            return unknown(format!(
+                "{at_ns} 에 알 수 있는 판정 없음(하한 밖·코드 미해결·미생산)"
+            ));
+        };
+        let as_of = run
+            .as_of
+            .filter(|v| v.fract() == 0.0)
+            .and_then(|v| NaiveDate::parse_from_str(&format!("{}", v as i64), "%Y%m%d").ok());
+        let Some(as_of) = as_of else {
+            return unknown(format!("as_of 없음·해석 불가 ({:?})", run.as_of));
+        };
+        if as_of != session {
+            return unknown(format!("오래된 판정: as_of {as_of} ≠ 세션 {session}"));
+        }
+        match run.scanned {
+            Some(Some(1.0)) => {}
+            Some(Some(v)) => return unknown(format!("scanned 값 {v} (1 아님)")),
+            Some(None) => return unknown("생산자 판정 불가(MISSING)".to_owned()),
+            None => return unknown("scanned 행 없음".to_owned()),
+        }
+        if !run.unlisted.is_empty() {
+            return unknown(format!(
+                "목록에 없는 셋업 {:?} — 기록 어휘 갱신 필요",
+                run.unlisted
+            ));
+        }
+        let mut fired = Vec::with_capacity(run.setups.len());
+        for (&pair, flags) in &run.setups {
+            let (setup, timing) = SETUP_TIMINGS[pair];
+            let (Some(ready), Some(proximity_ok), Some(observe_only)) = (
+                flag(flags.bucket),
+                flag(flags.proximity_ok),
+                flag(flags.observe_only),
+            ) else {
+                return unknown(format!("{setup} {} 플래그 불완전", timing.short()));
+            };
+            fired.push(SetupFired {
+                setup,
+                timing,
+                ready,
+                proximity_ok,
+                observe_only,
+            });
+        }
+        SetupReading::Scanned { as_of, fired }
     }
 
     /// The polled filings of `ticker` (KR) knowable at `at_ns`, each at its

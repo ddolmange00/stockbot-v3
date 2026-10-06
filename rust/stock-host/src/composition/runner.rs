@@ -4077,8 +4077,9 @@ impl Runner {
     /// [`TAGS_WINDOW_NS`](super::candidate_tags::TAGS_WINDOW_NS) that have no
     /// row yet, oldest first, each with what its instrument's screen at `now_ns`
     /// decides — the same screen the §3-3 grade reads ([`GradeBook`], a cache:
-    /// asking it changes no decision). Nothing it returns is read back by a
-    /// decision.
+    /// asking it changes no decision) — and the scan setup facts of the
+    /// screen's session (`plan/impl/IMP-50-DATA.md` §19, weight 0). Nothing it
+    /// returns is read back by a decision.
     ///
     /// # Errors
     ///
@@ -4128,6 +4129,19 @@ impl Runner {
                 .get(&instrument)
                 .filter(|fact| fact.at.decision_at_ns() <= now_ns)
                 .map(|fact| fact.family);
+            // The screen's tags and, beside them, the §19 scan setup facts of
+            // the screen's as-of session (`runner_inputs.rs`) — read here only:
+            // observation, no decision reads them.
+            let screen = screen.zip(market).map(|(screen, market)| {
+                let mut tags = stock_strategy::candidate_tags::screen_tags(&screen, family);
+                let session = local_datetime(screen.as_of_bar_ns, market_tz(market)).date_naive();
+                tags.merge(stock_strategy::candidate_tags::setup_tags(
+                    &self
+                        .lake_inputs
+                        .scan_setups(market, &instrument, now_ns, session),
+                ));
+                (screen.as_of_bar_ns, tags)
+            });
             let reached = Reached {
                 candidate_id: &candidate_id,
                 instrument_id: &instrument,
@@ -4136,12 +4150,7 @@ impl Runner {
                 decided_at_ns,
                 now_ns,
                 as_of_at_decision,
-                screen: screen.map(|screen| {
-                    (
-                        screen.as_of_bar_ns,
-                        stock_strategy::candidate_tags::screen_tags(&screen, family),
-                    )
-                }),
+                screen,
             };
             match row_of(&reached) {
                 Some(row) => pass.rows.push(row),

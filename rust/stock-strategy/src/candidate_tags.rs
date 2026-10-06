@@ -20,6 +20,20 @@
 //! | `candidate_type` | `SWING_BREAKOUT` · `SWING_PULLBACK` · `GAP_FOLLOW` · `EVENT_DRIVEN` | `stock_data::screen::confluence::candidate_types` |
 //! | `grade_axis` | `SCREENER_HIT` · `CANDIDATE_TYPES` · `SUPPORT_CONFLUENCE` · `LEADERSHIP` hit | [`grade_candidate`] (the four axes that do not read the scenario trigger) |
 //! | `family` | the instrument's Family (`F01_…` … `UNRESOLVED`) | the discovery planner's `classify_family_v0` |
+//! | `scan_setup` | `SCAN_SETUP_SCANNED` · `SETUP_<setup>_<Tn>` (fired, any bucket) | `stock-analysis setup-facts` (`plan/impl/IMP-50-DATA.md` §19 A), read by the runner ([`SetupReading`]) |
+//! | `scan_setup_shaped` | `SETUP_<setup>_<Tn>_SHAPED` (bucket READY ∧ `proximity_ok` ∧ not `observe_only`) | the same |
+//!
+//! # Scan setups (weight 0)
+//!
+//! The §19 setup facts are recorded so tag edge measures each setup among the runner's
+//! candidates (owner decision 2026-10-06 ④: base rates first, weighting only after). They are
+//! observations: no discovery, gate, grade, rank or size reads them — they reach this record only.
+//! `SETUP_<ID>` = the setup fired on the as-of session, whatever its bucket, proximity or
+//! observe-only flag; `SETUP_<ID>_SHAPED` = it is candidate-shaped (§19 consumer boundary:
+//! READY ∧ within 0.5 ATR of its entry line ∧ not observe-only — never for the observe-only
+//! `C5_H2_PULLBACK`, whose shaped tag is not registered). Judged with nothing fired = every setup
+//! tag absent and `SCAN_SETUP_SCANNED` present; not judged, stale, `MISSING`, unresolved = every
+//! setup tag undecided.
 //!
 //! The tag strings are the legacy `engine_votes` strings where the legacy had
 //! the same tag (`LEVEL_CONFLUENCE_<n>` included), so a reader of both sees one
@@ -41,12 +55,16 @@
 //! computed at — every input it read was knowable then — so a forward
 //! measurement anchored there cannot see the future.
 
+use std::sync::LazyLock;
+
+use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use stock_data::quant::candidate_grade::GradeAxis;
 use stock_data::screen::confluence::candidate_types;
 use stock_data::screen::screeners::{
     ALL_SCREENERS, SCREENER_TAGS, ScreenerVerdict, TagState, evaluate_in,
 };
+use stock_data::screen::setups::{OBSERVE_ONLY, SETUP_TIMINGS, Timing};
 use stock_data::screen::trend_state::TrendState;
 use stock_data::screen::trend_template::TrendTemplateGrade;
 use stock_domain::family::Family;
@@ -59,7 +77,8 @@ use crate::candidate_grade::{
 /// Document schema of one row.
 pub const CANDIDATE_TAGS_SCHEMA: &str = "candidate_tags.v1";
 /// Identity of the tag assembly above; a change of what a tag means moves it.
-pub const CANDIDATE_TAGS_RULE: &str = "candidate-tags.2026-10-06.1";
+/// `.2`: the scan setup tags (module doc, "Scan setups").
+pub const CANDIDATE_TAGS_RULE: &str = "candidate-tags.2026-10-06.2";
 /// The prefix of the support-confluence corroboration tags.
 pub const LEVEL_CONFLUENCE_PREFIX: &str = "LEVEL_CONFLUENCE_";
 /// Family of a `LEVEL_CONFLUENCE_<n>` tag.
@@ -82,6 +101,113 @@ pub const SHORT_FLOW_TAGS: [&str; 2] = [
     stock_data::screen::screeners::tags::SHORT_SURGE_RISK,
     stock_data::screen::screeners::tags::SHORT_SURGE_PROXY,
 ];
+
+/// Family of `SCAN_SETUP_SCANNED` and the fired setup tags (module doc, "Scan setups").
+pub const SCAN_SETUP_FAMILY: &str = "scan_setup";
+/// Family of the candidate-shaped setup tags.
+pub const SCAN_SETUP_SHAPED_FAMILY: &str = "scan_setup_shaped";
+/// Present = the setup facts judged the instrument on the screen's as-of session.
+pub const SCAN_SETUP_SCANNED: &str = "SCAN_SETUP_SCANNED";
+
+/// The tags of one [`SETUP_TIMINGS`] pair.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SetupTagNames {
+    pub setup: &'static str,
+    pub timing: Timing,
+    /// `SETUP_<setup>_<Tn>`.
+    pub fired: &'static str,
+    /// `SETUP_<setup>_<Tn>_SHAPED`; `None` for an observe-only setup.
+    pub shaped: Option<&'static str>,
+}
+
+static SETUP_TAG_NAMES: LazyLock<Vec<SetupTagNames>> = LazyLock::new(|| {
+    let leak = |text: String| -> &'static str { Box::leak(text.into_boxed_str()) };
+    SETUP_TIMINGS
+        .iter()
+        .map(|&(setup, timing)| {
+            let fired = leak(format!("SETUP_{setup}_{}", timing.short()));
+            SetupTagNames {
+                setup,
+                timing,
+                fired,
+                shaped: (!OBSERVE_ONLY.contains(&setup)).then(|| leak(format!("{fired}_SHAPED"))),
+            }
+        })
+        .collect()
+});
+
+/// Every setup pair's tags, in [`SETUP_TIMINGS`] order (built once).
+pub fn setup_tag_names() -> &'static [SetupTagNames] {
+    &SETUP_TAG_NAMES
+}
+
+/// One setup that fired on the as-of session, as the runner read its §19 flags.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SetupFired {
+    /// A [`SETUP_TIMINGS`] pair.
+    pub setup: &'static str,
+    pub timing: Timing,
+    /// `bucket` = 1 (READY).
+    pub ready: bool,
+    /// Within the timing's reach of the entry line (owner decision ①, 0.5 ATR).
+    pub proximity_ok: bool,
+    /// Weight 0 (owner decision ②).
+    pub observe_only: bool,
+}
+
+impl SetupFired {
+    /// The §19 consumer boundary: READY ∧ `proximity_ok` ∧ not `observe_only`. Recorded, never
+    /// acted on (module doc, "Scan setups").
+    pub fn candidate_shaped(&self) -> bool {
+        self.ready && self.proximity_ok && !self.observe_only
+    }
+}
+
+/// The scan setup facts of one instrument as the runner read them for one screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SetupReading {
+    /// Judged on `as_of`; `fired` empty = judged, nothing fired.
+    Scanned {
+        as_of: NaiveDate,
+        fired: Vec<SetupFired>,
+    },
+    /// Not judged, stale, `MISSING`, unresolved — and why. Never "no setup".
+    Unknown(String),
+}
+
+/// The tags of a setup reading (module doc, "Scan setups").
+pub fn setup_tags(reading: &SetupReading) -> ScreenTags {
+    let names = setup_tag_names();
+    let mut tags = ScreenTags::default();
+    match reading {
+        SetupReading::Unknown(_) => {
+            tags.undecided.push(SCAN_SETUP_SCANNED.to_owned());
+            for name in names {
+                tags.undecided.push(name.fired.to_owned());
+                tags.undecided.extend(name.shaped.map(str::to_owned));
+            }
+        }
+        SetupReading::Scanned { fired, .. } => {
+            tags.present.push(SCAN_SETUP_SCANNED.to_owned());
+            for hit in fired {
+                let Some(name) = names
+                    .iter()
+                    .find(|n| n.setup == hit.setup && n.timing == hit.timing)
+                else {
+                    continue; // a SetupFired names a listed pair by construction
+                };
+                tags.present.push(name.fired.to_owned());
+                if hit.candidate_shaped()
+                    && let Some(shaped) = name.shaped
+                {
+                    tags.present.push(shaped.to_owned());
+                }
+            }
+        }
+    }
+    tags.normalize();
+    tags
+}
 
 /// The candidate types `candidate_types` can return.
 pub const CANDIDATE_TYPE_TAGS: [&str; 4] = [
@@ -155,6 +281,15 @@ pub fn registry() -> Vec<(&'static str, &'static str)> {
     for family in Family::ALL {
         out.push((family.code(), "family"));
     }
+    out.push((SCAN_SETUP_SCANNED, SCAN_SETUP_FAMILY));
+    for name in setup_tag_names() {
+        out.push((name.fired, SCAN_SETUP_FAMILY));
+    }
+    for name in setup_tag_names() {
+        if let Some(shaped) = name.shaped {
+            out.push((shaped, SCAN_SETUP_SHAPED_FAMILY));
+        }
+    }
     out
 }
 
@@ -180,6 +315,23 @@ pub fn family_of(tag: &str) -> &'static str {
 pub struct ScreenTags {
     pub present: Vec<String>,
     pub undecided: Vec<String>,
+}
+
+impl ScreenTags {
+    /// Both lists sorted, without repeats.
+    fn normalize(&mut self) {
+        self.present.sort_unstable();
+        self.present.dedup();
+        self.undecided.sort_unstable();
+        self.undecided.dedup();
+    }
+
+    /// `self` with `other`'s tags added (the setup tags beside a screen's).
+    pub fn merge(&mut self, other: ScreenTags) {
+        self.present.extend(other.present);
+        self.undecided.extend(other.undecided);
+        self.normalize();
+    }
 }
 
 /// The tags of `screen` (and the instrument's `family`, when the planner has
@@ -420,7 +572,64 @@ mod tests {
         tags.sort_unstable();
         tags.dedup();
         assert_eq!(tags.len(), n, "a tag is listed twice");
-        assert_eq!(n, 3 + 3 + 3 + 15 + 1 + 2 + 13 + 4 + 4 + 9);
+        assert_eq!(n, 3 + 3 + 3 + 15 + 1 + 2 + 13 + 4 + 4 + 9 + 1 + 32 + 31);
+    }
+
+    fn fired(setup: &'static str, timing: Timing, ready: bool, near: bool) -> SetupFired {
+        SetupFired {
+            setup,
+            timing,
+            ready,
+            proximity_ok: near,
+            observe_only: OBSERVE_ONLY.contains(&setup),
+        }
+    }
+
+    /// Judged with nothing fired: only `SCAN_SETUP_SCANNED`; a fired setup is recorded, and
+    /// shaped only when READY, near its line and not observe-only; unknown leaves every setup
+    /// tag undecided, none absent.
+    #[test]
+    fn setup_readings_become_tags() {
+        let as_of = NaiveDate::from_ymd_opt(2026, 10, 5).unwrap();
+        let none = setup_tags(&SetupReading::Scanned {
+            as_of,
+            fired: Vec::new(),
+        });
+        assert_eq!(none.present, vec![SCAN_SETUP_SCANNED.to_owned()]);
+        assert!(none.undecided.is_empty());
+
+        let some = setup_tags(&SetupReading::Scanned {
+            as_of,
+            fired: vec![
+                fired("A1_52W_HIGH", Timing::LineCross, true, true),
+                fired("A3_VCP", Timing::LineCross, true, false),
+                fired("B1_PIVOT_RETEST", Timing::LimitAtLine, false, true),
+                fired("C5_H2_PULLBACK", Timing::SignalBar, true, true),
+            ],
+        });
+        assert_eq!(
+            some.present,
+            vec![
+                "SCAN_SETUP_SCANNED",
+                "SETUP_A1_52W_HIGH_T2",
+                "SETUP_A1_52W_HIGH_T2_SHAPED",
+                "SETUP_A3_VCP_T2",
+                "SETUP_B1_PIVOT_RETEST_T4",
+                "SETUP_C5_H2_PULLBACK_T5",
+            ]
+        );
+        for tag in &some.present {
+            assert_ne!(family_of(tag), UNREGISTERED, "{tag}");
+        }
+        assert_eq!(
+            family_of("SETUP_A1_52W_HIGH_T2_SHAPED"),
+            SCAN_SETUP_SHAPED_FAMILY
+        );
+        assert_eq!(family_of("SETUP_C5_H2_PULLBACK_T5_SHAPED"), UNREGISTERED);
+
+        let unknown = setup_tags(&SetupReading::Unknown("stale".into()));
+        assert!(unknown.present.is_empty());
+        assert_eq!(unknown.undecided.len(), 1 + 32 + 31);
     }
 
     #[test]

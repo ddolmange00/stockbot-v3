@@ -1904,15 +1904,68 @@ fn the_counterfactual_arms_change_no_decision() {
     assert_eq!(with_arms.1, without_arms.1, "execution.sqlite differs");
 }
 
+/// The §19 scan setup facts of `instrument` judged on 2026-09-21 (the
+/// screen's as-of session of the fixture day), published that evening: one
+/// candidate-shaped `A1_52W_HIGH` T2.
+fn scan_setup_facts(lake: &Path, instrument: &str) {
+    use stock_analysis::feature_commit::{OwnedFeature, commit_features, month_of};
+    let ids = kr_status::list_tickers(
+        lake,
+        &[INSTRUMENT, OTHER],
+        kst(date("2026-09-01"), 0, 0, 0) - 400 * DAY,
+    );
+    let id = ids[instrument].as_str();
+    let at = kst(date("2026-09-21"), 21, 30, 0);
+    let qty = |feature: &str, value: i64| {
+        OwnedFeature::qty(
+            id,
+            at,
+            format!("scan_setup__{feature}"),
+            value,
+            at,
+            "HEALTHY",
+        )
+    };
+    let rows = vec![
+        qty("as_of", 20_260_921),
+        qty("scanned", 1),
+        qty("a1_52w_high_t2__bucket", 1),
+        qty("a1_52w_high_t2__proximity_ok", 1),
+        qty("a1_52w_high_t2__observe_only", 0),
+    ];
+    let features = lake.join("features");
+    std::fs::create_dir_all(&features).expect("features lake");
+    commit_features(
+        &features,
+        rows,
+        |row| {
+            Ok(stock_domain::lake::instrument_features_segment(
+                MarketId::Kr,
+                "scan_setup",
+                &month_of(row.ts_ns)?,
+            ))
+        },
+        "fixture",
+        &["fixture".to_string()],
+        false,
+    )
+    .expect("scan_setup rows");
+}
+
 /// The candidate tag pass (`composition/candidate_tags.rs`, generation 15) is
 /// observation only: the same session with the pass on and off leaves the
 /// decision tables of both state files identical, while on, the discovered
 /// candidate gets its one row — tagged on the session it was discovered on,
 /// screened at or after its discovery — and a later pass writes nothing more.
+/// The §19 scan setup facts (weight 0) reach that row and nothing else: the
+/// same session with a candidate-shaped setup published for the instrument
+/// leaves the decision tables identical too, and only its tag row differs.
 #[test]
 fn the_candidate_tags_change_no_decision() {
+    // One lake for every run (its path is in the sources' provenance): the
+    // setup facts are published into it before the last.
     let lake = lake_with_later_sessions();
-    let run = |tags: bool| {
+    let run = |lake: &Temp, tags: bool| {
         let mut rig = Rig::new(&lake.0);
         rig.display = Some(DisplayPublisher::new(4_242).with_candidate_tags(tags));
         let reports = session(&mut rig, Restarts::None);
@@ -1934,8 +1987,10 @@ fn the_candidate_tags_change_no_decision() {
         };
         (state, rows, candidates, again)
     };
-    let (with_tags, rows_on, candidates, again_on) = run(true);
-    let (without_tags, rows_off, _, again_off) = run(false);
+    let (with_tags, rows_on, candidates, again_on) = run(&lake, true);
+    let (without_tags, rows_off, _, again_off) = run(&lake, false);
+    scan_setup_facts(&lake.0, INSTRUMENT);
+    let (with_facts, rows_facts, candidates_facts, _) = run(&lake, true);
     assert!(rows_off.is_empty(), "off writes no tag row");
     assert_eq!(
         rows_on.len() as i64,
@@ -1973,6 +2028,62 @@ fn the_candidate_tags_change_no_decision() {
     }
     assert_eq!(with_tags.0, without_tags.0, "runtime.sqlite differs");
     assert_eq!(with_tags.1, without_tags.1, "execution.sqlite differs");
+
+    // The setup facts: the same decisions, the same candidates; the row of
+    // the instrument with facts records them, a row without facts leaves every
+    // setup tag undecided.
+    assert_eq!(
+        with_facts.0, without_tags.0,
+        "runtime.sqlite differs (setups)"
+    );
+    assert_eq!(
+        with_facts.1, without_tags.1,
+        "execution.sqlite differs (setups)"
+    );
+    assert_eq!(candidates_facts, candidates);
+    let docs = |rows: &[String]| -> Vec<stock_strategy::candidate_tags::CandidateTagsDoc> {
+        rows.iter()
+            .map(|text| serde_json::from_str(text).expect("a candidate_tags.v1 document"))
+            .collect()
+    };
+    let has = |doc: &stock_strategy::candidate_tags::CandidateTagsDoc, tag: &str, present: bool| {
+        let list = if present { &doc.tags } else { &doc.undecided };
+        list.iter().any(|t| t.tag == tag)
+    };
+    let mut recorded = 0;
+    for doc in docs(&rows_facts) {
+        assert_eq!(doc.rule, "candidate-tags.2026-10-06.2");
+        if doc.instrument_id == INSTRUMENT {
+            assert!(has(&doc, "SCAN_SETUP_SCANNED", true), "{doc:?}");
+            assert!(has(&doc, "SETUP_A1_52W_HIGH_T2", true), "{doc:?}");
+            assert!(has(&doc, "SETUP_A1_52W_HIGH_T2_SHAPED", true), "{doc:?}");
+            assert!(
+                doc.undecided
+                    .iter()
+                    .all(|t| !t.family.starts_with("scan_setup")),
+                "{doc:?}"
+            );
+            recorded += 1;
+        } else {
+            assert!(has(&doc, "SCAN_SETUP_SCANNED", false), "{doc:?}");
+        }
+    }
+    assert!(recorded > 0, "a candidate of {INSTRUMENT} was tagged");
+    for doc in docs(&rows_on) {
+        assert!(has(&doc, "SCAN_SETUP_SCANNED", false), "{doc:?}");
+        assert!(has(&doc, "SETUP_A1_52W_HIGH_T2_SHAPED", false), "{doc:?}");
+    }
+    // Apart from the setup tags, the rows are the same.
+    let strip = |mut doc: stock_strategy::candidate_tags::CandidateTagsDoc| {
+        doc.tags.retain(|t| !t.family.starts_with("scan_setup"));
+        doc.undecided
+            .retain(|t| !t.family.starts_with("scan_setup"));
+        doc
+    };
+    assert_eq!(
+        docs(&rows_facts).into_iter().map(strip).collect::<Vec<_>>(),
+        docs(&rows_on).into_iter().map(strip).collect::<Vec<_>>()
+    );
 }
 
 /// The runner's display facts (`composition/runner_facts.rs`, generation 17)

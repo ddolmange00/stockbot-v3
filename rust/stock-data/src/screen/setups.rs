@@ -88,6 +88,18 @@ impl Timing {
             Timing::AtClose => "T6_AT_CLOSE",
         }
     }
+
+    /// `T1`…`T6`: the code's number part.
+    pub const fn short(self) -> &'static str {
+        match self {
+            Timing::OpenRange => "T1",
+            Timing::LineCross => "T2",
+            Timing::CloseConfirm => "T3",
+            Timing::LimitAtLine => "T4",
+            Timing::SignalBar => "T5",
+            Timing::AtClose => "T6",
+        }
+    }
 }
 
 /// Ready for the next session, or watched until invalidation.
@@ -133,6 +145,54 @@ pub struct SetupHit {
 /// Setups published with weight 0 (owner 2026-10-06, scan-measurement decision ②): their facts are
 /// observed and accumulated, never a discovery candidate.
 pub const OBSERVE_ONLY: [&str; 1] = ["C5_H2_PULLBACK"];
+
+/// Every `(setup, timing)` pair [`scan`] can emit, in its order — the vocabulary a reader of the
+/// published facts (`plan/impl/IMP-50-DATA.md` §19) names them by. A new hit site adds its pair
+/// here (`tests::every_emitted_pair_is_listed` checks the source).
+pub const SETUP_TIMINGS: [(&str, Timing); 32] = [
+    ("A1_52W_HIGH", Timing::LineCross),
+    ("A2_BOX_BREAKOUT", Timing::LineCross),
+    ("D1_BOX_BOTTOM", Timing::LimitAtLine),
+    ("A3_CUP_HANDLE", Timing::LineCross),
+    ("A3_VCP", Timing::LineCross),
+    ("A3_DOUBLE_BOTTOM", Timing::LineCross),
+    ("A3_FLAT_BASE", Timing::LineCross),
+    ("A4_TIGHT_AFTER_MOVE", Timing::LineCross),
+    ("A5_HIGH_TIGHT_FLAG", Timing::LineCross),
+    ("A5_HIGH_TIGHT_FLAG", Timing::CloseConfirm),
+    ("A6_DONCHIAN_20", Timing::LineCross),
+    ("A7_DONCHIAN_55", Timing::LineCross),
+    ("A8_STAGE2_WEEKLY", Timing::CloseConfirm),
+    ("A9_CONVERGING_LINES", Timing::LineCross),
+    ("B1_PIVOT_RETEST", Timing::LimitAtLine),
+    ("B2_FLIP_RETEST", Timing::LimitAtLine),
+    ("D2_CONFLUENCE_ZONE", Timing::LimitAtLine),
+    ("C4_SUPPORT_ZONE", Timing::LimitAtLine),
+    ("C1_HOLY_GRAIL", Timing::SignalBar),
+    ("C2_EMA10_PULLBACK", Timing::LimitAtLine),
+    ("C2_EMA21_PULLBACK", Timing::LimitAtLine),
+    ("C3_SMA50_FIRST_TOUCH", Timing::LimitAtLine),
+    ("C5_H2_PULLBACK", Timing::SignalBar),
+    ("C6_SURGE_PULLBACK", Timing::LimitAtLine),
+    ("E1_SPRING", Timing::CloseConfirm),
+    ("E2_FAILED_BREAKDOWN", Timing::CloseConfirm),
+    ("E3_CRR_RECLAIM", Timing::CloseConfirm),
+    ("E3_CRR_RECLAIM", Timing::AtClose),
+    ("E4_RSI2_OVERSOLD", Timing::AtClose),
+    ("F1_EPISODIC_PIVOT", Timing::OpenRange),
+    ("F2_POST_GAP_PULLBACK", Timing::LimitAtLine),
+    ("F3_GAPDOWN_RECLAIM", Timing::AtClose),
+];
+
+/// The published facts' id of one `(setup, timing)`: the lower-cased setup + `_t1`…`_t6`
+/// (`a5_high_tight_flag_t2`) — the `<ID>` of `scan_setup__<ID>__<field>`.
+pub fn fact_id(setup: &str, timing: Timing) -> String {
+    format!(
+        "{}_{}",
+        setup.to_ascii_lowercase(),
+        timing.short().to_ascii_lowercase()
+    )
+}
 
 /// The timing's entry-line proximity on the judged close (`READY_ATR`; owner decision ①), without
 /// the `fired` short-cut of [`Bucket::Ready`].
@@ -1151,5 +1211,80 @@ fn finish(
         r: Some((exit - p) / risk),
         mfe_r: Some(mfe),
         mae_r: Some(mae),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn timing_named(name: &str) -> Timing {
+        match name {
+            "OpenRange" => Timing::OpenRange,
+            "LineCross" => Timing::LineCross,
+            "CloseConfirm" => Timing::CloseConfirm,
+            "LimitAtLine" => Timing::LimitAtLine,
+            "SignalBar" => Timing::SignalBar,
+            "AtClose" => Timing::AtClose,
+            other => panic!("no timing {other}"),
+        }
+    }
+
+    /// [`SETUP_TIMINGS`] against this file's hit sites: every setup code the judge names is listed,
+    /// every literal `(code, timing)` a hit states is listed, and a hit whose code is a variable
+    /// states the timing its listed codes carry.
+    #[test]
+    fn every_emitted_pair_is_listed() {
+        let source = include_str!("setups.rs");
+        let from = source.find("pub fn scan(").expect("scan");
+        let to = source.find("// ── forward tracking").expect("tracking");
+        let judge = &source[from..to];
+        let is_code = |s: &str| {
+            let b = s.as_bytes();
+            b.len() > 3
+                && (b'A'..=b'F').contains(&b[0])
+                && b[1].is_ascii_digit()
+                && b[2] == b'_'
+                && b.iter()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || *c == b'_')
+        };
+        let named: std::collections::BTreeSet<&str> = judge
+            .split('"')
+            .skip(1)
+            .step_by(2)
+            .filter(|s| is_code(s))
+            .collect();
+        let listed: std::collections::BTreeSet<&str> =
+            SETUP_TIMINGS.iter().map(|(s, _)| *s).collect();
+        assert_eq!(named, listed);
+        let mut literal_codes = std::collections::BTreeSet::new();
+        let mut variable_timings = Vec::new();
+        for site in judge.split("ctx.hit(").skip(1) {
+            let args: Vec<&str> = site.splitn(5, ',').take(4).map(str::trim).collect();
+            let timing = timing_named(args[3].rsplit("::").next().expect("timing"));
+            if let Some(code) = args[0].strip_prefix('"').and_then(|a| a.strip_suffix('"')) {
+                assert!(
+                    SETUP_TIMINGS.contains(&(code, timing)),
+                    "{code} {timing:?} is not listed"
+                );
+                literal_codes.insert(code);
+            } else {
+                variable_timings.push(timing);
+            }
+        }
+        for (code, timing) in SETUP_TIMINGS {
+            if !literal_codes.contains(code) {
+                assert!(variable_timings.contains(&timing), "{code} {timing:?}");
+            }
+        }
+        let mut pairs: Vec<_> = SETUP_TIMINGS.to_vec();
+        pairs.sort();
+        pairs.dedup();
+        assert_eq!(pairs.len(), SETUP_TIMINGS.len(), "a pair is listed twice");
+        assert_eq!(
+            fact_id("A5_HIGH_TIGHT_FLAG", Timing::LineCross),
+            "a5_high_tight_flag_t2"
+        );
+        assert!(OBSERVE_ONLY.iter().all(|s| listed.contains(s)));
     }
 }

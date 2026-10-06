@@ -747,3 +747,363 @@ fn a_polled_exit_filing_fires_the_exit_the_same_session() {
         "the rule is DART's: KR only"
     );
 }
+
+// ── the scan setup facts (`plan/impl/IMP-50-DATA.md` §19 A) ─────────────────
+
+/// Lists `tickers` in the US symbol master (Venue `NYS`, provider `kis`) from
+/// `listed_ns`; ticker → master id.
+fn list_us(
+    canonical: &std::path::Path,
+    tickers: &[&str],
+    listed_ns: i64,
+) -> BTreeMap<String, String> {
+    use stock_symbol::arrow_io::{self, CommitLedger};
+    use stock_symbol::{Alias, EventKind, ListingEvent, NewListingEvent, SymbolMaster, Venue};
+    let mut master = SymbolMaster::new();
+    let mut events = Vec::new();
+    let mut ids = BTreeMap::new();
+    for ticker in tickers {
+        let id = master
+            .mint(MarketId::Us, "us-fixture", "us-fixture-rev")
+            .expect("mint");
+        let event = ListingEvent::new(NewListingEvent {
+            event_id: format!("us-fixture-{}", id.as_str()),
+            revision: 0,
+            kind: EventKind::Listed,
+            instrument: id.clone(),
+            provider_id: "kis".into(),
+            alias: Alias::Venue {
+                venue: Venue::Nys,
+                provider_symbol: (*ticker).to_string(),
+            },
+            valid_from_ns: listed_ns,
+            valid_to_ns: None,
+            source_id: "symbol-master-fixture".into(),
+            source_revision: "us-1".into(),
+            occurred_at_ns: listed_ns,
+            available_at_ns: listed_ns,
+            ingested_at_ns: listed_ns,
+            supersedes: None,
+        })
+        .expect("listing");
+        master.append(event.clone()).expect("appended");
+        events.push(event);
+        ids.insert((*ticker).to_string(), id.as_str().to_string());
+    }
+    arrow_io::commit(&CommitLedger {
+        root: canonical,
+        market: MarketId::Us,
+        period: "2026",
+        events: &events,
+        writer_id: "us-fixture",
+        source_revisions: &[stock_symbol::id_scheme_marker("canonical")],
+        expected_prev: 0,
+    })
+    .expect("the US symbol master");
+    ids
+}
+
+/// A setup hit on entry 100 / invalidation 90 / ATR 4 closing at `close`
+/// (READY as the producer judges it).
+fn setup_hit(
+    setup: &'static str,
+    timing: stock_data::screen::setups::Timing,
+    close: f64,
+    fired: bool,
+) -> stock_data::screen::setups::SetupHit {
+    use stock_data::screen::setups::{self, Archetype, Bucket, SetupHit};
+    let (entry, invalidation, atr) = (100.0, 90.0, 4.0);
+    let ready = fired || setups::within_reach(timing, entry, invalidation, close, atr);
+    SetupHit {
+        setup,
+        archetype: Archetype::Breakout,
+        playbook: "S04",
+        timing,
+        entry,
+        invalidation,
+        hard_stop: invalidation - setups::H_ATR * atr,
+        atr,
+        close,
+        fired,
+        bucket: if ready { Bucket::Ready } else { Bucket::Watch },
+    }
+}
+
+/// Publishes one `setup-facts` run of `market` judging `as_of` at `run_ns`
+/// through the producer itself (`stock_analysis::setup_facts`): `members`
+/// `(code, turnover20)`, `hits` `(code, hit)`, `unjudged` codes over the floor.
+fn publish_setups(
+    lake: &Lake,
+    market: MarketId,
+    as_of: NaiveDate,
+    run_ns: i64,
+    members: &[(&str, f64)],
+    hits: Vec<(&str, stock_data::screen::setups::SetupHit)>,
+    unjudged: &[&str],
+) {
+    use stock_analysis::scan_setups::{Member, Row, ScanRun, Unjudged};
+    let epoch = NaiveDate::from_ymd_opt(1970, 1, 1).expect("epoch");
+    let day = i32::try_from((as_of - epoch).num_days()).expect("Date32");
+    let run = ScanRun {
+        market: market.code().to_string(),
+        sessions: vec![(0, day)],
+        members: members
+            .iter()
+            .map(|(code, turnover20)| Member {
+                as_of: day,
+                offset: 0,
+                instrument: (*code).to_string(),
+                turnover20: *turnover20,
+                close_raw: 99.0,
+                fwd: None,
+                baseline: false,
+            })
+            .collect(),
+        rows: hits
+            .into_iter()
+            .map(|(code, hit)| Row {
+                as_of: day,
+                offset: 0,
+                instrument: code.to_string(),
+                turnover20: 9e10,
+                track: stock_data::screen::setups::track(&hit, &[]),
+                hit,
+                net: None,
+                fwd: None,
+            })
+            .collect(),
+        unjudged: unjudged
+            .iter()
+            .map(|code| Unjudged {
+                as_of: day,
+                instrument: (*code).to_string(),
+                turnover20: 9e10,
+                reason: "short_history",
+            })
+            .collect(),
+        ..ScanRun::default()
+    };
+    let resolve = stock_analysis::adjust_check::master_lookup(&lake.canonical, market, "kis")
+        .expect("the master");
+    let floor = if market == MarketId::Kr { 5e9 } else { 1e7 };
+    let (rows, report) =
+        stock_analysis::setup_facts::facts_rows(&run, floor, &resolve, run_ns, run_ns)
+            .expect("rows");
+    assert!(report.unresolved.is_empty(), "{:?}", report.unresolved);
+    stock_analysis::setup_facts::publish(
+        &lake.features,
+        market,
+        rows,
+        &["fixture".to_string()],
+        false,
+    )
+    .expect("published");
+}
+
+/// The §19 facts as the candidate tags read them: a judged instrument with its
+/// fired setups (each recorded; shaped only when READY, near its line and not
+/// observe-only) or with none; unknown — never "no setup" — for a `MISSING`
+/// judgement, an instrument under the floor, a stale `as_of`, before
+/// admission and an unresolved key. KR alphanumeric codes and the US master
+/// spelling `BRK.B` are the keys; a later run on the same session replaces
+/// the earlier one whole.
+#[test]
+fn the_scan_setup_facts_are_read_whole_for_the_session_or_unknown() {
+    use stock_data::screen::setups::Timing;
+    use stock_strategy::candidate_tags::{SetupFired, SetupReading, setup_tags};
+
+    let lake = Lake::new();
+    let listed = kst("2025-01-02", 9, 0);
+    kr_status::list_tickers(
+        &lake.canonical,
+        &["0220W0", "005930", "000660", "000990", "000770"],
+        listed,
+    );
+    list_us(&lake.canonical, &["BRK.B"], listed);
+    let as_of = date("2026-10-05");
+    let run = kst("2026-10-05", 21, 30);
+    publish_setups(
+        &lake,
+        MarketId::Kr,
+        as_of,
+        run,
+        &[
+            ("0220W0", 9e9),
+            ("005930", 9e9),
+            ("000660", 9e9),
+            ("000770", 1e9), // under the floor: no row
+        ],
+        vec![
+            // Near its line and READY: candidate-shaped.
+            (
+                "0220W0",
+                setup_hit("A1_52W_HIGH", Timing::LineCross, 99.0, false),
+            ),
+            // Fired far under its line: READY by `fired`, not near it.
+            ("000660", setup_hit("A3_VCP", Timing::LineCross, 95.0, true)),
+            // Observe-only, READY and near.
+            (
+                "000660",
+                setup_hit("C5_H2_PULLBACK", Timing::SignalBar, 99.0, true),
+            ),
+        ],
+        &["000990"],
+    );
+    let us_run = kst("2026-10-06", 6, 30);
+    publish_setups(
+        &lake,
+        MarketId::Us,
+        as_of,
+        us_run,
+        &[("BRK.B", 5e8)],
+        vec![(
+            "BRK.B",
+            setup_hit("A1_52W_HIGH", Timing::LineCross, 99.0, false),
+        )],
+        &[],
+    );
+    let mut inputs = lake.inputs(kst("2026-10-06", 8, 0));
+    let at = run + FEATURE_ADMISSION_DELAY_NS;
+    let read = |inputs: &LakeInputs, market: MarketId, ticker: &str, at: i64, session: &str| {
+        inputs.scan_setups(market, ticker, at, date(session))
+    };
+    let a1 = SetupFired {
+        setup: "A1_52W_HIGH",
+        timing: Timing::LineCross,
+        ready: true,
+        proximity_ok: true,
+        observe_only: false,
+    };
+
+    // KR alphanumeric code, candidate-shaped.
+    let shaped = read(&inputs, MarketId::Kr, "0220W0", at, "2026-10-05");
+    assert_eq!(
+        shaped,
+        SetupReading::Scanned {
+            as_of,
+            fired: vec![a1],
+        }
+    );
+    assert!(
+        setup_tags(&shaped)
+            .present
+            .contains(&"SETUP_A1_52W_HIGH_T2_SHAPED".to_string())
+    );
+    // Judged, nothing fired: recorded as scanned, every setup tag absent.
+    let quiet = read(&inputs, MarketId::Kr, "005930", at, "2026-10-05");
+    assert_eq!(
+        quiet,
+        SetupReading::Scanned {
+            as_of,
+            fired: Vec::new(),
+        }
+    );
+    let tags = setup_tags(&quiet);
+    assert_eq!(tags.present, vec!["SCAN_SETUP_SCANNED".to_string()]);
+    assert!(tags.undecided.is_empty());
+    // Fired but far from the line, and observe-only: recorded, not shaped.
+    let SetupReading::Scanned { fired, .. } =
+        read(&inputs, MarketId::Kr, "000660", at, "2026-10-05")
+    else {
+        panic!("000660 was judged");
+    };
+    assert_eq!(fired.len(), 2, "{fired:?}");
+    assert!(fired.iter().all(|f| !f.candidate_shaped()), "{fired:?}");
+    let vcp = fired.iter().find(|f| f.setup == "A3_VCP").expect("A3_VCP");
+    assert!(vcp.ready && !vcp.proximity_ok && !vcp.observe_only);
+    let c5 = fired
+        .iter()
+        .find(|f| f.setup == "C5_H2_PULLBACK")
+        .expect("C5");
+    assert!(c5.ready && c5.proximity_ok && c5.observe_only);
+    let tags = setup_tags(&SetupReading::Scanned { as_of, fired });
+    assert!(tags.present.contains(&"SETUP_A3_VCP_T2".to_string()));
+    assert!(
+        tags.present
+            .contains(&"SETUP_C5_H2_PULLBACK_T5".to_string())
+    );
+    assert!(
+        !tags.present.iter().any(|t| t.ends_with("_SHAPED")),
+        "{tags:?}"
+    );
+
+    let unknown = |reading: SetupReading, says: &str| match reading {
+        SetupReading::Unknown(why) => assert!(why.contains(says), "{why}"),
+        other => panic!("unknown expected ({says}): {other:?}"),
+    };
+    // MISSING judgement, under the floor, stale, before admission, unresolved.
+    unknown(
+        read(&inputs, MarketId::Kr, "000990", at, "2026-10-05"),
+        "MISSING",
+    );
+    unknown(
+        read(&inputs, MarketId::Kr, "000770", at, "2026-10-05"),
+        "판정 없음",
+    );
+    unknown(
+        read(&inputs, MarketId::Kr, "0220W0", at, "2026-10-06"),
+        "오래된",
+    );
+    unknown(
+        read(&inputs, MarketId::Kr, "0220W0", at - 1, "2026-10-05"),
+        "판정 없음",
+    );
+    unknown(
+        read(&inputs, MarketId::Kr, "0220w0", at, "2026-10-05"),
+        "미해결",
+    );
+    // The US class share by the master spelling; the KIS spelling is not a key.
+    let us_at = us_run + FEATURE_ADMISSION_DELAY_NS;
+    assert_eq!(
+        read(&inputs, MarketId::Us, "BRK.B", us_at, "2026-10-05"),
+        SetupReading::Scanned {
+            as_of,
+            fired: vec![a1],
+        }
+    );
+    unknown(
+        read(&inputs, MarketId::Us, "BRK/B", us_at, "2026-10-05"),
+        "미해결",
+    );
+    let none = LakeInputs::from_lake(Some(lake.canonical.clone()), None);
+    unknown(
+        read(&none, MarketId::Kr, "0220W0", at, "2026-10-05"),
+        "features lake",
+    );
+
+    // A second run on the same session, where nothing fires any more: from its
+    // admission on it is the answer, whole; before it the first run still is.
+    let rerun = run + 3_600 * NS;
+    publish_setups(
+        &lake,
+        MarketId::Kr,
+        as_of,
+        rerun,
+        &[("0220W0", 9e9)],
+        Vec::new(),
+        &[],
+    );
+    inputs
+        .refresh(&[MarketId::Kr, MarketId::Us], kst("2026-10-06", 8, 5))
+        .expect("read again");
+    assert_eq!(
+        read(
+            &inputs,
+            MarketId::Kr,
+            "0220W0",
+            rerun + FEATURE_ADMISSION_DELAY_NS,
+            "2026-10-05"
+        ),
+        SetupReading::Scanned {
+            as_of,
+            fired: Vec::new(),
+        }
+    );
+    assert_eq!(
+        read(&inputs, MarketId::Kr, "0220W0", at, "2026-10-05"),
+        SetupReading::Scanned {
+            as_of,
+            fired: vec![a1],
+        }
+    );
+}
