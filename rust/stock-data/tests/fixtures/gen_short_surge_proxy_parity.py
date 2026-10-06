@@ -27,7 +27,6 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-
 from scripts.research.short_balance_proxy_filter import FEATURES, kis_features
 
 BASE = Path("data/research/short-balance-proxy-2026-10-06")

@@ -98,7 +98,6 @@ def main() -> int:
     a = ap.parse_args()
 
     import httpx
-
     from stockbot_io.jobs._state_job import read_env_file
     from stockbot_io.providers.kis import FORBIDDEN_QUOTE_VARS, KisQuoteClient, QuoteCredentials
 

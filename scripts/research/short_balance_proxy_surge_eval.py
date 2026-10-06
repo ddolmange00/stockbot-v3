@@ -14,8 +14,13 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-
-from scripts.research.short_balance_proxy_compare import HOLDOUT_FROM, _P, _prf, add_rel_change, load_ledger
+from scripts.research.short_balance_proxy_compare import (
+    _P,
+    HOLDOUT_FROM,
+    _prf,
+    add_rel_change,
+    load_ledger,
+)
 from scripts.research.short_balance_proxy_filter import FEATURES, kis_features
 
 

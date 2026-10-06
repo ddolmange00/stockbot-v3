@@ -102,7 +102,7 @@ def collect_back(
 
 
 def _row_dict(source: str, symbol: str, row: Any) -> dict[str, Any]:
-    out = {k: None for k in _FIELDS}
+    out = dict.fromkeys(_FIELDS)
     out.update({k: v for k, v in asdict(row).items() if k in out})
     out["source"] = source
     out["symbol"] = symbol

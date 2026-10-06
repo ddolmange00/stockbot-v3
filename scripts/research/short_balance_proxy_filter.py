@@ -13,10 +13,9 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-
 from scripts.research.short_balance_proxy_compare import (
-    HOLDOUT_FROM,
     _P,
+    HOLDOUT_FROM,
     add_rel_change,
     load_ledger,
     score,
@@ -84,7 +83,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     result = {
         "cells_fit": len(fit),
-        "coef": dict(zip(["intercept", *FEATURES], map(float, coef))),
+        "coef": dict(zip(["intercept", *FEATURES], map(float, coef), strict=True)),
         "r2_fit": float(r2_fit), "r2_holdout": float(r2_hold),
         "tuned_thresholds": {"surge": s_t, "cover": c_t},
         "tune_raw_0.30": score(tune_df, "filtered", _P.surge_threshold, _P.cover_drop_threshold),

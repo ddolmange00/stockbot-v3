@@ -311,7 +311,7 @@ def search(market: str, pop: str = "all") -> None:
         y, k = label_arrays(val, PRIMARY)
         yr = val["T"].to_numpy() // 10000
         ylifts = [stats(m & (yr == yy), y, k & (yr == yy))["lift"] for yy in years]
-        row["v_year_lifts"] = json.dumps({int(yy): round(float(v), 2) for yy, v in zip(years, ylifts)})
+        row["v_year_lifts"] = json.dumps({int(yy): round(float(v), 2) for yy, v in zip(years, ylifts, strict=True)})
         row["v_min_year_lift"] = float(np.nanmin(ylifts)) if len(ylifts) else np.nan
         row["v_hits_per_session"] = int(m.sum()) / val["T"].nunique()
         rows.append(row)

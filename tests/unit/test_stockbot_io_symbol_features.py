@@ -339,7 +339,7 @@ def test_kr_short_inputs_lending_settles_next_morning_short_sales_the_same_eveni
     assert cells[(7, "kr_ssts__ssts_cntg_qty")]["value"] == 40.0  # 공매도 = 그날 저녁 확정
     assert cells[(6, "kr_ssts__ssts_cntg_qty")]["quality"] == "MISSING"  # 빈 칸 ≠ 0
     assert not any(f.startswith("kr_ssts__stck_prpr") for _d, f in cells)  # output1 요약은 시계열이 아니다
-    params = {tr: p for tr, p in handler.calls}
+    params = dict(handler.calls)
     assert params["HHPST074500C0"]["MRKT_DIV_CLS_CODE"] == "3" and params["HHPST074500C0"]["MKSC_SHRN_ISCD"] == "005930"
     trs = {m["partition"].split("set=")[1].split("/")[0]: m for m in manifests(tmp_path)}
     assert set(trs) == {"kr_loan", "kr_ssts"}

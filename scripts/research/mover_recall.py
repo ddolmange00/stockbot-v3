@@ -4,7 +4,7 @@
 * labels_<M>.parquet — `mover_labels.py build` (라벨 정의 = `plan/MEA.md` MEA-17)
 * scan_<M>.parquet / scan_<M>.members.parquet — 배포된 `stock-analysis scan-setups`(rule `scan-setups.2026-10-04.2`)를
   최근 약 3년 세션마다 돌린 결과. members = 그 세션에 판정한 유동 종목 전부(하한 10억) + `baseline` = 러너가 지금
-  받는 두 검색식(`Momentum52wFacts::is_breakout` ∨ `RectangleFacts::is_rectangle_breakout`).
+  받는 두 검색식(`Momentum52wFacts::is_breakout` or `RectangleFacts::is_rectangle_breakout`).
 
 모집단 = members(종목-세션). 그룹마다 재현율 = 그룹 안 사건 ÷ 전체 사건, 정밀도 = 그룹 안 사건 ÷ 그룹 크기,
 배수 = 정밀도 ÷ 기저율. 조정·선택이 없는 기준선이라 홀드아웃을 나누지 않는다.
