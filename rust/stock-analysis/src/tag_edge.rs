@@ -50,6 +50,21 @@
 //!   computable p. `edge` = the Mantel–Haenszel risk difference. This is the layer the desk shows.
 //!
 //! `significant` is a screening flag at FDR [`FDR_LEVEL`], never a proven edge.
+//!
+//! # Scan-setup tags (lead decision 2026-10-06, rule `tag-edge.2026-10-06.1`)
+//!
+//! The §19 setup tags (`stock_strategy::candidate_tags` families `scan_setup` ·
+//! `scan_setup_shaped`, 64 of the registry's 121) are measured apart from the rest in two ways:
+//!
+//! * **Own FDR family** ([`fdr_family`]): BHY runs once per family, in both layers — adding or
+//!   removing setup tags never moves the q-values of the other tags (they were one family of 57
+//!   before the setup tags came).
+//! * **Decided-only arms** ([`decided_gate`]): a setup tag is judged only on candidates whose
+//!   setup facts were judged (`SCAN_SETUP_SCANNED` present). A candidate whose facts were stale,
+//!   missing or unresolved (every setup tag undecided), and a row written before the setup tags
+//!   existed, is in neither arm — STRATIFIED control = scanned ∧ tag absent; VERDICT baseline =
+//!   the hit rate of the scanned candidates. The other tags keep the legacy arms (every other
+//!   candidate is control).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -75,7 +90,8 @@ use stock_lake::d1_session::{SessionReport, read_d1_partition};
 use stock_lake::layout;
 use stock_lake::reader::Verify;
 use stock_strategy::candidate_tags::{
-    CANDIDATE_TAGS_SCHEMA, CandidateTagsDoc, TagStatus, family_of, registry,
+    CANDIDATE_TAGS_SCHEMA, CandidateTagsDoc, SCAN_SETUP_FAMILY, SCAN_SETUP_SCANNED,
+    SCAN_SETUP_SHAPED_FAMILY, TagStatus, family_of, registry,
 };
 
 use crate::bars::{BARS_DATASET, month_partitions};
@@ -86,7 +102,7 @@ use crate::table::{Cell, Table, column, opt_bool, opt_f64, opt_i32, opt_str};
 use crate::time::{date_label, market_tz, month_label, session_date};
 
 /// Identity of the measurement rules above.
-pub const TAG_EDGE_RULE: &str = "tag-edge.2026-10-04.1";
+pub const TAG_EDGE_RULE: &str = "tag-edge.2026-10-06.1";
 /// Net upside (%) a forward session must reach to be a hit (`missed_upside_pct`).
 pub const HIT_THRESHOLD_PCT: f64 = 5.0;
 /// Target FDR of both layers (`fdr_level`).
@@ -103,6 +119,50 @@ pub const EDGE_LABEL: &str = "per-stock tag edge (day-stratified, FDR-controlled
 pub const TAG_GENERATION: i64 = 15;
 /// Lake months read before the earliest anchor's (the reference session's margin).
 const MONTH_MARGIN: i32 = 1;
+/// The FDR family of every tag that is not a scan-setup tag (module doc, "Scan-setup tags").
+pub const FDR_FAMILY_BASE: &str = "base";
+/// The FDR family of the scan-setup tags.
+pub const FDR_FAMILY_SCAN_SETUP: &str = "scan_setup";
+
+fn is_setup_tag(tag: &str) -> bool {
+    matches!(family_of(tag), SCAN_SETUP_FAMILY | SCAN_SETUP_SHAPED_FAMILY)
+}
+
+/// The BHY family `tag` is adjusted in (module doc, "Scan-setup tags").
+pub fn fdr_family(tag: &str) -> &'static str {
+    if is_setup_tag(tag) {
+        FDR_FAMILY_SCAN_SETUP
+    } else {
+        FDR_FAMILY_BASE
+    }
+}
+
+/// The tag a candidate must carry for `tag` to be judged on it at all: `SCAN_SETUP_SCANNED` for
+/// a scan-setup tag, nothing otherwise (module doc, "Scan-setup tags").
+pub fn decided_gate(tag: &str) -> Option<&'static str> {
+    is_setup_tag(tag).then_some(SCAN_SETUP_SCANNED)
+}
+
+/// BHY q-values of `pvals` (index-aligned, `None` = not testable) adjusted within each family of
+/// `families` (index-aligned).
+fn qvalues_by_family(pvals: &[Option<f64>], families: &[&'static str]) -> Result<Vec<Option<f64>>> {
+    let mut q_by: Vec<Option<f64>> = vec![None; pvals.len()];
+    let groups: BTreeSet<&str> = families.iter().copied().collect();
+    for group in groups {
+        let idx: Vec<usize> = (0..pvals.len())
+            .filter(|i| families[*i] == group && pvals[*i].is_some())
+            .collect();
+        if idx.is_empty() {
+            continue;
+        }
+        let ps: Vec<f64> = idx.iter().filter_map(|i| pvals[*i]).collect();
+        let qs = bhy_qvalues(&ps).map_err(|e| invalid(format!("bhy: {e}")))?;
+        for (i, q) in idx.iter().zip(qs) {
+            q_by[*i] = Some(q);
+        }
+    }
+    Ok(q_by)
+}
 
 /// Caveats every run carries (the legacy's, restated for this input).
 pub const CAVEATS: [&str; 6] = [
@@ -528,7 +588,8 @@ pub struct VerdictReport {
     pub per_tag: Vec<VerdictRow>,
 }
 
-/// `build_tag_report(pairs)` with BHY at [`FDR_LEVEL`].
+/// `build_tag_report(pairs)` with BHY at [`FDR_LEVEL`] within each [`fdr_family`]; a gated tag
+/// ([`decided_gate`]) is tested against the hit rate of the candidates that carry its gate.
 ///
 /// # Errors
 ///
@@ -550,9 +611,22 @@ pub fn verdict_report(pairs: &[Pair<'_>]) -> Result<VerdictReport> {
     }
     // Tags in sorted order (the FDR alignment order).
     let tags: Vec<&str> = tag_n.keys().copied().collect();
+    // The baseline of a gated tag: the hit rate of the known candidates carrying the gate.
+    let mut gate_rate: BTreeMap<&str, Option<f64>> = BTreeMap::new();
+    for gate in tags.iter().filter_map(|t| decided_gate(t)) {
+        gate_rate.entry(gate).or_insert_with(|| {
+            let gated: Vec<&&Pair<'_>> = known
+                .iter()
+                .filter(|p| p.tags.iter().any(|t| t == gate))
+                .collect();
+            let hits = gated.iter().filter(|p| p.hit == Some(true)).count();
+            (!gated.is_empty()).then(|| hits as f64 / gated.len() as f64)
+        });
+    }
+    let baseline = |tag: &str| decided_gate(tag).map_or(overall_rate, |gate| gate_rate[gate]);
     let mut p_by: Vec<Option<f64>> = Vec::with_capacity(tags.len());
     for tag in &tags {
-        p_by.push(match overall_rate {
+        p_by.push(match baseline(tag) {
             None => None,
             Some(rate) => Some(
                 binomial_sf_ge(
@@ -564,15 +638,8 @@ pub fn verdict_report(pairs: &[Pair<'_>]) -> Result<VerdictReport> {
             ),
         });
     }
-    let testable: Vec<usize> = (0..tags.len()).filter(|i| p_by[*i].is_some()).collect();
-    let mut q_by: Vec<Option<f64>> = vec![None; tags.len()];
-    if !testable.is_empty() {
-        let pvals: Vec<f64> = testable.iter().filter_map(|i| p_by[*i]).collect();
-        let qvals = bhy_qvalues(&pvals).map_err(|e| invalid(format!("bhy: {e}")))?;
-        for (i, q) in testable.iter().zip(qvals) {
-            q_by[*i] = Some(q);
-        }
-    }
+    let families: Vec<&'static str> = tags.iter().map(|t| fdr_family(t)).collect();
+    let q_by = qvalues_by_family(&p_by, &families)?;
     let mut rows: Vec<VerdictRow> = tags
         .iter()
         .enumerate()
@@ -585,7 +652,7 @@ pub fn verdict_report(pairs: &[Pair<'_>]) -> Result<VerdictReport> {
                 n,
                 hits,
                 hit_rate: rate,
-                lift: overall_rate.filter(|r| *r != 0.0).map(|r| rate / r),
+                lift: baseline(tag).filter(|r| *r != 0.0).map(|r| rate / r),
                 p_value: p_by[i],
                 q_value: q_by[i],
                 significant: q_by[i].is_some_and(|q| q <= FDR_LEVEL),
@@ -642,26 +709,36 @@ pub struct EdgeReport {
     pub fdr_method: &'static str,
     pub fdr_level: f64,
     pub n_tags: usize,
+    /// Tags with a computable p, over every FDR family.
     pub n_tags_in_fdr_family: usize,
+    /// The same per [`fdr_family`].
+    pub fdr_families: BTreeMap<&'static str, usize>,
     pub n_significant: usize,
     pub rows: Vec<EdgeRow>,
 }
 
-/// `compute_tag_stratified`: one 2×2 stratum per forward session with a known outcome.
+/// One (forward session, instrument) observation of a tag: treated, gated, first known hit.
+type Observed = (bool, bool, Option<bool>);
+
+/// `compute_tag_stratified`: one 2×2 stratum per forward session with a known outcome. A gated
+/// tag ([`decided_gate`]) counts only the (session, instrument) observations carrying its gate.
 fn strata_of(pairs: &[Pair<'_>], tag: &str) -> Vec<Stratum> {
-    // (day, instrument) → (treated, hit); OR over treatment, first known hit.
-    let mut by_day: BTreeMap<i32, HashMap<&str, (bool, Option<bool>)>> = BTreeMap::new();
+    let gate = decided_gate(tag);
+    // (day, instrument) → (treated, gated, hit); OR over treatment and gate, first known hit.
+    let mut by_day: BTreeMap<i32, HashMap<&str, Observed>> = BTreeMap::new();
     for pair in pairs {
         let treated = pair.tags.iter().any(|t| t == tag);
+        let gated = gate.is_none_or(|g| pair.tags.iter().any(|t| t == g));
         let day = by_day.entry(pair.forward_day).or_default();
         match day.get_mut(pair.instrument_id) {
             None => {
-                day.insert(pair.instrument_id, (treated, pair.hit));
+                day.insert(pair.instrument_id, (treated, gated, pair.hit));
             }
             Some(prior) => {
                 prior.0 = prior.0 || treated;
-                if prior.1.is_none() {
-                    prior.1 = pair.hit;
+                prior.1 = prior.1 || gated;
+                if prior.2.is_none() {
+                    prior.2 = pair.hit;
                 }
             }
         }
@@ -669,7 +746,7 @@ fn strata_of(pairs: &[Pair<'_>], tag: &str) -> Vec<Stratum> {
     let mut strata = Vec::new();
     for day in by_day.values() {
         let (mut a, mut b, mut c, mut d) = (0_u64, 0_u64, 0_u64, 0_u64);
-        for (treated, hit) in day.values() {
+        for (treated, _, hit) in day.values().filter(|(_, gated, _)| *gated) {
             match (treated, hit) {
                 (_, None) => {}
                 (true, Some(true)) => a += 1,
@@ -685,8 +762,8 @@ fn strata_of(pairs: &[Pair<'_>], tag: &str) -> Vec<Stratum> {
     strata
 }
 
-/// `measure_tag_edges(pairs, tags=registry)` with BHY at [`FDR_LEVEL`]; `registry` is
-/// `(tag, family)` in order (duplicates dropped, first kept).
+/// `measure_tag_edges(pairs, tags=registry)` with BHY at [`FDR_LEVEL`] within each
+/// [`fdr_family`]; `registry` is `(tag, family)` in order (duplicates dropped, first kept).
 ///
 /// # Errors
 ///
@@ -702,17 +779,14 @@ pub fn edge_report(pairs: &[Pair<'_>], registry: &[(&str, &str)]) -> Result<Edge
         .iter()
         .map(|(tag, _)| stratified_2x2_test(&strata_of(pairs, tag), MIN_INFORMATIVE_STRATA))
         .collect();
-    let family_idx: Vec<usize> = (0..ordered.len())
-        .filter(|i| results[*i].p_value.is_some())
-        .collect();
-    let pvals: Vec<f64> = family_idx
-        .iter()
-        .filter_map(|i| results[*i].p_value)
-        .collect();
-    let qvals = bhy_qvalues(&pvals).map_err(|e| invalid(format!("bhy: {e}")))?;
-    let mut q_by: Vec<Option<f64>> = vec![None; ordered.len()];
-    for (i, q) in family_idx.iter().zip(qvals) {
-        q_by[*i] = Some(q);
+    let pvals: Vec<Option<f64>> = results.iter().map(|r| r.p_value).collect();
+    let families: Vec<&'static str> = ordered.iter().map(|(tag, _)| fdr_family(tag)).collect();
+    let q_by = qvalues_by_family(&pvals, &families)?;
+    let mut fdr_families: BTreeMap<&'static str, usize> = BTreeMap::new();
+    for (family, p) in families.iter().zip(&pvals) {
+        if p.is_some() {
+            *fdr_families.entry(family).or_insert(0) += 1;
+        }
     }
     let mut rows: Vec<EdgeRow> = ordered
         .iter()
@@ -752,7 +826,8 @@ pub fn edge_report(pairs: &[Pair<'_>], registry: &[(&str, &str)]) -> Result<Edge
         fdr_method: FDR_METHOD,
         fdr_level: FDR_LEVEL,
         n_tags: ordered.len(),
-        n_tags_in_fdr_family: family_idx.len(),
+        n_tags_in_fdr_family: fdr_families.values().sum(),
+        fdr_families,
         n_significant: rows.iter().filter(|r| r.significant).count(),
         rows,
     })
@@ -1070,6 +1145,8 @@ impl MarketRun {
             "edge_label": EDGE_LABEL,
             "n_tags": edges.map(|e| e.n_tags),
             "n_tags_in_fdr_family": edges.map(|e| e.n_tags_in_fdr_family),
+            "fdr_families": edges.map(|e| &e.fdr_families),
+            "setup_rule": "scan-setup 태그 = 자기 FDR 가족 · 셋업 판정된(SCAN_SETUP_SCANNED) 후보만 두 집단에",
             "n_significant": edges.map(|e| e.n_significant),
             "blank_reason": self.blank_reason,
             "caveats": CAVEATS,
