@@ -16,7 +16,8 @@ $repo = 'C:\Users\ddolm\orca\stockbot-v3'
 $dir = Join-Path $repo 'data\research\kr-flow-history'
 $pause = Join-Path $dir 'PAUSE'
 $logf = Join-Path $dir 'gate.log'
-$shards = 'STOCK OneOff kr flow backfill shard0 20261006', 'STOCK OneOff kr flow backfill shard1 20261006'
+$shards = 'STOCK OneOff kr flow backfill shard0 20261006', 'STOCK OneOff kr flow backfill shard1 20261006',
+           'STOCK OneOff kr flow backfill shard0r 20261006', 'STOCK OneOff kr flow backfill shard1r 20261006'
 function Log($m) { Add-Content -Path $logf -Value ("{0} {1}" -f (Get-Date -Format 'MM-dd HH:mm:ss'), $m) -Encoding utf8 }
 function Running($name) { (Get-ScheduledTask -TaskPath '\STOCK\' -TaskName $name).State -eq 'Running' }
 

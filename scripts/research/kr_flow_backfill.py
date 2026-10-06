@@ -93,13 +93,16 @@ def fetch_symbol(client, symbol: str, first: int, last: int) -> tuple[pd.DataFra
     return (to_frame(symbol, keep) if keep else None), None, calls
 
 
-def done_symbols(shard: int) -> set[str]:
+def done_symbols(shard: int, tag: str) -> set[str]:
+    """이 샤드의 모든 작업자(정방향 ""·역방향 "r")가 쓴 part·빈 종목 + 다른 작업자가 받기 시작한 종목(claims)."""
     done: set[str] = set()
-    for f in OUT.glob(f"shard{shard}-part*.parquet"):
+    for f in OUT.glob(f"shard{shard}*-part*.parquet"):
         done.update(pq.read_table(f, columns=["instrument"]).column("instrument").unique().to_pylist())
-    marker = OUT / f"shard{shard}-empty.json"
-    if marker.exists():
+    for marker in OUT.glob(f"shard{shard}*-empty.json"):
         done.update(json.loads(marker.read_text(encoding="utf-8")))
+    for claims in OUT.glob(f"shard{shard}*-claims.txt"):
+        if claims.name != f"shard{shard}{tag}-claims.txt":
+            done.update(claims.read_text(encoding="utf-8").split())
     return done
 
 
@@ -114,6 +117,7 @@ def main() -> int:
     ap.add_argument("--shard", type=int, default=0)
     ap.add_argument("--shards", type=int, default=1)
     ap.add_argument("--limit", type=int, default=0, help="이번 실행에서 처리할 종목 수 상한(0 = 전부)")
+    ap.add_argument("--reverse", action="store_true", help="같은 샤드를 뒤에서부터 받는 두 번째 작업자(파일 이름 shard<i>r-)")
     ap.add_argument("--env-file", default=None)
     ap.add_argument("--data-root", default=str(REPO / "data"))
     a = ap.parse_args()
@@ -131,16 +135,20 @@ def main() -> int:
     OUT.mkdir(parents=True, exist_ok=True)
     ranges = symbol_ranges()
     mine = ranges[ranges.index % a.shards == a.shard]
-    done = done_symbols(a.shard)
+    tag = "r" if a.reverse else ""
+    done = done_symbols(a.shard, tag)
     todo = mine[~mine["instrument"].isin(done)]
+    if a.reverse:
+        todo = todo.iloc[::-1]
     if a.limit:
         todo = todo.head(a.limit)
     log(f"shard {a.shard}/{a.shards}: 담당 {len(mine)} · 완료 {len(done)} · 이번 {len(todo)}")
-    failed_path = OUT / f"shard{a.shard}-failed.json"
-    empty_path = OUT / f"shard{a.shard}-empty.json"
+    failed_path = OUT / f"shard{a.shard}{tag}-failed.json"
+    empty_path = OUT / f"shard{a.shard}{tag}-empty.json"
+    claims_path = OUT / f"shard{a.shard}{tag}-claims.txt"
     failed: dict[str, str] = {}
     empty: list[str] = json.loads(empty_path.read_text(encoding="utf-8")) if empty_path.exists() else []
-    part_no = len(list(OUT.glob(f"shard{a.shard}-part*.parquet")))
+    part_no = len(list(OUT.glob(f"shard{a.shard}{tag}-part*.parquet")))
     buf: list[pd.DataFrame] = []
     t0, total_calls = time.time(), 0
 
@@ -149,7 +157,7 @@ def main() -> int:
         if not buf:
             return
         frame = pd.concat(buf, ignore_index=True)
-        path = OUT / f"shard{a.shard}-part{part_no:04d}.parquet"
+        path = OUT / f"shard{a.shard}{tag}-part{part_no:04d}.parquet"
         tmp = path.with_suffix(".parquet.tmp")
         pq.write_table(pa.Table.from_pandas(frame, preserve_index=False), tmp, compression="zstd")
         os.replace(tmp, path)
@@ -161,6 +169,10 @@ def main() -> int:
         if pause.exists():
             log(f"  {pause} 있음 — 지금까지를 쓰고 멈춘다(다음 실행이 이어서 받는다)")
             break
+        if r.instrument in done_symbols(a.shard, tag):
+            continue  # 다른 방향 작업자가 이미 받았거나 받는 중
+        with claims_path.open("a", encoding="utf-8") as fh:
+            fh.write(r.instrument + "\n")
         frame, err, calls = fetch_symbol(client, r.instrument, int(r.first), int(r.last))
         total_calls += calls
         if err:
