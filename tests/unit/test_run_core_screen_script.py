@@ -261,7 +261,7 @@ def test_script_allows_a_one_session_lag(tmp_path):
     assert rc == 0
 
 
-def test_the_lag_counts_krx_sessions_not_weekdays():
+def test_the_lag_counts_exchange_sessions_not_weekdays():
     """2026-10-02(금) 가격 · 10-06(화) 밸류 마스터 — 10-05 는 대체공휴일이라 1세션 뒤처짐(월~금이면 2)."""
     from scripts.run_core_screen import sessions_between
 
