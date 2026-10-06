@@ -118,6 +118,8 @@ def main() -> int:
     ap.add_argument("--shards", type=int, default=1)
     ap.add_argument("--limit", type=int, default=0, help="이번 실행에서 처리할 종목 수 상한(0 = 전부)")
     ap.add_argument("--reverse", action="store_true", help="같은 샤드를 뒤에서부터 받는 두 번째 작업자(파일 이름 shard<i>r-)")
+    ap.add_argument("--min-interval", type=float, default=0.35,
+                    help="호출 간 최소 간격(초). 앱키 합산 한도 초당 20건을 작업자 4개·수집기와 나눠 쓴다(10-06 0.07 초 → EGW00201)")
     ap.add_argument("--env-file", default=None)
     ap.add_argument("--data-root", default=str(REPO / "data"))
     a = ap.parse_args()
@@ -131,7 +133,8 @@ def main() -> int:
         loaded = read_env_file(Path(a.env_file), [*QUOTE_NAMES, *FORBIDDEN_QUOTE_VARS])
         env.update(loaded)
         log(f"env-file 에서 가져온 이름: {sorted(loaded)}")
-    client = KisQuoteClient(QuoteCredentials.from_env(env), httpx.Client(), token_cache_dir=Path(a.data_root) / "state")
+    client = KisQuoteClient(QuoteCredentials.from_env(env), httpx.Client(), token_cache_dir=Path(a.data_root) / "state",
+                            min_interval_s=a.min_interval)
     OUT.mkdir(parents=True, exist_ok=True)
     ranges = symbol_ranges()
     mine = ranges[ranges.index % a.shards == a.shard]
