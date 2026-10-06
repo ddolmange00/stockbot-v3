@@ -199,3 +199,35 @@ def test_a_frozen_source_is_refused_on_update_too(tmp_path: Path) -> None:
                         client=http, environ={"KRX_TEST_KEY": "fictional"}, now_ns=lambda: NOW,
                         sleep=lambda _s: None, sessions=sessions)
     assert code == job.EXIT_PROVIDER and (tmp_path / "kr_listing_history.json").read_bytes() == before
+
+
+def test_the_newest_session_not_yet_published_is_left_out_not_a_failure(tmp_path: Path) -> None:
+    """KRX publishes a session's base info the next morning (2026-10-06 18:30: that day 0 rows)."""
+    run(tmp_path, [])
+    seen: list[str] = []
+    empty = httpx.MockTransport(
+        lambda request: seen.append(request.url.params["basDd"])
+        or httpx.Response(200, json={"OutBlock_1": []})
+    )
+    before = (tmp_path / "kr_listing_history.json").read_bytes()
+    with httpx.Client(transport=empty) as http:
+        code = job.main(
+            ["--out", str(tmp_path / "kr_listing_history.json"), "--api-key-env", "KRX_TEST_KEY",
+             "--to", "2012-03-05", "--update", "--latest"],
+            client=http, environ={"KRX_TEST_KEY": "fictional"}, now_ns=lambda: NOW,
+            sleep=lambda _s: None, sessions=sessions,
+        )  # fmt: skip
+    assert code == job.EXIT_OK and set(seen) == {"20120304"} and len(seen) == 1  # no retry
+    assert (tmp_path / "kr_listing_history.json").read_bytes() == before
+
+
+def test_an_older_base_date_with_no_rows_is_still_a_failure(tmp_path: Path) -> None:
+    empty = httpx.MockTransport(lambda request: httpx.Response(200, json={"OutBlock_1": []}))
+    with httpx.Client(transport=empty) as http:
+        code = job.main(
+            ["--out", str(tmp_path / "kr_listing_history.json"), "--api-key-env", "KRX_TEST_KEY",
+             "--from", "2012-01-01", "--to", "2012-03-31"],
+            client=http, environ={"KRX_TEST_KEY": "fictional"}, now_ns=lambda: NOW,
+            sleep=lambda _s: None, sessions=sessions,
+        )  # fmt: skip
+    assert code == job.EXIT_PROVIDER and not (tmp_path / "kr_listing_history.json").exists()

@@ -204,6 +204,11 @@ class ListingHistory:
         }
 
 
+class EmptyBoard(ProviderError):
+    """한 보드가 0행 — 휴장·미발행·미신청. KRX 는 한 거래일의 종목기본정보를 다음 날 아침에 낸다(2026-10-06 18:30
+    실측: 그날 기준일 0행) — 가장 최근 마감일의 0행은 "아직 안 냄"일 수 있다(판단은 호출하는 쪽)."""
+
+
 def fetch_snapshot(
     history: ListingHistory,
     client: httpx.Client,
@@ -222,7 +227,7 @@ def fetch_snapshot(
             client, api_key, endpoint, {"basDd": bas_dd}, timeout_s=timeout_s, now_ns=now_ns
         )
         if not payload.body[ROWS_KEY]:
-            raise ProviderError(f"{endpoint} {bas_dd}: 0행 — 휴장·미발행·미신청")
+            raise EmptyBoard(f"{endpoint} {bas_dd}: 0행 — 휴장·미발행·미신청")
         blocks.append((endpoint, board, payload))
     taken = 0
     for endpoint, board, payload in blocks:
@@ -237,6 +242,7 @@ __all__ = [
     "ENDPOINTS",
     "SCHEMA",
     "SOURCE_ID",
+    "EmptyBoard",
     "ListingHistory",
     "fetch_snapshot",
     "is_kr_isin",

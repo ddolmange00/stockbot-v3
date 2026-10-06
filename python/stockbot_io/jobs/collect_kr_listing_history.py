@@ -14,7 +14,9 @@ dates it does not hold are called — a new month is two calls; a month an earli
 again. ``--latest`` also samples the last closed session up to ``--to`` (two calls), so a listing of
 this month (a new preferred share, read by the issuer links of ``ingest_acc_inputs`` and
 ``poll_adverse_disclosures``) is seen before the next month start; such dates stay in the document as
-ordinary snapshots. Nothing new to call = exit 0, the document untouched. A base date whose call fails (after ``RETRIES`` more tries) is left out of the document's
+ordinary snapshots. Nothing new to call = exit 0, the document untouched. KRX publishes a session's
+base info the next morning: the last closed session answering 0 rows is "not published yet" — left
+out with a note (not a skip, not a failure; the next run asks again), never read as unlisted. A base date whose call fails (after ``RETRIES`` more tries) is left out of the document's
 ``snapshots`` and named in ``skipped`` — the Rust side reads only the base dates the document lists,
 so a missing month is "not observed", never "not listed". ``CONSECUTIVE_FAIL_LIMIT`` failures in a
 row stop the run (credentials, service not subscribed).
@@ -148,7 +150,8 @@ def main(
             return EXIT_USAGE
     try:
         bases = month_starts(start, end, now_ns(), sessions)
-        last = latest_session(end, now_ns(), sessions) if args.latest else None
+        newest = latest_session(end, now_ns(), sessions)
+        last = newest if args.latest else None
     except (ValueError, KeyError) as exc:
         print(f"{tag} 달력: {type(exc).__name__}: {exc}", file=sys.stderr)
         return EXIT_USAGE
@@ -170,6 +173,7 @@ def main(
         return EXIT_USAGE
 
     failed: list[str] = []
+    unpublished: list[str] = []
     consecutive = 0
     calls = 0
     owned = client is None
@@ -186,6 +190,10 @@ def main(
                     consecutive = 0
                     break
                 except ProviderError as exc:
+                    if isinstance(exc, lh.EmptyBoard) and base == newest:
+                        unpublished.append(f"{base}: {exc}")
+                        print(f"{tag} 최근 마감일 {base} 아직 미발행 — 이번엔 뺌({exc})")
+                        break
                     attempt += 1
                     if attempt <= RETRIES:
                         sleep(RETRY_S * attempt)
@@ -200,6 +208,9 @@ def main(
                 )
                 break
         if len(history.snapshots) == len(held):
+            if not failed:  # only the unpublished newest session was asked
+                print(f"{tag} 새 표본 없음(최근 마감일 미발행) — 문서 그대로 out={args.out}")
+                return EXIT_OK
             print(f"{tag} 표본 0 — 문서 없음 ({'; '.join(failed[:3])})", file=sys.stderr)
             return EXIT_PROVIDER
         try:
