@@ -341,6 +341,135 @@ def test_kr_without_kis_keys_marks_the_kis_inputs_missing(tmp_path):
     assert entry["financials"]["status"] == "PRESENT"
 
 
+# ── KR preferred shares → their issuer's filings (owner decision 2026-10-06) ─────────────────
+
+
+def listing_row(symbol: str, isin: str, kind: str, group: str = "주권", last: str = "2026-09-01"):
+    return {
+        "boards": ["KOSPI"],
+        "first_snapshot": "2010-01-04",
+        "isin": isin,
+        "last_snapshot": last,
+        "list_date": "2010-01-04",
+        "name": symbol,
+        "security_group": group,
+        "share_kind": kind,
+        "snapshots_seen": 3,
+        "symbol": symbol,
+    }
+
+
+def write_listing_history(state: Path, rows: list[dict]) -> Path:
+    path = state / "symbol_master" / "kr_listing_history.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    doc = {
+        "schema_version": "kr_listing_history.v1",
+        "market": "KR",
+        "source_id": "krx_openapi:isu_base_info",
+        "source_revision": "2026-09-02:fixture",
+        "snapshots": ["2026-08-03", "2026-09-01", "2026-10-01"],  # 10-01 is after the as-of
+        "observations": rows,
+        "skipped": [],
+    }
+    path.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    return path
+
+
+LISTED = [
+    listing_row("005930", "KR7005930003", "보통주"),  # the DART filer (KrServer)
+    listing_row("005935", "KR7005931001", "구형우선주"),  # its preferred — same ISIN issuer 00593
+    listing_row("0220W0", "KR70220W0000", "보통주"),  # a common with no DART periodic filing
+    listing_row("0220WL", "KR70220WK021", "종류주권"),  # its class share
+    listing_row("000660", "KR7000660001", "보통주"),  # a common, not a DART filer here
+    listing_row("088980", "KR7088980008", "보통주", group="사회간접자본투융자회사"),
+    # Same issuer digits, but delisted before the as-of sample: not a link.
+    listing_row("005937", "KR7005932009", "신형우선주", last="2026-08-03"),
+]
+
+
+def _kr_preferred_run(state: Path, *extra: str) -> dict:
+    code = ingest_acc_inputs.main(
+        ["--market", "KR", "--state-dir", str(state), *extra],
+        client=httpx.Client(transport=httpx.MockTransport(KrServer())),
+        now_ns=lambda: NOW_KR,
+        environ={"DART_API_KEY": DART_KEY},
+        sessions=sessions,
+    )
+    assert code == 0
+    return snapshot(state, "KR")
+
+
+def test_a_preferred_takes_its_issuers_disclosures_with_the_link_stated(tmp_path):
+    write_listing_history(tmp_path, LISTED)
+    doc = _kr_preferred_run(tmp_path)
+    common, preferred = doc["instruments"]["005930"], doc["instruments"]["005935"]
+    # The issuer's company-level facts, verbatim: the A11 gate reads the same filings for both.
+    for block in ("disclosures", "financials", "earnings"):
+        assert preferred[block] == common[block], block
+    assert preferred["disclosures"]["status"] == "PRESENT"
+    assert len(preferred["disclosures"]["records"]) == 4
+    # Per-security inputs are not the issuer's: stated missing, naming the issuer.
+    for block in ("flows", "coverage", "insider", "buybacks"):
+        assert preferred[block]["status"] == "MISSING", block
+        assert "005930" in preferred[block]["reason"]
+    assert "holdings" not in preferred  # the snapshot default (UNSUPPORTED) applies, as for 005930
+    # Provenance: one sources entry with the whole table and the listing document's revision.
+    [link] = [s for s in doc["sources"] if s["source_id"] == "krx_isin_issuer_link"]
+    assert link["status"] == "PARTIAL"  # 0220WL's issuer is not in this snapshot
+    assert link["revision"] == "2026-09-02:fixture"
+    assert "표본 2026-09-01" in link["detail"]
+    assert "005935<005930" in link["detail"] and "['0220WL']" in link["detail"]
+    # Delisted before the sample: no link, no entry.
+    assert "005937" not in doc["instruments"]
+
+
+def test_a_preferred_whose_issuer_is_not_in_the_snapshot_stays_absent(tmp_path):
+    write_listing_history(tmp_path, LISTED)
+    doc = _kr_preferred_run(tmp_path)
+    assert "0220WL" not in doc["instruments"] and "0220W0" not in doc["instruments"]
+
+
+def test_an_unlisted_code_that_is_not_a_preferred_is_untouched(tmp_path):
+    write_listing_history(tmp_path, LISTED)
+    doc = _kr_preferred_run(tmp_path)
+    assert set(doc["instruments"]) == {"005930", "005935"}
+    assert "000660" not in doc["instruments"] and "088980" not in doc["instruments"]
+
+
+def test_symbols_limits_the_links_and_no_history_links_nothing(tmp_path):
+    write_listing_history(tmp_path / "a", LISTED)
+    assert set(_kr_preferred_run(tmp_path / "a", "--symbols", "005930")["instruments"]) == {
+        "005930"
+    }
+    doc = _kr_preferred_run(tmp_path / "b")  # no kr_listing_history.json under this state dir
+    assert set(doc["instruments"]) == {"005930"}
+    [link] = [s for s in doc["sources"] if s["source_id"] == "krx_isin_issuer_link"]
+    assert link["status"] == "MISSING" and "연결 0" in link["detail"]
+
+
+def test_issuer_links_need_exactly_one_common_of_the_issuer():
+    rows = [
+        listing_row("111110", "KR7111111000", "보통주"),
+        listing_row("111115", "KR7111111100", "구형우선주"),
+        listing_row("222225", "KR7222221100", "구형우선주"),  # no common of issuer 22222 listed
+        listing_row("950250", "KR8826050005", "보통주", group="주식예탁증권"),
+    ]
+    doc = {
+        "schema_version": "kr_listing_history.v1",
+        "snapshots": ["2026-09-01"],
+        "observations": rows,
+        "source_revision": "r",
+    }
+    links, unlinked, base, revision = ingest_acc_inputs.issuer_links(doc, date(2026, 9, 25))
+    assert links == {"111115": "111110"}
+    assert set(unlinked) == {"222225"}
+    assert (base, revision) == ("2026-09-01", "r")
+    with pytest.raises(ValueError):
+        ingest_acc_inputs.issuer_links(doc, date(2026, 8, 1))  # no sample on or before the as-of
+    with pytest.raises(ValueError):
+        ingest_acc_inputs.issuer_links({"schema_version": "other"}, date(2026, 9, 25))
+
+
 def fact(start: str | None, end: str, val, form: str, filed: str, accn: str) -> dict:
     row = {
         "end": end,

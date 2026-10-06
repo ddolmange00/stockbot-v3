@@ -28,6 +28,14 @@ KR (원천 → 입력):
   (날짜·제목·접수번호, 창 = 자사주와 같은 100일 ⊇ 90일). 차단 범주 판정은 호스트 커널이 한다
   (`rust/stock-strategy/src/accumulate/thesis.rs`).
 
+KR 우선주·종류주(대표님 결정 2026-10-06 — 유니버스에서 빼지 않고 발행사 공시를 연결): DART 는 보통주 단축코드에만
+붙어 위 목록에 우선주가 없다. KRX 종목기본정보 상장 이력(``<state>/symbol_master/kr_listing_history.json``,
+``kr_listing_history.v1``, ``--listing-history``)의 표준코드(ISIN, ``ISU_CD``) 발행체 자리(``KR7`` 뒤 5자)가 같은 유일한
+``보통주`` 가 발행사다 — 단축코드 모양으로 추정하지 않는다. 그 우선주(``주권`` · 주식종류 ≠ ``보통주``)는 발행사의
+``disclosures``·``financials``·``earnings`` 를 그대로 받고(회사 단위 사실), 증권 단위인 ``flows``·``coverage``·``insider``·
+``buybacks`` 는 발행사 코드를 적은 ``MISSING`` 이다. 연결 근거는 ``sources`` 의 ``krx_isin_issuer_link`` 항목(연결 표
+전부 · 상장 이력 판본). 발행사가 이 스냅샷에 없거나 이력 문서가 없으면 연결하지 않는다(러너는 "모름").
+
 US: ① SEC ``companyfacts`` · ③ 내부자 = EDGAR Form 4 제출일 · 실적 발표 = 8-K 2.02·10-Q·10-K 제출일.
 ② 커버리지·보유율, ③ 자사주·수급, 논지 무효화 공시 목록은 원천이 없어 ``UNSUPPORTED``(사유 = 어떤 원천이
 있어야 하는가).
@@ -46,6 +54,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import copy
 import hashlib
 import json
 import os
@@ -134,6 +143,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--limit", type=int, default=0, help="처리할 종목 수 상한(0 = 전부)")
     parser.add_argument("--api-key-env", default="DART_API_KEY")
     parser.add_argument("--user-agent-env", default="SEC_USER_AGENT")
+    parser.add_argument(
+        "--listing-history",
+        help="KR 우선주 → 발행사 연결의 KRX 상장 이력(kr_listing_history.v1). "
+        "기본 = <state-dir>/symbol_master/kr_listing_history.json",
+    )
     parser.add_argument(
         "--lake-root",
         help="분석 lake 루트(acc_inputs 데이터셋). 기본 = --state-dir 가 `…/state` 이면 그 옆 `…/lake/analysis`, "
@@ -238,6 +252,131 @@ class _Cache:
 
 # ── KR ──────────────────────────────────────────────────────────────────────
 
+LINK_SOURCE = "krx_isin_issuer_link"
+#: Company-level facts a preferred shares with its issuer (the issuer's filings, statements, releases).
+ISSUER_BLOCKS = ("disclosures", "financials", "earnings")
+#: Per-security inputs: the issuer's values are not the preferred's (its own flows, coverage, the class a
+#: buyback or an insider report concerns).
+SECURITY_BLOCKS = ("flows", "coverage", "insider", "buybacks")
+LISTING_HISTORY_SCHEMA = "kr_listing_history.v1"
+
+
+def issuer_links(
+    doc: Any, as_of: date
+) -> tuple[dict[str, str], dict[str, str], str | None, str | None]:
+    """KRX 상장 이력 → (우선주 → 발행사 보통주, 연결 못 한 우선주 → 사유, 기준 표본일, 판본).
+
+    기준 = ``as_of`` 이전 마지막 표본일에 상장 구간(처음~마지막 표본)이 걸친 행. 우선주 = 증권구분 ``주권`` 이고
+    주식종류가 ``보통주`` 가 아닌 행. 발행사 = 같은 표준코드 앞 8자(``KR7`` + 발행체 5자)의 ``보통주`` 행이 정확히
+    하나일 때 그 단축코드. 문서가 아니면 ``ValueError``.
+    """
+    if not isinstance(doc, dict) or doc.get("schema_version") != LISTING_HISTORY_SCHEMA:
+        raise ValueError(f"{LISTING_HISTORY_SCHEMA} 문서가 아니다")
+    day = as_of.isoformat()
+    bases = [s for s in doc.get("snapshots") or [] if isinstance(s, str) and s <= day]
+    if not bases:
+        raise ValueError(f"{day} 이전 표본이 없다")
+    base = max(bases)
+    listed: list[dict[str, Any]] = [
+        row
+        for row in doc.get("observations") or []
+        if isinstance(row, dict)
+        and isinstance(row.get("isin"), str)
+        and len(row["isin"]) == 12
+        and isinstance(row.get("symbol"), str)
+        and str(row.get("first_snapshot") or "9999") <= base <= str(row.get("last_snapshot") or "")
+    ]
+    commons: dict[str, list[str]] = defaultdict(list)
+    for row in listed:
+        if row.get("security_group") == "주권" and row.get("share_kind") == "보통주":
+            commons[row["isin"][:8]].append(row["symbol"])
+    links: dict[str, str] = {}
+    unlinked: dict[str, str] = {}
+    for row in listed:
+        kind = row.get("share_kind")
+        if row.get("security_group") != "주권" or not kind or kind == "보통주":
+            continue
+        found = sorted(set(commons.get(row["isin"][:8], [])))
+        if len(found) == 1:
+            links[row["symbol"]] = found[0]
+        else:
+            unlinked[row["symbol"]] = f"표준코드 발행체 {row['isin'][3:8]} 의 보통주 {len(found)}개"
+    revision = doc.get("source_revision")
+    return links, unlinked, base, revision if isinstance(revision, str) else None
+
+
+def link_preferred(
+    instruments: dict[str, dict[str, Any]],
+    links: Mapping[str, str],
+    wanted: set[str] | None,
+) -> tuple[dict[str, str], dict[str, str]]:
+    """발행사가 이 스냅샷에 있는 우선주에 발행사의 회사 단위 입력을 붙인다(module doc). 이미 있는 종목은 건드리지
+    않는다. → (붙인 것, 발행사가 스냅샷에 없는 것)."""
+    attached: dict[str, str] = {}
+    absent: dict[str, str] = {}
+    for preferred, issuer in sorted(links.items()):
+        if preferred in instruments or (wanted is not None and preferred not in wanted):
+            continue
+        source = instruments.get(issuer)
+        if source is None:
+            absent[preferred] = issuer
+            continue
+        entry: dict[str, Any] = {
+            block: copy.deepcopy(source[block]) for block in ISSUER_BLOCKS if block in source
+        }
+        for block in SECURITY_BLOCKS:
+            entry[block] = missing(
+                f"우선주·종류주 — 발행사 {issuer} 의 공시·재무·실적만 연결({LINK_SOURCE}), "
+                "이 입력은 증권 단위라 발행사 값을 쓰지 않는다"
+            )
+        instruments[preferred] = entry
+        attached[preferred] = issuer
+    return attached, absent
+
+
+def _link_source(
+    path: Path,
+    as_of: date,
+    instruments: dict[str, dict[str, Any]],
+    wanted: set[str] | None,
+) -> dict[str, Any]:
+    """우선주 연결을 하고 그 근거를 ``sources`` 항목 하나로 — 문서가 없으면 연결 0 · ``MISSING``."""
+    entry: dict[str, Any] = {"source_id": LINK_SOURCE, "complete_from": None, "revision": None}
+    doc = read_json(path)
+    if doc is None:
+        return {
+            **entry,
+            "status": "MISSING",
+            "detail": f"KRX 상장 이력을 읽지 못했다({path.name}) — 우선주 연결 0",
+        }
+    try:
+        links, unlinked, base, revision = issuer_links(doc, as_of)
+    except ValueError as exc:
+        return {
+            **entry,
+            "status": "MISSING",
+            "detail": f"KRX 상장 이력({path.name}): {exc} — 우선주 연결 0",
+        }
+    unlinked = {
+        code: why
+        for code, why in unlinked.items()
+        if code not in instruments and (wanted is None or code in wanted)
+    }
+    attached, absent = link_preferred(instruments, links, wanted)
+    pairs = " ".join(f"{p}<{i}" for p, i in sorted(attached.items()))
+    detail = (
+        f"표준코드 발행체 · 표본 {base} · 연결 {len(attached)}"
+        f" · 발행사 스냅샷에 없음 {len(absent)} {sorted(absent)}"
+        f" · 발행사 보통주 불명 {len(unlinked)} {sorted(unlinked)}"
+        f" · 우선주<발행사 {pairs}"
+    )
+    return {
+        **entry,
+        "status": "PARTIAL" if absent or unlinked else "OK",
+        "detail": detail,
+        "revision": revision,
+    }
+
 
 def _kis_client(
     env: Mapping[str, str], http: httpx.Client, state_dir: Path
@@ -282,6 +421,7 @@ def run_kr(
         ):
             corp_of[code.strip()] = corp
     codes = sorted(corp_of)
+    wanted: set[str] | None = None
     if args.symbols:
         wanted = {code.strip() for code in args.symbols.split(",") if code.strip()}
         codes = [code for code in codes if code in wanted]
@@ -449,9 +589,17 @@ def run_kr(
                 failures["kis_opinion"] += 1
                 entry["coverage"] = missing(f"투자의견 조회 실패: {exc}")
         instruments[code] = entry
+    # Preferred and class shares: the issuer's company-level inputs (module doc).
+    listing_history = (
+        Path(args.listing_history)
+        if args.listing_history
+        else state_dir / "symbol_master" / "kr_listing_history.json"
+    )
+    link = _link_source(listing_history, as_of, instruments, wanted)
     log(
         f"[{JOB}] KR 종목 {len(codes)} · DART 호출 {dart.calls} · 실패 {dict(failures)}"
         + (f" · {kis_reason}" if kis_reason else "")
+        + f" · 우선주 연결({listing_history}) {link['status']} {str(link['detail'])[:200]}"
     )
     sources = [
         {
@@ -478,6 +626,7 @@ def run_kr(
             "complete_from": None,
             "revision": None,
         },
+        link,
     ]
     defaults = {
         "holdings": unsupported(
