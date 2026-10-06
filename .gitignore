@@ -69,3 +69,6 @@ desktop/*.spec
 
 # per-worker cargo build dirs (CARGO_TARGET_DIR=rust/target-wk-*), removed when the worker ends
 rust/target-*/
+
+# MCP 리서치 POC 실행 산출물(2026-09-17, 16 MB 후보·배치 JSON) — 코드·문서만 추적
+research/mcp_research_poc/output/
