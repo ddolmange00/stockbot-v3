@@ -102,12 +102,14 @@ pub mod breakeven;
 pub mod focus;
 pub mod forecast;
 pub mod giveback;
+pub mod ladder;
 pub mod protective;
 pub mod pyramid;
 pub mod take_profit;
 pub mod time_stop;
 pub mod trail;
 
+use ladder::{LadderFacts, LadderParams};
 use pyramid::{PyramidInputs, PyramidParams, PyramidVerdict};
 
 /// Why ⑥.6 재시나리오 never fires (module doc). An owner decision, not a
@@ -360,6 +362,12 @@ pub struct StrategyParams {
     /// package's keys (`STRATEGY.md` §4-1 "피라미딩 파라미터 (J)"), at most
     /// [`crate::state::MAX_PYRAMID_ADDS`] adds — the reducer's ceiling.
     pub pyramid: PyramidParams,
+    /// `SWING_PM_V4` (`STRATEGY.md` §7, owner 2026-10-06): when present the
+    /// lattice is the structural ladder ([`ladder`]) — ③, ③.42, the
+    /// structural raise, the break-even arm and the structural add — and
+    /// every take-profit, trail, giveback, holding-limit and time-stop field
+    /// above is not read.
+    pub ladder: Option<LadderParams>,
 }
 
 impl StrategyParams {
@@ -393,6 +401,7 @@ impl StrategyParams {
             trail_defer_danger_r: Ratio::new(7, 20)?,
             holding_limit_trading_days: 60,
             pyramid: PyramidParams::canonical()?,
+            ladder: None,
         })
     }
 }
@@ -439,6 +448,9 @@ pub struct ManageFactsInput {
     /// ⑥.5 피라미딩's facts; `None` = the rung is off (US, a counterfactual
     /// arm).
     pub pyramid: Option<PyramidFacts>,
+    /// The structure a `SWING_PM_V4` decision reads; `None` = no structure is
+    /// known (only ③, ③.42 and stage 1′ can fire).
+    pub ladder: Option<LadderFacts>,
 }
 
 /// What ⑥.5 needs beyond the lot's books.
@@ -474,6 +486,39 @@ impl ManageFacts {
             (
                 "manage_facts.pyramid.prior_high_water",
                 input.pyramid.and_then(|facts| facts.prior_high_water),
+            ),
+            (
+                "manage_facts.ladder.daily_higher_low",
+                input.ladder.and_then(|facts| facts.daily_higher_low),
+            ),
+            (
+                "manage_facts.ladder.daily_atr",
+                input.ladder.and_then(|facts| facts.daily_atr),
+            ),
+            (
+                "manage_facts.ladder.intraday_low",
+                input.ladder.and_then(|facts| facts.intraday_low),
+            ),
+            (
+                "manage_facts.ladder.add.prior_swing_high",
+                input
+                    .ladder
+                    .and_then(|facts| facts.add)
+                    .map(|add| add.prior_swing_high),
+            ),
+            (
+                "manage_facts.ladder.add.daily_close",
+                input
+                    .ladder
+                    .and_then(|facts| facts.add)
+                    .map(|add| add.daily_close),
+            ),
+            (
+                "manage_facts.ladder.add.ema20",
+                input
+                    .ladder
+                    .and_then(|facts| facts.add)
+                    .and_then(|add| add.ema20),
             ),
         ] {
             let Some(price) = value else { continue };
@@ -729,6 +774,11 @@ impl StrategyPolicy {
             }));
         }
 
+        // `SWING_PM_V4`: the structural ladder, no take-profit or time rung.
+        if let Some(ladder) = &inp.params.ladder {
+            return self.walk_ladder(inp, ladder);
+        }
+
         // ③.4 giveback
         if giveback::should_giveback_exit(&giveback::GivebackInputs {
             entry: inp.entry,
@@ -747,25 +797,8 @@ impl StrategyPolicy {
         }
 
         // ③.42 역신호
-        let structure_broken = match inp.facts.get().entry_structure_lo {
-            Some(level) => inp.mark.raw() < level.raw(),
-            None => false,
-        };
-        if giveback::should_reverse_signal_exit(&giveback::ReverseSignalInputs {
-            lean: inp.facts.get().lean,
-            mfe_numerator: inp.mfe_numerator()?,
-            per_share_risk: inp.per_share_risk,
-            structure_broken,
-            forecast_axes: inp.facts.get().forecast_axes,
-            min_mfe_r: inp.params.reverse_signal_min_mfe_r,
-            min_axes: inp.params.reverse_signal_min_axes,
-        })? {
-            return Ok(Some(Fired {
-                rule: Rule::ReverseSignal,
-                proposal: Proposal::Exit {
-                    purpose: Purpose::Exit,
-                },
-            }));
+        if let Some(fired) = reverse_signal(inp)? {
+            return Ok(Some(fired));
         }
 
         let stage = inp.facts.get().stage;
@@ -945,7 +978,108 @@ impl StrategyPolicy {
     }
 }
 
+/// ③.42: the EXIT lean on a loser whose entry structure broke.
+fn reverse_signal(inp: &ManageInputs<'_>) -> Result<Option<Fired>, PositionError> {
+    let structure_broken = match inp.facts.get().entry_structure_lo {
+        Some(level) => inp.mark.raw() < level.raw(),
+        None => false,
+    };
+    let fired = giveback::should_reverse_signal_exit(&giveback::ReverseSignalInputs {
+        lean: inp.facts.get().lean,
+        mfe_numerator: inp.mfe_numerator()?,
+        per_share_risk: inp.per_share_risk,
+        structure_broken,
+        forecast_axes: inp.facts.get().forecast_axes,
+        min_mfe_r: inp.params.reverse_signal_min_mfe_r,
+        min_axes: inp.params.reverse_signal_min_axes,
+    })?;
+    Ok(fired.then_some(Fired {
+        rule: Rule::ReverseSignal,
+        proposal: Proposal::Exit {
+            purpose: Purpose::Exit,
+        },
+    }))
+}
+
 impl StrategyPolicy {
+    /// `SWING_PM_V4` after ③ (module [`ladder`]): ③.42, then the highest
+    /// structural or break-even raise, then the structural add.
+    fn walk_ladder(
+        &self,
+        inp: &ManageInputs<'_>,
+        params: &LadderParams,
+    ) -> Result<Option<Fired>, PositionError> {
+        if let Some(fired) = reverse_signal(inp)? {
+            return Ok(Some(fired));
+        }
+        let facts = self.facts.get().ladder.unwrap_or(LadderFacts {
+            daily_higher_low: None,
+            daily_atr: None,
+            intraday_low: None,
+            add: None,
+        });
+        if let Some((rule, candidate)) = ladder::raise_candidate(&ladder::RaiseInputs {
+            mark: inp.mark,
+            avg: inp.entry,
+            per_share_risk: inp.per_share_risk,
+            mfe_numerator: inp.mfe_numerator()?,
+            facts: &facts,
+            params,
+        })? {
+            let to = align_stop(self.facts.get().market, candidate)?;
+            if to.raw() > inp.stop.raw() {
+                return Ok(Some(Fired {
+                    rule,
+                    proposal: Proposal::RaiseStop { to },
+                }));
+            }
+        }
+        // §7-1b — only where ⑥.5 is on (KR), on a `SWING` lot with a book.
+        let (Some(_), Some(book), Some(add)) =
+            (self.facts.get().pyramid, inp.pyramid_book, facts.add)
+        else {
+            return Ok(None);
+        };
+        if inp.sleeve != Sleeve::Swing {
+            return Ok(None);
+        }
+        let verdict = ladder::propose_structural_add(
+            &PyramidInputs {
+                market: self.facts.get().market,
+                mark: inp.mark,
+                prior_high_water: inp.high_water,
+                entry: inp.entry,
+                per_share_risk: inp.per_share_risk,
+                current_stop: inp.stop,
+                qty_open: inp.qty_open,
+                cost_basis: inp.cost_basis,
+                risk_1r: inp.risk_1r,
+                base_qty: Qty::new(book.base_qty, 0)?,
+                last_add_qty: book.last_add_qty.map(|qty| Qty::new(qty, 0)).transpose()?,
+                adds_taken: book.adds_taken,
+                lean: self.facts.get().lean,
+            },
+            &add,
+            facts.daily_atr,
+            params,
+        )?;
+        Ok(match verdict {
+            PyramidVerdict::Add {
+                qty,
+                limit,
+                projected_stop,
+            } => Some(Fired {
+                rule: Rule::Pyramid,
+                proposal: Proposal::Pyramid {
+                    qty,
+                    limit,
+                    projected_stop,
+                },
+            }),
+            PyramidVerdict::Refused(_) => None,
+        })
+    }
+
     /// ⑥.5: an add, when the rung is on, the lot is a `SWING` lot opened at
     /// its entry order and [`pyramid::propose_pyramid`] says so.
     fn pyramid(&self, inp: &ManageInputs<'_>) -> Result<Option<Fired>, PositionError> {

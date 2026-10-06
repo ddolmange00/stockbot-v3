@@ -506,13 +506,17 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
+use stock_data::bar::Bar;
 use stock_data::bar::to_f64;
 use stock_data::calendar::{
     MarketCalendar, SessionState, local_datetime, local_minute, market_tz, trading_days_between,
 };
+use stock_data::indicators::{ema_series, wilder_atr};
 use stock_data::intraday::session_elapsed_fraction;
 use stock_data::quant::limit_reaper::decide_support_lost;
 use stock_data::resample::session_interval;
+use stock_data::structure::SwingKind;
+use stock_data::structure::market_structure::fractal_pivots;
 use stock_domain::abi::SemanticAbiV1;
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::candidate::CandidateId;
@@ -535,6 +539,7 @@ use stock_position::policies::focus::{
 use stock_position::policies::forecast::{
     ExitForecastParams, ForecastInputs, compute_exit_forecast,
 };
+use stock_position::policies::ladder::{LadderAddFacts, LadderFacts, LadderParams};
 use stock_position::policies::pyramid::PyramidParams;
 use stock_position::{
     BrokerTruth, EntryOpen, ExitReason, FillId, ForecastLean, HoldPolicy, KillState, LadderRung,
@@ -551,8 +556,8 @@ use stock_runtime::queue::PriorityClass;
 use stock_runtime::tape::{DecisionStep, NumericObservation, StepItem, StepKind, TapeLink};
 use stock_strategy::VerifiedPackage;
 use stock_strategy::policy_params::{
-    ExitPriority, ExitRung, PPM, PositionPolicyParams, SwingPmParams, Tp1Anchor as DeclaredAnchor,
-    exit_policy_priority, position_policy_params,
+    ExitPriority, ExitRung, PPM, PositionPolicyParams, SwingLadderParams, SwingPmParams,
+    Tp1Anchor as DeclaredAnchor, exit_policy_priority, position_policy_params,
 };
 use stock_strategy::registry::capability::CapabilityId;
 use stock_stream::facts::NormalizedFact;
@@ -1648,6 +1653,18 @@ struct PmPackage {
     /// `STRATEGY.md` §4-1 invalidation model (`SWING_PM_V3`); `None` = the
     /// package declares none (module doc, "Invalidation model").
     invalidation: Option<InvalidationPolicy>,
+    /// `SWING_PM_V4`'s structure reading (`STRATEGY.md` §7, PLAN STR-28);
+    /// `None` = the package manages by an earlier grid.
+    ladder: Option<LadderSpec>,
+}
+
+/// How a `SWING_PM_V4` package reads structure ([`ladder_facts`]).
+#[derive(Clone, Copy, Debug)]
+struct LadderSpec {
+    /// Completed bars each side of a confirmed low.
+    pivot_bars: usize,
+    /// The series stage 1 reads (break-even only).
+    intraday_tf: Timeframe,
 }
 
 /// A package's §4-1 invalidation model (`SWING_PM_V3`, module doc
@@ -1737,6 +1754,7 @@ fn swing_params(declared: &SwingPmParams) -> Result<StrategyParams, PositionErro
             // `SWING_PM_V1` declares no pyramid key: §7-1's literals.
             None => PyramidParams::canonical()?,
         },
+        ladder: None,
     })
 }
 
@@ -1764,6 +1782,53 @@ fn swing_watch(
     ))
 }
 
+/// `SWING_PM_V4` as the lattice's thresholds: the ladder
+/// (`stock_position::policies::ladder`) with the package's values, the ③.42
+/// reverse signal's, and the add's depth and size. The earlier grid's fields
+/// are `StrategyParams::canonical()`'s and are not read under a ladder (the
+/// walk branches on `ladder` right after ③).
+fn ladder_params(declared: &SwingLadderParams) -> Result<StrategyParams, PositionError> {
+    let ppm = |value: u32| Ratio::new(i64::from(value), i64::from(PPM));
+    let canonical = StrategyParams::canonical()?;
+    let size_ratio = ppm(declared.pyramid_size_ratio_ppm())?;
+    Ok(StrategyParams {
+        reverse_signal_min_mfe_r: ppm(declared.reverse_signal_min_mfe_r_ppm())?,
+        reverse_signal_min_axes: declared.reverse_signal_min_axes(),
+        pyramid: PyramidParams {
+            arm_r: canonical.pyramid.arm_r,
+            max_adds: declared.pyramid_max_adds(),
+            size_ratio,
+        },
+        ladder: Some(LadderParams {
+            cushion_atr: ppm(declared.cushion_atr_ppm())?,
+            breakeven_fallback_mfe_r: ppm(declared.breakeven_fallback_mfe_r_ppm())?,
+            breakeven_cost: Ratio::new(i64::from(declared.breakeven_cost_bps()), 10_000)?,
+            overheat_atr: ppm(declared.pyramid_overheat_atr_ppm())?,
+            max_adds: declared.pyramid_max_adds(),
+            size_ratio,
+        }),
+        ..canonical
+    })
+}
+
+/// The forecast knobs, ① and the focus watch of a `SWING_PM_V4` package: the
+/// forecast's defaults (no conviction gate — the structural add reads no
+/// lean), the package's ① and focus.
+fn ladder_watch(
+    declared: &SwingLadderParams,
+) -> Result<(ExitForecastParams, Anticipatory, Option<FocusPolicy>), PositionError> {
+    Ok((
+        ExitForecastParams::canonical(),
+        Anticipatory {
+            confirm: declared.anticipatory_confirm_bars(),
+            rvol_min: ppm_f64(declared.anticipatory_rvol_min_ppm()),
+        },
+        Some(FocusPolicy {
+            band_atr: Ratio::new(i64::from(declared.focus_band_atr_ppm()), i64::from(PPM))?,
+        }),
+    ))
+}
+
 fn load(package: &VerifiedPackage) -> Result<PmPackage, ManageError> {
     let compiled = &package.compiled;
     let ir = &compiled.frozen.ir;
@@ -1777,7 +1842,19 @@ fn load(package: &VerifiedPackage) -> Result<PmPackage, ManageError> {
             confirm_bars: v3.invalidation_confirm_bars(),
             buffer_bps: v3.invalidation_confirm_buffer_bps(),
         }),
+        PositionPolicyParams::Ladder(declared) => Some(InvalidationPolicy {
+            confirm_bars: declared.v3().invalidation_confirm_bars(),
+            buffer_bps: declared.v3().invalidation_confirm_buffer_bps(),
+        }),
         PositionPolicyParams::Accumulate(_) => None,
+    };
+    let ladder = match &declared {
+        PositionPolicyParams::Ladder(declared) => Some(LadderSpec {
+            pivot_bars: usize::try_from(declared.pivot_bars())
+                .map_err(|_| unreadable("ladder_pivot_bars does not fit".to_owned()))?,
+            intraday_tf: declared.intraday_tf(),
+        }),
+        _ => None,
     };
     let (grid, (forecast, anticipatory, focus)) = match declared {
         PositionPolicyParams::Swing(declared) => (
@@ -1786,6 +1863,12 @@ fn load(package: &VerifiedPackage) -> Result<PmPackage, ManageError> {
             )),
             swing_watch(&declared).map_err(|error| unreadable(error.to_string()))?,
         ),
+        PositionPolicyParams::Ladder(declared) => (
+            Grid::Swing(Box::new(
+                ladder_params(&declared).map_err(|error| unreadable(error.to_string()))?,
+            )),
+            ladder_watch(&declared).map_err(|error| unreadable(error.to_string()))?,
+        ),
         PositionPolicyParams::Accumulate(_) => (
             Grid::Accumulate,
             (ExitForecastParams::canonical(), Anticipatory::LITERAL, None),
@@ -1793,7 +1876,8 @@ fn load(package: &VerifiedPackage) -> Result<PmPackage, ManageError> {
     };
     // The lots are managed by the order the package declares, or not at all.
     let priority = exit_policy_priority(ir).map_err(|error| unreadable(error.to_string()))?;
-    let declared = match grid {
+    let declared = match &grid {
+        Grid::Swing(params) if params.ladder.is_some() => priority == ExitPriority::StructureLadder,
         Grid::Swing(_) => priority.order() == LATTICE_ORDER.as_slice(),
         Grid::Accumulate => priority == ExitPriority::Accumulate,
     };
@@ -1811,6 +1895,7 @@ fn load(package: &VerifiedPackage) -> Result<PmPackage, ManageError> {
         anticipatory,
         focus,
         invalidation,
+        ladder,
     })
 }
 
@@ -2034,6 +2119,11 @@ pub struct ManageMemory {
     /// them; absent while zero.
     #[serde(default, skip_serializing_if = "is_zero")]
     ladder_wait_sessions: u32,
+    /// `SWING_PM_V4`: the end of the daily higher low the last structural add
+    /// used, so one higher low brings at most one add (`STRATEGY.md` §7-1b);
+    /// absent until an add.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ladder_add_pivot_ns: Option<i64>,
 }
 
 /// The §4-1 close confirmation of a lot's `X` (module doc, "Invalidation
@@ -3659,6 +3749,7 @@ fn manage_facts(
     now: i64,
     forecast: Option<Forecast>,
     pyramid: Option<PyramidFacts>,
+    ladder: Option<LadderFacts>,
 ) -> Result<ManageFacts, ManageError> {
     // The holding horizon counts from the first fill's trading day (STRATEGY
     // §7-1 "보유"): a plan made the evening before, or on a day the market's
@@ -3692,7 +3783,118 @@ fn manage_facts(
         forecast_axes: forecast.map_or(0, |forecast| forecast.axes),
         risk_anchor_stop: lot.memory.risk_anchor,
         pyramid,
+        ladder,
     })?)
+}
+
+/// `SWING_PM_V4`'s structure at one bar decision (`STRATEGY.md` §7-1,
+/// `stock_position::policies::ladder`): confirmed lows of `pivot_bars`
+/// completed bars each side (`fractal_pivots`) on `D1` and on the intraday
+/// series, from completed bars known at `now` on the lot's price grid. The
+/// daily higher lows count from the entry's day: the first confirmed low after
+/// it, then every low above the previous one. Also returns the end of the
+/// latest daily higher low, so the add that uses it can be recorded. Nothing is
+/// known before the first fill, and an incomputable ATR or EMA is unknown, not
+/// zero.
+fn ladder_facts(
+    lot: &ManagedLot,
+    bars: &BarStore,
+    spec: &LadderSpec,
+    scale: u8,
+    now: i64,
+) -> Result<(LadderFacts, Option<i64>), ManageError> {
+    let empty = LadderFacts {
+        daily_higher_low: None,
+        daily_atr: None,
+        intraday_low: None,
+        add: None,
+    };
+    let Some(first) = lot.memory.first_fill_ns else {
+        return Ok((empty, None));
+    };
+    let instrument = lot.instrument();
+    let series = |tf: Timeframe| -> (Vec<Bar>, Vec<i64>) {
+        let mut out = Vec::new();
+        let mut ends = Vec::new();
+        for bar in bars.completed(instrument, tf) {
+            if bar.provenance.occurred_at_ns <= now
+                && bar.provenance.available_at_ns <= now
+                && actionable(bar.provenance.quality)
+                && bar.bar.price_scale() == scale
+            {
+                out.push(*bar.bar);
+                ends.push(bar.provenance.occurred_at_ns);
+            }
+        }
+        (out, ends)
+    };
+    let (daily, daily_end) = series(Timeframe::D1);
+    let mut last_low: Option<i64> = None;
+    let mut higher: Option<(usize, Price)> = None;
+    for pivot in fractal_pivots(&daily, spec.pivot_bars) {
+        if pivot.kind != SwingKind::Low || daily_end[pivot.idx] <= first {
+            continue;
+        }
+        if last_low.is_none_or(|low| pivot.price.raw() > low) {
+            higher = Some((pivot.idx, pivot.price));
+        }
+        last_low = Some(pivot.price.raw());
+    }
+    let to_price = |value: f64| -> Result<Option<Price>, ManageError> {
+        let scaled = (value * 10f64.powi(i32::from(scale))).round();
+        if !scaled.is_finite() || scaled <= 0.0 || scaled >= 9.0e15 {
+            return Ok(None);
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        let raw = scaled as i64;
+        Ok(Some(Price::new(raw, scale)?))
+    };
+    let daily_atr = match wilder_atr(&daily, 14) {
+        Ok(Some(atr)) => to_price(atr.stat())?,
+        _ => None,
+    };
+    let (intraday, intraday_end) = series(spec.intraday_tf);
+    let intraday_low = fractal_pivots(&intraday, spec.pivot_bars)
+        .into_iter()
+        .rfind(|pivot| pivot.kind == SwingKind::Low && intraday_end[pivot.idx] > first)
+        .map(|pivot| pivot.price);
+    let used = lot.memory.ladder_add_pivot_ns;
+    let add = match (higher, daily.last()) {
+        (Some((idx, _)), Some(close)) if used.is_none_or(|used| daily_end[idx] > used) => {
+            let from = used.unwrap_or(first);
+            let high = (0..=idx)
+                .filter(|&i| daily_end[i] > from)
+                .map(|i| daily[i].high().raw())
+                .max();
+            let closes: Vec<Price> = daily.iter().map(Bar::close).collect();
+            let ema20 = match ema_series(&closes, 20) {
+                Ok(values) => match values.last().copied().flatten() {
+                    Some(value) => to_price(value)?,
+                    None => None,
+                },
+                Err(_) => None,
+            };
+            match high {
+                Some(high) => Some(LadderAddFacts {
+                    prior_swing_high: Price::new(high, scale)?,
+                    daily_close: close.close(),
+                    ema20,
+                }),
+                None => None,
+            }
+        }
+        _ => None,
+    };
+    let higher_end = higher.map(|(idx, _)| daily_end[idx]);
+    Ok((
+        LadderFacts {
+            daily_higher_low: higher.map(|(_, price)| price),
+            daily_atr,
+            intraday_low,
+            add,
+        },
+        higher_end,
+    ))
 }
 
 /// A `MarketData` event. The probe key is never fed: `evaluate` reads the
@@ -4720,6 +4922,7 @@ fn open_lot(
         x_not_ready: None,
         x_exit: None,
         ladder_wait_sessions: 0,
+        ladder_add_pivot_ns: None,
     };
     work.book.intents.insert(intent_id, position_id.clone());
     work.put(ManagedLot {
@@ -6050,7 +6253,8 @@ fn focus_levels(lot: &ManagedLot, params: &StrategyParams) -> Result<Vec<FocusLe
             price: rung.trigger_price(),
         });
     }
-    if let Some(risk) = managed_risk(lot).filter(|risk| risk.raw() > 0)
+    if params.ladder.is_none()
+        && let Some(risk) = managed_risk(lot).filter(|risk| risk.raw() > 0)
         && let Some(level) = focus_kernel::next_take_profit(
             lot.memory.stage,
             &NextTakeProfit {
@@ -6317,9 +6521,25 @@ fn bar_step(
     }
     // `STRATEGY.md` §7-1 US 관리: the US book runs the grid with ⑥.5 off.
     let pyramid = (lot.market() == MarketId::Kr).then_some(PyramidFacts { prior_high_water });
+    // `SWING_PM_V4`: the structure this decision reads (§7-1), from data a
+    // decision may read only.
+    let ladder = match &package.ladder {
+        Some(spec) if actionable(quality) => {
+            Some(ladder_facts(lot, input.bars, spec, close.scale(), now)?)
+        }
+        _ => None,
+    };
+    let ladder_higher_low_end = ladder.and_then(|(_, end)| end);
     let policy = StrategyPolicy::with_facts(
         **params,
-        manage_facts(lot, input.calendar, now, Some(forecast), pyramid)?,
+        manage_facts(
+            lot,
+            input.calendar,
+            now,
+            Some(forecast),
+            pyramid,
+            ladder.map(|(facts, _)| facts),
+        )?,
     );
     let fired = policy.evaluate(&lot.state, &market_event(probe_key(), close, swing_low))?;
     // §7-1 US 관리 "계획 target 도달 전량청산" (module doc, "Early exits"):
@@ -6327,6 +6547,7 @@ fn bar_step(
     // decides (the legacy `UsShadowBook._manage_one` order: stop, target,
     // the delegated grid, time).
     if lot.market() == MarketId::Us
+        && package.ladder.is_none()
         && actionable(quality)
         && !matches!(
             fired,
@@ -6408,8 +6629,15 @@ fn bar_step(
             forecast,
             qty,
             limit,
+            structural: package.ladder.is_some(),
         };
-        return pyramid_step(work, lot, &judge, account, &add);
+        let adds_before = lot.state.pyramid_book().map(|book| book.adds_taken);
+        pyramid_step(work, lot, &judge, account, &add)?;
+        // §7-1b: one daily higher low brings at most one add.
+        if add.structural && lot.state.pyramid_book().map(|book| book.adds_taken) > adds_before {
+            lot.memory.ladder_add_pivot_ns = ladder_higher_low_end;
+        }
+        return Ok(());
     }
     let Some(fired) = fired else {
         if judge.session_ok {
@@ -6619,8 +6847,10 @@ fn mark_step(
         }
         return Ok(());
     }
-    let policy =
-        StrategyPolicy::with_facts(**params, manage_facts(lot, calendar, now, None, None)?);
+    let policy = StrategyPolicy::with_facts(
+        **params,
+        manage_facts(lot, calendar, now, None, None, None)?,
+    );
     let fired = policy.evaluate(&lot.state, &market_event(probe_key(), mark.price, None))?;
     if fired.is_none_or(|fired| fired.rule != Rule::ProtectiveStop) {
         // The lattice cannot see this breach (a cost at or below the initial
@@ -7648,6 +7878,10 @@ struct PyramidBar<'a> {
     forecast: Forecast,
     qty: Qty,
     limit: Price,
+    /// A `SWING_PM_V4` structural add (`STRATEGY.md` §7-1b): the lot's stop is
+    /// at or above its average already, so the add's stop must clear its own
+    /// price, not the new average.
+    structural: bool,
 }
 
 /// ⑥.5 on one closed bar (module doc, "Pyramiding"): the lattice proposed an
@@ -7939,7 +8173,12 @@ fn pyramid_size(
         );
     }
     let projected = required.max(i128::from(stop.raw()));
-    if new_cost <= i128::from(stop.raw()) * new_qty || projected * new_qty >= new_cost {
+    let refused = if add.structural {
+        projected >= limit
+    } else {
+        new_cost <= i128::from(stop.raw()) * new_qty || projected * new_qty >= new_cost
+    };
+    if refused {
         return Ok(Err((
             HoldReason::NotionalCap,
             format!("the capped add of {qty} leaves no stop below the new average"),

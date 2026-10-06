@@ -328,7 +328,7 @@ use stock_strategy::accumulate::Grade;
 use stock_strategy::accumulate::tranche::{TRANCHES, TrancheSizing, size_tranche};
 use stock_strategy::ir::NormalizedStrategyIr;
 use stock_strategy::lifecycle::CandidateRegistry;
-use stock_strategy::policy_params::{PositionPolicyParams, position_policy_params};
+use stock_strategy::policy_params::position_policy_params;
 use stock_strategy::registry::policy::X_MODEL_TRANCHE;
 use stock_strategy::registry::store::ActiveSet;
 use stock_strategy::swing_ladder::{
@@ -1078,10 +1078,10 @@ struct XModel {
 /// The §4-1 model a package declares, if it does.
 fn x_model_of(ir: &NormalizedStrategyIr) -> Option<XModel> {
     match position_policy_params(ir) {
-        Ok(PositionPolicyParams::Swing(params)) => params.v3().map(|v3| XModel {
+        Ok(params) => params.invalidation_model().map(|v3| XModel {
             cap_ppm: v3.stop_width_cap_ppm(),
         }),
-        _ => None,
+        Err(_) => None,
     }
 }
 

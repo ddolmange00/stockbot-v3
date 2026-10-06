@@ -933,6 +933,9 @@ pub fn simulate(input: &SimInput<'_>) -> SimOutcome {
             // An arm sells and raises; it never adds (⑥.5 off).
             risk_anchor_stop: None,
             pyramid: None,
+            // A `SWING_PM_V4` arm reads no structure here: only ③, ③.42 and the
+            // MFE break-even can fire in a counterfactual (PLAN STR-28).
+            ladder: None,
         });
         let Ok(facts) = facts else {
             return SimOutcome::Unfollowable("FACTS_REFUSED");

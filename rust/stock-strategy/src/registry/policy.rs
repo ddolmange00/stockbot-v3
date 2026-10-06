@@ -686,6 +686,47 @@ fn swing_pm_v3_defaults() -> Vec<(&'static str, toml::Value)> {
     defaults
 }
 
+/// `SWING_PM_V4@1.0.0`: `STRATEGY.md` §7 (owner 2026-10-06) — the
+/// `SWING_PM_V3` keys that still mean something, then the structural ladder's
+/// (module doc of `policy_params`, [`PositionGrammar::SwingLadder`]). Every
+/// ladder value is a pre-registered `[U]`, measured in the management
+/// simulation (`scripts/research/acc_management_sim.py`) and re-measured in
+/// Shadow.
+fn swing_pm_v4_defaults() -> Vec<(&'static str, toml::Value)> {
+    vec![
+        ("stop_rule", text("RAISE_ONLY")),
+        // §7-1c ③.42 역신호 (kept): Python reverse_signal_min_mfe_r and min_axes.
+        ("reverse_signal_min_mfe_r", float(0.5)),
+        ("reverse_signal_min_axes", integer(2)),
+        // §7-1b "직전 leg × 0.5", "≤ 3회".
+        ("pyramid_max_adds", integer(3)),
+        ("pyramid_size_ratio", float(0.5)),
+        // §4-1 K, as SWING_PM_V2.
+        ("focus_band_atr", float(0.3)),
+        ("anticipatory_observation_tf", text("M15")),
+        ("anticipatory_confirm_bars", integer(3)),
+        ("anticipatory_rvol_min", float(1.5)),
+        // §4-1 X·H, as SWING_PM_V3.
+        ("hard_stop_cushion_atr", float(0.5)),
+        ("invalidation_confirm_tf", text("D1")),
+        ("invalidation_confirm_bars", integer(1)),
+        ("invalidation_confirm_buffer_bps", integer(50)),
+        ("stop_width_cap_pct", float(8.0)),
+        // §7-1 용어 "확정 저점 = 앞 2봉·뒤 2봉".
+        ("ladder_pivot_bars", integer(2)),
+        // §7-1 단계 2 "HL − 0.3 × ATR14".
+        ("ladder_cushion_atr", float(0.3)),
+        // §7-1 단계 1 "H1 확정 저점 … 본절까지만".
+        ("ladder_intraday_tf", text("H1")),
+        // §7-1 단계 1′ "MFE ≥ 1.5R".
+        ("ladder_breakeven_fallback_mfe_r", float(1.5)),
+        // §7-1 "평단 + 왕복비용": KR round trip about 0.3 % (§10).
+        ("ladder_breakeven_cost_bps", integer(30)),
+        // §7-1b ⑤ "종가 ≤ EMA20 + 3 ATR".
+        ("pyramid_overheat_atr", float(3.0)),
+    ]
+}
+
 /// `ACC_PM_V1@1.0.0`: the `STRATEGY.md` §7-2 sentences, one entry per key of
 /// [`PositionGrammar::Accumulate`].
 fn acc_pm_v1_defaults() -> Vec<(&'static str, toml::Value)> {
@@ -840,6 +881,19 @@ fn builtin_specs() -> Vec<PolicySpec> {
             PolicyGrammar::Position(PositionGrammar::SwingV3),
             swing_pm_v3_defaults(),
         ),
+        // Swing position management without holding time or take-profit
+        // (owner 2026-10-06): the §4-1 model, the structural stop ladder and
+        // structural pyramiding. A new id for the same reason as SWING_PM_V2.
+        // Grammar PositionGrammar::SwingLadder, defaults swing_pm_v4_defaults.
+        //   canon:  STRATEGY.md §7 (7-1 손절선 사다리 · 7-1b 불타기 · 7-1d 폐지)
+        //   rust:   stock-position policies::ladder, stock-host composition/manage.rs
+        //   tier A (PLAN STR-28).
+        governed(
+            "SWING_PM_V4",
+            Tier::A,
+            PolicyGrammar::Position(PositionGrammar::SwingLadder),
+            swing_pm_v4_defaults(),
+        ),
         // ACCUMULATE position management: no per-name hard stop, trim only above
         // the growth threshold, forbidden sell inputs. Grammar
         // PositionGrammar::Accumulate, defaults acc_pm_v1_defaults.
@@ -863,6 +917,16 @@ fn builtin_specs() -> Vec<PolicySpec> {
             Tier::A,
             PolicyGrammar::Exit(ExitPriority::StructureFirst),
             order_default(ExitPriority::StructureFirst),
+        ),
+        // Swing exit without holding-time and take-profit rungs (owner
+        // 2026-10-06). Grammar ExitPriority::StructureLadder.
+        //   canon:  STRATEGY.md §7-1d (분기 우선순위)
+        //   tier A (PLAN STR-28).
+        governed(
+            "STRUCTURE_LADDER_V1",
+            Tier::A,
+            PolicyGrammar::Exit(ExitPriority::StructureLadder),
+            order_default(ExitPriority::StructureLadder),
         ),
         // ACCUMULATE exit: thesis break, planned target, review expiry, hard
         // twelve-month re-examination. Grammar ExitPriority::Accumulate.

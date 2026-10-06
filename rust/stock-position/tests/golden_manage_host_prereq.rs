@@ -174,6 +174,7 @@ fn policy(stage: LadderStage, high_water: Option<i64>) -> StrategyPolicy {
             forecast_axes: 0,
             risk_anchor_stop: None,
             pyramid: None,
+            ladder: None,
         })
         .expect("facts"),
     )

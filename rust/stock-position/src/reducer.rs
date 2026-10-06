@@ -987,10 +987,16 @@ fn on_pyramid_requested(
         required
     };
     let projected = i128::from(required.max(stop.raw()));
-    if projected * i128::from(new_qty) >= i128::from(new_cost) {
+    // The add must not carry a stop at or above its own price (it would be
+    // stopped by the price it buys at). A stop at or above the new average is
+    // allowed: the lot then risks nothing, inside the frozen 1R — the
+    // structural add of `STRATEGY.md` §7-1b (owner 2026-10-06) adds only once
+    // the stop is at or above the average. The policy keeps its own stricter
+    // gate where its rule wants one (`pyramid.rs` gate 7).
+    if projected >= i128::from(limit.raw()) {
         return Err(PositionError::invalid_field(
             "pyramid.limit",
-            "the raised stop would not sit below the new average",
+            "the raised stop would not sit below the add's price",
         ));
     }
 

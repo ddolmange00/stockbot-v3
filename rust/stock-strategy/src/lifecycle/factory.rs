@@ -143,7 +143,7 @@ use thiserror::Error;
 
 use super::{CandidateRecord, ScenarioFacts};
 use crate::ir::{NormalizedCoordinates, NormalizedStrategyIr};
-use crate::policy_params::{PPM, PositionPolicyParams, position_policy_params};
+use crate::policy_params::{PPM, position_policy_params};
 use crate::registry::policy::{PolicyKind, X_MODEL_SCENARIO_FACTORY};
 
 /// Coordinate label: the breakout trigger (entry).
@@ -651,11 +651,11 @@ pub fn swing_v2_at(
     }
     swing_labels(&ir.scenario.coordinates, INVALIDATION_HARD_STOP)?;
     let cushion_ppm = match position_policy_params(ir) {
-        Ok(PositionPolicyParams::Swing(params)) => params
-            .v3()
+        Ok(params) => params
+            .invalidation_model()
             .map(|v3| v3.hard_stop_cushion_atr_ppm())
             .ok_or(FactoryRefusal::NoHardStopCushion)?,
-        _ => return Err(FactoryRefusal::NoHardStopCushion),
+        Err(_) => return Err(FactoryRefusal::NoHardStopCushion),
     };
     let (entry, resolution) = breakout_entry(inputs, calendar)?;
     let x = invalidation_line(entry, resolution)?;

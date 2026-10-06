@@ -397,6 +397,12 @@ fn every_builtin_position_and_exit_definition_carries_its_grammar() {
                 "STRUCTURE_FIRST_V1",
                 PolicyGrammar::Exit(ExitPriority::StructureFirst)
             ),
+            // STR-28 (owner 2026-10-06): the exit order without holding-time and
+            // take-profit rungs.
+            (
+                "STRUCTURE_LADDER_V1",
+                PolicyGrammar::Exit(ExitPriority::StructureLadder)
+            ),
             (
                 "SWING_PM_V1",
                 PolicyGrammar::Position(PositionGrammar::Swing)
@@ -409,6 +415,11 @@ fn every_builtin_position_and_exit_definition_carries_its_grammar() {
             (
                 "SWING_PM_V3",
                 PolicyGrammar::Position(PositionGrammar::SwingV3)
+            ),
+            // STR-28: the structural stop ladder and structural pyramiding.
+            (
+                "SWING_PM_V4",
+                PolicyGrammar::Position(PositionGrammar::SwingLadder)
             ),
         ]
     );

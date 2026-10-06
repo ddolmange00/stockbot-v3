@@ -130,6 +130,15 @@ code_enum! {
         NewAverageNotAboveStop => "new_average_not_above_stop",
         /// The raised stop would not sit below the new average.
         NewStopNotBelowAverage => "new_stop_not_below_average",
+        /// §7-1b (`SWING_PM_V4`): the stop is below the average — the lot could
+        /// still lose, so it is not added to.
+        StopBelowAverage => "stop_below_average",
+        /// §7-1b: the daily close is above `EMA20 + overheat × ATR`.
+        Overheated => "overheated",
+        /// §7-1b: EMA20 or the daily ATR is unknown.
+        OverheatUnknown => "overheat_unknown",
+        /// §7-1b: the stop the add brings would not sit below the add's price.
+        StopNotBelowPrice => "stop_not_below_price",
     }
 }
 
@@ -153,7 +162,10 @@ pub enum PyramidVerdict {
 /// The projected stop after `add` shares at `limit`: `max(current,
 /// tick_ceil(ceil((cost + add·limit − 1R) / (qty + add))))` — the reducer's
 /// raise, on the market's grid — and the new cost and quantity.
-fn projection(inputs: &PyramidInputs, add: i64) -> Result<(i128, i128, i128), PositionError> {
+pub(crate) fn projection(
+    inputs: &PyramidInputs,
+    add: i64,
+) -> Result<(i128, i128, i128), PositionError> {
     let new_qty = i128::from(inputs.qty_open.raw()) + i128::from(add);
     let new_cost =
         i128::from(inputs.cost_basis.raw()) + i128::from(add) * i128::from(inputs.mark.raw());

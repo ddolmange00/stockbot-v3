@@ -2565,7 +2565,10 @@ impl Runner {
                 .with_calendar(boot.calendar_handle(account.key.market()))
                 .map_err(composition)?;
         }
-        for (timeframe, depth) in lane_depths(&active) {
+        for (timeframe, depth) in lane_depths(&active)
+            .into_iter()
+            .chain(ladder_lane_depths(&active))
+        {
             if bars.capacity(timeframe).is_none_or(|held| held < depth) {
                 bars = bars.with_capacity(timeframe, depth).map_err(composition)?;
             }
@@ -8127,6 +8130,29 @@ pub(crate) fn lane_depths(active: &ActiveSet) -> Vec<(Timeframe, usize)> {
         }
     }
     depths.into_values().collect()
+}
+
+/// Completed intraday bars a `SWING_PM_V4` lot's stage-1 structure reads
+/// (`STRATEGY.md` §7-1, `manage.rs` `ladder_facts`): about ten sessions of `H1`,
+/// enough for a confirmed low after the entry until the daily stage owns the
+/// stop. `[U]` prior. A capacity, not a warmup: readiness is unchanged.
+const LADDER_INTRADAY_BARS: usize = 70;
+
+/// The intraday lanes the active `SWING_PM_V4` packages read, at
+/// [`LADDER_INTRADAY_BARS`].
+fn ladder_lane_depths(active: &ActiveSet) -> Vec<(Timeframe, usize)> {
+    active
+        .members
+        .values()
+        .filter_map(|member| {
+            match stock_strategy::position_policy_params(&member.verified.compiled.frozen.ir) {
+                Ok(stock_strategy::policy_params::PositionPolicyParams::Ladder(ladder)) => {
+                    Some((ladder.intraday_tf(), LADDER_INTRADAY_BARS))
+                }
+                _ => None,
+            }
+        })
+        .collect()
 }
 
 /// The `D1` depth the S04 grade reads (`derive_grade::daily_depth`), the

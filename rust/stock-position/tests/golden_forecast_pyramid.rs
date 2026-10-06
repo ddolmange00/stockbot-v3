@@ -491,6 +491,7 @@ fn pyramiding_sits_where_the_python_branch_order_put_it() {
             pyramid: Some(PyramidFacts {
                 prior_high_water: Some(price(hw)),
             }),
+            ladder: None,
         })
         .expect("facts");
         let fired = StrategyPolicy::with_facts(params, facts)

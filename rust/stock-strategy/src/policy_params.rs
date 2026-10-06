@@ -144,11 +144,34 @@
 //! branch priority ① `EXITED` … ⑧ `TIME_STOP`, [`ExitPriority::Accumulate`] the
 //! §7-2 exit reasons ①–④.
 //!
+//! # [`PositionGrammar::SwingLadder`] (`STRATEGY.md` §7, owner 2026-10-06, PLAN STR-28)
+//!
+//! `SWING_PM_V4` — no holding-time rung and no take-profit rung: the stop is
+//! raised to the chart's structure and a winner is added to only after its
+//! structure confirms. The body keeps the `SWING_PM_V3` keys that still mean
+//! something (the ③.42 reverse signal, the §4-1 J size and depth of an add,
+//! the §4-1 K focus and ①, the §4-1 X·H model) and adds the ladder's:
+//!
+//! | key | range | §7 |
+//! |---|---|---|
+//! | `ladder_pivot_bars` | integer, `1 ≤ v ≤ 5` | 확정 저점 = a completed bar whose low is under the `v` lows before and after it |
+//! | `ladder_cushion_atr` | ATR multiple, `0 < v ≤ 10` | stage 2: the stop under a daily higher low by this many D1 ATR(14) |
+//! | `ladder_intraday_tf` | `M30` or `H1` | stage 1: the intraday series whose confirmed low lifts the stop to break-even only |
+//! | `ladder_breakeven_fallback_mfe_r` | R, `0 < v ≤ 10` | stage 1′: break-even once MFE reaches it while no daily higher low exists |
+//! | `ladder_breakeven_cost_bps` | integer bp of the average, `0 ≤ v ≤ 500` | break-even = average + this round trip |
+//! | `pyramid_overheat_atr` | ATR multiple, `0 < v ≤ 10` | §7-1b: no add while the D1 close is above EMA20 + this many ATR |
+//!
+//! `pyramid_size_ratio` is at most `0.5` here (the reducer refuses an add
+//! larger than half the previous leg). A `SWING_PM_V4` package is the §4-1
+//! model as well (its scenario factory, tranche and loss definition, as
+//! `SWING_PM_V3`) and its exit order is [`ExitPriority::StructureLadder`].
+//!
 //! # Compatibility (stage 6)
 //!
 //! | position grammar | capital kind | stop coordinate | exit grammar |
 //! |---|---|---|---|
 //! | [`PositionGrammar::Swing`], [`PositionGrammar::SwingV2`], [`PositionGrammar::SwingV3`] | `RISK_BASED` | declared | [`ExitPriority::StructureFirst`] |
+//! | [`PositionGrammar::SwingLadder`] | `RISK_BASED` | declared | [`ExitPriority::StructureLadder`] |
 //! | [`PositionGrammar::Accumulate`] | `TARGET_WEIGHT` | `NONE` | [`ExitPriority::Accumulate`] |
 //!
 //! Any other pairing is [`CompileError::PolicyIncompatible`]: swing
@@ -234,6 +257,13 @@ const MAX_STALL_BARS: u32 = 100;
 const MAX_HOLDING_TRADING_DAYS: u32 = 250;
 /// `reverse_signal_min_axes` ceiling: the exit forecast has at most four axes.
 const MAX_FORECAST_AXES: u32 = 4;
+/// `ladder_pivot_bars` ceiling (`[U]` prior): a week of bars each side.
+const MAX_PIVOT_BARS: u32 = 5;
+/// `ladder_breakeven_cost_bps` ceiling (`[U]` prior): 5 % of the average.
+const MAX_BREAKEVEN_COST_BPS: u32 = 500;
+/// `pyramid_size_ratio` ceiling under `SWING_PM_V4`: the reducer refuses an
+/// add above half the previous leg.
+const MAX_LADDER_SIZE_RATIO_PPM: u32 = PPM / 2;
 /// `review_days` ceiling: the 12-month hard review, in calendar days.
 const MAX_REVIEW_DAYS: u32 = 365;
 /// The one `hard_review_months` value, bound to the `HARD_REVIEW_12M` rung.
@@ -349,6 +379,35 @@ const SWING_V3_KEYS: [&str; 34] = [
     "stop_width_cap_pct",
 ];
 
+/// The `SWING_PM_V4` keys, in reading order (module doc,
+/// [`PositionGrammar::SwingLadder`]).
+const SWING_LADDER_KEYS: [&str; 20] = [
+    "stop_rule",
+    "reverse_signal_min_mfe_r",
+    "reverse_signal_min_axes",
+    "pyramid_max_adds",
+    "pyramid_size_ratio",
+    "focus_band_atr",
+    "anticipatory_observation_tf",
+    "anticipatory_confirm_bars",
+    "anticipatory_rvol_min",
+    "hard_stop_cushion_atr",
+    "invalidation_confirm_tf",
+    "invalidation_confirm_bars",
+    "invalidation_confirm_buffer_bps",
+    "stop_width_cap_pct",
+    "ladder_pivot_bars",
+    "ladder_cushion_atr",
+    "ladder_intraday_tf",
+    "ladder_breakeven_fallback_mfe_r",
+    "ladder_breakeven_cost_bps",
+    "pyramid_overheat_atr",
+];
+
+/// The key whose presence names [`PositionGrammar::SwingLadder`] in an IR
+/// body: no earlier swing body carries it.
+const SWING_LADDER_MARKER: &str = "ladder_pivot_bars";
+
 /// The key whose presence names [`PositionGrammar::SwingV2`] in an IR body:
 /// `SWING_PM_V1` bodies never carry it (stage 6 refuses an unknown key).
 const SWING_V2_MARKER: &str = "pyramid_arm_mfe_r";
@@ -400,6 +459,10 @@ pub enum PositionGrammar {
     /// close confirmation and the stop-width cap declared by the package
     /// (`SWING_PM_V3`).
     SwingV3,
+    /// `STRATEGY.md` §7 (owner 2026-10-06): no holding-time or take-profit
+    /// rung, the structural stop ladder and structural pyramiding, with the
+    /// §4-1 model (`SWING_PM_V4`, module doc).
+    SwingLadder,
     /// `STRATEGY.md` §7-2 (`ACC_PM_V1`).
     Accumulate,
 }
@@ -411,6 +474,7 @@ impl PositionGrammar {
             Self::Swing => "SWING_PM",
             Self::SwingV2 => "SWING_PM_V2",
             Self::SwingV3 => "SWING_PM_V3",
+            Self::SwingLadder => "SWING_PM_V4",
             Self::Accumulate => "ACCUMULATE_PM",
         }
     }
@@ -421,6 +485,7 @@ impl PositionGrammar {
             Self::Swing => &SWING_KEYS,
             Self::SwingV2 => &SWING_V2_KEYS,
             Self::SwingV3 => &SWING_V3_KEYS,
+            Self::SwingLadder => &SWING_LADDER_KEYS,
             Self::Accumulate => &ACC_KEYS,
         }
     }
@@ -432,6 +497,7 @@ impl PositionGrammar {
             Self::Swing | Self::SwingV2 | Self::SwingV3 => {
                 ("RISK_BASED", true, ExitPriority::StructureFirst)
             }
+            Self::SwingLadder => ("RISK_BASED", true, ExitPriority::StructureLadder),
             Self::Accumulate => ("TARGET_WEIGHT", false, ExitPriority::Accumulate),
         }
     }
@@ -442,18 +508,27 @@ impl PositionGrammar {
 pub enum ExitPriority {
     /// `STRATEGY.md` §7-1 branch priority (`STRUCTURE_FIRST_V1`).
     StructureFirst,
+    /// `STRATEGY.md` §7-1d branch priority without holding-time and
+    /// take-profit rungs (`STRUCTURE_LADDER_V1`): ③ the stop, ③.42, the
+    /// structural stop raise, the break-even arm, ⑥.5, ⑥.6.
+    StructureLadder,
     /// `STRATEGY.md` §7-2 exit reasons (`ACC_EXIT_V1`).
     Accumulate,
 }
 
 impl ExitPriority {
     /// Every exit grammar.
-    pub const ALL: [ExitPriority; 2] = [ExitPriority::StructureFirst, ExitPriority::Accumulate];
+    pub const ALL: [ExitPriority; 3] = [
+        ExitPriority::StructureFirst,
+        ExitPriority::StructureLadder,
+        ExitPriority::Accumulate,
+    ];
 
     /// Stable name, used in diagnostics.
     pub const fn code(self) -> &'static str {
         match self {
             Self::StructureFirst => "STRUCTURE_FIRST",
+            Self::StructureLadder => "STRUCTURE_LADDER",
             Self::Accumulate => "ACCUMULATE_EXIT",
         }
     }
@@ -476,6 +551,16 @@ impl ExitPriority {
                 ExitRung::Rescenario,
                 ExitRung::HoldingLimit,
                 ExitRung::TimeStop,
+            ],
+            Self::StructureLadder => &[
+                ExitRung::Exited,
+                ExitRung::DataBadHold,
+                ExitRung::StopHit,
+                ExitRung::ReverseSignal,
+                ExitRung::StructTrail,
+                ExitRung::BreakevenArm,
+                ExitRung::Pyramid,
+                ExitRung::Rescenario,
             ],
             Self::Accumulate => &[
                 ExitRung::ThesisBreak,
@@ -1000,6 +1085,153 @@ impl SwingPmParams {
     }
 }
 
+/// A [`PositionGrammar::SwingLadder`] body, read exactly (module doc).
+///
+/// A value exists only as the reading of a body that met the grammar, so every
+/// field is in its range.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SwingLadderParams {
+    stop_rule: StopRule,
+    reverse_signal_min_mfe_r_ppm: u32,
+    reverse_signal_min_axes: u8,
+    pyramid_max_adds: u32,
+    pyramid_size_ratio_ppm: u32,
+    focus_band_atr_ppm: u32,
+    anticipatory_observation_tf: Timeframe,
+    anticipatory_confirm_bars: u32,
+    anticipatory_rvol_min_ppm: u32,
+    v3: SwingV3Params,
+    pivot_bars: u32,
+    cushion_atr_ppm: u32,
+    intraday_tf: Timeframe,
+    breakeven_fallback_mfe_r_ppm: u32,
+    breakeven_cost_bps: u32,
+    pyramid_overheat_atr_ppm: u32,
+}
+
+impl SwingLadderParams {
+    /// Always [`StopRule::RaiseOnly`].
+    pub const fn stop_rule(&self) -> StopRule {
+        self.stop_rule
+    }
+
+    /// Excursion at or above which the ③.42 reverse signal is refused, in R,
+    /// as ppm.
+    pub const fn reverse_signal_min_mfe_r_ppm(&self) -> u32 {
+        self.reverse_signal_min_mfe_r_ppm
+    }
+
+    /// How many forecast axes ③.42 needs.
+    pub const fn reverse_signal_min_axes(&self) -> u8 {
+        self.reverse_signal_min_axes
+    }
+
+    /// §7-1b adds per lot, `1..=3`.
+    pub const fn pyramid_max_adds(&self) -> u32 {
+        self.pyramid_max_adds
+    }
+
+    /// §7-1b add size as a fraction of the previous leg, as ppm (`≤ 0.5`).
+    pub const fn pyramid_size_ratio_ppm(&self) -> u32 {
+        self.pyramid_size_ratio_ppm
+    }
+
+    /// Half-width of every focus zone in ATR, as ppm.
+    pub const fn focus_band_atr_ppm(&self) -> u32 {
+        self.focus_band_atr_ppm
+    }
+
+    /// The bars ① counts (always the package's `entry.trigger_tf`).
+    pub const fn anticipatory_observation_tf(&self) -> Timeframe {
+        self.anticipatory_observation_tf
+    }
+
+    /// Closes in a row ① needs.
+    pub const fn anticipatory_confirm_bars(&self) -> u32 {
+        self.anticipatory_confirm_bars
+    }
+
+    /// The RVOL at or above which a confirmed ① exits, as ppm.
+    pub const fn anticipatory_rvol_min_ppm(&self) -> u32 {
+        self.anticipatory_rvol_min_ppm
+    }
+
+    /// The §4-1 X·H keys.
+    pub const fn v3(&self) -> &SwingV3Params {
+        &self.v3
+    }
+
+    /// Bars each side of a confirmed low.
+    pub const fn pivot_bars(&self) -> u32 {
+        self.pivot_bars
+    }
+
+    /// Stage 2's cushion under a daily higher low, in D1 ATR, as ppm.
+    pub const fn cushion_atr_ppm(&self) -> u32 {
+        self.cushion_atr_ppm
+    }
+
+    /// Stage 1's intraday series.
+    pub const fn intraday_tf(&self) -> Timeframe {
+        self.intraday_tf
+    }
+
+    /// Stage 1′'s MFE, in R, as ppm.
+    pub const fn breakeven_fallback_mfe_r_ppm(&self) -> u32 {
+        self.breakeven_fallback_mfe_r_ppm
+    }
+
+    /// Break-even's round trip above the average, in bp.
+    pub const fn breakeven_cost_bps(&self) -> u32 {
+        self.breakeven_cost_bps
+    }
+
+    /// §7-1b's overheat line above EMA20, in D1 ATR, as ppm.
+    pub const fn pyramid_overheat_atr_ppm(&self) -> u32 {
+        self.pyramid_overheat_atr_ppm
+    }
+
+    fn pairs(&self) -> Vec<(&'static str, String)> {
+        let n = |value: u32| value.to_string();
+        let mut pairs = vec![
+            ("stop_rule", self.stop_rule.code().to_owned()),
+            (
+                "reverse_signal_min_mfe_r",
+                n(self.reverse_signal_min_mfe_r_ppm),
+            ),
+            (
+                "reverse_signal_min_axes",
+                n(self.reverse_signal_min_axes.into()),
+            ),
+            ("pyramid_max_adds", n(self.pyramid_max_adds)),
+            ("pyramid_size_ratio", n(self.pyramid_size_ratio_ppm)),
+            ("focus_band_atr", n(self.focus_band_atr_ppm)),
+            (
+                "anticipatory_observation_tf",
+                self.anticipatory_observation_tf.code().to_owned(),
+            ),
+            (
+                "anticipatory_confirm_bars",
+                n(self.anticipatory_confirm_bars),
+            ),
+            ("anticipatory_rvol_min", n(self.anticipatory_rvol_min_ppm)),
+        ];
+        pairs.extend(self.v3.pairs());
+        pairs.extend([
+            ("ladder_pivot_bars", n(self.pivot_bars)),
+            ("ladder_cushion_atr", n(self.cushion_atr_ppm)),
+            ("ladder_intraday_tf", self.intraday_tf.code().to_owned()),
+            (
+                "ladder_breakeven_fallback_mfe_r",
+                n(self.breakeven_fallback_mfe_r_ppm),
+            ),
+            ("ladder_breakeven_cost_bps", n(self.breakeven_cost_bps)),
+            ("pyramid_overheat_atr", n(self.pyramid_overheat_atr_ppm)),
+        ]);
+        pairs
+    }
+}
+
 /// A [`PositionGrammar::Accumulate`] body, read exactly.
 ///
 /// A value exists only as the reading of a body that met the grammar, so every
@@ -1078,6 +1310,8 @@ impl AccPmParams {
 pub enum PositionPolicyParams {
     /// [`PositionGrammar::Swing`].
     Swing(SwingPmParams),
+    /// [`PositionGrammar::SwingLadder`].
+    Ladder(SwingLadderParams),
     /// [`PositionGrammar::Accumulate`].
     Accumulate(AccPmParams),
 }
@@ -1087,7 +1321,18 @@ impl PositionPolicyParams {
     pub const fn grammar(&self) -> PositionGrammar {
         match self {
             Self::Swing(params) => params.grammar(),
+            Self::Ladder(_) => PositionGrammar::SwingLadder,
             Self::Accumulate(_) => PositionGrammar::Accumulate,
+        }
+    }
+
+    /// The §4-1 X·H model the package declares: `SWING_PM_V3` and
+    /// `SWING_PM_V4` carry it, earlier grids and `ACC_PM_V1` do not.
+    pub const fn invalidation_model(&self) -> Option<&SwingV3Params> {
+        match self {
+            Self::Swing(params) => params.v3(),
+            Self::Ladder(params) => Some(params.v3()),
+            Self::Accumulate(_) => None,
         }
     }
 
@@ -1106,6 +1351,7 @@ impl PositionPolicyParams {
                 }
                 pairs
             }
+            Self::Ladder(params) => params.pairs(),
             Self::Accumulate(params) => params.pairs().into(),
         };
         let mut text = self.grammar().code().to_owned();
@@ -1149,7 +1395,9 @@ pub fn position_policy_params(
             (StopRule::NoStop.code(), PositionGrammar::Accumulate),
         ],
     )?;
-    if grammar == PositionGrammar::Swing && body.table.contains_key(SWING_V3_MARKER) {
+    if grammar == PositionGrammar::Swing && body.table.contains_key(SWING_LADDER_MARKER) {
+        grammar = PositionGrammar::SwingLadder;
+    } else if grammar == PositionGrammar::Swing && body.table.contains_key(SWING_V3_MARKER) {
         grammar = PositionGrammar::SwingV3;
     } else if grammar == PositionGrammar::Swing && body.table.contains_key(SWING_V2_MARKER) {
         grammar = PositionGrammar::SwingV2;
@@ -1168,13 +1416,17 @@ fn check_observation_tf(
     params: &PositionPolicyParams,
     trigger_tf: Option<Timeframe>,
 ) -> Result<(), CompileError> {
-    let PositionPolicyParams::Swing(SwingPmParams { v2: Some(v2), .. }) = params else {
-        return Ok(());
+    let observation_tf = match params {
+        PositionPolicyParams::Swing(SwingPmParams { v2: Some(v2), .. }) => {
+            v2.anticipatory_observation_tf
+        }
+        PositionPolicyParams::Ladder(ladder) => ladder.anticipatory_observation_tf,
+        _ => return Ok(()),
     };
     let Some(trigger_tf) = trigger_tf else {
         return Ok(());
     };
-    if v2.anticipatory_observation_tf != trigger_tf {
+    if observation_tf != trigger_tf {
         let key = "anticipatory_observation_tf";
         return Err(body.invalid(
             key,
@@ -1433,7 +1685,10 @@ fn check_compatibility(
 /// factory, tranche policy and loss definition, and no other package pins any
 /// of them.
 fn check_x_model(package: &ResolvedPackage, grammar: PositionGrammar) -> Result<(), CompileError> {
-    let want = grammar == PositionGrammar::SwingV3;
+    let want = matches!(
+        grammar,
+        PositionGrammar::SwingV3 | PositionGrammar::SwingLadder
+    );
     let pinned = |path: &str| {
         package
             .policies
@@ -1520,6 +1775,7 @@ fn read_position(
         PositionGrammar::Swing => read_swing(body, false, false).map(PositionPolicyParams::Swing),
         PositionGrammar::SwingV2 => read_swing(body, true, false).map(PositionPolicyParams::Swing),
         PositionGrammar::SwingV3 => read_swing(body, true, true).map(PositionPolicyParams::Swing),
+        PositionGrammar::SwingLadder => read_ladder(body).map(PositionPolicyParams::Ladder),
         PositionGrammar::Accumulate => read_accumulate(body).map(PositionPolicyParams::Accumulate),
     }
 }
@@ -1645,6 +1901,54 @@ fn read_swing_v3(body: &Body<'_>) -> Result<SwingV3Params, CompileError> {
             "stop_width_cap_pct",
             Span::open_low(0, MAX_STOP_WIDTH_CAP_PPM),
         )?,
+    })
+}
+
+fn read_ladder(body: &Body<'_>) -> Result<SwingLadderParams, CompileError> {
+    let positive_r = Span::open_low(0, MAX_R_PPM);
+    let positive_atr = Span::open_low(0, MAX_ATR_PPM);
+    let axes_key = "reverse_signal_min_axes";
+    let axes = body.count(axes_key, 1, MAX_FORECAST_AXES)?;
+    let axes = u8::try_from(axes)
+        .map_err(|_| body.invalid(axes_key, body.table.get(axes_key), "<= 255"))?;
+    Ok(SwingLadderParams {
+        stop_rule: body.code(
+            "stop_rule",
+            &[(StopRule::RaiseOnly.code(), StopRule::RaiseOnly)],
+        )?,
+        reverse_signal_min_mfe_r_ppm: body.ppm("reverse_signal_min_mfe_r", positive_r)?,
+        reverse_signal_min_axes: axes,
+        pyramid_max_adds: body.count("pyramid_max_adds", 1, MAX_PYRAMID_ADDS)?,
+        pyramid_size_ratio_ppm: body.ppm(
+            "pyramid_size_ratio",
+            Span::open_low(0, MAX_LADDER_SIZE_RATIO_PPM),
+        )?,
+        focus_band_atr_ppm: body.ppm("focus_band_atr", positive_atr)?,
+        anticipatory_observation_tf: body.code(
+            "anticipatory_observation_tf",
+            &[
+                (Timeframe::M1.code(), Timeframe::M1),
+                (Timeframe::M5.code(), Timeframe::M5),
+                (Timeframe::M15.code(), Timeframe::M15),
+                (Timeframe::M30.code(), Timeframe::M30),
+                (Timeframe::H1.code(), Timeframe::H1),
+            ],
+        )?,
+        anticipatory_confirm_bars: body.count("anticipatory_confirm_bars", 1, MAX_CONFIRM_BARS)?,
+        anticipatory_rvol_min_ppm: body.ppm("anticipatory_rvol_min", positive_r)?,
+        v3: read_swing_v3(body)?,
+        pivot_bars: body.count("ladder_pivot_bars", 1, MAX_PIVOT_BARS)?,
+        cushion_atr_ppm: body.ppm("ladder_cushion_atr", positive_atr)?,
+        intraday_tf: body.code(
+            "ladder_intraday_tf",
+            &[
+                (Timeframe::M30.code(), Timeframe::M30),
+                (Timeframe::H1.code(), Timeframe::H1),
+            ],
+        )?,
+        breakeven_fallback_mfe_r_ppm: body.ppm("ladder_breakeven_fallback_mfe_r", positive_r)?,
+        breakeven_cost_bps: body.count("ladder_breakeven_cost_bps", 0, MAX_BREAKEVEN_COST_BPS)?,
+        pyramid_overheat_atr_ppm: body.ppm("pyramid_overheat_atr", positive_atr)?,
     })
 }
 

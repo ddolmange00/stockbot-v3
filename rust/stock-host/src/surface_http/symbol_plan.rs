@@ -328,8 +328,8 @@ impl PlanModel {
 /// The plan model of `ir`, decided as the runner decides it (`plan.rs`
 /// `x_model_of`, then `plans_starter`).
 pub fn plan_model(ir: &NormalizedStrategyIr) -> PlanModel {
-    if let Ok(PositionPolicyParams::Swing(params)) = stock_strategy::position_policy_params(ir)
-        && let Some(v3) = params.v3()
+    if let Ok(params) = stock_strategy::position_policy_params(ir)
+        && let Some(v3) = params.invalidation_model()
     {
         return PlanModel::XModel(XRules {
             width_cap_ppm: v3.stop_width_cap_ppm(),

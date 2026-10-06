@@ -5785,3 +5785,195 @@ fn a_us_instant_without_a_print_is_not_ready() {
     assert!(kr.outputs.is_empty(), "{:?}", kr.outputs);
     assert_eq!(h.lot(&lot).memory().x_not_ready(), None);
 }
+
+// ── STR-28: SWING_PM_V4, the structural ladder ─────────────────────────────
+
+/// `S04_SWING_BREAKOUT@1.4.0` (`SWING_PM_V4`, `STRUCTURE_LADDER_V1`,
+/// `STRATEGY.md` §7, owner 2026-10-06).
+static LADDER: LazyLock<VerifiedPackage> = LazyLock::new(|| {
+    verified(&lf(include_str!(
+        "../../../strategies/packages/S04_SWING_BREAKOUT/1.4.0/strategy.toml"
+    )))
+});
+
+/// A 1.4.0 lot (100 at 1,500, H 1,400, X 1,450: R = 100) whose store reads
+/// daily bars on the history calendar.
+fn ladder_lot(tag: &'static str) -> (Harness, Lot) {
+    let (mut h, lot) = filled(
+        &LADDER,
+        Open {
+            structure_lo: Some(1_450),
+            ..Open::parity(tag)
+        },
+    );
+    h.bars = BarStore::from_capabilities(&capability::builtin())
+        .with_capacity(Timeframe::M15, 512)
+        .expect("M15 capacity")
+        .with_capacity(Timeframe::H1, 70)
+        .expect("H1 capacity")
+        .with_calendar(std::sync::Arc::new(history_calendar()))
+        .expect("calendar");
+    (h, lot)
+}
+
+/// Daily bars of `INSTRUMENT`: `before` flat days (low 1,490, high 1,510,
+/// close 1,500) ending the day before day 0, then `after` from day 0 on, each
+/// `[low, high, close]` — every true range is 20 by construction, so the D1
+/// ATR(14) is exactly 20 and the 0.3 ATR cushion is ⌈6⌉ = 6.
+fn ladder_days(h: &mut Harness, before: usize, after: &[[i64; 3]]) {
+    let d1 = CapabilityId("OHLCV.D1".to_owned());
+    let mut day = day0();
+    let mut days = Vec::new();
+    while days.len() < before {
+        day = day.pred_opt().expect("a day before");
+        if day.weekday().number_from_monday() <= 5 {
+            days.push(day);
+        }
+    }
+    days.reverse();
+    let admit = |h: &mut Harness, date: NaiveDate, [low, high, close]: [i64; 3]| {
+        let at = kst(date, "15:30:00");
+        let bar = fact(
+            "KRX",
+            "kr-d1",
+            INSTRUMENT,
+            (at, at + MINUTE),
+            ohlcv([close, high, low, close]),
+            Quality::Healthy,
+        );
+        h.bars.admit(&d1, &bar, at + MINUTE).expect("daily bar");
+    };
+    for date in days {
+        admit(h, date, [1_490, 1_510, 1_500]);
+    }
+    for (offset, bar) in after.iter().enumerate() {
+        let date = add_trading_days(&h.calendar, day0(), u32::try_from(offset).expect("offset"))
+            .expect("calendar")
+            .expect("in range");
+        admit(h, date, *bar);
+    }
+}
+
+/// §7-1 단계 2: day 1's low 1,482 is confirmed by days 2 and 3 (two bars each
+/// side, lows ≥ on the left, > on the right) — the first confirmed low after
+/// the entry, so a higher low. The stop goes to 1,482 − ⌈0.3 × 20⌉ = 1,476.
+#[test]
+fn a_daily_higher_low_raises_the_stop_under_it() {
+    let (mut h, lot) = ladder_lot("LADDER_HL");
+    ladder_days(
+        &mut h,
+        16,
+        &[
+            [1_490, 1_510, 1_500],
+            [1_482, 1_502, 1_492],
+            [1_490, 1_510, 1_505],
+            [1_500, 1_520, 1_515],
+        ],
+    );
+    let batch = h.bar(4, 1, [1_515, 1_520, 1_512, 1_518]);
+    assert_eq!(rung(&batch), Some(Rule::StructureBreakeven));
+    assert_eq!(moved_stop(&batch), Some(1_476));
+    assert!(plans(&batch).is_empty(), "a raise sends no order");
+    assert_eq!(h.state(&lot).stop(), Some(price(1_476)));
+    // The same structure the next bar raises nothing more.
+    let again = h.bar(4, 2, [1_518, 1_522, 1_515, 1_520]);
+    assert!(again.outputs.is_empty(), "{:?}", again.outputs);
+}
+
+/// §7-1d: no time-stop and no holding limit — a lot that stalls above its stop
+/// for 70 trading days is still held.
+#[test]
+fn time_alone_never_exits_a_ladder_lot() {
+    let (mut h, lot) = ladder_lot("LADDER_TIME");
+    for day in [1, 5, 6, 30, 59, 60, 61, 70] {
+        let batch = h.bar(day, 1, STALL_BAR);
+        assert!(plans(&batch).is_empty(), "day {day}: {:?}", plans(&batch));
+    }
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Open);
+    assert_eq!(h.state(&lot).qty(), shares(100));
+}
+
+/// §7-1d: no take-profit. +1R and +3R sell nothing; at MFE ≥ 1.5R the stop
+/// goes to break-even, the average plus the 30 bp round trip:
+/// 1,500 + ⌈4.5⌉ = 1,505.
+#[test]
+fn a_ladder_lot_takes_no_profit_and_locks_break_even_at_one_and_a_half_r() {
+    let (mut h, lot) = ladder_lot("LADDER_TP");
+    let one_r = h.bar(0, 1, [1_590, 1_610, 1_585, 1_600]);
+    assert!(plans(&one_r).is_empty(), "+1R sells nothing");
+    let three_r = h.bar(0, 2, [1_790, 1_810, 1_780, 1_800]);
+    assert!(plans(&three_r).is_empty(), "+3R sells nothing");
+    assert_eq!(rung(&three_r), Some(Rule::BreakevenArm));
+    assert_eq!(moved_stop(&three_r), Some(1_505));
+    assert_eq!(h.state(&lot).qty(), shares(100));
+}
+
+/// The lattice's daily geometry for the structural add: a rise to 1,535
+/// (day 2), a pullback whose low 1,508 (day 4) is confirmed by days 5 and 6
+/// above the earlier confirmed low 1,490 (day 0) — a higher low — and day 6
+/// closing at 1,538, above the 1,535 swing high before it. Every true range is
+/// 20.
+fn add_geometry(h: &mut Harness) {
+    ladder_days(
+        h,
+        16,
+        &[
+            [1_490, 1_510, 1_505],
+            [1_505, 1_525, 1_520],
+            [1_515, 1_535, 1_530],
+            [1_512, 1_532, 1_515],
+            [1_508, 1_528, 1_512],
+            [1_512, 1_532, 1_525],
+            [1_520, 1_540, 1_538],
+        ],
+    );
+}
+
+/// §7-1b: the stop goes under the higher low first (1,508 − 6 = 1,502, at or
+/// above the 1,500 average), then the next decision adds half the base at the
+/// decision price; one higher low brings one add.
+#[test]
+fn a_structural_add_follows_a_higher_low_and_a_close_above_the_swing_high() {
+    let (mut h, lot) = ladder_lot("LADDER_ADD");
+    open_gates(&mut h, INSTRUMENT);
+    add_geometry(&mut h);
+    let raise = h.bar(7, 1, [1_538, 1_542, 1_536, 1_540]);
+    assert_eq!(rung(&raise), Some(Rule::StructureBreakeven));
+    assert_eq!(h.state(&lot).stop(), Some(price(1_502)));
+    let add = h.bar(7, 2, [1_540, 1_544, 1_539, 1_542]);
+    let (cause, plan) = only_plan(&add);
+    assert_eq!(cause, Cause::Rule(Rule::Pyramid));
+    assert_eq!(order_of(&plan), (Side::Buy, 50, Some(1_542), Purpose::Add));
+    let intent = intent_of(&plan);
+    let at = h.at(7, "09:45:05");
+    h.submit(&intent, at);
+    h.fill(&intent, "fill-ladder-add", 50, 1_542, at);
+    // The same higher low again: no second add.
+    let later = h.bar(7, 4, [1_545, 1_550, 1_544, 1_548]);
+    assert!(plans(&later).is_empty(), "{:?}", plans(&later));
+}
+
+/// §7-1b: no add while the stop is under the average — the same geometry with
+/// the higher low at 1,500 puts the stop at 1,494.
+#[test]
+fn no_structural_add_while_the_lot_can_still_lose() {
+    let (mut h, _) = ladder_lot("LADDER_NOADD");
+    open_gates(&mut h, INSTRUMENT);
+    ladder_days(
+        &mut h,
+        16,
+        &[
+            [1_490, 1_510, 1_505],
+            [1_505, 1_525, 1_520],
+            [1_515, 1_535, 1_530],
+            [1_510, 1_530, 1_515],
+            [1_500, 1_520, 1_505],
+            [1_505, 1_525, 1_520],
+            [1_520, 1_540, 1_538],
+        ],
+    );
+    let raise = h.bar(7, 1, [1_538, 1_542, 1_536, 1_540]);
+    assert_eq!(moved_stop(&raise), Some(1_494));
+    let next = h.bar(7, 2, [1_540, 1_544, 1_539, 1_542]);
+    assert!(plans(&next).is_empty(), "{:?}", plans(&next));
+}

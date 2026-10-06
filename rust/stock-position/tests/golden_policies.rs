@@ -167,6 +167,7 @@ impl Facts {
             forecast_axes: self.forecast_axes,
             risk_anchor_stop: None,
             pyramid: None,
+            ladder: None,
         })
         .expect("facts")
     }
@@ -1023,6 +1024,7 @@ fn facts_on_another_scale_are_refused_not_rescaled() {
         forecast_axes: 0,
         risk_anchor_stop: None,
         pyramid: None,
+        ladder: None,
     })
     .expect("facts");
     let err = StrategyPolicy::with_facts(params(), facts)
@@ -1046,6 +1048,7 @@ fn a_non_positive_fact_is_a_wiring_bug_not_an_absence() {
         forecast_axes: 0,
         risk_anchor_stop: None,
         pyramid: None,
+        ladder: None,
     })
     .expect_err("non-positive high water");
     assert!(matches!(err, PositionError::InvalidField { .. }), "{err:?}");

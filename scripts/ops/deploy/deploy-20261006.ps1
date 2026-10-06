@@ -43,7 +43,7 @@
                   and the exported calendar against what exists - a conflict stops f with nothing changed
     g  warm       sequential read of runtime.sqlite and execution.sqlite; row counts of the tables the first start
                   rewrites
-    o  package    [Shadow] -PackageStrategy@-PackageVersion (S04_SWING_BREAKOUT@1.3.0, owner decision 2026-10-05)
+    o  package    [Shadow] -PackageStrategy@-PackageVersion (S04_SWING_BREAKOUT@1.4.0 - no holding time, structural ladder; owner decision 2026-10-06, PLAN STR-28)
                   active before the runner starts: deploy.toml names it and deploy init rehearses it; a first boot
                   without the runner (stockctl.first-boot.toml) migrates the databases when they are behind, since
                   stockctl packages reads only this release's generation; stockctl packages handover (read-only) -
@@ -183,9 +183,10 @@ param(
     # stack-boot.cmd as it was before its runner line was held (2026-10-04).
     [string]$StackBootBackup = 'C:\stock\bin\stack-boot.cmd.bak-20261004',
     # Step o: the strategy package the Shadow phase activates before the runner starts (owner decision 2026-10-05:
-    # S04 1.3.0 before the first start). Its source is <Repo>\strategies\packages\<strategy>\<version>\strategy.toml.
+    # S04 before the first start; 2026-10-06: 1.4.0, the no-holding-time structural ladder - PLAN STR-28). Its source
+    # is <Repo>\strategies\packages\<strategy>\<version>\strategy.toml.
     [string]$PackageStrategy = 'S04_SWING_BREAKOUT',
-    [string]$PackageVersion = '1.3.0',
+    [string]$PackageVersion = '1.4.0',
     # Step f, deploy.toml [markets.US] universe: the US liquidity universe the owner decided. Absent = the version
     # of -UsUniverseDir valid on the session the deployment trades next (us-universe.exe latest --next-session,
     # deploy init's own date), its file path written so the version logged is the one deploy reads; a file is
@@ -1576,7 +1577,7 @@ function Invoke-FirstBoot {
     }
 }
 
-# Step o [Shadow]: -PackageStrategy@-PackageVersion (S04_SWING_BREAKOUT@1.3.0, owner decision 2026-10-05) active
+# Step o [Shadow]: -PackageStrategy@-PackageVersion (S04_SWING_BREAKOUT@1.4.0, owner decision 2026-10-06) active
 # before the runner starts, by the handover packages.rs documents: the registry deploys one package per strategy and
 # refuses to re-version one that still owns open candidates or lots, so the old version must have nothing open. Open
 # candidates and no lot: they are closed SUPERSEDED by the new version (`stockctl packages supersede`, refused while an
