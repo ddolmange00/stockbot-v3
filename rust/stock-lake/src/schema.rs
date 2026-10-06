@@ -79,15 +79,16 @@ use crate::analysis_schema::{
     FUNDAMENTAL_PERIODS_DATASET, FUNDAMENTAL_PERIODS_V1, FUNDAMENTAL_PERIODS_V2,
     INSTRUMENT_REFERENCE_DATASET, INSTRUMENT_REFERENCE_V1, INSTRUMENT_REFERENCE_V2,
     KNOWLEDGE_EVENTS_DATASET, KNOWLEDGE_EVENTS_V1, PROVIDER_CACHE_DATASET, PROVIDER_CACHE_V1,
-    TAG_EDGE_OBS_DATASET, TAG_EDGE_OBS_V1, TAG_EDGE_STATS_DATASET, TAG_EDGE_STATS_V1,
-    acc_inputs_rows_schema_v1, analysis_artifacts_schema_v1, analysis_deep_schema_v1,
-    analysis_evaluations_schema_v1, analysis_scores_schema_v1, analysis_universe_schema_v1,
-    analysis_universe_schema_v2, analysis_universe_schema_v3, chart_latest_schema_v1,
-    chart_series_schema_v1, core_screen_rows_schema_v1, core_screen_schema_v1,
-    edge_events_schema_v1, edge_stats_schema_v1, filing_digests_schema_v1,
-    filing_documents_schema_v1, fundamental_periods_schema_v1, fundamental_periods_schema_v2,
-    instrument_reference_schema_v1, instrument_reference_schema_v2, knowledge_events_schema_v1,
-    provider_cache_schema_v1, tag_edge_obs_schema_v1, tag_edge_stats_schema_v1,
+    SETUP_EVENTS_DATASET, SETUP_EVENTS_V1, TAG_EDGE_OBS_DATASET, TAG_EDGE_OBS_V1,
+    TAG_EDGE_STATS_DATASET, TAG_EDGE_STATS_V1, acc_inputs_rows_schema_v1,
+    analysis_artifacts_schema_v1, analysis_deep_schema_v1, analysis_evaluations_schema_v1,
+    analysis_scores_schema_v1, analysis_universe_schema_v1, analysis_universe_schema_v2,
+    analysis_universe_schema_v3, chart_latest_schema_v1, chart_series_schema_v1,
+    core_screen_rows_schema_v1, core_screen_schema_v1, edge_events_schema_v1, edge_stats_schema_v1,
+    filing_digests_schema_v1, filing_documents_schema_v1, fundamental_periods_schema_v1,
+    fundamental_periods_schema_v2, instrument_reference_schema_v1, instrument_reference_schema_v2,
+    knowledge_events_schema_v1, provider_cache_schema_v1, setup_events_schema_v1,
+    tag_edge_obs_schema_v1, tag_edge_stats_schema_v1,
 };
 use crate::error::LakeError;
 
@@ -134,7 +135,7 @@ pub const VI_STATE_DATASET: &str = "vi_state";
 pub const VI_STATE_V1: &str = "vi_state.v1";
 
 /// Datasets this build can read or write, with every version it understands.
-pub const KNOWN: [(&str, &[&str]); 36] = [
+pub const KNOWN: [(&str, &[&str]); 37] = [
     ("bars", &[BARS_V1, BARS_V2]),
     // Extended-session (pre-/after-market) minutes: the `bars` columns, kept
     // out of `bars` whose minutes every reader takes as the regular session
@@ -199,6 +200,8 @@ pub const KNOWN: [(&str, &[&str]); 36] = [
     // MEA-16 (`rust/stock-analysis` `edge`): display/research-only event labels and summaries.
     (EDGE_EVENTS_DATASET, &[EDGE_EVENTS_V1]),
     (EDGE_STATS_DATASET, &[EDGE_STATS_V1]),
+    // STR-29 / IMP-50 §19 B: the scan-setup base-rate ledger (research, weight 0).
+    (SETUP_EVENTS_DATASET, &[SETUP_EVENTS_V1]),
     // CLEAN-5: the core screen documents (per-date JSON files until 2026-10-04).
     (CORE_SCREEN_DATASET, &[CORE_SCREEN_V1]),
     (CORE_SCREEN_ROWS_DATASET, &[CORE_SCREEN_ROWS_V1]),
@@ -397,6 +400,7 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
         }
         (EDGE_EVENTS_DATASET, EDGE_EVENTS_V1) => Ok(edge_events_schema_v1()),
         (EDGE_STATS_DATASET, EDGE_STATS_V1) => Ok(edge_stats_schema_v1()),
+        (SETUP_EVENTS_DATASET, SETUP_EVENTS_V1) => Ok(setup_events_schema_v1()),
         (CORE_SCREEN_DATASET, CORE_SCREEN_V1) => Ok(core_screen_schema_v1()),
         (CORE_SCREEN_ROWS_DATASET, CORE_SCREEN_ROWS_V1) => Ok(core_screen_rows_schema_v1()),
         (TAG_EDGE_OBS_DATASET, TAG_EDGE_OBS_V1) => Ok(tag_edge_obs_schema_v1()),

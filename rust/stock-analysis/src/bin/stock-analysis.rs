@@ -97,6 +97,8 @@ struct Args {
     offsets: Vec<usize>,
     /// `scan-setups`: sessions followed after each judged one.
     horizon: usize,
+    /// `setup-events`: sessions back from the latest judged into the ledger.
+    sessions: Option<usize>,
     /// `scan-setups`: the primary 20-session mean close × volume floor (market currency).
     min_turnover: Option<f64>,
     /// `scan-setups`: the sensitivity floors stated beside it (design §4).
@@ -132,6 +134,8 @@ fn usage() -> ExitCode {
          [--months N] [--threads N]\n       \
          stock-analysis setup-facts --market KR|US --data-root <dir> [--mode dry-run|commit] \
          [--min-turnover N] [--min-price P] [--symbol-provider kis] [--json <file>] [--threads N]\n       \
+         stock-analysis setup-events --market KR|US --data-root <dir> [--mode dry-run|commit] [--sessions 250] \
+         [--horizon 20] [--min-turnover N] [--json <file>] [--lake-root <dir>] [--threads N]\n       \
          stock-analysis <convert-cache|verify-cache|convert-charts|verify-charts> --data-root <dir> \
          [--lake-root <dir>]"
     );
@@ -162,6 +166,7 @@ fn parse() -> Option<Args> {
         mode: "dry-run".to_string(),
         offsets: vec![20, 25, 30],
         horizon: 20,
+        sessions: None,
         min_turnover: None,
         floors: None,
         min_price: 0.0,
@@ -199,6 +204,7 @@ fn parse() -> Option<Args> {
                     .collect::<Option<Vec<usize>>>()?
             }
             "--horizon" => args.horizon = value.parse().ok()?,
+            "--sessions" => args.sessions = Some(value.parse().ok()?),
             "--min-turnover" => args.min_turnover = Some(value.parse().ok()?),
             "--floors" => {
                 args.floors = Some(
@@ -1550,6 +1556,130 @@ fn setup_facts(args: &Args) -> Result<(), (u8, String)> {
     Ok(())
 }
 
+/// `setup-events`: the scan-setup base-rate ledger (`plan/impl/IMP-50-DATA.md` §19 B) — the last
+/// `--sessions` sessions judged at the decision floor, events followed `--horizon` sessions, the
+/// whole window committed as one `setup_events.v1` snapshot (`--mode commit`; dry-run by default).
+fn setup_events(args: &Args) -> Result<(), (u8, String)> {
+    use stock_analysis::{edge, scan_setups, setup_events as se};
+    let market = args.market.as_str();
+    let market_id = stock_domain::market::MarketId::from_code(market)
+        .map_err(|e| (1, format!("market: {e}")))?;
+    let started = Instant::now();
+    let now = args.as_of_ns.unwrap_or_else(now_ns);
+    let sessions = args.sessions.unwrap_or(250);
+    let horizon = args.horizon;
+    let canonical = args.data_root.join(CANONICAL_LAKE);
+    // The window, the scan's 310-bar reach and the horizon, in months with slack.
+    let months = args
+        .months_given
+        .unwrap_or((sessions + scan_setups::SCAN_WINDOW + horizon) / 20 + 2);
+    let bars = load_d1(&canonical, market, months).map_err(|e| (2, format!("bars: {e}")))?;
+    let basis = edge::MarketBasis::load(&canonical, market_id, &bars, now)
+        .map_err(|e| (2, format!("price basis: {e}")))?;
+    let floor = args.min_turnover.unwrap_or(if market == "KR" {
+        5_000_000_000.0
+    } else {
+        10_000_000.0
+    });
+    let params = scan_setups::ScanParams {
+        offsets: (0..sessions).collect(),
+        horizon,
+        floors: vec![floor],
+        primary_floor: floor,
+        min_price: args.min_price,
+        allow: None,
+        exclude: [lake_benchmark(market).to_string()].into_iter().collect(),
+    };
+    let run = scan_setups::run(market, &bars, &basis, &params, args.threads)
+        .map_err(|e| (2, e.to_string()))?;
+    let resolve =
+        stock_analysis::adjust_check::master_lookup(&canonical, market_id, &args.symbol_provider)
+            .map_err(|e| (2, e.to_string()))?;
+    let (events, report) = se::events(&run, horizon, &resolve, now);
+    let as_of = run.latest_session;
+    let batch = se::batch(market, as_of, horizon, &events, now).map_err(|e| (2, e.to_string()))?;
+    let rates = se::base_rates(&events);
+    let commit = if args.mode == "commit" {
+        let inputs = vec![
+            format!("rule:{}", stock_data::screen::setups::SETUP_RULE),
+            format!("ledger:{}", se::LEDGER_RULE),
+            format!("window:sessions={sessions},horizon={horizon},floor={floor}"),
+        ];
+        Some(se::commit(&args.lake(), market, batch, &inputs).map_err(|e| (3, e.to_string()))?)
+    } else {
+        None
+    };
+    log(&format!(
+        "setup-events {market} as_of={} mode={} rule={} ledger={} sessions={sessions} horizon={horizon} \
+         floor={floor} hits={} events={} continued={} unresolved={} resolved_at_cutoff={} skips={:?}",
+        date_label(as_of),
+        args.mode,
+        stock_data::screen::setups::SETUP_RULE,
+        se::LEDGER_RULE,
+        report.hits,
+        report.events,
+        report.continued,
+        report.unresolved.len(),
+        report.resolved_at_cutoff,
+        run.skips.by_reason,
+    ));
+    for r in &rates {
+        log(&format!(
+            "  {:<28} {:<17} {:<5} n={:<6} filled={:<6} target={:<5} stop={:<5} invalidated={:<5} timeout={:<5} \
+             mean_r={} mean_net={} provisional={}",
+            r.setup,
+            r.timing,
+            r.bucket,
+            r.n,
+            r.filled,
+            r.target,
+            r.stop,
+            r.invalidated,
+            r.timeout,
+            r.mean_r.map_or("-".to_string(), |v| format!("{v:+.3}")),
+            r.mean_net.map_or("-".to_string(), |v| format!("{v:+.4}")),
+            r.provisional,
+        ));
+    }
+    if let Some(c) = &commit {
+        log(&format!(
+            "  {} {} generation={} written={}",
+            c.dataset, c.partition, c.generation, c.written
+        ));
+    }
+    if let Some(path) = &args.json_out {
+        let doc = serde_json::json!({
+            "schema": "setup_events_report.v1",
+            "rule": stock_data::screen::setups::SETUP_RULE,
+            "ledger_rule": se::LEDGER_RULE,
+            "market": market,
+            "as_of": date_label(as_of),
+            "mode": args.mode,
+            "sessions": sessions,
+            "horizon": horizon,
+            "floor": floor,
+            "hits": report.hits,
+            "events": report.events,
+            "continued": report.continued,
+            "unresolved": report.unresolved,
+            "resolved_at_cutoff": report.resolved_at_cutoff,
+            "skips": run.skips.by_reason,
+            "base_rates": rates.iter().map(|r| serde_json::json!({
+                "setup": r.setup, "timing": r.timing, "bucket": r.bucket, "n": r.n, "filled": r.filled,
+                "target": r.target, "stop": r.stop, "invalidated": r.invalidated, "timeout": r.timeout,
+                "mean_r": r.mean_r, "mean_net": r.mean_net, "provisional": r.provisional,
+            })).collect::<Vec<_>>(),
+            "commit": commit.as_ref().map(|c| serde_json::json!({
+                "dataset": c.dataset, "partition": c.partition, "generation": c.generation, "written": c.written,
+            })),
+        });
+        let bytes = serde_json::to_vec_pretty(&doc).map_err(|e| (2, e.to_string()))?;
+        std::fs::write(path, bytes).map_err(|e| (2, format!("{}: {e}", path.display())))?;
+    }
+    log(&format!("  done ({:.2}s)", started.elapsed().as_secs_f64()));
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let Some(args) = parse() else {
         return usage();
@@ -1564,6 +1694,7 @@ fn main() -> ExitCode {
         "tag-edge" => tag_edge_market(&args),
         "scan-setups" => scan_setups_market(&args),
         "setup-facts" => setup_facts(&args),
+        "setup-events" => setup_events(&args),
         "adjust-breaks" => adjust_breaks(&args),
         "convert-deep" => convert_deep(&args),
         "verify-deep" => verify_deep(&args),

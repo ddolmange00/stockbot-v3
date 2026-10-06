@@ -133,6 +133,11 @@ pub const TAG_EDGE_OBS_V1: &str = "tag_edge_obs.v1";
 pub const TAG_EDGE_STATS_DATASET: &str = "tag_edge_stats";
 /// Version of [`TAG_EDGE_STATS_DATASET`].
 pub const TAG_EDGE_STATS_V1: &str = "tag_edge_stats.v1";
+/// Dataset: the scan-setup base-rate ledger (`stock-analysis` `setup_events`, owner decision
+/// 2026-10-06 ④, `plan/impl/IMP-50-DATA.md` §19 B) — research/edge accumulation, never a runner input.
+pub const SETUP_EVENTS_DATASET: &str = "setup_events";
+/// Version of [`SETUP_EVENTS_DATASET`].
+pub const SETUP_EVENTS_V1: &str = "setup_events.v1";
 /// Dataset: the HIDDEN_GEM producer's `acc_inputs.v1` snapshots, one immutable partition per
 /// producer run (`stock_analysis::acc_inputs`; until 2026-10-04 one ~22 MB JSON file per KR run).
 pub const ACC_INPUTS_DATASET: &str = "acc_inputs";
@@ -905,6 +910,59 @@ pub fn tag_edge_obs_schema_v1() -> Schema {
         f64n("net_upside_pct"),
         list("tags", DataType::Utf8),
         list("undecided", DataType::Utf8),
+        Field::new("computed_at_ns", DataType::Int64, false),
+    ])
+}
+
+/// `setup_events.v1` — one scan-setup event of a market: the first session a setup (under one
+/// timing) fired on an instrument over the floor, followed for `horizon` sessions by the research
+/// harness's timing rule (`stock_data::screen::setups::track`). A later firing of the same
+/// setup and timing while the event is still open (`continued`) is not a new event. Prices are
+/// integers at `price_scale` on the view's back-adjusted basis at `as_of_date`; an event whose
+/// window has not run `horizon` sessions yet is `window_complete = false` (its outcome is
+/// provisional, never a win or a loss). `id_at_event` = the source code resolved in the symbol
+/// master at the event's session (else only at the run's cutoff). The whole ledger of the run's
+/// window is one snapshot.
+pub fn setup_events_schema_v1() -> Schema {
+    Schema::new(vec![
+        utf8("instrument_id", false),
+        utf8("source_code", false),
+        Field::new("id_at_event", DataType::Boolean, false),
+        utf8("market", false),
+        Field::new("as_of_date", DataType::Date32, false),
+        utf8("event_rule", false),
+        utf8("ledger_rule", false),
+        Field::new("event_date", DataType::Date32, false),
+        utf8("setup", false),
+        utf8("timing", false),
+        utf8("archetype", false),
+        utf8("playbook", false),
+        utf8("bucket", false),
+        Field::new("fired", DataType::Boolean, false),
+        Field::new("proximity_ok", DataType::Boolean, false),
+        Field::new("observe_only", DataType::Boolean, false),
+        f64n("entry_dist_atr"),
+        f64n("turnover20"),
+        Field::new("price_scale", DataType::Int32, false),
+        Field::new("close", DataType::Int64, false),
+        Field::new("entry", DataType::Int64, false),
+        Field::new("invalidation", DataType::Int64, false),
+        Field::new("hard_stop", DataType::Int64, false),
+        f64n("atr"),
+        Field::new("horizon", DataType::Int32, false),
+        Field::new("bars_seen", DataType::Int32, false),
+        Field::new("window_complete", DataType::Boolean, false),
+        Field::new("continued", DataType::Int32, false),
+        utf8("outcome", false),
+        Field::new("fill_after", DataType::Int32, true),
+        Field::new("end_after", DataType::Int32, false),
+        Field::new("fill", DataType::Int64, true),
+        Field::new("exit", DataType::Int64, true),
+        f64n("gross"),
+        f64n("net"),
+        f64n("r"),
+        f64n("mfe_r"),
+        f64n("mae_r"),
         Field::new("computed_at_ns", DataType::Int64, false),
     ])
 }

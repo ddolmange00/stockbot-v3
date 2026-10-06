@@ -622,6 +622,8 @@ fn the_symbol_master_dataset_is_registered() {
             // MEA-16: display/research-only edge events and summaries.
             "edge_events",
             "edge_stats",
+            // STR-29 / IMP-50 §19 B: the scan-setup base-rate ledger (research, weight 0).
+            "setup_events",
             // CLEAN-5: the core screen head and its ranked rows (per-date JSON until 2026-10-04).
             "core_screen",
             "core_screen_rows",

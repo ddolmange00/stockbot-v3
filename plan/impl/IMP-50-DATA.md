@@ -359,17 +359,31 @@ provider 약관 위반 파일을 Google Drive에 올리지 않는다.
     않는다(표시·B 누적만).
 - 품질: 값을 계산했으면 HEALTHY. 입력 봉이 수정주가 단절(cut)을 건너면 그 셋업 행을 쓰지 않는다(정상 0 으로 쓰지 않음).
 
-### B. 기저율 원장(④) — analysis lake `setup_events`(`market=KR|US`), 러너는 읽지 않는다
+### B. 기저율 원장(④) — analysis lake `setup_events.v1`(`market=KR|US`), 러너는 읽지 않는다
 
-- 사건 = (종목, as-of, 셋업) 첫 발화. `event_id` = `<market>:<instrument>:<as_of>:<setup>`. 같은 종목·셋업이 다음 날 다시 발화하면 사건을 새로
-  열지 않고 열린 사건을 잇는다(무효화·체결·종결 전까지).
-- 열 때 쓰는 칸: `setup`·`archetype`·`timing`·`bucket`·`close`·`entry`·`invalidation`·`hard_stop`·`atr`·`entry_dist_atr`·`turnover20`·
-  `observe_only`·`proximity_ok`·`rule_version`(`setups.rs` `SETUP_RULE`, 지금 `scan-setups.2026-10-04.2`).
-- 결과(연구 하네스와 같은 정의, `setups.rs` `Outcome`): `WATCH_INVALIDATED`·`WATCH_OPEN`·`STOP`·`INVALIDATED`·`TARGET`(+2R)·`TIMEOUT`,
-  `fill_after`·`fill`·`exit`·`r`·`mfe_r`·`mae_r`·`fwd`·`resolved_as_of`. 결과는 같은 `event_id` 의 새 판본 행으로 덧붙이고 이전 행을 지우지 않는다.
+- **명령**: `stock-analysis setup-events --market KR|US --data-root data [--sessions 250] [--horizon 20] [--mode commit] [--json <file>]`
+  (기본 dry-run; 구현 `stock_analysis::setup_events`, 규칙 `LEDGER_RULE` = `setup-events.2026-10-06.1`). 최근 `sessions` 세션을 A 와 같은
+  하한(KR ₩50억·US $1천만)으로 판정하고, 사건마다 `horizon` 세션을 연구 하네스의 타이밍 규칙(`setups::track`)으로 따라간다.
+- **사건** = (종목, 셋업, 타이밍) 첫 발화 세션. 그 사건이 끝나기 전(`end_after` 세션 = 관찰 종료·청산·horizon 중 먼저) 같은 셋업·타이밍이 다시
+  발화하면 새 사건이 아니라 `continued` + 1. 키 = (`instrument_id`, `event_date`, `setup`, `timing`).
+- **스냅샷**: 원장은 lake 일봉에서 다시 계산되므로, 실행마다 창 전체를 `market=<M>` 한 파티션의 새 세대로 쓴다(내용이 같으면 쓰지 않음,
+  이전 세대는 lake 가 보존 — `edge_events` 와 같은 규칙). 덧붙이기 writer 가 아니다.
+- **칸**: `instrument_id`·`source_code`·`id_at_event`·`market`·`as_of_date`·`event_rule`(`SETUP_RULE`)·`ledger_rule`·`event_date`·`setup`·`timing`·
+  `archetype`·`playbook`·`bucket`·`fired`·`proximity_ok`·`observe_only`·`entry_dist_atr`·`turnover20`·`price_scale`(4)·`close`·`entry`·
+  `invalidation`·`hard_stop`(정수, 가격 × 10⁴)·`atr`·`horizon`·`bars_seen`·`window_complete`·`continued`·`outcome`·`fill_after`·`end_after`·
+  `fill`·`exit`(정수)·`gross`·`net`(왕복 비용 뺀 값)·`r`·`mfe_r`·`mae_r`·`computed_at_ns`.
+- **결과**: `setups.rs` `Outcome` 그대로(`WATCH_INVALIDATED`·`WATCH_OPEN`·`STOP`·`INVALIDATED`·`TARGET`(+2R)·`TIMEOUT`). 창이 아직 `horizon`
+  세션을 다 돌지 않은 사건은 `window_complete` = false — 결과는 잠정이며 기저율 표가 따로 센다(이긴 것도 진 것도 아님).
+- **종목 키**: 원천 코드를 **사건 세션 기준**으로 종목 마스터에서 찾는다(이후 상장폐지 종목도 원장에 남음). 못 찾으면 실행 컷오프 기준으로
+  찾고 `id_at_event` = false(US 마스터는 2026-10-05 첫 적재라 과거 사건 대부분이 이렇다 — US 원장은 일봉 패널과 같이 생존 편향 표본).
+  둘 다 못 찾으면 행 없음 + 보고서 `unresolved`.
+- 창 안에서 수정주가 단절(cut)·달력 공백을 건너는 사건은 판정하지 않는다(`price_break_or_gap_in_window`, 연구 하네스와 같음).
 - 이 원장은 MEA-16 `edge_events` 와 같은 결과 어휘·같은 lake 세대 규칙을 쓰지만 별도 데이터셋이다 — `EdgeKind`/`EdgeEvent` 는 구조물(존·블록·
   갭)의 앵커 번호를 전제하고 호스트 차트가 그 enum 을 읽으므로, 셋업 22종을 그 enum 에 넣지 않는다.
-- 가중 0: 기저율 표(셋업 × 시장 × 버킷별 n·체결률·기대 R)는 연구 출력이다. 매매 가중·후보 순위 반영은 대표님 결정 뒤.
+- 가중 0: 기저율 표(셋업 × 타이밍 × 버킷별 n·체결·목표/손절/무효화/만기·평균 R·평균 순수익·잠정 수, 실행 로그와 `--json`)는 연구 출력이다.
+  매매 가중·후보 순위 반영은 대표님 결정 뒤.
+- 10-06 dry-run 실측(250세션·horizon 20): KR as-of 10-02 셋업 31.2만 → 사건 66,887(이어짐 24.5만)·해석 실패 0·`id_at_event` 전부 true·
+  33초·최대 320 MB · US as-of 10-05 176만 → 279,771(이어짐 148만)·`id_at_event` false 277,490·해석 실패 15·약 2분·최대 1.5 GB.
 
 ### 소비자 쪽 경계(참고 — 리드 레인이 소유)
 
