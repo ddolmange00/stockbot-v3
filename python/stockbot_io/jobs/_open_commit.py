@@ -243,12 +243,80 @@ def merge_daily_value_rows(existing, rows):
     return merged, added, notes
 
 
+INVESTOR_FLOW_LOGICAL = ("source_id", "market", "instrument_id", "session_date")
+#: 비교하는 값 칸 — 15군 × (매수·매도 수량, 매수·매도·순매수 금액) + 원천 단위(`stock_domain::canonical::INVESTOR_FLOW_*`).
+INVESTOR_FLOW_VALUES = (
+    "source_value_unit",
+    *(
+        f"{group}_{name}"
+        for group in (
+            "foreign", "foreign_registered", "foreign_unregistered", "individual", "institution",
+            "securities", "investment_trust", "private_fund", "bank", "insurance", "merchant_bank",
+            "pension", "other_financial", "other_corporation", "other",
+        )
+        for name in ("buy_qty", "sell_qty", "buy_value", "sell_value", "net_value")
+    ),
+)
+
+
+def investor_flow_id(row: Mapping[str, Any]) -> str:
+    """불변 행 id = ``원천:시장:티커:세션:revision`` (`stock_domain::canonical::investor_flow_id`)."""
+    return (
+        f"{row['source_id']}:{row['market']}:{row['instrument_id']}:{row['session_date']}"
+        f":{row['revision']}"
+    )
+
+
+def merge_investor_flow_rows(existing, rows):
+    """세션 수급: 같은 값 = 재관측(첫 수신 유지 — 정기 수집이 반입분과 같은 값이면 ``BACKFILL`` 행이 남는다), 다른 값 =
+    다음 revision(나중 수신, ``supersedes``). 더 이른 관측이 뒤늦게 오면 쓰지 않고 사유만(`merge_daily_value_rows` 와 같은 이유)."""
+    merged = [dict(row) for row in existing]
+    latest: dict[tuple[Any, ...], dict[str, Any]] = {}
+    for row in merged:
+        key = tuple(row[c] for c in INVESTOR_FLOW_LOGICAL)
+        if key not in latest or row["revision"] > latest[key]["revision"]:
+            latest[key] = row
+    added: list[dict[str, Any]] = []
+    reobserved = revised = held = 0
+    ordered = sorted(rows, key=lambda r: (r["available_at_ns"], r["instrument_id"], r["session_date"]))
+    for source in ordered:
+        key = tuple(source[c] for c in INVESTOR_FLOW_LOGICAL)
+        previous = latest.get(key)
+        row = dict(source)
+        row["revision"] = 0
+        row["supersedes"] = None
+        if previous is not None:
+            if all(previous[c] == row[c] for c in INVESTOR_FLOW_VALUES):
+                reobserved += 1
+                continue
+            if row["available_at_ns"] < previous["available_at_ns"]:
+                held += 1
+                continue
+            row["revision"] = int(previous["revision"]) + 1
+            row["supersedes"] = previous["flow_id"]
+            revised += 1
+        row["flow_id"] = investor_flow_id(row)
+        merged.append(row)
+        added.append(row)
+        latest[key] = row
+    merged.sort(key=lambda r: (r["instrument_id"], r["session_date"], r["revision"]))
+    notes = []
+    if reobserved:
+        notes.append(f"재관측 세션 수급 {reobserved}건 — 같은 값, 첫 수신 유지")
+    if revised:
+        notes.append(f"정정 revision {revised}건(나중 수신의 다른 값)")
+    if held:
+        notes.append(f"더 이른 관측이 뒤늦게 옴 {held}건 — revision 순서를 지키려 쓰지 않음")
+    return merged, added, notes
+
+
 MERGES: dict[str, Callable[[list, list], tuple[list, list, list[str]]]] = {
     "events": merge_event_rows,
     "relations": merge_relation_rows,
     "fundamentals": merge_fundamental_rows,
     "features": merge_feature_rows,
     "daily_values": merge_daily_value_rows,
+    "investor_flows": merge_investor_flow_rows,
 }
 
 
@@ -318,17 +386,21 @@ def commit_partition(
 __all__ = [
     "DAILY_VALUE_LOGICAL",
     "FUNDAMENTALS_LOGICAL",
+    "INVESTOR_FLOW_LOGICAL",
+    "INVESTOR_FLOW_VALUES",
     "MERGES",
     "REV_KEY",
     "PartitionOutcome",
     "commit_partition",
     "daily_value_id",
     "fundamentals_fact_id",
+    "investor_flow_id",
     "lineage_of",
     "merge_daily_value_rows",
     "merge_event_rows",
     "merge_feature_rows",
     "merge_fundamental_rows",
+    "merge_investor_flow_rows",
     "merge_relation_rows",
     "split_lineage",
 ]
