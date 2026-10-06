@@ -93,12 +93,13 @@ def _load_value_snapshot(state_dir: str) -> KisValueSnapshot | None:
     return load_value_master_cache(kis_value_master_cache_path(state_dir))
 
 
-def business_days_between(earlier: str, later: str) -> int | None:
-    """``(earlier, later]`` 구간의 영업일(월~금) 수. 형식 오류/역순 → None.
+def sessions_between(earlier: str, later: str) -> int | None:
+    """``(earlier, later]`` 구간의 KRX 거래일 수. 형식 오류/역순 → None.
 
-    KRX 휴장일 판정은 KIS API(네트워크)라 이 오프라인 경로에서 쓸 수 없다. 영업일 수는 실제
-    세션 수의 **상한**이므로(공휴일이 있으면 실제 세션은 더 적다), 이 값으로 "너무 뒤처졌나"를
-    판정하면 실제보다 자주 거부한다 = 신선도 게이트에서 안전한 방향이다(추정으로 통과시키지 않는다).
+    달력 = 거래소 달력(`stockbot.shared.calendar_sessions.exchange_sessions` — exchange_calendars XKRX + 실측
+    임시휴장, 일봉 적재 `scripts/ops/ingest_daily.py` 와 같은 함수, 오프라인). 2026-10-06: 월~금으로 세던 앞 판은
+    대체공휴일(10-05)을 세션으로 쳐서 10-02 가격 · 10-06 밸류 마스터를 2일 뒤처짐으로 거부했다(실제 1세션).
+    달력을 읽지 못하면 월~금 수(실제 세션 수의 상한 — 더 자주 거부하는 안전한 쪽)로 센다.
     """
     try:
         start = datetime.strptime(earlier, "%Y%m%d").date()
@@ -107,13 +108,21 @@ def business_days_between(earlier: str, later: str) -> int | None:
         return None
     if end < start:
         return None
-    days = 0
-    cursor = start + timedelta(days=1)
-    while cursor <= end:
-        if cursor.weekday() < 5:
-            days += 1
-        cursor += timedelta(days=1)
-    return days
+    first = start + timedelta(days=1)
+    if first > end:
+        return 0
+    try:
+        from stockbot.shared.calendar_sessions import exchange_sessions
+
+        return len(exchange_sessions(_MARKET, first, end))
+    except (ImportError, KeyError, ValueError):
+        days = 0
+        cursor = first
+        while cursor <= end:
+            if cursor.weekday() < 5:
+                days += 1
+            cursor += timedelta(days=1)
+        return days
 
 
 def _load_taxonomy(state_dir: str):
@@ -288,12 +297,12 @@ def main(argv: list[str] | None = None) -> int:
 
     # F2 신선도 게이트 — 재무는 오늘 것인데 가격이 며칠 전이면 두 축의 as-of 가 벌어져 순위가
     # "무엇의 순위"인지 모호해진다. 거부하고 백필을 요구한다(조용히 섞지 않는다).
-    lag = business_days_between(calendar[-1], value_snapshot.asof)
+    lag = sessions_between(calendar[-1], value_snapshot.asof)
     if lag is not None and lag >= _MAX_PRICE_LAG_SESSIONS:
         print(
             f"가격 캐시 마지막 거래일 {calendar[-1]} 이 밸류 마스터 기준일 {value_snapshot.asof} 보다 "
-            f"영업일 {lag}일 뒤처졌다(허용 {_MAX_PRICE_LAG_SESSIONS - 1}일) — 스크린을 만들지 않는다. "
-            "KRX 보드 일봉 적재(STOCK Ingest D1 KR evening) 뒤 재실행."
+            f"거래일 {lag}일 뒤처졌다(허용 {_MAX_PRICE_LAG_SESSIONS - 1}일) — 스크린을 만들지 않는다. "
+            "KRX 보드 일봉 적재(아침 연쇄 kr-morning-chain — KRX 는 다음 날 아침에 낸다) 뒤 재실행."
         )
         return 1
 

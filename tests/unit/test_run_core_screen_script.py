@@ -261,6 +261,16 @@ def test_script_allows_a_one_session_lag(tmp_path):
     assert rc == 0
 
 
+def test_the_lag_counts_krx_sessions_not_weekdays():
+    """2026-10-02(금) 가격 · 10-06(화) 밸류 마스터 — 10-05 는 대체공휴일이라 1세션 뒤처짐(월~금이면 2)."""
+    from scripts.run_core_screen import sessions_between
+
+    assert sessions_between("20261002", "20261006") == 1
+    assert sessions_between("20250910", "20250912") == 2
+    assert sessions_between("20261006", "20261006") == 0
+    assert sessions_between("20261006", "20261002") is None
+
+
 def test_measured_horizons_survive_when_the_screen_calendar_moves_past_them(tmp_path):
     """F17: 오래된 등재일이 스크린용 캘린더(최근 263거래일) 밖으로 밀려도 판정은 사라지지 않는다."""
     dates = _write_caches(tmp_path, trading_days=260, end="20240628")
