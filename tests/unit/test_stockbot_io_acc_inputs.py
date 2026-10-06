@@ -29,7 +29,6 @@ from stockbot_io.providers.kr.dart_index import (
     is_preliminary_earnings,
     periodic,
 )
-from stockbot_io.providers.kr.kis_acc import merge_flows, parse_flow_rows
 
 KST = timezone(timedelta(hours=9))
 DART_KEY = "fixture-dart-key-abcdef"
@@ -143,6 +142,27 @@ HALF_2026 = [
 ]
 
 
+def flow_cell(foreign: int | None, institution: int | None = 5, revision: int = 0) -> dict:
+    return {
+        "revision": revision,
+        "groups": {"foreign": {"net_qty": foreign}, "institution": {"net_qty": institution}},
+    }
+
+
+def flow_window(root, sessions_iso, cutoff_ns, tickers):
+    """`investor_flows` LIVE 창(DAT-29) — 마지막 5세션 외국인 +10, 그 앞 -3, 기관 +5, 모든 세션 덮임."""
+    cells = {
+        t: [flow_cell(10 if i >= len(sessions_iso) - 5 else -3) for i in range(len(sessions_iso))]
+        for t in tickers
+    }
+    return {
+        "sessions": list(sessions_iso),
+        "covered": [True] * len(sessions_iso),
+        "cells": cells,
+        "partitions": [("market=KR/period=2026-09", 3)],
+    }
+
+
 def flow_rows(end: date, n: int) -> list[dict]:
     rows = []
     day = end
@@ -234,10 +254,18 @@ def export_fixture(root: Path, market: str) -> None:
         shutil.copy(files[-1], dest / files[-1].name)
 
 
-def test_kr_snapshot_carries_dated_facts_and_complete_spans(tmp_path):
+def test_kr_snapshot_carries_dated_facts_and_complete_spans(tmp_path, monkeypatch):
+    monkeypatch.setattr(ingest_acc_inputs, "read_flow_window", flow_window)
     server = KrServer()
     code = ingest_acc_inputs.main(
-        ["--market", "KR", "--state-dir", str(tmp_path)],
+        [
+            "--market",
+            "KR",
+            "--state-dir",
+            str(tmp_path),
+            "--canonical-lake",
+            str(tmp_path / "canonical"),
+        ],
         client=httpx.Client(transport=httpx.MockTransport(server)),
         now_ns=lambda: NOW_KR,
         environ={"DART_API_KEY": DART_KEY, **KIS_ENV},
@@ -303,8 +331,12 @@ def test_kr_snapshot_carries_dated_facts_and_complete_spans(tmp_path):
     ]
     flows = entry["flows"]
     assert flows["complete_through"] == "2026-09-25"
-    assert flows["complete_from"] <= "2026-07-27", "backfilled past the 60-day window"
+    assert flows["complete_from"] <= "2026-07-27", "the window reaches past the 60-day window"
     assert flows["records"][-1] == {"date": "2026-09-25", "foreign": 10, "institution": 5}
+    # Flows come from the canonical dataset (DAT-29), never a per-code KIS call.
+    assert not any("FHPTJ04160001" in call for call in server.calls), server.calls
+    src = {s["source_id"]: s for s in doc["sources"]}
+    assert src["investor_flows"]["status"] == "OK" and src["investor_flows"]["revision"]
     assert (
         entry["coverage"]["report_dates"] == ["2026-08-01"] and entry["coverage"]["census"] is None
     )
@@ -314,7 +346,14 @@ def test_kr_snapshot_carries_dated_facts_and_complete_spans(tmp_path):
     server.calls.clear()
     assert (
         ingest_acc_inputs.main(
-            ["--market", "KR", "--state-dir", str(tmp_path)],
+            [
+                "--market",
+                "KR",
+                "--state-dir",
+                str(tmp_path),
+                "--canonical-lake",
+                str(tmp_path / "canonical"),
+            ],
             client=httpx.Client(transport=httpx.MockTransport(server)),
             now_ns=lambda: NOW_KR + 60_000_000_000,
             environ={"DART_API_KEY": DART_KEY, **KIS_ENV},
@@ -326,9 +365,17 @@ def test_kr_snapshot_carries_dated_facts_and_complete_spans(tmp_path):
     assert not any("list.json" in call for call in server.calls), server.calls
 
 
-def test_kr_without_kis_keys_marks_the_kis_inputs_missing(tmp_path):
+def test_kr_without_kis_keys_marks_the_kis_inputs_missing(tmp_path, monkeypatch):
+    monkeypatch.setattr(ingest_acc_inputs, "read_flow_window", flow_window)
     code = ingest_acc_inputs.main(
-        ["--market", "KR", "--state-dir", str(tmp_path)],
+        [
+            "--market",
+            "KR",
+            "--state-dir",
+            str(tmp_path),
+            "--canonical-lake",
+            str(tmp_path / "canonical"),
+        ],
         client=httpx.Client(transport=httpx.MockTransport(KrServer())),
         now_ns=lambda: NOW_KR,
         environ={"DART_API_KEY": DART_KEY},
@@ -336,7 +383,8 @@ def test_kr_without_kis_keys_marks_the_kis_inputs_missing(tmp_path):
     )
     assert code == 0
     entry = snapshot(tmp_path, "KR")["instruments"]["005930"]
-    assert entry["flows"]["status"] == "MISSING" and "KIS" in entry["flows"]["reason"]
+    # Flows no longer need the KIS key (the dataset holds them); coverage still does.
+    assert entry["flows"]["status"] == "PRESENT"
     assert entry["coverage"]["status"] == "MISSING"
     assert entry["financials"]["status"] == "PRESENT"
 
@@ -421,6 +469,17 @@ def test_a_preferred_takes_its_issuers_disclosures_with_the_link_stated(tmp_path
     assert "005935<005930" in link["detail"] and "['0220WL']" in link["detail"]
     # Delisted before the sample: no link, no entry.
     assert "005937" not in doc["instruments"]
+
+
+def test_a_preferred_never_takes_its_issuers_flows_from_the_dataset(tmp_path, monkeypatch):
+    """investor_flows 가 발행사 수급을 PRESENT 로 줘도 우선주(별도 증권)는 발행사 값을 받지 않는다."""
+    monkeypatch.setattr(ingest_acc_inputs, "read_flow_window", flow_window)
+    write_listing_history(tmp_path, LISTED)
+    doc = _kr_preferred_run(tmp_path, "--canonical-lake", str(tmp_path / "canonical"))
+    common, preferred = doc["instruments"]["005930"], doc["instruments"]["005935"]
+    assert common["flows"]["status"] == "PRESENT"
+    assert preferred["flows"]["status"] == "MISSING"
+    assert "005930" in preferred["flows"]["reason"]
 
 
 def test_a_preferred_whose_issuer_is_not_in_the_snapshot_stays_absent(tmp_path):
@@ -667,31 +726,6 @@ def test_classifiers_and_parsers():
 
     assert exact_eps(Decimal("1234.50")) == {"raw": 12345, "scale": 1}
     assert exact_eps(Decimal("-12")) == {"raw": -12, "scale": 0}
-    # A missing value cuts the series: only the part after it is contiguous and known.
-    rows = parse_flow_rows(
-        {
-            "output2": [
-                {"stck_bsop_date": "20260925", "frgn_ntby_qty": "1", "orgn_ntby_qty": "2"},
-                {"stck_bsop_date": "20260924", "frgn_ntby_qty": "", "orgn_ntby_qty": "2"},
-                {"stck_bsop_date": "20260923", "frgn_ntby_qty": "3", "orgn_ntby_qty": "4"},
-            ]
-        }
-    )
-    assert [r["date"] for r in rows] == ["2026-09-25"]
-    # Merging: only overlapping batches join; a newer disjoint batch restarts the history.
-    a = [
-        {"date": "2026-09-01", "foreign": 1, "institution": 1},
-        {"date": "2026-09-02", "foreign": 1, "institution": 1},
-    ]
-    b = [
-        {"date": "2026-09-02", "foreign": 1, "institution": 1},
-        {"date": "2026-09-03", "foreign": 2, "institution": 2},
-    ]
-    c = [{"date": "2026-09-10", "foreign": 5, "institution": 5}]
-    assert [r["date"] for r in merge_flows(a, b)[0]] == ["2026-09-01", "2026-09-02", "2026-09-03"]
-    assert merge_flows(a, c)[0] == c
-    changed = [{"date": "2026-09-02", "foreign": 9, "institution": 1}]
-    assert merge_flows(a, changed)[1] is True
 
 
 @pytest.mark.parametrize("argv", [["--as-of", "2026-09-26"], ["--as-of", "nope"]])
@@ -810,3 +844,63 @@ def test_the_lake_round_trip_through_the_installed_stockcore(tmp_path):
     assert json.loads(stockcore.acc_inputs_document(str(lake), "KR", name)) == json.loads(
         file.read_text(encoding="utf-8")
     )
+
+
+# ── flows from the canonical investor_flows dataset (DAT-29 ②) ──────────────
+
+
+def test_flow_blocks_read_a_window_honestly():
+    days = ["2026-09-21", "2026-09-22", "2026-09-23", "2026-09-24", "2026-09-25"]
+    window = {
+        "sessions": days,
+        "cells": {
+            # Did not trade on 09-23 (covered, no row) → 0, never a gap.
+            "000001": [flow_cell(1), flow_cell(2), "NO_TRADE", flow_cell(4), flow_cell(5)],
+            # 09-25 not ingested yet → the span ends 09-24, DEGRADED.
+            "000002": [flow_cell(1), flow_cell(2), flow_cell(3), flow_cell(4), None],
+            # An earlier uncovered session cuts the span: only what follows is contiguous.
+            "000003": [flow_cell(1), None, flow_cell(3), flow_cell(4), flow_cell(5)],
+            # A blank source field cuts the span too.
+            "000004": [flow_cell(1), flow_cell(None), flow_cell(3), flow_cell(4), flow_cell(5)],
+            # A restated session is DEGRADED.
+            "000005": [
+                flow_cell(1),
+                flow_cell(2),
+                flow_cell(3),
+                flow_cell(4),
+                flow_cell(5, revision=1),
+            ],
+            "000006": [None] * 5,
+        },
+    }
+    blocks = ingest_acc_inputs.flow_blocks(
+        window, ["000001", "000002", "000003", "000004", "000005", "000006"]
+    )
+    one = blocks["000001"]
+    assert (one["complete_from"], one["complete_through"], one["quality"]) == (
+        "2026-09-21",
+        "2026-09-25",
+        "HEALTHY",
+    )
+    assert one["records"][2] == {"date": "2026-09-23", "foreign": 0, "institution": 0}
+    two = blocks["000002"]
+    assert (two["complete_through"], two["quality"]) == ("2026-09-24", "DEGRADED")
+    assert blocks["000003"]["complete_from"] == "2026-09-23"
+    assert blocks["000004"]["complete_from"] == "2026-09-23"
+    assert blocks["000005"]["quality"] == "DEGRADED"
+    assert blocks["000006"]["status"] == "MISSING"
+
+
+def test_no_canonical_lake_is_missing_flows_not_zero(tmp_path):
+    code = ingest_acc_inputs.main(
+        ["--market", "KR", "--state-dir", str(tmp_path)],
+        client=httpx.Client(transport=httpx.MockTransport(KrServer())),
+        now_ns=lambda: NOW_KR,
+        environ={"DART_API_KEY": DART_KEY, **KIS_ENV},
+        sessions=sessions,
+    )
+    assert code == 0
+    doc = snapshot(tmp_path, "KR")
+    flows = doc["instruments"]["005930"]["flows"]
+    assert flows["status"] == "MISSING" and "canonical lake" in flows["reason"]
+    assert {s["source_id"]: s for s in doc["sources"]}["investor_flows"]["status"] == "MISSING"

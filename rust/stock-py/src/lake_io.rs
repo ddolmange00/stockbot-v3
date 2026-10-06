@@ -1863,6 +1863,115 @@ fn lake_read_rows(
     read_rows(py, root, dataset, partition, verify)
 }
 
+/// `investor_flows` 의 시점 읽기(`stock_lake::investor_flows::read_window`, DAT-29 ②) — 요청한 종목·세션 창.
+///
+/// `sessions` = `YYYY-MM-DD` 오름차순, `tickers` = `None` 이면 읽은 파티션의 모든 종목, `mode` = `"LIVE"`(적재 + 15분부터) ·
+/// `"RESEARCH"`(`BACKFILL` 행을 세션 정산 시각에 놓는다 — 결과에 `backfill_placed`). 돌려주는 dict:
+/// `sessions` · `covered`(세션마다 덮였는가 — 100종목 이상 행) · `complete_through` · `partitions`([(이름, generation)]) ·
+/// `backfill_placed` · `cells` = {종목: [세션마다 `None`(덮이지 않음 = 모름) | `"NO_TRADE"`(덮였고 행 없음 = 거래 없음) |
+/// {`flow_id`, `revision`, `acquisition`, `knowable_ns`, `backfill_placed`, `groups`: {군: {`buy_qty`, `sell_qty`,
+/// `net_qty`, `buy_value`, `sell_value`, `net_value`}}}]}. 금액 = 원(KRW), 수량 = 원 단위 주. 빈 원천 칸 = `None`.
+/// `groups` = 넘길 군 이름 목록(기본 = 15군).
+#[pyfunction]
+#[pyo3(signature = (root, sessions, cutoff_ns, *, tickers=None, mode="LIVE", groups=None))]
+fn investor_flows_window(
+    py: Python<'_>,
+    root: &str,
+    sessions: Vec<String>,
+    cutoff_ns: i64,
+    tickers: Option<Vec<String>>,
+    mode: &str,
+    groups: Option<Vec<String>>,
+) -> PyResult<Py<PyDict>> {
+    use stock_domain::canonical::INVESTOR_FLOW_GROUPS;
+    use stock_lake::investor_flows::{FlowCell, FlowReadMode, read_window};
+    // 넘길 군(기본 = 15군 전부) — 수천 종목 × 수십 세션을 읽는 소비자는 쓰는 군만 받는다.
+    let picked: Vec<(usize, &str)> = match &groups {
+        None => INVESTOR_FLOW_GROUPS.iter().copied().enumerate().collect(),
+        Some(names) => names
+            .iter()
+            .map(|n| {
+                INVESTOR_FLOW_GROUPS
+                    .iter()
+                    .position(|g| g == n)
+                    .map(|i| (i, INVESTOR_FLOW_GROUPS[i]))
+                    .ok_or_else(|| {
+                        PyValueError::new_err(format!("군 {n:?} 는 investor_flows 의 군이 아니다"))
+                    })
+            })
+            .collect::<PyResult<_>>()?,
+    };
+    let mode = match mode {
+        "LIVE" => FlowReadMode::Live,
+        "RESEARCH" => FlowReadMode::Research,
+        other => {
+            return Err(PyValueError::new_err(format!(
+                "mode {other:?} 는 LIVE 또는 RESEARCH 다"
+            )));
+        }
+    };
+    let days = sessions
+        .iter()
+        .map(|s| {
+            chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d")
+                .map_err(|_| PyValueError::new_err(format!("세션 {s:?} 는 YYYY-MM-DD 가 아니다")))
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    let root = Path::new(root);
+    let names: Option<Vec<&str>> = tickers
+        .as_ref()
+        .map(|t| t.iter().map(String::as_str).collect());
+    let window = py
+        .detach(|| read_window(root, names.as_deref(), &days, cutoff_ns, mode))
+        .map_err(PyRuntimeError::new_err)?;
+    let out = PyDict::new(py);
+    out.set_item("sessions", &sessions)?;
+    out.set_item("covered", &window.covered)?;
+    out.set_item(
+        "complete_through",
+        window
+            .complete_through()
+            .map(|d| d.format("%Y-%m-%d").to_string()),
+    )?;
+    out.set_item("partitions", &window.partitions)?;
+    out.set_item("backfill_placed", window.backfill_placed)?;
+    let cells = PyDict::new(py);
+    for (ticker, row) in &window.cells {
+        let list = pyo3::types::PyList::empty(py);
+        for cell in row {
+            match cell {
+                FlowCell::Unknown => list.append(py.None())?,
+                FlowCell::NoTrade => list.append("NO_TRADE")?,
+                FlowCell::Flow(flow) => {
+                    let item = PyDict::new(py);
+                    item.set_item("flow_id", &flow.flow_id)?;
+                    item.set_item("revision", flow.revision)?;
+                    item.set_item("acquisition", &flow.acquisition)?;
+                    item.set_item("knowable_ns", flow.knowable_ns)?;
+                    item.set_item("backfill_placed", flow.backfill_placed)?;
+                    let groups = PyDict::new(py);
+                    for (i, name) in &picked {
+                        let g = &flow.groups[*i];
+                        let gd = PyDict::new(py);
+                        gd.set_item("buy_qty", g.buy_qty)?;
+                        gd.set_item("sell_qty", g.sell_qty)?;
+                        gd.set_item("net_qty", g.net_qty())?;
+                        gd.set_item("buy_value", g.buy_value)?;
+                        gd.set_item("sell_value", g.sell_value)?;
+                        gd.set_item("net_value", g.net_value)?;
+                        groups.set_item(*name, gd)?;
+                    }
+                    item.set_item("groups", groups)?;
+                    list.append(item)?;
+                }
+            }
+        }
+        cells.set_item(ticker, list)?;
+    }
+    out.set_item("cells", cells)?;
+    Ok(out.unbind())
+}
+
 /// 커밋된 generation 의 행을 커밋 입력과 같은 표기로 읽는다(두 read 바인딩 공통).
 fn read_rows(
     py: Python<'_>,
@@ -2051,6 +2160,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(lake_read_bars, m)?)?;
     m.add_function(wrap_pyfunction!(lake_commit_rows, m)?)?;
     m.add_function(wrap_pyfunction!(lake_read_rows, m)?)?;
+    m.add_function(wrap_pyfunction!(investor_flows_window, m)?)?;
     m.add_function(wrap_pyfunction!(canonical_partition, m)?)?;
     m.add_function(wrap_pyfunction!(market_features_partition, m)?)?;
     m.add_function(wrap_pyfunction!(instrument_features_partition, m)?)?;

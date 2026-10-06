@@ -67,6 +67,7 @@ pub mod compaction;
 pub mod d1_session;
 pub mod daily_values;
 pub mod error;
+pub mod investor_flows;
 pub mod layout;
 pub mod manifest;
 pub mod price_basis;

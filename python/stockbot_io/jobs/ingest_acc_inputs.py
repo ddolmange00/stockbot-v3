@@ -22,7 +22,8 @@ KR (원천 → 입력):
 * ② 커버리지 증거 — KIS 투자의견(``FHKST663300C0``, 200일) 날짜. 보유율 = ``UNSUPPORTED``(종목별 기관 보유
   지분의 공개 원천 없음 — 외국인 보유율만 있다).
 * ③ 자사주 — DART 주요사항보고(``B``, 100일)의 직접 취득 결정 + ``tsstkAqDecsn`` 목적·기간 · 내부자 — 지분공시
-  (``D``)의 임원·주요주주 소유보고 날짜 · 수급 — KIS 종목별 투자자 일별(``FHPTJ04160001``) 이력 · 실적 발표 —
+  (``D``)의 임원·주요주주 소유보고 날짜 · 수급 — 정본 ``investor_flows``(DAT-29, ``--canonical-lake``, 기본 =
+  ``<state>/../lake/canonical``)의 외국인·기관 순매수 수량, LIVE 시점 한 번 읽기(61일 창, 덮인 연속 구간만) · 실적 발표 —
   정기보고서 제출일 + 거래소 공시(``I``)의 영업(잠정)실적 날짜(발표 전 저장한 추정치는 아직 없다 → ``null``).
 * §7-2 논지 무효화(대표님 확정 2026-09-27)의 공시 목록 — 주요사항보고(``B``)·거래소 공시(``I``)의 제목 그대로
   (날짜·제목·접수번호, 창 = 자사주와 같은 100일 ⊇ 90일). 차단 범주 판정은 호스트 커널이 한다
@@ -41,12 +42,12 @@ US: ① SEC ``companyfacts`` · ③ 내부자 = EDGAR Form 4 제출일 · 실적
 있어야 하는가).
 
 공시 목록은 날짜별 캐시(``<state>/acc_inputs/cache/<MARKET>/…``) — 접수가 닫힌 날은 한 번만 받는다. 재무제표·
-자사주 세부도 접수번호별 캐시, 수급은 종목별 연속 이력 캐시.
+자사주 세부도 접수번호별 캐시.
 
 권장 일정(등록은 운영): KR = 19:30 KST(DART 접수 마감·수급 확정 뒤) · US = 06:30 ET(전날 제출분 반영, 개장 전).
 호스트는 파일의 ``produced_at_ns`` + 120초 뒤에 그 스냅샷을 쓴다.
 
-자격 이름: KR ``DART_API_KEY`` + ``KIS_QUOTE_*``(없으면 수급·투자의견만 ``MISSING``), US ``SEC_USER_AGENT``.
+자격 이름: KR ``DART_API_KEY`` + ``KIS_QUOTE_*``(없으면 투자의견만 ``MISSING``), US ``SEC_USER_AGENT``.
 종료코드: 0 쓰기 완료 · 1 사용법·자격 · 2 원천 전체 실패(쓰지 않음) · 3 쓰기 실패.
 """
 
@@ -85,7 +86,7 @@ from ..providers.kr.dart_index import (
 )
 from ..providers.kr.dart_ownership import form_of
 from ..providers.kr.dart_statements import fetch_report, financials_input, period_end_of
-from ..providers.kr.kis_acc import FlowHistory, fetch_flow_rows, fetch_opinion_dates, merge_flows
+from ..providers.kr.kis_acc import fetch_opinion_dates
 from ..providers.us.sec_client import SecClient
 from ..providers.us.sec_facts import fetch_facts
 from ..providers.us.sec_facts import financials_input as us_financials
@@ -155,6 +156,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--no-lake", action="store_true", help="lake 에 쓰지 않는다")
     parser.add_argument(
+        "--canonical-lake",
+        help="수급(investor_flows)을 읽을 canonical lake. 기본 = --state-dir 가 `…/state` 이면 그 옆 `…/lake/canonical`",
+    )
+    parser.add_argument(
         "--no-json",
         action="store_true",
         help="JSON 파일을 쓰지 않는다 — 러너가 lake 에서 읽게 바뀐 뒤(`stock_analysis::acc_inputs`)",
@@ -166,6 +171,78 @@ def build_parser() -> argparse.ArgumentParser:
         help="원천 호출 없이 기존 acc_inputs.v1 파일들을 lake 에 옮기고 끝낸다(파일은 그대로 둔다)",
     )
     return parser
+
+
+def canonical_root_of(args: argparse.Namespace) -> Path | None:
+    """`--canonical-lake`, 또는 기본 `data/state` 옆 `data/lake/canonical`(수급 = `investor_flows`, DAT-29)."""
+    if args.canonical_lake:
+        return Path(args.canonical_lake)
+    state = Path(args.state_dir)
+    return state.parent / "lake" / "canonical" if state.name == "state" else None
+
+
+#: 수급 블록이 쓰는 군(`investor_flows`) — 레코드 `foreign`·`institution` = 그 군의 순매수 수량(주).
+FLOW_GROUPS = ("foreign", "institution")
+
+
+def read_flow_window(
+    root: Path, sessions: list[str], cutoff_ns: int, tickers: list[str]
+) -> dict[str, Any]:
+    """`investor_flows` 의 LIVE 창(`stockcore.investor_flows_window`) — 시험이 바꿔 끼운다."""
+    import stockcore
+
+    window = getattr(stockcore, "investor_flows_window", None)
+    if window is None:
+        raise RuntimeError("설치된 stockcore 에 investor_flows_window 가 없다(wheel 재설치 필요)")
+    return window(
+        str(root), sessions, cutoff_ns, tickers=tickers, mode="LIVE", groups=list(FLOW_GROUPS)
+    )
+
+
+def flow_blocks(window: Mapping[str, Any], codes: Sequence[str]) -> dict[str, dict[str, Any]]:
+    """창 → 종목마다 ``flows`` 블록(DAT-29 ②).
+
+    레코드 = 그 종목의 가장 최근 아는 세션(행 또는 거래 없음)부터 거슬러 아는 세션이 끊기지 않는 구간(모름 = 아직 적재
+    안 됐거나 그 세션을 쓴 수집이 이 종목을 묻지 않았다 — 0 이 아니다). 거래 없음(``NO_TRADE`` = 세션을 덮은 수집이 그 달
+    이 종목을 추적했는데 행이 없다) → 순매수 0(KIS 응답도 그날은 0 이었다). 한 군의 원천 칸이 비면 그 세션에서 구간을
+    끊는다. 품질 = 정정 revision 이 있거나 구간이 창의 마지막 세션에 닿지 않으면 DEGRADED.
+    """
+    sessions: list[str] = list(window["sessions"])
+    out: dict[str, dict[str, Any]] = {}
+    for code in codes:
+        cells = window["cells"].get(code) or [None] * len(sessions)
+        known = [i for i, cell in enumerate(cells) if cell is not None]
+        if not known:
+            out[code] = missing(
+                "investor_flows: 창 안에 아는 세션 없음 — 적재 전(정기 수집 18:40)이거나 이 종목을 묻지 않은 수집"
+            )
+            continue
+        end = known[-1]
+        start = end
+        while start > 0 and cells[start - 1] is not None:
+            start -= 1
+        records: list[dict[str, Any]] = []
+        revised = False
+        for i in range(start, end + 1):
+            cell = cells[i]
+            if cell == "NO_TRADE":
+                records.append({"date": sessions[i], "foreign": 0, "institution": 0})
+                continue
+            groups = cell["groups"]
+            foreign, institution = groups["foreign"]["net_qty"], groups["institution"]["net_qty"]
+            if foreign is None or institution is None:
+                records = []  # 원천이 비운 칸 — 그 앞은 이어진 구간이 아니다
+                continue
+            revised = revised or int(cell["revision"]) > 0
+            records.append({"date": sessions[i], "foreign": foreign, "institution": institution})
+        if not records:
+            out[code] = missing("investor_flows: 이어진 구간 없음(원천 칸이 빈 세션)")
+            continue
+        degraded = revised or end < len(sessions) - 1
+        out[code] = feed(
+            records[0]["date"], records[-1]["date"], records, "DEGRADED" if degraded else "HEALTHY"
+        )
+    return out
 
 
 def lake_root_of(args: argparse.Namespace) -> Path | None:
@@ -396,6 +473,7 @@ def run_kr(
     as_of: date,
     now_ns: Callable[[], int],
     log: JobLog,
+    sessions: Sessions = exchange_sessions,
 ) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, dict[str, Any]]]:
     cache = state_dir / "acc_inputs" / "cache" / "KR"
     dart = DartClient(env.get(args.api_key_env, ""), http, now_ns=now_ns)
@@ -444,8 +522,28 @@ def run_kr(
     statements = _Cache(cache / "dart_fs")
     buyback_cache = _Cache(cache / "dart_buyback")
     kis, kis_reason = _kis_client(env, http, state_dir)
-    history = FlowHistory(cache / "kis_flows")
     failures: dict[str, int] = defaultdict(int)
+    # ③ flows: the canonical investor_flows dataset (DAT-29 ②), one LIVE read for every code.
+    flow_root = canonical_root_of(args)
+    flow_sessions = [
+        day.isoformat() for day, _close in sessions("KR", as_of - timedelta(days=FLOW_DAYS), as_of)
+    ]
+    flow_partitions: list[Any] = []
+    if flow_root is None:
+        flows_of: dict[str, dict[str, Any]] = {
+            code: missing("canonical lake 없음 — investor_flows 를 읽지 못함") for code in codes
+        }
+        flow_reason: str | None = "canonical lake 없음"
+    else:
+        try:
+            window = read_flow_window(flow_root, flow_sessions, now_ns(), list(codes))
+            flows_of = flow_blocks(window, codes)
+            flow_partitions = list(window.get("partitions") or [])
+            flow_reason = None
+        except (RuntimeError, ValueError, OSError) as exc:
+            flows_of = {code: missing(f"investor_flows 읽기 실패: {exc}") for code in codes}
+            flow_reason = f"investor_flows 읽기 실패: {type(exc).__name__}"
+            failures["flows"] = len(codes)
     instruments: dict[str, dict[str, Any]] = {}
     for code in codes:
         rows = by_code[code]
@@ -555,31 +653,11 @@ def run_kr(
         entry["disclosures"] = feed(
             *span, [{"date": day, "title": title, "filing": rcept} for day, rcept, title in filed]
         )
-        # ③ flows and ② coverage (KIS).
+        # ③ flows (investor_flows, read above) and ② coverage (KIS).
+        entry["flows"] = flows_of[code]
         if kis is None:
-            entry["flows"] = missing(kis_reason or "KIS 시세 키 없음")
             entry["coverage"] = missing(kis_reason or "KIS 시세 키 없음")
         else:
-            try:
-                cached_rows = history.load(code)
-                merged, changed = merge_flows(cached_rows, fetch_flow_rows(kis, code, as_of))
-                if merged and merged[0]["date"] > (as_of - timedelta(days=FLOW_DAYS)).isoformat():
-                    older = fetch_flow_rows(kis, code, date.fromisoformat(merged[0]["date"]))
-                    merged, changed_older = merge_flows(merged, older)
-                    changed = changed or changed_older
-                history.store(code, merged)
-                if merged:
-                    entry["flows"] = feed(
-                        merged[0]["date"],
-                        merged[-1]["date"],
-                        merged,
-                        "DEGRADED" if changed else "HEALTHY",
-                    )
-                else:
-                    entry["flows"] = missing("수급 행 없음")
-            except ProviderError as exc:
-                failures["kis_flows"] += 1
-                entry["flows"] = missing(f"수급 조회 실패: {exc}")
             try:
                 dates = fetch_opinion_dates(kis, code, as_of - timedelta(days=COVERAGE_DAYS), as_of)
                 entry["coverage"] = present(
@@ -617,12 +695,21 @@ def run_kr(
             "revision": None,
         },
         {
-            "source_id": "kis_investor_daily+invest_opinion",
+            "source_id": "investor_flows",
+            "status": "MISSING" if flow_reason else "OK",
+            "detail": flow_reason
+            or f"canonical investor_flows LIVE · 파티션 {[name for name, _gen in flow_partitions]}",
+            "complete_from": flow_sessions[0] if flow_sessions else None,
+            "revision": _digest([f"{name}@{gen}" for name, gen in flow_partitions])
+            if flow_partitions
+            else None,
+        },
+        {
+            "source_id": "kis_invest_opinion",
             "status": "MISSING"
             if kis is None
-            else ("PARTIAL" if failures["kis_flows"] or failures["kis_opinion"] else "OK"),
-            "detail": kis_reason
-            or f"수급 실패 {failures['kis_flows']} · 투자의견 실패 {failures['kis_opinion']}",
+            else ("PARTIAL" if failures["kis_opinion"] else "OK"),
+            "detail": kis_reason or f"투자의견 실패 {failures['kis_opinion']}",
             "complete_from": None,
             "revision": None,
         },
@@ -823,10 +910,11 @@ def main(
         owned = client is None
         http = client if client is not None else httpx.Client(follow_redirects=False)
         try:
-            runner = run_kr if args.market == "KR" else run_us
             try:
-                sources, defaults, instruments = runner(
-                    args, env, http, state_dir, as_of, now_ns, log
+                sources, defaults, instruments = (
+                    run_kr(args, env, http, state_dir, as_of, now_ns, log, sessions)
+                    if args.market == "KR"
+                    else run_us(args, env, http, state_dir, as_of, now_ns, log)
                 )
             except (ProviderError, UniverseError, ValueError) as exc:
                 log(f"[{JOB}] {args.market} 원천 실패 — 쓰지 않음: {exc}")
