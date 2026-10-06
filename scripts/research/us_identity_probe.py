@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 import time
 from datetime import UTC, datetime
@@ -46,11 +45,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--env-file", required=True)
     ap.add_argument("--api-key-env", default="POLYGON_API_KEY")
     args = ap.parse_args(argv)
-    key = read_env_file(Path(args.env_file), [args.api_key_env]).get(args.api_key_env) or os.environ.get(
-        args.api_key_env
-    )
+    env_file = Path(args.env_file)
+    if not env_file.is_file():
+        print(f"env 파일 없음: {env_file}", file=sys.stderr)
+        return 1
+    key = read_env_file(env_file, [args.api_key_env]).get(args.api_key_env)
     if not key:
-        print(f"{args.api_key_env} 없음", file=sys.stderr)
+        print(f"{env_file} 에 {args.api_key_env} 가 없다(명시 env 파일만 읽는다 — AGENTS §4)", file=sys.stderr)
         return 1
     client = httpx.Client(base_url=BASE, headers={"Authorization": f"Bearer {key}"}, timeout=30.0)
     results: list[dict[str, Any]] = []
