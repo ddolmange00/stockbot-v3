@@ -1163,7 +1163,47 @@ def test_kr_producer_isolates_investor_schema_failure_from_price_and_bars(tmp_pa
 # ---------------------------------------------------------------------------
 
 
+def _flow_cell(trust: float = 1_695_857.0, registered: float = 8_413_406.0, *, flow_id: str = "kis:KR:005930:x:0") -> dict:
+    groups = {
+        group: {"net_qty": 10.0, "net_value": 10_000_000.0}
+        for group in (
+            "foreign", "foreign_registered", "foreign_unregistered", "individual", "institution",
+            "securities", "investment_trust", "private_fund", "bank", "insurance", "merchant_bank",
+            "pension", "other_corporation", "other_financial",
+        )
+    }
+    groups["investment_trust"] = {"net_qty": trust, "net_value": 21_000_000.0}
+    groups["foreign_registered"] = {"net_qty": registered, "net_value": 52_000_000.0}
+    return {"flow_id": flow_id, "revision": 0, "groups": groups}
+
+
+class _FlowWindow:
+    """``stockcore.investor_flows_window`` 대역 — 묻는 세션 전부 행(마지막 세션 직전은 거래 없음)."""
+
+    def __init__(self, *, missing_last: int = 0, empty: bool = False, hole_at: int | None = None) -> None:
+        self.calls: list[dict] = []
+        self.missing_last = missing_last
+        self.empty = empty
+        self.hole_at = hole_at
+
+    def __call__(self, root, sessions, cutoff_ns, *, tickers, mode, groups):
+        self.calls.append(
+            {"root": root, "sessions": list(sessions), "cutoff_ns": cutoff_ns, "tickers": tickers, "mode": mode, "groups": groups}
+        )
+        cells = []
+        for i, day in enumerate(sessions):
+            if self.empty or i >= len(sessions) - self.missing_last or i == self.hole_at:
+                cells.append(None)
+            elif i == len(sessions) - 2 - self.missing_last:
+                cells.append("NO_TRADE")
+            else:
+                cells.append(_flow_cell(flow_id=f"kis:KR:005930:{day}:0"))
+        return {"sessions": list(sessions), "covered": [True] * len(sessions), "cells": dict.fromkeys(tickers, cells)}
+
+
 def _produce(tmp_path, quote, **kwargs):
+    kwargs.setdefault("lake_root", tmp_path / "lake")
+    kwargs.setdefault("investor_flows_window_fn", _FlowWindow())
     return produce_kr_company_analysis(
         CompanyAnalysisRequest(
             symbol="005930", market="KR", fallback_name="삼성전자",
@@ -1243,8 +1283,11 @@ def test_kr_producer_persists_consensus_investor_flow_and_short_flow(tmp_path) -
 
     assert analysis.investor_flow is not None
     assert analysis.investor_flow.decomposed is True
+    assert analysis.investor_flow.source == "investor_flows"
+    assert analysis.investor_flow.value_unit == "KRW"
     assert analysis.investor_flow.rows[-1].investment_trust_net_qty == 1_695_857.0
     assert analysis.investor_flow.rows[-1].foreign_registered_net_qty == 8_413_406.0
+    assert analysis.investor_flow.rows[-1].close is None  # 데이터셋 밖 — 수정주가 일봉과 섞지 않는다
     assert analysis.evidence.section("investor_flow").health.value == "LIVE"
 
     assert analysis.short_flow is not None
@@ -1259,22 +1302,55 @@ def test_kr_producer_persists_consensus_investor_flow_and_short_flow(tmp_path) -
         assert name not in analysis.missing_capabilities
 
 
-def test_kr_producer_asks_the_decomposed_tr_for_the_last_completed_trading_day(tmp_path) -> None:
-    """휴장일 날짜로 부르면 분해 TR 이 실패한다(실측) — 이미 받은 일봉의 마지막 날짜를 쓴다."""
+def test_kr_producer_reads_investor_flows_for_the_completed_sessions(tmp_path) -> None:
+    """수급 = 정본 investor_flows(DAT-29 ②) — KIS 수급 TR 0콜, 세션 = 완료 일봉 날짜(진행봉 제외), LIVE · 기준 시각."""
     quote = _FakeQuoteClient()
-    seen: list[str] = []
-    original_query = quote.query
+    window = _FlowWindow()
+    analysis = _produce(tmp_path, quote, investor_flows_window_fn=window)
 
-    def query(*, tr_id: str, path: str, params: dict[str, str]):
-        if path.endswith("investor-trade-by-stock-daily"):
-            seen.append(params["FID_INPUT_DATE_1"])
-        return original_query(tr_id=tr_id, path=path, params=params)
+    [call] = window.calls
+    assert call["sessions"][-1] == "2026-07-29"  # 7/30 10시 KST의 당일 진행봉은 묻지 않는다
+    assert len(call["sessions"]) == 30
+    assert call["mode"] == "LIVE" and call["tickers"] == ["005930"]
+    assert call["cutoff_ns"] == int(datetime(2026, 7, 30, 1, 0, tzinfo=UTC).timestamp()) * 1_000_000_000
+    assert call["root"] == str(tmp_path / "lake")
+    assert "other" not in call["groups"] and len(call["groups"]) == 14
+    assert not any(path.endswith("investor-trade-by-stock-daily") for path in quote.calls)
+    rows = analysis.investor_flow.rows
+    assert len(rows) == 30
+    # 거래 없음 = 14군 0(모름이 아니다).
+    assert rows[-2].foreign_net_qty == 0.0 and rows[-2].pension_net_value == 0.0
 
-    quote.query = query
-    analysis = _produce(tmp_path, quote)
 
-    assert seen == ["20260729"]  # 7/30 10시 KST의 당일 진행봉을 정산 완료일로 쓰지 않음
-    assert analysis.investor_flow.decomposed is True
+def test_kr_investor_flow_not_yet_ingested_is_stale_not_zero(tmp_path) -> None:
+    analysis = _produce(tmp_path, _FakeQuoteClient(), investor_flows_window_fn=_FlowWindow(missing_last=2))
+    rows = analysis.investor_flow.rows
+    assert rows[-1].date == "2026-07-27"
+    section = analysis.evidence.section("investor_flow")
+    assert section.health.value == "STALE"
+    assert "2026-07-27" in section.blank_reason and "2개" in section.blank_reason
+
+
+def test_kr_investor_flow_cut_by_an_unknown_session_says_how_short_it_is(tmp_path) -> None:
+    window = _FlowWindow(hole_at=19)
+    analysis = _produce(tmp_path, _FakeQuoteClient(), investor_flows_window_fn=window)
+    sessions = window.calls[0]["sessions"]
+    rows = analysis.investor_flow.rows
+    assert len(rows) == 10 and rows[0].date == sessions[20]
+    section = analysis.evidence.section("investor_flow")
+    assert section.health.value == "LIVE"  # 최근은 다 있다 — 과거가 끊겼을 뿐
+    assert section.coverage == 10 / 30
+    assert f"{sessions[19]} 모름" in section.blank_reason and "(10/30)" in section.blank_reason
+
+
+def test_kr_investor_flow_without_a_known_session_or_lake_is_missing(tmp_path) -> None:
+    empty = _produce(tmp_path / "a", _FakeQuoteClient(), investor_flows_window_fn=_FlowWindow(empty=True))
+    assert empty.investor_flow is None
+    assert "investor_flows" in empty.evidence.section("investor_flow").blank_reason
+    no_lake = _produce(tmp_path / "b", _FakeQuoteClient(), lake_root=None)
+    assert no_lake.investor_flow is None
+    assert "canonical lake" in no_lake.evidence.section("investor_flow").blank_reason
+    assert "investor_flow" in no_lake.missing_capabilities
 
 
 def test_kr_producer_isolates_each_research_axis_failure(tmp_path) -> None:
@@ -1405,12 +1481,11 @@ def test_kr_analysis_kis_call_budget_is_bounded(tmp_path) -> None:
         "inquire-investor": 1,                # ownership 1일 스냅샷(기존)
         "invest-opinion": 1,                  # 컨센서스 원장
         "invest-opbysec": 1,                  # 컨센서스 보강
-        "investor-trade-by-stock-daily": 1,   # 수급 분해
         "daily-short-sale": 1,                # 공매도 거래 시계열
         "daily-loan-trans": 1,                # 대차 시계열
         "daily-credit-balance": 1,            # 신용잔고 시계열(2026-08-02 추가)
     }
-    assert sum(counts.values()) == 40
+    assert sum(counts.values()) == 39  # 수급 분해는 investor_flows 데이터셋(0콜)
     assert quote.minute_market_divs.count("J") == 20
     assert quote.minute_market_divs.count("NX") == 4
     assert sum(counts.values()) - counts["inquire-time-dailychartprice"] <= 22
@@ -1442,26 +1517,6 @@ def test_kr_analysis_dart_call_budget_is_bounded(tmp_path) -> None:
     _produce(tmp_path, _FakeQuoteClient(), dart_get_json=get_json)
     # 같은 창의 두 번째 분석은 요청키 캐시가 받아 지배구조 콜이 0 이다(콜 예산의 실효 상한).
     assert [name for name in urls if name in governance] == []
-
-
-def test_kr_analysis_adds_one_call_when_the_decomposed_supply_tr_fails(tmp_path) -> None:
-    quote = _FakeQuoteClient()
-    original_query = quote.query
-
-    def query(*, tr_id: str, path: str, params: dict[str, str]):
-        if path.endswith("investor-trade-by-stock-daily"):
-            quote.calls.append(path)
-            raise RuntimeError("KIS rt_cd=2 msg_cd=OPSQ2001")
-        return original_query(tr_id=tr_id, path=path, params=params)
-
-    quote.query = query
-    analysis = _produce(tmp_path, quote)
-
-    counts = collections.Counter(path.rsplit("/", 1)[-1] for path in quote.calls)
-    assert counts["inquire-investor"] == 2  # ownership 1 + 3분류 폴백 1
-    assert sum(counts.values()) == 41
-    assert analysis.investor_flow.decomposed is False
-    assert "3분류" in analysis.evidence.section("investor_flow").blank_reason
 
 
 # ---------------------------------------------------------------------------

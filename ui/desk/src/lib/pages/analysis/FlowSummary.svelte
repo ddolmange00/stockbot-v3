@@ -53,9 +53,14 @@
     if (daily.length) return daily as unknown as Row[];
     return rowsOf(body.investor_flow.value, 'rows');
   });
-  const investorMillion = $derived(
-    body.investor_daily?.rows.length ? body.investor_daily.value_unit === 'KIS_TR_PBMN' : field(body.investor_flow.value, 'value_unit') === 'KIS_TR_PBMN',
-  );
+  /** 금액 → 백만원 배수: KIS 원문(백만원) = 1 · 정본 investor_flows(원, DAT-29) = 10⁻⁶ · 그 밖 = 금액 표기 안 함(수량으로). */
+  const investorScale = $derived.by((): number | null => {
+    const u = body.investor_daily?.rows.length ? body.investor_daily.value_unit : field(body.investor_flow.value, 'value_unit');
+    return u === 'KIS_TR_PBMN' ? 1 : u === 'KRW' ? 1e-6 : null;
+  });
+  const investorMillion = $derived(investorScale !== null);
+  /** 금액 칸 → 백만원(자리만 옮김). */
+  const million = (v: number | null): number | null => (v === null || investorScale === null ? null : v * investorScale);
   const lastInv = $derived(investorRows.at(-1) ?? null);
   const sale = $derived(rowsOf(body.short_flow.value, 'sale_rows'));
   const loan = $derived(rowsOf(body.short_flow.value, 'loan_rows'));
@@ -66,14 +71,16 @@
   const si = $derived(valueOf(body.short_interest));
   const io = $derived(market === 'US' ? valueOf(body.institutional_ownership) : null);
 
-  const line = (rows: Row[], k: string) => rows.map((r) => ({ x: str(r, 'date') ?? '', y: num(r, k) })).filter((p) => p.x);
+  const line = (rows: Row[], k: string, scale = 1) =>
+    rows.map((r) => ({ x: str(r, 'date') ?? '', y: ((y) => (y === null ? null : y * scale))(num(r, k)) })).filter((p) => p.x);
   const invSeries = $derived.by((): LineSeries[] => {
     if (!investorRows.length) return [];
     const k = investorMillion ? 'value' : 'qty';
+    const scale = investorScale ?? 1;
     return [
-      { id: 'f', label: '외국인', points: line(investorRows, `foreign_net_${k}`), tone: 'accent' },
-      { id: 'i', label: '기관', points: line(investorRows, `institution_net_${k}`), tone: 'ink' },
-      { id: 'p', label: '개인', points: line(investorRows, `individual_net_${k}`), tone: 'muted' },
+      { id: 'f', label: '외국인', points: line(investorRows, `foreign_net_${k}`, scale), tone: 'accent' },
+      { id: 'i', label: '기관', points: line(investorRows, `institution_net_${k}`, scale), tone: 'ink' },
+      { id: 'p', label: '개인', points: line(investorRows, `individual_net_${k}`, scale), tone: 'muted' },
     ];
   });
   const saleSeries = $derived<LineSeries[]>(sale.length > 1 ? [{ id: 's', label: '공매도 거래 비중', points: line(sale, 'short_volume_ratio_pct'), tone: 'warn' }] : []);
@@ -89,10 +96,10 @@
       <div class="row">
         <dt>투자자 순매수 <span class="d">{md(str(lastInv, 'date') ?? '')}</span></dt>
         <dd>
-          <span>외국인 <b class:up={(num(lastInv, 'foreign_net_qty') ?? 0) > 0} class:down={(num(lastInv, 'foreign_net_qty') ?? 0) < 0}>{investorMillion ? krwM(num(lastInv, 'foreign_net_value')) : signedQty(num(lastInv, 'foreign_net_qty'))}</b></span>
-          <span>기관 <b class:up={(num(lastInv, 'institution_net_qty') ?? 0) > 0} class:down={(num(lastInv, 'institution_net_qty') ?? 0) < 0}>{investorMillion ? krwM(num(lastInv, 'institution_net_value')) : signedQty(num(lastInv, 'institution_net_qty'))}</b></span>
-          <span>개인 <b class:up={(num(lastInv, 'individual_net_qty') ?? 0) > 0} class:down={(num(lastInv, 'individual_net_qty') ?? 0) < 0}>{investorMillion ? krwM(num(lastInv, 'individual_net_value')) : signedQty(num(lastInv, 'individual_net_qty'))}</b></span>
-          {#if num(lastInv, 'pension_net_qty') !== null}<span class="dim">연기금 {investorMillion ? krwM(num(lastInv, 'pension_net_value')) : signedQty(num(lastInv, 'pension_net_qty'))}</span>{/if}
+          <span>외국인 <b class:up={(num(lastInv, 'foreign_net_qty') ?? 0) > 0} class:down={(num(lastInv, 'foreign_net_qty') ?? 0) < 0}>{investorMillion ? krwM(million(num(lastInv, 'foreign_net_value'))) : signedQty(num(lastInv, 'foreign_net_qty'))}</b></span>
+          <span>기관 <b class:up={(num(lastInv, 'institution_net_qty') ?? 0) > 0} class:down={(num(lastInv, 'institution_net_qty') ?? 0) < 0}>{investorMillion ? krwM(million(num(lastInv, 'institution_net_value'))) : signedQty(num(lastInv, 'institution_net_qty'))}</b></span>
+          <span>개인 <b class:up={(num(lastInv, 'individual_net_qty') ?? 0) > 0} class:down={(num(lastInv, 'individual_net_qty') ?? 0) < 0}>{investorMillion ? krwM(million(num(lastInv, 'individual_net_value'))) : signedQty(num(lastInv, 'individual_net_qty'))}</b></span>
+          {#if num(lastInv, 'pension_net_qty') !== null}<span class="dim">연기금 {investorMillion ? krwM(million(num(lastInv, 'pension_net_value'))) : signedQty(num(lastInv, 'pension_net_qty'))}</span>{/if}
         </dd>
       </div>
     {/if}

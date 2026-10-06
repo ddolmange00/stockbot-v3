@@ -14,7 +14,7 @@
   const est = $derived(body.investor_estimate);
   const rows = $derived(daily ? [...daily.rows].reverse() : []);
   const qty = (v: number | null) => (v === null ? '—' : `${v > 0 ? '+' : v < 0 ? '−' : ''}${numberText(Math.abs(v))}`);
-  const unit = (u: string | null) => (u === 'KIS_TR_PBMN' ? '백만원' : (u ?? '단위 미상'));
+  const unit = (u: string | null) => (u === 'KIS_TR_PBMN' ? '백만원' : u === 'KRW' ? '원' : (u ?? '단위 미상'));
 </script>
 
 <div class="panel">

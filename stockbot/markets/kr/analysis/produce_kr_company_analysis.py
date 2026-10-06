@@ -80,12 +80,18 @@ from stockbot.markets.kr.sources.fnspace_consensus import (
 from stockbot.markets.kr.sources.fnspace_consensus import (
     fetch_fnspace_consensus,
 )
+from stockbot.markets.kr.sources.investor_flows_dataset import SOURCE as INVESTOR_FLOW_SOURCE
+from stockbot.markets.kr.sources.investor_flows_dataset import (
+    read_series_window as read_investor_flow_window,
+)
+from stockbot.markets.kr.sources.investor_flows_dataset import (
+    series_rows as investor_flow_series_rows,
+)
 from stockbot.markets.kr.sources.kis_research_axes import (
     CREDIT_BALANCE_TR_ID,
     LOAN_TRANS_TR_ID,
     fetch_consensus_opinions,
     fetch_credit_balances,
-    fetch_investor_flow_rows,
     fetch_loan_balances,
     fetch_short_sale_rows,
 )
@@ -143,6 +149,8 @@ _DAILY_LOOKBACK_DAYS = 1500
 _DAILY_MAX_PAGES = 10
 # 이 분석의 일봉 시리즈 원천 표기 — 저장본 재사용은 이 원천의 저장본만 잇는다.
 _DAILY_SOURCE = "kis_daily_history"
+#: 종목 분석 일별 수급의 세션 수(지금까지의 KIS 1콜 30행과 같다).
+_INVESTOR_FLOW_SESSIONS = 30
 
 # 리포트 심화 3축 조회 창(온디맨드 분석 전용 — 스캔 경로는 이 loader 를 쓰지 않는다).
 # 컨센서스: 1년. 증권사 목표주가는 분기~반기 주기로 갱신돼 1년이면 대부분의 커버리지 증권사가
@@ -471,6 +479,9 @@ def produce_kr_company_analysis(
     concurrent_sections: bool = True,
     # 과거 세션 1분봉을 KIS 대신 읽을 canonical lake 루트(``bars/market=KR/tf=M1``). None = 전부 KIS.
     lake_root: str | Path | None = None,
+    # 일별 투자자 수급은 같은 lake 의 ``investor_flows`` 에서 읽는다(DAT-29 ②). 시험이 창 함수를 바꿔 끼운다
+    # (None = 설치된 ``stockcore.investor_flows_window``).
+    investor_flows_window_fn: Callable[..., dict] | None = None,
 ) -> CompanyAnalysis:
     """Produce and atomically store one partial-failure-isolated KR analysis revision."""
     if request.market != "KR":
@@ -1290,11 +1301,12 @@ def produce_kr_company_analysis(
     def kis_market_loader(inner: CompanyAnalysisRequest):
         return load_kis_market(inner)[0]
 
-    def last_trading_date(inner: CompanyAnalysisRequest) -> str:
+    def completed_sessions(inner: CompanyAnalysisRequest) -> list[str]:
         """Same actual completion policy as indicators, using the memoized daily fetch only.
 
         Missing bars/calendar cannot turn the request date or a forming last row into a
         completed settlement date. No additional provider/network request is made.
+        Returns the completed bars' dates (YYYY-MM-DD, ascending).
         """
         bars = _daily_stage(inner)[2]
         raw = build_chart_series(
@@ -1304,7 +1316,10 @@ def produce_kr_company_analysis(
         completed, basis = completed_daily_series(raw)
         if completed is None:
             raise SectionUnavailable(basis.blank_reason or "완료 거래일 확인 불가")
-        return completed.bars[-1].date.replace("-", "")
+        return [bar.date for bar in completed.bars]
+
+    def last_trading_date(inner: CompanyAnalysisRequest) -> str:
+        return completed_sessions(inner)[-1].replace("-", "")
 
     def consensus_loader(inner: CompanyAnalysisRequest):
         start = (cutoff_kst - timedelta(days=_CONSENSUS_LOOKBACK_DAYS)).strftime("%Y%m%d")
@@ -1421,36 +1436,52 @@ def produce_kr_company_analysis(
         )
 
     def investor_flow_loader(inner: CompanyAnalysisRequest):
-        rows, source_tr, decomposed = fetch_investor_flow_rows(
-            quote_client, inner.symbol, last_trading_date(inner)
-        )
-        if not rows:
-            raise SectionNoData("KIS 투자자 매매 시계열 조회 결과 데이터 없음")
-        revision = "kis_investor_flow_" + hashlib.sha256(
-            (
-                f"{inner.symbol}|{source_tr}|{rows[0].date}|{rows[-1].date}|"
-                f"{len(rows)}|{rows[-1].foreign_net_value}|{rows[-1].institution_net_value}"
-            ).encode()
-        ).hexdigest()[:24]
+        # 정본 investor_flows 데이터셋(DAT-29 ②) — KIS 를 부르지 않는다. 세션 = 이미 확정한 완료 일봉 날짜.
+        if lake_root is None:
+            raise SectionUnavailable("canonical lake 미지정 — investor_flows 를 읽을 수 없음")
+        sessions = completed_sessions(inner)[-_INVESTOR_FLOW_SESSIONS:]
+        flow_cutoff = datetime.fromisoformat(inner.pit_cutoff)
+        cutoff_ns = int(flow_cutoff.timestamp()) * 1_000_000_000 + flow_cutoff.microsecond * 1_000
+        try:
+            window = read_investor_flow_window(
+                lake_root, inner.symbol, sessions, cutoff_ns, window_fn=investor_flows_window_fn
+            )
+        except (RuntimeError, ValueError, OSError) as exc:
+            raise SectionUnavailable(f"investor_flows 읽기 실패: {exc}") from exc
+        rows, revision = investor_flow_series_rows(window, inner.symbol)
+        if not rows or revision is None:
+            raise SectionNoData(
+                "investor_flows 에 이 종목의 아는 세션이 없음 — 적재 전(정기 수집 18:40)이거나 수집 대상 밖"
+            )
+        behind = len(sessions) - 1 - sessions.index(rows[-1].date)
+        start = sessions.index(rows[0].date)
+        gaps: list[str] = []
+        if behind:
+            gaps.append(f"investor_flows {rows[-1].date} 까지 — 그 뒤 완료 세션 {behind}개 적재 전")
+        if start:
+            # 짧은 시계열을 온전한 것으로 읽지 않게: 끊긴 세션과 구간을 적는다.
+            gaps.append(
+                f"연속 구간 {rows[0].date}~{rows[-1].date}({len(rows)}/{len(sessions)}) — "
+                f"{sessions[start - 1]} 모름(적재 전이거나 묻지 않은 수집)"
+            )
         return SectionLoad(
             evidence=SourceEvidence(
-                source=f"kis_{source_tr}",
+                source=INVESTOR_FLOW_SOURCE,
                 section="investor_flow",
                 revision=revision,
                 member_revisions=(revision,),
                 as_of=inner.pit_cutoff,
-                health=EvidenceHealth.LIVE,
-                coverage=1.0,
-                blank_reason=(
-                    None if decomposed else "기관 분해 TR 실패 — 외국인/기관/개인 3분류로 폴백"
-                ),
+                health=EvidenceHealth.STALE if behind else EvidenceHealth.LIVE,
+                coverage=len(rows) / len(sessions),
+                blank_reason=" · ".join(gaps) or None,
             ),
             payload=InvestorFlowSeries(
                 as_of=inner.pit_cutoff,
                 source_revision=revision,
-                source=source_tr,
+                source=INVESTOR_FLOW_SOURCE,
                 rows=rows,
-                decomposed=decomposed,
+                decomposed=True,
+                value_unit="KRW",
             ),
         )
 
