@@ -9,7 +9,10 @@
 #     최대 3회, 한 HL 에 1회(KR 만 — US 장부는 피라미딩 미집행).
 #   - 청산 = STRUCTURE_LADDER_V1: ③ 손절선 · ③.42 역신호 · 구조 손절선 상향 · 본절 · 불타기 · (재시나리오 NOT_READY).
 #     X 종가 확인 이탈(EXIT_BY_AVG)·H 장중 터치·block 공시 청산은 1.3.0 그대로.
-#   - 값은 모두 [U] 사전등록(관리 시뮬 `scripts/research/acc_management_sim.py` C2 안), Shadow 에서 다시 잰다.
+#   - 값은 모두 [U] 사전등록. 구조 트레일(HL − 0.3 ATR)·1.5R 폴백 본절·HL 뒤 재돌파 불타기는 관리 시뮬
+#     (`scripts/research/acc_management_sim.py` C2 안)과 같다. H1 본절 단계·과열 게이트(EMA20 + 3 ATR)·
+#     본절 = 평단 + 왕복비용·결정가 > 직전 스윙 고점 조건은 시뮬에 없던 추가 조건이라 Shadow 에서 처음 잰다.
+#     ladder_breakeven_cost_bps 30 은 KR 왕복 기준(US 약 0.6 % 는 시장별 키 전까지 낮게 잡힘).
 #   1.0.0~1.3.0 은 그대로 남고 기존 lot 은 진입 시점 패키지에 고정된다. 활성화 전환은 배포 결정이다.
 #
 # 1.3.0 (2026-10-04, STRATEGY.md §4-1 무효화 모델, PLAN STR-27): 1.2.0 의 발견·진입 확인 guard 위에
