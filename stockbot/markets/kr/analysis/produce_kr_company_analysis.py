@@ -6,7 +6,7 @@ import logging
 import math
 import re
 import threading
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 from datetime import time as dt_time
@@ -205,6 +205,36 @@ _NXT_MORNING_CLOSE, _NXT_AFTER_OPEN = dt_time(8, 50), dt_time(15, 40)
 # 한화→한화3우B. 코드 규칙은 앞 5자리 공유(005930/005935 · 000880/00088K)라 이름과 코드 두 축을
 # 모두 맞춘 종목만 우선주로 인정한다(이름만 맞는 동명이인 오탐 차단).
 _PREFERRED_NAME_SUFFIX = re.compile(r"\d*우[A-Z]?")
+
+
+def preferred_issuer_code(rows: Mapping[str, KisSectorRow], symbol: str) -> str | None:
+    """우선주면 그 발행사 보통주 코드, 아니면 None — 위 이름·코드 두 축 규칙의 역방향(우선주 → 보통주)."""
+    row = rows.get(symbol)
+    if row is None or not row.name:
+        return None
+    for code, base in rows.items():
+        if (
+            code != symbol
+            and code[:5] == symbol[:5]
+            and base.name
+            and re.fullmatch(f"{re.escape(base.name)}{_PREFERRED_NAME_SUFFIX.pattern}", row.name)
+        ):
+            return code
+    return None
+
+
+class PreferredShareNotAnalyzed(LookupError):
+    """우선주: OpenDART 상장사 매핑은 발행사 보통주 코드만 갖는다(2026-10-06 실측 — 002790 있음 ·
+    002795 없음). 우선주를 발행사 공시로 분석할지·제외할지는 대표님 결정 대기라 이 경로는 분석하지 않고
+    사유를 남긴다. 메시지는 종목 코드만 담는다(job detail 로 그대로 나간다)."""
+
+    def __init__(self, symbol: str, issuer: str) -> None:
+        self.symbol = symbol
+        self.issuer = issuer
+        super().__init__(
+            f"우선주 {symbol}: OpenDART 공시는 발행사 보통주 {issuer} 기준 — "
+            "우선주 분석 경로 미정(대표님 결정 대기)"
+        )
 
 # 동종 시총 순위를 만들 소스가 아예 주입되지 않은 경우의 사유(후보 pin 재분석·구 호출부).
 _RANK_NO_SOURCE = (
@@ -1788,4 +1818,4 @@ def produce_kr_company_analysis(
     )
 
 
-__all__ = ["produce_kr_company_analysis"]
+__all__ = ["PreferredShareNotAnalyzed", "preferred_issuer_code", "produce_kr_company_analysis"]

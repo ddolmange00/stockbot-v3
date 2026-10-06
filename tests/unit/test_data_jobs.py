@@ -777,6 +777,51 @@ def test_company_analysis_refreshes_only_stale_names_once_per_day(in_process):
     assert ran == []
 
 
+def test_company_analysis_preferred_share_is_not_a_provider_failure(in_process):
+    """A preferred share (OpenDART maps its issuer's common code only) closes FAILED with its reason
+    and does not turn the batch exit into EXIT_PROVIDER; a real provider failure still does."""
+    from stockbot.analysis.analyze_symbol_jobs import AnalyzeSymbolJobStore
+    from stockbot.markets.kr.analysis.produce_kr_company_analysis import PreferredShareNotAnalyzed
+    from stockbot.shared.paths import watchlist_path
+    from stockbot.shared.watchlist import WatchlistCurationStore, add_registration
+
+    module = _load("company_analysis")
+    state, observe = in_process / "state", in_process / "observe"
+    records: dict = {}
+    for symbol in ("005930", "005935"):
+        records = add_registration(records, symbol, "manual", "test", on_date="2026-09-25")
+    WatchlistCurationStore(watchlist_path(state)).save(records)
+    now = datetime(2026, 9, 28, 0, 30, tzinfo=UTC)
+    env = _env_file(in_process / "trade.env", {
+        "DATA_STATE_DIR": str(state), "DATA_OBSERVE_DIR": str(observe),
+        "DASHBOARD_STATE_DIR": str(state), "KIS_APP_KEY": "main",
+    })
+    store = AnalyzeSymbolJobStore(state)
+    broken: set[str] = set()
+
+    def run(request_id: str) -> None:
+        store.start(request_id, started_at=now.isoformat())
+        if "005935" in request_id:
+            exc: Exception = PreferredShareNotAnalyzed("005935", "005930")
+        elif request_id in broken:
+            exc = RuntimeError("provider down")
+        else:
+            store.succeed(request_id, completed_at=now.isoformat(), analysis_id="a",
+                          analysis_revision="r", evidence_set_id="e", surface_snapshot="s")
+            return
+        store.fail(request_id, completed_at=now.isoformat(), detail=f"ANALYSIS_FAILED: {exc}")
+        raise exc
+
+    argv = ["--market", "KR", "--cwd", str(in_process), "--env-file", str(env), "--limit", "5"]
+    assert module.main(argv, now=now, runner=run) == _common.EXIT_OK
+    preferred = store.load("data-analyze-kr-005935-20260928")
+    assert preferred is not None and "005930" in (preferred.detail or "")
+    # The next trading day, a provider failure beside the preferred share is still EXIT_PROVIDER.
+    broken.add("data-analyze-kr-005930-20260929")
+    later = now + timedelta(days=1)
+    assert module.main(argv, now=later, runner=run) == _common.EXIT_PROVIDER
+
+
 def test_company_analysis_refreshes_the_current_population_within_the_daily_budget(in_process):
     """10-04 audit: the KR batch saw only the watchlist (candidate files stopped 09-25) and the log
     always said left=0. Now: runner holdings → live candidates → desk demand → watchlist → … →

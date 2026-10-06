@@ -39,6 +39,7 @@ from tests.unit.test_produce_company_analysis import _IdentityLoader
 from tests.unit.test_produce_kr_company_analysis import (
     _dart_get_json,
     _FakeQuoteClient,
+    _taxonomy_with_preferred,
 )
 
 
@@ -398,6 +399,62 @@ def test_analyze_once_missing_dart_mapping_stops_before_kis_query(tmp_path) -> N
         )
 
     assert quote.calls == []
+
+
+def test_preferred_share_without_dart_mapping_fails_with_its_issuer(tmp_path, monkeypatch) -> None:
+    """OpenDART maps the issuer's common code only (2026-10-06: 002790 mapped, 002795 not): a
+    preferred share's job closes FAILED with the reason naming the issuer, before any KIS call; a
+    common share missing from the mapping stays the plain LookupError."""
+    from stockbot.markets.kr.analysis.produce_kr_company_analysis import PreferredShareNotAnalyzed
+
+    monkeypatch.setattr(analyze_stock, "_load_cached_sector_taxonomy", lambda _s: _taxonomy_with_preferred())
+    settings = Settings(
+        {
+            "DART_API_KEY": "secret",
+            "DATA_OBSERVE_DIR": str(tmp_path / "observe"),
+            "DATA_STATE_DIR": str(tmp_path / "state"),
+        },
+        "test",
+    )
+    job = submit_analyze_symbol(
+        tmp_path / "state",
+        symbol="005935",
+        fallback_name="005935",
+        actor="data_jobs",
+        request_id="analysis-job-preferred",
+        requested_at="2026-07-30T01:00:00+00:00",
+    )
+    quote = _FakeQuoteClient()
+    corp_zip = lambda _url, _params: _corp_zip(stock_code="005930", corp_code="00126380")  # noqa: E731
+
+    with pytest.raises(PreferredShareNotAnalyzed) as raised:
+        run_job_once(
+            settings,
+            request_id=job.request_id,
+            quote_client=quote,
+            dart_get_bytes=corp_zip,
+            dart_get_json=_dart_get_json,
+            now=datetime(2026, 7, 30, 1, 1, tzinfo=UTC),
+            project=False,
+        )
+    assert (raised.value.symbol, raised.value.issuer) == ("005935", "005930")
+    failed = AnalyzeSymbolJobStore(tmp_path / "state").load(job.request_id)
+    assert failed is not None and failed.status is AnalyzeSymbolJobStatus.FAILED
+    assert (failed.detail or "").startswith("ANALYSIS_FAILED: PreferredShareNotAnalyzed; 우선주 005935")
+    assert "005930" in (failed.detail or "")
+    assert quote.calls == []
+
+    with pytest.raises(LookupError, match="000660") as plain:
+        analyze_once(
+            settings,
+            symbol="000660",
+            fallback_name="SK하이닉스",
+            quote_client=quote,
+            dart_get_bytes=corp_zip,
+            dart_get_json=_dart_get_json,
+            now=datetime(2026, 7, 30, 1, 2, tzinfo=UTC),
+        )
+    assert not isinstance(plain.value, PreferredShareNotAnalyzed)
 
 
 def test_isolated_settings_moves_every_mutable_data_root(tmp_path) -> None:

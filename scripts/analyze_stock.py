@@ -52,6 +52,8 @@ from stockbot.analysis.produce_company_analysis import (  # noqa: E402
     SectionUnavailable,
 )
 from stockbot.markets.kr.analysis.produce_kr_company_analysis import (  # noqa: E402
+    PreferredShareNotAnalyzed,
+    preferred_issuer_code,
     produce_kr_company_analysis,
 )
 from stockbot.markets.kr.market_context.krx_index_history import (  # noqa: E402
@@ -500,6 +502,10 @@ def analyze_once(
     )
     corp_code = corp_map.get(normalized_symbol)
     if corp_code is None:
+        taxonomy = _load_cached_sector_taxonomy(settings)
+        issuer = preferred_issuer_code(taxonomy.rows, normalized_symbol) if taxonomy else None
+        if issuer is not None:
+            raise PreferredShareNotAnalyzed(normalized_symbol, issuer)
         raise LookupError(f"OpenDART listed-company mapping has no symbol {normalized_symbol}")
 
     request = CompanyAnalysisRequest(
@@ -756,8 +762,12 @@ def run_job_once(
         store.fail(
             request_id,
             completed_at=datetime.now(UTC).isoformat(),
+            # Only our own preferred-share reason carries its message: a provider error's text can
+            # hold a request URL with its key, so the others keep the type name alone.
             detail=(
-                f"ANALYSIS_FAILED: {type(exc).__name__}; "
+                f"ANALYSIS_FAILED: {type(exc).__name__}; {exc}"
+                if isinstance(exc, PreferredShareNotAnalyzed)
+                else f"ANALYSIS_FAILED: {type(exc).__name__}; "
                 "analysis generation or persistence stopped before completion"
             ),
         )

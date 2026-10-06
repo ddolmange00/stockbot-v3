@@ -2045,6 +2045,20 @@ def test_derived_metrics_report_drawdown_against_the_stated_lookback_window(tmp_
     assert CompanyAnalysisStore(tmp_path).load("KR", "005930") == analysis
 
 
+def test_preferred_issuer_code_inverts_the_name_and_code_rule() -> None:
+    from stockbot.markets.kr.analysis.produce_kr_company_analysis import preferred_issuer_code
+
+    rows = dict(_taxonomy_with_preferred().rows)
+    rows["000665"] = KisSectorRow(  # name rule matches 000660's name but its code is not 005930's
+        code="000665", name="삼성전자우", sector="", sector_code="", market="KOSPI", blank_reason="x",
+    )
+    assert preferred_issuer_code(rows, "005935") == "005930"
+    assert preferred_issuer_code(rows, "005930") is None
+    assert preferred_issuer_code(rows, "000660") is None
+    assert preferred_issuer_code(rows, "000665") is None
+    assert preferred_issuer_code(rows, "999999") is None
+
+
 def test_preferred_spread_uses_the_master_name_rule_and_one_extra_quote_call(tmp_path) -> None:
     quote = _FakeQuoteClient()
 

@@ -533,10 +533,20 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None, runner=N
             + f" · due={len({s for s, _ in due})} · today ran={used} budget={args.daily_budget}"
             + " · picked " + (", ".join(f"{why}={n}" for why, n in sorted(picked.items())) or "none")
         )
-        succeeded = failed = 0
+        from stockbot.markets.kr.analysis.produce_kr_company_analysis import (
+            PreferredShareNotAnalyzed,
+        )
+
+        succeeded = failed = preferred = 0
         for request_id in queue[: args.limit]:
             try:
                 run(request_id)
+            except PreferredShareNotAnalyzed as exc:
+                # A preferred share is not a provider failure: its job is FAILED with the reason
+                # (OpenDART maps the issuer's common code only), the batch exit stays 0 for it.
+                preferred += 1
+                log(f"[{JOB}] {request_id} not analysed — {exc}")
+                continue
             except Exception as exc:
                 failed += 1
                 log(f"[{JOB}] {request_id} failed — {type(exc).__name__}")
@@ -546,7 +556,8 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None, runner=N
         # --limit; already-run-today names are not "left" (they ran).
         log(
             f"[{JOB}] {market} candidates_file={cand_file} fresh={fresh} sec_refill={refill} "
-            f"drained={drained} ran={succeeded + failed} succeeded={succeeded} failed={failed} "
+            f"drained={drained} ran={succeeded + failed + preferred} succeeded={succeeded} "
+            f"failed={failed} preferred_not_analysed={preferred} "
             f"already_ran_today={terminal_today} "
             f"left={left + max(len(queue) - args.limit, 0)}"
         )
