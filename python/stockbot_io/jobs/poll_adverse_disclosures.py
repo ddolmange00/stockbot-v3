@@ -23,6 +23,15 @@ rows whose ``stock_code`` is a target are kept (``--all-listed`` keeps every lis
 
 * ``source_id = dart_list_poll`` · ``source_event_id = rcept_no`` · ``event_kind = DISCLOSURE_FILED`` ·
   ``source_event_kind = <pblntf_ty>``; payload = the DART row verbatim + ``pblntf_ty``.
+* **Preferred shares** (owner 2026-10-06: keep them, link them to the issuer's filings): DART files under
+  the common share's code only, so a target preferred (``주권``, share kind ≠ ``보통주``) also gets its
+  issuer's filings — the issuer = the unique common share of the same ISIN issuer in the KRX listing
+  history (``--listing-history``, default ``<state-dir>/symbol_master/kr_listing_history.json``), the
+  rule ``ingest_acc_inputs.issuer_links`` owns. The copy is the same filing on the preferred instrument:
+  ``source_event_id = <rcept_no>:<preferred code>`` (the event identity has no instrument, so the plain
+  ``rcept_no`` would read as a revision of the issuer's row) and the payload adds ``issuer_link``
+  (issuer code, ``krx_isin_issuer_link``, the listing history's revision). No history or no link =
+  no copy, said in the run's ``issuer_links`` note.
 * ``available_at_ns`` = this poll's receipt, ``EXACT`` — DART states only the receipt **date**
   (``rcept_dt``, kept in the payload); the first poll that saw the row is the earliest instant this
   system knew it, never earlier. A row seen again with the same payload is a re-observation (the
@@ -64,6 +73,7 @@ from ..providers.symbols import resolve_many
 from ..providers.us.sec_client import SecClient
 from ..providers.us.sec_events import SecEventsProvider
 from ._open_commit import commit_partition
+from .ingest_acc_inputs import LINK_SOURCE, issuer_links
 
 KST = timezone(timedelta(hours=9))
 SOURCE_KR = "dart_list_poll"
@@ -110,6 +120,17 @@ class CallLedger:
         return True
 
 
+def linked_targets(
+    links: Mapping[str, str], targets: set[str], *, all_listed: bool
+) -> dict[str, list[str]]:
+    """Issuer common share → the target preferreds linked to it (module doc), each list sorted."""
+    out: dict[str, list[str]] = {}
+    for preferred, issuer in sorted(links.items()):
+        if all_listed or preferred in targets:
+            out.setdefault(issuer, []).append(preferred)
+    return out
+
+
 def kr_rows(
     client: DartClient,
     day: date,
@@ -118,7 +139,8 @@ def kr_rows(
     all_listed: bool,
     ledger: CallLedger,
 ) -> tuple[list[dict[str, Any]], list[str]]:
-    """DART filings of ``day`` (types I, B, every page) kept for the targets → ``(rows, notes)``."""
+    """DART filings of ``day`` (types I, B, every page) kept for the targets → ``(rows, notes)``.
+    ``targets`` includes the issuers of target preferreds (their filings are copied, `kr_events`)."""
     kept: list[dict[str, Any]] = []
     notes: list[str] = []
     for pblntf_ty in KR_TYPES:
@@ -153,21 +175,46 @@ def kr_rows(
 
 
 def kr_events(
-    kept: Sequence[Mapping[str, Any]], *, symbol_master: str, now_ns: int
+    kept: Sequence[Mapping[str, Any]],
+    *,
+    symbol_master: str,
+    now_ns: int,
+    own: set[str] | None = None,
+    linked: Mapping[str, Sequence[str]] | None = None,
+    link_revision: str | None = None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
-    pairs = {(str(r["stock_code"]).strip(), None) for r in kept}
+    """Event rows of the kept filings: the filer's own row when its code is in ``own`` (``None`` =
+    every kept filing), and a copy on each preferred ``linked`` to the filer (module doc)."""
+    linked = linked or {}
+    wanted: list[tuple[str, str, Mapping[str, Any]]] = []  # (target code, source_event_id, row)
+    for raw in kept:
+        code = str(raw["stock_code"]).strip()
+        rcept_no = str(raw.get("rcept_no") or "").strip()
+        if not rcept_no:
+            continue
+        if own is None or code in own:
+            wanted.append((code, rcept_no, raw))
+        for preferred in linked.get(code, ()):
+            wanted.append((preferred, f"{rcept_no}:{preferred}", raw))
+    pairs = {(code, None) for code, _, _ in wanted}
     ids, unresolved = resolve_many(symbol_master, "KR", pairs, provider="kis", at_ns=now_ns)
     rows: list[dict[str, Any]] = []
-    for raw in kept:
-        instrument = ids.get((str(raw["stock_code"]).strip(), None))
-        rcept_no = str(raw.get("rcept_no") or "").strip()
-        if instrument is None or not rcept_no:
+    for code, event_id, raw in wanted:
+        instrument = ids.get((code, None))
+        if instrument is None:
             continue
         payload = {k: v for k, v in raw.items() if k != "_received_ns"}
+        filer = str(raw["stock_code"]).strip()
+        if code != filer:
+            payload["issuer_link"] = {
+                "issuer": filer,
+                "source": LINK_SOURCE,
+                "listing_revision": link_revision,
+            }
         rows.append(
             event_row(
                 source_id=SOURCE_KR,
-                source_event_id=rcept_no,
+                source_event_id=event_id,
                 event_kind=EVENT_KIND,
                 source_event_kind=str(raw["pblntf_ty"]),
                 instrument_id=instrument,
@@ -201,6 +248,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--lake-root", required=True, help="…/lake/canonical")
     parser.add_argument("--symbol-master", required=True, help="symbol master lake root (canonical)")
     parser.add_argument("--state-dir", required=True, help="call ledger · SEC ticker cache")
+    parser.add_argument(
+        "--listing-history",
+        help="KR preferred → issuer link: the KRX listing history (kr_listing_history.v1). "
+        "Default = <state-dir>/symbol_master/kr_listing_history.json",
+    )
     parser.add_argument("--api-key-env", default="DART_API_KEY")
     parser.add_argument("--user-agent-env", default="SEC_USER_AGENT")
     parser.add_argument("--daily-cap", type=int, default=None)
@@ -273,14 +325,39 @@ def main(
                 Path(args.state_dir) / "disclosure_poll" / f"KR_{day.isoformat()}.json",
                 args.daily_cap or 4_000,
             )
+            history = Path(
+                args.listing_history
+                or Path(args.state_dir) / "symbol_master" / "kr_listing_history.json"
+            )
+            try:
+                links, _unlinked, _base, link_revision = issuer_links(read_json(history), day)
+                summary["issuer_links"] = {"history": str(history), "revision": link_revision}
+            except (OSError, ValueError) as exc:
+                links, link_revision = {}, None
+                summary["issuer_links"] = {"history": str(history), "unused": str(exc)}
+            linked = linked_targets(links, targets, all_listed=args.all_listed)
             key = env.get(args.api_key_env, "")
             try:
                 dart = DartClient(key, http, now_ns=now_ns)
-                kept, notes = kr_rows(dart, day, targets, all_listed=args.all_listed, ledger=ledger)
+                kept, notes = kr_rows(
+                    dart, day, targets | set(linked), all_listed=args.all_listed, ledger=ledger
+                )
             except ProviderError as exc:
                 return done(EXIT_SOURCE, error=str(exc), calls_today=ledger.calls)
-            rows, unresolved = kr_events(kept, symbol_master=args.symbol_master, now_ns=now_ns())
-            summary.update(pages=notes, calls_today=ledger.calls, unresolved=unresolved[:20])
+            rows, unresolved = kr_events(
+                kept,
+                symbol_master=args.symbol_master,
+                now_ns=now_ns(),
+                own=None if args.all_listed else targets,
+                linked=linked,
+                link_revision=link_revision,
+            )
+            summary.update(
+                pages=notes,
+                calls_today=ledger.calls,
+                unresolved=unresolved[:20],
+                linked_preferred=sum(len(v) for v in linked.values()),
+            )
         else:
             from zoneinfo import ZoneInfo
 

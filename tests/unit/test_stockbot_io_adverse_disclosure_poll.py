@@ -206,3 +206,40 @@ def test_no_targets_calls_nothing(tmp_path: Path) -> None:
         assert job.main(argv(tmp_path, hd), client=client, environ={"DART_API_KEY": KEY},
                         now_ns=lambda: RUN) == 0
     assert dart.calls == []
+
+
+def listing_history(state: Path) -> None:
+    """KRX listing history (`kr_listing_history.v1`, the rows of `data/state/symbol_master/...` read 2026-10-06)."""
+    row = {"boards": ["KOSPI"], "first_snapshot": "2010-01-04", "last_snapshot": "2026-10-01",
+           "security_group": "주권"}
+    doc = {"schema_version": "kr_listing_history.v1", "source_revision": "2026-10-03:ba33aa429731c571",
+           "snapshots": ["2010-01-04", "2026-10-01"],
+           "observations": [{**row, "isin": "KR7005930003", "symbol": "005930", "share_kind": "보통주"},
+                            {**row, "isin": "KR7005931001", "symbol": "005935", "share_kind": "구형우선주"}]}
+    (state / "symbol_master").mkdir(parents=True)
+    (state / "symbol_master" / "kr_listing_history.json").write_text(json.dumps(doc), encoding="utf-8")
+
+
+def test_preferred_target_gets_its_issuers_filing(tmp_path: Path, monkeypatch, capsys) -> None:
+    """Owner 2026-10-06: DART files under the common share only — a held preferred sees its issuer's filing."""
+    monkeypatch.setitem(KR_IDS, "005935", "KR-000000336")
+    listing_history(tmp_path / "state")
+    hd = tmp_path / "hd.json"
+    hd.write_text(json.dumps({"schema": "hot_demand.v1", "produced_at_ns": RUN, "producer": "x", "unplaced": [],
+                              "entries": [{"market": "KR", "instrument_id": "005935", "reason": "OPEN_POSITION",
+                                           "strategy_id": "S04_SWING_BREAKOUT", "requested_at_ns": 1}]}),
+                  encoding="utf-8")
+    with httpx.Client(transport=httpx.MockTransport(Dart())) as client:
+        assert job.main(argv(tmp_path, hd, "--commit"), client=client,
+                        environ={"DART_API_KEY": KEY}, now_ns=lambda: RUN) == 0
+    summary = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert summary["issuer_links"]["revision"] == "2026-10-03:ba33aa429731c571"
+    rows = events(tmp_path / "lake" / "canonical")
+    # The issuer is not a target: only the copy on the preferred, under its own event id.
+    assert [(r["source_event_id"], r["instrument_id"]) for r in rows] == [
+        ("20261006800101:005935", "KR-000000336")]
+    payload = json.loads(rows[0]["payload_json"])
+    assert payload["stock_code"] == "005930" and payload["report_nm"] == "횡령ㆍ배임혐의발생"
+    assert payload["issuer_link"] == {"issuer": "005930", "source": "krx_isin_issuer_link",
+                                      "listing_revision": "2026-10-03:ba33aa429731c571"}
+    assert rows[0]["available_at_ns"] == RUN
