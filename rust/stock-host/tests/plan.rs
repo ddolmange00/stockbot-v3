@@ -14,7 +14,7 @@ mod world;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
-use chrono::{FixedOffset, TimeZone};
+use chrono::{FixedOffset, NaiveDate, TimeZone};
 use stock_data::calendar::{SessionState, local_minute, market_tz, session_state_at};
 use stock_data::cost::{KrCostModel, UsCostModel};
 use stock_data::regime::TrendState;
@@ -35,9 +35,10 @@ use stock_domain::time::{OrderingKey, Pit4};
 use stock_execution::{AccountKey, FeeSchedule, PreflightQuote, TimeInForce};
 use stock_host::composition::disclosure::DisclosureGate;
 use stock_host::composition::plan::{
-    CandidateDirective, DesignationGate, InstrumentFacts, MAX_STOP_WIDTH_BP, MacroDial,
-    PlanAccount, PlanBatch, PlanError, PlanInput, PlanMarket, PlanPolicy, SizingContext,
-    SkippedDraft, Statistic, UNCLASSIFIED_SECTOR, entry_intent_id, entry_lot_id, plan,
+    BasisEvidence, BasisNotReady, BasisSector, CandidateDirective, DesignationGate,
+    InstrumentFacts, MAX_STOP_WIDTH_BP, MacroDial, PlanAccount, PlanBatch, PlanError, PlanInput,
+    PlanMarket, PlanPolicy, SizingContext, SkippedDraft, Statistic, UNCLASSIFIED_SECTOR,
+    entry_intent_id, entry_lot_id, plan,
 };
 use stock_host::composition::scan::EntryIntentDraft;
 use stock_host::composition::vi::{ViState, ViUnknown};
@@ -729,6 +730,7 @@ fn the_vol_regime_and_overheat_axes_size_by_hand() {
             regime: Some(TrendState::Sideways),
             realized_vol_annual_pct: vol,
             rsi_14: None,
+            basis: None,
         },
         Family::F02BreakoutContinuation,
     );
@@ -745,6 +747,7 @@ fn the_vol_regime_and_overheat_axes_size_by_hand() {
             regime: Some(TrendState::Sideways),
             realized_vol_annual_pct: vol,
             rsi_14: Some(Statistic(77.5)),
+            basis: None,
         },
         Family::F02BreakoutContinuation,
     );
@@ -835,6 +838,7 @@ fn missing_axis_inputs_are_stamped_not_ready() {
             regime: Some(TrendState::Sideways),
             realized_vol_annual_pct: Some(Statistic(16.0)),
             rsi_14: Some(Statistic(77.5)),
+            basis: None,
         },
         Some(Family::F02BreakoutContinuation),
     );
@@ -857,6 +861,169 @@ fn missing_axis_inputs_are_stamped_not_ready() {
     assert_eq!(unread["regime_sideways"], (1, 0));
     assert_eq!(unread["regime_mult_not_ready"], (1, 0));
     assert!(!unread.contains_key("regime_mult"));
+}
+
+/// 대표님 2026-10-06: a US instrument's `vol` and `regime` read its regime
+/// basis (`regime_basis.rs`), and the capital link states it beside the axes
+/// — on the base geometry (`rr` 0.5, 1R 50 000, risk 800):
+///
+/// ```text
+/// SPY, Finance, bull, F02     vol clamp(12.4 / 10, 1.0, 1.5) = 1.24   final 1.24 × 0.5 = 0.62   qty = floor(38.75) = 38
+/// QQQ, Technology, target —   vol 1.0 not ready (realized 10 stated)  sideways 0.8   final 0.4   qty 25
+/// SPY, stale                  vol · regime not ready, regime_basis_stale, as-of stated
+/// SPY, no bar                 regime_basis_insufficient, no as-of
+/// QQQ, 261 bars               realized read, no label: regime_basis_trend_unread
+/// ```
+///
+/// A KR link (no basis) states none of the `regime_basis_*` /
+/// `vol_target_*` labels — its numbers are the tests above, unchanged.
+#[test]
+fn a_us_regime_basis_is_read_and_stated_on_the_capital_link() {
+    let at = at_default();
+    let sized = |sizing: SizingContext| {
+        let mut case = Case::new(at);
+        case.add("KRX:005930", "BASIS", BASE_GEOMETRY);
+        let facts = case.facts("KRX:005930");
+        facts.sizing = sizing;
+        facts.family = Some(Family::F02BreakoutContinuation);
+        let batch = case.ok();
+        let capital = numbers(capital_links(&batch)[0]);
+        (batch.plans[0].intents[0].qty().raw(), capital)
+    };
+    let as_of = NaiveDate::from_ymd_opt(2026, 10, 5).expect("date");
+    let basis = |id: &str, sector: BasisSector, bars: usize, target: Option<f64>| BasisEvidence {
+        basis: id.to_owned(),
+        sector,
+        bars,
+        as_of: Some(as_of),
+        vol_target_annual_pct: target.map(Statistic),
+        not_ready: None,
+    };
+    let stated = |capital: &BTreeMap<String, (i128, u8)>| -> BTreeSet<String> {
+        capital
+            .keys()
+            .filter(|label| label.starts_with("regime_basis") || label.starts_with("vol_target"))
+            .cloned()
+            .collect()
+    };
+
+    // SPY (Finance): the basis's own target 12.4, not 12.
+    let (qty, capital) = sized(SizingContext {
+        regime: Some(TrendState::Bull),
+        realized_vol_annual_pct: Some(Statistic(10.0)),
+        rsi_14: None,
+        basis: Some(basis("SPY", BasisSector::Mapped, 270, Some(12.4))),
+    });
+    assert_eq!(capital["vol_mult"], (1_240_000, 6));
+    assert_eq!(capital["regime_mult"], (1_000_000, 6));
+    assert_eq!(capital["final_mult"], (620_000, 6));
+    assert_eq!(qty, 38);
+    assert_eq!(capital["realized_vol_annual_pct"], (100_000, 4));
+    assert_eq!(capital["regime_bull"], (1, 0));
+    assert_eq!(capital["regime_basis_spy"], (1, 0));
+    assert_eq!(capital["regime_basis_bars"], (270, 0));
+    assert_eq!(capital["regime_basis_as_of"], (20_261_005, 0));
+    assert_eq!(capital["vol_target_annual_pct"], (124_000, 4));
+    assert_eq!(
+        stated(&capital),
+        BTreeSet::from(
+            [
+                "regime_basis_spy",
+                "regime_basis_bars",
+                "regime_basis_as_of",
+                "vol_target_annual_pct"
+            ]
+            .map(String::from)
+        )
+    );
+    for label in ["vol_mult_not_ready", "regime_mult_not_ready"] {
+        assert!(!capital.contains_key(label), "{label}");
+    }
+
+    // A calm SPY never sizes past 1.5, a volatile one never below 1.0.
+    let (_, calm) = sized(SizingContext {
+        realized_vol_annual_pct: Some(Statistic(4.0)),
+        basis: Some(basis("SPY", BasisSector::Mapped, 270, Some(12.4))),
+        ..SizingContext::default()
+    });
+    assert_eq!(calm["vol_mult"], (1_500_000, 6));
+    let (_, wild) = sized(SizingContext {
+        realized_vol_annual_pct: Some(Statistic(40.0)),
+        basis: Some(basis("SPY", BasisSector::Mapped, 270, Some(12.4))),
+        ..SizingContext::default()
+    });
+    assert_eq!(wild["vol_mult"], (1_000_000, 6));
+
+    // QQQ (Technology), target not measured: vol 1.0 not ready, the regime
+    // still read.
+    let (qty, capital) = sized(SizingContext {
+        regime: Some(TrendState::Sideways),
+        realized_vol_annual_pct: Some(Statistic(10.0)),
+        rsi_14: None,
+        basis: Some(basis("QQQ", BasisSector::Mapped, 290, None)),
+    });
+    assert!(!capital.contains_key("vol_mult"));
+    assert_eq!(capital["vol_mult_not_ready"], (1, 0));
+    assert_eq!(capital["vol_target_unmeasured"], (1, 0));
+    assert_eq!(capital["realized_vol_annual_pct"], (100_000, 4));
+    assert_eq!(capital["regime_mult"], (800_000, 6));
+    assert_eq!(capital["regime_basis_qqq"], (1, 0));
+    assert_eq!(capital["final_mult"], (400_000, 6));
+    assert_eq!(qty, 25);
+    assert!(!capital.contains_key("regime_basis_spy"));
+
+    // A stale basis: neither axis read, why stated, the as-of the stale bar's.
+    let (_, capital) = sized(SizingContext {
+        basis: Some(BasisEvidence {
+            not_ready: Some(BasisNotReady::Stale),
+            ..basis("SPY", BasisSector::Absent, 270, Some(12.4))
+        }),
+        ..SizingContext::default()
+    });
+    for label in [
+        "vol_mult_not_ready",
+        "regime_mult_not_ready",
+        "regime_basis_stale",
+        "regime_basis_no_sector",
+    ] {
+        assert_eq!(capital[label], (1, 0), "{label}");
+    }
+    assert_eq!(capital["regime_basis_as_of"], (20_261_005, 0));
+    assert!(!capital.contains_key("regime_basis_trend_unread"));
+    assert!(!capital.contains_key("realized_vol_annual_pct"));
+
+    // No bar of the basis at all.
+    let (_, capital) = sized(SizingContext {
+        basis: Some(BasisEvidence {
+            as_of: None,
+            not_ready: Some(BasisNotReady::Insufficient),
+            ..basis("SPY", BasisSector::Unmapped, 0, Some(12.4))
+        }),
+        ..SizingContext::default()
+    });
+    assert_eq!(capital["regime_basis_insufficient"], (1, 0));
+    assert_eq!(capital["regime_basis_sector_unmapped"], (1, 0));
+    assert_eq!(capital["regime_basis_bars"], (0, 0));
+    assert!(!capital.contains_key("regime_basis_as_of"));
+
+    // QQQ's 261 sessions today: a realized volatility, no 264-bar label.
+    let (_, capital) = sized(SizingContext {
+        realized_vol_annual_pct: Some(Statistic(18.0)),
+        basis: Some(basis("QQQ", BasisSector::Mapped, 261, None)),
+        ..SizingContext::default()
+    });
+    assert_eq!(capital["regime_basis_trend_unread"], (1, 0));
+    assert_eq!(capital["regime_mult_not_ready"], (1, 0));
+    assert_eq!(capital["vol_mult_not_ready"], (1, 0));
+
+    // KR: no basis, nothing of it stated.
+    let (_, capital) = sized(SizingContext {
+        regime: Some(TrendState::Bull),
+        realized_vol_annual_pct: Some(Statistic(10.0)),
+        ..SizingContext::default()
+    });
+    assert!(stated(&capital).is_empty(), "{:?}", stated(&capital));
+    assert_eq!(capital["vol_mult"], (1_200_000, 6), "12 / 10");
 }
 
 /// `STRATEGY.md` §9 "이벤트 창 사이징 다이얼 0.5": while a scheduled release's
@@ -912,6 +1079,7 @@ fn the_macro_dial_halves_the_budget_while_a_window_is_open() {
             regime: Some(TrendState::Sideways),
             realized_vol_annual_pct: Some(Statistic(16.0)),
             rsi_14: Some(Statistic(77.5)),
+            basis: None,
         },
     );
     // The vol floor 1.0 (대표님 2026-10-05): final 0.32, halved by the dial.

@@ -20,6 +20,7 @@ benchmarks = 'C:/Users/ddolm/orca/stockbot-v3/python/stockbot_io/universe/benchm
 acc_inputs = 'C:/Users/ddolm/orca/stockbot-v3/data/state/acc_inputs'   # acc_inputs.v1 snapshots (stockbot_io ingest_acc_inputs --out-dir); required with ACC's HIDDEN_GEM.GRADE, may not exist yet
 analysis_lake = 'C:/Users/ddolm/orca/stockbot-v3/data/lake/analysis'   # optional: instrument_reference (data_jobs/analysis_universe.py) = the S04 grade's sector membership and market caps; named → shadow_config runner.derivations.analysis_lake, which only a build with derive_reference.rs parses (the desk's stock-surface copy included)
 features_lake = 'C:/Users/ddolm/orca/stockbot-v3/data/lake/features'   # optional: DAT-24 instrument-scope sets (kr_status = the KR designation of the A16 gate and the universe gate; scrin_* = the screeners' input tags); named -> shadow_config runner.derivations.features_lake; without it KR new risk is refused DESIGNATION_UNKNOWN
+# us_regime_basis = 'C:/Users/ddolm/orca/stockbot-v3/python/stockbot_io/universe/us_regime_basis.v1.json'   # optional: the US sector -> SPY/QQQ regime basis table and per-basis vol targets (owner 2026-10-06); absent = this repository file when it exists; pinned into shadow_config runner.derivations.us_regime_basis with its sha256
 collector_env_file = 'C:/stock/env/stream.env'                     # KIS_QUOTE_* only; passed through, never read
 packages = [
   'C:/Users/ddolm/orca/stockbot-v3/strategies/packages/S04_SWING_BREAKOUT/1.0.0/strategy.toml',

@@ -185,6 +185,19 @@
 //! `stockctl deploy init` writes the key only when the operator names
 //! `paths.features_lake`.
 //!
+//! # US regime basis
+//!
+//! `runner.derivations.us_regime_basis` — `{ "path", "sha256", "table" }`, a
+//! key a document may omit — is the sector → `SPY`/`QQQ` table and the
+//! per-basis vol targets a US instrument's §5-3 `regime_mult` and `vol_mult`
+//! read (`composition/regime_basis.rs`, 대표님 2026-10-06): `table` the
+//! `stockbot_us_regime_basis.v1` file's content as `deploy init` read it,
+//! `path` and `sha256` that file's (provenance — the runner reads the table
+//! here, never the file, and this document's digest pins it). Checked at load
+//! as the file is; refused without a US account. Without it no basis is read:
+//! every US `regime_mult` and `vol_mult` stays 1.0 `NOT_READY`. `stockctl
+//! deploy init` writes it when the US is deployed and the table file exists.
+//!
 //! # Validated at load
 //!
 //! Before any database or transport opens: the file's digest; the boot
@@ -358,6 +371,7 @@ use crate::composition::derive_acc::{self, BenchmarkGate};
 use crate::composition::discovery::DiscoveryPlanner;
 use crate::composition::lake_daily::{DailyHistory, LakeDailyBackfill};
 use crate::composition::quotes::LakeQuotes;
+use crate::composition::regime_basis::RegimeBasisTable;
 use crate::composition::runner::{
     DailyBackfill, DailyFeed, DailyWarmup, Derivations, LakeFeed, LaneDeclaration, NoQuotes,
     PinnedBoot, QuoteSource, Runner, RunnerAccount, RunnerConfig, RunnerPaperAccount, TailFeed,
@@ -620,6 +634,21 @@ struct DerivationsDecl {
     /// doc, "Runner inputs"); a key a document may omit — it then names none.
     #[serde(default)]
     features_lake: Option<PathBuf>,
+    /// The US regime basis table (module doc, "US regime basis"); a key a
+    /// document may omit — it then names none.
+    #[serde(default)]
+    us_regime_basis: Option<RegimeBasisDecl>,
+}
+
+/// `runner.derivations.us_regime_basis`: the table file `deploy init` read,
+/// by path and sha256 (provenance), and its content.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RegimeBasisDecl {
+    #[serde(rename = "path")]
+    _path: PathBuf,
+    sha256: String,
+    table: serde_json::Value,
 }
 
 /// The instrument whose completed `D1` bars a market's
@@ -1789,6 +1818,22 @@ impl ShadowConfig {
                 "shadow config: derivations.features_lake must be an absolute path",
             ));
         }
+        let us_regime_basis = match runner.derivations.us_regime_basis {
+            None => None,
+            Some(_) if !markets.contains(MarketId::Us.code()) => {
+                return Err(refuse(
+                    "shadow config: derivations.us_regime_basis names a US table and no US \
+                     account trades",
+                ));
+            }
+            Some(decl) => Some(
+                RegimeBasisTable::from_value(&decl.table, &decl.sha256).map_err(|error| {
+                    composition(format!(
+                        "shadow config: derivations.us_regime_basis: {error}"
+                    ))
+                })?,
+            ),
+        };
         let derivations = Derivations {
             weekly_from_daily: runner.derivations.weekly_from_daily,
             facts,
@@ -1802,6 +1847,7 @@ impl ShadowConfig {
             acc_inputs: runner.derivations.acc_inputs,
             analysis_lake: runner.derivations.analysis_lake,
             features_lake: runner.derivations.features_lake,
+            us_regime_basis,
             // The runtime names its state directory (`local.rs`).
             regular_cache: None,
         };

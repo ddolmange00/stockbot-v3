@@ -76,6 +76,11 @@
 //!    `open_positions`, read-only) stays in the universe whatever the file
 //!    says, each one reported: its protective exit is the runner's to manage —
 //!    a US one on the venue the running deployment's `us_venues.json` gives it.
+//!    With the US deployed, the US regime basis table (`paths.us_regime_basis`,
+//!    else the repository's `python/stockbot_io/universe/us_regime_basis.v1.json`
+//!    when it exists; `composition/regime_basis.rs`) is checked and written
+//!    into the shadow config with its sha256; a basis the lake holds fewer
+//!    than 264 `D1` rows of, or whose vol target is not measured, is warned.
 //! 5. **Written, then loaded.** `boot.json` → `BootInputs::load` and the
 //!    collector's `schedule::calendars_from_boot`, `shadow_config.json` →
 //!    `ShadowConfig::load`, `host_deployment.json` → `Deployment::load`,
@@ -145,6 +150,7 @@ use stock_runtime::lifecycle::ServiceKind;
 use stock_stream::pipeline::{BARS_DATASET, read_committed_bars};
 
 use crate::composition::lake_daily::{DailyLabel, OffOpenLabels, daily_fact_labelled};
+use crate::composition::regime_basis::RegimeBasisTable;
 use crate::composition::runner::Runner;
 use crate::composition::{
     BootDocument, BootInputs, CalendarInput, KrCalendarInput, at_market_scale, derive, derive_acc,
@@ -312,6 +318,16 @@ pub struct PathsDecl {
     /// yet.
     #[serde(default)]
     pub features_lake: Option<PathBuf>,
+    /// The US regime basis table (`stockbot_us_regime_basis.v1`,
+    /// `composition/regime_basis.rs`): the sector → `SPY`/`QQQ` table and the
+    /// per-basis vol targets of a US instrument's §5-3 `regime_mult` and
+    /// `vol_mult`. Absent = the repository's
+    /// (`<repo>/python/stockbot_io/universe/us_regime_basis.v1.json`), read
+    /// when it exists. Written into the shadow config with its sha256
+    /// (`runner.derivations.us_regime_basis`) when the US is deployed; a named
+    /// file that does not load refuses.
+    #[serde(default)]
+    pub us_regime_basis: Option<PathBuf>,
     /// The collector's `--env-file`; passed through, never read.
     pub collector_env_file: PathBuf,
     /// The strategy sources to register and activate.
@@ -1563,6 +1579,7 @@ fn shadow_config(
     boot_path: &Path,
     boot_sha256: &str,
     tape_from_ns: i64,
+    us_regime_basis: Option<&RegimeBasisPin>,
 ) -> Result<Value> {
     let provider = |capability: &str| -> Result<&str> {
         operator
@@ -1689,6 +1706,13 @@ fn shadow_config(
     }
     if let Some(lake) = &operator.paths.features_lake {
         document["runner"]["derivations"]["features_lake"] = json!(lake);
+    }
+    // Likewise the US regime basis table (`shadow_config.rs`, "US regime
+    // basis"): its content, pinned by this document's digest.
+    if let Some(pin) = us_regime_basis {
+        document["runner"]["derivations"]["us_regime_basis"] = json!({
+            "path": pin.path, "sha256": pin.sha256, "table": pin.document
+        });
     }
     // Likewise the paper venues: a Shadow-only deployment's document is
     // unchanged (`shadow_config.rs`, "Paper venues").
@@ -2179,6 +2203,9 @@ pub struct Generated {
     pub rehearsal: Rehearsal,
     /// The Monday commands, in order.
     pub commands: Vec<String>,
+    /// The US regime basis table pinned (`runner.derivations.us_regime_basis`):
+    /// `(file, version, sha256)`; `None` = none.
+    pub us_regime_basis: Option<(PathBuf, String, String)>,
 }
 
 /// Reads the operator file at `path`, writes the deployment's files into its
@@ -2207,6 +2234,7 @@ fn absolute(paths: &PathsDecl) -> Result<()> {
     all.extend(paths.acc_inputs.iter().map(|p| ("acc_inputs", p)));
     all.extend(paths.analysis_lake.iter().map(|p| ("analysis_lake", p)));
     all.extend(paths.features_lake.iter().map(|p| ("features_lake", p)));
+    all.extend(paths.us_regime_basis.iter().map(|p| ("us_regime_basis", p)));
     all.extend(paths.packages.iter().map(|p| ("packages", p)));
     for (name, path) in all {
         if !path.is_absolute() {
@@ -2592,6 +2620,7 @@ fn generate(operator: OperatorFile, now_ns: i64) -> Result<Generated> {
         markets.push(plan);
     }
     markets.sort_by_key(|market| market.market.code());
+    let us_regime_basis = us_regime_basis(&operator, &markets, &mut warnings)?;
 
     // 5: render every document before writing any.
     let out = &operator.paths.output_dir;
@@ -2612,6 +2641,7 @@ fn generate(operator: OperatorFile, now_ns: i64) -> Result<Generated> {
         &boot_path,
         &boot_sha256,
         tape_from_ns,
+        us_regime_basis.as_ref(),
     )?;
     let shadow_bytes = serde_json::to_vec_pretty(&shadow).map_err(|e| refuse(e.to_string()))?;
     let shadow_sha256 = digest(&shadow_bytes);
@@ -2736,7 +2766,93 @@ fn generate(operator: OperatorFile, now_ns: i64) -> Result<Generated> {
         warnings,
         rehearsal,
         commands,
+        us_regime_basis: us_regime_basis.map(|pin| (pin.path, pin.version, pin.sha256)),
     })
+}
+
+/// The US regime basis table a deployment pins (`composition/regime_basis.rs`):
+/// the file read, its sha256 and version, and its content.
+struct RegimeBasisPin {
+    path: PathBuf,
+    sha256: String,
+    version: String,
+    document: Value,
+}
+
+/// The US regime basis table of the deployment (`paths.us_regime_basis`,
+/// else the repository's): `None` when the US is not deployed, or when no
+/// table is named and the repository holds none (warned — every US
+/// `regime_mult` and `vol_mult` stays 1.0 `NOT_READY`). A basis the lake holds
+/// too few `D1` rows of for a label, or whose target is not measured, is
+/// warned.
+fn us_regime_basis(
+    operator: &OperatorFile,
+    markets: &[MarketPlan],
+    warnings: &mut Vec<String>,
+) -> Result<Option<RegimeBasisPin>> {
+    let named = operator.paths.us_regime_basis.as_ref();
+    let Some(us) = markets.iter().find(|market| market.market == MarketId::Us) else {
+        if let Some(path) = named {
+            warnings.push(format!(
+                "paths.us_regime_basis {}: the US is not deployed — not read",
+                path.display()
+            ));
+        }
+        return Ok(None);
+    };
+    let path = named.cloned().unwrap_or_else(|| {
+        operator
+            .paths
+            .repo
+            .join(crate::composition::regime_basis::US_REGIME_BASIS_FILE)
+    });
+    if named.is_none() && !path.is_file() {
+        warnings.push(format!(
+            "US: no regime basis table ({} does not exist and paths.us_regime_basis names none) \
+             — every US regime_mult and vol_mult stays 1.0 NOT_READY",
+            path.display()
+        ));
+        return Ok(None);
+    }
+    let bytes = read(&path, "US regime basis table")?;
+    let table = RegimeBasisTable::parse(&bytes)
+        .map_err(|error| refuse(format!("{}: {error}", path.display())))?;
+    let document: Value = serde_json::from_slice(&bytes)
+        .map_err(|error| refuse(format!("{}: {error}", path.display())))?;
+    let from = us.decl.daily_history_from;
+    for basis in table.bases() {
+        let rows = us.scan.rows.get(basis).copied().unwrap_or(0);
+        if rows < stock_data::regime::MIN_TREND_BARS {
+            warnings.push(format!(
+                "US regime basis {basis}: {rows} D1 rows from {from} — its §3-4 label needs {} \
+                 sessions in the 420-day window (the realized volatility {}): until the lake \
+                 holds them its instruments' regime_mult is NOT_READY",
+                stock_data::regime::MIN_TREND_BARS,
+                crate::composition::forecast_inputs::REGIME_MIN_BARS
+            ));
+        }
+        if let Some(reasons) = us.scan.refused.get(basis) {
+            warnings.push(format!(
+                "US regime basis {basis}: the lake holds {} D1 row(s) the runner's conversion \
+                 refuses, so its partition is not read (REGIME_BASIS_NOT_READ): {}",
+                reasons.len(),
+                listed(reasons)
+            ));
+        }
+        if table.vol_target_annual_pct(basis).is_none() {
+            warnings.push(format!(
+                "US regime basis {basis}: vol target not measured (null in {}) — vol_mult of its \
+                 instruments is 1.0 NOT_READY",
+                path.display()
+            ));
+        }
+    }
+    Ok(Some(RegimeBasisPin {
+        sha256: table.sha256().to_owned(),
+        version: table.version().to_owned(),
+        path,
+        document,
+    }))
 }
 
 fn commands(
@@ -2802,6 +2918,13 @@ impl Generated {
         }
         let _ = writeln!(out, "boot sha256          {}", self.boot_sha256);
         let _ = writeln!(out, "shadow config sha256 {}", self.shadow_config_sha256);
+        if let Some((path, version, sha256)) = &self.us_regime_basis {
+            let _ = writeln!(
+                out,
+                "US regime basis      {} version {version} sha256={sha256}",
+                path.display()
+            );
+        }
         for (market, source, instruments, rows, scales, scale, context) in &self.universes {
             let lanes = if context.is_empty() {
                 String::new()

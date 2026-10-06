@@ -25,6 +25,7 @@ pub mod liquidity_floor;
 pub mod manage;
 pub mod plan;
 pub mod quotes;
+pub mod regime_basis;
 pub mod regular_sessions;
 pub mod runner;
 pub mod runner_facts;

@@ -106,16 +106,30 @@
 //! | axis | input (the runner's, `forecast_inputs.rs`) | rule |
 //! |---|---|---|
 //! | `grade` | **none** — the §3-3 conviction grade is an owner decision (`plan/impl/strategy-conformance.md`) | 1.0 |
-//! | `vol` | the KR benchmark's realized annual volatility (the legacy `KospiRegime.realized_vol_annual_pct`) | `clamp(12 / vol, 0.5, 1.5)` |
-//! | `regime` | the KR benchmark's trend label (`compute_trend_state`, the legacy `classify_kospi_state`) by the Family's archetype | breakout bear 0.6 · sideways 0.8; other bear 0.8 · sideways 0.9 |
+//! | `vol` | the KR benchmark's realized annual volatility (the legacy `KospiRegime.realized_vol_annual_pct`); a US instrument's regime basis's | `clamp(target / vol, 1.0, 1.5)` — KR target 12, a US basis's its own ([`BasisEvidence`]) |
+//! | `regime` | the KR benchmark's trend label (`compute_trend_state`, the legacy `classify_kospi_state`); a US instrument's regime basis's — by the Family's archetype | breakout bear 0.6 · sideways 0.8; other bear 0.8 · sideways 0.9 |
 //! | `overheat` | the instrument's daily RSI(14) (the legacy indicator feed) | 1.0 to RSI 70, linear to 0.6 at 85 |
 //!
-//! The US has no defined regime index, so its `vol` and `regime` are 1.0;
-//! each known axis is stamped on the `CAPITAL_DECISION` link with what it read
+//! Each known axis is stamped on the `CAPITAL_DECISION` link with what it read
 //! (`realized_vol_annual_pct`, `rsi_14` at scale 4, `regime_<state>` = 1), and
 //! an axis whose input is not known is 1.0 stamped `<axis>_not_ready` = 1
 //! (`vol_mult_not_ready`, `regime_mult_not_ready`, `overheat_mult_not_ready`)
 //! — never silently.
+//!
+//! A US instrument's `vol` and `regime` read its regime basis (대표님
+//! 2026-10-06, `regime_basis.rs`): the deployment's sector table picks `SPY`
+//! or `QQQ`, and the basis's own target replaces the 12. The link states the
+//! basis beside the axes ([`BasisEvidence`]): `regime_basis_<id>` = 1 (`spy`,
+//! `qqq`), `regime_basis_bars` (the window read), `regime_basis_as_of`
+//! (`YYYYMMDD`, its newest session), `vol_target_annual_pct` at scale 4 — or
+//! `vol_target_unmeasured` = 1, the basis's target not measured: `vol` is 1.0
+//! `vol_mult_not_ready` while the realized volatility read is still stamped —
+//! and, when the basis cannot be read, `regime_basis_insufficient` (fewer
+//! than 21 bars) or `regime_basis_stale` = 1, or `regime_basis_trend_unread`
+//! = 1 when it is read but the trend kernel decides no label (fewer than 264
+//! bars). How the sector picked it: `regime_basis_no_sector` = 1 (no sector
+//! known) or `regime_basis_sector_unmapped` = 1 (one the table does not
+//! name), each the table's default basis. A KR link states none of it.
 //!
 //! The §9 macro dial ("이벤트 창 사이징 다이얼 0.5", [`MacroDial`]) multiplies
 //! the 1R budget outside the §5-3 clamp, as the legacy multiplied its risk per
@@ -288,8 +302,10 @@
 //! `ACCUMULATE_UNMANAGED`, above); applying the moves — the runner does, on
 //! the scan's registry.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
+use chrono::{Datelike, NaiveDate};
 use stock_data::calendar::SessionState;
 use stock_data::quant::risk_sizer::{
     Archetype, RegimeState, SizeMultInputs, SizeMultParams, final_size_multiplier,
@@ -698,16 +714,63 @@ impl Eq for Statistic {}
 /// `SizeMultInputs` (`order_loop`/`observe_loop`): the market regime label and
 /// the index's realized volatility of the legacy KOSPI feed, and the
 /// instrument's daily RSI(14) of the legacy indicator feed
-/// (`forecast_inputs.rs`). `None` = not known: that axis is `1.0`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// (`forecast_inputs.rs`) — and a US instrument's regime basis the first two
+/// are read from (`regime_basis.rs`). `None` = not known: that axis is `1.0`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SizingContext {
     /// The §3-4 regime label (`compute_trend_state` of the market's
-    /// benchmark — KR only, as the legacy).
+    /// benchmark — KR, as the legacy — or of a US instrument's regime basis).
     pub regime: Option<TrendState>,
-    /// The benchmark's realized annual volatility, percent (KR only).
+    /// The benchmark's — or the US regime basis's — realized annual
+    /// volatility, percent.
     pub realized_vol_annual_pct: Option<Statistic>,
     /// The instrument's daily Wilder RSI(14) at the instant.
     pub rsi_14: Option<Statistic>,
+    /// The US regime basis `regime` and `realized_vol_annual_pct` were read
+    /// from (module doc, "Sizing"); `None` = the market's benchmark (KR), the
+    /// vol target 12, nothing more stamped.
+    pub basis: Option<BasisEvidence>,
+}
+
+/// The US regime basis behind an instrument's `regime_mult` and `vol_mult`
+/// (module doc, "Sizing"; `regime_basis.rs`): which basis the deployment's
+/// sector table picked, what of it was read, and its vol target.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BasisEvidence {
+    /// The basis instrument (`SPY`, `QQQ`): the lake's raw ticker.
+    pub basis: String,
+    /// How the instrument's sector picked it.
+    pub sector: BasisSector,
+    /// The basis's completed daily bars in the window read (0 = none).
+    pub bars: usize,
+    /// The window's newest session — the reading's as-of; `None` = no bar.
+    pub as_of: Option<NaiveDate>,
+    /// The basis's `vol_mult` target, percent; `None` = not measured: the
+    /// `vol` axis is not ready whatever was read.
+    pub vol_target_annual_pct: Option<Statistic>,
+    /// Why the basis gave no reading; `None` = it did (its trend label may
+    /// still be undecided).
+    pub not_ready: Option<BasisNotReady>,
+}
+
+/// How an instrument's sector picked its regime basis.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BasisSector {
+    /// The table names the sector.
+    Mapped,
+    /// No sector is known for the instrument: the table's default basis.
+    Absent,
+    /// A sector the table does not name: the table's default basis.
+    Unmapped,
+}
+
+/// Why a regime basis gave no reading (`forecast_inputs::WindowRefusal`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BasisNotReady {
+    /// Fewer than 21 completed daily bars in the window.
+    Insufficient,
+    /// The newest bar is stale (`forecast_inputs.rs`, the stale rule).
+    Stale,
 }
 
 /// The §5-3 axes besides `rr_mult` (module doc, "Sizing"): their product in
@@ -717,9 +780,10 @@ struct ContextAxes {
     product_ppm: i128,
     numbers: Vec<(&'static str, i128)>,
     /// `(label, raw, scale)`: the inputs read (`realized_vol_annual_pct`,
-    /// `rsi_14`, `regime_<state>`) and an axis whose input is not known,
-    /// `<axis>_not_ready` = 1 — that axis is 1.0, said so, never silently.
-    evidence: Vec<(&'static str, i128, u8)>,
+    /// `rsi_14`, `regime_<state>`, a US regime basis) and an axis whose input
+    /// is not known, `<axis>_not_ready` = 1 — that axis is 1.0, said so,
+    /// never silently.
+    evidence: Vec<(Cow<'static, str>, i128, u8)>,
     /// The §9 macro dial on the 1R budget, ppm.
     dial_ppm: i128,
 }
@@ -730,7 +794,21 @@ struct ContextAxes {
 /// archetype and `overheat_mult`; market band, drawdown and loss streak are
 /// abolished (`STRATEGY.md` §5-3, §8) and stay `None`.
 fn context_axes(facts: &InstrumentFacts) -> Result<ContextAxes, PlanError> {
-    let sizing = facts.sizing;
+    let sizing = &facts.sizing;
+    // The vol target: KR's 12, a US regime basis's own — none when it is not
+    // measured, and then the axis reads nothing (module doc, "Sizing").
+    let defaults = SizeMultParams::default();
+    let vol_target = match &sizing.basis {
+        None => Some(defaults.vol_target_annual_pct),
+        Some(basis) => basis.vol_target_annual_pct.map(|target| target.0),
+    };
+    let vol_read = sizing
+        .realized_vol_annual_pct
+        .filter(|_| vol_target.is_some());
+    let params = SizeMultParams {
+        vol_target_annual_pct: vol_target.unwrap_or(defaults.vol_target_annual_pct),
+        ..defaults
+    };
     let archetype = facts
         .family
         .map(|family| match chase_archetype(Some(family)) {
@@ -748,14 +826,14 @@ fn context_axes(facts: &InstrumentFacts) -> Result<ContextAxes, PlanError> {
             grade_mult: None,
             archetype,
             regime_state,
-            realized_vol_annual_pct: sizing.realized_vol_annual_pct.map(|vol| vol.0),
+            realized_vol_annual_pct: vol_read.map(|vol| vol.0),
             rsi_14: sizing.rsi_14.map(|rsi| rsi.0),
             rr_ratio: None,
             market_band_ok: None,
             cumulative_drawdown_pct: None,
             loss_streak: None,
         },
-        &SizeMultParams::default(),
+        &params,
     )
     .map_err(internal)?;
     let ppm = |value: f64| -> Result<i128, PlanError> {
@@ -775,15 +853,21 @@ fn context_axes(facts: &InstrumentFacts) -> Result<ContextAxes, PlanError> {
         (scaled.is_finite() && scaled.abs() < 1e30).then_some(scaled as i128)
     };
     let mut numbers = Vec::new();
-    let mut evidence = Vec::new();
-    match sizing.realized_vol_annual_pct {
+    let mut evidence: Vec<(Cow<'static, str>, i128, u8)> = Vec::new();
+    match vol_read {
         Some(vol) => {
             numbers.push(("vol_mult", ppm(axes.vol_mult)?));
             if let Some(raw) = stat(vol.0) {
-                evidence.push(("realized_vol_annual_pct", raw, 4));
+                evidence.push(("realized_vol_annual_pct".into(), raw, 4));
             }
         }
-        None => evidence.push(("vol_mult_not_ready", 1, 0)),
+        None => {
+            evidence.push(("vol_mult_not_ready".into(), 1, 0));
+            // Read, with no target to read it against: stated all the same.
+            if let Some(raw) = sizing.realized_vol_annual_pct.and_then(|vol| stat(vol.0)) {
+                evidence.push(("realized_vol_annual_pct".into(), raw, 4));
+            }
+        }
     }
     if let Some(state) = sizing.regime {
         evidence.push((
@@ -791,7 +875,8 @@ fn context_axes(facts: &InstrumentFacts) -> Result<ContextAxes, PlanError> {
                 TrendState::Bull => "regime_bull",
                 TrendState::Sideways => "regime_sideways",
                 TrendState::Bear => "regime_bear",
-            },
+            }
+            .into(),
             1,
             0,
         ));
@@ -799,16 +884,16 @@ fn context_axes(facts: &InstrumentFacts) -> Result<ContextAxes, PlanError> {
     if regime_state.is_some() && archetype.is_some() {
         numbers.push(("regime_mult", ppm(axes.regime_mult)?));
     } else {
-        evidence.push(("regime_mult_not_ready", 1, 0));
+        evidence.push(("regime_mult_not_ready".into(), 1, 0));
     }
     match sizing.rsi_14 {
         Some(rsi) => {
             numbers.push(("overheat_mult", ppm(axes.overheat_mult)?));
             if let Some(raw) = stat(rsi.0) {
-                evidence.push(("rsi_14", raw, 4));
+                evidence.push(("rsi_14".into(), raw, 4));
             }
         }
-        None => evidence.push(("overheat_mult_not_ready", 1, 0)),
+        None => evidence.push(("overheat_mult_not_ready".into(), 1, 0)),
     }
     let dial_ppm = match facts.macro_window {
         MacroDial::Active => {
@@ -820,16 +905,64 @@ fn context_axes(facts: &InstrumentFacts) -> Result<ContextAxes, PlanError> {
             PPM
         }
         MacroDial::NotReady => {
-            evidence.push(("macro_mult_not_ready", 1, 0));
+            evidence.push(("macro_mult_not_ready".into(), 1, 0));
             PPM
         }
     };
+    if let Some(basis) = &sizing.basis {
+        basis_evidence(basis, sizing.regime.is_some(), &stat, &mut evidence);
+    }
     Ok(ContextAxes {
         product_ppm: ppm(axes.raw_multiplier)?,
         numbers,
         evidence,
         dial_ppm,
     })
+}
+
+/// What a US regime basis states on the capital link (module doc, "Sizing"),
+/// after the axes' own stamps; `trend_read` = its §3-4 label was decided.
+fn basis_evidence(
+    basis: &BasisEvidence,
+    trend_read: bool,
+    stat: &dyn Fn(f64) -> Option<i128>,
+    evidence: &mut Vec<(Cow<'static, str>, i128, u8)>,
+) {
+    evidence.push((
+        format!("regime_basis_{}", basis.basis.to_ascii_lowercase()).into(),
+        1,
+        0,
+    ));
+    evidence.push((
+        "regime_basis_bars".into(),
+        i128::try_from(basis.bars).unwrap_or(i128::MAX),
+        0,
+    ));
+    if let Some(day) = basis.as_of {
+        let yyyymmdd =
+            i128::from(day.year()) * 10_000 + i128::from(day.month()) * 100 + i128::from(day.day());
+        evidence.push(("regime_basis_as_of".into(), yyyymmdd, 0));
+    }
+    match basis.sector {
+        BasisSector::Mapped => {}
+        BasisSector::Absent => evidence.push(("regime_basis_no_sector".into(), 1, 0)),
+        BasisSector::Unmapped => evidence.push(("regime_basis_sector_unmapped".into(), 1, 0)),
+    }
+    match basis
+        .vol_target_annual_pct
+        .and_then(|target| stat(target.0))
+    {
+        Some(raw) => evidence.push(("vol_target_annual_pct".into(), raw, 4)),
+        None => evidence.push(("vol_target_unmeasured".into(), 1, 0)),
+    }
+    match basis.not_ready {
+        Some(BasisNotReady::Insufficient) => {
+            evidence.push(("regime_basis_insufficient".into(), 1, 0));
+        }
+        Some(BasisNotReady::Stale) => evidence.push(("regime_basis_stale".into(), 1, 0)),
+        None if !trend_read => evidence.push(("regime_basis_trend_unread".into(), 1, 0)),
+        None => {}
+    }
 }
 
 /// The tick's market facts, by instrument id.
@@ -1147,7 +1280,7 @@ struct Sized {
     /// A replay with no designation recorded passed the A16 gate unobserved.
     designation_unobserved: bool,
     /// What the §5-3 axes and the §9 dial read (`ContextAxes::evidence`).
-    evidence: Vec<(&'static str, i128, u8)>,
+    evidence: Vec<(Cow<'static, str>, i128, u8)>,
 }
 
 /// What the gates made of one draft.

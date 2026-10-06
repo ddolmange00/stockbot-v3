@@ -30,8 +30,16 @@
 //! nothing (the legacy's own fail-open).
 //!
 //! KR only. The legacy US manage path passed no regime, and the volatility
-//! kernel's absolute fallback is defined for KOSPI alone — a US regime is a
-//! definition the canon does not have (`NOT_READY`, the owner's).
+//! kernel's absolute fallback is defined for KOSPI alone — a US manage regime
+//! is a definition the canon does not have (`NOT_READY`, the owner's).
+//!
+//! The US **sizing** axes read a regime basis per instrument instead (대표님
+//! 2026-10-06, `regime_basis.rs`): [`basis_regime_of`] — this window, floor,
+//! stale rule, trend kernel and realized volatility over the basis's bars,
+//! without the volatility label. The trend vote's thresholds (SMA200 distance
+//! 1 %, SMA50/200 spread 0.5 %, SMA200 slope 0.5 %, 63-day return 3 %,
+//! Donchian 0.66 / 0.34, ADX14 20) are relative to the series, none a KOSPI
+//! level.
 //!
 //! # Sector strength (the forecast's sector bias, `±0.3`)
 //!
@@ -165,23 +173,7 @@ pub fn regime_of(
     today: NaiveDate,
     calendar: &dyn MarketCalendar,
 ) -> Option<RegimeReading> {
-    let earliest = today - Duration::days(REGIME_WINDOW_DAYS);
-    let window: Vec<Bar> = bars
-        .iter()
-        .filter(|(date, _)| *date >= earliest && *date < today)
-        .map(|(_, bar)| *bar)
-        .collect();
-    if window.len() < REGIME_MIN_BARS {
-        return None;
-    }
-    let newest = bars
-        .iter()
-        .filter(|(date, _)| *date >= earliest && *date < today)
-        .map(|(date, _)| *date)
-        .next_back()?;
-    if stale(newest, today, calendar) {
-        return None;
-    }
+    let (window, _) = window_of(bars, today, calendar).ok()?;
     let trend = compute_trend_state(&window)
         .ok()
         .flatten()
@@ -195,6 +187,88 @@ pub fn regime_of(
         trend,
         volatility,
         realized_vol_annual_pct: realized_vol_annual_pct(&closes),
+    })
+}
+
+/// Why a benchmark's daily bars give no reading on a day (module doc,
+/// "Market regime": the floor and the stale rule).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowRefusal {
+    /// Fewer than [`REGIME_MIN_BARS`] bars in the window — `bars` of them,
+    /// none included.
+    Insufficient { bars: usize },
+    /// The window's newest bar, of `newest`, is stale.
+    Stale { bars: usize, newest: NaiveDate },
+}
+
+/// The window a decision on `today` reads (module doc, "Market regime"): the
+/// bars dated in `[today − 420 days, today)` and the newest one's date —
+/// refused below the floor or stale.
+fn window_of(
+    bars: &[(NaiveDate, Bar)],
+    today: NaiveDate,
+    calendar: &dyn MarketCalendar,
+) -> Result<(Vec<Bar>, NaiveDate), WindowRefusal> {
+    let earliest = today - Duration::days(REGIME_WINDOW_DAYS);
+    let dated: Vec<&(NaiveDate, Bar)> = bars
+        .iter()
+        .filter(|(date, _)| *date >= earliest && *date < today)
+        .collect();
+    let window: Vec<Bar> = dated.iter().map(|(_, bar)| *bar).collect();
+    let newest = match dated.last() {
+        Some((newest, _)) if window.len() >= REGIME_MIN_BARS => *newest,
+        _ => {
+            return Err(WindowRefusal::Insufficient { bars: window.len() });
+        }
+    };
+    if stale(newest, today, calendar) {
+        return Err(WindowRefusal::Stale {
+            bars: window.len(),
+            newest,
+        });
+    }
+    Ok((window, newest))
+}
+
+/// What the `STRATEGY.md` §5-3 axes read of a US regime basis
+/// (`regime_basis.rs`): its §3-4 trend label and its realized volatility,
+/// each `None` when its kernel could not decide, and the window's size and
+/// newest session.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BasisRegime {
+    /// `compute_trend_state` over the window — [`RegimeReading::trend`].
+    pub trend: Option<TrendState>,
+    /// [`realized_vol_annual_pct`] of the window's closes —
+    /// [`RegimeReading::realized_vol_annual_pct`].
+    pub realized_vol_annual_pct: Option<f64>,
+    /// Bars in the window.
+    pub bars: usize,
+    /// The newest bar's session: the reading's as-of.
+    pub as_of: NaiveDate,
+}
+
+/// A US regime basis's reading on `today` (`regime_basis.rs`): [`regime_of`]
+/// step for step — the window, the floor, the stale rule, the trend kernel
+/// and the realized volatility — with why it is refused. No volatility
+/// label: `compute_volatility_state`'s absolute fallback is KOSPI's
+/// (`RV_KOSPI_ABS`), and it feeds only the KR manage regime, which no US
+/// sizing axis reads.
+pub fn basis_regime_of(
+    bars: &[(NaiveDate, Bar)],
+    today: NaiveDate,
+    calendar: &dyn MarketCalendar,
+) -> Result<BasisRegime, WindowRefusal> {
+    let (window, as_of) = window_of(bars, today, calendar)?;
+    let trend = compute_trend_state(&window)
+        .ok()
+        .flatten()
+        .map(|(state, _)| state);
+    let closes: Vec<f64> = window.iter().map(|bar| to_f64(bar.close())).collect();
+    Ok(BasisRegime {
+        trend,
+        realized_vol_annual_pct: realized_vol_annual_pct(&closes),
+        bars: window.len(),
+        as_of,
     })
 }
 

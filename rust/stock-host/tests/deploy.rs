@@ -98,6 +98,8 @@ struct World {
     legacy: PathBuf,
     /// `paths.analysis_lake`, when the operator names one.
     analysis_lake: Option<PathBuf>,
+    /// `paths.us_regime_basis`, when the operator names one.
+    us_regime_basis: Option<PathBuf>,
 }
 
 /// Daily rows of `ids` on every open day of `calendar` in `from..=to`, the
@@ -265,6 +267,7 @@ impl World {
             release_bundle,
             legacy,
             analysis_lake: None,
+            us_regime_basis: None,
             root,
         }
     }
@@ -343,7 +346,7 @@ release_bundle = {bundle}
 calendar = {calendar}
 benchmarks = {benchmarks}
 acc_inputs = {acc_inputs}
-{analysis_lake}collector_env_file = {env}
+{analysis_lake}{us_regime_basis}collector_env_file = {env}
 packages = [{s04}, {acc}]
 
 [calendar]
@@ -424,6 +427,13 @@ account_seq = 1
                 .analysis_lake
                 .as_ref()
                 .map_or_else(String::new, |p| format!("analysis_lake = {}\n", path_of(p))),
+            us_regime_basis = self
+                .us_regime_basis
+                .as_ref()
+                .map_or_else(String::new, |p| format!(
+                    "us_regime_basis = {}\n",
+                    path_of(p)
+                )),
             env = path_of(&self.root.0.join("stream.env")),
             s04 = path_of(&package("S04_SWING_BREAKOUT")),
             acc = path_of(&package("ACC_HIDDEN_GEM")),
@@ -1263,6 +1273,100 @@ fn the_analysis_lake_is_passed_through_only_when_named() {
             .any(|w| w.contains("paths.analysis_lake")),
         "{:?}",
         generated.warnings
+    );
+}
+
+/// 대표님 2026-10-06: the US regime basis table (`composition/regime_basis.rs`)
+/// is data the deployment pins. With no table named and none in the
+/// repository the shadow config carries no key (every US `regime_mult` and
+/// `vol_mult` stays `NOT_READY`, said so); named, its content and sha256 are
+/// written into `runner.derivations.us_regime_basis`, the config loads and the
+/// rehearsal boots on it, and the bases the lake holds too few rows of — or
+/// whose target is not measured — are warned. A named table that does not
+/// load refuses.
+#[test]
+fn the_us_regime_basis_table_is_pinned_into_the_shadow_config() {
+    let mut world = World::new();
+    let generated = world
+        .init(&world.us_universe, world.start)
+        .unwrap_or_else(|error| panic!("deploy init: {error}"));
+    let shadow = read_json(&world.out().join(deploy::SHADOW_CONFIG_FILE));
+    assert!(
+        shadow["runner"]["derivations"]
+            .get("us_regime_basis")
+            .is_none(),
+        "{}",
+        shadow["runner"]["derivations"]
+    );
+    assert!(generated.us_regime_basis.is_none());
+    assert!(
+        generated
+            .warnings
+            .iter()
+            .any(|w| w.contains("US: no regime basis table")),
+        "{:?}",
+        generated.warnings
+    );
+
+    let table = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../python/stockbot_io/universe/us_regime_basis.v1.json");
+    let bytes = std::fs::read(&table).expect("the repository's table");
+    world.us_regime_basis = Some(table.clone());
+    let generated = world
+        .init(&world.us_universe, world.start)
+        .unwrap_or_else(|error| panic!("deploy init: {error}"));
+    let path = world.out().join(deploy::SHADOW_CONFIG_FILE);
+    let shadow = read_json(&path);
+    let pinned = &shadow["runner"]["derivations"]["us_regime_basis"];
+    assert_eq!(pinned["sha256"], json!(digest(&bytes)));
+    assert_eq!(pinned["path"], json!(table));
+    assert_eq!(
+        pinned["table"],
+        serde_json::from_slice::<Value>(&bytes).expect("json")
+    );
+    ShadowConfig::load(&path, &generated.shadow_config_sha256).expect("the config loads");
+    assert_eq!(
+        generated.us_regime_basis,
+        Some((table.clone(), "1.0.0".to_owned(), digest(&bytes)))
+    );
+    for (basis, why) in [
+        ("SPY", "D1 rows from"),
+        ("QQQ", "0 D1 rows from"),
+        ("QQQ", "vol target not measured"),
+    ] {
+        assert!(
+            generated
+                .warnings
+                .iter()
+                .any(|w| w.contains(&format!("US regime basis {basis}: ")) && w.contains(why)),
+            "{basis} {why}: {:?}",
+            generated.warnings
+        );
+    }
+    assert!(
+        !generated
+            .warnings
+            .iter()
+            .any(|w| w.contains("US regime basis SPY: vol target")),
+        "{:?}",
+        generated.warnings
+    );
+
+    // A target left out (not `null`) is no statement: refused.
+    let mut broken: Value = serde_json::from_slice(&bytes).expect("json");
+    broken["bases"]["QQQ"]
+        .as_object_mut()
+        .expect("object")
+        .remove("vol_target_annual_pct");
+    let named = world.root.0.join("us_regime_basis.broken.json");
+    std::fs::write(&named, serde_json::to_vec(&broken).expect("json")).expect("written");
+    world.us_regime_basis = Some(named);
+    let error = world
+        .init(&world.us_universe, world.start)
+        .expect_err("a table that does not load refuses");
+    assert!(
+        error.to_string().contains("vol_target_annual_pct"),
+        "{error}"
     );
 }
 

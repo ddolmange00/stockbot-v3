@@ -383,6 +383,7 @@ use super::plan::{
     UNCLASSIFIED_SECTOR, account_suffix, chase_archetype, entry_intent_id, plan, plan_starters,
     plans_starter, starter_draft,
 };
+use super::regime_basis::{RegimeBasisBook, RegimeBasisTable};
 use super::regular_sessions::{KrX1Reading, RegularReadReport, RegularSessionBook, RvolBaseline};
 use super::runner_facts::{HeldFloor, hold_floor};
 use super::runner_inputs::{DesignationReading, LakeInputs};
@@ -696,6 +697,13 @@ pub struct Derivations {
     /// unknown (KR new risk refused `DESIGNATION_UNKNOWN`, KR discoveries
     /// left out `NOT_READY`) and the input tags stay undecided.
     pub features_lake: Option<PathBuf>,
+    /// The US regime basis table (`regime_basis.rs`, 대표님 2026-10-06): the
+    /// sector → `SPY`/`QQQ` table and each basis's vol target a US
+    /// instrument's §5-3 `regime_mult` and `vol_mult` read, the bases' daily
+    /// bars read from the lake root at boot and at every daily probe. `None`
+    /// reads none — every US `regime_mult` and `vol_mult` stays 1.0
+    /// `NOT_READY`.
+    pub us_regime_basis: Option<RegimeBasisTable>,
     /// The directory the past sessions' regular totals are cached in
     /// (`regular_sessions.rs`, "The cache" — the runtime's state directory);
     /// `None` = no cache: every boot reads its window from the lake.
@@ -1870,6 +1878,10 @@ pub struct Runner {
     /// (`daily_values.rs`): the US universe gate's and the §6 ADV's,
     /// refreshed at every daily probe.
     daily_values: DailyValueBook,
+    /// The US regime bases' table and daily bars (`regime_basis.rs`): what a
+    /// US instrument's §5-3 `regime_mult` and `vol_mult` read, refreshed at
+    /// every daily probe.
+    regime_basis: RegimeBasisBook,
     /// The §2 universe gate's floors (`universe_gate.rs`), a cache.
     universe_gate: UniverseGate,
     /// The intraday lanes' lake seeds (`lake_intraday.rs`): one per daily
@@ -2933,6 +2945,18 @@ impl Runner {
         // (`DAILY_VALUES_NOT_READ`).
         let mut daily_values = DailyValueBook::from_lake(config.lake_root.clone());
         let _reported_by_the_first_probe = daily_values.refresh(&markets);
+        // The US regime bases' bars (`regime_basis.rs`), which only the
+        // planner's sizing reads (no derivation the journal replay re-runs):
+        // a lake that cannot be read is no bar (the basis not ready),
+        // reported by the first probe (`REGIME_BASIS_NOT_READ`).
+        let mut regime_basis = RegimeBasisBook::new(
+            config.lake_root.clone(),
+            config.derivations.us_regime_basis.clone(),
+        );
+        if markets.contains(&MarketId::Us) {
+            let _reported_by_the_first_probe =
+                regime_basis.refresh(truth.boot.calendar(MarketId::Us), now.unix_ns);
+        }
         // The intraday seeds: the daily backfill's instruments per market,
         // the same lake root (`lake_intraday.rs`).
         let intraday_seeds: Vec<IntradayHistory> = match &config.lake_root {
@@ -3032,6 +3056,7 @@ impl Runner {
             grades,
             lake_inputs,
             daily_values,
+            regime_basis,
             universe_gate: UniverseGate::default(),
             intraday_seeds,
             intraday_seeded: BTreeMap::new(),
@@ -4462,6 +4487,15 @@ impl Runner {
         if let Err(error) = self.daily_values.refresh(&markets) {
             report.refuse("daily_values", "DAILY_VALUES_NOT_READ", error);
         }
+        // Reads only the bases' partitions whose generation moved
+        // (`RegimeBasisBook::refresh`).
+        if markets.contains(&MarketId::Us)
+            && let Err(error) = self
+                .regime_basis
+                .refresh(self.composition.boot.calendar(MarketId::Us), now.unix_ns)
+        {
+            report.refuse("us_regime_basis", "REGIME_BASIS_NOT_READ", error);
+        }
         let Some(root) = self.lake_root.clone() else {
             return;
         };
@@ -5161,11 +5195,6 @@ impl Runner {
         }
     }
 
-    /// The `STRATEGY.md` §5-3 sizing axes' inputs of `instrument` at `now_ns`
-    /// (`plan.rs` "Sizing"): the KR benchmark's regime label and realized
-    /// volatility — the legacy KOSPI feed the entry sized on
-    /// (`forecast_inputs.rs`); the US has no defined regime index, so none —
-    /// and the instrument's daily RSI(14) of the legacy indicator feed.
     /// The planner's facts of `instrument` at `now_ns` from its last view
     /// (`plan.rs` [`InstrumentFacts`]) — one constructor for the entries and
     /// the starters, `scale` the scenario's price scale.
@@ -5245,6 +5274,13 @@ impl Runner {
         designation_of(self.lake_inputs.designation(instrument, now_ns, today))
     }
 
+    /// The `STRATEGY.md` §5-3 sizing axes' inputs of `instrument` at `now_ns`
+    /// (`plan.rs` "Sizing"): KR the benchmark's regime label and realized
+    /// volatility — the legacy KOSPI feed the entry sized on
+    /// (`forecast_inputs.rs`) —, US those of the regime basis the
+    /// instrument's sector picks (`regime_basis.rs`, 대표님 2026-10-06), with
+    /// the basis stated; and the instrument's daily RSI(14) of the legacy
+    /// indicator feed.
     fn sizing_context(
         &self,
         market: MarketId,
@@ -5267,13 +5303,42 @@ impl Runner {
         } else {
             None
         };
+        let rsi_14 =
+            indicator_rsi(&self.bars, instrument, market, price_scale, now_ns).map(Statistic);
+        if market == MarketId::Us {
+            // The instrument's regime basis by its NASDAQ sector
+            // (`regime_basis.rs`); no table, none — both axes not ready.
+            let sector = super::derive_grade::sector_of(
+                self.grades.references(),
+                market,
+                instrument,
+                now_ns,
+            );
+            let read = self.regime_basis.read(
+                sector.as_deref(),
+                self.composition.boot.calendar(MarketId::Us),
+                now_ns,
+            );
+            return match read {
+                Some(read) => SizingContext {
+                    regime: read.regime,
+                    realized_vol_annual_pct: read.realized_vol_annual_pct.map(Statistic),
+                    rsi_14,
+                    basis: Some(read.evidence),
+                },
+                None => SizingContext {
+                    rsi_14,
+                    ..SizingContext::default()
+                },
+            };
+        }
         SizingContext {
             regime: regime.and_then(|reading| reading.trend),
             realized_vol_annual_pct: regime
                 .and_then(|reading| reading.realized_vol_annual_pct)
                 .map(Statistic),
-            rsi_14: indicator_rsi(&self.bars, instrument, market, price_scale, now_ns)
-                .map(Statistic),
+            rsi_14,
+            basis: None,
         }
     }
 
