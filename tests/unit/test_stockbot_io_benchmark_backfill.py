@@ -7,7 +7,8 @@
 * 범위 = 거래소 달력의 ``--from``..``--to`` 거래일. 다른 원천이 이미 커밋한 날은 요청하지 않는다
   (두 원천 중 하나를 고르지 않는다) · 같은 원천의 날은 다시 받아 revision 규칙에 맡긴다
 * 재실행 = 새 세대 없음(멱등) · 범위의 거래일을 원천이 하나라도 안 주면 커밋 0, 종료코드 2
-* 세션 표지 = 커밋된 세대의 그날 봉 라벨을 따른다(특수 개장일의 이관 이력 09:00), 갈리면 거부
+* 세션 표지 = 커밋된 세대의 그날 봉 라벨을 따른다(특수 개장일의 이관 이력 09:00). 갈렸으면 거래소 달력 개장이
+  그중 하나일 때 그 라벨(이력은 그대로), 아니면 거부
 * KRX 원천은 KR KOSPI 만, 키는 이름으로만(``--env-file`` 에서 그 이름 하나)
 """
 
@@ -339,11 +340,39 @@ def test_a_session_the_source_does_not_give_commits_nothing(tmp_path: Path) -> N
     assert rows_of(lake_root, "KR", ["2025-01"], "KOSPI") == []
 
 
-def test_two_labels_on_one_session_are_refused(tmp_path: Path) -> None:
+def test_a_split_session_is_written_at_the_calendar_open_it_holds(tmp_path: Path) -> None:
+    """2024-01-02 shape: migrated history at 09:00 beside the KRX board at the calendar's 10:00."""
     lake_root = tmp_path / "canonical"
     special = session_open_ns("KR", "2025-01-02")
     seed_stock(lake_root, "2025-01-02", special - HOUR_NS, "005930")
     seed_stock(lake_root, "2025-01-02", special, "000660")
+    before = {
+        (r["instrument_id"], r["ts_ns"])
+        for r in stockcore.lake_read_bars(str(lake_root), "KR", "D1", "2025-01-01")["rows"]
+    }
+    with handler() as client:
+        code = main(
+            argv(tmp_path, "KR", "2025-01-03", "--from", "2025-01-02", "--source", "krx_openapi"),
+            client=client,
+            now_ns=Clock(KR_NOW),
+            environ=KRX_ENV,
+        )
+    assert code == 0
+    kospi_labels = {r["ts_ns"] for r in rows_of(lake_root, "KR", ["2025-01"], "KOSPI")}
+    assert special in kospi_labels and special - HOUR_NS not in kospi_labels
+    after = {
+        (r["instrument_id"], r["ts_ns"])
+        for r in stockcore.lake_read_bars(str(lake_root), "KR", "D1", "2025-01-01")["rows"]
+        if r["instrument_id"] != "KOSPI"
+    }
+    assert after == before  # the history is not rewritten
+
+
+def test_a_split_session_without_the_calendar_open_is_refused(tmp_path: Path) -> None:
+    lake_root = tmp_path / "canonical"
+    special = session_open_ns("KR", "2025-01-02")
+    seed_stock(lake_root, "2025-01-02", special - HOUR_NS, "005930")
+    seed_stock(lake_root, "2025-01-02", special + HOUR_NS, "000660")
     with handler() as client:
         code = main(
             argv(tmp_path, "KR", "2025-01-03", "--from", "2025-01-02", "--source", "krx_openapi"),
