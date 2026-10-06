@@ -139,7 +139,8 @@ def run_daily(tmp_path: Path, monkeypatch, client: FakeClient) -> tuple[int, lis
         return _open_commit.PartitionOutcome(dataset, partition, len(rows), added=added, notes=notes)
 
     monkeypatch.setattr(job, "commit_partition", fake_commit)
-    monkeypatch.setattr(job, "traded_tickers", lambda root, session, known: ["000660", "005930", "0220W0"])
+    monkeypatch.setattr(job, "traded_tickers",
+                        lambda root, window, known: (DAYS[-2], ["000660", "005930", "0220W0"]))
     clock = iter(range(NOW, NOW + 10**12, 10**6))
     code = job.main(["--lake-root", str(tmp_path / "lake"), "--state-dir", str(tmp_path / "state"),
                      "--sessions", "5", "--no-gc"],
@@ -158,6 +159,46 @@ def test_daily_calls_each_traded_ticker_once_at_the_last_settled_session(tmp_pat
     assert sorted({r["instrument_id"] for r in added}) == ["000660", "005930", "0220W0"]
     assert all(r["occurred_at_ns"] == close_ns(date.fromisoformat(r["session_date"])) for r in added)
     assert all(r["ingested_at_ns"] >= r["available_at_ns"] > r["occurred_at_ns"] for r in added)
+
+
+def test_at_1840_the_tickers_come_from_yesterdays_board_and_todays_flows_are_written(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """18:40 KST 10-02: 10-02 의 KRX 보드는 다음 날 아침에야 들어온다 — lake 의 최신 일봉 = 10-01(S-1), 10-02 엔
+    지수 한 줄만. 대상 = 10-01 체결 종목, 수급 호출의 기준일 = 10-02, 쓰인 행에 10-02(S)가 있다."""
+    board = [f"{i:06d}" for i in range(1, 151)]
+
+    def panel(root, market, start, end, *, symbols=None, known_at_ns=None):
+        bars = {t: {"days": ["20260930", "20261001"], "volume": [100, 100], "turnover": [1, 1]} for t in board}
+        bars["KOSPI0"] = {"days": ["20261002"], "volume": [1], "turnover": [1]}  # not a ticker
+        bars["000777"] = {"days": ["20261002"], "volume": [5], "turnover": [1]}  # one stray bar of S
+        return {"bars": bars}
+
+    monkeypatch.setattr(stockcore, "bars_daily_panel", panel)
+    picked = job.traded_tickers(tmp_path, DAYS, NOW)
+    assert picked == (date(2026, 10, 1), board), "S has 1 ticker, not a board; S-1 has 150"
+
+    client = FakeClient()
+    committed: list = []
+    monkeypatch.setattr(job, "commit_partition", lambda root, ds, p, rows, **kw: committed.append((p, rows))
+                        or _open_commit.PartitionOutcome(ds, p, len(rows), added=rows))
+    clock = iter(range(NOW, NOW + 10**12, 10**6))
+    code = job.main(["--lake-root", str(tmp_path / "lake"), "--state-dir", str(tmp_path / "state"),
+                     "--sessions", "5", "--max-symbols", "3", "--no-gc"],
+                    client=client, now_ns=lambda: next(clock), sessions=calendar, sleep=lambda s: None)
+    assert code == 0
+    assert {d for _, d in client.calls} == {"20261002"}, "the call asks for today's settled session"
+    written = {(r["instrument_id"], r["session_date"]) for _, rows in committed for r in rows}
+    assert ("000001", "2026-10-02") in written and ("000001", "2026-10-01") in written
+
+
+def test_no_board_in_the_lookback_is_a_lake_problem_not_a_silent_empty_day(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(stockcore, "bars_daily_panel", lambda *a, **k: {"bars": {}})
+    clock = iter(range(NOW, NOW + 10**12, 10**6))
+    code = job.main(["--lake-root", str(tmp_path / "lake"), "--state-dir", str(tmp_path / "state"),
+                     "--sessions", "5", "--no-gc"],
+                    client=FakeClient(), now_ns=lambda: next(clock), sessions=calendar, sleep=lambda s: None)
+    assert code == job.EXIT_LAKE
 
 
 def test_one_failing_ticker_is_partial_and_the_rest_commit(tmp_path: Path, monkeypatch) -> None:
@@ -214,7 +255,7 @@ def _wheel_knows_investor_flows() -> bool:
 def test_through_the_lake(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(job, "partition_of", lambda iso: stockcore.canonical_partition(
         "investor_flows", iso, market="KR"))
-    monkeypatch.setattr(job, "traded_tickers", lambda root, session, known: ["005930"])
+    monkeypatch.setattr(job, "traded_tickers", lambda root, window, known: (DAYS[-2], ["005930"]))
     clock = iter(range(NOW, NOW + 10**12, 10**6))
     args = ["--lake-root", str(tmp_path / "lake"), "--state-dir", str(tmp_path / "state"), "--sessions", "5",
             "--no-gc"]

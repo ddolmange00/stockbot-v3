@@ -7,9 +7,11 @@
     <python> scripts/ops/ingest_investor_flows.py --lake-root data/lake/canonical --state-dir data/state \\
         --import-backfill data/research/kr-flow-history [--years 2010-2026] [--dry-run]
 
-정기 수집(기본): 마감 + ``--settle-minutes``(기본 150분 = 18:00 KST, KRX 투자자별 확정치 게시 뒤)가 지난 마지막 거래일에
-일봉 체결(거래량 > 0)이 있는 보통·우선 티커(6자 영숫자) 전부를 KIS ``FHPTJ04160001``(시세 키 ``KIS_QUOTE_*`` 만) 1콜씩
-부른다. 1콜 = 기준일까지 30행이므로 최근 ``--sessions`` 거래일(기본 30) 안의 행을 쓰고 — 정산 전 세션 행은 쓰지 않는다 —
+정기 수집(기본): 기준일 = 마감 + ``--settle-minutes``(기본 150분 = 18:00 KST, KRX 투자자별 확정치 게시 뒤)가 지난 마지막
+거래일. 대상 종목 = 일봉 보드가 들어온(체결 ≥ 100종목) 가장 최근 세션의 체결 티커(6자 영숫자) — KRX 보드는 다음 날
+아침(07:30~08:15)에 게시되므로 18:40 실행에서는 전날이다(리드 2026-10-06). 그 종목마다 KIS ``FHPTJ04160001``(시세 키
+``KIS_QUOTE_*`` 만)을 기준일로 1콜 — 응답 30행에 기준일(오늘)이 들어 있으므로 오늘 수급이 쓰인다(수급 행은 일봉을 검사하지
+않는다). 오늘 처음 거래된 종목은 다음 실행이 30세션 창으로 받는다. 1콜 = 기준일까지 30행이므로 최근 ``--sessions`` 거래일(기본 30) 안의 행을 쓰고 — 정산 전 세션 행은 쓰지 않는다 —
 같은 값이면 재관측, 다른 값이면 다음 revision(`_open_commit.merge_investor_flow_rows`). 호출 간격 ``--min-interval``
 (기본 0.35초 — 앱키 합산 한도 초당 20건을 수집기·다른 작업과 나눈다).
 
@@ -238,16 +240,33 @@ def collect(
 # ── 대상 종목 ──────────────────────────────────────────────────────────────
 
 
-def traded_tickers(lake_root: Path, session: date, known_at_ns: int) -> list[str]:
-    """그 세션 일봉에 체결(거래량 > 0)이 있는 6자 영숫자 티커(지수 행 제외)."""
-    panel = call_kernel(stockcore.bars_daily_panel, str(lake_root), MARKET, session.isoformat(),
-                        session.isoformat(), known_at_ns=known_at_ns)
-    out = []
+#: 한 세션을 "보드가 들어온 날"로 치는 체결 종목 수 하한 — 지수 한 줄만 먼저 들어온 날(KOSPI 저녁 적재)은 아니다
+#: (`scan_setups::MIN_SESSION_LANES` 와 같은 규칙).
+MIN_BOARD_TICKERS = 100
+#: 대상 종목을 찾을 때 거슬러 보는 거래일 수.
+BOARD_LOOKBACK = 5
+
+
+def traded_tickers(lake_root: Path, window: Sequence[date], known_at_ns: int) -> tuple[date | None, list[str]]:
+    """창의 최근 ``BOARD_LOOKBACK`` 거래일 중 일봉 보드가 들어온(체결 종목 ≥ ``MIN_BOARD_TICKERS``) 가장 최근 세션과
+    그 세션에 체결(거래량 > 0)이 있는 6자 영숫자 티커. KRX 보드는 다음 날 아침(07:30~08:15)에 게시되므로 18:40 실행의
+    이 세션은 보통 전날이다 — 수급 호출의 기준일(오늘)과 다르다. 그날 처음 거래된 종목은 다음 실행이 30세션 창으로 받는다."""
+    days = list(window[-BOARD_LOOKBACK:])
+    panel = call_kernel(stockcore.bars_daily_panel, str(lake_root), MARKET, days[0].isoformat(),
+                        days[-1].isoformat(), known_at_ns=known_at_ns)
+    by_day: dict[str, set[str]] = {}
     for symbol, bars in panel["bars"].items():
         ticker = str(symbol)
-        if TICKER.match(ticker) and any(int(v) > 0 for v in bars["volume"]):
-            out.append(ticker)
-    return sorted(out)
+        if not TICKER.match(ticker):
+            continue
+        for day, volume in zip(bars["days"], bars["volume"], strict=True):
+            if int(volume) > 0:
+                by_day.setdefault(iso_of(day), set()).add(ticker)
+    for day in reversed(days):
+        tickers = by_day.get(day.isoformat(), set())
+        if len(tickers) >= MIN_BOARD_TICKERS:
+            return day, sorted(tickers)
+    return None, []
 
 
 def response_revision(ticker: str, session: str, body: Mapping[str, Any]) -> str:
@@ -341,15 +360,21 @@ def run_daily(run: Run, *, client: Any, sessions: ingest_daily.Sessions, environ
         tickers = sorted({s.strip() for s in args.symbols.split(",") if TICKER.match(s.strip())})
     else:
         try:
-            tickers = traded_tickers(run.lake_root, last, started)
+            board_day, tickers = traded_tickers(run.lake_root, window, started)
         except (RuntimeError, ValueError) as exc:
             run.log(f"[{label}] 일봉을 읽지 못했다: {type(exc).__name__}: {exc}")
             run.results.append(EXIT_LAKE)
             return
+        if board_day is None:
+            run.log(f"[{label}] 최근 {BOARD_LOOKBACK}거래일에 일봉 보드(체결 ≥ {MIN_BOARD_TICKERS}종목)가 없다"
+                    " — 일봉 적재를 먼저 확인(아무것도 쓰지 않음)")
+            run.results.append(EXIT_LAKE)
+            return
+        run.log(f"[{label}] 대상 종목 = {board_day} 일봉 체결 종목(보드가 들어온 가장 최근 세션)")
     if args.max_symbols:
         tickers = tickers[: args.max_symbols]
     if not tickers:
-        run.log(f"[{label}] {last} 체결 종목이 없다 — 일봉이 아직 없거나 휴장(아무것도 쓰지 않음)")
+        run.log(f"[{label}] 대상 종목이 없다(아무것도 쓰지 않음)")
         return
     run.log(f"[{label}] 대상 {len(tickers)}종목 · 예상 호출 {len(tickers)} · 간격 {args.min_interval}s")
     out = Collected()
