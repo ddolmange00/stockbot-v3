@@ -221,6 +221,15 @@ fn the_input_tags_are_present_absent_or_undecided_with_why() {
             run,
             "HEALTHY",
         ),
+        // DAT-27: the KIS lending proxy decided, the KRX balance surge side not produced.
+        OwnedFeature::qty(
+            id,
+            run,
+            "scrin_short__short_surge_proxy".into(),
+            1,
+            run,
+            "HEALTHY",
+        ),
     ];
     commit_features(
         &lake.features,
@@ -246,6 +255,7 @@ fn the_input_tags_are_present_absent_or_undecided_with_why() {
         BTreeMap::from([
             ("FUND_QUALITY_STRONG".to_string(), true),
             ("SUPPLY_FOREIGN_INST_STREAK".to_string(), false),
+            ("SHORT_SURGE_PROXY".to_string(), true),
         ])
     );
     assert_eq!(
@@ -254,6 +264,7 @@ fn the_input_tags_are_present_absent_or_undecided_with_why() {
             "SUE_EARNINGS_PREMIUM".to_string(),
             "SUPPLY_ACCELERATING".to_string(),
             "SHORT_COVER_CANDIDATE".to_string(),
+            "SHORT_SURGE_RISK".to_string(),
         ])
     );
     assert!(read.undecided["SUE_EARNINGS_PREMIUM"].contains("MISSING"));
@@ -266,6 +277,7 @@ fn the_input_tags_are_present_absent_or_undecided_with_why() {
     );
     let us = inputs.screen_inputs(MarketId::Us, "AAPL", at, date("2026-09-21"));
     assert!(us.undecided["SHORT_COVER_CANDIDATE"].contains("대표님 결정 대기"));
+    assert!(us.undecided["SHORT_SURGE_PROXY"].contains("대표님 결정 대기"));
 }
 
 fn sha(text: &str) -> Vec<u8> {

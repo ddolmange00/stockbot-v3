@@ -13,6 +13,8 @@
 //! | `SUE_EARNINGS_PREMIUM` | same, over `signals/fundamentals/sue_pead.py` `compute_sue` | SUE grade `strong_premium`/`moderate_premium` (SUE > 1.5), never on the surprise-% fallback |
 //! | `SUPPLY_FOREIGN_INST_STREAK` · `SUPPLY_ACCELERATING` | `signals/enrich/flow.py` `supply_flow_vote` over `flow_signals/supply_flow.py` | foreign **and** institution net > 0 on the last ≥ 3 sessions; the latest combined net above the mean of the streak's earlier days |
 //! | `SHORT_COVER_CANDIDATE` | `signals/enrich/flow.py` `short_interest_vote` over `flow_signals/short_interest.py` | short-balance ratio fell ≥ 30 % against 5 observations back |
+//! | `SHORT_SURGE_RISK` | same signal, `surge_risk` (computed, never emitted by the legacy) | short-balance ratio rose ≥ 30 % against 5 observations back |
+//! | `SHORT_SURGE_PROXY` | none — research `docs/research/2026-10-06-short-balance-proxy` (DAT-27) | a frozen linear model over KIS lending flows and short sales predicts that rise ≥ 0.15 |
 //!
 //! # Three states, stricter than the legacy where the legacy guessed
 //!
@@ -82,6 +84,13 @@ pub mod reasons {
     pub const BALANCE_STALE: &str = "SHORT_BALANCE_STALE";
     /// Fewer than two observations, or a non-positive / non-finite base.
     pub const BALANCE_SHORT: &str = "SHORT_BALANCE_HISTORY_SHORT";
+    /// No KIS lending rows (DAT-27 proxy).
+    pub const NO_LENDING: &str = "SHORT_PROXY_LENDING_MISSING";
+    /// The newest lending row is older than [`super::SHORT_PROXY_MAX_STALE_DAYS`].
+    pub const LENDING_STALE: &str = "SHORT_PROXY_LENDING_STALE";
+    /// Fewer than six rows, a blank cell in the window, a non-positive prior
+    /// balance or a zero window volume.
+    pub const LENDING_UNDECIDABLE: &str = "SHORT_PROXY_UNDECIDABLE";
 }
 
 /// One tag's answer.
@@ -418,5 +427,182 @@ pub fn short_cover(signal: &ShortSignal, decision_date: i32) -> TagVerdict {
     match signal.rel_change {
         None => TagVerdict::unknown(reasons::BALANCE_SHORT),
         Some(_) => TagVerdict::decided(signal.cover_meets),
+    }
+}
+
+/// `SHORT_SURGE_RISK` — the KRX balance rule's surge side (`surge_risk`, the
+/// legacy computed it and emitted nothing). Same staleness and history limits
+/// as [`short_cover`]; measured beside [`short_surge_proxy_tag`] (DAT-27).
+pub fn short_surge(signal: &ShortSignal, decision_date: i32) -> TagVerdict {
+    let Some(as_of) = signal.data_as_of else {
+        return TagVerdict::unknown(reasons::NO_BALANCE);
+    };
+    if decision_date - as_of > SHORT_MAX_STALE_DAYS {
+        return TagVerdict::unknown(reasons::BALANCE_STALE);
+    }
+    match signal.rel_change {
+        None => TagVerdict::unknown(reasons::BALANCE_SHORT),
+        Some(_) => TagVerdict::decided(signal.surge_risk),
+    }
+}
+
+// ── SHORT_SURGE_PROXY (DAT-27) ──────────────────────────────────────────────
+//
+// The KRX balance needs a login session, so it arrives by hand and late (T+2).
+// This proxy predicts the balance rule's 5-observation relative change from
+// KIS lending flows and short sales, which the quote key reads every day. The
+// model is the frozen linear filter of `docs/research/2026-10-06-short-balance-
+// proxy/README.md` §8–§9 (fit on 300 pilot symbols, tested on 1,922 others:
+// hold-out recall 0.47, precision 0.32, 3.2× the base rate). Coefficients and
+// threshold are its §9-2 values, unchanged; the cover side was rejected and
+// has no tag.
+
+/// Rows in each rolling window (KIS business days, not calendar days).
+pub const SHORT_PROXY_WINDOW: usize = 5;
+/// The model's intercept.
+pub const SHORT_PROXY_INTERCEPT: f64 = -0.098_071_143_819_383_77;
+/// The model's coefficients, in [`ProxyFeatures`] field order.
+pub const SHORT_PROXY_COEF: [f64; 6] = [
+    -3.877_786_126_323_789_6,  // loan_rel5
+    2.509_610_150_294_697,     // short5
+    4.126_848_626_381_824,     // new5
+    -4.322_040_320_928_819,    // redeem5
+    -0.109_347_271_102_603_94, // shortnew5
+    0.357_622_551_476_639_74,  // short_share5
+];
+/// Predicted relative change at or above which the tag is present (§9).
+pub const SHORT_PROXY_SURGE: f64 = 0.15;
+/// The newest lending row may be at most this many calendar days before the
+/// decision date (lending settles the next morning; weekend + holiday room).
+pub const SHORT_PROXY_MAX_STALE_DAYS: i32 = 6;
+
+/// One KIS business day: the lending row (`HHPST074500C0`) with the short-sale
+/// row (`FHPST04830000`) of the same date merged in. A blank or negative KIS
+/// cell is `None`, never zero.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LendingDay {
+    /// Days since 1970-01-01.
+    pub date: i32,
+    /// Lending balance, shares (`rmnd_stcn`).
+    pub balance: f64,
+    /// New lending, shares (`new_stcn`).
+    pub new: Option<f64>,
+    /// Redeemed lending, shares (`rdmp_stcn`).
+    pub redeem: Option<f64>,
+    /// Short-sale quantity, shares (`ssts_cntg_qty`).
+    pub short: Option<f64>,
+    /// Total volume, shares (`acml_vol`).
+    pub volume: Option<f64>,
+}
+
+/// The model's six inputs at one row.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ProxyFeatures {
+    /// Lending balance change over the window, relative to the balance before it.
+    pub loan_rel5: f64,
+    /// Window short sales ÷ that prior balance.
+    pub short5: f64,
+    /// Window new lending ÷ prior balance.
+    pub new5: f64,
+    /// Window redemptions ÷ prior balance.
+    pub redeem5: f64,
+    /// Window Σ min(new, short) ÷ prior balance.
+    pub shortnew5: f64,
+    /// Window short sales ÷ window volume.
+    pub short_share5: f64,
+}
+
+/// The proxy at the newest row.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ProxySignal {
+    /// The model's predicted relative change; `None` when an input is missing.
+    pub predicted: Option<f64>,
+    /// The six inputs, when all were computable.
+    pub features: Option<ProxyFeatures>,
+    /// Date of the newest row.
+    pub data_as_of: Option<i32>,
+}
+
+fn window_sum(window: &[LendingDay], cell: impl Fn(&LendingDay) -> Option<f64>) -> Option<f64> {
+    let mut total = 0.0;
+    for day in window {
+        total += cell(day).filter(|v| v.is_finite())?;
+    }
+    Some(total)
+}
+
+/// The proxy over KIS business days **oldest first**, at the newest one.
+/// Needs [`SHORT_PROXY_WINDOW`] + 1 rows (the window and the balance before
+/// it); any blank inside the window, a non-positive prior balance or a zero
+/// window volume leaves it undecided — the research's own rule (a pandas
+/// rolling sum over a gap is NaN).
+pub fn short_surge_proxy(days: &[LendingDay]) -> ProxySignal {
+    let data_as_of = days.last().map(|d| d.date);
+    let undecided = ProxySignal {
+        predicted: None,
+        features: None,
+        data_as_of,
+    };
+    let n = days.len();
+    if n < SHORT_PROXY_WINDOW + 1 {
+        return undecided;
+    }
+    let prior = days[n - 1 - SHORT_PROXY_WINDOW].balance;
+    let latest = days[n - 1].balance;
+    if !prior.is_finite() || prior <= 0.0 || !latest.is_finite() {
+        return undecided;
+    }
+    let window = &days[n - SHORT_PROXY_WINDOW..];
+    let (Some(short), Some(new), Some(redeem), Some(volume), Some(shortnew)) = (
+        window_sum(window, |d| d.short),
+        window_sum(window, |d| d.new),
+        window_sum(window, |d| d.redeem),
+        window_sum(window, |d| d.volume),
+        window_sum(window, |d| Some(d.new?.min(d.short?))),
+    ) else {
+        return undecided;
+    };
+    if volume <= 0.0 {
+        return undecided;
+    }
+    let features = ProxyFeatures {
+        loan_rel5: (latest - prior) / prior,
+        short5: short / prior,
+        new5: new / prior,
+        redeem5: redeem / prior,
+        shortnew5: shortnew / prior,
+        short_share5: short / volume,
+    };
+    let x = [
+        features.loan_rel5,
+        features.short5,
+        features.new5,
+        features.redeem5,
+        features.shortnew5,
+        features.short_share5,
+    ];
+    let predicted = SHORT_PROXY_INTERCEPT
+        + x.iter()
+            .zip(SHORT_PROXY_COEF)
+            .map(|(v, c)| v * c)
+            .sum::<f64>();
+    ProxySignal {
+        predicted: Some(predicted).filter(|p| p.is_finite()),
+        features: Some(features),
+        data_as_of,
+    }
+}
+
+/// `SHORT_SURGE_PROXY` for a decision on `decision_date`.
+pub fn short_surge_proxy_tag(signal: &ProxySignal, decision_date: i32) -> TagVerdict {
+    let Some(as_of) = signal.data_as_of else {
+        return TagVerdict::unknown(reasons::NO_LENDING);
+    };
+    if decision_date - as_of > SHORT_PROXY_MAX_STALE_DAYS {
+        return TagVerdict::unknown(reasons::LENDING_STALE);
+    }
+    match signal.predicted {
+        None => TagVerdict::unknown(reasons::LENDING_UNDECIDABLE),
+        Some(p) => TagVerdict::decided(p >= SHORT_PROXY_SURGE),
     }
 }

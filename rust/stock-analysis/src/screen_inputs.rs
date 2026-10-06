@@ -9,7 +9,8 @@
 //! | `scrin_fund` | `fund_quality_strong` (1/0) · `piotroski_f_score` · `piotroski_coverage` | QTY | analysis lake `fundamental_periods` (KR DART · US SEC), [`crate::piotroski`] |
 //! | `scrin_fund` | `sue_premium` (1/0) · `sue_value` (STAT) · `eps_points` | QTY/STAT | same periods' annual EPS, consecutive fiscal years, newest five |
 //! | `scrin_flow` (KR) | `supply_streak` (1/0) · `supply_accel` (1/0) · `combined_streak` · `flows_age_days` | QTY | `state/acc_inputs/KR/*.acc_inputs.v1.json` `flows` (KIS `FHPTJ04160001`, net **quantity**) |
-//! | `scrin_short` (KR) | `short_cover` (1/0) · `short_rel_change` (STAT) | QTY/STAT | `state/krx_supply_short/short_balance/KR_short_balance_<D>.json` (KRX MDC 순보유잔고 CSV inbox, ratio %) |
+//! | `scrin_short` (KR) | `short_cover` (1/0) · `short_surge` (1/0) · `short_rel_change` (STAT) | QTY/STAT | `state/krx_supply_short/short_balance/KR_short_balance_<D>.json` (KRX MDC 순보유잔고 CSV inbox, ratio %) |
+//! | `scrin_short` (KR) | `short_surge_proxy` (1/0) · `short_surge_proxy_pred` (STAT) | QTY/STAT | features `kr_loan` + `kr_ssts` (KIS daily lending `HHPST074500C0` + short sales `FHPST04830000`, `plan/DAT.md` DAT-27) |
 //! | `scrin_short` (US) | `short_cover_finra` (1/0) · `short_rel_change_finra` (STAT) — **DEGRADED** | QTY/STAT | features `us_shint` (FINRA semi-monthly short interest, shares) |
 //!
 //! A tag value is `1` (the screen's `Present`) or `0` (`Absent`, decided on enough
@@ -24,7 +25,8 @@
 //! instant. Inputs are read as of the cutoff on both clocks the sources state:
 //! periods filed by the as-of date **and** ingested by the cutoff; the newest
 //! `acc_inputs` document produced by the cutoff; balance files published by the as-of
-//! date and imported by the cutoff; `us_shint` rows available by the cutoff.
+//! date and imported by the cutoff; `us_shint`, `kr_loan` and `kr_ssts` rows available
+//! by the cutoff and describing a day on or before the as-of date.
 //!
 //! # Definitions kept, and the two that differ
 //!
@@ -60,7 +62,7 @@ use crate::staging::PeriodRow;
 use crate::time::{date_label, date32, day_start_ns, market_tz, session_date};
 
 /// Rule version of this producer (sources, clocks, row layout).
-pub const SCREEN_INPUTS_RULE: &str = "screen-inputs.2026-10-04.1";
+pub const SCREEN_INPUTS_RULE: &str = "screen-inputs.2026-10-06.1";
 /// Writer identity.
 pub const WRITER_ID: &str = "stock_analysis.screen_inputs";
 /// Fundamentals set.
@@ -77,6 +79,13 @@ pub const SHORT_FILES: usize = 20;
 pub const FINRA_MAX_STALE_DAYS: i32 = 35;
 /// Months of `us_shint` read back from the cutoff (five semi-monthly reports + room).
 pub const FINRA_MONTHS: i32 = 6;
+/// KIS lending rows (DAT-27 proxy input).
+pub const SET_KR_LOAN: &str = "kr_loan";
+/// KIS short-sale rows (DAT-27 proxy input).
+pub const SET_KR_SSTS: &str = "kr_ssts";
+/// Calendar days of `kr_loan`/`kr_ssts` read back from the as-of date (six KIS
+/// business days needed, holidays and a missed run of room).
+pub const PROXY_LOOKBACK_DAYS: i32 = 40;
 
 /// The run's clocks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -568,8 +577,148 @@ pub fn kr_short_rows(
         };
         let verdict = kernel::short_cover(&signal, clock.as_of);
         emit.tag(report, "short_cover", verdict);
+        emit.tag(
+            report,
+            "short_surge",
+            kernel::short_surge(&signal, clock.as_of),
+        );
         if verdict.state != TagState::Unknown {
             emit.stat("short_rel_change", signal.rel_change);
+        }
+    }
+    Ok(rows)
+}
+
+// ── short-surge proxy (KR, DAT-27) ──────────────────────────────────────────
+
+/// Committed rows of `set` in `market` for every month touching `[from, to]`
+/// (market-local days).
+fn read_set_months(
+    features_root: &Path,
+    market: MarketId,
+    set: &str,
+    from: i32,
+    to: i32,
+) -> Result<Vec<RecordBatch>> {
+    let tz = market_tz(market.code())?;
+    let mut months: BTreeSet<String> = BTreeSet::new();
+    for day in from..=to + 1 {
+        if let Some(ns) = day_start_ns(tz, day) {
+            months.insert(month_of(ns)?);
+        }
+    }
+    let mut out = Vec::new();
+    for month in months {
+        let partition = instrument_features_segment(market, set, &month);
+        if let Some((_, batches)) = read_committed(features_root, FEATURES_DATASET, &partition)? {
+            out.extend(batches);
+        }
+    }
+    Ok(out)
+}
+
+/// The lending and short-sale cells of one KIS business day.
+#[derive(Clone, Copy, Debug, Default)]
+struct ProxyCells {
+    balance: Option<f64>,
+    new: Option<f64>,
+    redeem: Option<f64>,
+    short: Option<f64>,
+    volume: Option<f64>,
+}
+
+/// A KIS cell as the research parser read it: a blank (`MISSING`) or negative
+/// value is `None`, never zero (`kis_research_axes._non_negative`).
+fn non_negative(value: Option<f64>) -> Option<f64> {
+    value.filter(|v| v.is_finite() && *v >= 0.0)
+}
+
+/// The `scrin_short` KR proxy rows (`short_surge_proxy`, `short_surge_proxy_pred`)
+/// from the `kr_loan` + `kr_ssts` feature rows knowable at the cutoff.
+///
+/// # Errors
+///
+/// An unreadable `kr_loan` / `kr_ssts` partition.
+pub fn kr_short_proxy_rows(
+    features_root: &Path,
+    clock: Clock,
+    report: &mut Report,
+) -> Result<Vec<OwnedFeature>> {
+    let from = clock.as_of - PROXY_LOOKBACK_DAYS;
+    let mut batches = read_set_months(features_root, MarketId::Kr, SET_KR_LOAN, from, clock.as_of)?;
+    batches.extend(read_set_months(
+        features_root,
+        MarketId::Kr,
+        SET_KR_SSTS,
+        from,
+        clock.as_of,
+    )?);
+    let rows_in = feature_rows(&batches).map_err(|e| invalid(format!("kr_loan/kr_ssts: {e}")))?;
+    let tz = market_tz("KR")?;
+    let mut by: BTreeMap<&str, BTreeMap<i32, ProxyCells>> = BTreeMap::new();
+    let mut read = 0usize;
+    for row in &rows_in {
+        if row.available_at_ns > clock.cutoff_ns || row.ts_ns > clock.cutoff_ns {
+            continue;
+        }
+        let Some(day) = session_date(tz, row.ts_ns).map(date32) else {
+            continue;
+        };
+        if day < from || day > clock.as_of {
+            continue;
+        }
+        let cells = by
+            .entry(row.instrument_id)
+            .or_default()
+            .entry(day)
+            .or_default();
+        let slot = match row.feature_id {
+            "kr_loan__rmnd_stcn" => &mut cells.balance,
+            "kr_loan__new_stcn" => &mut cells.new,
+            "kr_loan__rdmp_stcn" => &mut cells.redeem,
+            "kr_ssts__ssts_cntg_qty" => &mut cells.short,
+            "kr_ssts__acml_vol" => &mut cells.volume,
+            _ => continue,
+        };
+        // "First receipt stands" at the writer, so one row per cell; keep the first.
+        if slot.is_none() {
+            *slot = non_negative(row.value);
+        }
+        read += 1;
+    }
+    report.notes.push(format!(
+        "kr short proxy: {read} kr_loan/kr_ssts cell(s) of {} instrument(s) knowable at the cutoff",
+        by.len()
+    ));
+    let mut rows = Vec::new();
+    for (id, days) in by {
+        // The research's day sequence = lending rows with a balance (the short-sale
+        // row of the same date merged in, absent when KIS sent none).
+        let seq: Vec<kernel::LendingDay> = days
+            .into_iter()
+            .filter_map(|(date, c)| {
+                c.balance.map(|balance| kernel::LendingDay {
+                    date,
+                    balance,
+                    new: c.new,
+                    redeem: c.redeem,
+                    short: c.short,
+                    volume: c.volume,
+                })
+            })
+            .collect();
+        let signal = kernel::short_surge_proxy(&seq);
+        let mut emit = Emit {
+            id,
+            set: SET_SHORT,
+            clock,
+            quality: "HEALTHY",
+            rows: &mut rows,
+        };
+        let verdict = kernel::short_surge_proxy_tag(&signal, clock.as_of);
+        emit.tag(report, "short_surge_proxy", verdict);
+        if verdict.state != TagState::Unknown {
+            emit.stat("short_surge_proxy_pred", signal.predicted);
         }
     }
     Ok(rows)
@@ -687,7 +836,7 @@ pub struct Roots {
     pub analysis: PathBuf,
     /// `<data>/lake/canonical` (symbol master).
     pub canonical: PathBuf,
-    /// `<data>/lake/features` (reads `us_shint`, writes the sets).
+    /// `<data>/lake/features` (reads `us_shint`, `kr_loan`, `kr_ssts`; writes the sets).
     pub features: PathBuf,
     /// `<data>/state`.
     pub state: PathBuf,
@@ -764,6 +913,8 @@ pub fn run(
                 let dir = roots.state.join("krx_supply_short").join("short_balance");
                 lineage.push("input:state/krx_supply_short/short_balance".to_string());
                 rows.extend(kr_short_rows(&dir, clock, resolve, &mut report)?);
+                lineage.push(format!("input:features/{SET_KR_LOAN}+{SET_KR_SSTS}"));
+                rows.extend(kr_short_proxy_rows(&roots.features, clock, &mut report)?);
             }
             MarketId::Us => {
                 lineage.push("input:features/us_shint".to_string());

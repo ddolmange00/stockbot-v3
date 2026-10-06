@@ -562,13 +562,16 @@ impl EngineScreen {
 /// The screener input tags `plan/DAT.md` DAT-24 produces (`stock-analysis
 /// screen-inputs`, lake features sets `scrin_fund` · `scrin_flow` ·
 /// `scrin_short`): the legacy `enrich` tags the 13 screeners gate on and no
-/// chart reading can decide.
-pub const SCREEN_INPUT_TAGS: [&str; 5] = [
+/// chart reading can decide — and the two short-surge tags of DAT-27, which no
+/// screener gate reads (observed and measured by tag edge, weight 0).
+pub const SCREEN_INPUT_TAGS: [&str; 7] = [
     tags::FUND_QUALITY_STRONG,
     tags::SUE_PREMIUM,
     tags::SUPPLY_STREAK,
     tags::SUPPLY_ACCEL,
     tags::SHORT_COVER,
+    tags::SHORT_SURGE_RISK,
+    tags::SHORT_SURGE_PROXY,
 ];
 
 /// The [`SCREEN_INPUT_TAGS`] as the runner read them at the decision instant

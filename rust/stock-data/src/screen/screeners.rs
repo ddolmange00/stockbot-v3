@@ -80,6 +80,11 @@ pub mod tags {
     pub const SUPPLY_STREAK: &str = "SUPPLY_FOREIGN_INST_STREAK";
     pub const SUPPLY_ACCEL: &str = "SUPPLY_ACCELERATING";
     pub const SHORT_COVER: &str = "SHORT_COVER_CANDIDATE";
+    /// The KRX balance rule's surge side (`inputs::short_surge`) — observed, no gate reads it.
+    pub const SHORT_SURGE_RISK: &str = "SHORT_SURGE_RISK";
+    /// The KIS lending/short-sale proxy of that surge (`inputs::short_surge_proxy_tag`,
+    /// `plan/DAT.md` DAT-27) — observed, no gate reads it.
+    pub const SHORT_SURGE_PROXY: &str = "SHORT_SURGE_PROXY";
     pub const SUE_PREMIUM: &str = "SUE_EARNINGS_PREMIUM";
     pub const SECTOR_LEADING: &str = "SECTOR_LEADING";
 }

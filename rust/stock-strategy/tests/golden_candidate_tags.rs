@@ -18,7 +18,7 @@ use stock_strategy::candidate_tags::{
 };
 
 /// The registered vocabulary, family by family, in registry order.
-const EXPECTED: [(&str, &str); 55] = [
+const EXPECTED: [(&str, &str); 57] = [
     ("TREND_TEMPLATE_PASS", "trend_template"),
     ("TREND_TEMPLATE_NEAR", "trend_template"),
     ("TREND_TEMPLATE_FAIL", "trend_template"),
@@ -44,6 +44,8 @@ const EXPECTED: [(&str, &str); 55] = [
     ("MPL_T2_DETECTED", "momentum_pullback"),
     ("MPL_T3_DETECTED", "momentum_pullback"),
     ("CLOSE_STRONG", "close_strength"),
+    ("SHORT_SURGE_RISK", "short_flow"),
+    ("SHORT_SURGE_PROXY", "short_flow"),
     ("SCREENER_SWING_QUALITY", "screener"),
     ("SCREENER_SEPA_STAGE2", "screener"),
     ("SCREENER_MEGA_MULTIDAY", "screener"),
@@ -82,7 +84,7 @@ fn the_vocabulary_and_its_families_are_pinned() {
     assert_eq!(family_of("LEVEL_CONFLUENCE_4"), LEVEL_CONFLUENCE_FAMILY);
     assert_eq!(family_of("ENGINE_VOTE_NOBODY_EMITS"), "unregistered");
     assert_eq!(CANDIDATE_TAGS_SCHEMA, "candidate_tags.v1");
-    assert_eq!(CANDIDATE_TAGS_RULE, "candidate-tags.2026-10-04.1");
+    assert_eq!(CANDIDATE_TAGS_RULE, "candidate-tags.2026-10-06.1");
 }
 
 fn zone(count: usize, at: f64) -> ConfluenceZone {
@@ -208,6 +210,29 @@ fn a_screen_s_tags_are_what_its_producers_decided() {
     let open = screen_tags(&screen(), None);
     assert!(open.undecided.iter().any(|t| t == "UNRESOLVED"));
     assert!(!open.present.iter().any(|t| family_of(t) == "family"));
+}
+
+#[test]
+fn the_short_surge_tags_are_recorded_and_move_no_screener() {
+    // DAT-27: the proxy decided present, the KRX balance side undecided (no CSV).
+    let mut with = screen();
+    with.inputs
+        .decided
+        .insert("SHORT_SURGE_PROXY".to_string(), true);
+    let tags = screen_tags(&with, Some(Family::F02BreakoutContinuation));
+    assert!(tags.present.iter().any(|t| t == "SHORT_SURGE_PROXY"));
+    assert!(tags.undecided.iter().any(|t| t == "SHORT_SURGE_RISK"));
+    assert_eq!(family_of("SHORT_SURGE_PROXY"), "short_flow");
+    // Nothing else moves: every other tag (screeners and grade axes included) is as without it.
+    let without = screen_tags(&screen(), Some(Family::F02BreakoutContinuation));
+    let strip = |v: &[String]| -> Vec<String> {
+        v.iter()
+            .filter(|t| !t.starts_with("SHORT_SURGE_"))
+            .cloned()
+            .collect()
+    };
+    assert_eq!(strip(&tags.present), strip(&without.present));
+    assert_eq!(strip(&tags.undecided), strip(&without.undecided));
 }
 
 #[test]

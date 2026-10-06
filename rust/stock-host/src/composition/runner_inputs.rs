@@ -94,7 +94,9 @@ pub fn status_feature(field: &str) -> String {
 /// markets whose variant is adopted)`. The US short tag is the FINRA variant
 /// (`short_cover_finra`, `DEGRADED`), whose adoption is an owner decision
 /// (`plan/DAT.md` DAT-24): it is not read, and the US tag stays undecided.
-pub const SCREEN_TAGS: [(&str, &str, &str, &[MarketId]); 5] = [
+/// The two short-surge tags (DAT-27, KR) are observed only: no screener gate
+/// reads them; they reach the candidate tags and tag edge.
+pub const SCREEN_TAGS: [(&str, &str, &str, &[MarketId]); 7] = [
     (
         "scrin_fund",
         "fund_quality_strong",
@@ -123,6 +125,18 @@ pub const SCREEN_TAGS: [(&str, &str, &str, &[MarketId]); 5] = [
         "scrin_short",
         "short_cover",
         stock_data::screen::screeners::tags::SHORT_COVER,
+        &[MarketId::Kr],
+    ),
+    (
+        "scrin_short",
+        "short_surge",
+        stock_data::screen::screeners::tags::SHORT_SURGE_RISK,
+        &[MarketId::Kr],
+    ),
+    (
+        "scrin_short",
+        "short_surge_proxy",
+        stock_data::screen::screeners::tags::SHORT_SURGE_PROXY,
         &[MarketId::Kr],
     ),
 ];

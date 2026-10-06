@@ -59,7 +59,7 @@ use crate::candidate_grade::{
 /// Document schema of one row.
 pub const CANDIDATE_TAGS_SCHEMA: &str = "candidate_tags.v1";
 /// Identity of the tag assembly above; a change of what a tag means moves it.
-pub const CANDIDATE_TAGS_RULE: &str = "candidate-tags.2026-10-04.1";
+pub const CANDIDATE_TAGS_RULE: &str = "candidate-tags.2026-10-06.1";
 /// The prefix of the support-confluence corroboration tags.
 pub const LEVEL_CONFLUENCE_PREFIX: &str = "LEVEL_CONFLUENCE_";
 /// Family of a `LEVEL_CONFLUENCE_<n>` tag.
@@ -73,6 +73,14 @@ pub const TAGGED_GRADE_AXES: [GradeAxis; 4] = [
     GradeAxis::CandidateTypes,
     GradeAxis::SupportConfluence,
     GradeAxis::Leadership,
+];
+
+/// The short-surge tags of `plan/DAT.md` DAT-27 (the KRX balance rule and its
+/// KIS lending proxy), recorded so tag edge measures them side by side. They
+/// come from the screen's input tags; no screener gate or grade axis reads them.
+pub const SHORT_FLOW_TAGS: [&str; 2] = [
+    stock_data::screen::screeners::tags::SHORT_SURGE_RISK,
+    stock_data::screen::screeners::tags::SHORT_SURGE_PROXY,
 ];
 
 /// The candidate types `candidate_types` can return.
@@ -132,6 +140,9 @@ pub fn registry() -> Vec<(&'static str, &'static str)> {
         stock_data::screen::screeners::tags::CLOSE_STRONG,
         "close_strength",
     ));
+    for tag in SHORT_FLOW_TAGS {
+        out.push((tag, "short_flow"));
+    }
     for tag in SCREENER_TAGS {
         out.push((tag, "screener"));
     }
@@ -200,6 +211,7 @@ pub fn screen_tags(screen: &ScreenFacts, family: Option<Family>) -> ScreenTags {
     ]);
     screen_vocab.extend(ENGINE_TAGS);
     screen_vocab.push(stock_data::screen::screeners::tags::CLOSE_STRONG);
+    screen_vocab.extend(SHORT_FLOW_TAGS);
     for tag in screen_vocab {
         match book.state(tag) {
             TagState::Present => present.push(tag.to_owned()),
@@ -408,7 +420,7 @@ mod tests {
         tags.sort_unstable();
         tags.dedup();
         assert_eq!(tags.len(), n, "a tag is listed twice");
-        assert_eq!(n, 3 + 3 + 3 + 15 + 1 + 13 + 4 + 4 + 9);
+        assert_eq!(n, 3 + 3 + 3 + 15 + 1 + 2 + 13 + 4 + 4 + 9);
     }
 
     #[test]

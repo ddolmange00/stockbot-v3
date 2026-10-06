@@ -339,8 +339,9 @@ fn kr_short_cover_from_the_inbox_ledger() {
     let mut report = si::Report::default();
     let rows = si::kr_short_rows(dir, clock, &resolve, &mut report).unwrap();
     let a = values(&rows, "KR-000000500");
-    // 1.00 vs 1.49: −32.9 % ≥ 30 % drop.
+    // 1.00 vs 1.49: −32.9 % ≥ 30 % drop — and decided "no surge", not unknown.
     assert_eq!(a["scrin_short__short_cover"].0, Some(1));
+    assert_eq!(a["scrin_short__short_surge"].0, Some(0));
     assert!((a["scrin_short__short_rel_change"].1.unwrap() + 0.3288590604).abs() < 1e-9);
 
     // Today (2026-10-04) the newest publication is 09-03: older than 12 days → Unknown.
@@ -653,4 +654,129 @@ fn macro_window_feature_from_schedule_events() {
     let rows = feature_rows(&batches).unwrap();
     assert_eq!(rows[0].quality, "MISSING");
     assert_eq!(rows[0].value_raw, None);
+}
+
+/// One KIS business day of `kr_loan` + `kr_ssts` rows (session-open `ts_ns`, the
+/// collector's shape: raw KIS field names, `STAT`, a blank = `MISSING`).
+fn proxy_day(id: &str, day: &str, cells: [Option<f64>; 5], available: i64) -> Vec<OwnedFeature> {
+    let ts = kst(day, 9);
+    let names = [
+        "kr_loan__rmnd_stcn",
+        "kr_loan__new_stcn",
+        "kr_loan__rdmp_stcn",
+        "kr_ssts__ssts_cntg_qty",
+        "kr_ssts__acml_vol",
+    ];
+    names
+        .iter()
+        .zip(cells)
+        .map(|(name, v)| match v {
+            Some(v) => OwnedFeature::stat(id, ts, (*name).into(), v, available, "HEALTHY"),
+            None => OwnedFeature::missing(id, ts, (*name).into(), "STAT", available),
+        })
+        .collect()
+}
+
+#[test]
+fn kr_short_surge_proxy_from_kis_lending_and_short_sales() {
+    let tmp = Temp::new("proxy");
+    let features = tmp.path().join("lake").join("features");
+    let days = [
+        "2026-09-07",
+        "2026-09-08",
+        "2026-09-09",
+        "2026-09-10",
+        "2026-09-11",
+        "2026-09-14",
+    ];
+    let available = kst("2026-09-15", 7);
+    let mut rows = Vec::new();
+    // A: balance 1,000 → 1,100 with 40 new / 30 shorted a day — the hand case of
+    // `stock-data/tests/golden_short_surge_proxy.rs` (predicted ≈ 0.806 ≥ 0.15).
+    for (i, day) in days.iter().enumerate() {
+        let (balance, new, short) = match i {
+            0 => (1_000.0, 0.0, 0.0),
+            5 => (1_100.0, 40.0, 30.0),
+            _ => (1_000.0, 40.0, 30.0),
+        };
+        rows.extend(proxy_day(
+            "KR-000000335",
+            day,
+            [
+                Some(balance),
+                Some(new),
+                Some(0.0),
+                Some(short),
+                Some(100.0),
+            ],
+            available,
+        ));
+    }
+    // B: flat, but the 09-10 short-sale cell is blank — undecided, never read as 0.
+    for day in days {
+        let short = if day == "2026-09-10" { None } else { Some(0.0) };
+        rows.extend(proxy_day(
+            "KR-000000044",
+            day,
+            [Some(1_000.0), Some(0.0), Some(0.0), short, Some(100.0)],
+            available,
+        ));
+    }
+    commit_features(
+        &features,
+        rows,
+        |r| {
+            let set = stock_domain::lake::feature_set_of(&r.feature_id).unwrap();
+            Ok(instrument_features_segment(
+                MarketId::Kr,
+                set,
+                &stock_analysis::feature_commit::month_of(r.ts_ns)?,
+            ))
+        },
+        "test",
+        &[],
+        false,
+    )
+    .unwrap();
+
+    let clock = Clock::new("KR", None, kst("2026-09-15", 21)).unwrap();
+    let mut report = si::Report::default();
+    let out = si::kr_short_proxy_rows(&features, clock, &mut report).unwrap();
+    let a = values(&out, "KR-000000335");
+    assert_eq!(a["scrin_short__short_surge_proxy"].0, Some(1));
+    let pred = a["scrin_short__short_surge_proxy_pred"].1.unwrap();
+    assert!((pred - 0.806_846_166_146_407_9).abs() < 1e-12, "{pred}");
+    let b = values(&out, "KR-000000044");
+    assert_eq!(b["scrin_short__short_surge_proxy"].2, "MISSING");
+    assert!(!b.contains_key("scrin_short__short_surge_proxy_pred"));
+    assert_eq!(
+        report.unknown["scrin_short__short_surge_proxy"]["SHORT_PROXY_UNDECIDABLE"],
+        1
+    );
+
+    // Rows received after the cutoff are not read (a research run as of 09-14).
+    let early = Clock::new(
+        "KR",
+        Some(parse_date("2026-09-14").unwrap()),
+        kst("2026-09-15", 21),
+    )
+    .unwrap();
+    let mut report = si::Report::default();
+    assert!(
+        si::kr_short_proxy_rows(&features, early, &mut report)
+            .unwrap()
+            .is_empty()
+    );
+    // Eleven days later the newest lending row (09-14) is stale: undecided.
+    let late = Clock::new("KR", None, kst("2026-09-25", 21)).unwrap();
+    let mut report = si::Report::default();
+    let out = si::kr_short_proxy_rows(&features, late, &mut report).unwrap();
+    assert_eq!(
+        values(&out, "KR-000000335")["scrin_short__short_surge_proxy"].2,
+        "MISSING"
+    );
+    assert_eq!(
+        report.unknown["scrin_short__short_surge_proxy"]["SHORT_PROXY_LENDING_STALE"],
+        2
+    );
 }
