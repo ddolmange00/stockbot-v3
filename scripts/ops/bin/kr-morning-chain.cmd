@@ -43,7 +43,7 @@ call :step "2 setup_facts KR" "%BIN%\data-job.cmd" setup_facts --market KR
 call :step "3 screen_inputs KR" "%BIN%\data-job.cmd" screen_inputs --market KR
 call :step "4 market_context krx" "%BIN%\data-job.cmd" market_context --phase krx
 call :step "5 analysis_universe KR" "%BIN%\analysis-universe.cmd" KR
-call :step "6 core_screen KR" "%BIN%\data-job.cmd" core_screen --market KR --refresh-prices --env-file env\trade.env
+call :step "6 core_screen KR" "%BIN%\data-job.cmd" core_screen --market KR --env-file env\trade.env
 call :step "7 kr daily_values" "%BIN%\py-module.cmd" scripts.ops.backfill_kr_values --lake-root data\lake\canonical --state-dir data\state
 
 call :say "done exit !RESULT!"

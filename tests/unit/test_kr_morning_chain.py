@@ -56,7 +56,7 @@ DEPENDENTS = [
     "data-job.cmd screen_inputs --market KR",
     "data-job.cmd market_context --phase krx",
     "analysis-universe.cmd KR",
-    "data-job.cmd core_screen --market KR --refresh-prices --env-file env\\trade.env",
+    "data-job.cmd core_screen --market KR --env-file env\\trade.env",
     "py-module.cmd scripts.ops.backfill_kr_values --lake-root data\\lake\\canonical --state-dir data\\state",
 ]
 
