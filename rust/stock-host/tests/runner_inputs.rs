@@ -6,6 +6,8 @@
 
 #[path = "support/kr_status.rs"]
 mod kr_status;
+#[path = "support/kr_values.rs"]
+mod kr_values;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -28,6 +30,7 @@ use stock_domain::market::MarketId;
 use stock_domain::numeric::Fixed;
 use stock_domain::quality::Quality;
 use stock_host::composition::BarStore;
+use stock_host::composition::daily_values::DailyValueBook;
 use stock_host::composition::derive_reference::{ReferenceBook, ReferenceFact, ReferenceSource};
 use stock_host::composition::runner_inputs::{
     DesignationReading, EVENT_ADMISSION_DELAY_NS, FEATURE_ADMISSION_DELAY_NS, LakeInputs,
@@ -563,10 +566,12 @@ fn a_kr_discovery_must_belong_to_the_universe_or_says_why_not() {
             .collect(),
     );
     let universe: Vec<&str> = tickers.to_vec();
+    let none = DailyValueBook::default();
     let gate_inputs = GateInputs {
         bars: &store,
         refs: &refs,
         lake: &inputs,
+        values: &none,
         calendar: calendar.as_ref(),
         universe: &universe,
     };
@@ -596,6 +601,93 @@ fn a_kr_discovery_must_belong_to_the_universe_or_says_why_not() {
         .judge(&gate_inputs, BIG, session, kst(DETECTED, 15, 59))
         .expect_err("cap not yet knowable");
     assert_eq!(code, "NOT_READY");
+}
+
+/// A KR bar of a trade without its own traded value reads the official one
+/// observed beside it (`daily_values`, the KRX board's `ACC_TRDVAL`,
+/// `KRX_ONLY`) once knowable at the decision: `NOT_READY` before, a member
+/// after. A bar's own value stands whatever the book says — compared, never
+/// replaced.
+#[test]
+fn a_kr_bar_without_its_traded_value_reads_the_official_one_beside_it() {
+    const OFFICIAL: &str = "000510";
+    const OWN: &str = "000520";
+    let lake = Lake::new();
+    let tickers = [OFFICIAL, OWN];
+    let ids = kr_status::list_tickers(&lake.canonical, &tickers, kst("2025-01-02", 9, 0));
+    let rows: Vec<(&str, [Option<i64>; 5])> = tickers
+        .iter()
+        .map(|ticker| (ids[*ticker].as_str(), kr_status::CLEAR.map(Some)))
+        .collect();
+    kr_status::observe(&lake.features, &rows, kst(DETECTED, 7, 40));
+    let inputs = lake.inputs(kst(DETECTED, 20, 0));
+
+    let calendar = calendar();
+    let mut store = BarStore::from_capabilities(&builtin())
+        .with_calendar(calendar.clone())
+        .expect("calendar");
+    let d1 = CapabilityId("OHLCV.D1".into());
+    for (ticker, turnover) in [(OFFICIAL, None), (OWN, Some(4_000_000_000))] {
+        let fact = bar(ticker, DETECTED, turnover);
+        let at = fact.ingested_at_ns;
+        store.admit(&d1, &fact, at).expect("admitted");
+    }
+    let refs = ReferenceBook::from_rows(
+        tickers
+            .iter()
+            .map(|ticker| {
+                (
+                    MarketId::Kr,
+                    (*ticker).to_string(),
+                    ReferenceFact {
+                        source: ReferenceSource::KrxOpenapiDaily,
+                        as_of: date(DETECTED),
+                        revision: 0,
+                        knowable_ns: kst(DETECTED, 16, 0),
+                        sector: None,
+                        market_cap: Some(2e11),
+                    },
+                )
+            })
+            .collect(),
+    );
+    let knowable = kst(DETECTED, 18, 30);
+    kr_values::commit(
+        &lake.canonical,
+        &[
+            (OFFICIAL, date(DETECTED), 6_000_000_000, knowable, 0),
+            (OWN, date(DETECTED), 7_000_000_000, knowable, 0),
+        ],
+        0,
+    );
+    let values = kr_values::book(&lake.canonical);
+    let universe: Vec<&str> = tickers.to_vec();
+    let gate_inputs = GateInputs {
+        bars: &store,
+        refs: &refs,
+        lake: &inputs,
+        values: &values,
+        calendar: calendar.as_ref(),
+        universe: &universe,
+    };
+    let mut gate = UniverseGate::default();
+    let session = date(DETECTED);
+
+    let (code, detail) = gate
+        .judge(&gate_inputs, OFFICIAL, session, knowable - 1)
+        .expect_err("the official value is not yet knowable");
+    assert_eq!(code, "NOT_READY", "{detail}");
+    assert_eq!(
+        gate.judge(&gate_inputs, OFFICIAL, session, knowable),
+        Ok(())
+    );
+    // The bar's own 40억 is under the fixed 50억 floor; the book's 70억 is
+    // not read.
+    let (code, detail) = gate
+        .judge(&gate_inputs, OWN, session, knowable)
+        .expect_err("its own value is under the floor");
+    assert_eq!(code, "BELOW_LIQUIDITY", "{detail}");
+    assert!(detail.starts_with("LIQUIDITY 4000000000 <"), "{detail}");
 }
 
 // ── the 300 s poll in A11 and §7-1 ⑤ ───────────────────────────────────────

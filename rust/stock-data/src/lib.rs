@@ -36,6 +36,7 @@ pub mod kr_derive;
 pub mod kr_status;
 pub mod macro_window;
 pub mod market_breadth;
+pub mod official_value;
 pub mod order_book;
 pub mod price_limit;
 pub mod quality;

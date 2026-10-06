@@ -1,14 +1,21 @@
 //! `composition::liquidity_floor`: the inputs of the `STRATEGY.md` §2 KR
 //! liquidity floor as the runner reads them — the anchor (the first session
 //! of the latest completed session's month), the cross-section of a session
-//! (the `D1` bar's own traded value, the cap as of the session with the KRX
-//! daily board before the KIS value master) and the cutoff. The estimator is
+//! (the `D1` bar's own traded value — else the official one observed beside
+//! it, `daily_values` — the cap as of the session with the KRX daily board
+//! before the KIS value master) and the cutoff. The estimator is
 //! `stock_strategy::universe`'s (its golden holds it to the legacy Python);
 //! the expected floors here are that estimator over the cross-sections this
 //! file builds, so what is tested is what reaches it.
 
+#[path = "support/kr_values.rs"]
+mod kr_values;
+
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use chrono::{Datelike, FixedOffset, NaiveDate, TimeZone};
 use stock_data::calendar::{MarketCalendar, TradingDaySet};
@@ -18,12 +25,16 @@ use stock_domain::market::MarketId;
 use stock_domain::numeric::Fixed;
 use stock_domain::quality::Quality;
 use stock_host::composition::BarStore;
+use stock_host::composition::daily_values::DailyValueBook;
 use stock_host::composition::derive_reference::{
     REFERENCE_ADMISSION_DELAY_NS, ReferenceBook, ReferenceFact, ReferenceSource,
 };
+use stock_host::composition::forecast_inputs::indicator_adv;
 use stock_host::composition::liquidity_floor::{
     kr_floor, month_anchor, previous_session, session_cutoff,
 };
+use stock_host::composition::runner_inputs::LakeInputs;
+use stock_host::composition::universe_gate::{GateInputs, UniverseGate};
 use stock_provider::orchestrator::registry::ProviderId;
 use stock_strategy::registry::capability::{CapabilityId, builtin};
 use stock_strategy::universe::{
@@ -87,8 +98,9 @@ fn sessions() -> Vec<NaiveDate> {
         .collect()
 }
 
+/// A raw KR ticker, as the deployment and the lake key them.
 fn member(j: usize) -> String {
-    format!("KRX:{j:06}")
+    format!("{j:06}")
 }
 
 /// Instrument `j`'s traded value on session `i`: (j + 1) × 1,000만 won,
@@ -273,6 +285,7 @@ fn the_floor_reads_the_month_anchors_window_and_the_boards_caps_first() {
     let october = kr_floor(
         &bars,
         &refs,
+        &DailyValueBook::default(),
         calendar.as_ref(),
         &universe,
         date("2026-10-02"),
@@ -296,6 +309,7 @@ fn the_floor_reads_the_month_anchors_window_and_the_boards_caps_first() {
     let september = kr_floor(
         &bars,
         &refs,
+        &DailyValueBook::default(),
         calendar.as_ref(),
         &universe,
         date("2026-09-30"),
@@ -323,6 +337,7 @@ fn a_bar_without_its_traded_value_is_not_in_the_cohort() {
     let reading = kr_floor(
         &bars,
         &refs,
+        &DailyValueBook::default(),
         calendar.as_ref(),
         &universe,
         date("2026-10-02"),
@@ -350,6 +365,7 @@ fn the_cutoff_keeps_what_was_knowable() {
     let reading = kr_floor(
         &bars,
         &refs,
+        &DailyValueBook::default(),
         calendar.as_ref(),
         &universe,
         date("2026-10-02"),
@@ -375,6 +391,7 @@ fn a_narrow_universe_is_the_fixed_fallback() {
     let reading = kr_floor(
         &bars,
         &refs,
+        &DailyValueBook::default(),
         calendar.as_ref(),
         &universe,
         date("2026-10-02"),
@@ -386,4 +403,181 @@ fn a_narrow_universe_is_the_fixed_fallback() {
     assert_eq!(reading.floor.sample_sessions, 0);
     assert_eq!(reading.floor.skipped_sessions, 60);
     assert_eq!(reading.floor.raw_quantile_krw, None);
+}
+
+// ── the official values observed beside the bars (KR `daily_values`) ─────────
+
+struct Temp(PathBuf);
+
+impl Temp {
+    fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "host-liquidity-floor-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&path).expect("scratch directory");
+        Self(path)
+    }
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        assert_eq!(self.0.parent(), Some(std::env::temp_dir().as_path()));
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// When the board's values below become knowable: the Saturday after the
+/// last session, its bars long completed.
+fn values_knowable() -> i64 {
+    kst(date("2026-10-03"), 12, 0)
+}
+
+/// The instruments whose bars carry no traded value in [`with_values`].
+fn untraded() -> BTreeSet<usize> {
+    (500..WIDE).collect()
+}
+
+/// The canonical lake beside [`store`]`(&`[`untraded`]`())`: the KRX board's
+/// value of every session of every untraded instrument — what its bar would
+/// have carried — and, for instrument 1, whose bars carry their own, ten
+/// times its own (never read: the bar's statement wins).
+fn with_values(dir: &Temp) -> DailyValueBook {
+    let lake = dir.0.join("canonical");
+    let tickers: Vec<(usize, String)> = untraded()
+        .into_iter()
+        .chain([1])
+        .map(|j| (j, member(j)))
+        .collect();
+    let mut observed = Vec::new();
+    for (i, day) in sessions().into_iter().enumerate() {
+        for (j, ticker) in &tickers {
+            let krw = if *j == 1 {
+                turnover(*j, i) * 10
+            } else {
+                turnover(*j, i)
+            };
+            observed.push((ticker.as_str(), day, krw, values_knowable(), 0));
+        }
+    }
+    kr_values::commit(&lake, &observed, 0);
+    kr_values::book(&lake)
+}
+
+/// A KR bar of a trade without its own traded value enters the cohort with
+/// the official value observed beside it (KRX `ACC_TRDVAL`, `KRX_ONLY`) once
+/// that is knowable at the cutoff — the floor is then the one of a market
+/// whose bars all carried theirs; before it, the bar stays out (never
+/// `close × volume`). A bar's own value stands whatever the book says.
+#[test]
+fn a_bar_without_its_traded_value_enters_the_cohort_with_the_official_one_beside_it() {
+    let dir = Temp::new();
+    let values = with_values(&dir);
+    let bars = store(&untraded());
+    let refs = references();
+    let calendar = calendar();
+    let universe = ids(WIDE);
+    let universe: Vec<&str> = universe.iter().map(String::as_str).collect();
+    let read = |cutoff: i64| {
+        kr_floor(
+            &bars,
+            &refs,
+            &values,
+            calendar.as_ref(),
+            &universe,
+            date("2026-10-02"),
+            cutoff,
+        )
+    };
+    let all_traded = expected(date("2026-10-01"), WIDE, &BTreeSet::new(), |_| true);
+    let late = kst(date("2026-12-01"), 9, 0);
+    assert_eq!(read(late).floor, all_traded);
+    assert_eq!(read(values_knowable()).floor, all_traded);
+    assert_eq!(
+        read(values_knowable() - 1).floor,
+        expected(date("2026-10-01"), WIDE, &untraded(), |_| true),
+        "a value not yet knowable is not read"
+    );
+}
+
+/// The §2 gate's floor is a cache: it is computed again when a value beside a
+/// bar becomes knowable (`DailyValueBook::stamp`), not only when a reference
+/// row does.
+#[test]
+fn the_gates_floor_moves_when_an_official_value_becomes_knowable() {
+    let dir = Temp::new();
+    let values = with_values(&dir);
+    let bars = store(&untraded());
+    let refs = references();
+    let calendar = calendar();
+    let universe = ids(WIDE);
+    let universe: Vec<&str> = universe.iter().map(String::as_str).collect();
+    let lake = LakeInputs::default();
+    let inputs = GateInputs {
+        bars: &bars,
+        refs: &refs,
+        lake: &lake,
+        values: &values,
+        calendar: calendar.as_ref(),
+        universe: &universe,
+    };
+    let mut gate = UniverseGate::default();
+    let session = date("2026-10-02");
+    let floors = |gate: &mut UniverseGate, at: i64| {
+        // No designation is read here (no features lake): every reading is
+        // NOT_READY, and the floor it read is reported all the same.
+        let (code, _) = gate
+            .judge(&inputs, &member(550), session, at)
+            .expect_err("no designation");
+        assert_eq!(code, "NOT_READY");
+        gate.take_computed()
+            .into_iter()
+            .map(|reading| reading.floor)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        floors(&mut gate, values_knowable() - 1),
+        [expected(date("2026-10-01"), WIDE, &untraded(), |_| true)]
+    );
+    assert_eq!(
+        floors(&mut gate, values_knowable() - 1),
+        [],
+        "nothing moved"
+    );
+    assert_eq!(
+        floors(&mut gate, values_knowable()),
+        [expected(date("2026-10-01"), WIDE, &BTreeSet::new(), |_| {
+            true
+        })]
+    );
+}
+
+/// The `STRATEGY.md` §6 participation ADV of a KR instrument reads the same
+/// value (`forecast_inputs::indicator_adv` through `daily_values::filled`):
+/// the official one beside a bar without its own once knowable — before it,
+/// `close × volume` stands in, as without a book; a bar's own stands.
+#[test]
+fn the_kr_participation_adv_takes_the_official_value_beside_a_bar_without_one() {
+    let dir = Temp::new();
+    let values = with_values(&dir);
+    let bars = store(&untraded());
+    let all = sessions();
+    let last20 = all.len() - 20..all.len();
+    let now = kst(date("2026-10-05"), 9, 0);
+    let adv = |values: &DailyValueBook, j: usize, at: i64| {
+        indicator_adv(&bars, values, &member(j), MarketId::Kr, 0, at)
+    };
+    let official = |j: usize| last20.clone().map(|i| turnover(j, i) as f64).sum::<f64>() / 20.0;
+    // 10,000 won × 1,000 shares.
+    assert_eq!(adv(&DailyValueBook::default(), 550, now), Some(1e7));
+    assert_eq!(
+        adv(&values, 550, values_knowable() - 1),
+        Some(1e7),
+        "a value not yet knowable is not read"
+    );
+    assert_eq!(adv(&values, 550, now), Some(official(550)));
+    assert_eq!(adv(&values, 1, now), Some(official(1)));
+    assert_eq!(adv(&DailyValueBook::default(), 1, now), Some(official(1)));
 }

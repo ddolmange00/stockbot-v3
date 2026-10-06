@@ -463,8 +463,14 @@ fn gate_state(gate: &Gate, book: &TagBook, ctx: &ScreenContext) -> TagState {
             TagState::Unknown => TagState::Unknown,
         },
         // `turnover is not None and turnover >= floor`: an unknown turnover
-        // fails in the legacy (no number, no match); an unknown floor is
-        // undecided here.
+        // fails in the legacy (no number, no match — the 43 null-turnover
+        // receipts of `candidate_grade_parity.json` hold it); an unknown
+        // floor is undecided here. The host never hands this gate an unknown
+        // turnover: its KR context reads the bar's official value, else the
+        // one observed beside it (`daily_values`), else the legacy
+        // `close × volume` proxy (`stock-host` `derive_grade.rs`,
+        // `resolve_turnover_krw`), so `None` reaches here only from a caller
+        // that states none.
         GateTest::TurnoverFloor => match (ctx.turnover_floor, ctx.turnover) {
             (None, _) => TagState::Unknown,
             (Some(_), None) => TagState::Absent,

@@ -379,6 +379,7 @@ fn legacy() -> LegacyRepo {
             fdr_level: 0.1,
             n_tags: 99,
             n_tags_in_fdr_family: 55,
+            fdr_families: std::collections::BTreeMap::from([("base", 55)]),
             n_significant: 1,
             rows: vec![
                 edge_row(

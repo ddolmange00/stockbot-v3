@@ -1870,15 +1870,14 @@ pub struct Runner {
     /// of an S04 candidate (`derive_grade.rs`), with the reference rows they
     /// read (`derive_reference.rs`, refreshed at every daily probe): the
     /// starter reads it, the display valuation restates it. A cache of the bar
-    /// store and the rows at the instant asked.
+    /// store and the rows at the instant asked. It also holds the official
+    /// traded values observed beside the bars that carry none
+    /// (`daily_values.rs`, refreshed at every daily probe): the KR traded
+    /// value it reads, and the US and KR universe gates' and the §6 ADV's.
     grades: GradeBook,
     /// The DAT-24 lake inputs (`runner_inputs.rs`): the KR designation the
     /// A16 and universe gates read, refreshed at every daily probe.
     lake_inputs: LakeInputs,
-    /// The official traded values observed beside the bars that carry none
-    /// (`daily_values.rs`): the US universe gate's and the §6 ADV's,
-    /// refreshed at every daily probe.
-    daily_values: DailyValueBook,
     /// The US regime bases' table and daily bars (`regime_basis.rs`): what a
     /// US instrument's §5-3 `regime_mult` and `vol_mult` read, refreshed at
     /// every daily probe.
@@ -2946,6 +2945,7 @@ impl Runner {
         // (`DAILY_VALUES_NOT_READ`).
         let mut daily_values = DailyValueBook::from_lake(config.lake_root.clone());
         let _reported_by_the_first_probe = daily_values.refresh(&markets);
+        grades = grades.with_daily_values(daily_values);
         // The US regime bases' bars (`regime_basis.rs`), which only the
         // planner's sizing reads (no derivation the journal replay re-runs):
         // a lake that cannot be read is no bar (the basis not ready),
@@ -3056,7 +3056,6 @@ impl Runner {
             declared_markets: BTreeMap::new(),
             grades,
             lake_inputs,
-            daily_values,
             regime_basis,
             universe_gate: UniverseGate::default(),
             intraday_seeds,
@@ -4518,7 +4517,7 @@ impl Runner {
         }
         // Reads only the partitions whose generation moved
         // (`DailyValueBook::refresh`).
-        if let Err(error) = self.daily_values.refresh(&markets) {
+        if let Err(error) = self.grades.daily_values_mut().refresh(&markets) {
             report.refuse("daily_values", "DAILY_VALUES_NOT_READ", error);
         }
         // Reads only the bases' partitions whose generation moved
@@ -5436,7 +5435,7 @@ impl Runner {
     ) -> Option<Money> {
         let adv = indicator_adv(
             &self.bars,
-            &self.daily_values,
+            self.grades.daily_values(),
             instrument,
             market,
             scale,
@@ -5708,6 +5707,7 @@ impl Runner {
             bars: &self.bars,
             refs: self.grades.references(),
             lake: &self.lake_inputs,
+            values: self.grades.daily_values(),
             calendar: self.composition.boot.calendar(MarketId::Kr),
             universe: &universe,
         };
@@ -5790,7 +5790,7 @@ impl Runner {
             let reading = us_universe_gate::judge(
                 &self.bars,
                 refs,
-                &self.daily_values,
+                self.grades.daily_values(),
                 calendar,
                 &instrument,
                 session,

@@ -3,8 +3,14 @@
 //! [`BarStore`] and the reference rows (`derive_reference.rs`) at a decision
 //! instant — knowable completed daily bars and knowable snapshots only.
 
+#[path = "support/kr_values.rs"]
+mod kr_values;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fs;
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use chrono::{Datelike, FixedOffset, NaiveDate, TimeZone};
 use stock_analysis::price_basis::{self, BasisLineage, Ledger};
@@ -35,7 +41,8 @@ use stock_strategy::swing_ladder::StarterGrade;
 use stock_stream::facts::NormalizedFact;
 
 const NS: i64 = 1_000_000_000;
-const LEADER: &str = "KRX:000001";
+/// Raw KR tickers, as the deployment and the lake key them.
+const LEADER: &str = "000001";
 const MEMBERS: usize = 24;
 
 fn date(text: &str) -> NaiveDate {
@@ -90,7 +97,7 @@ fn fact(instrument: &str, end_ns: i64, close: i64, volume: i64) -> NormalizedFac
 }
 
 fn member(index: usize) -> String {
-    format!("KRX:{index:06}")
+    format!("{index:06}")
 }
 
 /// Member `index`'s sector: four of six members each.
@@ -741,4 +748,88 @@ fn without_a_benchmark_the_published_section_is_the_one_the_grade_last_read() {
             .is_none(),
         "a market the book holds nothing for"
     );
+}
+
+// ── the official values observed beside the bars (KR `daily_values`) ─────────
+
+struct Temp(PathBuf);
+
+impl Temp {
+    fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "host-derive-grade-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&path).expect("scratch directory");
+        Self(path)
+    }
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        assert_eq!(self.0.parent(), Some(std::env::temp_dir().as_path()));
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A KR as-of bar without its own traded value is valued with the official
+/// one observed beside it once knowable (`daily_values.rs`) — the screeners'
+/// turnover context and the RS pool's 50억 floor alike — and with
+/// `close × volume` (`resolve_turnover_krw`'s proxy) before; the cached screen
+/// and cross-section move when the value becomes knowable.
+#[test]
+fn a_kr_bar_without_its_traded_value_is_valued_with_the_official_one_beside_it() {
+    let (bars, closes) = store();
+    let ids: Vec<String> = (1..=MEMBERS).map(member).collect();
+    let universe = || ids.iter().map(String::as_str).collect::<Vec<_>>();
+    let now = closes[269] + 2 * NS + REFERENCE_ADMISSION_DELAY_NS;
+    let knowable = now + NS;
+    let session = kst_day(closes[269]);
+    let thin = member(5);
+    let dir = Temp::new();
+    let lake = dir.0.join("canonical");
+    kr_values::commit(
+        &lake,
+        &[
+            (LEADER, session, 9_000_000_000, knowable, 0),
+            // Under the pool's 50억: out of the pool once knowable.
+            (&thin, session, 1_000_000_000, knowable, 0),
+        ],
+        0,
+    );
+    let mut book = GradeBook::default()
+        .with_references(references(session, closes[269]))
+        .with_daily_values(kr_values::book(&lake));
+    let pool = |screen: &stock_strategy::candidate_grade::ScreenFacts| match screen.rs {
+        RsReading::Rated { pool, .. } | RsReading::Unrated { pool } => pool,
+        ref other => panic!("a pool: {other:?}"),
+    };
+
+    let before = book
+        .screen(&bars, LEADER, MarketId::Kr, &universe, None, now)
+        .expect("screen");
+    let proxy = close_at(1, 269) as f64 * (2_000_000.0 + 100.0 + 3_000_000.0);
+    assert_eq!(before.context.turnover, Some(proxy));
+    assert_eq!(pool(&before), MEMBERS - 1);
+
+    let after = book
+        .screen(&bars, LEADER, MarketId::Kr, &universe, None, knowable)
+        .expect("screen");
+    assert_eq!(after.context.turnover, Some(9e9));
+    assert_eq!(pool(&after), MEMBERS - 2);
+    let thin_screen = book
+        .screen(&bars, &thin, MarketId::Kr, &universe, None, knowable)
+        .expect("screen");
+    assert_eq!(thin_screen.context.turnover, Some(1e9));
+    assert_eq!(thin_screen.rs, RsReading::Unrated { pool: MEMBERS - 2 });
+
+    // US reads no KR value: `close × volume`, as before.
+    let us = GradeBook::default()
+        .with_references(references(session, closes[269]))
+        .with_daily_values(kr_values::book(&lake))
+        .screen(&bars, LEADER, MarketId::Us, &universe, None, knowable)
+        .expect("screen");
+    assert_eq!(us.context.turnover, Some(proxy));
 }

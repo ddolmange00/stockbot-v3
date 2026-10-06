@@ -16,7 +16,7 @@
 //! | input | reading |
 //! |---|---|
 //! | market cap | as of `L` — the KRX daily board's, else the KIS value master's (`liquidity_floor::cap_as_of`, the same cap the floor's cohort reads) |
-//! | traded value | the instrument's `L` bar's own (KRX `ACC_TRDVAL`) |
+//! | traded value | the instrument's `L` bar's official value: its own (KRX `ACC_TRDVAL`), else — a bar of a trade without one — the one observed beside it (`daily_values.rs`, the KRX board's `ACC_TRDVAL`, `KRX_ONLY`); a bar of no trade states 0; never `close × volume` |
 //! | liquidity floor | the floor of `L` as the latest completed session (`liquidity_floor::kr_floor`) — the value `SESSION.ACTIVITY` publishes the session after `L` |
 //! | designation | the latest `kr_status` observation made on or after `L` (`runner_inputs.rs`) — designations are sticky across the night a discovery is made in |
 //!
@@ -31,7 +31,6 @@ use std::collections::BTreeMap;
 
 use chrono::NaiveDate;
 use serde::Serialize;
-use stock_data::bar::scale_factor;
 use stock_data::calendar::{MarketCalendar, local_datetime, market_tz};
 use stock_data::kr_status::Designation;
 use stock_domain::arrow_schema::Timeframe;
@@ -41,6 +40,7 @@ use stock_strategy::universe::{UniverseVerdict, kr_universe};
 use stock_data::resample::session_interval;
 
 use super::BarStore;
+use super::daily_values::{DailyValueBook, bar_value, filled};
 use super::derive_acc::walk;
 use super::derive_reference::ReferenceBook;
 use super::liquidity_floor::{KrFloorReading, cap_as_of, kr_floor, month_anchor};
@@ -69,16 +69,19 @@ pub struct GateInputs<'a> {
     pub bars: &'a BarStore,
     pub refs: &'a ReferenceBook,
     pub lake: &'a LakeInputs,
+    /// The official traded values beside the bars that carry none.
+    pub values: &'a DailyValueBook,
     pub calendar: &'a dyn MarketCalendar,
     /// The market's universe, benchmarks left out — the floor's cross-section.
     pub universe: &'a [&'a str],
 }
 
-/// The gate, with the floors it computed: one per month anchor and knowable
-/// reference rows (`ReferenceBook::stamp`) — a cache, never state.
+/// The gate, with the floors it computed: one per month anchor, knowable
+/// reference rows (`ReferenceBook::stamp`) and knowable official values
+/// (`DailyValueBook::stamp`) — a cache, never state.
 #[derive(Debug, Default)]
 pub struct UniverseGate {
-    floors: BTreeMap<NaiveDate, (u64, KrFloorReading)>,
+    floors: BTreeMap<NaiveDate, ((u64, u64), KrFloorReading)>,
     /// The readings computed since the last [`UniverseGate::take_computed`]:
     /// the §2 floor's evidence (`TickReport::liquidity_floors`).
     computed: Vec<KrFloorReading>,
@@ -100,25 +103,30 @@ pub fn completed_session(calendar: &dyn MarketCalendar, at_ns: i64) -> Option<Na
 }
 
 /// The official traded value of `instrument`'s `D1` bar of `session`,
-/// knowable at `at_ns`.
+/// knowable at `at_ns` (module doc): the bar's own statement, else the
+/// value `values` holds of the session knowable then; `None` when neither
+/// states it (an input unknown — `NOT_READY`).
 fn session_turnover(
     bars: &BarStore,
+    values: &DailyValueBook,
     instrument: &str,
     session: NaiveDate,
     at_ns: i64,
 ) -> Option<f64> {
-    bars.completed(instrument, Timeframe::D1)
+    let bar = *bars
+        .completed(instrument, Timeframe::D1)
         .filter(|completed| completed.provenance.available_at_ns <= at_ns)
         .filter(|completed| {
             local_datetime(completed.bar.ts_ns(), market_tz(MarketId::Kr)).date_naive() == session
         })
-        .last()
-        .and_then(|completed| {
-            completed
-                .bar
-                .turnover()
-                .map(|raw| raw as f64 / scale_factor(completed.bar.price_scale()))
-        })
+        .last()?
+        .bar;
+    bar_value(&bar).or_else(|| {
+        values
+            .value(MarketId::Kr, instrument, session, at_ns)
+            .and_then(|value| filled(&bar, &value))
+            .and_then(|valued| bar_value(&valued))
+    })
 }
 
 impl UniverseGate {
@@ -131,7 +139,10 @@ impl UniverseGate {
         at_ns: i64,
     ) -> &KrFloorReading {
         let anchor = month_anchor(inputs.calendar, session).unwrap_or(session);
-        let stamp = inputs.refs.stamp(MarketId::Kr, at_ns);
+        let stamp = (
+            inputs.refs.stamp(MarketId::Kr, at_ns),
+            inputs.values.stamp(MarketId::Kr, at_ns),
+        );
         let fresh = self
             .floors
             .get(&anchor)
@@ -140,6 +151,7 @@ impl UniverseGate {
             let reading = kr_floor(
                 inputs.bars,
                 inputs.refs,
+                inputs.values,
                 inputs.calendar,
                 inputs.universe,
                 session,
@@ -171,7 +183,7 @@ impl UniverseGate {
         at_ns: i64,
     ) -> Result<(), (&'static str, String)> {
         let cap = cap_as_of(inputs.refs, instrument, session, at_ns);
-        let turnover = session_turnover(inputs.bars, instrument, session, at_ns);
+        let turnover = session_turnover(inputs.bars, inputs.values, instrument, session, at_ns);
         let floor = self.floor(inputs, session, at_ns);
         let floor_text = format!(
             "floor {:.0} ({}, anchor {:?})",

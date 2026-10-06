@@ -60,8 +60,12 @@
 //! * **KR** (`KrxRsRatingProvider._select_top_n_liquid` over
 //!   `filter_universe_rows`): market cap ≥ 1,000억 (`KR_MIN_MARKET_CAP_KRW`, the
 //!   KIS value master snapshot — a member the snapshot does not list has none)
-//!   and as-of traded value (the bar's turnover, else `close × volume`) ≥ 50억
-//!   (`KR_MIN_TURNOVER_KRW`), ranked by traded value. Without a knowable value
+//!   and as-of traded value ≥ 50억 (`KR_MIN_TURNOVER_KRW`), ranked by traded
+//!   value. The traded value is the official one — the bar's own, else the
+//!   one observed beside it and knowable at the instant (`daily_values.rs`,
+//!   the KRX board's `ACC_TRDVAL`) — and `close × volume` only where neither
+//!   states it (`resolve_turnover_krw`'s proxy); the screeners' KR turnover
+//!   floor reads the same value. Without a knowable value
 //!   master snapshot there is no pool — every map is `NoMap`.
 //! * **US** (`UsFactorMomentumProvider` over `us_scan`'s liquidity panel — the
 //!   legacy's only US cross-section): last close ≥ $1 and the 20-session mean of
@@ -105,7 +109,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use chrono::{DateTime, Duration, NaiveDate};
 use stock_data::bar::{Bar, to_f64};
-use stock_data::calendar::MarketCalendar;
+use stock_data::calendar::{MarketCalendar, local_datetime, market_tz};
 use stock_data::factor::{
     DatedCloses, DynamicMomentumParams, ResidualMomentumParams, SymbolCloses,
     compute_dynamic_momentum_map, compute_residual_momentum_map, date_align,
@@ -130,6 +134,7 @@ use stock_strategy::candidate_grade::{
 use stock_strategy::runner_facts::{SectionBasis, WHY_SECTOR_BELOW_FLOOR};
 
 use super::bars::BarStore;
+use super::daily_values::{DailyValueBook, filled};
 use super::derive_basis::{BasisSeries, PriceBasisBook};
 use super::derive_reference::{ReferenceBook, ReferenceSource};
 
@@ -234,8 +239,32 @@ fn day_of(ts_ns: i64) -> NaiveDate {
     DateTime::from_timestamp_nanos(ts_ns).date_naive()
 }
 
+/// `bar` (of `instrument`, completed) with the official traded value the
+/// book holds of its session knowable at `now_ns`, on KR when the bar is of a
+/// trade and states none (`daily_values.rs` [`filled`]); else the bar as it
+/// is — and every US bar: the US cross-section reads `close × volume`
+/// (`check_us_liquidity`).
+fn officially_valued(
+    values: &DailyValueBook,
+    market: MarketId,
+    instrument: &str,
+    bar: &Bar,
+    now_ns: i64,
+) -> Bar {
+    if !is_kr(market) {
+        return *bar;
+    }
+    let session = local_datetime(bar.ts_ns(), market_tz(market)).date_naive();
+    values
+        .value(market, instrument, session, now_ns)
+        .and_then(|value| filled(bar, &value))
+        .unwrap_or(*bar)
+}
+
 /// The as-of traded value of `bar` in money units: the turnover, else
-/// `close × volume` (`resolve_turnover_krw`).
+/// `close × volume` (`resolve_turnover_krw`). A KR bar is read through
+/// [`officially_valued`] first, so the proxy stands only where neither the
+/// bar nor the book states the official value.
 fn traded_value(bar: &Bar) -> f64 {
     match bar.turnover() {
         Some(t) => t as f64 / stock_data::bar::scale_factor(bar.price_scale()),
@@ -389,6 +418,9 @@ struct CrossKey {
     reference: u64,
     /// [`PriceBasisBook::stamp`] of the market at the instant.
     basis: u64,
+    /// [`DailyValueBook::stamp`] of a KR market at the instant (the pool's
+    /// traded value reads it); 0 on US.
+    values: u64,
 }
 
 /// The sector cross-section of one market and session.
@@ -482,6 +514,9 @@ struct ScreenKey {
     cross: Option<CrossKey>,
     /// [`PriceBasisBook::stamp`] of the market at the instant.
     basis: u64,
+    /// [`DailyValueBook::stamp`] of a KR market at the instant (the
+    /// context's traded value reads it); 0 on US.
+    values: u64,
 }
 
 /// The runner's screens and cross-sections (module doc). A cache: every
@@ -500,6 +535,9 @@ pub struct GradeBook {
     /// The corporate-action price basis (`derive_basis.rs`); empty = no
     /// ledger, every lane its stored series.
     basis: PriceBasisBook,
+    /// The official traded values beside the bars that carry none
+    /// (`daily_values.rs`); empty = every bar as it is.
+    values: DailyValueBook,
 }
 
 /// A member's recent knowable bars, oldest first: every one within
@@ -631,6 +669,35 @@ impl GradeBook {
         &self.basis
     }
 
+    /// A book that reads the official traded values of `values`
+    /// (`daily_values.rs`).
+    pub fn with_daily_values(mut self, values: DailyValueBook) -> GradeBook {
+        self.values = values;
+        self
+    }
+
+    /// The official traded values this book reads, to be refreshed by the
+    /// runner's probe ([`DailyValueBook::refresh`]).
+    pub fn daily_values_mut(&mut self) -> &mut DailyValueBook {
+        &mut self.values
+    }
+
+    /// The official traded values this book reads — also the US universe
+    /// gate's, the KR §2 gate's and the §6 ADV's (`runner.rs`).
+    pub fn daily_values(&self) -> &DailyValueBook {
+        &self.values
+    }
+
+    /// [`DailyValueBook::stamp`] of `market` at `now_ns` where the book reads
+    /// it (KR); 0 on US.
+    fn values_stamp(&self, market: MarketId, now_ns: i64) -> u64 {
+        if is_kr(market) {
+            self.values.stamp(market, now_ns)
+        } else {
+            0
+        }
+    }
+
     /// The screen of `instrument` at `now_ns`; `None` without a knowable
     /// completed daily bar. `universe` lists the market's instruments for the
     /// cross-section — asked only when the section must be measured;
@@ -655,6 +722,7 @@ impl GradeBook {
             generation: bars.generation(instrument, Timeframe::D1),
             cross,
             basis: self.basis.stamp(market, now_ns),
+            values: self.values_stamp(market, now_ns),
         };
         if let Some((held, facts)) = self.screens.get(instrument)
             && *held == key
@@ -751,7 +819,11 @@ impl GradeBook {
             residual,
             dynamic,
             sector,
-            context: context(market, &last, reference.market_cap),
+            context: context(
+                market,
+                &officially_valued(&self.values, market, instrument, &last, now_ns),
+                reference.market_cap,
+            ),
             reference,
             engines,
             screener_layer: has_screener_layer(market),
@@ -812,6 +884,7 @@ impl GradeBook {
             }),
             reference: self.references.stamp(market, now_ns),
             basis: self.basis.stamp(market, now_ns),
+            values: self.values_stamp(market, now_ns),
         };
         // Only the latest two sessions of a market are kept.
         self.memo.insert(slot, (now_ns, key));
@@ -841,7 +914,7 @@ impl GradeBook {
                 .iter()
                 .map(|member| (*member, recent(bars, member, key.as_of, now_ns)))
                 .collect();
-            let pool = liquid(&recents, market, &self.references, now_ns);
+            let pool = liquid(&recents, market, &self.references, &self.values, now_ns);
             let pool_size = pool.as_ref().map_or(0, Vec::len);
             // Each pool member's lane on its price basis (module doc, "The
             // series").
@@ -975,6 +1048,7 @@ fn liquid(
     recents: &BTreeMap<&str, Vec<Bar>>,
     market: MarketId,
     refs: &ReferenceBook,
+    values: &DailyValueBook,
     now_ns: i64,
 ) -> Option<Vec<String>> {
     let caps = is_kr(market).then(|| refs.snapshot(ReferenceSource::KisValueMaster, now_ns));
@@ -990,7 +1064,7 @@ fn liquid(
                 let cap = refs
                     .on(ReferenceSource::KisValueMaster, member, as_of, now_ns)
                     .and_then(|fact| fact.market_cap);
-                let traded = traded_value(last);
+                let traded = traded_value(&officially_valued(values, market, member, last, now_ns));
                 (cap.is_some_and(|cap| cap >= KR_MIN_MARKET_CAP_KRW)
                     && traded >= KR_MIN_TURNOVER_KRW)
                     .then_some(traded)

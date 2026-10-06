@@ -36,7 +36,10 @@
 //! Every reader of a daily `bars` partition reads it through
 //! [`d1_session::read_d1_partition`] (or [`d1_session::normalize_outcome`]):
 //! one bar per instrument and session date, the exchange print over migrated
-//! history, two disagreeing prints of a session = unknown.
+//! history, two disagreeing prints of a session = unknown. Every reader of the
+//! official values beside those bars (`daily_values.v1`) reads them through
+//! [`daily_values::DailyValueBook`]: the highest revision knowable at an
+//! instant.
 //!
 //! # Invariants
 //!
@@ -62,6 +65,7 @@ pub mod analysis_schema;
 pub mod commit;
 pub mod compaction;
 pub mod d1_session;
+pub mod daily_values;
 pub mod error;
 pub mod layout;
 pub mod manifest;

@@ -2570,6 +2570,7 @@ name = "stock-lake"
 version = "0.1.0"
 dependencies = [
  "arrow",
+ "chrono",
  "hex",
  "parquet",
  "serde",

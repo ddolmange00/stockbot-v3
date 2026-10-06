@@ -12,6 +12,8 @@ path = "src/lib.rs"
 [dependencies]
 stock-domain = { path = "../stock-domain" }
 arrow = { workspace = true }
+# The session dates of `daily_values` (`daily_values.rs`); already in the graph through stock-domain.
+chrono = { workspace = true }
 parquet = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }

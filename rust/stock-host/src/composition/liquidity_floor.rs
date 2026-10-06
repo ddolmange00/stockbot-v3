@@ -25,7 +25,11 @@
 //! completed `D1` bar of that session knowable at the cutoff:
 //!
 //! * its official traded value — the bar's own `turnover` (KRX `ACC_TRDVAL`
-//!   of the board rows); a bar without one has none, never `close × volume`;
+//!   of the board rows), else, for a bar of a trade without one, the value
+//!   observed beside it and knowable at the cutoff (`daily_values.rs`, the
+//!   KRX board's `ACC_TRDVAL`, `KRX_ONLY`); a bar of no trade states 0
+//!   (dropped by the estimator, as a non-positive value always was); a bar
+//!   neither states has none, never `close × volume`;
 //! * its market cap as of the session — the newest knowable
 //!   `krx_openapi_daily` row on or before it, else the KIS value master's
 //!   ([`ReferenceBook::latest_on_or_before`]; the legacy
@@ -53,7 +57,6 @@ use std::collections::HashMap;
 
 use chrono::{Datelike, NaiveDate};
 use serde::Serialize;
-use stock_data::bar::scale_factor;
 use stock_data::calendar::{MarketCalendar, local_datetime, market_tz};
 use stock_data::resample::session_interval;
 use stock_domain::arrow_schema::Timeframe;
@@ -64,6 +67,7 @@ use stock_strategy::universe::{
 };
 
 use super::BarStore;
+use super::daily_values::{DailyValueBook, bar_value, filled};
 use super::derive_acc::walk;
 use super::derive_reference::{ReferenceBook, ReferenceSource};
 
@@ -145,11 +149,12 @@ pub fn cap_as_of(
 }
 
 /// The KR floor for the latest completed session `latest`, reading `universe`
-/// (the market's instruments, benchmarks left out) from `bars` and `refs` as
-/// knowable at `cutoff_ns` (module doc).
+/// (the market's instruments, benchmarks left out) from `bars`, `refs` and
+/// `values` as knowable at `cutoff_ns` (module doc).
 pub fn kr_floor(
     bars: &BarStore,
     refs: &ReferenceBook,
+    values: &DailyValueBook,
     calendar: &dyn MarketCalendar,
     universe: &[&str],
     latest: NaiveDate,
@@ -182,10 +187,13 @@ pub fn kr_floor(
                 let Some(&position) = index.get(&day) else {
                     continue;
                 };
-                let turnover = completed
-                    .bar
-                    .turnover()
-                    .map(|raw| raw as f64 / scale_factor(completed.bar.price_scale()));
+                let bar = completed.bar;
+                let turnover = bar_value(bar).or_else(|| {
+                    values
+                        .value(MarketId::Kr, instrument, day, cutoff_ns)
+                        .and_then(|value| filled(bar, &value))
+                        .and_then(|valued| bar_value(&valued))
+                });
                 cross[position].push(CrossRow {
                     turnover,
                     market_cap: cap_as_of(refs, instrument, day, cutoff_ns),
