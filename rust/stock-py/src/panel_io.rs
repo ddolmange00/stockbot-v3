@@ -18,7 +18,7 @@
 //! rule lives here; the crate owns the choice of revision and the breadth arithmetic.
 
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use arrow::array::{Array, Int64Array, StringArray, UInt8Array, UInt32Array};
 use chrono::NaiveDate;
@@ -40,10 +40,12 @@ use stock_data::breadth::{
 };
 use stock_data::calendar::market_tz;
 use stock_data::market_breadth::{MarketBreadthParams, MarketBreadthSnapshot};
+use stock_data::official_value::with_official_value;
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::Fixed;
 use stock_lake::d1_session::SessionReport;
+use stock_lake::daily_values::DailyValueBook;
 use stock_lake::layout;
 
 use crate::bars_io::{
@@ -383,8 +385,19 @@ fn market_record<'py>(
 /// (`None` when the view applied no factor), and `"lanes_adjusted"` / `"invalid_bars"` /
 /// `"ledger_rows"` overall. Volumes are divided by the factor (turnover-preserving); `turnover` is
 /// the stored traded value.
+///
+/// `daily_values = True` (`plan/DAT.md` DAT-28, option A of 2026-10-06): a bar of a trade that
+/// states no traded value takes the session's official value from `daily_values.v1` beside it, as
+/// known at `known_at_ns` (`stock_lake::daily_values::DailyValueBook` — the runner's reader, the
+/// highest revision ingested 15 min before the instant) through the runner's fill rule
+/// (`stock_data::official_value::with_official_value`: the bar's own value wins). Each instrument
+/// then carries `"turnover_source"` per bar — `"BAR"` (the bar's own positive value),
+/// `"DAILY_VALUES"` (filled), `None` (no value: a bar of no trade, or nothing filled it) — and the
+/// result `"daily_values"` = `{"partitions": [[name, generation]], "filled": n}`. Off (the
+/// default) the panel is exactly what it was; `bars_daily_panel` is always the raw bars.
 #[pyfunction]
-#[pyo3(signature = (root, market, start, end, *, known_at_ns, symbols=None))]
+#[pyo3(signature = (root, market, start, end, *, known_at_ns, symbols=None, daily_values=false))]
+#[allow(clippy::too_many_arguments)]
 fn bars_view_panel<'py>(
     py: Python<'py>,
     root: &str,
@@ -393,6 +406,7 @@ fn bars_view_panel<'py>(
     end: &str,
     known_at_ns: i64,
     symbols: Option<Vec<String>>,
+    daily_values: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let start = date_of(start, "start")?;
     let end = date_of(end, "end")?;
@@ -413,6 +427,15 @@ fn bars_view_panel<'py>(
             )
         })
         .map_err(analysis_err)?;
+    let book = if daily_values {
+        let mut book = DailyValueBook::from_lake(Some(PathBuf::from(root)));
+        py.detach(|| book.refresh(&[market_id]))
+            .map_err(|err| PyRuntimeError::new_err(format!("daily_values: {err}")))?;
+        Some(book)
+    } else {
+        None
+    };
+    let mut filled = 0usize;
     let sources: Vec<Bound<'py, PyString>> =
         panel.sources.iter().map(|s| PyString::new(py, s)).collect();
     let bars = PyDict::new(py);
@@ -436,7 +459,23 @@ fn bars_view_panel<'py>(
         let volume = PyList::empty(py);
         let turnover = PyList::empty(py);
         let source = PyList::empty(py);
-        for ((day, bar), source_at) in view.bars.iter().zip(&view.sources) {
+        let turnover_source = PyList::empty(py);
+        for ((day, stored), source_at) in view.bars.iter().zip(&view.sources) {
+            let official = book.as_ref().and_then(|book| {
+                let value = book.value(market_id, instrument, *day, known_at_ns)?;
+                with_official_value(stored, value.value_raw, value.value_scale)
+            });
+            let bar = official.as_ref().unwrap_or(stored);
+            if book.is_some() {
+                turnover_source.append(if official.is_some() {
+                    filled += 1;
+                    Some("DAILY_VALUES")
+                } else if stored.turnover().is_some_and(|t| t > 0) {
+                    Some("BAR")
+                } else {
+                    None
+                })?;
+            }
             let scale = i64::from(bar.price_scale());
             days.append(key_of(*day))?;
             open.append(ticks_to_f64(bar.open().raw(), scale))?;
@@ -455,6 +494,9 @@ fn bars_view_panel<'py>(
         entry.set_item("volume", volume)?;
         entry.set_item("turnover", turnover)?;
         entry.set_item("source", source)?;
+        if book.is_some() {
+            entry.set_item("turnover_source", turnover_source)?;
+        }
         entry.set_item(
             "cuts",
             view.cuts.iter().map(|d| key_of(*d)).collect::<Vec<_>>(),
@@ -467,6 +509,12 @@ fn bars_view_panel<'py>(
     out.set_item("lanes_adjusted", adjusted)?;
     out.set_item("invalid_bars", invalid)?;
     out.set_item("ledger_rows", basis.ledger.row_count())?;
+    if let Some(book) = &book {
+        let read = PyDict::new(py);
+        read.set_item("partitions", book.read())?;
+        read.set_item("filled", filled)?;
+        out.set_item("daily_values", read)?;
+    }
     Ok(out)
 }
 
