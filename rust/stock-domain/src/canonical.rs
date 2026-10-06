@@ -63,8 +63,9 @@ pub const CORPORATE_ACTIONS_DATASET: &str = "corporate_actions";
 /// Dataset name of `relations.v1` (company relationship edges, DAT-24).
 pub const RELATIONS_DATASET: &str = "relations";
 /// Dataset name of `daily_values.v1`: one source's statement of a per-session
-/// value of one instrument — today the official traded value of a US session
-/// whose bar in `bars` does not carry one (4f-approved shape, 2026-10-05).
+/// value of one instrument — today the official traded value of a session
+/// whose bar in `bars` does not carry one (4f-approved shape, 2026-10-05; KR
+/// added 2026-10-06).
 ///
 /// # Keyed by the ticker, not a permanent id
 ///
@@ -83,17 +84,33 @@ pub const RELATIONS_DATASET: &str = "relations";
 ///
 /// # The value's basis
 ///
-/// [`DAILY_VALUE_BASES`]: `CONSOLIDATED` — the KIS daily bar (`HHDFS76240000`,
-/// `tamt`) is the consolidated session, closing auction included (the 10-05
-/// volume-basis note); a reader knows the basis from the row, not from the
-/// source name.
+/// [`DAILY_VALUE_BASES`], one per market ([`daily_value_basis`]); a reader
+/// knows the basis from the row, not from the source name. The codes are the
+/// bars' volume-basis vocabulary (`stock_data::volume_basis::VolumeBasis`):
+///
+/// * US `CONSOLIDATED` — the KIS daily bar (`HHDFS76240000`, `tamt`) is the
+///   consolidated session, closing auction included (the 10-05 volume-basis
+///   note).
+/// * KR `KRX_ONLY` — the KRX board's `ACC_TRDVAL` (`sto/stk_bydd_trd` ·
+///   `sto/ksq_bydd_trd`) is the KRX venue's session, Nextrade excluded: the
+///   same statement as the turnover of a `krx_openapi` bar, never a
+///   consolidated KRX + NXT value (lead decision 2026-10-06).
 pub const DAILY_VALUES_DATASET: &str = "daily_values";
 /// The `id_scheme` of a `daily_values` row: the raw ticker ([`DAILY_VALUES_DATASET`]).
 pub const ID_SCHEME_TICKER: &str = "TICKER";
 /// The per-session values a `daily_values` row may state.
 pub const DAILY_VALUE_METRICS: [&str; 1] = ["TRADED_VALUE"];
 /// The bases a `daily_values` value may be stated on.
-pub const DAILY_VALUE_BASES: [&str; 1] = ["CONSOLIDATED"];
+pub const DAILY_VALUE_BASES: [&str; 2] = ["CONSOLIDATED", "KRX_ONLY"];
+
+/// The basis a `daily_values` value of `market` is stated on
+/// ([`DAILY_VALUES_DATASET`], "The value's basis").
+pub const fn daily_value_basis(market: MarketId) -> &'static str {
+    match market {
+        MarketId::Kr => "KRX_ONLY",
+        MarketId::Us => "CONSOLIDATED",
+    }
+}
 
 /// Nanoseconds in one day. Used only to recognise a fabricated midnight and to
 /// place a nanosecond instant on the UTC calendar.
@@ -1725,6 +1742,16 @@ pub fn validate_daily_value_row(row: &DailyValueRow<'_>) -> Result<(), DomainErr
                 "unknown basis {:?} (one of {})",
                 row.basis,
                 codes(&DAILY_VALUE_BASES)
+            ),
+        ));
+    }
+    let basis = daily_value_basis(market);
+    if row.basis != basis {
+        return Err(invalid(
+            "basis",
+            format!(
+                "{:?} — a {} value is stated on {basis}",
+                row.basis, row.market
             ),
         ));
     }

@@ -28,6 +28,8 @@ const CLOSED: i64 = 1_789_416_000_000_000_000;
 /// 2026-10-06 11:00 UTC, when the value was received.
 const RECEIVED: i64 = 1_791_284_400_000_000_000;
 const PARTITION: &str = "market=US/period=2026";
+/// 2026-09-14 15:30 KST, the KR session's completion.
+const CLOSED_KR: i64 = 1_789_367_400_000_000_000;
 
 fn commit(
     root: &std::path::Path,
@@ -204,6 +206,93 @@ fn a_row_that_is_not_this_datasets_is_refused() {
             ..value(&first, 0, None)
         },
         "basis",
+    );
+    // A known basis of the other market is still not this market's.
+    refused(
+        DailyValueRow {
+            basis: "KRX_ONLY",
+            ..value(&first, 0, None)
+        },
+        "basis",
+    );
+    let kr = kr_id();
+    refused(
+        DailyValueRow {
+            basis: "CONSOLIDATED",
+            ..kr_value(&kr)
+        },
+        "basis",
+    );
+}
+
+fn kr_id() -> String {
+    daily_value_id(
+        "krx_openapi",
+        "KR",
+        "005930",
+        "2026-09-14",
+        "TRADED_VALUE",
+        0,
+    )
+}
+
+/// A KRX board value (`ACC_TRDVAL`): the KRX venue's session, in won.
+fn kr_value(id: &str) -> DailyValueRow<'_> {
+    DailyValueRow {
+        value_id: id,
+        market: "KR",
+        instrument_id: "005930",
+        id_scheme: "TICKER",
+        permanent_id: None,
+        session_date: SESSION,
+        metric_id: "TRADED_VALUE",
+        source_metric_id: "ACC_TRDVAL",
+        value_raw: 1_234_567_890_000,
+        value_scale: 0,
+        currency: "KRW",
+        basis: "KRX_ONLY",
+        volume: Some(15_000_000),
+        source_id: "krx_openapi",
+        source_revision: "krx_openapi:20260914:sto/stk_bydd_trd:ab12",
+        occurred_at_ns: CLOSED_KR,
+        available_at_ns: RECEIVED,
+        ingested_at_ns: RECEIVED + 1_000_000_000,
+        quality: "HEALTHY",
+        revision: 0,
+        supersedes: None,
+    }
+}
+
+#[test]
+fn a_kr_value_is_the_krx_venues_session_in_won() {
+    let root = TempRoot::new("daily-values-kr");
+    let first = kr_id();
+    assert_eq!(first, "krx_openapi:KR:005930:2026-09-14:TRADED_VALUE:0");
+    let batch = daily_values_batch(&[kr_value(&first)]).expect("a valid KR value");
+    assert_eq!(
+        commit(root.path(), "market=KR/period=2026", &batch, 0).expect("commit"),
+        1
+    );
+    let outcome = read_partition(
+        root.path(),
+        "daily_values",
+        "market=KR/period=2026",
+        Verify::Sha256,
+    )
+    .expect("read");
+    let mut seen = Vec::new();
+    visit_daily_value_rows(&outcome.batches[0], |row| {
+        seen.push((
+            row.instrument_id.to_owned(),
+            row.basis.to_owned(),
+            row.currency.to_owned(),
+        ));
+        Ok(())
+    })
+    .expect("the reader's rows validate");
+    assert_eq!(
+        seen,
+        [("005930".to_owned(), "KRX_ONLY".to_owned(), "KRW".to_owned())]
     );
 }
 
