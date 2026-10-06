@@ -234,12 +234,20 @@ def population(df: pd.DataFrame, pop: str) -> pd.DataFrame:
     return df if pop == "all" else df[df["ul_cnt_60"] == 0].reset_index(drop=True)
 
 
+VARIANT = ""  # "flow" = 사전등록 §11 수급 특성이 붙은 features_<market>_flow.parquet
+
+
 def tag(market: str, pop: str) -> str:
-    return market if pop == "all" else f"{market}_{pop}"
+    base = market if pop == "all" else f"{market}_{pop}"
+    return f"{base}_{VARIANT}" if VARIANT else base
+
+
+def features_file(market: str) -> Path:
+    return OUT / (f"features_{market}_{VARIANT}.parquet" if VARIANT else f"features_{market}.parquet")
 
 
 def search(market: str, pop: str = "all") -> None:
-    df = pd.read_parquet(OUT / f"features_{market}.parquet")
+    df = pd.read_parquet(features_file(market))
     names = feature_names(df)
     disc = df[(df["T"] >= DISCOVER[0]) & (df["T"] <= DISCOVER[1])].reset_index(drop=True)
     val = df[(df["T"] >= VALIDATE[0]) & (df["T"] <= VALIDATE[1])].reset_index(drop=True)
@@ -378,7 +386,7 @@ def buyability(market: str, pop: str = "all") -> None:
     res = pd.read_csv(OUT / f"search_{t}.csv")
     meta = json.loads((OUT / f"search_{t}.meta.json").read_text(encoding="utf-8"))
     cmap = {c["name"]: c for c in meta["conditions"]}
-    df = pd.read_parquet(OUT / f"features_{market}.parquet")
+    df = pd.read_parquet(features_file(market))
     val = population(df[(df["T"] >= VALIDATE[0]) & (df["T"] <= VALIDATE[1])].reset_index(drop=True), pop)
     del df
     rows = []
@@ -400,7 +408,7 @@ def holdout(market: str, pop: str = "all") -> None:
         return
     meta = json.loads((OUT / f"search_{t}.meta.json").read_text(encoding="utf-8"))
     cmap = {c["name"]: c for c in meta["conditions"]}
-    df = pd.read_parquet(OUT / f"features_{market}.parquet")
+    df = pd.read_parquet(features_file(market))
     ho = population(df[df["T"] >= HOLDOUT_FROM].reset_index(drop=True), pop)
     del df
     rows = []
@@ -425,7 +433,10 @@ def main() -> int:
     ap.add_argument("step", choices=("build", "search", "buyability", "holdout"))
     ap.add_argument("--market", choices=("KR", "US"), required=True)
     ap.add_argument("--pop", choices=("all", "fresh"), default="all", help="all = §2 모집단, fresh = §8-2")
+    ap.add_argument("--variant", choices=("", "flow"), default="", help="flow = §11 수급 특성 포함")
     a = ap.parse_args()
+    global VARIANT
+    VARIANT = a.variant
     if a.step == "build":
         build(a.market)
     else:

@@ -221,6 +221,13 @@ def build() -> None:
 
 # ---------------------------------------------------------------- search
 
+VARIANT = ""  # "flow" = 사전등록 §11 — pool_KR_flow.parquet, 산출물 direction_*_KR_flow
+
+
+def sfx() -> str:
+    return f"_{VARIANT}" if VARIANT else ""
+
+
 def feature_names(df: pd.DataFrame) -> list[str]:
     skip = {"instrument", "T", LABEL, "PAYOFF", "DN_FIRST", *mf.LABELS}
     return [c for c in df.columns if c not in skip and not c.startswith("fwd_")]
@@ -264,7 +271,7 @@ def split(df: pd.DataFrame, lo: int, hi: int) -> pd.DataFrame:
 
 
 def search() -> None:
-    pool = pd.read_parquet(OUT / "pool_KR.parquet")
+    pool = pd.read_parquet(OUT / f"pool_KR{sfx()}.parquet")
     names = feature_names(pool)
     disc, val = split(pool, *mf.DISCOVER), split(pool, *mf.VALIDATE)
     conds = conditions(disc, names)
@@ -293,19 +300,19 @@ def search() -> None:
         res["pass"] = ((res["v_n"] >= V_MIN_N) & (res["v_lift"] >= V_MIN_LIFT) & (res["v_payoff"] > 0)
                        & (res["v_payoff"] > base_v["payoff"]))
         res = res.sort_values("v_payoff", ascending=False)
-    singles.drop(columns="parts").to_csv(OUT / "direction_singles_KR.csv", index=False)
-    res.to_csv(OUT / "direction_search_KR.csv", index=False)
-    (OUT / "direction_search_KR.meta.json").write_text(json.dumps(
+    singles.drop(columns="parts").to_csv(OUT / f"direction_singles_KR{sfx()}.csv", index=False)
+    res.to_csv(OUT / f"direction_search_KR{sfx()}.csv", index=False)
+    (OUT / f"direction_search_KR{sfx()}.meta.json").write_text(json.dumps(
         {"n_trials": n_trials, "n_discover_pass": len(cand), "n_validate_pass": int(res["pass"].sum()) if len(res) else 0,
          "base_validate": base_v, "base_discover": evaluate(disc, np.ones(len(disc), bool)), "conditions": conds},
         ensure_ascii=False, indent=1, default=float), encoding="utf-8")
     log(f"후보 풀 기준(검증): FP_UP {base_v['precision']:.3f} · PAYOFF {base_v['payoff']:+.4f} · 아래 먼저 {base_v['dn_first']:.3f}")
-    log(f"검증 합격 {int(res['pass'].sum()) if len(res) else 0} → {OUT / 'direction_search_KR.csv'}")
+    log(f"검증 합격 {int(res['pass'].sum()) if len(res) else 0} → {OUT / f'direction_search_KR{sfx()}.csv'}")
 
 
 def holdout() -> None:
-    res = pd.read_csv(OUT / "direction_search_KR.csv")
-    meta = json.loads((OUT / "direction_search_KR.meta.json").read_text(encoding="utf-8"))
+    res = pd.read_csv(OUT / f"direction_search_KR{sfx()}.csv")
+    meta = json.loads((OUT / f"direction_search_KR{sfx()}.meta.json").read_text(encoding="utf-8"))
     passed = res[res["pass"]].copy()
     if passed.empty:
         log("검증 합격 조건이 없다 — 홀드아웃을 열지 않는다.")
@@ -313,7 +320,7 @@ def holdout() -> None:
     passed["feature_set"] = passed["rule"].map(lambda r: "+".join(sorted(mm.rule_features(r))))
     reps = passed.sort_values("v_n", ascending=False).drop_duplicates("feature_set")
     cmap = {c["name"]: c for c in meta["conditions"]}
-    pool = pd.read_parquet(OUT / "pool_KR.parquet")
+    pool = pd.read_parquet(OUT / f"pool_KR{sfx()}.parquet")
     ho = pool[pool["T"] >= mf.HOLDOUT_FROM].reset_index(drop=True)
     base = evaluate(ho, np.ones(len(ho), bool))
     rows = []
@@ -324,7 +331,7 @@ def holdout() -> None:
                      **{f"h_{key}": h[key] for key in ("n", "events", "precision", "lift", "z", "payoff", "dn_first")},
                      "h_pass": (h["lift"] >= H_MIN_LIFT) and (h["payoff"] > 0)})
     out = pd.DataFrame(rows)
-    out.to_csv(OUT / "direction_holdout_KR.csv", index=False)
+    out.to_csv(OUT / f"direction_holdout_KR{sfx()}.csv", index=False)
     log(f"홀드아웃 후보 풀 기준: FP_UP {base['precision']:.3f} · PAYOFF {base['payoff']:+.4f}")
     log(f"홀드아웃 대표 {len(out)} · 합격 {int(out['h_pass'].sum())}")
 
@@ -332,7 +339,11 @@ def holdout() -> None:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("step", choices=("build", "search", "holdout"))
-    {"build": build, "search": search, "holdout": holdout}[ap.parse_args().step]()
+    ap.add_argument("--variant", choices=("", "flow"), default="", help="flow = §11 수급 특성 포함(search·holdout)")
+    a = ap.parse_args()
+    global VARIANT
+    VARIANT = a.variant
+    {"build": build, "search": search, "holdout": holdout}[a.step]()
     return 0
 
 
