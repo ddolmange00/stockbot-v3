@@ -439,30 +439,42 @@ def run_import(run: Run, *, sessions: ingest_daily.Sessions) -> None:
                                                          .column("stck_bsop_date")).to_pylist()})
     years = [y for y in years if lo <= y <= hi]
     run.log(f"[{label}] part {len(parts)} · 연도 {years[0]}~{years[-1]}" if years else f"[{label}] 연도 없음")
-    seen: set[tuple[str, str]] = set()
+    # 한 해는 열 형식(Arrow)으로만 읽고, Python 행은 한 달치씩만 만든다(메모리 = 한 해 Arrow + 한 달 행).
     for year in years:
         if run.lake_failed:
             break
         closes = {d.isoformat(): int(c) for d, c in sessions(MARKET, date(year, 1, 1), date(year, 12, 31))}
-        out = Collected()
         flt = (ds.field("stck_bsop_date") >= year * 10000) & (ds.field("stck_bsop_date") < (year + 1) * 10000)
-        for frag in dataset.get_fragments():
-            rev, mtime = revision_of[str(Path(frag.path).resolve())]
-            table = frag.to_table(columns=wanted, filter=flt)
-            if table.num_rows == 0:
+        table = dataset.to_table(columns=[*wanted, "__filename"], filter=flt)
+        day = table.column("stck_bsop_date")
+        totals = Collected()
+        for month in range(1, 13):
+            lo_d, hi_d = year * 10000 + month * 100, year * 10000 + (month + 1) * 100
+            sub = table.filter(pc.and_(pc.greater_equal(day, lo_d), pc.less(day, hi_d)))
+            if sub.num_rows == 0:
                 continue
-            for raw in table.to_pylist():
+            out = Collected()
+            seen: set[tuple[str, str]] = set()
+            for raw in sub.to_pylist():
                 key = (str(raw["instrument"]), str(raw["stck_bsop_date"]))
                 if key in seen:  # 두 작업자가 같은 종목을 받은 겹침 — 같은 원천·같은 값
                     continue
                 seen.add(key)
+                rev, mtime = revision_of[str(Path(raw.pop("__filename")).resolve())]
                 collect(str(raw["instrument"]), [raw], closes=closes, available_ns=mtime,
                         acquisition="BACKFILL", source_revision=rev, out=out)
-        run.log(f"[{label}] {year}: 행 {sum(len(r) for r in out.rows.values()):,} · 거래 없는 행 {out.no_trade:,}"
-                f" · 달력 밖 {out.outside} · 형식 오류 {len(out.malformed)}")
-        for partition in sorted(out.rows):
-            if not run.lake_failed:
-                run.flush(partition, out.rows[partition], label)
+            totals.no_trade += out.no_trade
+            totals.outside += out.outside
+            totals.malformed.extend(out.malformed)
+            for partition in sorted(out.rows):
+                if not run.lake_failed:
+                    run.flush(partition, out.rows[partition], label)
+            del out, sub
+        run.log(f"[{label}] {year}: 거래 없는 행 {totals.no_trade:,} · 달력 밖 {totals.outside}"
+                f" · 형식 오류 {len(totals.malformed)}")
+        for note in totals.malformed[:10]:
+            run.log(f"[{label}] 형식 오류라 쓰지 않음: {note}")
+        del table
 
 
 def main(
