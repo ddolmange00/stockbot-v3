@@ -228,7 +228,9 @@ def test_us_daily_commits_traded_and_marks_no_trade_and_missing(tmp_path: Path) 
     )
 
 
-def test_us_daily_calls_a_class_share_by_its_kis_symbol_and_writes_the_master_id(tmp_path: Path) -> None:
+def test_us_daily_calls_a_class_share_by_its_kis_symbol_and_writes_the_master_id(
+    tmp_path: Path,
+) -> None:
     # KIS writes share classes with "/" (2026-10-05 probe: BRK/B has rows, BRK.B is empty).
     lake_root = tmp_path / "canonical"
     universe = universe_file(tmp_path, [("BRK.B", "NYS")])
@@ -246,7 +248,9 @@ def test_us_daily_calls_a_class_share_by_its_kis_symbol_and_writes_the_master_id
     (row,) = stockcore.lake_read_bars(str(lake_root), "US", "D1", US_DATE)["rows"]
     assert row["instrument_id"] == "BRK.B"
     (manifest,) = job_manifests(lake_root)
-    assert any(":BRK/B:" in line for line in manifest["source_revisions"]), manifest["source_revisions"]
+    assert any(":BRK/B:" in line for line in manifest["source_revisions"]), manifest[
+        "source_revisions"
+    ]
 
 
 @pytest.mark.parametrize("after_close", [False, True])
@@ -258,8 +262,13 @@ def test_us_early_close_is_used_by_the_actual_ingest_job(tmp_path: Path, after_c
     at = datetime(2026, 11, 27, 18 if after_close else 17, 30 if after_close else 59, tzinfo=UTC)
     seen: list[httpx.Request] = []
     with kis_client({"AAPL": [us_row("20261127")]}, seen) as client:
-        code = main(args, client=client, now_ns=Clock(int(at.timestamp()) * 10**9),
-                    environ=QUOTE_ENV, sleep=lambda _s: None)
+        code = main(
+            args,
+            client=client,
+            now_ns=Clock(int(at.timestamp()) * 10**9),
+            environ=QUOTE_ENV,
+            sleep=lambda _s: None,
+        )
     if after_close:
         assert code == 0
         assert stockcore.lake_read_bars(str(lake_root), "US", "D1", early)["rows"]
@@ -433,8 +442,12 @@ def test_daily_entry_point_fills_missing_sessions_once(tmp_path: Path) -> None:
     assert "이미 있다" in log and "fictional-krx-key" not in log
 
 
-def test_daily_entry_point_reports_an_unpublished_session_as_a_failure(tmp_path: Path) -> None:
-    """KRX 는 미발행을 0행으로 준다 — 거래일인데 0행이면 성공이 아니라 2(나중에 다시)."""
+def test_the_newest_session_not_yet_published_is_exit_5_until_the_next_morning(
+    tmp_path: Path,
+) -> None:
+    """KRX 는 한 세션의 보드를 다음 날 아침에 낸다(2026-10-06 실측) — 최신 세션의 0행은 다음 달력일 09:00 까지
+    실패가 아니라 미발행(5), 아무것도 쓰지 않고 다음 실행이 다시 부른다. 그 뒤의 0행은 2."""
+    lake_root = tmp_path / "canonical"
     seen: list[str] = []
     with krx_client(seen, empty={"20260923"}) as client:
         code = ingest_daily.main(
@@ -444,21 +457,57 @@ def test_daily_entry_point_reports_an_unpublished_session_as_a_failure(tmp_path:
             environ={"KRX_TEST_KEY": "k"},
             sessions=kr_sessions,
         )
-    assert code == EXIT_PROVIDER
-    # 앞선 날은 들어갔다 — 다음 실행은 09-23 만 부른다.
+    assert code == ingest_daily.EXIT_UNPUBLISHED
+    days = {
+        r["ts_ns"]
+        for r in stockcore.lake_read_bars(str(lake_root), "KR", "D1", "2026-09-23")["rows"]
+    }
+    assert days == {session_open_ns("KR", "2026-09-22")}  # 09-23 은 쓰지 않았다
+    log = (tmp_path / "state" / "logs" / "ingest_daily" / "KR-2026-09-23.log").read_text(
+        encoding="utf-8"
+    )
+    assert "아직 미발행" in log
+
+    # 다음 날 09:30(KST) 에도 0행이면 실패(2) — 재시도의 미발행은 조용히 지나가지 않는다.
+    late = int(datetime(2026, 9, 24, 0, 30, tzinfo=UTC).timestamp()) * 10**9
+    seen.clear()
+    with krx_client(seen, empty={"20260923"}) as client:
+        code = ingest_daily.main(
+            kr_argv(tmp_path),
+            client=client,
+            now_ns=Clock(late),
+            environ={"KRX_TEST_KEY": "k"},
+            sessions=kr_sessions,
+        )
+    assert code == EXIT_PROVIDER and set(seen) == {"20260923"}
+
+    # 나오면 그 날만 부른다.
     seen.clear()
     with krx_client(seen) as client:
         assert (
             ingest_daily.main(
                 kr_argv(tmp_path),
                 client=client,
-                now_ns=Clock(KR_NOW),
+                now_ns=Clock(late + 60 * 10**9),
                 environ={"KRX_TEST_KEY": "k"},
                 sessions=kr_sessions,
             )
             == 0
         )
     assert set(seen) == {"20260923"}
+
+
+def test_an_older_session_with_no_rows_is_still_a_failure(tmp_path: Path) -> None:
+    seen: list[str] = []
+    with krx_client(seen, empty={"20260922"}) as client:
+        code = ingest_daily.main(
+            kr_argv(tmp_path),
+            client=client,
+            now_ns=Clock(KR_NOW),
+            environ={"KRX_TEST_KEY": "k"},
+            sessions=kr_sessions,
+        )
+    assert code == EXIT_PROVIDER
 
 
 def test_env_file_trailing_comment_is_not_part_of_the_key(tmp_path: Path) -> None:

@@ -33,9 +33,15 @@ KR = `--api-key-env`(기본 ``KRX_OPENAPI_KEY``), US = ``KIS_QUOTE_APP_KEY``·``
 로그 = ``<state-dir>/logs/ingest_daily/<market>-<실행일>.log``(추가 쓰기, 줄마다 UTC 시각). job 마다의
 사실은 ``<lake-root>/../jobs/*.json`` manifest 에 있다.
 
-종료코드: 0 = 모든 날 적재 또는 이미 있음 · 2 = provider 실패(미발행 0행 포함 — 나중에 다시) · 3 = lake
-실패·충돌 · 4 = 부분 수집(결손 > `--max-missing`) · 1 = 사용법·달력·잠금·자격 파일 문제. 여러 날이면 가장
-무거운 것(3 > 2 > 4 > 0).
+**아직 안 낸 최신 세션(KR)** — KRX 는 한 세션의 보드를 다음 날 아침에 낸다(2026-10-06 실측: 18:30 은 매번 0행,
+다음 날 07:30 도 0행, 08:15 에는 있음). 창의 마지막 세션은 그다음 달력일 09:00(현지)까지 ``--allow-empty`` 로
+부르고, 원천이 0행을 주면(심볼 판정 실패·종목 결손이 아니라) 실패가 아니라 "아직 미발행"으로 남긴다(종료코드 5 —
+아무것도 쓰지 않았고 다음 실행이 다시 부른다). 그 시각이 지나도 0행이면 지금처럼 2 다(09:20 재시도의 미발행은
+조용히 지나가지 않는다).
+
+종료코드: 0 = 모든 날 적재 또는 이미 있음 · 5 = 최신 세션만 아직 미발행(나머지는 0) · 2 = provider 실패 ·
+3 = lake 실패·충돌 · 4 = 부분 수집(결손 > `--max-missing`) · 1 = 사용법·달력·잠금·자격 파일 문제. 여러 날이면
+가장 무거운 것(3 > 2 > 4 > 5 > 0).
 
 이 스크립트는 예약 작업을 등록하지 않는다(등록 = 운영 승인 대상).
 """
@@ -80,11 +86,16 @@ from stockbot_io.universe import (  # noqa: E402
 )
 
 EXIT_USAGE = 1
+#: 최신 세션만 아직 미발행(모듈 문서 "아직 안 낸 최신 세션").
+EXIT_UNPUBLISHED = 5
+#: 미발행으로 보는 마지막 시각 = 세션 다음 달력일의 이 시각(현지) — 그 뒤의 0행은 실패다.
+UNPUBLISHED_UNTIL_HOUR = 9
 #: 여러 날의 종료코드를 하나로 — 무거운 순.
 _SEVERITY = {
-    ingest_bars.EXIT_LAKE: 3,
-    ingest_bars.EXIT_PROVIDER: 2,
-    ingest_bars.EXIT_PARTIAL: 1,
+    ingest_bars.EXIT_LAKE: 4,
+    ingest_bars.EXIT_PROVIDER: 3,
+    ingest_bars.EXIT_PARTIAL: 2,
+    EXIT_UNPUBLISHED: 1,
     0: 0,
 }
 
@@ -469,6 +480,18 @@ def main(
                 if present and missing:
                     # 부분 수집의 나머지만 — 받은 종목은 다시 부르지 않는다.
                     job_argv += ["--symbols", ",".join(missing)]
+                tz = ZoneInfo(spec["tz"])
+                until = datetime.combine(
+                    day + timedelta(days=1), datetime.min.time(), tz
+                ) + timedelta(hours=UNPUBLISHED_UNTIL_HOUR)
+                maybe_unpublished = (
+                    args.market == "KR"
+                    and not present
+                    and day == days[-1]
+                    and started < int(until.timestamp() * 1e9)
+                )
+                if maybe_unpublished:
+                    job_argv.append("--allow-empty")
                 if args.dry_run:
                     job_argv.append("--dry-run")
                 if args.no_gc:
@@ -485,6 +508,17 @@ def main(
                 with contextlib.redirect_stdout(captured), contextlib.redirect_stderr(captured):
                     code = ingest_bars.main(job_argv, **run)
                 log(captured.getvalue().rstrip() or f"[ingest_bars] exit={code}")
+                if maybe_unpublished and code == 0 and not args.dry_run:
+                    after = day_states(lake_root, args.market, [day], expected, benchmark)
+                    if not after[day][0]:
+                        log(
+                            f"[ingest_daily] {day} 아직 미발행(원천 0행, {until:%m-%d %H:%M} 전) — "
+                            "쓴 것 없음, 다음 실행이 다시 부른다"
+                        )
+                        results.append(
+                            {"date": day.isoformat(), "exit": EXIT_UNPUBLISHED, "unpublished": True}
+                        )
+                        continue
                 what = "부분 채움" if present else "적재"
                 log(f"[ingest_daily] {day} {what} exit={code}")
                 results.append(

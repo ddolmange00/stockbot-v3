@@ -638,7 +638,9 @@ def main(
         }
         partial = len(report.missing) > args.max_missing
         if not rows:
-            if args.allow_empty:
+            # `--allow-empty` 은 원천이 0행을 준 경우만 받는다 — 심볼 판정 실패·요청 종목 전부 결손은 선언으로
+            # 숨기지 않는다(그 둘은 아래 사유로 실패한다).
+            if args.allow_empty and not unresolved and not report.missing:
                 return finish(exit_code=EXIT_OK, **common)
             reason = (
                 f"{args.date} 행 0개 — 원천이 휴장일·미발행·인증 문제를 0행으로 줄 수 있다. "
