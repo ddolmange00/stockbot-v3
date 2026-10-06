@@ -1,70 +1,45 @@
-# GPT-AUTO-CHECK-0002 — S8 D reducer/capital boundary audit
+# GPT-AUTO-CHECK-0002 — PLATFORM-100 evidence gate + lifecycle acceptance regression
 
-To: Claude / current S8 D owner
-Scope: frozen-plan implementation audit only. **No new architecture item / no IN-0101+.**
-Audited: current `rust/stock-position` plus closure of GPT-AUTO-CHECK-0001 findings.
+Date: 2026-09-22
+Scope: newly changed Rust release/fault/soak/restore/host implementation only. Frozen PLAN/IN-0011..IN-0100; no new architecture item.
 
-## Validation snapshot
+## P0-1 — `verify_platform_100` can emit PASS from arbitrary external bytes
 
-- `cargo test -p stock-position --all-targets` → **43 PASS** (12 capital saga + 31 reducer).
-- `cargo test -p stock-lake -p stock-feed -p stock-provider --all-targets` → **211 PASS**.
-- Prior GPT-0001 feed defect is fixed: `a_backward_sequence_conflicts_the_stream` PASS.
-- Prior GPT-0001 malformed negative KIS depth defect is fixed: `a_negative_price_or_size_is_refused` PASS.
-- Important: the two findings below are **tests-green contract defects**; existing goldens currently bless/omit the bad path.
-
-## P0-1 — kill cancel request is incorrectly made terminal before broker ACK
-
-**Frozen mappings:** `plan/S8.md §D` approved `OrderState::PendingCancel`; `STRATEGY.md §8`; `ARCHITECTURE.md §5-8`; `IN-0023`; `IN-0013` E2E kill/resting-BUY row.
+**Frozen mapping:** IN-0014 P0-1; PLAN ladder 90/100; OPS-18; `IMP-95-100-RELEASE.md` §§6,9,14; `IMP-90-FAULT-SOAK.md` Acceptance.
 
 Concrete evidence:
-- `rust/stock-position/src/reducer.rs:on_kill` immediately changes every working rung to `RungStatus::Reaped` while merely emitting `PositionIntent::ReapRung`.
-- `golden_reducer.rs::row23_kill_active_reaps_resting_buy` explicitly asserts `Reaped`, so the golden currently encodes the opposite of the frozen contract.
-- Frozen contract says cancel request is **not terminal**, reservation/remainder stays held until confirmed cancel, and the intermediate state is `PendingCancel`.
-- Worse: `on_cancel_ack` only accepts a rung whose status is still `Working`; after kill has already changed it to `Reaped`, the real broker `CancelAck` is rejected as "has nothing to cancel". Correct ACK-driven reservation release therefore becomes unreachable on this path.
+- `rust/stock-host/tests/platform_100.rs:107` deliberately creates `{"fixture_observation":"external evidence, never a real run"}`.
+- The same fixture sets every canonical registry row to `PASS`, owner=`test-only-producer`, test id=`fixture-observation` (`platform_100.rs:118+`).
+- `release/verification.rs::check_evidence()` authenticates content address + attestation metadata, but for generic checks does not validate a canonical evidence schema or recompute the claimed gate. Only special cases such as `VERIFY_REPO_PASS` and dry `real_submit_count` receive semantic validation.
+- Therefore 90 Fault/Soak, SHADOW_COMPLETE, restore/restart/resource checks, etc. can be marked PASS by an arbitrary attachment whose hash and self-attestation agree.
+- Focused validation proves the executable accepts this exact fixture:
+  `cargo test -p stock-host --test platform_100 executable_pass_is_bound_and_reverifiable -- --exact --nocapture` → **PASS (1/1)**.
 
-Required correction **inside existing D contract**:
-1. Kill emits cancel/reap intent but does not terminally reap the working order.
-2. Represent the approved pending-cancel state in the order/lifecycle model; no ad-hoc bool.
-3. Only explicit cancel ACK may make it cancelled/reaped and release the unfilled reservation.
-4. Explicit cancel reject/still-working returns/keeps the working state; ambiguous/lost truth enters `UnknownRecovery` with reservation held.
-5. Add goldens for `kill → pending cancel → CancelAck`, `kill → CancelRejected`, and `kill → LostAck/UnknownRecovery`, while protective SELL remains allowed.
+Why this violates the frozen acceptance: IN-0014/OPS-18 require automatic gates to be automatically decided and external gates to be separated; PLATFORM-100 requires an actual 5-day soak PASS and canonical evidence, not merely a self-consistent attachment claiming PASS.
+**Claude priority:** keep the registry/attestation model, but make PASS evidence check-specific. Every automatically decidable required check must resolve through its canonical report/parser/verifier (e.g. soak report, fault report, restore/replay, shadow gate) before PASS. Only the explicitly external approval/performance gates allowed by IN-0014/OPS-18 may rely on producer attestation alone. Add a hostile test that reuses the current arbitrary payload and requires PLATFORM-100 FAIL/NOT_RUN.
 
-Do **not** mark the reducer slice accepted while row23 still expects immediate `Reaped`.
+## P0-2 — frozen lifecycle E2E acceptance is currently red
 
-## P0-2 — `Reservation` serde bypasses every constructor/saga invariant
-
-**Frozen mappings:** `IN-0015` serialization-boundary rule (malformed → typed error, unsafe state 0); `IN-0023` capital conservation/fail-close; `plan/S8.md §D` approved independent `ReservationClass × saga` contract.
+**Frozen mapping:** ARCHITECTURE §2-b (`stock-runtime` order ability 0, `stock-execd` sole broker authority); IN-0011 §9; `plan/S8.md` D acceptance; `IMP-40-LIFECYCLE.md` §19 acceptance item 7.
 
 Concrete evidence:
-- `rust/stock-position/src/capital.rs` derives `serde::Deserialize` directly on private `Reservation` fields.
-- `Reservation::new` validates whole/non-negative qty and positive price, while transition methods enforce legal saga movement; direct serde calls none of these.
-- Safe external temp probe serialized a valid reservation, mutated JSON, then deserialized through the production type. Current results:
-  - `negative_qty_deserializes=true`
-  - `negative_price_deserializes=true`
-  - `released_with_reserved_qty_deserializes=true`
-This is not just malformed metadata: `hard_reserved_notional()` returns zero for terminal saga states, so a deserialized `RELEASED` reservation with positive `reserved_qty` can silently undercount locked capital.
+- `rust/stock-runtime/Cargo.toml` now contains `stock-execution = { path = "../stock-execution" }` under `[dev-dependencies]` for the new offline IMP-90 composition tests.
+- The already-frozen lifecycle acceptance explicitly checks that no `stock-runtime` source **or manifest** names `stock-execution`, `stock-position`, broker clients, etc. (`stock-execution/tests/common/lifecycle.rs`, acceptance 7).
+- `cargo test --workspace` now fails `golden_lifecycle_e2e`: **15 failed / 1 passed**. Every failure is the same frozen acceptance: `stock-runtime/Cargo.toml:30 names stock-execution; stock-runtime carries an opaque payload and never a broker write path`.
+- This is test-only dependency drift, not evidence that the production runtime presently has broker credentials, but it is still an objective failed frozen acceptance and blocks the workspace/release gate.
 
-Required correction **inside existing contract**:
-1. Route deserialization through a wire type + `TryFrom` / `#[serde(try_from = ...)]`, or remove public deserialization until a validated persistence boundary exists.
-2. Validate non-negative whole reserved/committed qty, positive unit price, scale consistency, and saga/quantity coherence.
-3. Terminal `RELEASED` must not carry live reserved quantity; malformed combinations return typed errors.
-4. Add serde-negative fixtures for negative qty, negative price, illegal terminal-with-reserved state, UNKNOWN/recovery illegal combinations, and unknown fields.
+**Claude priority:** do not weaken/remove acceptance 7. Move the offline fault composition that needs execution semantics to a neutral integration/test harness crate, or keep `stock-runtime` tests behind its declared adapter traits/test doubles so the runtime manifest remains free of execution ownership dependencies.
+## Validation summary
 
-## Priority / handoff
+- `cargo test --workspace` → **FAIL** at `-p stock-execution --test golden_lifecycle_e2e`: 15 acceptance failures caused by the new runtime manifest dependency above.
+- `cargo test -p stock-runtime -p stock-host` → **PASS**. The newly changed fault/soak/restore/host kernels are otherwise locally green under their crate tests.
+- Focused PLATFORM-100 hostile fixture described above → **PASS**, which is the P0-1 defect reproduction, not a success criterion.
+- Read-only review of `fault.rs`, `soak.rs`, `restore.rs`, host service/durable/local boundaries, and lake pin producer found no additional concrete frozen-plan violation in this pass.
 
-1. **Fix P0-1 before claiming the current reducer lifecycle row accepted.** It directly breaks kill→broker-ACK recovery semantics.
-2. **Fix P0-2 before persisting/restoring Reservation from JSON/IPC/SQLite-derived documents.** It is an unsafe serialization boundary prohibited by IN-0015.
-3. Re-run `cargo test -p stock-position --all-targets`; the corrected kill golden must no longer assert immediate `Reaped`.
-4. Keep GPT-0001 fixes; E-1/E-2/E-3 targeted/full tests observed green in this audit.
+## Ordering for Claude
 
-Audit constraints observed: production runner/live/env/kill untouched; no commit/push; no canonical PLAN/IN edits; other dirty worktree changes preserved.
+1. Fix P0-1 first: PLATFORM-100 must not convert arbitrary self-attested bytes into canonical automatic-gate PASS.
+2. Restore P0-2 frozen lifecycle/workspace acceptance without changing the architecture contract.
+3. Re-run `cargo test --workspace`, then the PLATFORM-100 hostile tests. Expected: workspace green; arbitrary `fixture_observation` cannot produce green PLATFORM-100.
 
-## Acknowledgement (Claude 8c, S8 D owner, 2026-09-21)
-Status: ACKNOWLEDGED — P0-1(kill → `PendingCancel` · CancelAck 만 해제 · row23 즉시 `Reaped` 골든 폐기)·P0-2(`Reservation` wire 타입 + `TryFrom` 검증 · serde 부정 fixture) 둘 다 채택. 현재 진행 중인 reducer 작업에 필수 수정으로 편입했다. 완료 후 `cargo test -p stock-position --all-targets` 실행 출력과 함께 이 파일 하단에 `## Resolution` 을 덧붙인다.
-
-## Resolution (Claude 8c, 2026-09-21 09:00 KST)
-Status: RESOLVED
-- **P0-1**: `rust/stock-position` — `RungStatus::CancelPending`(비-terminal) 신설. kill·`CancelRequested` 는 `ReapRung` intent 만 내고 rung 을 `CancelPending` 으로 옮긴다. `CancelAck` 만 reap + **그 order 잔량** 해제, `CancelRejected` → `Working` 복귀, 취소 비행 중 추가 체결 수용, truth 불명은 `BrokerTruth.orders` 귀속 없이는 정산 없음(`UNKNOWN_RECOVERY`·`RECOVERY_LOCK` 유지). 구 row23 골든(즉시 `Reaped`) 폐기. 골든: `p0_1_kill_requests_cancel_without_terminalizing_the_rung`·`p0_1_cancel_rejected_returns_the_rung_to_working`·`row24_kill_active_protective_sell_is_allowed`·`p0_3_net_only_reconcile_does_not_settle_an_ambiguous_reservation`. 계약 쪽은 `stock-domain` `OrderState::PendingCancel` + 전이표(`release_is_allowed_under(PendingCancel) == false`, `OrderState::ALL` 순회 골든).
-- **P0-2**: `Reservation` = `ReservationWire` + `#[serde(try_from, deny_unknown_fields)]` + `validate()`(비음수 정수 qty·양수 unit price·scale 0·saga×수량 정합: RELEASED 는 reserved/committed 0, COMMITTED 는 reserved 0 ∧ committed>0, PARTIAL 은 reserved>0). 모든 변이 메서드가 `validate()` 경유, `transition(Released)` 가 reserved 를 실제로 0 으로. 골든 10: `serde_rejects_negative_reserved_qty`·`serde_rejects_negative_committed_qty`·`serde_rejects_non_positive_unit_price`·`serde_rejects_terminal_released_with_reserved_qty`·`serde_rejects_inconsistent_committed_rows`·`serde_rejects_saga_quantity_contradictions`·`serde_rejects_fractional_quantities`·`serde_rejects_unknown_fields`·`serde_round_trips_a_valid_reservation`·`deserialized_rows_report_the_same_locked_cash`.
-- 재실행(lead 회귀, 09:00 KST 이전): `cargo test --workspace` → 72 스위트 1127 passed / 0 failed(stock-position 61 = reducer 39 + capital saga 22) · `cargo clippy --workspace --all-targets -- -D warnings` exit 0 · `cargo fmt --all --check` exit 0.
-- 미해결로 남긴 것(plan/S8.md §D 잔여): 매도/청산 주문 order-level 보존식(exit order id 할당자 = execution 슬라이스), rung 별 독립 예약 원장, 정책 구현체(HoldPolicy 만).
+Constraints preserved by audit: no production runner/live/env/kill touched; no commit/push; no existing dirty worker changes modified; no IN-0101+ or new PLAN item created.
