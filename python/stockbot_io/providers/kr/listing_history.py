@@ -11,6 +11,8 @@
   명세 표기 이름이고 실응답 대조 전이다(`listing_dates.py` 와 같은 상태).
 * 표본 = 달마다 첫 거래일(2010-01 ~ 마지막 마감 달) ≈ 200 기준일 × 2 호출. 한 달 안에 상장했다 폐지된 증권은 표본에 없을 수
   있다 — 그 구간은 신원 미상(id 는 보드 등장으로 따로 생긴다, 합치지 않는다).
+* 갱신(``ListingHistory.from_document``): 지난 문서를 그대로 되살려 새 기준일만 더한다 — 이미 받은 달을 다시 부르지 않는다.
+  가장 이른 표본의 ISIN 집합은 처음 표본이 그 날인 행들이다(정확함), 그 사이 표본별 집합은 되살리지 않는다(쓰는 곳 없음).
 * 기준일이 무시되는 응답(가장 이른 표본과 가장 늦은 표본의 ISIN 집합이 같음)은 실패다 — 오늘 목록을 과거 표본으로 쓰면 상장폐지
   종목이 하나도 없는 "이력"이 된다.
 
@@ -87,6 +89,42 @@ class ListingHistory:
     skipped: list[dict[str, str]] = field(default_factory=list)
     revisions: list[str] = field(default_factory=list)
     fetched_at_ns: int = 0
+
+    @classmethod
+    def from_document(cls, doc: Any) -> ListingHistory:
+        """``document()`` 가 쓴 문서 → 같은 상태(갱신의 출발점). 문서가 아니면 ``ValueError``."""
+        if not isinstance(doc, dict) or doc.get("schema_version") != SCHEMA:
+            raise ValueError(f"{SCHEMA} 문서가 아니다")
+        out = cls()
+        try:
+            out.snapshots = [date.fromisoformat(s) for s in doc["snapshots"]]
+            for o in doc["observations"]:
+                pair = _Pair(
+                    o["isin"],
+                    o["symbol"],
+                    name=o["name"],
+                    boards=set(o["boards"]),
+                    list_date=date.fromisoformat(o["list_date"]) if o["list_date"] else None,
+                    group=o["security_group"],
+                    kind=o["share_kind"],
+                    first=date.fromisoformat(o["first_snapshot"]),
+                    last=date.fromisoformat(o["last_snapshot"]),
+                    seen=int(o["snapshots_seen"]),
+                )
+                out.pairs[(pair.isin, pair.symbol)] = pair
+            out.skipped = [{"key": s["key"], "reason": s["reason"]} for s in doc["skipped"]]
+            out.revisions = list(doc["source_revisions"])
+            out.fetched_at_ns = int(
+                datetime.fromisoformat(doc["fetched_at_utc"]).timestamp() * 1_000_000_000
+            )
+        except (KeyError, TypeError) as exc:
+            raise ValueError(f"{SCHEMA} 칸이 형식 밖: {exc!r}") from exc
+        if out.snapshots:
+            earliest = min(out.snapshots)
+            out.isins_by_snapshot[earliest] = {
+                p.isin for p in out.pairs.values() if p.first == earliest
+            }
+        return out
 
     def skip(self, key: str, reason: str) -> None:
         self.skipped.append({"key": key, "reason": reason})

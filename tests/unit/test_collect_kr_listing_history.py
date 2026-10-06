@@ -142,3 +142,60 @@ def test_the_call_budget_is_checked_before_any_call(tmp_path: Path) -> None:
     seen: list[str] = []
     code, doc = run(tmp_path, seen, "--max-calls", "4")
     assert code == job.EXIT_USAGE and doc is None and seen == []
+
+
+def test_update_calls_only_new_base_dates_and_equals_a_full_run(tmp_path: Path) -> None:
+    full_seen: list[str] = []
+    full_dir = tmp_path / "full"
+    full_dir.mkdir()
+    _, full = run(full_dir, full_seen)
+    seen: list[str] = []
+    out = tmp_path / "kr_listing_history.json"
+    with client(seen) as http:
+        assert job.main(["--out", str(out), "--api-key-env", "KRX_TEST_KEY", "--from", "2012-01-01",
+                         "--to", "2012-02-29"], client=http, environ={"KRX_TEST_KEY": "fictional"},
+                        now_ns=lambda: NOW, sleep=lambda _s: None, sessions=sessions) == job.EXIT_OK
+    seen.clear()
+    code, doc = run(tmp_path, seen, "--update")
+    assert code == job.EXIT_OK and doc is not None and full is not None
+    assert sorted(set(seen)) == ["20120302"]  # January and February are not called again
+    assert doc["snapshots"] == full["snapshots"] and doc["observations"] == full["observations"]
+    # Nothing new: no call, the document untouched.
+    before = out.read_bytes()
+    seen.clear()
+    code, _ = run(tmp_path, seen, "--update")
+    assert code == job.EXIT_OK and seen == [] and out.read_bytes() == before
+
+
+def test_latest_samples_the_last_closed_session(tmp_path: Path) -> None:
+    seen: list[str] = []
+    _, base = run(tmp_path, seen)
+    seen.clear()
+    with client(seen) as http:
+        code = job.main(["--out", str(tmp_path / "kr_listing_history.json"), "--api-key-env", "KRX_TEST_KEY",
+                         "--to", "2012-03-05", "--update", "--latest"],
+                        client=http, environ={"KRX_TEST_KEY": "fictional"}, now_ns=lambda: NOW,
+                        sleep=lambda _s: None, sessions=sessions)
+    doc = json.loads((tmp_path / "kr_listing_history.json").read_text(encoding="utf-8"))
+    assert code == job.EXIT_OK and sorted(set(seen)) == ["20120304"]
+    assert doc["snapshots"] == [*base["snapshots"], "2012-03-04"]
+    kakao = next(o for o in doc["observations"] if o["symbol"] == "035720")
+    assert kakao["last_snapshot"] == "2012-03-04" and kakao["snapshots_seen"] == 4
+
+
+def test_update_without_a_document_is_a_usage_error(tmp_path: Path) -> None:
+    seen: list[str] = []
+    code, doc = run(tmp_path, seen, "--update")
+    assert code == job.EXIT_USAGE and doc is None and seen == []
+
+
+def test_a_frozen_source_is_refused_on_update_too(tmp_path: Path) -> None:
+    run(tmp_path, [])
+    before = (tmp_path / "kr_listing_history.json").read_bytes()
+    seen: list[str] = []
+    with client(seen, frozen=True) as http:
+        code = job.main(["--out", str(tmp_path / "kr_listing_history.json"), "--api-key-env", "KRX_TEST_KEY",
+                         "--to", "2012-03-05", "--update", "--latest"],
+                        client=http, environ={"KRX_TEST_KEY": "fictional"}, now_ns=lambda: NOW,
+                        sleep=lambda _s: None, sessions=sessions)
+    assert code == job.EXIT_PROVIDER and (tmp_path / "kr_listing_history.json").read_bytes() == before

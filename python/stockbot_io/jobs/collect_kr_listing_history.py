@@ -7,7 +7,14 @@
 
 Base dates = the first KRX session of every month in ``[--from, --to]`` (exchange calendar, closed
 sessions only); each is two calls (`providers.kr.listing_history`). 2010-01 → 2026-10 = 202 months
-≈ 404 calls. A base date whose call fails (after ``RETRIES`` more tries) is left out of the document's
+≈ 404 calls.
+
+Refresh (``--update``): ``--out`` is read back (``ListingHistory.from_document``) and only the base
+dates it does not hold are called — a new month is two calls; a month an earlier run skipped is tried
+again. ``--latest`` also samples the last closed session up to ``--to`` (two calls), so a listing of
+this month (a new preferred share, read by the issuer links of ``ingest_acc_inputs`` and
+``poll_adverse_disclosures``) is seen before the next month start; such dates stay in the document as
+ordinary snapshots. Nothing new to call = exit 0, the document untouched. A base date whose call fails (after ``RETRIES`` more tries) is left out of the document's
 ``snapshots`` and named in ``skipped`` — the Rust side reads only the base dates the document lists,
 so a missing month is "not observed", never "not listed". ``CONSECUTIVE_FAIL_LIMIT`` failures in a
 row stop the run (credentials, service not subscribed).
@@ -22,6 +29,7 @@ Exit 0 = document written with every base date · 4 = written, some base dates m
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 import time
@@ -57,6 +65,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--to", dest="end", default=None, help="끝 날짜(기본 = 오늘 KST)")
     parser.add_argument("--pause-seconds", type=float, default=0.5)
     parser.add_argument("--max-calls", type=int, default=DEFAULT_MAX_CALLS)
+    parser.add_argument(
+        "--update", action="store_true", help="--out 을 읽어 없는 기준일만 부른다(모듈 문서)"
+    )
+    parser.add_argument(
+        "--latest", action="store_true", help="--to 까지 마지막 마감 거래일도 표본으로(모듈 문서)"
+    )
     return parser
 
 
@@ -72,6 +86,17 @@ def month_starts(
         if close_ns <= now_ns:
             seen.setdefault((day.year, day.month), day)
     return [seen[key] for key in sorted(seen)]
+
+
+def latest_session(
+    end: date,
+    now_ns: int,
+    sessions: Callable[[str, date, date], list[tuple[date, int]]] = exchange_sessions,
+) -> date | None:
+    """``end`` 까지(2주 안) 마감이 지난 마지막 거래일."""
+    window = sessions("KR", end - timedelta(days=14), end)
+    closed = [day for day, close_ns in window if close_ns <= now_ns]
+    return max(closed) if closed else None
 
 
 def main(
@@ -112,11 +137,31 @@ def main(
     if start < FIRST_BASE or end < start:
         print(f"{tag} 범위는 {FIRST_BASE} 이후, --from ≤ --to", file=sys.stderr)
         return EXIT_USAGE
+    history = lh.ListingHistory()
+    if args.update:
+        try:
+            history = lh.ListingHistory.from_document(
+                json.loads(Path(args.out).read_text(encoding="utf-8"))
+            )
+        except (OSError, ValueError) as exc:
+            print(f"{tag} --update: {args.out} 를 읽지 못했다 — {exc}", file=sys.stderr)
+            return EXIT_USAGE
     try:
         bases = month_starts(start, end, now_ns(), sessions)
+        last = latest_session(end, now_ns(), sessions) if args.latest else None
     except (ValueError, KeyError) as exc:
         print(f"{tag} 달력: {type(exc).__name__}: {exc}", file=sys.stderr)
         return EXIT_USAGE
+    if last is not None and last not in bases:
+        bases.append(last)
+    held = set(history.snapshots)
+    bases = [base for base in bases if base not in held]
+    if args.update:
+        if not bases:
+            print(f"{tag} 새 기준일 없음 — 문서 그대로 out={args.out}")
+            return EXIT_OK
+        retried = {f"snapshot:{base}" for base in bases}
+        history.skipped = [s for s in history.skipped if s["key"] not in retried]
     if 2 * len(bases) > args.max_calls:
         print(
             f"{tag} 기준일 {len(bases)} × 2 호출 > --max-calls {args.max_calls} — 범위를 줄이거나 상한을 올린다",
@@ -124,7 +169,6 @@ def main(
         )
         return EXIT_USAGE
 
-    history = lh.ListingHistory()
     failed: list[str] = []
     consecutive = 0
     calls = 0
@@ -155,7 +199,7 @@ def main(
                     f"{tag} {consecutive}개 기준일 연속 실패 — 멈춤: {failed[-1]}", file=sys.stderr
                 )
                 break
-        if not history.snapshots:
+        if len(history.snapshots) == len(held):
             print(f"{tag} 표본 0 — 문서 없음 ({'; '.join(failed[:3])})", file=sys.stderr)
             return EXIT_PROVIDER
         try:
@@ -170,7 +214,8 @@ def main(
             print(f"{tag} 쓰기 실패: {type(exc).__name__}", file=sys.stderr)
             return EXIT_WRITE
         print(
-            f"{tag} snapshots={len(document['snapshots'])}/{len(bases)} "
+            f"{tag} snapshots={len(document['snapshots'])} "
+            f"new={len(history.snapshots) - len(held)}/{len(bases)} "
             f"observations={len(document['observations'])} skipped={len(document['skipped'])} "
             f"calls~{calls} revision={document['source_revision']} out={args.out}"
         )
