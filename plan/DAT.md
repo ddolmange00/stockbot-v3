@@ -168,6 +168,18 @@
     + 연구 백필 1회 반입(`acquisition = BACKFILL`, available = 그 part 를 받은 시각). **②** 소비자 이관: `investor_flow.v1` JSON 을 읽는 23개 파일
     (종목 분석 KR/US 공통 경로·시장 맥락·호스트 refdata/overview·`stock-analysis` read) + ACC 입력 수급 블록 + **PIT 읽기**(`stock-lake`, 투자자군 × 세션 창 투영 — 1년 전체를 메모리에 두는 `daily_values` 책 구조는 러너에 과함, 첫 소비자에 맞춰 정한다)(자체 호출·캐시 폐기, screen-inputs
     `scrin_flow` 가 그 문서를 읽음) → 데이터셋 읽기. **③** 종목 JSON job 퇴역(시장 합계 `KR_market.json`·장중 추정 가집계는 ② 에서 같이 정함).
+  - **② 소비자 지도(10-06 조사, 읽기 전용)**: 공통 읽기 하나(`stock-lake` + stock-py) — `flows(종목들, through_session, n세션, 군, cutoff_ns,
+    LIVE | RESEARCH)` → 종목별 세션 오름차순(군별 순매수 수량 = 매수 − 매도·매수·매도·순매수 금액 원, 컷오프에 보이는 최고 revision,
+    `acquisition`, `complete_through`) + 단면 `cross_section(session)`. 사용처: A1 러너·검색식 입력 = `stock-host` `composition/acc_inputs.rs`
+    `flows`(→ `stock-strategy` `accumulate.rs` 연속 ≥ 5·60일) · `stock-analysis` `screen_inputs.rs`(`scrin_flow` 연속 ≥ 3·6일 신선도) — 외국인·기관 수량
+    60일, LIVE → `ingest_acc_inputs` 의 자체 KIS 호출·`kis_flows` JSON 캐시 폐기 · A2 Python 종목 분석 = `produce_kr_company_analysis.py`
+    `investor_flow_loader`(14군·30세션)·`supply_loader`·`horizon_scoring.py`(5세션) · A3 화면 = `stock-host` `surface_http/refdata.rs` daily 블록(7군·30세션)
+    → `overview.rs` 는 A2 문서를 따라감 · A4 업종 수급 = `run_eod_sector_flow.py`(단면). **위험**: ⓐ 거래 없는 세션은 행이 없다 → 읽기가 달력으로
+    "거래 없음(0)"과 "아직 적재 안 됨"을 가른다(연속 판정이 빈 날을 끊김으로 봄) ⓑ 지금 소비자는 전부 백만원(`KIS_TR_PBMN`) — 원으로 바꾼다
+    (`refdata.rs`·`briefing.ts` 단위 표기) ⓒ `close`·`volume`·`trade_value` 는 데이터셋 밖(일봉·`daily_values` 결합) ⓓ 3군 폴백 분기 제거
+    ⓔ 분석 문서 `source_revision` 은 행 `flow_id` 해시로 안정화(`overview.rs` 가 revision 일치 요구). 데이터셋 밖으로 남는 것 = 장중 추정 가집계
+    (`HHPTJ04160200`)·시장 합계(`FHPTJ04040000` → `KR_market.json`·`market_context_builder`)·미장 FINRA — ③ 은 `investor_flow.py` 의 종목 일별
+    블록만 퇴역한다.
   - 인수(①): 반입 뒤 3,486종목·2010~ 행 수 = 연구 백필과 같음, 검증기 거절 0, 순매수 대조 불일치 0(불일치 행은 거절 사유로 센다), PIT 읽기 골든
     (정정 revision·ingested + 15 분·BACKFILL 표지), 정기 수집 dry-run(키 필요 실행은 예약 작업으로).
   - 다음 순서(리드 2026-10-06): DAT-30 US 종목 마스터 과거 이력(PIT — 과거 사건이 그 날짜로 해석되게) → DAT-31 KR·US 과거 상장주식수·시가총액.
