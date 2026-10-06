@@ -111,6 +111,11 @@ fn run_build(args: Vec<(String, String)>) -> Result<ExitCode> {
         "not_ready": built.not_ready,
         "sessions": built.sessions,
         "lake_rows_deferred": built.deferred,
+        "lake_rows_refused": built
+            .refused
+            .iter()
+            .map(|row| format!("{} {} ({})", row.instrument, row.session, row.reason))
+            .collect::<Vec<_>>(),
         "daily_values": built.side_values,
     });
     println!("{summary}");

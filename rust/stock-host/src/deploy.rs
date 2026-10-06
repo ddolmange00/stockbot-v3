@@ -1021,8 +1021,11 @@ struct LakeScan {
     /// the normalization refuses is not here; the backfill's conversion
     /// refuses it ([`LakeScan::refused`]).
     read_scales: BTreeMap<String, BTreeSet<u8>>,
-    /// Why the backfill's own conversion refuses a row, per instrument.
-    refused: BTreeMap<String, Vec<String>>,
+    /// Per instrument, the sessions of the rows the backfill's own
+    /// conversion refuses — no newer converting revision of the session
+    /// beside them — each with why (`lake_daily.rs`, "A refused row": the
+    /// runner reads that instrument only after them).
+    refused: BTreeMap<String, Vec<(NaiveDate, String)>>,
     /// Per instrument, the latest commit instant of a generation holding a
     /// row of it: the instant its history became knowable to the runner.
     committed: BTreeMap<String, i64>,
@@ -1037,8 +1040,9 @@ struct LakeScan {
 /// Reads the committed `D1` generation of every month of `from..=to`, and
 /// puts each row of the range through the conversion the runner's backfill
 /// applies (`lake_daily::daily_fact_labelled`, the generation's commit instant
-/// as its ingest): a row it refuses refuses the runner's boot; a row labelled
-/// off its session's regular open is counted.
+/// as its ingest): a row it refuses is kept with its session and why (the
+/// runner contains it to its instrument, `lake_daily.rs` "A refused row"); a
+/// row labelled off its session's regular open is counted.
 fn scan_lake(
     root: &Path,
     calendar: &dyn MarketCalendar,
@@ -1050,6 +1054,11 @@ fn scan_lake(
         .map_err(|error| refuse(error.to_string()))?;
     let prefix = format!("{LAKE_CANONICAL}/{BARS_DATASET}/");
     let mut scan = LakeScan::default();
+    // (instrument, session) → the newest revision that converts, and the
+    // refusals: one a converting row of its session at its revision or a
+    // later one supersedes is none (`lake_daily.rs`, "A refused row").
+    let mut converted: BTreeMap<(String, NaiveDate), u32> = BTreeMap::new();
+    let mut refusals: Vec<(String, NaiveDate, u32, String)> = Vec::new();
     let mut month = from
         .with_day(1)
         .ok_or_else(|| refuse(format!("{from} has no first of the month")))?;
@@ -1103,6 +1112,10 @@ fn scan_lake(
                 committed.committed_at_ns,
             ) {
                 Ok((_, label)) => {
+                    let newest = converted
+                        .entry((row.instrument_id.clone(), day))
+                        .or_insert(row.revision);
+                    *newest = (*newest).max(row.revision);
                     if label != DailyLabel::AtOpen {
                         scan.off_open
                             .entry(row.instrument_id.clone())
@@ -1110,17 +1123,32 @@ fn scan_lake(
                             .note(day, label);
                     }
                 }
-                Err(error) => scan
-                    .refused
-                    .entry(row.instrument_id.clone())
-                    .or_default()
-                    .push(error.to_string()),
+                Err(error) => {
+                    refusals.push((
+                        row.instrument_id.clone(),
+                        day,
+                        row.revision,
+                        error.to_string(),
+                    ));
+                }
             }
         }
         scan.sessions.absorb(committed.sessions);
         month = month
             .checked_add_months(Months::new(1))
             .ok_or_else(|| refuse("month overflow"))?;
+    }
+    for (instrument, day, revision, reason) in refusals {
+        if converted
+            .get(&(instrument.clone(), day))
+            .is_some_and(|newest| *newest >= revision)
+        {
+            continue;
+        }
+        scan.refused
+            .entry(instrument)
+            .or_default()
+            .push((day, reason));
     }
     Ok(scan)
 }
@@ -2520,28 +2548,55 @@ fn generate(operator: OperatorFile, now_ns: i64) -> Result<Generated> {
                 universe.source
             ));
         }
-        // Every row the backfill reads — the universe's and the benchmark's —
-        // converts; an open day with no row at all is a lake hole.
+        // The rows the backfill reads — the universe's and the benchmark's;
+        // an open day with no row at all is a lake hole.
         let read: BTreeSet<&str> = universe
             .instruments
             .iter()
             .map(|instrument| instrument.instrument_id.as_str())
             .chain(benchmark.as_deref())
             .collect();
-        let refused: Vec<&String> = scan
+        // A row the runner's conversion refuses is contained to its
+        // instrument (`lake_daily.rs`, "A refused row"): the runtime boots,
+        // and that instrument reads NOT_READY for every window reaching the
+        // session — said here, so the lake can be rewritten.
+        let refused: Vec<String> = scan
             .refused
             .iter()
             .filter(|(id, _)| read.contains(id.as_str()))
-            .flat_map(|(_, reasons)| reasons)
+            .flat_map(|(id, rows)| {
+                rows.iter()
+                    .map(move |(day, reason)| format!("{id} {day} ({reason})"))
+            })
             .collect();
         if !refused.is_empty() {
-            return Err(refuse(format!(
+            let instruments: BTreeSet<&str> = scan
+                .refused
+                .keys()
+                .map(String::as_str)
+                .filter(|id| read.contains(id))
+                .collect();
+            let basis = benchmark
+                .as_deref()
+                .filter(|id| instruments.contains(id))
+                .map(|id| {
+                    format!(
+                        " The benchmark {id} is among them: the market regime and the regime \
+                         basis read from it are NOT_READY (regime_basis_refused) for every \
+                         window reaching its refused session(s)."
+                    )
+                })
+                .unwrap_or_default();
+            warnings.push(format!(
                 "the {market} lake holds {} D1 row(s) of {from}..={to} the runner's daily \
-                 backfill refuses (lake_daily::daily_fact), so the runtime would not boot — \
-                 rewrite those generations without them: {}",
+                 conversion refuses (lake_daily::daily_fact_labelled); the runner contains each \
+                 to its instrument — {} instrument(s) read NOT_READY for every window reaching \
+                 the refused session, every other instrument reads normally — rewrite those \
+                 generations to lift it: {}.{basis}",
                 refused.len(),
+                instruments.len(),
                 listed(refused)
-            )));
+            ));
         }
         // Read by their session date, not refused (`lake_daily.rs`, "The
         // session, not the label") — said, so the labels are not mistaken for
@@ -2895,12 +2950,13 @@ fn regime_basis(
                     crate::composition::forecast_inputs::REGIME_MIN_BARS
                 ));
             }
-            if let Some(reasons) = market.scan.refused.get(basis) {
+            if let Some(rows) = market.scan.refused.get(basis) {
                 warnings.push(format!(
                     "{code} regime basis {basis}: the lake holds {} D1 row(s) the runner's \
-                     conversion refuses: {}",
-                    reasons.len(),
-                    listed(reasons)
+                     conversion refuses — the basis is NOT_READY (regime_basis_refused) for \
+                     every window reaching their sessions: {}",
+                    rows.len(),
+                    listed(rows.iter().map(|(day, reason)| format!("{day} ({reason})")))
                 ));
             }
             if table.vol_target_annual_pct(basis).is_none() {

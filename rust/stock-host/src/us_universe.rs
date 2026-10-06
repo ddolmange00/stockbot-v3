@@ -89,7 +89,9 @@ use crate::composition::daily_values::{
     Comparison, DISAGREEMENT_THRESHOLD, DailyValue, DailyValueBook, Disagreements,
 };
 use crate::composition::derive_reference::ReferenceBook;
-use crate::composition::lake_daily::{DailyHistory, DayStatus, LakeDailyBackfill, month_committed};
+use crate::composition::lake_daily::{
+    DailyHistory, DayStatus, LakeDailyBackfill, RefusedRow, month_committed,
+};
 use crate::composition::universe_gate::completed_session;
 use crate::composition::us_universe_gate::{us_cap, window_from_store};
 use crate::composition::{BarStore, IngestClock};
@@ -309,6 +311,11 @@ pub struct Built {
     /// committed after it (another job writing while the build read): they
     /// read as not received.
     pub deferred: usize,
+    /// Rows of the read range the daily conversion refused
+    /// (`lake_daily.rs`, "A refused row"): each instrument's history is read
+    /// only after its refused session, so a window that reaches it reads the
+    /// session as not received (`NOT_READY`, never a window without it).
+    pub refused: Vec<RefusedRow>,
     /// What the `daily_values` book gave the windows.
     pub side_values: SideValues,
 }
@@ -583,6 +590,7 @@ pub fn build(request: &BuildRequest) -> Result<Built, String> {
         not_ready,
         sessions,
         deferred: report.deferred,
+        refused: report.refused.clone(),
         side_values,
     };
     let member_ids: Vec<(&str, &str)> = members

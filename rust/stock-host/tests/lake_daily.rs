@@ -48,14 +48,15 @@ use stock_domain::market::MarketId;
 use stock_domain::numeric::Fixed;
 use stock_domain::quality::Quality;
 use stock_domain::time::Clock;
+use stock_host::composition::forecast_inputs::{WindowRefusal, benchmark_basis, benchmark_regime};
 use stock_host::composition::lake_daily::{
     DailyHistory, DailyLabel, DayStatus, LakeDailyBackfill, LakeDailySource, daily_fact,
     daily_fact_labelled,
 };
 use stock_host::composition::{
-    Admission, BarStore, BootDocument, BootInputs, CalendarInput, CoveredSession, IngestClock,
-    KrCalendarInput, MarketSource, RuntimeComposition, RuntimeInput, SourceError, TruthView,
-    session_revision,
+    Admission, BarStore, BarsUnavailable, BootDocument, BootInputs, CalendarInput, CoveredSession,
+    IngestClock, KrCalendarInput, MarketSource, RuntimeComposition, RuntimeInput, SourceError,
+    TruthView, session_revision,
 };
 use stock_host::service::Time;
 use stock_provider::orchestrator::registry::{ProviderId, ProviderRegistry};
@@ -513,7 +514,7 @@ fn an_early_close_ends_the_day_early_and_a_holiday_holds_no_bar() {
         let mut writer = LakeWriter::new(lake.root(), "fixture-closed");
         commit(&mut writer, partition, vec![row]);
         let calendar = truth.calendar_handle(market);
-        let refused = LakeDailySource::open(
+        let opened = LakeDailySource::open(
             lake.root(),
             partition,
             "kr-d1",
@@ -521,13 +522,32 @@ fn an_early_close_ends_the_day_early_and_a_holiday_holds_no_bar() {
             IngestClock::Row,
             calendar.as_ref(),
             &board(),
-        )
-        .expect_err("a closed day holds no daily bar");
-        assert!(
-            matches!(&refused, SourceError::Row(reason) if reason.contains("not a trading day")),
-            "{refused}"
         );
+        refused_alone(opened, "not a trading day");
     }
+}
+
+/// A generation of one row the conversion refuses (`lake_daily.rs`, "A
+/// refused row"): the instrument's session, not the generation's — it opens,
+/// emits no fact of the row, names it with why, and states the session
+/// `REFUSED`.
+fn refused_alone(opened: Result<LakeDailySource, SourceError>, expect: &str) {
+    let mut source =
+        opened.unwrap_or_else(|error| panic!("{expect}: the generation opens: {error}"));
+    let refused = source.refused().to_vec();
+    assert_eq!(refused.len(), 1, "{expect}: {refused:?}");
+    assert!(refused[0].reason.contains(expect), "{expect}: {refused:?}");
+    assert_eq!(
+        source
+            .coverage()
+            .status(&refused[0].instrument, refused[0].session),
+        DayStatus::Refused,
+        "{expect}"
+    );
+    assert!(
+        drained(&mut source, i64::MAX).is_empty(),
+        "{expect}: no fact of it"
+    );
 }
 
 /// The lake keeps each row at its own smallest exact scale, so one US month
@@ -592,11 +612,7 @@ fn every_daily_fact_is_at_its_markets_one_price_scale() {
     let lake = Temp::new();
     let mut writer = LakeWriter::new(lake.root(), "fixture-us");
     commit(&mut writer, partition, vec![finer]);
-    let refused = open(lake.root()).expect_err("a scale-5 row is refused");
-    assert!(
-        matches!(&refused, SourceError::Row(reason) if reason.contains("finer than the US price scale 4")),
-        "{refused}"
-    );
+    refused_alone(open(lake.root()), "finer than the US price scale 4");
 
     // KR: whole won.
     let kr = truth.calendar_handle(MarketId::Kr);
@@ -634,7 +650,7 @@ fn rows_the_calendar_cannot_place_are_refused_not_guessed() {
         let lake = Temp::new();
         let mut writer = LakeWriter::new(lake.root(), "fixture-refused");
         commit(&mut writer, partition, vec![row]);
-        let refused = LakeDailySource::open(
+        let opened = LakeDailySource::open(
             lake.root(),
             partition,
             "kr-d1",
@@ -642,12 +658,8 @@ fn rows_the_calendar_cannot_place_are_refused_not_guessed() {
             IngestClock::Row,
             kr.as_ref(),
             &board(),
-        )
-        .expect_err(expect);
-        assert!(
-            matches!(&refused, SourceError::Row(reason) if reason.contains(expect)),
-            "{expect}: {refused}"
         );
+        refused_alone(opened, expect);
     };
     // A day past the table's end: the calendar has no verdict.
     refuse(
@@ -1639,7 +1651,7 @@ fn a_label_off_the_open_does_not_move_the_session_or_its_pit_boundary() {
         let lake = Temp::new();
         let mut writer = LakeWriter::new(lake.root(), "fixture-off-open-refused");
         commit(&mut writer, january, vec![row]);
-        let refused = LakeDailySource::open(
+        let opened = LakeDailySource::open(
             lake.root(),
             january,
             "kr-d1",
@@ -1647,12 +1659,8 @@ fn a_label_off_the_open_does_not_move_the_session_or_its_pit_boundary() {
             IngestClock::Row,
             calendar.as_ref(),
             &board(),
-        )
-        .expect_err(expect);
-        assert!(
-            matches!(&refused, SourceError::Row(reason) if reason.contains(expect)),
-            "{expect}: {refused}"
         );
+        refused_alone(opened, expect);
     };
     // New Year's Day at 10:00, and a Saturday at 10:00: no session.
     refuse(
@@ -2213,4 +2221,319 @@ fn files(dir: &Path) -> Vec<PathBuf> {
         }
     }
     out
+}
+
+// ── a refused row ───────────────────────────────────────────────────────────
+
+/// A row the conversion refuses is its instrument's session, not the
+/// partition's (`lake_daily.rs`, "A refused row"), for the backfill and the
+/// source alike. Here HYNIX's row of 2025-05-14 is at price scale 5 — finer
+/// than the KR scale and the lake's finest, so refused (`source.rs`, "One
+/// price scale per market") — in partitions SAMSUNG shares: SAMSUNG reads
+/// every day; HYNIX reads normally in a window after the session, is
+/// `NOT_READY` with the session and why in one that reaches it, and is never
+/// read with the session missing from its series — days or weeks.
+#[test]
+fn a_refused_row_is_contained_to_its_instruments_session() {
+    let lake = Temp::new();
+    let mut writer = LakeWriter::new(lake.root(), "fixture-refused-row");
+    let refused_day = date("2025-05-14");
+    let open = kr_open_days();
+    let days: Vec<NaiveDate> = open
+        .range(date("2025-04-01")..=date("2025-06-30"))
+        .copied()
+        .collect();
+    for (month, first, last) in [
+        ("2025-04", "2025-04-01", "2025-04-30"),
+        ("2025-05", "2025-05-01", "2025-05-31"),
+        ("2025-06", "2025-06-01", "2025-06-30"),
+    ] {
+        let mut rows = Vec::new();
+        for (k, day) in open.range(date(first)..=date(last)).enumerate() {
+            let k = k as i64;
+            rows.push(kr_row(SAMSUNG, &day.to_string(), 50_000 + 10 * k, 1_000));
+            let mut hynix = kr_row(HYNIX, &day.to_string(), 200_000 + 10 * k, 1_000);
+            if *day == refused_day {
+                hynix.price_scale = 5;
+            }
+            rows.push(hynix);
+        }
+        commit(
+            &mut writer,
+            &format!("market=KR/tf=D1/period={month}"),
+            rows,
+        );
+    }
+    let doc = document(&ROUTES);
+    let truth = composition(&doc);
+    let backfill = LakeDailyBackfill::new(
+        &boot(&doc),
+        history(lake.root(), "2025-04-01", "2025-06-30"),
+    )
+    .expect("a backfill");
+    let mut bars = store(&truth, true);
+    let report = backfill
+        .backfill(&mut bars, kst("2025-07-01", 0, 0))
+        .expect("one refused row does not refuse the history");
+
+    // Named: the instrument, the session, why — and the coverage says so.
+    assert_eq!(report.refused.len(), 1, "{:?}", report.refused);
+    assert_eq!(report.refused[0].instrument, HYNIX);
+    assert_eq!(report.refused[0].session, refused_day);
+    assert!(
+        report.refused[0]
+            .reason
+            .contains("finer than the KR price scale 0"),
+        "{:?}",
+        report.refused
+    );
+    assert_eq!(
+        report.coverage.status(HYNIX, refused_day),
+        DayStatus::Refused
+    );
+    assert_eq!(
+        report.coverage.status(SAMSUNG, refused_day),
+        DayStatus::Traded
+    );
+    assert_eq!(report.daily, 2 * days.len() - 1);
+
+    // The other instrument of the same partitions reads every day.
+    assert_eq!(bars.completed_len(SAMSUNG, Timeframe::D1), days.len());
+    assert!(bars.bars(SAMSUNG, Timeframe::D1, days.len()).is_ok());
+    assert!(bars.refused_sessions(SAMSUNG).next().is_none());
+
+    // HYNIX reads the sessions after the refused one, contiguous, and a
+    // window of them reads normally.
+    let after: Vec<NaiveDate> = days
+        .iter()
+        .copied()
+        .filter(|day| *day > refused_day)
+        .collect();
+    let session_of = |ts_ns: i64| chrono::DateTime::from_timestamp_nanos(ts_ns + KST).date_naive();
+    let read: Vec<NaiveDate> = bars
+        .completed(HYNIX, Timeframe::D1)
+        .map(|bar| session_of(bar.bar.ts_ns()))
+        .collect();
+    assert_eq!(read, after, "the series after the refused session, whole");
+    assert_eq!(bars.completed_len(HYNIX, Timeframe::D1), after.len());
+    let window = bars
+        .bars(HYNIX, Timeframe::D1, 20)
+        .expect("a window after the refused session reads");
+    assert_eq!(session_of(window[0].ts_ns()), after[after.len() - 20]);
+    // A window that reaches it is NOT_READY, with the session and why —
+    // never the slice with the session missing from it.
+    match bars.bars(HYNIX, Timeframe::D1, after.len() + 1) {
+        Err(BarsUnavailable::Refused {
+            instrument,
+            timeframe,
+            session,
+            reason,
+            have,
+            need,
+        }) => {
+            assert_eq!(
+                (instrument.as_str(), timeframe, session, have, need),
+                (
+                    HYNIX,
+                    Timeframe::D1,
+                    refused_day,
+                    after.len(),
+                    after.len() + 1
+                )
+            );
+            assert!(
+                reason.contains("finer than the KR price scale 0"),
+                "{reason}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    // Its weeks: only those after the refused session's ISO week (it ends
+    // Sunday 2025-05-18) — never the week rolled up without that day.
+    let weeks: Vec<NaiveDate> = bars
+        .completed(HYNIX, Timeframe::W1)
+        .map(|bar| session_of(bar.provenance.occurred_at_ns))
+        .collect();
+    assert!(!weeks.is_empty());
+    assert!(
+        weeks.iter().all(|end| *end > date("2025-05-18")),
+        "{weeks:?}"
+    );
+    let samsung_weeks: Vec<NaiveDate> = bars
+        .completed(SAMSUNG, Timeframe::W1)
+        .map(|bar| session_of(bar.provenance.occurred_at_ns))
+        .filter(|end| *end > date("2025-05-18"))
+        .collect();
+    assert_eq!(samsung_weeks, weeks);
+    assert!(bars.completed_len(SAMSUNG, Timeframe::W1) > weeks.len());
+
+    // Read as a market's benchmark — the KR regime and its regime basis
+    // (`forecast_inputs.rs`): a window reaching the refused session is no
+    // regime, `Refused` with the session; the other instrument's is read.
+    let kr = truth.calendar_handle(MarketId::Kr);
+    let decision = kst("2025-07-01", 0, 0);
+    assert_eq!(
+        benchmark_basis(&bars, HYNIX, kr.as_ref(), decision),
+        Err(WindowRefusal::Refused {
+            bars: after.len(),
+            session: refused_day
+        })
+    );
+    assert!(benchmark_regime(&bars, HYNIX, kr.as_ref(), decision).is_none());
+    let samsung = benchmark_basis(&bars, SAMSUNG, kr.as_ref(), decision)
+        .expect("the other instrument's window reads");
+    assert_eq!(samsung.bars, days.len());
+    assert!(benchmark_regime(&bars, SAMSUNG, kr.as_ref(), decision).is_some());
+
+    // The daily source reads the partition the same way: every other row a
+    // fact, the refused one named and no fact.
+    let mut source = LakeDailySource::open(
+        lake.root(),
+        "market=KR/tf=D1/period=2025-05",
+        "kr-d1",
+        provider(KRX),
+        IngestClock::Row,
+        kr.as_ref(),
+        &board(),
+    )
+    .expect("one refused row does not refuse the generation");
+    assert_eq!(source.refused(), report.refused.as_slice());
+    let may = open.range(date("2025-05-01")..=date("2025-05-31")).count();
+    let facts = drained(&mut source, kst("2025-07-01", 0, 0));
+    assert_eq!(facts.len(), 2 * may - 1);
+    assert!(
+        !facts.iter().any(
+            |fact| fact.instrument == HYNIX && fact.occurred_at_ns == kst("2025-05-14", 15, 30)
+        )
+    );
+
+    // A rewritten generation whose row of the session converts: once its
+    // bar is admitted the refusal is lifted and the days read whole again —
+    // the weeks stay as they were until a boot rebuilds the store.
+    let corrected = daily_fact(
+        &kr_row(HYNIX, "2025-05-14", 200_000, 1_000),
+        kr.as_ref(),
+        "kr-d1",
+        provider(KRX),
+        kst("2025-05-14", 16, 5) + NS,
+    )
+    .expect("a converting row");
+    bars.admit(
+        &CapabilityId("OHLCV.D1".to_string()),
+        &corrected,
+        kst("2025-07-01", 0, 0),
+    )
+    .expect("the day admitted");
+    assert!(bars.refused_sessions(HYNIX).next().is_none(), "lifted");
+    assert_eq!(bars.completed_len(HYNIX, Timeframe::D1), days.len());
+    assert!(bars.bars(HYNIX, Timeframe::D1, days.len()).is_ok());
+    assert_eq!(bars.completed_len(HYNIX, Timeframe::W1), weeks.len());
+}
+
+/// The newest revision is the session's (`lake_daily.rs`, "A refused row"): a
+/// refused row that a converting row of a later revision supersedes — a
+/// restated session, the original kept beside it — is no refusal, and the
+/// session reads at that revision; a converting row of an older revision
+/// does not lift the refusal of a newer one.
+#[test]
+fn a_newer_converting_revision_supersedes_a_refused_row_and_an_older_one_does_not() {
+    let lake = Temp::new();
+    let mut writer = LakeWriter::new(lake.root(), "fixture-restated-row");
+    let open = kr_open_days();
+    let june: Vec<NaiveDate> = open
+        .range(date("2025-06-01")..=date("2025-06-30"))
+        .copied()
+        .collect();
+    let (restated, newer_refused) = (date("2025-06-04"), date("2025-06-05"));
+    let mut rows = Vec::new();
+    for day in &june {
+        let mut samsung = kr_row(SAMSUNG, &day.to_string(), 50_000, 1_000);
+        let hynix = kr_row(HYNIX, &day.to_string(), 200_000, 1_000);
+        if *day == restated {
+            // Revision 0 unreadable, revision 1 its readable restatement.
+            let mut readable = samsung.clone();
+            readable.revision = 1;
+            readable.close = 50_100;
+            readable.high = 50_300;
+            samsung.price_scale = 5;
+            rows.push(readable);
+        }
+        if *day == newer_refused {
+            // Revision 0 readable, its correction (revision 1) not.
+            let mut unreadable = hynix.clone();
+            unreadable.revision = 1;
+            unreadable.price_scale = 5;
+            rows.push(unreadable);
+        }
+        rows.push(samsung);
+        rows.push(hynix);
+    }
+    commit(&mut writer, KR_JUNE, rows);
+    let doc = document(&ROUTES);
+    let truth = composition(&doc);
+    let backfill = LakeDailyBackfill::new(
+        &boot(&doc),
+        history(lake.root(), "2025-06-01", "2025-06-30"),
+    )
+    .expect("a backfill");
+    let mut bars = store(&truth, false);
+    let report = backfill
+        .backfill(&mut bars, kst("2025-07-01", 0, 0))
+        .expect("backfilled");
+    assert_eq!(report.refused.len(), 1, "{:?}", report.refused);
+    assert_eq!(
+        (
+            report.refused[0].instrument.as_str(),
+            report.refused[0].session,
+            report.refused[0].revision
+        ),
+        (HYNIX, newer_refused, 1)
+    );
+    assert_eq!(report.coverage.status(SAMSUNG, restated), DayStatus::Traded);
+    assert_eq!(
+        report.coverage.status(HYNIX, newer_refused),
+        DayStatus::Refused
+    );
+    // SAMSUNG reads every session, the restated one at its revision 1.
+    assert_eq!(bars.completed_len(SAMSUNG, Timeframe::D1), june.len());
+    let session_of = |ts_ns: i64| chrono::DateTime::from_timestamp_nanos(ts_ns + KST).date_naive();
+    let read = bars
+        .completed(SAMSUNG, Timeframe::D1)
+        .find(|bar| session_of(bar.bar.ts_ns()) == restated)
+        .expect("the restated session");
+    assert_eq!(read.provenance.revision, 1);
+    // HYNIX's revision 0 of the session converts, and is not read in place
+    // of the newer revision that does not.
+    let after: Vec<NaiveDate> = june
+        .iter()
+        .copied()
+        .filter(|day| *day > newer_refused)
+        .collect();
+    let hynix: Vec<NaiveDate> = bars
+        .completed(HYNIX, Timeframe::D1)
+        .map(|bar| session_of(bar.bar.ts_ns()))
+        .collect();
+    assert_eq!(hynix, after);
+
+    // The daily source reads the generation the same way.
+    let kr = truth.calendar_handle(MarketId::Kr);
+    let source = LakeDailySource::open(
+        lake.root(),
+        KR_JUNE,
+        "kr-d1",
+        provider(KRX),
+        IngestClock::Row,
+        kr.as_ref(),
+        &board(),
+    )
+    .expect("opened");
+    assert_eq!(source.refused(), report.refused.as_slice());
+    assert_eq!(
+        source.coverage().status(SAMSUNG, restated),
+        DayStatus::Traded
+    );
+    assert_eq!(
+        source.coverage().status(HYNIX, newer_refused),
+        DayStatus::Refused
+    );
 }

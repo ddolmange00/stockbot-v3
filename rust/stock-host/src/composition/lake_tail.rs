@@ -74,11 +74,22 @@
 //!
 //! A partition generation that cannot be read — a lake failure, a file that
 //! did not verify, a schema other than `bars.v1`/`bars.v2`, a `bars.v1`
-//! generation (it recorded no receipt clock), a row that cannot become a
-//! fact — is refused whole: none of its rows is queued, the error names it
+//! generation (it recorded no receipt clock), a row without its receipt
+//! clock — is refused whole: none of its rows is queued, the error names it
 //! ([`SourceError::Unread`]), and it is not read again until its `CURRENT`
 //! moves (the writer's next generation rewrites every file). The other
 //! partitions are read regardless.
+//!
+//! A row that cannot become a fact — a price scale finer than the market's
+//! and the lake's finest (`source.rs`, "One price scale per market"), a fact
+//! the PIT order refuses — is its instrument's, not the bucket's (every
+//! generation rewrites the day, so a bucket refused for it would stay
+//! refused all day): the instrument is refused for the rest of the date —
+//! none of its rows not emitted yet is queued or emitted, so its series of
+//! the date ends at its last emitted second and never resumes past a hole —
+//! said once ([`SourceError::Unread`], naming the instrument, the second and
+//! why), and every other row of the generation is read. Its lanes then age
+//! like those of an instrument that stopped printing.
 //!
 //! # Bounds
 //!
@@ -243,6 +254,9 @@ pub struct LakeTailSource {
     queue: BTreeMap<Order, Queued>,
     /// The generation the input `next` returned last was read from.
     last: Option<TailPin>,
+    /// Instruments refused for the rest of the date (module doc, "Errors"),
+    /// with why.
+    refused: BTreeMap<String, String>,
 }
 
 impl LakeTailSource {
@@ -293,6 +307,7 @@ impl LakeTailSource {
             taken: BTreeMap::new(),
             queue: BTreeMap::new(),
             last: None,
+            refused: BTreeMap::new(),
         })
     }
 
@@ -365,6 +380,7 @@ impl LakeTailSource {
             self.read_date(date, &mut unread);
             self.partitions.clear();
             self.taken.clear();
+            self.refused.clear();
             date = target;
         }
         // A clock that went back leaves the date: a tail never returns to a
@@ -409,8 +425,15 @@ impl LakeTailSource {
                 continue;
             }
             let partition = format!("{day}/{name}");
-            if let Err(reason) = self.read_partition(&partition) {
-                unread.push(format!("{partition}: {reason}"));
+            match self.read_partition(&partition) {
+                Ok(refused) => {
+                    unread.extend(
+                        refused
+                            .into_iter()
+                            .map(|refused| format!("{partition}: {refused}")),
+                    );
+                }
+                Err(reason) => unread.push(format!("{partition}: {reason}")),
             }
         }
     }
@@ -425,24 +448,26 @@ impl LakeTailSource {
 
     /// Queues the rows of `partition`'s committed generation not taken or
     /// queued yet, when `CURRENT` names a generation neither read nor
-    /// refused. A partition with no `CURRENT` has nothing yet.
-    fn read_partition(&mut self, partition: &str) -> Result<(), String> {
+    /// refused. A partition with no `CURRENT` has nothing yet. `Ok` holds the
+    /// instruments the read refused for the rest of the date (module doc,
+    /// "Errors"), one line each.
+    fn read_partition(&mut self, partition: &str) -> Result<Vec<String>, String> {
         let current = layout::partition_dir(&self.root, self.dataset, partition)
             .and_then(|dir| layout::read_current(&dir))
             .map_err(|error| error.to_string())?;
         let Some(current) = current else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         let state = self.partitions.entry(partition.to_owned()).or_default();
         if state.read == Some(current) || state.refused == Some(current) {
-            return Ok(());
+            return Ok(Vec::new());
         }
         match self.queue_generation(partition) {
-            Ok(generation) => {
+            Ok((generation, refused)) => {
                 let state = self.partitions.entry(partition.to_owned()).or_default();
                 state.read = generation.or(state.read);
                 state.refused = None;
-                Ok(())
+                Ok(refused)
             }
             Err(error) => {
                 self.partitions
@@ -455,13 +480,19 @@ impl LakeTailSource {
     }
 
     /// Decodes `partition`'s committed generation and queues its new rows —
-    /// all of them or, when one cannot be read, none. Returns the generation
-    /// read; `None` when `CURRENT` vanished since it was probed.
-    fn queue_generation(&mut self, partition: &str) -> Result<Option<u64>, SourceError> {
+    /// all of them or, when the generation cannot be read, none; a row that
+    /// cannot become a fact refuses its instrument for the rest of the date
+    /// instead (module doc, "Errors"). Returns the generation read — `None`
+    /// when `CURRENT` vanished since it was probed — and the instruments it
+    /// refused, one line each.
+    fn queue_generation(
+        &mut self,
+        partition: &str,
+    ) -> Result<(Option<u64>, Vec<String>), SourceError> {
         let Some(committed) =
             read_committed_bars_in(&self.root, self.dataset, partition, u64::MAX)?
         else {
-            return Ok(None);
+            return Ok((None, Vec::new()));
         };
         readable(&committed, IngestClock::Row)?;
         if !committed.quarantined.is_empty() {
@@ -474,8 +505,14 @@ impl LakeTailSource {
         let width = interval_ns(self.timeframe).ok_or_else(|| {
             SourceError::Contract(format!("{} has no fixed width", self.timeframe.code()))
         })?;
-        let mut fresh = Vec::new();
+        let mut fresh: Vec<(Order, NormalizedFact)> = Vec::new();
+        let mut refused: BTreeMap<String, String> = BTreeMap::new();
         for row in &committed.rows {
+            if self.refused.contains_key(&row.instrument_id)
+                || refused.contains_key(&row.instrument_id)
+            {
+                continue;
+            }
             let identity = identity(row, width)?;
             if self
                 .taken
@@ -501,19 +538,42 @@ impl LakeTailSource {
                 continue;
             }
             // At the market's one price scale (`source.rs`, "One price scale
-            // per market").
-            let mut row = row.clone();
-            at_market_scale(&mut row)?;
-            let fact = NormalizedFact::from_bar_of(
-                &row,
-                width,
-                self.provider.clone(),
-                self.route.clone(),
-                ingested_at_ns,
-            )
-            .map_err(SourceError::Row)?;
-            fresh.push((order, fact));
+            // per market"); a row that cannot become a fact is its
+            // instrument's (module doc, "Errors").
+            let mut scaled = row.clone();
+            let fact = at_market_scale(&mut scaled).and_then(|()| {
+                NormalizedFact::from_bar_of(
+                    &scaled,
+                    width,
+                    self.provider.clone(),
+                    self.route.clone(),
+                    ingested_at_ns,
+                )
+                .map_err(SourceError::Row)
+            });
+            match fact {
+                Ok(fact) => fresh.push((order, fact)),
+                Err(error) => {
+                    refused.insert(
+                        row.instrument_id.clone(),
+                        format!(
+                            "{} refused for the rest of {}: its row at {} revision {}: {error}",
+                            row.instrument_id,
+                            self.date.map_or_else(String::new, |date| date.to_string()),
+                            row.ts_ns,
+                            row.revision
+                        ),
+                    );
+                }
+            }
         }
+        // Nothing of a refused instrument is emitted after its refusal: not
+        // this generation's rows, not the ones queued before.
+        fresh.retain(|(order, _)| !refused.contains_key(&order.2));
+        self.queue
+            .retain(|order, _| !refused.contains_key(&order.2));
+        let said: Vec<String> = refused.values().cloned().collect();
+        self.refused.extend(refused);
         for (order, fact) in fresh {
             self.queue.insert(
                 order,
@@ -523,7 +583,7 @@ impl LakeTailSource {
                 },
             );
         }
-        Ok(Some(committed.generation))
+        Ok((Some(committed.generation), said))
     }
 }
 

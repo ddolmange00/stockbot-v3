@@ -435,3 +435,115 @@ fn the_book_reads_each_sector_its_basis_from_the_lake() {
         Some(BasisNotReady::Insufficient)
     );
 }
+
+/// A basis row the conversion refuses is that basis's session, not the
+/// partition's (`regime_basis.rs`, "A refused row"): QQQ's row of a session
+/// inside the 420-day window and SPY's of one before it are at price scale 6
+/// — finer than the US scale and the lake's finest — in the partitions they
+/// share. The refresh is no error; each refusal is said once, with the basis,
+/// the session and why. QQQ, whose window reaches its refused session, is
+/// `NOT_READY` (`Refused`), neither axis read; SPY, whose window lies after
+/// its own, reads normally — the window whole.
+#[test]
+fn a_refused_basis_row_is_not_ready_for_the_windows_that_reach_it() {
+    let root = Temp::new();
+    let lake = root.0.join("lake");
+    std::fs::create_dir(&lake).expect("lake dir");
+    let calendar = UsRuleCalendar::nyse("regime-basis-golden").expect("rule");
+    let before = wall_ns();
+    let today = local_datetime(before, market_tz(MarketId::Us)).date_naive();
+    let days = sessions_before(&calendar, today, 330);
+    let earliest = today - chrono::Duration::days(420);
+    // SPY's the last session before the window, QQQ's well inside it.
+    let spy_refused = *days
+        .iter()
+        .rfind(|day| **day < earliest)
+        .expect("sessions before the window");
+    let qqq_refused = days[300];
+    // A restated SPY session inside the window: the original row refused,
+    // its readable price the next revision beside it
+    // (`restate_tiingo_float32.py`) — no refusal.
+    let spy_restated = days[310];
+    assert!(qqq_refused >= earliest, "the fixture");
+    let mut partitions: BTreeMap<String, Vec<BarRow>> = BTreeMap::new();
+    for (id, refused) in [("SPY", spy_refused), ("QQQ", qqq_refused)] {
+        for (partition, mut rows) in rows(&calendar, id, &days) {
+            let mut restatements = Vec::new();
+            for row in &mut rows {
+                let session = local_datetime(row.ts_ns, market_tz(MarketId::Us)).date_naive();
+                if session == refused {
+                    row.price_scale = 6;
+                }
+                if id == "SPY" && session == spy_restated {
+                    let mut restated = row.clone();
+                    restated.revision = 1;
+                    restatements.push(restated);
+                    row.price_scale = 6;
+                }
+            }
+            rows.append(&mut restatements);
+            partitions.entry(partition).or_default().append(&mut rows);
+        }
+    }
+    let mut writer = LakeWriter::new(lake.clone(), "regime-basis-golden");
+    for (partition, mut rows) in partitions {
+        rows.sort_by(|a, b| {
+            (&a.instrument_id, a.ts_ns, a.revision).cmp(&(&b.instrument_id, b.ts_ns, b.revision))
+        });
+        writer
+            .commit(&CommitUnit {
+                partition,
+                rows,
+                source_revisions: Vec::new(),
+            })
+            .expect("committed");
+    }
+    let now = wall_ns() + NS;
+
+    let mut book = RegimeBasisBook::new(Some(lake), Some(table()));
+    let read = book
+        .refresh(&calendar, now)
+        .expect("a refused row does not fail its partition");
+    assert!(read > 0);
+    // Each refusal of a month read, said with the basis, the session and why
+    // (SPY's only when its month is one of the window's).
+    let said = book.take_refused();
+    assert!(
+        said.iter()
+            .any(|line| line.starts_with(&format!("QQQ {qqq_refused} "))),
+        "{said:?}"
+    );
+    assert!(
+        said.iter()
+            .all(|line| (line.starts_with(&format!("QQQ {qqq_refused} "))
+                || line.starts_with(&format!("SPY {spy_refused} ")))
+                && line.contains("finer than the US price scale 4")),
+        "{said:?}"
+    );
+    assert!(book.take_refused().is_empty(), "said once");
+
+    // QQQ: its window reaches the refused session — not read, said why.
+    let tech = book
+        .read(Some("Technology"), &calendar, now)
+        .expect("a table");
+    assert_eq!(tech.evidence.basis, "QQQ");
+    assert_eq!(tech.evidence.not_ready, Some(BasisNotReady::Refused));
+    assert_eq!((tech.regime, tech.realized_vol_annual_pct), (None, None));
+    assert_eq!(tech.evidence.as_of, days.last().copied());
+    let in_window = days.iter().filter(|day| **day >= earliest).count();
+    assert_eq!(
+        tech.evidence.bars,
+        in_window - 1,
+        "the refused session is no bar"
+    );
+
+    // SPY: its refused session lies before its window and its restated one
+    // reads at the newer revision — the window reads whole and normally,
+    // beside QQQ's refusal in the same partitions.
+    let finance = book.read(Some("Finance"), &calendar, now).expect("a table");
+    assert_eq!(finance.evidence.basis, "SPY");
+    assert_eq!(finance.evidence.not_ready, None);
+    assert_eq!(finance.evidence.bars, in_window);
+    assert_eq!(finance.regime, Some(TrendState::Bull));
+    assert!(finance.realized_vol_annual_pct.is_some());
+}

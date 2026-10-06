@@ -128,7 +128,8 @@
 //! `vol_target_unmeasured` = 1, the basis's target not measured: `vol` is 1.0
 //! `vol_mult_not_ready` while the realized volatility read is still stamped —
 //! and, when the basis cannot be read, `regime_basis_insufficient` (fewer
-//! than 21 bars) or `regime_basis_stale` = 1, or `regime_basis_trend_unread`
+//! than 21 bars), `regime_basis_stale` or `regime_basis_refused` (the window
+//! reaches a session whose daily row was refused) = 1, or `regime_basis_trend_unread`
 //! = 1 when it is read but the trend kernel decides no label (fewer than 264
 //! bars). How the sector picked it: `regime_basis_no_sector` = 1 (no sector
 //! known) or `regime_basis_sector_unmapped` = 1 (one the table does not
@@ -777,6 +778,10 @@ pub enum BasisNotReady {
     Insufficient,
     /// The newest bar is stale (`forecast_inputs.rs`, the stale rule).
     Stale,
+    /// The window reaches a session of the basis whose daily row was
+    /// refused (`regime_basis.rs`, "A refused row"; `bars.rs`, "Refused
+    /// sessions"): read without it, the window would not be the window.
+    Refused,
 }
 
 /// The §5-3 axes besides `rr_mult` (module doc, "Sizing"): their product in
@@ -968,6 +973,7 @@ fn basis_evidence(
             evidence.push(("regime_basis_insufficient".into(), 1, 0));
         }
         Some(BasisNotReady::Stale) => evidence.push(("regime_basis_stale".into(), 1, 0)),
+        Some(BasisNotReady::Refused) => evidence.push(("regime_basis_refused".into(), 1, 0)),
         None if !trend_read => evidence.push(("regime_basis_trend_unread".into(), 1, 0)),
         None => {}
     }

@@ -5059,3 +5059,70 @@ mod vi_tape {
         );
     }
 }
+
+/// A `D1` row the market-scale normalization refuses is its instrument's, not
+/// its month's (`LakeDailyHints`, "A refused row"): the other instrument of
+/// the same partitions reads its hint; the refused one has none while its
+/// window reaches the refused session, said once with why; one whose
+/// refused session lies before its window reads normally.
+#[test]
+fn a_refused_daily_row_withholds_only_its_instruments_hint() {
+    let rig = Rig::new();
+    let rows = history(INSTRUMENT, 30);
+    let mut others = history(OTHER, 30);
+    // Inside OTHER's last 21 sessions: finer than the KR scale and the
+    // lake's finest.
+    others[30 - 10].price_scale = 5;
+    let mut all = rows.clone();
+    all.extend(others);
+    commit_daily(&rig.lake, all);
+    let mut hints = LakeDailyHints::new(&rig.lake, MarketId::Kr);
+    assert_eq!(
+        hints.hint(&instrument(), open_ns()).unwrap(),
+        Some(expected_hint(&rows[rows.len() - 21..])),
+        "the other instrument of the month reads"
+    );
+    let said = hints
+        .hint(&other(), open_ns())
+        .expect_err("the refusal is said")
+        .to_string();
+    assert!(
+        said.contains(OTHER)
+            && said.contains("finer than the KR price scale 0")
+            && said.contains("no impact hint while its window reaches the refused session"),
+        "{said}"
+    );
+    assert_eq!(
+        hints.hint(&other(), open_ns() + SECOND).unwrap(),
+        None,
+        "said once, then no hint"
+    );
+
+    // A refused session older than the window: the window reads whole.
+    let rig = Rig::new();
+    let mut others = history(OTHER, 30);
+    others[2].price_scale = 5;
+    commit_daily(&rig.lake, others.clone());
+    let mut hints = LakeDailyHints::new(&rig.lake, MarketId::Kr);
+    assert_eq!(
+        hints.hint(&other(), open_ns()).unwrap(),
+        Some(expected_hint(&others[others.len() - 21..]))
+    );
+
+    // A restated session inside the window — the unreadable revision 0 kept
+    // beside its readable revision 1 — reads at revision 1.
+    let rig = Rig::new();
+    let others = history(OTHER, 30);
+    let mut unreadable = others[30 - 10].clone();
+    unreadable.price_scale = 5;
+    let mut restated = others.clone();
+    restated[30 - 10].revision = 1;
+    let mut rows = restated.clone();
+    rows.push(unreadable);
+    commit_daily(&rig.lake, rows);
+    let mut hints = LakeDailyHints::new(&rig.lake, MarketId::Kr);
+    assert_eq!(
+        hints.hint(&other(), open_ns()).unwrap(),
+        Some(expected_hint(&restated[restated.len() - 21..]))
+    );
+}

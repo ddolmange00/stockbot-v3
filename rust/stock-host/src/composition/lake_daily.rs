@@ -53,6 +53,45 @@
 //! one-bar-per-session rule itself dropped is carried beside it
 //! ([`BackfillReport::sessions`], [`LakeDailySource::sessions`]).
 //!
+//! # A refused row
+//!
+//! A row the conversion refuses ([`daily_fact_labelled`]: a price scale
+//! finer than the market's and the lake's finest, a day the calendar does not
+//! open or know, a quality outside the contract, the PIT order broken, …) is
+//! one instrument's problem, not the partition's: both readers contain it to
+//! that instrument and session and read every other row of the generation as
+//! if it were not there. The row becomes no fact and is never skipped
+//! silently — a session missing from an instrument's daily series inside a
+//! return window would bias every realized volatility, ATR and label over it:
+//!
+//! * it is a [`RefusedRow`] (instrument, session, why) — the source's
+//!   [`LakeDailySource::refused`], the backfill's [`BackfillReport::refused`]
+//!   — and the session's [`DayStatus::Refused`] in the coverage;
+//! * the backfill states it refused to the bar store it warms
+//!   ([`BarStore::refuse_session`]), and the runner does the same for a daily
+//!   feed's: from then on the instrument's `D1` and `W1` lanes read only what
+//!   lies after it (`bars.rs`, "Refused sessions") — a window after the
+//!   session reads normally, a window that reaches it is `NOT_READY` with the
+//!   session and the reason ([`BarsUnavailable::Refused`](super::BarsUnavailable))
+//!   — until a rewritten generation's row of the session converts and its
+//!   bar is admitted;
+//! * the runner says it — the warmup's `DAILY_BACKFILL_REFUSED` log line, the
+//!   probe's `DAILY_ROW_REFUSED` — and `deploy init` says it of the range it
+//!   scans.
+//!
+//! A refused row that a converting row of the same instrument and session,
+//! at its revision or a later one, supersedes in the same read is no refusal
+//! (a restated session — `scripts/ops/restate_tiingo_float32.py` writes the
+//! readable price as the next revision and keeps the original row): the
+//! session reads at that revision. A converting row of an older revision
+//! does not lift it — the newest revision is the session's.
+//!
+//! A row not knowable yet at the backfill's instant is deferred, refused or
+//! not: the live feed reads it when it is. What is not the row's own — a
+//! generation that does not verify, a statement that does not parse, a row
+//! outside its partition's month, a missing receipt clock — still refuses the
+//! read whole.
+//!
 //! # Coverage: a traded day, a day without a trade, a day not received
 //!
 //! A `bars` price column is non-nullable, so a session an instrument did not
@@ -170,6 +209,10 @@ const LISTED_DIGEST_HEX: usize = 16;
 pub enum DayStatus {
     /// A row.
     Traded,
+    /// A row the conversion refused (module doc, "A refused row"): the
+    /// session is known to exist and not read. The reader's own status, not
+    /// one a lineage states.
+    Refused,
     /// Collected, requested, and it did not trade.
     NoTrade,
     /// Collected and not received: stated `MISSING`, or a collected session
@@ -180,11 +223,12 @@ pub enum DayStatus {
 }
 
 impl DayStatus {
-    /// The contract code (`stock_provider::aggregate::BarStatus` for the
-    /// first three).
+    /// The contract code (`stock_provider::aggregate::BarStatus` for
+    /// `TRADED`, `NO_TRADE` and `MISSING`).
     pub const fn code(self) -> &'static str {
         match self {
             DayStatus::Traded => "TRADED",
+            DayStatus::Refused => "REFUSED",
             DayStatus::NoTrade => "NO_TRADE",
             DayStatus::Missing => "MISSING",
             DayStatus::Uncovered => "UNCOVERED",
@@ -204,6 +248,9 @@ pub struct DailyCoverage {
     /// instrument, not per row: a backfill's coverage holds every row of its
     /// range.
     traded: BTreeMap<String, BTreeSet<NaiveDate>>,
+    /// Instrument → the sessions of its rows the conversion refused (module
+    /// doc, "A refused row"); never an empty set, never in `traded`.
+    refused: BTreeMap<String, BTreeSet<NaiveDate>>,
 }
 
 impl DailyCoverage {
@@ -212,6 +259,13 @@ impl DailyCoverage {
     pub fn status(&self, instrument: &str, date: NaiveDate) -> DayStatus {
         if self.has_row(instrument, date) {
             return DayStatus::Traded;
+        }
+        if self
+            .refused
+            .get(instrument)
+            .is_some_and(|dates| dates.contains(&date))
+        {
+            return DayStatus::Refused;
         }
         let key = (instrument.to_owned(), date);
         if let Some(status) = self.stated.get(&key) {
@@ -273,12 +327,30 @@ impl DailyCoverage {
         }
     }
 
-    /// The `(instrument, session)` pairs stated `NO_TRADE` that have no row.
+    /// Records a row of `instrument` on `date` the conversion refused: not a
+    /// row of it any more (module doc, "A refused row").
+    fn refused_on(&mut self, instrument: &str, date: NaiveDate) {
+        if let Some(dates) = self.traded.get_mut(instrument) {
+            dates.remove(&date);
+            if dates.is_empty() {
+                self.traded.remove(instrument);
+            }
+        }
+        self.refused
+            .entry(instrument.to_owned())
+            .or_default()
+            .insert(date);
+    }
+
+    /// The `(instrument, session)` pairs stated `NO_TRADE` that have no row,
+    /// read or refused.
     fn no_trade(&self) -> impl Iterator<Item = (&str, NaiveDate)> {
         self.stated
             .iter()
             .filter(|((instrument, date), status)| {
-                **status == DayStatus::NoTrade && !self.has_row(instrument, *date)
+                **status == DayStatus::NoTrade
+                    && !self.has_row(instrument, *date)
+                    && self.status(instrument, *date) != DayStatus::Refused
             })
             .map(|((instrument, date), _)| (instrument.as_str(), *date))
     }
@@ -296,6 +368,9 @@ impl DailyCoverage {
         }
         for (instrument, dates) in other.traded {
             self.traded.entry(instrument).or_default().extend(dates);
+        }
+        for (instrument, dates) in other.refused {
+            self.refused.entry(instrument).or_default().extend(dates);
         }
     }
 
@@ -597,6 +672,97 @@ impl OffOpenLabels {
     }
 }
 
+/// A row of an instrument's daily series the conversion refused (module doc,
+/// "A refused row").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefusedRow {
+    /// The row's instrument.
+    pub instrument: String,
+    /// Its session: the market-local date of its label.
+    pub session: NaiveDate,
+    /// Its label.
+    pub ts_ns: i64,
+    /// Its revision.
+    pub revision: u32,
+    /// Why the conversion refused it.
+    pub reason: String,
+}
+
+impl RefusedRow {
+    /// The refusal of `row` (of `market`) for `error`.
+    fn of(row: &BarRow, market: MarketId, error: &SourceError) -> RefusedRow {
+        RefusedRow {
+            instrument: row.instrument_id.clone(),
+            session: local_datetime(row.ts_ns, market_tz(market)).date_naive(),
+            ts_ns: row.ts_ns,
+            revision: row.revision,
+            reason: error.to_string(),
+        }
+    }
+
+    /// One line of `rows`: the count, then `instrument session (why)` each.
+    pub fn summary(rows: &[RefusedRow]) -> String {
+        let each: Vec<String> = rows
+            .iter()
+            .map(|row| format!("{} {} ({})", row.instrument, row.session, row.reason))
+            .collect();
+        format!(
+            "{} D1 row(s) refused, each instrument NOT_READY for the windows that reach its \
+             session: {}",
+            rows.len(),
+            each.join("; ")
+        )
+    }
+
+    /// States each of `rows` refused to `bars` (`bars.rs`, "Refused
+    /// sessions"); how many were new to it.
+    pub fn refuse_in(rows: &[RefusedRow], market: MarketId, bars: &mut BarStore) -> usize {
+        rows.iter()
+            .filter(|row| {
+                bars.refuse_session(
+                    &row.instrument,
+                    market,
+                    row.session,
+                    row.revision,
+                    &row.reason,
+                )
+            })
+            .count()
+    }
+}
+
+/// Of one read's `refused` rows, those no converting row of the same
+/// instrument and session supersedes — `converted` holds, per instrument and
+/// session, the newest revision that converted (module doc, "A refused
+/// row").
+fn unsuperseded(
+    refused: Vec<RefusedRow>,
+    converted: &BTreeMap<(String, NaiveDate), u32>,
+) -> Vec<RefusedRow> {
+    refused
+        .into_iter()
+        .filter(|row| {
+            converted
+                .get(&(row.instrument.clone(), row.session))
+                .is_none_or(|revision| *revision < row.revision)
+        })
+        .collect()
+}
+
+/// Notes that `row` (of `market`) converted at its revision.
+fn converted_at(
+    converted: &mut BTreeMap<(String, NaiveDate), u32>,
+    row: &BarRow,
+    market: MarketId,
+) {
+    let key = (
+        row.instrument_id.clone(),
+        local_datetime(row.ts_ns, market_tz(market)).date_naive(),
+    );
+    let revision = converted.entry(key).or_insert(row.revision);
+    *revision = (*revision).max(row.revision);
+}
+
 /// The daily fact of one committed `D1` row (module doc, "A lake row as a
 /// daily fact"), on `route` under `provider`, received at `ingested_at_ns` —
 /// [`daily_fact_labelled`] without the label.
@@ -822,6 +988,7 @@ pub struct LakeDailySource {
     covered: Vec<CoveredSession>,
     off_open: OffOpenLabels,
     sessions: SessionReport,
+    refused: Vec<RefusedRow>,
 }
 
 impl LakeDailySource {
@@ -835,6 +1002,10 @@ impl LakeDailySource {
     /// other instruments is counted in the provenance's [`UniverseScope`]
     /// (module doc, "The universe"). An empty universe, or a blank id in it,
     /// is refused.
+    ///
+    /// A universe row the conversion refuses is no fact and no coverage
+    /// (module doc, "A refused row"): it is [`LakeDailySource::refused`], and
+    /// every other row is read.
     pub fn open(
         root: &Path,
         partition: &str,
@@ -848,7 +1019,7 @@ impl LakeDailySource {
         let committed = committed(root, partition, calendar.market(), ingest)?;
         whole(partition, &committed)?;
         let mut left = LeftOut::default();
-        let coverage = DailyCoverage::of(
+        let mut coverage = DailyCoverage::of(
             partition,
             &committed,
             calendar,
@@ -856,10 +1027,11 @@ impl LakeDailySource {
             |_| true,
             &mut left,
         )?;
-        let covered = covered_sessions(partition, &coverage, &committed, calendar)?;
         let mut ordered: Vec<(i64, u64, String, NormalizedFact)> =
             Vec::with_capacity(committed.rows.len().min(universe.len().saturating_mul(31)));
         let mut off_open = OffOpenLabels::default();
+        let mut refused = Vec::new();
+        let mut converted = BTreeMap::new();
         let zone = market_tz(calendar.market());
         for (index, row) in committed.rows.iter().enumerate() {
             if !universe.contains(&row.instrument_id) {
@@ -868,7 +1040,16 @@ impl LakeDailySource {
             }
             let ingested_at_ns = ingest_of(row, &committed, ingest)?;
             let (fact, label) =
-                daily_fact_labelled(row, calendar, route, provider.clone(), ingested_at_ns)?;
+                match daily_fact_labelled(row, calendar, route, provider.clone(), ingested_at_ns) {
+                    Ok(fact) => fact,
+                    Err(error) => {
+                        // That instrument's session, not the generation
+                        // (module doc, "A refused row").
+                        refused.push(RefusedRow::of(row, calendar.market(), &error));
+                        continue;
+                    }
+                };
+            converted_at(&mut converted, row, calendar.market());
             off_open.note(local_datetime(row.ts_ns, zone).date_naive(), label);
             let source_seq = u64::try_from(index)
                 .map_err(|_| SourceError::Contract("generation row index overflows".into()))?;
@@ -876,6 +1057,12 @@ impl LakeDailySource {
             ordered.push((fact.available_at_ns, source_seq, stable_id, fact));
         }
         ordered.sort_by(|left, right| (left.0, left.1, &left.2).cmp(&(right.0, right.1, &right.2)));
+        let refused = unsuperseded(refused, &converted);
+        for row in &refused {
+            coverage.refused_on(&row.instrument, row.session);
+        }
+        // After the rows: a session whose row was refused is not covered.
+        let covered = covered_sessions(partition, &coverage, &committed, calendar)?;
         Ok(Self {
             provenance: provenance_of(
                 partition,
@@ -891,7 +1078,16 @@ impl LakeDailySource {
             covered,
             off_open,
             sessions: committed.sessions,
+            refused,
         })
+    }
+
+    /// The universe's rows the conversion refused, in the generation's row
+    /// order (module doc, "A refused row"): no fact of them is emitted, and
+    /// whoever applies this source states each refused to the bar store it
+    /// feeds ([`RefusedRow::refuse_in`]).
+    pub fn refused(&self) -> &[RefusedRow] {
+        &self.refused
     }
 
     /// Facts not yet emitted.
@@ -980,6 +1176,11 @@ pub struct BackfillReport {
     /// What the one-bar-per-session rule (`stock_lake::d1_session`) dropped
     /// from the generations read, every instrument's, all months absorbed.
     pub sessions: SessionReport,
+    /// The range's rows of the history's instruments, knowable at the
+    /// backfill's instant, that the conversion refused (module doc, "A
+    /// refused row") — each stated refused to the store
+    /// ([`BarStore::refuse_session`]), in month then row order.
+    pub refused: Vec<RefusedRow>,
 }
 
 impl BackfillReport {
@@ -1081,9 +1282,12 @@ impl LakeDailyBackfill {
     /// store's `D1` lane, and fed to a [`WeeklyLane`] of the instrument whose
     /// weeks the store's `W1` lane takes — when the store keeps one.
     ///
-    /// Every row of the range becomes a daily fact first (module doc), so a
-    /// row the calendar cannot place refuses the backfill, and so does a row
-    /// outside its partition's month. A bar the store refuses refuses it too
+    /// Every row of the range becomes a daily fact first (module doc). A row
+    /// the conversion refuses — one the calendar cannot place, a scale finer
+    /// than the market's — is contained to its instrument and session (module
+    /// doc, "A refused row": [`BackfillReport::refused`], and the store reads
+    /// that instrument's lanes only after it); a row outside its partition's
+    /// month refuses the backfill. A bar the store refuses refuses it too
     /// (a duplicate or a superseded revision is not a refusal), as does a week
     /// the lane refuses: the store's warmup is only worth what it holds.
     ///
@@ -1149,6 +1353,7 @@ impl LakeDailyBackfill {
         let mut deferred = 0;
         let mut off_open = OffOpenLabels::default();
         let mut sessions = SessionReport::default();
+        let mut refused = Vec::new();
         let daily_capability = CapabilityId(DAILY.to_string());
         let weekly_capability = CapabilityId(WEEKLY.to_string());
         let keeps_weeks = bars.capacity(Timeframe::W1).is_some();
@@ -1200,6 +1405,11 @@ impl LakeDailyBackfill {
             // This month's (instrument, occurred) → the highest revision
             // knowable at `read_ns` ("Memory": a month at a time).
             let mut days: BTreeMap<(String, i64), NormalizedFact> = BTreeMap::new();
+            // This month's refusals, and the newest revision of each
+            // (instrument, session) that converted (module doc, "A refused
+            // row": a newer converting revision supersedes a refusal).
+            let mut month_refused = Vec::new();
+            let mut converted = BTreeMap::new();
             for row in &committed.rows {
                 if !history.instruments.contains(&row.instrument_id) {
                     // The generation's row, whatever its date: the source
@@ -1222,18 +1432,33 @@ impl LakeDailyBackfill {
                 }
                 read += 1;
                 let ingested_at_ns = ingest_of(row, &committed, history.ingest)?;
-                let (fact, label) = daily_fact_labelled(
+                let conversion = daily_fact_labelled(
                     row,
                     calendar,
                     &history.route,
                     history.provider.clone(),
                     ingested_at_ns,
-                )?;
+                );
+                let (fact, label) = match conversion {
+                    Ok(fact) => fact,
+                    // Not knowable yet: the live feed's, refused or not.
+                    Err(_) if ingested_at_ns > read_ns => {
+                        deferred += 1;
+                        continue;
+                    }
+                    Err(error) => {
+                        // That instrument's session, not the history (module
+                        // doc, "A refused row").
+                        month_refused.push(RefusedRow::of(row, market, &error));
+                        continue;
+                    }
+                };
                 off_open.note(date, label);
                 if fact.ingested_at_ns > read_ns {
                     deferred += 1;
                     continue;
                 }
+                converted_at(&mut converted, row, market);
                 coverage.traded_on(&row.instrument_id, date);
                 let key = (fact.instrument.clone(), fact.occurred_at_ns);
                 if days
@@ -1242,6 +1467,19 @@ impl LakeDailyBackfill {
                 {
                     days.insert(key, fact);
                 }
+            }
+            // The refusals no newer converting revision supersedes: the
+            // instrument's lanes read only what lies after each.
+            for row in unsuperseded(month_refused, &converted) {
+                bars.refuse_session(
+                    &row.instrument,
+                    market,
+                    row.session,
+                    row.revision,
+                    &row.reason,
+                );
+                coverage.refused_on(&row.instrument, row.session);
+                refused.push(row);
             }
             partitions.push(provenance_of(
                 &partition,
@@ -1270,6 +1508,7 @@ impl LakeDailyBackfill {
             coverage,
             off_open,
             sessions,
+            refused,
         })
     }
 }
@@ -1392,6 +1631,26 @@ impl super::runner::DailyBackfill for LakeDailyBackfill {
     ) -> crate::service::Result<super::runner::DailyWarmup> {
         let report = LakeDailyBackfill::backfill_as_of(self, bars, until_ns, now_ns)
             .map_err(|error| crate::service::HostError::Composition(error.to_string()))?;
+        // Contained, never silent (module doc, "A refused row"): the store
+        // reads those instruments only after their refused sessions.
+        if !report.refused.is_empty() {
+            eprintln!(
+                "{}",
+                serde_json::json!({
+                    "event": "DAILY_BACKFILL_REFUSED",
+                    "market": self.history.market.code(),
+                    "from": self.history.from.to_string(),
+                    "to": self.history.to.to_string(),
+                    "rows": report.refused.len(),
+                    "instruments": report
+                        .refused
+                        .iter()
+                        .map(|row| row.instrument.as_str())
+                        .collect::<BTreeSet<_>>(),
+                    "refused": RefusedRow::summary(&report.refused),
+                })
+            );
+        }
         // The warmup's one record of what it read differently from the rows'
         // labels (module doc, "The session, not the label"): the runner keeps
         // only its counts of bars, so the diagnostic goes to the log here.

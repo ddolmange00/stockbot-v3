@@ -612,3 +612,66 @@ fn the_minute_tape_tail_reads_bars_rest_and_ends_each_bar_a_minute_later() {
     assert_eq!(prints.provenance().partition, "market=KR/tf=S1");
     assert_eq!(prints.provenance().dataset, "bars");
 }
+
+/// Bucket 03, beside `A`.
+const D: &str = "KRX:000050";
+
+/// A row that cannot become a fact — here a second at price scale 5, finer
+/// than the KR scale and the lake's finest — is its instrument's, not its
+/// bucket's (`lake_tail.rs`, "Errors"): every generation rewrites the day, so
+/// a bucket refused for it would stay refused all day. The instrument is
+/// refused for the rest of the date and said once, naming it and why; none
+/// of its rows is emitted after that — its series never resumes past a hole
+/// — and the other instrument of the bucket reads on, this generation and
+/// the next.
+#[test]
+fn a_row_that_cannot_become_a_fact_refuses_its_instrument_not_its_bucket() {
+    assert_eq!(partition(A, day(9, 0, 0)), partition(D, day(9, 0, 0)));
+    let lake = Temp::new();
+    let mut writer = LakeWriter::new(lake.0.clone(), "lake-tail-golden");
+    let mut finer = bar(D, day(9, 0, 1), 0, day(9, 0, 2));
+    finer.price_scale = 5;
+    commit(
+        &mut writer,
+        vec![
+            bar(A, day(9, 0, 0), 0, day(9, 0, 1)),
+            bar(A, day(9, 0, 1), 0, day(9, 0, 2)),
+            bar(D, day(9, 0, 0), 0, day(9, 0, 1)),
+            finer,
+            bar(D, day(9, 0, 2), 0, day(9, 0, 3)),
+        ],
+    );
+    let mut tail = tail(&lake.0);
+    let said = tail
+        .refresh(time(day(9, 0, 5)))
+        .expect_err("the refusal is said");
+    let SourceError::Unread(lines) = said else {
+        panic!("{said:?}")
+    };
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].starts_with(&partition(A, day(9, 0, 0)))
+            && lines[0].contains(&format!("{D} refused for the rest of 2026-09-22"))
+            && lines[0].contains("finer than the KR price scale 0"),
+        "{lines:?}"
+    );
+    assert_eq!(
+        ids(&taken(&mut tail, day(9, 0, 5))),
+        [id(A, day(9, 0, 0), 0), id(A, day(9, 0, 1), 0)],
+        "the bucket's other instrument, and nothing of the refused one"
+    );
+
+    // The collector's next generation rewrites the day: the other instrument
+    // reads on, the refused one stays refused, and nothing is said again.
+    commit(
+        &mut writer,
+        vec![
+            bar(A, day(9, 0, 2), 0, day(9, 0, 7)),
+            bar(D, day(9, 0, 3), 0, day(9, 0, 7)),
+        ],
+    );
+    assert_eq!(
+        ids(&drain(&mut tail, day(9, 0, 9))),
+        [id(A, day(9, 0, 2), 0)]
+    );
+}

@@ -553,6 +553,20 @@ struct DailyMonth {
     /// silently slid back over them would state an old liquidity as today's.
     complete: bool,
     rows: BTreeMap<String, Vec<DailyRow>>,
+    /// Per instrument, its rows the market-scale normalization refused —
+    /// that instrument's, not the month's ([`LakeDailyHints`], "A refused
+    /// row").
+    refused: BTreeMap<String, Vec<RefusedDaily>>,
+}
+
+/// A committed `D1` row the market-scale normalization refused.
+#[derive(Clone, Debug)]
+struct RefusedDaily {
+    date: NaiveDate,
+    available_at_ns: i64,
+    ts_ns: i64,
+    revision: u32,
+    reason: String,
 }
 
 /// Impact hints from committed `D1` partitions (`market=<M>/tf=D1/period=<YYYY-MM>`).
@@ -585,6 +599,17 @@ struct DailyMonth {
 /// generation ([`ImpactHints::provenance`]); a day whose sessions are all
 /// knowable is computed once. What it keeps is bounded by the months and the
 /// instruments of the current date.
+///
+/// # A refused row
+///
+/// A row the market-scale normalization refuses (`composition/source.rs`,
+/// "One price scale per market") is its instrument's, not the month's: every
+/// other instrument of the partition reads its hint. That instrument has no
+/// hint while its window would reach the refused session — never a window
+/// that skips it — and the hint source says why once a date
+/// ([`FeedError::Bar`]); a window after the session reads normally. A refused
+/// row a knowable row of the same session at its revision or a later one
+/// supersedes (a restated session) is none.
 pub struct LakeDailyHints {
     root: PathBuf,
     market: MarketId,
@@ -648,6 +673,7 @@ impl LakeDailyHints {
                         read_for: today,
                         complete: false,
                         rows: BTreeMap::new(),
+                        refused: BTreeMap::new(),
                     },
                 );
                 return Err(FeedError::Lake {
@@ -660,25 +686,24 @@ impl LakeDailyHints {
         let complete = pin.quarantined.is_empty();
         let tz = market_tz(self.market);
         let mut rows: BTreeMap<String, Vec<DailyRow>> = BTreeMap::new();
+        let mut refused: BTreeMap<String, Vec<RefusedDaily>> = BTreeMap::new();
         for row in committed.iter().flat_map(|bars| bars.rows.iter()) {
             // The market's one price scale (`composition/source.rs`, "One
-            // price scale per market"); a row it refuses leaves the month
-            // unread rather than a window of mixed scales.
+            // price scale per market"); a row it refuses is its instrument's
+            // ("A refused row"), never a window of mixed scales.
             let mut scaled = row.clone();
             if let Err(error) = at_market_scale(&mut scaled) {
-                let error = FeedError::bar(row, error.to_string());
-                let mut pin = PartitionPin::of(partition, committed.as_ref());
-                pin.unreadable = Some(error.to_string());
-                self.reads.insert(partition.to_string(), pin);
-                self.months.insert(
-                    partition.to_string(),
-                    DailyMonth {
-                        read_for: today,
-                        complete: false,
-                        rows: BTreeMap::new(),
-                    },
-                );
-                return Err(error);
+                refused
+                    .entry(row.instrument_id.clone())
+                    .or_default()
+                    .push(RefusedDaily {
+                        date: local_datetime(row.ts_ns, tz).date_naive(),
+                        available_at_ns: row.pit_available_at_ns,
+                        ts_ns: row.ts_ns,
+                        revision: row.revision,
+                        reason: error.to_string(),
+                    });
+                continue;
             }
             let row = &scaled;
             rows.entry(row.instrument_id.clone())
@@ -699,25 +724,28 @@ impl LakeDailyHints {
                 read_for: today,
                 complete,
                 rows,
+                refused,
             },
         );
         Ok(())
     }
 
     /// The sessions of `instrument` before `today`, one row per date — the
-    /// highest revision among those knowable at `at_ns` — and the instant from
-    /// which every candidate row is knowable; `None` when a month of the window
-    /// could not be read whole.
+    /// highest revision among those knowable at `at_ns` — the instant from
+    /// which every candidate row is knowable, and its newest refused row
+    /// before `today` knowable at `at_ns` ("A refused row"); `None` when a
+    /// month of the window could not be read whole.
     fn window(
         &mut self,
         instrument: &InstrumentId,
         today: NaiveDate,
         at_ns: i64,
-    ) -> Result<Option<(Vec<DailyRow>, i64)>, FeedError> {
+    ) -> Result<HintWindow, FeedError> {
         let first = today
             .with_day(1)
             .ok_or_else(|| FeedError::Contract(format!("{today} has no first day")))?;
         let mut by_date: BTreeMap<NaiveDate, DailyRow> = BTreeMap::new();
+        let mut refused: Vec<RefusedDaily> = Vec::new();
         let mut all_known_at = i64::MIN;
         for back in 0..HINT_MONTHS {
             let month = first
@@ -730,6 +758,18 @@ impl LakeDailyHints {
             };
             if !month.complete {
                 return Ok(None);
+            }
+            for row in month
+                .refused
+                .get(instrument.as_str())
+                .into_iter()
+                .flatten()
+                .filter(|row| row.date < today)
+            {
+                all_known_at = all_known_at.max(row.available_at_ns);
+                if row.available_at_ns <= at_ns {
+                    refused.push(row.clone());
+                }
             }
             let Some(rows) = month.rows.get(instrument.as_str()) else {
                 continue;
@@ -749,9 +789,29 @@ impl LakeDailyHints {
                     .or_insert(*row);
             }
         }
-        Ok(Some((by_date.into_values().collect(), all_known_at)))
+        // A refused row a knowable row of its session at its revision or a
+        // later one supersedes is none (a restated session reads at the newer
+        // revision); of the rest, the newest session.
+        let refused = refused
+            .into_iter()
+            .filter(|row| {
+                by_date
+                    .get(&row.date)
+                    .is_none_or(|read| read.revision < row.revision)
+            })
+            .max_by_key(|row| row.date);
+        Ok(Some((
+            by_date.into_values().collect(),
+            all_known_at,
+            refused,
+        )))
     }
 }
+
+/// [`LakeDailyHints::window`]'s answer: the sessions, the instant every
+/// candidate is knowable from, the newest refused row; `None` = a month not
+/// read whole.
+type HintWindow = Option<(Vec<DailyRow>, i64, Option<RefusedDaily>)>;
 
 /// The hint the last `HINT_SESSIONS + 1` sessions of `window` support, or
 /// `None` — see [`LakeDailyHints`] for the formula.
@@ -816,12 +876,33 @@ impl ImpactHints for LakeDailyHints {
         {
             return Ok(*hint);
         }
-        let Some((window, all_known_at)) = self.window(instrument, today, at_ns)? else {
+        let Some((window, all_known_at, refused)) = self.window(instrument, today, at_ns)? else {
             // A month could not be read whole; the reads are pinned for the
             // date, so that stays true until the date changes.
             self.settled.insert(key, (i64::MIN, None));
             return Ok(None);
         };
+        // The window reaches a refused session ("A refused row"): no hint,
+        // said once — the reads are pinned for the date. A window whose
+        // sessions all follow it reads normally.
+        if let Some(refused) = refused {
+            let start = window
+                .len()
+                .checked_sub(HINT_SESSIONS + 1)
+                .map(|first| window[first].date);
+            if start.is_none_or(|start| refused.date >= start) {
+                self.settled.insert(key, (i64::MIN, None));
+                return Err(FeedError::Bar {
+                    instrument: instrument.as_str().to_string(),
+                    ts_ns: refused.ts_ns,
+                    revision: refused.revision,
+                    reason: format!(
+                        "{} (D1 {}): no impact hint while its window reaches the refused session",
+                        refused.reason, refused.date
+                    ),
+                });
+            }
+        }
         let hint = daily_hint(&window)?;
         if at_ns >= all_known_at {
             // Every candidate session was knowable: nothing later today changes

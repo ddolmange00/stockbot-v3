@@ -418,19 +418,32 @@ fn commit_changed_months(
     dated: Option<i64>,
     correction: Option<(i64, stock_domain::quality::Quality)>,
 ) {
-    let mut writer = LakeWriter::without_row_ingest_clock(lake.to_path_buf(), writer);
-    for (partition, mut rows) in history.partitions(outside) {
-        if let Some((corrected_start, quality)) = correction {
-            for row in &mut rows {
-                if row.instrument_id == INSTRUMENT && row.ts_ns == corrected_start {
-                    row.revision = 1;
-                    row.quality = quality.code().into();
-                    if let Some(available) = dated {
-                        row.pit_available_at_ns = available;
-                    }
-                }
+    commit_edited_months(lake, writer, history, outside, dated, &|row| {
+        if let Some((corrected_start, quality)) = correction
+            && row.instrument_id == INSTRUMENT
+            && row.ts_ns == corrected_start
+        {
+            row.revision = 1;
+            row.quality = quality.code().into();
+            if let Some(available) = dated {
+                row.pit_available_at_ns = available;
             }
         }
+    });
+}
+
+/// [`commit_months`] with every row put through `edit` first.
+fn commit_edited_months(
+    lake: &Path,
+    writer: &str,
+    history: &History,
+    outside: bool,
+    dated: Option<i64>,
+    edit: &dyn Fn(&mut BarRow),
+) {
+    let mut writer = LakeWriter::without_row_ingest_clock(lake.to_path_buf(), writer);
+    for (partition, mut rows) in history.partitions(outside) {
+        rows.iter_mut().for_each(edit);
         let manifest = writer
             .commit(&CommitUnit {
                 partition: partition.clone(),
@@ -735,18 +748,25 @@ impl Rig {
     }
 
     fn tick_at(&mut self, at: i64) -> TickReport {
+        let report = self.tick_reporting(at);
+        assert!(
+            report.refusals.is_empty(),
+            "{:?} {:?}",
+            report.refused,
+            report.refusals
+        );
+        report
+    }
+
+    /// [`Rig::tick_at`], its producer refusals the caller's to judge.
+    fn tick_reporting(&mut self, at: i64) -> TickReport {
         self.clock.0 = time(at);
         let runtime = self.runtime.as_mut().expect("runtime");
         let runner = self.runner.as_mut().expect("runner");
         let report = runner
             .tick(runtime, &mut self.clock, TickBudget { inputs: BUDGET })
             .unwrap_or_else(|error| panic!("the tick failed: {error:?}"));
-        assert!(
-            report.refused.is_none() && report.refusals.is_empty(),
-            "{:?} {:?}",
-            report.refused,
-            report.refusals
-        );
+        assert!(report.refused.is_none(), "{:?}", report.refused);
         report
     }
 
@@ -1439,4 +1459,96 @@ fn restated_month_boundary_recovery(
     let later = rig.held();
     assert_eq!(later.truth["OHLCV.D1"].0.as_deref(), Some(quality));
     assert_eq!(later.latest_daily, expected);
+}
+
+/// A daily row the running feed's next generation holds and the conversion
+/// refuses — a correction of an older session at price scale 6, finer than
+/// the US scale and the lake's finest — is that instrument's session, not the
+/// feed's (`lake_daily.rs`, "A refused row"): the probe reopens the
+/// generation, says the row (`DAILY_ROW_REFUSED`, the instrument, the session
+/// and why), and the store reads that instrument's `D1` only after the
+/// session — a window reaching it is refused with the session, never read
+/// with the session missing — while the universe's other instrument of the
+/// same partition reads every bar.
+#[test]
+fn a_refused_row_of_the_running_feed_is_said_and_contained_to_its_instrument() {
+    use stock_host::composition::BarsUnavailable;
+    const FULL: i64 = 23_400 * NS;
+    let days = sessions_from(wall(), 40);
+    let (previous, d, s) = days
+        .windows(3)
+        .find(|pair| {
+            pair[0].0.month() == pair[1].0.month()
+                && pair[1].2 - pair[1].1 == FULL
+                && pair[2].2 - pair[2].1 == FULL
+                && pair[2].1 > wall() + HOUR
+        })
+        .map(|pair| (pair[0], pair[1], pair[2]))
+        .unwrap();
+    let history = History::new(s.1);
+    let lake = Temp::new();
+    commit_months(
+        &lake.0,
+        "original",
+        &history,
+        false,
+        Some(history.ingested_evening()),
+    );
+    let mut rig = Rig::new();
+    rig.ahead_ns = s.1 - 30 * MINUTE - wall();
+    rig.boot_and_tick(&lake.0, &history);
+    let held = rig.runner().bars().completed_len(INSTRUMENT, Timeframe::D1);
+    assert!(held > 2);
+    let other = rig.runner().bars().completed_len(LAST, Timeframe::D1);
+
+    let commit = s.1 - 15 * MINUTE;
+    commit_edited_months(&lake.0, "refused", &history, false, Some(commit), &|row| {
+        if row.instrument_id == INSTRUMENT && row.ts_ns == previous.1 {
+            row.revision = 1;
+            row.price_scale = 6;
+            row.pit_available_at_ns = commit;
+        }
+    });
+    let report = rig.tick_reporting(commit + DAILY_PROBE_NS + NS);
+    let said: Vec<&String> = report
+        .refusals
+        .iter()
+        .filter(|refusal| refusal.contains("DAILY_ROW_REFUSED"))
+        .collect();
+    assert_eq!(said.len(), 1, "{:?}", report.refusals);
+    assert!(
+        said[0].starts_with(&format!(
+            "daily_feed: DAILY_ROW_REFUSED: {FEED}: 1 D1 row(s)"
+        )) && said[0].contains(&format!("{INSTRUMENT} {}", previous.0))
+            && said[0].contains("finer than the US price scale 4"),
+        "{said:?}"
+    );
+    let bars = rig.runner().bars();
+    assert_eq!(
+        bars.refused_sessions(INSTRUMENT)
+            .map(|(session, _)| session)
+            .collect::<Vec<_>>(),
+        [previous.0]
+    );
+    // Only the session after it: `D`.
+    let read: Vec<i64> = bars
+        .completed(INSTRUMENT, Timeframe::D1)
+        .map(|bar| bar.provenance.occurred_at_ns)
+        .collect();
+    assert_eq!(read, [d.2]);
+    match bars.bars(INSTRUMENT, Timeframe::D1, 2) {
+        Err(BarsUnavailable::Refused {
+            session,
+            have,
+            need,
+            ..
+        }) => assert_eq!((session, have, need), (previous.0, 1, 2)),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(bars.completed_len(LAST, Timeframe::D1), other);
+    assert!(bars.bars(LAST, Timeframe::D1, other).is_ok());
+
+    // Said once: the next probe over the same generation refuses nothing
+    // (`Rig::tick_at` holds the tick to no producer refusal).
+    rig.tick_at(commit + 2 * DAILY_PROBE_NS + 2 * NS);
 }

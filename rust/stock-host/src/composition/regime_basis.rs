@@ -46,6 +46,22 @@
 //! available and was committed by `now`. `SPY` is also the US benchmark the
 //! bar store holds (the S04 grade's market series); both read the same lake
 //! rows, and the US sizing axes read only this book's.
+//!
+//! # A refused row
+//!
+//! A basis row the conversion refuses (`lake_daily.rs`, "A refused row") is
+//! that basis's, not the partition's: the other bases of the partition are
+//! read, and the refused session is kept with why — unless a converting row
+//! of the same session at its revision or a later one supersedes it (a
+//! restated session). A decision whose window
+//! (`[today - 420 days, today)`) reaches a refused session it could know —
+//! committed by `now` — reads the basis `NOT_READY`
+//! ([`BasisNotReady::Refused`], the capital link's `regime_basis_refused`),
+//! never a window with the session missing from it; one whose window lies
+//! after it reads normally. The KR basis, read from the bar store, is refused
+//! the same way (`forecast_inputs::benchmark_basis`). Each refusal is said
+//! once, when its partition is read ([`RegimeBasisBook::take_refused`], the
+//! runner's `REGIME_BASIS_ROW_REFUSED`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -79,9 +95,9 @@ const BASIS_PROVIDER: &str = "LAKE_D1";
 /// The longest basis id (a raw ticker or index id).
 const BASIS_ID_MAX: usize = 12;
 /// Ids a basis may not take: the capital link states a basis as
-/// `regime_basis_<id>` beside `regime_basis_bars`, `_stale` and
-/// `_insufficient` (`plan.rs`, "Sizing"), and a label is unique per link.
-const RESERVED_BASIS_IDS: [&str; 3] = ["BARS", "STALE", "INSUFFICIENT"];
+/// `regime_basis_<id>` beside `regime_basis_bars`, `_stale`, `_insufficient`
+/// and `_refused` (`plan.rs`, "Sizing"), and a label is unique per link.
+const RESERVED_BASIS_IDS: [&str; 4] = ["BARS", "STALE", "INSUFFICIENT", "REFUSED"];
 
 // ── the table ────────────────────────────────────────────────────────────────
 
@@ -323,7 +339,12 @@ pub struct BasisRead {
 #[derive(Debug)]
 struct BasisPartition {
     generation: u64,
+    /// The generation's commit instant: when its refusals became knowable.
+    committed_at_ns: i64,
     bars: BTreeMap<String, Vec<HeldBar>>,
+    /// Basis -> its refused sessions, each with why (module doc, "A refused
+    /// row").
+    refused: BTreeMap<String, BTreeMap<NaiveDate, String>>,
 }
 
 /// The deployment's table and its bases' completed daily bars, read from the
@@ -333,6 +354,8 @@ pub struct RegimeBasisBook {
     root: Option<PathBuf>,
     table: Option<RegimeBasisTable>,
     partitions: BTreeMap<String, BasisPartition>,
+    /// Refusals read and not said yet ([`RegimeBasisBook::take_refused`]).
+    unsaid: Vec<String>,
 }
 
 impl RegimeBasisBook {
@@ -343,6 +366,7 @@ impl RegimeBasisBook {
             root,
             table,
             partitions: BTreeMap::new(),
+            unsaid: Vec::new(),
         }
     }
 
@@ -356,6 +380,10 @@ impl RegimeBasisBook {
     /// moved since they were read — `calendar` the US boot calendar — and
     /// drops those that left it. The partitions read; nothing without a table
     /// or a lake.
+    ///
+    /// A basis row the conversion refuses does not fail its partition
+    /// (module doc, "A refused row"): it is kept refused, and said once
+    /// ([`RegimeBasisBook::take_refused`]).
     ///
     /// # Errors
     ///
@@ -422,34 +450,100 @@ impl RegimeBasisBook {
             )));
         }
         let provider = ProviderId::new(BASIS_PROVIDER).map_err(|error| what(error.to_string()))?;
+        let tz = market_tz(MarketId::Us);
         let mut bars: BTreeMap<String, Vec<HeldBar>> = BTreeMap::new();
+        // (basis, session) → the newest revision read, and the refusals.
+        let mut converted: BTreeMap<(String, NaiveDate), u32> = BTreeMap::new();
+        let mut refusals: Vec<(String, NaiveDate, u32, String)> = Vec::new();
         for row in committed
             .rows
             .iter()
             .filter(|row| wanted.contains(&row.instrument_id))
         {
-            let fact = daily_fact(
+            // The daily feed's conversion, then the store's bar: a refusal of
+            // either is the basis's session, not the partition's (module doc,
+            // "A refused row").
+            let held = daily_fact(
                 row,
                 calendar,
                 BASIS_ROUTE,
                 provider.clone(),
                 committed.committed_at_ns,
             )
-            .map_err(|error| what(error.to_string()))?;
-            let held = HeldBar::from_d1(&fact, calendar)
-                .map_err(|error| what(format!("{} {}: {error:?}", row.instrument_id, row.ts_ns)))?;
-            bars.entry(row.instrument_id.clone())
-                .or_default()
-                .push(held);
+            .map_err(|error| error.to_string())
+            .and_then(|fact| {
+                HeldBar::from_d1(&fact, calendar)
+                    .map_err(|error| format!("{} at {}: {error:?}", row.instrument_id, row.ts_ns))
+            });
+            let session = local_datetime(row.ts_ns, tz).date_naive();
+            match held {
+                Ok(held) => {
+                    let newest = converted
+                        .entry((row.instrument_id.clone(), session))
+                        .or_insert(row.revision);
+                    *newest = (*newest).max(row.revision);
+                    bars.entry(row.instrument_id.clone())
+                        .or_default()
+                        .push(held);
+                }
+                Err(reason) => {
+                    refusals.push((row.instrument_id.clone(), session, row.revision, reason));
+                }
+            }
+        }
+        // A refusal a converting row of the same session at its revision or
+        // a later one supersedes is none (`lake_daily.rs`, "A refused row":
+        // a restated session reads at its newer revision).
+        let mut refused: BTreeMap<String, BTreeMap<NaiveDate, String>> = BTreeMap::new();
+        for (basis, session, revision, reason) in refusals {
+            if converted
+                .get(&(basis.clone(), session))
+                .is_some_and(|newest| *newest >= revision)
+            {
+                continue;
+            }
+            self.unsaid.push(format!(
+                "{basis} {session} ({BARS_DATASET}/{partition} generation {}): {reason}",
+                committed.generation
+            ));
+            refused.entry(basis).or_default().insert(session, reason);
         }
         self.partitions.insert(
             partition.to_owned(),
             BasisPartition {
                 generation: committed.generation,
+                committed_at_ns: committed.committed_at_ns,
                 bars,
+                refused,
             },
         );
         Ok(true)
+    }
+
+    /// The refusals read since the last call, one line each (`<basis>
+    /// <session> (<partition> generation <g>): <why>`) — what the runner's
+    /// probe reports (`REGIME_BASIS_ROW_REFUSED`), once.
+    pub fn take_refused(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.unsaid)
+    }
+
+    /// The newest session of `basis` refused in `[earliest, today)` that a
+    /// decision at `now_ns` could know, with why.
+    fn refused_in(
+        &self,
+        basis: &str,
+        earliest: NaiveDate,
+        today: NaiveDate,
+        now_ns: i64,
+    ) -> Option<(NaiveDate, &str)> {
+        self.partitions
+            .values()
+            .filter(|partition| partition.committed_at_ns <= now_ns)
+            .filter_map(|partition| partition.refused.get(basis))
+            .flatten()
+            .filter(|(session, _)| **session >= earliest && **session < today)
+            .map(|(session, reason)| (*session, reason.as_str()))
+            .max_by_key(|(session, _)| *session)
     }
 
     /// What a US instrument of `sector` (`None` = not known) reads of its
@@ -478,26 +572,53 @@ impl RegimeBasisBook {
             .map(|held| (local_datetime(held.bar.ts_ns(), tz).date_naive(), held.bar))
             .collect();
         dated.sort_by_key(|(date, _)| *date);
+        let earliest = today - Duration::days(REGIME_WINDOW_DAYS);
+        let newest_before = |dated: &[(NaiveDate, Bar)]| {
+            dated
+                .iter()
+                .map(|(date, _)| *date)
+                .rfind(|date| *date >= earliest && *date < today)
+        };
         let (regime, realized, bars, as_of, not_ready) =
-            match basis_regime_of(&dated, today, calendar) {
-                Ok(reading) => (
-                    reading.trend,
-                    reading.realized_vol_annual_pct,
-                    reading.bars,
-                    Some(reading.as_of),
+            match self.refused_in(basis, earliest, today, now_ns) {
+                // The window reaches a refused session (module doc, "A
+                // refused row"): not read, never read without it.
+                Some(_) => (
                     None,
-                ),
-                Err(WindowRefusal::Insufficient { bars }) => {
-                    let earliest = today - Duration::days(REGIME_WINDOW_DAYS);
-                    let newest = dated
+                    None,
+                    dated
                         .iter()
-                        .map(|(date, _)| *date)
-                        .rfind(|date| *date >= earliest && *date < today);
-                    (None, None, bars, newest, Some(BasisNotReady::Insufficient))
-                }
-                Err(WindowRefusal::Stale { bars, newest }) => {
-                    (None, None, bars, Some(newest), Some(BasisNotReady::Stale))
-                }
+                        .filter(|(date, _)| *date >= earliest && *date < today)
+                        .count(),
+                    newest_before(&dated),
+                    Some(BasisNotReady::Refused),
+                ),
+                None => match basis_regime_of(&dated, today, calendar) {
+                    Ok(reading) => (
+                        reading.trend,
+                        reading.realized_vol_annual_pct,
+                        reading.bars,
+                        Some(reading.as_of),
+                        None,
+                    ),
+                    Err(WindowRefusal::Insufficient { bars }) => (
+                        None,
+                        None,
+                        bars,
+                        newest_before(&dated),
+                        Some(BasisNotReady::Insufficient),
+                    ),
+                    Err(WindowRefusal::Stale { bars, newest }) => {
+                        (None, None, bars, Some(newest), Some(BasisNotReady::Stale))
+                    }
+                    Err(WindowRefusal::Refused { bars, .. }) => (
+                        None,
+                        None,
+                        bars,
+                        newest_before(&dated),
+                        Some(BasisNotReady::Refused),
+                    ),
+                },
             };
         Some(BasisRead {
             regime,

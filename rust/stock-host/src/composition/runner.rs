@@ -367,7 +367,7 @@ use super::forecast_inputs::{
     ForecastContext, RegimeReading, WindowRefusal, benchmark_basis, benchmark_regime,
     indicator_adv, indicator_rsi, sector_strength,
 };
-use super::lake_daily::LakeDailySource;
+use super::lake_daily::{LakeDailySource, RefusedRow};
 use super::lake_intraday::{self, IntradayHistory};
 use super::lake_tail::{LakeTailSource, TailPin, TailTape};
 use super::liquidity_floor::{self, KrFloorReading};
@@ -2783,6 +2783,20 @@ impl Runner {
                 truth
                     .cover(&feed.route, source.covered_sessions())
                     .map_err(composition)?;
+                // Rows the conversion refused: contained to their instruments
+                // in the store, and said (`lake_daily.rs`, "A refused row").
+                RefusedRow::refuse_in(source.refused(), feed.market, &mut bars);
+                if !source.refused().is_empty() {
+                    eprintln!(
+                        "{}",
+                        serde_json::json!({
+                            "event": "DAILY_ROW_REFUSED",
+                            "source": name,
+                            "partition": daily.partition,
+                            "refused": RefusedRow::summary(source.refused()),
+                        })
+                    );
+                }
                 // The history was restated, or the feed's own generation was
                 // committed after the instant the history was taken at: under the
                 // commit clock its facts all read as received at that commit, so
@@ -4529,6 +4543,11 @@ impl Runner {
         {
             report.refuse("regime_basis", "REGIME_BASIS_NOT_READ", error);
         }
+        // A basis row the conversion refused, said once when its partition
+        // was read (`regime_basis.rs`, "A refused row").
+        for refused in self.regime_basis.take_refused() {
+            report.refuse("regime_basis", "REGIME_BASIS_ROW_REFUSED", refused);
+        }
         let Some(root) = self.lake_root.clone() else {
             return;
         };
@@ -4559,7 +4578,18 @@ impl Runner {
             .collect();
         for name in names {
             match self.reopen_daily(&root, &name, now) {
-                Ok(Some(opened)) => report.daily_opened.push((name, opened)),
+                Ok(Some((opened, refused))) => {
+                    // Contained to their instruments, never silent
+                    // (`lake_daily.rs`, "A refused row").
+                    if !refused.is_empty() {
+                        report.refuse(
+                            "daily_feed",
+                            "DAILY_ROW_REFUSED",
+                            format!("{name}: {}", RefusedRow::summary(&refused)),
+                        );
+                    }
+                    report.daily_opened.push((name, opened));
+                }
                 Ok(None) => {}
                 Err(error) => report.refuse(
                     "daily_feed",
@@ -4601,13 +4631,16 @@ impl Runner {
     }
 
     /// One daily feed's probe ([`Runner::probe_daily`]): the provenance of
-    /// the generation it opened, `None` when nothing changed.
+    /// the generation it opened and the rows of it the conversion refused —
+    /// stated refused to the bar store (`lake_daily.rs`, "A refused row";
+    /// a rewritten row lifts its refusal when its bar is admitted, `bars.rs`
+    /// "Refused sessions") —, `None` when nothing changed.
     fn reopen_daily(
         &mut self,
         root: &Path,
         name: &str,
         now: Time,
-    ) -> Result<Option<SourceProvenance>> {
+    ) -> Result<Option<(SourceProvenance, Vec<RefusedRow>)>> {
         let Some(daily) = self.sources.get(name).and_then(|slot| slot.daily.as_ref()) else {
             return Ok(None);
         };
@@ -4636,6 +4669,8 @@ impl Runner {
         self.composition
             .cover(&feed.route, source.covered_sessions())
             .map_err(composition)?;
+        let refused = source.refused().to_vec();
+        RefusedRow::refuse_in(&refused, market, &mut self.bars);
         let provenance = source.provenance();
         let generation = provenance.generation;
         let slot = self
@@ -4651,7 +4686,7 @@ impl Runner {
                 follows: true,
             },
         )?;
-        Ok(Some(provenance))
+        Ok(Some((provenance, refused)))
     }
 
     /// Sets what `view`'s instrument's session is measured against
@@ -5406,6 +5441,9 @@ impl Runner {
                 }
                 Err(WindowRefusal::Stale { bars, newest }) => {
                     (bars, Some(newest), Some(BasisNotReady::Stale))
+                }
+                Err(WindowRefusal::Refused { bars, .. }) => {
+                    (bars, None, Some(BasisNotReady::Refused))
                 }
             };
         let target = (table.kr_basis() == benchmark)

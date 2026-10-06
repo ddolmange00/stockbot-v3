@@ -2183,7 +2183,13 @@ fn own_bar<'b>(
     let depth = (requirement.warmup_bars as usize).max(1);
     match bars.bars(&view.instrument, timeframe, depth) {
         Ok(_) => {}
-        Err(BarsUnavailable::NoInput { .. } | BarsUnavailable::Warmup { .. }) => {
+        // A window reaching a refused session is missing data, not a store
+        // that cannot answer (`bars.rs`, "Refused sessions").
+        Err(
+            BarsUnavailable::NoInput { .. }
+            | BarsUnavailable::Warmup { .. }
+            | BarsUnavailable::Refused { .. },
+        ) => {
             return Ok(None);
         }
         Err(unfit) => return Err(refused("BAR_STORE_UNFIT", unfit)),

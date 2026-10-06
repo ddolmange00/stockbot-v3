@@ -55,6 +55,31 @@
 //! and cannot answer ([`BarsUnavailable::CalendarUnset`]). Capacity, warmup and
 //! the revision audit are the fixed-width lanes' own.
 //!
+//! # Refused sessions (`D1`, `W1`)
+//!
+//! A lake reader that cannot turn an instrument's daily row into a fact
+//! (`lake_daily.rs`, "A refused row") does not fail the read, and it does not
+//! leave a silent hole either: a series missing one session inside a return
+//! window would bias every realized volatility, ATR and label computed over
+//! it. It states the session refused ([`BarStore::refuse_session`]), and from
+//! then on the instrument's `D1` lane reads only the bars **after** its
+//! newest refused session, and its `W1` lane only the weeks after that
+//! session's ISO week (a week rolled up without one of its days is not that
+//! week). Every reader of the store — [`BarStore::bars`],
+//! [`BarStore::completed`], [`BarStore::completed_len`],
+//! [`BarStore::latest_completed`], [`BarStore::input_window`],
+//! [`BarStore::input_digest`], [`BarStore::warmup_state`] — sees that
+//! suffix, so a window after the refused session reads normally and one that
+//! reaches it is short: [`BarStore::bars`] answers
+//! [`BarsUnavailable::Refused`] (the instrument, the session and why), never a
+//! slice with a hole in it. The bars before the session stay admitted (a
+//! restated feed re-delivers them, and a session whose row converts since —
+//! a `D1` bar of it admitted at the refused revision or a later one — is no
+//! longer refused, so the `D1` bars read again; not the weeks, which were
+//! rolled up without it, until a boot rebuilds the store); they are only not
+//! read. A refusal changes what the lanes read, so it moves
+//! their [`BarStore::generation`].
+//!
 //! # Derived lanes (`S1` → `M1` → declared timeframes)
 //!
 //! [`BarLanes`] is the other half of this file: the pure roll-up the runtime
@@ -169,6 +194,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
+use chrono::{Datelike, Duration, NaiveDate};
 use serde::{Deserialize, Serialize};
 use stock_data::bar::Bar;
 use stock_data::calendar::{MarketCalendar, local_datetime, market_tz};
@@ -434,6 +460,27 @@ pub enum BarsUnavailable {
         /// Bars requested.
         need: usize,
     },
+    /// The requested window reaches a session of the instrument's daily
+    /// series that its reader refused (module doc, "Refused sessions"): the
+    /// lane reads only the `have` bars after it.
+    #[error(
+        "{instrument} {timeframe}: the {session} session was refused ({reason}); {have} bars \
+         after it of the {need} requested"
+    )]
+    Refused {
+        /// Instrument asked for.
+        instrument: String,
+        /// Timeframe asked for.
+        timeframe: Timeframe,
+        /// The newest refused session.
+        session: NaiveDate,
+        /// Why its row was refused.
+        reason: String,
+        /// Bars readable after it.
+        have: usize,
+        /// Bars requested.
+        need: usize,
+    },
 }
 
 impl BarsUnavailable {
@@ -451,7 +498,8 @@ impl BarsUnavailable {
             BarsUnavailable::CapacityUnset(_)
             | BarsUnavailable::CalendarUnset(_)
             | BarsUnavailable::EmptyWindow
-            | BarsUnavailable::BeyondCapacity { .. } => MissingReason::InputRejected,
+            | BarsUnavailable::BeyondCapacity { .. }
+            | BarsUnavailable::Refused { .. } => MissingReason::InputRejected,
         }
     }
 }
@@ -567,6 +615,29 @@ pub struct BarStore {
     calendars: BTreeMap<&'static str, Calendar>,
     lanes: BTreeMap<String, BTreeMap<&'static str, Lane>>,
     revisions: VecDeque<RevisionRecord>,
+    /// Instrument → its refused daily sessions (module doc, "Refused
+    /// sessions").
+    refused: BTreeMap<String, Refusals>,
+}
+
+/// One instrument's refused daily sessions (module doc, "Refused sessions").
+#[derive(Debug)]
+struct Refusals {
+    /// The instrument's market: its sessions are dated in its local time.
+    market: MarketId,
+    /// Session → the refused row's revision and why it was refused: what
+    /// the `D1` lane hides.
+    sessions: BTreeMap<NaiveDate, (u32, String)>,
+    /// The newest session ever refused, with why: what the `W1` lane hides
+    /// through its ISO week — kept when the session is released, because a
+    /// week rolled up without one of its days stays that week until a boot
+    /// rebuilds the store.
+    week: (NaiveDate, String),
+}
+
+/// The Sunday that ends `day`'s ISO week.
+fn iso_week_end(day: NaiveDate) -> NaiveDate {
+    day + Duration::days(i64::from(6 - day.weekday().num_days_from_monday()))
 }
 
 impl BarStore {
@@ -592,6 +663,7 @@ impl BarStore {
             calendars: BTreeMap::new(),
             lanes: BTreeMap::new(),
             revisions: VecDeque::new(),
+            refused: BTreeMap::new(),
         }
     }
 
@@ -787,6 +859,11 @@ impl BarStore {
             }
         };
         lane.generation = next_generation;
+        // A converting row of a refused session lifts its refusal (module
+        // doc, "Refused sessions").
+        if timeframe == Timeframe::D1 {
+            self.release_by(&fact.instrument, end_ns, fact.revision);
+        }
         if let Admitted::Revised { from, to } = outcome {
             // Bounded by the widest lane: a correction log is evidence, not a
             // second unbounded history.
@@ -831,19 +908,151 @@ impl BarStore {
                 capacity,
             });
         }
-        let lane = self
-            .lane(instrument, timeframe)
-            .ok_or_else(|| BarsUnavailable::NoInput {
+        let held = self.readable(instrument, timeframe);
+        // The refusal is why the window is short only when it hides a bar the
+        // lane holds (or the lane holds none): one older than every held bar
+        // is not in any window the lane could serve.
+        let hides = held.is_none_or(|(_, from)| from > 0);
+        let readable = held.map(|(lane, from)| &lane.bars[from..]);
+        let have = readable.map_or(0, <[Bar]>::len);
+        if have < n
+            && hides
+            && let Some((session, reason)) = self.newest_refusal(instrument, timeframe)
+        {
+            return Err(BarsUnavailable::Refused {
                 instrument: instrument.to_string(),
                 timeframe,
-            })?;
-        if lane.bars.len() < n {
-            return Err(BarsUnavailable::Warmup {
-                have: lane.bars.len(),
+                session,
+                reason: reason.to_string(),
+                have,
                 need: n,
             });
         }
-        Ok(&lane.bars[lane.bars.len() - n..])
+        let readable = readable.ok_or_else(|| BarsUnavailable::NoInput {
+            instrument: instrument.to_string(),
+            timeframe,
+        })?;
+        if have < n {
+            return Err(BarsUnavailable::Warmup { have, need: n });
+        }
+        Ok(&readable[have - n..])
+    }
+
+    /// States `session` of `instrument` (of `market`) refused by its daily
+    /// reader, for `reason` (module doc, "Refused sessions"): its `D1` lane
+    /// reads only the bars after its newest refused session, its `W1` lane
+    /// only the weeks after that session's ISO week. `true` when the session
+    /// was not refused yet, or for another reason.
+    pub fn refuse_session(
+        &mut self,
+        instrument: &str,
+        market: MarketId,
+        session: NaiveDate,
+        revision: u32,
+        reason: &str,
+    ) -> bool {
+        let refusals = self
+            .refused
+            .entry(instrument.to_owned())
+            .or_insert_with(|| Refusals {
+                market,
+                sessions: BTreeMap::new(),
+                week: (session, reason.to_owned()),
+            });
+        refusals.market = market;
+        if refusals.week.0 <= session {
+            refusals.week = (session, reason.to_owned());
+        }
+        if refusals
+            .sessions
+            .get(&session)
+            .is_some_and(|(held, why)| *held == revision && why == reason)
+        {
+            return false;
+        }
+        refusals
+            .sessions
+            .insert(session, (revision, reason.to_owned()));
+        self.touch(instrument);
+        true
+    }
+
+    /// Withdraws the refusal of the session of `instrument` a `D1` bar of
+    /// `revision` ending at `end_ns` was just admitted for, when the refused
+    /// row's revision is not newer (module doc, "Refused sessions"): the row
+    /// of that session converts now — a rewritten generation — so the lane
+    /// reads the bars it hid again. An older revision of a session whose
+    /// newer one was refused lifts nothing. The `W1` lane stays as it was:
+    /// the weeks through that session's were rolled up without it.
+    fn release_by(&mut self, instrument: &str, end_ns: i64, revision: u32) {
+        let Some(refusals) = self.refused.get_mut(instrument) else {
+            return;
+        };
+        let session = local_datetime(end_ns, market_tz(refusals.market)).date_naive();
+        if refusals
+            .sessions
+            .get(&session)
+            .is_some_and(|(refused, _)| *refused <= revision)
+        {
+            refusals.sessions.remove(&session);
+            self.touch(instrument);
+        }
+    }
+
+    /// The refused daily sessions of `instrument`, oldest first, each with
+    /// why (module doc, "Refused sessions").
+    pub fn refused_sessions(&self, instrument: &str) -> impl Iterator<Item = (NaiveDate, &str)> {
+        self.refused
+            .get(instrument)
+            .into_iter()
+            .flat_map(|refusals| refusals.sessions.iter())
+            .map(|(session, (_, reason))| (*session, reason.as_str()))
+    }
+
+    /// The newest refused session of `instrument` the `timeframe` lane hides
+    /// bars through (`D1`: the refused sessions; `W1`: the newest ever
+    /// refused), with why.
+    fn newest_refusal(&self, instrument: &str, timeframe: Timeframe) -> Option<(NaiveDate, &str)> {
+        let refusals = self.refused.get(instrument)?;
+        match timeframe {
+            Timeframe::D1 => refusals
+                .sessions
+                .last_key_value()
+                .map(|(session, (_, reason))| (*session, reason.as_str())),
+            Timeframe::W1 => Some((refusals.week.0, refusals.week.1.as_str())),
+            _ => None,
+        }
+    }
+
+    /// A refusal changed what the instrument's calendar lanes read.
+    fn touch(&mut self, instrument: &str) {
+        if let Some(lanes) = self.lanes.get_mut(instrument) {
+            for timeframe in [Timeframe::D1, Timeframe::W1] {
+                if let Some(lane) = lanes.get_mut(timeframe.code()) {
+                    lane.generation = lane.generation.saturating_add(1);
+                }
+            }
+        }
+    }
+
+    /// The lane and the index of its first readable bar (module doc,
+    /// "Refused sessions"): every bar of a `D1` lane dated at or before the
+    /// newest refused session, every week of a `W1` lane ending in or before
+    /// that session's ISO week, is held and not read.
+    fn readable(&self, instrument: &str, timeframe: Timeframe) -> Option<(&Lane, usize)> {
+        let lane = self.lane(instrument, timeframe)?;
+        let Some((session, _)) = self.newest_refusal(instrument, timeframe) else {
+            return Some((lane, 0));
+        };
+        let through = match timeframe {
+            Timeframe::W1 => iso_week_end(session),
+            _ => session,
+        };
+        let tz = market_tz(self.refused.get(instrument)?.market);
+        let from = lane.meta.partition_point(|meta| {
+            local_datetime(meta.occurred_at_ns, tz).date_naive() <= through
+        });
+        Some((lane, from))
     }
 
     /// How many completed bars the store holds for `instrument` on
@@ -853,10 +1062,11 @@ impl BarStore {
     /// The count behind the `OHLCV.<TF>` warmup rule (`WAVE4_CONTRACT` C11):
     /// a bar requirement is warm when this reaches its `warmup_bars`. It never
     /// exceeds the lane's capacity, and it never counts a bar the store
-    /// refused.
+    /// refused, nor one a refused session hides (module doc, "Refused
+    /// sessions").
     pub fn completed_len(&self, instrument: &str, timeframe: Timeframe) -> usize {
-        self.lane(instrument, timeframe)
-            .map_or(0, |lane| lane.bars.len())
+        self.readable(instrument, timeframe)
+            .map_or(0, |(lane, from)| lane.bars.len() - from)
     }
 
     /// The most recent completed bar of a lane, with its provenance.
@@ -865,10 +1075,10 @@ impl BarStore {
         instrument: &str,
         timeframe: Timeframe,
     ) -> Option<CompletedBar<'_>> {
-        let lane = self.lane(instrument, timeframe)?;
+        let (lane, from) = self.readable(instrument, timeframe)?;
         Some(CompletedBar {
-            bar: lane.bars.last()?,
-            provenance: *lane.meta.last()?,
+            bar: lane.bars[from..].last()?,
+            provenance: *lane.meta[from..].last()?,
         })
     }
 
@@ -902,8 +1112,8 @@ impl BarStore {
         timeframe: Timeframe,
         range: std::ops::Range<usize>,
     ) -> Option<BarInputWindow> {
-        let lane = self.lane(instrument, timeframe)?;
-        let meta = lane.meta.get(range)?;
+        let (lane, from) = self.readable(instrument, timeframe)?;
+        let meta = lane.meta[from..].get(range)?;
         let (first, rest) = meta.split_first()?;
         Some(rest.iter().fold(
             BarInputWindow {
@@ -933,8 +1143,8 @@ impl BarStore {
         timeframe: Timeframe,
         range: std::ops::Range<usize>,
     ) -> Option<[u8; 32]> {
-        let lane = self.lane(instrument, timeframe)?;
-        let origins = lane.origins.get(range)?;
+        let (lane, from) = self.readable(instrument, timeframe)?;
+        let origins = lane.origins[from..].get(range)?;
         if origins.is_empty() {
             return None;
         }
@@ -952,9 +1162,9 @@ impl BarStore {
         instrument: &str,
         timeframe: Timeframe,
     ) -> impl Iterator<Item = CompletedBar<'_>> {
-        self.lane(instrument, timeframe)
+        self.readable(instrument, timeframe)
             .into_iter()
-            .flat_map(|lane| lane.bars.iter().zip(lane.meta.iter()))
+            .flat_map(|(lane, from)| lane.bars[from..].iter().zip(lane.meta[from..].iter()))
             .map(|(bar, meta)| CompletedBar {
                 bar,
                 provenance: *meta,
@@ -964,9 +1174,7 @@ impl BarStore {
     /// Warmup of one lane against the deepest requirement declared for its
     /// timeframe.
     pub fn warmup_state(&self, instrument: &str, timeframe: Timeframe) -> WarmupState {
-        let have = self
-            .lane(instrument, timeframe)
-            .map_or(0, |lane| lane.bars.len());
+        let have = self.completed_len(instrument, timeframe);
         match self.warmup.get(timeframe.code()).copied() {
             None => WarmupState::Unpinned { have },
             Some(need) if have < need => WarmupState::Warming { have, need },

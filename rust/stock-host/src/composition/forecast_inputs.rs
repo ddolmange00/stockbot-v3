@@ -23,6 +23,11 @@
 //! | volatility | `stock_data::regime::compute_volatility_state(…, KOSPI)` | the feed's `compute_volatility_state(completed, board)` |
 //! | manage regime | `effective_manage_regime(trend, volatility, None)` | `effective_manage_regime(state, vol, load_board_flow_state(…))` |
 //!
+//! A window that reaches a session of the benchmark whose daily row was
+//! refused (`bars.rs`, "Refused sessions") gives no regime
+//! ([`WindowRefusal::Refused`]): the store reads the benchmark only after that
+//! session, and a window read without it is not the window.
+//!
 //! The flow axis is absent: the legacy read the foreign-investor flow from a
 //! desk snapshot file the Python surface wrote, which the runner has no PIT
 //! reading of, and `STRATEGY.md` §9 holds KR 수급 at CONFIRMATORY (weight 0).
@@ -199,6 +204,9 @@ pub enum WindowRefusal {
     Insufficient { bars: usize },
     /// The window's newest bar, of `newest`, is stale.
     Stale { bars: usize, newest: NaiveDate },
+    /// The window reaches `session`, a session whose daily row was refused
+    /// (`bars.rs`, "Refused sessions") — `bars` read after it.
+    Refused { bars: usize, session: NaiveDate },
 }
 
 /// The window a decision on `today` reads (module doc, "Market regime"): the
@@ -303,6 +311,9 @@ pub fn benchmark_regime(
     now_ns: i64,
 ) -> Option<RegimeReading> {
     let (dated, today) = benchmark_bars(bars, benchmark, calendar, now_ns);
+    if refused_in_window(bars, benchmark, today).is_some() {
+        return None;
+    }
     regime_of(&dated, today, calendar)
 }
 
@@ -317,7 +328,27 @@ pub fn benchmark_basis(
     now_ns: i64,
 ) -> Result<BasisRegime, WindowRefusal> {
     let (dated, today) = benchmark_bars(bars, benchmark, calendar, now_ns);
+    if let Some(session) = refused_in_window(bars, benchmark, today) {
+        let earliest = today - Duration::days(REGIME_WINDOW_DAYS);
+        return Err(WindowRefusal::Refused {
+            bars: dated
+                .iter()
+                .filter(|(date, _)| *date >= earliest && *date < today)
+                .count(),
+            session,
+        });
+    }
     basis_regime_of(&dated, today, calendar)
+}
+
+/// The newest session of `benchmark` the store holds refused in the regime
+/// window of `today` (`[today - 420 days, today)`).
+fn refused_in_window(bars: &BarStore, benchmark: &str, today: NaiveDate) -> Option<NaiveDate> {
+    let earliest = today - Duration::days(REGIME_WINDOW_DAYS);
+    bars.refused_sessions(benchmark)
+        .map(|(session, _)| session)
+        .filter(|session| *session >= earliest && *session < today)
+        .max()
 }
 
 /// `benchmark`'s completed `D1` bars knowable at `now_ns`, each with its
@@ -391,7 +422,8 @@ pub fn indicator_baseline(
 
 /// The legacy indicator feed's daily RSI (`kis_indicator_feed.get_rsi`) of
 /// `instrument` at `now`: Wilder RSI(14) of the closes of its
-/// [`indicator_baseline`]; `None` without one or with fewer than 15 closes.
+/// [`indicator_baseline`]; `None` without one, with fewer than 15 closes, or
+/// when its window reaches a refused session (`bars.rs`, "Refused sessions").
 /// One reading for the exit forecast's momentum axis and the `STRATEGY.md`
 /// §5-3 `overheat_mult` (the legacy entry's `rt.indicators.get_rsi(symbol)`).
 pub fn indicator_rsi(
@@ -401,6 +433,18 @@ pub fn indicator_rsi(
     price_scale: u8,
     now: i64,
 ) -> Option<f64> {
+    // The RSI smooths over the whole baseline: one that reaches a refused
+    // session (`bars.rs`, "Refused sessions") is not the baseline. The ADV
+    // reads only its last sessions, which the store's suffix already keeps
+    // after the refused one, or too few.
+    let today = local_datetime(now, market_tz(market)).date_naive();
+    let earliest = today - Duration::days(RSI_LOOKBACK_DAYS);
+    if bars
+        .refused_sessions(instrument)
+        .any(|(session, _)| session >= earliest && session < today)
+    {
+        return None;
+    }
     let baseline = indicator_baseline(bars, instrument, market, price_scale, now)?;
     let closes: Vec<Price> = baseline.iter().map(Bar::close).collect();
     wilder_rsi(&closes, RSI_PERIOD).ok().flatten()
