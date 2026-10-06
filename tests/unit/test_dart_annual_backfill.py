@@ -110,7 +110,9 @@ def _run(
 
 
 def test_newest_years_first_separate_fallback_gap_and_resume(tmp_path: Path) -> None:
-    ledger = bf.BackfillLedger(tmp_path / "l.sqlite", daily_cap=100)
+    # The ledger stamps NO_DATA with its own clock and the retry age is measured against the run's: both fixed at
+    # the run's instant (with the wall clock the "91 days later" retry failed from 2026-10-05 16:46 KST on).
+    ledger = bf.BackfillLedger(tmp_path / "l.sqlite", daily_cap=100, now_ns=lambda: 1_791_100_000_000_000_000)
     table = {
         ("A", 2024, "CFS"): "R-A24", ("A", 2023, "CFS"): "R-A23", ("A", 2022, "CFS"): "R-A22",
         ("B", 2025, "OFS"): "R-B25", ("B", 2024, "OFS"): "R-B24",

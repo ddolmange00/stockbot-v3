@@ -141,7 +141,9 @@ def test_final_size_multiplier_regime_and_vol_axes():
             SizeMultInputs(realized_vol_annual_pct=pct)
         )[1]["vol_mult"]
 
-    assert _vol(24.0) == 0.5   # target 12 / realized 24 = 0.5(하한 클램프)
+    # target 12 / realized 24 = 0.5 → 하한 1.0(대표님 2026-10-05, 3c23719b: 변동성 큰 종목은 줄이지 않는다)
+    assert _vol(24.0) == 1.0
+    assert _vol(16.0) == 1.0   # 0.75 도 하한 1.0
     assert _vol(6.0) == 1.5    # 2.0 → 상한 1.5
     assert _vol(None) == 1.0
 

@@ -538,6 +538,7 @@ pub fn tp1_policy(high_water: i64) -> StrategyPolicy {
             forecast_axes: 0,
             risk_anchor_stop: None,
             pyramid: None,
+            ladder: None,
         })
         .expect("facts"),
     )
