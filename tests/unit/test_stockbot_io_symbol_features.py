@@ -102,6 +102,16 @@ class Kis:
             return httpx.Response(200, json={**ok, "output": [
                 {"stck_bsop_date": "20261002", "whol_smtn_ntby_qty": "-12", "pgm_nm": "abc"},
             ]})  # fmt: skip
+        if tr == "HHPST074500C0":  # 대차: output1 · 날짜 칸 bsop_date
+            return httpx.Response(200, json={**ok, "output1": [
+                {"bsop_date": "20261007", "new_stcn": "9", "rdmp_stcn": "1", "rmnd_stcn": "1000"},
+                {"bsop_date": "20261006", "new_stcn": "5", "rdmp_stcn": "2", "rmnd_stcn": "992", "stck_prpr": "100.00"},
+            ]})  # fmt: skip
+        if tr == "FHPST04830000":  # 공매도 체결: output1 = 현재가 요약(시계열 아님) · output2 = 날짜 행
+            return httpx.Response(200, json={**ok, "output1": {"stck_prpr": "100"}, "output2": [
+                {"stck_bsop_date": "20261007", "ssts_cntg_qty": "40", "acml_vol": "1000"},
+                {"stck_bsop_date": "20261006", "ssts_cntg_qty": "", "acml_vol": "900"},
+            ]})  # fmt: skip
         if tr in {tr_id for _path, tr_id, _variants in kso.RANKINGS.values()}:
             rows = {"NAS": [{"symb": "AAPL", "rate": "3.5"}, {"symb": "ZZZZ", "rate": "1"}],
                     "NYS": [{"symb": "IBM", "rate": "-2"}], "AMS": []}[params["EXCD"]]  # fmt: skip
@@ -310,3 +320,26 @@ def test_kr_status_hot_reads_the_runner_claims(tmp_path, resolver):
     assert run(tmp_path, handler, "--set", "kr_status", "--hot-demand", str(hd), "--allow-market-hours",
                "--commit", "--no-gc", now=session) == 0  # fmt: skip
     assert [p["FID_INPUT_ISCD"] for _tr, p in handler.calls] == ["005930"]  # observing candidate: not asked
+
+
+def test_kr_short_inputs_lending_settles_next_morning_short_sales_the_same_evening(tmp_path):
+    """DAT-27: 대차는 다음 날 07:00 KST 전 행을 쓰지 않고(미확정 첫 수신 방지), 공매도 체결은 그날 18:30 뒤면 쓴다.
+    빈 칸 = MISSING(0 아님). 두 묶음은 각자 파티션, 계보에는 자기 TR 만."""
+    evening = ns(datetime(2026, 10, 7, 20, 50, tzinfo=KST))
+    handler = Kis()
+    assert run(tmp_path, handler, "--set", "kr_loan", "--set", "kr_ssts", "--symbols", "005930",
+               "--commit", "--no-gc", now=evening) == job.EXIT_OK  # fmt: skip
+    loan = read(tmp_path, "market=KR/scope=INSTRUMENT/set=kr_loan/period=2026-10")
+    days = {datetime.fromtimestamp(r["ts_ns"] / 1e9, KST).date().isoformat() for r in loan["rows"]}
+    assert days == {"2026-10-06"}  # 10-07 대차 = 10-08 07:00 전이라 아직 안 씀
+    by = {r["feature_id"]: r["value"] for r in loan["rows"]}
+    assert by["kr_loan__rmnd_stcn"] == 992.0 and by["kr_loan__new_stcn"] == 5.0
+    ssts = read(tmp_path, "market=KR/scope=INSTRUMENT/set=kr_ssts/period=2026-10")
+    cells = {(datetime.fromtimestamp(r["ts_ns"] / 1e9, KST).day, r["feature_id"]): r for r in ssts["rows"]}
+    assert cells[(7, "kr_ssts__ssts_cntg_qty")]["value"] == 40.0  # 공매도 = 그날 저녁 확정
+    assert cells[(6, "kr_ssts__ssts_cntg_qty")]["quality"] == "MISSING"  # 빈 칸 ≠ 0
+    assert not any(f.startswith("kr_ssts__stck_prpr") for _d, f in cells)  # output1 요약은 시계열이 아니다
+    params = {tr: p for tr, p in handler.calls}
+    assert params["HHPST074500C0"]["MRKT_DIV_CLS_CODE"] == "3" and params["HHPST074500C0"]["MKSC_SHRN_ISCD"] == "005930"
+    trs = {m["partition"].split("set=")[1].split("/")[0]: m for m in manifests(tmp_path)}
+    assert set(trs) == {"kr_loan", "kr_ssts"}

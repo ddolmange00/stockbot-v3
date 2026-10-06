@@ -188,7 +188,7 @@ def main(
     try:
         try:
             per_symbol = [
-                name for name in sets if name in ("kr_est", "kr_pgm_stk", "kr_trdvol", "kr_status")
+                name for name in sets if name in kso.KR_SETS
             ]
             symbols: list[str] = []
             if per_symbol:
@@ -332,8 +332,7 @@ def _trs_of(set_name: str) -> set[str]:
         return {kso.RANKINGS[set_name][1]}
     return {
         "kr_est": {kso.EST[1]},
-        "kr_pgm_stk": {kso.PGM_STK[1]},
-        "kr_trdvol": {kso.TRDVOL[1]},
+        **{name: {tr_id} for name, (_path, tr_id) in kso.HISTORY_SETS.items()},
         "kr_status": {kso.STATUS[1]},
         "us_ind": {kso.IND_LIST[1], kso.IND_MEMBERS[1]},
     }[set_name]

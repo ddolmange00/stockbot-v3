@@ -13,6 +13,8 @@
 | ``kr_est`` | KR | ``HHKST668300C0`` 종목추정실적(종목마다) | 스냅샷 — 매일 받아 쌓으면 그날의 추정치 판본 이력이 된다 | 수신 순간 |
 | ``kr_pgm_stk`` | KR | ``FHPPG04650201`` 종목별 프로그램매매 일별(종목마다) | 이력(날짜 행) | 그 날짜 개장 |
 | ``kr_trdvol`` | KR | ``FHKST03010800`` 종목별 일별 매수·매도 체결량(종목마다) | 이력(날짜 행) | 그 날짜 개장 |
+| ``kr_loan`` | KR | ``HHPST074500C0`` 일별 대차거래추이(종목마다, 신규·상환·잔고) — DAT-27 공매도 급증 대용 입력 | 이력(날짜 행) | 그 날짜 개장 |
+| ``kr_ssts`` | KR | ``FHPST04830000`` 일별 공매도 체결(종목마다, 체결량·거래량) — DAT-27 | 이력(날짜 행) | 그 날짜 개장 |
 | ``kr_status`` | KR | ``FHKST01010100`` 현재가의 종목상태 다섯 칸(종목마다) — 관리·투자경고/위험·정리매매·거래정지 | 스냅샷 | 수신 순간 |
 | ``us_rank_updown`` · ``us_rank_volsurge`` · ``us_rank_amount`` · ``us_rank_newhl`` · ``us_rank_fluct`` | US | ``HHDFS76290000`` 상승률·하락률 · ``76270000`` 거래량급증 · ``76320010`` 거래대금 · ``76300000`` 신고·신저가 · ``76260000`` 급등락(거래소 NAS·NYS·AMS 마다) | 순위 스냅샷 | 수신 순간 |
 | ``us_ind`` | US | ``HHDFS76370100`` 업종 목록 → ``HHDFS76370000`` 업종별 종목(거래소·업종마다) | 소속 스냅샷 | 수신 순간 |
@@ -26,6 +28,8 @@
   정상으로 접지 않는다, 사유 남김). 다섯 칸이 하나도 없는 응답 = 스키마 표류(구 `kis_stock_status_provider` 의 가드) → 관측 없음 +
   사유. 판정(차단 여부)은 Rust `stock_data::kr_status::classify` 가 한다 — 여기는 옮기기만.
 * 이력형은 ``kis_observe`` 와 같은 확정 규칙: 그 날짜 정규장 완료 + 3시간 전에 받은 행은 쓰지 않는다(첫 수신이 서므로).
+  대차(``kr_loan``)만 더 보수적으로 **다음 날 07:00 KST**(정규장 완료 + 15시간 30분) 전에 받은 행을 쓰지 않는다 — 예탁원 대차
+  집계가 그날 저녁에 확정되는지 실측 전이라, 첫 수신이 미확정 값으로 서는 것을 막는다(DAT-27). 저녁 실행은 전날 행까지 적는다.
 * 순위의 순서: ``pos`` = 응답 목록 안의 위치(1부터) — 순위 응답이 말하는 유일한 것을 그대로 남긴다.
 * 업종 소속: ``us_ind__icod`` = 업종 코드(분류 번호, 수가 아니다 — 같은 순간 행으로 소속을 남기는 표기). 코드가 숫자가
   아니거나 앞자리가 0 이면(수로 옮기면 표기가 바뀐다) 그 업종은 사유만.
@@ -69,6 +73,17 @@ SEPARATOR = "__"
 EST = ("/uapi/domestic-stock/v1/quotations/estimate-perform", "HHKST668300C0")
 PGM_STK = ("/uapi/domestic-stock/v1/quotations/program-trade-by-stock-daily", "FHPPG04650201")
 TRDVOL = ("/uapi/domestic-stock/v1/quotations/inquire-daily-trade-volume", "FHKST03010800")
+LOAN = ("/uapi/domestic-stock/v1/quotations/daily-loan-trans", "HHPST074500C0")
+SSTS = ("/uapi/domestic-stock/v1/quotations/daily-short-sale", "FHPST04830000")
+#: 이력형 묶음 → (경로, TR). 대차는 1콜 100행·공매도는 30행 상한(2026-10-06 연구 수집 실측) — 창은 그보다 짧다.
+HISTORY_SETS: dict[str, tuple[str, str]] = {
+    "kr_pgm_stk": PGM_STK,
+    "kr_trdvol": TRDVOL,
+    "kr_loan": LOAN,
+    "kr_ssts": SSTS,
+}
+#: 묶음별 확정 여유(없으면 ``SETTLE_MARGIN``) — 대차 = 다음 날 07:00 KST.
+HISTORY_SETTLE_NS = {"kr_loan": (15 * 3_600 + 30 * 60) * 10**9}
 STATUS = ("/uapi/domestic-stock/v1/quotations/inquire-price", "FHKST01010100")
 #: ``kr_status`` 의 칸 — (칸, 종류). 코드 = 두 자리 숫자 코드, 플래그 = Y/N.
 STATUS_FIELDS: tuple[tuple[str, str], ...] = (
@@ -127,7 +142,7 @@ NEWHL_FALLBACKS: tuple[tuple[str, dict[str, str]], ...] = (
     ("g0", {"GUBN2": "0"}),
     ("m0", {"MINX": "0"}),
 )
-KR_SETS = ("kr_est", "kr_pgm_stk", "kr_trdvol", "kr_status")
+KR_SETS = ("kr_est", "kr_pgm_stk", "kr_trdvol", "kr_status", "kr_loan", "kr_ssts")
 US_SETS = (*RANKINGS, "us_ind")
 SETS = (*KR_SETS, *US_SETS)
 SET_MARKET = {**dict.fromkeys(KR_SETS, "KR"), **dict.fromkeys(US_SETS, "US")}
@@ -223,7 +238,7 @@ class SymbolObserver:
                 self._per_symbol(report, symbols, self._estimate)
             elif name == "kr_status":
                 self._per_symbol(report, symbols, self._status)
-            elif name in ("kr_pgm_stk", "kr_trdvol"):
+            elif name in HISTORY_SETS:
                 end = date.fromisoformat(date_iso)
                 start = end - timedelta(days=self._history * 7 // 5 + 7)
                 self._per_symbol(
@@ -308,12 +323,32 @@ class SymbolObserver:
                 "FID_INPUT_DATE_1": end.strftime("%Y%m%d"),
             }
             key = "output"
-        else:
+        elif name == "kr_trdvol":
             path, tr_id = TRDVOL
             params = {
                 "FID_COND_MRKT_DIV_CODE": "J",
                 "FID_INPUT_ISCD": symbol,
                 "FID_PERIOD_DIV_CODE": "D",
+                "FID_INPUT_DATE_1": start.strftime("%Y%m%d"),
+                "FID_INPUT_DATE_2": end.strftime("%Y%m%d"),
+            }
+            key = "output2"
+        elif name == "kr_loan":
+            # 대차: 시장 구분 "3" = 종목 단위(`kis_research_axes.fetch_loan_balances` 와 같은 인자).
+            path, tr_id = LOAN
+            params = {
+                "MRKT_DIV_CLS_CODE": "3",
+                "MKSC_SHRN_ISCD": symbol,
+                "START_DATE": start.strftime("%Y%m%d"),
+                "END_DATE": end.strftime("%Y%m%d"),
+                "CTS": "",
+            }
+            key = "output1"
+        else:
+            path, tr_id = SSTS
+            params = {
+                "FID_COND_MRKT_DIV_CODE": "J",
+                "FID_INPUT_ISCD": symbol,
                 "FID_INPUT_DATE_1": start.strftime("%Y%m%d"),
                 "FID_INPUT_DATE_2": end.strftime("%Y%m%d"),
             }
@@ -337,7 +372,7 @@ class SymbolObserver:
             except NormalizeError:
                 closed += 1
                 continue
-            if closes + SETTLE_MARGIN["KR"] > received:
+            if closes + HISTORY_SETTLE_NS.get(name, SETTLE_MARGIN["KR"]) > received:
                 unsettled += 1
                 continue
             cells = value_cells(row)
@@ -613,6 +648,8 @@ def feature_rows(
 __all__ = [
     "DEFAULT_HISTORY_SESSIONS",
     "DEFAULT_MAX_CALLS",
+    "HISTORY_SETS",
+    "HISTORY_SETTLE_NS",
     "KR_SETS",
     "NEWHL_FALLBACKS",
     "NEWHL_SET",

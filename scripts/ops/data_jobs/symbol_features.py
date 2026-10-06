@@ -3,7 +3,7 @@
 ``stockbot_io.jobs.ingest_symbol_features``.
 
     C:\\stock\\venv-desk\\Scripts\\python.exe scripts\\ops\\data_jobs\\symbol_features.py
-        --phase kr_est|kr_flow|us_rank [--env-file env\\trade.env] [--lake-root data\\lake\\features]
+        --phase kr_est|kr_flow|kr_short|us_rank [--env-file env\\trade.env] [--lake-root data\\lake\\features]
         [--symbol-master data\\lake\\canonical] [--universe data\\state\\kis_sector_master.json]
         [--state-dir data\\state] [--max-calls N] [--dry-run]
 
@@ -11,6 +11,7 @@
 |---|---|---|
 | ``kr_est`` | ``--set kr_est`` (HHKST668300C0 종목추정실적, one call per ordinary share ≈ 2,700 · ≈ 7 min) | KR 20:10 KST weekdays — a daily snapshot is the estimate revision history |
 | ``kr_flow`` | ``--set kr_pgm_stk --set kr_trdvol`` (FHPPG04650201 · FHKST03010800, two calls per share ≈ 14 min) | KR 20:30 KST weekdays (after the 18:30 settle margin) |
+| ``kr_short`` | ``--set kr_loan --set kr_ssts`` (HHPST074500C0 daily lending · FHPST04830000 daily short sales, two calls per share ≈ 14 min; lending rows settle at 07:00 KST the next day) | KR 20:50 KST weekdays (after ``kr_flow``, before ``screen_inputs`` 21:30) — DAT-27 short-surge proxy input |
 | ``us_rank`` | ``--set us_rank --set us_ind`` (5 rankings × NAS/NYS/AMS + industry members) | 07:00 KST Tue-Sat (after the US close + margin, before the KR pre-open window) |
 | ``kr_status`` | ``--set kr_status`` (FHKST01010100 inquire-price status fields, one call per ordinary share ≈ 2,700 · ≈ 7 min) | KR 07:40 KST weekdays (before the 08:30 pre-open window; KRX designations announced the evening before are in force) |
 | ``kr_status_hot`` | ``--set kr_status --hot-demand <runner state>/hot_demand.v1.json --allow-market-hours`` (held · pending · scenario-ready only, ≤ 60 calls) | every 15 min 09:00-15:30 KST weekdays (intraday 거래정지 · 지정 changes) |
@@ -47,6 +48,7 @@ KIS_QUOTE_NAMES = (
 PHASES: dict[str, tuple[tuple[str, ...], str, bool, int, float]] = {
     "kr_est": (("kr_est",), "KR", True, 3_000, 1_800.0),
     "kr_flow": (("kr_pgm_stk", "kr_trdvol"), "KR", True, 6_000, 1_800.0),
+    "kr_short": (("kr_loan", "kr_ssts"), "KR", True, 6_000, 1_800.0),
     "us_rank": (("us_rank", "us_ind"), "US", False, 1_000, 900.0),
     "kr_status": (("kr_status",), "KR", True, 3_000, 1_800.0),
     "kr_status_hot": (("kr_status",), "KR", True, 60, 120.0),
