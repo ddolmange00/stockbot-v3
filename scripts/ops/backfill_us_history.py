@@ -382,6 +382,7 @@ def main(
             note = (
                 f"{symbol}: Tiingo {len(history.rows)}행 {min(history.rows)}~{max(history.rows)} · 파리티"
                 f" {agree}/{shared} · 거부 {len(history.rejected)} · 분할·배당 표시 {len(history.actions)}"
+                f" · {tiingo.FLOAT32_ENCODING} 되돌림 {len(history.decoded)}"
             )
             if not verified and not (args.allow_unverified and shared == 0):
                 pending.statuses[symbol] = (

@@ -13,15 +13,24 @@
 resampleFreq=daily``, 인증 = 헤더 ``Authorization: Token <key>``. 행 칸 이름은 Tiingo 공식 문서 표기이고 **실호출 전**이다.
 이 provider 는 **원가**(``open``·``high``·``low``·``close``·``volume``)만 봉으로 쓴다 — 조정값은 DAT-13 계층이 계산한다
 (KIS ``MODP=0`` 과 같은 뜻). 키는 헤더로만 가고 로그·예외·계보 어디에도 없다.
+
+**US 가격 자릿수(소수 4자리, 러너가 읽는 US 의 한 scale)** — Tiingo 값의 일부는 4자리 가격을 32비트 부동소수로 담았다가
+소수 6자리로 찍은 것이다(136.19 → ``136.190002``; 2026-10-06 실측: lake 의 Tiingo 426행 중 387행, 전부 $1 이상 SPY·QQQ).
+가격이 소수 4자리를 넘으면: 그 가격의 4자리 반올림 ``p4`` 가 $1 이상이고 ``round6(float32(p4)) == 원문`` 이면 ``p4`` 로
+되돌린다(인코딩 이름 :data:`FLOAT32_ENCODING` — 반올림이 아니라 알려진 인코딩의 결정적 역함수, $1 이상 가격은 Reg NMS
+612 상 센트 단위라 원문이 실제 체결가일 수 없다). 그렇지 않은 값(1달러 미만의 5자리 가격 · ``449.823428`` 같은 중간값)은
+그 행을 봉으로 쓰지 않고 사유를 ``rejected`` 에 남긴다 — 아무것도 반올림하지 않는다(리드 결정 2026-10-06). 되돌린 세션은
+``decoded`` 에 남는다.
 """
 
 from __future__ import annotations
 
+import struct
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import date
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_EVEN, Decimal, InvalidOperation
 from typing import Any
 
 import httpx
@@ -116,6 +125,29 @@ class TiingoHistory:
     rejected: list[str] = field(default_factory=list)
     #: 원천의 분할·배당 표시가 있던 세션(봉에는 싣지 않는다 — DAT-13 원천 후보로 manifest 에 센다).
     actions: list[str] = field(default_factory=list)
+    #: 소수 4자리 가격으로 되돌린 세션(모듈 문서 "US 가격 자릿수") → 되돌린 칸.
+    decoded: list[str] = field(default_factory=list)
+
+
+#: US 가격의 소수 자릿수(러너의 `MarketId::price_scale` US).
+US_PRICE_DECIMALS = 4
+#: 되돌리는 인코딩의 이름(모듈 문서 "US 가격 자릿수") — manifest 메모에 그대로 적힌다.
+FLOAT32_ENCODING = "float32_print_6dp"
+_Q4 = Decimal(1).scaleb(-US_PRICE_DECIMALS)
+_Q6 = Decimal("0.000001")
+
+
+def us_price(value: Decimal) -> Decimal | None:
+    """소수 4자리 안의 가격은 그대로, :data:`FLOAT32_ENCODING` 으로 찍힌 $1 이상 4자리 가격은 그 4자리 가격,
+    그 밖은 ``None``(봉으로 쓰지 않는다)."""
+    p4 = value.quantize(_Q4, rounding=ROUND_HALF_EVEN)
+    if value == p4:
+        return value
+    if p4 < 1:
+        return None
+    (as_float32,) = struct.unpack("<f", struct.pack("<f", float(p4)))
+    printed = Decimal(as_float32).quantize(_Q6, rounding=ROUND_HALF_EVEN)
+    return p4 if printed == value else None
 
 
 def _decimal(value: Any, where: str) -> Decimal:
@@ -156,6 +188,15 @@ def normalize(symbol: str, payload: RawPayload, sessions: Iterable[date]) -> Tii
             volume = int(_decimal(row.get("volume"), f"{where} volume"))
             if min(prices.values()) <= 0:
                 raise NormalizeError(f"{where}: 가격이 0 이하 {prices}")
+            restored = {name: us_price(value) for name, value in prices.items()}
+            refused = [f"{name}={prices[name]}" for name, value in restored.items() if value is None]
+            if refused:
+                raise NormalizeError(
+                    f"{where}: 소수 {US_PRICE_DECIMALS}자리보다 잘고 $1 이상 4자리 가격의 "
+                    f"{FLOAT32_ENCODING} 도 아니다 ({', '.join(refused)}) — 반올림하지 않는다"
+                )
+            changed = [name for name in _PRICE_FIELDS if restored[name] != prices[name]]
+            prices = {name: value for name, value in restored.items() if value is not None}
             built = bars_row(
                 instrument_id=symbol,
                 market=MARKET,
@@ -173,6 +214,8 @@ def normalize(symbol: str, payload: RawPayload, sessions: Iterable[date]) -> Tii
             continue
         out.rows[day] = built
         out.closes[day] = prices["close"]
+        if changed:
+            out.decoded.append(f"{day}: {','.join(changed)} {FLOAT32_ENCODING} → 소수 {US_PRICE_DECIMALS}자리")
         split = row.get("splitFactor")
         cash = row.get("divCash")
         if (split not in (None, 1, 1.0)) or (cash not in (None, 0, 0.0)):
