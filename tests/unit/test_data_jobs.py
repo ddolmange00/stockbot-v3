@@ -500,7 +500,7 @@ def test_corporate_actions_backfill_ledger_tag_starts_a_fresh_ledger(in_process)
 @pytest.mark.parametrize(
     ("phase", "sets", "universe"),
     [("kr_est", ["kr_est"], True), ("kr_flow", ["kr_pgm_stk", "kr_trdvol"], True),
-     ("us_rank", ["us_rank", "us_ind"], False)],
+     ("kr_short", ["kr_loan", "kr_ssts"], True), ("us_rank", ["us_rank", "us_ind"], False)],
 )
 def test_symbol_features_hands_the_collector_only_the_quote_names(in_process, phase, sets, universe):
     module = _load("symbol_features")
@@ -521,8 +521,18 @@ def test_symbol_features_hands_the_collector_only_the_quote_names(in_process, ph
     assert argv[argv.index("--symbol-master") + 1] == "data/lake/canonical"
     assert argv[argv.index("--lake-root") + 1] == "data/lake/features"
     assert ("--universe" in argv) == universe and argv[-1] == "--commit"
+    assert "--history-sessions" not in argv  # the daily slot keeps the collector default
     assert sorted(environ) == ["KIS_QUOTE_APP_KEY", "KIS_QUOTE_APP_SECRET", "KIS_QUOTE_BASE_URL",
                                "KIS_QUOTE_ENV"]  # fmt: skip
+
+
+def test_symbol_features_backfill_passes_the_history_window():
+    module = _load("symbol_features")
+    argv = module.collector_argv(
+        "kr_short", lake_root="L", symbol_master="M", universe="U", state_dir="S", dry_run=False,
+        history_sessions=25,
+    )  # fmt: skip
+    assert argv[argv.index("--history-sessions") + 1] == "25" and argv[-1] == "--commit"
 
 
 @pytest.mark.parametrize(

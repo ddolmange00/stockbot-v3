@@ -78,6 +78,7 @@ def collector_argv(
     dry_run: bool,
     max_calls: int | None = None,
     hot_demand: str | None = None,
+    history_sessions: int | None = None,
 ) -> list[str]:
     sets, _market, per_symbol, default_calls, _wait = PHASES[phase]
     argv: list[str] = []
@@ -92,6 +93,9 @@ def collector_argv(
         argv += ["--hot-demand", hot_demand, "--allow-market-hours"]
     elif per_symbol:
         argv += ["--universe", universe]
+    if history_sessions is not None:
+        # A one-time backfill of the history sets (the daily slot keeps the collector default).
+        argv += ["--history-sessions", str(history_sessions)]
     argv.append("--dry-run" if dry_run else "--commit")
     return argv
 
@@ -106,6 +110,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--state-dir", default="data/state", help="token cache · logs · lock")
     parser.add_argument("--max-calls", type=int, default=None)
     parser.add_argument("--hot-demand", default=None, help="kr_status_hot: the runner's hot_demand.v1.json")
+    parser.add_argument(
+        "--history-sessions", type=int, default=None, help="history sets: sessions back (backfill)"
+    )
     parser.add_argument("--dry-run", action="store_true", help="collector dry-run (no commit)")
     return parser
 
@@ -138,6 +145,7 @@ def main(argv: list[str] | None = None, *, collector=None) -> int:
                 dry_run=args.dry_run,
                 max_calls=args.max_calls,
                 hot_demand=args.hot_demand,
+                history_sessions=args.history_sessions,
             ),
             environ=environ,
         )
