@@ -626,7 +626,9 @@ pub fn verdict_report(pairs: &[Pair<'_>]) -> Result<VerdictReport> {
     let baseline = |tag: &str| decided_gate(tag).map_or(overall_rate, |gate| gate_rate[gate]);
     let mut p_by: Vec<Option<f64>> = Vec::with_capacity(tags.len());
     for tag in &tags {
-        p_by.push(match baseline(tag) {
+        // The gate itself (`SCAN_SETUP_SCANNED`) is its own baseline: no test (79 review).
+        let own_gate = decided_gate(tag) == Some(*tag);
+        p_by.push(match baseline(tag).filter(|_| !own_gate) {
             None => None,
             Some(rate) => Some(
                 binomial_sf_ge(

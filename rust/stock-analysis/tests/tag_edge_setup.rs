@@ -128,6 +128,13 @@ fn adding_setup_tags_does_not_move_the_other_tags_q_values() {
             .iter()
             .any(|r| r.tag == setup && r.q_value.is_some())
     );
+    // The gate is its own baseline: shown, never a test in the setup family (79 review).
+    let scanned = verdict
+        .per_tag
+        .iter()
+        .find(|r| r.tag == SCAN_SETUP_SCANNED)
+        .expect("scanned row");
+    assert_eq!((scanned.p_value, scanned.q_value), (None, None));
 }
 
 #[test]
