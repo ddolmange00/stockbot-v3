@@ -147,6 +147,27 @@
   - 인수: ① 연구 CSV 표본 symbol-day 의 Python `rel_filtered` 와 Rust 커널 일치 골든(1e-9) ② 빈 응답·결측 창 → Unknown fixture ③ 실데이터 1일 적재 coverage(종목 수·Unknown 수) 보고 ④ 러너 기동 뒤 tag_edge 관측 행 존재. 수익 엣지는 tag_edge·MEA-17 이 잰다.
 - [ ] DAT-28 `[100·C]` **KR 일봉 공식 거래대금 보충 — `daily_values` KR(basis `KRX_ONLY`)**(리드 결정 2026-10-06). 실측(읽기 전용, CURRENT 세대): 거래대금 없는 봉만 있는 KR (종목, 세션) **722,079**(전체 행 기준 — 원천 `kis_daily@membership=*` 622k · `krx_kis_fallback_daily_history` 60k · `krx_daily_history` 38k · 나머지 2.5k), 2024-10~2026-08 달마다 35~40 %, 마지막 날 2026-09-23(09-28 부터 매일 적재는 정상), 2026-08-31 거래대금 상위 100 중 94(그날 거래대금 95.6 %). 생산자 대상 = **715,937** 쌍·**757** 거래일(2023-08-14~2026-09-23, 거래량 > 0 · 6자 티커 — 지수 행 등 빠짐) = KRX 호출 **1,514**. 원인 = 쓰기 시점: `backfill_krx_board.py` 규칙 4 가 이관 이력이 쥔 세션의 KRX 행(거래대금 있음)을 버린다(이관 = 수정주가, KRX = 원가 → `bars_ingest/merge.rs` 규칙 4 거부) — 읽는 쪽 원천 우선순위로는 못 고친다(겨루는 쌍 912 뿐, 이미 KRX 선택). 영향: §2 유니버스 게이트 NOT_READY · 하한 코호트·스크리너 말없이 제외 · 연구 스크립트 NaN 탈락(ACC 첫 실행) — X-1(분봉 합)·setup 하한(종가×거래량)은 무관.
   - 처치: 봉은 그대로, 옆 데이터셋에 KRX 보드 `ACC_TRDVAL`(KRX 체결만 — 넥스트레이드 제외, basis `KRX_ONLY` f6cee7fe) → `scripts/ops/backfill_kr_values.py`(범위 모드 = 과거 채움 · `--sessions 25` = 매일 실행으로 앞으로 생길 빈 세션도 채움 · 이어 하기 · 연도 파티션마다 바로 커밋). 남음: 휠(리드 다음 릴리스) → 1회 키 실행(리드 예약) → 매일 예약 여부 · 러너 `filled()` 연결(유니버스 `session_turnover` · 하한 코호트 · `derive_grade.rs:240` · 스크리너 Absent 경로 검토 = 리드) · 연구 리더(`bars_view_panel` 결합, 출처 표시 — 35).
+- [ ] DAT-29 `[100·C]` **KR 투자자별 수급 = 정본 데이터셋 `investor_flows`**(대표님 2026-10-06 "토대를 완벽하게", 리드 배정 → 세션 79). 지금: 종목 수급은
+  `scripts/ops/data_jobs/investor_flow.py` 가 약 780종목만 종목당 JSON(`observe/investor_flow/KR/<sym>.json`, `investor_flow.v1`)으로 쓰고, ACC 입력은
+  자기 KIS 호출 + JSON 캐시(`state/acc_inputs/cache/KR/kis_flows`)로 따로 받는다 — 같은 사실이 두 원천·대량 JSON(원칙 위반). 2010~ 전 종목 이력은
+  연구 백필(`data/research/kr-flow-history`, 3,486종목·실패 0·1.1 GB, `scripts/research/kr_flow_backfill.py`)에만 있다.
+  - **데이터셋**: canonical 원천 `investor_flows`(`market=KR/period=<YYYY>`, `daily_values` 와 같은 티커 키·세대·revision 규칙). 행 = (티커, 세션,
+    revision). 칸 = 투자자 15군(외국인·등록·비등록·개인·기관 계·증권·투신·사모·은행·보험·종금·연기금·기타금융·기타법인·기타) × 매수·매도 × 수량(주,
+    **원 단위 — 기업행위 미조정**)·금액(**백만원**, 실측 10-06: 매수 금액 합 ÷ 매수 수량 합 = 종가 ±0.3 %) + 원천 TR·응답 sha256. 순매수 = 매수 − 매도
+    (검증기가 원천 순매수 칸과 대조). 원천 = KIS `FHPTJ04160001`(시세 키 `KIS_QUOTE_*` 만).
+  - **시점(PIT)**: occurred = 세션 마감(XKRX), available = 응답 수신, ingested = 커밋 잠금 시각(읽기 = ingested + 15 분, `daily_values` 와 같음).
+    `acquisition` = `DAILY`(정산 뒤 정기 수집) · `BACKFILL`(과거 일괄 — 그 세션 당시엔 몰랐던 값). 실시간·재현 읽기는 available 규칙만, 연구 읽기는
+    `BACKFILL` 을 세션 정산 시각(마감 + 150 분)으로 읽되 그 사실을 표지로 운반한다(연구 결과에 적는다).
+  - **정정**: 정기 수집 1콜 = 최근 30 세션 → 같은 값 = 재관측, 다른 값 = 다음 revision(값을 지우지 않는다). 정산 전(마감 + 150 분 전) 세션 행은 쓰지
+    않는다(지금 job 과 같은 규칙).
+  - **단계 ①** 스키마·검증기(`stock_domain::canonical`) + 등록(`stock-lake` KNOWN) + PIT 읽기(`stock-lake`, `daily_values` 책 구조) + Python 정기
+    수집기(`stockbot_io.jobs.ingest_investor_flows`, 전 보통주 ~2,700 × 1콜, 0.35 초 간격 ≈ 16 분, 정산 뒤 — 예약은 리드가 KIS 20/s 예산과 함께 등록)
+    + 연구 백필 1회 반입(`acquisition = BACKFILL`, available = 그 part 를 받은 시각). **②** 소비자 이관: `investor_flow.v1` JSON 을 읽는 23개 파일
+    (종목 분석 KR/US 공통 경로·시장 맥락·호스트 refdata/overview·`stock-analysis` read) + ACC 입력 수급 블록(자체 호출·캐시 폐기, screen-inputs
+    `scrin_flow` 가 그 문서를 읽음) → 데이터셋 읽기. **③** 종목 JSON job 퇴역(시장 합계 `KR_market.json`·장중 추정 가집계는 ② 에서 같이 정함).
+  - 인수(①): 반입 뒤 3,486종목·2010~ 행 수 = 연구 백필과 같음, 검증기 거절 0, 순매수 대조 불일치 0(불일치 행은 거절 사유로 센다), PIT 읽기 골든
+    (정정 revision·ingested + 15 분·BACKFILL 표지), 정기 수집 dry-run(키 필요 실행은 예약 작업으로).
+  - 다음 순서(리드 2026-10-06): DAT-30 US 종목 마스터 과거 이력(PIT — 과거 사건이 그 날짜로 해석되게) → DAT-31 KR·US 과거 상장주식수·시가총액.
 
 ### SB-6 분기·TTM·현금흐름 연구 연결 (10-01, DAT-11·22 / UI §19)
 
