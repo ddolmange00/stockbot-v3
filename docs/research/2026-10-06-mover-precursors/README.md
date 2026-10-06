@@ -172,3 +172,20 @@ T 종가 대비 5세션 안(`diagnose` 단계, 2011~):
   정보가 없었다(사전등록 문턱 선택의 실수 — 사후 표기).
 - 정리: 가격·거래대금·시장·업종·DART 주요사항으로는 "크게 움직일 후보" 안에서 위·아래를 안정적으로 가르지 못했다. 남은 1순위 가설 =
   투자자별 수급(트랙 B 백필 중).
+
+## 9. 다음 실행 — 수급(사전등록 §11), 백필이 끝나면
+
+백필 완료 확인: `data/research/kr-flow-history/` 의 네 작업자 로그 마지막 줄이 `끝 … exit=0` 이고 `shard*-failed.json` 이 비었는지 본다
+(실패 종목이 있으면 해당 샤드 작업을 다시 실행 — 이어받기). 그다음 순서대로:
+
+    .venv/Scripts/python.exe scripts/research/mover_flow_features.py build                 # flow_KR + features_KR_flow + pool_KR_flow
+    .venv/Scripts/python.exe scripts/research/mover_features.py search --market KR --variant flow
+    .venv/Scripts/python.exe scripts/research/mover_features.py search --market KR --pop fresh --variant flow
+    .venv/Scripts/python.exe scripts/research/mover_direction.py search --variant flow
+    .venv/Scripts/python.exe scripts/research/mover_features.py holdout --market KR --variant flow       # §11 A, 대표만 1회
+    .venv/Scripts/python.exe scripts/research/mover_features.py holdout --market KR --pop fresh --variant flow
+    .venv/Scripts/python.exe scripts/research/mover_direction.py holdout --variant flow                  # §11 B, 대표만 1회
+
+- `pool_KR_flow` 는 기존 후보 풀(`pool_KR.parquet`)에 수급 특성을 붙인 것이다(풀을 다시 만들지 않는다).
+- 2026-10-06 15:0x 부분 데이터로 위 흐름을 끝까지 돌려 종료 코드 0 만 확인했고, 그 산출물은 열지 않고 지웠다.
+- 판정은 §11 의 미리 고정한 문장으로만 쓴다.
