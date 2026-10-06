@@ -47,6 +47,20 @@ pub const LOOKBACK: usize = 260;
 /// a lane with less history gets the setups its bars allow (A8 needs its weeks).
 pub const SCAN_WINDOW: usize = 310;
 
+/// Lanes a date needs a bar on to be a market session (`tag_edge::MIN_SESSION_INSTRUMENTS`, the
+/// legacy archive's 100-close probe): one stray lane's bar on a date the market's D1 has not been
+/// ingested for yet (2026-10-06: 1 KR lane of 2,660) must not become the latest session.
+pub const MIN_SESSION_LANES: usize = 100;
+
+/// The sessions (ascending) of `lanes_on` (date → lanes with a bar) holding at least `min` lanes.
+pub fn session_calendar(lanes_on: &BTreeMap<i32, usize>, min: usize) -> Vec<i32> {
+    lanes_on
+        .iter()
+        .filter(|&(_, &n)| n >= min)
+        .map(|(&d, _)| d)
+        .collect()
+}
+
 /// What the measurement is asked.
 #[derive(Clone, Debug)]
 pub struct ScanParams {
@@ -169,16 +183,24 @@ pub fn run(
 ) -> Result<ScanRun> {
     let tz = crate::time::market_tz(market)?;
     let cost = round_trip_cost(market)?;
-    // The market calendar: every session any lane holds.
-    let mut calendar: BTreeSet<i32> = BTreeSet::new();
-    for lane in bars.series.values() {
-        for b in lane {
-            if let Some(d) = crate::time::session_date(tz, b.ts_ns) {
-                calendar.insert(crate::time::date32(d));
-            }
+    // The market calendar: the dates at least `MIN_SESSION_LANES` judged lanes hold a bar on (the
+    // excluded index series — committed ahead of the board, e.g. KOSPI the evening of the
+    // session — never count).
+    let mut lanes_on: BTreeMap<i32, usize> = BTreeMap::new();
+    for (_, lane) in bars
+        .series
+        .iter()
+        .filter(|(id, _)| !params.exclude.contains(id.as_str()))
+    {
+        let days: BTreeSet<i32> = lane
+            .iter()
+            .filter_map(|b| crate::time::session_date(tz, b.ts_ns).map(crate::time::date32))
+            .collect();
+        for d in days {
+            *lanes_on.entry(d).or_default() += 1;
         }
     }
-    let calendar: Vec<i32> = calendar.into_iter().collect();
+    let calendar = session_calendar(&lanes_on, MIN_SESSION_LANES);
     let sessions: Vec<(usize, i32)> = params
         .offsets
         .iter()
@@ -837,6 +859,16 @@ pub fn summary(run: &ScanRun) -> Vec<String> {
 mod tests {
     use super::*;
     use stock_data::screen::setups::{Archetype, Bucket, Outcome, Timing};
+
+    #[test]
+    fn a_date_a_handful_of_lanes_hold_is_not_a_session() {
+        // 2026-10-06: 2,660 lanes on 10-02, one stray bar on 10-06 (the evening before the board).
+        let lanes_on: BTreeMap<i32, usize> = [(20_726, 2_659), (20_727, 2_660), (20_732, 1)].into();
+        assert_eq!(
+            session_calendar(&lanes_on, MIN_SESSION_LANES),
+            vec![20_726, 20_727]
+        );
+    }
 
     fn member(day: i32, id: &str, turnover: f64, fwd: Option<f64>, baseline: bool) -> Member {
         Member {
