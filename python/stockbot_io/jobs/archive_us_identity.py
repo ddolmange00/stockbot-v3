@@ -9,6 +9,10 @@
 * SEC ``company_tickers.json`` — 티커 → CIK. 같은 CIK 에 새 티커가 나타난 날 = 개명 짝짓기(PSKY→SKYD).
   SEC 공정 이용: 연락처 있는 ``User-Agent`` — ``--env-file`` 의 ``SEC_USER_AGENT`` **이름** 하나만 읽는다(AGENTS §4).
 
+* 우리 유니버스 문서 ``us_universe_master.json``·``us_etp_master.json``(``--state-dir``, 매일 덮어씀) — 부트스트랩이
+  읽은 그 필터를 거친 오늘의 상장 목록. P4(``stock-migrate symbols us-daily``)가 부트스트랩과 같은 규칙으로 비교한다.
+  로컬 파일 복사(네트워크 없음); 없으면 그 원천만 빠지고 manifest 에 적힌다.
+
 폴더 = ``<out>/date=<미 동부 날짜>/`` 에 원천별 ``<이름>.gz`` 와 ``manifest.json``(받은 시각·바이트 수·sha256·URL).
 그 날짜 폴더에 manifest 가 이미 있으면 아무것도 하지 않는다(종료 0) — 한 날의 보관본은 한 번만 생기고 바뀌지 않는다.
 한 원천이 실패하면 아무것도 쓰지 않고 종료 2(다음 실행이 다시 받는다). 종료코드: 0 · 1 사용법·자격 · 2 원천 · 3 쓰기.
@@ -39,6 +43,8 @@ SOURCES: tuple[tuple[str, str, bool], ...] = (
     ("otherlisted.txt", "https://www.nasdaqtrader.com/dynamic/symdir/otherlisted.txt", False),
     ("company_tickers.json", "https://www.sec.gov/files/company_tickers.json", True),
 )
+#: Our filtered universe documents (the bootstrap's inputs), copied from the state dir.
+LOCAL_DOCS = ("us_universe_master.json", "us_etp_master.json")
 #: The directory files end with a "File Creation Time" trailer; a body without it was cut.
 DIRECTORY_TRAILER = b"File Creation Time"
 
@@ -63,6 +69,7 @@ def main(
     ap.add_argument("--out", required=True)
     ap.add_argument("--env-file", required=True)
     ap.add_argument("--ua-env", default="SEC_USER_AGENT")
+    ap.add_argument("--state-dir", default=None, help="유니버스 문서가 있는 state(기본 = --out 의 두 단계 위)")
     args = ap.parse_args(argv)
 
     def log(msg: str) -> None:
@@ -95,10 +102,21 @@ def main(
             log(f"{name}: {type(exc).__name__}: {str(exc)[:160]} — 아무것도 쓰지 않음 exit=2")
             return 2
         got[name] = (body, url, time.time_ns())
+    state = Path(args.state_dir) if args.state_dir else Path(args.out).parents[1]
+    missing: list[str] = []
+    for name in LOCAL_DOCS:
+        path = state / name
+        try:
+            body = path.read_bytes()
+            json.loads(body)
+        except (OSError, ValueError) as exc:
+            missing.append(f"{name}: {type(exc).__name__}")
+            continue
+        got[name] = (body, f"file:{path.as_posix()}", time.time_ns())
     tmp = folder.with_name(folder.name + ".tmp")
     try:
         tmp.mkdir(parents=True, exist_ok=True)
-        manifest = {"schema": "us_identity_archive.v1", "date_et": day, "sources": []}
+        manifest = {"schema": "us_identity_archive.v1", "date_et": day, "sources": [], "missing": missing}
         for name, (body, url, received) in got.items():
             (tmp / f"{name}.gz").write_bytes(gzip.compress(body, mtime=0))
             manifest["sources"].append({

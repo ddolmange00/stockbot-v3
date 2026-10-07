@@ -30,7 +30,12 @@ def client(seen: list, *, cut: bool = False) -> httpx.Client:
 def run(tmp_path, http, when=datetime(2026, 10, 8, 1, 40, tzinfo=UTC)):
     env = tmp_path / "trade.env"
     env.write_text(f"SEC_USER_AGENT={UA}\nOTHER=x\n", encoding="utf-8")
-    return job.main(["--out", str(tmp_path / "archive"), "--env-file", str(env)], http=http, now=lambda: when)
+    (tmp_path / "us_universe_master.json").write_text('{"schema_version": "us_universe_master.v1"}', encoding="utf-8")
+    return job.main(
+        ["--out", str(tmp_path / "archive"), "--env-file", str(env), "--state-dir", str(tmp_path)],
+        http=http,
+        now=lambda: when,
+    )
 
 
 def test_a_day_is_archived_once_with_its_bytes_and_hashes(tmp_path):
@@ -38,7 +43,10 @@ def test_a_day_is_archived_once_with_its_bytes_and_hashes(tmp_path):
     assert run(tmp_path, client(seen)) == 0
     folder = tmp_path / "archive" / "date=2026-10-07"  # 01:40 UTC 10-08 = 21:40 ET 10-07
     manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
-    assert [s["name"] for s in manifest["sources"]] == ["nasdaqlisted.txt", "otherlisted.txt", "company_tickers.json"]
+    assert [s["name"] for s in manifest["sources"]] == [
+        "nasdaqlisted.txt", "otherlisted.txt", "company_tickers.json", "us_universe_master.json",
+    ]
+    assert manifest["missing"] == ["us_etp_master.json: FileNotFoundError"], "a missing local doc is stated"
     assert gzip.decompress((folder / "otherlisted.txt.gz").read_bytes()) == OTHER
     # The SEC request carries the declared UA; the directory requests do not.
     assert [ua for url, ua in seen if "sec.gov" in url] == [UA]
