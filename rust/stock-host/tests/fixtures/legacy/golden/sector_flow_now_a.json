@@ -287,9 +287,9 @@
         "as_of": "2026-09-19T08:00:00.000000Z",
         "as_of_basis": "SECTION",
         "as_of_date": null,
-        "blank_reason": "구 Python 스캔의 섹터 수급·수급 분석 생산자 퇴역(STR-25) — 2026-10-03 동결본이며 현재 관측이 아님",
+        "blank_reason": null,
         "error_code": null,
-        "health": "RETIRED_PRODUCER",
+        "health": "STALE",
         "status": "VALID"
       },
       "universe_count": 2470

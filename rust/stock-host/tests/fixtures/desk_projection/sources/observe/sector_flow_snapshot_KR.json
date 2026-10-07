@@ -1,0 +1,14 @@
+{
+  "schema_version": "sector_flow.v1",
+  "market": "KR",
+  "data_date": "2026-09-19",
+  "asof": "2026-09-19T10:40:00+00:00",
+  "source_unit": "KRW",
+  "universe_count": 2469,
+  "covered_count": 2264,
+  "sectors": [
+    {"sector": "전기·전자", "sector_code": "0013", "board": "KOSPI", "board_blank_reason": null, "foreign_net": -60782000000.0, "institution_net": 381960000000.0, "total_net": 321178000000.0, "symbol_count": 84, "covered_count": 65, "coverage": 0.7738095238095238},
+    {"sector": "전기·전자", "sector_code": "1028", "board": "KOSDAQ", "board_blank_reason": null, "foreign_net": 12000000000.0, "institution_net": 3000000000.0, "total_net": 15000000000.0, "symbol_count": 160, "covered_count": 150, "coverage": 0.9375},
+    {"sector": "화학", "sector_code": "0008", "board": null, "board_blank_reason": "업종코드 0008 종목들의 시장이 갈림(KOSDAQ·KOSPI) — 보드를 고르지 않음", "foreign_net": -1000000000.0, "institution_net": -500000000.0, "total_net": -1500000000.0, "symbol_count": 50, "covered_count": 49, "coverage": 0.98}
+  ]
+}

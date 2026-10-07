@@ -825,8 +825,10 @@ fn sector_flow_keeps_the_axes_apart_and_says_what_is_missing() {
     assert_eq!(data["flows"]["state"]["as_of_date"], "2026-09-22");
     assert_eq!(data["us_flows"], Value::Null);
     assert_eq!(data["us_flows_blank_reason"], "미장 투자자 수급 원천 없음");
-    // A frozen section is never shown with the health its seed stamped.
-    assert_eq!(data["sector_flows"]["state"]["health"], "RETIRED_PRODUCER");
+    // The sector flow producer is live again (no longer a frozen section): its own health,
+    // here the export's STALE, and no retired-producer reason.
+    assert_eq!(data["sector_flows"]["state"]["health"], "STALE");
+    assert_eq!(data["sector_flows"]["state"]["blank_reason"], Value::Null);
     assert_eq!(data["sector_flows"]["source_unit"], "KIS_TR_PBMN");
     assert_eq!(data["analysis"]["state"]["status"], "SOURCE_DATE_MISMATCH");
     assert!(

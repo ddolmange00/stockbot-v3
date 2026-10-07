@@ -275,6 +275,8 @@ fn mark_dated(state: &mut DeskState, name: &str, section: &Section) {
 pub struct ProjectionSources<'a> {
     /// `<root>/data/state`.
     pub state_dir: &'a Path,
+    /// `<root>/data/observe`.
+    pub observe_dir: &'a Path,
     /// The poll instant.
     pub now_us: i64,
     /// `kill_switch.json`.
@@ -299,6 +301,7 @@ pub fn project(
 ) -> bool {
     let changed = state.projector.project(Inputs {
         state_dir: sources.state_dir,
+        observe_dir: sources.observe_dir,
         now_us: sources.now_us,
         frozen: &state.frozen,
         observations: &state.observations,

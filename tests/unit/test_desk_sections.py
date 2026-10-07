@@ -342,3 +342,24 @@ def test_axis_due_follows_the_axis_ttl_and_the_session():
     night = NETWORK_AXES["kr_night_live"]
     assert axis_due(night, (saturday - timedelta(seconds=91)).isoformat(), saturday)
     assert not axis_due(night, (kr_session - timedelta(minutes=10)).isoformat(), kr_session)
+
+
+def _rust_section_list(name: str) -> set[str]:
+    """``pub const <name>: [&str; N] = [...]`` of the Rust desk projection (the reader of these lists)."""
+    import re
+
+    source = (Path(__file__).resolve().parents[2] / "rust" / "stock-host" / "src" / "legacy_import"
+              / "desk_projection.rs").read_text(encoding="utf-8")
+    block = re.search(rf"pub const {name}: \[&str; (\d+)\] = \[(.*?)\];", source, re.S)
+    assert block is not None, name
+    names = re.findall(r'"([a-z_]+)"', block.group(2))
+    assert len(names) == int(block.group(1))
+    return set(names)
+
+
+def test_the_section_lists_agree_with_the_rust_reader():
+    """A section the collector seeds as frozen must be the one Rust imports as frozen, and the other
+    way round — sector_flow is projected from its live producer, not read from the seed."""
+    assert set(LEGACY_FROZEN_SECTIONS) == _rust_section_list("FROZEN")
+    assert set(PROJECTED_SECTIONS) == _rust_section_list("PROJECTED")
+    assert "sector_flow" in PROJECTED_SECTIONS and "sector_flow" not in LEGACY_FROZEN_SECTIONS

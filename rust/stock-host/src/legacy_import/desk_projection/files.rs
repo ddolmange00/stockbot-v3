@@ -888,6 +888,129 @@ pub fn briefing_session(
     })
 }
 
+/// The KR sector flow snapshot under the observe root (`sector_flow.v1`, written by
+/// `scripts/ops/data_jobs/sector_flow.py` — task "STOCK Data sector_flow KR", weekdays 19:40 and
+/// 22:10).
+pub const SECTOR_FLOW_FILE: &str = "sector_flow_snapshot_KR.json";
+const SECTOR_FLOW_SCHEMA: &str = "sector_flow.v1";
+const SECTOR_FLOW_MISSING: &str = "업종 수급 스냅샷 없음 — 업종 수급 작업(STOCK Data sector_flow KR, 평일 19:40·22:10)이 아직 쓰지 않음";
+
+/// The `sector_flow.v1` document checked the way its Python reader (`SectorFlowSnapshot.from_dict`)
+/// refuses it — the envelope only; every row is passed through whole (`board`,
+/// `board_blank_reason` and any later producer field arrive as written).
+fn sector_flow_document(raw: &Value) -> Result<&Map<String, Value>, String> {
+    let doc = raw.as_object().ok_or("문서가 객체가 아님")?;
+    let text = |key: &str| {
+        doc.get(key)
+            .and_then(Value::as_str)
+            .filter(|t| !t.trim().is_empty())
+    };
+    if text("schema_version") != Some(SECTOR_FLOW_SCHEMA) {
+        return Err(format!("schema_version 이 {SECTOR_FLOW_SCHEMA} 아님"));
+    }
+    if text("market") != Some("KR") {
+        return Err("market 이 KR 아님".into());
+    }
+    let canonical = text("data_date").is_some_and(|day| {
+        chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d")
+            .is_ok_and(|parsed| parsed.format("%Y-%m-%d").to_string() == day)
+    });
+    if !canonical {
+        return Err("data_date 가 YYYY-MM-DD 아님".into());
+    }
+    if text("asof").is_none() {
+        return Err("asof 없음".into());
+    }
+    if !matches!(text("source_unit"), Some("KIS_TR_PBMN" | "KRW")) {
+        return Err("source_unit 이 KIS_TR_PBMN·KRW 아님".into());
+    }
+    let count = |key: &str| doc.get(key).and_then(Value::as_u64);
+    match (count("universe_count"), count("covered_count")) {
+        (Some(universe), Some(covered)) if covered <= universe => {}
+        _ => {
+            return Err(
+                "universe_count·covered_count 가 0 이상 정수가 아니거나 covered > universe".into(),
+            );
+        }
+    }
+    match doc.get("sectors") {
+        Some(Value::Array(rows)) if rows.iter().all(Value::is_object) => Ok(doc),
+        _ => Err("sectors 가 객체 행 배열이 아님".into()),
+    }
+}
+
+/// The `sector_flow` section from the live snapshot: a missing file is `PENDING` with the reason
+/// (never an empty `LIVE`), a damaged or contract-violating one `BROKEN`, a snapshot without one
+/// covered symbol `EMPTY`. Otherwise `VALID` until [`judge_sector_flow`] compares its `data_date`
+/// with the completed session.
+pub fn sector_flow(read: &JsonRead) -> Value {
+    let blank = |status: &str, error: Value, reason: Value| {
+        json!({
+            "status": status, "schema_version": null, "market": null, "data_date": null,
+            "asof": null, "source_unit": null, "universe_count": null, "covered_count": null,
+            "sectors": null, "freshness": "unknown", "blank_reason": reason, "error": error,
+        })
+    };
+    let raw = match read {
+        JsonRead::Missing => return blank("PENDING", Value::Null, json!(SECTOR_FLOW_MISSING)),
+        JsonRead::Broken(reason) => {
+            let error = py_clip(&format!("sector_flow 스냅샷 손상: {reason}"), 300);
+            return blank("BROKEN", json!(error), Value::Null);
+        }
+        JsonRead::Loaded(raw) => raw,
+    };
+    let doc = match sector_flow_document(raw) {
+        Ok(doc) => doc,
+        Err(why) => {
+            let error = py_clip(&format!("sector_flow 스냅샷 계약 위반: {why}"), 300);
+            return blank("BROKEN", json!(error), Value::Null);
+        }
+    };
+    let empty = doc.get("covered_count").and_then(Value::as_u64) == Some(0);
+    json!({
+        "status": if empty { "EMPTY" } else { "VALID" },
+        "schema_version": get(doc, "schema_version"),
+        "market": get(doc, "market"),
+        "data_date": get(doc, "data_date"),
+        "asof": get(doc, "asof"),
+        "source_unit": get(doc, "source_unit"),
+        "universe_count": get(doc, "universe_count"),
+        "covered_count": get(doc, "covered_count"),
+        "sectors": get(doc, "sectors"),
+        "freshness": "unknown",
+        "blank_reason": if empty { json!("업종 수급 스냅샷의 수급 확보 종목 0 — 그 세션 투자자 수급이 아직 적재되지 않음") } else { Value::Null },
+        "error": null,
+    })
+}
+
+/// A `VALID` sector flow section judged against the last completed KR session the desk knows
+/// (`briefing_session.session_date`, basis `LATEST_COMPLETED_KR_SESSION` — the same anchor the
+/// interpretation brief is called stale against): older `data_date` = `STALE` with both dates in
+/// the reason. Without a session date nothing is judged (`freshness` stays `unknown`).
+pub fn judge_sector_flow(section: &mut Value, session_date: Option<&str>) {
+    let Some(map) = section.as_object_mut() else {
+        return;
+    };
+    if map.get("status").and_then(Value::as_str) != Some("VALID") {
+        return;
+    }
+    let (Some(day), Some(session)) = (map.get("data_date").and_then(Value::as_str), session_date)
+    else {
+        return;
+    };
+    if day < session {
+        let reason = format!(
+            "업종 수급 기준일 {day} < 완료된 국장 세션 {session} — 업종 수급 작업(평일 19:40·22:10)이 그 세션을 아직 쓰지 않음(다음 실행 전 또는 실패)"
+        );
+        map.insert("status".into(), json!("STALE"));
+        map.insert("freshness".into(), json!("stale"));
+        map.insert("blank_reason".into(), json!(reason));
+    } else {
+        map.insert("freshness".into(), json!("fresh"));
+    }
+    map.insert("session_date".into(), json!(session));
+}
+
 /// `common.scan_freshness(_age_minutes(created_at_utc, now))`.
 pub fn scan_freshness(created_at: Option<&Value>, now_us: i64) -> &'static str {
     let Some(at) = super::super::py::parse_iso_or_none(created_at) else {

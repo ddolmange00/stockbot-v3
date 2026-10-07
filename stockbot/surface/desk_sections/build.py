@@ -51,7 +51,6 @@ LEGACY_FROZEN_SECTIONS: tuple[str, ...] = (
     "watchlist",
     "candidates",
     "sector_rs",
-    "sector_flow",
     "market_flow_analysis",
     "intake_funnel",
     "watchlist_disclosures",
@@ -60,7 +59,9 @@ LEGACY_FROZEN_SECTIONS: tuple[str, ...] = (
     "interpretation",
 )
 
-#: Sections the Rust desk projects (``legacy_import::desk_projection``).
+#: Sections the Rust desk projects (``legacy_import::desk_projection``). ``sector_flow`` moved here
+#: from :data:`LEGACY_FROZEN_SECTIONS` when its producer came back (``data_jobs/sector_flow.py`` →
+#: ``data/observe/sector_flow_snapshot_KR.json``); a seeded row of that name is no longer read.
 PROJECTED_SECTIONS: tuple[str, ...] = (
     "system",
     "producer_roots",
@@ -80,6 +81,7 @@ PROJECTED_SECTIONS: tuple[str, ...] = (
     "kr_earnings",
     "kr_macro_calendar",
     "section_health",
+    "sector_flow",
 )
 
 

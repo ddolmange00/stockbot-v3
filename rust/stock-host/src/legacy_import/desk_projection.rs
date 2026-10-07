@@ -15,7 +15,8 @@
 //! | `us_market` | `us_market_brief.json` + the `us_futures`/`us_realtime` observations |
 //! | `macro_release_analysis` | `macro_releases.sqlite3` ([`macro_release`]) |
 //! | `public_figure_posts` | `public_figure_posts.sqlite3` + `public_figure_digest_cache/` ([`figures`]) |
-//! | `market_flows`, `briefing_session` | `market_context_fallback.json` + the frozen scan/sector sections |
+//! | `market_flows`, `briefing_session` | `market_context_fallback.json` + `sector_flow` + the frozen scan/sector RS sections |
+//! | `sector_flow` | `data/observe/sector_flow_snapshot_KR.json` (`sector_flow.v1`, live producer `scripts/ops/data_jobs/sector_flow.py`), judged against `briefing_session.session_date` ([`files::sector_flow`]) |
 //! | `market_briefs` | the brief store index (`reports`, body-checked) + the `kr_calendar` observation |
 //! | `system` | `kill_switch.json`, `entry_pause.json` + the `job_facts` observation |
 //! | `kr_index_live`, `kr_night_live`, `tokenized_markets`, `external_position_consensus` | their observation (the collected axis value) |
@@ -70,7 +71,7 @@ type CacheSection = (
 pub const DEFAULT_SOURCE: &str = "stock_host::legacy_import::desk_projection";
 
 /// The sections this module projects.
-pub const PROJECTED: [&str; 18] = [
+pub const PROJECTED: [&str; 19] = [
     "system",
     "producer_roots",
     "market_briefs",
@@ -89,16 +90,20 @@ pub const PROJECTED: [&str; 18] = [
     "kr_earnings",
     "kr_macro_calendar",
     "section_health",
+    "sector_flow",
 ];
 
 /// The sections seeded once from the last legacy export (their producer is retired).
-pub const FROZEN: [&str; 12] = [
+///
+/// `sector_flow` left this list when its producer came back (`scripts/ops/data_jobs/sector_flow.py`,
+/// d20d5bf6): a `LEGACY_FROZEN` row of that name still in the store is no longer imported
+/// ([`super::desk_sections::import_store`] reads only these names) — the projection owns the name.
+pub const FROZEN: [&str; 11] = [
     "positions",
     "auto",
     "watchlist",
     "candidates",
     "sector_rs",
-    "sector_flow",
     "market_flow_analysis",
     "intake_funnel",
     "watchlist_disclosures",
@@ -127,7 +132,7 @@ pub fn retired_reason(name: &str) -> String {
         "watchlist" => "구 Python 관심종목 목록(data/state/watchlist.json, 쓰기 경로 legacy 전용)",
         "candidates" | "intake_funnel" => "구 Python 국장 표시 스캔",
         "sector_rs" => "구 Python 스캔의 국장 섹터 RS",
-        "sector_flow" | "market_flow_analysis" => "구 Python 스캔의 섹터 수급·수급 분석",
+        "market_flow_analysis" => "구 Python 스캔의 섹터 수급·수급 분석",
         "watchlist_disclosures" => "구 Python 관심종목 공시 수집",
         "external_context_features" | "benchmark_race" | "interpretation" => {
             "구 Python 표면 export"
@@ -181,6 +186,8 @@ const MINUTE_US: i64 = 60_000_000;
 pub struct Inputs<'a> {
     /// `<root>/data/state`.
     pub state_dir: &'a Path,
+    /// `<root>/data/observe` (the live sector flow snapshot).
+    pub observe_dir: &'a Path,
     /// The poll instant, µs since the epoch.
     pub now_us: i64,
     /// The frozen sections, as digested.
@@ -288,6 +295,7 @@ impl Projector {
     fn compute(&mut self, inputs: Inputs<'_>) -> BTreeMap<String, Value> {
         let Inputs {
             state_dir,
+            observe_dir,
             now_us,
             frozen,
             observations,
@@ -320,13 +328,24 @@ impl Projector {
             Some(value) if truthy(&value) => Some(value),
             _ => frozen_field("sector_rs", "asof"),
         };
+        // The live sector flow snapshot: one of the session anchors, then judged against the session.
+        let (_, sector_flow_read) = self.files.read(&observe_dir.join(files::SECTOR_FLOW_FILE));
+        let mut sector_flow = files::sector_flow(&sector_flow_read);
+        let sector_flow_date = sector_flow
+            .get("data_date")
+            .filter(|v| v.is_string())
+            .cloned();
         let session = files::briefing_session(
             &context,
             frozen_field("candidates", "trading_date").as_ref(),
             &flows,
-            frozen_field("sector_flow", "data_date").as_ref(),
+            sector_flow_date.as_ref(),
             sector_rs_date.as_ref(),
             frozen_field("intake_funnel", "trading_date").as_ref(),
+        );
+        files::judge_sector_flow(
+            &mut sector_flow,
+            session.get("session_date").and_then(Value::as_str),
         );
         let session_date = match session.get("session_date") {
             Some(Value::String(date)) if !date.is_empty() => date.clone(),
@@ -419,6 +438,7 @@ impl Projector {
         }
         out.insert("briefing_session".into(), session);
         out.insert("market_flows".into(), flows);
+        out.insert("sector_flow".into(), sector_flow);
 
         // ── one cache each ──
         let minute = now_us.div_euclid(MINUTE_US);

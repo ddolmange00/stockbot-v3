@@ -9,6 +9,12 @@
 //!   from a legacy export that carries the Python sections;
 //! * a changed source re-projects its section only; the store heartbeat re-dates cutoff-dated
 //!   sections; a damaged cache is that section's `BROKEN`, not the others'.
+//!
+//! `sector_flow` has no Python projection to match: it was a frozen section until its producer
+//! came back (`scripts/ops/data_jobs/sector_flow.py`), and is projected here from the live
+//! snapshot (`sources/observe/sector_flow_snapshot_KR.json`, dated like the frozen row it replaces
+//! so the `briefing_session` anchors still equal the Python ones). It is checked on its own
+//! ([`the_live_sector_flow_snapshot_replaces_the_frozen_row`]).
 
 #[path = "support/legacy_repo.rs"]
 mod legacy_repo;
@@ -27,6 +33,8 @@ use stock_host::surface_http::models::{self, Context, ModelOutput};
 
 /// The Python reference's default envelope `source`.
 const PYTHON_SOURCE: &str = "stockbot.surface.desk_sections";
+/// The section projected from the live producer since it left `FROZEN` (no Python projection).
+const SECTOR_FLOW: &str = "sector_flow";
 
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/desk_projection")
@@ -54,11 +62,13 @@ fn copy_tree(from: &Path, to: &Path) {
 }
 
 /// `<root>/data/state` from `sources/state`, with the two SQLite stores built from their JSON
-/// rows exactly as `gen_expected.py` builds them.
+/// rows exactly as `gen_expected.py` builds them, and `<root>/data/observe` from
+/// `sources/observe` (the live sector flow snapshot — not a `gen_expected.py` input).
 fn install_state(root: &Path) {
     let sources = fixtures().join("sources");
     let state = root.join("data").join("state");
     copy_tree(&sources.join("state"), &state);
+    copy_tree(&sources.join("observe"), &root.join("data").join("observe"));
     let macro_db = Connection::open(state.join("macro_releases.sqlite3")).unwrap();
     macro_db
         .execute_batch(
@@ -196,6 +206,12 @@ fn store_inputs(expected: &Value) -> (Map<String, Value>, Map<String, Value>) {
 /// brief-store error paths (`\` on Windows Python).
 fn normalized(name: &str, section: &Value) -> Value {
     let mut section = section.clone();
+    // `sector_flow` is the Rust projection's own (no Python counterpart): checked on its own.
+    if name == "section_health"
+        && let Some(map) = section.as_object_mut()
+    {
+        map.remove(SECTOR_FLOW);
+    }
     // By design the Rust index states every frozen section `RETIRED_PRODUCER` (its producer is
     // retired), where the Python job restated the seed's health.
     if name == "section_health"
@@ -313,7 +329,10 @@ fn every_projected_section_equals_the_python_projection() {
         let projected = importer.desk_projection();
         let python = case["sections"].as_object().unwrap();
         assert_eq!(
-            projected.keys().collect::<Vec<_>>(),
+            projected
+                .keys()
+                .filter(|name| *name != SECTOR_FLOW)
+                .collect::<Vec<_>>(),
             python.keys().collect::<Vec<_>>(),
             "{case_name}: section names"
         );
@@ -335,7 +354,16 @@ fn every_projected_section_equals_the_python_projection() {
 
 /// The legacy export the Python job would have written from the same inputs: the frozen
 /// sections, the Python sections and the export cutoff dating every section without a time.
-fn python_export(expected: &Value, case: &str, cutoff: &str, state_dir: &Path) -> Value {
+///
+/// `sector_flow` is no longer a frozen section: the export carries the section the projection
+/// built (`sector_flow`, from the live snapshot) in place of the store's stale frozen row.
+fn python_export(
+    expected: &Value,
+    case: &str,
+    cutoff: &str,
+    state_dir: &Path,
+    sector_flow: &Value,
+) -> Value {
     let (frozen, _) = store_inputs(expected);
     let mut document = Map::new();
     document.insert("schema_version".into(), json!("surface_snapshot.v1"));
@@ -343,6 +371,7 @@ fn python_export(expected: &Value, case: &str, cutoff: &str, state_dir: &Path) -
     for (name, section) in frozen {
         document.insert(name, section);
     }
+    document.insert(SECTOR_FLOW.into(), sector_flow.clone());
     for (name, section) in expected["cases"][case]["sections"].as_object().unwrap() {
         let mut section = section.clone();
         // The index as the Rust store path states it (frozen = `RETIRED_PRODUCER`, by design).
@@ -398,15 +427,9 @@ fn the_projection_gives_the_python_export_digest_and_read_models() {
     let repo = LegacyRepo::full("desk-projection-models");
     install_state(repo.root());
     let state_dir = repo.state_dir();
-    // The legacy path: the export the Python job would have written.
-    let export = python_export(&expected, case, cutoff, &state_dir);
-    std::fs::write(repo.path(SourceId::SurfaceSnapshot), export.to_string()).unwrap();
-    let mut from_file = Importer::new(repo.root());
-    from_file.poll_at(now);
-    let file_digest = format!("{:#?}", from_file.sources.surface.outcome.loaded().unwrap());
-    let file_models = models_of(&from_file, now);
     // The store path: frozen rows + observations, everything else projected.
-    repo.remove(SourceId::SurfaceSnapshot);
+    // No legacy export while the store path is read (the store's presence decides anyway).
+    let _ = std::fs::remove_file(repo.path(SourceId::SurfaceSnapshot));
     let (frozen, mut observations) = store_inputs(&expected);
     let facts = observations["job_facts"].to_string().replace(
         "{state_dir}",
@@ -429,6 +452,16 @@ fn the_projection_gives_the_python_export_digest_and_read_models() {
         "{:#?}",
         from_store.sources.surface.outcome.loaded().unwrap()
     );
+    let store_models = models_of(&from_store, now);
+    let sector_flow = from_store.desk_projection()[SECTOR_FLOW].clone();
+    // The legacy path: the export the Python job would have written (no store).
+    std::fs::remove_file(repo.root().join(REL_PATH)).unwrap();
+    let export = python_export(&expected, case, cutoff, &state_dir, &sector_flow);
+    std::fs::write(repo.path(SourceId::SurfaceSnapshot), export.to_string()).unwrap();
+    let mut from_file = Importer::new(repo.root());
+    from_file.poll_at(now);
+    let file_digest = format!("{:#?}", from_file.sources.surface.outcome.loaded().unwrap());
+    let file_models = models_of(&from_file, now);
     // The digest keeps whole the sections whose projection carries the producer name as their
     // default source; the two producers differ by design — compare with it neutralised.
     let neutral = |text: &str| {
@@ -436,7 +469,7 @@ fn the_projection_gives_the_python_export_digest_and_read_models() {
             .replace(PYTHON_SOURCE, "<default>")
     };
     assert_eq!(neutral(&store_digest), neutral(&file_digest), "digest");
-    for ((name, left), (_, right)) in models_of(&from_store, now).into_iter().zip(file_models) {
+    for ((name, left), (_, right)) in store_models.into_iter().zip(file_models) {
         let (left, right) = (neutral(&left.to_string()), neutral(&right.to_string()));
         assert_eq!(left, right, "read model {name}");
     }
@@ -522,6 +555,117 @@ fn the_heartbeat_dates_the_sections_without_a_time_of_their_own() {
     assert_eq!(
         digest.generated_at_utc,
         Some(json!("2026-09-23T03:02:00+00:00"))
+    );
+}
+
+#[test]
+fn the_live_sector_flow_snapshot_replaces_the_frozen_row() {
+    let expected = expected();
+    let case = &expected["cases"]["full_a"];
+    let (repo, mut importer) = projected_for(case, &expected, "desk-sector-flow");
+    let now = parse_iso_text(case["now"].as_str().unwrap()).unwrap();
+    // The store still holds a `LEGACY_FROZEN` `sector_flow` row (`sources/store.json`, rows
+    // "반도체"·"2차전지"): it is not imported; the section is the live snapshot's, rows whole.
+    let store = read_json(&fixtures().join("sources/store.json"));
+    assert!(store["frozen"].get(SECTOR_FLOW).is_some());
+    assert!(!FROZEN.contains(&SECTOR_FLOW));
+    let projected = &importer.desk_projection()[SECTOR_FLOW];
+    let rows = projected["sectors"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(
+        rows.iter()
+            .map(|row| (row["sector"].as_str().unwrap(), row["board"].clone()))
+            .collect::<Vec<_>>(),
+        [
+            ("전기·전자", json!("KOSPI")),
+            ("전기·전자", json!("KOSDAQ")),
+            ("화학", Value::Null)
+        ]
+    );
+    assert!(
+        rows[2]["board_blank_reason"]
+            .as_str()
+            .unwrap()
+            .contains("갈림")
+    );
+    // data_date 2026-09-19 < the completed session 2026-10-02: STALE, both dates in the reason.
+    assert_eq!(projected["status"], "STALE");
+    assert_eq!(projected["health"], "STALE");
+    assert_eq!(projected["session_date"], "2026-10-02");
+    assert!(
+        projected["blank_reason"]
+            .as_str()
+            .unwrap()
+            .contains("2026-09-19 < 완료된 국장 세션 2026-10-02")
+    );
+    let digest = importer.sources.surface.outcome.loaded().unwrap();
+    assert_eq!(
+        digest.field("section_health", SECTOR_FLOW),
+        Some(&json!("STALE"))
+    );
+    assert_eq!(
+        digest.field(SECTOR_FLOW, "sectors").unwrap()[1]["board"],
+        "KOSDAQ"
+    );
+    assert_eq!(
+        importer.desk_projection()["briefing_session"]["anchor_dates"][SECTOR_FLOW],
+        "2026-09-19"
+    );
+    // The read model shows it as the live producer's, not a retired one.
+    let ctx = Context::new(&importer, &FixedProcess::gone(), now);
+    let names = NameIndex::build(
+        &importer.sources.kr_master.outcome,
+        &importer.sources.us_master.outcome,
+    );
+    let view = View::new(&ctx, &names);
+    let model = briefing::sector_flow(&view).data;
+    assert_eq!(model["sector_flows"]["state"]["health"], "STALE");
+    assert_eq!(model["sector_flows"]["sectors"][0]["board"], "KOSPI");
+    assert_eq!(model["sector_flows"]["source_unit"], "KRW");
+
+    // The session's own cross-section arrives: LIVE.
+    let path = repo
+        .root()
+        .join("data/observe/sector_flow_snapshot_KR.json");
+    let mut current = read_json(&path);
+    current["data_date"] = json!("2026-10-02");
+    current["asof"] = json!("2026-10-02T10:40:00+00:00");
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::write(&path, current.to_string()).unwrap();
+    assert!(importer.poll_at(now).contains(SourceId::SurfaceSnapshot));
+    let projected = &importer.desk_projection()[SECTOR_FLOW];
+    assert_eq!(projected["status"], "VALID");
+    assert_eq!(projected["health"], "LIVE");
+    assert_eq!(projected["freshness"], "fresh");
+
+    // Damaged: BROKEN with the reason, no rows.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::write(&path, "{ not json").unwrap();
+    importer.poll_at(now);
+    let projected = &importer.desk_projection()[SECTOR_FLOW];
+    assert_eq!(projected["health"], "BROKEN");
+    assert_eq!(projected["sectors"], Value::Null);
+    assert!(projected["error"].as_str().unwrap().contains("손상"));
+
+    // Another schema: a contract violation, not rows shown as current.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    current["schema_version"] = json!("sector_flow.v2");
+    std::fs::write(&path, current.to_string()).unwrap();
+    importer.poll_at(now);
+    assert_eq!(importer.desk_projection()[SECTOR_FLOW]["health"], "BROKEN");
+
+    // No file at all (the empty root): PENDING with the reason, never an empty LIVE.
+    let empty = &expected["cases"]["empty"];
+    let (_repo, importer) = projected_for(empty, &expected, "desk-sector-flow-empty");
+    let projected = &importer.desk_projection()[SECTOR_FLOW];
+    assert_eq!(projected["status"], "PENDING");
+    assert_eq!(projected["health"], "PENDING");
+    assert_eq!(projected["sectors"], Value::Null);
+    assert!(
+        projected["blank_reason"]
+            .as_str()
+            .unwrap()
+            .contains("아직 쓰지 않음")
     );
 }
 

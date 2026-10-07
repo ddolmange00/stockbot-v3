@@ -817,6 +817,7 @@ impl Importer {
         );
         // Last: the desk projection reads the control files and the brief index polled above.
         let state_dir = root.join("data").join("state");
+        let observe_dir = root.join("data").join("observe");
         note(
             SourceId::SurfaceSnapshot,
             poll_surface(
@@ -825,6 +826,7 @@ impl Importer {
                 &mut self.desk,
                 desk_sections::ProjectionSources {
                     state_dir: &state_dir,
+                    observe_dir: &observe_dir,
                     now_us,
                     kill_switch: &sources.kill_switch.outcome,
                     entry_pause: &sources.entry_pause.outcome,
