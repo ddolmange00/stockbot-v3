@@ -21,11 +21,13 @@
 | ``dart_ds005`` 유무상증자결정 | RIGHTS(``piic_`` 칸, 위 규칙) + BONUS_ISSUE(``fric_`` 칸, 신주배정기준일) — 한 공시 두 행(``action_id`` 끝 ``:piic``/``:fric``) | 무상 증자전 주식수 = 유상 증자전 + 유상 신주 |
 | ``dart_ds005`` 회사분할결정 | SPINOFF(``ex_sm_r`` 이 인적분할일 때만) | 비율·날짜 없음(존속 분할비율 칸이 없다) |
 | ``dart_ds005`` ``DART_I:주식분할결정``·``주식병합결정``(거래소공시 목록, 세부 API 없음) | 행 없음 | 비율 칸이 없다 — 예탁원 액면교체 행과의 **교차 확인** 재료(:func:`split_filing_crosscheck`) |
+| ``dart_ds005`` ``DART_I:현금현물배당결정``(거래소공시 원문 표, ``providers.kr.dart_dividend``) | DIVIDEND(보통주 종목, ``배당종류`` 가 현금배당일 때만) | 1주당 배당금 보통주식(원, KRW) · 배당기준일 · 배당금지급 예정일자 — ex_date 없음(KR 배당락일 = 기준일 전 거래일, 거래소 달력을 가진 읽는 쪽이 정한다). 종류주식 배당금은 종목(우선주 클래스)을 공시가 말하지 않아 행 없음(예탁원 행이 클래스별로 있다) |
 | ``kis_ksd`` 액면교체 | SPLIT / REVERSE_SPLIT | ``inter_bf_face_amt``·``inter_af_face_amt`` · 변경상장일 ``list_dt``(효력일) · 기준일 ``record_date`` |
 | ``kis_ksd`` 무상증자 | BONUS_ISSUE | 증자전 ``tot_issue_stk_qty`` + 신주 ``issue_stk_qty`` · 권리락일 ``right_dt`` · 기준일 ``record_date`` |
 | ``kis_ksd`` 유상증자 | RIGHTS | 확정발행가 ``fix_price``(원, "0" = 미확정 → 금액 없음) · 권리락일 ``right_dt`` · 기준일 · 비율 = 증자전 ``tot_issue_stk_qty`` + 신주 ``issue_stk_qty`` — 신주 수가 1주당 배정 % ``fix_rate`` 와 맞을 때만(최종 발행 수면 비율 없음, :data:`KSD_RIGHTS_ALLOCATION_FLOOR`) |
 | ``kis_ksd`` 자본감소 | CAPITAL_REDUCTION | 상장일 ``list_dt``(효력일) · 기준일 — 비율 없음(감자율은 반올림된 주주 1주당 배수) |
 | ``kis_ksd`` 합병·분할(회사분할·분할합병) | SPINOFF | 변경상장일 ``list_dt`` · 기준일 — 비율 없음(재상장 기준가는 시초가 결정) |
+| ``kis_ksd`` 배당 | DIVIDEND(그 행의 종목 = 클래스별) | 기준일 ``record_date`` · 1주당 배당금 ``per_sto_divi_amt``(원, KRW — ``0``·빈칸 = 아직 모름, 금액 없음) · 지급일 ``divi_pay_dt`` — ex_date 없음(위 DART 와 같은 이유). 주식배당(``stk_divi_rate`` > 0)은 행 없음 + 사유(주식수 비율 원천 미확정) |
 | ``kis_us_rights`` | DIVIDEND · DELIST | ``ca_title``·``div_lock_dt``(배당락)·``record_dt``·``pay_dt``·``delist_dt`` · 공표 ``anno_dt`` |
 | ``massive_ca``(``/stocks/v1/splits``·``/stocks/v1/dividends``) | SPLIT / REVERSE_SPLIT · BONUS_ISSUE(``stock_dividend``) · DIVIDEND | ``split_from``·``split_to``·``execution_date``·``adjustment_type`` · ``cash_amount``·``currency``·``ex_dividend_date``·``record_date``·``pay_date`` |
 | ``tiingo_actions``(Tiingo EOD 행의 ``splitFactor``·``divCash``) | SPLIT / REVERSE_SPLIT(주식수 비율로 읽히는 계수만) · DIVIDEND(배당락일만 — 통화를 말하지 않아 금액 없음) | ``splitFactor`` = 이후:이전 · ``date`` = ex-date |
@@ -118,9 +120,12 @@ CORPORATE_ACTION_COLUMNS = (
 MASSIVE_SOURCE_ID = "massive_ca"
 TIINGO_SOURCE_ID = "tiingo_actions"
 #: 이 정규화기의 판 — 같은 원천 이벤트를 다르게 읽게 되는 변경마다 올린다(commit job 이 계보에 남긴다).
-NORMALIZER_VERSION = "ca-normalize.2026-10-04.2"
+NORMALIZER_VERSION = "ca-normalize.2026-10-07.1"
 #: DART 거래소공시(``pblntf_ty=I``) 목록에서 온 주식분할·병합 결정 — 세부 API 가 없어 비율이 없다.
 DART_SPLIT_FILING_PREFIX = "DART_I:"
+#: 거래소공시 현금ㆍ현물배당결정(원문 표를 읽은 사건) — ``DART_I:<정규화 종류명>``.
+DART_DIVIDEND_FILING_KIND = "DART_I:현금현물배당결정"
+DART_DIVIDEND_FILING_KINDS = (DART_DIVIDEND_FILING_KIND, "DART_I:현금배당결정")
 #: 행 사이 비교에서 빼는 칸(행 식별·계보) — 나머지가 같으면 같은 원장 행이다.
 _LINEAGE_COLUMNS = ("action_row_id", "revision", "supersedes")
 #: Int64 한도 — 정확 정수 쌍이 이것을 넘으면 행을 만들지 않는다(근사 금지).
@@ -360,8 +365,54 @@ def _dart_bonus(
     )
 
 
+def _krw(text: Any) -> tuple[int, int, str] | None:
+    """원 단위 금액 칸 → (raw, scale, "KRW"). ``0``·빈칸·숫자 아님 = None(아직 모르는 금액은 0 이 아니다)."""
+    value = parse_decimal(text)
+    if value is None or value <= 0:
+        return None
+    cash = _cash(value)
+    return (cash[0], cash[1], "KRW") if cash else None
+
+
+def _dart_dividend(
+    event: Mapping[str, Any], payload: Mapping[str, Any], out: NormalizedActions
+) -> None:
+    """거래소공시 현금ㆍ현물배당결정 → 보통주 DIVIDEND 한 행. 칸 = 원문 표를 읽은 것(``providers.kr.dart_dividend``)."""
+    status = payload.get("detail_status")
+    if status != "PRESENT":
+        out.skipped[f"dart_ds005:현금ㆍ현물배당결정: 원문 {status} — 조건 없음"] += 1
+        return
+    d = (payload.get("detail") or [{}])[0]
+    kind = str(d.get("dividend_type") or "")
+    if "현금" not in kind:
+        out.skipped[f"dart_ds005:현금ㆍ현물배당결정: 배당종류 {kind or '?'} — 현금배당 아님"] += 1
+        return
+    if d.get("dps_preferred"):
+        out.skipped[
+            "dart_ds005:현금ㆍ현물배당결정: 종류주식 배당금 — 어느 클래스인지 공시가 말하지 않아 행 없음(예탁원 행)"
+        ] += 1
+    cash = _krw(d.get("dps_common"))
+    if cash is None:
+        out.skipped[
+            "dart_ds005:현금ㆍ현물배당결정: 보통주식 1주당 배당금 없음(-) — 보통주 행 없음"
+        ] += 1
+        return
+    out.rows.append(
+        corporate_action_row(
+            **_event_base(event),
+            action_kind="DIVIDEND",
+            record_date=d.get("record_date"),
+            pay_date=d.get("pay_date"),
+            cash=cash,
+        )
+    )
+
+
 def _dart(event: Mapping[str, Any], payload: Mapping[str, Any], out: NormalizedActions) -> None:
     source_kind = str(event.get("source_event_kind") or "")
+    if source_kind in DART_DIVIDEND_FILING_KINDS:
+        _dart_dividend(event, payload, out)
+        return
     if source_kind.startswith(DART_SPLIT_FILING_PREFIX):
         out.skipped[
             "dart_ds005:주식분할·병합 결정(거래소공시): 비율 칸 없음 — 예탁원 액면교체와 교차 확인만"
@@ -563,6 +614,25 @@ def _ksd(event: Mapping[str, Any], payload: Mapping[str, Any], out: NormalizedAc
             out.skipped["kis_ksd:merger-split: 날짜 칸 없음"] += 1
             return
         row = corporate_action_row(**base, action_kind="SPINOFF", ex_date=ex, record_date=record)
+    elif kind == "dividend":
+        record = parse_day(r.get("record_date"))
+        if record is None:
+            out.skipped["kis_ksd:dividend: 기준일 없음"] += 1
+            return
+        stock_rate = parse_decimal(r.get("stk_divi_rate"))
+        if stock_rate is not None and stock_rate > 0:
+            out.skipped["kis_ksd:dividend: 주식배당 — 주식수 비율 원천 미확정, 행 없음"] += 1
+            return
+        cash = _krw(r.get("per_sto_divi_amt"))
+        if cash is None:
+            out.counts["DIVIDEND:amount_unknown"] += 1  # 1주당 배당금 아직 0(미정) — 금액 없는 행
+        row = corporate_action_row(
+            **base,
+            action_kind="DIVIDEND",
+            record_date=record,
+            pay_date=parse_day(r.get("divi_pay_dt")),
+            cash=cash,
+        )
     else:
         out.skipped[f"kis_ksd:{kind}: 가격 기준 원장 대상 아님(이번 범위)"] += 1
         return
@@ -941,6 +1011,8 @@ def split_filing_crosscheck(
 
 __all__ = [
     "CORPORATE_ACTION_COLUMNS",
+    "DART_DIVIDEND_FILING_KIND",
+    "DART_DIVIDEND_FILING_KINDS",
     "DART_SPLIT_FILING_PREFIX",
     "MASSIVE_SOURCE_ID",
     "NORMALIZER_VERSION",

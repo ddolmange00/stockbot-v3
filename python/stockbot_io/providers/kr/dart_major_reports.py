@@ -47,6 +47,13 @@
   (``주식분할결정``·``주식병합결정``, 정정 표지 허용)와 **정확히** 같은 행만 사건으로 남긴다(``source_event_kind`` =
   ``DART_I:<종류>``, 세부 API 없음 → ``NOT_AVAILABLE``·DEGRADED). 액면분할·병합은 DS005 36종에 없다. 이름에 ``주식분할``·
   ``주식병합`` 이 들어 있지만 표와 다른 행은 이름별 건수로만 남긴다(표기 확인용 — 짐작으로 맞추지 않는다).
+* ``dividend_filings`` — 같은 거래소공시 목록에서 ``현금ㆍ현물배당결정``(:data:`dart_dividend.DIVIDEND_FILING_TYPES`)
+  행을 사건으로 남기고(``source_event_kind`` = ``DART_I:현금현물배당결정``), 세부 API 가 없으므로 공시서류 원본
+  (``document.xml``, 접수번호마다 호출 하나)을 받아 표를 읽는다(:func:`dart_dividend.dividend_decision`). payload ``detail`` =
+  ``[읽은 칸]`` · ``cells`` = 표 행 글자(파서가 바뀌어도 다시 받지 않고 다시 읽는다) · ``detail_status`` = ``PRESENT``(읽음) ·
+  ``UNPARSED``(원문은 받았으나 배당기준일·1주당 배당금 칸을 못 찾음, ``parse_status`` 로 이유) · ``ATTACHMENT_ONLY``(첨부만
+  바뀐 판 — 원문을 부르지 않음) · ``MISSING``(원문 호출 실패·예산 소진). 이름에 ``배당결정`` 이 있으나 표와 다른 행은
+  이름별 건수.
 
 판단 권한 0 — 분류·호재/악재 판정·점수 없음.
 """
@@ -64,10 +71,11 @@ from typing import Any
 from ...normalize.events import event_row
 from ..base import CallBudget, ProviderError, RawBatch, RawPayload, RawRequest, payload_sha256
 from ..symbols import resolve_canonical
+from . import dart_dividend
 from .dart_client import MAX_LIST_DAYS, DartClient, parse_dart_date, yyyymmdd
 
 PROVIDER_ID = "dart_ds005"
-PROVIDER_VERSION = "1.2.0"
+PROVIDER_VERSION = "1.3.0"
 EVENT_KIND = "MAJOR_REPORT"
 LIST_TYPE = "B"
 KST = timezone(timedelta(hours=9))
@@ -86,7 +94,9 @@ MISSING = "MISSING"
 SUPERSEDED = "SUPERSEDED"
 ATTACHMENT_ONLY = "ATTACHMENT_ONLY"
 NOT_AVAILABLE = "NOT_AVAILABLE"
-DETAIL_STATUSES = (PRESENT, MISSING, SUPERSEDED, ATTACHMENT_ONLY, NOT_AVAILABLE)
+#: 배당결정 원문을 받았으나 표에서 배당기준일·1주당 배당금을 못 찾음(``detail[0].parse_status``).
+UNPARSED = "UNPARSED"
+DETAIL_STATUSES = (PRESENT, MISSING, SUPERSEDED, ATTACHMENT_ONLY, NOT_AVAILABLE, UNPARSED)
 
 #: DS005 세부 API 36종 — (endpoint, 보고서 종류). OpenDART 개발가이드 DS005 목록
 #: (https://opendart.fss.or.kr/guide/main.do?apiGrpCd=DS005, 2026-10-03 확인: 36종, 요청 URL
@@ -208,9 +218,13 @@ class ReportClass:
     def source_event_kind(self) -> str:
         if self.endpoint:
             return f"DS005:{self.endpoint}"
-        if self.key in SPLIT_FILING_BY_KEY:
+        if self.key in SPLIT_FILING_BY_KEY or self.key in DIVIDEND_FILING_BY_KEY:
             return f"DART_I:{self.key}"
         return f"DART_B:{self.key}"
+
+    @property
+    def dividend(self) -> bool:
+        return self.endpoint is None and self.key in DIVIDEND_FILING_BY_KEY
 
 
 def report_body(report_nm: str) -> tuple[str, list[str]]:
@@ -254,6 +268,25 @@ def classify_split_filing(report_nm: str) -> ReportClass | None:
     return ReportClass(None, name, key, bool(tags), any("첨부" in tag for tag in tags), False)
 
 
+#: 정규화한 종류 → 원문 종류(거래소공시 현금ㆍ현물배당결정).
+DIVIDEND_FILING_BY_KEY = {_key(name): name for name in dart_dividend.DIVIDEND_FILING_TYPES}
+
+
+def classify_dividend_filing(report_nm: str) -> ReportClass | None:
+    """거래소공시 보고서명 → 현금ㆍ현물배당결정이면 :class:`ReportClass`(``endpoint`` = None), 아니면 None."""
+    body, tags = report_body(report_nm)
+    key = _key(body)
+    name = DIVIDEND_FILING_BY_KEY.get(key)
+    if name is None:
+        return None
+    return ReportClass(None, name, key, bool(tags), any("첨부" in tag for tag in tags), False)
+
+
+def classify_exchange_filing(report_nm: str) -> ReportClass | None:
+    """거래소공시 목록 행 → 주식분할·병합 결정 또는 현금ㆍ현물배당결정."""
+    return classify_split_filing(report_nm) or classify_dividend_filing(report_nm)
+
+
 def report_type(report_nm: str) -> tuple[str, str, bool] | None:
     """보고서명 → (endpoint, 종류, 정정 표지 여부). DS005 36종이 아니면 None(세부 없는 종류도 None)."""
     found = classify_report(report_nm)
@@ -263,7 +296,12 @@ def report_type(report_nm: str) -> tuple[str, str, bool] | None:
 
 
 def detail_status(found: ReportClass, rm: str, detail: Sequence[Any] | None) -> str:
-    """잇지 못한 행의 사유 — 세부가 있으면 PRESENT, 그 밖은 위 모듈 설명의 순서로."""
+    """잇지 못한 행의 사유 — 세부가 있으면 PRESENT, 그 밖은 위 모듈 설명의 순서로. 배당결정 = 원문을 읽었으면 PRESENT,
+    받았으나 못 읽었으면 UNPARSED, 첨부만 바뀐 판 ATTACHMENT_ONLY, 그 밖 MISSING."""
+    if found.dividend:
+        if detail is not None:
+            return PRESENT if detail[0].get("parse_status") == "PARSED" else UNPARSED
+        return ATTACHMENT_ONLY if found.attachment else MISSING
     if found.endpoint is None:
         return NOT_AVAILABLE
     if detail is not None:
@@ -313,6 +351,7 @@ class DartMajorReportsProvider:
         now_ns: Callable[[], int] = time.time_ns,
         endpoints: Collection[str] | None = None,
         split_filings: bool = False,
+        dividend_filings: bool = False,
     ) -> None:
         if not 1 <= days <= MAX_DAYS:
             raise ProviderError(f"days 는 1~{MAX_DAYS} 이어야 한다: {days}")
@@ -329,6 +368,7 @@ class DartMajorReportsProvider:
         self._now_ns = now_ns
         self.endpoints = frozenset(endpoints) if endpoints is not None else None
         self.split_filings = split_filings
+        self.dividend_filings = dividend_filings
         #: 부르지 못한 세부·목록과 사유.
         self.failures: list[str] = []
 
@@ -351,11 +391,17 @@ class DartMajorReportsProvider:
         last = date.fromisoformat(request.date_iso)
         #: (회사, endpoint) → [가장 이른 창 시작, 정정 판 있음, 본문판 있음].
         wanted: dict[tuple[str, str], list[Any]] = {}
+        documents: list[str] = []
         for start, end in self.windows(request):
             listing = self._list(start, end)
             payloads.append(listing)
-            if self.split_filings:
-                payloads.append(self._split_list(start, end))
+            if self.split_filings or self.dividend_filings:
+                exchange = self._split_list(start, end)
+                payloads.append(exchange)
+                for row in exchange.body["list"]:
+                    found = classify_dividend_filing(str(row.get("report_nm") or ""))
+                    if found is not None and not found.attachment:
+                        documents.append(str(row.get("rcept_no") or "").strip())
             for row in listing.body["list"]:
                 found = classify_report(str(row.get("report_nm") or ""))
                 corp = str(row.get("corp_code") or "").strip()
@@ -389,6 +435,23 @@ class DartMajorReportsProvider:
                 self.failures.append(f"{corp}:{endpoint} 세부 실패 — {exc}")
                 continue
             payloads.append(RawPayload(f"detail:{endpoint}", params, body_json, sha, received))
+        # 배당결정 원문 — 접수번호마다 한 번(세부 API 가 없다). 실패·예산 소진 = 그 사건은 MISSING 으로 남는다.
+        for rcept in sorted(set(documents)):
+            if not self.budget.take():
+                self.failures.append(
+                    f"호출 예산 {self.budget.limit}회 소진 — 배당결정 원문 {rcept} 이후 미수집(MISSING 으로 남는다)"
+                )
+                break
+            try:
+                files, sha, received = self._client.get_document(rcept)
+            except ProviderError as exc:
+                self.failures.append(f"배당결정 원문 {rcept} 실패 — {exc}")
+                continue
+            payloads.append(
+                RawPayload(
+                    f"document:{rcept}", {"rcept_no": rcept}, {"files": files}, sha, received
+                )
+            )
         return RawBatch(self.provider_id, self.version, request, tuple(payloads))
 
     def _list(self, start: date, end: date) -> RawPayload:
@@ -399,16 +462,20 @@ class DartMajorReportsProvider:
         return RawPayload("list:B", params, body, payload_sha256(body), int(self._now_ns()))
 
     def _split_list(self, start: date, end: date) -> RawPayload:
-        """거래소공시 목록 한 창 — 주식분할·병합 결정 행만 싣는다(나머지 수만 건은 이름에 ``주식분할``·``주식병합`` 이
-        든 것만 이름별 건수로). 계보 = 쪽마다 sha(전체 쪽을 읽었다는 증거)."""
+        """거래소공시 목록 한 창 — 켠 종류(주식분할·병합 결정 · 현금ㆍ현물배당결정)의 행만 싣는다(나머지 수만 건은 이름에
+        ``주식분할``·``주식병합``·``배당결정`` 이 든 것만 이름별 건수로). 계보 = 쪽마다 sha(전체 쪽을 읽었다는 증거)."""
         rows, revisions = self._client.list_filings(start, end, SPLIT_LIST_TYPE)
         kept: list[dict[str, Any]] = []
         variants: dict[str, int] = {}
         for row in rows:
             name = str(row.get("report_nm") or "").strip()
-            if classify_split_filing(name) is not None:
+            split = self.split_filings and classify_split_filing(name) is not None
+            dividend = self.dividend_filings and classify_dividend_filing(name) is not None
+            if split or dividend:
                 kept.append(row)
-            elif "주식분할" in name or "주식병합" in name:
+            elif (self.split_filings and ("주식분할" in name or "주식병합" in name)) or (
+                self.dividend_filings and "배당결정" in name
+            ):
                 key = report_body(name)[0]
                 variants[key] = variants.get(key, 0) + 1
         params = {"bgn_de": yyyymmdd(start), "end_de": yyyymmdd(end), "pblntf_ty": SPLIT_LIST_TYPE}
@@ -424,6 +491,8 @@ class DartMajorReportsProvider:
         listings: dict[str, tuple[Mapping[str, Any], ReportClass, int]] = {}
         details: dict[tuple[str, str], list[Mapping[str, Any]]] = {}
         detail_received: dict[tuple[str, str], int] = {}
+        #: 접수번호 → (읽은 칸, 표 행, 수신 시각) — 배당결정 원문.
+        documents: dict[str, tuple[dict[str, Any], list[list[str]], int]] = {}
         for payload in raw.payloads:
             if payload.endpoint == "list:B":
                 report.source_revisions.extend(payload.body.get("page_revisions", []))
@@ -454,15 +523,25 @@ class DartMajorReportsProvider:
                         report.split_name_variants.get(name, 0) + count
                     )
                 for row in payload.body["list"]:
-                    found = classify_split_filing(str(row.get("report_nm") or ""))
+                    found = classify_exchange_filing(str(row.get("report_nm") or ""))
                     if found is None:
                         raise ValueError(
-                            f"list:I 에 주식분할·병합 결정이 아닌 행: {row.get('report_nm')!r}"
+                            f"list:I 에 주식분할·병합 결정·배당결정이 아닌 행: {row.get('report_nm')!r}"
                         )
                     rcept = str(row.get("rcept_no") or "").strip()
                     if not re.fullmatch(r"[0-9]{14}", rcept):
                         raise ValueError(f"DART list: rcept_no 형식이 아니다: {rcept!r}")
                     listings.setdefault(rcept, (row, found, payload.fetched_at_ns))
+            elif payload.endpoint.startswith("document:"):
+                rcept = payload.params["rcept_no"]
+                report.source_revisions.append(f"dart:document:{rcept}:{payload.sha256}")
+                files = payload.body.get("files") or {}
+                cells: list[list[str]] = []
+                for name in sorted(files):
+                    cells.extend(dart_dividend.table_rows(files[name]))
+                documents.setdefault(
+                    rcept, (dart_dividend.dividend_decision(files), cells, payload.fetched_at_ns)
+                )
             elif payload.endpoint.startswith("detail:"):
                 endpoint = payload.endpoint.partition(":")[2]
                 report.source_revisions.append(
@@ -494,6 +573,10 @@ class DartMajorReportsProvider:
                 continue
             detail = details.get((rcept, endpoint)) if endpoint is not None else None
             received = detail_received.get((rcept, endpoint), listed_at)
+            cells: list[list[str]] | None = None
+            if found.dividend and rcept in documents:
+                fields, cells, received = documents[rcept]
+                detail = [fields]
             instrument = self._resolve(code, available, received, report, row)
             if instrument is None:
                 continue
@@ -509,6 +592,8 @@ class DartMajorReportsProvider:
                 "type_ko": type_ko,
                 "correction": correction,
             }
+            if found.dividend:
+                payload["cells"] = cells
             report.rows.append(
                 event_row(
                     source_id=PROVIDER_ID,
@@ -548,7 +633,7 @@ class DartMajorReportsProvider:
             )
         if report.split_name_variants:
             report.skipped.append(
-                "거래소공시 중 '주식분할'·'주식병합' 이 들어 있으나 표와 다른 보고서명(행 없음): "
+                "거래소공시 중 '주식분할'·'주식병합'·'배당결정' 이 들어 있으나 표와 다른 보고서명(행 없음): "
                 + json.dumps(report.split_name_variants, ensure_ascii=False, sort_keys=True)
             )
         report.unresolved_symbols = sorted(set(report.unresolved_symbols))
@@ -615,10 +700,13 @@ __all__ = [
     "REPORT_TYPES",
     "SPLIT_FILING_TYPES",
     "SUPERSEDED",
+    "UNPARSED",
     "CallBudget",
     "DartMajorReportsProvider",
     "NormalizedMajorReports",
     "ReportClass",
+    "classify_dividend_filing",
+    "classify_exchange_filing",
     "classify_report",
     "classify_split_filing",
     "detail_status",

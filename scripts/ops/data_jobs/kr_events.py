@@ -8,7 +8,7 @@
 
 | phase | collector call | when |
 |---|---|---|
-| ``dart_ds005`` | ``--provider dart_ds005 --split-filings`` (OpenDART 주요사항보고서 36종 + 거래소공시 주식분할·병합 결정, 최근 3일 재수집) | KR 19:40 KST weekdays (DART 접수 마감 뒤) |
+| ``dart_ds005`` | ``--provider dart_ds005 --split-filings --dividend-filings`` (OpenDART 주요사항보고서 36종 + 거래소공시 주식분할·병합 결정 + 현금ㆍ현물배당결정 원문, 최근 3일 재수집) | KR 19:40 KST weekdays (DART 접수 마감 뒤) |
 | ``kis_ksd`` | ``--provider kis_ksd --back-days 90`` (예탁원 일정 12종, 기준일 -90 ~ +90일 — 확정발행가·변경상장일은 기준일 뒤에 채워진다) | KR 20:00 KST weekdays (outside both session windows) |
 | ``kis_vi`` | ``--provider kis_vi`` (VI 현황, 최근 7일의 평일 — 재수집 = 재관측; ``--vi-from/--vi-to/--vi-ledger`` = 날짜 단위 재개 재수집, 수동) | KR 16:10 KST weekdays (after the KR window, before the US one) |
 | ``kis_us_rights`` | ``--provider kis_us_rights`` (해외 권리종합, 패키지 US 유니버스 135종목 · -7 ~ +90일) | 07:10 KST Tue-Sat (``market=US`` partition, its own lock) |
@@ -97,8 +97,8 @@ def collector_argv(
     if days is not None and phase == "dart_ds005":
         argv += ["--days", str(days)]
     if phase == "dart_ds005":
-        # DAT-13: 액면분할·병합 결정은 DS005 에 없다 — 거래소공시 목록에서(예탁원 액면교체와 교차 확인).
-        argv.append("--split-filings")
+        # DAT-13: 액면분할·병합 결정·배당결정은 DS005 에 없다 — 거래소공시 목록에서(예탁원 액면교체·배당과 교차 확인).
+        argv += ["--split-filings", "--dividend-filings"]
     if phase == "kis_vi" and vi_from:
         argv += ["--from", vi_from, *(["--to", vi_to] if vi_to else [])]
         if vi_ledger:

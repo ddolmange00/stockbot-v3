@@ -40,6 +40,9 @@ the free plan's 5 calls/minute.
 
 ``--split-filings`` (dart_ds005) also reads the exchange-filing list (``pblntf_ty=I``) for the stock
 split / consolidation decisions DS005 does not carry (``DART_I:주식분할결정`` events, no detail).
+``--dividend-filings`` (dart_ds005) reads the same list for the cash/in-kind dividend decisions
+(``DART_I:현금현물배당결정``) and fetches each filing's original document (``document.xml``, one call
+per receipt) to read the dividend table (`providers.kr.dart_dividend`).
 
 The per-partition merge-and-commit (:func:`commit_partition_events`) is shared with the history
 backfill (`stockbot_io.jobs.backfill_corporate_actions`).
@@ -142,6 +145,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--split-filings",
         action="store_true",
         help="dart_ds005: 거래소공시 목록의 주식분할·병합 결정도 사건으로(DAT-13)",
+    )
+    parser.add_argument(
+        "--dividend-filings",
+        action="store_true",
+        help="dart_ds005: 거래소공시 현금ㆍ현물배당결정도 사건으로 + 원문 표 읽기(DAT-13)",
     )
     parser.add_argument("--token-cache-dir", default=None, help="kis_* KIS 토큰 캐시(data/state)")
     parser.add_argument(
@@ -420,6 +428,7 @@ def main(
                     budget=CallBudget(args.max_calls or dart.DEFAULT_MAX_CALLS),
                     now_ns=now_ns,
                     split_filings=args.split_filings,
+                    dividend_filings=args.dividend_filings,
                 )
                 report = source.normalize_report(source.fetch(RawRequest("KR", date_iso)))
                 if report.unmapped_reports:

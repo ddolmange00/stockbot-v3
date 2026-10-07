@@ -10,7 +10,11 @@
 
 from __future__ import annotations
 
+import hashlib
+import io
+import re
 import time
+import zipfile
 from collections.abc import Callable, Mapping
 from datetime import date
 from typing import Any
@@ -122,6 +126,43 @@ class DartClient:
         if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
             raise ProviderError(f"DART {endpoint}: list is not a list of objects")
         return body, payload_sha256(body), received
+
+    def get_document(self, rcept_no: str) -> tuple[dict[str, str], str, int]:
+        """공시서류 원본(``document.xml``) — ``({파일 이름: 본문}, sha256, 수신 시각 ns)``.
+
+        응답은 ZIP(공시 문서 XML 들)이고, 오류면 ZIP 이 아니라 ``<status>`` 를 담은 XML 이다(그 ``status`` 만 옮긴다).
+        본문은 UTF-8, 안 되면 CP949 로 읽는다. sha256 = 받은 바이트 그대로의 것(계보)."""
+        if self.budget is not None and not self.budget.take():
+            raise ProviderError(f"DART document.xml: 호출 예산 {self.budget.limit}회 소진")
+        self._pace()
+        self.calls += 1
+        try:
+            response = self._http.get(
+                BASE_URL + "document.xml",
+                params={"rcept_no": rcept_no, "crtfc_key": self._api_key},
+                timeout=60.0,
+            )
+        except httpx.HTTPError:
+            raise ProviderError("DART document.xml: transport failed") from None
+        received = int(self._now_ns())
+        if response.status_code != 200:
+            raise ProviderError(f"DART document.xml: HTTP {response.status_code}")
+        content = response.content
+        sha = hashlib.sha256(content).hexdigest()
+        if not zipfile.is_zipfile(io.BytesIO(content)):
+            status = re.search(rb"<status>\s*([0-9]+)\s*</status>", content)
+            raise ProviderError(
+                f"DART document.xml: status {status.group(1).decode() if status else '?'!r}"
+            )
+        files: dict[str, str] = {}
+        with zipfile.ZipFile(io.BytesIO(content)) as archive:
+            for name in sorted(archive.namelist()):
+                data = archive.read(name)
+                try:
+                    files[name] = data.decode("utf-8")
+                except UnicodeDecodeError:
+                    files[name] = data.decode("cp949", errors="replace")
+        return files, sha, received
 
     def list_filings(
         self, start: date, end: date, pblntf_ty: str
