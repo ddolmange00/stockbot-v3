@@ -387,11 +387,12 @@ fn run_symbols(args: &Args) -> Result<ExitCode, MigrateError> {
         Some("history") => return run_history(args),
         Some("us-history") => return run_us_history(args),
         Some("us-daily") => return run_us_daily(args),
+        Some("us-link") => return run_us_link(args),
         Some(other) => {
             return Err(MigrateError::invalid(
                 "subcommand",
                 format!(
-                    "{other:?} is not a `symbols` subcommand (bootstrap, listing-dates, history, us-history, us-daily)"
+                    "{other:?} is not a `symbols` subcommand (bootstrap, listing-dates, history, us-history, us-daily, us-link)"
                 ),
             ));
         }
@@ -455,6 +456,46 @@ fn run_symbols(args: &Args) -> Result<ExitCode, MigrateError> {
         );
         Ok(ExitCode::from(1))
     }
+}
+
+/// `symbols us-link` — fold history-minted US ids into the id that continued them
+/// under the same ticker and issuer (`stock_migrate::us_link`, DAT-30 ⓓ). Dry run
+/// by default; `--apply` needs the owner approval file.
+fn run_us_link(args: &Args) -> Result<ExitCode, MigrateError> {
+    args.reject_unknown(&[
+        "links",
+        "lane-cuts",
+        "lake-root",
+        "out",
+        "apply",
+        "dry-run",
+        "approval-file",
+    ])?;
+    let options = stock_migrate::us_link::Options {
+        links: args.path("links")?,
+        lane_cuts: args.value("lane-cuts")?.map(PathBuf::from),
+        lake_root: args.path("lake-root")?,
+        apply: apply_requested(args)?,
+    };
+    let out = args.path("out")?;
+    let approval = if options.apply {
+        Some(read_approval_arg(args)?)
+    } else {
+        None
+    };
+    let report = stock_migrate::us_link::run(&options, approval.as_ref())?;
+    let written = stock_migrate::us_link::write_report(&report, &out)?;
+    tracing::info!(
+        dry_run = report.dry_run,
+        links = report.counts.get("links").copied().unwrap_or(0),
+        events = report.counts.get("events").copied().unwrap_or(0),
+        check_failures = report.check_failures.len(),
+        sha = %report.events_sha256,
+        generation = report.generation,
+        report = %written.display(),
+        "symbols us-link complete"
+    );
+    Ok(ExitCode::SUCCESS)
 }
 
 /// `symbols us-daily` — one archived US/Eastern day against the ledger's open

@@ -43,6 +43,7 @@ pub mod retention;
 pub mod symbols;
 pub mod us_daily;
 pub mod us_history;
+pub mod us_link;
 
 use std::fs::{self, Metadata};
 use std::io::Read;
