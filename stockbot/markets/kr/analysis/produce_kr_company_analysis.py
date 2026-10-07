@@ -100,10 +100,7 @@ from stockbot.markets.kr.sources.kis_sector_master import (
     KisSectorTaxonomy,
     KisValueSnapshot,
 )
-from stockbot.markets.kr.sources.kis_supply_short_providers import (
-    SHORT_SALE_TR_ID,
-    fetch_kis_investor_flow,
-)
+from stockbot.markets.kr.sources.kis_supply_short_providers import SHORT_SALE_TR_ID
 from stockbot.markets.kr.sources.naver_news import FetchFn, fetch_naver_news
 from stockbot.shared.contracts.bar_integrity import price_basis_of
 from stockbot.shared.contracts.chart_series import ChartSeries, ChartSeriesContractError
@@ -275,6 +272,15 @@ def _optional_positive_number(value: object) -> float | None:
     except (TypeError, ValueError):
         return None
     return number if math.isfinite(number) and number > 0 else None
+
+
+def _flow_net_value(groups: Mapping[str, Any], group: str) -> float | None:
+    """investor_flows 칸 한 군의 순매수 금액(원). 빈 칸·비유한 = 모름(None) — 0 으로 접지 않는다."""
+    value = (groups.get(group) or {}).get("net_value")
+    if value is None or isinstance(value, bool):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
 
 
 def _covered_intraday_sessions(history: Iterable[Sequence[MinuteBar]]) -> set[str]:
@@ -545,6 +551,10 @@ def produce_kr_company_analysis(
     # 않게 따로 둔다(``_daily_stage``).
     daily_stage: dict[str, object] = {}
     daily_stage_lock = threading.Lock()
+    # investor_flows 창(완료 세션 30개) 메모 — 수급 분해(investor_flow)와 ownership 1일 스냅샷이
+    # 같은 LIVE 창을 한 번 읽어 나눠 쓴다(같은 세션·같은 기준 시각).
+    flow_window_cache: dict[str, object] = {}
+    flow_window_lock = threading.Lock()
 
     def company_profile() -> DartCompanyProfile | None:
         with profile_lock:
@@ -743,39 +753,69 @@ def produce_kr_company_analysis(
         return build_naver_news_load(inner, articles=tuple(articles))
 
     def supply_loader(inner: CompanyAnalysisRequest):
-        end = cutoff_kst.strftime("%Y%m%d")
-        start = (cutoff_kst - timedelta(days=45)).strftime("%Y%m%d")
-        rows = fetch_kis_investor_flow(quote_client, inner.symbol, start, end)
-        if not rows:
-            raise SectionNoData("KIS 투자자 수급 조회 결과 데이터 없음")
-        latest = rows[-1]
-        foreign = latest.foreign_net if math.isfinite(latest.foreign_net) else None
-        institution = latest.inst_net if math.isfinite(latest.inst_net) else None
-        if foreign is None and institution is None:
-            raise SectionNoData("KIS 최신 투자자 수급 행에 유효 순매수 데이터 없음")
-        data_date = (
-            f"{latest.date[:4]}-{latest.date[4:6]}-{latest.date[6:8]}"
-        )
-        revision = "kis_investor_" + hashlib.sha256(
-            (
-                f"{inner.symbol}|{latest.date}|{foreign}|{institution}|"
-                "KIS_TR_PBMN"
-            ).encode()
+        # ownership 1일 스냅샷 = 정본 investor_flows(DAT-29 ⓑ) — KIS 를 부르지 않는다. 금액 = 원(KRW).
+        # 고르는 세션 = 기준 시각에 보이는(LIVE) 가장 최근 실제 행. 거래 없음(NO_TRADE = 0)은 사실이지만
+        # 창 안에 실제 행이 하나도 없을 때만 쓴다. 군 칸이 비면(모름) 그 군은 None — 0 이 아니다.
+        _, window = investor_flow_window(inner)
+        window_sessions: list[str] = list(window["sessions"])
+        cells = window["cells"].get(inner.symbol) or [None] * len(window_sessions)
+        if all(cell is None for cell in cells):
+            raise SectionNoData(
+                "investor_flows 에 이 종목의 아는 세션이 없음 — 적재 전(정기 수집 18:40)이거나 수집 대상 밖"
+            )
+        chosen: tuple[int, float | None, float | None] | None = None
+        no_trade_at: int | None = None
+        for i in range(len(cells) - 1, -1, -1):
+            cell = cells[i]
+            if cell is None:
+                continue
+            if cell == "NO_TRADE":
+                if no_trade_at is None:
+                    no_trade_at = i
+                continue
+            groups = cell.get("groups") or {}
+            foreign = _flow_net_value(groups, "foreign")
+            institution = _flow_net_value(groups, "institution")
+            if foreign is None and institution is None:
+                continue
+            chosen = (i, foreign, institution)
+            break
+        notes: list[str] = []
+        if chosen is None:
+            if no_trade_at is None:
+                raise SectionNoData(
+                    f"investor_flows 최근 {len(window_sessions)}세션에 외국인·기관 순매수 값이 없음(모름)"
+                )
+            chosen = (no_trade_at, 0.0, 0.0)
+            notes.append(f"{window_sessions[no_trade_at]} 거래 없음(순매수 0) — 창 안에 실제 행 없음")
+        index, foreign, institution = chosen
+        session = window_sessions[index]
+        later = cells[index + 1:]
+        # 고른 세션 뒤: 거래 없음은 아는 사실(LIVE 유지, 적어 둠), 모름·값 없는 행은 STALE.
+        no_trade_later = sum(1 for cell in later if cell == "NO_TRADE")
+        behind = len(later) - no_trade_later
+        if no_trade_later:  # 고른 세션이 실제 행일 때만 생긴다(폴백은 가장 최근 거래 없음).
+            notes.append(f"그 뒤 {no_trade_later}세션 거래 없음 — 마지막 실제 행 {session}")
+        if behind:
+            notes.append(f"investor_flows {session} 까지 — 그 뒤 완료 세션 {behind}개 적재 전이거나 값 없음")
+        revision = "investor_flows_supply_" + hashlib.sha256(
+            f"{inner.symbol}|{session}|{foreign}|{institution}|KRW".encode()
         ).hexdigest()[:24]
         return SectionLoad(
             evidence=SourceEvidence(
-                source="kis_inquire_investor",
+                source=INVESTOR_FLOW_SOURCE,
                 section="ownership",
                 revision=revision,
                 member_revisions=(revision,),
                 as_of=inner.pit_cutoff,
-                health=EvidenceHealth.LIVE,
+                health=EvidenceHealth.STALE if behind else EvidenceHealth.LIVE,
                 coverage=1.0,
+                blank_reason=" · ".join(notes) or None,
             ),
             payload=SupplySnapshot(
-                data_date=data_date,
+                data_date=session,
                 observed_at=inner.pit_cutoff,
-                source_unit="KIS_TR_PBMN",
+                source_unit="KRW",
                 source_revision=revision,
                 foreign_net_buy=foreign,
                 institution_net_buy=institution,
@@ -1435,19 +1475,37 @@ def produce_kr_company_analysis(
             payload=snapshot,
         )
 
-    def investor_flow_loader(inner: CompanyAnalysisRequest):
-        # 정본 investor_flows 데이터셋(DAT-29 ②) — KIS 를 부르지 않는다. 세션 = 이미 확정한 완료 일봉 날짜.
+    def investor_flow_window(inner: CompanyAnalysisRequest) -> tuple[list[str], dict]:
+        """완료 세션 30개(≈ 달력 6주)의 investor_flows LIVE 창 — 메모(수급 분해·ownership 공용)."""
         if lake_root is None:
             raise SectionUnavailable("canonical lake 미지정 — investor_flows 를 읽을 수 없음")
-        sessions = completed_sessions(inner)[-_INVESTOR_FLOW_SESSIONS:]
-        flow_cutoff = datetime.fromisoformat(inner.pit_cutoff)
-        cutoff_ns = int(flow_cutoff.timestamp()) * 1_000_000_000 + flow_cutoff.microsecond * 1_000
-        try:
-            window = read_investor_flow_window(
-                lake_root, inner.symbol, sessions, cutoff_ns, window_fn=investor_flows_window_fn
-            )
-        except (RuntimeError, ValueError, OSError) as exc:
-            raise SectionUnavailable(f"investor_flows 읽기 실패: {exc}") from exc
+        with flow_window_lock:
+            cached_error = flow_window_cache.get("error")
+            if isinstance(cached_error, Exception):
+                raise cached_error
+            if "value" in flow_window_cache:
+                return flow_window_cache["value"]  # type: ignore[return-value]
+            try:
+                sessions = completed_sessions(inner)[-_INVESTOR_FLOW_SESSIONS:]
+                flow_cutoff = datetime.fromisoformat(inner.pit_cutoff)
+                cutoff_ns = (
+                    int(flow_cutoff.timestamp()) * 1_000_000_000 + flow_cutoff.microsecond * 1_000
+                )
+                try:
+                    window = read_investor_flow_window(
+                        lake_root, inner.symbol, sessions, cutoff_ns, window_fn=investor_flows_window_fn
+                    )
+                except (RuntimeError, ValueError, OSError) as exc:
+                    raise SectionUnavailable(f"investor_flows 읽기 실패: {exc}") from exc
+            except Exception as exc:
+                flow_window_cache["error"] = exc
+                raise
+            flow_window_cache["value"] = (sessions, window)
+            return sessions, window
+
+    def investor_flow_loader(inner: CompanyAnalysisRequest):
+        # 정본 investor_flows 데이터셋(DAT-29 ②) — KIS 를 부르지 않는다. 세션 = 이미 확정한 완료 일봉 날짜.
+        sessions, window = investor_flow_window(inner)
         rows, revision = investor_flow_series_rows(window, inner.symbol)
         if not rows or revision is None:
             raise SectionNoData(
@@ -1823,6 +1881,8 @@ def produce_kr_company_analysis(
         news_loader=(
             news_loader if naver_client_id and naver_client_secret else None
         ),
+        # ownership 스냅샷은 investor_flows(KIS 0콜)지만 세션 목록 = 완료 일봉(quote_client 의
+        # ``_daily_stage``)이라 market_loader 경로에서는 여전히 끈다. 후보 pin 이 있으면 pin 이 이긴다.
         supply_loader=(
             pinned_supply_loader
             if pinned_supply is not None

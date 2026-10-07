@@ -26,6 +26,7 @@
   import CandleChart, { type Level } from '../analysis/CandleChart.svelte';
   import OutlookLine from '../analysis/OutlookLine.svelte';
   import { InstrumentQuery } from '../analysis/query.svelte';
+  import { krwText } from '../analysis/view';
   import { DetailQuery } from './detail.svelte';
   import ScenarioRequestView from './ScenarioRequestView.svelte';
   import { COMPARE_MAX, gradeScoreText, pctText, priceText, rowKey, scoreText, signTone } from './view';
@@ -85,6 +86,9 @@
   const px = (v: number | null) => priceText(v, market);
   const nf1 = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 1 });
   const nf0 = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 0 });
+  // 수급 금액 = 생산자 단위 그대로(환산 없음) — KRW = 원(억·조 자릿수 표기), KIS_TR_PBMN = 백만원(옛 저장본), 그 밖 = 원문 단위.
+  const supplyText = (v: number | null, u: string | null) =>
+    v === null ? '—' : u === 'KRW' ? krwText(v) : u === 'KIS_TR_PBMN' ? `${nf0.format(v)} 백만원` : `${nf0.format(v)} ${u ?? '단위 미상'}`;
 
   const picked = $derived(compare.includes(rowKey(row)));
 
@@ -181,7 +185,7 @@
         </dd>
         {#if w.supply}
           <dt>수급</dt>
-          <dd class="tnum">외국인 {w.supply.foreign_net_buy === null ? '—' : nf0.format(w.supply.foreign_net_buy)} · 기관 {w.supply.institution_net_buy === null ? '—' : nf0.format(w.supply.institution_net_buy)} <span class="dim">({w.supply.data_date ?? '날짜 없음'} 순매수)</span></dd>
+          <dd class="tnum">외국인 {supplyText(w.supply.foreign_net_buy, w.supply.source_unit)} · 기관 {supplyText(w.supply.institution_net_buy, w.supply.source_unit)} <span class="dim">({w.supply.data_date ?? '날짜 없음'} 순매수)</span></dd>
         {/if}
       </dl>
 

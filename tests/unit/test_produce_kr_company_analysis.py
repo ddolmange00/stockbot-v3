@@ -194,15 +194,6 @@ class _FakeQuoteClient:
             self.minute_market_divs.append(params["FID_COND_MRKT_DIV_CODE"])
             self.minute_tr_ids.append(tr_id)
             return {"status": "000", "output2": self._minute_rows(date, anchor)}
-        if path.endswith("inquire-investor"):
-            return {
-                "status": "000",
-                "output": [{
-                    "stck_bsop_date": "20260730",
-                    "frgn_ntby_tr_pbmn": "500751",
-                    "orgn_ntby_tr_pbmn": "468826",
-                }],
-            }
         # 리포트 심화 3축 — 응답 모양은 scripts/probe_kis_research_axes.py 실측(2026-08-02) 발췌.
         if path.endswith(("invest-opinion", "invest-opbysec")):
             return {"status": "000", "output": [{
@@ -606,7 +597,6 @@ def test_kr_producer_reuses_same_kis_daily_response_for_verified_market_cap(tmp_
     assert len(identity.member_revisions) == 2
     # 시총은 가장 최근 페이지(첫 일봉 콜)의 output1 에서만 온다 — 과거 페이지는 시총 출처가 아니다.
     assert quote.calls[0] == "/uapi/domestic-stock/v1/quotations/inquire-price"
-    assert "/uapi/domestic-stock/v1/quotations/inquire-investor" in quote.calls
     assert quote.daily_ranges[0][1] == "20260730"
 
 
@@ -733,6 +723,8 @@ def test_kr_producer_builds_one_pit_analysis_from_dart_and_accountless_kis(tmp_p
         corp_code="00126380",
         cache_dir=tmp_path / "cache",
         now=datetime(2026, 7, 30, 1, 0, tzinfo=UTC),
+        lake_root=tmp_path / "lake",
+        investor_flows_window_fn=_FlowWindow(),
     )
 
     assert analysis.identity.name == "삼성전자"
@@ -751,14 +743,13 @@ def test_kr_producer_builds_one_pit_analysis_from_dart_and_accountless_kis(tmp_p
     assert "market_cap_krw" in analysis.missing_capabilities
     assert "ownership" not in analysis.missing_capabilities
     assert analysis.supply_snapshot is not None
-    assert analysis.supply_snapshot.source_unit == "KIS_TR_PBMN"
-    assert analysis.supply_snapshot.foreign_net_buy == 500751.0
-    assert analysis.evidence.section("ownership").source == "kis_inquire_investor"
+    assert analysis.supply_snapshot.source_unit == "KRW"
+    assert analysis.evidence.section("ownership").source == "investor_flows"
     assert ChartSeriesStore(tmp_path).load_by_id(analysis.market_snapshot.bar_revision) is not None
     assert CompanyAnalysisStore(tmp_path).load("KR", "005930") == analysis
     daily_path = "/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice"
     assert quote.calls[0] == "/uapi/domestic-stock/v1/quotations/inquire-price"
-    assert "/uapi/domestic-stock/v1/quotations/inquire-investor" in quote.calls
+    assert not any(path.endswith("inquire-investor") for path in quote.calls)
     assert quote.calls.count(daily_path) == 8  # 100행/콜 캡 -> 750봉에 8콜
     assert quote.calls.count("/uapi/domestic-stock/v1/quotations/inquire-price") == 1
 
@@ -1123,39 +1114,18 @@ def test_kr_producer_isolates_kis_market_failure_and_still_saves_dart_analysis(t
     assert CompanyAnalysisStore(tmp_path).load("KR", "005930") == analysis
 
 
-def test_kr_producer_isolates_investor_schema_failure_from_price_and_bars(tmp_path) -> None:
-    quote = _FakeQuoteClient()
-    original_query = quote.query
+def test_kr_investor_flows_read_failure_isolates_ownership_from_price_and_bars(tmp_path) -> None:
+    def broken_window(*args, **kwargs):
+        raise RuntimeError("investor_flows partition unreadable")
 
-    def query(*, tr_id: str, path: str, params: dict[str, str]):
-        if path.endswith("inquire-investor"):
-            quote.calls.append(path)
-            return {"output": [{"stck_bsop_date": "20260730", "renamed": "1"}]}
-        return original_query(tr_id=tr_id, path=path, params=params)
-
-    quote.query = query
-    analysis = produce_kr_company_analysis(
-        CompanyAnalysisRequest(
-            symbol="005930", market="KR", fallback_name="삼성전자",
-            pit_cutoff="2026-07-30T01:00:00+00:00", generator_revision="git:test",
-        ),
-        company_store=CompanyAnalysisStore(tmp_path),
-        chart_store=ChartSeriesStore(tmp_path),
-        quote_client=quote,
-        dart_get_json=_dart_get_json,
-        dart_api_key="secret",
-        corp_code="00126380",
-        cache_dir=tmp_path / "cache",
-        now=datetime(2026, 7, 30, 1, 0, tzinfo=UTC),
-    )
+    analysis = _produce(tmp_path, _FakeQuoteClient(), investor_flows_window_fn=broken_window)
 
     assert analysis.market_snapshot is not None
     assert analysis.evidence.section("price_bars").health.value == "LIVE"
-    assert analysis.supply_snapshot is None
-    ownership = analysis.evidence.section("ownership")
-    assert ownership.health.value == "BROKEN"
-    assert ownership.error_code == "PROVIDER_ERROR"
-    assert "ownership" in analysis.missing_capabilities
+    assert analysis.supply_snapshot is None and analysis.investor_flow is None
+    for name in ("ownership", "investor_flow"):
+        assert "investor_flows 읽기 실패" in analysis.evidence.section(name).blank_reason
+        assert name in analysis.missing_capabilities
 
 
 # ---------------------------------------------------------------------------
@@ -1351,6 +1321,89 @@ def test_kr_investor_flow_without_a_known_session_or_lake_is_missing(tmp_path) -
     assert no_lake.investor_flow is None
     assert "canonical lake" in no_lake.evidence.section("investor_flow").blank_reason
     assert "investor_flow" in no_lake.missing_capabilities
+    # ownership 스냅샷도 같은 창 — 모름은 0 이 아니라 빈 구획이다.
+    for analysis in (empty, no_lake):
+        assert analysis.supply_snapshot is None
+        assert "ownership" in analysis.missing_capabilities
+
+
+class _EditedFlowWindow(_FlowWindow):
+    """기본 창을 받은 뒤 칸 몇 개를 바꾼다 — ``edits`` = {뒤에서 n번째: 칸 | 칸을 바꾸는 함수}."""
+
+    def __init__(self, edits: dict, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self.edits = edits
+
+    def __call__(self, root, sessions, cutoff_ns, *, tickers, mode, groups):
+        window = super().__call__(root, sessions, cutoff_ns, tickers=tickers, mode=mode, groups=groups)
+        cells = window["cells"][tickers[0]]
+        for back, edit in self.edits.items():
+            cells[-back] = edit(cells[-back]) if callable(edit) else edit
+        return window
+
+
+def _with_net_values(foreign, institution):
+    def edit(cell):
+        cell["groups"]["foreign"]["net_value"] = foreign
+        cell["groups"]["institution"]["net_value"] = institution
+        return cell
+    return edit
+
+
+def test_kr_ownership_snapshot_is_the_latest_investor_flows_row_in_won(tmp_path) -> None:
+    """DAT-29 ⓑ — ownership 1일 스냅샷 = investor_flows 의 기준 시각 LIVE 최신 행, 금액 = 원(백만원 아님)."""
+    quote = _FakeQuoteClient()
+    window = _EditedFlowWindow({1: _with_net_values(1_234_000_000.0, -567_000_000.0)})
+    analysis = _produce(tmp_path, quote, investor_flows_window_fn=window)
+
+    supply = analysis.supply_snapshot
+    assert supply is not None
+    assert supply.source_unit == "KRW"
+    assert supply.data_date == "2026-07-29"  # 완료 세션의 마지막 — 진행 중인 7/30 이 아니다
+    assert (supply.foreign_net_buy, supply.institution_net_buy) == (1_234_000_000.0, -567_000_000.0)
+    section = analysis.evidence.section("ownership")
+    assert section.source == "investor_flows" and section.health.value == "LIVE"
+    assert len(window.calls) == 1  # 수급 분해와 같은 창 한 번
+    assert not any(path.endswith("inquire-investor") for path in quote.calls)
+    assert CompanyAnalysisStore(tmp_path).load("KR", "005930") == analysis
+
+
+def test_kr_ownership_snapshot_not_yet_ingested_is_stale_previous_session(tmp_path) -> None:
+    analysis = _produce(tmp_path, _FakeQuoteClient(), investor_flows_window_fn=_FlowWindow(missing_last=2))
+    assert analysis.supply_snapshot.data_date == "2026-07-27"
+    section = analysis.evidence.section("ownership")
+    assert section.health.value == "STALE" and "2개" in section.blank_reason
+
+
+def test_kr_ownership_snapshot_keeps_an_unknown_group_unknown(tmp_path) -> None:
+    one_blank = _produce(
+        tmp_path / "a", _FakeQuoteClient(),
+        investor_flows_window_fn=_EditedFlowWindow({1: _with_net_values(3_000_000.0, None)}),
+    )
+    assert one_blank.supply_snapshot.data_date == "2026-07-29"
+    assert one_blank.supply_snapshot.foreign_net_buy == 3_000_000.0
+    assert one_blank.supply_snapshot.institution_net_buy is None  # 0 이 아니다
+
+    # 최신 행에 두 군 다 값이 없으면 그 날을 0 으로 만들지 않고 이전 실제 행을 쓴다(그 사이 거래 없음 1세션).
+    both_blank = _produce(
+        tmp_path / "b", _FakeQuoteClient(),
+        investor_flows_window_fn=_EditedFlowWindow({1: _with_net_values(None, None)}),
+    )
+    supply = both_blank.supply_snapshot
+    assert supply.data_date == "2026-07-27" and supply.foreign_net_buy == 10_000_000.0
+    section = both_blank.evidence.section("ownership")
+    assert section.health.value == "STALE"
+    assert "거래 없음" in section.blank_reason
+
+
+def test_kr_ownership_snapshot_uses_no_trade_zero_only_without_any_row(tmp_path) -> None:
+    sessions_back = range(1, 31)
+    only_no_trade = _EditedFlowWindow({1: "NO_TRADE", **{n: None for n in sessions_back if n != 1}})
+    analysis = _produce(tmp_path, _FakeQuoteClient(), investor_flows_window_fn=only_no_trade)
+    supply = analysis.supply_snapshot
+    assert supply.data_date == "2026-07-29"
+    assert (supply.foreign_net_buy, supply.institution_net_buy) == (0.0, 0.0)  # 거래 없음 = 사실 0
+    assert "거래 없음" in analysis.evidence.section("ownership").blank_reason
 
 
 def test_kr_producer_isolates_each_research_axis_failure(tmp_path) -> None:
@@ -1478,14 +1531,13 @@ def test_kr_analysis_kis_call_budget_is_bounded(tmp_path) -> None:
         "inquire-price": 1,
         "inquire-daily-itemchartprice": 8,    # 750봉 / 100행 캡
         "inquire-time-dailychartprice": 24,   # KRX 5일 20콜 + 표시 전용 당일 NXT 최대 4콜
-        "inquire-investor": 1,                # ownership 1일 스냅샷(기존)
         "invest-opinion": 1,                  # 컨센서스 원장
         "invest-opbysec": 1,                  # 컨센서스 보강
         "daily-short-sale": 1,                # 공매도 거래 시계열
         "daily-loan-trans": 1,                # 대차 시계열
         "daily-credit-balance": 1,            # 신용잔고 시계열(2026-08-02 추가)
     }
-    assert sum(counts.values()) == 39  # 수급 분해는 investor_flows 데이터셋(0콜)
+    assert sum(counts.values()) == 38  # 수급 분해·ownership 스냅샷은 investor_flows 데이터셋(0콜)
     assert quote.minute_market_divs.count("J") == 20
     assert quote.minute_market_divs.count("NX") == 4
     assert sum(counts.values()) - counts["inquire-time-dailychartprice"] <= 22
