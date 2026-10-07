@@ -38,6 +38,7 @@
   import FlowTab from './FlowTab.svelte';
   import NewsTab from './NewsTab.svelte';
   import OverviewTab from './OverviewTab.svelte';
+  import RollText from '../../widgets/RollText.svelte';
   import AnalysisRequestLine from './AnalysisRequestLine.svelte';
   import { InstrumentQuery } from './query.svelte';
   import RelationsTab from './RelationsTab.svelte';
@@ -249,7 +250,7 @@
         </p>
         <p class="px-line">
           {#if liveQuote?.price}
-            <span class="px tnum" use:tip={'수집기가 KIS 에서 받은 현재가(실시간 보기) — 등락은 전일 종가 대비'}>{priceText(liveQuote.price)}</span>
+            <span class="px tnum" use:tip={'수집기가 KIS 에서 받은 현재가(실시간 보기) — 등락은 전일 종가 대비'}><RollText text={priceText(liveQuote.price)} dir={Math.sign(liveQuote.change_pct ?? 0)} /></span>
             {#if liveQuote.change_pct !== null}<span class="chg tnum" class:up={liveQuote.change_pct > 0} class:down={liveQuote.change_pct < 0}>{signedPct(liveQuote.change_pct)}</span>{/if}
             <span class="dim tnum">{liveQuote.session ? SESSION_LABEL[liveQuote.session as Session] : '장 닫힘'}{liveQuote.price_received_at ? ` · ${kstStamp(liveQuote.price_received_at, now.minute)}` : ''}</span>
           {/if}

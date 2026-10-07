@@ -8,6 +8,7 @@
   import type { LiveMessage } from '../../data/live';
   import { kstStamp } from '../../format';
   import { now } from '../../now.svelte';
+  import RollText from '../../widgets/RollText.svelte';
   import { priceText } from './view';
 
   let { live }: { live: LiveMessage | null } = $props();
@@ -38,13 +39,13 @@
   {#if q && (q.bid || q.ask)}
     <div class="row ask" class:flash={flash.ask}>
       <span class="lbl">매도 1</span>
-      <span class="px tnum down">{priceText(q.ask)}</span>
+      <span class="px tnum down"><RollText text={priceText(q.ask)} /></span>
       <span class="bar"><i style:width="{((q.ask_size ?? 0) / max) * 100}%"></i></span>
       <span class="sz tnum">{sizeText(q.ask_size)}</span>
     </div>
     <div class="row bid" class:flash={flash.bid}>
       <span class="lbl">매수 1</span>
-      <span class="px tnum up">{priceText(q.bid)}</span>
+      <span class="px tnum up"><RollText text={priceText(q.bid)} /></span>
       <span class="bar"><i style:width="{((q.bid_size ?? 0) / max) * 100}%"></i></span>
       <span class="sz tnum">{sizeText(q.bid_size)}</span>
     </div>

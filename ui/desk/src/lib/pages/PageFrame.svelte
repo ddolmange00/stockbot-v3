@@ -39,7 +39,7 @@
           {@const href = tabHref(t.id)}
           <li>
             {#if href !== null}
-              <a href={router.href(href)} aria-current={t.id === tab ? 'page' : undefined}>{t.label}</a>
+              <a href={router.href(href)} aria-current={t.id === tab ? 'page' : undefined}>{t.label}{#if t.id === tab}<span class="ul" aria-hidden="true"></span>{/if}</a>
             {:else}
               <span class="off" aria-disabled="true">{t.label}</span>
             {/if}
@@ -133,8 +133,9 @@
     font-weight: 600;
   }
 
-  .tabs a[aria-current='page']::after {
-    content: '';
+  /* 밑줄 = 실제 요소(View Transition 이름을 붙여 탭을 바꿀 때 새 탭으로 미끄러진다). */
+  .tabs a[aria-current='page'] .ul {
+    view-transition-name: subtab-underline;
     position: absolute;
     left: 12px;
     right: 12px;
@@ -184,7 +185,7 @@
       padding: 8px 10px 10px;
     }
 
-    .tabs a[aria-current='page']::after {
+    .tabs a[aria-current='page'] .ul {
       left: 10px;
       right: 10px;
     }

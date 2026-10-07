@@ -9,6 +9,8 @@
  * `//` 로 시작하거나 겹 `/` 가 든 주소는 한 번 정규화한다(그대로 기록하면 다른 출처 주소가 되어 부팅이 멈춘다).
  * 저장해 둔 마지막 주소는 쓰기 전에 검증한다(손상된 값이 영구 빈 화면을 만들지 않게).
  */
+import { tick } from 'svelte';
+import { reducedMotion } from './shell/motion';
 import type { FixtureVariant } from './data/protocol';
 import { PAGE_IDS, pageDef, isBareDefault, defaultTab, tabPath, type PageId } from './nav';
 import { readString, writeString } from './storage';
@@ -28,6 +30,22 @@ export interface RouteMemory {
 export type BriefMarket = 'all' | 'KR' | 'US';
 
 /** `?m=` 값 → 브리핑 시장. 없거나 모르는 값이면 통합. */
+/**
+ * 화면 이동을 View Transition 으로(2026-10-07 대표님 "모션"): 바뀌는 내용은 150ms 크로스페이드, 서브탭 밑줄은 새 탭으로 미끄러진다
+ * (`view-transition-name: subtab-underline`, PageFrame). 브라우저가 지원하지 않거나 모션 줄이기면 그냥 바꾼다.
+ */
+function withTransition(update: () => void): void {
+  const doc = document as Document & { startViewTransition?: (cb: () => Promise<void>) => unknown };
+  if (typeof doc.startViewTransition !== 'function' || reducedMotion()) {
+    update();
+    return;
+  }
+  doc.startViewTransition(async () => {
+    update();
+    await tick();
+  });
+}
+
 export function parseBriefMarket(value: string | null): BriefMarket {
   return value === 'kr' ? 'KR' : value === 'us' ? 'US' : 'all';
 }
@@ -135,7 +153,7 @@ class Router {
     this.resolve(location.pathname);
     window.addEventListener('popstate', () => {
       this.navigated = true;
-      this.resolve(location.pathname);
+      withTransition(() => this.resolve(location.pathname));
     });
   }
 
@@ -162,7 +180,7 @@ class Router {
     const url = this.href(path);
     if (replace) history.replaceState(null, '', url);
     else history.pushState(null, '', url);
-    this.resolve(path);
+    withTransition(() => this.resolve(path));
   }
 
   /** 페이지로 이동: 그 페이지에서 마지막으로 본 서브탭, 없으면 기본 서브탭. */
