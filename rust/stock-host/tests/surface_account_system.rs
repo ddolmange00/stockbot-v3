@@ -952,6 +952,34 @@ fn system_repo() -> (Temp, Temp) {
         }),
     );
     repo.json(
+        "data/state/symbol_master/us_daily/2026-09-24.json",
+        &json!({
+            "schema_version": "symbols_us_daily_report.v2",
+            "date": "2026-09-24", "dry_run": false, "result": "APPLIED",
+            "generation_before": 5, "generation": 6,
+            "counts": {"events": 3, "DELISTED": 1, "LISTED": 1, "still_listed": 2, "pending_absence": 0},
+            "items": [
+                {"kind": "DELISTED", "ticker": "OLDCO", "instrument": "US-000000003", "venue": "NAS",
+                 "new_ticker": null, "new_venue": null, "effective": "2026-09-24", "basis": "MASSIVE",
+                 "evidence": "massive:2026-09-24", "closes_window": true},
+                {"kind": "LISTED", "ticker": "NEWCO", "instrument": "US-000000009", "venue": "NAS",
+                 "new_ticker": null, "new_venue": null, "effective": "2026-09-24", "basis": "ROSTER",
+                 "evidence": "roster:STOCK day", "closes_window": false},
+            ],
+            "gates": [{"id": 1, "name": "positive evidence per close", "ok": true, "detail": "1 closes"}],
+            "pending_absence": [], "still_listed": ["PFDA US-000000004", "CEFB US-000000005"],
+            "still_listed_delta": 0, "disagreements": [], "unresolved": [],
+            "inactive_source": "lists/date=2026-09-24/inactive.parquet",
+            "approval": "fixture standing approval", "closes_definition": "every listing window the day closes",
+            "events_sha256": "x", "changes": []
+        }),
+    );
+    repo.json(
+        "data/state/symbol_master/us_daily/2026-09-23.json",
+        &json!({"schema_version": "symbols_us_daily_report.v2", "date": "2026-09-23", "result": "GATE_HOLD",
+                "counts": {"events": 0}, "gates": [], "items": [], "still_listed": []}),
+    );
+    repo.json(
         "data/state/active_runtime.json",
         &json!({
             "schema": "active_runtime.v2", "mode": "shadow", "boot_id": "boot-7", "pid": 4242,
@@ -1082,6 +1110,15 @@ fn golden_data_health_and_log_tail() {
         "masked"
     );
     assert!(d["ingest"]["markets"]["US"]["blank_reason"].is_string());
+    let daily = &d["symbol_master_daily"];
+    assert_eq!(daily["latest"]["file"], "2026-09-24.json", "the newest day");
+    assert_eq!(daily["latest"]["report"]["result"], "APPLIED");
+    assert_eq!(daily["latest"]["report"]["items"][0]["basis"], "MASSIVE");
+    assert_eq!(
+        daily["latest"]["report"]["still_listed"], 2,
+        "names become their count"
+    );
+    assert_eq!(daily["recent"][1]["result"], "GATE_HOLD", "newest first");
     assert_eq!(d["collector"]["rows"][0]["collector_state"], "IDLE");
     assert_eq!(d["authority"]["fence"], "PYTHON_LEGACY");
     assert_eq!(

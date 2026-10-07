@@ -315,6 +315,83 @@
           "name": "positions"
         }
       ]
+    },
+    "symbol_master_daily": {
+      "blank_reason": null,
+      "dir": "data/state/symbol_master/us_daily",
+      "latest": {
+        "blank_reason": null,
+        "file": "2026-09-24.json",
+        "report": {
+          "approval": "fixture standing approval",
+          "closes_definition": "every listing window the day closes",
+          "counts": {
+            "DELISTED": 1,
+            "LISTED": 1,
+            "events": 3,
+            "pending_absence": 0,
+            "still_listed": 2
+          },
+          "date": "2026-09-24",
+          "disagreements": [],
+          "gates": [
+            {
+              "detail": "1 closes",
+              "id": 1,
+              "name": "positive evidence per close",
+              "ok": true
+            }
+          ],
+          "generation": 6,
+          "generation_before": 5,
+          "inactive_source": "lists/date=2026-09-24/inactive.parquet",
+          "items": [
+            {
+              "basis": "MASSIVE",
+              "closes_window": true,
+              "effective": "2026-09-24",
+              "evidence": "massive:2026-09-24",
+              "instrument": "US-000000003",
+              "kind": "DELISTED",
+              "new_ticker": null,
+              "new_venue": null,
+              "ticker": "OLDCO",
+              "venue": "NAS"
+            },
+            {
+              "basis": "ROSTER",
+              "closes_window": false,
+              "effective": "2026-09-24",
+              "evidence": "roster:STOCK day",
+              "instrument": "US-000000009",
+              "kind": "LISTED",
+              "new_ticker": null,
+              "new_venue": null,
+              "ticker": "NEWCO",
+              "venue": "NAS"
+            }
+          ],
+          "pending_absence": [],
+          "result": "APPLIED",
+          "still_listed": 2,
+          "still_listed_delta": 0,
+          "unresolved": []
+        }
+      },
+      "recent": [
+        {
+          "date": "2026-09-24",
+          "events": 3,
+          "generation": 6,
+          "result": "APPLIED"
+        },
+        {
+          "date": "2026-09-23",
+          "events": 0,
+          "generation": null,
+          "result": "GATE_HOLD"
+        }
+      ]
     }
   },
   "files": [
@@ -334,6 +411,12 @@
       "blank_reason": null,
       "name": "data_completeness",
       "path": "data/learning/data_completeness",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "symbol_master_us_daily",
+      "path": "data/state/symbol_master/us_daily",
       "status": "OK"
     },
     {
