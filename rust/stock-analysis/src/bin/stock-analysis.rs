@@ -1663,6 +1663,8 @@ fn setup_events(args: &Args) -> Result<(), (u8, String)> {
             "schema": "setup_events_report.v1",
             "rule": stock_data::screen::setups::SETUP_RULE,
             "ledger_rule": se::LEDGER_RULE,
+            "lane_cuts": bars.lane_cuts,
+            "lane_cut_bars": bars.lane_cut_bars,
             "market": market,
             "as_of": date_label(as_of),
             "mode": args.mode,
