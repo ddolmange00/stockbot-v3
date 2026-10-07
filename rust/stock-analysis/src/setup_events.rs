@@ -28,8 +28,12 @@ use crate::compute::{CommitReport, commit_one};
 use crate::error::{Result, invalid};
 use crate::scan_setups::{Row, ScanRun};
 
-/// The ledger's own rule (event opening / continuation / completeness).
-pub const LEDGER_RULE: &str = "setup-events.2026-10-06.1";
+/// The ledger's own rule (event opening / continuation / completeness, and how a lane label
+/// becomes an id). `.2` (DAT-30): a D1 lane holds its whole history under the label it carried at
+/// its **last bar** (a US lane is today's ticker back to 2016), so the label resolves there — not
+/// at each event's session, where a renamed or reused ticker would name another security. Rows of
+/// `.1` and `.2` are different series: never pool them into one base rate.
+pub const LEDGER_RULE: &str = "setup-events.2026-10-07.2";
 /// Decimal scale of the price columns.
 pub const PRICE_SCALE: i32 = 4;
 
@@ -43,8 +47,9 @@ pub struct Event {
     pub window_complete: bool,
     /// Later firings of the same setup and timing folded into this event.
     pub continued: u32,
-    /// The id resolved at the event's session (`false` = only at the run's cutoff — the master
-    /// does not reach back that far, e.g. the US master first filled 2026-10-05).
+    /// The id resolved at the lane's last bar (`false` = the lane's last bar was not known to
+    /// the run and the label resolved at the run's cutoff). Under `.1` this meant "at the event's
+    /// session"; read it together with `ledger_rule`.
     pub id_at_event: bool,
 }
 
@@ -63,19 +68,15 @@ pub struct LedgerReport {
     pub resolved_at_cutoff: usize,
 }
 
-/// Midday UTC of a `Date32` — inside that session's date in both markets.
-fn midday_ns(day: i32) -> i64 {
-    i64::from(day) * 86_400_000_000_000 + 43_200_000_000_000
-}
-
 /// Events of a multi-session run (`run.sessions` = the window, offsets counting back from the
-/// market's latest session). A source code resolves in the symbol master **at its event's session**
-/// (a name delisted since stays in the ledger — no survivorship), else at `cutoff_ns` (stated per
-/// event, `id_at_event = false`).
+/// market's latest session). A lane label resolves in the symbol master **at the lane's last bar**
+/// (`last_bar_ns`; a name delisted since resolves there to its own id — no survivorship), else at
+/// `cutoff_ns` (stated per event, `id_at_event = false`). See [`LEDGER_RULE`].
 pub fn events(
     run: &ScanRun,
     horizon: usize,
     resolve: &dyn Fn(&str, i64) -> Option<String>,
+    last_bar_ns: &dyn Fn(&str) -> Option<i64>,
     cutoff_ns: i64,
 ) -> (Vec<Event>, LedgerReport) {
     let mut report = LedgerReport {
@@ -98,7 +99,7 @@ pub fn events(
                 std::cmp::Reverse(b.offset),
             ))
     });
-    let mut ids: HashMap<(&str, i32), Option<(String, bool)>> = HashMap::new();
+    let mut ids: HashMap<&str, Option<(String, bool)>> = HashMap::new();
     let mut out: Vec<Event> = Vec::new();
     // (instrument, setup, timing) → (index in `out`, the offset at which the event ends).
     let mut open: HashMap<(&str, &str, &str), (usize, usize)> = HashMap::new();
@@ -112,11 +113,10 @@ pub fn events(
             continue;
         }
         let id = ids
-            .entry((r.instrument.as_str(), r.as_of))
-            .or_insert_with(|| {
-                resolve(&r.instrument, midday_ns(r.as_of))
-                    .map(|id| (id, true))
-                    .or_else(|| resolve(&r.instrument, cutoff_ns).map(|id| (id, false)))
+            .entry(r.instrument.as_str())
+            .or_insert_with(|| match last_bar_ns(&r.instrument) {
+                Some(at) => resolve(&r.instrument, at).map(|id| (id, true)),
+                None => resolve(&r.instrument, cutoff_ns).map(|id| (id, false)),
             })
             .clone();
         let Some((instrument_id, id_at_event)) = id else {
@@ -398,13 +398,36 @@ mod tests {
         }
     }
 
-    /// `0220W0` never resolves; `999999` only at the cutoff (`0`), as a name the master learned late.
+    /// `0220W0` never resolves; every other label resolves only at the instant asked by the rule
+    /// (its last bar `1`, or the cutoff `0` when no last bar is known) — never at an event session.
     fn resolve(code: &str, at: i64) -> Option<String> {
         match code {
             "0220W0" => None,
-            "999999" if at != 0 => None,
-            _ => Some(format!("KR-{code}")),
+            _ if at == 0 || at == 1 => Some(format!("KR-{code}")),
+            _ => None,
         }
+    }
+
+    #[test]
+    fn a_lane_label_resolves_at_its_last_bar_not_at_the_event() {
+        // `AAA` was another security's ticker before instant 10 (reused); the lane holds the
+        // current holder's history under `AAA` through its last bar at 20.
+        let resolve = |code: &str, at: i64| match (code, at) {
+            ("AAA", at) if at < 10 => Some("US-OLD".to_string()),
+            ("AAA", _) => Some("US-NEW".to_string()),
+            _ => None,
+        };
+        let last_bar = |code: &str| (code == "AAA").then_some(20_i64);
+        let run = ScanRun {
+            market: "US".to_string(),
+            rows: vec![row("AAA", 40, 6, Outcome::Target, true)],
+            ..ScanRun::default()
+        };
+        let (events, report) = events(&run, H, &resolve, &last_bar, 30);
+        assert_eq!(events[0].instrument_id, "US-NEW");
+        assert!(events[0].id_at_event);
+        assert_eq!(report.resolved_at_cutoff, 0);
+        assert_eq!(LEDGER_RULE, "setup-events.2026-10-07.2");
     }
 
     #[test]
@@ -424,7 +447,9 @@ mod tests {
             ],
             ..ScanRun::default()
         };
-        let (events, report) = events(&run, H, &resolve, 0);
+        // `999999` has no last bar known to the run: it resolves at the cutoff (`0`).
+        let last_bar = |code: &str| (code != "999999").then_some(1_i64);
+        let (events, report) = events(&run, H, &resolve, &last_bar, 0);
         assert_eq!((report.hits, report.events, report.continued), (7, 4, 2));
         assert_eq!(report.resolved_at_cutoff, 1);
         let late_id = events

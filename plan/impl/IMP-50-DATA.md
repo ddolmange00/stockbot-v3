@@ -362,7 +362,7 @@ provider 약관 위반 파일을 Google Drive에 올리지 않는다.
 ### B. 기저율 원장(④) — analysis lake `setup_events.v1`(`market=KR|US`), 러너는 읽지 않는다
 
 - **명령**: `stock-analysis setup-events --market KR|US --data-root data [--sessions 250] [--horizon 20] [--mode commit] [--json <file>]`
-  (기본 dry-run; 구현 `stock_analysis::setup_events`, 규칙 `LEDGER_RULE` = `setup-events.2026-10-06.1`). 최근 `sessions` 세션을 A 와 같은
+  (기본 dry-run; 구현 `stock_analysis::setup_events`, 규칙 `LEDGER_RULE` = `setup-events.2026-10-07.2` — `.1` 은 2026-10-06 판). 최근 `sessions` 세션을 A 와 같은
   하한(KR ₩50억·US $1천만)으로 판정하고, 사건마다 `horizon` 세션을 연구 하네스의 타이밍 규칙(`setups::track`)으로 따라간다.
 - **사건** = (종목, 셋업, 타이밍) 첫 발화 세션. 그 사건이 끝나기 전(`end_after` 세션 = 관찰 종료·청산·horizon 중 먼저) 같은 셋업·타이밍이 다시
   발화하면 새 사건이 아니라 `continued` + 1. 키 = (`instrument_id`, `event_date`, `setup`, `timing`).
@@ -374,9 +374,11 @@ provider 약관 위반 파일을 Google Drive에 올리지 않는다.
   `fill`·`exit`(정수)·`gross`·`net`(왕복 비용 뺀 값)·`r`·`mfe_r`·`mae_r`·`computed_at_ns`.
 - **결과**: `setups.rs` `Outcome` 그대로(`WATCH_INVALIDATED`·`WATCH_OPEN`·`STOP`·`INVALIDATED`·`TARGET`(+2R)·`TIMEOUT`). 창이 아직 `horizon`
   세션을 다 돌지 않은 사건은 `window_complete` = false — 결과는 잠정이며 기저율 표가 따로 센다(이긴 것도 진 것도 아님).
-- **종목 키**: 원천 코드를 **사건 세션 기준**으로 종목 마스터에서 찾는다(이후 상장폐지 종목도 원장에 남음). 못 찾으면 실행 컷오프 기준으로
-  찾고 `id_at_event` = false(US 마스터는 2026-10-05 첫 적재라 과거 사건 대부분이 이렇다 — US 원장은 일봉 패널과 같이 생존 편향 표본).
-  둘 다 못 찾으면 행 없음 + 보고서 `unresolved`.
+- **종목 키**(`.2`, DAT-30): D1 레인은 과거 전체를 **마지막 봉 때의 라벨**로 쥔다(US 레인 = 오늘의 티커로 2016 년까지) → 레인 라벨은
+  **그 레인의 마지막 봉 시점**으로 종목 마스터에서 찾는다(상장폐지 종목은 마지막 봉 = 상폐 직전이라 제 id 로 — 생존 편향 없음). 사건 세션으로
+  찾으면 개명·재사용 티커가 다른 종목을 가리킨다(`.1` 의 규칙). 마지막 봉을 모르면 실행 컷오프로 찾고 `id_at_event` = false(`.2` 에서
+  `id_at_event` = "마지막 봉 시점에 찾음"). 못 찾으면 행 없음 + 보고서 `unresolved`. **`.1` 과 `.2` 행은 다른 계열 — 한 기저율로 합치지 않는다**
+  (`ledger_rule` 칸으로 가른다).
 - 창 안에서 수정주가 단절(cut)·달력 공백을 건너는 사건은 판정하지 않는다(`price_break_or_gap_in_window`, 연구 하네스와 같음).
 - 이 원장은 MEA-16 `edge_events` 와 같은 결과 어휘·같은 lake 세대 규칙을 쓰지만 별도 데이터셋이다 — `EdgeKind`/`EdgeEvent` 는 구조물(존·블록·
   갭)의 앵커 번호를 전제하고 호스트 차트가 그 enum 을 읽으므로, 셋업 22종을 그 enum 에 넣지 않는다.

@@ -1595,7 +1595,14 @@ fn setup_events(args: &Args) -> Result<(), (u8, String)> {
     let resolve =
         stock_analysis::adjust_check::master_lookup(&canonical, market_id, &args.symbol_provider)
             .map_err(|e| (2, e.to_string()))?;
-    let (events, report) = se::events(&run, horizon, &resolve, now);
+    // A lane label resolves at the lane's last bar (`se::LEDGER_RULE`).
+    let last_bar = |code: &str| {
+        bars.series
+            .get(code)
+            .and_then(|s| s.last())
+            .map(|b| b.ts_ns)
+    };
+    let (events, report) = se::events(&run, horizon, &resolve, &last_bar, now);
     let as_of = run.latest_session;
     let batch = se::batch(market, as_of, horizon, &events, now).map_err(|e| (2, e.to_string()))?;
     let rates = se::base_rates(&events);
