@@ -2,7 +2,7 @@
 
 from datetime import date, timedelta
 
-from scripts.research.us_same_issuer_links import judge
+from scripts.research.us_same_issuer_links import apply_decisions, judge, merged_cuts
 
 
 def lane(start: date, closes: list[float]) -> list[tuple[date, float]]:
@@ -78,3 +78,32 @@ def test_another_issuer_is_only_a_candidate_and_a_live_old_id_never_links():
     assert judge(hand_over(new_ciks=("0002115436",)), SERIES, {}, 1)["verdict"] == "CANDIDATE_LINK"
     assert judge(hand_over(after=("OKEW@2026-09-02",)), SERIES, {}, 1)["verdict"] == "OLD_LIVES"
     assert judge(hand_over(), [], {}, 1)["verdict"] == "NO_BARS"
+
+
+def test_lead_decisions_relabel_rows_and_a_decided_cut_reaches_the_cuts(tmp_path):
+    closes = [100.0] * 15 + [40.0] * 25
+    cand = {**hand_over(new_ciks=("0002115436",))}
+    rows = [
+        judge(cand, SERIES, {}, 1),
+        judge({**cand, "ticker": "BNTC"}, lane(date(2026, 8, 20), closes), {}, 1),
+    ]
+    assert [r["verdict"] for r in rows] == ["CANDIDATE_LINK", "CANDIDATE_CUT"]
+    dec = tmp_path / "d.csv"
+    dec.write_text(
+        "ticker,old_id,new_id,verdict,note\n"
+        "OKE,US-000012077,US-000004088,LINK_DECIDED,8-K12B a1\n"
+        "BNTC,US-000012077,US-000004088,CUT,filing but x0.4\n",
+        encoding="utf-8",
+    )
+    rows = apply_decisions(rows, dec)
+    assert rows[0]["verdict"] == "LINK_DECIDED" and "8-K12B a1" in rows[0]["reason"]
+    assert rows[1]["verdict"] == "CUT" and rows[1]["cut_date"] == rows[1]["worst_date"]
+    assert merged_cuts(None, rows)["BNTC"][0] == rows[1]["worst_date"]
+    dec.write_text(
+        "ticker,old_id,new_id,verdict,note\nXYZ,US-1,US-2,LINK_DECIDED,x\n", encoding="utf-8"
+    )
+    try:
+        apply_decisions(rows, dec)
+        raise AssertionError("a decision naming no row must fail")
+    except SystemExit:
+        pass

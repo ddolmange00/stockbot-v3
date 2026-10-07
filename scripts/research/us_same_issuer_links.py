@@ -71,6 +71,7 @@ FIELDS = [
     "cut_date",
     "reason",
     "evidence_at_ns",
+    "override",
 ]
 
 
@@ -260,7 +261,35 @@ def judge(
         "cut_date": cut_date,
         "reason": reason,
         "evidence_at_ns": evidence_at,
+        "override": "",
     }
+
+
+DECIDABLE = {"LINK_DECIDED", "CUT"}
+
+
+def apply_decisions(rows: list[dict], path: Path) -> list[dict]:
+    """리드의 건별 결정을 증거 행에 얹는다: ``LINK_DECIDED``(교차 CIK 잇기) · ``CUT``(점프 날짜에서 레인 자름).
+    결정이 가리키는 행이 없거나 두 번이면 오류 — 결정이 말없이 빠지지 않게."""
+    by_key = {(r["ticker"], r["old_id"], r["new_id"]): r for r in rows}
+    seen: set[tuple[str, str, str]] = set()
+    with path.open(encoding="utf-8", newline="") as fh:
+        for d in csv.DictReader(fh):
+            key = (d["ticker"], d["old_id"], d["new_id"])
+            if key not in by_key or key in seen or d["verdict"] not in DECIDABLE:
+                raise SystemExit(
+                    f"decision {key} {d['verdict']}: no such row, twice, or not decidable"
+                )
+            seen.add(key)
+            r = by_key[key]
+            if d["verdict"] == "CUT":
+                if not r["worst_date"]:
+                    raise SystemExit(f"decision {key}: CUT without a jump date in the evidence")
+                r["cut_date"] = r["worst_date"]
+            r["verdict"] = d["verdict"]
+            r["reason"] = f"{r['reason']}; lead decision: {d['note']}"
+            r["override"] = d.get("override") or ""
+    return rows
 
 
 def merged_cuts(existing: Path | None, rows: list[dict]) -> dict[str, tuple[str, str]]:
@@ -286,6 +315,11 @@ def main(argv: list[str] | None = None) -> int:
         "--cuts", default="data/state/symbol_master/us_lane_cuts.csv", help="지금 배치된 레인 컷"
     )
     ap.add_argument("--out", required=True)
+    ap.add_argument(
+        "--decisions",
+        default=None,
+        help="리드 결정 CSV(ticker,old_id,new_id,verdict,note[,override]) — 해당 행의 verdict 를 바꾼다",
+    )
     args = ap.parse_args(argv)
     lake, out = Path(args.lake), Path(args.out)
     evidence_at = time.time_ns()
@@ -293,6 +327,8 @@ def main(argv: list[str] | None = None) -> int:
     bars = bars_of(lake, {t["ticker"] for t in trans}) if trans else {}
     splits = splits_of(lake, {i for t in trans for i in (t["old_id"], t["new_id"])})
     rows = [judge(t, bars.get(t["ticker"], []), splits, evidence_at) for t in trans]
+    if args.decisions:
+        rows = apply_decisions(rows, Path(args.decisions))
     out.mkdir(parents=True, exist_ok=True)
     with (out / "us_same_issuer_links.csv").open("w", encoding="utf-8", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=FIELDS)
