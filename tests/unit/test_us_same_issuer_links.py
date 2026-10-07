@@ -65,6 +65,15 @@ def test_at_an_exact_switch_day_the_ordinary_band_holds():
     assert r["verdict"] == "CUT" and r["cut_date"] == start.isoformat()
 
 
+def test_a_new_id_that_traded_beside_the_old_one_is_a_merger_not_a_link():
+    t = {**hand_over(), "new_before": ["CVCY@2016-01-01"]}
+    assert judge(t, SERIES, {}, 1)["verdict"] == "NEW_LIVED"
+    closes = [100.0] * 15 + [40.0] * 25
+    assert judge(t, lane(date(2026, 8, 20), closes), {}, 1)["verdict"] == "CUT", (
+        "a jump still cuts the lane"
+    )
+
+
 def test_another_issuer_is_only_a_candidate_and_a_live_old_id_never_links():
     assert judge(hand_over(new_ciks=("0002115436",)), SERIES, {}, 1)["verdict"] == "CANDIDATE_LINK"
     assert judge(hand_over(after=("OKEW@2026-09-02",)), SERIES, {}, 1)["verdict"] == "OLD_LIVES"

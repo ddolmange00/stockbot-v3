@@ -9,6 +9,8 @@
 * 범위 = 앞 id 의 마지막 시점(앞 창 끝 전날) ~ 뒤 id 의 시작, 양옆 ``JUMP_SESSIONS`` 봉. 그 안의 이웃 봉 쌍마다 빠진 평일 수와
   종가 비(뒤/앞). 분할·병합(정본 corporate_actions, 두 id 어느 쪽이든 ±3 일)이 설명하는 비는 점프가 아니다.
 * 연속 = 빠진 평일 ≤ ``MAX_GAP_SESSIONS`` 이고 종가 비가 모두 [0.8, 1.25] 안.
+* 뒤 id 가 앞 id 가 상장돼 있던 동안 다른 티커로 상장돼 있었으면(두 증권이 나란히 거래 — 합병이 대상의 티커를 가져감,
+  CVCY→CWBC 2024) 레인이 연속이어도 ``NEW_LIVED``(잇지 않음, 점프면 아래 규칙대로 ``CUT``).
 * 두 창이 CIK 를 하나라도 공유하면: 연속 → ``LINK``(뒤 id = 부트스트랩 id 가 앞 id 의 창을 넘겨받는다 — ``stock-migrate symbols
   us-link``) · 점프 → ``CUT``(그 봉 날짜에서 레인을 자른다, 증권은 따로) · 레인 봉 없음 → ``NO_BARS``(아무것도 안 함).
 * 공유하지 않으면 사건을 만들지 않는다: 연속 → ``CANDIDATE_LINK``(지주사·재설립 후보 — 리드가 한 건씩 결정, 결정되면
@@ -64,6 +66,7 @@ FIELDS = [
     "worst_date",
     "splits",
     "old_after",
+    "new_before",
     "verdict",
     "cut_date",
     "reason",
@@ -143,12 +146,24 @@ def transitions(recs: list[dict]) -> list[dict]:
                     if alias != ticker and (end is None or end > b_start)
                 }
             )
+            # The new id listed under another ticker while the old id was listed: two securities traded
+            # side by side, so the new one absorbed the old (a merger that took the target's ticker:
+            # CVCY took CWBC 2024, HTA took HR) — never one to fold, whatever the CIK rows say.
+            old_from = min(start for start, _, _ in by_id[a_id])
+            before = sorted(
+                {
+                    f"{alias}@{day_of(start)}"
+                    for start, end, alias in by_id[b_id]
+                    if alias != ticker and start < a_end and (end is None or end > old_from)
+                }
+            )
             out.append(
                 {
                     "ticker": ticker,
                     "old_id": a_id,
                     "new_id": b_id,
                     "old_after": after,
+                    "new_before": before,
                     "old_end": day_of(a_end),
                     "new_start": day_of(b_start),
                     "old_ciks": sorted(ciks.get(a_id, ())),
@@ -200,6 +215,9 @@ def judge(
         )
         if spans and not continuous:
             cut_date = (worst[1] if worst else gap_at).isoformat()
+    elif t.get("new_before") and continuous:
+        verdict = "NEW_LIVED"
+        reason = f"new id was listed as {' '.join(t['new_before'])} beside the old one; a merger, not one security"
     elif shared:
         if not spans:
             verdict, reason = "NO_BARS", "lane bars do not cover both sides"
@@ -237,6 +255,7 @@ def judge(
         "worst_date": worst[1].isoformat() if worst else "",
         "splits": ";".join(sorted({d.isoformat() for d in near})),
         "old_after": " ".join(t["old_after"]),
+        "new_before": " ".join(t.get("new_before", ())),
         "verdict": verdict,
         "cut_date": cut_date,
         "reason": reason,
