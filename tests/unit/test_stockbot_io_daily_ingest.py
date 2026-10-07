@@ -9,6 +9,8 @@
 * 종목별 결손은 값이다 — 체결 없음(`NO_TRADE`)·결손(`MISSING`)이 세대 계보 표지로 남고, 결손이
   `--max-missing` 을 넘으면 커밋 뒤 종료코드 4
 * 진입점 = 마감된 거래일 중 lake 에 없는 날만 적재, 재실행은 호출 0, 부분 수집은 결손 종목만 다시
+* 진입점(US) = 유니버스 중 종목 명부(아틀라스·확정 실행이 읽는 같은 파일)가 같은 거래소로 받는 종목만 쓴다 —
+  명부 밖·거래소 미정·거래소가 다른 종목은 부르지도 표지를 남기지도 않고, 명부가 없으면 아무것도 쓰지 않는다
 """
 
 from __future__ import annotations
@@ -65,6 +67,23 @@ def universe_file(tmp_path: Path, members: list[tuple[str, str]]) -> Path:
                 "market": "US",
                 "id_scheme": "raw",
                 "members": [{"instrument_id": s, "symbol": s, "kis_excd": x} for s, x in members],
+            }
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+def master_roster(state_dir: Path, rows: list[tuple[str, str]]) -> Path:
+    """`us_universe_master.v1` — 진입점의 기본 자리(`<state-dir>/us_universe_master.json`)."""
+    state_dir.mkdir(parents=True, exist_ok=True)
+    path = state_dir / "us_universe_master.json"
+    path.write_text(
+        json.dumps(
+            {
+                "schema_version": "us_universe_master.v1",
+                "source_date": "20260924",
+                "symbols": [{"symbol": s, "exchange": x, "name": s} for s, x in rows],
             }
         ),
         encoding="utf-8",
@@ -539,6 +558,7 @@ def test_env_file_supplies_only_the_markets_names(tmp_path: Path) -> None:
 def test_daily_entry_point_refills_only_the_missing_us_symbols(tmp_path: Path) -> None:
     lake_root = tmp_path / "canonical"
     universe = universe_file(tmp_path, [("AAPL", "NAS"), ("IMO", "AMS")])
+    master_roster(tmp_path / "state", [("AAPL", "NASDAQ"), ("IMO", "AMEX")])
     us_day = date(2026, 9, 25)
 
     def us_sessions(market: str, start: date, end: date) -> list[tuple[date, int]]:
@@ -586,6 +606,7 @@ def test_a_migrated_day_with_some_symbols_gets_only_the_blanks(tmp_path: Path) -
     (다른 원천의 행과 값을 겨루지 않는다), 빈 종목만 받는다."""
     lake_root = tmp_path / "canonical"
     universe = universe_file(tmp_path, [("AAPL", "NAS"), ("IMO", "AMS")])
+    master_roster(tmp_path / "state", [("AAPL", "NASDAQ"), ("IMO", "AMEX")])
     stockcore.lake_commit_bars(
         str(lake_root),
         "US",
@@ -666,3 +687,78 @@ def test_us_daily_a_flat_zero_volume_row_is_no_trade_not_a_bar(tmp_path: Path) -
     assert bar_coverage_of(outcome["source_revisions"]).statuses == {("D1", US_DATE, "QRVO"): "NO_TRADE"}
     (manifest,) = job_manifests(lake_root)
     assert manifest["no_trade_symbols"] == ["QRVO"]
+
+
+def _us_entry(tmp_path: Path, universe: Path) -> tuple[list[str], dict[str, Any]]:
+    us_day = date(2026, 9, 25)
+    close = int(datetime(2026, 9, 25, 20, 0, tzinfo=UTC).timestamp()) * 10**9
+    argv = [
+        "--market",
+        "US",
+        "--lake-root",
+        str(tmp_path / "canonical"),
+        "--state-dir",
+        str(tmp_path / "state"),
+        "--universe",
+        str(universe),
+        "--no-benchmarks",
+    ]
+    run = {
+        "now_ns": Clock(US_NOW),
+        "environ": QUOTE_ENV,
+        "sessions": lambda m, s, e: [(us_day, close)] if s <= us_day <= e else [],
+        "sleep": lambda _s: None,
+    }
+    return argv, run
+
+
+def test_daily_us_writes_only_what_the_master_roster_passes_revisit(tmp_path: Path) -> None:
+    """2026-10-08: the 07:00 run used the 135-name legacy universe while the 07:15 atlas and the 20:20 final pass
+    read the master roster. BCAT (a fund the roster filter drops), WBD (gone from the directory), ET/SUN (listing
+    code `F`, no KIS venue) were written at 07:00 only — after-hours running totals and KIS flat zero-volume cells no
+    later pass ever looked at again. A universe member is written only when the roster carries it on the same venue."""
+    lake_root = tmp_path / "canonical"
+    universe = universe_file(
+        tmp_path, [("AAPL", "NAS"), ("BCAT", "NYS"), ("ET", "NYS"), ("WBD", "NAS"), ("IMO", "AMS")]
+    )
+    # BCAT·WBD absent (fund filter · delisted), ET listed under an unmapped code, IMO on another venue.
+    master_roster(tmp_path / "state", [("AAPL", "NASDAQ"), ("ET", "OTHER"), ("IMO", "NYSE")])
+    flat = {"open": "20.4700", "high": "20.4700", "low": "20.4700", "clos": "20.4700", "tvol": "0", "tamt": "0"}
+    responses = {
+        "AAPL": [us_row()],
+        "BCAT": [us_row(tvol="274828")],
+        "ET": [us_row(**flat)],
+        "WBD": [us_row(tvol="12")],
+        "IMO": [us_row()],
+    }
+    argv, run = _us_entry(tmp_path, universe)
+    seen: list[httpx.Request] = []
+    with kis_client(responses, seen) as client:
+        code = ingest_daily.main(argv, client=client, **run)
+    assert code == 0
+    assert [r.url.params["SYMB"] for r in seen] == ["AAPL"]
+    outcome = stockcore.lake_read_bars(str(lake_root), "US", "D1", US_DATE)
+    assert [r["instrument_id"] for r in outcome["rows"]] == ["AAPL"]
+    statuses = bar_coverage_of(outcome["source_revisions"]).statuses
+    assert not {key[2] for key in statuses} & {"BCAT", "ET", "WBD", "IMO"}, "no marker for a name nothing revisits"
+    log = (tmp_path / "state" / "logs" / "ingest_daily" / "US-2026-09-25.log").read_text(encoding="utf-8")
+    assert "뺌 BCAT: 명부에 없다" in log and "뺌 WBD: 명부에 없다" in log
+    assert "뺌 ET: 명부가 거래소를 정하지 않았다" in log
+    assert "뺌 IMO: 거래소 불일치 — 유니버스 AMS · 명부 NYS" in log
+
+    # The excluded names are not "missing" either — a rerun has nothing to do and calls nothing.
+    seen.clear()
+    with kis_client(responses, seen) as client:
+        assert ingest_daily.main(argv, client=client, **run) == 0
+    assert seen == []
+
+
+def test_daily_us_without_a_master_roster_writes_nothing(tmp_path: Path) -> None:
+    universe = universe_file(tmp_path, [("AAPL", "NAS")])
+    argv, run = _us_entry(tmp_path, universe)
+    seen: list[httpx.Request] = []
+    with kis_client({"AAPL": [us_row()]}, seen) as client:
+        code = ingest_daily.main(argv, client=client, **run)
+    assert code == 1
+    assert seen == []
+    assert not (tmp_path / "canonical").exists()

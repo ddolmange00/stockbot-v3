@@ -531,6 +531,12 @@ def test_daily_us_run_records_the_final_spy_bar_as_a_revision_of_the_after_hours
         "schema": "stockbot_universe.v1", "universe_id": "US_TEST", "version": "1.0.0", "market": "US",
         "id_scheme": "raw", "members": [{"instrument_id": "AAPL", "symbol": "AAPL", "kis_excd": "NAS"}],
     }), encoding="utf-8")
+    # The stock step writes only what the master roster carries on the same venue (`ingest_daily` US).
+    (tmp_path / "state").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "state" / "us_universe_master.json").write_text(json.dumps({
+        "schema_version": "us_universe_master.v1", "source_date": "20260924",
+        "symbols": [{"symbol": "AAPL", "exchange": "NASDAQ", "name": "AAPL"}],
+    }), encoding="utf-8")
     provisional = {"clos": "657.0000", "tvol": "25900000", "tamt": "17000000000"}
     final = {"clos": "658.2100", "tvol": "61000000", "tamt": "40150000000"}
 

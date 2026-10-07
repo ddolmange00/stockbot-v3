@@ -30,6 +30,9 @@
      쌓는 자리) 쓴다.
    * 같은 원천(``kis_overseas_dailyprice``)의 같은 값 = 재관측(행·수신 시각 그대로), 다른 값 = 정정
      (`merge_with_committed` — 기존 행 그대로 두고 `revision + 1`).
+   * 원천이 체결 없음(거래량 0)이라 한 날에 이미 행이 있으면 표지를 쓰지 않는다. 저장된 봉도 거래량 0 이면 같은
+     말이다(읽기 규칙 6 이 체결 없음으로 읽는다). 저장된 봉이 체결 봉이면 이 확인이 그 (잠정) 봉을 확정하지 못한
+     것이다 — 행은 그대로 두고 manifest ``skipped`` 에 "체결 없음 충돌" 로 적고 종료코드 4(`ingest_bars` 와 같은 규칙).
 5. `--chunk-symbols` 종목마다 한 번, 창의 월 파티션마다 커밋한다(`ingest_bars.snapshot_for_commit` —
    누적 스냅샷 · CAS). 날짜마다 ``coverage:D1:<날>:kis_overseas_dailyprice:LISTED:<n>:<sha16>`` 표지(그날
    이력이 그날을 덮은 종목 목록). 세대 계보에는 청크·파티션마다 응답 계보의 요약 한 줄
@@ -108,17 +111,20 @@ from stockbot_io.providers.kis_benchmark_daily import (  # noqa: E402
     KisBenchmarkDailyProvider,
 )
 from stockbot_io.providers.us.kis_daily import PROVIDER_ID, PROVIDER_VERSION  # noqa: E402
-from stockbot_io.providers.us.kis_symbols import VERIFIED_VENUES  # noqa: E402
-from stockbot_io.universe import Benchmark  # noqa: E402
+from stockbot_io.universe import (  # noqa: E402
+    KIS_EXCD_BY_LISTING,  # noqa: F401  (build_us_universe 가 backfill_us_daily.KIS_EXCD_BY_LISTING 로 읽는다)
+    US_MASTER_SCHEMA,
+    Benchmark,
+    UsMasterRoster,
+    load_us_master_roster,
+)
 
 MARKET = "US"
 TIMEFRAME = "D1"
 WRITER_ID = "stockbot_io.us_daily_backfill"
 TZ = ZoneInfo("America/New_York")
-#: 명부 상장소 → KIS 해외 시세 거래소 코드. 러너 유니버스 파일(`us_legacy_chart_series.v1.json`
-#: ``kis_excd_map``)과 같은 표다. 없는 상장소는 추측하지 않는다.
-KIS_EXCD_BY_LISTING = {"NASDAQ": "NAS", "NYSE": "NYS", "AMEX": "AMS"}
-ROSTER_SCHEMA = "us_universe_master.v1"
+#: 명부 상장소 → KIS 거래소 코드 표와 명부 판본은 `stockbot_io.universe` 의 것이다(여기 이름은 기존 호출자용).
+ROSTER_SCHEMA = US_MASTER_SCHEMA
 DIGEST_ENDPOINT = "dailyprice-history-digest"
 PROGRESS_SCHEMA = "us_daily_backfill_progress.v1"
 EXIT_USAGE = 1
@@ -173,44 +179,9 @@ def build_parser() -> argparse.ArgumentParser:
 # ── 명부 ───────────────────────────────────────────────────────────────────
 
 
-@dataclass(frozen=True)
-class Roster:
-    """KIS 거래소가 정해진 종목(순서대로)과 정하지 않은 종목(사유)."""
-
-    members: tuple[tuple[str, str], ...]
-    unsupported: tuple[tuple[str, str], ...]
-    source_date: str | None
-
-
-def load_roster(path: Path) -> Roster:
-    """`us_universe_master.v1` → (심볼, EXCD). 형식이 틀리면 `ValueError`."""
-    doc = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(doc, dict) or doc.get("schema_version") != ROSTER_SCHEMA:
-        raise ValueError(f"{path}: schema_version 이 {ROSTER_SCHEMA} 가 아니다")
-    rows = doc.get("symbols")
-    if not isinstance(rows, list) or not rows:
-        raise ValueError(f"{path}: symbols 가 비어 있다")
-    members: dict[str, str] = {}
-    unsupported: dict[str, str] = {}
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
-        symbol = str(row.get("symbol") or "").strip().upper()
-        if not symbol or symbol in members or symbol in unsupported:
-            continue
-        listing = str(row.get("exchange") or "").strip().upper()
-        # 상장소 표 밖(BATS 등)은 실측으로 확인한 종목만(`kis_symbols.VERIFIED_VENUES`) — 추측하지 않는다.
-        excd = KIS_EXCD_BY_LISTING.get(listing) or VERIFIED_VENUES.get(symbol)
-        if excd is None:
-            unsupported[symbol] = f"상장소 {listing or '없음'} 의 KIS 거래소 코드를 정하지 않는다(추측 금지)"
-            continue
-        members[symbol] = excd
-    source_date = doc.get("source_date")
-    return Roster(
-        members=tuple(sorted(members.items())),
-        unsupported=tuple(sorted(unsupported.items())),
-        source_date=str(source_date) if source_date else None,
-    )
+#: 명부 판정은 `stockbot_io.universe` 하나다 — 매일 적재(`ingest_daily.py --market US`)도 같은 함수로 종목을 고른다.
+Roster = UsMasterRoster
+load_roster = load_us_master_roster
 
 
 def market_caps(path: Path | None) -> dict[str, float]:
@@ -425,6 +396,22 @@ def session_of(ts_ns: int) -> str:
     return datetime.fromtimestamp(int(ts_ns) // 1_000_000_000, TZ).date().isoformat()
 
 
+def traded_over_no_trade(lake_root: Path, pairs: Sequence[tuple[str, str]]) -> list[str]:
+    """원천이 지금 체결 없음이라 한 ``(날, 종목)`` 중 lake 에 **체결 봉**으로 남아 있는 것 → ``"<날>:<종목>"``.
+
+    저장된 봉의 값(가장 높은 revision)이 거래량 0 이면 읽기 규칙 6(`stock_lake::d1_session`)이 이미 체결 없음으로
+    읽으므로 원천과 같은 말이다 — 충돌이 아니다. 체결 봉(거래량 > 0)이거나 그 세션이 읽기에서 판정되지 않으면(갈린
+    세션) 이번 확인이 그 봉을 확정하지 못한 것이다. 판독은 Rust(`stockcore.bars_daily_panel`)."""
+    if not pairs:
+        return []
+    start = min(day for day, _ in pairs)
+    end = max(day for day, _ in pairs)
+    symbols = sorted({symbol for _, symbol in pairs})
+    panel = stockcore.bars_daily_panel(str(lake_root), MARKET, start, end, symbols=symbols)
+    quiet = {(str(symbol), str(day)) for symbol, day in panel["d1_sessions"]["no_trade"]}
+    return [f"{day}:{symbol}" for day, symbol in sorted(pairs) if (symbol, day) not in quiet]
+
+
 def lineage_digest(end_iso: str, lines: Iterable[str]) -> str:
     ordered_lines = sorted(set(lines))
     digest = hashlib.sha256("\n".join(ordered_lines).encode("utf-8")).hexdigest()
@@ -635,13 +622,33 @@ def main(
             markers: list[str] = []
             for day, symbols in sorted(chunk.covered.get(partition, {}).items()):
                 markers.append(coverage_marker(TIMEFRAME, day, PROVIDER_ID, listed_scope(sorted(symbols))))
+            over_held: list[tuple[str, str]] = []
             for day, symbol in sorted(chunk.no_trade.get(partition, set())):
                 if (symbol, day) in held_days:
-                    continue  # 행이 이미 있는 봉을 체결 없음이라 하지 않는다
+                    # 행이 이미 있는 봉을 체결 없음이라 하지 않는다(`bars.v1` 은 가격 없는 revision 을 쓸 수 없다) —
+                    # 다만 그 행이 체결 봉이면 조용히 넘기지 않는다(아래 `traded_over_no_trade`).
+                    over_held.append((day, symbol))
+                    continue
                 markers.append(bar_status_marker(TIMEFRAME, day, symbol, BAR_STATUS_NO_TRADE))
+            try:
+                conflicts = traded_over_no_trade(lake_root, over_held) if over_held else []
+            except (RuntimeError, ValueError) as exc:
+                results.append(finish(partition, chunk_no, exit_code=EXIT_LAKE, error=f"lake 읽기: {exc}"))
+                return False
             page_lines = sorted(chunk.lineage.get(partition, set()))
             digest = lineage_digest(end_iso, page_lines)
             skipped = [f"다른 원천이 이미 쓴 봉 {kept_other}개는 그대로"] if kept_other else []
+            if len(over_held) > len(conflicts):
+                skipped.append(
+                    f"체결 없음 {len(over_held) - len(conflicts)}봉은 저장된 행도 거래량 0 — 읽기 규칙 6 이 이미 체결 없음으로 읽는다(표지 없음)"
+                )
+            if conflicts:
+                skipped.append(
+                    f"체결 없음 충돌 {len(conflicts)}봉 — 저장된 체결 봉(잠정일 수 있다)을 원천이 지금 체결 없음이라 한다: "
+                    f"{', '.join(conflicts[:10])} — 저장된 행을 두고 표지를 쓰지 않았다(확정되지 않음)"
+                )
+            # 확정 실행이 잠정 체결 봉을 확인하지 못했다 — 부분 성공(4)으로 드러낸다(`ingest_bars` 와 같은 규칙).
+            chunk_exit = EXIT_PARTIAL if conflicts else EXIT_OK
             common: dict[str, Any] = {
                 "rows": len(rows),
                 "source_revisions": page_lines,
@@ -649,7 +656,7 @@ def main(
                 "no_trade_symbols": [f"{d}:{s}" for d, s in sorted(chunk.no_trade.get(partition, set()))],
             }
             if args.dry_run:
-                results.append(finish(partition, chunk_no, exit_code=EXIT_OK, **common))
+                results.append(finish(partition, chunk_no, exit_code=chunk_exit, **common))
                 continue
             try:
                 snapshot = ingest_bars.snapshot_for_commit(
@@ -668,7 +675,7 @@ def main(
                         finish(
                             partition,
                             chunk_no,
-                            exit_code=EXIT_OK,
+                            exit_code=chunk_exit,
                             generation=current,
                             carried_pit_rows=snapshot.carried_pit_rows,
                             **{**common, "skipped": [*skipped, "재관측: 새 행·새 표지 없음 — 커밋 안 함"]},
@@ -711,7 +718,7 @@ def main(
                 finish(
                     partition,
                     chunk_no,
-                    exit_code=EXIT_OK,
+                    exit_code=chunk_exit,
                     generation=int(summary["generation"]),
                     committed=True,
                     carried_pit_rows=snapshot.carried_pit_rows,

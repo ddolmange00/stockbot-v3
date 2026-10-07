@@ -6,6 +6,8 @@
 * 창의 월 파티션마다 행과 날짜별 coverage 표지가 들어가고, 같은 창의 재실행은 호출 0 · 새 세대 0
 * 다른 원천(이관분)이 이미 쓴 종목은 그 원천의 마지막 날까지 쓰지 않는다 — 그 행은 한 글자도 안 바뀐다
 * 처음 연속 호출 실패 = 자격·네트워크 → 멈춤(종료코드 2), 커밋 없음
+* 확정 실행이 저장된 체결 봉(잠정)을 체결 없음이라 받으면 행은 두고 충돌로 드러낸다(종료코드 4) — 저장된 봉도
+  거래량 0 이면 같은 말이라 조용하다
 """
 
 from __future__ import annotations
@@ -104,7 +106,20 @@ def roster(tmp_path: Path, rows: list[tuple[str, str]]) -> Path:
     return path
 
 
-def handler_for(listing: dict[str, list[date]], seen: list[httpx.Request], *, fail: bool = False):
+def flat_row(symbol: str, day: date) -> dict[str, str]:
+    """KIS 의 체결 없음 칸 — 직전 종가 평봉, 거래량 0."""
+    close = price_row(symbol, day)["clos"]
+    return {"xymd": day.strftime("%Y%m%d"), "clos": close, "open": close, "high": close, "low": close,
+            "tvol": "0", "tamt": "0"}
+
+
+def handler_for(
+    listing: dict[str, list[date]],
+    seen: list[httpx.Request],
+    *,
+    fail: bool = False,
+    flat: frozenset[tuple[str, date]] = frozenset(),
+):
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/oauth2/tokenP":
             return httpx.Response(200, json={"access_token": "fictional-token", "expires_in": 86_400})
@@ -122,15 +137,17 @@ def handler_for(listing: dict[str, list[date]], seen: list[httpx.Request], *, fa
             json={
                 "rt_cd": "0",
                 "output1": {"rsym": f"D{excd}{symbol}", "zdiv": "4", "nrec": str(len(days))},
-                "output2": [price_row(symbol, d) for d in days],
+                "output2": [
+                    flat_row(symbol, d) if (symbol, d) in flat else price_row(symbol, d) for d in days
+                ],
             },
         )
 
     return handler
 
 
-def run(tmp_path: Path, seen: list[httpx.Request], listing, *, extra: list[str] = (), fail=False):
-    client = httpx.Client(transport=httpx.MockTransport(handler_for(listing, seen, fail=fail)))
+def run(tmp_path: Path, seen: list[httpx.Request], listing, *, extra: list[str] = (), fail=False, flat=frozenset()):
+    client = httpx.Client(transport=httpx.MockTransport(handler_for(listing, seen, fail=fail, flat=flat)))
     argv = [
         "--lake-root",
         str(tmp_path / "lake"),
@@ -269,3 +286,55 @@ def test_first_symbols_all_failing_stop_without_a_commit(tmp_path: Path) -> None
     assert run(tmp_path, seen, {}, fail=True) == 2
     assert not (tmp_path / "lake" / "bars").exists()
     assert not (tmp_path / "state" / "backfill_us_daily").exists()
+
+
+def test_a_provisional_traded_bar_the_final_pass_sees_as_no_trade_is_a_visible_conflict(tmp_path: Path) -> None:
+    """The 07:15 pass writes after-hours rows (r0); the 20:20 final pass re-reads the session. When KIS now answers
+    the session with its no-trade cell (flat, volume 0) the stored price is kept (`bars.v1` has no price-less
+    revision, lead decision 2026-10-07) — but a traded r0 left unconfirmed must not pass as a clean run (it did,
+    as `ok:0`, on 2026-10-07). A stored zero-volume row says the same as the source and stays quiet."""
+    roster(tmp_path, [("AAA", "NASDAQ"), ("BBB", "NASDAQ")])
+    day = DAYS[-1]
+    lake = str(tmp_path / "lake")
+    provisional = [
+        bars_row(
+            instrument_id=symbol,
+            market="US",
+            ts_ns=session_open_ns("US", day.isoformat()),
+            prices={k: Decimal("120.5") for k in ("open", "high", "low", "close")},
+            volume=volume,
+            turnover=None,
+            pit_available_at_ns=NOW - 3_600 * 10**9,
+            quality="DEGRADED",
+            source_id="kis_overseas_dailyprice",
+        )
+        for symbol, volume in (("AAA", 900), ("BBB", 0))
+    ]
+    stockcore.lake_commit_bars(
+        lake, "US", "D1", day.isoformat(), provisional,
+        writer_id="test.provisional", source_revisions=["id-scheme:raw", "provisional:fixture"], expected_prev=0,
+    )
+    seen: list[httpx.Request] = []
+    flat = frozenset({("AAA", day), ("BBB", day)})
+    code = run(tmp_path, seen, {"AAA": DAYS, "BBB": DAYS}, extra=["--sessions", "1"], flat=flat)
+    assert code == backfill.EXIT_PARTIAL
+    (manifest,) = [
+        json.loads(p.read_text(encoding="utf-8")) for p in (tmp_path / "jobs").glob("us-daily-backfill-*.json")
+    ]
+    assert manifest["exit_code"] == backfill.EXIT_PARTIAL
+    notes = " ".join(manifest["skipped"])
+    assert "체결 없음 충돌 1봉" in notes and f"{day.isoformat()}:AAA" in notes
+    assert f"{day.isoformat()}:BBB" not in notes
+    after = read(tmp_path, day)
+    assert sorted((r["instrument_id"], r["volume"], r["revision"]) for r in after["rows"]) == [
+        ("AAA", 900, 0),
+        ("BBB", 0, 0),
+    ]
+    assert bar_coverage_of(after["source_revisions"]).statuses == {}, "no NO_TRADE marker over a stored row"
+
+    # Only the zero-volume row: the source agrees with it — a clean run.
+    seen.clear()
+    (tmp_path / "jobs").rename(tmp_path / "jobs-first")
+    for progress in (tmp_path / "state" / "backfill_us_daily").iterdir():
+        progress.unlink()
+    assert run(tmp_path, seen, {"AAA": DAYS, "BBB": DAYS}, extra=["--sessions", "1", "--symbols", "BBB"], flat=flat) == 0

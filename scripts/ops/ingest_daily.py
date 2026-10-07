@@ -17,8 +17,11 @@
    있으면 그 종목만 다시 받는다(부분 수집·이관분 빈칸 채움). 영구히 받을 수 없는 종목(상장폐지 등)은
    창(5거래일) 동안 매 실행 다시 부르고 결손으로 남는다 — `--max-missing` 또는 유니버스 판본으로 다룬다.
 3. 없는 날마다 `stockbot_io.jobs.ingest_bars` 를 같은 프로세스에서 한 번 부른다 — KR = ``--provider krx``
-   (보드 전체), US = ``--provider kis_us``(커밋된 유니버스). 그 job 이 멱등이므로 이 스크립트를 몇 번
-   돌려도 같은 세대가 늘지 않는다.
+   (보드 전체), US = ``--provider kis_us``(커밋된 유니버스 중 **종목 명부가 같은 거래소로 받는 종목만**,
+   `stockbot_io.universe.restrict_to_master`). 그 job 이 멱등이므로 이 스크립트를 몇 번 돌려도 같은 세대가 늘지 않는다.
+   US 명부(``--roster``, 기본 ``<state-dir>/us_universe_master.json``)는 아틀라스(07:15)·확정(20:20) 실행이 읽는 같은
+   파일이다 — 명부 밖 종목(상장 폐지 WBD·명부 필터 밖 BCAT)이나 거래소 미정 종목(ET·SUN, 2026-10-08)을 이 실행만 쓰면
+   애프터마켓 도중의 잠정 봉과 KIS 의 체결 없음 칸을 아무 실행도 다시 보지 않는다. 명부를 읽지 못하면 쓰지 않는다(1).
 4. 그 시장 기준지수(`universe/benchmarks.v1.json` — KR ``KOSPI`` · US ``SPY``)는 **창 전체를 매 실행 다시
    받는다**(`stockbot_io.jobs.ingest_benchmarks`, 한 호출 = 100행 한 장; `--no-benchmarks` 로 끈다). 이미 있는
    날이라도 건너뛰지 않는다 — US 의 07:00 KST 실행은 ET 18:00, 애프터마켓 도중이라 그날 SPY 봉이 거래소 단독
@@ -86,6 +89,8 @@ from stockbot_io.universe import (  # noqa: E402
     UniverseError,
     load_benchmarks,
     load_universe,
+    load_us_master_roster,
+    restrict_to_master,
 )
 
 EXIT_USAGE = 1
@@ -147,6 +152,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--max-missing", type=int, default=0, help="US: 허용 결손 종목 수")
     parser.add_argument("--universe", default=None, help="US: 유니버스 파일(생략 = 커밋된 기본)")
+    parser.add_argument(
+        "--roster",
+        default=None,
+        help="US: 종목 명부(us_universe_master.v1, 생략 = <state-dir>/us_universe_master.json) — 유니버스 중 "
+        "명부가 같은 거래소로 받는 종목만 쓴다(아틀라스·확정 실행과 같은 목록)",
+    )
     parser.add_argument("--token-cache-dir", default=None, help="KIS 토큰 캐시(생략 = --state-dir)")
     parser.add_argument(
         "--benchmarks", default=None, help="기준지수 목록(생략 = 커밋된 기본, KR KOSPI · US SPY)"
@@ -444,8 +455,24 @@ def main(
         except (OSError, UniverseError) as exc:
             log(f"[ingest_daily] 유니버스를 읽지 못했다: {exc}")
             return EXIT_USAGE
-        expected = tuple(member.instrument_id for member in universe.members)
-        log(f"[ingest_daily] 유니버스 {universe.ref} ({len(expected)} 종목)")
+        roster_path = Path(args.roster) if args.roster else state_dir / "us_universe_master.json"
+        try:
+            roster = load_us_master_roster(roster_path)
+        except (OSError, ValueError) as exc:
+            # 명부 없이 유니버스 전부를 쓰면 확정 실행이 다시 보지 않는 종목이 섞인다 — 쓰지 않는다.
+            log(f"[ingest_daily] 명부를 읽지 못했다: {type(exc).__name__}: {exc}")
+            return EXIT_USAGE
+        kept, excluded = restrict_to_master(universe, roster)
+        expected = tuple(member.instrument_id for member in kept)
+        log(
+            f"[ingest_daily] 유니버스 {universe.ref} ({len(universe.members)} 종목) · 명부 {roster_path}"
+            f" (source_date={roster.source_date}) 기준 {len(expected)} 종목"
+        )
+        for instrument, reason in sorted(excluded.items()):
+            log(f"[ingest_daily] 뺌 {instrument}: {reason}")
+        if not expected:
+            log("[ingest_daily] 유니버스와 명부가 겹치는 종목이 없다 — 쓰지 않는다")
+            return EXIT_USAGE
 
     run: dict[str, Any] = {"client": client, "now_ns": now_ns, "environ": env, "sleep": sleep}
     results: list[dict[str, Any]] = []
@@ -486,6 +513,9 @@ def main(
                 if present and missing:
                     # 부분 수집의 나머지만 — 받은 종목은 다시 부르지 않는다.
                     job_argv += ["--symbols", ",".join(missing)]
+                elif expected is not None:
+                    # US = 명부와 겹치는 종목만(유니버스 전부가 아니다 — `restrict_to_master`).
+                    job_argv += ["--symbols", ",".join(expected)]
                 tz = ZoneInfo(spec["tz"])
                 until = datetime.combine(
                     day + timedelta(days=1), datetime.min.time(), tz

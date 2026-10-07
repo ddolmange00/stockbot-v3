@@ -316,24 +316,114 @@ def load_reference_etfs(path: Path | str = DEFAULT_REFERENCE_ETFS) -> dict[str, 
     return out
 
 
+# ── US 종목 명부(`us_universe_master.json`) ──────────────────────────────────
+
+US_MASTER_SCHEMA = "us_universe_master.v1"
+#: 명부 상장소 → KIS 해외 시세 거래소 코드. 러너 유니버스 파일(`us_legacy_chart_series.v1.json`
+#: ``kis_excd_map``)과 같은 표다. 없는 상장소는 추측하지 않는다.
+KIS_EXCD_BY_LISTING = {"NASDAQ": "NAS", "NYSE": "NYS", "AMEX": "AMS"}
+
+
+@dataclass(frozen=True)
+class UsMasterRoster:
+    """KIS 거래소가 정해진 종목(순서대로)과 정하지 않은 종목(사유)."""
+
+    members: tuple[tuple[str, str], ...]
+    unsupported: tuple[tuple[str, str], ...]
+    source_date: str | None
+
+
+def load_us_master_roster(path: Path | str) -> UsMasterRoster:
+    """`us_universe_master.v1` → (심볼, EXCD). 형식이 틀리면 `ValueError`.
+
+    US 일봉을 쓰는 세 실행(07:00 매일 적재 · 07:15 아틀라스 · 20:20 확정)이 모두 이 판정 하나로 종목을 고른다 —
+    한 실행만 다른 목록을 들면 그 실행이 쓴 잠정 봉을 확정 실행이 다시 보지 않는다(2026-10-08 BCAT·WBD·ET·SUN)."""
+    from ..providers.us.kis_symbols import VERIFIED_VENUES
+
+    path = Path(path)
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(doc, dict) or doc.get("schema_version") != US_MASTER_SCHEMA:
+        raise ValueError(f"{path}: schema_version 이 {US_MASTER_SCHEMA} 가 아니다")
+    rows = doc.get("symbols")
+    if not isinstance(rows, list) or not rows:
+        raise ValueError(f"{path}: symbols 가 비어 있다")
+    members: dict[str, str] = {}
+    unsupported: dict[str, str] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        symbol = str(row.get("symbol") or "").strip().upper()
+        if not symbol or symbol in members or symbol in unsupported:
+            continue
+        listing = str(row.get("exchange") or "").strip().upper()
+        # 상장소 표 밖(BATS 등)은 실측으로 확인한 종목만(`kis_symbols.VERIFIED_VENUES`) — 추측하지 않는다.
+        excd = KIS_EXCD_BY_LISTING.get(listing) or VERIFIED_VENUES.get(symbol)
+        if excd is None:
+            unsupported[symbol] = (
+                f"상장소 {listing or '없음'} 의 KIS 거래소 코드를 정하지 않는다(추측 금지)"
+            )
+            continue
+        members[symbol] = excd
+    source_date = doc.get("source_date")
+    return UsMasterRoster(
+        members=tuple(sorted(members.items())),
+        unsupported=tuple(sorted(unsupported.items())),
+        source_date=str(source_date) if source_date else None,
+    )
+
+
+def restrict_to_master(
+    universe: Universe, roster: UsMasterRoster
+) -> tuple[tuple[UniverseMember, ...], dict[str, str]]:
+    """유니버스 중 명부가 같은 KIS 거래소로 받는 종목만 남긴다 → (남은 멤버, 뺀 종목 → 사유).
+
+    명부에 없는 종목(상장 폐지·명부 필터 밖)과 명부가 거래소를 정하지 않은 종목은 아틀라스·확정 실행이 부르지 않는다.
+    그런 종목을 매일 적재만 쓰면 애프터마켓 도중의 잠정 봉(r0)·KIS 의 체결 없음 칸이 고쳐지지 않고 남는다. 유니버스와
+    명부가 거래소를 다르게 말하면(이전 상장) 어느 쪽도 고르지 않고 뺀다."""
+    supported = dict(roster.members)
+    unsupported = dict(roster.unsupported)
+    kept: list[UniverseMember] = []
+    excluded: dict[str, str] = {}
+    for member in universe.members:
+        excd = supported.get(member.symbol)
+        if excd is None:
+            excluded[member.instrument_id] = (
+                f"명부가 거래소를 정하지 않았다 — {unsupported[member.symbol]}"
+                if member.symbol in unsupported
+                else "명부에 없다(상장 폐지·명부 필터 밖)"
+            )
+        elif excd != member.kis_excd:
+            excluded[member.instrument_id] = (
+                f"거래소 불일치 — 유니버스 {member.kis_excd} · 명부 {excd}"
+            )
+        else:
+            kept.append(member)
+    return tuple(kept), excluded
+
+
 __all__ = [
     "BENCHMARKS_SCHEMA",
     "BENCHMARK_SOURCES",
     "DEFAULT_BENCHMARKS",
     "DEFAULT_REFERENCE_ETFS",
+    "KIS_EXCD_BY_LISTING",
     "REFERENCE_ETFS_SCHEMA",
     "REFERENCE_ETF_ROLES",
     "SCHEMA",
     "US_DEFAULT_UNIVERSE",
     "US_KIS_EXCD",
+    "US_MASTER_SCHEMA",
     "Benchmark",
     "Universe",
     "UniverseError",
     "UniverseMember",
+    "UsMasterRoster",
     "latest_valid",
     "load_benchmarks",
     "load_reference_etfs",
     "load_universe",
+    "load_us_master_roster",
     "resolve_universe_path",
+    "restrict_to_master",
     "us_today",
 ]
