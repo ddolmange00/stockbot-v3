@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="dark light" />
-    <meta name="theme-color" content="#0b0b0c" />
+    <meta name="theme-color" content="#f5f5f3" />
     <!-- 파비콘은 문서 안에 둔다(stock-surface 는 / 와 /assets/* 만 서빙 — /favicon.ico 요청 404 를 만들지 않는다). -->
     <link
       rel="icon"
@@ -12,12 +12,15 @@
     />
     <title>DDOL-X 데스크</title>
     <script>
-      // 첫 페인트 전에 이 브라우저의 화면 설정(테마·모션 줄이기)을 적용한다. 기본 = 다크.
-      // 저장소를 못 읽는 창(사생활 모드 등)에서는 기본값 그대로 두는 것이 맞는 동작이다.
+      // 첫 페인트 전에 이 브라우저의 화면 설정(테마·모션 줄이기)을 적용한다. 기본 = 라이트(저장값 없음 포함).
+      // 저장소를 못 읽는 창(사생활 모드 등)에서도 라이트로 시작한다.
       (function () {
+        var root = document.documentElement;
+        root.dataset.theme = 'light';
         try {
           var t = localStorage.getItem('ddolx.desk.theme');
-          if (t === 'light' || t === 'system') document.documentElement.dataset.theme = t;
+          if (t === 'dark') delete root.dataset.theme;
+          else if (t === 'system') root.dataset.theme = t;
           if (localStorage.getItem('ddolx.desk.motion') === 'reduce') document.documentElement.dataset.motion = 'reduce';
         } catch (e) {}
       })();

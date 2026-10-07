@@ -2,7 +2,7 @@
 <script lang="ts">
   /**
    * 앱 시작 화면 — plan/UI.md §4.1 (D5). 시각은 탐색 시작(performance.now() 0) 기준이다.
-   *   0ms 남색 바탕(부팅 요청은 main.ts 에서 이미 병렬 시작) → 0–900ms "DDOL-X" 입자 수렴(ML-054: 육각 격자 샘플,
+   *   0ms 데스크와 같은 바탕(부팅 요청은 main.ts 에서 이미 병렬 시작) → 0–900ms "DDOL-X" 입자 수렴(ML-054: 육각 격자 샘플,
    *   스프링, 속도 = 색) → 600–1,500ms 부제 1회 해독(RW-SCRAMBLE: 글자당 50ms, 대문자·숫자만, 공백은 처음부터 공백)
    *   → 900–1,600ms 실제 점검 4줄(ML-073·019, 실패·지연은 호박색, 진행을 막지 않음)
    *   → 1,600–2,200ms 2겹 시차 커튼(ML-043)이 걷히며 본 화면 공개(서체 적용이 끝난 뒤, 최대 300ms 대기).
@@ -37,9 +37,34 @@
   const FAMILY = '"DDOLX Mark", "JetBrains Mono", ui-monospace, monospace';
   const TARGET_POINTS = 1600;
   const BINS = 7;
-  // 느린 점 = 흰 보라 → 빠른 점 = 청록(§4.1 "움직이는 점 = 청록, 멈춘 점 = 흰 보라").
-  const BIN_COLORS = ['#e6dcff', '#d4c8ff', '#b9b8ff', '#9ec8ff', '#85d8ff', '#79e6f5', '#7ff3e0'];
   const EASE = 'cubic-bezier(0.22, 1, 0.36, 1)';
+
+  /**
+   * 점 색은 데스크 테마 토큰에서 — 멈춘 점 = 글자색(--ink), 빠른 점 = 브랜드 보라(--accent), 그 사이는 섞는다.
+   * 라이트면 먹색 망점 글자 위로 보라 잔상이 안착하고, 다크면 밝은 회색 위로 같은 보라가 안착한다(시작화면 = 데스크와 같은 결).
+   */
+  let binColors: string[] = [];
+  let guideColor = 'transparent';
+
+  function rgbOf(value: string): [number, number, number] | null {
+    const hex = value.trim().match(/^#([0-9a-f]{6})$/i);
+    if (!hex) return null;
+    const n = parseInt(hex[1], 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+
+  function readPalette() {
+    const css = getComputedStyle(document.documentElement);
+    const ink = rgbOf(css.getPropertyValue('--ink')) ?? [22, 22, 21];
+    const accent = rgbOf(css.getPropertyValue('--accent')) ?? [107, 79, 220];
+    const ink3 = rgbOf(css.getPropertyValue('--ink3')) ?? [107, 106, 101];
+    binColors = Array.from({ length: BINS }, (_, b) => {
+      const t = b / (BINS - 1);
+      const mix = ink.map((v, i) => Math.round(v + (accent[i] - v) * t));
+      return `rgb(${mix[0]} ${mix[1]} ${mix[2]})`;
+    });
+    guideColor = `rgb(${ink3[0]} ${ink3[1]} ${ink3[2]} / 0.28)`;
+  }
 
   const T = {
     full: { sub: 600, boot: 900, bootStep: 170, curtain: 1600, lift: 360, stagger: 100 },
@@ -214,7 +239,7 @@
     if (!ctx) return;
     ctx.clearRect(0, 0, W, H);
     // 활자 견본처럼 대문자 높이·기준선 안내선
-    ctx.strokeStyle = 'rgba(125,138,161,.22)';
+    ctx.strokeStyle = guideColor;
     ctx.setLineDash([3, 5]);
     ctx.lineWidth = 1;
     ctx.beginPath();
@@ -234,7 +259,7 @@
     for (let b = 0; b < BINS; b++) {
       const list = bins[b];
       if (!list.length) continue;
-      ctx.fillStyle = BIN_COLORS[b];
+      ctx.fillStyle = binColors[b];
       ctx.beginPath();
       for (const i of list) ctx.rect(px[i] - g / 2, py[i] - g / 2, g, g);
       ctx.fill();
@@ -243,7 +268,7 @@
     for (let b = 0; b < BINS; b++) {
       const list = bins[b];
       if (!list.length) continue;
-      ctx.fillStyle = BIN_COLORS[b];
+      ctx.fillStyle = binColors[b];
       ctx.beginPath();
       for (const i of list) ctx.rect(px[i] - dot / 2, py[i] - dot / 2, dot, dot);
       ctx.fill();
@@ -328,6 +353,7 @@
   }
 
   onMount(() => {
+    readPalette();
     const t = T[variant];
     let alive = true;
     const onResize = () => {
@@ -417,7 +443,6 @@
     inset: 0;
     z-index: var(--z-splash);
     overflow: hidden;
-    color-scheme: dark;
   }
 
   .back,
@@ -462,7 +487,7 @@
     font: 500 clamp(12px, 1.3vw, 15px) / 1 var(--f-mono);
     letter-spacing: 0.62em;
     padding-left: 0.62em;
-    color: #b9c5dc;
+    color: var(--ink2);
     opacity: 0;
     transition: opacity 0.2s ease-out;
     white-space: nowrap;
@@ -478,14 +503,13 @@
     display: grid;
     gap: 2px;
     font: 400 var(--fs-13) / 1.7 var(--f-mono);
-    color: #8ea0bd;
+    color: var(--ink3);
   }
 
   .line {
     display: flex;
     gap: 10px;
     min-width: 0;
-    white-space: nowrap;
     opacity: 0;
     transition: opacity 0.18s ease-out;
   }
@@ -502,34 +526,33 @@
 
   .lbl {
     flex: none;
-    color: #aab6ca;
+    color: var(--ink2);
   }
 
   .val {
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    overflow-wrap: anywhere;
   }
 
   .tone-ok .mk {
-    color: #34d1a4;
+    color: var(--ok);
   }
 
   .tone-warn .mk,
   .tone-warn .val {
-    color: #f5a524;
+    color: var(--warn);
   }
 
   .tone-pending .mk {
-    color: #7d8aa1;
+    color: var(--ink3);
   }
 
   .tone-gap .val {
-    color: #aab6ca;
+    color: var(--ink2);
   }
 
   .tone-gap .mk {
-    color: #7d8aa1;
+    color: var(--ink3);
   }
 
   .hint {
@@ -539,7 +562,7 @@
     bottom: max(20px, env(safe-area-inset-bottom, 0px));
     text-align: center;
     font-size: var(--fs-12);
-    color: #7d8aa1;
+    color: var(--ink3);
   }
 
   @media (max-width: 760px) {
