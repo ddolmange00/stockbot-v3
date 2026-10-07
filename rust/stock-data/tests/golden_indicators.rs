@@ -18,8 +18,8 @@
 use stock_data::bar::{Bar, to_f64};
 use stock_data::error::KernelError;
 use stock_data::indicators::{
-    AtrValue, avg_volume, bollinger_bands, ema_series, sma, true_range, wilder_atr,
-    wilder_atr_prefixes, wilder_rsi,
+    AtrValue, avg_volume, bollinger_bands, ema_series, ema_series_values, sma, true_range,
+    wilder_atr, wilder_atr_prefixes, wilder_rsi, wilder_rsi_series,
 };
 use stock_domain::numeric::{Fixed, Price, RoundMode};
 
@@ -633,6 +633,76 @@ fn ema_points_read_only_their_own_prefix() {
             full[..end]
         );
     }
+}
+
+#[test]
+fn rsi_series_equals_the_single_value_rsi_at_every_bar() {
+    // One pass must give exactly what the screens' single-value call gives on each prefix.
+    let raw = [
+        100, 102, 101, 105, 107, 106, 108, 111, 109, 112, 115, 113, 116, 118, 117, 121, 119, 122,
+        125, 124, 120, 118, 121, 126, 130, 129, 127, 131, 135, 133,
+    ];
+    let closes: Vec<Price> = raw.into_iter().map(p).collect();
+    for period in [2, 5, 14] {
+        let series = wilder_rsi_series(&closes, period).expect("well formed");
+        assert_eq!(series.len(), closes.len());
+        for (i, got) in series.iter().enumerate() {
+            assert_eq!(
+                *got,
+                wilder_rsi(&closes[..=i], period).expect("well formed"),
+                "period {period} bar {i}"
+            );
+        }
+        assert!(series[..period].iter().all(Option::is_none));
+    }
+    // Flat and up-only runs hit the same bounds as the single-value function.
+    let flat: Vec<Price> = [50; 20].into_iter().map(p).collect();
+    assert_eq!(wilder_rsi_series(&flat, 14).expect("flat")[14], Some(50.0));
+    assert!(matches!(
+        wilder_rsi_series(&flat, 0),
+        Err(KernelError::InvalidWindow)
+    ));
+    assert_eq!(
+        wilder_rsi_series(&[], 14).expect("empty"),
+        Vec::<Option<f64>>::new()
+    );
+}
+
+#[test]
+fn ema_over_values_equals_ema_over_prices_on_positive_input() {
+    // The MACD signal line uses `ema_series_values`; on a price series it must be
+    // the very same numbers as `ema_series` (one definition, two input types).
+    let closes: Vec<Price> = [100, 97, 104, 101, 99, 108, 103, 110, 107, 112, 115, 111]
+        .into_iter()
+        .map(p)
+        .collect();
+    let values: Vec<Option<f64>> = closes.iter().map(|c| Some(to_f64(*c))).collect();
+    for window in [1, 3, 4, 9] {
+        assert_eq!(
+            ema_series_values(&values, window).expect("well formed"),
+            ema_series(&closes, window).expect("well formed"),
+            "window {window}"
+        );
+    }
+}
+
+#[test]
+fn ema_over_values_skips_warmup_and_keeps_negative_values() {
+    let values = [None, None, Some(-1.0), Some(1.0), Some(3.0), Some(-3.0)];
+    // seed = mean(-1, 1) = 0 at index 3; alpha = 2/3: 0 + 2/3*(3-0) = 2; 2 + 2/3*(-3-2) = -4/3.
+    let out = ema_series_values(&values, 2).expect("well formed");
+    assert_eq!(out[..3], [None, None, None]);
+    assert_eq!(out[3], Some(0.0));
+    assert!((out[4].unwrap() - 2.0).abs() < EPS);
+    assert!((out[5].unwrap() + 4.0 / 3.0).abs() < EPS);
+    assert_eq!(
+        ema_series_values(&[Some(1.0)], 2).expect("short"),
+        vec![None]
+    );
+    assert!(matches!(
+        ema_series_values(&values, 0),
+        Err(KernelError::InvalidWindow)
+    ));
 }
 
 #[test]

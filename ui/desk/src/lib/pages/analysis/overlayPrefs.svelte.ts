@@ -23,10 +23,12 @@ const DEFAULT: Required<OverlayShow> = {
   fvg: false,
   ema: false,
   patterns: true,
+  rsi: true,
+  macd: true,
 };
 
 /** 나중에 생긴 토글 — 옛 저장값에는 없다. */
-const LATER = ['zones', 'structure', 'orderBlocks', 'fvg', 'ema', 'patterns'] as const;
+const LATER = ['zones', 'structure', 'orderBlocks', 'fvg', 'ema', 'patterns', 'rsi', 'macd'] as const;
 type Later = (typeof LATER)[number];
 type Saved = Omit<Required<OverlayShow>, Later> & Partial<Pick<Required<OverlayShow>, Later>>;
 

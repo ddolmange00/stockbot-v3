@@ -2,8 +2,8 @@
   /**
    * 수급 N거래일(종합 오른쪽, 2026-10-07 대표님 "오늘 하루만 볼 게 아니라 며칠 기록") — 서버 `flow.investor_daily` 행(정본
    * investor_flows 를 분석이 담은 것) 그대로. 외국인·기관·개인 순매수 금액을 거래일마다 위(매수)·아래(매도) 막대로, 맨 오른쪽이 최근.
-   * 막대 높이는 이 칸 안의 가장 큰 절댓값 기준(같은 화면 비교용 그림, 판정 아님). 합계·연속 일수·자기 이력 대비 위치 같은 통계는
-   * 백엔드가 내기로 했다(계약 추가 중) — 화면은 더하지 않는다. 값이 없는 날(null)은 빈칸, 0 으로 그리지 않는다.
+   * 막대 높이는 이 칸 안의 가장 큰 절댓값 기준(같은 화면 비교용 그림, 판정 아님). 연속 일수·5·20세션 합·창 안 위치는 서버
+   * `investor_daily.stats`(정본 investor_flows, 사실 통계) 그대로 — 화면은 더하지 않는다. 값이 없는 날(null)은 빈칸, 0 으로 그리지 않는다.
    */
   import type { InvestorDaily } from '../../data/instrument';
   import ContractGap from '../../widgets/state/ContractGap.svelte';
@@ -30,6 +30,13 @@
     }),
   );
   const lastDate = $derived(rows.at(-1)?.date ?? null);
+  const stats = $derived(daily?.stats ?? null);
+  const STAT_KEY: Record<string, string> = { foreign_net_value: 'foreign', institution_net_value: 'institution', individual_net_value: 'individual' };
+  const END: Record<string, string> = { SIGN: '', NO_TRADE: ' · 거래 없는 날에서 끊김', UNKNOWN: ' · 모르는 날에서 끊김', WINDOW: ' · 창 끝까지' };
+  function streakText(s: { streak_days: number; streak_side: 'BUY' | 'SELL' | null; streak_end: string }): string {
+    if (!s.streak_side || s.streak_days === 0) return '연속 없음';
+    return `${s.streak_side === 'BUY' ? '매수' : '매도'} ${s.streak_days}일째${END[s.streak_end] ?? ''}`;
+  }
   const short = (d: string | null) => (d ? d.slice(5).replace('-', '.') : '');
 </script>
 
@@ -48,9 +55,18 @@
         </span>
         <b class="last tnum" class:up={(l.last ?? 0) > 0} class:down={(l.last ?? 0) < 0}>{signed(l.last)}</b>
       </div>
+      {@const st = stats?.groups[STAT_KEY[l.key]] ?? null}
+      {#if st}
+        <p class="st tnum">
+          <span class:up={st.streak_side === 'BUY'} class:down={st.streak_side === 'SELL'}>{streakText(st)}</span>
+          <span>5세션 <b class:up={(st.sum_5 ?? 0) > 0} class:down={(st.sum_5 ?? 0) < 0}>{signed(st.sum_5)}</b></span>
+          <span>20세션 <b class:up={(st.sum_20 ?? 0) > 0} class:down={(st.sum_20 ?? 0) < 0}>{signed(st.sum_20)}</b></span>
+          <span title={st.pctile === null ? (st.pctile_blank_reason ?? '') : `최근 ${stats?.window_sessions ?? '—'}세션 중 거래한 ${st.pctile_n}세션 기준`}>위치 {st.pctile === null ? '—' : `${st.pctile.toFixed(0)}%`}</span>
+        </p>
+      {/if}
     {/each}
     <p class="foot">맨 오른쪽 = {short(lastDate)} 정산 · 막대에 올리면 그날 값 · <a {href}>일별 표 →</a></p>
-    <ContractGap field="연속 일수 · 5·20일 합계 · 자기 이력 대비 위치" reason="정본 수급에서 백엔드가 내도록 추가 중" compact />
+    {#if !stats}<ContractGap field="연속 일수 · 5·20세션 합 · 창 안 위치" reason="이 서버 응답에 수급 통계 없음(다음 릴리스)" compact />{:else}<p class="foot">위치 = 최근 {stats.window_sessions}세션 중 거래한 날 순매수에서 최신 값 이하 비율 · 사실 통계(판정 아님)</p>{/if}
   </div>
 {:else}
   <p class="foot">{blank ?? '종목 투자자 수급 없음'}</p>
@@ -128,6 +144,19 @@
 
   .down {
     color: var(--down);
+  }
+
+  .st {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 12px;
+    margin: -2px 0 4px 52px;
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .st b {
+    font-weight: 500;
   }
 
   .foot {

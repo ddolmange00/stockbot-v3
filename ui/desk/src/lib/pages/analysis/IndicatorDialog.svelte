@@ -8,7 +8,7 @@
 
   let { open = $bindable(false), items, ontoggle }: { open?: boolean; items: readonly IndicatorItem[]; ontoggle: (key: OverlayKey) => void } = $props();
 
-  const GROUPS: readonly ('전체' | IndicatorGroup)[] = ['전체', '가격선', '레벨', '구조'];
+  const GROUPS: readonly ('전체' | IndicatorGroup)[] = ['전체', '가격선', '레벨', '구조', '아래 칸'];
   let group = $state<'전체' | IndicatorGroup>('전체');
   let query = $state('');
   let dlg: HTMLDialogElement;

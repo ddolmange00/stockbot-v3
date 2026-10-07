@@ -44,6 +44,10 @@
     orderBlocks?: boolean;
     /** 살아 있는 FVG 상자(서버 `overlays.structure.fair_value_gaps`). */
     fvg?: boolean;
+    /** RSI 칸(서버 `overlays.rsi`, 가격 아래 — 작업 차트만). */
+    rsi?: boolean;
+    /** MACD 칸(서버 `overlays.macd`, 가격 아래 — 작업 차트만). */
+    macd?: boolean;
     /** 지수 이동평균(서버 `overlays.ema`). */
     ema?: boolean;
     /** 차트 패턴 두 선·이탈 표식(서버 `overlays.patterns`, 관측 전용). */
@@ -159,6 +163,14 @@
 
   /** 거래량 칸 높이(px) — 가격 칸 높이 `height` 와 따로. */
   const VOLUME_PANE = 88;
+  /** RSI·MACD 칸 높이(px). */
+  const OSC_PANE = 84;
+  let rsiSeries: ISeriesApi<'Line'> | null = null;
+  let macdSeries: ISeriesApi<'Line' | 'Histogram'>[] = [];
+  const rsiOn = $derived(volumePane && !!show.rsi && !!overlays?.rsi);
+  const macdOn = $derived(volumePane && !!show.macd && !!overlays?.macd);
+  /** 가격 칸 아래 칸들의 합(거래량 + 켜진 RSI·MACD). */
+  const lowerPanes = $derived((volumePane ? VOLUME_PANE : 0) + (rsiOn ? OSC_PANE : 0) + (macdOn ? OSC_PANE : 0));
   let legendOpen = $state(true);
   let host: HTMLDivElement;
   let box: HTMLDivElement;
@@ -369,6 +381,41 @@
     });
   }
 
+  /**
+   * RSI·MACD 칸 — 거래량 칸 아래에 차례로(빈 칸은 차트 라이브러리가 지운다). 켜고 끌 때마다 다시 만든다(칸 순서가 바뀌지 않게).
+   * 값은 서버 계열 그대로, 기준선 70·30 은 RSI 칸의 가로선.
+   */
+  function applyOscillators(t: Time[]) {
+    if (!chart || !palette) return;
+    const c = palette;
+    if (rsiSeries) chart.removeSeries(rsiSeries);
+    rsiSeries = null;
+    for (const s of macdSeries) chart.removeSeries(s);
+    macdSeries = [];
+    let pane = volumePane ? 2 : 1;
+    if (rsiOn && overlays?.rsi) {
+      rsiSeries = chart.addSeries(LineSeries, { color: c.ink2, lineWidth: 1, priceLineVisible: false, lastValueVisible: true, priceFormat: { type: 'price', precision: 1, minMove: 0.1 } }, pane);
+      rsiSeries.setData(lineData(overlays.rsi.values, t));
+      for (const level of [70, 30]) rsiSeries.createPriceLine({ price: level, color: c.line2, lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: false, title: '' });
+      chart.panes()[pane]?.setHeight(OSC_PANE);
+      pane += 1;
+    }
+    if (macdOn && overlays?.macd) {
+      const m = overlays.macd;
+      const hist = chart.addSeries(HistogramSeries, { priceLineVisible: false, lastValueVisible: false }, pane);
+      hist.setData(t.map((time, i) => {
+        const v = m.histogram[i];
+        return v === null || v === undefined || !Number.isFinite(v) ? { time } : { time, value: v, color: alpha(v >= 0 ? c.up : c.down, 0.45) };
+      }));
+      const line = chart.addSeries(LineSeries, { color: c.ink, lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false }, pane);
+      line.setData(lineData(m.macd, t));
+      const sig = chart.addSeries(LineSeries, { color: c.accent, lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false }, pane);
+      sig.setData(lineData(m.signal_line, t));
+      macdSeries = [hist, line, sig];
+      chart.panes()[pane]?.setHeight(OSC_PANE);
+    }
+  }
+
   function applyOverlays() {
     if (!chart || !candles || !palette) return;
     const c = palette;
@@ -405,6 +452,7 @@
       }
       s.setData(lineData(m.values, t));
     }
+    applyOscillators(t);
     // 볼린저 — 위·아래 점선, 가운데 가는 선.
     for (const s of bbSeries) chart.removeSeries(s);
     bbSeries = [];
@@ -739,6 +787,8 @@
       emaSeries = new Map();
       bbSeries = [];
       priceLines = [];
+      rsiSeries = null;
+      macdSeries = [];
     };
   });
 
@@ -749,7 +799,7 @@
   });
 
   $effect(() => {
-    void [overlays, levels, planZones, marks, show.ma, show.ema, show.bollinger, show.profile, show.swings, show.zones, show.range, show.structure, show.orderBlocks, show.fvg, show.patterns];
+    void [overlays, levels, planZones, marks, show.ma, show.ema, show.bollinger, show.profile, show.swings, show.zones, show.range, show.structure, show.orderBlocks, show.fvg, show.patterns, show.rsi, show.macd];
     applyOverlays();
     applyMarkers();
   });
@@ -810,7 +860,7 @@
     {@render readoutLine()}
   {/if}
   <div class="plot" role="img" aria-label={label}>
-    <div class="box" class:interactive bind:this={box} style:height="{height + (volumePane ? VOLUME_PANE : 0)}px"></div>
+    <div class="box" class:interactive bind:this={box} style:height="{height + lowerPanes}px"></div>
     {#if interactive && legend}
       <div class="lgd tnum">
         <div class="lgh">
@@ -823,6 +873,20 @@
       </div>
       {#if volumePane && shown}
         <p class="vlg tnum" style:top="{height + 4}px">거래량 <b>{volumeText}</b>{#if shownBasis}<span class="basis">{shownBasis}</span>{/if}</p>
+      {/if}
+      {#if rsiOn && overlays?.rsi}
+        {@const v = shownIndex !== null ? (overlays.rsi.values[shownIndex] ?? null) : null}
+        <p class="vlg tnum" style:top="{height + VOLUME_PANE + 4}px">RSI <span>{overlays.rsi.period}</span> <b>{v === null ? '—' : v.toFixed(1)}</b></p>
+      {/if}
+      {#if macdOn && overlays?.macd}
+        {@const m = overlays.macd}
+        {@const i = shownIndex}
+        <p class="vlg tnum" style:top="{height + VOLUME_PANE + (rsiOn ? OSC_PANE : 0) + 4}px">
+          MACD <span>{m.fast} {m.slow} {m.signal}</span>
+          <b>{i !== null && m.macd[i] !== null && m.macd[i] !== undefined ? fmt.format(m.macd[i] as number) : '—'}</b>
+          <b class="sig">{i !== null && m.signal_line[i] !== null && m.signal_line[i] !== undefined ? fmt.format(m.signal_line[i] as number) : '—'}</b>
+          <b class:up={(i !== null ? (m.histogram[i] ?? 0) : 0) > 0} class:down={(i !== null ? (m.histogram[i] ?? 0) : 0) < 0}>{i !== null && m.histogram[i] !== null && m.histogram[i] !== undefined ? fmt.format(m.histogram[i] as number) : '—'}</b>
+        </p>
       {/if}
     {/if}
     {#if interactive && hover !== null && shown && (!legend || hoverZone || hoverStruct)}
@@ -999,6 +1063,10 @@
   .vlg b {
     font-weight: 500;
     color: var(--ink2);
+  }
+
+  .vlg b.sig {
+    color: var(--accent);
   }
 
   .readout {

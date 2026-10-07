@@ -142,6 +142,7 @@ use super::{Instrument, InstrumentReads};
 
 pub(crate) mod edge;
 pub(crate) mod ema;
+pub(crate) mod oscillators;
 pub(crate) mod patterns;
 use crate::legacy_import::SourceStatus;
 use crate::legacy_import::py::rfc3339_micros;
@@ -1111,6 +1112,14 @@ fn completed_overlays_on(
             align(&mut band[name]);
         }
     }
+    if let Some(rsi) = value.get_mut("rsi") {
+        align(&mut rsi["values"]);
+    }
+    if let Some(macd) = value.get_mut("macd") {
+        for name in ["macd", "signal_line", "histogram"] {
+            align(&mut macd[name]);
+        }
+    }
     if let Some(change) = value.get_mut("change_pct") {
         align(change);
     }
@@ -1203,6 +1212,8 @@ fn overlays(
     let rule = json!({
         "ma": "단순 이동평균(종가, 창 5·20·60·120봉) — stock_data::indicators::sma, 창이 차기 전은 null",
         "ema": ema::EMA_RULE_TEXT,
+        "rsi": oscillators::RSI_RULE_TEXT,
+        "macd": oscillators::MACD_RULE_TEXT,
         "bollinger": "20봉 단순 이동평균 ± 2 모표준편차(종가) — stock_data::indicators::bollinger_bands",
         "volume_profile": "최근 120봉(최소 60) 가격 범위를 24칸으로 나누고 봉마다 거래량을 저가–고가에 균등 분배(stockbot overhead_supply 와 같은 분배)",
         "swings": "확정 스윙 고저(ATR 정규 지그재그, 기본 매개변수) — stock_data::structure::detect_swings · 지지 = 마지막 종가 아래 가장 높은 스윙 저점, 저항 = 위 가장 낮은 스윙 고점",
@@ -1299,6 +1310,8 @@ fn overlays(
         "rules": rule,
         "ma": ma,
         "ema": ema::ema_overlay(&closes, from, scale),
+        "rsi": oscillators::rsi_overlay(&closes, from),
+        "macd": oscillators::macd_overlay(&closes, from, scale),
         "bollinger": bollinger,
         "change_pct": change,
         "volume_profile": volume_profile(series, labels, from, scale),

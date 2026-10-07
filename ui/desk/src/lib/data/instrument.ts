@@ -250,6 +250,58 @@ export interface InvestorDaily {
   analysis_basis?: string | null;
   rows: InvestorFlowRow[];
   rows_total_count: number | null;
+  /** 서버가 정본 investor_flows 에서 낸 사실 통계(연속 · 합 · 위치) — 옛 서버·분석 정본 경로면 null. */
+  stats: FlowStats | null;
+}
+
+export interface FlowGroupStats {
+  streak_days: number;
+  streak_side: 'BUY' | 'SELL' | null;
+  /** 연속이 끝난 까닭 — SIGN(방향 바뀜) · NO_TRADE(거래 없음) · UNKNOWN(모름) · WINDOW(창 끝까지 이어짐). */
+  streak_end: string;
+  sum_5: number | null;
+  sum_20: number | null;
+  /** 창 안 거래한 세션 순매수 중 최신 값 이하 비율(%). */
+  pctile: number | null;
+  pctile_n: number;
+  pctile_blank_reason: string | null;
+}
+
+export interface FlowStats {
+  rule: string | null;
+  window_sessions: number;
+  through_session: string | null;
+  value_unit: string | null;
+  groups: Record<string, FlowGroupStats>;
+}
+
+function parseFlowStats(value: unknown, path: string): FlowStats | null {
+  if (value === null || value === undefined) return null;
+  const o = obj(value, path);
+  const g = obj(has(o, 'groups', path), `${path}.groups`);
+  const groups: Record<string, FlowGroupStats> = {};
+  for (const [key, raw] of Object.entries(g)) {
+    const p = `${path}.groups.${key}`;
+    const x = obj(raw, p);
+    const side = strOrNull(has(x, 'streak_side', p), `${p}.streak_side`);
+    groups[key] = {
+      streak_days: num(has(x, 'streak_days', p), `${p}.streak_days`),
+      streak_side: side === 'BUY' || side === 'SELL' ? side : null,
+      streak_end: str(has(x, 'streak_end', p), `${p}.streak_end`),
+      sum_5: numOrNull(has(x, 'sum_5', p), `${p}.sum_5`),
+      sum_20: numOrNull(has(x, 'sum_20', p), `${p}.sum_20`),
+      pctile: numOrNull(has(x, 'pctile', p), `${p}.pctile`),
+      pctile_n: num(has(x, 'pctile_n', p), `${p}.pctile_n`),
+      pctile_blank_reason: strOrNull(opt(x, 'pctile_blank_reason'), `${p}.pctile_blank_reason`),
+    };
+  }
+  return {
+    rule: strOrNull(opt(o, 'rule'), `${path}.rule`),
+    window_sessions: num(has(o, 'window_sessions', path), `${path}.window_sessions`),
+    through_session: strOrNull(opt(o, 'through_session'), `${path}.through_session`),
+    value_unit: strOrNull(opt(o, 'value_unit'), `${path}.value_unit`),
+    groups,
+  };
 }
 
 const strList = (value: unknown, path: string): string[] => (value === null ? [] : list(value, path, (v, p) => str(v, p)));
@@ -331,6 +383,7 @@ function parseInvestorDaily(value: unknown, path: string): InvestorDaily | null 
     ...parseInvestorHead(o, path),
     rows: list(has(o, 'rows', path), `${path}.rows`, parseInvestorFlowRow),
     rows_total_count: numOrNull(has(o, 'rows_total_count', path), `${path}.rows_total_count`),
+    stats: parseFlowStats(opt(o, 'stats'), `${path}.stats`),
   };
 }
 
@@ -758,6 +811,10 @@ export interface ChartOverlays {
   /** 지수 이동평균(창 8·14·21·55) — `ma` 와 같은 모양. 옛 서버면 빈 목록. */
   ema: { window: number; values: (number | null)[]; last: number | null; close_vs_pct: number | null }[];
   bollinger: { window: number; num_std: number; lower: (number | null)[]; mid: (number | null)[]; upper: (number | null)[] } | null;
+  /** 와일더 RSI(14) — 봉과 같은 길이, 표시 전용. 옛 서버면 null. */
+  rsi: { period: number; values: (number | null)[]; last: number | null } | null;
+  /** MACD(12·26·9) — 선·시그널·히스토그램, 봉과 같은 길이, 표시 전용. 옛 서버면 null. */
+  macd: { fast: number; slow: number; signal: number; macd: (number | null)[]; signal_line: (number | null)[]; histogram: (number | null)[] } | null;
   change_pct: (number | null)[];
   volume_profile: {
     bars_used: number | null;
@@ -827,6 +884,19 @@ function parseOverlays(value: unknown, path: string, bars: number): ChartOverlay
     input_basis: json(opt(o, 'input_basis'), `${path}.input_basis`),
     ma: averages('ma'),
     ema: averages('ema'),
+    rsi: sub('rsi', (r, p) => ({
+      period: num(has(r, 'period', p), `${p}.period`),
+      values: numList(has(r, 'values', p), `${p}.values`, bars),
+      last: numOrNull(opt(r, 'last'), `${p}.last`),
+    })),
+    macd: sub('macd', (m, p) => ({
+      fast: num(has(m, 'fast', p), `${p}.fast`),
+      slow: num(has(m, 'slow', p), `${p}.slow`),
+      signal: num(has(m, 'signal', p), `${p}.signal`),
+      macd: numList(has(m, 'macd', p), `${p}.macd`, bars),
+      signal_line: numList(has(m, 'signal_line', p), `${p}.signal_line`, bars),
+      histogram: numList(has(m, 'histogram', p), `${p}.histogram`, bars),
+    })),
     bollinger: sub('bollinger', (b, p) => ({
       window: num(has(b, 'window', p), `${p}.window`),
       num_std: num(has(b, 'num_std', p), `${p}.num_std`),

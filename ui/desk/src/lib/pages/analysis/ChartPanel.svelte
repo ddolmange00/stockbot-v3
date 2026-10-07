@@ -165,6 +165,10 @@
       }
       case 'bollinger':
         return ov.bollinger ? null : (ov.blank_reason ?? '볼린저 값 없음');
+      case 'rsi':
+        return ov.rsi ? null : '이 응답에 RSI 없음(옛 서버)';
+      case 'macd':
+        return ov.macd ? null : '이 응답에 MACD 없음(옛 서버)';
       case 'profile':
         return ov.volume_profile?.bins ? null : (ov.volume_profile?.blank_reason ?? '매물대 분포 없음');
       case 'swings':

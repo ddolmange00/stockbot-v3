@@ -24,7 +24,7 @@ export interface LegendRow {
 }
 
 /** 지표 창의 묶음 — 트레이딩뷰 지표 창의 분류처럼 무엇을 그리는지로 나눈다. */
-export type IndicatorGroup = '가격선' | '레벨' | '구조';
+export type IndicatorGroup = '가격선' | '레벨' | '구조' | '아래 칸';
 
 export interface IndicatorDef {
   key: OverlayKey;
@@ -52,7 +52,12 @@ export const INDICATORS: readonly IndicatorDef[] = [
   { key: 'structure', label: '구조 표식', group: '구조', desc: 'BOS·CHoCH·스윕·추세선 돌파·동일 고저(관측 전용)' },
   { key: 'orderBlocks', label: '오더블록', group: '구조', desc: '큰 이탈 직전 반대 봉의 가격대(살아 있는 것만)' },
   { key: 'fvg', label: 'FVG', group: '구조', desc: '세 봉 사이 가격 공백(살아 있는 것만, 일봉은 주봉 포함)' },
+  { key: 'rsi', label: 'RSI', group: '아래 칸', desc: '와일더 RSI 14 — 가격 아래 칸, 70·30 기준선' },
+  { key: 'macd', label: 'MACD', group: '아래 칸', desc: '12·26·9 — 선 · 시그널 · 막대(= MACD − 시그널), 가격 아래 칸' },
 ];
+
+/** 가격 아래 칸에 따로 그리는 지표 — 값은 그 칸 왼쪽 위 이름표에(가격 범례에 줄을 만들지 않는다). */
+export const PANE_KEYS: readonly OverlayKey[] = ['rsi', 'macd'];
 
 const at = (xs: readonly (number | null)[] | undefined, i: number | null): number | null =>
   xs && i !== null && i >= 0 && i < xs.length ? (xs[i] ?? null) : null;
@@ -64,7 +69,7 @@ export function legendRows(ov: ChartOverlays | null, show: OverlayShow, index: n
   if (!ov) return [];
   const rows: LegendRow[] = [];
   for (const def of INDICATORS) {
-    if (!show[def.key]) continue;
+    if (!show[def.key] || PANE_KEYS.includes(def.key)) continue;
     const row = rowFor(def, ov, index, unit);
     if (row) rows.push(row);
   }

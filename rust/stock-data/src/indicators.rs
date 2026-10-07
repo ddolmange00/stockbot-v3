@@ -301,6 +301,58 @@ pub fn wilder_rsi(closes: &[Price], period: usize) -> Result<Option<f64>, Kernel
     Ok(if rsi.is_finite() { Some(rsi) } else { None })
 }
 
+/// [`wilder_rsi`] at every bar in one pass — `out[i]` is `wilder_rsi(&closes[..=i], period)`
+/// (pinned by a test at every index), `None` before `period + 1` closes.
+///
+/// Same arithmetic in the same order as the single-value function (seed = mean of the first
+/// `period` gains/losses, then Wilder smoothing), only kept running instead of restarted, so a
+/// chart of thousands of bars costs O(n), not O(n²).
+pub fn wilder_rsi_series(closes: &[Price], period: usize) -> Result<Vec<Option<f64>>, KernelError> {
+    if period == 0 {
+        return Err(KernelError::InvalidWindow);
+    }
+    let mut out = vec![None; closes.len()];
+    let Some(scale) = single_scale(closes)? else {
+        return Ok(out);
+    };
+    if closes.len() < period + 1 {
+        return Ok(out);
+    }
+    let factor = scale_factor(scale);
+    let mut gains: Vec<f64> = Vec::with_capacity(closes.len() - 1);
+    let mut losses: Vec<f64> = Vec::with_capacity(closes.len() - 1);
+    for (prev, cur) in closes.iter().zip(closes.iter().skip(1)) {
+        let delta_raw = cur
+            .raw()
+            .checked_sub(prev.raw())
+            .ok_or(KernelError::Overflow)?;
+        let delta = delta_raw as f64 / factor;
+        gains.push(delta.max(0.0));
+        losses.push((-delta).max(0.0));
+    }
+    let divisor = period as f64;
+    let mut avg_gain = gains[..period].iter().sum::<f64>() / divisor;
+    let mut avg_loss = losses[..period].iter().sum::<f64>() / divisor;
+    let value = |g: f64, l: f64| -> Option<f64> {
+        if l <= 0.0 {
+            return Some(if g > 0.0 { 100.0 } else { 50.0 });
+        }
+        let rsi = 100.0 - 100.0 / (1.0 + g / l);
+        rsi.is_finite().then_some(rsi)
+    };
+    out[period] = value(avg_gain, avg_loss);
+    for (k, (g, l)) in gains[period..]
+        .iter()
+        .zip(losses[period..].iter())
+        .enumerate()
+    {
+        avg_gain = (avg_gain * (divisor - 1.0) + g) / divisor;
+        avg_loss = (avg_loss * (divisor - 1.0) + l) / divisor;
+        out[period + 1 + k] = value(avg_gain, avg_loss);
+    }
+    Ok(out)
+}
+
 /// Mean of the trailing `window` closes (the current SMA value).
 ///
 /// `Ok(None)` on fewer than `window` closes or on a non-positive mean — a price
@@ -388,6 +440,58 @@ pub fn ema_series(closes: &[Price], window: usize) -> Result<Vec<Option<f64>>, K
             ema += alpha * (to_f64(closes[i]) - ema);
         }
         if !ema.is_finite() || ema <= 0.0 {
+            break;
+        }
+        *slot = Some(ema);
+    }
+    Ok(out)
+}
+
+/// [`ema_series`] over plain values that may be negative or missing — for a
+/// series derived from prices (a MACD line's signal), not prices themselves.
+///
+/// Same definition as [`ema_series`]: seeded with the left-to-right mean of the
+/// first `window` present values, then `ema = prev + 2 / (window + 1) * (v - prev)`.
+/// Leading `None` (an input still warming up) is skipped; a `None` or
+/// non-finite value after the start ends the series (`None` onward). On positive
+/// inputs it equals [`ema_series`] (pinned by a test).
+pub fn ema_series_values(
+    values: &[Option<f64>],
+    window: usize,
+) -> Result<Vec<Option<f64>>, KernelError> {
+    if window == 0 {
+        return Err(KernelError::InvalidWindow);
+    }
+    let mut out = vec![None; values.len()];
+    let Some(start) = values.iter().position(Option::is_some) else {
+        return Ok(out);
+    };
+    if values.len() - start < window
+        || values[start..start + window]
+            .iter()
+            .any(|v| !v.is_some_and(f64::is_finite))
+    {
+        return Ok(out);
+    }
+    let alpha = 2.0 / (window as f64 + 1.0);
+    let mut ema = values[start..start + window]
+        .iter()
+        .map(|v| v.unwrap_or(f64::NAN))
+        .sum::<f64>()
+        / window as f64;
+    for (i, (slot, value)) in out
+        .iter_mut()
+        .zip(values)
+        .enumerate()
+        .skip(start + window - 1)
+    {
+        if i >= start + window {
+            match *value {
+                Some(v) if v.is_finite() => ema += alpha * (v - ema),
+                _ => break,
+            }
+        }
+        if !ema.is_finite() {
             break;
         }
         *slot = Some(ema);
