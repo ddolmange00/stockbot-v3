@@ -38,6 +38,10 @@
   const insiders = $derived(rows('insider_trades'));
   const treasury = $derived(rows('treasury_events'));
   const dilution = $derived(rows('dilution_events'));
+  // 미장: 자사주 매입 실적·주당이익 분모 희석은 SEC companyfacts 집계(이사회 승인 공시 아님).
+  const repurchases = $derived(rows('repurchase_periods'));
+  const dilutionProxies = $derived(rows('dilution_proxies'));
+  const usd = (v: unknown) => (typeof v === 'number' ? (v >= 1e8 ? `${(v / 1e8).toFixed(1)}억 달러` : `${numberText(v)}달러`) : null);
   const signed = (v: unknown) => (typeof v === 'number' ? `${v > 0 ? '+' : v < 0 ? '−' : ''}${numberText(Math.abs(v))}` : '—');
   const KIND: Record<string, string> = { DISPOSAL: '처분', ACQUISITION: '취득', RIGHTS_OFFERING: '유상증자', CONVERTIBLE_BOND: '전환사채', BOND_WITH_WARRANT: '신주인수권부사채', EXCHANGEABLE_BOND: '교환사채' };
 </script>
@@ -47,7 +51,7 @@
     <FlowSummary {body} {market} />
   </Section>
 
-  {#if gov && (holders.length || insiders.length || treasury.length || dilution.length)}
+  {#if gov && (holders.length || insiders.length || treasury.length || dilution.length || repurchases.length || dilutionProxies.length)}
     <Section id="gov" eyebrow="OWNERSHIP" title="지분 · 자본거래">
       {#if holders.length}
         <h3>주요 주주 신고</h3>
@@ -92,6 +96,34 @@
           {/each}
         </ul>
         {#if treasury.length > 8}<p class="dim">외 {treasury.length - 8}건</p>{/if}
+      {/if}
+      {#if repurchases.length}
+        <h3>자사주 매입 실적</h3>
+        <ul class="ln">
+          {#each repurchases.slice(0, 8) as t, i (i)}
+            <li>
+              <span class="d tnum">{field(t, 'period_start') ?? '—'} ~ {field(t, 'period_end') ?? '—'}</span>
+              <b class="tnum">{usd(field(t, 'amount')) ?? (typeof field(t, 'shares') === 'number' ? `${numberText(field(t, 'shares'))}주` : '—')}</b>
+              {#if usd(field(t, 'amount')) && typeof field(t, 'shares') === 'number'}<span class="tnum dim">{numberText(field(t, 'shares'))}주</span>{/if}
+              <span class="dim">제출 {field(t, 'filed_date') ?? '—'}</span>
+            </li>
+          {/each}
+        </ul>
+        {#if repurchases.length > 8}<p class="dim">외 {repurchases.length - 8}건</p>{/if}
+      {/if}
+      {#if dilutionProxies.length}
+        <h3>주당이익 희석</h3>
+        <ul class="ln">
+          {#each dilutionProxies.slice(0, 8) as t, i (i)}
+            <li>
+              <span class="d tnum">{field(t, 'period_start') ?? '—'} ~ {field(t, 'period_end') ?? '—'}</span>
+              <b class="tnum">{typeof field(t, 'dilution_pct') === 'number' ? `${(field(t, 'dilution_pct') as number).toFixed(2)}%` : '—'}</b>
+              {#if typeof field(t, 'incremental_dilutive_shares') === 'number'}<span class="tnum dim">희석 주식 {numberText(field(t, 'incremental_dilutive_shares'))}주</span>{/if}
+              <span class="dim">제출 {field(t, 'filed_date') ?? '—'}</span>
+            </li>
+          {/each}
+        </ul>
+        {#if dilutionProxies.length > 8}<p class="dim">외 {dilutionProxies.length - 8}건</p>{/if}
       {/if}
       {#if dilution.length}
         <h3>희석(증자·메자닌)</h3>

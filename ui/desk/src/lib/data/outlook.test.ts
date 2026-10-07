@@ -51,4 +51,23 @@ describe('ui.instrument_outlook.v1', () => {
   it('shows no raw code in a fact sentence', () => {
     for (const f of d.facts) expect(f.text, f.id).not.toMatch(RAW_CODE);
   });
+
+  it('a server halt (runner package unreadable) says that reason, not "too few daily bars"', () => {
+    // The server's not_ready answer (outlook.rs): status_reason carries the cause, every conclusion code is NOT_READY.
+    const halted = {
+      ...d,
+      status: 'NOT_READY' as const,
+      status_reason: { code: 'PACKAGE_UNAVAILABLE', reason: 'runtime.sqlite 세대 10 — 이 표면은 세대 17 만 읽음' },
+      conclusions: {
+        pattern: { ...d.conclusions.pattern, code: 'NOT_READY', tags: [], detector: null },
+        scenario: { s04: { status: 'NOT_READY', code: 'PACKAGE_UNAVAILABLE', state: null }, acc: { code: 'NOT_READY' } },
+        hidden_gem: { ...d.conclusions.hidden_gem, code: 'NOT_READY' },
+      },
+    };
+    const lines = outlookLines(halted);
+    expect(lines.pattern).toBe('차트 판정 보류 — 러너 패키지를 읽지 못함');
+    expect(outlookOneLine(halted)).not.toContain('일봉 부족');
+    expect(outlookOneLine(halted)).not.toMatch(RAW_CODE);
+    expect(outlookOneLine(halted)).not.toContain('NOT_READY');
+  });
 });

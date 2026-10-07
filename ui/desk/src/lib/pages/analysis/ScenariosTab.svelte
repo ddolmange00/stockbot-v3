@@ -29,6 +29,8 @@
   }: { market: 'KR' | 'US'; symbol: string; bot: BotEnvelope | null; error: FetchError | null; pending: boolean; onretry: () => void } = $props();
 
   const b = $derived(bot?.data ?? null);
+  /** 러너 원천을 못 읽었으면 아래 목록의 '없음'은 사실이 아니다 — 모름으로 쓴다. */
+  const unread = $derived(b?.runtime_source.status === 'NOT_READY');
   const withoutCard = $derived(b ? b.open.filter((c) => !b.scenario_cards.some((card) => card.candidate.candidate_id === c.candidate_id)) : []);
 
   function openCandidate(id: string, e: Event) {
@@ -64,7 +66,7 @@
             </button>
           </li>
         {:else}
-          <li class="dim">시나리오 없는 열린 후보·최근 종결 없음</li>
+          <li class="dim">{unread ? '알 수 없음 — 러너 기록을 읽지 못함' : '시나리오 없는 열린 후보·최근 종결 없음'}</li>
         {/each}
       </ul>
       {#if b.closed_total_count > b.closed.length}<p class="dim">종결 {b.closed_total_count}건 중 최근 {b.closed.length}건</p>{/if}
@@ -79,7 +81,7 @@
             <span class="dim"><Term domain="dataQuality" code={r.data_quality} />{r.missing_condition ? ` · 빠진 조건 ${r.missing_condition}` : ''}</span>
           </li>
         {:else}
-          <li class="dim">미진입 기록 없음</li>
+          <li class="dim">{unread ? '알 수 없음 — 러너 기록을 읽지 못함' : '미진입 기록 없음'}</li>
         {/each}
       </ul>
       {#if b.no_trades_total_count > b.no_trades.length}<p class="dim">{b.no_trades_total_count}건 중 최근 {b.no_trades.length}건</p>{/if}
@@ -98,7 +100,7 @@
             {/if}
           </li>
         {:else}
-          <li class="dim">러너가 찍은 전이 없음</li>
+          <li class="dim">{unread ? '알 수 없음 — 러너 기록을 읽지 못함' : '러너가 찍은 전이 없음'}</li>
         {/each}
       </ol>
     </Section>

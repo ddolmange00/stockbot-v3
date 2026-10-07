@@ -2969,10 +2969,14 @@ pub fn no_trade(
         .collect();
     let blank = if !opened.instruments.configured() {
         Some("배포 설정(--shadow-config)이 없어 후보의 시장을 정할 수 없음".to_string())
+    } else if let Some(reason) = not_ready(&opened.files) {
+        // A runtime that did not open (wrong generation, missing) read no
+        // records: its reason, never "no records".
+        Some(reason)
     } else if chosen.is_none() {
         Some("최근 23일 미진입 기록 없음".to_string())
     } else {
-        not_ready(&opened.files)
+        None
     };
     Ok((
         json!({

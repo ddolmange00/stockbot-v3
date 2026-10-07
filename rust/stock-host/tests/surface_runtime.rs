@@ -1230,6 +1230,31 @@ fn another_generation_or_no_database_is_not_ready_never_empty() {
         let account = runtime::account(&read, "KR", &NameIndex::default());
         assert_eq!(account.data["lots"], Value::Null);
         assert_eq!(account.data["fills"], Value::Null);
+        // The no-trade log (S3) of a configured deployment says the file's
+        // generation, not "no records in 23 days".
+        let configured = RuntimeConfig {
+            state_dirs: vec![dir.clone()],
+            shadow_configs: vec![shadow_config(&dir)],
+        };
+        let (no_trade, _) = runtime::no_trade(
+            &configured,
+            &NameIndex::default(),
+            Some("KR"),
+            None,
+            None,
+            None,
+            None,
+            NOW_US,
+        )
+        .unwrap();
+        assert_eq!(no_trade["total_count"], 0);
+        assert!(
+            no_trade["blank_reason"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("세대 {generation}")),
+            "{no_trade}"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

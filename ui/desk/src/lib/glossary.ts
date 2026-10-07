@@ -2380,6 +2380,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     MET: '모아가기 편입 자격 있음',
     NOT_MET: '모아가기 편입 자격 없음',
     UNKNOWN: '모아가기 편입 판정 불가',
+    NOT_READY: '모아가기 편입 판정 보류',
   },
   outlookVerdict: {
     MET: '충족',

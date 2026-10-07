@@ -136,6 +136,27 @@ logger = logging.getLogger(__name__)
 _ET = ZoneInfo("America/New_York")
 _US_CALENDAR = UsTradingCalendar()
 
+
+def _sec_disclosure_blank(facts: Sequence[Any]) -> str | None:
+    """공시 구획의 빈칸 사유 — 본문을 못 읽은 공시를 원인별 건수로 나눈다(실패 ≠ 읽기 한도 밖)."""
+    if not facts:
+        return "조회 범위에 이 시점 전 SEC 공시가 없음."
+    statuses = [fact.document_status for fact in facts]
+    read = sum(1 for s in statuses if s in ("PARSED", "STRUCTURED"))
+    if read == len(statuses):
+        return None
+    failed = statuses.count("FETCH_FAILED")
+    skipped = statuses.count("NOT_REQUESTED")
+    other = len(statuses) - read - failed - skipped
+    parts = [f"SEC 공시 {len(statuses)}건 중 본문 읽음 {read}건"]
+    if skipped:
+        parts.append(f"읽기 한도 밖 {skipped}건은 제목·항목만")
+    if failed:
+        parts.append(f"본문 수집 실패 {failed}건(다음 실행 재시도)")
+    if other:
+        parts.append(f"본문 없이 목록만 {other}건")
+    return " · ".join(parts) + "."
+
 # 일봉 이력 깊이 — 1,000 거래일(≈4년): 주/월봉 리샘플 원료이자 장기 레벨·매물대의 관측창.
 # 해외 일봉 TR 은 1콜 ~100행(probe 실측)이라 1,000봉 = 10콜. 온디맨드 분석 전용.
 # (DK-2 2026-08-16: 750→1,000 — BYMD 커서는 달력 하한이 없어 즉시 확장 가능, KR 표시 심도
@@ -1126,11 +1147,11 @@ def produce_us_company_analysis(
         blank_reasons = [
             (
                 "treasury_events",
-                "미국 실제 자사주 집계는 repurchase_periods에 표시; 이 축의 이사회 승인 이벤트는 미배선.",
+                "자사주 매입 실적은 SEC 분기 집계로 따로 표시 · 이사회 매입 승인 공시는 아직 수집하지 않음.",
             ),
             (
                 "dilution_events",
-                "EPS 분모 희석은 dilution_proxies에 표시; CB·워런트·RSU 전량 잠재희석은 공시 주석 원문 없이는 산출하지 않음.",
+                "주당이익 분모 희석은 따로 표시 · 전환사채·워런트·RSU 전량 잠재 희석은 공시 주석 원문 없이 계산하지 않음.",
             ),
         ]
         if not transactions:
@@ -1272,13 +1293,7 @@ def produce_us_company_analysis(
                 source="sec_submissions+filing_documents", section="disclosures", revision=revision,
                 member_revisions=members, as_of=inner.pit_cutoff,
                 health=EvidenceHealth.LIVE, coverage=1.0,
-                blank_reason=(
-                    None if facts and all(fact.document_status == "PARSED" for fact in facts)
-                    else (
-                        "일부 SEC 공시는 본문/첨부 fetch 실패 또는 문서 예산 초과로 metadata만 포함."
-                        if facts else "조회 범위에 PIT-valid SEC 공시가 없음."
-                    )
-                ),
+                blank_reason=_sec_disclosure_blank(facts),
             ),
             payload=facts,
         )

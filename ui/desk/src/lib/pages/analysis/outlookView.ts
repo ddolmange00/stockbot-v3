@@ -14,13 +14,16 @@ export interface OutlookLines {
 /** 세 결론 행(지평 비교는 판정하지 않는다 — 서버 `horizons.note`). */
 export function outlookLines(d: OutlookData): OutlookLines {
   const c = d.conclusions;
+  // 서버가 계산 전에 멈춘 응답(status_reason.code = PACKAGE_UNAVAILABLE·HISTORY_UNREADABLE)은 패턴 NOT_READY 의 뜻
+  // ("완료 일봉이 모자람")과 다르다 — 그 사유를 그대로 옮긴다.
+  const halted = d.status === 'NOT_READY' && d.status_reason?.code ? d.status_reason.code : null;
   const extra = c.pattern.tags.filter((t) => t !== c.pattern.code).map((t) => say('outlookPattern', t));
   const detector = c.pattern.code === 'BREAKOUT_LIVE' && c.pattern.detector ? ` — ${say('detector', c.pattern.detector)}` : '';
-  const pattern = [say('outlookPattern', c.pattern.code) + detector, ...extra].join(' · ');
+  const pattern = halted ? `차트 판정 보류 — ${say('scenarioVerdict', halted)}` : [say('outlookPattern', c.pattern.code) + detector, ...extra].join(' · ');
 
   const s04 = c.scenario.s04;
   const s04Text = s04.code ? `스윙 돌파(S04) ${say('scenarioVerdict', s04.code)}${s04.state ? ` · ${say('scenarioState', s04.state)}` : ''}` : '스윙 돌파(S04) 판정 없음';
-  const scenario = `${s04Text} · ${say('outlookAcc', c.scenario.acc.code)}`;
+  const scenario = halted ? '스윙 돌파(S04) 판정 보류' : `${s04Text} · ${say('outlookAcc', c.scenario.acc.code)}`;
 
   const g = c.hidden_gem;
   const gem = `${say('outlookGem', g.code)}${g.chart ? ` · 차트 조건 ${say('outlookVerdict', g.chart)}` : ''}`;
