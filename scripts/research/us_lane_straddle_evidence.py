@@ -8,7 +8,9 @@
 정말 두 증권을 이은 것이다.
 
 판정(리드 2026-10-07): 공백 ≤ 10 일이고 종가 비가 [0.8, 1.25] 안이면 연속(현재 보유자의 과거 — 자르지 않음). 밖이면
-그 레인 종목(뒤 보유자)의 기업행위 분할·병합이 인수인계 ±3 일 안에 있을 때만 설명된 것으로 본다. 설명되지 않으면 **자름** —
+그 레인 종목(뒤 보유자)의 기업행위 분할·병합이 인수인계 ±3 일 안에 있을 때만 설명된 것으로 본다. 인수인계 날짜에선
+연속이어도 그 ±3 세션 안에 설명되지 않는 점프가 있으면 이벤트 날짜가 어긋난 것 — 점프 날짜에서 자르고 둘 다 적는다
+(SAFE: 이벤트 03-29, 합병 종결·점프 03-31). 설명되지 않으면 **자름** —
 ``<out-dir>/us_lane_cuts.csv``(``ticker,valid_from,reason``): 그 레인의 ``valid_from`` 이전 봉은 지금 보유자에게 해석하지
 않는다(봉은 고치지 않는다 — 읽는 쪽 규칙, ``stock-analysis --lane-cuts``).
 """
@@ -49,6 +51,10 @@ def bars_of(lake: Path, tickers: set[str]) -> dict[str, list[tuple[date, float]]
 
 
 MAX_GAP_DAYS = 10
+#: A bar jump this many sessions either side of a continuous hand-over moves the cut to the jump.
+JUMP_SESSIONS = 3
+#: Near an approx (snapshot) date only a halving/doubling in one session counts.
+APPROX_MIN, APPROX_MAX = 0.5, 2.0
 MIN_RATIO, MAX_RATIO = 0.8, 1.25
 
 
@@ -77,6 +83,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--lake", default="data/lake/canonical")
     ap.add_argument("--out", default=None)
     ap.add_argument("--cuts", default=None, help="자를 레인 CSV(기본 = 보고서 옆 us_lane_cuts.csv)")
+    ap.add_argument("--sources", default=None, help="자른 이유에 덧붙일 근거 CSV(ticker,source) — 공시 번호 등")
     args = ap.parse_args(argv)
     report = json.loads(Path(args.report).read_text(encoding="utf-8"))
     straddles = report.get("lane_straddles") or []
@@ -109,21 +116,57 @@ def main(argv: list[str] | None = None) -> int:
         writer.writeheader()
         writer.writerows(rows)
     splits = splits_of(Path(args.lake), {r["later"] for r in rows})
+    sources: dict[str, str] = {}
+    if args.sources:
+        with Path(args.sources).open(encoding="utf-8", newline="") as fh:
+            sources = {row["ticker"]: row["source"] for row in csv.DictReader(fh)}
     cuts: dict[str, tuple[str, str]] = {}
+
+    def split_near(instrument: str, day: date) -> bool:
+        return any(abs((d - day).days) <= 3 for d in splits.get(instrument, []))
+
     for r in rows:
         gap, ratio = r["gap_days"], r["close_ratio"]
         if gap == "" or ratio == "":
             continue
-        if gap <= MAX_GAP_DAYS and MIN_RATIO <= ratio <= MAX_RATIO:
-            continue
         at = date.fromisoformat(r["later_start"])
-        explained = any(abs((d - at).days) <= 3 for d in splits.get(r["later"], []))
-        if explained:
+        cut_day, reason = None, None
+        if not (gap <= MAX_GAP_DAYS and MIN_RATIO <= ratio <= MAX_RATIO):
+            if not split_near(r["later"], at):
+                cut_day = r["later_start"]
+                reason = f"gap {gap}d close x{ratio} {r['earlier']}->{r['later']}"
+        else:
+            # Continuous at the event date — but a jump within JUMP_SESSIONS sessions of it means
+            # the event date is off and the hand-over is the jump (lead 2026-10-07: SAFE). A start on
+            # the 1st is a monthly snapshot's approx date, not an event date: there only an extreme
+            # one-session jump (beyond [APPROX_MIN, APPROX_MAX] — halving/doubling) counts, so
+            # ordinary small-cap volatility near a snapshot never cuts a lane.
+            approx = at.day == 1
+            low, high = (APPROX_MIN, APPROX_MAX) if approx else (MIN_RATIO, MAX_RATIO)
+            series = bars.get(r["ticker"], [])
+            idx = next((i for i, b in enumerate(series) if b[0] >= at), None)
+            if idx is not None:
+                lo, hi = max(1, idx - JUMP_SESSIONS), min(len(series) - 1, idx + JUMP_SESSIONS)
+                worst = None
+                for i in range(lo, hi + 1):
+                    prev, cur = series[i - 1][1], series[i][1]
+                    if prev and not (low <= cur / prev <= high):
+                        dev = abs(cur / prev - 1)
+                        if worst is None or dev > worst[0]:
+                            worst = (dev, series[i][0], round(cur / prev, 4))
+                if worst and worst[1] != at and not split_near(r["later"], worst[1]):
+                    cut_day = worst[1].isoformat()
+                    reason = (
+                        f"{'approx ' if approx else ''}event {r['later_start']} vs bar jump {cut_day} x{worst[2]} "
+                        f"{r['earlier']}->{r['later']}"
+                    )
+        if cut_day is None:
             continue
-        reason = f"gap {gap}d close x{ratio} {r['earlier']}->{r['later']}"
+        if r["ticker"] in sources:
+            reason = f"{reason}; {sources[r['ticker']]}"
         # The latest unexplained hand-over of a lane wins (bars before it are not the holder's).
-        if r["ticker"] not in cuts or cuts[r["ticker"]][0] < r["later_start"]:
-            cuts[r["ticker"]] = (r["later_start"], reason)
+        if r["ticker"] not in cuts or cuts[r["ticker"]][0] < cut_day:
+            cuts[r["ticker"]] = (cut_day, reason)
     cut_path = Path(args.cuts) if args.cuts else Path(args.report).with_name("us_lane_cuts.csv")
     with cut_path.open("w", encoding="utf-8", newline="") as fh:
         w = csv.writer(fh)
