@@ -10,7 +10,9 @@ the Rust runner's ``runtime.sqlite``; no network, no LLM) and writes
 page (``system_ext.rs`` ``COMPLETENESS_REL``). Since 2026-10-04 the axes are the producers that run —
 the scheduled data jobs and the runner (``stockbot.market_data.data_requirements``); the retired legacy
 scan candidate files and legacy trade ledger are no longer measured. Without the deployment arguments
-the runner axes read as "not measurable", not as empty.
+the runner axes read as "not measurable", not as empty. Since 2026-10-07 (DAT-14) the report also
+measures the active strategy package's declared inputs (``--package``, default
+``package_requirements.DEFAULT_PACKAGES``) against the deployed universe, per session.
 
 Exit: 0 = written (gaps in the data are the report's content, not a failure) · 2 = the report
 failed · 5 = fenced.
@@ -41,6 +43,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--state-dir", default="data/state", help="logs · lock")
     parser.add_argument("--runtime-state", default=None, help="Rust runner state dir (runtime.sqlite)")
     parser.add_argument("--shadow-config", action="append", default=[], help="runner shadow_config.v1 (repeatable)")
+    parser.add_argument(
+        "--package", action="append", default=[],
+        help="strategy package ID@VERSION or strategy.toml for the package section (repeatable; default = the report's)",
+    )
     return parser
 
 
@@ -65,6 +71,8 @@ def main(argv: list[str] | None = None, *, report=None) -> int:
             forwarded += ["--runtime-state", args.runtime_state]
         for config in args.shadow_config:
             forwarded += ["--shadow-config", config]
+        for package in args.package:
+            forwarded += ["--package", package]
         code = int(run(forwarded))
         log(f"[{JOB}] {args.market} exit={code}")
         return code

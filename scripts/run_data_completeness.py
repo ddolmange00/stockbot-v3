@@ -11,6 +11,7 @@
 일 1회(시장별):
   .venv/bin/python scripts/run_data_completeness.py --market KR \\
       [--runtime-state C:/stock/state --shadow-config C:/stock/deploy/shadow_config.json]
+패키지 요구 절(DAT-14): 기본 = ``package_requirements.DEFAULT_PACKAGES``, ``--package ID@VERSION`` 로 바꾼다.
 산출 없이 표준출력만:
   .venv/bin/python scripts/run_data_completeness.py --market US --dry-run
 """
@@ -32,6 +33,7 @@ from stockbot.learning.measurement.data_completeness import (  # noqa: E402
     build_data_completeness,
     format_completeness_summary,
 )
+from stockbot.learning.measurement.package_requirements import DEFAULT_PACKAGES  # noqa: E402
 from stockbot.markets.kr.calendar.market_session import KST as _KST  # noqa: E402
 from stockbot.shared.paths import (  # noqa: E402
     data_completeness_dir,
@@ -59,6 +61,11 @@ def main(argv: list[str] | None = None) -> int:
         "--shadow-config", action="append", default=[],
         help="러너 배포 설정(shadow_config.v1, 여러 번) — 종목 → 시장 귀속",
     )
+    p.add_argument(
+        "--package", action="append", default=None,
+        help=f"패키지 요구 절이 읽는 패키지(ID@VERSION 또는 strategy.toml, 여러 번) — 기본 {', '.join(DEFAULT_PACKAGES)}",
+    )
+    p.add_argument("--no-package", action="store_true", help="패키지 요구 절 없이(가동 생산자 축만)")
     p.add_argument("--learning-dir", default=None, help="미지정=시장별 기본")
     p.add_argument("--out-dir", default=None, help="산출 디렉터리 오버라이드(미지정=<learning>/data_completeness)")
     p.add_argument("--dry-run", action="store_true", help="파일을 쓰지 않고 요약만 출력")
@@ -73,7 +80,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.runtime_state else ()
     )
     probe = StockcoreProbe(Path(args.lake_root), Path(args.features_root), deployments)
-    report = build_data_completeness(market=args.market, sessions=args.sessions, probe=probe)
+    packages = () if args.no_package else tuple(args.package or DEFAULT_PACKAGES)
+    report = build_data_completeness(market=args.market, sessions=args.sessions, probe=probe, packages=packages)
     if not args.dry_run:
         root = Path(args.out_dir) if args.out_dir else data_completeness_dir(learning_dir)
         stamp = datetime.now(_KST).strftime("%Y-%m-%d")
