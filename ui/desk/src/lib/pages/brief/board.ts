@@ -105,6 +105,26 @@ export function boardAreas(market: BriefMarket): string[] {
   return ['summary', 'side', 'market', ...(kr ? ['flows'] : []), 'sectors', 'today', 'events', 'cands', 'gap', ...(kr ? ['night'] : [])];
 }
 
+/**
+ * 넓은 화면 = 위 두 열 · 시장판(전체 폭) · 아래 두 열(2026-10-07 대표님 "브리핑 오른쪽이 비었다" — 크립토 데스크처럼).
+ * 왼쪽 = 시장 해석(요약 · 섹터 · 이벤트 · 갭 예보), 오른쪽 = 내 상황과 일정(보유 · 달력 · 후보 · 수급 · 야간). 열마다 따로 쌓여
+ * 한쪽이 짧아도 빈 행이 생기지 않는다. 시장판은 지수 칸이 많아 전체 폭(좁히면 가로로 넘친다). 좁은 화면은 `boardAreas` 순서의 한 열.
+ */
+export interface BoardBands {
+  top: { main: string[]; side: string[] };
+  band: string[];
+  bottom: { main: string[]; side: string[] };
+}
+
+export function boardColumns(market: BriefMarket): BoardBands {
+  const kr = market === 'KR';
+  return {
+    top: { main: ['summary'], side: ['side', 'today'] },
+    band: ['market'],
+    bottom: { main: ['sectors', 'events', 'gap'], side: ['cands', ...(kr ? ['flows', 'night'] : [])] },
+  };
+}
+
 /** C 칸 생산 모양(§15 — kr_rs.sectors 25 · us_sectors rows 11): 골격 행 수이자 값 목록 칸의 최소 높이(CLS 0). */
 export const SECTOR_SHAPE = { KR: 25, US: 11 } as const;
 

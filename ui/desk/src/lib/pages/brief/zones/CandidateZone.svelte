@@ -76,7 +76,7 @@
             {@const c = env.data.markets[m]}
             {@const r = c?.runner ?? null}
             {#if c === null || r === null}
-              <div class="mshape">
+              <div>
                 <Blank reason={c?.blank_reason ?? env.data.blank_reason ?? `${MARKET_LABEL[m]} 러너 후보 구획 없음`} compact />
               </div>
             {:else}
@@ -178,14 +178,13 @@
     color: var(--ink3);
   }
 
-  /* 골격(줄 + 표 머리·두 줄 행 5 + 표 아래 두 줄)과 같은 높이. */
-  .mshape {
-    min-height: calc(var(--kv-row-h) + 10px + var(--row-h) + 46px * 5 + 10px + 36px);
+  /* 표가 있을 때만 골격 높이 — 후보가 없거나 못 읽으면 빈 칸을 남기지 않는다. */
+  .rows {
+    min-width: 0;
   }
 
-  .rows {
+  .rows:has(table) {
     min-height: calc(var(--row-h) + 46px * 5);
-    min-width: 0;
   }
 
   table {

@@ -14,7 +14,7 @@
    */
   import { desk } from '../../data/client.svelte';
   import type { BriefMarket } from '../../router.svelte';
-  import { DEFAULT_RULE, boardAreas, boardBasis } from './board';
+  import { DEFAULT_RULE, boardAreas, boardBasis, boardColumns } from './board';
   import CandidateZone from './zones/CandidateZone.svelte';
   import EventsTopZone from './zones/EventsTopZone.svelte';
   import ExternalZone from './zones/ExternalZone.svelte';
@@ -39,126 +39,90 @@
 
   /** 세션 규칙이 접은 야간·외부를 이 화면에서 펼쳤는가. */
   let nightOpen = $state(false);
+  const cols = $derived(boardColumns(market));
+  /** 좁은 화면 한 열의 순서(= 등장 순서). */
+  const order = $derived(boardAreas(market));
 </script>
 
 {#if settled}
 <div class="board" class:kr={market === 'KR'} class:us={market === 'US'}>
-  <div class="a-summary" style:--i={0}><SummaryZone {market} /></div>
-  <div class="a-side" style:--i={1}><HoldingsZone {market} /></div>
-  <div class="a-market" style:--i={2}><TempZone {market} /></div>
-  {#if boardAreas(market).includes('flows')}
-    <!-- 수급은 국장 원천만(미장 원천 없음) — 국장 탭에서만, 시장과 한 줄(2026-09-27 대표님). -->
-    <div class="a-flows" style:--i={3}><FlowZone {market} /></div>
-  {/if}
-  <div class="a-sectors" style:--i={3}><SectorZone {market} /></div>
-  <div class="a-today" style:--i={4}><MonthZone {market} /></div>
-  <div class="a-events" style:--i={5}><EventsTopZone {market} /></div>
-  <div class="a-cands" style:--i={6}><CandidateZone {market} /></div>
-  <div class="a-gap" style:--i={7}><GapZone /></div>
-  {#if market === 'KR'}
-    <div class="a-night" style:--i={8}>
-      <ExternalZone folded={rule.foldNight && !nightOpen} ontoggle={rule.foldNight ? () => (nightOpen = !nightOpen) : undefined} />
-    </div>
-  {/if}
+  <div class="col main">{#each cols.top.main as area (area)}{@render zone(area)}{/each}</div>
+  <div class="col side">{#each cols.top.side as area (area)}{@render zone(area)}{/each}</div>
+  <div class="col band">{#each cols.band as area (area)}{@render zone(area)}{/each}</div>
+  <div class="col main">{#each cols.bottom.main as area (area)}{@render zone(area)}{/each}</div>
+  <div class="col side">{#each cols.bottom.side as area (area)}{@render zone(area)}{/each}</div>
 </div>
 {:else}
 <div class="board ghost" class:kr={market === 'KR'} class:us={market === 'US'} aria-busy="true" aria-label="브리핑 불러오는 중">
-  {#each boardAreas(market) as area (area)}
-    <div class="g-{area}" style:grid-area={area}>
-      <span class="g-rule"></span>
-      <span class="g-line w40"></span>
-      <span class="g-line w90"></span>
-      <span class="g-line w70"></span>
+  {#each [[cols.top.main, 'main'], [cols.top.side, 'side'], [cols.band, 'band'], [cols.bottom.main, 'main'], [cols.bottom.side, 'side']] as [col, kind], c (c)}
+    <div class="col {kind}">
+      {#each col as area (area)}
+        <div class="g-{area}" style:order={order.indexOf(area)}>
+          <span class="g-rule"></span>
+          <span class="g-line w40"></span>
+          <span class="g-line w90"></span>
+          <span class="g-line w70"></span>
+        </div>
+      {/each}
     </div>
   {/each}
 </div>
 {/if}
 
+{#snippet zone(area: string)}
+  <div class="z a-{area}" style:--i={order.indexOf(area)} style:order={order.indexOf(area)}>
+    {#if area === 'summary'}<SummaryZone {market} />
+    {:else if area === 'side'}<HoldingsZone {market} />
+    {:else if area === 'market'}<TempZone {market} />
+    {:else if area === 'flows'}<FlowZone {market} />
+    {:else if area === 'sectors'}<SectorZone {market} />
+    {:else if area === 'today'}<MonthZone {market} />
+    {:else if area === 'events'}<EventsTopZone {market} />
+    {:else if area === 'cands'}<CandidateZone {market} />
+    {:else if area === 'gap'}<GapZone />
+    {:else if area === 'night'}<ExternalZone folded={rule.foldNight && !nightOpen} ontoggle={rule.foldNight ? () => (nightOpen = !nightOpen) : undefined} />
+    {/if}
+  </div>
+{/snippet}
+
 <style>
+  /* 넓은 화면 = 두 열(왼쪽 8 · 오른쪽 4, 크립토 데스크와 같은 결) — 열마다 따로 쌓여 짧은 칸 아래가 비지 않는다. */
   .board {
     display: grid;
-    grid-template-columns: repeat(12, minmax(0, 1fr));
-    /* 세션 요약은 넓고 낮게(9열 — 2026-09-27 대표님), 옆 3열 = 보유. */
-    grid-template-areas:
-      'summary summary summary summary summary summary summary summary summary side side side'
-      'market market market market market market market market market market market market'
-      'sectors sectors sectors sectors sectors sectors sectors today today today today today'
-      'events events events events events events events cands cands cands cands cands'
-      'gap gap gap gap gap . . . . . . .';
-    column-gap: 48px;
-    row-gap: 44px;
+    grid-template-columns: minmax(0, 8fr) minmax(0, 4fr);
+    gap: 44px 48px;
     align-items: start;
     min-width: 0;
   }
 
-  /* 국장 탭 = 시장 | 수급 한 줄(국장만의 원천), 맨 아래 줄에 야간·외부(국장 종목만 다루는 구획). */
-  .board.kr {
-    grid-template-areas:
-      'summary summary summary summary summary summary summary summary summary side side side'
-      'market market market market market market flows flows flows flows flows flows'
-      'sectors sectors sectors sectors sectors sectors sectors today today today today today'
-      'events events events events events events events cands cands cands cands cands'
-      'gap gap gap gap gap night night night night night night night';
+  .col.band {
+    grid-column: 1 / -1;
   }
 
-  .board > div {
+  .col {
+    display: flex;
+    flex-direction: column;
+    gap: 44px;
     min-width: 0;
   }
 
-  /* 보드가 들어올 때 구획이 차례로 떠오른다(45ms 간격 · 420ms · smooth-out) — transform·opacity 만이라 레이아웃 이동이 없다. */
-  .board:not(.ghost) > div {
+  .col > div {
+    min-width: 0;
+  }
+
+  /* 보드가 들어올 때 구획이 차례로 올라온다(45ms 간격 · 420ms) — 위치만 움직여, 애니메이션이 멈춘 탭에서도 내용은 처음부터 보인다. */
+  .board:not(.ghost) .z {
     animation: rise 420ms var(--ease) both;
     animation-delay: calc(var(--i, 0) * 45ms);
   }
 
   @keyframes rise {
     from {
-      opacity: 0;
       transform: translateY(10px);
     }
   }
 
-  .a-summary {
-    grid-area: summary;
-  }
-
-  .a-side {
-    grid-area: side;
-  }
-
-  .a-gap {
-    grid-area: gap;
-  }
-
-  .a-market {
-    grid-area: market;
-  }
-
-  .a-flows {
-    grid-area: flows;
-  }
-
-  .a-night {
-    grid-area: night;
-  }
-
-  .a-sectors {
-    grid-area: sectors;
-  }
-
-  .a-today {
-    grid-area: today;
-  }
-
-  .a-events {
-    grid-area: events;
-  }
-
-  .a-cands {
-    grid-area: cands;
-  }
-
-  .ghost > div {
+  .ghost .col > div {
     display: grid;
     gap: 12px;
     align-content: start;
@@ -204,20 +168,21 @@
 
   @media (prefers-reduced-motion: reduce) {
     .g-line,
-    .board:not(.ghost) > div {
+    .board:not(.ghost) .z {
       animation: none;
     }
   }
 
+  /* 좁은 화면 = 한 열 — 두 열 상자를 풀고(contents) 구획마다 정한 순서(boardAreas)로 쌓는다. */
   @media (max-width: 1100px) {
     .board {
-      grid-template-columns: minmax(0, 1fr);
-      grid-template-areas: 'summary' 'side' 'market' 'sectors' 'today' 'events' 'cands' 'gap';
-      row-gap: 36px;
+      display: flex;
+      flex-direction: column;
+      gap: 36px;
     }
 
-    .board.kr {
-      grid-template-areas: 'summary' 'side' 'market' 'flows' 'sectors' 'today' 'events' 'cands' 'gap' 'night';
+    .col {
+      display: contents;
     }
   }
 </style>
