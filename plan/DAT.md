@@ -307,6 +307,19 @@
     등록됨 — `us-daily` 적용 작업은 첫 적용 뒤). ⓒ 재사용 공백: B 2025-01-15~03-15 = Unknown(Barnes 마지막 시점 목록 2025-01-01, B 는 다시 상장돼
     상폐 행 없음 — 그대로 둠). ⓓ 같은 티커·같은 CIK 에 새 FIGI 가 붙으면 별개 id 로 나뉘고 사이 달은 Unknown(위 6 레인 — 이을지 리드 결정).
     ⓔ `symbols history`/`listing-dates` US 거부 해제·2018 이전 레인 봉 범위·`delisted_utc` 없는 상폐 505.
+  - **ⓓ 진행(10-08, 리드 결정)**: 살아남는 쪽 = 부트스트랩 id(gen-3·setup_events gen-1 불변), 죽는 id 의 창마다 `MAPPING_CORRECTED`(대체)로 옮김 —
+    `stock-migrate symbols us-link`(fe85d4ab·1abdec49). 증거 `scripts/research/us_same_issuer_links.py`(3525e069·d4ee6ef1·83508779): 티커 전환
+    1,471 → 같은 CIK + 레인 연속 = LINK 47 · 점프 = CUT 11(새 컷 CIGL·OPI·SIRI·VRM·WBUY·WW·BNTC, 합친 컷 24) · 옛 id 가 다른 티커로 살아 있음
+    (분사·종류 교체) = OLD_LIVES 93 · 새 id 가 옛 id 옆에서 다른 티커로 거래(합병이 대상 티커를 가져감, CVCY→CWBC·ABX→GOLD) = NEW_LIVED 33 ·
+    교차 CIK 는 SEC 승계 발행인 신고(8-K12B/12G3, `us_successor_filings.py` ab8e0089·17708e9e)로 판정 — 신고 + 연속 40 = LINK_DECIDED(결정
+    파일 `link/decisions_2026-10-08.csv`), 신고 없음 129 는 후보로 남음(레인 연속만으로는 재사용과 구분 불가 — 원천이 오늘 티커 아래 현재
+    보유자의 과거를 실음). 드라이런(gen-4): 87 링크·399 사건·검사 실패 0, sha `8d8eefa1…`.
+  - **P4 결함 수정(10-08)**: 10-06 드라이런이 필터 명단(`common_stock_name_markers.v4`)에서 빠진 살아 있는 930 종목(우선주·CEF·ETF)을
+    상폐로 닫으려 했다 → 그날 거래소 디렉터리(nasdaqlisted/otherlisted)를 상장 여부의 기준으로(명단에서만 빠지면 열어 둠, 디렉터리 없는 날은
+    거부), 적극 근거 없는 부재는 보관일 이틀 연속일 때만 닫음(하루면 `pending_absence`). 10-06 = 36 사건(공시 3·Massive 상폐 13·신규 9),
+    보류 4, sha `495d96de…`, 목록 `p4/dry-2026-10-06/P4_2026-10-06_변경목록.md`. 반영 순서: 릴리스 → 대표님 승인(P4 + us-link 한 번에) →
+    P4 적용(gen-5) → us-link 드라이런 같은 sha 확인 → 적용 → 매일 us-daily 등록(10-07부터).
+  - SEC UA = 사용자 환경(trade.env 에 없음) — `archive_us_identity` 10-07 21:40 실행이 이 때문에 실패해 10-08 00:3x 에 다시 받음(17708e9e).
   - 다음 순서(리드 2026-10-06): DAT-30 US 종목 마스터 과거 이력(PIT — 과거 사건이 그 날짜로 해석되게) → DAT-31 KR·US 과거 상장주식수·시가총액.
 
 ### SB-6 분기·TTM·현금흐름 연구 연결 (10-01, DAT-11·22 / UI §19)
