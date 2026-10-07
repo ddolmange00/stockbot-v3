@@ -19,7 +19,8 @@
    50건마다 ``<out>/events/part-<NNNN>.parquet``(404 = 이벤트 없음 행). 이미 받은 FIGI 는 건너뛴다.
 
 끝에 한 줄 요약(``[fetch_us_identity] {...}``): 호출·쪽·달(받음/건너뜀)·목록·이벤트·오류. 종료코드: 0 끝까지 ·
-1 사용법·키 · 2 원천 오류(받은 단위는 남김) · 4 호출 예산 소진(다시 돌리면 이어 감).
+1 사용법·키 · 2 원천 오류(받은 단위는 남김) · 4 호출 예산 소진(다시 돌리면 이어 감) ·
+5 다른 실행이 아직 돈다(``<out>/data_jobs/fetch_us_identity.lock`` — 래퍼만 죽고 python 이 살아 있는 경우).
 """
 
 from __future__ import annotations
@@ -41,7 +42,7 @@ import pyarrow.parquet as pq
 
 from ..providers.base import CallBudget, ProviderError
 from ..providers.us.massive_corporate_actions import MassiveClient, SlidingWindowLimiter
-from ._state_job import read_env_file
+from ._state_job import read_env_file, single_run
 
 JOB = "fetch_us_identity"
 LIST_PATH = "/v3/reference/tickers"
@@ -55,7 +56,7 @@ KEEP = (
     "ticker", "name", "market", "locale", "primary_exchange", "type", "active", "currency_name",
     "cik", "composite_figi", "share_class_figi", "delisted_utc", "last_updated_utc",
 )
-EXIT_OK, EXIT_USAGE, EXIT_SOURCE, EXIT_BUDGET = 0, 1, 2, 4
+EXIT_OK, EXIT_USAGE, EXIT_SOURCE, EXIT_BUDGET, EXIT_RUNNING = 0, 1, 2, 4, 5
 
 
 class BudgetSpent(Exception):
@@ -266,6 +267,14 @@ def main(
     if not key:
         log(f"[{JOB}] {env_file} 에 {args.api_key_env} 가 없다(명시 env 파일만 읽는다 — AGENTS §4)")
         return EXIT_USAGE
+    with single_run(Path(args.out), JOB) as mine:
+        if not mine:
+            log(f"[{JOB}] 다른 실행이 아직 돌고 있다({Path(args.out) / 'data_jobs'}) — 건너뜀 exit={EXIT_RUNNING}")
+            return EXIT_RUNNING
+        return _run(args, key, http, today, sleep, monotonic, log)
+
+
+def _run(args, key, http, today, sleep, monotonic, log) -> int:
     now = today()
     last = args.to or f"{now.year:04d}-{now.month:02d}"
     client = MassiveClient(key, http or httpx.Client(), budget=CallBudget(args.max_calls), sleep=sleep,

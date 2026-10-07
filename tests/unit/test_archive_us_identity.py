@@ -60,7 +60,7 @@ def test_a_day_is_archived_once_with_its_bytes_and_hashes(tmp_path):
 
 def test_a_cut_source_writes_nothing(tmp_path):
     assert run(tmp_path, client([], cut=True)) == 2
-    assert not (tmp_path / "archive").exists() or not any((tmp_path / "archive").iterdir())
+    assert not list((tmp_path / "archive").glob("date=*")), "no day folder (only the run lock)"
 
 
 def test_the_ua_comes_only_from_the_env_file(tmp_path, monkeypatch):
@@ -68,3 +68,13 @@ def test_the_ua_comes_only_from_the_env_file(tmp_path, monkeypatch):
     env = tmp_path / "e.env"
     env.write_text("OTHER=1\n", encoding="utf-8")
     assert job.main(["--out", str(tmp_path / "a"), "--env-file", str(env)], http=client([])) == 1
+
+
+def test_a_second_archive_run_while_one_holds_the_lock_does_nothing(tmp_path):
+    from stockbot_io.jobs._state_job import single_run
+
+    seen: list = []
+    with single_run(tmp_path / "archive", job.JOB) as mine:
+        assert mine
+        assert run(tmp_path, client(seen)) == 5
+    assert seen == []

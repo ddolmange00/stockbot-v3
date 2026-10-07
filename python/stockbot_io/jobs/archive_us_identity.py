@@ -34,7 +34,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
-from ._state_job import read_env_file
+from ._state_job import read_env_file, single_run
 
 JOB = "archive_us_identity"
 ET = ZoneInfo("America/New_York")
@@ -83,6 +83,14 @@ def main(
     if "@" not in ua:
         log(f"{env_file} 에 연락처 있는 {args.ua_env} 가 없다(SEC 공정 이용)")
         return 1
+    with single_run(Path(args.out), JOB) as mine:
+        if not mine:
+            log("다른 실행이 아직 돌고 있다 — 건너뜀 exit=5")
+            return 5
+        return _archive(args, ua, http, now, log)
+
+
+def _archive(args, ua, http, now, log) -> int:
     at = now()
     day = at.astimezone(ET).date().isoformat()
     folder = Path(args.out) / f"date={day}"

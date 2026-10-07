@@ -133,3 +133,15 @@ def test_the_key_comes_only_from_the_env_file(tmp_path, monkeypatch):
     assert job.main(["--out", str(tmp_path / "o"), "--env-file", str(env)]) == 1
     assert job.main(["--out", str(tmp_path / "o"), "--env-file", str(tmp_path / "missing.env")]) == 1
     assert not (tmp_path / "o").exists()
+
+
+def test_a_second_run_while_one_holds_the_lock_does_nothing(tmp_path):
+    """The scheduler's wrapper can die while python keeps running (10-07): a new start must not run beside it."""
+    from stockbot_io.jobs._state_job import single_run
+
+    fake = FakeMassive()
+    with single_run(tmp_path / "out", job.JOB) as mine:
+        assert mine
+        assert run(tmp_path, fake) == 5
+    assert fake.calls == [], "nothing fetched while the lock was held"
+    assert run(tmp_path, fake) == 0, "free again once released"
