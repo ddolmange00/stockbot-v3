@@ -41,10 +41,14 @@ _AXIS_FIELDS = ("id", "stage", "source", "status", "reason", "fill_rate", "attem
 class FakeProbe:
     """세션 집합으로 고정한 lake·런타임."""
 
-    def __init__(self, days: set[str], *, runner: set[str] | None = None, broken: str = "") -> None:
+    def __init__(
+        self, days: set[str], *, runner: set[str] | None = None, broken: str = "",
+        sets: dict[str, set[str]] | None = None,
+    ) -> None:
         self.days = days
         self.runner = runner
         self.broken = broken
+        self.sets = sets or {}  # per instrument feature set overrides of ``days``
 
     def _check(self, what: str) -> None:
         if what == self.broken:
@@ -72,7 +76,7 @@ class FakeProbe:
         return {fid: {d for d in self.days if start <= d <= end} for fid in ids}
 
     def instrument_set_days(self, market, set_name, start, end):
-        return {d for d in self.days if start <= d <= end}
+        return {d for d in self.sets.get(set_name, self.days) if start <= d <= end}
 
     def events_committed_ns(self, market, source, years):
         latest = max(self.days) if self.days else None
@@ -98,6 +102,15 @@ def test_every_session_filled_is_ok_and_the_baseline_is_the_market_calendar() ->
     assert session["window"] == KR[-5:]
     assert all(set(_AXIS_FIELDS) <= row.keys() for row in report["axes"])
     assert report["requirements"]["axes_without_producer"] == []
+
+
+def test_a_job_writing_several_sets_is_filled_only_when_every_set_holds_the_session() -> None:
+    # us_rank writes us_rank_amount/_fluct/_updown/_volsurge — none of them is called "us_rank"
+    full = build_data_completeness(market="US", probe=FakeProbe(set(US), runner=set(US)), now=NOW)
+    assert _axes(full)["scan.us_symbol_rankings"]["status"] == STATUS_OK
+    one_missing = FakeProbe(set(US), runner=set(US), sets={"us_rank_fluct": set(US[:-2])})
+    row = _axes(build_data_completeness(market="US", probe=one_missing, now=NOW))["scan.us_symbol_rankings"]
+    assert row["reason"] == REASON_PARTIAL_FILL and 0 < row["filled"] < row["attempted"]
 
 
 def test_lag_moves_only_that_axis_window() -> None:

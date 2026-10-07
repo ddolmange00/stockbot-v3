@@ -294,7 +294,9 @@ _US: tuple[DataAxis, ...] = (
     DataAxis(
         "scan.us_symbol_rankings", STAGE_SCAN, "scripts/ops/data_jobs/symbol_features.py",
         "STOCK Data symbol_features us_rank", (_DESK,), FRESH_SESSION, SOURCE_KIS, "US",
-        Evidence(EV_INSTRUMENT_FEATURE_SET, ("us_rank",)), note="관측 전용(DAT-24, 매매 가중 0)",
+        # the job writes four sets (one per KIS ranking TR); a session counts only when all four are in
+        Evidence(EV_INSTRUMENT_FEATURE_SET, ("us_rank_amount", "us_rank_fluct", "us_rank_updown", "us_rank_volsurge")),
+        note="관측 전용(DAT-24, 매매 가중 0)",
     ),
     DataAxis(
         "scan.us_rights", STAGE_SCAN, "scripts/ops/data_jobs/kr_events.py", "STOCK Data kr_events kis_us_rights",

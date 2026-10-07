@@ -360,7 +360,8 @@ def _measure(axis: DataAxis, window: Sequence[str], probe: LakeProbe, now: datet
         for day in window:
             tally.add(day, any(fid.startswith(keys) and day in ds for fid, ds in seen.items()))
     elif kind == EV_INSTRUMENT_FEATURE_SET:
-        days = probe.instrument_set_days(market, keys[0], start, end)
+        # every named set must hold the session (a job that writes several sets is filled only when all are)
+        days = set.intersection(*(probe.instrument_set_days(market, name, start, end) for name in keys))
         for day in window:
             tally.add(day, day in days)
     elif kind == EV_RUNNER_CANDIDATES:
