@@ -39,7 +39,19 @@
 //! Closing a window restates its record key with `valid_to` and the next
 //! revision — committed rows stay, nothing is superseded. Edges are 00:00
 //! America/New_York; clocks occurred = available = the edge, ingested = the
-//! run's `--ingested-at` (the archive's newest receipt).
+//! archive's newest receipt, floored after the ledger's newest row.
+//!
+//! # Standing run (DAT-30 ④, owner 2026-10-08)
+//!
+//! [`run_standing`] resumes after the last archived day the ledger took in
+//! (a manifest's `us_identity_archive@<date>`, or a daily report `APPLIED` /
+//! `NO_CHANGE`) and judges each later archived day in order, one generation
+//! per day. A day commits only when every [`gates`] check passes under the
+//! owner's standing approval (`retention::read_standing_approval`); otherwise
+//! nothing is written, the day's report says `GATE_HOLD` with the failed gate,
+//! and the run stops there — a held day is resolved by a one-shot
+//! `--apply --approval-file` for that day, never skipped. Every judged day
+//! writes `<daily-dir>/<ET date>.json` (this report), which the desk reads.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -58,12 +70,19 @@ use stock_symbol::master::SymbolMaster;
 use stock_symbol::venue::{IssuerScheme, Venue};
 
 use crate::error::MigrateError;
-use crate::retention::ApprovalToken;
+use crate::retention::{ApprovalToken, StandingApproval};
 
-/// Contract name of the report.
-pub const REPORT_SCHEMA: &str = "symbols_us_daily_report.v1";
-/// File the report is written to.
-pub const REPORT_FILE: &str = "symbols_us_daily_report.v1.json";
+/// Contract name of the report (also each `<daily-dir>/<date>.json`).
+pub const REPORT_SCHEMA: &str = "symbols_us_daily_report.v2";
+/// File the report is written to (`--out`).
+pub const REPORT_FILE: &str = "symbols_us_daily_report.v2.json";
+/// The standing approval's scope.
+pub const STANDING_SCOPE: &str = "symbols-us-daily";
+/// What gate ③ counts as a close.
+pub const CLOSES_DEFINITION: &str = "every listing window the day closes: DELISTED, the old window of a RENAMED, the old venue of a VENUE_MOVED";
+/// Gate ④: the day's directory symbol count may differ from the previous archived day's by at
+/// most this share.
+pub const DIRECTORY_DRIFT: f64 = 0.05;
 /// Provider of the listing windows.
 pub const PROVIDER: &str = "kis";
 /// Ledger partition (ingest year).
@@ -109,6 +128,8 @@ pub struct Day {
     pub directory: BTreeSet<String>,
     /// The previous archived day's directory symbols (empty = no such day with a directory).
     pub previous_directory: BTreeSet<String>,
+    /// Sources the archive day's manifest lists as missing.
+    pub missing: Vec<String>,
     /// Every event's `ingested_at_ns`.
     pub ingested_at_ns: i64,
     /// `us_identity_archive@<date>` (+ sources).
@@ -141,6 +162,96 @@ pub struct Report {
     pub events_sha256: String,
     /// Committed generation, on `--apply`.
     pub generation: Option<u64>,
+    /// `DRY_RUN` | `APPLIED` | `NO_CHANGE` (gates passed, nothing to write) | `GATE_HOLD`.
+    pub result: &'static str,
+    /// Every change, structured (the desk's list; gate ① reads `basis`).
+    pub items: Vec<Item>,
+    /// The standing run's gates, in order (empty for a one-shot run).
+    pub gates: Vec<Gate>,
+    /// The generation the day was judged against.
+    pub generation_before: Option<u64>,
+    /// `still_listed` minus the previous archived day's report's, when there is one.
+    pub still_listed_delta: Option<i64>,
+    /// The approval the write ran under (one line).
+    pub approval: Option<String>,
+    /// The Massive delisted list read for the day, or why none.
+    pub inactive_source: Option<String>,
+    /// [`CLOSES_DEFINITION`].
+    pub closes_definition: &'static str,
+}
+
+/// What one change rests on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum Basis {
+    /// A filing in the evidence file (8-K accession).
+    Filing,
+    /// Massive's `delisted_utc` for the ticker.
+    Massive,
+    /// The CIK named exactly one new ticker (SEC `company_tickers`).
+    CikPair,
+    /// Gone from the exchange directory on two consecutive archived days.
+    Absent2d,
+    /// The exchange directory lists the ticker on another venue.
+    Directory,
+    /// In the day's roster and directory (a new listing).
+    Roster,
+    /// None of the above (only when the day has no directory — fixtures).
+    Unbacked,
+}
+
+/// One change, structured.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Item {
+    /// `DELISTED` | `RENAMED` | `VENUE_MOVED` | `LISTED`.
+    pub kind: &'static str,
+    /// The ticker before the change (the new ticker for `LISTED`).
+    pub ticker: String,
+    /// The instrument id.
+    pub instrument: String,
+    /// The venue before the change.
+    pub venue: String,
+    /// The ticker after (`RENAMED`).
+    pub new_ticker: Option<String>,
+    /// The venue after (`RENAMED`, `VENUE_MOVED`).
+    pub new_venue: Option<String>,
+    /// First day of the new state (US/Eastern).
+    pub effective: String,
+    /// What it rests on.
+    pub basis: Basis,
+    /// The evidence in words: an accession, `massive:<date>`, `absent:<d1>+<d2>`, `cik:<cik>;…`.
+    pub evidence: String,
+    /// Whether it closes a listing window (gate ③).
+    pub closes_window: bool,
+}
+
+/// One gate of the standing run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Gate {
+    /// ① … ⑥.
+    pub id: u8,
+    /// Short name.
+    pub name: &'static str,
+    /// Passed.
+    pub ok: bool,
+    /// What was checked and found.
+    pub detail: String,
+}
+
+/// The standing approval's caps (or a dry run's).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Caps {
+    /// Most ledger events a day may write.
+    pub max_events: u64,
+    /// Most windows a day may close.
+    pub max_closes: u64,
+}
+
+fn et_day(ns: i64) -> String {
+    chrono::DateTime::from_timestamp_nanos(ns)
+        .with_timezone(&market_tz(MarketId::Us))
+        .date_naive()
+        .to_string()
 }
 
 /// A symbol as both the ledger and the directories can be compared: the class/series
@@ -225,6 +336,8 @@ pub fn derive(
         schema_version: REPORT_SCHEMA,
         date: day.date.to_string(),
         dry_run: true,
+        result: "DRY_RUN",
+        closes_definition: CLOSES_DEFINITION,
         ..Report::default()
     };
     let today = et_midnight(day.date)?;
@@ -327,6 +440,18 @@ pub fn derive(
                         "DELISTED {instrument} {ticker} @{} {}",
                         ev.date, ev.accession
                     ));
+                    report.items.push(Item {
+                        kind: "DELISTED",
+                        ticker: ticker.clone(),
+                        instrument: instrument.to_string(),
+                        venue: venue.code().to_string(),
+                        new_ticker: None,
+                        new_venue: None,
+                        effective: ev.date.to_string(),
+                        basis: Basis::Filing,
+                        evidence: ev.accession.clone(),
+                        closes_window: true,
+                    });
                 }
                 "RENAMED" | "VENUE_MOVED" => {
                     let new_ticker = ev.new_ticker.clone().unwrap_or_else(|| ticker.clone());
@@ -369,6 +494,22 @@ pub fn derive(
                         ev.date,
                         ev.accession
                     ));
+                    report.items.push(Item {
+                        kind: if ev.kind == "RENAMED" {
+                            "RENAMED"
+                        } else {
+                            "VENUE_MOVED"
+                        },
+                        ticker: ticker.clone(),
+                        instrument: instrument.to_string(),
+                        venue: venue.code().to_string(),
+                        new_ticker: (new_ticker != *ticker).then(|| new_ticker.clone()),
+                        new_venue: Some(new_venue.code().to_string()),
+                        effective: ev.date.to_string(),
+                        basis: Basis::Filing,
+                        evidence: ev.accession.clone(),
+                        closes_window: true,
+                    });
                 }
                 other => {
                     return Err(MigrateError::invalid(
@@ -418,6 +559,18 @@ pub fn derive(
                     v.code(),
                     day.date
                 ));
+                report.items.push(Item {
+                    kind: "VENUE_MOVED",
+                    ticker: ticker.clone(),
+                    instrument: instrument.to_string(),
+                    venue: venue.code().to_string(),
+                    new_ticker: None,
+                    new_venue: Some(v.code().to_string()),
+                    effective: day.date.to_string(),
+                    basis: Basis::Directory,
+                    evidence: format!("directory:{mark}"),
+                    closes_window: true,
+                });
             }
             None if !day.directory.is_empty() && day.directory.contains(&directory_key(ticker)) => {
                 if let Some(d) = day.delisted.get(ticker) {
@@ -519,6 +672,18 @@ pub fn derive(
                             "RENAMED {instrument} {ticker} → {new_ticker}@{} ({mark})",
                             nv.code()
                         ));
+                        report.items.push(Item {
+                            kind: "RENAMED",
+                            ticker: ticker.clone(),
+                            instrument: instrument.to_string(),
+                            venue: venue.code().to_string(),
+                            new_ticker: Some((*new_ticker).clone()),
+                            new_venue: Some(nv.code().to_string()),
+                            effective: et_day(at),
+                            basis: Basis::CikPair,
+                            evidence: format!("cik:{};{mark}", cik.as_deref().unwrap_or("?")),
+                            closes_window: true,
+                        });
                     }
                     _ if pending => {
                         report
@@ -539,6 +704,9 @@ pub fn derive(
                         report
                             .changes
                             .push(format!("DELISTED {instrument} {ticker} ({mark})"));
+                        report
+                            .items
+                            .push(delisted_item(ticker, instrument, *venue, at, &mark));
                     }
                     many => {
                         report.unresolved.push(format!(
@@ -557,6 +725,9 @@ pub fn derive(
                             "us-identity-archive",
                             rev,
                         )?;
+                        report
+                            .items
+                            .push(delisted_item(ticker, instrument, *venue, at, &mark));
                     }
                 }
             }
@@ -609,6 +780,18 @@ pub fn derive(
             "LISTED {instrument} {ticker}@{} ({mark})",
             venue.code()
         ));
+        report.items.push(Item {
+            kind: "LISTED",
+            ticker: ticker.clone(),
+            instrument: instrument.to_string(),
+            venue: venue.code().to_string(),
+            new_ticker: None,
+            new_venue: None,
+            effective: day.date.to_string(),
+            basis: Basis::Roster,
+            evidence: format!("roster:{} {mark}", class.code()),
+            closes_window: false,
+        });
     }
 
     // The rebuilt ledger must replay.
@@ -645,6 +828,163 @@ pub fn derive(
     Ok((w.events, report))
 }
 
+/// A `DELISTED` item of the inference branch, its basis read from the mark.
+fn delisted_item(
+    ticker: &str,
+    instrument: &CanonicalId,
+    venue: Venue,
+    at: i64,
+    mark: &str,
+) -> Item {
+    let basis = if mark.starts_with("massive:") {
+        Basis::Massive
+    } else if mark.starts_with("absent:") {
+        Basis::Absent2d
+    } else {
+        Basis::Unbacked
+    };
+    Item {
+        kind: "DELISTED",
+        ticker: ticker.to_string(),
+        instrument: instrument.to_string(),
+        venue: venue.code().to_string(),
+        new_ticker: None,
+        new_venue: None,
+        effective: et_day(at),
+        basis,
+        evidence: mark.to_string(),
+        closes_window: true,
+    }
+}
+
+/// Gates ①–⑤ of the standing run over a derived day (⑥ — the generation is the one judged — is
+/// the commit's compare-and-swap; [`run_standing`] appends it). `universe` = the runner's US
+/// universe symbols ([`directory_key`] spelling) valid on the day, `None` when there is no file.
+pub fn gates(
+    report: &Report,
+    day: &Day,
+    caps: &Caps,
+    universe: Option<&BTreeSet<String>>,
+) -> Vec<Gate> {
+    let closing: Vec<&Item> = report.items.iter().filter(|i| i.closes_window).collect();
+    let unbacked: Vec<String> = closing
+        .iter()
+        .filter(|i| i.basis == Basis::Unbacked)
+        .map(|i| format!("{} {}", i.ticker, i.instrument))
+        .collect();
+    let events = report.counts.get("events").copied().unwrap_or(0);
+    let closes = closing.len() as u64;
+    let mut out = vec![
+        Gate {
+            id: 1,
+            name: "positive evidence per close",
+            ok: unbacked.is_empty(),
+            detail: if unbacked.is_empty() {
+                format!(
+                    "{closes} closes, each on a filing, a Massive date, a CIK pairing or two absent days"
+                )
+            } else {
+                format!("no evidence: {}", unbacked.join(", "))
+            },
+        },
+        Gate {
+            id: 2,
+            name: "no unresolved pairing",
+            ok: report.unresolved.is_empty(),
+            detail: if report.unresolved.is_empty() {
+                "0".to_string()
+            } else {
+                report.unresolved.join("; ")
+            },
+        },
+        Gate {
+            id: 3,
+            name: "caps",
+            ok: events <= caps.max_events && closes <= caps.max_closes,
+            detail: format!(
+                "events {events}/{} · closes {closes}/{}",
+                caps.max_events, caps.max_closes
+            ),
+        },
+    ];
+    let (now, before) = (day.directory.len(), day.previous_directory.len());
+    let drift = if before == 0 {
+        f64::INFINITY
+    } else {
+        (now as f64 - before as f64).abs() / before as f64
+    };
+    let mut gaps: Vec<String> = day.missing.iter().map(|m| format!("missing {m}")).collect();
+    if day.cik_today.is_empty() {
+        gaps.push("no SEC company_tickers".to_string());
+    }
+    if now == 0 {
+        gaps.push("no exchange directory".to_string());
+    }
+    if before == 0 {
+        gaps.push("no previous archived directory".to_string());
+    } else if drift > DIRECTORY_DRIFT {
+        gaps.push(format!(
+            "directory {now} vs {before} on the previous day ({:.1} % > {:.0} %)",
+            drift * 100.0,
+            DIRECTORY_DRIFT * 100.0
+        ));
+    }
+    out.push(Gate {
+        id: 4,
+        name: "archive day complete",
+        ok: gaps.is_empty(),
+        detail: if gaps.is_empty() {
+            format!(
+                "directory {now} vs {before} ({:+.2} %)",
+                (now as f64 - before as f64) / before as f64 * 100.0
+            )
+        } else {
+            gaps.join("; ")
+        },
+    });
+    let (ok, detail) = match universe {
+        None => (
+            false,
+            "no runner universe file valid on the day".to_string(),
+        ),
+        Some(members) => {
+            let weak: Vec<String> = closing
+                .iter()
+                .filter(|i| members.contains(&directory_key(&i.ticker)))
+                .filter(|i| {
+                    !(matches!(i.basis, Basis::Filing | Basis::Massive)
+                        || (i.basis == Basis::CikPair && i.evidence.contains("massive:")))
+                })
+                .map(|i| format!("{} {} ({:?})", i.ticker, i.kind, i.basis))
+                .collect();
+            if weak.is_empty() {
+                (
+                    true,
+                    format!(
+                        "{} universe members; their closes carry a filing or a Massive date",
+                        members.len()
+                    ),
+                )
+            } else {
+                (
+                    false,
+                    format!(
+                        "universe names closed without a filing or a Massive date: {}",
+                        weak.join(", ")
+                    ),
+                )
+            }
+        }
+    };
+    out.push(Gate {
+        id: 5,
+        name: "runner universe",
+        ok,
+        detail,
+    });
+    out
+}
+
 // ── files ───────────────────────────────────────────────────────────────────
 
 /// What to read and whether to write.
@@ -662,6 +1002,9 @@ pub struct Options {
     pub lake_root: PathBuf,
     /// Commit.
     pub apply: bool,
+    /// Also write the day's report as `<dir>/<ET date>.json` (the standing run's cursor counts an
+    /// `APPLIED` / `NO_CHANGE` one — so a one-shot that resolves a held day is seen).
+    pub daily_dir: Option<PathBuf>,
 }
 
 fn gunzip(path: &Path) -> Result<Vec<u8>, MigrateError> {
@@ -800,12 +1143,20 @@ pub fn load_day(options: &Options) -> Result<Day, MigrateError> {
         Some(p) => directories(&options.archive.join(format!("date={p}")))?.unwrap_or_default(),
         None => BTreeSet::new(),
     };
+    let missing = manifest
+        .get("missing")
+        .and_then(|m| m.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m.as_str().map(str::to_string))
+        .collect();
     let mut day = Day {
         date,
         previous,
         listed,
         directory,
         previous_directory,
+        missing,
         cik_today: sec_tickers(&folder)?,
         cik_before: match previous {
             Some(p) => sec_tickers(&options.archive.join(format!("date={p}")))?,
@@ -873,13 +1224,23 @@ pub fn load_day(options: &Options) -> Result<Day, MigrateError> {
 /// Loads, derives and on `apply` commits.
 pub fn run(options: &Options, approval: Option<&ApprovalToken>) -> Result<Report, MigrateError> {
     let mut day = load_day(options)?;
+    // The generation judged is the one the commit must replace (compare-and-swap): read it before
+    // the ledger, so a write in between refuses the commit instead of being overwritten.
+    let expected_prev = generation(&options.lake_root)?;
     let master = crate::symbols::load_master(&options.lake_root, MarketId::Us)?;
     // The ledger is append-only in ingestion order: what it takes in now cannot sort before what
     // it already holds (10-08: the 10-06 archive's receipt, 10-06 22:40Z, preceded the history's
     // 10-07 rows and the commit refused). Floor at the newest committed instant + 1 ns.
     day.ingested_at_ns = day.ingested_at_ns.max(ingestion_floor(&master));
     let (events, mut report) = derive(&day, &master)?;
+    report.generation_before = Some(expected_prev);
+    report.inactive_source = options.inactive.as_ref().map(|p| p.display().to_string());
     if !options.apply || events.is_empty() {
+        if options.apply {
+            report.result = "NO_CHANGE";
+            report.approval = approval.map(|a| a.line.clone());
+        }
+        write_daily(&report, options.daily_dir.as_deref())?;
         return Ok(report);
     }
     let approval = approval.ok_or_else(|| MigrateError::ApprovalRefused {
@@ -889,9 +1250,6 @@ pub fn run(options: &Options, approval: Option<&ApprovalToken>) -> Result<Report
     tracing::info!(approval = %approval.line, events = events.len(), sha = %report.events_sha256, "committing US daily changes");
     let mut for_period: Vec<ListingEvent> = master.events().to_vec();
     for_period.extend(events);
-    let expected_prev = arrow_io::current_generation(&options.lake_root, MarketId::Us, PERIOD)
-        .map_err(|e| MigrateError::invalid("generation", e.to_string()))?
-        .unwrap_or(0);
     let lineage = vec![
         day.source_revision.clone(),
         format!("sha256:{}", report.events_sha256),
@@ -908,7 +1266,296 @@ pub fn run(options: &Options, approval: Option<&ApprovalToken>) -> Result<Report
     .map_err(|e| MigrateError::invalid("commit", e.to_string()))?;
     report.dry_run = false;
     report.generation = Some(manifest.generation());
+    report.result = "APPLIED";
+    report.approval = Some(approval.line.clone());
+    write_daily(&report, options.daily_dir.as_deref())?;
     Ok(report)
+}
+
+/// The committed generation of the US ledger partition (0 = none).
+fn generation(lake_root: &Path) -> Result<u64, MigrateError> {
+    Ok(
+        arrow_io::current_generation(lake_root, MarketId::Us, PERIOD)
+            .map_err(|e| MigrateError::invalid("generation", e.to_string()))?
+            .unwrap_or(0),
+    )
+}
+
+/// Writes `report` as `<dir>/<date>.json` (atomic), when a directory is given.
+pub fn write_daily(report: &Report, dir: Option<&Path>) -> Result<Option<PathBuf>, MigrateError> {
+    let Some(dir) = dir else {
+        return Ok(None);
+    };
+    std::fs::create_dir_all(dir)
+        .map_err(|e| MigrateError::invalid("daily-dir", format!("{}: {e}", dir.display())))?;
+    let path = dir.join(format!("{}.json", report.date));
+    let tmp = dir.join(format!("{}.json.tmp", report.date));
+    let text = serde_json::to_string_pretty(report)
+        .map_err(|e| MigrateError::invalid("report", e.to_string()))?;
+    std::fs::write(&tmp, text + "\n")
+        .map_err(|e| MigrateError::invalid("daily-dir", format!("{}: {e}", tmp.display())))?;
+    std::fs::rename(&tmp, &path)
+        .map_err(|e| MigrateError::invalid("daily-dir", format!("{}: {e}", path.display())))?;
+    Ok(Some(path))
+}
+
+/// The newest archived day the ledger took in: a manifest's `us_identity_archive@<date>` (any
+/// generation, any period) or a daily report whose result is `APPLIED` / `NO_CHANGE`.
+pub fn last_taken_day(
+    lake_root: &Path,
+    daily_dir: &Path,
+) -> Result<Option<NaiveDate>, MigrateError> {
+    let mut newest: Option<NaiveDate> = None;
+    let mut see = |d: NaiveDate| newest = Some(newest.map_or(d, |n| n.max(d)));
+    let periods = arrow_io::committed_periods(lake_root, MarketId::Us)
+        .map_err(|e| MigrateError::invalid("ledger", e.to_string()))?;
+    for period in periods {
+        let dir = lake_root
+            .join("symbol_master")
+            .join("market=US")
+            .join(format!("period={period}"))
+            .join("_manifests");
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let Ok(bytes) = std::fs::read(entry.path()) else {
+                continue;
+            };
+            let Ok(doc) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+                continue;
+            };
+            for rev in doc
+                .get("source_revisions")
+                .and_then(|s| s.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|s| s.as_str())
+            {
+                if let Some(d) = rev
+                    .strip_prefix("us_identity_archive@")
+                    .and_then(|r| r.get(..10))
+                    .and_then(|r| NaiveDate::parse_from_str(r, "%Y-%m-%d").ok())
+                {
+                    see(d);
+                }
+            }
+        }
+    }
+    for entry in std::fs::read_dir(daily_dir).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let Some(d) = name
+            .strip_suffix(".json")
+            .and_then(|n| NaiveDate::parse_from_str(n, "%Y-%m-%d").ok())
+        else {
+            continue;
+        };
+        let taken = std::fs::read(entry.path())
+            .ok()
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+            .and_then(|v| v.get("result").and_then(|r| r.as_str()).map(str::to_string))
+            .is_some_and(|r| r == "APPLIED" || r == "NO_CHANGE");
+        if taken {
+            see(d);
+        }
+    }
+    Ok(newest)
+}
+
+/// The runner's US universe valid on `day`: `members[].symbol` of the newest `<rule>@<date>.json`
+/// in `dir` with `date <= day` ([`directory_key`] spelling), and the file read.
+pub fn universe_on(
+    dir: &Path,
+    day: NaiveDate,
+) -> Result<Option<(PathBuf, BTreeSet<String>)>, MigrateError> {
+    let mut best: Option<(NaiveDate, PathBuf)> = None;
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let Some(d) = name
+            .strip_suffix(".json")
+            .and_then(|n| n.rsplit_once('@'))
+            .and_then(|(_, d)| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
+        else {
+            continue;
+        };
+        if d <= day && best.as_ref().is_none_or(|(b, _)| d > *b) {
+            best = Some((d, entry.path()));
+        }
+    }
+    let Some((_, path)) = best else {
+        return Ok(None);
+    };
+    let doc: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(&path)
+            .map_err(|e| MigrateError::invalid("universe", format!("{}: {e}", path.display())))?,
+    )
+    .map_err(|e| MigrateError::invalid("universe", format!("{}: {e}", path.display())))?;
+    let members = doc
+        .get("members")
+        .and_then(|m| m.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m.get("symbol").and_then(|s| s.as_str()))
+        .map(directory_key)
+        .collect();
+    Ok(Some((path, members)))
+}
+
+/// What the standing run reads and writes.
+#[derive(Clone, Debug)]
+pub struct StandingOptions {
+    /// `archive_us_identity --out`.
+    pub archive: PathBuf,
+    /// `fetch_us_identity --lists-only` root (`lists/`): day D reads `date=<D>/inactive.parquet`.
+    pub lists_dir: Option<PathBuf>,
+    /// Lake root.
+    pub lake_root: PathBuf,
+    /// Where each day's report goes (and the cursor's second source).
+    pub daily_dir: PathBuf,
+    /// The runner's US universe files (gate ⑤).
+    pub universe_dir: PathBuf,
+}
+
+/// Judges every archived day after the last one taken in, in order. With `approval` a day whose
+/// gates all pass is committed (one generation per day, `NO_CHANGE` when it has no event) and the
+/// run goes on; a held day stops it. Without, the first pending day is judged under `caps` and
+/// reported `DRY_RUN` — nothing is written to the ledger.
+pub fn run_standing(
+    options: &StandingOptions,
+    approval: Option<&StandingApproval>,
+    caps: Caps,
+) -> Result<Vec<Report>, MigrateError> {
+    let caps = approval.map_or(caps, |a| Caps {
+        max_events: a.max_events,
+        max_closes: a.max_closes,
+    });
+    let cursor = last_taken_day(&options.lake_root, &options.daily_dir)?.ok_or_else(|| {
+        MigrateError::invalid(
+            "standing",
+            "no archived day was taken in yet — the first day is a one-shot --apply --approval-file",
+        )
+    })?;
+    let mut reports = Vec::new();
+    for date in day_folders(&options.archive)
+        .into_iter()
+        .filter(|d| *d > cursor)
+    {
+        let folder = options.archive.join(format!("date={date}"));
+        let inactive = options
+            .lists_dir
+            .as_ref()
+            .map(|l| l.join(format!("date={date}")).join("inactive.parquet"));
+        let inactive_present = inactive.as_ref().is_some_and(|p| p.is_file());
+        if directories(&folder)?.is_none() {
+            // Gate ④ before anything else: without the census the day cannot be judged.
+            let report = Report {
+                schema_version: REPORT_SCHEMA,
+                date: date.to_string(),
+                dry_run: true,
+                result: "GATE_HOLD",
+                closes_definition: CLOSES_DEFINITION,
+                gates: vec![Gate {
+                    id: 4,
+                    name: "archive day complete",
+                    ok: false,
+                    detail: "no nasdaqlisted/otherlisted in the archive day".to_string(),
+                }],
+                ..Report::default()
+            };
+            write_daily(&report, Some(&options.daily_dir))?;
+            reports.push(report);
+            break;
+        }
+        let one = Options {
+            archive: options.archive.clone(),
+            day: Some(date),
+            inactive: inactive.clone().filter(|_| inactive_present),
+            evidence: None,
+            lake_root: options.lake_root.clone(),
+            apply: false,
+            daily_dir: None,
+        };
+        let mut day = load_day(&one)?;
+        let expected_prev = generation(&options.lake_root)?;
+        let master = crate::symbols::load_master(&options.lake_root, MarketId::Us)?;
+        day.ingested_at_ns = day.ingested_at_ns.max(ingestion_floor(&master));
+        let (events, mut report) = derive(&day, &master)?;
+        report.generation_before = Some(expected_prev);
+        report.approval = approval.map(|a| a.line.clone());
+        report.inactive_source = Some(match (&inactive, inactive_present) {
+            (Some(p), true) => p.display().to_string(),
+            (Some(p), false) => format!("missing {} — no Massive evidence this day", p.display()),
+            (None, _) => "no --lists-dir — no Massive evidence".to_string(),
+        });
+        report.still_listed_delta = day.previous.and_then(|p| {
+            let doc: serde_json::Value = serde_json::from_slice(
+                &std::fs::read(options.daily_dir.join(format!("{p}.json"))).ok()?,
+            )
+            .ok()?;
+            let before = doc.get("counts")?.get("still_listed")?.as_i64()?;
+            Some(report.still_listed.len() as i64 - before)
+        });
+        let universe = universe_on(&options.universe_dir, date)?;
+        report.gates = gates(&report, &day, &caps, universe.as_ref().map(|(_, m)| m));
+        if let Some((path, _)) = &universe
+            && let Some(g) = report.gates.iter_mut().find(|g| g.id == 5)
+        {
+            g.detail = format!("{} · {}", g.detail, path.display());
+        }
+        let held = report.gates.iter().any(|g| !g.ok);
+        let stop = if held {
+            report.result = "GATE_HOLD";
+            true
+        } else if approval.is_none() {
+            report.result = "DRY_RUN";
+            true
+        } else if events.is_empty() {
+            report.result = "NO_CHANGE";
+            false
+        } else {
+            let mut for_period: Vec<ListingEvent> = master.events().to_vec();
+            for_period.extend(events);
+            let lineage = vec![
+                day.source_revision.clone(),
+                format!("sha256:{}", report.events_sha256),
+            ];
+            match arrow_io::commit(&CommitLedger {
+                root: &options.lake_root,
+                market: MarketId::Us,
+                period: PERIOD,
+                events: &for_period,
+                writer_id: crate::TOOL_ID,
+                source_revisions: &lineage,
+                expected_prev,
+            }) {
+                Ok(manifest) => {
+                    report.dry_run = false;
+                    report.generation = Some(manifest.generation());
+                    report.result = "APPLIED";
+                    report.gates.push(Gate {
+                        id: 6,
+                        name: "generation unchanged since judged",
+                        ok: true,
+                        detail: format!("{expected_prev} → {}", manifest.generation()),
+                    });
+                    false
+                }
+                Err(e) => {
+                    report.result = "GATE_HOLD";
+                    report.gates.push(Gate {
+                        id: 6,
+                        name: "generation unchanged since judged",
+                        ok: false,
+                        detail: format!("commit refused, nothing written: {e}"),
+                    });
+                    true
+                }
+            }
+        };
+        write_daily(&report, Some(&options.daily_dir))?;
+        reports.push(report);
+        if stop {
+            break;
+        }
+    }
+    Ok(reports)
 }
 
 /// One nanosecond after the newest `ingested_at_ns` the ledger holds (0 when empty).

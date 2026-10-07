@@ -24,7 +24,8 @@
 //! `--approval-file` (`.claude/rules/workflow.md` §7).
 //!
 //! Exit codes: `0` done, `1` a verification mismatch the operator must look at,
-//! `2` a usage error or a failure that stopped the run.
+//! `2` a usage error or a failure that stopped the run, `6` the standing
+//! `symbols us-daily` run held a day at a gate (nothing written for it).
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -56,9 +57,20 @@ stock-migrate — data/observe JSON retirement tools (S8 E-4b)
                           [--apply --approval-file <file>]
   stock-migrate retention --resume <journal> --approval-file <file>
 
+  stock-migrate symbols us-daily --archive <dir> --lake-root <dir> --out <dir> [--day YYYY-MM-DD]
+                          [--inactive <parquet>] [--evidence <csv>] [--daily-dir <dir>]
+                          [--apply --approval-file <file>]
+  stock-migrate symbols us-daily --standing --archive <dir> --lake-root <dir> --daily-dir <dir>
+                          --universe-dir <dir> [--lists-dir <dir>]
+                          (--standing-approval <file> | --max-events N --max-closes N)
+
 Dry run is the default. --apply writes; `retention --apply` and
-`symbols bootstrap|listing-dates|history --apply` also need an owner approval file containing exactly
-`APPROVED-BY-OWNER <YYYY-MM-DD>`. Retention additionally runs a read-only
+`symbols bootstrap|listing-dates|history|us-history|us-daily|us-link --apply` also need an owner
+approval file containing exactly `APPROVED-BY-OWNER <YYYY-MM-DD>`, dated today or yesterday (KST).
+`symbols us-daily --standing` judges every archived day after the last one taken in; with
+--standing-approval (APPROVED-BY-OWNER-STANDING, scope symbols-us-daily, expires, caps) a day whose
+gates all pass is committed, a held day stops the run with exit 6; without it the first pending day
+is judged under the given caps and nothing is written. Retention additionally runs a read-only
 preflight over the whole plan first and journals every candidate so an
 interrupted run can be finished with --resume.
 
@@ -512,7 +524,17 @@ fn run_us_daily(args: &Args) -> Result<ExitCode, MigrateError> {
         "apply",
         "dry-run",
         "approval-file",
+        "daily-dir",
+        "standing",
+        "standing-approval",
+        "lists-dir",
+        "universe-dir",
+        "max-events",
+        "max-closes",
     ])?;
+    if args.switch("standing")? {
+        return run_us_daily_standing(args);
+    }
     let day = match args.value("day")? {
         Some(d) => Some(
             chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d")
@@ -527,6 +549,7 @@ fn run_us_daily(args: &Args) -> Result<ExitCode, MigrateError> {
         evidence: args.value("evidence")?.map(PathBuf::from),
         lake_root: args.path("lake-root")?,
         apply: apply_requested(args)?,
+        daily_dir: args.value("daily-dir")?.map(PathBuf::from),
     };
     let out = args.path("out")?;
     let approval = if options.apply {
@@ -545,6 +568,81 @@ fn run_us_daily(args: &Args) -> Result<ExitCode, MigrateError> {
         report = %written.display(),
         "symbols us-daily complete"
     );
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `symbols us-daily --standing` — every archived day after the last one taken in, under the
+/// owner's standing approval (or a dry run under explicit caps). Exit 6 = a day held at a gate.
+fn run_us_daily_standing(args: &Args) -> Result<ExitCode, MigrateError> {
+    for refused in [
+        "day",
+        "inactive",
+        "evidence",
+        "approval-file",
+        "apply",
+        "out",
+    ] {
+        if args.flags.iter().any(|(flag, _)| flag == refused) {
+            return Err(MigrateError::invalid(
+                "argument",
+                format!("--{refused} does not go with --standing"),
+            ));
+        }
+    }
+    let options = stock_migrate::us_daily::StandingOptions {
+        archive: args.path("archive")?,
+        lists_dir: args.value("lists-dir")?.map(PathBuf::from),
+        lake_root: args.path("lake-root")?,
+        daily_dir: args.path("daily-dir")?,
+        universe_dir: args.path("universe-dir")?,
+    };
+    let approval = match args.value("standing-approval")? {
+        Some(path) => Some(retention::read_standing_approval(
+            Path::new(path),
+            stock_migrate::us_daily::STANDING_SCOPE,
+            today_kst()?,
+        )?),
+        None => None,
+    };
+    let cap = |name: &str| -> Result<u64, MigrateError> {
+        args.required(name)?
+            .parse::<u64>()
+            .map_err(|e| MigrateError::invalid(name, e.to_string()))
+    };
+    let caps = match &approval {
+        Some(a) => stock_migrate::us_daily::Caps {
+            max_events: a.max_events,
+            max_closes: a.max_closes,
+        },
+        None => stock_migrate::us_daily::Caps {
+            max_events: cap("max-events")?,
+            max_closes: cap("max-closes")?,
+        },
+    };
+    let reports = stock_migrate::us_daily::run_standing(&options, approval.as_ref(), caps)?;
+    for report in &reports {
+        let failed: Vec<String> = report
+            .gates
+            .iter()
+            .filter(|g| !g.ok)
+            .map(|g| format!("{} {}: {}", g.id, g.name, g.detail))
+            .collect();
+        tracing::info!(
+            day = %report.date,
+            result = report.result,
+            events = report.counts.get("events").copied().unwrap_or(0),
+            sha = %report.events_sha256,
+            generation = report.generation,
+            failed = %failed.join(" | "),
+            "symbols us-daily --standing day"
+        );
+    }
+    if reports.is_empty() {
+        tracing::info!("symbols us-daily --standing: no archived day after the last one taken in");
+    }
+    if reports.last().is_some_and(|r| r.result == "GATE_HOLD") {
+        return Ok(ExitCode::from(6));
+    }
     Ok(ExitCode::SUCCESS)
 }
 
@@ -735,7 +833,23 @@ fn read_approval_arg(args: &Args) -> Result<retention::ApprovalToken, MigrateErr
         .ok_or_else(|| MigrateError::ApprovalRefused {
             reason: "applying needs --approval-file <path>".to_string(),
         })?;
-    retention::read_approval(Path::new(path))
+    let token = retention::read_approval(Path::new(path))?;
+    retention::check_fresh(&token, today_kst()?)?;
+    Ok(token)
+}
+
+/// Today in Korea — the date an owner writes on an approval. Read here, at the binary's edge;
+/// the library takes it as an argument.
+fn today_kst() -> Result<NaiveDate, MigrateError> {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| MigrateError::invalid("clock", e.to_string()))?
+        .as_secs();
+    let kst = chrono::FixedOffset::east_opt(9 * 3600)
+        .ok_or_else(|| MigrateError::invalid("clock", "no +09:00 offset"))?;
+    let at = DateTime::from_timestamp(i64::try_from(secs).unwrap_or(i64::MAX), 0)
+        .ok_or_else(|| MigrateError::invalid("clock", "out of range"))?;
+    Ok(at.with_timezone(&kst).date_naive())
 }
 
 fn report_applied(applied: &retention::ApplyReport) {

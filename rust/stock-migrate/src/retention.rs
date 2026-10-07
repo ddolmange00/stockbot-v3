@@ -639,6 +639,122 @@ pub fn read_approval(path: &Path) -> Result<ApprovalToken, MigrateError> {
     })
 }
 
+/// A one-shot token is good for the day the owner wrote it and the day after
+/// (KST), never longer: a file written once must not authorise a later run
+/// (DAT-30 ④, owner 2026-10-08). `today` is the caller's KST date — this crate
+/// does not read the wall clock.
+pub fn check_fresh(token: &ApprovalToken, today: NaiveDate) -> Result<(), MigrateError> {
+    let yesterday = today.pred_opt().unwrap_or(today);
+    if token.date == today || token.date == yesterday {
+        return Ok(());
+    }
+    Err(MigrateError::ApprovalRefused {
+        reason: format!(
+            "`{}` is dated {} — a one-shot approval is valid only on its day or the day after (today {today} KST)",
+            token.line, token.date
+        ),
+    })
+}
+
+/// First line of a standing approval.
+pub const STANDING_PREFIX: &str = "APPROVED-BY-OWNER-STANDING";
+/// The longest a standing approval may run, in days from its date.
+pub const STANDING_MAX_DAYS: i64 = 92;
+
+/// A validated standing owner approval: one scope, a date range, caps.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StandingApproval {
+    /// Date the owner gave it.
+    pub date: NaiveDate,
+    /// The one job it covers.
+    pub scope: String,
+    /// Last day it is valid (inclusive).
+    pub expires: NaiveDate,
+    /// Most ledger events one day may write.
+    pub max_events: u64,
+    /// Most windows one day may close.
+    pub max_closes: u64,
+    /// The accepted content on one line, for the apply record.
+    pub line: String,
+}
+
+/// Reads and validates a standing approval for `scope` on `today` (KST).
+///
+/// The accepted content is exactly five lines, in this order, nothing else:
+/// `APPROVED-BY-OWNER-STANDING <YYYY-MM-DD>` · `scope=<scope>` ·
+/// `expires=<YYYY-MM-DD>` · `max_events=<n>` · `max_closes=<n>`, with
+/// `date <= today <= expires <= date + 92 days`. Anything else — another scope,
+/// an expired or future date, an extra line or key — is
+/// [`MigrateError::ApprovalRefused`]; deleting the file stops the job.
+pub fn read_standing_approval(
+    path: &Path,
+    scope: &str,
+    today: NaiveDate,
+) -> Result<StandingApproval, MigrateError> {
+    let refuse = |why: String| MigrateError::ApprovalRefused {
+        reason: format!("{}: {why}", path.display()),
+    };
+    let text = fs::read_to_string(path).map_err(|err| refuse(err.to_string()))?;
+    let lines: Vec<&str> = text.trim().lines().map(str::trim).collect();
+    let [head, scope_line, expires_line, events_line, closes_line] = lines.as_slice() else {
+        return Err(refuse(format!(
+            "expected exactly five lines (`{STANDING_PREFIX} <date>`, scope=, expires=, max_events=, max_closes=), found {}",
+            lines.len()
+        )));
+    };
+    let day = |text: &str, what: &str| {
+        NaiveDate::parse_from_str(text, "%Y-%m-%d")
+            .map_err(|err| refuse(format!("{what} {text:?} is not a YYYY-MM-DD date: {err}")))
+    };
+    let value = |line: &str, key: &str| -> Result<String, MigrateError> {
+        line.strip_prefix(key)
+            .and_then(|rest| rest.strip_prefix('='))
+            .map(str::to_string)
+            .ok_or_else(|| refuse(format!("expected `{key}=…`, found {line:?}")))
+    };
+    let count = |line: &str, key: &str| -> Result<u64, MigrateError> {
+        let text = value(line, key)?;
+        text.parse::<u64>()
+            .map_err(|err| refuse(format!("{key} {text:?}: {err}")))
+    };
+    let date_text = head
+        .strip_prefix(STANDING_PREFIX)
+        .and_then(|rest| rest.strip_prefix(' '))
+        .ok_or_else(|| {
+            refuse(format!(
+                "the first line does not start with `{STANDING_PREFIX} `"
+            ))
+        })?;
+    let date = day(date_text.trim(), "the approval date")?;
+    let given_scope = value(scope_line, "scope")?;
+    if given_scope != scope {
+        return Err(refuse(format!(
+            "scope {given_scope:?} does not cover {scope:?}"
+        )));
+    }
+    let expires = day(&value(expires_line, "expires")?, "expires")?;
+    let max_events = count(events_line, "max_events")?;
+    let max_closes = count(closes_line, "max_closes")?;
+    if expires < date || (expires - date).num_days() > STANDING_MAX_DAYS {
+        return Err(refuse(format!(
+            "expires {expires} must be within {STANDING_MAX_DAYS} days after {date}"
+        )));
+    }
+    if today < date || today > expires {
+        return Err(refuse(format!(
+            "valid {date}..{expires}, today is {today} (KST)"
+        )));
+    }
+    Ok(StandingApproval {
+        date,
+        scope: given_scope,
+        expires,
+        max_events,
+        max_closes,
+        line: lines.join(" | "),
+    })
+}
+
 /// What one applied candidate did.
 #[derive(Clone, Debug, Serialize)]
 pub struct AppliedEntry {
