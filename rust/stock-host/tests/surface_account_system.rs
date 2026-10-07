@@ -951,6 +951,30 @@ fn system_repo() -> (Temp, Temp) {
             "errors": [],
         }),
     );
+    // The US report in its own folder (`US_DATA_LEARNING_DIR`); a stray US file in the KR
+    // folder is not the US report.
+    repo.json(
+        "data/us/learning/data_completeness/US_2026-09-24.json",
+        &json!({
+            "schema_version": "data_completeness.v1",
+            "generated_at_utc": "2026-09-24T22:00:00+00:00",
+            "market": "US",
+            "window": {"sessions_requested": 5, "sessions_observed": ["2026-09-23"],
+                       "calendar_latest_session": "2026-09-23", "baseline_session": "2026-09-23"},
+            "requirements": {"axis_count": 1, "axes_without_producer": []},
+            "axes": [
+                {"id": "scan.us_daily_bars", "stage": "scan", "producer": "p", "source": "kis",
+                 "status": "ok", "reason": null, "fill_rate": 1.0, "attempted": 5, "filled": 5,
+                 "freshness_status": "fresh", "last_seen_at": "2026-09-23"},
+            ],
+            "summary": {"total_axes": 1, "ok": 1, "gaps": 0, "by_reason": {}},
+            "errors": [],
+        }),
+    );
+    repo.json(
+        "data/learning/data_completeness/US_2026-09-30.json",
+        &json!({"schema_version": "data_completeness.v1", "market": "US", "axes": [], "stray": true}),
+    );
     repo.json(
         "data/state/symbol_master/us_daily/2026-09-24.json",
         &json!({
@@ -1139,6 +1163,15 @@ fn golden_data_health_and_log_tail() {
     assert_eq!(
         d["completeness"]["markets"]["KR"]["report"]["axes"][1]["reason"],
         "partial_fill"
+    );
+    // US from its own folder, not the stray newer file in the KR folder.
+    let us = &d["completeness"]["markets"]["US"];
+    assert_eq!(us["file"], "US_2026-09-24.json");
+    assert_eq!(us["dir"], system_ext::COMPLETENESS_US_REL);
+    assert_eq!(us["report"]["axes"][0]["id"], "scan.us_daily_bars");
+    assert_eq!(
+        d["completeness"]["markets"]["KR"]["dir"],
+        system_ext::COMPLETENESS_REL
     );
 
     let runner = &logs.data["logs"][0];

@@ -927,6 +927,8 @@ export interface CompletenessReport {
 }
 
 export interface CompletenessMarket {
+  /** 이 시장 리포트 폴더(국장 data/learning/… · 미장 data/us/learning/…) — 옛 서버면 null. */
+  dir: string | null;
   file: string | null;
   report_date: string | null;
   report: CompletenessReport | null;
@@ -973,6 +975,7 @@ function parseCompletenessMarket(v: unknown, p: string): CompletenessMarket {
     };
   });
   return {
+    dir: strOrNull(opt(o, 'dir'), `${p}.dir`),
     file: strOrNull(has(o, 'file', p), `${p}.file`),
     report_date: dateOrNull(has(o, 'report_date', p), `${p}.report_date`),
     report,

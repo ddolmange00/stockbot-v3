@@ -252,7 +252,7 @@
         {/if}
       </Section>
 
-      <Section id="sys-completeness" title="결정 축 완결성 — 시장별" meta={{ tone: 'muted', text: d.completeness.dir }}>
+      <Section id="sys-completeness" title="결정 축 완결성 — 시장별" meta={{ tone: 'muted', text: [...new Set(ACCOUNT_MARKETS.map((m) => d.completeness.markets[m].dir ?? d.completeness.dir))].join(' · ') }}>
         <div class="two">
           {#each ACCOUNT_MARKETS as m (m)}
             {@const c = d.completeness.markets[m]}

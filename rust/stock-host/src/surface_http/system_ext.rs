@@ -32,8 +32,10 @@
 //!   each supervisor's legacy scan (`stockctl.json`).
 //! * **export sections** — `section_health` and each section's head fields
 //!   from the export digest the importer already holds.
-//! * **data completeness** — the latest `data/learning/data_completeness/
-//!   <M>_<date>.json` per market, axes trimmed to their verdict fields.
+//! * **data completeness** — the latest `<M>_<date>.json` per market from that
+//!   market's folder (KR `data/learning/data_completeness`, US
+//!   `data/us/learning/data_completeness` — `run_data_completeness.py` writes the US
+//!   report under `US_DATA_LEARNING_DIR`), axes trimmed to their verdict fields.
 //! * **US symbol master daily** — `data/state/symbol_master/us_daily/<ET date>.json`
 //!   (`stock-migrate symbols us-daily`, `symbols_us_daily_report.v2`, DAT-30 ④): the
 //!   newest day's result, gates and change list as the job wrote them, and the last
@@ -67,8 +69,10 @@ pub const DATA_HEALTH: &str = "ui.data_health.v1";
 pub const LOG_TAIL: &str = "ui.log_tail.v1";
 /// The daily ingest's log directory (`<state-dir>/logs/ingest_daily`).
 pub const INGEST_LOG_REL: &str = "data/state/logs/ingest_daily";
-/// Data completeness reports (`data_completeness_dir`).
+/// KR data completeness reports (`data_completeness_dir`).
 pub const COMPLETENESS_REL: &str = "data/learning/data_completeness";
+/// US data completeness reports (the producer's `US_DATA_LEARNING_DIR`).
+pub const COMPLETENESS_US_REL: &str = "data/us/learning/data_completeness";
 /// The US symbol master's daily reports (`symbols us-daily --daily-dir`).
 pub const SYMBOL_MASTER_DAILY_REL: &str = "data/state/symbol_master/us_daily";
 /// Days of results the block lists besides the newest report.
@@ -617,6 +621,7 @@ pub struct SystemReader {
     lake: BTreeMap<&'static str, LakeMarket>,
     ingest: CachedDir<IngestLog>,
     completeness: CachedDir<Value>,
+    completeness_us: CachedDir<Value>,
     symbol_master_daily: CachedDir<Value>,
     marker: CachedFile<String>,
     manifest: CachedFile<Value>,
@@ -635,6 +640,7 @@ impl SystemReader {
             lake: BTreeMap::new(),
             ingest: CachedDir::new(root, INGEST_LOG_REL),
             completeness: CachedDir::new(root, COMPLETENESS_REL),
+            completeness_us: CachedDir::new(root, COMPLETENESS_US_REL),
             symbol_master_daily: CachedDir::new(root, SYMBOL_MASTER_DAILY_REL),
             marker: CachedFile::new(root, &format!("{AUTHORITY_ROOT_REL}/{RUST_MARKER}")),
             manifest: CachedFile::new(root, &format!("{AUTHORITY_ROOT_REL}/{LEGACY_MANIFEST}")),
@@ -654,6 +660,8 @@ impl SystemReader {
         self.poll_lake(now_us);
         self.ingest.poll(is_ingest_log, parse_ingest_log);
         self.completeness.poll(is_completeness, parse_completeness);
+        self.completeness_us
+            .poll(is_completeness, parse_completeness);
         self.symbol_master_daily
             .poll(is_symbol_master_daily, parse_symbol_master_daily);
         self.marker.poll(parse_text);
@@ -1131,8 +1139,13 @@ fn sections_block(importer: &Importer) -> Value {
 fn completeness_block(reader: &SystemReader) -> Value {
     let mut markets = Map::new();
     for (market, _) in MARKETS {
-        let latest = reader
-            .completeness
+        // Each market from its own folder (module doc), only its own `<M>_` files.
+        let (dir, cached) = if market == "US" {
+            (COMPLETENESS_US_REL, &reader.completeness_us)
+        } else {
+            (COMPLETENESS_REL, &reader.completeness)
+        };
+        let latest = cached
             .files
             .iter()
             .rfind(|(name, _)| completeness_key(name).is_some_and(|(m, _)| m == market));
@@ -1158,6 +1171,8 @@ fn completeness_block(reader: &SystemReader) -> Value {
                 }),
             },
         };
+        let mut value = value;
+        value["dir"] = json!(dir);
         markets.insert(market.to_string(), value);
     }
     json!({"dir": COMPLETENESS_REL, "markets": markets})
@@ -1225,7 +1240,10 @@ pub fn data_health(reader: &SystemReader, importer: &Importer, read: &RuntimeRea
             .source_file("ingest_daily_logs", "일봉 적재 로그 폴더 없음"),
         reader
             .completeness
-            .source_file("data_completeness", "완결성 리포트 폴더 없음"),
+            .source_file("data_completeness", "국장 완결성 리포트 폴더 없음"),
+        reader
+            .completeness_us
+            .source_file("data_completeness_us", "미장 완결성 리포트 폴더 없음"),
         reader.symbol_master_daily.source_file(
             "symbol_master_us_daily",
             "미장 종목 마스터 일일 보고서 폴더 없음",
