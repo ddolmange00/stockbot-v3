@@ -15,6 +15,18 @@
 //!   (Massive's `delisted_utc`) is recorded beside it, never used;
 //! * `T` listed today on another venue → the old window closes and a new one
 //!   opens on the new venue (`VENUE_REMOVED` / `VENUE_ADDED`);
+//! * `T` gone from the roster but still in the exchange directories
+//!   (`nasdaqlisted`/`otherlisted` of the same day) → **kept open**: the roster
+//!   is a filtered universe (its filter revision moves — 10-06's
+//!   `common_stock_name_markers.v4` left out 930 names the bootstrap held), so
+//!   leaving it is not leaving the exchange. Listed as `still_listed`; a Massive
+//!   `delisted_utc` for it is recorded as a disagreement, never used.
+//! * `T` gone from the roster **and** the directory with no positive evidence
+//!   (no filing, no Massive `delisted_utc`, no CIK pairing) → closed only when
+//!   the previous archived day's directory lacked it too (two consecutive
+//!   archived days, dated at the first) — one day's absence is
+//!   `pending_absence`, never a close (lead 2026-10-08: a one-day directory
+//!   glitch must not close a live listing).
 //! * `T` gone today → closed at Massive's `delisted_utc` when it has one, else
 //!   at the first archived day it is absent (marked approx unless the previous
 //!   archived day is the previous weekday). If its CIK names exactly one new
@@ -92,6 +104,11 @@ pub struct Day {
     pub delisted: BTreeMap<String, NaiveDate>,
     /// Filing-sourced changes.
     pub evidence: Vec<Evidence>,
+    /// The day's exchange directory symbols ([`directory_key`] spelling); empty = not known
+    /// (then a roster absence alone closes — only fixtures; [`load_day`] requires it).
+    pub directory: BTreeSet<String>,
+    /// The previous archived day's directory symbols (empty = no such day with a directory).
+    pub previous_directory: BTreeSet<String>,
     /// Every event's `ingested_at_ns`.
     pub ingested_at_ns: i64,
     /// `us_identity_archive@<date>` (+ sources).
@@ -113,12 +130,28 @@ pub struct Report {
     pub disagreements: Vec<String>,
     /// Pairings refused (several candidates).
     pub unresolved: Vec<String>,
+    /// Open windows out of the roster but still in the exchange directories (kept open).
+    pub still_listed: Vec<String>,
+    /// Gone from roster and directory today with no positive evidence, not yet absent on the
+    /// previous archived day — not closed.
+    pub pending_absence: Vec<String>,
     /// Counts.
     pub counts: BTreeMap<String, u64>,
     /// sha256 over the new events' wire rows.
     pub events_sha256: String,
     /// Committed generation, on `--apply`.
     pub generation: Option<u64>,
+}
+
+/// A symbol as both the ledger and the directories can be compared: the class/series
+/// separators (`.` `/` `-` `$`) folded to `.`, upper case.
+pub fn directory_key(symbol: &str) -> String {
+    symbol
+        .trim()
+        .to_ascii_uppercase()
+        .chars()
+        .map(|c| if matches!(c, '/' | '-' | '$') { '.' } else { c })
+        .collect()
 }
 
 fn et_midnight(date: NaiveDate) -> Result<i64, MigrateError> {
@@ -386,6 +419,14 @@ pub fn derive(
                     day.date
                 ));
             }
+            None if !day.directory.is_empty() && day.directory.contains(&directory_key(ticker)) => {
+                if let Some(d) = day.delisted.get(ticker) {
+                    report.disagreements.push(format!(
+                        "{ticker} {instrument}: Massive delisted_utc says {d}, the exchange directory still lists it — kept open"
+                    ));
+                }
+                report.still_listed.push(format!("{ticker} {instrument}"));
+            }
             None => {
                 let (at, mark) = match day.delisted.get(ticker) {
                     Some(d) => (et_midnight(*d)?, format!("massive:{d}")),
@@ -397,6 +438,19 @@ pub fn derive(
                             "approx".to_string()
                         },
                     ),
+                };
+                // No positive evidence (Massive date): absence alone closes only after two archived
+                // directory days, dated at the first of them.
+                let census = !day.directory.is_empty();
+                let positive = day.delisted.contains_key(ticker);
+                let absent_before = !day.previous_directory.is_empty()
+                    && !day.previous_directory.contains(&directory_key(ticker));
+                let pending = census && !positive && !absent_before;
+                let (at, mark) = match day.previous {
+                    Some(prev) if census && !positive && absent_before => {
+                        (et_midnight(prev)?, format!("absent:{prev}+{}", day.date))
+                    }
+                    _ => (at, mark),
                 };
                 let cik = day
                     .cik_before
@@ -465,6 +519,11 @@ pub fn derive(
                             "RENAMED {instrument} {ticker} → {new_ticker}@{} ({mark})",
                             nv.code()
                         ));
+                    }
+                    _ if pending => {
+                        report
+                            .pending_absence
+                            .push(format!("{ticker} {instrument}"));
                     }
                     [] | [_] => {
                         let rev = format!("{base}#delisted={mark}");
@@ -576,6 +635,13 @@ pub fn derive(
     }
     report.events_sha256 = hex::encode(hasher.finalize());
     report.counts.insert("events".into(), w.events.len() as u64);
+    report
+        .counts
+        .insert("still_listed".into(), report.still_listed.len() as u64);
+    report.counts.insert(
+        "pending_absence".into(),
+        report.pending_absence.len() as u64,
+    );
     Ok((w.events, report))
 }
 
@@ -646,6 +712,29 @@ fn sec_tickers(folder: &Path) -> Result<BTreeMap<String, String>, MigrateError> 
     Ok(out)
 }
 
+/// The exchange directory symbols of one archived day folder ([`directory_key`] spelling), or
+/// `None` when either file is missing.
+fn directories(folder: &Path) -> Result<Option<BTreeSet<String>>, MigrateError> {
+    let mut out = BTreeSet::new();
+    for name in ["nasdaqlisted.txt.gz", "otherlisted.txt.gz"] {
+        let path = folder.join(name);
+        if !path.is_file() {
+            return Ok(None);
+        }
+        let text = String::from_utf8(gunzip(&path)?)
+            .map_err(|e| MigrateError::invalid("archive", e.to_string()))?;
+        for line in text.lines().skip(1) {
+            if line.starts_with("File Creation Time") {
+                continue;
+            }
+            if let Some(symbol) = line.split('|').next().filter(|s| !s.trim().is_empty()) {
+                out.insert(directory_key(symbol));
+            }
+        }
+    }
+    Ok(Some(out))
+}
+
 /// Reads one archived day (and the previous one) into a [`Day`].
 pub fn load_day(options: &Options) -> Result<Day, MigrateError> {
     let days = day_folders(&options.archive);
@@ -696,10 +785,27 @@ pub fn load_day(options: &Options) -> Result<Day, MigrateError> {
         .filter_map(|s| s.get("received_at_ns").and_then(serde_json::Value::as_i64))
         .max()
         .unwrap_or(0);
+    // The exchange's own lists of the day: without them a roster absence cannot be told from a
+    // delisting (the roster is filtered), so the day is refused.
+    let directory = directories(&folder)?.ok_or_else(|| {
+        MigrateError::invalid(
+            "archive",
+            format!(
+                "{}: no nasdaqlisted/otherlisted — without the exchange directory a roster absence is not a delisting",
+                folder.display()
+            ),
+        )
+    })?;
+    let previous_directory = match previous {
+        Some(p) => directories(&options.archive.join(format!("date={p}")))?.unwrap_or_default(),
+        None => BTreeSet::new(),
+    };
     let mut day = Day {
         date,
         previous,
         listed,
+        directory,
+        previous_directory,
         cik_today: sec_tickers(&folder)?,
         cik_before: match previous {
             Some(p) => sec_tickers(&options.archive.join(format!("date={p}")))?,

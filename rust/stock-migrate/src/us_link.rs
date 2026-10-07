@@ -9,9 +9,11 @@
 //! (`scripts/research/us_same_issuer_links.py`) judges each such hand-over by
 //! the lane's bars; this command acts only on its `LINK` rows (same CIK, the
 //! lane continuous across the hand-over) and on `LINK_DECIDED` rows (a
-//! cross-CIK pair the lead decided to link). A `LINK` is refused when the old
-//! id is still listed after the hand-over (a spin-off) or the survivor was
-//! listed under another ticker beside it (a merger). Every other row is listed in the
+//! cross-CIK pair the lead decided to link — it skips the shared-CIK check
+//! only). Any row is refused when the old id is still listed after the
+//! hand-over (a spin-off) or the survivor was listed under another ticker
+//! beside it (a merger) — the latter unless a decided row carries
+//! `override` = `side_by_side:<reason>`. Every other row is listed in the
 //! report and left alone.
 //!
 //! The **later** id survives — it is the bootstrap id runner, lake and paper
@@ -86,7 +88,14 @@ pub struct LinkRow {
     pub reason: String,
     /// When the evidence was judged (the corrections' `ingested_at_ns`).
     pub evidence_at_ns: i64,
+    /// An explicit override of a refusal (optional column `override`):
+    /// `side_by_side:<reason>` lets a `LINK_DECIDED` row fold a survivor that was
+    /// listed beside the old id. Empty = no override.
+    pub override_reason: String,
 }
+
+/// The override that lifts the side-by-side (merger) refusal for a decided row.
+pub const SIDE_BY_SIDE_OVERRIDE: &str = "side_by_side:";
 
 /// The report.
 #[derive(Clone, Debug, Default, Serialize)]
@@ -157,6 +166,7 @@ pub fn parse_links(text: &str) -> Result<Vec<LinkRow>, MigrateError> {
         col("old_end")?,
         col("new_start")?,
     );
+    let over = header.iter().position(|h| h.trim() == "override");
     let (verdict, cut_date, reason, at) = (
         col("verdict")?,
         col("cut_date")?,
@@ -184,6 +194,7 @@ pub fn parse_links(text: &str) -> Result<Vec<LinkRow>, MigrateError> {
             cut_date: get(cut_date),
             reason: get(reason),
             evidence_at_ns: get(at).parse().map_err(|_| bad("evidence_at_ns"))?,
+            override_reason: over.map(get).unwrap_or_default(),
         });
     }
     Ok(out)
@@ -334,7 +345,11 @@ pub fn derive(
             .map(|l| l.valid_from_ns())
             .min()
             .unwrap_or(hand_over);
-        if r.verdict == "LINK"
+        // Lifted only by an explicit override on a decided row — a decision about issuers (the
+        // shared-CIK check) never merges two co-listed securities by itself (lead 2026-10-08).
+        let side_by_side_lifted =
+            r.verdict == "LINK_DECIDED" && r.override_reason.starts_with(SIDE_BY_SIDE_OVERRIDE);
+        if !side_by_side_lifted
             && let Some(l) = kept_windows.iter().find(|l| {
                 l.alias().record_kind() == RecordKind::Listing
                     && l.symbol() != r.ticker

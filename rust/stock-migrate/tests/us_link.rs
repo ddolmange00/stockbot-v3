@@ -340,6 +340,12 @@ fn a_survivor_listed_beside_the_old_id_is_a_merger() {
     let master = SymbolMaster::replay(events).unwrap();
     let err = derive(&[row("LINK")], &master).unwrap_err();
     assert!(err.to_string().contains("a merger"), "{err}");
+    // A decision about issuers does not lift it; only the explicit override does.
+    assert!(derive(&[row("LINK_DECIDED")], &master).is_err());
+    let mut decided = row("LINK_DECIDED");
+    decided.override_reason = "side_by_side:lead 2026-10-08 fixture".into();
+    let (events, report) = derive(&[decided], &master).unwrap();
+    assert!(!events.is_empty(), "{:?}", report.check_failures);
 }
 
 #[test]
@@ -357,6 +363,15 @@ fn other_verdicts_are_reported_and_write_nothing() {
 fn the_evidence_file_parses_quoted_fields() {
     let text = "ticker,old_id,new_id,shared_cik,old_end,new_start,verdict,cut_date,reason,evidence_at_ns\n\
         FWONK,US-000013889,US-000002252,0000869614;0001560385,2023-08-02,2023-09-01,LINK,,\"same CIK a,b; \"\"x\"\"\",1791400000000000000\n";
+    let with_override = format!(
+        "{}\n{}",
+        text.lines().next().unwrap().to_string() + ",override",
+        text.lines().nth(1).unwrap().to_string() + ",side_by_side:why"
+    );
+    assert_eq!(
+        parse_links(&with_override).unwrap()[0].override_reason,
+        "side_by_side:why"
+    );
     let rows = parse_links(text).unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].reason, "same CIK a,b; \"x\"");

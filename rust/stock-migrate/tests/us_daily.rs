@@ -226,6 +226,78 @@ fn without_evidence_the_archive_alone_infers_the_same_changes() {
 }
 
 #[test]
+fn a_roster_absence_still_in_the_exchange_directory_is_not_a_delisting() {
+    // 10-06: the roster's filter moved and dropped names the bootstrap held; they still trade.
+    let mut day = day();
+    day.listed.remove("AAPL");
+    day.directory = ["AAPL", "SKYD", "LUMN", "NEWCO"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    day.delisted.insert("AAPL".into(), d("2026-10-06"));
+    let master = master();
+    let (events, report) = derive(&day, &master).unwrap();
+    let m = rebuilt(&master, &events);
+    assert_eq!(
+        who(&m, "AAPL", et("2026-10-07")),
+        Some("US-000000001".into()),
+        "kept open"
+    );
+    assert_eq!(report.still_listed, vec!["AAPL US-000000001".to_string()]);
+    assert!(
+        report.disagreements.iter().any(|l| l.starts_with("AAPL")),
+        "{:?}",
+        report.disagreements
+    );
+    // Gone from the directory too, with Massive's date → closed as before.
+    assert_eq!(who(&m, "QRVO", et("2026-10-06")), None);
+    assert_eq!(stock_migrate::us_daily::directory_key("brk/b"), "BRK.B");
+}
+
+#[test]
+fn absence_alone_closes_only_on_the_second_archived_day() {
+    // QRVO without a filing or a Massive date: gone from roster and directory.
+    let mut day = day();
+    day.delisted.remove("QRVO");
+    day.directory = ["AAPL", "SKYD", "LUMN", "NEWCO"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    let master = master();
+    // First archived day of absence: pending, open.
+    let (events, report) = derive(&day, &master).unwrap();
+    assert_eq!(
+        report.pending_absence,
+        vec!["QRVO US-000004581".to_string()]
+    );
+    let m = rebuilt(&master, &events);
+    assert_eq!(
+        who(&m, "QRVO", et("2026-10-07")),
+        Some("US-000004581".into())
+    );
+    // Absent on the previous archived day too: closed at that day.
+    day.previous_directory = day.directory.clone();
+    let (events, report) = derive(&day, &master).unwrap();
+    assert!(report.pending_absence.is_empty());
+    let m = rebuilt(&master, &events);
+    assert_eq!(
+        who(&m, "QRVO", et("2026-10-06") - 1),
+        Some("US-000004581".into())
+    );
+    assert_eq!(
+        who(&m, "QRVO", et("2026-10-06")),
+        None,
+        "dated at the first absent day"
+    );
+    assert!(
+        report
+            .changes
+            .iter()
+            .any(|l| l.contains("QRVO") && l.contains("absent:2026-10-06+2026-10-07"))
+    );
+}
+
+#[test]
 fn a_cik_with_two_new_tickers_is_not_paired() {
     let mut day = day();
     day.cik_today.insert("SKYA".into(), "0002041610".into());
