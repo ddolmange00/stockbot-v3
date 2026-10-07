@@ -407,30 +407,25 @@
     color: var(--ink3);
   }
 
-  /* 기준 폭 고정 · 한 줄 — 색인 문구·새 차수 알림이 생겨도 막대 줄바꿈 위치와 높이가 바뀌지 않는다(남는 폭 안에서 말줄임). */
+  /* 기준 폭 고정 — 색인 문구·새 차수 알림이 길면 줄을 바꾼다(말줄임 금지). */
   .meta {
     flex: 1 1 200px;
     min-width: 0;
     min-height: 22px;
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     justify-content: flex-end;
-    gap: 8px;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    gap: 4px 8px;
   }
 
   .newer {
     min-width: 0;
-    height: 22px;
+    min-height: 22px;
     padding: 0 8px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
     font-size: var(--fs-12);
     color: var(--ink);
-    border: 1px solid var(--accent);
+    border: 1px solid var(--line2);
     border-radius: var(--r-chip);
   }
 

@@ -247,7 +247,7 @@
 
   text {
     font-family: var(--f-mono);
-    font-size: 11px;
+    font-size: 12px;
     fill: var(--ink3);
     font-variant-numeric: tabular-nums;
   }

@@ -99,7 +99,7 @@ function runnerLine(safety: TopicState<SafetyEnvelope>): BootLine {
 const ACCOUNT_LINE: BootLine = {
   id: 'account',
   label: '계좌 동기화',
-  text: '계약 공백 — §14 셸 조회 모델에 계좌 동기화 필드 없음',
+  text: '아직 연결 안 됨 — 서버가 계좌 동기화 상태를 보내지 않음',
   tone: 'gap',
 };
 

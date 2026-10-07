@@ -47,12 +47,12 @@
     return [
       { label: '실행', value: s.supervisor?.running ?? null, good: true, tip: s.supervisor?.exit_code !== null && s.supervisor?.exit_code !== undefined ? `종료 코드 ${s.supervisor.exit_code}` : null },
       { label: '스냅샷 신선', value: s.supervisor ? !s.supervisor.health_stale : null, good: true, tip: s.supervisor?.last_snapshot_at ? `마지막 스냅샷 ${kstStamp(s.supervisor.last_snapshot_at, now.ms)}` : null },
-      { label: 'execd 연결', value: s.execution_connected, good: true, tip: null },
+      { label: '주문 실행기 연결', value: s.execution_connected, good: true, tip: null },
       { label: '브로커 진실', value: s.broker_truth_healthy, good: true, tip: null },
       { label: '호스트 안전 확인', value: s.host_safety_verified, good: true, tip: null },
       { label: '시계', value: s.clock?.healthy ?? null, good: true, tip: s.clock ? `시계 ${s.clock.status ?? '—'}${s.clock.sync_fault ? ` · ${s.clock.sync_fault}` : ''}` : null },
       { label: '신규 위험 차단', value: s.new_risk_blocked, good: false, tip: '참이면 새 진입을 받지 않는다(보호 청산은 계속)' },
-      { label: '격리(fenced)', value: s.fenced, good: false, tip: null },
+      { label: '격리', value: s.fenced, good: false, tip: null },
     ];
   }
 
@@ -76,7 +76,7 @@
         {@const d = env.data}
         {@const src = sourceLine(d.runtime_source)}
         <div class="page">
-          <p class="source tone-{src.tone}" use:tip={src.tip}>Rust 러너 원천 · {src.text}</p>
+          <p class="source tone-{src.tone}" use:tip={src.tip}>러너 · {src.text}</p>
 
           {#if tab === 'status'}
             <Section id="sys-supervisor" eyebrow="STOCKCTL" title="감독기">

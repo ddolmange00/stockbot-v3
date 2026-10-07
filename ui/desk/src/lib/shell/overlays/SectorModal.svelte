@@ -109,7 +109,7 @@
       {/if}
     {:else if market === 'KR'}
       <section aria-labelledby="sm-{entry.id}-rs">
-        <h3 id="sm-{entry.id}-rs">강도 · kr_rs</h3>
+        <h3 id="sm-{entry.id}-rs">강도</h3>
         <StateLine state={data.kr_rs.state} date={data.kr_rs.ref_date ? `기준일 ${data.kr_rs.ref_date}` : null} />
         {#if data.kr_rs.sectors === null}
           <Blank reason={data.kr_rs.state.blank_reason ?? data.kr_rs.blank_reason} compact />
@@ -129,7 +129,7 @@
       </section>
 
       <section aria-labelledby="sm-{entry.id}-flow">
-        <h3 id="sm-{entry.id}-flow">수급 · sector_flows</h3>
+        <h3 id="sm-{entry.id}-flow">수급</h3>
         <StateLine
           state={data.sector_flows.state}
           date={[data.sector_flows.data_date ? `기준일 ${data.sector_flows.data_date}` : null, data.sector_flows.source_unit ? `단위 ${data.sector_flows.source_unit}` : null]
@@ -150,7 +150,7 @@
             </div>
           {/each}
         {:else}
-          <p class="dim">sector_flows {data.sector_flows.sectors.length}행 중 같은 이름의 행 없음({sector})</p>
+          <p class="dim">업종 수급 {data.sector_flows.sectors.length}개 업종 중 {sector} 없음</p>
         {/if}
         <RowDefects defects={data.row_defects} cuts={data.list_cuts} prefixes={['$.data.sector_flows']} />
       </section>
@@ -213,7 +213,6 @@
   {#snippet footer()}
     <div class="actions">
       <button type="button" class="act" onclick={openMap}>지도에서 보기</button>
-      <span class="why">ui.sector_flow.v1</span>
     </div>
   {/snippet}
 </Modal>
@@ -321,8 +320,4 @@
     background: var(--s2);
   }
 
-  .why {
-    font-size: var(--fs-12);
-    color: var(--ink3);
-  }
 </style>

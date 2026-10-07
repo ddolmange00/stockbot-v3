@@ -199,7 +199,7 @@
   {/if}
 
   <h3 class="rt-h">운영 명령</h3>
-  <p class="blank">허용·사유는 러너 상태 그대로(서버 ui.human_command.v1) · 누르면 P-11 확인(사유 · revision · 밀어서 보내기)</p>
+  <p class="blank">허용 여부와 사유는 러너 상태 그대로 · 누르면 확인 창(사유 입력 · 밀어서 보내기)</p>
   {#each COMMAND_SCOPES as c (c.scope)}
     <h4 class="cmd-h">{c.word}</h4>
     <CommandBar scope={c.scope} owner="p10-{c.scope}" />

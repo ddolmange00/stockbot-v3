@@ -196,7 +196,7 @@
             {#if env.data.blank_reason}
               <Blank reason={env.data.blank_reason} compact />
             {:else if day === null && !showAll}
-              <p class="none">서버 today_kst 없음 — 달력을 만들 수 없음(받은 {env.data.rows.length}건 · [전체 목록]으로 보기)</p>
+              <p class="none">서버가 오늘 날짜를 보내지 않아 달력을 만들 수 없음 — 받은 {env.data.rows.length}건은 전체 목록으로 보기</p>
             {:else}
               <p class="none">{showAll ? '전체' : day} 행 0건 — 받은 {env.data.rows.length}건 중 시장·실적 필터가 맞는 행 없음</p>
             {/if}
@@ -426,7 +426,7 @@
     position: absolute;
     top: 10px;
     right: 10px;
-    font-size: 11px;
+    font-size: 12px;
     color: var(--accent);
   }
 

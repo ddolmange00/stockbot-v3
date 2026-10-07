@@ -176,12 +176,10 @@
   }
 
   .gl {
-    height: 18px;
+    min-height: 18px;
     font-size: var(--fs-12);
+    line-height: 1.5;
     color: var(--ink3);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
   }
 
   ul {
@@ -202,7 +200,7 @@
     grid-template-columns: 76px minmax(0, 1fr) 44px;
     align-items: center;
     gap: 8px;
-    height: var(--bar-row-h);
+    min-height: var(--bar-row-h);
     text-align: left;
     border-radius: 2px;
     transition: background var(--dur-hover) var(--ease);
@@ -214,10 +212,9 @@
 
   .name {
     font-size: var(--fs-12);
+    line-height: 1.25;
     color: var(--ink2);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    overflow-wrap: anywhere;
   }
 
   .track {

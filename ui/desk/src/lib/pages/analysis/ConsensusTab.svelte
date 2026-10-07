@@ -173,7 +173,7 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    font-size: 11px;
+    font-size: 12px;
     color: var(--bg);
     min-width: 0;
   }

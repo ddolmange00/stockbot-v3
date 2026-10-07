@@ -33,7 +33,6 @@
         <summary>기준시점 · 수집 근거 · 해석 범위</summary>
         <p>판단 기준 {reading.asOf ? kstShort(reading.asOf) : '미확인'} · 실제값 수집 {reading.capturedAt ? kstShort(reading.capturedAt) : '미확인'}</p>
         {#if reading.definitionUrl}<a href={reading.definitionUrl} target="_blank" rel="noopener noreferrer">공식 지표 정의 ↗</a>{/if}
-        <p class="hash">수집 영수증 지문 {reading.receiptHash}</p>
         <ul>{#each reading.limits as limit, i (i)}<li>{limit}</li>{/each}</ul>
       </details>
     {:else}
@@ -54,6 +53,5 @@
   summary { cursor: pointer; }
   p { margin: 8px 0; }
   ul { padding-left: 18px; margin: 6px 0; color: var(--ink2); }
-  .label, .hash { color: var(--ink3); }
-  .hash { overflow-wrap: anywhere; font-size: 10px; }
+  .label { color: var(--ink3); }
 </style>

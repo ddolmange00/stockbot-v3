@@ -121,9 +121,9 @@
   table { width: 100%; border-collapse: collapse; font-size: 12px; }
   th, td { text-align: right; padding: 9px 10px; border-bottom: 1px solid var(--line2); vertical-align: top; }
   th:first-child { text-align: left; white-space: nowrap; }
-  td small { display: block; color: var(--ink3); font-size: 10px; max-width: 140px; margin-left: auto; }
+  td small { display: block; color: var(--ink3); font-size: 12px; max-width: 140px; margin-left: auto; }
   .ratios { display: flex; flex-wrap: wrap; gap: var(--sp-24); margin: var(--sp-16) 0; }
-  .ratios dt, .ratios small { color: var(--ink3); font-size: 11px; }
+  .ratios dt, .ratios small { color: var(--ink3); font-size: 12px; }
   .ratios dd { margin: 5px 0; }
   .proof { margin-top: var(--sp-16); font-size: 12px; }
   .input { padding: 12px 0; border-bottom: 1px solid var(--line2); }

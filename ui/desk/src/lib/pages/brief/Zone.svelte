@@ -92,7 +92,7 @@
   }
 
   .eyebrow {
-    font: 500 11px / 1 var(--f-mono);
+    font: 500 12px / 1 var(--f-mono);
     letter-spacing: 0.22em;
     text-transform: uppercase;
     color: var(--ink3);

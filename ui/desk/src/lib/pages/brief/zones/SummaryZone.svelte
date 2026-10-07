@@ -254,7 +254,7 @@
   }
 
   .ai {
-    font: 500 11px / 1 var(--f-mono);
+    font: 500 12px / 1 var(--f-mono);
     letter-spacing: 0.14em;
     color: var(--ink2);
     border: 1px solid var(--line2);

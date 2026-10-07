@@ -90,7 +90,7 @@
     justify-content: space-between;
     width: 100%;
     margin-top: 2px;
-    font-size: 11px;
+    font-size: 12px;
     color: var(--ink3);
   }
 

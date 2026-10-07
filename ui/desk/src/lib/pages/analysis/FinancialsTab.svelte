@@ -233,7 +233,7 @@
     gap: var(--sp-24);
   }
 
-  th small, td small { display: block; font-size: 10px; font-weight: normal; color: var(--ink3); margin-top: 4px; }
+  th small, td small { display: block; font-size: 12px; font-weight: normal; color: var(--ink3); margin-top: 4px; }
 
   .two {
     display: grid;
@@ -313,7 +313,7 @@
     left: 0;
     right: 0;
     text-align: center;
-    font-size: 11px;
+    font-size: 12px;
     color: var(--ink3);
     white-space: nowrap;
   }

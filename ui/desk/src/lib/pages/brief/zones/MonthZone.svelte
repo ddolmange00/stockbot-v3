@@ -138,7 +138,7 @@
 
   .wd {
     text-align: center;
-    font-size: 11px;
+    font-size: 12px;
     color: var(--ink3);
     padding-bottom: 2px;
   }

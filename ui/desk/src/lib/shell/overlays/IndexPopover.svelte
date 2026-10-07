@@ -63,7 +63,7 @@
       {#if item.blank_reason}<div><dt>빈 값 사유</dt><dd>{item.blank_reason}</dd></div>{/if}
     </dl>
   {:else}
-    <p class="gone">이 항목이 최신 ui.index_strip.v1 에 없습니다(key {itemKey}).</p>
+    <p class="gone">이 지수가 최신 지수 목록에 없습니다.</p>
   {/if}
   <div class="gaps">
     <ContractGap field="당일 분봉 미니 차트" reason="지수 시계열이 아직 없음" compact />

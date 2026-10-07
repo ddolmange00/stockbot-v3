@@ -21,7 +21,7 @@
   <p class="bh">
     <b>투자자 순매수(일별 · 정산분)</b>
     {#if daily}
-      <span class="src" use:tip={`원천 ${daily.source ?? '—'}${daily.decomposed === false ? ' — 3분류 폴백(기관 분해 없음)' : ''}`}>생산자 investor_flow · {daily.through_session ?? '—'}까지 · 수량 주 · 금액 {unit(daily.value_unit)}</span>
+      <span class="src" use:tip={`원천 ${daily.source ?? '—'}${daily.decomposed === false ? ' — 3분류 폴백(기관 분해 없음)' : ''}`}>{daily.through_session ?? '—'}까지 · 수량 주 · 금액 {unit(daily.value_unit)}</span>
     {/if}
   </p>
   {#if !daily || rows.length === 0}

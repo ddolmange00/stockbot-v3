@@ -85,11 +85,11 @@
 
 <style>
   .ev {
-    height: var(--feed-row-h);
+    min-height: var(--feed-row-h);
     display: grid;
-    grid-template-rows: 14px 18px 16px 18px;
     align-content: center;
     gap: 2px;
+    padding: 6px 0;
     min-width: 0;
   }
 
@@ -136,10 +136,9 @@
     text-align: left;
     font-size: var(--fs-14);
     font-weight: 500;
+    line-height: 1.45;
     color: var(--ink);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    overflow-wrap: anywhere;
   }
 
   .title:hover {
@@ -149,10 +148,9 @@
 
   .interp {
     font-size: var(--fs-13);
+    line-height: 1.45;
     color: var(--ink2);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    overflow-wrap: anywhere;
   }
 
   .interp.dim {
