@@ -15,6 +15,11 @@ revision 으로 4자리 가격에 다시 적는다(리드 결정 2026-10-06, `pr
   (`ingest_bars.snapshot_for_commit` → Rust `merge_with_committed`)이 같은 원천의 다른 값 = 다음 revision 으로 붙인다 —
   원래 행은 그대로 남는다.
 * 계보 = ``restate:tiingo_eod:float32_print_6dp:<정정 행 sha256 앞 16자>`` + 원 표기 표지.
+* ``--round-row "<종목> <YYYY-MM-DD>"`` (여러 번) — 되돌릴 수 없는 행 가운데 **사람이 다른 원천과 대조해 지정한** 행만 네 가격을
+  4자리로 반올림(half-even)해 같은 원천의 다음 revision 으로 적는다. 원천이 실제로 4자리보다 잘게 준 값(서브페니 체결
+  등)이라 float32 표기가 아니다 — 값이 원천과 반올림 폭(≤ $0.00005)만큼 다르므로 품질 = ``DEGRADED``, 계보 =
+  ``restate:tiingo_eod:round_4dp:<종목> <날짜>:<원 가격 4개>``. 2026-10-07 리드 지시: QQQ 2024-09-09 저가 449.823428
+  (Yahoo 일봉 449.82 · 거래량 32,981,200 ↔ Tiingo 32,981,169) — 배포가 그 창의 QQQ 국면 기준을 NOT_READY 로 경고.
 
 판단 권한 0, 예약 작업 없음. 종료코드: 0 = 통과(dry-run) 또는 커밋 · 1 = 사용법 · 3 = lake(대조 실패·CAS·읽기).
 """
@@ -29,7 +34,7 @@ import time
 from collections import Counter
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import ROUND_HALF_EVEN, Decimal
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -90,6 +95,26 @@ def restated(row: dict, at_ns: int) -> dict | None:
     )
 
 
+def rounded(row: dict, at_ns: int) -> dict:
+    """``--round-row`` 정정 행 — 네 가격을 4자리 half-even 반올림, 품질 DEGRADED(값이 원천과 반올림 폭만큼 다르다)."""
+    scale = int(row["price_scale"])
+    q4 = Decimal(1).scaleb(-tiingo.US_PRICE_DECIMALS)
+    prices = {
+        k: Decimal(int(row[k])).scaleb(-scale).quantize(q4, rounding=ROUND_HALF_EVEN) for k in PRICES
+    }
+    return bars_row(
+        instrument_id=str(row["instrument_id"]),
+        market=MARKET,
+        ts_ns=int(row["ts_ns"]),
+        prices=prices,
+        volume=int(row["volume"]),
+        turnover=None if row["turnover"] is None else int(row["turnover"]),
+        pit_available_at_ns=max(at_ns, int(row["pit_available_at_ns"]) + 1),
+        quality="DEGRADED",
+        source_id=tiingo.PROVIDER_ID,
+    )
+
+
 def _key(row: dict) -> tuple:
     return tuple(sorted((k, row[k]) for k in row))
 
@@ -99,7 +124,17 @@ def main(argv: Sequence[str] | None = None, *, now_ns: Callable[[], int] = time.
     parser.add_argument("--lake-root", required=True)
     parser.add_argument("--commit", action="store_true", help="대조가 통과한 파티션을 커밋한다(기본 dry-run)")
     parser.add_argument("--from-month", default="2010-01")
+    parser.add_argument(
+        "--round-row",
+        action="append",
+        default=[],
+        help='되돌릴 수 없는 행 중 4자리 반올림으로 적을 행 "<종목> <YYYY-MM-DD>"(대조한 것만, DEGRADED)',
+    )
     args = parser.parse_args(argv)
+    round_rows = {tuple(item.split()) for item in args.round_row}
+    if any(len(key) != 2 for key in round_rows):
+        parser.error('--round-row 는 "<종목> <YYYY-MM-DD>"')
+    rounded_rows: list[str] = []
     root = Path(args.lake_root)
     at = now_ns()
     per_ticker_year: Counter[tuple[str, int]] = Counter()
@@ -117,6 +152,12 @@ def main(argv: Sequence[str] | None = None, *, now_ns: Callable[[], int] = time.
                 continue
             fix = restated(row, at)
             day = datetime.fromtimestamp(int(row["ts_ns"]) / 1e9, NY).date()
+            if fix is None and (str(row["instrument_id"]), day.isoformat()) in round_rows:
+                fix = rounded(row, at)
+                original = " ".join(
+                    str(Decimal(int(row[k])).scaleb(-int(row["price_scale"]))) for k in PRICES
+                )
+                rounded_rows.append(f"{row['instrument_id']} {day}:{original}")
             if fix is None:
                 refused.append(f"{row['instrument_id']} {day}")
                 continue
@@ -129,6 +170,14 @@ def main(argv: Sequence[str] | None = None, *, now_ns: Callable[[], int] = time.
         lineage = [
             f"restate:{tiingo.PROVIDER_ID}:{tiingo.FLOAT32_ENCODING}:{digest}",
             f"{ingest_bars.ID_SCHEME_MARKER_PREFIX}{ingest_bars.ID_SCHEME_RAW}",
+        ]
+        month_days = {
+            f"{r['instrument_id']} {datetime.fromtimestamp(r['ts_ns'] / 1e9, NY).date()}" for r in fixes
+        }
+        lineage += [
+            f"restate:{tiingo.PROVIDER_ID}:round_4dp:{entry}"
+            for entry in rounded_rows
+            if entry.split(":", 1)[0] in month_days
         ]
         current = read["generation"]
         day_iso = datetime.fromtimestamp(fixes[0]["ts_ns"] / 1e9, NY).date().isoformat()
@@ -170,6 +219,7 @@ def main(argv: Sequence[str] | None = None, *, now_ns: Callable[[], int] = time.
         "by_ticker": dict(sorted(by_ticker.items())),
         "by_year": dict(sorted(by_year.items())),
         "refused_not_decodable": len(refused),
+        "rounded_4dp": rounded_rows,
         "partitions": partitions,
         "all_partitions_touch_only_their_restated_rows": all(p["untouched_others"] for p in partitions),
     }, ensure_ascii=False, indent=1))  # fmt: skip
