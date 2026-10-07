@@ -1,11 +1,16 @@
-//! Tag edge of the scan-setup tags (lead decision 2026-10-06, `tag_edge` module doc "Scan-setup
-//! tags"): their own FDR family, and both arms only on candidates whose setup facts were judged.
+//! Tag edge of the gated tags (lead decisions 2026-10-06 · 2026-10-07, `tag_edge` module doc
+//! "Gated tag families"): the scan-setup and selection-quality tags in their own FDR families, and
+//! both arms only on candidates judged for the tag — the gate present and the tag itself not
+//! undecided.
 
 use stock_analysis::tag_edge::{
-    FDR_FAMILY_BASE, FDR_FAMILY_SCAN_SETUP, Pair, decided_gate, edge_report, fdr_family,
-    verdict_report,
+    FDR_FAMILY_BASE, FDR_FAMILY_SCAN_SETUP, FDR_FAMILY_SELECT_QUALITY, Pair, decided_gate,
+    edge_report, fdr_family, verdict_report,
 };
-use stock_strategy::candidate_tags::{SCAN_SETUP_SCANNED, registry, setup_tag_names};
+use stock_strategy::candidate_tags::{
+    SCAN_SETUP_SCANNED, SELECT_QUALITY_HIGH_VALUE, SELECT_QUALITY_JUDGED, SELECT_QUALITY_TAGS,
+    SELECT_QUALITY_TREND_CASH, registry, setup_tag_names,
+};
 
 /// A base tag (family `momentum`) and a fired setup tag.
 fn tags() -> (&'static str, &'static str) {
@@ -22,6 +27,7 @@ fn tags() -> (&'static str, &'static str) {
 struct Book {
     ids: Vec<String>,
     tags: Vec<Vec<String>>,
+    undecided: Vec<Vec<String>>,
     rows: Vec<(usize, i32, Option<bool>)>,
 }
 
@@ -30,15 +36,22 @@ impl Book {
         Book {
             ids: Vec::new(),
             tags: Vec::new(),
+            undecided: Vec::new(),
             rows: Vec::new(),
         }
     }
 
     fn add(&mut self, day: i32, tags: &[&str], hit: bool) {
+        self.add_undecided(day, tags, &[], hit);
+    }
+
+    fn add_undecided(&mut self, day: i32, tags: &[&str], undecided: &[&str], hit: bool) {
         let i = self.ids.len();
         self.ids.push(format!("I{i:04}"));
         self.tags
             .push(tags.iter().map(|t| (*t).to_owned()).collect());
+        self.undecided
+            .push(undecided.iter().map(|t| (*t).to_owned()).collect());
         self.rows.push((i, day, Some(hit)));
     }
 
@@ -49,6 +62,7 @@ impl Book {
                 instrument_id: &self.ids[*i],
                 forward_day: *day,
                 tags: &self.tags[*i],
+                undecided: &self.undecided[*i],
                 hit: *hit,
             })
             .collect()
@@ -88,15 +102,47 @@ fn the_setup_tags_are_their_own_fdr_family_and_gated_on_the_scan() {
     assert_eq!(fdr_family(SCAN_SETUP_SCANNED), FDR_FAMILY_SCAN_SETUP);
     assert_eq!(decided_gate(base), None);
     assert_eq!(decided_gate(setup), Some(SCAN_SETUP_SCANNED));
+    for tag in SELECT_QUALITY_TAGS {
+        assert_eq!(fdr_family(tag), FDR_FAMILY_SELECT_QUALITY, "{tag}");
+        assert_eq!(decided_gate(tag), Some(SELECT_QUALITY_JUDGED), "{tag}");
+    }
+    // The registry splits 57 base · 64 scan-setup · 3 selection-quality.
+    let mut count = std::collections::BTreeMap::new();
+    for (tag, _) in registry() {
+        *count.entry(fdr_family(tag)).or_insert(0) += 1;
+    }
+    assert_eq!(count[FDR_FAMILY_BASE], 57);
+    assert_eq!(count[FDR_FAMILY_SCAN_SETUP], 64);
+    assert_eq!(count[FDR_FAMILY_SELECT_QUALITY], 3);
 }
 
 #[test]
-fn adding_setup_tags_does_not_move_the_other_tags_q_values() {
+fn adding_gated_tags_does_not_move_the_other_tags_q_values() {
     let (base, setup) = tags();
-    let b = book();
+    let mut b = book();
+    for day in 0..3 {
+        for k in 0..4 {
+            b.add(
+                day,
+                &[SELECT_QUALITY_JUDGED, SELECT_QUALITY_TREND_CASH],
+                k < 3,
+            );
+        }
+        for k in 0..6 {
+            b.add(day, &[SELECT_QUALITY_JUDGED], k < 1);
+        }
+    }
     let pairs = b.pairs();
     let alone = edge_report(&pairs, &[(base, "momentum")]).expect("base alone");
-    let with = edge_report(&pairs, &[(base, "momentum"), (setup, "scan_setup")]).expect("both");
+    let with = edge_report(
+        &pairs,
+        &[
+            (base, "momentum"),
+            (setup, "scan_setup"),
+            (SELECT_QUALITY_TREND_CASH, "select_quality"),
+        ],
+    )
+    .expect("all three");
     let q = |r: &stock_analysis::tag_edge::EdgeReport, tag: &str| {
         r.rows
             .iter()
@@ -109,11 +155,15 @@ fn adding_setup_tags_does_not_move_the_other_tags_q_values() {
         with.fdr_families.get(FDR_FAMILY_SCAN_SETUP).copied(),
         Some(1)
     );
+    assert_eq!(
+        with.fdr_families.get(FDR_FAMILY_SELECT_QUALITY).copied(),
+        Some(1)
+    );
     assert_eq!(with.fdr_families.get(FDR_FAMILY_BASE).copied(), Some(1));
-    assert_eq!(with.n_tags_in_fdr_family, 2);
+    assert_eq!(with.n_tags_in_fdr_family, 3);
 
     // VERDICT: the base tag is alone in its family, so BHY leaves its p as is (m = 1); in one
-    // family with the setup tags it would be inflated.
+    // family with the gated tags it would be inflated.
     let verdict = verdict_report(&pairs).expect("verdict");
     let row = verdict
         .per_tag
@@ -135,6 +185,12 @@ fn adding_setup_tags_does_not_move_the_other_tags_q_values() {
         .find(|r| r.tag == SCAN_SETUP_SCANNED)
         .expect("scanned row");
     assert_eq!((scanned.p_value, scanned.q_value), (None, None));
+    let judged = verdict
+        .per_tag
+        .iter()
+        .find(|r| r.tag == SELECT_QUALITY_JUDGED)
+        .expect("judged row");
+    assert_eq!((judged.p_value, judged.q_value), (None, None));
 }
 
 #[test]
@@ -161,4 +217,78 @@ fn a_setup_tags_control_is_scanned_candidates_only() {
         (lift - (12.0 / 18.0) / scanned_rate).abs() < 1e-12,
         "{lift}"
     );
+}
+
+/// Per day: rule ⓐ on 4 judged names (3 hit), rule ⓑ on 2 (1 hit), 6 judged with neither (1 hit),
+/// 5 judged whose rule ⓐ is undecided (cash input missing; all hit), 3 not judged at all (all
+/// hit).
+fn select_book() -> Book {
+    let (j, a, b) = (
+        SELECT_QUALITY_JUDGED,
+        SELECT_QUALITY_TREND_CASH,
+        SELECT_QUALITY_HIGH_VALUE,
+    );
+    let mut book = Book::new();
+    for day in 0..3 {
+        for k in 0..4 {
+            book.add(day, &[j, a], k < 3);
+        }
+        for k in 0..2 {
+            book.add(day, &[j, b], k < 1);
+        }
+        for k in 0..6 {
+            book.add(day, &[j], k < 1);
+        }
+        for _ in 0..5 {
+            book.add_undecided(day, &[j], &[a], true);
+        }
+        for _ in 0..3 {
+            book.add_undecided(day, &[], &[j, a, b], true);
+        }
+    }
+    book
+}
+
+#[test]
+fn a_selection_rules_arms_are_the_candidates_judged_for_that_rule() {
+    let book = select_book();
+    let pairs = book.pairs();
+    let report = edge_report(
+        &pairs,
+        &[
+            (SELECT_QUALITY_TREND_CASH, "select_quality"),
+            (SELECT_QUALITY_HIGH_VALUE, "select_quality"),
+        ],
+    )
+    .expect("edge");
+    let row = |tag: &str| report.rows.iter().find(|r| r.tag == tag).expect("row");
+    // Rule ⓐ: its 5 undecided names per day are in neither arm (nor are the 3 unjudged).
+    let a = row(SELECT_QUALITY_TREND_CASH);
+    assert_eq!((a.treat_n, a.treat_hits), (12, 9));
+    assert_eq!((a.control_n, a.control_hits), (24, 6));
+    // Rule ⓑ was decided on them: they are its control.
+    let b = row(SELECT_QUALITY_HIGH_VALUE);
+    assert_eq!((b.treat_n, b.treat_hits), (6, 3));
+    assert_eq!((b.control_n, b.control_hits), (45, 27));
+    assert_eq!(
+        report.fdr_families.get(FDR_FAMILY_SELECT_QUALITY).copied(),
+        Some(2)
+    );
+
+    // VERDICT: each rule's baseline is the rate of the candidates judged for that rule.
+    let verdict = verdict_report(&pairs).expect("verdict");
+    let lift = |tag: &str| {
+        verdict
+            .per_tag
+            .iter()
+            .find(|r| r.tag == tag)
+            .and_then(|r| r.lift)
+            .expect("lift")
+    };
+    let close = |got: f64, want: f64| assert!((got - want).abs() < 1e-12, "{got} {want}");
+    close(
+        lift(SELECT_QUALITY_TREND_CASH),
+        (9.0 / 12.0) / (15.0 / 36.0),
+    );
+    close(lift(SELECT_QUALITY_HIGH_VALUE), (3.0 / 6.0) / (30.0 / 51.0));
 }

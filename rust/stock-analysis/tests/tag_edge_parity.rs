@@ -279,6 +279,7 @@ fn every_candidate_and_both_layers_are_the_legacy_verdicts() {
             instrument_id: &obs.instrument_id,
             forward_day: judged.forward_day.unwrap(),
             tags: &obs.tags,
+            undecided: &[],
             hit: judged.outcome.hit(),
         })
         .collect();

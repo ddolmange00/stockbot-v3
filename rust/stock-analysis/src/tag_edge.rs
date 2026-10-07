@@ -51,20 +51,23 @@
 //!
 //! `significant` is a screening flag at FDR [`FDR_LEVEL`], never a proven edge.
 //!
-//! # Scan-setup tags (lead decision 2026-10-06, rule `tag-edge.2026-10-06.1`)
+//! # Gated tag families (lead decisions 2026-10-06 · 2026-10-07, rule `tag-edge.2026-10-07.1`)
 //!
-//! The §19 setup tags (`stock_strategy::candidate_tags` families `scan_setup` ·
-//! `scan_setup_shaped`, 64 of the registry's 121) are measured apart from the rest in two ways:
+//! Two kinds of tag are measured apart from the rest (`stock_strategy::candidate_tags`): the §19
+//! setup tags (families `scan_setup` · `scan_setup_shaped`, 64 of the registry's 124, gate
+//! `SCAN_SETUP_SCANNED`) and the selection-quality tags (family `select_quality`, 3, STR-30, gate
+//! `SELECT_QUALITY_JUDGED`). The other 57 are the base family.
 //!
 //! * **Own FDR family** ([`fdr_family`]): BHY runs once per family, in both layers — adding or
-//!   removing setup tags never moves the q-values of the other tags (they were one family of 57
-//!   before the setup tags came).
-//! * **Decided-only arms** ([`decided_gate`]): a setup tag is judged only on candidates whose
-//!   setup facts were judged (`SCAN_SETUP_SCANNED` present). A candidate whose facts were stale,
-//!   missing or unresolved (every setup tag undecided), and a row written before the setup tags
-//!   existed, is in neither arm — STRATIFIED control = scanned ∧ tag absent; VERDICT baseline =
-//!   the hit rate of the scanned candidates. The other tags keep the legacy arms (every other
-//!   candidate is control).
+//!   removing gated tags never moves the q-values of the other tags (the base family stays 57).
+//! * **Decided-only arms** ([`decided_gate`], [`Pair::judged_for`]): a gated tag is judged only
+//!   on candidates that carry its gate **and** do not list the tag itself as undecided. A
+//!   candidate whose facts were stale, missing or unresolved (every tag of the family undecided),
+//!   a row written before the family existed, and — for the selection rules, which go `MISSING`
+//!   one by one (rule ⓐ without its cash input, rule ⓑ without EPS) — a judged candidate whose
+//!   own rule is undecided, is in neither arm: STRATIFIED control = judged for the tag ∧ tag
+//!   absent; VERDICT baseline = the hit rate of the candidates judged for the tag (per tag, not
+//!   per gate). The base tags keep the legacy arms (every other candidate is control).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -91,7 +94,8 @@ use stock_lake::layout;
 use stock_lake::reader::Verify;
 use stock_strategy::candidate_tags::{
     CANDIDATE_TAGS_SCHEMA, CandidateTagsDoc, SCAN_SETUP_FAMILY, SCAN_SETUP_SCANNED,
-    SCAN_SETUP_SHAPED_FAMILY, TagStatus, family_of, registry,
+    SCAN_SETUP_SHAPED_FAMILY, SELECT_QUALITY_FAMILY, SELECT_QUALITY_JUDGED, TagStatus, family_of,
+    registry,
 };
 
 use crate::bars::{BARS_DATASET, month_partitions};
@@ -102,7 +106,7 @@ use crate::table::{Cell, Table, column, opt_bool, opt_f64, opt_i32, opt_str};
 use crate::time::{date_label, market_tz, month_label, session_date};
 
 /// Identity of the measurement rules above.
-pub const TAG_EDGE_RULE: &str = "tag-edge.2026-10-06.1";
+pub const TAG_EDGE_RULE: &str = "tag-edge.2026-10-07.1";
 /// Net upside (%) a forward session must reach to be a hit (`missed_upside_pct`).
 pub const HIT_THRESHOLD_PCT: f64 = 5.0;
 /// Target FDR of both layers (`fdr_level`).
@@ -119,28 +123,31 @@ pub const EDGE_LABEL: &str = "per-stock tag edge (day-stratified, FDR-controlled
 pub const TAG_GENERATION: i64 = 15;
 /// Lake months read before the earliest anchor's (the reference session's margin).
 const MONTH_MARGIN: i32 = 1;
-/// The FDR family of every tag that is not a scan-setup tag (module doc, "Scan-setup tags").
+/// The FDR family of every ungated tag (module doc, "Gated tag families").
 pub const FDR_FAMILY_BASE: &str = "base";
 /// The FDR family of the scan-setup tags.
 pub const FDR_FAMILY_SCAN_SETUP: &str = "scan_setup";
+/// The FDR family of the selection-quality tags (STR-30).
+pub const FDR_FAMILY_SELECT_QUALITY: &str = "select_quality";
 
-fn is_setup_tag(tag: &str) -> bool {
-    matches!(family_of(tag), SCAN_SETUP_FAMILY | SCAN_SETUP_SHAPED_FAMILY)
-}
-
-/// The BHY family `tag` is adjusted in (module doc, "Scan-setup tags").
+/// The BHY family `tag` is adjusted in (module doc, "Gated tag families").
 pub fn fdr_family(tag: &str) -> &'static str {
-    if is_setup_tag(tag) {
-        FDR_FAMILY_SCAN_SETUP
-    } else {
-        FDR_FAMILY_BASE
+    match family_of(tag) {
+        SCAN_SETUP_FAMILY | SCAN_SETUP_SHAPED_FAMILY => FDR_FAMILY_SCAN_SETUP,
+        SELECT_QUALITY_FAMILY => FDR_FAMILY_SELECT_QUALITY,
+        _ => FDR_FAMILY_BASE,
     }
 }
 
 /// The tag a candidate must carry for `tag` to be judged on it at all: `SCAN_SETUP_SCANNED` for
-/// a scan-setup tag, nothing otherwise (module doc, "Scan-setup tags").
+/// a scan-setup tag, `SELECT_QUALITY_JUDGED` for a selection-quality tag, nothing otherwise
+/// (module doc, "Gated tag families").
 pub fn decided_gate(tag: &str) -> Option<&'static str> {
-    is_setup_tag(tag).then_some(SCAN_SETUP_SCANNED)
+    match fdr_family(tag) {
+        FDR_FAMILY_SCAN_SETUP => Some(SCAN_SETUP_SCANNED),
+        FDR_FAMILY_SELECT_QUALITY => Some(SELECT_QUALITY_JUDGED),
+        _ => None,
+    }
 }
 
 /// BHY q-values of `pvals` (index-aligned, `None` = not testable) adjusted within each family of
@@ -553,14 +560,25 @@ pub fn judge(obs: &Observation, tape: &Tape, cost: &CostBasis, kr: bool) -> Resu
 
 // ── VERDICT layer (`build_tag_report`) ───────────────────────────────────────
 
-/// One measurable candidate as the two layers read it: its tags, its forward session and
-/// instrument, and its outcome (`None` = unknown).
+/// One measurable candidate as the two layers read it: its tags present and undecided, its
+/// forward session and instrument, and its outcome (`None` = unknown).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pair<'a> {
     pub instrument_id: &'a str,
     pub forward_day: i32,
     pub tags: &'a [String],
+    pub undecided: &'a [String],
     pub hit: Option<bool>,
+}
+
+impl Pair<'_> {
+    /// Whether `tag` is judged on this candidate (module doc, "Gated tag families"): always for
+    /// a base tag; for a gated tag, the gate present and the tag itself not undecided.
+    pub fn judged_for(&self, tag: &str) -> bool {
+        decided_gate(tag).is_none_or(|gate| {
+            self.tags.iter().any(|t| t == gate) && !self.undecided.iter().any(|t| t == tag)
+        })
+    }
 }
 
 /// One tag of the VERDICT layer (`TagStat`).
@@ -589,7 +607,8 @@ pub struct VerdictReport {
 }
 
 /// `build_tag_report(pairs)` with BHY at [`FDR_LEVEL`] within each [`fdr_family`]; a gated tag
-/// ([`decided_gate`]) is tested against the hit rate of the candidates that carry its gate.
+/// ([`decided_gate`]) is tested against the hit rate of the candidates judged for it
+/// ([`Pair::judged_for`]).
 ///
 /// # Errors
 ///
@@ -611,22 +630,24 @@ pub fn verdict_report(pairs: &[Pair<'_>]) -> Result<VerdictReport> {
     }
     // Tags in sorted order (the FDR alignment order).
     let tags: Vec<&str> = tag_n.keys().copied().collect();
-    // The baseline of a gated tag: the hit rate of the known candidates carrying the gate.
-    let mut gate_rate: BTreeMap<&str, Option<f64>> = BTreeMap::new();
-    for gate in tags.iter().filter_map(|t| decided_gate(t)) {
-        gate_rate.entry(gate).or_insert_with(|| {
-            let gated: Vec<&&Pair<'_>> = known
-                .iter()
-                .filter(|p| p.tags.iter().any(|t| t == gate))
-                .collect();
-            let hits = gated.iter().filter(|p| p.hit == Some(true)).count();
-            (!gated.is_empty()).then(|| hits as f64 / gated.len() as f64)
-        });
+    // The baseline of a gated tag: the hit rate of the known candidates judged for it (per tag:
+    // the selection rules go undecided one by one).
+    let mut gated_rate: BTreeMap<&str, Option<f64>> = BTreeMap::new();
+    for tag in tags.iter().filter(|t| decided_gate(t).is_some()) {
+        let judged: Vec<&&Pair<'_>> = known.iter().filter(|p| p.judged_for(tag)).collect();
+        let hits = judged.iter().filter(|p| p.hit == Some(true)).count();
+        gated_rate.insert(
+            tag,
+            (!judged.is_empty()).then(|| hits as f64 / judged.len() as f64),
+        );
     }
-    let baseline = |tag: &str| decided_gate(tag).map_or(overall_rate, |gate| gate_rate[gate]);
+    let baseline = |tag: &str| {
+        decided_gate(tag).map_or(overall_rate, |_| gated_rate.get(tag).copied().flatten())
+    };
     let mut p_by: Vec<Option<f64>> = Vec::with_capacity(tags.len());
     for tag in &tags {
-        // The gate itself (`SCAN_SETUP_SCANNED`) is its own baseline: no test (79 review).
+        // A gate itself (`SCAN_SETUP_SCANNED`, `SELECT_QUALITY_JUDGED`) is its own baseline: no
+        // test (79 review).
         let own_gate = decided_gate(tag) == Some(*tag);
         p_by.push(match baseline(tag).filter(|_| !own_gate) {
             None => None,
@@ -723,14 +744,14 @@ pub struct EdgeReport {
 type Observed = (bool, bool, Option<bool>);
 
 /// `compute_tag_stratified`: one 2×2 stratum per forward session with a known outcome. A gated
-/// tag ([`decided_gate`]) counts only the (session, instrument) observations carrying its gate.
+/// tag ([`decided_gate`]) counts only the (session, instrument) observations judged for it
+/// ([`Pair::judged_for`]).
 fn strata_of(pairs: &[Pair<'_>], tag: &str) -> Vec<Stratum> {
-    let gate = decided_gate(tag);
-    // (day, instrument) → (treated, gated, hit); OR over treatment and gate, first known hit.
+    // (day, instrument) → (treated, judged, hit); OR over treatment and judgement, first known hit.
     let mut by_day: BTreeMap<i32, HashMap<&str, Observed>> = BTreeMap::new();
     for pair in pairs {
         let treated = pair.tags.iter().any(|t| t == tag);
-        let gated = gate.is_none_or(|g| pair.tags.iter().any(|t| t == g));
+        let gated = pair.judged_for(tag);
         let day = by_day.entry(pair.forward_day).or_default();
         match day.get_mut(pair.instrument_id) {
             None => {
@@ -1148,7 +1169,7 @@ impl MarketRun {
             "n_tags": edges.map(|e| e.n_tags),
             "n_tags_in_fdr_family": edges.map(|e| e.n_tags_in_fdr_family),
             "fdr_families": edges.map(|e| &e.fdr_families),
-            "setup_rule": "scan-setup 태그 = 자기 FDR 가족 · 셋업 판정된(SCAN_SETUP_SCANNED) 후보만 두 집단에",
+            "setup_rule": "scan-setup·select_quality 태그 = 각자 FDR 가족 · 그 태그가 판정된 후보(관문 SCAN_SETUP_SCANNED / SELECT_QUALITY_JUDGED 있음 ∧ 그 태그 미판정 아님)만 두 집단에",
             "n_significant": edges.map(|e| e.n_significant),
             "blank_reason": self.blank_reason,
             "caveats": CAVEATS,
@@ -1263,21 +1284,27 @@ pub fn run_market(
         .iter()
         .map(|o| o.doc.tags.iter().map(|t| t.tag.clone()).collect())
         .collect();
+    let undecided: Vec<Vec<String>> = run
+        .observations
+        .iter()
+        .map(|o| o.doc.undecided.iter().map(|t| t.tag.clone()).collect())
+        .collect();
     let pairs: Vec<Pair<'_>> = run
         .observations
         .iter()
-        .zip(&tags)
+        .zip(tags.iter().zip(&undecided))
         .filter(|(o, _)| {
             matches!(
                 o.judged.outcome,
                 Outcome::Hit | Outcome::Miss | Outcome::Unknown
             )
         })
-        .filter_map(|(o, tags)| {
+        .filter_map(|(o, (tags, undecided))| {
             Some(Pair {
                 instrument_id: &o.doc.instrument_id,
                 forward_day: o.judged.forward_day?,
                 tags,
+                undecided,
                 hit: o.judged.outcome.hit(),
             })
         })
