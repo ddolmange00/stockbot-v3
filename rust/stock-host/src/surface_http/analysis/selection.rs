@@ -13,12 +13,12 @@
 //! * `ineligible` — the producer's `ineligible_bits`, split into its codes
 //!   ([`INELIGIBLE_CODES`], `stock_analysis::selection::Ineligible`).
 //! * a rule's `missing_reason` when its row is `MISSING` — the producer's own
-//!   branch order (`screen_inputs::select_rows`), read back from the run's
-//!   rows: outside the population (`eligible` 0) → `outside_population`; no
-//!   annual statement (no `fund_fiscal_year` row) → `no_annual_statement`; the
-//!   rule's financial input `MISSING` (`cash_quality` for ⓐ, `earn_yield` for
-//!   ⓑ) → `financial_input_missing`; else `no_score`. The lake row carries no
-//!   reason column, so this is the one place the words come from.
+//!   `rule_a_reason` / `rule_b_reason` row (rule `screen-inputs.2026-10-07.2`),
+//!   named through its table `stock_analysis::screen_inputs::SELECT_MISSING_REASONS`.
+//!   Nothing is re-derived here: a `MISSING` rule without a reason row (a run of
+//!   the rule before `.2`) is `unrecorded`, a code the table does not list is
+//!   `unlisted_reason_code` (its number in `missing_reason_code`), and a rule
+//!   without a row (or a value other than 1/0) is `not_produced`.
 //!
 //! The rows are keyed by symbol-master id: the symbol resolves through the
 //! committed KR master (provider `kis`, any venue, valid now), as the runner
@@ -32,6 +32,7 @@ use std::sync::{LazyLock, Mutex};
 
 use chrono::NaiveDate;
 use serde_json::{Value, json};
+use stock_analysis::screen_inputs::SELECT_MISSING_REASONS;
 use stock_analysis::selection::{Ineligible, SET_SELECT};
 use stock_domain::feature_rows::feature_rows;
 use stock_domain::lake::{
@@ -61,19 +62,26 @@ pub const INELIGIBLE_CODES: [(i64, &str); 5] = [
     (Ineligible::FACTOR, "factor_uncomputable"),
 ];
 
-/// The two rules: `(field, candidate tag, financial input)`.
+/// The two rules: `(field, candidate tag, its reason field)`.
 const RULES: [(&str, &str, &str); 2] = [
     (
         "rule_a_trend_cash",
         stock_strategy::candidate_tags::SELECT_QUALITY_TREND_CASH,
-        "cash_quality",
+        "rule_a_reason",
     ),
     (
         "rule_b_high_value",
         stock_strategy::candidate_tags::SELECT_QUALITY_HIGH_VALUE,
-        "earn_yield",
+        "rule_b_reason",
     ),
 ];
+
+/// A `MISSING` rule of a run written before the reason rows (module doc).
+pub const UNRECORDED: &str = "unrecorded";
+/// A reason code the producer's table does not list (module doc).
+pub const UNLISTED_REASON_CODE: &str = "unlisted_reason_code";
+/// A rule without a readable row (module doc).
+pub const NOT_PRODUCED: &str = "not_produced";
 
 /// The factor values shown as written (`STAT`).
 const FACTORS: [&str; 5] = [
@@ -375,30 +383,42 @@ fn block(run: &Run) -> Value {
             .map(|(_, code)| *code)
             .collect()
     });
-    let annual = value("fund_fiscal_year").is_some();
     let rules: Vec<Value> = RULES
         .iter()
         .zip(["pctile_a", "pctile_b"])
-        .map(|(&(field, tag, input), pctile)| {
+        .map(|(&(field, tag, reason_field), pctile)| {
             let verdict = match run.get(field) {
                 Some(Some(1.0)) => Some(true),
                 Some(Some(0.0)) => Some(false),
                 _ => None,
             };
-            let missing_reason = match (run.get(field), verdict) {
-                (_, Some(_)) => None,
-                (Some(None), None) if eligible != Some(true) => Some("outside_population"),
-                (Some(None), None) if !annual => Some("no_annual_statement"),
-                (Some(None), None) if value(input).is_none() => Some("financial_input_missing"),
-                (Some(None), None) => Some("no_score"),
+            // The producer's reason row, read as written (module doc).
+            let code = value(reason_field)
+                .filter(|v| v.fract() == 0.0)
+                .map(|v| v as i64);
+            let (missing_reason, missing_reason_code) = match (run.get(field), verdict) {
+                (_, Some(_)) => (None, None),
+                (Some(None), None) => match code {
+                    None => (Some(UNRECORDED), None),
+                    Some(code) => (
+                        Some(
+                            SELECT_MISSING_REASONS
+                                .iter()
+                                .find(|(c, _)| *c == code)
+                                .map_or(UNLISTED_REASON_CODE, |(_, name)| *name),
+                        ),
+                        Some(code),
+                    ),
+                },
                 // No row, or a value other than 1/0: a producer contract the block cannot read.
-                (_, None) => Some("not_produced"),
+                (_, None) => (Some(NOT_PRODUCED), None),
             };
             json!({
                 "id": field,
                 "tag": tag,
                 "verdict": verdict,
                 "missing_reason": missing_reason,
+                "missing_reason_code": missing_reason_code,
                 "pctile": value(pctile),
             })
         })
@@ -443,15 +463,19 @@ mod tests {
         }
     }
 
-    /// The bits split into codes; each `MISSING` rule gets the producer's own reason.
+    /// The bits split into codes; a `MISSING` rule names the producer's own reason row, a run
+    /// before the reason rows says so, an unlisted code is shown as unlisted with its number, and
+    /// a rule without a row is not produced — nothing is inferred from the other fields.
     #[test]
-    fn bits_and_missing_reasons_follow_the_producer() {
+    fn bits_and_missing_reasons_are_the_producers_rows() {
         let outside = block(&run(&[
             ("session", Some(20_261_006.0)),
             ("eligible", Some(0.0)),
             ("ineligible_bits", Some(f64::from(2 | 8))),
             ("rule_a_trend_cash", None),
+            ("rule_a_reason", Some(1.0)),
             ("rule_b_high_value", None),
+            ("rule_b_reason", Some(1.0)),
         ]));
         assert_eq!(outside["session"], "2026-10-06");
         assert_eq!(
@@ -459,40 +483,68 @@ mod tests {
             json!(["price_below_floor", "history_short"])
         );
         assert_eq!(outside["rules"][0]["missing_reason"], "outside_population");
+        assert_eq!(outside["rules"][0]["missing_reason_code"], 1);
         assert_eq!(outside["rules"][1]["verdict"], Value::Null);
 
-        let no_annual = block(&run(&[
+        // The reason row decides, not the other fields: eligible with a fiscal year and its
+        // input present, yet the producer said "no annual statement" — that is what is shown.
+        let stated = block(&run(&[
             ("eligible", Some(1.0)),
             ("ineligible_bits", Some(0.0)),
+            ("fund_fiscal_year", Some(2025.0)),
+            ("cash_quality", Some(1.0)),
             ("rule_a_trend_cash", None),
+            ("rule_a_reason", Some(2.0)),
             ("rule_b_high_value", None),
+            ("rule_b_reason", Some(9.0)),
         ]));
-        assert_eq!(no_annual["ineligible"], json!([]));
-        assert_eq!(
-            no_annual["rules"][0]["missing_reason"],
-            "no_annual_statement"
-        );
+        assert_eq!(stated["ineligible"], json!([]));
+        assert_eq!(stated["rules"][0]["missing_reason"], "no_annual_statement");
+        assert_eq!(stated["rules"][1]["missing_reason"], UNLISTED_REASON_CODE);
+        assert_eq!(stated["rules"][1]["missing_reason_code"], 9);
 
-        let input = block(&run(&[
+        // A run of rule .1: MISSING without a reason row is unrecorded, never a guess.
+        let old = block(&run(&[
+            ("eligible", Some(0.0)),
+            ("ineligible_bits", Some(2.0)),
+            ("rule_a_trend_cash", None),
+            ("rule_b_high_value", Some(0.0)),
+        ]));
+        assert_eq!(old["rules"][0]["missing_reason"], UNRECORDED);
+        assert_eq!(old["rules"][0]["missing_reason_code"], Value::Null);
+        assert_eq!(old["rules"][1]["missing_reason"], Value::Null);
+
+        let decided = block(&run(&[
             ("eligible", Some(1.0)),
             ("fund_fiscal_year", Some(2025.0)),
             ("fund_scope", Some(2.0)),
             ("cash_quality", Some(1.0)),
             ("earn_yield", None),
             ("rule_a_trend_cash", Some(1.0)),
-            ("rule_b_high_value", None),
             ("pctile_a", Some(0.04)),
         ]));
-        assert_eq!(input["rules"][0]["verdict"], true);
-        assert_eq!(input["rules"][0]["missing_reason"], Value::Null);
-        assert_eq!(input["rules"][0]["tag"], "SELECT_QUALITY_TREND_CASH");
-        assert_eq!(input["rules"][0]["pctile"], 0.04);
-        assert_eq!(
-            input["rules"][1]["missing_reason"],
-            "financial_input_missing"
-        );
-        assert_eq!(input["fund_scope"], "separate");
-        assert_eq!(input["factors"]["earn_yield"], Value::Null);
-        assert_eq!(input["authority"], "OBSERVATION_WEIGHT_0");
+        assert_eq!(decided["rules"][0]["verdict"], true);
+        assert_eq!(decided["rules"][0]["missing_reason"], Value::Null);
+        assert_eq!(decided["rules"][0]["tag"], "SELECT_QUALITY_TREND_CASH");
+        assert_eq!(decided["rules"][0]["pctile"], 0.04);
+        // No rule-b row at all.
+        assert_eq!(decided["rules"][1]["missing_reason"], NOT_PRODUCED);
+        assert_eq!(decided["fund_scope"], "separate");
+        assert_eq!(decided["factors"]["earn_yield"], Value::Null);
+        assert_eq!(decided["authority"], "OBSERVATION_WEIGHT_0");
+    }
+
+    /// Every code the producer's table lists reaches the block under its own name.
+    #[test]
+    fn every_producer_reason_code_is_named() {
+        assert_eq!(SELECT_MISSING_REASONS.len(), 4);
+        for (code, name) in SELECT_MISSING_REASONS {
+            let b = block(&run(&[
+                ("rule_a_trend_cash", None),
+                ("rule_a_reason", Some(code as f64)),
+            ]));
+            assert_eq!(b["rules"][0]["missing_reason"], name, "{code}");
+            assert_eq!(b["rules"][0]["missing_reason_code"], code);
+        }
     }
 }

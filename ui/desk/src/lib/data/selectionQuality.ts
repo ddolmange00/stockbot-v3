@@ -4,7 +4,7 @@
  * 조건·MISSING 사유는 서버가 낸 값이고, 화면은 점수·순위·판정을 만들지 않는다. 가중 0 관측(러너 후보 태그 → tag edge 측정)이라
  * 선정·진입·사이징에 쓰이지 않는다.
  */
-import { boolOrNull, dateOrNull, has, list, num, numOrNull, obj, oneOf, oneOfOrNull, str, strOrNull, timeOrNull } from './guard';
+import { boolOrNull, dateOrNull, has, list, num, numOrNull, obj, oneOf, oneOfOrNull, opt, str, strOrNull, timeOrNull } from './guard';
 
 export const SELECT_RULE_IDS = ['rule_a_trend_cash', 'rule_b_high_value'] as const;
 export const SELECT_FACTORS = ['near_high', 'trend_tpl', 'cash_quality', 'earn_yield', 'adv20_research'] as const;
@@ -15,7 +15,10 @@ export interface SelectionRule {
   tag: string;
   /** 1 = true · 0 = false · MISSING = null(사유 = missingReason). */
   verdict: boolean | null;
+  /** 생산자 사유 행의 이름(SELECT_MISSING_REASONS) · unrecorded = 이전 판본이라 사유 행 없음 · unlisted_reason_code · not_produced. */
   missingReason: string | null;
+  /** 생산자 사유 코드 원값(1~4, 표에 없는 코드 포함) — 사유 행이 없으면 null. */
+  missingReasonCode: number | null;
   /** 규칙 점수 내림차순 백분위(낮을수록 좋음, 상위 10% = 0.10 이하). */
   pctile: number | null;
 }
@@ -64,6 +67,7 @@ export function parseSelectionQuality(value: unknown, path: string): SelectionQu
         tag: str(has(r, 'tag', rp), `${rp}.tag`),
         verdict: boolOrNull(has(r, 'verdict', rp), `${rp}.verdict`),
         missingReason: strOrNull(has(r, 'missing_reason', rp), `${rp}.missing_reason`),
+        missingReasonCode: numOrNull(opt(r, 'missing_reason_code'), `${rp}.missing_reason_code`),
         pctile: numOrNull(has(r, 'pctile', rp), `${rp}.pctile`),
       };
     }),

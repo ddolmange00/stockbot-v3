@@ -1,7 +1,7 @@
 //! The 재무 tab's `selection_quality` block (`surface_http/analysis/selection.rs`,
 //! `STRATEGY.md` §3-2a, PLAN STR-30): the producer's `scrin_select` run of one
-//! KR instrument as written — the latest run whole, the bits and `MISSING`
-//! reasons in the producer's words, a later run replacing the block from its
+//! KR instrument as written — the latest run whole, the bits split, a `MISSING`
+//! rule named by its own reason row (unrecorded before them), a later run replacing the block from its
 //! commit on — and a blank with its reason for US, an unresolved symbol and no
 //! run.
 
@@ -139,6 +139,7 @@ fn the_selection_block_is_the_producers_latest_run_or_says_why() {
             (hynix, "fund_scope", Some(2.0)),
             (hynix, "pctile_a", None),
             (hynix, "rule_a_trend_cash", None),
+            (hynix, "rule_a_reason", Some(3.0)),
             (hynix, "pctile_b", Some(0.5)),
             (hynix, "rule_b_high_value", Some(0.0)),
             // Outside the population: under ₩1,000 and a short history.
@@ -146,7 +147,9 @@ fn the_selection_block_is_the_producers_latest_run_or_says_why() {
             (small, "eligible", Some(0.0)),
             (small, "ineligible_bits", Some(f64::from(2 | 8))),
             (small, "rule_a_trend_cash", None),
+            (small, "rule_a_reason", Some(1.0)),
             (small, "rule_b_high_value", None),
+            (small, "rule_b_reason", Some(1.0)),
         ],
     );
 
@@ -161,9 +164,9 @@ fn the_selection_block_is_the_producers_latest_run_or_says_why() {
         sam_block["rules"],
         json!([
             {"id": "rule_a_trend_cash", "tag": "SELECT_QUALITY_TREND_CASH", "verdict": true,
-             "missing_reason": null, "pctile": 0.06},
+             "missing_reason": null, "missing_reason_code": null, "pctile": 0.06},
             {"id": "rule_b_high_value", "tag": "SELECT_QUALITY_HIGH_VALUE", "verdict": false,
-             "missing_reason": null, "pctile": 0.32},
+             "missing_reason": null, "missing_reason_code": null, "pctile": 0.32},
         ])
     );
     assert_eq!(
@@ -234,8 +237,10 @@ fn the_selection_block_is_the_producers_latest_run_or_says_why() {
     );
     let (rerun, _, _) = read(root, "KR", "005930");
     assert_eq!(rerun["rules"][0]["verdict"], false);
-    // No annual-statement row in this run: its rule ⓑ reads as the producer's branch.
-    assert_eq!(rerun["rules"][1]["missing_reason"], "no_annual_statement");
+    // A run of rule .1 (no reason rows): rule ⓑ MISSING is unrecorded, never re-derived —
+    // though this run also has no fiscal-year row, "no annual statement" is not guessed.
+    assert_eq!(rerun["rules"][1]["missing_reason"], "unrecorded");
+    assert_eq!(rerun["rules"][1]["missing_reason_code"], Value::Null);
     assert_eq!(rerun["factors"]["near_high"], Value::Null);
     assert_eq!(rerun["fund_scope"], Value::Null);
 }

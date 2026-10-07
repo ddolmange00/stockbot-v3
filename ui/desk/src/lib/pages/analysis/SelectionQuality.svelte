@@ -20,8 +20,12 @@
 
   const pct = (v: number | null, digits = 1) => (v === null ? '—' : `${(v * 100).toFixed(digits)}%`);
   const flag = (v: number | null) => (v === 1 ? '충족' : v === 0 ? '미충족' : numberText(v));
-  const verdictText = (v: boolean | null, reason: string | null) =>
-    v === true ? '상위 10% 안' : v === false ? '상위 10% 밖' : `판정 불가 · ${say('selectMissing', reason, '사유 없음')}`;
+  const verdictText = (v: boolean | null, reason: string | null, code: number | null) =>
+    v === true
+      ? '상위 10% 안'
+      : v === false
+        ? '상위 10% 밖'
+        : `판정 불가 · ${say('selectMissing', reason, '사유 없음')}${reason === 'unlisted_reason_code' && code !== null ? ` ${code}` : ''}`;
 </script>
 
 <Section id="fin-select" eyebrow="SELECTION · 관측" title="선정 품질 축">
@@ -36,7 +40,7 @@
         <div>
           <dt>{RULE_LABEL[r.id]}</dt>
           <dd class:hit={r.verdict === true} class:unseen={r.verdict === null}>
-            {verdictText(r.verdict, r.missingReason)}{#if r.pctile !== null}<span class="tnum dim"> · 백분위 {pct(r.pctile)}</span>{/if}
+            {verdictText(r.verdict, r.missingReason, r.missingReasonCode)}{#if r.pctile !== null}<span class="tnum dim"> · 백분위 {pct(r.pctile)}</span>{/if}
           </dd>
         </div>
       {/each}

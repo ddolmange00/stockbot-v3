@@ -2590,13 +2590,15 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     READY: '판정함',
     NOT_READY: '판정 안 함',
   },
-  /** §3-2a 선정 품질 규칙이 MISSING 인 까닭(서버 `selection_quality.rules[].missing_reason` — 생산자 판정 순서 그대로). */
+  /** §3-2a 선정 품질 규칙이 MISSING 인 까닭(서버 `selection_quality.rules[].missing_reason` — 생산자 사유 행 rule_a_reason·rule_b_reason 그대로). */
   selectMissing: {
     outside_population: '모집단 밖',
     no_annual_statement: '공개된 연간 재무 없음',
     financial_input_missing: '규칙의 재무 입력 없음',
     no_score: '점수 계산 불가',
     not_produced: '규칙 행 없음',
+    unrecorded: '사유 미기록 (이전 판본)',
+    unlisted_reason_code: '생산자 표에 없는 사유 코드',
   },
   /** §3-2a 모집단 탈락 조건(서버 `selection_quality.ineligible` — 생산자 ineligible_bits 를 나눈 것). */
   selectIneligible: {
