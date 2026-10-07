@@ -10,6 +10,7 @@ pub mod legacy_import;
 pub mod local;
 pub mod observability;
 pub mod packages;
+pub mod readiness_probe;
 pub mod recovery;
 pub mod research;
 pub mod research_run;

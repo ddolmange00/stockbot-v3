@@ -76,7 +76,8 @@ use stock_domain::scenario::Horizon;
 use stock_domain::time::{Clock, OrderingKey, Pit4};
 use stock_execution::{AccountKey, IntentId, LotId, StrategyId, StrategyIntent};
 use stock_host::composition::scan::{
-    EntryIntentDraft, ScanError, ScanOutput, ScanRuntime, ScanSnapshot, ScenarioAttach,
+    CapabilityReadiness, EntryIntentDraft, PackageReadiness, ReadinessAge, ScanError, ScanOutput,
+    ScanRuntime, ScanSnapshot, ScenarioAttach,
 };
 use stock_host::composition::{
     Admission, Admitted, BarRejected, BarStore, BootDocument, BootInputs, CalendarInput,
@@ -3594,8 +3595,17 @@ impl Desk {
     }
 
     fn decide(&mut self, now: i64) -> Vec<ScanOutput> {
+        let view = self.view(now);
+        self.scan
+            .on_view(&view, &self.bars, &mut self.seq, pit(now))
+            .expect("scanned")
+    }
+
+    /// The next view at `now`: the facts recorded so far, every capability
+    /// `HEALTHY` and observed at its fact's own instant.
+    fn view(&mut self, now: i64) -> TruthView {
         self.delivery += 1;
-        let view = TruthView {
+        TruthView {
             market: MarketId::Kr,
             instrument: INSTRUMENT.to_string(),
             delivery_seq: self.delivery,
@@ -3623,10 +3633,25 @@ impl Desk {
                 })
                 .collect(),
             facts: self.facts.clone(),
-        };
-        self.scan
+        }
+    }
+
+    /// The S04 package's readiness on the next view at `now`, and the row a
+    /// decision on that same view writes (`None` = it wrote none).
+    fn readiness_and_row(&mut self, now: i64) -> (PackageReadiness, Option<NoTradeRecord>) {
+        let view = self.view(now);
+        let mut packages = self.scan.readiness(&view, &self.bars, pit(now));
+        assert_eq!(packages.len(), 1, "{packages:?}");
+        let package = packages.remove(0);
+        let outputs = self
+            .scan
             .on_view(&view, &self.bars, &mut self.seq, pit(now))
-            .expect("scanned")
+            .expect("scanned");
+        let row = outputs.iter().find_map(|output| match output {
+            ScanOutput::NoTrade(record) => Some(record.as_ref().clone()),
+            _ => None,
+        });
+        (package, row)
     }
 
     /// The one row a decision at `now` writes.
@@ -4050,4 +4075,231 @@ fn a_breakout_back_under_its_trigger_weakens_and_never_invalidates() {
     assert!(weakened(&second).is_empty(), "{second:?}");
     assert!(world.scan.candidates().get(&id).expect("record").is_open());
     assert_eq!(world.entry(&id), Some(EntryState::Watch));
+}
+
+// ── readiness: the report reads the decision's own judgement ────────────────
+
+fn capability_line<'a>(package: &'a PackageReadiness, id: &str) -> &'a CapabilityReadiness {
+    package
+        .capabilities
+        .iter()
+        .find(|line| line.capability == id)
+        .unwrap_or_else(|| panic!("{id} is declared: {package:?}"))
+}
+
+/// The `blocked required capabilities:` list a held row names, as
+/// `(capability, quality)` pairs.
+fn held_pairs(row: &NoTradeRecord) -> Vec<(String, String)> {
+    row.missing_condition()
+        .and_then(|text| text.strip_prefix("blocked required capabilities: "))
+        .unwrap_or_else(|| panic!("not a held row: {row:?}"))
+        .split(", ")
+        .map(|pair| {
+            let (id, quality) = pair.split_once('=').expect("capability=QUALITY");
+            (id.to_string(), quality.to_string())
+        })
+        .collect()
+}
+
+/// A missing required capability: the readiness report blocks new entries on
+/// it with its quality, exactly the list the decision on the same view holds
+/// `DATA_NOT_READY` on; once it arrives, the report is clear and the same
+/// decision reads the guards.
+#[test]
+fn readiness_blocks_on_a_missing_required_capability_as_the_decision_does() {
+    let calendar = kr_crafted();
+    let close = kst("2026-09-29", 15, 30);
+    let mut desk = Desk::new(
+        &crafted(with_activity),
+        calendar.clone(),
+        kst("2026-09-29", 9, 0),
+    );
+    desk.bar(
+        Timeframe::W1,
+        close_of(calendar.as_ref(), Timeframe::W1, "2026-09-25"),
+    );
+    desk.bar(
+        Timeframe::D1,
+        close_of(calendar.as_ref(), Timeframe::D1, "2026-09-28"),
+    );
+    desk.zones(kst("2026-09-29", 10, 0));
+    for timeframe in [Timeframe::H1, Timeframe::M30, Timeframe::M15] {
+        desk.bar(timeframe, kst("2026-09-29", 10, 0));
+    }
+    let now = kst("2026-09-29", 10, 5);
+    assert!(now < close);
+
+    let (package, row) = desk.readiness_and_row(now);
+    assert_eq!(package.blocked, ["SESSION.ACTIVITY"]);
+    assert!(package.steps);
+    assert_eq!(package.on_required_missing, "HOLD_NEW_ENTRY");
+    let activity = capability_line(&package, "SESSION.ACTIVITY");
+    assert!(activity.required && !activity.available);
+    assert_eq!(activity.quality, "MISSING");
+    assert_eq!(activity.age, ReadinessAge::NoState);
+    assert_eq!(activity.view_quality, None);
+    let row = row.expect("a held row");
+    assert_eq!(row.reasons(), [NoTradeReason::DataNotReady]);
+    let reported: Vec<(String, String)> = package
+        .capabilities
+        .iter()
+        .filter(|line| line.required && !line.available)
+        .map(|line| (line.capability.clone(), line.quality.clone()))
+        .collect();
+    assert_eq!(held_pairs(&row), reported);
+
+    desk.activity(kst("2026-09-29", 10, 5), Some(kst("2026-09-29", 9, 0)));
+    let (package, row) = desk.readiness_and_row(kst("2026-09-29", 10, 6));
+    assert!(package.blocked.is_empty(), "{package:?}");
+    let activity = capability_line(&package, "SESSION.ACTIVITY");
+    assert!(activity.available);
+    assert_eq!(activity.age, ReadinessAge::Session { ns: MINUTE });
+    assert_decided(&row.expect("a decided row"));
+}
+
+/// A missing optional capability (`SECTOR_RS.MAP`, which no route binds here)
+/// degrades and never blocks: the report lists it under `degraded_optional`
+/// with the package's `on_optional_missing`, and the decision on the same
+/// view reads the guards.
+#[test]
+fn readiness_degrades_but_never_blocks_on_a_missing_optional_capability() {
+    let calendar = kr_crafted();
+    let mut desk = Desk::new(&crafted(|_| {}), calendar.clone(), kst("2026-09-29", 9, 0));
+    desk.bar(
+        Timeframe::W1,
+        close_of(calendar.as_ref(), Timeframe::W1, "2026-09-25"),
+    );
+    desk.bar(
+        Timeframe::D1,
+        close_of(calendar.as_ref(), Timeframe::D1, "2026-09-28"),
+    );
+    desk.zones(kst("2026-09-29", 10, 0));
+    for timeframe in [Timeframe::H1, Timeframe::M30, Timeframe::M15] {
+        desk.bar(timeframe, kst("2026-09-29", 10, 0));
+    }
+
+    let (package, row) = desk.readiness_and_row(kst("2026-09-29", 10, 5));
+    assert!(package.blocked.is_empty(), "{package:?}");
+    assert_eq!(package.degraded_optional, ["SECTOR_RS.MAP"]);
+    assert_eq!(package.on_optional_missing, "DEGRADE_GRADE");
+    let sector = capability_line(&package, "SECTOR_RS.MAP");
+    assert!(!sector.required && !sector.available);
+    assert_eq!(sector.quality, "MISSING");
+    assert!(
+        package
+            .capabilities
+            .iter()
+            .filter(|line| line.required)
+            .all(|line| line.available && line.quality == "HEALTHY"),
+        "{package:?}"
+    );
+    assert_decided(&row.expect("a decided row"));
+}
+
+/// Stale is not ready: Friday's daily close ages in session time only — 65
+/// minutes at Monday 10:05 over the weekend, available — and with Monday's
+/// bar missing it is available at Tuesday 12:15 (585 minutes, the budget)
+/// and `STALE`, blocked, one nanosecond later, as the decision holds.
+#[test]
+fn readiness_reports_a_stale_daily_bar_as_blocked_and_a_weekend_as_no_age() {
+    let calendar = kr_crafted();
+    let friday_close = close_of(calendar.as_ref(), Timeframe::D1, "2026-09-25");
+    let mut desk = Desk::new(
+        &crafted(|_| {}),
+        calendar.clone(),
+        kst("2026-09-25", 15, 40),
+    );
+    desk.bar(
+        Timeframe::W1,
+        close_of(calendar.as_ref(), Timeframe::W1, "2026-09-25"),
+    );
+    desk.bar(Timeframe::D1, friday_close);
+    desk.zones(friday_close);
+    for timeframe in [Timeframe::H1, Timeframe::M30, Timeframe::M15] {
+        desk.bar(timeframe, kst("2026-09-28", 10, 0));
+    }
+    let (package, _) = desk.readiness_and_row(kst("2026-09-28", 10, 5));
+    let daily = capability_line(&package, "OHLCV.D1");
+    assert!(daily.available);
+    assert_eq!(daily.age, ReadinessAge::Session { ns: 65 * MINUTE });
+
+    desk.zones(kst("2026-09-29", 12, 15));
+    desk.bar(Timeframe::H1, kst("2026-09-29", 12, 0));
+    desk.bar(Timeframe::M30, kst("2026-09-29", 12, 0));
+    desk.bar(Timeframe::M15, kst("2026-09-29", 12, 15));
+    let at_budget = kst("2026-09-29", 12, 15);
+    let (package, _) = desk.readiness_and_row(at_budget);
+    assert!(package.blocked.is_empty(), "{package:?}");
+    assert_eq!(
+        capability_line(&package, "OHLCV.D1").age,
+        ReadinessAge::Session { ns: 585 * MINUTE }
+    );
+
+    let (package, row) = desk.readiness_and_row(at_budget + 1);
+    assert_eq!(package.blocked, ["OHLCV.D1"]);
+    let daily = capability_line(&package, "OHLCV.D1");
+    assert!(!daily.available);
+    assert_eq!(daily.quality, "STALE");
+    assert_eq!(daily.view_quality.as_deref(), Some("HEALTHY"));
+    assert_held(&row.expect("a held row"), Quality::Stale, "OHLCV.D1=STALE");
+}
+
+/// Before the open the trigger lane of the last session has aged nothing, and
+/// a session activity of that session is `PRIOR_SESSION` — `STALE`, blocked —
+/// never ready before the session's own tape; on a day the calendar does not
+/// know nothing is available.
+#[test]
+fn readiness_before_the_open_and_on_an_unknown_day_is_never_filled() {
+    let calendar = kr_crafted();
+    let mut desk = Desk::new(
+        &crafted(with_activity),
+        calendar.clone(),
+        kst("2026-09-28", 15, 0),
+    );
+    desk.bar(
+        Timeframe::W1,
+        close_of(calendar.as_ref(), Timeframe::W1, "2026-09-25"),
+    );
+    desk.bar(
+        Timeframe::D1,
+        close_of(calendar.as_ref(), Timeframe::D1, "2026-09-25"),
+    );
+    desk.zones(kst("2026-09-28", 15, 30));
+    for timeframe in [Timeframe::H1, Timeframe::M30, Timeframe::M15] {
+        desk.bar(timeframe, kst("2026-09-28", 15, 30));
+    }
+    desk.activity(kst("2026-09-28", 15, 30), Some(kst("2026-09-28", 9, 0)));
+
+    let (package, _) = desk.readiness_and_row(kst("2026-09-29", 8, 55));
+    assert_eq!(package.blocked, ["SESSION.ACTIVITY"]);
+    let activity = capability_line(&package, "SESSION.ACTIVITY");
+    assert_eq!(activity.age, ReadinessAge::PriorSession);
+    assert_eq!(activity.quality, "STALE");
+    let trigger = capability_line(&package, "OHLCV.M15");
+    assert!(trigger.available);
+    assert_eq!(trigger.age, ReadinessAge::Session { ns: 0 });
+
+    // A day the calendar does not know: no session-time age reaches it — the
+    // daily bar is `MISSING` of unknown age, the trigger lane `STALE` (a
+    // session it knows opened since), and nothing is available.
+    let unknown = kst("2026-11-02", 10, 0);
+    let (package, _) = desk.readiness_and_row(unknown);
+    let daily = capability_line(&package, "OHLCV.D1");
+    assert_eq!(daily.age, ReadinessAge::Unknown);
+    assert_eq!(daily.quality, "MISSING");
+    for line in package.capabilities.iter().filter(|line| line.required) {
+        assert!(!line.available, "{line:?}");
+        assert!(
+            matches!(line.quality.as_str(), "MISSING" | "STALE"),
+            "{line:?}"
+        );
+    }
+    assert_eq!(
+        package.blocked.len(),
+        package
+            .capabilities
+            .iter()
+            .filter(|line| line.required)
+            .count()
+    );
 }

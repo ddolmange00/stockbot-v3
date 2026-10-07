@@ -66,6 +66,10 @@ def main(argv: list[str] | None = None) -> int:
         help=f"패키지 요구 절이 읽는 패키지(ID@VERSION 또는 strategy.toml, 여러 번) — 기본 {', '.join(DEFAULT_PACKAGES)}",
     )
     p.add_argument("--no-package", action="store_true", help="패키지 요구 절 없이(가동 생산자 축만)")
+    p.add_argument("--readiness-bin", default=None,
+                   help="패키지 준비도 탐침(stock-research) — 옵트인: 주지 않으면 not_measured(보통 C:\\stock\\bin\\stock-research.exe)")
+    p.add_argument("--readiness-scratch", default=None,
+                   help="탐침 상태 폴더를 만들 곳(끝나면 지움) — 기본 시스템 임시 폴더")
     p.add_argument("--learning-dir", default=None, help="미지정=시장별 기본")
     p.add_argument("--out-dir", default=None, help="산출 디렉터리 오버라이드(미지정=<learning>/data_completeness)")
     p.add_argument("--dry-run", action="store_true", help="파일을 쓰지 않고 요약만 출력")
@@ -79,7 +83,11 @@ def main(argv: list[str] | None = None) -> int:
         ((Path(args.runtime_state), [Path(c) for c in args.shadow_config]),)
         if args.runtime_state else ()
     )
-    probe = StockcoreProbe(Path(args.lake_root), Path(args.features_root), deployments)
+    probe = StockcoreProbe(
+        Path(args.lake_root), Path(args.features_root), deployments,
+        readiness_bin=Path(args.readiness_bin) if args.readiness_bin else None,
+        readiness_scratch=Path(args.readiness_scratch) if args.readiness_scratch else None,
+    )
     packages = () if args.no_package else tuple(args.package or DEFAULT_PACKAGES)
     report = build_data_completeness(market=args.market, sessions=args.sessions, probe=probe, packages=packages)
     if not args.dry_run:

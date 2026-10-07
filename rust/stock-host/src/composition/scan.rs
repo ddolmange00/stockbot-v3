@@ -800,6 +800,96 @@ impl ScanRuntime {
             .map(|(strategy_id, package)| (strategy_id.as_str(), &package.ir))
     }
 
+    /// Every loaded package's data contract judged on `view` at `at`, by the
+    /// judgement a decision on that view takes (module doc, "Readiness"): the
+    /// same ages, warmups and gate — nothing decided, nothing changed. A read
+    /// for reports (`stock-research readiness`); the decision path does not
+    /// call it.
+    pub fn readiness(&self, view: &TruthView, bars: &BarStore, at: Pit4) -> Vec<PackageReadiness> {
+        let context = Context {
+            view,
+            bars,
+            calendar: bars.calendar(view.market),
+            at,
+            families: &self.families,
+        };
+        let mut out = Vec::with_capacity(self.packages.len());
+        for (strategy_id, package) in &self.packages {
+            let judgement = Judgement::judge(package, &context);
+            let contract = &package.ir.data_contract;
+            let declared = contract
+                .required
+                .iter()
+                .map(|requirement| (requirement, true))
+                .chain(
+                    contract
+                        .optional
+                        .iter()
+                        .map(|requirement| (requirement, false)),
+                );
+            let mut capabilities = Vec::with_capacity(package.requirements.len());
+            for (requirement, required) in declared {
+                let id = &requirement.capability;
+                let Ok(judged) = judgement.get(id) else {
+                    continue;
+                };
+                let quality = judgement
+                    .requirement_quality(id)
+                    .unwrap_or(Quality::Missing);
+                let available = if required {
+                    !judgement.blocked.contains(id)
+                } else {
+                    !judgement.degraded_optional.contains(id)
+                };
+                let fact = view.facts.get(id);
+                capabilities.push(CapabilityReadiness {
+                    capability: id.as_str().to_owned(),
+                    required,
+                    available,
+                    quality: quality.code().to_owned(),
+                    view_quality: view
+                        .capabilities
+                        .get(id)
+                        .map(|state| state.quality.code().to_owned()),
+                    warm: judged.warm,
+                    observations: judged.observations,
+                    warmup_bars: requirement.warmup_bars,
+                    max_staleness_ms: requirement.max_staleness_ms,
+                    age: ReadinessAge::of(judged.age),
+                    fact_route: fact.map(|f| f.route.clone()),
+                    fact_provider: fact.map(|f| f.provider.to_string()),
+                    fact_occurred_at_ns: fact.map(|f| f.occurred_at_ns),
+                });
+            }
+            let not_ready = match (&package.readiness, package.runtime_state) {
+                (Readiness::Ready(_), RuntimeState::Active) => None,
+                (Readiness::Ready(_), state) => Some(format!("runtime state {state:?}")),
+                (Readiness::NotReady(reason), _) => Some(reason.clone()),
+                (Readiness::Retired, _) => Some("RETIRED".to_owned()),
+            };
+            out.push(PackageReadiness {
+                strategy_id: strategy_id.clone(),
+                version: package.ir.identity.version.clone(),
+                steps: package.steps().is_some(),
+                not_ready,
+                on_required_missing: contract.unknown_policy.on_required_missing.clone(),
+                on_optional_missing: contract.unknown_policy.on_optional_missing.clone(),
+                blocked: judgement
+                    .blocked
+                    .iter()
+                    .map(|c| c.as_str().to_owned())
+                    .collect(),
+                degraded_optional: judgement
+                    .degraded_optional
+                    .iter()
+                    .map(|c| c.as_str().to_owned())
+                    .collect(),
+                capabilities,
+            });
+        }
+        out
+    }
+
     /// The latest Family [`ScanRuntime::on_family`] took for `instrument`.
     pub fn family(&self, instrument: &str) -> Option<&FamilyFact> {
         self.families.get(instrument)
@@ -1859,6 +1949,102 @@ fn family_refusal(
 
 // ── readiness ────────────────────────────────────────────────────────────────
 
+/// A capability's age as the gate measured it (module doc, "Readiness"), as
+/// [`ScanRuntime::readiness`] reports it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ReadinessAge {
+    /// The view carries no state for the capability.
+    NoState,
+    /// Regular-session time from the capability's instant to the decision
+    /// instant.
+    Session {
+        /// Nanoseconds.
+        ns: i64,
+    },
+    /// Intraday or session-scoped data from before the decision's session.
+    PriorSession,
+    /// The capability's instant is after the decision instant.
+    Future,
+    /// Not measurable (no calendar, a day the calendar does not know, a
+    /// `SESSION.ACTIVITY` fact without a readable session).
+    Unknown,
+}
+
+impl ReadinessAge {
+    const fn of(age: Option<Age>) -> ReadinessAge {
+        match age {
+            None => ReadinessAge::NoState,
+            Some(Age::Session(ns)) => ReadinessAge::Session { ns },
+            Some(Age::PriorSession) => ReadinessAge::PriorSession,
+            Some(Age::Future) => ReadinessAge::Future,
+            Some(Age::Unknown) => ReadinessAge::Unknown,
+        }
+    }
+}
+
+/// One declared capability of one package, judged on one view exactly as the
+/// package's decision judges it (module doc, "Readiness").
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct CapabilityReadiness {
+    /// The capability id.
+    pub capability: String,
+    /// `data_contract.required` (else `optional`).
+    pub required: bool,
+    /// The gate's verdict: a required capability not blocked, an optional one
+    /// not degraded.
+    pub available: bool,
+    /// The judged quality with warmup folded in (short of it = `MISSING`):
+    /// what a blocked condition names.
+    pub quality: String,
+    /// The view's own state quality before ageing; `None` = no state.
+    pub view_quality: Option<String>,
+    /// `observations >= warmup_bars`.
+    pub warm: bool,
+    /// What the warmup is counted against: completed bars of the lane for
+    /// `OHLCV.<TF>`; for a producer-derived capability `u32::MAX` once the view
+    /// carries its fact and 0 before.
+    pub observations: u32,
+    /// The requirement's `warmup_bars`.
+    pub warmup_bars: u32,
+    /// The requirement's `max_staleness_ms`.
+    pub max_staleness_ms: u64,
+    /// The age the gate measured.
+    pub age: ReadinessAge,
+    /// The fact the view carries for the capability: its route.
+    pub fact_route: Option<String>,
+    /// Its provider.
+    pub fact_provider: Option<String>,
+    /// Its `occurred_at_ns`.
+    pub fact_occurred_at_ns: Option<i64>,
+}
+
+/// One package's data contract judged on one view (module doc,
+/// "Readiness") — [`ScanRuntime::readiness`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PackageReadiness {
+    /// The strategy.
+    pub strategy_id: String,
+    /// Its version.
+    pub version: String,
+    /// The package steps (`ACTIVE` and ready): only then does its gate decide.
+    pub steps: bool,
+    /// Why it does not step, when it does not.
+    pub not_ready: Option<String>,
+    /// `unknown_policy.on_required_missing`, verbatim.
+    pub on_required_missing: String,
+    /// `unknown_policy.on_optional_missing`, verbatim.
+    pub on_optional_missing: String,
+    /// Required capabilities that are not available, in contract order: a
+    /// non-empty list is `DATA_NOT_READY` for every new entry of the package.
+    pub blocked: Vec<String>,
+    /// Optional capabilities that are not available, in contract order: never
+    /// a block.
+    pub degraded_optional: Vec<String>,
+    /// Every declared capability, required first, in contract order.
+    pub capabilities: Vec<CapabilityReadiness>,
+}
+
 /// A capability's age at the decision instant (module doc, "Readiness").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Age {
@@ -1908,6 +2094,10 @@ struct Judged {
     quality: Quality,
     /// `observations >= warmup_bars` ([`observations`]).
     warm: bool,
+    /// [`observations`], as the gate counted it.
+    observations: u32,
+    /// The capability's age at the decision instant; `None` without a state.
+    age: Option<Age>,
 }
 
 /// A package's data contract judged on one view (module doc, "Readiness").
@@ -1915,6 +2105,9 @@ struct Judgement {
     judged: BTreeMap<CapabilityId, Judged>,
     /// Required capabilities that are not available, in contract order.
     blocked: Vec<CapabilityId>,
+    /// Optional capabilities that are not available, in contract order: never
+    /// a block (module doc, "Readiness"), a line of the readiness report.
+    degraded_optional: Vec<CapabilityId>,
 }
 
 impl Judgement {
@@ -1935,6 +2128,8 @@ impl Judgement {
                     Judged {
                         quality: Quality::Missing,
                         warm,
+                        observations: counted,
+                        age: None,
                     },
                 );
                 continue;
@@ -1952,6 +2147,8 @@ impl Judgement {
                 Judged {
                     quality: worse_of(state.quality, age.quality(requirement.max_staleness_ms)),
                     warm,
+                    observations: counted,
+                    age: Some(age),
                 },
             );
             states.insert(
@@ -1967,6 +2164,7 @@ impl Judgement {
         Judgement {
             judged,
             blocked: gate.blocked,
+            degraded_optional: gate.degraded_optional,
         }
     }
 

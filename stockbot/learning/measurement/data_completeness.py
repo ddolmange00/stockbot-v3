@@ -35,6 +35,13 @@
 ``package`` 블록은 패키지 원문·러너 레지스트리의 실제 활성 집합(``runtime_active``)·세션별 판정
 (``COMPLETE``/``GAP``/``UNKNOWN``)을 담는다.
 
+``package.readiness`` (2026-10-08) 는 "이 패키지가 최근 완료 세션에 신규 진입을 할 수 있었나"를 러너 자신의
+판정으로 답한다: Rust ``stock-research readiness`` 가 배포 설정으로 러너를 새 상태 폴더에 부팅해 그 세션 개장
+5분 전의 유니버스 종목마다 capability 준비도를 내고(``scan.rs`` "Readiness" 와 같은 판정), 여기서는 그것을
+패키지 × capability(READY/NOT_READY · 사유 · 첫 결손의 원천과 세션 · HOLD_NEW_ENTRY/DEGRADE_GRADE)와 종목 수
+(진입 가능·차단·테이프 대기·모름)로 접는다(:mod:`~stockbot.learning.measurement.package_readiness`).
+``summary.package_readiness`` 는 그 요약이다. 탐침이 없거나 실패하면 ``not_measured`` + 사유 — 0 이 아니다.
+
 ## 정직성 규율 (원칙 D — 0 강등 금지)
 
 * ``absent_data`` — 잴 자리는 있는데 창 안에서 한 번도 안 찼다.
@@ -61,6 +68,7 @@ from pathlib import Path
 from typing import Any, Protocol
 from zoneinfo import ZoneInfo
 
+from stockbot.learning.measurement import package_readiness as readiness
 from stockbot.learning.measurement.package_requirements import (
     QUOTES_DATASET,
     TAPE_DATASET,
@@ -283,6 +291,10 @@ class LakeProbe(Protocol):
 
     def halted(self, market: str, start: str, end: str, instruments: frozenset[str]) -> dict[str, set[str]] | None: ...
 
+    def package_readiness(
+        self, market: str, at: datetime, packages: Sequence[Package],
+    ) -> Mapping[str, Any] | None: ...
+
 
 def _utc_day(ts_ns: int) -> str:
     return datetime.fromtimestamp(ts_ns / _NS, UTC).date().isoformat()
@@ -305,6 +317,10 @@ class StockcoreProbe:
     lake_root: Path
     features_root: Path
     deployments: Sequence[tuple[Path, Sequence[Path]]] = ()
+    #: Rust 준비도 탐침(``stock-research``) — None 이면 탐침을 돌리지 않는다(옵트인, 측정 안 됨 + 사유).
+    readiness_bin: Path | None = None
+    #: 탐침의 새 상태 폴더를 만들 곳(끝나면 지운다) — None 이면 시스템 임시 폴더. ``data/`` 를 주지 않는다.
+    readiness_scratch: Path | None = None
     _no_trade: dict[tuple[str, str, str, frozenset[str]], dict[str, set[str]]] = field(
         default_factory=dict, init=False, repr=False
     )
@@ -464,6 +480,31 @@ class StockcoreProbe:
         if key not in self._no_trade:
             self.d1_volumes(market, start, end, instruments)
         return self._no_trade.get(key, {})
+
+    def package_readiness(
+        self, market: str, at: datetime, packages: Sequence[Package],
+    ) -> Mapping[str, Any] | None:
+        """``stock-research readiness`` — 배포 설정 하나로 러너를 새 상태 폴더에 부팅해 ``at`` 의 판정.
+        배포 인자가 없으면 None(측정 안 함), 탐침이 없거나 실패하면 예외(사유는 호출자가 적는다)."""
+        configs = [Path(c) for _state, cs in self.deployments for c in cs]
+        if not configs:
+            return None
+        if len(configs) != 1:
+            raise ValueError(f"배포 설정이 {len(configs)}개 — 탐침은 설정 하나로 러너 하나를 부팅한다")
+        if self.readiness_bin is None:
+            # 옵트인(리드 2026-10-08): 전 유니버스 부팅의 release 빌드 시간·메모리를 재기 전에는 매일 예약 실행이
+            # 러너 옆에서 탐침을 돌리지 않는다 — `--readiness-bin` 을 준 실행만 판정한다.
+            raise RuntimeError(
+                f"준비도 탐침은 옵트인 — --readiness-bin 을 주지 않았다(기본 {readiness.DEFAULT_READINESS_BIN},"
+                " release 빌드 전 유니버스 시간·메모리 실측 전)"
+            )
+        binary = self.readiness_bin
+        if not binary.is_file():
+            raise FileNotFoundError(f"준비도 탐침 {binary} 가 설치돼 있지 않다")
+        return readiness.run_probe(
+            binary=binary, config=configs[0], packages=[(p.ref, p.source) for p in packages],
+            market=market, at=at, scratch=self.readiness_scratch,
+        )
 
     def minute_instruments(self, market: str, day: str) -> set[str]:
         import stockcore
@@ -1232,6 +1273,10 @@ def _package_section(
                 note="" if absent else "러너 판정 기록에 이 입력의 값이 남지 않는다",
             ))
 
+    block["readiness"] = _readiness_block(
+        market, calendar, probe, packages, view, universe, volumes, volume_error, read_start, read_end, errors,
+    )
+
     # 세션 판정표(필수 capability 만)
     package_rows = {row["capability"]: row for row in rows if row["group"] == GROUP_PACKAGE and row.get("capability")}
     for day in base_window:
@@ -1246,6 +1291,73 @@ def _package_section(
         verdict = VERDICT_GAP if gap else VERDICT_UNKNOWN if unknown else VERDICT_COMPLETE
         block["sessions"][day] = {"verdict": verdict, "gap": gap, "unknown": unknown, "cells": cells}
     return rows, block, errors
+
+
+def _structural_on(
+    market: str, day: str, universe: frozenset[str], volumes: Mapping[str, Mapping[str, int]],
+    probe: LakeProbe, read_start: str, read_end: str, errors: list[str],
+) -> dict[str, str]:
+    """종목 → ``day`` 의 lake 구조 사유(:data:`package_readiness.STRUCTURAL_REASONS`) — 일봉 축과 같은 판독
+    (거래량 0 행 = 무거래 · ``kr_status`` 의 그날 이후 첫 관측 = 정지 · 첫 일봉이 그날 뒤 = 상장 전)."""
+    out: dict[str, str] = {}
+    first: dict[str, str] = {}
+    for d in sorted(volumes):
+        for iid in volumes[d]:
+            first.setdefault(iid, d)
+    try:
+        no_trade = probe.d1_no_trade(market, read_start, read_end, universe).get(day, set())
+    except Exception as exc:
+        no_trade = set()
+        errors.append(f"readiness 무거래 판독: {type(exc).__name__}: {exc}"[:300])
+    try:
+        halts = probe.halted(market, read_start, read_end, universe) or {}
+    except Exception as exc:
+        halts = {}
+        errors.append(f"readiness 거래정지 판독: {type(exc).__name__}: {exc}"[:300])
+    seen = next((d for d in sorted(halts) if d >= day), None)
+    for iid in universe:
+        if iid in first and day < first[iid]:
+            out[iid] = readiness.REASON_NOT_YET_LISTED
+        elif seen is not None and iid in halts[seen] and iid not in volumes.get(day, {}):
+            out[iid] = readiness.REASON_HALTED
+        elif iid in no_trade or volumes.get(day, {}).get(iid) == 0:
+            out[iid] = readiness.REASON_NO_TRADE
+    return out
+
+
+def _readiness_block(
+    market: str, calendar: Sequence[str], probe: LakeProbe, packages: Sequence[Package],
+    view: DeploymentView | None, universe: frozenset[str], volumes: Mapping[str, Mapping[str, int]],
+    volume_error: str | None, read_start: str, read_end: str, errors: list[str],
+) -> dict[str, Any]:
+    """``package.readiness`` — 최근 완료 세션 개장 5분 전의 러너 판정(모듈 머리말)."""
+    session = calendar[-1] if calendar else None
+    prior = calendar[-2] if len(calendar) >= 2 else None
+    if session is None:
+        return readiness.not_measured(None, None, "시장 달력의 완료 세션이 없다")
+    try:
+        at = readiness.probe_instant(market, session)
+    except Exception as exc:
+        return readiness.not_measured(session, None, f"개장 시각을 못 정함: {type(exc).__name__}: {exc}"[:300])
+    if view is None:
+        return readiness.not_measured(session, at, "배포 설정(--shadow-config)을 읽지 못했다")
+    fn = getattr(probe, "package_readiness", None)
+    if fn is None:
+        return readiness.not_measured(session, at, "이 판독기에 준비도 탐침이 없다")
+    try:
+        report = fn(market, at, packages)
+    except Exception as exc:
+        reason = f"{type(exc).__name__}: {exc}"[:300]
+        errors.append(f"readiness: {reason}")
+        return readiness.not_measured(session, at, reason)
+    if report is None:
+        return readiness.not_measured(session, at, "배포 인자(--runtime-state · --shadow-config)가 없어 탐침을 돌리지 않음")
+    structural: dict[str, str] = {}
+    if prior is not None and volume_error is None:
+        structural = _structural_on(market, prior, universe, volumes, probe, read_start, read_end, errors)
+    return readiness.summarize(
+        report, market=market, session=session, prior_session=prior, at=at, structural=structural,
+    )
 
 
 def build_data_completeness(
@@ -1363,6 +1475,9 @@ def build_data_completeness(
             "package_sessions": (
                 {day: s["verdict"] for day, s in package_block["sessions"].items()} if package_block else None
             ),
+            "package_readiness": (
+                readiness.summary_line(package_block.get("readiness")) if package_block else None
+            ),
         },
         "package": package_block,
         "drift": {},
@@ -1396,6 +1511,21 @@ def format_completeness_summary(report: Mapping[str, Any]) -> str:
         lines.append(f"  패키지 {', '.join(refs)} · 러너 레지스트리 배포 {package.get('runtime_active')}")
         if package.get("runtime_active_note"):
             lines.append(f"    ※ {package['runtime_active_note']}")
+        ready = package.get("readiness") or {}
+        if ready:
+            lines.append(f"  준비도({ready.get('session')} 개장 전 {ready.get('probe_at')}) — {ready.get('status')}"
+                         + (f": {ready.get('reason')}" if ready.get("reason") else ""))
+            for ref, slot in (ready.get("packages") or {}).items():
+                counts = slot["instruments"]
+                lines.append(
+                    f"    {ref}: 진입 가능 {counts['entry_eligible']} · 차단 {counts['blocked']} · "
+                    f"테이프 대기 {counts['awaiting_live_tape']}(lake 준비 {counts['lake_ready']}) · "
+                    f"모름 {counts['unknown']} / {counts['total']}"
+                )
+                for cap, row in slot["capabilities"].items():
+                    if row.get("verdict") == readiness.NOT_READY:
+                        lines.append(f"      {cap} {'필수' if row['required'] else '선택'} "
+                                     f"{row['action_when_missing']}: {row['not_ready']} {row['reasons']}")
         for day, s in (package.get("sessions") or {}).items():
             detail = (f" 결손 {', '.join(s['gap'])}" if s["gap"] else "") + (
                 f" 미확인 {', '.join(s['unknown'])}" if s["unknown"] else "")
