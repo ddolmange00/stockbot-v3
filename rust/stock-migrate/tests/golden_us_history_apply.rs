@@ -94,11 +94,14 @@ fn bootstrap_event(ticker: &str, n: u32) -> ListingEvent {
 
 #[test]
 fn apply_appends_history_in_front_of_an_unchanged_bootstrap() {
-    let lake = TempRoot::new("us-history-lake");
+    let base = TempRoot::new("us-history-lake");
+    // `<data>/lake/canonical`: the cuts land in `<data>/state/...`, inside the scratch directory.
+    let lake_root = base.path().join("data").join("lake").join("canonical");
+    std::fs::create_dir_all(&lake_root).unwrap();
     let source = TempRoot::new("us-history-source");
     let boot = vec![bootstrap_event("XYZ", 0), bootstrap_event("KEEP", 1)];
     arrow_io::commit(&CommitLedger {
-        root: lake.path(),
+        root: lake_root.as_path(),
         market: MarketId::Us,
         period: "2026",
         events: &boot,
@@ -107,7 +110,7 @@ fn apply_appends_history_in_front_of_an_unchanged_bootstrap() {
         expected_prev: 0,
     })
     .unwrap();
-    let before = arrow_io::read(lake.path(), MarketId::Us, "2026")
+    let before = arrow_io::read(lake_root.as_path(), MarketId::Us, "2026")
         .unwrap()
         .events;
 
@@ -150,10 +153,15 @@ fn apply_appends_history_in_front_of_an_unchanged_bootstrap() {
 
     let options = |apply| Options {
         source: source.path().to_path_buf(),
-        lake_root: lake.path().to_path_buf(),
+        lake_root: lake_root.as_path().to_path_buf(),
         lane: None,
+        lane_cuts: Some(source.path().join("cuts.csv")),
         apply,
     };
+    source.write(
+        "cuts.csv",
+        "ticker,valid_from,reason\nGONE,2026-08-01,fixture\n",
+    );
     let dry = us_history::run(&options(false), None).expect("dry run");
     assert!(
         us_history::run(&options(true), None).is_err(),
@@ -168,8 +176,18 @@ fn apply_appends_history_in_front_of_an_unchanged_bootstrap() {
     );
     assert_eq!(applied.generation, Some(2));
     assert_eq!(applied.counts["minted"], 1, "GONE");
+    // The cuts ride the same report and are placed with the ledger, byte for byte.
+    assert_eq!(dry.lane_cuts, vec!["GONE@2026-08-01".to_string()]);
+    assert_eq!(dry.lane_cuts_sha256, applied.lane_cuts_sha256);
+    let placed = base
+        .path()
+        .join("data/state/symbol_master/us_lane_cuts.csv");
+    assert_eq!(
+        std::fs::read(&placed).unwrap(),
+        std::fs::read(source.join("cuts.csv")).unwrap()
+    );
 
-    let after = arrow_io::read(lake.path(), MarketId::Us, "2026")
+    let after = arrow_io::read(lake_root.as_path(), MarketId::Us, "2026")
         .unwrap()
         .events;
     for event in &before {
@@ -179,7 +197,7 @@ fn apply_appends_history_in_front_of_an_unchanged_bootstrap() {
             event.event_id()
         );
     }
-    let master = stock_migrate::symbols::load_master(lake.path(), MarketId::Us).unwrap();
+    let master = stock_migrate::symbols::load_master(lake_root.as_path(), MarketId::Us).unwrap();
     let at = |t: &str, day: &str| {
         master
             .resolve(&ResolveQuery::any_venue(

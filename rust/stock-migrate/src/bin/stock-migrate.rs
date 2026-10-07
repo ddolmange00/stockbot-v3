@@ -464,6 +464,7 @@ fn run_us_history(args: &Args) -> Result<ExitCode, MigrateError> {
         "source",
         "lake-root",
         "lane",
+        "lane-cuts",
         "out",
         "apply",
         "dry-run",
@@ -473,6 +474,7 @@ fn run_us_history(args: &Args) -> Result<ExitCode, MigrateError> {
         source: args.path("source")?,
         lake_root: args.path("lake-root")?,
         lane: args.value("lane")?.map(PathBuf::from),
+        lane_cuts: args.value("lane-cuts")?.map(PathBuf::from),
         apply: apply_requested(args)?,
     };
     let out = args.path("out")?;

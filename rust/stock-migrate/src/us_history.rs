@@ -295,6 +295,11 @@ pub struct Report {
     pub lane_straddles: Vec<String>,
     /// sha256 over the new events' wire rows (staging = promotion).
     pub events_sha256: String,
+    /// The lane-cut file judged against this event set (`--lane-cuts`): its rows and the sha256 of
+    /// its bytes — `--apply` places exactly these bytes at `<data>/state/symbol_master/us_lane_cuts.csv`.
+    pub lane_cuts: Vec<String>,
+    /// sha256 of the lane-cut file's bytes (`None` without `--lane-cuts`).
+    pub lane_cuts_sha256: Option<String>,
     /// Committed generation, on `--apply`.
     pub generation: Option<u64>,
 }
@@ -1159,6 +1164,8 @@ pub struct Options {
     pub lake_root: PathBuf,
     /// Optional `ticker,last_bar` CSV of the D1 lane (report ④).
     pub lane: Option<PathBuf>,
+    /// Optional lane-cut file (`ticker,valid_from,reason`) promoted with the ledger.
+    pub lane_cuts: Option<PathBuf>,
     /// Commit the events.
     pub apply: bool,
 }
@@ -1318,6 +1325,28 @@ pub fn run(options: &Options, approval: Option<&ApprovalToken>) -> Result<Report
     let input = load_input(&options.source, options.lane.as_deref())?;
     let master = crate::symbols::load_master(&options.lake_root, MarketId::Us)?;
     let Derivation { events, mut report } = derive(&input, &master)?;
+    let cuts_bytes = match &options.lane_cuts {
+        Some(path) => {
+            let bytes = std::fs::read(path).map_err(|e| {
+                MigrateError::invalid("lane-cuts", format!("{}: {e}", path.display()))
+            })?;
+            let text = String::from_utf8(bytes.clone())
+                .map_err(|e| MigrateError::invalid("lane-cuts", e.to_string()))?;
+            let cuts = stock_lake::lane_cuts::LaneCuts::parse(&text).map_err(|e| {
+                MigrateError::invalid("lane-cuts", format!("{}: {e}", path.display()))
+            })?;
+            report.lane_cuts = cuts
+                .iter()
+                .map(|(ticker, ns)| {
+                    let day = chrono::DateTime::from_timestamp_nanos(ns).date_naive();
+                    format!("{ticker}@{day}")
+                })
+                .collect();
+            report.lane_cuts_sha256 = Some(hex::encode(Sha256::digest(&bytes)));
+            Some(bytes)
+        }
+        None => None,
+    };
     if !options.apply {
         return Ok(report);
     }
@@ -1353,6 +1382,27 @@ pub fn run(options: &Options, approval: Option<&ApprovalToken>) -> Result<Report
     .map_err(|e| MigrateError::invalid("commit", e.to_string()))?;
     report.dry_run = false;
     report.generation = Some(manifest.generation());
+    // The cuts judged against this event set become effective with it (lead 2026-10-07).
+    if let Some(bytes) = cuts_bytes {
+        let data_root = options
+            .lake_root
+            .parent()
+            .and_then(Path::parent)
+            .ok_or_else(|| MigrateError::invalid("lake-root", "has no data root above it"))?;
+        let target = data_root.join(stock_lake::lane_cuts::relative_path(MarketId::Us));
+        if let Some(dir) = target.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| {
+                MigrateError::invalid("lane-cuts", format!("{}: {e}", dir.display()))
+            })?;
+        }
+        let tmp = target.with_extension("csv.tmp");
+        std::fs::write(&tmp, &bytes)
+            .map_err(|e| MigrateError::invalid("lane-cuts", format!("{}: {e}", tmp.display())))?;
+        std::fs::rename(&tmp, &target).map_err(|e| {
+            MigrateError::invalid("lane-cuts", format!("{}: {e}", target.display()))
+        })?;
+        tracing::info!(target = %target.display(), "lane cuts placed with the ledger");
+    }
     Ok(report)
 }
 
