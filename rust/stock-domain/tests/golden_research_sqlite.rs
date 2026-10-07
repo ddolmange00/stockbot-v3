@@ -504,3 +504,77 @@ fn evidence_is_readable_beside_the_live_writer_and_only_at_this_generation() {
     );
     assert!(!absent.path().exists());
 }
+
+/// A file the runtime has not migrated since a release raised the generation
+/// (2026-10-07: generation 10 on disk, 17 in the build) keeps its evidence
+/// tables as they were; the compatible lock reads them there, under the same
+/// write lock, and migrates nothing. The exact lock still refuses it, and the
+/// compatible one refuses a newer generation, a missing table and a changed
+/// evidence table.
+#[test]
+fn an_unmigrated_file_with_unchanged_evidence_tables_is_read_by_the_compatible_lock() {
+    let scratch = Scratch::new("compatible-lock");
+    let mut writer = scratch.open();
+    let row = trial(
+        "trial-1",
+        "exec-1",
+        vec![pin("bars", "market=KR/tf=S1/date=2026-09-28/bucket=00", 57)],
+    );
+    record(&mut writer, &row).unwrap();
+    drop(writer);
+    let stamp = |version: i64| {
+        let conn = rusqlite::Connection::open(scratch.path()).expect("open");
+        conn.execute_batch(&format!("PRAGMA user_version = {version}"))
+            .expect("stamp");
+    };
+    let busy = Duration::from_millis(sqlite::BUSY_TIMEOUT_MS);
+    stamp(10);
+
+    match research::with_retention_lock(scratch.path(), busy, |_| Ok::<(), DomainError>(())) {
+        Err(DomainError::SchemaVersionMismatch { found, .. }) => assert_eq!(found, 10),
+        other => panic!("the exact lock refuses generation 10, got {other:?}"),
+    }
+    let evidence = research::with_retention_lock_compatible(scratch.path(), busy, |rows| {
+        Ok::<_, DomainError>(rows.clone())
+    })
+    .expect("generation 10 holds this build's evidence tables")
+    .expect("the decision");
+    assert_eq!(evidence.trials, vec![row.spec_json.clone()]);
+    let version: i64 = rusqlite::Connection::open(scratch.path())
+        .expect("open")
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .expect("version");
+    assert_eq!(version, 10, "nothing was migrated");
+
+    let refused = |label: &str| {
+        assert!(
+            matches!(
+                research::with_retention_lock_compatible(scratch.path(), busy, |_| {
+                    Ok::<(), DomainError>(())
+                }),
+                Err(DomainError::SchemaVersionMismatch { .. })
+            ),
+            "{label}"
+        );
+    };
+    stamp(sqlite::RUNTIME_SCHEMA_VERSION + 1);
+    refused("a generation newer than this build");
+    stamp(10);
+    rusqlite::Connection::open(scratch.path())
+        .expect("open")
+        .execute_batch("ALTER TABLE runner_journal ADD COLUMN extra TEXT")
+        .expect("alter");
+    refused("an evidence table laid out differently");
+
+    let old = Scratch::new("compatible-lock-gen7");
+    let conn = rusqlite::Connection::open(old.path()).expect("create");
+    conn.execute_batch("PRAGMA user_version = 7")
+        .expect("stamp");
+    drop(conn);
+    assert!(matches!(
+        research::with_retention_lock_compatible(old.path(), busy, |_| {
+            Ok::<(), DomainError>(())
+        }),
+        Err(DomainError::SchemaVersionMismatch { found: 7, .. })
+    ));
+}

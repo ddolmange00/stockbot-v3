@@ -402,16 +402,45 @@ pub fn with_retention_lock<T, E>(
     busy_timeout: Duration,
     decide: impl FnOnce(&EvidenceRows) -> Result<T, E>,
 ) -> Result<Result<T, E>, DomainError> {
+    retention_lock(path, busy_timeout, exact_generation, decide)
+}
+
+/// [`with_retention_lock`] on a file of an **earlier** runtime generation
+/// whose lake pin evidence is laid out exactly as this build's
+/// ([`check_lake_pin_evidence_schema`]).
+///
+/// The runtime migrates `runtime.sqlite` when it opens it, and only then. A
+/// file the runtime has not opened since a release raised
+/// [`super::RUNTIME_SCHEMA_VERSION`] stays at its old generation, and
+/// [`with_retention_lock`] refuses it — so every retention decision of another
+/// process (the collector's lake gc) is refused until the runner next starts,
+/// although the evidence tables it reads have not changed since generation 9.
+/// This reads them there, under the same `BEGIN IMMEDIATE` and with the same
+/// exclusion against [`record_trial`]; it writes nothing and migrates nothing.
+/// A file of a generation this build does not know (newer), or one whose
+/// evidence tables differ from this build's, is refused as before.
+///
+/// # Errors
+///
+/// As [`with_retention_lock`].
+pub fn with_retention_lock_compatible<T, E>(
+    path: &Path,
+    busy_timeout: Duration,
+    decide: impl FnOnce(&EvidenceRows) -> Result<T, E>,
+) -> Result<Result<T, E>, DomainError> {
+    retention_lock(path, busy_timeout, check_lake_pin_evidence_schema, decide)
+}
+
+fn retention_lock<T, E>(
+    path: &Path,
+    busy_timeout: Duration,
+    check: fn(&Connection) -> Result<(), DomainError>,
+    decide: impl FnOnce(&EvidenceRows) -> Result<T, E>,
+) -> Result<Result<T, E>, DomainError> {
     let mut conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     conn.busy_timeout(busy_timeout)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let found: i64 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-    if found != super::RUNTIME_SCHEMA_VERSION {
-        return Err(DomainError::SchemaVersionMismatch {
-            found,
-            expected: super::RUNTIME_SCHEMA_VERSION,
-        });
-    }
+    check(&tx)?;
     let outcome = decide(&export_lake_pin_evidence(&tx)?);
     if outcome.is_ok() {
         tx.commit()?;
@@ -419,6 +448,82 @@ pub fn with_retention_lock<T, E>(
         tx.rollback()?;
     }
     Ok(outcome)
+}
+
+fn exact_generation(conn: &Connection) -> Result<(), DomainError> {
+    let found: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if found != super::RUNTIME_SCHEMA_VERSION {
+        return Err(DomainError::SchemaVersionMismatch {
+            found,
+            expected: super::RUNTIME_SCHEMA_VERSION,
+        });
+    }
+    Ok(())
+}
+
+/// The tables [`export_lake_pin_evidence`] reads, and `trial_lake_pin` beside
+/// them.
+pub const LAKE_PIN_EVIDENCE_TABLES: [&str; 4] = [
+    "trial_registry",
+    "trial_lake_pin",
+    "repro_capsules",
+    "runner_journal",
+];
+
+/// Whether `conn`'s file holds the lake pin evidence as this build lays it
+/// out: its generation is [`super::RUNTIME_SCHEMA_VERSION`], or an earlier one
+/// whose [`LAKE_PIN_EVIDENCE_TABLES`] have exactly the columns (name, declared
+/// type, `NOT NULL`, primary-key position, in order) that
+/// [`super::RUNTIME_DDL`] creates. The comparison is against the DDL itself,
+/// applied to an in-memory database, so a later generation that changes one of
+/// these tables makes every earlier file incompatible without anyone having
+/// to remember a version number. A generation newer than this build, or a
+/// table that is missing (generation 7 has no `trial_registry`), is refused.
+///
+/// # Errors
+///
+/// [`DomainError::SchemaVersionMismatch`] when the file is not compatible;
+/// [`DomainError::Sqlite`] when it cannot be read.
+pub fn check_lake_pin_evidence_schema(conn: &Connection) -> Result<(), DomainError> {
+    let found: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    let expected = super::RUNTIME_SCHEMA_VERSION;
+    if found == expected {
+        return Ok(());
+    }
+    let mismatch = DomainError::SchemaVersionMismatch { found, expected };
+    if found <= 0 || found > expected {
+        return Err(mismatch);
+    }
+    let reference = Connection::open_in_memory()?;
+    reference.execute_batch(super::RUNTIME_DDL)?;
+    for table in LAKE_PIN_EVIDENCE_TABLES {
+        let shape = table_shape(conn, table)?;
+        if shape.is_empty() || shape != table_shape(&reference, table)? {
+            return Err(mismatch);
+        }
+    }
+    Ok(())
+}
+
+/// `(name, declared type, NOT NULL, pk position)` of every column of `table`,
+/// in column order; empty when there is no such table.
+fn table_shape(
+    conn: &Connection,
+    table: &str,
+) -> Result<Vec<(String, String, bool, i64)>, DomainError> {
+    let mut statement =
+        conn.prepare("SELECT name, type, \"notnull\", pk FROM pragma_table_info(?1) ORDER BY cid")?;
+    let rows = statement
+        .query_map(params![table], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get::<_, i64>(2)? != 0,
+                row.get(3)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, rusqlite::Error>>()?;
+    Ok(rows)
 }
 
 /// The registered trial with this hash, its pins ordered by `generation_id`.

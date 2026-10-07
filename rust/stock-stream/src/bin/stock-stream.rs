@@ -533,6 +533,7 @@ fn print_totals(mode: &str, scope: &str, key: serde_json::Value, total: &lake_gc
             ("tombstones", serde_json::json!(total.tombstones)),
             ("tombstone_bytes", serde_json::json!(total.tombstone_bytes)),
             ("skipped", serde_json::json!(total.skipped)),
+            ("skip_details", serde_json::json!(total.skip_details)),
         ] {
             row.insert(name.to_string(), value);
         }

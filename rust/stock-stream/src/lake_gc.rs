@@ -45,9 +45,13 @@
 //!   (`trial_lake_pin`). Those are kept by the pin authority
 //!   (`stock_runtime::lake_pins`): the decision and the manifest renames run
 //!   under `runtime.sqlite`'s retention lock
-//!   (`stock_domain::sqlite::research::with_retention_lock`), the data
-//!   deletion after it — the contract `stock-py` `lake_gc_from_authority`
-//!   already follows. A partition the authority has **no entry** for is
+//!   (`stock_domain::sqlite::research::with_retention_lock_compatible`), the
+//!   data deletion after it — the contract `stock-py` `lake_gc_from_authority`
+//!   already follows. The lock accepts a file the runtime has not yet
+//!   migrated to this build's generation when its evidence tables are laid
+//!   out as this build's (2026-10-07: the file was at generation 10, the
+//!   release at 17, and the exact-generation lock refused every partition);
+//!   the dry run applies the same rule. A partition the authority has **no entry** for is
 //!   *unknown*, never permission (`LakePins::pinned`): it is skipped and
 //!   reported. Without a runtime database (`--runtime-db`) these two datasets
 //!   are not collected at all.
@@ -111,7 +115,10 @@ use std::time::Duration;
 
 use stock_data::calendar::session::{local_datetime, market_tz};
 use stock_domain::market::MarketId;
-use stock_domain::sqlite::research::{EvidenceRows, export_lake_pin_evidence, with_retention_lock};
+use stock_domain::sqlite::research::{
+    EvidenceRows, check_lake_pin_evidence_schema, export_lake_pin_evidence,
+    with_retention_lock_compatible,
+};
 use stock_lake::compaction::{
     DEFAULT_MIN_GRACE_NS, DeferredSweep, GcLimits, GcReport, GcRequest, gc_plan,
     plan_tombstone_purge, purge_tombstones, tombstone_planned,
@@ -292,6 +299,9 @@ pub struct GcTotals {
     pub tombstone_bytes: u64,
     /// Skip reasons and how many partitions each covers.
     pub skipped: BTreeMap<String, u64>,
+    /// The first full reason seen for each class of [`GcTotals::skipped`] —
+    /// the class alone said "runtime db unavailable" and not why.
+    pub skip_details: BTreeMap<String, String>,
 }
 
 impl GcTotals {
@@ -310,6 +320,11 @@ impl GcTotals {
         for (reason, count) in &more.skipped {
             *self.skipped.entry(reason.clone()).or_default() += count;
         }
+        for (class, detail) in &more.skip_details {
+            self.skip_details
+                .entry(class.clone())
+                .or_insert_with(|| detail.clone());
+        }
     }
 
     /// Adds one partition's result.
@@ -326,6 +341,9 @@ impl GcTotals {
         self.tombstone_bytes += one.tombstone_bytes;
         if let Some(reason) = &one.skipped {
             *self.skipped.entry(skip_class(reason)).or_default() += 1;
+            self.skip_details
+                .entry(skip_class(reason))
+                .or_insert_with(|| reason.clone());
         }
     }
 }
@@ -567,7 +585,11 @@ fn plan_pins(authority: &PinAuthority) -> PlanPins {
         // One read transaction: trials, capsules and the carry of one instant.
         conn.execute_batch("BEGIN")
             .map_err(|error| error.to_string())?;
-        let rows = export_lake_pin_evidence(&conn).map_err(|error| error.to_string());
+        // The same generation rule as the apply's retention lock, so a dry run
+        // cannot read evidence an apply would refuse.
+        let rows = check_lake_pin_evidence_schema(&conn)
+            .and_then(|()| export_lake_pin_evidence(&conn))
+            .map_err(|error| error.to_string());
         let _ = conn.execute_batch("COMMIT");
         rows
     })();
@@ -770,7 +792,7 @@ fn tombstone_chunk(
     let PinAuthority::Runtime(db) = authority else {
         return Err(NO_AUTHORITY.to_string());
     };
-    with_retention_lock(
+    with_retention_lock_compatible(
         db,
         Duration::from_millis(stock_domain::sqlite::BUSY_TIMEOUT_MS),
         |rows| -> Result<Option<DeferredSweep>, String> {
@@ -939,6 +961,7 @@ pub fn log_pass(stage: &str, results: &[PartitionResult]) {
             purged_tombstones = total.tombstones,
             purged_tombstone_bytes = total.tombstone_bytes,
             skipped = ?total.skipped,
+            skip_details = ?total.skip_details,
             "lake gc"
         );
     }

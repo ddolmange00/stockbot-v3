@@ -572,3 +572,64 @@ fn tombstones_go_a_day_later_and_the_earlier_dates_pass_touches_nothing_else() {
         vec![1, 2, 3]
     );
 }
+
+fn stamp_generation(db: &Path, version: i64) {
+    rusqlite::Connection::open(db)
+        .expect("open")
+        .execute_batch(&format!("PRAGMA user_version = {version}"))
+        .expect("stamp");
+}
+
+/// 2026-10-07: the runtime had not opened `runtime.sqlite` since a release
+/// raised its generation (10 on disk, 17 in the build), and the apply refused
+/// every trial-pinned partition as "runtime db unavailable" while the dry run
+/// read the pins. Both now take an unmigrated file whose evidence tables are
+/// this build's, honour its pins and leave its generation as it was; a
+/// generation newer than the build is refused by both, with the reason kept.
+#[test]
+fn an_unmigrated_runtime_db_is_an_authority_and_a_newer_one_is_not() {
+    let root = TempRoot::new("lake-gc-unmigrated");
+    let lake = root.path().join("lake");
+    std::fs::create_dir_all(&lake).expect("lake dir");
+    let mut writer = LakeWriter::new(&lake, "golden-lake-gc-bars");
+    let pinned = commit_bars(&mut writer, "005930", Timeframe::S1, DAY_ONE, 5);
+    let authority = Authority::new(root.path(), &pinned, 2);
+    let pins = PinAuthority::Runtime(authority.0.clone());
+    let now = committed_at(&lake, BARS_DATASET, &pinned, 5) + 3_600 * SECOND;
+    let partitions = lake_gc::session_partitions(&lake, MarketId::Kr, DAY_ONE).expect("list");
+
+    stamp_generation(&authority.0, sqlite::RUNTIME_SCHEMA_VERSION + 1);
+    for mode in [GcMode::Plan, GcMode::Apply] {
+        let results = lake_gc::run_pass(&lake, &partitions, now, &pins, mode, &no_cancel());
+        let totals = lake_gc::totals_by_dataset_market(&results);
+        let total = &totals[&(BARS_DATASET, "KR".to_string())];
+        assert_eq!(total.generations, 0, "{mode:?}");
+        let detail = total.skip_details.values().next().expect("a reason");
+        assert!(
+            detail.contains(&format!("{}", sqlite::RUNTIME_SCHEMA_VERSION + 1)),
+            "{mode:?}: {detail}"
+        );
+    }
+    assert_eq!(
+        generations(&lake, BARS_DATASET, &pinned),
+        vec![1, 2, 3, 4, 5]
+    );
+
+    stamp_generation(&authority.0, 10);
+    let plan = lake_gc::run_pass(&lake, &partitions, now, &pins, GcMode::Plan, &no_cancel());
+    let planned = result_of(&plan, BARS_DATASET, &pinned);
+    assert_eq!(
+        (planned.generations, planned.retained_pinned),
+        (3, 1),
+        "{planned:?}"
+    );
+    let applied = lake_gc::run_pass(&lake, &partitions, now, &pins, GcMode::Apply, &no_cancel());
+    let done = result_of(&applied, BARS_DATASET, &pinned);
+    assert_eq!(done.generations, 3, "{done:?}");
+    assert_eq!(generations(&lake, BARS_DATASET, &pinned), vec![2, 5]);
+    let version: i64 = rusqlite::Connection::open(&authority.0)
+        .expect("open")
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .expect("version");
+    assert_eq!(version, 10, "gc migrated nothing");
+}
