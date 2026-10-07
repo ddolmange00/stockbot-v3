@@ -351,6 +351,7 @@ fn view(cash: i64, reserved: i64, deployed: i64, fee_basis: i64) -> CapitalView 
         clock_blocks_new_risk: false,
         draining: false,
         fresh_instruments: BTreeSet::new(),
+        broker_truth: Default::default(),
         occupied_instruments: BTreeSet::new(),
         registered_intents: BTreeSet::new(),
     }

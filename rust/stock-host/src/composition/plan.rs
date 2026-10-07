@@ -362,7 +362,7 @@ use super::disclosure::DisclosureGate;
 use super::manage::{PlannedRung, StarterPlan};
 use super::scan::{EntryIntentDraft, read_set_refs};
 use super::vi::{ViHold, ViState, ViUnknown, vi_hold};
-use crate::execution::{AllocationCommit, CapitalView, ExecutionPlan, KillView};
+use crate::execution::{AllocationCommit, BrokerTruthStamp, CapitalView, ExecutionPlan, KillView};
 
 // ── policy ───────────────────────────────────────────────────────────────────
 
@@ -535,6 +535,10 @@ pub struct PlanAccount {
     pub draining: bool,
     /// Instruments whose broker truth is `MATCHED` and valid now.
     pub fresh_instruments: BTreeSet<String>,
+    /// The account's broker truth rows as stamped
+    /// ([`CapitalView::broker_truth`]): only the wording of a refusal on an
+    /// instrument outside `fresh_instruments`; `None` when not read.
+    pub broker_truth: Option<BTreeMap<String, BrokerTruthStamp>>,
     /// Instruments held or with a working BUY.
     pub occupied_instruments: BTreeSet<String>,
     /// Every intent id registered for the account.
@@ -585,6 +589,7 @@ impl PlanAccount {
             clock_blocks_new_risk: view.clock_blocks_new_risk,
             draining: view.draining,
             fresh_instruments: view.fresh_instruments.clone(),
+            broker_truth: view.broker_truth.clone(),
             occupied_instruments: view.occupied_instruments.clone(),
             registered_intents: view.registered_intents.clone(),
         })
@@ -1938,6 +1943,39 @@ fn judge(
     }
 }
 
+/// Why the broker truth of `instrument` does not admit new risk at `now`, as
+/// a `SAFETY_DENY` condition — the wording only: the refusal itself is the
+/// instrument's absence from `fresh_instruments`. With the account's truth
+/// rows read: `TRUTH_MISSING` (no answer on record), `TRUTH_LAPSED` (a
+/// `MATCHED` answer whose window `now` is outside), `TRUTH_DIVERGED` /
+/// `TRUTH_RECOVERING` (the row's state), the row's own `observed_at` and
+/// `valid_until` and the decision's `now` stated as stamped, never as a
+/// computed age, so the no-trade row can be audited against
+/// `execution_truth`. Without them (`None`), the plain wording.
+fn truth_condition(
+    instrument: &str,
+    rows: Option<&BTreeMap<String, BrokerTruthStamp>>,
+    now: i64,
+) -> String {
+    let base = format!("broker truth of {instrument} is not MATCHED and valid at {now}");
+    let Some(rows) = rows else {
+        return base;
+    };
+    let Some(truth) = rows.get(instrument) else {
+        return format!("TRUTH_MISSING: {base} (no answer on record)");
+    };
+    let code = match truth.state.as_str() {
+        "MATCHED" => "TRUTH_LAPSED",
+        "DIVERGED_UNKNOWN" => "TRUTH_DIVERGED",
+        "RECOVERING" => "TRUTH_RECOVERING",
+        _ => "TRUTH_UNREADABLE",
+    };
+    format!(
+        "{code}: {base} (state={} observed_at={} valid_until={} now={now})",
+        truth.state, truth.observed_at_ns, truth.valid_until_ns
+    )
+}
+
 /// Gate 3's instrument rows: the instrument may take new risk now. `Ok` is
 /// the scenario's stop — required of `RISK_BASED`, absent from ACCUMULATE
 /// (§7-2 "stop 이 없으므로").
@@ -1963,8 +2001,10 @@ fn instrument_gate(
         None => return safety(format!("the calendar has no session verdict at {now}")),
     }
     if !account.fresh_instruments.contains(instrument) {
-        return safety(format!(
-            "broker truth of {instrument} is not MATCHED and valid at {now}"
+        return safety(truth_condition(
+            instrument,
+            account.broker_truth.as_ref(),
+            now,
         ));
     }
     if account

@@ -357,6 +357,7 @@ fn account(cash: i64, pending: i64, held: &[(&str, i64)]) -> PlanAccount {
         clock_blocks_new_risk: false,
         draining: false,
         fresh_instruments: BTreeSet::new(),
+        broker_truth: Default::default(),
         occupied_instruments: held.iter().map(|(i, _)| (*i).to_string()).collect(),
         registered_intents: BTreeSet::new(),
     }
@@ -2845,6 +2846,7 @@ fn the_capital_view_maps_onto_the_planner_account() {
         clock_blocks_new_risk: true,
         draining: false,
         fresh_instruments: BTreeSet::from(["KRX:005930".to_string()]),
+        broker_truth: Default::default(),
         occupied_instruments: BTreeSet::from([
             "KRX:000660".to_string(),
             "KRX:005380".to_string(),

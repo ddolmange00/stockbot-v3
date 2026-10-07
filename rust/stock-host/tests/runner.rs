@@ -73,6 +73,7 @@ use stock_host::composition::{
     Admitted, BarStore, BootDocument, CalendarInput, IngestClock, KrCalendarInput, MarketSource,
     RuntimeInput, SourceError, SourceProvenance, session_revision,
 };
+use stock_host::execution::driver::RECONCILE_VALIDITY_NS;
 use stock_host::execution::{
     CrashPoint, ObservationScope, ObservedFill, ObservedOrder, ReconcileObservation,
 };
@@ -2455,6 +2456,78 @@ fn an_adverse_filing_or_no_disclosure_list_refuses_the_entry() {
     );
     let (trigger, _) = trigger_under(Some(warn), "DISCLOSURE_");
     assert_eq!(trigger.entries, 1, "a warn-grade filing does not block");
+}
+
+// ── broker truth at the decision ────────────────────────────────────────────
+
+/// The morning up to the trigger with the broker's one answer for the
+/// instrument — observed at `.0`, valid for `.1` — or none: the trigger tick's
+/// report and every no-trade row naming `code`.
+fn trigger_on_truth(answer: Option<(i64, i64)>, code: &str) -> (TickReport, Vec<String>) {
+    let lake = lake();
+    let mut rig = Rig::new(&lake.0);
+    rig.boot(day(8, 55, 0));
+    for at in [day(9, 0, 1), day(9, 0, 2), day(9, 1, 0), day(9, 2, 0)] {
+        rig.tick(at);
+    }
+    if let Some((observed, validity)) = answer {
+        let observation = ReconcileObservation {
+            observation_id: format!("obs-{observed}"),
+            account_id: ACCOUNT.to_string(),
+            instrument_id: InstrumentId::new(INSTRUMENT).unwrap(),
+            observed_at_ns: observed,
+            valid_until_ns: observed + validity,
+            position_qty: Some(qty(0)),
+            orders: Vec::new(),
+            scope: ObservationScope::AllOrders,
+        };
+        rig.execd()
+            .reconcile_execution(observation, time(observed))
+            .expect("reconciled");
+        rig.pump(observed);
+    }
+    let trigger = rig
+        .tick_with(day(9, 15, 1), BUDGET)
+        .expect("the trigger tick");
+    let rows = rig.strings(&format!(
+        "SELECT record_json FROM no_trade_record WHERE record_json LIKE '%{code}%'"
+    ));
+    (trigger, rows)
+}
+
+/// The boundary a slow tick reaches: execd restates a quiet pair every
+/// `RECONCILE_INTERVAL_NS` (5 s) and the answer counts for
+/// `RECONCILE_VALIDITY_NS` (15 s), so a decision that reads it a slow tick
+/// late (Shadow's `runner_tick` measured at p95 4 s, max 10.2 s) can read one
+/// that lapsed. Such a trigger is refused `SAFETY_DENY` as `TRUTH_LAPSED`,
+/// the row stating the answer's own `observed_at` and `valid_until` and the
+/// decision's `now` as stamped; with no answer on record it is
+/// `TRUTH_MISSING`; an answer valid at the decision enters.
+#[test]
+fn lapsed_or_missing_broker_truth_refuses_the_entry_and_says_which() {
+    let observed = day(9, 14, 40);
+    let (trigger, rows) = trigger_on_truth(Some((observed, RECONCILE_VALIDITY_NS)), "TRUTH_LAPSED");
+    assert_eq!(trigger.entries, 0, "a lapsed answer admits no new risk");
+    assert!(
+        rows.iter().any(|row| {
+            row.contains("SAFETY_DENY")
+                && row.contains("state=MATCHED")
+                && row.contains(&format!("observed_at={observed}"))
+                && row.contains(&format!("valid_until={}", observed + RECONCILE_VALIDITY_NS))
+                && row.contains(&format!("now={}", day(9, 15, 1)))
+        }),
+        "{rows:#?}"
+    );
+
+    let (trigger, rows) = trigger_on_truth(None, "TRUTH_MISSING");
+    assert_eq!(trigger.entries, 0, "no answer admits no new risk");
+    assert!(
+        rows.iter().any(|row| row.contains("SAFETY_DENY")),
+        "{rows:#?}"
+    );
+
+    let (trigger, _) = trigger_on_truth(Some((day(9, 15, 0), RECONCILE_VALIDITY_NS)), "TRUTH_");
+    assert_eq!(trigger.entries, 1, "an answer valid at the decision enters");
 }
 
 // ── X-3 VI 보류 ──────────────────────────────────────────────────────────────

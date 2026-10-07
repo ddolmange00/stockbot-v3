@@ -130,6 +130,16 @@ pub struct CapitalView {
     /// instant — the same rule `reserve` applies (`fresh`). New risk in any
     /// other instrument is refused.
     pub fresh_instruments: BTreeSet<String>,
+    /// The account's broker truth row of every instrument it has one for,
+    /// valid or not, as `execution_truth` stamps it — only the wording of a
+    /// refusal of new risk on an instrument outside
+    /// [`CapitalView::fresh_instruments`] (missing, lapsed, diverged,
+    /// recovering); what is admitted is decided by `fresh_instruments` alone.
+    /// `None` when the view was not read with the rows (it is not part of the
+    /// view's wire shape): a refusal then keeps the plain wording and never
+    /// claims an answer is missing.
+    #[serde(skip)]
+    pub broker_truth: Option<BTreeMap<String, BrokerTruthStamp>>,
     /// Instruments this account already holds an open lot in or has a live
     /// BUY order for (the duplicate-position gate).
     pub occupied_instruments: BTreeSet<String>,
@@ -137,6 +147,18 @@ pub struct CapitalView {
     /// A candidate that is `TRIGGERED` without its intent here reverts to WATCH
     /// on restart (`WAVE2_CONTRACT` §6).
     pub registered_intents: BTreeSet<String>,
+}
+
+/// One `execution_truth` row as stamped: its state and the window its answer
+/// is valid in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrokerTruthStamp {
+    /// `MATCHED`, `DIVERGED_UNKNOWN` or `RECOVERING`.
+    pub state: String,
+    /// When the broker's answer was observed.
+    pub observed_at_ns: i64,
+    /// Until when it counts.
+    pub valid_until_ns: i64,
 }
 
 impl CapitalView {

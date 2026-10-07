@@ -38,8 +38,8 @@ pub use tick::{
     RunnerState, StoredCandidate, StoredPosition, TickCommit, TickReceipt,
 };
 pub use view::{
-    CapitalView, ExecutionEventRecord, KillView, LotAttribution, OpenLot, ProtectHandoff,
-    WorkingOrder,
+    BrokerTruthStamp, CapitalView, ExecutionEventRecord, KillView, LotAttribution, OpenLot,
+    ProtectHandoff, WorkingOrder,
 };
 
 pub(crate) type Result<T> = std::result::Result<T, DomainError>;

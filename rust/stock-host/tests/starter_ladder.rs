@@ -268,6 +268,7 @@ fn account() -> PlanAccount {
         clock_blocks_new_risk: false,
         draining: false,
         fresh_instruments: BTreeSet::from([INSTRUMENT.to_owned()]),
+        broker_truth: Default::default(),
         occupied_instruments: BTreeSet::new(),
         registered_intents: BTreeSet::new(),
     }

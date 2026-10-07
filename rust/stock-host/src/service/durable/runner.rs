@@ -26,9 +26,9 @@ use super::DurableExecution;
 use super::chain::{cancel_attempts, refused_cancels};
 use crate::composition::runner::JournalEntry;
 use crate::execution::{
-    self as chain, CapitalView, ExecutionEventRecord, ExecutionUpdate, IntentHandoff,
-    LotAttribution, OpenLot, OpenRun, ProtectHandoff, RunnerState, StoredCandidate, StoredPosition,
-    WorkingOrder,
+    self as chain, BrokerTruthStamp, CapitalView, ExecutionEventRecord, ExecutionUpdate,
+    IntentHandoff, LotAttribution, OpenLot, OpenRun, ProtectHandoff, RunnerState, StoredCandidate,
+    StoredPosition, WorkingOrder,
 };
 use crate::human::parse;
 use crate::service::{HostError, Result};
@@ -137,6 +137,22 @@ impl DurableExecution {
             let fresh_instruments = stmt
                 .query_map(params![id, now_ns], |r| r.get::<_, String>(0))?
                 .collect::<std::result::Result<BTreeSet<_>, _>>()?;
+            let mut stmt = conn.prepare(
+                "SELECT instrument_id, state, observed_at_ns, valid_until_ns FROM execution_truth \
+                 WHERE account_id=?1",
+            )?;
+            let broker_truth = stmt
+                .query_map([id], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        BrokerTruthStamp {
+                            state: r.get(1)?,
+                            observed_at_ns: r.get(2)?,
+                            valid_until_ns: r.get(3)?,
+                        },
+                    ))
+                })?
+                .collect::<std::result::Result<BTreeMap<_, _>, _>>()?;
             let mut stmt =
                 conn.prepare("SELECT intent_id FROM execution_intents WHERE account_id=?1")?;
             let registered_intents = stmt
@@ -167,6 +183,7 @@ impl DurableExecution {
                 clock_blocks_new_risk: false,
                 draining: false,
                 fresh_instruments,
+                broker_truth: Some(broker_truth),
                 occupied_instruments,
                 registered_intents,
             })
