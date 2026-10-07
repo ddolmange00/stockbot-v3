@@ -101,12 +101,15 @@
   - 연결: 러너 후보 태그 2개(가칭 `SELECT_QUALITY_TREND_CASH` · `SELECT_QUALITY_HIGH_VALUE`) + 축 값 태그는 만들지 않는다(규칙 둘만) ·
     `candidate_tags` 등록·규칙 판본 올림 · tag edge FDR 가족은 따로(셋업 태그와 같은 방식, 13e37963). 검색식 게이트·등급 축·사이징은
     읽지 않는다.
-  - 데스크: 종목분석 심층에 재무 거르개 결과(`cash_quality`·`earn_yield` 백분위) 표시 — 값은 백엔드가 낸다.
+  - 데스크: 종목분석 심층에 재무 거르개 결과(규칙 ⓐ·ⓑ 판정과 규칙 점수 백분위 `pctile_a`·`pctile_b`, 재무 값 `cash_quality`·`earn_yield`)
+    표시 — 값은 백엔드가 낸다. 지표별(`cash_quality`·`earn_yield`) 백분위는 내지 않는다(리드 결정 2026-10-07).
   - 인수: ① 연구 패널의 한 기준일 단면과 생산자 출력의 규칙 판정 일치(골든) ② 재무 없음 = Unknown(0 아님), 공개일 뒤 값 미사용 fixture
     ③ 아침 연쇄 뒤 태그 행 존재 ④ tag edge 에 두 태그가 따로 잡힘. 승격(가중)은 §11 기준을 넘은 뒤 대표님 확인.
   - 나눔: Rust 생산자·러너 태그는 리드 배정(stock-analysis·stock-strategy·stock-host), 연구 정의·골든 표본은 세션 35.
   - **생산자 완료(세션 35, 2026-10-07)** — `stock-analysis screen-inputs` 가족 `select`(기본 켜짐, KR), features 세트 `scrin_select`:
-    QTY `rule_a_trend_cash` · `rule_b_high_value`(1/0, 모집단 밖·재무 입력 없음 = MISSING) · `eligible`(1/0) · `ineligible_bits`
+    QTY `rule_a_trend_cash` · `rule_b_high_value`(1/0, 모집단 밖·재무 입력 없음 = MISSING) · `rule_a_reason` · `rule_b_reason`
+    (그 규칙이 MISSING 일 때만, 판정 순서대로 1 `outside_population` · 2 `no_annual_statement` · 3 `financial_input_missing` ·
+    4 `no_score` — `screen_inputs::SELECT_MISSING_REASONS`, 규칙 `screen-inputs.2026-10-07.2`) · `eligible`(1/0) · `ineligible_bits`
     (1 그 세션 봉 없음 · 2 종가 < ₩1,000 · 4 `adv20_research` < ₩10억 · 8 한 구간 252세션 미달·단절 · 16 기술 지표 8개 중 계산 불가) ·
     `session`(판정한 D1 세션 YYYYMMDD) · `fund_fiscal_year` · `fund_scope`(1 연결 · 2 별도 대체) / STAT `near_high` · `trend_tpl` ·
     `adv20_research` · `cash_quality` · `earn_yield` · `pctile_a` · `pctile_b`(점수 내림차순 백분위, 낮을수록 좋음).
@@ -116,7 +119,12 @@
     D1 = 연구와 같은 읽기(`stock_analysis::daily_view::read_daily_panel` — `stockcore.bars_view_panel` 이 같은 함수를 부른다).
     골든(`scripts/research/acc_selection_golden.py`, 306ef0fe, 기준일 2023-08-31): 단면 1,072종목 규칙 판정·백분위 연구와 일치
     (ⓐ 98 · ⓑ 88), 8종목 기술 지표 일치(f32 허용오차), 옛 연도 정정이 새 연도를 밀어내지 않음·두 API 합침 고정.
-    남음(리드 배정): 러너 후보 태그(stock-strategy·stock-host 등록, 자기 FDR 가족) · 데스크 표시.
+  - **러너·데스크 완료(4239413b, 리드)** — 후보 태그 `SELECT_QUALITY_TREND_CASH` · `SELECT_QUALITY_HIGH_VALUE` · 관문
+    `SELECT_QUALITY_JUDGED`(가족 `select_quality`, 등록 121 → 124, 규칙 `candidate-tags.2026-10-07.1`, 가중 0), 데스크 재무 탭
+    `selection_quality` 블록. **tag edge 완료(세션 35)** — FDR 가족 `select_quality` 따로(기본 가족 57 그대로), 두 집단 = 관문
+    `SELECT_QUALITY_JUDGED` 있음 ∧ 그 규칙 미판정 아님(ⓐ·ⓑ 가 따로 MISSING 이 되므로 태그별 기준률), 규칙 `tag-edge.2026-10-07.1`.
+    남음: 데스크가 MISSING 사유를 `rule_a_reason`·`rule_b_reason` 에서 읽도록 전환(리드) · 다음 배포 뒤 아침 연쇄 태그 행 확인(인수 ③) ·
+    tag edge 실행에서 두 태그 행 확인(인수 ④).
 
 ## 검수 반영 — S04 실배선과 교체 연구 (2026-10-01)
 

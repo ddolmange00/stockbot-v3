@@ -781,3 +781,23 @@ fn kr_short_surge_proxy_from_kis_lending_and_short_sales() {
         2
     );
 }
+
+#[test]
+fn a_selection_rules_missing_reason_is_decided_in_order() {
+    use stock_analysis::screen_inputs::{SELECT_MISSING_REASONS, select_rule_judgement as judge};
+    // Outside the population wins over everything; then no statement, then the rule's input.
+    assert_eq!(judge(4, None, false, None), Err((1, "outside_population")));
+    assert_eq!(
+        judge(4, Some(true), true, Some(1.0)),
+        Err((1, "outside_population"))
+    );
+    assert_eq!(judge(0, None, false, None), Err((2, "no_annual_statement")));
+    assert_eq!(
+        judge(0, None, true, None),
+        Err((3, "financial_input_missing"))
+    );
+    assert_eq!(judge(0, None, true, Some(0.5)), Err((4, "no_score")));
+    assert_eq!(judge(0, Some(false), true, Some(0.5)), Ok(false));
+    let codes: Vec<i64> = SELECT_MISSING_REASONS.iter().map(|(c, _)| *c).collect();
+    assert_eq!(codes, [1, 2, 3, 4]);
+}

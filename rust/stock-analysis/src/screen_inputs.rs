@@ -13,11 +13,13 @@
 //! | `scrin_short` (KR) | `short_surge_proxy` (1/0) · `short_surge_proxy_pred` (STAT) | QTY/STAT | features `kr_loan` + `kr_ssts` (KIS daily lending `HHPST074500C0` + short sales `FHPST04830000`, `plan/DAT.md` DAT-27) |
 //! | `scrin_short` (US) | `short_cover_finra` (1/0) · `short_rel_change_finra` (STAT) — **DEGRADED** | QTY/STAT | features `us_shint` (FINRA semi-monthly short interest, shares) |
 //! | `scrin_select` (KR) | `rule_a_trend_cash` · `rule_b_high_value` (1/0) · `eligible` (1/0) · `ineligible_bits` · `session` (YYYYMMDD) · `fund_fiscal_year` · `fund_scope` (1 consolidated · 2 separate) | QTY | canonical lake KR `D1` on its view + analysis lake `fundamental_periods`, [`crate::selection`] (`STRATEGY.md` §3-2a, STR-30) |
+//! | `scrin_select` (KR) | `rule_a_reason` · `rule_b_reason` — only when the rule is `MISSING`: [`SELECT_MISSING_REASONS`] (1 `outside_population` · 2 `no_annual_statement` · 3 `financial_input_missing` · 4 `no_score`) | QTY | same |
 //! | `scrin_select` (KR) | `near_high` · `trend_tpl` · `adv20_research` · `cash_quality` · `earn_yield` · `pctile_a` · `pctile_b` | STAT | same |
 //!
 //! A tag value is `1` (the screen's `Present`) or `0` (`Absent`, decided on enough
 //! data); a row with quality `MISSING` and no value is `Unknown` — the producer looked
-//! and could not decide (the reason is counted in the run report, not in the row).
+//! and could not decide (the reason is counted in the run report, not in the row —
+//! except `scrin_select`, whose rule reasons are rows of their own for the desk).
 //! No row at all = the producer had no input for the instrument (also `Unknown`).
 //!
 //! # Clocks
@@ -64,7 +66,7 @@ use crate::staging::PeriodRow;
 use crate::time::{date_label, date32, day_start_ns, market_tz, session_date};
 
 /// Rule version of this producer (sources, clocks, row layout).
-pub const SCREEN_INPUTS_RULE: &str = "screen-inputs.2026-10-07.1";
+pub const SCREEN_INPUTS_RULE: &str = "screen-inputs.2026-10-07.2";
 /// Writer identity.
 pub const WRITER_ID: &str = "stock_analysis.screen_inputs";
 /// Fundamentals set.
@@ -857,6 +859,37 @@ pub struct Families {
     pub select: bool,
 }
 
+/// Why a `scrin_select` rule is `MISSING`, as the `rule_a_reason` / `rule_b_reason` code, in the
+/// order they are decided ([`select_rule_judgement`]).
+pub const SELECT_MISSING_REASONS: [(i64, &str); 4] = [
+    (1, "outside_population"),
+    (2, "no_annual_statement"),
+    (3, "financial_input_missing"),
+    (4, "no_score"),
+];
+
+/// One `scrin_select` rule on one name: decided (`Ok`), or the [`SELECT_MISSING_REASONS`] code
+/// and name of why not — outside the population first, then no annual statement known, then the
+/// rule's own financial input missing (rule ⓐ `cash_quality`, rule ⓑ `earn_yield`), then no score.
+pub fn select_rule_judgement(
+    ineligible_bits: i64,
+    rule: Option<bool>,
+    has_annual: bool,
+    input: Option<f64>,
+) -> std::result::Result<bool, (i64, &'static str)> {
+    let reason = |code: i64| {
+        let (code, name) = SELECT_MISSING_REASONS[(code - 1) as usize];
+        Err((code, name))
+    };
+    match (ineligible_bits, rule) {
+        (0, Some(present)) => Ok(present),
+        (0, None) if !has_annual => reason(2),
+        (0, None) if input.is_none() => reason(3),
+        (0, None) => reason(4),
+        _ => reason(1),
+    }
+}
+
 /// Calendar days of `D1` read behind the as-of date for the selection axis
 /// ([`crate::selection::HISTORY_SESSIONS`] sessions with holidays of room).
 pub const SELECT_LOOKBACK_DAYS: i64 = 480;
@@ -944,21 +977,29 @@ pub fn select_rows(
             emit.qty("fund_fiscal_year", i64::from(a.fiscal_year));
             emit.qty("fund_scope", if a.scope == "CONSOLIDATED" { 1 } else { 2 });
         }
-        let verdict = |rule: Option<bool>, input: Option<f64>| match (j.ineligible_bits, rule) {
-            (0, Some(present)) => TagVerdict::decided(present),
-            (0, None) if j.annual.is_none() => TagVerdict::unknown("no_annual_statement"),
-            (0, None) if input.is_none() => TagVerdict::unknown("financial_input_missing"),
-            (0, None) => TagVerdict::unknown("no_score"),
-            _ => TagVerdict::unknown("outside_population"),
-        };
-        emit.stat("pctile_a", j.pctile_a);
-        emit.tag(
-            report,
-            "rule_a_trend_cash",
-            verdict(j.rule_a, j.cash_quality),
-        );
-        emit.stat("pctile_b", j.pctile_b);
-        emit.tag(report, "rule_b_high_value", verdict(j.rule_b, j.earn_yield));
+        for (pctile, (name, reason_name), rule, input) in [
+            (
+                ("pctile_a", j.pctile_a),
+                ("rule_a_trend_cash", "rule_a_reason"),
+                j.rule_a,
+                j.cash_quality,
+            ),
+            (
+                ("pctile_b", j.pctile_b),
+                ("rule_b_high_value", "rule_b_reason"),
+                j.rule_b,
+                j.earn_yield,
+            ),
+        ] {
+            emit.stat(pctile.0, pctile.1);
+            match select_rule_judgement(j.ineligible_bits, rule, j.annual.is_some(), input) {
+                Ok(present) => emit.tag(report, name, TagVerdict::decided(present)),
+                Err((code, reason)) => {
+                    emit.tag(report, name, TagVerdict::unknown(reason));
+                    emit.qty(reason_name, code);
+                }
+            }
+        }
     }
     Ok(rows)
 }
