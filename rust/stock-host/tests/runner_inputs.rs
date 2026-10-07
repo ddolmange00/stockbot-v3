@@ -1199,3 +1199,261 @@ fn the_scan_setup_facts_are_read_whole_for_the_session_or_unknown() {
         }
     );
 }
+
+// ── the selection-quality axis (`STRATEGY.md` §3-2a, PLAN STR-30) ───────────
+
+/// One instrument's `scrin_select` rows as the producer writes them
+/// (`stock_analysis::screen_inputs::select_rows`): `None` = a `MISSING` row.
+struct Select<'a> {
+    code: &'a str,
+    session: i64,
+    rule_a: Option<i64>,
+    rule_b: Option<i64>,
+}
+
+/// Publishes one `screen-inputs` select run: rows at the producer's cutoff
+/// `cutoff_ns`, admitted from `run_ns`.
+fn publish_select(lake: &Lake, cutoff_ns: i64, run_ns: i64, rows: &[Select<'_>]) {
+    let resolve = stock_analysis::adjust_check::master_lookup(&lake.canonical, MarketId::Kr, "kis")
+        .expect("the master");
+    let mut out = Vec::new();
+    for row in rows {
+        let id = resolve(row.code, cutoff_ns).expect("listed");
+        let fid = |name: &str| format!("scrin_select__{name}");
+        out.push(OwnedFeature::qty(
+            &id,
+            cutoff_ns,
+            fid("session"),
+            row.session,
+            run_ns,
+            "HEALTHY",
+        ));
+        for (name, value) in [
+            ("rule_a_trend_cash", row.rule_a),
+            ("rule_b_high_value", row.rule_b),
+        ] {
+            out.push(match value {
+                Some(v) => OwnedFeature::qty(&id, cutoff_ns, fid(name), v, run_ns, "HEALTHY"),
+                None => OwnedFeature::missing(&id, cutoff_ns, fid(name), "QTY", run_ns),
+            });
+        }
+        out.push(OwnedFeature::stat(
+            &id,
+            cutoff_ns,
+            fid("near_high"),
+            0.97,
+            run_ns,
+            "HEALTHY",
+        ));
+    }
+    commit_features(
+        &lake.features,
+        out,
+        |row| {
+            Ok(instrument_features_segment(
+                MarketId::Kr,
+                "scrin_select",
+                &month_of(row.ts_ns)?,
+            ))
+        },
+        "fixture",
+        &["fixture".to_string()],
+        false,
+    )
+    .expect("select rows");
+}
+
+/// The §3-2a rules as the candidate tags read them: a judged instrument with
+/// each rule decided (1 → the tag, 0 → absent) or `MISSING` (the tag
+/// undecided); unknown — never "no rule" — with no row, a stale session,
+/// before admission, a run missing a rule row, a US instrument; a later run on
+/// the same session replaces the earlier one whole.
+#[test]
+fn the_selection_quality_is_read_whole_for_the_session_or_unknown() {
+    use stock_strategy::candidate_tags::{
+        SELECT_QUALITY_HIGH_VALUE, SELECT_QUALITY_JUDGED, SELECT_QUALITY_TREND_CASH, SelectReading,
+        select_tags,
+    };
+
+    let lake = Lake::new();
+    let listed = kst("2025-01-02", 9, 0);
+    kr_status::list_tickers(
+        &lake.canonical,
+        &["005930", "000660", "000990", "000770", "000880"],
+        listed,
+    );
+    let session = date("2026-10-06");
+    let cutoff = kst("2026-10-07", 6, 0);
+    let run = kst("2026-10-07", 6, 40);
+    publish_select(
+        &lake,
+        cutoff,
+        run,
+        &[
+            // Rule ⓐ in the top 10 %, ⓑ not.
+            Select {
+                code: "005930",
+                session: 20_261_006,
+                rule_a: Some(1),
+                rule_b: Some(0),
+            },
+            // ⓐ without its financial input, ⓑ decided.
+            Select {
+                code: "000660",
+                session: 20_261_006,
+                rule_a: None,
+                rule_b: Some(1),
+            },
+            // Outside the population: both MISSING.
+            Select {
+                code: "000990",
+                session: 20_261_006,
+                rule_a: None,
+                rule_b: None,
+            },
+        ],
+    );
+    // A run with its session row and nothing else (a defect, not "no rule").
+    commit_features(
+        &lake.features,
+        vec![OwnedFeature::qty(
+            &stock_analysis::adjust_check::master_lookup(&lake.canonical, MarketId::Kr, "kis")
+                .expect("master")("000880", cutoff)
+            .expect("listed"),
+            cutoff,
+            "scrin_select__session".into(),
+            20_261_006,
+            run,
+            "HEALTHY",
+        )],
+        |row| {
+            Ok(instrument_features_segment(
+                MarketId::Kr,
+                "scrin_select",
+                &month_of(row.ts_ns)?,
+            ))
+        },
+        "fixture",
+        &["fixture".to_string()],
+        false,
+    )
+    .expect("partial run");
+    let mut inputs = lake.inputs(kst("2026-10-07", 8, 0));
+    let at = run + FEATURE_ADMISSION_DELAY_NS;
+    let read = |inputs: &LakeInputs, market: MarketId, ticker: &str, at: i64, day: &str| {
+        inputs.select_quality(market, ticker, at, date(day))
+    };
+
+    let a = read(&inputs, MarketId::Kr, "005930", at, "2026-10-06");
+    assert_eq!(
+        a,
+        SelectReading::Judged {
+            session,
+            rule_a: Some(true),
+            rule_b: Some(false),
+        }
+    );
+    let tags = select_tags(&a);
+    assert_eq!(
+        tags.present,
+        vec![SELECT_QUALITY_JUDGED, SELECT_QUALITY_TREND_CASH]
+    );
+    assert!(tags.undecided.is_empty());
+
+    let missing_a = read(&inputs, MarketId::Kr, "000660", at, "2026-10-06");
+    assert_eq!(
+        missing_a,
+        SelectReading::Judged {
+            session,
+            rule_a: None,
+            rule_b: Some(true),
+        }
+    );
+    let tags = select_tags(&missing_a);
+    assert_eq!(tags.undecided, vec![SELECT_QUALITY_TREND_CASH]);
+    assert!(
+        tags.present
+            .contains(&SELECT_QUALITY_HIGH_VALUE.to_string())
+    );
+    assert!(
+        !tags
+            .present
+            .contains(&SELECT_QUALITY_TREND_CASH.to_string())
+    );
+
+    let outside = read(&inputs, MarketId::Kr, "000990", at, "2026-10-06");
+    assert_eq!(
+        outside,
+        SelectReading::Judged {
+            session,
+            rule_a: None,
+            rule_b: None,
+        }
+    );
+    assert_eq!(select_tags(&outside).present, vec![SELECT_QUALITY_JUDGED]);
+
+    let unknown = |reading: SelectReading, says: &str| match reading {
+        SelectReading::Unknown(why) => {
+            assert!(why.contains(says), "{why}");
+            assert!(select_tags(&SelectReading::Unknown(why)).present.is_empty());
+        }
+        other => panic!("unknown expected ({says}): {other:?}"),
+    };
+    unknown(
+        read(&inputs, MarketId::Kr, "000770", at, "2026-10-06"),
+        "판정 없음",
+    );
+    unknown(
+        read(&inputs, MarketId::Kr, "005930", at, "2026-10-07"),
+        "오래된",
+    );
+    unknown(
+        read(&inputs, MarketId::Kr, "005930", at - 1, "2026-10-06"),
+        "판정 없음",
+    );
+    unknown(
+        read(&inputs, MarketId::Kr, "000880", at, "2026-10-06"),
+        "행 없음",
+    );
+    unknown(
+        read(&inputs, MarketId::Us, "AAPL", at, "2026-10-06"),
+        "국장만",
+    );
+    unknown(
+        read(&inputs, MarketId::Kr, "009999", at, "2026-10-06"),
+        "미해결",
+    );
+
+    // A second run on the same session: from its admission on it is the
+    // answer, whole; before it the first run still is.
+    let rerun = run + 3_600 * NS;
+    publish_select(
+        &lake,
+        cutoff + 3_600 * NS,
+        rerun,
+        &[Select {
+            code: "005930",
+            session: 20_261_006,
+            rule_a: Some(0),
+            rule_b: None,
+        }],
+    );
+    inputs
+        .refresh(&[MarketId::Kr], kst("2026-10-07", 8, 5))
+        .expect("read again");
+    assert_eq!(
+        read(
+            &inputs,
+            MarketId::Kr,
+            "005930",
+            rerun + FEATURE_ADMISSION_DELAY_NS,
+            "2026-10-06"
+        ),
+        SelectReading::Judged {
+            session,
+            rule_a: Some(false),
+            rule_b: None,
+        }
+    );
+    assert_eq!(read(&inputs, MarketId::Kr, "005930", at, "2026-10-06"), a);
+}

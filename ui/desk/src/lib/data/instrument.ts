@@ -10,6 +10,7 @@
 import { NAME_STATUSES, type NameStatus } from './atlas';
 import { parseFinancialComparison } from './financialComparison';
 import { parseCompanyMacroReview, type CompanyMacroReview } from './companyMacroReview';
+import { parseSelectionQuality, type SelectionQuality } from './selectionQuality';
 import { parseResearchHistory, RESEARCH_HISTORY_SCHEMA, type ResearchHistoryEnvelope } from './researchHistory';
 import { parseEventRow, parseInvestorFlowRow, type EventRow, type InvestorFlowRow } from './briefing';
 import { parseMark, parseWeek52, type MarkBlock, type Week52 } from './valuation';
@@ -480,6 +481,8 @@ export interface FinancialsBody {
   valuation: Block;
   piotroski: Block;
   business_facts: Block;
+  /** §3-2a 선정 품질 축(가중 0 관측) — 서버가 블록을 내지 않는 판본이면 null. */
+  selection_quality: SelectionQuality | null;
 }
 
 export interface NewsBody {
@@ -607,7 +610,17 @@ function parseSectionBody(section: InstrumentSection, value: unknown, path: stri
         blank_reason: '현재 서버 판본이 최근 분기·TTM 계산 근거를 제공하지 않습니다',
       };
       parseFinancialComparison(comparison.value, `${path}.comparison.value`);
-      return { section, body: { comparison, periods: block('periods'), valuation: block('valuation'), piotroski: block('piotroski'), business_facts: block('business_facts') } };
+      return {
+        section,
+        body: {
+          comparison,
+          periods: block('periods'),
+          valuation: block('valuation'),
+          piotroski: block('piotroski'),
+          business_facts: block('business_facts'),
+          selection_quality: parseSelectionQuality(opt(o, 'selection_quality'), `${path}.selection_quality`),
+        },
+      };
     }
     case 'news':
       return {

@@ -1332,6 +1332,16 @@ fn read_with(
     if let (Some(review), Some(body)) = (macro_review, body_value.as_object_mut()) {
         body.insert("macro_review".into(), review);
     }
+    // §3-2a selection-quality facts (weight 0) beside the financial filings: the producer's
+    // `scrin_select` run as written (`selection.rs`).
+    if section == Section::Financials
+        && let Some(body) = body_value.as_object_mut()
+    {
+        let now_ns = chrono::Utc::now().timestamp_nanos_opt().unwrap_or(i64::MAX);
+        let (value, source) = super::selection::read(root, inst, now_ns);
+        body.insert("selection_quality".into(), value);
+        files.push(source);
+    }
     Ok((
         json!({
             "market": inst.market,

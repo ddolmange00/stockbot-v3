@@ -686,6 +686,9 @@
           "source": "dart_annual_pair"
         }
       },
+      "selection_quality": {
+        "blank_reason": "US 선정 품질 축 미생산 — 국장만(STRATEGY §3-2a: 미장은 생존 편향 표본이라 규칙을 그대로 쓰지 않음, 측정 대기)"
+      },
       "valuation": {
         "as_of": "2026-09-22T16:54:42.142231Z",
         "blank_reason": null,
@@ -747,6 +750,12 @@
       "name": "company_analysis_scores",
       "path": "data/lake/analysis/analysis_scores/market=US/bucket=22",
       "status": "OK"
+    },
+    {
+      "blank_reason": "US 선정 품질 축 미생산 — 국장만(STRATEGY §3-2a: 미장은 생존 편향 표본이라 규칙을 그대로 쓰지 않음, 측정 대기)",
+      "name": "selection_quality",
+      "path": "data/lake/features/features/market=KR/scope=INSTRUMENT/set=scrin_select",
+      "status": "MISSING"
     }
   ]
 }

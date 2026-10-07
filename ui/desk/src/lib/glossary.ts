@@ -251,7 +251,10 @@ export type Domain =
   | 'planStarter'
   // 지금 계획 §4-1 무효화 모델(2026-10-04 STR-27) — 서버 계획 모델·X/H 규칙·청산 갈래·약화 기록 코드
   | 'planModel'
-  | 'planInvalidation';
+  | 'planInvalidation'
+  | 'selectMissing'
+  | 'selectIneligible'
+  | 'selectScope';
 
 const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   status: {
@@ -1384,6 +1387,11 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     SETUP_F2_POST_GAP_PULLBACK_T4_SHAPED: '셋업 진입권 · 갭 뒤 첫 이평 되돌림(진입선 지정가)',
     SETUP_F3_GAPDOWN_RECLAIM_T6: '셋업 발화 · 갭다운 리클레임(종가 진입)',
     SETUP_F3_GAPDOWN_RECLAIM_T6_SHAPED: '셋업 진입권 · 갭다운 리클레임(종가 진입)',
+    // 러너 후보 태그의 선정 품질 축(stock_strategy::candidate_tags, 가중 0 관측 — 대표님 승인 2026-10-07, STRATEGY §3-2a).
+    // 규칙 ⓐ = 52주 고가 근접 + 추세 템플릿 + 현금 품질 백분위 평균 상위 10% · ⓑ = 52주 고가 근접 + 이익수익률 상위 10%.
+    SELECT_QUALITY_JUDGED: '선정 품질 판정됨',
+    SELECT_QUALITY_TREND_CASH: '선정 품질 ⓐ 추세·현금 상위 10%',
+    SELECT_QUALITY_HIGH_VALUE: '선정 품질 ⓑ 고가 근접·이익수익률 상위 10%',
   },
   /** §22 운영 명령 이름표(대표님 2026-09-26 "명칭을 명확하게") — 뜻은 러너 실제 동작 그대로(아래 COMMAND_EFFECT). */
   humanCommand: {
@@ -2581,6 +2589,27 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     NOT_RECORDED: '기록 없음',
     READY: '판정함',
     NOT_READY: '판정 안 함',
+  },
+  /** §3-2a 선정 품질 규칙이 MISSING 인 까닭(서버 `selection_quality.rules[].missing_reason` — 생산자 판정 순서 그대로). */
+  selectMissing: {
+    outside_population: '모집단 밖',
+    no_annual_statement: '공개된 연간 재무 없음',
+    financial_input_missing: '규칙의 재무 입력 없음',
+    no_score: '점수 계산 불가',
+    not_produced: '규칙 행 없음',
+  },
+  /** §3-2a 모집단 탈락 조건(서버 `selection_quality.ineligible` — 생산자 ineligible_bits 를 나눈 것). */
+  selectIneligible: {
+    no_bar: '그 세션 봉 없음',
+    price_below_floor: '종가 1,000원 미만',
+    turnover_below_floor: '20일 평균 거래대금 10억 원 미만',
+    history_short: '한 구간 252세션 미달·단절',
+    factor_uncomputable: '기술 지표 계산 불가',
+  },
+  /** §3-2a 재무 범위(서버 `selection_quality.fund_scope`). */
+  selectScope: {
+    consolidated: '연결',
+    separate: '별도(연결 없음)',
   },
 };
 

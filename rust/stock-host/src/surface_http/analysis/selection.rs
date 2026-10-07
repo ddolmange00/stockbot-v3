@@ -1,0 +1,498 @@
+//! `selection_quality` of the 재무 tab (`STRATEGY.md` §3-2a, PLAN STR-30) — the
+//! selection-quality axis of one KR instrument as its producer wrote it
+//! (`stock-analysis screen-inputs`, features set `scrin_select`): the latest
+//! committed run that holds the instrument, every field of that one producer
+//! instant, never one run's field beside another's.
+//!
+//! **Observation, weight 0**: the runner records the two rules as candidate
+//! tags for tag edge and nothing reads them for a gate, grade, rank or size
+//! until the §11 promotion. This block shows the producer's facts; it computes
+//! no score, rank or verdict. What it does derive is wording the producer
+//! already decided:
+//!
+//! * `ineligible` — the producer's `ineligible_bits`, split into its codes
+//!   ([`INELIGIBLE_CODES`], `stock_analysis::selection::Ineligible`).
+//! * a rule's `missing_reason` when its row is `MISSING` — the producer's own
+//!   branch order (`screen_inputs::select_rows`), read back from the run's
+//!   rows: outside the population (`eligible` 0) → `outside_population`; no
+//!   annual statement (no `fund_fiscal_year` row) → `no_annual_statement`; the
+//!   rule's financial input `MISSING` (`cash_quality` for ⓐ, `earn_yield` for
+//!   ⓑ) → `financial_input_missing`; else `no_score`. The lake row carries no
+//!   reason column, so this is the one place the words come from.
+//!
+//! The rows are keyed by symbol-master id: the symbol resolves through the
+//! committed KR master (provider `kis`, any venue, valid now), as the runner
+//! and the producer resolve it. The master is reloaded when a period's
+//! committed generation moves; a `scrin_select` partition is read again when
+//! its generation moves (the last [`MONTHS`] months on disk).
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
+
+use chrono::NaiveDate;
+use serde_json::{Value, json};
+use stock_analysis::selection::{Ineligible, SET_SELECT};
+use stock_domain::feature_rows::feature_rows;
+use stock_domain::lake::{
+    FEATURES_DATASET, LAKE_CANONICAL, LAKE_FEATURES, instrument_features_segment,
+};
+use stock_domain::market::MarketId;
+use stock_symbol::{ResolveQuery, Resolver, SymbolMaster};
+
+use super::Instrument;
+use crate::legacy_import::SourceStatus;
+use crate::legacy_import::py::rfc3339_micros;
+use crate::surface_http::envelope::SourceFile;
+
+/// The symbol-master naming the producer resolves its codes under.
+const PROVIDER: &str = "kis";
+/// Months of `scrin_select` partitions read (newest on disk first).
+pub const MONTHS: usize = 2;
+/// The model's own name in `source.files`.
+const SOURCE: &str = "selection_quality";
+
+/// `ineligible_bits` → code, in bit order (`stock_analysis::selection::Ineligible`).
+pub const INELIGIBLE_CODES: [(i64, &str); 5] = [
+    (Ineligible::NO_BAR, "no_bar"),
+    (Ineligible::PRICE, "price_below_floor"),
+    (Ineligible::TURNOVER, "turnover_below_floor"),
+    (Ineligible::HISTORY, "history_short"),
+    (Ineligible::FACTOR, "factor_uncomputable"),
+];
+
+/// The two rules: `(field, candidate tag, financial input)`.
+const RULES: [(&str, &str, &str); 2] = [
+    (
+        "rule_a_trend_cash",
+        stock_strategy::candidate_tags::SELECT_QUALITY_TREND_CASH,
+        "cash_quality",
+    ),
+    (
+        "rule_b_high_value",
+        stock_strategy::candidate_tags::SELECT_QUALITY_HIGH_VALUE,
+        "earn_yield",
+    ),
+];
+
+/// The factor values shown as written (`STAT`).
+const FACTORS: [&str; 5] = [
+    "near_high",
+    "trend_tpl",
+    "cash_quality",
+    "earn_yield",
+    "adv20_research",
+];
+
+/// One producer run of one instrument: field → value (`None` = `MISSING`).
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Run {
+    ts_ns: i64,
+    available_at_ns: i64,
+    version: String,
+    fields: BTreeMap<String, Option<f64>>,
+}
+
+impl Run {
+    fn key(&self) -> (i64, i64) {
+        (self.ts_ns, self.available_at_ns)
+    }
+
+    fn get(&self, field: &str) -> Option<Option<f64>> {
+        self.fields.get(field).copied()
+    }
+}
+
+/// The symbol master's `(period, committed generation)` list.
+type MasterStamp = Vec<(String, Option<u64>)>;
+
+/// What one repository root has read.
+#[derive(Default)]
+struct Held {
+    /// Partition → (generation, master id → its latest run there).
+    parts: HashMap<String, (u64, HashMap<String, Run>)>,
+    /// The master and the stamp it was loaded at.
+    master: Option<(MasterStamp, SymbolMaster)>,
+}
+
+static CACHE: LazyLock<Mutex<HashMap<PathBuf, Held>>> = LazyLock::new(Mutex::default);
+
+fn file(path: String, status: SourceStatus, blank_reason: Option<String>) -> SourceFile {
+    SourceFile {
+        name: SOURCE,
+        path,
+        mtime: None,
+        status,
+        blank_reason,
+    }
+}
+
+fn blank(reason: String) -> Value {
+    json!({ "blank_reason": reason })
+}
+
+/// The `scrin_select` periods on disk, newest first.
+fn periods(features: &Path) -> Result<Vec<String>, String> {
+    let dir = features
+        .join(FEATURES_DATASET)
+        .join(format!("market={}", MarketId::Kr.code()))
+        .join("scope=INSTRUMENT")
+        .join(format!("set={SET_SELECT}"));
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(format!("{}: {error}", dir.display())),
+    };
+    let mut out: Vec<String> = entries
+        .filter_map(Result::ok)
+        .filter_map(|e| {
+            e.file_name()
+                .to_str()
+                .and_then(|n| n.strip_prefix("period="))
+                .map(str::to_owned)
+        })
+        .collect();
+    out.sort_unstable_by(|a, b| b.cmp(a));
+    Ok(out)
+}
+
+/// Master id → its latest run in one partition's batches.
+fn latest_runs(batches: &[arrow::array::RecordBatch]) -> Result<HashMap<String, Run>, String> {
+    let prefix = format!("{SET_SELECT}__");
+    // One pass, one run per id: a row of a newer producer instant replaces the
+    // held run whole, a row of an older one is skipped.
+    let mut latest: HashMap<String, Run> = HashMap::new();
+    for batch in batches {
+        let rows = feature_rows(std::slice::from_ref(batch)).map_err(|e| e.to_string())?;
+        for row in rows {
+            let Some(field) = row.feature_id.strip_prefix(&prefix) else {
+                continue;
+            };
+            let value = match row.quality {
+                "MISSING" | "UNSUPPORTED" => None,
+                _ => row.value.or_else(|| {
+                    row.value_raw.map(|raw| {
+                        raw as f64 / 10_f64.powi(i32::from(row.value_scale.unwrap_or(0)))
+                    })
+                }),
+            }
+            .filter(|v| v.is_finite());
+            let key = (row.ts_ns, row.available_at_ns);
+            let fresh = || Run {
+                ts_ns: row.ts_ns,
+                available_at_ns: row.available_at_ns,
+                version: row.feature_version.to_owned(),
+                fields: BTreeMap::new(),
+            };
+            let run = latest
+                .entry(row.instrument_id.to_owned())
+                .or_insert_with(&fresh);
+            if run.key() > key {
+                continue;
+            }
+            if run.key() < key {
+                *run = fresh();
+            }
+            run.fields.insert(field.to_owned(), value);
+        }
+    }
+    Ok(latest)
+}
+
+impl Held {
+    /// The committed KR master, reloaded when a period's generation moved;
+    /// `None` when none is committed.
+    fn master(&mut self, canonical: &Path) -> Result<Option<&SymbolMaster>, String> {
+        let periods = stock_symbol::arrow_io::committed_periods(canonical, MarketId::Kr)
+            .map_err(|e| format!("symbol master KR: {e}"))?;
+        if periods.is_empty() {
+            self.master = None;
+            return Ok(None);
+        }
+        let mut seen = Vec::with_capacity(periods.len());
+        for period in periods {
+            let generation =
+                stock_symbol::arrow_io::current_generation(canonical, MarketId::Kr, &period)
+                    .map_err(|e| format!("symbol master KR {period}: {e}"))?;
+            seen.push((period, generation));
+        }
+        if self.master.as_ref().is_none_or(|(at, _)| *at != seen) {
+            let master = stock_symbol::arrow_io::load_committed(canonical, MarketId::Kr)
+                .map_err(|e| format!("symbol master KR: {e}"))?;
+            self.master = Some((seen, master));
+        }
+        Ok(self.master.as_ref().map(|(_, master)| master))
+    }
+
+    /// The latest run of `id` over the newest [`MONTHS`] partitions, and the
+    /// partition it is in.
+    fn run(&mut self, features: &Path, id: &str) -> Result<Option<(String, Run)>, String> {
+        let mut best: Option<(String, Run)> = None;
+        let partitions: Vec<String> = periods(features)?
+            .into_iter()
+            .take(MONTHS)
+            .map(|period| instrument_features_segment(MarketId::Kr, SET_SELECT, &period))
+            .collect();
+        self.parts
+            .retain(|partition, _| partitions.contains(partition));
+        for partition in partitions {
+            let dir = stock_lake::layout::partition_dir(features, FEATURES_DATASET, &partition)
+                .map_err(|e| format!("{partition}: {e}"))?;
+            let Some(current) =
+                stock_lake::layout::read_current(&dir).map_err(|e| format!("{partition}: {e}"))?
+            else {
+                continue;
+            };
+            if self
+                .parts
+                .get(&partition)
+                .is_none_or(|(g, _)| *g != current)
+            {
+                let Some((generation, batches)) =
+                    stock_analysis::ingest::read_committed(features, FEATURES_DATASET, &partition)
+                        .map_err(|e| format!("{partition}: {e}"))?
+                else {
+                    continue;
+                };
+                let runs = latest_runs(&batches).map_err(|e| format!("{partition}: {e}"))?;
+                self.parts.insert(partition.clone(), (generation, runs));
+            }
+            if let Some(run) = self
+                .parts
+                .get(&partition)
+                .and_then(|(_, runs)| runs.get(id))
+                && best.as_ref().is_none_or(|(_, b)| b.key() < run.key())
+            {
+                best = Some((partition.clone(), run.clone()));
+            }
+        }
+        Ok(best)
+    }
+}
+
+/// The selection-quality block of `inst` at `now_ns` and its `source.files`
+/// entry (module doc). A US instrument, an unresolved symbol, no run and an
+/// unreadable lake are a block with `blank_reason`, never an error of the tab.
+pub fn read(root: &Path, inst: &Instrument, now_ns: i64) -> (Value, SourceFile) {
+    let features = root.join("data").join(LAKE_FEATURES);
+    let canonical = root.join("data").join(LAKE_CANONICAL);
+    let set_path = format!(
+        "data/{LAKE_FEATURES}/{FEATURES_DATASET}/market=KR/scope=INSTRUMENT/set={SET_SELECT}"
+    );
+    if inst.market != MarketId::Kr.code() {
+        let why = format!(
+            "{} 선정 품질 축 미생산 — 국장만(STRATEGY §3-2a: 미장은 생존 편향 표본이라 규칙을 그대로 쓰지 않음, 측정 대기)",
+            inst.market
+        );
+        return (
+            blank(why.clone()),
+            file(set_path, SourceStatus::Missing, Some(why)),
+        );
+    }
+    let mut cache = CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let held = cache.entry(root.to_path_buf()).or_default();
+    let id = match held.master(&canonical) {
+        Ok(Some(master)) => master
+            .resolve(&ResolveQuery::any_venue(PROVIDER, &inst.symbol, now_ns))
+            .instrument()
+            .map(|id| id.as_str().to_owned()),
+        Ok(None) => {
+            let why = "심볼 마스터(KR) 미커밋 — 선정 품질 행을 찾을 수 없음".to_owned();
+            return (
+                blank(why.clone()),
+                file(set_path, SourceStatus::Missing, Some(why)),
+            );
+        }
+        Err(error) => {
+            let why = format!("심볼 마스터를 읽을 수 없음 — {error}");
+            return (
+                blank(why.clone()),
+                file(set_path, SourceStatus::Unreadable, Some(why)),
+            );
+        }
+    };
+    let Some(id) = id else {
+        let why = format!(
+            "심볼 마스터가 {} 를 해석하지 못함 — 선정 품질 행을 찾을 수 없음",
+            inst.symbol
+        );
+        return (
+            blank(why.clone()),
+            file(set_path, SourceStatus::Missing, Some(why)),
+        );
+    };
+    match held.run(&features, &id) {
+        Err(error) => {
+            let why = format!("선정 품질 lake 를 읽을 수 없음 — {error}");
+            (
+                blank(why.clone()),
+                file(set_path, SourceStatus::Unreadable, Some(why)),
+            )
+        }
+        Ok(None) => {
+            let why = "선정 품질 미생산 — screen-inputs(가족 select)가 이 종목을 아직 판정하지 않음(최근 두 달 없음)"
+                .to_owned();
+            (
+                blank(why.clone()),
+                file(set_path, SourceStatus::Missing, Some(why)),
+            )
+        }
+        Ok(Some((partition, run))) => (
+            block(&run),
+            file(
+                format!("data/{LAKE_FEATURES}/{FEATURES_DATASET}/{partition}"),
+                SourceStatus::Ok,
+                None,
+            ),
+        ),
+    }
+}
+
+fn session_of(value: Option<f64>) -> Option<String> {
+    let v = value.filter(|v| v.fract() == 0.0)?;
+    NaiveDate::parse_from_str(&format!("{}", v as i64), "%Y%m%d")
+        .ok()
+        .map(|d| d.format("%Y-%m-%d").to_string())
+}
+
+/// The block of one run (module doc).
+fn block(run: &Run) -> Value {
+    let value = |field: &str| run.get(field).flatten();
+    let eligible = match value("eligible") {
+        Some(1.0) => Some(true),
+        Some(0.0) => Some(false),
+        _ => None,
+    };
+    let bits = value("ineligible_bits")
+        .filter(|v| v.fract() == 0.0)
+        .map(|v| v as i64);
+    let ineligible: Option<Vec<&str>> = bits.map(|bits| {
+        INELIGIBLE_CODES
+            .iter()
+            .filter(|(bit, _)| bits & bit != 0)
+            .map(|(_, code)| *code)
+            .collect()
+    });
+    let annual = value("fund_fiscal_year").is_some();
+    let rules: Vec<Value> = RULES
+        .iter()
+        .zip(["pctile_a", "pctile_b"])
+        .map(|(&(field, tag, input), pctile)| {
+            let verdict = match run.get(field) {
+                Some(Some(1.0)) => Some(true),
+                Some(Some(0.0)) => Some(false),
+                _ => None,
+            };
+            let missing_reason = match (run.get(field), verdict) {
+                (_, Some(_)) => None,
+                (Some(None), None) if eligible != Some(true) => Some("outside_population"),
+                (Some(None), None) if !annual => Some("no_annual_statement"),
+                (Some(None), None) if value(input).is_none() => Some("financial_input_missing"),
+                (Some(None), None) => Some("no_score"),
+                // No row, or a value other than 1/0: a producer contract the block cannot read.
+                (_, None) => Some("not_produced"),
+            };
+            json!({
+                "id": field,
+                "tag": tag,
+                "verdict": verdict,
+                "missing_reason": missing_reason,
+                "pctile": value(pctile),
+            })
+        })
+        .collect();
+    let factors: serde_json::Map<String, Value> = FACTORS
+        .iter()
+        .map(|f| ((*f).to_owned(), json!(value(f))))
+        .collect();
+    let scope = match value("fund_scope") {
+        Some(1.0) => Some("consolidated"),
+        Some(2.0) => Some("separate"),
+        _ => None,
+    };
+    json!({
+        "authority": "OBSERVATION_WEIGHT_0",
+        "set": SET_SELECT,
+        "feature_version": run.version,
+        "session": session_of(value("session")),
+        "cutoff_at": rfc3339_micros(run.ts_ns.div_euclid(1_000)),
+        "produced_at": rfc3339_micros(run.available_at_ns.div_euclid(1_000)),
+        "eligible": eligible,
+        "ineligible_bits": bits,
+        "ineligible": ineligible,
+        "rules": rules,
+        "factors": factors,
+        "fund_fiscal_year": value("fund_fiscal_year").map(|v| v as i64),
+        "fund_scope": scope,
+        "blank_reason": Value::Null,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(fields: &[(&str, Option<f64>)]) -> Run {
+        Run {
+            ts_ns: 1_000_000_000,
+            available_at_ns: 2_000_000_000,
+            version: "1.0.0".into(),
+            fields: fields.iter().map(|(k, v)| ((*k).to_owned(), *v)).collect(),
+        }
+    }
+
+    /// The bits split into codes; each `MISSING` rule gets the producer's own reason.
+    #[test]
+    fn bits_and_missing_reasons_follow_the_producer() {
+        let outside = block(&run(&[
+            ("session", Some(20_261_006.0)),
+            ("eligible", Some(0.0)),
+            ("ineligible_bits", Some(f64::from(2 | 8))),
+            ("rule_a_trend_cash", None),
+            ("rule_b_high_value", None),
+        ]));
+        assert_eq!(outside["session"], "2026-10-06");
+        assert_eq!(
+            outside["ineligible"],
+            json!(["price_below_floor", "history_short"])
+        );
+        assert_eq!(outside["rules"][0]["missing_reason"], "outside_population");
+        assert_eq!(outside["rules"][1]["verdict"], Value::Null);
+
+        let no_annual = block(&run(&[
+            ("eligible", Some(1.0)),
+            ("ineligible_bits", Some(0.0)),
+            ("rule_a_trend_cash", None),
+            ("rule_b_high_value", None),
+        ]));
+        assert_eq!(no_annual["ineligible"], json!([]));
+        assert_eq!(
+            no_annual["rules"][0]["missing_reason"],
+            "no_annual_statement"
+        );
+
+        let input = block(&run(&[
+            ("eligible", Some(1.0)),
+            ("fund_fiscal_year", Some(2025.0)),
+            ("fund_scope", Some(2.0)),
+            ("cash_quality", Some(1.0)),
+            ("earn_yield", None),
+            ("rule_a_trend_cash", Some(1.0)),
+            ("rule_b_high_value", None),
+            ("pctile_a", Some(0.04)),
+        ]));
+        assert_eq!(input["rules"][0]["verdict"], true);
+        assert_eq!(input["rules"][0]["missing_reason"], Value::Null);
+        assert_eq!(input["rules"][0]["tag"], "SELECT_QUALITY_TREND_CASH");
+        assert_eq!(input["rules"][0]["pctile"], 0.04);
+        assert_eq!(
+            input["rules"][1]["missing_reason"],
+            "financial_input_missing"
+        );
+        assert_eq!(input["fund_scope"], "separate");
+        assert_eq!(input["factors"]["earn_yield"], Value::Null);
+        assert_eq!(input["authority"], "OBSERVATION_WEIGHT_0");
+    }
+}

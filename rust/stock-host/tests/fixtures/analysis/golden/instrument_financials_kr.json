@@ -680,6 +680,9 @@
           "source": "dart_annual_pair"
         }
       },
+      "selection_quality": {
+        "blank_reason": "심볼 마스터(KR) 미커밋 — 선정 품질 행을 찾을 수 없음"
+      },
       "valuation": {
         "as_of": "2026-09-22T23:17:48.285539Z",
         "blank_reason": null,
@@ -753,6 +756,12 @@
       "name": "investor_flow",
       "path": "data/observe/investor_flow/KR/005930.json",
       "status": "OK"
+    },
+    {
+      "blank_reason": "심볼 마스터(KR) 미커밋 — 선정 품질 행을 찾을 수 없음",
+      "name": "selection_quality",
+      "path": "data/lake/features/features/market=KR/scope=INSTRUMENT/set=scrin_select",
+      "status": "MISSING"
     }
   ]
 }

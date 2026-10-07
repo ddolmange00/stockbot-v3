@@ -12,6 +12,7 @@
   import Section from '../auto/Section.svelte';
   import SourceNote from './SourceNote.svelte';
   import FinancialComparison from './FinancialComparison.svelte';
+  import SelectionQuality from './SelectionQuality.svelte';
   import ValuationInputs from './ValuationInputs.svelte';
   import { basisLabel, financialReason, fiscalOrder, periodGroupKey, periodGroupLabel } from './financialView';
   import { parsePiotroskiEvidence, piotroskiBasisLabel } from '../../data/piotroskiEvidence';
@@ -211,6 +212,8 @@
       {/if}
     </Section>
   </div>
+
+  <SelectionQuality block={body.selection_quality} />
 
   {#if facts.length}
     <Section id="fin-biz" eyebrow="BUSINESS" title="사업 사실">

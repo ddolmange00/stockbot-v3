@@ -22,6 +22,7 @@
 //! | `family` | the instrument's Family (`F01_…` … `UNRESOLVED`) | the discovery planner's `classify_family_v0` |
 //! | `scan_setup` | `SCAN_SETUP_SCANNED` · `SETUP_<setup>_<Tn>` (fired, any bucket) | `stock-analysis setup-facts` (`plan/impl/IMP-50-DATA.md` §19 A), read by the runner ([`SetupReading`]) |
 //! | `scan_setup_shaped` | `SETUP_<setup>_<Tn>_SHAPED` (bucket READY ∧ `proximity_ok` ∧ not `observe_only`) | the same |
+//! | `select_quality` | `SELECT_QUALITY_JUDGED` · `SELECT_QUALITY_TREND_CASH` (rule ⓐ) · `SELECT_QUALITY_HIGH_VALUE` (rule ⓑ) | `stock-analysis screen-inputs` set `scrin_select` (`STRATEGY.md` §3-2a, PLAN STR-30), read by the runner ([`SelectReading`]) |
 //!
 //! # Scan setups (weight 0)
 //!
@@ -34,6 +35,20 @@
 //! `C5_H2_PULLBACK`, whose shaped tag is not registered). Judged with nothing fired = every setup
 //! tag absent and `SCAN_SETUP_SCANNED` present; not judged, stale, `MISSING`, unresolved = every
 //! setup tag undecided.
+//!
+//! # Selection quality (weight 0)
+//!
+//! The §3-2a selection-quality axis (owner approval 2026-10-07) is recorded the same way, so tag
+//! edge measures its two rules among the runner's candidates before any weight (§11 promotion,
+//! then a Shadow re-measure): no discovery, gate, grade, rank or size reads it.
+//! `SELECT_QUALITY_TREND_CASH` = rule ⓐ (`near_high + trend_tpl + cash_quality`, top 10 %) is 1,
+//! `SELECT_QUALITY_HIGH_VALUE` = rule ⓑ (`near_high + earn_yield`, top 10 %) is 1, each on the
+//! screen's as-of session. A rule the producer left `MISSING` (outside the population, no annual
+//! statement, its financial input missing) is undecided, never absent. `SELECT_QUALITY_JUDGED` is
+//! the gate the measurement needs (as `SCAN_SETUP_SCANNED` is for the setups): present = the
+//! producer's run for that session holds the instrument, so a rule tag's absence on such a row is
+//! a decided 0; a row without it (stale, not produced, unresolved, US — the axis is KR only)
+//! leaves all three undecided, and a row recorded before the axis existed has none of them.
 //!
 //! The tag strings are the legacy `engine_votes` strings where the legacy had
 //! the same tag (`LEVEL_CONFLUENCE_<n>` included), so a reader of both sees one
@@ -77,8 +92,9 @@ use crate::candidate_grade::{
 /// Document schema of one row.
 pub const CANDIDATE_TAGS_SCHEMA: &str = "candidate_tags.v1";
 /// Identity of the tag assembly above; a change of what a tag means moves it.
-/// `.2`: the scan setup tags (module doc, "Scan setups").
-pub const CANDIDATE_TAGS_RULE: &str = "candidate-tags.2026-10-06.2";
+/// `2026-10-06.2`: the scan setup tags (module doc, "Scan setups"); `2026-10-07.1`: the
+/// selection-quality tags (module doc, "Selection quality").
+pub const CANDIDATE_TAGS_RULE: &str = "candidate-tags.2026-10-07.1";
 /// The prefix of the support-confluence corroboration tags.
 pub const LEVEL_CONFLUENCE_PREFIX: &str = "LEVEL_CONFLUENCE_";
 /// Family of a `LEVEL_CONFLUENCE_<n>` tag.
@@ -108,6 +124,61 @@ pub const SCAN_SETUP_FAMILY: &str = "scan_setup";
 pub const SCAN_SETUP_SHAPED_FAMILY: &str = "scan_setup_shaped";
 /// Present = the setup facts judged the instrument on the screen's as-of session.
 pub const SCAN_SETUP_SCANNED: &str = "SCAN_SETUP_SCANNED";
+
+/// Family of the selection-quality tags (module doc, "Selection quality").
+pub const SELECT_QUALITY_FAMILY: &str = "select_quality";
+/// Present = the selection-quality run of the screen's as-of session holds the instrument.
+pub const SELECT_QUALITY_JUDGED: &str = "SELECT_QUALITY_JUDGED";
+/// Rule ⓐ (`scrin_select__rule_a_trend_cash` = 1).
+pub const SELECT_QUALITY_TREND_CASH: &str = "SELECT_QUALITY_TREND_CASH";
+/// Rule ⓑ (`scrin_select__rule_b_high_value` = 1).
+pub const SELECT_QUALITY_HIGH_VALUE: &str = "SELECT_QUALITY_HIGH_VALUE";
+/// The family's tags, in registry order.
+pub const SELECT_QUALITY_TAGS: [&str; 3] = [
+    SELECT_QUALITY_JUDGED,
+    SELECT_QUALITY_TREND_CASH,
+    SELECT_QUALITY_HIGH_VALUE,
+];
+
+/// The selection-quality axis of one instrument as the runner read it for one screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SelectReading {
+    /// The run of `session` holds the instrument: each rule decided (1 → `true`, 0 → `false`) or
+    /// `None` = the producer left it `MISSING`.
+    Judged {
+        session: NaiveDate,
+        rule_a: Option<bool>,
+        rule_b: Option<bool>,
+    },
+    /// Not produced, stale, unresolved, not a KR instrument — and why. Never "no rule".
+    Unknown(String),
+}
+
+/// The tags of a selection-quality reading (module doc, "Selection quality").
+pub fn select_tags(reading: &SelectReading) -> ScreenTags {
+    let mut tags = ScreenTags::default();
+    match reading {
+        SelectReading::Unknown(_) => {
+            tags.undecided
+                .extend(SELECT_QUALITY_TAGS.iter().map(|t| (*t).to_owned()));
+        }
+        SelectReading::Judged { rule_a, rule_b, .. } => {
+            tags.present.push(SELECT_QUALITY_JUDGED.to_owned());
+            for (rule, tag) in [
+                (rule_a, SELECT_QUALITY_TREND_CASH),
+                (rule_b, SELECT_QUALITY_HIGH_VALUE),
+            ] {
+                match rule {
+                    Some(true) => tags.present.push(tag.to_owned()),
+                    Some(false) => {}
+                    None => tags.undecided.push(tag.to_owned()),
+                }
+            }
+        }
+    }
+    tags.normalize();
+    tags
+}
 
 /// The tags of one [`SETUP_TIMINGS`] pair.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -289,6 +360,9 @@ pub fn registry() -> Vec<(&'static str, &'static str)> {
         if let Some(shaped) = name.shaped {
             out.push((shaped, SCAN_SETUP_SHAPED_FAMILY));
         }
+    }
+    for tag in SELECT_QUALITY_TAGS {
+        out.push((tag, SELECT_QUALITY_FAMILY));
     }
     out
 }
@@ -572,7 +646,44 @@ mod tests {
         tags.sort_unstable();
         tags.dedup();
         assert_eq!(tags.len(), n, "a tag is listed twice");
-        assert_eq!(n, 3 + 3 + 3 + 15 + 1 + 2 + 13 + 4 + 4 + 9 + 1 + 32 + 31);
+        assert_eq!(n, 3 + 3 + 3 + 15 + 1 + 2 + 13 + 4 + 4 + 9 + 1 + 32 + 31 + 3);
+    }
+
+    /// Judged: the gate present, a rule at 1 present, at 0 absent, `MISSING` undecided; unknown
+    /// leaves all three undecided, none absent; the family is its own.
+    #[test]
+    fn select_readings_become_tags() {
+        let session = NaiveDate::from_ymd_opt(2026, 10, 6).unwrap();
+        let a_only = select_tags(&SelectReading::Judged {
+            session,
+            rule_a: Some(true),
+            rule_b: Some(false),
+        });
+        assert_eq!(
+            a_only.present,
+            vec![SELECT_QUALITY_JUDGED, SELECT_QUALITY_TREND_CASH]
+        );
+        assert!(a_only.undecided.is_empty());
+
+        let missing = select_tags(&SelectReading::Judged {
+            session,
+            rule_a: None,
+            rule_b: Some(true),
+        });
+        assert_eq!(
+            missing.present,
+            vec![SELECT_QUALITY_HIGH_VALUE, SELECT_QUALITY_JUDGED]
+        );
+        assert_eq!(missing.undecided, vec![SELECT_QUALITY_TREND_CASH]);
+
+        let unknown = select_tags(&SelectReading::Unknown("stale".into()));
+        assert!(unknown.present.is_empty());
+        assert_eq!(unknown.undecided.len(), 3);
+
+        for tag in SELECT_QUALITY_TAGS {
+            assert_eq!(family_of(tag), SELECT_QUALITY_FAMILY, "{tag}");
+        }
+        assert_ne!(SELECT_QUALITY_FAMILY, SCAN_SETUP_FAMILY);
     }
 
     fn fired(setup: &'static str, timing: Timing, ready: bool, near: bool) -> SetupFired {

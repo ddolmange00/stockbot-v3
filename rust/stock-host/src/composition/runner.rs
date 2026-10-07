@@ -4091,7 +4091,8 @@ impl Runner {
     /// row yet, oldest first, each with what its instrument's screen at `now_ns`
     /// decides — the same screen the §3-3 grade reads ([`GradeBook`], a cache:
     /// asking it changes no decision) — and the scan setup facts of the
-    /// screen's session (`plan/impl/IMP-50-DATA.md` §19, weight 0). Nothing it
+    /// screen's session (`plan/impl/IMP-50-DATA.md` §19, weight 0) and its
+    /// selection-quality rules (`STRATEGY.md` §3-2a, weight 0). Nothing it
     /// returns is read back by a decision.
     ///
     /// # Errors
@@ -4142,9 +4143,10 @@ impl Runner {
                 .get(&instrument)
                 .filter(|fact| fact.at.decision_at_ns() <= now_ns)
                 .map(|fact| fact.family);
-            // The screen's tags and, beside them, the §19 scan setup facts of
-            // the screen's as-of session (`runner_inputs.rs`) — read here only:
-            // observation, no decision reads them.
+            // The screen's tags and, beside them, the §19 scan setup facts and
+            // the §3-2a selection-quality rules of the screen's as-of session
+            // (`runner_inputs.rs`) — read here only: observation (weight 0), no
+            // decision reads them.
             let screen = screen.zip(market).map(|(screen, market)| {
                 let mut tags = stock_strategy::candidate_tags::screen_tags(&screen, family);
                 let session = local_datetime(screen.as_of_bar_ns, market_tz(market)).date_naive();
@@ -4152,6 +4154,11 @@ impl Runner {
                     &self
                         .lake_inputs
                         .scan_setups(market, &instrument, now_ns, session),
+                ));
+                tags.merge(stock_strategy::candidate_tags::select_tags(
+                    &self
+                        .lake_inputs
+                        .select_quality(market, &instrument, now_ns, session),
                 ));
                 (screen.as_of_bar_ns, tags)
             });

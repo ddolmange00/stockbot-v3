@@ -39,7 +39,8 @@
 //! months covering the last [`FEATURE_HISTORY_DAYS`] days, the poll's years
 //! covering [`POLL_HISTORY_DAYS`], the macro schedule's receipt years. Only
 //! the features a consumer reads are kept ([`STATUS_FIELDS`],
-//! [`SCREEN_TAGS`]); everything older than the history window is dropped.
+//! [`SCREEN_TAGS`], [`SELECT_FIELDS`]); everything older than the history
+//! window is dropped.
 //!
 //! # Scan setup facts
 //!
@@ -53,6 +54,17 @@
 //! never one run's setups beside another's — and only when that run judged the
 //! session asked (`as_of`), else unknown (§19: stale = unknown). Observation
 //! only: its one consumer is the candidate tag pass (`candidate_tags.rs`).
+//!
+//! # Selection quality
+//!
+//! The `scrin_select` set (`STRATEGY.md` §3-2a, PLAN STR-30, `stock-analysis
+//! screen-inputs` family `select`, KR only) is read through the feature path
+//! above, only its [`SELECT_FIELDS`]: the judged `session` and the two rule
+//! verdicts. [`LakeInputs::select_quality`] answers from the latest knowable
+//! run, whole — every field of the one producer instant the `session` row is
+//! of — and only when that run judged the session asked, else unknown (a stale
+//! or missing run is never "no rule"). Weight 0: its one consumer is the
+//! candidate tag pass; no gate, grade, rank or size reads it.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -61,6 +73,7 @@ use arrow::array::{Array, Int64Array, RecordBatch, StringArray, UInt32Array};
 use chrono::{Datelike, NaiveDate};
 use serde_json::Value;
 use stock_analysis::ingest::read_committed;
+use stock_analysis::selection::SET_SELECT;
 use stock_data::calendar::{local_datetime, market_tz};
 use stock_data::event_windows::MacroReleaseRow;
 use stock_data::kr_status::{Designation, REQUIRED_FIELDS, classify_features};
@@ -71,7 +84,7 @@ use stock_domain::lake::{FEATURES_DATASET, MARKETWIDE, instrument_features_segme
 use stock_domain::market::MarketId;
 use stock_lake::layout;
 use stock_strategy::candidate_grade::ScreenInputs;
-use stock_strategy::candidate_tags::{SetupFired, SetupReading};
+use stock_strategy::candidate_tags::{SelectReading, SetupFired, SetupReading};
 use stock_strategy::disclosure::PolledFiling;
 use stock_symbol::{ResolveQuery, Resolver, SymbolMaster};
 
@@ -155,6 +168,16 @@ pub const SCREEN_TAGS: [(&str, &str, &str, &[MarketId]); 7] = [
         &[MarketId::Kr],
     ),
 ];
+
+/// The `scrin_select` fields the runner reads (module doc, "Selection
+/// quality"): the judged session (`YYYYMMDD`) and the two rule verdicts (1/0,
+/// `MISSING` = undecided).
+pub const SELECT_FIELDS: [&str; 3] = ["session", "rule_a_trend_cash", "rule_b_high_value"];
+
+/// `scrin_select__<field>`.
+fn select_feature(field: &str) -> String {
+    format!("{SET_SELECT}__{field}")
+}
 
 /// The scan setup facts set (module doc, "Scan setup facts").
 pub const SETUP_SET: &str = "scan_setup";
@@ -532,6 +555,7 @@ impl LakeInputs {
             .collect();
         if market == MarketId::Kr {
             sets.insert(STATUS_SET);
+            sets.insert(SET_SELECT);
         }
         let wanted: BTreeSet<String> = SCREEN_TAGS
             .iter()
@@ -540,6 +564,12 @@ impl LakeInputs {
             .chain(
                 (market == MarketId::Kr)
                     .then(|| REQUIRED_FIELDS.iter().map(|field| status_feature(field)))
+                    .into_iter()
+                    .flatten(),
+            )
+            .chain(
+                (market == MarketId::Kr)
+                    .then(|| SELECT_FIELDS.iter().map(|field| select_feature(field)))
                     .into_iter()
                     .flatten(),
             )
@@ -953,6 +983,95 @@ impl LakeInputs {
             });
         }
         SetupReading::Scanned { as_of, fired }
+    }
+
+    /// The selection-quality axis of `ticker` in `market` at `at_ns` for the
+    /// session `session` (market-local) — the screen's as-of session: the
+    /// latest run knowable at `at_ns`, whole (every field of the producer
+    /// instant its `session` row is of), when it judged `session`; unknown
+    /// with why otherwise (module doc, "Selection quality"). The axis is KR
+    /// only: a US instrument is unknown, never "no rule".
+    pub fn select_quality(
+        &self,
+        market: MarketId,
+        ticker: &str,
+        at_ns: i64,
+        session: NaiveDate,
+    ) -> SelectReading {
+        let unknown = |why: String| SelectReading::Unknown(why);
+        if market != MarketId::Kr {
+            return unknown(format!(
+                "{} 선정 품질 축 미생산(STRATEGY §3-2a — 국장만)",
+                market.code()
+            ));
+        }
+        if self.features.is_none() {
+            return unknown("features lake 미지정".to_owned());
+        }
+        let Some(id) = self.master_id(market, ticker, at_ns) else {
+            return unknown(format!("심볼 마스터 미해결 ({ticker})"));
+        };
+        let Some(fields) = self
+            .markets
+            .get(market.code())
+            .and_then(|held| held.features.get(&id))
+        else {
+            return unknown(format!(
+                "{at_ns} 에 알 수 있는 판정 없음(미생산·코드 미해결)"
+            ));
+        };
+        let knowable = |field: &str| -> Vec<Observation> {
+            fields
+                .get(&select_feature(field))
+                .map(|list| {
+                    list.iter()
+                        .filter(|o| o.knowable_ns <= at_ns)
+                        .copied()
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let Some(anchor) = knowable(SELECT_FIELDS[0])
+            .into_iter()
+            .max_by_key(|o| (o.ts_ns, o.knowable_ns))
+        else {
+            return unknown(format!(
+                "{at_ns} 에 알 수 있는 판정 없음(미생산·코드 미해결)"
+            ));
+        };
+        let judged = anchor
+            .value
+            .filter(|v| v.fract() == 0.0)
+            .and_then(|v| NaiveDate::parse_from_str(&format!("{}", v as i64), "%Y%m%d").ok());
+        let Some(judged) = judged else {
+            return unknown(format!("session 없음·해석 불가 ({:?})", anchor.value));
+        };
+        if judged != session {
+            return unknown(format!("오래된 판정: session {judged} ≠ 세션 {session}"));
+        }
+        // The run's own rows: the same producer instant, admitted with it.
+        let rule = |field: &str| -> Result<Option<bool>, String> {
+            let Some(row) = knowable(field)
+                .into_iter()
+                .find(|o| o.ts_ns == anchor.ts_ns && o.knowable_ns == anchor.knowable_ns)
+            else {
+                return Err(format!("{field} 행 없음(같은 실행)"));
+            };
+            match row.value {
+                None => Ok(None),
+                Some(v) => flag(Some(v))
+                    .map(Some)
+                    .ok_or_else(|| format!("{field} 값 {v} (1/0 아님)")),
+            }
+        };
+        match (rule(SELECT_FIELDS[1]), rule(SELECT_FIELDS[2])) {
+            (Ok(rule_a), Ok(rule_b)) => SelectReading::Judged {
+                session,
+                rule_a,
+                rule_b,
+            },
+            (Err(why), _) | (_, Err(why)) => unknown(why),
+        }
     }
 
     /// The polled filings of `ticker` (KR) knowable at `at_ns`, each at its

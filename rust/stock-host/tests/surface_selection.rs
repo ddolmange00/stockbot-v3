@@ -1,0 +1,241 @@
+//! The 재무 tab's `selection_quality` block (`surface_http/analysis/selection.rs`,
+//! `STRATEGY.md` §3-2a, PLAN STR-30): the producer's `scrin_select` run of one
+//! KR instrument as written — the latest run whole, the bits and `MISSING`
+//! reasons in the producer's words, a later run replacing the block from its
+//! commit on — and a blank with its reason for US, an unresolved symbol and no
+//! run.
+
+#[path = "support/kr_status.rs"]
+mod kr_status;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use serde_json::{Value, json};
+use stock_analysis::feature_commit::{OwnedFeature, commit_features, month_of};
+use stock_domain::lake::instrument_features_segment;
+use stock_domain::market::MarketId;
+use stock_host::surface_http::analysis::{self, selection};
+
+const NS: i64 = 1_000_000_000;
+/// 2026-10-06 21:00 UTC (2026-10-07 06:00 KST): the producer's cutoff.
+const CUTOFF: i64 = 1_791_320_400 * NS;
+
+struct Temp(PathBuf);
+
+impl Temp {
+    fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "host-select-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(path.join("data/lake/canonical")).expect("canonical");
+        fs::create_dir_all(path.join("data/lake/features")).expect("features");
+        Self(path)
+    }
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        assert_eq!(self.0.parent(), Some(std::env::temp_dir().as_path()));
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Commits `rows` (`(master id, field, value)`, `None` = `MISSING`) as one
+/// producer run at `cutoff`, admitted at `run`.
+fn publish(root: &Path, cutoff: i64, run: i64, rows: &[(&str, &str, Option<f64>)]) {
+    let qty = [
+        "session",
+        "eligible",
+        "ineligible_bits",
+        "fund_fiscal_year",
+        "fund_scope",
+    ];
+    let out: Vec<OwnedFeature> = rows
+        .iter()
+        .map(|(id, field, value)| {
+            let fid = format!("scrin_select__{field}");
+            let kind = if qty.contains(field) || field.starts_with("rule_") {
+                "QTY"
+            } else {
+                "STAT"
+            };
+            match (kind, value) {
+                (_, None) => OwnedFeature::missing(id, cutoff, fid, kind, run),
+                ("QTY", Some(v)) => OwnedFeature::qty(id, cutoff, fid, *v as i64, run, "HEALTHY"),
+                (_, Some(v)) => OwnedFeature::stat(id, cutoff, fid, *v, run, "HEALTHY"),
+            }
+        })
+        .collect();
+    commit_features(
+        &root.join("data/lake/features"),
+        out,
+        |row| {
+            Ok(instrument_features_segment(
+                MarketId::Kr,
+                "scrin_select",
+                &month_of(row.ts_ns)?,
+            ))
+        },
+        "fixture",
+        &["fixture".to_string()],
+        false,
+    )
+    .expect("select rows");
+}
+
+fn read(root: &Path, market: &str, symbol: &str) -> (Value, String, Option<String>) {
+    let inst = analysis::instrument(Some(market), Some(symbol)).expect("instrument");
+    let now = CUTOFF + 3_600 * NS;
+    let (value, file) = selection::read(root, &inst, now);
+    (value, file.status.code().to_string(), file.blank_reason)
+}
+
+#[test]
+fn the_selection_block_is_the_producers_latest_run_or_says_why() {
+    let temp = Temp::new();
+    let root = temp.0.as_path();
+    let ids = kr_status::list_tickers(
+        &root.join("data/lake/canonical"),
+        &["005930", "000660", "000990"],
+        CUTOFF - 400 * 86_400 * NS,
+    );
+    let (sam, hynix, small) = (
+        ids["005930"].as_str(),
+        ids["000660"].as_str(),
+        ids["000990"].as_str(),
+    );
+    let run = CUTOFF + 40 * 60 * NS;
+    publish(
+        root,
+        CUTOFF,
+        run,
+        &[
+            (sam, "session", Some(20_261_006.0)),
+            (sam, "eligible", Some(1.0)),
+            (sam, "ineligible_bits", Some(0.0)),
+            (sam, "near_high", Some(0.96)),
+            (sam, "trend_tpl", Some(1.0)),
+            (sam, "adv20_research", Some(1.2e12)),
+            (sam, "cash_quality", Some(1.0)),
+            (sam, "earn_yield", Some(0.071)),
+            (sam, "fund_fiscal_year", Some(2025.0)),
+            (sam, "fund_scope", Some(1.0)),
+            (sam, "pctile_a", Some(0.06)),
+            (sam, "rule_a_trend_cash", Some(1.0)),
+            (sam, "pctile_b", Some(0.32)),
+            (sam, "rule_b_high_value", Some(0.0)),
+            // In the population, its annual statement without operating cash flow.
+            (hynix, "session", Some(20_261_006.0)),
+            (hynix, "eligible", Some(1.0)),
+            (hynix, "ineligible_bits", Some(0.0)),
+            (hynix, "cash_quality", None),
+            (hynix, "earn_yield", Some(0.02)),
+            (hynix, "fund_fiscal_year", Some(2025.0)),
+            (hynix, "fund_scope", Some(2.0)),
+            (hynix, "pctile_a", None),
+            (hynix, "rule_a_trend_cash", None),
+            (hynix, "pctile_b", Some(0.5)),
+            (hynix, "rule_b_high_value", Some(0.0)),
+            // Outside the population: under ₩1,000 and a short history.
+            (small, "session", Some(20_261_006.0)),
+            (small, "eligible", Some(0.0)),
+            (small, "ineligible_bits", Some(f64::from(2 | 8))),
+            (small, "rule_a_trend_cash", None),
+            (small, "rule_b_high_value", None),
+        ],
+    );
+
+    let (sam_block, status, reason) = read(root, "KR", "005930");
+    assert_eq!(status, "OK");
+    assert_eq!(reason, None);
+    assert_eq!(sam_block["authority"], "OBSERVATION_WEIGHT_0");
+    assert_eq!(sam_block["session"], "2026-10-06");
+    assert_eq!(sam_block["eligible"], true);
+    assert_eq!(sam_block["ineligible"], json!([]));
+    assert_eq!(
+        sam_block["rules"],
+        json!([
+            {"id": "rule_a_trend_cash", "tag": "SELECT_QUALITY_TREND_CASH", "verdict": true,
+             "missing_reason": null, "pctile": 0.06},
+            {"id": "rule_b_high_value", "tag": "SELECT_QUALITY_HIGH_VALUE", "verdict": false,
+             "missing_reason": null, "pctile": 0.32},
+        ])
+    );
+    assert_eq!(
+        sam_block["factors"],
+        json!({"near_high": 0.96, "trend_tpl": 1.0, "cash_quality": 1.0,
+               "earn_yield": 0.071, "adv20_research": 1.2e12})
+    );
+    assert_eq!(sam_block["fund_fiscal_year"], 2025);
+    assert_eq!(sam_block["fund_scope"], "consolidated");
+    assert_eq!(sam_block["blank_reason"], Value::Null);
+
+    let (hynix_block, _, _) = read(root, "KR", "000660");
+    assert_eq!(hynix_block["rules"][0]["verdict"], Value::Null);
+    assert_eq!(
+        hynix_block["rules"][0]["missing_reason"],
+        "financial_input_missing"
+    );
+    assert_eq!(hynix_block["rules"][1]["verdict"], false);
+    assert_eq!(hynix_block["fund_scope"], "separate");
+
+    let (small_block, _, _) = read(root, "KR", "000990");
+    assert_eq!(small_block["eligible"], false);
+    assert_eq!(small_block["ineligible_bits"], 10);
+    assert_eq!(
+        small_block["ineligible"],
+        json!(["price_below_floor", "history_short"])
+    );
+    assert_eq!(
+        small_block["rules"][1]["missing_reason"],
+        "outside_population"
+    );
+    assert_eq!(small_block["fund_fiscal_year"], Value::Null);
+
+    // Blanks with their reason, never an error of the tab.
+    let (us, status, reason) = read(root, "US", "NVDA");
+    assert!(us["blank_reason"].as_str().unwrap().contains("국장만"));
+    assert_eq!(status, "MISSING");
+    assert!(reason.unwrap().contains("국장만"));
+    let (unresolved, _, _) = read(root, "KR", "123450");
+    assert!(
+        unresolved["blank_reason"]
+            .as_str()
+            .unwrap()
+            .contains("해석하지 못함")
+    );
+    let other = kr_status::list_tickers(
+        &root.join("data/lake/canonical"),
+        &["000770"],
+        CUTOFF - 400 * 86_400 * NS,
+    );
+    assert!(other.contains_key("000770"));
+    let (none, status, _) = read(root, "KR", "000770");
+    assert!(none["blank_reason"].as_str().unwrap().contains("미생산"));
+    assert_eq!(status, "MISSING");
+
+    // A later run on the same session: the block is that run, whole.
+    publish(
+        root,
+        CUTOFF + 3_600 * NS,
+        run + 3_600 * NS,
+        &[
+            (sam, "session", Some(20_261_006.0)),
+            (sam, "eligible", Some(1.0)),
+            (sam, "ineligible_bits", Some(0.0)),
+            (sam, "rule_a_trend_cash", Some(0.0)),
+            (sam, "rule_b_high_value", None),
+        ],
+    );
+    let (rerun, _, _) = read(root, "KR", "005930");
+    assert_eq!(rerun["rules"][0]["verdict"], false);
+    // No annual-statement row in this run: its rule ⓑ reads as the producer's branch.
+    assert_eq!(rerun["rules"][1]["missing_reason"], "no_annual_statement");
+    assert_eq!(rerun["factors"]["near_high"], Value::Null);
+    assert_eq!(rerun["fund_scope"], Value::Null);
+}

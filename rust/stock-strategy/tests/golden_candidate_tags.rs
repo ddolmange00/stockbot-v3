@@ -18,7 +18,7 @@ use stock_strategy::candidate_tags::{
 };
 
 /// The registered vocabulary, family by family, in registry order.
-const EXPECTED: [(&str, &str); 121] = [
+const EXPECTED: [(&str, &str); 124] = [
     ("TREND_TEMPLATE_PASS", "trend_template"),
     ("TREND_TEMPLATE_NEAR", "trend_template"),
     ("TREND_TEMPLATE_FAIL", "trend_template"),
@@ -140,6 +140,9 @@ const EXPECTED: [(&str, &str); 121] = [
     ("SETUP_F1_EPISODIC_PIVOT_T1_SHAPED", "scan_setup_shaped"),
     ("SETUP_F2_POST_GAP_PULLBACK_T4_SHAPED", "scan_setup_shaped"),
     ("SETUP_F3_GAPDOWN_RECLAIM_T6_SHAPED", "scan_setup_shaped"),
+    ("SELECT_QUALITY_JUDGED", "select_quality"),
+    ("SELECT_QUALITY_TREND_CASH", "select_quality"),
+    ("SELECT_QUALITY_HIGH_VALUE", "select_quality"),
 ];
 
 #[test]
@@ -148,7 +151,7 @@ fn the_vocabulary_and_its_families_are_pinned() {
     assert_eq!(family_of("LEVEL_CONFLUENCE_4"), LEVEL_CONFLUENCE_FAMILY);
     assert_eq!(family_of("ENGINE_VOTE_NOBODY_EMITS"), "unregistered");
     assert_eq!(CANDIDATE_TAGS_SCHEMA, "candidate_tags.v1");
-    assert_eq!(CANDIDATE_TAGS_RULE, "candidate-tags.2026-10-06.2");
+    assert_eq!(CANDIDATE_TAGS_RULE, "candidate-tags.2026-10-07.1");
 }
 
 fn zone(count: usize, at: f64) -> ConfluenceZone {

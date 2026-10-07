@@ -1906,7 +1906,8 @@ fn the_counterfactual_arms_change_no_decision() {
 
 /// The §19 scan setup facts of `instrument` judged on 2026-09-21 (the
 /// screen's as-of session of the fixture day), published that evening: one
-/// candidate-shaped `A1_52W_HIGH` T2.
+/// candidate-shaped `A1_52W_HIGH` T2 — and beside them its §3-2a
+/// selection-quality run of the same session: rule ⓐ 1, rule ⓑ `MISSING`.
 fn scan_setup_facts(lake: &Path, instrument: &str) {
     use stock_analysis::feature_commit::{OwnedFeature, commit_features, month_of};
     let ids = kr_status::list_tickers(
@@ -1950,6 +1951,40 @@ fn scan_setup_facts(lake: &Path, instrument: &str) {
         false,
     )
     .expect("scan_setup rows");
+    let select = vec![
+        OwnedFeature::qty(
+            id,
+            at,
+            "scrin_select__session".into(),
+            20_260_921,
+            at,
+            "HEALTHY",
+        ),
+        OwnedFeature::qty(
+            id,
+            at,
+            "scrin_select__rule_a_trend_cash".into(),
+            1,
+            at,
+            "HEALTHY",
+        ),
+        OwnedFeature::missing(id, at, "scrin_select__rule_b_high_value".into(), "QTY", at),
+    ];
+    commit_features(
+        &features,
+        select,
+        |row| {
+            Ok(stock_domain::lake::instrument_features_segment(
+                MarketId::Kr,
+                "scrin_select",
+                &month_of(row.ts_ns)?,
+            ))
+        },
+        "fixture",
+        &["fixture".to_string()],
+        false,
+    )
+    .expect("scrin_select rows");
 }
 
 /// The candidate tag pass (`composition/candidate_tags.rs`, generation 15) is
@@ -2052,7 +2087,7 @@ fn the_candidate_tags_change_no_decision() {
     };
     let mut recorded = 0;
     for doc in docs(&rows_facts) {
-        assert_eq!(doc.rule, "candidate-tags.2026-10-06.2");
+        assert_eq!(doc.rule, "candidate-tags.2026-10-07.1");
         if doc.instrument_id == INSTRUMENT {
             assert!(has(&doc, "SCAN_SETUP_SCANNED", true), "{doc:?}");
             assert!(has(&doc, "SETUP_A1_52W_HIGH_T2", true), "{doc:?}");
@@ -2063,21 +2098,42 @@ fn the_candidate_tags_change_no_decision() {
                     .all(|t| !t.family.starts_with("scan_setup")),
                 "{doc:?}"
             );
+            // §3-2a: judged, rule ⓐ present, rule ⓑ MISSING = undecided (not absent),
+            // all in their own family.
+            assert!(has(&doc, "SELECT_QUALITY_JUDGED", true), "{doc:?}");
+            assert!(has(&doc, "SELECT_QUALITY_TREND_CASH", true), "{doc:?}");
+            assert!(has(&doc, "SELECT_QUALITY_HIGH_VALUE", false), "{doc:?}");
+            assert!(!has(&doc, "SELECT_QUALITY_HIGH_VALUE", true), "{doc:?}");
+            assert!(
+                doc.tags
+                    .iter()
+                    .chain(&doc.undecided)
+                    .filter(|t| t.tag.starts_with("SELECT_QUALITY_"))
+                    .all(|t| t.family == "select_quality"),
+                "{doc:?}"
+            );
             recorded += 1;
         } else {
             assert!(has(&doc, "SCAN_SETUP_SCANNED", false), "{doc:?}");
+            assert!(has(&doc, "SELECT_QUALITY_JUDGED", false), "{doc:?}");
+            assert!(has(&doc, "SELECT_QUALITY_TREND_CASH", false), "{doc:?}");
         }
     }
     assert!(recorded > 0, "a candidate of {INSTRUMENT} was tagged");
     for doc in docs(&rows_on) {
         assert!(has(&doc, "SCAN_SETUP_SCANNED", false), "{doc:?}");
         assert!(has(&doc, "SETUP_A1_52W_HIGH_T2_SHAPED", false), "{doc:?}");
+        // No selection run: every selection tag undecided, none present.
+        assert!(has(&doc, "SELECT_QUALITY_JUDGED", false), "{doc:?}");
+        assert!(has(&doc, "SELECT_QUALITY_TREND_CASH", false), "{doc:?}");
+        assert!(!has(&doc, "SELECT_QUALITY_TREND_CASH", true), "{doc:?}");
     }
-    // Apart from the setup tags, the rows are the same.
+    // Apart from the setup and selection tags, the rows are the same.
     let strip = |mut doc: stock_strategy::candidate_tags::CandidateTagsDoc| {
-        doc.tags.retain(|t| !t.family.starts_with("scan_setup"));
-        doc.undecided
-            .retain(|t| !t.family.starts_with("scan_setup"));
+        let observed =
+            |family: &str| family.starts_with("scan_setup") || family == "select_quality";
+        doc.tags.retain(|t| !observed(&t.family));
+        doc.undecided.retain(|t| !observed(&t.family));
         doc
     };
     assert_eq!(

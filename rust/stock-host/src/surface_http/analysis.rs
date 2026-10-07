@@ -32,6 +32,7 @@ mod financials;
 pub mod overview;
 pub mod quick;
 pub mod research_history;
+pub mod selection;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
