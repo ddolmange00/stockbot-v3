@@ -250,7 +250,7 @@
     단위를 함께 정하고 옮길지 결정 필요. ⓒ ~~18:40 첫 정기 수집 뒤 실데이터 확인~~ 완료(10-07): 첫 정기 수집 18:40~18:56 exit 0(2,656종목·실패 0·committed 8,454·거래 없는 행 1,093) · LIVE 읽기(적재 + 15분 뒤 19:13) 우선주 005935·005385·00104K 와 보통주 005930 이 10-01·02·06·07 모두 행(10-05 = 휴장 None) — 우선주 모름 → 수급 해소.
   - 인수(①): 반입 뒤 3,486종목·2010~ 행 수 = 연구 백필과 같음, 검증기 거절 0, 순매수 대조 불일치 0(불일치 행은 거절 사유로 센다), PIT 읽기 골든
     (정정 revision·ingested + 15 분·BACKFILL 표지), 정기 수집 dry-run(키 필요 실행은 예약 작업으로).
-- [ ] DAT-30 `[100·C]` **US 종목 마스터 과거 이력 = `symbol_master` US 사건(개명·상장·상폐·재사용)**(리드 배정 2026-10-06 → 세션 79). 지금: US 원장은
+- [x] DAT-30 `[100·C]` **US 종목 마스터 과거 이력 = `symbol_master` US 사건(개명·상장·상폐·재사용)**(리드 배정 2026-10-06 → 세션 79). 지금: US 원장은
   10-02/03 부트스트랩 1회(gen-3, 상장 11,932)뿐이고 갱신 job 이 없다 → 10-02 이전 US 사건은 `Unknown` 이거나 컷오프 시점 해석(`setup_events`
   `id_at_event`, `ticker_resolution.py` DEGRADED, `sec_events.py` 는 오늘의 티커 배열을 과거 공시에 씀). 원장 모델(`stock-symbol`)은 RENAMED·DELISTED·
   RELISTED 를 이미 표현한다 — 생산자가 없다.
@@ -292,6 +292,21 @@
     ① 소비자 수정(`setup_events` 컷오프 해석 + `LEDGER_RULE` 올림 · `sec_events` CIK 해석 · `ticker_resolution` 은 기업행위 행 실측 뒤)
     ② 스테이징으로 새 규칙 시험 ③ `c9ae3445` + P3 + 소비자 수정을 한 릴리스로 ④ 설치 ⑤ 같은 sha 로 승격 ⑥ 새 `LEDGER_RULE` 로 `setup_events`
     재생성(새 스냅샷, 옛 것은 이력에 남김). 옛 규칙 행과 새 규칙 행을 같은 계열로 섞어 기저율을 쌓지 않는지 코드로 확인.
+  - **완료(10-07, 대표님 승인 "승인할게 반영 진행해")**: ⑤ 승격 = `symbols us-history --apply`(승인 파일
+    `C:\stock\state\approvals\dat30-us-history-20261007.txt`, 드라이런과 같은 사건 sha `7a76c16b…`·레인 컷 sha `0bbdb818…`) → `symbol_master`
+    `market=US/period=2026` CURRENT = gen-4, 100,186 행 = gen-3 23,864(event_id 기준 전부 같음) + 새 76,322. `data/state/symbol_master/us_lane_cuts.csv`
+    배치(17 컷: 인수인계 간격·점프 12 + 사건 날짜 vs 봉 점프 SAFE·ACET·CIRC·VIP + 근사 날짜 극단 점프 WOLF). 설치본 stockcore 확인: SQ(2024-12)·XYZ(2025-02)
+    = US-000006093, FB(2020)·META(2024) = US-000003489, B 2024-06 = Barnes US-000011953 · 2025-06 = Barrick US-000000592(GOLD 2025-03 같은 id), SEC_CIK
+    0001512673 → Block. ⑥ `setup_events` 재생성(리드 23:47, 설치본 `stock-analysis setup-events --mode commit`): US gen-1 280,440 행·KR gen-1 65,708
+    행, 전부 `ledger_rule` = `setup-events.2026-10-07.2`·`id_at_event` = true. **`.1` 스냅샷은 lake 에 커밋된 적이 없다**(`data/lake/analysis/
+    setup_events` 가 이 실행으로 처음 생김) → 섞일 옛 계열 없음. 사건 세션 해석(`.1` 규칙)과 비교: US 739 사건(14 레인)의 id 가 다름, 1,805 사건(63
+    레인)은 사건 세션에 Unknown(`.1` 이면 컷오프 해석), KR 0·0. 14 레인 = 같은 티커가 새 증권 id 로 넘어간 경우 — 같은 CIK 에 새 FIGI(AZN ADR→보통주·
+    OKE·FWDI·LLYVA·LLYVK·UROY 260) · 새 CIK 지주사·재설립(XOM·NVRI·XPRO·PNFP·GORO·REAX 380) · 티커 재사용(BNY = BlackRock 신탁 → BK 개명, RNA 99).
+  - **남은 것**: ⓐ P4 `symbols us-daily`(fb4bc703) 릴리스 설치 뒤 첫 적용(별도 승인) — 10-06 증거 `data/research/us-identity-stage/
+    evidence_2026-10-06.csv`(PSKY→SKYD NYS · QRVO 상폐 10-05 공시 vs Massive 10-06 · LUMN NYS→NAS). ⓑ 일일 등록(`archive_us_identity` 21:40 은
+    등록됨 — `us-daily` 적용 작업은 첫 적용 뒤). ⓒ 재사용 공백: B 2025-01-15~03-15 = Unknown(Barnes 마지막 시점 목록 2025-01-01, B 는 다시 상장돼
+    상폐 행 없음 — 그대로 둠). ⓓ 같은 티커·같은 CIK 에 새 FIGI 가 붙으면 별개 id 로 나뉘고 사이 달은 Unknown(위 6 레인 — 이을지 리드 결정).
+    ⓔ `symbols history`/`listing-dates` US 거부 해제·2018 이전 레인 봉 범위·`delisted_utc` 없는 상폐 505.
   - 다음 순서(리드 2026-10-06): DAT-30 US 종목 마스터 과거 이력(PIT — 과거 사건이 그 날짜로 해석되게) → DAT-31 KR·US 과거 상장주식수·시가총액.
 
 ### SB-6 분기·TTM·현금흐름 연구 연결 (10-01, DAT-11·22 / UI §19)
