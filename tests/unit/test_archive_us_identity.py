@@ -63,11 +63,25 @@ def test_a_cut_source_writes_nothing(tmp_path):
     assert not list((tmp_path / "archive").glob("date=*")), "no day folder (only the run lock)"
 
 
-def test_the_ua_comes_only_from_the_env_file(tmp_path, monkeypatch):
-    monkeypatch.setenv("SEC_USER_AGENT", UA)
+def test_the_ua_comes_from_the_environment_and_the_env_file_overrides_it(tmp_path):
+    # 10-07: the contact UA lives in the user environment, trade.env does not carry it (the run lost a day).
+    (tmp_path / "us_universe_master.json").write_text("{}", encoding="utf-8")
     env = tmp_path / "e.env"
     env.write_text("OTHER=1\n", encoding="utf-8")
-    assert job.main(["--out", str(tmp_path / "a"), "--env-file", str(env)], http=client([])) == 1
+    seen: list = []
+    args = ["--out", str(tmp_path / "a"), "--env-file", str(env), "--state-dir", str(tmp_path)]
+    assert job.main(args, http=client(seen), environ={"SEC_USER_AGENT": UA}) == 0
+    assert [ua for url, ua in seen if "sec.gov" in url] == [UA]
+    # The file's name wins over the environment's.
+    env.write_text("SEC_USER_AGENT=file contact file@example.invalid\n", encoding="utf-8")
+    seen = []
+    args[1] = str(tmp_path / "b")
+    assert job.main(args, http=client(seen), environ={"SEC_USER_AGENT": UA}) == 0
+    assert [ua for url, ua in seen if "sec.gov" in url] == ["file contact file@example.invalid"]
+    # Neither -> refused before any request.
+    seen = []
+    assert job.main(["--out", str(tmp_path / "c")], http=client(seen), environ={}) == 1
+    assert seen == []
 
 
 def test_a_second_archive_run_while_one_holds_the_lock_does_nothing(tmp_path):

@@ -80,4 +80,24 @@ def test_no_contact_user_agent_is_refused(tmp_path):
     links.write_text(HEADER, encoding="utf-8")
     ua = tmp_path / "ua.txt"
     ua.write_text("SEC_USER_AGENT=anonymous\n", encoding="utf-8")
-    assert main(["--links", str(links), "--env-file", str(ua), "--out", str(tmp_path / "o")]) == 1
+    assert (
+        main(
+            ["--links", str(links), "--env-file", str(ua), "--out", str(tmp_path / "o")], environ={}
+        )
+        == 1
+    )
+    assert main(["--links", str(links), "--out", str(tmp_path / "o")], environ={}) == 1
+
+
+def test_the_contact_ua_may_come_from_the_environment(tmp_path):
+    links = tmp_path / "links.csv"
+    links.write_text(
+        HEADER
+        + "XOM,US-000012184,US-000006066,0000034088,0002115436,2026-07-02,2026-08-01,CANDIDATE_LINK\n",
+        encoding="utf-8",
+    )
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    env = {"SEC_USER_AGENT": "research someone@example.com"}
+    assert (
+        main(["--links", str(links), "--out", str(tmp_path / "sec")], http=client, environ=env) == 0
+    )

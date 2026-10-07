@@ -19,9 +19,10 @@ Contract every such job keeps (`python/stockbot_io/README.md` 경계):
 from __future__ import annotations
 
 import contextlib
+import os
 import re
 import sys
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import IO
@@ -58,6 +59,16 @@ def read_env_file(path: Path, names: Sequence[str]) -> dict[str, str]:
             value = re.split(r"\s+#", value, maxsplit=1)[0].rstrip()
         found[key] = value
     return found
+
+
+def named_value(name: str, env_file: Path | None, environ: Mapping[str, str] | None = None) -> str:
+    """``name`` 의 값: 프로세스 환경 먼저, ``env_file`` 에 그 이름이 있으면 그것이 덮는다(``ingest_ownership``
+    과 같은 규칙 — SEC 연락처 UA 는 사용자 환경에 있고 trade.env 에는 없다). 없으면 빈 문자열.
+    파일을 못 읽으면 ``OSError`` 를 그대로 올린다."""
+    value = (os.environ if environ is None else environ).get(name, "")
+    if env_file is not None:
+        value = read_env_file(env_file, [name]).get(name, value)
+    return value.strip()
 
 
 class JobLog:

@@ -1,13 +1,14 @@
 """US 종목 정체성의 일별 원천 보관(DAT-30 P4 의 입력) — 날짜별 폴더, 덮어쓰지 않는다.
 
-    python -m stockbot_io.jobs.archive_us_identity --out data/state/us_identity/archive --env-file env/trade.env
+    python -m stockbot_io.jobs.archive_us_identity --out data/state/us_identity/archive [--env-file env/trade.env]
 
 원천(그날 그대로의 바이트, gzip):
 
 * nasdaqtrader 종목 디렉터리 ``nasdaqlisted.txt``·``otherlisted.txt`` — 키 없음. 거래소 코드가 날마다 남아 거래소 이전
   (NYSE→Nasdaq 등)을 그 날로 잡는다.
 * SEC ``company_tickers.json`` — 티커 → CIK. 같은 CIK 에 새 티커가 나타난 날 = 개명 짝짓기(PSKY→SKYD).
-  SEC 공정 이용: 연락처 있는 ``User-Agent`` — ``--env-file`` 의 ``SEC_USER_AGENT`` **이름** 하나만 읽는다(AGENTS §4).
+  SEC 공정 이용: 연락처 있는 ``User-Agent`` — ``SEC_USER_AGENT`` **이름** 하나만 — 프로세스 환경 먼저, ``--env-file`` 에 그 이름이 있으면
+  그것이 덮는다(AGENTS §4, ``ingest_ownership`` 과 같은 규칙). 둘 다 비면 종료 1.
 
 * 우리 유니버스 문서 ``us_universe_master.json``·``us_etp_master.json``(``--state-dir``, 매일 덮어씀) — 부트스트랩이
   읽은 그 필터를 거친 오늘의 상장 목록. P4(``stock-migrate symbols us-daily``)가 부트스트랩과 같은 규칙으로 비교한다.
@@ -27,14 +28,14 @@ import json
 import os
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import httpx
 
-from ._state_job import read_env_file, single_run
+from ._state_job import named_value, single_run
 
 JOB = "archive_us_identity"
 ET = ZoneInfo("America/New_York")
@@ -64,10 +65,11 @@ def main(
     *,
     http: httpx.Client | None = None,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
+    environ: Mapping[str, str] | None = None,
 ) -> int:
     ap = argparse.ArgumentParser(prog=JOB)
     ap.add_argument("--out", required=True)
-    ap.add_argument("--env-file", required=True)
+    ap.add_argument("--env-file", default=None)
     ap.add_argument("--ua-env", default="SEC_USER_AGENT")
     ap.add_argument("--state-dir", default=None, help="유니버스 문서가 있는 state(기본 = --out 의 두 단계 위)")
     args = ap.parse_args(argv)
@@ -75,13 +77,13 @@ def main(
     def log(msg: str) -> None:
         print(f"{datetime.now(UTC).isoformat(timespec='seconds')} [{JOB}] {msg}", flush=True)
 
-    env_file = Path(args.env_file)
-    if not env_file.is_file():
+    env_file = Path(args.env_file) if args.env_file else None
+    if env_file is not None and not env_file.is_file():
         log(f"env 파일 없음: {env_file}")
         return 1
-    ua = read_env_file(env_file, [args.ua_env]).get(args.ua_env, "")
+    ua = named_value(args.ua_env, env_file, environ)
     if "@" not in ua:
-        log(f"{env_file} 에 연락처 있는 {args.ua_env} 가 없다(SEC 공정 이용)")
+        log(f"연락처 있는 {args.ua_env} 가 환경에도 {env_file or '(env 파일 없음)'} 에도 없다(SEC 공정 이용)")
         return 1
     with single_run(Path(args.out), JOB) as mine:
         if not mine:

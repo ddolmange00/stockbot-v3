@@ -9,7 +9,7 @@
 
 ``--links`` 의 ``CANDIDATE_*`` 행마다 앞·뒤 CIK 의 ``data.sec.gov/submissions/CIK##########.json`` 을 받아(``<out>/CIK#.json.gz``,
 있으면 다시 받지 않음 — 재개 가능, 초당 ≤ 5 요청) 뒤 CIK 의 승계 신고가 [앞 창 끝 - 120 일, 뒤 시작 + 60 일] 안에 있는지 본다.
-``--env-file`` 에서 ``SEC_USER_AGENT`` **이름** 하나만 읽는다(AGENTS §4). 출력 ``<out>/../us_successor_filings.csv``:
+``SEC_USER_AGENT`` **이름** 하나만 — 프로세스 환경 먼저, ``--env-file`` 에 있으면 그것이 덮는다(AGENTS §4). 출력 ``<out>/../us_successor_filings.csv``:
 ``ticker,old_id,new_id,old_ciks,new_ciks,new_start,successor_forms,successor_dates,accessions,new_cik_first_filing``.
 종료코드: 0 · 1 사용법·자격 · 2 원천(받은 것은 남김, 다시 돌리면 이어 감).
 """
@@ -22,11 +22,12 @@ import gzip
 import json
 import sys
 import time
+from collections.abc import Mapping
 from datetime import date, timedelta
 from pathlib import Path
 
 import httpx
-from stockbot_io.jobs._state_job import read_env_file
+from stockbot_io.jobs._state_job import named_value
 
 SUCCESSOR_FORMS = {"8-K12B", "8-K12B/A", "8-K12G3", "8-K12G3/A", "8-K15D5"}
 URL = "https://data.sec.gov/submissions/CIK{cik}.json"
@@ -62,17 +63,30 @@ def filings(doc: dict | None) -> list[tuple[str, date, str]]:
     return [(f, date.fromisoformat(d), a) for f, d, a in zip(forms, dates, accs, strict=False) if d]
 
 
-def main(argv: list[str] | None = None, *, http: httpx.Client | None = None) -> int:
+def main(
+    argv: list[str] | None = None,
+    *,
+    http: httpx.Client | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--links", required=True)
-    ap.add_argument("--env-file", required=True)
+    ap.add_argument("--env-file", default=None)
     ap.add_argument("--ua-env", default="SEC_USER_AGENT")
     ap.add_argument("--out", required=True)
     args = ap.parse_args(argv)
-    env_file = Path(args.env_file)
-    ua = read_env_file(env_file, [args.ua_env]).get(args.ua_env, "") if env_file.is_file() else ""
+    env_file = Path(args.env_file) if args.env_file else None
+    ua = (
+        named_value(args.ua_env, env_file, environ)
+        if env_file is None or env_file.is_file()
+        else ""
+    )
     if "@" not in ua:
-        print(f"{env_file} 에 연락처 있는 {args.ua_env} 가 없다(SEC 공정 이용) exit=1", flush=True)
+        where = env_file or "(env 파일 없음)"
+        print(
+            f"연락처 있는 {args.ua_env} 가 환경에도 {where} 에도 없다(SEC 공정 이용) exit=1",
+            flush=True,
+        )
         return 1
     with Path(args.links).open(encoding="utf-8", newline="") as fh:
         rows = [r for r in csv.DictReader(fh) if r["verdict"].startswith("CANDIDATE")]
