@@ -212,6 +212,11 @@ pub struct CanonicalQuote {
     source_seq: Option<u64>,
     quality: QuoteQuality,
     revision: u32,
+    /// The venue's stated total resting bid size (KR `TOTAL_BIDP_RSQN`);
+    /// `None` when the feed states none (US level 1).
+    total_bid_size: Option<Fixed>,
+    /// The venue's stated total resting ask size (KR `TOTAL_ASKP_RSQN`).
+    total_ask_size: Option<Fixed>,
 }
 
 /// Basis on which [`CanonicalQuote::spread_bps`] is measured.
@@ -271,6 +276,40 @@ impl CanonicalQuote {
     /// Revision of this quote for this instant; a correction increments it.
     pub const fn revision(&self) -> u32 {
         self.revision
+    }
+
+    /// The venue's stated total resting bid size, when the feed states one.
+    pub const fn total_bid_size(&self) -> Option<Fixed> {
+        self.total_bid_size
+    }
+
+    /// The venue's stated total resting ask size, when the feed states one.
+    pub const fn total_ask_size(&self) -> Option<Fixed> {
+        self.total_ask_size
+    }
+
+    /// This quote with the venue's stated total resting sizes. A total is a
+    /// size: a negative one is refused, a zero is a stated empty side.
+    ///
+    /// # Errors
+    ///
+    /// A negative total.
+    pub fn with_totals(
+        mut self,
+        bid: Option<Fixed>,
+        ask: Option<Fixed>,
+    ) -> Result<CanonicalQuote, ProviderError> {
+        for (what, total) in [("quote total bid size", bid), ("quote total ask size", ask)] {
+            if total.is_some_and(|t| t.raw() < 0) {
+                return Err(ProviderError::NonPositive {
+                    what,
+                    value: total.map_or(0, Fixed::raw),
+                });
+            }
+        }
+        self.total_bid_size = bid;
+        self.total_ask_size = ask;
+        Ok(self)
     }
 
     /// Relative spread in basis points against the mid, at scale
@@ -407,6 +446,8 @@ impl CanonicalQuote {
             source_seq,
             quality,
             revision,
+            total_bid_size: None,
+            total_ask_size: None,
         })
     }
 }
@@ -548,7 +589,8 @@ pub fn normalize(
         revision,
         now_ns,
         sla_ns,
-    )
+    )?
+    .with_totals(Some(frame.total_bid_size()), Some(frame.total_ask_size()))
 }
 
 /// Normalizes a KIS `HDFSASP0` frame (US level 1) into a [`CanonicalQuote`]

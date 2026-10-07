@@ -304,6 +304,29 @@ pub fn bars_from_rows_with_hours(
     out
 }
 
+/// Book levels a quote carries at most (KRX: 10 a side).
+pub const BOOK_LEVELS: usize = 10;
+
+/// One level of the book, the best first. A side the answer leaves blank (a
+/// price of 0, a missing field) is `None` — never a zero.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct BookLevel {
+    /// Bid price at this level.
+    pub bid: Option<i64>,
+    /// Size resting at that bid.
+    pub bid_size: Option<i64>,
+    /// Ask price at this level.
+    pub ask: Option<i64>,
+    /// Size resting at that ask.
+    pub ask_size: Option<i64>,
+}
+
+impl BookLevel {
+    fn is_empty(&self) -> bool {
+        self.bid.is_none() && self.ask.is_none()
+    }
+}
+
 /// What a quote answer states. Every field is `None` when the answer does
 /// not carry it — never a zero.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -330,14 +353,22 @@ pub struct QuoteFacts {
     pub ask_size: Option<i64>,
     /// The book's own time, when stated and not after its receipt.
     pub quoted_at_ns: Option<i64>,
+    /// The book, best level first, up to [`BOOK_LEVELS`] — empty when the
+    /// answer states only the top (US) or no book. Level 1 is `bid` · `ask`.
+    pub levels: Vec<BookLevel>,
+    /// Total resting bid size the venue states (KR `total_bidp_rsqn`).
+    pub total_bid_size: Option<i64>,
+    /// Total resting ask size the venue states (KR `total_askp_rsqn`).
+    pub total_ask_size: Option<i64>,
 }
 
 fn positive(value: Option<i64>) -> Option<i64> {
     value.filter(|v| *v > 0)
 }
 
-/// `FHKST01010200`: top of book, the book time and the division's price /
-/// previous close / day OHLC.
+/// `FHKST01010200`: the book (10 levels a side and the stated totals), the
+/// book time and the division's price / previous close / day OHLC. Trailing
+/// levels the answer leaves blank are dropped; a blank inside is kept `None`.
 pub fn kr_book_facts(body: &Value, received_ns: i64) -> QuoteFacts {
     let book = first(body.get("output1"));
     let head = first(body.get("output2"));
@@ -352,6 +383,19 @@ pub fn kr_book_facts(body: &Value, received_ns: i64) -> QuoteFacts {
         .and_then(|row| text(row, "aspr_acpt_hour"))
         .and_then(|label| local_ns(MarketId::Kr, &today, &label))
         .filter(|at| *at <= received_ns);
+    let size = |key: String| int(book, &key).filter(|v| *v >= 0);
+    let mut levels: Vec<BookLevel> = (1..=BOOK_LEVELS)
+        .map(|n| BookLevel {
+            bid: positive(int(book, &format!("bidp{n}"))),
+            bid_size: size(format!("bidp_rsqn{n}")),
+            ask: positive(int(book, &format!("askp{n}"))),
+            ask_size: size(format!("askp_rsqn{n}")),
+        })
+        .collect();
+    while levels.last().is_some_and(BookLevel::is_empty) {
+        levels.pop();
+    }
+    let top = levels.first().copied().unwrap_or_default();
     QuoteFacts {
         price: positive(int(head, "stck_prpr")),
         prev_close: positive(int(head, "stck_sdpr")),
@@ -359,11 +403,14 @@ pub fn kr_book_facts(body: &Value, received_ns: i64) -> QuoteFacts {
         day_high: positive(int(head, "stck_hgpr")),
         day_low: positive(int(head, "stck_lwpr")),
         day_volume: None,
-        bid: positive(int(book, "bidp1")),
-        ask: positive(int(book, "askp1")),
-        bid_size: int(book, "bidp_rsqn1").filter(|v| *v >= 0),
-        ask_size: int(book, "askp_rsqn1").filter(|v| *v >= 0),
+        bid: top.bid,
+        ask: top.ask,
+        bid_size: top.bid_size,
+        ask_size: top.ask_size,
         quoted_at_ns,
+        levels,
+        total_bid_size: size("total_bidp_rsqn".into()),
+        total_ask_size: size("total_askp_rsqn".into()),
     }
 }
 
@@ -417,6 +464,59 @@ pub fn us_book_facts(body: &Value, received_ns: i64) -> Option<QuoteFacts> {
         bid_size: size("vbid1"),
         ask_size: size("vask1"),
         quoted_at_ns,
+        ..QuoteFacts::default()
+    })
+}
+
+/// The socket's book (`stock_provider::quote::CanonicalQuote`) as quote facts
+/// at `scale` (the market's quote scale): the top, up to [`BOOK_LEVELS`]
+/// levels, the stated totals and the book's own time. `None` when a price
+/// does not fit the scale without losing digits — a book is never rounded.
+pub fn socket_book_facts(
+    quote: &stock_provider::quote::CanonicalQuote,
+    scale: u8,
+) -> Option<QuoteFacts> {
+    let price = |level: Option<stock_provider::quote::Level>| -> Result<Option<i64>, ()> {
+        level
+            .map(|l| {
+                l.price()
+                    .normalize_to(scale)
+                    .map(|p| p.raw())
+                    .map_err(|_| ())
+            })
+            .transpose()
+    };
+    let size = |level: Option<stock_provider::quote::Level>| -> Result<Option<i64>, ()> {
+        level
+            .map(|l| l.size().normalize_to(0).map(|s| s.raw()).map_err(|_| ()))
+            .transpose()
+    };
+    let total = |t: Option<stock_domain::numeric::Fixed>| -> Result<Option<i64>, ()> {
+        t.map(|t| t.normalize_to(0).map(|s| s.raw()).map_err(|_| ()))
+            .transpose()
+    };
+    let mut levels = Vec::with_capacity(BOOK_LEVELS);
+    for (bid, ask) in quote.depth().iter().take(BOOK_LEVELS) {
+        levels.push(BookLevel {
+            bid: price(*bid).ok()?,
+            bid_size: size(*bid).ok()?,
+            ask: price(*ask).ok()?,
+            ask_size: size(*ask).ok()?,
+        });
+    }
+    while levels.last().is_some_and(BookLevel::is_empty) {
+        levels.pop();
+    }
+    Some(QuoteFacts {
+        bid: price(quote.bid()).ok()?,
+        ask: price(quote.ask()).ok()?,
+        bid_size: size(quote.bid()).ok()?,
+        ask_size: size(quote.ask()).ok()?,
+        quoted_at_ns: Some(quote.pit().occurred_at_ns()),
+        levels,
+        total_bid_size: total(quote.total_bid_size()).ok()?,
+        total_ask_size: total(quote.total_ask_size()).ok()?,
+        ..QuoteFacts::default()
     })
 }
 
@@ -689,6 +789,60 @@ mod tests {
         assert_eq!(day[0].session, DisplaySession::Day);
     }
 
+    /// The KR answer's ten levels a side and its totals, as stated: level 1 is
+    /// the top, a blank level inside stays `None` (never 0), trailing blanks are
+    /// dropped.
+    #[test]
+    fn the_kr_book_is_read_ten_levels_deep_with_its_totals() {
+        let received = local_ns(MarketId::Kr, "20260928", "100500").expect("instant");
+        let mut book = serde_json::Map::new();
+        book.insert("aspr_acpt_hour".into(), json!("100459"));
+        for n in 1..=8 {
+            book.insert(format!("askp{n}"), json!(format!("{}", 270_000 + 500 * n)));
+            book.insert(
+                format!("bidp{n}"),
+                json!(format!("{}", 270_000 - 500 * (n - 1))),
+            );
+            book.insert(format!("askp_rsqn{n}"), json!(format!("{}", 100 * n)));
+            book.insert(format!("bidp_rsqn{n}"), json!(format!("{}", 1_000 * n)));
+        }
+        // Level 5's bid side blank; levels 9 and 10 blank (a thin book).
+        book.insert("bidp5".into(), json!("0"));
+        book.insert("bidp_rsqn5".into(), json!(""));
+        for n in 9..=10 {
+            for side in ["askp", "bidp", "askp_rsqn", "bidp_rsqn"] {
+                book.insert(format!("{side}{n}"), json!("0"));
+            }
+        }
+        book.insert("total_askp_rsqn".into(), json!("3600"));
+        book.insert("total_bidp_rsqn".into(), json!("31000"));
+        let kr = kr_book_facts(
+            &json!({"output1": book, "output2": {"stck_prpr":"270000"}}),
+            received,
+        );
+        assert_eq!(kr.levels.len(), 8);
+        assert_eq!(
+            kr.levels[0],
+            BookLevel {
+                bid: Some(270_000),
+                bid_size: Some(1_000),
+                ask: Some(270_500),
+                ask_size: Some(100)
+            }
+        );
+        assert_eq!(
+            (kr.bid, kr.ask, kr.bid_size, kr.ask_size),
+            (Some(270_000), Some(270_500), Some(1_000), Some(100))
+        );
+        assert_eq!((kr.levels[4].bid, kr.levels[4].bid_size), (None, None));
+        assert_eq!(kr.levels[4].ask, Some(272_500));
+        assert_eq!(kr.levels[7].ask, Some(274_000));
+        assert_eq!(
+            (kr.total_ask_size, kr.total_bid_size),
+            (Some(3_600), Some(31_000))
+        );
+    }
+
     #[test]
     fn quote_answers_are_read_as_stated() {
         let received = local_ns(MarketId::Kr, "20260928", "215500").expect("instant");
@@ -706,6 +860,9 @@ mod tests {
             kr.quoted_at_ns,
             local_ns(MarketId::Kr, "20260928", "200000")
         );
+        // Only level 1 stated: one level, no totals.
+        assert_eq!(kr.levels.len(), 1);
+        assert_eq!((kr.total_bid_size, kr.total_ask_size), (None, None));
         let us = us_book_facts(
             &json!({
                 "output1": {"rsym":"DNASAAPL","base":"341.0700","open":"340.4300","high":"341.4875","low":"337.9101","last":"340.0500","dymd":"20260928","dhms":"215114"},
@@ -720,6 +877,9 @@ mod tests {
             us.quoted_at_ns,
             local_ns(MarketId::Kr, "20260928", "215114")
         );
+        // US states the top only: no ladder, no totals.
+        assert!(us.levels.is_empty());
+        assert_eq!(us.total_bid_size, None);
         // Not listed on that exchange: empty strings, no quote.
         assert_eq!(
             us_book_facts(

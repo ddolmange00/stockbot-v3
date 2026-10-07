@@ -74,7 +74,7 @@ pub struct InstrumentReads {
     root: PathBuf,
     index: Arc<chart::D1Index>,
     intraday: Arc<chart::IntradayCache>,
-    /// The collector's state directory, whose `live_view.v1.sqlite` holds the
+    /// The collector's state directory, whose `live_view.v2.sqlite` holds the
     /// live view's minutes (the first `--runtime-state`).
     live_state: Option<PathBuf>,
 }

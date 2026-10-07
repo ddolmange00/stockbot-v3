@@ -3,7 +3,7 @@
 //! ```text
 //!  browser ─{"type":"watch","market","symbol"[,"days"]}─▶ /ws/v1 ─▶ LiveHub
 //!     LiveHub ─ui_demand.v1 (lease, renewed)─▶ <runtime-state>/ui_demand.v1.json ─▶ stock-stream
-//!     stock-stream ─▶ <runtime-state>/live_view.v1.sqlite ─seq poll─▶ LiveHub ─{"type":"live",…}─▶ that browser
+//!     stock-stream ─▶ <runtime-state>/live_view.v2.sqlite ─seq poll─▶ LiveHub ─{"type":"live",…}─▶ that browser
 //! ```
 //!
 //! The surface holds no key (a keyless read model): the price on screen comes
@@ -458,6 +458,21 @@ fn quote_value(quote: &StoredQuote) -> Value {
         "ask": price_text(f.ask, scale),
         "bid_size": f.bid_size,
         "ask_size": f.ask_size,
+        // The ladder, best first (KR up to 10 a side; empty = the top only, US).
+        "levels": f
+            .levels
+            .iter()
+            .map(|l| {
+                json!({
+                    "bid": price_text(l.bid, scale),
+                    "bid_size": l.bid_size,
+                    "ask": price_text(l.ask, scale),
+                    "ask_size": l.ask_size,
+                })
+            })
+            .collect::<Vec<_>>(),
+        "total_bid_size": f.total_bid_size,
+        "total_ask_size": f.total_ask_size,
         "quoted_at": time_text(f.quoted_at_ns),
         "price_received_at": time_text(q.price_received_ns),
         "book_received_at": time_text(q.book_received_ns),

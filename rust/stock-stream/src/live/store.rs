@@ -1,6 +1,6 @@
 //! The view cache: one SQLite file the collector writes and the desk reads.
 //!
-//! `<state-dir>/live_view.v1.sqlite` (WAL). It holds, for the instruments a
+//! `<state-dir>/live_view.v2.sqlite` (WAL). It holds, for the instruments a
 //! person is looking at, the minutes of the cached trade dates (every session,
 //! each labelled), the forming minute, the latest quote and the watch's own
 //! standing — the chart's data as a trading app keeps it: fetched when the
@@ -30,13 +30,15 @@ use serde::Serialize;
 use stock_domain::market::MarketId;
 
 use crate::error::StreamError;
-use crate::live::fetch::{LiveBar, QuoteFacts};
+use crate::live::fetch::{BookLevel, LiveBar, QuoteFacts};
 use crate::live::session::DisplaySession;
 
-/// File name below the state directory.
-pub const LIVE_STORE_FILE: &str = "live_view.v1.sqlite";
+/// File name below the state directory. A cache: a new schema is a new file
+/// (v2 = the quote's book ladder and stated totals); the old file is left as
+/// it was and is not read.
+pub const LIVE_STORE_FILE: &str = "live_view.v2.sqlite";
 /// `meta.schema`.
-pub const LIVE_STORE_SCHEMA: &str = "live_view.v1";
+pub const LIVE_STORE_SCHEMA: &str = "live_view.v2";
 /// An instrument unwatched this long loses its cached rows.
 pub const CACHE_KEEP_NS: i64 = 6 * 3_600 * 1_000_000_000;
 /// No cached minute outlives this.
@@ -51,7 +53,7 @@ CREATE TABLE IF NOT EXISTS meta (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 ) STRICT;
-INSERT OR IGNORE INTO meta (key, value) VALUES ('schema', 'live_view.v1');
+INSERT OR IGNORE INTO meta (key, value) VALUES ('schema', 'live_view.v2');
 CREATE TABLE IF NOT EXISTS counter (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   seq INTEGER NOT NULL
@@ -93,6 +95,9 @@ CREATE TABLE IF NOT EXISTS quote (
   quoted_at_ns INTEGER,
   price_received_ns INTEGER,
   book_received_ns INTEGER,
+  levels TEXT,
+  total_bid_size INTEGER,
+  total_ask_size INTEGER,
   seq INTEGER NOT NULL,
   PRIMARY KEY (market, symbol)
 ) STRICT;
@@ -307,12 +312,42 @@ impl std::fmt::Debug for LiveStore {
     }
 }
 
+/// The ladder as stored: `[[bid, bid_size, ask, ask_size], …]`, best first
+/// (`null` = a blank side); no ladder = `NULL`.
+fn levels_json(levels: &[BookLevel]) -> Result<Option<String>, StreamError> {
+    if levels.is_empty() {
+        return Ok(None);
+    }
+    let rows: Vec<[Option<i64>; 4]> = levels
+        .iter()
+        .map(|l| [l.bid, l.bid_size, l.ask, l.ask_size])
+        .collect();
+    serde_json::to_string(&rows).map(Some).map_err(store_error)
+}
+
+fn levels_of(stored: Option<String>) -> Result<Vec<BookLevel>, String> {
+    let Some(text) = stored else {
+        return Ok(Vec::new());
+    };
+    let rows: Vec<[Option<i64>; 4]> =
+        serde_json::from_str(&text).map_err(|e| format!("quote.levels: {e}"))?;
+    Ok(rows
+        .into_iter()
+        .map(|[bid, bid_size, ask, ask_size]| BookLevel {
+            bid,
+            bid_size,
+            ask,
+            ask_size,
+        })
+        .collect())
+}
+
 fn opt_i64(value: Option<u64>) -> Option<i64> {
     value.and_then(|v| i64::try_from(v).ok())
 }
 
 impl LiveStore {
-    /// Opens (creating) `<state-dir>/live_view.v1.sqlite`.
+    /// Opens (creating) `<state-dir>/live_view.v2.sqlite`.
     ///
     /// # Errors
     ///
@@ -407,9 +442,10 @@ impl LiveStore {
             tx.execute(
                 "INSERT INTO quote (market, symbol, session, venue, source, price_scale, price, \
                  prev_close, day_open, day_high, day_low, day_volume, bid, ask, bid_size, \
-                 ask_size, quoted_at_ns, price_received_ns, book_received_ns, seq) \
+                 ask_size, quoted_at_ns, price_received_ns, book_received_ns, seq, levels, \
+                 total_bid_size, total_ask_size) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, \
-                 ?17, ?18, ?19, ?20) \
+                 ?17, ?18, ?19, ?20, ?21, ?22, ?23) \
                  ON CONFLICT (market, symbol) DO UPDATE SET session = excluded.session, \
                  venue = excluded.venue, source = excluded.source, \
                  price_scale = excluded.price_scale, price = excluded.price, \
@@ -419,7 +455,9 @@ impl LiveStore {
                  bid_size = excluded.bid_size, ask_size = excluded.ask_size, \
                  quoted_at_ns = excluded.quoted_at_ns, \
                  price_received_ns = excluded.price_received_ns, \
-                 book_received_ns = excluded.book_received_ns, seq = excluded.seq",
+                 book_received_ns = excluded.book_received_ns, seq = excluded.seq, \
+                 levels = excluded.levels, total_bid_size = excluded.total_bid_size, \
+                 total_ask_size = excluded.total_ask_size",
                 params![
                     quote.market.code(),
                     quote.symbol,
@@ -440,7 +478,10 @@ impl LiveStore {
                     f.quoted_at_ns,
                     quote.price_received_ns,
                     quote.book_received_ns,
-                    seq
+                    seq,
+                    levels_json(&f.levels)?,
+                    f.total_bid_size,
+                    f.total_ask_size
                 ],
             )
             .map_err(store_error)?;
@@ -671,7 +712,8 @@ impl LiveReader {
             .query_row(
                 "SELECT session, venue, source, price_scale, price, prev_close, day_open, \
                  day_high, day_low, day_volume, bid, ask, bid_size, ask_size, quoted_at_ns, \
-                 price_received_ns, book_received_ns, seq FROM quote \
+                 price_received_ns, book_received_ns, seq, levels, total_bid_size, \
+                 total_ask_size FROM quote \
                  WHERE market = ?1 AND symbol = ?2",
                 params![market.code(), symbol],
                 |row| {
@@ -700,6 +742,15 @@ impl LiveReader {
                                 bid_size: row.get(12)?,
                                 ask_size: row.get(13)?,
                                 quoted_at_ns: row.get(14)?,
+                                levels: levels_of(row.get(18)?).map_err(|e| {
+                                    rusqlite::Error::FromSqlConversionFailure(
+                                        18,
+                                        rusqlite::types::Type::Text,
+                                        e.into(),
+                                    )
+                                })?,
+                                total_bid_size: row.get(19)?,
+                                total_ask_size: row.get(20)?,
                             },
                             price_received_ns: row.get(15)?,
                             book_received_ns: row.get(16)?,
@@ -888,6 +939,66 @@ mod tests {
                 .expect("watch")
                 .is_none()
         );
+        drop(reader);
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The quote's ladder and stated totals round-trip as written: a blank side stays `None`,
+    /// no ladder reads back empty — never zeros.
+    #[test]
+    fn the_book_ladder_and_totals_round_trip() {
+        let dir = dir("ladder");
+        let mut store = LiveStore::open(&dir).expect("open");
+        let reader = LiveReader::open(&dir).expect("reader").expect("exists");
+        let mut quote = LiveQuote {
+            market: MarketId::Kr,
+            symbol: "005930".into(),
+            session: Some(DisplaySession::Regular),
+            venue: "J".into(),
+            source: QuoteSource::KisWs,
+            price_scale: 0,
+            facts: QuoteFacts {
+                bid: Some(270_000),
+                ask: Some(270_500),
+                bid_size: Some(1_000),
+                ask_size: Some(100),
+                levels: vec![
+                    BookLevel {
+                        bid: Some(270_000),
+                        bid_size: Some(1_000),
+                        ask: Some(270_500),
+                        ask_size: Some(100),
+                    },
+                    BookLevel {
+                        bid: None,
+                        bid_size: None,
+                        ask: Some(271_000),
+                        ask_size: Some(200),
+                    },
+                ],
+                total_bid_size: Some(31_000),
+                total_ask_size: Some(0),
+                ..QuoteFacts::default()
+            },
+            price_received_ns: None,
+            book_received_ns: Some(5),
+        };
+        store.write(None, Some(&quote), &[]).expect("write");
+        let read = reader
+            .quote(MarketId::Kr, "005930")
+            .expect("quote")
+            .expect("row");
+        assert_eq!(read.quote, quote);
+        quote.facts.levels.clear();
+        quote.facts.total_bid_size = None;
+        store.write(None, Some(&quote), &[]).expect("write");
+        let read = reader
+            .quote(MarketId::Kr, "005930")
+            .expect("quote")
+            .expect("row");
+        assert!(read.quote.facts.levels.is_empty());
+        assert_eq!(read.quote.facts.total_bid_size, None);
         drop(reader);
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);

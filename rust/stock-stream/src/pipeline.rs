@@ -688,6 +688,9 @@ pub struct Pipeline {
     config: PipelineConfig,
     aggregators: BTreeMap<String, InstrumentAggregator>,
     quotes: BTreeMap<String, CanonicalQuote>,
+    /// The wire ticker a book arrived under → the instrument its book is held
+    /// as (the resolver's id; the ticker itself without a resolver).
+    quote_keys: BTreeMap<String, String>,
     prints: BTreeMap<String, LastPrint>,
     quote_seconds: QuoteSeconds,
     dedup: DedupStore,
@@ -731,6 +734,7 @@ impl Pipeline {
             sequence,
             aggregators: BTreeMap::new(),
             quotes: BTreeMap::new(),
+            quote_keys: BTreeMap::new(),
             prints: BTreeMap::new(),
             quote_seconds: QuoteSeconds::default(),
             pending: Vec::new(),
@@ -752,6 +756,13 @@ impl Pipeline {
     /// Latest book for an instrument, if one has been published.
     pub fn latest_quote(&self, instrument_id: &InstrumentId) -> Option<&CanonicalQuote> {
         self.quotes.get(instrument_id.as_str())
+    }
+
+    /// Latest book of a wire ticker (the key [`Pipeline::latest_print`] uses),
+    /// if one has been published.
+    pub fn latest_quote_of_ticker(&self, ticker: &str) -> Option<&CanonicalQuote> {
+        let key = self.quote_keys.get(ticker).map_or(ticker, String::as_str);
+        self.quotes.get(key)
     }
 
     /// Last print of an instrument, if one arrived (see [`LastPrint`]).
@@ -1175,6 +1186,12 @@ impl Pipeline {
                 self.count_book_condition(quote.quality().kind());
                 if self.config.persist_quotes {
                     self.hold_quote_second(&instrument, market, &quote, now_ns);
+                }
+                if instrument.as_str() != instrument_id.as_str() {
+                    self.quote_keys.insert(
+                        instrument_id.as_str().to_string(),
+                        instrument.as_str().to_string(),
+                    );
                 }
                 self.quotes.insert(instrument.as_str().to_string(), quote);
             }

@@ -1,11 +1,12 @@
 <script lang="ts">
   /**
-   * 호가(종합 오른쪽 맨 위, 2026-10-07 대표님 "웹소켓 실시간 호가") — 보는 종목의 수집기 값(`/ws/v1` live.quote) 그대로.
-   * 지금 데스크까지 오는 것은 최우선 1단계(매수·매도 가격과 잔량)뿐이다 — 국장 10단계는 수집기가 받지만 데스크로 넘기는 경로가 없다.
-   * 잔량 막대는 두 잔량 중 큰 쪽 = 칸 폭(같은 화면 안 비교용 그림, 판정 아님). 값이 바뀐 칸은 잠깐 밝아진다(가격 플래시 토큰).
+   * 호가(종목분석 머리 오른쪽, 2026-10-07 대표님 "웹소켓 실시간 호가") — 보는 종목의 수집기 값(`/ws/v1` live.quote) 그대로.
+   * 국장은 거래소 10단계 사다리(위 = 매도 10→1, 아래 = 매수 1→10)와 거래소가 밝힌 총잔량, 미장·옛 서버는 최우선 1단계만.
+   * 잔량 막대 = 보이는 단계 잔량 중 가장 큰 값 = 칸 폭(같은 화면 안 비교용 그림, 판정 아님). 총잔량 막대 = 두 총잔량의 몫을
+   * 그대로 나눈 그림. 값이 바뀐 줄은 잠깐 밝아진다(가격 플래시 토큰). 빈 칸은 비워 둔다(0 으로 그리지 않음).
    * 실시간 자리를 못 받으면(데스크 요청은 러너 후보·보유 다음 순위) 수집기가 밝힌 상태를 그대로 쓴다.
    */
-  import type { LiveMessage } from '../../data/live';
+  import type { BookLevel, LiveMessage } from '../../data/live';
   import { kstStamp } from '../../format';
   import { now } from '../../now.svelte';
   import RollText from '../../widgets/RollText.svelte';
@@ -15,43 +16,68 @@
 
   const q = $derived(live?.quote ?? null);
   const w = $derived(live?.watch ?? null);
-  const TIER: Record<string, string> = { WS: '실시간 소켓', REST: 'REST 갱신 2초', NONE: '실시간 자리 없음' };
-  const max = $derived(Math.max(q?.bid_size ?? 0, q?.ask_size ?? 0) || 1);
+  const TIER: Record<string, string> = { WS: '실시간 소켓', REST: 'REST 갱신 5초', NONE: '실시간 자리 없음' };
   const qty = new Intl.NumberFormat('ko-KR');
-  const sizeText = (v: number | null) => (v === null ? '—' : qty.format(v));
+  const sizeText = (v: number | null) => (v === null ? '' : qty.format(v));
 
-  // 바뀐 칸 플래시 — 이전 값과 다를 때만(첫 값·같은 값은 그대로).
-  let flash = $state<{ bid: boolean; ask: boolean }>({ bid: false, ask: false });
-  let prev: { bid: string | null; ask: string | null } = { bid: null, ask: null };
+  /** 사다리 — 서버가 levels 를 주면 그것, 아니면 최우선 1단계. */
+  const ladder = $derived<BookLevel[]>(
+    q ? (q.levels.length ? q.levels : [{ bid: q.bid, bid_size: q.bid_size, ask: q.ask, ask_size: q.ask_size }]) : [],
+  );
+  const asks = $derived(ladder.map((l, i) => ({ n: i + 1, price: l.ask, size: l.ask_size })).filter((r) => r.price !== null).reverse());
+  const bids = $derived(ladder.map((l, i) => ({ n: i + 1, price: l.bid, size: l.bid_size })).filter((r) => r.price !== null));
+  const max = $derived(Math.max(1, ...ladder.flatMap((l) => [l.bid_size ?? 0, l.ask_size ?? 0])));
+  const totals = $derived(q && q.total_bid_size !== null && q.total_ask_size !== null ? { bid: q.total_bid_size, ask: q.total_ask_size } : null);
+  const bidShare = $derived(totals && totals.bid + totals.ask > 0 ? totals.bid / (totals.bid + totals.ask) : null);
+
+  // 바뀐 줄 플래시 — 이전 값과 다를 때만(첫 값·같은 값은 그대로). 키 = 쪽:단계.
+  let flash = $state<Set<string>>(new Set());
+  let prev = new Map<string, string>();
   $effect(() => {
-    const bid = q?.bid ?? null;
-    const ask = q?.ask ?? null;
-    const next = { bid: prev.bid !== null && bid !== prev.bid, ask: prev.ask !== null && ask !== prev.ask };
-    prev = { bid, ask };
-    if (!next.bid && !next.ask) return;
-    flash = next;
-    const t = setTimeout(() => (flash = { bid: false, ask: false }), 600);
+    const next = new Map<string, string>();
+    ladder.forEach((l, i) => {
+      next.set(`a${i}`, `${l.ask}|${l.ask_size}`);
+      next.set(`b${i}`, `${l.bid}|${l.bid_size}`);
+    });
+    const changed = new Set([...next].filter(([k, v]) => prev.has(k) && prev.get(k) !== v).map(([k]) => k));
+    prev = next;
+    if (!changed.size) return;
+    flash = changed;
+    const t = setTimeout(() => (flash = new Set()), 600);
     return () => clearTimeout(t);
   });
 </script>
 
 <div class="ob">
-  {#if q && (q.bid || q.ask)}
-    <div class="row ask" class:flash={flash.ask}>
-      <span class="lbl">매도 1</span>
-      <span class="px tnum down"><RollText text={priceText(q.ask)} /></span>
-      <span class="bar"><i style:width="{((q.ask_size ?? 0) / max) * 100}%"></i></span>
-      <span class="sz tnum">{sizeText(q.ask_size)}</span>
+  {#if q && (asks.length || bids.length)}
+    <div class="ladder" role="table" aria-label="호가 {ladder.length}단계">
+      {#each asks as r (`a${r.n}`)}
+        <div class="row ask" class:flash={flash.has(`a${r.n - 1}`)} class:top={r.n === 1} role="row">
+          <span class="lbl" role="cell">매도 {r.n}</span>
+          <span class="px tnum" role="cell">{#if r.n === 1}<RollText text={priceText(r.price)} />{:else}{priceText(r.price)}{/if}</span>
+          <span class="bar" role="cell"><i style:width="{((r.size ?? 0) / max) * 100}%"></i></span>
+          <span class="sz tnum" role="cell">{sizeText(r.size)}</span>
+        </div>
+      {/each}
+      {#each bids as r (`b${r.n}`)}
+        <div class="row bid" class:flash={flash.has(`b${r.n - 1}`)} class:top={r.n === 1} role="row">
+          <span class="lbl" role="cell">매수 {r.n}</span>
+          <span class="px tnum" role="cell">{#if r.n === 1}<RollText text={priceText(r.price)} />{:else}{priceText(r.price)}{/if}</span>
+          <span class="bar" role="cell"><i style:width="{((r.size ?? 0) / max) * 100}%"></i></span>
+          <span class="sz tnum" role="cell">{sizeText(r.size)}</span>
+        </div>
+      {/each}
     </div>
-    <div class="row bid" class:flash={flash.bid}>
-      <span class="lbl">매수 1</span>
-      <span class="px tnum up"><RollText text={priceText(q.bid)} /></span>
-      <span class="bar"><i style:width="{((q.bid_size ?? 0) / max) * 100}%"></i></span>
-      <span class="sz tnum">{sizeText(q.bid_size)}</span>
-    </div>
+    {#if totals}
+      <div class="tot" aria-label="총잔량 매도 {qty.format(totals.ask)} · 매수 {qty.format(totals.bid)}">
+        <span class="tnum down">매도 {qty.format(totals.ask)}</span>
+        <span class="split">{#if bidShare !== null}<i class="a" style:width="{(1 - bidShare) * 100}%"></i><i class="b" style:width="{bidShare * 100}%"></i>{/if}</span>
+        <span class="tnum up">매수 {qty.format(totals.bid)}</span>
+      </div>
+    {/if}
     <p class="meta">
       {w ? (TIER[w.tier] ?? w.tier) : '실시간 대기'}{q.book_received_at ? ` · ${kstStamp(q.book_received_at, now.ms)} 수신` : ''}
-      {#if live?.market === 'KR'} · 1단계만(10단계는 수집기 연결 뒤){/if}
+      {#if ladder.length === 1} · 최우선 1단계만{live?.market === 'US' ? '(미장 원천)' : '(사다리 미수신)'}{:else} · 거래소 {ladder.length}단계{/if}
     </p>
   {:else}
     <p class="meta">{w?.state === 'FAILING' ? `수집 실패 — ${w.detail ?? '사유 미제공'}` : (live?.watch_blank_reason ?? (w ? `${TIER[w.tier] ?? w.tier} — 호가 대기` : '실시간 대기'))}</p>
@@ -61,18 +87,32 @@
 <style>
   .ob {
     display: grid;
-    gap: 2px;
+    gap: 6px;
+  }
+
+  .ladder {
+    display: grid;
+    gap: 1px;
   }
 
   .row {
     display: grid;
-    grid-template-columns: 44px auto minmax(0, 1fr) auto;
+    grid-template-columns: 44px auto minmax(0, 1fr) 72px;
     align-items: center;
     gap: 10px;
-    height: 32px;
+    height: 24px;
     padding: 0 6px;
     border-radius: var(--r-chip);
     transition: background var(--dur-flash) var(--ease);
+  }
+
+  .row.top {
+    height: 30px;
+  }
+
+  /* 매도 1 과 매수 1 사이 = 스프레드 경계. */
+  .row.ask.top {
+    border-bottom: 1px solid var(--line);
   }
 
   .row.flash {
@@ -86,16 +126,21 @@
   }
 
   .px {
-    font-size: var(--fs-16);
-    font-weight: 600;
+    font-size: var(--fs-14);
+    font-weight: 500;
   }
 
-  .up {
+  .ask .px {
+    color: var(--down);
+  }
+
+  .bid .px {
     color: var(--up);
   }
 
-  .down {
-    color: var(--down);
+  .top .px {
+    font-size: var(--fs-16);
+    font-weight: 600;
   }
 
   .bar {
@@ -126,21 +171,62 @@
   }
 
   .sz {
-    min-width: 72px;
     text-align: right;
     font-size: var(--fs-13);
     color: var(--ink2);
   }
 
+  .tot {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 10px;
+    padding: 0 6px;
+    font-size: var(--fs-12);
+  }
+
+  .split {
+    display: flex;
+    height: 6px;
+    border-radius: 3px;
+    background: var(--s2);
+    overflow: hidden;
+  }
+
+  .split i {
+    display: block;
+    height: 100%;
+    transition: width var(--dur-drawer) var(--ease);
+  }
+
+  .split .a {
+    background: var(--down);
+    opacity: 0.6;
+  }
+
+  .split .b {
+    background: var(--up);
+    opacity: 0.6;
+  }
+
+  .up {
+    color: var(--up);
+  }
+
+  .down {
+    color: var(--down);
+  }
+
   .meta {
-    margin: 4px 0 0;
+    margin: 2px 0 0;
     font-size: var(--fs-12);
     color: var(--ink3);
   }
 
   @media (prefers-reduced-motion: reduce) {
     .row,
-    .bar i {
+    .bar i,
+    .split i {
       transition: none;
     }
   }

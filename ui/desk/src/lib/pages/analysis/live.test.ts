@@ -91,6 +91,25 @@ describe('live view', () => {
     expect(noVolume.bars[0].volume).toBeNull();
     expect(() => parseLiveMessage({ ...raw, bars: [['x']] })).toThrow();
     expect(() => parseLiveMessage({ ...raw, columns: ['trade_date'] })).toThrow();
+    // An older server without the ladder: the top only, totals unknown (never 0).
+    expect(msg.quote?.levels).toEqual([]);
+    expect(msg.quote?.total_bid_size).toBeNull();
+    // The KR ladder as sent: a blank side stays null, the totals as stated.
+    const ladder = parseLiveMessage({
+      ...raw,
+      quote: {
+        ...raw.quote,
+        levels: [
+          { bid: '269500', bid_size: 1, ask: '270000', ask_size: 2 },
+          { bid: null, bid_size: null, ask: '270500', ask_size: 40 },
+        ],
+        total_bid_size: 31000,
+        total_ask_size: 0,
+      },
+    });
+    expect(ladder.quote?.levels[1]).toEqual({ bid: null, bid_size: null, ask: '270500', ask_size: 40 });
+    expect([ladder.quote?.total_bid_size, ladder.quote?.total_ask_size]).toEqual([31000, 0]);
+    expect(() => parseLiveMessage({ ...raw, quote: { ...raw.quote, levels: 'x' } })).toThrow();
   });
 
   it('merges pushed minutes by start: the forming minute is replaced by the finished one', () => {

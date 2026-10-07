@@ -23,7 +23,7 @@
 //! | [`vi`] | [`stock_lake`] | (the polled KRX VI state of the runner's KR instruments, `vi_state.v1`) |
 //! | [`pending_book`] | [`tape`] · [`quotes`] | (REST books of the runner's pending entries the socket does not carry) |
 //! | [`schedule`] | [`stock_data::calendar`] | which market session is live, in its own zone |
-//! | [`live`] | [`stock_data::calendar`] · [`tape`] | (the desk's live view: `ui_demand.v1` in, `live_view.v1` cache out) |
+//! | [`live`] | [`stock_data::calendar`] · [`tape`] | (the desk's live view: `ui_demand.v1` in, `live_view.v2` cache out) |
 //! | [`collector`] | all of the above | (the supervised multi-market, multi-day run) |
 //! | [`config`] | [`stock_domain`] · [`stock_data::calendar`] | identity, market, session zone |
 //!

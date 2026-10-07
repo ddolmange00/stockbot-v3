@@ -351,7 +351,7 @@ async fn a_kr_instrument_opened_after_the_close_is_fetched_by_session() {
         .filter(|name| !name.ends_with("-wal") && !name.ends_with("-shm"))
         .collect();
     files.sort();
-    assert_eq!(files, vec!["live_view.v1.sqlite", "ui_demand.v1.json"]);
+    assert_eq!(files, vec!["live_view.v2.sqlite", "ui_demand.v1.json"]);
 
     // The lease runs out: no more calls, the instrument idles.
     let before = api.calls.len();

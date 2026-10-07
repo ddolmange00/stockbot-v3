@@ -59,7 +59,7 @@
 //! days the regular read covered, a row's session its start's
 //! (`stock_data::volume_basis::extended_session_of`). Every answer also takes
 //! the minutes of the collector's live cache
-//! (`<runtime-state>/live_view.v1.sqlite`, `stock_stream::live`) — the
+//! (`<runtime-state>/live_view.v2.sqlite`, `stock_stream::live`) — the
 //! instrument's minutes the collector fetched while someone looked at it:
 //! today's, and with `ext=1` every extended session's (KR NXT pre/after, US
 //! day/pre/after). A minute the lake holds — in either dataset — is the
@@ -1945,7 +1945,7 @@ pub fn check_ext(ext: Option<&str>) -> Result<bool, Refused> {
 enum Source {
     /// A committed lake partition (`bars/…/tf=M1`).
     Lake,
-    /// The collector's live cache (`live_view.v1`).
+    /// The collector's live cache (`live_view.v2`).
     Live,
 }
 

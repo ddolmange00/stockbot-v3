@@ -18,7 +18,7 @@
 //!                                    candidate the socket did not take, on the tape's client
 //!                       at the window's end: close the open second, commit, close the socket
 //!
-//!  always (unless --no-live): live::watch ── the desk's ui_demand.v1 → live_view.v1 cache,
+//!  always (unless --no-live): live::watch ── the desk's ui_demand.v1 → live_view.v2 cache,
 //!                       every session, in and out of the windows (module doc, "The desk")
 //! ```
 //!
@@ -39,7 +39,7 @@
 //!   live view from the pipeline's last print.
 //! * Always, the live watch (`crate::live::watch`) fetches it over REST with
 //!   its own pacer and keeps the minutes of every session, the forming minute
-//!   and the quote in `live_view.v1.sqlite`, the desk's cache.
+//!   and the quote in `live_view.v2.sqlite`, the desk's cache.
 //!
 //! # Tiers
 //!
@@ -718,6 +718,8 @@ struct Collector {
     ui_ws: BTreeMap<&'static str, Vec<String>>,
     /// The newest print forwarded per UI ticker.
     ui_forwarded: BTreeMap<String, i64>,
+    /// The book instant (`ingested_at`) last forwarded per UI ticker.
+    ui_book_forwarded: BTreeMap<String, i64>,
     /// When prints were last forwarded.
     ui_forwarded_at: Option<tokio::time::Instant>,
     /// Lake gc passes still due for sessions this process served (module
@@ -892,9 +894,12 @@ impl Collector {
         }
     }
 
-    /// Forwards the socket's newest prints of the UI tickers it holds, at most
-    /// every [`UI_FORWARD_EVERY`]. Never waits: a full channel drops the print
-    /// (the next one replaces it) — the socket loop is the runner's feed.
+    /// Forwards the socket's newest prints and books of the UI tickers it
+    /// holds, at most every [`UI_FORWARD_EVERY`] (≤ 6 tickers: ≤ 60 messages a
+    /// second). Never waits: a full channel drops the message (the next one
+    /// replaces it) — the socket loop is the runner's feed. A book is looked up
+    /// by its wire ticker (`Pipeline::latest_quote_of_ticker`), read at the
+    /// market's quote scale, and sent only when newer than the last sent.
     fn forward_prints(&mut self, market: MarketId, pipeline: &Pipeline) {
         let Some(link) = &self.live else {
             return;
@@ -935,6 +940,38 @@ impl Collector {
             {
                 self.ui_forwarded
                     .insert(symbol.clone(), print.occurred_at_ns);
+            }
+        }
+        let scale = match market {
+            MarketId::Kr => crate::live::fetch::KR_SCALE,
+            MarketId::Us => crate::live::fetch::US_SCALE,
+        };
+        for symbol in held {
+            let Some(book) = pipeline.latest_quote_of_ticker(symbol) else {
+                continue;
+            };
+            let at = book.pit().ingested_at_ns();
+            if self
+                .ui_book_forwarded
+                .get(symbol)
+                .is_some_and(|sent| *sent >= at)
+            {
+                continue;
+            }
+            let Some(facts) = crate::live::fetch::socket_book_facts(book, scale) else {
+                continue;
+            };
+            if link
+                .inputs
+                .try_send(LiveInput::Book {
+                    market,
+                    symbol: symbol.clone(),
+                    facts: Box::new(facts),
+                    received_ns: at,
+                })
+                .is_ok()
+            {
+                self.ui_book_forwarded.insert(symbol.clone(), at);
             }
         }
     }
@@ -2212,6 +2249,7 @@ pub async fn run(options: CollectorOptions) -> Result<(), StreamError> {
         ui: Vec::new(),
         ui_ws: BTreeMap::new(),
         ui_forwarded: BTreeMap::new(),
+        ui_book_forwarded: BTreeMap::new(),
         ui_forwarded_at: None,
         gc_pending: Vec::new(),
         gc_task: None,

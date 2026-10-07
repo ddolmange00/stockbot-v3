@@ -64,7 +64,7 @@
 //! not be a running collector's), runs the watch for `--seconds`, and prints
 //! one JSON line a second: calls so far, and per instrument its state, the
 //! milliseconds from the demand to its first price, and the cached minutes by
-//! session. The cache it fills is `<state-dir>/live_view.v1.sqlite`.
+//! session. The cache it fills is `<state-dir>/live_view.v2.sqlite`.
 //!
 //! # Lake gc sweep
 //!
@@ -148,7 +148,7 @@ supervised (stockctl), every session of every market until stopped:
   --rest-rate <n>        REST calls per second at most (default 8; the app key allows 20 in all)
   --token-cache-dir <p>  directory of the shared KIS token cache (the Python quote client's)
   --live-rate <n>        the desk live view's REST calls per second at most (default 3)
-  --no-live              no desk live view (ui_demand.v1 is not read, no live_view.v1 cache)
+  --no-live              no desk live view (ui_demand.v1 is not read, no live_view.v2 cache)
   --runtime-db <path>    the runtime's runtime.sqlite, the lake pin authority: lake gc of the
                          session's bars (S1) and bars_rest partitions; without it only quotes,
                          bars_rest_ext and vi_state are collected

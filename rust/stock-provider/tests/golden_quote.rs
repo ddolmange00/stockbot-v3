@@ -559,3 +559,35 @@ fn a_blank_venue_is_refused() {
         Err(ProviderError::BlankRegistryField { field: "venue", .. })
     ));
 }
+
+/// The KR book's stated totals ride on the quote (a zero is a stated empty side), survive a
+/// checkpoint, and a checkpoint saved before they were kept still loads — with no totals,
+/// never zeros.
+#[test]
+fn the_stated_totals_ride_on_the_quote_and_old_checkpoints_still_load() {
+    for frame in books() {
+        let quote = normalize(&frame, &krx(), Some(7), 0, INGEST_NS, SLA_NS).unwrap();
+        assert_eq!(quote.total_bid_size(), Some(frame.total_bid_size()));
+        assert_eq!(quote.total_ask_size(), Some(frame.total_ask_size()));
+        let saved = quote.checkpoint(INGEST_NS + NS, SLA_NS).unwrap();
+        let mut json = serde_json::to_value(&saved).unwrap();
+        assert!(json.get("total_bid_size").is_some());
+        let map = json.as_object_mut().unwrap();
+        map.remove("total_bid_size");
+        map.remove("total_ask_size");
+        let old: QuoteCheckpoint = serde_json::from_value(json).unwrap();
+        let restored =
+            CanonicalQuote::restore_checkpoint(&old, SLA_NS, INGEST_NS + 30 * NS).unwrap();
+        assert_eq!(
+            (restored.total_bid_size(), restored.total_ask_size()),
+            (None, None)
+        );
+        assert_eq!(restored.depth(), quote.depth());
+    }
+    let negative = Fixed::new(-1, 0).unwrap();
+    assert!(
+        normal_quote(INGEST_NS, INGEST_NS)
+            .with_totals(Some(negative), None)
+            .is_err()
+    );
+}

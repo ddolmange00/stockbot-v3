@@ -20,6 +20,11 @@ pub struct QuoteCheckpoint {
     source_seq: Option<u64>,
     revision: u32,
     quality: QuoteQualityKind,
+    /// The stated totals; a checkpoint saved before they were kept has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    total_bid_size: Option<Fixed>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    total_ask_size: Option<Fixed>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,6 +79,8 @@ impl CanonicalQuote {
             source_seq: self.source_seq,
             revision: self.revision,
             quality: self.quality.kind(),
+            total_bid_size: self.total_bid_size,
+            total_ask_size: self.total_ask_size,
         };
         Self::restore_checkpoint(&saved, sla_ns, captured_at_ns)?;
         Ok(saved)
@@ -121,7 +128,8 @@ impl CanonicalQuote {
             saved.revision,
             saved.captured_at_ns,
             sla_ns,
-        )?;
+        )?
+        .with_totals(saved.total_bid_size, saved.total_ask_size)?;
         if quote.quality.kind() != saved.quality {
             return Err(invalid(
                 "book quality disagrees with original receipt and levels",

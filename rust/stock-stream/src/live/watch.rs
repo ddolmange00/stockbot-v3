@@ -2,7 +2,7 @@
 //! followed while they are watched.
 //!
 //! ```text
-//!  ui_demand.v1 (desk) ──read every 0.5 s──▶ LiveWatch ──▶ live_view.v1.sqlite ──▶ desk /ws/v1
+//!  ui_demand.v1 (desk) ──read every 0.5 s──▶ LiveWatch ──▶ live_view.v2.sqlite ──▶ desk /ws/v1
 //!  collector socket (ON_DEMAND_UI slot) ──prints/books──┘   ▲
 //!                                          KIS REST (own pacer, default 3 calls/s)
 //! ```
@@ -534,6 +534,9 @@ impl Watched {
         f.bid_size = facts.bid_size;
         f.ask_size = facts.ask_size;
         f.quoted_at_ns = facts.quoted_at_ns;
+        f.levels.clone_from(&facts.levels);
+        f.total_bid_size = facts.total_bid_size;
+        f.total_ask_size = facts.total_ask_size;
         f.day_open = facts.day_open.or(f.day_open);
         f.day_high = facts.day_high.or(f.day_high);
         f.day_low = facts.day_low.or(f.day_low);
@@ -651,12 +654,24 @@ pub enum LiveInput {
         /// When the frame arrived.
         received_ns: i64,
     },
+    /// A book (the socket's ladder, at the market's quote scale): the top,
+    /// the levels and the stated totals in `facts`; no price.
+    Book {
+        /// Market.
+        market: MarketId,
+        /// Ticker.
+        symbol: String,
+        /// The book (boxed: the ladder is the large variant).
+        facts: Box<QuoteFacts>,
+        /// When the frame arrived.
+        received_ns: i64,
+    },
 }
 
 /// Configuration of the watch.
 #[derive(Clone, Debug)]
 pub struct LiveConfig {
-    /// Where `ui_demand.v1.json` is read and `live_view.v1.sqlite` written.
+    /// Where `ui_demand.v1.json` is read and `live_view.v2.sqlite` written.
     pub state_dir: PathBuf,
     /// Markets followed.
     pub markets: Vec<MarketId>,
@@ -863,6 +878,36 @@ impl LiveWatch {
                 };
                 let changed = w.take_price(&venue, &facts, received_ns, QuoteSource::KisWs);
                 let _ = occurred_at_ns;
+                let quote = changed.then(|| w.quote.clone()).flatten();
+                let row = w.changed_row(now_ns);
+                self.write(row.as_ref(), quote.as_ref(), &[]);
+            }
+            LiveInput::Book {
+                market,
+                symbol,
+                facts,
+                received_ns,
+            } => {
+                let Some(index) = self
+                    .watched
+                    .iter()
+                    .position(|w| w.market == market && w.symbol == symbol && w.ws_held)
+                else {
+                    return;
+                };
+                let w = &mut self.watched[index];
+                // A book older than the one held (a REST answer received later) is not taken.
+                if w.quote
+                    .as_ref()
+                    .and_then(|q| q.book_received_ns)
+                    .is_some_and(|held| held > received_ns)
+                {
+                    return;
+                }
+                let venue = w
+                    .active
+                    .map_or_else(String::new, |i| w.feeds[i].venue.clone());
+                let changed = w.take_book(&venue, &facts, received_ns);
                 let quote = changed.then(|| w.quote.clone()).flatten();
                 let row = w.changed_row(now_ns);
                 self.write(row.as_ref(), quote.as_ref(), &[]);

@@ -39,9 +39,36 @@ export interface LiveQuote {
   ask: string | null;
   bid_size: number | null;
   ask_size: number | null;
+  /** 호가 사다리(최우선부터, 국장 최대 10단계) — 빈 배열 = 최우선만(미장·옛 서버). 빈 칸은 null(0 아님). */
+  levels: BookLevel[];
+  /** 거래소가 밝힌 총 매수·매도 잔량 — 없으면 null. */
+  total_bid_size: number | null;
+  total_ask_size: number | null;
   quoted_at: string | null;
   price_received_at: string | null;
   book_received_at: string | null;
+}
+
+export interface BookLevel {
+  bid: string | null;
+  bid_size: number | null;
+  ask: string | null;
+  ask_size: number | null;
+}
+
+function parseLevels(v: unknown, p: string): BookLevel[] {
+  if (v === undefined || v === null) return [];
+  if (!Array.isArray(v)) fail(p, '배열', v);
+  return v.map((item, i) => {
+    const lp = `${p}[${i}]`;
+    const o = obj(item, lp);
+    return {
+      bid: decOrNull(o.bid, `${lp}.bid`),
+      bid_size: numOrNull(o.bid_size, `${lp}.bid_size`),
+      ask: decOrNull(o.ask, `${lp}.ask`),
+      ask_size: numOrNull(o.ask_size, `${lp}.ask_size`),
+    };
+  });
 }
 
 /** 정규장 진행 중 일봉(공급자의 당일 시가·고가·저가·현재가 — 정규 장소일 때만). */
@@ -148,6 +175,9 @@ function parseQuote(v: unknown, p: string): LiveQuote | null {
     ask: decOrNull(o.ask, `${p}.ask`),
     bid_size: numOrNull(o.bid_size, `${p}.bid_size`),
     ask_size: numOrNull(o.ask_size, `${p}.ask_size`),
+    levels: parseLevels(o.levels, `${p}.levels`),
+    total_bid_size: o.total_bid_size === undefined ? null : numOrNull(o.total_bid_size, `${p}.total_bid_size`),
+    total_ask_size: o.total_ask_size === undefined ? null : numOrNull(o.total_ask_size, `${p}.total_ask_size`),
     quoted_at: strOrNull(o.quoted_at, `${p}.quoted_at`),
     price_received_at: strOrNull(o.price_received_at, `${p}.price_received_at`),
     book_received_at: strOrNull(o.book_received_at, `${p}.book_received_at`),

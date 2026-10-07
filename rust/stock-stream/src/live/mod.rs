@@ -6,7 +6,7 @@
 //!                                                                │
 //!     stock-stream (supervised) ◀────────────────────────────────┘
 //!       ├ HotSet: ON_DEMAND_UI claim — a socket slot only when no trading claim wants it (IN-0065)
-//!       └ live::watch: KIS REST (own pacer) ─▶ <state-dir>/live_view.v1.sqlite (short-lived cache)
+//!       └ live::watch: KIS REST (own pacer) ─▶ <state-dir>/live_view.v2.sqlite (short-lived cache)
 //!                                                                │ seq poll
 //!     stock-surface serve ◀──────────────────────────────────────┘ ─▶ /ws/v1 {"type":"live"} ─▶ chart
 //! ```
@@ -16,7 +16,7 @@
 //! | [`session`] | which session a minute is (`DAY`/`PRE`/`REGULAR`/`AFTER`) and which venue feeds it |
 //! | [`demand`] | `ui_demand.v1`: what the desk asks for, as a lease |
 //! | [`fetch`] | the KIS calls and what their answers state |
-//! | [`store`] | `live_view.v1`: the cache the desk reads |
+//! | [`store`] | `live_view.v2`: the cache the desk reads |
 //! | [`watch`] | when each call is made |
 //!
 //! # A view, not a record
