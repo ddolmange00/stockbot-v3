@@ -34,6 +34,8 @@ fn sample(sequence: u64) -> SoakSample {
         },
         semantic: SemanticLatencies::UNOBSERVED,
         counters: SoakCounters::default(),
+        throughput: None,
+        stages: None,
         orphan_count: 0,
         incidents: vec![],
         evidence_refs: vec![format!("soak-sample:sla-window:{sequence}")],
@@ -511,7 +513,7 @@ fn a_negative_generated_at_is_refused() {
 
 // --------------------------------------------------------------- the wire
 
-/// The published contract: five keys, in this order, under this schema tag.
+/// The published contract: seven keys, in this order, under this schema tag.
 #[test]
 fn the_published_shape_is_the_documented_contract() {
     let report = evaluate(&window(10), &SlaBudget::v1(), &MeasuredMetrics::all(), 77).unwrap();
@@ -520,7 +522,15 @@ fn the_published_shape_is_the_documented_contract() {
     // keys, so a Value round trip cannot witness the file's own order.
     assert_in_order(
         &json,
-        &["schema", "generated_at_ns", "verdicts", "memory", "samples"],
+        &[
+            "schema",
+            "generated_at_ns",
+            "verdicts",
+            "memory",
+            "throughput",
+            "stages",
+            "samples",
+        ],
     );
     let value: serde_json::Value = serde_json::from_str(&json).unwrap();
     let mut keys: Vec<&str> = value
@@ -532,8 +542,16 @@ fn the_published_shape_is_the_documented_contract() {
     keys.sort_unstable();
     assert_eq!(
         keys,
-        vec!["generated_at_ns", "memory", "samples", "schema", "verdicts"],
-        "exactly five top-level keys"
+        vec![
+            "generated_at_ns",
+            "memory",
+            "samples",
+            "schema",
+            "stages",
+            "throughput",
+            "verdicts"
+        ],
+        "exactly seven top-level keys"
     );
     assert_eq!(value["schema"], SLA_REPORT_SCHEMA);
     assert_eq!(value["generated_at_ns"], 77);
@@ -552,9 +570,14 @@ fn the_published_shape_is_the_documented_contract() {
             "gap",
             "evidence_ref",
             "latest_breach",
+            "producer",
         ],
     );
-    assert_eq!(value["schema"], "sla_report.v3");
+    assert_eq!(value["schema"], "sla_report.v4");
+    // Nothing in this window counted work or timed a stage: null, not zero.
+    assert_eq!(value["throughput"], serde_json::Value::Null);
+    assert_eq!(value["stages"], serde_json::Value::Null);
+    assert_eq!(value["verdicts"][0]["producer"], serde_json::Value::Null);
     assert_eq!(value["verdicts"][0]["latest_breach"], false);
     assert_eq!(value["verdicts"][0]["axis"], "POSITION");
     assert_eq!(value["verdicts"][0]["metric"], "POSITION_INTENT_P95_NS");
@@ -1144,8 +1167,9 @@ fn an_unread_wal_is_a_gauge_gap_not_a_passing_zero() {
 
 const IDLE_BASELINE: &str = include_str!("fixtures/sla_idle_baseline_2026-09-22.json");
 
-/// The 2026-09-22 recording, read with one explicit statement added: its
-/// intervals timed neither §2-b workload.
+/// The 2026-09-22 recording, read with explicit statements added: its
+/// intervals timed neither §2-b workload, and nothing counted its work or
+/// timed a stage (`throughput` and `stages` are `null`: not produced).
 ///
 /// That statement is exact — nothing could time them when it was recorded —
 /// and it is made here, in the golden, on purpose. The row shape itself refuses
@@ -1161,6 +1185,13 @@ fn idle_baseline_without_semantic_observations() -> Vec<SoakSample> {
             .expect("a row is an object")
             .insert("semantic".into(), unobserved.clone());
         assert_eq!(previous, None, "the recording predates the field");
+        for field in ["throughput", "stages"] {
+            let previous = row
+                .as_object_mut()
+                .expect("a row is an object")
+                .insert(field.into(), serde_json::Value::Null);
+            assert_eq!(previous, None, "the recording predates {field}");
+        }
     }
     serde_json::from_value(serde_json::Value::Array(rows)).expect("the stated rows decode")
 }

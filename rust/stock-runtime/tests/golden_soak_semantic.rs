@@ -38,6 +38,8 @@ fn sample(sequence: u64, semantic: SemanticLatencies) -> SoakSample {
         gauges: ResourceGauges::default(),
         semantic,
         counters: SoakCounters::default(),
+        throughput: None,
+        stages: None,
         orphan_count: 0,
         incidents: vec![],
         evidence_refs: vec![format!("soak-sample:semantic-run:{sequence}")],

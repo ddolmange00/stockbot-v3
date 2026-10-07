@@ -286,6 +286,7 @@ impl Fixture {
                 observed_at_ns: observed,
                 running: runtime_running,
                 restarts: 0,
+                restarts_total: Some(0),
                 health_stale: false,
                 drain_observed: false,
                 unrecognised_output: 0,

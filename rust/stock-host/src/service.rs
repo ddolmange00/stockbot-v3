@@ -1426,6 +1426,13 @@ impl HostService {
         self.durable.unresolved_protect_handoffs()
     }
 
+    /// The OPS-15 counts of what this process's commits and receipts decided,
+    /// for `observability::Sampler::absorb_host` (which also takes the trace
+    /// stages out of it).
+    pub fn tally_mut(&mut self) -> &mut crate::observability::HostTally {
+        self.durable.tally_mut()
+    }
+
     /// Commits one runner tick in one `runtime.sqlite` transaction
     /// ([`TickCommit`]).
     ///

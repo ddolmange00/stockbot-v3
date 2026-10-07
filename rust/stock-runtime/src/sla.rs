@@ -48,9 +48,11 @@
 //! The published shape is [`SLA_REPORT_SCHEMA`]; its file contract lives with
 //! the host collector that writes it (`stock_host::observability`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use crate::soak::{LatencyHistogram, MemorySummary, Quantile, SoakError, SoakSample};
+use crate::soak::{
+    LatencyHistogram, MemorySummary, Quantile, SoakError, SoakSample, ThroughputCounters,
+};
 
 /// Schema tag of the published report. Changing any field changes this string.
 ///
@@ -60,7 +62,12 @@ use crate::soak::{LatencyHistogram, MemorySummary, Quantile, SoakError, SoakSamp
 /// verdict says whether the latest interval itself breaks its budget
 /// ([`SlaVerdict::latest_breach`]). An older reader would meet metric codes, a
 /// gap and a field it does not know, which is why the tag moved.
-pub const SLA_REPORT_SCHEMA: &str = "sla_report.v3";
+///
+/// `v4`: every verdict names the producer its value came from
+/// ([`SlaVerdict::producer`]), and the report carries the window's work counts
+/// ([`SlaReport::throughput`]) and per-stage latencies ([`SlaReport::stages`]).
+/// No budget and no verdict rule changed.
+pub const SLA_REPORT_SCHEMA: &str = "sla_report.v4";
 
 /// Hours a daily drift projection covers.
 const HOURS_PER_DAY: i64 = 24;
@@ -741,6 +748,49 @@ pub struct SlaVerdict {
     /// has no interval of its own and never sets it; nor does a verdict that
     /// compared nothing.
     pub latest_breach: bool,
+    /// Where the value comes from, as the collector declared it — the code
+    /// path or operating-system call that decides the fact. `None` when the
+    /// metric has no producer, or when its collector named none.
+    pub producer: Option<String>,
+}
+
+/// The window's work counts ([`SoakSample::throughput`]): what the run
+/// decided, handed to execution and was told filled between the first and the
+/// last sample, and in the last interval alone.
+///
+/// Counts over a span, never a latency: §2-b THROUGHPUT's
+/// `UNIVERSE_SCAN_LATENCY_NS` stays its own verdict.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SlaThroughput {
+    /// Monotonic span between the first and the last sample, nanoseconds.
+    pub window_ns: u64,
+    /// Counts added between the first and the last sample.
+    pub window: ThroughputCounters,
+    /// Monotonic span of the last interval, nanoseconds.
+    pub latest_interval_ns: u64,
+    /// Counts added in the last interval.
+    pub latest_interval: ThroughputCounters,
+    /// The run totals at the last sample.
+    pub run_total: ThroughputCounters,
+}
+
+/// One timed stage over the window: every interval's histogram merged.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SlaStage {
+    /// The stage name the collector timed it under.
+    pub stage: String,
+    /// Observations in the window.
+    pub observations: u64,
+    /// Nearest-rank p95 of the merged histogram, nanoseconds.
+    pub p95_ns: u64,
+    /// Nearest-rank p99 of the merged histogram, nanoseconds.
+    pub p99_ns: u64,
+    /// Upper bound of the time all observations took together
+    /// ([`LatencyHistogram::upper_total_ns`]) — the cost the stages are ranked
+    /// by.
+    pub upper_total_ns: u64,
 }
 
 /// [`MemorySummary`] in the report's wire shape.
@@ -784,7 +834,8 @@ pub struct SlaMemory {
 /// The published verdict set — [`SLA_REPORT_SCHEMA`].
 ///
 /// Field order is the JSON key order and the contract the health surface reads:
-/// `schema`, `generated_at_ns`, `verdicts`, `memory`, `samples`.
+/// `schema`, `generated_at_ns`, `verdicts`, `memory`, `throughput`, `stages`,
+/// `samples`.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SlaReport {
@@ -796,6 +847,15 @@ pub struct SlaReport {
     pub verdicts: Vec<SlaVerdict>,
     /// The two memory regressions behind the MEMORY verdicts.
     pub memory: SlaMemory,
+    /// The window's work counts, or `None` when any sample of the window, or
+    /// the window itself, cannot carry them: a sample whose collector had no
+    /// throughput producer, or fewer than two samples.
+    pub throughput: Option<SlaThroughput>,
+    /// Every stage timed in the window, most costly first
+    /// ([`SlaStage::upper_total_ns`], then name), or `None` when no sample of
+    /// the window carried stage timings at all. An empty list is a collector
+    /// that times stages and saw none run.
+    pub stages: Option<Vec<SlaStage>>,
     /// How many samples were reduced.
     pub samples: usize,
 }
@@ -864,6 +924,24 @@ pub fn evaluate(
     measured: &MeasuredMetrics,
     generated_at_ns: i64,
 ) -> Result<SlaReport, SoakError> {
+    evaluate_with_producers(samples, budget, measured, &BTreeMap::new(), generated_at_ns)
+}
+
+/// [`evaluate`], with each measured metric's producer named on its verdict
+/// ([`SlaVerdict::producer`]). A producer named for a metric outside
+/// `measured` is not carried: an undeclared metric has no producer, whatever
+/// the map says.
+///
+/// # Errors
+///
+/// As [`evaluate`].
+pub fn evaluate_with_producers(
+    samples: &[SoakSample],
+    budget: &SlaBudget,
+    measured: &MeasuredMetrics,
+    producers: &BTreeMap<SlaMetric, String>,
+    generated_at_ns: i64,
+) -> Result<SlaReport, SoakError> {
     if generated_at_ns < 0 {
         return Err(SoakError::Invalid(
             "generated_at_ns must be a unix instant at or after the epoch".into(),
@@ -895,14 +973,18 @@ pub fn evaluate(
     let verdicts = SlaMetric::ALL
         .into_iter()
         .map(|metric| {
-            verdict(
+            let mut verdict = verdict(
                 metric,
                 samples,
                 budget,
                 measured,
                 rss.as_ref(),
                 private_commit.as_ref(),
-            )
+            );
+            if measured.contains(metric) {
+                verdict.producer = producers.get(&metric).cloned();
+            }
+            verdict
         })
         .collect();
     Ok(SlaReport {
@@ -913,8 +995,76 @@ pub fn evaluate(
             rss: rss.as_ref().map(MemoryAxis::from),
             private_commit: private_commit.as_ref().map(MemoryAxis::from),
         },
+        throughput: throughput(samples),
+        stages: stages(samples),
         samples: samples.len(),
     })
+}
+
+/// The window's work counts: last minus first, last minus the one before it,
+/// and the last sample's totals. `None` unless every sample carries counts and
+/// there are two samples to subtract.
+fn throughput(samples: &[SoakSample]) -> Option<SlaThroughput> {
+    let [.., before, last] = samples else {
+        return None;
+    };
+    let first = samples.first()?;
+    if samples.iter().any(|sample| sample.throughput.is_none()) {
+        return None;
+    }
+    let (first_counts, before_counts, last_counts) = (
+        first.throughput.as_ref()?,
+        before.throughput.as_ref()?,
+        last.throughput.as_ref()?,
+    );
+    let delta = |from: &ThroughputCounters| ThroughputCounters {
+        decisions: last_counts.decisions.saturating_sub(from.decisions),
+        intents: last_counts.intents.saturating_sub(from.intents),
+        fills: last_counts.fills.saturating_sub(from.fills),
+    };
+    Some(SlaThroughput {
+        window_ns: last.monotonic_ns.saturating_sub(first.monotonic_ns),
+        window: delta(first_counts),
+        latest_interval_ns: last.monotonic_ns.saturating_sub(before.monotonic_ns),
+        latest_interval: delta(before_counts),
+        run_total: last_counts.clone(),
+    })
+}
+
+/// Every stage's histograms merged over the window, most costly first.
+fn stages(samples: &[SoakSample]) -> Option<Vec<SlaStage>> {
+    let mut merged: BTreeMap<&str, LatencyHistogram> = BTreeMap::new();
+    let mut timed = false;
+    for sample in samples {
+        let Some(stages) = &sample.stages else {
+            continue;
+        };
+        timed = true;
+        for (stage, histogram) in stages {
+            merged.entry(stage.as_str()).or_default().merge(histogram);
+        }
+    }
+    if !timed {
+        return None;
+    }
+    let mut out: Vec<SlaStage> = merged
+        .into_iter()
+        .filter_map(|(stage, histogram)| {
+            Some(SlaStage {
+                stage: stage.to_string(),
+                observations: histogram.observations(),
+                p95_ns: histogram.p95_ns()?,
+                p99_ns: histogram.p99_ns()?,
+                upper_total_ns: histogram.upper_total_ns(),
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        b.upper_total_ns
+            .cmp(&a.upper_total_ns)
+            .then_with(|| a.stage.cmp(&b.stage))
+    });
+    Some(out)
 }
 
 /// How an observation over the budget is judged.
@@ -963,6 +1113,7 @@ fn verdict(
         gap: Some(gap),
         evidence_ref: None,
         latest_breach: false,
+        producer: None,
     };
     if !measured.contains(metric) {
         return unmeasured(SlaGap::NoProducer, None);
@@ -1086,6 +1237,7 @@ fn verdict(
             gap: Some(SlaGap::BudgetNotFixed),
             evidence_ref,
             latest_breach: false,
+            producer: None,
         };
     };
     let Some(observed_value) = observed else {
@@ -1115,6 +1267,7 @@ fn verdict(
         gap: None,
         evidence_ref,
         latest_breach,
+        producer: None,
     }
 }
 

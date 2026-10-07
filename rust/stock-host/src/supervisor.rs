@@ -182,6 +182,10 @@ struct Managed {
     pid: Option<u32>,
     start_time_ns: Option<i64>,
     restarts: u32,
+    /// Every restart since this supervisor booted. Never given back, unlike
+    /// `restarts` (the burst budget `restart_reset_after_ms` resets): the
+    /// OPS-15 restart count reads it, and a restart may not vanish from it.
+    restarts_total: u64,
     drain_observed: bool,
     exit_code: Option<i32>,
     fault: Option<String>,
@@ -242,6 +246,7 @@ impl Managed {
             pid: None,
             start_time_ns: None,
             restarts: 0,
+            restarts_total: 0,
             drain_observed: false,
             exit_code: None,
             fault: None,
@@ -571,6 +576,7 @@ impl Managed {
             observed_at_ns: now_ns,
             running: self.running.is_some(),
             restarts: self.restarts,
+            restarts_total: Some(self.restarts_total),
             health_stale: stale,
             drain_observed: self.drain_observed,
             unrecognised_output: self.unrecognised_output,
@@ -1026,6 +1032,7 @@ impl Supervisor {
                 Some(at) if Instant::now() >= at => {
                     service.restart_at = None;
                     service.restarts += 1;
+                    service.restarts_total = service.restarts_total.saturating_add(1);
                     restart.push(index);
                 }
                 Some(_) => {}

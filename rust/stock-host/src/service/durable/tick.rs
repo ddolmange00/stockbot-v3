@@ -401,6 +401,13 @@ impl DurableExecution {
         })?;
         self.session = staged;
         self.tapes.extend(tapes);
+        // OPS-15: what this commit decided, counted only now it is durable.
+        self.tally.note_committed(
+            writes.admit.iter().map(|handoff| &handoff.plan),
+            tick.no_trades.len(),
+            writes.admit.iter().map(|handoff| handoff.order.intent_id()),
+            now.monotonic_ns,
+        );
         chain::crash(fault, CrashPoint::AfterCommit)?;
         Ok(receipt)
     }

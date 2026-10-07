@@ -129,8 +129,14 @@ pub struct ChildMeta {
     pub observed_at_ns: i64,
     /// Whether the child process is running now.
     pub running: bool,
-    /// How many times the supervisor restarted it.
+    /// How many times the supervisor restarted it since its restart budget
+    /// was last given back (`restart_reset_after_ms`).
     pub restarts: u32,
+    /// How many times the supervisor restarted it since the supervisor
+    /// booted; never reset. `None` in a document an older supervisor wrote —
+    /// absent, never read as zero (OPS-15 restarts).
+    #[serde(default)]
+    pub restarts_total: Option<u64>,
     /// Whether the last snapshot is older than `health_stale_after_ms`.
     pub health_stale: bool,
     /// Whether a `DRAINING` or `STOPPED` snapshot was ever observed.

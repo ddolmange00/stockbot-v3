@@ -1239,6 +1239,13 @@ pub struct TickReport {
     pub reaction_ns: Vec<u64>,
     /// POSITION samples, engine ns.
     pub position_ns: Vec<u64>,
+    /// OPS-15 stage durations of this tick, engine ns, in tick order:
+    /// `tick.inputs` (①②③), `tick.accounts` (④ reads), `tick.execution`
+    /// (④ events), `tick.manage` (⑤), `tick.decision_inputs` and `tick.scan`
+    /// (⑥, deciding ticks), `tick.plan` (⑥½ ⑦), `tick.commit` (⑧),
+    /// `tick.seal` (⑨). REACTION spans the first six. `local.rs` hands them
+    /// to `Sampler::note_stage`.
+    pub stage_ns: Vec<(&'static str, u64)>,
     /// Daily feeds the tick's probe reopened on another generation or month
     /// ([`DailyFeed`]): the source's name and the provenance of what it
     /// opened, what the universe left out of it included.
@@ -1337,6 +1344,7 @@ impl TickReport {
             trials: Vec::new(),
             reaction_ns: Vec::new(),
             position_ns: Vec::new(),
+            stage_ns: Vec::new(),
             daily_opened: Vec::new(),
             paper_not_ready: BTreeMap::new(),
             paper_notes: Vec::new(),
@@ -2034,6 +2042,22 @@ fn composition(error: impl core::fmt::Display) -> HostError {
 /// sample, rather than a sample of zero.
 fn elapsed(from: i64, to: i64) -> Option<u64> {
     u64::try_from(to.checked_sub(from)?).ok()
+}
+
+/// Closes one OPS-15 tick stage ([`TickReport::stage_ns`]) at a fresh engine
+/// instant and opens the next at it.
+fn stage_mark(
+    clock: &mut impl Clock,
+    from: &mut i64,
+    report: &mut TickReport,
+    stage: &'static str,
+) -> Result<()> {
+    let now = clock.sample()?.monotonic_ns;
+    if let Some(ns) = elapsed(*from, now) {
+        report.stage_ns.push((stage, ns));
+    }
+    *from = now;
+    Ok(())
 }
 
 fn local_date(market: MarketId, at_ns: i64) -> NaiveDate {
@@ -4416,6 +4440,7 @@ impl Runner {
         let at = decision_pit(now.unix_ns)?;
         let exits_first = self.exits_first;
         let mut report = TickReport::new(now, exits_first);
+        let mut stage_from = now.monotonic_ns;
         let tick_seq = self
             .tick_seq
             .checked_add(1)
@@ -4447,6 +4472,7 @@ impl Runner {
         report.views = views.len();
         let catching_up = self.catching_up()?;
         report.catching_up = catching_up;
+        stage_mark(clock, &mut stage_from, &mut report, "tick.inputs")?;
         // The tick takes decisions: not exits first, not catching up.
         let decides = !exits_first && !catching_up;
         let mut gathered = Gathered::default();
@@ -4461,10 +4487,16 @@ impl Runner {
             }
         }
         let events_mono = clock.sample()?.monotonic_ns;
+        if let Some(ns) = elapsed(stage_from, events_mono) {
+            report.stage_ns.push(("tick.accounts", ns));
+        }
+        stage_from = events_mono;
         let (execution_cursor, filled) = self.execution(host, at, &mut gathered, &mut report)?;
+        stage_mark(clock, &mut stage_from, &mut report, "tick.execution")?;
 
         // ⑤ management of the lots already open, before any new risk.
         self.manage_step(host, &views, &reads, at, &mut gathered, &mut report)?;
+        stage_mark(clock, &mut stage_from, &mut report, "tick.manage")?;
 
         // ⑥ decision inputs and the scan — the boot's views with the tick's
         // own at the first tick that decides (module doc, "Boot" step 6);
@@ -4491,6 +4523,7 @@ impl Runner {
             let injected = self.decision_inputs(&decided, at, &mut report)?;
             decisions = Some(InjectedWire::of(&injected));
             self.apply_injected(injected, at, &mut gathered, &mut drafts, &mut report);
+            stage_mark(clock, &mut stage_from, &mut report, "tick.decision_inputs")?;
             match self.scan.on_timer(at, self.seq) {
                 Ok(outputs) => self.scan_outputs(outputs, &mut gathered, &mut drafts, &mut report),
                 Err(error) => report.refuse("scan.on_timer", error.code(), &error),
@@ -4503,6 +4536,7 @@ impl Runner {
                 }
                 Err(error) => report.refuse("scan.on_views", error.code(), &error),
             }
+            stage_mark(clock, &mut stage_from, &mut report, "tick.scan")?;
             if !views.is_empty() {
                 report
                     .reaction_ns
@@ -4546,6 +4580,8 @@ impl Runner {
                 &mut report,
             )?;
         }
+
+        stage_mark(clock, &mut stage_from, &mut report, "tick.plan")?;
 
         // ⑧ one commit.
         let step = if drained || decisions.as_ref().is_some_and(|d| !d.is_empty()) {
@@ -4662,8 +4698,10 @@ impl Runner {
         report.x1_floors = std::mem::take(&mut self.x1_set);
         report.session_inputs = std::mem::take(&mut self.inputs_set);
         report.regular_sessions = std::mem::take(&mut self.regular_read);
+        stage_mark(clock, &mut stage_from, &mut report, "tick.commit")?;
         // ⑨ sessions over: seal and register trials.
         self.seal_runs(host, now, &mut report)?;
+        stage_mark(clock, &mut stage_from, &mut report, "tick.seal")?;
         Ok(report)
     }
 

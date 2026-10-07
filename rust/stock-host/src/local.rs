@@ -365,6 +365,27 @@ fn slow_section(kind: ServiceKind, stage: &str, started: Instant) {
     }
 }
 
+/// One loop section's duration into the OPS-15 stage timings
+/// (`Sampler::note_stage`, stage `loop.<name>`), in the process that samples:
+/// the same `Instant` span `slow_section` / `slow_step` judge, every tick and
+/// not only past a second.
+fn loop_stage(
+    telemetry: &mut Option<(
+        crate::observability::Sampler,
+        crate::observability::SlaAlerter,
+        i64,
+    )>,
+    stage: &'static str,
+    started: Instant,
+) {
+    if let Some((sampler, _, _)) = telemetry.as_mut() {
+        sampler.note_stage(
+            stage,
+            u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX),
+        );
+    }
+}
+
 /// A daily feed's generation on stderr (`SHADOW_DAILY_FEED`,
 /// `shadow_config::daily_feed_log`): what it reads and what its universe left
 /// out. Observation only.
@@ -881,6 +902,7 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
         let step_started = Instant::now();
         let stepped = host.step(&mut clock, &mut stop, &mut evidence);
         slow_section(kind, "host_step", step_started);
+        loop_stage(&mut telemetry, "loop.host_step", step_started);
         let snapshot = match stepped {
             Ok(snapshot) => snapshot,
             Err(error) => {
@@ -908,6 +930,9 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
         if let Some((sampler, alerter, last_prune_ns)) = telemetry.as_mut() {
             let step_elapsed_ns =
                 u64::try_from(step_started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+            // The runtime's own counts and trace stages, every tick: the
+            // stages land in the interval they happened in.
+            sampler.absorb_host(host.tally_mut());
             if let Some(sample) = sampler.observe(now, &snapshot, step_elapsed_ns) {
                 // Observation never stops trading: a failed sample is dropped and the
                 // next interval retries. A durable-state failure has already fenced
@@ -916,10 +941,11 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                     host.record_soak_sample(&sample)?;
                     let window =
                         host.soak_samples_since(sampler.run_id(), now.unix_ns - SLA_WINDOW_NS)?;
-                    let report = stock_runtime::sla::evaluate(
+                    let report = stock_runtime::sla::evaluate_with_producers(
                         &window,
                         &stock_runtime::sla::SlaBudget::v3(),
                         &sampler.measured(),
+                        &sampler.producers(),
                         now.unix_ns,
                     )
                     .map_err(|e| HostError::Composition(e.to_string()))?;
@@ -941,6 +967,7 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             }
         }
         slow_section(kind, "telemetry", telemetry_started);
+        loop_stage(&mut telemetry, "loop.telemetry", telemetry_started);
         #[cfg(windows)]
         if let Some(server) = human.as_mut() {
             // At most one command per tick: console load cannot starve leases.
@@ -963,6 +990,7 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             let observe_started = Instant::now();
             let _ = observe(&mut host, &deployment, now);
             slow_section(kind, "host_observe", observe_started);
+            loop_stage(&mut telemetry, "loop.host_observe", observe_started);
         }
         // Every queued HEALTH probe is answered by one snapshot, then at most
         // one other local command per tick: a control flood cannot starve
@@ -1118,6 +1146,7 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             }
         }
         slow_section(kind, "transport", transport_started);
+        loop_stage(&mut telemetry, "loop.transport", transport_started);
         // The Shadow runner's one bounded tick, last: it samples the clock
         // itself, after every host call this iteration made at `now`, and the
         // frames it commits go out on the next iteration's transport step.
@@ -1144,6 +1173,7 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             let tick_started = Instant::now();
             let ticked = runner.tick(&mut host, &mut clock, *budget);
             slow_step("runner_tick", tick_started);
+            loop_stage(&mut telemetry, "loop.runner_tick", tick_started);
             match ticked {
                 Ok(report) => {
                     if let Some((sampler, _, _)) = telemetry.as_mut() {
@@ -1152,6 +1182,9 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                         }
                         for &elapsed in &report.position_ns {
                             sampler.note_position(elapsed);
+                        }
+                        for &(stage, elapsed) in &report.stage_ns {
+                            sampler.note_stage(stage, elapsed);
                         }
                     }
                     match crate::shadow_config::runner_log(&report) {
@@ -1177,6 +1210,7 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                             eprintln!("{line}");
                         }
                         slow_step("display", display_started);
+                        loop_stage(&mut telemetry, "loop.display", display_started);
                     }
                 }
                 Err(error) => {

@@ -193,6 +193,8 @@ fn synthetic(run: &str, sequence: u64, rss_bytes: u64) -> SoakSample {
         },
         semantic: SemanticLatencies::UNOBSERVED,
         counters: SoakCounters::default(),
+        throughput: None,
+        stages: None,
         orphan_count: 0,
         incidents: vec![],
         evidence_refs: vec![format!("soak-sample:{run}:{sequence}")],
@@ -713,10 +715,12 @@ fn an_untimed_workload_is_not_measured_under_the_production_budget() {
     );
 }
 
-/// RESTARTS has no producer in the collector: every boot is its own sample
-/// series, so nothing increments the counter and every sample carries a
-/// structural zero. Under the budget the executable evaluates it is
-/// NOT_MEASURED with NO_PRODUCER beside the canon's zero budget — never a PASS.
+/// RESTARTS has no producer in a collector no supervisor parents (every boot
+/// is its own sample series, so the process cannot count its own restarts),
+/// and the run-wide counts none while no runtime tally is absorbed: every
+/// sample carries a structural zero. Under the budget the executable evaluates
+/// each is NOT_MEASURED with NO_PRODUCER beside the canon's zero budget —
+/// never a PASS. The wired cases are `tests/safety_counters.rs`.
 #[test]
 fn restarts_are_not_measured_until_something_counts_them() {
     let scratch = Scratch::new("restarts");
@@ -1292,6 +1296,14 @@ fn the_production_measured_set_over_the_idle_baseline() {
             .expect("a row is an object")
             .insert("semantic".into(), unobserved.clone());
         assert_eq!(previous, None, "the recording predates the field");
+        // Nothing counted its work or timed a stage then: not produced.
+        for field in ["throughput", "stages"] {
+            let previous = row
+                .as_object_mut()
+                .expect("a row is an object")
+                .insert(field.into(), serde_json::Value::Null);
+            assert_eq!(previous, None, "the recording predates {field}");
+        }
     }
     let samples: Vec<SoakSample> =
         serde_json::from_value(serde_json::Value::Array(rows)).expect("the stated rows decode");

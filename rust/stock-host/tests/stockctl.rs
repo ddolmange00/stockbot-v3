@@ -1571,6 +1571,26 @@ fn a_crashed_execd_is_restarted_once_and_reconnects() {
         first,
         "{execd:#}"
     );
+    // OPS-15: the never-reset count beside the budget count, and the runtime's
+    // SLA report reads it from the supervisor that parents it — the restart
+    // the runtime survived is a measured RESTARTS breach, with its producer.
+    assert_eq!(execd["supervisor"]["restarts_total"], 1, "{execd:#}");
+    assert_eq!(runtime["supervisor"]["restarts_total"], 0, "{runtime:#}");
+    let restarts = |setup: &Setup| {
+        setup.document("sla.json").and_then(|report| {
+            report["verdicts"]
+                .as_array()?
+                .iter()
+                .find(|verdict| verdict["metric"] == "RESTARTS")
+                .cloned()
+        })
+    };
+    started.wait(&setup, 150, |_| {
+        restarts(&setup).is_some_and(|verdict| verdict["observed"] == 1)
+    });
+    let verdict = restarts(&setup).unwrap();
+    assert_eq!(verdict["status"], "FAIL", "{verdict:#}");
+    assert!(verdict["producer"].is_string(), "{verdict:#}");
     let health = setup.run("health", &["--json"]);
     assert!(health.status.success(), "{health:?}");
 

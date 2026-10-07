@@ -273,6 +273,7 @@ fn publish_health(world: &mut World, observed_ns: i64, runtime_running: bool) {
             observed_at_ns: observed_ns,
             running,
             restarts: 0,
+            restarts_total: Some(0),
             health_stale: false,
             drain_observed: false,
             unrecognised_output: 0,

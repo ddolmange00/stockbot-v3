@@ -237,6 +237,8 @@ fn samples(identity: &ReleaseBundleIdentity, count: usize) -> Vec<SoakSample> {
             gauges: ResourceGauges::default(),
             semantic: SemanticLatencies::UNOBSERVED,
             counters: SoakCounters::default(),
+            throughput: None,
+            stages: None,
             orphan_count: 0,
             incidents: vec![],
             evidence_refs: vec![format!("fixture:sample:{i}")],

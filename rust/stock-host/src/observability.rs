@@ -19,6 +19,11 @@
 //! | `decision_p95_ns` / `decision_p99_ns` | nearest-rank over a fixed ring of **host service-loop step** durations |
 //! | `semantic.position` / `semantic.reaction` | [`Sampler::note_position`] / [`Sampler::note_reaction`]: one latency histogram per interval of the §2-b workload durations the runner times on the engine's monotonic clock — every observation counted, none dropped |
 //! | `clock_healthy` | [`Snapshot::clock`] — the OPS-17 verdict: local wall/monotonic self-consistency AND an in-budget, current authoritative (SNTP) offset |
+//! | `counters.pm_deadline_misses` | [`HostTally`] via [`Sampler::absorb_host`]: every committed exit plan whose `ENTRY_PM_INTENT` is the manage module's `PM_PROTECTION` fallback (`pm:<lot>:PROTECTION_DEADLINE:<ns>`, the reducer's `PROTECTION_DEADLINE_MISSED`) |
+//! | `counters.reconcile_divergences` | [`HostTally`]: entries of an account/instrument pair into the runtime's own `DIVERGED_UNKNOWN` broker-truth verdict (`execution_truth`), one per episode — a pair counts again only after a `MATCHED` verdict |
+//! | `counters.restarts` | the supervisor's `restarts_total` of every child it lists (`health/stockctl.json` + `health/<child>.json`), read only when `health/stock-runtime.json` names this process |
+//! | `throughput` | [`HostTally`]: decisions committed (plans + no-trade records), intents handed to execution, broker fills received |
+//! | `stages` | [`Sampler::note_stage`] (the executable's loop sections) and [`HostTally`]'s trace stages (intent commit → first execution event / first fill back), one histogram per stage and interval |
 //! | everything else | **not measured** — see below |
 //!
 //! The two host percentiles are the host loop and nothing else. They are
@@ -32,8 +37,14 @@
 //! THROUGHPUT has no entry point and reports `NO_PRODUCER`.
 //!
 //! `arrow_bytes`, `cache_bytes`, `parquet_bytes`, `provider_requests`,
-//! `websocket_subscriptions`, `orphan_count` and the THROUGHPUT latency have no
-//! producer in this process yet. The gauges are reported as zero because
+//! `websocket_subscriptions`, `orphan_count`, `duplicate_orders`,
+//! `execution_deadline_misses` and the THROUGHPUT latency have no producer in
+//! this process yet. Orphans are judged only by the supervisor's boot reaper
+//! (a previous supervisor's children), never at a sampling instant; no
+//! duplicate order is detected anywhere in this process — the runtime
+//! recognises retries and refuses reused identities, and execd's send guard
+//! (`WOULD_SUBMIT_ALREADY_COUNTED`) lives in the other process; and no code
+//! defines an execution deadline to miss. The gauges are reported as zero because
 //! [`ResourceGauges`] has no optional field — and that zero is never left
 //! silent: the first sample of a run records one [`SoakIncident`] per
 //! unmeasured axis ([`SoakIncidentKind::ExplainedOperational`], so it does not
@@ -61,15 +72,24 @@
 //!
 //! ```json
 //! {
-//!   "schema": "sla_report.v3",
+//!   "schema": "sla_report.v4",
 //!   "generated_at_ns": 1750000000000000000,
 //!   "verdicts": [ { "axis": "MEMORY", "metric": "RSS_BYTES", "status": "PASS",
 //!                   "observed": 104857600, "budget": 209715200,
 //!                   "gap": null, "evidence_ref": "soak-sample:run:12",
-//!                   "latest_breach": false } ],
+//!                   "latest_breach": false,
+//!                   "producer": "K32GetProcessMemoryInfo" } ],
 //!   "memory": { "rss": { "peak_bytes": 0, "p95_bytes": 0,
 //!                        "slope_mib_per_hour": 0.0 },
 //!               "private_commit": null },
+//!   "throughput": { "window_ns": 7140000000000,
+//!                   "window": { "decisions": 4, "intents": 3, "fills": 2 },
+//!                   "latest_interval_ns": 60000000000,
+//!                   "latest_interval": { "decisions": 0, "intents": 0, "fills": 0 },
+//!                   "run_total": { "decisions": 9, "intents": 7, "fills": 6 } },
+//!   "stages": [ { "stage": "loop.runner_tick", "observations": 2400,
+//!                 "p95_ns": 1073741823, "p99_ns": 1140850687,
+//!                 "upper_total_ns": 1200000000000 } ],
 //!   "samples": 120
 //! }
 //! ```
@@ -100,10 +120,194 @@ use stock_runtime::alert::{
 use stock_runtime::sla::{MeasuredMetrics, SlaMetric, SlaReport, SlaStatus, SlaVerdict};
 use stock_runtime::soak::{
     LatencyHistogram, LatencyRing, ResourceGauges, SampleOrigin, SemanticLatencies, SoakCounters,
-    SoakIncident, SoakIncidentKind, SoakSample,
+    SoakIncident, SoakIncidentKind, SoakSample, ThroughputCounters,
 };
 
 use crate::service::{HostError, Result, Snapshot, Time};
+
+// ── what the runtime's own durable layer decided ─────────────────────────────
+
+/// Stage name: an intent committed by the runtime → the first execution event
+/// for it received back from execd (execd's preflight, the venue's answer and
+/// both pipe legs), on the runtime's engine monotonic clock.
+pub const STAGE_INTENT_TO_EXECD_EVENT: &str = "trace.intent_to_execd_event";
+/// Stage name: an intent committed by the runtime → its first fill received and
+/// booked (the lot ledger moves in the receiving transaction).
+pub const STAGE_INTENT_TO_FILL: &str = "trace.intent_to_fill";
+/// Intents traced at once. An intent beyond it is not traced and is counted in
+/// [`HostTally::untraced`]; a bounded map because every cache is (`IMP-40` §3).
+pub const TRACE_CAPACITY: usize = 4_096;
+
+/// Facts the runtime's durable layer decides, counted where they are decided
+/// and read by [`Sampler::absorb_host`].
+///
+/// Every count is of this process's life, which is the sample run (one run per
+/// boot, `local.rs`). Nothing here judges anything new: each count is an
+/// existing decision observed after its transaction committed.
+#[derive(Clone, Debug, Default)]
+pub struct HostTally {
+    /// Committed exit plans that are the `PM_PROTECTION` fallback.
+    pm_deadline_misses: u64,
+    /// Entries of a pair into the runtime's `DIVERGED_UNKNOWN` truth.
+    reconcile_divergences: u64,
+    /// Decisions, intents and fills.
+    throughput: ThroughputCounters,
+    /// Pairs whose last verdict this process saw was a divergence.
+    diverged: BTreeSet<(String, String)>,
+    /// Open traces: intent → (commit instant, an execution event seen).
+    traces: BTreeMap<String, (i64, bool)>,
+    /// Intents not traced because [`TRACE_CAPACITY`] was reached.
+    untraced: u64,
+    /// Truth frames whose committed verdict could not be read back.
+    read_failures: u64,
+    /// Stage durations since the last [`HostTally::take_stages`].
+    stages: BTreeMap<String, LatencyHistogram>,
+}
+
+impl HostTally {
+    /// Committed `PM_PROTECTION` fallbacks so far.
+    pub const fn pm_deadline_misses(&self) -> u64 {
+        self.pm_deadline_misses
+    }
+
+    /// Divergence episodes so far.
+    pub const fn reconcile_divergences(&self) -> u64 {
+        self.reconcile_divergences
+    }
+
+    /// Decisions, intents and fills so far.
+    pub const fn throughput(&self) -> &ThroughputCounters {
+        &self.throughput
+    }
+
+    /// Intents committed while [`TRACE_CAPACITY`] traces were open.
+    pub const fn untraced(&self) -> u64 {
+        self.untraced
+    }
+
+    /// Truth frames whose committed verdict could not be read back: while
+    /// any exists, the divergence count is a gap, not a reading.
+    pub const fn read_failures(&self) -> u64 {
+        self.read_failures
+    }
+
+    /// A committed frame whose verdict could not be read back.
+    pub(crate) fn note_read_failure(&mut self) {
+        self.read_failures = self.read_failures.saturating_add(1);
+    }
+
+    /// The stage durations since the last call, and an empty set after it.
+    pub fn take_stages(&mut self) -> BTreeMap<String, LatencyHistogram> {
+        std::mem::take(&mut self.stages)
+    }
+
+    /// One committed batch of decisions: `plans` handed to execution as
+    /// `admitted` intents, beside `no_trades` no-trade records, at the
+    /// commit's monotonic instant.
+    ///
+    /// A plan is a `PM_PROTECTION` miss when its `ENTRY_PM_INTENT` item is the
+    /// manage module's fallback decision — `pm:<lot>:PROTECTION_DEADLINE:<ns>`
+    /// (`composition::manage`, `Decision::id`; the reducer's
+    /// `PROTECTION_DEADLINE_MISSED`). Only a committed batch is counted, so a
+    /// refused tick, whose runner decides again, is never counted twice.
+    pub(crate) fn note_committed<'a>(
+        &mut self,
+        plans: impl IntoIterator<Item = &'a crate::execution::ExecutionPlan>,
+        no_trades: usize,
+        admitted: impl IntoIterator<Item = &'a str>,
+        monotonic_ns: i64,
+    ) {
+        let mut decisions = u64::try_from(no_trades).unwrap_or(u64::MAX);
+        for plan in plans {
+            decisions = decisions.saturating_add(1);
+            let fallback = plan
+                .decision
+                .item(stock_runtime::tape::StepKind::EntryPmIntent)
+                .is_some_and(|item| is_protection_fallback(item.id()));
+            if fallback {
+                self.pm_deadline_misses = self.pm_deadline_misses.saturating_add(1);
+            }
+        }
+        self.throughput.decisions = self.throughput.decisions.saturating_add(decisions);
+        for intent in admitted {
+            self.throughput.intents = self.throughput.intents.saturating_add(1);
+            if self.traces.len() >= TRACE_CAPACITY {
+                self.untraced = self.untraced.saturating_add(1);
+                continue;
+            }
+            self.traces
+                .entry(intent.to_owned())
+                .or_insert((monotonic_ns, false));
+        }
+    }
+
+    /// One execution event for `intent` the runtime received and committed
+    /// (a frame above its receive watermark: a replay is not an event).
+    pub(crate) fn note_execution_event(
+        &mut self,
+        intent: &str,
+        fill: bool,
+        terminal: bool,
+        monotonic_ns: i64,
+    ) {
+        if fill {
+            self.throughput.fills = self.throughput.fills.saturating_add(1);
+        }
+        let Some((committed, seen)) = self.traces.get_mut(intent) else {
+            return;
+        };
+        let elapsed = u64::try_from(monotonic_ns.saturating_sub(*committed)).unwrap_or(0);
+        if !*seen {
+            *seen = true;
+            self.stages
+                .entry(STAGE_INTENT_TO_EXECD_EVENT.to_owned())
+                .or_default()
+                .record(elapsed);
+        }
+        if fill {
+            self.stages
+                .entry(STAGE_INTENT_TO_FILL.to_owned())
+                .or_default()
+                .record(elapsed);
+        }
+        if fill || terminal {
+            self.traces.remove(intent);
+        }
+    }
+
+    /// The runtime's broker-truth verdict for one pair, as committed in
+    /// `execution_truth`. A divergence counts when the pair was not already
+    /// diverged as far as this process has seen — the first verdict of a pair
+    /// after boot included, so a divergence carried over a restart is counted
+    /// in the run that sees it.
+    pub(crate) fn note_truth(&mut self, account: &str, instrument: &str, matched: bool) {
+        let pair = (account.to_owned(), instrument.to_owned());
+        if matched {
+            self.diverged.remove(&pair);
+        } else if self.diverged.insert(pair) {
+            self.reconcile_divergences = self.reconcile_divergences.saturating_add(1);
+        }
+    }
+}
+
+/// Whether a PM decision id is the `PM_PROTECTION` fallback's:
+/// `pm:<lot>:<cause>:<decision_at_ns>` with the cause
+/// [`crate::composition::manage::Cause::ProtectionDeadline`].
+fn is_protection_fallback(id: &str) -> bool {
+    use crate::composition::manage::Cause;
+    let Some(rest) = id.strip_prefix("pm:") else {
+        return false;
+    };
+    let Some((rest, at)) = rest.rsplit_once(':') else {
+        return false;
+    };
+    let Some((lot, cause)) = rest.rsplit_once(':') else {
+        return false;
+    };
+    !lot.is_empty()
+        && at.parse::<i64>().is_ok()
+        && Cause::from_code(cause).is_ok_and(|cause| cause == Cause::ProtectionDeadline)
+}
 
 /// Directory, relative to the state directory, that the health file lives in.
 pub const HEALTH_DIR: &str = "health";
@@ -357,15 +561,68 @@ mod other_probe {
 /// do. POSITION and REACTION are not here: they have a producer
 /// ([`Sampler::note_position`], [`Sampler::note_reaction`]) and every sample
 /// says for itself whether anything was timed.
-const UNWIRED_AXES: [&str; 7] = [
-    "arrow_bytes",
-    "cache_bytes",
-    "parquet_bytes",
-    "provider_requests",
-    "websocket_subscriptions",
-    "orphan_count",
-    "universe_scan_latency",
+///
+/// The orphan and the last two safety counts have no detector in this process
+/// at all, and the reason is the evidence: an orphan is judged only by the
+/// supervisor's boot reaper, a repeated send only by execd's send guard, and
+/// no code defines an execution deadline.
+const UNWIRED_AXES: [(&str, &str); 9] = [
+    ("arrow_bytes", NO_PRODUCER),
+    ("cache_bytes", NO_PRODUCER),
+    ("parquet_bytes", NO_PRODUCER),
+    ("provider_requests", NO_PRODUCER),
+    ("websocket_subscriptions", NO_PRODUCER),
+    (
+        "orphan_count",
+        "orphans are judged only by the supervisor's boot reaper, never at a sampling instant",
+    ),
+    ("universe_scan_latency", NO_PRODUCER),
+    (
+        "duplicate_orders",
+        "no duplicate-order detector in this process; execd's send guard is in the other process",
+    ),
+    (
+        "execution_deadline_misses",
+        "no execution deadline is defined anywhere in the code",
+    ),
 ];
+
+/// The gap reason of an axis nobody produces.
+const NO_PRODUCER: &str = "no producer in this process";
+
+/// Producer names of the metrics this collector reads itself, as they appear
+/// on each verdict ([`stock_runtime::sla::SlaVerdict::producer`]).
+const OS_PRODUCERS: [(SlaMetric, &str); 14] = [
+    (SlaMetric::PositionIntentP95Ns, POSITION_PRODUCER),
+    (SlaMetric::PositionIntentP99Ns, POSITION_PRODUCER),
+    (SlaMetric::ReactionP95Ns, REACTION_PRODUCER),
+    (SlaMetric::ReactionP99Ns, REACTION_PRODUCER),
+    (SlaMetric::HostStepP95Ns, HOST_STEP_PRODUCER),
+    (SlaMetric::HostStepP99Ns, HOST_STEP_PRODUCER),
+    (SlaMetric::QueueDepth, "Snapshot.pending + unacked_frames"),
+    (SlaMetric::WalBytes, "<state-dir>/*.sqlite-wal sizes"),
+    (SlaMetric::RssBytes, MEMORY_PRODUCER),
+    (SlaMetric::PrivateCommitBytes, MEMORY_PRODUCER),
+    (SlaMetric::RssSlopeBytesPerHour, MEMORY_PRODUCER),
+    (SlaMetric::PrivateCommitSlopeBytesPerHour, MEMORY_PRODUCER),
+    (SlaMetric::Rss24hDriftBytes, MEMORY_PRODUCER),
+    (SlaMetric::PrivateCommit24hDriftBytes, MEMORY_PRODUCER),
+];
+const POSITION_PRODUCER: &str = "runner TickReport.position_ns (Sampler::note_position)";
+const REACTION_PRODUCER: &str = "runner TickReport.reaction_ns (Sampler::note_reaction)";
+const HOST_STEP_PRODUCER: &str = "host service-loop step ring (Sampler::observe)";
+const MEMORY_PRODUCER: &str = "K32GetProcessMemoryInfo";
+/// [`SlaMetric::PmDeadlineMisses`]'s producer.
+pub const PM_DEADLINE_PRODUCER: &str = "runtime commit: exit plans of the manage PM_PROTECTION \
+     fallback (ENTRY_PM_INTENT pm:<lot>:PROTECTION_DEADLINE:<ns>, reducer \
+     PROTECTION_DEADLINE_MISSED)";
+/// [`SlaMetric::ReconcileDivergences`]'s producer.
+pub const RECONCILE_PRODUCER: &str = "runtime broker-truth verdict (execution_truth \
+     DIVERGED_UNKNOWN), one per account/instrument episode; binary: execd's \
+     DIVERGED_KNOWN/UNKNOWN split is not visible here";
+/// [`SlaMetric::Restarts`]'s producer.
+pub const RESTARTS_PRODUCER: &str = "stockctl restarts_total of every supervised child \
+     (health/stockctl.json + health/<child>.json)";
 
 /// The OPS-15 collector: one per process, driven by the executable's tick.
 pub struct Sampler {
@@ -389,6 +646,20 @@ pub struct Sampler {
     reported_gaps: BTreeSet<String>,
     memory_available: bool,
     probe: Box<dyn ProcessProbe + Send>,
+    /// Whether [`Sampler::absorb_host`] has been called: the runtime's own
+    /// counts and trace stages have a producer.
+    host_wired: bool,
+    /// The work counts the last [`Sampler::absorb_host`] read.
+    throughput: ThroughputCounters,
+    /// Stage durations of the current interval.
+    stages: BTreeMap<String, LatencyHistogram>,
+    /// Whether anything times stages: [`Sampler::note_stage`] or the host.
+    stages_timed: bool,
+    /// Whether the last supervisor reading succeeded.
+    restarts_available: bool,
+    /// Whether the runtime's divergence count missed a verdict
+    /// ([`HostTally::read_failures`]).
+    divergences_incomplete: bool,
 }
 
 impl Sampler {
@@ -467,6 +738,12 @@ impl Sampler {
             reported_gaps: BTreeSet::new(),
             memory_available: true,
             probe,
+            host_wired: false,
+            throughput: ThroughputCounters::default(),
+            stages: BTreeMap::new(),
+            stages_timed: false,
+            restarts_available: false,
+            divergences_incomplete: false,
         })
     }
 
@@ -493,14 +770,14 @@ impl Sampler {
     /// whose WAL could not be read carries no reading, and the window it is in
     /// reports `GAUGE_UNAVAILABLE` rather than a zero.
     ///
-    /// No run-wide counter is in the set. Nothing in this process counts
-    /// `restarts`: every process boot is its own sample series (`session:boot`,
-    /// `local.rs`), so a restart ends one series and begins the next instead of
-    /// incrementing a counter inside either, and the supervisor's own restart
-    /// count is not wired here. The deadline, duplicate-order and
-    /// reconcile-divergence counters have entry points below but no caller yet.
-    /// Each reads zero because nobody counted, and a zero nobody counted must
-    /// not pass a zero budget.
+    /// A run-wide counter is in the set only while its producer is: PM
+    /// deadline misses and reconcile divergences once [`Sampler::absorb_host`]
+    /// has read the runtime's [`HostTally`], and restarts while the last
+    /// sample read them from the supervisor that parents this process (every
+    /// boot is its own sample series, so the process cannot count its own
+    /// restarts). Duplicate orders, orphans and execution deadline misses have
+    /// no detector in this process ([`UNWIRED_AXES`]) and are never in it: a
+    /// zero nobody counted must not pass a zero budget.
     ///
     /// POSITION and REACTION are in the set because this collector has their
     /// producer — [`Sampler::note_position`] and [`Sampler::note_reaction`] —
@@ -529,7 +806,70 @@ impl Sampler {
                 .with(SlaMetric::Rss24hDriftBytes)
                 .with(SlaMetric::PrivateCommit24hDriftBytes);
         }
+        if self.host_wired {
+            measured = measured.with(SlaMetric::PmDeadlineMisses);
+            if !self.divergences_incomplete {
+                measured = measured.with(SlaMetric::ReconcileDivergences);
+            }
+        }
+        if self.restarts_available {
+            measured = measured.with(SlaMetric::Restarts);
+        }
         measured
+    }
+
+    /// Who produced each metric in [`Sampler::measured`], for
+    /// [`stock_runtime::sla::evaluate_with_producers`].
+    pub fn producers(&self) -> BTreeMap<SlaMetric, String> {
+        let measured = self.measured();
+        OS_PRODUCERS
+            .into_iter()
+            .chain([
+                (SlaMetric::PmDeadlineMisses, PM_DEADLINE_PRODUCER),
+                (SlaMetric::ReconcileDivergences, RECONCILE_PRODUCER),
+                (SlaMetric::Restarts, RESTARTS_PRODUCER),
+            ])
+            .filter(|(metric, _)| measured.contains(*metric))
+            .map(|(metric, producer)| (metric, producer.to_string()))
+            .collect()
+    }
+
+    /// Reads the runtime's own counts ([`HostTally`]) and takes its trace
+    /// stages into the current interval. From the first call on, PM deadline
+    /// misses, reconcile divergences, the work counts and the trace stages
+    /// have a producer. Counts only move forward: a run's counters are
+    /// cumulative.
+    pub fn absorb_host(&mut self, tally: &mut HostTally) {
+        self.host_wired = true;
+        self.stages_timed = true;
+        self.counters.pm_deadline_misses = self
+            .counters
+            .pm_deadline_misses
+            .max(tally.pm_deadline_misses());
+        self.counters.reconcile_divergences = self
+            .counters
+            .reconcile_divergences
+            .max(tally.reconcile_divergences());
+        self.divergences_incomplete = tally.read_failures() > 0;
+        let counts = tally.throughput();
+        self.throughput = ThroughputCounters {
+            decisions: self.throughput.decisions.max(counts.decisions),
+            intents: self.throughput.intents.max(counts.intents),
+            fills: self.throughput.fills.max(counts.fills),
+        };
+        for (stage, histogram) in tally.take_stages() {
+            self.stages.entry(stage).or_default().merge(&histogram);
+        }
+    }
+
+    /// Times one stage of the executable's own loop, on the clock the caller
+    /// owns. Lands in the current interval; the next sample publishes it.
+    pub fn note_stage(&mut self, stage: &str, elapsed_ns: u64) {
+        self.stages_timed = true;
+        self.stages
+            .entry(stage.to_owned())
+            .or_default()
+            .record(elapsed_ns);
     }
 
     /// Times one §2-b POSITION event: a position change reaching its intent.
@@ -555,9 +895,9 @@ impl Sampler {
 
     /// Records that a position-management deadline was missed.
     ///
-    /// The four counters below have no caller in this slice; they exist so the
-    /// producer that lands next has somewhere to report to, and until then
-    /// [`Sampler::measured`] keeps their metrics out of the comparison.
+    /// The four `note_*` counters below are direct entry points; the runtime
+    /// itself reports through [`Sampler::absorb_host`]. Calling one does not
+    /// declare a producer: [`Sampler::measured`] decides that.
     pub fn note_pm_deadline_miss(&mut self) {
         self.counters.pm_deadline_misses = self.counters.pm_deadline_misses.saturating_add(1);
     }
@@ -652,8 +992,30 @@ impl Sampler {
                 gap(axis, reason, &mut incidents);
             }
         }
-        for axis in UNWIRED_AXES {
-            gap(axis, "no producer in this process", &mut incidents);
+        for (axis, reason) in UNWIRED_AXES {
+            gap(axis, reason, &mut incidents);
+        }
+        if !self.host_wired {
+            for axis in ["pm_deadline_misses", "reconcile_divergences", "throughput"] {
+                gap(axis, "no runtime tally absorbed", &mut incidents);
+            }
+        }
+        if self.divergences_incomplete {
+            gap(
+                "reconcile_divergences",
+                "a committed truth verdict could not be read back",
+                &mut incidents,
+            );
+        }
+        match supervised_restarts(&self.state_dir) {
+            Measured::Value(total) => {
+                self.restarts_available = true;
+                self.counters.restarts = self.counters.restarts.max(total);
+            }
+            Measured::Unavailable(reason) => {
+                self.restarts_available = false;
+                gap("restarts", reason, &mut incidents);
+            }
         }
 
         let semantic = SemanticLatencies {
@@ -699,6 +1061,8 @@ impl Sampler {
             },
             semantic,
             counters: self.counters.clone(),
+            throughput: self.host_wired.then(|| self.throughput.clone()),
+            stages: self.stages_timed.then(|| std::mem::take(&mut self.stages)),
             orphan_count: 0,
             incidents,
             evidence_refs: vec![format!("soak-sample:{}:{}", self.run_id, self.sequence)],
@@ -796,6 +1160,65 @@ fn queue_depth(snapshot: &Snapshot) -> u64 {
     u64::from(snapshot.pending.pending_orders)
         .saturating_add(u64::from(snapshot.pending.capital_reservations))
         .saturating_add(snapshot.unacked_frames)
+}
+
+/// Unexpected restarts of the platform this process runs in, as the
+/// supervisor that parents it counted them: the sum of `restarts_total` over
+/// every child `health/stockctl.json` lists.
+///
+/// Read only when the supervisor's document about the runtime names this
+/// process — a state directory a supervisor once published into, or one this
+/// process runs in unsupervised, is not this process's platform. A child the
+/// supervisor lists with no document, a document of another supervisor, or a
+/// supervisor that publishes no `restarts_total` (an older `stockctl`) is a
+/// gap, never a zero. The count is the supervisor's run: a restart before this
+/// process booted counts too, which is what `IMP-90` §13's reset asks.
+fn supervised_restarts(state_dir: &Path) -> Measured<u64> {
+    use crate::supervisor::health;
+    let Ok(runtime) = health::read(
+        state_dir,
+        health::file_name(stock_runtime::lifecycle::ServiceKind::Runtime),
+    ) else {
+        return Measured::Unavailable("no supervisor health document for the runtime");
+    };
+    let meta = &runtime["supervisor"];
+    if meta["pid"].as_u64() != Some(u64::from(std::process::id())) {
+        return Measured::Unavailable("the supervisor's runtime document names another process");
+    }
+    let Some(supervisor_pid) = meta["supervisor_pid"].as_u64() else {
+        return Measured::Unavailable("the runtime document names no supervisor");
+    };
+    let Ok(supervisor) = health::read(state_dir, "stockctl.json") else {
+        return Measured::Unavailable("no supervisor document");
+    };
+    if supervisor["pid"].as_u64() != Some(supervisor_pid) {
+        return Measured::Unavailable("the supervisor document is another supervisor's");
+    }
+    let Some(services) = supervisor["services"].as_array() else {
+        return Measured::Unavailable("the supervisor lists no services");
+    };
+    let mut total = 0_u64;
+    for service in services {
+        let file = match service.as_str() {
+            Some("STOCK_RUNTIME") => "stock-runtime.json",
+            Some("STOCK_EXECD") => "stock-execd.json",
+            Some("STOCK_SURFACE") => "stock-surface.json",
+            Some(health::COLLECTOR_CODE) => health::COLLECTOR_FILE,
+            Some(health::BROKER_VIEW_CODE) => health::BROKER_VIEW_FILE,
+            _ => return Measured::Unavailable("the supervisor lists an unknown service"),
+        };
+        let Ok(child) = health::read(state_dir, file) else {
+            return Measured::Unavailable("a supervised child has no health document");
+        };
+        if child["supervisor"]["supervisor_pid"].as_u64() != Some(supervisor_pid) {
+            return Measured::Unavailable("a child document is another supervisor's");
+        }
+        let Some(restarts) = child["supervisor"]["restarts_total"].as_u64() else {
+            return Measured::Unavailable("the supervisor publishes no restarts_total");
+        };
+        total = total.saturating_add(restarts);
+    }
+    Measured::Value(total)
 }
 
 /// Raises durable alerts for failing SLA verdicts, under the kernel's

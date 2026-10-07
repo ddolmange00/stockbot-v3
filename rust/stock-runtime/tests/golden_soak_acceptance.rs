@@ -198,6 +198,8 @@ fn samples(count: u64) -> Vec<SoakSample> {
             gauges: ResourceGauges::default(),
             semantic: SemanticLatencies::UNOBSERVED,
             counters: SoakCounters::default(),
+            throughput: None,
+            stages: None,
             orphan_count: 0,
             incidents: vec![],
             evidence_refs: vec![format!("fixture:sample:{index}")],

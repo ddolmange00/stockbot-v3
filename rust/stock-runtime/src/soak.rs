@@ -146,6 +146,28 @@ impl SoakCounters {
     }
 }
 
+/// Run-wide cumulative work counts (`IN-0011` §18 "events/sec", `plan/OPS.md`
+/// OPS-15 THROUGHPUT): what the runtime decided, handed to execution and was
+/// told filled since the run began. Counts, not a latency — the §2-b
+/// THROUGHPUT latency (`UNIVERSE_SCAN_LATENCY_NS`) is a different quantity and
+/// these never stand in for it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThroughputCounters {
+    /// Decisions committed: execution plans and no-trade records.
+    pub decisions: u64,
+    /// Order intents admitted and handed to execution.
+    pub intents: u64,
+    /// Broker fills received and booked.
+    pub fills: u64,
+}
+
+impl ThroughputCounters {
+    fn values(&self) -> [u64; 3] {
+        [self.decisions, self.intents, self.fills]
+    }
+}
+
 /// Incident classes with an explicit, computed reset policy.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SoakIncidentKind {
@@ -221,6 +243,14 @@ pub struct SoakSample {
     pub semantic: SemanticLatencies,
     /// Run-wide counters, preserved across restarts.
     pub counters: SoakCounters,
+    /// Run-wide work counts, or `None` when the collector had no producer for
+    /// them. Required like every other field: `null` says "not counted", an
+    /// absent key is refused.
+    pub throughput: Option<ThroughputCounters>,
+    /// Per-stage durations over the interval that ends at this sample, by
+    /// stage name, or `None` when the collector times no stage. A stage that
+    /// did not run in the interval is absent from the map, never a zero.
+    pub stages: Option<BTreeMap<String, LatencyHistogram>>,
     /// Orphans observed now; the reducer retains the maximum, not just the last.
     pub orphan_count: u64,
     /// Incidents first reported in this interval.
@@ -421,6 +451,16 @@ impl LatencyHistogram {
     /// Nearest-rank p99, nanoseconds; `None` when nothing was observed.
     pub fn p99_ns(&self) -> Option<u64> {
         self.quantile(Quantile::P99)
+    }
+
+    /// An upper bound of the time every observation took together: each
+    /// observation counted at the largest duration of its bucket, so the bound
+    /// overstates the true total by less than 1/16 and never understates it.
+    /// Saturates at `u64::MAX`. Zero for the empty histogram.
+    pub fn upper_total_ns(&self) -> u64 {
+        self.counts.iter().fold(0_u64, |total, (&bucket, &count)| {
+            total.saturating_add(bucket_upper(bucket).saturating_mul(count))
+        })
     }
 
     /// `(lowest, highest, count)` of every non-empty bucket, ascending.
@@ -787,6 +827,17 @@ impl SoakReport {
                 {
                     return Err(SoakError::Invalid(format!(
                         "sample {index}: counter history lost"
+                    )));
+                }
+                if let (Some(now), Some(before)) = (&sample.throughput, &previous.throughput)
+                    && now
+                        .values()
+                        .iter()
+                        .zip(before.values())
+                        .any(|(a, b)| *a < b)
+                {
+                    return Err(SoakError::Invalid(format!(
+                        "sample {index}: throughput history lost"
                     )));
                 }
             }

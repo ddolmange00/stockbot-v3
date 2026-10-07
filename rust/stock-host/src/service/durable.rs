@@ -114,6 +114,10 @@ pub(super) struct DurableExecution {
     /// as `RECOVERING` until one arrives — goes in full, at once, as it always
     /// did.
     held: BTreeSet<(String, String)>,
+    /// Runtime: the OPS-15 counts of what this process's commits and receipts
+    /// decided (`observability::HostTally`). A process's own memory, which is
+    /// what a sample run is (one run per boot).
+    tally: crate::observability::HostTally,
 }
 
 impl DurableExecution {
@@ -210,6 +214,7 @@ impl DurableExecution {
             renewals: BTreeMap::new(),
             renewals_since_mono: None,
             held: BTreeSet::new(),
+            tally: crate::observability::HostTally::default(),
         };
         host.recover_chain(now)?;
         if host.counts()?.1 > MAX_UNACKED {
@@ -538,12 +543,20 @@ impl DurableExecution {
         Ok(())
     }
 
+    /// The OPS-15 counts of this process ([`crate::observability::HostTally`]).
+    pub fn tally_mut(&mut self) -> &mut crate::observability::HostTally {
+        &mut self.tally
+    }
+
     pub fn receive(&mut self, frame: Frame, now: Time) -> Result<u64> {
         let body = frame.payload().to_vec();
         let wire: Wire = serde_json::from_slice(&body)?;
         let request_id = Self::wire_identity(&wire)?;
         let canonical = serde_json::to_vec(&wire)?;
         let seq = frame.header().seq;
+        // A frame at or below the receive watermark is a replay: its effect
+        // was counted when it first arrived.
+        let fresh = seq > self.session.last_acked_seq();
         let mut staged = self.session.clone();
         if let SessionEvent::Reject(reason) = staged.receive(frame) {
             return Err(reason.into());
@@ -573,11 +586,75 @@ impl DurableExecution {
             ipc::persist_inbound(tx, &checkpoint)
         })?;
         self.session = staged;
+        // Observation never fails the frame: it is committed, and a count
+        // that could not be read back is a gap the sampler reports, never a
+        // refused frame on the execution link.
+        if fresh && self.kind == ServiceKind::Runtime && self.tally_received(&wire, now).is_err() {
+            self.tally.note_read_failure();
+        }
         // In its own transaction, after the frame's: a receiver that sends
         // little (the runtime, for execd's truths) would otherwise prune only
         // when one of its own rare frames is acknowledged.
         self.prune_receipts(now)?;
         Ok(self.session.last_acked_seq())
+    }
+
+    /// Counts what one committed execution frame decided: an execution event
+    /// (a fill, a terminal state, the trace of its intent) and the runtime's
+    /// broker-truth verdict of every pair a truth frame named, read back as
+    /// committed.
+    fn tally_received(&mut self, wire: &Wire, now: Time) -> Result<()> {
+        let pairs: Vec<(String, String)> = match wire {
+            Wire::ExecutionUpdate { update } => {
+                let fill = matches!(update.event, stock_execution::OrderEvent::Fill { .. });
+                let terminal = matches!(
+                    update.event,
+                    stock_execution::OrderEvent::PreflightDenied { .. }
+                        | stock_execution::OrderEvent::Rejected { .. }
+                        | stock_execution::OrderEvent::CancelAck { .. }
+                );
+                self.tally.note_execution_event(
+                    &update.intent_id,
+                    fill,
+                    terminal,
+                    now.monotonic_ns,
+                );
+                return Ok(());
+            }
+            Wire::ExecutionTruth { observation } => vec![(
+                observation.account_id.clone(),
+                observation.instrument_id.as_str().to_owned(),
+            )],
+            Wire::ExecutionTruthRenewal { renewal } => renewal
+                .entries
+                .iter()
+                .map(|entry| {
+                    (
+                        entry.account_id.clone(),
+                        entry.instrument_id.as_str().to_owned(),
+                    )
+                })
+                .collect(),
+            _ => return Ok(()),
+        };
+        for (account, instrument) in pairs {
+            let state: Option<String> = self.writer.read(|conn| {
+                Ok(conn
+                    .query_row(
+                        "SELECT state FROM execution_truth WHERE account_id=?1 AND instrument_id=?2",
+                        params![account, instrument],
+                        |r| r.get(0),
+                    )
+                    .optional()?)
+            })?;
+            match state.as_deref() {
+                Some("MATCHED") => self.tally.note_truth(&account, &instrument, true),
+                Some("DIVERGED_UNKNOWN") => self.tally.note_truth(&account, &instrument, false),
+                // Any other state was not this frame's verdict.
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     pub fn replay(&self) -> Result<Vec<Frame>> {

@@ -528,6 +528,13 @@ impl DurableExecution {
             fault,
             |tx| chain::reserve(tx, &request, now.unix_ns, fault, 0),
         )?;
+        // OPS-15: one decision, one intent, durable from here on.
+        self.tally.note_committed(
+            std::iter::once(&request.plan),
+            0,
+            std::iter::once(id.as_str()),
+            now.monotonic_ns,
+        );
         Ok(id)
     }
 
