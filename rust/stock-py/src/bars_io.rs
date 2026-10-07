@@ -939,7 +939,9 @@ fn bars_bar_sources(
 /// `snapshot_for_commit` — the next generation of one `bars` partition (`stock_data::bars_ingest::
 /// snapshot`). Reads the committed generation itself when `current` names one (≥ 1), so the
 /// partition's rows never cross into Python except as the snapshot. Returns `{"rows",
-/// "source_revisions", "carried_pit_rows", "added_rows", "expected_prev", "revised"}`.
+/// "source_revisions", "carried_pit_rows", "added_rows", "expected_prev", "revised",
+/// "no_trade_conflicts"}` (instruments called `NO_TRADE` whose bar is already a committed traded
+/// row — skipped, the stored row kept).
 #[pyfunction]
 #[pyo3(signature = (
     root, market, timeframe, date_iso, rows, revisions, current, *, day_ts, id_scheme,
@@ -1010,6 +1012,7 @@ fn bars_snapshot<'py>(
     out.set_item("added_rows", plan.added_rows)?;
     out.set_item("expected_prev", plan.expected_prev)?;
     out.set_item("revised", plan.revised)?;
+    out.set_item("no_trade_conflicts", plan.no_trade_conflicts)?;
     Ok(out)
 }
 

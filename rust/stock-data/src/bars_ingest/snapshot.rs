@@ -6,8 +6,11 @@
 //! bar statuses (`NO_TRADE`/`MISSING` for requested bars that are not rows) are reconciled with
 //! the committed generation first:
 //!
-//! * `NO_TRADE` for a bar that already has a traded row is a conflict — `bars.v1` cannot write a
-//!   price-less revision, and no side is picked;
+//! * `NO_TRADE` for a bar that already has a traded row is **skipped and counted**
+//!   ([`Snapshot::no_trade_conflicts`], lead decision 2026-10-07): `bars.v1` cannot write a
+//!   price-less revision and no side is picked — the stored price stays, no marker is written, and
+//!   the other bars of the partition still commit (one symbol's disagreement never blocks a
+//!   partition; the reader's d1-session rule 6 already reads a stored zero-volume row as no-trade);
 //! * `MISSING` for a bar that has a row or a committed `NO_TRADE` is dropped — failing to receive
 //!   it again is not a new fact;
 //! * a row for a bar the committed generation called `NO_TRADE` goes in, and is reported.
@@ -99,6 +102,9 @@ pub struct Snapshot {
     pub expected_prev: Option<i64>,
     /// Corrections and bars that went from `NO_TRADE` to traded, sorted.
     pub revised: Vec<String>,
+    /// Instruments this collection called `NO_TRADE` whose bar is already a committed traded row
+    /// — skipped (no marker, the stored row kept), sorted.
+    pub no_trade_conflicts: Vec<String>,
 }
 
 /// The id notation a lineage declares: `None` when it has no entry, the entries joined by
@@ -249,6 +255,7 @@ pub fn plan_snapshot(
             added_rows: merged.added_rows,
             expected_prev: Some(0),
             revised: Vec::new(),
+            no_trade_conflicts: Vec::new(),
         });
     };
     if current < 1 {
@@ -310,12 +317,12 @@ pub fn plan_snapshot(
     let mut ordered: Vec<&(String, String)> = request.statuses.iter().collect();
     ordered.sort();
     let mut dropped: HashSet<&str> = HashSet::new();
+    let mut no_trade_conflicts: Vec<String> = Vec::new();
     for (instrument, status) in ordered {
         if status == BAR_STATUS_NO_TRADE && traded.contains(instrument.as_str()) {
-            return Err(IngestError::Conflict(format!(
-                "{instrument} {} 는 체결 행이 이미 커밋돼 있는데 원천이 지금 체결 없음이라고 한다 — 가격 없는 revision 은 bars.v1 로 쓸 수 없고 한쪽을 고르지 않는다",
-                request.date_iso
-            )));
+            no_trade_conflicts.push(instrument.clone());
+            dropped.insert(instrument.as_str());
+            continue;
         }
         if status == BAR_STATUS_MISSING
             && (traded.contains(instrument.as_str()) || committed_no_trade(instrument))
@@ -377,5 +384,6 @@ pub fn plan_snapshot(
         added_rows: merged.added_rows,
         expected_prev,
         revised,
+        no_trade_conflicts,
     })
 }

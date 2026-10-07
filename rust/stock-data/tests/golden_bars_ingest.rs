@@ -371,6 +371,16 @@ fn snapshot_plan_matches_python() {
                     want["revised"],
                     "{name}: revised"
                 );
+                // Recorded only by the cases written after 2026-10-07 (skip-and-count); absent = none.
+                let conflicts = want
+                    .get("no_trade_conflicts")
+                    .cloned()
+                    .unwrap_or_else(|| serde_json::json!([]));
+                assert_eq!(
+                    serde_json::json!(plan.no_trade_conflicts),
+                    conflicts,
+                    "{name}: no_trade_conflicts"
+                );
             }
             Err(err) => assert_eq!(error_value(&err), case["error"], "{name}"),
         }

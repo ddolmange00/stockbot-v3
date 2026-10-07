@@ -3319,10 +3319,6 @@
    "current": 1,
    "date": "2026-09-01",
    "day_ts": 1788220800000000000,
-   "error": {
-    "message": "000660 2026-09-01 는 체결 행이 이미 커밋돼 있는데 원천이 지금 체결 없음이라고 한다 — 가격 없는 revision 은 bars.v1 로 쓸 수 없고 한쪽을 고르지 않는다",
-    "type": "BarConflictError"
-   },
    "extra_markers": [],
    "id_scheme": "raw",
    "market": "KR",
@@ -3341,7 +3337,74 @@
      "NO_TRADE"
     ]
    ],
-   "timeframe": "D1"
+   "timeframe": "D1",
+   "snapshot": {
+    "rows": [
+     [
+      "000660",
+      "KR",
+      1788220800000000000,
+      200000,
+      201000,
+      199000,
+      200500,
+      0,
+      100,
+      null,
+      1788220800000000010,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ],
+     [
+      "005930",
+      "KR",
+      1788220800000000000,
+      71000,
+      72000,
+      70000,
+      71500,
+      0,
+      100,
+      1000,
+      1788220800000000010,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ],
+     [
+      "035420",
+      "KR",
+      1788307200000000000,
+      1,
+      1,
+      1,
+      1,
+      0,
+      100,
+      null,
+      1788307200000000005,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ]
+    ],
+    "source_revisions": [
+     "bar-status:D1:2026-09-02:NO_TRADE:111111",
+     "coverage:D1:2026-09-01:krx_openapi:ALL",
+     "id-scheme:raw",
+     "krx_openapi:2026-09-01:stk_bydd_trd:aa"
+    ],
+    "carried_pit_rows": 0,
+    "added_rows": 0,
+    "expected_prev": 0,
+    "revised": [],
+    "no_trade_conflicts": [
+     "000660",
+     "005930"
+    ],
+    "note": "2026-10-07 lead decision: was BarConflictError (both instruments already traded on 2026-09-01); now skipped and counted, the stored rows kept, no marker. Hand-edited - the generator is frozen (STR-25 S6)."
+   }
   },
   {
    "committed": {

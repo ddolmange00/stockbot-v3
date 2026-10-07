@@ -341,6 +341,8 @@ class LakeSnapshot:
     expected_prev: int | None
     #: 정정으로 덧붙인 revision 과, 체결 없음 → 체결로 바뀐 봉.
     revised: list[str] = field(default_factory=list)
+    #: 이번에 체결 없음이라 했으나 이미 체결 행이 커밋된 봉의 종목 — 건너뛰고 센다(저장된 행 유지, 표지 없음).
+    no_trade_conflicts: list[str] = field(default_factory=list)
 
 
 def snapshot_for_commit(
@@ -374,8 +376,9 @@ def snapshot_for_commit(
     `NO_TRADE`·`MISSING`)이다. `extra_markers` 는 그 밖의 표지(여러 날을 한 번에 넣는 기준지수 이력의
     날짜별 ``coverage:``, `jobs/ingest_benchmarks.py`)다. 표지도 계보에 들어간다. 커밋된 세대와 대조한다:
 
-    * 이미 행(체결)이 있는 봉을 이번에 `NO_TRADE` 라고 하면 [`BarConflictError`] — `bars.v1` 은 가격
-      없는 revision 을 쓸 수 없어 정정으로 표현할 방법이 없고, 조용히 한쪽을 고르지 않는다.
+    * 이미 행(체결)이 있는 봉을 이번에 `NO_TRADE` 라고 하면 **건너뛰고 센다**(`no_trade_conflicts`, 리드 결정
+      2026-10-07) — `bars.v1` 은 가격 없는 revision 을 쓸 수 없고 한쪽을 고르지 않으므로 저장된 행을 두고 표지를
+      쓰지 않는다. 한 종목의 불일치가 파티션의 다른 봉 커밋을 막지 않고, 실행은 부분 성공(4)으로 드러난다.
     * 이미 행이나 `NO_TRADE` 가 있는 봉의 `MISSING` 은 버린다 — 이번에 다시 못 받았을 뿐 새 사실이 아니다.
     * 커밋된 `NO_TRADE` 봉에 이번에 행이 오면 행이 들어가고 `revised` 에 남는다(reader 는 행을 쓴다).
 
@@ -420,6 +423,7 @@ def snapshot_for_commit(
         added_rows=out["added_rows"],
         expected_prev=out["expected_prev"],
         revised=out["revised"],
+        no_trade_conflicts=list(out.get("no_trade_conflicts") or []),
     )
 
 
@@ -684,7 +688,15 @@ def main(
         except RuntimeError as exc:  # LakeError
             return finish(exit_code=EXIT_LAKE, error=f"lake 거부: {exc}", **common)
 
-        exit_code = EXIT_PARTIAL if partial else EXIT_OK
+        conflicts_note = (
+            [
+                f"체결 없음 충돌 {len(snapshot.no_trade_conflicts)}종목 — 이미 체결 행이 커밋된 봉을 원천이 지금 체결 없음이라 한다: "
+                f"{', '.join(snapshot.no_trade_conflicts[:10])} — 저장된 행을 두고 표지를 쓰지 않았다(건너뜀)"
+            ]
+            if snapshot.no_trade_conflicts
+            else []
+        )
+        exit_code = EXIT_PARTIAL if partial or snapshot.no_trade_conflicts else EXIT_OK
         if snapshot.expected_prev is None:
             return finish(
                 exit_code=exit_code,
@@ -693,7 +705,8 @@ def main(
                 carried_pit_rows=snapshot.carried_pit_rows,
                 skipped=[
                     "재관측: 새 행·새 표지가 없고 응답 계보만 새롭다 — 커밋하지 않는다"
-                    "(행을 만들지 않은 계보는 세대에 넣지 않는다)"
+                    "(행을 만들지 않은 계보는 세대에 넣지 않는다)",
+                    *conflicts_note,
                 ],
                 **common,
             )
@@ -739,6 +752,7 @@ def main(
             committed=True,
             carried_pit_rows=snapshot.carried_pit_rows,
             revised_bars=snapshot.revised,
+            skipped=conflicts_note,
             gc=gc_report,
             error=(
                 f"결손 {len(report.missing)}개 > --max-missing {args.max_missing} — 커밋은 했다. "
