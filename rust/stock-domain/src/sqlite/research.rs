@@ -1,5 +1,7 @@
 //! Durable research evidence: the IMP-70 §1 trial registry, the lake
-//! generations each trial read, and the §12 reproducibility capsules.
+//! generations each trial read, the §12 reproducibility capsules, and (runtime
+//! generation 18) the research attempts — each execution of a registered trial,
+//! started before the run and closed by its outcome (`plan/MEA.md` MEA-15 §1).
 //!
 //! This module is the storage half of `lake_pins.v1`. The semantics live in
 //! `stock_runtime::lake_pins::produce_lake_pins`, which turns a complete
@@ -614,6 +616,168 @@ pub fn capsule(
             },
         )
         .optional()?)
+}
+
+/// `research_attempt.status` codes (`plan/MEA.md` MEA-15 §1): the start, then
+/// at most one outcome.
+pub const ATTEMPT_STATUS_CODES: [&str; 5] = [
+    "RUNNING",
+    "SUCCEEDED",
+    "FAILED",
+    "CANCELLED",
+    "INSUFFICIENT_DATA",
+];
+
+/// One `research_attempt` row: the `RUNNING` start (`seq` 0) or the outcome
+/// (`seq` 1) of one execution of a registered trial.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AttemptRow {
+    pub attempt_id: String,
+    /// 0 = the start, 1 = the outcome.
+    pub seq: u8,
+    pub trial_spec_hash: String,
+    /// One of [`ATTEMPT_STATUS_CODES`].
+    pub status: String,
+    /// Why the run did not succeed; required for `FAILED`, `CANCELLED` and
+    /// `INSUFFICIENT_DATA`.
+    pub reason: Option<String>,
+    /// The capsule a `SUCCEEDED` attempt produced (with `trial_spec_hash`).
+    pub replay_mode: Option<String>,
+    pub at_ns: i64,
+}
+
+/// Records one attempt row. The start must precede the run (a crash then
+/// leaves it, with the trial's pins); the outcome needs its own earlier start
+/// and, when `SUCCEEDED`, a recorded capsule. Writing the identical row again is
+/// [`Recorded::AlreadyRecorded`]; a different row in the same slot — a second
+/// outcome — is refused.
+///
+/// # Errors
+///
+/// [`DomainError::InvalidField`] for a malformed row or a conflicting
+/// re-record; [`DomainError::Sqlite`] for any other SQLite failure, including
+/// the foreign key and the order / capsule triggers.
+pub fn record_attempt(tx: &Transaction<'_>, row: &AttemptRow) -> Result<Recorded, DomainError> {
+    require_non_blank(&row.attempt_id, "research_attempt.attempt_id")?;
+    require_digest(&row.trial_spec_hash, "research_attempt.trial_spec_hash")?;
+    require_code(
+        &row.status,
+        &ATTEMPT_STATUS_CODES,
+        "research_attempt.status",
+    )?;
+    if (row.seq == 0) != (row.status == "RUNNING") || row.seq > 1 {
+        return Err(invalid(
+            "research_attempt.seq",
+            "the start is seq 0 with RUNNING; the outcome is seq 1 with a terminal status",
+        ));
+    }
+    match (row.status.as_str(), &row.replay_mode) {
+        ("SUCCEEDED", Some(mode)) => {
+            require_code(mode, &REPLAY_MODE_CODES, "research_attempt.replay_mode")?;
+        }
+        ("SUCCEEDED", None) => {
+            return Err(invalid(
+                "research_attempt.replay_mode",
+                "a SUCCEEDED attempt names the capsule it produced",
+            ));
+        }
+        (_, Some(_)) => {
+            return Err(invalid(
+                "research_attempt.replay_mode",
+                "only a SUCCEEDED attempt names a capsule",
+            ));
+        }
+        (_, None) => {}
+    }
+    match (row.status.as_str(), &row.reason) {
+        ("RUNNING" | "SUCCEEDED", _) => {}
+        (_, Some(reason)) => require_non_blank(reason, "research_attempt.reason")?,
+        (_, None) => {
+            return Err(invalid(
+                "research_attempt.reason",
+                "a run that did not succeed says why",
+            ));
+        }
+    }
+    if let Some(existing) = attempt_row(tx, &row.attempt_id, row.seq)? {
+        return if existing == *row {
+            Ok(Recorded::AlreadyRecorded)
+        } else {
+            Err(invalid(
+                "research_attempt.seq",
+                "this attempt already records a different row in this slot",
+            ))
+        };
+    }
+    tx.execute(
+        "INSERT INTO research_attempt
+           (attempt_id, seq, trial_spec_hash, status, reason, replay_mode, at_ns)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            row.attempt_id,
+            i64::from(row.seq),
+            row.trial_spec_hash,
+            row.status,
+            row.reason,
+            row.replay_mode,
+            row.at_ns
+        ],
+    )?;
+    Ok(Recorded::Inserted)
+}
+
+fn attempt_row(
+    conn: &Connection,
+    attempt_id: &str,
+    seq: u8,
+) -> Result<Option<AttemptRow>, DomainError> {
+    Ok(conn
+        .query_row(
+            "SELECT trial_spec_hash, status, reason, replay_mode, at_ns
+               FROM research_attempt WHERE attempt_id = ?1 AND seq = ?2",
+            params![attempt_id, i64::from(seq)],
+            |sql_row| {
+                Ok(AttemptRow {
+                    attempt_id: attempt_id.to_string(),
+                    seq,
+                    trial_spec_hash: sql_row.get(0)?,
+                    status: sql_row.get(1)?,
+                    reason: sql_row.get(2)?,
+                    replay_mode: sql_row.get(3)?,
+                    at_ns: sql_row.get(4)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+/// Every attempt row of one trial, by attempt then seq — a start without an
+/// outcome is an attempt that has not ended (or never will: a crash).
+///
+/// # Errors
+///
+/// [`DomainError::Sqlite`] when the rows cannot be read.
+pub fn attempts(conn: &Connection, trial_spec_hash: &str) -> Result<Vec<AttemptRow>, DomainError> {
+    let mut statement = conn.prepare(
+        "SELECT attempt_id, seq, status, reason, replay_mode, at_ns
+           FROM research_attempt WHERE trial_spec_hash = ?1
+          ORDER BY attempt_id, seq",
+    )?;
+    let rows = statement
+        .query_map(params![trial_spec_hash], |sql_row| {
+            let seq: i64 = sql_row.get(1)?;
+            Ok(AttemptRow {
+                attempt_id: sql_row.get(0)?,
+                seq: u8::try_from(seq).unwrap_or(u8::MAX),
+                trial_spec_hash: trial_spec_hash.to_string(),
+                status: sql_row.get(2)?,
+                reason: sql_row.get(3)?,
+                replay_mode: sql_row.get(4)?,
+                at_ns: sql_row.get(5)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
 }
 
 /// How many distinct execution specifications are registered — the `N` the

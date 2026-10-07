@@ -798,6 +798,13 @@ pub const RUNTIME_MIGRATIONS: &[Migration] = &[
         to: 17,
         steps: &[super::RUNNER_FACTS_DDL, super::CANDIDATE_SUPERSESSION_DDL],
     },
+    // Additive: the research attempts start empty — no attempt is invented for
+    // a trial recorded before the generation (the shadow trials).
+    Migration {
+        from: 17,
+        to: 18,
+        steps: &[super::RESEARCH_ATTEMPT_DDL],
+    },
 ];
 
 /// `execution.sqlite` generation 1 → 8.

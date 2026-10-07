@@ -1004,7 +1004,8 @@ fn the_declared_paths_match_the_committed_generations() {
             (13, 14),
             (14, 15),
             (15, 16),
-            (16, sqlite::RUNTIME_SCHEMA_VERSION)
+            (16, 17),
+            (17, sqlite::RUNTIME_SCHEMA_VERSION)
         ]
     );
 
@@ -1624,8 +1625,9 @@ fn runtime_generation_16_to_17_adds_the_runner_display_facts_empty() {
 
 /// `runner_session_floor` joined generation 17 in place (2026-10-05), before any
 /// live file had reached 17. A file already at 17 without it — the rehearsal's
-/// scratch copy — gains it, empty, on its next open, and stays at 17: the open
-/// runs the whole DDL (`CREATE … IF NOT EXISTS`) on a file of any generation.
+/// scratch copy — gains it, empty, on its next open: the open runs the whole
+/// DDL (`CREATE … IF NOT EXISTS`) on a file of any generation, and migrates the
+/// 17 to the current generation (18 adds only the research attempts).
 #[test]
 fn a_generation_17_file_from_before_the_session_floor_gains_it_on_open() {
     let before = sqlite::RUNTIME_DDL
@@ -1658,7 +1660,11 @@ fn a_generation_17_file_from_before_the_session_floor_gains_it_on_open() {
     )
     .expect("a generation-17 file opens");
     drop(db);
-    assert_eq!(user_version(scratch.path()), 17, "no generation moved");
+    assert_eq!(
+        user_version(scratch.path()),
+        sqlite::RUNTIME_SCHEMA_VERSION,
+        "the generation-17 file migrates to the current generation"
+    );
     let conn = Connection::open(scratch.path()).expect("open");
     let objects: Vec<String> = conn
         .prepare(
@@ -2441,13 +2447,14 @@ fn a_generation_five_file_repairs_only_at_the_step_that_needs_it() {
             (13, 14),
             (14, 15),
             (15, 16),
-            (16, sqlite::RUNTIME_SCHEMA_VERSION)
+            (16, 17),
+            (17, sqlite::RUNTIME_SCHEMA_VERSION)
         ],
         "the repair is offered every step of the path, named by generation"
     );
     assert_eq!(
         outside_versions,
-        vec![5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5],
+        vec![5; 13],
         "nothing is published until the whole path commits"
     );
 
@@ -2487,4 +2494,50 @@ fn common_truth_migration_preserves_the_journal_and_invents_no_observations() {
         .unwrap();
     assert_eq!(recorded, "{\"legacy\":true}");
     assert_eq!(count(&conn, "open_positions"), 1);
+}
+
+/// Generation 17 → 18 adds the research attempts and nothing else: the table
+/// starts empty — no attempt is invented for a trial recorded before it (the
+/// shadow trials) — and every older row comes across unchanged. Run twice, the
+/// step changes nothing (the open re-runs the DDL on every file).
+#[test]
+fn runtime_generation_17_to_18_adds_the_research_attempts_empty() {
+    let scratch = Scratch::new("runtime-17-to-18");
+    write_generation_one(scratch.path(), RUNTIME_V1, &runtime_rows(&["CONSUMED"]));
+    let mut conn = Connection::open(scratch.path()).expect("open");
+    migrate::migrate(&mut conn, DbKind::Runtime, 1, 17).expect("reach generation 17");
+    let present: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name = 'research_attempt'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("master");
+    assert_eq!(present, 0, "generation 17 has no research_attempt");
+    let positions = dump(&conn, "open_positions");
+    let trials = dump(&conn, "trial_registry");
+    assert!(!positions.is_empty());
+
+    let report =
+        migrate::migrate(&mut conn, DbKind::Runtime, 17, 18).expect("generation 17 migrates");
+    assert_eq!((report.from, report.to, report.steps_applied), (17, 18, 1));
+    assert_eq!(user_version(scratch.path()), 18);
+    assert!(
+        dump(&conn, "research_attempt").is_empty(),
+        "research_attempt starts empty"
+    );
+    assert_eq!(
+        dump(&conn, "open_positions"),
+        positions,
+        "the positions are carried"
+    );
+    assert_eq!(
+        dump(&conn, "trial_registry"),
+        trials,
+        "the trials are carried"
+    );
+    // Idempotent: the DDL again changes nothing.
+    conn.execute_batch(sqlite::RESEARCH_ATTEMPT_DDL)
+        .expect("the generation-18 DDL re-runs");
+    assert!(dump(&conn, "research_attempt").is_empty());
 }

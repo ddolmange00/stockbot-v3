@@ -160,6 +160,7 @@ L1 원 후보 관찰 조건 후속(10-03, DAT-15): 실제 시나리오 생산자
 - lake retention은 기존 pin/restore guard와 연결하고 복구 검증 전 연구 입력을 삭제하지 않는다. 최초 baseline·최초 module challenger·실제 실패/recovery 사례를 capsule로 재현해 경로를 검증한 뒤 정기 복원으로 넘어간다.
 - 보고는 baseline/challenger 변화 축, 비용 후 성과와 CI/tail/coverage/effective n, 체결·자본·관리 귀인, 실패 sibling/holdout 상태, 적용 중 package와 열린 lot pin을 함께 보여 준다. 실제 거래 0이면 경제성은 미입증으로 표시한다.
 - 인수: 한 capsule에서 같은 mode의 intent/회계 hash 복원, 빠진 generation/checksum/모델 버전은 명시 거부, 사용한 최신 artifact와 evidence 연결. UI summary 행 존재만으로 재현 인수 통과로 집계하지 않는다.
+- 단계 1 연구 수직(`stock-research`, 10-08): capsule 하나 = (causal, accounting) hash 한 쌍이라 trial 하나 = 봉인된 run 하나다. 사전등록 계좌의 run은 spec 창 끝까지 봉인을 미루고, 창이 끝날 때 보유 중이면 봉인할 수 없어 attempt를 FAILED `WINDOW_ENDED_HOLDING`으로 남긴다(삭제·제외 금지). **단계 2 과제**: 보유 중 창 종료를 버리면 제때 청산된 거래 쪽으로 결과가 편향되므로, spec에 선언한 신규 진입 금지 drain 꼬리(평탄해질 때까지 또는 상한까지 창 연장) 또는 선언된 가격 규칙으로 평가하는 mark-to-market 봉인 중 하나를 설계한다. holdout_id 거절·L2/L3 arm도 단계 2다. 단계 1 trial pin은 재생 feed(REPLAY 전용, TAIL 거절)와 S1 이력뿐이고, D1 backfill·호가·공시/VI 이벤트·features·acc_inputs·analysis·regime basis는 manifest의 `unpinned_inputs` 스냅샷(창 날짜의 partition CURRENT 세대·입력 파일 sha256)으로만 대조한다. 복원 때 움직였으면 `INPUTS_MOVED`로 partition을 지명해 거절한다. **단계 2 pin 순서**: ① D1 먼저(warmup 252·구조·ADV를 결정하고 US 확정 재수집·기업행위 view로 가장 자주 움직인다). ② 10-08부터 수집기 gc가 pin 없는 superseded 호가·S1 세대를 지우므로, 미고정 입력은 보호받지 못해 복원이 불가능해질 수 있다. 보호는 trial_lake_pin을 통한 pin뿐이며, 그 전까지 `INPUTS_MOVED`는 수거된 partition을 "collected"로 지명한다.
 
 ### 첫 비교 결과의 전달 계약
 

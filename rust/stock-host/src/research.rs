@@ -85,6 +85,24 @@ pub fn record_capsule(
     Ok(writer.write_transaction(|tx| research::record_capsule(tx, &row))?)
 }
 
+/// Records one research attempt row (runtime generation 18, `plan/MEA.md`
+/// MEA-15 §1): the `RUNNING` start before the run, or its single outcome.
+/// Idempotent for the identical row.
+///
+/// # Errors
+///
+/// [`ResearchError::ForeignWriter`] when the connection does not own
+/// `runtime.sqlite`; [`ResearchError::Storage`] when the lease moved, the row
+/// is malformed, the trial is unregistered, the outcome has no earlier start,
+/// a success names an unrecorded capsule, or the slot already holds another row.
+pub fn record_attempt(
+    writer: &mut WriterConnection,
+    row: &research::AttemptRow,
+) -> Result<Recorded, ResearchError> {
+    runtime_writer(writer)?;
+    Ok(writer.write_transaction(|tx| research::record_attempt(tx, row))?)
+}
+
 /// Refuses a writer that owns a database without the research tables. Checked
 /// before the projection so the error names the composition mistake, not the
 /// row.

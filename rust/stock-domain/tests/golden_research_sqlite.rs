@@ -578,3 +578,122 @@ fn an_unmigrated_file_with_unchanged_evidence_tables_is_read_by_the_compatible_l
         Err(DomainError::SchemaVersionMismatch { found: 7, .. })
     ));
 }
+
+fn attempt(id: &str, seq: u8, trial: &TrialRow, status: &str, at_ns: i64) -> research::AttemptRow {
+    research::AttemptRow {
+        attempt_id: id.to_string(),
+        seq,
+        trial_spec_hash: trial.trial_spec_hash.clone(),
+        status: status.to_string(),
+        reason: match status {
+            "FAILED" | "CANCELLED" | "INSUFFICIENT_DATA" => Some(format!("{status} fixture")),
+            _ => None,
+        },
+        replay_mode: (status == "SUCCEEDED").then(|| "IDEAL_PIT_REPLAY".to_string()),
+        at_ns,
+    }
+}
+
+fn record_attempt(
+    writer: &mut WriterConnection,
+    row: &research::AttemptRow,
+) -> Result<Recorded, DomainError> {
+    writer.write_transaction(|tx| research::record_attempt(tx, row))
+}
+
+/// Runtime generation 18 (`plan/MEA.md` MEA-15 §1): an attempt is a `RUNNING`
+/// start committed before the run and at most one outcome after it. A crash
+/// leaves the start; a failure, a cancellation or too little data is an outcome
+/// with its reason, never an absence; a success names a recorded capsule; the
+/// same spec run again is a second attempt of the same trial, not a new trial;
+/// nothing is rewritten.
+#[test]
+fn research_attempts_start_before_the_run_and_end_once() {
+    let scratch = Scratch::new("attempts");
+    let mut writer = scratch.open();
+    let row = trial(
+        "trial-a",
+        "exec-a",
+        vec![pin("bars", "market=KR/tf=D1/period=2026-09", 1)],
+    );
+    record(&mut writer, &row).unwrap();
+
+    // An outcome without its start is refused (the trigger, not just the API).
+    assert!(record_attempt(&mut writer, &attempt("a1", 1, &row, "FAILED", 20)).is_err());
+
+    let start = attempt("a1", 0, &row, "RUNNING", 10);
+    assert_eq!(
+        record_attempt(&mut writer, &start).unwrap(),
+        Recorded::Inserted
+    );
+    assert_eq!(
+        record_attempt(&mut writer, &start).unwrap(),
+        Recorded::AlreadyRecorded
+    );
+    // A success needs its capsule on record.
+    assert!(record_attempt(&mut writer, &attempt("a1", 1, &row, "SUCCEEDED", 20)).is_err());
+    writer
+        .write_transaction(|tx| research::record_capsule(tx, &capsule(&row, "IDEAL_PIT_REPLAY")))
+        .unwrap();
+    let done = attempt("a1", 1, &row, "SUCCEEDED", 20);
+    assert_eq!(
+        record_attempt(&mut writer, &done).unwrap(),
+        Recorded::Inserted
+    );
+    // One outcome per attempt.
+    assert!(record_attempt(&mut writer, &attempt("a1", 1, &row, "FAILED", 30)).is_err());
+
+    // The same spec again: a second attempt, the trial count unchanged.
+    record_attempt(&mut writer, &attempt("a2", 0, &row, "RUNNING", 40)).unwrap();
+    record_attempt(
+        &mut writer,
+        &attempt("a2", 1, &row, "INSUFFICIENT_DATA", 50),
+    )
+    .unwrap();
+    // A crashed attempt: the start alone.
+    record_attempt(&mut writer, &attempt("a3", 0, &row, "RUNNING", 60)).unwrap();
+    assert_eq!(count(&writer, "trial_registry"), 1);
+    let stored = writer
+        .read(|conn| research::attempts(conn, &row.trial_spec_hash))
+        .unwrap();
+    let shape: Vec<(String, u8, String)> = stored
+        .iter()
+        .map(|a| (a.attempt_id.clone(), a.seq, a.status.clone()))
+        .collect();
+    assert_eq!(
+        shape,
+        vec![
+            ("a1".into(), 0, "RUNNING".into()),
+            ("a1".into(), 1, "SUCCEEDED".into()),
+            ("a2".into(), 0, "RUNNING".into()),
+            ("a2".into(), 1, "INSUFFICIENT_DATA".into()),
+            ("a3".into(), 0, "RUNNING".into()),
+        ]
+    );
+
+    // Malformed rows never reach SQLite: a failure without its reason, a
+    // terminal status at seq 0, a capsule on a failure, an unregistered trial.
+    let mut silent = attempt("a4", 1, &row, "FAILED", 70);
+    silent.reason = None;
+    assert!(record_attempt(&mut writer, &silent).is_err());
+    assert!(record_attempt(&mut writer, &attempt("a4", 0, &row, "FAILED", 70)).is_err());
+    let mut named = attempt("a2", 1, &row, "FAILED", 50);
+    named.replay_mode = Some("IDEAL_PIT_REPLAY".into());
+    assert!(record_attempt(&mut writer, &named).is_err());
+    let mut stranger = attempt("a5", 0, &row, "RUNNING", 80);
+    stranger.trial_spec_hash = digest("unregistered");
+    assert!(record_attempt(&mut writer, &stranger).is_err());
+
+    // Nothing is rewritten or dropped.
+    let rewrite = writer.write_transaction(|tx| {
+        Ok(tx.execute(
+            "UPDATE research_attempt SET status = 'FAILED' WHERE attempt_id = 'a3'",
+            [],
+        )?)
+    });
+    assert!(rewrite.is_err());
+    let drop = writer.write_transaction(|tx| {
+        Ok(tx.execute("DELETE FROM research_attempt WHERE attempt_id = 'a3'", [])?)
+    });
+    assert!(drop.is_err());
+}

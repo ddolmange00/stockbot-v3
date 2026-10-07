@@ -37,7 +37,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use stock_domain::sqlite::research::{CapsuleRow, EvidenceRows, LakePinRow, TrialRow};
 
-use crate::replay::InputSnapshot;
+use crate::replay::{InputSnapshot, NO_RNG_ALGORITHM, NO_RNG_SEED, NO_RNG_STREAM_PARTITION};
 use crate::{ReproCapsule, TrialRegistry, TrialSpec, TrialSpecHash};
 
 /// Existing consumer schema. No evidence fields may be added to this document.
@@ -509,6 +509,9 @@ pub fn produce_lake_pins_with_reads(
         {
             return Err(refuse("capsule shared replay axes conflict with trial"));
         }
+        if !capsule_rng_pairs(trial, capsule) {
+            return Err(refuse("capsule randomness axes do not pair with the trial"));
+        }
         // What this capsule proves can be restored, intersected with what the
         // trial's other capsules prove. `retention_may_delete` is the gate; it
         // is an error whenever there is no *verified* restore, which is the
@@ -667,6 +670,33 @@ pub fn trial_row(spec: &TrialSpec, recorded_at_ns: i64) -> Result<TrialRow, Lake
         spec_json: serde_json::to_string(spec)?,
         pins,
     })
+}
+
+/// Whether a capsule's randomness axes pair with its trial's: a trial that
+/// declares no seed ⇔ the capsule states exactly the no-randomness triple
+/// ([`NO_RNG_SEED`], [`NO_RNG_ALGORITHM`], [`NO_RNG_STREAM_PARTITION`]); a
+/// trial that declares RNG ⇒ the capsule states that same triple and never
+/// claims [`NO_RNG_ALGORITHM`].
+pub fn capsule_rng_pairs(trial: &TrialSpec, capsule: &ReproCapsule) -> bool {
+    match (
+        trial.random_seed(),
+        trial.rng_algorithm_version(),
+        trial.stream_partition_version(),
+    ) {
+        (None, None, None) => {
+            capsule.seed() == NO_RNG_SEED
+                && capsule.rng_algorithm_version() == NO_RNG_ALGORITHM
+                && capsule.stream_partition_version() == NO_RNG_STREAM_PARTITION
+        }
+        (Some(seed), Some(rng), Some(stream)) => {
+            capsule.rng_algorithm_version() != NO_RNG_ALGORITHM
+                && capsule.seed() == seed
+                && capsule.rng_algorithm_version() == rng.as_str()
+                && capsule.stream_partition_version() == stream.as_str()
+        }
+        // `TrialSpec` refuses a partly declared triple.
+        _ => false,
+    }
 }
 
 /// A capsule as `stock_domain::sqlite::research::record_capsule` stores it.

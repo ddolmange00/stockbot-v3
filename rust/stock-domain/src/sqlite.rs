@@ -198,6 +198,11 @@ pub const CANDIDATE_TAG_DDL: &str = include_str!("../migrations/candidate_tags.s
 /// it set for a session — a snapshot the Shadow runner's display pass
 /// replaces and no decision reads (the desk-vs-runner audit, 2026-10-04 §A).
 pub const RUNNER_FACTS_DDL: &str = include_str!("../migrations/runner_facts.sql");
+
+/// The research attempts (`migrations/research_attempt.sql`, generation 18):
+/// each execution of a registered trial, its `RUNNING` start committed before
+/// the run and its outcome after (`plan/MEA.md` MEA-15 §1).
+pub const RESEARCH_ATTEMPT_DDL: &str = include_str!("../migrations/research_attempt.sql");
 /// The candidate supersessions (`migrations/candidate_supersession.sql`,
 /// generation 17 in place): for each open candidate an operator closed
 /// `SUPERSEDED` by a new version of its strategy (`stockctl packages
@@ -225,6 +230,7 @@ pub const RUNTIME_DDL: &str = concat!(
     include_str!("../migrations/candidate_tags.sql"),
     include_str!("../migrations/runner_facts.sql"),
     include_str!("../migrations/candidate_supersession.sql"),
+    include_str!("../migrations/research_attempt.sql"),
 );
 /// Schema generation of [`RUNTIME_DDL`]; bump it with any incompatible change.
 ///
@@ -309,7 +315,12 @@ pub const RUNTIME_DDL: &str = concat!(
 /// candidate an operator closed `SUPERSEDED` to the version that supersedes
 /// it) joined generation 17 in place the same way and on the same day: an
 /// additive table that starts empty, read by no decision.
-pub const RUNTIME_SCHEMA_VERSION: i64 = 17;
+/// Generation 18 adds [`RESEARCH_ATTEMPT_DDL`] (`research_attempt`, the
+/// start and outcome of each research run of a registered trial — IMP-70 §1,
+/// `plan/MEA.md` MEA-15 §1): additive, empty at migration (no attempt is
+/// invented for the shadow trials recorded before it), read by no decision —
+/// no existing table changes.
+pub const RUNTIME_SCHEMA_VERSION: i64 = 18;
 
 /// DDL for `execution.sqlite`.
 pub const EXECUTION_DDL: &str = concat!(

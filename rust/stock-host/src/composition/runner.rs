@@ -243,6 +243,27 @@
 //! snapshot of every row before it — and the seal instant as the end of its
 //! window.
 //!
+//! # Research runs
+//!
+//! `plan/MEA.md` MEA-15 §1·§7, stage 1: a research driver (`stock-research`)
+//! preregisters a Shadow account's trials ([`Runner::preregister`]) after the
+//! boot and before the first tick — each a whole `TrialSpec` pinning the lake
+//! generations the account's inputs read as booted
+//! ([`Runner::input_generations`]) over one data window that ends outside a
+//! session — and they are recorded there, before the run. That account's run
+//! is sealed once, at the window's end, however many sessions it spans: one
+//! run, one causal and accounting hash pair, one capsule. At the seal each
+//! declaration is held to its preregistered spec — every declared axis equal,
+//! the generations read within the pins, the declaration not before the
+//! window — and the preregistered spec is recorded again (`AlreadyRecorded`)
+//! instead of a `shadow:` trial; a departure is refused (`TRIAL_DEVIATES`) and
+//! registers nothing. A window that ends while the account holds cannot seal;
+//! the driver records the attempt failed (`WINDOW_ENDED_HOLDING`; the drain
+//! tail or the mark-to-market seal is stage 2). The preregistration is not
+//! carried in the journal: a research run is never restarted — a crash leaves
+//! its `RUNNING` attempt, and a new attempt starts from a fresh state
+//! directory — so a runner that has ticked, or adopted a journal, refuses it.
+//!
 //! # Paper accounts
 //!
 //! `plan/LIVE.md` LIVE-13 U4: a KIS 모의투자 account ([`RunnerPaperAccount`],
@@ -1859,6 +1880,15 @@ pub struct Runner {
     last_carry: serde_json::Value,
     /// Runs whose seal the host refused in this process: not asked again.
     seal_refused: BTreeSet<String>,
+    /// The research trials preregistered per Shadow account
+    /// ([`Runner::preregister`]), in this process only (module doc,
+    /// "Research runs").
+    preregistered: BTreeMap<String, Vec<TrialSpec>>,
+    /// The instant each account's research trials were recorded at: the
+    /// registered row carries it, so the seal records them again under it.
+    preregistered_at: BTreeMap<String, i64>,
+    /// A tick has started in this process: preregistration is closed.
+    ticked: bool,
     /// The newest `S1` print per instrument, for the display valuation only
     /// (`valuation.rs`); no decision reads it.
     marks: MarkBook,
@@ -3066,6 +3096,9 @@ impl Runner {
             resync_due: false,
             last_carry,
             seal_refused: BTreeSet::new(),
+            preregistered: BTreeMap::new(),
+            preregistered_at: BTreeMap::new(),
+            ticked: false,
             marks: MarkBook::default(),
             declared_markets: BTreeMap::new(),
             grades,
@@ -3507,6 +3540,182 @@ impl Runner {
 
     // ── display valuation (`valuation.rs`) — read by the desk, never by a
     // decision ──────────────────────────────────────────────────────────────
+
+    /// The lake generations `market`'s inputs read as booted: the history
+    /// warmup's, and each source's current generation of a partition of the
+    /// market (`market=<code>` among its path segments; a partition naming no
+    /// market counts for every market). What a research trial pins before its
+    /// run (module doc, "Research runs"): a source that moves to another
+    /// generation during the run reads outside the pins, and the seal refuses
+    /// the trial.
+    pub fn input_generations(&self, market: MarketId) -> BTreeSet<String> {
+        let mut ids = self.history.get(market.code()).cloned().unwrap_or_default();
+        ids.extend(
+            self.sources
+                .values()
+                .filter_map(|slot| slot.generation.as_ref())
+                .filter(|id| generation_of_market(id, market))
+                .cloned(),
+        );
+        ids
+    }
+
+    /// The trials this runner declares for `account_id`'s run over
+    /// `[start_ns, end_ns)` reading `data_generations`: one draft per package
+    /// of the active set, whose lineage axes (`trial_id`, `hypothesis_id`,
+    /// `parent_strategy_version`, `variants_tested`) a research driver states
+    /// before it preregisters them ([`Runner::preregister`]).
+    ///
+    /// # Errors
+    ///
+    /// [`HostError::Contract`] for an account that is not one of this
+    /// runner's Shadow accounts.
+    pub fn trial_drafts(
+        &self,
+        account_id: &str,
+        start_ns: i64,
+        end_ns: i64,
+        data_generations: &[String],
+    ) -> Result<Vec<TrialSpecDraft>> {
+        let market = self.shadow_market(account_id)?;
+        Ok(self
+            .declare(market, start_ns)
+            .iter()
+            .map(|declared| {
+                trial_draft(
+                    declared,
+                    format!(
+                        "research:{account_id}:{}@{}",
+                        declared.strategy_id, declared.package_version
+                    ),
+                    data_generations.to_vec(),
+                    end_ns,
+                )
+            })
+            .collect())
+    }
+
+    /// Preregisters `account_id`'s research trials and records each
+    /// (`HostService::record_trial`) before the run (module doc, "Research
+    /// runs"): one per package of the active set, every declared axis what
+    /// this runner declares, one data window ending outside a session, no
+    /// holdout, the runner's label generator on raw prices and no seed.
+    /// Returns each trial's hash and what its recording did, in `specs` order.
+    ///
+    /// # Errors
+    ///
+    /// [`HostError::Contract`] once a tick has started in this process or
+    /// after a journal was adopted, for an account preregistered already or
+    /// not one of the Shadow accounts, and for the spec refusals above
+    /// ([`HostError::Composition`] when it names the strategy and axis); the
+    /// host's errors from recording.
+    pub fn preregister(
+        &mut self,
+        host: &mut HostService,
+        account_id: &str,
+        specs: Vec<TrialSpec>,
+        now: Time,
+    ) -> Result<Vec<(TrialSpecHash, Recorded)>> {
+        if self.ticked || self.tick_seq > 0 {
+            return Err(HostError::Contract(
+                "research trials are preregistered before the first tick, never on an adopted journal",
+            ));
+        }
+        if self.preregistered.contains_key(account_id) {
+            return Err(HostError::Contract(
+                "this account's research trials are preregistered already",
+            ));
+        }
+        let market = self.shadow_market(account_id)?;
+        let Some(window) = specs.first().map(TrialSpec::data_window) else {
+            return Err(HostError::Contract(
+                "a preregistration names at least one trial",
+            ));
+        };
+        if specs.iter().any(|spec| spec.data_window() != window) {
+            return Err(HostError::Contract(
+                "one sealed run covers one data window: an account's trials state the same one",
+            ));
+        }
+        let ending = session_of(self.composition.boot.calendar(market), window.end_ns())?;
+        if window.end_ns() >= ending.open_ns {
+            return Err(HostError::Contract(
+                "a research window ends outside a session, never inside one",
+            ));
+        }
+        let declared = self.declare(market, window.start_ns());
+        for spec in &specs {
+            let strategy = spec.strategy_package().strategy_package_id();
+            if spec.holdout_id().is_some() {
+                return Err(HostError::Contract(
+                    "a stage-1 research trial opens no holdout",
+                ));
+            }
+            if spec.label_generator_version().as_str() != LABEL_GENERATOR_VERSION
+                || spec.label_price_basis() != LabelPriceBasis::Raw
+            {
+                return Err(HostError::Contract(
+                    "a research trial states the runner's label generator on raw prices",
+                ));
+            }
+            if spec.random_seed().is_some() {
+                return Err(HostError::Contract(
+                    "the runner consumes no randomness: a research trial declares no seed",
+                ));
+            }
+            if specs
+                .iter()
+                .filter(|other| other.strategy_package().strategy_package_id() == strategy)
+                .count()
+                > 1
+            {
+                return Err(composition(format!(
+                    "{strategy}: two research trials for one strategy"
+                )));
+            }
+            let Some(declaration) = declared.iter().find(|d| d.strategy_id == strategy) else {
+                return Err(composition(format!(
+                    "{strategy}: a research trial outside the active set"
+                )));
+            };
+            if let Some(axis) = deviation(declaration, spec) {
+                return Err(composition(format!(
+                    "{strategy}: the research trial's {axis} is not what this runner declares"
+                )));
+            }
+        }
+        if let Some(missing) = declared.iter().find(|declaration| {
+            !specs.iter().any(|spec| {
+                spec.strategy_package().strategy_package_id() == declaration.strategy_id
+            })
+        }) {
+            return Err(composition(format!(
+                "{}: an active package has no preregistered research trial",
+                missing.strategy_id
+            )));
+        }
+        let mut recorded = Vec::with_capacity(specs.len());
+        for spec in &specs {
+            recorded.push((
+                TrialSpecHash::derive(spec),
+                host.record_trial(spec, now.unix_ns, now)?,
+            ));
+        }
+        self.preregistered.insert(account_id.to_owned(), specs);
+        self.preregistered_at
+            .insert(account_id.to_owned(), now.unix_ns);
+        Ok(recorded)
+    }
+
+    /// The market of one of the Shadow accounts.
+    fn shadow_market(&self, account_id: &str) -> Result<MarketId> {
+        self.account(account_id)
+            .filter(|account| account.is_shadow())
+            .map(|account| account.key.market())
+            .ok_or(HostError::Contract(
+                "research trials belong to one of this runner's Shadow accounts",
+            ))
+    }
 
     /// The deployment's instrument → market list (`shadow_config.v1`
     /// `instruments[]`), for the display valuation only: the decision side
@@ -4199,6 +4408,7 @@ impl Runner {
                 "a tick applies 1..=queue_capacity inputs",
             ));
         }
+        self.ticked = true;
         if self.resync_due {
             self.resync(host)?;
         }
@@ -7855,6 +8065,15 @@ impl Runner {
             if now.unix_ns < session.over_ns || !closed {
                 continue;
             }
+            // A research window is sealed once, at its end ("Research runs").
+            if self
+                .preregistered
+                .get(&account)
+                .and_then(|specs| specs.first())
+                .is_some_and(|spec| now.unix_ns < spec.data_window().end_ns())
+            {
+                continue;
+            }
             let holding = self.manage.lots().any(|lot| {
                 lot.account().account_id() == account && !lot.state().phase().is_terminal()
             });
@@ -7872,7 +8091,7 @@ impl Runner {
                     self.runs.remove(&account);
                     // A paper account's run registers no Shadow trial.
                     if self.is_shadow_account(&account) {
-                        self.record_trials(host, &run, now, report)?;
+                        self.record_trials(host, &account, &run, now, report)?;
                     }
                 }
                 Err(HostError::Contract(reason)) => {
@@ -7891,10 +8110,14 @@ impl Runner {
 
     /// Registers the Shadow trials a sealed run declared (module doc, "Runs
     /// and trials"): each declaration with the lake generations the run read
-    /// and the seal instant as the end of its data window.
+    /// and the seal instant as the end of its data window — or, for an
+    /// account with preregistered research trials, each declaration held to
+    /// its preregistered spec, which is what is recorded (module doc,
+    /// "Research runs").
     fn record_trials(
         &mut self,
         host: &mut HostService,
+        account: &str,
         run: &RunState,
         now: Time,
         report: &mut TickReport,
@@ -7908,63 +8131,230 @@ impl Runner {
             );
             return Ok(());
         }
+        if let Some(specs) = self.preregistered.get(account) {
+            for declared in &run.trials {
+                let spec = specs.iter().find(|spec| {
+                    spec.strategy_package().strategy_package_id() == declared.strategy_id
+                });
+                let departure = match spec {
+                    None => Some("strategy"),
+                    Some(spec) => deviation(declared, spec)
+                        .or_else(|| {
+                            (declared.declared_at_ns < spec.data_window().start_ns())
+                                .then_some("data_window")
+                        })
+                        .or_else(|| {
+                            data_generations
+                                .iter()
+                                .any(|id| {
+                                    !spec.data_generations().iter().any(|pin| pin.as_str() == id)
+                                })
+                                .then_some("data_generations")
+                        }),
+                };
+                match (spec, departure) {
+                    (Some(spec), None) => {
+                        let at = self
+                            .preregistered_at
+                            .get(account)
+                            .copied()
+                            .unwrap_or(now.unix_ns);
+                        register_trial(host, run, &declared.strategy_id, spec, at, now, report)?;
+                    }
+                    (_, departure) => report.refuse(
+                        "record_trial",
+                        "TRIAL_DEVIATES",
+                        format!(
+                            "{}: {}: the {} departs from the preregistered trial",
+                            run.run_id,
+                            declared.strategy_id,
+                            departure.unwrap_or("strategy")
+                        ),
+                    ),
+                }
+            }
+            return Ok(());
+        }
         for declared in &run.trials {
-            let draft = TrialSpecDraft {
-                trial_id: format!(
+            let draft = trial_draft(
+                declared,
+                format!(
                     "shadow:{}:{}@{}",
                     run.run_id, declared.strategy_id, declared.package_version
                 ),
-                hypothesis_id: declared.strategy_id.clone(),
-                parent_strategy_version: None,
-                strategy_package: PackagePinWire {
-                    strategy_package_id: declared.strategy_id.clone(),
-                    package_hash: declared.package_hash.clone(),
-                    package_version: declared.package_version.clone(),
-                },
-                universe_snapshot: declared.universe_snapshot.clone(),
-                data_generations: data_generations.clone(),
-                calendar_revision: declared.calendar_revision.clone(),
-                corporate_action_revision: declared.corporate_action_revision.clone(),
-                feature_revision: declared.feature_revision.clone(),
-                label_generator_version: LABEL_GENERATOR_VERSION.to_owned(),
-                label_price_basis: LabelPriceBasis::Raw,
-                pm_policy_version: declared.pm_policy_version.clone(),
-                capital_policy_version: declared.capital_policy_version.clone(),
-                execution_model_version: declared.execution_model_version.clone(),
-                cost_model_version: declared.cost_model_version.clone(),
-                random_seed: None,
-                rng_algorithm_version: None,
-                stream_partition_version: None,
-                data_window: TimeRangeWire {
-                    start_ns: declared.declared_at_ns,
-                    end_ns: now.unix_ns,
-                },
-                holdout_id: None,
-                preregistered_change_axis: declared.preregistered_change_axis.clone(),
-                variants_tested: 1,
-            };
-            let spec = match TrialSpec::try_from(draft) {
-                Ok(spec) => spec,
-                Err(error) => {
-                    report.refuse("record_trial", "TRIAL_REFUSED", &error);
-                    continue;
-                }
-            };
-            match host.record_trial(&spec, now.unix_ns, now) {
-                Ok(recorded) => report.trials.push(TrialRecord {
-                    run_id: run.run_id.clone(),
-                    strategy_id: declared.strategy_id.clone(),
-                    trial_spec_hash: TrialSpecHash::derive(&spec).as_str().to_owned(),
-                    recorded,
-                }),
-                Err(HostError::Contract(reason)) => {
-                    report.refuse("record_trial", "TRIAL_REFUSED", reason);
-                }
-                Err(error) => return Err(error),
+                data_generations.clone(),
+                now.unix_ns,
+            );
+            match TrialSpec::try_from(draft) {
+                Ok(spec) => register_trial(
+                    host,
+                    run,
+                    &declared.strategy_id,
+                    &spec,
+                    now.unix_ns,
+                    now,
+                    report,
+                )?,
+                Err(error) => report.refuse("record_trial", "TRIAL_REFUSED", &error),
             }
         }
         Ok(())
     }
+}
+
+/// Records one trial of a sealed run at `recorded_at_ns` (a preregistered
+/// trial's own instant) and reports it; a contract refusal is the run's
+/// `TRIAL_REFUSED`, not the tick's error.
+fn register_trial(
+    host: &mut HostService,
+    run: &RunState,
+    strategy_id: &str,
+    spec: &TrialSpec,
+    recorded_at_ns: i64,
+    now: Time,
+    report: &mut TickReport,
+) -> Result<()> {
+    match host.record_trial(spec, recorded_at_ns, now) {
+        Ok(recorded) => report.trials.push(TrialRecord {
+            run_id: run.run_id.clone(),
+            strategy_id: strategy_id.to_owned(),
+            trial_spec_hash: TrialSpecHash::derive(spec).as_str().to_owned(),
+            recorded,
+        }),
+        Err(HostError::Contract(reason)) => {
+            report.refuse("record_trial", "TRIAL_REFUSED", reason);
+        }
+        Err(error) => return Err(error),
+    }
+    Ok(())
+}
+
+/// A declaration as a `TrialSpec` draft: its window from the declaration to
+/// `end_ns`, reading `data_generations`, under `trial_id`.
+fn trial_draft(
+    declared: &TrialDeclaration,
+    trial_id: String,
+    data_generations: Vec<String>,
+    end_ns: i64,
+) -> TrialSpecDraft {
+    TrialSpecDraft {
+        trial_id,
+        hypothesis_id: declared.strategy_id.clone(),
+        parent_strategy_version: None,
+        strategy_package: PackagePinWire {
+            strategy_package_id: declared.strategy_id.clone(),
+            package_hash: declared.package_hash.clone(),
+            package_version: declared.package_version.clone(),
+        },
+        universe_snapshot: declared.universe_snapshot.clone(),
+        data_generations,
+        calendar_revision: declared.calendar_revision.clone(),
+        corporate_action_revision: declared.corporate_action_revision.clone(),
+        feature_revision: declared.feature_revision.clone(),
+        label_generator_version: LABEL_GENERATOR_VERSION.to_owned(),
+        label_price_basis: LabelPriceBasis::Raw,
+        pm_policy_version: declared.pm_policy_version.clone(),
+        capital_policy_version: declared.capital_policy_version.clone(),
+        execution_model_version: declared.execution_model_version.clone(),
+        cost_model_version: declared.cost_model_version.clone(),
+        random_seed: None,
+        rng_algorithm_version: None,
+        stream_partition_version: None,
+        data_window: TimeRangeWire {
+            start_ns: declared.declared_at_ns,
+            end_ns,
+        },
+        holdout_id: None,
+        preregistered_change_axis: declared.preregistered_change_axis.clone(),
+        variants_tested: 1,
+    }
+}
+
+/// The first axis a declaration states otherwise than a preregistered spec
+/// (module doc, "Research runs"); `None` when every declared axis agrees.
+fn deviation(declared: &TrialDeclaration, spec: &TrialSpec) -> Option<&'static str> {
+    let package = spec.strategy_package();
+    [
+        (
+            "strategy_package_id",
+            declared.strategy_id.as_str(),
+            package.strategy_package_id(),
+        ),
+        (
+            "package_hash",
+            declared.package_hash.as_str(),
+            package.package_hash(),
+        ),
+        (
+            "package_version",
+            declared.package_version.as_str(),
+            package.package_version(),
+        ),
+        (
+            "feature_revision",
+            declared.feature_revision.as_str(),
+            spec.feature_revision().as_str(),
+        ),
+        (
+            "pm_policy_version",
+            declared.pm_policy_version.as_str(),
+            spec.pm_policy_version().as_str(),
+        ),
+        (
+            "capital_policy_version",
+            declared.capital_policy_version.as_str(),
+            spec.capital_policy_version().as_str(),
+        ),
+        (
+            "execution_model_version",
+            declared.execution_model_version.as_str(),
+            spec.execution_model_version().as_str(),
+        ),
+        (
+            "cost_model_version",
+            declared.cost_model_version.as_str(),
+            spec.cost_model_version().as_str(),
+        ),
+        (
+            "calendar_revision",
+            declared.calendar_revision.as_str(),
+            spec.calendar_revision().as_str(),
+        ),
+        (
+            "corporate_action_revision",
+            declared.corporate_action_revision.as_str(),
+            spec.corporate_action_revision().as_str(),
+        ),
+        (
+            "universe_snapshot",
+            declared.universe_snapshot.as_str(),
+            spec.universe_snapshot().as_str(),
+        ),
+        (
+            "preregistered_change_axis",
+            declared.preregistered_change_axis.as_str(),
+            spec.preregistered_change_axis(),
+        ),
+    ]
+    .into_iter()
+    .find(|(_, declared, preregistered)| declared != preregistered)
+    .map(|(axis, _, _)| axis)
+}
+
+/// Whether a lake generation id's partition is `market`'s (`market=<code>`
+/// among its path segments) or names no market; an id that does not parse
+/// counts for every market.
+fn generation_of_market(id: &str, market: MarketId) -> bool {
+    let Ok(wire) = serde_json::from_str::<serde_json::Value>(id) else {
+        return true;
+    };
+    let Some(partition) = wire.get("partition").and_then(serde_json::Value::as_str) else {
+        return true;
+    };
+    partition
+        .split('/')
+        .find_map(|segment| segment.strip_prefix("market="))
+        .is_none_or(|code| code == market.code())
 }
 
 impl ReadinessSource for Runner {

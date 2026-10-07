@@ -1615,6 +1615,20 @@ impl HostService {
         self.storage_result(result)
     }
 
+    /// Records one research attempt row — the `RUNNING` start committed before
+    /// a research run, or its single outcome (runtime generation 18,
+    /// `plan/MEA.md` MEA-15 §1) — under the same retry and refusal rules as
+    /// [`HostService::record_trial`].
+    pub fn record_attempt(
+        &mut self,
+        row: &stock_domain::sqlite::research::AttemptRow,
+        now: Time,
+    ) -> Result<stock_domain::sqlite::research::Recorded> {
+        self.guard(now)?;
+        let result = self.durable.record_attempt(row);
+        self.storage_result(result)
+    }
+
     /// Durable `IMP-80` §13 three-arm Shadow results, in intent order.
     ///
     /// Read-only, and the seam a restarted process uses to seat them back into an

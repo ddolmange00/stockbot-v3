@@ -83,7 +83,9 @@ use stock_host::service::{
 use stock_position::FillId;
 use stock_provider::orchestrator::registry::{ProviderId, ProviderRegistry};
 use stock_runtime::config::{CONFIG_SCHEMA, CapabilityBinding, RuntimeConfigSnapshot, digest};
+use stock_runtime::lake_pins::LakeGenerationRef;
 use stock_runtime::lifecycle::{ReadyCondition, ServiceKind};
+use stock_runtime::{TrialSpec, TrialSpecHash};
 use stock_strategy::registry::capability::CapabilityId;
 use stock_stream::config::SessionSpec;
 use stock_stream::facts::NormalizedFact;
@@ -1063,6 +1065,17 @@ impl Rig {
             }
         }
         report
+    }
+
+    /// [`Runner::preregister`] of the Shadow account at `at`.
+    fn preregister(
+        &mut self,
+        specs: Vec<TrialSpec>,
+        at: i64,
+    ) -> HostResult<Vec<(TrialSpecHash, Recorded)>> {
+        let runtime = self.runtime.as_mut().expect("runtime");
+        let runner = self.runner.as_mut().expect("runner");
+        runner.preregister(runtime, ACCOUNT, specs, time(at))
     }
 
     /// One tick of the full budget; every refusal of a producer fails the
@@ -3267,6 +3280,162 @@ fn the_run_is_sealed_when_its_session_is_over() {
         None,
         "no run before the next open"
     );
+}
+
+// ── research preregistration ────────────────────────────────────────────────
+
+/// A rig booted with no decision inputs: a quiet day, sealed at 15:40.
+fn quiet_rig(lake: &Path) -> Rig {
+    let mut rig = Rig::new(lake);
+    let mut quiet = rig.config();
+    quiet.inputs = Box::new(NoDecisionInputs);
+    rig.boot_with(quiet, day(8, 55, 0)).expect("boots");
+    rig
+}
+
+/// What the runner declares for the account from the boot to `end_ns`,
+/// pinning `pins` (the inputs as booted when `None`), as specs.
+fn research_specs(rig: &mut Rig, end_ns: i64, pins: Option<Vec<String>>) -> Vec<TrialSpec> {
+    let runner = rig.runner();
+    let pins = pins.unwrap_or_else(|| runner.input_generations(MarketId::Kr).into_iter().collect());
+    runner
+        .trial_drafts(ACCOUNT, day(8, 55, 0), end_ns, &pins)
+        .expect("the account's drafts")
+        .into_iter()
+        .map(|draft| TrialSpec::try_from(draft).expect("a whole spec"))
+        .collect()
+}
+
+/// Ticks through the close until the sources are drained to it.
+fn close_the_day(rig: &mut Rig) {
+    let mut at = day(15, 30, 0);
+    while rig.tick(at).inputs == BUDGET {
+        at += NS;
+    }
+}
+
+/// `plan/MEA.md` MEA-15 §1 (runner.rs "Research runs"): a trial preregistered
+/// before the first tick is recorded then, and the run's seal records that
+/// same trial again — no `shadow:` trial is invented beside it.
+#[test]
+fn a_preregistered_trial_is_the_one_its_sealed_run_records() {
+    let lake = lake();
+    let mut rig = quiet_rig(&lake.0);
+    let specs = research_specs(&mut rig, day(15, 40, 0), None);
+    assert_eq!(specs.len(), 1, "one trial per active package");
+    let hash = TrialSpecHash::derive(&specs[0]);
+    let recorded = rig
+        .preregister(specs.clone(), day(8, 56, 0))
+        .expect("preregistered before the run");
+    assert_eq!(recorded, vec![(hash.clone(), Recorded::Inserted)]);
+    assert_eq!(rig.count("SELECT count(*) FROM trial_registry"), 1);
+    assert!(
+        matches!(
+            rig.preregister(specs, day(8, 57, 0)),
+            Err(HostError::Contract(_))
+        ),
+        "an account is preregistered once"
+    );
+
+    rig.tick(day(9, 0, 1));
+    close_the_day(&mut rig);
+    let late = rig.tick(day(15, 40, 0));
+    assert_eq!(late.sealed.len(), 1);
+    assert_eq!(late.trials.len(), 1);
+    assert_eq!(late.trials[0].trial_spec_hash, hash.as_str());
+    assert_eq!(late.trials[0].recorded, Recorded::AlreadyRecorded);
+    assert_eq!(
+        rig.count("SELECT count(*) FROM trial_registry"),
+        1,
+        "the seal invents no shadow trial"
+    );
+}
+
+/// Preregistration is closed once a tick has run, and on a runner that
+/// adopted a journal — the trial is registered before the run, structurally.
+#[test]
+fn preregistration_is_refused_after_a_tick_and_after_a_restart() {
+    let lake = lake();
+    let mut rig = quiet_rig(&lake.0);
+    rig.tick(day(9, 0, 1));
+    let specs = research_specs(&mut rig, day(15, 40, 0), None);
+    assert!(matches!(
+        rig.preregister(specs, day(9, 0, 2)),
+        Err(HostError::Contract(_))
+    ));
+
+    rig.restart(day(9, 1, 0));
+    let specs = research_specs(&mut rig, day(15, 40, 0), None);
+    assert!(matches!(
+        rig.preregister(specs, day(9, 1, 1)),
+        Err(HostError::Contract(_))
+    ));
+    assert_eq!(rig.count("SELECT count(*) FROM trial_registry"), 0);
+}
+
+/// A spec this runner would not declare, or a window ending inside a
+/// session, is refused before anything is recorded.
+#[test]
+fn a_preregistration_the_runner_would_not_run_is_refused() {
+    let lake = lake();
+    let mut rig = quiet_rig(&lake.0);
+    let inside = research_specs(&mut rig, day(15, 0, 0), None);
+    assert!(matches!(
+        rig.preregister(inside, day(8, 56, 0)),
+        Err(HostError::Contract(_))
+    ));
+
+    let pins: Vec<String> = rig
+        .runner()
+        .input_generations(MarketId::Kr)
+        .into_iter()
+        .collect();
+    let mut draft = rig
+        .runner()
+        .trial_drafts(ACCOUNT, day(8, 55, 0), day(15, 40, 0), &pins)
+        .expect("drafts")
+        .remove(0);
+    draft.preregistered_change_axis = "PM_POLICY".into();
+    let other = TrialSpec::try_from(draft).expect("a whole spec");
+    match rig.preregister(vec![other], day(8, 56, 0)) {
+        Err(HostError::Composition(reason)) => {
+            assert!(reason.contains("preregistered_change_axis"), "{reason}");
+        }
+        other => panic!("expected the axis named, got {other:?}"),
+    }
+    assert_eq!(rig.count("SELECT count(*) FROM trial_registry"), 0);
+}
+
+/// A run that reads a lake generation outside its trial's pins departs from
+/// it: the seal refuses the trial (`TRIAL_DEVIATES`) and records nothing
+/// more than the preregistration did.
+#[test]
+fn a_run_reading_outside_its_pins_deviates_at_the_seal() {
+    let lake = lake();
+    let mut rig = quiet_rig(&lake.0);
+    let elsewhere = LakeGenerationRef::new("bars", "market=KR/tf=S1/date=2026-01-02", 1)
+        .and_then(|reference| reference.generation_id())
+        .expect("a generation id");
+    let specs = research_specs(&mut rig, day(15, 40, 0), Some(vec![elsewhere]));
+    rig.preregister(specs, day(8, 56, 0))
+        .expect("the pins are the driver's to state");
+
+    rig.tick(day(9, 0, 1));
+    close_the_day(&mut rig);
+    let late = rig
+        .tick_with(day(15, 40, 0), BUDGET)
+        .expect("the seal tick");
+    assert_eq!(late.sealed.len(), 1, "the run itself is sealed");
+    assert!(late.trials.is_empty());
+    assert!(
+        late.refusals
+            .iter()
+            .any(|refusal| refusal.contains("TRIAL_DEVIATES")
+                && refusal.contains("data_generations")),
+        "{:?}",
+        late.refusals
+    );
+    assert_eq!(rig.count("SELECT count(*) FROM trial_registry"), 1);
 }
 
 // ── an escalation ───────────────────────────────────────────────────────────

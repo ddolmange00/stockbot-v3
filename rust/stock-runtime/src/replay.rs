@@ -34,6 +34,19 @@ use crate::tape::{
 /// Rule id that leads every [`ReplayHash`] input.
 pub const REPLAY_HASH_RULE_ID: &str = "replay_hash.v2";
 
+/// The seed of a replay that consumes no randomness. [`ReplayHash`] and
+/// [`ReproCapsule`] name a seed, a generator and a stream rule for every run;
+/// a run whose trial declares none (`TrialSpec::random_seed` `None` — the
+/// runner's kernel drives no seeded component) states exactly these three
+/// ([`NO_RNG_SEED`], [`NO_RNG_ALGORITHM`], [`NO_RNG_STREAM_PARTITION`]), and
+/// `lake_pins::capsule_rng_pairs` holds the pairing both ways: no other
+/// triple for such a trial, never this one for a trial that declares RNG.
+pub const NO_RNG_SEED: u64 = 0;
+/// The generator of a replay that consumes no randomness ([`NO_RNG_SEED`]).
+pub const NO_RNG_ALGORITHM: &str = "NO_RNG.v1";
+/// The stream rule of a replay that consumes no randomness ([`NO_RNG_SEED`]).
+pub const NO_RNG_STREAM_PARTITION: &str = "SINGLE_STREAM.v1";
+
 /// The ordering rule `IN-0021` froze, as the string a replay hash records.
 ///
 /// It names the sort `stock_domain::time::OrderingKey` implements. If that sort

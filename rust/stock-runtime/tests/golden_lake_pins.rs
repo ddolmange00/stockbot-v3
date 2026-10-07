@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use stock_domain::sqlite::research::{self, EvidenceRows};
 use stock_domain::sqlite::{self, WriterConnection, WriterId};
 use stock_runtime::lake_pins::{self, LakeGenerationRef, LakePinEvidence, produce_lake_pins};
+use stock_runtime::replay;
 use stock_runtime::{ReproCapsule, TrialRegistry, TrialSpec, TrialSpecHash};
 
 const PARTITION: &str = "market=KR/tf=D1/period=2026-09";
@@ -234,6 +235,62 @@ fn foreign_stale_capsules_and_conflicting_shared_axes_fail() {
     let mut body = fixture();
     body["capsules"] = json!([capsule(&body["trials"][0])]);
     body["trials"][0]["feature_revision"] = json!("new-feature");
+    rejected(body);
+}
+
+/// A trial that declares no seed pairs only with the no-randomness capsule
+/// triple (`replay::NO_RNG_*`): any other triple is refused, the exact one is
+/// accepted.
+#[test]
+fn a_trial_without_a_seed_pairs_only_with_the_no_randomness_capsule() {
+    let unseeded = || {
+        let mut body = fixture();
+        for axis in [
+            "random_seed",
+            "rng_algorithm_version",
+            "stream_partition_version",
+        ] {
+            body["trials"][0][axis] = Value::Null;
+        }
+        body
+    };
+    let mut body = unseeded();
+    body["capsules"] = json!([capsule(&body["trials"][0])]);
+    rejected(body);
+
+    let no_rng = |body: &Value| {
+        let mut cap = capsule(&body["trials"][0]);
+        cap["seed"] = json!(replay::NO_RNG_SEED);
+        cap["rng_algorithm_version"] = json!(replay::NO_RNG_ALGORITHM);
+        cap["stream_partition_version"] = json!(replay::NO_RNG_STREAM_PARTITION);
+        cap
+    };
+    for (field, value) in [
+        ("seed", json!(1)),
+        ("rng_algorithm_version", json!("chacha20.v1")),
+        ("stream_partition_version", json!("stream.v1")),
+    ] {
+        let mut body = unseeded();
+        let mut cap = no_rng(&body);
+        cap[field] = value;
+        body["capsules"] = json!([cap]);
+        rejected(body);
+    }
+    let mut body = unseeded();
+    body["capsules"] = json!([no_rng(&body)]);
+    let evidence: LakePinEvidence = serde_json::from_value(body).unwrap();
+    assert!(evidence.produce().is_ok(), "the exact triple pairs");
+}
+
+/// A trial that declares RNG never pairs with a capsule claiming none — not
+/// even one whose trial names the no-randomness generator as its own.
+#[test]
+fn a_capsule_claiming_no_randomness_is_refused_for_a_seeded_trial() {
+    let mut body = fixture();
+    body["trials"][0]["rng_algorithm_version"] = json!(replay::NO_RNG_ALGORITHM);
+    let mut cap = capsule(&body["trials"][0]);
+    cap["rng_algorithm_version"] = json!(replay::NO_RNG_ALGORITHM);
+    body["capsules"] = json!([cap]);
     rejected(body);
 }
 
