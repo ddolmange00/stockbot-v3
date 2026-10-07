@@ -20,7 +20,7 @@ d8c7f793 2025-09-17 확인): ``GET /uapi/overseas-price/v1/quotations/dailyprice
   종목을 부를 수 있다). 유니버스에 없는 심볼은 요청 단계에서 거부한다.
 * **종목별 결손은 값이다**. 한 종목의 호출 실패·그날 행 없음·손상 행은 전체를 죽이지 않고
   `NormalizedBars.missing` 에 사유와 함께 남는다(job 이 `MISSING` 표지와 manifest 로 옮긴다). 네
-  가격과 거래량이 모두 0 인 행은 체결 없음(`no_trade_symbols`)이다 — 달력이 거래일이라고 한 날에만
+  가격과 거래량이 모두 0 인 행, 그리고 가격이 있어도 거래량(``tvol``)이 0 인 행(KIS 의 직전 종가 평봉)은 체결 없음(`no_trade_symbols`)이다 — 달력이 거래일이라고 한 날에만
   묻기 때문이다. 처음 연속 :data:`ABORT_AFTER_FAILURES` 번이 모두 실패하면(자격·네트워크) 나머지를
   부르지 않고 :class:`ProviderError` 다.
 * **자격 = 시세 전용 키**(`KisQuoteClient`, `KIS_QUOTE_*`) — GET · ``/quotations/`` 경로 · ``HH`` TR
@@ -227,6 +227,10 @@ class KisUsDailyProvider:
             if len(zero) == len(prices) and volume == 0:
                 return None
             raise NormalizeError(f"{where}: 가격 {sorted(zero)} 만 0 이고 tvol={volume} 이다")
+        if volume == 0:
+            # 체결 없는 세션 — KIS 가 직전 종가 평봉(O=H=L=C, tvol 0)으로 채운 날(거래정지·상장폐지 직전·무거래).
+            # 0 주 체결은 가격이 아니다: 봉 대신 체결 없음(KR `krx_daily` 와 같은 규칙, 2026-10-07 리드 결정).
+            return None
         if any(value < 0 for value in prices.values()) or volume < 0:
             raise NormalizeError(f"{where}: 음수 가격·거래량")
         low, high = prices["low"], prices["high"]

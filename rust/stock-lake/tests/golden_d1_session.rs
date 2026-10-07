@@ -375,3 +375,49 @@ fn the_lake_read_resolves_the_split_session_from_the_migration_lineage() {
     );
     assert_eq!(then.sessions.later_dropped, 1);
 }
+
+/// Rule 6: a chain whose value (top visible revision) traded nothing leaves the
+/// view and is listed as a no-trade session — a fact, not a split or a gap; a
+/// later revision that traded wins, and a read before it was known sees the
+/// no-trade session.
+#[test]
+fn a_session_nothing_traded_in_is_no_bar_but_a_known_no_trade_session() {
+    let rows = [
+        row("005930", OPEN_0900, 70_000, BOARD_AT, "krx_board"),
+        row("005930", NEXT_0900, 70_100, BOARD_AT, "krx_board"),
+        Row {
+            revision: 1,
+            ..row("005930", NEXT_0900, 70_200, BOARD_AT + 10, "krx_board")
+        },
+        row("000660", OPEN_0900, 120_000, BOARD_AT, "krx_board"),
+    ];
+    let mut rows = session_rows(&rows);
+    rows[0].volume = 0; // the previous close carried forward, nothing traded
+    rows[1].volume = 0; // r0 untraded, r1 (a correction) traded
+    let now = select(MarketId::Kr, &rows, &lineage, None);
+    assert_eq!(now.keep, vec![false, true, true, true]);
+    assert_eq!(now.report.no_trade_rows, 1);
+    let days: Vec<(String, String)> = now
+        .report
+        .no_trade
+        .iter()
+        .map(|s| {
+            (
+                s.instrument_id.clone(),
+                stock_lake::d1_session::day_label(s.day),
+            )
+        })
+        .collect();
+    assert_eq!(days, vec![("005930".to_string(), "2024-01-02".to_string())]);
+    assert!(now.report.is_clean(), "no split session");
+    assert!(!now.keeps_all());
+    // Before the traded revision was known, 01-03 was a no-trade session too.
+    let then = select(MarketId::Kr, &rows, &lineage, Some(BOARD_AT + 5));
+    assert_eq!(then.keep, vec![false, false, false, true]);
+    assert_eq!(then.report.no_trade.len(), 2);
+    // A partition with no zero volume is untouched.
+    let one = [row("000660", OPEN_0900, 120_000, BOARD_AT, "krx_board")];
+    let traded = session_rows(&one);
+    let clean = select(MarketId::Kr, &traded, &lineage, None);
+    assert!(clean.keeps_all() && clean.report.no_trade.is_empty());
+}

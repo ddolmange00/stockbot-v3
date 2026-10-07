@@ -69,6 +69,9 @@ class FakeProbe:
         if what == self.broken:
             raise RuntimeError(f"{what} 판독 실패")
 
+    def d1_no_trade(self, market, start, end, instruments):
+        return {}
+
     def coverage(self, market, day):
         self._check("coverage")
         source = "krx_openapi" if market == "KR" else "kis_overseas_dailyprice"
@@ -299,6 +302,23 @@ class StructuralProbe(PackageProbe):
         return {KR[-1]: {"035420"}}
 
 
+class NoTradeProbe(StructuralProbe):
+    """068270 의 KR[-2] 는 결손이 아니라 체결 없음(그 세션 행의 거래량 0 — d1-session 규칙 6 이 봉에서 뺀 세션)."""
+
+    def d1_no_trade(self, market, start, end, instruments):
+        return {KR[-2]: {"068270"}}
+
+
+def test_a_session_nothing_traded_in_is_no_trade_not_a_gap() -> None:
+    probe = NoTradeProbe(set(KR), view=_view(universe={"KR": StructuralProbe.UNIVERSE, "US": _UNIVERSE["US"]}))
+    row = _axes(build_data_completeness(market="KR", probe=probe, now=NOW, packages=DEFAULT_PACKAGES))[
+        "pkg.OHLCV.D1"
+    ]
+    day = row["per_date"][KR[-2]]
+    assert (day["no_trade"], day["gap_first"], day["attempted"], day["filled"]) == (1, [], 2, 2)
+    assert row["structural"]["no_trade"] == 1
+
+
 def test_names_without_a_daily_bar_are_split_into_structural_classes_and_only_real_gaps_count() -> None:
     probe = StructuralProbe(set(KR), view=_view(universe={"KR": StructuralProbe.UNIVERSE, "US": _UNIVERSE["US"]}))
     report = build_data_completeness(market="KR", probe=probe, now=NOW, packages=DEFAULT_PACKAGES)
@@ -308,7 +328,7 @@ def test_names_without_a_daily_bar_are_split_into_structural_classes_and_only_re
     by_day = row["per_date"]
     # KR[-6]: 000660 not listed yet (prelisting) — every other name has its bar
     assert by_day[KR[-6]] == {"attempted": 4, "filled": 4, "prelisting": 1, "halted": 0, "delisted": 0,
-                              "gap_first": []}
+                              "no_trade": 0, "gap_first": []}
     # KR[-4]: 000660 still before its first bar; 000270 after its last bar and the master no longer lists it
     assert (by_day[KR[-4]]["prelisting"], by_day[KR[-4]]["delisted"]) == (1, 1)
     # KR[-3]: 035420 has had no bar since and is halted at the next status observation → halted, not a gap
@@ -317,7 +337,7 @@ def test_names_without_a_daily_bar_are_split_into_structural_classes_and_only_re
     assert by_day[KR[-2]]["gap_first"] == ["068270"]
     assert (by_day[KR[-2]]["attempted"], by_day[KR[-2]]["filled"]) == (3, 2)
     assert row["reason"] == REASON_PARTIAL_FILL
-    assert row["structural"] == {"prelisting": 3, "halted": 2, "delisted": 3}
+    assert row["structural"] == {"prelisting": 3, "halted": 2, "delisted": 3, "no_trade": 0}
     sessions = report["package"]["sessions"]
     assert "OHLCV.D1" not in sessions[KR[-3]]["gap"] and "OHLCV.D1" in sessions[KR[-2]]["gap"]
 

@@ -42,10 +42,23 @@
 //!    kept and the session is listed in [`SessionReport::unknown`]. No winner
 //!    is picked between two prints of one session.
 //!
-//! A session with one chain is untouched, so a partition without split
-//! sessions reads exactly as it did — the same batches, not a copy. A kept
-//! chain keeps **all** its revisions: which revision a reader takes (and when
-//! it was known) stays the reader's own rule.
+//! 6. **No trade** (`d1-session.2026-10-07.1`, lead decision 2026-10-07): a
+//!    kept chain whose value — its highest revision visible at the read
+//!    instant — has `volume == 0` is a session nothing traded in. Zero shares
+//!    traded make no price, so its prices (KIS fills a halted, delisting or
+//!    simply untraded session with the previous close, O=H=L=C, volume 0 —
+//!    12,045 such US rows on 2026-10-07) are not a bar: the whole chain leaves
+//!    the view, and the session is listed in [`SessionReport::no_trade`] — a
+//!    known session fact (the ingest's `bar-status:D1:<date>:NO_TRADE:<id>`
+//!    marker read from the row), not a gap. A later revision that traded wins
+//!    as usual (the value is the top visible revision). `volume` is
+//!    non-nullable; an unknown volume is refused at ingest, never written as 0.
+//!
+//! A session with one chain and a traded value is untouched, so a partition
+//! without split sessions or no-trade rows reads exactly as it did — the same
+//! batches, not a copy. A kept chain keeps **all** its revisions: which
+//! revision a reader takes (and when it was known) stays the reader's own
+//! rule.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
@@ -63,7 +76,7 @@ use crate::reader::{ReadOutcome, Verify, read_partition};
 
 /// Name and version of the rule (module doc). A reader that records what it
 /// read records this beside the generations.
-pub const D1_SESSION_RULE: &str = "d1-session.2026-10-04.1";
+pub const D1_SESSION_RULE: &str = "d1-session.2026-10-07.1";
 
 /// A source classifier: what the lineage says about one `source_id`.
 pub type Classify = Box<dyn Fn(&str) -> SourceBasis>;
@@ -133,7 +146,17 @@ pub struct UnknownSession {
     pub reason: String,
 }
 
-/// What the rule did to one read. All zero / empty = no session had two labels.
+/// A session nothing traded in — rule 6.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct NoTradeSession {
+    /// `instrument_id`.
+    pub instrument_id: String,
+    /// The session: days since 1970-01-01 in the market's zone.
+    pub day: i64,
+}
+
+/// What the rule did to one read. All zero / empty = no session had two labels
+/// and none was a no-trade session.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SessionReport {
     /// Instrument-sessions that held more than one chain.
@@ -152,10 +175,14 @@ pub struct SessionReport {
     pub by_day: BTreeMap<i64, usize>,
     /// `"<dropped source> -> <kept source>"` → chains, for the migrated and agreeing drops.
     pub by_sources: BTreeMap<String, usize>,
+    /// Sessions whose kept value traded nothing — rule 6 (known, not gaps).
+    pub no_trade: Vec<NoTradeSession>,
+    /// Rows removed by rule 6 (every revision of each no-trade chain).
+    pub no_trade_rows: usize,
 }
 
 impl SessionReport {
-    /// Whether the rule changed nothing.
+    /// Whether no session was split (rule 6's no-trade sessions are facts, not defects).
     pub fn is_clean(&self) -> bool {
         self.split_sessions == 0
     }
@@ -174,6 +201,8 @@ impl SessionReport {
         for (pair, n) in other.by_sources {
             *self.by_sources.entry(pair).or_insert(0) += n;
         }
+        self.no_trade.extend(other.no_trade);
+        self.no_trade_rows += other.no_trade_rows;
     }
 
     /// One line for a log: counts, the days and the source pairs.
@@ -190,7 +219,7 @@ impl SessionReport {
             .collect();
         format!(
             "{D1_SESSION_RULE}: split sessions {} (days [{}]) · migrated dropped {} · agreeing dropped {} \
-             · later dropped {} · unknown {} · rows dropped {} · [{}]",
+             · later dropped {} · unknown {} · rows dropped {} · [{}] · no-trade sessions {} ({} rows)",
             self.split_sessions,
             days.join(", "),
             self.migrated_dropped,
@@ -198,7 +227,9 @@ impl SessionReport {
             self.later_dropped,
             self.unknown.len(),
             self.rows_dropped,
-            pairs.join(", ")
+            pairs.join(", "),
+            self.no_trade.len(),
+            self.no_trade_rows
         )
     }
 }
@@ -223,7 +254,7 @@ pub struct Selection {
 impl Selection {
     /// Whether every row stays.
     pub fn keeps_all(&self) -> bool {
-        self.report.rows_dropped == 0
+        self.report.rows_dropped == 0 && self.report.no_trade_rows == 0
     }
 }
 
@@ -336,7 +367,55 @@ pub fn select(
     as_of: Option<i64>,
 ) -> Selection {
     let sessions = Sessions::build(market, rows);
-    select_in(&sessions, basis, as_of)
+    let mut selection = select_in(&sessions, basis, as_of);
+    mark_no_trade(market, rows, as_of, &mut selection);
+    selection
+}
+
+/// One chain for rule 6: its top visible revision's row, and its kept rows.
+type ChainTop = (Option<usize>, Vec<usize>);
+
+/// Rule 6 over the rows still kept: each `(instrument_id, ts_ns)` chain whose
+/// highest visible revision has `volume == 0` leaves the view.
+fn mark_no_trade(
+    market: MarketId,
+    rows: &[SessionRow<'_>],
+    as_of: Option<i64>,
+    selection: &mut Selection,
+) {
+    if !rows.iter().any(|row| row.volume == 0) {
+        return; // the common partition: nothing to group
+    }
+    // (instrument, ts_ns) → (top visible revision's row, the chain's kept rows).
+    let mut chains: BTreeMap<(&str, i64), ChainTop> = BTreeMap::new();
+    for (index, row) in rows.iter().enumerate() {
+        if !selection.keep[index] {
+            continue;
+        }
+        let chain = chains
+            .entry((row.instrument_id, row.ts_ns))
+            .or_insert((None, Vec::new()));
+        chain.1.push(index);
+        let visible = as_of.is_none_or(|at| row.available_ns <= at);
+        if visible && chain.0.is_none_or(|top| rows[top].revision < row.revision) {
+            chain.0 = Some(index);
+        }
+    }
+    let mut of = DayOf::new(market);
+    for ((instrument, ts_ns), (top, members)) in chains {
+        let Some(top) = top else { continue };
+        if rows[top].volume != 0 {
+            continue;
+        }
+        for &index in &members {
+            selection.keep[index] = false;
+        }
+        selection.report.no_trade_rows += members.len();
+        selection.report.no_trade.push(NoTradeSession {
+            instrument_id: instrument.to_string(),
+            day: of.day(ts_ns),
+        });
+    }
 }
 
 /// One chain's facts at the read instant.
@@ -584,11 +663,17 @@ pub fn normalize(
     let selection = {
         let rows = session_rows(&batches)?;
         let sessions = Sessions::build(market, &rows);
-        if !sessions.has_splits() {
-            return Ok((batches, SessionReport::default()));
-        }
-        let classify = basis()?;
-        select_in(&sessions, classify.as_ref(), as_of)
+        let mut selection = if sessions.has_splits() {
+            let classify = basis()?;
+            select_in(&sessions, classify.as_ref(), as_of)
+        } else {
+            Selection {
+                keep: vec![true; rows.len()],
+                report: SessionReport::default(),
+            }
+        };
+        mark_no_trade(market, &rows, as_of, &mut selection);
+        selection
     };
     if selection.keeps_all() {
         return Ok((batches, selection.report));

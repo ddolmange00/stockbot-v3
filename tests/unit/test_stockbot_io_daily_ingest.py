@@ -642,3 +642,27 @@ def test_a_migrated_day_with_some_symbols_gets_only_the_blanks(tmp_path: Path) -
         ("AAPL", "kis_us_daily_history"),
         ("IMO", "kis_overseas_dailyprice"),
     }
+
+
+def test_us_daily_a_flat_zero_volume_row_is_no_trade_not_a_bar(tmp_path: Path) -> None:
+    """KIS fills a session nothing traded in (halt · delisting · untraded thin name) with the previous close,
+    O=H=L=C and tvol 0 (2026-10-07 lake: 12,045 such rows, QRVO 2026-10-05 halted before the open). Zero shares
+    traded make no price: no row, a NO_TRADE marker (KR `krx_daily` rule, lead decision 2026-10-07)."""
+    lake_root = tmp_path / "canonical"
+    universe = universe_file(tmp_path, [("AAPL", "NAS"), ("QRVO", "NAS")])
+    flat = {"open": "114.1700", "high": "114.1700", "low": "114.1700", "clos": "114.1700", "tvol": "0", "tamt": "0"}
+    responses = {"AAPL": [us_row()], "QRVO": [us_row(**flat)]}
+    with kis_client(responses, []) as client:
+        code = main(
+            us_argv(lake_root, tmp_path, universe),
+            client=client,
+            now_ns=Clock(US_NOW),
+            environ=QUOTE_ENV,
+            sleep=lambda _s: None,
+        )
+    assert code == 0
+    outcome = stockcore.lake_read_bars(str(lake_root), "US", "D1", US_DATE)
+    assert [r["instrument_id"] for r in outcome["rows"]] == ["AAPL"]
+    assert bar_coverage_of(outcome["source_revisions"]).statuses == {("D1", US_DATE, "QRVO"): "NO_TRADE"}
+    (manifest,) = job_manifests(lake_root)
+    assert manifest["no_trade_symbols"] == ["QRVO"]

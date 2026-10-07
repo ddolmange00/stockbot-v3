@@ -252,6 +252,11 @@ class KisBenchmarkDailyProvider:
             if len(zero) == len(prices) and volume == 0:
                 return None
             raise NormalizeError(f"{where}: 가격 {sorted(zero)} 만 0 이다(volume={volume})")
+        if self._benchmark.market == "US" and volume == 0:
+            # 체결 없는 세션: KIS 는 거래정지·상장폐지 직전·무거래 날을 직전 종가 평봉(O=H=L=C, 거래량 0)으로
+            # 채운다(2026-10-07 lake 12,045행, QRVO 10-05 거래 정지일 포함) — 0 주 체결은 가격이 아니다. 봉 대신
+            # 체결 없음(호출자가 `bar-status:D1:<date>:NO_TRADE:<id>` 표지, KR `krx_daily` 와 같은 규칙).
+            return None
         if any(value < 0 for value in prices.values()) or volume < 0:
             raise NormalizeError(f"{where}: 음수 가격·거래량")
         low, high = prices["low"], prices["high"]

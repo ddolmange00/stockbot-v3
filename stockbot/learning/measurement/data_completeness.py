@@ -155,12 +155,19 @@ _RUNNER_RS = "rust/stock-host/src/composition/runner.rs"
 _RUNNER_TASK = "STOCK Rust runner"
 _COLLECTOR_TASK = "STOCK Rust runner · STOCK Collector standalone"
 #: 일봉이 없는 유니버스 종목의 구조적 분류(리드 2026-10-07 — 분봉 백필 ec3991a4 와 같은 규칙):
-#: 첫 일봉 전 = 상장 전 · 거래정지(kr_status) = 정지 · 마지막 일봉 뒤 ∧ 종목 마스터가 그날 판정 못 함 = 상폐.
+#: 첫 일봉 전 = 상장 전 · 거래정지(kr_status) = 정지 · 마지막 일봉 뒤 ∧ 종목 마스터가 그날 판정 못 함 = 상폐 ·
+#: 체결 없음(그 세션 행의 거래량 0 — d1-session 규칙 6, KIS 의 직전 종가 평봉, 2026-10-07) = 무거래.
 #: 그 밖은 진짜 결손이고 분모·세션 판정에는 진짜 결손만 들어간다.
 STRUCT_PRELISTING = "prelisting"
 STRUCT_HALTED = "halted"
 STRUCT_DELISTED = "delisted"
-STRUCTURAL_CLASSES: tuple[str, ...] = (STRUCT_PRELISTING, STRUCT_HALTED, STRUCT_DELISTED)
+STRUCT_NO_TRADE = "no_trade"
+STRUCTURAL_CLASSES: tuple[str, ...] = (
+    STRUCT_PRELISTING,
+    STRUCT_HALTED,
+    STRUCT_DELISTED,
+    STRUCT_NO_TRADE,
+)
 #: 상장 전 판정용으로 창 앞에서 더 읽는 달력 일수 — ``scripts/ops/backfill_minute_bars.py``
 #: ``LISTING_LOOKBACK_DAYS`` 와 같은 값(같은 규칙).
 LISTING_LOOKBACK_DAYS = 120
@@ -260,6 +267,8 @@ class LakeProbe(Protocol):
 
     def d1_volumes(self, market: str, start: str, end: str, instruments: frozenset[str]) -> dict[str, dict[str, int]]: ...
 
+    def d1_no_trade(self, market: str, start: str, end: str, instruments: frozenset[str]) -> dict[str, set[str]]: ...
+
     def minute_instruments(self, market: str, day: str) -> set[str]: ...
 
     def session_buckets(
@@ -296,6 +305,9 @@ class StockcoreProbe:
     lake_root: Path
     features_root: Path
     deployments: Sequence[tuple[Path, Sequence[Path]]] = ()
+    _no_trade: dict[tuple[str, str, str, frozenset[str]], dict[str, set[str]]] = field(
+        default_factory=dict, init=False, repr=False
+    )
     _coverage: dict[tuple[str, str], set[tuple[str, str]]] = field(default_factory=dict)
     _feature_months: dict[tuple[str, str], dict[str, set[str]]] = field(default_factory=dict)
 
@@ -329,7 +341,12 @@ class StockcoreProbe:
         import stockcore
 
         panel = stockcore.bars_daily_panel(str(self.lake_root), market, start, end, symbols=[])
-        return {f"{k[:4]}-{k[4:6]}-{k[6:]}": int(v) for k, v in panel["session_rows"].items()}
+        rows = {f"{k[:4]}-{k[4:6]}-{k[6:]}": int(v) for k, v in panel["session_rows"].items()}
+        # A session nothing traded in (d1-session rule 6: volume 0 — KIS's previous-close carry-forward on a
+        # halt / delisting / untraded day) is not a bar but a known session fact: it counts as covered, not as a gap.
+        for day, n in (panel.get("d1_sessions", {}).get("no_trade_by_day") or {}).items():
+            rows[day] = rows.get(day, 0) + int(n)
+        return rows
 
     def day_partition(self, market: str, timeframe: str, day: str) -> bool:
         import stockcore
@@ -433,7 +450,20 @@ class StockcoreProbe:
         for iid, bars in panel["bars"].items():
             for day, volume in zip(bars["days"], bars["volume"], strict=True):
                 out[f"{day[:4]}-{day[4:6]}-{day[6:]}"][iid] = int(volume)
+        # 같은 판독이 본 체결 없음 세션(d1-session 규칙 6 — 봉이 아닌 세션 사실).
+        no_trade: dict[str, set[str]] = defaultdict(set)
+        for iid, day in panel.get("d1_sessions", {}).get("no_trade") or []:
+            if iid in instruments:
+                no_trade[day].add(iid)
+        self._no_trade[(market, start, end, instruments)] = dict(no_trade)
         return dict(out)
+
+    def d1_no_trade(self, market: str, start: str, end: str, instruments: frozenset[str]) -> dict[str, set[str]]:
+        """세션 → 그날 체결이 없던(거래량 0 행) 종목 — :meth:`d1_volumes` 와 같은 판독(없으면 그것을 먼저 읽는다)."""
+        key = (market, start, end, instruments)
+        if key not in self._no_trade:
+            self.d1_volumes(market, start, end, instruments)
+        return self._no_trade.get(key, {})
 
     def minute_instruments(self, market: str, day: str) -> set[str]:
         import stockcore
@@ -805,6 +835,11 @@ def _d1_structural(
     first = {iid: min(days) for iid, days in bars.items()}
     last = {iid: max(days) for iid, days in bars.items()}
     try:
+        no_trade = probe.d1_no_trade(market, read_start, read_end, universe)
+    except Exception as exc:
+        no_trade = {}
+        notes.append(f"체결 없음 세션 판독 실패({type(exc).__name__}) — 무거래 구분 없음")
+    try:
         halts = probe.halted(market, read_start, read_end, universe)
     except Exception as exc:
         halts = None
@@ -833,7 +868,9 @@ def _d1_structural(
         master_failed = master_failed or listed is None
         classes: dict[str, list[str]] = {c: [] for c in (*STRUCTURAL_CLASSES, "gap")}
         for iid in missing:
-            if iid in first and day < first[iid]:
+            if iid in no_trade.get(day, ()):
+                kind = STRUCT_NO_TRADE
+            elif iid in first and day < first[iid]:
                 kind = STRUCT_PRELISTING
             elif halted(iid, day):
                 kind = STRUCT_HALTED

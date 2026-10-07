@@ -533,8 +533,11 @@ pub(crate) fn read_d1_view(
 }
 
 /// `{"rule", "split_sessions", "migrated_dropped", "agreeing_dropped", "later_dropped",
-/// "rows_dropped", "unknown": [{"instrument_id", "day": "YYYY-MM-DD", "reason"}]}` — what the
-/// one-bar-per-session rule did to a read.
+/// "rows_dropped", "unknown": [{"instrument_id", "day": "YYYY-MM-DD", "reason"}],
+/// "no_trade_sessions", "no_trade_rows", "no_trade_by_day": {"YYYY-MM-DD": sessions},
+/// "no_trade": [(instrument_id, "YYYY-MM-DD")]}` — what the
+/// one-bar-per-session rule did to a read (`no_trade_*` = rule 6: sessions nothing traded in,
+/// known session facts — a coverage reader counts them as no-trade, not as gaps).
 pub(crate) fn sessions_dict<'py>(
     py: Python<'py>,
     report: &SessionReport,
@@ -555,6 +558,25 @@ pub(crate) fn sessions_dict<'py>(
         unknown.append(item)?;
     }
     out.set_item("unknown", unknown)?;
+    out.set_item("no_trade_sessions", report.no_trade.len())?;
+    out.set_item("no_trade_rows", report.no_trade_rows)?;
+    let mut by_day: std::collections::BTreeMap<i64, usize> = std::collections::BTreeMap::new();
+    for session in &report.no_trade {
+        *by_day.entry(session.day).or_insert(0) += 1;
+    }
+    let days = PyDict::new(py);
+    for (day, n) in by_day {
+        days.set_item(stock_lake::d1_session::day_label(day), n)?;
+    }
+    out.set_item("no_trade_by_day", days)?;
+    let sessions = PyList::empty(py);
+    for session in &report.no_trade {
+        sessions.append((
+            session.instrument_id.as_str(),
+            stock_lake::d1_session::day_label(session.day),
+        ))?;
+    }
+    out.set_item("no_trade", sessions)?;
     Ok(out)
 }
 
