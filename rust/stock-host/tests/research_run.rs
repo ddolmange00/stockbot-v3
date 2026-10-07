@@ -106,8 +106,6 @@ const KR: Mkt = Mkt {
     fee_schedule: "KR-CASH-2026-01",
 };
 
-// The US lifecycle case follows the KR ones (plan: steps 3-4 of §4.3).
-#[allow(dead_code)]
 const US: Mkt = Mkt {
     market: MarketId::Us,
     prefix: "us",
@@ -348,6 +346,15 @@ fn member_rows(index: usize) -> Vec<Row> {
     rows
 }
 
+/// Instrument `index`'s daily rows: a leader's breakout, or a member's drift.
+fn rows_of(index: usize, leaders: &[usize]) -> Vec<Row> {
+    if leaders.contains(&index) {
+        leader_rows()
+    } else {
+        member_rows(index)
+    }
+}
+
 /// The 260 sessions ending on the breakout day: `(day, open, completion)`.
 fn days(m: Mkt) -> Vec<(NaiveDate, i64, i64)> {
     let calendar = calendar(m);
@@ -400,16 +407,12 @@ fn lake_row(m: Mkt, instrument: &str, ts: i64, row: Row, received: i64, source: 
 /// Every instrument's daily rows by month partition: labelled at the regular
 /// open, received 35 minutes after the session — but the evening's last
 /// [`FED`] sessions, received at 19:55 of the breakout day: the daily feed's.
-fn daily_partitions(m: Mkt) -> BTreeMap<String, Vec<BarRow>> {
+fn daily_partitions(m: Mkt, leaders: &[usize]) -> BTreeMap<String, Vec<BarRow>> {
     let days = days(m);
     let evening = local(m, date(BREAKOUT_DAY), 19, 55);
     let mut months: BTreeMap<String, Vec<BarRow>> = BTreeMap::new();
     for index in 0..MEMBERS {
-        let rows = if index == 0 {
-            leader_rows()
-        } else {
-            member_rows(index)
-        };
+        let rows = rows_of(index, leaders);
         for (at, ((day, open_ns, end_ns), row)) in days.iter().zip(rows).enumerate() {
             let received = if at >= days.len() - FED {
                 evening
@@ -459,16 +462,12 @@ fn prints(after: &[(i64, i64)]) -> Vec<(i64, i64)> {
 /// sessions up to the breakout day, by `market=<M>/tf=M1/date=…` partition:
 /// each day's daily bar spread evenly over its 390 minutes at its close — the
 /// same-source baseline of the RVOL pace and the X-1 floor.
-fn minute_partitions(m: Mkt) -> BTreeMap<String, Vec<BarRow>> {
+fn minute_partitions(m: Mkt, leaders: &[usize]) -> BTreeMap<String, Vec<BarRow>> {
     let days = days(m);
     let first = days.len() - MINUTE_SESSIONS;
     let mut out: BTreeMap<String, Vec<BarRow>> = BTreeMap::new();
     for index in 0..MEMBERS {
-        let rows = if index == 0 {
-            leader_rows()
-        } else {
-            member_rows(index)
-        };
+        let rows = rows_of(index, leaders);
         for ((day, open_ns, _), [_, _, _, close, volume]) in days.iter().zip(rows).skip(first) {
             let partition = format!("market={}/tf=M1/date={day}", m.market.code());
             let per_minute = volume / 390;
@@ -495,14 +494,14 @@ fn minute_partitions(m: Mkt) -> BTreeMap<String, Vec<BarRow>> {
 /// Commits [`minute_partitions`], each day's manifest sealed again at 18:00
 /// of that day — after its close, as the minute ingest commits a day
 /// (`tests/lake_intraday.rs` dates its fixture generations the same way).
-fn commit_minutes(m: Mkt, lake: &Path) {
+fn commit_minutes(m: Mkt, lake: &Path, leaders: &[usize]) {
     let mut writer = LakeWriter::for_dataset(
         lake.to_path_buf(),
         "research-run-minutes",
         BARS_DATASET,
         Timeframe::M1,
     );
-    for (partition, rows) in minute_partitions(m) {
+    for (partition, rows) in minute_partitions(m, leaders) {
         let day = date(partition.rsplit_once("date=").expect("a dated partition").1);
         let manifest = writer
             .commit(&CommitUnit {
@@ -531,20 +530,23 @@ fn commit_minutes(m: Mkt, lake: &Path) {
     }
 }
 
-/// The KR VI poll of the leader every ten seconds of the next day's session,
-/// answering `N` (no VI) — the §5-1 X-3 gate's observation, committed as the
-/// collector does.
-fn commit_vi(m: Mkt, lake: &Path) {
+/// The KR VI poll of each leader every ten seconds of the next day's
+/// session, answering `N` (no VI) — the §5-1 X-3 gate's observation,
+/// committed as the collector does.
+fn commit_vi(m: Mkt, lake: &Path, leaders: &[usize]) {
     if m.market != MarketId::Kr {
         return;
     }
     let (open, close) = session(m, date(NEXT_DAY));
     let mut rows = Vec::new();
-    let mut at = open - 10 * MINUTE;
-    while at <= close {
-        let body = json!({"rt_cd": "0", "output": {"vi_cls_code": "N", "ovtm_vi_cls_code": "N"}});
-        rows.push(parse_kr_vi(&body, &m.leader(), at).expect("an answer"));
-        at += 10 * NS;
+    for leader in leaders {
+        let mut at = open - 10 * MINUTE;
+        while at <= close {
+            let body =
+                json!({"rt_cd": "0", "output": {"vi_cls_code": "N", "ovtm_vi_cls_code": "N"}});
+            rows.push(parse_kr_vi(&body, &m.instrument(*leader), at).expect("an answer"));
+            at += 10 * NS;
+        }
     }
     let spec = SessionSpec::resolve(MarketId::Kr, NEXT_DAY, true, false).expect("session");
     let mut writer = ViWriter::new(lake, "research-run-vi");
@@ -553,10 +555,10 @@ fn commit_vi(m: Mkt, lake: &Path) {
     }
 }
 
-/// The leader's S1 partition of the next day, as the venue buckets it.
-fn s1_partition(m: Mkt) -> String {
-    quotes_partition(m.market, NEXT_DAY, &m.leader(), INTRADAY_DEFAULT_BUCKETS)
-        .expect("the leader's bucket")
+/// `instrument`'s S1 partition of the next day, as the venue buckets it.
+fn s1_partition(m: Mkt, instrument: &str) -> String {
+    quotes_partition(m.market, NEXT_DAY, instrument, INTRADAY_DEFAULT_BUCKETS)
+        .expect("the instrument's bucket")
 }
 
 /// The leader's S1 partition of the breakout day: its session's prints, one
@@ -565,14 +567,9 @@ fn s1_partition(m: Mkt) -> String {
 /// (`tests/grade_starter.rs` hands the lanes the previous session's last bar
 /// for the same reason). A backdated lake cannot seed them from `M1`
 /// history: the seed reads only generations committed before the boot.
-fn breakout_partition(m: Mkt) -> String {
-    quotes_partition(
-        m.market,
-        BREAKOUT_DAY,
-        &m.leader(),
-        INTRADAY_DEFAULT_BUCKETS,
-    )
-    .expect("the leader's bucket")
+fn breakout_partition(m: Mkt, instrument: &str) -> String {
+    quotes_partition(m.market, BREAKOUT_DAY, instrument, INTRADAY_DEFAULT_BUCKETS)
+        .expect("the instrument's bucket")
 }
 
 // ── the world ───────────────────────────────────────────────────────────────
@@ -584,16 +581,41 @@ struct World {
     config_sha256: String,
 }
 
-/// Commits the lake and writes the deployment of `m`: the daily months, the
-/// next day's prints (`after` past the first 75 minutes) and the book at
-/// every print with `ask_size` shares at the ask until the starter's minute
-/// is over, then deep.
+/// What a world varies: which instruments break out (each traded the next
+/// day on the same tape), the account's opening cash (the market's own when
+/// `None`), the tape after the first 75 minutes, and the shares at the ask
+/// through the starter's minutes.
+struct Setup<'a> {
+    leaders: &'a [usize],
+    opening: Option<i64>,
+    after: &'a [(i64, i64)],
+    ask_size: i64,
+}
+
+/// Commits the lake and writes the deployment of `m`, the leader alone.
 fn world(m: Mkt, after: &[(i64, i64)], ask_size: i64) -> World {
+    world_with(
+        m,
+        &Setup {
+            leaders: &[0],
+            opening: None,
+            after,
+            ask_size,
+        },
+    )
+}
+
+/// Commits the lake and writes the deployment of `m` under `setup`: the daily
+/// months, the `M1` history, each leader's prints of the breakout day and the
+/// next, its book at every ten seconds — `ask_size` shares at the ask through
+/// the starter's minutes, then deep — and its VI poll.
+fn world_with(m: Mkt, setup: &Setup<'_>) -> World {
+    let leaders = setup.leaders;
     let dir = Temp::new();
     let lake = dir.0.join("lake");
     std::fs::create_dir_all(&lake).expect("lake");
     let mut writer = LakeWriter::new(lake.clone(), "research-run");
-    for (partition, rows) in daily_partitions(m) {
+    for (partition, rows) in daily_partitions(m, leaders) {
         writer
             .commit(&CommitUnit {
                 partition,
@@ -602,105 +624,118 @@ fn world(m: Mkt, after: &[(i64, i64)], ask_size: i64) -> World {
             })
             .expect("a D1 month");
     }
-    commit_minutes(m, &lake);
-    let (open, _) = session(m, date(NEXT_DAY));
-    let tape = prints(after);
-    let leader = m.leader();
-    let rows: Vec<BarRow> = tape
-        .iter()
-        .map(|(minute, price)| {
-            let ts = open + minute * MINUTE;
-            lake_row(
-                m,
-                &leader,
-                ts,
-                [*price, *price + 10, *price - 10, *price, 60_000],
-                ts + NS,
-                "kis-ws",
-            )
-        })
-        .collect();
-    writer
-        .commit(&CommitUnit {
-            partition: s1_partition(m),
-            rows,
-            source_revisions: Vec::new(),
-        })
-        .expect("the prints");
-    // The breakout day's session: the base, then the breakout close.
+    commit_minutes(m, &lake, leaders);
+    let (open, close) = session(m, date(NEXT_DAY));
     let (breakout_open, _) = session(m, date(BREAKOUT_DAY));
-    let rows: Vec<BarRow> = (0..390)
-        .map(|minute| {
-            let ts = breakout_open + minute * MINUTE;
-            let price = if minute < 360 { 9_850 } else { 9_950 };
-            lake_row(
-                m,
-                &leader,
-                ts,
-                [price, price + 10, price - 10, price, 30_000],
-                ts + NS,
-                "kis-ws",
-            )
-        })
-        .collect();
-    writer
-        .commit(&CommitUnit {
-            partition: breakout_partition(m),
-            rows,
-            source_revisions: Vec::new(),
-        })
-        .expect("the breakout day's prints");
-    // The book: every ten seconds of the session, one tick wide below the
-    // last print — thin at the ask through the starter's minutes.
-    let (_, close) = session(m, date(NEXT_DAY));
-    let mut quotes = Vec::new();
-    let mut at = open;
-    while at < close {
-        let minute = (at - open) / MINUTE;
-        let price = tape
-            .iter()
-            .rev()
-            .find(|(m0, _)| *m0 <= minute)
-            .map_or(tape[0].1, |(_, p)| *p);
-        let ask = price * m.mult;
-        let size = if (0..2).contains(&minute) || (60..62).contains(&minute) {
-            ask_size
-        } else {
-            100_000
-        };
-        quotes.push(QuoteRow {
-            instrument_id: leader.clone(),
-            market: m.market.code().to_string(),
-            venue: if m.market == MarketId::Kr {
-                "KRX".into()
+    let tape = prints(setup.after);
+    let mut next_day: BTreeMap<String, Vec<BarRow>> = BTreeMap::new();
+    let mut breakout: BTreeMap<String, Vec<BarRow>> = BTreeMap::new();
+    let mut books: BTreeMap<String, Vec<QuoteRow>> = BTreeMap::new();
+    for leader in leaders {
+        let instrument = m.instrument(*leader);
+        next_day
+            .entry(s1_partition(m, &instrument))
+            .or_default()
+            .extend(tape.iter().map(|(minute, price)| {
+                let ts = open + minute * MINUTE;
+                lake_row(
+                    m,
+                    &instrument,
+                    ts,
+                    [*price, *price + 10, *price - 10, *price, 60_000],
+                    ts + NS,
+                    "kis-ws",
+                )
+            }));
+        // The breakout day's session: the base, then the breakout close.
+        breakout
+            .entry(breakout_partition(m, &instrument))
+            .or_default()
+            .extend((0..390).map(|minute| {
+                let ts = breakout_open + minute * MINUTE;
+                let price = if minute < 360 { 9_850 } else { 9_950 };
+                lake_row(
+                    m,
+                    &instrument,
+                    ts,
+                    [price, price + 10, price - 10, price, 30_000],
+                    ts + NS,
+                    "kis-ws",
+                )
+            }));
+        // The book: every ten seconds of the session, one tick wide below the
+        // last print — thin at the ask through the starter's minutes.
+        let book = books.entry(s1_partition(m, &instrument)).or_default();
+        let mut at = open;
+        while at < close {
+            let minute = (at - open) / MINUTE;
+            let price = tape
+                .iter()
+                .rev()
+                .find(|(m0, _)| *m0 <= minute)
+                .map_or(tape[0].1, |(_, p)| *p);
+            let ask = price * m.mult;
+            let size = if (0..2).contains(&minute) || (60..62).contains(&minute) {
+                setup.ask_size
             } else {
-                "NASD".into()
-            },
-            ts_ns: at,
-            occurred_at_ns: at,
-            bid_price: Some(ask - m.tick),
-            bid_size: Some(100_000),
-            ask_price: Some(ask),
-            ask_size: Some(size),
-            price_scale: Some(m.scale),
-            quality: QuoteQualityKind::Normal,
-            pit_available_at_ns: at + 50_000_000,
-            ingested_at_ns: at + 50_000_000,
-            source_id: "kis-ws".to_string(),
-            revision: 0,
-            bid_depth: None,
-            ask_depth: None,
-        });
-        at += 10 * NS;
+                100_000
+            };
+            book.push(QuoteRow {
+                instrument_id: instrument.clone(),
+                market: m.market.code().to_string(),
+                venue: if m.market == MarketId::Kr {
+                    "KRX".into()
+                } else {
+                    "NASD".into()
+                },
+                ts_ns: at,
+                occurred_at_ns: at,
+                bid_price: Some(ask - m.tick),
+                bid_size: Some(100_000),
+                ask_price: Some(ask),
+                ask_size: Some(size),
+                price_scale: Some(m.scale),
+                quality: QuoteQualityKind::Normal,
+                pit_available_at_ns: at + 50_000_000,
+                ingested_at_ns: at + 50_000_000,
+                source_id: "kis-ws".to_string(),
+                revision: 0,
+                bid_depth: None,
+                ask_depth: None,
+            });
+            at += 10 * NS;
+        }
     }
-    QuoteWriter::new(lake.clone(), "research-run")
-        .commit(&QuoteCommitUnit {
-            partition: s1_partition(m),
-            rows: quotes,
-            source_revisions: vec!["kis-ws:fixture".to_string()],
-        })
-        .expect("the book");
-    commit_vi(m, &lake);
+    let mut feeds = Vec::new();
+    for (partitions, what) in [
+        (&mut breakout, "the breakout day's prints"),
+        (&mut next_day, "the prints"),
+    ] {
+        for (partition, rows) in partitions.iter_mut() {
+            rows.sort_by(|a, b| (&a.instrument_id, a.ts_ns).cmp(&(&b.instrument_id, b.ts_ns)));
+            writer
+                .commit(&CommitUnit {
+                    partition: partition.clone(),
+                    rows: std::mem::take(rows),
+                    source_revisions: Vec::new(),
+                })
+                .expect(what);
+            feeds.push(json!({"kind": "REPLAY", "partition": partition,
+                              "route": m.route("s1"), "provider": "KIS_WS", "ingest": "ROW"}));
+        }
+    }
+    let mut quotes = QuoteWriter::new(lake.clone(), "research-run");
+    for (partition, mut rows) in books {
+        rows.sort_by(|a, b| (&a.instrument_id, a.ts_ns).cmp(&(&b.instrument_id, b.ts_ns)));
+        quotes
+            .commit(&QuoteCommitUnit {
+                partition,
+                rows,
+                source_revisions: vec!["kis-ws:fixture".to_string()],
+            })
+            .expect("the book");
+    }
+    commit_vi(m, &lake, leaders);
 
     // KR: the symbol master, the board caps and a clear designation (the §2
     // universe gate and A16), the analysis lake (the grade's references) and
@@ -757,15 +792,12 @@ fn world(m: Mkt, after: &[(i64, i64)], ask_size: i64) -> World {
         "quote_max_age_ns": 30 * NS,
         "accounts": [{
             "market": m.market.code(), "account_id": m.account,
-            "opening_cash": {"raw": m.opening, "scale": m.scale},
+            "opening_cash": {"raw": setup.opening.unwrap_or(m.opening), "scale": m.scale},
             "fee_schedule": m.fee_schedule
         }],
         "instruments": instruments,
         "runner": {
-            "feeds": [{"kind": "REPLAY", "partition": breakout_partition(m),
-                       "route": m.route("s1"), "provider": "KIS_WS", "ingest": "ROW"},
-                      {"kind": "REPLAY", "partition": s1_partition(m), "route": m.route("s1"),
-                       "provider": "KIS_WS", "ingest": "ROW"}],
+            "feeds": feeds,
             "daily_feeds": [{"market": m.market.code(), "route": m.route("d1"),
                              "provider": "LAKE_D1", "ingest": "ROW"}],
             "history": [],
@@ -1011,20 +1043,22 @@ fn lifecycle(m: Mkt, version: &str, after: &[(i64, i64)]) -> (World, Manifest, P
     (world, manifest, out)
 }
 
-/// The research vertical's acceptance on the KR plumbing package (S04
-/// 1.1.0): the leader's breakout is discovered, its starter is taken on a
-/// thin book (a partial fill), the price falls through the stop and the lot
-/// is closed by the protective exit; the run seals flat at 15:40, the trial
-/// it preregistered before the run is the one the seal recorded, its capsule
-/// is written and recorded, and the restore into a fresh directory
-/// reproduces the causal and accounting hashes.
-#[test]
-fn a_kr_lot_runs_end_to_end_and_restores_to_the_same_hashes() {
-    let m = KR;
-    // After the starter: an hour at 9,960, then a fall through every stop.
+/// After the starter: an hour at 9,960, then a fall through every stop.
+fn falling_after() -> Vec<(i64, i64)> {
     let mut after: Vec<(i64, i64)> = (75..120).map(|minute| (minute, 9_960)).collect();
     after.extend((120..390).map(|minute| (minute, 9_000)));
-    let (_world, manifest, out) = lifecycle(m, "1.1.0", &after);
+    after
+}
+
+/// `m`'s plumbing lifecycle (S04 1.1.0): the leader's breakout is
+/// discovered, its starter is taken on a thin book (a partial fill), the
+/// price falls through the stop and the lot is closed by the protective
+/// exit; the run seals flat at the window's end, the trial it preregistered
+/// before the run is the one the seal recorded, its capsule is written and
+/// recorded, and the restore into a fresh directory reproduces the causal
+/// and accounting hashes.
+fn plumbing_lifecycle(m: Mkt) {
+    let (_world, manifest, out) = lifecycle(m, "1.1.0", &falling_after());
     let detail = explain(&out);
     eprintln!("{detail}");
     let [trial] = manifest.trials.as_slice() else {
@@ -1043,6 +1077,136 @@ fn a_kr_lot_runs_end_to_end_and_restores_to_the_same_hashes() {
     assert!(
         out.join(trial.capsule.as_deref().expect("a capsule"))
             .is_file()
+    );
+    let fresh = out.with_file_name("fresh");
+    let report = research_run::restore(&out, &fresh)
+        .unwrap_or_else(|error| panic!("the restore: {error}\n{}", explain(&fresh)));
+    assert_eq!(report.reproduced, vec![trial.trial_spec_hash.clone()]);
+}
+
+/// The research vertical's acceptance on the KR plumbing package.
+#[test]
+fn a_kr_lot_runs_end_to_end_and_restores_to_the_same_hashes() {
+    plumbing_lifecycle(KR);
+}
+
+/// The same on a US account: its own calendar, money scale and fee
+/// schedule, no VI gate.
+#[test]
+fn a_us_lot_runs_end_to_end_and_restores_to_the_same_hashes() {
+    plumbing_lifecycle(US);
+}
+
+/// `(side, qty, price, fee)` raw of every fill of the run, in order.
+fn fills_of(out: &Path) -> Vec<(String, i64, i64, i64)> {
+    rows(
+        &out.join("state/execution.sqlite"),
+        "SELECT side || ' ' || qty_raw || ' ' || price_raw || ' ' || fee_raw FROM fills ORDER BY rowid",
+    )
+    .iter()
+    .map(|line| {
+        let mut fields = line.split(' ');
+        let side = fields.next().expect("a side").to_owned();
+        let mut number = || -> i64 { fields.next().expect("a field").parse().expect("a number") };
+        (side, number(), number(), number())
+    })
+    .collect()
+}
+
+/// Two leaders break out together under one KR account (`STRATEGY.md` §1:
+/// one book per market): both are discovered and their starters planned on
+/// the same ticks against one capital view — the second against what the
+/// first reserved. Whatever the planner admitted, each leader's outcome is
+/// on record (an intent, or the no-trade / refusal that stopped it), and the
+/// books balance across the two: once the lots are closed nothing stays
+/// reserved or deployed, the capital ledger's accrued fees are the fill
+/// ledger's, and its cash is the opening less every buy plus every sell less
+/// those fees. The run seals (`SUCCEEDED`) and restores to the same hashes.
+#[test]
+fn two_leaders_compete_for_one_accounts_capital_and_the_books_balance() {
+    let m = KR;
+    let second = 12;
+    let after = falling_after();
+    let world = world_with(
+        m,
+        &Setup {
+            leaders: &[0, second],
+            opening: None,
+            after: &after,
+            ask_size: 100_000,
+        },
+    );
+    let request = request(m, &world, "1.1.0");
+    let out = world.dir.0.join("out");
+    let manifest = research_run::run(&request, &out)
+        .unwrap_or_else(|error| panic!("the run: {error}\n{}", explain(&out)));
+    let detail = explain(&out);
+    eprintln!("{detail}");
+    let [trial] = manifest.trials.as_slice() else {
+        panic!("one trial: {detail}")
+    };
+    assert_eq!(trial.status, "SUCCEEDED", "{detail}");
+
+    let runtime = out.join("state/runtime.sqlite");
+    let ticks = std::fs::read_to_string(out.join("ticks.jsonl")).unwrap_or_default();
+    for leader in [m.leader(), m.instrument(second)] {
+        let candidates = rows(
+            &runtime,
+            &format!("SELECT candidate_id FROM candidate_record WHERE instrument_id = '{leader}'"),
+        );
+        assert!(!candidates.is_empty(), "{leader} is discovered: {detail}");
+        let intents = rows(
+            &out.join("state/execution.sqlite"),
+            &format!("SELECT intent_id FROM execution_intents WHERE intent_id LIKE '%{leader}%'"),
+        );
+        let refused = rows(
+            &runtime,
+            &format!(
+                "SELECT candidate_id FROM no_trade_record WHERE candidate_id LIKE '{leader}:%'"
+            ),
+        );
+        assert!(
+            !intents.is_empty() || !refused.is_empty() || ticks.contains(leader.as_str()),
+            "{leader}'s outcome is on record: {detail}"
+        );
+    }
+
+    let accounts = rows(
+        &runtime,
+        "SELECT cash_raw || ' ' || reserved_raw || ' ' || deployed_raw || ' ' || accrued_fee_raw \
+         || ' ' || opening_raw FROM execution_accounts",
+    );
+    let [account] = accounts.as_slice() else {
+        panic!("one account: {accounts:?}")
+    };
+    let values: Vec<i64> = account
+        .split(' ')
+        .map(|value| value.parse().expect("a number"))
+        .collect();
+    let (cash, reserved, deployed, accrued, opening) =
+        (values[0], values[1], values[2], values[3], values[4]);
+    let fills = fills_of(&out);
+    let bought: i64 = fills
+        .iter()
+        .filter(|fill| fill.0 == "BUY")
+        .map(|fill| fill.1 * fill.2)
+        .sum();
+    let sold: i64 = fills
+        .iter()
+        .filter(|fill| fill.0 == "SELL")
+        .map(|fill| fill.1 * fill.2)
+        .sum();
+    let fees: i64 = fills.iter().map(|fill| fill.3).sum();
+    assert!(!fills.is_empty(), "something was bought: {detail}");
+    assert_eq!((reserved, deployed), (0, 0), "every lot closed: {detail}");
+    assert_eq!(
+        accrued, fees,
+        "the capital ledger's fees are the fills': {detail}"
+    );
+    assert_eq!(
+        cash,
+        opening - bought + sold - fees,
+        "cash = opening − buys + sells − fees across both lots: {fills:?}\n{detail}"
     );
     let fresh = out.with_file_name("fresh");
     let report = research_run::restore(&out, &fresh)
@@ -1148,7 +1312,7 @@ fn a_restore_refuses_when_an_unpinned_input_moved() {
     let at = local(m, date(NEXT_DAY), 15, 35);
     QuoteWriter::new(world.lake.clone(), "research-run-again")
         .commit(&QuoteCommitUnit {
-            partition: s1_partition(m),
+            partition: s1_partition(m, &m.leader()),
             rows: vec![QuoteRow {
                 instrument_id: m.leader(),
                 market: m.market.code().to_string(),
