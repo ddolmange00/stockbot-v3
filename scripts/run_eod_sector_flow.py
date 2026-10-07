@@ -134,6 +134,22 @@ def main(argv: list[str] | None = None) -> int:
         print("no --kis-env-file — skip(업종 분류는 quote env 가 필요 — 캐시 없을 때 KIS 마스터). exit 0")
         return 0
 
+    from stockbot.shared.utils.env_loader import load_env
+
+    return refresh_sector_flow(
+        load_env(args.kis_env_file), data_date=args.date, canonical_lake=args.canonical_lake
+    )
+
+
+def refresh_sector_flow(
+    settings,
+    *,
+    data_date: str | None = None,
+    canonical_lake: str | None = None,
+    emit: Callable[[str], None] = print,
+) -> int:
+    """업종 합산 스냅샷 1회 — ``main`` 과 예약 데이터 작업(``scripts/ops/data_jobs/sector_flow.py``, 거래 이름을 뺀
+    producer 설정)이 같이 쓴다. 0 = 썼음 · 2 = 세션 미적재(covered 0, last-good 유지)."""
     # 라이브 배선은 승인 실행 지점에서만 import 한다(무env 실행이 여기까지 오지 않음).
     from stockbot.markets.kr.sources.kis_quote_feed import build_quote_client
     from stockbot.markets.kr.sources.kis_sector_master import load_or_build_taxonomy
@@ -143,18 +159,16 @@ def main(argv: list[str] | None = None) -> int:
         resolve_observe_dir,
         resolve_state_dir,
     )
-    from stockbot.shared.utils.env_loader import load_env
 
-    data_date = args.date or market_trading_date(_MARKET)
+    data_date = data_date or market_trading_date(_MARKET)
     asof = datetime.now(_KST).isoformat()
-    settings = load_env(args.kis_env_file)
     client = build_quote_client(settings)  # 무계좌 quote(KisQuoteOnlyConfig — 주문/잔고 구조적 불가)
     state_dir = resolve_state_dir(settings)
     state_dir.mkdir(parents=True, exist_ok=True)
     lock_handle = (state_dir / ".sector_flow_refresh.lock").open("a+")
     if not try_lock_exclusive(lock_handle, nonblocking=True):
         lock_handle.close()
-        print("sector_flow refresh already running — skip duplicate. exit 0")
+        emit("sector_flow refresh already running — skip duplicate. exit 0")
         return 0
     taxonomy = load_or_build_taxonomy(
         master_cache_path=kis_sector_master_cache_path(state_dir),
@@ -162,14 +176,14 @@ def main(argv: list[str] | None = None) -> int:
         client=client,
     )
     if taxonomy is None:
-        print("sector taxonomy unavailable — skip(분류 없이는 섹터 합산 불가). exit 0")
+        emit("sector taxonomy unavailable — skip(분류 없이는 섹터 합산 불가). exit 0")
         return 0
 
     from stockbot.markets.kr.sources.investor_flows_dataset import stockcore_window
 
     lake = (
-        Path(args.canonical_lake)
-        if args.canonical_lake
+        Path(canonical_lake)
+        if canonical_lake
         else resolve_observe_dir(settings).parent / "lake" / "canonical"
     )
     window = stockcore_window()(
@@ -189,14 +203,11 @@ def main(argv: list[str] | None = None) -> int:
         source_unit="KRW",
     )
     if snapshot.covered_count == 0:
-        print(
-            "sector_flow covered 0 — 기존 last-good 스냅샷 유지(빈 결과로 덮어쓰지 않음).",
-            file=sys.stderr,
-        )
+        emit(f"sector_flow {data_date} covered 0 — 기존 last-good 스냅샷 유지(빈 결과로 덮어쓰지 않음).")
         return 2
     out_path = sector_flow_snapshot_path(resolve_observe_dir(settings), market=_MARKET)
     write_json(out_path, snapshot.to_dict())
-    print(
+    emit(
         f"sector_flow {data_date}: {len(snapshot.sectors)}섹터 · "
         f"covered {snapshot.covered_count}/{snapshot.universe_count} · "
         f"fetch 실패 {len(errors)}종목 → {out_path}"

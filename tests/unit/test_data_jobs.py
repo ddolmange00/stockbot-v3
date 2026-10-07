@@ -57,6 +57,12 @@ _JOB_IMPORTS = {
     "analysis_requests": ("stockbot.shared.paths",),
     "instrument_logos": (),
     "outlook_summaries": ("stockbot.analysis.outlook_summary", "stockbot.analysis.llm_runtime"),
+    "sector_flow": (
+        "scripts.run_eod_sector_flow",
+        "stockbot.markets.kr.sources.kis_quote_feed",
+        "stockbot.markets.kr.sources.kis_sector_master",
+        "stockbot.markets.kr.sources.investor_flows_dataset",
+    ),
 }
 #: job -> a loader it runs at call time (analyze_stock / the worker / run_data_completeness)
 _JOB_LOADERS = {
@@ -202,6 +208,30 @@ def test_producer_settings_hold_no_trading_name_and_keep_the_quote_firewall(tmp_
     )
     with pytest.raises(KisConfigError):
         from_trader_quote_settings(armed)
+
+
+def test_the_sector_flow_job_hands_the_refresh_only_the_producer_view(in_process):
+    env = _env_file(in_process / "trade.env", {
+        "KIS_APP_KEY": "main-key", "KIS_ACCOUNT_NO": "12345678", "TOSS_API_KEY": "t",
+        "ENABLE_TRADING": "true", "KIS_QUOTE_APP_KEY": "q", "KIS_QUOTE_APP_SECRET": "qs",
+    })
+    seen: list = []
+
+    def refresh(settings, **kwargs):
+        seen.append((sorted(settings.keys()), kwargs["data_date"], kwargs["canonical_lake"]))
+        kwargs["emit"]("covered 0")
+        return 2
+
+    job = _load("sector_flow")
+    argv = ["--cwd", str(in_process), "--env-file", str(env), "--date", "2026-10-07"]
+    assert job.main(argv, refresh=refresh) == 2  # an unloaded session keeps last-good, retried next run
+    assert seen == [(["KIS_QUOTE_APP_KEY", "KIS_QUOTE_APP_SECRET"], "2026-10-07", "data/lake/canonical")]
+    log = next((in_process / "data" / "state" / "logs" / "sector_flow").glob("*.log"))
+    assert "[sector_flow] covered 0" in log.read_text(encoding="utf-8")
+
+    seen.clear()
+    missing = ["--cwd", str(in_process), "--env-file", str(in_process / "absent.env")]
+    assert job.main(missing, refresh=refresh) == _common.EXIT_USAGE and seen == []
 
 
 def test_the_log_never_carries_a_query_string_or_a_key_value(tmp_path):
