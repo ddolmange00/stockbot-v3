@@ -49,6 +49,17 @@ const SCORES_SCHEMA: &str = "company_analysis_scores.v1";
 const MARKET_FLOW_ROWS: usize = 20;
 /// Daily rows the flow tab carries (the latest, oldest first).
 const DAILY_ROWS: usize = 30;
+/// Sessions `investor_daily.stats` reads (the newest the dataset covers) — longer than the rows
+/// carried, so a percentile has a real sample.
+const STATS_SESSIONS: usize = 60;
+/// A percentile needs at least this many known sessions, else it is null with the reason.
+const STATS_MIN_SAMPLE: usize = 20;
+/// Groups `investor_daily.stats` covers (the desk's three lines).
+const STATS_GROUPS: [&str; 3] = ["foreign", "institution", "individual"];
+/// `investor_daily.stats.rule` — what the numbers are, in words.
+const STATS_RULE_TEXT: &str = "정본 investor_flows(LIVE, 요청 시각) 최근 세션 순매수 금액 — 연속 = 최신 세션부터 같은 방향(매수·매도) 세션 수\
+    (거래 없음·모름·방향 바뀜에서 끊김) · 5·20세션 합 = 그 세션이 모두 알려졌을 때만(거래 없음 = 0, 모름이 있으면 null) · \
+    위치 = 창 안 거래한 세션 순매수 중 최신 값 이하 비율(%) · 사실 통계, 판정 아님";
 /// Investor groups carried from a flow row (`<group>_net_qty` · `<group>_net_value`).
 const GROUPS: [&str; 7] = [
     "foreign",
@@ -814,7 +825,7 @@ fn dataset_daily(root: &Path, inst: &Instrument) -> (Value, Value, Option<String
     let window = match read_recent(
         &root.join(CANONICAL_LAKE_REL),
         &inst.symbol,
-        DAILY_ROWS,
+        STATS_SESSIONS,
         now_ns,
         FlowReadMode::Live,
     ) {
@@ -836,6 +847,9 @@ fn dataset_daily(root: &Path, inst: &Instrument) -> (Value, Value, Option<String
         .unwrap_or_default();
     let mut rows: Vec<Value> = Vec::new();
     for (date, cell) in window.sessions.iter().zip(cells).rev() {
+        if rows.len() == DAILY_ROWS {
+            break;
+        }
         match dataset_row(*date, cell) {
             Some(row) => rows.push(row),
             None if rows.is_empty() => {}
@@ -868,7 +882,125 @@ fn dataset_daily(root: &Path, inst: &Instrument) -> (Value, Value, Option<String
     let mut daily = head;
     daily["rows_total_count"] = json!(rows.len());
     daily["rows"] = Value::Array(rows);
+    daily["stats"] = flow_stats(&window.sessions, cells);
     (latest, daily, None, receipt(SourceStatus::Ok, None))
+}
+
+/// One group's net KRW of a session as read: known (a traded session's own net), not traded, or
+/// unknown (not ingested · never asked · the group missing from the row) — never folded into 0.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Net {
+    Known(i64),
+    NoTrade,
+    Unknown,
+}
+
+fn net_of(cell: &FlowCell, group: &str) -> Net {
+    match cell {
+        FlowCell::Flow(flow) => flow
+            .group(group)
+            .and_then(|g| g.net_value)
+            .map_or(Net::Unknown, Net::Known),
+        FlowCell::NoTrade => Net::NoTrade,
+        FlowCell::Unknown => Net::Unknown,
+    }
+}
+
+/// `investor_daily.stats` over the window's sessions (oldest first) — facts, not a verdict
+/// ([`STATS_RULE_TEXT`]). The desk shows them as they are; a judgement on them is another contract.
+fn flow_stats(sessions: &[NaiveDate], cells: &[FlowCell]) -> Value {
+    let n = sessions.len().min(cells.len());
+    let mut groups = Map::new();
+    for group in STATS_GROUPS {
+        let nets: Vec<Net> = cells[..n].iter().map(|c| net_of(c, group)).collect();
+        groups.insert(group.to_string(), group_stats(&nets));
+    }
+    json!({
+        "rule": STATS_RULE_TEXT,
+        "window_sessions": n,
+        "through_session": sessions.get(n.wrapping_sub(1)).map(|d| d.format("%Y-%m-%d").to_string()),
+        "value_unit": "KRW",
+        "groups": groups,
+    })
+}
+
+fn group_stats(nets: &[Net]) -> Value {
+    // Streak: from the newest session back while the sign holds.
+    let mut days = 0usize;
+    let mut side: Option<i64> = None;
+    let mut end = "WINDOW";
+    for net in nets.iter().rev() {
+        match (*net, side) {
+            (Net::Known(v), None) if v != 0 => {
+                side = Some(v.signum());
+                days = 1;
+            }
+            (Net::Known(v), Some(s)) if v.signum() == s => days += 1,
+            (Net::Known(_), _) => {
+                end = "SIGN";
+                break;
+            }
+            (Net::NoTrade, _) => {
+                end = "NO_TRADE";
+                break;
+            }
+            (Net::Unknown, _) => {
+                end = "UNKNOWN";
+                break;
+            }
+        }
+    }
+    let sum = |k: usize| -> Value {
+        if nets.len() < k {
+            return Value::Null;
+        }
+        let mut total: i64 = 0;
+        for net in &nets[nets.len() - k..] {
+            match net {
+                Net::Known(v) => total = total.saturating_add(*v),
+                Net::NoTrade => {}
+                Net::Unknown => return Value::Null,
+            }
+        }
+        json!(total)
+    };
+    let known: Vec<i64> = nets
+        .iter()
+        .filter_map(|n| match n {
+            Net::Known(v) => Some(*v),
+            _ => None,
+        })
+        .collect();
+    let newest = match nets.last() {
+        Some(Net::Known(v)) => Some(*v),
+        _ => None,
+    };
+    let (pctile, pctile_blank) = match newest {
+        None => (Value::Null, Some("최신 세션 순매수 모름 또는 거래 없음")),
+        Some(_) if known.len() < STATS_MIN_SAMPLE => (Value::Null, Some("거래한 세션이 20개 미만")),
+        Some(x) => {
+            let at_or_below = known.iter().filter(|v| **v <= x).count();
+            (
+                json!(((at_or_below as f64 / known.len() as f64) * 1000.0).round() / 10.0),
+                None,
+            )
+        }
+    };
+    let streak_side = match side {
+        Some(1) => json!("BUY"),
+        Some(-1) => json!("SELL"),
+        _ => Value::Null,
+    };
+    json!({
+        "streak_days": days,
+        "streak_side": streak_side,
+        "streak_end": end,
+        "sum_5": sum(5),
+        "sum_20": sum(20),
+        "pctile": pctile,
+        "pctile_n": known.len(),
+        "pctile_blank_reason": pctile_blank,
+    })
 }
 
 /// Reads the side files of `inst` for the overview (`scores` true) or flow tab.
@@ -994,5 +1126,74 @@ mod tests {
         assert!(why.unwrap().0.contains("r1"));
         let (h, _, why) = score_blocks(Some(&doc), Some("r1"));
         assert!(h.is_object() && why.is_none());
+    }
+}
+
+#[cfg(test)]
+mod flow_stats_tests {
+    use super::{Net, STATS_MIN_SAMPLE, group_stats};
+
+    fn known(xs: &[i64]) -> Vec<Net> {
+        xs.iter().map(|v| Net::Known(*v)).collect()
+    }
+
+    #[test]
+    fn streak_counts_same_sign_back_from_the_newest_and_names_what_ended_it() {
+        let s = group_stats(&known(&[5, -1, 3, 4, 2]));
+        assert_eq!(s["streak_days"], 3);
+        assert_eq!(s["streak_side"], "BUY");
+        assert_eq!(s["streak_end"], "SIGN");
+        let mut nets = known(&[3, 4]);
+        nets.insert(0, Net::NoTrade);
+        let s = group_stats(&nets);
+        assert_eq!(
+            (s["streak_days"].as_u64(), s["streak_end"].as_str()),
+            (Some(2), Some("NO_TRADE"))
+        );
+        let s = group_stats(&[Net::Known(-2), Net::Unknown, Net::Known(-1)]);
+        assert_eq!(
+            (
+                s["streak_days"].as_u64(),
+                s["streak_side"].as_str(),
+                s["streak_end"].as_str()
+            ),
+            (Some(1), Some("SELL"), Some("UNKNOWN"))
+        );
+        let s = group_stats(&[Net::Known(4), Net::NoTrade]);
+        assert_eq!(
+            (
+                s["streak_days"].as_u64(),
+                s["streak_side"].is_null(),
+                s["streak_end"].as_str()
+            ),
+            (Some(0), true, Some("NO_TRADE"))
+        );
+    }
+
+    #[test]
+    fn sums_are_null_when_a_session_is_unknown_and_count_no_trade_as_zero() {
+        let mut nets = known(&[1, 2, 3, 4, 5, 6]);
+        assert_eq!(group_stats(&nets)["sum_5"], 20);
+        assert!(
+            group_stats(&nets)["sum_20"].is_null(),
+            "window shorter than 20"
+        );
+        nets[3] = Net::NoTrade;
+        assert_eq!(group_stats(&nets)["sum_5"], 16);
+        nets[4] = Net::Unknown;
+        assert!(group_stats(&nets)["sum_5"].is_null());
+    }
+
+    #[test]
+    fn percentile_needs_a_sample_and_reads_the_newest_among_known_sessions() {
+        let short = group_stats(&known(&[1, 2, 3]));
+        assert!(short["pctile"].is_null());
+        assert!(short["pctile_blank_reason"].is_string());
+        let mut xs: Vec<i64> = (1..=STATS_MIN_SAMPLE as i64 * 2).collect();
+        xs.push(20);
+        let s = group_stats(&known(&xs));
+        // 21 of 41 values are <= 20 (1..=20 and the newest 20) -> 51.2%
+        assert_eq!(s["pctile_n"], 41);
+        assert_eq!(s["pctile"], 51.2);
     }
 }

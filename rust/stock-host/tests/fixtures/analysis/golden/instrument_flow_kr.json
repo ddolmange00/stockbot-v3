@@ -302,6 +302,44 @@
         ],
         "rows_total_count": 4,
         "source": "investor_flows",
+        "stats": {
+          "groups": {
+            "foreign": {
+              "pctile": null,
+              "pctile_blank_reason": "거래한 세션이 20개 미만",
+              "pctile_n": 4,
+              "streak_days": 2,
+              "streak_end": "SIGN",
+              "streak_side": "BUY",
+              "sum_20": null,
+              "sum_5": null
+            },
+            "individual": {
+              "pctile": null,
+              "pctile_blank_reason": "거래한 세션이 20개 미만",
+              "pctile_n": 4,
+              "streak_days": 2,
+              "streak_end": "SIGN",
+              "streak_side": "SELL",
+              "sum_20": null,
+              "sum_5": null
+            },
+            "institution": {
+              "pctile": null,
+              "pctile_blank_reason": "거래한 세션이 20개 미만",
+              "pctile_n": 4,
+              "streak_days": 1,
+              "streak_end": "SIGN",
+              "streak_side": "SELL",
+              "sum_20": null,
+              "sum_5": null
+            }
+          },
+          "rule": "정본 investor_flows(LIVE, 요청 시각) 최근 세션 순매수 금액 — 연속 = 최신 세션부터 같은 방향(매수·매도) 세션 수(거래 없음·모름·방향 바뀜에서 끊김) · 5·20세션 합 = 그 세션이 모두 알려졌을 때만(거래 없음 = 0, 모름이 있으면 null) · 위치 = 창 안 거래한 세션 순매수 중 최신 값 이하 비율(%) · 사실 통계, 판정 아님",
+          "through_session": "2026-09-02",
+          "value_unit": "KRW",
+          "window_sessions": 4
+        },
         "through_session": "2026-09-02",
         "value_unit": "KRW",
         "value_unit_note": null
