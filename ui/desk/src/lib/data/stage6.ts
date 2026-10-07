@@ -989,7 +989,124 @@ export interface DataHealthData {
   authority: Authority;
   sections: { export_generated_at: string | null; rows: SectionRow[] | null; counts: Readonly<Record<string, number>> | null; blank_reason: string | null };
   completeness: { dir: string; markets: Record<AccountMarket, CompletenessMarket> };
+  /** 미장 종목 마스터 일일 갱신(DAT-30, `symbols_us_daily_report.v2`) — 이 필드가 없는 옛 서버면 null. */
+  symbol_master_daily: SymbolMasterDaily | null;
   gaps: Stage6Gap[];
+}
+
+export const SYMBOL_MASTER_RESULTS = ['DRY_RUN', 'APPLIED', 'NO_CHANGE', 'GATE_HOLD'] as const;
+export type SymbolMasterResult = (typeof SYMBOL_MASTER_RESULTS)[number];
+
+export interface SymbolMasterItem {
+  kind: string;
+  ticker: string;
+  instrument: string | null;
+  venue: string | null;
+  new_ticker: string | null;
+  new_venue: string | null;
+  /** 효력일(미 동부 날짜). */
+  effective: string | null;
+  basis: string;
+  evidence: string | null;
+  closes_window: boolean | null;
+}
+
+export interface SymbolMasterReport {
+  date: string;
+  result: SymbolMasterResult;
+  generation_before: number | null;
+  generation: number | null;
+  counts: Readonly<Record<string, number>>;
+  items: SymbolMasterItem[];
+  gates: { id: number; name: string; ok: boolean; detail: string | null }[];
+  pending_absence: string[];
+  still_listed: number | null;
+  still_listed_delta: number | null;
+  disagreements: number;
+  unresolved: number;
+}
+
+export interface SymbolMasterDaily {
+  dir: string;
+  blank_reason: string | null;
+  latest: { file: string | null; blank_reason: string | null; report: SymbolMasterReport | null } | null;
+  recent: { date: string; result: SymbolMasterResult; events: number | null; generation: number | null }[];
+}
+
+function parseSymbolMasterReport(value: unknown, p: string): SymbolMasterReport | null {
+  if (value === null || value === undefined) return null;
+  const o = obj(value, p);
+  const counts = obj(has(o, 'counts', p), `${p}.counts`);
+  const strList = (v: unknown, lp: string) => (v === null || v === undefined ? [] : list(v, lp, (x, xp) => str(x, xp)));
+  return {
+    date: str(has(o, 'date', p), `${p}.date`),
+    result: oneOf(has(o, 'result', p), `${p}.result`, SYMBOL_MASTER_RESULTS),
+    generation_before: numOrNull(opt(o, 'generation_before'), `${p}.generation_before`),
+    generation: numOrNull(opt(o, 'generation'), `${p}.generation`),
+    counts: Object.fromEntries(Object.entries(counts).map(([k, v]) => [k, num(v, `${p}.counts.${k}`)])),
+    items: list(has(o, 'items', p), `${p}.items`, (v, ip) => {
+      const x = obj(v, ip);
+      return {
+        kind: str(has(x, 'kind', ip), `${ip}.kind`),
+        ticker: str(has(x, 'ticker', ip), `${ip}.ticker`),
+        instrument: strOrNull(opt(x, 'instrument'), `${ip}.instrument`),
+        venue: strOrNull(opt(x, 'venue'), `${ip}.venue`),
+        new_ticker: strOrNull(opt(x, 'new_ticker'), `${ip}.new_ticker`),
+        new_venue: strOrNull(opt(x, 'new_venue'), `${ip}.new_venue`),
+        effective: strOrNull(opt(x, 'effective'), `${ip}.effective`),
+        basis: str(has(x, 'basis', ip), `${ip}.basis`),
+        evidence: strOrNull(opt(x, 'evidence'), `${ip}.evidence`),
+        closes_window: boolOrNull(opt(x, 'closes_window'), `${ip}.closes_window`),
+      };
+    }),
+    gates: list(has(o, 'gates', p), `${p}.gates`, (v, gp) => {
+      const g = obj(v, gp);
+      const ok = has(g, 'ok', gp);
+      if (typeof ok !== 'boolean') fail(`${gp}.ok`, 'boolean', ok);
+      return {
+        id: num(has(g, 'id', gp), `${gp}.id`),
+        name: str(has(g, 'name', gp), `${gp}.name`),
+        ok,
+        detail: strOrNull(opt(g, 'detail'), `${gp}.detail`),
+      };
+    }),
+    pending_absence: strList(opt(o, 'pending_absence'), `${p}.pending_absence`),
+    still_listed: numOrNull(opt(o, 'still_listed'), `${p}.still_listed`),
+    still_listed_delta: numOrNull(opt(o, 'still_listed_delta'), `${p}.still_listed_delta`),
+    disagreements: Array.isArray(opt(o, 'disagreements')) ? (opt(o, 'disagreements') as unknown[]).length : 0,
+    unresolved: Array.isArray(opt(o, 'unresolved')) ? (opt(o, 'unresolved') as unknown[]).length : 0,
+  };
+}
+
+function parseSymbolMasterDaily(value: unknown, p: string): SymbolMasterDaily | null {
+  if (value === null || value === undefined) return null;
+  const o = obj(value, p);
+  const latest = opt(o, 'latest');
+  const lp = `${p}.latest`;
+  return {
+    dir: str(has(o, 'dir', p), `${p}.dir`),
+    blank_reason: strOrNull(has(o, 'blank_reason', p), `${p}.blank_reason`),
+    latest:
+      latest === null
+        ? null
+        : (() => {
+            const l = obj(latest, lp);
+            return {
+              file: strOrNull(opt(l, 'file'), `${lp}.file`),
+              blank_reason: strOrNull(opt(l, 'blank_reason'), `${lp}.blank_reason`),
+              report: parseSymbolMasterReport(opt(l, 'report'), `${lp}.report`),
+            };
+          })(),
+    recent: list(opt(o, 'recent') ?? [], `${p}.recent`, (v, rp) => {
+      const r = obj(v, rp);
+      return {
+        date: str(has(r, 'date', rp), `${rp}.date`),
+        result: oneOf(has(r, 'result', rp), `${rp}.result`, SYMBOL_MASTER_RESULTS),
+        events: numOrNull(opt(r, 'events'), `${rp}.events`),
+        generation: numOrNull(opt(r, 'generation'), `${rp}.generation`),
+      };
+    }),
+  };
 }
 
 export type DataHealthEnvelope = Envelope<typeof STAGE6_SCHEMA.dataHealth, DataHealthData>;
@@ -1054,6 +1171,7 @@ function parseDataHealthData(value: unknown, path: string): DataHealthData {
       dir: str(has(completeness, 'dir', `${path}.completeness`), `${path}.completeness.dir`),
       markets: perMarket(completeness, 'markets', `${path}.completeness`, parseCompletenessMarket),
     },
+    symbol_master_daily: parseSymbolMasterDaily(opt(o, 'symbol_master_daily'), `${path}.symbol_master_daily`),
     gaps: gaps(has(o, 'gaps', path), `${path}.gaps`),
   };
 }

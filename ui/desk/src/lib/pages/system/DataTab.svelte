@@ -28,6 +28,19 @@
     return row.health !== 'LIVE';
   }
 
+  /** 종목 마스터 일일 갱신(DAT-30) — 결과·종류·근거 코드의 화면 말. 판정은 작업의 결과와 관문뿐(화면은 만들지 않음). */
+  const SM_RESULT: Record<string, string> = { DRY_RUN: '시험 실행(반영 안 함)', APPLIED: '반영', NO_CHANGE: '변경 없음', GATE_HOLD: '관문 보류' };
+  const SM_KIND: Record<string, string> = { DELISTED: '상장 폐지', LISTED: '신규 상장', RENAMED: '티커 변경', VENUE_MOVED: '거래소 이동' };
+  const SM_BASIS: Record<string, string> = {
+    FILING: '공시',
+    MASSIVE: 'Massive 목록',
+    CIK_PAIR: 'CIK 짝',
+    ABSENT2D: '이틀 연속 목록 부재',
+    DIRECTORY: '거래소 종목 목록',
+    ROSTER: '상장 명단',
+    UNBACKED: '근거 없음',
+  };
+
   /** 생산자 `data_completeness` 의 조치 대상 사유(summary.actionable 과 같은 셋) — 결손 수는 이것만 센다. */
   const ACTIONABLE_REASONS = new Set(['absent_data', 'partial_fill', 'stale']);
 
@@ -291,6 +304,60 @@
         </div>
       </Section>
 
+      <Section id="sys-symbol-master" title="종목 마스터 일일 갱신 — 미장" meta={d.symbol_master_daily ? { tone: 'muted', text: d.symbol_master_daily.dir } : null}>
+        {#if !d.symbol_master_daily}
+          <ContractGap field="종목 마스터 일일 갱신" reason="이 서버 판본이 보고서를 싣지 않음(다음 릴리스)" compact />
+        {:else}
+          {@const sm = d.symbol_master_daily}
+          {@const r = sm.latest?.report ?? null}
+          {#if r}
+            {@const failed = r.gates.filter((g) => !g.ok)}
+            <p class="sm-line">
+              <span class="tnum">{r.date}</span>
+              <b class:warn={r.result === 'GATE_HOLD'}>{SM_RESULT[r.result]}</b>
+              <span class="tnum">{r.generation !== null ? `세대 ${r.generation_before ?? '—'} → ${r.generation}` : '세대 그대로'}</span>
+              <span class="tnum">변경 {r.counts.events ?? r.items.length}건{#if Object.keys(SM_KIND).some((k) => r.counts[k])} ({Object.entries(SM_KIND).filter(([k]) => r.counts[k]).map(([k, w]) => `${w} ${r.counts[k]}`).join(' · ')}){/if}</span>
+            </p>
+            {#if failed.length}
+              <ul class="rows">{#each failed as g (g.id)}<li class="warn">관문 {g.id} {g.name} — {g.detail ?? '세부 없음'}</li>{/each}</ul>
+            {/if}
+            <p class="dim tnum">
+              보류 중인 부재 {r.pending_absence.length}건 · 명단 밖 유지 {r.still_listed ?? '—'}종목{#if r.still_listed_delta !== null} ({r.still_listed_delta > 0 ? '+' : ''}{r.still_listed_delta}){/if}{#if r.disagreements} · 출처 불일치 {r.disagreements}{/if}{#if r.unresolved} · 미해결 {r.unresolved}{/if}
+            </p>
+            {#if r.items.length || r.pending_absence.length}
+              <details>
+                <summary>변경 {r.items.length}건{r.pending_absence.length ? ` · 보류 부재 ${r.pending_absence.length}건` : ''} 펼치기</summary>
+                {#if r.items.length}
+                  <div class="tbl-wrap">
+                    <table class="tbl">
+                      <thead><tr><th>종류</th><th>티커</th><th>종목 id</th><th>효력일(미 동부)</th><th>근거</th></tr></thead>
+                      <tbody>
+                        {#each r.items as it, i (`${it.kind}:${it.ticker}:${i}`)}
+                          <tr>
+                            <td>{SM_KIND[it.kind] ?? it.kind}</td>
+                            <td class="mono">{it.ticker}{#if it.new_ticker} → {it.new_ticker}{/if}{#if it.venue} <span class="dim">{it.venue}{#if it.new_venue} → {it.new_venue}{/if}</span>{/if}</td>
+                            <td class="mono">{it.instrument ?? '—'}</td>
+                            <td class="tnum">{it.effective ?? '—'}</td>
+                            <td use:tip={it.evidence}>{SM_BASIS[it.basis] ?? it.basis}</td>
+                          </tr>
+                        {/each}
+                      </tbody>
+                    </table>
+                  </div>
+                {/if}
+                {#if r.pending_absence.length}<p class="dim">보류 중인 부재 — <span class="mono">{r.pending_absence.join(' · ')}</span></p>{/if}
+              </details>
+            {/if}
+            {#if r.gates.length && !failed.length}<p class="dim">관문 {r.gates.length}개 모두 통과</p>{/if}
+          {:else}
+            <p class="blank">{sm.latest?.blank_reason ?? sm.blank_reason ?? '보고서 없음'}</p>
+          {/if}
+          {#if sm.recent.length > 1}
+            <p class="dim tnum">최근 {sm.recent.length}일 — {sm.recent.map((x) => `${x.date.slice(5)} ${SM_RESULT[x.result]}${x.events ? ` ${x.events}건` : ''}`).join(' · ')}</p>
+          {/if}
+        {/if}
+      </Section>
+
       <div class="gaps">
         {#each d.gaps as g (g.field)}<ContractGap field={g.field === 'rust_logs' ? 'Rust 서비스 로그' : g.field === 'lake_freshness' ? 'D1 신선도' : g.field} reason={g.reason} compact />{/each}
       </div>
@@ -299,6 +366,14 @@
 </TopicBody>
 
 <style>
+  .sm-line {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 14px;
+    align-items: baseline;
+    font-size: var(--fs-14);
+  }
+
   .page {
     display: grid;
     gap: var(--sp-32);

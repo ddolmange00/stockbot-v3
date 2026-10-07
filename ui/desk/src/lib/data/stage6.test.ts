@@ -97,6 +97,27 @@ describe('시스템(ui.data_health.v1 · ui.log_tail.v1) — 생산자 골든', 
     expect(d.completeness.markets.KR.report?.axes).toHaveLength(2);
   });
 
+  it('종목 마스터 일일 갱신 — 작업 보고서 그대로(결과·관문이 판정, 명단 밖 유지는 개수)', () => {
+    const sm = parseDataHealth(raw('systemData')).data.symbol_master_daily;
+    expect(sm?.dir).toBe('data/state/symbol_master/us_daily');
+    const r = sm?.latest?.report;
+    expect(r?.result).toBe('APPLIED');
+    expect([r?.generation_before, r?.generation]).toEqual([5, 6]);
+    expect(r?.items.map((i) => [i.kind, i.ticker, i.basis])).toEqual([
+      ['DELISTED', 'OLDCO', 'MASSIVE'],
+      ['LISTED', 'NEWCO', 'ROSTER'],
+    ]);
+    expect(r?.still_listed).toBe(2);
+    expect(sm?.recent.map((x) => x.result)).toEqual(['APPLIED', 'GATE_HOLD']);
+    // 옛 서버(필드 없음) = null, 모르는 결과 코드는 거부.
+    const old = raw('systemData');
+    delete old.data.symbol_master_daily;
+    expect(parseDataHealth(old).data.symbol_master_daily).toBeNull();
+    const bad = raw('systemData');
+    bad.data.symbol_master_daily.latest.report.result = 'OK';
+    expect(contractPath(() => parseDataHealth(bad))).toBe('$.data.symbol_master_daily.latest.report.result');
+  });
+
   it('D1 신선도 판정을 화면에 흘리면 거부(러너 몫)', () => {
     const r = raw('systemData');
     r.data.lake.freshness = 'FRESH';
