@@ -44,7 +44,7 @@ use stock_domain::time::Pit4;
 use crate::class::{CLASS_NAMESPACE, InstrumentClass};
 use crate::error::SymbolError;
 use crate::id::CanonicalId;
-use crate::venue::{IssuerScheme, Venue};
+use crate::venue::{IssuerScheme, SecurityScheme, Venue};
 
 symbol_enum! {
     /// What happened to a mapping.
@@ -74,6 +74,10 @@ symbol_enum! {
         Classified => "CLASSIFIED",
         /// A class statement stopped applying; the window closes.
         Declassified => "DECLASSIFIED",
+        /// A security identifier (a FIGI) was attached to an instrument.
+        SecurityMapped => "SECURITY_MAPPED",
+        /// A security identifier stopped applying to an instrument.
+        SecurityUnmapped => "SECURITY_UNMAPPED",
     }
 }
 
@@ -88,6 +92,7 @@ impl EventKind {
         match self {
             EventKind::IssuerMapped | EventKind::IssuerUnmapped => Some(RecordKind::Issuer),
             EventKind::Classified | EventKind::Declassified => Some(RecordKind::Class),
+            EventKind::SecurityMapped | EventKind::SecurityUnmapped => Some(RecordKind::Security),
             EventKind::Listed
             | EventKind::Renamed
             | EventKind::VenueAdded
@@ -122,6 +127,7 @@ impl EventKind {
                 | EventKind::Extinguished
                 | EventKind::IssuerUnmapped
                 | EventKind::Declassified
+                | EventKind::SecurityUnmapped
         )
     }
 }
@@ -135,6 +141,8 @@ symbol_enum! {
         Issuer => "ISSUER",
         /// `(INSTRUMENT_CLASS, class code)` — what kind of security it is.
         Class => "CLASS",
+        /// `(security scheme, security code)` — a FIGI.
+        Security => "SECURITY",
     }
 }
 
@@ -160,6 +168,13 @@ pub enum Alias {
         /// The stated class.
         class: InstrumentClass,
     },
+    /// A security identifier (a FIGI).
+    Security {
+        /// Registry the code belongs to.
+        scheme: SecurityScheme,
+        /// The code exactly as the registry publishes it.
+        security_code: String,
+    },
 }
 
 impl Alias {
@@ -169,6 +184,7 @@ impl Alias {
             Alias::Venue { .. } => RecordKind::Listing,
             Alias::Issuer { .. } => RecordKind::Issuer,
             Alias::Class { .. } => RecordKind::Class,
+            Alias::Security { .. } => RecordKind::Security,
         }
     }
 
@@ -179,6 +195,7 @@ impl Alias {
             Alias::Venue { venue, .. } => venue.code(),
             Alias::Issuer { scheme, .. } => scheme.code(),
             Alias::Class { .. } => CLASS_NAMESPACE,
+            Alias::Security { scheme, .. } => scheme.code(),
         }
     }
 
@@ -190,6 +207,7 @@ impl Alias {
             } => provider_symbol,
             Alias::Issuer { issuer_code, .. } => issuer_code,
             Alias::Class { class } => class.code(),
+            Alias::Security { security_code, .. } => security_code,
         }
     }
 
@@ -197,7 +215,7 @@ impl Alias {
     pub const fn venue(&self) -> Option<Venue> {
         match self {
             Alias::Venue { venue, .. } => Some(*venue),
-            Alias::Issuer { .. } | Alias::Class { .. } => None,
+            Alias::Issuer { .. } | Alias::Class { .. } | Alias::Security { .. } => None,
         }
     }
 
@@ -205,7 +223,15 @@ impl Alias {
     pub const fn class(&self) -> Option<InstrumentClass> {
         match self {
             Alias::Class { class } => Some(*class),
-            Alias::Venue { .. } | Alias::Issuer { .. } => None,
+            Alias::Venue { .. } | Alias::Issuer { .. } | Alias::Security { .. } => None,
+        }
+    }
+
+    /// Security scheme, when this is a security record.
+    pub const fn security_scheme(&self) -> Option<SecurityScheme> {
+        match self {
+            Alias::Security { scheme, .. } => Some(*scheme),
+            Alias::Venue { .. } | Alias::Issuer { .. } | Alias::Class { .. } => None,
         }
     }
 
@@ -256,6 +282,15 @@ impl Alias {
                     })?,
                 })
             }
+            RecordKind::Security => Ok(Alias::Security {
+                scheme: SecurityScheme::from_code(namespace).map_err(|_| {
+                    SymbolError::field(
+                        "namespace",
+                        format!("{namespace:?} is not a known security scheme"),
+                    )
+                })?,
+                security_code: value.to_string(),
+            }),
         }
     }
 }

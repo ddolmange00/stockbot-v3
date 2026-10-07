@@ -54,7 +54,7 @@ use crate::error::SymbolError;
 use crate::event::{Alias, EventKind, ListingEvent, RecordKind};
 use crate::id::CanonicalId;
 use crate::resolver::{Resolution, ResolveQuery, Resolver};
-use crate::venue::{IssuerScheme, Venue};
+use crate::venue::{IssuerScheme, SecurityScheme, Venue};
 
 /// One derived mapping window.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -402,6 +402,30 @@ impl SymbolMaster {
         found
     }
 
+    /// Instruments a security code (a FIGI) named at `at_ns`, sorted.
+    ///
+    /// Exactly one is the answer; none means the code is unknown at that
+    /// instant; two at one instant is a contradiction in the master that the
+    /// caller reports rather than a winner it picks — the same rule
+    /// [`SymbolMaster::instrument_classes`] keeps.
+    pub fn security_instruments(
+        &self,
+        provider_id: &str,
+        scheme: SecurityScheme,
+        security_code: &str,
+        at_ns: i64,
+    ) -> Vec<CanonicalId> {
+        let mut found: Vec<CanonicalId> = self
+            .alias_windows(provider_id, security_code)
+            .filter(|listing| listing.alias.namespace() == scheme.code())
+            .filter(|listing| listing.is_valid_at(at_ns))
+            .map(|listing| listing.instrument.clone())
+            .collect();
+        found.sort();
+        found.dedup();
+        found
+    }
+
     /// Classes `provider_id` stated for `instrument` at `at_ns`, sorted.
     ///
     /// A list for the same reason [`SymbolMaster::issuer_instruments`] is one:
@@ -581,12 +605,13 @@ enum Supersede {
 }
 
 /// Every kind that opens or reopens a window, for report vocabulary.
-pub const OPENING_KINDS: [EventKind; 5] = [
+pub const OPENING_KINDS: [EventKind; 6] = [
     EventKind::Listed,
     EventKind::VenueAdded,
     EventKind::Relisted,
     EventKind::IssuerMapped,
     EventKind::Classified,
+    EventKind::SecurityMapped,
 ];
 
 fn record_key(listing: &Listing) -> RecordKey {

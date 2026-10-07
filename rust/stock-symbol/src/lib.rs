@@ -120,7 +120,7 @@ pub use event::{Alias, EventKind, ListingEvent, ListingEventWire, NewListingEven
 pub use id::CanonicalId;
 pub use master::{Listing, Mint, SymbolMaster};
 pub use resolver::{Resolution, ResolveQuery, Resolver};
-pub use venue::{IssuerScheme, Venue};
+pub use venue::{IssuerScheme, SecurityScheme, Venue};
 
 /// Prefix of the lineage entry that says how a generation spells its ids.
 ///

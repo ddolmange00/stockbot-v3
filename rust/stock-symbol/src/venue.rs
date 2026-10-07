@@ -10,6 +10,12 @@
 //! [`IssuerScheme`] is the same idea for issuer identity: a DART `corp_code`
 //! names a company, not a tradable security, so it is an alias namespace beside
 //! the venues rather than a component of the id.
+//!
+//! [`SecurityScheme`] names **one tradable security** across its tickers and
+//! venues (a FIGI): unlike an issuer code it never covers two instruments at one
+//! instant, and unlike a ticker it survives a rename. It is still an alias with
+//! its own window, never the id — a security can trade before its FIGI is
+//! known, and the id must not split when it is learned (`plan/DAT.md` DAT-30).
 
 use stock_domain::market::MarketId;
 
@@ -76,5 +82,17 @@ symbol_enum! {
         DartCorpCode => "DART_CORP_CODE",
         /// SEC CIK — a US filer, not a security.
         SecCik => "SEC_CIK",
+    }
+}
+
+symbol_enum! {
+    /// Namespace of a security identifier.
+    pub enum SecurityScheme {
+        /// OpenFIGI share-class FIGI — one class of one issuer, across venues
+        /// and countries.
+        FigiShareClass => "FIGI_SHARE_CLASS",
+        /// OpenFIGI composite FIGI — one security in one country, across that
+        /// country's venues.
+        FigiComposite => "FIGI_COMPOSITE",
     }
 }
