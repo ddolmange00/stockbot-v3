@@ -1,9 +1,9 @@
 @echo off
 rem Second US D1 pass (lead 2026-10-07): the 07:15 KST atlas pass runs at ET 18:00-18:30 while after-hours trading is still
 rem going, so its bars are exchange-only running totals (volume ~0.64x and 52% of closes off vs the Nasdaq screener on 10-05).
-rem 20:20 KST = ET 07:20 (06:20 after DST, ~15 h after the close): the last session again, final values committed before
-rem the 21:00 US main scan (STRATEGY 12); screen_inputs US 20:45 and setup_facts US 20:50 run after it; the runner picks
-rem the new generation up within 60 s. Finality at +15 h is checked by the next 07:15 pass (no revision = final).
+rem ET 07:20 (~15 h after the close) = 20:20 KST under EDT, 21:20 KST under EST - the trigger is moved on the DST switch by
+rem scripts/ops/us_task_clock.py, with screen_inputs / setup_facts / core_screen US (ET 07:45 / 07:50 / 07:55) after it; the
+rem Rust runner's US scan is not a clock slot - it picks the new generation up within 60 s. Finality at +15 h is checked by the next 07:15 pass (no revision = final).
 rem --sessions 1 has its own progress key, so it really calls.
 rem Then the instruments the atlas roster does not hold, from the same KIS TR: the market benchmark SPY (ingest-daily US
 rem re-fetches its window every run; the runner-universe days are already present, so no stock call unless a member is
