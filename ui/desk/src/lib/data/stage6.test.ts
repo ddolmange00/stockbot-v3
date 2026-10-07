@@ -6,7 +6,7 @@ import { fixtureTopic } from '../fixtures/index';
 import { fillsOf, fracPct, holdingsOf, roundDecimal, signedAmount, amountText } from '../pages/account/view';
 import { ContractError } from './contracts';
 import { STAGE6_TOPICS, topicForWs } from './protocol';
-import { parseAccount, parseDataHealth, parseLogTail } from './stage6';
+import { packageReadinessOf, parseAccount, parseDataHealth, parseLogTail } from './stage6';
 
 // eslint 없는 테스트 전용 느슨한 모양 — 골든 복사본을 고쳐 가드가 거부하는지 본다.
 type Loose = Record<string, any>;
@@ -95,6 +95,22 @@ describe('시스템(ui.data_health.v1 · ui.log_tail.v1) — 생산자 골든', 
     // 문제 → 정상 → 퇴역 생산자의 동결 구획 순(골든의 손상·낡은 구획은 둘 다 동결 구획이라 생산자 퇴역).
     expect(d.sections.rows?.map((r) => r.health)).toEqual(['LIVE', 'RETIRED_PRODUCER', 'RETIRED_PRODUCER']);
     expect(d.completeness.markets.KR.report?.axes).toHaveLength(2);
+  });
+
+  it('패키지 준비도 — summary 그대로, 측정 안 함은 0 이 아니라 사유, 형식이 틀린 값은 null', () => {
+    expect(packageReadinessOf(null)).toBeNull();
+    expect(packageReadinessOf({ ok: 1 })).toBeNull();
+    const nm = packageReadinessOf({ package_readiness: { status: 'not_measured', reason: '옵트인 — 탐침 꺼짐', session: '2026-10-07', probe_at: null, packages: {} } });
+    expect(nm).toEqual({ status: 'not_measured', reason: '옵트인 — 탐침 꺼짐', session: '2026-10-07', probe_at: null, packages: [] });
+    const ok = packageReadinessOf({
+      package_readiness: {
+        status: 'ok', reason: null, session: '2026-10-07', probe_at: '2026-10-07T23:55:00+00:00',
+        packages: { 'S04@1.4.0': { total: 900, entry_eligible: 0, blocked: 40, awaiting_live_tape: 800, lake_ready: 800, unknown: 60, not_ready_required: ['SESSION.ACTIVITY'], degraded_optional: [] } },
+      },
+    });
+    expect(ok?.packages[0]).toEqual(['S04@1.4.0', { total: 900, entry_eligible: 0, blocked: 40, awaiting_live_tape: 800, lake_ready: 800, unknown: 60, not_ready_required: ['SESSION.ACTIVITY'], degraded_optional: [] }]);
+    const bad = packageReadinessOf({ package_readiness: { status: 'ok', packages: { X: { total: 'many' } } } });
+    expect(bad?.packages[0][1].total).toBeNull();
   });
 
   it('종목 마스터 일일 갱신 — 작업 보고서 그대로(결과·관문이 판정, 명단 밖 유지는 개수)', () => {

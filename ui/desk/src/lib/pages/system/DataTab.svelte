@@ -7,7 +7,7 @@
    */
   import { demandTopics, desk } from '../../data/client.svelte';
   import type { CompletenessAxis, SectionRow } from '../../data/stage6';
-  import { ACCOUNT_MARKETS } from '../../data/stage6';
+  import { ACCOUNT_MARKETS, packageReadinessOf } from '../../data/stage6';
   import { ago, kstStamp } from '../../format';
   import { now } from '../../now.svelte';
   import { tip } from '../../shell/tooltip.svelte';
@@ -267,6 +267,25 @@
                 <p class="dim">산출 {stamp(r.generated_at)} · 관측 세션 {r.window.sessions_observed.join(', ') || '—'} · 달력 최신 {r.window.calendar_latest_session ?? '—'}</p>
                 <p>축 {r.axes.length} · 정상 {good.length} · <span class:warn={bad.length > 0}>결손 {bad.length}</span>{#if unmeasured.length} · 측정 못 함 {unmeasured.length}{/if}{#if internal.length} · 러너 안에서 측정 {internal.length}{/if}{#if r.errors} · <span class="warn">오류 {r.errors}</span>{/if}</p>
                 {#if r.axes_without_producer.length}<p class="warn">생산자 없는 축 — <span class="mono">{r.axes_without_producer.join(', ')}</span></p>{/if}
+                {@const pr = packageReadinessOf(r.summary)}
+                {#if pr}
+                  <div class="pr">
+                    <p class="pr-h">패키지 준비도{pr.session ? ` — ${pr.session} 개장 전 판정` : ''}{#if pr.probe_at}<span class="dim"> · 탐침 {stamp(pr.probe_at)}</span>{/if}</p>
+                    {#if pr.status !== 'ok'}
+                      <p class="dim">{pr.status === 'not_measured' ? '측정 안 함' : (pr.status ?? '상태 미상')} — {pr.reason ?? '사유 미제공'}</p>
+                    {:else}
+                      {#each pr.packages as [ref, c] (ref)}
+                        <p class="tnum">
+                          <span class="mono">{ref}</span> 판독 준비 <b>{c.lake_ready ?? '—'}</b>/{c.total ?? '—'}
+                          <span class="dim">· 진입 가능 {c.entry_eligible ?? '—'} · 테이프 대기 {c.awaiting_live_tape ?? '—'} · 차단 {c.blocked ?? '—'} · 모름 {c.unknown ?? '—'}</span>
+                        </p>
+                        {#if c.not_ready_required.length}<p class="warn">필수 입력 미준비 — <span class="mono">{c.not_ready_required.join(', ')}</span></p>{/if}
+                        {#if c.degraded_optional.length}<p class="dim">선택 입력 저하 — <span class="mono">{c.degraded_optional.join(', ')}</span></p>{/if}
+                      {/each}
+                      <p class="dim">판독 준비 = 진입 가능 + 세션 테이프만 대기 — 세션 테이프가 필수인 패키지는 개장 전 진입 가능이 늘 0</p>
+                    {/if}
+                  </div>
+                {/if}
                 {#if bad.length}
                   <div class="tbl-wrap">
                     <table class="tbl">
@@ -366,6 +385,22 @@
 </TopicBody>
 
 <style>
+  .pr {
+    display: grid;
+    gap: 2px;
+    margin: 6px 0;
+    font-size: var(--fs-13);
+  }
+
+  .pr p {
+    margin: 0;
+  }
+
+  .pr-h {
+    color: var(--ink2);
+    font-weight: 500;
+  }
+
   .sm-line {
     display: flex;
     flex-wrap: wrap;

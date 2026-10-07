@@ -985,6 +985,64 @@ function parseCompletenessMarket(v: unknown, p: string): CompletenessMarket {
   };
 }
 
+/** 패키지 준비도(DAT-14, `summary.package_readiness`) — 러너 스캔 판정을 개장 전에 돌린 결과의 종목 수. */
+export interface PackageReadinessCounts {
+  total: number | null;
+  entry_eligible: number | null;
+  blocked: number | null;
+  awaiting_live_tape: number | null;
+  /** 개장 전에 판정 가능한 필수 입력이 모두 준비(진입 가능 + 세션 테이프만 대기). */
+  lake_ready: number | null;
+  unknown: number | null;
+  not_ready_required: string[];
+  degraded_optional: string[];
+}
+
+export interface PackageReadiness {
+  /** ok · not_measured(탐침 미실행 — 0 이 아님) · 그 밖은 원문. */
+  status: string | null;
+  reason: string | null;
+  session: string | null;
+  probe_at: string | null;
+  packages: [string, PackageReadinessCounts][];
+}
+
+/**
+ * 완결성 리포트 `summary` 안의 패키지 준비도 — 서버는 summary 를 통째로 옮기므로 화면에서 형식이 다른 값은 null 로 둔다
+ * (리포트 칸 전체를 깨지 않는다). 없으면 null(옛 리포트).
+ */
+export function packageReadinessOf(summary: JsonObject | null): PackageReadiness | null {
+  const pr = summary?.package_readiness;
+  if (!pr || typeof pr !== 'object' || Array.isArray(pr)) return null;
+  const o = pr as Record<string, unknown>;
+  const s = (v: unknown) => (typeof v === 'string' ? v : null);
+  const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+  const names = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+  const pk = o.packages && typeof o.packages === 'object' && !Array.isArray(o.packages) ? (o.packages as Record<string, unknown>) : {};
+  return {
+    status: s(o.status),
+    reason: s(o.reason),
+    session: s(o.session),
+    probe_at: s(o.probe_at),
+    packages: Object.entries(pk).map(([ref, v]) => {
+      const c = (v && typeof v === 'object' ? v : {}) as Record<string, unknown>;
+      return [
+        ref,
+        {
+          total: n(c.total),
+          entry_eligible: n(c.entry_eligible),
+          blocked: n(c.blocked),
+          awaiting_live_tape: n(c.awaiting_live_tape),
+          lake_ready: n(c.lake_ready),
+          unknown: n(c.unknown),
+          not_ready_required: names(c.not_ready_required),
+          degraded_optional: names(c.degraded_optional),
+        },
+      ];
+    }),
+  };
+}
+
 export interface DataHealthData {
   lake: { root: string; markets: Record<AccountMarket, LakeMarket>; freshness: null; freshness_blank_reason: string | null };
   ingest: { dir: string; markets: Record<AccountMarket, IngestMarket> };
