@@ -31,9 +31,10 @@
 //! stock-analysis verify-scores  --market KR|US --data-root <data> (every old score file in the lake; exit 2 if not)
 //!
 //! stock-analysis screen-inputs --market KR|US --data-root <data> [--as-of YYYY-MM-DD]
-//!                        [--families fund,flow,short] [--mode dry-run|commit] [--json <file>]
+//!                        [--families fund,flow,short,select] [--mode dry-run|commit] [--json <file>]
 //!                        (the screener input tags the runner had no producer for -> features
-//!                        sets scrin_fund / scrin_flow / scrin_short; observe-only, weight 0)
+//!                        sets scrin_fund / scrin_flow / scrin_short, and the KR selection-quality
+//!                        axis scrin_select, STR-30; observe-only, weight 0)
 //! stock-analysis macro-window --market KR|US --data-root <data> [--as-of-ns N] [--mode dry-run|commit]
 //!                        (STRATEGY section 9 macro event window -> MKT:<M> <m>_mkt_macro_event_window)
 //!
@@ -89,7 +90,7 @@ struct Args {
     runtime_states: Vec<PathBuf>,
     /// `tag-edge`: the run's as-of instant (UTC ns; default now).
     as_of_ns: Option<i64>,
-    /// `screen-inputs`: `fund,flow,short` (default all).
+    /// `screen-inputs`: `fund,flow,short,select` (default all).
     families: Option<String>,
     /// `screen-inputs` / `macro-window`: `commit` writes, `dry-run` (default) only counts.
     mode: String,
@@ -1180,22 +1181,25 @@ fn families_of(
             fund: true,
             flow: true,
             short: true,
+            select: true,
         });
     };
     let mut f = Families {
         fund: false,
         flow: false,
         short: false,
+        select: false,
     };
     for part in text.split(',') {
         match part.trim() {
             "fund" => f.fund = true,
             "flow" => f.flow = true,
             "short" => f.short = true,
+            "select" => f.select = true,
             other => {
                 return Err((
                     1,
-                    format!("--families: unknown family {other:?} (fund, flow, short)"),
+                    format!("--families: unknown family {other:?} (fund, flow, short, select)"),
                 ));
             }
         }

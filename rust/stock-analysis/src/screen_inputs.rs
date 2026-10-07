@@ -12,6 +12,8 @@
 //! | `scrin_short` (KR) | `short_cover` (1/0) · `short_surge` (1/0) · `short_rel_change` (STAT) | QTY/STAT | `state/krx_supply_short/short_balance/KR_short_balance_<D>.json` (KRX MDC 순보유잔고 CSV inbox, ratio %) |
 //! | `scrin_short` (KR) | `short_surge_proxy` (1/0) · `short_surge_proxy_pred` (STAT) | QTY/STAT | features `kr_loan` + `kr_ssts` (KIS daily lending `HHPST074500C0` + short sales `FHPST04830000`, `plan/DAT.md` DAT-27) |
 //! | `scrin_short` (US) | `short_cover_finra` (1/0) · `short_rel_change_finra` (STAT) — **DEGRADED** | QTY/STAT | features `us_shint` (FINRA semi-monthly short interest, shares) |
+//! | `scrin_select` (KR) | `rule_a_trend_cash` · `rule_b_high_value` (1/0) · `eligible` (1/0) · `ineligible_bits` · `session` (YYYYMMDD) · `fund_fiscal_year` · `fund_scope` (1 consolidated · 2 separate) | QTY | canonical lake KR `D1` on its view + analysis lake `fundamental_periods`, [`crate::selection`] (`STRATEGY.md` §3-2a, STR-30) |
+//! | `scrin_select` (KR) | `near_high` · `trend_tpl` · `adv20_research` · `cash_quality` · `earn_yield` · `pctile_a` · `pctile_b` | STAT | same |
 //!
 //! A tag value is `1` (the screen's `Present`) or `0` (`Absent`, decided on enough
 //! data); a row with quality `MISSING` and no value is `Unknown` — the producer looked
@@ -62,7 +64,7 @@ use crate::staging::PeriodRow;
 use crate::time::{date_label, date32, day_start_ns, market_tz, session_date};
 
 /// Rule version of this producer (sources, clocks, row layout).
-pub const SCREEN_INPUTS_RULE: &str = "screen-inputs.2026-10-06.1";
+pub const SCREEN_INPUTS_RULE: &str = "screen-inputs.2026-10-07.1";
 /// Writer identity.
 pub const WRITER_ID: &str = "stock_analysis.screen_inputs";
 /// Fundamentals set.
@@ -851,6 +853,114 @@ pub struct Families {
     pub flow: bool,
     /// `scrin_short`.
     pub short: bool,
+    /// `scrin_select` (KR only, [`crate::selection`]).
+    pub select: bool,
+}
+
+/// Calendar days of `D1` read behind the as-of date for the selection axis
+/// ([`crate::selection::HISTORY_SESSIONS`] sessions with holidays of room).
+pub const SELECT_LOOKBACK_DAYS: i64 = 480;
+
+/// The `scrin_select` rows (KR): the selection-quality axis at the last market session on or
+/// before the as-of date ([`crate::selection`] — the research's definitions; a rule is
+/// `Unknown` outside the population or without its financial input).
+///
+/// # Errors
+///
+/// An unreadable `D1` partition or corporate-action basis.
+pub fn select_rows(
+    roots: &Roots,
+    periods: &[PeriodRow],
+    clock: Clock,
+    resolve: &dyn Fn(&str, i64) -> Option<String>,
+    report: &mut Report,
+) -> Result<Vec<OwnedFeature>> {
+    use crate::selection::{self as sel, SET_SELECT};
+    let end = crate::time::date_of(clock.as_of).ok_or_else(|| invalid("as-of out of range"))?;
+    let start = end - chrono::Duration::days(SELECT_LOOKBACK_DAYS);
+    let read = crate::daily_view::read_daily_panel(
+        &roots.canonical,
+        MarketId::Kr,
+        start,
+        end,
+        None,
+        Some(clock.cutoff_ns),
+    )?;
+    let (lanes, refused) =
+        crate::daily_view::view_series(&roots.canonical, MarketId::Kr, &read, clock.cutoff_ns)?;
+    if !refused.is_empty() {
+        report
+            .notes
+            .push(format!("select: {} lanes the view refused", refused.len()));
+    }
+    let mut by_ticker: BTreeMap<String, Vec<&PeriodRow>> = BTreeMap::new();
+    for row in periods {
+        by_ticker
+            .entry(row.instrument_id.clone())
+            .or_default()
+            .push(row);
+    }
+    let Some((session, judged)) = sel::judge(&lanes, &by_ticker, clock.as_of, clock.cutoff_ns)
+    else {
+        report
+            .notes
+            .push("select: no market session on or before the as-of date — no rows".to_string());
+        return Ok(Vec::new());
+    };
+    let eligible = judged.iter().filter(|j| j.ineligible_bits == 0).count();
+    report.notes.push(format!(
+        "select: session {session} · lanes {} · eligible {eligible}",
+        judged.len()
+    ));
+    let session_key = i64::from(
+        session
+            .format("%Y%m%d")
+            .to_string()
+            .parse::<i32>()
+            .unwrap_or(0),
+    );
+    let mut rows = Vec::new();
+    for j in &judged {
+        let Some(id) = resolve(&j.id, clock.cutoff_ns) else {
+            report.unresolved.insert(j.id.clone());
+            continue;
+        };
+        let mut emit = Emit {
+            id: &id,
+            set: SET_SELECT,
+            clock,
+            quality: "HEALTHY",
+            rows: &mut rows,
+        };
+        emit.qty("session", session_key);
+        emit.qty("eligible", i64::from(j.ineligible_bits == 0));
+        emit.qty("ineligible_bits", j.ineligible_bits);
+        emit.stat("near_high", j.technical.near_high);
+        emit.stat("trend_tpl", j.technical.trend_tpl);
+        emit.stat("adv20_research", j.technical.adv20_research);
+        emit.stat("cash_quality", j.cash_quality);
+        emit.stat("earn_yield", j.earn_yield);
+        if let Some(a) = &j.annual {
+            emit.qty("fund_fiscal_year", i64::from(a.fiscal_year));
+            emit.qty("fund_scope", if a.scope == "CONSOLIDATED" { 1 } else { 2 });
+        }
+        let verdict = |rule: Option<bool>, input: Option<f64>| match (j.ineligible_bits, rule) {
+            (0, Some(present)) => TagVerdict::decided(present),
+            (0, None) if j.annual.is_none() => TagVerdict::unknown("no_annual_statement"),
+            (0, None) if input.is_none() => TagVerdict::unknown("financial_input_missing"),
+            (0, None) => TagVerdict::unknown("no_score"),
+            _ => TagVerdict::unknown("outside_population"),
+        };
+        emit.stat("pctile_a", j.pctile_a);
+        emit.tag(
+            report,
+            "rule_a_trend_cash",
+            verdict(j.rule_a, j.cash_quality),
+        );
+        emit.stat("pctile_b", j.pctile_b);
+        emit.tag(report, "rule_b_high_value", verdict(j.rule_b, j.earn_yield));
+    }
+    Ok(rows)
 }
 
 /// Produces and (unless `dry_run`) commits the sets of `market` at `clock`.
@@ -878,12 +988,18 @@ pub fn run(
             clock.cutoff_ns
         ),
     ];
-    if families.fund {
+    if families.fund || (families.select && market_id == MarketId::Kr) {
         let periods = read_periods(&roots.analysis, market)?;
         lineage.push(format!(
             "input:analysis/fundamental_periods/market={market}"
         ));
-        rows.extend(fund_rows(&periods, clock, resolve, &mut report));
+        if families.fund {
+            rows.extend(fund_rows(&periods, clock, resolve, &mut report));
+        }
+        if families.select && market_id == MarketId::Kr {
+            lineage.push("input:canonical/bars/market=KR/tf=D1:view".to_string());
+            rows.extend(select_rows(roots, &periods, clock, resolve, &mut report)?);
+        }
     }
     if families.flow && market_id == MarketId::Kr {
         let dir = roots.state.join("acc_inputs").join("KR");

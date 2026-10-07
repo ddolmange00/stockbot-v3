@@ -20,7 +20,6 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use arrow::array::{Array, Int64Array, StringArray, UInt8Array, UInt32Array};
 use chrono::NaiveDate;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -32,25 +31,19 @@ use stock_analysis::market_breadth::{
 };
 use stock_analysis::time::date32;
 use stock_data::bar::Bar;
-use stock_data::bars_ingest::panel::{
-    DailyPanel, DailyPanelBuilder, PanelRow, rescale, ticks_to_f64,
-};
+use stock_data::bars_ingest::panel::{DailyPanel, rescale, ticks_to_f64};
 use stock_data::breadth::{
     BreadthField, BreadthInternalsAccumulator, BreadthInternalsParams, CaJump, log_return_jump,
 };
 use stock_data::calendar::market_tz;
 use stock_data::market_breadth::{MarketBreadthParams, MarketBreadthSnapshot};
 use stock_data::official_value::with_official_value;
-use stock_domain::arrow_schema::Timeframe;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::Fixed;
 use stock_lake::d1_session::SessionReport;
 use stock_lake::daily_values::DailyValueBook;
-use stock_lake::layout;
 
-use crate::bars_io::{
-    DATASET, bars_partition_of, kernel_err, lake_err, read_d1_view, sessions_dict, typed,
-};
+use crate::bars_io::sessions_dict;
 
 fn date_of(text: &str, what: &str) -> PyResult<NaiveDate> {
     NaiveDate::parse_from_str(text, "%Y-%m-%d")
@@ -71,7 +64,7 @@ type PanelRead = (DailyPanel, Vec<(String, u64)>, SessionReport);
 /// Reads the `D1` month partitions `start..=end` touches into a panel. A partition with
 /// quarantined files is refused (a short history read as whole would be a false fact). Each
 /// partition is read one bar per instrument and session as of `known_at_ns`
-/// ([`read_d1_view`]); what that dropped comes back third.
+/// (`stock_analysis::daily_view::read_daily_panel`); what that dropped comes back third.
 fn read_panel(
     py: Python<'_>,
     root: &str,
@@ -88,64 +81,20 @@ fn read_panel(
     }
     let market_id =
         MarketId::from_code(market).map_err(|err| PyValueError::new_err(err.to_string()))?;
-    let mut builder = DailyPanelBuilder::new(market_tz(market_id), start, end, wanted, known_at_ns);
-    let root_path = Path::new(root);
-    let mut generations = Vec::new();
-    let mut sessions = SessionReport::default();
-    for month in DailyPanelBuilder::month_starts(start, end) {
-        let partition = bars_partition_of(market_id, Timeframe::D1, &month.to_string())?;
-        let dir = layout::partition_dir(root_path, DATASET, &partition).map_err(lake_err)?;
-        if py
-            .detach(|| layout::read_current(&dir))
-            .map_err(lake_err)?
-            .is_none()
-        {
-            continue;
-        }
-        let (read, split) = read_d1_view(py, root_path, &partition, known_at_ns)?;
-        if !read.quarantined.is_empty() {
-            return Err(PyRuntimeError::new_err(format!(
-                "bars {partition} generation {} 에 격리된 파일이 있다 — 짧아진 이력을 온전한 것으로 읽지 않는다",
-                read.generation
-            )));
-        }
-        sessions.absorb(split);
-        builder
-            .add_lineage(&read.source_revisions)
-            .map_err(kernel_err)?;
-        for batch in &read.batches {
-            let instrument = typed::<StringArray>(batch, "instrument_id")?;
-            let ts = typed::<Int64Array>(batch, "ts_ns")?;
-            let open = typed::<Int64Array>(batch, "open")?;
-            let high = typed::<Int64Array>(batch, "high")?;
-            let low = typed::<Int64Array>(batch, "low")?;
-            let close = typed::<Int64Array>(batch, "close")?;
-            let scale = typed::<UInt8Array>(batch, "price_scale")?;
-            let volume = typed::<Int64Array>(batch, "volume")?;
-            let turnover = typed::<Int64Array>(batch, "turnover")?;
-            let pit = typed::<Int64Array>(batch, "pit_available_at_ns")?;
-            let source = typed::<StringArray>(batch, "source_id")?;
-            let revision = typed::<UInt32Array>(batch, "revision")?;
-            for i in 0..batch.num_rows() {
-                builder.add_row(PanelRow {
-                    instrument_id: instrument.value(i),
-                    ts_ns: ts.value(i),
-                    open: open.value(i),
-                    high: high.value(i),
-                    low: low.value(i),
-                    close: close.value(i),
-                    price_scale: scale.value(i),
-                    volume: volume.value(i),
-                    turnover: (!turnover.is_null(i)).then(|| turnover.value(i)),
-                    pit_available_at_ns: pit.value(i),
-                    source_id: source.value(i),
-                    revision: i64::from(revision.value(i)),
-                });
-            }
-        }
-        generations.push((partition, read.generation));
-    }
-    Ok((builder.finish(), generations, sessions))
+    // One reader for Python and the Rust producers (`stock_analysis::daily_view`).
+    let read = py
+        .detach(|| {
+            stock_analysis::daily_view::read_daily_panel(
+                Path::new(root),
+                market_id,
+                start,
+                end,
+                wanted,
+                known_at_ns,
+            )
+        })
+        .map_err(analysis_err)?;
+    Ok((read.panel, read.generations, read.sessions))
 }
 
 fn common_dict<'py>(

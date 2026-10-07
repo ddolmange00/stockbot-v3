@@ -105,6 +105,18 @@
   - 인수: ① 연구 패널의 한 기준일 단면과 생산자 출력의 규칙 판정 일치(골든) ② 재무 없음 = Unknown(0 아님), 공개일 뒤 값 미사용 fixture
     ③ 아침 연쇄 뒤 태그 행 존재 ④ tag edge 에 두 태그가 따로 잡힘. 승격(가중)은 §11 기준을 넘은 뒤 대표님 확인.
   - 나눔: Rust 생산자·러너 태그는 리드 배정(stock-analysis·stock-strategy·stock-host), 연구 정의·골든 표본은 세션 35.
+  - **생산자 완료(세션 35, 2026-10-07)** — `stock-analysis screen-inputs` 가족 `select`(기본 켜짐, KR), features 세트 `scrin_select`:
+    QTY `rule_a_trend_cash` · `rule_b_high_value`(1/0, 모집단 밖·재무 입력 없음 = MISSING) · `eligible`(1/0) · `ineligible_bits`
+    (1 그 세션 봉 없음 · 2 종가 < ₩1,000 · 4 `adv20_research` < ₩10억 · 8 한 구간 252세션 미달·단절 · 16 기술 지표 8개 중 계산 불가) ·
+    `session`(판정한 D1 세션 YYYYMMDD) · `fund_fiscal_year` · `fund_scope`(1 연결 · 2 별도 대체) / STAT `near_high` · `trend_tpl` ·
+    `adv20_research` · `cash_quality` · `earn_yield` · `pctile_a` · `pctile_b`(점수 내림차순 백분위, 낮을수록 좋음).
+    **`adv20_research` ≠ 러너의 유동성 하한 입력** — 연구 정의(봉의 저장 거래대금, 없으면 뷰의 종가 × 거래량) 그대로라 모집단이
+    연구와 같다. 러너 하한은 `daily_values` 공식 값으로 빈 거래대금을 채운다(DAT-28) — 다음 사전등록이 공식 값으로 재측정하면
+    바꾼다. 재무 = DAT-11 규칙(공개일 ≤ D1 세션, 가장 새 사업연도 → 가장 늦은 접수, 두 API 행 칸별 합침, 연결 우선).
+    D1 = 연구와 같은 읽기(`stock_analysis::daily_view::read_daily_panel` — `stockcore.bars_view_panel` 이 같은 함수를 부른다).
+    골든(`scripts/research/acc_selection_golden.py`, 306ef0fe, 기준일 2023-08-31): 단면 1,072종목 규칙 판정·백분위 연구와 일치
+    (ⓐ 98 · ⓑ 88), 8종목 기술 지표 일치(f32 허용오차), 옛 연도 정정이 새 연도를 밀어내지 않음·두 API 합침 고정.
+    남음(리드 배정): 러너 후보 태그(stock-strategy·stock-host 등록, 자기 FDR 가족) · 데스크 표시.
 
 ## 검수 반영 — S04 실배선과 교체 연구 (2026-10-01)
 

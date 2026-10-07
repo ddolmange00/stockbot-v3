@@ -471,6 +471,7 @@ fn run_commits_merges_and_reobserves() {
         fund: true,
         flow: true,
         short: true,
+        select: false,
     };
     let clock = Clock::new("KR", None, now).unwrap();
     let dry = si::run("KR", &roots, clock, families, &resolve, true).unwrap();
