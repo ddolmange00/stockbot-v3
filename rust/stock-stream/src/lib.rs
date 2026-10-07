@@ -70,6 +70,7 @@ pub mod error;
 pub mod facts;
 pub mod hot;
 pub mod hot_demand;
+pub mod lake_gc;
 pub mod live;
 pub mod pipeline;
 pub mod quotes;

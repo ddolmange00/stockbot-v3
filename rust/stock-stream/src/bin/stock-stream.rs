@@ -65,6 +65,24 @@
 //! one JSON line a second: calls so far, and per instrument its state, the
 //! milliseconds from the demand to its first price, and the cached minutes by
 //! session. The cache it fills is `<state-dir>/live_view.v1.sqlite`.
+//!
+//! # Lake gc sweep
+//!
+//! ```text
+//! stock-stream --lake-gc --lake-root <lake> [--dataset <name|all>] [--older-than-days <n>]
+//!              [--runtime-db <runtime.sqlite>] [--dry-run | --apply]
+//! ```
+//!
+//! The superseded generations of the collector's own partitions
+//! (`stock_stream::lake_gc`) — what a serving collector collects for its
+//! session, for every session in the lake: the history from before the
+//! collector collected anything, and sessions whose collector stopped before
+//! its last pass. No KIS credential is read. **A dry run is the default**: it
+//! takes no lock and opens `runtime.sqlite` read only, and prints, per dataset,
+//! market and date and then per dataset and market, the partitions, the
+//! generations and bytes that would go, what is kept and why, and what an
+//! absent pin entry holds back. `--apply` deletes exactly that selection
+//! (re-made under the locks at the time of the apply).
 
 #![forbid(unsafe_code)]
 
@@ -84,6 +102,7 @@ use stock_stream::collector::{
 use stock_stream::config::{EnvFile, SessionSpec, StreamCredentials};
 use stock_stream::error::StreamError;
 use stock_stream::hot::{HotConfig, HotSet, UsVenue};
+use stock_stream::lake_gc;
 use stock_stream::live::watch::{DEFAULT_LIVE_RATE_PER_SEC, LiveCalendars, LiveConfig, LiveWatch};
 use stock_stream::live::{LiveReader, UiDemandDocument, UiDemandEntry};
 use stock_stream::pipeline::{LakeWriter, Pipeline, PipelineConfig};
@@ -129,11 +148,21 @@ supervised (stockctl), every session of every market until stopped:
   --token-cache-dir <p>  directory of the shared KIS token cache (the Python quote client's)
   --live-rate <n>        the desk live view's REST calls per second at most (default 3)
   --no-live              no desk live view (ui_demand.v1 is not read, no live_view.v1 cache)
+  --runtime-db <path>    the runtime's runtime.sqlite, the lake pin authority: lake gc of the
+                         session's bars (S1) and bars_rest partitions; without it only quotes,
+                         bars_rest_ext and vi_state are collected
 
 REST probe (no websocket):
   stock-stream --rest-probe --env-file <path> --market <KR|US> --symbols <a,b,c>
                [--ws <a,b>] [--cycles <n>] [--rest-rate <n>] [--token-cache-dir <p>]
                [--lake-root <isolated lake>] [--session-date <date>]
+
+lake gc sweep (no KIS; dry run unless --apply):
+  stock-stream --lake-gc --lake-root <lake> [--dataset <quotes|bars|bars_rest|bars_rest_ext|vi_state|all>]
+               [--older-than-days <n>] [--runtime-db <runtime.sqlite>] [--dry-run | --apply]
+  --older-than-days <n>  only sessions dated n or more days before today (market-local; default 0)
+  --runtime-db <path>    the runtime's runtime.sqlite: trial pins of bars (S1) and bars_rest;
+                         without it those two datasets are skipped
 
 live probe (no websocket, no lake; the desk live view alone):
   stock-stream --live-probe --env-file <path> --state-dir <isolated dir>
@@ -280,11 +309,13 @@ fn supervised_options(argv: Vec<String>) -> Result<CollectorOptions, StreamError
         token_cache_dir: None,
     });
     let mut live_rate = DEFAULT_LIVE_RATE_PER_SEC;
+    let mut runtime_db: Option<PathBuf> = None;
     while let Some(flag) = iter.next() {
         match flag.as_str() {
             "--dry-run" => dry_run = true,
             "--quotes" => quotes = true,
             "--rest-tape" => rest_tape = true,
+            "--runtime-db" => runtime_db = Some(PathBuf::from(value(&mut iter, "--runtime-db")?)),
             "--no-live" => live = None,
             "--rest-rate" => rest.rate_per_sec = rest_rate(&value(&mut iter, "--rest-rate")?)?,
             "--live-rate" => live_rate = rest_rate(&value(&mut iter, "--live-rate")?)?,
@@ -354,7 +385,156 @@ fn supervised_options(argv: Vec<String>) -> Result<CollectorOptions, StreamError
         dry_run,
         rest_tape: rest_tape.then_some(rest),
         live,
+        runtime_db,
     })
+}
+
+/// `stock-stream --lake-gc …` (module doc, "Lake gc sweep").
+fn lake_gc_sweep(argv: Vec<String>) -> Result<(), StreamError> {
+    let mut lake_root: Option<PathBuf> = None;
+    let mut runtime_db: Option<PathBuf> = None;
+    let mut dataset = "all".to_string();
+    let mut older_than_days = 0_u32;
+    let mut dry_run = false;
+    let mut apply = false;
+    let mut iter = argv.into_iter().skip(1);
+    while let Some(flag) = iter.next() {
+        match flag.as_str() {
+            "--lake-gc" => {}
+            "--dry-run" => dry_run = true,
+            "--apply" => apply = true,
+            "--lake-root" => lake_root = Some(PathBuf::from(value(&mut iter, "--lake-root")?)),
+            "--runtime-db" => runtime_db = Some(PathBuf::from(value(&mut iter, "--runtime-db")?)),
+            "--dataset" => dataset = value(&mut iter, "--dataset")?,
+            "--older-than-days" => {
+                older_than_days = value(&mut iter, "--older-than-days")?
+                    .trim()
+                    .parse()
+                    .map_err(|_| StreamError::Config {
+                        field: "--older-than-days",
+                        reason: "is not a day count".to_string(),
+                    })?;
+            }
+            other => {
+                return Err(StreamError::Config {
+                    field: "argument",
+                    reason: format!("unknown flag {other:?}"),
+                });
+            }
+        }
+    }
+    if dry_run && apply {
+        return Err(StreamError::Config {
+            field: "--apply",
+            reason: "and --dry-run name opposite modes".to_string(),
+        });
+    }
+    let root = lake_root.ok_or(StreamError::Config {
+        field: "--lake-root",
+        reason: "is required".to_string(),
+    })?;
+    if !root.is_dir() {
+        return Err(StreamError::Config {
+            field: "--lake-root",
+            reason: format!("{} is not a directory", root.display()),
+        });
+    }
+    let datasets: Vec<lake_gc::StreamDataset> = if dataset == "all" {
+        lake_gc::STREAM_DATASETS.to_vec()
+    } else {
+        vec![
+            lake_gc::stream_dataset(&dataset).ok_or_else(|| StreamError::Config {
+                field: "--dataset",
+                reason: format!(
+                    "{dataset:?} is not a collector dataset ({}) or all",
+                    lake_gc::STREAM_DATASETS
+                        .iter()
+                        .map(|d| d.name)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            })?,
+        ]
+    };
+    let mode = if apply {
+        lake_gc::GcMode::Apply
+    } else {
+        lake_gc::GcMode::Plan
+    };
+    let authority = runtime_db.map_or(
+        lake_gc::PinAuthority::Absent,
+        lake_gc::PinAuthority::Runtime,
+    );
+    let now_ns = wall_clock_ns()?;
+    let partitions = lake_gc::lake_partitions(&root, &datasets, older_than_days, now_ns)?;
+    tracing::info!(
+        mode = ?mode,
+        partitions = partitions.len(),
+        older_than_days,
+        "lake gc sweep"
+    );
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let results = lake_gc::run_pass(&root, &partitions, now_ns, &authority, mode, &cancel);
+    let mode_code = if apply { "APPLY" } else { "DRY_RUN" };
+    let mut by_date: BTreeMap<(&'static str, String, String), lake_gc::GcTotals> = BTreeMap::new();
+    for (part, outcome) in &results {
+        by_date
+            .entry((part.dataset.name, part.market.clone(), part.date.clone()))
+            .or_default()
+            .add(outcome);
+    }
+    for ((dataset, market, date), total) in &by_date {
+        print_totals(
+            mode_code,
+            "date",
+            serde_json::json!({"dataset": dataset, "market": market, "date": date}),
+            total,
+        );
+    }
+    let mut grand = lake_gc::GcTotals::default();
+    for ((dataset, market), total) in lake_gc::totals_by_dataset_market(&results) {
+        print_totals(
+            mode_code,
+            "dataset_market",
+            serde_json::json!({"dataset": dataset, "market": market}),
+            &total,
+        );
+        grand.merge(&total);
+    }
+    print_totals(mode_code, "total", serde_json::json!({}), &grand);
+    Ok(())
+}
+
+/// One JSON line of sweep totals on stdout, `key`'s fields first.
+fn print_totals(mode: &str, scope: &str, key: serde_json::Value, total: &lake_gc::GcTotals) {
+    let mut row = key;
+    if let Some(row) = row.as_object_mut() {
+        for (name, value) in [
+            ("mode", serde_json::json!(mode)),
+            ("scope", serde_json::json!(scope)),
+            ("partitions", serde_json::json!(total.partitions)),
+            ("generations", serde_json::json!(total.generations)),
+            ("bytes", serde_json::json!(total.bytes)),
+            (
+                "retained_in_grace",
+                serde_json::json!(total.retained_in_grace),
+            ),
+            ("retained_pinned", serde_json::json!(total.retained_pinned)),
+            ("retained_other", serde_json::json!(total.retained_other)),
+            (
+                "blocked_by_absent_pin_entry_generations",
+                serde_json::json!(total.blocked_generations),
+            ),
+            (
+                "blocked_by_absent_pin_entry_bytes",
+                serde_json::json!(total.blocked_bytes),
+            ),
+            ("skipped", serde_json::json!(total.skipped)),
+        ] {
+            row.insert(name.to_string(), value);
+        }
+    }
+    println!("{row}");
 }
 
 fn rest_rate(raw: &str) -> Result<u32, StreamError> {
@@ -750,7 +930,10 @@ async fn main() -> ExitCode {
     let supervised = argv.get(1).is_some_and(|first| !first.starts_with('-'));
     let probe = argv.iter().any(|arg| arg == "--rest-probe");
     let live_probe_mode = argv.iter().any(|arg| arg == "--live-probe");
-    let result = if live_probe_mode {
+    let lake_gc_mode = argv.iter().any(|arg| arg == "--lake-gc");
+    let result = if lake_gc_mode {
+        lake_gc_sweep(argv)
+    } else if live_probe_mode {
         live_probe(argv).await
     } else if probe {
         rest_probe(argv).await

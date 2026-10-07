@@ -79,9 +79,31 @@
 //! open position did not fit under the cap. The snapshot also lists, per
 //! demanded instrument, whether it is subscribed and if not why — what does
 //! not fit is recorded, never dropped in silence.
+//!
+//! # Lake gc
+//!
+//! Every commit is a snapshot generation of its partition's day, so the
+//! superseded ones are collected (`crate::lake_gc`, which owns the rules, the
+//! grace values and the lock budget) for the session being served:
+//!
+//! * in the window, a pass over that market and date every
+//!   `lake_gc::GC_PASS_INTERVAL` (2 min);
+//! * after the window, a close pass, and once every grace has run out
+//!   (`lake_gc::POST_SESSION_GC_DELAY_NS` after the close) the last one —
+//!   both queued and started from the idle loop.
+//!
+//! A pass is a blocking-thread task the event loop never awaits, one at a
+//! time, so a slow pass delays the next pass, never a commit or a `HEALTH`
+//! answer. A stop cancels it at its next chunk and waits at most
+//! [`GC_STOP_WAIT`]. The trial-pinned datasets are collected only with
+//! `--runtime-db`. Other dates are not this process's: a session whose last
+//! pass a restart lost, and the history from before gc existed, are the
+//! operator's `stock-stream --lake-gc … --apply`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -96,6 +118,7 @@ use crate::config::{EnvFile, SessionSpec, StreamCredentials};
 use crate::error::StreamError;
 use crate::hot::{HotConfig, HotSet, HotUpdate, UsVenue, is_krx_short_code};
 use crate::hot_demand::{HOT_DEMAND_STALE_NS, HotDemandDocument};
+use crate::lake_gc::{self, PinAuthority};
 use crate::live::demand::{UiDemandDocument, UiWatch};
 use crate::live::watch::{LiveCalendars, LiveConfig, LiveInput, LiveView};
 use crate::pipeline::{CommitUnit, LakeWriter, Pipeline, PipelineConfig};
@@ -136,6 +159,10 @@ pub const REFUSAL_HOLD_NS: i64 = 5 * 60 * 1_000_000_000;
 pub const REPORT_INTERVAL: Duration = Duration::from_secs(10);
 /// Between windows, how often the snapshot is re-checked for the live view.
 pub const LIVE_PUBLISH_IDLE: Duration = Duration::from_secs(5);
+/// On a stop, how long a running lake gc pass is waited for. It ends at its
+/// next chunk (`lake_gc::MAX_COLLECT_PER_LOCK` renames and removals, about a
+/// second); the supervisor's own stop timeout is 120 s.
+pub const GC_STOP_WAIT: Duration = Duration::from_secs(30);
 
 // ── control ─────────────────────────────────────────────────────────────────
 
@@ -605,6 +632,10 @@ pub struct CollectorOptions {
     /// The desk's live view (module doc, "The desk") and its REST client;
     /// `None` = off (`--no-live`).
     pub live: Option<RestConfig>,
+    /// The runtime's `runtime.sqlite`, the lake pin authority
+    /// (`crate::lake_gc`). `None` = the trial-pinned datasets (`bars` S1,
+    /// `bars_rest`) are not collected; the others are.
+    pub runtime_db: Option<PathBuf>,
 }
 
 /// How a window ended.
@@ -677,6 +708,21 @@ struct Collector {
     ui_forwarded: BTreeMap<String, i64>,
     /// When prints were last forwarded.
     ui_forwarded_at: Option<tokio::time::Instant>,
+    /// Lake gc passes still due for sessions this process served (module
+    /// doc, "Lake gc"), started in due order when no pass is running.
+    gc_pending: Vec<PendingGc>,
+    /// The lake gc pass running on a blocking thread, if any.
+    gc_task: Option<tokio::task::JoinHandle<()>>,
+    /// Set on a stop: a running pass ends at its next chunk.
+    gc_cancel: Arc<AtomicBool>,
+}
+
+/// A lake gc pass due for a served session.
+struct PendingGc {
+    market: MarketId,
+    date: String,
+    due_ns: i64,
+    stage: &'static str,
 }
 
 /// The running live watch.
@@ -1257,6 +1303,81 @@ impl Collector {
         self.feed_stale = trading && matches!(pipeline.sequence_state(), SeqState::Stale { .. });
     }
 
+    /// The pin authority lake gc consults (`crate::lake_gc`).
+    fn gc_authority(&self) -> PinAuthority {
+        self.options
+            .runtime_db
+            .clone()
+            .map_or(PinAuthority::Absent, PinAuthority::Runtime)
+    }
+
+    /// The lake root gc runs on: none in a dry run.
+    fn gc_root(&self) -> Option<PathBuf> {
+        match (&self.options.lake_root, self.options.dry_run) {
+            (Some(root), false) => Some(root.clone()),
+            _ => None,
+        }
+    }
+
+    /// Whether no lake gc pass is running.
+    fn gc_idle(&self) -> bool {
+        self.gc_task
+            .as_ref()
+            .is_none_or(tokio::task::JoinHandle::is_finished)
+    }
+
+    /// Starts a pass over `market`'s `date` partitions unless one is running.
+    /// Never waits: the pass is a blocking-thread task the event loop does not
+    /// await (module doc, "Lake gc").
+    fn start_gc(&mut self, market: MarketId, date: String, stage: &'static str) {
+        let Some(root) = self.gc_root() else {
+            return;
+        };
+        if !self.gc_idle() {
+            return;
+        }
+        self.gc_task = Some(lake_gc::spawn_session_pass(
+            root,
+            market,
+            date,
+            self.gc_authority(),
+            stage,
+            self.gc_cancel.clone(),
+        ));
+    }
+
+    /// Starts the earliest pending pass that is due, if no pass is running.
+    fn start_due_gc(&mut self) -> Result<(), StreamError> {
+        if !self.gc_idle() {
+            return Ok(());
+        }
+        let now = wall_clock_ns()?;
+        let Some(index) = self
+            .gc_pending
+            .iter()
+            .enumerate()
+            .filter(|(_, pending)| pending.due_ns <= now)
+            .min_by_key(|(_, pending)| pending.due_ns)
+            .map(|(index, _)| index)
+        else {
+            return Ok(());
+        };
+        let pending = self.gc_pending.remove(index);
+        self.start_gc(pending.market, pending.date, pending.stage);
+        Ok(())
+    }
+
+    /// On a stop: a running pass ends at its next chunk; waited for at most
+    /// `GC_STOP_WAIT` (the supervisor's stop timeout is 120 s).
+    async fn stop_gc(&mut self) {
+        self.gc_cancel.store(true, Ordering::Relaxed);
+        if let Some(task) = self.gc_task.take()
+            && tokio::time::timeout(GC_STOP_WAIT, task).await.is_err()
+        {
+            tracing::error!("lake gc pass did not stop within {GC_STOP_WAIT:?}; left to finish");
+        }
+    }
+
     fn commit(
         &self,
         pipeline: &mut Pipeline,
@@ -1375,6 +1496,13 @@ impl Collector {
         poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut report = tokio::time::interval(REPORT_INTERVAL);
         report.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        // Lake gc of this session's partitions (module doc, "Lake gc"): a
+        // pass every `GC_PASS_INTERVAL`, off the event loop, one at a time.
+        let mut gc_tick = tokio::time::interval_at(
+            tokio::time::Instant::now() + lake_gc::GC_PASS_INTERVAL,
+            lake_gc::GC_PASS_INTERVAL,
+        );
+        gc_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
         let outcome = loop {
             let event = tokio::select! {
@@ -1461,6 +1589,10 @@ impl Collector {
                     pipeline.on_idle(now)?;
                     self.note_wire(link.as_ref(), &pipeline, now);
                     self.publish(false)?;
+                    continue;
+                }
+                _ = gc_tick.tick() => {
+                    self.start_gc(market, window.date_iso(), "in-session");
                     continue;
                 }
                 _ = report.tick() => {
@@ -1598,6 +1730,27 @@ impl Collector {
         )?;
         self.rows_committed = base_rows + pipeline.counters().rows_committed;
         self.quote_rows_committed = base_quotes + pipeline.counters().quote_rows_committed;
+        // A window that ended gets its close pass and, once every grace has
+        // run out, its last one — both started from `run`'s idle loop when no
+        // pass is running, never awaited (module doc, "Lake gc"). A stop is
+        // `run`'s to handle.
+        if matches!(outcome, Served::WindowEnded) && self.gc_root().is_some() {
+            let closed = wall_clock_ns()?;
+            for (due_ns, stage) in [
+                (closed, "session-close"),
+                (
+                    closed.saturating_add(lake_gc::POST_SESSION_GC_DELAY_NS),
+                    "post-session",
+                ),
+            ] {
+                self.gc_pending.push(PendingGc {
+                    market,
+                    date: window.date_iso(),
+                    due_ns,
+                    stage,
+                });
+            }
+        }
         tracing::info!(
             market = market.code(),
             date = %window.date_iso(),
@@ -2011,6 +2164,9 @@ pub async fn run(options: CollectorOptions) -> Result<(), StreamError> {
         ui_ws: BTreeMap::new(),
         ui_forwarded: BTreeMap::new(),
         ui_forwarded_at: None,
+        gc_pending: Vec::new(),
+        gc_task: None,
+        gc_cancel: Arc::new(AtomicBool::new(false)),
     };
     loop {
         let now = wall_clock_ns()?;
@@ -2031,6 +2187,7 @@ pub async fn run(options: CollectorOptions) -> Result<(), StreamError> {
             }
         }
         collector.check_live().await;
+        collector.start_due_gc()?;
         collector.publish(false)?;
         let mut wait = collector.plan.next.as_ref().map_or(IDLE_RECHECK, |next| {
             let until = u64::try_from(next.start_ns.saturating_sub(now)).unwrap_or(0);
@@ -2050,6 +2207,7 @@ pub async fn run(options: CollectorOptions) -> Result<(), StreamError> {
     }
     collector.lifecycle = "DRAINING";
     collector.publish(false)?;
+    collector.stop_gc().await;
     if let Some(mut link) = collector.live.take() {
         let _ = link.shutdown.send(true);
         if let Some(handle) = link.handle.take() {

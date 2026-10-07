@@ -108,6 +108,23 @@ pub struct GcReport {
     pub retained_quarantine: Vec<String>,
 }
 
+/// Selection rules [`GcRequest`] does not carry, for [`gc_plan`]. The default
+/// is exactly [`gc`]'s selection.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GcLimits {
+    /// Also keep a superseded generation while the generation that replaced it
+    /// is younger than this (by its `committed_at_ns`).
+    ///
+    /// [`GcRequest::grace_ns`] is measured from a generation's **own** commit.
+    /// A partition that commits rarely and then twice in quick succession can
+    /// therefore lose its previous generation the instant it is superseded —
+    /// while a reader that resolved `CURRENT` a moment before still holds it.
+    /// Measured from the supersession instead, the window a reader has is the
+    /// whole of this value whatever the partition's commit cadence. `0` turns
+    /// the rule off.
+    pub superseded_grace_ns: i64,
+}
+
 /// Floor on [`GcRequest::grace_ns`], and its default.
 ///
 /// A reader resolves `CURRENT`, then opens the files its manifest names. Between
@@ -414,6 +431,11 @@ impl DeferredSweep {
         &self.tombstoned
     }
 
+    /// The partition directory this sweep belongs to.
+    pub fn partition_dir(&self) -> &Path {
+        &self.partition_dir
+    }
+
     /// The report so far: every retention verdict, `collected` still empty.
     pub fn report(&self) -> &GcReport {
         &self.report
@@ -488,6 +510,126 @@ pub fn gc_deferred(request: &GcRequest<'_>) -> Result<DeferredSweep, LakeError> 
     })
 }
 
+/// What [`gc`] would select under [`GcLimits`], **without touching the
+/// partition**: no lock is taken, nothing is renamed or deleted.
+///
+/// `collected` lists the generations that would be tombstoned and removed,
+/// `collected_quarantine` the quarantine directories that would go; every
+/// retention list is filled exactly as gc fills it — the selection is gc's
+/// own, so a plan and an apply of it on an unchanged partition name the same
+/// generations. Generations superseded less than
+/// [`GcLimits::superseded_grace_ns`] ago are reported in `retained_in_grace`.
+///
+/// Without the lock a writer may commit while the plan is being made; the
+/// plan is then of the partition as it was when `CURRENT` was read, which only
+/// ever under-collects: a later commit makes nothing that was collectible
+/// reachable again ([`tombstone_planned`]).
+///
+/// # Errors
+/// As [`gc`], minus lock acquisition.
+pub fn gc_plan(request: &GcRequest<'_>, limits: GcLimits) -> Result<GcReport, LakeError> {
+    validate_grace(request)?;
+    validate_limits(limits)?;
+    let partition_dir = layout::partition_dir(request.root, request.dataset, request.partition)?;
+    let (mut report, collectible) = select_unreachable(request, limits, &partition_dir)?;
+    report.collected = collectible
+        .into_iter()
+        .map(|(generation, _)| generation)
+        .collect();
+    for (name, expired) in
+        quarantine_verdicts(&partition_dir, request.quarantine_grace_ns, request.now_ns)?
+    {
+        if expired {
+            report.collected_quarantine.push(name);
+        } else {
+            report.retained_quarantine.push(name);
+        }
+    }
+    Ok(report)
+}
+
+/// Tombstones `planned` — generations a [`gc_plan`] of this partition selected
+/// — under the partition lock, and returns their deletion as a
+/// [`DeferredSweep`].
+///
+/// The selection, the slow part (every manifest of the partition is read),
+/// ran without the lock; this call holds it for the renames only, so a
+/// streaming writer waiting on the lock ([`crate::layout::LOCK_WAIT`]) waits
+/// for at most `planned.len()` renames. A caller with thousands of planned
+/// generations passes them in chunks.
+///
+/// Applying a plan later is safe because nothing makes a planned generation
+/// reachable again: it stays behind `CURRENT` (which only moves forward), its
+/// grace only runs further out, and a later migration commit adds lineage at
+/// the old `CURRENT` and above, never below. What can change is re-checked
+/// here, at the rename:
+///
+/// * a generation in `request.pinned` is kept (`retained_pinned`) — the pins
+///   of *this* call are the ones that count, so a caller that reads them
+///   under the pin authority's lock right before calling is current;
+/// * a generation that is not behind `CURRENT`, or whose manifest is gone
+///   (another gc tombstoned it meanwhile), is left alone.
+///
+/// `request.grace_ns` is validated as in [`gc`]; the grace itself was the
+/// plan's to apply.
+///
+/// # Errors
+/// Lock acquisition and filesystem failures, as [`gc`].
+pub fn tombstone_planned(
+    request: &GcRequest<'_>,
+    planned: &[u64],
+) -> Result<DeferredSweep, LakeError> {
+    validate_grace(request)?;
+    let partition_dir = layout::partition_dir(request.root, request.dataset, request.partition)?;
+    let lock = PartitionLock::acquire(&partition_dir, "gc", layout::LOCK_WAIT)?;
+    let current = layout::read_current(&partition_dir)?;
+    let mut report = GcReport {
+        current,
+        ..GcReport::default()
+    };
+    let mut ordered = planned.to_vec();
+    ordered.sort_unstable();
+    ordered.dedup();
+    let mut tombstoned = Vec::with_capacity(ordered.len());
+    for generation in ordered {
+        if current.is_none_or(|current| generation >= current) {
+            continue;
+        }
+        if request.pinned.contains(&generation) {
+            report.retained_pinned.push(generation);
+            continue;
+        }
+        let manifest_path = layout::manifest_path(&partition_dir, generation);
+        if !manifest_path.exists() {
+            continue;
+        }
+        lock.verify()?;
+        layout::rename(
+            &manifest_path,
+            &layout::tombstone_path(&partition_dir, generation),
+        )?;
+        tombstoned.push(generation);
+    }
+    drop(lock);
+    Ok(DeferredSweep {
+        partition_dir,
+        tombstoned,
+        quarantine_grace_ns: request.quarantine_grace_ns,
+        now_ns: request.now_ns,
+        report,
+    })
+}
+
+fn validate_limits(limits: GcLimits) -> Result<(), LakeError> {
+    if limits.superseded_grace_ns < 0 {
+        return Err(LakeError::InvalidArgument {
+            field: "superseded_grace_ns".to_string(),
+            reason: "must not be negative".to_string(),
+        });
+    }
+    Ok(())
+}
+
 /// The grace floor both entry points refuse before touching the partition.
 fn validate_grace(request: &GcRequest<'_>) -> Result<(), LakeError> {
     if request.min_grace_ns <= 0 {
@@ -519,6 +661,34 @@ fn tombstone_unreachable(
     lock: &PartitionLock,
     fail_point: MaintenanceFailPoint,
 ) -> Result<(GcReport, Vec<u64>), LakeError> {
+    let (report, collectible) = select_unreachable(request, GcLimits::default(), partition_dir)?;
+    let mut tombstoned = Vec::with_capacity(collectible.len());
+    for (generation, manifest_path) in collectible {
+        // Both halves of "tombstone then delete" are mutations of shared state.
+        lock.verify()?;
+        layout::rename(
+            &manifest_path,
+            &layout::tombstone_path(partition_dir, generation),
+        )?;
+        if fail_point == MaintenanceFailPoint::AfterTombstoneRename {
+            return Err(LakeError::MaintenanceFailPointTriggered(
+                MaintenanceFailPoint::AfterTombstoneRename,
+            ));
+        }
+        tombstoned.push(generation);
+    }
+    Ok((report, tombstoned))
+}
+
+/// The selection half of gc, with no mutation: the report's retention
+/// verdicts and every collectible generation with its manifest path,
+/// ascending. Shared by [`gc`], [`gc_deferred`] and [`gc_plan`] so a
+/// plan cannot drift from the apply.
+fn select_unreachable(
+    request: &GcRequest<'_>,
+    limits: GcLimits,
+    partition_dir: &Path,
+) -> Result<(GcReport, Vec<(u64, PathBuf)>), LakeError> {
     let current = layout::read_current(partition_dir)?;
     let mut report = GcReport {
         current,
@@ -534,7 +704,7 @@ fn tombstone_unreachable(
     generations.sort_unstable();
 
     // Every committed generation's manifest, read once: the lineage needs them
-    // all (pinned or not) and the grace check below reuses them.
+    // all (pinned or not) and the grace checks below reuse them.
     let mut manifests: BTreeMap<u64, Option<GenerationManifest>> = BTreeMap::new();
     for &generation in &generations {
         if current.is_some_and(|current| generation <= current) {
@@ -556,8 +726,27 @@ fn tombstone_unreachable(
             })
             .collect(),
     );
+    // The commit instant of the generation that superseded each committed
+    // one: the next committed manifest above it. `None` inside = that
+    // manifest could not be read, so the supersession instant is unknown.
+    let successor_commit: BTreeMap<u64, Option<i64>> = if limits.superseded_grace_ns > 0 {
+        let committed: Vec<u64> = manifests.keys().copied().collect();
+        committed
+            .windows(2)
+            .map(|pair| {
+                (
+                    pair[0],
+                    manifests
+                        .get(&pair[1])
+                        .and_then(|m| m.as_ref().map(GenerationManifest::committed_at_ns)),
+                )
+            })
+            .collect()
+    } else {
+        BTreeMap::new()
+    };
 
-    let mut tombstoned = Vec::new();
+    let mut collectible = Vec::new();
     for generation in generations {
         if current == Some(generation) {
             continue;
@@ -576,7 +765,7 @@ fn tombstone_unreachable(
         }
 
         let manifest_path = layout::manifest_path(partition_dir, generation);
-        let manifest = match manifests.remove(&generation).flatten() {
+        let manifest = match manifests.get(&generation).and_then(Option::as_ref) {
             Some(manifest) => manifest,
             // A manifest this build cannot read has no readable age, so its data
             // cannot be shown to be unreachable. Reported and stepped over.
@@ -589,22 +778,28 @@ fn tombstone_unreachable(
             report.retained_in_grace.push(generation);
             continue;
         }
-
-        // Both halves of "tombstone then delete" are mutations of shared state.
-        lock.verify()?;
-        layout::rename(
-            &manifest_path,
-            &layout::tombstone_path(partition_dir, generation),
-        )?;
-        if fail_point == MaintenanceFailPoint::AfterTombstoneRename {
-            return Err(LakeError::MaintenanceFailPointTriggered(
-                MaintenanceFailPoint::AfterTombstoneRename,
-            ));
+        if limits.superseded_grace_ns > 0 {
+            // A successor whose commit instant is unreadable is treated as
+            // just committed: the reader-safety window cannot be shown to
+            // have passed.
+            let superseded_recently = match successor_commit.get(&generation) {
+                Some(Some(at)) => at.saturating_add(limits.superseded_grace_ns) >= request.now_ns,
+                Some(None) | None => true,
+            };
+            if superseded_recently {
+                report.retained_in_grace.push(generation);
+                continue;
+            }
         }
-        tombstoned.push(generation);
+        collectible.push((generation, manifest_path));
     }
-    Ok((report, tombstoned))
+    Ok((report, collectible))
 }
+
+/// Directory removals between two lock heartbeats. A removal is a few
+/// milliseconds; a sweep of a partition with thousands of superseded
+/// generations would otherwise run minutes on one stamp.
+const REMOVALS_PER_BEAT: usize = 64;
 
 /// Deletes the data of generations whose manifests are already tombstoned.
 fn remove_tombstoned(
@@ -613,12 +808,48 @@ fn remove_tombstoned(
     tombstoned: &[u64],
     report: &mut GcReport,
 ) -> Result<(), LakeError> {
-    for &generation in tombstoned {
+    for (index, &generation) in tombstoned.iter().enumerate() {
+        if index > 0 && index % REMOVALS_PER_BEAT == 0 {
+            lock.beat()?;
+        }
         lock.verify()?;
         layout::remove_dir_all(&layout::generation_dir(partition_dir, generation))?;
         report.collected.push(generation);
     }
     Ok(())
+}
+
+/// Every `_quarantine/*` entry with whether its grace has passed. Quarantined
+/// output is evidence: an entry that is not a directory, or whose age cannot
+/// be established, is never expired.
+fn quarantine_verdicts(
+    partition_dir: &Path,
+    quarantine_grace_ns: i64,
+    now_ns: i64,
+) -> Result<Vec<(String, bool)>, LakeError> {
+    let quarantine_root = partition_dir.join(layout::QUARANTINE_DIR);
+    let mut verdicts = Vec::new();
+    for (name, is_dir) in layout::list_dir(&quarantine_root)? {
+        if !is_dir {
+            verdicts.push((name, false));
+            continue;
+        }
+        let evidence = quarantine_root
+            .join(&name)
+            .join(layout::QUARANTINE_EVIDENCE);
+        let quarantined_at = std::fs::read_to_string(&evidence)
+            .ok()
+            .and_then(|body| serde_json::from_str::<serde_json::Value>(&body).ok())
+            .and_then(|value| {
+                value
+                    .get("quarantined_at_ns")
+                    .and_then(serde_json::Value::as_i64)
+            });
+        let expired =
+            quarantined_at.is_some_and(|at| at.saturating_add(quarantine_grace_ns) < now_ns);
+        verdicts.push((name, expired));
+    }
+    Ok(verdicts)
 }
 
 /// Quarantined output is evidence, so it is only removed once it is older than
@@ -631,28 +862,13 @@ fn collect_quarantine(
     report: &mut GcReport,
 ) -> Result<(), LakeError> {
     let quarantine_root = partition_dir.join(layout::QUARANTINE_DIR);
-    for (name, is_dir) in layout::list_dir(&quarantine_root)? {
-        let path = quarantine_root.join(&name);
-        if !is_dir {
+    for (name, expired) in quarantine_verdicts(partition_dir, quarantine_grace_ns, now_ns)? {
+        if expired {
+            lock.verify()?;
+            layout::remove_dir_all(&quarantine_root.join(&name))?;
+            report.collected_quarantine.push(name);
+        } else {
             report.retained_quarantine.push(name);
-            continue;
-        }
-        let evidence = path.join(layout::QUARANTINE_EVIDENCE);
-        let quarantined_at = std::fs::read_to_string(&evidence)
-            .ok()
-            .and_then(|body| serde_json::from_str::<serde_json::Value>(&body).ok())
-            .and_then(|value| {
-                value
-                    .get("quarantined_at_ns")
-                    .and_then(serde_json::Value::as_i64)
-            });
-        match quarantined_at {
-            Some(at) if at.saturating_add(quarantine_grace_ns) < now_ns => {
-                lock.verify()?;
-                layout::remove_dir_all(&path)?;
-                report.collected_quarantine.push(name);
-            }
-            _ => report.retained_quarantine.push(name),
         }
     }
     Ok(())
