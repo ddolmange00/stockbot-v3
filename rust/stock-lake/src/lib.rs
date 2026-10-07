@@ -81,8 +81,8 @@ pub use commit::{
 };
 pub use compaction::{
     CompactionReport, DEFAULT_MIN_GRACE_NS, DeferredSweep, GcLimits, GcReport, GcRequest,
-    MaintenanceFailPoint, TieBreak, compact, compact_with, gc, gc_deferred, gc_plan, gc_with,
-    tombstone_planned,
+    MaintenanceFailPoint, TieBreak, TombstonePlan, compact, compact_with, gc, gc_deferred, gc_plan,
+    gc_with, plan_tombstone_purge, purge_tombstones, tombstone_planned,
 };
 pub use error::LakeError;
 pub use layout::PartitionLock;

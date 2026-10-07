@@ -90,13 +90,15 @@
 //!   `lake_gc::GC_PASS_INTERVAL` (2 min);
 //! * after the window, a close pass, and once every grace has run out
 //!   (`lake_gc::POST_SESSION_GC_DELAY_NS` after the close) the last one —
-//!   both queued and started from the idle loop.
+//!   both queued and started from the idle loop. The last one also purges
+//!   the market's earlier dates' tombstones (`lake_gc` module doc,
+//!   "Tombstones") — tombstones only, no generation of another date.
 //!
 //! A pass is a blocking-thread task the event loop never awaits, one at a
 //! time, so a slow pass delays the next pass, never a commit or a `HEALTH`
 //! answer. A stop cancels it at its next chunk and waits at most
 //! [`GC_STOP_WAIT`]. The trial-pinned datasets are collected only with
-//! `--runtime-db`. Other dates are not this process's: a session whose last
+//! `--runtime-db`. Other dates' generations are not this process's: a session whose last
 //! pass a restart lost, and the history from before gc existed, are the
 //! operator's `stock-stream --lake-gc … --apply`.
 
@@ -1342,6 +1344,7 @@ impl Collector {
             date,
             self.gc_authority(),
             stage,
+            stage == "post-session",
             self.gc_cancel.clone(),
         ));
     }

@@ -493,3 +493,82 @@ fn the_sweep_plans_without_touching_and_applies_exactly_the_plan() {
     assert!(older.iter().all(|part| part.date == DAY_ONE), "{older:?}");
     assert_eq!(older.len(), 2);
 }
+
+/// `_manifests` entries of a partition, sorted.
+fn manifest_files(root: &Path, dataset: &str, partition: &str) -> Vec<String> {
+    let mut names: Vec<String> =
+        std::fs::read_dir(partition_dir(root, dataset, partition).join(layout::MANIFEST_DIR))
+            .expect("manifests")
+            .flatten()
+            .filter_map(|entry| entry.file_name().to_str().map(str::to_string))
+            .collect();
+    names.sort();
+    names
+}
+
+/// The tombstones a pass leaves are purged by a later one once they are a
+/// day old — reported by the dry run, removed exactly by the apply — and the
+/// collector's tombstone-only pass over earlier dates removes tombstones and
+/// nothing else.
+#[test]
+fn tombstones_go_a_day_later_and_the_earlier_dates_pass_touches_nothing_else() {
+    let root = TempRoot::new("lake-gc-tombstones");
+    let day_one = commit_quotes(root.path(), DAY_ONE, 5);
+    let day_two = commit_quotes(root.path(), DAY_TWO, 3);
+    let now = committed_at(root.path(), QUOTES_DATASET, &day_two, 3) + 3_600 * SECOND;
+    let one_day = lake_gc::TOMBSTONE_PURGE_AGE_NS;
+
+    // Collect day one only; its four tombstones are young.
+    let first = lake_gc::session_partitions(root.path(), MarketId::Kr, DAY_ONE).expect("list");
+    let applied = lake_gc::run_pass(
+        root.path(),
+        &first,
+        now,
+        &PinAuthority::Absent,
+        GcMode::Apply,
+        &no_cancel(),
+    );
+    let done = result_of(&applied, QUOTES_DATASET, &day_one);
+    assert_eq!((done.generations, done.tombstones), (4, 0));
+    assert_eq!(
+        manifest_files(root.path(), QUOTES_DATASET, &day_one).len(),
+        5
+    );
+
+    // A day later: the dry run reports them, the apply removes exactly those.
+    let later = now + one_day + SECOND;
+    let before = tree(root.path());
+    let plan = lake_gc::run_pass(
+        root.path(),
+        &first,
+        later,
+        &PinAuthority::Absent,
+        GcMode::Plan,
+        &no_cancel(),
+    );
+    assert_eq!(tree(root.path()), before);
+    let planned = result_of(&plan, QUOTES_DATASET, &day_one);
+    assert_eq!((planned.generations, planned.tombstones), (0, 4));
+    assert!(planned.tombstone_bytes > 0);
+
+    // The collector's post-session pass of day two purges day one's
+    // tombstones and collects nothing there; day two is not "earlier".
+    let earlier = lake_gc::partitions_before(root.path(), MarketId::Kr, DAY_TWO).expect("list");
+    assert_eq!(earlier.len(), 1, "{earlier:?}");
+    let purged = lake_gc::purge_pass(root.path(), &earlier, later, &no_cancel());
+    let done = result_of(&purged, QUOTES_DATASET, &day_one);
+    assert_eq!(
+        (done.generations, done.tombstones, done.tombstone_bytes),
+        (0, 4, planned.tombstone_bytes)
+    );
+    assert_eq!(
+        manifest_files(root.path(), QUOTES_DATASET, &day_one),
+        vec!["gen-0000000005.json"]
+    );
+    assert_eq!(generations(root.path(), QUOTES_DATASET, &day_one), vec![5]);
+    // Day two's superseded generations are untouched by a tombstone pass.
+    assert_eq!(
+        generations(root.path(), QUOTES_DATASET, &day_two),
+        vec![1, 2, 3]
+    );
+}

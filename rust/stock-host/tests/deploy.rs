@@ -738,6 +738,13 @@ fn one_operator_file_renders_a_kr_and_us_deployment_every_loader_takes_and_the_r
         &out.join(deploy::US_VENUES_FILE).display().to_string()
     ));
     assert!(args(&collector.args).contains(&"--quotes"));
+    // The collector's lake gc reads trial pins from the runtime's own database.
+    let runtime_db = world.root.0.join("state").join("runtime.sqlite");
+    assert!(has(
+        &collector.args,
+        "--runtime-db",
+        &runtime_db.display().to_string()
+    ));
     // The Toss account reader: its store below the repository, its files passed through.
     let reader = config
         .broker_view

@@ -54,6 +54,28 @@
 //!
 //! Quarantined output is evidence and is never collected here.
 //!
+//! # Tombstones
+//!
+//! gc renames a collected generation's manifest to
+//! `_manifests/gen-<n>.json.tombstone` before deleting `gen-<n>/`, and nothing
+//! in the lake ever removed the tombstone: one file per commit per day, ≈
+//! 280,000 of them once the history is swept. The only reader is
+//! `stock_lake::recover`, which deletes `gen-<n>/` when gc died between the
+//! rename and the deletion; readers follow `CURRENT`, commit never reuses a
+//! number behind `CURRENT`, and the price-basis lineage reads live manifests
+//! only (`stock_lake::compaction::plan_tombstone_purge`). So a tombstone is
+//! purged when its generation is behind `CURRENT`, its `gen-<n>/` is gone
+//! (the recover case is never touched) and its file is at least
+//! [`TOMBSTONE_PURGE_AGE_NS`] (one day) old by its modification time, which a
+//! rename keeps: the manifest's write, i.e. the generation's commit. The day
+//! keeps a session's record of what was collected through the session and the
+//! next one; a pass purges before it collects, so the tombstones a pass
+//! writes stay until the next pass and a dry run reports exactly what an
+//! apply purges. A collector's passes cover its own session's date, whose
+//! tombstones are never a day old, so its post-session pass also purges the
+//! tombstones (only — no generation is collected there) of the market's
+//! earlier dates.
+//!
 //! # Grace values
 //!
 //! | datasets | grace | binding constraint |
@@ -91,7 +113,8 @@ use stock_data::calendar::session::{local_datetime, market_tz};
 use stock_domain::market::MarketId;
 use stock_domain::sqlite::research::{EvidenceRows, export_lake_pin_evidence, with_retention_lock};
 use stock_lake::compaction::{
-    DEFAULT_MIN_GRACE_NS, DeferredSweep, GcLimits, GcReport, GcRequest, gc_plan, tombstone_planned,
+    DEFAULT_MIN_GRACE_NS, DeferredSweep, GcLimits, GcReport, GcRequest, gc_plan,
+    plan_tombstone_purge, purge_tombstones, tombstone_planned,
 };
 use stock_lake::layout;
 use stock_runtime::lake_pins::{LakePinEvidence, LakePins};
@@ -115,6 +138,10 @@ pub const POST_SESSION_GC_DELAY_NS: i64 = PINNED_GC_GRACE_NS + 60 * SECOND_NS;
 /// "Lock budget"): at a few milliseconds a rename or removal, ≈ 1 s against
 /// the 5 s a waiting writer allows.
 pub const MAX_COLLECT_PER_LOCK: usize = 128;
+/// How old a tombstone must be before it is purged (module doc,
+/// "Tombstones"): one day, by the file's modification time — the
+/// generation's commit.
+pub const TOMBSTONE_PURGE_AGE_NS: i64 = 24 * 3_600 * SECOND_NS;
 /// `GcRequest::quarantine_grace_ns`: quarantined output is never collected
 /// by this path.
 const NEVER_NS: i64 = i64::MAX;
@@ -231,6 +258,11 @@ pub struct PartitionGc {
     pub blocked_generations: u64,
     /// Bytes of [`PartitionGc::blocked_generations`].
     pub blocked_bytes: u64,
+    /// Tombstones removed (apply) or that would be (plan) — module doc,
+    /// "Tombstones".
+    pub tombstones: u64,
+    /// Bytes of those tombstone files.
+    pub tombstone_bytes: u64,
     /// Why the partition was not (fully) collected, when it was not.
     pub skipped: Option<String>,
 }
@@ -254,6 +286,10 @@ pub struct GcTotals {
     pub blocked_generations: u64,
     /// Plan only: bytes held back by an absent pin entry.
     pub blocked_bytes: u64,
+    /// Tombstones removed / to remove.
+    pub tombstones: u64,
+    /// Bytes of those tombstones.
+    pub tombstone_bytes: u64,
     /// Skip reasons and how many partitions each covers.
     pub skipped: BTreeMap<String, u64>,
 }
@@ -269,6 +305,8 @@ impl GcTotals {
         self.retained_other += more.retained_other;
         self.blocked_generations += more.blocked_generations;
         self.blocked_bytes += more.blocked_bytes;
+        self.tombstones += more.tombstones;
+        self.tombstone_bytes += more.tombstone_bytes;
         for (reason, count) in &more.skipped {
             *self.skipped.entry(reason.clone()).or_default() += count;
         }
@@ -284,6 +322,8 @@ impl GcTotals {
         self.retained_other += one.retained_other;
         self.blocked_generations += one.blocked_generations;
         self.blocked_bytes += one.blocked_bytes;
+        self.tombstones += one.tombstones;
+        self.tombstone_bytes += one.tombstone_bytes;
         if let Some(reason) = &one.skipped {
             *self.skipped.entry(skip_class(reason)).or_default() += 1;
         }
@@ -387,6 +427,68 @@ pub fn lake_partitions(
     }
     found.sort();
     Ok(found)
+}
+
+/// Every collector partition of `market` dated before `date_iso`.
+///
+/// # Errors
+///
+/// [`StreamError::Io`] when a directory exists and cannot be listed.
+pub fn partitions_before(
+    root: &Path,
+    market: MarketId,
+    date_iso: &str,
+) -> Result<Vec<StreamPartition>, StreamError> {
+    let mut found = Vec::new();
+    for dataset in STREAM_DATASETS {
+        let tf_dir = root
+            .join(dataset.name)
+            .join(format!("market={}", market.code()))
+            .join(format!("tf={}", dataset.timeframe));
+        for date_dir in subdirs(&tf_dir, "date=")? {
+            let date = &date_dir["date=".len()..];
+            if chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_err() || date >= date_iso {
+                continue;
+            }
+            for bucket in subdirs(&tf_dir.join(&date_dir), "bucket=")? {
+                found.push(StreamPartition {
+                    dataset,
+                    market: market.code().to_string(),
+                    date: date.to_string(),
+                    partition: format!(
+                        "market={}/tf={}/{date_dir}/{bucket}",
+                        market.code(),
+                        dataset.timeframe
+                    ),
+                });
+            }
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
+/// Purges the tombstones of `partitions` (module doc, "Tombstones") and
+/// collects nothing.
+pub fn purge_pass(
+    root: &Path,
+    partitions: &[StreamPartition],
+    now_ns: i64,
+    cancel: &AtomicBool,
+) -> Vec<PartitionResult> {
+    let mut results = Vec::with_capacity(partitions.len());
+    for part in partitions {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        let mut out = PartitionGc::default();
+        note_purge(
+            &mut out,
+            purge_partition_tombstones(root, part, now_ns, cancel),
+        );
+        results.push((part.clone(), out));
+    }
+    results
 }
 
 /// Names of the subdirectories of `dir` starting with `prefix`, sorted; empty
@@ -579,21 +681,72 @@ fn plan_one(
     }
 }
 
-/// Plans one partition: what an apply would remove now.
+/// Plans one partition: what an apply would remove now — tombstones first,
+/// as the apply does.
 fn plan_partition(
     root: &Path,
     part: &StreamPartition,
     now_ns: i64,
     pins: &PlanPins,
 ) -> PartitionGc {
-    match plan_one(root, part, now_ns, pins, true) {
+    let mut out = match plan_one(root, part, now_ns, pins, true) {
         Ok((mut out, collect)) => {
             out.generations = collect.len() as u64;
             out.bytes = generation_bytes(root, part, &collect);
             out
         }
         Err(out) => out,
+    };
+    if let Ok(plan) = plan_tombstone_purge(
+        root,
+        part.dataset.name,
+        &part.partition,
+        TOMBSTONE_PURGE_AGE_NS,
+        now_ns,
+    ) {
+        out.tombstones = plan.purgeable.len() as u64;
+        out.tombstone_bytes = plan.bytes;
     }
+    out
+}
+
+/// Purges a partition's tombstones that are past [`TOMBSTONE_PURGE_AGE_NS`]
+/// and whose data is gone, in chunks of [`MAX_COLLECT_PER_LOCK`] under the
+/// partition lock. Pins do not matter here: a tombstone's data is already
+/// deleted. Returns `(purged, bytes)`, or why it stopped.
+fn purge_partition_tombstones(
+    root: &Path,
+    part: &StreamPartition,
+    now_ns: i64,
+    cancel: &AtomicBool,
+) -> Result<(u64, u64), String> {
+    let plan = plan_tombstone_purge(
+        root,
+        part.dataset.name,
+        &part.partition,
+        TOMBSTONE_PURGE_AGE_NS,
+        now_ns,
+    )
+    .map_err(|error| format!("lake refused: {error}"))?;
+    let average = plan
+        .bytes
+        .checked_div(plan.purgeable.len() as u64)
+        .unwrap_or(0);
+    let mut purged = 0_u64;
+    for chunk in plan.purgeable.chunks(MAX_COLLECT_PER_LOCK) {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        purged += purge_tombstones(root, part.dataset.name, &part.partition, chunk)
+            .map_err(|error| format!("tombstone purge failed: {error}"))?
+            .len() as u64;
+    }
+    let bytes = if purged == plan.purgeable.len() as u64 {
+        plan.bytes
+    } else {
+        purged * average
+    };
+    Ok((purged, bytes))
 }
 
 /// Tombstones one chunk of a plan under the partition lock — and, for a
@@ -646,10 +799,17 @@ fn collect_partition(
     pins: &PlanPins,
     cancel: &AtomicBool,
 ) -> PartitionGc {
+    // Tombstones first: those of this pass's own collection stay until the
+    // next one, so a dry run reports exactly what an apply purges.
+    let purged = purge_partition_tombstones(root, part, now_ns, cancel);
     let (mut out, planned) = match plan_one(root, part, now_ns, pins, false) {
         Ok(planned) => planned,
-        Err(skipped) => return skipped,
+        Err(mut skipped) => {
+            note_purge(&mut skipped, purged);
+            return skipped;
+        }
     };
+    note_purge(&mut out, purged);
     for chunk in planned.chunks(MAX_COLLECT_PER_LOCK) {
         if cancel.load(Ordering::Relaxed) {
             out.skipped = Some("cancelled".to_string());
@@ -695,6 +855,18 @@ fn collect_partition(
         }
     }
     out
+}
+
+fn note_purge(out: &mut PartitionGc, purged: Result<(u64, u64), String>) {
+    match purged {
+        Ok((count, bytes)) => {
+            out.tombstones = count;
+            out.tombstone_bytes = bytes;
+        }
+        Err(reason) => {
+            out.skipped.get_or_insert(reason);
+        }
+    }
 }
 
 // ── passes ────────────────────────────────────────────────────────────────────
@@ -752,7 +924,7 @@ pub fn totals_by_dataset_market(
 /// to report.
 pub fn log_pass(stage: &str, results: &[PartitionResult]) {
     for ((dataset, market), total) in totals_by_dataset_market(results) {
-        if total.generations == 0 && total.skipped.is_empty() {
+        if total.generations == 0 && total.tombstones == 0 && total.skipped.is_empty() {
             continue;
         }
         tracing::info!(
@@ -764,6 +936,8 @@ pub fn log_pass(stage: &str, results: &[PartitionResult]) {
             reclaimed_bytes = total.bytes,
             retained_in_grace = total.retained_in_grace,
             retained_pinned = total.retained_pinned,
+            purged_tombstones = total.tombstones,
+            purged_tombstone_bytes = total.tombstone_bytes,
             skipped = ?total.skipped,
             "lake gc"
         );
@@ -771,13 +945,17 @@ pub fn log_pass(stage: &str, results: &[PartitionResult]) {
 }
 
 /// A collector session's pass, off the event loop: lists the session's
-/// partitions, collects them and logs what it reclaimed.
+/// partitions, collects them and logs what it reclaimed. With
+/// `purge_earlier_dates` it then purges the tombstones of `market`'s earlier
+/// dates (module doc, "Tombstones").
+#[allow(clippy::too_many_arguments)]
 pub fn spawn_session_pass(
     root: PathBuf,
     market: MarketId,
     date_iso: String,
     authority: PinAuthority,
     stage: &'static str,
+    purge_earlier_dates: bool,
     cancel: Arc<AtomicBool>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::task::spawn_blocking(move || {
@@ -804,5 +982,15 @@ pub fn spawn_session_pass(
             &cancel,
         );
         log_pass(stage, &results);
+        if purge_earlier_dates {
+            match partitions_before(&root, market, &date_iso) {
+                Ok(earlier) => {
+                    log_pass("tombstones", &purge_pass(&root, &earlier, now_ns, &cancel))
+                }
+                Err(error) => {
+                    tracing::error!(market = market.code(), "lake gc tombstones: {error}");
+                }
+            }
+        }
     })
 }

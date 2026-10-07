@@ -1917,6 +1917,11 @@ fn stockctl_files(
             "--lake-root".to_owned(),
             text(&operator.paths.lake_root),
             "--quotes".to_owned(),
+            // The lake pin authority the collector's gc of `bars` S1 and
+            // `bars_rest` reads (`stock_stream::lake_gc`): the runtime's own
+            // database, so a generation a trial or an open run read is kept.
+            "--runtime-db".to_owned(),
+            text(&operator.paths.state_dir.join(packages::RUNTIME_DATABASE)),
         ];
         if operator.capabilities.contains_key(MINUTES) {
             // The REST tape shares the Python quote client's token cache:

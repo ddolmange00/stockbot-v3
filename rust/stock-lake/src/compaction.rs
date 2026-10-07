@@ -620,6 +620,131 @@ pub fn tombstone_planned(
     })
 }
 
+/// Tombstones of a partition a purge would remove, and why the rest stay.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TombstonePlan {
+    /// Generations whose tombstone may go: behind `CURRENT`, data directory
+    /// gone, no live manifest beside it, older than the purge age.
+    pub purgeable: Vec<u64>,
+    /// Bytes of those tombstone files.
+    pub bytes: u64,
+    /// Tombstones whose `gen-<n>/` is still on disk — the case
+    /// [`crate::recover`] reads a tombstone for (gc renamed the manifest and
+    /// died before the data went). Never purged.
+    pub kept_with_data: Vec<u64>,
+    /// Tombstones younger than the purge age, or whose age cannot be read.
+    pub kept_young: Vec<u64>,
+}
+
+/// Which tombstones of a partition [`purge_tombstones`] may remove, without
+/// touching the partition.
+///
+/// A tombstone (`_manifests/gen-<n>.json.tombstone`) is read by exactly one
+/// thing: [`crate::recover`], to delete `gen-<n>/` when gc renamed the manifest
+/// and died before the data went. No reader follows it (readers resolve
+/// `CURRENT`), commit never reuses a number behind `CURRENT`, and the
+/// price-basis lineage reads only live manifests (a collected generation is a
+/// missing manifest there, tombstone or not). Once `gen-<n>/` is gone the file
+/// is a record and nothing else.
+///
+/// `min_age_ns` keeps that record for a while: a tombstone is purgeable only
+/// when its file's modification time (the manifest's write, i.e. the
+/// generation's commit — a rename keeps it) is at least that far behind
+/// `now_ns`. An age that cannot be read keeps the tombstone.
+///
+/// # Errors
+/// Layout and filesystem failures.
+pub fn plan_tombstone_purge(
+    root: &Path,
+    dataset: &str,
+    partition: &str,
+    min_age_ns: i64,
+    now_ns: i64,
+) -> Result<TombstonePlan, LakeError> {
+    if min_age_ns < 0 {
+        return Err(LakeError::InvalidArgument {
+            field: "min_age_ns".to_string(),
+            reason: "must not be negative".to_string(),
+        });
+    }
+    let partition_dir = layout::partition_dir(root, dataset, partition)?;
+    let current = layout::read_current(&partition_dir)?;
+    let mut plan = TombstonePlan::default();
+    let manifest_dir = partition_dir.join(layout::MANIFEST_DIR);
+    for (name, is_dir) in layout::list_dir(&manifest_dir)? {
+        if is_dir {
+            continue;
+        }
+        let Some(generation) = name
+            .strip_suffix(layout::TOMBSTONE_SUFFIX)
+            .and_then(layout::parse_manifest_file)
+        else {
+            continue;
+        };
+        if current.is_none_or(|current| generation >= current)
+            || layout::manifest_path(&partition_dir, generation).exists()
+        {
+            continue;
+        }
+        if layout::generation_dir(&partition_dir, generation).exists() {
+            plan.kept_with_data.push(generation);
+            continue;
+        }
+        let path = manifest_dir.join(&name);
+        let meta = std::fs::metadata(&path).ok();
+        let written_ns = meta
+            .as_ref()
+            .and_then(|meta| meta.modified().ok())
+            .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+            .and_then(|since| i64::try_from(since.as_nanos()).ok());
+        match written_ns {
+            Some(at) if at.saturating_add(min_age_ns) <= now_ns => {
+                plan.bytes += meta.map_or(0, |meta| meta.len());
+                plan.purgeable.push(generation);
+            }
+            _ => plan.kept_young.push(generation),
+        }
+    }
+    plan.purgeable.sort_unstable();
+    plan.kept_with_data.sort_unstable();
+    plan.kept_young.sort_unstable();
+    Ok(plan)
+}
+
+/// Removes the tombstones of `planned` (from [`plan_tombstone_purge`]) under
+/// the partition lock, re-checking each at the removal: still behind
+/// `CURRENT`, data directory still gone, no live manifest. Returns the
+/// generations whose tombstone was removed. A caller with thousands passes
+/// them in chunks, as for [`tombstone_planned`].
+///
+/// # Errors
+/// Lock acquisition and filesystem failures.
+pub fn purge_tombstones(
+    root: &Path,
+    dataset: &str,
+    partition: &str,
+    planned: &[u64],
+) -> Result<Vec<u64>, LakeError> {
+    let partition_dir = layout::partition_dir(root, dataset, partition)?;
+    let lock = PartitionLock::acquire(&partition_dir, "gc", layout::LOCK_WAIT)?;
+    let current = layout::read_current(&partition_dir)?;
+    let mut purged = Vec::with_capacity(planned.len());
+    for &generation in planned {
+        let tombstone = layout::tombstone_path(&partition_dir, generation);
+        if current.is_none_or(|current| generation >= current)
+            || !tombstone.exists()
+            || layout::manifest_path(&partition_dir, generation).exists()
+            || layout::generation_dir(&partition_dir, generation).exists()
+        {
+            continue;
+        }
+        lock.verify()?;
+        layout::remove_file(&tombstone)?;
+        purged.push(generation);
+    }
+    Ok(purged)
+}
+
 fn validate_limits(limits: GcLimits) -> Result<(), LakeError> {
     if limits.superseded_grace_ns < 0 {
         return Err(LakeError::InvalidArgument {

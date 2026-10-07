@@ -17,7 +17,10 @@ use common::{
     partition_dir, request,
 };
 use stock_lake::commit::commit_partition;
-use stock_lake::compaction::{GcLimits, GcRequest, gc_plan, tombstone_planned};
+use stock_lake::compaction::{
+    GcLimits, GcRequest, MaintenanceFailPoint, gc_plan, gc_with, plan_tombstone_purge,
+    purge_tombstones, tombstone_planned,
+};
 use stock_lake::error::LakeError;
 use stock_lake::layout;
 use stock_lake::reader::{Verify, read_generation, read_manifest_at};
@@ -177,4 +180,56 @@ fn a_negative_supersession_window_is_refused() {
         Err(LakeError::InvalidArgument { .. })
     ));
     assert_eq!(generation_dirs(root.path()), vec!["gen-1", "gen-2"]);
+}
+
+const DAY: i64 = 86_400 * SECOND;
+
+/// A tombstone goes only once its data is gone and it is a day old; the one
+/// `recover` still needs — gc died between the rename and the deletion — is
+/// never purged, and `recover` still finds it.
+#[test]
+fn tombstones_are_purged_only_after_their_data_and_a_day() {
+    let root = TempRoot::new("gc-tombstones");
+    seed(root.path(), 5);
+    let now = committed_at(root.path(), 5) + 3_600 * SECOND;
+    let request = gc_request(root.path(), common::MIN_GRACE_NS, now);
+
+    // gc dies after tombstoning generation 1: its data is still on disk.
+    assert!(gc_with(&request, MaintenanceFailPoint::AfterTombstoneRename).is_err());
+    // A complete gc takes 2..4.
+    let report = common::run_gc(&request).expect("gc");
+    assert_eq!(report.collected, vec![2, 3, 4]);
+
+    let young = plan_tombstone_purge(root.path(), DATASET, PARTITION, DAY, now).expect("plan");
+    assert!(young.purgeable.is_empty(), "{young:?}");
+    assert_eq!(young.kept_young, vec![2, 3, 4]);
+    assert_eq!(young.kept_with_data, vec![1]);
+
+    let later = now + 2 * DAY;
+    let before = manifest_entries(root.path());
+    let plan = plan_tombstone_purge(root.path(), DATASET, PARTITION, DAY, later).expect("plan");
+    assert_eq!(
+        manifest_entries(root.path()),
+        before,
+        "a plan removes nothing"
+    );
+    assert_eq!(plan.purgeable, vec![2, 3, 4]);
+    assert_eq!(plan.kept_with_data, vec![1]);
+    assert!(plan.bytes > 0);
+
+    // Asked for 1 as well, the purge re-checks and keeps it: its data is there.
+    let purged =
+        purge_tombstones(root.path(), DATASET, PARTITION, &[1, 2, 3, 4, 5]).expect("purge");
+    assert_eq!(purged, vec![2, 3, 4]);
+    assert_eq!(
+        manifest_entries(root.path()),
+        vec!["gen-0000000001.json.tombstone", "gen-0000000005.json"]
+    );
+
+    // The kept tombstone is what lets recover remove generation 1's data.
+    let recovered = common::recover_partition(root.path()).expect("recover");
+    assert_eq!(recovered.removed_tombstoned_generations, vec![1]);
+    assert_eq!(generation_dirs(root.path()), vec!["gen-5"]);
+    let plan = plan_tombstone_purge(root.path(), DATASET, PARTITION, DAY, later).expect("plan");
+    assert_eq!(plan.purgeable, vec![1]);
 }

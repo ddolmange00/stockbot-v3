@@ -80,8 +80,9 @@
 //! its last pass. No KIS credential is read. **A dry run is the default**: it
 //! takes no lock and opens `runtime.sqlite` read only, and prints, per dataset,
 //! market and date and then per dataset and market, the partitions, the
-//! generations and bytes that would go, what is kept and why, and what an
-//! absent pin entry holds back. `--apply` deletes exactly that selection
+//! generations and bytes that would go, what is kept and why, what an
+//! absent pin entry holds back, and the tombstones (data already deleted, a
+//! day old) that would be purged. `--apply` deletes exactly that selection
 //! (re-made under the locks at the time of the apply).
 
 #![forbid(unsafe_code)]
@@ -529,6 +530,8 @@ fn print_totals(mode: &str, scope: &str, key: serde_json::Value, total: &lake_gc
                 "blocked_by_absent_pin_entry_bytes",
                 serde_json::json!(total.blocked_bytes),
             ),
+            ("tombstones", serde_json::json!(total.tombstones)),
+            ("tombstone_bytes", serde_json::json!(total.tombstone_bytes)),
             ("skipped", serde_json::json!(total.skipped)),
         ] {
             row.insert(name.to_string(), value);
