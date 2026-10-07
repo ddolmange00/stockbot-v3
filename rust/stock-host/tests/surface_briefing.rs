@@ -162,17 +162,19 @@ fn scan_freshness_matches_python_case_by_case() {
 }
 
 #[test]
-fn re_evaluated_freshness_and_expiry_match_python_at_both_clocks() {
-    let expected = python();
+/// Was `re_evaluated_freshness_and_expiry_match_python_at_both_clocks`: its only Python pin left
+/// was `sector_flows.freshness` (`python_expected.json` `section_freshness`), retired below.
+fn re_evaluated_freshness_and_expiry_at_both_clocks() {
     let repo = LegacyRepo::full("s1-freshness");
     for (tag, now) in [("A", now_a()), ("B", now_b())] {
         let built = build(&imported_at(&repo, now), now);
-        let python = &expected["section_freshness"][tag];
         let flow = &built.sector_flow.data;
-        assert_eq!(
-            flow["sector_flows"]["freshness"], python["sector_flow"],
-            "{tag}"
-        );
+        // Not the Python pin for `sector_flows`: the retired Python reference re-evaluated it from
+        // the age of `asof`. The contract is Rust's now (sector_flow is a live projection) — the
+        // same verdict as the section's health (`data_date` against the completed session), so
+        // it never reads `fresh` beside `STALE`. The fixture's section is STALE at both clocks.
+        assert_eq!(flow["sector_flows"]["state"]["health"], "STALE", "{tag}");
+        assert_eq!(flow["sector_flows"]["freshness"], "stale", "{tag}");
         // The KR sector RS and the KR scan are retired producers: no freshness
         // is re-evaluated for rows that are not shown.
         assert_eq!(flow["kr_rs"]["freshness"], Value::Null, "{tag}");

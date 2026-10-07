@@ -1028,12 +1028,25 @@ fn external(view: &View<'_>, interp: Option<&Section>) -> Value {
 
 // ------------------------------------------------------------- sector flow
 
-/// `freshness` re-evaluated at `now` from a section's own time.
-fn freshness_at(section: Option<&Section>, key: &str, now_us: i64) -> Value {
-    match section {
-        None => Value::Null,
-        Some(section) => json!(scan_freshness(age_minutes(section.get(key), now_us))),
-    }
+/// `ui.sector_flow.v1` `sector_flows.freshness` — the same verdict as the section's health, never
+/// the age of its `asof`. The projection (`desk_projection::files::judge_sector_flow`) judges
+/// `data_date` against the latest completed KR session and writes `fresh`/`stale`; a recomputed
+/// snapshot of an old session has a young `asof`, so an age reading would say `fresh` beside
+/// `STALE`. `STALE` = `stale`; `LIVE`/`PARTIAL` = the section's own word (`unknown` without one);
+/// any other health (`PENDING`, `BROKEN`, `EMPTY`, …) = `unknown`. No section = `null`.
+fn sector_flow_freshness(section: Option<&Section>, state: &Value) -> Value {
+    let Some(section) = section else {
+        return Value::Null;
+    };
+    let own = section
+        .get("freshness")
+        .and_then(Value::as_str)
+        .filter(|word| !word.is_empty());
+    json!(match state.get("health").and_then(Value::as_str) {
+        Some("STALE") => "stale",
+        Some("LIVE" | "PARTIAL") => own.unwrap_or("unknown"),
+        _ => "unknown",
+    })
 }
 
 /// Why `ui.sector_flow.v1` `kr_rs.sectors` is `null`: the KR sector RS came
@@ -1134,7 +1147,7 @@ pub fn sector_flow(view: &View<'_>) -> ModelOutput {
         "source_unit": field(sector, "source_unit"),
         "universe_count": field(sector, "universe_count"),
         "covered_count": field(sector, "covered_count"),
-        "freshness": freshness_at(sector, "asof", now),
+        "freshness": sector_flow_freshness(sector, &sector_state),
         "sectors": with_market(field(sector, "sectors"), "KR"),
         "blank_reason": sector_reasons.value(),
     });

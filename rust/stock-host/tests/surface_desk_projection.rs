@@ -558,6 +558,17 @@ fn the_heartbeat_dates_the_sections_without_a_time_of_their_own() {
     );
 }
 
+/// `ui.sector_flow.v1` `sector_flows` as the desk reads it at `now_us`.
+fn sector_flows_model(importer: &Importer, now_us: i64) -> Value {
+    let ctx = Context::new(importer, &FixedProcess::gone(), now_us);
+    let names = NameIndex::build(
+        &importer.sources.kr_master.outcome,
+        &importer.sources.us_master.outcome,
+    );
+    let view = View::new(&ctx, &names);
+    briefing::sector_flow(&view).data["sector_flows"].clone()
+}
+
 #[test]
 fn the_live_sector_flow_snapshot_replaces_the_frozen_row() {
     let expected = expected();
@@ -612,22 +623,28 @@ fn the_live_sector_flow_snapshot_replaces_the_frozen_row() {
         "2026-09-19"
     );
     // The read model shows it as the live producer's, not a retired one.
-    let ctx = Context::new(&importer, &FixedProcess::gone(), now);
-    let names = NameIndex::build(
-        &importer.sources.kr_master.outcome,
-        &importer.sources.us_master.outcome,
-    );
-    let view = View::new(&ctx, &names);
-    let model = briefing::sector_flow(&view).data;
-    assert_eq!(model["sector_flows"]["state"]["health"], "STALE");
-    assert_eq!(model["sector_flows"]["sectors"][0]["board"], "KOSPI");
-    assert_eq!(model["sector_flows"]["source_unit"], "KRW");
+    let model = sector_flows_model(&importer, now);
+    assert_eq!(model["state"]["health"], "STALE");
+    assert_eq!(model["freshness"], "stale");
+    assert_eq!(model["sectors"][0]["board"], "KOSPI");
+    assert_eq!(model["source_unit"], "KRW");
 
-    // The session's own cross-section arrives: LIVE.
+    // An old session recomputed just now (young `asof`): still STALE, and its freshness says
+    // so too — the age of `asof` alone would have read `fresh` beside `STALE`.
     let path = repo
         .root()
         .join("data/observe/sector_flow_snapshot_KR.json");
     let mut current = read_json(&path);
+    current["asof"] = json!("2026-09-23T02:50:00+00:00");
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::write(&path, current.to_string()).unwrap();
+    assert!(importer.poll_at(now).contains(SourceId::SurfaceSnapshot));
+    assert_eq!(importer.desk_projection()[SECTOR_FLOW]["health"], "STALE");
+    let model = sector_flows_model(&importer, now);
+    assert_eq!(model["state"]["health"], "STALE");
+    assert_eq!(model["freshness"], "stale");
+
+    // The session's own cross-section arrives: LIVE.
     current["data_date"] = json!("2026-10-02");
     current["asof"] = json!("2026-10-02T10:40:00+00:00");
     std::thread::sleep(std::time::Duration::from_millis(20));
@@ -637,6 +654,7 @@ fn the_live_sector_flow_snapshot_replaces_the_frozen_row() {
     assert_eq!(projected["status"], "VALID");
     assert_eq!(projected["health"], "LIVE");
     assert_eq!(projected["freshness"], "fresh");
+    assert_eq!(sector_flows_model(&importer, now)["freshness"], "fresh");
 
     // Damaged: BROKEN with the reason, no rows.
     std::thread::sleep(std::time::Duration::from_millis(20));
@@ -646,6 +664,7 @@ fn the_live_sector_flow_snapshot_replaces_the_frozen_row() {
     assert_eq!(projected["health"], "BROKEN");
     assert_eq!(projected["sectors"], Value::Null);
     assert!(projected["error"].as_str().unwrap().contains("손상"));
+    assert_eq!(sector_flows_model(&importer, now)["freshness"], "unknown");
 
     // Another schema: a contract violation, not rows shown as current.
     std::thread::sleep(std::time::Duration::from_millis(20));
@@ -661,6 +680,9 @@ fn the_live_sector_flow_snapshot_replaces_the_frozen_row() {
     assert_eq!(projected["status"], "PENDING");
     assert_eq!(projected["health"], "PENDING");
     assert_eq!(projected["sectors"], Value::Null);
+    let model = sector_flows_model(&importer, now);
+    assert_eq!(model["state"]["health"], "PENDING");
+    assert_eq!(model["freshness"], "unknown");
     assert!(
         projected["blank_reason"]
             .as_str()
