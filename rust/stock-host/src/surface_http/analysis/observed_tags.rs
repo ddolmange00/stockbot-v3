@@ -17,7 +17,8 @@
 //! (`stock_analysis::tag_edge::read_run`) as stored — nothing is recomputed:
 //!
 //! * `NOT_MEASURED` — the tag is not in the candidate-tag registry, so tag edge never measures it
-//!   (the two `scrin_flow` tags today; whether to register them is an open owner decision).
+//!   (today `FUND_QUALITY_STRONG` · `SUE_EARNINGS_PREMIUM` · `SHORT_COVER_CANDIDATE`; the
+//!   `scrin_flow` tags are measured since 2026-10-07).
 //! * `NOT_READY` — no committed tag edge for the market (or it cannot be read).
 //! * `NO_SAMPLE` — measured, but no row, no treated candidate, or no reportable p.
 //! * `NOT_SIGNIFICANT` / `SIGNIFICANT` — the row's own `significant` (FDR within its family).
@@ -179,7 +180,7 @@ fn edge_of(tag: &str, run: &Result<Option<&StoredRun>, String>) -> Value {
     if family == UNREGISTERED {
         return base(
             "NOT_MEASURED",
-            Some("후보 태그 목록에 없는 태그 — tag edge 가 측정하지 않음(측정 대상 추가는 결정 대기)".into()),
+            Some("후보 태그 목록에 없는 태그 — tag edge 가 측정하지 않음".into()),
         );
     }
     let run = match run {
@@ -410,7 +411,7 @@ pub fn read(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use stock_data::screen::screeners::tags::{SHORT_SURGE_RISK, SUPPLY_STREAK};
+    use stock_data::screen::screeners::tags::{FUND_QUALITY_STRONG, SHORT_SURGE_RISK};
 
     fn run(edges: Vec<Value>) -> StoredRun {
         StoredRun {
@@ -426,9 +427,12 @@ mod tests {
     /// row's — never recomputed from q.
     #[test]
     fn the_edge_status_is_the_stored_rows_own() {
-        assert_eq!(family_of(SUPPLY_STREAK), UNREGISTERED);
+        assert_eq!(family_of(FUND_QUALITY_STRONG), UNREGISTERED);
         let none: Result<Option<&StoredRun>, String> = Ok(None);
-        assert_eq!(edge_of(SUPPLY_STREAK, &none)["status"], "NOT_MEASURED");
+        assert_eq!(
+            edge_of(FUND_QUALITY_STRONG, &none)["status"],
+            "NOT_MEASURED"
+        );
         assert_eq!(edge_of(SHORT_SURGE_RISK, &none)["status"], "NOT_READY");
         let failed: Result<Option<&StoredRun>, String> = Err("lake".into());
         assert_eq!(edge_of(SHORT_SURGE_RISK, &failed)["reason"], "lake");

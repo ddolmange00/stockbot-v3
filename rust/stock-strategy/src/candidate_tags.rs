@@ -23,6 +23,7 @@
 //! | `scan_setup` | `SCAN_SETUP_SCANNED` · `SETUP_<setup>_<Tn>` (fired, any bucket) | `stock-analysis setup-facts` (`plan/impl/IMP-50-DATA.md` §19 A), read by the runner ([`SetupReading`]) |
 //! | `scan_setup_shaped` | `SETUP_<setup>_<Tn>_SHAPED` (bucket READY ∧ `proximity_ok` ∧ not `observe_only`) | the same |
 //! | `select_quality` | `SELECT_QUALITY_JUDGED` · `SELECT_QUALITY_TREND_CASH` (rule ⓐ) · `SELECT_QUALITY_HIGH_VALUE` (rule ⓑ) | `stock-analysis screen-inputs` set `scrin_select` (`STRATEGY.md` §3-2a, PLAN STR-30), read by the runner ([`SelectReading`]) |
+//! | `supply_flow` | `SUPPLY_FLOW_JUDGED` · `SUPPLY_FOREIGN_INST_STREAK` · `SUPPLY_ACCELERATING` | the screen's input tags (`stock-analysis screen-inputs` set `scrin_flow`, KR) |
 //!
 //! # Scan setups (weight 0)
 //!
@@ -49,6 +50,15 @@
 //! producer's run for that session holds the instrument, so a rule tag's absence on such a row is
 //! a decided 0; a row without it (stale, not produced, unresolved, US — the axis is KR only)
 //! leaves all three undecided, and a row recorded before the axis existed has none of them.
+//!
+//! # Supply flow (weight 0)
+//!
+//! The two `scrin_flow` input tags (owner decision 2026-10-07: measure them) are recorded from the
+//! screen's input tags, as the short-surge tags are, and no screener gate or grade axis reads them
+//! through this record. `SUPPLY_FLOW_JUDGED` is their gate (as `SELECT_QUALITY_JUDGED` is for the
+//! selection rules): present = both tags were decided for the screen's session, so an absent tag
+//! on such a row is a decided 0; a row without it (a tag undecided, US — the variant is KR only —
+//! or a row recorded before rule `.2`) leaves the family out of both measurement arms.
 //!
 //! The tag strings are the legacy `engine_votes` strings where the legacy had
 //! the same tag (`LEVEL_CONFLUENCE_<n>` included), so a reader of both sees one
@@ -94,7 +104,7 @@ pub const CANDIDATE_TAGS_SCHEMA: &str = "candidate_tags.v1";
 /// Identity of the tag assembly above; a change of what a tag means moves it.
 /// `2026-10-06.2`: the scan setup tags (module doc, "Scan setups"); `2026-10-07.1`: the
 /// selection-quality tags (module doc, "Selection quality").
-pub const CANDIDATE_TAGS_RULE: &str = "candidate-tags.2026-10-07.1";
+pub const CANDIDATE_TAGS_RULE: &str = "candidate-tags.2026-10-07.2";
 /// The prefix of the support-confluence corroboration tags.
 pub const LEVEL_CONFLUENCE_PREFIX: &str = "LEVEL_CONFLUENCE_";
 /// Family of a `LEVEL_CONFLUENCE_<n>` tag.
@@ -116,6 +126,16 @@ pub const TAGGED_GRADE_AXES: [GradeAxis; 4] = [
 pub const SHORT_FLOW_TAGS: [&str; 2] = [
     stock_data::screen::screeners::tags::SHORT_SURGE_RISK,
     stock_data::screen::screeners::tags::SHORT_SURGE_PROXY,
+];
+
+/// Family of the supply-flow tags (module doc, "Supply flow").
+pub const SUPPLY_FLOW_FAMILY: &str = "supply_flow";
+/// Present = both supply-flow tags were decided for the screen's session.
+pub const SUPPLY_FLOW_JUDGED: &str = "SUPPLY_FLOW_JUDGED";
+/// The `scrin_flow` input tags recorded for tag edge (module doc, "Supply flow").
+pub const SUPPLY_FLOW_TAGS: [&str; 2] = [
+    stock_data::screen::screeners::tags::SUPPLY_STREAK,
+    stock_data::screen::screeners::tags::SUPPLY_ACCEL,
 ];
 
 /// Family of `SCAN_SETUP_SCANNED` and the fired setup tags (module doc, "Scan setups").
@@ -364,6 +384,10 @@ pub fn registry() -> Vec<(&'static str, &'static str)> {
     for tag in SELECT_QUALITY_TAGS {
         out.push((tag, SELECT_QUALITY_FAMILY));
     }
+    out.push((SUPPLY_FLOW_JUDGED, SUPPLY_FLOW_FAMILY));
+    for tag in SUPPLY_FLOW_TAGS {
+        out.push((tag, SUPPLY_FLOW_FAMILY));
+    }
     out
 }
 
@@ -438,12 +462,22 @@ pub fn screen_tags(screen: &ScreenFacts, family: Option<Family>) -> ScreenTags {
     screen_vocab.extend(ENGINE_TAGS);
     screen_vocab.push(stock_data::screen::screeners::tags::CLOSE_STRONG);
     screen_vocab.extend(SHORT_FLOW_TAGS);
+    screen_vocab.extend(SUPPLY_FLOW_TAGS);
     for tag in screen_vocab {
         match book.state(tag) {
             TagState::Present => present.push(tag.to_owned()),
             TagState::Unknown => undecided.push(tag.to_owned()),
             TagState::Absent => {}
         }
+    }
+    // The supply-flow gate (module doc, "Supply flow"): both tags decided.
+    if SUPPLY_FLOW_TAGS
+        .iter()
+        .all(|tag| !matches!(book.state(tag), TagState::Unknown))
+    {
+        present.push(SUPPLY_FLOW_JUDGED.to_owned());
+    } else {
+        undecided.push(SUPPLY_FLOW_JUDGED.to_owned());
     }
     // The support confluence, with its corroboration count as the legacy wrote it.
     match screen.engines.as_ref().map(|engines| engines.support_zone) {
@@ -646,7 +680,10 @@ mod tests {
         tags.sort_unstable();
         tags.dedup();
         assert_eq!(tags.len(), n, "a tag is listed twice");
-        assert_eq!(n, 3 + 3 + 3 + 15 + 1 + 2 + 13 + 4 + 4 + 9 + 1 + 32 + 31 + 3);
+        assert_eq!(
+            n,
+            3 + 3 + 3 + 15 + 1 + 2 + 13 + 4 + 4 + 9 + 1 + 32 + 31 + 3 + 3
+        );
     }
 
     /// Judged: the gate present, a rule at 1 present, at 0 absent, `MISSING` undecided; unknown

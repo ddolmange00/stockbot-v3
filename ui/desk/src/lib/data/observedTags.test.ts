@@ -25,9 +25,9 @@ const FACTS = {
       },
     },
     {
-      code: 'SUPPLY_FOREIGN_INST_STREAK',
+      code: 'FUND_QUALITY_STRONG',
       family: 'unregistered',
-      source: 'scrin_flow',
+      source: 'scrin_fund',
       edge: { status: 'NOT_MEASURED', reason: '후보 태그 목록에 없는 태그', fdr_family: null },
     },
   ],
@@ -63,7 +63,7 @@ describe('observed_tags', () => {
   });
 
   it('every lake tag the server can send has a name on the desk', () => {
-    for (const code of ['SHORT_SURGE_RISK', 'SHORT_SURGE_PROXY', 'SHORT_COVER_CANDIDATE', 'SUPPLY_FOREIGN_INST_STREAK', 'SUPPLY_ACCELERATING', 'FUND_QUALITY_STRONG', 'SUE_EARNINGS_PREMIUM', 'SCAN_SETUP_SCANNED', 'SELECT_QUALITY_JUDGED', 'SELECT_QUALITY_TREND_CASH', 'SELECT_QUALITY_HIGH_VALUE']) {
+    for (const code of ['SHORT_SURGE_RISK', 'SHORT_SURGE_PROXY', 'SHORT_COVER_CANDIDATE', 'SUPPLY_FOREIGN_INST_STREAK', 'SUPPLY_ACCELERATING', 'FUND_QUALITY_STRONG', 'SUE_EARNINGS_PREMIUM', 'SCAN_SETUP_SCANNED', 'SELECT_QUALITY_JUDGED', 'SELECT_QUALITY_TREND_CASH', 'SELECT_QUALITY_HIGH_VALUE', 'SUPPLY_FLOW_JUDGED']) {
       expect(say('tag', code, '')).not.toBe('');
     }
   });

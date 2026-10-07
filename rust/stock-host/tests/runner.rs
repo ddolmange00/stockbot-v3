@@ -2087,7 +2087,7 @@ fn the_candidate_tags_change_no_decision() {
     };
     let mut recorded = 0;
     for doc in docs(&rows_facts) {
-        assert_eq!(doc.rule, "candidate-tags.2026-10-07.1");
+        assert_eq!(doc.rule, "candidate-tags.2026-10-07.2");
         if doc.instrument_id == INSTRUMENT {
             assert!(has(&doc, "SCAN_SETUP_SCANNED", true), "{doc:?}");
             assert!(has(&doc, "SETUP_A1_52W_HIGH_T2", true), "{doc:?}");

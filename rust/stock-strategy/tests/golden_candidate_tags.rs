@@ -18,7 +18,7 @@ use stock_strategy::candidate_tags::{
 };
 
 /// The registered vocabulary, family by family, in registry order.
-const EXPECTED: [(&str, &str); 124] = [
+const EXPECTED: [(&str, &str); 127] = [
     ("TREND_TEMPLATE_PASS", "trend_template"),
     ("TREND_TEMPLATE_NEAR", "trend_template"),
     ("TREND_TEMPLATE_FAIL", "trend_template"),
@@ -143,6 +143,9 @@ const EXPECTED: [(&str, &str); 124] = [
     ("SELECT_QUALITY_JUDGED", "select_quality"),
     ("SELECT_QUALITY_TREND_CASH", "select_quality"),
     ("SELECT_QUALITY_HIGH_VALUE", "select_quality"),
+    ("SUPPLY_FLOW_JUDGED", "supply_flow"),
+    ("SUPPLY_FOREIGN_INST_STREAK", "supply_flow"),
+    ("SUPPLY_ACCELERATING", "supply_flow"),
 ];
 
 #[test]
@@ -151,7 +154,7 @@ fn the_vocabulary_and_its_families_are_pinned() {
     assert_eq!(family_of("LEVEL_CONFLUENCE_4"), LEVEL_CONFLUENCE_FAMILY);
     assert_eq!(family_of("ENGINE_VOTE_NOBODY_EMITS"), "unregistered");
     assert_eq!(CANDIDATE_TAGS_SCHEMA, "candidate_tags.v1");
-    assert_eq!(CANDIDATE_TAGS_RULE, "candidate-tags.2026-10-07.1");
+    assert_eq!(CANDIDATE_TAGS_RULE, "candidate-tags.2026-10-07.2");
 }
 
 fn zone(count: usize, at: f64) -> ConfluenceZone {
@@ -300,6 +303,57 @@ fn the_short_surge_tags_are_recorded_and_move_no_screener() {
     };
     assert_eq!(strip(&tags.present), strip(&without.present));
     assert_eq!(strip(&tags.undecided), strip(&without.undecided));
+}
+
+#[test]
+fn the_supply_flow_tags_are_recorded_behind_their_gate_and_move_no_screener() {
+    // Not read for the screen (US, or the run stale): both tags and the gate undecided.
+    let open = screen_tags(&screen(), Some(Family::F02BreakoutContinuation));
+    for tag in [
+        "SUPPLY_FLOW_JUDGED",
+        "SUPPLY_FOREIGN_INST_STREAK",
+        "SUPPLY_ACCELERATING",
+    ] {
+        assert!(open.undecided.iter().any(|t| t == tag), "{tag}: {open:?}");
+        assert!(!open.present.iter().any(|t| t == tag), "{tag}");
+    }
+    // Both decided: the gate present, the streak present, the acceleration a decided 0.
+    let mut with = screen();
+    with.inputs
+        .decided
+        .insert("SUPPLY_FOREIGN_INST_STREAK".to_string(), true);
+    with.inputs
+        .decided
+        .insert("SUPPLY_ACCELERATING".to_string(), false);
+    let tags = screen_tags(&with, Some(Family::F02BreakoutContinuation));
+    assert!(tags.present.iter().any(|t| t == "SUPPLY_FLOW_JUDGED"));
+    assert!(
+        tags.present
+            .iter()
+            .any(|t| t == "SUPPLY_FOREIGN_INST_STREAK")
+    );
+    assert!(!tags.present.iter().any(|t| t == "SUPPLY_ACCELERATING"));
+    assert!(!tags.undecided.iter().any(|t| t.starts_with("SUPPLY_")));
+    // One decided, the other not: the gate stays undecided.
+    let mut half = screen();
+    half.inputs
+        .decided
+        .insert("SUPPLY_FOREIGN_INST_STREAK".to_string(), true);
+    let tags_half = screen_tags(&half, Some(Family::F02BreakoutContinuation));
+    assert!(
+        tags_half
+            .undecided
+            .iter()
+            .any(|t| t == "SUPPLY_FLOW_JUDGED")
+    );
+    // Recording reads the same input the screeners already read: SCREENER_SUPPLY_LEADER follows
+    // the streak input with or without this family, so only the supply-flow tags are new here.
+    let added: Vec<&String> = tags
+        .present
+        .iter()
+        .filter(|t| !open.present.contains(t) && family_of(t) == "supply_flow")
+        .collect();
+    assert_eq!(added, ["SUPPLY_FLOW_JUDGED", "SUPPLY_FOREIGN_INST_STREAK"]);
 }
 
 #[test]
