@@ -27,4 +27,9 @@ shift
 goto collect
 :run
 "C:\stock\venv-desk\Scripts\python.exe" "%REPO%\scripts\ops\data_jobs\%JOB%.py" %ARGS%
-exit /b %ERRORLEVEL%
+set RC=%ERRORLEVEL%
+rem The job's own exit, stamped when python returned (lead 2026-10-07): a task result the scheduler records later
+rem (e.g. 0x8007042B after a clean job) is then told apart from a job that failed or never returned. Local time (the
+rem host is KST, +09:00) - no extra process per job.
+>> "C:\stock\logs\data-job-exits.log" echo %date% %time% +09:00 %JOB%%ARGS% exit=%RC%
+exit /b %RC%

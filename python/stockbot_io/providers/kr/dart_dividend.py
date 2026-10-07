@@ -34,6 +34,9 @@ from typing import Any
 PARSER_VERSION = "dart-dividend.2026-10-07.1"
 #: 거래소공시 보고서명(정규화 열쇠 전 원문) — 2012 서식 개편 뒤 이름과 그 전 이름.
 DIVIDEND_FILING_TYPES: tuple[str, ...] = ("현금ㆍ현물배당결정", "현금배당결정")
+#: 목록의 보고서명 뒤에 공백으로 띄워 붙는 배당구분(2026-10-07 실목록: ``현금ㆍ현물배당결정              (분기배당)``)
+#: — 이름의 일부가 아니라 같은 공시다. ``(자회사의 주요경영사항)`` 같은 다른 꼬리는 다른 공시(자회사 결정)라 받지 않는다.
+DIVIDEND_KIND_SUFFIXES: tuple[str, ...] = ("결산배당", "중간배당", "분기배당")
 #: 원문 한 행의 칸 태그(DART XML ``TD``·``TH``·``TE``·``TU``, HTML 도 같은 이름).
 _CELL = re.compile(r"<(TD|TH|TE|TU)\b[^>]*>(.*?)</\1\s*>", re.IGNORECASE | re.DOTALL)
 _ROW = re.compile(r"<TR\b[^>]*>(.*?)</TR\s*>", re.IGNORECASE | re.DOTALL)
@@ -175,6 +178,7 @@ def dividend_decision(files: Mapping[str, str]) -> dict[str, Any]:
 
 __all__ = [
     "DIVIDEND_FILING_TYPES",
+    "DIVIDEND_KIND_SUFFIXES",
     "PARSER_VERSION",
     "dividend_decision",
     "parse_amount",

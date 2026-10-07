@@ -651,3 +651,52 @@ def test_ksd_job_commits_exact_rows_and_refuses_runner_hours(tmp_path, capsys) -
     assert run_ksd_job(tmp_path / "busy", busy, session, "--commit") == job.EXIT_PROVIDER
     assert busy.calls == [] and "러너와 같은 시세 키" in capsys.readouterr().err
     assert KIS_ENV["KIS_QUOTE_APP_SECRET"] not in capsys.readouterr().out
+
+
+class KisBusyDay(Kis):
+    """배당 하루 창이 한 쪽을 넘는다(연속조회가 첫 쪽을 그대로 돌려준다 — 2026-10-03 실측): 배당구분 GB1=0 · ``loop`` 에 든
+    GB1 은 같은 쪽을 되풀이하고, 나머지 GB1 은 한 쪽으로 끝난다."""
+
+    def __init__(self, loop: tuple[str, ...]) -> None:
+        super().__init__()
+        self.loop = loop
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path.rsplit("/", 1)[-1] != "dividend":
+            return super().__call__(request)
+        self.calls.append(
+            ("HHKDB669102C0", request.headers.get("tr_cont", ""), dict(request.url.params))
+        )
+        gb1 = request.url.params["GB1"]
+        rows = [ksd_row("005930", "20260930", "361"), ksd_row("035720", "20260930", "0")]
+        more = gb1 == "0" or gb1 in self.loop
+        return httpx.Response(
+            200, headers={"tr_cont": "M" if more else "D"}, json={"rt_cd": "0", "output1": rows}
+        )
+
+
+def test_ksd_dividends_go_first_split_a_busy_day_by_gb1_and_mark_what_stays_truncated() -> None:
+    """2026-10-07 실행: 07-31·08-31·09-30 배당이 한 쪽(100행)에서 잘렸고 관측 전용 주주총회 일정이 호출 400 을 다 썼다. 배당은
+    먼저 · 따로 둔 상한으로, 넘치는 하루는 배당구분으로 한 번 더 나누고, 그래도 넘치면 그 날을 잘림으로 남긴다(리드 승인)."""
+    handler = KisBusyDay(loop=("2",))
+    source = ksd.KsdScheduleProvider(
+        ksd_client(handler), symbol_master="m", back_days=0, ahead_days=0, now_ns=lambda: RUN
+    )
+    report = source.normalize_report(source.fetch(RawRequest("KR", "2026-09-30")))
+    assert handler.calls[0][0] == "HHKDB669102C0", "배당 먼저"
+    asked = {p["GB1"] for tr, _c, p in handler.calls if tr == "HHKDB669102C0"}
+    assert asked == {"0", "1", "2"}
+    assert report.skipped[0] == (
+        'truncated_windows: [{"kind": "dividend", "day": "2026-09-30", "rows_seen": 2}]'
+    )
+    assert "ksd-truncated:dividend:2026-09-30" in report.source_revisions
+    assert any("GB1 나눔 1=완결 · 2=잘림" in line for line in report.skipped)
+    assert source.dividend_budget.limit == ksd.DIVIDEND_MAX_CALLS
+    # 두 배당구분이 다 한 쪽에 들면 그 날은 완결 — 잘림 표지 없음.
+    whole = KisBusyDay(loop=())
+    done = ksd.KsdScheduleProvider(
+        ksd_client(whole), symbol_master="m", back_days=0, ahead_days=0, now_ns=lambda: RUN
+    )
+    clean = done.normalize_report(done.fetch(RawRequest("KR", "2026-09-30")))
+    assert not any(r.startswith("ksd-truncated:") for r in clean.source_revisions)
+    assert not any(line.startswith("truncated_windows") for line in clean.skipped)

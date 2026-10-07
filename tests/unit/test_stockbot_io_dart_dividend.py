@@ -143,7 +143,9 @@ EXCHANGE = [
     listing("20261002000303", "[첨부정정]현금ㆍ현물배당결정", "005930", "00126380"),
     listing("20261002000304", "현금ㆍ현물배당결정", "035720", "00258801"),  # 원문 호출 실패
     listing("20261002000305", "주식분할결정", "035720", "00258801"),
-    listing("20261002000306", "자회사의 주요경영사항(현금ㆍ현물배당결정)", "035720", "00258801"),
+    listing("20261002000306", "현금ㆍ현물배당결정(자회사의 주요경영사항)", "035720", "00258801"),
+    # 2026-10-07 실목록 표기: 이름 뒤 공백 + 배당구분 = 같은 공시.
+    listing("20261002000308", "현금ㆍ현물배당결정              (분기배당)", "005930", "00126380"),
     listing("20261002000307", "조회공시요구(풍문또는보도)", "035720", "00258801"),
 ]
 
@@ -192,7 +194,15 @@ def provider(*, dividend=True, split=False):
 def test_dividend_filings_become_events_with_their_document_read():
     handler, source, report = provider()
     by_id = {r["source_event_id"]: r for r in report.rows}
-    assert sorted(by_id) == ["20261001000301", "20261002000302", "20261002000303", "20261002000304"]
+    assert sorted(by_id) == [
+        "20261001000301",
+        "20261002000302",
+        "20261002000303",
+        "20261002000304",
+        "20261002000308",
+    ]
+    # 배당구분 꼬리가 붙은 실목록 표기도 같은 공시(종류 = 꼬리 없는 이름).
+    assert by_id["20261002000308"]["source_event_kind"] == "DART_I:현금현물배당결정"
     first = by_id["20261001000301"]
     assert first["source_event_kind"] == "DART_I:현금현물배당결정"
     assert (first["available_date"], first["availability_policy"]) == ("2026-10-01", "NEXT_SESSION")
@@ -211,10 +221,10 @@ def test_dividend_filings_become_events_with_their_document_read():
     assert status["20261002000304"] == "MISSING"
     # 원문 = 첨부정정이 아닌 배당결정마다 한 번, 실패는 사유로.
     documents = sorted(p["rcept_no"] for e, p in handler.calls if e == "document.xml")
-    assert documents == ["20261001000301", "20261002000302", "20261002000304"]
+    assert documents == ["20261001000301", "20261002000302", "20261002000304", "20261002000308"]
     assert any("20261002000304" in failure for failure in source.failures)
     # 표와 다른 이름은 행 없이 이름별 건수 — 분할 결정은 그 옵션을 켜지 않았으니 싣지 않는다.
-    assert report.split_name_variants == {"자회사의 주요경영사항(현금ㆍ현물배당결정)": 1}
+    assert report.split_name_variants == {"현금ㆍ현물배당결정(자회사의 주요경영사항)": 1}
     assert all(DART_KEY not in revision for revision in report.source_revisions)
 
 

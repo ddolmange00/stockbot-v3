@@ -30,6 +30,7 @@ TR 은 ``HHKDB669100C0`` ~ ``HHKDB669111C0`` (경로 ``/uapi/domestic-stock/v1/k
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import time
 from collections.abc import Callable, Mapping
@@ -43,7 +44,7 @@ from ..kis import KisQuoteClient
 from ..symbols import resolve_canonical
 
 PROVIDER_ID = "kis_ksd"
-PROVIDER_VERSION = "1.2.0"
+PROVIDER_VERSION = "1.3.0"
 EVENT_KIND = "CORPORATE_SCHEDULE"
 PATH = "/uapi/domestic-stock/v1/ksdinfo/"
 #: (TR, 경로 끝, 종류, 종류별 추가 인자).
@@ -72,6 +73,15 @@ DEFAULT_BACK_DAYS = 7
 DEFAULT_AHEAD_DAYS = 90
 DEFAULT_MAX_CALLS = 400
 MAX_PAGES_PER_TR = 50
+#: 배당 일정의 따로 둔 호출 상한(2026-10-07 리드 승인) — 배당을 먼저 부르고 이 상한을 쓴다. 다른 종류는
+#: :data:`DEFAULT_MAX_CALLS`(관측 전용 주주총회 일정이 넘치는 날을 나누느라 400 을 다 써 배당이 밀렸다, 10-07 실행).
+DIVIDEND_MAX_CALLS = 150
+DIVIDEND_TAIL = "dividend"
+#: 하루 창도 한 쪽에 안 드는 배당 일정을 다시 나눠 묻는 배당구분(``GB1``: 0 전체 · 1 결산 · 2 중간 — KIS 공식 예제).
+DIVIDEND_GB1_SPLIT = ("1", "2")
+#: 그래도 한 쪽을 넘는 날 = 뒤쪽 미수집. 그 날을 계보에 표지로 남긴다(``ksd-truncated:<종류>:<YYYY-MM-DD>``) —
+#: 그 날짜(배당 기준일)의 예탁원 행은 전부가 아니다(읽는 쪽이 "완결"로 읽지 않게).
+TRUNCATED_MARKER_PREFIX = "ksd-truncated:"
 
 
 @dataclass
@@ -151,6 +161,11 @@ class KsdScheduleProvider:
             raise ProviderError(f"모르는 예탁원 종류: {sorted(set(only) - known)}")
         self.failures: list[str] = []
         self.splits: list[str] = []
+        #: 하루 창도 한 쪽을 넘어 뒤쪽을 못 받은 날 — ``(종류, YYYY-MM-DD, 받은 행 수)``.
+        self.truncated: list[tuple[str, str, int]] = []
+        self.dividend_budget = CallBudget(min(DIVIDEND_MAX_CALLS, max(1, self.budget.limit)))
+        # 배당 먼저 — 다른 종류가 상한을 먼저 다 쓰지 않게(순서만 바뀐다, 종류별 결과는 같다).
+        self.schedules.sort(key=lambda s: s[1] != DIVIDEND_TAIL)
 
     def fetch(self, request: RawRequest) -> RawBatch:
         if request.market != "KR":
@@ -174,14 +189,16 @@ class KsdScheduleProvider:
         start: date,
         end: date,
         payloads: list[RawPayload],
-    ) -> None:
+    ) -> bool:
         """한 종류·한 창(``F_DT``~``T_DT`` = 기준일 ``record_date`` 범위 — DONE 단위의 행 기준일이 모두 창 안, 2026-10-03
         실 lake 대조). 다음 쪽이 같은 쪽을 되돌리거나(쪽 루프) 쪽 상한을 넘으면 창을 이분해 다시 묻는다.
 
         2026-10-03 실측: 연속조회(``tr_cont: N`` + 같은 파라미터 — KIS 공식 ``examples_llm`` 과 같은 방식)의 2~50쪽 본문이
         1쪽과 **바이트까지 같았다**(배당·의무예치·주주총회·액면교체, lake 계보의 쪽별 sha256). ``CTS`` 는 공식 예제·문서 모두
         "공란"이고 응답의 연속 키 칸은 문서에 없다 — 그래서 본문 최상위에 ``cts`` 칸이 오면 다음 요청 ``CTS`` 로 싣되(미확인),
-        같은 쪽이 돌아오면 그 창은 한 쪽에 안 들어가는 것으로 보고 나눈다. 하루 창도 넘치면 사유(뒤쪽 미수집)."""
+        같은 쪽이 돌아오면 그 창은 한 쪽에 안 들어가는 것으로 보고 나눈다. 하루 창도 넘치면 배당은 배당구분(GB1)으로
+        한 번 더 나누고, 그래도 넘치면 그 날을 :attr:`truncated` 에 남긴다(뒤쪽 미수집 — 계보 표지). 돌려주는 값 = 그
+        창을 다 받았는가."""
         params = {
             "CTS": "",
             "F_DT": start.strftime("%Y%m%d"),
@@ -190,22 +207,25 @@ class KsdScheduleProvider:
             **extra,
         }
         label = f"{params['F_DT']}~{params['T_DT']}"
+        if tail == DIVIDEND_TAIL and params.get("GB1", "0") != "0":
+            label += f":GB1={params['GB1']}"
+        budget = self.dividend_budget if tail == DIVIDEND_TAIL else self.budget
         pages: list[RawPayload] = []
         seen_pages: set[str] = set()
         overflow: str | None = None
         for page in range(MAX_PAGES_PER_TR):
-            if not self.budget.take():
+            if not budget.take():
                 self.failures.append(
-                    f"{tr_id}:{tail}: 호출 예산 {self.budget.limit}회 소진 — {label} {page + 1}쪽부터 미수집"
+                    f"{tr_id}:{tail}: 호출 예산 {budget.limit}회 소진 — {label} {page + 1}쪽부터 미수집"
                 )
                 payloads.extend(pages)
-                return
+                return False
             try:
                 body, more = self._client.get_page(PATH + tail, tr_id, params, next_page=page > 0)
             except ProviderError as exc:
                 self.failures.append(f"{tr_id}:{tail}: 호출 실패({label} {page + 1}쪽) — {exc}")
                 payloads.extend(pages)
-                return
+                return False
             digest = payload_sha256(body)
             if digest in seen_pages:
                 overflow = f"{page + 1}쪽이 앞 쪽과 같다(연속조회 루프)"
@@ -222,7 +242,7 @@ class KsdScheduleProvider:
             )
             if not more:
                 payloads.extend(pages)
-                return
+                return True
             cts = _continuation_key(body)
             if cts:
                 params = {**params, "CTS": cts}
@@ -231,18 +251,51 @@ class KsdScheduleProvider:
         if end > start:
             middle = start + (end - start) // 2
             self.splits.append(f"{tr_id}:{tail}: {label} {overflow} — 창을 둘로 나눠 다시")
-            self._window(tr_id, tail, extra, start, middle, payloads)
-            self._window(tr_id, tail, extra, middle + timedelta(days=1), end, payloads)
-            return
-        # 하루 창도 한 쪽에 안 든다 — 받은 쪽은 남기고 사유.
+            first = self._window(tr_id, tail, extra, start, middle, payloads)
+            second = self._window(tr_id, tail, extra, middle + timedelta(days=1), end, payloads)
+            return first and second
+        # 하루 창도 한 쪽에 안 든다 — 받은 쪽은 남긴다.
         payloads.extend(pages)
+        seen_rows = sum(len(_rows(p.body)) for p in pages[:1])
+        if tail == DIVIDEND_TAIL and params.get("GB1", "0") == "0":
+            # 배당은 배당구분으로 한 번 더 나눈다 — 둘 다 한 쪽에 들면 그 날은 완결이다.
+            parts = {
+                gb1: self._window(tr_id, tail, {**extra, "GB1": gb1}, start, end, payloads)
+                for gb1 in DIVIDEND_GB1_SPLIT
+            }
+            self.splits.append(
+                f"{tr_id}:{tail}: 하루 창 {label} {overflow} — GB1 나눔 "
+                + " · ".join(f"{gb1}={'완결' if ok else '잘림'}" for gb1, ok in parts.items())
+            )
+            if all(parts.values()):
+                return True
+            # 나눈 쪽이 잘렸으면 그쪽이 이미 잘림을 남겼다 — 전체 날짜도 잘림으로 남긴다.
+        self.truncated.append((tail, start.isoformat(), seen_rows))
         self.failures.append(f"{tr_id}:{tail}: 하루 창 {label} 도 {overflow} — 뒤쪽 미수집")
+        return False
 
     def normalize(self, raw: RawBatch) -> list[dict[str, Any]]:
         return self.normalize_report(raw).rows
 
     def normalize_report(self, raw: RawBatch) -> NormalizedSchedules:
         report = NormalizedSchedules(skipped=[*self.failures, *self.splits])
+        truncated = sorted(set(self.truncated))
+        if truncated:
+            report.skipped.insert(
+                0,
+                "truncated_windows: "
+                + json.dumps(
+                    [
+                        {"kind": kind, "day": day, "rows_seen": rows}
+                        for kind, day, rows in truncated
+                    ],
+                    ensure_ascii=False,
+                ),
+            )
+            # 계보 표지 — 그 날짜의 그 종류 일정은 전부가 아니다(읽는 쪽이 완결로 읽지 않게).
+            report.source_revisions.extend(
+                f"{TRUNCATED_MARKER_PREFIX}{kind}:{day}" for kind, day, _rows_seen in truncated
+            )
         by_tr = {tr_id: (tail, name) for tr_id, tail, name, _extra in SCHEDULES}
         seen: set[str] = set()
         no_symbol = 0

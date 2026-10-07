@@ -273,13 +273,23 @@ DIVIDEND_FILING_BY_KEY = {_key(name): name for name in dart_dividend.DIVIDEND_FI
 
 
 def classify_dividend_filing(report_nm: str) -> ReportClass | None:
-    """거래소공시 보고서명 → 현금ㆍ현물배당결정이면 :class:`ReportClass`(``endpoint`` = None), 아니면 None."""
+    """거래소공시 보고서명 → 현금ㆍ현물배당결정이면 :class:`ReportClass`(``endpoint`` = None), 아니면 None.
+
+    목록은 이름 뒤에 배당구분을 붙여 준다(``현금ㆍ현물배당결정              (분기배당)``, 2026-10-07 실행) —
+    :data:`dart_dividend.DIVIDEND_KIND_SUFFIXES` 중 하나면 같은 공시다(열쇠·종류는 꼬리 없는 이름). 다른 꼬리
+    (``(자회사의 주요경영사항)``)는 맞지 않음."""
     body, tags = report_body(report_nm)
     key = _key(body)
-    name = DIVIDEND_FILING_BY_KEY.get(key)
-    if name is None:
-        return None
-    return ReportClass(None, name, key, bool(tags), any("첨부" in tag for tag in tags), False)
+    for suffix in ("", *(_key(s) for s in dart_dividend.DIVIDEND_KIND_SUFFIXES)):
+        if suffix and not key.endswith(suffix):
+            continue
+        base = key[: len(key) - len(suffix)] if suffix else key
+        name = DIVIDEND_FILING_BY_KEY.get(base)
+        if name is not None:
+            return ReportClass(
+                None, name, base, bool(tags), any("첨부" in tag for tag in tags), False
+            )
+    return None
 
 
 def classify_exchange_filing(report_nm: str) -> ReportClass | None:
