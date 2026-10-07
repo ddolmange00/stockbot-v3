@@ -17,7 +17,8 @@
                   release commit
     b  quiet      disable "\STOCK\STOCK Stack watchdog" and "\STOCK\STOCK Data desk_sections" (registered by hand
                   2026-10-04 23:07; it reads runtime.sqlite every 2 minutes)
-    c  processes  no runner/desk process (stops only the desk serve, and only with -StopDesk)
+    c  processes  no runner/desk process (stops the enabled standalone collector / Toss reader - started again
+                  when the run ends - and the desk serve only with -StopDesk)
     d  backup     SQLite backup API -> C:\stock\backup\pre-deploy-<stamp>\ (size, sha256, quick_check, and the
                   live file's sha256 for a resumed d); the source generation must be at most the release's (a newer
                   one cannot be opened by it) and is recorded in backup_manifest.json - the rollback restores exactly that
@@ -380,6 +381,43 @@ function Get-StackProcesses {
         })
     }
     return $found
+}
+
+# The runner-less supervisors of two stockctl children (scripts\ops\collector_standalone.py). A deploy
+# replaces their binaries, so step c stops the enabled ones (stop file + task disabled) and the run's
+# end starts them again. 10-06/07 the lead stopped them by hand and did not restart them after an
+# install: the desk live view and the US quote tape lost about three hours of the US session.
+$Standalones = @(
+    @{ Child = 'collector';   Task = 'STOCK Collector standalone' },
+    @{ Child = 'broker_view'; Task = 'STOCK Broker view standalone' }
+)
+$script:StandaloneResume = @()
+
+function Invoke-StandaloneScript([string]$Child, [string]$Switch) {
+    $script = Join-Path (Join-Path $StockRoot 'bin') 'register-collector-standalone.ps1'
+    $r = Invoke-Native 'powershell.exe' @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script, '-Child', $Child, $Switch)
+    foreach ($line in $r.Lines) { Log "  standalone ${Child}: $line" }
+    return $r.ExitCode
+}
+
+function Stop-Standalones {
+    foreach ($s in $Standalones) {
+        $task = Get-TaskOrNull '\STOCK\' $s.Task
+        if ($null -eq $task -or $task.State -eq 'Disabled') { continue }
+        Invoke-Change "stop standalone $($s.Child) for the install (restarted at the end of this run)" {
+            Assert ((Invoke-StandaloneScript $s.Child '-Stop') -eq 0) "standalone $($s.Child) did not stop"
+        }
+        $script:StandaloneResume += $s.Child
+    }
+}
+
+function Resume-Standalones {
+    foreach ($child in $script:StandaloneResume) {
+        Invoke-Change "re-register and start standalone $child" {
+            $code = Invoke-StandaloneScript $child '-Run'
+            if ($code -ne 0) { Log "WARNING standalone $child did not start (exit $code) - run C:\stock\bin\register-collector-standalone.ps1 -Child $child -Run" }
+        }
+    }
 }
 
 function Get-DeskServeProcesses {
@@ -1177,6 +1215,7 @@ function Step-B-Quiet {
 }
 
 function Step-C-NoProcesses {
+    Stop-Standalones
     $desk = @(Get-DeskServeProcesses)
     if ($desk.Count -gt 0 -and $StopDesk) {
         foreach ($p in $desk) {
@@ -2244,9 +2283,13 @@ try {
             Log ("---- step $k done ({0:n0} s)" -f ((Get-Date) - $t).TotalSeconds)
         }
     }
+    Resume-Standalones
     exit 0
 } catch {
     Log "ABORTED in step ${current}: $($_.Exception.Message)"
     Log 'Nothing was rolled back automatically. Resume with -Step <next>, or -Rollback.'
+    foreach ($child in $script:StandaloneResume) {
+        Log "standalone $child stays stopped (binaries may be mid-install): after the fix or rollback run C:\stock\bin\register-collector-standalone.ps1 -Child $child -Run"
+    }
     exit 1
 }
