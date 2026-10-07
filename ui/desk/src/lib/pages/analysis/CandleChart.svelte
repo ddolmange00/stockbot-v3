@@ -50,10 +50,10 @@
     patterns?: boolean;
   }
 
-  /** 이동평균 창별 선 색(범례와 같은 값). */
-  export const MA_COLORS: Readonly<Record<number, string>> = { 5: '#b69cff', 20: '#e2c66d', 60: '#2ad4c4', 120: '#d98be0' };
-  /** 지수 이동평균 창별 선 색(범례와 같은 값) — 상승·하락 색(빨강·파랑)과 겹치지 않게. */
-  export const EMA_COLORS: Readonly<Record<number, string>> = { 8: '#e8e6e1', 14: '#c9b27a', 21: '#8fb8a8', 55: '#9b8fc9' };
+  /** 이동평균 창별 선 색 — 테마 토큰(tokens.css `--ma-*`), 범례 점과 같은 값. */
+  export const MA_COLORS: Readonly<Record<number, string>> = { 5: 'var(--ma-5)', 20: 'var(--ma-20)', 60: 'var(--ma-60)', 120: 'var(--ma-120)' };
+  /** 지수 이동평균 창별 선 색 — 테마 토큰(`--ema-*`), 상승·하락 색(빨강·파랑)과 겹치지 않게. */
+  export const EMA_COLORS: Readonly<Record<number, string>> = { 8: 'var(--ema-8)', 14: 'var(--ema-14)', 21: 'var(--ema-21)', 55: 'var(--ema-55)' };
 </script>
 
 <script lang="ts">
@@ -68,7 +68,7 @@
    * 실시간: 같은 종목·시간틀(`resetKey`)에서 마지막 봉만 바뀌거나 한 봉이 붙으면 `series.update` 로 그 봉만 고친다(보던 확대 범위 유지).
    * 상호작용(interactive) — 휠·드래그·핀치·두 번 누르기(처음 범위)는 라이브러리, 봉 위 = 판독줄·툴팁, 기간 단추 = 보이는 봉 수.
    */
-  import { onMount } from 'svelte';
+  import { onMount, type Snippet } from 'svelte';
   import {
     CandlestickSeries,
     ColorType,
@@ -119,6 +119,8 @@
     volumeBases = null,
     basisNames = null,
     resetKey = null,
+    legend,
+    volumePane = false,
     onlevel,
     onmark,
   }: {
@@ -147,10 +149,17 @@
     basisNames?: readonly VolumeBasis[] | null;
     /** 이 값이 바뀌면(다른 종목·시간틀) 처음 보기로 — 같으면 확대 범위를 지킨다. 없으면 봉이 바뀔 때마다 처음 보기로. */
     resetKey?: string | null;
+    /** 차트 왼쪽 위 범례(트레이딩뷰식) — 인자 = 십자선이 가리킨 봉(없으면 마지막 봉). 주면 위 판독 줄 대신 차트 안에 그린다. */
+    legend?: Snippet<[number | null]>;
+    /** 거래량을 가격 아래 별도 칸으로(작업 차트). 끄면 가격 칸 바닥에 겹친다(미니 차트). */
+    volumePane?: boolean;
     onlevel?: (key: string | null) => void;
     onmark?: (id: string) => void;
   } = $props();
 
+  /** 거래량 칸 높이(px) — 가격 칸 높이 `height` 와 따로. */
+  const VOLUME_PANE = 88;
+  let legendOpen = $state(true);
   let host: HTMLDivElement;
   let box: HTMLDivElement;
   let chart: IChartApi | null = null;
@@ -209,6 +218,11 @@
       levelRes: v('--level-res', v('--crit', '#ff7a45')),
       mono: v('--f-mono', 'monospace'),
     };
+  }
+
+  /** 테마 토큰 색 하나(차트 선은 CSS var 를 못 받는다). */
+  function cssColor(name: string, fallback: string): string {
+    return getComputedStyle(host).getPropertyValue(name).trim() || fallback;
   }
 
   function alpha(color: string, a: number): string {
@@ -370,7 +384,7 @@
     for (const m of wantMa) {
       let s = maSeries.get(m.window);
       if (!s) {
-        s = chart.addSeries(LineSeries, { color: MA_COLORS[m.window] ?? c.ink2, lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
+        s = chart.addSeries(LineSeries, { color: cssColor(`--ma-${m.window}`, c.ink2), lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
         maSeries.set(m.window, s);
       }
       s.setData(lineData(m.values, t));
@@ -386,7 +400,7 @@
     for (const m of wantEma) {
       let s = emaSeries.get(m.window);
       if (!s) {
-        s = chart.addSeries(LineSeries, { color: EMA_COLORS[m.window] ?? c.ink2, lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
+        s = chart.addSeries(LineSeries, { color: cssColor(`--ema-${m.window}`, c.ink2), lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
         emaSeries.set(m.window, s);
       }
       s.setData(lineData(m.values, t));
@@ -648,11 +662,12 @@
         background: { type: ColorType.Solid, color: 'transparent' },
         textColor: c.ink3,
         fontFamily: c.mono,
-        fontSize: 11,
+        fontSize: 12,
         attributionLogo: true,
+        panes: { separatorColor: c.line, separatorHoverColor: c.line2, enableResize: false },
       },
       grid: { vertLines: { visible: false }, horzLines: { color: c.line } },
-      rightPriceScale: { borderVisible: false, scaleMargins: { top: 0.06, bottom: interactive ? 0.2 : 0.22 } },
+      rightPriceScale: { borderVisible: false, scaleMargins: { top: 0.06, bottom: volumePane ? 0.04 : interactive ? 0.2 : 0.22 } },
       timeScale: {
         borderVisible: false,
         timeVisible: true,
@@ -695,8 +710,14 @@
     candles.attachPrimitive(planLayer);
     candles.attachPrimitive(patternLayer);
     candles.attachPrimitive(profile);
-    volume = chart.addSeries(HistogramSeries, { priceScaleId: 'vol', priceFormat: { type: 'volume' }, lastValueVisible: false, priceLineVisible: false });
-    chart.priceScale('vol').applyOptions({ scaleMargins: { top: interactive ? 0.84 : 0.86, bottom: 0 }, visible: false });
+    if (volumePane) {
+      // 거래량 = 가격 아래 별도 칸(트레이딩뷰처럼) — 오른쪽 축에 거래량 눈금.
+      volume = chart.addSeries(HistogramSeries, { priceFormat: { type: 'volume' }, lastValueVisible: false, priceLineVisible: false }, 1);
+      chart.panes()[1]?.setHeight(VOLUME_PANE);
+    } else {
+      volume = chart.addSeries(HistogramSeries, { priceScaleId: 'vol', priceFormat: { type: 'volume' }, lastValueVisible: false, priceLineVisible: false });
+      chart.priceScale('vol').applyOptions({ scaleMargins: { top: interactive ? 0.84 : 0.86, bottom: 0 }, visible: false });
+    }
     chart.subscribeCrosshairMove(onCrosshair);
     chart.subscribeClick(onClick);
     chart.timeScale().subscribeVisibleLogicalRangeChange(onRange);
@@ -784,36 +805,37 @@
 </script>
 
 <div class="chart" class:interactive bind:this={host} data-bars={bars.length}>
-  {#if interactive}
-    {#if periods.length}
-      <div class="periods" role="group" aria-label="보이는 기간">
-        {#each periods as p (p)}
-          <button type="button" class="pd" class:on={activePeriod === p} aria-pressed={activePeriod === p} onclick={() => choosePeriod(p)}>{PERIOD_LABEL[p]}</button>
-        {/each}
-      </div>
-    {/if}
-    <p class="readout tnum" aria-live="off">
-      {#if shown}
-        <span class="d">{barLabel(shown)}{hover === null ? ' · 마지막 봉' : ''}{formingShown ? ' · 형성 중' : ''}</span>
-        {#if shownSession && shownSession !== 'REGULAR'}<span class="s">{SESSION_LABEL[shownSession as Session] ?? shownSession}</span>{/if}
-        <span>시 {priceText(shown.open)}</span><span>고 {priceText(shown.high)}</span><span>저 {priceText(shown.low)}</span><span>종 {priceText(shown.close)}</span>
-        {#if overlays}<span class:up={(change ?? 0) > 0} class:down={(change ?? 0) < 0}>{pctText(change)}</span>{/if}
-        <span>거래량 {volumeText}</span>
-        {#if shown.quality !== 'HEALTHY'}<span class="q">품질 이상</span>{/if}
-      {/if}
-    </p>
+  {#if interactive && !legend}
+    {@render periodRow()}
+    {@render readoutLine()}
   {/if}
   <div class="plot" role="img" aria-label={label}>
-    <div class="box" class:interactive bind:this={box} style:height="{height}px"></div>
-    {#if interactive && hover !== null && shown}
+    <div class="box" class:interactive bind:this={box} style:height="{height + (volumePane ? VOLUME_PANE : 0)}px"></div>
+    {#if interactive && legend}
+      <div class="lgd tnum">
+        <div class="lgh">
+          {@render readoutLine()}
+          <button type="button" class="fold" aria-label={legendOpen ? '범례 접기' : '범례 펼치기'} aria-expanded={legendOpen} onclick={() => (legendOpen = !legendOpen)}>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" class:down={!legendOpen} aria-hidden="true"><path d="M6 15l6-6 6 6" /></svg>
+          </button>
+        </div>
+        {#if legendOpen}{@render legend(shownIndex)}{/if}
+      </div>
+      {#if volumePane && shown}
+        <p class="vlg tnum" style:top="{height + 4}px">거래량 <b>{volumeText}</b>{#if shownBasis}<span class="basis">{shownBasis}</span>{/if}</p>
+      {/if}
+    {/if}
+    {#if interactive && hover !== null && shown && (!legend || hoverZone || hoverStruct)}
       <div class="float tnum" class:left={tipLeft} style:--x="{pointerX}px" aria-hidden="true">
         <b>{barLabel(shown)}{shownSession && shownSession !== 'REGULAR' ? ` · ${SESSION_LABEL[shownSession as Session] ?? shownSession}` : ''}</b>
-        <span>시가 {priceText(shown.open)}</span>
-        <span>고가 {priceText(shown.high)}</span>
-        <span>저가 {priceText(shown.low)}</span>
-        <span>종가 {priceText(shown.close)}{#if overlays} <i class:up={(change ?? 0) > 0} class:down={(change ?? 0) < 0}>{pctText(change)}</i>{/if}</span>
-        <span>거래량 {volumeText}</span>
-        {#if shownBasis}<span class="basis">{shownBasis}</span>{/if}
+        {#if !legend}
+          <span>시가 {priceText(shown.open)}</span>
+          <span>고가 {priceText(shown.high)}</span>
+          <span>저가 {priceText(shown.low)}</span>
+          <span>종가 {priceText(shown.close)}{#if overlays} <i class:up={(change ?? 0) > 0} class:down={(change ?? 0) < 0}>{pctText(change)}</i>{/if}</span>
+          <span>거래량 {volumeText}</span>
+          {#if shownBasis}<span class="basis">{shownBasis}</span>{/if}
+        {/if}
         {#if hoverZone}
           <span class="zone">
             {#each [...zoneLines(hoverZone), ...edgeZoneLines(overlays?.edge_stats, hoverZone.zone.id), ...(structureOn ? zoneEvidenceLines(overlays?.structure, hoverZone.zone.id) : [])] as text, k (k)}<span class:zh={k === 0}>{text}</span>{/each}
@@ -827,7 +849,31 @@
       </div>
     {/if}
   </div>
+  {#if interactive && legend}{@render periodRow()}{/if}
 </div>
+
+{#snippet periodRow()}
+  {#if periods.length}
+    <div class="periods" role="group" aria-label="보이는 기간">
+      {#each periods as p (p)}
+        <button type="button" class="pd" class:on={activePeriod === p} aria-pressed={activePeriod === p} onclick={() => choosePeriod(p)}>{PERIOD_LABEL[p]}</button>
+      {/each}
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet readoutLine()}
+  <p class="readout tnum" aria-live="off">
+    {#if shown}
+      <span class="d">{barLabel(shown)}{hover === null ? ' · 마지막 봉' : ''}{formingShown ? ' · 형성 중' : ''}</span>
+      {#if shownSession && shownSession !== 'REGULAR'}<span class="s">{SESSION_LABEL[shownSession as Session] ?? shownSession}</span>{/if}
+      <span><i>시</i> {priceText(shown.open)}</span><span><i>고</i> {priceText(shown.high)}</span><span><i>저</i> {priceText(shown.low)}</span><span><i>종</i> {priceText(shown.close)}</span>
+      {#if overlays}<span class:up={(change ?? 0) > 0} class:down={(change ?? 0) < 0}>{pctText(change)}</span>{/if}
+      {#if !volumePane}<span><i>거래량</i> {volumeText}</span>{/if}
+      {#if shown.quality !== 'HEALTHY'}<span class="q">품질 이상</span>{/if}
+    {/if}
+  </p>
+{/snippet}
 
 <style>
   /* 차트·판독줄·기간 단추는 글자 선택·길게 누르기 메뉴 대상이 아니다(2026-09-28 폰 피드백). */
@@ -887,6 +933,71 @@
       min-height: 40px;
       padding: 0 10px;
     }
+  }
+
+  /* 차트 안 범례(왼쪽 위) — 바탕을 살짝 깔아 봉 위에서도 읽힌다. 차트 조작(끌기·확대)은 범례 밖에서. */
+  .lgd {
+    position: absolute;
+    left: 6px;
+    top: 4px;
+    z-index: 2;
+    display: grid;
+    gap: 1px;
+    max-width: calc(100% - 90px);
+    padding: 2px 4px 4px;
+    border-radius: var(--r-chip);
+    background: color-mix(in srgb, var(--bg) 82%, transparent);
+  }
+
+  .lgh {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .lgd .readout {
+    font-size: var(--fs-13);
+  }
+
+  .readout i {
+    font-style: normal;
+    color: var(--ink3);
+  }
+
+  .fold {
+    flex: none;
+    width: 24px;
+    height: 24px;
+    display: grid;
+    place-items: center;
+    border-radius: var(--r-chip);
+    color: var(--ink3);
+  }
+
+  .fold:hover {
+    background: var(--s2);
+    color: var(--ink);
+  }
+
+  .fold svg.down {
+    transform: rotate(180deg);
+  }
+
+  .vlg {
+    position: absolute;
+    left: 10px;
+    z-index: 2;
+    display: flex;
+    gap: 8px;
+    margin: 0;
+    font-size: var(--fs-12);
+    color: var(--ink3);
+    pointer-events: none;
+  }
+
+  .vlg b {
+    font-weight: 500;
+    color: var(--ink2);
   }
 
   .readout {

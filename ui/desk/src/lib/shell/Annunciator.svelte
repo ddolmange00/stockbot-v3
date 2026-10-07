@@ -115,9 +115,10 @@
     animation: blink 1.1s steps(1, end) infinite;
   }
 
+  /* 옅은 호박 = 불투명 바탕 위에 겹친다 — 머리가 고정이라 아래로 지나가는 내용이 비치지 않게. */
   [data-state='blink'],
   [data-state='steady'] {
-    background: var(--warn-soft);
+    background: linear-gradient(var(--warn-soft), var(--warn-soft)), var(--bg);
   }
 
   @keyframes blink {

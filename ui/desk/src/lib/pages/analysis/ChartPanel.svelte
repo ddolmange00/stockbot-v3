@@ -6,6 +6,8 @@
    * 실시간(§19): 보고 있는 종목의 수집기 캐시 값을 덧붙인다 — 1분봉은 받은 분봉, 일봉은 정규장 진행 중 봉(공급자 당일 값), 5분봉은
    * 서버를 다시 묻는다(묶기는 서버 일). 분봉은 장외 세션(프리·애프터·주간거래)을 넣을지 고르고, 그 구간은 배경을 칠한다.
    * 미장은 TradingView 위젯을 보조 차트로 볼 수 있다(자체 데이터 — 출처 줄에 명시).
+   * 조작은 트레이딩뷰식(2026-10-07 대표님 A안): 도구줄 = 봉 단위 드롭다운 · [지표] 창 · 장외 포함, 차트 왼쪽 위 범례 = 켜진 지표의 이름·인자·값
+   * (올리면 숨기기·지우기), 거래량 = 가격 아래 별도 칸.
    */
   import { CHART_TFS, isIntradayTf, type ChartEnvelope, type ChartTf } from '../../data/instrument';
   import { desk } from '../../data/client.svelte';
@@ -21,9 +23,10 @@
   import ErrorState from '../../widgets/state/ErrorState.svelte';
   import LoadingNote from '../../widgets/state/LoadingNote.svelte';
   import Skeleton from '../../widgets/state/Skeleton.svelte';
-  import CandleChart, { EMA_COLORS, MA_COLORS, type Level, type Mark, type OverlayShow, type PlanBox } from './CandleChart.svelte';
+  import CandleChart, { type Level, type Mark, type OverlayShow, type PlanBox } from './CandleChart.svelte';
+  import { INDICATORS, legendRows, type IndicatorItem, type OverlayKey } from './chartLegend';
+  import IndicatorDialog from './IndicatorDialog.svelte';
   import { overlayPrefs, toggleOverlay } from './overlayPrefs.svelte';
-  import { patternLegend } from './patterns';
   import SourceNote from './SourceNote.svelte';
   import type { StructureZone } from '../../data/instrument';
   import { kstShort, priceText } from './view';
@@ -125,19 +128,27 @@
   /** TradingView 위젯 간격. */
   const TV_INTERVAL: Record<string, string> = { D1: 'D', W1: 'W', MN1: 'M', M5: '5', M1: '1' };
 
-  const TOGGLES: { key: keyof OverlayShow; label: string }[] = [
-    { key: 'ma', label: '이동평균' },
-    { key: 'ema', label: '지수 이동평균' },
-    { key: 'bollinger', label: '볼린저' },
-    { key: 'profile', label: '매물대' },
-    { key: 'zones', label: '지지·저항 존' },
-    { key: 'swings', label: '스윙 선' },
-    { key: 'range', label: '252세션 고저' },
-    { key: 'structure', label: '구조 표식' },
-    { key: 'orderBlocks', label: '오더블록' },
-    { key: 'fvg', label: 'FVG' },
-    { key: 'patterns', label: '차트 패턴' },
-  ];
+  let indicatorsOpen = $state(false);
+  let tfOpen = $state(false);
+  /** 범례 눈 단추로 잠깐 숨긴 겹침(이 화면만) — 지우기(×)는 설정에서 끈다. */
+  let hidden = $state<ReadonlySet<OverlayKey>>(new Set());
+
+  function toggleHidden(key: OverlayKey) {
+    const next = new Set(hidden);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    hidden = next;
+  }
+
+  function removeOverlay(key: OverlayKey) {
+    if (overlayPrefs[key]) toggleOverlay(key);
+    if (hidden.has(key)) toggleHidden(key);
+  }
+
+  function pickTf(t: ChartTf) {
+    tfOpen = false;
+    ontf?.(t);
+  }
 
   function unavailable(key: keyof OverlayShow): string | null {
     if (!ov) return data?.bars ? '이 응답에 겹침 값 없음' : null;
@@ -178,19 +189,13 @@
     }
   }
 
-  const show = $derived<OverlayShow>({
-    ma: overlayPrefs.ma && !unavailable('ma'),
-    ema: overlayPrefs.ema && !unavailable('ema'),
-    patterns: overlayPrefs.patterns && !unavailable('patterns'),
-    bollinger: overlayPrefs.bollinger && !unavailable('bollinger'),
-    profile: overlayPrefs.profile && !unavailable('profile'),
-    swings: overlayPrefs.swings && !unavailable('swings'),
-    zones: overlayPrefs.zones && !unavailable('zones'),
-    range: overlayPrefs.range && !unavailable('range'),
-    structure: overlayPrefs.structure && !unavailable('structure'),
-    orderBlocks: overlayPrefs.orderBlocks && !unavailable('orderBlocks'),
-    fvg: overlayPrefs.fvg && !unavailable('fvg'),
-  });
+  /** 켜져 있고 값이 있는 겹침(범례에 줄이 생긴다). */
+  const enabled = $derived<OverlayShow>(Object.fromEntries(INDICATORS.map((d) => [d.key, overlayPrefs[d.key] && !unavailable(d.key)])) as OverlayShow);
+  /** 차트에 그리는 겹침 = 켜짐 − 눈 단추로 숨김. */
+  const show = $derived<OverlayShow>(Object.fromEntries(INDICATORS.map((d) => [d.key, !!enabled[d.key] && !hidden.has(d.key)])) as OverlayShow);
+  const indicatorItems = $derived<IndicatorItem[]>(INDICATORS.map((d) => ({ ...d, on: overlayPrefs[d.key], off: unavailable(d.key) })));
+  const enabledCount = $derived(INDICATORS.filter((d) => enabled[d.key]).length);
+  const tfLabel = $derived(TF_LABEL[tf] ?? tf);
 
   const sourceLines = $derived(
     data
@@ -231,39 +236,42 @@
 
 <div class="panel" style:min-height={!data || data.bars?.length ? `${height + 64}px` : null}>
   {#if data}
-    <div class="bar">
-      <div class="tfs" role="group" aria-label="시간틀">
-        {#each shownTfs as t (t.tf)}
-          <button
-            type="button"
-            class="tf"
-            class:on={t.tf === tf}
-            aria-pressed={t.tf === tf}
-            use:tip={!t.available ? t.blank_reason : null}
-            onclick={() => ontf?.(t.tf as ChartTf)}
-          >
-            {TF_LABEL[t.tf] ?? t.tf}
-          </button>
-        {/each}
+    <div class="bar" role="toolbar" aria-label="차트 도구">
+      <div class="tfwrap">
+        <button type="button" class="tb" aria-haspopup="listbox" aria-expanded={tfOpen} onclick={() => (tfOpen = !tfOpen)}>
+          <b>{tfLabel}</b>
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>
+        </button>
+        {#if tfOpen}
+          <ul class="menu" role="listbox" aria-label="봉 단위">
+            {#each shownTfs as t (t.tf)}
+              <li role="option" aria-selected={t.tf === tf}>
+                <button type="button" class="mi" class:on={t.tf === tf} disabled={!t.available} use:tip={!t.available ? t.blank_reason : null} onclick={() => pickTf(t.tf as ChartTf)}>
+                  <span>{TF_LABEL[t.tf] ?? t.tf}</span>
+                  {#if !t.available}<span class="mi-off">없음</span>{/if}
+                </button>
+              </li>
+            {/each}
+          </ul>
+        {/if}
       </div>
-      {#if intraday && !tvMode}
-        <button type="button" class="tf" class:on={chartPrefs.ext} aria-pressed={chartPrefs.ext} use:tip={'프리·애프터·주간거래 분봉(지난 거래일 = 분봉 백필, 오늘 = 수집기 REST 테이프·이 종목을 보는 동안 받은 것 — 러너 판단에는 들어가지 않는다)'} onclick={toggleExt}>장외 포함</button>
-      {/if}
-      {#if data.market === 'US'}
-        <div class="tfs" role="group" aria-label="차트 원천">
-          <button type="button" class="tf" class:on={!tvMode} aria-pressed={!tvMode} onclick={() => setView('ours')}>우리 차트</button>
-          <button type="button" class="tf" class:on={tvMode} aria-pressed={tvMode} use:tip={'TradingView 무료 위젯(보조 · 자체 데이터)'} onclick={() => setView('tv')}>TradingView</button>
-        </div>
-      {/if}
-      {#if pending}<LoadingNote label={TF_LABEL[tf] ?? null} {since} />{/if}
       {#if !tvMode}
-        <div class="ovs" role="group" aria-label="겹쳐 그리기" hidden={!data.bars?.length}>
-          {#each TOGGLES as o (o.key)}
-            {@const off = unavailable(o.key)}
-            <button type="button" class="ov" class:on={overlayPrefs[o.key] && !off} aria-pressed={overlayPrefs[o.key] && !off} disabled={!!off} use:tip={off} onclick={() => toggleOverlay(o.key)}>
-              {o.label}
-            </button>
-          {/each}
+        <span class="sep" aria-hidden="true"></span>
+        <button type="button" class="tb" disabled={!data.bars?.length} onclick={() => (indicatorsOpen = true)}>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M4 18l5-6 4 3 7-9" /></svg>
+          지표
+          {#if enabledCount}<span class="cnt">{enabledCount}</span>{/if}
+        </button>
+      {/if}
+      {#if intraday && !tvMode}
+        <button type="button" class="tb" class:on={chartPrefs.ext} aria-pressed={chartPrefs.ext} use:tip={'프리·애프터·주간거래 분봉(지난 거래일 = 분봉 백필, 오늘 = 수집기 REST 테이프·이 종목을 보는 동안 받은 것 — 러너 판단에는 들어가지 않는다)'} onclick={toggleExt}>장외 포함</button>
+      {/if}
+      <span class="grow"></span>
+      {#if pending}<LoadingNote label={TF_LABEL[tf] ?? null} {since} />{/if}
+      {#if data.market === 'US'}
+        <div class="seg" role="group" aria-label="차트 원천">
+          <button type="button" class="tb" class:on={!tvMode} aria-pressed={!tvMode} onclick={() => setView('ours')}>우리 차트</button>
+          <button type="button" class="tb" class:on={tvMode} aria-pressed={tvMode} use:tip={'TradingView 무료 위젯(보조 · 자체 데이터)'} onclick={() => setView('tv')}>TradingView</button>
         </div>
       {/if}
     </div>
@@ -304,29 +312,43 @@
         {height}
         overlays={ov}
         {show}
+        volumePane
         label="{data.symbol} {TF_LABEL[data.tf] ?? data.tf} {view.bars.length}개"
         {onlevel}
         {onmark}
-      />
+      >
+        {#snippet legend(index)}
+          {#each legendRows(ov, enabled, index, MA_UNIT[data.tf] ?? '봉') as row (row.key)}
+            <div class="lr" class:off={hidden.has(row.key)}>
+              <span class="ln">{row.name}</span>
+              {#if row.args}<span class="la">{row.args}</span>{/if}
+              {#each row.values as v, i (i)}<span class="lv" style:color={v.color ?? null}>{v.text}</span>{/each}
+              <span class="acts">
+                <button type="button" aria-label="{row.name} {hidden.has(row.key) ? '보이기' : '숨기기'}" onclick={() => toggleHidden(row.key)}>
+                  {#if hidden.has(row.key)}
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 3l18 18M10.6 6.1A10 10 0 0 1 12 6c6 0 10 6 10 6a17 17 0 0 1-3.2 3.6M6.6 6.6C3.9 8.3 2 12 2 12s4 6 10 6c1.6 0 3-.4 4.3-1" /></svg>
+                  {:else}
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M2 12s4-6 10-6 10 6 10 6-4 6-10 6S2 12 2 12z" /><circle cx="12" cy="12" r="3" /></svg>
+                  {/if}
+                </button>
+                <button type="button" aria-label="{row.name} 지우기" onclick={() => removeOverlay(row.key)}>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
+                </button>
+              </span>
+            </div>
+          {/each}
+          {#if runnerZone}
+            <div class="lr">
+              <span class="ln">러너 지지 존</span>
+              <span class="lv">{#if runnerZone.status === 'READY' && runnerZone.has_zone}{priceText(runnerZone.lo)}–{priceText(runnerZone.hi)} · 기준 {runnerZone.as_of_date ?? '—'} 종가 {priceText(runnerZone.anchor)}{:else if runnerZone.status === 'READY'}기준가 {priceText(runnerZone.anchor)} 아래 지지 존 없음{:else}없음 — {runnerZone.blank_reason ?? '사유 미상'}{/if}</span>
+            </div>
+          {/if}
+        {/snippet}
+      </CandleChart>
+      <IndicatorDialog bind:open={indicatorsOpen} items={indicatorItems} ontoggle={(k) => toggleOverlay(k)} />
       <p class="legend">
-        {#if show.ma && ov}
-          {#each ov.ma as m (m.window)}<span class="lg"><i style:background={MA_COLORS[m.window] ?? 'var(--ink2)'}></i>{m.window}{MA_UNIT[data.tf] ?? '봉'}</span>{/each}
-        {/if}
-        {#if show.ema && ov}
-          {#each ov.ema as m (m.window)}<span class="lg"><i style:background={EMA_COLORS[m.window] ?? 'var(--ink2)'}></i>EMA {m.window}{MA_UNIT[data.tf] ?? '봉'}</span>{/each}
-        {/if}
-        {#if show.bollinger}<span class="lg"><i class="dash"></i>볼린저 20·2σ</span>{/if}
-        {#if data.volume_bases?.length}<span class="lg">거래량: {data.volume_bases.map((b) => b.text).join(' · ')}</span>{/if}
-        {#if show.profile && ov?.volume_profile}<span class="lg"><i class="box"></i>매물대 최근 {ov.volume_profile.bars_used}봉{ov.volume_profile.volume_bases?.length ? ` · ${ov.volume_profile.volume_bases.map((b) => b.text).join(' · ')}` : ''}</span>{/if}
-        {#if runnerZone}<span class="lg">{#if runnerZone.status === 'READY' && runnerZone.has_zone}<i class="rbox"></i>러너 지지 존 {priceText(runnerZone.lo)}~{priceText(runnerZone.hi)} — 기준 {runnerZone.as_of_date ?? '—'} 종가 {priceText(runnerZone.anchor)} · 게시 {kstShort(runnerZone.published_at) ?? '—'}{:else if runnerZone.status === 'READY'}러너 지지 존 없음 — 기준가 {priceText(runnerZone.anchor)} 아래 지지 존 없음({runnerZone.as_of_date ?? '—'}){:else}러너 지지 존 — 없음: {runnerZone.blank_reason ?? '사유 미상'}{/if}</span>{/if}
-        {#if show.zones && ov?.zones}<span class="lg"><i class="zsup"></i>지지 존 <i class="zres"></i>저항 존 · 진할수록 근거 많음 · 점선 = 이탈·역할 전환{ov.zones.runner ? ` — ${ov.zones.runner}` : ''}</span>{/if}
-        {#if planZones.some((z) => z.tone !== 'runner') && ov?.zones?.runner}<span class="lg"><i class="box"></i>계획 자리 상자(같은 존 계산) — {ov.zones.runner}</span>{/if}
-        {#if show.swings}<span class="lg"><i class="sup"></i>지지 <i class="res"></i>저항 · ▲▼ 확정 스윙</span>{/if}
-        {#if show.structure}<span class="lg">▲▼ BOS·CHoCH(큰 글자 = 스윙, 작은 글자 = 내부) · 스윕 · 추세선 돌파 · 점선 EQH/EQL</span>{/if}
-        {#if show.orderBlocks || show.fvg}<span class="lg"><i class="box"></i>{[show.orderBlocks ? '오더블록 실선' : null, show.fvg ? 'FVG 점선' : null].filter(Boolean).join(' · ')} · ↑ 상승 ↓ 하락</span>{/if}
-        {#if show.patterns && ov?.patterns?.items}
-          {#each ov.patterns.items as p (p.code)}<span class="lg"><i class="box"></i>{patternLegend(p)}</span>{/each}
-        {/if}
+        {#if show.zones && ov?.zones?.runner}<span class="lg">존 — {ov.zones.runner}</span>{/if}
+        {#if planZones.some((z) => z.tone !== 'runner') && ov?.zones?.runner}<span class="lg"><i class="box"></i>계획 자리 상자(같은 존 계산)</span>{/if}
         {#if marks.length}<span class="lg">▼ 공시 접수일</span>{/if}
         {#if hasExtended}<span class="lg"><i class="ext"></i>장외 세션(프리·애프터·주간거래 — 러너 판단 제외)</span>{/if}
         {#if view?.formingLast}<span class="lg"><i class="forming"></i>형성 중인 봉</span>{/if}
@@ -376,49 +398,205 @@
   }
 
   .bar {
+    position: relative;
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    justify-content: space-between;
-    gap: 6px 16px;
+    gap: 2px 4px;
+    min-height: 44px;
+    padding: 0 2px;
+    border-bottom: 1px solid var(--line);
   }
 
-  .tfs,
-  .ovs {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px;
-  }
-
-  .tf,
-  .ov {
-    padding: 2px 9px;
-    border: 1px solid var(--line2);
-    border-radius: var(--r-chip);
+  .tb {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 34px;
+    padding: 0 10px;
+    border-radius: 6px;
     font-size: var(--fs-13);
-    color: var(--ink3);
-    transition: color var(--dur-hover) var(--ease);
+    color: var(--ink2);
+    transition:
+      background var(--dur-hover) var(--ease),
+      color var(--dur-hover) var(--ease);
   }
 
-  .tf.on,
-  .ov.on {
-    color: var(--ink);
-    border-color: var(--ink3);
+  .tb:hover:not(:disabled),
+  .tb.on {
     background: var(--s2);
+    color: var(--ink);
   }
 
-  @media (pointer: coarse) {
-    .tf,
-    .ov {
-      min-height: 40px;
-      padding: 0 12px;
+  .tb:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .tb b {
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  .cnt {
+    min-width: 18px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: var(--s3);
+    font-size: var(--fs-12);
+    color: var(--ink);
+    text-align: center;
+  }
+
+  .sep {
+    width: 1px;
+    height: 20px;
+    margin: 0 4px;
+    background: var(--line2);
+  }
+
+  .grow {
+    flex: 1;
+  }
+
+  .seg {
+    display: flex;
+    gap: 2px;
+  }
+
+  .tfwrap {
+    position: relative;
+  }
+
+  .menu {
+    position: absolute;
+    left: 0;
+    top: calc(100% + 4px);
+    z-index: var(--z-popover);
+    min-width: 140px;
+    margin: 0;
+    padding: 4px;
+    list-style: none;
+    background: var(--s1);
+    border: 1px solid var(--line2);
+    border-radius: 8px;
+    box-shadow: var(--shadow-overlay);
+    animation: drop var(--dur-drawer) var(--ease);
+  }
+
+  @keyframes drop {
+    from {
+      transform: translateY(-4px);
     }
   }
 
-  .ov:disabled {
-    border-style: dashed;
+  @media (prefers-reduced-motion: reduce) {
+    .menu {
+      animation: none;
+    }
+  }
+
+  .mi {
+    width: 100%;
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    height: 34px;
+    padding: 0 10px;
+    border-radius: 6px;
+    font-size: var(--fs-13);
+    color: var(--ink2);
+    text-align: left;
+  }
+
+  .mi:hover:not(:disabled) {
+    background: var(--s2);
+    color: var(--ink);
+  }
+
+  .mi.on {
+    background: var(--s2);
+    color: var(--ink);
+    font-weight: 600;
+  }
+
+  .mi:disabled {
+    color: var(--ink3);
     cursor: not-allowed;
-    opacity: 0.6;
+  }
+
+  .mi-off {
+    font-size: var(--fs-12);
+  }
+
+  /* 범례 한 줄(차트 안) — 이름 · 인자 · 값, 올리면 숨기기·지우기. */
+  .lr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 8px;
+    min-height: 22px;
+    padding: 0 2px;
+    border-radius: 4px;
+    font-size: var(--fs-12);
+    color: var(--ink2);
+  }
+
+  .lr:hover {
+    background: color-mix(in srgb, var(--s2) 80%, transparent);
+  }
+
+  .lr.off .ln,
+  .lr.off .la,
+  .lr.off .lv {
+    opacity: 0.45;
+  }
+
+  .ln {
+    color: var(--ink);
+  }
+
+  .la {
+    color: var(--ink3);
+  }
+
+  .lv {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .acts {
+    display: inline-flex;
+    gap: 2px;
+    visibility: hidden;
+  }
+
+  .lr:hover .acts,
+  .lr:focus-within .acts {
+    visibility: visible;
+  }
+
+  .acts button {
+    width: 22px;
+    height: 22px;
+    display: grid;
+    place-items: center;
+    border-radius: 4px;
+    color: var(--ink2);
+  }
+
+  .acts button:hover {
+    background: var(--s3);
+    color: var(--ink);
+  }
+
+  @media (pointer: coarse) {
+    .acts {
+      visibility: visible;
+    }
+
+    .tb {
+      min-height: 40px;
+    }
   }
 
   .legend {
@@ -442,42 +620,11 @@
     height: 2px;
   }
 
-  .lg i.dash {
-    border-top: 1px dashed var(--ink3);
-    height: 0;
-  }
-
   .lg i.box {
     width: 10px;
     height: 8px;
     background: var(--ink3);
     opacity: 0.5;
-  }
-
-  .lg i.rbox {
-    width: 10px;
-    height: 8px;
-    background: var(--accent);
-    opacity: 0.6;
-  }
-
-  .lg i.sup {
-    background: var(--level-sup, var(--ok));
-  }
-
-  .lg i.zsup,
-  .lg i.zres {
-    width: 12px;
-    height: 8px;
-    opacity: 0.45;
-  }
-
-  .lg i.zsup {
-    background: var(--level-sup, var(--ok));
-  }
-
-  .lg i.zres {
-    background: var(--level-res, var(--crit));
   }
 
   .lg i.ext {
@@ -522,10 +669,6 @@
 
   .live .warn {
     color: var(--warn);
-  }
-
-  .lg i.res {
-    background: var(--level-res, var(--crit));
   }
 
   .empty {

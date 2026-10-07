@@ -26,6 +26,15 @@
   /* 일정 종류 색(달력 점 — 2026-09-27 대표님 "종류마다 색"): 가격·상태 색과 겹치지 않는 옅은 금색 · 난초색. 점·범례에만. */
   --kind-macro: #e2c66d;
   --kind-earnings: #d98be0;
+  /* 이동평균·지수 이동평균 창별 선 색(차트 선 = 범례 점) — 상승·하락(빨강·파랑)과 겹치지 않게, 테마마다 대비를 맞춘다. */
+  --ma-5: #b69cff;
+  --ma-20: #e2c66d;
+  --ma-60: #2ad4c4;
+  --ma-120: #d98be0;
+  --ema-8: #e8e6e1;
+  --ema-14: #c9b27a;
+  --ema-21: #8fb8a8;
+  --ema-55: #9b8fc9;
   --warn-soft: rgb(245 165 36 / 0.12);
   --up-soft: rgb(255 84 104 / 0.14);
   --down-soft: rgb(74 141 255 / 0.14);
@@ -117,6 +126,14 @@
     --live: #0e9d91;
     --kind-macro: #9a7a12;
     --kind-earnings: #a13fae;
+    --ma-5: #6b4fdc;
+    --ma-20: #a8740a;
+    --ma-60: #0e8a7f;
+    --ma-120: #a13fae;
+    --ema-8: #3d3c39;
+    --ema-14: #8a6d1f;
+    --ema-21: #2f7a63;
+    --ema-55: #5a4fa0;
     --warn-soft: rgb(179 107 0 / 0.1);
     --up-soft: rgb(204 31 54 / 0.1);
     --down-soft: rgb(26 98 204 / 0.1);
@@ -148,6 +165,14 @@
   --live: #0e9d91;
   --kind-macro: #9a7a12;
   --kind-earnings: #a13fae;
+  --ma-5: #6b4fdc;
+  --ma-20: #a8740a;
+  --ma-60: #0e8a7f;
+  --ma-120: #a13fae;
+  --ema-8: #3d3c39;
+  --ema-14: #8a6d1f;
+  --ema-21: #2f7a63;
+  --ema-55: #5a4fa0;
   --warn-soft: rgb(179 107 0 / 0.1);
   --up-soft: rgb(204 31 54 / 0.1);
   --down-soft: rgb(26 98 204 / 0.1);

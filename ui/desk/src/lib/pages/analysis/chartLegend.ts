@@ -1,0 +1,141 @@
+/**
+ * 차트 범례(트레이딩뷰식 — 차트 왼쪽 위, 2026-10-07 대표님 A안) — 켜진 겹쳐 보기마다 한 줄: 이름 · 인자 · 그 봉의 값.
+ * 값은 서버 겹침 값(`overlays.*`)을 그대로 옮긴다. 새 계산·판정을 하지 않는다(창 길이·근거 개수·서버 문장만).
+ * 봉 위치 `index` = 십자선이 가리킨 봉(없으면 마지막 봉) — 이동평균·볼린저처럼 봉마다 값이 있는 것만 따라 움직인다.
+ */
+import type { ChartOverlays } from '../../data/instrument';
+import type { OverlayShow } from './CandleChart.svelte';
+import { patternLegend } from './patterns';
+import { numberText, priceText } from './view';
+
+export type OverlayKey = keyof OverlayShow;
+
+export interface LegendValue {
+  text: string;
+  /** 선 색(CSS 값) — 이동평균 창별 색처럼 값마다 다른 것만. */
+  color?: string;
+}
+
+export interface LegendRow {
+  key: OverlayKey;
+  name: string;
+  args: string;
+  values: LegendValue[];
+}
+
+/** 지표 창의 묶음 — 트레이딩뷰 지표 창의 분류처럼 무엇을 그리는지로 나눈다. */
+export type IndicatorGroup = '가격선' | '레벨' | '구조';
+
+export interface IndicatorDef {
+  key: OverlayKey;
+  label: string;
+  group: IndicatorGroup;
+  /** 지표 창에서 이름 아래 한 줄 — 무엇을 그리고 어떻게 읽나(서버 규칙 이름 그대로). */
+  desc: string;
+}
+
+/** 지표 창 한 줄 — 정의 + 지금 켜짐 + 그릴 값이 없는 사유(서버, 있으면 끌 수 없다). */
+export interface IndicatorItem extends IndicatorDef {
+  on: boolean;
+  off: string | null;
+}
+
+export const INDICATORS: readonly IndicatorDef[] = [
+  { key: 'ma', label: '이동평균', group: '가격선', desc: '종가 단순 이동평균(서버 창)' },
+  { key: 'ema', label: '지수 이동평균', group: '가격선', desc: '최근 값에 더 무게를 둔 이동평균(8·14·21·55)' },
+  { key: 'bollinger', label: '볼린저 밴드', group: '가격선', desc: '20봉 평균 ± 표준편차 2' },
+  { key: 'range', label: '252세션 고저', group: '가격선', desc: '52주 최고·최저 수평선' },
+  { key: 'zones', label: '지지·저항 존', group: '레벨', desc: '스윙·거래 군집으로 만든 띠 — 진할수록 근거가 많고, 점선은 이탈·역할 전환' },
+  { key: 'profile', label: '매물대', group: '레벨', desc: '가격대별 거래량 — 가장 진한 칸이 거래 집중 가격' },
+  { key: 'swings', label: '스윙 선', group: '레벨', desc: '가장 가까운 확정 스윙 고점·저점' },
+  { key: 'patterns', label: '차트 패턴', group: '구조', desc: '삼각형·쐐기·채널 7종(일봉 스캔 검출기, 관측 전용)' },
+  { key: 'structure', label: '구조 표식', group: '구조', desc: 'BOS·CHoCH·스윕·추세선 돌파·동일 고저(관측 전용)' },
+  { key: 'orderBlocks', label: '오더블록', group: '구조', desc: '큰 이탈 직전 반대 봉의 가격대(살아 있는 것만)' },
+  { key: 'fvg', label: 'FVG', group: '구조', desc: '세 봉 사이 가격 공백(살아 있는 것만, 일봉은 주봉 포함)' },
+];
+
+const at = (xs: readonly (number | null)[] | undefined, i: number | null): number | null =>
+  xs && i !== null && i >= 0 && i < xs.length ? (xs[i] ?? null) : null;
+
+const num = (v: number | null): string => (v === null ? '—' : numberText(v));
+
+/** 켜진 겹쳐 보기의 범례 줄 — 순서는 지표 창 순서, 값이 없는 겹침은 줄을 만들지 않는다(사유는 지표 창에). */
+export function legendRows(ov: ChartOverlays | null, show: OverlayShow, index: number | null, unit = '봉'): LegendRow[] {
+  if (!ov) return [];
+  const rows: LegendRow[] = [];
+  for (const def of INDICATORS) {
+    if (!show[def.key]) continue;
+    const row = rowFor(def, ov, index, unit);
+    if (row) rows.push(row);
+  }
+  return rows;
+}
+
+function rowFor(def: IndicatorDef, ov: ChartOverlays, i: number | null, unit: string): LegendRow | null {
+  const base = { key: def.key, name: def.label };
+  switch (def.key) {
+    case 'ma':
+      return ov.ma.length
+        ? { ...base, args: `${ov.ma.map((m) => m.window).join('·')}${unit}`, values: ov.ma.map((m) => ({ text: num(at(m.values, i)), color: `var(--ma-${m.window}, var(--ink2))` })) }
+        : null;
+    case 'ema':
+      return ov.ema.length
+        ? { ...base, args: `${ov.ema.map((m) => m.window).join('·')}${unit}`, values: ov.ema.map((m) => ({ text: num(at(m.values, i)), color: `var(--ema-${m.window}, var(--ink2))` })) }
+        : null;
+    case 'bollinger': {
+      const b = ov.bollinger;
+      return b
+        ? { ...base, args: `${b.window} ${b.num_std}`, values: [{ text: `위 ${num(at(b.upper, i))}` }, { text: `중 ${num(at(b.mid, i))}` }, { text: `아래 ${num(at(b.lower, i))}` }] }
+        : null;
+    }
+    case 'range': {
+      const r = ov.range_52w;
+      if (!r || r.high === null) return null;
+      const pos = r.position_pct !== null ? [{ text: `범위의 ${r.position_pct.toFixed(1)}% 지점` }] : [];
+      return { ...base, args: `${r.sessions ?? 252}`, values: [{ text: `고 ${priceText(r.high)}` }, { text: `저 ${priceText(r.low)}` }, ...pos] };
+    }
+    case 'zones': {
+      const z = ov.zones;
+      if (!z || !(z.supports.length || z.resistances.length)) return null;
+      const s = z.supports[0];
+      const r = z.resistances[0];
+      const values: LegendValue[] = [];
+      if (r) values.push({ text: `저항 ${priceText(r.lo)}–${priceText(r.hi)}`, color: 'var(--level-res, var(--crit))' });
+      if (s) values.push({ text: `지지 ${priceText(s.lo)}–${priceText(s.hi)}`, color: 'var(--level-sup, var(--ok))' });
+      return { ...base, args: `위 ${z.resistances.length} · 아래 ${z.supports.length}`, values };
+    }
+    case 'profile': {
+      const v = ov.volume_profile;
+      const bins = v?.bins;
+      if (!v || !bins?.length) return null;
+      const poc = v.poc_index !== null ? bins[v.poc_index] : null;
+      return { ...base, args: v.bars_used !== null ? `최근 ${v.bars_used}봉` : '', values: poc ? [{ text: `거래 집중 ${num(poc.lo)}–${num(poc.hi)}` }] : [] };
+    }
+    case 'swings': {
+      const w = ov.swings;
+      if (!w?.pivots) return null;
+      return { ...base, args: '', values: [{ text: `저항 ${priceText(w.resistance)}` }, { text: `지지 ${priceText(w.support)}` }] };
+    }
+    case 'patterns': {
+      const items = ov.patterns?.items;
+      return items?.length ? { ...base, args: '', values: items.map((p) => ({ text: patternLegend(p) })) } : null;
+    }
+    case 'structure': {
+      const s = ov.structure;
+      if (!s || s.blank_reason) return null;
+      const last = s.breaks.at(-1);
+      const values: LegendValue[] = last ? [{ text: `최근 ${last.type} ${priceText(last.level)}${last.at ? ` · ${last.at}` : ''}` }] : [];
+      if (s.sweeps.length) values.push({ text: `스윕 ${s.sweeps.length}` });
+      return values.length ? { ...base, args: '', values } : null;
+    }
+    case 'orderBlocks': {
+      const live = ov.structure?.order_blocks.filter((b) => b.state === 'ACTIVE') ?? [];
+      return live.length ? { ...base, args: '', values: [{ text: `살아 있는 ${live.length}개` }] } : null;
+    }
+    case 'fvg': {
+      const live = ov.structure?.fair_value_gaps.filter((g) => g.state === 'OPEN' || g.state === 'TOUCHED') ?? [];
+      return live.length ? { ...base, args: '', values: [{ text: `열린 ${live.length}개` }] } : null;
+    }
+  }
+  return null;
+}
