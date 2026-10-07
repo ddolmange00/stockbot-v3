@@ -27,6 +27,8 @@ stock-symbol = { path = "../stock-symbol" }
 # feed kernel owns it because the snapshots that refuse a foreign scheme are there.
 stock-feed = { path = "../stock-feed" }
 arrow = { workspace = true }
+# `symbols us-history` reads the Massive reference files fetch_us_identity wrote.
+parquet = { workspace = true }
 # Civil dates (`YYYY-MM-DD` in the legacy JSON) and RFC 3339 `as_of` stamps.
 # The `clock` feature stays off workspace-wide, so no module here can read the
 # wall clock by accident; the retention `as_of` arrives as an argument.

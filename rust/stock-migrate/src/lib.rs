@@ -41,6 +41,7 @@ pub mod history;
 pub mod inventory;
 pub mod retention;
 pub mod symbols;
+pub mod us_history;
 
 use std::fs::{self, Metadata};
 use std::io::Read;

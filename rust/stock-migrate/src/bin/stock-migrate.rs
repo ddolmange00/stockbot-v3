@@ -385,11 +385,12 @@ fn run_symbols(args: &Args) -> Result<ExitCode, MigrateError> {
         Some("bootstrap") => {}
         Some("listing-dates") => return run_listing_dates(args),
         Some("history") => return run_history(args),
+        Some("us-history") => return run_us_history(args),
         Some(other) => {
             return Err(MigrateError::invalid(
                 "subcommand",
                 format!(
-                    "{other:?} is not a `symbols` subcommand (bootstrap, listing-dates, history)"
+                    "{other:?} is not a `symbols` subcommand (bootstrap, listing-dates, history, us-history)"
                 ),
             ));
         }
@@ -453,6 +454,45 @@ fn run_symbols(args: &Args) -> Result<ExitCode, MigrateError> {
         );
         Ok(ExitCode::from(1))
     }
+}
+
+/// `symbols us-history` — the US ledger's past from Massive reference files
+/// (`stock_migrate::us_history`, DAT-30 P3). Dry run by default; `--apply`
+/// mints and commits, so it needs the owner approval file.
+fn run_us_history(args: &Args) -> Result<ExitCode, MigrateError> {
+    args.reject_unknown(&[
+        "source",
+        "lake-root",
+        "lane",
+        "out",
+        "apply",
+        "dry-run",
+        "approval-file",
+    ])?;
+    let options = stock_migrate::us_history::Options {
+        source: args.path("source")?,
+        lake_root: args.path("lake-root")?,
+        lane: args.value("lane")?.map(PathBuf::from),
+        apply: apply_requested(args)?,
+    };
+    let out = args.path("out")?;
+    let approval = if options.apply {
+        Some(read_approval_arg(args)?)
+    } else {
+        None
+    };
+    let report = stock_migrate::us_history::run(&options, approval.as_ref())?;
+    let written = stock_migrate::us_history::write_report(&report, &out)?;
+    tracing::info!(
+        dry_run = report.dry_run,
+        events = report.counts.get("events").copied().unwrap_or(0),
+        minted = report.counts.get("minted").copied().unwrap_or(0),
+        sha = %report.events_sha256,
+        generation = report.generation,
+        report = %written.display(),
+        "symbols us-history complete"
+    );
+    Ok(ExitCode::SUCCESS)
 }
 
 /// `symbols listing-dates` — a `symbol_listing_dates.v1` document reopens each

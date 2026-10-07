@@ -2587,6 +2587,7 @@ dependencies = [
  "arrow",
  "chrono",
  "hex",
+ "parquet",
  "serde",
  "serde_json",
  "sha2",
