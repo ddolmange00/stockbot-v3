@@ -1100,6 +1100,8 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     partial_fill: '일부만 채움',
     stale: '지연',
     fresh: '최신',
+    runner_derived: '러너 안에서 측정',
+    not_measured: '러너 안에서 측정 — lake 산출물 없음',
   },
   pipelineStage: {
     scan: '스캔',

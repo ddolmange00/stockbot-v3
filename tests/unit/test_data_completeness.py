@@ -25,6 +25,7 @@ from stockbot.learning.measurement.data_completeness import (
     REASON_PARTIAL_FILL,
     REASON_RUNNER_DERIVED,
     SCHEMA_VERSION,
+    STATUS_NOT_MEASURED,
     STATUS_OK,
     VERDICT_COMPLETE,
     VERDICT_GAP,
@@ -133,6 +134,12 @@ class PackageProbe(FakeProbe):
 
     def active_packages(self):
         return self.active
+
+    def listed(self, market, day, instruments):
+        return set(instruments)
+
+    def halted(self, market, start, end, instruments):
+        return None
 
 
 def _view(**change) -> DeploymentView:
@@ -244,6 +251,7 @@ def test_the_package_section_reads_the_required_inputs_from_the_package_toml(tmp
     assert (rows["pkg.OHLCV.H1"]["attempted"], rows["pkg.OHLCV.H1"]["filled"]) == (15, 15)  # 3 names x 5 sessions
     for cap in ("OHLCV.W1", "STRUCTURE.ZONES", "SESSION.ACTIVITY", "STRUCTURE.BREAKOUT"):
         assert rows[f"pkg.{cap}"]["reason"] == REASON_RUNNER_DERIVED  # no lake artifact: neither filled nor missing
+        assert rows[f"pkg.{cap}"]["status"] == STATUS_NOT_MEASURED
         assert rows[f"runtime.{cap}"]["status"] == STATUS_OK
     assert rows["pkg.SECTOR_RS.MAP"]["reason"] == REASON_ABSENT_PRODUCER  # optional, the deployment derives none
     sessions = report["package"]["sessions"]
@@ -264,6 +272,54 @@ def test_the_package_section_reads_the_required_inputs_from_the_package_toml(tmp
     assert _axes(more)["pkg.OHLCV.M5"]["reason"] == REASON_ABSENT_PRODUCER  # the deployment rolls no M5 lane
     assert "OHLCV.M5" in more["package"]["sessions"][KR[-2]]["gap"]
     assert "runtime.OHLCV.M5" in _axes(more)
+
+
+class StructuralProbe(PackageProbe):
+    """KR 일봉: 005930 매일 · 000660 KR[-3] 상장(그 전 없음) · 035420 KR[-4] 뒤 정지(KR[-1] 아침 kr_status 58) ·
+    000270 KR[-5] 뒤 상폐(마스터가 판정 못 함) · 068270 KR[-2] 하루 빠짐(마스터 판정 = 진짜 결손)."""
+
+    UNIVERSE = frozenset({"005930", "000660", "035420", "000270", "068270"})
+
+    def d1_volumes(self, market, start, end, instruments):
+        bars = {
+            "005930": KR, "000660": KR[-3:], "035420": KR[:-3], "000270": KR[:-4],
+            "068270": [d for d in KR if d != KR[-2]],
+        }
+        out: dict[str, dict[str, int]] = {}
+        for iid, days in bars.items():
+            for d in days:
+                if start <= d <= end:
+                    out.setdefault(d, {})[iid] = 100
+        return out
+
+    def listed(self, market, day, instruments):
+        return set(instruments) - ({"000270"} if day > KR[-5] else set())
+
+    def halted(self, market, start, end, instruments):
+        return {KR[-1]: {"035420"}}
+
+
+def test_names_without_a_daily_bar_are_split_into_structural_classes_and_only_real_gaps_count() -> None:
+    probe = StructuralProbe(set(KR), view=_view(universe={"KR": StructuralProbe.UNIVERSE, "US": _UNIVERSE["US"]}))
+    report = build_data_completeness(market="KR", probe=probe, now=NOW, packages=DEFAULT_PACKAGES)
+    row = _axes(report)["pkg.OHLCV.D1"]
+    window = KR[-6:-1]  # lag 1
+    assert row["window"] == window
+    by_day = row["per_date"]
+    # KR[-6]: 000660 not listed yet (prelisting) — every other name has its bar
+    assert by_day[KR[-6]] == {"attempted": 4, "filled": 4, "prelisting": 1, "halted": 0, "delisted": 0,
+                              "gap_first": []}
+    # KR[-4]: 000660 still before its first bar; 000270 after its last bar and the master no longer lists it
+    assert (by_day[KR[-4]]["prelisting"], by_day[KR[-4]]["delisted"]) == (1, 1)
+    # KR[-3]: 035420 has had no bar since and is halted at the next status observation → halted, not a gap
+    assert (by_day[KR[-3]]["halted"], by_day[KR[-3]]["attempted"]) == (1, 3)
+    # KR[-2]: 068270 misses one day while the master lists it → the only real gap
+    assert by_day[KR[-2]]["gap_first"] == ["068270"]
+    assert (by_day[KR[-2]]["attempted"], by_day[KR[-2]]["filled"]) == (3, 2)
+    assert row["reason"] == REASON_PARTIAL_FILL
+    assert row["structural"] == {"prelisting": 3, "halted": 2, "delisted": 3}
+    sessions = report["package"]["sessions"]
+    assert "OHLCV.D1" not in sessions[KR[-3]]["gap"] and "OHLCV.D1" in sessions[KR[-2]]["gap"]
 
 
 def test_a_session_missing_one_required_timeframe_is_a_partial_package_axis_and_a_gap_session() -> None:
@@ -430,3 +486,7 @@ def test_the_stockcore_probe_reads_lineage_markers_and_feature_rows(tmp_path: Pa
     assert probe.session_buckets("quotes", "KR", "S1", day, frozenset({"005930"}), 16) == 0
     assert probe.deployment() is None and probe.runner_records("KR", day, day, "S04_SWING_BREAKOUT") is None
     assert probe.active_packages() is None
+    assert probe.halted("KR", day, day, frozenset({"005930"})) == {}  # no kr_status rows committed
+    assert probe.halted("US", day, day, frozenset({"AAPL"})) is None  # no US halt source
+    with pytest.raises(RuntimeError):  # no symbol master: the D1 axis falls back to "after the last bar"
+        probe.listed("KR", day, frozenset({"005930"}))

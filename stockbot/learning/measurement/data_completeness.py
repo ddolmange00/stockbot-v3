@@ -154,6 +154,23 @@ _DERIVE = "rust/stock-host/src/composition/derive.rs"
 _RUNNER_RS = "rust/stock-host/src/composition/runner.rs"
 _RUNNER_TASK = "STOCK Rust runner"
 _COLLECTOR_TASK = "STOCK Rust runner · STOCK Collector standalone"
+#: 일봉이 없는 유니버스 종목의 구조적 분류(리드 2026-10-07 — 분봉 백필 ec3991a4 와 같은 규칙):
+#: 첫 일봉 전 = 상장 전 · 거래정지(kr_status) = 정지 · 마지막 일봉 뒤 ∧ 종목 마스터가 그날 판정 못 함 = 상폐.
+#: 그 밖은 진짜 결손이고 분모·세션 판정에는 진짜 결손만 들어간다.
+STRUCT_PRELISTING = "prelisting"
+STRUCT_HALTED = "halted"
+STRUCT_DELISTED = "delisted"
+STRUCTURAL_CLASSES: tuple[str, ...] = (STRUCT_PRELISTING, STRUCT_HALTED, STRUCT_DELISTED)
+#: 상장 전 판정용으로 창 앞에서 더 읽는 달력 일수 — ``scripts/ops/backfill_minute_bars.py``
+#: ``LISTING_LOOKBACK_DAYS`` 와 같은 값(같은 규칙).
+LISTING_LOOKBACK_DAYS = 120
+#: KIS 현재가 ``iscd_stat_cls_code`` 의 거래정지 코드(lake ``kr_status``). 10-06 실측: 그날 일봉 없는 유니버스
+#: 종목 43 중 33 이 58, 58 인 종목 76 중 그날 일봉이 있는 종목 0.
+KR_STATUS_HALTED_CODE = 58.0
+KR_STATUS_SET = "kr_status"
+KR_STATUS_FEATURE = "kr_status__iscd_stat_cls_code"
+#: 종목 마스터 판정 provider(``ingest_bars`` ``--symbol-provider`` 기본).
+SYMBOL_PROVIDER = "kis"
 #: 세션 판정.
 VERDICT_COMPLETE = "COMPLETE"
 VERDICT_GAP = "GAP"
@@ -166,6 +183,11 @@ FRESHNESS_NA = "not_applicable"
 
 STATUS_OK = "ok"
 STATUS_GAP = "gap"
+#: 채움도 결손도 아님 — 러너 안에서만 계산되는 입력(``runner_derived``). 데스크는 결손으로 세지 않는다.
+STATUS_NOT_MEASURED = "not_measured"
+STATUSES: tuple[str, ...] = (STATUS_OK, STATUS_GAP, STATUS_NOT_MEASURED)
+#: 결손 중 수집·적재로 고칠 수 있는 것(데스크 결손 수 = 이것만).
+ACTIONABLE_REASONS: tuple[str, ...] = (REASON_ABSENT_DATA, REASON_PARTIAL_FILL, REASON_STALE)
 
 #: 달력상 최신 완료 세션을 찾기 위해 오늘부터 거슬러 훑는 달력일 수(탐색 범위 — 판정 임계가 아님).
 _CALENDAR_SCAN_DAYS = 30
@@ -247,6 +269,10 @@ class LakeProbe(Protocol):
     def runner_records(self, market: str, start: str, end: str, strategy_id: str) -> RunnerRecords | None: ...
 
     def active_packages(self) -> list[str] | None: ...
+
+    def listed(self, market: str, day: str, instruments: frozenset[str]) -> set[str] | None: ...
+
+    def halted(self, market: str, start: str, end: str, instruments: frozenset[str]) -> dict[str, set[str]] | None: ...
 
 
 def _utc_day(ts_ns: int) -> str:
@@ -465,6 +491,46 @@ class StockcoreProbe:
             out.extend(read_active_packages(db, SUPPORTED_RUNTIME_SCHEMA_VERSIONS))
         return sorted(set(out))
 
+    def _resolved(self, market: str, day: str, instruments: frozenset[str]) -> dict[str, str]:
+        """종목 → 그날 종목 마스터 영구 id(판정된 것만). 종목 id = 배포의 instrument_id(= KIS 심볼)."""
+        import stockcore
+
+        if not instruments:
+            return {}
+        noon = datetime.combine(date.fromisoformat(day), datetime.min.time(), _TZ[market]) + timedelta(hours=12)
+        verdicts = stockcore.symbol_resolve(
+            str(self.lake_root), market, sorted(instruments), provider=SYMBOL_PROVIDER,
+            at_ns=int(noon.timestamp()) * _NS,
+        )
+        return {str(v["symbol"]): str(v["instrument_id"]) for v in verdicts if v.get("status") == "RESOLVED"}
+
+    def listed(self, market: str, day: str, instruments: frozenset[str]) -> set[str] | None:
+        return set(self._resolved(market, day, instruments))
+
+    def halted(self, market: str, start: str, end: str, instruments: frozenset[str]) -> dict[str, set[str]] | None:
+        """세션(현지 날짜) → 거래정지 종목(``kr_status`` 수집 아침의 상태). 국장만 — 미장은 원천 없음(None)."""
+        import stockcore
+
+        if market != "KR":
+            return None
+        by_day: dict[str, set[str]] = defaultdict(set)
+        seen: set[str] = set()
+        for month in _months(start, end):
+            partition = stockcore.instrument_features_partition(market, KR_STATUS_SET, int(month.timestamp()) * _NS)
+            for row in self._feature_rows(partition):
+                day = datetime.fromtimestamp(int(row["ts_ns"]) / _NS, _TZ[market]).date().isoformat()
+                if not start <= day <= end or row.get("feature_id") != KR_STATUS_FEATURE:
+                    continue
+                seen.add(day)
+                if row.get("quality") != "MISSING" and row.get("value") == KR_STATUS_HALTED_CODE:
+                    by_day[day].add(str(row["instrument_id"]))
+        out: dict[str, set[str]] = {}
+        for day in sorted(seen):
+            ids = by_day.get(day, set())
+            reverse = {iid: sym for sym, iid in self._resolved(market, day, instruments).items()} if ids else {}
+            out[day] = {reverse[i] for i in ids if i in reverse}
+        return out
+
 
 def _merge_records(a: RunnerRecords, b: RunnerRecords) -> RunnerRecords:
     """두 배포의 기록 합(같은 시장을 두 러너가 돌리는 일은 드물다 — 그래도 버리지 않는다)."""
@@ -658,7 +724,8 @@ def _section_row(
         "fill_rate": round(fill_rate, 4) if fill_rate is not None else None,
         "last_seen_at": tally.last,
         "freshness_status": freshness,
-        "status": STATUS_OK if reason is None else STATUS_GAP,
+        "status": (STATUS_OK if reason is None else STATUS_NOT_MEASURED if reason == REASON_RUNNER_DERIVED
+                   else STATUS_GAP),
         "reason": reason,
         "note": text,
         "per_profile": {},
@@ -723,6 +790,67 @@ def _runtime_tally(
     if tally.attempted == 0:
         tally.unreadable = "러너가 돈 세션에 판정 기록 0"
     return tally
+
+
+def _d1_structural(
+    tally: _Tally, market: str, window: Sequence[str], volumes: Mapping[str, Mapping[str, int]],
+    universe: frozenset[str], probe: LakeProbe, read_start: str, read_end: str,
+) -> tuple[dict[str, int], list[str]]:
+    """일봉 축 계수 — 일봉 없는 유니버스 종목을 상장 전·거래정지·상폐·진짜 결손으로 가른다(결손만 분모에)."""
+    notes: list[str] = []
+    bars: dict[str, list[str]] = defaultdict(list)
+    for day, names in volumes.items():
+        for iid in names:
+            bars[iid].append(day)
+    first = {iid: min(days) for iid, days in bars.items()}
+    last = {iid: max(days) for iid, days in bars.items()}
+    try:
+        halts = probe.halted(market, read_start, read_end, universe)
+    except Exception as exc:
+        halts = None
+        notes.append(f"거래정지 판독 실패({type(exc).__name__}) — 정지 구분 없음")
+    if halts is None and market == "KR" and not notes:
+        notes.append("거래정지 원천 없음 — 정지 구분 없음")
+    status_days = sorted(halts) if halts else []
+    if halts is not None and window and (not status_days or status_days[-1] < window[0]):
+        notes.append("창 뒤 kr_status 관측 없음 — 정지 구분 못 함")
+
+    def halted(iid: str, day: str) -> bool:
+        for seen in status_days:
+            if seen >= day and iid in halts[seen]:  # type: ignore[index]
+                return not any(day <= b <= seen for b in bars.get(iid, ()))
+        return False
+
+    totals = dict.fromkeys(STRUCTURAL_CLASSES, 0)
+    master_failed = False
+    for day in window:
+        present = universe & volumes.get(day, {}).keys()
+        missing = sorted(universe - present)
+        try:
+            listed = probe.listed(market, day, frozenset(missing)) if missing else set()
+        except Exception:
+            listed = None
+        master_failed = master_failed or listed is None
+        classes: dict[str, list[str]] = {c: [] for c in (*STRUCTURAL_CLASSES, "gap")}
+        for iid in missing:
+            if iid in first and day < first[iid]:
+                kind = STRUCT_PRELISTING
+            elif halted(iid, day):
+                kind = STRUCT_HALTED
+            elif (iid not in last or day > last[iid]) and (listed is None or iid not in listed):
+                kind = STRUCT_DELISTED
+            else:
+                kind = "gap"
+            classes[kind].append(iid)
+        for kind in STRUCTURAL_CLASSES:
+            totals[kind] += len(classes[kind])
+        tally.add_count(
+            day, len(present) + len(classes["gap"]), len(present),
+            **{kind: len(classes[kind]) for kind in STRUCTURAL_CLASSES}, gap_first=classes["gap"][:5],
+        )
+    if master_failed:
+        notes.append("종목 마스터 판독 실패 — 상폐 = 마지막 일봉 뒤 규칙만")
+    return totals, notes
 
 
 def _package_section(
@@ -813,9 +941,12 @@ def _package_section(
     span = sorted(set(d1_window) | set(m1_window))
     volumes: dict[str, dict[str, int]] = {}
     volume_error: str | None = None
+    # 상장 전(창 앞 LISTING_LOOKBACK_DAYS)·상폐(창 뒤 최신 완료 세션까지)를 가르려고 창보다 넓게 읽는다
+    read_start = (date.fromisoformat(span[0]) - timedelta(days=LISTING_LOOKBACK_DAYS)).isoformat() if span else ""
+    read_end = calendar[-1] if calendar else ""
     if universe and span:
         try:
-            volumes = probe.d1_volumes(market, span[0], span[-1], universe)
+            volumes = probe.d1_volumes(market, read_start, read_end, universe)
         except Exception as exc:
             volume_error = f"{type(exc).__name__}: {exc}"[:300]
             errors.append(f"pkg D1 판독: {volume_error}")
@@ -851,23 +982,27 @@ def _package_section(
         }
         tf = cap.removeprefix("OHLCV.") if cap.startswith("OHLCV.") else None
         common = {"row_id": f"pkg.{cap}", "stage": stage, "group": GROUP_PACKAGE, "market": market,
-                  "consumers": (_RUNNER_RS,), "extra": extra}
+                  "consumers": (_RUNNER_RS,)}
         if tf == "D1":
             tally = _Tally()
             if no_universe or volume_error:
                 tally.unreadable = no_universe or volume_error
-            else:
-                alive = {iid for day in d1_window for iid in volumes.get(day, {})}
-                for day in d1_window:
-                    tally.add_count(day, len(alive), len(alive & volumes.get(day, {}).keys()))
-                if not d1_window:
-                    tally.unreadable = "창에 세션이 없다(달력)"
+            elif not d1_window:
+                tally.unreadable = "창에 세션이 없다(달력)"
+            structural: dict[str, int] = dict.fromkeys(STRUCTURAL_CLASSES, 0)
+            d1_notes: list[str] = []
+            if tally.unreadable is None:
+                structural, d1_notes = _d1_structural(
+                    tally, market, d1_window, volumes, universe, probe, read_start, read_end,
+                )
             rows.append(_section_row(
                 **common, producer=d1_axis.producer if d1_axis else "-", task=d1_axis.task if d1_axis else "-",
                 source=d1_axis.source if d1_axis else SOURCE_KIS, lag=d1_lag, kind=EV_UNIVERSE_D1, keys=("D1",),
-                window=d1_window, tally=tally,
-                note="분모 = 배포 유니버스(shadow config instruments) 중 창 안에 일봉이 한 번이라도 있는 종목 — "
-                     "거래정지로 일봉이 없는 날도 결손으로 센다(정지 구분 없음). 러너 일봉 = lake D1(LAKE_D1)",
+                window=d1_window, tally=tally, extra={**extra, "structural": structural},
+                note="분모 = 배포 유니버스(shadow config instruments) 중 그 세션 일봉이 있는 종목 + 진짜 결손. 일봉 없는 종목은 "
+                     "상장 전(첫 일봉 전, 창 앞 120일부터) · 거래정지(kr_status 58 — 그날, 또는 일봉 없이 이어진 뒤의 관측) · "
+                     "상폐(마지막 일봉 뒤 ∧ 종목 마스터가 그날 판정 못 함)로 따로 세고(per_date·structural), 그 밖만 결손이다. "
+                     "러너 일봉 = lake D1(LAKE_D1)" + "".join(f" · {n}" for n in d1_notes),
             ))
         elif tf is None or tf == "W1":
             bound = view is not None and (
@@ -886,7 +1021,7 @@ def _package_section(
                 note = ("배포가 결합하지 않은 선언 — runner.derivations.facts·weekly_from_daily 밖"
                         "(deploy.rs plan 의 unbound)")
             rows.append(_section_row(
-                **common, producer=_DERIVE, task=_RUNNER_TASK, source=SOURCE_RUNNER, lag=0,
+                **common, extra=extra, producer=_DERIVE, task=_RUNNER_TASK, source=SOURCE_RUNNER, lag=0,
                 kind=EV_RUNNER_DERIVED if bound else EV_UNBOUND, keys=(cap,), window=base_window, tally=tally,
                 note=note, reason=reason, freshness=fresh,
             ))
@@ -900,7 +1035,7 @@ def _package_section(
                 tally = minute_tally
             tape = view.tape(market) if view is not None else "?"
             rows.append(_section_row(
-                **common, producer=m1_axis.producer if m1_axis else "-", task=m1_axis.task if m1_axis else "-",
+                **common, extra=extra, producer=m1_axis.producer if m1_axis else "-", task=m1_axis.task if m1_axis else "-",
                 source=SOURCE_KIS, lag=m1_lag, kind=EV_UNIVERSE_MINUTE_SEED if reason is None else EV_UNBOUND,
                 keys=("M1", tf), window=m1_window, tally=tally, reason=reason, freshness=fresh,
                 note=(f"배포 bar_lanes.timeframes 에 {tf} 가 없다 — 레인이 만들어지지 않는다" if reason else
@@ -1098,7 +1233,6 @@ def build_data_completeness(
 
     axis_rows: list[dict[str, Any]] = []
     by_reason: dict[str, int] = defaultdict(int)
-    by_stage: dict[str, dict[str, int]] = {stage: {"total": 0, "ok": 0, "gap": 0} for stage in STAGES}
     observed: set[str] = set()
     for axis in axes_for(market=market):
         window = _axis_window(axis, calendar, sessions)
@@ -1111,8 +1245,6 @@ def build_data_completeness(
         observed.update(tally.per_date)
         reason, freshness = _resolve(axis, tally, window)
         status = STATUS_OK if reason is None else STATUS_GAP
-        by_stage[axis.stage]["total"] += 1
-        by_stage[axis.stage]["ok" if reason is None else "gap"] += 1
         if reason is not None:
             by_reason[reason] += 1
         fill_rate = (tally.filled / tally.attempted) if tally.attempted else None
@@ -1149,21 +1281,22 @@ def build_data_completeness(
         errors.extend(section_errors)
         for row in section:
             observed.update(day for day, counts in row["per_date"].items() if counts.get("attempted"))
-            by_stage[row["stage"]]["total"] += 1
-            by_stage[row["stage"]]["ok" if row["reason"] is None else "gap"] += 1
             if row["reason"] is not None:
                 by_reason[row["reason"]] += 1
         axis_rows.extend(section)
 
     gap_ids = [row["id"] for row in axis_rows if row["status"] == STATUS_GAP]
-    by_group = {
-        group: {
-            "total": sum(1 for r in axis_rows if r["group"] == group),
-            "ok": sum(1 for r in axis_rows if r["group"] == group and r["status"] == STATUS_OK),
-            "gap": sum(1 for r in axis_rows if r["group"] == group and r["status"] == STATUS_GAP),
+
+    def counts(rows: Sequence[Mapping[str, Any]]) -> dict[str, int]:
+        return {
+            "total": len(rows),
+            "ok": sum(1 for r in rows if r["status"] == STATUS_OK),
+            "gap": sum(1 for r in rows if r["status"] == STATUS_GAP),
+            "not_measured": sum(1 for r in rows if r["status"] == STATUS_NOT_MEASURED),
         }
-        for group in GROUPS
-    }
+
+    by_stage = {stage: counts([r for r in axis_rows if r["stage"] == stage]) for stage in STAGES}
+    by_group = {group: counts([r for r in axis_rows if r["group"] == group]) for group in GROUPS}
     return {
         "schema_version": SCHEMA_VERSION,
         "generated_at_utc": moment.isoformat(),
@@ -1181,13 +1314,13 @@ def build_data_completeness(
         "axes": axis_rows,
         "summary": {
             "total_axes": len(axis_rows),
-            "ok": len(axis_rows) - len(gap_ids),
+            "ok": sum(1 for r in axis_rows if r["status"] == STATUS_OK),
             "gaps": len(gap_ids),
+            "not_measured": sum(1 for r in axis_rows if r["status"] == STATUS_NOT_MEASURED),
             "by_reason": dict(sorted(by_reason.items())),
             "by_stage": by_stage,
-            "actionable": sum(
-                by_reason.get(r, 0) for r in (REASON_ABSENT_DATA, REASON_PARTIAL_FILL, REASON_STALE)
-            ),
+            "actionable": sum(by_reason.get(r, 0) for r in ACTIONABLE_REASONS),
+            "actionable_axis_ids": [r["id"] for r in axis_rows if r["reason"] in ACTIONABLE_REASONS],
             "gap_axis_ids": gap_ids,
             "by_group": by_group,
             "package_sessions": (
@@ -1206,7 +1339,7 @@ def format_completeness_summary(report: Mapping[str, Any]) -> str:
     window = report.get("window", {})
     lines = [
         f"data_completeness {report.get('market')} — "
-        f"축 {summary.get('total_axes')}개 · 결손 {summary.get('gaps')}개 "
+        f"축 {summary.get('total_axes')}개 · 결손 {summary.get('gaps')}개(조치 {summary.get('actionable')}) "
         f"(기준 세션 {window.get('baseline_session')})",
     ]
     by_reason = summary.get("by_reason", {})
@@ -1218,7 +1351,8 @@ def format_completeness_summary(report: Mapping[str, Any]) -> str:
     by_group = summary.get("by_group") or {}
     if by_group:
         lines.append("  묶음: " + " · ".join(
-            f"{g} {v['ok']}/{v['total']} 정상" for g, v in by_group.items() if v.get("total")))
+            f"{g} {v['ok']}/{v['total']} 정상" + (f"(러너 내부 {v['not_measured']})" if v.get("not_measured") else "")
+            for g, v in by_group.items() if v.get("total")))
     package = report.get("package")
     if package:
         refs = [p["ref"] for p in package.get("packages", [])] or package.get("requested")

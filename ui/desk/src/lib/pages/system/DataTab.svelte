@@ -28,8 +28,15 @@
     return row.health !== 'LIVE';
   }
 
-  function axisProblem(a: CompletenessAxis): boolean {
-    return a.status !== 'ok';
+  /** 생산자 `data_completeness` 의 조치 대상 사유(summary.actionable 과 같은 셋) — 결손 수는 이것만 센다. */
+  const ACTIONABLE_REASONS = new Set(['absent_data', 'partial_fill', 'stale']);
+
+  /** 축 한 줄의 칸: 결손(조치 대상) · 측정 못 함(판독 불가·미결합) · 러너 내부(lake 산출물 없음 — 결손 아님) · 정상. */
+  function axisKind(a: CompletenessAxis): 'gap' | 'unmeasured' | 'internal' | 'ok' {
+    if (a.status === 'ok') return 'ok';
+    if (a.status === 'not_measured') return 'internal';
+    if (a.status === 'gap' && a.reason !== null && ACTIONABLE_REASONS.has(a.reason)) return 'gap';
+    return 'unmeasured';
   }
 
   function pct(v: number | null): string {
@@ -240,10 +247,12 @@
               <h3>{WORD[m]} {#if c.file}<span class="mono dim">{c.file}</span>{/if}</h3>
               {#if c.report}
                 {@const r = c.report}
-                {@const bad = r.axes.filter(axisProblem)}
-                {@const good = r.axes.filter((a) => !axisProblem(a))}
+                {@const bad = r.axes.filter((a) => axisKind(a) === 'gap')}
+                {@const unmeasured = r.axes.filter((a) => axisKind(a) === 'unmeasured')}
+                {@const internal = r.axes.filter((a) => axisKind(a) === 'internal')}
+                {@const good = r.axes.filter((a) => axisKind(a) === 'ok')}
                 <p class="dim">산출 {stamp(r.generated_at)} · 관측 세션 {r.window.sessions_observed.join(', ') || '—'} · 달력 최신 {r.window.calendar_latest_session ?? '—'}</p>
-                <p>축 {r.axes.length} · 정상 {good.length} · <span class:warn={bad.length > 0}>결손 {bad.length}</span>{#if r.errors} · <span class="warn">오류 {r.errors}</span>{/if}</p>
+                <p>축 {r.axes.length} · 정상 {good.length} · <span class:warn={bad.length > 0}>결손 {bad.length}</span>{#if unmeasured.length} · 측정 못 함 {unmeasured.length}{/if}{#if internal.length} · 러너 안에서 측정 {internal.length}{/if}{#if r.errors} · <span class="warn">오류 {r.errors}</span>{/if}</p>
                 {#if r.axes_without_producer.length}<p class="warn">생산자 없는 축 — <span class="mono">{r.axes_without_producer.join(', ')}</span></p>{/if}
                 {#if bad.length}
                   <div class="tbl-wrap">
@@ -262,6 +271,12 @@
                       </tbody>
                     </table>
                   </div>
+                {/if}
+                {#if unmeasured.length}
+                  <details><summary>측정 못 한 축 {unmeasured.length}개 — 판독 불가·배포 미결합</summary><ul class="rows">{#each unmeasured as a, i (a.id ?? i)}<li><Term domain="pipelineStage" code={a.stage} /> · <span class="mono">{a.id}</span> · <Term domain="completeness" code={a.reason} /></li>{/each}</ul></details>
+                {/if}
+                {#if internal.length}
+                  <details><summary>러너 안에서 측정하는 축 {internal.length}개 — lake 산출물 없음, 결손 아님</summary><ul class="rows">{#each internal as a, i (a.id ?? i)}<li><Term domain="pipelineStage" code={a.stage} /> · <span class="mono">{a.id}</span> · <Term domain="completeness" code={a.reason} /></li>{/each}</ul></details>
                 {/if}
                 {#if good.length}
                   <details><summary>정상 축 {good.length}개 펼치기</summary><ul class="rows">{#each good as a, i (a.id ?? i)}<li class="mono">{a.id} · {pct(a.fill_rate)}</li>{/each}</ul></details>
