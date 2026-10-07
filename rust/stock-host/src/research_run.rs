@@ -95,6 +95,7 @@ use stock_runtime::{TrialSpec, TrialSpecHash};
 use crate::clock_sync::{ClockSyncPolicy, ClockSyncVerdict};
 use crate::composition::hot_set::HotSetPublisher;
 use crate::composition::runner::{JsonlDecisionInputs, Runner, TickReport};
+use crate::execution::driver::RECONCILE_INTERVAL_NS;
 use crate::packages::{self, Member};
 use crate::research::{self as store, ResearchError};
 use crate::service::{Clock, HostError, HostService, Time};
@@ -288,6 +289,19 @@ fn parse_request(bytes: Vec<u8>) -> Result<Parsed> {
     }
     if request.step_ms <= 0 {
         return Err(refused("step_ms is positive"));
+    }
+    // Execd restates broker truth per pair every `RECONCILE_INTERVAL_NS` and
+    // the runtime holds an answer valid for `RECONCILE_VALIDITY_NS`; a step
+    // coarser than the interval lets a near-entry pair's answer lapse between
+    // the step it was given and the decision that reads it — a candidate the
+    // deployment would have entered is refused SAFETY_DENY (broker truth not
+    // MATCHED), and the replay is no longer the deployment's.
+    if request.step_ms * 1_000_000 > RECONCILE_INTERVAL_NS {
+        return Err(refused(format!(
+            "step_ms {} is coarser than execd's reconcile interval ({} ms): broker truth would lapse between steps",
+            request.step_ms,
+            RECONCILE_INTERVAL_NS / 1_000_000
+        )));
     }
     if request.release_bundle_id.trim().is_empty() {
         return Err(refused("release_bundle_id is named"));
@@ -997,6 +1011,8 @@ fn execute(parsed: &Parsed, out: &Path) -> Result<(Manifest, Vec<Executed>)> {
                 || driven.submissions > 0
                 || driven.fills > 0
                 || !driven.refused.is_empty()
+                || !driven.reconcile_refused.is_empty()
+                || driven.demand_fault.is_some()
                 || rolled.is_some();
             let line = if notable {
                 serde_json::json!({
@@ -1015,6 +1031,12 @@ fn execute(parsed: &Parsed, out: &Path) -> Result<(Manifest, Vec<Executed>)> {
                     "admitted": tick.receipt.as_ref().map(|r| r.admitted.clone()),
                     "sealed": tick.sealed.iter().map(|s| s.run_id.clone()).collect::<Vec<_>>(),
                     "submissions": driven.submissions, "fills": driven.fills,
+                    "reconcile_scope": driven.reconcile_scope,
+                    "reconciled": driven.reconciled.len(),
+                    "reconcile_deferred": driven.reconcile_deferred,
+                    "reconcile_refused": driven.reconcile_refused.iter()
+                        .map(|r| format!("{r:?}")).collect::<Vec<_>>(),
+                    "demand_fault": driven.demand_fault,
                     "drive_refused": driven.refused.iter()
                         .map(|r| format!("{r:?}")).collect::<Vec<_>>(),
                     "rolled": rolled.map(|r| format!("{r:?}")),

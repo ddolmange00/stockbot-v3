@@ -405,11 +405,12 @@ fn lake_row(m: Mkt, instrument: &str, ts: i64, row: Row, received: i64, source: 
 }
 
 /// Every instrument's daily rows by month partition: labelled at the regular
-/// open, received 35 minutes after the session — but the evening's last
-/// [`FED`] sessions, received at 19:55 of the breakout day: the daily feed's.
+/// open, received 35 minutes after the session — but the last [`FED`]
+/// sessions, received at 08:00 of the next day: the daily feed's, delivered
+/// to a runner booted half an hour later.
 fn daily_partitions(m: Mkt, leaders: &[usize]) -> BTreeMap<String, Vec<BarRow>> {
     let days = days(m);
-    let evening = local(m, date(BREAKOUT_DAY), 19, 55);
+    let evening = local(m, date(NEXT_DAY), 8, 0);
     let mut months: BTreeMap<String, Vec<BarRow>> = BTreeMap::new();
     for index in 0..MEMBERS {
         let rows = rows_of(index, leaders);
@@ -561,17 +562,6 @@ fn s1_partition(m: Mkt, instrument: &str) -> String {
         .expect("the instrument's bucket")
 }
 
-/// The leader's S1 partition of the breakout day: its session's prints, one
-/// a minute, replayed so the intraday lanes the next morning reads close a
-/// bar of the day before first — the provider's two-fact streak
-/// (`tests/grade_starter.rs` hands the lanes the previous session's last bar
-/// for the same reason). A backdated lake cannot seed them from `M1`
-/// history: the seed reads only generations committed before the boot.
-fn breakout_partition(m: Mkt, instrument: &str) -> String {
-    quotes_partition(m.market, BREAKOUT_DAY, instrument, INTRADAY_DEFAULT_BUCKETS)
-        .expect("the instrument's bucket")
-}
-
 // ── the world ───────────────────────────────────────────────────────────────
 
 struct World {
@@ -626,10 +616,8 @@ fn world_with(m: Mkt, setup: &Setup<'_>) -> World {
     }
     commit_minutes(m, &lake, leaders);
     let (open, close) = session(m, date(NEXT_DAY));
-    let (breakout_open, _) = session(m, date(BREAKOUT_DAY));
     let tape = prints(setup.after);
     let mut next_day: BTreeMap<String, Vec<BarRow>> = BTreeMap::new();
-    let mut breakout: BTreeMap<String, Vec<BarRow>> = BTreeMap::new();
     let mut books: BTreeMap<String, Vec<QuoteRow>> = BTreeMap::new();
     for leader in leaders {
         let instrument = m.instrument(*leader);
@@ -643,22 +631,6 @@ fn world_with(m: Mkt, setup: &Setup<'_>) -> World {
                     &instrument,
                     ts,
                     [*price, *price + 10, *price - 10, *price, 60_000],
-                    ts + NS,
-                    "kis-ws",
-                )
-            }));
-        // The breakout day's session: the base, then the breakout close.
-        breakout
-            .entry(breakout_partition(m, &instrument))
-            .or_default()
-            .extend((0..390).map(|minute| {
-                let ts = breakout_open + minute * MINUTE;
-                let price = if minute < 360 { 9_850 } else { 9_950 };
-                lake_row(
-                    m,
-                    &instrument,
-                    ts,
-                    [price, price + 10, price - 10, price, 30_000],
                     ts + NS,
                     "kis-ws",
                 )
@@ -707,11 +679,9 @@ fn world_with(m: Mkt, setup: &Setup<'_>) -> World {
         }
     }
     let mut feeds = Vec::new();
-    for (partitions, what) in [
-        (&mut breakout, "the breakout day's prints"),
-        (&mut next_day, "the prints"),
-    ] {
-        for (partition, rows) in partitions.iter_mut() {
+    {
+        let what = "the prints";
+        for (partition, rows) in next_day.iter_mut() {
             rows.sort_by(|a, b| (&a.instrument_id, a.ts_ns).cmp(&(&b.instrument_id, b.ts_ns)));
             writer
                 .commit(&CommitUnit {
@@ -944,11 +914,12 @@ fn package(version: &str) -> PathBuf {
     ))
 }
 
-/// The request of `m` over `world` under S04 `version`: from the breakout
-/// day's 19:30 to the next day's 15:40 (KR) / 16:10 (US), stepping ten
-/// seconds.
+/// The request of `m` over `world` under S04 `version`: from 08:30 of the
+/// trade day — the evening's daily bars already received, the lanes seeded
+/// from the `M1` history — to its 15:40 (KR) / 16:10 (US), stepping five
+/// seconds: execd's reconcile interval, the coarsest step the driver takes.
 fn request(m: Mkt, world: &World, version: &str) -> PathBuf {
-    let from = local(m, date(BREAKOUT_DAY), 19, 30);
+    let from = local(m, date(NEXT_DAY), 8, 30);
     let until = match m.market {
         MarketId::Kr => local(m, date(NEXT_DAY), 15, 40),
         MarketId::Us => local(m, date(NEXT_DAY), 16, 10),
@@ -960,7 +931,7 @@ fn request(m: Mkt, world: &World, version: &str) -> PathBuf {
         "packages": {"sources": [package(version)], "members": [format!("{S04}@{version}")]},
         "decision_inputs": null,
         "window": {"from": rfc3339(m, from), "until": rfc3339(m, until)},
-        "step_ms": 10_000,
+        "step_ms": 5_000,
         "trials": [{
             "account_id": m.account, "strategy_id": S04,
             "trial_id": format!("research-run:{}:{version}", m.prefix),
@@ -1149,6 +1120,25 @@ fn two_leaders_compete_for_one_accounts_capital_and_the_books_balance() {
 
     let runtime = out.join("state/runtime.sqlite");
     let ticks = std::fs::read_to_string(out.join("ticks.jsonl")).unwrap_or_default();
+    // Broker truth as the runtime holds it, and as execd answered it.
+    for (db, label) in [
+        ("state/runtime.sqlite", "runtime"),
+        ("state/execution.sqlite", "execd"),
+    ] {
+        let truth = rows(
+            &out.join(db),
+            "SELECT account_id || ' ' || instrument_id || ' ' || state || ' ' || observed_at_ns              || '..' || valid_until_ns || ' ' || substr(evidence_json, 1, 600) FROM execution_truth",
+        );
+        eprintln!("{label} truth: {truth:#?}");
+    }
+    // The first ticks that named the second leader, for the record.
+    for line in ticks
+        .lines()
+        .filter(|line| line.contains(m.instrument(second).as_str()))
+        .take(6)
+    {
+        eprintln!("second leader: {line}");
+    }
     for leader in [m.leader(), m.instrument(second)] {
         let candidates = rows(
             &runtime,
