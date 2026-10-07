@@ -5,10 +5,12 @@
    * 종합 전망(§19.2 — 패턴 · 시나리오 · 관점 · 꿀종목 한 줄 결론 + AI 요약 + 근거) 다음에 지표 요약(추세 · 가격 위치 ·
    * 밸류에이션 · 수익성·안정성 · 성장 · 수급 · 레벨 · 일정 — 값마다 생산자 판정) → 차트(겹침 토글)
    * → 최근 공시(같은 제목 묶음 + 요지) → [근거 펼쳐 보기](지평 점수 · 슬리브 신호 · 사업 개요).
-   * 오른쪽: 지표 판정(섹터 · 자기 이력 대비) · 핵심 레벨 · 시나리오(러너 카드, 없으면 [시나리오 보기] 요청).
+   * 오른쪽: 호가(실시간 1단계) · 지표 판정(섹터 · 자기 이력 대비) · 선정 품질(재무 구획의 생산자 판정) · 핵심 레벨 · 시나리오(러너 카드,
+   * 없으면 [시나리오 보기] 요청) · 수급 N거래일(국장 — 수급 구획의 일별 행). 2026-10-07 대표님: 다른 탭에 들어가야 보이던 것을 첫 화면에.
    * 화면은 값·판정을 만들지 않는다 — 판정 = `metric_evaluations.v1`, 차트 값 = 서버 `overlays`, 시나리오 = 러너·분석용 계약.
    */
-  import type { BotEnvelope, ChartEnvelope, ChartTf, OverviewBody } from '../../data/instrument';
+  import type { BotEnvelope, ChartEnvelope, ChartTf, FinancialsBody, FlowBody, OverviewBody } from '../../data/instrument';
+  import type { LiveMessage } from '../../data/live';
   import type { FetchError } from '../../data/protocol';
   import { kstStamp } from '../../format';
   import { say } from '../../glossary';
@@ -19,6 +21,9 @@
   import Section from '../auto/Section.svelte';
   import ChartPanel from './ChartPanel.svelte';
   import DisclosureList from './DisclosureList.svelte';
+  import FlowDays from './FlowDays.svelte';
+  import OrderBookPanel from './OrderBookPanel.svelte';
+  import SelectionQuality from './SelectionQuality.svelte';
   import MetricsPanel from './MetricsPanel.svelte';
   import OutlookPanel from './OutlookPanel.svelte';
   import PlanBlock from './PlanBlock.svelte';
@@ -47,6 +52,10 @@
     ontf,
     bot,
     newsHref,
+    flowHref,
+    flow = null,
+    financials = null,
+    live = null,
     onchartretry,
   }: {
     market: 'KR' | 'US';
@@ -65,6 +74,14 @@
     ontf: (tf: ChartTf) => void;
     bot: BotEnvelope | null;
     newsHref: string;
+    /** 수급·가격 탭 주소(수급 N거래일의 [일별 표]). */
+    flowHref: string;
+    /** 수급 구획 본문(국장만 받는다) — 투자자 일별 행. */
+    flow?: FlowBody | null;
+    /** 재무 구획 본문 — 선정 품질. */
+    financials?: FinancialsBody | null;
+    /** 이 종목의 실시간 값(다른 종목이면 null) — 호가. */
+    live?: LiveMessage | null;
     onchartretry: () => void;
   } = $props();
 
@@ -146,7 +163,7 @@
 
     {#if body && (body.horizon_scores || body.sleeves || body.business_summary.text)}
       <details class="why">
-        <summary>근거 펼쳐 보기 — 지평 점수 · 슬리브 신호 · 사업 개요</summary>
+        <summary>근거 펼쳐 보기 — 지평 점수 상세 · 슬리브 신호 · 사업 개요</summary>
         {#if body.horizon_scores}
           {@const hs = body.horizon_scores}
           <h3 class="sub">지평 점수 <span class="dim">— 연구용 사전 점수(주문 입력 아님) · 지평끼리 합산하지 않음{#if hs.analysis_basis} · {say('outlookBasis', hs.analysis_basis)}{/if}{#if hs.pit_cutoff} · 분석 기준 {kstStamp(hs.pit_cutoff, now.minute)}{/if}</span></h3>
@@ -195,6 +212,10 @@
   </div>
 
   <aside class="side">
+    <Section id="orderbook" eyebrow="ORDER BOOK" title="호가">
+      <OrderBookPanel {live} />
+    </Section>
+
     <Section id="metrics" eyebrow="METRICS" title="지표 판정">
       {#if body}
         <MetricsPanel evals={body.metric_evaluations} gap={metricGap} />
@@ -204,6 +225,10 @@
         <p class="dim">분석 없음</p>
       {/if}
     </Section>
+
+    {#if financials?.selection_quality}
+      <SelectionQuality block={financials.selection_quality} />
+    {/if}
 
     <Section id="levels" eyebrow="LEVELS" title="핵심 레벨">
       {#if !daily && (chartPending || headPending)}
@@ -250,6 +275,12 @@
         <ScenarioOnDemand {market} {symbol} />
       {/if}
     </Section>
+
+    {#if market === 'KR'}
+      <Section id="flowdays" eyebrow="FLOW" title="투자자 수급">
+        <FlowDays daily={flow?.investor_daily ?? null} blank={flow?.investor_blank_reason ?? null} href={flowHref} />
+      </Section>
+    {/if}
   </aside>
 
   {#if market === 'US'}

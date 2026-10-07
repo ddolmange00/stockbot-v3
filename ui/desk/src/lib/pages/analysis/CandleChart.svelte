@@ -983,9 +983,10 @@
     transform: rotate(180deg);
   }
 
+  /* 거래량 칸 이름표 — 왼쪽 아래 차트 라이브러리 표기(필수)와 겹치지 않게 오른쪽으로 띄운다. */
   .vlg {
     position: absolute;
-    left: 10px;
+    left: 44px;
     z-index: 2;
     display: flex;
     gap: 8px;

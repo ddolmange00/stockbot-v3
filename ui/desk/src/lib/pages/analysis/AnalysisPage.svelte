@@ -72,6 +72,9 @@
   const chart = new InstrumentQuery<Extract<InstrumentRequest, { kind: 'chart' }>>();
   const intraday = new InstrumentQuery<Extract<InstrumentRequest, { kind: 'chart' }>>();
   const bot = new InstrumentQuery<Extract<InstrumentRequest, { kind: 'bot' }>>();
+  // 종합 탭이 함께 보이는 수급(국장 투자자 일별)·선정 품질(재무 구획) — 종합일 때만 받는다(ETag 304, 압축 수십 KB).
+  const flowAux = new InstrumentQuery<Extract<InstrumentRequest, { kind: 'overview' }>>();
+  const finAux = new InstrumentQuery<Extract<InstrumentRequest, { kind: 'overview' }>>();
 
   const headReq = $derived(mkt && symbol ? { kind: 'overview' as const, market: mkt, symbol, section: 'overview' as const } : null);
   const sectionReq = $derived(mkt && symbol && TAB_SECTION[tab] ? { kind: 'overview' as const, market: mkt, symbol, section: TAB_SECTION[tab] as InstrumentSection } : null);
@@ -101,6 +104,18 @@
   const botReq = $derived(mkt && symbol ? { kind: 'bot' as const, market: mkt, symbol } : null);
 
   $effect(() => head.set(headReq));
+  const flowAuxReq = $derived(mkt === 'KR' && symbol && tab === 'overview' ? { kind: 'overview' as const, market: mkt, symbol, section: 'flow' as const } : null);
+  const finAuxReq = $derived(mkt && symbol && tab === 'overview' ? { kind: 'overview' as const, market: mkt, symbol, section: 'financials' as const } : null);
+  $effect(() => flowAux.set(flowAuxReq));
+  $effect(() => finAux.set(finAuxReq));
+  const flowAuxBody = $derived.by(() => {
+    const c = flowAux.state.env?.data.content ?? null;
+    return c?.section === 'flow' ? c.body : null;
+  });
+  const finAuxBody = $derived.by(() => {
+    const c = finAux.state.env?.data.content ?? null;
+    return c?.section === 'financials' ? c.body : null;
+  });
   $effect(() => section.set(sectionReq));
   $effect(() => chart.set(chartReq));
   $effect(() => intraday.set(intradayReq));
@@ -293,6 +308,10 @@
         ontf={(next) => (tf = next)}
         bot={bot.state.env}
         newsHref={analysisPath(mkt, symbol, 'news')}
+        flowHref={analysisPath(mkt, symbol, 'flow')}
+        flow={flowAuxBody}
+        financials={finAuxBody}
+        live={desk.live && desk.live.market === mkt && desk.live.symbol === symbol ? desk.live : null}
         onchartretry={panelReload}
       />
     {:else if tab === 'chart'}

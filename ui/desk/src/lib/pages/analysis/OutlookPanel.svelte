@@ -148,20 +148,7 @@
         {#if d.acc.runner_execution?.text}<p class="line" use:tip={[d.acc.runner_execution.code, d.acc.runner_execution.no_trade_reason].filter(Boolean).join(' · ') || null}>{d.acc.runner_execution.text}</p>{/if}
       {/if}
 
-      <h3 class="sub">관점별 지평 점수 <span class="dim">— 연구용 사전 점수(주문 입력 아님) · 지평끼리 합산 없음{d.horizons.analysis_basis ? ` · ${say('outlookBasis', d.horizons.analysis_basis)}` : ''}{d.horizons.pit_cutoff ? ` · ${kstStamp(d.horizons.pit_cutoff, now.minute)}` : ''}</span></h3>
-      {#if d.horizons.scores.length}
-        <dl class="read">
-          {#each d.horizons.scores as h (h.horizon)}
-            <div>
-              <dt><Term domain="scoreHorizon" code={h.horizon} /></dt>
-              <dd class="tnum">{#if h.score !== null}<b>{h.score.toFixed(1)}</b>{h.grade ? ` · ${h.grade}` : ''} · {/if}<Term domain="horizonStatus" code={h.status} />{#if h.coverage !== null}<span class="dim"> · 근거 {Math.round(h.coverage * 100)}%</span>{/if}{#if h.missing_evidence.length}<span class="dim"> · 빠진 근거 {#each h.missing_evidence as m, i (m)}{i ? ', ' : ''}<Term domain="researchCode" code={m} />{/each}</span>{/if}</dd>
-            </div>
-          {/each}
-        </dl>
-      {:else}
-        <p class="line">{d.horizons.blank_reason ?? '지평 점수 없음'}</p>
-      {/if}
-
+      <!-- 지평 점수 상세는 아래 [근거 펼쳐 보기] 한 곳(분석 기준 일봉·가격 관측과 함께) — 2026-10-07 같은 값 반복 정리. -->
       <h3 class="sub">규칙표 <span class="dim">— 서버가 판정에 쓴 판본</span></h3>
       {#each Object.values(d.rules ?? {}) as r, i (i)}
         {@const rule = r as { id?: string; rows?: { code?: string; part?: string; when?: string }[]; note?: string }}
