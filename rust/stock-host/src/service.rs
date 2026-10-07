@@ -333,6 +333,12 @@ pub struct Snapshot {
     /// The storage integrity monitor's newest checks — start, length and
     /// verdict — when one runs (`HostService::watch_integrity`).
     pub storage_integrity: Option<integrity::StorageIntegrity>,
+    /// OPS-15 duplicate orders this process observed since it started: broker
+    /// order ids presented for an intent whose record already held another
+    /// (`observability::HostTally::note_broker_identity`). Execd has no
+    /// sampler, so this is how its count reaches the runtime's: the supervisor
+    /// publishes the snapshot verbatim in `health/stock-execd.json`.
+    pub duplicate_orders: u64,
 }
 
 pub struct HostService {
@@ -963,6 +969,7 @@ impl HostService {
             unacked_frames: self.unacked_frames,
             reconcile_requests: self.reconcile_requests,
             storage_integrity: self.storage_integrity(),
+            duplicate_orders: self.durable.tally().duplicate_orders(),
         }
     }
 

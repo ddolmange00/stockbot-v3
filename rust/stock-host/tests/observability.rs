@@ -118,6 +118,7 @@ fn snapshot(execution_connected: bool, pending_orders: u32, unacked: u64) -> Sna
         unacked_frames: unacked,
         reconcile_requests: 0,
         storage_integrity: None,
+        duplicate_orders: 0,
     }
 }
 

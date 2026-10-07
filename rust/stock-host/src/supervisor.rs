@@ -598,6 +598,17 @@ pub struct Supervisor {
     legacy_scanned: Instant,
     fault: Option<String>,
     boot_report: Vec<String>,
+    /// Every child record a previous supervisor of this directory left
+    /// ([`lock::Boot::leftovers`]), re-judged by [`Supervisor::scan_orphans`]
+    /// until it is gone.
+    leftovers: Vec<lock::Leftover>,
+    /// The last [`Supervisor::scan_orphans`] count, `None` when a leftover
+    /// could not be judged.
+    orphan_count: Option<u64>,
+    /// The leftovers that were orphans or could not be judged at that scan.
+    orphans: Vec<String>,
+    /// When the leftovers were last judged.
+    orphans_scanned: Option<Instant>,
     published: BTreeMap<String, (String, Instant)>,
     children_written: Option<Instant>,
     stop_sent: bool,
@@ -619,7 +630,7 @@ impl Supervisor {
     /// the OS error for anything else.
     pub fn new(state_dir: &Path, config: Config) -> Result<Supervisor> {
         let started_at_ns = now_ns()?;
-        let (lock, reaped) = Lock::acquire(state_dir, started_at_ns)?;
+        let (lock, boot) = Lock::acquire(state_dir, started_at_ns)?;
         let exe = |configured: &Option<PathBuf>, child: Child| -> Result<PathBuf> {
             match configured {
                 Some(path) => Ok(path.clone()),
@@ -674,7 +685,11 @@ impl Supervisor {
             legacy: LegacyScan::default(),
             legacy_scanned: Instant::now(),
             fault: None,
-            boot_report: reaped,
+            boot_report: boot.report,
+            leftovers: boot.leftovers,
+            orphan_count: None,
+            orphans: Vec::new(),
+            orphans_scanned: None,
             published: BTreeMap::new(),
             children_written: None,
             stop_sent: false,
@@ -687,6 +702,60 @@ impl Supervisor {
     /// Lines describing what the orphan reaper decided during boot.
     pub fn boot_report(&self) -> &[String] {
         &self.boot_report
+    }
+
+    /// OPS-15 orphans: judges every child a previous supervisor left, on the
+    /// health cadence, with the boot reaper's own rule and without acting on
+    /// it ([`lock::judge_leftover`]). The boot reaper is the only thing that
+    /// reaps; this only says what it would decide now.
+    ///
+    /// The count is what that rule calls REAP: still the recorded process,
+    /// lease expired, parent gone, owned. A leftover still inside its lease is
+    /// not counted yet, one that is gone is dropped, and one that cannot be
+    /// judged makes the count `None` — published as `null`, never as zero. A
+    /// supervisor that inherited nothing has nothing to judge and counts zero.
+    fn scan_orphans(&mut self) {
+        let interval = Duration::from_millis(self.config.health_interval_ms);
+        if self
+            .orphans_scanned
+            .is_some_and(|at| at.elapsed() < interval)
+        {
+            return;
+        }
+        self.orphans_scanned = Some(Instant::now());
+        let Ok(now) = now_ns() else {
+            self.orphan_count = None;
+            return;
+        };
+        let mut count = Some(0_u64);
+        let mut orphans = Vec::new();
+        self.leftovers.retain(|leftover| {
+            let state = lock::judge_leftover(leftover, now);
+            let named = match leftover {
+                lock::Leftover::Service(owner, record) => {
+                    format!("pid {} ({})", record.pid().get(), owner.code())
+                }
+                lock::Leftover::Aux(child, record) => {
+                    format!("pid {} ({})", record.pid, child.code())
+                }
+                lock::Leftover::Unreadable(why) => why.clone(),
+            };
+            match state {
+                lock::LeftoverState::Gone => return false,
+                lock::LeftoverState::Kept => {}
+                lock::LeftoverState::Orphan => {
+                    count = count.map(|count| count.saturating_add(1));
+                    orphans.push(format!("{named}: ORPHAN"));
+                }
+                lock::LeftoverState::Unknown => {
+                    count = None;
+                    orphans.push(format!("{named}: CANNOT_JUDGE"));
+                }
+            }
+            true
+        });
+        self.orphan_count = count;
+        self.orphans = orphans;
     }
 
     fn runtime(&mut self) -> &mut Managed {
@@ -1274,6 +1343,7 @@ impl Supervisor {
         };
         let supervisor_pid = self.lock.as_ref().map_or(0, |lock| lock.record().pid);
         let stale_after = self.config.health_stale_after_ms;
+        self.scan_orphans();
         let mut documents: Vec<(String, String, String)> = Vec::new();
         for service in &self.services {
             let document = ChildHealth {
@@ -1308,6 +1378,8 @@ impl Supervisor {
                 .map(|s| s.child.code().to_string())
                 .collect(),
             fault: self.fault.clone(),
+            orphan_count: self.orphan_count,
+            orphans: self.orphans.clone(),
         };
         match serde_json::to_string_pretty(&overview) {
             Ok(body) => documents.push((

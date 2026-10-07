@@ -337,6 +337,28 @@ fn serving(setup: &Setup, started: &mut Started) -> Value {
     started.wait(setup, 90, |document| document["phase"] == "SERVING")
 }
 
+/// The runtime's published SLA verdict for `metric`, once there is one.
+fn sla_verdict(setup: &Setup, metric: &str) -> Option<Value> {
+    setup.document("sla.json").and_then(|report| {
+        report["verdicts"]
+            .as_array()?
+            .iter()
+            .find(|verdict| verdict["metric"] == metric)
+            .cloned()
+    })
+}
+
+/// Unix nanoseconds now.
+fn unix_now_ns() -> i64 {
+    i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos(),
+    )
+    .unwrap()
+}
+
 /// Terminates a pid without a shell, the way a crash would.
 fn kill(pid: u32) {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -1591,8 +1613,113 @@ fn a_crashed_execd_is_restarted_once_and_reconnects() {
     let verdict = restarts(&setup).unwrap();
     assert_eq!(verdict["status"], "FAIL", "{verdict:#}");
     assert!(verdict["producer"].is_string(), "{verdict:#}");
+    // OPS-15, the clean side: a supervisor that inherited no leftover child
+    // counts zero orphans, and two execd processes that never saw a second
+    // broker order id publish zero duplicates between them. Both are measured
+    // zeros with their producers, not absent axes.
+    let overview = setup.document("stockctl.json").unwrap();
+    assert_eq!(overview["orphan_count"], 0, "{overview:#}");
+    assert_eq!(overview["orphans"], json!([]), "{overview:#}");
+    let execd = setup.document("stock-execd.json").unwrap();
+    assert_eq!(execd["snapshot"]["duplicate_orders"], 0, "{execd:#}");
+    started.wait(&setup, 150, |_| {
+        ["ORPHAN_COUNT", "DUPLICATE_ORDERS"].iter().all(|metric| {
+            sla_verdict(&setup, metric).is_some_and(|verdict| verdict["status"] == "PASS")
+        })
+    });
+    for metric in ["ORPHAN_COUNT", "DUPLICATE_ORDERS"] {
+        let verdict = sla_verdict(&setup, metric).unwrap();
+        assert_eq!(verdict["observed"], 0, "{verdict:#}");
+        assert!(verdict["producer"].is_string(), "{verdict:#}");
+    }
     let health = setup.run("health", &["--json"]);
     assert!(health.status.success(), "{health:?}");
+
+    assert!(setup.control("stop").status.success());
+    assert_eq!(started.wait_exit(90), 0);
+}
+
+/// A child a crashed supervisor left behind, still running: the boot reaper
+/// keeps it while its lease is live, and from then on the new supervisor
+/// judges it on its health cadence with the reaper's own rule — and only
+/// counts it. Once the lease has expired it is an orphan in `stockctl.json`
+/// and a measured ORPHAN_COUNT breach in the runtime's SLA report, and it is
+/// still alive: detection signals nothing. When it exits the reading goes
+/// back to zero.
+#[test]
+fn an_orphan_a_dead_supervisor_left_is_counted_and_never_signalled() {
+    let _serial = serial();
+    let setup = Setup::isolated("stockctl-orphan");
+    // The leftover: a real process that lives long enough, and that nothing
+    // in this platform would ever start.
+    let mut leftover = Reaped(
+        Command::new("ping")
+            .args(["-n", "600", "127.0.0.1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let pid = leftover.0.id();
+    // A crashed supervisor's files: an owner that is not alive (never a
+    // Windows pid, as in the stale-lock test) and the child it recorded, heard
+    // from just now, so the boot reaper keeps it inside its lease.
+    std::fs::write(
+        setup.path().join("stockctl.owner.json"),
+        br#"{"pid":4294967295,"start_time_ns":1,"boot_unix_ns":1}"#,
+    )
+    .unwrap();
+    let heartbeat_ns = unix_now_ns();
+    let children = json!([{
+        "owner_service": "STOCK_SURFACE",
+        "pid": pid,
+        "start_time_ns": start_time_of(pid),
+        "lease_id": "stockctl-4294967295-STOCK_SURFACE",
+        "heartbeat_ns": heartbeat_ns,
+        "command_hash": "0".repeat(64),
+    }]);
+    std::fs::write(
+        setup.path().join("stockctl.children.json"),
+        serde_json::to_vec(&children).unwrap(),
+    )
+    .unwrap();
+
+    let mut started = Started::spawn(&setup);
+    serving(&setup, &mut started);
+    let overview = started.wait(&setup, 120, |document| document["orphan_count"] == 1);
+    // Not before its lease expired: a leftover inside it is kept, as the boot
+    // reaper keeps it.
+    assert!(
+        unix_now_ns() - heartbeat_ns > 30_000_000_000,
+        "counted inside the lease: {overview:#}"
+    );
+    let line = overview["orphans"][0].as_str().unwrap_or_default();
+    assert!(
+        line.contains(&format!("pid {pid}")) && line.contains("ORPHAN"),
+        "{overview:#}"
+    );
+    assert!(
+        leftover.0.try_wait().unwrap().is_none(),
+        "detection must not signal the leftover"
+    );
+    started.wait(&setup, 150, |_| {
+        sla_verdict(&setup, "ORPHAN_COUNT").is_some_and(|verdict| verdict["observed"] == 1)
+    });
+    let verdict = sla_verdict(&setup, "ORPHAN_COUNT").unwrap();
+    assert_eq!(verdict["status"], "FAIL", "{verdict:#}");
+    assert_eq!(verdict["budget"], 0, "{verdict:#}");
+    assert!(verdict["producer"].is_string(), "{verdict:#}");
+    assert!(
+        leftover.0.try_wait().unwrap().is_none(),
+        "still alive after being sampled"
+    );
+
+    // The leftover exits: the reading is of now, not of the past.
+    leftover.0.kill().unwrap();
+    leftover.0.wait().unwrap();
+    let overview = started.wait(&setup, 30, |document| document["orphan_count"] == 0);
+    assert_eq!(overview["orphans"], json!([]), "{overview:#}");
 
     assert!(setup.control("stop").status.success());
     assert_eq!(started.wait_exit(90), 0);

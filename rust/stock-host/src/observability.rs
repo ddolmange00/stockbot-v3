@@ -22,6 +22,8 @@
 //! | `counters.pm_deadline_misses` | [`HostTally`] via [`Sampler::absorb_host`]: every committed exit plan whose `ENTRY_PM_INTENT` is the manage module's `PM_PROTECTION` fallback (`pm:<lot>:PROTECTION_DEADLINE:<ns>`, the reducer's `PROTECTION_DEADLINE_MISSED`) |
 //! | `counters.reconcile_divergences` | [`HostTally`]: entries of an account/instrument pair into the runtime's own `DIVERGED_UNKNOWN` broker-truth verdict (`execution_truth`), one per episode — a pair counts again only after a `MATCHED` verdict |
 //! | `counters.restarts` | the supervisor's `restarts_total` of every child it lists (`health/stockctl.json` + `health/<child>.json`), read only when `health/stock-runtime.json` names this process |
+//! | `orphan_count` | the supervisor's `orphan_count` (`health/stockctl.json`), same ownership rule: children a previous supervisor of this directory left that are still the recorded process and that the boot reaper's own rule judges REAP — re-judged on the supervisor's health cadence, never signalled; `null` (cannot judge one) is a gap |
+//! | `counters.duplicate_orders` | [`HostTally::note_broker_identity`] in the runtime's receipts, plus execd's own count (`snapshot.duplicate_orders` of `health/stock-execd.json`, same ownership rule), kept per execd process: a broker order id presented for an intent whose record already holds another |
 //! | `throughput` | [`HostTally`]: decisions committed (plans + no-trade records), intents handed to execution, broker fills received |
 //! | `stages` | [`Sampler::note_stage`] (the executable's loop sections) and [`HostTally`]'s trace stages (intent commit → first execution event / first fill back), one histogram per stage and interval |
 //! | everything else | **not measured** — see below |
@@ -37,14 +39,11 @@
 //! THROUGHPUT has no entry point and reports `NO_PRODUCER`.
 //!
 //! `arrow_bytes`, `cache_bytes`, `parquet_bytes`, `provider_requests`,
-//! `websocket_subscriptions`, `orphan_count`, `duplicate_orders`,
-//! `execution_deadline_misses` and the THROUGHPUT latency have no producer in
-//! this process yet. Orphans are judged only by the supervisor's boot reaper
-//! (a previous supervisor's children), never at a sampling instant; no
-//! duplicate order is detected anywhere in this process — the runtime
-//! recognises retries and refuses reused identities, and execd's send guard
-//! (`WOULD_SUBMIT_ALREADY_COUNTED`) lives in the other process; and no code
-//! defines an execution deadline to miss. The gauges are reported as zero because
+//! `websocket_subscriptions`, `execution_deadline_misses` and the THROUGHPUT
+//! latency have no producer in this process yet. No code or canon document
+//! defines an execution deadline to miss: which instants it spans, its budget
+//! and its miss policy are undecided (the intent → execd event and intent →
+//! fill latencies themselves are timed, as trace stages). The gauges are reported as zero because
 //! [`ResourceGauges`] has no optional field — and that zero is never left
 //! silent: the first sample of a run records one [`SoakIncident`] per
 //! unmeasured axis ([`SoakIncidentKind::ExplainedOperational`], so it does not
@@ -162,6 +161,12 @@ pub struct HostTally {
     read_failures: u64,
     /// Stage durations since the last [`HostTally::take_stages`].
     stages: BTreeMap<String, LatencyHistogram>,
+    /// Broker order identities presented for an intent that already held a
+    /// different one ([`HostTally::note_broker_identity`]).
+    duplicate_orders: u64,
+    /// The `(intent, presented broker order id)` pairs already counted, so a
+    /// re-drive of the same refused event is not a second duplicate.
+    duplicates_seen: BTreeSet<(String, String)>,
 }
 
 impl HostTally {
@@ -194,6 +199,58 @@ impl HostTally {
     /// A committed frame whose verdict could not be read back.
     pub(crate) fn note_read_failure(&mut self) {
         self.read_failures = self.read_failures.saturating_add(1);
+    }
+
+    /// Duplicate orders this process observed so far: broker order
+    /// identities presented for an intent whose record already named another.
+    pub const fn duplicate_orders(&self) -> u64 {
+        self.duplicate_orders
+    }
+
+    /// One event about to be applied to `intent`'s order record, which holds
+    /// broker order id `held` (or none yet).
+    ///
+    /// A duplicate order is one logical order — one intent, hence one
+    /// idempotency key (`idempotency_key.v1` = account, instrument, intent,
+    /// revision) — that the broker side names under a second, different
+    /// broker order id: a `Submitted` or `ReconcileResolved` carrying an id
+    /// other than the one the record already holds. The order reducer refuses
+    /// to re-point the record (`stock_execution` "order id is never
+    /// reassigned"), so the second order never reaches the durable book; this
+    /// counts the presentation, before that refusal, and changes nothing about
+    /// it. Counted once per `(intent, presented id)`; past
+    /// [`TRACE_CAPACITY`] remembered pairs every presentation counts, so the
+    /// bound can only over-count a zero-tolerance axis, never hide one.
+    ///
+    /// Not a duplicate order, and not counted: a resend the send guard refused
+    /// (`WOULD_SUBMIT_ALREADY_COUNTED`, nothing left the process), a repeated
+    /// fill notice of one order (`PaperPoll::duplicates`), a replayed frame or
+    /// event id, and the same id restated.
+    pub(crate) fn note_broker_identity(
+        &mut self,
+        intent: &str,
+        held: Option<&stock_position::OrderId>,
+        event: &stock_execution::OrderEvent,
+    ) {
+        let presented = match event {
+            stock_execution::OrderEvent::Submitted { order_id } => order_id,
+            stock_execution::OrderEvent::ReconcileResolved {
+                order_id: Some(order_id),
+                ..
+            } => order_id,
+            _ => return,
+        };
+        let Some(held) = held else {
+            return;
+        };
+        if held == presented {
+            return;
+        }
+        let pair = (intent.to_owned(), presented.as_str().to_owned());
+        let full = self.duplicates_seen.len() >= TRACE_CAPACITY;
+        if full || self.duplicates_seen.insert(pair) {
+            self.duplicate_orders = self.duplicate_orders.saturating_add(1);
+        }
     }
 
     /// The stage durations since the last call, and an empty set after it.
@@ -562,28 +619,24 @@ mod other_probe {
 /// ([`Sampler::note_position`], [`Sampler::note_reaction`]) and every sample
 /// says for itself whether anything was timed.
 ///
-/// The orphan and the last two safety counts have no detector in this process
-/// at all, and the reason is the evidence: an orphan is judged only by the
-/// supervisor's boot reaper, a repeated send only by execd's send guard, and
-/// no code defines an execution deadline.
-const UNWIRED_AXES: [(&str, &str); 9] = [
+/// The execution deadline has no detector at all, and the reason is the
+/// evidence: no code and no canon document defines which instants an
+/// execution deadline spans, its budget or its miss policy (`DeadlineClass`
+/// has no execution class; `IN-0097` names the axis without a number).
+/// Orphans and duplicate orders have producers, read through the supervisor
+/// that parents this process ([`Sampler::observe`]); when that reading fails
+/// they report their own gap there.
+const UNWIRED_AXES: [(&str, &str); 7] = [
     ("arrow_bytes", NO_PRODUCER),
     ("cache_bytes", NO_PRODUCER),
     ("parquet_bytes", NO_PRODUCER),
     ("provider_requests", NO_PRODUCER),
     ("websocket_subscriptions", NO_PRODUCER),
-    (
-        "orphan_count",
-        "orphans are judged only by the supervisor's boot reaper, never at a sampling instant",
-    ),
     ("universe_scan_latency", NO_PRODUCER),
     (
-        "duplicate_orders",
-        "no duplicate-order detector in this process; execd's send guard is in the other process",
-    ),
-    (
         "execution_deadline_misses",
-        "no execution deadline is defined anywhere in the code",
+        "no execution deadline is defined: which instants it spans, its budget and its miss \
+         policy are undecided",
     ),
 ];
 
@@ -623,6 +676,16 @@ pub const RECONCILE_PRODUCER: &str = "runtime broker-truth verdict (execution_tr
 /// [`SlaMetric::Restarts`]'s producer.
 pub const RESTARTS_PRODUCER: &str = "stockctl restarts_total of every supervised child \
      (health/stockctl.json + health/<child>.json)";
+/// [`SlaMetric::OrphanCount`]'s producer.
+pub const ORPHAN_PRODUCER: &str = "stockctl orphan_count (health/stockctl.json): children a \
+     previous supervisor of this state directory left, still the recorded process, judged \
+     REAP by the boot reaper's rule (lease expired + parent gone + owned), re-read without \
+     signalling";
+/// [`SlaMetric::DuplicateOrders`]'s producer.
+pub const DUPLICATE_PRODUCER: &str = "broker order id presented for an intent whose record \
+     already holds a different one (Submitted/ReconcileResolved, before the reducer's \
+     no-reassign refusal): runtime receipts + execd duplicate_orders \
+     (health/stock-execd.json snapshot), summed per execd process";
 
 /// The OPS-15 collector: one per process, driven by the executable's tick.
 pub struct Sampler {
@@ -660,6 +723,17 @@ pub struct Sampler {
     /// Whether the runtime's divergence count missed a verdict
     /// ([`HostTally::read_failures`]).
     divergences_incomplete: bool,
+    /// Whether the last sample read an orphan count from the supervisor.
+    orphans_available: bool,
+    /// Whether the last sample read execd's duplicate count.
+    execd_duplicates_available: bool,
+    /// Duplicate orders the runtime's own receipts counted
+    /// ([`HostTally::duplicate_orders`]).
+    host_duplicates: u64,
+    /// Duplicate orders each execd process published, keyed by its pid and
+    /// start time: a restarted execd counts from zero, and what the one before
+    /// it counted is kept rather than replaced.
+    execd_duplicates: BTreeMap<(u64, i64), u64>,
 }
 
 impl Sampler {
@@ -744,6 +818,10 @@ impl Sampler {
             stages_timed: false,
             restarts_available: false,
             divergences_incomplete: false,
+            orphans_available: false,
+            execd_duplicates_available: false,
+            host_duplicates: 0,
+            execd_duplicates: BTreeMap::new(),
         })
     }
 
@@ -775,9 +853,12 @@ impl Sampler {
     /// has read the runtime's [`HostTally`], and restarts while the last
     /// sample read them from the supervisor that parents this process (every
     /// boot is its own sample series, so the process cannot count its own
-    /// restarts). Duplicate orders, orphans and execution deadline misses have
-    /// no detector in this process ([`UNWIRED_AXES`]) and are never in it: a
-    /// zero nobody counted must not pass a zero budget.
+    /// restarts). Orphans while the last sample read the supervisor's
+    /// `orphan_count`; duplicate orders while the runtime's tally is absorbed
+    /// **and** the last sample read execd's published count — half of the two
+    /// observation points is not a count. Execution deadline misses have no
+    /// detector anywhere ([`UNWIRED_AXES`]) and are never in it: a zero nobody
+    /// counted must not pass a zero budget.
     ///
     /// POSITION and REACTION are in the set because this collector has their
     /// producer — [`Sampler::note_position`] and [`Sampler::note_reaction`] —
@@ -811,9 +892,15 @@ impl Sampler {
             if !self.divergences_incomplete {
                 measured = measured.with(SlaMetric::ReconcileDivergences);
             }
+            if self.execd_duplicates_available {
+                measured = measured.with(SlaMetric::DuplicateOrders);
+            }
         }
         if self.restarts_available {
             measured = measured.with(SlaMetric::Restarts);
+        }
+        if self.orphans_available {
+            measured = measured.with(SlaMetric::OrphanCount);
         }
         measured
     }
@@ -828,6 +915,8 @@ impl Sampler {
                 (SlaMetric::PmDeadlineMisses, PM_DEADLINE_PRODUCER),
                 (SlaMetric::ReconcileDivergences, RECONCILE_PRODUCER),
                 (SlaMetric::Restarts, RESTARTS_PRODUCER),
+                (SlaMetric::OrphanCount, ORPHAN_PRODUCER),
+                (SlaMetric::DuplicateOrders, DUPLICATE_PRODUCER),
             ])
             .filter(|(metric, _)| measured.contains(*metric))
             .map(|(metric, producer)| (metric, producer.to_string()))
@@ -851,6 +940,7 @@ impl Sampler {
             .reconcile_divergences
             .max(tally.reconcile_divergences());
         self.divergences_incomplete = tally.read_failures() > 0;
+        self.host_duplicates = self.host_duplicates.max(tally.duplicate_orders());
         let counts = tally.throughput();
         self.throughput = ThroughputCounters {
             decisions: self.throughput.decisions.max(counts.decisions),
@@ -1000,6 +1090,10 @@ impl Sampler {
                 gap(axis, "no runtime tally absorbed", &mut incidents);
             }
         }
+        // Duplicate orders have two observation points; one gap per sample
+        // names the first that is missing (an incident id is the axis and the
+        // sample, so a second reason in one sample would collide).
+        let mut duplicates_gap = (!self.host_wired).then_some("no runtime tally absorbed");
         if self.divergences_incomplete {
             gap(
                 "reconcile_divergences",
@@ -1007,16 +1101,55 @@ impl Sampler {
                 &mut incidents,
             );
         }
-        match supervised_restarts(&self.state_dir) {
-            Measured::Value(total) => {
+        let mut orphan_count = 0;
+        match supervised(&self.state_dir) {
+            Measured::Value(view) => {
                 self.restarts_available = true;
-                self.counters.restarts = self.counters.restarts.max(total);
+                self.counters.restarts = self.counters.restarts.max(view.restarts);
+                match view.orphan_count {
+                    Ok(count) => {
+                        self.orphans_available = true;
+                        orphan_count = count;
+                    }
+                    Err(reason) => {
+                        self.orphans_available = false;
+                        gap("orphan_count", reason, &mut incidents);
+                    }
+                }
+                match view.execd_duplicates {
+                    Ok((execd, count)) => {
+                        self.execd_duplicates_available = true;
+                        let held = self.execd_duplicates.entry(execd).or_default();
+                        *held = (*held).max(count);
+                    }
+                    Err(reason) => {
+                        self.execd_duplicates_available = false;
+                        duplicates_gap = duplicates_gap.or(Some(reason));
+                    }
+                }
             }
             Measured::Unavailable(reason) => {
                 self.restarts_available = false;
-                gap("restarts", reason, &mut incidents);
+                self.orphans_available = false;
+                self.execd_duplicates_available = false;
+                for axis in ["restarts", "orphan_count"] {
+                    gap(axis, reason, &mut incidents);
+                }
+                duplicates_gap = duplicates_gap.or(Some(reason));
             }
         }
+        if let Some(reason) = duplicates_gap {
+            gap("duplicate_orders", reason, &mut incidents);
+        }
+        // Cumulative, like every run counter: the runtime's own receipts plus
+        // what every execd process of the run published.
+        let duplicates = self
+            .execd_duplicates
+            .values()
+            .fold(self.host_duplicates, |total, count| {
+                total.saturating_add(*count)
+            });
+        self.counters.duplicate_orders = self.counters.duplicate_orders.max(duplicates);
 
         let semantic = SemanticLatencies {
             position: std::mem::take(&mut self.position),
@@ -1063,7 +1196,11 @@ impl Sampler {
             counters: self.counters.clone(),
             throughput: self.host_wired.then(|| self.throughput.clone()),
             stages: self.stages_timed.then(|| std::mem::take(&mut self.stages)),
-            orphan_count: 0,
+            // A reading at this instant, never accumulated: the SLA judges the
+            // latest one and the soak keeps the window's maximum. Zero when
+            // the supervisor's count could not be read — the axis is then out
+            // of `measured()` and the gap is an incident above.
+            orphan_count,
             incidents,
             evidence_refs: vec![format!("soak-sample:{}:{}", self.run_id, self.sequence)],
         };
@@ -1162,18 +1299,39 @@ fn queue_depth(snapshot: &Snapshot) -> u64 {
         .saturating_add(snapshot.unacked_frames)
 }
 
-/// Unexpected restarts of the platform this process runs in, as the
-/// supervisor that parents it counted them: the sum of `restarts_total` over
-/// every child `health/stockctl.json` lists.
+/// What the supervisor that parents this process publishes about the platform
+/// it runs ([`supervised`]).
+struct SupervisedView {
+    /// Every listed child's `restarts_total`, summed.
+    restarts: u64,
+    /// The supervisor's `orphan_count`, or why it is not a reading.
+    orphan_count: std::result::Result<u64, &'static str>,
+    /// Execd's process identity (pid, start time) and the `duplicate_orders`
+    /// its last snapshot published, or why there is none.
+    execd_duplicates: std::result::Result<((u64, i64), u64), &'static str>,
+}
+
+/// The supervisor's documents about the platform this process runs in.
 ///
 /// Read only when the supervisor's document about the runtime names this
 /// process — a state directory a supervisor once published into, or one this
 /// process runs in unsupervised, is not this process's platform. A child the
 /// supervisor lists with no document, a document of another supervisor, or a
 /// supervisor that publishes no `restarts_total` (an older `stockctl`) is a
-/// gap, never a zero. The count is the supervisor's run: a restart before this
-/// process booted counts too, which is what `IMP-90` §13's reset asks.
-fn supervised_restarts(state_dir: &Path) -> Measured<u64> {
+/// gap for every axis read here, never a zero.
+///
+/// * restarts — the sum of `restarts_total` over every child
+///   `health/stockctl.json` lists. The count is the supervisor's run: a
+///   restart before this process booted counts too, which is what `IMP-90`
+///   §13's reset asks.
+/// * orphans — `orphan_count` of `health/stockctl.json`: the supervisor's own
+///   reading of the children a previous supervisor left (`null` when it could
+///   not judge one, absent from an older `stockctl`; both a gap).
+/// * execd's duplicate orders — `snapshot.duplicate_orders` of
+///   `health/stock-execd.json`, beside the pid and start time of the execd
+///   process that published it. A supervisor that lists no execd, an execd it
+///   has not heard from, or one that publishes no count is a gap.
+fn supervised(state_dir: &Path) -> Measured<SupervisedView> {
     use crate::supervisor::health;
     let Ok(runtime) = health::read(
         state_dir,
@@ -1197,7 +1355,8 @@ fn supervised_restarts(state_dir: &Path) -> Measured<u64> {
     let Some(services) = supervisor["services"].as_array() else {
         return Measured::Unavailable("the supervisor lists no services");
     };
-    let mut total = 0_u64;
+    let mut restarts = 0_u64;
+    let mut execd_duplicates = Err("the supervisor lists no execd");
     for service in services {
         let file = match service.as_str() {
             Some("STOCK_RUNTIME") => "stock-runtime.json",
@@ -1213,12 +1372,45 @@ fn supervised_restarts(state_dir: &Path) -> Measured<u64> {
         if child["supervisor"]["supervisor_pid"].as_u64() != Some(supervisor_pid) {
             return Measured::Unavailable("a child document is another supervisor's");
         }
-        let Some(restarts) = child["supervisor"]["restarts_total"].as_u64() else {
+        let Some(child_restarts) = child["supervisor"]["restarts_total"].as_u64() else {
             return Measured::Unavailable("the supervisor publishes no restarts_total");
         };
-        total = total.saturating_add(restarts);
+        restarts = restarts.saturating_add(child_restarts);
+        if service.as_str() == Some("STOCK_EXECD") {
+            execd_duplicates = execd_count(&child);
+        }
     }
-    Measured::Value(total)
+    let orphan_count = match supervisor.get("orphan_count") {
+        None => Err("the supervisor publishes no orphan_count"),
+        Some(serde_json::Value::Null) => {
+            Err("the supervisor could not judge every child a previous supervisor left")
+        }
+        Some(count) => count
+            .as_u64()
+            .ok_or("the supervisor's orphan_count is not a count"),
+    };
+    Measured::Value(SupervisedView {
+        restarts,
+        orphan_count,
+        execd_duplicates,
+    })
+}
+
+/// Execd's published duplicate count and the process that published it.
+fn execd_count(child: &serde_json::Value) -> std::result::Result<((u64, i64), u64), &'static str> {
+    let meta = &child["supervisor"];
+    let (Some(pid), Some(start_time_ns)) = (meta["pid"].as_u64(), meta["start_time_ns"].as_i64())
+    else {
+        return Err("the supervisor names no execd process");
+    };
+    let snapshot = &child["snapshot"];
+    if snapshot.is_null() {
+        return Err("execd has published no snapshot");
+    }
+    let Some(count) = snapshot["duplicate_orders"].as_u64() else {
+        return Err("execd publishes no duplicate_orders");
+    };
+    Ok(((pid, start_time_ns), count))
 }
 
 /// Raises durable alerts for failing SLA verdicts, under the kernel's

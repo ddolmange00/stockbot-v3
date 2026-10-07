@@ -128,14 +128,16 @@ impl Lock {
     /// Takes ownership, reclaiming a crashed owner's lock and reaping the
     /// children it left behind.
     ///
-    /// Returns the reap decisions that were acted on, for the boot report.
+    /// Returns the reap decisions that were acted on, for the boot report, and
+    /// every record the reaper judged ([`Boot::leftovers`]): the files they
+    /// came from are overwritten by this supervisor's first publication.
     ///
     /// # Errors
     ///
     /// [`LockError::Owned`] when a live supervisor holds the directory,
     /// [`LockError::Contradiction`] when the record disagrees with the OS lock,
     /// and the OS error for anything else.
-    pub fn acquire(state_dir: &Path, now_ns: i64) -> Result<(Lock, Vec<String>), LockError> {
+    pub fn acquire(state_dir: &Path, now_ns: i64) -> Result<(Lock, Boot), LockError> {
         std::fs::create_dir_all(state_dir)?;
         let path = lock_path(state_dir);
         let file = OpenOptions::new()
@@ -165,21 +167,19 @@ impl Lock {
             .ok_or_else(|| {
                 LockError::Identity("the supervisor cannot read its own start time".to_string())
             })?;
-        let reaped = if previous.is_some() {
-            let mut reaped = reap_orphans(state_dir, now_ns);
-            reaped.extend(reap_aux(state_dir, Child::Collector, now_ns));
-            reaped.extend(reap_aux(state_dir, Child::BrokerView, now_ns));
-            reaped
-        } else {
-            Vec::new()
-        };
+        let mut boot = Boot::default();
+        if previous.is_some() {
+            reap_orphans(state_dir, now_ns, &mut boot);
+            reap_aux(state_dir, Child::Collector, now_ns, &mut boot);
+            reap_aux(state_dir, Child::BrokerView, now_ns, &mut boot);
+        }
         let record = LockRecord {
             pid,
             start_time_ns,
             boot_unix_ns: now_ns,
         };
         write_json(&record_path(state_dir), &record)?;
-        Ok((Lock { file, path, record }, reaped))
+        Ok((Lock { file, path, record }, boot))
     }
 
     /// The record this supervisor wrote.
@@ -285,6 +285,103 @@ pub fn write_aux(state_dir: &Path, child: Child, record: &CollectorRecord) -> st
     }
 }
 
+/// What the boot reaper did and what it judged ([`Lock::acquire`]).
+#[derive(Debug, Default)]
+pub struct Boot {
+    /// One line per decision, failures included, for the operator's stderr.
+    pub report: Vec<String>,
+    /// Every child record a previous supervisor of this directory left,
+    /// whatever was decided about it — a kept child, one whose signal failed
+    /// and one that was signalled alike. [`judge_leftover`] re-reads them; the
+    /// files they came from do not survive this supervisor's first
+    /// publication.
+    pub leftovers: Vec<Leftover>,
+}
+
+impl Boot {
+    /// A record the reaper could not read: reported, and kept as a child
+    /// nobody can judge.
+    fn unreadable(&mut self, line: String) {
+        self.leftovers.push(Leftover::Unreadable(line.clone()));
+        self.report.push(line);
+    }
+}
+
+/// A child record a previous supervisor of this state directory left behind.
+#[derive(Clone, Debug)]
+pub enum Leftover {
+    /// A §1 service's record (`stockctl.children.json`), with the service it
+    /// names.
+    Service(ServiceKind, stock_runtime::reaper::ChildRecord),
+    /// The collector's or the Toss account reader's record.
+    Aux(Child, CollectorRecord),
+    /// A record that could not be read or validated, with why. Whatever it
+    /// named cannot be judged.
+    Unreadable(String),
+}
+
+/// What one look at a [`Leftover`] found ([`judge_leftover`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LeftoverState {
+    /// No process is the recorded one any more: it exited, or its pid now
+    /// belongs to a different process.
+    Gone,
+    /// Still the recorded process, and the boot reaper's own rule says REAP:
+    /// lease expired, parent gone, owned. An orphan.
+    Orphan,
+    /// Still the recorded process, kept by that rule: its lease is still
+    /// inside the TTL.
+    Kept,
+    /// Cannot be judged: the identity is unreadable or its query failed, the
+    /// heartbeat is ahead of the clock, or the record itself is unreadable.
+    Unknown,
+}
+
+/// The boot reaper's judgement of one leftover, at `now_ns`, without acting
+/// on it: the same identity check (pid **and** start time) and the same rule
+/// (`stock_runtime::reaper::decide` for a §1 child with `parent_alive =
+/// false`, the lease TTL for the collector and the account reader). Nothing
+/// is signalled here, ever — reaping stays the boot reaper's.
+pub fn judge_leftover(leftover: &Leftover, now_ns: i64) -> LeftoverState {
+    let (pid, start_time_ns) = match leftover {
+        Leftover::Service(_, record) => (record.pid().get(), record.start_time_ns()),
+        Leftover::Aux(_, record) => (record.pid, record.start_time_ns),
+        Leftover::Unreadable(_) => return LeftoverState::Unknown,
+    };
+    match os::identity(pid) {
+        Ok(Identity::Gone) => return LeftoverState::Gone,
+        Ok(Identity::Alive {
+            start_time_ns: live,
+        }) if live != start_time_ns => {
+            return LeftoverState::Gone;
+        }
+        Ok(Identity::Alive { .. }) => {}
+        Ok(Identity::Opaque) | Err(_) => return LeftoverState::Unknown,
+    }
+    match leftover {
+        Leftover::Service(owner, record) => {
+            match stock_runtime::reaper::decide(record, *owner, false, now_ns, LEASE_TTL_NS) {
+                Ok(decision) if decision.is_reap() => LeftoverState::Orphan,
+                Ok(stock_runtime::reaper::ReapDecision::Keep(
+                    stock_runtime::reaper::KeepReason::ClockIncident { .. },
+                ))
+                | Err(_) => LeftoverState::Unknown,
+                Ok(_) => LeftoverState::Kept,
+            }
+        }
+        Leftover::Aux(_, record) => {
+            if record.heartbeat_ns > now_ns {
+                LeftoverState::Unknown
+            } else if now_ns.saturating_sub(record.heartbeat_ns) <= LEASE_TTL_NS {
+                LeftoverState::Kept
+            } else {
+                LeftoverState::Orphan
+            }
+        }
+        Leftover::Unreadable(_) => LeftoverState::Unknown,
+    }
+}
+
 /// Reaps a collector (or the Toss account reader) a dead supervisor left
 /// behind, by the reaper's own rule (`IMP-60` §11): parent gone — this runs
 /// only after the recorded owner of the lock was proven gone — the heartbeat
@@ -292,56 +389,73 @@ pub fn write_aux(state_dir: &Path, child: Child, record: &CollectorRecord) -> st
 /// process. A collector left running would keep a second websocket session
 /// and a second lake writer next to the one the new supervisor starts; an
 /// account reader left running would be a second writer of its store.
-fn reap_aux(state_dir: &Path, child: Child, now_ns: i64) -> Option<String> {
-    let path = aux_record_path(state_dir, child)?;
-    let label = match child {
-        Child::BrokerView => "broker view",
-        _ => "collector",
+fn reap_aux(state_dir: &Path, child: Child, now_ns: i64, boot: &mut Boot) {
+    let Some(path) = aux_record_path(state_dir, child) else {
+        return;
     };
+    let label = aux_label(child);
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
-        Err(error) => return Some(format!("{label} record: {error}")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+        Err(error) => {
+            boot.unreadable(format!("{label} record: {error}"));
+            return;
+        }
     };
     let record: CollectorRecord = match serde_json::from_slice(&bytes) {
         Ok(record) => record,
-        Err(error) => return Some(format!("{label} record: {error}")),
+        Err(error) => {
+            boot.unreadable(format!("{label} record: {error}"));
+            return;
+        }
     };
+    let line = reap_aux_record(child, &record, now_ns);
+    boot.leftovers.push(Leftover::Aux(child, record));
+    boot.report.push(line);
+}
+
+/// How the report names a non-§1 child.
+const fn aux_label(child: Child) -> &'static str {
+    match child {
+        Child::BrokerView => "broker view",
+        _ => "collector",
+    }
+}
+
+/// [`reap_aux`]'s decision about one readable record.
+fn reap_aux_record(child: Child, record: &CollectorRecord, now_ns: i64) -> String {
+    let label = aux_label(child);
     let pid = record.pid;
     let identity = match os::identity(pid) {
         Ok(identity) => identity,
-        Err(error) => return Some(format!("{label} pid {pid}: process query: {error}")),
+        Err(error) => return format!("{label} pid {pid}: process query: {error}"),
     };
     match identity {
-        Identity::Gone => return Some(format!("{label} pid {pid}: already gone")),
+        Identity::Gone => return format!("{label} pid {pid}: already gone"),
         // Unreadable identity is never proof of anything: keep.
         Identity::Opaque => {
-            return Some(format!("{label} pid {pid}: KEEP (identity unreadable)"));
+            return format!("{label} pid {pid}: KEEP (identity unreadable)");
         }
         Identity::Alive { start_time_ns } if start_time_ns != record.start_time_ns => {
-            return Some(format!(
-                "{label} pid {pid}: KEEP (pid reused by another process)"
-            ));
+            return format!("{label} pid {pid}: KEEP (pid reused by another process)");
         }
         Identity::Alive { .. } => {}
     }
     let age = now_ns.saturating_sub(record.heartbeat_ns);
     if record.heartbeat_ns > now_ns {
-        return Some(format!(
-            "{label} pid {pid}: KEEP (heartbeat in the future: clock incident)"
-        ));
+        return format!("{label} pid {pid}: KEEP (heartbeat in the future: clock incident)");
     }
     if age <= LEASE_TTL_NS {
-        return Some(format!(
+        return format!(
             "{label} pid {pid}: KEEP (heard from {}ms ago, inside the lease TTL)",
             age / 1_000_000
-        ));
+        );
     }
-    Some(match os::terminate(pid, record.start_time_ns) {
+    match os::terminate(pid, record.start_time_ns) {
         Ok(true) => format!("{label} pid {pid}: REAP ({})", child.code()),
         Ok(false) => format!("{label} pid {pid}: vanished before the signal"),
         Err(error) => format!("{label} pid {pid}: terminate: {error}"),
-    })
+    }
 }
 
 /// Temp file, sync, rename: a reader never sees a half-written record.
@@ -360,24 +474,29 @@ fn write_json<T: serde::Serialize + ?Sized>(path: &Path, value: &T) -> std::io::
 /// Returns one line per child describing what was decided, including the
 /// failures — a reaper that silently does nothing is indistinguishable from one
 /// that silently kills the wrong process.
-fn reap_orphans(state_dir: &Path, now_ns: i64) -> Vec<String> {
+fn reap_orphans(state_dir: &Path, now_ns: i64, boot: &mut Boot) {
     let path = children_path(state_dir);
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
-        Err(error) => return vec![format!("children record: {error}")],
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+        Err(error) => {
+            boot.unreadable(format!("children record: {error}"));
+            return;
+        }
     };
     let wires: Vec<ChildRecordWire> = match serde_json::from_slice(&bytes) {
         Ok(wires) => wires,
-        Err(error) => return vec![format!("children record: {error}")],
+        Err(error) => {
+            boot.unreadable(format!("children record: {error}"));
+            return;
+        }
     };
-    let mut report = Vec::new();
     for wire in wires {
         let pid = wire.pid;
         let record = match stock_runtime::reaper::ChildRecord::try_from(wire) {
             Ok(record) => record,
             Err(error) => {
-                report.push(format!("pid {pid}: invalid child record: {error}"));
+                boot.unreadable(format!("pid {pid}: invalid child record: {error}"));
                 continue;
             }
         };
@@ -386,12 +505,15 @@ fn reap_orphans(state_dir: &Path, now_ns: i64) -> Vec<String> {
             .copied()
             .find(|kind| *kind == record.owner_service())
         else {
-            report.push(format!(
+            boot.report.push(format!(
                 "pid {pid}: NOT_OWNED ({})",
                 record.owner_service().code()
             ));
             continue;
         };
+        boot.leftovers
+            .push(Leftover::Service(owner, record.clone()));
+        let report = &mut boot.report;
         let identity = match os::identity(pid) {
             Ok(identity) => identity,
             Err(error) => {
@@ -432,5 +554,4 @@ fn reap_orphans(state_dir: &Path, now_ns: i64) -> Vec<String> {
             Err(error) => report.push(format!("pid {pid}: reaper: {error}")),
         }
     }
-    report
 }

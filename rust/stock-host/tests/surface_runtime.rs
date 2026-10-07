@@ -255,6 +255,8 @@ fn publish_health(world: &mut World, observed_ns: i64, runtime_running: bool) {
             "STOCK_SURFACE".into(),
         ],
         fault: None,
+        orphan_count: Some(0),
+        orphans: Vec::new(),
     };
     health::publish(
         &dir,

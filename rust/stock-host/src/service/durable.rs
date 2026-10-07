@@ -548,6 +548,11 @@ impl DurableExecution {
         &mut self.tally
     }
 
+    /// [`Self::tally_mut`], read-only: what the health snapshot publishes.
+    pub const fn tally(&self) -> &crate::observability::HostTally {
+        &self.tally
+    }
+
     pub fn receive(&mut self, frame: Frame, now: Time) -> Result<u64> {
         let body = frame.payload().to_vec();
         let wire: Wire = serde_json::from_slice(&body)?;
@@ -573,6 +578,9 @@ impl DurableExecution {
             staged.last_received_seq(),
             now.unix_ns,
         )?;
+        if fresh && self.kind == ServiceKind::Runtime {
+            self.tally_identity(&wire);
+        }
         self.writer.write_transaction(|tx| {
             // A replay below the durable receive watermark must already have
             // its semantic receipt. Missing evidence is corruption, not a retry.
@@ -597,6 +605,38 @@ impl DurableExecution {
         // when one of its own rare frames is acknowledged.
         self.prune_receipts(now)?;
         Ok(self.session.last_acked_seq())
+    }
+
+    /// OPS-15 duplicate orders on the runtime's side: an execution event that
+    /// names a broker order id for an intent whose record here already holds
+    /// another ([`crate::observability::HostTally::note_broker_identity`]).
+    ///
+    /// Judged before the frame is applied, because the reducer refuses such
+    /// an event and the frame never commits — so a count taken after the
+    /// commit would never see the one case it exists for. A record that
+    /// cannot be read is skipped: the write that follows reads the same row
+    /// and refuses the frame, so no event reaches the book unjudged.
+    fn tally_identity(&mut self, wire: &Wire) {
+        let Wire::ExecutionUpdate { update } = wire else {
+            return;
+        };
+        if !matches!(
+            update.event,
+            stock_execution::OrderEvent::Submitted { .. }
+                | stock_execution::OrderEvent::ReconcileResolved {
+                    order_id: Some(_),
+                    ..
+                }
+        ) {
+            return;
+        }
+        if let Ok((_, record)) = self
+            .writer
+            .read(|conn| crate::execution::load(conn, &update.intent_id))
+        {
+            self.tally
+                .note_broker_identity(&update.intent_id, record.order_id(), &update.event);
+        }
     }
 
     /// Counts what one committed execution frame decided: an execution event

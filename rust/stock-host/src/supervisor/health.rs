@@ -193,6 +193,18 @@ pub struct SupervisorHealth {
     pub services: Vec<String>,
     /// Why the supervisor failed, when it did.
     pub fault: Option<String>,
+    /// OPS-15 orphans: children a previous supervisor of this state directory
+    /// left that are still the recorded process and that the boot reaper's
+    /// own rule judges REAP (lease expired, parent gone, owned), as of the
+    /// last health-cadence scan; nothing is signalled to take it. `None` when
+    /// one of them could not be judged — and in a document an older
+    /// supervisor wrote: absent, never read as zero.
+    #[serde(default)]
+    pub orphan_count: Option<u64>,
+    /// The leftovers behind `orphan_count` that are orphans or could not be
+    /// judged, one line each (`pid <n> (<service>): ORPHAN`).
+    #[serde(default)]
+    pub orphans: Vec<String>,
 }
 
 /// `<state-dir>/health`.

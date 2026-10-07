@@ -616,6 +616,11 @@ impl DurableExecution {
             return Ok(());
         }
         let (_, record) = self.writer.read(|conn| chain::load(conn, intent))?;
+        // OPS-15: a second broker order id for this intent is counted here,
+        // before the reducer refuses it inside the write below — the refusal
+        // is unchanged, and the event never reaches the book.
+        self.tally
+            .note_broker_identity(intent, record.order_id(), &event);
         let update = ExecutionUpdate {
             event_id: id.into(),
             intent_id: intent.into(),
@@ -2404,8 +2409,13 @@ impl DurableExecution {
                 "only a PAPER order in UNKNOWN_RECOVERY is resolved from broker evidence",
             ));
         }
-        let settle = self.broker_settle(id, resolution)?;
         let event = Self::broker_resolved(resolution);
+        // OPS-15: counted before either refusal below can return — broker
+        // evidence naming another order than the one on record is a
+        // duplicate order whatever happens to the evidence next.
+        self.tally
+            .note_broker_identity(id, record.order_id(), &event);
+        let settle = self.broker_settle(id, resolution)?;
         // Judged before the write: evidence the reducer refuses is the
         // caller's contract, not a durable failure that fences execd.
         stock_execution::reduce_order(&record, &event).map_err(|_| {

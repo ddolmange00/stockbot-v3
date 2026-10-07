@@ -267,6 +267,8 @@ impl Fixture {
             legacy: LegacyScan::default(),
             services: vec!["STOCK_RUNTIME".into()],
             fault: None,
+            orphan_count: Some(0),
+            orphans: Vec::new(),
         };
         health::publish(
             &dir,

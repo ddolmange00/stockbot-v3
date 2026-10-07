@@ -303,6 +303,8 @@ impl Fixture {
             legacy: Default::default(),
             services: vec!["STOCK_RUNTIME".into(), "STOCK_EXECD".into()],
             fault: None,
+            orphan_count: Some(0),
+            orphans: Vec::new(),
         };
         health::publish(
             directory,

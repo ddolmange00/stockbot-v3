@@ -8,18 +8,20 @@
 //! (`support/world.rs`): plans are committed through `HostService`, execd
 //! drives them with scripted broker answers, and every frame crosses as the
 //! transport would carry it. The supervisor's documents are written with its
-//! own types (`supervisor::health`), naming this test process as the runtime.
+//! own types (`supervisor::health`), naming this test process as the runtime;
+//! execd's document carries execd's own serialized snapshot. The supervisor's
+//! orphan judgement itself runs against real processes in `tests/stockctl.rs`.
 
 #[path = "support/world.rs"]
 mod world;
 
 use stock_host::execution::ExecutionPlan;
 use stock_host::observability::{
-    PM_DEADLINE_PRODUCER, RECONCILE_PRODUCER, RESTARTS_PRODUCER, STAGE_INTENT_TO_EXECD_EVENT,
-    STAGE_INTENT_TO_FILL, Sampler,
+    DUPLICATE_PRODUCER, ORPHAN_PRODUCER, PM_DEADLINE_PRODUCER, RECONCILE_PRODUCER,
+    RESTARTS_PRODUCER, STAGE_INTENT_TO_EXECD_EVENT, STAGE_INTENT_TO_FILL, Sampler,
 };
 use stock_host::supervisor::health::{self, ChildHealth, ChildMeta};
-use stock_position::{Purpose, Side};
+use stock_position::{OrderId, Purpose, Side};
 use stock_runtime::event::EventId;
 use stock_runtime::lifecycle::ServiceKind as K;
 use stock_runtime::sla::{
@@ -73,38 +75,62 @@ fn protective_exit(world: &mut World, intent: &str, pm_id: &str, adapter: &mut S
     world.pump();
 }
 
+const EXECD_PID: u32 = 4_102;
+
 /// The supervisor's documents for a platform whose runtime is this process,
-/// with execd restarted `execd_restarts` times.
-fn supervised(dir: &std::path::Path, execd_restarts: u64) {
+/// with execd restarted `execd_restarts` times, the supervisor's orphan
+/// reading `orphan_count` (`None` = it could not judge one) and execd's own
+/// last snapshot, as the supervisor republishes it.
+fn supervised(
+    dir: &std::path::Path,
+    execd_restarts: u64,
+    orphan_count: Option<u64>,
+    execd: &stock_host::service::Snapshot,
+) {
+    supervised_execd(dir, execd_restarts, orphan_count, EXECD_PID, execd);
+}
+
+/// [`supervised`], with execd running as process `execd_pid`.
+fn supervised_execd(
+    dir: &std::path::Path,
+    execd_restarts: u64,
+    orphan_count: Option<u64>,
+    execd_pid: u32,
+    execd: &stock_host::service::Snapshot,
+) {
     let child = |pid: u32, restarts_total: u64| ChildMeta {
         supervisor_pid: SUPERVISOR_PID,
         pid: Some(pid),
+        start_time_ns: Some(1_700_000_000_000_000_000 + i64::from(pid)),
         running: true,
         restarts_total: Some(restarts_total),
         ..ChildMeta::default()
     };
-    for (service, file, meta) in [
+    for (service, file, meta, snapshot) in [
         (
             "STOCK_RUNTIME",
             "stock-runtime.json",
             child(std::process::id(), 0),
+            None,
         ),
         (
             "STOCK_EXECD",
             "stock-execd.json",
-            child(4_102, execd_restarts),
+            child(execd_pid, execd_restarts),
+            Some(serde_json::to_value(execd).unwrap()),
         ),
     ] {
         let document = ChildHealth {
             service: service.into(),
             supervisor: meta,
-            snapshot: None,
+            snapshot,
         };
         health::publish(dir, file, &serde_json::to_vec(&document).unwrap()).unwrap();
     }
     let supervisor = serde_json::json!({
         "pid": SUPERVISOR_PID,
         "services": ["STOCK_RUNTIME", "STOCK_EXECD"],
+        "orphan_count": orphan_count,
     });
     health::publish(
         dir,
@@ -159,11 +185,10 @@ fn sampler(dir: &std::path::Path) -> Sampler {
     .unwrap()
 }
 
-/// The axes no code in this process detects: never a pass, never a zero.
+/// The axes no code detects: never a pass, never a zero. The execution
+/// deadline is among them because nothing defines one.
 fn assert_no_detector(report: &SlaReport) {
     for metric in [
-        SlaMetric::DuplicateOrders,
-        SlaMetric::OrphanCount,
         SlaMetric::ExecutionDeadlineMisses,
         SlaMetric::UniverseScanLatencyNs,
     ] {
@@ -175,16 +200,38 @@ fn assert_no_detector(report: &SlaReport) {
     }
 }
 
+/// Presents the broker naming `intent`'s order under a second, different
+/// order id — the shape a duplicate order takes once it reaches execd: a
+/// reconciliation listing that states the intent with another broker id.
+/// Returns what `reconcile_execution` answered.
+fn present_second_broker_id(world: &mut World, intent: &str) -> Result<(), String> {
+    let held = world.local_qty();
+    let mut orders = world.mirror();
+    let order = orders
+        .iter_mut()
+        .find(|order| order.intent_id == intent)
+        .expect("the intent is on the broker's list");
+    order.broker_order_id = OrderId::new(format!("{}-DUP", order.broker_order_id)).unwrap();
+    let observation = world.observation(ACCOUNT_KR, held, orders);
+    let now = world.tick();
+    world
+        .execd()
+        .reconcile_execution(observation, now)
+        .map_err(|error| error.to_string())
+}
+
 /// Fault fixture: a `PM_PROTECTION` fallback exit, a broker answer the
-/// runtime's book disagrees with, and a restarted execd. Each breaks its zero
-/// budget, measured, with its producer named.
+/// runtime's book disagrees with, a restarted execd, a child a previous
+/// supervisor left that is still running, and a second broker order for one
+/// intent. Each breaks its zero budget, measured, with its producer named.
 #[test]
 fn every_wired_axis_registers_its_breach() {
     let health_dir = world::Temp::new();
-    supervised(&health_dir.0, 1);
     let mut world = World::new();
-    let mut sampler = sampler(&health_dir.0);
     world.initialize(&kr());
+    let clean = world.execd().snapshot();
+    supervised(&health_dir.0, 1, Some(1), &clean);
+    let mut sampler = sampler(&health_dir.0);
     let first = first_sample(&mut world, &mut sampler);
 
     let mut entry = ScriptAdapter::filling("F-IN");
@@ -209,18 +256,40 @@ fn every_wired_axis_registers_its_breach() {
         "the runtime judged the answer divergent"
     );
 
+    // The broker names the entry under a second order id. The reducer's
+    // refusal is unchanged — the reconciliation fails and the book keeps the
+    // first id — and execd counted the second order before refusing it.
+    let original = world.broker_order_id("i-open");
+    let refused = present_second_broker_id(&mut world, "i-open");
+    assert!(
+        refused.is_err(),
+        "the second id is still refused: {refused:?}"
+    );
+    assert_eq!(
+        world.broker_order_id("i-open"),
+        original,
+        "never re-pointed"
+    );
+    assert_eq!(world.execd().tally_mut().duplicate_orders(), 1);
+    assert_eq!(world.runtime().tally_mut().duplicate_orders(), 0);
+    let execd = world.execd().snapshot();
+    assert_eq!(execd.duplicate_orders, 1, "execd publishes its count");
+    supervised(&health_dir.0, 1, Some(1), &execd);
+
     let report = report(&mut world, &mut sampler, &[first]);
     for (metric, observed, producer) in [
         (SlaMetric::PmDeadlineMisses, 1, PM_DEADLINE_PRODUCER),
         (SlaMetric::ReconcileDivergences, 1, RECONCILE_PRODUCER),
         (SlaMetric::Restarts, 1, RESTARTS_PRODUCER),
+        (SlaMetric::OrphanCount, 1, ORPHAN_PRODUCER),
+        (SlaMetric::DuplicateOrders, 1, DUPLICATE_PRODUCER),
     ] {
         let verdict = find(&report, metric);
         assert_eq!(verdict.status, SlaStatus::Fail, "{verdict:?}");
         assert_eq!(verdict.observed, Some(observed), "{verdict:?}");
         assert_eq!(verdict.budget, Some(0), "the budget is the canon's");
-        // The restart preceded the first sample; the other two rose in the
-        // last interval.
+        // The restart preceded the first sample and counts no higher; the
+        // counts rose in the last interval, and the orphan is still there.
         assert_eq!(
             verdict.latest_breach,
             metric != SlaMetric::Restarts,
@@ -249,10 +318,11 @@ fn every_wired_axis_registers_its_breach() {
 #[test]
 fn every_wired_axis_reports_a_measured_zero() {
     let health_dir = world::Temp::new();
-    supervised(&health_dir.0, 0);
     let mut world = World::new();
-    let mut sampler = sampler(&health_dir.0);
     world.initialize(&kr());
+    let clean = world.execd().snapshot();
+    supervised(&health_dir.0, 0, Some(0), &clean);
+    let mut sampler = sampler(&health_dir.0);
     let first = first_sample(&mut world, &mut sampler);
 
     let mut entry = ScriptAdapter::filling("F-IN");
@@ -273,12 +343,20 @@ fn every_wired_axis_reports_a_measured_zero() {
         ),
         0
     );
+    // Every order the runtime received was named once, under one id, on both
+    // sides of the link.
+    assert_eq!(world.runtime().tally_mut().duplicate_orders(), 0);
+    let execd = world.execd().snapshot();
+    assert_eq!(execd.duplicate_orders, 0);
+    supervised(&health_dir.0, 0, Some(0), &execd);
 
     let report = report(&mut world, &mut sampler, &[first]);
     for (metric, producer) in [
         (SlaMetric::PmDeadlineMisses, PM_DEADLINE_PRODUCER),
         (SlaMetric::ReconcileDivergences, RECONCILE_PRODUCER),
         (SlaMetric::Restarts, RESTARTS_PRODUCER),
+        (SlaMetric::OrphanCount, ORPHAN_PRODUCER),
+        (SlaMetric::DuplicateOrders, DUPLICATE_PRODUCER),
     ] {
         let verdict = find(&report, metric);
         assert_eq!(verdict.status, SlaStatus::Pass, "{verdict:?}");
@@ -359,7 +437,8 @@ fn an_unwired_sampler_declares_no_counter() {
         );
     }
     // A supervisor document about another process is not this platform's.
-    supervised(&health_dir.0, 3);
+    let execd = world.execd().snapshot();
+    supervised(&health_dir.0, 3, Some(2), &execd);
     let runtime = health_dir.0.join("health").join("stock-runtime.json");
     let mut document: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&runtime).unwrap()).unwrap();
@@ -367,5 +446,101 @@ fn an_unwired_sampler_declares_no_counter() {
     std::fs::write(&runtime, serde_json::to_vec(&document).unwrap()).unwrap();
     let now = world.tick();
     sampler.observe(now, &snapshot, 100).expect("a sample");
-    assert!(!sampler.measured().contains(SlaMetric::Restarts));
+    for metric in [
+        SlaMetric::Restarts,
+        SlaMetric::OrphanCount,
+        SlaMetric::DuplicateOrders,
+    ] {
+        assert!(!sampler.measured().contains(metric), "{}", metric.code());
+    }
+}
+
+/// The supervisor's orphan reading is a reading, not a count: it is what the
+/// latest sample saw, it goes back to zero when the leftover is gone, and a
+/// supervisor that could not judge a leftover (`null`) or predates the field
+/// takes the axis out rather than offering a zero.
+#[test]
+fn an_orphan_reading_is_the_latest_and_unknown_is_not_zero() {
+    let health_dir = world::Temp::new();
+    let mut world = World::new();
+    world.initialize(&kr());
+    let execd = world.execd().snapshot();
+    let mut sampler = sampler(&health_dir.0);
+    let mut sample = |world: &mut World, orphans: Option<u64>| {
+        supervised(&health_dir.0, 0, orphans, &execd);
+        first_sample(world, &mut sampler)
+    };
+    let one = sample(&mut world, Some(1));
+    assert_eq!(one.orphan_count, 1);
+    let gone = sample(&mut world, Some(0));
+    assert_eq!(gone.orphan_count, 0, "the leftover exited");
+    let unknown = sample(&mut world, None);
+    assert_eq!(unknown.orphan_count, 0, "a structural zero beside a gap");
+    assert!(
+        unknown
+            .incidents
+            .iter()
+            .any(|incident| incident.id.contains("orphan_count")),
+        "{:?}",
+        unknown.incidents
+    );
+    assert!(!sampler.measured().contains(SlaMetric::OrphanCount));
+    let report = evaluate_with_producers(
+        &[one, gone, unknown],
+        &SlaBudget::v3(),
+        &sampler.measured(),
+        &sampler.producers(),
+        world.now().unix_ns,
+    )
+    .unwrap();
+    let verdict = find(&report, SlaMetric::OrphanCount);
+    assert_eq!(verdict.status, SlaStatus::NotMeasured, "{verdict:?}");
+    assert_eq!(verdict.gap, Some(SlaGap::NoProducer), "{verdict:?}");
+}
+
+/// Execd counts from zero after a restart: what the execd before it counted
+/// is kept, so a restart never erases a duplicate order from the run.
+#[test]
+fn a_restarted_execd_does_not_erase_a_duplicate_order() {
+    let health_dir = world::Temp::new();
+    let mut world = World::new();
+    world.initialize(&kr());
+    let mut entry = ScriptAdapter::filling("F-IN");
+    world.buy("W01", "i-open", "lot-1", 10, &mut entry, 10);
+    let mut sampler = sampler(&health_dir.0);
+    let refused = present_second_broker_id(&mut world, "i-open");
+    assert!(refused.is_err(), "{refused:?}");
+    let counted = world.execd().snapshot();
+    assert_eq!(counted.duplicate_orders, 1);
+    supervised_execd(&health_dir.0, 0, Some(0), EXECD_PID, &counted);
+    let before = first_sample(&mut world, &mut sampler);
+    assert_eq!(before.counters.duplicate_orders, 1);
+
+    // A new execd process, with a count of its own that starts at zero.
+    let mut restarted = serde_json::to_value(&counted).unwrap();
+    restarted["duplicate_orders"] = 0.into();
+    let document = ChildHealth {
+        service: "STOCK_EXECD".into(),
+        supervisor: ChildMeta {
+            supervisor_pid: SUPERVISOR_PID,
+            pid: Some(EXECD_PID + 1),
+            start_time_ns: Some(1_700_000_000_000_000_999),
+            running: true,
+            restarts_total: Some(1),
+            ..ChildMeta::default()
+        },
+        snapshot: Some(restarted),
+    };
+    health::publish(
+        &health_dir.0,
+        "stock-execd.json",
+        &serde_json::to_vec(&document).unwrap(),
+    )
+    .unwrap();
+    let after = first_sample(&mut world, &mut sampler);
+    assert_eq!(
+        after.counters.duplicate_orders, 1,
+        "kept across the restart"
+    );
+    assert!(sampler.measured().contains(SlaMetric::DuplicateOrders));
 }
