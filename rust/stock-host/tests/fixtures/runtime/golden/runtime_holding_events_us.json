@@ -12,9 +12,18 @@
         "status": "ABSENT"
       },
       "ex_dividend": {
-        "blank_reason": "미장 배당락·분할 일정을 결합하지 않음 — 해외 권리(kis_us_rights) 수집분은 해석 전. '배당락 없음'이 아니라 '소스 미결합'.",
+        "blank_reason": "배당락을 조회할 보유 종목이 없음",
+        "ex_today": [],
         "rows": [],
-        "status": "ABSENT"
+        "rule": "dividend-events.2026-10-07.1",
+        "source": "lake corporate_actions DIVIDEND",
+        "status": "EMPTY",
+        "symbols_without_ledger_rows": [],
+        "window": {
+          "basis": "calendar_days",
+          "from": "2023-11-07",
+          "to": "2023-12-14"
+        }
       },
       "management_designation": {
         "blank_reason": "KIS 종목상태(관리종목·거래정지) 조회는 국내 종목 전용 — 미장 거래정지 생산자 없음",
@@ -67,6 +76,12 @@
       "blank_reason": null,
       "name": "execution_db",
       "path": "<state>/execution.sqlite",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "corporate_actions",
+      "path": "data/lake/canonical/corporate_actions/market=US",
       "status": "OK"
     }
   ]

@@ -12,11 +12,23 @@
 //!
 //! The join with the collected event sources is
 //! [`crate::legacy_import::desk_projection::holdings`]. Each market reads its own account only.
+//!
+//! The `ex_dividend` axis reads the canonical lake's corporate-action ledger
+//! (`data/lake/canonical/corporate_actions`, the committed generation, cached per generation —
+//! `stock_analysis::price_basis::BasisCache`) on the `DELIVERY` clock at the request instant, joins
+//! each held venue symbol to its canonical id through the symbol master windows, and places KR
+//! ex-dates on the deployment's exchange calendar (`--shadow-config`); without it the KR ex-dates
+//! stay unplaced and the axis says so. The ledger is known to be short while a market's dividend
+//! sources are not all in it ([`dividend_coverage_gap`]).
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use rusqlite::{Connection, ErrorCode};
 use serde_json::{Map, Value, json};
+use stock_data::adjust::dividend_events;
+use stock_domain::canonical::CorporateActionKind;
+use stock_domain::market::MarketId;
 
 use super::display::HEARTBEAT_STALE_AFTER_NS;
 use super::read::{self, InstrumentMap};
@@ -27,7 +39,7 @@ use super::{
 use crate::legacy_import::SourceStatus;
 use crate::legacy_import::desk_projection::files::{FileCache, JsonRead};
 use crate::legacy_import::desk_projection::holdings::{
-    self, Book, Holding, KR_EARNINGS_FILENAME, KR_HOLDING_STATUS_FILENAME, Sources,
+    self, Book, DividendSource, Holding, KR_EARNINGS_FILENAME, KR_HOLDING_STATUS_FILENAME, Sources,
 };
 use crate::legacy_import::py::rfc3339_micros;
 use crate::surface_http::briefing::NameIndex;
@@ -225,6 +237,115 @@ fn cache(
     (read.as_ref().clone(), entry)
 }
 
+/// Repository-relative canonical lake.
+pub const LAKE_REL: &str = "data/lake/canonical";
+
+/// Why the dividend ledger of `market` is known to be short, given the sources its readable
+/// `DIVIDEND` rows come from: KR needs DART 현금ㆍ현물배당결정 (`dart_ds005`) — the depository
+/// schedule (`kis_ksd`) alone truncates a busy record date at one page (2026-10-06: 07-31 · 08-31 ·
+/// 09-30 held 100 · 99 · 89 rows) and has no history before 2026-07.
+pub fn dividend_coverage_gap(market: MarketId, sources: &BTreeSet<String>) -> Option<String> {
+    match market {
+        MarketId::Kr if sources.is_empty() => Some(
+            "국장 배당 원장 행 없음 — 예탁원 배당 일정·DART 배당결정 수집 전".to_string(),
+        ),
+        MarketId::Kr if !sources.contains("dart_ds005") => Some(
+            "DART 현금ㆍ현물배당결정이 원장에 아직 없음 — 예탁원 배당 일정만(분기말·연말 기준일은 한 쪽 100행에서 잘림)"
+                .to_string(),
+        ),
+        MarketId::Us if sources.is_empty() => {
+            Some("미장 배당 원장 행 없음 — Massive·Tiingo 수집 전".to_string())
+        }
+        _ => None,
+    }
+}
+
+/// The dividend events of the held symbols as known at `now_ns` (module doc).
+fn read_dividends(
+    config: &super::RuntimeConfig,
+    root: &Path,
+    market: &str,
+    book: &Book,
+    now_ns: i64,
+) -> (DividendSource, SourceFile) {
+    let lake = root.join(LAKE_REL);
+    let file = |status: SourceStatus, reason: Option<String>| SourceFile {
+        name: "corporate_actions",
+        path: format!("{LAKE_REL}/corporate_actions/market={market}"),
+        mtime: None,
+        status,
+        blank_reason: reason,
+    };
+    let Ok(market_id) = MarketId::from_code(market) else {
+        let reason = format!("모르는 시장 {market}");
+        return (
+            DividendSource::Broken(reason.clone()),
+            file(SourceStatus::Unreadable, Some(reason)),
+        );
+    };
+    let ledger = match stock_analysis::price_basis::BasisCache::global().ledger(&lake, market_id) {
+        Ok(ledger) => ledger,
+        Err(error) => {
+            let reason = error.to_string();
+            return (
+                DividendSource::Broken(reason.clone()),
+                file(SourceStatus::Unreadable, Some(reason)),
+            );
+        }
+    };
+    let calendar = match market_id {
+        MarketId::Kr => super::super::outlook::shadow(config)
+            .ok()
+            .and_then(|(shadow, _)| shadow.market_calendar(market_id)),
+        MarketId::Us => None,
+    };
+    let calendar_gap = (market_id == MarketId::Kr && calendar.is_none()).then(|| {
+        "배포 설정(--shadow-config)의 KR 거래소 달력 없음 — 배당락일(기준일 전 결제 거래일)을 정하지 못함"
+            .to_string()
+    });
+    let open = |date: chrono::NaiveDate| calendar.as_ref().and_then(|c| c.is_open_day(date));
+    (
+        dividend_source(&ledger, market_id, book, now_ns, &open, calendar_gap),
+        file(SourceStatus::Ok, None),
+    )
+}
+
+/// The held symbols' dividend events in `ledger` as known at `now_ns` on the `DELIVERY` clock
+/// (`open` = the market's open-day verdict, `calendar_gap` = why it has none).
+pub fn dividend_source(
+    ledger: &stock_analysis::price_basis::Ledger,
+    market: MarketId,
+    book: &Book,
+    now_ns: i64,
+    open: &dyn Fn(chrono::NaiveDate) -> Option<bool>,
+    calendar_gap: Option<String>,
+) -> DividendSource {
+    let as_of = stock_analysis::price_basis::as_of(market, now_ns);
+    let sources: BTreeSet<String> = ledger
+        .rows()
+        .filter(|row| {
+            row.kind == CorporateActionKind::Dividend
+                && as_of.knows(row.knowable, row.ingested_at_ns)
+        })
+        .map(|row| row.source_id.clone())
+        .collect();
+    let mut by_symbol = BTreeMap::new();
+    if let Book::Held(holdings) = book {
+        for symbol in holdings.iter().filter_map(|h| h.symbol.as_ref()) {
+            let Some((id, rows)) = ledger.for_ticker(symbol, now_ns) else {
+                continue;
+            };
+            let read = dividend_events(rows, market, &as_of, open);
+            by_symbol.insert(symbol.clone(), (id.to_string(), read.events));
+        }
+    }
+    DividendSource::Read {
+        by_symbol,
+        coverage_gap: dividend_coverage_gap(market, &sources),
+        calendar_gap,
+    }
+}
+
 /// `ui.runtime_holding_events.v1` for `market`; `root` is the repository the collector writes
 /// `data/state` under.
 pub fn holding_events(
@@ -280,6 +401,8 @@ pub fn holding_events(
         files.push(earnings_file);
         files.push(status_file);
     }
+    let (dividends, dividends_file) = read_dividends(config, root, market, &found.book, now_ns);
+    files.push(dividends_file);
     let today = local_date(market, now_ns).unwrap_or_default();
     let projected = holdings::project(
         market,
@@ -287,6 +410,7 @@ pub fn holding_events(
         &Sources {
             earnings: &earnings,
             status: &status,
+            dividends: &dividends,
         },
         &today,
     );

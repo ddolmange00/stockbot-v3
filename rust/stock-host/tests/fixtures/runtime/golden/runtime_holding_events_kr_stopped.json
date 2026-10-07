@@ -12,9 +12,9 @@
         "status": "NOT_READY"
       },
       "ex_dividend": {
-        "blank_reason": "KR 배당 기준일·배당락일을 결합하지 않음 — 예탁원 배당 일정(kis_ksd)은 lake events 로 수집되지만 응답 칸이 실호출로 확인되지 않아 날짜를 읽지 않음. '배당락 없음'이 아니라 '소스 미결합'.",
-        "rows": [],
-        "status": "ABSENT"
+        "blank_reason": "러너 heartbeat 가 2023-11-14T22:13:20.000000Z 이후 멈춤(기준 30초) — 러너 미가동, 마지막 장부를 오늘의 보유로 쓰지 않음",
+        "rows": null,
+        "status": "NOT_READY"
       },
       "management_designation": {
         "blank_reason": "러너 heartbeat 가 2023-11-14T22:13:20.000000Z 이후 멈춤(기준 30초) — 러너 미가동, 마지막 장부를 오늘의 보유로 쓰지 않음",
@@ -79,6 +79,12 @@
       "blank_reason": null,
       "name": "kr_holding_status",
       "path": "data/state/kr_holding_status.v1.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "corporate_actions",
+      "path": "data/lake/canonical/corporate_actions/market=KR",
       "status": "OK"
     }
   ]

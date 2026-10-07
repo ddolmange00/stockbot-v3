@@ -227,13 +227,14 @@ fn kr_holdings_are_the_runners_lots_joined_with_the_collected_sources() {
     assert_eq!(axes["trading_halt"]["rows"][0]["symbol"], "005930");
     assert_eq!(axes["management_designation"]["rows"], json!([]));
     assert_eq!(axes["management_designation"]["symbol_count"], 1);
-    // A source the join does not have is ABSENT with its reason, never "no events".
-    assert_eq!(axes["ex_dividend"]["status"], "ABSENT");
-    assert!(
-        axes["ex_dividend"]["blank_reason"]
-            .as_str()
-            .unwrap()
-            .contains("소스 미결합")
+    // The ex-dividend axis reads the ledger (DAT-13): this world has none and its deployment no
+    // KR calendar, so the axis is PARTIAL with both reasons — never "no dividend".
+    assert_eq!(axes["ex_dividend"]["status"], "PARTIAL");
+    let reason = axes["ex_dividend"]["blank_reason"].as_str().unwrap();
+    assert!(reason.contains("배당 원장 행 없음"), "{reason}");
+    assert_eq!(
+        axes["ex_dividend"]["symbols_without_ledger_rows"],
+        json!(["005930"])
     );
     assert_eq!(axes["accumulate_review"]["status"], "ABSENT");
     for name in ["runtime_db", "kr_earnings_calendar", "kr_holding_status"] {
@@ -374,4 +375,93 @@ fn a_damaged_or_absent_store_is_unreadable_and_nothing_is_written() {
         )
         .is_err()
     );
+}
+
+/// The `ex_dividend` join (DAT-13): a held venue symbol reaches its canonical id through the
+/// ledger's ticker windows, only rows knowable at the request (DELIVERY clock) count, the KR
+/// ex-date is placed on the calendar, and the KR ledger without DART dividend decisions is short.
+#[test]
+fn ex_dividend_joins_held_symbols_to_the_ledger_as_known_now() {
+    use stock_data::adjust::{Cash, ExDateBasis, Knowable, RawAction};
+    use stock_domain::canonical::{CorporateActionKind, date32_from_iso};
+    use stock_domain::market::MarketId;
+    use stock_domain::quality::Quality;
+    use stock_host::legacy_import::desk_projection::holdings::{Book, DividendSource, Holding};
+    use stock_host::surface_http::runtime::holding_events::dividend_source;
+
+    let d = |iso: &str| date32_from_iso(iso).unwrap();
+    let action =
+        |id: &str, source: &str, record: &str, cash: Option<i64>, knowable: Knowable| RawAction {
+            action_row_id: format!("{id}:DIVIDEND:r0"),
+            action_id: id.into(),
+            instrument_id: "KR-000000001".into(),
+            kind: CorporateActionKind::Dividend,
+            ex_date: None,
+            record_date: Some(d(record)),
+            ratio: None,
+            cash: cash.map(|raw| Cash {
+                raw,
+                scale: 0,
+                currency: "KRW".into(),
+            }),
+            knowable,
+            ingested_at_ns: 0,
+            source_id: source.into(),
+            source_revision: "fixture".into(),
+            revision: 0,
+            supersedes: None,
+            quality: Quality::Healthy,
+        };
+    // 2026-10-07 12:00 KST.
+    let now_ns = 1_791_342_000_000_000_000;
+    let ledger = stock_analysis::price_basis::Ledger::from_parts(
+        vec![
+            action("ksd:1", "kis_ksd", "2026-10-30", Some(361), Knowable::At(1)),
+            // Received after the request: not read.
+            action(
+                "ksd:2",
+                "kis_ksd",
+                "2026-11-13",
+                Some(100),
+                Knowable::At(now_ns + 1),
+            ),
+        ],
+        vec![("005930".into(), "KR-000000001".into(), 0, None)],
+    );
+    let held = |symbol: &str| Holding {
+        instrument_id: format!("KR:{symbol}"),
+        symbol: Some(symbol.into()),
+        name: Value::Null,
+        blank_reason: None,
+        position_ids: vec!["p".into()],
+        opened_at: None,
+        strategies: vec![],
+    };
+    let book = Book::Held(vec![held("005930"), held("000660")]);
+    let weekdays = |date: chrono::NaiveDate| {
+        use chrono::Datelike;
+        Some(!matches!(
+            date.weekday(),
+            chrono::Weekday::Sat | chrono::Weekday::Sun
+        ))
+    };
+    let DividendSource::Read {
+        by_symbol,
+        coverage_gap,
+        calendar_gap,
+    } = dividend_source(&ledger, MarketId::Kr, &book, now_ns, &weekdays, None)
+    else {
+        panic!("read");
+    };
+    let (id, events) = &by_symbol["005930"];
+    assert_eq!(id, "KR-000000001");
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0].ex_date, Some(d("2026-10-29")));
+    assert_eq!(
+        events[0].ex_date_basis,
+        Some(ExDateBasis::RecordDateSettlement)
+    );
+    assert!(!by_symbol.contains_key("000660"));
+    assert!(coverage_gap.unwrap().contains("DART"), "KSD alone is short");
+    assert_eq!(calendar_gap, None);
 }

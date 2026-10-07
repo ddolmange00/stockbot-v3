@@ -30,9 +30,20 @@
         "uncovered_symbols": []
       },
       "ex_dividend": {
-        "blank_reason": "KR 배당 기준일·배당락일을 결합하지 않음 — 예탁원 배당 일정(kis_ksd)은 lake events 로 수집되지만 응답 칸이 실호출로 확인되지 않아 날짜를 읽지 않음. '배당락 없음'이 아니라 '소스 미결합'.",
+        "blank_reason": "국장 배당 원장 행 없음 — 예탁원 배당 일정·DART 배당결정 수집 전 · 배포 설정(--shadow-config)의 KR 거래소 달력 없음 — 배당락일(기준일 전 결제 거래일)을 정하지 못함",
+        "ex_today": [],
         "rows": [],
-        "status": "ABSENT"
+        "rule": "dividend-events.2026-10-07.1",
+        "source": "lake corporate_actions DIVIDEND",
+        "status": "PARTIAL",
+        "symbols_without_ledger_rows": [
+          "005930"
+        ],
+        "window": {
+          "basis": "calendar_days",
+          "from": "2023-11-08",
+          "to": "2023-12-15"
+        }
       },
       "management_designation": {
         "blank_reason": null,
@@ -145,6 +156,12 @@
       "blank_reason": null,
       "name": "kr_holding_status",
       "path": "data/state/kr_holding_status.v1.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "corporate_actions",
+      "path": "data/lake/canonical/corporate_actions/market=KR",
       "status": "OK"
     }
   ]

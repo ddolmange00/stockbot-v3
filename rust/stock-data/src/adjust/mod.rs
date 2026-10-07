@@ -26,11 +26,15 @@
 //! migrated-history lineage lives in `stock-lake`.
 
 pub mod action;
+pub mod dividends;
 pub mod ratio;
 pub mod resolve;
 pub mod view;
 
 pub use action::{AsOf, Cash, Knowable, RawAction, ReplayMode};
+pub use dividends::{
+    Agreement, DIVIDEND_RULE, DividendEvent, DividendRead, ExDateBasis, dividend_events, kr_ex_date,
+};
 pub use ratio::Ratio;
 pub use resolve::{
     CumClose, FactorStatus, RESOLVE_RULE, ResolveConfig, ResolvedAction, previous_session,

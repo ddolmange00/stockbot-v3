@@ -12,7 +12,7 @@
 //! |---|---|---|
 //! | `earnings` | `kr_earnings_calendar.json` (DART pattern backcast L3 / statutory L4, labels kept) | `ABSENT` |
 //! | `management_designation`, `trading_halt` | `kr_holding_status.v1.json` (KIS `inquire-price` status per held symbol) | `UNSUPPORTED` |
-//! | `ex_dividend` | `ABSENT` (the depository schedule is collected but its fields are unconfirmed) | `ABSENT` |
+//! | `ex_dividend` | canonical lake `corporate_actions` `DIVIDEND` rows (depository schedule `kis_ksd` · DART 현금ㆍ현물배당결정), as known now ([`DividendSource`], `stock_data::adjust::dividends`) — ex-date placed on the exchange calendar | the same ledger (Massive · Tiingo · KIS overseas rights) |
 //! | `accumulate_review` | `ABSENT` (no §7-2 review deadline in the runner's book) | `ABSENT` |
 //!
 //! Rules carried over from the Python axis:
@@ -24,6 +24,12 @@
 //!   `UNAVAILABLE` (a failed lookup is not "not designated").
 //! * `earnings_today` fires on `basis == "pattern"` only (a statutory deadline is not a date).
 //! * A source older than [`MAX_AGE_CALENDAR_DAYS`] calendar days is `STALE`.
+//! * `ex_dividend` lists the held symbols' cash dividends whose ex-date falls from
+//!   [`EX_DIVIDEND_LOOKBACK_DAYS`] calendar days before today to [`EX_DIVIDEND_AHEAD_DAYS`] after
+//!   (a gap a holder just saw, and the ones coming), each with its sources' agreement — a
+//!   conflicted amount is shown as conflicted, never picked. The ledger is known to be short while
+//!   a market's sources are not all collected (`PARTIAL` with the reason); a held symbol with no
+//!   row has no known dividend in the ledger, which the axis says, not "no dividend".
 //!
 //! When the runner's holdings could not be read (not serving, no account, unreadable store) the
 //! holdings are `null` and every holdings-dependent axis is `NOT_READY` with that reason — never
@@ -32,6 +38,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value, json};
+use stock_data::adjust::{Agreement, DividendEvent, ExDateBasis};
+use stock_domain::canonical::date32_to_iso;
 
 use super::super::py::py_clip;
 use super::files::JsonRead;
@@ -56,8 +64,10 @@ pub const AXES: [&str; 5] = [
     "accumulate_review",
 ];
 
-const EX_DIVIDEND_KR: &str = "KR 배당 기준일·배당락일을 결합하지 않음 — 예탁원 배당 일정(kis_ksd)은 lake events 로 수집되지만 응답 칸이 실호출로 확인되지 않아 날짜를 읽지 않음. '배당락 없음'이 아니라 '소스 미결합'.";
-const EX_DIVIDEND_US: &str = "미장 배당락·분할 일정을 결합하지 않음 — 해외 권리(kis_us_rights) 수집분은 해석 전. '배당락 없음'이 아니라 '소스 미결합'.";
+/// `ex_dividend` shows ex-dates from this many calendar days before today…
+pub const EX_DIVIDEND_LOOKBACK_DAYS: i64 = 7;
+/// …to this many after.
+pub const EX_DIVIDEND_AHEAD_DAYS: i64 = 30;
 const ACCUMULATE_ABSENT: &str = "Rust 러너 보유 원장에 §7-2 재평가 기한(편입일·논지 지평) 생산자 없음 — 레거시 편입 목표 원장은 컷오버 후 갱신되지 않아 쓰지 않음";
 const US_EARNINGS_ABSENT: &str = "미장 실적 발표 일정 생산자 없음";
 const US_STATUS_UNSUPPORTED: &str =
@@ -91,12 +101,31 @@ pub enum Book {
     Unread(&'static str, String),
 }
 
-/// The event sources (the caller reads the files).
+/// The dividend ledger as the caller read it for the held symbols.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DividendSource {
+    /// The ledger was read.
+    Read {
+        /// Held venue symbol → (canonical id, its dividend events as known now). A symbol the
+        /// ledger names no row for is not in the map.
+        by_symbol: BTreeMap<String, (String, Vec<DividendEvent>)>,
+        /// Why the ledger is known to be short for this market (a source not collected yet).
+        coverage_gap: Option<String>,
+        /// Why KR ex-dates cannot be placed (no exchange calendar).
+        calendar_gap: Option<String>,
+    },
+    /// The ledger could not be read.
+    Broken(String),
+}
+
+/// The event sources (the caller reads the files and the ledger).
 pub struct Sources<'a> {
     /// `kr_earnings_calendar.json`.
     pub earnings: &'a JsonRead,
     /// `kr_holding_status.v1.json`.
     pub status: &'a JsonRead,
+    /// The corporate-action ledger's cash dividends.
+    pub dividends: &'a DividendSource,
 }
 
 fn absent(reason: &str) -> Value {
@@ -136,8 +165,6 @@ pub fn project(market: &str, book: &Book, sources: &Sources<'_>, today: &str) ->
             let mut axes = Map::new();
             for axis in AXES {
                 let value = match (axis, market) {
-                    ("ex_dividend", "KR") => absent(EX_DIVIDEND_KR),
-                    ("ex_dividend", _) => absent(EX_DIVIDEND_US),
                     ("accumulate_review", _) => absent(ACCUMULATE_ABSENT),
                     _ => not_ready(reason),
                 };
@@ -188,13 +215,11 @@ pub fn project(market: &str, book: &Book, sources: &Sources<'_>, today: &str) ->
         let (earnings, today_list) = kr_earnings(sources.earnings, &symbols, today);
         earnings_today = today_list;
         let (management, halt) = kr_status(sources.status, &symbols, today);
-        axes.insert("ex_dividend".into(), absent(EX_DIVIDEND_KR));
         axes.insert("management_designation".into(), management);
         axes.insert("trading_halt".into(), halt);
         axes.insert("earnings".into(), earnings);
     } else {
         earnings_today = Value::Null;
-        axes.insert("ex_dividend".into(), absent(EX_DIVIDEND_US));
         for axis in ["management_designation", "trading_halt"] {
             axes.insert(
                 axis.into(),
@@ -203,6 +228,10 @@ pub fn project(market: &str, book: &Book, sources: &Sources<'_>, today: &str) ->
         }
         axes.insert("earnings".into(), absent(US_EARNINGS_ABSENT));
     }
+    axes.insert(
+        "ex_dividend".into(),
+        ex_dividend(sources.dividends, &symbols, today),
+    );
     axes.insert("accumulate_review".into(), absent(ACCUMULATE_ABSENT));
     json!({
         "trading_date": today,
@@ -347,6 +376,142 @@ fn kr_earnings(read: &JsonRead, symbols: &[String], today: &str) -> (Value, Valu
         }),
         json!(today_symbols),
     )
+}
+
+/// `raw × 10^-scale` as a plain decimal.
+fn decimal(raw: i64, scale: u8) -> String {
+    let digits = raw.unsigned_abs().to_string();
+    let scale = usize::from(scale);
+    let sign = if raw < 0 { "-" } else { "" };
+    if scale == 0 {
+        return format!("{sign}{digits}");
+    }
+    let padded = format!("{digits:0>width$}", width = scale + 1);
+    let (int, frac) = padded.split_at(padded.len() - scale);
+    format!("{sign}{int}.{frac}")
+}
+
+fn iso(day: Option<i32>) -> Value {
+    day.and_then(|d| date32_to_iso(d).ok())
+        .map_or(Value::Null, Value::from)
+}
+
+/// The `ex_dividend` axis: the held symbols' dividends with an ex-date (or, unplaced, a record
+/// date) in the window around `today`.
+fn ex_dividend(source: &DividendSource, symbols: &[String], today: &str) -> Value {
+    let (by_symbol, coverage_gap, calendar_gap) = match source {
+        DividendSource::Broken(reason) => {
+            return json!({"status": "BROKEN", "rows": null, "blank_reason": null,
+                          "error": py_clip(&format!("기업행위 원장 판독 실패: {reason}"), 300)});
+        }
+        DividendSource::Read {
+            by_symbol,
+            coverage_gap,
+            calendar_gap,
+        } => (by_symbol, coverage_gap, calendar_gap),
+    };
+    let Ok(day) = chrono::NaiveDate::parse_from_str(today, "%Y-%m-%d") else {
+        return json!({"status": "BROKEN", "rows": null, "blank_reason": null,
+                      "error": format!("오늘 날짜 판독 실패: {today:?}")});
+    };
+    let from = day - chrono::Duration::days(EX_DIVIDEND_LOOKBACK_DAYS);
+    let to = day + chrono::Duration::days(EX_DIVIDEND_AHEAD_DAYS);
+    let window = json!({
+        "basis": "calendar_days",
+        "from": from.format("%Y-%m-%d").to_string(),
+        "to": to.format("%Y-%m-%d").to_string(),
+    });
+    let in_window = |d: Option<i32>| {
+        d.and_then(stock_data::adjust::dividends::date_of)
+            .is_some_and(|d| from <= d && d <= to)
+    };
+    let mut rows: Vec<(i32, String, Value)> = Vec::new();
+    let mut ex_today: Vec<String> = Vec::new();
+    for symbol in symbols {
+        let Some((instrument, events)) = by_symbol.get(symbol) else {
+            continue;
+        };
+        for event in events {
+            let placed = event.ex_date.or(event.record_date);
+            if !in_window(placed) {
+                continue;
+            }
+            if event
+                .ex_date
+                .and_then(stock_data::adjust::dividends::date_of)
+                == Some(day)
+                && !ex_today.contains(symbol)
+            {
+                ex_today.push(symbol.clone());
+            }
+            let (agreement, conflicts) = match &event.agreement {
+                Agreement::SingleSource => ("SINGLE_SOURCE", Vec::new()),
+                Agreement::Agreed => ("AGREED", Vec::new()),
+                Agreement::Conflicted { fields } => ("CONFLICTED", fields.clone()),
+            };
+            rows.push((
+                placed.unwrap_or(i32::MAX),
+                symbol.clone(),
+                json!({
+                    "symbol": symbol,
+                    "instrument_id": instrument,
+                    "ex_date": iso(event.ex_date),
+                    "ex_date_basis": event.ex_date_basis.map(|basis| match basis {
+                        ExDateBasis::Stated => "STATED",
+                        ExDateBasis::RecordDateSettlement => "RECORD_DATE_SETTLEMENT",
+                    }),
+                    "record_date": iso(event.record_date),
+                    "cash_per_share": event.cash.as_ref().map(|c| decimal(c.raw, c.scale)),
+                    "currency": event.cash.as_ref().map(|c| c.currency.clone()),
+                    "agreement": agreement,
+                    "conflict_fields": conflicts,
+                    "sources": event.sources,
+                    "blank_reason": event.blank_reason,
+                }),
+            ));
+        }
+    }
+    rows.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+    let rows: Vec<Value> = rows.into_iter().map(|(_, _, row)| row).collect();
+    let without_rows: Vec<&str> = symbols
+        .iter()
+        .map(String::as_str)
+        .filter(|s| !by_symbol.contains_key(*s))
+        .collect();
+    let gaps: Vec<&str> = [coverage_gap, calendar_gap]
+        .into_iter()
+        .flatten()
+        .map(String::as_str)
+        .collect();
+    let (status, reason) = if symbols.is_empty() {
+        (
+            "EMPTY",
+            Some("배당락을 조회할 보유 종목이 없음".to_string()),
+        )
+    } else if !gaps.is_empty() {
+        ("PARTIAL", Some(gaps.join(" · ")))
+    } else if rows.is_empty() {
+        (
+            "LIVE",
+            Some(format!(
+                "보유 종목의 배당락이 {} ~ {} 안에 원장에 없음 — 원장 기준(수집된 배당 일정·공시)",
+                from.format("%Y-%m-%d"),
+                to.format("%Y-%m-%d")
+            )),
+        )
+    } else {
+        ("LIVE", None)
+    };
+    json!({
+        "status": status,
+        "blank_reason": reason,
+        "rows": rows,
+        "ex_today": ex_today,
+        "symbols_without_ledger_rows": without_rows,
+        "window": window,
+        "rule": stock_data::adjust::DIVIDEND_RULE,
+        "source": "lake corporate_actions DIVIDEND",
+    })
 }
 
 /// Half or more of the held symbols without a status is `DEGRADED` (`holding_events.py`
@@ -521,6 +686,14 @@ mod tests {
         }
     }
 
+    fn no_dividends() -> DividendSource {
+        DividendSource::Read {
+            by_symbol: BTreeMap::new(),
+            coverage_gap: None,
+            calendar_gap: None,
+        }
+    }
+
     fn status_file(rows: Value) -> JsonRead {
         JsonRead::Loaded(json!({
             "schema": KR_HOLDING_STATUS_SCHEMA, "kst_date": "2026-10-05",
@@ -545,6 +718,7 @@ mod tests {
             &Sources {
                 earnings: &earnings,
                 status: &status,
+                dividends: &no_dividends(),
             },
             "2026-10-05",
         );
@@ -572,6 +746,7 @@ mod tests {
             &Sources {
                 earnings: &earnings,
                 status: &status,
+                dividends: &no_dividends(),
             },
             "2026-10-05",
         );
@@ -580,6 +755,114 @@ mod tests {
         assert_eq!(axis["uncovered_symbols"], json!(["000660"]));
         // A statutory deadline is not an announcement date.
         assert_eq!(out["earnings_today"], json!([]));
+    }
+
+    #[test]
+    fn ex_dividend_lists_the_window_and_shows_a_conflict_unpicked() {
+        use stock_data::adjust::Cash;
+        let d = |iso: &str| stock_domain::canonical::date32_from_iso(iso).unwrap();
+        let event =
+            |ex: Option<&str>, record: &str, cash: Option<(i64, u8)>, agreement| DividendEvent {
+                instrument_id: "KR-000000001".into(),
+                ex_date: ex.map(d),
+                ex_date_basis: ex.map(|_| ExDateBasis::RecordDateSettlement),
+                record_date: Some(d(record)),
+                cash: cash.map(|(raw, scale)| Cash {
+                    raw,
+                    scale,
+                    currency: "KRW".into(),
+                }),
+                agreement,
+                sources: vec!["kis_ksd".into()],
+                rows: vec![],
+                blank_reason: None,
+            };
+        let mut by_symbol = BTreeMap::new();
+        by_symbol.insert(
+            "005930".to_string(),
+            (
+                "KR-000000001".to_string(),
+                vec![
+                    event(
+                        Some("2026-06-29"),
+                        "2026-06-30",
+                        Some((361, 0)),
+                        Agreement::Agreed,
+                    ),
+                    event(
+                        Some("2026-09-29"),
+                        "2026-09-30",
+                        Some((3615, 1)),
+                        Agreement::SingleSource,
+                    ),
+                    event(
+                        Some("2026-10-05"),
+                        "2026-10-06",
+                        None,
+                        Agreement::Conflicted {
+                            fields: vec!["cash".into()],
+                        },
+                    ),
+                    event(None, "2026-11-30", None, Agreement::SingleSource),
+                    event(
+                        Some("2026-12-29"),
+                        "2026-12-31",
+                        Some((1444, 0)),
+                        Agreement::Agreed,
+                    ),
+                ],
+            ),
+        );
+        let dividends = DividendSource::Read {
+            by_symbol,
+            coverage_gap: Some("DART 배당결정 수집 전".into()),
+            calendar_gap: None,
+        };
+        let earnings = JsonRead::Missing;
+        let status = JsonRead::Missing;
+        let out = project(
+            "KR",
+            &Book::Held(vec![held("005930"), held("000660")]),
+            &Sources {
+                earnings: &earnings,
+                status: &status,
+                dividends: &dividends,
+            },
+            "2026-10-05",
+        );
+        let axis = &out["axes"]["ex_dividend"];
+        assert_eq!(axis["status"], "PARTIAL");
+        assert_eq!(axis["blank_reason"], "DART 배당결정 수집 전");
+        assert_eq!(axis["window"]["from"], "2026-09-28");
+        assert_eq!(axis["window"]["to"], "2026-11-04");
+        let rows = axis["rows"].as_array().unwrap();
+        let ex: Vec<&Value> = rows.iter().map(|r| &r["ex_date"]).collect();
+        assert_eq!(ex, [&json!("2026-09-29"), &json!("2026-10-05")]);
+        assert_eq!(rows[0]["cash_per_share"], "361.5");
+        assert_eq!(rows[1]["agreement"], "CONFLICTED");
+        assert_eq!(rows[1]["conflict_fields"], json!(["cash"]));
+        assert!(rows[1]["cash_per_share"].is_null());
+        assert_eq!(axis["ex_today"], json!(["005930"]));
+        assert_eq!(axis["symbols_without_ledger_rows"], json!(["000660"]));
+        assert_eq!(decimal(5, 2), "0.05");
+        assert_eq!(decimal(26, 0), "26");
+    }
+
+    #[test]
+    fn an_unread_book_is_not_ready_on_every_holdings_axis() {
+        let earnings = JsonRead::Missing;
+        let status = JsonRead::Missing;
+        let out = project(
+            "US",
+            &Book::Unread("RUNTIME_NOT_SERVING", "멈춤".into()),
+            &Sources {
+                earnings: &earnings,
+                status: &status,
+                dividends: &no_dividends(),
+            },
+            "2026-10-05",
+        );
+        assert_eq!(out["axes"]["ex_dividend"]["status"], "NOT_READY");
     }
 
     #[test]

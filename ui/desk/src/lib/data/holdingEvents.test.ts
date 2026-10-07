@@ -16,13 +16,15 @@ const env = (golden: (typeof GOLDEN_HOLDING_EVENTS)[keyof typeof GOLDEN_HOLDING_
   structuredClone(goldenEnvelope('ui.runtime_holding_events.v1', 'f1a0c3e5b7d91d09', RUNTIME_GOLDEN_NOW, golden)) as Loose;
 
 describe('생산자 골든은 가드를 통과한다', () => {
-  it('국장 서비스 중 — 러너 로트 1 · 오늘 실적(패턴) · 거래정지 행 · 배당락/재평가 = 원천 없음', () => {
+  it('국장 서비스 중 — 러너 로트 1 · 오늘 실적(패턴) · 거래정지 행 · 배당락 = 원장 부족(PARTIAL) · 재평가 = 원천 없음', () => {
     const d = parseHoldingEvents(env(GOLDEN_HOLDING_EVENTS.kr)).data;
     expect(d.holdings_status).toBe('SERVING');
     expect(d.holdings?.map((h) => h.symbol)).toEqual(['005930']);
     expect(d.earnings_today).toEqual(['005930']);
     expect(d.axes.trading_halt.rows?.[0].symbol).toBe('005930');
-    expect(d.axes.ex_dividend.status).toBe('ABSENT');
+    // DAT-13: 배당락은 기업행위 원장을 읽는다 — 골든 세계엔 원장·KR 달력이 없어 PARTIAL + 사유(빈 '배당 없음' 아님).
+    expect(d.axes.ex_dividend.status).toBe('PARTIAL');
+    expect(d.axes.ex_dividend.blank_reason).toContain('배당 원장 행 없음');
     expect(d.axes.accumulate_review.status).toBe('ABSENT');
     expect(d.defects).toEqual([]);
   });
@@ -72,8 +74,8 @@ describe('브리핑 G 보유 일정 표지 — 서버 값만 옮긴다', () => {
     if (v.state !== 'ready') throw new Error('ready 기대');
     expect(v.tags.get('005930')?.map((t) => t.text)).toEqual(['오늘 실적(추정)', '거래정지']);
     expect(v.notes.map((n) => n.axis)).toEqual(['ex_dividend', 'accumulate_review']);
-    expect(v.notes[0].line).toContain('소스 미결합');
-    expect(v.tone).toBe('muted');
+    expect(v.notes[0].line).toContain('배당 원장 행 없음');
+    expect(v.tone).toBe('warn'); // 배당락 PARTIAL(원장 부족) = 주의 — 원천 없음(ABSENT)만일 때는 muted
   });
 
   it('법정 기한 행은 오늘 실적이 아니라 다가오는 기한으로 — 지난 날짜는 싣지 않는다', () => {
@@ -105,6 +107,6 @@ describe('브리핑 G 보유 일정 표지 — 서버 값만 옮긴다', () => {
     const v = holdingEventsView(parseHoldingEvents(env(GOLDEN_HOLDING_EVENTS.us)).data);
     if (v.state !== 'ready') throw new Error('ready 기대');
     expect(v.tags.size).toBe(0);
-    expect(v.notes.map((n) => n.status)).toEqual(['ABSENT', 'UNSUPPORTED', 'UNSUPPORTED', 'ABSENT', 'ABSENT']);
+    expect(v.notes.map((n) => n.status)).toEqual(['EMPTY', 'UNSUPPORTED', 'UNSUPPORTED', 'ABSENT', 'ABSENT']);
   });
 });
