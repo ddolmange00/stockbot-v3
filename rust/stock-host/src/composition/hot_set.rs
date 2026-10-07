@@ -14,10 +14,45 @@
 //! | a lot that is not `CLOSED`, holding shares (or `UNKNOWN_RECOVERY`) | `OPEN_POSITION` | capital at risk |
 //! | a lot holding nothing while its entry works | `PENDING_ORDER` | an order waiting for a fill |
 //! | a candidate whose entry is `ORDER_PENDING` | `PENDING_ORDER` | the same, before its lot is seen (an `ACTIVE` entry is its lot's claim) |
-//! | a candidate `SCENARIO_READY` or `OBSERVING` | `ENTRY_NEAR_CANDIDATE` | its trigger, and before that its scenario, are read off completed intraday bars (`discovery.rs`: the latest `entry.trigger_tf` close) |
+//! | a `SCENARIO_READY` candidate whose entry is being decided (below) | `PENDING_ENTRY` | the planner sizes its entry only on a book at most `quote_max_age_ns` (30 s) old |
+//! | any other candidate `SCENARIO_READY` or `OBSERVING` | `ENTRY_NEAR_CANDIDATE` | its trigger, and before that its scenario, are read off completed intraday bars (`discovery.rs`: the latest `entry.trigger_tf` close) |
 //!
 //! `DISCOVERED` candidates are not HOT: they move on the next view of any
 //! timeframe. Nothing else is — a general candidate is WARM (`STRATEGY.md` §9).
+//!
+//! # Pending entries
+//!
+//! The scan steps a ready candidate's entry at every view (each minute of the
+//! tape), not only at its trigger timeframe's close: the trigger's volume
+//! terms (`tick_rvol`, the session turnover) move every minute, and a refused
+//! trigger is released to `WATCH` and triggers again on the next view. Measured
+//! on 2026-09-30: every entry intent of the day came from three instruments
+//! re-triggering about every 60 s, spread evenly over the minutes of each
+//! quarter hour. So the entry is decided at any minute, and the book it is
+//! sized on has to be fresh at any minute — which the socket gives and a
+//! quarter-hourly REST book does not.
+//!
+//! The price alone does not say which candidate is about to trigger: on
+//! 2026-09-29/30 about 60 of the ~80 ready candidates closed every quarter
+//! hour at or above their trigger, waiting on volume. What does say it is the
+//! entry FSM itself, so a ready candidate is `PENDING_ENTRY` when
+//!
+//! * its entry is `ARMED` (the arm guard held: price over the trigger and the
+//!   volume band) or `TRIGGERED` (being planned), or
+//! * its record's revision moved since the publisher's last build while it
+//!   stayed `SCENARIO_READY` — on such a record only an entry move bumps the
+//!   revision (an arm, a trigger, a release after a refused plan, a disarm),
+//!   so it went through an arm or a trigger since — and from then on, while
+//!   its entry is `WATCH`, for one width of its package's `entry.trigger_tf`
+//!   (`stock_data::resample::fixed_width_ns`: the trigger bar that let it arm
+//!   stands that long). A trigger timeframe without a fixed width (`D1`,
+//!   `W1`) holds nothing: only `ARMED`/`TRIGGERED` count.
+//!
+//! The memory is the publisher's ([`PendingMemory`]); a restarted publisher
+//! knows only the `ARMED`/`TRIGGERED` ones until the next move. A cold
+//! `WATCH` candidate that arms and triggers in one step cannot be told in
+//! advance: its first trigger is decided on whatever book its tier holds, and
+//! its re-trigger a minute later on the socket's.
 //!
 //! # Precedence inside a rank
 //!
@@ -25,7 +60,8 @@
 //! `SCENARIO_READY` before `OBSERVING`) and, when both are known, how far the
 //! latest completed bar of its package's `entry.trigger_tf` closed from the
 //! scenario's frozen trigger (`distance_bp`, absolute basis points of that
-//! close). The collector's allocator ranks a rank's claims on the two before
+//! close); a `PENDING_ENTRY` states the same two. The collector's allocator
+//! ranks a rank's claims on the two before
 //! their FIFO (`HotDemandEntry::urgency`), with a margin that keeps an
 //! incumbent's subscription until a challenger is clearly nearer. An
 //! `OBSERVING` candidate has no trigger yet: its distance is absent, never
@@ -61,6 +97,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use stock_data::resample::fixed_width_ns;
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::candidate::CandidateState;
 use stock_domain::entry::EntryState;
@@ -91,7 +128,65 @@ pub fn demand(
     at_ns: i64,
     first_seen: &mut BTreeMap<(String, &'static str), i64>,
 ) -> (Vec<HotDemandEntry>, Vec<UnplacedDemand>) {
-    demand_with(scan, manage, market_of, &|_, _| None, at_ns, first_seen)
+    demand_with(
+        scan,
+        manage,
+        market_of,
+        &|_, _| None,
+        at_ns,
+        first_seen,
+        &mut PendingMemory::default(),
+    )
+}
+
+/// What the publisher remembers of each `SCENARIO_READY` candidate between
+/// two builds (module doc, "Pending entries"): the record revision it last
+/// saw and the last instant the candidate was pending.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PendingMemory {
+    seen: BTreeMap<String, PendingSeen>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PendingSeen {
+    revision: u32,
+    pending_at_ns: Option<i64>,
+}
+
+impl PendingMemory {
+    /// Whether a ready candidate at `entry` and `revision` is pending at
+    /// `at_ns`, remembering what was seen for the next build into `next`.
+    /// `hold_ns` is the width of its package's trigger timeframe, `None`
+    /// when that has no fixed width.
+    fn judge(
+        &self,
+        next: &mut BTreeMap<String, PendingSeen>,
+        candidate: &str,
+        entry: Option<EntryState>,
+        revision: u32,
+        hold_ns: Option<i64>,
+        at_ns: i64,
+    ) -> bool {
+        let previous = self.seen.get(candidate);
+        let moved = previous.is_some_and(|seen| seen.revision != revision);
+        let now = matches!(entry, Some(EntryState::Armed | EntryState::Triggered)) || moved;
+        let pending_at_ns = if now {
+            Some(at_ns)
+        } else {
+            previous.and_then(|seen| seen.pending_at_ns)
+        };
+        next.insert(
+            candidate.to_string(),
+            PendingSeen {
+                revision,
+                pending_at_ns,
+            },
+        );
+        now || matches!(
+            (hold_ns, pending_at_ns),
+            (Some(hold), Some(since)) if at_ns.saturating_sub(since) < hold
+        )
+    }
 }
 
 /// Absolute distance from `close` to `trigger` in basis points of `close`,
@@ -111,8 +206,9 @@ pub fn distance_bp(close: Price, trigger: Price) -> Option<u32> {
 }
 
 /// [`demand`] with each candidate's precedence (module doc, "Precedence
-/// inside a rank"): `trigger_close(instrument, timeframe)` is the close of
-/// the latest completed bar of that lane, when the runner holds one.
+/// inside a rank") and the publisher's memory of pending entries (module
+/// doc, "Pending entries"): `trigger_close(instrument, timeframe)` is the
+/// close of the latest completed bar of that lane, when the runner holds one.
 pub fn demand_with(
     scan: &ScanRuntime,
     manage: &ManageRuntime,
@@ -120,7 +216,9 @@ pub fn demand_with(
     trigger_close: &dyn Fn(&str, Timeframe) -> Option<Price>,
     at_ns: i64,
     first_seen: &mut BTreeMap<(String, &'static str), i64>,
+    pending: &mut PendingMemory,
 ) -> (Vec<HotDemandEntry>, Vec<UnplacedDemand>) {
+    let mut pending_seen: BTreeMap<String, PendingSeen> = BTreeMap::new();
     let triggers: BTreeMap<&str, Timeframe> = scan
         .stepping_packages()
         .map(|(strategy, ir)| (strategy, ir.entry.trigger_tf))
@@ -170,9 +268,24 @@ pub fn demand_with(
             // Its position is the lot's claim, stated above.
             (_, Some(EntryState::Active)) => continue,
             (_, Some(EntryState::OrderPending)) => DemandReason::PendingOrder,
-            (CandidateState::Observing | CandidateState::ScenarioReady, _) => {
-                DemandReason::EntryNearCandidate
+            (CandidateState::ScenarioReady, entry) => {
+                let hold_ns = triggers
+                    .get(record.id().strategy_id())
+                    .and_then(|tf| fixed_width_ns(*tf));
+                if pending.judge(
+                    &mut pending_seen,
+                    record.id().as_str(),
+                    entry,
+                    record.revision(),
+                    hold_ns,
+                    at_ns,
+                ) {
+                    DemandReason::PendingEntry
+                } else {
+                    DemandReason::EntryNearCandidate
+                }
             }
+            (CandidateState::Observing, _) => DemandReason::EntryNearCandidate,
         };
         let instrument = record.id().instrument_id().to_string();
         let requested_at_ns = match (record.order(), record.observing_at_ns()) {
@@ -181,7 +294,10 @@ pub fn demand_with(
             _ => record.created().decision_at_ns(),
         };
         let (priority, distance) = match (reason, record.state()) {
-            (DemandReason::EntryNearCandidate, CandidateState::ScenarioReady) => {
+            (
+                DemandReason::EntryNearCandidate | DemandReason::PendingEntry,
+                CandidateState::ScenarioReady,
+            ) => {
                 let distance = record.scenario().and_then(|scenario| {
                     let tf = triggers.get(record.id().strategy_id())?;
                     let close = trigger_close(&instrument, *tf)?;
@@ -211,6 +327,7 @@ pub fn demand_with(
             distance_bp: distance,
         });
     }
+    pending.seen = pending_seen;
     (entries, unplaced)
 }
 
@@ -219,6 +336,7 @@ pub struct HotSetPublisher {
     state_dir: PathBuf,
     producer: String,
     first_seen: BTreeMap<(String, &'static str), i64>,
+    pending: PendingMemory,
     built_at_ns: Option<i64>,
     written: Option<HotDemandDocument>,
     last_error: Option<String>,
@@ -232,6 +350,7 @@ impl HotSetPublisher {
             state_dir: state_dir.into(),
             producer: producer.into(),
             first_seen: BTreeMap::new(),
+            pending: PendingMemory::default(),
             built_at_ns: None,
             written: None,
             last_error: None,
@@ -264,6 +383,7 @@ impl HotSetPublisher {
             &trigger_close,
             now_ns,
             &mut self.first_seen,
+            &mut self.pending,
         );
         let document = HotDemandDocument::new(now_ns, self.producer.clone(), entries, unplaced);
         let due = self.written.as_ref().is_none_or(|written| {
@@ -305,5 +425,62 @@ mod tests {
         assert_eq!(distance_bp(price(10_150, 0), price(10_000, 0)), Some(147));
         assert_eq!(distance_bp(price(1_852_300, 4), price(18_600, 2)), Some(41));
         assert_eq!(distance_bp(price(0, 0), price(1, 0)), None);
+    }
+
+    /// Module doc, "Pending entries": `ARMED`/`TRIGGERED` are pending at
+    /// once; a `WATCH` record is pending only after its revision moved under
+    /// the publisher's eyes, and then for one hold width; a first sight never
+    /// counts as a move; without a hold width only the move's own build
+    /// counts.
+    #[test]
+    fn a_ready_candidate_is_pending_while_armed_and_one_hold_after_a_move() {
+        const MIN: i64 = 60_000_000_000;
+        let hold = Some(15 * MIN);
+        let mut memory = PendingMemory::default();
+        let mut step = |entry: EntryState, revision: u32, hold: Option<i64>, at: i64| {
+            let mut next = BTreeMap::new();
+            let pending = memory.judge(&mut next, "C", Some(entry), revision, hold, at);
+            memory.seen = next;
+            pending
+        };
+        assert!(
+            !step(EntryState::Watch, 3, hold, 0),
+            "first sight is no move"
+        );
+        assert!(!step(EntryState::Watch, 3, hold, MIN));
+        assert!(step(EntryState::Armed, 4, hold, 2 * MIN), "armed");
+        assert!(
+            step(EntryState::Watch, 5, hold, 3 * MIN),
+            "disarmed: a move"
+        );
+        assert!(
+            step(EntryState::Watch, 5, hold, 17 * MIN),
+            "inside the hold"
+        );
+        assert!(
+            !step(EntryState::Watch, 5, hold, 18 * MIN),
+            "the hold ran out"
+        );
+        assert!(
+            step(EntryState::Triggered, 6, hold, 19 * MIN),
+            "being planned"
+        );
+        assert!(
+            step(EntryState::Watch, 9, None, 20 * MIN),
+            "released: the move's build"
+        );
+        assert!(
+            !step(EntryState::Watch, 9, None, 20 * MIN + 1),
+            "no hold width"
+        );
+
+        let mut fresh = PendingMemory::default();
+        let mut next = BTreeMap::new();
+        assert!(
+            fresh.judge(&mut next, "D", Some(EntryState::Armed), 1, hold, 0),
+            "a restarted publisher still knows an armed entry"
+        );
+        fresh.seen = next;
+        assert_eq!(fresh.seen.len(), 1);
     }
 }

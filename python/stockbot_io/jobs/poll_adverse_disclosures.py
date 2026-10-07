@@ -11,7 +11,8 @@ runner's kernel (`stock_strategy::disclosure`) classifies titles.
 One invocation = one poll (the scheduler repeats it every 300 s); nothing stays resident.
 
 **Targets** = the runner's ``hot_demand.v1`` claims of the market that hold or can take risk —
-``OPEN_POSITION``, ``PENDING_ORDER``, and ``ENTRY_NEAR_CANDIDATE`` whose scenario is ready
+``OPEN_POSITION``, ``PENDING_ORDER``, ``PENDING_ENTRY`` (a ready candidate whose entry is being
+decided), and ``ENTRY_NEAR_CANDIDATE`` whose scenario is ready
 (``priority`` 1) — the same set the VI poll reads — plus ``--symbols``. A stale document is still
 followed (dropping the protection of open positions because the producer went quiet would be the
 worse error) and the run says so.
@@ -80,7 +81,7 @@ SOURCE_KR = "dart_list_poll"
 EVENT_KIND = "DISCLOSURE_FILED"
 WRITER_ID = "stockbot_io.poll_adverse_disclosures"
 KR_TYPES = ("I", "B")
-TARGET_REASONS = {"OPEN_POSITION", "PENDING_ORDER"}
+TARGET_REASONS = {"OPEN_POSITION", "PENDING_ORDER", "PENDING_ENTRY"}
 SCENARIO_READY = 1
 HOT_DEMAND_STALE_NS = 120 * 1_000_000_000
 EXIT_OK, EXIT_SOURCE, EXIT_LAKE = 0, 2, 3

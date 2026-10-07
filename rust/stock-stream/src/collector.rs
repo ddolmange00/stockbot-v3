@@ -14,6 +14,8 @@
 //!                                    for the ones the socket does not carry, the REST book
 //!                                 vi::run (KR) ── the VI state of the runner's KR lots, orders and
 //!                                    ready candidates, every 10 s, on the tape's client
+//!                                 pending_book::run ── a REST book every 10 s of each PENDING_ENTRY
+//!                                    candidate the socket did not take, on the tape's client
 //!                       at the window's end: close the open second, commit, close the socket
 //!
 //!  always (unless --no-live): live::watch ── the desk's ui_demand.v1 → live_view.v1 cache,
@@ -123,6 +125,7 @@ use crate::hot_demand::{HOT_DEMAND_STALE_NS, HotDemandDocument};
 use crate::lake_gc::{self, PinAuthority};
 use crate::live::demand::{UiDemandDocument, UiWatch};
 use crate::live::watch::{LiveCalendars, LiveConfig, LiveInput, LiveView};
+use crate::pending_book::{PendingBookView, PendingBooks, pending_book_targets};
 use crate::pipeline::{CommitUnit, LakeWriter, Pipeline, PipelineConfig};
 use crate::quotes::{QuoteCommitUnit, QuoteWriter};
 use crate::rest::{KisRest, RestConfig, SharedRest};
@@ -599,6 +602,10 @@ pub struct CollectorSnapshot {
     pub vi: Option<ViView>,
     /// VI rows committed, this process.
     pub vi_rows_committed: u64,
+    /// The pending-entry book poll (`crate::pending_book`): the runner's
+    /// `PENDING_ENTRY` candidates the socket did not take; `None` outside a
+    /// window or without `--rest-tape`, or before its first sweep.
+    pub pending_books: Option<PendingBookView>,
     /// The desk's live view; `None` with `--no-live`.
     pub live: Option<LiveView>,
     /// Last failure, safe to show.
@@ -697,6 +704,9 @@ struct Collector {
     /// The VI poll's targets, in poll order, from the last allocation.
     vi_targets: Vec<String>,
     vi_view: Option<ViView>,
+    /// The pending-entry book poll's targets, from the last allocation.
+    pending_targets: Vec<TapeTarget>,
+    pending_view: Option<PendingBookView>,
     vi_rows_committed: u64,
     fault: Option<String>,
     printed: Option<String>,
@@ -746,6 +756,8 @@ struct TapeLink {
     plan: watch::Sender<Vec<TapeTarget>>,
     /// The VI poll's targets (a KR session's; empty elsewhere).
     vi_plan: watch::Sender<Vec<String>>,
+    /// The pending-entry book poll's targets; changed only when they change.
+    pending_plan: watch::Sender<Vec<TapeTarget>>,
     handle: tokio::task::JoinHandle<Result<(), StreamError>>,
 }
 
@@ -813,6 +825,7 @@ impl Collector {
             tape_quote_rows_committed: self.tape_quote_rows_committed,
             vi: self.vi_view.clone(),
             vi_rows_committed: self.vi_rows_committed,
+            pending_books: self.pending_view.clone(),
             live: self.live.as_ref().map(|link| {
                 let mut view = link.view.borrow().clone();
                 if view.fault.is_none() {
@@ -1119,6 +1132,7 @@ impl Collector {
         let (targets, desk_held) = runner_tape_targets(hot, &demands, &desk_demands, &update);
         self.tape_targets = targets;
         self.vi_targets = vi_targets(market, &demands, &desk_demands);
+        self.pending_targets = pending_book_targets(hot, &demands, &update);
         self.tell_ws_held(market, desk_held);
         let mut mark = |ticker: &str, status: &'static str, detail: Option<String>| {
             for index in named.get(ticker).into_iter().flatten() {
@@ -1183,15 +1197,16 @@ impl Collector {
     }
 
     /// Starts the REST tape of the window's session over the current targets
-    /// and, in a KR session, the VI poll beside it on the same client
-    /// (`crate::vi`, module doc "budget"): one task, both ending with the
-    /// session.
+    /// and, beside it on the same client, the pending-entry book poll
+    /// (`crate::pending_book`) and, in a KR session, the VI poll (`crate::vi`,
+    /// module doc "budget"): one task, all ending with the session.
     fn start_tape(&self, spec: &SessionSpec, config: &RestConfig) -> Result<TapeLink, StreamError> {
         let api = SharedRest::new(KisRest::new(&self.credentials, config)?);
         let buckets = stock_domain::lake::INTRADAY_DEFAULT_BUCKETS;
         let tape = Tape::new(spec.clone(), buckets, self.options.quotes);
         let (plan, plan_rx) = watch::channel(self.tape_targets.clone());
         let (vi_plan, vi_plan_rx) = watch::channel(self.vi_targets.clone());
+        let (pending_plan, pending_plan_rx) = watch::channel(self.pending_targets.clone());
         let (events_tx, events) = mpsc::channel(256);
         let (shutdown, shutdown_rx) = watch::channel(false);
         let tape_task = crate::tape::run(
@@ -1201,6 +1216,23 @@ impl Collector {
             events_tx.clone(),
             shutdown_rx.clone(),
         );
+        // Books are written only with `--quotes`, as the tape's boundary books
+        // are: without a quote writer the poll would spend calls on nothing.
+        let pending_poll = self.options.quotes.then(|| {
+            crate::pending_book::run(
+                api.clone(),
+                PendingBooks::new(spec.clone(), buckets),
+                pending_plan_rx,
+                events_tx.clone(),
+                shutdown_rx.clone(),
+            )
+        });
+        let pending_task = async move {
+            match pending_poll {
+                Some(poll) => poll.await,
+                None => Ok(()),
+            }
+        };
         let vi_task = (spec.market() == MarketId::Kr).then(|| {
             crate::vi::run(
                 api,
@@ -1212,8 +1244,8 @@ impl Collector {
         });
         let handle = tokio::spawn(async move {
             match vi_task {
-                Some(vi_task) => tokio::try_join!(tape_task, vi_task).map(|_| ()),
-                None => tape_task.await,
+                Some(vi_task) => tokio::try_join!(tape_task, pending_task, vi_task).map(|_| ()),
+                None => tokio::try_join!(tape_task, pending_task).map(|_| ()),
             }
         });
         Ok(TapeLink {
@@ -1221,6 +1253,7 @@ impl Collector {
             shutdown,
             plan,
             vi_plan,
+            pending_plan,
             handle,
         })
     }
@@ -1542,6 +1575,7 @@ impl Collector {
                             self.vi_rows_committed += rows;
                         }
                         Some(TapeEvent::ViView(view)) => self.vi_view = Some(view),
+                        Some(TapeEvent::PendingView(view)) => self.pending_view = Some(view),
                         // The tape ended: its session is over, or it failed.
                         None => {
                             if let Some(ended) = tape.take() {
@@ -1588,6 +1622,14 @@ impl Collector {
                     if let Some(tape) = &tape {
                         let _ = tape.plan.send(self.tape_targets.clone());
                         let _ = tape.vi_plan.send(self.vi_targets.clone());
+                        let pending = &self.pending_targets;
+                        tape.pending_plan.send_if_modified(|held| {
+                            let changed = *held != *pending;
+                            if changed {
+                                held.clone_from(pending);
+                            }
+                            changed
+                        });
                     }
                     pipeline.on_idle(now)?;
                     self.note_wire(link.as_ref(), &pipeline, now);
@@ -1704,7 +1746,7 @@ impl Collector {
                         let rows = self.commit_vi(vi_writer.as_mut(), &units)?;
                         self.vi_rows_committed += rows;
                     }
-                    TapeEvent::View(_) | TapeEvent::ViView(_) => {}
+                    TapeEvent::View(_) | TapeEvent::ViView(_) | TapeEvent::PendingView(_) => {}
                 }
             }
             if let Ok(Err(error)) = handle.await {
@@ -1768,6 +1810,8 @@ impl Collector {
         self.tape_targets = Vec::new();
         self.vi_view = None;
         self.vi_targets = Vec::new();
+        self.pending_view = None;
+        self.pending_targets = Vec::new();
         self.capacity_breach = false;
         self.session_failed = false;
         self.wire = WireView::default();
@@ -2159,6 +2203,8 @@ pub async fn run(options: CollectorOptions) -> Result<(), StreamError> {
         tape_view: None,
         vi_targets: Vec::new(),
         vi_view: None,
+        pending_targets: Vec::new(),
+        pending_view: None,
         vi_rows_committed: 0,
         fault: None,
         printed: None,

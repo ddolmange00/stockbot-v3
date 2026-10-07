@@ -29,8 +29,9 @@ capability to `STALE` is that layer's call.
 
 ## alloc — HOT subscription allocation (IN-0065)
 
-- Priority: `OPEN_POSITION` > `PENDING_ORDER` > `ENTRY_NEAR_CANDIDATE` >
-  `ON_DEMAND_UI` (ranks 1..4). Ranks 1–2 are *protective*: capital is already at
+- Priority: `OPEN_POSITION` > `PENDING_ORDER` > `PENDING_ENTRY` >
+  `ENTRY_NEAR_CANDIDATE` > `ON_DEMAND_UI` (ranks 1..5; `PENDING_ENTRY` = a
+  ready candidate whose entry the runner is deciding now, snapshot v4). Ranks 1–2 are *protective*: capital is already at
   risk.
 - Sort key `(rank, cooldown, requested_at_ns, instrument_id)`. The allocation is
   therefore independent of the order demands were collected in; the golden test

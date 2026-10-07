@@ -25,7 +25,8 @@
 //! # What the document says, and what it does not
 //!
 //! Each entry is a [`Demand`] in the allocator's own vocabulary
-//! (`OPEN_POSITION > PENDING_ORDER > ENTRY_NEAR_CANDIDATE`) plus the market it
+//! (`OPEN_POSITION > PENDING_ORDER > PENDING_ENTRY > ENTRY_NEAR_CANDIDATE`)
+//! plus the market it
 //! trades on. The collector decides nothing about priority: the allocator
 //! does, with its cap, its cooldown and its capacity-breach rule. What cannot
 //! fit is the allocator's `rejected`/`capacity_breach`, and the collector

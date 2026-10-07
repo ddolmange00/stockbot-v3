@@ -124,6 +124,12 @@
 //! Its condition is the book's (`NORMAL`, `LOCKED`, `CROSSED`, `ONE_SIDED`,
 //! `EMPTY`); `STALE` is the socket's late-delivery verdict and a snapshot has
 //! no delivery lag to judge — its age is judged from `occurred_at_ns`.
+//!
+//! The scan steps an entry at every minute's view, not only at the
+//! boundary, so a boundary book is fresh only for the first moments of the
+//! quarter. The candidates whose entry is being decided and that the socket
+//! did not take are polled every few seconds beside the tape, with
+//! [`fetch_book`] and the same writer (`crate::pending_book`).
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -1133,40 +1139,7 @@ impl Tape {
         api: &mut A,
         target: &TapeTarget,
     ) -> Result<Option<QuoteRow>, StreamError> {
-        let instrument = target.instrument_id.as_str();
-        match self.session.market() {
-            MarketId::Kr => {
-                let body = api
-                    .get(
-                        KR_BOOK_PATH,
-                        KR_BOOK_TR,
-                        &[
-                            ("FID_COND_MRKT_DIV_CODE", "J"),
-                            ("FID_INPUT_ISCD", instrument),
-                        ],
-                    )
-                    .await?;
-                parse_kr_book(&body, instrument, &self.session, api.now_ns()?)
-            }
-            MarketId::Us => {
-                let venue = us_venue(target)?;
-                // KIS's spelling of the ticker (`BRK.B` → `BRK/B`); the rows
-                // keep the instrument's.
-                let symb = to_kis_us(instrument);
-                let body = api
-                    .get(
-                        US_BOOK_PATH,
-                        US_BOOK_TR,
-                        &[
-                            ("AUTH", ""),
-                            ("EXCD", venue.realtime_code()),
-                            ("SYMB", &symb),
-                        ],
-                    )
-                    .await?;
-                parse_us_book(&body, instrument, &self.session, api.now_ns()?)
-            }
-        }
+        fetch_book(api, &self.session, target).await
     }
 
     /// The pages this lane needs now, absorbed: the regular and the
@@ -1362,34 +1335,9 @@ impl Tape {
         ext_bars: Vec<BarRow>,
         quotes: Vec<QuoteRow>,
     ) -> Result<TapeBatch, StreamError> {
-        let market = self.session.market();
-        let date = self.session.date_iso();
-        let scheme = stock_symbol::id_scheme_marker(IdScheme::Raw.code());
         let bars = self.bar_units(bars)?;
         let ext_bars = self.bar_units(ext_bars)?;
-        let mut books: BTreeMap<String, Vec<QuoteRow>> = BTreeMap::new();
-        for row in quotes {
-            let partition = quotes_partition(market, date, &row.instrument_id, self.buckets)?;
-            books.entry(partition).or_default().push(row);
-        }
-        let book_tr = match market {
-            MarketId::Kr => KR_BOOK_TR,
-            MarketId::Us => US_BOOK_TR,
-        };
-        let quotes = books
-            .into_iter()
-            .map(|(partition, mut rows)| {
-                rows.sort_by_key(QuoteRow::key);
-                let mut source_revisions =
-                    vec![format!("{TAPE_SOURCE_ID}:{book_tr}:{date}"), scheme.clone()];
-                source_revisions.sort();
-                QuoteCommitUnit {
-                    partition,
-                    rows,
-                    source_revisions,
-                }
-            })
-            .collect();
+        let quotes = book_units(&self.session, self.buckets, quotes)?;
         Ok(TapeBatch {
             bars,
             ext_bars,
@@ -1453,6 +1401,97 @@ fn complete(page: Vec<MinuteRow>, received_ns: i64) -> impl Iterator<Item = Minu
         .filter(move |row| row.start_ns + MINUTE_NS + MINUTE_SETTLE_NS <= received_ns)
 }
 
+/// One REST book of `target` in `session` (module doc, "The REST book"):
+/// `FHKST01010200` (KR, division `J`) or `HHDFS76200100` (US, under the
+/// target's venue), parsed at its receipt. `None` = an answer with no usable
+/// event time ([`parse_kr_book`], [`parse_us_book`]) — never a row dated at
+/// the receipt. The tape's boundary books and the pending-entry books
+/// (`crate::pending_book`) are fetched by this one function.
+///
+/// # Errors
+///
+/// The call's, a US target without a venue, or a row that breaks the row
+/// contract.
+pub async fn fetch_book<A: QuoteApi>(
+    api: &mut A,
+    session: &SessionSpec,
+    target: &TapeTarget,
+) -> Result<Option<QuoteRow>, StreamError> {
+    let instrument = target.instrument_id.as_str();
+    match session.market() {
+        MarketId::Kr => {
+            let body = api
+                .get(
+                    KR_BOOK_PATH,
+                    KR_BOOK_TR,
+                    &[
+                        ("FID_COND_MRKT_DIV_CODE", "J"),
+                        ("FID_INPUT_ISCD", instrument),
+                    ],
+                )
+                .await?;
+            parse_kr_book(&body, instrument, session, api.now_ns()?)
+        }
+        MarketId::Us => {
+            let venue = us_venue(target)?;
+            // KIS's spelling of the ticker (`BRK.B` → `BRK/B`); the rows
+            // keep the instrument's.
+            let symb = to_kis_us(instrument);
+            let body = api
+                .get(
+                    US_BOOK_PATH,
+                    US_BOOK_TR,
+                    &[
+                        ("AUTH", ""),
+                        ("EXCD", venue.realtime_code()),
+                        ("SYMB", &symb),
+                    ],
+                )
+                .await?;
+            parse_us_book(&body, instrument, session, api.now_ns()?)
+        }
+    }
+}
+
+/// REST books grouped into one commit unit per `quotes` partition of
+/// `session`, each sorted by key, with the book TR's provenance.
+///
+/// # Errors
+///
+/// A row that cannot be placed in a partition.
+pub fn book_units(
+    session: &SessionSpec,
+    buckets: u16,
+    rows: Vec<QuoteRow>,
+) -> Result<Vec<QuoteCommitUnit>, StreamError> {
+    let market = session.market();
+    let date = session.date_iso();
+    let scheme = stock_symbol::id_scheme_marker(IdScheme::Raw.code());
+    let mut books: BTreeMap<String, Vec<QuoteRow>> = BTreeMap::new();
+    for row in rows {
+        let partition = quotes_partition(market, date, &row.instrument_id, buckets)?;
+        books.entry(partition).or_default().push(row);
+    }
+    let book_tr = match market {
+        MarketId::Kr => KR_BOOK_TR,
+        MarketId::Us => US_BOOK_TR,
+    };
+    Ok(books
+        .into_iter()
+        .map(|(partition, mut rows)| {
+            rows.sort_by_key(QuoteRow::key);
+            let mut source_revisions =
+                vec![format!("{TAPE_SOURCE_ID}:{book_tr}:{date}"), scheme.clone()];
+            source_revisions.sort();
+            QuoteCommitUnit {
+                partition,
+                rows,
+                source_revisions,
+            }
+        })
+        .collect())
+}
+
 fn us_venue(target: &TapeTarget) -> Result<UsVenue, StreamError> {
     target
         .us_venue
@@ -1490,6 +1529,9 @@ pub enum TapeEvent {
     Vi(Vec<crate::vi::ViCommitUnit>),
     /// The VI poll's health after a sweep.
     ViView(crate::vi::ViView),
+    /// The pending-entry book poll's health after a sweep
+    /// (`crate::pending_book`; its books arrive as [`TapeEvent::Rows`]).
+    PendingView(crate::pending_book::PendingBookView),
 }
 
 /// Runs the tape of `session` until `shutdown` turns true: a cycle at once,

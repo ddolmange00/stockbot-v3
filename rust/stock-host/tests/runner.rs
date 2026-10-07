@@ -2819,6 +2819,88 @@ fn the_hot_demand_follows_the_candidate_and_then_its_lot() {
     );
 }
 
+/// The test book a minute old at every instant asked: the planner's quote
+/// tolerance (30 s) refuses it `STALE`.
+struct StaleBook;
+
+impl QuoteSource for StaleBook {
+    fn vi(&mut self, market: MarketId, instrument: &str, at_ns: i64) -> ViState {
+        Book.vi(market, instrument, at_ns)
+    }
+
+    fn quote(
+        &mut self,
+        market: MarketId,
+        instrument: &str,
+        at_ns: i64,
+    ) -> HostResult<Option<PreflightQuote>> {
+        Book.quote(market, instrument, at_ns - MINUTE)
+    }
+}
+
+/// `hot_set` "Pending entries", end to end over the runner: the waiting
+/// candidate is published `ENTRY_NEAR_CANDIDATE`; its 09:15:01 trigger is
+/// refused on a stale book and released to `WATCH`, and from the next build
+/// the publisher states it `PENDING_ENTRY` — the entry the runner is deciding
+/// and will decide again — with its readiness tier; it stays so for one
+/// width of the trigger timeframe (M15) after that move and then drops back
+/// to `ENTRY_NEAR_CANDIDATE`. The decision that admits it (the normal
+/// morning, above) moves it to `PENDING_ORDER`.
+#[test]
+fn a_refused_trigger_is_published_as_a_pending_entry_for_one_trigger_bar() {
+    use stock_host::composition::hot_set::HotSetPublisher;
+    use stock_stream::hot_demand::{DemandReason, HotDemandDocument, PRIORITY_SCENARIO_READY};
+
+    let lake = lake();
+    let mut rig = Rig::new(&lake.0);
+    let mut config = rig.config();
+    config.quotes = Box::new(StaleBook);
+    rig.boot_with(config, day(8, 55, 0))
+        .expect("the runner boots");
+    for at in [day(9, 0, 1), day(9, 0, 2), day(9, 1, 0), day(9, 2, 0)] {
+        rig.tick(at);
+    }
+    let dir = Temp::new();
+    let mut publisher = HotSetPublisher::new(&dir.0, "runner-golden");
+    let mut published = |rig: &mut Rig, at: i64| -> (DemandReason, Option<u8>) {
+        assert_eq!(publisher.publish(rig.runner(), at), None);
+        let document = HotDemandDocument::read(&dir.0)
+            .expect("readable")
+            .expect("written");
+        assert_eq!(document.entries.len(), 1, "{document:?}");
+        (document.entries[0].reason, document.entries[0].priority)
+    };
+    assert_eq!(
+        published(&mut rig, day(9, 2, 0)).0,
+        DemandReason::EntryNearCandidate
+    );
+
+    rig.reconcile(0, Vec::new(), day(9, 15, 0) + NS / 2);
+    let trigger = rig.tick(day(9, 15, 1));
+    assert_eq!(trigger.entries, 0, "a stale book refuses the entry");
+    assert!(
+        rig.strings("SELECT record_json FROM no_trade_record")
+            .iter()
+            .any(|row| row.contains("DATA_NOT_READY") && row.contains("quote")),
+        "the refusal names the quote"
+    );
+    assert_eq!(
+        published(&mut rig, day(9, 15, 2)),
+        (DemandReason::PendingEntry, Some(PRIORITY_SCENARIO_READY)),
+        "released to WATCH after a trigger: the entry is being decided"
+    );
+    assert_eq!(
+        published(&mut rig, day(9, 29, 0)).0,
+        DemandReason::PendingEntry,
+        "held for one M15 width after the move"
+    );
+    assert_eq!(
+        published(&mut rig, day(9, 30, 3)).0,
+        DemandReason::EntryNearCandidate,
+        "no move for a whole trigger bar: near again"
+    );
+}
+
 // ── refusal ─────────────────────────────────────────────────────────────────
 
 /// The host refuses a whole tick when the outbox cannot take its frames: the

@@ -943,18 +943,19 @@ fn contract_codes_and_ranks_are_stable() {
         [
             "OPEN_POSITION",
             "PENDING_ORDER",
+            "PENDING_ENTRY",
             "ENTRY_NEAR_CANDIDATE",
             "ON_DEMAND_UI"
         ]
     );
-    assert_eq!(DemandReason::ALL.map(DemandReason::rank), [1, 2, 3, 4]);
+    assert_eq!(DemandReason::ALL.map(DemandReason::rank), [1, 2, 3, 4, 5]);
     assert_eq!(
         DemandReason::ALL.map(DemandReason::is_trading),
-        [true, true, true, false]
+        [true, true, true, true, false]
     );
     assert_eq!(
         DemandReason::ALL.map(DemandReason::is_protective),
-        [true, true, false, false]
+        [true, true, false, false, false]
     );
     assert_eq!(
         DemandReason::from_code("ON_DEMAND_UI").expect("known code"),
@@ -1271,14 +1272,17 @@ fn snapshots_carry_their_id_scheme_and_refuse_the_other_one() {
     }
 
     // The version moved with the field: a v2 snapshot cannot be reinterpreted
-    // as a v3 one that merely forgot to say which ids it holds.
-    assert_eq!(stock_feed::alloc::SNAPSHOT_VERSION, 3);
-    let mut wire: serde_json::Value = serde_json::from_slice(&raw_bytes).expect("valid json");
-    wire["version"] = serde_json::json!(2);
-    assert!(matches!(
-        Allocator::restore(&serde_json::to_vec(&wire).expect("serializable")),
-        Err(FeedError::AllocatorStateCorrupt(_))
-    ));
+    // as a v3 one that merely forgot to say which ids it holds — nor a v3 one,
+    // whose ranks 3 and 4 name other reasons since PENDING_ENTRY, as a v4.
+    assert_eq!(stock_feed::alloc::SNAPSHOT_VERSION, 4);
+    for old in [2, 3] {
+        let mut wire: serde_json::Value = serde_json::from_slice(&raw_bytes).expect("valid json");
+        wire["version"] = serde_json::json!(old);
+        assert!(matches!(
+            Allocator::restore(&serde_json::to_vec(&wire).expect("serializable")),
+            Err(FeedError::AllocatorStateCorrupt(_))
+        ));
+    }
     // And an unknown scheme name is not a default.
     let mut wire: serde_json::Value = serde_json::from_slice(&raw_bytes).expect("valid json");
     wire["id_scheme"] = serde_json::json!("opaque");
@@ -1380,4 +1384,112 @@ fn urgency_orders_a_rank_and_hysteresis_keeps_the_incumbent() {
         )
         .expect("allocation");
     assert_eq!(subscribed(&cycle)[0], "P");
+}
+
+/// A pending entry (`PENDING_ENTRY`) takes the slots left after the open
+/// positions and the working orders, ahead of every candidate merely near its
+/// trigger whatever their urgencies: a near candidate holding a slot is
+/// pushed out under limit pressure and degraded, the pending entries rank
+/// among themselves by urgency, the one that does not fit is refused
+/// `LIMIT_EXCEEDED` — never a capacity breach, since no capital is at risk —
+/// and no desk claim is granted in that cycle.
+#[test]
+fn a_pending_entry_ranks_after_protective_claims_and_before_near_candidates() {
+    let pending = |symbol: &str, at: i64, urgency: u64| Demand {
+        urgency,
+        ..demand(symbol, DemandReason::PendingEntry, Some("S04"), at)
+    };
+    let mut alloc = Allocator::new(3, COOLDOWN_NS)
+        .expect("allocator")
+        .with_hysteresis(50);
+    let first = alloc
+        .allocate(
+            &[
+                urgent("N", 0, 0),
+                demand("P", DemandReason::OpenPosition, Some("S04"), 5),
+            ],
+            10,
+        )
+        .expect("allocation");
+    assert_eq!(subscribed(&first), ["P", "N"]);
+
+    let cycle = alloc
+        .allocate(
+            &[
+                urgent("N", 0, 0),
+                demand("P", DemandReason::OpenPosition, Some("S04"), 5),
+                demand("O", DemandReason::PendingOrder, Some("S04"), 6),
+                pending("E1", 1, 300),
+                pending("E2", 2, 10),
+                demand("UI", DemandReason::OnDemandUi, None, 0),
+            ],
+            20,
+        )
+        .expect("allocation");
+    assert_eq!(subscribed(&cycle), ["P", "O", "E2"]);
+    assert_eq!(
+        rejected(&cycle),
+        [
+            ("E1".to_string(), RejectReason::LimitExceeded),
+            ("N".to_string(), RejectReason::LimitExceeded),
+            ("UI".to_string(), RejectReason::LimitReservedForTrading),
+        ]
+    );
+    assert_eq!(
+        evicted(&cycle),
+        [("N".to_string(), EvictReason::LimitPressure)]
+    );
+    assert_eq!(degraded(&cycle), ["E1", "N"]);
+    assert_eq!(
+        cycle.capacity_breach, None,
+        "a pending entry is not capital at risk"
+    );
+    assert_eq!(
+        cycle.subscribed[2].reasons,
+        [DemandReason::PendingEntry],
+        "the slot says why it is held"
+    );
+}
+
+/// A near candidate evicted under contention is cooled against its own rank;
+/// becoming a pending entry is a promotion to a stronger rank, which the
+/// cooldown never holds back — the candidate whose entry is being decided
+/// gets the slot at once instead of waiting out a hold-off it earned as a
+/// mere neighbour of its trigger.
+#[test]
+fn a_promotion_to_pending_entry_is_not_held_by_a_near_candidate_cooldown() {
+    let mut alloc = Allocator::new(1, 1_000_000).expect("allocator");
+    let cycle = alloc
+        .allocate(&[urgent("A", 0, 10)], 10)
+        .expect("allocation");
+    assert_eq!(subscribed(&cycle), ["A"]);
+    // "B" is nearer and takes the slot; "A" is evicted and cooled at rank 4.
+    let cycle = alloc
+        .allocate(&[urgent("A", 0, 900), urgent("B", 0, 10)], 20)
+        .expect("allocation");
+    assert_eq!(subscribed(&cycle), ["B"]);
+    assert!(alloc.cooldown_until(&id("A")).is_some());
+    // Still near: the cooldown holds it out under contention.
+    let cycle = alloc
+        .allocate(&[urgent("A", 0, 0), urgent("B", 0, 10)], 30)
+        .expect("allocation");
+    assert_eq!(
+        rejected(&cycle),
+        [("A".to_string(), RejectReason::Cooldown)]
+    );
+    // Armed: promoted to PENDING_ENTRY, it takes the slot inside the cooldown.
+    let cycle = alloc
+        .allocate(
+            &[
+                Demand {
+                    urgency: 0,
+                    ..demand("A", DemandReason::PendingEntry, Some("S04"), 0)
+                },
+                urgent("B", 0, 10),
+            ],
+            40,
+        )
+        .expect("allocation");
+    assert_eq!(subscribed(&cycle), ["A"]);
+    assert_eq!(alloc.cooldown_until(&id("A")), None);
 }

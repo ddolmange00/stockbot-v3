@@ -19,9 +19,14 @@
 //!
 //! Rules it enforces, all from IN-0065:
 //!
-//! * priority is `OPEN_POSITION > PENDING_ORDER > ENTRY_NEAR_CANDIDATE >
-//!   ON_DEMAND_UI` — the temperature model of `ARCHITECTURE.md` §6, where HOT
-//!   means held, order-pending or near an entry threshold;
+//! * priority is `OPEN_POSITION > PENDING_ORDER > PENDING_ENTRY >
+//!   ENTRY_NEAR_CANDIDATE > ON_DEMAND_UI` — the temperature model of
+//!   `ARCHITECTURE.md` §6, where HOT means held, order-pending or near an
+//!   entry threshold, with the candidates whose entry the runner is deciding
+//!   now (`PENDING_ENTRY`: armed, triggered, or recently stepped through an
+//!   arm or a trigger — `stock_host::composition::hot_set`) ahead of the ones
+//!   merely near it, because the planner sizes an entry only on a book at
+//!   most `quote_max_age_ns` old;
 //! * several strategies wanting the same instrument share **one** subscription;
 //!   the holders are the union and the priority is the strongest claim;
 //! * ordering is `(rank, cooldown, urgency, requested_at_ns, instrument_id)`,
@@ -83,8 +88,11 @@ pub const KIS_WS_SUBSCRIPTION_CAP_DEFAULT: usize = 40;
 /// against a subscription cap and cannot be reinterpreted. `3` adds
 /// [`IdScheme`]: a held subscription is keyed by an instrument id, and the same
 /// string means a different security under the other spelling, so a snapshot
-/// that does not say which scheme it holds cannot be restored at all.
-pub const SNAPSHOT_VERSION: u16 = 3;
+/// that does not say which scheme it holds cannot be restored at all. `4`
+/// inserts [`DemandReason::PendingEntry`] at rank 3: `ENTRY_NEAR_CANDIDATE`
+/// and `ON_DEMAND_UI` moved to ranks 4 and 5, so a v3 cooldown's
+/// `evicted_rank` would be read as another reason.
+pub const SNAPSHOT_VERSION: u16 = 4;
 
 feed_enum! {
     /// Why something wants an instrument streamed HOT. Declaration order is
@@ -94,6 +102,12 @@ feed_enum! {
         OpenPosition => "OPEN_POSITION",
         /// A working order is waiting for a fill.
         PendingOrder => "PENDING_ORDER",
+        /// A candidate whose entry the runner is deciding now: armed, at its
+        /// trigger, or recently stepped through an arm or a trigger. The
+        /// planner sizes its entry only on a fresh book, so it outranks every
+        /// candidate merely near its trigger. Not protective: no capital is at
+        /// risk yet, so it is cooled and evicted like any candidate.
+        PendingEntry => "PENDING_ENTRY",
         /// A candidate sits close enough to its trigger to need tick detail.
         EntryNearCandidate => "ENTRY_NEAR_CANDIDATE",
         /// A human opened the instrument on the desk (`ON-DEMAND HOT`).
@@ -107,8 +121,9 @@ impl DemandReason {
         match self {
             DemandReason::OpenPosition => 1,
             DemandReason::PendingOrder => 2,
-            DemandReason::EntryNearCandidate => 3,
-            DemandReason::OnDemandUi => 4,
+            DemandReason::PendingEntry => 3,
+            DemandReason::EntryNearCandidate => 4,
+            DemandReason::OnDemandUi => 5,
         }
     }
 

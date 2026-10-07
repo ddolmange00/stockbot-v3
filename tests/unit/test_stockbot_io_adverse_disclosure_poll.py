@@ -102,6 +102,11 @@ def argv(tmp: Path, hd: Path, *extra: str) -> list[str]:
 def test_targets_are_risk_holding_claims(tmp_path: Path) -> None:
     doc = json.loads(hot_demand(tmp_path / "hd.json", RUN).read_text(encoding="utf-8"))
     assert job.targets_of([doc], "KR") == ["000660", "005930"]
+    # A ready candidate whose entry is being decided keeps its A11 poll under its own reason.
+    doc["entries"].append({"market": "KR", "instrument_id": "068270", "reason": "PENDING_ENTRY",
+                           "strategy_id": "S04_SWING_BREAKOUT", "requested_at_ns": 1, "priority": 1})
+    assert job.targets_of([doc], "KR") == ["000660", "005930", "068270"]
+    doc["entries"].pop()
     assert job.targets_of([doc], "US") == ["AAPL"]
     with pytest.raises(ValueError):
         job.targets_of([{"schema": "other"}], "KR")

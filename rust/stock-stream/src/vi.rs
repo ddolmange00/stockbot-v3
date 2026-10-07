@@ -3,6 +3,7 @@
 //!
 //! ```text
 //!  hot_demand.v1 (runtime) ─▶ collector: vi_targets ── KR OPEN_POSITION · PENDING_ORDER ·
+//!                                                       PENDING_ENTRY ·
 //!                                                       ENTRY_NEAR_CANDIDATE (scenario ready)
 //!                                 │ watch
 //!                                 ▼
@@ -71,7 +72,8 @@
 //!
 //! [`vi_targets`]: the KR claims of the runner's `hot_demand.v1` that can take
 //! new risk or hold it — `OPEN_POSITION` (a lot: its ⑥.5 adds and ladder
-//! legs), `PENDING_ORDER` (an entry working or about to), and
+//! legs), `PENDING_ORDER` (an entry working or about to), `PENDING_ENTRY` (a
+//! ready candidate whose entry is being decided), and
 //! `ENTRY_NEAR_CANDIDATE` whose scenario is ready (`PRIORITY_SCENARIO_READY`:
 //! armed or waiting for its trigger — the only candidates that can trigger or
 //! be offered a starter). An observing candidate cannot enter, and a desk or
@@ -510,7 +512,11 @@ pub fn vi_targets(market: MarketId, demands: &[Demand], desk: &[usize]) -> Vec<S
         .filter(|(index, _)| !desk.contains(index))
         .map(|(_, demand)| demand)
         .filter(|demand| match demand.reason {
-            DemandReason::OpenPosition | DemandReason::PendingOrder => true,
+            // A pending entry is a ready candidate whose entry is being
+            // decided: the claim the X-3 hold is read for first.
+            DemandReason::OpenPosition
+            | DemandReason::PendingOrder
+            | DemandReason::PendingEntry => true,
             // `HotDemandEntry::urgency`: the readiness tier is the high word.
             DemandReason::EntryNearCandidate => {
                 demand.urgency >> 32 == u64::from(PRIORITY_SCENARIO_READY)
