@@ -1181,6 +1181,9 @@ pub struct BackfillReport {
     /// refused row") — each stated refused to the store
     /// ([`BarStore::refuse_session`]), in month then row order.
     pub refused: Vec<RefusedRow>,
+    /// Rows of a cut lane before its `valid_from` (`stock_lake::lane_cuts`, DAT-30): another
+    /// security's bars under the ticker — not in the holder's history, never admitted.
+    pub lane_cut_rows: usize,
 }
 
 impl BackfillReport {
@@ -1354,6 +1357,10 @@ impl LakeDailyBackfill {
         let mut off_open = OffOpenLabels::default();
         let mut sessions = SessionReport::default();
         let mut refused = Vec::new();
+        // The one reader of lane cuts (the analysis loader reads the same file).
+        let cuts = stock_lake::lane_cuts::LaneCuts::load(&history.root, market)
+            .map_err(SourceError::Contract)?;
+        let mut lane_cut_rows = 0;
         let daily_capability = CapabilityId(DAILY.to_string());
         let weekly_capability = CapabilityId(WEEKLY.to_string());
         let keeps_weeks = bars.capacity(Timeframe::W1).is_some();
@@ -1428,6 +1435,10 @@ impl LakeDailyBackfill {
                     )));
                 }
                 if date < history.from || date > history.to {
+                    continue;
+                }
+                if !cuts.admits(&row.instrument_id, row.ts_ns) {
+                    lane_cut_rows += 1;
                     continue;
                 }
                 read += 1;
@@ -1509,6 +1520,7 @@ impl LakeDailyBackfill {
             off_open,
             sessions,
             refused,
+            lane_cut_rows,
         })
     }
 }

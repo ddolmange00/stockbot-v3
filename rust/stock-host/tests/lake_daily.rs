@@ -2537,3 +2537,95 @@ fn a_newer_converting_revision_supersedes_a_refused_row_and_an_older_one_does_no
         DayStatus::Refused
     );
 }
+
+/// DAT-30 lane cuts: a lane whose bars before `valid_from` are another security's
+/// (`data/state/symbol_master/<market>_lane_cuts.csv`, `stock_lake::lane_cuts`) keeps
+/// only the holder's bars in the runner's history — never mixed; the uncut lane is
+/// untouched; a malformed cut file refuses the backfill.
+#[test]
+fn a_cut_lane_backfills_only_the_holders_bars() {
+    let scratch = Temp::new();
+    let root = scratch.root().join("data").join("lake").join("canonical");
+    fs::create_dir_all(&root).expect("lake root");
+    let mut writer = LakeWriter::new(&root, "fixture-cut");
+    let open = kr_open_days();
+    for (month, first, last) in [
+        ("2025-04", "2025-04-01", "2025-04-30"),
+        ("2025-05", "2025-05-01", "2025-05-31"),
+        ("2025-06", "2025-06-01", "2025-06-30"),
+    ] {
+        let mut rows = Vec::new();
+        for (k, day) in open
+            .range(date(first)..=date(last))
+            .map(|d| d.to_string())
+            .enumerate()
+        {
+            rows.push(kr_row(SAMSUNG, &day, 50_000 + 10 * k as i64, 1_000));
+            rows.push(kr_row(HYNIX, &day, 200_000 + 10 * k as i64, 1_000));
+        }
+        commit(
+            &mut writer,
+            &format!("market=KR/tf=D1/period={month}"),
+            rows,
+        );
+    }
+    let cut_file = scratch
+        .root()
+        .join("data/state/symbol_master/kr_lane_cuts.csv");
+    fs::create_dir_all(cut_file.parent().unwrap()).expect("state dir");
+    fs::write(
+        &cut_file,
+        format!("ticker,valid_from,reason\n{SAMSUNG},2025-05-15,fixture\n"),
+    )
+    .expect("cuts");
+
+    let doc = document(&ROUTES);
+    let truth = composition(&doc);
+    let backfill = LakeDailyBackfill::new(&boot(&doc), history(&root, "2025-04-15", "2025-06-10"))
+        .expect("a backfill");
+    let mut bars = store(&truth, false);
+    let report = backfill
+        .backfill(&mut bars, kst("2025-06-09", 20, 0))
+        .expect("backfilled");
+
+    let before: Vec<NaiveDate> = open
+        .range(date("2025-04-15")..date("2025-05-15"))
+        .copied()
+        .collect();
+    let after: Vec<NaiveDate> = open
+        .range(date("2025-05-15")..=date("2025-06-09"))
+        .copied()
+        .collect();
+    assert_eq!(
+        report.lane_cut_rows,
+        before.len(),
+        "the cut rows are counted"
+    );
+    assert_eq!(
+        bars.completed_len(SAMSUNG, Timeframe::D1),
+        after.len(),
+        "only the holder's sessions"
+    );
+    assert_eq!(
+        bars.completed_len(HYNIX, Timeframe::D1),
+        before.len() + after.len(),
+        "an uncut lane keeps all"
+    );
+    let first = bars
+        .bars(SAMSUNG, Timeframe::D1, after.len())
+        .expect("bars")[0]
+        .ts_ns();
+    assert!(
+        first >= kst("2025-05-15", 0, 0),
+        "no bar of the earlier security"
+    );
+
+    fs::write(&cut_file, "ticker,valid_from\nX,not-a-date\n").expect("bad cuts");
+    let mut fresh = store(&truth, false);
+    assert!(
+        backfill
+            .backfill(&mut fresh, kst("2025-06-09", 20, 0))
+            .is_err(),
+        "a malformed cut is refused"
+    );
+}

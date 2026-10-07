@@ -69,47 +69,15 @@ pub struct BarsLoad {
     pub rows: usize,
     /// What the one-bar-per-session rule dropped, over every month read.
     pub sessions: SessionReport,
-    /// Lane cuts applied (`ticker@valid_from`) and the bars they kept out ([`LANE_CUTS_REL`]).
+    /// Lane cuts applied (`ticker@valid_from`) and the bars they kept out ([`LaneCuts`]).
     pub lane_cuts: Vec<String>,
     /// Bars before a lane's `valid_from`, not loaded.
     pub lane_cut_bars: usize,
 }
 
-/// US lanes that join two securities under one ticker (`plan/DAT.md` DAT-30, lead 2026-10-07):
-/// `ticker,valid_from[,reason]` under the data root. A D1 lane holds a security's history under
-/// the label of its last bar; where the vendor's lane instead runs into another security's bars
-/// (an unexplained hand-over — Barnes Group → Barrick under `B`), the bars before `valid_from`
-/// are not this holder's and are not loaded. The lake rows are untouched — a read rule.
-pub const LANE_CUTS_REL: &str = "state/symbol_master/us_lane_cuts.csv";
-
-/// `ticker → valid_from` (UTC ns of 00:00 UTC of the date) from [`LANE_CUTS_REL`] next to the
-/// canonical lake `root` (`<data>/lake/canonical`); empty when the file is absent.
-pub fn lane_cuts(root: &Path) -> Result<HashMap<String, i64>> {
-    let Some(data_root) = root.parent().and_then(Path::parent) else {
-        return Ok(HashMap::new());
-    };
-    let path = data_root.join(LANE_CUTS_REL);
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(HashMap::new()),
-        Err(e) => return Err(crate::error::invalid(format!("{}: {e}", path.display()))),
-    };
-    let mut out = HashMap::new();
-    for line in text.lines().skip(1) {
-        let mut cols = line.split(',');
-        let (Some(ticker), Some(day)) = (cols.next(), cols.next()) else {
-            continue;
-        };
-        let day = chrono::NaiveDate::parse_from_str(day.trim(), "%Y-%m-%d")
-            .map_err(|e| crate::error::invalid(format!("{}: {line:?}: {e}", path.display())))?;
-        let ns = day
-            .and_hms_opt(0, 0, 0)
-            .and_then(|t| t.and_utc().timestamp_nanos_opt())
-            .ok_or_else(|| crate::error::invalid(format!("{}: {line:?}", path.display())))?;
-        out.insert(ticker.trim().to_string(), ns);
-    }
-    Ok(out)
-}
+/// US lanes that join two securities under one ticker (`plan/DAT.md` DAT-30): read by the one
+/// shared reader, `stock_lake::lane_cuts` (the runner's backfill reads the same file).
+pub use stock_lake::lane_cuts::LaneCuts;
 
 /// `period=YYYY-MM` month partitions of the market's D1 directory, newest first.
 pub fn month_partitions(root: &Path, market: &str) -> Result<Vec<String>> {
@@ -220,43 +188,16 @@ pub fn load_d1(root: &Path, market: &str, max_months: usize) -> Result<BarsLoad>
         kept.shrink_to_fit();
         *series = kept;
     }
-    if market == "US" {
-        let cuts = lane_cuts(root)?;
-        let mut applied: Vec<String> = Vec::new();
-        for (ticker, from_ns) in &cuts {
+    if let Ok(market_id) = stock_domain::market::MarketId::from_code(market) {
+        let cuts = LaneCuts::load(root, market_id).map_err(crate::error::invalid)?;
+        for (ticker, from_ns) in cuts.iter() {
             if let Some(series) = load.series.get_mut(ticker) {
                 let before = series.len();
-                series.retain(|bar| bar.ts_ns >= *from_ns);
+                series.retain(|bar| cuts.admits(ticker, bar.ts_ns));
                 load.lane_cut_bars += before - series.len();
-                applied.push(format!("{ticker}@{from_ns}"));
+                load.lane_cuts.push(format!("{ticker}@{from_ns}"));
             }
         }
-        applied.sort();
-        load.lane_cuts = applied;
     }
     Ok(load)
-}
-
-#[cfg(test)]
-mod lane_cut_tests {
-    use super::*;
-
-    #[test]
-    fn lane_cuts_read_next_to_the_canonical_lake_and_absent_means_none() {
-        let base = std::env::temp_dir().join(format!("lane-cuts-{}", std::process::id()));
-        let lake = base.join("lake").join("canonical");
-        std::fs::create_dir_all(&lake).unwrap();
-        assert!(lane_cuts(&lake).unwrap().is_empty(), "no file: no cut");
-        let file = base.join(LANE_CUTS_REL);
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(&file, "ticker,valid_from,reason\nB,2025-05-09,gap 70d\n").unwrap();
-        let cuts = lane_cuts(&lake).unwrap();
-        assert_eq!(cuts.get("B"), Some(&1_746_748_800_000_000_000));
-        std::fs::write(&file, "ticker,valid_from\nB,not-a-date\n").unwrap();
-        assert!(
-            lane_cuts(&lake).is_err(),
-            "a malformed cut is an error, not ignored"
-        );
-        std::fs::remove_dir_all(&base).ok();
-    }
 }
