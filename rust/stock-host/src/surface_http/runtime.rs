@@ -2000,10 +2000,9 @@ fn account_model(
             data.insert(
                 "book_blank_reason".into(),
                 Value::String(
-                    scope
-                        .account_reason
-                        .clone()
-                        .unwrap_or_else(|| format!("{}을 읽지 못함", read::db_text(read::RUNTIME_DB))),
+                    scope.account_reason.clone().unwrap_or_else(|| {
+                        format!("{}을 읽지 못함", read::db_text(read::RUNTIME_DB))
+                    }),
                 ),
             );
         }
@@ -2030,12 +2029,9 @@ fn account_model(
             data.insert("fills".into(), Value::Null);
             data.insert(
                 "execution_blank_reason".into(),
-                Value::String(
-                    scope
-                        .account_reason
-                        .clone()
-                        .unwrap_or_else(|| format!("{}을 읽지 못함", read::db_text(read::EXECUTION_DB))),
-                ),
+                Value::String(scope.account_reason.clone().unwrap_or_else(|| {
+                    format!("{}을 읽지 못함", read::db_text(read::EXECUTION_DB))
+                })),
             );
         }
     }
@@ -2571,7 +2567,10 @@ fn named_read(
             .map(|d| {
                 format!(
                     "계좌를 찾지 못함 — {}",
-                    d.runtime.reason.as_deref().unwrap_or("러너 기록을 읽지 못함")
+                    d.runtime
+                        .reason
+                        .as_deref()
+                        .unwrap_or("러너 기록을 읽지 못함")
                 )
             })
             .collect();
