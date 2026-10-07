@@ -238,11 +238,15 @@
     P1 `c9ae3445`(stock-symbol SECURITY 계열 · 실제 gen-3 23,864 왕복 불변) · P2 `7ed8d769`(`stockbot_io.jobs.fetch_us_identity`, 재개 가능,
     13 초, env 파일만) · P3 `6495864c`(`stock-migrate symbols us-history`, 드라이런 기본·승인 파일로 적용, 보고서 ①~④·sha256).
     실측 규칙: `delisted_utc` = 거래 안 된 첫날(레인 마지막 봉 +1~3 영업일, 0·음수 없음) → 그 날 00:00 ET 에서 끝.
-  - **소비자 단계(승격 뒤, 명시 변경)**: **D1 레인은 과거 전체를 오늘의 티커로 쥔다**(XYZ·META·FISV 첫 봉 2016-09) → 레인 라벨은 레인의 마지막 봉
+  - **소비자 단계(승격 전에, 명시 변경)**: **D1 레인은 과거 전체를 오늘의 티커로 쥔다**(XYZ·META·FISV 첫 봉 2016-09) → 레인 라벨은 레인의 마지막 봉
     시점에 해석한다. `price_basis`(마지막 봉 — 이미 맞음)·`tag_edge`(원장 안 씀) 무관. `setup_events` = 사건 세션 먼저 해석 → 컷오프(≈ 마지막 봉)
     해석으로 바꾸고 `LEDGER_RULE` 올림(과거 사건 id 가 바뀔 수 있음). `sec_events` = 오늘의 티커 배열을 과거 공시에 씀 → 공시 시각의 CIK
     (`SEC_CIK` 별칭, provider `sec`)로 해석, 티커는 주식 종류 구분에만. `ticker_resolution`(Massive·Tiingo 기업행위) = 원천이 그 시점 티커를 찍는지
     기존 행으로 실측한 뒤 결정. `symbols history`/`listing-dates` US 거부 해제는 백필·대조 뒤 별도.
+  - **순서(리드 10-07)**: 소비자가 옛 규칙인 채 이력이 승격되면 그 사이 실행이 앞 보유자 id 를 `id_at_event = true` 로 말없이 쓴다 →
+    ① 소비자 수정(`setup_events` 컷오프 해석 + `LEDGER_RULE` 올림 · `sec_events` CIK 해석 · `ticker_resolution` 은 기업행위 행 실측 뒤)
+    ② 스테이징으로 새 규칙 시험 ③ `c9ae3445` + P3 + 소비자 수정을 한 릴리스로 ④ 설치 ⑤ 같은 sha 로 승격 ⑥ 새 `LEDGER_RULE` 로 `setup_events`
+    재생성(새 스냅샷, 옛 것은 이력에 남김). 옛 규칙 행과 새 규칙 행을 같은 계열로 섞어 기저율을 쌓지 않는지 코드로 확인.
   - 다음 순서(리드 2026-10-06): DAT-30 US 종목 마스터 과거 이력(PIT — 과거 사건이 그 날짜로 해석되게) → DAT-31 KR·US 과거 상장주식수·시가총액.
 
 ### SB-6 분기·TTM·현금흐름 연구 연결 (10-01, DAT-11·22 / UI §19)
