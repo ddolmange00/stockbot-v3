@@ -1,12 +1,15 @@
 <script lang="ts">
   /**
-   * 종목 요약(종합 탭 맨 위) — 결론 먼저: 추세 · 가격 위치 · 밸류에이션 · 수익성·안정성 · 성장 · 수급(국장) · 핵심 레벨 · 일정을
-   * 핵심 수치가 든 짧은 행으로. 문장을 지어내지 않는다 — 행마다 생산자 값과 그 판정(`metric_evaluations.v1`)을 옮기고,
-   * 차트 값(이동평균 대비 · 52주 위치 · 스윙 지지/저항)은 서버 차트 겹침 값 그대로다. 값이 없는 행은 흐린 짧은 사유(툴팁 전문).
+   * 지표 판정(종목분석 머리) — 지표 요약과 지표 판정을 한 목록으로(2026-10-08 대표님 "지표 요약을 지표판정에 녹이고"):
+   * 추세 · 가격 위치 · 밸류에이션 · 수익성·안정성 · 성장 · 수급(국장) · 일정 · 그 밖의 지표를 핵심 수치가 든 짧은 행으로.
+   * 문장을 지어내지 않는다 — 행마다 생산자 값과 그 판정(`metric_evaluations.v1`)을 옮기고, 차트 값(이동평균 대비 · 252세션 위치)은
+   * 서버 차트 겹침 값 그대로다. 핵심 레벨은 글로 적지 않고 차트 위 선으로만 그린다(같은 날 대표님 "글로 적어봤자 눈에 안 들어와").
+   * 값이 없는 행은 흐린 짧은 사유(툴팁 전문).
    */
   import type { ChartData, MetricEvaluation, OverviewBody } from '../../data/instrument';
   import { say } from '../../glossary';
   import { tip } from '../../shell/tooltip.svelte';
+  import SourceNote from './SourceNote.svelte';
   import Verdict from './Verdict.svelte';
   import { field, kstShort, metricValueText, numberText, priceText, signedPct } from './view';
 
@@ -15,7 +18,6 @@
   const ov = $derived(chart?.tf === 'D1' ? chart.overlays : null);
   const evals = $derived(body?.metric_evaluations ?? null);
   const metric = (key: string): MetricEvaluation | null => evals?.metrics.find((m) => m.metric === key) ?? null;
-  const tech = $derived(body?.technicals.value ?? null);
   const drawdown = $derived(field(body?.derived.value ?? null, 'drawdown'));
   const iv = $derived(body?.investor_latest ?? null);
   const earnings = $derived(body?.upcoming_earnings?.value ?? null);
@@ -23,6 +25,9 @@
 
   const qty = (v: number | null) => (v === null ? '—' : `${v > 0 ? '+' : v < 0 ? '−' : ''}${numberText(Math.abs(v))}`);
   const HOUR: Record<string, string> = { bmo: '장 시작 전', amc: '장 마감 뒤', dmh: '장중' };
+  /** 위 행들이 이미 보이는 지표 — 나머지(시가총액 · 매출총이익률 · 유동비율 · 이자보상배율 · 변동성 · 새 지표)는 "그 밖의 지표" 행. */
+  const SHOWN = new Set(['per', 'pbr', 'roa_pct', 'operating_margin_pct', 'debt_ratio_pct', 'piotroski_f_score', 'revenue_yoy_pct', 'drawdown_from_close_pct']);
+  const others = $derived((evals?.metrics ?? []).filter((m) => !SHOWN.has(m.metric)).map((m) => [m.metric, null] as [string, string | null]));
 </script>
 
 {#snippet metricCell(key: string, label: string | null = null)}
@@ -120,24 +125,6 @@
   {/if}
 
   <div class="row">
-    <dt>핵심 레벨</dt>
-    <dd>
-      {#if ov?.swings}
-        {@const sw = ov.swings}
-        <span class="fact" use:tip={sw.support_blank_reason}><span class="k">지지(스윙 저점)</span><b class="tnum">{priceText(sw.support)}</b></span>
-        <span class="fact" use:tip={sw.resistance_blank_reason}><span class="k">저항(스윙 고점)</span><b class="tnum">{priceText(sw.resistance)}</b></span>
-      {/if}
-      {#if field(tech, 'vp_poc') !== null}
-        <span class="fact" use:tip={`거래량 가치 영역 ${numberText(field(tech, 'vp_val'))} ~ ${numberText(field(tech, 'vp_vah'))} · 종목분석 기술지표`}><span class="k">거래 집중 가격</span><b class="tnum">{numberText(field(tech, 'vp_poc'))}</b></span>
-      {/if}
-      {#if field(tech, 'supply_zone_lo') !== null}
-        <span class="fact" use:tip={`매물대 강도 ${numberText(field(tech, 'supply_zone_strength'))} · 종목분석 기술지표`}><span class="k">위 매물대</span><b class="tnum">{numberText(field(tech, 'supply_zone_lo'))} ~ {numberText(field(tech, 'supply_zone_hi'))}</b></span>
-      {/if}
-      {#if !ov?.swings && field(tech, 'vp_poc') === null}<span class="dim">레벨 값 없음</span>{/if}
-    </dd>
-  </div>
-
-  <div class="row">
     <dt>일정</dt>
     <dd>
       {#if earnings && field(earnings, 'event_date') !== null}
@@ -152,9 +139,36 @@
       {/if}
     </dd>
   </div>
+
+  {#if others.length}
+    <div class="row">
+      <dt>그 밖의 지표</dt>
+      <dd>{@render metricRow(others)}</dd>
+    </div>
+  {/if}
 </dl>
+{#if evals}
+  <p class="src">
+    <SourceNote
+      lines={[
+        evals.rule_version ? `판정 규칙 ${evals.rule_version}` : null,
+        evals.as_of ? `기준 ${kstShort(evals.as_of)}` : null,
+        evals.universe_count !== null ? `비교 모집단 = 같은 시장 분석 종목 ${evals.universe_count}개` : null,
+        '위치 = 비교군 안 값의 크기(백분위 67 이상 높음 · 33 이하 낮음) · 판정 = 지표별 방향 규칙(생산자)',
+      ]}
+    />
+  </p>
+{:else if gapOf('metric_evaluations')}
+  <p class="src">지표 판정 블록 없음 — {gapOf('metric_evaluations')}</p>
+{/if}
 
 <style>
+  .src {
+    margin: 6px 0 0;
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
   .sum {
     display: grid;
     min-width: 0;

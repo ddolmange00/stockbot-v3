@@ -3,6 +3,7 @@
    * 페이지 틀 — 제목(굵기 700 한 곳) · 서브탭 줄. 루트에 성능 게이트 훅 data-page · data-subtab.
    * 페이지 질문 같은 표어는 싣지 않는다(2026-09-27 대표님 — 그 자리는 시장 정보에 쓴다).
    * 서브탭은 주소가 있는 화면 이동이므로 탭 위젯이 아니라 링크 목록(aria-current)이다.
+   * `above` = 서브탭 줄 위에 늘 보이는 머리(종목분석: 종목 요약 · 차트 · AI 해석 — 2026-10-08 대표님 "자세한 정보 탭은 AI 해석 밑에").
    */
   import type { Snippet } from 'svelte';
   import { pageDef, type PageId } from '../nav';
@@ -13,6 +14,7 @@
     tab,
     tabHref,
     lead,
+    above,
     children,
   }: {
     page: PageId;
@@ -21,6 +23,8 @@
     tabHref: (tab: string) => string | null;
     /** 제목 줄 오른쪽/아래에 붙는 페이지별 머리(종목 이름 등). */
     lead?: Snippet;
+    /** 서브탭 줄 위에 늘 보이는 구획 — 탭을 바꿔도 그대로다. */
+    above?: Snippet;
     children: Snippet;
   } = $props();
 
@@ -33,7 +37,8 @@
       <h1 id="page-title" tabindex="-1">{def.label}</h1>
     </div>
     {#if lead}{@render lead()}{/if}
-    <nav class="tabs" aria-label="{def.label} 서브탭">
+    {#if above}<div class="above">{@render above()}</div>{/if}
+    <nav class="tabs" class:below={!!above} aria-label="{def.label} 서브탭">
       <ul>
         {#each def.tabs as t (t.id)}
           {@const href = tabHref(t.id)}
@@ -87,6 +92,16 @@
     border-radius: var(--r-chip);
   }
 
+
+  .above {
+    min-width: 0;
+    margin-top: var(--sp-8);
+  }
+
+  /* 머리 아래로 내려온 서브탭 줄은 구획 사이 여백을 더 둔다. */
+  .tabs.below {
+    margin-top: var(--sp-16);
+  }
 
   .tabs {
     display: flex;

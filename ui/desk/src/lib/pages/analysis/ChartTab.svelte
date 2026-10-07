@@ -26,6 +26,7 @@
     ontf,
     bot,
     onchartretry,
+    withChart = true,
   }: {
     market: 'KR' | 'US';
     symbol: string;
@@ -38,6 +39,8 @@
     ontf: (tf: ChartTf) => void;
     bot: BotEnvelope | null;
     onchartretry: () => void;
+    /** false = 머리의 차트가 이미 보이는 자리(종목분석 서브탭 줄 아래) — 기술지표 표 · 공시 핀만. */
+    withChart?: boolean;
   } = $props();
 
   // 지금 계획의 선·자리 상자(서버 좌표) — 종합 탭과 같은 계획(30초 안이면 받은 값을 다시 쓴다).
@@ -86,9 +89,11 @@
 </script>
 
 <div class="stack">
-  <Section id="ch" title="차트 작업면">
-    <ChartPanel env={chart} error={chartError} pending={chartPending} since={chartSince} {levels} {planZones} {runnerZone} {marks} {tf} {ontf} height={540} onretry={onchartretry} onmark={openEvent} />
-  </Section>
+  {#if withChart}
+    <Section id="ch" title="차트 작업면">
+      <ChartPanel env={chart} error={chartError} pending={chartPending} since={chartSince} {levels} {planZones} {runnerZone} {marks} {tf} {ontf} height={540} onretry={onchartretry} onmark={openEvent} />
+    </Section>
+  {/if}
 
   <div class="cols">
     <Section id="tech" title="기술지표">

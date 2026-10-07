@@ -25,7 +25,6 @@
   import ObservedTags from './ObservedTags.svelte';
   import OrderBookPanel from './OrderBookPanel.svelte';
   import SelectionQuality from './SelectionQuality.svelte';
-  import MetricsPanel from './MetricsPanel.svelte';
   import OutlookPanel from './OutlookPanel.svelte';
   import PlanBlock from './PlanBlock.svelte';
   import { PlanTracker } from './plan.svelte';
@@ -35,8 +34,7 @@
   import SummaryPanel from './SummaryPanel.svelte';
   import SkFeed from '../../widgets/skeleton/SkFeed.svelte';
   import SkKeyValues from '../../widgets/skeleton/SkKeyValues.svelte';
-  import SkLines from '../../widgets/skeleton/SkLines.svelte';
-  import { field, levelsOf, numberText, priceText, slotOfLevel } from './view';
+  import { field, levelsOf, numberText, slotOfLevel } from './view';
 
   let {
     market,
@@ -58,6 +56,7 @@
     financials = null,
     live = null,
     onchartretry,
+    part = 'head',
   }: {
     market: 'KR' | 'US';
     symbol: string;
@@ -84,9 +83,11 @@
     /** 이 종목의 실시간 값(다른 종목이면 null) — 호가. */
     live?: LiveMessage | null;
     onchartretry: () => void;
+    /** head = 서브탭 줄 위에 늘 보이는 머리(종목 요약 · 지표 판정 · 차트 · AI 해석 · 호가 · 시나리오), rest = 종합 탭 본문. */
+    part?: 'head' | 'rest';
   } = $props();
 
-  const SUMMARY_ROWS = ['추세', '가격 위치', '밸류에이션', '수익성 · 안정성', '성장', '수급', '핵심 레벨', '일정'];
+  const SUMMARY_ROWS = ['추세', '가격 위치', '밸류에이션', '수익성 · 안정성', '성장', '수급', '일정'];
 
   const b = $derived(bot?.data ?? null);
   const cards = $derived(b?.scenario_cards ?? []);
@@ -103,30 +104,48 @@
   let activeSlot = $state<string | null>(null);
 
   const daily = $derived(dailyEnv?.data.tf === 'D1' ? dailyEnv.data : null);
-  const ov = $derived(daily?.overlays ?? null);
   const tech = $derived(body?.technicals.value ?? null);
+  // 핵심 레벨은 글이 아니라 차트 위 선(2026-10-08 대표님) — 분석 정본 기술지표가 낸 값만, 없는 값은 그리지 않는다.
+  // 스윙 지지·저항과 252세션 고저는 차트 겹침(서버 overlays)이 이미 그린다.
+  const refLevels = $derived.by(() => {
+    const out: { key: string; price: string; label: string; tone: 'ref' }[] = [];
+    const add = (k: string, label: string) => {
+      const v = field(tech, k);
+      if (typeof v === 'number' && Number.isFinite(v)) out.push({ key: `ref:${k}`, price: String(v), label: `${label} ${numberText(v)}`, tone: 'ref' });
+    };
+    add('vp_poc', '거래 집중');
+    add('vp_vah', '가치 영역 위');
+    add('vp_val', '가치 영역 아래');
+    add('supply_zone_hi', '위 매물대 위');
+    add('supply_zone_lo', '위 매물대 아래');
+    add('prior_high', '전일 고가');
+    add('prior_low', '전일 저가');
+    return out;
+  });
+  const chartLevels = $derived(mergeLevels(levels, refLevels));
   const candidateSource = $derived(field(body?.snapshot.value, 'candidate_source'));
   const inputCandidateId = $derived(field(candidateSource, 'candidate_id'));
   const inputCandidateCutoff = $derived(field(candidateSource, 'candidate_pit_cutoff'));
-  const metricGap = $derived(body?.gaps.find((g) => g.field === 'metric_evaluations')?.reason ?? null);
 
   function openEvent(id: string) {
     overlays.open('modal', { type: 'instrumentEvent', market, symbol, id });
   }
 </script>
 
-<div class="ov">
-  <div class="main">
+{#if part === 'head'}
+  <div class="ov">
+    <div class="main">
     <Section id="summary" title="종목 요약">
       <PlanBlock plan={planData} error={plan.error} pending={plan.pending} since={plan.since} onretry={() => plan.retry()} />
-      <OutlookPanel {market} {symbol} />
-      <h3 class="sub">지표 요약 <span class="dim">— 값과 판정(섹터·자기 이력 대비)</span></h3>
       {#if body}
-        <SummaryPanel {market} {body} chart={daily} />
         {#if typeof inputCandidateId === 'string'}
           <p class="line">후보 입력 {inputCandidateId} · 후보 기준 시각 {typeof inputCandidateCutoff === 'string' ? kstStamp(inputCandidateCutoff, now.minute) : '시각 미확인'} · 이후 분석과 당시 선정 판단을 구분</p>
         {/if}
-      {:else if headPending}
+      {/if}
+    </Section>
+
+    <Section id="metrics" title="지표 판정">
+      {#if !body && headPending}
         <SkKeyValues labels={SUMMARY_ROWS} label="1단 분석" since={headSince} />
       {:else}
         <SummaryPanel {market} {body} chart={daily} />
@@ -139,7 +158,7 @@
         error={chartError}
         pending={chartPending}
         since={chartSince}
-        {levels}
+        levels={chartLevels}
         {planZones}
         {runnerZone}
         {marks}
@@ -152,6 +171,32 @@
       />
     </Section>
 
+    <Section id="outlook" title="AI 종목 해석">
+      <OutlookPanel {market} {symbol} />
+    </Section>
+    </div>
+
+    <aside class="side">
+    <Section id="orderbook" title="호가">
+      <OrderBookPanel {live} />
+    </Section>
+
+    <Section id="scenario" title="시나리오">
+      {#if b && cards.length}
+        {#each cards as card (card.slot)}
+          <ScenarioCard {card} gaps={b.gaps} active={activeSlot === card.slot} />
+        {/each}
+        {#if b.scenario_cards_total_count > cards.length}<p class="dim">러너 시나리오 {b.scenario_cards_total_count}건 중 {cards.length}건 — 나머지는 시나리오 탭</p>{/if}
+      {:else}
+        {#if b}<p class="dim" use:tip={b.scenario_blank_reason}>러너 시나리오 없음{b.tracked === false ? ' — 러너 유니버스 밖' : ''}</p>{/if}
+        <ScenarioOnDemand {market} {symbol} />
+      {/if}
+    </Section>
+    </aside>
+  </div>
+{:else}
+  <div class="ov">
+    <div class="main">
     <Section id="filings" title="최근 공시" action={{ href: newsHref, label: body && body.disclosure_total > body.latest_disclosures.length ? `전체 ${body.disclosure_total}건 →` : '공시·뉴스 →' }}>
       {#if body}
         <DisclosureList items={body.latest_disclosures} {market} {symbol} />
@@ -210,23 +255,9 @@
         {/if}
       </details>
     {/if}
-  </div>
+    </div>
 
-  <aside class="side">
-    <Section id="orderbook" title="호가">
-      <OrderBookPanel {live} />
-    </Section>
-
-    <Section id="metrics" title="지표 판정">
-      {#if body}
-        <MetricsPanel evals={body.metric_evaluations} gap={metricGap} />
-      {:else if headPending}
-        <SkLines lines={8} since={headSince} />
-      {:else}
-        <p class="dim">분석 없음</p>
-      {/if}
-    </Section>
-
+    <aside class="side">
     {#if body}
       <ObservedTags block={body.observed_tags} />
     {/if}
@@ -235,63 +266,18 @@
       <SelectionQuality block={financials.selection_quality} />
     {/if}
 
-    <Section id="levels" title="핵심 레벨">
-      {#if !daily && (chartPending || headPending)}
-        <SkKeyValues labels={['저항', '지지', '52주 고가', '52주 저가', '거래 집중 가격']} since={chartSince ?? headSince} />
-      {:else}
-      <dl class="read">
-        {#if ov?.swings}
-          <div><dt>저항 · 가장 가까운 스윙 고점</dt><dd class="tnum" use:tip={ov.swings.resistance_blank_reason}>{priceText(ov.swings.resistance)}</dd></div>
-          <div><dt>지지 · 가장 가까운 스윙 저점</dt><dd class="tnum" use:tip={ov.swings.support_blank_reason}>{priceText(ov.swings.support)}</dd></div>
-        {/if}
-        {#if ov?.range_52w && ov.range_52w.high !== null}
-          <div><dt>252세션 고가</dt><dd class="tnum">{priceText(ov.range_52w.high)} <span class="dim">{ov.range_52w.high_date ?? ''}</span></dd></div>
-          <div><dt>252세션 저가</dt><dd class="tnum">{priceText(ov.range_52w.low)} <span class="dim">{ov.range_52w.low_date ?? ''}</span></dd></div>
-        {/if}
-        {#if field(tech, 'vp_poc') !== null}
-          <div><dt>거래 집중 가격</dt><dd class="tnum">{numberText(field(tech, 'vp_poc'))}</dd></div>
-          <div><dt>가치 영역(거래 70%)</dt><dd class="tnum">{numberText(field(tech, 'vp_val'))} ~ {numberText(field(tech, 'vp_vah'))}</dd></div>
-        {/if}
-        {#if field(tech, 'supply_zone_lo') !== null}
-          <div><dt>위 매물대</dt><dd class="tnum">{numberText(field(tech, 'supply_zone_lo'))} ~ {numberText(field(tech, 'supply_zone_hi'))}</dd></div>
-        {/if}
-        {#if field(tech, 'prior_high') !== null}
-          <div><dt>전일 고가 · 저가</dt><dd class="tnum">{numberText(field(tech, 'prior_high'))} · {numberText(field(tech, 'prior_low'))}</dd></div>
-        {/if}
-        {#each levels as l (l.key)}
-          <div><dt>러너 {l.label.split(' ').slice(0, -1).join(' ')}</dt><dd class="tnum">{priceText(l.price)}</dd></div>
-        {/each}
-      </dl>
-      {#if !ov?.swings && field(tech, 'vp_poc') === null && !levels.length}<p class="dim">레벨 값 없음</p>{/if}
-      {/if}
-      <p class="dim">
-        스윙·252세션 = lake 일봉{daily?.last_trade_date ? ` ${daily.last_trade_date}까지` : ''}{field(tech, 'vp_poc') !== null ? ' · 거래 집중·매물대 = 분석 정본 기술지표' : ''}
-      </p>
-    </Section>
-
-    <Section id="scenario" title="시나리오">
-      {#if b && cards.length}
-        {#each cards as card (card.slot)}
-          <ScenarioCard {card} gaps={b.gaps} active={activeSlot === card.slot} />
-        {/each}
-        {#if b.scenario_cards_total_count > cards.length}<p class="dim">러너 시나리오 {b.scenario_cards_total_count}건 중 {cards.length}건 — 나머지는 시나리오 탭</p>{/if}
-      {:else}
-        {#if b}<p class="dim" use:tip={b.scenario_blank_reason}>러너 시나리오 없음{b.tracked === false ? ' — 러너 유니버스 밖' : ''}</p>{/if}
-        <ScenarioOnDemand {market} {symbol} />
-      {/if}
-    </Section>
-
     {#if market === 'KR'}
       <Section id="flowdays" title="투자자 수급">
         <FlowDays daily={flow?.investor_daily ?? null} blank={flow?.investor_blank_reason ?? null} href={flowHref} />
       </Section>
     {/if}
-  </aside>
+    </aside>
 
   {#if market === 'US'}
     <p class="absent">이 시장에 없는 항목: 투자자별 수급(외국인·기관·개인 — 미국은 공개 원천 없음)</p>
   {/if}
-</div>
+  </div>
+{/if}
 
 <style>
   .ov {

@@ -92,7 +92,7 @@
     }
   });
   const intradayReq = $derived(
-    mkt && symbol && tf !== 'D1' && (tab === 'overview' || tab === 'chart') ? { kind: 'chart' as const, market: mkt, symbol, tf, ext: chartPrefs.ext } : null,
+    mkt && symbol && tf !== 'D1' ? { kind: 'chart' as const, market: mkt, symbol, tf, ext: chartPrefs.ext } : null,
   );
   // 이 종목을 보는 동안 수집기가 받아 온다(현재가·분봉·장외 세션) — 다른 종목이나 페이지를 떠나면 거둔다.
   $effect(() => {
@@ -287,14 +287,13 @@
     {/if}
   {/snippet}
 
-  {#if market && symbol && !valid}
-    <Blank reason="시장 {market} — 종목분석은 국장(KR)·미장(US)만(주소의 시장 값이 러너 어휘가 아님)" />
-  {:else if mkt && symbol}
-    {@const hs = head.state}
-    {#if tab === 'overview'}
+  {#snippet above()}
+    {#if mkt && symbol}
+      {@const hs = head.state}
       {#if hs.error && !hs.env}<ErrorState error={hs.error} pending={hs.pending} onretry={() => headReq && head.reload(headReq)} />{/if}
       {#if headData && !headData.content}<Blank reason={headData.blank_reason} />{/if}
       <OverviewTab
+        part="head"
         market={mkt}
         {symbol}
         body={overviewBody}
@@ -303,8 +302,37 @@
         chartError={panel.error}
         chartPending={panel.pending}
         chartSince={panel.since}
-        headPending={hs.pending}
-        headSince={hs.since}
+        headPending={head.state.pending}
+        headSince={head.state.since}
+        {tf}
+        ontf={(next) => (tf = next)}
+        bot={bot.state.env}
+        newsHref={analysisPath(mkt, symbol, 'news')}
+        flowHref={analysisPath(mkt, symbol, 'flow')}
+        flow={flowAuxBody}
+        financials={finAuxBody}
+        live={desk.live && desk.live.market === mkt && desk.live.symbol === symbol ? desk.live : null}
+        onchartretry={panelReload}
+      />
+    {/if}
+  {/snippet}
+
+  {#if market && symbol && !valid}
+    <Blank reason="시장 {market} — 종목분석은 국장(KR)·미장(US)만(주소의 시장 값이 러너 어휘가 아님)" />
+  {:else if mkt && symbol}
+    {#if tab === 'overview'}
+      <OverviewTab
+        part="rest"
+        market={mkt}
+        {symbol}
+        body={overviewBody}
+        chart={panel.env}
+        daily={chart.state.env}
+        chartError={panel.error}
+        chartPending={panel.pending}
+        chartSince={panel.since}
+        headPending={head.state.pending}
+        headSince={head.state.since}
         {tf}
         ontf={(next) => (tf = next)}
         bot={bot.state.env}
@@ -317,6 +345,7 @@
       />
     {:else if tab === 'chart'}
       <ChartTab
+        withChart={false}
         market={mkt}
         {symbol}
         body={overviewBody}
