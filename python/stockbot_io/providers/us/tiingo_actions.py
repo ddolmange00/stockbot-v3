@@ -92,6 +92,8 @@ class NormalizedTiingoActions:
     skipped: list[str] = field(default_factory=list)
     source_revisions: list[str] = field(default_factory=list)
     counts: dict[str, int] = field(default_factory=dict)
+    #: Rows whose event-date symbol named another security than the receipt one (DAT-30 reuse).
+    receipt_over_event: int = 0
 
 
 def _number(value: Any) -> Decimal | None:
@@ -188,18 +190,21 @@ class TiingoActionsProvider:
         if not items:
             return report
         at_event = self._resolver.by_day({(day, self.symbol) for _k, day, _v in items})
-        at_receipt = (
-            self._resolver.by_instant({(received, self.symbol)})
-            if any((day, self.symbol) not in at_event for _k, day, _v in items)
-            else {}
-        )
+        # Tiingo is asked by today's symbol and stamps every past row with it (measured 10-07: Barrick's
+        # 2010 dividends under B — Barnes Group's ticker then): always resolve at receipt too (DAT-30).
+        at_receipt = self._resolver.by_instant({(received, self.symbol)})
         receipt_bound = 0
         unresolved = 0
         for kind, day, value in items:
             instrument = at_event.get((day, self.symbol))
+            receipt = at_receipt.get((received, self.symbol))
             fallback = False
-            if instrument is None:
-                instrument = at_receipt.get((received, self.symbol))
+            if receipt is not None and instrument is not None and receipt != instrument:
+                instrument = receipt  # the event date names an earlier holder of the symbol
+                fallback = True
+                report.receipt_over_event += 1
+            elif instrument is None:
+                instrument = receipt
                 fallback = instrument is not None
             if instrument is None:
                 unresolved += 1

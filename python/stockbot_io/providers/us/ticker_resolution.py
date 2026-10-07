@@ -6,6 +6,10 @@ Massive(`massive_corporate_actions`)와 Tiingo(`tiingo_actions`)가 같은 규�
 * US master 의 이력은 bootstrap(2026-10-02) 부터라 과거 날짜는 ``UNKNOWN`` 이다 — 그때만 받은 순간으로 다시 판정하고, 그렇게
   붙인 행은 호출자가 ``DEGRADED`` + payload ``resolved_at = "RECEIPT"`` 로 표시한다(티커 재사용이면 다른 증권일 수 있다).
 * 그래도 판정 못 한 티커는 행 없음 + 건수(호출자 몫).
+* 두 원천 모두 과거 행에 **오늘의** 티커를 찍는다(DAT-30 실측 10-07 — Tiingo: Barrick 의 2010 배당이 ``B``(그때는 Barnes
+  Group 의 티커), Massive: BNY 의 2024 배당이 ``BNY``(그때 ``BK``)). 그래서 호출자는 받은 순간으로도 **항상** 판정하고, 사건
+  날짜의 판정이 다른 증권을 가리키면(원장에 이력이 들어간 뒤의 재사용 티커) 받은 순간 쪽을 쓴다(``RECEIPT`` + ``DEGRADED``,
+  건수 ``receipt_over_event``). 둘이 같거나 한쪽만 판정되면 예전과 같다.
 
 판단 권한 0.
 """

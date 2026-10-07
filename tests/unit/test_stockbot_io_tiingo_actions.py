@@ -398,3 +398,19 @@ def test_a_session_without_a_date_makes_no_row() -> None:
     broken = {**event, "payload_json": json.dumps(payload)}
     out = raw_actions_from_events([broken])
     assert out.rows == [] and out.skipped == {"tiingo split: 세션 날짜 없음": 1}
+
+
+def test_a_symbol_held_by_another_security_on_the_event_date_resolves_at_receipt(monkeypatch) -> None:
+    """DAT-30: Tiingo stamps past rows with today's symbol (measured: Barrick's 2010 dividends under B, Barnes
+    Group's ticker then). With history in the ledger the event date names the earlier holder — receipt wins."""
+
+    def resolve(root, market, symbols, *, provider, at_ns, **_kw):
+        holder = "US-000000999" if at_ns < US_MASTER_FROM else US_IDS.get(symbols[0])
+        return [{"symbol": s, "status": "RESOLVED", "instrument_id": holder} for s in symbols]
+
+    monkeypatch.setattr(stockcore, "symbol_resolve", resolve)
+    report = provider_report("AAPL")
+    old = next(r for r in report.rows if r["source_event_id"] == "split:AAPL:2014-06-09")
+    assert old["instrument_id"] == US_IDS["AAPL"], "not the earlier holder"
+    assert old["quality"] == "DEGRADED" and json.loads(old["payload_json"])["resolved_at"] == "RECEIPT"
+    assert report.receipt_over_event >= 1

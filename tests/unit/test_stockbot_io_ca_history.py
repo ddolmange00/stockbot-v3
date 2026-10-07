@@ -761,3 +761,28 @@ def test_backfill_usage_errors(tmp_path, capsys) -> None:
         ("ds005:2024-01-03~2024-01-04", "ds005", date(2024, 1, 3), date(2024, 1, 4)),
         ("ds005:2024-01-05~2024-01-05", "ds005", date(2024, 1, 5), date(2024, 1, 5)),
     ]
+
+
+def test_massive_row_whose_event_date_ticker_was_another_security_resolves_at_receipt(monkeypatch) -> None:
+    """DAT-30: Massive stamps past rows with today's ticker (measured: BNY's 2024 dividends under BNY, the BK
+    era). Once the ledger names an earlier holder at the event date, the receipt resolution wins."""
+
+    def resolve(root, market, symbols, *, provider, at_ns, **_kw):
+        return [
+            {"symbol": s, "status": "RESOLVED", "instrument_id": "US-000000999" if at_ns < US_MASTER_FROM else US_IDS[s]}
+            if s in US_IDS
+            else {"symbol": s, "status": "UNKNOWN", "instrument_id": None}
+            for s in symbols
+        ]
+
+    monkeypatch.setattr(stockcore, "symbol_resolve", resolve)
+    source = massive.MassiveCorporateActionsProvider(
+        massive_client(Massive({"split": SPLITS, "dividend": DIVIDENDS}), Clock()),
+        symbol_master="m", start=date(2024, 10, 3), end=date(2026, 12, 31),
+    )
+    report = source.normalize_report(source.fetch(RawRequest("US", "2026-10-03")))
+    by_id = {r["source_event_id"]: r for r in report.rows}
+    e1 = by_id["split:E1"]
+    assert e1["instrument_id"] != "US-000000999", "not the earlier holder"
+    assert e1["quality"] == "DEGRADED" and json.loads(e1["payload_json"])["resolved_at"] == "RECEIPT"
+    assert report.receipt_over_event >= 1

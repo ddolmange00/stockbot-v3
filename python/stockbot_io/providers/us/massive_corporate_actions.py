@@ -231,6 +231,8 @@ class NormalizedMassive:
     skipped: list[str] = field(default_factory=list)
     source_revisions: list[str] = field(default_factory=list)
     counts: dict[str, int] = field(default_factory=dict)
+    #: Rows whose event-date ticker named another security than the receipt one (DAT-30 reuse).
+    receipt_over_event: int = 0
 
 
 def _day(value: Any) -> str | None:
@@ -311,12 +313,12 @@ class MassiveCorporateActionsProvider:
                 for kind, row, _r in items
             }
         )
-        late = {
-            (received, str(row["ticker"]).strip())
-            for kind, row, received in items
-            if (_day(row[DATE_FIELDS[kind]]), str(row["ticker"]).strip()) not in at_event
-        }
-        at_receipt = self._resolver.by_instant(late)
+        # Both instants, always (DAT-30): the source stamps a past row with **today's** ticker (measured
+        # 10-07 — BNY's 2024 dividends under BNY, the BK era), so the receipt instant is the one the
+        # ticker means; the event date can name a reused ticker's earlier holder once the ledger has history.
+        at_receipt = self._resolver.by_instant(
+            {(received, str(row["ticker"]).strip()) for _kind, row, received in items}
+        )
         unresolved: dict[str, str] = {}
         receipt_bound = 0
         seen: set[str] = set()
@@ -324,9 +326,15 @@ class MassiveCorporateActionsProvider:
             ticker = str(row["ticker"]).strip()
             day = _day(row[DATE_FIELDS[kind]]) or ""
             instrument = at_event.get((day, ticker))
+            receipt = at_receipt.get((received, ticker))
             fallback = False
-            if instrument is None:
-                instrument = at_receipt.get((received, ticker))
+            if receipt is not None and instrument is not None and receipt != instrument:
+                # The event date names another holder of the ticker: the receipt one is meant.
+                instrument = receipt
+                fallback = True
+                report.receipt_over_event += 1
+            elif instrument is None:
+                instrument = receipt
                 fallback = instrument is not None
             if instrument is None:
                 unresolved.setdefault(ticker, "UNKNOWN")
