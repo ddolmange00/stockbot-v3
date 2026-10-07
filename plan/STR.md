@@ -128,8 +128,13 @@
     `candidate-tags.2026-10-07.2`, tag edge `tag-edge.2026-10-07.2`, FDR 묶음 base 57·scan_setup 64·select_quality 3·supply_flow 3 고정, dc3e58b6, b7) ·
     데스크 종목 관측 태그 + 측정값(055f5a15, 러너와 같은 판독 규칙 `feature_knowable_ns`). 결정 대기: FUND_QUALITY_STRONG·SUE_EARNINGS_PREMIUM 측정 여부
     (SHORT_COVER_CANDIDATE 는 판정 불가 유지로 제외). 이전 남음 줄:
-    남음: ~~데스크가 MISSING 사유를 `rule_a_reason`·`rule_b_reason` 에서 읽도록 전환(리드)~~ · 다음 배포 뒤 아침 연쇄 태그 행 확인(인수 ③) ·
-    tag edge 실행에서 두 태그 행 확인(인수 ④).
+    남음: ~~데스크가 MISSING 사유를 `rule_a_reason`·`rule_b_reason` 에서 읽도록 전환(리드)~~ · 인수 ③ **생산자 쪽 확인(10-08,
+    세션 35, 읽기 전용)**: 08:15 아침 연쇄(`STOCK Ingest D1 KR morning` 결과 0, 3단계 `screen_inputs` exit 0) 규칙
+    `screen-inputs.2026-10-07.2` · `select: session 2026-10-07 · lanes 2735 · eligible 801` · `scrin_select` CURRENT 1(40,308행) —
+    ⓐ 1 = 75 · 0 = 683 · MISSING 1,862, ⓑ 1 = 73 · 0 = 663 · MISSING 1,884; 사유 행은 그 규칙이 MISSING 인 종목에만(판정된 규칙에 사유 0,
+    MISSING 인데 사유 없음 0), 코드 분포 ⓐ 1 `outside_population` 1,819 · 2 `no_annual_statement` 5 · 3 `financial_input_missing` 38,
+    ⓑ 1,819 · 5 · 60(4 `no_score` 0) = run report 의 unknown 사유 수와 일치. **러너 태그 행(인수 ③ 나머지)·tag edge 두 태그 측정(인수 ④)은
+    러너가 도는 Shadow 시작 뒤** — 지금은 러너 미가동이라 확인 대상이 없다.
 
 ## 검수 반영 — S04 실배선과 교체 연구 (2026-10-01)
 
