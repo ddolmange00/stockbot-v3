@@ -959,7 +959,7 @@
       "KR": {
         "as_of": null,
         "basis": null,
-        "blank_reason": "<repo>/deploy/state — runtime.sqlite 없음 — 이 상태 폴더에 아직 만들어지지 않음(그 파일의 쓰기 프로세스가 한 번도 열지 않음); <repo>/deploy/state — execution.sqlite 없음 — 이 상태 폴더에 아직 만들어지지 않음(그 파일의 쓰기 프로세스가 한 번도 열지 않음); 국장 Shadow 계좌가 열린 러너 배포 없음",
+        "blank_reason": "러너 기록 없음 — 아직 만들어지지 않음(자동매매 시작 전); 주문 실행 기록 없음 — 아직 만들어지지 않음(자동매매 시작 전); 국장 Shadow 계좌가 열린 러너 배포 없음",
         "computed_at": null,
         "horizon_sessions": null,
         "left_out": null,
@@ -978,7 +978,7 @@
       "US": {
         "as_of": null,
         "basis": null,
-        "blank_reason": "<repo>/deploy/state — runtime.sqlite 없음 — 이 상태 폴더에 아직 만들어지지 않음(그 파일의 쓰기 프로세스가 한 번도 열지 않음); <repo>/deploy/state — execution.sqlite 없음 — 이 상태 폴더에 아직 만들어지지 않음(그 파일의 쓰기 프로세스가 한 번도 열지 않음); 미장 Shadow 계좌가 열린 러너 배포 없음",
+        "blank_reason": "러너 기록 없음 — 아직 만들어지지 않음(자동매매 시작 전); 주문 실행 기록 없음 — 아직 만들어지지 않음(자동매매 시작 전); 미장 Shadow 계좌가 열린 러너 배포 없음",
         "computed_at": null,
         "horizon_sessions": null,
         "left_out": null,

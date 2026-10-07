@@ -1192,7 +1192,7 @@ pub fn paper_for(
         exec_db
             .reason
             .clone()
-            .unwrap_or_else(|| format!("{} 를 읽지 못함", read::EXECUTION_DB))
+            .unwrap_or_else(|| format!("{}을 읽지 못함", read::db_text(read::EXECUTION_DB)))
     };
     let manual: Vec<Value> = venue
         .entry
@@ -1397,7 +1397,7 @@ fn side_json(
             json!({"fills": fills, "orders": orders, "blank_reason": null})
         }
         (None, _) => {
-            json!({"fills": null, "orders": null, "blank_reason": format!("{} 를 읽지 못함", read::EXECUTION_DB)})
+            json!({"fills": null, "orders": null, "blank_reason": format!("{}을 읽지 못함", read::db_text(read::EXECUTION_DB))})
         }
         (_, None) => {
             json!({"fills": null, "orders": null, "blank_reason": "오늘 날짜를 정하지 못함"})
@@ -1618,7 +1618,7 @@ pub fn venue_compare_for(
                 }
                 _ => (
                     Value::Null,
-                    Some(format!("{} 를 읽지 못함", read::EXECUTION_DB)),
+                    Some(format!("{}을 읽지 못함", read::db_text(read::EXECUTION_DB))),
                 ),
             };
             data.insert("shadow".into(), shadow_json);

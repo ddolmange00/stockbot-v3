@@ -218,7 +218,7 @@ pub fn gaps() -> Vec<Value> {
         ),
         gap(
             "fact_values",
-            "결정이 읽은 시장 기록의 값 — runtime.sqlite 에 없음(러너는 기록 id 만 보관)",
+            "결정이 읽은 시장 기록의 값 — 러너 기록에 없음(러너는 기록 id 만 보관)",
         ),
     ]
 }

@@ -635,7 +635,7 @@ impl RuntimeRead {
                     if db.status != SourceStatus::Ok
                         && let Some(reason) = &db.reason
                     {
-                        reasons.push(format!("{} — {reason}", deployment.state_dir.display()));
+                        reasons.push(reason.clone());
                     }
                 }
             }
@@ -702,7 +702,14 @@ fn market_word(market: &str) -> &'static str {
 }
 
 fn join(reasons: &[String]) -> Option<String> {
-    (!reasons.is_empty()).then(|| reasons.join("; "))
+    // Several deployments often give the same reason — say it once.
+    let mut unique: Vec<&str> = Vec::new();
+    for reason in reasons {
+        if !unique.contains(&reason.as_str()) {
+            unique.push(reason);
+        }
+    }
+    (!unique.is_empty()).then(|| unique.join("; "))
 }
 
 fn doc_status<T>(doc: &Doc<T>) -> (SourceStatus, Option<String>) {
@@ -1163,11 +1170,10 @@ pub(super) fn candidate_blank(read: &RuntimeRead) -> Option<String> {
         .iter()
         .filter(|d| d.facts.is_none())
         .map(|d| {
-            format!(
-                "{} 의 {} 를 읽지 못함",
-                d.state_dir.display(),
-                read::RUNTIME_DB
-            )
+            d.runtime
+                .reason
+                .clone()
+                .unwrap_or_else(|| "러너 기록을 읽지 못함".to_string())
         })
         .collect();
     join(&unread)
@@ -1508,7 +1514,7 @@ fn funnel_json(read: &RuntimeRead, scope: &MarketScope<'_>) -> Value {
             if account.is_none() {
                 no_account()
             } else {
-                format!("{db} 를 읽지 못함")
+                format!("{}을 읽지 못함", read::db_text(db))
             }
         });
         stage(key, count, basis, reason)
@@ -1833,7 +1839,7 @@ fn today_json(read: &RuntimeRead, scope: &MarketScope<'_>) -> Value {
         scope
             .account_reason
             .clone()
-            .unwrap_or_else(|| format!("{} 를 읽지 못함", read::EXECUTION_DB))
+            .unwrap_or_else(|| format!("{}을 읽지 못함", read::db_text(read::EXECUTION_DB)))
     });
     let no_trade_total = candidate_blank(read).is_none().then(|| {
         read.deployments
@@ -1997,7 +2003,7 @@ fn account_model(
                     scope
                         .account_reason
                         .clone()
-                        .unwrap_or_else(|| format!("{} 를 읽지 못함", read::RUNTIME_DB)),
+                        .unwrap_or_else(|| format!("{}을 읽지 못함", read::db_text(read::RUNTIME_DB))),
                 ),
             );
         }
@@ -2028,7 +2034,7 @@ fn account_model(
                     scope
                         .account_reason
                         .clone()
-                        .unwrap_or_else(|| format!("{} 를 읽지 못함", read::EXECUTION_DB)),
+                        .unwrap_or_else(|| format!("{}을 읽지 못함", read::db_text(read::EXECUTION_DB))),
                 ),
             );
         }
@@ -2324,7 +2330,7 @@ pub fn system(read: &RuntimeRead) -> ModelOutput {
                 "state_dir": dir, "writer": null, "pid": null, "sequence": null,
                 "execution_mode": null, "phase": null, "sent_at": null, "age_sec": null,
                 "status": "UNREADABLE",
-                "blank_reason": format!("{} 를 읽지 못함", read::RUNTIME_DB),
+                "blank_reason": format!("{}을 읽지 못함", read::db_text(read::RUNTIME_DB)),
             }),
         });
         let supervisor_stale = match &deployment.health.stockctl {
@@ -2470,7 +2476,7 @@ pub fn system(read: &RuntimeRead) -> ModelOutput {
                 }
             }
             None => {
-                packages_reason = Some(format!("{} 를 읽지 못함", read::RUNTIME_DB));
+                packages_reason = Some(format!("{}을 읽지 못함", read::db_text(read::RUNTIME_DB)));
             }
         }
     }
@@ -2564,9 +2570,8 @@ fn named_read(
             .filter(|d| d.facts.is_none())
             .map(|d| {
                 format!(
-                    "{} 의 {} 를 읽지 못해 찾지 못함",
-                    d.state_dir.display(),
-                    read::RUNTIME_DB
+                    "계좌를 찾지 못함 — {}",
+                    d.runtime.reason.as_deref().unwrap_or("러너 기록을 읽지 못함")
                 )
             })
             .collect();
@@ -2848,7 +2853,7 @@ pub fn position(
             ),
             None => (
                 Value::Null,
-                Value::String(format!("{} 를 읽지 못함", read::EXECUTION_DB)),
+                Value::String(format!("{}을 읽지 못함", read::db_text(read::EXECUTION_DB))),
             ),
         };
         let (tree, cut) = read::decision_tree(

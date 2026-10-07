@@ -31,7 +31,7 @@
         "status": "OK"
       },
       {
-        "blank_reason": "human.sqlite 없음 — 이 상태 폴더에 아직 만들어지지 않음(그 파일의 쓰기 프로세스가 한 번도 열지 않음)",
+        "blank_reason": "운영 명령 기록 없음 — 아직 만들어지지 않음(자동매매 시작 전)",
         "db": "human.sqlite",
         "expected_generation": 3,
         "generation": null,

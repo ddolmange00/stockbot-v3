@@ -1190,7 +1190,7 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
 읽기 규칙(러너를 막지 않는다):
 
 - SQLite 는 `SQLITE_OPEN_READ_ONLY` + `PRAGMA query_only = 1` + `busy_timeout` 250ms 로 열고, 한 번 읽을 때의 질의는 지연(deferred) 읽기 트랜잭션 하나로 묶어 곧바로 끝낸다 — 쓰기 잠금·체크포인트·마이그레이션·`writer_lease` 기록 0, 파일을 만들지 않는다. WAL 이라 읽기는 러너의 쓰기를 막지 않는다.
-- 세대(`PRAGMA user_version`)가 기대값과 다르면(낮음·높음 모두) 그 파일은 `UNREADABLE` + "세대 N — 이 표면은 9 만 읽음", 모델은 `NOT_READY` — 빈 목록·0 으로 바꾸지 않는다. 파일이 없으면 `MISSING` → `NOT_READY`. 읽을 수 있는 표의 0 행은 사실(0)이다. (세대 숫자는 그 빌드의 `RUNTIME_SCHEMA_VERSION` — 지금 10.)
+- 세대(`PRAGMA user_version`)가 기대값과 다르면(낮음·높음 모두) 그 파일은 `UNREADABLE` + 원인 문장("러너 기록이 옛 판(세대 N) — 자동매매가 새 판으로 시작하면 올라감(데스크는 세대 M)" · 반대면 "데스크 갱신 필요" — 파일 이름·폴더 경로는 쓰지 않음, 2026-10-07), 모델은 `NOT_READY` — 빈 목록·0 으로 바꾸지 않는다. 파일이 없으면 `MISSING` → `NOT_READY`. 읽을 수 있는 표의 0 행은 사실(0)이다. (세대 숫자는 그 빌드의 `RUNTIME_SCHEMA_VERSION` — 지금 10.)
 - 문서 열은 소유 타입으로 읽는다(`record_json` = `CandidateRecordWire` · `state_json` = `PositionState` — 소유 커널의 검사를 통과한 것만). 못 읽는 행은 빼고 `row_defects[{table, key, reason}]` 로 보인다(행 하나가 모델 전체를 깨지 않게).
 - 러너 사실만: 이 절에 없는 값(리스크 예산 사용률 · 오늘 실현 손익 · 진입 밴드 — 현재가·진입까지 거리·평가 손익·R 배수는 러너 표시 평가(아래 "러너 표시 평가" 2026-09-27)를 옮길 뿐)은 서버가 계산하지 않는다 — 모델의 `gaps[{field, reason}]` 에 싣고 화면은 계약 공백 줄로 그린다.
 - 자본은 시장별로만(STRATEGY §1): 한 시장 모델은 그 시장 계좌(`execution_accounts.market`)의 행만 싣는다. 합산·환산은 없다(환율 생산자 없음).

@@ -1252,7 +1252,7 @@ pub fn review_for(
         ),
         None => (
             Value::Null,
-            Some(format!("{} 를 읽지 못함", read::EXECUTION_DB)),
+            Some(format!("{}을 읽지 못함", read::db_text(read::EXECUTION_DB))),
         ),
     };
 

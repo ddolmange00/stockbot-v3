@@ -42,6 +42,16 @@ pub const RUNTIME_DB: &str = "runtime.sqlite";
 pub const EXECUTION_DB: &str = "execution.sqlite";
 /// `human.sqlite` (generation only — its rows are the surface's own ledger).
 pub const HUMAN_DB: &str = "human.sqlite";
+
+/// What a state database is called on screen (never its file name or folder).
+pub fn db_text(db: &str) -> &'static str {
+    match db {
+        RUNTIME_DB => "러너 기록",
+        EXECUTION_DB => "주문 실행 기록",
+        HUMAN_DB => "운영 명령 기록",
+        _ => "상태 기록",
+    }
+}
 /// How long a read waits on a lock before it is reported, not retried.
 pub const BUSY_TIMEOUT: Duration = Duration::from_millis(250);
 
@@ -142,7 +152,8 @@ pub fn open_checked(dir: &Path, db: &'static str, expected: i64) -> (DbFile, Opt
                 expected,
                 SourceStatus::Missing,
                 format!(
-                    "{db} 없음 — 이 상태 폴더에 아직 만들어지지 않음(그 파일의 쓰기 프로세스가 한 번도 열지 않음)"
+                    "{} 없음 — 아직 만들어지지 않음(자동매매 시작 전)",
+                    db_text(db)
                 ),
             ),
             None,
@@ -162,7 +173,7 @@ pub fn open_checked(dir: &Path, db: &'static str, expected: i64) -> (DbFile, Opt
                 path,
                 expected,
                 SourceStatus::Unreadable,
-                format!("{db} 를 읽기 전용으로 열 수 없음 — {error}"),
+                format!("{}을 읽기 전용으로 열 수 없음 — {error}", db_text(db)),
             ),
             None,
         ),
@@ -184,9 +195,17 @@ pub fn open_checked(dir: &Path, db: &'static str, expected: i64) -> (DbFile, Opt
                 status: SourceStatus::Unreadable,
                 generation: Some(generation),
                 expected,
-                reason: Some(format!(
-                    "{db} 세대 {generation} — 이 표면은 세대 {expected} 만 읽음"
-                )),
+                reason: Some(if generation < expected {
+                    format!(
+                        "{}이 옛 판(세대 {generation}) — 자동매매가 새 판으로 시작하면 올라감(데스크는 세대 {expected})",
+                        db_text(db)
+                    )
+                } else {
+                    format!(
+                        "{}이 데스크보다 새 판(세대 {generation}, 데스크는 세대 {expected}) — 데스크 갱신 필요",
+                        db_text(db)
+                    )
+                }),
             },
             None,
         ),

@@ -860,7 +860,10 @@ fn read_now(config: &CommandConfig, now_ns: i64) -> Now {
                 }
             }
             Err(error) => {
-                now.db_reason = Some(format!("{} 읽기 실패 — {error}", read::RUNTIME_DB));
+                now.db_reason = Some(format!(
+                    "{} 읽기 실패 — {error}",
+                    read::db_text(read::RUNTIME_DB)
+                ));
             }
         }
     }

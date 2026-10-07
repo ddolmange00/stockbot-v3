@@ -442,13 +442,18 @@ pub fn execution_mode(read: &RuntimeRead) -> (Option<String>, Option<i64>, Optio
     let mut modes: BTreeMap<String, i64> = BTreeMap::new();
     let mut reasons = Vec::new();
     for deployment in &read.deployments {
-        let dir = deployment.state_dir.display().to_string();
         match deployment.facts.as_ref().map(|f| f.heartbeat.as_ref()) {
-            None => reasons.push(format!("{dir}: 러너 상태 DB 를 읽지 못함")),
-            Some(None) => reasons.push(format!("{dir}: runtime_heartbeat 행 없음 — 러너 기동 전")),
+            None => reasons.push(
+                deployment
+                    .runtime
+                    .reason
+                    .clone()
+                    .unwrap_or_else(|| "러너 기록을 읽지 못함".to_string()),
+            ),
+            Some(None) => reasons.push("러너 신호 없음 — 러너 기동 전".to_string()),
             Some(Some(h)) if now_ns.saturating_sub(h.sent_at_ns) > HEARTBEAT_STALE_AFTER_NS => {
                 reasons.push(format!(
-                    "{dir}: heartbeat 가 {} 이후 멈춤",
+                    "러너 신호가 {} 이후 멈춤",
                     kst_text(h.sent_at_ns.div_euclid(1_000)).unwrap_or_else(|| "시각 미상".into())
                 ));
             }
