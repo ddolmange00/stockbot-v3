@@ -123,7 +123,12 @@
     `SELECT_QUALITY_JUDGED`(가족 `select_quality`, 등록 121 → 124, 규칙 `candidate-tags.2026-10-07.1`, 가중 0), 데스크 재무 탭
     `selection_quality` 블록. **tag edge 완료(세션 35)** — FDR 가족 `select_quality` 따로(기본 가족 57 그대로), 두 집단 = 관문
     `SELECT_QUALITY_JUDGED` 있음 ∧ 그 규칙 미판정 아님(ⓐ·ⓑ 가 따로 MISSING 이 되므로 태그별 기준률), 규칙 `tag-edge.2026-10-07.1`.
-    남음: 데스크가 MISSING 사유를 `rule_a_reason`·`rule_b_reason` 에서 읽도록 전환(리드) · 다음 배포 뒤 아침 연쇄 태그 행 확인(인수 ③) ·
+    **10-07 밤 추가(대표님 결정 — 수급 연속 태그 측정 대상)**: 데스크 MISSING 사유 = 생산자 `rule_a_reason`·`rule_b_reason`(005f96cc) 완료 ·
+    수급 `SUPPLY_FOREIGN_INST_STREAK`·`SUPPLY_ACCELERATING` + 관문 `SUPPLY_FLOW_JUDGED`(가족 `supply_flow`, 등록 124 → 127, 규칙
+    `candidate-tags.2026-10-07.2`, tag edge `tag-edge.2026-10-07.2`, FDR 묶음 base 57·scan_setup 64·select_quality 3·supply_flow 3 고정, dc3e58b6, b7) ·
+    데스크 종목 관측 태그 + 측정값(055f5a15, 러너와 같은 판독 규칙 `feature_knowable_ns`). 결정 대기: FUND_QUALITY_STRONG·SUE_EARNINGS_PREMIUM 측정 여부
+    (SHORT_COVER_CANDIDATE 는 판정 불가 유지로 제외). 이전 남음 줄:
+    남음: ~~데스크가 MISSING 사유를 `rule_a_reason`·`rule_b_reason` 에서 읽도록 전환(리드)~~ · 다음 배포 뒤 아침 연쇄 태그 행 확인(인수 ③) ·
     tag edge 실행에서 두 태그 행 확인(인수 ④).
 
 ## 검수 반영 — S04 실배선과 교체 연구 (2026-10-01)
