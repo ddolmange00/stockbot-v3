@@ -872,8 +872,12 @@ pub fn load_day(options: &Options) -> Result<Day, MigrateError> {
 
 /// Loads, derives and on `apply` commits.
 pub fn run(options: &Options, approval: Option<&ApprovalToken>) -> Result<Report, MigrateError> {
-    let day = load_day(options)?;
+    let mut day = load_day(options)?;
     let master = crate::symbols::load_master(&options.lake_root, MarketId::Us)?;
+    // The ledger is append-only in ingestion order: what it takes in now cannot sort before what
+    // it already holds (10-08: the 10-06 archive's receipt, 10-06 22:40Z, preceded the history's
+    // 10-07 rows and the commit refused). Floor at the newest committed instant + 1 ns.
+    day.ingested_at_ns = day.ingested_at_ns.max(ingestion_floor(&master));
     let (events, mut report) = derive(&day, &master)?;
     if !options.apply || events.is_empty() {
         return Ok(report);
@@ -905,6 +909,16 @@ pub fn run(options: &Options, approval: Option<&ApprovalToken>) -> Result<Report
     report.dry_run = false;
     report.generation = Some(manifest.generation());
     Ok(report)
+}
+
+/// One nanosecond after the newest `ingested_at_ns` the ledger holds (0 when empty).
+pub fn ingestion_floor(master: &SymbolMaster) -> i64 {
+    master
+        .events()
+        .iter()
+        .map(|e| e.pit().ingested_at_ns())
+        .max()
+        .map_or(0, |n| n.saturating_add(1))
 }
 
 /// Writes the report into `out_dir`.

@@ -291,7 +291,13 @@ pub fn derive(
             ),
         ));
     }
-    let ingested_at_ns = acted.iter().map(|r| r.evidence_at_ns).max().unwrap_or(0);
+    // Never before what the ledger already holds (append-only in ingestion order).
+    let ingested_at_ns = acted
+        .iter()
+        .map(|r| r.evidence_at_ns)
+        .max()
+        .unwrap_or(0)
+        .max(crate::us_daily::ingestion_floor(master));
     let mut events: Vec<ListingEvent> = Vec::new();
     for r in &acted {
         let (dead, survivor) = (id(&r.old_id)?, id(&r.new_id)?);

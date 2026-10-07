@@ -298,6 +298,25 @@ fn absence_alone_closes_only_on_the_second_archived_day() {
 }
 
 #[test]
+fn the_ingestion_floor_is_after_everything_the_ledger_holds() {
+    let master = master();
+    let newest = master
+        .events()
+        .iter()
+        .map(|e| e.pit().ingested_at_ns())
+        .max()
+        .unwrap();
+    assert_eq!(
+        stock_migrate::us_daily::ingestion_floor(&master),
+        newest + 1
+    );
+    assert_eq!(
+        stock_migrate::us_daily::ingestion_floor(&SymbolMaster::new()),
+        0
+    );
+}
+
+#[test]
 fn a_cik_with_two_new_tickers_is_not_paired() {
     let mut day = day();
     day.cik_today.insert("SKYA".into(), "0002041610".into());
