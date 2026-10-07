@@ -143,10 +143,10 @@ class MassiveClient:
         except httpx.HTTPError:
             raise ProviderError("Massive: transport failed") from None
 
-    def get(
-        self, path_or_url: str, params: Mapping[str, str] | None = None
-    ) -> tuple[dict[str, Any], str, int]:
-        """``(본문, sha256, 수신 시각 ns)``. ``path_or_url`` = ``/stocks/…`` 또는 같은 호스트의 ``next_url``."""
+    def _fetch(
+        self, path_or_url: str, params: Mapping[str, str] | None, *, missing_ok: bool
+    ) -> tuple[dict[str, Any] | None, str]:
+        """``(본문 | 404 면 None, 라벨)`` — 같은 호스트만, 429 한 번 기다렸다 다시."""
         if path_or_url.startswith("/"):
             url = BASE_URL + path_or_url
         elif path_or_url.startswith(BASE_URL + "/"):
@@ -158,6 +158,8 @@ class MassiveClient:
         if response.status_code == 429:
             self._sleep(THROTTLE_WAIT_S)
             response = self._send(url, params)
+        if missing_ok and response.status_code == 404:
+            return None, label
         if response.status_code != 200:
             raise ProviderError(f"Massive {label}: HTTP {response.status_code}")
         try:
@@ -168,10 +170,31 @@ class MassiveClient:
             raise ProviderError(f"Massive {label}: body is not an object")
         if body.get("status") != "OK":
             raise ProviderError(f"Massive {label}: status {body.get('status')!r}")
+        return body, label
+
+    def get(
+        self, path_or_url: str, params: Mapping[str, str] | None = None
+    ) -> tuple[dict[str, Any], str, int]:
+        """``(본문, sha256, 수신 시각 ns)``. ``path_or_url`` = ``/stocks/…`` 또는 같은 호스트의 ``next_url``."""
+        body, label = self._fetch(path_or_url, params, missing_ok=False)
+        assert body is not None
         results = body.get("results", [])
         if not isinstance(results, list) or any(not isinstance(row, dict) for row in results):
             raise ProviderError(f"Massive {label}: results is not a list of objects")
         return body, payload_sha256(body), int(self._now_ns())
+
+    def get_object(
+        self, path: str, params: Mapping[str, str] | None = None
+    ) -> tuple[dict[str, Any] | None, str | None, int]:
+        """``results`` 가 객체인 응답(티커 이벤트 등) — ``(results, sha256, 수신 ns)``, 404 = ``(None, None, ns)``."""
+        body, label = self._fetch(path, params, missing_ok=True)
+        received = int(self._now_ns())
+        if body is None:
+            return None, None, received
+        results = body.get("results")
+        if not isinstance(results, dict):
+            raise ProviderError(f"Massive {label}: results is not an object")
+        return results, payload_sha256(body), received
 
     def list_all(
         self, kind: str, start: date, end: date
