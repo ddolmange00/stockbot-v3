@@ -27,6 +27,12 @@
   import Skeleton from './lib/widgets/state/Skeleton.svelte';
 
   type PageProps = { tab: string; market: string | null; symbol: string | null };
+
+  /** 머리(상단 바 + 주의 띠)의 실제 높이 — 주의 띠가 줄을 바꾸면 레일·드로어의 기준 높이(--masthead-h)도 따라간다. */
+  let mastheadHeight = $state(0);
+  $effect(() => {
+    if (mastheadHeight > 0) document.documentElement.style.setProperty('--masthead-h', `${mastheadHeight}px`);
+  });
   type PageRoute = Extract<Route, { kind: 'page' }>;
 
   /** 페이지별 코드 분할(§11 "페이지별 코드 분할"). */
@@ -241,7 +247,7 @@
 {#if fontsReady}
 <div class="shell" class:veiled={!revealed} inert={splash || overlays.modal}>
   <a class="skip" href="#main">본문으로 건너뛰기</a>
-  <div class="masthead">
+  <div class="masthead" bind:clientHeight={mastheadHeight}>
     <TopBar />
     <Annunciator />
   </div>

@@ -85,8 +85,9 @@
     display: flex;
     align-items: center;
     gap: var(--sp-8);
-    height: var(--annun-h);
-    padding: 0 var(--gutter);
+    min-height: var(--annun-h);
+    padding: 6px var(--gutter);
+    box-sizing: border-box;
     background: var(--bg);
     border-bottom: 1px solid var(--line);
     font-size: var(--fs-14);
@@ -134,12 +135,12 @@
     white-space: nowrap;
   }
 
+  /* 원인 문장은 말줄임 없이 줄을 바꾼다(대표님 규칙 — 예외 없음). 띠가 높아지면 App 이 --masthead-h 를 실제 높이로 고친다. */
   .text {
     flex: 1 1 auto;
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
     color: var(--ink2);
   }
 
