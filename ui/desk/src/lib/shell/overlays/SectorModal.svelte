@@ -13,6 +13,7 @@
   import { demandTopics, desk, retryTopic } from '../../data/client.svelte';
   import { currentError } from '../../data/protocol';
   import { kstStamp } from '../../format';
+  import { codeTip, say, term } from '../../glossary';
   import { now } from '../../now.svelte';
   import RowDefects from '../../pages/brief/RowDefects.svelte';
   import StateLine from '../../pages/brief/StateLine.svelte';
@@ -26,6 +27,7 @@
   import Unsupported from '../../widgets/state/Unsupported.svelte';
   import Modal from '../Modal.svelte';
   import { overlays, type OverlayEntry } from '../overlay.svelte';
+  import { tip } from '../tooltip.svelte';
 
   let { entry, market, sector }: { entry: OverlayEntry; market: string; sector: string } = $props();
 
@@ -36,7 +38,19 @@
   const data = $derived(topic.env?.data ?? null);
   const error = $derived(currentError(topic));
   const kr = $derived(market === 'KR' && data ? (data.kr_rs.sectors?.find((s) => s.sector === sector) ?? null) : null);
-  const krFlow = $derived(market === 'KR' && data ? (data.sector_flows.sectors?.find((r) => textField(r, 'sector') === sector) ?? null) : null);
+  /**
+   * 같은 이름의 수급 행 전부 — KIS 업종코드는 보드마다 따로라(코스피 0013 · 코스닥 1028 '전기·전자') 한 이름이 두 행일 수 있다.
+   * 첫 행만 고르지 않고 모두 보이며, 보드는 생산자 `board` 원문으로만 가른다(코드 앞자리로 추정하지 않음 — 없으면 "보드 미표기").
+   */
+  const krFlows = $derived(market === 'KR' && data ? (data.sector_flows.sectors?.filter((r) => textField(r, 'sector') === sector) ?? []) : []);
+  /** 행 머리 — 보드 글자(사전) · 업종코드 원문, 보드가 없으면 생산자 사유 또는 "보드 미표기". */
+  function flowHead(r: Row): { board: string; code: string | null; tip: string | null } {
+    const board = textField(r, 'board');
+    const code = textField(r, 'sector_code');
+    if (board !== null) return { board: say('exchange', board), code, tip: codeTip(term('exchange', board)) };
+    const why = textField(r, 'board_blank_reason');
+    return { board: '보드 미표기', code, tip: why ?? '생산자 행에 board 없음(이전 스냅샷)' };
+  }
   /** 분석 행(형식 미정) 중 같은 섹터 — `sector` 문자열이 같은 객체만. */
   const krAnalysis = $derived.by(() => {
     if (market !== 'KR' || !data?.analysis.rows) return null;
@@ -61,6 +75,9 @@
     symbol_count: '업종 종목 수',
     covered_count: '수급 확보 종목 수',
     coverage: '커버리지',
+    sector_code: '업종코드',
+    board: '보드',
+    board_blank_reason: '보드 공백 사유',
   };
   /** coverage = 0~1 비율 → 백분율(원값은 툴팁). */
   const FLOW_FORMATS: Readonly<Record<string, (v: number) => string>> = { coverage: ratioPct };
@@ -121,10 +138,17 @@
         />
         {#if data.sector_flows.sectors === null}
           <Blank reason={data.sector_flows.state.blank_reason ?? data.sector_flows.blank_reason} compact />
-        {:else if krFlow}
+        {:else if krFlows.length > 0}
           <!-- 행 원문 값 그대로(구조 렌더러) — 키는 이름표 사전(원 키는 툴팁), coverage(0~1 비율)만 백분율(원값은 툴팁).
-               금액 단위는 서버 source_unit 원문 그대로(위 상태 줄) — 생산자가 공식 문서 미확인이라 적어 환산하지 않는다. -->
-          <div class:faded={stale(data.sector_flows.state)}><ValueView value={krFlow} labels={FLOW_LABELS} formats={FLOW_FORMATS} /></div>
+               금액 단위는 서버 source_unit 원문 그대로(위 상태 줄) — 생산자가 공식 문서 미확인이라 적어 환산하지 않는다.
+               같은 이름이 보드별로 여러 행이면 행마다 머리(섹터 · 보드 · 업종코드)를 달아 가른다. -->
+          {#each krFlows as r, i (i)}
+            {@const h = flowHead(r)}
+            <div class:faded={stale(data.sector_flows.state)}>
+              <p class="row-head">{sector} · <span use:tip={h.tip}>{h.board}</span>{#if h.code}<span class="dim-code mono"> {h.code}</span>{/if}</p>
+              <ValueView value={r} labels={FLOW_LABELS} formats={FLOW_FORMATS} />
+            </div>
+          {/each}
         {:else}
           <p class="dim">sector_flows {data.sector_flows.sectors.length}행 중 같은 이름의 행 없음({sector})</p>
         {/if}
@@ -210,6 +234,15 @@
 
   .dim {
     font-size: var(--fs-13);
+    color: var(--ink3);
+  }
+
+  .row-head {
+    font-size: var(--fs-12);
+    color: var(--ink2);
+  }
+
+  .dim-code {
     color: var(--ink3);
   }
 

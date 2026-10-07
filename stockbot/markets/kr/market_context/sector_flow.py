@@ -16,12 +16,19 @@ KRW 로 임의 환산하지 않는다(백만원 단위는 실응답 산술로 �
 정직성: 업종 미부여(``blank_reason`` 있는 ``sector==""``) 종목은 존재하지 않는 섹터를 만들지 않도록
 집계에서 제외한다. 섹터별 covered/총 종목 수를 함께 실어 커버리지를 정직 표기한다(flow 결측을 0 순매수로
 둔갑시키지 않는다).
+
+보드(시장 구분): KIS 업종코드는 보드마다 따로다(코스피 ``00xx`` · 코스닥 ``10xx`` — 예: 전기·전자 = ``0013``
+코스피 · ``1028`` 코스닥). 같은 업종명이 두 행으로 나오므로 각 행은 분류 행의 ``market``(``KOSPI``/``KOSDAQ``)을
+``board`` 로 싣는다 — 소비자가 코드 앞자리로 보드를 추정하지 않게 생산자가 사실로 낸다. 한 업종코드의 종목들이
+서로 다른 보드를 가리키면(분류 원천 모순) 보드를 고르지 않고 ``board=None`` + ``board_blank_reason`` 에
+본 보드들을 적는다(스냅샷 전체를 버리지 않는다 — 수급 합계 자체는 코드 기준으로 유효하다). 이 두 필드가 없는
+이전 스냅샷은 ``board=None``·사유 없음으로 읽는다(필드 추가 = 하위 호환, ``sector_flow.v1`` 유지).
 """
 from __future__ import annotations
 
 import math
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 
 from stockbot.markets.kr.sources.kis_sector_master import KisSectorTaxonomy
@@ -70,10 +77,20 @@ class SectorFlowRow:
     total_net: float
     symbol_count: int
     covered_count: int
+    #: 분류 행의 ``market``(``KOSPI``/``KOSDAQ``). None = 이전 스냅샷(필드 없음) 또는 보드 모순(사유 있음).
+    board: str | None = None
+    #: ``board`` 가 None 인 까닭(보드 모순일 때만). 이전 스냅샷은 둘 다 None.
+    board_blank_reason: str | None = None
 
     def __post_init__(self) -> None:
         _text(self.sector, "sector")
         _text(self.sector_code, "sector_code")
+        if self.board is not None:
+            _text(self.board, "board")
+            if self.board_blank_reason is not None:
+                raise SectorFlowError("board_blank_reason must be null when board is set")
+        elif self.board_blank_reason is not None:
+            _text(self.board_blank_reason, "board_blank_reason")
         _finite(self.foreign_net, "foreign_net")
         _finite(self.institution_net, "institution_net")
         _finite(self.total_net, "total_net")
@@ -92,6 +109,8 @@ class SectorFlowRow:
         return {
             "sector": self.sector,
             "sector_code": self.sector_code,
+            "board": self.board,
+            "board_blank_reason": self.board_blank_reason,
             "foreign_net": self.foreign_net,
             "institution_net": self.institution_net,
             "total_net": self.total_net,
@@ -109,6 +128,7 @@ class SectorFlowRow:
             foreign_net=raw.get("foreign_net"), institution_net=raw.get("institution_net"),
             total_net=raw.get("total_net"), symbol_count=raw.get("symbol_count"),
             covered_count=raw.get("covered_count"),
+            board=raw.get("board"), board_blank_reason=raw.get("board_blank_reason"),
         )
 
 
@@ -182,10 +202,24 @@ class SectorFlowSnapshot:
 class _Bucket:
     sector: str
     sector_code: str
+    boards: set[str] = field(default_factory=set)
     foreign_net: float = 0.0
     institution_net: float = 0.0
     symbol_count: int = 0
     covered_count: int = 0
+
+
+def _board_fields(bucket: _Bucket) -> dict[str, str | None]:
+    """한 업종코드의 보드 — 종목들의 분류 ``market`` 이 하나일 때만 그 값, 아니면 None + 사유."""
+    if len(bucket.boards) == 1:
+        return {"board": next(iter(bucket.boards)), "board_blank_reason": None}
+    if not bucket.boards:
+        return {"board": None, "board_blank_reason": "분류 행에 시장(market) 없음"}
+    seen = "·".join(sorted(bucket.boards))
+    return {
+        "board": None,
+        "board_blank_reason": f"업종코드 {bucket.sector_code} 종목들의 시장이 갈림({seen}) — 보드를 고르지 않음",
+    }
 
 
 def aggregate_sector_flow(
@@ -201,7 +235,8 @@ def aggregate_sector_flow(
 
     분류된 종목(``sector`` 비고 없음)만 유니버스로 센다. ``flows`` 에서 **``data_date`` 와 일치하는
     완성일** flow 만 합산에 반영한다 — 결측·다른 날짜는 0 으로 둔갑시키지 않고 covered 에서 제외한다.
-    반환 sectors 는 ``total_net`` 내림차순(순유입 큰 섹터 먼저).
+    반환 sectors 는 ``total_net`` 내림차순(순유입 큰 섹터 먼저). 각 행의 ``board`` = 그 업종코드 종목들의
+    분류 ``market`` — 모두 같을 때만 싣고, 갈리면 None + 사유(모듈 설명 참고).
     """
     _yyyy_mm_dd(data_date, "data_date")
     buckets: dict[str, _Bucket] = {}
@@ -213,6 +248,8 @@ def aggregate_sector_flow(
             bucket = _Bucket(sector=row.sector, sector_code=row.sector_code)
             buckets[row.sector_code] = bucket
         bucket.symbol_count += 1
+        if row.market:
+            bucket.boards.add(row.market)
         flow = flows.get(code)
         if flow is not None and flow.date == data_date.replace("-", ""):
             if not (math.isfinite(flow.foreign_net) and math.isfinite(flow.inst_net)):
@@ -229,6 +266,7 @@ def aggregate_sector_flow(
             total_net=bucket.foreign_net + bucket.institution_net,
             symbol_count=bucket.symbol_count,
             covered_count=bucket.covered_count,
+            **_board_fields(bucket),
         )
         for bucket in buckets.values()
     )

@@ -604,6 +604,10 @@ export interface SectorFlowData {
     universe_count: number | null;
     covered_count: number | null;
     freshness: string | null;
+    /**
+     * 행 = 생산자 sector_flow.v1 행 원문(형식 미정 — `textField` 등으로 관대하게 읽는다). `board`(KOSPI·KOSDAQ — KIS 업종코드가
+     * 보드마다 따로라 같은 이름이 두 행일 수 있어 생산자가 싣는 보드) · `board_blank_reason` 은 없을 수 있다(이전 스냅샷 = 보드 미표기).
+     */
     sectors: Row[] | null;
     blank_reason: string | null;
   };

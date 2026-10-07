@@ -552,6 +552,10 @@ def read_kr_sectors(need: Need, roots: Roots, now_ns: int, *, role: str = "PRIMA
     return InputRead(name, label, role, "OK", source, as_of=iso_ns(at), facts=facts)
 
 
+#: sector_flow.v1 행 ``board``(분류 원천 market) → 사실 라벨 글자. 모르는 값은 원문 그대로.
+_BOARD_KO = {"KOSPI": "코스피", "KOSDAQ": "코스닥"}
+
+
 def read_kr_sector_flow(need: Need, roots: Roots, now_ns: int, *, role: str = "PRIMARY") -> InputRead:
     name, label = "kr_flows", "국장 업종별 투자자 수급"
     doc, error, source = _sector_snapshot(roots, "sector_flow_snapshot_KR.json")
@@ -577,6 +581,11 @@ def read_kr_sector_flow(need: Need, roots: Roots, now_ns: int, *, role: str = "P
     for r in picked:
         sector = str(r.get("sector") or "")
         code = str(r.get("sector_code") or sector)
+        # KIS 업종코드는 보드마다 따로라 같은 이름이 두 행(코스피 0013 · 코스닥 1028 '전기·전자') — 생산자 board 로 가른다.
+        # board 없는 이전 스냅샷은 이름만(코드 앞자리로 보드를 추정하지 않는다).
+        board = r.get("board")
+        if isinstance(board, str) and board:
+            sector = f"{sector}({_BOARD_KO.get(board, board)})"
         for key, text in (("foreign_net", "외국인 순매수"), ("institution_net", "기관 순매수")):
             value = _finite(r.get(key))
             if value is not None:

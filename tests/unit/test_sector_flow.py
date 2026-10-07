@@ -153,3 +153,71 @@ def test_dataset_cross_section_feeds_the_sector_sum_in_won() -> None:
     assert by_code["009"].covered_count == 0
     with pytest.raises(ValueError):
         dataset_flows({"sessions": ["2026-07-29"], "cells": {}}, "2026-07-30")
+
+
+def _two_board_taxonomy(*, kosdaq_member_market: str = "KOSDAQ") -> KisSectorTaxonomy:
+    """KIS 업종코드는 보드마다 따로 — 같은 이름 '전기·전자' 가 코스피 0013 · 코스닥 1028 두 코드."""
+    return KisSectorTaxonomy(
+        rows={
+            "005930": KisSectorRow(code="005930", name="삼성전자", sector="전기·전자",
+                                   sector_code="0013", market="KOSPI"),
+            "091990": KisSectorRow(code="091990", name="코스닥전자A", sector="전기·전자",
+                                   sector_code="1028", market="KOSDAQ"),
+            "086520": KisSectorRow(code="086520", name="코스닥전자B", sector="전기·전자",
+                                   sector_code="1028", market=kosdaq_member_market),
+        },
+        fetched_at_utc="2026-07-30T08:00:00+00:00", asof="20260730",
+    )
+
+
+def test_board_is_taken_from_the_taxonomy_market() -> None:
+    snap = aggregate_sector_flow(
+        market="KR", data_date="2026-07-30", asof="2026-07-30T18:00:00+09:00",
+        taxonomy=_taxonomy(), flows={},
+    )
+    by_code = {row.sector_code: row for row in snap.sectors}
+    assert by_code["013"].board == "KOSPI" and by_code["013"].board_blank_reason is None
+    assert by_code["013"].to_dict()["board"] == "KOSPI"
+
+
+def test_same_sector_name_on_two_boards_stays_two_rows_told_apart_by_board() -> None:
+    flows = {
+        "005930": InvestorFlowDay(date="20260730", foreign_net=1000.0, inst_net=0.0),
+        "091990": InvestorFlowDay(date="20260730", foreign_net=10.0, inst_net=0.0),
+        "086520": InvestorFlowDay(date="20260730", foreign_net=20.0, inst_net=0.0),
+    }
+    snap = aggregate_sector_flow(
+        market="KR", data_date="2026-07-30", asof="2026-07-30T18:00:00+09:00",
+        taxonomy=_two_board_taxonomy(), flows=flows,
+    )
+    rows = [row.to_dict() for row in snap.sectors]
+    assert [(r["sector"], r["sector_code"], r["board"], r["total_net"]) for r in rows] == [
+        ("전기·전자", "0013", "KOSPI", 1000.0),
+        ("전기·전자", "1028", "KOSDAQ", 30.0),
+    ]
+
+
+def test_board_disagreement_within_one_code_is_null_with_reason_not_a_guess() -> None:
+    snap = aggregate_sector_flow(
+        market="KR", data_date="2026-07-30", asof="2026-07-30T18:00:00+09:00",
+        taxonomy=_two_board_taxonomy(kosdaq_member_market="KOSPI"), flows={},
+    )
+    row = {r.sector_code: r for r in snap.sectors}["1028"]
+    assert row.board is None
+    assert row.board_blank_reason is not None and "KOSDAQ·KOSPI" in row.board_blank_reason
+    assert SectorFlowSnapshot.from_dict(snap.to_dict()) == snap
+
+
+def test_snapshot_without_board_fields_still_reads_as_board_unknown() -> None:
+    """board 이전 스냅샷(같은 sector_flow.v1) — 필드가 없으면 None(보드를 지어내지 않는다)."""
+    raw = {
+        "schema_version": "sector_flow.v1", "market": "KR", "data_date": "2026-07-30",
+        "asof": "2026-07-30T18:00:00+09:00", "source_unit": "KRW",
+        "universe_count": 2, "covered_count": 1,
+        "sectors": [{
+            "sector": "전기·전자", "sector_code": "0013", "foreign_net": 1.0,
+            "institution_net": 2.0, "total_net": 3.0, "symbol_count": 2, "covered_count": 1,
+        }],
+    }
+    row = SectorFlowSnapshot.from_dict(raw).sectors[0]
+    assert row.board is None and row.board_blank_reason is None

@@ -452,3 +452,27 @@ def test_the_job_refuses_unpaired_deployments(capsys: pytest.CaptureFixture[str]
     spec.loader.exec_module(module)
     assert module.main(["--market", "KR", "--phase", "pre", "--runtime-state", "x", "--dry-run"]) == 1
     assert "짝" in capsys.readouterr().err
+
+
+def test_kr_sector_flow_facts_name_the_board_when_the_producer_gives_it(tmp_path: Path) -> None:
+    """KIS 업종코드는 보드마다 따로 — 같은 이름 두 행은 생산자 board 로 갈린 라벨이 되고, board 없는 행은 이름만."""
+    from stockbot.analysis.session_brief_inputs import Need, Roots, read_kr_sector_flow
+
+    _write(tmp_path / "data" / "observe" / "sector_flow_snapshot_KR.json", {
+        "schema_version": "sector_flow.v1", "market": "KR", "data_date": "2026-09-22",
+        "asof": "2026-09-22T10:40:00+00:00", "source_unit": "KRW",
+        "sectors": [
+            {"sector": "전기·전자", "sector_code": "0013", "board": "KOSPI", "foreign_net": 3.0,
+             "institution_net": 0.0, "total_net": 3.0},
+            {"sector": "전기·전자", "sector_code": "1028", "board": "KOSDAQ", "foreign_net": 2.0,
+             "institution_net": 0.0, "total_net": 2.0},
+            {"sector": "화학", "sector_code": "0008", "foreign_net": 1.0,
+             "institution_net": 0.0, "total_net": 1.0},
+        ],
+    })
+    session = fixture_sessions("XKRX", date(2026, 9, 22), date(2026, 9, 22))[0]
+    read = read_kr_sector_flow(Need.close_of(session), Roots(tmp_path), _at("2026-09-22T12:00:00Z"))
+    labels = {f.fact_id: f.label for f in read.facts}
+    assert labels["kr_flows.0013_foreign_net"] == "전기·전자(코스피) 외국인 순매수(2026-09-22)"
+    assert labels["kr_flows.1028_foreign_net"] == "전기·전자(코스닥) 외국인 순매수(2026-09-22)"
+    assert labels["kr_flows.0008_foreign_net"] == "화학 외국인 순매수(2026-09-22)"

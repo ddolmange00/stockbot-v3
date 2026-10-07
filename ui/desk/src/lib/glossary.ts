@@ -954,6 +954,9 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   exchange: {
     Y: '유가증권시장',
     K: '코스닥',
+    // 국장 보드 원 코드(sector_flow.v1 행 `board` = KIS 업종 분류의 market).
+    KOSPI: '코스피',
+    KOSDAQ: '코스닥',
     NASDAQ: '나스닥',
     NYSE: '뉴욕증권거래소',
     AMEX: 'NYSE American',
