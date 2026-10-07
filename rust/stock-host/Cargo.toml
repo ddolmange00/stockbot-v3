@@ -64,6 +64,13 @@ path = "src/bin/stock-launch.rs"
 name = "us-universe"
 path = "src/bin/us-universe.rs"
 
+# One research run of preregistered trials and its restore into a fresh
+# directory (`research_run`, plan/MEA.md MEA-15 stage 1). Offline: no broker,
+# no pipe, no supervisor.
+[[bin]]
+name = "stock-research"
+path = "src/bin/stock-research.rs"
+
 [dependencies]
 stock-domain = { path = "../stock-domain" }
 stock-runtime = { path = "../stock-runtime" }

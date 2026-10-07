@@ -12,6 +12,7 @@ pub mod observability;
 pub mod packages;
 pub mod recovery;
 pub mod research;
+pub mod research_run;
 pub mod safety;
 pub mod service;
 pub mod shadow_config;

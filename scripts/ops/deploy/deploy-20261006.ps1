@@ -234,7 +234,8 @@ $ReleaseDir = Join-Path $TargetDir 'release'
 if ($WheelVenvs.Count -eq 0) { $WheelVenvs = @((Join-Path $StockRoot 'venv-desk'), (Join-Path $StockRoot 'venv-dev'), (Join-Path $Repo '.venv')) }
 
 $Exes = @('stockctl', 'stock-runtime', 'stock-execd', 'stock-surface', 'stock-human', 'stock-stream',
-          'stock-broker-view', 'stock-analysis', 'stock-migrate', 'release_bundle', 'stock-launch', 'us-universe')
+          'stock-broker-view', 'stock-analysis', 'stock-migrate', 'release_bundle', 'stock-launch', 'us-universe',
+          'stock-research')
 $CargoPackages = @('stock-host', 'stock-stream', 'stock-broker-view', 'stock-analysis', 'stock-migrate')
 $DeployFiles = @('boot.json', 'shadow_config.json', 'host_deployment.json', 'stockctl.toml',
                  'stockctl.first-boot.toml', 'us_venues.json')

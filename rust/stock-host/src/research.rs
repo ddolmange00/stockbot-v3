@@ -19,10 +19,13 @@
 //! nothing. Only `runtime.sqlite` carries the research tables, so a writer of
 //! another role is refused rather than given a table it does not own.
 
+use rusqlite::{Connection, OptionalExtension};
 use stock_domain::error::DomainError;
 use stock_domain::sqlite::research::{self, Recorded};
 use stock_domain::sqlite::{WriterConnection, WriterId};
+use stock_runtime::event::EventId;
 use stock_runtime::lake_pins::{self, LakePinsError};
+use stock_runtime::tape::{CapitalOpening, DecisionTape, StepItem, TapeLink, TerminalAccounting};
 use stock_runtime::{ReproCapsule, TrialSpec};
 
 /// Why a registration did not happen. Each variant is a refusal to record, and
@@ -101,6 +104,76 @@ pub fn record_attempt(
 ) -> Result<Recorded, ResearchError> {
     runtime_writer(writer)?;
     Ok(writer.write_transaction(|tx| research::record_attempt(tx, row))?)
+}
+
+/// The sealed decision tape of `run_id`, rebuilt from `runtime.sqlite` on any
+/// connection (a read-only one included): its links in `OrderingKey` order —
+/// the order `HostService::seal_run` replays them in — sealed under the
+/// terminal accounting and the opening its seal recorded. What `IMP-70` §11's
+/// determinism check and §12's `ReproCapsule::matches` compare.
+///
+/// # Errors
+///
+/// [`ResearchError::Storage`] when the run is not sealed, a stored row does
+/// not parse, or the stored tape does not replay or balance.
+pub fn sealed_tape(conn: &Connection, run_id: &str) -> Result<DecisionTape, ResearchError> {
+    let invalid = |reason: String| {
+        ResearchError::Storage(DomainError::InvalidField {
+            field: "decision_tape".into(),
+            reason: format!("{run_id}: {reason}"),
+        })
+    };
+    let seal: Option<(String, String)> = conn
+        .query_row(
+            "SELECT opening_json, terminal_json FROM decision_tape_seal WHERE run_id = ?1",
+            [run_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(DomainError::from)?;
+    let Some((opening, terminal)) = seal else {
+        return Err(invalid("the run is not sealed".to_owned()));
+    };
+    let opening: CapitalOpening =
+        serde_json::from_str(&opening).map_err(|error| invalid(error.to_string()))?;
+    let terminal: TerminalAccounting =
+        serde_json::from_str(&terminal).map_err(|error| invalid(error.to_string()))?;
+    let mut statement = conn
+        .prepare(
+            "SELECT link_id, parent_link_id, after_link_id, item_json, market_fact_ids_json \
+             FROM decision_tape_link WHERE run_id = ?1 \
+             ORDER BY engine_delivery_seq, priority_class, source_seq, stable_id",
+        )
+        .map_err(DomainError::from)?;
+    let rows = statement
+        .query_map([run_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+            ))
+        })
+        .map_err(DomainError::from)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(DomainError::from)?;
+    let mut links = Vec::with_capacity(rows.len());
+    for (link_id, parent, after, item, facts) in rows {
+        links.push(TapeLink {
+            link_id,
+            parent,
+            after,
+            market_fact_ids: serde_json::from_str::<Vec<EventId>>(&facts)
+                .map_err(|error| invalid(error.to_string()))?,
+            item: serde_json::from_str::<StepItem>(&item)
+                .map_err(|error| invalid(error.to_string()))?,
+        });
+    }
+    let mut tape = DecisionTape::from_links(links).map_err(|error| invalid(error.to_string()))?;
+    tape.seal(terminal, &opening)
+        .map_err(|error| invalid(error.to_string()))?;
+    Ok(tape)
 }
 
 /// Refuses a writer that owns a database without the research tables. Checked
