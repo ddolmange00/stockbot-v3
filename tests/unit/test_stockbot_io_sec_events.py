@@ -63,6 +63,13 @@ def resolver(monkeypatch):
         return [{"symbol": "ZZFIC", "status": "RESOLVED", "instrument_id": "US-000000123"}]
 
     monkeypatch.setattr(stockcore, "symbol_resolve", resolve)
+    # No SEC_CIK window in the fictional ledger (the bootstrap-only US master): the ticker path.
+    monkeypatch.setattr(
+        stockcore,
+        "symbol_issuer_instruments",
+        lambda root, market, scheme, codes, *, provider, at_ns: [{"code": c, "instruments": []} for c in codes],
+        raising=False,
+    )
 
 
 def client_for(body, *, status=200):
@@ -512,3 +519,39 @@ def test_registry_parse_failure_skips_gc_without_failing_the_commit(body, tmp_pa
     assert gc["error"]
     assert "registry_invalid" in capsys.readouterr().err
     assert stockcore.lake_current_generation(str(tmp_path / "lake"), "events", partition_of()) == 1
+
+
+def _cik_windows(monkeypatch, instruments, seen):
+    def lookup(root, market, scheme, codes, *, provider, at_ns):
+        assert (market, scheme, provider, codes) == ("US", "SEC_CIK", "sec", ["0099999999"])
+        seen.append(at_ns)
+        return [{"code": codes[0], "instruments": list(instruments)}]
+
+    monkeypatch.setattr(stockcore, "symbol_issuer_instruments", lookup, raising=False)
+
+
+def test_a_filing_resolves_by_the_filers_cik_at_acceptance_not_by_todays_ticker(body, monkeypatch):
+    """DAT-30: the CIK window at acceptance names the security; today's ticker (maybe reused) is not asked."""
+    seen: list[int] = []
+    _cik_windows(monkeypatch, ["US-000000777"], seen)
+    monkeypatch.setattr(stockcore, "symbol_resolve", lambda *a, **k: pytest.fail("tickers must not be asked"))
+    _raw, report = normalize(body)
+    assert report.rows and {row["instrument_id"] for row in report.rows} == {"US-000000777"}
+    assert report.resolved_by_cik == len({row["available_at_ns"] for row in report.rows})
+    assert report.resolved_by_tickers == 0
+    assert seen and all(at < NOW for at in seen)
+
+
+def test_several_classes_of_one_cik_are_told_apart_by_the_ticker_only_inside_the_cik(body, monkeypatch):
+    _cik_windows(monkeypatch, ["US-000000123", "US-000000124"], [])
+    _raw, report = normalize(body)  # the fixture's ZZFIC resolves to US-000000123, inside the CIK set
+    assert {row["instrument_id"] for row in report.rows} == {"US-000000123"}
+    assert report.resolved_by_cik > 0 and report.resolved_by_tickers == 0
+    _cik_windows(monkeypatch, ["US-000000500", "US-000000501"], [])
+    _raw, outside = normalize(body)  # the ticker names a security outside the CIK's set: refused
+    assert not outside.rows and outside.unresolved_rows > 0
+
+
+def test_without_a_cik_window_the_ticker_path_is_counted(body):
+    _raw, report = normalize(body)
+    assert report.rows and report.resolved_by_cik == 0 and report.resolved_by_tickers > 0

@@ -80,6 +80,10 @@ def filing_records(body: dict[str, Any]) -> list[dict[str, Any]]:
     return [{key: values[index] for key, values in recent.items()} for index in range(size)]
 
 
+#: Provider the US symbol master registers SEC CIK windows under (`stock-migrate symbols us-history`).
+CIK_PROVIDER = "sec"
+
+
 @dataclass
 class NormalizedEvents:
     rows: list[dict[str, Any]] = field(default_factory=list)
@@ -89,6 +93,9 @@ class NormalizedEvents:
     unresolved_rows: int = 0
     excluded_since_rows: int = 0
     linked_amendments: int = 0
+    #: 공시 시각의 CIK 창으로 판정한 행 · CIK 창이 없어 오늘의 티커 배열로 판정한 행(DAT-30 — 이력 승격 뒤엔 0 에 가까워야).
+    resolved_by_cik: int = 0
+    resolved_by_tickers: int = 0
 
     @property
     def unmapped_count(self) -> int:
@@ -261,8 +268,21 @@ class SecEventsProvider:
         return report
 
     def _resolve(self, tickers: list[str], at_ns: int, report: NormalizedEvents) -> str | None:
-        if not self.symbol_master or not tickers:
-            report.unresolved_symbols.append("SEC issuer: missing symbol master or tickers")
+        """공시 한 건의 종목 — 접수 시각의 **CIK** 로 먼저(SEC 제출자 = 발행자, 원장 `SEC_CIK` 별칭, DAT-30).
+
+        CIK 가 그 순간 증권 하나를 덮으면 그것. 여럿(보통주·종류주)이면 그 순간의 티커로 가른 하나만. CIK 창이 없으면
+        (원장이 아직 모르는 발행자, 이력 승격 전) 티커 배열 경로 — 제출자의 **오늘** 티커를 접수 시각에 물으므로 개명·
+        재사용 티커에는 틀릴 수 있어 따로 센다(``resolved_by_tickers``).
+        """
+        if not self.symbol_master:
+            report.unresolved_symbols.append("SEC issuer: missing symbol master")
+            return None
+        by_cik = self._by_cik(at_ns)
+        if len(by_cik) == 1:
+            report.resolved_by_cik += 1
+            return by_cik[0]
+        if not tickers:
+            report.unresolved_symbols.append("SEC issuer: no CIK window and no tickers")
             return None
         verdicts = stockcore.symbol_resolve(
             self.symbol_master, "US", tickers, provider=self.provider_id, at_ns=at_ns
@@ -280,7 +300,28 @@ class SecEventsProvider:
                 raise ValueError("SEC symbol master returned a noncanonical US ID")
             else:
                 ids.add(instrument)
+        if by_cik:
+            # Several classes of one filer: the tickers pick the class, inside the CIK's set only.
+            ids &= set(by_cik)
+            unresolved = len(ids) != 1
         if unresolved or len(ids) != 1:
             report.unresolved_symbols.append("SEC issuer: unresolved or ambiguous instrument")
             return None
+        if by_cik:
+            report.resolved_by_cik += 1
+        else:
+            report.resolved_by_tickers += 1
         return ids.pop()
+
+    def _by_cik(self, at_ns: int) -> list[str]:
+        """``SEC_CIK`` 창이 ``at_ns`` 에 덮은 종목들(바인딩이 없는 구 wheel 이면 빈 목록 → 티커 경로)."""
+        lookup = getattr(stockcore, "symbol_issuer_instruments", None)
+        if lookup is None:
+            return []
+        [answer] = lookup(
+            self.symbol_master, "US", "SEC_CIK", [f"{self.cik:010d}"], provider=CIK_PROVIDER, at_ns=at_ns
+        )
+        found = [str(i) for i in answer.get("instruments") or []]
+        if any(not re.fullmatch(r"US-[0-9]{9}", i) for i in found):
+            raise ValueError("SEC symbol master returned a noncanonical US ID")
+        return found

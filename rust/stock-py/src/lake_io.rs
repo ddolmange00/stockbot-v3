@@ -1244,6 +1244,43 @@ fn symbol_resolve(
     Ok(out.unbind())
 }
 
+/// 발행자 코드(`SEC_CIK`·`DART_CORP_CODE`) → 그 순간 그 코드가 덮은 종목 id 들(정렬).
+///
+/// 반환 = 코드 순서대로 `{"code", "instruments": [...]}`. 한 발행자는 여러 증권(보통주·종류주)을 덮을 수 있어
+/// 목록이다 — 하나로 접지 않는다(호출자가 티커로 종류를 가른다). 빈 목록 = 그 순간 그 코드의 창이 없음(원장이 아직
+/// 모르는 발행자). `at_ns` 는 사건 시각(공시 접수 시각 등)이다.
+#[pyfunction]
+#[pyo3(signature = (root, market, scheme, codes, *, provider, at_ns))]
+fn symbol_issuer_instruments(
+    py: Python<'_>,
+    root: &str,
+    market: &str,
+    scheme: &str,
+    codes: Vec<String>,
+    provider: &str,
+    at_ns: i64,
+) -> PyResult<Py<PyList>> {
+    let market = MarketId::from_code(market).map_err(arg_err)?;
+    let scheme = stock_symbol::IssuerScheme::from_code(scheme).map_err(arg_err)?;
+    let root_path = Path::new(root);
+    let master = py
+        .detach(|| stock_symbol::arrow_io::load_committed(root_path, market))
+        .map_err(|err| PyRuntimeError::new_err(err.to_string()))?;
+    let out = PyList::empty(py);
+    for code in &codes {
+        let item = PyDict::new(py);
+        item.set_item("code", code.as_str())?;
+        let ids: Vec<String> = master
+            .issuer_instruments(provider, scheme, code, at_ns)
+            .iter()
+            .map(|id| id.as_str().to_string())
+            .collect();
+        item.set_item("instruments", ids)?;
+        out.append(item)?;
+    }
+    Ok(out.unbind())
+}
+
 // ── canonical source 데이터셋 (S8 E-5c) ────────────────────────────────────
 
 /// `fundamentals`·`events`·`corporate_actions`·`relations` 결속: dataset → (schema 버전, 파티션 안 유일 키).
@@ -2176,5 +2213,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(record_trial, m)?)?;
     m.add_function(wrap_pyfunction!(record_capsule, m)?)?;
     m.add_function(wrap_pyfunction!(symbol_resolve, m)?)?;
+    m.add_function(wrap_pyfunction!(symbol_issuer_instruments, m)?)?;
     Ok(())
 }
