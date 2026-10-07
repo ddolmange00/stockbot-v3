@@ -15,6 +15,17 @@
   - 2026-10-01 검수 반영 상세: [DAT 실행 범위·선행 조건·인수 기준](DAT.md#검수-반영--수집가공의-실행-상세-2026-10-01). 기존 ID에 병합하며 규칙 변경·운영 승인은 별도다.
   - 10 A(완료): `Pit4` 불변식(occurred ≤ available ≤ ingested ≤ decision) — 위반 = 오류.
   - 50 E: Python provider 가 raw → normalize → Arrow schema 까지만; `available_at` 결측 원천은 다음 세션 규칙을 정규화 단계에서 적용.
+  - **재무(분석 lake `fundamental_periods`, KR DART) 실측 2026-10-07(세션 35, CURRENT 세대 13, 읽기 전용)** — STR-30 선정 품질 축의 전제:
+    ① `available_date` = DART 접수번호의 날짜 부분(`dart:20200330001229` → 2020-03-30), **날짜만·시각 없음** → 판정 세션 T 에서
+    `available_date` < T 인 행만 쓴다(= D1 기준 세션 S 이하, 정본 `NEXT_SESSION` 규칙 — 날짜만인 당일 공시는 다음 세션부터).
+    연구(`acc_factor_search.py`, 기준일 t 의 `available_date ≤ t`, 진입 t+1 시가)도 같은 규칙이다.
+    ② **정정 공시 = 새 행**(새 접수번호·늦은 날짜, 원 행은 그대로, revision 0) — 연간 15,784 키 중 7(전부 2026-09-28~30 접수, 예 294090
+    FY2024: 원 2025-03-31 순이익 −647억 → 정정 2026-09-30 −919억·자본 음수). 덮어쓰기가 아니라 PIT 로 읽을 수 있다. 고르는 규칙 =
+    **as-of 까지 알려진 가장 새 사업연도, 그 안에서 가장 늦은 접수**(가장 늦은 접수 하나만 고르면 옛 연도의 늦은 정정이 새 연도를
+    밀어낸다).
+    ③ 한 접수에 두 API 행(`dart` 전체 재무제표 · `dartmulti` 다중회사 주요계정, FY2023~ 5,070쌍): 둘 다 값이 있는 칸은 6개 계정에서
+    **불일치 0**, 단 `dartmulti` 는 EPS·영업현금흐름이 없다 → 같은 접수의 두 행을 칸별로 합친다(비어 있지 않은 쪽).
+    ④ 연결 우선, 연결이 없으면 별도 — 별도로 대신한 경우 표시한다(STR-30 생산자).
 - [ ] DAT-12 `[100·C]` US 섀도우 진입 시점 spread·RVOL 입력 부재 → `RiskEngine` 전체 체인을 US 에 적용 못 함(S2-B 는 `portfolio_gates` 4판정식만). 생산자 후보 = Alpaca 스냅샷(호가 포함, 100종목 ≈1s) — 검증 시작 2026-09-19.
   - 2026-10-01 검수 반영 상세: [DAT 실행 범위·선행 조건·인수 기준](DAT.md#검수-반영--수집가공의-실행-상세-2026-10-01). 기존 ID에 병합하며 규칙 변경·운영 승인은 별도다.
   - (IN-0056) 호가 계약: best bid/ask·size·level·venue·event/available/ingested 시각 typed schema, locked/crossed·zero size·stale 은 별도 quality state, spread 기준(mid/last) 고정·0 분모 금지 · 결정에 쓴 quote revision 을 Decision Memory 에 각인.
