@@ -500,7 +500,7 @@ TP1(+1R 분할 매도)·TP2(+3R 잔량 분할 매도) · time-stop(5봉 정체 �
 | 09:00~15:20 | KR | 진입 자동 집행(시나리오 큐), 관리 루프. 장중 감시 스캔 09:06·10:00·11:30 은 **신규 후보 추가가 아니라 기존 시나리오 갱신·rescue** | [코드 mode `INTRADAY_UPDATE` → `execute_live_scan(enqueue_update_only=True)`: 큐에 이미 활성인 (symbol, playbook) 키만 갱신, 후보 파일·거절 원장은 그대로 산출] |
 | 15:40 | KR | 세션 감사·저널 확정 | 유지 |
 | 16:00~16:40 | KR | EOD 배치(verdict·review·digest·improvement) | 유지 |
-| 21:00 | US | **주 스캔**(전일 US 마감 + KR 마감 확정 후) | [코드] 러너 `_SCAN_SLOTS` `us_premarket`(21:00~21:45, 자식 프로세스·NYSE 개장일 게이트) · 워커는 21:45 이후 산출 부재 시 폴백 |
+| 20:20~21:00 (ET 07:20) | US | **주 스캔**(전일 US 마감 확정값 위에서) | [코드 2026-10-07] Rust 러너는 시각 슬롯이 아니라 새 US D1 세대가 들어오면(60초 탐지) 스캔한다 → 확정 재수집 `STOCK Ingest D1 US final`(ET 07:20 = KST 20:20, 서머타임 해제 뒤 21:20) 뒤가 실질 주 스캔. 07:15 KST 아틀라스 적재는 시간외 진행 중의 잠정치. 미 동부 기준 예약은 `scripts/ops/us_task_clock.py` 가 서머타임 전환 때 옮긴다. (구 Python `_SCAN_SLOTS us_premarket` 21:00 은 퇴역) |
 | 22:30~05:00 | US | 진입 자동 집행(REGULAR 게이트), 관리 | 유지 |
 | 03:00 | 공통 | cohort 배치 | 유지 |
 | 일요일 10:00 | 공통 | **주간 회고**(§13) | [코드 `_SCAN_SLOTS` `weekly_review` 10:00~12:00 · 요일 게이트가 일요일에만 연다 · 수동 진입점 `scripts/run_weekly_review.py`] |
