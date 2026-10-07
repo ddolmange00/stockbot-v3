@@ -62,6 +62,16 @@
     (2015~, 연 ≈2~3천 공시 = 원문 호출 수, `ca_backfill_ledger` 일 상한 안 — 백필 원천 아직 없음) · 예탁원 바쁜 기준일 보충(보유·후보
     종목 `SHT_CD` 지정 조회) · 우선주 클래스 DPS 연결 · 2층 `resolve_actions` 의 KR 권리락 도출(`previous_session`)이 휴장 기준일에서 한
     세션 늦는 문제(배당은 이번 커널로 해결, 무상·유상 권리락은 예탁원이 `right_dt` 를 주는 경우가 대부분이라 영향 미측정).
+  - **[실가동 2026-10-07 밤, 세션 35]** 19:40 DART: 실목록 보고서명이 `현금ㆍ현물배당결정              (분기배당)` 처럼 배당구분을
+    붙여 와 정확 일치 분류가 0건 → 8da04733 이 꼬리 `(결산|중간|분기)배당` 을 받는다(`(자회사의 주요경영사항)` 은 제외). 리드 1회성
+    `--days 5`(10-03~07): 배당결정 3건 · document.xml 3 호출 · **실원문 3건 모두 PARSED**(분기배당 45원 · 50원 · 820원, 기준일·지급일·
+    이사회결의일·시가배당율 칸 다 읽힘 — 파서 실검증). 20:00 예탁원: 배당 547행, 07-31·08-31·09-30 여전히 한 쪽에서 잘림, 호출 400/400
+    (관측 전용 주주총회 일정이 소모) → 8da04733: 배당 먼저·따로 150회 · 넘치는 하루를 GB1(1 결산·2 중간)로 다시 · 그래도 잘린 날 =
+    manifest `truncated_windows` + 계보 `ksd-truncated:dividend:<날>`(GB1 나눔 결과는 다음 20:00 실행에서). 작업 결과 0x8007042B(작업
+    로그는 20:23 정상 종료) — 원인 미확정, `data-job.cmd` 가 python 반환 시각·코드를 `C:\stock\logs\data-job-exits.log` 에 남긴다.
+    20:40 KR 원장 커밋: gen 6, DIVIDEND 554(금액 미정 33, 전부 예탁원 — DART 행은 다음 커밋부터), 거부 0. 체결 없음 ↔ 저장 가격
+    충돌 = 파티션 전체 실패 → 건너뛰고 셈(e12b5442, 다음 배포 뒤 적용 · 골든 1개 이동). 남음: 예탁원 잘린 3 기준일 vs DART 비교(보유·후보
+    종목에 빈틈이 있으면 리드 승인 하에 종목 지정 1회성 보충) · DART 배당결정 과거 이력 백필 원천 없음.
 - [ ] DAT-17 `[100·C]` 원천×온도×역할 배정 = `STRATEGY.md` §9 반영 완료(결정 a~f 2026-09-19); 잔여 = Form 4·FINRA 스캔 경로 승격 · 백업 키 5종 배선(`docs/research/2026-09-19-data-plane/providers-backup.md`) · Provider Registry(§9: canonical field 별 primary/fallback/UNSUPPORTED, 채택 전 조사 8항목) · Capability Registry(ARCH §5-9) 와 연결.
   - 2026-10-01 검수 반영 상세: [DAT 실행 범위·선행 조건·인수 기준](DAT.md#검수-반영--수집가공의-실행-상세-2026-10-01). 기존 ID에 병합하며 규칙 변경·운영 승인은 별도다.
   - provider/data 연속성(IN-0018, 50 E): canonical field 마다 provider_id/version·entitlement/use scope·timestamp semantics·adjustment policy·currency/unit·revision policy 계약 · fallback 은 값이 있다고 primary 와 동등하지 않음 — adapter capability profile + semantic-equivalence 등급 · provider 전환 = source change event + 중요 field 는 overlap 비교 기간/허용 편차 통과 뒤 자동 승격 · raw payload 는 immutable generation, correction/backfill 은 새 revision · late arrival/backfill 이 과거 `decision_at` 판단을 못 바꾸게 replay mode 별 knowable-data 규칙 · symbol master/instrument_id 변경·상장·상폐·venue 이동 = revisioned event · 약관/entitlement 의 저장·재배포 제한을 capability 에 기록 · outage/fallback 원복에 hysteresis/cooldown(provider flapping 차단). 종결 = source 가 바뀌어도 provenance 에서 숨지 않고 replay↔live 차이 설명 가능.
