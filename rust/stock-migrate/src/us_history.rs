@@ -205,6 +205,8 @@ pub struct Input {
     pub source_revision: String,
     /// Tickers of the D1 lane with their last bar (report ④ only).
     pub lane: BTreeMap<String, NaiveDate>,
+    /// First bar of each lane ticker (the straddle check of report ④).
+    pub lane_first: BTreeMap<String, NaiveDate>,
 }
 
 // ── derivation ──────────────────────────────────────────────────────────────
@@ -287,6 +289,10 @@ pub struct Report {
     pub lane: BTreeMap<String, u64>,
     /// ④ lane tickers that do not resolve at their last bar.
     pub lane_unresolved: Vec<String>,
+    /// ④ lanes whose bar range holds windows of **two or more** instruments of the ticker (one
+    /// lane = two securities: resolving at the last bar would give the earlier bars to the later
+    /// holder) — `ticker first..last: id [from..to] | id [from..to]`.
+    pub lane_straddles: Vec<String>,
     /// sha256 over the new events' wire rows (staging = promotion).
     pub events_sha256: String,
     /// Committed generation, on `--apply`.
@@ -968,7 +974,52 @@ pub fn derive(input: &Input, master: &SymbolMaster) -> Result<Derivation, Migrat
                 .lane_unresolved
                 .push(format!("{ticker} {last_bar} {}", got.code()));
         }
+        let Some(first_bar) = input.lane_first.get(ticker) else {
+            continue;
+        };
+        let (lo, hi) = (et_midnight_ns(*first_bar)?, at);
+        let mut holders: BTreeMap<String, Vec<(i64, Option<i64>)>> = BTreeMap::new();
+        for e in finished.events() {
+            if e.alias().venue().is_some()
+                && e.alias().value() == ticker
+                && !finished.is_superseded(e.event_id())
+                && e.valid_from_ns() <= hi
+                && e.valid_to_ns().is_none_or(|t| t > lo)
+            {
+                holders
+                    .entry(e.instrument().as_str().to_string())
+                    .or_default()
+                    .push((e.valid_from_ns(), e.valid_to_ns()));
+            }
+        }
+        if holders.len() > 1 {
+            let day = |ns: i64| {
+                chrono::DateTime::from_timestamp_nanos(ns)
+                    .date_naive()
+                    .to_string()
+            };
+            let parts: Vec<String> = holders
+                .iter()
+                .map(|(id, spans)| {
+                    let from = spans.iter().map(|s| s.0).min().unwrap_or(lo);
+                    let to = spans
+                        .iter()
+                        .map(|s| s.1)
+                        .max()
+                        .flatten()
+                        .map_or_else(|| "open".to_string(), day);
+                    format!("{id} [{}..{to}]", day(from))
+                })
+                .collect();
+            report.lane_straddles.push(format!(
+                "{ticker} {first_bar}..{last_bar}: {}",
+                parts.join(" | ")
+            ));
+        }
     }
+    report
+        .counts
+        .insert("lane_straddles".into(), report.lane_straddles.len() as u64);
 
     let mut hasher = Sha256::new();
     let mut rows: Vec<String> = events
@@ -1163,11 +1214,18 @@ pub fn load_input(source: &Path, lane: Option<&Path>) -> Result<Input, MigrateEr
     if let Some(lane) = lane {
         let text = std::fs::read_to_string(lane)
             .map_err(|e| MigrateError::invalid("lane", format!("{}: {e}", lane.display())))?;
+        // `ticker,last_bar[,first_bar]`.
         for line in text.lines().skip(1) {
-            if let Some((t, d)) = line.split_once(',')
-                && let Ok(d) = NaiveDate::parse_from_str(d.trim(), "%Y-%m-%d")
-            {
-                input.lane.insert(t.trim().to_string(), d);
+            let cols: Vec<&str> = line.split(',').map(str::trim).collect();
+            let date = |i: usize| {
+                cols.get(i)
+                    .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
+            };
+            if let (Some(t), Some(last)) = (cols.first(), date(1)) {
+                input.lane.insert((*t).to_string(), last);
+                if let Some(first) = date(2) {
+                    input.lane_first.insert((*t).to_string(), first);
+                }
             }
         }
     }

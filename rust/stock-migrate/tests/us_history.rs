@@ -264,6 +264,29 @@ fn a_delisted_security_is_minted_and_its_reused_ticker_is_a_gap_not_a_handover()
         out.events.iter().any(|e| e.kind() == EventKind::Classified),
         "a minted id states its class"
     );
+    // A lane holding AAA's bars across the hand-over is two securities in one lane: reported.
+    let mut straddle = i.clone();
+    straddle.lane.insert("AAA".into(), d("2024-06-20"));
+    straddle.lane_first.insert("AAA".into(), d("2024-01-02"));
+    let report = derive(&straddle, &master).unwrap().report;
+    assert_eq!(
+        report.lane_straddles.len(),
+        1,
+        "{:?}",
+        report.lane_straddles
+    );
+    assert!(report.lane_straddles[0].starts_with("AAA 2024-01-02..2024-06-20"));
+    // A lane that starts after the hand-over is one holder.
+    let mut clean = i.clone();
+    clean.lane.insert("AAA".into(), d("2024-06-20"));
+    clean.lane_first.insert("AAA".into(), d("2024-04-02"));
+    assert!(
+        derive(&clean, &master)
+            .unwrap()
+            .report
+            .lane_straddles
+            .is_empty()
+    );
 }
 
 #[test]
