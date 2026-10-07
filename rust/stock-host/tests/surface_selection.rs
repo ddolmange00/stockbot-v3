@@ -1,9 +1,9 @@
 //! The 재무 tab's `selection_quality` block (`surface_http/analysis/selection.rs`,
 //! `STRATEGY.md` §3-2a, PLAN STR-30): the producer's `scrin_select` run of one
 //! KR instrument as written — the latest run whole, the bits split, a `MISSING`
-//! rule named by its own reason row (unrecorded before them), a later run replacing the block from its
-//! commit on — and a blank with its reason for US, an unresolved symbol and no
-//! run.
+//! rule named by its own reason row (unrecorded before them), a later run replacing the block from
+//! the runner's admission of it on (its commit plus the feature admission delay, never earlier) —
+//! and a blank with its reason for US, an unresolved symbol and no run.
 
 #[path = "support/kr_status.rs"]
 mod kr_status;
@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use stock_analysis::feature_commit::{OwnedFeature, commit_features, month_of};
 use stock_domain::lake::instrument_features_segment;
 use stock_domain::market::MarketId;
+use stock_host::composition::runner_inputs::FEATURE_ADMISSION_DELAY_NS;
 use stock_host::surface_http::analysis::{self, selection};
 
 const NS: i64 = 1_000_000_000;
@@ -89,8 +90,11 @@ fn publish(root: &Path, cutoff: i64, run: i64, rows: &[(&str, &str, Option<f64>)
 }
 
 fn read(root: &Path, market: &str, symbol: &str) -> (Value, String, Option<String>) {
+    read_at(root, market, symbol, CUTOFF + 3_600 * NS)
+}
+
+fn read_at(root: &Path, market: &str, symbol: &str, now: i64) -> (Value, String, Option<String>) {
     let inst = analysis::instrument(Some(market), Some(symbol)).expect("instrument");
-    let now = CUTOFF + 3_600 * NS;
     let (value, file) = selection::read(root, &inst, now);
     (value, file.status.code().to_string(), file.blank_reason)
 }
@@ -152,6 +156,11 @@ fn the_selection_block_is_the_producers_latest_run_or_says_why() {
             (small, "rule_b_reason", Some(1.0)),
         ],
     );
+
+    // Before the runner's admission of the first run: nothing to show yet, and from when.
+    let (early, status, _) = read_at(root, "KR", "005930", run + FEATURE_ADMISSION_DELAY_NS - NS);
+    assert_eq!(status, "MISSING");
+    assert!(early["blank_reason"].as_str().unwrap().contains("판독 전"));
 
     let (sam_block, status, reason) = read(root, "KR", "005930");
     assert_eq!(status, "OK");
@@ -235,7 +244,16 @@ fn the_selection_block_is_the_producers_latest_run_or_says_why() {
             (sam, "rule_b_high_value", None),
         ],
     );
-    let (rerun, _, _) = read(root, "KR", "005930");
+    // Committed, not yet admitted: the runner cannot read it, so the block is still the first run.
+    let rerun_at = run + 3_600 * NS;
+    let (before, _, _) = read_at(
+        root,
+        "KR",
+        "005930",
+        rerun_at + FEATURE_ADMISSION_DELAY_NS - NS,
+    );
+    assert_eq!(before["rules"][0]["verdict"], true);
+    let (rerun, _, _) = read_at(root, "KR", "005930", rerun_at + FEATURE_ADMISSION_DELAY_NS);
     assert_eq!(rerun["rules"][0]["verdict"], false);
     // A run of rule .1 (no reason rows): rule ⓑ MISSING is unrecorded, never re-derived —
     // though this run also has no fiscal-year row, "no annual statement" is not guessed.

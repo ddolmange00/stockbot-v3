@@ -35,6 +35,11 @@
     <Blank reason={block.blankReason} compact />
   {:else}
     <p class="dim">관측 태그(가중 0) — 선정·진입·사이징에 쓰지 않음 · 판정 세션 {block.session ?? '—'}</p>
+    {#if block.stale === true}
+      <p class="stale">지난 판정 — 판정 세션 {block.session ?? '—'} ≠ 지금 기준 세션 {block.asOfSession ?? '—'} · 러너는 이 판정을 '모름'으로 읽음</p>
+    {:else if block.asOfSessionBlankReason}
+      <p class="dim">기준 세션 미확인 — {block.asOfSessionBlankReason}</p>
+    {/if}
     <dl class="read">
       {#each block.rules as r (r.id)}
         <div>
@@ -71,6 +76,7 @@
           `판본 ${block.featureVersion}`,
           block.cutoffAt ? `기준 ${kstShort(block.cutoffAt)}` : null,
           block.producedAt ? `생산 ${kstShort(block.producedAt)}` : null,
+          block.knowableAt ? `러너 판독 ${kstShort(block.knowableAt)}부터` : null,
           '백분위 = 규칙 점수 내림차순(낮을수록 좋음)',
         ]}
       />
@@ -117,6 +123,12 @@
   .dim {
     font-size: var(--fs-12);
     color: var(--ink3);
+  }
+
+  .stale {
+    margin: 2px 0 4px;
+    font-size: var(--fs-12);
+    color: var(--ink2);
   }
 
   .legend {

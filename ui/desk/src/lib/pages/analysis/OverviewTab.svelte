@@ -22,6 +22,7 @@
   import ChartPanel from './ChartPanel.svelte';
   import DisclosureList from './DisclosureList.svelte';
   import FlowDays from './FlowDays.svelte';
+  import ObservedTags from './ObservedTags.svelte';
   import OrderBookPanel from './OrderBookPanel.svelte';
   import SelectionQuality from './SelectionQuality.svelte';
   import MetricsPanel from './MetricsPanel.svelte';
@@ -225,6 +226,10 @@
         <p class="dim">분석 없음</p>
       {/if}
     </Section>
+
+    {#if body}
+      <ObservedTags block={body.observed_tags} />
+    {/if}
 
     {#if financials?.selection_quality}
       <SelectionQuality block={financials.selection_quality} />

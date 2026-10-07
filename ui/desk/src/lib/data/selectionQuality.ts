@@ -32,6 +32,13 @@ export type SelectionQuality =
       session: string | null;
       cutoffAt: string | null;
       producedAt: string | null;
+      /** 러너가 읽을 수 있게 되는 시각(적재 + 판독 지연) — 옛 서버면 null. */
+      knowableAt: string | null;
+      /** 지금 알 수 있는 마지막 완료 일봉의 날짜(러너가 판정을 맞춰 보는 세션) — 옛 서버·종합 경로 밖이면 null. */
+      asOfSession: string | null;
+      /** 판정 세션 ≠ asOfSession — 러너는 이 판정을 '모름'으로 읽는다. 모르면 null. */
+      stale: boolean | null;
+      asOfSessionBlankReason: string | null;
       eligible: boolean | null;
       ineligibleBits: number | null;
       /** 모집단 탈락 조건 코드(서버가 ineligible_bits 를 나눈 것). */
@@ -57,6 +64,10 @@ export function parseSelectionQuality(value: unknown, path: string): SelectionQu
     session: dateOrNull(has(o, 'session', path), `${path}.session`),
     cutoffAt: timeOrNull(has(o, 'cutoff_at', path), `${path}.cutoff_at`),
     producedAt: timeOrNull(has(o, 'produced_at', path), `${path}.produced_at`),
+    knowableAt: timeOrNull(opt(o, 'knowable_at'), `${path}.knowable_at`),
+    asOfSession: dateOrNull(opt(o, 'as_of_session'), `${path}.as_of_session`),
+    stale: boolOrNull(opt(o, 'stale'), `${path}.stale`),
+    asOfSessionBlankReason: strOrNull(opt(o, 'as_of_session_blank_reason'), `${path}.as_of_session_blank_reason`),
     eligible: boolOrNull(has(o, 'eligible', path), `${path}.eligible`),
     ineligibleBits: numOrNull(has(o, 'ineligible_bits', path), `${path}.ineligible_bits`),
     ineligible: ineligible === null ? null : list(ineligible, `${path}.ineligible`, str),

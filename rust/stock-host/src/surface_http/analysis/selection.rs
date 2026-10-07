@@ -20,6 +20,15 @@
 //!   `unlisted_reason_code` (its number in `missing_reason_code`), and a rule
 //!   without a row (or a value other than 1/0) is `not_produced`.
 //!
+//! **Point in time — the runner's rule.** A run is shown from the instant the runner may read it,
+//! [`feature_knowable_ns`] of its `available_at` (the producer's commit plus the runner's feature
+//! admission delay), never earlier: the latest run knowable at the request instant, whole. A run
+//! committed within the delay is not shown yet (the block says from when when it is the only
+//! one). [`mark_session`] then compares the run's judged `session` with the instrument's as-of
+//! session (the last completed daily bar knowable now) as the runner does
+//! (`LakeInputs::select_quality`): a run of another session is `stale`, and the runner reads it
+//! as unknown.
+//!
 //! The rows are keyed by symbol-master id: the symbol resolves through the
 //! committed KR master (provider `kis`, any venue, valid now), as the runner
 //! and the producer resolve it. The master is reloaded when a period's
@@ -42,6 +51,7 @@ use stock_domain::market::MarketId;
 use stock_symbol::{ResolveQuery, Resolver, SymbolMaster};
 
 use super::Instrument;
+use crate::composition::runner_inputs::feature_knowable_ns;
 use crate::legacy_import::SourceStatus;
 use crate::legacy_import::py::rfc3339_micros;
 use crate::surface_http::envelope::SourceFile;
@@ -106,6 +116,11 @@ impl Run {
         (self.ts_ns, self.available_at_ns)
     }
 
+    /// When the runner may read this run ([`feature_knowable_ns`]).
+    fn knowable_ns(&self) -> i64 {
+        feature_knowable_ns(self.available_at_ns)
+    }
+
     fn get(&self, field: &str) -> Option<Option<f64>> {
         self.fields.get(field).copied()
     }
@@ -114,11 +129,29 @@ impl Run {
 /// The symbol master's `(period, committed generation)` list.
 type MasterStamp = Vec<(String, Option<u64>)>;
 
+/// The two newest runs of one instrument in one partition: a request picks the newest one
+/// knowable at its instant (module doc, "Point in time") — a run committed within the admission
+/// delay leaves the one before it shown.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Newest {
+    latest: Run,
+    prior: Option<Run>,
+}
+
+impl Newest {
+    /// The newest of the two knowable at `now_ns`.
+    fn knowable(&self, now_ns: i64) -> Option<&Run> {
+        std::iter::once(&self.latest)
+            .chain(self.prior.as_ref())
+            .find(|run| run.knowable_ns() <= now_ns)
+    }
+}
+
 /// What one repository root has read.
 #[derive(Default)]
 struct Held {
-    /// Partition → (generation, master id → its latest run there).
-    parts: HashMap<String, (u64, HashMap<String, Run>)>,
+    /// Partition → (generation, master id → its two newest runs there).
+    parts: HashMap<String, (u64, HashMap<String, Newest>)>,
     /// The master and the stamp it was loaded at.
     master: Option<(MasterStamp, SymbolMaster)>,
 }
@@ -164,12 +197,13 @@ fn periods(features: &Path) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-/// Master id → its latest run in one partition's batches.
-fn latest_runs(batches: &[arrow::array::RecordBatch]) -> Result<HashMap<String, Run>, String> {
+/// Master id → its two newest runs in one partition's batches.
+fn latest_runs(batches: &[arrow::array::RecordBatch]) -> Result<HashMap<String, Newest>, String> {
     let prefix = format!("{SET_SELECT}__");
-    // One pass, one run per id: a row of a newer producer instant replaces the
-    // held run whole, a row of an older one is skipped.
-    let mut latest: HashMap<String, Run> = HashMap::new();
+    // One pass, two runs per id: a row of a newer producer instant starts a new latest run and
+    // keeps the old latest as the prior, a row between them starts a new prior, an older one is
+    // skipped.
+    let mut latest: HashMap<String, Newest> = HashMap::new();
     for batch in batches {
         let rows = feature_rows(std::slice::from_ref(batch)).map_err(|e| e.to_string())?;
         for row in rows {
@@ -192,15 +226,24 @@ fn latest_runs(batches: &[arrow::array::RecordBatch]) -> Result<HashMap<String, 
                 version: row.feature_version.to_owned(),
                 fields: BTreeMap::new(),
             };
-            let run = latest
+            let held = latest
                 .entry(row.instrument_id.to_owned())
-                .or_insert_with(&fresh);
-            if run.key() > key {
-                continue;
-            }
-            if run.key() < key {
-                *run = fresh();
-            }
+                .or_insert_with(|| Newest {
+                    latest: fresh(),
+                    prior: None,
+                });
+            let run = if held.latest.key() < key {
+                held.prior = Some(std::mem::replace(&mut held.latest, fresh()));
+                &mut held.latest
+            } else if held.latest.key() == key {
+                &mut held.latest
+            } else {
+                match &mut held.prior {
+                    Some(prior) if prior.key() == key => prior,
+                    Some(prior) if prior.key() > key => continue,
+                    slot => slot.insert(fresh()),
+                }
+            };
             run.fields.insert(field.to_owned(), value);
         }
     }
@@ -232,10 +275,17 @@ impl Held {
         Ok(self.master.as_ref().map(|(_, master)| master))
     }
 
-    /// The latest run of `id` over the newest [`MONTHS`] partitions, and the
-    /// partition it is in.
-    fn run(&mut self, features: &Path, id: &str) -> Result<Option<(String, Run)>, String> {
+    /// The latest run of `id` knowable at `now_ns` over the newest [`MONTHS`] partitions and the
+    /// partition it is in — or, when none is knowable yet, `Err` of the earliest instant one is
+    /// (`Err(None)` = no run at all).
+    fn run(
+        &mut self,
+        features: &Path,
+        id: &str,
+        now_ns: i64,
+    ) -> Result<Result<(String, Run), Option<i64>>, String> {
         let mut best: Option<(String, Run)> = None;
+        let mut pending: Option<i64> = None;
         let partitions: Vec<String> = periods(features)?
             .into_iter()
             .take(MONTHS)
@@ -265,16 +315,24 @@ impl Held {
                 let runs = latest_runs(&batches).map_err(|e| format!("{partition}: {e}"))?;
                 self.parts.insert(partition.clone(), (generation, runs));
             }
-            if let Some(run) = self
+            let Some(newest) = self
                 .parts
                 .get(&partition)
                 .and_then(|(_, runs)| runs.get(id))
+            else {
+                continue;
+            };
+            if newest.latest.knowable_ns() > now_ns {
+                let at = newest.latest.knowable_ns();
+                pending = Some(pending.map_or(at, |p| p.min(at)));
+            }
+            if let Some(run) = newest.knowable(now_ns)
                 && best.as_ref().is_none_or(|(_, b)| b.key() < run.key())
             {
                 best = Some((partition.clone(), run.clone()));
             }
         }
-        Ok(best)
+        Ok(best.ok_or(pending))
     }
 }
 
@@ -331,7 +389,7 @@ pub fn read(root: &Path, inst: &Instrument, now_ns: i64) -> (Value, SourceFile) 
             file(set_path, SourceStatus::Missing, Some(why)),
         );
     };
-    match held.run(&features, &id) {
+    match held.run(&features, &id, now_ns) {
         Err(error) => {
             let why = format!("선정 품질 lake 를 읽을 수 없음 — {error}");
             (
@@ -339,7 +397,7 @@ pub fn read(root: &Path, inst: &Instrument, now_ns: i64) -> (Value, SourceFile) 
                 file(set_path, SourceStatus::Unreadable, Some(why)),
             )
         }
-        Ok(None) => {
+        Ok(Err(None)) => {
             let why = "선정 품질 미생산 — screen-inputs(가족 select)가 이 종목을 아직 판정하지 않음(최근 두 달 없음)"
                 .to_owned();
             (
@@ -347,7 +405,21 @@ pub fn read(root: &Path, inst: &Instrument, now_ns: i64) -> (Value, SourceFile) 
                 file(set_path, SourceStatus::Missing, Some(why)),
             )
         }
-        Ok(Some((partition, run))) => (
+        Ok(Err(Some(at))) => {
+            let kst = stock_data::calendar::local_datetime(
+                at,
+                stock_data::calendar::market_tz(MarketId::Kr),
+            );
+            let why = format!(
+                "선정 품질 첫 실행이 아직 판독 전 — 러너와 같이 적재 15분 뒤(한국시각 {})부터 보임",
+                kst.format("%m-%d %H:%M")
+            );
+            (
+                blank(why.clone()),
+                file(set_path, SourceStatus::Missing, Some(why)),
+            )
+        }
+        Ok(Ok((partition, run))) => (
             block(&run),
             file(
                 format!("data/{LAKE_FEATURES}/{FEATURES_DATASET}/{partition}"),
@@ -355,6 +427,39 @@ pub fn read(root: &Path, inst: &Instrument, now_ns: i64) -> (Value, SourceFile) 
                 None,
             ),
         ),
+    }
+}
+
+/// Marks a `selection_quality` block with the instrument's as-of `session` (module doc, "Point in
+/// time"): `as_of_session`, and `stale` = the run judged another session (the runner reads it as
+/// unknown). `session` `Err` = no as-of session knowable: `stale` is null with the reason. A block
+/// without a run (`blank_reason`) is left as it is.
+pub fn mark_session(block: &mut Value, session: &Result<NaiveDate, String>) {
+    let Some(map) = block.as_object_mut() else {
+        return;
+    };
+    if !map.get("blank_reason").is_none_or(Value::is_null) {
+        return;
+    }
+    let judged = map
+        .get("session")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    match session {
+        Ok(day) => {
+            let day = day.format("%Y-%m-%d").to_string();
+            map.insert(
+                "stale".into(),
+                json!(judged.as_deref() != Some(day.as_str())),
+            );
+            map.insert("as_of_session".into(), json!(day));
+            map.insert("as_of_session_blank_reason".into(), Value::Null);
+        }
+        Err(why) => {
+            map.insert("stale".into(), Value::Null);
+            map.insert("as_of_session".into(), Value::Null);
+            map.insert("as_of_session_blank_reason".into(), json!(why));
+        }
     }
 }
 
@@ -439,6 +544,7 @@ fn block(run: &Run) -> Value {
         "session": session_of(value("session")),
         "cutoff_at": rfc3339_micros(run.ts_ns.div_euclid(1_000)),
         "produced_at": rfc3339_micros(run.available_at_ns.div_euclid(1_000)),
+        "knowable_at": rfc3339_micros(run.knowable_ns().div_euclid(1_000)),
         "eligible": eligible,
         "ineligible_bits": bits,
         "ineligible": ineligible,
@@ -532,6 +638,46 @@ mod tests {
         assert_eq!(decided["fund_scope"], "separate");
         assert_eq!(decided["factors"]["earn_yield"], Value::Null);
         assert_eq!(decided["authority"], "OBSERVATION_WEIGHT_0");
+    }
+
+    /// The newest run knowable at a request instant is shown — the runner's admission rule, never
+    /// the commit instant: a run committed within the delay leaves the one before it shown.
+    #[test]
+    fn the_newest_knowable_run_is_shown_from_the_runners_admission_on() {
+        use crate::composition::runner_inputs::FEATURE_ADMISSION_DELAY_NS;
+        let at = |ts: i64, available: i64| Run {
+            ts_ns: ts,
+            available_at_ns: available,
+            version: "1.0.0".into(),
+            fields: BTreeMap::new(),
+        };
+        let held = Newest {
+            latest: at(20, 200),
+            prior: Some(at(10, 100)),
+        };
+        let shown = |now: i64| held.knowable(now).map(|r| r.ts_ns);
+        assert_eq!(shown(200), None);
+        assert_eq!(shown(100 + FEATURE_ADMISSION_DELAY_NS), Some(10));
+        assert_eq!(shown(200 + FEATURE_ADMISSION_DELAY_NS - 1), Some(10));
+        assert_eq!(shown(200 + FEATURE_ADMISSION_DELAY_NS), Some(20));
+    }
+
+    /// The as-of session marks a run of another session stale, and a missing one says why.
+    #[test]
+    fn mark_session_compares_the_judged_session_with_the_as_of_one() {
+        let mut b = block(&run(&[("session", Some(20_261_006.0))]));
+        let day = NaiveDate::from_ymd_opt(2026, 10, 6).unwrap();
+        mark_session(&mut b, &Ok(day));
+        assert_eq!(b["stale"], false);
+        assert_eq!(b["as_of_session"], "2026-10-06");
+        mark_session(&mut b, &Ok(day.succ_opt().unwrap()));
+        assert_eq!(b["stale"], true);
+        mark_session(&mut b, &Err("완료 일봉 없음".into()));
+        assert!(b["stale"].is_null());
+        assert_eq!(b["as_of_session_blank_reason"], "완료 일봉 없음");
+        let mut empty = blank("미생산".into());
+        mark_session(&mut empty, &Ok(day));
+        assert!(empty.get("stale").is_none());
     }
 
     /// Every code the producer's table lists reaches the block under its own name.

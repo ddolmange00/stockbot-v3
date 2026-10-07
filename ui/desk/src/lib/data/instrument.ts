@@ -10,6 +10,7 @@
 import { NAME_STATUSES, type NameStatus } from './atlas';
 import { parseFinancialComparison } from './financialComparison';
 import { parseCompanyMacroReview, type CompanyMacroReview } from './companyMacroReview';
+import { parseObservedTags, type ObservedTags } from './observedTags';
 import { parseSelectionQuality, type SelectionQuality } from './selectionQuality';
 import { parseResearchHistory, RESEARCH_HISTORY_SCHEMA, type ResearchHistoryEnvelope } from './researchHistory';
 import { parseEventRow, parseInvestorFlowRow, type EventRow, type InvestorFlowRow } from './briefing';
@@ -526,6 +527,8 @@ export interface OverviewBody {
   disclosure_total: number;
   disclosure_marks: { id: string; date: string | null; title: string | null; risk_level: string | null }[];
   gaps: Gap[];
+  /** 계약 c 관측 태그 · tag edge 측정(가중 0) — 서버가 블록을 내지 않는 판본이면 null. */
+  observed_tags: ObservedTags | null;
 }
 
 export interface FinancialsBody {
@@ -654,6 +657,7 @@ function parseSectionBody(section: InstrumentSection, value: unknown, path: stri
             };
           }),
           gaps: parseGaps(has(o, 'gaps', path), `${path}.gaps`),
+          observed_tags: parseObservedTags(opt(o, 'observed_tags'), `${path}.observed_tags`),
         },
       };
     }

@@ -93,6 +93,14 @@ const DAY_NS: i64 = 86_400 * NS;
 
 /// Feature admission delay (module doc, "Point in time"). `[U]`.
 pub const FEATURE_ADMISSION_DELAY_NS: i64 = 15 * 60 * NS;
+/// When a feature row committed with `available_at_ns` becomes knowable
+/// (module doc, "Point in time") — the one admission rule of every feature
+/// reader: the runner's here and the desk's (`surface_http::analysis::selection`,
+/// `surface_http::analysis::observed_tags`), so the desk shows what the runner
+/// could know at the same instant.
+pub const fn feature_knowable_ns(available_at_ns: i64) -> i64 {
+    available_at_ns.saturating_add(FEATURE_ADMISSION_DELAY_NS)
+}
 /// Event admission delay (module doc, "Point in time"). `[U]`.
 pub const EVENT_ADMISSION_DELAY_NS: i64 = 2 * 60 * NS;
 /// Days of feature observations kept: a reading wants the latest knowable
@@ -294,10 +302,9 @@ fn setup_runs(
                 .or_default()
                 .entry(row.ts_ns)
                 .or_default();
-            run.knowable_ns = run.knowable_ns.max(
-                row.available_at_ns
-                    .saturating_add(FEATURE_ADMISSION_DELAY_NS),
-            );
+            run.knowable_ns = run
+                .knowable_ns
+                .max(feature_knowable_ns(row.available_at_ns));
             match field {
                 SetupField::AsOf => run.as_of = value,
                 SetupField::Scanned => run.scanned = Some(value),
@@ -487,6 +494,32 @@ impl LakeInputs {
     /// be read; what was read stays.
     pub fn refresh(&mut self, markets: &[MarketId], now_ns: i64) -> Result<(), String> {
         let mut problems: Vec<String> = Vec::new();
+        if let Err(problem) = self.refresh_screen(markets, now_ns) {
+            problems.push(problem);
+        }
+        for &market in markets {
+            if market == MarketId::Kr
+                && let Err(problem) = self.refresh_polled(now_ns)
+            {
+                problems.push(problem);
+            }
+        }
+        if let Err(problem) = self.refresh_schedule(now_ns) {
+            problems.push(problem);
+        }
+        if problems.is_empty() {
+            Ok(())
+        } else {
+            Err(problems.join("; "))
+        }
+    }
+
+    /// [`LakeInputs::refresh`] of what the candidate tags read — the symbol
+    /// master, the feature sets and the scan setup facts — without the events
+    /// and the macro schedule: the desk's observed tags read the instrument
+    /// through it with the runner's own readers.
+    pub fn refresh_screen(&mut self, markets: &[MarketId], now_ns: i64) -> Result<(), String> {
+        let mut problems: Vec<String> = Vec::new();
         for &market in markets {
             if let Err(problem) = self.refresh_master(market, now_ns) {
                 problems.push(problem);
@@ -497,14 +530,6 @@ impl LakeInputs {
             if let Err(problem) = self.refresh_setups(market, now_ns) {
                 problems.push(problem);
             }
-            if market == MarketId::Kr
-                && let Err(problem) = self.refresh_polled(now_ns)
-            {
-                problems.push(problem);
-            }
-        }
-        if let Err(problem) = self.refresh_schedule(now_ns) {
-            problems.push(problem);
         }
         if problems.is_empty() {
             Ok(())
@@ -623,9 +648,7 @@ impl LakeInputs {
                         .or_default();
                     let observation = Observation {
                         ts_ns: row.ts_ns,
-                        knowable_ns: row
-                            .available_at_ns
-                            .saturating_add(FEATURE_ADMISSION_DELAY_NS),
+                        knowable_ns: feature_knowable_ns(row.available_at_ns),
                         value,
                     };
                     if !observations.contains(&observation) {

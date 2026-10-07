@@ -2700,6 +2700,39 @@ pub fn last_closes(
     out
 }
 
+/// The as-of session of `symbol` in `market` at `now_ns`: the market-local trade date of its
+/// newest daily bar knowable then (`pit_available_at_ns <= now_ns`) — the session the runner's
+/// screen reads (`screen.as_of_bar_ns`) and judges the lake facts against. `Err` says why there
+/// is none: a newer month not decoded yet or unreadable (as [`last_closes`] leaves a symbol out),
+/// no knowable bar.
+pub fn knowable_session(
+    reads: &InstrumentReads,
+    market: &str,
+    symbol: &str,
+    now_ns: i64,
+) -> Result<chrono::NaiveDate, String> {
+    let lake = lake_root(reads.root());
+    let market = market_key(market);
+    let listing = scan(&lake, market).map_err(|e| format!("일봉 lake 를 읽을 수 없음 — {e}"))?;
+    let found = reads.index().find(&lake, market, symbol, &listing, 1);
+    if let Some(month) = found.unread.first() {
+        return Err(format!("일봉 월을 읽을 수 없음 — {month}"));
+    }
+    if let Some(month) = found.pending.first() {
+        return Err(format!("일봉 {month} 을 아직 읽는 중 — 잠시 뒤 다시"));
+    }
+    let last = found
+        .months
+        .iter()
+        .flat_map(|(_, month)| month.of(symbol).iter())
+        .filter(|row| row.available_ns <= now_ns)
+        .max_by_key(|row| row.ts_ns)
+        .ok_or_else(|| format!("{symbol} 의 지금 알 수 있는 완료 일봉 없음"))?;
+    local_date(market, last.ts_ns)
+        .and_then(|day| chrono::NaiveDate::parse_from_str(&day, "%Y-%m-%d").ok())
+        .ok_or_else(|| format!("{symbol} 마지막 일봉의 거래일을 정할 수 없음"))
+}
+
 /// One served daily-grain bar: its label date, its row and its quality, and
 /// for a roll-up the sessions it holds and its last trade date.
 #[derive(Clone, Debug)]

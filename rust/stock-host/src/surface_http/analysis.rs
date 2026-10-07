@@ -29,6 +29,7 @@ pub mod bot;
 pub mod chart;
 mod company_macro;
 mod financials;
+pub mod observed_tags;
 pub mod overview;
 pub mod quick;
 pub mod research_history;
@@ -327,16 +328,61 @@ async fn overview_route(
         |store, pairs, _| {
             let inst = instrument(last(pairs, "market"), last(pairs, "symbol"))?;
             let section = overview::Section::parse(last(pairs, "section"))?;
-            overview::read_joined(
+            let (mut data, mut files) = overview::read_joined(
                 store.instrument().root(),
                 &store.names(),
                 &store.semantic(),
                 &inst,
                 section,
-            )
+            )?;
+            let now_ns = chrono::Utc::now().timestamp_nanos_opt().unwrap_or(i64::MAX);
+            lake_facts(
+                store.instrument(),
+                &inst,
+                section,
+                now_ns,
+                &mut data,
+                &mut files,
+            );
+            Ok((data, files))
         },
     )
     .await
+}
+
+/// The lake facts judged at the instrument's as-of session — the market-local date of its newest
+/// daily bar knowable at `now_ns` ([`chart::knowable_session`]), the session the runner's screen
+/// reads: the 종합 tab's `observed_tags` ([`observed_tags`]) and the 재무 tab's
+/// `selection_quality` marked with it ([`selection::mark_session`]). They need the bars index, so
+/// the route adds them beside the stored analysis.
+pub fn lake_facts(
+    reads: &InstrumentReads,
+    inst: &Instrument,
+    section: overview::Section,
+    now_ns: i64,
+    data: &mut serde_json::Value,
+    files: &mut Vec<super::envelope::SourceFile>,
+) {
+    if !matches!(
+        section,
+        overview::Section::Overview | overview::Section::Financials
+    ) {
+        return;
+    }
+    let Some(body) = data
+        .get_mut("body")
+        .and_then(serde_json::Value::as_object_mut)
+    else {
+        return;
+    };
+    let session = chart::knowable_session(reads, inst.market, &inst.symbol, now_ns);
+    if section == overview::Section::Overview {
+        let (block, file) = observed_tags::read(reads.root(), inst, &session, now_ns);
+        body.insert("observed_tags".into(), block);
+        files.push(file);
+    } else if let Some(block) = body.get_mut("selection_quality") {
+        selection::mark_session(block, &session);
+    }
 }
 
 async fn chart_route(
