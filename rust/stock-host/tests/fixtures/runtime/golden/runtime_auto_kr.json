@@ -96,14 +96,6 @@
         "reason": "러너 시나리오의 진입은 가격 하나(coordinates.entry) — 진입 밴드 없음"
       },
       {
-        "field": "risk_budget_used",
-        "reason": "리스크 예산 사용률 생산자 없음"
-      },
-      {
-        "field": "today_realized_pnl",
-        "reason": "오늘 실현 손익 생산자 없음 — 계좌의 누적 실현 손익만 있음"
-      },
-      {
         "field": "sleeve_performance",
         "reason": "슬리브 성과(승률·평균 R·PF·MDD)는 복기·검증 R2 에 — 닫힌 로트 원장을 요청 때 다시 세워 집계하므로 매초 게시하는 이 요약에는 싣지 않음"
       },
@@ -409,6 +401,12 @@
         "stop": "950",
         "strategy": "W01",
         "symbol": "005930",
+        "thesis": {
+          "basis": "MANAGE_MEMORY",
+          "blank_reason": "러너 관리 기록(sidecar)을 ManageMemory 로 읽을 수 없음 — invalid type: integer `0`, expected string or map",
+          "memory": null,
+          "scenario": null
+        },
         "updated_at": "2023-11-14T22:13:20.000000Z",
         "valuation": {
           "blank_reason": null,
@@ -435,6 +433,38 @@
       }
     ],
     "positions_blank_reason": null,
+    "risk_budget": {
+      "at_stop_risk": "1500",
+      "at_stop_risk_bp": 1,
+      "basis": "FROZEN_INITIAL_1R",
+      "blank_reason": null,
+      "by_position": [
+        {
+          "at_stop_risk": "1500",
+          "blank_reason": null,
+          "committed_risk": "1500",
+          "frozen_1r": "1500",
+          "instrument_id": "KR:005930",
+          "position_id": "KR-ACCT-1:lot-kr-1"
+        }
+      ],
+      "capital_base": "9999950",
+      "capital_base_basis": "CASH_RESERVED_DEPLOYED_AT_COST",
+      "committed_risk": "1500",
+      "committed_risk_bp": 1,
+      "currency": "KRW",
+      "positions": 1,
+      "positions_without_1r": 0,
+      "reference": {
+        "heat_warning_bp": 600,
+        "heat_warning_use": "DISPLAY_ONLY",
+        "per_name_1r_bp": 50,
+        "per_name_1r_rule": "NAV_RISK_0P5PCT_V1",
+        "source": "STRATEGY.md §6 종목당 1R 0.5% · 포트 총 오픈 리스크 경고선 6%(차단 없음, STR-22)"
+      },
+      "used": "1500",
+      "used_bp": 1
+    },
     "row_defects": [],
     "runtime_source": {
       "as_of": "2023-11-14T22:13:20.000000Z",
@@ -606,6 +636,16 @@
       },
       "fills_blank_reason": null,
       "no_trade_total": 1
+    },
+    "today_realized": {
+      "amount": "0",
+      "basis": "LOT_LEDGER_REDUCE_NET_OF_FEES",
+      "blank_reason": null,
+      "currency": "KRW",
+      "date": "2023-11-15",
+      "fee_basis": "FEE_INCLUDES_TAX",
+      "sells": 0,
+      "unapplied": 0
     },
     "unattributed": {
       "count": 1,

@@ -100,11 +100,6 @@
         "zone": "P3"
       },
       {
-        "field": "thesis_state",
-        "reason": "보유 시나리오의 현재 판정 조회 모델 없음(시나리오 id 는 행에 있음)",
-        "zone": "P4"
-      },
-      {
         "field": "tax_split",
         "reason": "러너 체결 기록의 fee 는 수수료·세금 한 값",
         "zone": "P6"
@@ -178,6 +173,12 @@
         "stop": "950",
         "strategy": "W01",
         "symbol": "005930",
+        "thesis": {
+          "basis": "MANAGE_MEMORY",
+          "blank_reason": "러너 관리 기록(sidecar)을 ManageMemory 로 읽을 수 없음 — invalid type: integer `0`, expected string or map",
+          "memory": null,
+          "scenario": null
+        },
         "updated_at": "2023-11-14T22:13:20.000000Z",
         "valuation": {
           "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
@@ -204,6 +205,38 @@
       }
     ],
     "market": "KR",
+    "risk_budget": {
+      "at_stop_risk": "1000",
+      "at_stop_risk_bp": 0,
+      "basis": "FROZEN_INITIAL_1R",
+      "blank_reason": null,
+      "by_position": [
+        {
+          "at_stop_risk": "1000",
+          "blank_reason": null,
+          "committed_risk": "1000",
+          "frozen_1r": "1000",
+          "instrument_id": "KR:005930",
+          "position_id": "KR-ACCT-1:lot-kr-2"
+        }
+      ],
+      "capital_base": "10002840",
+      "capital_base_basis": "CASH_RESERVED_DEPLOYED_AT_COST",
+      "committed_risk": "1000",
+      "committed_risk_bp": 0,
+      "currency": "KRW",
+      "positions": 1,
+      "positions_without_1r": 0,
+      "reference": {
+        "heat_warning_bp": 600,
+        "heat_warning_use": "DISPLAY_ONLY",
+        "per_name_1r_bp": 50,
+        "per_name_1r_rule": "NAV_RISK_0P5PCT_V1",
+        "source": "STRATEGY.md §6 종목당 1R 0.5% · 포트 총 오픈 리스크 경고선 6%(차단 없음, STR-22)"
+      },
+      "used": "1000",
+      "used_bp": 0
+    },
     "row_defects": [],
     "sessions": {
       "drawdown": {

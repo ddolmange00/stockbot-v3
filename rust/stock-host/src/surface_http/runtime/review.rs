@@ -90,11 +90,6 @@ fn portfolio_gaps() -> Vec<Value> {
         ("P3", "sector_allocation", "러너에 종목 → 섹터 귀속 없음"),
         ("P3", "top_up_allocation", "입금·충전 배분 계획 생산자 없음"),
         (
-            "P4",
-            "thesis_state",
-            "보유 시나리오의 현재 판정 조회 모델 없음(시나리오 id 는 행에 있음)",
-        ),
-        (
             "P6",
             "tax_split",
             "러너 체결 기록의 fee 는 수수료·세금 한 값",
@@ -962,7 +957,7 @@ pub fn portfolio_for(
                 json!({
                     "market": market, "account": null, "account_blank_reason": reason,
                     "allocation": null, "holdings": null, "sessions": null, "attribution": null,
-                    "valuation": null,
+                    "valuation": null, "risk_budget": null,
                     "gaps": portfolio_gaps(), "row_defects": [],
                     "blank_reason": reason,
                 }),
@@ -1035,10 +1030,15 @@ pub fn portfolio_for(
                     "share_bp".into(),
                     share_bp(Sum::fixed(p.state.cost_basis()), book),
                 );
+                map.insert(
+                    "thesis".into(),
+                    super::truth::thesis_json(p, |id| super::candidate_record(&tx, id)),
+                );
             }
             row
         })
         .collect();
+    let risk_budget = super::truth::risk_budget_json(account, &positions);
 
     // P2: the sealed sessions.
     let sessions = sessions_block(&tx, &account.account_id, &mut defects)?;
@@ -1055,6 +1055,7 @@ pub fn portfolio_for(
             "account_blank_reason": null,
             "allocation": allocation,
             "holdings": holdings,
+            "risk_budget": risk_budget,
             "valuation": shown.account(&account.account_id),
             "sessions": sessions,
             "attribution": attribution,

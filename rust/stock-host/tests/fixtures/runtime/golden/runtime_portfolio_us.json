@@ -89,11 +89,6 @@
         "zone": "P3"
       },
       {
-        "field": "thesis_state",
-        "reason": "보유 시나리오의 현재 판정 조회 모델 없음(시나리오 id 는 행에 있음)",
-        "zone": "P4"
-      },
-      {
         "field": "tax_split",
         "reason": "러너 체결 기록의 fee 는 수수료·세금 한 값",
         "zone": "P6"
@@ -136,6 +131,29 @@
     ],
     "holdings": [],
     "market": "US",
+    "risk_budget": {
+      "at_stop_risk": "0.00",
+      "at_stop_risk_bp": 0,
+      "basis": "FROZEN_INITIAL_1R",
+      "blank_reason": "열린 포지션 없음 — 사용 중인 위험 0",
+      "by_position": [],
+      "capital_base": "15000.00",
+      "capital_base_basis": "CASH_RESERVED_DEPLOYED_AT_COST",
+      "committed_risk": "0.00",
+      "committed_risk_bp": 0,
+      "currency": "USD",
+      "positions": 0,
+      "positions_without_1r": 0,
+      "reference": {
+        "heat_warning_bp": 600,
+        "heat_warning_use": "DISPLAY_ONLY",
+        "per_name_1r_bp": 50,
+        "per_name_1r_rule": "NAV_RISK_0P5PCT_V1",
+        "source": "STRATEGY.md §6 종목당 1R 0.5% · 포트 총 오픈 리스크 경고선 6%(차단 없음, STR-22)"
+      },
+      "used": "0.00",
+      "used_bp": 0
+    },
     "row_defects": [],
     "sessions": {
       "drawdown": {

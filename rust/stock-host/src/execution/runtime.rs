@@ -294,6 +294,67 @@ pub(crate) fn books(
     }
     Ok(books)
 }
+
+/// What one `execution_lot_events` row moved: the realized P&L its
+/// application added across every lot of the instrument's books — the
+/// ledger's own `reduce_lot` arithmetic (net of the exit fee and the entry fee
+/// released with the sold shares), zero for an open — at `scale`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FillRealized {
+    /// The broker fill the event names.
+    pub(crate) fill_id: String,
+    /// Realized P&L the fill added, raw.
+    pub(crate) realized: i128,
+    /// The scale of `realized`.
+    pub(crate) scale: u8,
+}
+
+/// [`books`], replayed one event at a time, returning what each event added to
+/// the instruments' realized P&L. The replay is the same: the ledger refuses
+/// what [`books`] refuses.
+pub(crate) fn realized_by_fill(
+    conn: &Connection,
+    account: &str,
+    instrument: &stock_domain::instrument::InstrumentId,
+) -> Result<Vec<FillRealized>> {
+    fn total(books: &Books) -> (i128, u8) {
+        let scale = books
+            .values()
+            .flat_map(|ledger| ledger.lots())
+            .map(|lot| lot.realized_pnl().scale())
+            .max()
+            .unwrap_or(0);
+        let raw = books
+            .values()
+            .flat_map(|ledger| ledger.lots())
+            .map(|lot| {
+                let pnl = lot.realized_pnl();
+                i128::from(pnl.raw()) * 10_i128.pow(u32::from(scale - pnl.scale()))
+            })
+            .sum();
+        (raw, scale)
+    }
+    let mut books = BTreeMap::new();
+    let mut out = Vec::new();
+    let mut stmt=conn.prepare("SELECT fill_id,allocator_json,price_raw,price_scale FROM execution_lot_events WHERE account_id=?1 AND instrument_id=?2 ORDER BY causal_seq")?;
+    let mut rows = stmt.query(params![account, instrument.as_str()])?;
+    while let Some(row) = rows.next()? {
+        let id = FillId::new(row.get::<_, String>(0)?).map_err(invalid)?;
+        let allocator: FillAllocator = decode(&row.get::<_, String>(1)?)?;
+        let price = Price::new(row.get(2)?, row.get(3)?)?;
+        let (before, before_scale) = total(&books);
+        apply_lots(&mut books, instrument, &allocator, &id, price)?;
+        let (after, scale) = total(&books);
+        let before = before * 10_i128.pow(u32::from(scale.saturating_sub(before_scale)));
+        out.push(FillRealized {
+            fill_id: id.as_str().to_string(),
+            realized: after - before,
+            scale,
+        });
+    }
+    Ok(out)
+}
+
 fn apply_lots(
     books: &mut Books,
     instrument: &stock_domain::instrument::InstrumentId,

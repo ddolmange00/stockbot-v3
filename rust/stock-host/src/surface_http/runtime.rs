@@ -27,6 +27,7 @@ pub mod holding_events;
 pub mod paper;
 pub mod read;
 pub mod review;
+pub mod truth;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -176,6 +177,9 @@ pub struct Deployment {
     pub facts: Option<RuntimeFacts>,
     /// `execution.sqlite` facts.
     pub exec: Option<ExecFacts>,
+    /// Each account's `today_realized` ([`truth::today_realized`]), by
+    /// account id; empty while `runtime.sqlite` is unread.
+    pub today: BTreeMap<String, Value>,
     /// Published health documents.
     pub health: HealthDocs,
 }
@@ -202,30 +206,45 @@ impl Deployment {
 fn read_deployment(state_dir: &std::path::Path, now_ns: i64) -> Deployment {
     let (mut runtime, runtime_conn) =
         read::open_checked(state_dir, read::RUNTIME_DB, RUNTIME_SCHEMA_VERSION);
-    let facts = runtime_conn.and_then(|conn| match read::runtime_facts(&conn, now_ns) {
-        Ok(facts) => Some(facts),
-        Err(error) => {
-            runtime.status = SourceStatus::Unreadable;
-            runtime.reason = Some(format!("{} 읽기 실패 — {error}", read::RUNTIME_DB));
-            None
-        }
-    });
+    let facts = runtime_conn
+        .as_ref()
+        .and_then(|conn| match read::runtime_facts(conn, now_ns) {
+            Ok(facts) => Some(facts),
+            Err(error) => {
+                runtime.status = SourceStatus::Unreadable;
+                runtime.reason = Some(format!("{} 읽기 실패 — {error}", read::RUNTIME_DB));
+                None
+            }
+        });
     let (mut execution, execution_conn) =
         read::open_checked(state_dir, read::EXECUTION_DB, EXECUTION_SCHEMA_VERSION);
-    let exec = execution_conn.and_then(|conn| match read::exec_facts(&conn) {
-        Ok(facts) => Some(facts),
-        Err(error) => {
-            execution.status = SourceStatus::Unreadable;
-            execution.reason = Some(format!("{} 읽기 실패 — {error}", read::EXECUTION_DB));
-            None
-        }
-    });
+    let exec = execution_conn
+        .as_ref()
+        .and_then(|conn| match read::exec_facts(conn) {
+            Ok(facts) => Some(facts),
+            Err(error) => {
+                execution.status = SourceStatus::Unreadable;
+                execution.reason = Some(format!("{} 읽기 실패 — {error}", read::EXECUTION_DB));
+                None
+            }
+        });
+    let today = match (&runtime_conn, &facts) {
+        (Some(conn), Some(facts)) => truth::today_realized(
+            conn,
+            execution_conn.as_ref().filter(|_| exec.is_some()),
+            execution.reason.as_deref(),
+            &facts.accounts,
+            now_ns,
+        ),
+        _ => BTreeMap::new(),
+    };
     Deployment {
         state_dir: state_dir.to_path_buf(),
         runtime,
         execution,
         facts,
         exec,
+        today,
         health: HealthDocs::read(state_dir),
     }
 }
@@ -1003,17 +1022,14 @@ fn control_rows_json(control: Option<&read::Control>) -> Value {
 /// The current price, the distance to entry, the unrealized P&L and the R
 /// multiple are the runner's display valuation (generation 10) and sit on the
 /// rows themselves (`current`, `distance`, `valuation`) with their own reasons
-/// when absent.
+/// when absent. The risk budget in use, today's realized P&L and each open
+/// position's management state are `risk_budget`, `today_realized` and the
+/// rows' `thesis` ([`truth`]).
 fn auto_gaps() -> Vec<Value> {
     vec![
         gap(
             "entry_band",
             "러너 시나리오의 진입은 가격 하나(coordinates.entry) — 진입 밴드 없음",
-        ),
-        gap("risk_budget_used", "리스크 예산 사용률 생산자 없음"),
-        gap(
-            "today_realized_pnl",
-            "오늘 실현 손익 생산자 없음 — 계좌의 누적 실현 손익만 있음",
         ),
         gap(
             "sleeve_performance",
@@ -1754,8 +1770,16 @@ pub fn auto_for(
         scope.account,
         scope.home(read).and_then(|d| d.facts.as_ref()),
     ) {
-        (Some((_, account)), Some(facts)) => {
+        (Some((index, account)), Some(facts)) => {
             let shown = display::Display::of(Some(facts), read.now_ns());
+            let candidate_of = |id: &str| {
+                facts
+                    .open
+                    .iter()
+                    .chain(facts.recently_closed.iter())
+                    .find(|c| c.record.id.as_str() == id)
+                    .map(|c| Ok::<_, String>(c.record.clone()))
+            };
             let rows: Vec<Value> = facts
                 .positions
                 .iter()
@@ -1763,10 +1787,25 @@ pub fn auto_for(
                 .map(|p| {
                     let mut row = position_row(p, &read.instruments, names);
                     display::decorate_position(&mut row, shown);
+                    if let Value::Object(map) = &mut row {
+                        map.insert("thesis".into(), truth::thesis_json(p, candidate_of));
+                    }
                     row
                 })
                 .collect();
             capped(&mut data, "positions", rows, LIST_CAP);
+            data.insert(
+                "risk_budget".into(),
+                truth::risk_budget_json(account, &facts.positions),
+            );
+            data.insert(
+                "today_realized".into(),
+                read.deployments[index]
+                    .today
+                    .get(&account.account_id)
+                    .cloned()
+                    .unwrap_or(Value::Null),
+            );
             data.insert("valuation".into(), shown.account(&account.account_id));
             data.insert(
                 "closed_positions".into(),
@@ -1782,6 +1821,8 @@ pub fn auto_for(
         }
         _ => {
             data.insert("positions".into(), Value::Null);
+            data.insert("risk_budget".into(), Value::Null);
+            data.insert("today_realized".into(), Value::Null);
             data.insert("valuation".into(), Value::Null);
             data.insert("closed_positions".into(), Value::Null);
             data.insert(
@@ -2884,6 +2925,10 @@ pub fn position(
                     position.state_raw.get(wire).cloned().unwrap_or(Value::Null),
                 );
             }
+            map.insert(
+                "thesis".into(),
+                truth::thesis_json(&position, |candidate| candidate_record(conn, candidate)),
+            );
         }
         return Ok((
             json!({
@@ -2899,6 +2944,18 @@ pub fn position(
         ));
     }
     Err(Refused::NotFound(format!("포지션 {id} 없음")))
+}
+
+/// A candidate's record by id, for a position's `thesis` at request time:
+/// `None` when no row names it, `Err` when it cannot be read.
+pub(crate) fn candidate_record(
+    conn: &rusqlite::Connection,
+    candidate_id: &str,
+) -> Option<Result<stock_strategy::lifecycle::CandidateRecordWire, String>> {
+    match read::candidate_by_id(conn, candidate_id) {
+        Ok(found) => found.map(|c| c.map(|c| c.record)),
+        Err(error) => Some(Err(format!("candidate_record 읽기 실패 — {error}"))),
+    }
 }
 
 /// `ui.runtime_no_trade.v1` (P-05).

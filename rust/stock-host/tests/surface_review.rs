@@ -496,9 +496,10 @@ fn golden_portfolio_and_review_for_both_markets() {
 
     // Every zone that still misses a producer names it. P1 misses none since
     // generation 10: its valuation is the runner's (`valuation`) and its
-    // combined view is `ui.runtime_account.v1.combined`.
+    // combined view is `ui.runtime_account.v1.combined`. P4 misses none since
+    // 2026-10-08: each holding carries its management state (`thesis`).
     for (model, zones) in [
-        (&kr, ["P2", "P3", "P4", "P5", "P6"].as_slice()),
+        (&kr, ["P2", "P3", "P5", "P6"].as_slice()),
         (&kr_review, ["R1", "R2", "R3", "R4"].as_slice()),
     ] {
         for zone in zones {
@@ -512,6 +513,12 @@ fn golden_portfolio_and_review_for_both_markets() {
             );
         }
     }
+    // P4's holding states its management memory — here why it cannot: the
+    // fixture's sidecar is not one the runner wrote.
+    let thesis = &kr["data"]["holdings"][0]["thesis"];
+    assert_eq!(thesis["basis"], "MANAGE_MEMORY");
+    assert!(thesis["memory"].is_null() && thesis["blank_reason"].is_string());
+    assert_eq!(kr["data"]["risk_budget"]["positions"], 1);
 }
 
 #[test]
