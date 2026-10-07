@@ -541,12 +541,25 @@ pub fn derive(input: &Input, master: &SymbolMaster) -> Result<Derivation, Migrat
             }
         }
     }
+    // A pairing chain (A → B, B → C) lands every link in its final identity.
+    let mut merged_into: BTreeMap<String, String> = BTreeMap::new();
     for (from, into) in merges {
+        let mut target = into;
+        while let Some(next) = merged_into.get(&target) {
+            target = next.clone();
+        }
+        if target == from {
+            continue;
+        }
         if let Some(mut gone) = identities.remove(&from) {
-            let target = identities.get_mut(&into).expect("candidate exists");
-            target.runs.append(&mut gone.runs);
-            target.runs.sort_by_key(|r| (r.first, r.ticker.clone()));
-            target.ciks.extend(gone.ciks);
+            let Some(found) = identities.get_mut(&target) else {
+                identities.insert(from, gone);
+                continue;
+            };
+            found.runs.append(&mut gone.runs);
+            found.runs.sort_by_key(|r| (r.first, r.ticker.clone()));
+            found.ciks.extend(gone.ciks);
+            merged_into.insert(from, target);
         }
     }
 
@@ -561,7 +574,39 @@ pub fn derive(input: &Input, master: &SymbolMaster) -> Result<Derivation, Migrat
     let mut working = master.clone();
     let mut planned: Vec<(String, Option<CanonicalId>, Vec<Window>)> = Vec::new();
     for (key, id) in &identities {
-        let current = id.runs.iter().any(|r| r.last == last_snap);
+        // Delisted after the source's last snapshot (between it and the bootstrap): listed in the
+        // last snapshot, gone from the master — an ended security, not a current one.
+        let late_delist = |run: &Run| -> Option<NaiveDate> {
+            delisted_by_ticker
+                .get(run.ticker.as_str())
+                .into_iter()
+                .flatten()
+                .filter(|d| {
+                    let figi_d = d.share_class.as_ref().or(d.composite.as_ref());
+                    figi_d.is_none_or(|f| id.share_classes.contains(f) || id.composites.contains(f))
+                })
+                .filter_map(|d| d.delisted)
+                .find(|d| *d > snaps[last_snap])
+        };
+        let last_run = id
+            .runs
+            .iter()
+            .max_by_key(|r| r.last)
+            .expect("an identity has a run");
+        let ended_late = (last_run.last == last_snap)
+            .then(|| late_delist(last_run))
+            .flatten()
+            .filter(|_| {
+                !matches!(
+                    master.resolve(&ResolveQuery::any_venue(
+                        LISTING_PROVIDER,
+                        &last_run.ticker,
+                        bootstrap_at
+                    )),
+                    Resolution::Resolved { .. }
+                )
+            });
+        let current = ended_late.is_none() && id.runs.iter().any(|r| r.last == last_snap);
         let mut target: Option<(CanonicalId, i64, Venue)> = None;
         if current {
             let run = id
@@ -640,6 +685,39 @@ pub fn derive(input: &Input, master: &SymbolMaster) -> Result<Derivation, Migrat
                 kind,
             });
         }
+        // A contiguous rename with no ticker-change event: the delisted list carries the old
+        // ticker under the same FIGI with `delisted_utc` = the first day under the new ticker
+        // (measured 10-07: AIHS→VAI, ANY→DRK, FI→FISV) — that date closes the old window and
+        // opens the next one exactly.
+        for n in 0..windows.len().saturating_sub(1) {
+            let (run, next_run) = (&id.runs[n], &id.runs[n + 1]);
+            if next_run.first != run.last + 1
+                || next_run.ticker == run.ticker
+                || windows[n + 1].start == StartMark::Exact
+            {
+                continue;
+            }
+            let (lo, hi) = (snaps[run.last], snaps[next_run.first]);
+            let dated = delisted_by_ticker
+                .get(run.ticker.as_str())
+                .into_iter()
+                .flatten()
+                .filter(|d| {
+                    d.share_class
+                        .as_ref()
+                        .is_some_and(|f| id.share_classes.contains(f))
+                        || d.composite
+                            .as_ref()
+                            .is_some_and(|f| id.composites.contains(f))
+                })
+                .filter_map(|d| d.delisted)
+                .find(|d| *d > lo && *d <= hi);
+            if let Some(date) = dated {
+                windows[n + 1].from = date;
+                windows[n + 1].start = StartMark::Exact;
+                bump(&mut report.counts, "rename_dated_by_delisted_row");
+            }
+        }
         // Ends.
         for n in 0..windows.len() {
             let run = &id.runs[n];
@@ -655,6 +733,9 @@ pub fn derive(input: &Input, master: &SymbolMaster) -> Result<Derivation, Migrat
                 }
                 (Some(w), Some(nr)) if nr.first == run.last + 1 && w.ticker == run.ticker => {
                     (Some(w.from), EndMark::VenueMove)
+                }
+                _ if run.last == last_snap && n + 1 == id.runs.len() && ended_late.is_some() => {
+                    (ended_late, EndMark::Delisted)
                 }
                 _ if run.last == last_snap => (None, EndMark::Bootstrap),
                 _ => {

@@ -434,3 +434,90 @@ fn excluded_rows_are_counted_and_the_output_is_deterministic() {
     let _ = BTreeMap::<u8, u8>::new();
     let _ = MarketId::Us;
 }
+
+#[test]
+fn a_chain_of_cik_successions_lands_in_one_id() {
+    // T1 (no FIGI) → T2 (no FIGI) → T3 (bootstrapped): one CIK, one listing at a time.
+    let master = bootstrap(&[("T3", Venue::Nas)]);
+    let mut i = input(
+        [
+            months("T1", "XNAS", None, "6", 0, 1),
+            months("T2", "XNAS", None, "6", 2, 3),
+            months("T3", "XNAS", Some("T"), "6", 4, 5),
+        ]
+        .concat(),
+    );
+    let gone = |t: &str, day: &str| DelistedRow {
+        ticker: t.into(),
+        cik: Some("6".into()),
+        composite: None,
+        share_class: None,
+        delisted: Some(d(day)),
+    };
+    i.delisted = vec![gone("T1", "2024-02-15"), gone("T2", "2024-04-15")];
+    let out = derive(&i, &master).unwrap();
+    assert_eq!(
+        out.report.paired_by_cik.len(),
+        2,
+        "{:?}",
+        out.report.paired_by_cik
+    );
+    let m = rebuilt(&master, &out.events);
+    for (t, day) in [
+        ("T1", "2024-01-15"),
+        ("T2", "2024-03-15"),
+        ("T3", "2024-05-15"),
+    ] {
+        assert_eq!(who(&m, t, et(day)), Some("US-000000000".into()), "{t}");
+    }
+}
+
+#[test]
+fn a_rename_without_an_event_is_dated_by_the_old_tickers_delisted_row_of_the_same_figi() {
+    let master = bootstrap(&[("VAI", Venue::Nas)]);
+    let mut i = input(
+        [
+            months("AIHS", "XNAS", Some("V"), "1", 0, 2),
+            months("VAI", "XNAS", Some("V"), "1", 3, 5),
+        ]
+        .concat(),
+    );
+    i.delisted = vec![DelistedRow {
+        ticker: "AIHS".into(),
+        cik: Some("1".into()),
+        composite: Some("CV".into()),
+        share_class: Some("SV".into()),
+        delisted: Some(d("2024-03-21")),
+    }];
+    let out = derive(&i, &master).unwrap();
+    assert_eq!(out.report.counts["rename_dated_by_delisted_row"], 1);
+    let m = rebuilt(&master, &out.events);
+    assert_eq!(
+        who(&m, "AIHS", et("2024-03-21") - 1),
+        Some("US-000000000".into())
+    );
+    assert_eq!(who(&m, "AIHS", et("2024-03-21")), None);
+    assert_eq!(
+        who(&m, "VAI", et("2024-03-21")),
+        Some("US-000000000".into())
+    );
+}
+
+#[test]
+fn a_security_delisted_between_the_last_snapshot_and_the_bootstrap_is_minted_with_its_date() {
+    let master = bootstrap(&[]);
+    let mut i = input(months("COLA", "XNAS", Some("K"), "1", 3, 5));
+    i.delisted = vec![DelistedRow {
+        ticker: "COLA".into(),
+        cik: Some("1".into()),
+        composite: Some("CK".into()),
+        share_class: Some("SK".into()),
+        delisted: Some(d("2024-06-10")),
+    }];
+    let out = derive(&i, &master).unwrap();
+    assert_eq!(out.report.counts["minted"], 1);
+    assert!(out.report.active_not_in_master.is_empty());
+    let m = rebuilt(&master, &out.events);
+    assert!(who(&m, "COLA", et("2024-06-07")).is_some());
+    assert_eq!(who(&m, "COLA", et("2024-06-10")), None);
+}
