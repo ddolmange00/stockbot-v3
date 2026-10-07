@@ -1395,8 +1395,9 @@ function Step-F-Install {
     Register-UsUniverseTask
     # 2c. Wrappers the tasks call that live beside the binaries (installed by hand on 2026-10-06, now part of the
     #     release): the KR morning chain ("STOCK Ingest D1 KR morning", owner 2026-10-06 - KR main scan right after
-    #     KRX publishes, STRATEGY 12) and the standalone collector / Toss reader supervisors' launchers.
-    foreach ($leaf in @('kr-morning-chain.cmd', 'collector-standalone.cmd', 'broker-view-standalone.cmd', 'register-collector-standalone.ps1')) {
+    #     KRX publishes, STRATEGY 12), the standalone collector / Toss reader supervisors' launchers and the second
+    #     US D1 pass ("STOCK Ingest D1 US final", 21:30 KST - the 07:15 pass is mid after-hours, 2026-10-07).
+    foreach ($leaf in @('kr-morning-chain.cmd', 'collector-standalone.cmd', 'broker-view-standalone.cmd', 'register-collector-standalone.ps1', 'us-daily-final.cmd')) {
         [void](Copy-Verified (Join-Path $SrcTree ('scripts\ops\bin\' + $leaf)) (Join-Path (Join-Path $StockRoot 'bin') $leaf))
     }
     # 3. desk dist
