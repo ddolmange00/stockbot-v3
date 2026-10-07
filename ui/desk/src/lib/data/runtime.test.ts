@@ -69,9 +69,21 @@ describe('생산자 골든은 §16 가드를 통과한다(두 시장 같은 깊�
       expect(d.defects).toEqual([]);
       // 러너가 게시하지 않는 값은 서버가 공백으로 선언한다(화면이 만들지 않는다). 현재가·평가 손익은 세대 10부터
       // 러너 표시 평가(`current`·`valuation`)라 공백에서 빠졌다.
-      expect(d.gaps.map((g) => g.field)).toEqual(expect.arrayContaining(['entry_band', 'risk_budget_used', 'sleeve_performance']));
+      expect(d.gaps.map((g) => g.field)).toEqual(expect.arrayContaining(['entry_band', 'sleeve_performance']));
       expect(d.gaps.map((g) => g.field)).not.toContain('current_price');
       expect(d.waiting?.[0].current).not.toBeNull();
+      // 2026-10-08 러너 진실 블록: 리스크 예산 · 오늘 실현 손익 · 논지가 공백에서 빠지고 값으로 온다.
+      expect(d.gaps.map((g) => g.field)).not.toContain('risk_budget_used');
+      expect(d.gaps.map((g) => g.field)).not.toContain('today_realized_pnl');
+      expect(d.risk_budget?.currency).toBe(currency);
+      expect(d.risk_budget?.basis).toBe('FROZEN_INITIAL_1R');
+      expect(d.risk_budget?.reference.heat_warning_use).toBe('DISPLAY_ONLY');
+      expect(d.risk_budget?.by_position).toHaveLength(1);
+      expect(d.today_realized?.sells).toBe(0);
+      expect(d.today_realized?.amount).not.toBeNull(); // 매도 없는 날 = "0"(빈칸 아님)
+      // 골든의 sidecar 는 ManageMemory 가 아니라 판독 불가 — memory null + 사유(0·빈 값으로 만들지 않음).
+      expect(d.positions?.[0].thesis?.memory).toBeNull();
+      expect(d.positions?.[0].thesis?.blank_reason).toContain('ManageMemory');
     }
   });
 
@@ -124,6 +136,35 @@ describe('모르는 값은 null 로 남는다(0·빈 목록으로 바꾸지 않�
     const noGaps = raw('runtimeAutoKr');
     delete noGaps.data.gaps;
     expect(contractPath(() => parseRuntimeAuto(noGaps))).toBe('$.data.gaps');
+  });
+
+  it('러너 진실 블록 — 못 읽은 실현 손익은 null(0 아님), heat 기준선을 판정으로 보내면 거부, 옛 서버는 null', () => {
+    const unread = raw('runtimeAutoKr');
+    unread.data.today_realized = { ...unread.data.today_realized, amount: null, sells: null, unapplied: null, blank_reason: '주문 실행 기록 없음' };
+    const tr = parseRuntimeAuto(unread).data.today_realized;
+    expect(tr?.amount).toBeNull();
+    expect(tr?.blank_reason).toBe('주문 실행 기록 없음');
+    const gate = raw('runtimeAutoKr');
+    gate.data.risk_budget.reference.heat_warning_use = 'BLOCK_ENTRY';
+    expect(contractPath(() => parseRuntimeAuto(gate))).toBe('$.data.risk_budget.reference.heat_warning_use');
+    const old = raw('runtimeAutoKr');
+    delete old.data.risk_budget;
+    delete old.data.today_realized;
+    delete old.data.positions[0].thesis;
+    const d = parseRuntimeAuto(old).data;
+    expect([d.risk_budget, d.today_realized, d.positions?.[0].thesis]).toEqual([null, null, null]);
+    // 관리 기록이 읽히면 그대로(단계·주시 레벨·후보 상태), 화면이 덧붙이지 않는다.
+    const read = raw('runtimeAutoKr');
+    read.data.positions[0].thesis = {
+      basis: 'MANAGE_MEMORY',
+      blank_reason: null,
+      memory: { stage: 'TP1_LOCKED', starter: false, sessions_seen: 4, bars_held: 4, entry_date: '2023-11-10', high_water: '75000', atr_at_entry: '1500', target_at_entry: '80000', entry_structure_lo: '70000', below_streak: 0, risk_anchor: '71000', focus: [{ kind: 'HARD_STOP', level: '71000', since: null }], x_confirm: null, x_not_ready: null, x_exit: null, ladder_wait_sessions: null, working_exits: [], contradicted: false },
+      scenario: { candidate_id: 'KR:005930:W01@1.0.0:base-1:DAYS:1', state: 'SCENARIO_READY', entry_state: null, terminal_reason: null, ended_at: null, scenario_revision: 2, pinned_revision: 1, blank_reason: null },
+    };
+    const th = parseRuntimeAuto(read).data.positions?.[0].thesis;
+    expect(th?.memory?.stage).toBe('TP1_LOCKED');
+    expect(th?.memory?.focus).toEqual([{ kind: 'HARD_STOP', level: '71000', since: null }]);
+    expect([th?.scenario?.scenario_revision, th?.scenario?.pinned_revision]).toEqual([2, 1]);
   });
 
   it('계약 밖 상태의 행 하나는 그 행만 빠지고 사유가 남는다', () => {

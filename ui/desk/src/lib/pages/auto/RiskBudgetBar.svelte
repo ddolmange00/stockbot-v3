@@ -1,0 +1,149 @@
+<script lang="ts">
+  /**
+   * 리스크 예산(Z2 · P3, 2026-10-08 러너 진실 블록) — 서버 `risk_budget` 그대로. 사용 = 열린 로트의 동결 1R 합 ÷ 플래너 자본 기준(원가).
+   * 막대 = 사용 %, 옆 표식 = 지금 손절 기준 위험(at_stop) · 커널 약정 위험(committed) — 셋을 더하지 않는다. 경고 기준선(heat 6%)은
+   * 서버가 `DISPLAY_ONLY` 로 준 표시용 눈금일 뿐 판정이 아니다(넘어도 색을 바꾸지 않음, STR-22 차단 없음).
+   * `by` = 로트별 동결 1R 표(P3).
+   */
+  import type { RiskBudget } from '../../data/runtime';
+  import { tip } from '../../shell/tooltip.svelte';
+  import { decimalText, moneyText } from './view';
+
+  let { budget, by = false }: { budget: RiskBudget | null; by?: boolean } = $props();
+
+  const pct = (bp: number | null) => (bp === null ? '—' : `${(bp / 100).toFixed(2)}%`);
+  const scale = $derived(
+    budget ? Math.max(budget.reference.heat_warning_bp ?? 0, budget.used_bp ?? 0, budget.at_stop_risk_bp ?? 0, budget.committed_risk_bp ?? 0) * 1.15 || 1 : 1,
+  );
+  const at = (bp: number | null) => `${Math.min(100, ((bp ?? 0) / scale) * 100)}%`;
+</script>
+
+{#if budget}
+  {@const b = budget}
+  <div class="rb">
+    <p class="head">
+      <span class="k">리스크 예산 사용</span>
+      <b class="tnum">{pct(b.used_bp)}</b>
+      <span class="dim tnum">동결 1R 합 {b.used !== null ? moneyText(b.used, b.currency) : '—'} / 자본 기준 {b.capital_base !== null ? moneyText(b.capital_base, b.currency) : '—'} · 열린 {b.positions}건</span>
+    </p>
+    <div class="track" role="img" aria-label="리스크 예산 사용 {pct(b.used_bp)}, 경고 기준선 {pct(b.reference.heat_warning_bp)}(표시용)">
+      <span class="fill" style:width={at(b.used_bp)}></span>
+      {#if b.at_stop_risk_bp !== null}<span class="mark stop" style:left={at(b.at_stop_risk_bp)} use:tip={`지금 손절 기준 위험 ${pct(b.at_stop_risk_bp)}`}></span>{/if}
+      {#if b.reference.heat_warning_bp !== null}
+        <span class="ref" style:left={at(b.reference.heat_warning_bp)} use:tip={b.reference.source}></span>
+      {/if}
+    </div>
+    <p class="dim tnum">
+      지금 손절 기준 위험 {pct(b.at_stop_risk_bp)} · 커널 약정 위험 {pct(b.committed_risk_bp)}{#if b.reference.heat_warning_bp !== null} · 점선 = 경고 기준선 {pct(b.reference.heat_warning_bp)}(표시용, 차단 없음){/if}{#if b.reference.per_name_1r_bp !== null} · 종목당 1R {pct(b.reference.per_name_1r_bp)}{/if}
+    </p>
+    {#if b.positions_without_1r > 0}<p class="note">동결 1R 이 없는 로트 {b.positions_without_1r}건 — 사용 합에서 빠짐</p>{/if}
+    {#if b.blank_reason}<p class="dim">{b.blank_reason}</p>{/if}
+    {#if by && b.by_position.length}
+      <table class="tbl">
+        <thead><tr><th>로트</th><th class="num">동결 1R</th><th class="num">지금 손절 기준</th><th class="num">약정</th></tr></thead>
+        <tbody>
+          {#each b.by_position as r (r.position_id)}
+            <tr use:tip={r.blank_reason}>
+              <td class="mono">{r.instrument_id}</td>
+              <td class="num tnum">{r.frozen_1r !== null ? decimalText(r.frozen_1r) : '—'}</td>
+              <td class="num tnum">{r.at_stop_risk !== null ? decimalText(r.at_stop_risk) : '—'}</td>
+              <td class="num tnum">{r.committed_risk !== null ? decimalText(r.committed_risk) : '—'}</td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    {/if}
+  </div>
+{:else}
+  <p class="dim">리스크 예산 — 이 서버 판본이 내지 않음(다음 릴리스)</p>
+{/if}
+
+<style>
+  .rb {
+    display: grid;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 10px;
+    margin: 0;
+  }
+
+  .k {
+    font-size: var(--fs-13);
+    color: var(--ink2);
+  }
+
+  .head b {
+    font-size: var(--fs-16);
+  }
+
+  .track {
+    position: relative;
+    height: 8px;
+    border-radius: 4px;
+    background: var(--s2);
+  }
+
+  .fill {
+    position: absolute;
+    inset: 0 auto 0 0;
+    border-radius: 4px;
+    background: var(--ink2);
+    transition: width var(--dur-drawer) var(--ease);
+  }
+
+  .mark,
+  .ref {
+    position: absolute;
+    top: -3px;
+    bottom: -3px;
+    width: 0;
+  }
+
+  .mark.stop {
+    border-left: 2px solid var(--ink);
+  }
+
+  .ref {
+    border-left: 1px dashed var(--ink3);
+  }
+
+  .dim,
+  .note {
+    margin: 0;
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .note {
+    color: var(--ink2);
+  }
+
+  .tbl {
+    width: 100%;
+    font-size: var(--fs-12);
+    border-collapse: collapse;
+  }
+
+  .tbl th,
+  .tbl td {
+    padding: 4px 6px;
+    border-bottom: 1px solid var(--line);
+    text-align: left;
+  }
+
+  .tbl .num {
+    text-align: right;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .fill {
+      transition: none;
+    }
+  }
+</style>

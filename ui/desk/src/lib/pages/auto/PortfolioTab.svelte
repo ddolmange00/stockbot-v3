@@ -23,6 +23,7 @@
   import TopicBody from '../brief/TopicBody.svelte';
   import { ends, gapLabel, gapsIn, sealedSeries, shareText } from './ledger';
   import Section from './Section.svelte';
+  import RiskBudgetBar from './RiskBudgetBar.svelte';
   import ShadowBook from './ShadowBook.svelte';
   import { bpText, rText } from '../../data/valuation';
   import { MARKET_WORD, controlLine, decimalDirection, decimalText, markCell, moneyText, sourceLine } from './view';
@@ -235,6 +236,8 @@
           {:else}
             <p class="blank">{d.account_blank_reason ?? '사유 미제공'}</p>
           {/if}
+          <h3>리스크 예산(동결 1R)</h3>
+          <RiskBudgetBar budget={d.risk_budget} by />
           <div class="gaps">{#each gapsIn(d.gaps, 'P3') as g (g.field)}<ContractGap field={gapLabel(g.field)} reason={g.reason} compact />{/each}</div>
         </Section>
       </div>

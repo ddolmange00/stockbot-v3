@@ -30,6 +30,7 @@
   import Term from '../../widgets/Term.svelte';
   import Drawer from '../Drawer.svelte';
   import DecisionEvidence from './DecisionEvidence.svelte';
+  import ThesisView from '../../pages/auto/ThesisView.svelte';
   import { overlays, type OverlayContent, type OverlayEntry } from '../overlay.svelte';
   import { tip } from '../tooltip.svelte';
 
@@ -237,6 +238,8 @@
       <div><dt>반영 커서 · 행 버전</dt><dd class="tnum">{p.applied_cursor} · {p.row_version}</dd></div>
       <div><dt>갱신</dt><dd class="tnum">{stamp(p.updated_at)}</dd></div>
     </dl>
+    <h3>논지 — 러너 관리 기록</h3>
+    <ThesisView thesis={p.thesis} />
     <h3>결정 근거 {position.decision_evidence.link_count}</h3>
     <DecisionEvidence evidence={position.decision_evidence} {stamp} />
     <h3>관리 메모(러너 원문)</h3>

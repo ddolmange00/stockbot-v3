@@ -21,7 +21,9 @@
   import Term from '../../widgets/Term.svelte';
   import RowDefects from '../brief/RowDefects.svelte';
   import TopicBody from '../brief/TopicBody.svelte';
+  import RiskBudgetBar from './RiskBudgetBar.svelte';
   import Section from './Section.svelte';
+  import ThesisView from './ThesisView.svelte';
   import { rText } from '../../data/valuation';
   import { MARKET_WORD, controlLine, decimalDirection, decimalText, distanceCell, gapOf, ladder, markCell, moneyText, sourceLine, stations, untilText, type Tone } from './view';
 
@@ -132,6 +134,10 @@
                 <div><dt>예약</dt><dd class="tnum">{moneyText(a.reserved, a.currency)}</dd></div>
                 <div><dt>투입</dt><dd class="tnum">{moneyText(a.deployed, a.currency)}</dd></div>
                 <div><dt>누적 실현 손익</dt><dd class="tnum dir-{decimalDirection(a.realized_pnl)}">{moneyText(a.realized_pnl, a.currency)}</dd></div>
+                {#if d.today_realized}
+                  {@const tr = d.today_realized}
+                  <div><dt>오늘 실현 손익{tr.sells !== null ? ` · 매도 ${tr.sells}건` : ''}</dt><dd class="tnum dir-{decimalDirection(tr.amount)}" use:tip={tr.blank_reason}>{tr.amount !== null ? moneyText(tr.amount, tr.currency ?? a.currency) : '—'}</dd></div>
+                {/if}
                 <div><dt>보유</dt><dd class="tnum">{d.positions?.length ?? '—'}</dd></div>
                 <div><dt>진입 대기</dt><dd class="tnum">{d.waiting?.length ?? '—'}</dd></div>
                 <div><dt>오늘 체결</dt><dd class="tnum" use:tip={d.today?.fills_blank_reason ?? null}>{d.today?.fills ? `매수 ${d.today.fills.buy} · 매도 ${d.today.fills.sell}` : '—'}</dd></div>
@@ -144,13 +150,15 @@
                 {/if}
               </dl>
               {#if d.valuation?.blank_reason}<p class="note">평가 — {d.valuation.blank_reason}</p>{/if}
+              {#if d.today_realized?.blank_reason}<p class="note">오늘 실현 손익 — {d.today_realized.blank_reason}</p>{/if}
+              <div class="risk"><RiskBudgetBar budget={d.risk_budget} /></div>
             {:else}
               <p class="blank">Shadow 계좌 없음 — {d.account_blank_reason ?? '사유 미제공'}</p>
             {/if}
             <div class="gaps">
-              {#each ['today_realized_pnl', 'unrealized_pnl', 'risk_budget_used'] as field (field)}
+              {#each ['unrealized_pnl'] as field (field)}
                 {@const g = gapOf(d.gaps, field)}
-                {#if g}<ContractGap field={field === 'today_realized_pnl' ? '오늘 실현 손익' : field === 'unrealized_pnl' ? '평가 손익' : '리스크 예산 사용률'} reason={g.reason} compact />{/if}
+                {#if g}<ContractGap field="평가 손익" reason={g.reason} compact />{/if}
               {/each}
             </div>
           </Section>
@@ -253,7 +261,7 @@
               {:else}
                 <div class="tbl-wrap">
                   <table class="tbl">
-                    <thead><tr><th>종목</th><th>슬리브</th><th class="num">수량</th><th class="num">평단</th><th class="num">현재가</th><th class="num">평가 손익</th><th class="num">R</th><th class="num">관리 기준가</th><th class="num">손절(최초→현재)</th><th class="num">1R</th><th>단계</th><th>가격 사다리</th></tr></thead>
+                    <thead><tr><th>종목</th><th>슬리브</th><th class="num">수량</th><th class="num">평단</th><th class="num">현재가</th><th class="num">평가 손익</th><th class="num">R</th><th class="num">관리 기준가</th><th class="num">손절(최초→현재)</th><th class="num">1R</th><th>단계</th><th>관리 기록</th><th>가격 사다리</th></tr></thead>
                     <tbody>
                       {#each d.positions as p (p.position_id)}
                         {@const open = (e: Event) => overlays.open('drawer', { type: 'runtimePosition', id: p.position_id }, { returnFocus: e.currentTarget as HTMLElement })}
@@ -270,6 +278,7 @@
                           <td class="num tnum">{p.initial_stop ? decimalText(p.initial_stop) : '—'} → {p.stop ? decimalText(p.stop) : '—'}</td>
                           <td class="num tnum">{decimalText(p.initial_risk_1r)}</td>
                           <td><Term domain="positionPhase" code={p.phase} /></td>
+                          <td><ThesisView thesis={p.thesis} compact /></td>
                           <td class="ladder-cell">
                             <span class="ladder" aria-label="가격 사다리">
                               {#each ladder(p) as m (m.key)}
@@ -573,6 +582,10 @@
   }
 
   .cmds {
+    margin-top: 12px;
+  }
+
+  .risk {
     margin-top: 12px;
   }
 

@@ -422,6 +422,228 @@ export interface PositionRow {
   fill_ledger: unknown;
   /** 러너 표시 평가(세대 10) — 평가액·평가 손익·R 배수. 옛 모델이면 null. */
   valuation: LotValuation | null;
+  /** 러너 관리 기록(ManageMemory)과 이 로트를 연 후보 기록의 투영 — 옛 서버면 null. */
+  thesis: Thesis | null;
+}
+
+// ── 러너 진실 블록(2026-10-08, plan/UI.md §16 · §18) ──
+
+export interface RiskBudgetPosition {
+  position_id: string;
+  instrument_id: string;
+  frozen_1r: string | null;
+  committed_risk: string | null;
+  at_stop_risk: string | null;
+  blank_reason: string | null;
+}
+
+/** 리스크 예산 — 열린 로트의 동결 1R 합 ÷ 플래너 자본 기준(원가). heat 6% 는 표시 기준선(판정 아님). */
+export interface RiskBudget {
+  currency: string;
+  basis: string;
+  positions: number;
+  positions_without_1r: number;
+  used: string | null;
+  used_bp: number | null;
+  committed_risk: string | null;
+  committed_risk_bp: number | null;
+  at_stop_risk: string | null;
+  at_stop_risk_bp: number | null;
+  capital_base: string | null;
+  capital_base_basis: string | null;
+  reference: { per_name_1r_bp: number | null; per_name_1r_rule: string | null; heat_warning_bp: number | null; heat_warning_use: 'DISPLAY_ONLY'; source: string | null };
+  by_position: RiskBudgetPosition[];
+  blank_reason: string | null;
+}
+
+export function parseRiskBudget(value: unknown, path: string): RiskBudget | null {
+  if (value === null || value === undefined) return null;
+  const o = obj(value, path);
+  const r = obj(has(o, 'reference', path), `${path}.reference`);
+  const rp = `${path}.reference`;
+  return {
+    currency: str(has(o, 'currency', path), `${path}.currency`),
+    basis: str(has(o, 'basis', path), `${path}.basis`),
+    positions: num(has(o, 'positions', path), `${path}.positions`),
+    positions_without_1r: num(has(o, 'positions_without_1r', path), `${path}.positions_without_1r`),
+    used: decimalOrNull(has(o, 'used', path), `${path}.used`),
+    used_bp: intOrNull(has(o, 'used_bp', path), `${path}.used_bp`),
+    committed_risk: decimalOrNull(has(o, 'committed_risk', path), `${path}.committed_risk`),
+    committed_risk_bp: intOrNull(has(o, 'committed_risk_bp', path), `${path}.committed_risk_bp`),
+    at_stop_risk: decimalOrNull(has(o, 'at_stop_risk', path), `${path}.at_stop_risk`),
+    at_stop_risk_bp: intOrNull(has(o, 'at_stop_risk_bp', path), `${path}.at_stop_risk_bp`),
+    capital_base: decimalOrNull(has(o, 'capital_base', path), `${path}.capital_base`),
+    capital_base_basis: strOrNull(opt(o, 'capital_base_basis'), `${path}.capital_base_basis`),
+    reference: {
+      per_name_1r_bp: intOrNull(opt(r, 'per_name_1r_bp'), `${rp}.per_name_1r_bp`),
+      per_name_1r_rule: strOrNull(opt(r, 'per_name_1r_rule'), `${rp}.per_name_1r_rule`),
+      heat_warning_bp: intOrNull(opt(r, 'heat_warning_bp'), `${rp}.heat_warning_bp`),
+      // 기준선은 표시 전용 — 다른 용도가 오면 계약 위반으로 멈춘다(판정으로 쓰지 않는다).
+      heat_warning_use: oneOf(has(r, 'heat_warning_use', rp), `${rp}.heat_warning_use`, ['DISPLAY_ONLY'] as const),
+      source: strOrNull(opt(r, 'source'), `${rp}.source`),
+    },
+    by_position: list(has(o, 'by_position', path), `${path}.by_position`, (v, bp) => {
+      const b = obj(v, bp);
+      return {
+        position_id: str(has(b, 'position_id', bp), `${bp}.position_id`),
+        instrument_id: str(has(b, 'instrument_id', bp), `${bp}.instrument_id`),
+        frozen_1r: decimalOrNull(opt(b, 'frozen_1r'), `${bp}.frozen_1r`),
+        committed_risk: decimalOrNull(opt(b, 'committed_risk'), `${bp}.committed_risk`),
+        at_stop_risk: decimalOrNull(opt(b, 'at_stop_risk'), `${bp}.at_stop_risk`),
+        blank_reason: strOrNull(opt(b, 'blank_reason'), `${bp}.blank_reason`),
+      };
+    }),
+    blank_reason: strOrNull(has(o, 'blank_reason', path), `${path}.blank_reason`),
+  };
+}
+
+/** 오늘 실현 손익 — `amount: null` = 체결 원장을 못 읽음(0 아님, 사유는 blank_reason). */
+export interface TodayRealized {
+  date: string | null;
+  currency: string | null;
+  amount: string | null;
+  sells: number | null;
+  unapplied: number | null;
+  basis: string | null;
+  fee_basis: string | null;
+  blank_reason: string | null;
+}
+
+export function parseTodayRealized(value: unknown, path: string): TodayRealized | null {
+  if (value === null || value === undefined) return null;
+  const o = obj(value, path);
+  return {
+    date: strOrNull(opt(o, 'date'), `${path}.date`),
+    currency: strOrNull(opt(o, 'currency'), `${path}.currency`),
+    amount: decimalOrNull(has(o, 'amount', path), `${path}.amount`),
+    sells: intOrNull(opt(o, 'sells'), `${path}.sells`),
+    unapplied: intOrNull(opt(o, 'unapplied'), `${path}.unapplied`),
+    basis: strOrNull(opt(o, 'basis'), `${path}.basis`),
+    fee_basis: strOrNull(opt(o, 'fee_basis'), `${path}.fee_basis`),
+    blank_reason: strOrNull(has(o, 'blank_reason', path), `${path}.blank_reason`),
+  };
+}
+
+export interface ThesisMemory {
+  stage: string | null;
+  starter: boolean | null;
+  sessions_seen: number | null;
+  bars_held: number | null;
+  entry_date: string | null;
+  high_water: string | null;
+  atr_at_entry: string | null;
+  target_at_entry: string | null;
+  entry_structure_lo: string | null;
+  below_streak: number | null;
+  risk_anchor: string | null;
+  focus: { kind: string; level: string | null; since: string | null }[];
+  x_confirm: { date: string | null; closes_before: number | null; broken: boolean | null; price: string | null; actual_close: string | null } | null;
+  x_not_ready: string | null;
+  x_exit: string | null;
+  ladder_wait_sessions: number | null;
+  working_exits: unknown;
+  contradicted: boolean | null;
+}
+
+export interface ThesisScenario {
+  candidate_id: string;
+  state: string | null;
+  entry_state: string | null;
+  terminal_reason: string | null;
+  ended_at: string | null;
+  scenario_revision: number | null;
+  pinned_revision: number | null;
+  blank_reason: string | null;
+}
+
+/** 로트의 논지 — 러너 관리 기록 그대로(판정을 새로 만들지 않음). memory null = sidecar 를 못 읽음(사유). */
+export interface Thesis {
+  memory: ThesisMemory | null;
+  scenario: ThesisScenario | null;
+  basis: string;
+  blank_reason: string | null;
+}
+
+const boolish = (v: unknown, p: string): boolean | null => {
+  if (v === null || v === undefined) return null;
+  if (typeof v !== 'boolean') fail(p, 'boolean', v);
+  return v;
+};
+
+export function parseThesis(value: unknown, path: string): Thesis | null {
+  if (value === null || value === undefined) return null;
+  const o = obj(value, path);
+  const m = opt(o, 'memory');
+  const sc = opt(o, 'scenario');
+  const mp = `${path}.memory`;
+  const sp = `${path}.scenario`;
+  return {
+    basis: str(has(o, 'basis', path), `${path}.basis`),
+    blank_reason: strOrNull(has(o, 'blank_reason', path), `${path}.blank_reason`),
+    memory:
+      m === null
+        ? null
+        : (() => {
+            const x = obj(m, mp);
+            const xc = opt(x, 'x_confirm');
+            return {
+              stage: strOrNull(opt(x, 'stage'), `${mp}.stage`),
+              starter: boolish(opt(x, 'starter'), `${mp}.starter`),
+              sessions_seen: intOrNull(opt(x, 'sessions_seen'), `${mp}.sessions_seen`),
+              bars_held: intOrNull(opt(x, 'bars_held'), `${mp}.bars_held`),
+              entry_date: strOrNull(opt(x, 'entry_date'), `${mp}.entry_date`),
+              high_water: decimalOrNull(opt(x, 'high_water'), `${mp}.high_water`),
+              atr_at_entry: decimalOrNull(opt(x, 'atr_at_entry'), `${mp}.atr_at_entry`),
+              target_at_entry: decimalOrNull(opt(x, 'target_at_entry'), `${mp}.target_at_entry`),
+              entry_structure_lo: decimalOrNull(opt(x, 'entry_structure_lo'), `${mp}.entry_structure_lo`),
+              below_streak: intOrNull(opt(x, 'below_streak'), `${mp}.below_streak`),
+              risk_anchor: decimalOrNull(opt(x, 'risk_anchor'), `${mp}.risk_anchor`),
+              focus: list(opt(x, 'focus') ?? [], `${mp}.focus`, (f, fp) => {
+                const fo = obj(f, fp);
+                return {
+                  kind: str(has(fo, 'kind', fp), `${fp}.kind`),
+                  level: decimalOrNull(opt(fo, 'level'), `${fp}.level`),
+                  since: timeOrNull(opt(fo, 'since'), `${fp}.since`),
+                };
+              }),
+              x_confirm:
+                xc === null
+                  ? null
+                  : (() => {
+                      const c = obj(xc, `${mp}.x_confirm`);
+                      const cp = `${mp}.x_confirm`;
+                      return {
+                        date: strOrNull(opt(c, 'date'), `${cp}.date`),
+                        closes_before: intOrNull(opt(c, 'closes_before'), `${cp}.closes_before`),
+                        broken: boolish(opt(c, 'broken'), `${cp}.broken`),
+                        price: decimalOrNull(opt(c, 'price'), `${cp}.price`),
+                        actual_close: decimalOrNull(opt(c, 'actual_close'), `${cp}.actual_close`),
+                      };
+                    })(),
+              x_not_ready: strOrNull(opt(x, 'x_not_ready'), `${mp}.x_not_ready`),
+              x_exit: strOrNull(opt(x, 'x_exit'), `${mp}.x_exit`),
+              ladder_wait_sessions: intOrNull(opt(x, 'ladder_wait_sessions'), `${mp}.ladder_wait_sessions`),
+              working_exits: opt(x, 'working_exits'),
+              contradicted: boolish(opt(x, 'contradicted'), `${mp}.contradicted`),
+            };
+          })(),
+    scenario:
+      sc === null
+        ? null
+        : (() => {
+            const x = obj(sc, sp);
+            return {
+              candidate_id: str(has(x, 'candidate_id', sp), `${sp}.candidate_id`),
+              state: strOrNull(opt(x, 'state'), `${sp}.state`),
+              entry_state: strOrNull(opt(x, 'entry_state'), `${sp}.entry_state`),
+              terminal_reason: strOrNull(opt(x, 'terminal_reason'), `${sp}.terminal_reason`),
+              ended_at: timeOrNull(opt(x, 'ended_at'), `${sp}.ended_at`),
+              scenario_revision: intOrNull(opt(x, 'scenario_revision'), `${sp}.scenario_revision`),
+              pinned_revision: intOrNull(opt(x, 'pinned_revision'), `${sp}.pinned_revision`),
+              blank_reason: strOrNull(opt(x, 'blank_reason'), `${sp}.blank_reason`),
+            };
+          })(),
+  };
 }
 
 export function parsePositionRow(value: unknown, path: string): PositionRow {
@@ -460,6 +682,7 @@ export function parsePositionRow(value: unknown, path: string): PositionRow {
     exit_order_list: opt(o, 'exit_order_list'),
     fill_ledger: opt(o, 'fill_ledger'),
     valuation: parseLotValuation(opt(o, 'valuation'), `${path}.valuation`),
+    thesis: parseThesis(opt(o, 'thesis'), `${path}.thesis`),
   };
 }
 
@@ -661,6 +884,10 @@ export interface RuntimeAutoData {
   positions: PositionRow[] | null;
   /** 이 시장 계좌의 평가 NAV(러너 표시 평가). */
   valuation: AccountValuation | null;
+  /** 리스크 예산(Z2) — 옛 서버면 null. */
+  risk_budget: RiskBudget | null;
+  /** 오늘 실현 손익(Z2) — 옛 서버면 null. */
+  today_realized: TodayRealized | null;
   closed_positions: number | null;
   positions_blank_reason: string | null;
   today: { date: string; fills: { buy: number; sell: number } | null; fills_blank_reason: string | null; no_trade_total: number | null } | null;
@@ -759,6 +986,8 @@ function parseAutoData(value: unknown, path: string): RuntimeAutoData {
       instruments: strList(has(unattributed, 'instruments', `${path}.unattributed`), `${path}.unattributed.instruments`),
     },
     funnel: parseFunnel(opt(o, 'funnel'), `${path}.funnel`),
+    risk_budget: parseRiskBudget(opt(o, 'risk_budget'), `${path}.risk_budget`),
+    today_realized: parseTodayRealized(opt(o, 'today_realized'), `${path}.today_realized`),
     positions: rowsOrNull(o, 'positions', path, parsePositionRow, defects, cuts, 'position_id'),
     valuation: parseAccountValuation(opt(o, 'valuation'), `${path}.valuation`),
     closed_positions: numOrNull(has(o, 'closed_positions', path), `${path}.closed_positions`),
@@ -1594,6 +1823,8 @@ export interface RuntimePortfolioData {
   holdings: HoldingRow[] | null;
   /** 이 시장 계좌의 평가 NAV(러너 표시 평가). */
   valuation: AccountValuation | null;
+  /** 리스크 예산(P3) — 옛 서버면 null. */
+  risk_budget: RiskBudget | null;
   sessions: Sessions | null;
   attribution: Attribution | null;
   gaps: ZonedGap[];
@@ -1641,6 +1872,7 @@ export function parseRuntimePortfolio(raw: unknown): RuntimePortfolioEnvelope {
               looseId('position_id'),
             ),
       valuation: parseAccountValuation(opt(o, 'valuation'), `${path}.valuation`),
+      risk_budget: parseRiskBudget(opt(o, 'risk_budget'), `${path}.risk_budget`),
       sessions: parseSessions(has(o, 'sessions', path), `${path}.sessions`, defects),
       attribution: nullableObj(has(o, 'attribution', path), `${path}.attribution`, (a, p) => ({
         by_instrument: lenientList(
