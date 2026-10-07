@@ -1170,7 +1170,9 @@ pub struct Options {
     pub apply: bool,
 }
 
-fn read_parquet(path: &Path) -> Result<Vec<arrow::record_batch::RecordBatch>, MigrateError> {
+pub(crate) fn read_parquet(
+    path: &Path,
+) -> Result<Vec<arrow::record_batch::RecordBatch>, MigrateError> {
     let file = std::fs::File::open(path)
         .map_err(|e| MigrateError::invalid("source", format!("{}: {e}", path.display())))?;
     let reader = parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder::try_new(file)
@@ -1181,7 +1183,11 @@ fn read_parquet(path: &Path) -> Result<Vec<arrow::record_batch::RecordBatch>, Mi
         .map_err(|e| MigrateError::invalid("source", format!("{}: {e}", path.display())))
 }
 
-fn text(batch: &arrow::record_batch::RecordBatch, name: &str, row: usize) -> Option<String> {
+pub(crate) fn text(
+    batch: &arrow::record_batch::RecordBatch,
+    name: &str,
+    row: usize,
+) -> Option<String> {
     use arrow::array::{Array, StringArray};
     let col = batch.column_by_name(name)?;
     let col = col.as_any().downcast_ref::<StringArray>()?;

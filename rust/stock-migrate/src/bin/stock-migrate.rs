@@ -386,11 +386,12 @@ fn run_symbols(args: &Args) -> Result<ExitCode, MigrateError> {
         Some("listing-dates") => return run_listing_dates(args),
         Some("history") => return run_history(args),
         Some("us-history") => return run_us_history(args),
+        Some("us-daily") => return run_us_daily(args),
         Some(other) => {
             return Err(MigrateError::invalid(
                 "subcommand",
                 format!(
-                    "{other:?} is not a `symbols` subcommand (bootstrap, listing-dates, history, us-history)"
+                    "{other:?} is not a `symbols` subcommand (bootstrap, listing-dates, history, us-history, us-daily)"
                 ),
             ));
         }
@@ -454,6 +455,56 @@ fn run_symbols(args: &Args) -> Result<ExitCode, MigrateError> {
         );
         Ok(ExitCode::from(1))
     }
+}
+
+/// `symbols us-daily` — one archived US/Eastern day against the ledger's open
+/// US windows (`stock_migrate::us_daily`, DAT-30 P4). Dry run by default;
+/// `--apply` needs the owner approval file.
+fn run_us_daily(args: &Args) -> Result<ExitCode, MigrateError> {
+    args.reject_unknown(&[
+        "archive",
+        "day",
+        "inactive",
+        "evidence",
+        "lake-root",
+        "out",
+        "apply",
+        "dry-run",
+        "approval-file",
+    ])?;
+    let day = match args.value("day")? {
+        Some(d) => Some(
+            chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d")
+                .map_err(|e| MigrateError::invalid("day", e.to_string()))?,
+        ),
+        None => None,
+    };
+    let options = stock_migrate::us_daily::Options {
+        archive: args.path("archive")?,
+        day,
+        inactive: args.value("inactive")?.map(PathBuf::from),
+        evidence: args.value("evidence")?.map(PathBuf::from),
+        lake_root: args.path("lake-root")?,
+        apply: apply_requested(args)?,
+    };
+    let out = args.path("out")?;
+    let approval = if options.apply {
+        Some(read_approval_arg(args)?)
+    } else {
+        None
+    };
+    let report = stock_migrate::us_daily::run(&options, approval.as_ref())?;
+    let written = stock_migrate::us_daily::write_report(&report, &out)?;
+    tracing::info!(
+        dry_run = report.dry_run,
+        day = %report.date,
+        events = report.counts.get("events").copied().unwrap_or(0),
+        sha = %report.events_sha256,
+        generation = report.generation,
+        report = %written.display(),
+        "symbols us-daily complete"
+    );
+    Ok(ExitCode::SUCCESS)
 }
 
 /// `symbols us-history` — the US ledger's past from Massive reference files

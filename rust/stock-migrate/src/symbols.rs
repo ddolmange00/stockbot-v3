@@ -1048,6 +1048,25 @@ fn parse_us(path: &Path, text: &str) -> Result<Universe, MigrateError> {
     })
 }
 
+/// `(ticker, venue, class)` of a US universe document by the bootstrap's own
+/// parser: `us_universe_master.v1` when `etp_market` is `None`, else an
+/// `etp_universe.v1` of that market (`symbols us-daily`, DAT-30 P4).
+pub(crate) fn us_universe_entries(
+    path: &Path,
+    text: &str,
+    etp_market: Option<MarketId>,
+) -> Result<Vec<(String, Venue, InstrumentClass)>, MigrateError> {
+    let universe = match etp_market {
+        None => parse_us(path, text)?,
+        Some(market) => parse_etp(path, text, market)?,
+    };
+    Ok(universe
+        .entries
+        .into_iter()
+        .map(|e| (e.symbol, e.venue, e.class))
+        .collect())
+}
+
 /// The first of `candidates` that is not blank, or the empty string.
 fn first_non_blank(candidates: &[&String]) -> String {
     candidates

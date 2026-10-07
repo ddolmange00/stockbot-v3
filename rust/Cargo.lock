@@ -2586,6 +2586,7 @@ version = "0.1.0"
 dependencies = [
  "arrow",
  "chrono",
+ "flate2",
  "hex",
  "parquet",
  "serde",

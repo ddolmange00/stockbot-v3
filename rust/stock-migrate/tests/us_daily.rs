@@ -1,0 +1,247 @@
+//! `symbols us-daily` (DAT-30 P4) on fixtures: the three 10-06 cases of 2026,
+//! by filing evidence and by inference from the archive alone.
+
+use std::collections::BTreeMap;
+
+use chrono::NaiveDate;
+use stock_migrate::us_daily::{Day, Evidence, derive};
+use stock_symbol::class::InstrumentClass;
+use stock_symbol::event::{Alias, EventKind, ListingEvent, NewListingEvent};
+use stock_symbol::id::CanonicalId;
+use stock_symbol::master::SymbolMaster;
+use stock_symbol::resolver::{ResolveQuery, Resolver};
+use stock_symbol::venue::Venue;
+
+fn d(s: &str) -> NaiveDate {
+    NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()
+}
+
+/// 00:00 New York (EDT in October).
+fn et(s: &str) -> i64 {
+    d(s).and_hms_opt(4, 0, 0)
+        .unwrap()
+        .and_utc()
+        .timestamp_nanos_opt()
+        .unwrap()
+}
+
+/// Bootstrap 10-02: PSKY (NAS) 4507, QRVO (NAS) 4581, LUMN (NYS) 3355, AAPL (NAS) 1.
+fn master() -> SymbolMaster {
+    let at = et("2026-10-02") + 12 * 3_600_000_000_000;
+    let rows = [
+        ("PSKY", Venue::Nas, 4507),
+        ("QRVO", Venue::Nas, 4581),
+        ("LUMN", Venue::Nys, 3355),
+        ("AAPL", Venue::Nas, 1),
+    ];
+    let events = rows
+        .iter()
+        .map(|(t, v, n)| {
+            ListingEvent::new(NewListingEvent {
+                event_id: format!("bootstrap:{t}"),
+                revision: 0,
+                kind: EventKind::Listed,
+                instrument: CanonicalId::parse(format!("US-{n:09}")).unwrap(),
+                provider_id: "kis".into(),
+                alias: Alias::Venue {
+                    venue: *v,
+                    provider_symbol: (*t).into(),
+                },
+                valid_from_ns: at,
+                valid_to_ns: None,
+                source_id: "universe-bootstrap".into(),
+                source_revision: "fixture".into(),
+                occurred_at_ns: at,
+                available_at_ns: at,
+                ingested_at_ns: at,
+                supersedes: None,
+            })
+            .unwrap()
+        })
+        .collect();
+    SymbolMaster::replay(events).unwrap()
+}
+
+/// 10-07's archive: SKYD on NYSE, LUMN on Nasdaq, AAPL, a new listing NEWCO; PSKY and QRVO gone.
+fn day() -> Day {
+    let listed: BTreeMap<String, (Venue, InstrumentClass)> = [
+        ("SKYD", Venue::Nys),
+        ("LUMN", Venue::Nas),
+        ("AAPL", Venue::Nas),
+        ("NEWCO", Venue::Nas),
+    ]
+    .into_iter()
+    .map(|(t, v)| (t.to_string(), (v, InstrumentClass::Stock)))
+    .collect();
+    Day {
+        date: d("2026-10-07"),
+        previous: Some(d("2026-10-06")),
+        listed,
+        cik_before: [("PSKY", "0002041610"), ("QRVO", "0001604778")]
+            .into_iter()
+            .map(|(a, b)| (a.into(), b.into()))
+            .collect(),
+        cik_today: [("SKYD", "0002041610"), ("NEWCO", "0009999999")]
+            .into_iter()
+            .map(|(a, b)| (a.into(), b.into()))
+            .collect(),
+        delisted: [("PSKY", d("2026-10-06")), ("QRVO", d("2026-10-06"))]
+            .into_iter()
+            .map(|(a, b)| (a.into(), b))
+            .collect(),
+        ingested_at_ns: et("2026-10-08"),
+        source_revision: "us_identity_archive@2026-10-07".into(),
+        ..Day::default()
+    }
+}
+
+fn who(m: &SymbolMaster, t: &str, at: i64) -> Option<String> {
+    m.resolve(&ResolveQuery::any_venue("kis", t, at))
+        .instrument()
+        .map(|i| i.as_str().to_string())
+}
+
+fn venue_of(m: &SymbolMaster, t: &str, at: i64) -> Option<Venue> {
+    m.resolve(&ResolveQuery::any_venue("kis", t, at))
+        .listing()
+        .and_then(|l| l.venue())
+}
+
+fn rebuilt(master: &SymbolMaster, events: &[ListingEvent]) -> SymbolMaster {
+    let mut all = master.events().to_vec();
+    all.extend(events.iter().cloned());
+    SymbolMaster::replay(all).unwrap()
+}
+
+#[test]
+fn the_three_10_06_cases_by_filing_evidence() {
+    let mut day = day();
+    day.evidence = vec![
+        Evidence {
+            kind: "RENAMED".into(),
+            ticker: "PSKY".into(),
+            new_ticker: Some("SKYD".into()),
+            venue: Some(Venue::Nys),
+            date: d("2026-10-06"),
+            accession: "0001104659-26-113913".into(),
+        },
+        Evidence {
+            kind: "DELISTED".into(),
+            ticker: "QRVO".into(),
+            new_ticker: None,
+            venue: None,
+            date: d("2026-10-05"),
+            accession: "0000950103-26-015180".into(),
+        },
+        Evidence {
+            kind: "VENUE_MOVED".into(),
+            ticker: "LUMN".into(),
+            new_ticker: None,
+            venue: Some(Venue::Nas),
+            date: d("2026-10-06"),
+            accession: "0000947871-26-000891".into(),
+        },
+    ];
+    let master = master();
+    let (events, report) = derive(&day, &master).unwrap();
+    let m = rebuilt(&master, &events);
+    // PSKY → SKYD, same id, NYSE, from 10-06 00:00 ET.
+    assert_eq!(
+        who(&m, "PSKY", et("2026-10-06") - 1),
+        Some("US-000004507".into())
+    );
+    assert_eq!(who(&m, "PSKY", et("2026-10-06")), None);
+    assert_eq!(
+        who(&m, "SKYD", et("2026-10-06")),
+        Some("US-000004507".into())
+    );
+    assert_eq!(venue_of(&m, "SKYD", et("2026-10-06")), Some(Venue::Nys));
+    // QRVO: the filing's 10-05, Massive's 10-06 recorded as disagreeing.
+    assert_eq!(
+        who(&m, "QRVO", et("2026-10-05") - 1),
+        Some("US-000004581".into())
+    );
+    assert_eq!(who(&m, "QRVO", et("2026-10-05")), None);
+    assert!(
+        report
+            .disagreements
+            .iter()
+            .any(|l| l.starts_with("QRVO") && l.contains("2026-10-06")),
+        "{:?}",
+        report.disagreements
+    );
+    // LUMN: NYSE until 10-06, Nasdaq from it, same id.
+    assert_eq!(venue_of(&m, "LUMN", et("2026-10-06") - 1), Some(Venue::Nys));
+    assert_eq!(venue_of(&m, "LUMN", et("2026-10-06")), Some(Venue::Nas));
+    assert_eq!(
+        who(&m, "LUMN", et("2026-10-06")),
+        Some("US-000003355".into())
+    );
+    // Filing events carry the accession; untouched AAPL stays; NEWCO gets an id.
+    assert!(
+        events
+            .iter()
+            .filter(|e| e.source_id() == "sec-8k")
+            .all(|e| e.source_revision().starts_with("sec-8k:000"))
+    );
+    assert_eq!(
+        who(&m, "AAPL", et("2026-10-07")),
+        Some("US-000000001".into())
+    );
+    assert!(who(&m, "NEWCO", et("2026-10-07")).is_some());
+    // The committed bootstrap rows are restated, not replaced.
+    assert!(
+        events
+            .iter()
+            .all(|e| !e.event_id().starts_with("bootstrap:"))
+    );
+}
+
+#[test]
+fn without_evidence_the_archive_alone_infers_the_same_changes() {
+    let master = master();
+    let (events, report) = derive(&day(), &master).unwrap();
+    let m = rebuilt(&master, &events);
+    // CIK 0002041610: PSKY yesterday, SKYD today → the same id, dated by Massive's delisted row.
+    assert_eq!(
+        who(&m, "SKYD", et("2026-10-06")),
+        Some("US-000004507".into())
+    );
+    // QRVO: Massive's 10-06 (no filing to correct it).
+    assert_eq!(
+        who(&m, "QRVO", et("2026-10-06") - 1),
+        Some("US-000004581".into())
+    );
+    assert_eq!(who(&m, "QRVO", et("2026-10-06")), None);
+    // LUMN: venue moved, dated by the archive day (10-06 was archived the weekday before).
+    assert_eq!(venue_of(&m, "LUMN", et("2026-10-07")), Some(Venue::Nas));
+    assert!(
+        report
+            .changes
+            .iter()
+            .any(|l| l.starts_with("VENUE") && l.contains("(day)"))
+    );
+    let a = derive(&day(), &master).unwrap().1.events_sha256;
+    assert_eq!(a, report.events_sha256, "deterministic");
+}
+
+#[test]
+fn a_cik_with_two_new_tickers_is_not_paired() {
+    let mut day = day();
+    day.cik_today.insert("SKYA".into(), "0002041610".into());
+    day.listed
+        .insert("SKYA".into(), (Venue::Nys, InstrumentClass::Stock));
+    let master = master();
+    let (events, report) = derive(&day, &master).unwrap();
+    assert_eq!(report.unresolved.len(), 1, "{:?}", report.unresolved);
+    let m = rebuilt(&master, &events);
+    assert_ne!(
+        who(&m, "SKYD", et("2026-10-07")),
+        Some("US-000004507".into())
+    );
+    assert_eq!(
+        who(&m, "PSKY", et("2026-10-06")),
+        None,
+        "closed, not left open"
+    );
+}
