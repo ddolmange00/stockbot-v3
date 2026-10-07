@@ -2,6 +2,7 @@
 
     python -m stockbot_io.jobs.fetch_us_identity --out data/state/us_identity --env-file env/trade.env \\
         [--from 2016-01] [--to YYYY-MM] [--max-calls 6000] [--no-events]
+    python -m stockbot_io.jobs.fetch_us_identity --out data/state/us_identity --env-file env/trade.env --lists-only
 
 키는 ``--env-file`` 의 ``--api-key-env``(기본 ``POLYGON_API_KEY``) 이름 하나만 읽는다(AGENTS §4 — 다른 경로 없음).
 호출 간격 13 초 고정(무료 등급 분당 5 안쪽). ``next_url`` 은 같은 호스트만 따른다. 키·헤더·커서는 어디에도 쓰지 않는다.
@@ -14,6 +15,9 @@
    한 달 = 한 파일 ``<out>/snapshots/date=<YYYY-MM-01>.parquet``(모든 쪽을 받은 뒤 원자 쓰기 — 쪽 중간에 끊긴 달은 다음 실행이
    처음부터). 이미 있는 달은 건너뛴다.
 3. 현재·상폐 목록 — ``active=true`` / ``active=false`` 전부 → ``<out>/lists/{active,inactive}.parquet``.
+``--lists-only``(매일, DAT-30 ④): 3 만 — 그날(미 동부 날짜)의 사본 ``<out>/lists/date=<YYYY-MM-DD>/{active,inactive}.parquet``.
+   덮어쓰지 않는다(그날 파일이 있으면 건너뜀). ``symbols us-daily`` 가 보관일 D 를 판정할 때 D 의 사본을 읽어(최신본이 아니라) 다시 돌려도
+   같은 결과가 나온다. 하한·스냅샷·이벤트는 하지 않는다.
 4. 티커 이벤트 — 스냅샷·목록에서 한 정체(share_class FIGI, 없으면 composite FIGI)에 티커가 둘 이상인 것(소문자가 섞인
    발행 전 거래 표기 ``AAPw`` 등은 티커로 세지 않는다)을 composite FIGI 로 물음 ``/vX/reference/tickers/{figi}/events``.
    50건마다 ``<out>/events/part-<NNNN>.parquet``(404 = 이벤트 없음 행). 이미 받은 FIGI 는 건너뛴다.
@@ -35,6 +39,7 @@ from collections.abc import Callable, Iterable, Sequence
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx
 import pyarrow as pa
@@ -57,6 +62,7 @@ KEEP = (
     "cik", "composite_figi", "share_class_figi", "delisted_utc", "last_updated_utc",
 )
 EXIT_OK, EXIT_USAGE, EXIT_SOURCE, EXIT_BUDGET, EXIT_RUNNING = 0, 1, 2, 4, 5
+ET = ZoneInfo("America/New_York")
 
 
 class BudgetSpent(Exception):
@@ -161,9 +167,10 @@ class Fetcher:
             self.log(f"[{JOB}] snapshot {day} rows={len(rows)}")
 
     # 3
-    def lists(self, today: str) -> None:
+    def lists(self, today: str, dated: bool = False) -> None:
+        folder = self.out / "lists" / f"date={today}" if dated else self.out / "lists"
         for active in ("true", "false"):
-            path = self.out / "lists" / f"{'active' if active == 'true' else 'inactive'}.parquet"
+            path = folder / f"{'active' if active == 'true' else 'inactive'}.parquet"
             if path.is_file():
                 self.stats["lists_skipped"] += 1
                 continue
@@ -245,6 +252,7 @@ def main(
     today: Callable[[], date] = lambda: datetime.now(UTC).date(),
     sleep: Callable[[float], None] = time.sleep,
     monotonic: Callable[[], float] = time.monotonic,
+    today_et: Callable[[], date] = lambda: datetime.now(ET).date(),
 ) -> int:
     ap = argparse.ArgumentParser(prog=JOB)
     ap.add_argument("--out", required=True)
@@ -254,6 +262,11 @@ def main(
     ap.add_argument("--to", default=None, help="마지막 스냅샷 달(YYYY-MM, 기본 = 이번 달)")
     ap.add_argument("--max-calls", type=int, default=6000)
     ap.add_argument("--no-events", action="store_true")
+    ap.add_argument(
+        "--lists-only",
+        action="store_true",
+        help="그날(미 동부) 목록 사본만 lists/date=<날짜>/ 에(덮어쓰지 않음)",
+    )
     args = ap.parse_args(argv)
 
     def log(msg: str) -> None:
@@ -271,7 +284,7 @@ def main(
         if not mine:
             log(f"[{JOB}] 다른 실행이 아직 돌고 있다({Path(args.out) / 'data_jobs'}) — 건너뜀 exit={EXIT_RUNNING}")
             return EXIT_RUNNING
-        return _run(args, key, http, today, sleep, monotonic, log)
+        return _run(args, key, http, today_et if args.lists_only else today, sleep, monotonic, log)
 
 
 def _run(args, key, http, today, sleep, monotonic, log) -> int:
@@ -283,13 +296,16 @@ def _run(args, key, http, today, sleep, monotonic, log) -> int:
     fetcher = Fetcher(client, Path(args.out), log)
     code = EXIT_OK
     try:
-        bound = fetcher.lower_bound(args.first)
-        fetcher.snapshots(_months(bound, last))
-        fetcher.lists(now.isoformat())
-        if not args.no_events:
-            figis = fetcher.multi_ticker_figis()
-            fetcher.stats["events_wanted"] = len(figis)
-            fetcher.events(figis)
+        if args.lists_only:
+            fetcher.lists(now.isoformat(), dated=True)
+        else:
+            bound = fetcher.lower_bound(args.first)
+            fetcher.snapshots(_months(bound, last))
+            fetcher.lists(now.isoformat())
+            if not args.no_events:
+                figis = fetcher.multi_ticker_figis()
+                fetcher.stats["events_wanted"] = len(figis)
+                fetcher.events(figis)
     except BudgetSpent:
         code = EXIT_BUDGET
     except ProviderError as exc:

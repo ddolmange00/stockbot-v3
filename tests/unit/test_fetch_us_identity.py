@@ -145,3 +145,32 @@ def test_a_second_run_while_one_holds_the_lock_does_nothing(tmp_path):
         assert run(tmp_path, fake) == 5
     assert fake.calls == [], "nothing fetched while the lock was held"
     assert run(tmp_path, fake) == 0, "free again once released"
+
+
+def test_lists_only_writes_a_dated_copy_per_et_day_and_never_overwrites(tmp_path):
+    # DAT-30 (4): us-daily judging archive day D reads D's copy, so a replay sees the same list.
+    fake = FakeMassive()
+    env = tmp_path / "trade.env"
+    env.write_text(f"POLYGON_API_KEY={KEY}\n", encoding="utf-8")
+
+    def lists_run(day: date) -> int:
+        return job.main(
+            ["--out", str(tmp_path / "out"), "--env-file", str(env), "--lists-only"],
+            http=httpx.Client(transport=httpx.MockTransport(fake)),
+            today_et=lambda: day,
+            sleep=lambda s: None,
+            monotonic=lambda: 0.0,
+        )
+
+    assert lists_run(date(2026, 10, 7)) == 0
+    out = tmp_path / "out"
+    first = out / "lists" / "date=2026-10-07"
+    assert sorted(p.name for p in first.glob("*.parquet")) == ["active.parquet", "inactive.parquet"]
+    assert not (out / "lists" / "inactive.parquet").exists() and not (out / "snapshots").exists()
+    assert all("date=" not in c and "/vX/" not in c for c in fake.calls), "lists only: no snapshot, no events"
+    assert {r["as_of"] for r in pq.read_table(first / "inactive.parquet").to_pylist()} == {"2026-10-07"}
+    before, kept = len(fake.calls), (first / "inactive.parquet").read_bytes()
+    assert lists_run(date(2026, 10, 7)) == 0 and len(fake.calls) == before, "the day's copy is never refetched"
+    assert lists_run(date(2026, 10, 8)) == 0
+    assert (out / "lists" / "date=2026-10-08" / "inactive.parquet").is_file()
+    assert (first / "inactive.parquet").read_bytes() == kept, "an earlier day's copy is left as it was"
