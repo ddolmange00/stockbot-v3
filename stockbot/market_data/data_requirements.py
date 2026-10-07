@@ -271,7 +271,8 @@ _US: tuple[DataAxis, ...] = (
         "scan.us_breadth", STAGE_SCAN, "scripts/ops/data_jobs/us_market_daily.py", "STOCK Data us_market_daily",
         ("stockbot.analysis.session_brief_inputs:read_us_index", _DESK), FRESH_SESSION, SOURCE_DERIVED, "US",
         Evidence(EV_MARKET_FEATURE, ("us_breadth_member_count",)),
-        note="lake US D1 → 시장 폭(us_breadth_*) — 화~토 07:45 KST(07:15 아틀라스 적재 뒤, 15분 간격 재시도 2)",
+        note="lake US D1 → 시장 폭(us_breadth_*) — 화~토 07:45 KST(07:15 아틀라스 잠정치, 15분 간격 재시도 2) + 20:20 확정 재수집 "
+        "연쇄 끝(us-daily-final.cmd — 바뀐 세션은 다음 patch 판본으로 재기록)",
     ),
     DataAxis(
         "scan.us_fear_greed", STAGE_SCAN, _MARKET_CONTEXT, "STOCK Data market_context US cnn",

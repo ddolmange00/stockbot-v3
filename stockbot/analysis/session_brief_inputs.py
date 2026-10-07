@@ -257,9 +257,18 @@ def _feature_value(row: Mapping[str, Any]) -> float | None:
     return None
 
 
+def _version_key(version: Any) -> tuple[int, int, int]:
+    """``major.minor.patch`` compared as integers (a non-number part = 0, like the Rust reader's
+    ``version_of``) — ``2.0.10`` after ``2.0.9``; a string comparison orders them the other way."""
+    parts = [int(part) if part.isdigit() else 0 for part in str(version or "").split(".")[:3]]
+    parts += [0] * (3 - len(parts))
+    return parts[0], parts[1], parts[2]
+
+
 def latest_features(rows: Iterable[Mapping[str, Any]], now_ns: int) -> dict[str, list[dict[str, Any]]]:
     """feature_id → rows known by ``now`` (``available_at_ns`` ≤ now), newest instant first; at one
-    instant the highest ``feature_version`` wins (a restated method replaces the old value)."""
+    instant the highest ``feature_version`` wins, compared numerically (a restated method or a
+    restatement over newer input — ``us_breadth`` ``2.0.1`` — replaces the old value)."""
     best: dict[tuple[str, int], dict[str, Any]] = {}
     for row in rows:
         feature, ts = row.get("feature_id"), row.get("ts_ns")
@@ -272,7 +281,7 @@ def latest_features(rows: Iterable[Mapping[str, Any]], now_ns: int) -> dict[str,
             continue
         key = (feature, ts)
         held = best.get(key)
-        if held is None or str(row.get("feature_version") or "") > str(held.get("feature_version") or ""):
+        if held is None or _version_key(row.get("feature_version")) > _version_key(held.get("feature_version")):
             best[key] = dict(row)
     out: dict[str, list[dict[str, Any]]] = {}
     for (feature, _ts), row in best.items():

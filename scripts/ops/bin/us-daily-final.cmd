@@ -5,5 +5,20 @@ rem 20:20 KST = ET 07:20 (06:20 after DST, ~15 h after the close): the last sess
 rem the 21:00 US main scan (STRATEGY 12); screen_inputs US 20:45 and setup_facts US 20:50 run after it; the runner picks
 rem the new generation up within 60 s. Finality at +15 h is checked by the next 07:15 pass (no revision = final).
 rem --sessions 1 has its own progress key, so it really calls.
+rem Then the instruments the atlas roster does not hold, from the same KIS TR: the market benchmark SPY (ingest-daily US
+rem re-fetches its window every run; the runner-universe days are already present, so no stock call unless a member is
+rem missing) and QQQ + the sector SPDRs (reference_etfs, 5-session window). Both record a changed value as a same-source
+rem revision. Last, us_market_daily recomputes the US breadth from the final bars (a changed session is rewritten as
+rem the next patch version; the 07:45 provisional run stays). Each step runs even if an earlier one failed; the exit
+rem code is the first non-zero one.
+setlocal
+set RC=0
 call C:\stock\bin\py-module.cmd scripts.ops.backfill_us_daily --lake-root data\lake\canonical --state-dir data\state --sessions 1 --chunk-symbols 1000
-exit /b %ERRORLEVEL%
+if %RC%==0 set RC=%ERRORLEVEL%
+call C:\stock\bin\ingest-daily.cmd US
+if %RC%==0 set RC=%ERRORLEVEL%
+call C:\stock\bin\data-job.cmd reference_etfs
+if %RC%==0 set RC=%ERRORLEVEL%
+call C:\stock\bin\data-job.cmd us_market_daily
+if %RC%==0 set RC=%ERRORLEVEL%
+exit /b %RC%

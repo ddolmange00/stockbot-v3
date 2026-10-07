@@ -7,7 +7,8 @@
 * 기준지수는 커밋된 목록(`universe/benchmarks.v1.json`)의 한 종목 — 스캔 유니버스에 없다
 * 이력 채움 = `--to` 이하 최근 N 거래일, 페이지를 거슬러(100행) 받고 월 파티션마다 커밋, 날짜마다 coverage 표지
 * 재실행 = 새 세대 없음 · 끝 날짜 뒤 행·휴장일 채움(전부 0) 행은 봉이 아니다
-* 매일 진입점 = 종목 일봉 뒤에 기준지수가 빠진 날만 받고, 기준지수 행은 종목 "있는 날" 판정에 세지 않는다
+* 매일 진입점 = 종목 일봉 뒤에 기준지수 창 전체를 매 실행 다시 받고(같은 값 = 재관측, 다른 값 = revision + 1 —
+  애프터마켓 도중 받은 US 잠정값이 확정값으로 정정된다), 기준지수 행은 종목 "있는 날" 판정에 세지 않는다
 """
 
 from __future__ import annotations
@@ -386,10 +387,12 @@ def test_daily_run_keeps_kospi_fresh_without_it_counting_as_a_stock_day(tmp_path
         assert ingest_daily.main(argv, client=client, **run) == 0
     paths = [r.url.path for r in seen]
     assert any(p.startswith("/svc/apis/") for p in paths), "종목 일봉은 여전히 받는다"
-    assert INDEX_PATH not in paths, "창 안 기준지수 봉이 다 있으면 부르지 않는다"
+    (window_call,) = [r for r in seen if r.url.path == INDEX_PATH]
+    assert window_call.url.params["FID_INPUT_DATE_1"] == "20260923", "있는 날도 창을 다시 받는다(정정 기록)"
     rows = stockcore.lake_read_bars(str(tmp_path / "canonical"), "KR", "D1", "2026-09-23")["rows"]
     day = session_open_ns("KR", "2026-09-23")
     assert {r["instrument_id"] for r in rows if r["ts_ns"] == day} == {"005930", "KOSPI"}
+    assert {r["revision"] for r in rows if r["instrument_id"] == "KOSPI"} == {0}, "같은 값 = 재관측"
 
     # 새 거래일이 오면 기준지수도 그날만큼 받는다.
     KR_DAYS.append(date(2026, 9, 28))
@@ -449,11 +452,16 @@ def test_daily_run_backfills_benchmark_history_once_when_the_gate_window_is_shor
         r["ts_ns"] for r in rows if r["instrument_id"] == "KOSPI"
     }
 
+    partition = "market=KR/tf=D1/period=2026-09"
+    before = stockcore.lake_current_generation(str(tmp_path / "canonical"), "bars", partition)
     seen.clear()
     run["now_ns"] = Clock(KR_NOW)
     with kis_handler(table, seen=seen, krx=krx_boards) as client:
         assert ingest_daily.main(argv, client=client, **run) == 0
-    assert not [r for r in seen if r.url.path == INDEX_PATH], "이력이 차면 다시 부르지 않는다"
+    assert len([r for r in seen if r.url.path == INDEX_PATH]) == 1, "이력이 차면 창만 다시 받는다"
+    log = next((tmp_path / "state" / "logs" / "ingest_daily").glob("KR-*.log")).read_text(encoding="utf-8")
+    assert log.count("이력 적재") == 1
+    assert stockcore.lake_current_generation(str(tmp_path / "canonical"), "bars", partition) == before
 
 
 def test_reference_etfs_are_qqq_and_the_sector_spdrs_observe_only() -> None:
@@ -506,3 +514,73 @@ def test_qqq_history_is_fetched_on_nas_like_spy(tmp_path: Path) -> None:
     # --reference-etf is US only.
     assert main(["--market", "KR", "--reference-etf", "QQQ", "--to", "2026-09-25", "--lake-root", str(tmp_path / "x"),
                  "--token-cache-dir", str(tmp_path / "s")], environ=QUOTE_ENV) == 2
+
+
+def test_daily_us_run_records_the_final_spy_bar_as_a_revision_of_the_after_hours_one(tmp_path: Path) -> None:
+    """07:00 KST = ET 18:00: the SPY bar of the last session is an after-hours running total (r0). Every run
+    re-fetches the benchmark window, so the later final value lands as revision 1 (the first row stays); an
+    unchanged re-fetch is a re-observation (no generation). The stock days already present are not called."""
+    us_days = [date(2026, 9, 23), date(2026, 9, 24), date(2026, 9, 25)]
+
+    def us_sessions(market: str, start: date, end: date) -> list[tuple[date, int]]:
+        close = lambda d: int(datetime(d.year, d.month, d.day, 20, 0, tzinfo=UTC).timestamp()) * 10**9  # noqa: E731
+        return [(d, close(d)) for d in us_days if start <= d <= end]
+
+    universe = tmp_path / "universe.json"
+    universe.write_text(json.dumps({
+        "schema": "stockbot_universe.v1", "universe_id": "US_TEST", "version": "1.0.0", "market": "US",
+        "id_scheme": "raw", "members": [{"instrument_id": "AAPL", "symbol": "AAPL", "kis_excd": "NAS"}],
+    }), encoding="utf-8")
+    provisional = {"clos": "657.0000", "tvol": "25900000", "tamt": "17000000000"}
+    final = {"clos": "658.2100", "tvol": "61000000", "tamt": "40150000000"}
+
+    def client_for(last: dict[str, str], seen: list[httpx.Request]) -> httpx.Client:
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/oauth2/tokenP":
+                return httpx.Response(200, json={"access_token": "fictional-token", "expires_in": 86_400})
+            seen.append(request)
+            symbol = request.url.params["SYMB"]
+            end = datetime.strptime(request.url.params["BYMD"], "%Y%m%d").date()
+            days = sorted((d for d in us_days if d <= end), reverse=True)
+            rows = [{**spy_row(d), **(last if d == us_days[-1] else {})} for d in days]
+            if symbol == "AAPL":
+                rows = [{**spy_row(d), "clos": "228.4400", "open": "227.5200", "high": "229.1000", "low": "226.8000"}
+                        for d in days]
+            excd = request.url.params["EXCD"]
+            return httpx.Response(200, json={"rt_cd": "0", "msg_cd": "MCA00000",
+                                             "output1": {"rsym": f"D{excd}{symbol}", "zdiv": "4", "nrec": str(len(rows))},
+                                             "output2": rows})
+        return httpx.Client(transport=httpx.MockTransport(handler))
+
+    lake_root = tmp_path / "canonical"
+    argv = ["--market", "US", "--lake-root", str(lake_root), "--state-dir", str(tmp_path / "state"),
+            "--universe", str(universe), "--catch-up", "3", "--benchmark-history-sessions", "0"]
+    partition = "market=US/tf=D1/period=2026-09"
+    last_open = session_open_ns("US", "2026-09-25")
+
+    def spy_last() -> list[tuple[int, int, int]]:
+        rows = stockcore.lake_read_bars(str(lake_root), "US", "D1", "2026-09-25")["rows"]
+        return sorted((r["revision"], r["close"], r["volume"]) for r in rows
+                      if r["instrument_id"] == "SPY" and r["ts_ns"] == last_open)
+
+    seen: list[httpx.Request] = []
+    run = {"environ": QUOTE_ENV, "sessions": us_sessions, "sleep": lambda _s: None}
+    with client_for(provisional, seen) as client:
+        assert ingest_daily.main(argv, client=client, now_ns=Clock(US_NOW), **run) == 0
+    assert spy_last() == [(0, 6_570_000, 25_900_000)]
+
+    seen.clear()
+    later = US_NOW + 15 * 3_600 * 10**9  # 20:20 KST = ET 07:20 the next morning
+    with client_for(final, seen) as client:
+        assert ingest_daily.main(argv, client=client, now_ns=Clock(later), **run) == 0
+    assert [r.url.params["SYMB"] for r in seen] == ["SPY"], "stock days already present are not called"
+    assert seen[0].url.params["BYMD"] == "20260925"
+    assert spy_last() == [(0, 6_570_000, 25_900_000), (1, 6_582_100, 61_000_000)]
+    revised = stockcore.lake_current_generation(str(lake_root), "bars", partition)
+
+    seen.clear()
+    with client_for(final, seen) as client:
+        assert ingest_daily.main(argv, client=client, now_ns=Clock(later + 60 * 10**9), **run) == 0
+    assert [r.url.params["SYMB"] for r in seen] == ["SPY"]
+    assert stockcore.lake_current_generation(str(lake_root), "bars", partition) == revised, "same value = no generation"
+    assert len(spy_last()) == 2

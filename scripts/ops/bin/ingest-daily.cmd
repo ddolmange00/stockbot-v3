@@ -2,7 +2,9 @@
 rem Daily completed-D1 ingest for one market (KR or US) into the lake - run by Windows Task Scheduler.
 rem Interpreter lives OUTSIDE the repository: the cutover inventory counts any interpreter under the
 rem legacy root as a legacy candidate (rust/stock-host/README.md cutover runbook step 2).
-rem Idempotent: a re-run that finds every session already committed makes no call and no generation.
+rem Idempotent: a re-run that finds every session already committed makes no stock call and no generation;
+rem the market benchmark (KOSPI / SPY) window is re-fetched every run (one call) so a later, final value is
+rem recorded as a same-source revision (the US 07:00 run is mid after-hours - 2026-10-07).
 setlocal
 set REPO=C:\Users\ddolm\orca\stockbot-v3
 set PYTHONPATH=%REPO%\python;%REPO%

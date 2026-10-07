@@ -12,16 +12,29 @@ bulk or writes per-date JSON:
   :class:`~stockbot.markets.us.sources.us_lake_daily.UsLakeDailyBars`, nothing to collect here;
 * the market internals the session briefs read are derived from that lake into ``features``
   ``MKT:US`` (``stockbot_io.derive.us_breadth``, ``us_breadth_<field>``) for every recent completed
-  session the lake already holds as a cross-section and the features do not hold yet.
+  session the lake already holds as a cross-section.
 
 A session the atlas has not collected yet is **not** computed (the lake's ``D1`` would hold only the
 runner's 135 symbols that day — a "market breadth" of 135 names is not the fact); the next run picks
-it up. Every computed row is append-only (first receipt wins in the features merge).
+it up.
+
+**Recomputed while the D1 can still change** (2026-10-07): the 07:15 KST atlas pass reads the last
+session during US after-hours (exchange-only running totals); its final values land later as
+same-source revisions (the 20:20 KST final pass, the next mornings' 5-session window). So every run
+recomputes each session of the catch-up window from the D1 known now and compares the result with
+the session's current value (its highest method version): equal = nothing written; different = the
+whole set written again under the next patch version (``us_breadth.restatement_version``; a field the
+newer panel leaves blank is written ``MISSING``), the earlier rows untouched (append-only; a reader at
+an earlier instant still reads them). Each written set names the D1 partitions/generations it was read
+from in the partition lineage (``us_breadth:<session>:<version>:d1:<partition>@<generation>:<sha16>``).
+A recomputation is one Rust kernel call (~1.2 s per session on the 6,256-symbol lake, 2026-10-07).
 
 This module collects and derives; it does not rank, grade or select anything.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 from collections import Counter
 from collections.abc import Callable, Sequence
@@ -44,15 +57,14 @@ from stockbot.strategies.us_core_screen import CORPORATE_ACTION_LOG_RETURN_LIMIT
 
 logger = logging.getLogger(__name__)
 
-#: Recent completed sessions re-checked each run (a session the atlas collected late is computed by
-#: the next run; older gaps are a backfill, ``scripts/ops/migrate_us_ledgers.py --breadth-since``).
+#: Recent completed sessions recomputed each run — the atlas pass re-fetches 5 sessions, so a D1
+#: revision can land that far back (older gaps are a backfill,
+#: ``scripts/ops/migrate_us_ledgers.py --breadth-since``).
 CATCH_UP_SESSIONS = 5
 #: Trading-day axis of one breadth reading: the longest window (52 weeks = 252) + the prior session.
 BREADTH_AXIS_SESSIONS = 253
 WRITER_ID = "stockbot.us_market_daily"
 FEATURES_DATASET = "features"
-#: The feature whose presence says "this session's breadth is already in the lake".
-MARKER_FIELD = "member_count"
 _NY = ZoneInfo("America/New_York")
 
 
@@ -65,6 +77,10 @@ class UsMarketDailySummary:
     available: list[str] = field(default_factory=list)
     already: list[str] = field(default_factory=list)
     computed: dict[str, dict[str, Any]] = field(default_factory=dict)
+    #: Sessions written again under a newer version: ``{session: {"from", "to", "changed"}}``.
+    restated: dict[str, dict[str, Any]] = field(default_factory=dict)
+    #: Sessions recomputed whose value did not change (nothing written).
+    unchanged: list[str] = field(default_factory=list)
     rows_added: int = 0
     generations: dict[str, int] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
@@ -81,13 +97,14 @@ def _features_partitions(sessions: Sequence[date]) -> list[str]:
     ]
 
 
-def recorded_sessions(features_root: Path, sessions: Sequence[date], version: str) -> set[str]:
-    """Sessions (``YYYYMMDD``) whose ``us_breadth_member_count`` row of ``version`` is committed."""
+def committed_breadth(features_root: Path, sessions: Sequence[date]) -> dict[str, dict[str, Any]]:
+    """Per session (``YYYYMMDD``) the current value of this method: ``{"version": <highest method
+    version>, "rows": {feature_id: row}}`` — only sessions with a committed method row. The migrated
+    ledger version (``us_breadth.LEDGER_VERSION``) is not this method and is not counted."""
     import stockcore
-    from stockbot_io.derive.us_breadth import feature_id
+    from stockbot_io.derive.us_breadth import FEATURE_PREFIX, is_method_version, version_key
 
-    wanted = feature_id(MARKER_FIELD)
-    out: set[str] = set()
+    by_session: dict[str, dict[str, dict[str, dict[str, Any]]]] = {}
     for partition in _features_partitions(sessions):
         current = stockcore.lake_current_generation(str(features_root), FEATURES_DATASET, partition)
         if current is None:
@@ -96,10 +113,39 @@ def recorded_sessions(features_root: Path, sessions: Sequence[date], version: st
         if read["quarantined"] or read["generation"] != current:
             raise RuntimeError(f"{partition}: 격리된 파일이 있거나 읽는 사이 generation 이 바뀌었다")
         for row in read["rows"]:
-            if row["feature_id"] == wanted and row["feature_version"] == version:
-                at = datetime.fromtimestamp(row["ts_ns"] / 1e9, UTC)
-                out.add(at.astimezone(_NY).strftime("%Y%m%d"))
+            if not str(row["feature_id"]).startswith(FEATURE_PREFIX):
+                continue
+            if not is_method_version(row["feature_version"]):
+                continue
+            at = datetime.fromtimestamp(row["ts_ns"] / 1e9, UTC)
+            key = at.astimezone(_NY).strftime("%Y%m%d")
+            by_session.setdefault(key, {}).setdefault(row["feature_version"], {})[row["feature_id"]] = row
+    out: dict[str, dict[str, Any]] = {}
+    for key, versions in by_session.items():
+        latest = max(versions, key=version_key)
+        out[key] = {"version": latest, "rows": versions[latest]}
     return out
+
+
+def recorded_sessions(features_root: Path, sessions: Sequence[date]) -> set[str]:
+    """Sessions (``YYYYMMDD``) with a committed ``us_breadth_*`` row of this method (any restatement)."""
+    return set(committed_breadth(features_root, sessions))
+
+
+#: The value columns that make two feature rows "the same value" (the features merge's rule).
+_VALUE_COLUMNS = ("value_kind", "value", "value_raw", "value_scale", "quality")
+
+
+def _values(rows: Any) -> dict[str, tuple[Any, ...]]:
+    return {row["feature_id"]: tuple(row.get(c) for c in _VALUE_COLUMNS) for row in rows}
+
+
+def _d1_lineage(key: str, version: str, generations: Sequence[tuple[str, int]]) -> str:
+    """The partition-lineage line naming the D1 panel a written breadth set was read from."""
+    pairs = sorted((str(p), int(g)) for p, g in generations)
+    digest = hashlib.sha256(json.dumps(pairs, separators=(",", ":")).encode("utf-8")).hexdigest()[:16]
+    last = f"{pairs[-1][0]}@{pairs[-1][1]}" if pairs else "none"
+    return f"us_breadth:{key}:{version}:d1:{last}:{digest}"
 
 
 def collect_us_market_daily(
@@ -115,8 +161,15 @@ def collect_us_market_daily(
     """One pass at ``now`` (tz-aware): screener cache, then breadth for the due sessions."""
     if now.tzinfo is None:
         raise ValueError("now must be timezone-aware")
-    from stockbot_io.derive.us_breadth import FEATURE_VERSION, derive_rows
-    from stockbot_io.jobs._open_commit import commit_partition
+    from stockbot_io.derive.us_breadth import (
+        FEATURE_PREFIX,
+        FEATURE_VERSION,
+        FIELD_KINDS,
+        derive_rows,
+        restatement_version,
+    )
+    from stockbot_io.jobs._open_commit import REV_KEY, commit_partition
+    from stockbot_io.normalize.features import feature_row
 
     calendar = calendar or UsTradingCalendar()
     summary = UsMarketDailySummary()
@@ -143,26 +196,52 @@ def collect_us_market_daily(
         )
     )
     summary.available = sorted(available)
-    done = recorded_sessions(features_root, recent, FEATURE_VERSION)
-    summary.already = sorted(done & {d.strftime("%Y%m%d") for d in recent})
+    committed = committed_breadth(features_root, recent)
+    summary.already = sorted(set(committed) & {d.strftime("%Y%m%d") for d in recent})
     groups: dict[str, list[dict[str, Any]]] = {}
     import stockcore
 
     for day in recent:
         key = day.strftime("%Y%m%d")
-        if key in done:
-            continue
         if key not in available:
-            summary.notes.append(f"{day}: lake US D1 이 아직 시장 단면이 아니다(아틀라스 미수집) — 다음 실행")
+            if key not in committed:
+                summary.notes.append(f"{day}: lake US D1 이 아직 시장 단면이 아니다(아틀라스 미수집) — 다음 실행")
             continue
+        held = committed.get(key)
+        version = FEATURE_VERSION if held is None else restatement_version(held["version"])
         index = history.index(day)
         axis = [d.isoformat() for d in history[max(0, index + 1 - BREADTH_AXIS_SESSIONS) : index + 1]]
         report, counts = derive_rows(
-            bars_root, axis, now_ns, ca_log_return_limit=CORPORATE_ACTION_LOG_RETURN_LIMIT
+            bars_root, axis, now_ns, ca_log_return_limit=CORPORATE_ACTION_LOG_RETURN_LIMIT, version=version
         )
+        generations = counts.pop("d1_generations", [])
         summary.computed[key] = {**counts, "rows": len(report.rows), "axis": len(axis)}
         summary.notes.extend(report.skipped)
-        for row in report.rows:
+        rows = list(report.rows)
+        if held is not None:
+            if not rows:
+                summary.notes.append(
+                    f"{day}: 다시 계산한 시장 폭이 비었다 — {held['version']} 을 그대로 둔다(빈 값으로 정정하지 않음)"
+                )
+                continue
+            ts_ns = rows[0]["ts_ns"]
+            fresh = {row["feature_id"] for row in rows}
+            for feature in held["rows"]:
+                name = feature[len(FEATURE_PREFIX):]
+                if feature in fresh or name not in FIELD_KINDS:
+                    continue
+                # Blank in the newer panel: MISSING under the new version, else the older value shows through
+                # (a field already MISSING stays MISSING, so an unchanged blank compares equal).
+                rows.append(feature_row("US", feature, ts_ns, now_ns, kind=FIELD_KINDS[name], version=version))
+            before, after = _values(held["rows"].values()), _values(rows)
+            if after == before:
+                summary.unchanged.append(key)
+                continue
+            changed = sorted(f for f in set(before) | set(after) if before.get(f) != after.get(f))
+            summary.restated[key] = {"from": held["version"], "to": version, "changed": changed}
+        if rows:
+            rows[0] = {**rows[0], REV_KEY: _d1_lineage(key, version, generations)}
+        for row in rows:
             partition = stockcore.market_features_partition("US", row["ts_ns"])
             groups.setdefault(partition, []).append(row)
     gc_args = SimpleNamespace(
@@ -193,5 +272,6 @@ __all__ = [
     "CATCH_UP_SESSIONS",
     "UsMarketDailySummary",
     "collect_us_market_daily",
+    "committed_breadth",
     "recorded_sessions",
 ]

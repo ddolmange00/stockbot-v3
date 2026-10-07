@@ -20,7 +20,17 @@ produces; the blank reasons go to ``skipped``.
 
 ``feature_version``: :data:`FEATURE_VERSION` = the lake panel (KIS exchange prints, this module);
 ``1.0.0`` = the yfinance ledger rows the one-shot migration copied (``scripts/ops/migrate_us_ledgers.py``).
-At one session the higher version is the reader's value (``session_brief_inputs.latest_features``).
+At one session the higher version is the reader's value (``session_brief_inputs.latest_features``,
+`surface_http::market_context` — both compare ``major.minor.patch`` numerically).
+
+**Restatement over a newer D1 panel** (2026-10-07): the first computation of a session reads D1 the
+07:15 KST atlas pass fetched during US after-hours (exchange-only running totals, r0); the final values
+arrive later as same-source revisions (the 20:20 KST final pass). ``features.v1`` keeps the first
+receipt per ``(instrument, ts, feature_id, feature_version)`` and has no revision column, so a
+recomputation that differs is written under the next **patch** of the method version
+(:func:`restatement_version`: ``2.0.0`` → ``2.0.1`` → …): same method (``major.minor``), newer input.
+Its rows carry the recomputation instant as ``available_at_ns``, so a reader at an earlier instant
+still sees the earlier value (PIT), and a reader after it sees the restated one.
 
 Judgment authority 0: market-level numbers only — no label, no gate, no weight.
 """
@@ -79,6 +89,34 @@ def feature_id(field: str) -> str:
     return f"{FEATURE_PREFIX}{field}"
 
 
+def version_key(version: str) -> tuple[int, int, int]:
+    """``major.minor.patch`` → integers (a part that is not a number = 0, like the Rust reader's
+    ``version_of``) — ``2.0.10`` sorts after ``2.0.9``, which a string comparison gets wrong."""
+    parts = [int(part) if part.isdigit() else 0 for part in str(version).split(".")[:3]]
+    parts += [0] * (3 - len(parts))
+    return parts[0], parts[1], parts[2]
+
+
+def is_method_version(version: str) -> bool:
+    """A version of this module's method (:data:`FEATURE_VERSION`'s ``major.minor``) — the first
+    computation or one of its restatements; not the migrated ledger (:data:`LEDGER_VERSION`)."""
+    return version_key(version)[:2] == version_key(FEATURE_VERSION)[:2]
+
+
+def restatement_version(latest: str) -> str:
+    """The version a restatement of a session whose highest method version is ``latest`` gets."""
+    major, minor, patch = version_key(latest)
+    return f"{major}.{minor}.{patch + 1}"
+
+
+#: ``value_kind`` per field — a restatement writes ``MISSING`` under the new version for a field the
+#: earlier version had and the newer panel leaves blank (else the older value shows through).
+FIELD_KINDS: Mapping[str, str] = {
+    **dict.fromkeys(COUNT_FIELDS, "QTY"),
+    **dict.fromkeys(RATIO_FIELDS, "RATIO"),
+}
+
+
 def snapshot_rows(
     record: Mapping[str, Any],
     *,
@@ -126,6 +164,7 @@ def derive_rows(
     *,
     ca_log_return_limit: float,
     symbols: Sequence[str] | None = None,
+    version: str = FEATURE_VERSION,
 ) -> tuple[NormalizedFeatures, dict[str, Any]]:
     """Breadth of ``sessions[-1]`` over the lake's US ``D1`` → (rows, the kernel's counts).
 
@@ -147,6 +186,8 @@ def derive_rows(
         "invalid_bars": out["invalid_bars"],
         "generations": len(out["generations"]),
         "session_rows": out["session_rows"].get(sessions[-1].replace("-", ""), 0),
+        # The D1 month partitions and generations the panel was read from — the input's identity.
+        "d1_generations": [(str(partition), int(generation)) for partition, generation in out["generations"]],
     }
     record = out["snapshot"]
     if record is None:
@@ -157,7 +198,7 @@ def derive_rows(
         )
         return report, counts
     report = snapshot_rows(
-        record, ts_ns=session_open_ns(MARKET, sessions[-1]), available_at_ns=now_ns
+        record, ts_ns=session_open_ns(MARKET, sessions[-1]), available_at_ns=now_ns, version=version
     )
     if out["invalid_bars"]:
         report.skipped.append(f"{sessions[-1]}: 봉 계약을 어긴 lake 행 {out['invalid_bars']}개는 넣지 않음")
@@ -168,10 +209,14 @@ __all__ = [
     "COUNT_FIELDS",
     "FEATURE_PREFIX",
     "FEATURE_VERSION",
+    "FIELD_KINDS",
     "LEDGER_VERSION",
     "MARKET",
     "RATIO_FIELDS",
     "derive_rows",
     "feature_id",
+    "is_method_version",
+    "restatement_version",
     "snapshot_rows",
+    "version_key",
 ]

@@ -3,7 +3,10 @@
 Offline: a ``tmp_path`` lake seeded like the daily ingest. Pinned:
 
 * a recent completed session the lake holds as a cross-section gets one ``us_breadth_*`` set in
-  ``features`` ``MKT:US`` (method 2.0.0), committed once — a re-run adds nothing;
+  ``features`` ``MKT:US`` (method 2.0.0); a re-run over the same D1 recomputes and writes nothing;
+* when the session's D1 is revised (the after-hours provisional bars replaced by the final ones) the
+  next run writes the set again as ``2.0.1`` (earlier rows kept, PIT), names the D1 generations it read
+  in the lineage, and the reader takes the newer version; an unchanged re-run after that adds nothing;
 * a session the atlas has not collected yet (only a few symbols that day) is not computed; the next
   run computes it once it is collected;
 * a screener failure does not stop the breadth; a dry run commits nothing.
@@ -64,7 +67,8 @@ def test_a_collected_session_gets_its_breadth_once(tmp_path) -> None:
     assert pct[0]["value_kind"] == "RATIO" and pct[0]["sample_n"] == 25
 
     again = _run(tmp_path)
-    assert again.already == ["20260710"] and again.computed == {} and again.rows_added == 0
+    assert again.already == ["20260710"] and again.unchanged == ["20260710"]
+    assert again.restated == {} and again.rows_added == 0 and again.generations == {}
 
 
 def test_a_session_the_atlas_has_not_collected_waits(tmp_path) -> None:
@@ -95,3 +99,48 @@ def test_a_screener_failure_does_not_stop_the_breadth_and_a_dry_run_writes_nothi
     assert not (tmp_path / "features").exists() or not _rows(tmp_path / "features", "us_breadth_advances")
     real = _run(tmp_path, load_sectors=broken)
     assert real.rows_added == dry.rows_added and real.generations
+
+
+def test_a_revised_session_is_restated_under_the_next_patch_version(tmp_path) -> None:
+    from stockbot.analysis.session_brief_inputs import latest_features
+
+    lake = tmp_path / "canonical"
+    seed_us_d1(lake, _closes(DAYS), pit_ns=PIT)
+    first = _run(tmp_path)
+    assert list(first.computed) == ["20260710"] and first.restated == {}
+
+    # The final pass: six of the risers actually closed lower — same source, later receipt = revision 1.
+    later = datetime(2026, 7, 11, 11, 20, tzinfo=UTC)  # 20:20 KST
+    final_pit = int(datetime(2026, 7, 11, 11, 10, tzinfo=UTC).timestamp()) * 10**9
+    prior = DAYS[-2]
+    closes = _closes(DAYS)
+    seed_us_d1(lake, {f"U{i:02d}": {LATEST: closes[f"U{i:02d}"][prior] * 0.97} for i in range(6)}, pit_ns=final_pit)
+
+    restated = _run(tmp_path, now=later)
+    assert restated.restated["20260710"]["from"] == "2.0.0" and restated.restated["20260710"]["to"] == "2.0.1"
+    assert "us_breadth_advances" in restated.restated["20260710"]["changed"]
+    advances = _rows(tmp_path / "features", "us_breadth_advances")
+    assert sorted((r["feature_version"], r["value_raw"]) for r in advances) == [("2.0.0", 13), ("2.0.1", 7)]
+    assert {r["feature_version"]: r["available_at_ns"] for r in advances}["2.0.1"] == int(later.timestamp() * 1e9)
+
+    partition = stockcore.market_features_partition("US", int(NOW.timestamp()) * 10**9)
+    lineage = stockcore.lake_generation_lineage(str(tmp_path / "features"), "features", partition)
+    (line,) = [r for r in lineage["source_revisions"] if r.startswith("us_breadth:20260710:2.0.1:d1:")]
+    assert "market=US/tf=D1/period=2026-07@" in line
+
+    rows = stockcore.lake_read_features(str(tmp_path / "features"), partition)["rows"]
+    morning = latest_features(rows, int(NOW.timestamp() * 1e9))["us_breadth_advances"][0]
+    evening = latest_features(rows, int(later.timestamp() * 1e9))["us_breadth_advances"][0]
+    assert (morning["feature_version"], morning["value_raw"]) == ("2.0.0", 13), "PIT: the earlier reading stays"
+    assert (evening["feature_version"], evening["value_raw"]) == ("2.0.1", 7)
+
+    unchanged = _run(tmp_path, now=later.replace(minute=50))
+    assert unchanged.restated == {} and unchanged.unchanged == ["20260710"] and unchanged.rows_added == 0
+
+
+def test_the_reader_orders_versions_numerically() -> None:
+    from stockbot.analysis.session_brief_inputs import latest_features
+
+    row = {"feature_id": "us_breadth_advances", "ts_ns": 1, "available_at_ns": 1, "value_kind": "QTY"}
+    rows = [{**row, "feature_version": "2.0.9", "value_raw": 9}, {**row, "feature_version": "2.0.10", "value_raw": 10}]
+    assert latest_features(rows, 10)["us_breadth_advances"][0]["value_raw"] == 10

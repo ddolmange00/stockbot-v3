@@ -19,10 +19,13 @@
 3. 없는 날마다 `stockbot_io.jobs.ingest_bars` 를 같은 프로세스에서 한 번 부른다 — KR = ``--provider krx``
    (보드 전체), US = ``--provider kis_us``(커밋된 유니버스). 그 job 이 멱등이므로 이 스크립트를 몇 번
    돌려도 같은 세대가 늘지 않는다.
-4. 그 시장 기준지수(`universe/benchmarks.v1.json` — KR ``KOSPI`` · US ``SPY``)의 봉이 창 안 어느 날에
-   빠져 있으면 `stockbot_io.jobs.ingest_benchmarks` 로 그날부터 끝 날까지 받는다(`--no-benchmarks` 로
-   끈다). 기준지수의 행·표지는 1·2 의 "있는 날" 판정에 세지 않는다. 200 거래일 이력 채움은 이 스크립트가
-   아니라 ingest_benchmarks 를 `--history-sessions 260` 으로 한 번 돌린다.
+4. 그 시장 기준지수(`universe/benchmarks.v1.json` — KR ``KOSPI`` · US ``SPY``)는 **창 전체를 매 실행 다시
+   받는다**(`stockbot_io.jobs.ingest_benchmarks`, 한 호출 = 100행 한 장; `--no-benchmarks` 로 끈다). 이미 있는
+   날이라도 건너뛰지 않는다 — US 의 07:00 KST 실행은 ET 18:00, 애프터마켓 도중이라 그날 SPY 봉이 거래소 단독
+   누적값(r0)이고 확정값은 나중 호출에서야 온다(2026-10-07 실측: 10-05 SPY 거래량 25.9M vs 확정 세션 46~62M).
+   같은 값 = 재관측(새 세대 없음) · 다른 값 = 같은 원천 정정(revision + 1)이 ingest_benchmarks 의 커밋 규칙이라,
+   다시 받는 것만으로 정정이 계보에 남는다. 기준지수의 행·표지는 1·2 의 "있는 날" 판정에 세지 않는다. 게이트가
+   읽는 이력의 첫날이 비었으면 창 대신 `--benchmark-history-sessions` 만큼 한 번 받는다(자기 복구).
 
 자격은 환경변수로 받는다. `--env-file` 을 주면 **그 파일만** 읽고 그 시장에 필요한 이름만 가져온다
 (기준지수를 받으면 두 시장 모두 KIS 시세 전용 이름 포함,
@@ -296,21 +299,24 @@ def _benchmark_step(
     run: Mapping[str, Any],
     history_short: bool = False,
 ) -> dict[str, Any]:
-    """창 안에서 기준지수 봉이 빠진 가장 오래된 날부터 끝 날까지를 한 번에 받는다(이미 다 있으면 호출 0).
+    """창 전체(``days``)를 한 번에 다시 받는다 — 빠진 날은 채우고, 있는 날은 재관측(같은 값, 새 세대 없음) 또는
+    같은 원천 정정(다른 값, revision + 1)으로 ingest_benchmarks 의 커밋 규칙이 가른다. 이미 있는 날을 건너뛰면
+    애프터마켓 도중 받은 US 봉(r0)이 영영 남는다(모듈 문서 4).
 
     ``history_short`` = 게이트가 읽는 이력의 첫날(``--benchmark-history-sessions`` 거래일 전)에 봉이 없다 —
     그때는 창이 아니라 그 이력 전체를 한 번 받는다(첫 가동·이력 유실 뒤 자기 복구, 멱등).
     """
-    lacking = [index for index, day in enumerate(days) if not states[day][2]]
+    lacking = [day for day in days if not states[day][2]]
     step: dict[str, Any] = {"benchmark": benchmark.instrument_id}
     if history_short:
-        sessions = args.benchmark_history_sessions
+        sessions = max(args.benchmark_history_sessions, len(days))
         log(f"[ingest_daily] 기준지수 {benchmark.instrument_id} 이력이 {sessions}거래일에 못 미친다 — 이력 적재")
-    elif not lacking:
-        log(f"[ingest_daily] 기준지수 {benchmark.instrument_id} 창 안 모든 날 있다 — 건너뜀")
-        return {**step, "exit": 0, "skipped": True}
     else:
-        sessions = len(days) - lacking[0]
+        sessions = len(days)
+        log(
+            f"[ingest_daily] 기준지수 {benchmark.instrument_id} 창 {sessions}거래일 다시 받음"
+            f"(빠진 날 {len(lacking)} · 있는 날은 재관측 또는 정정)"
+        )
     job_argv = [
         "--market",
         args.market,

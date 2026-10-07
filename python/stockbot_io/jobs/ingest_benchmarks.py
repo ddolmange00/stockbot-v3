@@ -531,7 +531,14 @@ def main(
                 worst = EXIT_LAKE
                 finish(exit_code=EXIT_LAKE, error=f"lake 거부: {exc}", **common)
                 continue
-            if snapshot.expected_prev is None:
+            # `CURRENT - 1` = 새 행·새 표지가 없고 응답 계보도 이미 세대에 있다(ingest_bars 멱등 규칙). 그 경로는 이
+            # job 이 방금 쓴 세대를 다시 쓰는 재시도에만 같은 generation 을 돌려준다 — 그 사이 다른 writer(종목 일봉·
+            # 아틀라스)가 같은 달 파티션에 커밋했으면 CAS 충돌(종료 3)이다. 기준지수 창은 매 실행 다시 받으므로
+            # (`scripts/ops/ingest_daily.py` 4) 같은 응답을 다시 받는 일이 흔하다 — 쓸 것이 없으니 재관측으로 끝낸다.
+            reobserved = snapshot.expected_prev is None or (
+                current is not None and snapshot.expected_prev == current - 1
+            )
+            if reobserved:
                 finish(
                     exit_code=EXIT_OK,
                     generation=current,

@@ -11,13 +11,17 @@ Replaces the side effects of the retired US display scan (STR-25 S4) —
   market cap) — same-day cached;
 * lake ``features`` ``MKT:US`` ``us_breadth_<field>`` (session briefs' US market internals), derived
   from the lake's US ``D1`` for every recent completed session the atlas already collected
-  (``STOCK Ingest D1 US atlas``, 07:15 KST) and the features do not hold yet.
+  (``STOCK Ingest D1 US atlas``, 07:15 KST). Each run recomputes the catch-up window and writes a
+  session again (next patch version) only when its value changed — the 07:15 pass reads the last
+  session during after-hours, the 20:20 KST final pass (``STOCK Ingest D1 US final``) commits the
+  final bars as revisions, so a run after it restates the morning's provisional breadth.
 
 Since 2026-10-04 it writes no per-date JSON (``us_market_ohlcv_history/US_<date>.json`` and
 ``us_breadth_daily.json`` are frozen; their history went to the lake through
 ``scripts/ops/migrate_us_ledgers.py``) and calls no yfinance — the US daily bars are the lake's.
-Public source only (NASDAQ screener), no credential, no account. Nothing due = exit at once, so the
-task may fire repeatedly; it must run after the atlas ingest to find the session collected.
+Public source only (NASDAQ screener), no credential, no account. Nothing changed = nothing written
+(~1.2 s of Rust kernel per recomputed session), so the task may fire repeatedly; it must run after
+the atlas ingest to find the session collected, and again after the final pass to restate it.
 
 Exit: 0 = done or nothing due · 3 = the lake refused (read/commit) · 5 = fenced.
 """
@@ -97,7 +101,8 @@ def main(argv: list[str] | None = None, *, now=None, load_sectors=None) -> int:
         log(
             f"[{JOB}] session={summary.session} sectors={summary.sectors} "
             f"available={summary.available} already={summary.already} "
-            f"computed={summary.computed} rows_added={summary.rows_added} "
+            f"computed={summary.computed} restated={summary.restated} unchanged={summary.unchanged} "
+            f"rows_added={summary.rows_added} "
             f"generations={summary.generations} dry_run={args.dry_run} "
             f"drops={dict(summary.drop_reasons)}"
         )
