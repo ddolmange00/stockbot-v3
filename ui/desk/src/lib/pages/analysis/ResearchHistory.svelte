@@ -23,7 +23,7 @@
   const captureTime = (ns: string) => new Date(Number(BigInt(ns) / 1_000_000n)).toISOString();
 </script>
 
-<Section id="research-history" eyebrow="RESEARCH · HISTORY" title="보존된 연구 원문">
+<Section id="research-history" title="보존된 연구 원문">
   <details ontoggle={(event) => { opened = event.currentTarget.open; }}>
     <summary>당시 설명과 입력 조건의 원 판본 보기</summary>
     <p class="scope">보존된 원문만 조회합니다. 캡처는 실제 게시·선정·주문 또는 수익 효과의 증거가 아닙니다. 현재 입력으로 과거 설명을 채우지 않습니다.</p>

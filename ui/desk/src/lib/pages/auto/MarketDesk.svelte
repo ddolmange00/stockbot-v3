@@ -102,7 +102,7 @@
       <div class="grid">
         <!-- Z1 운용 상태 띠 -->
         <div class="z1">
-          <Section id="{market}-z1" eyebrow="Z1" title="운용 상태" meta={{ tone: control.tone, text: control.text, tip: control.tip }}>
+          <Section id="{market}-z1" title="운용 상태" meta={{ tone: control.tone, text: control.text, tip: control.tip }}>
             <button type="button" class="band" onclick={(e) => overlays.open('drawer', { type: 'safety' }, { returnFocus: e.currentTarget })}>
               <span class="cell"><span class="k">운용</span><span class="v">{say('mode', safety?.mode, '모드 모름')}{safety?.order_capability === 'DISABLED' ? ' · 주문 없음' : ''}</span></span>
               <span class="cell">
@@ -124,7 +124,7 @@
 
         <!-- Z2 오늘 판독줄 -->
         <div class="z2">
-          <Section id="{market}-z2" eyebrow="Z2" title="오늘 판독줄" meta={d.today ? { tone: 'muted', text: `현지 날짜 ${d.today.date}` } : null}>
+          <Section id="{market}-z2" title="오늘 판독줄" meta={d.today ? { tone: 'muted', text: `현지 날짜 ${d.today.date}` } : null}>
             {#if d.account}
               {@const a = d.account}
               <dl class="readout">
@@ -158,7 +158,7 @@
 
         <!-- Z3 파이프라인 노선도 -->
         <div class="z3">
-          <Section id="{market}-z3" eyebrow="Z3" title="파이프라인 노선도" meta={d.lanes ? { tone: 'muted', text: `열린 후보 ${d.lanes.open_total} · 종결 ${d.lanes.closed_total}` } : null}>
+          <Section id="{market}-z3" title="파이프라인 노선도" meta={d.lanes ? { tone: 'muted', text: `열린 후보 ${d.lanes.open_total} · 종결 ${d.lanes.closed_total}` } : null}>
             {#if d.lanes}
               {@const all = stations(d.lanes)}
               <ol class="line" aria-label="열린 레인(커널 순서)">
@@ -203,7 +203,7 @@
 
         <!-- Z4 대기 목록 -->
         <div class="z4">
-          <Section id="{market}-z4" eyebrow="Z4" title="대기 목록" meta={d.waiting ? { tone: 'muted', text: `시나리오 준비 ${d.waiting.length}건 · 만료 이른 순` } : null}>
+          <Section id="{market}-z4" title="대기 목록" meta={d.waiting ? { tone: 'muted', text: `시나리오 준비 ${d.waiting.length}건 · 만료 이른 순` } : null}>
             {#if d.waiting}
               {#if d.waiting.length === 0}
                 <p class="blank">시나리오가 붙은 대기 후보 없음</p>
@@ -246,7 +246,7 @@
 
         <!-- Z5 보유·관리 -->
         <div class="z5">
-          <Section id="{market}-z5" eyebrow="Z5" title="보유·관리" meta={d.positions ? { tone: 'muted', text: `보유 ${d.positions.length} · 청산 완료 ${d.closed_positions ?? '—'}` } : null}>
+          <Section id="{market}-z5" title="보유·관리" meta={d.positions ? { tone: 'muted', text: `보유 ${d.positions.length} · 청산 완료 ${d.closed_positions ?? '—'}` } : null}>
             {#if d.positions}
               {#if d.positions.length === 0}
                 <p class="blank">열린 포지션 없음</p>
@@ -297,7 +297,7 @@
 
         <!-- Z6 왜 못 샀나 -->
         <div class="z6">
-          <Section id="{market}-z6" eyebrow="Z6" title="왜 못 샀나" meta={d.no_trade ? { tone: 'muted', text: d.no_trade.date ? `${d.no_trade.date} · ${d.no_trade.total}건` : '기록 없음' } : null}>
+          <Section id="{market}-z6" title="왜 못 샀나" meta={d.no_trade ? { tone: 'muted', text: d.no_trade.date ? `${d.no_trade.date} · ${d.no_trade.total}건` : '기록 없음' } : null}>
             {#if d.no_trade}
               {@const nt = d.no_trade}
               {#if nt.blank_reason}<p class="blank">{nt.blank_reason}</p>{/if}
@@ -351,7 +351,7 @@
 
         <!-- Z7 오늘 타임라인 -->
         <div class="z7">
-          <Section id="{market}-z7" eyebrow="Z7" title="타임라인" meta={{ tone: 'muted', text: `최근 ${d.timeline.length}건 · 러너 사실만(후보 상태 · 미진입 · 체결)` }}>
+          <Section id="{market}-z7" title="타임라인" meta={{ tone: 'muted', text: `최근 ${d.timeline.length}건 · 러너 사실만(후보 상태 · 미진입 · 체결)` }}>
             <div class="chips" role="group" aria-label="유형">
               {#each TIMELINE_FILTERS as f (f)}
                 <button type="button" class="chip" aria-pressed={timelineFilter === f} onclick={() => { timelineFilter = f; timelineLimit = TIMELINE_STEP; }}>{TIMELINE_LABEL[f]}</button>
@@ -390,7 +390,7 @@
 
         <!-- Z8 슬리브 성과 · 검증 한 줄 -->
         <div class="z8">
-          <Section id="{market}-z8" eyebrow="Z8" title="성과 · 결정 기록" action={{ href: '/auto/review', label: '복기·검증 →' }}>
+          <Section id="{market}-z8" title="성과 · 결정 기록" action={{ href: '/auto/review', label: '복기·검증 →' }}>
             {@const g = gapOf(d.gaps, 'sleeve_performance')}
             {#if g}<ContractGap field="슬리브 성과" reason={g.reason} compact />{/if}
             {#if d.tape}

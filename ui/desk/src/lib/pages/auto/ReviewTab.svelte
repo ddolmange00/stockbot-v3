@@ -173,7 +173,7 @@
     {#if error}<ErrorState {error} pending={loading} onretry={load} compact />{/if}
 
     <!-- 피드백 — 서버 판정 문장 -->
-    <Section id="rv-fb" eyebrow="판정" title="피드백" meta={{ tone: fired.length ? 'warn' : 'muted', text: fired.length ? `해당 ${fired.length}` : '표본 게이트 미달' }}>
+    <Section id="rv-fb" title="피드백" meta={{ tone: fired.length ? 'warn' : 'muted', text: fired.length ? `해당 ${fired.length}` : '표본 게이트 미달' }}>
       {#if fired.length}
         <ul class="fb">
           {#each fired as { g, v } (g.key + v.code)}
@@ -190,7 +190,7 @@
     </Section>
 
     <!-- 전략·검출기 요약 -->
-    <Section id="rv-grp" eyebrow="전략" title="전략·검출기별" meta={{ tone: 'muted', text: `${rows.length}개 묶음` }}>
+    <Section id="rv-grp" title="전략·검출기별" meta={{ tone: 'muted', text: `${rows.length}개 묶음` }}>
       {#if rows.length === 0}
         <p class="blank">이 기간에 후보·거래·미진입 기록 없음</p>
       {:else}
@@ -228,7 +228,7 @@
     </Section>
 
     {#if selected}
-      <Section id="rv-detail" eyebrow="상세" title={groupName(selected)} meta={selected.market ? { tone: 'muted', text: say('reviewScope', selected.market) } : { tone: 'muted', text: '국장·미장 통합(R·건수만 합산, 금액은 통화별)' }}>
+      <Section id="rv-detail" title={groupName(selected)} meta={selected.market ? { tone: 'muted', text: say('reviewScope', selected.market) } : { tone: 'muted', text: '국장·미장 통합(R·건수만 합산, 금액은 통화별)' }}>
         <AttributionDetail group={selected} trades={tradesOf(a.trades, selected)} />
       </Section>
     {/if}
@@ -237,14 +237,14 @@
     {#if d && d.entry_arms}
       {@const ea = d.entry_arms}
       {@const warn = ea.totals.some((g) => g.comparisons.some((c) => c.verdict.status === 'FIRED' && c.verdict.severity === 'WARN'))}
-      <Section id="rv-arms" eyebrow="반사실" title="즉시 진입 · 현행 규칙 · 스타터만" meta={{ tone: warn ? 'warn' : 'muted', text: ea.rows ? `후보 ${ea.candidates}` : '기록 없음' }}>
+      <Section id="rv-arms" title="즉시 진입 · 현행 규칙 · 스타터만" meta={{ tone: warn ? 'warn' : 'muted', text: ea.rows ? `후보 ${ea.candidates}` : '기록 없음' }}>
         <EntryArms block={ea} />
       </Section>
     {/if}
 
     <!-- 검증 기록 — 시장 하나일 때(세 갈래 · trial · 세션) -->
     {#if d}
-      <Section id="rv-rec" eyebrow="기록" title="검증 기록">
+      <Section id="rv-rec" title="검증 기록">
         <h3>세 갈래 모의 체결 <span class="dim">— execd 결과 · 대표값 = 현실</span></h3>
         {#if d.shadow_results === null}
           <p class="blank">{d.shadow_results_blank_reason ?? '사유 미제공'}</p>

@@ -83,7 +83,6 @@
         <div class="wide">
           <Section
             id="{market}-receipts"
-            eyebrow="검색식"
             title="검색식 영수증"
             meta={m.receipts ? { tone: 'muted', text: `훑은 ${countText(m.receipts.scanned_count)}종목${m.receipts.created_at ? ` · ${kstStamp(m.receipts.created_at, now.minute)}` : ''}` } : null}
           >
@@ -114,7 +113,7 @@
 
         <!-- 태그 edge 한 줄 -->
         <div class="wide">
-          <Section id="{market}-tags" eyebrow="태그" title="태그 적중 한 줄" action={{ href: '/auto/review', label: '복기·검증 →' }}>
+          <Section id="{market}-tags" title="태그 적중 한 줄" action={{ href: '/auto/review', label: '복기·검증 →' }}>
             {#if m.tag_edge}
               {@const t = m.tag_edge}
               <p class="line">
@@ -141,7 +140,6 @@
         <div class="wide">
           <Section
             id="{market}-factor"
-            eyebrow="팩터"
             title="{marketWord(market)} 팩터 스크린"
             meta={m.factor_screen ? { tone: 'muted', text: `등재일 ${m.factor_screen.trading_date ?? '—'} · 순위 매긴 ${countText(m.factor_screen.ranked_count)}/${countText(m.factor_screen.universe_count)}` } : null}
           >
@@ -201,7 +199,6 @@
         <div class="wide">
           <Section
             id="{market}-gem"
-            eyebrow="꿀종목"
             title="{marketWord(market)} 꿀종목 4조건"
             meta={m.hidden_gem
               ? { tone: 'muted', text: `기준 ${m.hidden_gem.snapshot.as_of_date ?? '—'} 마감 · 판정일 ${m.hidden_gem.decision_date ?? '—'} · 종목 ${countText(m.hidden_gem.counts.instruments)}` }

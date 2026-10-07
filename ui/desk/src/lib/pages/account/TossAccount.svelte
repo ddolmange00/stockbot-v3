@@ -74,7 +74,6 @@
       <!-- AC1 판독줄 — 동기화 상태가 맨 위(요약 먼저). -->
       <Section
         id="acct-readout"
-        eyebrow="AC1"
         title="Toss 실계좌 · 읽기 전용"
         meta={{ tone: STATUS_TONE[b.status] ?? 'muted', text: `동기화 · ${b.observed_at ? `${kstStamp(b.observed_at, now.ms)} (${ago(b.observed_at, now.ms)})` : '관측 없음'}`, tip: b.snapshot_id ? `스냅샷 ${b.snapshot_id} · 신선 기준 ${b.stale_after_sec}초` : null }}
       >
@@ -140,11 +139,11 @@
 
       {#if tab === 'holdings'}
         {@const rows = holdingsOf(d, view)}
-        <Section id="acct-curve" eyebrow="AC3" title="성장 곡선" meta={{ tone: 'muted', text: view === 'ALL' ? '원화 환산 · 표시용' : `${VIEW_WORD[view]} 계좌 · ${view === 'KR' ? '원' : 'USD'}` }}>
+        <Section id="acct-curve" title="성장 곡선" meta={{ tone: 'muted', text: view === 'ALL' ? '원화 환산 · 표시용' : `${VIEW_WORD[view]} 계좌 · ${view === 'KR' ? '원' : 'USD'}` }}>
           <AccountCurve curve={d.curve} {view} gapReason={d.gaps.find((g) => g.field === 'per_market_curve')?.reason ?? null} />
         </Section>
 
-        <Section id="acct-holdings" eyebrow="AC2" title="보유·현금" meta={{ tone: 'muted', text: '현재가 = 토스 관측 시각 값' }}>
+        <Section id="acct-holdings" title="보유·현금" meta={{ tone: 'muted', text: '현재가 = 토스 관측 시각 값' }}>
           {#if rows === null}
             <p class="blank">{view === 'ALL' ? d.markets.KR.holdings_blank_reason : d.markets[view].holdings_blank_reason}</p>
           {:else if rows.length === 0}
@@ -184,7 +183,7 @@
         {/if}
       {:else if tab === 'fills'}
         {@const rows = fillsOf(d, view, period)}
-        <Section id="acct-fills" eyebrow="AC4" title="체결" meta={{ tone: 'muted', text: `${rows.length}건 · 원장 전체 ${d.fills_total_count}건` }}>
+        <Section id="acct-fills" title="체결" meta={{ tone: 'muted', text: `${rows.length}건 · 원장 전체 ${d.fills_total_count}건` }}>
           <div class="chips" role="group" aria-label="기간">
             {#each ['all', ...PERIODS] as const as p (p)}
               <button type="button" class="chip" aria-pressed={period === p} onclick={() => (period = p)}>{PERIOD_WORD[p]}</button>
@@ -226,7 +225,7 @@
         </Section>
       {:else if tab === 'plan'}
         {@const reviews = d.plan.entry_reviews.filter((r) => view === 'ALL' || r.market === view)}
-        <Section id="acct-plan" eyebrow="AC5" title="계획 준수 — 진입 때 얼린 검토" meta={{ tone: 'muted', text: `${reviews.length}건` }}>
+        <Section id="acct-plan" title="계획 준수 — 진입 때 얼린 검토" meta={{ tone: 'muted', text: `${reviews.length}건` }}>
           {#if d.plan.blank_reason}<p class="blank">{d.plan.blank_reason}</p>{/if}
           {#if reviews.length === 0 && !d.plan.blank_reason}<p class="blank">이 시장의 진입 검토 기록 없음</p>{/if}
           <ul class="rows">

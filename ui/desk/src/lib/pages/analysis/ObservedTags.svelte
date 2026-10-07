@@ -49,7 +49,7 @@
   const read = $derived(block?.kind === 'facts' ? block.sources.filter((s) => s.status === 'READ') : []);
 </script>
 
-<Section id="observed-tags" eyebrow="TAGS · 관측" title="관측 태그 · 측정 결과">
+<Section id="observed-tags" title="관측 태그 · 측정 결과">
   {#if block === null}
     <Blank reason="현재 서버 판본이 관측 태그를 제공하지 않습니다" compact />
   {:else if block.kind === 'blank'}

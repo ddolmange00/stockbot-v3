@@ -47,12 +47,12 @@
 </script>
 
 <div class="stack">
-  <Section id="flow-summary" eyebrow="SUMMARY" title="수급 요약">
+  <Section id="flow-summary" title="수급 요약">
     <FlowSummary {body} {market} />
   </Section>
 
   {#if gov && (holders.length || insiders.length || treasury.length || dilution.length || repurchases.length || dilutionProxies.length)}
-    <Section id="gov" eyebrow="OWNERSHIP" title="지분 · 자본거래">
+    <Section id="gov" title="지분 · 자본거래">
       {#if holders.length}
         <h3>주요 주주 신고</h3>
         <ul class="ln">

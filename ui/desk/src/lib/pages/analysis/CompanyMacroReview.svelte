@@ -41,7 +41,7 @@
   const measured = (n: number | null, unit: string | null) => n === null ? '미확인' : `${n > 0 ? '+' : ''}${String(n)}${unit === 'PERCENT' ? '%' : unit ? ` ${unit}` : ' · 단위 미확인'}`;
 </script>
 
-<Section {id} eyebrow="MACRO · COMPANY" title="경제 관측 → 기업 연결">
+<Section {id} title="경제 관측 → 기업 연결">
   {#if value?.references}
     <details>
       <summary>설명 참고자료 · {value.references.selected}건 선택 / 전체 {value.references.corpus}건</summary>

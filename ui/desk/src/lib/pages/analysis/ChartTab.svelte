@@ -86,12 +86,12 @@
 </script>
 
 <div class="stack">
-  <Section id="ch" eyebrow="CHART" title="차트 작업면">
+  <Section id="ch" title="차트 작업면">
     <ChartPanel env={chart} error={chartError} pending={chartPending} since={chartSince} {levels} {planZones} {runnerZone} {marks} {tf} {ontf} height={540} onretry={onchartretry} onmark={openEvent} />
   </Section>
 
   <div class="cols">
-    <Section id="tech" eyebrow="TECHNICALS" title="기술지표">
+    <Section id="tech" title="기술지표">
       {#if techRows.length}
         <dl class="read">
           {#each techRows as r (r.label)}
@@ -112,7 +112,7 @@
       {/if}
     </Section>
 
-    <Section id="pins" eyebrow="FILINGS" title="차트 구간 공시">
+    <Section id="pins" title="차트 구간 공시">
       <ol class="pins">
         {#each pinGroups as g (g.key)}
           <li>

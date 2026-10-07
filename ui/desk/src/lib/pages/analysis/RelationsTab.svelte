@@ -51,7 +51,7 @@
 </script>
 
 <div class="stack">
-  <Section id="rel-graph" eyebrow="R1" title="섹터 안 관계도">
+  <Section id="rel-graph" title="섹터 안 관계도">
     <p class="line">
       {s.sector ?? '섹터 없음'}{s.industry ? ` · ${s.industry}` : ''}
       {#if s.sector_rank !== null}<span class="dim"> · 섹터 내 시총 {s.sector_rank} / {s.sector_peer_count ?? '—'}{s.rank_asof ? ` (${s.rank_asof})` : ''}</span>{/if}
@@ -95,7 +95,7 @@
     {/if}
   </Section>
 
-  <Section id="rel-holders" eyebrow="R2" title="주요 주주 · 지분 관계(원문)">
+  <Section id="rel-holders" title="주요 주주 · 지분 관계(원문)">
     {#if body.major_holders.value !== null && !(Array.isArray(body.major_holders.value) && body.major_holders.value.length === 0)}
       <ValueView value={body.major_holders.value} labels={ANALYSIS_KEY_LABELS} />
     {:else}

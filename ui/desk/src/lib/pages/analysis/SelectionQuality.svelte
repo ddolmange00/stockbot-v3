@@ -28,7 +28,7 @@
         : `판정 불가 · ${say('selectMissing', reason, '사유 없음')}${reason === 'unlisted_reason_code' && code !== null ? ` ${code}` : ''}`;
 </script>
 
-<Section id="fin-select" eyebrow="SELECTION · 관측" title="선정 품질 축">
+<Section id="fin-select" title="선정 품질 축">
   {#if block === null}
     <Blank reason="현재 서버 판본이 선정 품질 축을 제공하지 않습니다" compact />
   {:else if block.kind === 'blank'}

@@ -79,7 +79,7 @@
           <p class="source tone-{src.tone}" use:tip={src.tip}>러너 · {src.text}</p>
 
           {#if tab === 'status'}
-            <Section id="sys-supervisor" eyebrow="STOCKCTL" title="감독기">
+            <Section id="sys-supervisor" title="감독기">
               {#if d.supervisors.length === 0}<p class="blank">러너 상태 폴더가 지정되지 않음</p>{/if}
               <ul class="rows">
                 {#each d.supervisors as s (s.state_dir)}
@@ -98,11 +98,11 @@
               </ul>
             </Section>
 
-            <Section id="sys-commands" eyebrow="P-11" title="운영 명령 — 플랫폼" meta={{ tone: 'muted', text: '허용·사유 = 러너 상태 그대로 · 누르면 확인' }}>
+            <Section id="sys-commands" title="운영 명령 — 플랫폼" meta={{ tone: 'muted', text: '허용·사유 = 러너 상태 그대로 · 누르면 확인' }}>
               <CommandBar scope="PLATFORM" owner="system-platform" />
             </Section>
 
-            <Section id="sys-services" eyebrow="SERVICES" title="서비스 램프" meta={{ tone: 'muted', text: '칸 = 감독기·자식 스냅샷 값 그대로' }}>
+            <Section id="sys-services" title="서비스 램프" meta={{ tone: 'muted', text: '칸 = 감독기·자식 스냅샷 값 그대로' }}>
               {#if d.services.length === 0}<p class="blank">게시된 서비스 문서 없음</p>{/if}
               <div class="tbl-wrap">
                 <table class="lamps">
@@ -127,7 +127,7 @@
               </div>
             </Section>
 
-            <Section id="sys-storage" eyebrow="STATE" title="러너 heartbeat · 쓰기 임대 · 스키마 세대" meta={d.execution_mode ? { tone: d.execution_mode.mode ? 'ok' : 'muted', text: d.execution_mode.mode ? `실행 모드 ${say('execMode', d.execution_mode.mode, d.execution_mode.mode)}(러너 게시)` : '실행 모드 모름', tip: d.execution_mode.blank_reason } : null}>
+            <Section id="sys-storage" title="러너 heartbeat · 쓰기 임대 · 스키마 세대" meta={d.execution_mode ? { tone: d.execution_mode.mode ? 'ok' : 'muted', text: d.execution_mode.mode ? `실행 모드 ${say('execMode', d.execution_mode.mode, d.execution_mode.mode)}(러너 게시)` : '실행 모드 모름', tip: d.execution_mode.blank_reason } : null}>
               <ul class="rows">
                 {#each d.heartbeats ?? [] as h (h.state_dir)}
                   <li class:warn={h.status !== 'LIVE'}>
@@ -146,7 +146,7 @@
               </ul>
             </Section>
 
-            <Section id="sys-packages" eyebrow="REGISTRY" title="전략 패키지" meta={d.packages.active_revision !== null ? { tone: 'muted', text: `활성 배포 세트 개정 ${d.packages.active_revision}` } : null}>
+            <Section id="sys-packages" title="전략 패키지" meta={d.packages.active_revision !== null ? { tone: 'muted', text: `활성 배포 세트 개정 ${d.packages.active_revision}` } : null}>
               {#if d.packages.blank_reason}<p class="blank">{d.packages.blank_reason}</p>{/if}
               <ul class="rows">
                 {#each d.packages.members as m (m.state_dir + m.strategy_id)}
@@ -159,7 +159,7 @@
               {#each d.gaps as g (g.field)}<ContractGap field={GAP_LABEL[g.field] ?? g.field} reason={g.reason} compact />{/each}
             </div>
           {:else}
-            <Section id="sys-alerts" eyebrow="ALERTS" title="러너 경보" meta={{ tone: 'muted', text: `${d.alerts.length}건 · 마지막 발생 늦은 순` }}>
+            <Section id="sys-alerts" title="러너 경보" meta={{ tone: 'muted', text: `${d.alerts.length}건 · 마지막 발생 늦은 순` }}>
               {#if d.alerts.length === 0}<p class="blank">러너 경보 원장에 기록 없음</p>{/if}
               <ul class="rows">
                 {#each d.alerts as a (a.state_dir + a.alert_id)}
@@ -170,7 +170,7 @@
                 {/each}
               </ul>
             </Section>
-            <Section id="sys-requests" eyebrow="OWNER" title="조치 요청 · 셸 경보" meta={{ tone: 'muted', text: '원천 · 표면 안전 모델' }}>
+            <Section id="sys-requests" title="조치 요청 · 셸 경보" meta={{ tone: 'muted', text: '원천 · 표면 안전 모델' }}>
               {#if safety}
                 <ul class="rows">
                   {#each safety.owner_requests?.items ?? [] as r, i (r.id ?? i)}

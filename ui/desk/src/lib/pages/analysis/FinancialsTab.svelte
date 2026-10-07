@@ -111,7 +111,7 @@
 
 <div class="stack">
   <FinancialComparison block={body.comparison} />
-  <Section id="fin-periods" eyebrow="FINANCIALS" title="실적 추이">
+  <Section id="fin-periods" title="실적 추이">
     {#if periods.length}
       {#if groupOptions.length > 1}<Segmented label="범위·통화·단위" options={groupOptions} value={activeGroup ?? ''} onchange={(v: string) => (selectedGroup = v)} />{/if}
       {#if quarterly.length && annual.length}
@@ -174,7 +174,7 @@
   </Section>
 
   <div class="two">
-    <Section id="fin-val" eyebrow="VALUATION" title="밸류에이션">
+    <Section id="fin-val" title="밸류에이션">
       {#if valRows.length && val}
         <dl class="read">
           {#each valRows as r (r.key)}<div><dt>{r.label}</dt><dd class="tnum">{r.fmt(val[r.key] as number)}</dd></div>{/each}
@@ -186,7 +186,7 @@
       {#if val}<ValuationInputs valuation={val} />{/if}
     </Section>
 
-    <Section id="fin-pio" eyebrow="PIOTROSKI" title="피오트로스키 9항목">
+    <Section id="fin-pio" title="피오트로스키 9항목">
       {#if pio && comps.length}
         <p class="score">
           <b class="tnum">{pio.f_score ?? '—'}점</b>
@@ -216,7 +216,7 @@
   <SelectionQuality block={body.selection_quality} />
 
   {#if facts.length}
-    <Section id="fin-biz" eyebrow="BUSINESS" title="사업 사실">
+    <Section id="fin-biz" title="사업 사실">
       <details class="facts">
         <summary>{String(field(facts[0], 'text') ?? '').slice(0, 120)}{String(field(facts[0], 'text') ?? '').length > 120 ? ' …' : ''} <span class="dim">(원문 {facts.length}건 펼치기)</span></summary>
         {#each facts as f, i (i)}

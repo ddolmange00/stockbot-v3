@@ -40,7 +40,7 @@
 
 {#if b}
   <div class="cols">
-    <Section id="sc-cards" eyebrow="S1" title="열린 시나리오" meta={{ tone: b.runtime_source.status === 'READY' ? 'ok' : 'warn', text: b.runtime_source.blank_reason ?? `러너 ${say('runtimeSource', b.runtime_source.status, b.runtime_source.status)}` }}>
+    <Section id="sc-cards" title="열린 시나리오" meta={{ tone: b.runtime_source.status === 'READY' ? 'ok' : 'warn', text: b.runtime_source.blank_reason ?? `러너 ${say('runtimeSource', b.runtime_source.status, b.runtime_source.status)}` }}>
       {#each b.scenario_cards as card (card.slot)}
         <ScenarioCard {card} gaps={b.gaps} />
       {:else}
@@ -55,7 +55,7 @@
       {/each}
     </Section>
 
-    <Section id="sc-open" eyebrow="S2" title="열린 후보 · 최근 종결">
+    <Section id="sc-open" title="열린 후보 · 최근 종결">
       <ul class="rows">
         {#each [...withoutCard, ...b.closed] as c (c.candidate_id)}
           <li>
@@ -72,7 +72,7 @@
       {#if b.closed_total_count > b.closed.length}<p class="dim">종결 {b.closed_total_count}건 중 최근 {b.closed.length}건</p>{/if}
     </Section>
 
-    <Section id="sc-nt" eyebrow="S3" title="미진입 기록">
+    <Section id="sc-nt" title="미진입 기록">
       <ul class="rows">
         {#each b.no_trades as r (r.candidate_id + (r.decided_at ?? ''))}
           <li class="nt">
@@ -87,7 +87,7 @@
       {#if b.no_trades_total_count > b.no_trades.length}<p class="dim">{b.no_trades_total_count}건 중 최근 {b.no_trades.length}건</p>{/if}
     </Section>
 
-    <Section id="sc-tl" eyebrow="S4" title="상태 전이 타임라인">
+    <Section id="sc-tl" title="상태 전이 타임라인">
       <ol class="rows">
         {#each b.timeline as t, i (i)}
           <li class="tl">

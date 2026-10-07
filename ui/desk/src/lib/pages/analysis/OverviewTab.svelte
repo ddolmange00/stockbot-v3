@@ -117,7 +117,7 @@
 
 <div class="ov">
   <div class="main">
-    <Section id="summary" eyebrow="SUMMARY" title="종목 요약">
+    <Section id="summary" title="종목 요약">
       <PlanBlock plan={planData} error={plan.error} pending={plan.pending} since={plan.since} onretry={() => plan.retry()} />
       <OutlookPanel {market} {symbol} />
       <h3 class="sub">지표 요약 <span class="dim">— 값과 판정(섹터·자기 이력 대비)</span></h3>
@@ -133,7 +133,7 @@
       {/if}
     </Section>
 
-    <Section id="chart" eyebrow="CHART" title="차트">
+    <Section id="chart" title="차트">
       <ChartPanel
         env={chart}
         error={chartError}
@@ -152,7 +152,7 @@
       />
     </Section>
 
-    <Section id="filings" eyebrow="FILINGS" title="최근 공시" action={{ href: newsHref, label: body && body.disclosure_total > body.latest_disclosures.length ? `전체 ${body.disclosure_total}건 →` : '공시·뉴스 →' }}>
+    <Section id="filings" title="최근 공시" action={{ href: newsHref, label: body && body.disclosure_total > body.latest_disclosures.length ? `전체 ${body.disclosure_total}건 →` : '공시·뉴스 →' }}>
       {#if body}
         <DisclosureList items={body.latest_disclosures} {market} {symbol} />
       {:else if headPending}
@@ -213,11 +213,11 @@
   </div>
 
   <aside class="side">
-    <Section id="orderbook" eyebrow="ORDER BOOK" title="호가">
+    <Section id="orderbook" title="호가">
       <OrderBookPanel {live} />
     </Section>
 
-    <Section id="metrics" eyebrow="METRICS" title="지표 판정">
+    <Section id="metrics" title="지표 판정">
       {#if body}
         <MetricsPanel evals={body.metric_evaluations} gap={metricGap} />
       {:else if headPending}
@@ -235,7 +235,7 @@
       <SelectionQuality block={financials.selection_quality} />
     {/if}
 
-    <Section id="levels" eyebrow="LEVELS" title="핵심 레벨">
+    <Section id="levels" title="핵심 레벨">
       {#if !daily && (chartPending || headPending)}
         <SkKeyValues labels={['저항', '지지', '52주 고가', '52주 저가', '거래 집중 가격']} since={chartSince ?? headSince} />
       {:else}
@@ -269,7 +269,7 @@
       </p>
     </Section>
 
-    <Section id="scenario" eyebrow="SCENARIO" title="시나리오">
+    <Section id="scenario" title="시나리오">
       {#if b && cards.length}
         {#each cards as card (card.slot)}
           <ScenarioCard {card} gaps={b.gaps} active={activeSlot === card.slot} />
@@ -282,7 +282,7 @@
     </Section>
 
     {#if market === 'KR'}
-      <Section id="flowdays" eyebrow="FLOW" title="투자자 수급">
+      <Section id="flowdays" title="투자자 수급">
         <FlowDays daily={flow?.investor_daily ?? null} blank={flow?.investor_blank_reason ?? null} href={flowHref} />
       </Section>
     {/if}

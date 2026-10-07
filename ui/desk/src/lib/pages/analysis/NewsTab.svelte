@@ -19,7 +19,7 @@
 </script>
 
 <div class="stack">
-  <Section id="disc" eyebrow="FILINGS" title="공시 {body.disclosures.total}건">
+  <Section id="disc" title="공시 {body.disclosures.total}건">
     {#if risks.length > 2}
       <div class="filters">
         <Segmented label="위험도" options={risks.map((r) => ({ id: r, label: r === 'ALL' ? '전부' : say('risk', r, r) }))} value={risk} onchange={(v: string) => (risk = v)} />
@@ -32,7 +32,7 @@
     {/if}
   </Section>
 
-  <Section id="news" eyebrow="NEWS" title="뉴스 {body.news.total}건">
+  <Section id="news" title="뉴스 {body.news.total}건">
     {#each body.news.items as ev (ev.id)}
       <EventItem event={ev} {market} {symbol} />
     {:else}

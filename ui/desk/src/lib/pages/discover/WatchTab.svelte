@@ -167,7 +167,7 @@
           <div class="detail">
             {#if selected}
               {@const r = selected}
-              <Section id="watch-detail" eyebrow="상세" title={r.name ?? r.symbol ?? '이름 없음'} meta={r.price.stale ? { tone: 'warn', text: 'STALE 시세' } : null}>
+              <Section id="watch-detail" title={r.name ?? r.symbol ?? '이름 없음'} meta={r.price.stale ? { tone: 'warn', text: 'STALE 시세' } : null}>
                 <dl class="kv">
                   <div><dt>시세</dt><dd class="tnum">{priceText(r.price.current, r.market ?? 'KR')}{r.price.change_pct !== null ? ` (${pct(r.price.change_pct)})` : ''}{r.price.as_of ? ` · ${kstStamp(r.price.as_of, now.minute)}` : ''}{r.price.basis ? ` · ${r.price.basis}` : ''}</dd></div>
                   <div><dt>분류</dt><dd><Term domain="classification" code={r.classification} empty="분류 없음" />{#if r.action_state} · <Term domain="watchAction" code={r.action_state} />{/if}</dd></div>

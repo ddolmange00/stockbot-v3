@@ -21,11 +21,11 @@ function goldenSession(variant: 'a' | 'b', patch?: { KR?: Partial<MarketSessionR
 }
 
 describe('구획 정의 — 편집형 고정 배치(2026-09-24)', () => {
-  it('구획 10개 = 이름 · 영문 표지 · 조회 모델을 모두 가진다', () => {
+  it('구획 10개 = 이름 · 조회 모델을 모두 가진다(영문 표지 없음)', () => {
     expect(Object.keys(ZONES)).toEqual(['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J']);
     for (const z of Object.values(ZONES)) {
       expect(z.title.length).toBeGreaterThan(0);
-      expect(z.eyebrow).toMatch(/^[A-Za-z ]+$/);
+      expect(z).not.toHaveProperty('eyebrow');
       expect(z.model).toMatch(/^ui\./);
     }
   });

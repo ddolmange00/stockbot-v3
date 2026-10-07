@@ -76,7 +76,7 @@
   {#snippet children(env)}
     {@const d = env.data}
     <div class="page">
-      <Section id="sys-lake" eyebrow="LAKE" title="일봉(D1) 레이크 — 시장별" meta={{ tone: 'muted', text: d.lake.root }}>
+      <Section id="sys-lake" title="일봉(D1) 레이크 — 시장별" meta={{ tone: 'muted', text: d.lake.root }}>
         <div class="two">
           {#each ACCOUNT_MARKETS as m (m)}
             {@const l = d.lake.markets[m]}
@@ -112,7 +112,7 @@
         <ContractGap field="D1 신선도 판정" reason={d.lake.freshness_blank_reason ?? '러너 몫'} compact />
       </Section>
 
-      <Section id="sys-ingest" eyebrow="INGEST" title="일봉 적재 작업" meta={{ tone: 'muted', text: d.ingest.dir }}>
+      <Section id="sys-ingest" title="일봉 적재 작업" meta={{ tone: 'muted', text: d.ingest.dir }}>
         <div class="two">
           {#each ACCOUNT_MARKETS as m (m)}
             {@const g = d.ingest.markets[m]}
@@ -146,7 +146,7 @@
         </div>
       </Section>
 
-      <Section id="sys-collector" eyebrow="STREAM" title="시세 수집기(stock-stream)">
+      <Section id="sys-collector" title="시세 수집기(stock-stream)">
         {#if d.collector.blank_reason}<p class="blank">{d.collector.blank_reason}</p>{/if}
         <ul class="rows">
           {#each d.collector.rows as c (c.state_dir)}
@@ -163,7 +163,7 @@
         </ul>
       </Section>
 
-      <Section id="sys-clock" eyebrow="CLOCK" title="시계 — 러너 서비스 자기 보고">
+      <Section id="sys-clock" title="시계 — 러너 서비스 자기 보고">
         {#if clocks === null}
           <p class="blank">러너 원천을 아직 받지 못함</p>
         {:else if clocks.length === 0}
@@ -180,7 +180,7 @@
         {/if}
       </Section>
 
-      <Section id="sys-authority" eyebrow="AUTHORITY" title="매매 권한 — legacy 울타리">
+      <Section id="sys-authority" title="매매 권한 — legacy 울타리">
         {@const a = d.authority}
         <p><Term domain="fence" code={a.fence} empty="모름" /> <span class="dim">(판정 = 권한 폴더 {a.root} 의 Rust 표지 · DB 파일 존재)</span></p>
         {#if a.fence_blank_reason}<p class="dim">{a.fence_blank_reason}</p>{/if}
@@ -212,7 +212,7 @@
         </ul>
       </Section>
 
-      <Section id="sys-sections" eyebrow="EXPORT" title="표면 export 구획 건강" meta={d.sections.export_generated_at ? { tone: 'muted', text: `export ${stamp(d.sections.export_generated_at)}` } : null}>
+      <Section id="sys-sections" title="표면 export 구획 건강" meta={d.sections.export_generated_at ? { tone: 'muted', text: `export ${stamp(d.sections.export_generated_at)}` } : null}>
         {#if d.sections.rows === null}
           <p class="blank">{d.sections.blank_reason ?? '구획 건강을 받지 못함'}</p>
         {:else}
@@ -239,7 +239,7 @@
         {/if}
       </Section>
 
-      <Section id="sys-completeness" eyebrow="AXES" title="결정 축 완결성 — 시장별" meta={{ tone: 'muted', text: d.completeness.dir }}>
+      <Section id="sys-completeness" title="결정 축 완결성 — 시장별" meta={{ tone: 'muted', text: d.completeness.dir }}>
         <div class="two">
           {#each ACCOUNT_MARKETS as m (m)}
             {@const c = d.completeness.markets[m]}

@@ -11,23 +11,22 @@ export type SessionKey = 'kr_pre' | 'kr_regular' | 'kr_post' | 'us_night';
 export interface ZoneDef {
   title: string;
   /** 구획 머리의 영문 표지(고정폭 · 넓은 자간 — 시작화면 부제와 같은 결). */
-  eyebrow: string;
   /** 그리는 조회 모델과 절(§14·§15). 값이 오기 전 머리 문구. */
   model: string;
 }
 
 export const ZONES: Record<ZoneId, ZoneDef> = {
-  A: { title: '시장', eyebrow: 'Market', model: 'ui.index_strip.v1' },
-  B: { title: '시가 갭 예보', eyebrow: 'Gap forecast', model: 'ui.briefing.v1 gap_forecast' },
-  C: { title: '섹터 강도', eyebrow: 'Sectors', model: 'ui.sector_flow.v1 kr_rs · us_sectors' },
-  D: { title: '수급', eyebrow: 'Flows', model: 'ui.sector_flow.v1 flows' },
+  A: { title: '시장', model: 'ui.index_strip.v1' },
+  B: { title: '시가 갭 예보', model: 'ui.briefing.v1 gap_forecast' },
+  C: { title: '섹터 강도', model: 'ui.sector_flow.v1 kr_rs · us_sectors' },
+  D: { title: '수급', model: 'ui.sector_flow.v1 flows' },
   // 2026-09-27 대표님: 오늘 일정은 핵심 이벤트로 합치고(F), 그 자리에 이 달 달력(E), 봇 칸 대신 보유(G — 봇 상태는 상단 바).
-  E: { title: '일정 달력', eyebrow: 'Calendar', model: 'ui.calendar.v1' },
-  F: { title: '핵심 이벤트', eyebrow: 'Events', model: 'ui.event_radar.v1 top5 · ui.calendar.v1 오늘' },
-  G: { title: '보유', eyebrow: 'Holdings', model: 'ui.runtime_auto.v1 positions' },
-  H: { title: '후보', eyebrow: 'Candidates', model: 'ui.candidate_row.v1 top5' },
-  I: { title: '세션 요약', eyebrow: 'Session brief', model: 'ui.briefing.v1 session_summary' },
-  J: { title: '야간·외부', eyebrow: 'Night context', model: 'ui.briefing.v1 external' },
+  E: { title: '일정 달력', model: 'ui.calendar.v1' },
+  F: { title: '핵심 이벤트', model: 'ui.event_radar.v1 top5 · ui.calendar.v1 오늘' },
+  G: { title: '보유', model: 'ui.runtime_auto.v1 positions' },
+  H: { title: '후보', model: 'ui.candidate_row.v1 top5' },
+  I: { title: '세션 요약', model: 'ui.briefing.v1 session_summary' },
+  J: { title: '야간·외부', model: 'ui.briefing.v1 external' },
 };
 
 /** 값이 오기 전 구획 머리 문구 — 받을 조회 모델 이름(값이 오면 구획 상태 한 줄로 바뀐다). */

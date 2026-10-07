@@ -309,7 +309,7 @@
         {@const rest = d.gaps.filter((g) => !isBrokerField(g.field))}
         <p class="source tone-{src.tone}" use:tip={src.tip}><span class="dot" aria-hidden="true"></span>{MARKET_WORD[d.market]} 러너 원천 · {src.text}{bookLoading ? ' · 다시 받는 중' : ''}</p>
 
-        <Section id="paper-venue" eyebrow="모의 venue" title="모의 venue 상태 · 현금" meta={{ tone: ctl.tone, text: ctl.text, tip: ctl.tip }}>
+        <Section id="paper-venue" title="모의 venue 상태 · 현금" meta={{ tone: ctl.tone, text: ctl.text, tip: ctl.tip }}>
           <p class="sub">
             계좌 {selected.account_id} · {venueWord(selected.venue_kind)}{#if selected.execution_mode} · 실행 모드 <Term domain="execMode" code={selected.execution_mode} />{/if}{#if modeSourceWord(selected.execution_mode_source)} (근거 {modeSourceWord(selected.execution_mode_source)}){/if}
           </p>
@@ -363,7 +363,7 @@
           {/if}
         </Section>
 
-        <Section id="paper-runner" eyebrow="러너" title="러너 편입 · 장부 개설">
+        <Section id="paper-runner" title="러너 편입 · 장부 개설">
           {#if rm === null}
             <p class="dim">{runnerError ? `러너 모의 계좌 모델 조회 실패 · ${errorText(runnerError)}` : '러너 모의 계좌 모델 받는 중'}</p>
           {:else if selectedRunner === null}
@@ -392,12 +392,12 @@
           {/if}
         </Section>
 
-        <Section id="paper-book" eyebrow="장부" title="보유 · 주문 · 체결">
+        <Section id="paper-book" title="보유 · 주문 · 체결">
           <ShadowBook {d} />
         </Section>
 
         {#if pm}
-          <Section id="paper-unknown" eyebrow="확인" title="확인 필요 주문 · 대사 불일치">
+          <Section id="paper-unknown" title="확인 필요 주문 · 대사 불일치">
             <h3 class="first">확인 필요 주문</h3>
             {#if pm.unknown_orders === null}
               <p class="dim">{pm.unknown_orders_blank_reason ?? '사유 미제공'}</p>
@@ -431,7 +431,7 @@
           </Section>
         {/if}
 
-        <Section id="paper-compare" eyebrow="비교" title="Shadow 대비">
+        <Section id="paper-compare" title="Shadow 대비">
           {#if cmp === null}
             <p class="dim">{compareError ? `비교 모델 조회 실패 · ${errorText(compareError)}` : '비교 모델 받는 중'}</p>
           {:else if cmp.shadow === null}

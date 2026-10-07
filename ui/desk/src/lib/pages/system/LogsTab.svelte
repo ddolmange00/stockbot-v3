@@ -47,7 +47,6 @@
         {@const lines = (current.lines ?? []).filter((line) => !query || line.toLowerCase().includes(query.toLowerCase()))}
         <Section
           id="sys-log"
-          eyebrow="LOG"
           title={current.label}
           meta={{ tone: current.status === 'OK' ? 'muted' : 'warn', text: current.modified_at ? `수정 ${kstStamp(current.modified_at, now.ms)} (${ago(current.modified_at, now.ms)})` : current.status }}
         >

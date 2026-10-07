@@ -116,7 +116,7 @@
   {/if}
 
   <!-- P1 NAV 판독줄 — 통화별로 나눠 두 시장을 한 번에(합산 없음) -->
-  <Section id="pf-p1" eyebrow="P1" title="장부 판독줄 — Shadow 가상 장부(브로커 계좌 아님 · 주문 없음)">
+  <Section id="pf-p1" title="장부 판독줄 — Shadow 가상 장부(브로커 계좌 아님 · 주문 없음)">
     <div class="p1">
       {#each ['KR', 'US'] as const as m (m)}
         {@const t = m === 'KR' ? desk.runtimeAccountKr : desk.runtimeAccountUs}
@@ -166,7 +166,7 @@
     <div class="grid">
       <!-- P2 곡선 — 평가 NAV 는 공백, 봉인 세션의 원가 기준 장부만 -->
       <div class="p2">
-        <Section id="pf-p2" eyebrow="P2" title="세션 장부 곡선" meta={d.sessions ? { tone: 'muted', text: `세션 ${d.sessions.total_count} · 봉인 ${d.sessions.sealed_in_rows}` } : null}>
+        <Section id="pf-p2" title="세션 장부 곡선" meta={d.sessions ? { tone: 'muted', text: `세션 ${d.sessions.total_count} · 봉인 ${d.sessions.sealed_in_rows}` } : null}>
           {#if d.sessions}
             {@const series = sealedSeries(d.sessions.rows)}
             {#if series.length >= 2}
@@ -206,7 +206,7 @@
 
       <!-- P3 배분 — 원가 기준 장부의 칸 · 슬리브 -->
       <div class="p3">
-        <Section id="pf-p3" eyebrow="P3" title="배분(원가 기준)" meta={d.allocation ? { tone: d.allocation.sleeves_match_deployed ? 'muted' : 'warn', text: d.allocation.sleeves_match_deployed ? '슬리브 원가 = 투입 원가' : '슬리브 원가 ≠ 투입 원가(러너 관리 상태와 장부가 다름)' } : null}>
+        <Section id="pf-p3" title="배분(원가 기준)" meta={d.allocation ? { tone: d.allocation.sleeves_match_deployed ? 'muted' : 'warn', text: d.allocation.sleeves_match_deployed ? '슬리브 원가 = 투입 원가' : '슬리브 원가 ≠ 투입 원가(러너 관리 상태와 장부가 다름)' } : null}>
           {#if d.allocation}
             {@const al = d.allocation}
             <div class="alloc">
@@ -241,7 +241,7 @@
 
       <!-- P4 보유 목록 -->
       <div class="p4">
-        <Section id="pf-p4" eyebrow="P4" title="보유 목록" meta={d.holdings ? { tone: 'muted', text: `보유 ${d.holdings.length}` } : null}>
+        <Section id="pf-p4" title="보유 목록" meta={d.holdings ? { tone: 'muted', text: `보유 ${d.holdings.length}` } : null}>
           {#if d.holdings === null}
             <p class="blank">{d.account_blank_reason ?? '사유 미제공'}</p>
           {:else if d.holdings.length === 0}
@@ -277,7 +277,7 @@
 
       <!-- P6 성과 귀속 — 집행 커널 원장(LotLedger)의 실현 손익 -->
       <div class="p6">
-        <Section id="pf-p6" eyebrow="P6" title="성과 귀속(실현)" meta={d.attribution ? { tone: d.attribution.reconciled === false ? 'crit' : d.attribution.reconciled === true ? 'ok' : 'muted', text: d.attribution.reconciled === true ? '원장 합계 = 계좌 실현' : d.attribution.reconciled === false ? '원장 합계 ≠ 계좌 실현' : '대조 안 함', tip: d.attribution.reconciled_blank_reason } : null}>
+        <Section id="pf-p6" title="성과 귀속(실현)" meta={d.attribution ? { tone: d.attribution.reconciled === false ? 'crit' : d.attribution.reconciled === true ? 'ok' : 'muted', text: d.attribution.reconciled === true ? '원장 합계 = 계좌 실현' : d.attribution.reconciled === false ? '원장 합계 ≠ 계좌 실현' : '대조 안 함', tip: d.attribution.reconciled_blank_reason } : null}>
           {#if d.attribution}
             {@const at = d.attribution}
             {@const e = ends(at.by_instrument, 5)}
@@ -313,7 +313,7 @@
 
       <!-- P5 운용 규율 — 러너가 가진 것은 배포된 전략 패키지뿐 -->
       <div class="p5">
-        <Section id="pf-p5" eyebrow="P5" title="운용 규율">
+        <Section id="pf-p5" title="운용 규율">
           {#if packages}
             {#if packages.members.length === 0}
               <p class="blank">배포된 전략 패키지 없음{packages.blank_reason ? ` — ${packages.blank_reason}` : ''}</p>
@@ -338,7 +338,7 @@
           {#snippet skeleton()}<SkLines lines={6} />{/snippet}
           {#snippet children(acc)}
             {@const ctl = controlLine(acc.data.control, acc.data.account_blank_reason)}
-            <Section id="pf-book" eyebrow="SHADOW" title="Shadow 가상 장부 — 브로커 계좌 아님 · 주문 없음" meta={{ tone: ctl.tone, text: ctl.text, tip: ctl.tip }}>
+            <Section id="pf-book" title="Shadow 가상 장부 — 브로커 계좌 아님 · 주문 없음" meta={{ tone: ctl.tone, text: ctl.text, tip: ctl.tip }}>
               {#if acc.data.account}<p class="sub">계좌 {acc.data.account.account_id} · 개정 {acc.data.account.revision}</p>{/if}
               <ShadowBook d={acc.data} />
             </Section>

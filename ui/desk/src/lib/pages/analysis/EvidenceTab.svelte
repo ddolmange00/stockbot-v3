@@ -19,7 +19,7 @@
 </script>
 
 <div class="stack">
-  <Section id="ev-meta" eyebrow="Q1" title="정본 신원">
+  <Section id="ev-meta" title="정본 신원">
     <dl class="read">
       <div><dt>PIT 기준시각</dt><dd class="tnum">{body.pit_cutoff ? kstStamp(body.pit_cutoff, now.minute) : '—'}</dd></div>
       <div><dt>분석 id</dt><dd class="mono">{meta?.analysis_id ?? '—'}</dd></div>
@@ -29,7 +29,7 @@
     </dl>
   </Section>
 
-  <Section id="ev-sections" eyebrow="Q2" title="근거 구획 건강" meta={{ tone: 'muted', text: `${body.sections.length}구획 · 빠진 능력 ${body.missing_capabilities.length}` }}>
+  <Section id="ev-sections" title="근거 구획 건강" meta={{ tone: 'muted', text: `${body.sections.length}구획 · 빠진 능력 ${body.missing_capabilities.length}` }}>
     <div class="scroll">
       <table>
         <thead>
@@ -52,7 +52,7 @@
     </div>
   </Section>
 
-  <Section id="ev-missing" eyebrow="Q3" title="빠진 능력 · 칸별 빈 사유">
+  <Section id="ev-missing" title="빠진 능력 · 칸별 빈 사유">
     <p class="caps">
       {#each body.missing_capabilities as c (c)}<span class="chip">{EVIDENCE_SECTION_LABEL[c] ?? c}</span>{:else}<span class="why">빠진 능력 없음</span>{/each}
     </p>

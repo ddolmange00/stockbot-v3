@@ -9,7 +9,7 @@
   import type { Snippet } from 'svelte';
   import { router } from '../../router.svelte';
   import { tip } from '../../shell/tooltip.svelte';
-  import { ZONES, type ZoneId } from './board';
+  import type { ZoneId } from './board';
   import type { ZoneLine } from './view';
 
   let {
@@ -42,7 +42,6 @@
 <section class="zone" class:folded aria-labelledby="zone-{id}-t" data-zone={id}>
   <header class="zh">
     <div class="ttl">
-      <span class="eyebrow" aria-hidden="true">{ZONES[id].eyebrow}</span>
       <h2 id="zone-{id}-t">{title}</h2>
     </div>
     {#if lead}<div class="lead">{@render lead()}</div>{/if}
@@ -89,13 +88,6 @@
     gap: 4px;
     flex: 0 1 auto;
     min-width: 0;
-  }
-
-  .eyebrow {
-    font: 500 12px / 1 var(--f-mono);
-    letter-spacing: 0.22em;
-    text-transform: uppercase;
-    color: var(--ink3);
   }
 
   h2 {

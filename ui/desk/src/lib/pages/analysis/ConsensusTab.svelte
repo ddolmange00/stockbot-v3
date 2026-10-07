@@ -42,7 +42,7 @@
 <div class="stack">
   <CompanyMacroReview value={body.macro_review} />
   {#if c}
-    <Section id="cons" eyebrow="CONSENSUS" title="의견 · 목표가">
+    <Section id="cons" title="의견 · 목표가">
       {#if recs.length}
         <h3>추천 분포 <span class="dim">— 월별 애널리스트 수</span></h3>
         <ul class="recs">
@@ -95,7 +95,7 @@
   {/if}
 
   {#if earnings}
-    <Section id="earn" eyebrow="EARNINGS" title="실적 발표 일정">
+    <Section id="earn" title="실적 발표 일정">
       <dl class="read">
         <div><dt>발표일</dt><dd class="tnum">{field(earnings, 'event_date') ?? '—'}{typeof field(earnings, 'hour') === 'string' ? ` · ${HOUR[field(earnings, 'hour') as string] ?? field(earnings, 'hour')}` : ''}</dd></div>
         {#if field(earnings, 'eps_estimate') !== null}<div><dt>EPS 예상</dt><dd class="tnum">{numberText(field(earnings, 'eps_estimate'))}</dd></div>{/if}
@@ -105,7 +105,7 @@
   {/if}
 
   {#if research.length}
-    <Section id="research" eyebrow="RESEARCH" title="미국 리서치 구성">
+    <Section id="research" title="미국 리서치 구성">
       <ul class="ops">
         {#each research as r, i (String(r.key ?? i))}
           <li>
