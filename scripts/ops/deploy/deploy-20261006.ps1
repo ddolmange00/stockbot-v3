@@ -1273,7 +1273,12 @@ function Step-D-Backup {
     $dbArgs = @($StateDbPy, 'backup', '--state-dir', $State, '--out-dir', $BackupDir, '--quick-check', '--copy-extra')
     # The generation each file has now: state_db.py refuses the copy if it moved before the copy began.
     foreach ($name in $StateDbs.Keys) { $dbArgs += @('--db', "$name=$($now[$name])") }
-    $dbArgs += @('--db', 'human.sqlite', '--db', 'live_view.v1.sqlite')
+    $dbArgs += @('--db', 'human.sqlite')
+    # The desk live-view cache: v1 until the collector writes live_view.v2.sqlite (10-level KR book, b7 2026-10-08);
+    # back up whichever exists - a fresh install has no v2 yet, an upgraded one keeps the old v1 next to it.
+    foreach ($lv in @('live_view.v1.sqlite', 'live_view.v2.sqlite')) {
+        if (Test-Path -LiteralPath (Join-Path $State $lv)) { $dbArgs += @('--db', $lv) }
+    }
     Invoke-Change "SQLite backup $State -> $BackupDir" {
         $r = Invoke-Native $VenvPy $dbArgs (Join-Path $Work 'backup.json')
         Assert ($r.ExitCode -eq 0) "backup failed (exit $($r.ExitCode)): $($r.Text)"

@@ -5,7 +5,8 @@
         [--stockctl-config C:/stock/deploy/stockctl.toml] [--child collector|broker_view] [--log …]
 
 왜: 데스크가 종목을 열면 ``ui_demand.v1`` 을 내고, 수집기의 live watch 가 그 종목의 오늘 분봉·형성 중 봉·호가를
-``live_view.v1.sqlite`` 에 채운다(`rust/stock-stream/src/collector.rs` "The desk"). 수집기는 stockctl 의 자식이라
+``live_view.v2.sqlite`` 에 채운다(`rust/stock-stream/src/collector.rs` "The desk"; v2 = 국장 10단계 호가, 2026-10-08 — 옛
+``live_view.v1.sqlite`` 는 읽히지 않고 남는다). 수집기는 stockctl 의 자식이라
 러너를 내린 동안(Shadow 전, 대표님 2026-10-06 단독 기동 승인)에는 이 길이 끊긴다. stockctl 에는 수집기만 띄우는
 명령이 없다.
 
