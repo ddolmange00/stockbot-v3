@@ -51,10 +51,18 @@ US = 종목마다 최신부터 거슬러 연장 시간 포함 하루 ≈ 8쪽(``
 그 앞 날짜에 닿을 때까지 — 깊이 약 20거래일, 그보다 긴 `--sessions` 는 받을 수 없는 날이 `incomplete` 로
 남는다. 한 프로세스의 호출 간격은 `KisQuoteClient`(0.07초)가 지킨다.
 
+**구조적으로 분봉이 없는 날(리드 2026-10-07)** — 그 세션의 일봉 보드가 lake 에 있을 때만(그날 일봉 종목 ≥
+:data:`BOARD_MIN_INSTRUMENTS`; 국장 일봉은 다음 날 아침에 들어오므로 저녁 정기 실행의 그날은 판정하지 않고 지금처럼
+부른다) 그날 일봉으로 판정해 부르지 않는다: 일봉이 없거나 거래량 0 이면 그 종목의 첫 일봉(창 앞
+:data:`LISTING_LOOKBACK_DAYS` 일부터) 전 = ``structural_prelisting``(상장 전), 그 밖 = ``structural_no_trade``(거래정지·
+무거래). 둘은 요약에 따로 세고 종료코드를 바꾸지 않는다. 일봉 거래량 > 0 인데 분봉을 끝까지 받지 못한 날 =
+``incomplete``(진짜 결손) — 이것만 종료코드 4 다. 2026-10-07 실측: 1,500종목 × 30세션의 불완전 557 이 모두 상장 전·거래정지·
+무거래였다(진짜 결손 0).
+
 잠금 = ``<state-dir>/backfill_minute.<M>.lock``. 로그 = ``<state-dir>/logs/backfill_minute/<M>-<실행일>.log``.
-종료코드: 0 = 고른 종목·날을 모두 받았거나 이미 있다 · 2 = provider(처음 연속 실패 = 자격·네트워크) ·
-3 = lake · 4 = 남은 종목·날(호출 실패·반쪽 하루·거래 없음·깊이 밖이라 장전/장후를 끝까지 못 받음 — 그날
-장후가 아직 끝나지 않은 것은 남은 것이 아니라 다음 실행의 몫이다) · 1 = 사용법·달력·잠금·자격 파일.
+종료코드: 0 = 고른 종목·날을 모두 받았거나 이미 있거나 구조적으로 없다 · 2 = provider(처음 연속 실패 = 자격·네트워크) ·
+3 = lake · 4 = 남은 종목·날(호출 실패·반쪽 하루·판정 못 한 날의 거래 없음·깊이 밖이라 장전/장후를 끝까지 못 받음 —
+그날 장후가 아직 끝나지 않은 것은 남은 것이 아니라 다음 실행의 몫이다) · 1 = 사용법·달력·잠금·자격 파일.
 판단 권한 0. 예약 작업을 등록하지 않는다.
 """
 
@@ -309,6 +317,53 @@ def held_ext_symbols(lake_root: Path, market: str, day: date) -> set[str]:
     )
 
 
+#: 일봉 종목 수가 이 이상인 날 = 그 세션의 보드가 lake 에 있다(`stock_data::bars_ingest::scan::MIN_RANKED_INSTRUMENTS`).
+BOARD_MIN_INSTRUMENTS = 100
+#: 상장 전과 거래정지를 가르려고 창 앞에서 더 읽는 일봉 달력 일수.
+LISTING_LOOKBACK_DAYS = 120
+
+
+class DailyPresence:
+    """창의 일봉이 분봉에 대해 말하는 것(모듈 문서 "구조적으로 분봉이 없는 날")."""
+
+    def __init__(self, panel: dict[str, Any] | None) -> None:
+        #: 보드가 lake 에 있는 세션.
+        self.board: set[date] = set()
+        #: 종목 → 읽은 범위의 첫 일봉 날.
+        self.first: dict[str, date] = {}
+        #: (종목, 날) → 일봉 거래량.
+        self.volume: dict[tuple[str, date], int] = {}
+        if panel is None:
+            return
+        count: dict[date, int] = {}
+        for symbol, bars in panel["bars"].items():
+            for key, volume in zip(bars["days"], bars["volume"], strict=True):
+                day = date(int(key[:4]), int(key[4:6]), int(key[6:]))
+                count[day] = count.get(day, 0) + 1
+                self.volume[(str(symbol), day)] = int(volume)
+                if str(symbol) not in self.first or day < self.first[str(symbol)]:
+                    self.first[str(symbol)] = day
+        self.board = {day for day, n in count.items() if n >= BOARD_MIN_INSTRUMENTS}
+
+    def structural(self, symbol: str, day: date) -> str | None:
+        """``structural_prelisting`` · ``structural_no_trade`` · ``None``(보드가 없어 판정 못 함, 또는 거래한 날)."""
+        if day not in self.board or self.volume.get((symbol, day), 0) > 0:
+            return None
+        first = self.first.get(symbol)
+        if first is not None and day < first:
+            return "structural_prelisting"
+        return "structural_no_trade"
+
+
+def daily_presence(lake_root: Path, market: str, window: Sequence[date]) -> DailyPresence:
+    """창(과 그 앞 :data:`LISTING_LOOKBACK_DAYS`)의 일봉 — 읽지 못하면 아무것도 판정하지 않는다(지금처럼 부른다)."""
+    start = window[0] - timedelta(days=LISTING_LOOKBACK_DAYS)
+    panel = call_kernel(
+        stockcore.bars_daily_panel, str(lake_root), market, start.isoformat(), window[-1].isoformat()
+    )
+    return DailyPresence(panel)
+
+
 def held_symbols(lake_root: Path, market: str, day: date) -> set[str]:
     """그날 분봉 파티션에 행이 있는 종목(`stock_data::bars_ingest::scan`). 격리된 파일이 있으면 오류."""
     return call_kernel(stockcore.bars_instruments, str(lake_root), market, TIMEFRAME, day.isoformat())
@@ -460,6 +515,15 @@ def main(
     except (RuntimeError, ValueError) as exc:
         log(f"[backfill_minute] lake 를 읽지 못했다: {exc}")
         return EXIT_LAKE
+    try:
+        presence = daily_presence(lake_root, market, window)
+    except (RuntimeError, ValueError) as exc:
+        presence = DailyPresence(None)
+        log(f"[backfill_minute] 일봉을 읽지 못했다 — 구조적 판정 없이 지금처럼 부른다: {exc}")
+    log(
+        f"[backfill_minute] 일봉 보드가 있는 세션 {sum(1 for d in window if d in presence.board)}/{len(window)}"
+        " (없는 세션은 판정하지 않고 부른다)"
+    )
 
     owns_client = client is None
     http_client = client if client is not None else httpx.Client()
@@ -477,6 +541,7 @@ def main(
     left: list[str] = []
     incomplete: list[str] = []
     incomplete_ext: list[str] = []
+    structural: dict[str, list[str]] = {"structural_prelisting": [], "structural_no_trade": []}
     ext_not_over: list[str] = []
     empty: list[str] = []
     failures = 0
@@ -640,6 +705,12 @@ def main(
             # 정규장이 없는 날, 또는 (연장 시간을 쓰면) 장전·장후가 없는 날 — `--revise` 면 창 전체.
             want_regular = {day for day in window if args.revise or symbol not in held[day]}
             want_ext = {day for day in window if args.revise or symbol not in held_ext[day]} if extended_on else set()
+            for day in sorted(want_regular | want_ext):
+                kind = presence.structural(symbol, day)
+                if kind is not None:
+                    structural[kind].append(f"{symbol}:{day}")
+                    want_regular.discard(day)
+                    want_ext.discard(day)
             todo = sorted(want_regular | want_ext)
             if not todo:
                 continue
@@ -708,6 +779,10 @@ def main(
         "left": left[:10],
         "incomplete": len(incomplete),
         "incomplete_first": incomplete[:5],
+        "structural_prelisting": len(structural["structural_prelisting"]),
+        "structural_prelisting_first": structural["structural_prelisting"][:5],
+        "structural_no_trade": len(structural["structural_no_trade"]),
+        "structural_no_trade_first": structural["structural_no_trade"][:5],
         "incomplete_extended": len(incomplete_ext),
         "incomplete_extended_first": incomplete_ext[:5],
         "extended_not_over": len(ext_not_over),

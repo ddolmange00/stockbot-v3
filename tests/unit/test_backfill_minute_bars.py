@@ -66,7 +66,12 @@ def ns(stamp: datetime) -> int:
     return int(stamp.timestamp()) * 10**9
 
 
-def calendar_of(days: list[date], tz: ZoneInfo, close: tuple[int, int], early: dict[date, tuple[int, int]] | None = None):
+def calendar_of(
+    days: list[date],
+    tz: ZoneInfo,
+    close: tuple[int, int],
+    early: dict[date, tuple[int, int]] | None = None,
+):
     """거래일 → 그날 정규장 마감(현지 `close`, 조기 마감 날은 `early`)."""
 
     def calendar(market: str, start: date, end: date) -> list[tuple[date, int]]:
@@ -102,16 +107,18 @@ def kr_minutes(day: date, symbol: str) -> list[dict[str, str]]:
         price = 1000 + i % 7
         volume = 0 if label == "100000" else 10 + i % 3
         acml += price * volume
-        rows.append({
-            "stck_bsop_date": day.strftime("%Y%m%d"),
-            "stck_cntg_hour": label,
-            "stck_oprc": str(price),
-            "stck_hgpr": str(price + 1),
-            "stck_lwpr": str(price - 1),
-            "stck_prpr": str(price),
-            "cntg_vol": str(volume),
-            "acml_tr_pbmn": str(acml),
-        })
+        rows.append(
+            {
+                "stck_bsop_date": day.strftime("%Y%m%d"),
+                "stck_cntg_hour": label,
+                "stck_oprc": str(price),
+                "stck_hgpr": str(price + 1),
+                "stck_lwpr": str(price - 1),
+                "stck_prpr": str(price),
+                "cntg_vol": str(volume),
+                "acml_tr_pbmn": str(acml),
+            }
+        )
     return rows
 
 
@@ -125,9 +132,13 @@ def kr_handler(seen: list[httpx.Request]):
         symbol = request.url.params["FID_INPUT_ISCD"]
         day = datetime.strptime(ymd, "%Y%m%d").date()
         older = [d for d in KR_DAYS if d < day]
-        newest_first = [r for r in reversed(kr_minutes(day, symbol)) if r["stck_cntg_hour"] <= anchor]
+        newest_first = [
+            r for r in reversed(kr_minutes(day, symbol)) if r["stck_cntg_hour"] <= anchor
+        ]
         filler = list(reversed(kr_minutes(older[-1], symbol))) if older else []
-        page = (newest_first + filler)[:120]  # 요청일 행이 모자라면 앞 거래일 행으로 채운다(KIS 실측)
+        page = (newest_first + filler)[
+            :120
+        ]  # 요청일 행이 모자라면 앞 거래일 행으로 채운다(KIS 실측)
         return httpx.Response(200, json={"rt_cd": "0", "output1": {}, "output2": page})
 
     return handler
@@ -136,14 +147,33 @@ def kr_handler(seen: list[httpx.Request]):
 def run(tmp_path: Path, market: str, handler, now: int, days: list[date], calendar, extra=()):
     client = httpx.Client(transport=httpx.MockTransport(handler))
     argv = [
-        "--market", market, "--lake-root", str(tmp_path / "lake"), "--state-dir", str(tmp_path / "state"),
-        "--sessions", str(len(days)), "--pause-seconds", "0", "--no-gc", *extra,
+        "--market",
+        market,
+        "--lake-root",
+        str(tmp_path / "lake"),
+        "--state-dir",
+        str(tmp_path / "state"),
+        "--sessions",
+        str(len(days)),
+        "--pause-seconds",
+        "0",
+        "--no-gc",
+        *extra,
     ]
-    return job.main(argv, client=client, now_ns=Clock(now), environ=QUOTE_ENV, sessions=calendar, sleep=lambda _s: None)
+    return job.main(
+        argv,
+        client=client,
+        now_ns=Clock(now),
+        environ=QUOTE_ENV,
+        sessions=calendar,
+        sleep=lambda _s: None,
+    )
 
 
 def read(tmp_path: Path, market: str, day: date, *, extended: bool = False) -> dict:
-    return stockcore.lake_read_bars(str(tmp_path / "lake"), market, "M1", day.isoformat(), extended=extended)
+    return stockcore.lake_read_bars(
+        str(tmp_path / "lake"), market, "M1", day.isoformat(), extended=extended
+    )
 
 
 def local_hm(ts_ns: int, tz: ZoneInfo) -> str:
@@ -153,21 +183,38 @@ def local_hm(ts_ns: int, tz: ZoneInfo) -> str:
 KR_CALENDAR = calendar_of(KR_DAYS, KST, (15, 30))
 
 
-def test_kr_regular_day_and_after_market_go_to_separate_datasets_and_a_rerun_calls_nothing(tmp_path: Path) -> None:
+def test_kr_regular_day_and_after_market_go_to_separate_datasets_and_a_rerun_calls_nothing(
+    tmp_path: Path,
+) -> None:
     now = ns(datetime(2026, 9, 23, 12, 0, tzinfo=UTC))  # 21:00 KST — 장후가 끝났다
     seen: list[httpx.Request] = []
-    code = run(tmp_path, "KR", kr_handler(seen), now, KR_DAYS, KR_CALENDAR, ["--symbols", f"005930,{QUIET}"])
+    code = run(
+        tmp_path,
+        "KR",
+        kr_handler(seen),
+        now,
+        KR_DAYS,
+        KR_CALENDAR,
+        ["--symbols", f"005930,{QUIET}"],
+    )
     assert code == 0
     assert all(r.url.params["FID_INPUT_HOUR_1"] != "153000" for r in seen[:1])  # 첫 앵커 = 20:00
     assert seen[0].url.params["FID_INPUT_HOUR_1"] == "200000"
     for day in KR_DAYS:
         regular = read(tmp_path, "KR", day)
-        rows = sorted((r for r in regular["rows"] if r["instrument_id"] == "005930"), key=lambda r: r["ts_ns"])
+        rows = sorted(
+            (r for r in regular["rows"] if r["instrument_id"] == "005930"), key=lambda r: r["ts_ns"]
+        )
         assert len(rows) == 380  # 381 분 - 거래 0 인 10:00 — 장후를 받기 전과 같다
-        assert local_hm(rows[0]["ts_ns"], KST) == "09:00" and local_hm(rows[-1]["ts_ns"], KST) == "15:30"
+        assert (
+            local_hm(rows[0]["ts_ns"], KST) == "09:00"
+            and local_hm(rows[-1]["ts_ns"], KST) == "15:30"
+        )
         assert all(r["quality"] == "HEALTHY" for r in rows)
         minutes = kr_minutes(day, "005930")
-        close_acml = int(next(m for m in minutes if m["stck_cntg_hour"] == "153000")["acml_tr_pbmn"])
+        close_acml = int(
+            next(m for m in minutes if m["stck_cntg_hour"] == "153000")["acml_tr_pbmn"]
+        )
         assert sum(r["turnover"] for r in rows) == close_acml
         cover = bar_coverage_of(regular["source_revisions"]).coverage[("M1", day.isoformat())]
         assert cover[0][1].startswith("LISTED:2:")
@@ -189,9 +236,22 @@ def test_kr_regular_day_and_after_market_go_to_separate_datasets_and_a_rerun_cal
         assert (samsung["pre"], samsung["after"]) == (0, sum(r["volume"] for r in after))
         assert samsung["full_day"] == samsung["regular"] + samsung["extended"]
         assert quiet["extended"] == 0 and quiet["full_day"] == quiet["regular"]
-        assert samsung["basis"] == "KRX_ONLY"  # J 구분 = KRX 체결만, 넥스트레이드 제외(2026-10-05 리드)
+        assert (
+            samsung["basis"] == "KRX_ONLY"
+        )  # J 구분 = KRX 체결만, 넥스트레이드 제외(2026-10-05 리드)
     seen.clear()
-    assert run(tmp_path, "KR", kr_handler(seen), now, KR_DAYS, KR_CALENDAR, ["--symbols", f"005930,{QUIET}"]) == 0
+    assert (
+        run(
+            tmp_path,
+            "KR",
+            kr_handler(seen),
+            now,
+            KR_DAYS,
+            KR_CALENDAR,
+            ["--symbols", f"005930,{QUIET}"],
+        )
+        == 0
+    )
     assert seen == []
 
 
@@ -199,7 +259,10 @@ def test_kr_a_day_without_its_after_market_is_fetched_again_for_it_only(tmp_path
     now = ns(datetime(2026, 9, 23, 12, 0, tzinfo=UTC))
     seen: list[httpx.Request] = []
     args = ["--symbols", "005930"]
-    assert run(tmp_path, "KR", kr_handler(seen), now, KR_DAYS, KR_CALENDAR, [*args, "--no-extended"]) == 0
+    assert (
+        run(tmp_path, "KR", kr_handler(seen), now, KR_DAYS, KR_CALENDAR, [*args, "--no-extended"])
+        == 0
+    )
     before = {day: read(tmp_path, "KR", day)["generation"] for day in KR_DAYS}
     assert not (tmp_path / "lake" / "bars_ext").exists()
     seen.clear()
@@ -214,21 +277,31 @@ def test_kr_after_market_is_not_written_before_it_ends(tmp_path: Path) -> None:
     # 2026-09-23 17:00 KST: 09-23 장후가 아직이다 — 정규장만 쓰고, 다음 실행의 몫은 실패가 아니다.
     now = ns(datetime(2026, 9, 23, 8, 0, tzinfo=UTC))
     seen: list[httpx.Request] = []
-    assert run(tmp_path, "KR", kr_handler(seen), now, KR_DAYS, KR_CALENDAR, ["--symbols", "005930"]) == 0
+    assert (
+        run(tmp_path, "KR", kr_handler(seen), now, KR_DAYS, KR_CALENDAR, ["--symbols", "005930"])
+        == 0
+    )
     assert len(read(tmp_path, "KR", date(2026, 9, 23))["rows"]) == 380
     ext = stockcore.bars_instruments(
         str(tmp_path / "lake"), "KR", "M1", "2026-09-23", extended=True, with_no_trade=True
     )
     assert ext == set()
     volume = stockcore.bars_minute_volume(str(tmp_path / "lake"), "KR", "2026-09-23")["005930"]
-    assert volume["regular"] is not None and volume["extended"] is None and volume["full_day"] is None
+    assert (
+        volume["regular"] is not None and volume["extended"] is None and volume["full_day"] is None
+    )
 
 
 def us_row(stamp: datetime, volume: int = 1000) -> dict[str, str]:
     return {
-        "xymd": stamp.strftime("%Y%m%d"), "xhms": stamp.strftime("%H%M%S"),
-        "open": "100.0000", "high": "100.5000", "low": "99.5000", "last": "100.2500",
-        "evol": str(volume), "eamt": f"{volume * 100.2:.4f}",
+        "xymd": stamp.strftime("%Y%m%d"),
+        "xhms": stamp.strftime("%H%M%S"),
+        "open": "100.0000",
+        "high": "100.5000",
+        "low": "99.5000",
+        "last": "100.2500",
+        "evol": str(volume),
+        "eamt": f"{volume * 100.2:.4f}",
     }
 
 
@@ -254,7 +327,9 @@ def us_handler(seen: list[httpx.Request], first_stamp: datetime):
         keyb = request.url.params["KEYB"]
         top = datetime.strptime(keyb, "%Y%m%d%H%M%S") if keyb else stamps[-1]
         page = [s for s in stamps if s <= top][-120:]
-        rows = [us_row(s, 80_000 if (s.hour, s.minute) == (16, 0) else 1000) for s in reversed(page)]
+        rows = [
+            us_row(s, 80_000 if (s.hour, s.minute) == (16, 0) else 1000) for s in reversed(page)
+        ]
         return httpx.Response(200, json={"rt_cd": "0", "output2": rows})
 
     return handler
@@ -273,12 +348,22 @@ def us_roster(tmp_path: Path) -> None:
 US_NOW = ns(datetime(2026, 9, 26, 2, 0, tzinfo=UTC))
 
 
-def test_us_regular_session_holds_the_closing_cross_and_extended_hours_are_apart(tmp_path: Path) -> None:
+def test_us_regular_session_holds_the_closing_cross_and_extended_hours_are_apart(
+    tmp_path: Path,
+) -> None:
     us_roster(tmp_path)
     seen: list[httpx.Request] = []
     # 깊이가 09-23 11:00 ET 에서 끝난다 — 09-23 정규장은 반쪽.
     handler = us_handler(seen, datetime(2026, 9, 23, 11, 0))
-    code = run(tmp_path, "US", handler, US_NOW, US_DAYS, calendar_of(US_DAYS, ET, (16, 0)), ["--symbols", "AAPL"])
+    code = run(
+        tmp_path,
+        "US",
+        handler,
+        US_NOW,
+        US_DAYS,
+        calendar_of(US_DAYS, ET, (16, 0)),
+        ["--symbols", "AAPL"],
+    )
     assert code == 4  # 반쪽 하루가 남았다
     assert not (tmp_path / "lake" / "bars" / "market=US" / "tf=M1" / "date=2026-09-23").exists()
     assert not (tmp_path / "lake" / "bars_ext" / "market=US" / "tf=M1" / "date=2026-09-23").exists()
@@ -306,11 +391,15 @@ def test_us_early_close_ends_the_regular_session_at_13_00(tmp_path: Path) -> Non
     seen: list[httpx.Request] = []
     handler = us_handler(seen, datetime(2026, 9, 23, 0, 0))
     calendar = calendar_of(US_DAYS, ET, (16, 0), early={date(2026, 9, 24): (13, 0)})
-    assert run(tmp_path, "US", handler, US_NOW, US_DAYS, calendar, ["--symbols", "AAPL"]) == 4  # 09-23 장전은 깊이 밖
+    assert (
+        run(tmp_path, "US", handler, US_NOW, US_DAYS, calendar, ["--symbols", "AAPL"]) == 4
+    )  # 09-23 장전은 깊이 밖
     rows = sorted(read(tmp_path, "US", date(2026, 9, 24))["rows"], key=lambda r: r["ts_ns"])
     assert len(rows) == 211 and local_hm(rows[-1]["ts_ns"], ET) == "13:00"  # 09:30~13:00
     ext = read(tmp_path, "US", date(2026, 9, 24), extended=True)["rows"]
-    assert min(local_hm(r["ts_ns"], ET) for r in ext if local_hm(r["ts_ns"], ET) > "12:00") == "13:01"
+    assert (
+        min(local_hm(r["ts_ns"], ET) for r in ext if local_hm(r["ts_ns"], ET) > "12:00") == "13:01"
+    )
     assert len(ext) == 330 + (20 - 13) * 60 - 1  # 장전 + 13:01~19:59 — 16:00 행도 장후다
 
 
@@ -324,14 +413,33 @@ def test_us_revise_publishes_the_corrected_sessions_as_new_revisions(tmp_path: P
     for stamp in us_stamps(datetime(2026, 9, 24, 9, 30)):
         if stamp.date() != day or not (9, 30) <= (stamp.hour, stamp.minute) < (16, 0):
             continue
-        old.append({
-            "instrument_id": "AAPL", "market": "US", "ts_ns": ns(stamp.replace(tzinfo=ET)),
-            "open": 1_000_000, "high": 1_005_000, "low": 995_000, "close": 1_002_500, "price_scale": 4,
-            "volume": 1000, "turnover": 1_002_000_000, "pit_available_at_ns": old_pit, "quality": "DEGRADED",
-            "source_id": "kis_overseas_minute", "revision": 0,
-        })
+        old.append(
+            {
+                "instrument_id": "AAPL",
+                "market": "US",
+                "ts_ns": ns(stamp.replace(tzinfo=ET)),
+                "open": 1_000_000,
+                "high": 1_005_000,
+                "low": 995_000,
+                "close": 1_002_500,
+                "price_scale": 4,
+                "volume": 1000,
+                "turnover": 1_002_000_000,
+                "pit_available_at_ns": old_pit,
+                "quality": "DEGRADED",
+                "source_id": "kis_overseas_minute",
+                "revision": 0,
+            }
+        )
     stockcore.lake_commit_bars(
-        lake, "US", "M1", day.isoformat(), old, writer_id="old-rule", source_revisions=["old"], expected_prev=0
+        lake,
+        "US",
+        "M1",
+        day.isoformat(),
+        old,
+        writer_id="old-rule",
+        source_revisions=["old"],
+        expected_prev=0,
     )
     seen: list[httpx.Request] = []
     handler = us_handler(seen, datetime(2026, 9, 23, 0, 0))
@@ -341,7 +449,10 @@ def test_us_revise_publishes_the_corrected_sessions_as_new_revisions(tmp_path: P
     assert len(read(tmp_path, "US", day)["rows"]) == 390
     assert len(read(tmp_path, "US", day, extended=True)["rows"]) == 569
     # --revise: 품질 정정은 revision 1 로 덧붙고(기존 행은 그대로), 16:00 행은 새 봉이다.
-    assert run(tmp_path, "US", handler, US_NOW, [day], calendar, ["--symbols", "AAPL", "--revise"]) == 0
+    assert (
+        run(tmp_path, "US", handler, US_NOW, [day], calendar, ["--symbols", "AAPL", "--revise"])
+        == 0
+    )
     rows = read(tmp_path, "US", day)["rows"]
     by_rev: dict[int, list[dict]] = {}
     for row in rows:
@@ -349,24 +460,37 @@ def test_us_revise_publishes_the_corrected_sessions_as_new_revisions(tmp_path: P
     assert len(by_rev[0]) == 391 and len(by_rev[1]) == 390
     assert all(r["quality"] == "DEGRADED" for r in by_rev[0] if r["pit_available_at_ns"] == old_pit)
     assert all(r["quality"] == "HEALTHY" for r in by_rev[1])
+
     # A Python reader takes either at the quality its values earn — the old label and the new read alike.
     def effective(row: dict) -> str:
         return stockcore.effective_bar_quality(
-            "US", row["source_id"], row["quality"], row["low"], row["high"], row["volume"], row["turnover"]
+            "US",
+            row["source_id"],
+            row["quality"],
+            row["low"],
+            row["high"],
+            row["volume"],
+            row["turnover"],
         )
 
     assert {effective(r) for r in rows} == {"HEALTHY"}
-    assert stockcore.effective_bar_quality("US", "kis-rest", "HEALTHY", 995_000, 1_005_000, 1000, None) == "DEGRADED"
-    assert stockcore.effective_bar_quality("US", "kis-ws", "DEGRADED", 995_000, 1_005_000, 1000, 1_002_000_000) == (
-        "DEGRADED"
+    assert (
+        stockcore.effective_bar_quality("US", "kis-rest", "HEALTHY", 995_000, 1_005_000, 1000, None)
+        == "DEGRADED"
     )
+    assert stockcore.effective_bar_quality(
+        "US", "kis-ws", "DEGRADED", 995_000, 1_005_000, 1000, 1_002_000_000
+    ) == ("DEGRADED")
     cross = [r for r in by_rev[0] if local_hm(r["ts_ns"], ET) == "16:00"]
     assert len(cross) == 1 and cross[0]["volume"] == 80_000 and cross[0]["quality"] == "HEALTHY"
     # 정정 뒤의 reader: 분마다 최신 revision 하나 — 정규장 거래량에 종가 크로스가 들어 있다.
     volume = stockcore.bars_minute_volume(lake, "US", day.isoformat())["AAPL"]
     assert volume["regular"] == 390 * 1000 + 80_000 and volume["regular_minutes"] == 391
     # 같은 값으로 한 번 더: 새 행 없음.
-    assert run(tmp_path, "US", handler, US_NOW, [day], calendar, ["--symbols", "AAPL", "--revise"]) == 0
+    assert (
+        run(tmp_path, "US", handler, US_NOW, [day], calendar, ["--symbols", "AAPL", "--revise"])
+        == 0
+    )
     assert len(read(tmp_path, "US", day)["rows"]) == 781
 
 
@@ -379,7 +503,9 @@ def _universe(path: Path, market: str, symbols: list[str]) -> Path:
     return path
 
 
-def test_the_runners_universe_file_joins_the_symbols_and_another_market_is_refused(tmp_path: Path) -> None:
+def test_the_runners_universe_file_joins_the_symbols_and_another_market_is_refused(
+    tmp_path: Path,
+) -> None:
     us = _universe(tmp_path / "us.json", "US", ["AAPL", "msft", ""])
     assert job.universe_symbols(us, "US") == ["AAPL", "MSFT"]
     with pytest.raises(ValueError, match="is not KR"):
@@ -404,7 +530,12 @@ def test_the_benchmark_and_reference_etfs_have_their_venues_and_a_class_share_it
     seen: list[httpx.Request] = []
     handler = us_handler(seen, datetime(2026, 9, 23, 11, 0))
     run(
-        tmp_path, "US", handler, US_NOW, US_DAYS, calendar_of(US_DAYS, ET, (16, 0)),
+        tmp_path,
+        "US",
+        handler,
+        US_NOW,
+        US_DAYS,
+        calendar_of(US_DAYS, ET, (16, 0)),
         ["--symbols", "SPY,QQQ,XLK,BRK.B"],
     )
     assert {(r.url.params["SYMB"], r.url.params["EXCD"]) for r in seen} == {
@@ -441,7 +572,9 @@ def test_a_holding_spelled_unlike_the_master_is_reported_with_its_source_and_the
         """
     )
     db.execute("INSERT INTO meta (key, value) VALUES ('schema', 'toss_account.v1')")
-    positions = [{"symbol": s, "market": "US", "quantity": 1, "name": "x"} for s in ("AAPL", "BRK/B")]
+    positions = [
+        {"symbol": s, "market": "US", "quantity": 1, "name": "x"} for s in ("AAPL", "BRK/B")
+    ]
     doc = {"observed_at": "2026-10-04T10:00:00Z", "positions": positions}
     db.execute(
         "INSERT INTO snapshot_latest VALUES (1, 's1', 'snap-1', '2026-10-04T10:00:00Z', ?, 1)",
@@ -452,7 +585,13 @@ def test_a_holding_spelled_unlike_the_master_is_reported_with_its_source_and_the
     seen: list[httpx.Request] = []
     handler = us_handler(seen, datetime(2026, 9, 23, 11, 0))
     code = run(
-        tmp_path, "US", handler, US_NOW, US_DAYS, calendar_of(US_DAYS, ET, (16, 0)), ["--holdings", str(store)]
+        tmp_path,
+        "US",
+        handler,
+        US_NOW,
+        US_DAYS,
+        calendar_of(US_DAYS, ET, (16, 0)),
+        ["--holdings", str(store)],
     )
     assert code == 4
     assert {r.url.params["SYMB"] for r in seen} == {"AAPL"}
@@ -485,7 +624,125 @@ def test_a_universe_file_selects_the_minutes_the_runner_seeds_from(tmp_path: Pat
     seen: list[httpx.Request] = []
     handler = us_handler(seen, datetime(2026, 9, 23, 11, 0))
     universe = _universe(tmp_path / "us_universe.json", "US", ["AAPL"])
-    run(tmp_path, "US", handler, US_NOW, US_DAYS, calendar_of(US_DAYS, ET, (16, 0)), ["--universe-file", str(universe)])
+    run(
+        tmp_path,
+        "US",
+        handler,
+        US_NOW,
+        US_DAYS,
+        calendar_of(US_DAYS, ET, (16, 0)),
+        ["--universe-file", str(universe)],
+    )
     assert {r.url.params["SYMB"] for r in seen} == {"AAPL"}
     [log] = (tmp_path / "state" / "logs" / "backfill_minute").glob("US-*.log")
     assert '"universe:us_universe.json": 1' in log.read_text(encoding="utf-8")
+
+
+# ── 구조적으로 분봉이 없는 날(리드 2026-10-07) ─────────────────────────────────────────────
+
+HALTED, GAP, LISTED = "000020", "000030", "000040"
+
+
+def seed_daily_board(tmp_path: Path) -> None:
+    """KR_DAYS 의 일봉 보드(종목 100 + 시험 종목): HALTED 는 09-23 거래량 0 봉 · LISTED 는 09-23 상장."""
+    from decimal import Decimal
+
+    from stockbot_io.normalize.bars import bars_row, session_open_ns
+
+    def bar(symbol: str, day: date, volume: int) -> dict:
+        return bars_row(
+            instrument_id=symbol, market="KR", ts_ns=session_open_ns("KR", day.isoformat()),
+            prices={k: Decimal("1000") for k in ("open", "high", "low", "close")}, volume=volume,
+            turnover=volume * 1000 if volume else None, pit_available_at_ns=ns(datetime(2026, 9, 23, 0, 0, tzinfo=UTC)),
+            quality="HEALTHY" if volume else "DEGRADED", source_id="krx_openapi",
+        )  # fmt: skip
+
+    rows = [bar(f"9{i:04d}0", day, 10) for i in range(100) for day in KR_DAYS]
+    rows += [bar(s, day, 10) for s in ("005930", GAP) for day in KR_DAYS]
+    rows += [bar(HALTED, KR_DAYS[0], 10), bar(HALTED, KR_DAYS[1], 0), bar(LISTED, KR_DAYS[1], 10)]
+    rows.sort(key=lambda r: (r["instrument_id"], r["ts_ns"]))
+    stockcore.lake_commit_bars(
+        str(tmp_path / "lake"), "KR", "D1", "2026-09-01", rows, writer_id="test.board",
+        source_revisions=["id-scheme:raw", "board:fixture"], expected_prev=0,
+    )  # fmt: skip
+
+
+def gap_handler(seen: list[httpx.Request], *, gap: bool):
+    inner = kr_handler(seen)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        params = request.url.params
+        if (
+            gap
+            and params.get("FID_INPUT_ISCD") == GAP
+            and params.get("FID_INPUT_DATE_1") == "20260923"
+        ):
+            seen.append(request)
+            return httpx.Response(200, json={"rt_cd": "0", "output1": {}, "output2": []})
+        return inner(request)
+
+    return handler
+
+
+def done_summary(tmp_path: Path) -> dict:
+    import json
+
+    log = (tmp_path / "state" / "logs" / "backfill_minute" / "KR-2026-09-23.log").read_text(
+        encoding="utf-8"
+    )
+    line = [x for x in log.splitlines() if "done exit=" in x][-1]
+    return json.loads(line[line.index("{") :])
+
+
+@pytest.mark.parametrize("gap", [True, False])
+def test_a_halted_or_unlisted_day_is_structural_and_only_a_traded_day_without_minutes_is_incomplete(
+    tmp_path: Path, gap: bool
+) -> None:
+    seed_daily_board(tmp_path)
+    now = ns(datetime(2026, 9, 23, 12, 0, tzinfo=UTC))
+    seen: list[httpx.Request] = []
+    symbols = f"005930,{HALTED},{GAP},{LISTED}"
+    code = run(
+        tmp_path,
+        "KR",
+        gap_handler(seen, gap=gap),
+        now,
+        KR_DAYS,
+        KR_CALENDAR,
+        ["--symbols", symbols],
+    )
+    asked = {(r.url.params["FID_INPUT_ISCD"], r.url.params["FID_INPUT_DATE_1"]) for r in seen}
+    # 일봉 보드가 말하는 날은 부르지 않는다: 거래정지(거래량 0 봉)와 상장 전.
+    assert (HALTED, "20260923") not in asked and (LISTED, "20260922") not in asked
+    assert (HALTED, "20260922") in asked and (GAP, "20260923") in asked
+    summary = done_summary(tmp_path)
+    assert summary["structural_no_trade"] == 1 and summary["structural_no_trade_first"] == [
+        f"{HALTED}:2026-09-23"
+    ]
+    assert summary["structural_prelisting"] == 1 and summary["structural_prelisting_first"] == [
+        f"{LISTED}:2026-09-22"
+    ]
+    # 거래한 날(일봉 거래량 > 0)인데 분봉이 없으면 진짜 결손 — 종료코드 4 는 이것뿐이다.
+    assert summary["incomplete"] == (1 if gap else 0)
+    assert code == (job.EXIT_PARTIAL if gap else 0)
+
+
+def test_a_session_whose_daily_board_is_not_in_yet_is_called_as_before(tmp_path: Path) -> None:
+    """국장 일봉은 다음 날 아침에 들어온다 — 저녁 실행의 그날은 판정하지 않고 부른다(구조적 0)."""
+    now = ns(datetime(2026, 9, 23, 12, 0, tzinfo=UTC))
+    seen: list[httpx.Request] = []
+    code = run(
+        tmp_path,
+        "KR",
+        gap_handler(seen, gap=True),
+        now,
+        KR_DAYS,
+        KR_CALENDAR,
+        ["--symbols", f"{HALTED},{GAP}"],
+    )
+    summary = done_summary(tmp_path)
+    assert summary["structural_no_trade"] == 0 and summary["structural_prelisting"] == 0
+    assert (HALTED, "20260923") in {
+        (r.url.params["FID_INPUT_ISCD"], r.url.params["FID_INPUT_DATE_1"]) for r in seen
+    }
+    assert code == job.EXIT_PARTIAL and summary["incomplete"] == 1
