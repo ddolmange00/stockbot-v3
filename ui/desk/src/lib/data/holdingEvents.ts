@@ -105,13 +105,45 @@ export interface StatusAxis extends AxisBase {
   unobserved_symbols: string[];
 }
 
-/** 배당락 · 재평가 기한 — 생산자 행 모양이 계약에 없어 원문 객체로 둔다(현재 서버는 늘 ABSENT + 빈 목록). */
+/** 재평가 기한 — 생산자 행 모양이 계약에 없어 원문 객체로 둔다(현재 서버는 늘 ABSENT + 빈 목록). */
 export interface OpaqueAxis extends AxisBase {
   rows: JsonObject[] | null;
 }
 
+/** 배당락 근거(서버 `ex_date_basis`). */
+export const EX_DATE_BASES = ['STATED', 'RECORD_DATE_SETTLEMENT'] as const;
+/** 배당 원천끼리 맞는지(서버 `agreement`). */
+export const DIVIDEND_AGREEMENTS = ['SINGLE_SOURCE', 'AGREED', 'CONFLICTED'] as const;
+
+/** 보유 종목의 현금배당 한 건(DAT-13 `stock_data::adjust::dividends` — 기업행위 원장, 지금 알 수 있는 것만). */
+export interface ExDividendRow {
+  symbol: string;
+  instrument_id: string;
+  /** 배당락일 — null = 정하지 못함(`blank_reason`). */
+  ex_date: string | null;
+  ex_date_basis: (typeof EX_DATE_BASES)[number] | null;
+  record_date: string | null;
+  /** 1주당 배당금(10진 문자열, 서버 값 그대로) — null = 아직 안 밝혀짐 또는 원천 충돌. */
+  cash_per_share: string | null;
+  currency: string | null;
+  agreement: (typeof DIVIDEND_AGREEMENTS)[number];
+  conflict_fields: string[];
+  sources: string[];
+  blank_reason: string | null;
+}
+
+export interface ExDividendAxis extends AxisBase {
+  rows: ExDividendRow[] | null;
+  /** 오늘이 배당락일인 보유 종목. */
+  ex_today: string[];
+  /** 원장에 배당 행이 하나도 없는 보유 종목 — "배당 없음"이 아니라 "원장에 없음". */
+  symbols_without_ledger_rows: string[];
+  /** 서버가 보여 주는 날짜 창(달력일). */
+  window: { from: string; to: string } | null;
+}
+
 export interface HoldingEventAxes {
-  ex_dividend: OpaqueAxis;
+  ex_dividend: ExDividendAxis;
   management_designation: StatusAxis;
   trading_halt: StatusAxis;
   earnings: EarningsAxis;
@@ -192,6 +224,30 @@ function parseEarningsRow(value: unknown, path: string): EarningsRow {
   };
 }
 
+function dateOrNull(o: Obj, key: string, path: string): string | null {
+  const value = strOrNull(has(o, key, path), `${path}.${key}`);
+  if (value !== null && !DATE_RE.test(value)) fail(`${path}.${key}`, 'YYYY-MM-DD 또는 null', value);
+  return value;
+}
+
+function parseExDividendRow(value: unknown, path: string): ExDividendRow {
+  const o = obj(value, path);
+  const basis = has(o, 'ex_date_basis', path);
+  return {
+    symbol: str(has(o, 'symbol', path), `${path}.symbol`),
+    instrument_id: str(has(o, 'instrument_id', path), `${path}.instrument_id`),
+    ex_date: dateOrNull(o, 'ex_date', path),
+    ex_date_basis: basis === null ? null : oneOf(basis, `${path}.ex_date_basis`, EX_DATE_BASES),
+    record_date: dateOrNull(o, 'record_date', path),
+    cash_per_share: strOrNull(has(o, 'cash_per_share', path), `${path}.cash_per_share`),
+    currency: strOrNull(has(o, 'currency', path), `${path}.currency`),
+    agreement: oneOf(has(o, 'agreement', path), `${path}.agreement`, DIVIDEND_AGREEMENTS),
+    conflict_fields: strList(has(o, 'conflict_fields', path), `${path}.conflict_fields`),
+    sources: strList(has(o, 'sources', path), `${path}.sources`),
+    blank_reason: strOrNull(has(o, 'blank_reason', path), `${path}.blank_reason`),
+  };
+}
+
 function parseStatusRow(value: unknown, path: string): StatusRow {
   const o = obj(value, path);
   return {
@@ -234,7 +290,7 @@ function rowsOrNull<T>(o: Obj, path: string, parse: (v: unknown, p: string) => T
 
 function parseAxes(value: unknown, path: string, sink: RowDefect[]): HoldingEventAxes {
   const o = obj(value, path);
-  const opaque = (key: 'ex_dividend' | 'accumulate_review'): OpaqueAxis => {
+  const opaque = (key: 'accumulate_review'): OpaqueAxis => {
     const p = `${path}.${key}`;
     const a = obj(has(o, key, path), p);
     return { ...axisBase(a, p), rows: rowsOrNull(a, p, (v, rp) => obj(v, rp) as JsonObject, sink) };
@@ -254,8 +310,24 @@ function parseAxes(value: unknown, path: string, sink: RowDefect[]): HoldingEven
   };
   const ep = `${path}.earnings`;
   const e = obj(has(o, 'earnings', path), ep);
+  const xp = `${path}.ex_dividend`;
+  const x = obj(has(o, 'ex_dividend', path), xp);
+  const win = opt(x, 'window');
   return {
-    ex_dividend: opaque('ex_dividend'),
+    // 러너 미가동이면 서버가 NOT_READY 축(목록 칸 없음)을 싣는다 — 빈 목록으로 둔다(행은 rows: null 이 말한다).
+    ex_dividend: {
+      ...axisBase(x, xp),
+      rows: rowsOrNull(x, xp, parseExDividendRow, sink),
+      ex_today: optStrList(x, 'ex_today', xp),
+      symbols_without_ledger_rows: optStrList(x, 'symbols_without_ledger_rows', xp),
+      window:
+        win === undefined || win === null
+          ? null
+          : (() => {
+              const w = obj(win, `${xp}.window`);
+              return { from: str(has(w, 'from', `${xp}.window`), `${xp}.window.from`), to: str(has(w, 'to', `${xp}.window`), `${xp}.window.to`) };
+            })(),
+    },
     management_designation: status('management_designation'),
     trading_halt: status('trading_halt'),
     earnings: { ...axisBase(e, ep), rows: rowsOrNull(e, ep, parseEarningsRow, sink), uncovered_symbols: optStrList(e, 'uncovered_symbols', ep) },

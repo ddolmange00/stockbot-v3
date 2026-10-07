@@ -254,7 +254,12 @@ export type Domain =
   | 'planInvalidation'
   | 'selectMissing'
   | 'selectIneligible'
-  | 'selectScope';
+  | 'selectScope'
+  // 보유 일정 배당락(DAT-13, 2026-10-07) — 서버 `ex_dividend.rows[]` 의 근거·원천 일치·충돌 칸·원천 코드
+  | 'exDividendBasis'
+  | 'exDividendAgreement'
+  | 'exDividendField'
+  | 'dividendSource';
 
 const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   status: {
@@ -2612,6 +2617,31 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   selectScope: {
     consolidated: '연결',
     separate: '별도(연결 없음)',
+  },
+  /** 배당락일을 어디서 얻었나(서버 `ex_dividend.rows[].ex_date_basis`). */
+  exDividendBasis: {
+    STATED: '원천이 밝힌 날',
+    RECORD_DATE_SETTLEMENT: '기준일로 계산(기준일 결제 거래일의 전 거래일)',
+  },
+  /** 배당 원천끼리 맞는지(서버 `ex_dividend.rows[].agreement`). */
+  exDividendAgreement: {
+    SINGLE_SOURCE: '원천 하나뿐',
+    AGREED: '원천 일치',
+    CONFLICTED: '원천끼리 다름',
+  },
+  /** 원천끼리 다른 칸(서버 `ex_dividend.rows[].conflict_fields`). */
+  exDividendField: {
+    cash: '1주당 배당금',
+    ex_date: '배당락일',
+    record_date: '배당 기준일',
+  },
+  /** 배당 원천(서버 `ex_dividend.rows[].sources` — 기업행위 원장의 source_id). */
+  dividendSource: {
+    kis_ksd: '예탁원 배당 일정',
+    dart_ds005: 'DART 배당결정 공시',
+    massive_ca: 'Massive 배당',
+    tiingo_actions: 'Tiingo 배당락',
+    kis_us_rights: 'KIS 해외 권리',
   },
 };
 

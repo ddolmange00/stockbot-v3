@@ -142,7 +142,7 @@
                   </button>
                   <span class="qty tnum">{decimalText(h.qty)}주</span>
                   {#each tags as t (t.kind + t.text)}
-                    <span class="ev" class:strong={t.kind !== 'earnings'} use:tip={t.tip}>{t.text}</span>
+                    <span class="ev" class:strong={t.kind !== 'earnings' && t.kind !== 'ex_dividend'} use:tip={t.tip}>{t.text}</span>
                   {/each}
                   {#if h.pnl !== null}
                     <span class="rp tnum {decimalDirection(h.pnl) ?? ''}">{moneyText(h.pnl, v.currency)}</span>

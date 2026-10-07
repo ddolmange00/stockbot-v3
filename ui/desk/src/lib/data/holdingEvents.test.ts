@@ -110,3 +110,65 @@ describe('브리핑 G 보유 일정 표지 — 서버 값만 옮긴다', () => {
     expect(v.notes.map((n) => n.status)).toEqual(['EMPTY', 'UNSUPPORTED', 'UNSUPPORTED', 'ABSENT', 'ABSENT']);
   });
 });
+
+describe('배당락 표지 (DAT-13) — 서버 행을 말로만 옮긴다', () => {
+  const row = (over: Loose = {}): Loose => ({
+    symbol: '005930', instrument_id: 'KR-000000001', ex_date: '2023-11-27', ex_date_basis: 'RECORD_DATE_SETTLEMENT',
+    record_date: '2023-11-28', cash_per_share: '361', currency: 'KRW', agreement: 'SINGLE_SOURCE', conflict_fields: [],
+    sources: ['kis_ksd'], blank_reason: null, ...over,
+  });
+  const withRows = (rows: Loose[], exToday: string[] = []): Loose => {
+    const a = env(GOLDEN_HOLDING_EVENTS.kr);
+    a.data.axes.ex_dividend = {
+      status: 'LIVE', blank_reason: null, rows, ex_today: exToday, symbols_without_ledger_rows: [],
+      window: { basis: 'calendar_days', from: '2023-11-08', to: '2023-12-15' }, rule: 'dividend-events.2026-10-07.1', source: 'lake',
+    };
+    return a;
+  };
+
+  it('오늘 배당락은 그 이름으로, 다가오는 배당락은 날짜와 근거·금액·원천으로', () => {
+    const a = withRows([row({ ex_date: '2023-11-15', record_date: '2023-11-16' }), row({ symbol: '005930', ex_date: '2023-12-11', record_date: '2023-12-12' })], ['005930']);
+    const d = parseHoldingEvents(a).data;
+    expect(d.trading_date).toBe('2023-11-15');
+    const v = holdingEventsView(d);
+    if (v.state !== 'ready') throw new Error('ready 기대');
+    const tags = v.tags.get('005930') ?? [];
+    const today = tags.find((t) => t.kind === 'ex_dividend_today');
+    expect(today?.text).toBe('오늘 배당락');
+    expect(today?.tip).toBe('배당락 2023-11-15(기준일로 계산(기준일 결제 거래일의 전 거래일)) · 기준일 2023-11-16 · 1주당 361 KRW · 원천 하나뿐 — 예탁원 배당 일정');
+    expect(tags.find((t) => t.kind === 'ex_dividend')?.text).toBe('배당락 12-11');
+  });
+
+  it('원천끼리 다르면 다른 칸과 원천을 말하고 금액은 서버처럼 비운다 · 날짜를 못 정하면 미정과 사유', () => {
+    const a = withRows([
+      row({ cash_per_share: null, agreement: 'CONFLICTED', conflict_fields: ['cash'], sources: ['dart_ds005', 'kis_ksd'], blank_reason: 'sources disagree on cash' }),
+      row({ ex_date: null, ex_date_basis: null, record_date: '2023-12-29', blank_reason: 'ex-date not placed: the exchange calendar does not reach 2023-12-29' }),
+    ]);
+    const v = holdingEventsView(parseHoldingEvents(a).data);
+    if (v.state !== 'ready') throw new Error('ready 기대');
+    const tags = (v.tags.get('005930') ?? []).filter((t) => t.kind === 'ex_dividend');
+    expect(tags.map((t) => t.text)).toEqual(['배당락 11-27 · 원천끼리 다름', '배당락일 미정']);
+    expect(tags[0].tip).toContain('1주당 배당금 미정');
+    expect(tags[0].tip).toContain('원천끼리 다름: 1주당 배당금 — DART 배당결정 공시 · 예탁원 배당 일정');
+    expect(tags[1].tip).toContain('기준일 2023-12-29');
+    expect(tags[1].tip).toContain('does not reach');
+  });
+
+  it('지난 배당락은 지남으로 · 원장에 없는 보유는 사유에 이름을 붙인다', () => {
+    const a = withRows([row({ ex_date: '2023-11-10', record_date: '2023-11-13' })]);
+    a.data.axes.ex_dividend.status = 'PARTIAL';
+    a.data.axes.ex_dividend.blank_reason = '국장 배당 원장 행 없음';
+    a.data.axes.ex_dividend.symbols_without_ledger_rows = ['000660'];
+    const v = holdingEventsView(parseHoldingEvents(a).data);
+    if (v.state !== 'ready') throw new Error('ready 기대');
+    expect(v.tags.get('005930')?.find((t) => t.kind === 'ex_dividend')?.text).toBe('배당락 11-10 지남');
+    expect(v.notes.find((n) => n.axis === 'ex_dividend')?.line).toBe('배당락 일부만 — 국장 배당 원장 행 없음 (원장에 배당 행이 없는 보유: 000660)');
+  });
+
+  it('행 모양이 계약과 다르면 그 행만 결함으로 빠진다', () => {
+    const a = withRows([row({ agreement: 'MAYBE' }), row({ ex_date: '2023-12-11' })]);
+    const d = parseHoldingEvents(a).data;
+    expect(d.axes.ex_dividend.rows?.length).toBe(1);
+    expect(d.defects.length).toBe(1);
+  });
+});
