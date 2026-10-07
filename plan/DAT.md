@@ -199,6 +199,33 @@
     단위를 함께 정하고 옮길지 결정 필요. ⓒ 18:40 첫 정기 수집 뒤 실데이터 확인: 우선주 10-02~10-07 = 모름 → 행(사이에 거래 없음 없음).
   - 인수(①): 반입 뒤 3,486종목·2010~ 행 수 = 연구 백필과 같음, 검증기 거절 0, 순매수 대조 불일치 0(불일치 행은 거절 사유로 센다), PIT 읽기 골든
     (정정 revision·ingested + 15 분·BACKFILL 표지), 정기 수집 dry-run(키 필요 실행은 예약 작업으로).
+- [ ] DAT-30 `[100·C]` **US 종목 마스터 과거 이력 = `symbol_master` US 사건(개명·상장·상폐·재사용)**(리드 배정 2026-10-06 → 세션 79). 지금: US 원장은
+  10-02/03 부트스트랩 1회(gen-3, 상장 11,932)뿐이고 갱신 job 이 없다 → 10-02 이전 US 사건은 `Unknown` 이거나 컷오프 시점 해석(`setup_events`
+  `id_at_event`, `ticker_resolution.py` DEGRADED, `sec_events.py` 는 오늘의 티커 배열을 과거 공시에 씀). 원장 모델(`stock-symbol`)은 RENAMED·DELISTED·
+  RELISTED 를 이미 표현한다 — 생산자가 없다.
+  - **실측(10-07, 1회성 예약 · Massive 참조 API = 우리 `POLYGON_API_KEY`, 무료 등급 분당 5)**: `scripts/research/us_identity_probe.py`(c20dfcf1)·
+    `us_identity_sizing.py`(124852ab)·대조 `us_identity_compare.py`(8eb2d5b2), 결과 `data/research/us-identity-probe/`.
+    ⓐ 시점 목록(`/v3/reference/tickers?date=`) 2023-10·2022-08·2018-01 열림(문서의 Basic "2 years" 보다 깊다), 2010-01 = 0행.
+    ⓑ 전체 목록: 현재 13,252(14쪽) · 상폐 23,477(24쪽, `delisted_utc` 98 %, 2003~, FIGI 25 %·CIK 83 %).
+    ⓒ 개명: SQ→XYZ 같은 cik·composite/share_class FIGI, ticker events(`/vX`, FIGI 로 물음) `XYZ 2025-01-21 · SQ 2015-11-18`, `META 2022-06-09 · FB
+    2012-05-18` 정확 — 티커로 물으면 현재 티커만(FI = 404: FI 는 2025-11-11 "상폐" 행, 같은 CIK 가 FISV 로 현재) → **상폐 목록의 행 일부는 개명**,
+    CIK/FIGI 로 짝지어야 한다. ⓓ 목록은 티커당 한 행(상폐 목록 중복 0, 현재∩상폐 0) → 재사용된 티커의 앞 주인은 시점 목록으로만 보인다.
+    ⓔ 우리와 대조: 마스터 상장 11,932 중 11,918 이 Massive 현재(CIK 85 %·FIGI 89 %), 14 는 이미 비활성(부트스트랩 뒤 상폐·개명 — 갱신 job 없음).
+    D1 레인 티커 6,256(첫 봉 2016 = 3,165, 2018 이전 3,390) 중 마스터 밖 69 = Massive 상폐 64(상폐일 vs 마지막 봉 7일 넘게 어긋남 0)·현재 4·
+    없음 1, 그리고 10-02 뒤 새 상장 5(IPHX·TBCV·VJET·WQEY·SKYD) 가 마스터에 없다.
+  - **설계(안)**: 정체 = 증권 단위 키 **share_class FIGI**(없으면 composite FIGI, 없으면 (CIK, 티커)) — 원장에 증권 식별자 이름공간이 없어
+    (`IssuerScheme` = DART·SEC_CIK 뿐) `stock-symbol` 에 하나 추가. 사건: LISTED(시점 목록에 처음 보인 달 — 달 단위임을 표지),
+    RENAMED(같은 정체의 티커 교체, 날짜 = ticker events), DELISTED(`delisted_utc` — 짝이 있는 개명 행은 상폐가 아님), 재사용 = 같은 티커의 다른 정체
+    창. ① 백필 1회: 현재·상폐 목록 + 시점 목록 월별(가장 이른 열리는 달 ~ 지금, 실측 2018-01 이 하한 후보 — 2016~2017 은 job 이 이분 탐색으로 잰다,
+    약 100달 × 14쪽 ≈ 1,400 호출 ≈ 5 시간) + 티커가 둘 이상인 정체의 ticker events(≤ 1,297 − `w`·`V` 등 접미 변형). ② 매일: 현재 목록(14쪽 ≈ 3분) 과
+    전날의 차이(FIGI 기준) → 사건. 나스닥 디렉터리 파일(매일 덮어씀)도 날짜별 보관. ③ 소비자: `setup_events`·`ticker_resolution.py`·`sec_events.py`
+    가 사건 시점으로 해석(컷오프 폴백은 남되 쓰인 수가 0 에 가까워야), `symbols history`/`listing-dates` US 거부 해제, tag_edge·price_basis 의 레인
+    키(티커)를 정체로 잇기(개명 전후 봉 연결).
+  - **시점(PIT)**: 정체 창은 해석 시각의 `valid_from`/`valid_to` 로만 고른다(`stock-symbol/resolver.rs` 는 `available_at` 을 보지 않음 — 10-07
+    확인). 개명·상폐는 그 날 공개된 사실 → occurred = available = 사건 시각, ingested = 반입, `source_revision` 에 백필 표지. "그때 시스템이
+    알았던 것" 재생(ingested ≤ T 인 원장)은 따로 필요할 때 읽기 쪽에서.
+  - **남는 것**: 2018 이전 레인 봉(3,390 종목의 2016~2017) — 시점 목록 하한 실측 뒤 범위 확정 · SKYD 등 10-02 뒤 상장은 ② 가 메움 · 상폐 행
+    `delisted_utc` 없음 505.
   - 다음 순서(리드 2026-10-06): DAT-30 US 종목 마스터 과거 이력(PIT — 과거 사건이 그 날짜로 해석되게) → DAT-31 KR·US 과거 상장주식수·시가총액.
 
 ### SB-6 분기·TTM·현금흐름 연구 연결 (10-01, DAT-11·22 / UI §19)
