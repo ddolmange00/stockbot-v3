@@ -140,6 +140,13 @@ def iso_ns(ns: int | None) -> str | None:
     return datetime.fromtimestamp(ns / NS, UTC).isoformat().replace("+00:00", "Z")
 
 
+def _kst_text(ns: int | None) -> str:
+    """사유 문장 안의 시각(화면용) — "10-02 00:03 KST". as_of 필드는 iso_ns 그대로."""
+    if ns is None:
+        return "미상"
+    return datetime.fromtimestamp(ns / NS, ZoneInfo("Asia/Seoul")).strftime("%m-%d %H:%M KST")
+
+
 def parse_instant(value: object) -> int | None:
     """An aware ISO-8601 text or epoch seconds → UTC ns; a naive or unparseable time is ``None``."""
     if isinstance(value, bool):
@@ -183,7 +190,7 @@ def _read_json(path: Path) -> tuple[Any, str | None]:
 
 def _absent(name: str, label: str, role: str, source: str, error: str) -> InputRead:
     if error == "MISSING":
-        return InputRead(name, label, role, "MISSING", source, reason=f"{source} 없음")
+        return InputRead(name, label, role, "MISSING", source, reason="원천 파일 없음")
     return InputRead(name, label, role, "UNREADABLE", source, reason=error[:300])
 
 
@@ -378,7 +385,7 @@ def read_market_features(
     as_of = iso_ns(newest)
     if not facts:
         return InputRead(name, label, role, "STALE", source, as_of=as_of,
-                         reason=f"{source} 에 이 단계에 쓸 값 없음")
+                         reason="이 단계에 쓸 값 없음")
     if not served:
         what = "장중 실시간 값" if need.kind == "LIVE" else f"{need.session.day.isoformat()} 마감 값"
         reason = f"{what} 미수집 — 전 세션 종가만 참고로 씀"
@@ -417,7 +424,7 @@ def read_us_index(need: Need, roots: Roots, now_ns: int, feature_rows: FeatureRo
         return InputRead(name, label, role, "STALE", source, reason=FUTURE_FILE)
     quotes = doc.get("quotes") if isinstance(doc, dict) else None
     if not isinstance(quotes, list):
-        return InputRead(name, label, role, "UNREADABLE", source, reason="quotes 목록 없음")
+        return InputRead(name, label, role, "UNREADABLE", source, reason="시세 목록 없음")
     facts: list[Fact] = []
     newest: int | None = None
     for row in quotes:
@@ -436,12 +443,12 @@ def read_us_index(need: Need, roots: Roots, now_ns: int, feature_rows: FeatureRo
                                   _round(value), unit, iso_ns(at), basis, source))
         newest = max(newest or 0, at or 0)
     breadth = _us_breadth(need, roots, now_ns, feature_rows) if feature_rows is not None else []
-    missing = "러셀2000(IWM) 원천 없음 — us_market_brief 수집 목록에 없음"
+    missing = "러셀2000(IWM) 시세는 수집 대상이 아님"
     if not facts:
         stamps = [parse_instant(r.get("ts_epoch")) for r in quotes if isinstance(r, dict)]
         latest = max((s for s in stamps if s is not None and s <= now_ns), default=None)
         return InputRead(name, label, role, "STALE", source, as_of=iso_ns(latest), facts=[],
-                         reason=f"이 단계에 맞는 시세 없음(마지막 {iso_ns(latest) or '미상'}) · {missing}")
+                         reason=f"이 단계에 맞는 시세 없음(마지막 {_kst_text(latest)}) · {missing}")
     facts.extend(breadth)
     return InputRead(name, label, role, "OK", source, as_of=iso_ns(newest), facts=facts, reason=missing)
 
@@ -497,7 +504,7 @@ def read_us_sectors(need: Need, roots: Roots, now_ns: int, *, role: str = "PRIMA
         return InputRead(name, label, role, "EMPTY", source, as_of=iso_ns(at), reason="섹터 행 없음")
     if not _within(need, at, now_ns):
         return InputRead(name, label, role, "STALE", source, as_of=iso_ns(at),
-                         reason=f"섹터 수집 시각 {iso_ns(at) or '미상'} — 이 단계에 맞지 않음")
+                         reason=f"섹터 수집 시각 {_kst_text(at)} — 이 단계에 맞지 않음")
     rows = [r for r in sectors if isinstance(r, dict) and _finite(r.get("change_pct")) is not None]
     rows.sort(key=lambda r: float(r["change_pct"]), reverse=True)
     basis = "LIVE" if need.kind == "LIVE" else "SESSION_CLOSE"
@@ -617,7 +624,7 @@ def read_kr_news(need: Need, roots: Roots, now_ns: int, window_start_ns: int,
     if error:
         return _absent(name, label, role, source, error)
     if not isinstance(doc, dict) or doc.get("schema") != "kr_market_news.v1":
-        return InputRead(name, label, role, "UNREADABLE", source, reason="kr_market_news.v1 형식 아님")
+        return InputRead(name, label, role, "UNREADABLE", source, reason="국장 뉴스 파일 형식이 다름")
     if _written_after(doc.get("generated_at_utc"), now_ns):
         return InputRead(name, label, role, "STALE", source, reason=FUTURE_FILE)
     rows = []
@@ -679,7 +686,7 @@ def read_disclosures(market: str, need: Need, roots: Roots, now_ns: int, window_
     if error:
         return _absent(name, label, role, source, error)
     if not isinstance(doc, dict) or not isinstance(doc.get("rows"), list):
-        return InputRead(name, label, role, "UNREADABLE", source, reason="rows 목록 없음")
+        return InputRead(name, label, role, "UNREADABLE", source, reason="공시 목록 없음")
     rows = []
     for row in doc["rows"]:
         if not isinstance(row, dict) or row.get("market") != market or not isinstance(row.get("title"), str):
@@ -810,6 +817,35 @@ def _calendar_input(name, label, role, facts, reasons, stamps, source, days) -> 
 
 # --------------------------------------------------------------------------- the Rust runner (read-only)
 
+# 데스크 glossary 와 같은 이름표 — candidateState · terminal · positionPhase(러너 코드 → 화면 말).
+_CANDIDATE_STATE = {"DISCOVERED": "발견", "OBSERVING": "관찰", "SCENARIO_READY": "시나리오 준비"}
+_STATE_ORDER = ("DISCOVERED", "OBSERVING", "SCENARIO_READY")
+_TERMINAL = {
+    "HORIZON_EXPIRED": "기간 만료", "STRUCTURE_LOST": "구조 이탈", "EVIDENCE_STALE": "근거 낡음",
+    "THESIS_INVALIDATED": "논지 무효", "GRADE_DEMOTED": "등급 강등", "SUPERSEDED": "다른 후보로 대체",
+}
+_POSITION_PHASE = {
+    "OPEN": "보유", "REDUCING": "일부 청산 중", "EXITING": "전량 청산 중", "CLOSED": "청산 완료",
+    "UNKNOWN_RECOVERY": "확인 필요(복구)",
+}
+
+
+def _by_state_text(by_state: Mapping[str, int]) -> str:
+    """단계별 후보 수를 한 문장으로 — "관찰 2건 · 시나리오 준비 90건"(없으면 "0건"). 모르는 단계는 원 코드."""
+    order = [k for k in _STATE_ORDER if k in by_state] + sorted(k for k in by_state if k not in _STATE_ORDER)
+    return " · ".join(f"{_CANDIDATE_STATE.get(k, k)} {by_state[k]}건" for k in order) or "0건"
+
+
+def _counts_text(counts: Mapping[str, int], labels: Mapping[str, str]) -> str:
+    """사유별 건수 한 문장 — "구조 이탈 1건 · 기간 만료 2건". 모르는 코드는 원 코드."""
+    return " · ".join(f"{labels.get(k, k)} {n}건" for k, n in sorted(counts.items()))
+
+
+def _phases_text(phases: Mapping[str, list[str]]) -> str:
+    """포지션 단계별 종목 한 문장 — "보유 005930, 000660 · 일부 청산 중 035720"(단계마다 앞 12종목)."""
+    return " · ".join(f"{_POSITION_PHASE.get(k, k)} {', '.join(sorted(v)[:12])}" for k, v in sorted(phases.items())) or "없음"
+
+
 def _instrument_markets(configs: Sequence[Path]) -> tuple[dict[str, tuple[str, str]], list[str]]:
     """``instrument_id → (market, symbol)`` from ``shadow_config.v1`` (the runner's own attribution)."""
     out: dict[str, tuple[str, str]] = {}
@@ -818,7 +854,7 @@ def _instrument_markets(configs: Sequence[Path]) -> tuple[dict[str, tuple[str, s
     for path in configs:
         doc, error = _read_json(path)
         if error:
-            notes.append(f"{path.name}: {'없음' if error == 'MISSING' else error}")
+            notes.append(f"배포 설정 파일 {'없음' if error == 'MISSING' else '읽을 수 없음'}")
             continue
         for item in (doc.get("instruments") if isinstance(doc, dict) else None) or []:
             if not isinstance(item, dict):
@@ -844,7 +880,7 @@ def read_runner(market: str, need: Need, roots: Roots, now_ns: int, window_start
     label = "국장 러너(섀도)" if market == "KR" else "미장 러너(섀도)"
     if not roots.deployments:
         return InputRead(name, label, role, "MISSING", "runtime.sqlite",
-                         reason="러너 배포 미지정(--runtime-state · --shadow-config) — 러너 상태 없음")
+                         reason="러너 배포가 지정되지 않아 러너 상태를 모름")
     facts: list[Fact] = []
     notes: list[str] = []
     counted = False
@@ -859,7 +895,7 @@ def read_runner(market: str, need: Need, roots: Roots, now_ns: int, window_start
         try:
             rows = _runner_rows(db)
         except FileNotFoundError:
-            notes.append(f"{db} 없음 — 러너 미가동")
+            notes.append("러너 기록 없음 — 자동매매 시작 전")
             continue
         except (sqlite3.Error, RuntimeError) as exc:
             return InputRead(name, label, role, "UNREADABLE", source, reason=f"러너 기록을 읽지 못함 — {exc}"[:300])
@@ -869,8 +905,8 @@ def read_runner(market: str, need: Need, roots: Roots, now_ns: int, window_start
         by_state: dict[str, int] = {}
         for r in open_:
             by_state[r["state"]] = by_state.get(r["state"], 0) + 1
-        facts.append(Fact(f"{name}.open_candidates", name, "살아 있는 후보(단계별)", dict(sorted(by_state.items())),
-                          "건", iso_ns(now_ns), "OBSERVED", source))
+        facts.append(Fact(f"{name}.open_candidates", name, "살아 있는 후보(단계별)", _by_state_text(by_state),
+                          None, iso_ns(now_ns), "OBSERVED", source))
         ready = sorted({ours[r["instrument_id"]] for r in open_ if r["state"] == "SCENARIO_READY"})
         if ready:
             facts.append(Fact(f"{name}.ready_symbols", name, "진입 준비(시나리오 확정) 종목", ready[:12], None,
@@ -887,14 +923,14 @@ def read_runner(market: str, need: Need, roots: Roots, now_ns: int, window_start
             for r in closed:
                 reasons[str(r["terminal_reason"])] = reasons.get(str(r["terminal_reason"]), 0) + 1
             facts.append(Fact(f"{name}.closed_candidates", name, "이 단계 창 안에 종결한 후보(사유별)",
-                              dict(sorted(reasons.items())), "건", iso_ns(max(r["ended_at_ns"] for r in closed)),
+                              _counts_text(reasons, _TERMINAL), None, iso_ns(max(r["ended_at_ns"] for r in closed)),
                               "OBSERVED", source))
         positions = [p for p in rows["positions"] if p["instrument_id"] in ours and p["updated_at_ns"] <= now_ns]
         phases: dict[str, list[str]] = {}
         for p in positions:
             phases.setdefault(str(p["phase"]), []).append(ours[p["instrument_id"]])
         facts.append(Fact(f"{name}.positions", name, "포지션(단계별 종목)",
-                          {k: sorted(v)[:12] for k, v in sorted(phases.items())}, None,
+                          _phases_text(phases), None,
                           iso_ns(now_ns), "OBSERVED", source))
     if not counted:
         return InputRead(name, label, role, "MISSING", "runtime.sqlite",

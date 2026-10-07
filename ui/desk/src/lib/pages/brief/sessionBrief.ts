@@ -3,7 +3,7 @@
  * 고른다. 값·판정(기본 단계, 지연, 인용 사실)은 서버 것 그대로 — 여기서는 고르고 화면 말로 옮기기만 한다.
  */
 import type { BriefMarket } from '../../router.svelte';
-import { say } from '../../glossary';
+import { say, term, type Domain } from '../../glossary';
 import {
   BRIEF_PHASES,
   factText,
@@ -78,11 +78,35 @@ export function summaryView(
   };
 }
 
+/** 단계·사유 코드를 열쇠로 쓰는 사실 값(옛 판 러너 사실 — 지금 생산자는 글로 보낸다)의 열쇠를 옮길 사전. */
+const KEY_DOMAINS: readonly Domain[] = ['candidateState', 'terminal', 'positionPhase'];
+
+function keyText(key: string): string {
+  for (const d of KEY_DOMAINS) {
+    const t = term(d, key);
+    if (t?.known) return t.text;
+  }
+  return key;
+}
+
+/** 사실 값 한 줄 — 목록은 쉼표로, 코드 열쇠 객체는 "관찰 2건 · 시나리오 준비 90건"처럼(원문 JSON 을 그리지 않는다). */
+export function factLine(fact: BriefFact): string {
+  const v = fact.value;
+  if (Array.isArray(v)) return v.map(String).join(', ');
+  if (v !== null && typeof v === 'object') {
+    const unit = fact.unit ?? '';
+    return Object.entries(v as Record<string, unknown>)
+      .map(([k, x]) => `${keyText(k)} ${Array.isArray(x) ? x.map(String).join(', ') : typeof x === 'number' ? `${x.toLocaleString('ko-KR')}${unit}` : String(x)}`)
+      .join(' · ');
+  }
+  return factText(fact);
+}
+
 /** 인용 사실 한 줄 — "이름 값 단위 (기준 · 시각)". 시각·날짜는 서버 값 그대로 넘기고 형식은 호출 쪽이 정한다. */
 export function citation(fact: BriefFact): { label: string; value: string; basis: string | null } {
   return {
     label: fact.label ?? fact.fact_id,
-    value: factText(fact),
+    value: factLine(fact),
     basis: fact.basis ? say('factBasis', fact.basis) : null,
   };
 }

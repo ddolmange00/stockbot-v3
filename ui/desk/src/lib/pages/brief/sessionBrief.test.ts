@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import sessionBriefsB from '../../../../../../rust/stock-host/tests/fixtures/legacy/golden/session_briefs_now_b.json';
 import { parseBriefing } from '../../data/briefing';
 import { ContractError } from '../../data/contracts';
-import { parseSessionBriefs } from '../../data/sessionBriefs';
+import { parseSessionBriefs, type BriefFact } from '../../data/sessionBriefs';
 import { fixtureTopic } from '../../fixtures/index';
 import { citation, marketCode, summaryView } from './sessionBrief';
 
@@ -66,6 +66,14 @@ describe('세션 요약 = 탭마다 그 시장의 브리핑', () => {
     const brief = summaryView(briefs, 'KR', null).entry!.brief!;
     const fact = brief.sections.find((s) => s.input === 'kr_index')!.facts[0];
     expect(citation(fact)).toEqual({ label: 'KOSPI 현재', value: '3,451 pt', basis: '장중 실시간' });
+  });
+
+  it('옛 판 러너 사실(코드 열쇠 객체·목록)은 원문 JSON 이 아니라 글로', () => {
+    const base: BriefFact = { fact_id: 'kr_runner.open_candidates', input: 'kr_runner', label: '살아 있는 후보(단계별)', value: null, unit: null, basis: 'OBSERVED', as_of: null, as_of_date: null, source: 'runtime.sqlite' };
+    expect(citation({ ...base, value: { OBSERVING: 2, SCENARIO_READY: 90 }, unit: '건' }).value).toBe('관찰 2건 · 시나리오 준비 90건');
+    expect(citation({ ...base, value: { OPEN: ['005930', '000660'] }, unit: null }).value).toBe('보유 005930, 000660');
+    expect(citation({ ...base, value: { STRUCTURE_LOST: 1 }, unit: '건' }).value).toBe('구조 이탈 1건');
+    expect(citation({ ...base, value: ['005930', '000660'], unit: null }).value).toBe('005930, 000660');
   });
 
   it('now_b = 모든 브리핑이 다음 단계를 넘겨 지연', () => {

@@ -2681,12 +2681,19 @@ const FALLBACK: Partial<Record<Domain, readonly Domain[]>> = {
   tag: ['signal', 'engineVote', 'strategy', 'family', 'axis'],
 };
 
+/** `코드:꼬리` 의 꼬리를 옮길 사전 — 경보 꼬리는 구획 이름(`FALLBACK_IN_USE:kr_earnings` → "… · 국장 실적 일정"). */
+const TAIL: Partial<Record<Domain, Domain>> = {
+  alert: 'exportSection',
+};
+
 export function term(domain: Domain, code: string | null | undefined): Term | null {
   if (code === null || code === undefined || code === '') return null;
   const [head, ...rest] = code.split(':');
   const dict = [domain, ...(FALLBACK[domain] ?? [])].map((d) => DICT[d]).find((d) => Object.hasOwn(d, head));
   if (dict === undefined) return { text: code, code, known: false };
-  const tail = rest.join(':');
+  const raw = rest.join(':');
+  const tailDict = TAIL[domain] ? DICT[TAIL[domain]] : undefined;
+  const tail = tailDict && Object.hasOwn(tailDict, raw) ? tailDict[raw] : raw;
   return { text: tail ? `${dict[head]} · ${tail}` : dict[head], code, known: true };
 }
 

@@ -425,11 +425,11 @@ def test_runner_state_is_read_per_market_and_never_written(tmp_path: Path, versi
     deployments = ((db.parent, (config,)),)
     kr = run(tmp_path / "repo", "KR", "INTRADAY", "2026-09-23T02:00:00Z", deployments=deployments)
     facts = _facts(kr)
-    assert facts["kr_runner.open_candidates"]["value"] == {"OBSERVING": 1, "SCENARIO_READY": 1}
+    assert facts["kr_runner.open_candidates"]["value"] == "관찰 1건 · 시나리오 준비 1건"
     assert facts["kr_runner.ready_symbols"]["value"] == ["005930"]
     assert facts["kr_runner.new_candidates"]["value"] == ["000660"]  # created since the open
-    assert facts["kr_runner.closed_candidates"]["value"] == {"STRUCTURE_LOST": 1}
-    assert facts["kr_runner.positions"]["value"] == {"OPEN": ["005930"]}
+    assert facts["kr_runner.closed_candidates"]["value"] == "구조 이탈 1건"
+    assert facts["kr_runner.positions"]["value"] == "보유 005930"
     assert not any("NVDA" in json.dumps(f["value"]) for f in facts.values() if f["input"] == "kr_runner")
     assert (db.stat().st_mtime_ns, db.read_bytes()) == before
 

@@ -73,6 +73,10 @@
         {#if !brief}
           <Blank reason={view.entry?.blank_reason ?? view.block.blank_reason} />
         {:else}
+          {#if brief.stale}
+            <!-- 지난 세션 요약을 오늘 보드 위에 올릴 때는 그 세션 날짜를 본문 위에 밝힌다(테이프·시장 칸은 오늘 값 — 기준일이 다르다). -->
+            <p class="old">{brief.session_date ? `${tradeDay(brief.session_date)} 세션 요약` : '지난 세션 요약'} · {brief.stale_reason ?? '다음 단계가 시작돼 지금 기준이 아님'}</p>
+          {/if}
           {#if brief.headline}
             <dl class="brief" class:dim={brief.stale}>
               <div class="para lead">
@@ -241,6 +245,12 @@
 
   .gs {
     font-size: var(--fs-12);
+  }
+
+  .old {
+    margin: 0 0 10px;
+    font-size: var(--fs-13);
+    color: var(--warn);
   }
 
   .by {
