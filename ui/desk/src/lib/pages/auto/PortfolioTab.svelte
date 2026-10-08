@@ -237,7 +237,7 @@
             <p class="blank">{d.account_blank_reason ?? '사유 미제공'}</p>
           {/if}
           <h3>리스크 예산(동결 1R)</h3>
-          <RiskBudgetBar budget={d.risk_budget} by />
+          <RiskBudgetBar budget={d.risk_budget} by blank={d.account_blank_reason ?? d.blank_reason} />
           <div class="gaps">{#each gapsIn(d.gaps, 'P3') as g (g.field)}<ContractGap field={gapLabel(g.field)} reason={g.reason} compact />{/each}</div>
         </Section>
       </div>

@@ -151,7 +151,7 @@
               </dl>
               {#if d.valuation?.blank_reason}<p class="note">평가 — {d.valuation.blank_reason}</p>{/if}
               {#if d.today_realized?.blank_reason}<p class="note">오늘 실현 손익 — {d.today_realized.blank_reason}</p>{/if}
-              <div class="risk"><RiskBudgetBar budget={d.risk_budget} /></div>
+              <div class="risk"><RiskBudgetBar budget={d.risk_budget} blank={d.runtime_source.blank_reason ?? d.account_blank_reason} /></div>
             {:else}
               <p class="blank">Shadow 계좌 없음 — {d.account_blank_reason ?? '사유 미제공'}</p>
             {/if}

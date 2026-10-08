@@ -9,7 +9,8 @@
   import { tip } from '../../shell/tooltip.svelte';
   import { decimalText, moneyText } from './view';
 
-  let { budget, by = false }: { budget: RiskBudget | null; by?: boolean } = $props();
+  /** `blank` = 값이 없을 때 서버가 밝힌 사유(러너 원천 미준비 · 계좌 없음 등). */
+  let { budget, by = false, blank = null }: { budget: RiskBudget | null; by?: boolean; blank?: string | null } = $props();
 
   const pct = (bp: number | null) => (bp === null ? '—' : `${(bp / 100).toFixed(2)}%`);
   const scale = $derived(
@@ -55,7 +56,7 @@
     {/if}
   </div>
 {:else}
-  <p class="dim">리스크 예산 — 이 서버 판본이 내지 않음(다음 릴리스)</p>
+  <p class="dim">리스크 예산 없음 — {blank ?? '서버가 값을 싣지 않음'}</p>
 {/if}
 
 <style>
