@@ -31,7 +31,13 @@ if str(_PYTHON_ROOT) not in sys.path:
     sys.path.insert(0, str(_PYTHON_ROOT))
 
 import stockcore  # noqa: E402
-from stockbot_io.jobs.ingest_bars import EXIT_LAKE, EXIT_OK, EXIT_PARTIAL, EXIT_PROVIDER, main  # noqa: E402
+from stockbot_io.jobs.ingest_bars import (  # noqa: E402
+    EXIT_LAKE,
+    EXIT_OK,
+    EXIT_PARTIAL,
+    EXIT_PROVIDER,
+    main,
+)
 from stockbot_io.manifest import PIN_REGISTRY_SCHEMA, SCHEMA  # noqa: E402
 
 DATE = "2026-09-21"
