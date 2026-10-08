@@ -2938,6 +2938,77 @@ fn a_protective_exit_refused_on_a_stale_revision_is_issued_again_by_the_next_clo
     h.assert_tape();
 }
 
+/// Stale refusals count in a row whatever broker truth said when each sell
+/// went out, and restored truth does not end their wait (a reconcile does not
+/// answer a stale revision): with the truth alternating between issues the
+/// waits still run 0 → 2 s → 4 s, each repeat escalated once.
+#[test]
+fn stale_refusals_count_in_a_row_whatever_the_truth_said() {
+    let (mut h, lot) = parity();
+    let at = h.at(0, "10:00:00");
+    let stale = |h: &mut Harness, intent: &str, at: i64| {
+        let denied = h.fact(
+            intent,
+            OrderEvent::PreflightDenied {
+                reason: r#"{"reason":"STALE_POSITION_REVISION","detail":"the lot moved"}"#
+                    .to_owned(),
+            },
+            at,
+        );
+        h.exec(&[denied])
+    };
+    let escalated = |batch: &ManageBatch, count: &str| {
+        let found = details(batch);
+        assert!(
+            found.len() == 1
+                && found[0].0 == HoldReason::ReissueBackoff
+                && found[0]
+                    .1
+                    .starts_with(&format!("STALE_POSITION_REVISION {count} times in a row")),
+            "{found:?}"
+        );
+    };
+
+    // Truth fresh: the first refusal waits nothing.
+    let first = intent_of(&only_plan(&h.mark(INSTRUMENT, at, 1_390)).1);
+    assert!(held(&stale(&mut h, &first, at + 1)).is_empty());
+    assert_eq!(h.lot(&lot).memory().reissue_after_ns(), Some(at + 1));
+
+    // Truth not fresh when the second goes out: still the second in a row.
+    h.instrument(INSTRUMENT).truth_fresh = false;
+    let t2 = at + NS / 20;
+    let second = intent_of(&only_plan(&h.clock(t2)).1);
+    escalated(&stale(&mut h, &second, t2 + 1), "2");
+    assert_eq!(
+        h.lot(&lot).memory().reissue_after_ns(),
+        Some(t2 + 1 + 2 * NS)
+    );
+
+    // Truth restored inside the wait: the wait stands, nothing is recorded.
+    h.instrument(INSTRUMENT).truth_fresh = true;
+    let quiet = h.clock(t2 + NS);
+    assert!(
+        plans(&quiet).is_empty() && held(&quiet).is_empty(),
+        "{quiet:?}"
+    );
+
+    // The wait over (truth fresh): the third, refused — four seconds now.
+    let t3 = t2 + 3 * NS;
+    let third = intent_of(&only_plan(&h.clock(t3)).1);
+    escalated(&stale(&mut h, &third, t3 + 1), "3");
+    assert_eq!(
+        h.lot(&lot).memory().reissue_after_ns(),
+        Some(t3 + 1 + 4 * NS)
+    );
+    h.instrument(INSTRUMENT).truth_fresh = false;
+    assert!(plans(&h.clock(t3 + 3 * NS)).is_empty(), "inside the 4 s");
+    let fourth = h.clock(t3 + 5 * NS);
+    assert_eq!(
+        sell(&only_plan(&fourth).1),
+        (Purpose::ProtectiveExit, 100, None)
+    );
+}
+
 /// A `STALE_POSITION_REVISION` repeat is escalated once, when the refusal
 /// comes in: the holds while its backoff runs record nothing more — not the
 /// breach on the next price, and not after a price above the stop ended the

@@ -181,7 +181,12 @@
 //! after the backoff, each repeat escalated once when it comes in
 //! (`REISSUE_BACKOFF`, the count as detail; the holds while that backoff
 //! runs record nothing more): a protective sell refused in a loop is never
-//! silent, and never reported twice.
+//! silent, and never reported twice. Stale refusals count in a row on the
+//! same trading day whatever broker truth said when each sell went out, and
+//! restored truth does not end their wait: every execution event sets the
+//! instrument's truth back to `RECOVERING` until its reconcile
+//! (`execution/driver.rs`), and a reconcile does not answer a stale
+//! revision.
 //!
 //! # Unknown broker truth
 //!
@@ -4687,11 +4692,14 @@ fn ledger_check(
 
 /// The refusal a running re-issue backoff still holds a protective sell back
 /// for (module doc, "Re-issue backoff"). A backoff whose refusal may no longer
-/// hold — another trading day, truth restored, a halt lifted — is dropped.
+/// hold — another trading day, truth restored, a halt lifted — is dropped;
+/// restored truth does not end a `STALE_POSITION_REVISION` backoff, which a
+/// reconcile does not answer.
 fn backoff_holds(lot: &mut ManagedLot, context: &IssueContext, now: i64) -> Option<String> {
     let backoff = lot.memory.backoff.as_ref()?;
+    let truth_restored = context.truth_fresh && !backoff.context.truth_fresh;
     let changed = context.date != backoff.context.date
-        || (context.truth_fresh && !backoff.context.truth_fresh)
+        || (truth_restored && !is_stale(&backoff.refusal))
         || (backoff.context.halted && !context.halted);
     if changed {
         lot.memory.backoff = None;
@@ -4712,10 +4720,6 @@ fn back_off(work: &mut Work<'_>, lot: &mut ManagedLot, intent_id: &str, refusal:
     }
     let context = ticket.issued;
     let cause = ticket.cause;
-    let refusals = match &lot.memory.backoff {
-        Some(previous) if previous.context == context => previous.refusals.saturating_add(1),
-        _ => 1,
-    };
     // The lot's own revision moved under a whole protective sell (module doc,
     // "Re-issue backoff"): the engine clock issues it again on the revision
     // the fill brought — at once the first time, after the wait when it
@@ -4723,6 +4727,19 @@ fn back_off(work: &mut Work<'_>, lot: &mut ManagedLot, intent_id: &str, refusal:
     let code = refusal_code(refusal);
     let stale = code == DenyReason::StalePositionRevision.code()
         && ticket.registered == Purpose::ProtectiveExit;
+    // In a row: under an unchanged context — for stale refusals, on the same
+    // trading day whatever broker truth said, since a reconcile does not
+    // answer them (what does is the runtime reading the fill, which the
+    // first re-issue already waits for).
+    let refusals = match &lot.memory.backoff {
+        Some(previous)
+            if (stale && is_stale(&previous.refusal) && previous.context.date == context.date)
+                || previous.context == context =>
+        {
+            previous.refusals.saturating_add(1)
+        }
+        _ => 1,
+    };
     let until_ns = if stale && refusals == 1 {
         at_ns
     } else {
@@ -4759,6 +4776,11 @@ fn back_off(work: &mut Work<'_>, lot: &mut ManagedLot, intent_id: &str, refusal:
             }
         }
     }
+}
+
+/// Whether a recorded refusal is preflight's `STALE_POSITION_REVISION`.
+fn is_stale(refusal: &str) -> bool {
+    refusal_code(refusal) == DenyReason::StalePositionRevision.code()
 }
 
 /// The code of a refusal as execd recorded it: preflight's and the venue's

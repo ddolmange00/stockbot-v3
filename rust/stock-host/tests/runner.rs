@@ -3518,10 +3518,10 @@ fn a_run_reading_outside_its_pins_deviates_at_the_seal() {
 /// at the next tick under a new intent, with no new price. The venue still
 /// states another revision until its reconcile, so that one is refused too —
 /// the second in a row, escalated `REISSUE_BACKOFF` with its count, surfaced
-/// once. The reconcile restored broker truth, which ends the backoff (what the
-/// refusal may have been about changed), so the exit is issued again at the
-/// same tick under a new intent, fills on the venue's revision and closes the
-/// lot.
+/// once. The reconcile restores broker truth, which does not end a stale
+/// backoff (a reconcile does not answer a stale revision): the exit waits out
+/// the 2 s, then goes again under a new intent, fills on the venue's revision
+/// and closes the lot.
 #[test]
 fn a_protective_exit_refused_at_preflight_is_escalated_and_issued_again() {
     let lake = lake_with(&[print(day(9, 20, 1), 9_845)]);
@@ -3557,11 +3557,12 @@ fn a_protective_exit_refused_at_preflight_is_escalated_and_issued_again() {
     let orders = rig.mirror();
     rig.reconcile(SHARES, orders, day(9, 20, 2) + 500 * MS);
 
-    // The second in a row is escalated with its count; the restored truth
-    // ends the wait, so the exit goes again at once.
-    let reissued = rig.tick(day(9, 20, 3));
-    let [escalation] = reissued.escalations.as_slice() else {
-        panic!("one escalation: {:?}", reissued.escalations)
+    // The second in a row is escalated with its count, and its wait stands
+    // although the reconcile restored broker truth.
+    let held = rig.tick(day(9, 20, 3));
+    assert_eq!(held.exits, 0, "no sell inside the backoff");
+    let [escalation] = held.escalations.as_slice() else {
+        panic!("one escalation: {:?}", held.escalations)
     };
     assert_eq!(escalation.reason, HoldReason::ReissueBackoff);
     assert!(
@@ -3576,14 +3577,20 @@ fn a_protective_exit_refused_at_preflight_is_escalated_and_issued_again() {
             .starts_with("STALE_POSITION_REVISION 2 times in a row"),
         "the refusal is its evidence: {escalation:?}"
     );
-    assert_eq!(reissued.exits, 1, "truth restored: issued again");
+    let still = rig.tick(day(9, 20, 4));
+    assert_eq!(still.exits, 0, "still inside the backoff");
+    assert!(still.escalations.is_empty(), "surfaced once");
+
+    let reissued = rig.tick(day(9, 20, 5));
+    assert!(reissued.escalations.is_empty(), "surfaced once");
+    assert_eq!(reissued.exits, 1, "the wait over: issued again");
     let exit = only_admitted(&reissued);
     assert!(exit != first && exit != second, "a new intent");
-    rig.pump(day(9, 20, 3) + 100 * MS);
+    rig.pump(day(9, 20, 5) + 100 * MS);
     let mut venue = ScriptAdapter::filling_at("F-OUT-2", 9_840, 10);
     venue.position_revision = rig.lot_revision();
-    rig.drive(&exit, &mut venue, day(9, 20, 3) + 300 * MS);
-    let closed = rig.tick(day(9, 20, 4));
+    rig.drive(&exit, &mut venue, day(9, 20, 5) + 300 * MS);
+    let closed = rig.tick(day(9, 20, 6));
     assert!(closed.escalations.is_empty(), "surfaced once");
     assert_eq!(closed.closed.len(), 1, "the exit closes the lot");
 }
