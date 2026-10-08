@@ -361,6 +361,20 @@ export function centerCandidates(doc: SectorGraphData, path: FlowPath, limit = 1
   return idx.sort((a, b) => (doc.rows[b].mcap ?? -1) - (doc.rows[a].mcap ?? -1) || doc.rows[a].code.localeCompare(doc.rows[b].code)).slice(0, limit);
 }
 
+export interface SupplyLink {
+  /** 상대 종목 행(이 지도에 있으면). */
+  row: number | null;
+  other: { market: AtlasMarket; code: string; name: string | null };
+  /** 상대가 가운데 기업의 공급사인가 · 고객인가. */
+  side: 'supplier' | 'customer';
+  /** 누가 밝혔나 — 가운데 기업 · 상대 · 둘 다(서버 `disclosed_by` 를 가운데 기준으로 읽음). */
+  disclosedBy: 'center' | 'other' | 'both';
+  provenance: string | null;
+  quality: string | null;
+  period: string | null;
+  basis: string | null;
+}
+
 export interface Relations {
   center: number;
   /** 같은 분야 종목(시총 큰 순, 자기 제외). */
@@ -368,6 +382,8 @@ export interface Relations {
   peersTotal: number;
   /** 같은 발행사·연계 자산(서버 선). */
   edges: { kind: GraphEdge['kind']; other: { market: AtlasMarket; code: string; name: string | null }; basis: string | null; evidence_url: string | null; review_state: string | null; row: number | null }[];
+  /** 공급·고객(서버 선 — 미장 제3자 언어모델 추출). 상대마다 하나(두 쪽이 다 밝혔으면 `both`), 시총 큰 순. */
+  supply: SupplyLink[];
 }
 
 export function relationsOf(doc: SectorGraphData, center: number, peerLimit = 8): Relations {
@@ -377,8 +393,35 @@ export function relationsOf(doc: SectorGraphData, center: number, peerLimit = 8)
     .filter(({ r, i }) => r.field === c.field && i !== center)
     .sort((a, b) => (b.r.mcap ?? -1) - (a.r.mcap ?? -1) || a.r.code.localeCompare(b.r.code));
   const byCode = new Map(doc.rows.map((r, i) => [r.code, i]));
-  const edges = doc.edges
-    .filter((e) => (e.a.market === doc.market && e.a.code === c.code) || (e.b.market === doc.market && e.b.code === c.code))
+  const touching = doc.edges.filter((e) => (e.a.market === doc.market && e.a.code === c.code) || (e.b.market === doc.market && e.b.code === c.code));
+  const supplyMap = new Map<string, SupplyLink>();
+  for (const e of touching) {
+    if (e.kind !== 'SUPPLY_CHAIN' && e.kind !== 'CUSTOMER') continue;
+    // a = 파는 쪽, b = 사는 쪽. 가운데가 b 면 상대는 공급사, a 면 상대는 고객.
+    const centerIsA = e.a.market === doc.market && e.a.code === c.code;
+    const other = centerIsA ? e.b : e.a;
+    const side: SupplyLink['side'] = centerIsA ? 'customer' : 'supplier';
+    const by: SupplyLink['disclosedBy'] = e.disclosed_by === null ? 'other' : (e.disclosed_by === 'a') === centerIsA ? 'center' : 'other';
+    const key = `${side}|${other.market}:${other.code}`;
+    const held = supplyMap.get(key);
+    if (held) {
+      if (held.disclosedBy !== by) held.disclosedBy = 'both';
+      continue;
+    }
+    supplyMap.set(key, {
+      row: other.market === doc.market ? (byCode.get(other.code) ?? null) : null,
+      other,
+      side,
+      disclosedBy: by,
+      provenance: e.provenance,
+      quality: e.quality,
+      period: e.period,
+      basis: e.basis,
+    });
+  }
+  const supply = [...supplyMap.values()].sort((x, y) => (y.row !== null ? (doc.rows[y.row].mcap ?? -1) : -1) - (x.row !== null ? (doc.rows[x.row].mcap ?? -1) : -1) || x.other.code.localeCompare(y.other.code));
+  const edges = touching
+    .filter((e) => e.kind === 'SAME_ISSUER' || e.kind === 'LINKED')
     .map((e) => {
       const other = e.a.market === doc.market && e.a.code === c.code ? e.b : e.a;
       return {
@@ -390,7 +433,7 @@ export function relationsOf(doc: SectorGraphData, center: number, peerLimit = 8)
         row: other.market === doc.market ? (byCode.get(other.code) ?? null) : null,
       };
     });
-  return { center, peers: same.slice(0, peerLimit).map((x) => x.i), peersTotal: same.length, edges };
+  return { center, peers: same.slice(0, peerLimit).map((x) => x.i), peersTotal: same.length, edges, supply };
 }
 
 /** 공급·고객처럼 생산자가 없는 관계선 — 서버 `edge_kinds` 의 상태·사유 그대로. */

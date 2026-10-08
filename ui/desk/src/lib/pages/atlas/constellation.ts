@@ -202,6 +202,9 @@ export function buildWorld(kr: SectorGraphData | null, us: SectorGraphData | nul
   const seenEdges = new Set<string>();
   for (const d of [docs.KR, docs.US]) {
     for (const e of d?.edges ?? []) {
+      // 관계망은 공시·발행사 근거 선만(동일 발행사·연계 자산) — 제3자 언어모델 추출인 공급·고객 선은 흐름 지도 '공급·경쟁 관계' 탭에서만 그린다
+      // (관계망에도 넣을지는 대표님 시안 확인 뒤, b7 2026-10-08).
+      if (e.kind !== 'SAME_ISSUER' && e.kind !== 'LINKED') continue;
       const key = `${e.kind}|${e.a.market}:${e.a.code}|${e.b.market}:${e.b.code}`;
       if (seenEdges.has(key)) continue;
       seenEdges.add(key);

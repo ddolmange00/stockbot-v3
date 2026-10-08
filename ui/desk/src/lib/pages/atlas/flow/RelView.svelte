@@ -60,7 +60,7 @@
     x: number;
     y: number;
     r: number;
-    role: 'center' | 'peer' | 'edge';
+    role: 'center' | 'peer' | 'edge' | 'supplier' | 'customer';
     label: string;
   }
 
@@ -92,9 +92,25 @@
       const t = inMap.length === 1 ? 0.5 : k / (inMap.length - 1);
       out.push({ row: e.row as number, code: r.code, name: r.name, x: W * (0.36 + 0.28 * t), y: H * 0.9, r: radius(r.mcap, false), role: 'edge', label: e.kind === 'SAME_ISSUER' ? '같은 발행사' : '연계 자산' });
     });
+    // 공급사(왼쪽)·고객(오른쪽) — 서버 선(미장 제3자 언어모델 추출), 이 지도에 있는 상대만 원으로. 시총 큰 순 7개까지.
+    for (const side of ['supplier', 'customer'] as const) {
+      const list = rel.supply.filter((s) => s.side === side && s.row !== null).slice(0, 7);
+      const top = Math.max(64, H * 0.3);
+      const bot = H * 0.95;
+      list.forEach((s, k) => {
+        const r = doc.rows[s.row as number];
+        if (out.some((o) => o.code === r.code)) return;
+        const y = list.length === 1 ? (top + bot) / 2 : top + ((bot - top) * k) / (list.length - 1);
+        const by = s.disclosedBy === 'both' ? '양쪽' : s.disclosedBy === 'center' ? '가운데 기업' : '상대';
+        out.push({ row: s.row as number, code: r.code, name: r.name, x: W * (side === 'supplier' ? (narrow ? 0.1 : 0.12) : narrow ? 0.9 : 0.88), y, r: radius(r.mcap, false), role: side, label: `제3자 추출 · ${by} 공시` });
+      });
+    }
     return out;
   });
   const center = $derived(nodes[0] ?? null);
+  const supplierCount = $derived(rel ? rel.supply.filter((s) => s.side === 'supplier').length : 0);
+  const customerCount = $derived(rel ? rel.supply.filter((s) => s.side === 'customer').length : 0);
+  const offMapSupply = $derived(rel ? rel.supply.filter((s) => s.row === null) : []);
   const outside = $derived(rel ? rel.edges.filter((e) => e.row === null) : []);
 
   let picked = $state<string | null>(null);
@@ -114,6 +130,16 @@
     flowState.relCenter = code;
     picked = null;
     onpeek(code);
+  }
+
+  /** 옆 열(공급사·고객) ↔ 가운데 — 가로로 나가는 곡선, 공급사 → 가운데 → 고객 방향. */
+  function side(n: RNode, c: RNode): string {
+    const fromLeft = n.x < c.x;
+    const [p, q] = fromLeft ? [n, c] : [c, n];
+    const x1 = p.x + p.r + 2;
+    const x2 = q.x - q.r - 3;
+    const mx = (x1 + x2) / 2;
+    return `M${x1.toFixed(1)} ${p.y.toFixed(1)}C${mx.toFixed(1)} ${p.y.toFixed(1)} ${mx.toFixed(1)} ${q.y.toFixed(1)} ${x2.toFixed(1)} ${q.y.toFixed(1)}`;
   }
 
   function curve(a: RNode, b: RNode): string {
@@ -142,13 +168,14 @@
     {:else}
       <svg width={W} height={H} viewBox="0 0 {W} {H}" role="img" aria-label="{center.name} 관계">
         <g class="cols">
-          <text x={W * (narrow ? 0.12 : 0.1)} y="16" class="ct">공급사</text>
-          <text x={W * (narrow ? 0.88 : 0.9)} y="16" class="ct">고객</text>
+          <text x={W * (narrow ? 0.12 : 0.1)} y="16" class="ct">공급사 {supplierCount}</text>
+          <text x={W * (narrow ? 0.88 : 0.9)} y="16" class="ct">고객 {customerCount}</text>
+          {#if supplierCount || customerCount}<text x={W * 0.1} y="31" class="cs">점선 = 제3자 언어모델 추출</text><text x={W * 0.9} y="31" class="cs">(10-K · 표시 전용)</text>{/if}
           <text x={W * 0.5} y="16" class="ct">같은 분야 {rel.peersTotal}{rel.peersTotal > rel.peers.length ? ` 중 시총 상위 ${rel.peers.length}` : ''} · 값 = {window}세션 분야 대비</text>
           <text x={W * 0.5} y={H - 2} class="cs">같은 발행사·연계 자산 {rel.edges.length}</text>
         </g>
         {#each nodes.slice(1) as n (n.code)}
-          <path class="edge" class:peer={n.role === 'peer'} class:hot={picked === n.code} d={curve(n, center)} />
+          <path class="edge" class:peer={n.role === 'peer'} class:third={n.role === 'supplier' || n.role === 'customer'} class:hot={picked === n.code} d={n.role === 'supplier' || n.role === 'customer' ? side(n, center) : curve(n, center)} />
         {/each}
         {#each nodes as n (n.code)}
           {@const v = vs(n.row)}
@@ -162,19 +189,23 @@
           </g>
         {/each}
       </svg>
-      <div class="gapcol left">
-        <p>공급사 없음</p>
-        <small>{supply?.reason ?? '공급 관계 생산자 상태 모름'}</small>
-      </div>
-      <div class="gapcol right">
-        <p>고객 없음</p>
-        <small>{customer?.reason ?? '주요 고객 생산자 상태 모름'}</small>
-      </div>
+      {#if supplierCount === 0}
+        <div class="gapcol left">
+          <p>공급사 없음</p>
+          <small>{supply?.reason ?? '이 종목을 산다고 밝힌 공급 관계가 없음(제3자 추출 원천 기준)'}</small>
+        </div>
+      {/if}
+      {#if customerCount === 0}
+        <div class="gapcol right">
+          <p>고객 없음</p>
+          <small>{customer?.reason ?? '이 종목에 판다고 밝힌 고객 관계가 없음(제3자 추출 원천 기준)'}</small>
+        </div>
+      {/if}
       {#if pickedNode}
         <div class="card">
           <h4>{pickedNode.name} <span class="mono">{pickedNode.code}</span></h4>
           <p>
-            {pickedNode.role === 'center' ? '가운데 기업' : pickedNode.label} · {doc.fields[doc.rows[pickedNode.row].field]?.name ?? ''} 대비 {window}세션
+            {pickedNode.role === 'center' ? '가운데 기업' : pickedNode.role === 'supplier' ? `${doc.rows[centerRow ?? 0].name}의 공급사 · ${pickedNode.label}` : pickedNode.role === 'customer' ? `${doc.rows[centerRow ?? 0].name}의 고객 · ${pickedNode.label}` : pickedNode.label || '같은 분야'} · {doc.fields[doc.rows[pickedNode.row].field]?.name ?? ''} 대비 {window}세션
             <span class="tnum tone-t-{tone(vs(pickedNode.row))}">{pctText(vs(pickedNode.row), '%p') ?? '값 없음'}</span> · 시총 {mcapText(doc.rows[pickedNode.row].mcap, doc.mcap_unit) ?? '없음'}
           </p>
           <div class="acts">
@@ -184,8 +215,8 @@
           </div>
         </div>
       {/if}
-      {#if outside.length}
-        <p class="outside">이 지도 밖 연결: {outside.map((e) => `${e.other.market} ${e.other.name ?? e.other.code}(${e.kind === 'SAME_ISSUER' ? '같은 발행사' : '연계'})`).join(' · ')}</p>
+      {#if outside.length || offMapSupply.length}
+        <p class="outside">이 지도 밖 연결: {[...outside.map((e) => `${e.other.market} ${e.other.name ?? e.other.code}(${e.kind === 'SAME_ISSUER' ? '같은 발행사' : '연계'})`), ...offMapSupply.slice(0, 6).map((s) => `${s.other.name ?? s.other.code}(${s.side === 'supplier' ? '공급사' : '고객'}·제3자 추출)`)].join(' · ')}{offMapSupply.length > 6 ? ` 외 ${offMapSupply.length - 6}` : ''}</p>
       {/if}
     {/if}
   </div>
@@ -287,6 +318,11 @@
     fill: none;
     stroke: var(--line2);
     stroke-width: 1.3;
+  }
+
+  .edge.third {
+    stroke: var(--ink3);
+    stroke-dasharray: 5 4;
   }
 
   .edge.peer {

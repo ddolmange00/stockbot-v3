@@ -1584,13 +1584,29 @@ export interface GraphField {
   rs: GraphGroupRs[];
 }
 
+/** 종목 ↔ 종목 선 종류 — 공급·고객은 레이크 relations(미장 Sampoq, 제3자 언어모델 추출)의 투영(§21.1, 2026-10-08). */
+export const GRAPH_EDGE_KINDS = ['SAME_ISSUER', 'LINKED', 'SUPPLY_CHAIN', 'CUSTOMER'] as const;
+export type GraphEdgeKind = (typeof GRAPH_EDGE_KINDS)[number];
+
 export interface GraphEdge {
-  kind: 'SAME_ISSUER' | 'LINKED';
+  kind: GraphEdgeKind;
+  /** 공급·고객이면 a = 파는 쪽, b = 사는 쪽. */
   a: { market: AtlasMarket; code: string; name: string | null };
   b: { market: AtlasMarket; code: string; name: string | null };
   basis: string | null;
   evidence_url: string | null;
   review_state: string | null;
+  /** 공급·고객만 — 밝힌 쪽(a·b). 옛 응답·다른 종류는 null. */
+  disclosed_by: 'a' | 'b' | null;
+  /** 공급·고객만 — `THIRD_PARTY_EXTRACTION`(표시 전용). */
+  provenance: string | null;
+  /** 원천 행 품질(`DEGRADED` 등). */
+  quality: string | null;
+  source_id: string | null;
+  /** 주장의 기간(이 원천은 10-K 제출일). */
+  period: string | null;
+  filing_id: string | null;
+  available_at: string | null;
 }
 
 export interface SectorGraphData {
@@ -1817,12 +1833,19 @@ function parseSectorGraphData(raw: unknown, p: string): SectorGraphData {
     edges: list(has(o, 'edges', p), `${p}.edges`, (v, q): GraphEdge => {
       const e = obj(v, q);
       return {
-        kind: oneOf(has(e, 'kind', q), `${q}.kind`, ['SAME_ISSUER', 'LINKED'] as const),
+        kind: oneOf(has(e, 'kind', q), `${q}.kind`, GRAPH_EDGE_KINDS),
         a: end(has(e, 'a', q), `${q}.a`),
         b: end(has(e, 'b', q), `${q}.b`),
         basis: strOrNull(has(e, 'basis', q), `${q}.basis`),
         evidence_url: httpsOrNull(has(e, 'evidence_url', q), `${q}.evidence_url`),
         review_state: strOrNull(has(e, 'review_state', q), `${q}.review_state`),
+        disclosed_by: opt(e, 'disclosed_by') == null ? null : oneOf(opt(e, 'disclosed_by'), `${q}.disclosed_by`, ['a', 'b'] as const),
+        provenance: strOrNull(opt(e, 'provenance'), `${q}.provenance`),
+        quality: strOrNull(opt(e, 'quality'), `${q}.quality`),
+        source_id: strOrNull(opt(e, 'source_id'), `${q}.source_id`),
+        period: strOrNull(opt(e, 'period'), `${q}.period`),
+        filing_id: strOrNull(opt(e, 'filing_id'), `${q}.filing_id`),
+        available_at: strOrNull(opt(e, 'available_at'), `${q}.available_at`),
       };
     }),
     edge_kinds: list(has(o, 'edge_kinds', p), `${p}.edge_kinds`, parseEdgeKind),
