@@ -1213,13 +1213,119 @@ fn assert_restores(out: &Path, trial: &TrialOutcome) {
 /// the same ticks against one capital view — the second against what the
 /// first reserved. Each leader's outcome is on record, the books balance
 /// across the lots, and the run restores to the same hashes. (Two full
-/// positions take 40 % of the account: capital does not bind here.)
+/// positions take 40 % of the account: capital does not bind here — see the
+/// six-leader case.)
 #[test]
 #[ignore = "a simulated trade day at execd's 5 s step: the release gate runs it (module doc)"]
 fn two_leaders_compete_for_one_accounts_capital_and_the_books_balance() {
     let leaders = [0, 12];
     let (_world, out, trial, detail) = leaders_run(&leaders);
     assert_outcomes_on_record(&out, &leaders, &detail);
+    assert_books_balance(&out, &detail);
+    assert_restores(&out, &trial);
+}
+
+/// Six leaders break out together under one KR account (S04 1.1.0, the
+/// falling tape). Under `PlanPolicy::v1` each full position is about a fifth
+/// of the account, so every starter and second rung fits and the cash binds
+/// on the third rungs: management holds them `CASH_SHORT` — no intent, so
+/// nothing reserved — and each hold management records leaves its durable
+/// reason in `manage_hold_record` (generation 19) with the amounts it
+/// compared: a row for every hold the tick reported, none of them lost.
+///
+/// When the price falls through the stop at minute 120 it fills the resting
+/// second rung in the same step the runner plans the protective exit on the
+/// pre-fill lot; execd refuses that exit `STALE_POSITION_REVISION` and the
+/// runner issues it again at its next tick (5 s later), on the post-fill
+/// revision, with no new price — not at the next print a minute later. The
+/// books balance across every lot and the run restores to the same hashes.
+#[test]
+#[ignore = "a simulated trade day at execd's 5 s step: the release gate runs it (module doc)"]
+fn six_leaders_hold_the_rungs_the_cash_cannot_carry_and_exit_on_the_next_tick() {
+    let leaders = [0, 4, 8, 12, 16, 20];
+    let (_world, out, trial, detail) = leaders_run(&leaders);
+    assert_outcomes_on_record(&out, &leaders, &detail);
+    let runtime = out.join("state/runtime.sqlite");
+    let execution = out.join("state/execution.sqlite");
+
+    // The held rungs: durable, with machine-readable amounts.
+    let holds = rows(
+        &runtime,
+        "SELECT position_id || ' ' || json_extract(detail_json, '$.leg') || ' ' \
+         || json_extract(detail_json, '$.intent_id') || ' ' \
+         || json_extract(detail_json, '$.amounts.needed') || ' ' \
+         || json_extract(detail_json, '$.amounts.free') || ' ' \
+         || json_extract(detail_json, '$.currency') \
+         FROM manage_hold_record WHERE cause = 'LADDER_LEG' AND reason = 'CASH_SHORT'",
+    );
+    assert!(!holds.is_empty(), "the cash binds on a rung: {detail}");
+    let intents = rows(&execution, "SELECT intent_id FROM execution_intents");
+    for hold in &holds {
+        let fields: Vec<&str> = hold.split(' ').collect();
+        let [position, leg, intent, needed, free, currency] = fields.as_slice() else {
+            panic!("a CASH_SHORT row states its leg, intent and amounts: {hold}")
+        };
+        let (needed, free): (i64, i64) =
+            (needed.parse().expect("needed"), free.parse().expect("free"));
+        assert!(needed > free && *currency == "KRW", "{hold}");
+        assert!(
+            !intents.iter().any(|id| id == intent),
+            "a held leg registered no intent: {hold}"
+        );
+        assert!(
+            position.contains(":lot:") && leg.starts_with("leg"),
+            "{hold}"
+        );
+    }
+    let ticks = std::fs::read_to_string(out.join("ticks.jsonl")).unwrap_or_default();
+    assert_eq!(
+        holds.len(),
+        ticks.matches("cause: LadderLeg, reason: CashShort").count(),
+        "every CASH_SHORT hold the ticks reported is on record"
+    );
+
+    // The first leader's protective exit: refused on the stale revision at
+    // the fall, issued again at the next tick, filled.
+    let leader = KR.leader();
+    let exits = rows(
+        &execution,
+        &format!(
+            "SELECT i.intent_id || ' ' || o.state FROM execution_intents i \
+             JOIN orders o ON o.intent_id = i.intent_id \
+             WHERE i.intent_id LIKE '%{leader}%PROTECTIVE_STOP%' ORDER BY i.intent_id"
+        ),
+    );
+    let at_of = |row: &str| -> i64 {
+        row.split(' ')
+            .next()
+            .and_then(|id| id.rsplit(':').next())
+            .and_then(|ns| ns.parse().ok())
+            .expect("an exit intent ends with its decision instant")
+    };
+    let [refused, filled] = exits.as_slice() else {
+        panic!("one refused exit and its re-issue: {exits:#?}\n{detail}")
+    };
+    assert!(refused.ends_with(" REJECTED"), "{exits:#?}");
+    assert!(filled.ends_with(" FILLED"), "{exits:#?}");
+    assert_eq!(
+        at_of(filled) - at_of(refused),
+        5 * NS,
+        "re-issued at the next tick, not at the next print: {exits:#?}"
+    );
+    let refusal = rows(
+        &execution,
+        &format!(
+            "SELECT event_json FROM execution_events WHERE intent_id = '{}'",
+            refused.split(' ').next().expect("an id")
+        ),
+    );
+    assert!(
+        refusal
+            .iter()
+            .any(|event| event.contains("STALE_POSITION_REVISION")),
+        "{refusal:#?}"
+    );
+
     assert_books_balance(&out, &detail);
     assert_restores(&out, &trial);
 }
