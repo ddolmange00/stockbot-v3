@@ -28,6 +28,7 @@ import {
   type FieldRequest,
   type RelationsRequest,
 } from './atlas';
+import { parseRotation, rotationPath, type RotationRequest } from './atlasRotation';
 import { parseMarketContext } from './market_context';
 import { parseMarketSession } from './marketSession';
 import { parseRuntimeAccount, parseRuntimeAuto, parseRuntimeDetail, parseRuntimeHealth, runtimePath, type RuntimeRequest } from './runtime';
@@ -87,6 +88,7 @@ import {
   type ReportOutcome,
   type RelationsOutcome,
   type FieldOutcome,
+  type RotationOutcome,
   type ReportRequest,
   type RuntimeOutcome,
   type InstrumentOutcome,
@@ -909,6 +911,30 @@ async function field(id: number, req: FieldRequest): Promise<void> {
   else if (got.kind === 'error') reply({ kind: 'error', error: got.error });
 }
 
+/** §21.3 부모 대비 상대 추세 회전 — 주제가 아니라 한 번 조회(서버 메모리에서 만든다). */
+async function rotation(id: number, req: RotationRequest): Promise<void> {
+  const path = rotationPath(req);
+  const reply = (outcome: RotationOutcome) => scope.postMessage({ t: 'rotation', id, outcome });
+  if (fixture !== null) {
+    const f = await loadFixtures();
+    const golden = f.fixtureRotation(req);
+    if (golden === null) {
+      reply({ kind: 'error', error: { kind: 'not_found', status: null, message: `${FIXTURE_NO_GOLDEN} — ${f.FIXTURE_ROTATION_SCOPE}`, path, retrying: false } });
+      return;
+    }
+    try {
+      reply({ kind: 'ready', env: parseRotation(structuredClone(golden)) });
+    } catch (e) {
+      const message = e instanceof ContractError ? `계약 불일치 — ${e.message}` : errorText(e);
+      reply({ kind: 'error', error: { kind: 'contract', status: null, message, path, retrying: false } });
+    }
+    return;
+  }
+  const got = await fetchOnce(path, parseRotation, null);
+  if (got.kind === 'ready') reply({ kind: 'ready', env: got.value });
+  else if (got.kind === 'error') reply({ kind: 'error', error: got.error });
+}
+
 // ─────────────────────────────── 검색 ───────────────────────────────
 
 let searchCtrl: AbortController | null = null;
@@ -1005,6 +1031,9 @@ scope.addEventListener('message', (event) => {
       break;
     case 'field':
       void field(m.id, m.req);
+      break;
+    case 'rotation':
+      void rotation(m.id, m.req);
       break;
     case 'warm-dictionary':
       warmDictionary();

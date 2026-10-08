@@ -27,6 +27,8 @@ export interface SceneItem {
   spans: number;
   /** 묶음 단계에서 이름 아래 둘째 줄(시총 글자 등). */
   packSub: string;
+  /** 지나온 자리(오래된 순, 마지막 = 지금 자리 앞 세션) — null 은 그 세션 값 없음(선을 끊는다). 회전 보기만. */
+  tail?: ({ x: number; y: number } | null)[];
 }
 
 export interface Scene {
@@ -37,6 +39,10 @@ export interface Scene {
   /** 사분면 이름·뜻(부호 정의) — 오른쪽 위부터 시계 방향: 선도·약화·침체·개선. */
   quads: { lead: [string, string]; weak: [string, string]; lag: [string, string]; impr: [string, string] };
   axisNames: { x: string; y: string };
+  /** 고정 범위 — 재생 중 축이 흔들리지 않게(회전 보기 = 공개 구간 전체 값으로 정한다). 없으면 항목 값으로. */
+  dom?: { x0: number; x1: number; y0: number; y1: number };
+  /** 축 글자의 기준(회전 보기 = 100: 눈금이 99·100·101 로 읽힌다). 없으면 0(부호 붙은 %p). */
+  axisBase?: number;
 }
 
 type Dom = { x0: number; x1: number; y0: number; y1: number };
@@ -268,7 +274,7 @@ export class FlowEngine {
   }
 
   private makeLayer(scene: Scene): Layer {
-    const L: Layer = { scene, dom: domainOf(scene.items), axesA: 1, cam: null, nodes: [] };
+    const L: Layer = { scene, dom: scene.dom ?? domainOf(scene.items), axesA: 1, cam: null, nodes: [] };
     L.nodes = scene.items.map((it) => ({ it, x: 0, y: 0, r: 0, a: 1, ov: false, tx: 0, ty: 0, tr: 0, x0: 0, y0: 0, r0: 0, px: 0, py: 0, pr: 0, inten: 0, col: [0, 0, 0], cx: 0, cy: 0 }));
     this.layout(L);
     return L;
@@ -662,6 +668,7 @@ export class FlowEngine {
     const tr = this.trans;
     if (this.old && !tr?.oldOnTop) this.withCam(this.old, () => this.drawBubbles(this.old as Layer));
     if (tr?.big) this.drawBig(tr.big);
+    if (this.cur && !tr) this.drawTails(this.cur);
     if (this.cur) this.withCam(this.cur, () => this.drawBubbles(this.cur as Layer));
     if (this.old && tr?.oldOnTop) this.withCam(this.old, () => this.drawBubbles(this.old as Layer));
     tr?.overlay?.();
@@ -689,7 +696,13 @@ export class FlowEngine {
     c.lineWidth = 1;
     c.font = `500 11px ${this.fonts.mono}`;
     c.fillStyle = rgba(pal.ink3, 1);
-    const tick = (v: number) => (Math.abs(v) < 1e-9 ? '0' : `${v > 0 ? '+' : '−'}${Math.abs(v).toLocaleString('ko-KR', { maximumFractionDigits: 1 })}`);
+    const base = L.scene.axisBase ?? 0;
+    const tick = (v: number) =>
+      base !== 0
+        ? (base + v).toLocaleString('ko-KR', { maximumFractionDigits: 2 })
+        : Math.abs(v) < 1e-9
+          ? '0'
+          : `${v > 0 ? '+' : '−'}${Math.abs(v).toLocaleString('ko-KR', { maximumFractionDigits: 1 })}`;
     const xs = niceStep((L.dom.x1 - L.dom.x0) / 7);
     c.textAlign = 'center';
     c.textBaseline = 'top';
@@ -791,6 +804,51 @@ export class FlowEngine {
     c.lineWidth = 1.25;
     c.strokeStyle = rgba(d.col, d.a);
     c.stroke();
+  }
+
+  /** 꼬리 — 지나온 자리를 옅은 선(머리 쪽이 진하고 굵게)으로, 5세션마다 작은 마디. 값 없는 세션에서 끊는다. */
+  private drawTails(L: Layer): void {
+    const c = this.ctx;
+    const focus = this.hov ?? this.sel;
+    const lim = (v: number, lo: number, hi: number) => Math.max(lo + (hi - lo) * 0.015, Math.min(hi - (hi - lo) * 0.015, v));
+    c.save();
+    c.lineCap = 'round';
+    for (const n of L.nodes) {
+      const tail = n.it.tail;
+      if (!tail || tail.length < 1 || n.a <= 0.01) continue;
+      const isF = n.it.key === focus;
+      const dim = focus && !isF ? 0.32 : 1;
+      const col = isF ? n.col : this.pal.ink3;
+      const pts = [
+        ...tail.map((p) => (p ? { x: this.X(L, lim(p.x, L.dom.x0, L.dom.x1)), y: this.Y(L, lim(p.y, L.dom.y0, L.dom.y1)) } : null)),
+        { x: n.x, y: n.y },
+      ];
+      const m = pts.length - 1;
+      for (let j = 1; j <= m; j++) {
+        const a = pts[j - 1];
+        const b = pts[j];
+        if (!a || !b) continue;
+        const f = j / m;
+        c.strokeStyle = rgba(col, (0.08 + 0.62 * f * f) * n.a * dim);
+        c.lineWidth = 0.8 + (isF ? 2.6 : 1.8) * f;
+        c.beginPath();
+        c.moveTo(a.x, a.y);
+        c.lineTo(b.x, b.y);
+        c.stroke();
+      }
+      c.fillStyle = rgba(this.pal.bg, n.a * dim);
+      c.strokeStyle = rgba(col, 0.75 * n.a * dim);
+      c.lineWidth = 1;
+      for (let back = 5; back < m; back += 5) {
+        const q = pts[m - back];
+        if (!q) continue;
+        c.beginPath();
+        c.arc(q.x, q.y, isF ? 2.6 : 2, 0, Math.PI * 2);
+        c.fill();
+        c.stroke();
+      }
+    }
+    c.restore();
   }
 
   private drawBubbles(L: Layer): void {
@@ -975,7 +1033,8 @@ export class FlowEngine {
       c.textBaseline = 'middle';
       c.fillText(txt, rx + w / 2, y + 0.5);
     };
-    const fmt = (v: number) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toFixed(2)}`;
+    const base = L.scene.axisBase ?? 0;
+    const fmt = (v: number) => (base !== 0 ? (base + v).toFixed(2) : `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toFixed(2)}`);
     pill(fmt(n.it.x), n.x, P.b + 14, true);
     pill(fmt(n.it.y), P.l - 4, n.y, false);
     c.restore();

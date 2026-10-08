@@ -18,7 +18,7 @@
   import { pctText } from '../graph';
   import { atlasSelection } from '../selection.svelte';
   import { botLine, connected, groupLabel, mcapText } from '../view';
-  import { coords, decomposition, pathOfRow, quadrantOf, quadrantWords, shareText, valueAt, type FlowItem, type FlowPath, type LevelView } from './model';
+  import { axisWords, coordBlank, coords, coordText, decomposition, pathOfRow, quadrantAt, quadrantWords, shareText, streakAt, type Axes, type FlowItem, type FlowPath, type LevelView } from './model';
 
   let {
     doc,
@@ -35,7 +35,7 @@
     map: MarketMapData | null;
     path: FlowPath;
     view: LevelView;
-    axes: { long: number; short: number };
+    axes: Axes;
     window: number;
     sel: FlowItem | null;
     peek: string | null;
@@ -43,6 +43,27 @@
   } = $props();
 
   const WORD: Record<AtlasMarket, string> = { KR: '국장', US: '미장' };
+
+  /** 상대선 그림 — 서버 rel 배열을 그대로 잇는다(빈 날은 끊는다). */
+  function relLine(rel: readonly (number | null)[]): { d: string; lo: number; hi: number; y100: number } | null {
+    const ok = rel.filter((v): v is number => v !== null);
+    if (ok.length < 2) return null;
+    const lo = Math.min(100, ...ok);
+    const hi = Math.max(100, ...ok);
+    const span = hi - lo || 1;
+    const y = (v: number) => 37 - ((v - lo) / span) * 34;
+    let d = '';
+    let pen = false;
+    rel.forEach((v, i) => {
+      if (v === null) {
+        pen = false;
+        return;
+      }
+      d += `${pen ? 'L' : 'M'}${((i / Math.max(1, rel.length - 1)) * 100).toFixed(2)} ${y(v).toFixed(2)}`;
+      pen = true;
+    });
+    return { d, lo, hi, y100: y(100) };
+  }
 
   /** 상세 대상 — 고른 항목 · 다른 보기에서 고른 종목 · 지금 단계의 부모. */
   const target = $derived.by(() => {
@@ -150,22 +171,41 @@
       <h3>지금 위치</h3>
       {#if item}
         {@const c = coords(item, axes)}
-        {@const q = quadrantOf(c.x, c.y)}
+        {@const q = quadrantAt(item, axes)}
+        {@const n = streakAt(item, axes)}
+        {@const words = axisWords(axes)}
         <dl class="facts">
-          <dt>{axes.long}세션 부모 대비</dt><dd class="tnum tone-{tone(c.x)}" use:tip={valueAt(item, axes.long)?.blank ?? null}>{pctText(c.x, '%p') ?? '없음'}</dd>
-          <dt>{axes.short}세션 부모 대비</dt><dd class="tnum tone-{tone(c.y)}" use:tip={valueAt(item, axes.short)?.blank ?? null}>{pctText(c.y, '%p') ?? '없음'}</dd>
+          {#if axes.rot}<dt>시점</dt><dd class="tnum">{axes.rot.dates[Math.round(axes.rot.t)] ?? ''}</dd>{/if}
+          <dt>{words.x}{axes.rot ? '(100 기준)' : ' 부모 대비'}</dt><dd class="tnum tone-{tone(c.x)}" use:tip={coordBlank(item, axes, 'x')}>{coordText(c.x, axes) ?? (coordBlank(item, axes, 'x') ?? '없음')}</dd>
+          <dt>{words.y}{axes.rot ? '(100 기준)' : ' 부모 대비'}</dt><dd class="tnum tone-{tone(c.y)}" use:tip={coordBlank(item, axes, 'y')}>{coordText(c.y, axes) ?? (coordBlank(item, axes, 'y') ?? '없음')}</dd>
           {#each item.windows as w (w.window)}
             {#if w.rank}<dt>{w.window}세션 부모 안 순위</dt><dd class="tnum">{w.rank.rank} / {w.rank.of}</dd>{/if}
           {/each}
           <dt>부모 안 비중</dt>
           <dd>{#if item.shareBp !== null}<span class="tnum">{shareText(item.shareBp)}</span>{:else}<span class="dim">{item.shareBlank ?? '없음'}</span>{/if}</dd>
-          <dt>사분면</dt><dd>{q ? `${quadrantWords(q, axes).name} — ${quadrantWords(q, axes).sub}` : '두 창 값이 다 있어야 정해진다'}</dd>
+          <dt>사분면</dt><dd>{q ? `${quadrantWords(q, axes).name} — ${quadrantWords(q, axes).sub}${n !== null ? ` · ${n}거래일째` : ''}` : axes.rot ? '그 세션 서버 사분면 없음' : '두 창 값이 다 있어야 정해진다'}</dd>
           {#if item.spans.length}<dt>섹터 ETF 로 걸친 섹터</dt><dd>{item.spans.map(sectorName).join(' · ')}</dd>{/if}
         </dl>
       {:else}
         <p class="dim">그래프나 순위에서 고르면 그 대상의 위치가 나온다.</p>
       {/if}
-      <ContractGap field="부모 대비 상대선(120세션)·사분면 체류 일수" reason="상대선·지수 시계열 생산자 없음(plan/UI.md §21.3 A·C)" compact />
+      {#if axes.rot && item?.rot && item.rot.blank === null}
+        {@const line = relLine(item.rot.rel)}
+        {#if line}
+          {@const at = Math.round(axes.rot.t)}
+          <figure class="rel">
+            <figcaption>{view.parent.name} 대비 상대선 <span class="tnum">{axes.rot.dates[0] ?? ''} = 100 → {item.rot.rel[at] !== null && item.rot.rel[at] !== undefined ? item.rot.rel[at]?.toFixed(2) : '값 없음'}</span></figcaption>
+            <svg viewBox="0 0 100 40" preserveAspectRatio="none" aria-hidden="true">
+              <line class="base" x1="0" x2="100" y1={line.y100} y2={line.y100} />
+              <path d={line.d} />
+              <line class="now" x1={(at / Math.max(1, item.rot.rel.length - 1)) * 100} x2={(at / Math.max(1, item.rot.rel.length - 1)) * 100} y1="0" y2="40" />
+            </svg>
+            <p class="dim">서버 rel(자식 ÷ 부모, 첫날 100). 오르면 부모보다 강했다는 뜻이다 · 범위 {line.lo.toFixed(1)}~{line.hi.toFixed(1)}</p>
+          </figure>
+        {/if}
+      {:else}
+        <ContractGap field="부모 대비 상대선(120세션)·사분면 체류 일수" reason={axes.rot ? (item ? (coordBlank(item, axes, 'x') ?? '회전 값 없음') : '고른 대상 없음') : '창 차이 보기 — 상대선·체류 일수는 상대 추세 회전 보기에서(§21.3)'} compact />
+      {/if}
     </div>
 
     {#if row}
@@ -358,6 +398,41 @@
   .note {
     font-size: var(--fs-12);
     color: var(--ink3);
+  }
+
+  .rel {
+    display: grid;
+    gap: 4px;
+    margin-top: 10px;
+  }
+
+  .rel figcaption {
+    font-size: var(--fs-12);
+    color: var(--ink2);
+  }
+
+  .rel svg {
+    width: 100%;
+    height: 56px;
+  }
+
+  .rel path {
+    fill: none;
+    stroke: var(--ink);
+    stroke-width: 1.4;
+    vector-effect: non-scaling-stroke;
+  }
+
+  .rel .base {
+    stroke: var(--line2);
+    stroke-dasharray: 2 3;
+    vector-effect: non-scaling-stroke;
+  }
+
+  .rel .now {
+    stroke: var(--accent);
+    stroke-width: 1;
+    vector-effect: non-scaling-stroke;
   }
 
   .facts {

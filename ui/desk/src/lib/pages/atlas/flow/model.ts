@@ -9,6 +9,8 @@
  * 5세션 창(§21.3 E)은 서버가 싣는 대로(종목 행 `w5`) — 이전 서버면 그 창이 없다.
  */
 import type { AtlasMarket, GraphEdge, GraphGroupRs, GraphRow, SectorGraphData } from '../../../data/atlas';
+import type { RotationData, RotationGap } from '../../../data/atlasRotation';
+import { pctText } from '../graph';
 
 /** 종목 행 `Pair` 의 창 순서(가드가 창 값으로 골라 [20, 60] 으로 담는다 — 5 는 `w5`). */
 export const PAIR_WINDOWS = [20, 60] as const;
@@ -59,6 +61,56 @@ export interface FlowItem {
   count: number | null;
   /** 섹터 ETF 편입으로 걸친 다른 선언 섹터 id(종목만). */
   spans: string[];
+  /** 부모 대비 상대 추세 회전(§21.3, 서버 `ui.rs_rotation.v1` 의 그 자식) — 회전 보기에서만. */
+  rot?: RotSeries | null;
+}
+
+/** 한 자식의 회전 시계열 — 서버 배열 그대로(축 = 공개 구간 세션, 오래된 순). */
+export interface RotSeries {
+  ratio: (number | null)[];
+  momentum: (number | null)[];
+  quadrant: (Quadrant | null)[];
+  rel: (number | null)[];
+  gaps: RotationGap[];
+  /** 서버가 이 자식 전체를 비운 사유. */
+  blank: string | null;
+}
+
+/**
+ * 그림 축의 원천 — 창 보기(x = 긴 창·y = 짧은 창 부모 대비 %p) 또는 회전 보기(x = 상대 추세 − 100, y = 추세 변화 − 100,
+ * `t` = 축 위 시점, 소수면 두 세션 사이를 잇는다 — 재생용 보간일 뿐 새 값이 아니다).
+ */
+export interface Axes {
+  long: number;
+  short: number;
+  rot?: { t: number; dates: string[] } | null;
+}
+
+/** 시점 t 의 값 — 정수면 그 세션 값, 소수면 앞뒤 두 세션이 다 있을 때만 그 사이(재생 그림용). */
+export function seriesAt(s: readonly (number | null)[], t: number): number | null {
+  if (!s.length) return null;
+  const i = Math.max(0, Math.min(s.length - 1, t));
+  const lo = Math.floor(i);
+  const hi = Math.ceil(i);
+  const a = s[lo] ?? null;
+  if (lo === hi) return a;
+  const b = s[hi] ?? null;
+  if (a === null || b === null) return null;
+  return a + (b - a) * (i - lo);
+}
+
+/** 서버 회전 문서를 단계 항목에 붙인다 — 열쇠가 같은 자식만(섹터 id · 분야 id → 분야 번호 · 종목 코드). 없는 항목은 rot = null. */
+export function attachRotation(view: LevelView, doc: SectorGraphData, rot: RotationData): LevelView {
+  const byKey = new Map<string, RotSeries>();
+  for (const c of rot.children) {
+    const series: RotSeries = { ratio: c.ratio, momentum: c.momentum, quadrant: c.quadrant, rel: c.rel, gaps: c.gaps, blank: c.blank_reason };
+    if (c.kind === 'SECTOR') byKey.set(`S:${c.id}`, series);
+    else if (c.kind === 'FIELD') {
+      const i = doc.fields.findIndex((f) => f.id === c.id);
+      if (i >= 0) byKey.set(`F:${i}`, series);
+    } else byKey.set(`I:${c.code ?? c.id}`, series);
+  }
+  return { ...view, items: view.items.map((it) => ({ ...it, rot: byKey.get(it.key) ?? null })) };
 }
 
 export interface LevelView {
@@ -227,9 +279,55 @@ export function valueAt(item: FlowItem, window: number): WindowValue | null {
   return item.windows.find((w) => w.window === window) ?? null;
 }
 
-/** 그림 좌표 — x = 긴 창 부모 대비, y = 짧은 창 부모 대비(둘 다 서버 값, 없으면 null). */
-export function coords(item: FlowItem, axes: { long: number; short: number }): { x: number | null; y: number | null } {
+/** 그림 좌표 — 창 보기 = (긴 창, 짧은 창) 부모 대비 %p · 회전 보기 = (상대 추세 − 100, 추세 변화 − 100) 시점 t. 없으면 null. */
+export function coords(item: FlowItem, axes: Axes): { x: number | null; y: number | null } {
+  if (axes.rot) {
+    if (!item.rot || item.rot.blank !== null) return { x: null, y: null };
+    const r = seriesAt(item.rot.ratio, axes.rot.t);
+    const m = seriesAt(item.rot.momentum, axes.rot.t);
+    return { x: r === null ? null : r - 100, y: m === null ? null : m - 100 };
+  }
   return { x: valueAt(item, axes.long)?.vs ?? null, y: valueAt(item, axes.short)?.vs ?? null };
+}
+
+/** 사분면 — 회전 보기는 서버 코드(그 세션), 창 보기는 두 서버 값의 부호. */
+export function quadrantAt(item: FlowItem, axes: Axes): Quadrant | null {
+  if (axes.rot) return item.rot && item.rot.blank === null ? (item.rot.quadrant[Math.round(axes.rot.t)] ?? null) : null;
+  const { x, y } = coords(item, axes);
+  return quadrantOf(x, y);
+}
+
+/** 그 세션까지 같은 사분면에 머문 세션 수(서버 코드의 연속 길이를 셀 뿐) — 회전 보기만. */
+export function streakAt(item: FlowItem, axes: Axes): number | null {
+  if (!axes.rot || !item.rot || item.rot.blank !== null) return null;
+  const q = item.rot.quadrant;
+  const t = Math.round(axes.rot.t);
+  const at = q[t] ?? null;
+  if (at === null) return null;
+  let n = 0;
+  for (let i = t; i >= 0 && q[i] === at; i--) n++;
+  return n;
+}
+
+/** 축 이름. */
+export function axisWords(axes: Axes): { x: string; y: string } {
+  return axes.rot ? { x: '상대 추세', y: '추세 변화' } : { x: `${axes.long}세션`, y: `${axes.short}세션` };
+}
+
+/** 좌표 값 글자 — 창 보기 %p · 회전 보기 100 기준 지수(둘째 자리). */
+export function coordText(v: number | null, axes: Axes): string | null {
+  if (v === null) return null;
+  return axes.rot ? (100 + v).toFixed(2) : pctText(v, '%p');
+}
+
+/** 좌표 값이 없는 사유. */
+export function coordBlank(item: FlowItem, axes: Axes, which: 'x' | 'y'): string | null {
+  if (axes.rot) {
+    if (!item.rot) return '이 단계 회전 응답에 없는 항목(분야 → 종목은 시총 큰 순만 받음)';
+    if (item.rot.blank !== null) return item.rot.blank;
+    return coords(item, axes)[which] === null ? '그 세션 값 없음(빈 날 · 워밍업 · k 없음)' : null;
+  }
+  return valueAt(item, which === 'x' ? axes.long : axes.short)?.blank ?? null;
 }
 
 export type Quadrant = 'LEAD' | 'WEAK' | 'LAG' | 'IMPR';
@@ -241,7 +339,19 @@ export function quadrantOf(x: number | null, y: number | null): Quadrant | null 
   return y >= 0 ? 'IMPR' : 'LAG';
 }
 
-export function quadrantWords(q: Quadrant, axes: { long: number; short: number }): { name: string; sub: string } {
+export function quadrantWords(q: Quadrant, axes: Axes): { name: string; sub: string } {
+  if (axes.rot) {
+    switch (q) {
+      case 'LEAD':
+        return { name: '선도', sub: '부모보다 강하고 더 강해지는 중' };
+      case 'WEAK':
+        return { name: '약화', sub: '부모보다 강하나 힘이 빠지는 중' };
+      case 'LAG':
+        return { name: '침체', sub: '부모보다 약하고 더 약해지는 중' };
+      case 'IMPR':
+        return { name: '개선', sub: '부모보다 약하나 힘이 붙는 중' };
+    }
+  }
   const L = `${axes.long}세션`;
   const S = `${axes.short}세션`;
   switch (q) {
@@ -259,8 +369,8 @@ export function quadrantWords(q: Quadrant, axes: { long: number; short: number }
 export type SortKey = 'long' | 'short' | 'mcap';
 
 /** 순위 정렬 — 값의 순서일 뿐(값 없음은 뒤, 같으면 이름). */
-export function sortItems(items: readonly FlowItem[], key: SortKey, axes: { long: number; short: number }): FlowItem[] {
-  const v = (it: FlowItem): number | null => (key === 'mcap' ? it.mcap : (valueAt(it, key === 'long' ? axes.long : axes.short)?.vs ?? null));
+export function sortItems(items: readonly FlowItem[], key: SortKey, axes: Axes): FlowItem[] {
+  const v = (it: FlowItem): number | null => (key === 'mcap' ? it.mcap : coords(it, axes)[key === 'long' ? 'x' : 'y']);
   return [...items].sort((a, b) => {
     const va = v(a);
     const vb = v(b);
@@ -279,16 +389,15 @@ export function drawable(view: LevelView, limit: number): { shown: FlowItem[]; h
 }
 
 /** 사분면 개수 + 긴 창 기준 가장 강한·약한 항목(서버 값 정렬). */
-export function summarize(view: LevelView, axes: { long: number; short: number }) {
+export function summarize(view: LevelView, axes: Axes) {
   const counts: Record<Quadrant, number> = { LEAD: 0, WEAK: 0, LAG: 0, IMPR: 0 };
   let unknown = 0;
   for (const it of view.items) {
-    const { x, y } = coords(it, axes);
-    const q = quadrantOf(x, y);
+    const q = quadrantAt(it, axes);
     if (q) counts[q] += 1;
     else unknown += 1;
   }
-  const ranked = sortItems(view.items, 'long', axes).filter((it) => valueAt(it, axes.long)?.vs !== null && valueAt(it, axes.long)?.vs !== undefined);
+  const ranked = sortItems(view.items, 'long', axes).filter((it) => coords(it, axes).x !== null);
   return {
     counts,
     unknown,

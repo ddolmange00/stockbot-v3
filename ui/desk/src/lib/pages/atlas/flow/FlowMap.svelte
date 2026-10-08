@@ -3,12 +3,16 @@
    * 지도·자료실 > 시장 지도 = **흐름 지도**(plan/UI.md §5.7.1 · 2026-10-08 대표님 "지금의 지도 섹터맵을 이거로 대체").
    * 시장 → 섹터 → 분야 → 종목을 내려가며 단계마다 "부모보다 강한가"를 본다. x = 긴 창(60세션) 부모 대비, y = 짧은 창(20세션) 부모 대비,
    * 원 넓이 = 시총, 색 = 고른 창 부모 대비 부호. 모든 값은 `ui.sector_graph.v1`(관계망과 같은 주제)의 서버 값 — 화면은 고르고 놓을 뿐이다.
-   * 꼬리·재생·사분면 체류·지수 시계열·섹터/분야 비중은 §21.3 생산자 뒤(계약 공백으로 자리만). 5세션 창은 서버가 실으면 창 선택에 그대로.
+   * 기본 축 = 상대 추세 회전(§21.3 `ui.rs_rotation.v1`, 단계 들어갈 때 한 번 요청): x = 상대 추세 · y = 추세 변화(100 기준), 꼬리·재생·체류 일수·
+   * 부모 지수 배경은 그 배열 그대로. 회전 값을 못 받거나 NOT_READY 면 창 차이(60·20세션 부모 대비) 보기로 돌아가고 사유를 적는다 — 빈 지도는 없다(4f 2026-10-08).
+   * 묶음 가중이 표시 전용(FIXED_ASOF_CAP)이면 그 표지를 지도에 보인다. 5세션 창은 서버가 실으면 창 선택에 그대로.
    * 옛 시장 지도의 구획은 §5.7.1 표대로 모두 옮겼다(요약 수치·출처·검색·선택 종목 패널·연결 기준·형식 결함·러너 원천).
    */
-  import { demandTopics, desk } from '../../../data/client.svelte';
+  import { demandTopics, desk, requestRotation } from '../../../data/client.svelte';
   import type { AtlasMarket, MarketMapData, SectorGraphData } from '../../../data/atlas';
-  import type { AtlasTopicId } from '../../../data/protocol';
+  import type { RotationData, RotationRequest } from '../../../data/atlasRotation';
+  import { describeError, type AtlasTopicId, type RotationOutcome } from '../../../data/protocol';
+  import { reducedMotion } from '../../../shell/motion';
   import { kstStamp } from '../../../format';
   import { say } from '../../../glossary';
   import { analysisPath } from '../../../nav';
@@ -28,15 +32,21 @@
   import FlowCanvas from './FlowCanvas.svelte';
   import Ladder from './Ladder.svelte';
   import {
+    attachRotation,
     axisWindows,
+    axisWords,
     bridgeRows,
+    coordBlank,
     coords,
+    coordText,
+    quadrantAt,
+    streakAt,
+    type Axes,
     decomposition,
     findRows,
     levelView,
     pathOfName,
     pathOfRow,
-    quadrantOf,
     quadrantWords,
     ROOT,
     shareText,
@@ -48,7 +58,7 @@
     type FlowPath,
   } from './model';
   import RelView from './RelView.svelte';
-  import { sceneOf } from './scene';
+  import { DRAW_LIMIT, sceneOf, type SceneBuild } from './scene';
   import { flowState, type FlowView } from './state.svelte';
 
   const MARKETS = [
@@ -109,10 +119,105 @@
   });
 
   const path = $derived<FlowPath>(doc ? validPath(doc, flowState.path) : ROOT);
-  const axes = $derived(doc ? axisWindows(doc) : { long: 60, short: 20 });
+  const axesW = $derived(doc ? axisWindows(doc) : { long: 60, short: 20 });
   const windows = $derived(doc ? windowsOf(doc) : [20, 60]);
-  const win = $derived(windows.includes(flowState.window) ? flowState.window : axes.short);
-  const view = $derived(doc ? levelView(doc, path) : null);
+  const win = $derived(windows.includes(flowState.window) ? flowState.window : axesW.short);
+  const viewW = $derived(doc ? levelView(doc, path) : null);
+
+  // ── 상대 추세 회전(§21.3) — 단계마다 한 번 요청, 기준일이 바뀌면 다시 ──
+  const rotReq = $derived.by((): RotationRequest | null => {
+    if (!doc) return null;
+    const parent: RotationRequest['parent'] =
+      path.field !== null && doc.fields[path.field] ? { kind: 'FIELD', id: doc.fields[path.field].id } : path.sector !== null ? { kind: 'SECTOR', id: path.sector } : { kind: 'MARKET' };
+    return { market: doc.market, parent, limit: DRAW_LIMIT };
+  });
+  const rotKey = $derived(rotReq && doc ? `${rotReq.market}|${doc.as_of ?? ''}|${rotReq.parent.kind}:${'id' in rotReq.parent ? rotReq.parent.id : ''}` : null);
+  let rotCache = $state<Record<string, RotationOutcome | 'pending'>>({});
+  $effect(() => {
+    if (flowState.basis !== 'rotation' || !rotReq || !rotKey || rotCache[rotKey]) return;
+    const key = rotKey;
+    rotCache = { ...rotCache, [key]: 'pending' };
+    void requestRotation(rotReq).then((o) => (rotCache = { ...rotCache, [key]: o }));
+  });
+  const rotOutcome = $derived(rotKey ? rotCache[rotKey] : undefined);
+  const rotPending = $derived(flowState.basis === 'rotation' && (rotOutcome === undefined || rotOutcome === 'pending'));
+  const rot = $derived<RotationData | null>(rotOutcome && rotOutcome !== 'pending' && rotOutcome.kind === 'ready' && rotOutcome.env.data.status === 'READY' ? rotOutcome.env.data : null);
+  /** 회전을 보이지 못한 사유(창 보기로 돌아감). */
+  const rotFail = $derived.by((): string | null => {
+    if (flowState.basis !== 'rotation' || !rotOutcome || rotOutcome === 'pending') return null;
+    if (rotOutcome.kind === 'error') return describeError(rotOutcome.error);
+    return rotOutcome.env.data.status === 'READY' ? null : (rotOutcome.env.data.blank_reason ?? '회전 문서가 NOT_READY');
+  });
+  const useRot = $derived(flowState.basis === 'rotation' && rot !== null);
+  const last = $derived(rot ? rot.axis.length - 1 : 0);
+  /** 재생 중 소수 시점(그림) · 그 반올림(목록·요약·말풍선 — 세션이 바뀔 때만 다시 그린다). */
+  const tDraw = $derived(Math.max(0, Math.min(last, flowState.t ?? last)));
+  const tInt = $derived(Math.round(tDraw));
+  const axes = $derived<Axes>(useRot && rot ? { ...axesW, rot: { t: tInt, dates: rot.axis } } : axesW);
+  const axesDraw = $derived<Axes>(useRot && rot ? { ...axesW, rot: { t: tDraw, dates: rot.axis } } : axesW);
+  const view = $derived(viewW && doc && useRot && rot ? attachRotation(viewW, doc, rot) : viewW);
+
+  // 재생 — 공개 구간을 초당 12세션으로(모션 줄이기면 단추 대신 끌기만).
+  let playing = $state(false);
+  let raf = 0;
+  function stopPlay(): void {
+    playing = false;
+    cancelAnimationFrame(raf);
+    raf = 0;
+    if (flowState.t !== null) flowState.t = Math.round(flowState.t);
+  }
+  function togglePlay(): void {
+    if (playing) {
+      stopPlay();
+      return;
+    }
+    if (tInt >= last) flowState.t = 0;
+    playing = true;
+    let prev = 0;
+    const step = (now: number) => {
+      const dt = prev ? Math.min(0.05, (now - prev) / 1000) : 0;
+      prev = now;
+      const next = (flowState.t ?? last) + dt * 12;
+      if (next >= last) {
+        flowState.t = null;
+        stopPlay();
+        return;
+      }
+      flowState.t = next;
+      raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+  }
+  $effect(() => () => cancelAnimationFrame(raf));
+  const tailOptions = [
+    { id: '0', label: '없음' },
+    { id: '10', label: '2주' },
+    { id: '20', label: '4주' },
+    { id: '40', label: '8주' },
+  ];
+  /** 시간 축 배경 = 부모 지수(서버 `parent_level`) — 끌기 막대 뒤 선. */
+  const parentLine = $derived.by(() => {
+    if (!rot) return null;
+    const vs = rot.parent_level;
+    const ok = vs.filter((v): v is number => v !== null);
+    if (ok.length < 2) return null;
+    const lo = Math.min(...ok);
+    const hi = Math.max(...ok);
+    const span = hi - lo || 1;
+    let d = '';
+    let pen = false;
+    vs.forEach((v, i) => {
+      if (v === null) {
+        pen = false;
+        return;
+      }
+      const x = (i / Math.max(1, vs.length - 1)) * 100;
+      const y = 26 - ((v - lo) / span) * 22;
+      d += `${pen ? 'L' : 'M'}${x.toFixed(2)} ${y.toFixed(2)}`;
+      pen = true;
+    });
+    return { d, lo, hi };
+  });
 
   // 봇이 지금 다루는 종목(열린 후보·보유) — 시장 지도 `bot_states` 그대로. 배포 유니버스(거의 전 종목)는 표지에서 뺀다(아래 상세에는 그대로).
   const botCodes = $derived.by(() => {
@@ -126,7 +231,7 @@
     return s;
   });
 
-  const build = $derived(view && doc ? sceneOf(view, axes, win, doc.mcap_unit, botCodes) : null);
+  const build = $derived(view && doc ? sceneOf(view, axesDraw, win, doc.mcap_unit, botCodes, useRot ? flowState.tail : 0) : null);
   const sorted = $derived(view ? sortItems(view.items, flowState.sort, axes) : []);
   const order = $derived(sorted.filter((it) => build?.scene.items.some((s) => s.key === it.key)).map((it) => it.key));
   const summary = $derived(view ? summarize(view, axes) : null);
@@ -135,6 +240,8 @@
   // 전환 요청 — 단계가 바뀔 때만(seq). 값이 새로 오면 그대로 바꾼다.
   let motion = $state<{ how: 'in' | 'out' | 'morph' | 'none'; key: string | null; seq: number }>({ how: 'in', key: null, seq: 0 });
   function go(next: FlowPath, sel: string | null, how: 'in' | 'out' | 'morph' | 'none', key: string | null = null): void {
+    stopPlay();
+    flowState.t = null;
     flowState.path = next;
     flowState.sel = sel;
     motion = { how, key, seq: motion.seq + 1 };
@@ -209,22 +316,36 @@
 
   const selItem = $derived(view && flowState.sel ? (view.items.find((x) => x.key === flowState.sel) ?? null) : null);
 
+  // 새 단계의 회전 응답을 기다리는 동안은 앞 장면을 든다(전환이 창 값으로 시작했다가 튀지 않게) — 응답(또는 실패)이 오면 그때 바꾼다.
+  let held: { build: SceneBuild; motion: typeof motion } | null = null;
+  const display = $derived.by(() => {
+    if (!build) return held;
+    if (rotPending && held) return held;
+    held = { build, motion };
+    return held;
+  });
+
   function tipFor(key: string) {
     if (!view || !doc) return null;
     const it = view.items.find((x) => x.key === key);
     if (!it) return null;
     const { x, y } = coords(it, axes);
-    const q = quadrantOf(x, y);
+    const q = quadrantAt(it, axes);
     const tone = (v: number | null) => (v === null ? 'muted' : v > 0.0049 ? 'up' : v < -0.0049 ? 'down' : '');
+    const words = axisWords(axes);
     const lines: [string, string, string?][] = [];
-    lines.push([`${axes.long}세션 ${view.parent.name} 대비`, pctText(x, '%p') ?? (valueAt(it, axes.long)?.blank ?? '값 없음'), tone(x)]);
-    lines.push([`${axes.short}세션 ${view.parent.name} 대비`, pctText(y, '%p') ?? (valueAt(it, axes.short)?.blank ?? '값 없음'), tone(y)]);
+    if (axes.rot) lines.push(['시점', axes.rot.dates[tInt] ?? '', 'muted']);
+    lines.push([`${words.x}${axes.rot ? '' : ` ${view.parent.name} 대비`}`, coordText(x, axes) ?? (coordBlank(it, axes, 'x') ?? '값 없음'), tone(x)]);
+    lines.push([`${words.y}${axes.rot ? '' : ` ${view.parent.name} 대비`}`, coordText(y, axes) ?? (coordBlank(it, axes, 'y') ?? '값 없음'), tone(y)]);
     const w = valueAt(it, win);
     lines.push([`${win}세션 등락`, pctText(w?.ret ?? null) ?? '값 없음', tone(w?.ret ?? null)]);
     if (it.shareBp !== null) lines.push([`${view.parent.name} 안 비중`, shareText(it.shareBp) ?? '없음']);
     lines.push([it.kind === 'INSTRUMENT' ? '시총' : '시총 합', mcapText(it.mcap, doc.mcap_unit) ?? '없음']);
     if (w?.rank) lines.push([`${win}세션 순위`, `${w.rank.rank} / ${w.rank.of}`]);
-    if (q) lines.push(['사분면', quadrantWords(q, axes).name, 'muted']);
+    if (q) {
+      const n = streakAt(it, axes);
+      lines.push(['사분면', `${quadrantWords(q, axes).name}${n !== null ? ` · ${n}거래일째` : ''}`, 'muted']);
+    }
     return { title: it.code ? `${it.name} ${it.code}` : it.name, lines };
   }
 
@@ -246,7 +367,7 @@
 <div class="flow">
   {#if !doc && gState.kind === 'error'}
     <ErrorState error={gState.error} retryAt={gState.retryAt} pending={false} />
-  {:else if !doc || !view || !build || !summary}
+  {:else if !doc || !view || !display || !summary}
     <div class="sk"><SkLines lines={10} /></div>
   {:else}
     <!-- 경로(흐름 요약) + 조작 -->
@@ -270,6 +391,18 @@
       </nav>
       <div class="controls">
         <Segmented label="시장" options={MARKETS} value={market} onchange={setMarket} />
+        <Segmented
+          label="축"
+          options={[
+            { id: 'rotation', label: '상대 추세 회전' },
+            { id: 'windows', label: `${axesW.long}·${axesW.short}세션 차이` },
+          ]}
+          value={flowState.basis}
+          onchange={(v) => {
+            stopPlay();
+            flowState.basis = v as 'rotation' | 'windows';
+          }}
+        />
         <Segmented label="색·순위 창" options={windows.map((w) => ({ id: String(w), label: `${w}세션` }))} value={String(win)} onchange={(v) => (flowState.window = Number(v))} />
         <label class="search">
           <span class="sr">종목 찾기</span>
@@ -293,9 +426,9 @@
       <b>{view.parent.name}</b> {win}세션 <span class="tnum tone-{pw?.ret === null || pw?.ret === undefined ? 'none' : pw.ret >= 0 ? 'up' : 'down'}" use:tip={pw?.blank ?? null}>{pctText(pw?.ret ?? null) ?? '값 없음'}</span>
       · {KIND_WORD[view.level]} {view.items.length.toLocaleString('ko-KR')}개 중 선도 <b>{summary.counts.LEAD}</b> · 개선 <b>{summary.counts.IMPR}</b> · 약화 <b>{summary.counts.WEAK}</b> · 침체 <b>{summary.counts.LAG}</b>{summary.unknown ? ` · 값 없음 ${summary.unknown}` : ''}.
       {#if summary.best && summary.worst}
-        {@const b = valueAt(summary.best, axes.long)?.vs ?? null}
-        {@const w = valueAt(summary.worst, axes.long)?.vs ?? null}
-        {axes.long}세션 기준보다 가장 강한 {KIND_WORD[view.level]}는 <b>{summary.best.name}</b> <span class="tnum tone-{(b ?? 0) >= 0 ? 'up' : 'down'}">{pctText(b, '%p')}</span>, 가장 약한 쪽은 <b>{summary.worst.name}</b> <span class="tnum tone-{(w ?? 0) >= 0 ? 'up' : 'down'}">{pctText(w, '%p')}</span>.
+        {@const b = coords(summary.best, axes).x}
+        {@const w = coords(summary.worst, axes).x}
+        {axes.rot ? `${axes.rot.dates[tInt] ?? ''} 상대 추세가 가장 높은` : `${axes.long}세션 기준보다 가장 강한`} {KIND_WORD[view.level]}는 <b>{summary.best.name}</b> <span class="tnum tone-{(b ?? 0) >= 0 ? 'up' : 'down'}">{coordText(b, axes)}</span>, 가장 낮은 쪽은 <b>{summary.worst.name}</b> <span class="tnum tone-{(w ?? 0) >= 0 ? 'up' : 'down'}">{coordText(w, axes)}</span>.
       {/if}
     </p>
     {#if map}
@@ -305,6 +438,10 @@
       </p>
     {/if}
     {#if note}<p class="note">{note}</p>{/if}
+    {#if rotFail}<p class="note">상대 추세 회전을 받지 못해 {axesW.long}·{axesW.short}세션 차이로 보인다 — {rotFail}</p>{/if}
+    {#if useRot && rot?.weight_basis && !rot.weight_basis.scan_input}
+      <p class="weight" use:tip={rot.weight_basis.note}>표시 전용 가중 — 섹터·분야 지수는 지금 시총을 지난 날짜에도 가중치로 쓴다({rot.weight_basis.rule}). 종목의 상대 추세도 그 부모 지수에 대고 잰 값이라 검색·예측 입력이 아니다.</p>
+    {/if}
 
     <div class="work">
       <section class="stage" aria-label="흐름 지도">
@@ -317,7 +454,7 @@
         </div>
         <div class="views">
           <div class="pane" class:off={flowState.view !== 'flow'}>
-            <FlowCanvas scene={build.scene} {motion} sel={flowState.sel} {order} {tipFor} {diveLabel} onselect={select} ondive={dive} />
+            <FlowCanvas scene={display.build.scene} motion={display.motion} sel={flowState.sel} {order} {tipFor} {diveLabel} onselect={select} ondive={dive} />
           </div>
           {#if flowState.view === 'bridge'}
             <div class="pane over"><BridgeView {doc} {path} rows={bridges} window={win} onpeek={(c) => (flowState.peek = c)} onopen={(row) => { flowState.view = 'flow'; go(pathOfRow(doc, row), `I:${doc.rows[row].code}`, 'none'); }} /></div>
@@ -328,15 +465,44 @@
 
         {#if flowState.view === 'flow'}
           <div class="under">
-            {#if build.hidden > 0}<p class="dim">그림에는 시총 큰 {build.scene.items.length + build.unplaced.length}종목 — 나머지 {build.hidden.toLocaleString('ko-KR')}종목은 오른쪽 순위 목록에 있다.</p>{/if}
-            {#if build.unplaced.length}
-              <p class="dim" use:tip={build.unplaced.map((u) => `${u.name}: ${valueAt(u, axes.short)?.blank ?? valueAt(u, axes.long)?.blank ?? '창 값 없음'}`).join('\n')}>창 값이 없어 그림에 못 올림 {build.unplaced.length} — {build.unplaced.slice(0, 6).map((u) => u.name).join(', ')}{build.unplaced.length > 6 ? ' 외' : ''}</p>
+            {#if useRot && rot}
+              <div class="scrub">
+                {#if !reducedMotion()}
+                  <button type="button" class="play" aria-label={playing ? '재생 멈춤' : `지난 ${rot.axis.length}거래일 재생`} onclick={togglePlay}>
+                    <svg viewBox="0 0 14 14" aria-hidden="true">{#if playing}<path d="M3 2h3v10H3zM8 2h3v10H8z" />{:else}<path d="M3 1.8v10.4L12 7z" />{/if}</svg>
+                  </button>
+                {/if}
+                <label class="track">
+                  <span class="sr">시점</span>
+                  {#if parentLine}<svg viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true"><path d={parentLine.d} /></svg>{/if}
+                  <input
+                    type="range"
+                    min="0"
+                    max={last}
+                    step="1"
+                    value={tInt}
+                    oninput={(e) => {
+                      stopPlay();
+                      const v = Number((e.currentTarget as HTMLInputElement).value);
+                      flowState.t = v >= last ? null : v;
+                    }}
+                  />
+                </label>
+                <span class="when tnum">{rot.axis[tInt] ?? ''}{tInt >= last ? ' · 최신' : ''}</span>
+                <Segmented label="꼬리" options={tailOptions} value={String(flowState.tail)} onchange={(v) => (flowState.tail = Number(v))} />
+              </div>
+              <p class="dim">시간 축 뒤 선 = {view.parent.name} 지수(서버 parent_level, 첫날 100){parentLine ? ` · ${parentLine.lo.toFixed(1)}~${parentLine.hi.toFixed(1)}` : ''}. 끌거나 재생하면 지난 세션의 자리로 돌아간다(값은 서버 배열 그대로, 재생 중 두 세션 사이는 이어 그리기만).</p>
             {/if}
-            <ContractGap field="꼬리·지난 시점 재생·사분면 체류 일수" reason="부모 대비 상대 추세·추세 변화 일별 시계열 생산자 없음(plan/UI.md §21.3 A)" compact />
+            {#if display.build.hidden > 0}<p class="dim">그림에는 시총 큰 {display.build.scene.items.length + display.build.unplaced.length}종목 — 나머지 {display.build.hidden.toLocaleString('ko-KR')}종목은 오른쪽 순위 목록에 있다.</p>{/if}
+            {#if display.build.unplaced.length}
+              <p class="dim" use:tip={display.build.unplaced.map((u) => `${u.name}: ${coordBlank(u, axes, 'y') ?? coordBlank(u, axes, 'x') ?? '값 없음'}`).join('\n')}>{useRot ? '그 세션 값이 없어' : '창 값이 없어'} 그림에 못 올림 {display.build.unplaced.length} — {display.build.unplaced.slice(0, 6).map((u) => u.name).join(', ')}{display.build.unplaced.length > 6 ? ' 외' : ''}</p>
+            {/if}
+            {#if !useRot}<ContractGap field="꼬리·지난 시점 재생·사분면 체류 일수" reason={flowState.basis === 'rotation' ? '상대 추세 회전을 받지 못함(위 사유)' : '창 차이 보기 — 꼬리·재생은 상대 추세 회전 보기에서'} compact />{/if}
             {#if !windows.includes(5)}<ContractGap field="5세션 창" reason="서버 창이 20·60세션뿐(§21.3 E 이전 서버)" compact />{/if}
             {#if view.level !== 'FIELD' && doc.share_coverage === null}<ContractGap field="{view.parent.name} 안 비중 %" reason="섹터·분야 단계 share_of_parent_bp 를 싣지 않는 이전 서버(§21.3 I) — 원 넓이는 서버 시총 합" compact />{/if}
             <p class="legend">
               <span><i class="up"></i>{win}세션 부모보다 더 오름</span><span><i class="down"></i>덜 오름</span><span>원 넓이 = 시총{view.level === 'FIELD' ? '' : ' 합'}</span>
+              {#if useRot && flowState.tail > 0}<span>꼬리 = 지난 {flowState.tail}세션의 자리(작은 점 = 5세션마다)</span>{/if}
               {#if view.level === 'FIELD'}<span>점선 고리 = 봇이 지금 다루는 종목(열린 후보·보유)</span><span>원 둘레 작은 점 = 섹터 ETF 로 걸친 다른 섹터 수</span>{/if}<span>▶ = 그림 범위 밖(값은 말풍선·순위에)</span>
               <span>한 번 누름 = 선택 · 다시 누름·→ = {view.level === 'FIELD' ? '종목분석' : '안으로'} · Esc = 위로</span>
             </p>
@@ -356,7 +522,12 @@
               {#if map.row_defects.length}<span use:tip={map.row_defects.map((r) => `${r.code}: ${r.reason}`).join('\n')}> · 형식 결함 행 {map.row_defects.length}건(지도에 싣지 않음)</span>{/if}
             </p>
           {/if}
-          <p class="dim">상대강도 — {doc.rs_desk ?? '데스크 관측(서버 문장 없음)'}. x = {axes.long}세션 부모 대비 %p, y = {axes.short}세션 부모 대비 %p(둘 다 서버 값), 가운데 십자 = 부모. 사분면은 두 값의 부호 정의일 뿐이다.</p>
+          {#if useRot && rot}
+            <p class="dim">x = 상대 추세 · y = 추세 변화(둘 다 100 기준, 서버 {rot.params.k_basis} 정규화) · 가운데 십자 = {rot.parent.name}(100·100) · 회전 기준일 {rot.as_of ?? '없음'} · 계산 {rot.computed_at ? kstStamp(rot.computed_at, now.ms) : '없음'}. 사분면은 두 값의 부호 정의일 뿐이다.</p>
+            <details class="rule"><summary>회전 계산 규칙(서버 문장)</summary><p>{rot.rule}</p></details>
+          {:else}
+            <p class="dim">상대강도 — {doc.rs_desk ?? '데스크 관측(서버 문장 없음)'}. x = {axesW.long}세션 부모 대비 %p, y = {axesW.short}세션 부모 대비 %p(둘 다 서버 값), 가운데 십자 = 부모. 사분면은 두 값의 부호 정의일 뿐이다.</p>
+          {/if}
           {#each doc.gaps as g (g.field)}
             <ContractGap field={g.field === 'day_change' ? '오늘 등락' : g.field === 'business_relations' ? '사업 관계' : g.field === 'market_transmission' ? '전파 강도' : g.field === 'theme_exposure' ? '테마 노출' : g.field === 'instrument_capability' ? '종목별 능력 상태' : g.field} reason={g.reason} compact />
           {/each}
@@ -580,6 +751,91 @@
     gap: 2px;
     font-size: var(--fs-12);
     color: var(--ink2);
+  }
+
+  .weight {
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .scrub {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin: 6px 0 2px;
+    flex-wrap: wrap;
+  }
+
+  .play {
+    flex: none;
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    background: var(--s2);
+    transition: background-color 120ms var(--ease-out, ease-out);
+  }
+
+  .play:hover {
+    background: var(--s3);
+  }
+
+  .play svg {
+    width: 13px;
+    height: 13px;
+    fill: var(--ink);
+  }
+
+  .track {
+    position: relative;
+    flex: 1 1 220px;
+    min-width: 160px;
+    height: 32px;
+    display: grid;
+    align-items: center;
+  }
+
+  .track svg {
+    position: absolute;
+    inset: 2px 0;
+    width: 100%;
+    height: 28px;
+    pointer-events: none;
+  }
+
+  .track svg path {
+    fill: none;
+    stroke: var(--ink3);
+    stroke-width: 1.2;
+    vector-effect: non-scaling-stroke;
+    opacity: 0.6;
+  }
+
+  .track input {
+    position: relative;
+    width: 100%;
+    margin: 0;
+    accent-color: var(--accent);
+    background: transparent;
+  }
+
+  .when {
+    font-size: var(--fs-12);
+    color: var(--ink2);
+    white-space: nowrap;
+  }
+
+  .rule summary {
+    cursor: pointer;
+    color: var(--ink3);
+    font-size: var(--fs-12);
+  }
+
+  .rule p {
+    margin-top: 4px;
+    color: var(--ink3);
+    max-width: 75ch;
   }
 
   .legend {

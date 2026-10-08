@@ -1,7 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import type { SectorGraphData } from '../../../data/atlas';
+import type { RotationData } from '../../../data/atlasRotation';
+import { pctText } from '../graph';
+import { sceneOf } from './scene';
 import {
+  attachRotation,
   axisWindows,
+  coordBlank,
+  coordText,
+  quadrantAt,
+  seriesAt,
+  streakAt,
   bridgeRows,
   centerCandidates,
   coords,
@@ -281,5 +290,71 @@ describe('찾기·경로', () => {
     expect(validPath(doc, { sector: 'IT', field: 9 })).toEqual(ROOT);
     expect(validPath(doc, { sector: 'NOPE', field: null })).toEqual(ROOT);
     expect(validPath(doc, { sector: null, field: 2 })).toEqual({ sector: 'FIN', field: 2 });
+  });
+});
+
+
+/** 회전 문서(§21.3) — 서버 모양 그대로의 손 문서: 시장 단계, 섹터 둘(IT 는 값, FIN 은 서버가 비움), 축 4세션. */
+const rot = {
+  market: 'KR',
+  parent: { kind: 'MARKET', id: 'KR', name: 'KOSPI' },
+  status: 'READY',
+  blank_reason: null,
+  as_of: '2026-10-07',
+  computed_at: null,
+  benchmark: null,
+  weight_basis: { source: 'kis_value_master', as_of: null, rule: 'FIXED_ASOF_CAP', use: 'DISPLAY_ONLY', scan_input: false, note: null },
+  params: { ema_fast: 12, ema_slow: 36, momentum_lag: 10, tail_max: 40, published: 120, warmup: 108, gap_restart_after: 5, k_basis: 'TRAILING_252', k_window: 252, k_min_sessions: 60, min_members: 3, days: 4 },
+  rule: '',
+  axis: ['2026-10-01', '2026-10-02', '2026-10-06', '2026-10-07'],
+  k: [1, 1, 1, 1],
+  parent_level: [100, 101, 102, 101],
+  children: [
+    { kind: 'SECTOR', id: 'IT', code: null, name: '정보기술', mcap: 1000, share_of_parent_bp: 7692, share_blank_reason: null, level: [100, 102, 103, 104], rel: [100, 101, 101, 103], ratio: [99, 99.5, null, 101], momentum: [100.5, 101, null, 99], quadrant: ['IMPR', 'IMPR', null, 'WEAK'], gaps: [{ from: '2026-10-06', to: '2026-10-06', restarted: false }], windows: [], blank_reason: null },
+    { kind: 'SECTOR', id: 'FIN', code: null, name: '금융', mcap: 300, share_of_parent_bp: 2308, share_blank_reason: null, level: null, rel: [null, null, null, null], ratio: [null, null, null, null], momentum: [null, null, null, null], quadrant: [null, null, null, null], gaps: [], windows: [], blank_reason: '구성 종목 중 시총·종가가 있는 종목이 어느 세션에도 3 미만 — 묶음 지수 없음' },
+  ],
+  share_coverage: { known: 2, count: 2 },
+  truncated: false,
+} as unknown as RotationData;
+
+describe('상대 추세 회전 보기(§21.3) — 서버 배열을 고르고 놓을 뿐', () => {
+  const view = attachRotation(levelView(doc, ROOT), doc, rot);
+  const at = (t: number) => ({ ...axes, rot: { t, dates: rot.axis } });
+  const sIT = view.items.find((i) => i.key === 'S:IT')!;
+  const fin = view.items.find((i) => i.key === 'S:FIN')!;
+
+  it('열쇠가 같은 자식만 붙고, 좌표 = (상대 추세 − 100, 추세 변화 − 100)', () => {
+    expect(sIT.rot?.ratio).toEqual([99, 99.5, null, 101]);
+    expect(coords(sIT, at(3))).toEqual({ x: 1, y: -1 });
+    expect(coordText(1, at(3))).toBe('101.00');
+    expect(coordText(1, axes)).toBe(pctText(1, '%p'));
+  });
+
+  it('사분면은 서버 코드, 체류 = 그 코드의 연속 길이, 빈 날은 값 없음', () => {
+    expect(quadrantAt(sIT, at(1))).toBe('IMPR');
+    expect(streakAt(sIT, at(1))).toBe(2);
+    expect(quadrantAt(sIT, at(3))).toBe('WEAK');
+    expect(streakAt(sIT, at(3))).toBe(1);
+    expect(coords(sIT, at(2))).toEqual({ x: null, y: null });
+    expect(coordBlank(sIT, at(2), 'x')).toContain('그 세션 값 없음');
+  });
+
+  it('서버가 비운 자식은 사유 그대로, 그림에 못 올린다', () => {
+    expect(coordBlank(fin, at(3), 'x')).toContain('3 미만');
+    const build = sceneOf(view, at(3), 20, 'KRW_100M', new Set(), 3);
+    expect(build.unplaced.map((u) => u.key)).toEqual(['S:FIN']);
+    expect(build.scene.axisBase).toBe(100);
+    expect(build.scene.axisNames).toEqual({ x: '상대 추세', y: '추세 변화' });
+  });
+
+  it('재생 중 두 세션 사이는 이어 그리기만(앞뒤가 다 있을 때) · 꼬리는 지난 자리, 빈 날은 끊는다', () => {
+    expect(seriesAt([99, 99.5], 0.5)).toBeCloseTo(99.25);
+    expect(seriesAt([99.5, null, 101], 1.5)).toBeNull();
+    const build = sceneOf(view, at(3), 20, 'KRW_100M', new Set(), 3);
+    const tail = build.scene.items.find((s) => s.key === 'S:IT')?.tail;
+    expect(tail).toEqual([{ x: -1, y: 0.5 }, { x: -0.5, y: 1 }, null]);
+    // 범위는 공개 구간 전체 값(재생 중 축 고정).
+    expect(build.scene.dom).toBeTruthy();
+    expect(sceneOf(view, at(0), 20, 'KRW_100M', new Set(), 3).scene.dom).toEqual(build.scene.dom);
   });
 });

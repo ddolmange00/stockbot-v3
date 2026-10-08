@@ -19,6 +19,12 @@ class FlowState {
   peek = $state<string | null>(null);
   /** 관계 보기 가운데 종목 코드. */
   relCenter = $state<string | null>(null);
+  /** 그림 축 — 상대 추세 회전(§21.3, 기본) · 창 차이(60·20세션 부모 대비 — 회전 값을 못 받으면 이쪽으로 돌아간다). */
+  basis = $state<'rotation' | 'windows'>('rotation');
+  /** 회전 보기 시점(축 위 자리, 소수 = 재생 중) — null = 마지막 세션. */
+  t = $state<number | null>(null);
+  /** 꼬리 길이(세션): 0 · 10(2주) · 20(4주) · 40(8주). */
+  tail = $state<number>(20);
   /** 다른 화면이 맡긴 자리(한 번 쓰고 비운다). */
   request = $state<{ market: AtlasMarket | null; name: string | null; code: string | null } | null>(null);
 

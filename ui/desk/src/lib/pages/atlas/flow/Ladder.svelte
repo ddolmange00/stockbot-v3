@@ -3,9 +3,8 @@
    * 흐름 지도 순위 — 지금 단계 항목을 서버 값으로 정렬(값의 순서일 뿐 점수 아님). 옛 시장 지도의 "업종 범례"를 대신한다.
    * 한 번 누름 = 선택(그래프와 같은 선택) · → = 안으로(종목이면 종목분석). 종목 단계는 전부 싣는다(그래프는 시총 큰 일부만).
    */
-  import { pctText } from '../graph';
   import { mcapText } from '../view';
-  import { coords, quadrantOf, quadrantWords, shareText, valueAt, type FlowItem, type LevelView, type SortKey } from './model';
+  import { axisWords, coordBlank, coords, coordText, quadrantAt, quadrantWords, shareText, streakAt, type Axes, type FlowItem, type LevelView, type SortKey } from './model';
 
   let {
     view,
@@ -22,7 +21,7 @@
   }: {
     view: LevelView;
     items: FlowItem[];
-    axes: { long: number; short: number };
+    axes: Axes;
     window: number;
     sel: string | null;
     sort: SortKey;
@@ -34,6 +33,7 @@
   } = $props();
 
   const KIND = { MARKET: '섹터', SECTOR: '분야', FIELD: '종목' } as const;
+  const words = $derived(axisWords(axes));
   const tone = (v: number | null) => (v === null ? 'none' : v > 0.0049 ? 'up' : v < -0.0049 ? 'down' : 'flat');
 
   let list = $state<HTMLOListElement | undefined>(undefined);
@@ -54,17 +54,18 @@
     <label>
       <span class="sr">정렬</span>
       <select value={sort} onchange={(e) => onsort((e.currentTarget as HTMLSelectElement).value as SortKey)}>
-        <option value="long">{axes.long}세션 부모 대비 순</option>
-        <option value="short">{axes.short}세션 부모 대비 순</option>
+        <option value="long">{words.x}{axes.rot ? '' : ' 부모 대비'} 순</option>
+        <option value="short">{words.y}{axes.rot ? '' : ' 부모 대비'} 순</option>
         <option value="mcap">시총 순</option>
       </select>
     </label>
   </div>
-  <div class="cols" aria-hidden="true"><span></span><span>이름</span><span>{axes.long}세션</span><span>{axes.short}세션</span><span>사분면</span><span></span></div>
+  <div class="cols" aria-hidden="true"><span></span><span>이름</span><span>{words.x}</span><span>{words.y}</span><span>사분면</span><span></span></div>
   <ol bind:this={list}>
     {#each items as it, i (it.key)}
       {@const c = coords(it, axes)}
-      {@const q = quadrantOf(c.x, c.y)}
+      {@const q = quadrantAt(it, axes)}
+      {@const n = streakAt(it, axes)}
       <li data-key={it.key} aria-current={it.key === sel}>
         <button type="button" class="row" onclick={() => onselect(it.key)}>
           <span class="rk tnum">{i + 1}</span>
@@ -74,15 +75,15 @@
               {#if it.code}<span class="mono">{it.code}</span> · {/if}{it.shareBp !== null ? `비중 ${shareText(it.shareBp)}` : (mcapText(it.mcap, mcapUnit) ?? '시총 없음')}{it.count !== null ? ` · ${it.count.toLocaleString('ko-KR')}종목` : ''}{it.code && botCodes.has(it.code) ? ' · 후보·보유' : ''}{it.spans.length ? ` · 걸침 ${it.spans.length}` : ''}
             </small>
           </span>
-          <span class="v tnum tone-{tone(c.x)}" title={valueAt(it, axes.long)?.blank ?? undefined}>{pctText(c.x, '%p') ?? '—'}</span>
-          <span class="v tnum tone-{tone(c.y)}" title={valueAt(it, axes.short)?.blank ?? undefined}>{pctText(c.y, '%p') ?? '—'}</span>
-          <span class="q q-{q ?? 'none'}">{q ? quadrantWords(q, axes).name : '—'}</span>
+          <span class="v tnum tone-{tone(c.x)}" title={coordBlank(it, axes, 'x') ?? undefined}>{coordText(c.x, axes) ?? '—'}</span>
+          <span class="v tnum tone-{tone(c.y)}" title={coordBlank(it, axes, 'y') ?? undefined}>{coordText(c.y, axes) ?? '—'}</span>
+          <span class="q q-{q ?? 'none'}" title={n !== null ? `${n}거래일째` : undefined}>{q ? quadrantWords(q, axes).name : '—'}{#if n !== null}<small class="tnum">{n}일</small>{/if}</span>
         </button>
         <button type="button" class="go" aria-label="{it.name} {it.kind === 'INSTRUMENT' ? '종목분석' : '안으로'}" onclick={() => ondive(it.key)}>→</button>
       </li>
     {/each}
   </ol>
-  <p class="foot">{window}세션 색 기준 · 값은 서버 계산(부모 대비 %p) · 한 번 누름 = 선택 · → = {view.level === 'FIELD' ? '종목분석' : '안으로'}</p>
+  <p class="foot">{window}세션 색 기준 · 값은 서버 계산({axes.rot ? `상대 추세·추세 변화 100 기준 · ${axes.rot.dates[Math.round(axes.rot.t)] ?? ''}` : '부모 대비 %p'}){axes.rot ? ' · 사분면 옆 = 그 사분면에 머문 거래일' : ''} · 한 번 누름 = 선택 · → = {view.level === 'FIELD' ? '종목분석' : '안으로'}</p>
 </div>
 
 <style>
@@ -206,6 +207,12 @@
     text-align: right;
     font-size: var(--fs-12);
     color: var(--ink2);
+  }
+
+  .q small {
+    display: block;
+    font-size: 10.5px;
+    color: var(--ink3);
   }
 
   .q-LEAD {

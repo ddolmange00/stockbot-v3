@@ -36,6 +36,7 @@ import type {
   SectorTreeEnvelope,
   SectorGraphEnvelope,
 } from './atlas';
+import type { RotationEnvelope, RotationRequest } from './atlasRotation';
 import type { MarketContextEnvelope } from './market_context';
 import type { MarketSessionEnvelope } from './marketSession';
 import type { RuntimeAccountEnvelope, RuntimeAutoEnvelope, RuntimeDetailEnvelope, RuntimeHealthEnvelope, RuntimeRequest } from './runtime';
@@ -308,6 +309,8 @@ export type DetailOutcome = { kind: 'ready'; env: DetailEnvelope } | { kind: 'er
 export type RelationsOutcome = { kind: 'ready'; env: RelationshipGraphEnvelope } | { kind: 'error'; error: FetchError };
 /** §21.1 분야 구성 한 쪽(요청 때 만든다). */
 export type FieldOutcome = { kind: 'ready'; env: FieldMembersEnvelope } | { kind: 'error'; error: FetchError };
+/** §21.3 부모 대비 상대 추세 회전 한 번(단계 들어갈 때 요청). */
+export type RotationOutcome = { kind: 'ready'; env: RotationEnvelope } | { kind: 'error'; error: FetchError };
 
 /** FIXTURE 변형(개발 빌드 전용) — Rust 골든 now_a · now_b. */
 export type FixtureVariant = 'a' | 'b';
@@ -326,6 +329,7 @@ export type ToWorker =
   | { t: 'detail'; id: number; req: DetailRequest }
   | { t: 'relations'; id: number; req: RelationsRequest }
   | { t: 'field'; id: number; req: FieldRequest }
+  | { t: 'rotation'; id: number; req: RotationRequest }
   /** 실시간 보기 — 이 종목을 보는 동안(`/ws/v1` watch, 재연결 때 다시 보낸다). */
   | { t: 'watch'; market: 'KR' | 'US'; symbol: string; days: number }
   | { t: 'unwatch' };
@@ -373,6 +377,7 @@ export type FromWorker =
   | { t: 'detail'; id: number; outcome: DetailOutcome }
   | { t: 'relations'; id: number; outcome: RelationsOutcome }
   | { t: 'field'; id: number; outcome: FieldOutcome }
+  | { t: 'rotation'; id: number; outcome: RotationOutcome }
   | { t: 'live'; msg: LiveMessage }
   | { t: 'liveError'; error: LiveError }
   | { t: 'log'; level: 'warn' | 'error'; message: string };

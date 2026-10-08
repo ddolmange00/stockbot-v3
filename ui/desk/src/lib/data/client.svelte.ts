@@ -4,6 +4,7 @@
  */
 import { untrack } from 'svelte';
 import type { DiscoverEnvelope, ScreenerEnvelope, WatchlistEnvelope } from './discover';
+import type { RotationRequest } from './atlasRotation';
 import type { FieldRequest, KnowledgeEnvelope, MarketMapEnvelope, RelationsRequest, ReportLibraryEnvelope, SectorGraphEnvelope, SectorTreeEnvelope } from './atlas';
 import type { MarketContextEnvelope } from './market_context';
 import type { MarketSessionEnvelope } from './marketSession';
@@ -29,6 +30,7 @@ import {
   type FactsOutcome,
   type FactsRequest,
   type FieldOutcome,
+  type RotationOutcome,
   type InstrumentOutcome,
   type DetailOutcome,
   type FetchError,
@@ -133,6 +135,7 @@ const instrumentWaiters = new Map<number, (outcome: InstrumentOutcome) => void>(
 const detailWaiters = new Map<number, (outcome: DetailOutcome) => void>();
 const relationsWaiters = new Map<number, (outcome: RelationsOutcome) => void>();
 const fieldWaiters = new Map<number, (outcome: FieldOutcome) => void>();
+const rotationWaiters = new Map<number, (outcome: RotationOutcome) => void>();
 
 function send(message: ToWorker): void {
   worker?.postMessage(message);
@@ -246,6 +249,14 @@ function handle(message: FromWorker): void {
       const resolve = fieldWaiters.get(message.id);
       if (resolve) {
         fieldWaiters.delete(message.id);
+        resolve(message.outcome);
+      }
+      break;
+    }
+    case 'rotation': {
+      const resolve = rotationWaiters.get(message.id);
+      if (resolve) {
+        rotationWaiters.delete(message.id);
         resolve(message.outcome);
       }
       break;
@@ -384,6 +395,8 @@ function workerFailed(reason: string): void {
   relationsWaiters.clear();
   for (const resolve of fieldWaiters.values()) resolve({ kind: 'error', error });
   fieldWaiters.clear();
+  for (const resolve of rotationWaiters.values()) resolve({ kind: 'error', error });
+  rotationWaiters.clear();
 }
 
 /**
@@ -534,6 +547,16 @@ export function requestField(req: FieldRequest): Promise<FieldOutcome> {
   return new Promise((resolve) => {
     fieldWaiters.set(id, resolve);
     send({ t: 'field', id, req });
+  });
+}
+
+/** §21.3 부모 대비 상대 추세 회전 한 번(단계 들어갈 때). */
+export function requestRotation(req: RotationRequest): Promise<RotationOutcome> {
+  if (!worker) return Promise.resolve({ kind: 'error', error: workerMissing() });
+  const id = nextId++;
+  return new Promise((resolve) => {
+    rotationWaiters.set(id, resolve);
+    send({ t: 'rotation', id, req });
   });
 }
 

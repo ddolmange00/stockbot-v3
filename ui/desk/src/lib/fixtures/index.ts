@@ -68,6 +68,7 @@ import atlasRelationsKr105560 from '../../../../../rust/stock-host/tests/fixture
 import atlasFieldKrElec from '../../../../../rust/stock-host/tests/fixtures/atlas/golden/field_kr_elec.json';
 import atlasFieldUsSemis from '../../../../../rust/stock-host/tests/fixtures/atlas/golden/field_us_semis.json';
 import type { FieldRequest, RelationsRequest } from '../data/atlas';
+import type { RotationRequest } from '../data/atlasRotation';
 import type { FactsRequest, FixtureVariant, ReportRequest, TopicId } from '../data/protocol';
 import type { RuntimeRequest } from '../data/runtime';
 import type { InstrumentRequest } from '../data/instrument';
@@ -418,3 +419,11 @@ export function fixtureField(req: FieldRequest): unknown {
 }
 
 export const FIXTURE_FIELD_SCOPE = 'FIXTURE 골든 = 국장 KR:ELEC · 미장 US:Technology|Semiconductors 첫 쪽';
+
+/** §21.3 회전 골든(Rust `rotation_kr_*` — 330세션 합성 레이크). 재생성 전에는 없다(null → FIXTURE_NO_GOLDEN). */
+export function fixtureRotation(req: RotationRequest): unknown {
+  void req;
+  return null;
+}
+
+export const FIXTURE_ROTATION_SCOPE = 'FIXTURE 골든 = 국장 시장 단계(60세션) · 국장 KR:ELEC 분야 단계 — Rust 골든 재생성 뒤';
