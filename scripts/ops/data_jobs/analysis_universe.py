@@ -223,6 +223,50 @@ def fetch_krx_board(client: Any, api_key: str, today: date, log: Callable[[str],
     return None
 
 
+def store_krx_board(conn: Any, bas_dd: str, rows: Sequence[Mapping[str, Any]], fetched_at_ns: int) -> int:
+    """KRX 보드 한 날(유가·코스닥 행)을 스테이징 ``krx_daily`` 에 넣는다 — 매일 작업과 시총 소급 채움(`krx_cap_backfill.py`)이 같이
+    쓴다. 같은 날·같은 값을 다시 받으면 처음 받은 시각을 둔다(받은 시각이 바뀌면 lake 에 같은 사실의 새 revision 이 생긴다).
+    값이 달라졌을 때만 이번 시각이 새 관측이다. 반환 = 넣은 행 수(``ISU_CD`` 없는 행은 뺀다)."""
+    values = [
+        (bas_dd, str(r.get("ISU_CD") or ""), r.get("ISU_NM"), r.get("MKT_NM"),
+         _number(r.get("MKTCAP")), _number(r.get("LIST_SHRS")), _number(r.get("TDD_CLSPRC")), fetched_at_ns)
+        for r in rows if r.get("ISU_CD")
+    ]
+    with conn:
+        conn.executemany(
+            "INSERT INTO krx_daily VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(bas_dd, isu_cd) DO UPDATE SET "
+            "fetched_at_ns = CASE WHEN krx_daily.market_cap IS excluded.market_cap "
+            "AND krx_daily.listed_shares IS excluded.listed_shares AND krx_daily.name IS excluded.name "
+            "AND krx_daily.board IS excluded.board AND krx_daily.close IS excluded.close "
+            "THEN krx_daily.fetched_at_ns ELSE excluded.fetched_at_ns END, "
+            "name = excluded.name, board = excluded.board, market_cap = excluded.market_cap, "
+            "listed_shares = excluded.listed_shares, close = excluded.close",
+            values,
+        )
+    return len(values)
+
+
+def krx_reference_rows(conn: Any, days: Sequence[str], ingested_at_ns: int) -> list[dict[str, Any]]:
+    """스테이징 ``krx_daily`` 의 그날들 → ``instrument_reference`` 행(원천 ``krx_openapi_daily``, as-of = 그 보드 날,
+    available_at = 받은 시각). 시총·상장주식수 0 이하 = 없음(null)."""
+    from stockbot.analysis import universe_inputs as ui
+
+    out: list[dict[str, Any]] = []
+    for day in days:
+        for isu, name, board, cap, shares, fetched in conn.execute(
+            "SELECT isu_cd, name, board, market_cap, listed_shares, fetched_at_ns FROM krx_daily WHERE bas_dd = ? ORDER BY isu_cd",
+            (day,),
+        ):
+            out.append(ui.reference_row(
+                symbol=isu, market="KR", as_of_date=day, source_id=ui.SRC_KRX_DAILY,
+                values={"name": name, "board": board, "market_cap": cap if cap and cap > 0 else None,
+                        "listed_shares": shares if shares and shares > 0 else None, "currency": "KRW"},
+                ingested_at_ns=ingested_at_ns, available_at_ns=fetched,
+            ))
+    return out
+
+
 def kr_collect(
     data_root: Path,
     conn: Any,
@@ -310,34 +354,11 @@ def kr_collect(
         counts["krx_calls"] = 2 if board else 0
         if board:
             bas_dd, rows = board
-            # 같은 날·같은 값을 다시 받으면 처음 받은 시각을 둔다(받은 시각이 바뀌면 lake 에 같은 사실의
-            # 새 revision 이 생긴다). 값이 달라졌을 때만 이번 시각이 새 관측이다.
-            with conn:
-                conn.executemany(
-                    "INSERT INTO krx_daily VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
-                    "ON CONFLICT(bas_dd, isu_cd) DO UPDATE SET "
-                    "fetched_at_ns = CASE WHEN krx_daily.market_cap IS excluded.market_cap "
-                    "AND krx_daily.listed_shares IS excluded.listed_shares AND krx_daily.name IS excluded.name "
-                    "AND krx_daily.board IS excluded.board AND krx_daily.close IS excluded.close "
-                    "THEN krx_daily.fetched_at_ns ELSE excluded.fetched_at_ns END, "
-                    "name = excluded.name, board = excluded.board, market_cap = excluded.market_cap, "
-                    "listed_shares = excluded.listed_shares, close = excluded.close",
-                    [(bas_dd, str(r.get("ISU_CD") or ""), r.get("ISU_NM"), r.get("MKT_NM"),
-                      _number(r.get("MKTCAP")), _number(r.get("LIST_SHRS")), _number(r.get("TDD_CLSPRC")), ingested)
-                     for r in rows if r.get("ISU_CD")],
-                )
+            store_krx_board(conn, bas_dd, rows, ingested)
             log(f"KRX 일별 {bas_dd}: {len(rows)}행")
     latest = conn.execute("SELECT MAX(bas_dd) FROM krx_daily").fetchone()[0]
     if latest:
-        for isu, name, board, cap, shares, fetched in conn.execute(
-            "SELECT isu_cd, name, board, market_cap, listed_shares, fetched_at_ns FROM krx_daily WHERE bas_dd = ?", (latest,)
-        ):
-            references.append(ui.reference_row(
-                symbol=isu, market="KR", as_of_date=latest, source_id=ui.SRC_KRX_DAILY,
-                values={"name": name, "board": board, "market_cap": cap if cap and cap > 0 else None,
-                        "listed_shares": shares if shares and shares > 0 else None, "currency": "KRW"},
-                ingested_at_ns=ingested, available_at_ns=fetched,
-            ))
+        references.extend(krx_reference_rows(conn, [latest], ingested))
         counts["krx_rows"] = sum(1 for r in references if r["source_id"] == ui.SRC_KRX_DAILY)
 
     # OpenDART 다중회사 주요계정 — 슬롯마다(재무제표 캐시가 없는 보고서를 채우는 원천).

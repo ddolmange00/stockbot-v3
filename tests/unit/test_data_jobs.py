@@ -53,6 +53,7 @@ _JOB_IMPORTS = {
         "stockbot.markets.us.sources.alpha_vantage",
     ),
     "owner_requests": (),
+    "krx_cap_backfill": ("stockbot_io.providers.kr.krx_daily", "stockbot_io.normalize.sessions"),
     "data_completeness": (),
     "analysis_requests": ("stockbot.shared.paths",),
     "instrument_logos": (),
