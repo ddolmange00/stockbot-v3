@@ -11,7 +11,7 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -700,3 +700,137 @@ def test_ksd_dividends_go_first_split_a_busy_day_by_gb1_and_mark_what_stays_trun
     clean = done.normalize_report(done.fetch(RawRequest("KR", "2026-09-30")))
     assert not any(r.startswith("ksd-truncated:") for r in clean.source_revisions)
     assert not any(line.startswith("truncated_windows") for line in clean.skipped)
+
+
+class KisDenseMeetings(Kis):
+    """주주총회 일정: 이틀 이상 창은 한 쪽을 넘고(연속조회가 첫 쪽을 되돌린다), 하루 창은 한 쪽에 든다. ``days`` = 끝까지
+    받은(한 쪽으로 끝난) 하루 창."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.days: list[str] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path.rsplit("/", 1)[-1] != "sharehld-meet":
+            return super().__call__(request)
+        params = dict(request.url.params)
+        self.calls.append(("HHKDB669111C0", request.headers.get("tr_cont", ""), params))
+        single = params["F_DT"] == params["T_DT"]
+        if single:
+            self.days.append(params["F_DT"])
+        rows = [ksd_row("005930", params["F_DT"], "0")]
+        return httpx.Response(
+            200,
+            headers={"tr_cont": "D" if single else "M"},
+            json={"rt_cd": "0", "output1": rows},
+        )
+
+
+def test_ksd_meetings_spend_their_own_budget_mark_what_they_missed_and_resume_there() -> None:
+    """2026-10-08 실행: 주주총회 일정이 일반 400 을 다 썼고 같은 순서로 걸어 10-21 이후를 매일 못 받았다 — 받지 못한 창은
+    사유 문구뿐이라 완결로 읽혔다. 따로 둔 상한 · 받지 못한 창의 계보 표지 · 끊긴 자리부터 이어 받는 커서(리드 승인)."""
+    request = RawRequest("KR", "2026-10-02")  # 창 10-02 ~ 10-05
+    resume: dict = {}
+    answered: set[str] = set()
+    for run, (marked, cursor) in enumerate(
+        [
+            (
+                {"2026-10-03~2026-10-03", "2026-10-04~2026-10-05"},
+                {"sharehld-meet": date(2026, 10, 3)},
+            ),
+            (
+                {"2026-10-04~2026-10-04", "2026-10-05~2026-10-05", "2026-10-02~2026-10-02"},
+                {"sharehld-meet": date(2026, 10, 4)},
+            ),
+        ]
+    ):
+        handler = KisDenseMeetings()
+        source = ksd.KsdScheduleProvider(
+            ksd_client(handler),
+            symbol_master="m",
+            back_days=0,
+            ahead_days=3,
+            budget=ksd.CallBudget(5),
+            now_ns=lambda: RUN,
+            only=("bonus-issue", "sharehld-meet"),
+            resume=resume,
+        )
+        report = source.normalize_report(source.fetch(request))
+        # 주주총회는 따로 둔 상한을 쓰고 다른 종류는 일반 상한을 쓴다.
+        assert source.own_budgets["sharehld-meet"].used == 5
+        assert source.budget.used == 1
+        markers = {
+            r.removeprefix("ksd-unfetched:sharehld-meet:")
+            for r in report.source_revisions
+            if r.startswith("ksd-unfetched:")
+        }
+        assert markers == marked, run
+        assert report.skipped[0].startswith("unfetched_windows: ")
+        if run:
+            assert "sharehld-meet: 커서 2026-10-03 부터 이어 받고 창 앞쪽은 뒤에" in report.skipped
+            first = next(p for tr, _c, p in handler.calls if tr == "HHKDB669111C0")
+            assert (first["F_DT"], first["T_DT"]) == ("20261003", "20261005")
+        answered.update(handler.days)
+        resume = source.next_resume()
+        assert resume == cursor
+    # 같은 순서였다면 둘째 실행도 10-02 만 받는다 — 커서로 10-03 을 받았고, 셋째 실행이 10-04 부터 남은 날을 받는다.
+    assert answered == {"20261002", "20261003"}
+    last = ksd.KsdScheduleProvider(
+        ksd_client(KisDenseMeetings()),
+        symbol_master="m",
+        back_days=0,
+        ahead_days=3,
+        budget=ksd.CallBudget(5),
+        now_ns=lambda: RUN,
+        only=("sharehld-meet",),
+        resume=resume,
+    )
+    last.fetch(request)
+    assert last.next_resume() == {"sharehld-meet": date(2026, 10, 2)}  # 앞쪽 10-02~10-03 이 남았다
+    # 창 밖 커서는 버리고 처음부터 — 사유를 남긴다.
+    stale = ksd.KsdScheduleProvider(
+        ksd_client(KisDenseMeetings()),
+        symbol_master="m",
+        back_days=0,
+        ahead_days=0,
+        now_ns=lambda: RUN,
+        only=("sharehld-meet",),
+        resume={"sharehld-meet": date(2026, 9, 1), "dividend": date(2026, 10, 2)},
+    )
+    stale_report = stale.normalize_report(stale.fetch(RawRequest("KR", "2026-10-02")))
+    assert any("커서 2026-09-01 가 창 2026-10-02~2026-10-02 밖" in s for s in stale_report.skipped)
+    # 다 받은 종류는 커서에서 빠지고, 묻지 않은 종류의 커서는 그대로 남는다.
+    assert stale.next_resume() == {"dividend": date(2026, 10, 2)}
+    assert not any(r.startswith("ksd-unfetched:") for r in stale_report.source_revisions)
+
+
+def test_ksd_job_writes_the_cursor_only_after_a_commit(tmp_path, capsys) -> None:
+    cursor = tmp_path / "state" / "kis_ksd" / "cursor.json"
+    meetings = ("--only", "sharehld-meet", "--back-days", "0", "--ahead-days", "3")
+    common = (*meetings, "--max-calls", "5", "--cursor", str(cursor), "--no-gc")
+    # dry-run 은 커서를 쓰지 않는다.
+    assert run_ksd_job(tmp_path, KisDenseMeetings(), RUN, *common, "--dry-run") == 0
+    assert not cursor.exists()
+    assert run_ksd_job(tmp_path, KisDenseMeetings(), RUN, *common, "--commit") == 0
+    out = capsys.readouterr().out
+    manifest = json.loads(Path(out.rsplit("manifest=", 1)[1].strip()).read_text(encoding="utf-8"))
+    assert "ksd-unfetched:sharehld-meet:2026-10-04~2026-10-05" in manifest["source_revisions"]
+    assert any(s.startswith("kis_ksd 호출 일반 0/5회 · ") for s in manifest["skipped"])
+    assert json.loads(cursor.read_text(encoding="utf-8")) == {
+        "schema": ksd.CURSOR_SCHEMA,
+        "written_for": "2026-10-02",
+        "resume_from": {"sharehld-meet": "2026-10-03"},
+    }
+    second = KisDenseMeetings()
+    assert run_ksd_job(tmp_path, second, RUN, *common, "--commit") == 0
+    assert second.calls[0][2]["F_DT"] == "20261003"  # 끊긴 자리부터
+    assert json.loads(cursor.read_text(encoding="utf-8"))["resume_from"] == {
+        "sharehld-meet": "2026-10-04"
+    }
+    # 읽히지 않는 커서는 조용히 처음부터 걷지 않고 멈춘다(호출 없음).
+    cursor.write_text("{}", encoding="utf-8")
+    broken = KisDenseMeetings()
+    assert run_ksd_job(tmp_path, broken, RUN, *common, "--commit") == job.EXIT_PROVIDER
+    assert broken.calls == [] and "kis_ksd_cursor.v1" in capsys.readouterr().err
+    # 다른 원천은 커서를 받지 않는다.
+    assert run_dart_job(tmp_path, Dart(), "--cursor", str(cursor)) == job.EXIT_PROVIDER

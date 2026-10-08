@@ -9,7 +9,7 @@
 | phase | collector call | when |
 |---|---|---|
 | ``dart_ds005`` | ``--provider dart_ds005 --split-filings --dividend-filings`` (OpenDART 주요사항보고서 36종 + 거래소공시 주식분할·병합 결정 + 현금ㆍ현물배당결정 원문, 최근 3일 재수집) | KR 19:40 KST weekdays (DART 접수 마감 뒤) |
-| ``kis_ksd`` | ``--provider kis_ksd --back-days 90`` (예탁원 일정 12종, 기준일 -90 ~ +90일 — 확정발행가·변경상장일은 기준일 뒤에 채워진다) | KR 20:00 KST weekdays (outside both session windows) |
+| ``kis_ksd`` | ``--provider kis_ksd --back-days 90 --cursor <state-dir>/kis_ksd/cursor.json`` (예탁원 일정 12종, 기준일 -90 ~ +90일 — 확정발행가·변경상장일은 기준일 뒤에 채워진다; 예산이 끊긴 자리는 다음 실행이 이어 받는다) | KR 20:00 KST weekdays (outside both session windows) |
 | ``kis_vi`` | ``--provider kis_vi`` (VI 현황, 최근 7일의 평일 — 재수집 = 재관측; ``--vi-from/--vi-to/--vi-ledger`` = 날짜 단위 재개 재수집, 수동) | KR 16:10 KST weekdays (after the KR window, before the US one) |
 | ``kis_us_rights`` | ``--provider kis_us_rights`` (해외 권리종합, 패키지 US 유니버스 135종목 · -7 ~ +90일) | 07:10 KST Tue-Sat (``market=US`` partition, its own lock) |
 | ``massive_ca`` | ``--provider massive_ca`` (Massive 분할·배당 전 종목, 효력일 -7 ~ +90일, 무료 5회/분 — 보통 3~4회) | 07:20 KST Tue-Sat (after ``kis_us_rights``; same ``kr_events-US`` lock) |
@@ -59,6 +59,8 @@ LOCK_WAIT_S = 900.0
 #: 전, 실 lake 2023~2026: 기준일 뒤 34~63일)와 액면교체·감자·분할의 변경상장일 ``list_dt``(기준일 뒤 2~9주). 기본 7일 창은 그
 #: 행을 다시 받지 않아 효력일·발행가를 끝내 모른다(DAT-13c). 같은 행 = 재관측, 바뀐 행 = 새 사건이라 다시 받아도 원장이 늘지 않는다.
 KSD_BACK_DAYS = 90
+#: 예탁원 커서 파일(상태 폴더 아래) — `stockbot_io.jobs.ingest_kr_events` ``--cursor``.
+KSD_CURSOR = Path("kis_ksd") / "cursor.json"
 
 
 def credential_names(phase: str) -> tuple[str, ...]:
@@ -94,6 +96,8 @@ def collector_argv(
         argv += ["--token-cache-dir", state_dir]
     if phase == "kis_ksd":
         argv += ["--back-days", str(KSD_BACK_DAYS)]
+        # 예산이 끊긴 자리를 다음 실행이 이어 받는다(리드 2026-10-08) — 커서는 토큰 캐시와 같은 상태 폴더에.
+        argv += ["--cursor", str(Path(state_dir) / KSD_CURSOR)]
     if days is not None and phase == "dart_ds005":
         argv += ["--days", str(days)]
     if phase == "dart_ds005":

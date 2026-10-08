@@ -7,7 +7,7 @@ the provider (``kis_us_rights`` = US).
         --lake-root data/lake/canonical --symbol-master data/lake/canonical [--dry-run | --commit]
     python -m stockbot_io.jobs.ingest_kr_events --provider kis_ksd [--back-days 7 --ahead-days 90] \\
         --lake-root data/lake/canonical --symbol-master data/lake/canonical \\
-        --token-cache-dir data/state [--dry-run | --commit]
+        --token-cache-dir data/state [--cursor data/state/kis_ksd/cursor.json] [--dry-run | --commit]
     python -m stockbot_io.jobs.ingest_kr_events --provider kis_vi [--back-days 7] \
         --lake-root data/lake/canonical --symbol-master data/lake/canonical --token-cache-dir data/state
     python -m stockbot_io.jobs.ingest_kr_events --provider kis_vi --from 2026-09-14 [--to 2026-10-02] \
@@ -47,6 +47,13 @@ per receipt) to read the dividend table (`providers.kr.dart_dividend`).
 The per-partition merge-and-commit (:func:`commit_partition_events`) is shared with the history
 backfill (`stockbot_io.jobs.backfill_corporate_actions`).
 
+kis_ksd ``--cursor`` (lead 2026-10-08): a kind whose call budget ran out leaves the first window it
+did not get in a small JSON file (`kis_ksd_schedule.CURSOR_SCHEMA`); the next run walks that kind from
+there to the window's end first and the window's front after, so a fixed walk order no longer cuts
+the same tail every day. The file is written only after the lake commit (a dry run or a failed run
+leaves it as it was); a kind that completed its window drops out of it. A file that exists but does
+not read as the schema stops the run (exit 2) rather than silently restarting from the front.
+
 kis_vi re-collection (``--from``/``--to``, weekdays only, instead of the ``--back-days`` window) is
 resumable with ``--ledger`` (`stockbot_io.backfill_ledger`, one unit per date): a date is ``DONE``
 only when every slice of it ended below the page cap and passed the split checks
@@ -74,6 +81,7 @@ import stockcore
 
 from .. import events_layout
 from ..backfill_ledger import DONE, FAILED, BackfillLedger, LedgerBudget, LedgerError
+from ..fsio import atomic_write_json, read_json
 from ..manifest import (
     JobManifest,
     add_gc_arguments,
@@ -120,6 +128,37 @@ KEY_NAMES = {
 VI_LEDGER_DAILY_CAP = 3_000
 
 
+def read_ksd_cursor(path: Path) -> dict[str, date]:
+    """kis_ksd 커서(종류 → 이어 받을 날). 파일이 없으면 빈 커서(첫 실행). 있는데 스키마로 읽히지 않으면 ValueError —
+    조용히 처음부터 다시 걷지 않는다."""
+    if not path.exists():
+        return {}
+    document = read_json(path)
+    if not isinstance(document, dict) or document.get("schema") != ksd.CURSOR_SCHEMA:
+        raise ValueError(f"커서 파일이 {ksd.CURSOR_SCHEMA} 가 아니다: {path}")
+    resume = document.get("resume_from")
+    if not isinstance(resume, dict):
+        raise ValueError(f"커서 파일에 resume_from 이 없다: {path}")
+    known = {tail for _tr, tail, _name, _extra in ksd.SCHEDULES}
+    out: dict[str, date] = {}
+    for tail, day in resume.items():
+        if tail not in known or not isinstance(day, str):
+            raise ValueError(f"커서 파일의 종류·날짜를 읽지 못함: {tail!r}={day!r}")
+        out[tail] = date.fromisoformat(day)
+    return out
+
+
+def write_ksd_cursor(path: Path, resume: dict[str, date], run_date: str) -> None:
+    atomic_write_json(
+        path,
+        {
+            "schema": ksd.CURSOR_SCHEMA,
+            "written_for": run_date,
+            "resume_from": {tail: day.isoformat() for tail, day in sorted(resume.items())},
+        },
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -158,6 +197,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="kis_us_rights: stockbot_universe.v1(기본 = 패키지 US 유니버스)",
     )
     parser.add_argument("--max-calls", type=int, default=None, help="세부·쪽 호출 상한")
+    parser.add_argument(
+        "--cursor",
+        default=None,
+        help="kis_ksd: 예산이 끊긴 자리를 이어 받는 커서 파일(data/state/kis_ksd/cursor.json)",
+    )
     parser.add_argument(
         "--from",
         dest="date_from",
@@ -304,6 +348,15 @@ def main(
     if args.max_calls is not None and args.max_calls < 1:
         print("[ingest_kr_events] --max-calls 는 1 이상이어야 한다", file=sys.stderr)
         return EXIT_PROVIDER
+    if args.cursor and args.provider != "kis_ksd":
+        print("[ingest_kr_events] --cursor 는 kis_ksd 만 받는다", file=sys.stderr)
+        return EXIT_PROVIDER
+    cursor_path = Path(args.cursor) if args.cursor else None
+    try:
+        resume = read_ksd_cursor(cursor_path) if cursor_path else {}
+    except (OSError, ValueError) as exc:
+        print(f"[ingest_kr_events] {exc}", file=sys.stderr)
+        return EXIT_PROVIDER
     if args.provider != "kis_vi" and (args.date_from or args.date_to or args.ledger):
         print("[ingest_kr_events] --from/--to/--ledger 는 kis_vi 만 받는다", file=sys.stderr)
         return EXIT_PROVIDER
@@ -329,6 +382,7 @@ def main(
     vi_dates: list[date] | None = None
     ledger: BackfillLedger | None = None
     vi_source: kis_events.KisEventsProvider | None = None
+    ksd_source: ksd.KsdScheduleProvider | None = None
     if args.date_from:
         end = args.date_to or date.fromisoformat(date_iso)
         if end < args.date_from:
@@ -371,6 +425,17 @@ def main(
                 status = FAILED  # 다 받았지만 커밋하지 못했다 — 다음 실행이 다시 묻는다.
             notes = [*day.notes, *([note] if note else [])]
             ledger.record(day_iso, status, calls=day.calls, raw_rows=day.raw_rows, notes=notes)
+
+    def record_cursor() -> int:
+        """lake 커밋 뒤에만 — 이번 실행이 받지 못한 첫 창을 다음 실행에 넘긴다(dry-run·실패는 커서를 그대로 둔다)."""
+        if cursor_path is None or ksd_source is None or args.dry_run:
+            return EXIT_OK
+        try:
+            write_ksd_cursor(cursor_path, ksd_source.next_resume(), date_iso)
+        except OSError as exc:
+            print(f"[ingest_kr_events] 커서 쓰기 실패 — {type(exc).__name__}", file=sys.stderr)
+            return EXIT_LAKE
+        return EXIT_OK
 
     def emit(code, written, partition="", *, generation=None, gc=None, error=None, notes=None):
         manifest = JobManifest(
@@ -544,13 +609,19 @@ def main(
                     budget=CallBudget(args.max_calls or ksd.DEFAULT_MAX_CALLS),
                     now_ns=now_ns,
                     only=only,
+                    resume=resume,
                 )
+                ksd_source = source
                 try:
                     report = source.normalize_report(source.fetch(RawRequest("KR", date_iso)))
                 finally:
                     token = {"issued": kis.issued_token, "cache_error": kis.cache_error}
+                own = " · ".join(
+                    f"{tail} {budget.used}/{budget.limit}회"
+                    for tail, budget in sorted(source.own_budgets.items())
+                )
                 skipped.append(
-                    f"kis_ksd 호출 {source.budget.used}/{source.budget.limit}회 · 종류별 행 "
+                    f"kis_ksd 호출 일반 {source.budget.used}/{source.budget.limit}회 · {own} · 종류별 행 "
                     + json.dumps(report.counts, ensure_ascii=False, sort_keys=True)
                 )
             rows = report.rows
@@ -569,7 +640,7 @@ def main(
 
         if not groups:
             record_ledger(not args.dry_run)
-            return emit(EXIT_OK, [])
+            return emit(EXIT_OK, []) or record_cursor()
         if args.dry_run:
             record_ledger(False)
             return max(emit(EXIT_OK, part, partition) for partition, part in sorted(groups.items()))
@@ -619,7 +690,7 @@ def main(
                 record_ledger(False, "manifest 실패")
                 return code
         record_ledger(True)
-        return EXIT_OK
+        return record_cursor()
     finally:
         if owned:
             http_client.close()

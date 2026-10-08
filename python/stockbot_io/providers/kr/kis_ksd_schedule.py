@@ -44,7 +44,7 @@ from ..kis import KisQuoteClient
 from ..symbols import resolve_canonical
 
 PROVIDER_ID = "kis_ksd"
-PROVIDER_VERSION = "1.3.0"
+PROVIDER_VERSION = "1.4.0"
 EVENT_KIND = "CORPORATE_SCHEDULE"
 PATH = "/uapi/domestic-stock/v1/ksdinfo/"
 #: (TR, 경로 끝, 종류, 종류별 추가 인자).
@@ -82,6 +82,23 @@ DIVIDEND_GB1_SPLIT = ("1", "2")
 #: 그래도 한 쪽을 넘는 날 = 뒤쪽 미수집. 그 날을 계보에 표지로 남긴다(``ksd-truncated:<종류>:<YYYY-MM-DD>``) —
 #: 그 날짜(배당 기준일)의 예탁원 행은 전부가 아니다(읽는 쪽이 "완결"로 읽지 않게).
 TRUNCATED_MARKER_PREFIX = "ksd-truncated:"
+SHAREHOLDER_MEETING_TAIL = "sharehld-meet"
+#: 주주총회 일정의 따로 둔 호출 상한(2026-10-08 리드 승인) — 관측 전용인데 하루 창이 자주 넘쳐 나눔에 호출을 가장 많이
+#: 쓴다(10-08 실행: 일반 400 을 다 써 10-21 이후 미수집). 다른 10종이 그 뒤에서 굶지 않게 따로 센다.
+SHAREHOLDER_MEETING_MAX_CALLS = 400
+#: 종류별 따로 둔 상한 — 여기 없는 종류는 일반 상한(:data:`DEFAULT_MAX_CALLS`)을 나눠 쓴다. 어느 상한도 호출자가 준
+#: 일반 상한(``--max-calls``)을 넘지 않는다.
+OWN_BUDGETS = {
+    DIVIDEND_TAIL: DIVIDEND_MAX_CALLS,
+    SHAREHOLDER_MEETING_TAIL: SHAREHOLDER_MEETING_MAX_CALLS,
+}
+#: 호출 예산이 다 되거나 호출이 실패해 받지 못한(또는 일부 쪽만 받은) 창 — 계보 표지
+#: (``ksd-unfetched:<종류>:<YYYY-MM-DD>~<YYYY-MM-DD>``): 그 기간의 그 종류 일정은 전부가 아니다. 1.3.0 까지는 사유 문구로만
+#: 남아 읽는 쪽이 완결로 읽을 수 있었다(2026-10-08 실행: 주주총회 10-21 이후).
+UNFETCHED_MARKER_PREFIX = "ksd-unfetched:"
+#: 예산이 끊긴 자리를 다음 실행에 넘기는 커서 파일의 스키마(:meth:`KsdScheduleProvider.next_resume` — 쓰고 읽는 쪽 =
+#: `stockbot_io.jobs.ingest_kr_events` ``--cursor``).
+CURSOR_SCHEMA = "kis_ksd_cursor.v1"
 
 
 @dataclass
@@ -145,7 +162,10 @@ class KsdScheduleProvider:
         budget: CallBudget | None = None,
         now_ns: Callable[[], int] = time.time_ns,
         only: tuple[str, ...] | None = None,
+        resume: Mapping[str, date] | None = None,
     ) -> None:
+        """``resume`` = 종류 → 지난 실행에서 예산이 끊긴 날(:meth:`next_resume`). 그 종류는 그 날부터 창 끝까지 먼저 받고
+        창 앞쪽을 뒤에 받는다 — 같은 순서로 걸으면 매번 같은 자리에서 끊겨 뒤쪽을 영영 못 받는다(2026-10-08 리드 승인)."""
         if back_days < 0 or ahead_days < 0 or back_days + ahead_days > 400:
             raise ProviderError("back_days·ahead_days 는 0 이상, 합 400 이하")
         self._client = client
@@ -163,7 +183,16 @@ class KsdScheduleProvider:
         self.splits: list[str] = []
         #: 하루 창도 한 쪽을 넘어 뒤쪽을 못 받은 날 — ``(종류, YYYY-MM-DD, 받은 행 수)``.
         self.truncated: list[tuple[str, str, int]] = []
-        self.dividend_budget = CallBudget(min(DIVIDEND_MAX_CALLS, max(1, self.budget.limit)))
+        #: 예산 소진·호출 실패로 받지 못한(또는 일부 쪽만 받은) 창 — ``(종류, 시작, 끝)``, 걸은 순서대로.
+        self.unfetched: list[tuple[str, date, date]] = []
+        #: 커서를 읽은 결과(이어 받은 자리 · 창 밖이라 버린 자리).
+        self.resume_notes: list[str] = []
+        self.resume = dict(resume or {})
+        self.own_budgets = {
+            tail: CallBudget(min(limit, max(1, self.budget.limit)))
+            for tail, limit in OWN_BUDGETS.items()
+        }
+        self.dividend_budget = self.own_budgets[DIVIDEND_TAIL]
         # 배당 먼저 — 다른 종류가 상한을 먼저 다 쓰지 않게(순서만 바뀐다, 종류별 결과는 같다).
         self.schedules.sort(key=lambda s: s[1] != DIVIDEND_TAIL)
 
@@ -176,10 +205,37 @@ class KsdScheduleProvider:
         payloads: list[RawPayload] = []
         self.splits: list[str] = []
         for tr_id, tail, _name, extra in self.schedules:
-            self._window(tr_id, tail, extra, start, end, payloads)
+            for piece_start, piece_end in self._walk(tail, start, end):
+                self._window(tr_id, tail, extra, piece_start, piece_end, payloads)
         if self.schedules and not payloads:
             raise ProviderError(f"예탁원정보 모든 종류 실패 — {' · '.join(self.failures)}")
         return RawBatch(self.provider_id, self.version, request, tuple(payloads))
+
+    def _walk(self, tail: str, start: date, end: date) -> list[tuple[date, date]]:
+        """한 종류의 창을 걷는 순서 — 커서가 창 안이면 ``[커서, 끝]`` 다음 ``[시작, 커서 전날]``, 아니면 ``[시작, 끝]``."""
+        at = self.resume.get(tail)
+        if at is None or at == start:
+            return [(start, end)]
+        if not start < at <= end:
+            self.resume_notes.append(
+                f"{tail}: 커서 {at.isoformat()} 가 창 {start.isoformat()}~{end.isoformat()} 밖 — 창 처음부터"
+            )
+            return [(start, end)]
+        self.resume_notes.append(f"{tail}: 커서 {at.isoformat()} 부터 이어 받고 창 앞쪽은 뒤에")
+        return [(at, end), (start, at - timedelta(days=1))]
+
+    def budget_of(self, tail: str) -> CallBudget:
+        """그 종류가 쓰는 호출 상한 — 따로 둔 것(:data:`OWN_BUDGETS`)이 없으면 일반 상한."""
+        return self.own_budgets.get(tail, self.budget)
+
+    def next_resume(self) -> dict[str, date]:
+        """다음 실행의 커서 — 이번에 물은 종류는 걸은 순서로 처음 받지 못한 창의 시작(다 받았으면 없음), 묻지 않은 종류는
+        받은 커서 그대로. 잘린 하루(:attr:`truncated`)는 다시 물어도 같은 쪽이 오므로 커서에 넣지 않는다."""
+        asked = {tail for _tr, tail, _name, _extra in self.schedules}
+        out = {tail: at for tail, at in self.resume.items() if tail not in asked}
+        for tail, start, _end in self.unfetched:
+            out.setdefault(tail, start)
+        return out
 
     def _window(
         self,
@@ -209,7 +265,7 @@ class KsdScheduleProvider:
         label = f"{params['F_DT']}~{params['T_DT']}"
         if tail == DIVIDEND_TAIL and params.get("GB1", "0") != "0":
             label += f":GB1={params['GB1']}"
-        budget = self.dividend_budget if tail == DIVIDEND_TAIL else self.budget
+        budget = self.budget_of(tail)
         pages: list[RawPayload] = []
         seen_pages: set[str] = set()
         overflow: str | None = None
@@ -218,12 +274,14 @@ class KsdScheduleProvider:
                 self.failures.append(
                     f"{tr_id}:{tail}: 호출 예산 {budget.limit}회 소진 — {label} {page + 1}쪽부터 미수집"
                 )
+                self.unfetched.append((tail, start, end))
                 payloads.extend(pages)
                 return False
             try:
                 body, more = self._client.get_page(PATH + tail, tr_id, params, next_page=page > 0)
             except ProviderError as exc:
                 self.failures.append(f"{tr_id}:{tail}: 호출 실패({label} {page + 1}쪽) — {exc}")
+                self.unfetched.append((tail, start, end))
                 payloads.extend(pages)
                 return False
             digest = payload_sha256(body)
@@ -278,7 +336,25 @@ class KsdScheduleProvider:
         return self.normalize_report(raw).rows
 
     def normalize_report(self, raw: RawBatch) -> NormalizedSchedules:
-        report = NormalizedSchedules(skipped=[*self.failures, *self.splits])
+        report = NormalizedSchedules(skipped=[*self.resume_notes, *self.failures, *self.splits])
+        unfetched = sorted(set(self.unfetched))
+        if unfetched:
+            report.skipped.insert(
+                0,
+                "unfetched_windows: "
+                + json.dumps(
+                    [
+                        {"kind": kind, "from": first.isoformat(), "to": last.isoformat()}
+                        for kind, first, last in unfetched
+                    ],
+                    ensure_ascii=False,
+                ),
+            )
+            # 계보 표지 — 그 기간의 그 종류 일정은 전부가 아니다(예산 소진·호출 실패, 읽는 쪽이 완결로 읽지 않게).
+            report.source_revisions.extend(
+                f"{UNFETCHED_MARKER_PREFIX}{kind}:{first.isoformat()}~{last.isoformat()}"
+                for kind, first, last in unfetched
+            )
         truncated = sorted(set(self.truncated))
         if truncated:
             report.skipped.insert(
@@ -383,6 +459,7 @@ def _rows(body: Mapping[str, Any]) -> list[Mapping[str, Any]]:
 
 
 __all__ = [
+    "CURSOR_SCHEMA",
     "DEFAULT_AHEAD_DAYS",
     "DEFAULT_BACK_DAYS",
     "DEFAULT_MAX_CALLS",
@@ -390,7 +467,9 @@ __all__ = [
     "PROVIDER_ID",
     "PROVIDER_VERSION",
     "SCHEDULES",
+    "SHAREHOLDER_MEETING_MAX_CALLS",
     "SYMBOL_FIELDS",
+    "UNFETCHED_MARKER_PREFIX",
     "KsdScheduleProvider",
     "NormalizedSchedules",
     "row_digest",

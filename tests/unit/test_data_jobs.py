@@ -424,6 +424,10 @@ def test_kr_events_hands_the_collector_only_its_phase_names(
     assert (argv[argv.index("--back-days") + 1] if "--back-days" in argv else None) == (
         "90" if phase == "kis_ksd" else None
     )
+    # 예탁원: 예산이 끊긴 자리를 다음 실행이 이어 받는 커서 — 상태 폴더 아래(리드 2026-10-08).
+    assert (argv[argv.index("--cursor") + 1] if "--cursor" in argv else None) == (
+        str(in_process / "state" / "kis_ksd" / "cursor.json") if phase == "kis_ksd" else None
+    )
     assert sorted(environ) == expected_names
 
 
