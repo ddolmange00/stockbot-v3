@@ -2427,7 +2427,9 @@ fn generate(operator: OperatorFile, now_ns: i64) -> Result<Generated> {
     }
     if !operator.paper.is_empty() {
         warnings.push(format!(
-            "[[paper]] declared: stock-execd.exe must be the kis-paper-order build              ({PAPER_EXECD_BUILD}, after the default build) — a default build disables              every paper venue (PAPER_ORDER_FEATURE_ABSENT) while Shadow runs"
+            "[[paper]] declared: stock-execd.exe must be the kis-paper-order build \
+             ({PAPER_EXECD_BUILD}, after the default build) — a default build disables \
+             every paper venue (PAPER_ORDER_FEATURE_ABSENT) while Shadow runs"
         ));
     }
     let tape_from_ns = DateTime::parse_from_rfc3339(&operator.runner.tape_from)

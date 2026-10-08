@@ -2793,3 +2793,126 @@ fn a_declared_paper_account_without_a_ledger_leaves_the_shadow_boot_alone() {
             .is_empty()
     );
 }
+
+/// LIVE-13 "declared, off until the key": the operator file carries the paper
+/// account and no env file exists yet. Execd's own opener (no scripted one)
+/// leaves the venue `DISABLED` with the code that says why — the env file
+/// missing, or the build without the order sender — holds no credential, and
+/// the Shadow venue's readiness statements are all met. The runtime boots
+/// the Shadow account alone, states the paper account `EXCLUDED` with its
+/// code, and its readiness is the Shadow-only deployment's, statement for
+/// statement.
+#[test]
+fn a_paper_account_declared_before_its_key_is_off_and_shadow_is_ready() {
+    use stock_host::service::ReadinessSource;
+    use stock_host::shadow_config::VenueReadiness;
+    use stock_runtime::lifecycle::ConditionStatus;
+
+    let deploy = Deploy::new();
+    let config = deploy.load(&deploy.with_paper()).expect("loads");
+    let declared = config.paper_venues()[0].clone();
+    assert!(!declared.env_file.exists(), "no key yet: no env file");
+    let at = time(day(8, 55, 0));
+
+    // execd
+    let state = Temp::new();
+    let mut execd = HostService::open(
+        &state.0,
+        ServiceKind::Execd,
+        "shadow-config",
+        at,
+        lease(),
+        DAY,
+    )
+    .expect("execd opens");
+    let mut venue = ShadowExecd::open(config.clone(), &execd, at, &mut KisPaperOpener::new())
+        .expect("Shadow opens");
+    assert!(!venue.paper_opened(), "no paper credential is held");
+    let expected = if PAPER_ORDER_LINKED {
+        PAPER_ENV_MISSING
+    } else {
+        PAPER_ORDER_FEATURE_ABSENT
+    };
+    let status = venue.paper_status(at);
+    let [status] = status.as_slice() else {
+        panic!("one declared venue: {status:?}")
+    };
+    assert_eq!(status.account_id, PAPER_ACCOUNT);
+    assert_eq!(
+        (status.state, status.reason_code),
+        ("DISABLED", Some(expected))
+    );
+    assert!(!status.order_capability && !status.new_risk_ready);
+    assert!(
+        status.broker_cash.is_none(),
+        "a disabled venue publishes no cash"
+    );
+    let step = time(day(8, 55, 1));
+    venue.tick(&mut execd, step).expect("a Shadow step");
+    let mut readiness = VenueReadiness::new();
+    readiness
+        .note(step, venue.reconcile_book(&execd))
+        .expect("noted");
+    let statements = readiness.statements(step).expect("statements");
+    assert!(!statements.is_empty());
+    for statement in &statements {
+        assert_eq!(
+            statement.status(),
+            ConditionStatus::Met,
+            "{:?}",
+            statement.condition()
+        );
+    }
+    drop(venue);
+    drop(execd);
+
+    // runtime: the same readiness as the Shadow-only deployment's.
+    let readiness_of = |config: &ShadowConfig| {
+        let state = Temp::new();
+        let mut runtime = runtime_of(config, &state.0, at);
+        let mut paper = config
+            .runner_paper(&runtime, &state.0, at)
+            .expect("the paper accounts are read");
+        let mut runner = Runner::boot_with_paper(
+            &mut runtime,
+            config
+                .runner_config(RELEASE, at)
+                .expect("the runner's config"),
+            paper.boot_accounts(),
+            at,
+            &mut |_| {},
+        )
+        .expect("the runner boots");
+        let lines = paper
+            .step(&mut runtime, &mut runner, time(day(8, 55, 1)))
+            .expect("a paper step");
+        let accounts: Vec<String> = runner
+            .accounts()
+            .iter()
+            .map(|(key, _)| key.account_id().to_owned())
+            .collect();
+        let observed: Vec<_> = runner
+            .observe(ServiceKind::Runtime, time(day(8, 55, 1)))
+            .expect("observed")
+            .iter()
+            .map(|statement| (statement.condition(), statement.status()))
+            .collect();
+        (accounts, lines, observed)
+    };
+    let (accounts, lines, observed) = readiness_of(&config);
+    let shadow = deploy.load(&deploy.document()).expect("Shadow only");
+    let (shadow_accounts, shadow_lines, shadow_observed) = readiness_of(&shadow);
+    assert_eq!(accounts, [ACCOUNT.to_owned()]);
+    assert_eq!(accounts, shadow_accounts);
+    assert_eq!(
+        observed, shadow_observed,
+        "the paper declaration changes no readiness"
+    );
+    assert!(shadow_lines.is_empty());
+    let [line] = lines.as_slice() else {
+        panic!("one status line: {lines:?}")
+    };
+    let line: Value = serde_json::from_str(line).expect("a JSON line");
+    assert_eq!(line["state"], PAPER_ACCOUNT_EXCLUDED);
+    assert_eq!(line["reason_code"], PAPER_ACCOUNT_NOT_OPENED);
+}

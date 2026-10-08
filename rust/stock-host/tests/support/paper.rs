@@ -49,6 +49,9 @@ pub struct IoState {
     pub status: NoticeStatus,
     pub late: Vec<LateAnswer>,
     pub ccld_requests: Vec<String>,
+    /// The credentials say `KIS_PAPER_SUBMIT=0`: the I/O answers that it
+    /// cannot send, as `PaperService::order_capable` does.
+    pub submit_off: bool,
 }
 
 #[derive(Clone, Default)]
@@ -141,6 +144,13 @@ impl PaperBrokerIo for FakeIo {
 
     fn request_daily_ccld(&mut self, trade_date: &str) {
         self.state().ccld_requests.push(trade_date.to_string());
+    }
+
+    fn order_capable(&self) -> Result<(), String> {
+        if self.state().submit_off {
+            return Err(stock_broker_kis::error::KisError::SubmitDisabled.to_string());
+        }
+        Ok(())
     }
 }
 
@@ -315,9 +325,23 @@ pub fn paper_venue(
     account: &str,
     universe: Result<ContestUniverse, String>,
 ) -> KisPaperVenue {
+    paper_venue_with(io, account, universe, true)
+}
+
+/// [`paper_venue`] from credentials whose `KIS_PAPER_SUBMIT` is `submit`:
+/// one switch, read once, sets both what the I/O can send and the venue's
+/// authority — as `shadow_config::KisPaperOpener` builds them from one env
+/// file.
+pub fn paper_venue_with(
+    io: &FakeIo,
+    account: &str,
+    universe: Result<ContestUniverse, String>,
+    submit: bool,
+) -> KisPaperVenue {
+    io.state().submit_off = !submit;
     let config = KisPaperVenueConfig {
         account_id: account.to_string(),
-        authority: PaperVenueAuthority::new(PaperVenue::KisPaper, account, true, Some("owner")),
+        authority: PaperVenueAuthority::new(PaperVenue::KisPaper, account, submit, Some("owner")),
         lot_size: 1,
         money_scale: 0,
         submit_wait: Duration::from_secs(1),

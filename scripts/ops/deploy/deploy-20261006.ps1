@@ -237,6 +237,13 @@ $Exes = @('stockctl', 'stock-runtime', 'stock-execd', 'stock-surface', 'stock-hu
           'stock-broker-view', 'stock-analysis', 'stock-migrate', 'release_bundle', 'stock-launch', 'us-universe',
           'stock-research')
 $CargoPackages = @('stock-host', 'stock-stream', 'stock-broker-view', 'stock-analysis', 'stock-migrate')
+# PAPER venue (plan/LIVE.md LIVE-13): with [[paper]] in deploy.toml - declared, off until the owner brings the key
+# (no env file = DISABLED PAPER_ENV_MISSING, Shadow runs) - the release also carries the read-only
+# kis-paper-probe (stock-broker-kis feature net, no order sender), installed beside the services and
+# hashed, archived and installed like every other binary, so the key day needs no build.
+$PaperDeclared = (Test-Path -LiteralPath $OperatorToml) -and
+                 [regex]::IsMatch((Get-Content -Raw -LiteralPath $OperatorToml), '(?m)^\s*\[\[paper\]\]\s*$')
+if ($PaperDeclared) { $Exes += 'kis-paper-probe' }
 $DeployFiles = @('boot.json', 'shadow_config.json', 'host_deployment.json', 'stockctl.toml',
                  'stockctl.first-boot.toml', 'us_venues.json')
 $ServiceImages = @('stockctl.exe', 'stock-runtime.exe', 'stock-execd.exe', 'stock-stream.exe',
@@ -1125,12 +1132,16 @@ function Step-A-Build {
     # kis-paper-order feature; a default build opens a declared venue DISABLED (PAPER_ORDER_FEATURE_ABSENT)
     # and Shadow runs on. Only stock-execd.exe is rebuilt, after the --bins build and before the hashes
     # below, so $built, the archive (Step e copies $Bin) and the install (Step f copies $ReleaseDir) all
-    # carry this execd. No later cargo build may touch $ReleaseDir\stock-execd.exe.
-    $paperDeclared = $false
-    if (Test-Path -LiteralPath $OperatorToml) {
-        $paperDeclared = [regex]::IsMatch((Get-Content -Raw -LiteralPath $OperatorToml), '(?m)^\s*\[\[paper\]\]\s*$')
-    }
-    if ($paperDeclared) {
+    # carry this execd. No later cargo build may touch $ReleaseDir\stock-execd.exe. The read-only probe
+    # (its own package and bin, no order sender) is built first and leaves stock-execd.exe alone.
+    if ($PaperDeclared) {
+        $probeArgs = @('build', '--release', '--locked', '--manifest-path', (Join-Path $Repo 'rust\Cargo.toml'),
+                       '-p', 'stock-broker-kis', '--bin', 'kis-paper-probe', '--features', 'net')
+        Invoke-Change "cargo $($probeArgs -join ' ') (deploy.toml declares [[paper]]; CARGO_TARGET_DIR=$TargetDir)" {
+            Push-Location (Join-Path $Repo 'rust')
+            try { $r = Invoke-Native 'cargo' $probeArgs (Join-Path $Work 'cargo-build-paper-probe.log') } finally { Pop-Location }
+            Assert ($r.ExitCode -eq 0) "cargo build (kis-paper-probe, net) exit $($r.ExitCode); see $(Join-Path $Work 'cargo-build-paper-probe.log')"
+        }
         $execdArgs = @('build', '--release', '--locked', '--manifest-path', (Join-Path $Repo 'rust\Cargo.toml'),
                        '-p', 'stock-host', '--bin', 'stock-execd', '--features', 'kis-paper-order')
         Invoke-Change "cargo $($execdArgs -join ' ') (deploy.toml declares [[paper]]; CARGO_TARGET_DIR=$TargetDir)" {

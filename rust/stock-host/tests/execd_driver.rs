@@ -4030,6 +4030,110 @@ fn a_paper_venue_outage_never_takes_the_shadow_venues_readiness_down() {
     }
 }
 
+/// (g2) `KIS_PAPER_SUBMIT=0` — the state a paper venue opens in before the
+/// owner flips the switch: the one env value sets both the I/O's capability
+/// and the venue's authority (`KisPaperOpener`). The venue is `ENABLED` and
+/// reads the account, but states it cannot take orders: no order capability,
+/// no new risk, its broker cash not `HEALTHY` (so the runner never opens a
+/// paper ledger on it). A paper entry is refused at preflight and nothing
+/// reaches the broker's I/O — no body, no attempt row — while the Shadow
+/// pair is answered as before.
+#[test]
+fn a_paper_venue_with_submit_off_sends_nothing_and_shadow_runs_on() {
+    use paper::{FakeIo, paper_venue_with, universe};
+
+    let mut rig = Rig::new();
+    commit_rows(
+        &rig.lake,
+        &s1_partition(INSTRUMENT),
+        through_tape(INSTRUMENT),
+    );
+    let now = rig.step();
+    rig.runtime()
+        .initialize_execution_account(&paper_kr(), money(OPENING), now)
+        .unwrap();
+    let io = FakeIo::default();
+    io.healthy(sec(1), 50_000_000, 0);
+    let mut driver = driver(&rig.lake)
+        .with_paper_venue(paper_venue_with(&io, PAPER, Ok(universe("005930")), false))
+        .unwrap();
+    assert!(driver.watch(PAPER, instrument()));
+
+    let report = rig.tick(&mut driver, sec(2));
+    let answered: BTreeSet<&str> = report
+        .reconciled
+        .iter()
+        .map(|r| r.account_id.as_str())
+        .collect();
+    assert_eq!(answered, BTreeSet::from([ACCOUNT, PAPER]), "{report:?}");
+    let status = driver.paper_status(rig.now());
+    assert_eq!(status.len(), 1);
+    assert_eq!(status[0].state, "ENABLED");
+    assert!(!status[0].order_capability, "{status:?}");
+    assert!(!status[0].new_risk_ready, "{status:?}");
+    assert!(
+        status[0]
+            .degraded
+            .iter()
+            .any(|reason| reason.contains("KIS_PAPER_SUBMIT=0")),
+        "the reason is stated: {status:?}"
+    );
+    let cash = status[0].broker_cash.as_ref().expect("cash published");
+    assert_ne!(cash.quality, Quality::Healthy, "{cash:?}");
+    assert!(
+        cash.reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("KIS_PAPER_SUBMIT=0")),
+        "{cash:?}"
+    );
+
+    // A paper entry (its ledger opened by hand): refused before any send.
+    let revision = revision_of(&rig, PAPER);
+    let now = rig.step();
+    rig.runtime()
+        .submit_execution_plan(
+            entry_on(&paper_kr(), "paper-off-1", LIMIT, revision),
+            ExecutionMode::Paper,
+            now,
+            CrashPoint::None,
+        )
+        .unwrap();
+    rig.pump();
+    let report = rig.tick(&mut driver, sec(3));
+    assert_eq!(rig.order_state("paper-off-1"), "REJECTED", "{report:?}");
+    assert!(io.state().sent.is_empty(), "no order body reached the I/O");
+    let attempts: i64 = rig
+        .db(K::Execd)
+        .query_row("SELECT count(*) FROM execution_broker_submits", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(attempts, 0, "no send attempt was recorded");
+    let denied: Vec<String> = rig
+        .db(K::Execd)
+        .prepare("SELECT event_json FROM execution_events WHERE intent_id=?1")
+        .unwrap()
+        .query_map(["paper-off-1"], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    // New risk stops at check 2, before the authority check: the venue's
+    // cash is not HEALTHY while it cannot send.
+    assert!(
+        denied.iter().any(|event| event.contains("PreflightDenied")
+            && event.contains("ACCOUNT_TRUTH_NOT_HEALTHY")),
+        "{denied:?}"
+    );
+
+    // Later steps send nothing either, and Shadow is answered throughout.
+    let report = rig.tick(&mut driver, sec(9));
+    assert!(
+        report.reconciled.iter().any(|r| r.account_id == ACCOUNT),
+        "the Shadow pair is still answered: {report:?}"
+    );
+    assert!(io.state().sent.is_empty());
+}
+
 /// (h) An account no venue declares has no venue: it is not watched, a
 /// demand naming it is dropped, its intent is refused before any venue is
 /// asked, and a restarted driver refuses to seat its order into a Shadow book

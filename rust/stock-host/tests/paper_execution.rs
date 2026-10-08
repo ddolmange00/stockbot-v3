@@ -544,6 +544,40 @@ fn a_paper_order_never_reaches_the_shadow_drive_or_a_send_without_its_authority(
         world.count(K::Execd, "SELECT count(*) FROM execution_broker_submits"),
         0
     );
+
+    // KIS_PAPER_SUBMIT=0: the venue's authority is there, its switch off.
+    // Check 5 refuses it the same way, and nothing is sent.
+    let mut world = World::new();
+    let id = paper_buy(&mut world, "p-submit-off", 10);
+    let off = PaperVenueAuthority::new(PaperVenue::KisPaper, ACCOUNT_KR, false, Some("owner"));
+    let mut broker = FakeBroker::accepting(&world, "kis-paper:20261012:0000000004");
+    let mut preflight = ScriptAdapter::new(vec![Err("never".into())]);
+    let now = world.tick();
+    world
+        .execd()
+        .drive_broker_execution(
+            &id,
+            &mut preflight,
+            &mut broker,
+            Some(&off),
+            now,
+            CrashPoint::None,
+        )
+        .unwrap();
+    world.pump();
+    assert_eq!(broker.sends, 0);
+    assert_eq!(world.order_state(&id), "REJECTED");
+    let denied = event_reason(&world, &id, "PreflightDenied");
+    assert!(
+        denied.contains("PAPER_AUTHORITY_MISSING") && denied.contains("submit false"),
+        "{denied}"
+    );
+    assert_eq!(
+        world.count(K::Execd, "SELECT count(*) FROM execution_broker_submits"),
+        0
+    );
+    // Its reservation is released with the rejection.
+    assert_eq!(world.account(ACCOUNT_KR).reserved, 0);
 }
 
 #[test]
