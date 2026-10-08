@@ -326,3 +326,19 @@ def test_etp_master_is_the_products_the_stock_universe_drops(tmp_path):
     scan = {row["symbol"] for row in stocks["symbols"]}
     assert "SPY" not in scan and "GLD" not in scan
     assert not scan & {row["symbol"] for row in etps["symbols"]}
+
+
+def test_texas_stock_exchange_code_f_is_txse():
+    """otherlisted 코드 F = 텍사스 증권거래소(2026-10-05 NYSE→TXSE 이전 5종목) — OTHER 로 빠지지 않는다."""
+    other = """ACT Symbol|Security Name|Exchange|CQS Symbol|ETF|Round Lot Size|Test Issue|NASDAQ Symbol
+ET|Energy Transfer LP Common Units|F|ET|N|100|N|ET
+A|Agilent Technologies, Inc.|N|A|N|100|N|A
+File Creation Time: 1009202608:46||||||
+"""
+
+    def http(url: str) -> str:
+        return _NASDAQ if url == NASDAQ_LISTED_URL else other
+
+    uni = {s.symbol: s for s in load_nasdaq_universe(UsUniverseParams(), http_get=http).symbols}
+    assert uni["ET"].exchange == "TXSE"
+    assert uni["A"].exchange == "NYSE"

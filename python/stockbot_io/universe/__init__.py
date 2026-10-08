@@ -320,8 +320,11 @@ def load_reference_etfs(path: Path | str = DEFAULT_REFERENCE_ETFS) -> dict[str, 
 
 US_MASTER_SCHEMA = "us_universe_master.v1"
 #: 명부 상장소 → KIS 해외 시세 거래소 코드. 러너 유니버스 파일(`us_legacy_chart_series.v1.json`
-#: ``kis_excd_map``)과 같은 표다. 없는 상장소는 추측하지 않는다.
-KIS_EXCD_BY_LISTING = {"NASDAQ": "NAS", "NYSE": "NYS", "AMEX": "AMS"}
+#: ``kis_excd_map``)과 같은 표다. 없는 상장소는 추측하지 않는다. TXSE(텍사스 증권거래소, otherlisted 코드 F)
+#: = KIS ``AMS`` — 2026-10-09 읽기 전용 탐침(`scripts/ops/probe_kis_txse.py`, 로그
+#: `data/state/probe_kis_txse/2026-10-09.log`)에서 ET·SUN·SUNC·USAC·DDS 가 AMS 로 10-05 이후 실체결을 주고
+#: NYS 칸은 10-02 가격·거래량 0 으로 멈췄다. 주문 거래소 코드(OVRS_EXCG_CD)는 검증하지 않았다(실거래 전 확인).
+KIS_EXCD_BY_LISTING = {"NASDAQ": "NAS", "NYSE": "NYS", "AMEX": "AMS", "TXSE": "AMS"}
 
 
 @dataclass(frozen=True)

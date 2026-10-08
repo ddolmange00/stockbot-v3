@@ -762,3 +762,14 @@ def test_daily_us_without_a_master_roster_writes_nothing(tmp_path: Path) -> None
     assert code == 1
     assert seen == []
     assert not (tmp_path / "canonical").exists()
+
+
+def test_master_roster_routes_texas_listings_to_kis_ams(tmp_path: Path) -> None:
+    """TXSE(otherlisted `F`, 2026-10-05 NYSE→TXSE 이전 ET·SUN·SUNC·USAC·DDS) = KIS `AMS` — 2026-10-09 탐침에서 AMS 만
+    실체결을 주고 NYS 칸은 10-02 가격·거래량 0 으로 멈췄다. 정하지 않은 상장소(ARCA)는 그대로 미정이다."""
+    from stockbot_io.universe import load_us_master_roster
+
+    path = master_roster(tmp_path / "state", [("ET", "TXSE"), ("DDS", "TXSE"), ("AAPL", "NASDAQ"), ("XYZ", "ARCA")])
+    roster = load_us_master_roster(path)
+    assert dict(roster.members) == {"AAPL": "NAS", "DDS": "AMS", "ET": "AMS"}
+    assert [s for s, _ in roster.unsupported] == ["XYZ"]

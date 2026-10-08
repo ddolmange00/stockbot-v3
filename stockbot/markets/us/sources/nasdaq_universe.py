@@ -53,8 +53,9 @@ NASDAQ_LISTED_URL = "https://www.nasdaqtrader.com/dynamic/symdir/nasdaqlisted.tx
 OTHER_LISTED_URL = "https://www.nasdaqtrader.com/dynamic/symdir/otherlisted.txt"
 
 # otherlisted "Exchange" code → venue label (research §A-2 verbatim: A=NYSE MKT/AMEX,
-# N=NYSE, P=NYSE Arca, Z=BATS, V=IEX).
-_OTHER_EXCHANGE = {"A": "AMEX", "N": "NYSE", "P": "ARCA", "Z": "BATS", "V": "IEX"}
+# N=NYSE, P=NYSE Arca, Z=BATS, V=IEX; F=Texas Stock Exchange — ET·SUN·SUNC·USAC·DDS moved their
+# primary listing NYSE→TXSE at the 2026-10-05 open, SEC 8-K item 3.01 e.g. ET 0001276187-26-000044).
+_OTHER_EXCHANGE = {"A": "AMEX", "N": "NYSE", "P": "ARCA", "Z": "BATS", "V": "IEX", "F": "TXSE"}
 
 # dot-suffix tokens that mark a non-common security (units/warrants/rights/when-issued) — their
 # daily history is thin/absent and Yahoo uses different conventions (-UN/-WT), so exclude, don't
@@ -147,7 +148,7 @@ class UsSymbol:
 
     symbol: str          # canonical listing symbol, file form (e.g. "BRK.A")
     yf_symbol: str       # yfinance form (e.g. "BRK-A") — bar fetch key
-    exchange: str        # NASDAQ / NYSE / AMEX / ARCA / BATS / IEX
+    exchange: str        # NASDAQ / NYSE / AMEX / ARCA / BATS / IEX / TXSE
     is_etf: bool
     security_name: str
 
