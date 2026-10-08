@@ -3513,31 +3513,55 @@ fn a_run_reading_outside_its_pins_deviates_at_the_seal() {
 
 // ── an escalation ───────────────────────────────────────────────────────────
 
-/// A protective exit the venue's preflight refuses: the lot waits out its
-/// re-issue backoff, and the breach seen meanwhile is held with the refusal as
-/// its evidence — management's escalation, surfaced once in the tick report —
-/// then the exit is issued again under a new intent and fills.
+/// A protective exit the venue's preflight refuses `STALE_POSITION_REVISION`
+/// (manage module doc, "Re-issue backoff"): the first refusal is issued again
+/// at the next tick under a new intent, with no new price. The venue still
+/// states another revision until its reconcile, so that one is refused too —
+/// the second in a row, escalated `REISSUE_BACKOFF` with its count, surfaced
+/// once. The reconcile restored broker truth, which ends the backoff (what the
+/// refusal may have been about changed), so the exit is issued again at the
+/// same tick under a new intent, fills on the venue's revision and closes the
+/// lot.
 #[test]
 fn a_protective_exit_refused_at_preflight_is_escalated_and_issued_again() {
-    // One more print below the stop, inside the backoff.
     let lake = lake_with(&[print(day(9, 20, 1), 9_845)]);
     let mut rig = Rig::new(&lake.0);
     morning(&mut rig, Restarts::None);
 
     let breach = rig.tick(day(9, 20, 1));
-    let refused_exit = breach.receipt.as_ref().expect("committed").admitted[0].clone();
+    let first = breach.receipt.as_ref().expect("committed").admitted[0].clone();
     rig.pump(day(9, 20, 1) + 100 * MS);
     // The venue's account states another position revision: preflight refuses.
     rig.drive(
-        &refused_exit,
+        &first,
         &mut ScriptAdapter::filling_at("F-OUT", 9_850, 10),
         day(9, 20, 1) + 300 * MS,
     );
 
-    let held = rig.tick(day(9, 20, 2));
-    assert_eq!(held.exits, 0, "no sell inside the backoff");
-    let [escalation] = held.escalations.as_slice() else {
-        panic!("one escalation: {:?}", held.escalations)
+    // The first stale refusal: issued again at the next tick, no new price.
+    let again = rig.tick(day(9, 20, 2));
+    assert_eq!(again.exits, 1, "re-issued at the next tick");
+    assert!(
+        again.escalations.is_empty(),
+        "a first refusal escalates nothing"
+    );
+    let second = only_admitted(&again);
+    assert_ne!(second, first, "a new intent");
+    rig.pump(day(9, 20, 2) + 100 * MS);
+    // The venue still states another revision until its reconcile.
+    rig.drive(
+        &second,
+        &mut ScriptAdapter::filling_at("F-OUT", 9_850, 10),
+        day(9, 20, 2) + 300 * MS,
+    );
+    let orders = rig.mirror();
+    rig.reconcile(SHARES, orders, day(9, 20, 2) + 500 * MS);
+
+    // The second in a row is escalated with its count; the restored truth
+    // ends the wait, so the exit goes again at once.
+    let reissued = rig.tick(day(9, 20, 3));
+    let [escalation] = reissued.escalations.as_slice() else {
+        panic!("one escalation: {:?}", reissued.escalations)
     };
     assert_eq!(escalation.reason, HoldReason::ReissueBackoff);
     assert!(
@@ -3546,24 +3570,112 @@ fn a_protective_exit_refused_at_preflight_is_escalated_and_issued_again() {
             .ends_with(&format!("lot:{}@{}", candidate(), day(9, 15, 1))),
         "{escalation:?}"
     );
-    assert!(!escalation.detail.is_empty(), "the refusal is its evidence");
-
-    let orders = rig.mirror();
-    rig.reconcile(SHARES, orders, day(9, 20, 2) + 500 * MS);
-    let reissued = rig.tick(day(9, 20, 3));
-    assert!(reissued.escalations.is_empty(), "surfaced once");
-    let receipt = reissued.receipt.as_ref().expect("committed");
-    let [exit] = receipt.admitted.as_slice() else {
-        panic!("one exit again: {receipt:?}")
-    };
-    assert_ne!(exit, &refused_exit, "a new intent");
-    let exit = exit.clone();
+    assert!(
+        escalation
+            .detail
+            .starts_with("STALE_POSITION_REVISION 2 times in a row"),
+        "the refusal is its evidence: {escalation:?}"
+    );
+    assert_eq!(reissued.exits, 1, "truth restored: issued again");
+    let exit = only_admitted(&reissued);
+    assert!(exit != first && exit != second, "a new intent");
     rig.pump(day(9, 20, 3) + 100 * MS);
     let mut venue = ScriptAdapter::filling_at("F-OUT-2", 9_840, 10);
     venue.position_revision = rig.lot_revision();
     rig.drive(&exit, &mut venue, day(9, 20, 3) + 300 * MS);
     let closed = rig.tick(day(9, 20, 4));
-    assert_eq!(closed.closed.len(), 1, "the second exit closes the lot");
+    assert!(closed.escalations.is_empty(), "surfaced once");
+    assert_eq!(closed.closed.len(), 1, "the exit closes the lot");
+}
+
+/// A venue that keeps refusing a protective exit `STALE_POSITION_REVISION`,
+/// with no reconcile and no matching revision ever: the loop guard. The first
+/// refusal is issued again at the next tick; every refusal after it in a row
+/// waits out the doubling backoff (2 s, then 4 s) and is escalated with its
+/// count — nothing is issued at every tick, and nothing is silent.
+#[test]
+fn a_venue_that_keeps_refusing_a_protective_exit_meets_the_backoff_and_the_escalation() {
+    let lake = lake_with(&[print(day(9, 20, 1), 9_845)]);
+    let mut rig = Rig::new(&lake.0);
+    morning(&mut rig, Restarts::None);
+
+    let breach = rig.tick(day(9, 20, 1));
+    let mut pending = Some(only_admitted(&breach));
+    let mut exits = vec![(1, 1)];
+    let mut escalations: Vec<(u32, String)> = Vec::new();
+    for second in 2..=9 {
+        if let Some(exit) = pending.take() {
+            let at = day(9, 20, second - 1);
+            rig.pump(at + 100 * MS);
+            rig.drive(
+                &exit,
+                &mut ScriptAdapter::filling_at("F-OUT", 9_850, 10),
+                at + 300 * MS,
+            );
+        }
+        let report = rig.tick(day(9, 20, second));
+        exits.push((second, report.exits));
+        for escalation in &report.escalations {
+            assert_eq!(
+                escalation.reason,
+                HoldReason::ReissueBackoff,
+                "{escalation:?}"
+            );
+            escalations.push((second, escalation.detail.clone()));
+        }
+        if report.exits > 0 {
+            pending = Some(only_admitted(&report));
+        }
+    }
+    assert_eq!(
+        exits,
+        vec![
+            (1, 1),
+            (2, 1),
+            (3, 0),
+            (4, 0),
+            (5, 1),
+            (6, 0),
+            (7, 0),
+            (8, 0),
+            (9, 0)
+        ],
+        "issued at once after the first refusal, then only after each wait"
+    );
+    let at = |second: u32| -> Vec<&str> {
+        escalations
+            .iter()
+            .filter(|(at, _)| *at == second)
+            .map(|(_, detail)| detail.as_str())
+            .collect()
+    };
+    assert!(
+        at(3)
+            .iter()
+            .any(|detail| detail.starts_with("STALE_POSITION_REVISION 2 times in a row")),
+        "{escalations:?}"
+    );
+    assert!(
+        at(6)
+            .iter()
+            .any(|detail| detail.starts_with("STALE_POSITION_REVISION 3 times in a row")),
+        "{escalations:?}"
+    );
+    for quiet in [2, 4, 5, 7, 8, 9] {
+        assert!(
+            at(quiet).is_empty(),
+            "surfaced once per repeat: {escalations:?}"
+        );
+    }
+}
+
+/// The one intent a tick admitted.
+fn only_admitted(report: &TickReport) -> String {
+    let receipt = report.receipt.as_ref().expect("committed");
+    let [intent] = receipt.admitted.as_slice() else {
+        panic!("one intent: {receipt:?}")
+    };
+    intent.clone()
 }
 
 // ── the daily feed ──────────────────────────────────────────────────────────
