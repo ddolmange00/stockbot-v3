@@ -1,0 +1,439 @@
+<script lang="ts">
+  /**
+   * 흐름 지도 아래 상세 — 고른 대상(없으면 지금 단계의 부모). 수익 분해 = 서버 조각 나열(시장 + 섹터 초과 + 분야 초과 + 종목 고유,
+   * 합계 = 대상 자신의 서버 수익률), 지금 위치(창별 부모 대비·순위·비중·사분면), 종목이면 옛 시장 지도의 선택 종목 패널 그대로
+   * (시장구분·업종·세부 업종·섹터 ETF·시총·연결·연계 자산·봇이 아는 것·[빠른 보기][관계망에서 보기][종목분석]).
+   * 상대선(120세션)·지수 시계열은 §21.3 생산자 뒤 — 계약 공백.
+   */
+  import { requestRelations } from '../../../data/client.svelte';
+  import type { AtlasMarket, MarketMapData, RelationshipGraphData, SectorGraphData } from '../../../data/atlas';
+  import { describeError, type RelationsOutcome } from '../../../data/protocol';
+  import { analysisPath, tabPath } from '../../../nav';
+  import { router } from '../../../router.svelte';
+  import { overlays } from '../../../shell/overlay.svelte';
+  import { tip } from '../../../shell/tooltip.svelte';
+  import ContractGap from '../../../widgets/state/ContractGap.svelte';
+  import Unsupported from '../../../widgets/state/Unsupported.svelte';
+  import Term from '../../../widgets/Term.svelte';
+  import { pctText } from '../graph';
+  import { atlasSelection } from '../selection.svelte';
+  import { botLine, connected, groupLabel, mcapText } from '../view';
+  import { coords, decomposition, pathOfRow, quadrantOf, quadrantWords, shareText, valueAt, type FlowItem, type FlowPath, type LevelView } from './model';
+
+  let {
+    doc,
+    map,
+    path,
+    view,
+    axes,
+    window,
+    sel,
+    peek,
+    onjump,
+  }: {
+    doc: SectorGraphData;
+    map: MarketMapData | null;
+    path: FlowPath;
+    view: LevelView;
+    axes: { long: number; short: number };
+    window: number;
+    sel: FlowItem | null;
+    peek: string | null;
+    onjump: (p: FlowPath, key: string | null) => void;
+  } = $props();
+
+  const WORD: Record<AtlasMarket, string> = { KR: '국장', US: '미장' };
+
+  /** 상세 대상 — 고른 항목 · 다른 보기에서 고른 종목 · 지금 단계의 부모. */
+  const target = $derived.by(() => {
+    if (sel) {
+      if (sel.kind === 'SECTOR') return { sector: sel.id, field: null, row: null, item: sel };
+      if (sel.kind === 'FIELD') return { sector: path.sector, field: sel.index, row: null, item: sel };
+      return { sector: path.sector, field: path.field, row: sel.index, item: sel };
+    }
+    if (peek) {
+      const i = doc.rows.findIndex((r) => r.code === peek);
+      if (i >= 0) {
+        const p = pathOfRow(doc, i);
+        return { sector: p.sector, field: p.field, row: i, item: null };
+      }
+    }
+    return { sector: path.sector, field: path.field, row: null, item: null };
+  });
+
+  const title = $derived.by(() => {
+    if (target.row !== null) return doc.rows[target.row].name;
+    if (target.field !== null) return doc.fields[target.field]?.name ?? '';
+    if (target.sector !== null) return doc.sectors.find((s) => s.id === target.sector)?.name ?? target.sector;
+    return `${WORD[doc.market]} 전체`;
+  });
+
+  const dec = $derived(decomposition(doc, target, window));
+  const scale = $derived(Math.max(1, ...dec.rows.map((r) => Math.abs(r.value ?? 0)), Math.abs(dec.total.value ?? 0)) * 1.1);
+  const pct = (v: number) => 50 + (v / scale) * 50;
+  const tone = (v: number | null) => (v === null ? 'none' : v > 0.0049 ? 'up' : v < -0.0049 ? 'down' : 'flat');
+
+  // 종목이면 옛 시장 지도 패널 — 시장 지도 행 + relations 1단계(봇이 아는 것).
+  const row = $derived(target.row !== null ? doc.rows[target.row] : null);
+  const node = $derived(row && map ? map.nodes.findIndex((n) => n.code === row.code) : -1);
+  const conn = $derived(map && node >= 0 ? connected(map, node) : null);
+  let detail = $state<{ key: string; outcome: RelationsOutcome | 'pending' } | null>(null);
+  $effect(() => {
+    const code = row?.code ?? null;
+    const m = doc.market;
+    if (code === null) {
+      detail = null;
+      return;
+    }
+    const key = `${m}:${code}`;
+    let live = true;
+    detail = { key, outcome: 'pending' };
+    requestRelations({ market: m, code, depth: 1 }).then((outcome) => {
+      if (live) detail = { key, outcome };
+    });
+    return () => {
+      live = false;
+    };
+  });
+  const rel = $derived<RelationshipGraphData | null>(detail && detail.outcome !== 'pending' && detail.outcome.kind === 'ready' ? detail.outcome.env.data : null);
+  const relError = $derived(detail && detail.outcome !== 'pending' && detail.outcome.kind === 'error' ? describeError(detail.outcome.error) : null);
+
+  const item = $derived<FlowItem | null>(target.item ?? (row ? (view.items.find((x) => x.code === row.code) ?? null) : null));
+  const sectorName = (id: string) => doc.sectors.find((s) => s.id === id)?.name ?? id;
+</script>
+
+<section class="detail" aria-label="선택 상세">
+  <div class="head">
+    <h2>{title}</h2>
+    <span class="meta">
+      {#if row}
+        <span class="mono">{row.code}</span> · {WORD[doc.market]} · 시총 {mcapText(row.mcap, doc.mcap_unit) ?? '없음'} · {doc.fields[row.field]?.name ?? '분야 없음'}
+      {:else if target.field !== null}
+        분야 · {doc.fields[target.field]?.count.toLocaleString('ko-KR')}종목 · 시총 합 {mcapText(doc.fields[target.field]?.mcap_sum ?? null, doc.mcap_unit) ?? '없음'}
+      {:else if target.sector !== null}
+        섹터 · 분야 {doc.sectors.find((s) => s.id === target.sector)?.fields} · {doc.sectors.find((s) => s.id === target.sector)?.count.toLocaleString('ko-KR')}종목
+      {:else}
+        기준 종목 {doc.benchmark?.name ?? doc.benchmark?.instrument_id ?? '없음'} · 기준일 {doc.as_of ?? '없음'}
+      {/if}
+    </span>
+  </div>
+
+  <div class="grid">
+    <div class="col">
+      <h3>수익 분해 <span>{window}세션 · 서버 조각</span></h3>
+      <div class="wf">
+        {#each dec.rows as r, i (r.label)}
+          <div class="wrow">
+            <span class="wl">{r.label}</span>
+            <span class="wt">
+              <span class="zero" style:left="50%"></span>
+              {#if r.value !== null}
+                <span class="bar tone-bg-{tone(r.value)}" style:left="{Math.min(pct(0), pct(r.value))}%" style:width="{Math.max(0.6, Math.abs(pct(r.value) - pct(0)))}%"></span>
+              {/if}
+            </span>
+            <span class="wv tnum tone-{tone(r.value)}" use:tip={r.blank}>{pctText(r.value, i === 0 ? '%' : '%p') ?? '없음'}</span>
+          </div>
+        {/each}
+        <div class="wrow total">
+          <span class="wl">{dec.total.label}</span>
+          <span class="wt">
+            <span class="zero" style:left="50%"></span>
+            {#if dec.total.value !== null}<span class="bar total-bar" style:left="{Math.min(pct(0), pct(dec.total.value))}%" style:width="{Math.max(0.6, Math.abs(pct(dec.total.value) - pct(0)))}%"></span>{/if}
+          </span>
+          <span class="wv tnum tone-{tone(dec.total.value)}" use:tip={dec.total.blank}>{pctText(dec.total.value) ?? '없음'}</span>
+        </div>
+      </div>
+      <p class="note">위 조각은 서버가 낸 값 그대로다(각 조각은 반올림 전 값끼리 뺀 차). 마지막 줄은 대상 자신의 {window}세션 수익률(서버 값) — 화면이 더하지 않는다.</p>
+    </div>
+
+    <div class="col">
+      <h3>지금 위치</h3>
+      {#if item}
+        {@const c = coords(item, axes)}
+        {@const q = quadrantOf(c.x, c.y)}
+        <dl class="facts">
+          <dt>{axes.long}세션 부모 대비</dt><dd class="tnum tone-{tone(c.x)}" use:tip={valueAt(item, axes.long)?.blank ?? null}>{pctText(c.x, '%p') ?? '없음'}</dd>
+          <dt>{axes.short}세션 부모 대비</dt><dd class="tnum tone-{tone(c.y)}" use:tip={valueAt(item, axes.short)?.blank ?? null}>{pctText(c.y, '%p') ?? '없음'}</dd>
+          {#each item.windows as w (w.window)}
+            {#if w.rank}<dt>{w.window}세션 부모 안 순위</dt><dd class="tnum">{w.rank.rank} / {w.rank.of}</dd>{/if}
+          {/each}
+          <dt>부모 안 비중</dt>
+          <dd>{#if item.shareBp !== null}<span class="tnum">{shareText(item.shareBp)}</span>{:else}<span class="dim">없음(§21.3 I)</span>{/if}</dd>
+          <dt>사분면</dt><dd>{q ? `${quadrantWords(q, axes).name} — ${quadrantWords(q, axes).sub}` : '두 창 값이 다 있어야 정해진다'}</dd>
+          {#if item.spans.length}<dt>섹터 ETF 로 걸친 섹터</dt><dd>{item.spans.map(sectorName).join(' · ')}</dd>{/if}
+        </dl>
+      {:else}
+        <p class="dim">그래프나 순위에서 고르면 그 대상의 위치가 나온다.</p>
+      {/if}
+      <ContractGap field="부모 대비 상대선(120세션)·사분면 체류 일수" reason="상대선·지수 시계열 생산자 없음(plan/UI.md §21.3 A·C)" compact />
+    </div>
+
+    {#if row}
+      <div class="col">
+        <h3>이 종목 <span>옛 시장 지도 선택 패널</span></h3>
+        {#if map && node >= 0 && conn}
+          {@const n = map.nodes[node]}
+          <dl class="facts">
+            <dt>시장구분</dt><dd>{n.board}</dd>
+            <dt>업종</dt><dd>{groupLabel(map.sectors[n.sector])}{map.sectors[n.sector].connects ? '' : ' — 잇지 않음'}</dd>
+            {#if map.market === 'US'}
+              <dt>세부 업종</dt><dd>{n.industry !== null ? groupLabel(map.industries[n.industry]) : '없음'}</dd>
+              <dt>섹터 ETF</dt><dd>{n.fund !== null ? `${map.funds[n.fund].code} · ${map.funds[n.fund].name ?? ''}` : '편입 없음'}</dd>
+            {/if}
+            <dt>시총</dt><dd class="tnum">{mcapText(n.mcap, map.mcap_unit) ?? '없음(생산자 값 없음)'}</dd>
+          </dl>
+          <p class="k">연결(서버 기준)</p>
+          <ul class="conn">
+            {#each map.link_kinds as k (k.kind)}
+              <li>
+                {#if k.status === 'OK'}
+                  <span use:tip={k.basis}>{k.label}</span> <b class="tnum">{conn.byKind[k.kind] ?? 0}</b>
+                {:else if k.status === 'UNSUPPORTED'}
+                  <Unsupported market={WORD[map.market]} reason={k.blank_reason ?? k.basis} />
+                {:else}
+                  <span class="dim" use:tip={k.blank_reason}>{k.label} — <Term domain="linkKind" code={k.status} /></span>
+                {/if}
+              </li>
+            {/each}
+          </ul>
+          {#each conn.external as x (x.relation_id)}
+            <p class="ext">연계 자산 · {x.label ?? x.relation_id} → {x.market ? WORD[x.market as AtlasMarket] : '시장 미상'} {x.code}</p>
+          {/each}
+          <p class="k">봇이 아는 것</p>
+          <ul class="bot">
+            <li>{botLine(map, n) ?? '러너: 이 종목을 다루는 기록 없음'}</li>
+            {#if detail?.outcome === 'pending'}
+              <li class="dim">레이크 일봉 확인 중…</li>
+            {:else if relError}
+              <li class="dim">레이크·러너 상세를 못 받음 — {relError}</li>
+            {:else if rel}
+              <li use:tip={rel.bot.lake.blank_reason}>
+                <Term domain="lakeCoverage" code={rel.bot.lake.status} />{#if rel.bot.lake.status === 'OK'}{` · ${rel.bot.lake.first_date} ~ ${rel.bot.lake.last_date} · ${rel.bot.lake.sessions}세션`}{/if}
+              </li>
+              <li use:tip={rel.bot.runtime.blank_reason}>러너 원천 <Term domain="runtimeSource" code={rel.bot.runtime.status} />{#if rel.bot.runtime.candidates.length} · 후보 {#each rel.bot.runtime.candidates as c, ci (c.candidate_id)}{ci ? ', ' : ''}<Term domain="candidateState" code={c.state} />{/each}{/if}</li>
+            {/if}
+          </ul>
+        {:else}
+          <p class="dim">시장 지도 원천에 이 종목 행이 없음{map ? '' : '(시장 지도 주제 받는 중)'}.</p>
+        {/if}
+        <div class="acts">
+          <button type="button" onclick={(e) => overlays.open('drawer', { type: 'symbol', market: doc.market, code: row.code }, { returnFocus: e.currentTarget })}>빠른 보기</button>
+          <a href={router.href(tabPath('atlas', 'graph'))} onclick={() => atlasSelection.pick(doc.market, row.code)}>관계망에서 보기</a>
+          <a class="pri" href={router.href(analysisPath(doc.market, row.code))}>종목분석 →</a>
+          {#if !sel}<button type="button" onclick={() => onjump(pathOfRow(doc, target.row ?? 0), `I:${row.code}`)}>흐름 지도에서 보기</button>{/if}
+        </div>
+      </div>
+    {/if}
+  </div>
+</section>
+
+<style>
+  .detail {
+    display: grid;
+    gap: 14px;
+    padding-top: 18px;
+    border-top: 1px solid var(--line);
+  }
+
+  .head {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+  }
+
+  h2 {
+    font-size: var(--fs-20);
+    font-weight: 700;
+    color: var(--ink);
+  }
+
+  .meta {
+    font-size: var(--fs-13);
+    color: var(--ink3);
+  }
+
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    gap: 28px;
+  }
+
+  .col {
+    display: grid;
+    align-content: start;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  h3 {
+    font-size: var(--fs-14);
+    font-weight: 650;
+    color: var(--ink);
+  }
+
+  h3 span {
+    margin-left: 6px;
+    font-weight: 400;
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .wf {
+    display: grid;
+    gap: 4px;
+  }
+
+  .wrow {
+    display: grid;
+    grid-template-columns: minmax(90px, 1.2fr) minmax(0, 2fr) 72px;
+    align-items: center;
+    gap: 10px;
+    min-height: 28px;
+  }
+
+  .wrow.total {
+    margin-top: 4px;
+    padding-top: 4px;
+    border-top: 1px solid var(--line);
+  }
+
+  .wl {
+    font-size: var(--fs-13);
+    color: var(--ink2);
+    overflow-wrap: anywhere;
+  }
+
+  .total .wl {
+    color: var(--ink);
+    font-weight: 600;
+  }
+
+  .wt {
+    position: relative;
+    height: 22px;
+  }
+
+  .zero {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 1px;
+    background: var(--line2);
+  }
+
+  .bar {
+    position: absolute;
+    top: 5px;
+    height: 12px;
+    border-radius: 3px;
+    transition:
+      left 360ms var(--ease),
+      width 360ms var(--ease);
+  }
+
+  .tone-bg-up {
+    background: var(--up);
+  }
+
+  .tone-bg-down {
+    background: var(--down);
+  }
+
+  .tone-bg-flat,
+  .tone-bg-none {
+    background: var(--ink3);
+  }
+
+  .total-bar {
+    background: var(--ink);
+  }
+
+  .wv {
+    text-align: right;
+    font-family: var(--f-mono);
+    font-size: var(--fs-13);
+  }
+
+  .note {
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .facts {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 4px 14px;
+    font-size: var(--fs-13);
+  }
+
+  .facts dt {
+    color: var(--ink3);
+  }
+
+  .facts dd {
+    color: var(--ink);
+    text-align: right;
+    overflow-wrap: anywhere;
+  }
+
+  .k {
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .conn,
+  .bot {
+    display: grid;
+    gap: 2px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font-size: var(--fs-13);
+  }
+
+  .ext {
+    font-size: var(--fs-13);
+    color: var(--ink2);
+  }
+
+  .acts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 4px;
+  }
+
+  .acts button,
+  .acts a {
+    padding: 4px 10px;
+    border: 1px solid var(--line2);
+    border-radius: var(--r-chip);
+    font-size: var(--fs-13);
+    color: var(--ink);
+  }
+
+  .acts .pri {
+    background: var(--ink);
+    color: var(--bg);
+    border-color: var(--ink);
+  }
+
+  .tone-up {
+    color: var(--up);
+  }
+
+  .tone-down {
+    color: var(--down);
+  }
+
+  .tone-none,
+  .tone-flat,
+  .dim {
+    color: var(--ink3);
+  }
+
+  .mono {
+    font-family: var(--f-mono);
+  }
+</style>

@@ -1,0 +1,31 @@
+/**
+ * 흐름 지도 화면 상태 — 화면 상태일 뿐 값이 아니다(단계·선택·보기·창). 시장은 지도·관계망과 같은 `atlasSelection.market`.
+ * 다른 화면(브리핑 섹터 구역·섹터 퀵)은 `flowState.open()` 으로 자리를 맡기고 `/atlas/map` 으로 간다 — 지도가 받으면 한 번 쓴다.
+ */
+import type { AtlasMarket } from '../../../data/atlas';
+import { ROOT, type FlowPath, type SortKey } from './model';
+
+export type FlowView = 'flow' | 'bridge' | 'rel';
+
+class FlowState {
+  path = $state<FlowPath>(ROOT);
+  /** 흐름 그래프에서 고른 항목 열쇠(지금 단계 안). */
+  sel = $state<string | null>(null);
+  view = $state<FlowView>('flow');
+  /** 색·순위 값의 창(세션). */
+  window = $state<number>(20);
+  sort = $state<SortKey>('long');
+  /** 걸친 종목·관계 보기에서 고른 종목 코드(아래 상세가 그 종목을 보인다). */
+  peek = $state<string | null>(null);
+  /** 관계 보기 가운데 종목 코드. */
+  relCenter = $state<string | null>(null);
+  /** 다른 화면이 맡긴 자리(한 번 쓰고 비운다). */
+  request = $state<{ market: AtlasMarket | null; name: string | null; code: string | null } | null>(null);
+
+  /** 다른 화면에서 — 시장과 섹터 이름(또는 종목 코드)으로 이 지도를 연다. */
+  open(market: AtlasMarket | null, name: string | null = null, code: string | null = null): void {
+    this.request = { market, name, code };
+  }
+}
+
+export const flowState = new FlowState();

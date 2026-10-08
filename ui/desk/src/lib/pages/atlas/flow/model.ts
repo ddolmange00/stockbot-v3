@@ -198,6 +198,13 @@ export function levelView(doc: SectorGraphData, path: FlowPath): LevelView {
   };
 }
 
+/** 비중 bp → 글자(0 < bp < 10 은 "0.1% 미만" — 0% 로 보이지 않게). */
+export function shareText(bp: number | null): string | null {
+  if (bp === null) return null;
+  if (bp > 0 && bp < 10) return '0.1% 미만';
+  return `${(bp / 100).toLocaleString('ko-KR', { maximumFractionDigits: bp < 100 ? 2 : 1 })}%`;
+}
+
 export function valueAt(item: FlowItem, window: number): WindowValue | null {
   return item.windows.find((w) => w.window === window) ?? null;
 }
@@ -291,7 +298,7 @@ export function decomposition(
 ): { rows: DecompRow[]; total: { label: string; value: number | null; blank: string | null } } {
   const rows: DecompRow[] = [];
   const m = doc.windows.find((w) => w.window === window) ?? null;
-  rows.push({ label: `${MARKET_WORD[doc.market]} 시장(${doc.benchmark?.name ?? doc.benchmark?.instrument_id ?? '기준 종목'})`, value: m?.market_return_pct ?? null, unit: '%', blank: m?.blank_reason ?? null });
+  rows.push({ label: `${MARKET_WORD[doc.market]} 시장(${doc.benchmark?.instrument_id ?? doc.benchmark?.name ?? '기준 종목'})`, value: m?.market_return_pct ?? null, unit: '%', blank: m?.blank_reason ?? null });
   let total: { label: string; value: number | null; blank: string | null } = { label: `${MARKET_WORD[doc.market]} 시장`, value: m?.market_return_pct ?? null, blank: m?.blank_reason ?? null };
   const sector = target.sector !== null ? (doc.sectors.find((s) => s.id === target.sector) ?? null) : null;
   if (sector) {
