@@ -499,8 +499,35 @@ pub struct InstrumentExtras {
     pub investor_daily: Value,
     /// Why the investor blocks are `null`.
     pub investor_reason: Option<String>,
+    /// The canonical dataset window read for `investor_daily` (its sessions, oldest first, and
+    /// this instrument's cells) — kept so a basis ending on an earlier session gets the stats of
+    /// that session ([`InstrumentExtras::investor_stats_through`]).
+    pub investor_window: Option<(Vec<NaiveDate>, Vec<FlowCell>)>,
     /// The side files read.
     pub files: Vec<SourceFile>,
+}
+
+impl InstrumentExtras {
+    /// `investor_daily.stats` of the same canonical window cut at `through` (its sessions up to
+    /// and including it) — the facts as of that session, never another day's. `Err` says why
+    /// there are none: no window read, or `through` not among its sessions.
+    pub fn investor_stats_through(&self, through: NaiveDate) -> Result<Value, String> {
+        let Some((sessions, cells)) = &self.investor_window else {
+            return Err(self
+                .investor_reason
+                .clone()
+                .unwrap_or_else(|| "정본 수급(investor_flows) 창을 읽지 않음".to_string()));
+        };
+        let Some(at) = sessions.iter().position(|d| *d == through) else {
+            return Err(format!(
+                "정본 수급 창(최근 {}세션)에 {} 세션이 없음",
+                sessions.len(),
+                through.format("%Y-%m-%d")
+            ));
+        };
+        let end = (at + 1).min(cells.len());
+        Ok(flow_stats(&sessions[..end], &cells[..end]))
+    }
 }
 
 fn scores_rel(inst: &Instrument) -> String {
@@ -808,7 +835,13 @@ fn dataset_row(date: NaiveDate, cell: &FlowCell) -> Option<Value> {
 /// sessions the dataset covers ([`read_recent`]), the ticker's contiguous
 /// known span ending at the newest (a not-traded session is 0 in every group,
 /// an unknown one ends the span). → (latest, daily, why `latest` is null, receipt).
-fn dataset_daily(root: &Path, inst: &Instrument) -> (Value, Value, Option<String>, SourceFile) {
+/// The canonical window read: its sessions and this instrument's cells.
+type InvestorWindow = Option<(Vec<NaiveDate>, Vec<FlowCell>)>;
+
+fn dataset_daily(
+    root: &Path,
+    inst: &Instrument,
+) -> (Value, Value, Option<String>, SourceFile, InvestorWindow) {
     let rel = format!("{CANONICAL_LAKE_REL}/investor_flows");
     let receipt = |status, reason: Option<String>| SourceFile {
         name: "investor_flows",
@@ -837,6 +870,7 @@ fn dataset_daily(root: &Path, inst: &Instrument) -> (Value, Value, Option<String
                 Value::Null,
                 Some(why.clone()),
                 receipt(SourceStatus::Unreadable, Some(why)),
+                None,
             );
         }
     };
@@ -864,6 +898,7 @@ fn dataset_daily(root: &Path, inst: &Instrument) -> (Value, Value, Option<String
             Value::Null,
             Some(why.clone()),
             receipt(SourceStatus::Missing, Some(why)),
+            None,
         );
     };
     let head = json!({
@@ -883,7 +918,8 @@ fn dataset_daily(root: &Path, inst: &Instrument) -> (Value, Value, Option<String
     daily["rows_total_count"] = json!(rows.len());
     daily["rows"] = Value::Array(rows);
     daily["stats"] = flow_stats(&window.sessions, cells);
-    (latest, daily, None, receipt(SourceStatus::Ok, None))
+    let kept = Some((window.sessions.clone(), cells.to_vec()));
+    (latest, daily, None, receipt(SourceStatus::Ok, None), kept)
 }
 
 /// One group's net KRW of a session as read: known (a traded session's own net), not traded, or
@@ -1050,7 +1086,8 @@ pub fn instrument_extras(
             INVESTOR_SCHEMA,
             KR_INVESTOR_MISSING,
         );
-        let (latest, daily, reason, lake) = dataset_daily(root, inst);
+        let (latest, daily, reason, lake, window) = dataset_daily(root, inst);
+        out.investor_window = window;
         out.investor_latest = latest;
         out.investor_estimate = investor_estimate(doc.as_ref());
         out.investor_daily = daily;
@@ -1182,6 +1219,28 @@ mod flow_stats_tests {
         assert_eq!(group_stats(&nets)["sum_5"], 16);
         nets[4] = Net::Unknown;
         assert!(group_stats(&nets)["sum_5"].is_null());
+    }
+
+    /// A basis ending on an earlier session gets the stats of the same window cut there — the
+    /// newest session after it does not count; a session outside the window says so.
+    #[test]
+    fn stats_through_cut_the_same_window_at_the_session_asked() {
+        use super::{InstrumentExtras, NaiveDate};
+        use stock_lake::investor_flows::FlowCell;
+        let day = |d: u32| NaiveDate::from_ymd_opt(2026, 10, d).unwrap();
+        let extras = InstrumentExtras {
+            investor_window: Some((vec![day(6), day(7), day(8)], vec![FlowCell::NoTrade; 3])),
+            ..InstrumentExtras::default()
+        };
+        let through_7 = extras.investor_stats_through(day(7)).unwrap();
+        assert_eq!(through_7["window_sessions"], 2);
+        assert_eq!(through_7["through_session"], "2026-10-07");
+        assert!(extras.investor_stats_through(day(9)).is_err());
+        assert!(
+            InstrumentExtras::default()
+                .investor_stats_through(day(7))
+                .is_err()
+        );
     }
 
     #[test]

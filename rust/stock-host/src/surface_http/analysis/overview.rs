@@ -845,31 +845,21 @@ fn analysis_flow(
     );
     head.insert("rows_total_count".into(), json!(count));
     // The streak / sums / position facts are the canonical dataset's (`refdata` investor_daily
-    // .stats, LIVE): they ride on the analysis basis only when both end on the same session,
-    // never over rows of another session.
-    let through = head.get("through_session").cloned().unwrap_or(Value::Null);
-    let dataset = &extras.investor_daily;
-    let (stats, why) = match dataset.get("stats").filter(|s| !s.is_null()) {
-        Some(stats) if dataset.get("through_session") == Some(&through) => (stats.clone(), None),
-        Some(_) => (
+    // .stats, LIVE), computed over the same window cut at these rows' last session — the facts
+    // as of that session, never another day's (after the close the dataset is a session ahead).
+    let (stats, why) = match head
+        .get("through_session")
+        .and_then(Value::as_str)
+        .and_then(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
+    {
+        Some(day) => match extras.investor_stats_through(day) {
+            Ok(stats) => (stats, None),
+            Err(why) => (Value::Null, Some(why)),
+        },
+        None => (
             Value::Null,
-            Some(format!(
-                "정본 수급 통계의 마지막 세션 {} ≠ 분석 수급의 마지막 세션 {} — 다른 날 통계를 붙이지 않음",
-                dataset
-                    .get("through_session")
-                    .and_then(Value::as_str)
-                    .unwrap_or("미상"),
-                through.as_str().unwrap_or("미상"),
-            )),
+            Some("분석 수급의 마지막 세션을 읽을 수 없음".to_string()),
         ),
-        None => {
-            (
-                Value::Null,
-                Some(extras.investor_reason.clone().unwrap_or_else(|| {
-                    "정본 수급(investor_flows)에서 통계를 내지 못함".to_string()
-                })),
-            )
-        }
     };
     head.insert("stats".into(), stats);
     head.insert("stats_blank_reason".into(), json!(why));
