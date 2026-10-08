@@ -966,6 +966,18 @@ impl MarketState {
 /// top-of-book, an as-of clock and a [`Quality`], so it takes this view —
 /// the same relationship [`PreflightIntent`] has with the execution
 /// `OrderIntent`.
+///
+/// # Two clocks
+///
+/// `as_of_ns` is the clock the quote's **freshness** is judged on (check 13,
+/// the planner's and management's tolerance); `event_at_ns` is the book's own
+/// market event time — its last change. For a streamed book the two are the
+/// same instant. A REST snapshot is an observation made when it was queried:
+/// its freshness is the query's receipt and its event time stays the book's
+/// last change (owner decision 2026-10-08, "REST 호가 신선도 기준 = 조회 시각
+/// 기준으로 변경" — `docs/research/2026-10-05-owner-decisions.md`). The
+/// budget itself does not change, and neither clock is ever moved onto the
+/// other ([`PreflightQuote::with_event_at`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PreflightQuote {
     bid: Price,
@@ -973,6 +985,7 @@ pub struct PreflightQuote {
     bid_size: Qty,
     ask_size: Qty,
     as_of_ns: i64,
+    event_at_ns: i64,
     quality: Quality,
 }
 
@@ -1022,7 +1035,32 @@ impl PreflightQuote {
             bid_size,
             ask_size,
             as_of_ns,
+            event_at_ns: as_of_ns,
             quality,
+        })
+    }
+
+    /// The same quote whose book last changed at `event_at_ns` — a snapshot
+    /// observed at `as_of_ns` of a book that had been quiet since then (type
+    /// doc, "Two clocks").
+    ///
+    /// # Errors
+    ///
+    /// [`DenyReason::ClockOrderViolation`] for an event after the
+    /// observation: a book cannot have changed after it was seen.
+    pub fn with_event_at(self, event_at_ns: i64) -> Result<PreflightQuote, PreflightDeny> {
+        if event_at_ns > self.as_of_ns {
+            return Err(PreflightDeny::new(
+                DenyReason::ClockOrderViolation,
+                format!(
+                    "quote event time {event_at_ns} is after its observation {}",
+                    self.as_of_ns
+                ),
+            ));
+        }
+        Ok(PreflightQuote {
+            event_at_ns,
+            ..self
         })
     }
 
@@ -1046,9 +1084,16 @@ impl PreflightQuote {
         self.ask_size
     }
 
-    /// When the book was observed (ns since unix epoch).
+    /// When the book was observed (ns since unix epoch): the clock its
+    /// freshness is judged on (type doc, "Two clocks").
     pub const fn as_of_ns(self) -> i64 {
         self.as_of_ns
+    }
+
+    /// The book's own market event time — its last change; `as_of_ns` for a
+    /// streamed book, never after it (type doc, "Two clocks").
+    pub const fn event_at_ns(self) -> i64 {
+        self.event_at_ns
     }
 
     /// Quality of the quote.

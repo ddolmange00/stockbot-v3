@@ -51,13 +51,16 @@
 //!
 //! `significant` is a screening flag at FDR [`FDR_LEVEL`], never a proven edge.
 //!
-//! # Gated tag families (lead decisions 2026-10-06 · 2026-10-07, rule `tag-edge.2026-10-07.2`)
+//! # Gated tag families (lead decisions 2026-10-06 · 2026-10-07 · owner 2026-10-08, rule `tag-edge.2026-10-08.1`)
 //!
-//! Three kinds of tag are measured apart from the rest (`stock_strategy::candidate_tags`): the §19
-//! setup tags (families `scan_setup` · `scan_setup_shaped`, 64 of the registry's 127, gate
+//! Four kinds of tag are measured apart from the rest (`stock_strategy::candidate_tags`): the §19
+//! setup tags (families `scan_setup` · `scan_setup_shaped`, 64 of the registry's 130, gate
 //! `SCAN_SETUP_SCANNED`), the selection-quality tags (family `select_quality`, 3, STR-30, gate
-//! `SELECT_QUALITY_JUDGED`) and the supply-flow tags (family `supply_flow`, 3, owner decision
-//! 2026-10-07, gate `SUPPLY_FLOW_JUDGED`). The other 57 are the base family.
+//! `SELECT_QUALITY_JUDGED`), the supply-flow tags (family `supply_flow`, 3, owner decision
+//! 2026-10-07, gate `SUPPLY_FLOW_JUDGED`) and the fundamentals tags (family `fundamentals`, 3,
+//! owner decision 2026-10-08, gate `FUNDAMENTALS_JUDGED` — present when either tag was decided;
+//! the two go undecided one by one, so each is judged on its own decided candidates). The other
+//! 57 are the base family.
 //!
 //! * **Own FDR family** ([`fdr_family`]): BHY runs once per family, in both layers — adding or
 //!   removing gated tags never moves the q-values of the other tags (the base family stays 57).
@@ -94,9 +97,9 @@ use stock_lake::d1_session::{SessionReport, read_d1_partition};
 use stock_lake::layout;
 use stock_lake::reader::Verify;
 use stock_strategy::candidate_tags::{
-    CANDIDATE_TAGS_SCHEMA, CandidateTagsDoc, SCAN_SETUP_FAMILY, SCAN_SETUP_SCANNED,
-    SCAN_SETUP_SHAPED_FAMILY, SELECT_QUALITY_FAMILY, SELECT_QUALITY_JUDGED, SUPPLY_FLOW_FAMILY,
-    SUPPLY_FLOW_JUDGED, TagStatus, family_of, registry,
+    CANDIDATE_TAGS_SCHEMA, CandidateTagsDoc, FUNDAMENTALS_FAMILY, FUNDAMENTALS_JUDGED,
+    SCAN_SETUP_FAMILY, SCAN_SETUP_SCANNED, SCAN_SETUP_SHAPED_FAMILY, SELECT_QUALITY_FAMILY,
+    SELECT_QUALITY_JUDGED, SUPPLY_FLOW_FAMILY, SUPPLY_FLOW_JUDGED, TagStatus, family_of, registry,
 };
 
 use crate::bars::{BARS_DATASET, month_partitions};
@@ -107,7 +110,7 @@ use crate::table::{Cell, Table, column, opt_bool, opt_f64, opt_i32, opt_str};
 use crate::time::{date_label, market_tz, month_label, session_date};
 
 /// Identity of the measurement rules above.
-pub const TAG_EDGE_RULE: &str = "tag-edge.2026-10-07.2";
+pub const TAG_EDGE_RULE: &str = "tag-edge.2026-10-08.1";
 /// Net upside (%) a forward session must reach to be a hit (`missed_upside_pct`).
 pub const HIT_THRESHOLD_PCT: f64 = 5.0;
 /// Target FDR of both layers (`fdr_level`).
@@ -132,6 +135,8 @@ pub const FDR_FAMILY_SCAN_SETUP: &str = "scan_setup";
 pub const FDR_FAMILY_SELECT_QUALITY: &str = "select_quality";
 /// The FDR family of the supply-flow tags (owner decision 2026-10-07).
 pub const FDR_FAMILY_SUPPLY_FLOW: &str = "supply_flow";
+/// The FDR family of the fundamentals tags (owner decision 2026-10-08).
+pub const FDR_FAMILY_FUNDAMENTALS: &str = "fundamentals";
 
 /// The BHY family `tag` is adjusted in (module doc, "Gated tag families").
 pub fn fdr_family(tag: &str) -> &'static str {
@@ -139,18 +144,21 @@ pub fn fdr_family(tag: &str) -> &'static str {
         SCAN_SETUP_FAMILY | SCAN_SETUP_SHAPED_FAMILY => FDR_FAMILY_SCAN_SETUP,
         SELECT_QUALITY_FAMILY => FDR_FAMILY_SELECT_QUALITY,
         SUPPLY_FLOW_FAMILY => FDR_FAMILY_SUPPLY_FLOW,
+        FUNDAMENTALS_FAMILY => FDR_FAMILY_FUNDAMENTALS,
         _ => FDR_FAMILY_BASE,
     }
 }
 
 /// The tag a candidate must carry for `tag` to be judged on it at all: `SCAN_SETUP_SCANNED` for
 /// a scan-setup tag, `SELECT_QUALITY_JUDGED` for a selection-quality tag, `SUPPLY_FLOW_JUDGED`
-/// for a supply-flow tag, nothing otherwise (module doc, "Gated tag families").
+/// for a supply-flow tag, `FUNDAMENTALS_JUDGED` for a fundamentals tag, nothing otherwise (module
+/// doc, "Gated tag families").
 pub fn decided_gate(tag: &str) -> Option<&'static str> {
     match fdr_family(tag) {
         FDR_FAMILY_SCAN_SETUP => Some(SCAN_SETUP_SCANNED),
         FDR_FAMILY_SELECT_QUALITY => Some(SELECT_QUALITY_JUDGED),
         FDR_FAMILY_SUPPLY_FLOW => Some(SUPPLY_FLOW_JUDGED),
+        FDR_FAMILY_FUNDAMENTALS => Some(FUNDAMENTALS_JUDGED),
         _ => None,
     }
 }

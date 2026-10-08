@@ -190,6 +190,47 @@ KR 1종목 = 체결 `H0STCNT0` + 호가 `H0STASP0` = 2 wire(`--quotes`, NXT 미�
 | REST | **모든** 공급 가능 HOT 수요 | 완료 `M1` 봉(분마다, 첫 접촉은 장 시작까지 역페이징) | KR `FHKST03010200`(30행/콜) · US `HHDFS76950200`(120행/콜) |
 | REST 호가 | WS 에 없는 종목, **M15 경계 주기마다** 그 종목의 분봉 직전 | 최우선 호가 1행(`quotes.v1`, `source_id=kis-rest`) | KR `FHKST01010200` · US `HHDFS76200100` |
 
+* **호가 신선도의 기준 시각(대표님 결정 2026-10-08, "REST 호가 신선도 기준 = 조회 시각 기준으로 변경(권장대로)" — 계약 의미
+  변경 승인, `docs/research/2026-10-05-owner-decisions.md`).** 호가 한 행은 두 시각을 가진다: `occurred_at`(그 북의 마지막
+  변경 = 사건 시각)과 `available_at`(우리가 받은 순간). 러너 `LakeQuotes` 가 내는 호가의 **신선도 시각**(`PreflightQuote::as_of_ns`
+  — planner·관리·preflight check 13 의 `quote_max_age_ns` 가 재는 축)은 원천별로 다르다:
+  - **REST 스냅샷**(`source_id=kis-rest`, 경계 호가·`pending_book`) = 그 조회 응답의 수신 시각(`available_at`). 스냅샷은
+    "조회한 순간 북이 이랬다"는 관측이라, 오래 변하지 않은 얇은 종목의 북도 방금 조회했으면 신선하다.
+  - **WS**(`kis-ws`) = 사건 시각(`occurred_at`) 그대로 — 변화가 있을 때만 오므로 조용한 북과 끊긴 북을 구분할 수 없다.
+  - 두 경우 모두 사건 시각은 지우지 않고 함께 남는다(`PreflightQuote::event_at_ns`, 기준가 `BOOK_MID` 의 as-of 도 사건 시각).
+    오래된 사건 시각을 새 시각으로 덮지 않고, 30 초 예산 자체는 바꾸지 않는다.
+  - Shadow 체결 모델·execd preflight 도 같은 신선도 시각을 쓴다(리드 결정 2026-10-08 (가)): `market_feed` 가 점마다 싣는 북 시각
+    (`MarketSnapshot::with_book_at`)과 허용 초과(`STALE`) 판정 = `PreflightQuote::as_of_ns`. 방금 조회한 REST 스냅샷은 지금의
+    북이다 — 오래된 사건 시각은 "바뀌지 않았다"는 뜻일 뿐 — 그래서 체결 모델이 그 북으로 값을 매기고, planner·check 13 이 같은
+    나이로 판정한다. 사건 시각은 lake 행(`occurred_at`)과 `PreflightQuote::event_at_ns` 에 그대로 남는다.
+  - 한계: 변하지 않은 북을 다시 조회한 응답은 수집기가 다시 쓰지 않는다(`pending_book` "What a row says" — 행마다 파티션
+    세대가 하나씩 늘어서). 그래서 조용한 북의 신선도는 그 북을 **처음 돌려준 조회**의 수신 시각에서 늙는다(10 초마다 다시
+    조회해도 30 초 뒤면 다시 STALE). lake 다시 쓰기 규칙은 바꾸지 않는다(리드 2026-10-08) — 재조회 기록은 아래 제안.
+  - **제안(미결정, 2026-10-08) — 재조회 확인을 남기는 방법.** 실측: 10-07·10-08 KR 과 10-07 US `quotes` 파티션에 `kis-rest` 행이
+    0 이다(러너 정지 → `PENDING_ENTRY` 수요 없음, REST 계층 호가 미가동) — 오늘의 REST 조회율은 **측정값이 없다**. 아래 추정은
+    설계 상한(`pending_book` 2 콜/초 · 대상당 10 초, 경계 호가 ≈ 100 콜/M15)과 같은 날 WS 실측(KR 10-08: 버킷 12 의 CURRENT
+    세대 합 21,161 · 행 56,817)으로 한다. 수집기는 이미 "다시 물었더니 같은 북" 건수를 센다(`pending_book` view `unchanged`) —
+    가동 뒤 그 값이 아래 (iii) 비용의 실측이다.
+    - (i) 피드가 메모리에 종목별 `confirmed_at` 을 들고 다니고 저장하지 않는다: 쓰기 0. 그러나 수집기·러너·execd 가 서로 다른
+      프로세스이고 셋 다 lake 만 읽는다 — 수집기 메모리를 러너·execd 에 나르는 새 통로가 필요하고, 판단이 lake 에 없는 사실에
+      기대므로 replay 가 그 판단을 재현하지 못한다(`occurred_at`·`available_at` PIT 계약과 결정 스냅샷 재현 원칙 위반). 재기동하면
+      사라진다. 기각 권고.
+    - (ii) 조회 묶음마다 가벼운 확인 표지: `pending_book`·경계 호가의 한 조회 주기에서 **바뀌지 않은** 종목만 모아 작은 데이터셋
+      (가칭 `quote_confirms.v1`: `instrument_id` · 확인한 북의 키 `(ts_ns, revision)` · `confirmed_at`(= 그 응답 수신) ·
+      `source_id`)에 시장·날짜 파티션 하나로 주기당 한 번 커밋. `LakeQuotes` 는 신선도 = max(행 수신, 그 북 키를 가리키는 확인 중
+      `confirmed_at ≤ at`). 북이 바뀌면 새 행이 이기므로 옛 북의 확인은 무의미해진다. PIT 정직(확인도 수신 시각에 알 수 있게 됨)·
+      replay 재현·사건 시각 불변·`quotes` 다시 쓰기 규칙 무변경. 비용 = 주기당 세대 1 (버킷 수와 무관), 행은 확인 1건당 4 칸.
+      설계 상한 2 콜/초면 주기 ≈ 1 초 → KR 정규장 6.5 시간 ≈ 23,400 세대(파티션 하나, 행은 짧음) — 주기를 묶어(예: 5 초)
+      ≈ 4,700 세대로 줄일 수 있고 그만큼 신선도가 늦게 보인다(30 초 예산 안).
+    - (iii) 매 조회마다 북을 다시 쓴다(같은 북도 새 행): 같은 북을 다른 수신 시각으로 다시 쓰면 지금 키 `(instrument, ts_ns,
+      revision)` 에서 `same_book` 이 무시하므로 `revision` 을 "정정"이 아닌 "재관측"에 써야 한다(의미 변경). 비용 = 설계 상한
+      2 콜/초면 KR 정규장 하루 ≤ 46,800 행 추가(같은 날 WS 56,817 행의 약 0.8 배)와, 조회 주기마다 건드린 버킷마다 세대 1 —
+      최악 하루 수만 세대(WS 21,161 의 1~2 배 추가). 버킷 커밋은 그날 행 전체를 다시 쓰는 스냅샷이라 쓰기량이 행 수에 비해
+      빠르게 늘어난다.
+    - **권고 = (ii).** 사실을 lake 에 남겨 replay·PIT 를 지키면서 `quotes` 규칙과 `revision` 의미를 건드리지 않고, 비용이 버킷
+      수가 아니라 조회 주기에 비례한다. 채택하면 stock-lake 데이터셋 등록·수집기 쓰기·`LakeQuotes` 병합·골든이 필요하다
+      (코드 없음 — 결정 대기).
+
 * **봉 원천은 종목당 하나(KR = M1).** KR 러너의 `M15`/`M30`/`H1` lane 과 `SESSION.ACTIVITY` 는 모든 HOT 종목에 대해 REST
   `M1` 테이프에서 만든다(`bar_lanes.source = {"KR": "M1"}`, `stockctl deploy init` 가 KR lane route·SESSION.ACTIVITY 를
   `OHLCV.M1` provider 로 등록). **US 는 S1 lane 유지** — US REST 분봉 거래량은 통합 체결이 아니라 전 봉 DEGRADED 이고,
@@ -227,6 +268,8 @@ KR 1종목 = 체결 `H0STCNT0` + 호가 `H0STASP0` = 2 wire(`--quotes`, NXT 미�
     }
 
 locked/crossed/one-sided/stale 별도 quality.
+
+신선도(나이)를 재는 시각 = WS 는 `occurred_at`, REST 스냅샷은 `available_at`(§11-1 "호가 신선도의 기준 시각", 대표님 2026-10-08).
 
 ## 13. PIT event data
 

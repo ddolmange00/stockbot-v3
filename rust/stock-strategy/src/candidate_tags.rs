@@ -24,6 +24,7 @@
 //! | `scan_setup_shaped` | `SETUP_<setup>_<Tn>_SHAPED` (bucket READY ∧ `proximity_ok` ∧ not `observe_only`) | the same |
 //! | `select_quality` | `SELECT_QUALITY_JUDGED` · `SELECT_QUALITY_TREND_CASH` (rule ⓐ) · `SELECT_QUALITY_HIGH_VALUE` (rule ⓑ) | `stock-analysis screen-inputs` set `scrin_select` (`STRATEGY.md` §3-2a, PLAN STR-30), read by the runner ([`SelectReading`]) |
 //! | `supply_flow` | `SUPPLY_FLOW_JUDGED` · `SUPPLY_FOREIGN_INST_STREAK` · `SUPPLY_ACCELERATING` | the screen's input tags (`stock-analysis screen-inputs` set `scrin_flow`, KR) |
+//! | `fundamentals` | `FUNDAMENTALS_JUDGED` · `FUND_QUALITY_STRONG` · `SUE_EARNINGS_PREMIUM` | the screen's input tags (`stock-analysis screen-inputs` set `scrin_fund`, KR and US) |
 //!
 //! # Scan setups (weight 0)
 //!
@@ -59,6 +60,21 @@
 //! selection rules): present = both tags were decided for the screen's session, so an absent tag
 //! on such a row is a decided 0; a row without it (a tag undecided, US — the variant is KR only —
 //! or a row recorded before rule `.2`) leaves the family out of both measurement arms.
+//!
+//! # Fundamentals (weight 0)
+//!
+//! The two `scrin_fund` input tags (owner decision 2026-10-08, "태그 엣지 측정 대상에
+//! FUND_QUALITY_STRONG·SUE_EARNINGS_PREMIUM 추가 — 측정만, 가중 0") are recorded from the
+//! screen's input tags as the supply-flow tags are; the `FUND_QUALITY_STRONG` screener and the
+//! grade read the same input as before, and nothing reads it through this record. Unlike the
+//! supply-flow pair the two go undecided one by one — the Piotroski score without enough
+//! evaluable criteria, the SUE without consecutive annual EPS — so their gate
+//! `FUNDAMENTALS_JUDGED` is present when **either** was decided for the screen's session (the
+//! producer judged the name), and each tag's own undecided entry keeps that tag out of both
+//! measurement arms (tag edge's per-tag `judged_for`, as for the selection rules). A row
+//! without the gate (neither decided, not produced, or recorded before rule `2026-10-08.1`)
+//! leaves the family out of both arms. Both markets: the runner adopts `scrin_fund` for KR and
+//! US (`stock_host` `runner_inputs::SCREEN_TAGS`).
 //!
 //! The tag strings are the legacy `engine_votes` strings where the legacy had
 //! the same tag (`LEVEL_CONFLUENCE_<n>` included), so a reader of both sees one
@@ -103,8 +119,9 @@ use crate::candidate_grade::{
 pub const CANDIDATE_TAGS_SCHEMA: &str = "candidate_tags.v1";
 /// Identity of the tag assembly above; a change of what a tag means moves it.
 /// `2026-10-06.2`: the scan setup tags (module doc, "Scan setups"); `2026-10-07.1`: the
-/// selection-quality tags (module doc, "Selection quality").
-pub const CANDIDATE_TAGS_RULE: &str = "candidate-tags.2026-10-07.2";
+/// selection-quality tags (module doc, "Selection quality"); `2026-10-07.2`: the supply-flow
+/// tags; `2026-10-08.1`: the fundamentals tags (module doc, "Fundamentals").
+pub const CANDIDATE_TAGS_RULE: &str = "candidate-tags.2026-10-08.1";
 /// The prefix of the support-confluence corroboration tags.
 pub const LEVEL_CONFLUENCE_PREFIX: &str = "LEVEL_CONFLUENCE_";
 /// Family of a `LEVEL_CONFLUENCE_<n>` tag.
@@ -136,6 +153,16 @@ pub const SUPPLY_FLOW_JUDGED: &str = "SUPPLY_FLOW_JUDGED";
 pub const SUPPLY_FLOW_TAGS: [&str; 2] = [
     stock_data::screen::screeners::tags::SUPPLY_STREAK,
     stock_data::screen::screeners::tags::SUPPLY_ACCEL,
+];
+
+/// Family of the fundamentals tags (module doc, "Fundamentals").
+pub const FUNDAMENTALS_FAMILY: &str = "fundamentals";
+/// Present = either fundamentals tag was decided for the screen's session.
+pub const FUNDAMENTALS_JUDGED: &str = "FUNDAMENTALS_JUDGED";
+/// The `scrin_fund` input tags recorded for tag edge (module doc, "Fundamentals").
+pub const FUNDAMENTALS_TAGS: [&str; 2] = [
+    stock_data::screen::screeners::tags::FUND_QUALITY_STRONG,
+    stock_data::screen::screeners::tags::SUE_PREMIUM,
 ];
 
 /// Family of `SCAN_SETUP_SCANNED` and the fired setup tags (module doc, "Scan setups").
@@ -388,6 +415,10 @@ pub fn registry() -> Vec<(&'static str, &'static str)> {
     for tag in SUPPLY_FLOW_TAGS {
         out.push((tag, SUPPLY_FLOW_FAMILY));
     }
+    out.push((FUNDAMENTALS_JUDGED, FUNDAMENTALS_FAMILY));
+    for tag in FUNDAMENTALS_TAGS {
+        out.push((tag, FUNDAMENTALS_FAMILY));
+    }
     out
 }
 
@@ -463,6 +494,7 @@ pub fn screen_tags(screen: &ScreenFacts, family: Option<Family>) -> ScreenTags {
     screen_vocab.push(stock_data::screen::screeners::tags::CLOSE_STRONG);
     screen_vocab.extend(SHORT_FLOW_TAGS);
     screen_vocab.extend(SUPPLY_FLOW_TAGS);
+    screen_vocab.extend(FUNDAMENTALS_TAGS);
     for tag in screen_vocab {
         match book.state(tag) {
             TagState::Present => present.push(tag.to_owned()),
@@ -478,6 +510,15 @@ pub fn screen_tags(screen: &ScreenFacts, family: Option<Family>) -> ScreenTags {
         present.push(SUPPLY_FLOW_JUDGED.to_owned());
     } else {
         undecided.push(SUPPLY_FLOW_JUDGED.to_owned());
+    }
+    // The fundamentals gate (module doc, "Fundamentals"): either tag decided.
+    if FUNDAMENTALS_TAGS
+        .iter()
+        .any(|tag| !matches!(book.state(tag), TagState::Unknown))
+    {
+        present.push(FUNDAMENTALS_JUDGED.to_owned());
+    } else {
+        undecided.push(FUNDAMENTALS_JUDGED.to_owned());
     }
     // The support confluence, with its corroboration count as the legacy wrote it.
     match screen.engines.as_ref().map(|engines| engines.support_zone) {
@@ -682,7 +723,7 @@ mod tests {
         assert_eq!(tags.len(), n, "a tag is listed twice");
         assert_eq!(
             n,
-            3 + 3 + 3 + 15 + 1 + 2 + 13 + 4 + 4 + 9 + 1 + 32 + 31 + 3 + 3
+            3 + 3 + 3 + 15 + 1 + 2 + 13 + 4 + 4 + 9 + 1 + 32 + 31 + 3 + 3 + 3
         );
     }
 

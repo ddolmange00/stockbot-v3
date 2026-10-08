@@ -13,8 +13,9 @@
 //!
 //! * no look-ahead: a row received after the instant asked is never the
 //!   answer, and an instant asked out of order is answered as of itself;
-//! * the answer carries the book's own event time as its as-of and the book's
-//!   quality (`NORMAL` → `HEALTHY`, `STALE` → `STALE`, `LOCKED` → `DEGRADED`),
+//! * a socket book's answer carries its own event time as its as-of, a REST
+//!   snapshot's its query's receipt — both keep the event time
+//!   (`event_at_ns`) — and the book's quality (`NORMAL` → `HEALTHY`, `STALE` → `STALE`, `LOCKED` → `DEGRADED`),
 //!   and a crossed, one-sided or empty book is no quote — never the book
 //!   before it;
 //! * an instrument without rows, a day without a partition and another day's
@@ -366,6 +367,74 @@ fn a_later_generation_is_read_once_it_moves() {
         ask(&mut quotes, SAMSUNG, at(11) + 100 * MS),
         Some((70_010, 70_020, 60, 70, at(11), Quality::Healthy)),
         "the new generation is read at the next instant asked"
+    );
+}
+
+/// The two clocks of an answer: `(as_of_ns, event_at_ns)` — the freshness the
+/// tolerance judges, and the book's own event time.
+fn clocks(quotes: &mut LakeQuotes, instrument: &str, at_ns: i64) -> Option<(i64, i64)> {
+    quotes
+        .quote(MarketId::Kr, instrument, at_ns)
+        .expect("the lake answers")
+        .map(|quote| (quote.as_of_ns(), quote.event_at_ns()))
+}
+
+/// Owner decision 2026-10-08 ("REST 호가 신선도 기준 = 조회 시각 기준으로
+/// 변경"): a REST snapshot (the tape's `kis-rest` row) is fresh from its
+/// query's receipt, and keeps the book's last change as its event time; a
+/// socket row with the very same clocks stays on its event time.
+#[test]
+fn a_rest_snapshot_is_fresh_from_its_query_and_keeps_its_event_time() {
+    let lake = Temp::new();
+    let mut writer = QuoteWriter::new(lake.root(), "host-quotes");
+    // A thin name's book last changed at 09:30:00 and was queried 100 s later.
+    let queried = at(100) + 40 * MS;
+    let mut rest = row(
+        SAMSUNG,
+        0,
+        queried,
+        Some((70_000, 80)),
+        Some((70_010, 90)),
+        QuoteQualityKind::Normal,
+    );
+    rest.source_id = stock_stream::tape::TAPE_SOURCE_ID.to_string();
+    assert_eq!(rest.source_id, "kis-rest");
+    // The same clocks on a socket row (`kis-ws`).
+    let socket = row(
+        HYNIX,
+        0,
+        queried,
+        Some((120_000, 10)),
+        Some((120_500, 10)),
+        QuoteQualityKind::Normal,
+    );
+    commit(&mut writer, vec![rest, socket]);
+    let mut quotes = LakeQuotes::new(lake.root());
+
+    assert_eq!(
+        clocks(&mut quotes, SAMSUNG, queried - 1),
+        None,
+        "before its query's receipt the snapshot is not knowable"
+    );
+    assert_eq!(
+        clocks(&mut quotes, SAMSUNG, queried),
+        Some((queried, at(0))),
+        "REST: fresh from the query, the event time recorded as it was"
+    );
+    assert_eq!(
+        clocks(&mut quotes, SAMSUNG, queried + 45 * SECOND),
+        Some((queried, at(0))),
+        "a later instant ages the snapshot from its query, never from the instant asked"
+    );
+    assert_eq!(
+        clocks(&mut quotes, HYNIX, queried),
+        Some((at(0), at(0))),
+        "the socket's book keeps event-time freshness"
+    );
+    // The rest of the answer is the book's, as for any row.
+    assert_eq!(
+        ask(&mut quotes, SAMSUNG, queried),
+        Some((70_000, 70_010, 80, 90, queried, Quality::Healthy))
     );
 }
 

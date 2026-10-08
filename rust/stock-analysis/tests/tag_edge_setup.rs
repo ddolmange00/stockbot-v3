@@ -4,12 +4,13 @@
 //! undecided.
 
 use stock_analysis::tag_edge::{
-    FDR_FAMILY_BASE, FDR_FAMILY_SCAN_SETUP, FDR_FAMILY_SELECT_QUALITY, FDR_FAMILY_SUPPLY_FLOW,
-    Pair, decided_gate, edge_report, fdr_family, verdict_report,
+    FDR_FAMILY_BASE, FDR_FAMILY_FUNDAMENTALS, FDR_FAMILY_SCAN_SETUP, FDR_FAMILY_SELECT_QUALITY,
+    FDR_FAMILY_SUPPLY_FLOW, Pair, decided_gate, edge_report, fdr_family, verdict_report,
 };
 use stock_strategy::candidate_tags::{
-    SCAN_SETUP_SCANNED, SELECT_QUALITY_HIGH_VALUE, SELECT_QUALITY_JUDGED, SELECT_QUALITY_TAGS,
-    SELECT_QUALITY_TREND_CASH, SUPPLY_FLOW_JUDGED, SUPPLY_FLOW_TAGS, registry, setup_tag_names,
+    FUNDAMENTALS_JUDGED, FUNDAMENTALS_TAGS, SCAN_SETUP_SCANNED, SELECT_QUALITY_HIGH_VALUE,
+    SELECT_QUALITY_JUDGED, SELECT_QUALITY_TAGS, SELECT_QUALITY_TREND_CASH, SUPPLY_FLOW_JUDGED,
+    SUPPLY_FLOW_TAGS, registry, setup_tag_names,
 };
 
 /// A base tag (family `momentum`) and a fired setup tag.
@@ -110,8 +111,12 @@ fn the_setup_tags_are_their_own_fdr_family_and_gated_on_the_scan() {
         assert_eq!(fdr_family(tag), FDR_FAMILY_SUPPLY_FLOW, "{tag}");
         assert_eq!(decided_gate(tag), Some(SUPPLY_FLOW_JUDGED), "{tag}");
     }
-    // The registry splits 57 base · 64 scan-setup · 3 selection-quality · 3 supply-flow: adding
-    // the supply-flow family left the base and selection-quality families as they were.
+    for tag in FUNDAMENTALS_TAGS.into_iter().chain([FUNDAMENTALS_JUDGED]) {
+        assert_eq!(fdr_family(tag), FDR_FAMILY_FUNDAMENTALS, "{tag}");
+        assert_eq!(decided_gate(tag), Some(FUNDAMENTALS_JUDGED), "{tag}");
+    }
+    // The registry splits 57 base · 64 scan-setup · 3 selection-quality · 3 supply-flow · 3
+    // fundamentals: adding a gated family left the others as they were.
     let mut count = std::collections::BTreeMap::new();
     for (tag, _) in registry() {
         *count.entry(fdr_family(tag)).or_insert(0) += 1;
@@ -120,7 +125,8 @@ fn the_setup_tags_are_their_own_fdr_family_and_gated_on_the_scan() {
     assert_eq!(count[FDR_FAMILY_SCAN_SETUP], 64);
     assert_eq!(count[FDR_FAMILY_SELECT_QUALITY], 3);
     assert_eq!(count[FDR_FAMILY_SUPPLY_FLOW], 3);
-    assert_eq!(count.len(), 4);
+    assert_eq!(count[FDR_FAMILY_FUNDAMENTALS], 3);
+    assert_eq!(count.len(), 5);
 }
 
 #[test]

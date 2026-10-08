@@ -185,7 +185,9 @@ impl Observation {
         (mid > 0).then_some(Observation {
             source: MarkSource::BookMid,
             price,
-            as_of_ns: quote.as_of_ns(),
+            // A mark is dated at the book's own event time, never at a REST
+            // snapshot's query (`PreflightQuote`, "Two clocks").
+            as_of_ns: quote.event_at_ns(),
             quality: quote.quality(),
         })
     }

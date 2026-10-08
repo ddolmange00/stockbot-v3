@@ -49,10 +49,12 @@
 //! point, `NORMAL` → `HEALTHY`, `STALE` → `STALE`, `LOCKED` → `DEGRADED`, and a
 //! `CROSSED`, `ONE_SIDED` or `EMPTY` book no book at all (never the one before
 //! it). The collector writes a book only when it changed, so points after the
-//! last one keep it — and it ages. Every point carries the book's own event
-//! instant ([`MarketSnapshot::with_book_at`]), which preflight dates the quote
-//! at, so check 13 holds the book to the deployment's quote tolerance
-//! (`StaleThresholds::quote_ns`) at its true age. The fill models have no age:
+//! last one keep it — and it ages. Every point carries the book's freshness
+//! instant ([`MarketSnapshot::with_book_at`]) — a streamed book's own event
+//! time, a REST snapshot's query receipt (owner decision 2026-10-08,
+//! `composition/quotes.rs`) — which preflight dates the quote at, so check 13
+//! holds the book to the deployment's quote tolerance
+//! (`StaleThresholds::quote_ns`) at the age the planner judged. The fill models have no age:
 //! a book older than that tolerance at a point is stated `STALE` there, so no
 //! fill prices on it (the order trades against the print instead). A MARKET
 //! order on a book prices off the touch and the displayed size, and a LIMIT
@@ -1288,6 +1290,12 @@ impl Book {
                 quote.bid().scale()
             )));
         }
+        // The quote's freshness clock (owner decision 2026-10-08, lead
+        // 2026-10-08 (가); `composition/quotes.rs` "Which clock the age is
+        // judged on"): a REST snapshot queried a moment ago is the current
+        // book — an old event time only says it has not changed — so the fill
+        // model may price on it and check 13 holds it to the age the planner
+        // judged. A streamed book's freshness is its event time, as before.
         let aged = at_ns.saturating_sub(quote.as_of_ns()) > self.max_age_ns;
         let quality = if aged {
             Quality::Stale

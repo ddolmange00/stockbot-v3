@@ -119,11 +119,14 @@
 //! socket's, `source_id` [`TAPE_SOURCE_ID`] — the KR book's top-five depth sums
 //! from `bidp_rsqn1..5`/`askp_rsqn1..5` (every one present, else none), the
 //! US level-one book's `NULL`: `occurred_at_ns` is the book's
-//! own last change (`aspr_acpt_hour`), so a quiet book ages at the reader as
-//! it does from the socket; `available`/`ingested` = the response's receipt.
+//! own last change (`aspr_acpt_hour`); `available`/`ingested` = the response's
+//! receipt.
 //! Its condition is the book's (`NORMAL`, `LOCKED`, `CROSSED`, `ONE_SIDED`,
 //! `EMPTY`); `STALE` is the socket's late-delivery verdict and a snapshot has
-//! no delivery lag to judge — its age is judged from `occurred_at_ns`.
+//! no delivery lag to judge. Its age at the runner is judged from its receipt —
+//! the query — not from `occurred_at_ns` (owner decision 2026-10-08, the
+//! reader `stock_host` `composition/quotes.rs` "Which clock the age is judged
+//! on"); `occurred_at_ns` stays the book's last change.
 //!
 //! The scan steps an entry at every minute's view, not only at the
 //! boundary, so a boundary book is fresh only for the first moments of the

@@ -18,7 +18,7 @@ use stock_strategy::candidate_tags::{
 };
 
 /// The registered vocabulary, family by family, in registry order.
-const EXPECTED: [(&str, &str); 127] = [
+const EXPECTED: [(&str, &str); 130] = [
     ("TREND_TEMPLATE_PASS", "trend_template"),
     ("TREND_TEMPLATE_NEAR", "trend_template"),
     ("TREND_TEMPLATE_FAIL", "trend_template"),
@@ -146,6 +146,9 @@ const EXPECTED: [(&str, &str); 127] = [
     ("SUPPLY_FLOW_JUDGED", "supply_flow"),
     ("SUPPLY_FOREIGN_INST_STREAK", "supply_flow"),
     ("SUPPLY_ACCELERATING", "supply_flow"),
+    ("FUNDAMENTALS_JUDGED", "fundamentals"),
+    ("FUND_QUALITY_STRONG", "fundamentals"),
+    ("SUE_EARNINGS_PREMIUM", "fundamentals"),
 ];
 
 #[test]
@@ -154,7 +157,7 @@ fn the_vocabulary_and_its_families_are_pinned() {
     assert_eq!(family_of("LEVEL_CONFLUENCE_4"), LEVEL_CONFLUENCE_FAMILY);
     assert_eq!(family_of("ENGINE_VOTE_NOBODY_EMITS"), "unregistered");
     assert_eq!(CANDIDATE_TAGS_SCHEMA, "candidate_tags.v1");
-    assert_eq!(CANDIDATE_TAGS_RULE, "candidate-tags.2026-10-07.2");
+    assert_eq!(CANDIDATE_TAGS_RULE, "candidate-tags.2026-10-08.1");
 }
 
 fn zone(count: usize, at: f64) -> ConfluenceZone {
@@ -354,6 +357,58 @@ fn the_supply_flow_tags_are_recorded_behind_their_gate_and_move_no_screener() {
         .filter(|t| !open.present.contains(t) && family_of(t) == "supply_flow")
         .collect();
     assert_eq!(added, ["SUPPLY_FLOW_JUDGED", "SUPPLY_FOREIGN_INST_STREAK"]);
+}
+
+/// Owner decision 2026-10-08: the two `scrin_fund` tags join tag edge (weight 0). Their gate is
+/// present when either was decided — they go undecided one by one (no Piotroski score, no EPS
+/// run) — and a tag undecided on a judged screen stays undecided, never absent.
+#[test]
+fn the_fundamentals_tags_are_recorded_behind_their_gate_and_move_no_screener() {
+    const FUND: [&str; 3] = [
+        "FUNDAMENTALS_JUDGED",
+        "FUND_QUALITY_STRONG",
+        "SUE_EARNINGS_PREMIUM",
+    ];
+    // Not read for the screen (not produced, stale, unresolved): the family undecided.
+    let open = screen_tags(&screen(), Some(Family::F02BreakoutContinuation));
+    for tag in FUND {
+        assert!(open.undecided.iter().any(|t| t == tag), "{tag}: {open:?}");
+        assert!(!open.present.iter().any(|t| t == tag), "{tag}");
+    }
+    // Both decided: the gate present, the quality present, the SUE premium a decided 0.
+    let mut both = screen();
+    both.inputs
+        .decided
+        .insert("FUND_QUALITY_STRONG".to_string(), true);
+    both.inputs
+        .decided
+        .insert("SUE_EARNINGS_PREMIUM".to_string(), false);
+    let tags = screen_tags(&both, Some(Family::F02BreakoutContinuation));
+    assert!(tags.present.iter().any(|t| t == "FUNDAMENTALS_JUDGED"));
+    assert!(tags.present.iter().any(|t| t == "FUND_QUALITY_STRONG"));
+    assert!(!tags.present.iter().any(|t| t == "SUE_EARNINGS_PREMIUM"));
+    for tag in FUND {
+        assert!(!tags.undecided.iter().any(|t| t == tag), "{tag}: {tags:?}");
+    }
+    // Only the SUE decided (the Piotroski score short of evaluable criteria): the gate present,
+    // the SUE premium present, the quality tag still undecided — never a decided 0.
+    let mut sue_only = screen();
+    sue_only
+        .inputs
+        .decided
+        .insert("SUE_EARNINGS_PREMIUM".to_string(), true);
+    let half = screen_tags(&sue_only, Some(Family::F02BreakoutContinuation));
+    assert!(half.present.iter().any(|t| t == "FUNDAMENTALS_JUDGED"));
+    assert!(half.present.iter().any(|t| t == "SUE_EARNINGS_PREMIUM"));
+    assert!(half.undecided.iter().any(|t| t == "FUND_QUALITY_STRONG"));
+    // Nothing outside the family moves except what already read the same input (the screeners'
+    // FUND_QUALITY_STRONG / SUE_PREMIUM gates follow it with or without this record).
+    let added: Vec<&String> = tags
+        .present
+        .iter()
+        .filter(|t| !open.present.contains(t) && family_of(t) == "fundamentals")
+        .collect();
+    assert_eq!(added, ["FUNDAMENTALS_JUDGED", "FUND_QUALITY_STRONG"]);
 }
 
 #[test]

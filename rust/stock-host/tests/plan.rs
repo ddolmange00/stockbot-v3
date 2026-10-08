@@ -1825,6 +1825,54 @@ fn a_quote_older_than_the_venue_tolerance_is_not_ready() {
     assert_eq!(row.data_quality(), Quality::Stale);
 }
 
+/// Owner decision 2026-10-08 ("REST 호가 신선도 기준 = 조회 시각 기준으로
+/// 변경"): the tolerance judges a quote's freshness clock (`as_of_ns`), not its
+/// book's event time. A REST snapshot (`LakeQuotes`: freshness = the query's
+/// receipt, event = the book's last change) of a book quiet for ten minutes
+/// but queried a second ago plans; the same snapshot queried one nanosecond
+/// past the tolerance is `DATA_NOT_READY` / `STALE`, with the same budget; and
+/// a book that cannot have changed after it was seen is refused outright.
+#[test]
+fn a_rest_snapshot_is_judged_on_its_query_not_its_last_change() {
+    let at = at_default();
+    let quiet_since = at - 600 * NS;
+    let run = |queried: i64| {
+        let mut case = Case::new(at);
+        let id = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+        let snapshot = quote_as_of(queried)
+            .with_event_at(quiet_since)
+            .expect("a book seen after its last change");
+        assert_eq!(snapshot.event_at_ns(), quiet_since);
+        case.facts("KRX:005930").quote = Some(snapshot);
+        (case, id)
+    };
+    let (fresh, _) = run(at - NS);
+    assert_eq!(fresh.ok().plans.len(), 1, "queried a second ago: plans");
+
+    let (edge, _) = run(at - QUOTE_TOLERANCE);
+    assert_eq!(edge.ok().plans.len(), 1);
+
+    let (stale, id) = run(at - QUOTE_TOLERANCE - 1);
+    let row = assert_refused(&stale, &id, NoTradeReason::DataNotReady);
+    assert_eq!(row.data_quality(), Quality::Stale);
+    assert_eq!(
+        row.missing_condition(),
+        Some("quote 60000000001ns old, the venue's preflight accepts 60000000000ns")
+    );
+
+    // A streamed book ten minutes quiet: its event time is its freshness.
+    let mut socket = Case::new(at);
+    let id = socket.add("KRX:005930", "BASE", BASE_GEOMETRY);
+    socket.facts("KRX:005930").quote = Some(quote_as_of(quiet_since));
+    let row = assert_refused(&socket, &id, NoTradeReason::DataNotReady);
+    assert_eq!(row.data_quality(), Quality::Stale);
+
+    assert!(
+        quote_as_of(at - NS).with_event_at(at).is_err(),
+        "an event after the observation is no book"
+    );
+}
+
 /// Spread against the mid: bid 9 975 / ask 10 025 is 50 bp exactly and
 /// passes; ask 10 026 is wider and is `LIQUIDITY_DENY`.
 #[test]

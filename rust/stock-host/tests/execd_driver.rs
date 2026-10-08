@@ -3539,6 +3539,63 @@ fn a_book_is_held_to_its_own_age_and_an_empty_one_is_no_book() {
     assert_eq!(sell.feed.points_quoted, 5, "{:?}", sell.feed);
 }
 
+/// Owner decision 2026-10-08 (REST 호가 신선도 = 조회 시각), lead (가): a quiet
+/// REST book — its last change at 08:50:00, ten minutes before the open, and
+/// queried at 09:00:09.2 — is the current book. The tape dates it at its
+/// query, so a discretionary MARKET SELL at 09:00:10.5 passes check 13 and,
+/// ticked to 09:00:13.5, trades against it (the bid less its impact, on the grid), the REALISTIC arm
+/// resting on the quote. The same snapshot asked at 09:01:10.5, 61.3 s after
+/// its query, is past the venue's 60 s tolerance: refused `QUOTE_STALE`. Left
+/// in `target/tmp/execd_driver/book_rest_{fresh,stale}.jsonl`.
+#[test]
+fn a_quiet_rest_book_is_fresh_from_its_query_and_stale_past_it() {
+    const BID: i64 = PRICE - 500;
+    let rest = QuoteRow {
+        ts_ns: sec(-600),
+        occurred_at_ns: sec(-600),
+        pit_available_at_ns: sec(9) + 200_000_000,
+        ingested_at_ns: sec(9) + 200_000_000,
+        source_id: stock_stream::tape::TAPE_SOURCE_ID.to_string(),
+        ..book_row(9, (BID, 400), (PRICE, 400))
+    };
+    let run = |sell_at: i64, after: i64, name: &str| {
+        let mut rig = Rig::new();
+        commit_rows(&rig.lake, &s1_partition(INSTRUMENT), tape_through(90));
+        commit_daily(&rig.lake, history(INSTRUMENT, 21));
+        commit_book(&rig.lake, vec![rest.clone()]);
+        let mut driver = booked_driver(&rig.lake);
+        let reports = sell_on_the_book(&mut rig, &mut driver, Purpose::Exit, sell_at, after);
+        artifact(name, &reports);
+        rig
+    };
+
+    // Ticked three more seconds, all within 5 s of the query: the sell fills.
+    let fresh = run(10, 3, "book_rest_fresh");
+    let events = fresh.events("int-sell");
+    assert!(
+        events
+            .iter()
+            .all(|event| !event.contains("PreflightDenied")),
+        "{events:?}"
+    );
+    assert_eq!(fresh.order_state("int-sell"), "FILLED");
+    let fills = fresh.fills("int-sell");
+    assert_eq!(
+        (fills.len(), fills[0].1, fills[0].2),
+        (1, SHARES, BID - 100),
+        "the queried book's bid less its impact, not the print"
+    );
+    assert_eq!(fresh.realistic_precision("int-sell"), "QUOTE");
+
+    let stale = run(70, 0, "book_rest_stale");
+    assert_eq!(stale.order_state("int-sell"), "REJECTED");
+    let events = stale.events("int-sell");
+    assert!(
+        events.iter().any(|event| event.contains("QUOTE_STALE")),
+        "{events:?}"
+    );
+}
+
 /// The desk's review model (`plan/UI.md` §17) reads the three arms execd
 /// persisted for an order's life through `ShadowTradeResult`: one row per
 /// intent, the REALISTIC arm marked as the headline and equal to the ledger's

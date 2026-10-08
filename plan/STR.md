@@ -126,7 +126,14 @@
     **10-07 밤 추가(대표님 결정 — 수급 연속 태그 측정 대상)**: 데스크 MISSING 사유 = 생산자 `rule_a_reason`·`rule_b_reason`(005f96cc) 완료 ·
     수급 `SUPPLY_FOREIGN_INST_STREAK`·`SUPPLY_ACCELERATING` + 관문 `SUPPLY_FLOW_JUDGED`(가족 `supply_flow`, 등록 124 → 127, 규칙
     `candidate-tags.2026-10-07.2`, tag edge `tag-edge.2026-10-07.2`, FDR 묶음 base 57·scan_setup 64·select_quality 3·supply_flow 3 고정, dc3e58b6, b7) ·
-    데스크 종목 관측 태그 + 측정값(055f5a15, 러너와 같은 판독 규칙 `feature_knowable_ns`). 결정 대기: FUND_QUALITY_STRONG·SUE_EARNINGS_PREMIUM 측정 여부
+    데스크 종목 관측 태그 + 측정값(055f5a15, 러너와 같은 판독 규칙 `feature_knowable_ns`). ~~결정 대기: FUND_QUALITY_STRONG·SUE_EARNINGS_PREMIUM 측정 여부~~
+    → **대표님 결정 2026-10-08("태그 엣지 측정 대상에 FUND_QUALITY_STRONG·SUE_EARNINGS_PREMIUM 추가(권장대로) — 측정만, 가중 0")
+    코드(qfresh)**: 가족 `fundamentals` = 관문 `FUNDAMENTALS_JUDGED` + 두 태그(등록 127 → 130, 규칙 `candidate-tags.2026-10-08.1`, tag
+    edge `tag-edge.2026-10-08.1`, FDR 묶음 base 57·scan_setup 64·select_quality 3·supply_flow 3·fundamentals 3 고정). 관문 = 둘 중
+    **하나라도** 판정됨(수급의 "둘 다"와 다름 — SUE 가 따로 MISSING 이 되는 일이 많아서: 10-08 KR 최신 세션 SUE MISSING 875/2,638,
+    US 3,898/5,360; "둘 다"면 US Piotroski 태그가 많아야 27 % 종목에서만 재진다), 태그별 미판정은 tag edge `judged_for` 가 그 태그만
+    두 집단에서 뺀다. KR·US 둘 다(`runner_inputs::SCREEN_TAGS` 가 `scrin_fund` 를 두 시장에 채택). 생산자 = `stock-analysis
+    screen-inputs` `scrin_fund`(KR 10-08 09:20 KST 세대 7 · US 10-07 20:45 KST 세대 6 커밋 확인).
     (SHORT_COVER_CANDIDATE 는 판정 불가 유지로 제외). 이전 남음 줄:
     남음: ~~데스크가 MISSING 사유를 `rule_a_reason`·`rule_b_reason` 에서 읽도록 전환(리드)~~ · 인수 ③ **생산자 쪽 확인(10-08,
     세션 35, 읽기 전용)**: 08:15 아침 연쇄(`STOCK Ingest D1 KR morning` 결과 0, 3단계 `screen_inputs` exit 0) 규칙

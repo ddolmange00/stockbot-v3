@@ -15,8 +15,10 @@
 //!
 //! The runner decides a ready candidate's entry at every view — each minute
 //! of the tape — and sizes it only on a book at most `quote_max_age_ns`
-//! (30 s) old, judged from the book's own event time (`stock_host`
-//! `composition/plan.rs`). The socket's book is that fresh while the
+//! (30 s) old (`stock_host` `composition/plan.rs`) — for a REST row, judged
+//! from its receipt since the owner decision of 2026-10-08 (`stock_host`
+//! `composition/quotes.rs`, "Which clock the age is judged on"); the
+//! measurement below was taken on the book's own event time, before it. The socket's book is that fresh while the
 //! instrument trades; the REST tape's book (`crate::tape`, "The REST book")
 //! is taken once a quarter hour, so a candidate off the socket that triggers
 //! at minute `k` of the quarter is sized on a book at least `k` minutes old
@@ -35,12 +37,14 @@
 //!
 //! A row is [`crate::tape::fetch_book`]'s: `occurred_at_ns` is the book's own
 //! last change (`aspr_acpt_hour` / `dymd`+`dhms`), `available`/`ingested`
-//! its receipt. Polling more often makes a changed book knowable sooner; it
-//! never makes a quiet book younger — a book that did not change for a
-//! minute is a minute old at the reader, as from the socket. A book equal to
-//! the last one this poll emitted for the instrument (`QuoteRow::same_book`,
-//! receipt aside) is not restated: the socket does not restate an unchanged
-//! book either, and every emitted row costs its partition a new generation.
+//! its receipt. Polling more often makes a changed book knowable sooner. A
+//! book equal to the last one this poll emitted for the instrument
+//! (`QuoteRow::same_book`, receipt aside) is not restated: the socket does not
+//! restate an unchanged book either, and every emitted row costs its partition
+//! a new generation. So a quiet book's freshness at the reader (its receipt,
+//! owner decision 2026-10-08) is that of the poll that first returned it — a
+//! re-poll that found it unchanged is not recorded and does not make it
+//! younger.
 //!
 //! # Which instruments, how often, on what budget
 //!

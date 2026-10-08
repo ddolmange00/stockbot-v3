@@ -20,13 +20,26 @@
 //! | none: no partition today, no row of the instrument, none knowable yet | `None` |
 //!
 //! `None` is the planner's "quote absent" (`DATA_NOT_READY`) and
-//! management's absent quote; nothing is filled in. The quote's `as_of_ns` is
-//! the book's own event time (`occurred_at_ns`), so its age is market time since
-//! the book was published — the axis the collector's quote SLA measures
-//! delivery on — and the planner's and preflight's tolerance judge it. The
-//! collector does not restate a book that did not change, so a quiet book ages
-//! here exactly like a lost one: the lake cannot tell the two apart, and the
-//! tolerance decides.
+//! management's absent quote; nothing is filled in.
+//!
+//! # Which clock the age is judged on
+//!
+//! The quote carries two clocks (`PreflightQuote`, "Two clocks"): its
+//! `event_at_ns` is always the book's own event time (`occurred_at_ns`), and
+//! its `as_of_ns` — the clock the planner's, management's and preflight's
+//! tolerance judge — depends on how the book reached the lake:
+//!
+//! | row `source_id` | `as_of_ns` (freshness) | why |
+//! |---|---|---|
+//! | the REST tape's (`stock_stream::tape::TAPE_SOURCE_ID`, `kis-rest`) | the row's receipt (`pit_available_at_ns`) | a snapshot is an observation made when it was queried: the book was that book at the query, however long ago it last changed (owner decision 2026-10-08, "REST 호가 신선도 기준 = 조회 시각 기준으로 변경") |
+//! | any other (the socket's `kis-ws`) | the book's event time (`occurred_at_ns`) | a stream publishes a book when it changes; a quiet book ages here exactly like a lost one — the lake cannot tell the two apart, and the tolerance decides |
+//!
+//! The tolerance itself is not changed, and no event time is rewritten: a
+//! REST row's receipt is the instant the collector received *that* answer —
+//! a quiet book re-polled with the same answer is not restated by the
+//! collector (`stock_stream::pending_book`, "What a row says"), so its
+//! freshness is that of the poll that first returned it, never of a later
+//! poll the lake did not record.
 //!
 //! # What it reads
 //!
@@ -79,6 +92,7 @@ use stock_execution::PreflightQuote;
 use stock_lake::layout;
 use stock_provider::quote::QuoteQualityKind;
 use stock_stream::quotes::{QUOTES_DATASET, QuoteRow, quotes_partition, read_committed_quotes};
+use stock_stream::tape::TAPE_SOURCE_ID;
 
 use super::runner::QuoteSource;
 use super::vi::{LakeVi, ViState};
@@ -369,14 +383,21 @@ fn preflight(row: &QuoteRow, market: MarketId) -> Result<Option<PreflightQuote>>
             row.instrument_id, row.ts_ns
         )));
     }
+    // The freshness clock (module doc, "Which clock the age is judged on").
+    let as_of_ns = if row.source_id == TAPE_SOURCE_ID {
+        row.pit_available_at_ns
+    } else {
+        row.occurred_at_ns
+    };
     PreflightQuote::new(
         Fixed::new(bid, scale)?.normalize_to(market_scale)?,
         Fixed::new(ask, scale)?.normalize_to(market_scale)?,
         Fixed::new(bid_size, 0)?,
         Fixed::new(ask_size, 0)?,
-        row.occurred_at_ns,
+        as_of_ns,
         quality,
     )
+    .and_then(|quote| quote.with_event_at(row.occurred_at_ns))
     .map(Some)
     .map_err(|deny| {
         HostError::Composition(format!(
