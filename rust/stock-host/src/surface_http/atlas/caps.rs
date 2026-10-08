@@ -64,7 +64,9 @@ impl CapSet {
     pub fn covers(&self, days: &[u32], as_of_ns: i64) -> Result<(), Uncovered> {
         let missing = days.iter().filter(|d| !self.days.contains_key(d)).count();
         if days.is_empty() || missing > 0 {
-            return Err(Uncovered::Missing(missing.max(usize::from(days.is_empty()))));
+            return Err(Uncovered::Missing(
+                missing.max(usize::from(days.is_empty())),
+            ));
         }
         let late = days.iter().filter(|d| self.days[d] > as_of_ns).count();
         if late > 0 {
@@ -88,7 +90,9 @@ fn yyyymmdd(days: i32) -> Option<u32> {
 
 /// Builds the set from reference rows (other sources and markets are skipped).
 pub fn cap_set(rows: &[stock_analysis::staging::ReferenceRow]) -> CapSet {
-    let cap_at = REFERENCE_NUMBER_COLUMNS.iter().position(|c| *c == "market_cap");
+    let cap_at = REFERENCE_NUMBER_COLUMNS
+        .iter()
+        .position(|c| *c == "market_cap");
     let mut best: BTreeMap<(String, u32), (u32, Option<f64>, i64)> = BTreeMap::new();
     for row in rows {
         if row.source_id != KRX_DAILY || row.market != "KR" {
@@ -115,7 +119,10 @@ pub fn cap_set(rows: &[stock_analysis::staging::ReferenceRow]) -> CapSet {
         let first = out.days.entry(day).or_insert(available);
         *first = (*first).min(available);
         if let Some(cap) = cap {
-            out.caps.entry(code).or_default().push((day, cap, available));
+            out.caps
+                .entry(code)
+                .or_default()
+                .push((day, cap, available));
         }
     }
     out
@@ -144,7 +151,10 @@ impl CapReader {
 
     /// The newest [`RECENT_PERIODS`] month partitions and their generations.
     fn current_key(&self) -> Result<Vec<(String, u64)>, String> {
-        let dir = self.lake.join(INSTRUMENT_REFERENCE_DATASET).join("market=KR");
+        let dir = self
+            .lake
+            .join(INSTRUMENT_REFERENCE_DATASET)
+            .join("market=KR");
         let mut all = generations(&dir)?;
         let keep = all.len().saturating_sub(RECENT_PERIODS);
         Ok(all.split_off(keep))
@@ -203,9 +213,19 @@ mod tests {
         row_at(code, day, source, cap, revision, 1)
     }
 
-    fn row_at(code: &str, day: &str, source: &str, cap: Option<f64>, revision: u32, available: i64) -> ReferenceRow {
+    fn row_at(
+        code: &str,
+        day: &str,
+        source: &str,
+        cap: Option<f64>,
+        revision: u32,
+        available: i64,
+    ) -> ReferenceRow {
         let mut numbers = vec![None; REFERENCE_NUMBER_COLUMNS.len()];
-        let at = REFERENCE_NUMBER_COLUMNS.iter().position(|c| *c == "market_cap").unwrap();
+        let at = REFERENCE_NUMBER_COLUMNS
+            .iter()
+            .position(|c| *c == "market_cap")
+            .unwrap();
         numbers[at] = cap;
         ReferenceRow {
             instrument_id: code.into(),
@@ -239,8 +259,14 @@ mod tests {
         assert_eq!(set.on("005930", 20_250_602, 10), Some(410.0));
         assert_eq!(set.on("005930", 20_250_603, 10), None);
         assert_eq!(set.on("000020", 20_250_603, 10), None);
-        assert_eq!(set.covers(&[20_250_602, 20_250_603, 20_250_604], 10), Ok(()));
-        assert_eq!(set.covers(&[20_250_602, 20_250_605], 10), Err(Uncovered::Missing(1)));
+        assert_eq!(
+            set.covers(&[20_250_602, 20_250_603, 20_250_604], 10),
+            Ok(())
+        );
+        assert_eq!(
+            set.covers(&[20_250_602, 20_250_605], 10),
+            Err(Uncovered::Missing(1))
+        );
         assert_eq!(set.covers(&[], 10), Err(Uncovered::Missing(1)));
         assert_eq!(set.first_day(), Some(20_250_602));
     }
@@ -254,7 +280,10 @@ mod tests {
         ]);
         assert_eq!(set.on("005930", 20_250_602, 499), None);
         assert_eq!(set.on("005930", 20_250_602, 500), Some(400.0));
-        assert_eq!(set.covers(&[20_250_602, 20_250_603], 499), Err(Uncovered::NotYetAvailable(1)));
+        assert_eq!(
+            set.covers(&[20_250_602, 20_250_603], 499),
+            Err(Uncovered::NotYetAvailable(1))
+        );
         assert_eq!(set.covers(&[20_250_602, 20_250_603], 500), Ok(()));
     }
 }

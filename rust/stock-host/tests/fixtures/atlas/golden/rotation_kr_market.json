@@ -1590,8 +1590,12 @@
     "as_of": "2026-09-25",
     "note": "지금 시총을 모든 과거 날짜의 가중치로 씀(과거 시점 시총 원천이 필요 이력만큼 없음) — 그날 이후 정보가 섞이므로 표시 전용, 검색·예측 입력 아님",
     "pit_source": {
+      "blank_reason": "축의 330세션에 KRX 보드 시총이 없음",
       "dataset": "analysis/instrument_reference",
-      "note": "일별 시총이 쌓이는 중 — 필요 이력(워밍업 108 + 변화 10 + k 60 + 공개 120 세션)에 못 미쳐 아직 쓰지 않음, 채워지면 PIT_CAP 으로 바꾼다",
+      "first_date": null,
+      "missing_sessions": 330,
+      "not_yet_available_sessions": null,
+      "note": "일별 시총이 축의 모든 세션을 덮지 못함 — 덮을 때(국장 = KRX 보드 소급 채움 뒤) PIT_CAP 으로 바꾼다. 한 계열 안에서 기준을 섞지 않는다",
       "source_id": "krx_openapi_daily",
       "status": "INSUFFICIENT_HISTORY"
     },

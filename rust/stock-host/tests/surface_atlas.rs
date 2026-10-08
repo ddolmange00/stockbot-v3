@@ -1514,7 +1514,15 @@ fn kr_group_levels_take_the_cap_of_each_session_once_the_boards_cover_the_axis()
     assert!(!after["rule"].as_str().unwrap().contains("FIXED_ASOF_CAP"));
     // The field's level moved with its members' caps of each session.
     assert_ne!(after["parent_level"], before["parent_level"]);
-    assert!(after["parent_level"].as_array().unwrap().iter().filter(|v| v.is_number()).count() > 100);
+    assert!(
+        after["parent_level"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|v| v.is_number())
+            .count()
+            > 100
+    );
     // One session without a board: the whole series keeps the current caps.
     assert_eq!(holed["weight_basis"]["rule"], "FIXED_ASOF_CAP");
     assert_eq!(holed["weight_basis"]["pit_source"]["missing_sessions"], 1);
@@ -1523,15 +1531,22 @@ fn kr_group_levels_take_the_cap_of_each_session_once_the_boards_cover_the_axis()
     let replay = rotation_of(&late, "FIELD:KR:ELEC", None);
     assert_eq!(replay["weight_basis"]["rule"], "FIXED_ASOF_CAP");
     assert_eq!(replay["weight_basis"]["scan_input"], false);
-    assert_eq!(replay["weight_basis"]["pit_source"]["status"], "NOT_YET_AVAILABLE");
-    assert_eq!(replay["weight_basis"]["pit_source"]["blank_reason"], "PIT 시총이 그 시점에 아직 없었다");
+    assert_eq!(
+        replay["weight_basis"]["pit_source"]["status"],
+        "NOT_YET_AVAILABLE"
+    );
+    assert_eq!(
+        replay["weight_basis"]["pit_source"]["blank_reason"],
+        "PIT 시총이 그 시점에 아직 없었다"
+    );
     assert_eq!(replay["parent_level"], before["parent_level"]);
     // The US never takes the KR boards.
     let names = names(pit.root());
     let mut atlas = Atlas::new(pit.root());
     tick(&mut atlas, pit.root(), &names, NOW_US);
     let index = atlas.index();
-    let (us, _) = atlas::rotation::rotation(&index, Some("US"), Some("MARKET"), None, None).unwrap();
+    let (us, _) =
+        atlas::rotation::rotation(&index, Some("US"), Some("MARKET"), None, None).unwrap();
     assert_eq!(us["weight_basis"]["rule"], "FIXED_ASOF_CAP");
 }
 

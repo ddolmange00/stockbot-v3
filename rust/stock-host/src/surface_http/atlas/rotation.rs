@@ -246,9 +246,10 @@ pub fn quadrant(ratio: Option<f64>, momentum: Option<f64>) -> Option<&'static st
 pub fn group_level(members: &[Member<'_>], len: usize) -> Vec<Option<f64>> {
     let mut out = vec![None; len];
     let mut last: Option<(usize, f64)> = None;
-    let weight_at = |w: &[Option<f64>], at: usize| w.get(at).copied().flatten().filter(|w| *w > 0.0);
+    let weight_at =
+        |w: &[Option<f64>], at: usize| w.get(at).copied().flatten().filter(|w| *w > 0.0);
     let close_at = |c: &[Option<f64>], at: usize| c.get(at).copied().flatten().filter(|v| *v > 0.0);
-    for t in 0..len {
+    for (t, slot) in out.iter_mut().enumerate() {
         match last {
             None => {
                 let priced = members
@@ -256,7 +257,7 @@ pub fn group_level(members: &[Member<'_>], len: usize) -> Vec<Option<f64>> {
                     .filter(|&&(w, c)| weight_at(w, t).is_some() && close_at(c, t).is_some())
                     .count();
                 if priced >= MIN_MEMBERS {
-                    out[t] = Some(100.0);
+                    *slot = Some(100.0);
                     last = Some((t, 100.0));
                 }
             }
@@ -265,7 +266,9 @@ pub fn group_level(members: &[Member<'_>], len: usize) -> Vec<Option<f64>> {
                 let mut used = 0usize;
                 for &(w, c) in members {
                     // The step p → t weighs by the cap of p (the step's start).
-                    if let (Some(w), Some(before), Some(now)) = (weight_at(w, p), close_at(c, p), close_at(c, t)) {
+                    if let (Some(w), Some(before), Some(now)) =
+                        (weight_at(w, p), close_at(c, p), close_at(c, t))
+                    {
                         weight += w;
                         weighted += w * (now / before - 1.0);
                         used += 1;
@@ -273,7 +276,7 @@ pub fn group_level(members: &[Member<'_>], len: usize) -> Vec<Option<f64>> {
                 }
                 if used >= MIN_MEMBERS && weight > 0.0 {
                     let next = level * (1.0 + weighted / weight);
-                    out[t] = Some(next);
+                    *slot = Some(next);
                     last = Some((t, next));
                 }
             }
@@ -281,6 +284,9 @@ pub fn group_level(members: &[Member<'_>], len: usize) -> Vec<Option<f64>> {
     }
     out
 }
+
+/// A member's weights and closes on the axis, owned (what [`Member`] borrows).
+type WeightedCloses = (Vec<Option<f64>>, Vec<Option<f64>>);
 
 /// One member of a group level: its weight per axis session (the step from a
 /// session weighs by that session's value) and its closes on the axis.
@@ -444,24 +450,27 @@ pub fn rotation(
     // KR weighs each step by that session's KRX cap when a board covers every session of the axis.
     let caps = index.caps_kr.as_ref();
     // As of the tree's instant: a cap received later (a backfill run after it) is not known yet.
-    let coverage = if market == "KR" {
+    let cap_cover = if market == "KR" {
         caps.covers(&axis, now_ns)
     } else {
         Err(super::caps::Uncovered::Missing(axis.len()))
     };
-    let basis = if coverage.is_ok() {
+    let basis = if cap_cover.is_ok() {
         CapBasis::Pit
     } else {
         CapBasis::Fixed
     };
     let level_of = |members: &[usize]| {
-        let series: Vec<(Vec<Option<f64>>, Vec<Option<f64>>)> = members
+        let series: Vec<WeightedCloses> = members
             .iter()
             .filter_map(|&m| {
                 let node = &graph.nodes[m];
                 let weights = match basis {
                     CapBasis::Fixed => vec![Some(node.cap? as f64); len],
-                    CapBasis::Pit => axis.iter().map(|&d| caps.on(&node.code, d, now_ns)).collect(),
+                    CapBasis::Pit => axis
+                        .iter()
+                        .map(|&d| caps.on(&node.code, d, now_ns))
+                        .collect(),
                 };
                 Some((weights, closes(m)))
             })
@@ -771,11 +780,11 @@ pub fn rotation(
             "pit_source": {
                 "dataset": "analysis/instrument_reference",
                 "source_id": if market == "KR" { "krx_openapi_daily" } else { "nasdaq_screener" },
-                "status": if matches!(coverage, Err(super::caps::Uncovered::NotYetAvailable(_))) { "NOT_YET_AVAILABLE" } else { "INSUFFICIENT_HISTORY" },
+                "status": if matches!(cap_cover, Err(super::caps::Uncovered::NotYetAvailable(_))) { "NOT_YET_AVAILABLE" } else { "INSUFFICIENT_HISTORY" },
                 "first_date": if market == "KR" { caps.first_day().map(date_text) } else { None },
-                "missing_sessions": match coverage { Err(super::caps::Uncovered::Missing(n)) if market == "KR" => Some(n), _ => None },
-                "not_yet_available_sessions": match coverage { Err(super::caps::Uncovered::NotYetAvailable(n)) => Some(n), _ => None },
-                "blank_reason": match coverage {
+                "missing_sessions": match cap_cover { Err(super::caps::Uncovered::Missing(n)) if market == "KR" => Some(n), _ => None },
+                "not_yet_available_sessions": match cap_cover { Err(super::caps::Uncovered::NotYetAvailable(n)) => Some(n), _ => None },
+                "blank_reason": match cap_cover {
                     Err(super::caps::Uncovered::NotYetAvailable(_)) => Some("PIT 시총이 그 시점에 아직 없었다".to_string()),
                     Err(super::caps::Uncovered::Missing(n)) if market == "KR" => Some(format!("축의 {n}세션에 KRX 보드 시총이 없음")),
                     _ => None,
@@ -957,7 +966,10 @@ mod tests {
         let b = [Some(20.0), Some(20.0), None, Some(18.0)];
         let c = [Some(5.0), Some(6.0), Some(6.0), Some(6.0)];
         let (one, two, zero) = ([Some(1.0); 4], [Some(2.0); 4], [Some(0.0); 4]);
-        let level = group_level(&[(&one[..], &a[..]), (&two[..], &b[..]), (&one[..], &c[..])], 4);
+        let level = group_level(
+            &[(&one[..], &a[..]), (&two[..], &b[..]), (&one[..], &c[..])],
+            4,
+        );
         near(level[0], 100.0);
         // (1·10 % + 2·0 % + 1·20 %) / 4 = 7.5 %.
         near(level[1], 107.5);
@@ -969,7 +981,10 @@ mod tests {
             107.5 * (1.0 + ((12.0 / 11.0 - 1.0) + 2.0 * (18.0 / 20.0 - 1.0)) / 4.0),
         );
         // A member without a weight is no member.
-        let level = group_level(&[(&one[..], &a[..]), (&zero[..], &b[..]), (&one[..], &c[..])], 4);
+        let level = group_level(
+            &[(&one[..], &a[..]), (&zero[..], &b[..]), (&one[..], &c[..])],
+            4,
+        );
         assert!(level.iter().all(Option::is_none));
     }
 
@@ -984,7 +999,15 @@ mod tests {
         let wb = [Some(1.0), Some(1.0), Some(9.0)];
         let wc = [Some(2.0), Some(1.0), Some(9.0)];
         let wd = [Some(1.0), None, Some(9.0)];
-        let level = group_level(&[(&wa[..], &a[..]), (&wb[..], &b[..]), (&wc[..], &c[..]), (&wd[..], &d[..])], 3);
+        let level = group_level(
+            &[
+                (&wa[..], &a[..]),
+                (&wb[..], &b[..]),
+                (&wc[..], &c[..]),
+                (&wd[..], &d[..]),
+            ],
+            3,
+        );
         near(level[0], 100.0);
         // Step 0 → 1 by the caps of 0: (1·10 % + 1·10 % + 2·0 % + 1·0 %) / 5.
         near(level[1], 100.0 * (1.0 + (0.1 + 0.1) / 5.0));
