@@ -20,7 +20,7 @@
     scan_setup: '검색식 셋업',
     scrin_select: '선정 품질',
   };
-  const FDR: Record<string, string> = { base: '기본 묶음', scan_setup: '셋업 묶음', select_quality: '선정 품질 묶음', supply_flow: '수급 묶음' };
+  const FDR: Record<string, string> = { base: '기본 묶음', scan_setup: '셋업 묶음', select_quality: '선정 품질 묶음', supply_flow: '수급 묶음', fundamentals: '재무 묶음' };
 
   const pct = (v: number | null) => (v === null ? '—' : `${(v * 100).toFixed(1)}%`);
   const pp = (v: number | null) => (v === null ? '—' : `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v * 100).toFixed(1)}%p`);

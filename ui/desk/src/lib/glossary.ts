@@ -1399,6 +1399,8 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     SELECT_QUALITY_HIGH_VALUE: '선정 품질 ⓑ 고가 근접·이익수익률 상위 10%',
     // 수급 검색 태그의 판정 표지(stock_strategy::candidate_tags, 가중 0 관측 — 대표님 2026-10-07 "측정대상에 넣어").
     SUPPLY_FLOW_JUDGED: '수급 태그 판정됨',
+    // 재무 검색 태그의 판정 표지(가중 0 관측 — 대표님 2026-10-08): 재무 우량·실적 서프라이즈 중 하나라도 판정되면 있음.
+    FUNDAMENTALS_JUDGED: '재무 태그 판정됨',
   },
   /** §22 운영 명령 이름표(대표님 2026-09-26 "명칭을 명확하게") — 뜻은 러너 실제 동작 그대로(아래 COMMAND_EFFECT). */
   humanCommand: {

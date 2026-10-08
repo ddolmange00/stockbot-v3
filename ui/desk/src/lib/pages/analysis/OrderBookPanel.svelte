@@ -76,7 +76,7 @@
       </div>
     {/if}
     <p class="meta">
-      {w ? (TIER[w.tier] ?? w.tier) : '실시간 대기'}{q.book_received_at ? ` · ${kstStamp(q.book_received_at, now.ms)} 수신` : ''}
+      {w ? (TIER[w.tier] ?? w.tier) : '실시간 대기'}{q.book_received_at ? ` · 수신(조회) ${kstStamp(q.book_received_at, now.ms)}` : ''}{q.quoted_at ? ` · 거래소 호가 시각 ${kstStamp(q.quoted_at, now.ms)}` : ''}
       {#if ladder.length === 1} · 최우선 1단계만{live?.market === 'US' ? '(미장 원천)' : '(사다리 미수신)'}{:else} · 거래소 {ladder.length}단계{/if}
     </p>
   {:else}
