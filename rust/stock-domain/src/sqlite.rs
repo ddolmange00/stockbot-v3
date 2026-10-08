@@ -203,6 +203,12 @@ pub const RUNNER_FACTS_DDL: &str = include_str!("../migrations/runner_facts.sql"
 /// each execution of a registered trial, its `RUNNING` start committed before
 /// the run and its outcome after (`plan/MEA.md` MEA-15 §1).
 pub const RESEARCH_ATTEMPT_DDL: &str = include_str!("../migrations/research_attempt.sql");
+
+/// The management holds (`migrations/manage_hold_record.sql`, generation 19):
+/// one row per contiguous episode of a lot's held decision — a ladder leg the
+/// cash cannot carry, a protective sell waiting — with its evidence as an
+/// object, lot-level and append-only.
+pub const MANAGE_HOLD_DDL: &str = include_str!("../migrations/manage_hold_record.sql");
 /// The candidate supersessions (`migrations/candidate_supersession.sql`,
 /// generation 17 in place): for each open candidate an operator closed
 /// `SUPERSEDED` by a new version of its strategy (`stockctl packages
@@ -231,6 +237,7 @@ pub const RUNTIME_DDL: &str = concat!(
     include_str!("../migrations/runner_facts.sql"),
     include_str!("../migrations/candidate_supersession.sql"),
     include_str!("../migrations/research_attempt.sql"),
+    include_str!("../migrations/manage_hold_record.sql"),
 );
 /// Schema generation of [`RUNTIME_DDL`]; bump it with any incompatible change.
 ///
@@ -320,7 +327,11 @@ pub const RUNTIME_DDL: &str = concat!(
 /// `plan/MEA.md` MEA-15 §1): additive, empty at migration (no attempt is
 /// invented for the shadow trials recorded before it), read by no decision —
 /// no existing table changes.
-pub const RUNTIME_SCHEMA_VERSION: i64 = 18;
+/// Generation 19 adds [`MANAGE_HOLD_DDL`] (`manage_hold_record`, the
+/// management holds the runner decided, one row per contiguous episode):
+/// additive, empty at migration (no hold is invented for the time before
+/// it), read by no decision — no existing table changes.
+pub const RUNTIME_SCHEMA_VERSION: i64 = 19;
 
 /// DDL for `execution.sqlite`.
 pub const EXECUTION_DDL: &str = concat!(

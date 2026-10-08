@@ -59,9 +59,9 @@ use stock_execution::{
 use stock_host::composition::manage::DisclosureExit;
 use stock_host::composition::manage::{
     AccountGates, CancelReason, CandidateMove, Cause, ENTRY_UNFILLED, EntryOpening, ExecutionFact,
-    ForecastContext, HoldReason, InstrumentGates, LotSnapshot, ManageBatch, ManageError,
-    ManageGates, ManageOutput, ManageRuntime, ManageSnapshot, ManagedLot, Mark, ProtectRequest,
-    QuoteState, ViState, ViUnknown,
+    ForecastContext, HoldEvidence, HoldReason, InstrumentGates, LotSnapshot, ManageBatch,
+    ManageError, ManageGates, ManageOutput, ManageRuntime, ManageSnapshot, ManagedLot, Mark,
+    ProtectRequest, QuoteState, ViState, ViUnknown,
 };
 use stock_host::composition::scan::EntryIntentDraft;
 use stock_host::composition::{BarStore, TruthView};
@@ -1205,6 +1205,18 @@ fn details(batch: &ManageBatch) -> Vec<(HoldReason, String)> {
         .collect()
 }
 
+/// The machine-readable evidence of every hold of a batch.
+fn evidences(batch: &ManageBatch) -> Vec<HoldEvidence> {
+    batch
+        .outputs
+        .iter()
+        .filter_map(|output| match output {
+            ManageOutput::Held { evidence, .. } => Some(evidence.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
 fn cancels(batch: &ManageBatch) -> Vec<(String, CancelReason)> {
     batch
         .outputs
@@ -1928,6 +1940,7 @@ fn a_lot_whose_broker_truth_is_unknown_is_frozen() {
             cause: Cause::Lattice,
             reason: HoldReason::UnknownRecovery,
             detail: None,
+            evidence: HoldEvidence::default(),
         }]
     );
     let breach = h.mark(INSTRUMENT, h.at(0, "10:00:00"), 1_390);
@@ -2921,6 +2934,44 @@ fn a_protective_exit_refused_on_a_stale_revision_is_issued_again_by_the_next_clo
     assert_eq!(cause, Cause::Rule(Rule::ProtectiveStop));
     assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 100, None));
     h.assert_tape();
+}
+
+/// A hold is recorded once per contiguous episode: the same hold on the next
+/// price records nothing, but once a decision of its kind has seen the lot
+/// unheld — here a price back above the stop — the same hold coming back is
+/// a new episode and is recorded again (`manage_hold_record`).
+#[test]
+fn a_hold_that_ends_and_comes_back_is_recorded_again() {
+    let (mut h, lot) = parity();
+    let at = h.at(0, "10:00:00");
+    let first = intent_of(&only_plan(&h.mark(INSTRUMENT, at, 1_390)).1);
+    let denied = h.fact(
+        &first,
+        OrderEvent::PreflightDenied {
+            reason: "HALTED".to_owned(),
+        },
+        at + 1,
+    );
+    h.exec(&[denied]);
+    let backoff = (
+        lot.position_id.clone(),
+        Cause::Rule(Rule::ProtectiveStop),
+        HoldReason::ReissueBackoff,
+    );
+    assert_eq!(
+        held(&h.mark(INSTRUMENT, at + NS / 4, 1_389)),
+        vec![backoff.clone()]
+    );
+    assert!(
+        held(&h.mark(INSTRUMENT, at + NS / 2, 1_388)).is_empty(),
+        "the same episode: recorded once"
+    );
+    assert!(held(&h.mark(INSTRUMENT, at + NS * 6 / 10, 1_500)).is_empty());
+    assert_eq!(
+        held(&h.mark(INSTRUMENT, at + NS * 7 / 10, 1_387)),
+        vec![backoff],
+        "back under the stop after a price above it: a new episode"
+    );
 }
 
 #[test]
@@ -4394,6 +4445,24 @@ fn two_adds_on_one_bar_share_the_tick_cash_and_the_exit_still_goes() {
             b.position_id.clone(),
             Cause::Rule(Rule::Pyramid),
             HoldReason::CashShort
+        )]
+    );
+    // The amounts it compared, machine-readable beside the sentence.
+    let [evidence] = evidences(&add_b).try_into().expect("one hold");
+    let amounts: Vec<(&str, i64)> = evidence
+        .amounts
+        .iter()
+        .map(|(name, money)| (*name, money.raw()))
+        .collect();
+    let [("needed", needed), ("free", free)] = amounts.as_slice() else {
+        panic!("needed and free: {amounts:?}")
+    };
+    assert!(needed > free, "{amounts:?}");
+    assert_eq!(
+        details(&add_b),
+        vec![(
+            HoldReason::CashShort,
+            format!("the add needs {needed} with {free} free after this call's buys")
         )]
     );
 

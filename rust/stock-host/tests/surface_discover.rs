@@ -147,6 +147,7 @@ fn runner_world() -> (World, RuntimeConfig) {
         positions: Vec::new(),
         plans: Vec::new(),
         cancels: Vec::new(),
+        holds: Vec::new(),
     };
     world
         .runtime()

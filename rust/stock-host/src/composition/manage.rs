@@ -980,6 +980,20 @@ impl<'de> Deserialize<'de> for Cause {
     }
 }
 
+/// The machine-readable evidence of a hold beside its sentence
+/// (`manage_hold_record.detail_json`, runtime generation 19): the leg it held,
+/// the intent it would have issued, and the amounts it compared — the
+/// denied-opportunity display reads numbers, not prose.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HoldEvidence {
+    /// The ladder rung it held, where one.
+    pub leg: Option<String>,
+    /// The intent it would have issued.
+    pub intent_id: Option<String>,
+    /// Named amounts (`needed`, `free`) at the account's money scale.
+    pub amounts: Vec<(&'static str, Money)>,
+}
+
 /// Why a cancel is asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CancelReason {
@@ -1313,6 +1327,9 @@ pub enum ManageOutput {
         /// quantities a ledger hold compares, the reconcile a recovery could
         /// not apply. `None` for an ordinary gate.
         detail: Option<String>,
+        /// The machine-readable part of the evidence — the leg, the intent,
+        /// the amounts compared; empty for an ordinary gate.
+        evidence: HoldEvidence,
     },
     /// A move of the entry's candidate for the scan.
     Candidate(CandidateMove),
@@ -3434,6 +3451,7 @@ impl ManageRuntime {
                 (Some(at), Some(tick)) if tick.at_ns == at => tick.spent.clone(),
                 _ => BTreeMap::new(),
             },
+            held: BTreeSet::new(),
         };
         call(&mut work)?;
         flush_cancels(&mut work);
@@ -3488,6 +3506,10 @@ struct Work<'p> {
     /// Cash each account's planned adds of this call reserve, notional plus
     /// fee budget: what durable admission deducts before the next buy.
     cash_spent: BTreeMap<String, i64>,
+    /// Lots that held in the current step, recorded or not: a step that
+    /// evaluated a lot and left it out ends its hold episode
+    /// ([`contained`]).
+    held: BTreeSet<String>,
 }
 
 impl<'p> Work<'p> {
@@ -3708,6 +3730,22 @@ fn hold_with(
     reason: HoldReason,
     detail: Option<String>,
 ) {
+    hold_evidenced(work, lot, cause, reason, detail, HoldEvidence::default());
+}
+
+/// [`hold_with`] with the machine-readable evidence too. Recorded once per
+/// contiguous episode of the lot's (cause, reason): the same hold again
+/// records nothing until a step that decides the cause leaves the lot unheld
+/// ([`contained`]).
+fn hold_evidenced(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    cause: Cause,
+    reason: HoldReason,
+    detail: Option<String>,
+    evidence: HoldEvidence,
+) {
+    work.held.insert(lot.position_id.clone());
     let mark = HoldMark { cause, reason };
     if lot.memory.last_hold != Some(mark) {
         lot.memory.last_hold = Some(mark);
@@ -3716,6 +3754,7 @@ fn hold_with(
             cause,
             reason,
             detail,
+            evidence,
         });
     }
 }
@@ -3737,6 +3776,7 @@ fn escalate(
             cause,
             reason,
             detail: Some(detail),
+            evidence: HoldEvidence::default(),
         });
     }
 }
@@ -5320,7 +5360,14 @@ fn contained(
     step: impl FnOnce(&mut Work<'_>, &mut ManagedLot) -> Result<(), ManageError>,
 ) -> Result<(), ManageError> {
     let checkpoint = Checkpoint::decision(work, lot);
+    work.held.remove(&lot.position_id);
     match step(work, lot) {
+        Ok(()) => {
+            if !work.held.contains(&lot.position_id) {
+                end_episode(lot, cause);
+            }
+            Ok(())
+        }
         Err(error) if !error.is_callers() => {
             checkpoint.restore(work, lot);
             escalate(
@@ -5334,6 +5381,23 @@ fn contained(
             Ok(())
         }
         result => result,
+    }
+}
+
+/// A `step` decision evaluated the lot and held nothing: an open hold of a
+/// cause that step decides has ended, so the same hold coming back is a new
+/// episode, recorded again (`manage_hold_record`, one row per contiguous
+/// episode). A hold another step decides stays open.
+fn end_episode(lot: &mut ManagedLot, step: Cause) {
+    let decides = |cause: Cause| match step {
+        Cause::Lattice | Cause::ProtectionDeadline => matches!(
+            cause,
+            Cause::Rule(_) | Cause::Lattice | Cause::ProtectionDeadline
+        ),
+        _ => cause == step,
+    };
+    if lot.memory.last_hold.is_some_and(|mark| decides(mark.cause)) {
+        lot.memory.last_hold = None;
     }
 }
 
@@ -7102,7 +7166,7 @@ enum Added {
     /// Sent: its intent id.
     Sent(String),
     /// Held at a gate, nothing changed.
-    Held(HoldReason, Option<String>),
+    Held(HoldReason, Option<String>, HoldEvidence),
     /// The frozen 1R has no share left for it.
     NoBudget,
 }
@@ -7190,6 +7254,10 @@ fn emit_add(
         return Ok(Added::Held(
             HoldReason::CashShort,
             Some("free cash or the fee schedule is unknown".to_owned()),
+            HoldEvidence {
+                intent_id: Some(intent_id),
+                ..HoldEvidence::default()
+            },
         ));
     };
     let ordering = work.key(
@@ -7221,7 +7289,14 @@ fn emit_add(
         // refusal its evidence: the books are unchanged (the reducer is pure),
         // and freezing the lot on it would hold its protection too.
         Err(error) if pyramid => {
-            return Ok(Added::Held(HoldReason::AddRefused, Some(error.to_string())));
+            return Ok(Added::Held(
+                HoldReason::AddRefused,
+                Some(error.to_string()),
+                HoldEvidence {
+                    intent_id: Some(intent_id),
+                    ..HoldEvidence::default()
+                },
+            ));
         }
         Err(error) => return Err(error.into()),
     };
@@ -7254,6 +7329,11 @@ fn emit_add(
                 limit.scale(),
                 account.money_scale
             )),
+            HoldEvidence {
+                leg: Some(rung.to_string()),
+                intent_id: Some(intent_id),
+                amounts: Vec::new(),
+            },
         ));
     }
     let notional = i128::from(qty.raw()) * i128::from(limit.raw());
@@ -7271,6 +7351,14 @@ fn emit_add(
             Some(format!(
                 "rung {rung} needs {amount} with {free} free after this call's buys"
             )),
+            HoldEvidence {
+                leg: Some(rung.to_string()),
+                intent_id: Some(intent_id),
+                amounts: vec![
+                    ("needed", money_of(amount, account.money_scale)?),
+                    ("free", money_of(free, account.money_scale)?),
+                ],
+            },
         ));
     }
     let fee_budget = Money::new(
@@ -7602,7 +7690,9 @@ fn ladder_step(
                 ladder.leg_sent_on.insert(intent, judge.context().date);
             }
         }
-        Added::Held(reason, detail) => hold_with(work, lot, Cause::LadderLeg, reason, detail),
+        Added::Held(reason, detail, evidence) => {
+            hold_evidenced(work, lot, Cause::LadderLeg, reason, detail, evidence);
+        }
         Added::NoBudget => {
             discard_rungs(work, lot, &recaused(&leg, Cause::LadderDiscard), &[index])?;
         }
@@ -7815,8 +7905,8 @@ fn main_step(
                 }));
             }
         }
-        Added::Held(reason, detail) => {
-            hold_with(work, lot, Cause::MainEntry, reason, detail);
+        Added::Held(reason, detail, evidence) => {
+            hold_evidenced(work, lot, Cause::MainEntry, reason, detail, evidence);
             if moves {
                 work.output(ManageOutput::Candidate(CandidateMove::TriggerReleased {
                     candidate,
@@ -8106,8 +8196,15 @@ fn pyramid_step(
             return Ok(());
         }
     };
-    if let Some(detail) = cash_short(work, lot, account, qty, add.limit)? {
-        hold_with(work, lot, cause, HoldReason::CashShort, Some(detail));
+    if let Some((detail, evidence)) = cash_short(work, lot, account, qty, add.limit)? {
+        hold_evidenced(
+            work,
+            lot,
+            cause,
+            HoldReason::CashShort,
+            Some(detail),
+            evidence,
+        );
         return Ok(());
     }
     let decision = Decision {
@@ -8174,7 +8271,9 @@ fn pyramid_step(
         evidence,
     )? {
         Added::Sent(_) => lot.memory.last_hold = None,
-        Added::Held(reason, detail) => hold_with(work, lot, cause, reason, detail),
+        Added::Held(reason, detail, evidence) => {
+            hold_evidenced(work, lot, cause, reason, detail, evidence);
+        }
         Added::NoBudget => {
             return Err(ManageError::Internal(
                 "a pyramid add is not sized against the 1R headroom",
@@ -8371,9 +8470,12 @@ fn cash_short(
     account: &AccountGates,
     qty: Qty,
     limit: Price,
-) -> Result<Option<String>, ManageError> {
+) -> Result<Option<(String, HoldEvidence)>, ManageError> {
     let (Some(cash), Some(rate)) = (account.cash_available, account.buy_commission) else {
-        return Ok(Some("free cash or the fee schedule is unknown".to_owned()));
+        return Ok(Some((
+            "free cash or the fee schedule is unknown".to_owned(),
+            HoldEvidence::default(),
+        )));
     };
     if cash.scale() != account.money_scale {
         return Err(ManageError::ScaleMismatch(format!(
@@ -8389,8 +8491,27 @@ fn cash_short(
         .copied()
         .unwrap_or(0);
     let free = i128::from(cash.raw()) - i128::from(spent);
-    Ok((amount > free)
-        .then(|| format!("the add needs {amount} with {free} free after this call's buys")))
+    if amount <= free {
+        return Ok(None);
+    }
+    Ok(Some((
+        format!("the add needs {amount} with {free} free after this call's buys"),
+        HoldEvidence {
+            amounts: vec![
+                ("needed", money_of(amount, account.money_scale)?),
+                ("free", money_of(free, account.money_scale)?),
+            ],
+            ..HoldEvidence::default()
+        },
+    )))
+}
+
+/// An amount the cash checks computed in `i128`, as money at `scale`.
+fn money_of(raw: i128, scale: u8) -> Result<Money, ManageError> {
+    Ok(Money::new(
+        i64::try_from(raw).map_err(|_| DomainError::NumericOverflow)?,
+        scale,
+    )?)
 }
 
 /// Withdraws the plan's unfilled rungs before an add: every `PLANNED` main
@@ -9309,6 +9430,7 @@ fn x_not_ready(
     lot.memory.x_not_ready = Some(date);
     let (cause, reason) = (Cause::InvalidationJudgement, HoldReason::DataNotActionable);
     lot.memory.last_hold = Some(HoldMark { cause, reason });
+    work.held.insert(lot.position_id.clone());
     let instant = us_judgement_minute(date, calendar).map_or_else(
         || "the judgement instant".to_owned(),
         |minute| format!("{:02}:{:02}", minute / 60, minute % 60),
@@ -9321,6 +9443,7 @@ fn x_not_ready(
             "X_CONFIRM_NOT_READY {date} {instant} {}: no print to judge X on — {why}",
             lot.market().code()
         )),
+        evidence: HoldEvidence::default(),
     });
     Ok(())
 }

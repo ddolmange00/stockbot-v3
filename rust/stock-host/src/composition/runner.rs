@@ -394,9 +394,9 @@ use super::lake_tail::{LakeTailSource, TailPin, TailTape};
 use super::liquidity_floor::{self, KrFloorReading};
 use super::manage::{
     AccountGates, CandidateMove, Cause, DisclosureExit, EntryOpening, ExecutionFact, FocusNote,
-    HoldReason, InstrumentGates, LotSnapshot, ManageBatch, ManageError, ManageGates, ManageOutput,
-    ManageRuntime, ManageSnapshot, Mark, ProtectRequest, QuoteState, ViState, ViUnknown, entry_atr,
-    in_close_confirm_span,
+    HoldEvidence, HoldReason, InstrumentGates, LotSnapshot, ManageBatch, ManageError, ManageGates,
+    ManageOutput, ManageRuntime, ManageSnapshot, Mark, ProtectRequest, QuoteState, ViState,
+    ViUnknown, entry_atr, in_close_confirm_span,
 };
 use super::plan::{
     BasisEvidence, BasisNotReady, BasisSector, CandidateDirective, DesignationGate,
@@ -425,8 +425,8 @@ use super::{
 };
 use crate::execution::{
     AllocationCommit, CancelRequest, CandidateCommit, CapitalView, CrashPoint,
-    ExecutionEventRecord, ExecutionPlan, OpenLot, PositionCommit, RunLink, RunOpening, RunnerState,
-    TickCommit, TickReceipt,
+    ExecutionEventRecord, ExecutionPlan, HoldRecord, OpenLot, PositionCommit, RunLink, RunOpening,
+    RunnerState, TickCommit, TickReceipt,
 };
 use crate::service::{Clock, HostError, HostService, ReadinessSource, Result, Time};
 use stock_strategy::disclosure::PolledFiling;
@@ -1769,6 +1769,8 @@ impl AccountRead {
 #[derive(Default)]
 struct Gathered {
     no_trades: Vec<NoTradeRecord>,
+    /// Management holds, in output order (`manage_hold_record`).
+    holds: Vec<HoldRecord>,
     families: Vec<FamilyFact>,
     allocations: Vec<AllocationCommit>,
     /// `(account id, link)`.
@@ -4607,6 +4609,7 @@ impl Runner {
             || !candidates.is_empty()
             || !positions.is_empty()
             || !gathered.no_trades.is_empty()
+            || !gathered.holds.is_empty()
             || !gathered.families.is_empty()
             || !gathered.allocations.is_empty()
             || !gathered.links.is_empty()
@@ -5864,8 +5867,29 @@ impl Runner {
                     cause,
                     reason,
                     detail,
+                    evidence,
                 } => {
                     report.holds += 1;
+                    match self.hold_record(
+                        &position_id,
+                        cause,
+                        reason,
+                        detail.as_deref(),
+                        &evidence,
+                        at.decision_at_ns(),
+                        gathered,
+                    ) {
+                        Some(record) => gathered.holds.push(record),
+                        None => report.refuse(
+                            "manage.held",
+                            "HOLD_LOT_UNKNOWN",
+                            format!(
+                                "{position_id}: {} {} names no managed lot",
+                                cause.code(),
+                                reason.code()
+                            ),
+                        ),
+                    }
                     // An escalation is the hold that carries its evidence.
                     if let Some(detail) = detail {
                         report.escalations.push(Escalation {
@@ -8003,6 +8027,74 @@ impl Runner {
             positions: rows.1,
             plans,
             cancels: std::mem::take(&mut gathered.cancels),
+            holds: std::mem::take(&mut gathered.holds),
+        })
+    }
+
+    /// A management hold as its `manage_hold_record` row: the lot's account,
+    /// instrument and candidate, the tick's instant, the next ordinal of the
+    /// lot's holds this tick, and the detail object — management's sentence
+    /// as `text`, and the leg, the intent and the amounts (decimal strings in
+    /// the account's currency) where it stated them. `None` when no managed
+    /// lot has the id.
+    #[allow(clippy::too_many_arguments)]
+    fn hold_record(
+        &self,
+        position_id: &str,
+        cause: Cause,
+        reason: HoldReason,
+        text: Option<&str>,
+        evidence: &HoldEvidence,
+        decided_at_ns: i64,
+        gathered: &Gathered,
+    ) -> Option<HoldRecord> {
+        let lot = self.manage.lot(position_id)?;
+        let ordinal = gathered
+            .holds
+            .iter()
+            .filter(|hold| hold.position_id == position_id && hold.decided_at_ns == decided_at_ns)
+            .count();
+        let mut detail = serde_json::Map::new();
+        if let Some(text) = text {
+            detail.insert("text".to_owned(), text.into());
+        }
+        if let Some(leg) = &evidence.leg {
+            detail.insert("leg".to_owned(), leg.as_str().into());
+        }
+        if let Some(intent_id) = &evidence.intent_id {
+            detail.insert("intent_id".to_owned(), intent_id.as_str().into());
+        }
+        if !evidence.amounts.is_empty() {
+            let market = lot.account().market();
+            detail.insert("currency".to_owned(), currency_of(market).into());
+            detail.insert(
+                "amounts".to_owned(),
+                evidence
+                    .amounts
+                    .iter()
+                    .map(|(name, money)| {
+                        (
+                            (*name).to_owned(),
+                            serde_json::Value::from(crate::composition::valuation::decimal(
+                                i128::from(money.raw()),
+                                money.scale(),
+                            )),
+                        )
+                    })
+                    .collect::<serde_json::Map<_, _>>()
+                    .into(),
+            );
+        }
+        Some(HoldRecord {
+            position_id: position_id.to_owned(),
+            account_id: lot.account().account_id().to_owned(),
+            instrument_id: lot.state().instrument_id().as_str().to_owned(),
+            candidate_id: lot.memory().candidate_id().as_str().to_owned(),
+            decided_at_ns,
+            ordinal: u32::try_from(ordinal).unwrap_or(u32::MAX),
+            cause: cause.code().to_owned(),
+            reason: reason.code().to_owned(),
+            detail: detail.into(),
         })
     }
 
@@ -9013,6 +9105,14 @@ fn grade_document(report: &CandidateGradeReport) -> serde_json::Value {
 
 /// The view's decided `HIDDEN_GEM.GRADE` (`derive_acc.rs`): the fact's grade
 /// code when it is `HEALTHY` or `DEGRADED`; a `MISSING` fact carries none.
+/// The currency an account of `market` keeps its money in.
+const fn currency_of(market: MarketId) -> &'static str {
+    match market {
+        MarketId::Kr => "KRW",
+        MarketId::Us => "USD",
+    }
+}
+
 fn decided_grade(view: &TruthView) -> Option<stock_strategy::accumulate::Grade> {
     use stock_strategy::accumulate::Grade;
     let fact = view.facts.get(&CapabilityId(

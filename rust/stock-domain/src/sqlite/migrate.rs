@@ -805,6 +805,13 @@ pub const RUNTIME_MIGRATIONS: &[Migration] = &[
         to: 18,
         steps: &[super::RESEARCH_ATTEMPT_DDL],
     },
+    // Additive: the management holds start empty — no hold is invented for
+    // the time before the generation; the runner records the next one.
+    Migration {
+        from: 18,
+        to: 19,
+        steps: &[super::MANAGE_HOLD_DDL],
+    },
 ];
 
 /// `execution.sqlite` generation 1 → 8.

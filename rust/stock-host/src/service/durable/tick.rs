@@ -220,6 +220,7 @@ struct Writes<'a> {
     admit: Vec<&'a IntentHandoff>,
     /// Cancels to send, each with the attempt number it goes out as.
     cancels: Vec<(&'a CancelRequest, u32)>,
+    holds: Vec<(&'a crate::execution::HoldRecord, String)>,
 }
 
 impl Writes<'_> {
@@ -234,6 +235,7 @@ impl Writes<'_> {
             && self.positions.is_empty()
             && self.admit.is_empty()
             && self.cancels.is_empty()
+            && self.holds.is_empty()
     }
 }
 
@@ -583,6 +585,7 @@ fn judge<'a>(
     judged!(judge_candidates(conn, tick, &mut writes));
     judged!(judge_families(conn, tick, &mut writes));
     judged!(judge_no_trades(conn, tick, &mut writes));
+    judged!(judge_holds(conn, tick, &mut writes));
     judged!(judge_allocations(conn, tick, &mut writes));
     let opened = judged!(judge_runs(conn, tick, &mut writes));
     judged!(judge_links(conn, tick, floor, &opened, tapes, &mut writes));
@@ -820,6 +823,65 @@ fn judge_no_trades<'a>(
             Some(stored) if stored == json => continue,
             Some(_) => refuse!("a no-trade record conflicts with the one on record"),
             None => writes.no_trades.push((record, json)),
+        }
+    }
+    Ok(Ok(()))
+}
+
+/// The tick's management holds: each new, or byte for byte the row on record
+/// (a retried tick); one key twice, or a key on record with other content, is
+/// refused.
+fn judge_holds<'a>(
+    conn: &Connection,
+    tick: &'a TickCommit,
+    writes: &mut Writes<'a>,
+) -> Verdict<()> {
+    let mut seen = BTreeSet::new();
+    for hold in &tick.holds {
+        if !seen.insert((hold.position_id.as_str(), hold.decided_at_ns, hold.ordinal)) {
+            refuse!("a management hold appears twice in one tick");
+        }
+        if hold.decided_at_ns < 0 {
+            refuse!("a management hold's instant may not be negative");
+        }
+        if !hold.detail.is_object() {
+            refuse!("a management hold's detail is not an object");
+        }
+        let detail = text(&hold.detail)?;
+        let stored: Option<(String, String, String, String, String, String)> = conn
+            .query_row(
+                "SELECT account_id, instrument_id, candidate_id, cause, reason, detail_json \
+                 FROM manage_hold_record \
+                 WHERE position_id=?1 AND decided_at_ns=?2 AND ordinal=?3",
+                params![hold.position_id, hold.decided_at_ns, hold.ordinal],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                },
+            )
+            .optional()?;
+        match stored {
+            Some(stored)
+                if stored
+                    == (
+                        hold.account_id.clone(),
+                        hold.instrument_id.clone(),
+                        hold.candidate_id.clone(),
+                        hold.cause.clone(),
+                        hold.reason.clone(),
+                        detail.clone(),
+                    ) =>
+            {
+                continue;
+            }
+            Some(_) => refuse!("a management hold conflicts with the one on record"),
+            None => writes.holds.push((hold, detail)),
         }
     }
     Ok(Ok(()))
@@ -1377,6 +1439,24 @@ fn write_lifecycle(
                 ],
             )?;
         }
+    }
+    for (hold, detail) in &writes.holds {
+        tx.execute(
+            "INSERT INTO manage_hold_record (position_id, account_id, instrument_id, \
+             candidate_id, decided_at_ns, ordinal, cause, reason, detail_json) \
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            params![
+                hold.position_id,
+                hold.account_id,
+                hold.instrument_id,
+                hold.candidate_id,
+                hold.decided_at_ns,
+                hold.ordinal,
+                hold.cause,
+                hold.reason,
+                detail
+            ],
+        )?;
     }
     for (commit, json) in &writes.allocations {
         tx.execute(

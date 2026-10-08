@@ -28,8 +28,8 @@ use stock_execution::{AccountKey, LotId, OrderEvent};
 use stock_host::composition::scan::FamilyFact;
 use stock_host::execution::{
     AllocationCommit, CancelRequest, CandidateCommit, CapitalView, CrashPoint, ExecutionPlan,
-    KillView, ObservedOrder, PositionCommit, RunLink, RunOpening, RunnerState, StoredCandidate,
-    TickCommit, TickReceipt,
+    HoldRecord, KillView, ObservedOrder, PositionCommit, RunLink, RunOpening, RunnerState,
+    StoredCandidate, TickCommit, TickReceipt,
 };
 use stock_host::human::HumanStore;
 use stock_host::service::{HostError, Request};
@@ -2208,6 +2208,7 @@ fn lifecycle_rows(world: &World) -> Vec<(String, i64)> {
         "decision_run",
         "decision_tape_link",
         "position_state",
+        "manage_hold_record",
     ]
     .iter()
     .map(|table| {
@@ -2970,6 +2971,7 @@ fn a_full_tick_commits_every_table_or_none() {
     tick.allocations = vec![allocation("alloc-1", 'd', 150)];
     tick.positions = vec![position(position_state("W01"), 0, None)];
     tick.cancels = cancel("i-rest").cancels;
+    tick.holds = vec![hold_row(0, "CASH_SHORT", json!({ "text": "a held leg" }))];
     let lifecycle = lifecycle_rows(&world);
     let orders = footprint(&world);
     let now = world.tick();
@@ -3013,4 +3015,103 @@ fn a_full_tick_commits_every_table_or_none() {
         2,
         "the intent and the cancel"
     );
+}
+
+/// A management hold the runner decided, as a tick carries it.
+fn hold_row(ordinal: u32, reason: &str, detail: serde_json::Value) -> HoldRecord {
+    HoldRecord {
+        position_id: format!("{ACCOUNT_KR}:lot-1"),
+        account_id: ACCOUNT_KR.to_owned(),
+        instrument_id: "KRX:005930".to_owned(),
+        candidate_id: "KRX:005930:S04_SWING_BREAKOUT@1.1.0:D1_BREAKOUT:DAYS:1@100".to_owned(),
+        decided_at_ns: 150,
+        ordinal,
+        cause: "LADDER_LEG".to_owned(),
+        reason: reason.to_owned(),
+        detail,
+    }
+}
+
+/// Generation 19: a tick's management holds are written once, lot-level, with
+/// their evidence as an object — the amounts machine-readable. The identical
+/// row handed in again is a retry; the same key with other content, a key
+/// twice in one tick, a negative instant or a detail that is not an object is
+/// refused and writes nothing. A tick that carries no hold keeps the bytes it
+/// had before the generation.
+#[test]
+fn management_holds_are_written_once_with_their_evidence() {
+    let mut world = World::new();
+    let short = json!({
+        "text": "rung leg3 needs 1307128 with 51692 free after this call's buys",
+        "leg": "leg3",
+        "intent_id": "pm:lot-1:LADDER_LEG:150",
+        "currency": "KRW",
+        "amounts": { "needed": "1307128", "free": "51692" },
+    });
+    let tick = |holds: Vec<HoldRecord>| TickCommit {
+        holds,
+        ..TickCommit::default()
+    };
+    commit(
+        &mut world,
+        tick(vec![hold_row(0, "CASH_SHORT", short.clone())]),
+    )
+    .unwrap();
+    let recorded = |world: &World| {
+        world.count(
+            K::Runtime,
+            &format!(
+                "SELECT count(*) FROM manage_hold_record WHERE account_id = '{ACCOUNT_KR}' \
+                 AND instrument_id = 'KRX:005930' AND cause = 'LADDER_LEG' \
+                 AND reason = 'CASH_SHORT' \
+                 AND json_extract(detail_json, '$.amounts.needed') = '1307128' \
+                 AND json_extract(detail_json, '$.amounts.free') = '51692' \
+                 AND json_extract(detail_json, '$.currency') = 'KRW' \
+                 AND json_extract(detail_json, '$.leg') = 'leg3'"
+            ),
+        )
+    };
+    let all = |world: &World| world.count(K::Runtime, "SELECT count(*) FROM manage_hold_record");
+    assert_eq!((recorded(&world), all(&world)), (1, 1));
+
+    // The identical row again: a retry, nothing new.
+    commit(
+        &mut world,
+        tick(vec![hold_row(0, "CASH_SHORT", short.clone())]),
+    )
+    .unwrap();
+    assert_eq!(all(&world), 1);
+
+    refused_cleanly(
+        &mut world,
+        tick(vec![hold_row(0, "NOTIONAL_CAP", short.clone())]),
+        "a management hold conflicts with the one on record",
+    );
+    refused_cleanly(
+        &mut world,
+        tick(vec![
+            hold_row(1, "CASH_SHORT", short.clone()),
+            hold_row(1, "VI_ACTIVE", json!({})),
+        ]),
+        "a management hold appears twice in one tick",
+    );
+    refused_cleanly(
+        &mut world,
+        tick(vec![HoldRecord {
+            decided_at_ns: -1,
+            ..hold_row(1, "CASH_SHORT", short.clone())
+        }]),
+        "a management hold's instant may not be negative",
+    );
+    refused_cleanly(
+        &mut world,
+        tick(vec![hold_row(1, "CASH_SHORT", json!("not an object"))]),
+        "a management hold's detail is not an object",
+    );
+    commit(&mut world, tick(vec![hold_row(1, "VI_ACTIVE", json!({}))])).unwrap();
+    assert_eq!((recorded(&world), all(&world)), (1, 2));
+
+    // A tick without holds serializes as it did before generation 19.
+    let bare = serde_json::to_value(TickCommit::default()).unwrap();
+    assert!(bare.get("holds").is_none());
 }

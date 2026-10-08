@@ -114,6 +114,33 @@ pub struct PositionCommit {
     pub expected_row_version: Option<u64>,
 }
 
+/// One management hold the tick decided (`manage_hold_record`, runtime
+/// generation 19): the start of a contiguous episode of a lot's (cause,
+/// reason), lot-level — not a no-trade record, whose subject is a candidate
+/// that was not entered.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct HoldRecord {
+    /// The lot's `position_state.position_id`.
+    pub position_id: String,
+    /// Its account.
+    pub account_id: String,
+    /// Its instrument.
+    pub instrument_id: String,
+    /// The candidate it entered on.
+    pub candidate_id: String,
+    /// The instant of the tick that decided it.
+    pub decided_at_ns: i64,
+    /// Its place among the lot's holds of the tick.
+    pub ordinal: u32,
+    /// `manage::Cause::code`.
+    pub cause: String,
+    /// `manage::HoldReason::code`.
+    pub reason: String,
+    /// An object: `text` (management's sentence), and where they apply
+    /// `leg`, `intent_id`, `currency` and `amounts` (decimal strings).
+    pub detail: serde_json::Value,
+}
+
 /// Everything one tick commits.
 ///
 /// `tick_seq` is the tick's identity: the runner numbers its ticks, strictly
@@ -174,6 +201,10 @@ pub struct TickCommit {
     pub plans: Vec<ExecutionPlan>,
     /// Cancels to send to execd.
     pub cancels: Vec<CancelRequest>,
+    /// Management holds the tick decided. Absent while empty, so every tick
+    /// authored before generation 19 keeps its bytes.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub holds: Vec<HoldRecord>,
 }
 
 /// What one committed tick wrote.

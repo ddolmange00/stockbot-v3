@@ -568,6 +568,7 @@ fn fill_runner(world: &mut World) {
         }],
         plans: Vec::new(),
         cancels: Vec::new(),
+        holds: Vec::new(),
     };
     let now = world.tick();
     let mut tick = tick;

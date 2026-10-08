@@ -1005,7 +1005,8 @@ fn the_declared_paths_match_the_committed_generations() {
             (14, 15),
             (15, 16),
             (16, 17),
-            (17, sqlite::RUNTIME_SCHEMA_VERSION)
+            (17, 18),
+            (18, sqlite::RUNTIME_SCHEMA_VERSION)
         ]
     );
 
@@ -1627,7 +1628,8 @@ fn runtime_generation_16_to_17_adds_the_runner_display_facts_empty() {
 /// live file had reached 17. A file already at 17 without it — the rehearsal's
 /// scratch copy — gains it, empty, on its next open: the open runs the whole
 /// DDL (`CREATE … IF NOT EXISTS`) on a file of any generation, and migrates the
-/// 17 to the current generation (18 adds only the research attempts).
+/// 17 to the current generation (18 adds only the research attempts, 19 only
+/// the management holds).
 #[test]
 fn a_generation_17_file_from_before_the_session_floor_gains_it_on_open() {
     let before = sqlite::RUNTIME_DDL
@@ -2448,13 +2450,14 @@ fn a_generation_five_file_repairs_only_at_the_step_that_needs_it() {
             (14, 15),
             (15, 16),
             (16, 17),
-            (17, sqlite::RUNTIME_SCHEMA_VERSION)
+            (17, 18),
+            (18, sqlite::RUNTIME_SCHEMA_VERSION)
         ],
         "the repair is offered every step of the path, named by generation"
     );
     assert_eq!(
         outside_versions,
-        vec![5; 13],
+        vec![5; 14],
         "nothing is published until the whole path commits"
     );
 
@@ -2540,4 +2543,70 @@ fn runtime_generation_17_to_18_adds_the_research_attempts_empty() {
     conn.execute_batch(sqlite::RESEARCH_ATTEMPT_DDL)
         .expect("the generation-18 DDL re-runs");
     assert!(dump(&conn, "research_attempt").is_empty());
+}
+
+/// Generation 18 → 19 adds the management holds and nothing else: the table
+/// starts empty — no hold is invented for the time before it — and every
+/// older row comes across unchanged. Run twice, the step changes nothing (the
+/// open re-runs the DDL on every file). The table is append-only and its
+/// detail is a JSON object.
+#[test]
+fn runtime_generation_18_to_19_adds_the_management_holds_empty() {
+    let scratch = Scratch::new("runtime-18-to-19");
+    write_generation_one(scratch.path(), RUNTIME_V1, &runtime_rows(&["CONSUMED"]));
+    let mut conn = Connection::open(scratch.path()).expect("open");
+    migrate::migrate(&mut conn, DbKind::Runtime, 1, 18).expect("reach generation 18");
+    let present: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name = 'manage_hold_record'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("master");
+    assert_eq!(present, 0, "generation 18 has no manage_hold_record");
+    let positions = dump(&conn, "open_positions");
+    assert!(!positions.is_empty());
+
+    let report =
+        migrate::migrate(&mut conn, DbKind::Runtime, 18, 19).expect("generation 18 migrates");
+    assert_eq!((report.from, report.to, report.steps_applied), (18, 19, 1));
+    assert_eq!(user_version(scratch.path()), 19);
+    assert!(
+        dump(&conn, "manage_hold_record").is_empty(),
+        "manage_hold_record starts empty"
+    );
+    assert_eq!(
+        dump(&conn, "open_positions"),
+        positions,
+        "the positions are carried"
+    );
+    // Idempotent: the DDL again changes nothing.
+    conn.execute_batch(sqlite::MANAGE_HOLD_DDL)
+        .expect("the generation-19 DDL re-runs");
+    assert!(dump(&conn, "manage_hold_record").is_empty());
+
+    // Append-only, and the detail is an object.
+    let insert = |detail: &str| {
+        conn.execute(
+            "INSERT INTO manage_hold_record (position_id, account_id, instrument_id, \
+             candidate_id, decided_at_ns, ordinal, cause, reason, detail_json) \
+             VALUES ('P', 'A', 'KRX:000100', 'C', 1, 0, 'LADDER_LEG', 'CASH_SHORT', ?1)",
+            [detail],
+        )
+    };
+    assert!(
+        insert("\"a sentence\"").is_err(),
+        "a detail that is not an object"
+    );
+    insert(r#"{"amounts":{"needed":"1307128","free":"51692"},"currency":"KRW"}"#)
+        .expect("a hold is recorded");
+    assert!(
+        conn.execute("UPDATE manage_hold_record SET reason = 'VI_ACTIVE'", [])
+            .is_err(),
+        "a hold is never rewritten"
+    );
+    assert!(
+        conn.execute("DELETE FROM manage_hold_record", []).is_err(),
+        "nor deleted"
+    );
 }

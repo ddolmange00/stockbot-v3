@@ -724,6 +724,7 @@ fn fixture() -> Fixture {
         ],
         plans: Vec::new(),
         cancels: Vec::new(),
+        holds: Vec::new(),
     };
     let now = world.tick();
     let mut tick = tick;
