@@ -2047,7 +2047,7 @@ SEC 재무 계정별 기간 후속(10-02): 기존 `financialComparison.ts`는 v1
 
 - 부모 = 시장(→ 섹터 12) · 섹터(→ 그 시장의 분야) · 분야(→ 구성 종목). 자식 시계열 `L_c(t)` = 섹터·분야면 C 의 지수 수준, 종목이면 종가. 부모 `L_p(t)` 도 같다(시장 = 기준 종목 종가).
 - 상대선 `rs(t) = L_c(t) / L_p(t)`. **상대 추세** `ratio(t) = 100 × EMA12(rs)(t) / EMA36(rs)(t)`. **추세 변화** `momentum(t) = 100 + (ratio(t) − ratio(t−10)) × k` — `k` = 같은 부모 아래 자식 전체의 공개 구간에서 `std(ratio − 100) / std(ratio(t) − ratio(t−10))`(한 단계 안에서 두 축이 같은 폭이 되게 하는 정규화, 부모마다 하나 · 값과 구간을 문서에 싣는다). JdK RS-Ratio·RS-Momentum 의 공개 근사이며 원 공식이 아님을 `rule` 문장에 적는다.
-- 매개변수(`params`): `ema_fast 12 · ema_slow 36 · momentum_lag 10 · tail_max 40 · published 120`(세션). EMA 는 공개 구간 시작 전 `warmup ≥ 3 × ema_slow = 108` 세션부터 굴린다 → 종가 이력 **최소 228세션(약 11개월)** 필요. 지금 데스크 레이크 읽기(`RECENT_PERIODS = 5` 개월)로는 모자라므로 이 생산자는 최근 12개월 월 파티션을 읽는다(또는 생산자 쪽 별도 누적 — 배정 때 결정).
+- 매개변수(`params`): `ema_fast 12 · ema_slow 36 · momentum_lag 10 · tail_max 40 · published 120`(세션). EMA 는 공개 구간 시작 전 `warmup ≥ 3 × ema_slow = 108` 세션부터 굴린다 → 종가 이력 **최소 228세션(약 11개월)** 필요. `RECENT_PERIODS = 5` 개월은 데스크 읽기 창일 뿐 — 이 생산자는 정본 레이크에서 필요한 12개월을 바로 읽는다(완료 D1 · as-of, 새 누적 표 없음 — 4f 결정 2026-10-08; 국장 D1 은 2010 부터).
 - 결측: 자식 또는 부모 봉이 없는 날은 그날 `ratio`·`momentum` = `null`(EMA 는 마지막 값을 들고 가지 않고 그 날을 건너뛴다 → 다음 유효일부터 다시 이어 붙이지 않고 `gap_from`/`gap_to` 로 표시). 공개 구간에 유효 값이 `tail_max` 의 절반 미만이면 그 자식의 시계열 전체 `null` + 사유.
 - **사분면** = 두 값의 부호 정의만: `LEAD`(ratio ≥ 100 · momentum ≥ 100) · `WEAK`(≥ 100 · < 100) · `LAG`(< 100 · < 100) · `IMPR`(< 100 · ≥ 100). 서버가 날짜마다 코드를 싣고(`quadrant[]`), 화면은 그 연속 구간 길이를 "N거래일째"로만 읽는다. 점수·등급 아님.
 
@@ -2060,7 +2060,7 @@ SEC 재무 계정별 기간 후속(10-02): 기존 `financialComparison.ts`는 v1
 
 **I. 부모 안 비중 `share_of_parent`.**
 
-- 섹터(시장 안) · 분야(섹터 안) · 종목(분야 안) 모두 `share_of_parent_bp`(정수 bp, 합 10,000 을 맞추는 최대 잔여 반올림) + `share_coverage{known, count}`. 분모 = 시총을 아는 구성원 합. **시총을 모르는 구성원 = 비중 `null`**(0 이 아님) + 사유, 분모에서 뺀다. 종목은 이미 `ui.sector_graph.v1` 의 `w_field_bp`·`w_sector_bp` 가 있다 — 같은 규칙으로 섹터·분야 단계를 더하고 이름을 `share_of_parent_bp` 로 통일할지(별칭 유지) 배정 때 정한다.
+- 섹터(시장 안) · 분야(섹터 안) · 종목(분야 안) 모두 `share_of_parent_bp`(정수 bp, 합 10,000 을 맞추는 최대 잔여 반올림) + `share_coverage{known, count}`. 분모 = 시총을 아는 구성원 합. **시총을 모르는 구성원 = 비중 `null`**(0 이 아님) + 사유, 분모에서 뺀다. 종목은 이미 `ui.sector_graph.v1` 의 `w_field_bp`·`w_sector_bp` 가 있다 — 같은 규칙으로 섹터·분야 단계를 더하고 **모든 단계 이름을 `share_of_parent_bp` 로 통일**한다(4f 결정 2026-10-08). `w_field_bp`·`w_sector_bp` 는 데스크가 옮겨 갈 때까지 별칭으로 남긴다.
 - 원천 시총 = §21.1(국장 `kis_value_master` 억원 · 미장 스크리너 USD), `weight_basis.as_of` 와 같은 날.
 
 **모델 — `ui.rs_rotation.v1`** (`GET /api/v1/atlas/rotation?market=KR|US&parent=MARKET|SECTOR:<id>|FIELD:<id>[&days=40..120][&limit=30]`, 요청 때 메모리에서 · 단계 들어갈 때 한 번):
