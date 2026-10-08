@@ -19,6 +19,7 @@ use stock_runtime::lifecycle::ServiceState;
 
 use super::DurableExecution;
 use crate::composition::counterfactual::{ARMS_GENERATOR_VERSION, ArmKind, ArmRow};
+use crate::composition::nav_history::NavPoint;
 use crate::composition::valuation::{NoTradeLabel, ValuationSnapshot};
 use crate::execution::ExecutionUpdate;
 use crate::service::{HostError, Result};
@@ -98,6 +99,94 @@ impl DurableExecution {
             Ok(())
         })?;
         Ok(())
+    }
+
+    /// Records one NAV point (`runtime_nav_point`, generation 20): written
+    /// once; the identical point handed in again is a retry and writes
+    /// nothing; another point for the same account and session is refused —
+    /// the history is append-only. Returns whether a row was written.
+    ///
+    /// # Errors
+    ///
+    /// [`HostError::Contract`] for a non-runtime caller or a conflicting
+    /// point; [`HostError::Domain`] for a lost lease or a refused row.
+    pub fn record_nav_point(&mut self, point: &NavPoint) -> Result<bool> {
+        self.runtime_seam()?;
+        let session = point.session_date.to_string();
+        let row = (
+            point.closed_at_ns,
+            point.recorded_at_ns,
+            point.book_at_cost_raw,
+            point.flow_adjusted_raw,
+            point.valuation_nav.clone(),
+        );
+        let written = self.writer.write_transaction(|tx| {
+            let stored: Option<(i64, i64, i64, i64, Option<String>)> = tx
+                .query_row(
+                    "SELECT closed_at_ns, recorded_at_ns, book_at_cost_raw, flow_adjusted_raw, valuation_nav FROM runtime_nav_point WHERE account_id = ?1 AND session_date = ?2",
+                    params![point.account_id, session],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                )
+                .map(Some)
+                .or_else(|error| match error {
+                    rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                    other => Err(other),
+                })?;
+            if let Some(stored) = stored {
+                return Ok(Some(stored == row));
+            }
+            tx.execute(
+                "INSERT INTO runtime_nav_point (account_id, market, session_date, closed_at_ns, recorded_at_ns, currency, scale, account_revision, book_at_cost_raw, flow_raw, cumulative_flow_raw, flow_adjusted_raw, flow_basis, valuation_nav, valuation_reason) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
+                params![
+                    point.account_id,
+                    point.market,
+                    session,
+                    point.closed_at_ns,
+                    point.recorded_at_ns,
+                    point.currency,
+                    i64::from(point.scale),
+                    i64::try_from(point.account_revision).unwrap_or(i64::MAX),
+                    point.book_at_cost_raw,
+                    point.flow_raw,
+                    point.cumulative_flow_raw,
+                    point.flow_adjusted_raw,
+                    point.flow_basis,
+                    point.valuation_nav,
+                    point.valuation_reason,
+                ],
+            )?;
+            Ok(None)
+        })?;
+        match written {
+            None => Ok(true),
+            Some(true) => Ok(false),
+            Some(false) => Err(HostError::Contract(
+                "a NAV point conflicts with the one on record for its account and session",
+            )),
+        }
+    }
+
+    /// The account's latest recorded NAV point: its session date and
+    /// cumulative flow (`None` before the first).
+    ///
+    /// # Errors
+    ///
+    /// [`HostError::Contract`] for a non-runtime caller; [`HostError::Domain`]
+    /// for a read the store refuses.
+    pub fn latest_nav_point(&self, account_id: &str) -> Result<Option<(String, i64)>> {
+        self.runtime_seam()?;
+        Ok(self.writer.read(|conn| {
+            conn.query_row(
+                "SELECT session_date, cumulative_flow_raw FROM runtime_nav_point WHERE account_id = ?1 ORDER BY session_date DESC LIMIT 1",
+                params![account_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map(Some)
+            .or_else(|error| match error {
+                rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                other => Err(other.into()),
+            })
+        })?)
     }
 
     /// Restates this runtime's `runtime_heartbeat` row.

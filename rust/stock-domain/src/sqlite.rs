@@ -209,6 +209,12 @@ pub const RESEARCH_ATTEMPT_DDL: &str = include_str!("../migrations/research_atte
 /// cash cannot carry, a protective sell waiting — with its evidence as an
 /// object, lot-level and append-only.
 pub const MANAGE_HOLD_DDL: &str = include_str!("../migrations/manage_hold_record.sql");
+
+/// The account NAV history (`migrations/runtime_nav_point.sql`, generation
+/// 20): one point per account per session close, the book at cost with its
+/// flow-adjusted series and, where the valuation was complete, the
+/// mark-to-market NAV — append-only, kept indefinitely.
+pub const NAV_POINT_DDL: &str = include_str!("../migrations/runtime_nav_point.sql");
 /// The candidate supersessions (`migrations/candidate_supersession.sql`,
 /// generation 17 in place): for each open candidate an operator closed
 /// `SUPERSEDED` by a new version of its strategy (`stockctl packages
@@ -238,6 +244,7 @@ pub const RUNTIME_DDL: &str = concat!(
     include_str!("../migrations/candidate_supersession.sql"),
     include_str!("../migrations/research_attempt.sql"),
     include_str!("../migrations/manage_hold_record.sql"),
+    include_str!("../migrations/runtime_nav_point.sql"),
 );
 /// Schema generation of [`RUNTIME_DDL`]; bump it with any incompatible change.
 ///
@@ -331,7 +338,11 @@ pub const RUNTIME_DDL: &str = concat!(
 /// management holds the runner decided, one row per contiguous episode):
 /// additive, empty at migration (no hold is invented for the time before
 /// it), read by no decision — no existing table changes.
-pub const RUNTIME_SCHEMA_VERSION: i64 = 19;
+/// Generation 20 adds [`NAV_POINT_DDL`] (`runtime_nav_point`, one NAV point
+/// per account per session close, owner decision 2026-10-08): additive, empty
+/// at migration (no point is invented for a session before it), read by no
+/// decision — no existing table changes.
+pub const RUNTIME_SCHEMA_VERSION: i64 = 20;
 
 /// DDL for `execution.sqlite`.
 pub const EXECUTION_DDL: &str = concat!(

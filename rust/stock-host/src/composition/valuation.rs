@@ -1198,12 +1198,42 @@ impl DisplayPublisher {
         }
         if due(self.valued_at, PUBLISH_INTERVAL_NS) {
             self.valued_at = Some(now.monotonic_ns);
-            let outcome = runner.valuation(host, now).and_then(|valuation| {
+            let valued = runner.valuation(host, now);
+            let outcome = valued.and_then(|valuation| {
                 host.publish_valuation(&valuation)?;
-                Ok(valuation.refusals.first().map(|first| {
-                    format!(
-                        "runner display valuation: {} book(s) not read, first: {first}",
-                        valuation.refusals.len()
+                let mut lines: Vec<String> = valuation
+                    .refusals
+                    .first()
+                    .map(|first| {
+                        format!(
+                            "runner display valuation: {} book(s) not read, first: {first}",
+                            valuation.refusals.len()
+                        )
+                    })
+                    .into_iter()
+                    .collect();
+                // The NAV history (`nav_history.rs`): a point per account at
+                // each session close, valued by this pass.
+                for point in runner.nav_points(host, now, &valuation)? {
+                    if host.record_nav_point(&point)? {
+                        lines.push(
+                            json!({
+                                "event": "NAV_POINT_RECORDED",
+                                "rule": super::nav_history::NAV_POINT_RULE_ID,
+                                "account": point.account_id,
+                                "session": point.session_date.to_string(),
+                                "book_at_cost_raw": point.book_at_cost_raw,
+                                "scale": point.scale,
+                                "valued": point.valuation_nav.is_some(),
+                            })
+                            .to_string(),
+                        );
+                    }
+                }
+                Ok((!lines.is_empty()).then(|| {
+                    lines.join(
+                        "
+",
                     )
                 }))
             });

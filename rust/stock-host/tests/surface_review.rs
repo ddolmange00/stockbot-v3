@@ -27,6 +27,7 @@ use serde_json::{Value, json};
 use stock_domain::exec_mode::ExecutionMode;
 use stock_domain::numeric::Money;
 use stock_execution::LotId;
+use stock_host::composition::nav_history::{FLOW_BASIS_OPENING_IMMUTABLE, NavPoint};
 use stock_host::execution::{CrashPoint, PositionCommit, RunLink, RunOpening, TickCommit};
 use stock_host::legacy_import::Importer;
 use stock_host::surface_http::briefing::NameIndex;
@@ -310,6 +311,35 @@ fn fixture() -> Fixture {
         }],
     );
 
+    // KR's session-close NAV history (generation 20): session 1's close,
+    // valued; the next one's, not valued (a lot had no mark). US has none.
+    let book = OPENING + 30 * (EXIT - PRICE) - FEE - EXIT_FEE;
+    for (session, valued) in [("2023-11-15", true), ("2023-11-16", false)] {
+        let now = world.tick();
+        let point = NavPoint {
+            account_id: ACCOUNT_KR.into(),
+            market: "KR".into(),
+            session_date: session.parse().unwrap(),
+            closed_at_ns: now.unix_ns - 1,
+            recorded_at_ns: now.unix_ns,
+            currency: "KRW".into(),
+            scale: 0,
+            account_revision: 1,
+            book_at_cost_raw: book,
+            flow_raw: 0,
+            cumulative_flow_raw: 0,
+            flow_adjusted_raw: book,
+            flow_basis: FLOW_BASIS_OPENING_IMMUTABLE,
+            valuation_nav: valued.then(|| book.to_string()),
+            valuation_reason: (!valued).then(|| "1 lot(s) without a mark at the close".into()),
+        };
+        assert!(world.runtime().record_nav_point(&point).unwrap(), "written");
+        assert!(
+            !world.runtime().record_nav_point(&point).unwrap(),
+            "a retry"
+        );
+    }
+
     // A KR candidate's U5 arms, labelled by the runner's kernel.
     let rows = entry_arms();
     assert_eq!(
@@ -468,6 +498,51 @@ fn golden_portfolio_and_review_for_both_markets() {
     let open = sessions.iter().find(|s| s["run_id"] == SESSION_2).unwrap();
     assert!(open["sealed_at"].is_null() && open["books"].is_null());
     assert!(open["blank_reason"].is_string());
+
+    // P2's NAV history (generation 20): KR's two session-close points, oldest
+    // first; the drawdown of the flow-adjusted book; the valuation's drawdown
+    // blank because the second close was not valued, saying which and why.
+    // The equity-curve gap is gone for KR only — US has no point, says so and
+    // names its sealed sessions' books as what is there instead.
+    let nav = &kr["data"]["nav_history"];
+    let points = nav["points"].as_array().unwrap();
+    assert_eq!(
+        points
+            .iter()
+            .map(|p| p["session_date"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["2023-11-15", "2023-11-16"]
+    );
+    assert_eq!(points[0]["flow_basis"], "OPENING_IMMUTABLE");
+    assert_eq!(points[0]["flow_adjusted"], points[0]["book_at_cost"]);
+    assert!(points[1]["valuation_nav"].is_null());
+    assert!(points[1]["valuation_blank_reason"].is_string());
+    assert_eq!(nav["drawdown"]["basis"], "FLOW_ADJUSTED_BOOK_AT_COST");
+    assert_eq!(nav["drawdown"]["max_drawdown"], "0");
+    assert!(nav["drawdown"]["blank_reason"].is_null());
+    let valuation = nav["valuation_drawdown"]["blank_reason"].as_str().unwrap();
+    assert!(
+        valuation.contains("2023-11-16") && valuation.contains("without a mark"),
+        "{valuation}"
+    );
+    assert!(nav["blank_reason"].is_null());
+    let curve_gap = |p: &Value| {
+        p["data"]["gaps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["field"] == "equity_curve")
+    };
+    assert!(!curve_gap(&kr), "filled by the NAV history");
+    assert!(curve_gap(&us), "still open without a point");
+    let us_nav = &us["data"]["nav_history"];
+    assert!(us_nav["points"].as_array().unwrap().is_empty());
+    assert!(
+        us_nav["blank_reason"]
+            .as_str()
+            .unwrap()
+            .contains("봉인 세션")
+    );
 
     // The trial the runner registers for the sealed run, with its capsule.
     let trial = &kr_review["data"]["trials"]["rows"][0];

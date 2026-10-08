@@ -1006,7 +1006,8 @@ fn the_declared_paths_match_the_committed_generations() {
             (15, 16),
             (16, 17),
             (17, 18),
-            (18, sqlite::RUNTIME_SCHEMA_VERSION)
+            (18, 19),
+            (19, sqlite::RUNTIME_SCHEMA_VERSION)
         ]
     );
 
@@ -1629,7 +1630,7 @@ fn runtime_generation_16_to_17_adds_the_runner_display_facts_empty() {
 /// scratch copy — gains it, empty, on its next open: the open runs the whole
 /// DDL (`CREATE … IF NOT EXISTS`) on a file of any generation, and migrates the
 /// 17 to the current generation (18 adds only the research attempts, 19 only
-/// the management holds).
+/// the management holds, 20 only the NAV history).
 #[test]
 fn a_generation_17_file_from_before_the_session_floor_gains_it_on_open() {
     let before = sqlite::RUNTIME_DDL
@@ -2451,13 +2452,14 @@ fn a_generation_five_file_repairs_only_at_the_step_that_needs_it() {
             (15, 16),
             (16, 17),
             (17, 18),
-            (18, sqlite::RUNTIME_SCHEMA_VERSION)
+            (18, 19),
+            (19, sqlite::RUNTIME_SCHEMA_VERSION)
         ],
         "the repair is offered every step of the path, named by generation"
     );
     assert_eq!(
         outside_versions,
-        vec![5; 14],
+        vec![5; 15],
         "nothing is published until the whole path commits"
     );
 
@@ -2607,6 +2609,71 @@ fn runtime_generation_18_to_19_adds_the_management_holds_empty() {
     );
     assert!(
         conn.execute("DELETE FROM manage_hold_record", []).is_err(),
+        "nor deleted"
+    );
+}
+
+/// Generation 19 → 20 adds the NAV history and nothing else: the table starts
+/// empty — no point is invented for a session closed before it — and every
+/// older row comes across unchanged. Run twice, the step changes nothing. A
+/// point is append-only, its flow-adjusted value is the book less the
+/// cumulative flow, and a point without a valuation says why.
+#[test]
+fn runtime_generation_19_to_20_adds_the_nav_history_empty() {
+    let scratch = Scratch::new("runtime-19-to-20");
+    write_generation_one(scratch.path(), RUNTIME_V1, &runtime_rows(&["CONSUMED"]));
+    let mut conn = Connection::open(scratch.path()).expect("open");
+    migrate::migrate(&mut conn, DbKind::Runtime, 1, 19).expect("reach generation 19");
+    let present: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name = 'runtime_nav_point'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("master");
+    assert_eq!(present, 0, "generation 19 has no runtime_nav_point");
+    let positions = dump(&conn, "open_positions");
+    assert!(!positions.is_empty());
+
+    let report =
+        migrate::migrate(&mut conn, DbKind::Runtime, 19, 20).expect("generation 19 migrates");
+    assert_eq!((report.from, report.to, report.steps_applied), (19, 20, 1));
+    assert_eq!(user_version(scratch.path()), 20);
+    assert!(
+        dump(&conn, "runtime_nav_point").is_empty(),
+        "it starts empty"
+    );
+    assert_eq!(
+        dump(&conn, "open_positions"),
+        positions,
+        "the positions are carried"
+    );
+    conn.execute_batch(sqlite::NAV_POINT_DDL)
+        .expect("the generation-20 DDL re-runs");
+    assert!(dump(&conn, "runtime_nav_point").is_empty());
+
+    let insert = |adjusted: i64, valuation: Option<&str>, reason: Option<&str>| {
+        conn.execute(
+            "INSERT INTO runtime_nav_point (account_id, market, session_date, closed_at_ns, recorded_at_ns, currency, scale, account_revision, book_at_cost_raw, flow_raw, cumulative_flow_raw, flow_adjusted_raw, flow_basis, valuation_nav, valuation_reason) VALUES ('KR-1', 'KR', '2026-10-08', 100, 200, 'KRW', 0, 3, 20000000, 0, 0, ?1, 'OPENING_IMMUTABLE', ?2, ?3)",
+            rusqlite::params![adjusted, valuation, reason],
+        )
+    };
+    assert!(
+        insert(19_999_999, Some("20000000"), None).is_err(),
+        "adjusted = book − flows"
+    );
+    assert!(
+        insert(20_000_000, None, None).is_err(),
+        "a point without a valuation says why"
+    );
+    insert(20_000_000, None, Some("1 lot(s) without a mark")).expect("a point is recorded");
+    assert!(
+        conn.execute("UPDATE runtime_nav_point SET book_at_cost_raw = 1", [])
+            .is_err(),
+        "a point is never rewritten"
+    );
+    assert!(
+        conn.execute("DELETE FROM runtime_nav_point", []).is_err(),
         "nor deleted"
     );
 }

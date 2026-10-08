@@ -812,6 +812,13 @@ pub const RUNTIME_MIGRATIONS: &[Migration] = &[
         to: 19,
         steps: &[super::MANAGE_HOLD_DDL],
     },
+    // Additive: the NAV history starts empty — no point is invented for a
+    // session closed before the generation; the display pass records the next.
+    Migration {
+        from: 19,
+        to: 20,
+        steps: &[super::NAV_POINT_DDL],
+    },
 ];
 
 /// `execution.sqlite` generation 1 → 8.

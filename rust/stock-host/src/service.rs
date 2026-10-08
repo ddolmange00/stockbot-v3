@@ -783,6 +783,22 @@ impl HostService {
         self.storage_result(result)
     }
 
+    /// Records one NAV point (`runtime_nav_point`, generation 20), runtime
+    /// writer only; `true` when a row was written, `false` for the identical
+    /// point already on record (`composition::nav_history`).
+    pub fn record_nav_point(
+        &mut self,
+        point: &crate::composition::nav_history::NavPoint,
+    ) -> Result<bool> {
+        let result = self.durable.record_nav_point(point);
+        self.storage_result(result)
+    }
+
+    /// The account's latest NAV point: its session date and cumulative flow.
+    pub fn latest_nav_point(&self, account_id: &str) -> Result<Option<(String, i64)>> {
+        self.durable.latest_nav_point(account_id)
+    }
+
     /// Restates this runtime's `runtime_heartbeat` row with the service's
     /// lifecycle state as its phase and the runner's execution mode.
     pub fn write_runtime_heartbeat(

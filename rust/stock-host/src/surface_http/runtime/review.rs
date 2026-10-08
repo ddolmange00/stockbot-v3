@@ -50,6 +50,8 @@ pub const RUNTIME_REVIEW: &str = "ui.runtime_review.v1";
 
 /// Decision runs (one per account session) a model carries, newest first.
 pub const SESSION_CAP: usize = 250;
+/// Session-close NAV points the portfolio's P2 carries, the newest ones.
+pub const NAV_CAP: usize = 1_000;
 /// Closed trades the review carries, newest first.
 pub const CLOSED_CAP: usize = 200;
 /// Instruments the attribution table carries.
@@ -74,14 +76,15 @@ fn legacy(route: &str) -> String {
 }
 
 /// `(zone, field, reason)`: the reason says why, never what (the field is
-/// what, and the desk words it).
-fn portfolio_gaps() -> Vec<Value> {
+/// what, and the desk words it). The P2 equity curve's gap stands only while
+/// the account has no session-close NAV point (`nav_history`).
+fn portfolio_gaps(nav_points: bool) -> Vec<Value> {
+    let curve = (!nav_points).then_some((
+        "P2",
+        "equity_curve",
+        "세션 마감 NAV 점 없음 — 곡선은 세션 봉인 장부(원가·실현 기준)",
+    ));
     let fixed = [
-        (
-            "P2",
-            "equity_curve",
-            "평가 NAV 이력 없음 — 러너는 현재 평가만 게시, 곡선은 세션 봉인 장부(원가·실현 기준)",
-        ),
         (
             "P3",
             "sleeve_targets",
@@ -104,8 +107,9 @@ fn portfolio_gaps() -> Vec<Value> {
         ("P5", "transition_triggers", "/api/regime_plan"),
         ("P5", "pre_event_positioning", "/api/regime_plan"),
     ];
-    fixed
+    curve
         .into_iter()
+        .chain(fixed)
         .map(|(zone, field, reason)| gap(zone, field, reason))
         .chain(
             legacy_items
@@ -857,6 +861,185 @@ fn drawdown_json(curve: &[CurvePoint]) -> Value {
     }
 }
 
+/// A decimal string as money (`"-12.3400"` → raw −123400 at scale 4): exact,
+/// or `None` for anything else.
+fn money_of(text: &str) -> Option<stock_domain::numeric::Money> {
+    let (negative, digits) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text),
+    };
+    let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
+    if whole.is_empty()
+        || !whole
+            .bytes()
+            .chain(fraction.bytes())
+            .all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let scale = u8::try_from(fraction.len()).ok()?;
+    let raw: i64 = format!("{whole}{fraction}").parse().ok()?;
+    stock_domain::numeric::Money::new(if negative { -raw } else { raw }, scale).ok()
+}
+
+/// One drawdown of the NAV history: `basis`, over `sessions` (oldest first)
+/// and their `values` — `Err(reason)` when the series cannot be measured.
+fn nav_drawdown_json(
+    basis: &str,
+    sessions: &[String],
+    values: Result<Vec<stock_domain::numeric::Money>, String>,
+) -> Value {
+    let empty = |reason: String| {
+        json!({
+            "basis": basis, "points": sessions.len(), "max_drawdown": null,
+            "max_drawdown_bp": null, "peak_session": null, "trough_session": null,
+            "rule": performance::PERFORMANCE_RULE_ID, "blank_reason": reason,
+        })
+    };
+    let values = match values {
+        Ok(values) => values,
+        Err(reason) => return empty(reason),
+    };
+    match performance::max_drawdown(&values) {
+        Ok(None) => empty("세션 마감 NAV 점 없음 — 표본 0 은 낙폭을 내지 않음".to_string()),
+        Ok(Some(d)) => json!({
+            "basis": basis,
+            "points": d.points,
+            "max_drawdown": amount(d.max_drawdown),
+            "max_drawdown_bp": d.max_drawdown_bp,
+            "peak_session": sessions[d.peak_index],
+            "trough_session": sessions[d.trough_index],
+            "rule": performance::PERFORMANCE_RULE_ID,
+            "blank_reason": null,
+        }),
+        Err(error) => empty(format!("낙폭 계산 실패 — {error}")),
+    }
+}
+
+/// P2's `nav_history` (`runtime_nav_point`, generation 20 — `nav_history.rs`):
+/// the account's session-close points, oldest first (the newest
+/// [`NAV_CAP`]), the drawdown of the flow-adjusted book at cost and, when
+/// every point was valued, of the flow-adjusted valuation NAV. A session the
+/// runner did not see between its close and the next open has no point: not
+/// recorded, its book not unknown — `sealed` sessions' books are in
+/// `sessions`. Also whether any point exists.
+fn nav_history_block(
+    conn: &Connection,
+    account_id: &str,
+    sealed: u64,
+) -> rusqlite::Result<(Value, bool)> {
+    let total: i64 = conn.query_row(
+        "SELECT count(*) FROM runtime_nav_point WHERE account_id = ?1",
+        params![account_id],
+        |r| r.get(0),
+    )?;
+    let mut statement = conn.prepare(
+        "SELECT session_date, closed_at_ns, recorded_at_ns, scale, book_at_cost_raw, flow_raw, \
+         cumulative_flow_raw, flow_adjusted_raw, flow_basis, valuation_nav, valuation_reason \
+         FROM runtime_nav_point WHERE account_id = ?1 ORDER BY session_date DESC LIMIT ?2",
+    )?;
+    let cap = i64::try_from(NAV_CAP).unwrap_or(i64::MAX);
+    #[allow(clippy::type_complexity)]
+    let mut rows: Vec<(
+        String,
+        i64,
+        i64,
+        u8,
+        i64,
+        i64,
+        i64,
+        i64,
+        String,
+        Option<String>,
+        Option<String>,
+    )> = statement
+        .query_map(params![account_id, cap], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+                r.get(8)?,
+                r.get(9)?,
+                r.get(10)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    rows.reverse();
+    let text = |raw: i64, scale: u8| decimal128(i128::from(raw), scale);
+    let points: Vec<Value> = rows
+        .iter()
+        .map(|row| {
+            json!({
+                "session_date": row.0,
+                "closed_at": at_ns(row.1),
+                "recorded_at": at_ns(row.2),
+                "book_at_cost": text(row.4, row.3),
+                "flow": text(row.5, row.3),
+                "cumulative_flow": text(row.6, row.3),
+                "flow_adjusted": text(row.7, row.3),
+                "flow_basis": row.8,
+                "valuation_nav": row.9,
+                "valuation_blank_reason": row.10,
+            })
+        })
+        .collect();
+    let sessions: Vec<String> = rows.iter().map(|row| row.0.clone()).collect();
+    let book = rows
+        .iter()
+        .map(|row| {
+            stock_domain::numeric::Money::new(row.7, row.3)
+                .map_err(|error| format!("장부 금액을 읽지 못함 — {error}"))
+        })
+        .collect::<Result<Vec<_>, _>>();
+    let valued = rows
+        .iter()
+        .map(|row| {
+            let nav = row.9.as_deref().ok_or_else(|| {
+                format!(
+                    "{} 의 평가 NAV 없음 — {}",
+                    row.0,
+                    row.10.as_deref().unwrap_or("사유 없음")
+                )
+            })?;
+            let nav = money_of(nav).ok_or_else(|| format!("{} 의 평가 NAV 를 읽지 못함", row.0))?;
+            let flows = stock_domain::numeric::Money::new(row.6, row.3)
+                .map_err(|error| format!("{} 의 누적 입출금을 읽지 못함 — {error}", row.0))?;
+            let scale = nav.scale().max(flows.scale());
+            let at = |m: stock_domain::numeric::Money| {
+                i64::try_from(i128::from(m.raw()) * 10_i128.pow(u32::from(scale - m.scale()))).ok()
+            };
+            let adjusted = at(nav)
+                .zip(at(flows))
+                .and_then(|(nav, flows)| nav.checked_sub(flows))
+                .ok_or_else(|| format!("{} 의 평가 NAV 가 정수 범위를 넘음", row.0))?;
+            stock_domain::numeric::Money::new(adjusted, scale)
+                .map_err(|error| format!("{} 의 평가 NAV 를 읽지 못함 — {error}", row.0))
+        })
+        .collect::<Result<Vec<_>, _>>();
+    let has_points = !rows.is_empty();
+    Ok((
+        json!({
+            "basis": "SESSION_CLOSE",
+            "rule": crate::composition::nav_history::NAV_POINT_RULE_ID,
+            "points": points,
+            "total_count": total,
+            "truncated": usize::try_from(total).unwrap_or(usize::MAX) > NAV_CAP,
+            "drawdown": nav_drawdown_json("FLOW_ADJUSTED_BOOK_AT_COST", &sessions, book),
+            "valuation_drawdown": nav_drawdown_json("FLOW_ADJUSTED_VALUATION_NAV", &sessions, valued),
+            "not_recorded_rule": "세션 마감부터 다음 개장 사이에 러너가 돌지 않은 세션은 점이 없다 — 기록 안 됨이지 장부 모름이 아니다(그 세션의 봉인 장부는 sessions 에 있다)",
+            "blank_reason": (!has_points).then(|| format!(
+                "세션 마감 NAV 점 없음 — 러너가 세션 마감부터 다음 개장 사이에 돌 때 기록한다(봉인 세션 {sealed}개의 장부는 sessions 에 있다)"
+            )),
+        }),
+        has_points,
+    ))
+}
+
 fn amount(value: Amount) -> String {
     decimal128(value.raw, value.scale)
 }
@@ -958,7 +1141,7 @@ pub fn portfolio_for(
                     "market": market, "account": null, "account_blank_reason": reason,
                     "allocation": null, "holdings": null, "sessions": null, "attribution": null,
                     "valuation": null, "risk_budget": null,
-                    "gaps": portfolio_gaps(), "row_defects": [],
+                    "gaps": portfolio_gaps(false), "row_defects": [],
                     "blank_reason": reason,
                 }),
                 opened.files,
@@ -1040,8 +1223,11 @@ pub fn portfolio_for(
         .collect();
     let risk_budget = super::truth::risk_budget_json(account, &positions);
 
-    // P2: the sealed sessions.
+    // P2: the sealed sessions, and the session-close NAV history.
     let sessions = sessions_block(&tx, &account.account_id, &mut defects)?;
+    let sealed = sessions["sealed_in_rows"].as_u64().unwrap_or(0);
+    let (nav_history, nav_points) =
+        nav_history_block(&tx, &account.account_id, sealed).map_err(sql_refused)?;
 
     // P6: realized P&L and fees per instrument from the replayed ledger.
     let (lots, failed) = ledger(&tx, &account.account_id, &mut defects).map_err(sql_refused)?;
@@ -1058,8 +1244,9 @@ pub fn portfolio_for(
             "risk_budget": risk_budget,
             "valuation": shown.account(&account.account_id),
             "sessions": sessions,
+            "nav_history": nav_history,
             "attribution": attribution,
-            "gaps": portfolio_gaps(),
+            "gaps": portfolio_gaps(nav_points),
             "row_defects": defects_json(&defects),
             "blank_reason": null,
         }),

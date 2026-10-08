@@ -877,11 +877,11 @@ fn the_lifecycle_tables_are_part_of_the_runtime_file_and_reopen_unchanged() {
     // counterfactual arm ledger, generation 15 the candidate tags and
     // generation 17 the runner's display facts and the candidate
     // supersessions, generation 18 the research attempts, generation 19 the
-    // management holds; the lifecycle DDL is still applied whole, in place,
-    // right before them.
+    // management holds, generation 20 the NAV history; the lifecycle DDL is
+    // still applied whole, in place, right before them.
     assert!(
         sqlite::RUNTIME_DDL.ends_with(&format!(
-            "{}{}{}{}{}{}{}{}{}{}{}",
+            "{}{}{}{}{}{}{}{}{}{}{}{}",
             sqlite::LIFECYCLE_DDL,
             sqlite::VALUATION_DDL,
             sqlite::IPC_RETENTION_DDL,
@@ -892,14 +892,15 @@ fn the_lifecycle_tables_are_part_of_the_runtime_file_and_reopen_unchanged() {
             sqlite::RUNNER_FACTS_DDL,
             sqlite::CANDIDATE_SUPERSESSION_DDL,
             sqlite::RESEARCH_ATTEMPT_DDL,
-            sqlite::MANAGE_HOLD_DDL
+            sqlite::MANAGE_HOLD_DDL,
+            sqlite::NAV_POINT_DDL
         )),
         "the lifecycle DDL is followed only by the generation-10 valuation, \
          generation-11 IPC retention, generation-12 truth checkpoint, \
          generation-13 receipt retention, generation-14 counterfactual, \
          generation-15 candidate tag and generation-17 runner fact and \
          candidate supersession, generation-18 research attempt and \
-         generation-19 management hold DDL"
+         generation-19 management hold and generation-20 NAV point DDL"
     );
     let scratch = Scratch::new("schema");
     let objects = |writer: &WriterConnection| -> Vec<(String, String)> {

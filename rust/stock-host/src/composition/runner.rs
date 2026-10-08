@@ -3946,6 +3946,54 @@ impl Runner {
         Ok(snapshot)
     }
 
+    /// The NAV points due at `now` (`nav_history.rs`): per account, its
+    /// market's latest session close while the next session has not opened,
+    /// unless a point of that session (or a later one) is on record — the
+    /// book at cost from the capital ledger, valued by `valuation`'s account
+    /// row. Read by no decision.
+    ///
+    /// # Errors
+    ///
+    /// A host read that fails, or a calendar or ledger a point cannot be
+    /// built from.
+    pub fn nav_points(
+        &self,
+        host: &HostService,
+        now: Time,
+        valuation: &ValuationSnapshot,
+    ) -> Result<Vec<super::nav_history::NavPoint>> {
+        let mut points = Vec::new();
+        for account in &self.accounts {
+            let calendar = self.composition.boot.calendar(account.key.market());
+            let Some((session, closed_at_ns)) =
+                super::nav_history::session_close_due(calendar, now.unix_ns)
+                    .map_err(HostError::Composition)?
+            else {
+                continue;
+            };
+            let previous = host.latest_nav_point(account.key.account_id())?;
+            if previous
+                .as_ref()
+                .is_some_and(|(date, _)| date.as_str() >= session.to_string().as_str())
+            {
+                continue;
+            }
+            let view = host.capital_view(&account.key, now)?;
+            points.push(
+                super::nav_history::nav_point(
+                    &view,
+                    session,
+                    closed_at_ns,
+                    now.unix_ns,
+                    previous.map_or(0, |(_, cumulative)| cumulative),
+                    valuation,
+                )
+                .map_err(HostError::Composition)?,
+            );
+        }
+        Ok(points)
+    }
+
     /// One pass of the No-Trade forward-outcome generator (`valuation.rs`
     /// [`label_forward`]) over the records the host lists as followable and
     /// unlabelled, on the completed daily bars the bar store holds. Reads only.
