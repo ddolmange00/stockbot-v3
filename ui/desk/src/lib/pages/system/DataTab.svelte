@@ -30,6 +30,7 @@
 
   /** 종목 마스터 일일 갱신(DAT-30) — 결과·종류·근거 코드의 화면 말. 판정은 작업의 결과와 관문뿐(화면은 만들지 않음). */
   const SM_RESULT: Record<string, string> = { DRY_RUN: '시험 실행(반영 안 함)', APPLIED: '반영', NO_CHANGE: '변경 없음', GATE_HOLD: '관문 보류' };
+  const SM_EVENTS_TIP = '원장 사건 = 원장에 쓰인 사건 수 — 신규 상장 1건 = 상장 창 + 종류 표시 2개 · 상장 폐지 1건 = 1개 · 티커 변경·거래소 이동 1건 = 2개';
   const SM_KIND: Record<string, string> = { DELISTED: '상장 폐지', LISTED: '신규 상장', RENAMED: '티커 변경', VENUE_MOVED: '거래소 이동' };
   const SM_BASIS: Record<string, string> = {
     FILING: '공시',
@@ -355,7 +356,7 @@
               <span class="tnum">{r.date}</span>
               <b class:warn={r.result === 'GATE_HOLD'}>{SM_RESULT[r.result]}</b>
               <span class="tnum">{r.generation !== null ? `세대 ${r.generation_before ?? '—'} → ${r.generation}` : '세대 그대로'}</span>
-              <span class="tnum">변경 {r.counts.events ?? r.items.length}건{#if Object.keys(SM_KIND).some((k) => r.counts[k])} ({Object.entries(SM_KIND).filter(([k]) => r.counts[k]).map(([k, w]) => `${w} ${r.counts[k]}`).join(' · ')}){/if}</span>
+              <span class="tnum">변경 {r.items.length}건{#if Object.keys(SM_KIND).some((k) => r.counts[k])} ({Object.entries(SM_KIND).filter(([k]) => r.counts[k]).map(([k, w]) => `${w} ${r.counts[k]}`).join(' · ')}){/if}{#if r.counts.events !== undefined} · <span use:tip={SM_EVENTS_TIP}>원장 사건 {r.counts.events}개</span>{/if}</span>
             </p>
             {#if failed.length}
               <ul class="rows">{#each failed as g (g.id)}<li class="warn">관문 {g.id} {g.name} — {g.detail ?? '세부 없음'}</li>{/each}</ul>
@@ -392,7 +393,7 @@
             <p class="blank">{sm.latest?.blank_reason ?? sm.blank_reason ?? '보고서 없음'}</p>
           {/if}
           {#if sm.recent.length > 1}
-            <p class="dim tnum">최근 {sm.recent.length}일 — {sm.recent.map((x) => `${x.date.slice(5)} ${SM_RESULT[x.result]}${x.events ? ` ${x.events}건` : ''}`).join(' · ')}</p>
+            <p class="dim tnum">최근 {sm.recent.length}일 — {sm.recent.map((x) => `${x.date.slice(5)} ${SM_RESULT[x.result]}${x.events ? ` 원장 사건 ${x.events}개` : ''}`).join(' · ')}</p>
           {/if}
         {/if}
       </Section>
