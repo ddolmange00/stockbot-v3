@@ -1435,8 +1435,8 @@ fn the_rotation_is_published_against_its_parent_and_ignores_what_was_not_yet_kno
 /// The KRX boards of the rotation lake's sessions in the analysis lake
 /// (`instrument_reference`, source `krx_openapi_daily`, through the job's own
 /// ingest): the ELEC members with a cap that changes by session, 042700 with
-/// none, and `skip` sessions without a board.
-fn commit_krx_caps(root: &Path, skip: &[NaiveDate]) {
+/// none, and `skip` sessions without a board, all received at `received_ns`.
+fn commit_krx_caps(root: &Path, skip: &[NaiveDate], received_ns: i64) {
     use stock_analysis::staging::ReferenceRow;
     use stock_lake::analysis_schema::{REFERENCE_NUMBER_COLUMNS, REFERENCE_TEXT_COLUMNS};
 
@@ -1470,8 +1470,8 @@ fn commit_krx_caps(root: &Path, skip: &[NaiveDate]) {
                 shares_basis: None,
                 shares_as_of: None,
                 equity_as_of: None,
-                available_at_ns: Some(NOW_US * 1_000 - 1),
-                ingested_at_ns: NOW_US * 1_000 - 1,
+                available_at_ns: Some(received_ns),
+                ingested_at_ns: received_ns,
                 quality: "HEALTHY".to_string(),
                 revision: 0,
             });
@@ -1490,11 +1490,16 @@ fn kr_group_levels_take_the_cap_of_each_session_once_the_boards_cover_the_axis()
     let fixed = Repo::with_bars("rotation-fixed", |root| commit_rotation_bars(root, false));
     let pit = Repo::with_bars("rotation-pit", |root| {
         commit_rotation_bars(root, false);
-        commit_krx_caps(root, &[]);
+        commit_krx_caps(root, &[], NOW_US * 1_000 - 1);
     });
     let gap = Repo::with_bars("rotation-gap", |root| {
         commit_rotation_bars(root, false);
-        commit_krx_caps(root, &[weekdays(LONG_SESSIONS)[200]]);
+        commit_krx_caps(root, &[weekdays(LONG_SESSIONS)[200]], NOW_US * 1_000 - 1);
+    });
+    // Every board there, but received after the computing instant (a backfill run later).
+    let late = Repo::with_bars("rotation-late-caps", |root| {
+        commit_rotation_bars(root, false);
+        commit_krx_caps(root, &[], LATER_NS);
     });
     let before = rotation_of(&fixed, "FIELD:KR:ELEC", None);
     let after = rotation_of(&pit, "FIELD:KR:ELEC", None);
@@ -1502,7 +1507,9 @@ fn kr_group_levels_take_the_cap_of_each_session_once_the_boards_cover_the_axis()
     assert_eq!(before["weight_basis"]["rule"], "FIXED_ASOF_CAP");
     assert_eq!(after["weight_basis"]["rule"], "PIT_CAP");
     assert_eq!(after["weight_basis"]["availability"], "RECEIPT");
-    assert_eq!(after["weight_basis"]["scan_input"], false);
+    // A board's cap is the official value of its date: known at decision time in live use (97).
+    assert_eq!(after["weight_basis"]["scan_input"], true);
+    assert_eq!(before["weight_basis"]["scan_input"], false);
     assert!(after["rule"].as_str().unwrap().contains("PIT_CAP"));
     assert!(!after["rule"].as_str().unwrap().contains("FIXED_ASOF_CAP"));
     // The field's level moved with its members' caps of each session.
@@ -1512,6 +1519,13 @@ fn kr_group_levels_take_the_cap_of_each_session_once_the_boards_cover_the_axis()
     assert_eq!(holed["weight_basis"]["rule"], "FIXED_ASOF_CAP");
     assert_eq!(holed["weight_basis"]["pit_source"]["missing_sessions"], 1);
     assert_eq!(holed["parent_level"], before["parent_level"]);
+    // An as-of read before the caps were received keeps the current caps, with the reason.
+    let replay = rotation_of(&late, "FIELD:KR:ELEC", None);
+    assert_eq!(replay["weight_basis"]["rule"], "FIXED_ASOF_CAP");
+    assert_eq!(replay["weight_basis"]["scan_input"], false);
+    assert_eq!(replay["weight_basis"]["pit_source"]["status"], "NOT_YET_AVAILABLE");
+    assert_eq!(replay["weight_basis"]["pit_source"]["blank_reason"], "PIT 시총이 그 시점에 아직 없었다");
+    assert_eq!(replay["parent_level"], before["parent_level"]);
     // The US never takes the KR boards.
     let names = names(pit.root());
     let mut atlas = Atlas::new(pit.root());

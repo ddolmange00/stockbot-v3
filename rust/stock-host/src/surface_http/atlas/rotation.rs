@@ -443,7 +443,13 @@ pub fn rotation(
     let closes = |m: usize| closes_on_axis(rows_of(&graph.nodes[m].code), &axis, now_ns);
     // KR weighs each step by that session's KRX cap when a board covers every session of the axis.
     let caps = index.caps_kr.as_ref();
-    let basis = if market == "KR" && caps.covers(&axis) {
+    // As of the tree's instant: a cap received later (a backfill run after it) is not known yet.
+    let coverage = if market == "KR" {
+        caps.covers(&axis, now_ns)
+    } else {
+        Err(super::caps::Uncovered::Missing(axis.len()))
+    };
+    let basis = if coverage.is_ok() {
         CapBasis::Pit
     } else {
         CapBasis::Fixed
@@ -455,7 +461,7 @@ pub fn rotation(
                 let node = &graph.nodes[m];
                 let weights = match basis {
                     CapBasis::Fixed => vec![Some(node.cap? as f64); len],
-                    CapBasis::Pit => axis.iter().map(|&d| caps.on(&node.code, d)).collect(),
+                    CapBasis::Pit => axis.iter().map(|&d| caps.on(&node.code, d, now_ns)).collect(),
                 };
                 Some((weights, closes(m)))
             })
@@ -746,13 +752,13 @@ pub fn rotation(
             "rule": "PIT_CAP",
             "use": "PIT",
             "availability": "RECEIPT",
-            "scan_input": false,
-            "note": "세션마다 그날 KRX 보드 시가총액으로 가중(분석 lake instrument_reference) — 값은 그 보드 날의 것이고 available_at 은 받은 시각(소급분은 소급 수집 시각). 검색·예측 입력으로 쓸지는 아직 정하지 않음",
+            "scan_input": true,
+            "note": "세션마다 그날 KRX 보드 시가총액으로 가중(분석 lake instrument_reference) — 각 보드 시총은 그날의 공식 값이라 결정 시각 T 에 T 이하 날짜의 시총은 실제로 알려져 있다. 단 lake 의 available_at 은 받은 시각(소급분 = 소급 수집 시각)이라 과거 t 시점 읽기는 available_at ≤ t 만 쓴다 — 소급 수집 전 시점의 재생은 이 시총을 보지 못하고 FIXED_ASOF_CAP 으로 돌아간다(조용히 쓰지 않는다)",
             "pit_source": {
                 "dataset": "analysis/instrument_reference",
                 "source_id": super::caps::KRX_DAILY,
                 "status": "IN_USE",
-                "first_date": caps.days.first().copied().map(date_text),
+                "first_date": caps.first_day().map(date_text),
             },
         }),
         CapBasis::Fixed => json!({
@@ -765,9 +771,15 @@ pub fn rotation(
             "pit_source": {
                 "dataset": "analysis/instrument_reference",
                 "source_id": if market == "KR" { "krx_openapi_daily" } else { "nasdaq_screener" },
-                "status": "INSUFFICIENT_HISTORY",
-                "first_date": if market == "KR" { caps.days.first().copied().map(date_text) } else { None },
-                "missing_sessions": if market == "KR" { Some(axis.iter().filter(|d| !caps.days.contains(d)).count()) } else { None },
+                "status": if matches!(coverage, Err(super::caps::Uncovered::NotYetAvailable(_))) { "NOT_YET_AVAILABLE" } else { "INSUFFICIENT_HISTORY" },
+                "first_date": if market == "KR" { caps.first_day().map(date_text) } else { None },
+                "missing_sessions": match coverage { Err(super::caps::Uncovered::Missing(n)) if market == "KR" => Some(n), _ => None },
+                "not_yet_available_sessions": match coverage { Err(super::caps::Uncovered::NotYetAvailable(n)) => Some(n), _ => None },
+                "blank_reason": match coverage {
+                    Err(super::caps::Uncovered::NotYetAvailable(_)) => Some("PIT 시총이 그 시점에 아직 없었다".to_string()),
+                    Err(super::caps::Uncovered::Missing(n)) if market == "KR" => Some(format!("축의 {n}세션에 KRX 보드 시총이 없음")),
+                    _ => None,
+                },
                 "note": "일별 시총이 축의 모든 세션을 덮지 못함 — 덮을 때(국장 = KRX 보드 소급 채움 뒤) PIT_CAP 으로 바꾼다. 한 계열 안에서 기준을 섞지 않는다",
             },
         }),

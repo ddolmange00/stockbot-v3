@@ -1123,8 +1123,9 @@ impl Atlas {
         let links_changed = self.links.poll(&root, sources::parse_links);
         let lake_changed = self.lake.refresh(now_us);
         let supply_changed = self.supply.poll(now_us);
-        // Request-time only (the rotation): a new set is picked up by the next index, no model republishes.
-        self.caps.poll(now_us);
+        // Read by the rotation as of the tree's instant: a new set rebuilds the tree so that instant
+        // is not older than the caps just received (no published model reads the caps).
+        let caps_changed = self.caps.poll(now_us);
         let logos_changed = self.logos.refresh(now_us);
         let analysis_due = self
             .analysis_poll_us
@@ -1184,8 +1185,13 @@ impl Atlas {
             .tree
             .pending_pit_ns
             .is_some_and(|pending| pending <= now_ns);
-        let tree_changed =
-            first || kr_changed || us_changed || lake_changed || declared_changed || pit_passed;
+        let tree_changed = first
+            || kr_changed
+            || us_changed
+            || lake_changed
+            || declared_changed
+            || pit_passed
+            || caps_changed;
         let tree = if tree_changed {
             Arc::new(Tree::build(&tree::Inputs {
                 kr: &kr,
