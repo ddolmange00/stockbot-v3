@@ -1537,6 +1537,8 @@ export interface GraphRow {
   r: number;
   w_field_bp: number | null;
   w_sector_bp: number | null;
+  /** 분야 안 비중 bp(§21.3 I — 모든 단계 같은 이름). 이전 서버는 `w_field_bp`. */
+  share_of_parent_bp: number | null;
   ret: Pair<number | null>;
   vs_field: Pair<number | null>;
   vs_sector: Pair<number | null>;
@@ -1573,7 +1575,17 @@ export interface GraphSector {
   fields: number;
   count: number;
   mcap_sum: number | null;
+  /** 시장 안 비중 bp(§21.3 I) · 없는 사유 · 비중을 낸 분야 수/분야 수. 이전 서버는 null. */
+  share_of_parent_bp: number | null;
+  share_blank_reason: string | null;
+  share_coverage: ShareCoverage | null;
   rs: GraphGroupRs[];
+}
+
+/** 부모 안 비중의 분모 범위 — 시총을 아는 구성원 / 구성원. */
+export interface ShareCoverage {
+  known: number;
+  count: number;
 }
 
 export interface GraphCluster {
@@ -1594,6 +1606,10 @@ export interface GraphField {
   r: number;
   count: number;
   mcap_sum: number | null;
+  /** 섹터(이 시장 부분) 안 비중 bp(§21.3 I) · 없는 사유 · 시총을 아는 구성 종목/구성 종목. 이전 서버는 null. */
+  share_of_parent_bp: number | null;
+  share_blank_reason: string | null;
+  share_coverage: ShareCoverage | null;
   leaders: number;
   rs: GraphGroupRs[];
 }
@@ -1640,6 +1656,8 @@ export interface SectorGraphData {
   taxonomy_review: string | null;
   counts: { instruments: number; in_fields: number; unassigned: number; fields: number; clusters: number };
   sectors: GraphSector[];
+  /** 섹터 비중의 분모 범위(시장 안) — 이전 서버는 null(그때 섹터·분야 비중은 계약 공백). */
+  share_coverage: ShareCoverage | null;
   clusters: GraphCluster[];
   fields: GraphField[];
   rows: GraphRow[];
@@ -1681,6 +1699,26 @@ function parseGraphGroupRs(v: unknown, p: string): GraphGroupRs {
   };
 }
 
+function parseCoverage(v: unknown, p: string): ShareCoverage | null {
+  if (v === null) return null;
+  const c = obj(v, p);
+  const known = count(has(c, 'known', p), `${p}.known`);
+  const total = count(has(c, 'count', p), `${p}.count`);
+  if (known > total) fail(`${p}.known`, `≤ ${total}`, known);
+  return { known, count: total };
+}
+
+/** 부모 안 비중 세 칸(§21.3 I) — 없으면(이전 서버) null. */
+function parseShare(o: Parameters<typeof opt>[0], p: string): { share_of_parent_bp: number | null; share_blank_reason: string | null; share_coverage: ShareCoverage | null } {
+  const bp = intOrNull(opt(o, 'share_of_parent_bp'), `${p}.share_of_parent_bp`);
+  if (bp !== null && (bp < 0 || bp > 10_000)) fail(`${p}.share_of_parent_bp`, '0..10000', bp);
+  return {
+    share_of_parent_bp: bp,
+    share_blank_reason: strOrNull(opt(o, 'share_blank_reason'), `${p}.share_blank_reason`),
+    share_coverage: parseCoverage(opt(o, 'share_coverage'), `${p}.share_coverage`),
+  };
+}
+
 /** 창 순서 배열(`row_windows` 길이) → 칸마다 해석. */
 function perWindow<T>(v: unknown, p: string, n: number, parse: (x: unknown, q: string) => T): T[] {
   const a = arr(v, p);
@@ -1704,6 +1742,7 @@ function parseSectorGraphData(raw: unknown, p: string): SectorGraphData {
   const at20 = rowWindows.indexOf(20);
   const at60 = rowWindows.indexOf(60);
   const at5 = rowWindows.indexOf(5);
+  const shareCol = columns.indexOf('share_of_parent_bp');
   const fields = list(has(o, 'fields', p), `${p}.fields`, (v, q): GraphField => {
     const f = obj(v, q);
     return {
@@ -1717,6 +1756,7 @@ function parseSectorGraphData(raw: unknown, p: string): SectorGraphData {
       r: int(has(f, 'r', q), `${q}.r`),
       count: count(has(f, 'count', q), `${q}.count`),
       mcap_sum: numOrNull(has(f, 'mcap_sum', q), `${q}.mcap_sum`),
+      ...parseShare(f, q),
       leaders: count(has(f, 'leaders', q), `${q}.leaders`),
       rs: list(has(f, 'rs', q), `${q}.rs`, parseGraphGroupRs),
     };
@@ -1757,6 +1797,7 @@ function parseSectorGraphData(raw: unknown, p: string): SectorGraphData {
       r: int(r[C.r], `${q}[${C.r}]`),
       w_field_bp: n(C.w_field_bp),
       w_sector_bp: n(C.w_sector_bp),
+      share_of_parent_bp: shareCol < 0 ? n(C.w_field_bp) : n(shareCol),
       ret: [win('ret', at20), win('ret', at60)],
       vs_field: [win('vs_field', at20), win('vs_field', at60)],
       vs_sector: [win('vs_sector', at20), win('vs_sector', at60)],
@@ -1853,6 +1894,7 @@ function parseSectorGraphData(raw: unknown, p: string): SectorGraphData {
         fields: count(has(s, 'fields', q), `${q}.fields`),
         count: count(has(s, 'count', q), `${q}.count`),
         mcap_sum: numOrNull(has(s, 'mcap_sum', q), `${q}.mcap_sum`),
+        ...parseShare(s, q),
         rs: list(has(s, 'rs', q), `${q}.rs`, parseGraphGroupRs),
       };
     }),
@@ -1869,6 +1911,7 @@ function parseSectorGraphData(raw: unknown, p: string): SectorGraphData {
         }),
       };
     }),
+    share_coverage: parseCoverage(opt(o, 'share_coverage'), `${p}.share_coverage`),
     fields,
     rows,
     row_windows: rowWindows,

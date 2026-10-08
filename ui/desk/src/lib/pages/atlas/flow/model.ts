@@ -4,7 +4,8 @@
  * 원천 = `ui.sector_graph.v1`(시장마다 한 문서 — 섹터 12 · 분야 · 전 종목의 창별 수익률·부모 대비·비중·걸침).
  * 화면은 값을 **고르고 정렬할 뿐 계산하지 않는다**(§21.3 4f 판정): x = 긴 창 부모 대비 %p, y = 짧은 창 부모 대비 %p,
  * 수익 분해 = 서버 조각 나열(합계도 서버 값). 사분면은 두 값의 부호 정의일 뿐 점수·등급이 아니다.
- * 상대 추세·추세 변화 시계열(꼬리·재생·체류)·지수 시계열·섹터/분야 비중은 생산자 뒤(§21.3) — 여기서 만들지 않는다.
+ * 상대 추세·추세 변화 시계열(꼬리·재생·체류)·지수 시계열은 생산자 뒤(§21.3 A·C) — 여기서 만들지 않는다.
+ * 부모 안 비중(§21.3 I)은 단계마다 서버 `share_of_parent_bp` 그대로 — 이전 서버면 종목만(`w_field_bp`).
  * 5세션 창(§21.3 E)은 서버가 싣는 대로(종목 행 `w5`) — 이전 서버면 그 창이 없다.
  */
 import type { AtlasMarket, GraphEdge, GraphGroupRs, GraphRow, SectorGraphData } from '../../../data/atlas';
@@ -50,8 +51,10 @@ export interface FlowItem {
   windows: WindowValue[];
   /** 그림 크기 원천 = 시총(종목) · 시총 합(섹터·분야) — 서버 값, 단위 `mcap_unit`. */
   mcap: number | null;
-  /** 부모 안 비중 bp(서버) — 지금은 종목만(`w_field_bp`), 섹터·분야는 §21.3 I 생산자 뒤. */
+  /** 부모 안 비중 bp(서버 `share_of_parent_bp`). */
   shareBp: number | null;
+  /** 비중이 없는 사유(서버 문장) — 이전 서버는 null. */
+  shareBlank: string | null;
   /** 구성 종목 수(섹터·분야). */
   count: number | null;
   /** 섹터 ETF 편입으로 걸친 다른 선언 섹터 id(종목만). */
@@ -143,7 +146,8 @@ export function levelView(doc: SectorGraphData, path: FlowPath): LevelView {
         code: row.code,
         windows: ws.map((w) => rowWindow(doc, row, w)),
         mcap: row.mcap,
-        shareBp: row.w_field_bp,
+        shareBp: row.share_of_parent_bp,
+        shareBlank: null,
         count: null,
         spans: row.spans ?? [],
       });
@@ -173,7 +177,8 @@ export function levelView(doc: SectorGraphData, path: FlowPath): LevelView {
         code: null,
         windows: ws.map((w) => groupWindow(f.rs, w, 'vs_sector_pct')),
         mcap: f.mcap_sum,
-        shareBp: null,
+        shareBp: f.share_of_parent_bp,
+        shareBlank: f.share_blank_reason,
         count: f.count,
         spans: [],
       });
@@ -202,7 +207,8 @@ export function levelView(doc: SectorGraphData, path: FlowPath): LevelView {
       code: null,
       windows: ws.map((w) => groupWindow(s.rs, w, 'vs_market_pct')),
       mcap: s.mcap_sum,
-      shareBp: null,
+      shareBp: s.share_of_parent_bp,
+      shareBlank: s.share_blank_reason,
       count: s.count,
       spans: [],
     })),

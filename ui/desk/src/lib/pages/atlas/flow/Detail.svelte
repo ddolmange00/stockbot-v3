@@ -158,7 +158,7 @@
             {#if w.rank}<dt>{w.window}세션 부모 안 순위</dt><dd class="tnum">{w.rank.rank} / {w.rank.of}</dd>{/if}
           {/each}
           <dt>부모 안 비중</dt>
-          <dd>{#if item.shareBp !== null}<span class="tnum">{shareText(item.shareBp)}</span>{:else}<span class="dim">없음(§21.3 I)</span>{/if}</dd>
+          <dd>{#if item.shareBp !== null}<span class="tnum">{shareText(item.shareBp)}</span>{:else}<span class="dim">{item.shareBlank ?? '없음'}</span>{/if}</dd>
           <dt>사분면</dt><dd>{q ? `${quadrantWords(q, axes).name} — ${quadrantWords(q, axes).sub}` : '두 창 값이 다 있어야 정해진다'}</dd>
           {#if item.spans.length}<dt>섹터 ETF 로 걸친 섹터</dt><dd>{item.spans.map(sectorName).join(' · ')}</dd>{/if}
         </dl>

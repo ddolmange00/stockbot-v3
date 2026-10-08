@@ -334,7 +334,7 @@
             {/if}
             <ContractGap field="꼬리·지난 시점 재생·사분면 체류 일수" reason="부모 대비 상대 추세·추세 변화 일별 시계열 생산자 없음(plan/UI.md §21.3 A)" compact />
             {#if !windows.includes(5)}<ContractGap field="5세션 창" reason="서버 창이 20·60세션뿐(§21.3 E 이전 서버)" compact />{/if}
-            {#if view.level !== 'FIELD'}<ContractGap field="{view.parent.name} 안 비중 %" reason="섹터·분야 단계 share_of_parent_bp 생산자 없음(§21.3 I) — 원 넓이는 서버 시총 합" compact />{/if}
+            {#if view.level !== 'FIELD' && doc.share_coverage === null}<ContractGap field="{view.parent.name} 안 비중 %" reason="섹터·분야 단계 share_of_parent_bp 를 싣지 않는 이전 서버(§21.3 I) — 원 넓이는 서버 시총 합" compact />{/if}
             <p class="legend">
               <span><i class="up"></i>{win}세션 부모보다 더 오름</span><span><i class="down"></i>덜 오름</span><span>원 넓이 = 시총{view.level === 'FIELD' ? '' : ' 합'}</span>
               {#if view.level === 'FIELD'}<span>점선 고리 = 봇이 지금 다루는 종목(열린 후보·보유)</span><span>원 둘레 작은 점 = 섹터 ETF 로 걸친 다른 섹터 수</span>{/if}<span>▶ = 그림 범위 밖(값은 말풍선·순위에)</span>

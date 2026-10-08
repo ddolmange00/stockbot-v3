@@ -68,3 +68,30 @@ describe('그래프 행 창 — 이름·창 값으로 읽기(§21.3 E)', () => {
     expect(() => parseSectorGraph(no60)).toThrow(/row_windows/);
   });
 });
+
+describe('부모 안 비중(§21.3 I) — 단계마다 share_of_parent_bp', () => {
+  const raw = atlasEnvelope('atlasGraphKr') as unknown as { data: Record<string, unknown> & { sectors: Record<string, unknown>[]; fields: Record<string, unknown>[] } };
+
+  it('이전 서버는 섹터·분야 비중 null, 종목은 w_field_bp', () => {
+    const d = parseSectorGraph(raw).data;
+    expect(d.share_coverage).toBeNull();
+    expect(d.sectors.every((s) => s.share_of_parent_bp === null && s.share_coverage === null)).toBe(true);
+    expect(d.rows.every((r) => r.share_of_parent_bp === r.w_field_bp)).toBe(true);
+  });
+
+  it('서버 값은 그대로 읽고, 0..10000 밖이나 known > count 는 계약 오류', () => {
+    const ok = structuredClone(raw);
+    ok.data.share_coverage = { known: 1, count: 2 };
+    ok.data.sectors[0] = { ...ok.data.sectors[0], share_of_parent_bp: 10_000, share_blank_reason: null, share_coverage: { known: 2, count: 3 } };
+    ok.data.sectors[1] = { ...ok.data.sectors[1], share_of_parent_bp: null, share_blank_reason: '구성 분야 시총을 몰라 비중 없음(분모에서 뺌)', share_coverage: { known: 0, count: 1 } };
+    const d = parseSectorGraph(ok).data;
+    expect(d.share_coverage).toEqual({ known: 1, count: 2 });
+    expect([d.sectors[0].share_of_parent_bp, d.sectors[1].share_blank_reason]).toEqual([10_000, '구성 분야 시총을 몰라 비중 없음(분모에서 뺌)']);
+    const over = structuredClone(ok);
+    over.data.sectors[0].share_of_parent_bp = 10_001;
+    expect(() => parseSectorGraph(over)).toThrow(/share_of_parent_bp/);
+    const cover = structuredClone(ok);
+    cover.data.sectors[0].share_coverage = { known: 4, count: 3 };
+    expect(() => parseSectorGraph(cover)).toThrow(/share_coverage/);
+  });
+});

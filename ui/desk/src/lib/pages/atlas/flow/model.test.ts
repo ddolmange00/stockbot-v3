@@ -43,6 +43,7 @@ const row = (code: string, field: number, mcap: number | null, ret: [number | nu
   r: 1,
   w_field_bp: wField,
   w_sector_bp: null,
+  share_of_parent_bp: wField,
   ret,
   vs_field: vsField,
   vs_sector: [null, null] as [number | null, number | null],
@@ -74,15 +75,16 @@ const doc = {
   logos: { status: 'OK', count: 0, blank_reason: null, fallback: 'x' },
   taxonomy_review: null,
   counts: { instruments: 6, in_fields: 5, unassigned: 1, fields: 3, clusters: 2 },
+  share_coverage: null,
   sectors: [
-    { id: 'IT', name: '정보기술', cluster: 0, fields: 2, count: 4, mcap_sum: 1000, rs: [g(20, 6, 4.26, null, 1, 2), g(60, -3.46, 2.65, null, 1, 2)] },
-    { id: 'FIN', name: '금융', cluster: 1, fields: 1, count: 1, mcap_sum: 300, rs: [g(20, -1, -2.74, null, 2, 2), g(60, -8, -1.89, null, 2, 2)] },
+    { id: 'IT', name: '정보기술', cluster: 0, fields: 2, count: 4, mcap_sum: 1000, share_of_parent_bp: null, share_blank_reason: null, share_coverage: null, rs: [g(20, 6, 4.26, null, 1, 2), g(60, -3.46, 2.65, null, 1, 2)] },
+    { id: 'FIN', name: '금융', cluster: 1, fields: 1, count: 1, mcap_sum: 300, share_of_parent_bp: null, share_blank_reason: null, share_coverage: null, rs: [g(20, -1, -2.74, null, 2, 2), g(60, -8, -1.89, null, 2, 2)] },
   ],
   clusters: [],
   fields: [
-    { id: 'KR:ELEC', name: '전기·전자', sector: 'IT', sector_blank_reason: null, cluster: 0, x: 0, y: 0, r: 1, count: 3, mcap_sum: 900, leaders: 3, rs: [g(20, 6.36, 4.62, 0.36, 1, 2), g(60, -3.5, 2.61, -0.04, 2, 2)] },
-    { id: 'KR:SW', name: '소프트웨어', sector: 'IT', sector_blank_reason: null, cluster: 0, x: 0, y: 0, r: 1, count: 1, mcap_sum: 100, leaders: 1, rs: [g(20, null, null, null), g(60, 2, 8.11, 5.46, 1, 2)] },
-    { id: 'KR:BANK', name: '은행', sector: 'FIN', sector_blank_reason: null, cluster: 1, x: 0, y: 0, r: 1, count: 1, mcap_sum: 300, leaders: 1, rs: [g(20, -1, -2.74, 0, 1, 1), g(60, -8, -1.89, 0, 1, 1)] },
+    { id: 'KR:ELEC', name: '전기·전자', sector: 'IT', sector_blank_reason: null, cluster: 0, x: 0, y: 0, r: 1, count: 3, share_of_parent_bp: null, share_blank_reason: null, share_coverage: null, mcap_sum: 900, leaders: 3, rs: [g(20, 6.36, 4.62, 0.36, 1, 2), g(60, -3.5, 2.61, -0.04, 2, 2)] },
+    { id: 'KR:SW', name: '소프트웨어', sector: 'IT', sector_blank_reason: null, cluster: 0, x: 0, y: 0, r: 1, count: 1, share_of_parent_bp: null, share_blank_reason: null, share_coverage: null, mcap_sum: 100, leaders: 1, rs: [g(20, null, null, null), g(60, 2, 8.11, 5.46, 1, 2)] },
+    { id: 'KR:BANK', name: '은행', sector: 'FIN', sector_blank_reason: null, cluster: 1, x: 0, y: 0, r: 1, count: 1, share_of_parent_bp: null, share_blank_reason: null, share_coverage: null, mcap_sum: 300, leaders: 1, rs: [g(20, -1, -2.74, 0, 1, 1), g(60, -8, -1.89, 0, 1, 1)] },
   ],
   rows: [
     row('005930', 0, 600, [5.1, -3.2], [-1.3, 0.3], ['FIN'], 6667),
@@ -158,6 +160,21 @@ describe('흐름 지도 단계', () => {
     expect(at5(2)).toEqual({ window: 5, ret: null, vs: null, blank: '이 창 값 없음', rank: null });
     expect(rowVs(doc5.rows[0], 5, 'vs_sector')).toBe(0.1);
     expect(rowVs(doc5.rows[0], 60, 'vs_field')).toBe(0.3);
+  });
+
+  it('섹터·분야 비중은 서버 share_of_parent_bp 와 사유 그대로(§21.3 I), 이전 서버면 null', () => {
+    const withShares = {
+      ...doc,
+      share_coverage: { known: 2, count: 2 },
+      sectors: doc.sectors.map((s, i) => ({ ...s, share_of_parent_bp: i === 0 ? 7692 : 2308, share_blank_reason: null, share_coverage: { known: s.fields, count: s.fields } })),
+      fields: doc.fields.map((f, i) => ({ ...f, share_of_parent_bp: i === 0 ? 9000 : i === 1 ? 1000 : 10000, share_blank_reason: null, share_coverage: { known: f.count, count: f.count } })),
+    } as SectorGraphData;
+    expect(levelView(withShares, ROOT).items.map((i) => i.shareBp)).toEqual([7692, 2308]);
+    expect(levelView(withShares, { sector: 'IT', field: null }).items.map((i) => i.shareBp)).toEqual([9000, 1000]);
+    const blank = { ...withShares, fields: withShares.fields.map((f, i) => (i === 1 ? { ...f, share_of_parent_bp: null, share_blank_reason: '구성 종목 시총을 몰라 비중 없음(분모에서 뺌)' } : f)) } as SectorGraphData;
+    expect(levelView(blank, { sector: 'IT', field: null }).items[1]).toMatchObject({ shareBp: null, shareBlank: '구성 종목 시총을 몰라 비중 없음(분모에서 뺌)' });
+    // 이전 서버(필드 없음) — 화면이 지어내지 않는다.
+    expect(levelView(doc, ROOT).items.every((i) => i.shareBp === null && i.shareBlank === null)).toBe(true);
   });
 
   it('사분면은 부호 정의만(값 없으면 null)', () => {
