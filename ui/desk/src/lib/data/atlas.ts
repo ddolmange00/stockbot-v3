@@ -39,6 +39,7 @@ export const ATLAS_SCHEMA = {
   sectorTree: 'ui.sector_tree.v1',
   fieldMembers: 'ui.field_members.v1',
   sectorGraph: 'ui.sector_graph.v1',
+  rotation: 'ui.rs_rotation.v1',
 } as const;
 
 export type AtlasMarket = 'KR' | 'US';
