@@ -777,3 +777,64 @@ fn partition_scans_match_python() {
     held_sep.sort_by_key(|v| v.to_string());
     assert_eq!(Value::Array(held_sep), other["held_sep"]);
 }
+
+/// 2026-10-08: KIS's US `eamt` is whole dollars, so a flat thin-name minute's exact average is
+/// almost never its price. The US kernel tolerates one dollar of turnover either way — the bar
+/// is `HEALTHY` with its turnover kept — while an average outside the bar by more than that is
+/// still `DEGRADED`, and KR's cumulative chain keeps the exact check.
+#[test]
+fn a_us_minute_tolerates_one_dollar_of_turnover_and_kr_stays_exact() {
+    let dec = |text: &str| Dec::parse(text).expect("a decimal");
+    let record = |label: &str, price: &str, volume: i64, amount: &str| MinuteRecord {
+        location: format!("NAS:THIN 20261006 {label}"),
+        ts_ns: 1_800_000_000_000_000_000,
+        fetched_at_ns: 1_800_000_000_000_001_000,
+        amount: Ok(Some(dec(amount))),
+        fields: Ok(MinuteFields {
+            prices: [dec(price), dec(price), dec(price), dec(price)],
+            volume,
+        }),
+    };
+    // 12.3456 × 7 = 86.4192 USD.
+    let us = minute_day(
+        &[
+            record("100000", "12.3456", 7, "86"),
+            record("100100", "12.3456", 7, "85.4192"),
+            record("100200", "12.3456", 7, "85.4191"),
+            record("100300", "12.3456", 7, "84"),
+            record("100400", "12.3456", 7, "87.4192"),
+            record("100500", "12.3456", 7, "87.4193"),
+        ],
+        TurnoverMode::PerMinute,
+    )
+    .expect("a day");
+    let degraded: Vec<bool> = us.bars.iter().map(|bar| bar.degraded).collect();
+    assert_eq!(
+        degraded,
+        [false, false, true, true, false, true],
+        "whole-dollar turnover kept; more than a dollar outside the bar is not"
+    );
+    assert_eq!(us.degraded, 3);
+
+    // KR: the cumulative chain's minute turnover is exact — 70,000 × 3 = 210,000 won.
+    let kr_record = |label: &str, cumulative: &str| MinuteRecord {
+        location: format!("005930 20261006 {label}"),
+        ts_ns: 1_800_000_000_000_000_000,
+        fetched_at_ns: 1_800_000_000_000_001_000,
+        amount: Ok(Some(dec(cumulative))),
+        fields: Ok(MinuteFields {
+            prices: [dec("70000"), dec("70000"), dec("70000"), dec("70000")],
+            volume: 3,
+        }),
+    };
+    let kr = minute_day(
+        &[kr_record("090000", "210000"), kr_record("090100", "420001")],
+        TurnoverMode::Cumulative,
+    )
+    .expect("a day");
+    assert_eq!(
+        kr.bars.iter().map(|bar| bar.degraded).collect::<Vec<_>>(),
+        [false, true],
+        "one won off the exact turnover is DEGRADED in KR"
+    );
+}

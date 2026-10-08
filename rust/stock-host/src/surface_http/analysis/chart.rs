@@ -3398,8 +3398,16 @@ mod completion_tests {
             lake_minute_quality(MarketId::Us, us, "DEGRADED".into(), &inside),
             "HEALTHY"
         );
+        // `kis_overseas_minute` states whole dollars: one dollar (10,000 raw at
+        // scale 4) beyond the bar is tolerated, a tick more is not.
+        let mut within = row(0);
+        within.turnover_raw = within.high * within.volume + 10_000;
+        assert_eq!(
+            lake_minute_quality(MarketId::Us, us, "DEGRADED".into(), &within),
+            "HEALTHY"
+        );
         let mut outside = row(0);
-        outside.turnover_raw = (outside.high + 1) * outside.volume;
+        outside.turnover_raw = outside.high * outside.volume + 10_001;
         assert_eq!(
             lake_minute_quality(MarketId::Us, us, "HEALTHY".into(), &outside),
             "DEGRADED"

@@ -13,8 +13,11 @@
 //!   the difference from the previous record's cumulative value. A record that fails (parse or
 //!   row) breaks the chain — the next record has no turnover; a zero-volume record still carries
 //!   its cumulative value forward;
-//! * **US**: the minute turnover is given (`eamt`). The row's quality is the same turnover check
-//!   as KR's and nothing else — `HEALTHY` with a trusted turnover, `DEGRADED` without
+//! * **US**: the minute turnover is given (`eamt`), in whole dollars (2026-10-08), so its check
+//!   tolerates one dollar of turnover either way — the average within
+//!   `low − 1/volume ..= high + 1/volume` (`crate::volume_basis::turnover_tolerance`, the
+//!   reader's rule for `kis_overseas_minute`); KR's cumulative chain stays exact. The row's
+//!   quality is that turnover check and nothing else — `HEALTHY` with a trusted turnover, `DEGRADED` without
 //!   (`crate::volume_basis`: one quality rule for the websocket, the REST tape and this history).
 //!   That the volume counts exchange prints only, no off-exchange TRF volume, is the source's
 //!   stated volume basis (`crate::volume_basis::volume_basis`), not a quality: until 2026-10-05
@@ -126,6 +129,7 @@ fn bar(
     record: &MinuteRecord,
     fields: &MinuteFields,
     turnover: Option<Dec>,
+    mode: TurnoverMode,
 ) -> Result<Outcome, IngestError> {
     let [open, high, low, close] = &fields.prices;
     let volume = fields.volume;
@@ -161,7 +165,17 @@ fn bar(
         let divisor = u64::try_from(volume).expect("volume > 0 here");
         let average = t.div_int(divisor).map_err(invalid)?;
         let negative = t.cmp_zero().map_err(invalid)?.is_lt();
-        if negative || !(le(low, &average)? && le(&average, high)?) {
+        let exact = !negative && le(low, &average)? && le(&average, high)?;
+        // US: `eamt` is whole dollars (module doc) — one dollar of turnover either way, judged
+        // on the bar's integer ticks as the reader judges a stored row
+        // (`crate::volume_basis::turnover_within_bar_tolerating`); KR stays exact.
+        let tolerated = !exact
+            && !negative
+            && mode == TurnoverMode::PerMinute
+            && bar_ticks("", &fields.prices, &TurnoverIn::Decimal(t))
+                .ok()
+                .is_some_and(|ticks| within_a_dollar(&ticks, volume));
+        if !(exact || tolerated) {
             turnover = None;
         }
     }
@@ -179,6 +193,23 @@ fn bar(
         pit_available_at_ns: record.fetched_at_ns,
         degraded,
     }))
+}
+
+/// Whether `ticks`' turnover lies within one dollar (`10^price_scale` raw) of the bar's
+/// `low × volume ..= high × volume` (module doc, US).
+fn within_a_dollar(ticks: &Ticks, volume: i64) -> bool {
+    let (Some(turnover), Ok(scale)) = (ticks.turnover, u32::try_from(ticks.price_scale)) else {
+        return false;
+    };
+    let Some(dollar) = 10_i128.checked_pow(scale) else {
+        return false;
+    };
+    let volume = i128::from(volume);
+    let [_, high, low, _] = ticks.prices;
+    match (low.checked_mul(volume), high.checked_mul(volume)) {
+        (Some(floor), Some(ceiling)) => floor - dollar <= turnover && turnover <= ceiling + dollar,
+        _ => false,
+    }
 }
 
 /// Build one symbol-day's bars from its records (sorted by label).
@@ -215,7 +246,7 @@ pub fn minute_day(records: &[MinuteRecord], mode: TurnoverMode) -> Result<Minute
                 continue;
             }
         };
-        let outcome = match bar(index, record, fields, turnover) {
+        let outcome = match bar(index, record, fields, turnover, mode) {
             Ok(outcome) => outcome,
             Err(IngestError::Normalize(message)) => {
                 out.dropped.push(message);

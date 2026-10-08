@@ -47,6 +47,17 @@
 //! ([`turnover_within_bar`]); otherwise its turnover is not trusted and it is
 //! `DEGRADED`.
 //!
+//! One source states its turnover coarser than its prices: KIS's US minute
+//! history (`kis_overseas_minute`) gives `eamt` in whole dollars (2026-10-08:
+//! all 694,416 kept turnovers of 2026-10-06 are whole dollars at price scale
+//! 4), so a flat minute (`low == high`, a quiet name's usual minute) passes
+//! the exact check only when price × volume happens to be a whole dollar —
+//! 96 % of that day's 300,067 `DEGRADED` rows were flat bars with intact
+//! prices. That source's check tolerates one dollar of turnover either way
+//! ([`turnover_tolerance`]: the source does not say whether it rounds or
+//! truncates, so one dollar, not half); every other source, KR's cumulative
+//! chain included, keeps the exact check.
+//!
 //! Rows published before the change keep their `DEGRADED` label — a published
 //! revision is never rewritten. A reader does not trust the label of a
 //! `kis-rest` / `kis_overseas_minute` US row; it re-derives the quality from
@@ -221,16 +232,42 @@ pub fn kis_kr_division_basis(division: &str) -> Option<VolumeBasis> {
 /// average price must lie in the bar: `low × volume ≤ turnover ≤ high ×
 /// volume`, exactly. `false` for a non-positive volume or a negative turnover.
 pub fn turnover_within_bar(low: i64, high: i64, volume: i64, turnover: i64) -> bool {
+    turnover_within_bar_tolerating(low, high, volume, turnover, 0)
+}
+
+/// [`turnover_within_bar`] with `tolerance` raw units of turnover either way:
+/// the average price `turnover / volume` within
+/// `low − tolerance / volume ..= high + tolerance / volume`.
+pub fn turnover_within_bar_tolerating(
+    low: i64,
+    high: i64,
+    volume: i64,
+    turnover: i64,
+    tolerance: i64,
+) -> bool {
     if volume <= 0 || turnover < 0 {
         return false;
     }
-    let (low, high, volume, turnover) = (
+    let (low, high, volume, turnover, tolerance) = (
         i128::from(low),
         i128::from(high),
         i128::from(volume),
         i128::from(turnover),
+        i128::from(tolerance.max(0)),
     );
-    low * volume <= turnover && turnover <= high * volume
+    low * volume - tolerance <= turnover && turnover <= high * volume + tolerance
+}
+
+/// The turnover tolerance of `(market, source_id)` rows in raw units at the
+/// market's price scale (module doc): one dollar for KIS's US minute history
+/// (`kis_overseas_minute`, whose `eamt` is whole dollars), zero — the exact
+/// check — for every other source.
+pub fn turnover_tolerance(market: MarketId, source_id: &str) -> i64 {
+    if market == MarketId::Us && source_id == KIS_US_MINUTE_HISTORY_SOURCE_ID {
+        10_i64.pow(u32::from(market.price_scale()))
+    } else {
+        0
+    }
 }
 
 /// The quality of a KIS minute row from its values (module doc): `HEALTHY`
@@ -265,7 +302,15 @@ pub fn effective_bar_quality(
 ) -> Quality {
     if quality_rederived(market, source_id) && matches!(label, Quality::Healthy | Quality::Degraded)
     {
-        kis_minute_quality(low, high, volume, turnover)
+        let tolerance = turnover_tolerance(market, source_id);
+        match turnover {
+            Some(turnover)
+                if turnover_within_bar_tolerating(low, high, volume, turnover, tolerance) =>
+            {
+                Quality::Healthy
+            }
+            _ => Quality::Degraded,
+        }
     } else {
         label
     }
@@ -792,6 +837,57 @@ mod tests {
         assert_eq!(
             regular_only["AAPL"].volume(VolumeScope::Regular),
             Some(8_481)
+        );
+    }
+
+    /// 2026-10-08: the US minute history's whole-dollar turnover — one dollar either way for
+    /// `kis_overseas_minute`; the REST tape and KR keep the exact check.
+    #[test]
+    fn the_us_minute_history_tolerates_one_dollar_of_turnover_and_nothing_else_does() {
+        // A flat thin-name minute: 12.3456 (scale 4) × 7 shares = 86.4192 USD, stated as 86.
+        let (price, volume) = (123_456, 7);
+        let quality = |source: &str, turnover: i64| {
+            effective_bar_quality(
+                MarketId::Us,
+                source,
+                Quality::Degraded,
+                price,
+                price,
+                volume,
+                Some(turnover),
+            )
+        };
+        let history = KIS_US_MINUTE_HISTORY_SOURCE_ID;
+        assert_eq!(
+            turnover_tolerance(MarketId::Us, history),
+            10_000,
+            "one dollar at scale 4"
+        );
+        assert_eq!(
+            quality(history, 860_000),
+            Quality::Healthy,
+            "86 USD for 86.4192"
+        );
+        // Bounds: exactly a dollar either way is inside, one tick more is not.
+        assert_eq!(quality(history, 854_192), Quality::Healthy);
+        assert_eq!(quality(history, 854_191), Quality::Degraded);
+        assert_eq!(quality(history, 874_192), Quality::Healthy);
+        assert_eq!(quality(history, 874_193), Quality::Degraded);
+        assert_eq!(
+            quality(history, 840_000),
+            Quality::Degraded,
+            "2.42 USD off: not rounding"
+        );
+        // The REST tape keeps the exact check; so does KR (not re-derived at all).
+        assert_eq!(turnover_tolerance(MarketId::Us, KIS_REST_SOURCE_ID), 0);
+        assert_eq!(quality(KIS_REST_SOURCE_ID, 860_000), Quality::Degraded);
+        assert_eq!(
+            turnover_tolerance(MarketId::Kr, "kis_domestic_minute_history"),
+            0
+        );
+        assert!(
+            !turnover_within_bar(price, price, volume, 860_000),
+            "the exact check is unchanged"
         );
     }
 }
