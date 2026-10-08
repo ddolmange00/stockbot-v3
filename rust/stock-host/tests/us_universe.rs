@@ -1241,3 +1241,13 @@ fn a_version_takes_the_official_values_knowable_beside_the_bars_at_its_known_at(
         .collect();
     assert_eq!(held, partitions);
 }
+
+/// TXSE (otherlisted `F`) quotes under KIS `AMS` for every symbol (probe 2026-10-09), unlike
+/// CBOE/BATS which is verified name by name.
+#[test]
+fn texas_listings_quote_on_ams() {
+    use stock_host::us_universe::kis_excd;
+    assert_eq!(kis_excd("TXSE", "ET"), Some("AMS"));
+    assert_eq!(kis_excd("TXSE", "DDS"), Some("AMS"));
+    assert_eq!(kis_excd("ARCA", "XYZ"), None);
+}

@@ -794,7 +794,8 @@
         "NYS",
         "AMS",
         "ARCA",
-        "BATS"
+        "BATS",
+        "TXSE"
       ],
       "issuer_scheme_values": [
         "DART_CORP_CODE",

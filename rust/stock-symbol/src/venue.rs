@@ -38,6 +38,10 @@ symbol_enum! {
         Arca => "ARCA",
         /// Cboe BZX.
         Bats => "BATS",
+        /// Texas Stock Exchange (nasdaqtrader otherlisted code `F`; ET, SUN, SUNC, USAC and DDS
+        /// moved their primary listing NYSE→TXSE at the 2026-10-05 open). KIS quotes it under
+        /// `AMS` (read-only probe 2026-10-09); its order exchange code is unverified.
+        Txse => "TXSE",
     }
 }
 
@@ -47,14 +51,16 @@ impl Venue {
     pub const fn market(self) -> MarketId {
         match self {
             Venue::Krx | Venue::Nxt => MarketId::Kr,
-            Venue::Nas | Venue::Nys | Venue::Ams | Venue::Arca | Venue::Bats => MarketId::Us,
+            Venue::Nas | Venue::Nys | Venue::Ams | Venue::Arca | Venue::Bats | Venue::Txse => {
+                MarketId::Us
+            }
         }
     }
 
     /// Parses a venue as a universe or provider file spells it.
     ///
     /// The long names are what `data/state/us_universe_master.json`
-    /// (`NASDAQ`/`NYSE`/`AMEX`/`ARCA`/`BATS`) and the KR board columns
+    /// (`NASDAQ`/`NYSE`/`AMEX`/`ARCA`/`BATS`/`TXSE`) and the KR board columns
     /// (`KOSPI`/`KOSDAQ`, both Korea Exchange boards) actually carry. An
     /// unrecognised name is refused, never mapped to a default venue: the wrong
     /// venue letter points at another listing.
@@ -67,6 +73,7 @@ impl Venue {
             "AMS" | "AMEX" | "NYSE AMERICAN" => Ok(Venue::Ams),
             "ARCA" | "NYSE ARCA" => Ok(Venue::Arca),
             "BATS" | "CBOE" | "CBOE BZX" => Ok(Venue::Bats),
+            "TXSE" | "TEXAS STOCK EXCHANGE" => Ok(Venue::Txse),
             other => Err(SymbolError::field(
                 "venue",
                 format!("{other:?} is not a venue this master knows"),

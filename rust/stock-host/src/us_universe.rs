@@ -102,8 +102,17 @@ pub const UNIVERSE_ID: &str = "US_LIQUIDITY_FLOOR";
 pub const UNIVERSE_SCHEMA: &str = "stockbot_universe.v1";
 /// The listing master's format.
 pub const MASTER_SCHEMA: &str = "us_universe_master.v1";
-/// The master's listing exchange → the KIS overseas exchange code (`EXCD`).
-pub const KIS_EXCD_MAP: [(&str, &str); 3] = [("NASDAQ", "NAS"), ("NYSE", "NYS"), ("AMEX", "AMS")];
+/// The master's listing exchange → the KIS overseas exchange code (`EXCD`). TXSE (Texas Stock
+/// Exchange, otherlisted `F`) → `AMS`: the read-only probe of 2026-10-09
+/// (`scripts/ops/probe_kis_txse.py`) found the five names that moved NYSE→TXSE on 2026-10-05 trading
+/// under `AMS` while their `NYS` cell froze at the 10-02 price with zero volume. The order exchange
+/// the deploy derives from `AMS` (`AMEX`) is not verified for them (a live prerequisite).
+pub const KIS_EXCD_MAP: [(&str, &str); 4] = [
+    ("NASDAQ", "NAS"),
+    ("NYSE", "NYS"),
+    ("AMEX", "AMS"),
+    ("TXSE", "AMS"),
+];
 /// A listing outside [`KIS_EXCD_MAP`] whose KIS code was verified one by one —
 /// symbol → `EXCD` (`stockbot_io.providers.us.kis_symbols.VERIFIED_VENUES`,
 /// the same table). CBOE (BATS): one `HHDFS76240000` call on `AMS`,

@@ -260,6 +260,7 @@ impl HotConfig {
                     SymbolVenue::Ams,
                     SymbolVenue::Arca,
                     SymbolVenue::Bats,
+                    SymbolVenue::Txse,
                 ]
                 .into_iter()
                 .filter_map(|venue| {

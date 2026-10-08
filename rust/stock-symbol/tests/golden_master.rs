@@ -164,6 +164,14 @@ fn events_refuse_contradictions() {
         Venue::from_universe_code("KOSDAQ").expect("known"),
         Venue::Krx
     );
+    // The Texas Stock Exchange (otherlisted `F`, 2026-10-05 NYSE→TXSE moves) is a US venue of its
+    // own, wire code `TXSE` — not folded into NYSE or AMEX.
+    let txse = Venue::from_universe_code("TXSE").expect("known");
+    assert_eq!(
+        (txse, txse.code(), txse.market()),
+        (Venue::Txse, "TXSE", MarketId::Us)
+    );
+    assert_eq!(Venue::from_code("TXSE").expect("wire"), Venue::Txse);
 }
 
 /// The ledger is append-only: a repeated id, a supersede of something absent,
