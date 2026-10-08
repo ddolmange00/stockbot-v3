@@ -14,6 +14,17 @@
 //! execd's Shadow venue filling against it (the Realistic arm). No economics
 //! is claimed: the fixture's prices are scripted to walk one lot through its
 //! lifecycle.
+//!
+//! The lifecycle cases replay a whole simulated trade day at execd's reconcile
+//! interval (5 s) — about an hour in a debug build — and are `#[ignore]`d; the
+//! release gate runs them once, in the release profile:
+//!
+//! ```text
+//! cargo test --release -p stock-host --test research_run -- --ignored --test-threads=1
+//! ```
+//!
+//! The `INPUTS_MOVED` refusal needs no trade day and stays in the ordinary
+//! suite.
 
 #[path = "support/kr_status.rs"]
 mod kr_status;
@@ -38,7 +49,7 @@ use stock_host::composition::runner::PinnedBoot;
 use stock_host::composition::{
     BootDocument, BootInputs, CalendarInput, KrCalendarInput, session_revision,
 };
-use stock_host::research_run::{self, Manifest, ResearchRunError};
+use stock_host::research_run::{self, Manifest, ResearchRunError, TrialOutcome};
 use stock_lake::layout;
 use stock_lake::{GenerationManifest, ManifestDraft};
 use stock_provider::orchestrator::registry::ProviderRegistry;
@@ -919,11 +930,16 @@ fn package(version: &str) -> PathBuf {
 /// from the `M1` history — to its 15:40 (KR) / 16:10 (US), stepping five
 /// seconds: execd's reconcile interval, the coarsest step the driver takes.
 fn request(m: Mkt, world: &World, version: &str) -> PathBuf {
-    let from = local(m, date(NEXT_DAY), 8, 30);
     let until = match m.market {
         MarketId::Kr => local(m, date(NEXT_DAY), 15, 40),
         MarketId::Us => local(m, date(NEXT_DAY), 16, 10),
     };
+    request_until(m, world, version, until)
+}
+
+/// [`request`] ending at `until` instead of after the session.
+fn request_until(m: Mkt, world: &World, version: &str, until: i64) -> PathBuf {
+    let from = local(m, date(NEXT_DAY), 8, 30);
     let request = json!({
         "schema": research_run::REQUEST_SCHEMA,
         "shadow_config": {"path": world.config, "sha256": world.config_sha256},
@@ -1057,6 +1073,7 @@ fn plumbing_lifecycle(m: Mkt) {
 
 /// The research vertical's acceptance on the KR plumbing package.
 #[test]
+#[ignore = "a simulated trade day at execd's 5 s step: the release gate runs it (module doc)"]
 fn a_kr_lot_runs_end_to_end_and_restores_to_the_same_hashes() {
     plumbing_lifecycle(KR);
 }
@@ -1064,6 +1081,7 @@ fn a_kr_lot_runs_end_to_end_and_restores_to_the_same_hashes() {
 /// The same on a US account: its own calendar, money scale and fee
 /// schedule, no VI gate.
 #[test]
+#[ignore = "a simulated trade day at execd's 5 s step: the release gate runs it (module doc)"]
 fn a_us_lot_runs_end_to_end_and_restores_to_the_same_hashes() {
     plumbing_lifecycle(US);
 }
@@ -1084,24 +1102,16 @@ fn fills_of(out: &Path) -> Vec<(String, i64, i64, i64)> {
     .collect()
 }
 
-/// Two leaders break out together under one KR account (`STRATEGY.md` §1:
-/// one book per market): both are discovered and their starters planned on
-/// the same ticks against one capital view — the second against what the
-/// first reserved. Whatever the planner admitted, each leader's outcome is
-/// on record (an intent, or the no-trade / refusal that stopped it), and the
-/// books balance across the two: once the lots are closed nothing stays
-/// reserved or deployed, the capital ledger's accrued fees are the fill
-/// ledger's, and its cash is the opening less every buy plus every sell less
-/// those fees. The run seals (`SUCCEEDED`) and restores to the same hashes.
-#[test]
-fn two_leaders_compete_for_one_accounts_capital_and_the_books_balance() {
+/// The run of `leaders` breaking out together under one KR account (S04
+/// 1.1.0, the falling tape), its manifest's one trial `SUCCEEDED`: the world
+/// (kept alive), the output directory, the trial and the explanation.
+fn leaders_run(leaders: &[usize]) -> (World, PathBuf, TrialOutcome, String) {
     let m = KR;
-    let second = 12;
     let after = falling_after();
     let world = world_with(
         m,
         &Setup {
-            leaders: &[0, second],
+            leaders,
             opening: None,
             after: &after,
             ask_size: 100_000,
@@ -1117,29 +1127,16 @@ fn two_leaders_compete_for_one_accounts_capital_and_the_books_balance() {
         panic!("one trial: {detail}")
     };
     assert_eq!(trial.status, "SUCCEEDED", "{detail}");
+    let trial = trial.clone();
+    (world, out, trial, detail)
+}
 
+/// Each leader is discovered and its outcome is on record: an intent, or the
+/// no-trade / refusal that stopped it.
+fn assert_outcomes_on_record(out: &Path, leaders: &[usize], detail: &str) {
     let runtime = out.join("state/runtime.sqlite");
     let ticks = std::fs::read_to_string(out.join("ticks.jsonl")).unwrap_or_default();
-    // Broker truth as the runtime holds it, and as execd answered it.
-    for (db, label) in [
-        ("state/runtime.sqlite", "runtime"),
-        ("state/execution.sqlite", "execd"),
-    ] {
-        let truth = rows(
-            &out.join(db),
-            "SELECT account_id || ' ' || instrument_id || ' ' || state || ' ' || observed_at_ns              || '..' || valid_until_ns || ' ' || substr(evidence_json, 1, 600) FROM execution_truth",
-        );
-        eprintln!("{label} truth: {truth:#?}");
-    }
-    // The first ticks that named the second leader, for the record.
-    for line in ticks
-        .lines()
-        .filter(|line| line.contains(m.instrument(second).as_str()))
-        .take(6)
-    {
-        eprintln!("second leader: {line}");
-    }
-    for leader in [m.leader(), m.instrument(second)] {
+    for leader in leaders.iter().map(|index| KR.instrument(*index)) {
         let candidates = rows(
             &runtime,
             &format!("SELECT candidate_id FROM candidate_record WHERE instrument_id = '{leader}'"),
@@ -1160,9 +1157,15 @@ fn two_leaders_compete_for_one_accounts_capital_and_the_books_balance() {
             "{leader}'s outcome is on record: {detail}"
         );
     }
+}
 
+/// The books balance across every lot of the run: once the lots are closed
+/// nothing stays reserved or deployed, the capital ledger's accrued fees are
+/// the fill ledger's, and its cash is the opening less every buy plus every
+/// sell less those fees (runtime capital against execd's fills).
+fn assert_books_balance(out: &Path, detail: &str) {
     let accounts = rows(
-        &runtime,
+        &out.join("state/runtime.sqlite"),
         "SELECT cash_raw || ' ' || reserved_raw || ' ' || deployed_raw || ' ' || accrued_fee_raw \
          || ' ' || opening_raw FROM execution_accounts",
     );
@@ -1175,17 +1178,14 @@ fn two_leaders_compete_for_one_accounts_capital_and_the_books_balance() {
         .collect();
     let (cash, reserved, deployed, accrued, opening) =
         (values[0], values[1], values[2], values[3], values[4]);
-    let fills = fills_of(&out);
-    let bought: i64 = fills
-        .iter()
-        .filter(|fill| fill.0 == "BUY")
-        .map(|fill| fill.1 * fill.2)
-        .sum();
-    let sold: i64 = fills
-        .iter()
-        .filter(|fill| fill.0 == "SELL")
-        .map(|fill| fill.1 * fill.2)
-        .sum();
+    let fills = fills_of(out);
+    let side = |which: &str| -> i64 {
+        fills
+            .iter()
+            .filter(|fill| fill.0 == which)
+            .map(|fill| fill.1 * fill.2)
+            .sum()
+    };
     let fees: i64 = fills.iter().map(|fill| fill.3).sum();
     assert!(!fills.is_empty(), "something was bought: {detail}");
     assert_eq!((reserved, deployed), (0, 0), "every lot closed: {detail}");
@@ -1195,13 +1195,33 @@ fn two_leaders_compete_for_one_accounts_capital_and_the_books_balance() {
     );
     assert_eq!(
         cash,
-        opening - bought + sold - fees,
-        "cash = opening − buys + sells − fees across both lots: {fills:?}\n{detail}"
+        opening - side("BUY") + side("SELL") - fees,
+        "cash = opening − buys + sells − fees across the lots: {fills:?}\n{detail}"
     );
+}
+
+/// A fresh restore of `out` reproduces `trial`.
+fn assert_restores(out: &Path, trial: &TrialOutcome) {
     let fresh = out.with_file_name("fresh");
-    let report = research_run::restore(&out, &fresh)
+    let report = research_run::restore(out, &fresh)
         .unwrap_or_else(|error| panic!("the restore: {error}\n{}", explain(&fresh)));
     assert_eq!(report.reproduced, vec![trial.trial_spec_hash.clone()]);
+}
+
+/// Two leaders break out together under one KR account (`STRATEGY.md` §1:
+/// one book per market): both are discovered and their starters planned on
+/// the same ticks against one capital view — the second against what the
+/// first reserved. Each leader's outcome is on record, the books balance
+/// across the lots, and the run restores to the same hashes. (Two full
+/// positions take 40 % of the account: capital does not bind here.)
+#[test]
+#[ignore = "a simulated trade day at execd's 5 s step: the release gate runs it (module doc)"]
+fn two_leaders_compete_for_one_accounts_capital_and_the_books_balance() {
+    let leaders = [0, 12];
+    let (_world, out, trial, detail) = leaders_run(&leaders);
+    assert_outcomes_on_record(&out, &leaders, &detail);
+    assert_books_balance(&out, &detail);
+    assert_restores(&out, &trial);
 }
 
 /// How many decision-tape links and runner journal entries of the run carry
@@ -1230,6 +1250,7 @@ fn recorded_count(out: &Path, code: &str) -> usize {
 /// comes back the lot is closed by its protective exit at the raised stop —
 /// not at the initial one; the run seals flat and restores to the same hashes.
 #[test]
+#[ignore = "a simulated trade day at execd's 5 s step: the release gate runs it (module doc)"]
 fn a_kr_lot_under_1_4_0_ladders_to_break_even_and_exits_on_the_raised_stop() {
     let m = KR;
     let mut after: Vec<(i64, i64)> = (75..135)
@@ -1296,8 +1317,18 @@ protective-stop records {}",
 #[test]
 fn a_restore_refuses_when_an_unpinned_input_moved() {
     let m = KR;
-    let after: Vec<(i64, i64)> = (75..390).map(|minute| (minute, 9_000)).collect();
-    let (world, _, out) = lifecycle(m, "1.1.0", &after);
+    // Ten minutes before the open is run enough: the restore is refused on
+    // the snapshot, before any replay.
+    let world = world(m, &falling_after(), 5);
+    let request = request_until(m, &world, "1.1.0", local(m, date(NEXT_DAY), 8, 40));
+    let out = world.dir.0.join("out");
+    research_run::run(&request, &out).unwrap_or_else(|error| {
+        panic!(
+            "the run: {error}
+{}",
+            explain(&out)
+        )
+    });
     // One more book row after the close: a new generation of the partition.
     let at = local(m, date(NEXT_DAY), 15, 35);
     QuoteWriter::new(world.lake.clone(), "research-run-again")
