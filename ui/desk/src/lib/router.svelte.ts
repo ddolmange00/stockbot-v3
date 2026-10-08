@@ -2,7 +2,7 @@
  * 주소 규칙 — plan/UI.md §3.
  *   /brief(/calendar|/events|/reports) · /auto/kr|us|portfolio|review · /discover/candidates|watch|screener
  *   /analysis/:market/:symbol/:tab(9) · /account(/fills|/plan) · /system/status|data|requests|logs
- *   /atlas/map|graph|knowledge|library
+ *   /atlas/map|graph|knowledge|library · 흐름 지도 진입 /atlas/map/:market(/:섹터 이름) — 시장 KR|US, 이름은 브리핑 섹터(§5.7.2)
  * 종목분석의 시장은 종목 데이터(검색 결과의 analysis_market)가 정한다 — 라우터는 받은 값을 그대로 쓴다.
  * 개발 빌드의 `?fixtures=` 는 앱 안 이동에서 유지되고, `?d=` 는 열린 드로어(§4.5)를 기록한다.
  * 브리핑의 시장 선택은 `?m=kr|us`(없으면 통합) — 네 서브탭이 함께 쓰고, 브리핑으로 가는 앱 안 주소에 붙는다.
@@ -130,6 +130,15 @@ export function parsePath(rawPath: string, memory: RouteMemory): Resolution {
   }
 
   if (seg.length === 1) return { redirect: tabPath(page, defaultTab(page)) };
+  // 흐름 지도(§5.7.2): 시장과 (선택) 섹터 이름을 주소에 싣는다 — 새로고침·공유·뒤로 가기에도 같은 자리로 연다.
+  if (page === 'atlas' && seg[1] === 'map' && (seg.length === 3 || seg.length === 4)) {
+    const market = seg[2].toUpperCase();
+    const name = seg.length === 4 ? decode(seg[3]) : null;
+    if ((market === 'KR' || market === 'US') && (seg.length === 3 || name)) {
+      return { route: { kind: 'page', page, tab: 'map', market, symbol: name } };
+    }
+    return { route: { kind: 'notfound', path } };
+  }
   if (seg.length === 2 && hasTab(page, seg[1])) {
     return { route: { kind: 'page', page, tab: seg[1], market: null, symbol: null } };
   }

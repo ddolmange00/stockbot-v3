@@ -86,9 +86,10 @@
   const stale = (s: SectionState | null) => s?.health === 'STALE';
   const pctText = (v: number | null) => (v === null ? '—' : `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toFixed(2)}%`);
 
+  /** 흐름 지도(§5.7.2)로 — 국장은 섹터 이름이 지도 분야·섹터 이름과 글자가 같으면 그 단계로 연다(짐작해 잇지 않음). */
   function openMap() {
     overlays.close(entry.id, false);
-    router.navigate('/atlas/map');
+    router.navigate(market === 'KR' ? `/atlas/map/KR/${encodeURIComponent(sector)}` : `/atlas/map/${market === 'US' ? 'US' : 'KR'}`);
   }
 </script>
 

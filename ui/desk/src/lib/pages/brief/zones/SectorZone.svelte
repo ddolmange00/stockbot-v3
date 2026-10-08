@@ -4,7 +4,7 @@
    * 통합에서는 시장마다 상위 10개만, 국장·미장 탭에서는 전체(2026-09-24 대표님 "통합에서는 섹터 상위 10개만 … 국장탭 미장탭 각각에서 전체").
    * 막대 = 받은 값의 0 기준 양방향(국장 rs_pct · 미장 change_pct), 한국 관례 색. 선도·부진은 생산자 표지(is_leading·is_lagging)만.
    * 미장은 실시간 축(live)을 그리고, 실시간 행이 없으면 그 사유와 함께 일간 축(daily)을 따로 표기한다 — 두 축을 합치지 않는다.
-   * 막대를 누르면 P-07 섹터 퀵. [지도에서 보기] = 칸 머리 링크.
+   * 막대를 누르면 P-07 섹터 퀵. [지도에서 보기] = 칸 머리 링크 — 흐름 지도(§5.7.2)를 보고 있던 시장(국장·미장 탭)으로 연다.
    */
   import { desk } from '../../../data/client.svelte';
   import type { KrRsSector, Row, SectorFlowData } from '../../../data/briefing';
@@ -87,7 +87,7 @@
   }
 </script>
 
-<Zone id={ID} title={ZONES[ID].title} {meta} {folded} {ontoggle} action={{ href: '/atlas/map', label: '지도에서 보기 →' }}>
+<Zone id={ID} title={ZONES[ID].title} {meta} {folded} {ontoggle} action={{ href: market === 'all' ? '/atlas/map' : `/atlas/map/${market}`, label: '지도에서 보기 →' }}>
   <TopicBody state={topic} topic="sectorFlow">
     {#snippet skeleton()}<SkBars groups={sectorGroups(market)} />{/snippet}
     {#snippet children(env)}
