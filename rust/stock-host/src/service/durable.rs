@@ -653,10 +653,22 @@ impl DurableExecution {
                         | stock_execution::OrderEvent::Rejected { .. }
                         | stock_execution::OrderEvent::CancelAck { .. }
                 );
+                // The execution deadline's answer (OPS-15): the broker's ACK,
+                // or before one a fill or a terminal refusal / UNKNOWN.
+                let answers = fill
+                    || matches!(
+                        update.event,
+                        stock_execution::OrderEvent::Ack
+                            | stock_execution::OrderEvent::PreflightDenied { .. }
+                            | stock_execution::OrderEvent::Rejected { .. }
+                            | stock_execution::OrderEvent::Unknown { .. }
+                            | stock_execution::OrderEvent::CancelAck { .. }
+                    );
                 self.tally.note_execution_event(
                     &update.intent_id,
                     fill,
                     terminal,
+                    answers,
                     now.monotonic_ns,
                 );
                 return Ok(());

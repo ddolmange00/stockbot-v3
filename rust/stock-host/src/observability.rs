@@ -24,6 +24,7 @@
 //! | `counters.restarts` | the supervisor's `restarts_total` of every child it lists (`health/stockctl.json` + `health/<child>.json`), read only when `health/stock-runtime.json` names this process |
 //! | `orphan_count` | the supervisor's `orphan_count` (`health/stockctl.json`), same ownership rule: children a previous supervisor of this directory left that are still the recorded process and that the boot reaper's own rule judges REAP — re-judged on the supervisor's health cadence, never signalled; `null` (cannot judge one) is a gap |
 //! | `counters.duplicate_orders` | [`HostTally::note_broker_identity`] in the runtime's receipts, plus execd's own count (`snapshot.duplicate_orders` of `health/stock-execd.json`, same ownership rule), kept per execd process: a broker order id presented for an intent whose record already holds another |
+//! | `counters.execution_deadline_misses` | [`HostTally`] (owner decision 2026-10-08): an intent committed by the runtime whose broker ACK — or, before one, a fill, a cancel's ACK, or a terminal REJECT / preflight denial / UNKNOWN, each at its own instant — the runtime received more than [`EXECUTION_DEADLINE_NS`] after the commit, or that has none [`EXECUTION_DEADLINE_NS`] after it ([`HostTally::sweep_execution_deadlines`]); once per intent, on the runtime's engine monotonic clock (execd's frames, as received) |
 //! | `throughput` | [`HostTally`]: decisions committed (plans + no-trade records), intents handed to execution, broker fills received |
 //! | `stages` | [`Sampler::note_stage`] (the executable's loop sections) and [`HostTally`]'s trace stages (intent commit → first execution event / first fill back), one histogram per stage and interval |
 //! | everything else | **not measured** — see below |
@@ -39,11 +40,9 @@
 //! THROUGHPUT has no entry point and reports `NO_PRODUCER`.
 //!
 //! `arrow_bytes`, `cache_bytes`, `parquet_bytes`, `provider_requests`,
-//! `websocket_subscriptions`, `execution_deadline_misses` and the THROUGHPUT
-//! latency have no producer in this process yet. No code or canon document
-//! defines an execution deadline to miss: which instants it spans, its budget
-//! and its miss policy are undecided (the intent → execd event and intent →
-//! fill latencies themselves are timed, as trace stages). The gauges are reported as zero because
+//! `websocket_subscriptions` and the THROUGHPUT latency have no producer in
+//! this process yet. The execution deadline has one since the owner defined it
+//! (2026-10-08): the recorded order intent → the broker's ACK, budget 5 s. The gauges are reported as zero because
 //! [`ResourceGauges`] has no optional field — and that zero is never left
 //! silent: the first sample of a run records one [`SoakIncident`] per
 //! unmeasured axis ([`SoakIncidentKind::ExplainedOperational`], so it does not
@@ -136,6 +135,9 @@ pub const STAGE_INTENT_TO_FILL: &str = "trace.intent_to_fill";
 /// Intents traced at once. An intent beyond it is not traced and is counted in
 /// [`HostTally::untraced`]; a bounded map because every cache is (`IMP-40` §3).
 pub const TRACE_CAPACITY: usize = 4_096;
+/// The execution deadline (owner decision 2026-10-08, OPS-15): from the
+/// runtime's commit of an order intent to the broker's ACK, 5 s.
+pub const EXECUTION_DEADLINE_NS: i64 = 5_000_000_000;
 
 /// Facts the runtime's durable layer decides, counted where they are decided
 /// and read by [`Sampler::absorb_host`].
@@ -167,6 +169,12 @@ pub struct HostTally {
     /// The `(intent, presented broker order id)` pairs already counted, so a
     /// re-drive of the same refused event is not a second duplicate.
     duplicates_seen: BTreeSet<(String, String)>,
+    /// Intents committed and not yet answered for the execution deadline:
+    /// intent → commit instant ([`HostTally::note_execution_event`],
+    /// [`HostTally::sweep_execution_deadlines`]).
+    awaiting_ack: BTreeMap<String, i64>,
+    /// Intents that missed the execution deadline.
+    execution_deadline_misses: u64,
 }
 
 impl HostTally {
@@ -205,6 +213,29 @@ impl HostTally {
     /// identities presented for an intent whose record already named another.
     pub const fn duplicate_orders(&self) -> u64 {
         self.duplicate_orders
+    }
+
+    /// Execution deadline misses so far (module doc).
+    pub const fn execution_deadline_misses(&self) -> u64 {
+        self.execution_deadline_misses
+    }
+
+    /// Counts every intent still without an answer [`EXECUTION_DEADLINE_NS`]
+    /// after its commit, at the runtime's engine monotonic `now_ns` — a miss
+    /// whether or not an ACK comes later, counted once. The executable calls it
+    /// before each [`Sampler::absorb_host`], so an intent nobody answers is
+    /// counted without waiting for an event.
+    pub fn sweep_execution_deadlines(&mut self, now_ns: i64) {
+        let late: Vec<String> = self
+            .awaiting_ack
+            .iter()
+            .filter(|(_, committed)| now_ns.saturating_sub(**committed) > EXECUTION_DEADLINE_NS)
+            .map(|(intent, _)| intent.clone())
+            .collect();
+        for intent in late {
+            self.awaiting_ack.remove(&intent);
+            self.execution_deadline_misses = self.execution_deadline_misses.saturating_add(1);
+        }
     }
 
     /// One event about to be applied to `intent`'s order record, which holds
@@ -295,20 +326,33 @@ impl HostTally {
             self.traces
                 .entry(intent.to_owned())
                 .or_insert((monotonic_ns, false));
+            self.awaiting_ack
+                .entry(intent.to_owned())
+                .or_insert(monotonic_ns);
         }
     }
 
     /// One execution event for `intent` the runtime received and committed
     /// (a frame above its receive watermark: a replay is not an event).
+    /// `answers` = the event answers the execution deadline: the broker's ACK,
+    /// or before one a fill, or a terminal REJECT, preflight denial or UNKNOWN
+    /// — each judged at its own instant (module doc).
     pub(crate) fn note_execution_event(
         &mut self,
         intent: &str,
         fill: bool,
         terminal: bool,
+        answers: bool,
         monotonic_ns: i64,
     ) {
         if fill {
             self.throughput.fills = self.throughput.fills.saturating_add(1);
+        }
+        if answers
+            && let Some(committed) = self.awaiting_ack.remove(intent)
+            && monotonic_ns.saturating_sub(committed) > EXECUTION_DEADLINE_NS
+        {
+            self.execution_deadline_misses = self.execution_deadline_misses.saturating_add(1);
         }
         let Some((committed, seen)) = self.traces.get_mut(intent) else {
             return;
@@ -626,18 +670,13 @@ mod other_probe {
 /// Orphans and duplicate orders have producers, read through the supervisor
 /// that parents this process ([`Sampler::observe`]); when that reading fails
 /// they report their own gap there.
-const UNWIRED_AXES: [(&str, &str); 7] = [
+const UNWIRED_AXES: [(&str, &str); 6] = [
     ("arrow_bytes", NO_PRODUCER),
     ("cache_bytes", NO_PRODUCER),
     ("parquet_bytes", NO_PRODUCER),
     ("provider_requests", NO_PRODUCER),
     ("websocket_subscriptions", NO_PRODUCER),
     ("universe_scan_latency", NO_PRODUCER),
-    (
-        "execution_deadline_misses",
-        "no execution deadline is defined: which instants it spans, its budget and its miss \
-         policy are undecided",
-    ),
 ];
 
 /// The gap reason of an axis nobody produces.
@@ -687,6 +726,12 @@ pub const DUPLICATE_PRODUCER: &str = "broker order id presented for an intent wh
      no-reassign refusal): runtime receipts + execd duplicate_orders \
      (health/stock-execd.json snapshot), summed per execd process";
 
+/// [`SlaMetric::ExecutionDeadlineMisses`]'s producer.
+pub const EXECUTION_DEADLINE_PRODUCER: &str = "runtime: order intent committed -> broker ACK \
+     received from execd (or, before one, a fill, a cancel ACK or a terminal REJECT/preflight \
+     denial/UNKNOWN at its own instant) later than 5 s, or none 5 s after the commit; once per \
+     intent, engine monotonic clock";
+
 /// The OPS-15 collector: one per process, driven by the executable's tick.
 pub struct Sampler {
     state_dir: PathBuf,
@@ -723,6 +768,9 @@ pub struct Sampler {
     /// Whether the runtime's divergence count missed a verdict
     /// ([`HostTally::read_failures`]).
     divergences_incomplete: bool,
+    /// An intent went untracked for the execution deadline
+    /// ([`TRACE_CAPACITY`]): the count is a gap.
+    deadlines_incomplete: bool,
     /// Whether the last sample read an orphan count from the supervisor.
     orphans_available: bool,
     /// Whether the last sample read execd's duplicate count.
@@ -818,6 +866,7 @@ impl Sampler {
             stages_timed: false,
             restarts_available: false,
             divergences_incomplete: false,
+            deadlines_incomplete: false,
             orphans_available: false,
             execd_duplicates_available: false,
             host_duplicates: 0,
@@ -856,9 +905,9 @@ impl Sampler {
     /// restarts). Orphans while the last sample read the supervisor's
     /// `orphan_count`; duplicate orders while the runtime's tally is absorbed
     /// **and** the last sample read execd's published count — half of the two
-    /// observation points is not a count. Execution deadline misses have no
-    /// detector anywhere ([`UNWIRED_AXES`]) and are never in it: a zero nobody
-    /// counted must not pass a zero budget.
+    /// observation points is not a count. Execution deadline misses while the
+    /// runtime's tally is absorbed and no intent went untracked
+    /// ([`TRACE_CAPACITY`]).
     ///
     /// POSITION and REACTION are in the set because this collector has their
     /// producer — [`Sampler::note_position`] and [`Sampler::note_reaction`] —
@@ -895,6 +944,11 @@ impl Sampler {
             if self.execd_duplicates_available {
                 measured = measured.with(SlaMetric::DuplicateOrders);
             }
+            // An intent past the trace capacity is not tracked: then the
+            // count may be short, a gap rather than a reading.
+            if !self.deadlines_incomplete {
+                measured = measured.with(SlaMetric::ExecutionDeadlineMisses);
+            }
         }
         if self.restarts_available {
             measured = measured.with(SlaMetric::Restarts);
@@ -917,6 +971,10 @@ impl Sampler {
                 (SlaMetric::Restarts, RESTARTS_PRODUCER),
                 (SlaMetric::OrphanCount, ORPHAN_PRODUCER),
                 (SlaMetric::DuplicateOrders, DUPLICATE_PRODUCER),
+                (
+                    SlaMetric::ExecutionDeadlineMisses,
+                    EXECUTION_DEADLINE_PRODUCER,
+                ),
             ])
             .filter(|(metric, _)| measured.contains(*metric))
             .map(|(metric, producer)| (metric, producer.to_string()))
@@ -940,6 +998,11 @@ impl Sampler {
             .reconcile_divergences
             .max(tally.reconcile_divergences());
         self.divergences_incomplete = tally.read_failures() > 0;
+        self.counters.execution_deadline_misses = self
+            .counters
+            .execution_deadline_misses
+            .max(tally.execution_deadline_misses());
+        self.deadlines_incomplete = tally.untraced() > 0;
         self.host_duplicates = self.host_duplicates.max(tally.duplicate_orders());
         let counts = tally.throughput();
         self.throughput = ThroughputCounters {
@@ -1086,9 +1149,20 @@ impl Sampler {
             gap(axis, reason, &mut incidents);
         }
         if !self.host_wired {
-            for axis in ["pm_deadline_misses", "reconcile_divergences", "throughput"] {
+            for axis in [
+                "pm_deadline_misses",
+                "reconcile_divergences",
+                "execution_deadline_misses",
+                "throughput",
+            ] {
                 gap(axis, "no runtime tally absorbed", &mut incidents);
             }
+        } else if self.deadlines_incomplete {
+            gap(
+                "execution_deadline_misses",
+                "an intent went untracked past the trace capacity",
+                &mut incidents,
+            );
         }
         // Duplicate orders have two observation points; one gap per sample
         // names the first that is missing (an incident id is the axis and the

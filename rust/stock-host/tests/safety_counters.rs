@@ -15,10 +15,12 @@
 #[path = "support/world.rs"]
 mod world;
 
+use stock_domain::sqlite::LeasePolicy;
 use stock_host::execution::ExecutionPlan;
 use stock_host::observability::{
-    DUPLICATE_PRODUCER, ORPHAN_PRODUCER, PM_DEADLINE_PRODUCER, RECONCILE_PRODUCER,
-    RESTARTS_PRODUCER, STAGE_INTENT_TO_EXECD_EVENT, STAGE_INTENT_TO_FILL, Sampler,
+    DUPLICATE_PRODUCER, EXECUTION_DEADLINE_PRODUCER, ORPHAN_PRODUCER, PM_DEADLINE_PRODUCER,
+    RECONCILE_PRODUCER, RESTARTS_PRODUCER, STAGE_INTENT_TO_EXECD_EVENT, STAGE_INTENT_TO_FILL,
+    Sampler,
 };
 use stock_host::supervisor::health::{self, ChildHealth, ChildMeta};
 use stock_position::{OrderId, Purpose, Side};
@@ -185,19 +187,13 @@ fn sampler(dir: &std::path::Path) -> Sampler {
     .unwrap()
 }
 
-/// The axes no code detects: never a pass, never a zero. The execution
-/// deadline is among them because nothing defines one.
+/// The axis no code detects: never a pass, never a zero.
 fn assert_no_detector(report: &SlaReport) {
-    for metric in [
-        SlaMetric::ExecutionDeadlineMisses,
-        SlaMetric::UniverseScanLatencyNs,
-    ] {
-        let verdict = find(report, metric);
-        assert_eq!(verdict.status, SlaStatus::NotMeasured, "{verdict:?}");
-        assert_eq!(verdict.gap, Some(SlaGap::NoProducer), "{verdict:?}");
-        assert_eq!(verdict.observed, None, "{verdict:?}");
-        assert_eq!(verdict.producer, None, "{verdict:?}");
-    }
+    let verdict = find(report, SlaMetric::UniverseScanLatencyNs);
+    assert_eq!(verdict.status, SlaStatus::NotMeasured, "{verdict:?}");
+    assert_eq!(verdict.gap, Some(SlaGap::NoProducer), "{verdict:?}");
+    assert_eq!(verdict.observed, None, "{verdict:?}");
+    assert_eq!(verdict.producer, None, "{verdict:?}");
 }
 
 /// Presents the broker naming `intent`'s order under a second, different
@@ -357,6 +353,10 @@ fn every_wired_axis_reports_a_measured_zero() {
         (SlaMetric::Restarts, RESTARTS_PRODUCER),
         (SlaMetric::OrphanCount, ORPHAN_PRODUCER),
         (SlaMetric::DuplicateOrders, DUPLICATE_PRODUCER),
+        (
+            SlaMetric::ExecutionDeadlineMisses,
+            EXECUTION_DEADLINE_PRODUCER,
+        ),
     ] {
         let verdict = find(&report, metric);
         assert_eq!(verdict.status, SlaStatus::Pass, "{verdict:?}");
@@ -543,4 +543,107 @@ fn a_restarted_execd_does_not_erase_a_duplicate_order() {
         "kept across the restart"
     );
     assert!(sampler.measured().contains(SlaMetric::DuplicateOrders));
+}
+
+/// The intent `intent` committed for a 10-share BUY of `lot`. execd drives it
+/// at once (its preflight sees a fresh reconcile) and its ACK and fill reach
+/// the runtime `delay_ns` later on the engine clock (`None` = execd never
+/// drives it, so no answer comes).
+fn buy_answered_after(world: &mut World, intent: &str, lot: &str, delay_ns: Option<i64>, seq: u64) {
+    let held = world.local_qty();
+    let orders = world.mirror();
+    world.reconcile(ACCOUNT_KR, held, orders);
+    let revision = world.account_revision(ACCOUNT_KR);
+    let mut adapter = ScriptAdapter::filling(&format!("F-{intent}"));
+    let plan = plan(
+        "W01",
+        intent,
+        lot,
+        &kr(),
+        Side::Buy,
+        10,
+        Purpose::Add,
+        revision,
+        adapter.position_revision,
+        seq,
+    );
+    let id = world.submit(plan).unwrap();
+    world.pump();
+    let Some(delay_ns) = delay_ns else {
+        return;
+    };
+    world.drive(&id, &mut adapter).unwrap();
+    world.step += delay_ns;
+    world.pump();
+}
+
+/// OPS-15 execution deadline (owner decision 2026-10-08): the recorded order
+/// intent to the broker's ACK, 5 s. An answer within it is no miss; an ACK
+/// received 6 s after the commit is one, and so is an intent with no answer
+/// 5 s after its commit — counted by the sweep, without waiting for an
+/// event, and never again when its answer comes. The verdict is a FAIL
+/// against the zero budget, the count observed and its producer named.
+#[test]
+fn a_late_or_missing_ack_misses_the_execution_deadline() {
+    let health_dir = world::Temp::new();
+    // A lease and heartbeat long enough for the engine clock to jump seconds
+    // (missed heartbeats self-fence the writer).
+    let lease = LeasePolicy::new(600_000_000_000, 100_000_000_000, 5_000);
+    let mut world = World::with_lease(lease.unwrap());
+    world.initialize(&kr());
+    let clean = world.execd().snapshot();
+    supervised(&health_dir.0, 0, Some(0), &clean);
+    let mut sampler = sampler(&health_dir.0);
+    let first = first_sample(&mut world, &mut sampler);
+
+    buy_answered_after(&mut world, "i-prompt", "lot-1", Some(4_000_000_000), 10);
+    assert_eq!(
+        world.runtime().tally_mut().execution_deadline_misses(),
+        0,
+        "4 s is in time"
+    );
+    buy_answered_after(&mut world, "i-late", "lot-2", Some(6_000_000_000), 20);
+    assert_eq!(
+        world.runtime().tally_mut().execution_deadline_misses(),
+        1,
+        "6 s is late"
+    );
+
+    // No answer at all: a miss once 5 s have passed, at the sweep.
+    buy_answered_after(&mut world, "i-silent", "lot-3", None, 30);
+    let now = world.now().monotonic_ns;
+    world
+        .runtime()
+        .tally_mut()
+        .sweep_execution_deadlines(now + 4_000_000_000);
+    assert_eq!(
+        world.runtime().tally_mut().execution_deadline_misses(),
+        1,
+        "not yet"
+    );
+    world.step += 6_000_000_000;
+    let now = world.now().monotonic_ns;
+    world.runtime().tally_mut().sweep_execution_deadlines(now);
+    world
+        .runtime()
+        .tally_mut()
+        .sweep_execution_deadlines(now + 1);
+    assert_eq!(
+        world.runtime().tally_mut().execution_deadline_misses(),
+        2,
+        "once"
+    );
+
+    let execd = world.execd().snapshot();
+    supervised(&health_dir.0, 0, Some(0), &execd);
+    let report = report(&mut world, &mut sampler, &[first]);
+    let verdict = find(&report, SlaMetric::ExecutionDeadlineMisses);
+    assert_eq!(verdict.status, SlaStatus::Fail, "{verdict:?}");
+    assert_eq!(verdict.observed, Some(2), "{verdict:?}");
+    assert_eq!(verdict.budget, Some(0), "{verdict:?}");
+    assert_eq!(
+        verdict.producer.as_deref(),
+        Some(EXECUTION_DEADLINE_PRODUCER),
+        "{verdict:?}"
+    );
 }

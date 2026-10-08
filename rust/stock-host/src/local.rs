@@ -931,7 +931,9 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             let step_elapsed_ns =
                 u64::try_from(step_started.elapsed().as_nanos()).unwrap_or(u64::MAX);
             // The runtime's own counts and trace stages, every tick: the
-            // stages land in the interval they happened in.
+            // stages land in the interval they happened in. An intent still
+            // unanswered past the execution deadline is a miss now.
+            host.tally_mut().sweep_execution_deadlines(now.monotonic_ns);
             sampler.absorb_host(host.tally_mut());
             if let Some(sample) = sampler.observe(now, &snapshot, step_elapsed_ns) {
                 // Observation never stops trading: a failed sample is dropped and the
