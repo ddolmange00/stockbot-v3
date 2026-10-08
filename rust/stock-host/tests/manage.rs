@@ -2844,6 +2844,85 @@ fn a_refused_protective_exit_backs_off_before_it_is_issued_again() {
     assert_eq!(h.lot(&lot).memory().reissue_after_ns(), None);
 }
 
+/// A whole protective sell preflight refused `STALE_POSITION_REVISION` — a
+/// fill moved the lot under it in the same instant — is issued again by the
+/// next engine clock on the revision the account read for that call states.
+/// No price comes in between (a quiet name): the clock alone re-issues it. A
+/// second such refusal in a row is escalated with its count and issued again
+/// once the backoff is over, still with no price.
+#[test]
+fn a_protective_exit_refused_on_a_stale_revision_is_issued_again_by_the_next_clock() {
+    let (mut h, lot) = parity();
+    let at = h.at(0, "10:00:00");
+    let (cause, plan) = only_plan(&h.mark(INSTRUMENT, at, 1_390));
+    assert_eq!(cause, Cause::Rule(Rule::ProtectiveStop));
+    assert_eq!(plan.expected_position_revision, POSITION_REVISION);
+    let first = intent_of(&plan);
+    let denied = h.fact(
+        &first,
+        OrderEvent::PreflightDenied {
+            reason: "STALE_POSITION_REVISION".to_owned(),
+        },
+        at + 1,
+    );
+    h.exec(&[denied]);
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Open);
+    // execd's ledger holds the fill that moved the lot: the account read for
+    // the next call says so.
+    h.account()
+        .position_revisions
+        .insert(lot.lot_id.clone(), POSITION_REVISION + 1);
+    let tick = at + NS / 20;
+    let again = h.clock(tick);
+    let (cause, plan) = only_plan(&again);
+    assert_eq!(
+        cause,
+        Cause::Rule(Rule::ProtectiveStop),
+        "the refused sell's cause"
+    );
+    assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 100, None));
+    assert_eq!(plan.expected_position_revision, POSITION_REVISION + 1);
+    assert_ne!(intent_of(&plan), first);
+
+    let second = intent_of(&plan);
+    let denied = h.fact(
+        &second,
+        OrderEvent::PreflightDenied {
+            reason: "STALE_POSITION_REVISION".to_owned(),
+        },
+        tick + 1,
+    );
+    let repeated = h.exec(&[denied]);
+    assert_eq!(
+        h.lot(&lot).memory().reissue_after_ns(),
+        Some(tick + 1 + 2 * NS),
+        "the second refusal in a row backs off"
+    );
+    assert_eq!(
+        held(&repeated),
+        vec![(
+            lot.position_id.clone(),
+            Cause::Rule(Rule::ProtectiveStop),
+            HoldReason::ReissueBackoff
+        )],
+        "and is escalated, not silent"
+    );
+    let escalated = details(&repeated);
+    assert!(
+        escalated.len() == 1
+            && escalated[0]
+                .1
+                .starts_with("STALE_POSITION_REVISION 2 times in a row"),
+        "{escalated:?}"
+    );
+    assert!(plans(&h.clock(tick + NS)).is_empty(), "inside the wait");
+    let third = h.clock(tick + 3 * NS);
+    let (cause, plan) = only_plan(&third);
+    assert_eq!(cause, Cause::Rule(Rule::ProtectiveStop));
+    assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 100, None));
+    h.assert_tape();
+}
+
 #[test]
 fn a_backoff_ends_when_what_the_refusal_was_about_changes() {
     let (mut h, lot) = parity();

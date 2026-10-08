@@ -168,6 +168,19 @@
 //! refusal may have been about has changed — another trading day, broker truth
 //! restored, a halt lifted — and a fill ends it.
 //!
+//! One refusal is about the lot itself, not the venue: preflight's
+//! `STALE_POSITION_REVISION`, a whole protective sell decided on a lot
+//! revision that a fill of the same instant had already moved (a resting
+//! rung filled as the price fell through it to the stop). Its cause is gone
+//! once the runner has read the fill, which execd ordered before the
+//! refusal, so it is not waited out: the first such refusal in a row arms a
+//! re-issue that the next [`ManageRuntime::on_clock`] answers with the whole
+//! lot's `ExitRequested{PROTECTIVE}` under the refused sell's cause — no new
+//! price needed — on the account's revisions as read for that call, under
+//! the protective gates. One that repeats is issued again the same way
+//! after the backoff, each repeat escalated (`REISSUE_BACKOFF`, the count
+//! as detail): a protective sell refused in a loop is never silent.
+//!
 //! # Unknown broker truth
 //!
 //! While a lot is in `UNKNOWN_RECOVERY` the reducer refuses its fills,
@@ -529,8 +542,8 @@ use stock_domain::numeric::{Fixed, Money, Price, Qty, RoundMode};
 use stock_domain::quality::Quality;
 use stock_domain::time::{Deadline, DeadlineClass, MissPolicy, OrderingKey, Pit4};
 use stock_execution::{
-    AccountKey, ENTRY_BLOCK_TIER_NS, ESCALATE_TIER_NS, IntentId, LotId, OrderEvent, PreflightQuote,
-    StrategyId, StrategyIntent, TimeInForce,
+    AccountKey, DenyReason, ENTRY_BLOCK_TIER_NS, ESCALATE_TIER_NS, IntentId, LotId, OrderEvent,
+    PreflightQuote, StrategyId, StrategyIntent, TimeInForce,
 };
 use stock_position::policies::Fired;
 use stock_position::policies::focus::{
@@ -2014,6 +2027,17 @@ struct Backoff {
     context: IssueContext,
 }
 
+/// A protective sell refused `STALE_POSITION_REVISION` (module doc,
+/// "Re-issue backoff"), waiting for the engine clock to issue it again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Reissue {
+    /// The refused sell's intent id.
+    refused: String,
+    /// The refused sell's cause, which the re-issue keeps.
+    cause: Cause,
+}
+
 /// A recorded hold, so the same one is not recorded twice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -2125,6 +2149,12 @@ pub struct ManageMemory {
     /// absent until an add.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ladder_add_pivot_ns: Option<i64>,
+    /// A whole protective sell refused `STALE_POSITION_REVISION`, to be
+    /// issued again by the next engine clock (module doc, "Re-issue
+    /// backoff"); absent otherwise, so every sidecar written before it reads
+    /// and writes as it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reissue: Option<Reissue>,
 }
 
 /// The §4-1 close confirmation of a lot's `X` (module doc, "Invalidation
@@ -2818,7 +2848,10 @@ impl ManageRuntime {
             .book
             .lots
             .values()
-            .filter(|lot| lot.market() == market && deadline_passed(lot, now))
+            .filter(|lot| {
+                lot.market() == market
+                    && (deadline_passed(lot, now) || lot.memory.reissue.is_some())
+            })
             .map(|lot| lot.position_id.clone())
             .collect();
         // ⑥.5's working adds leave before the closing call auction and while
@@ -4611,7 +4644,7 @@ fn backoff_holds(lot: &mut ManagedLot, context: &IssueContext, now: i64) -> Opti
 /// Starts or lengthens the re-issue backoff after protective sell `intent_id`
 /// was refused at `at_ns`: `REISSUE_BACKOFF_BASE_MS`, doubled per refusal in a
 /// row under the same context, never above `REISSUE_BACKOFF_CAP_MS`.
-fn back_off(lot: &mut ManagedLot, intent_id: &str, refusal: &str, at_ns: i64) {
+fn back_off(work: &mut Work<'_>, lot: &mut ManagedLot, intent_id: &str, refusal: &str, at_ns: i64) {
     let Some(ticket) = lot.memory.exits.get(intent_id) else {
         return;
     };
@@ -4619,16 +4652,46 @@ fn back_off(lot: &mut ManagedLot, intent_id: &str, refusal: &str, at_ns: i64) {
         return;
     }
     let context = ticket.issued;
+    let cause = ticket.cause;
     let refusals = match &lot.memory.backoff {
         Some(previous) if previous.context == context => previous.refusals.saturating_add(1),
         _ => 1,
     };
+    // The lot's own revision moved under a whole protective sell (module doc,
+    // "Re-issue backoff"): the engine clock issues it again on the revision
+    // the fill brought — at once the first time, after the wait when it
+    // repeats.
+    let stale = refusal == DenyReason::StalePositionRevision.code()
+        && ticket.registered == Purpose::ProtectiveExit;
+    let until_ns = if stale && refusals == 1 {
+        at_ns
+    } else {
+        at_ns.saturating_add(backoff_wait_ns(refusals))
+    };
     lot.memory.backoff = Some(Backoff {
         refusal: refusal.to_owned(),
         refusals,
-        until_ns: at_ns.saturating_add(backoff_wait_ns(refusals)),
+        until_ns,
         context,
     });
+    if stale {
+        lot.memory.reissue = Some(Reissue {
+            refused: intent_id.to_owned(),
+            cause,
+        });
+        if refusals > 1 {
+            hold_with(
+                work,
+                lot,
+                cause,
+                HoldReason::ReissueBackoff,
+                Some(format!(
+                    "{refusal} {refusals} times in a row (last {intent_id}): issued again at \
+                     {until_ns} or later"
+                )),
+            );
+        }
+    }
 }
 
 /// The wait after the `refusals`-th refusal in a row: the base, doubled per
@@ -4717,9 +4780,93 @@ fn clock_step(
     now: i64,
     calendar: &dyn MarketCalendar,
 ) -> Result<(), ManageError> {
+    if !deadline_passed(lot, now) && lot.memory.reissue.is_some() {
+        return reissue_step(work, lot, gates, session, now, calendar);
+    }
     let account = gates_of(gates, lot)?;
     let judge = Judge::new(gates, account, lot, session, now, calendar);
     fallback(work, lot, &judge, account, now)
+}
+
+/// A whole protective sell refused `STALE_POSITION_REVISION`, issued again
+/// (module doc, "Re-issue backoff"): `ExitRequested{PROTECTIVE}` under the
+/// refused sell's cause and the protective gates — or the hold that keeps it
+/// waiting. A lot already leaving or closed has nothing left to re-issue.
+fn reissue_step(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    gates: &ManageGates,
+    session: Option<SessionState>,
+    now: i64,
+    calendar: &dyn MarketCalendar,
+) -> Result<(), ManageError> {
+    let Some(reissue) = lot.memory.reissue.clone() else {
+        return Ok(());
+    };
+    if matches!(
+        lot.state.phase(),
+        PositionPhase::Closed | PositionPhase::Exiting
+    ) || lot.state.qty().raw() <= 0
+    {
+        lot.memory.reissue = None;
+        return Ok(());
+    }
+    let account = gates_of(gates, lot)?;
+    let judge = Judge::new(gates, account, lot, session, now, calendar);
+    let cause = reissue.cause;
+    if lot.memory.contradicted {
+        hold(work, lot, cause, HoldReason::LotContradiction);
+        return Ok(());
+    }
+    if !judge.matching_ok {
+        hold(work, lot, cause, HoldReason::SessionClosed);
+        return Ok(());
+    }
+    if lot.state.phase() == PositionPhase::UnknownRecovery {
+        hold(work, lot, cause, HoldReason::UnknownRecovery);
+        return Ok(());
+    }
+    if work.sell_working(lot) {
+        cancel_first(work, lot)?;
+        hold(work, lot, cause, HoldReason::ExitWorking);
+        return Ok(());
+    }
+    let context = judge.context();
+    if let Some(refusal) = backoff_holds(lot, &context, now) {
+        hold_with(work, lot, cause, HoldReason::ReissueBackoff, Some(refusal));
+        return Ok(());
+    }
+    if ledger_check(work, lot, account, cause) <= 0 {
+        return Ok(());
+    }
+    lot.memory.last_hold = None;
+    lot.memory.reissue = None;
+    let fact = EventId::new(format!("refused:{}", reissue.refused)).map_err(tape_error)?;
+    let decision = Decision {
+        cause,
+        actor: ActionActor::Auto,
+        facts: vec![fact],
+        class: PriorityClass::Position,
+        source_seq: 0,
+        at_ns: now,
+        account,
+        context,
+    };
+    let ordering = work.key(
+        PriorityClass::Position,
+        0,
+        format!("reissue:{}", reissue.refused),
+    )?;
+    let transition = reduce(
+        lot,
+        &PositionEvent::ExitRequested {
+            ordering,
+            reason: ExitReason::Protective,
+        },
+        Quality::Healthy,
+        &HoldPolicy,
+    )?;
+    absorb(work, lot, &decision, &transition)
 }
 
 // ── entries ──────────────────────────────────────────────────────────────────
@@ -4943,6 +5090,7 @@ fn open_lot(
         x_exit: None,
         ladder_wait_sessions: 0,
         ladder_add_pivot_ns: None,
+        reissue: None,
     };
     work.book.intents.insert(intent_id, position_id.clone());
     work.put(ManagedLot {
@@ -5678,7 +5826,7 @@ fn exit_cancelled(
         .protect_commands
         .retain(|_, answered_by| *answered_by != fact.intent_id);
     if let OrderEvent::PreflightDenied { reason } | OrderEvent::Rejected { reason } = &fact.event {
-        back_off(lot, &fact.intent_id, reason, fact.occurred_at_ns);
+        back_off(work, lot, &fact.intent_id, reason, fact.occurred_at_ns);
     }
     Ok(())
 }
