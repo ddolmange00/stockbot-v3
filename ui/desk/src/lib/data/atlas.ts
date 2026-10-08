@@ -1509,8 +1509,20 @@ export function parseRelationshipGraph(raw: unknown): RelationshipGraphEnvelope 
 
 // ─────────────────────────────── ui.sector_graph.v1 (§21.2) ───────────────────────────────
 
-/** 창 한 쌍(20세션, 60세션) — 서버 열 순서 그대로. */
+/** 창 한 쌍(20세션, 60세션) — 서버가 창마다 `<열>_<창>` 으로 싣는 값 중 20·60 을 창 값으로 골라 담는다. */
 export type Pair<T> = [T, T];
+
+/** 5세션 창(§21.3 E) — 서버가 창 5 를 싣지 않으면(이전 서버) null. */
+export interface GraphRowW5 {
+  ret: number | null;
+  vs_field: number | null;
+  vs_sector: number | null;
+  pct: number | null;
+  /** 1 선도 · −1 후행 · 0. */
+  mark: number;
+  /** 값이 없는 사유(`reasons` 번호). */
+  why: number | null;
+}
 
 export interface GraphRow {
   code: string;
@@ -1538,6 +1550,8 @@ export interface GraphRow {
   logo: boolean;
   /** 창마다 값이 없는 사유(`reasons` 번호). */
   why: Pair<number | null> | null;
+  /** 5세션 창 값. */
+  w5: GraphRowW5 | null;
 }
 
 export interface GraphGroupRs {
@@ -1629,6 +1643,8 @@ export interface SectorGraphData {
   clusters: GraphCluster[];
   fields: GraphField[];
   rows: GraphRow[];
+  /** 행의 창 순서(`marks`·`why` 배열 순서) — 이전 서버는 [20, 60]. */
+  row_windows: number[];
   reasons: string[];
   field_edges: { kind: string; kr: string; us: string; basis: string; review_state: string | null }[];
   edges: GraphEdge[];
@@ -1638,10 +1654,17 @@ export interface SectorGraphData {
 
 export type SectorGraphEnvelope = Envelope<typeof ATLAS_SCHEMA.sectorGraph, SectorGraphData>;
 
+/** 지금 서버의 행 열(§21.3 E — 창 5·20·60). 가드는 위치가 아니라 이름으로 찾는다. */
 export const GRAPH_COLUMNS = [
-  'code', 'name', 'field', 'mcap', 'x', 'y', 'r', 'w_field_bp', 'w_sector_bp', 'ret_20', 'ret_60', 'vs_field_20', 'vs_field_60',
-  'vs_sector_20', 'vs_sector_60', 'pct_20', 'pct_60', 'marks', 'w52', 'spans', 'logo', 'why',
+  'code', 'name', 'field', 'mcap', 'x', 'y', 'r', 'w_field_bp', 'w_sector_bp',
+  'ret_5', 'ret_20', 'ret_60', 'vs_field_5', 'vs_field_20', 'vs_field_60',
+  'vs_sector_5', 'vs_sector_20', 'vs_sector_60', 'pct_5', 'pct_20', 'pct_60', 'marks', 'w52', 'spans', 'logo', 'why',
 ] as const;
+
+/** 창이 걸리지 않은 열 — 어느 서버든 있어야 한다. */
+const GRAPH_BASE_COLUMNS = ['code', 'name', 'field', 'mcap', 'x', 'y', 'r', 'w_field_bp', 'w_sector_bp', 'marks', 'w52', 'spans', 'logo', 'why'] as const;
+/** 창마다 한 칸인 열의 머리. */
+const GRAPH_WINDOW_HEADS = ['ret', 'vs_field', 'vs_sector', 'pct'] as const;
 
 function parseGraphGroupRs(v: unknown, p: string): GraphGroupRs {
   const o = obj(v, p);
@@ -1658,16 +1681,29 @@ function parseGraphGroupRs(v: unknown, p: string): GraphGroupRs {
   };
 }
 
-function pair<T>(v: unknown, p: string, parse: (x: unknown, q: string) => T): Pair<T> {
+/** 창 순서 배열(`row_windows` 길이) → 칸마다 해석. */
+function perWindow<T>(v: unknown, p: string, n: number, parse: (x: unknown, q: string) => T): T[] {
   const a = arr(v, p);
-  if (a.length !== 2) fail(p, '2칸', `${a.length}칸`);
-  return [parse(a[0], `${p}[0]`), parse(a[1], `${p}[1]`)];
+  if (a.length !== n) fail(p, `${n}칸`, `${a.length}칸`);
+  return a.map((x, i) => parse(x, `${p}[${i}]`));
 }
 
 function parseSectorGraphData(raw: unknown, p: string): SectorGraphData {
   const o = obj(raw, p);
-  const columns = arr(has(o, 'columns', p), `${p}.columns`);
-  if (columns.length !== GRAPH_COLUMNS.length || columns.some((c, i) => c !== GRAPH_COLUMNS[i])) fail(`${p}.columns`, GRAPH_COLUMNS.join(','), columns.join(','));
+  const columns = list(has(o, 'columns', p), `${p}.columns`, str);
+  const rw = opt(o, 'row_windows');
+  const rowWindows = rw === null || rw === undefined ? [20, 60] : list(rw, `${p}.row_windows`, count);
+  if (!rowWindows.includes(20) || !rowWindows.includes(60) || new Set(rowWindows).size !== rowWindows.length) fail(`${p}.row_windows`, '20·60 을 포함한 서로 다른 창', rowWindows.join(','));
+  const col = (name: string): number => {
+    const i = columns.indexOf(name);
+    if (i < 0 || columns.lastIndexOf(name) !== i) fail(`${p}.columns`, `${name} 한 칸`, columns.join(','));
+    return i;
+  };
+  const C = Object.fromEntries(GRAPH_BASE_COLUMNS.map((c) => [c, col(c)])) as Record<(typeof GRAPH_BASE_COLUMNS)[number], number>;
+  const W = Object.fromEntries(GRAPH_WINDOW_HEADS.map((h) => [h, rowWindows.map((w) => col(`${h}_${w}`))])) as Record<(typeof GRAPH_WINDOW_HEADS)[number], number[]>;
+  const at20 = rowWindows.indexOf(20);
+  const at60 = rowWindows.indexOf(60);
+  const at5 = rowWindows.indexOf(5);
   const fields = list(has(o, 'fields', p), `${p}.fields`, (v, q): GraphField => {
     const f = obj(v, q);
     return {
@@ -1695,36 +1731,52 @@ function parseSectorGraphData(raw: unknown, p: string): SectorGraphData {
   const rows = arr(has(o, 'rows', p), `${p}.rows`).map((row, i): GraphRow => {
     const q = `${p}.rows[${i}]`;
     const r = arr(row, q);
-    if (r.length !== GRAPH_COLUMNS.length) fail(q, `${GRAPH_COLUMNS.length}칸`, `${r.length}칸`);
-    const field = int(r[2], `${q}[2]`);
-    if (field < 0 || field >= fields.length) fail(`${q}[2]`, '분야 번호', r[2]);
+    if (r.length !== columns.length) fail(q, `${columns.length}칸`, `${r.length}칸`);
+    const field = int(r[C.field], `${q}[${C.field}]`);
+    if (field < 0 || field >= fields.length) fail(`${q}[${C.field}]`, '분야 번호', r[C.field]);
     const n = (k: number) => numOrNull(r[k], `${q}[${k}]`);
+    const win = (h: (typeof GRAPH_WINDOW_HEADS)[number], at: number) => n(W[h][at]);
+    const marks =
+      r[C.marks] === null
+        ? null
+        : perWindow(r[C.marks], `${q}[${C.marks}]`, rowWindows.length, (x, s) => {
+            const m = int(x, s);
+            if (m !== 1 && m !== 0 && m !== -1) fail(s, '1 · 0 · −1', x);
+            return m;
+          });
+    const why = r[C.why] === null ? null : perWindow(r[C.why], `${q}[${C.why}]`, rowWindows.length, reasonIndex);
+    const marks2060: Pair<number> | null = marks && (marks[at20] !== 0 || marks[at60] !== 0) ? [marks[at20], marks[at60]] : null;
+    const why2060: Pair<number | null> | null = why && (why[at20] !== null || why[at60] !== null) ? [why[at20], why[at60]] : null;
     return {
-      code: str(r[0], `${q}[0]`),
-      name: str(r[1], `${q}[1]`),
+      code: str(r[C.code], `${q}[${C.code}]`),
+      name: str(r[C.name], `${q}[${C.name}]`),
       field,
-      mcap: n(3),
-      x: int(r[4], `${q}[4]`),
-      y: int(r[5], `${q}[5]`),
-      r: int(r[6], `${q}[6]`),
-      w_field_bp: n(7),
-      w_sector_bp: n(8),
-      ret: [n(9), n(10)],
-      vs_field: [n(11), n(12)],
-      vs_sector: [n(13), n(14)],
-      pct: [n(15), n(16)],
-      marks:
-        r[17] === null
+      mcap: n(C.mcap),
+      x: int(r[C.x], `${q}[${C.x}]`),
+      y: int(r[C.y], `${q}[${C.y}]`),
+      r: int(r[C.r], `${q}[${C.r}]`),
+      w_field_bp: n(C.w_field_bp),
+      w_sector_bp: n(C.w_sector_bp),
+      ret: [win('ret', at20), win('ret', at60)],
+      vs_field: [win('vs_field', at20), win('vs_field', at60)],
+      vs_sector: [win('vs_sector', at20), win('vs_sector', at60)],
+      pct: [win('pct', at20), win('pct', at60)],
+      marks: marks2060,
+      w52: n(C.w52),
+      spans: r[C.spans] === null ? null : list(r[C.spans], `${q}[${C.spans}]`, str),
+      logo: r[C.logo] === 1,
+      why: why2060,
+      w5:
+        at5 < 0
           ? null
-          : pair(r[17], `${q}[17]`, (x, s) => {
-              const m = int(x, s);
-              if (m !== 1 && m !== 0 && m !== -1) fail(s, '1 · 0 · −1', x);
-              return m;
-            }),
-      w52: n(18),
-      spans: r[19] === null ? null : list(r[19], `${q}[19]`, str),
-      logo: r[20] === 1,
-      why: r[21] === null ? null : pair(r[21], `${q}[21]`, reasonIndex),
+          : {
+              ret: win('ret', at5),
+              vs_field: win('vs_field', at5),
+              vs_sector: win('vs_sector', at5),
+              pct: win('pct', at5),
+              mark: marks ? marks[at5] : 0,
+              why: why ? why[at5] : null,
+            },
     };
   });
   const bench = has(o, 'benchmark', p);
@@ -1819,6 +1871,7 @@ function parseSectorGraphData(raw: unknown, p: string): SectorGraphData {
     }),
     fields,
     rows,
+    row_windows: rowWindows,
     reasons,
     field_edges: list(has(o, 'field_edges', p), `${p}.field_edges`, (v, q) => {
       const e = obj(v, q);

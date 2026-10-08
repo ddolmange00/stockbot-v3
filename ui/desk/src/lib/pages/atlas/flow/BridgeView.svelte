@@ -9,7 +9,7 @@
   import ContractGap from '../../../widgets/state/ContractGap.svelte';
   import { pctText } from '../graph';
   import { mcapText } from '../view';
-  import { PAIR_WINDOWS, type BridgeRow, type FlowPath } from './model';
+  import { rowVs, type BridgeRow, type FlowPath } from './model';
 
   let {
     doc,
@@ -43,12 +43,11 @@
   const counts = $derived(cols.map((c) => rows.filter((r) => r.home === c.id || r.spans.includes(c.id)).length));
   const maxC = $derived(Math.max(1, ...counts));
   const maxCap = $derived(Math.max(1, ...rows.map((r) => r.mcap ?? 0)));
-  const wi = $derived(PAIR_WINDOWS.indexOf(window as 20 | 60));
   const tone = (v: number | null) => (v === null ? 'none' : v > 0.0049 ? 'up' : v < -0.0049 ? 'down' : 'flat');
 
   function homeValue(r: BridgeRow): number | null {
     const row = doc.rows[r.row];
-    return wi < 0 ? null : row.vs_sector[wi];
+    return rowVs(row, window, 'vs_sector');
   }
 
   function peek(r: BridgeRow): void {

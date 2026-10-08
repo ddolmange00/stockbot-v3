@@ -15,6 +15,7 @@ import {
   quadrantOf,
   relationsOf,
   ROOT,
+  rowVs,
   sortItems,
   summarize,
   validPath,
@@ -141,6 +142,22 @@ describe('흐름 지도 단계', () => {
     expect(v.items[0].shareBp).toBe(6667);
     expect(v.items[0].spans).toEqual(['FIN']);
     expect(v.items[2].windows.find((w) => w.window === 20)?.blank).toBe('기준일 봉 없음');
+  });
+
+  it('서버가 5세션 창을 실으면(§21.3 E) 창 목록에 5 가 들고 x·y 는 그대로 60·20, 종목 값은 행 w5', () => {
+    const doc5 = {
+      ...doc,
+      windows: [{ window: 5, base_date: '2026-09-30', market_return_pct: 0.5, blank_reason: null }, ...doc.windows],
+      rows: doc.rows.map((r, i) => ({ ...r, w5: i === 0 ? { ret: 1.2, vs_field: -0.4, vs_sector: 0.1, pct: 40, mark: 0, why: null } : i === 1 ? { ret: null, vs_field: null, vs_sector: null, pct: null, mark: 0, why: 0 } : null })),
+    } as SectorGraphData;
+    expect(axisWindows(doc5)).toEqual({ long: 60, short: 20 });
+    const v = levelView(doc5, { sector: 'IT', field: 0 });
+    const at5 = (k: number) => v.items[k].windows.find((w) => w.window === 5);
+    expect(at5(0)).toEqual({ window: 5, ret: 1.2, vs: -0.4, blank: null, rank: null });
+    expect(at5(1)?.blank).toBe('기준일 봉 없음');
+    expect(at5(2)).toEqual({ window: 5, ret: null, vs: null, blank: '이 창 값 없음', rank: null });
+    expect(rowVs(doc5.rows[0], 5, 'vs_sector')).toBe(0.1);
+    expect(rowVs(doc5.rows[0], 60, 'vs_field')).toBe(0.3);
   });
 
   it('사분면은 부호 정의만(값 없으면 null)', () => {

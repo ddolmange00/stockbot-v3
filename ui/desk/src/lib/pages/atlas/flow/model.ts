@@ -4,11 +4,12 @@
  * 원천 = `ui.sector_graph.v1`(시장마다 한 문서 — 섹터 12 · 분야 · 전 종목의 창별 수익률·부모 대비·비중·걸침).
  * 화면은 값을 **고르고 정렬할 뿐 계산하지 않는다**(§21.3 4f 판정): x = 긴 창 부모 대비 %p, y = 짧은 창 부모 대비 %p,
  * 수익 분해 = 서버 조각 나열(합계도 서버 값). 사분면은 두 값의 부호 정의일 뿐 점수·등급이 아니다.
- * 상대 추세·추세 변화 시계열(꼬리·재생·체류)·지수 시계열·5세션 창·섹터/분야 비중은 생산자 뒤(§21.3) — 여기서 만들지 않는다.
+ * 상대 추세·추세 변화 시계열(꼬리·재생·체류)·지수 시계열·섹터/분야 비중은 생산자 뒤(§21.3) — 여기서 만들지 않는다.
+ * 5세션 창(§21.3 E)은 서버가 싣는 대로(종목 행 `w5`) — 이전 서버면 그 창이 없다.
  */
 import type { AtlasMarket, GraphEdge, GraphGroupRs, GraphRow, SectorGraphData } from '../../../data/atlas';
 
-/** 종목 행 `Pair` 의 창 순서(가드가 [20, 60] 으로 고정). */
+/** 종목 행 `Pair` 의 창 순서(가드가 창 값으로 골라 [20, 60] 으로 담는다 — 5 는 `w5`). */
 export const PAIR_WINDOWS = [20, 60] as const;
 
 export type Level = 'MARKET' | 'SECTOR' | 'FIELD';
@@ -99,7 +100,18 @@ function pairAt<T>(pair: readonly [T, T] | null, window: number): T | null {
   return i < 0 ? null : pair[i];
 }
 
+/** 종목 행의 그 창 부모 대비 %p(서버) — 분야 대비 · 섹터 대비. 창 5 는 `w5`. */
+export function rowVs(row: GraphRow, window: number, basis: 'vs_field' | 'vs_sector'): number | null {
+  if (window === 5) return row.w5 ? row.w5[basis] : null;
+  return pairAt(row[basis], window);
+}
+
 function rowWindow(doc: SectorGraphData, row: GraphRow, window: number): WindowValue {
+  if (window === 5) {
+    const w5 = row.w5;
+    if (!w5) return { window, ret: null, vs: null, blank: '이 창 값 없음', rank: null };
+    return { window, ret: w5.ret, vs: w5.vs_field, blank: w5.why !== null ? (doc.reasons[w5.why] ?? null) : null, rank: null };
+  }
   const why = pairAt(row.why, window);
   return {
     window,

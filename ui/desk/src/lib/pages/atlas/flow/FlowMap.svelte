@@ -3,7 +3,7 @@
    * 지도·자료실 > 시장 지도 = **흐름 지도**(plan/UI.md §5.7.1 · 2026-10-08 대표님 "지금의 지도 섹터맵을 이거로 대체").
    * 시장 → 섹터 → 분야 → 종목을 내려가며 단계마다 "부모보다 강한가"를 본다. x = 긴 창(60세션) 부모 대비, y = 짧은 창(20세션) 부모 대비,
    * 원 넓이 = 시총, 색 = 고른 창 부모 대비 부호. 모든 값은 `ui.sector_graph.v1`(관계망과 같은 주제)의 서버 값 — 화면은 고르고 놓을 뿐이다.
-   * 꼬리·재생·사분면 체류·지수 시계열·5세션 창·섹터/분야 비중은 §21.3 생산자 뒤(계약 공백으로 자리만).
+   * 꼬리·재생·사분면 체류·지수 시계열·섹터/분야 비중은 §21.3 생산자 뒤(계약 공백으로 자리만). 5세션 창은 서버가 실으면 창 선택에 그대로.
    * 옛 시장 지도의 구획은 §5.7.1 표대로 모두 옮겼다(요약 수치·출처·검색·선택 종목 패널·연결 기준·형식 결함·러너 원천).
    */
   import { demandTopics, desk } from '../../../data/client.svelte';
@@ -333,7 +333,7 @@
               <p class="dim" use:tip={build.unplaced.map((u) => `${u.name}: ${valueAt(u, axes.short)?.blank ?? valueAt(u, axes.long)?.blank ?? '창 값 없음'}`).join('\n')}>창 값이 없어 그림에 못 올림 {build.unplaced.length} — {build.unplaced.slice(0, 6).map((u) => u.name).join(', ')}{build.unplaced.length > 6 ? ' 외' : ''}</p>
             {/if}
             <ContractGap field="꼬리·지난 시점 재생·사분면 체류 일수" reason="부모 대비 상대 추세·추세 변화 일별 시계열 생산자 없음(plan/UI.md §21.3 A)" compact />
-            <ContractGap field="5세션 창" reason="창이 20·60세션뿐(§21.3 E)" compact />
+            {#if !windows.includes(5)}<ContractGap field="5세션 창" reason="서버 창이 20·60세션뿐(§21.3 E 이전 서버)" compact />{/if}
             {#if view.level !== 'FIELD'}<ContractGap field="{view.parent.name} 안 비중 %" reason="섹터·분야 단계 share_of_parent_bp 생산자 없음(§21.3 I) — 원 넓이는 서버 시총 합" compact />{/if}
             <p class="legend">
               <span><i class="up"></i>{win}세션 부모보다 더 오름</span><span><i class="down"></i>덜 오름</span><span>원 넓이 = 시총{view.level === 'FIELD' ? '' : ' 합'}</span>

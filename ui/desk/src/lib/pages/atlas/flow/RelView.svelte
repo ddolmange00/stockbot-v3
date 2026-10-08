@@ -10,7 +10,7 @@
   import { router } from '../../../router.svelte';
   import { pctText } from '../graph';
   import { mcapText } from '../view';
-  import { centerCandidates, missingKinds, PAIR_WINDOWS, relationsOf, type FlowPath } from './model';
+  import { centerCandidates, missingKinds, relationsOf, rowVs, type FlowPath } from './model';
   import { flowState } from './state.svelte';
 
   let {
@@ -37,7 +37,6 @@
   const missing = $derived(missingKinds(doc, ['SUPPLY_CHAIN', 'CUSTOMER']));
   const supply = $derived(missing.find((m) => m.kind === 'SUPPLY_CHAIN') ?? null);
   const customer = $derived(missing.find((m) => m.kind === 'CUSTOMER') ?? null);
-  const wi = $derived(PAIR_WINDOWS.indexOf(window as 20 | 60));
 
   let box = $state<HTMLDivElement | undefined>(undefined);
   let W = $state(800);
@@ -117,7 +116,7 @@
   const pickedNode = $derived(nodes.find((n) => n.code === picked) ?? null);
 
   function vs(row: number): number | null {
-    return wi < 0 ? null : doc.rows[row].vs_field[wi];
+    return rowVs(doc.rows[row], window, 'vs_field');
   }
   const tone = (v: number | null) => (v === null ? 'none' : v > 0.0049 ? 'up' : v < -0.0049 ? 'down' : 'flat');
 
