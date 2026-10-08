@@ -178,8 +178,10 @@
 //! lot's `ExitRequested{PROTECTIVE}` under the refused sell's cause — no new
 //! price needed — on the account's revisions as read for that call, under
 //! the protective gates. One that repeats is issued again the same way
-//! after the backoff, each repeat escalated (`REISSUE_BACKOFF`, the count
-//! as detail): a protective sell refused in a loop is never silent.
+//! after the backoff, each repeat escalated once when it comes in
+//! (`REISSUE_BACKOFF`, the count as detail; the holds while that backoff
+//! runs record nothing more): a protective sell refused in a loop is never
+//! silent, and never reported twice.
 //!
 //! # Unknown broker truth
 //!
@@ -2042,6 +2044,12 @@ struct Backoff {
     until_ns: i64,
     /// The context the refused sell was issued under.
     context: IssueContext,
+    /// A `STALE_POSITION_REVISION` repeat's escalation was recorded for
+    /// this backoff: the holds while it runs record nothing more — one
+    /// escalation per repeat (module doc, "Re-issue backoff"). Absent while
+    /// false, so every sidecar written before it reads and writes as it did.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    surfaced: bool,
 }
 
 /// A protective sell refused `STALE_POSITION_REVISION` (module doc,
@@ -3746,6 +3754,17 @@ fn hold_evidenced(
     evidence: HoldEvidence,
 ) {
     work.held.insert(lot.position_id.clone());
+    // A stale repeat's backoff was escalated when the refusal came in: the
+    // holds while it runs are held, silently.
+    if reason == HoldReason::ReissueBackoff
+        && lot
+            .memory
+            .backoff
+            .as_ref()
+            .is_some_and(|backoff| backoff.surfaced)
+    {
+        return;
+    }
     let mark = HoldMark { cause, reason };
     if lot.memory.last_hold != Some(mark) {
         lot.memory.last_hold = Some(mark);
@@ -4714,6 +4733,7 @@ fn back_off(work: &mut Work<'_>, lot: &mut ManagedLot, intent_id: &str, refusal:
         refusals,
         until_ns,
         context,
+        surfaced: false,
     });
     if stale {
         lot.memory.reissue = Some(Reissue {
@@ -4721,6 +4741,9 @@ fn back_off(work: &mut Work<'_>, lot: &mut ManagedLot, intent_id: &str, refusal:
             cause,
         });
         if refusals > 1 {
+            // Every repeat is escalated once, whatever was held before it;
+            // the holds while this backoff runs then record nothing more.
+            lot.memory.last_hold = None;
             hold_with(
                 work,
                 lot,
@@ -4731,6 +4754,9 @@ fn back_off(work: &mut Work<'_>, lot: &mut ManagedLot, intent_id: &str, refusal:
                      {until_ns} or later"
                 )),
             );
+            if let Some(backoff) = lot.memory.backoff.as_mut() {
+                backoff.surfaced = true;
+            }
         }
     }
 }

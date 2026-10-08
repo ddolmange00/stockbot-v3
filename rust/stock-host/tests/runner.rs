@@ -3592,7 +3592,8 @@ fn a_protective_exit_refused_at_preflight_is_escalated_and_issued_again() {
 /// with no reconcile and no matching revision ever: the loop guard. The first
 /// refusal is issued again at the next tick; every refusal after it in a row
 /// waits out the doubling backoff (2 s, then 4 s) and is escalated with its
-/// count — nothing is issued at every tick, and nothing is silent.
+/// count exactly once, with one durable `manage_hold_record` row — nothing is
+/// issued at every tick, nothing is silent, nothing is reported twice.
 #[test]
 fn a_venue_that_keeps_refusing_a_protective_exit_meets_the_backoff_and_the_escalation() {
     let lake = lake_with(&[print(day(9, 20, 1), 9_845)]);
@@ -3649,24 +3650,28 @@ fn a_venue_that_keeps_refusing_a_protective_exit_meets_the_backoff_and_the_escal
             .map(|(_, detail)| detail.as_str())
             .collect()
     };
-    assert!(
-        at(3)
-            .iter()
-            .any(|detail| detail.starts_with("STALE_POSITION_REVISION 2 times in a row")),
-        "{escalations:?}"
-    );
-    assert!(
-        at(6)
-            .iter()
-            .any(|detail| detail.starts_with("STALE_POSITION_REVISION 3 times in a row")),
-        "{escalations:?}"
-    );
+    let one = |second: u32, count: &str| {
+        let details = at(second);
+        assert!(
+            details.len() == 1
+                && details[0]
+                    .starts_with(&format!("STALE_POSITION_REVISION {count} times in a row")),
+            "exactly one escalation at :{second:02}: {escalations:?}"
+        );
+    };
+    one(3, "2");
+    one(6, "3");
     for quiet in [2, 4, 5, 7, 8, 9] {
         assert!(
             at(quiet).is_empty(),
             "surfaced once per repeat: {escalations:?}"
         );
     }
+    assert_eq!(
+        rig.count("SELECT count(*) FROM manage_hold_record WHERE reason = 'REISSUE_BACKOFF'"),
+        2,
+        "one durable row per repeat"
+    );
 }
 
 /// The one intent a tick admitted.

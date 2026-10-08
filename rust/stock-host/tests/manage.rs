@@ -2938,6 +2938,61 @@ fn a_protective_exit_refused_on_a_stale_revision_is_issued_again_by_the_next_clo
     h.assert_tape();
 }
 
+/// A `STALE_POSITION_REVISION` repeat is escalated once, when the refusal
+/// comes in: the holds while its backoff runs record nothing more — not the
+/// breach on the next price, and not after a price above the stop ended the
+/// hold episode in between (which re-records any other hold).
+#[test]
+fn a_stale_repeat_is_escalated_once_while_its_backoff_runs() {
+    let (mut h, lot) = parity();
+    let at = h.at(0, "10:00:00");
+    let stale = |h: &mut Harness, intent: &str, at: i64| {
+        let denied = h.fact(
+            intent,
+            OrderEvent::PreflightDenied {
+                reason: r#"{"reason":"STALE_POSITION_REVISION","detail":"the lot moved"}"#
+                    .to_owned(),
+            },
+            at,
+        );
+        h.exec(&[denied])
+    };
+    let first = intent_of(&only_plan(&h.mark(INSTRUMENT, at, 1_390)).1);
+    assert!(held(&stale(&mut h, &first, at + 1)).is_empty());
+    let tick = at + NS / 20;
+    let second = intent_of(&only_plan(&h.clock(tick)).1);
+    let repeat = stale(&mut h, &second, tick + 1);
+    assert_eq!(
+        held(&repeat),
+        vec![(
+            lot.position_id.clone(),
+            Cause::Rule(Rule::ProtectiveStop),
+            HoldReason::ReissueBackoff
+        )],
+        "the repeat, escalated when it comes in"
+    );
+    // Inside the 2 s wait: a breach, a price above the stop (the episode
+    // ends), a breach again, the clock — held, recording nothing.
+    for (offset, price) in [(NS / 2, 1_389), (NS * 6 / 10, 1_500), (NS * 7 / 10, 1_388)] {
+        let batch = h.mark(INSTRUMENT, tick + offset, price);
+        assert!(
+            plans(&batch).is_empty() && held(&batch).is_empty(),
+            "{batch:?}"
+        );
+    }
+    let quiet = h.clock(tick + NS);
+    assert!(
+        plans(&quiet).is_empty() && held(&quiet).is_empty(),
+        "{quiet:?}"
+    );
+    // The wait over: issued again.
+    let third = h.clock(tick + 3 * NS);
+    assert_eq!(
+        sell(&only_plan(&third).1),
+        (Purpose::ProtectiveExit, 100, None)
+    );
+}
+
 /// A hold is recorded once per contiguous episode: the same hold on the next
 /// price records nothing, but once a decision of its kind has seen the lot
 /// unheld — here a price back above the stop — the same hold coming back is
