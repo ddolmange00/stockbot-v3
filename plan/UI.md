@@ -2037,7 +2037,7 @@ SEC 재무 계정별 기간 후속(10-02): 기존 `financialComparison.ts`는 v1
 - 예산: 들어올 때 보는 시장의 그래프 주제(국장 br 89KB · 미장 228KB, 둘 다 317KB — 섹터 계층 주제는 이 탭이 더 받지 않는다), 선택 때 relations 1단계 한 번, 로고는 화면에서 반지름 9px 이상인 원만(동시 6개, 한 번 64px 로 래스터화).
 - 실측(2026-09-28, 워크트리 릴리스 서버 · 실데이터 읽기 전용 · 헤드리스 Chrome): 8,401 노드 전체 보기 그리기 8.8–13.4ms(PC) · 9.5–12.5ms(폰 390 · DPR 3), 휠 확대 프레임 1.9–16.6ms, 종목 선택 뒤 5.5ms. 그래프 응답 국장 6.6ms · 미장 9.9ms(게시본), relations 1단계 p50 14ms. 폰 제스처: 핀치 = 그림만(페이지 스크롤 0) · 가로 끌기 = 그림 이동 · 세로 끌기 = 페이지 스크롤 · 길게 누르기 = 선택(글자 선택 없음), 40px 미만 단추 0, 가로 넘침 0. 메모리(실저장소 측정 테스트, 단계별 작업 집합): 1단 스냅숏 국장 +63MB · 미장 +116MB(종목분석과 공유하는 전역 캐시 — 이 모델이 기동 때 먼저 읽는다) · 아틀라스 첫 틱 +185MB(레이크 종가·트리·그래프 사실·모델) · 게시 +5MB.
 
-### 21.3 흐름 지도 — 부모 대비 상대 추세 회전 `ui.rs_rotation.v1` · 5세션 창 · 부모 안 비중 (계약 초안 · 2026-10-08 · 생산자 배정 전)
+### 21.3 흐름 지도 — 부모 대비 상대 추세 회전 `ui.rs_rotation.v1` · 5세션 창 · 부모 안 비중 (계약 · 2026-10-08 · 생산자 = Rust atlas, 38 구현)
 
 > 화면 명세 §5.7.1. 4f 판정(2026-10-08): 지금은 x = 60세션 부모 대비 · y = 20세션 부모 대비(서버 값)로 그리고, 아래 A·C·E·I 가 생기면 칸마다 공백 표기가 사라진다. 생산자는 Rust atlas tree / stock-analysis — 4f 가 따로 배정한다. 화면은 이 값들을 **계산하지 않는다**.
 
@@ -2046,17 +2046,17 @@ SEC 재무 계정별 기간 후속(10-02): 기존 `financialComparison.ts`는 v1
 **A. 상대 추세·추세 변화 일별 시계열(꼬리·재생·사분면 체류).**
 
 - 부모 = 시장(→ 섹터 12) · 섹터(→ 그 시장의 분야) · 분야(→ 구성 종목). 자식 시계열 `L_c(t)` = 섹터·분야면 C 의 지수 수준, 종목이면 종가. 부모 `L_p(t)` 도 같다(시장 = 기준 종목 종가).
-- 상대선 `rs(t) = L_c(t) / L_p(t)`. **상대 추세** `ratio(t) = 100 × EMA12(rs)(t) / EMA36(rs)(t)`. **추세 변화** `momentum(t) = 100 + (ratio(t) − ratio(t−10)) × k` — `k` = 같은 부모 아래 자식 전체의 공개 구간에서 `std(ratio − 100) / std(ratio(t) − ratio(t−10))`(한 단계 안에서 두 축이 같은 폭이 되게 하는 정규화, 부모마다 하나 · 값과 구간을 문서에 싣는다). JdK RS-Ratio·RS-Momentum 의 공개 근사이며 원 공식이 아님을 `rule` 문장에 적는다.
-- 매개변수(`params`): `ema_fast 12 · ema_slow 36 · momentum_lag 10 · tail_max 40 · published 120`(세션). EMA 는 공개 구간 시작 전 `warmup ≥ 3 × ema_slow = 108` 세션부터 굴린다 → 종가 이력 **최소 228세션(약 11개월)** 필요. `RECENT_PERIODS = 5` 개월은 데스크 읽기 창일 뿐 — 이 생산자는 정본 레이크에서 필요한 12개월을 바로 읽는다(완료 D1 · as-of, 새 누적 표 없음 — 4f 결정 2026-10-08; 국장 D1 은 2010 부터).
-- 결측: 자식 또는 부모 봉이 없는 날은 그날 `ratio`·`momentum` = `null`(EMA 는 마지막 값을 들고 가지 않고 그 날을 건너뛴다 → 다음 유효일부터 다시 이어 붙이지 않고 `gap_from`/`gap_to` 로 표시). 공개 구간에 유효 값이 `tail_max` 의 절반 미만이면 그 자식의 시계열 전체 `null` + 사유.
+- 상대선 `rs(t) = L_c(t) / L_p(t)`. **상대 추세** `ratio(t) = 100 × EMA12(rs)(t) / EMA36(rs)(t)`. **추세 변화** `momentum(t) = 100 + (ratio(t) − ratio(t−10)) × k` — `k(t)` = 같은 부모 아래 자식 전체의 **t 까지 252세션(뒤쪽만)** 에서 `std(ratio − 100) / std(ratio(t) − ratio(t−10))`(모집단 표준편차, 두 값이 함께 있는 (자식, 세션) 쌍을 모음 · 쌍이 있는 세션 60 미만이면 `null` → 그날 `momentum` 도 `null`). 한 단계 안에서 두 축이 같은 폭이 되게 하는 정규화이며, t 뒤 자료를 보지 않는다(4f 판정 2026-10-08: 공개 구간 전체로 잡으면 검색·예측 입력이 되는 순간 미래 참조) — 날짜마다 `k[]` 로 싣고 `params.k_basis = "TRAILING_252"`. JdK RS-Ratio·RS-Momentum 의 공개 근사이며 원 공식이 아님을 `rule` 문장에 적는다.
+- 매개변수(`params`): `ema_fast 12 · ema_slow 36 · momentum_lag 10 · tail_max 40 · published 120 · warmup 108 · gap_restart_after 5 · k_window 252 · k_min_sessions 60 · min_members 3`(세션). `ratio` 는 유효 세션 `warmup = 3 × ema_slow = 108` 개를 굴린 뒤부터 → 종가 이력 **약 298세션(108 + 10 + 60 + 120, 약 14개월)** 필요. 지도 레이크 읽기 창 `RECENT_PERIODS` 를 5 → **16개월**로 넓혀(정본 레이크 완료 D1 · as-of, 새 누적 표 없음 — 4f 결정 2026-10-08; 실측 KR 652k·US 1.58M 행 13개월 ≈ 70MB → 16개월 ≈ 86MB, 4f 승인) 트리와 같은 시각·같은 종가를 읽는다.
+- 결측: 자식 또는 부모 값이 없는 날은 그날 `ratio`·`momentum` = `null`, EMA 는 그 날을 건너뛰고 상태를 그대로 이어 간다. **연속 5세션 넘게** 빠지면(거래정지·장기 결측) EMA 를 다시 시작한다 — 다음 유효일이 씨앗, 다시 108세션 동안 `null`(4f 판정 2026-10-08: 몇 주 묵은 상태를 이어 가면 추세를 잘못 말함). 빈 구간은 자식마다 `gaps[{from, to, restarted}]`. 공개 구간에 `ratio`·`momentum` 이 함께 있는 세션이 `tail_max` 의 절반 미만이면 그 자식의 시계열 전체 `null` + 사유.
 - **사분면** = 두 값의 부호 정의만: `LEAD`(ratio ≥ 100 · momentum ≥ 100) · `WEAK`(≥ 100 · < 100) · `LAG`(< 100 · < 100) · `IMPR`(< 100 · ≥ 100). 서버가 날짜마다 코드를 싣고(`quadrant[]`), 화면은 그 연속 구간 길이를 "N거래일째"로만 읽는다. 점수·등급 아님.
 
 **C. 섹터·분야 지수 시계열.**
 
-- 묶음 지수 수준 `L_g(t)` = 시총 가중 일간 수익률의 누적(공개 구간 첫날 = 100). 가중치 = **as_of 시점 시총 고정**(과거 시점 시총이 없어 고정 가중 — `weight_basis.rule = "FIXED_ASOF_CAP"` 로 밝힌다; 시점별 시총 원천이 생기면 `PIT_CAP` 으로 바꾼다). 일간 수익률이 있는 구성 종목이 3 미만인 날 = `null`.
+- 묶음 지수 수준 `L_g(t)` = 시총 가중 일간 수익률의 누적(공개 구간 첫날 = 100). 가중치 = **as_of 시점 시총 고정** — 과거 날짜에 그 뒤 시총을 쓰므로 `weight_basis{rule: "FIXED_ASOF_CAP", use: "DISPLAY_ONLY", scan_input: false}` 로 밝히고 **검색·예측 입력으로 쓰지 않는다**(4f 판정 2026-10-08). 일별 시점 시총 원천 = 분석 레이크 `instrument_reference`(국장 `krx_openapi_daily` 2026-09-22 부터 · 미장 `nasdaq_screener` 09-27 부터) — 필요 이력에 못 미쳐 `weight_basis.pit_source.status = "INSUFFICIENT_HISTORY"`, 한 계열 안에서 기준을 섞지 않는다. 국장은 KRX 일별 보드 소급 채움(4f 배정) 뒤 `PIT_CAP` 으로 바꾸고, 미장은 쌓이는 대로. 시총·종가가 있는 구성 종목이 3 미만인 날 = `null`, 다음 유효일은 마지막 유효일부터 이어 계산.
 - 같은 문서에 부모 지수(시장 = 기준 종목 종가 지수화)를 싣는다 — 시간 축 배경·120세션 상대선 그림의 원천.
 
-**E. 5세션 창.** §21.1 창 목록을 `[5, 20, 60]` 으로 넓힌다(`tree::WINDOWS`). `ui.sector_tree.v1`·`ui.field_members.v1`·`ui.sector_graph.v1`(`Pair` → 창 순서 배열)·`ui.relationship_graph.v1` 의 `rs[]` 에 창 5 한 칸이 더해진다 — 소비자는 **배열 위치가 아니라 `window` 값으로** 읽는다(지금 데스크 가드가 `Pair` = [20, 60] 고정이면 같은 커밋에서 바꾼다). 규칙(시작일·두 날 모두 봉·3 미만)은 그대로.
+**E. 5세션 창.** §21.1 창 목록을 `[5, 20, 60]` 으로 넓힌다(`tree::WINDOWS`). `ui.sector_tree.v1`·`ui.field_members.v1`·`ui.sector_graph.v1`(행의 창 열 = 창마다 `<열>_<창>` 이름 한 칸 — `ret_5·ret_20·ret_60` 등, `marks`·`why` 는 문서의 `row_windows` 순서 배열; 데스크 가드는 이름·창 값으로 찾아 `[20, 60]` 쌍과 `w5` 로 담는다)·`ui.relationship_graph.v1` 의 `rs[]` 에 창 5 한 칸이 더해진다 — 소비자는 **배열 위치가 아니라 `window` 값으로** 읽는다(지금 데스크 가드가 `Pair` = [20, 60] 고정이면 같은 커밋에서 바꾼다). 규칙(시작일·두 날 모두 봉·3 미만)은 그대로.
 
 **I. 부모 안 비중 `share_of_parent`.**
 
@@ -2065,11 +2065,11 @@ SEC 재무 계정별 기간 후속(10-02): 기존 `financialComparison.ts`는 v1
 
 **모델 — `ui.rs_rotation.v1`** (`GET /api/v1/atlas/rotation?market=KR|US&parent=MARKET|SECTOR:<id>|FIELD:<id>[&days=40..120][&limit=30]`, 요청 때 메모리에서 · 단계 들어갈 때 한 번):
 
-`market · parent{kind(MARKET|SECTOR|FIELD), id, name} · status(READY|NOT_READY) · blank_reason · as_of · computed_at · benchmark{instrument_id, name} · weight_basis{source, as_of, rule} · params{ema_fast, ema_slow, momentum_lag, tail_max, published, warmup, k, k_from, k_to} · rule(문장) · axis[날짜 …](공개 구간 세션, 오래된 순) · parent_level[…](C, axis 와 같은 길이, null 허용) · children[{kind(SECTOR|FIELD|INSTRUMENT), id, code|null, name, mcap|null, share_of_parent_bp|null, share_blank_reason, level[…]|null(C, 종목은 null — 종가는 종목분석 차트), rel[…](상대선 = L_c/L_p 를 첫날 100 으로, 둘째 자리), ratio[…], momentum[…], quadrant[…](LEAD|WEAK|LAG|IMPR|null), windows[{window(5|20|60), return_pct, vs_parent_pct, blank_reason}], blank_reason}] · share_coverage{known, count} · truncated(분야 → 종목은 시총 순 limit 개) · gaps[]`
+`market · parent{kind(MARKET|SECTOR|FIELD), id, name} · status(READY|NOT_READY) · blank_reason · as_of · computed_at · benchmark{instrument_id, name} · weight_basis{source, as_of, rule, use, scan_input, note, pit_source{dataset, source_id, status, note}} · params{ema_fast, ema_slow, momentum_lag, tail_max, published, warmup, gap_restart_after, k_basis, k_window, k_min_sessions, min_members, days} · rule(문장) · axis[날짜 …](공개 구간 세션, 오래된 순) · k[…](axis 와 같은 길이, null 허용) · parent_level[…](C, axis 와 같은 길이, null 허용) · children[{kind(SECTOR|FIELD|INSTRUMENT), id, code|null, name, mcap|null, share_of_parent_bp|null, share_blank_reason, level[…]|null(C, 종목은 null — 종가는 종목분석 차트), rel[…](상대선 = L_c/L_p 를 첫날 100 으로, 둘째 자리), ratio[…], momentum[…], quadrant[…](LEAD|WEAK|LAG|IMPR|null), gaps[{from, to, restarted}], windows[{window(5|20|60), return_pct, vs_parent_pct, blank_reason}], blank_reason}] · share_coverage{known, count} · truncated(분야 → 종목은 시총 순 limit 개) · gaps[]`
 
 - 단위: `ratio`·`momentum` = 100 중심 무차원 지수(소수 둘째 자리) · `return_pct`·`vs_parent_pct` = % / %p(셋째 자리, 차는 반올림 전 값끼리) · `level` = 첫날 100 지수(둘째 자리) · bp = 정수.
 - 예산(목표): 섹터 단계 12 × 120 × 3 계열 ≈ br 15KB · 분야 단계(미장 섹터당 최대 ~30 분야) ≈ br 30KB · 종목 단계 `limit=30` ≈ br 30KB. 들어갈 때 한 번, 시간 축 재생은 받은 배열로만(추가 요청 없음).
-- 검증(생산자 쪽): 고정 입력 골든(부모 하나·자식 셋·결측일 하나) · 미래 봉 배제(pit 시각 뒤 봉을 넣어도 값 불변) · 정정본 최신 revision · 3 미만 묶음 `null` · bp 합 10,000 · `k` 재현.
+- 검증(생산자 쪽): 고정 입력 골든(부모 하나·자식 셋·결측일 하나) · 미래 봉 배제(pit 시각 뒤 봉을 넣어도 값 불변) · 정정본 최신 revision · 3 미만 묶음 `null` · bp 합 10,000 · `k` 재현 · `k(t)` 가 t 뒤 입력을 잘라도 같음 · 짧은 결측은 이어 가고 긴 결측은 다시 시작. 구현 = `rust/stock-host/src/surface_http/atlas/rotation.rs`(손 계산 단위 시험) + `tests/surface_atlas.rs`(330세션 합성 레이크 골든 `rotation_kr_field_elec`·`rotation_kr_market`).
 
 **화면이 하는 일(생산자 뒤).** x = `ratio`, y = `momentum`, 꼬리 = 마지막 `tail` 세션(2·4·8주), 재생 = `axis` 를 따라 같은 배열을 읽음, 체류 = `quadrant[]` 연속 길이, 시간 축 배경 = `parent_level`, 상대선 = `rel[]`(서버 값 — 화면은 나누지 않는다). 생산자 전에는 x = 60세션 · y = 20세션 부모 대비(§21.1 값)와 공백 표기.
 
