@@ -251,8 +251,10 @@ export interface InvestorDaily {
   analysis_basis?: string | null;
   rows: InvestorFlowRow[];
   rows_total_count: number | null;
-  /** 서버가 정본 investor_flows 에서 낸 사실 통계(연속 · 합 · 위치) — 옛 서버·분석 정본 경로면 null. */
+  /** 서버가 정본 investor_flows 에서 낸 사실 통계(연속 · 합 · 위치) — 옛 서버면 null. */
   stats: FlowStats | null;
+  /** 통계가 없는 까닭(분석 정본 행과 정본 통계의 마지막 세션이 다름 등) — 옛 서버면 null. */
+  stats_blank_reason: string | null;
 }
 
 export interface FlowGroupStats {
@@ -385,6 +387,7 @@ function parseInvestorDaily(value: unknown, path: string): InvestorDaily | null 
     rows: list(has(o, 'rows', path), `${path}.rows`, parseInvestorFlowRow),
     rows_total_count: numOrNull(has(o, 'rows_total_count', path), `${path}.rows_total_count`),
     stats: parseFlowStats(opt(o, 'stats'), `${path}.stats`),
+    stats_blank_reason: strOrNull(opt(o, 'stats_blank_reason'), `${path}.stats_blank_reason`),
   };
 }
 

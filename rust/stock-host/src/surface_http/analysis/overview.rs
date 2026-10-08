@@ -844,6 +844,35 @@ fn analysis_flow(
         Value::Array(selected.into_iter().skip(start).collect()),
     );
     head.insert("rows_total_count".into(), json!(count));
+    // The streak / sums / position facts are the canonical dataset's (`refdata` investor_daily
+    // .stats, LIVE): they ride on the analysis basis only when both end on the same session,
+    // never over rows of another session.
+    let through = head.get("through_session").cloned().unwrap_or(Value::Null);
+    let dataset = &extras.investor_daily;
+    let (stats, why) = match dataset.get("stats").filter(|s| !s.is_null()) {
+        Some(stats) if dataset.get("through_session") == Some(&through) => (stats.clone(), None),
+        Some(_) => (
+            Value::Null,
+            Some(format!(
+                "정본 수급 통계의 마지막 세션 {} ≠ 분석 수급의 마지막 세션 {} — 다른 날 통계를 붙이지 않음",
+                dataset
+                    .get("through_session")
+                    .and_then(Value::as_str)
+                    .unwrap_or("미상"),
+                through.as_str().unwrap_or("미상"),
+            )),
+        ),
+        None => {
+            (
+                Value::Null,
+                Some(extras.investor_reason.clone().unwrap_or_else(|| {
+                    "정본 수급(investor_flows)에서 통계를 내지 못함".to_string()
+                })),
+            )
+        }
+    };
+    head.insert("stats".into(), stats);
+    head.insert("stats_blank_reason".into(), json!(why));
     (Value::Object(latest), Value::Object(head), None)
 }
 

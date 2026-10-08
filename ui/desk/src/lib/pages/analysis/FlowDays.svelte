@@ -66,7 +66,7 @@
       {/if}
     {/each}
     <p class="foot">맨 오른쪽 = {short(lastDate)} 정산 · 막대에 올리면 그날 값 · <a {href}>일별 표 →</a></p>
-    {#if !stats}<ContractGap field="연속 일수 · 5·20세션 합 · 창 안 위치" reason="이 서버 응답에 수급 통계 없음(다음 릴리스)" compact />{:else}<p class="foot">위치 = 최근 {stats.window_sessions}세션 중 거래한 날 순매수에서 최신 값 이하 비율 · 사실 통계(판정 아님)</p>{/if}
+    {#if !stats}<ContractGap field="연속 일수 · 5·20세션 합 · 창 안 위치" reason={daily?.stats_blank_reason ?? '이 서버 응답에 수급 통계 없음'} compact />{:else}<p class="foot">위치 = 최근 {stats.window_sessions}세션 중 거래한 날 순매수에서 최신 값 이하 비율 · 사실 통계(판정 아님)</p>{/if}
   </div>
 {:else}
   <p class="foot">{blank ?? '종목 투자자 수급 없음'}</p>

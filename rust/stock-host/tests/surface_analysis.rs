@@ -994,6 +994,10 @@ fn overview_and_flow_use_the_pinned_analysis_rows_even_when_side_source_is_absen
     assert!(daily["rows"][0]["institution_net_qty"].is_null());
     assert_eq!(daily["analysis_basis"], "DEEP_ANALYSIS");
     assert_eq!(daily["analysis_id"], "analysis_pinned_flow_basis");
+    // The canonical dataset's stats do not end on the pinned rows' session (2026-09-22): none,
+    // with why — never another day's stats over these rows.
+    assert!(daily["stats"].is_null());
+    assert!(daily["stats_blank_reason"].is_string(), "{daily}");
     assert!(
         !overview["body"]["gaps"]
             .as_array()
