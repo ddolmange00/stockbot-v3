@@ -4701,7 +4701,8 @@ fn back_off(work: &mut Work<'_>, lot: &mut ManagedLot, intent_id: &str, refusal:
     // "Re-issue backoff"): the engine clock issues it again on the revision
     // the fill brought — at once the first time, after the wait when it
     // repeats.
-    let stale = refusal == DenyReason::StalePositionRevision.code()
+    let code = refusal_code(refusal);
+    let stale = code == DenyReason::StalePositionRevision.code()
         && ticket.registered == Purpose::ProtectiveExit;
     let until_ns = if stale && refusals == 1 {
         at_ns
@@ -4726,12 +4727,22 @@ fn back_off(work: &mut Work<'_>, lot: &mut ManagedLot, intent_id: &str, refusal:
                 cause,
                 HoldReason::ReissueBackoff,
                 Some(format!(
-                    "{refusal} {refusals} times in a row (last {intent_id}): issued again at \
+                    "{code} {refusals} times in a row (last {intent_id}): issued again at \
                      {until_ns} or later"
                 )),
             );
         }
     }
+}
+
+/// The code of a refusal as execd recorded it: preflight's and the venue's
+/// denials are the deny as JSON (`{"reason": "<CODE>", "detail": …}`,
+/// `service/durable/chain.rs`), a broker rejection may be the bare code.
+fn refusal_code(refusal: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(refusal)
+        .ok()
+        .and_then(|deny| deny.get("reason")?.as_str().map(str::to_owned))
+        .unwrap_or_else(|| refusal.to_owned())
 }
 
 /// The wait after the `refusals`-th refusal in a row: the base, doubled per

@@ -2874,7 +2874,9 @@ fn a_protective_exit_refused_on_a_stale_revision_is_issued_again_by_the_next_clo
     let denied = h.fact(
         &first,
         OrderEvent::PreflightDenied {
-            reason: "STALE_POSITION_REVISION".to_owned(),
+            // As execd records a preflight denial (`service/durable/chain.rs`).
+            reason: r#"{"reason":"STALE_POSITION_REVISION","detail":"intent expected position revision 3, lot lot-1 is at 4"}"#
+                .to_owned(),
         },
         at + 1,
     );
