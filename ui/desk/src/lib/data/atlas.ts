@@ -1672,9 +1672,9 @@ export interface SectorGraphData {
 
 export type SectorGraphEnvelope = Envelope<typeof ATLAS_SCHEMA.sectorGraph, SectorGraphData>;
 
-/** 지금 서버의 행 열(§21.3 E — 창 5·20·60). 가드는 위치가 아니라 이름으로 찾는다. */
+/** 지금 서버의 행 열(§21.3 E — 창 5·20·60 · I — 분야 안 비중). 가드는 위치가 아니라 이름으로 찾는다. */
 export const GRAPH_COLUMNS = [
-  'code', 'name', 'field', 'mcap', 'x', 'y', 'r', 'w_field_bp', 'w_sector_bp',
+  'code', 'name', 'field', 'mcap', 'x', 'y', 'r', 'w_field_bp', 'w_sector_bp', 'share_of_parent_bp',
   'ret_5', 'ret_20', 'ret_60', 'vs_field_5', 'vs_field_20', 'vs_field_60',
   'vs_sector_5', 'vs_sector_20', 'vs_sector_60', 'pct_5', 'pct_20', 'pct_60', 'marks', 'w52', 'spans', 'logo', 'why',
 ] as const;
