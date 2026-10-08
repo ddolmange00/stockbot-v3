@@ -23,6 +23,22 @@ function review(market: 'KR' | 'US'): RuntimeReviewData {
 }
 
 describe('생산자 골든은 §18 가드를 통과한다(두 시장 같은 깊이)', () => {
+  it('P2 자산 곡선(세대 20) — 점은 오래된 것부터 그대로, 평가 없는 세션은 null + 사유, 빈 미장은 공백 사유와 gap 유지', () => {
+    const kr = portfolio('KR').nav_history;
+    expect(kr?.basis).toBe('SESSION_CLOSE');
+    expect(kr?.points.map((p) => p.session_date)).toEqual(['2023-11-15', '2023-11-16']);
+    expect(kr?.points[0].flow_basis).toBe('OPENING_IMMUTABLE');
+    expect(kr?.points[1].valuation_nav).toBeNull();
+    expect(kr?.points[1].valuation_blank_reason).toBeTruthy();
+    expect(kr?.valuation_drawdown?.max_drawdown).toBeNull();
+    expect(kr?.not_recorded_rule).toContain('기록 안 됨');
+    expect(portfolio('KR').gaps.map((g) => g.field)).not.toContain('equity_curve');
+    const us = portfolio('US');
+    expect(us.nav_history?.points).toEqual([]);
+    expect(us.nav_history?.blank_reason).toBeTruthy();
+    expect(us.gaps.map((g) => g.field)).toContain('equity_curve');
+  });
+
   it('국장 — 청산 1 · 보유 1 · 봉인 세션 1 · trial 1, 원장 실현 = 계좌 실현', () => {
     const p = portfolio('KR');
     const r = review('KR');

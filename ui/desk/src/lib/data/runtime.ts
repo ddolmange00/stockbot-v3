@@ -1815,6 +1815,88 @@ export interface Attribution {
 
 export type HoldingRow = PositionRow & { share_bp: number | null };
 
+/** 세션 마감 NAV 한 점(`runtime_nav_point.v1`) — 금액은 계좌 통화 10진 문자열. */
+export interface NavPoint {
+  session_date: string;
+  closed_at: string | null;
+  recorded_at: string | null;
+  book_at_cost: string | null;
+  flow: string | null;
+  cumulative_flow: string | null;
+  /** 입출금 보정 원가 기준 장부 — 자산 곡선. */
+  flow_adjusted: string | null;
+  flow_basis: string | null;
+  valuation_nav: string | null;
+  valuation_blank_reason: string | null;
+}
+
+export interface NavDrawdown {
+  basis: string;
+  points: number | null;
+  max_drawdown: string | null;
+  max_drawdown_bp: number | null;
+  peak_session: string | null;
+  trough_session: string | null;
+  rule: string | null;
+  blank_reason: string | null;
+}
+
+/** P2 NAV 이력(세대 20) — 점은 오래된 것부터, 계좌당 세션 마감마다 하나. 없는 세션 = 기록 안 됨(not_recorded_rule). */
+export interface NavHistory {
+  basis: string;
+  rule: string | null;
+  not_recorded_rule: string | null;
+  points: NavPoint[];
+  total_count: number;
+  truncated: boolean;
+  drawdown: NavDrawdown | null;
+  valuation_drawdown: NavDrawdown | null;
+  blank_reason: string | null;
+}
+
+function parseNavDrawdown(value: unknown, path: string): NavDrawdown | null {
+  return nullableObj(value, path, (o, p) => ({
+    basis: str(has(o, 'basis', p), `${p}.basis`),
+    points: intOrNull(opt(o, 'points'), `${p}.points`),
+    max_drawdown: decimalOrNull(has(o, 'max_drawdown', p), `${p}.max_drawdown`),
+    max_drawdown_bp: intOrNull(has(o, 'max_drawdown_bp', p), `${p}.max_drawdown_bp`),
+    peak_session: strOrNull(opt(o, 'peak_session'), `${p}.peak_session`),
+    trough_session: strOrNull(opt(o, 'trough_session'), `${p}.trough_session`),
+    rule: strOrNull(opt(o, 'rule'), `${p}.rule`),
+    blank_reason: strOrNull(has(o, 'blank_reason', p), `${p}.blank_reason`),
+  }));
+}
+
+export function parseNavHistory(value: unknown, path: string): NavHistory | null {
+  if (value === null || value === undefined) return null;
+  const o = obj(value, path);
+  return {
+    basis: str(has(o, 'basis', path), `${path}.basis`),
+    rule: strOrNull(opt(o, 'rule'), `${path}.rule`),
+    not_recorded_rule: strOrNull(opt(o, 'not_recorded_rule'), `${path}.not_recorded_rule`),
+    points: list(has(o, 'points', path), `${path}.points`, (v, pp) => {
+      const x = obj(v, pp);
+      return {
+        session_date: date(has(x, 'session_date', pp), `${pp}.session_date`),
+        closed_at: timeOrNull(opt(x, 'closed_at'), `${pp}.closed_at`),
+        recorded_at: timeOrNull(opt(x, 'recorded_at'), `${pp}.recorded_at`),
+        book_at_cost: decimalOrNull(has(x, 'book_at_cost', pp), `${pp}.book_at_cost`),
+        flow: decimalOrNull(opt(x, 'flow'), `${pp}.flow`),
+        cumulative_flow: decimalOrNull(opt(x, 'cumulative_flow'), `${pp}.cumulative_flow`),
+        flow_adjusted: decimalOrNull(has(x, 'flow_adjusted', pp), `${pp}.flow_adjusted`),
+        flow_basis: strOrNull(opt(x, 'flow_basis'), `${pp}.flow_basis`),
+        valuation_nav: decimalOrNull(has(x, 'valuation_nav', pp), `${pp}.valuation_nav`),
+        valuation_blank_reason: strOrNull(opt(x, 'valuation_blank_reason'), `${pp}.valuation_blank_reason`),
+      };
+    }),
+    total_count: num(has(o, 'total_count', path), `${path}.total_count`),
+    truncated: bool(has(o, 'truncated', path), `${path}.truncated`),
+    drawdown: parseNavDrawdown(opt(o, 'drawdown'), `${path}.drawdown`),
+    valuation_drawdown: parseNavDrawdown(opt(o, 'valuation_drawdown'), `${path}.valuation_drawdown`),
+    blank_reason: strOrNull(has(o, 'blank_reason', path), `${path}.blank_reason`),
+  };
+}
+
 export interface RuntimePortfolioData {
   market: RuntimeMarket;
   account: RuntimeAccount | null;
@@ -1825,6 +1907,8 @@ export interface RuntimePortfolioData {
   valuation: AccountValuation | null;
   /** 리스크 예산(P3) — 옛 서버면 null. */
   risk_budget: RiskBudget | null;
+  /** 세션 마감 NAV 이력(P2, 세대 20) — 옛 서버면 null. */
+  nav_history: NavHistory | null;
   sessions: Sessions | null;
   attribution: Attribution | null;
   gaps: ZonedGap[];
@@ -1873,6 +1957,7 @@ export function parseRuntimePortfolio(raw: unknown): RuntimePortfolioEnvelope {
             ),
       valuation: parseAccountValuation(opt(o, 'valuation'), `${path}.valuation`),
       risk_budget: parseRiskBudget(opt(o, 'risk_budget'), `${path}.risk_budget`),
+      nav_history: parseNavHistory(opt(o, 'nav_history'), `${path}.nav_history`),
       sessions: parseSessions(has(o, 'sessions', path), `${path}.sessions`, defects),
       attribution: nullableObj(has(o, 'attribution', path), `${path}.attribution`, (a, p) => ({
         by_instrument: lenientList(

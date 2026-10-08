@@ -23,6 +23,7 @@
   import TopicBody from '../brief/TopicBody.svelte';
   import { ends, gapLabel, gapsIn, sealedSeries, shareText } from './ledger';
   import Section from './Section.svelte';
+  import NavCurve from './NavCurve.svelte';
   import RiskBudgetBar from './RiskBudgetBar.svelte';
   import ShadowBook from './ShadowBook.svelte';
   import { bpText, rText } from '../../data/valuation';
@@ -165,9 +166,11 @@
     {#if d.blank_reason}<p class="note warn">{MARKET_WORD[market]} 포트폴리오 — {d.blank_reason}</p>{/if}
     {#if error}<ErrorState {error} pending={loading} onretry={load} compact />{/if}
     <div class="grid">
-      <!-- P2 곡선 — 평가 NAV 는 공백, 봉인 세션의 원가 기준 장부만 -->
+      <!-- P2 곡선 — 세션 마감 NAV(자산 곡선 · 평가 NAV, 세대 20) 위, 봉인 세션의 원가 기준 장부 아래 -->
       <div class="p2">
-        <Section id="pf-p2" title="세션 장부 곡선" meta={d.sessions ? { tone: 'muted', text: `세션 ${d.sessions.total_count} · 봉인 ${d.sessions.sealed_in_rows}` } : null}>
+        <Section id="pf-p2" title="자산 곡선 · 세션 장부" meta={d.sessions ? { tone: 'muted', text: `세션 ${d.sessions.total_count} · 봉인 ${d.sessions.sealed_in_rows}` } : null}>
+          <NavCurve nav={d.nav_history} sessionDates={(d.sessions?.rows ?? []).map((r) => r.session).filter((x): x is string => x !== null)} currency={d.account?.currency ?? null} />
+          <h3>봉인 세션 장부</h3>
           {#if d.sessions}
             {@const series = sealedSeries(d.sessions.rows)}
             {#if series.length >= 2}
