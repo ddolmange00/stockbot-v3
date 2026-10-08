@@ -248,4 +248,7 @@ def test_a_deployment_without_an_explicit_probe_binary_is_not_probed(tmp_path: P
     ready = report["package"]["readiness"]
     assert ready["status"] == pr.STATUS_NOT_MEASURED
     assert "옵트인" in ready["reason"]
+    # A screen sentence, not a traceback: no exception name, no path, and not counted as an error.
+    assert "Error" not in ready["reason"] and "stock-research" not in ready["reason"]
+    assert not any(e.startswith("readiness:") for e in report["errors"])
     assert report["summary"]["package_readiness"]["packages"] == {}

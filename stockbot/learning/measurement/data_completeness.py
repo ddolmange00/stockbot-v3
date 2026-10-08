@@ -253,6 +253,11 @@ def calendar_latest_completed_session(market: str, now: datetime) -> str | None:
 
 
 # ── lake·런타임 판독 seam ─────────────────────────────────────────────────────────────────
+class ProbeNotEnabled(RuntimeError):
+    """준비도 탐침을 이 실행에서 켜지 않았다(옵트인) — 오류가 아니라 측정 안 함의 사유. 메시지는 화면에 그대로
+    실리는 사람 말이다(예외 이름·경로를 담지 않는다)."""
+
+
 class LakeProbe(Protocol):
     """측정기가 읽는 자리. 실구현 = :class:`StockcoreProbe`, 테스트 = 사전 고정 값."""
 
@@ -492,11 +497,10 @@ class StockcoreProbe:
         if len(configs) != 1:
             raise ValueError(f"배포 설정이 {len(configs)}개 — 탐침은 설정 하나로 러너 하나를 부팅한다")
         if self.readiness_bin is None:
-            # 옵트인(리드 2026-10-08): 전 유니버스 부팅의 release 빌드 시간·메모리를 재기 전에는 매일 예약 실행이
-            # 러너 옆에서 탐침을 돌리지 않는다 — `--readiness-bin` 을 준 실행만 판정한다.
-            raise RuntimeError(
-                f"준비도 탐침은 옵트인 — --readiness-bin 을 주지 않았다(기본 {readiness.DEFAULT_READINESS_BIN},"
-                " release 빌드 전 유니버스 시간·메모리 실측 전)"
+            # 옵트인(리드 2026-10-08): 전 유니버스 부팅 한 번이 ~3.5 GB·4~6 분(release 실측 10-08)이라 매일 예약
+            # 실행이 러너 옆에서 탐침을 돌리지 않는다 — `--readiness-bin` 을 준 실행만 판정한다.
+            raise ProbeNotEnabled(
+                "준비도 탐침이 아직 켜지지 않음(옵트인 — 한 번에 메모리 약 3.5 GB 를 써서 매일 실행은 여유를 확인한 뒤 켠다)"
             )
         binary = self.readiness_bin
         if not binary.is_file():
@@ -1346,6 +1350,9 @@ def _readiness_block(
         return readiness.not_measured(session, at, "이 판독기에 준비도 탐침이 없다")
     try:
         report = fn(market, at, packages)
+    except ProbeNotEnabled as exc:
+        # 꺼 둔 것은 오류가 아니다 — 사람이 읽는 사유만 싣는다.
+        return readiness.not_measured(session, at, str(exc))
     except Exception as exc:
         reason = f"{type(exc).__name__}: {exc}"[:300]
         errors.append(f"readiness: {reason}")
