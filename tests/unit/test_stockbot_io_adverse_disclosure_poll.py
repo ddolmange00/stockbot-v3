@@ -202,6 +202,89 @@ def test_us_poll_uses_sec_acceptance(tmp_path: Path, monkeypatch) -> None:
     assert rows[0]["source_event_kind"] == "8-K:1.03"
 
 
+def test_us_universe_reads_each_filer_once_from_a_fixed_start(tmp_path: Path, monkeypatch, capsys) -> None:
+    """``--universe`` makes every member a target without a hot-demand file; share classes of one filer
+    are one read; ``BRK.B`` finds SEC's ``BRK-B``; ``--us-since`` is the window; a filer whose
+    ``filings.recent`` was cut after the start is counted, not silently short."""
+    # The normaliser resolves the filer's own SEC tickers (``BRK-B``) — the symbol master's SEC alias.
+    ids = {"AAPL": "US-000000015", "BRK-B": "US-000000777", "GOOGL": "US-000000501"}
+
+    def resolve(root, market, symbols, *, provider, at_ns, venue=None):
+        return [{"symbol": s, "status": "RESOLVED", "instrument_id": ids[s]} if s in ids
+                else {"symbol": s, "status": "UNKNOWN", "instrument_id": None} for s in symbols]
+
+    monkeypatch.setattr(stockcore, "symbol_resolve", resolve)
+    universe = tmp_path / "US_LIQUIDITY_FLOOR@2026-10-06.json"
+    universe.write_text(json.dumps({"members": [
+        {"symbol": s} for s in ("AAPL", "BRK.B", "GOOG", "GOOGL", "NOSEC")
+    ]}), encoding="utf-8")
+    run_us = int(datetime(2026, 10, 6, 21, 0, tzinfo=UTC).timestamp()) * 1_000_000_000
+    calls: list[str] = []
+
+    def filings(cik: str, tickers: list[str], rows: list[tuple[str, str, str, str]], files: bool) -> dict:
+        return {"cik": cik, "tickers": tickers, "filings": {
+            "recent": {
+                "accessionNumber": [r[0] for r in rows], "filingDate": [r[1] for r in rows],
+                "acceptanceDateTime": [r[1] + "T21:30:00.000Z" for r in rows],
+                "form": [r[2] for r in rows], "items": [r[3] for r in rows], "reportDate": [r[1] for r in rows],
+            },
+            "files": [{"name": f"CIK{int(cik):010d}-submissions-001.json"}] if files else [],
+        }}
+
+    def sec(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        path = request.url.path
+        if path.endswith("company_tickers.json"):
+            return httpx.Response(200, json={
+                "0": {"cik_str": 320193, "ticker": "AAPL", "title": "Apple Inc."},
+                "1": {"cik_str": 1067983, "ticker": "BRK-B", "title": "Berkshire Hathaway"},
+                "2": {"cik_str": 1652044, "ticker": "GOOGL", "title": "Alphabet Inc."},
+                "3": {"cik_str": 1652044, "ticker": "GOOG", "title": "Alphabet Inc."},
+            })
+        if path.endswith("CIK0000320193.json"):
+            return httpx.Response(200, json=filings("320193", ["AAPL"], [
+                ("0000320193-26-000101", "2026-08-01", "8-K", "2.02,9.01"),
+                ("0000320193-25-000001", "2025-12-30", "8-K", "8.01"),
+            ], files=False))
+        if path.endswith("CIK0001067983.json"):
+            # Cut: the oldest recent filing is after the start, older ones are in files pages.
+            return httpx.Response(200, json=filings("1067983", ["BRK-B"], [
+                ("0001067983-26-000900", "2026-09-30", "4", ""),
+                ("0001067983-26-000500", "2026-06-01", "8-K", "5.07"),
+            ], files=True))
+        assert path.endswith("CIK0001652044.json"), path
+        return httpx.Response(200, json=filings("1652044", ["GOOGL"], [
+            ("0001652044-26-000050", "2026-04-24", "10-Q", ""),
+        ], files=False))
+
+    with httpx.Client(transport=httpx.MockTransport(sec)) as client:
+        code = job.main(
+            ["--market", "US", "--universe", str(universe), "--us-since", "2026-01-01",
+             "--lake-root", str(tmp_path / "lake" / "canonical"), "--symbol-master", str(tmp_path / "master"),
+             "--state-dir", str(tmp_path / "state"), "--no-gc", "--commit"],
+            client=client, environ={"SEC_USER_AGENT": "Test Bot test@example.com"}, now_ns=lambda: run_us,
+        )
+    assert code == 0
+    submissions = [c for c in calls if "/submissions/" in c]
+    assert len(submissions) == 3, "GOOG and GOOGL share one filer read"
+    summary = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert summary["since"] == "2026-01-01"
+    assert summary["no_cik"] == 1 and summary["no_cik_sample"] == ["NOSEC"]
+    assert summary["event_kinds"] == {"FILING_8K": 2, "INSIDER_FORM4": 1, "FILING_10Q": 1}
+    assert summary["recent_window_short"] == 1 and summary["recent_window_short_sample"] == ["BRK.B"]
+    root = tmp_path / "lake" / "canonical" / "events"
+    rows = []
+    for p in sorted(root.glob("market=US/source=sec_edgar/period=*")):
+        rows.extend(stockcore.lake_read_rows(str(tmp_path / "lake" / "canonical"), "events",
+                                             p.relative_to(root).as_posix())["rows"])
+    by_id = {r["source_event_id"]: r for r in rows}
+    assert "0000320193-25-000001" not in by_id, "before --us-since"
+    assert by_id["0000320193-26-000101"]["source_event_kind"] == "8-K:2.02,9.01"
+    assert by_id["0000320193-26-000101"]["available_at_ns"] == int(
+        datetime(2026, 8, 1, 21, 30, tzinfo=UTC).timestamp()) * 1_000_000_000
+    assert by_id["0001067983-26-000500"]["instrument_id"] == "US-000000777"
+
+
 def test_no_targets_calls_nothing(tmp_path: Path) -> None:
     hd = tmp_path / "hd.json"
     hd.write_text(json.dumps({"schema": "hot_demand.v1", "produced_at_ns": RUN, "producer": "x",

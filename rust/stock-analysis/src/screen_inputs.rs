@@ -41,7 +41,11 @@
 //! * `short_cover_finra` runs the KRX rule over FINRA's semi-monthly reports: five
 //!   **reports** back (≈ ten weeks, not five sessions), shares (not a ratio of listed
 //!   shares), and a 35-day staleness limit (a report is published ≈ a week after its
-//!   settlement date). A window with a reported split is `MISSING`. It is a separate
+//!   settlement date). "Five reports back" counts FINRA's settlement days (every day
+//!   any instrument reported), so the change needs six of them: fewer in the lake, or
+//!   an instrument without a position on one of its six, is `MISSING`
+//!   (`SHORT_BALANCE_HISTORY_SHORT` · `FINRA_SETTLEMENT_GAP`), never a change over a
+//!   shorter span. A window with a reported split is `MISSING`. It is a separate
 //!   feature with quality `DEGRADED` so no reader takes it for the KR tag's meaning;
 //!   using it as `SHORT_COVER_CANDIDATE` for the US is an owner decision.
 
@@ -66,7 +70,7 @@ use crate::staging::PeriodRow;
 use crate::time::{date_label, date32, day_start_ns, market_tz, session_date};
 
 /// Rule version of this producer (sources, clocks, row layout).
-pub const SCREEN_INPUTS_RULE: &str = "screen-inputs.2026-10-07.2";
+pub const SCREEN_INPUTS_RULE: &str = "screen-inputs.2026-10-09.1";
 /// Writer identity.
 pub const WRITER_ID: &str = "stock_analysis.screen_inputs";
 /// Fundamentals set.
@@ -83,6 +87,9 @@ pub const SHORT_FILES: usize = 20;
 pub const FINRA_MAX_STALE_DAYS: i32 = 35;
 /// Months of `us_shint` read back from the cutoff (five semi-monthly reports + room).
 pub const FINRA_MONTHS: i32 = 6;
+/// `short_cover_finra` unknown reason: the instrument has no position on one of the
+/// six settlement days its window spans.
+pub const FINRA_SETTLEMENT_GAP: &str = "FINRA_SETTLEMENT_GAP";
 /// KIS lending rows (DAT-27 proxy input).
 pub const SET_KR_LOAN: &str = "kr_loan";
 /// KIS short-sale rows (DAT-27 proxy input).
@@ -789,6 +796,20 @@ pub fn us_short_rows(
             _ => {}
         }
     }
+    // FINRA's settlement calendar as the cutoff knows it: every settlement day any
+    // instrument reported a position for. "Five reports back" counts these, not the
+    // instrument's own rows, so a symbol missing a report does not stretch its window.
+    let calendar: Vec<i32> = series
+        .values()
+        .flat_map(|by_day| {
+            by_day
+                .iter()
+                .filter(|(_, (p, _))| p.is_some())
+                .map(|(d, _)| *d)
+        })
+        .collect::<BTreeSet<i32>>()
+        .into_iter()
+        .collect();
     let mut rows = Vec::new();
     for (id, by_day) in series {
         let days: Vec<(i32, Option<f64>, bool)> =
@@ -797,14 +818,34 @@ pub fn us_short_rows(
             .iter()
             .filter_map(|(date, p, _)| p.map(|level| BalanceDay { date: *date, level }))
             .collect();
-        if positions.is_empty() {
+        let Some(latest) = positions.last() else {
             continue;
-        }
-        let window_start =
-            positions[positions.len().saturating_sub(1 + kernel::SHORT_LOOKBACK)].date;
+        };
+        // The change needs the latest report and the one five reports before it (six
+        // settlement days); fewer is undecidable, never a change over a shorter span.
+        let at = calendar.partition_point(|d| *d < latest.date);
+        let window: Option<&[i32]> = at
+            .checked_sub(kernel::SHORT_LOOKBACK)
+            .map(|start| &calendar[start..=at]);
+        let in_window: Vec<BalanceDay> = window.map_or_else(Vec::new, |w| {
+            positions
+                .iter()
+                .filter(|p| w.binary_search(&p.date).is_ok())
+                .copied()
+                .collect()
+        });
+        let complete = window.is_some_and(|w| in_window.len() == w.len());
+        let window_start = window.map_or(latest.date, |w| w[0]);
         let split = days.iter().any(|(d, _, s)| *s && *d >= window_start);
-        let signal = kernel::short_signal(&positions, kernel::SHORT_LOOKBACK);
-        let verdict = if split {
+        let signal = kernel::short_signal(
+            if complete { &in_window } else { &positions },
+            kernel::SHORT_LOOKBACK,
+        );
+        let verdict = if window.is_none() {
+            TagVerdict::unknown(kernel::reasons::BALANCE_SHORT)
+        } else if !complete {
+            TagVerdict::unknown(FINRA_SETTLEMENT_GAP)
+        } else if split {
             TagVerdict::unknown("FINRA_SPLIT_IN_WINDOW")
         } else if signal
             .data_as_of

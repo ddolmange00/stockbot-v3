@@ -1386,6 +1386,33 @@ def test_runner_inputs_disclosure_poll_gets_only_its_name(in_process, monkeypatc
     assert calls == []
 
 
+def test_runner_inputs_sec_filings_us_reads_the_universe(in_process, monkeypatch):
+    """The universe-wide SEC record: the universe file, not the hot demand, names the targets."""
+    module = _load("runner_inputs")
+    monkeypatch.delenv("SEC_USER_AGENT", raising=False)
+    env = _env_file(in_process / "trade.env", {"KIS_APP_KEY": "main", "SEC_USER_AGENT": "Bot b@x"})
+    calls: list = []
+    code = module.main(
+        ["--phase", "sec_filings_us", "--cwd", str(in_process), "--env-file", str(env),
+         "--state-dir", str(in_process / "state"), "--universe", "US_LIQUIDITY_FLOOR@2026-10-06.json"],
+        collector=_collector(calls),
+    )  # fmt: skip
+    assert code == 0
+    [(argv, environ)] = calls
+    assert sorted(environ) == ["SEC_USER_AGENT"]
+    assert argv[:2] == ["--market", "US"]
+    assert argv[argv.index("--universe") + 1] == "US_LIQUIDITY_FLOOR@2026-10-06.json"
+    assert "--hot-demand" not in argv and argv[argv.index("--us-since-days") + 1] == "3"
+    assert argv[-1] == "--commit"
+    calls.clear()
+    assert module.main(
+        ["--phase", "sec_filings_us", "--cwd", str(in_process), "--env-file", str(env),
+         "--state-dir", str(in_process / "state")],
+        collector=_collector(calls),
+    ) != 0  # fmt: skip
+    assert calls == []
+
+
 def test_runner_inputs_macro_schedule_reads_the_state_ledger(in_process):
     module = _load("runner_inputs")
     calls: list = []

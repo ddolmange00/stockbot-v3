@@ -41,7 +41,13 @@ rows whose ``stock_code`` is a target are kept (``--all-listed`` keeps every lis
 **US** — SEC ``submissions`` per target CIK (``company_tickers.json`` once a day, cached under the
 state dir), forms 8-K/10-K/10-Q/4 accepted in the last ``--us-since-days`` days, through the existing
 `providers.us.sec_events` normaliser: ``source_id = sec_edgar``, ``available_at_ns`` = SEC
-``acceptanceDateTime`` (EXACT, `STRATEGY.md` §9), replay = first receipt.
+``acceptanceDateTime`` (EXACT, `STRATEGY.md` §9), replay = first receipt, item codes in
+``source_event_kind`` (``8-K:2.02,9.01``), the filer by its CIK window. ``--universe`` adds every member
+of a ``stockbot_universe.v1`` file (the daily universe-wide record — the hot-demand poll alone only ever
+sees held and pending names), ``--us-since`` a fixed start date (backfill). One read per filer (share
+classes share a CIK) through ``SecClient`` (paced 0.12 s, 429/503 retried); ``filings.recent`` holds the
+newest ~1,000 filings, so a heavy filer cut after the start date is counted (``recent_window_short``),
+not silently short.
 
 **Budget** — a call ledger per market and local date (``<state>/disclosure_poll/<M>_<date>.json``):
 a poll that would pass ``--daily-cap`` stops before calling (KR default 4,000 of DART's 20,000/day;
@@ -68,11 +74,11 @@ from .. import events_layout
 from ..fsio import atomic_write_json, read_json
 from ..manifest import add_gc_arguments
 from ..normalize.events import event_row
-from ..providers.base import ProviderError, RawRequest
+from ..providers.base import ProviderError, RawBatch, RawPayload, RawRequest
 from ..providers.kr.dart_client import PAGE_COUNT, DartClient, yyyymmdd
 from ..providers.symbols import resolve_many
-from ..providers.us.sec_client import SecClient
-from ..providers.us.sec_events import SecEventsProvider
+from ..providers.us.sec_client import SUBMISSIONS_URL, SecClient
+from ..providers.us.sec_events import SecEventsProvider, filing_records
 from ._open_commit import commit_partition
 from .ingest_acc_inputs import LINK_SOURCE, issuer_links
 
@@ -227,6 +233,53 @@ def kr_events(
     return rows, unresolved
 
 
+def universe_symbols(doc: Any) -> set[str]:
+    """The listing symbols of a ``stockbot_universe.v1`` document's members."""
+    members = doc.get("members") if isinstance(doc, Mapping) else None
+    if not isinstance(members, list):
+        raise ValueError("no members list")
+    out = set()
+    for member in members:
+        symbol = member.get("symbol") if isinstance(member, Mapping) else None
+        if not isinstance(symbol, str) or not symbol.strip():
+            raise ValueError("a member has no symbol")
+        out.add(symbol.strip())
+    return out
+
+
+def sec_cik(ciks: Mapping[str, int], ticker: str) -> int | None:
+    """The filer of a listing symbol in SEC's ticker table — class shares are ``BRK-B`` there,
+    ``BRK.B`` in the master and ``BRK/B`` at KIS."""
+    upper = ticker.upper()
+    for spelling in (upper, upper.replace(".", "-"), upper.replace("/", "-")):
+        if spelling in ciks:
+            return ciks[spelling]
+    return None
+
+
+def fetch_submissions(
+    sec: SecClient, provider: SecEventsProvider, request: RawRequest, now_ns: Callable[[], int]
+) -> RawBatch:
+    """``SecEventsProvider.fetch`` through the paced, retrying client: same payload, same checks."""
+    body, sha = sec.get_json(SUBMISSIONS_URL.format(cik=provider.cik))
+    completed = now_ns()
+    if not isinstance(body, dict) or str(body.get("cik", "")).lstrip("0") != str(provider.cik):
+        raise ProviderError("SEC response CIK does not match request")
+    filing_records(body)
+    payload = RawPayload(provider.endpoint, {"cik": str(provider.cik)}, body, sha, completed)
+    return RawBatch(provider.provider_id, provider.version, request, (payload,))
+
+
+def recent_misses_since(body: Mapping[str, Any], since: str) -> bool:
+    """``filings.recent`` was cut (older pages listed in ``filings.files``) after ``since``: the
+    filer's filings between ``since`` and the oldest recent one were not read."""
+    filings = body.get("filings")
+    if not isinstance(filings, Mapping) or not filings.get("files"):
+        return False
+    days = [d for d in (filings.get("recent") or {}).get("filingDate") or [] if isinstance(d, str)]
+    return bool(days) and min(d[:10] for d in days) > since
+
+
 def us_cik_map(client: SecClient, cache: Path, today: str) -> dict[str, int]:
     doc = read_json(cache)
     if isinstance(doc, dict) and doc.get("date") == today and isinstance(doc.get("tickers"), dict):
@@ -258,6 +311,17 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--user-agent-env", default="SEC_USER_AGENT")
     parser.add_argument("--daily-cap", type=int, default=None)
     parser.add_argument("--us-since-days", type=int, default=3)
+    parser.add_argument(
+        "--us-since",
+        help="US: filings on or after this date (YYYY-MM-DD) — a backfill window; overrides --us-since-days",
+    )
+    parser.add_argument(
+        "--universe",
+        action="append",
+        default=[],
+        help="US: every member of this stockbot_universe.v1 file is a target (repeatable) — the "
+        "universe-wide filing record, beside the hot-demand poll",
+    )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", dest="dry_run", action="store_true")
     mode.add_argument("--commit", dest="dry_run", action="store_false")
@@ -309,6 +373,15 @@ def main(
     except (ValueError, KeyError) as exc:
         return done(EXIT_SOURCE, error=str(exc))
     targets |= {s.strip() for s in args.symbols.split(",") if s.strip()}
+    if args.universe and args.market != "US":
+        return done(EXIT_SOURCE, error="--universe is US only")
+    for path in args.universe:
+        try:
+            members = universe_symbols(read_json(Path(path)))
+        except ValueError as exc:
+            return done(EXIT_SOURCE, error=f"universe unreadable: {path}: {exc}")
+        summary.setdefault("universe", []).append({"path": path, "members": len(members)})
+        targets |= members
     summary["targets"] = len(targets)
     if not targets and not args.all_listed:
         return done(EXIT_OK, rows=0)
@@ -376,32 +449,62 @@ def main(
                                   day.isoformat())
             except ProviderError as exc:
                 return done(EXIT_SOURCE, error=str(exc))
-            since = (day - timedelta(days=args.us_since_days)).isoformat()
+            since = args.us_since or (day - timedelta(days=args.us_since_days)).isoformat()
             rows = []
-            missing = sorted(t for t in targets if t.upper() not in ciks)
+            by_cik: dict[int, list[str]] = {}
+            missing = []
+            for ticker in sorted(targets):
+                cik = sec_cik(ciks, ticker)
+                if cik is None:
+                    missing.append(ticker)
+                else:
+                    by_cik.setdefault(cik, []).append(ticker)
+            kinds: dict[str, int] = {}
+            unresolved_rows = 0
+            short_window: list[str] = []
             previous = os.environ.get(args.user_agent_env)
             os.environ[args.user_agent_env] = agent  # SecEventsProvider reads the name from the process env
             try:
-                for ticker in sorted(targets - set(missing)):
+                # One submissions read per filer (share classes share a CIK), paced and retried by SecClient
+                # (SEC fair access: under 10 requests a second, 429/503 honoured).
+                for cik, tickers in sorted(by_cik.items()):
                     if not ledger.reserve():
                         summary.setdefault("notes", []).append(f"SEC daily call cap {ledger.cap} reached")
                         break
                     try:
                         provider = SecEventsProvider(
-                            http, cik=ciks[ticker.upper()], symbol_master=args.symbol_master,
+                            http, cik=cik, symbol_master=args.symbol_master,
                             user_agent_env=args.user_agent_env, since=since, now_ns=now_ns,
                         )
-                        report = provider.normalize_report(provider.fetch(RawRequest("US", day.isoformat())))
+                        raw = fetch_submissions(sec, provider, RawRequest("US", day.isoformat()), now_ns)
+                        report = provider.normalize_report(raw)
                     except (ProviderError, ValueError) as exc:
-                        summary.setdefault("failed", []).append(f"{ticker}: {exc}")
+                        summary.setdefault("failed", []).append(f"{'/'.join(tickers)}: {exc}")
                         continue
+                    if recent_misses_since(raw.payloads[0].body, since):
+                        short_window.append("/".join(tickers))
+                    unresolved_rows += report.unresolved_rows
+                    for row in report.rows:
+                        kinds[row["event_kind"]] = kinds.get(row["event_kind"], 0) + 1
                     rows.extend(report.rows)
             finally:
                 if previous is None:
                     os.environ.pop(args.user_agent_env, None)
                 else:
                     os.environ[args.user_agent_env] = previous
-            summary.update(calls_today=ledger.calls, no_cik=missing[:20])
+            summary.update(
+                calls_today=ledger.calls,
+                since=since,
+                filers=len(by_cik),
+                event_kinds=kinds,
+                unresolved_rows=unresolved_rows,
+                no_cik=len(missing),
+                no_cik_sample=missing[:20],
+                # filings.recent holds the newest ~1,000; older ones sit in filings.files pages this
+                # job does not read — those filers' records before the oldest recent one are absent.
+                recent_window_short=len(short_window),
+                recent_window_short_sample=short_window[:20],
+            )
         try:
             partitions = _commit(lake, rows, args, now_ns)
         except (ValueError, RuntimeError, OSError) as exc:

@@ -403,8 +403,23 @@ fn us_short_cover_variant_reads_finra_rows() {
     rows.extend(shint_rows(
         "US-000000020",
         &[
+            ("2026-07-15", 500, 0.0),
+            ("2026-07-31", 500, 0.0),
+            ("2026-08-15", 500, 0.0),
             ("2026-08-29", 500, 0.0),
             ("2026-09-15", 100, 1.0),
+            ("2026-09-30", 100, 0.0),
+        ],
+        now - 24 * HOUR,
+    ));
+    // Missing the 08-15 report: its six-report window has a hole.
+    rows.extend(shint_rows(
+        "US-000000030",
+        &[
+            ("2026-07-15", 1000, 0.0),
+            ("2026-07-31", 1000, 0.0),
+            ("2026-08-29", 900, 0.0),
+            ("2026-09-15", 800, 0.0),
             ("2026-09-30", 100, 0.0),
         ],
         now - 24 * HOUR,
@@ -439,6 +454,13 @@ fn us_short_cover_variant_reads_finra_rows() {
         report.unknown["scrin_short__short_cover_finra"]["FINRA_SPLIT_IN_WINDOW"],
         1
     );
+    let c = values(&out, "US-000000030");
+    assert_eq!(c["scrin_short__short_cover_finra"].2, "MISSING");
+    assert!(!c.contains_key("scrin_short__short_rel_change_finra"));
+    assert_eq!(
+        report.unknown["scrin_short__short_cover_finra"][si::FINRA_SETTLEMENT_GAP],
+        1
+    );
     // Rows not yet available at the cutoff are not read.
     let early = Clock::new("US", None, now - 48 * HOUR).unwrap();
     let mut report = si::Report::default();
@@ -447,6 +469,77 @@ fn us_short_cover_variant_reads_finra_rows() {
             .unwrap()
             .is_empty()
     );
+}
+
+/// Two settlement days in the lake (the 2026-10 state: 08-31, 09-15) cannot give a
+/// five-report change: undecidable with the history reason, no change emitted. Six
+/// decide.
+#[test]
+fn us_short_cover_needs_six_settlement_reports() {
+    let tmp = Temp::new("finra-short-history");
+    let now = kst("2026-10-04", 8);
+    let commit = |features: &Path, rows: Vec<OwnedFeature>| {
+        commit_features(
+            features,
+            rows,
+            |r| {
+                Ok(instrument_features_segment(
+                    MarketId::Us,
+                    "us_shint",
+                    &stock_analysis::feature_commit::month_of(r.ts_ns)?,
+                ))
+            },
+            "test",
+            &[],
+            false,
+        )
+        .unwrap();
+    };
+    let features = tmp.path().join("two").join("features");
+    commit(
+        &features,
+        shint_rows(
+            "US-000000015",
+            &[("2026-08-31", 1000, 0.0), ("2026-09-15", 500, 0.0)],
+            now - 24 * HOUR,
+        ),
+    );
+    let clock = Clock::new("US", None, now).unwrap();
+    let mut report = si::Report::default();
+    let out = si::us_short_rows(&features, clock, &mut report).unwrap();
+    let two = values(&out, "US-000000015");
+    assert_eq!(two["scrin_short__short_cover_finra"].2, "MISSING");
+    assert!(!two.contains_key("scrin_short__short_rel_change_finra"));
+    assert_eq!(
+        report.unknown["scrin_short__short_cover_finra"]["SHORT_BALANCE_HISTORY_SHORT"],
+        1
+    );
+
+    let features = tmp.path().join("six").join("features");
+    commit(
+        &features,
+        shint_rows(
+            "US-000000015",
+            &[
+                ("2026-07-15", 1000, 0.0),
+                ("2026-07-31", 1000, 0.0),
+                ("2026-08-14", 1000, 0.0),
+                ("2026-08-31", 1000, 0.0),
+                ("2026-09-15", 500, 0.0),
+                ("2026-09-30", 400, 0.0),
+            ],
+            now - 24 * HOUR,
+        ),
+    );
+    let mut report = si::Report::default();
+    let out = si::us_short_rows(&features, clock, &mut report).unwrap();
+    let six = values(&out, "US-000000015");
+    assert_eq!(
+        six["scrin_short__short_cover_finra"],
+        (Some(1), None, "DEGRADED"),
+        "07-15 → 09-30 is five reports back: -60 %"
+    );
+    assert!((six["scrin_short__short_rel_change_finra"].1.unwrap() + 0.6).abs() < 1e-12);
 }
 
 #[test]

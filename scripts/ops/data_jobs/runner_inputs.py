@@ -10,6 +10,7 @@
 | ``macro_schedule`` | ``stockbot_io.jobs.ingest_macro_schedule`` (``state/macro_releases.sqlite3`` read-only → events ``source=macro_releases``) | — | daily 07:15 and 21:15 KST (after the macro calendar collectors) |
 | ``disclosures_kr`` | ``stockbot_io.jobs.poll_adverse_disclosures --market KR`` (DART ``list.json`` types I·B, today, every page; hot-demand targets) | ``DART_API_KEY`` * | every 5 min 07:00-19:00 KST weekdays |
 | ``disclosures_us`` | ``stockbot_io.jobs.poll_adverse_disclosures --market US`` (SEC submissions per target CIK) | ``SEC_USER_AGENT`` * | every 5 min 18:00-08:00 KST Mon-Sat |
+| ``sec_filings_us`` | ``stockbot_io.jobs.poll_adverse_disclosures --market US --universe <file>`` (SEC submissions per universe filer, 8-K/10-K/10-Q/4 of the last ``--us-since-days``; the universe-wide record the hot-demand poll never builds) | ``SEC_USER_AGENT`` * | daily 09:30 KST Tue-Sat (after the US evening's filings) |
 
 Credentials: only the names a phase lists, from ``--env-file`` (existing loader) and, when the file does
 not carry one, this process's environment (``SEC_USER_AGENT`` is a user environment variable on the desk
@@ -36,6 +37,7 @@ PHASES: dict[str, tuple[tuple[str, ...], bool]] = {
     "macro_schedule": ((), False),
     "disclosures_kr": (("DART_API_KEY",), True),
     "disclosures_us": (("SEC_USER_AGENT",), True),
+    "sec_filings_us": (("SEC_USER_AGENT",), True),
 }
 
 
@@ -45,6 +47,14 @@ def collector_argv(phase: str, args: argparse.Namespace) -> list[str]:
     elif phase == "macro_schedule":
         argv = ["--ledger", str(Path(args.state_dir) / "macro_releases.sqlite3"),
                 "--lake-root", args.canonical_root]  # fmt: skip
+    elif phase == "sec_filings_us":
+        if not args.universe:
+            raise ValueError(f"{phase} needs --universe (a stockbot_universe.v1 US file)")
+        argv = ["--market", "US"]
+        for path in args.universe:
+            argv += ["--universe", path]
+        argv += ["--us-since-days", str(args.us_since_days), "--lake-root", args.canonical_root,
+                 "--symbol-master", args.canonical_root, "--state-dir", args.state_dir]  # fmt: skip
     else:
         if not args.hot_demand:
             raise ValueError(f"{phase} needs --hot-demand (the runner's hot_demand.v1.json)")
@@ -64,6 +74,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--canonical-root", default="data/lake/canonical")
     parser.add_argument("--state-dir", default="data/state")
     parser.add_argument("--hot-demand", action="append", default=[])
+    parser.add_argument("--universe", action="append", default=[], help="sec_filings_us: stockbot_universe.v1 US file")
+    parser.add_argument("--us-since-days", type=int, default=3, help="sec_filings_us: window in days")
     parser.add_argument("--dry-run", action="store_true")
     return parser
 
