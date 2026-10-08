@@ -439,8 +439,10 @@
     {/if}
     {#if note}<p class="note">{note}</p>{/if}
     {#if rotFail}<p class="note">상대 추세 회전을 받지 못해 {axesW.long}·{axesW.short}세션 차이로 보인다 — {rotFail}</p>{/if}
-    {#if useRot && rot?.weight_basis && !rot.weight_basis.scan_input}
+    {#if useRot && rot?.weight_basis?.rule === 'FIXED_ASOF_CAP'}
       <p class="weight" use:tip={rot.weight_basis.note}>표시 전용 가중 — 섹터·분야 지수는 지금 시총을 지난 날짜에도 가중치로 쓴다({rot.weight_basis.rule}). 종목의 상대 추세도 그 부모 지수에 대고 잰 값이라 검색·예측 입력이 아니다.</p>
+    {:else if useRot && rot?.weight_basis?.rule === 'PIT_CAP'}
+      <p class="weight" use:tip={rot.weight_basis.note}>섹터·분야 지수 = 그날의 시총으로 가중(PIT_CAP, {rot.weight_basis.source ?? '원천 없음'}).</p>
     {/if}
 
     <div class="work">

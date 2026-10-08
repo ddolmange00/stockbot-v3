@@ -1432,6 +1432,95 @@ fn the_rotation_is_published_against_its_parent_and_ignores_what_was_not_yet_kno
     ));
 }
 
+/// The KRX boards of the rotation lake's sessions in the analysis lake
+/// (`instrument_reference`, source `krx_openapi_daily`, through the job's own
+/// ingest): the ELEC members with a cap that changes by session, 042700 with
+/// none, and `skip` sessions without a board.
+fn commit_krx_caps(root: &Path, skip: &[NaiveDate]) {
+    use stock_analysis::staging::ReferenceRow;
+    use stock_lake::analysis_schema::{REFERENCE_NUMBER_COLUMNS, REFERENCE_TEXT_COLUMNS};
+
+    let cap_at = REFERENCE_NUMBER_COLUMNS
+        .iter()
+        .position(|c| *c == "market_cap")
+        .unwrap();
+    let mut rows = Vec::new();
+    for (i, day) in weekdays(LONG_SESSIONS).iter().enumerate() {
+        if skip.contains(day) {
+            continue;
+        }
+        let as_of = stock_analysis::time::date32(*day);
+        // 005930 grows from a tenth of the field to most of it; the others stay flat.
+        for (code, cap) in [
+            ("005930", Some(1_000.0 + 50.0 * i as f64)),
+            ("000660", Some(5_000.0)),
+            ("247540", Some(2_000.0)),
+            ("042700", None),
+        ] {
+            let mut numbers = vec![None; REFERENCE_NUMBER_COLUMNS.len()];
+            numbers[cap_at] = cap;
+            rows.push(ReferenceRow {
+                instrument_id: code.to_string(),
+                market: "KR".to_string(),
+                as_of_date: as_of,
+                source_id: "krx_openapi_daily".to_string(),
+                source_revision: format!("krx:{code}:{day}"),
+                texts: vec![None; REFERENCE_TEXT_COLUMNS.len()],
+                numbers,
+                shares_basis: None,
+                shares_as_of: None,
+                equity_as_of: None,
+                available_at_ns: Some(NOW_US * 1_000 - 1),
+                ingested_at_ns: NOW_US * 1_000 - 1,
+                quality: "HEALTHY".to_string(),
+                revision: 0,
+            });
+        }
+    }
+    let lake = root.join("data").join("lake").join("analysis");
+    stock_analysis::ingest::ingest_reference(&lake, "KR", &rows).expect("reference ingest");
+}
+
+/// §21.3 C with the KRX boards (97 2026-10-09): when a board covers every
+/// session of the axis, the KR field level weighs each step by that day's cap
+/// (`PIT_CAP`) — a different level from the current-cap one — and one missing
+/// board keeps the whole series on `FIXED_ASOF_CAP` (no mixing).
+#[test]
+fn kr_group_levels_take_the_cap_of_each_session_once_the_boards_cover_the_axis() {
+    let fixed = Repo::with_bars("rotation-fixed", |root| commit_rotation_bars(root, false));
+    let pit = Repo::with_bars("rotation-pit", |root| {
+        commit_rotation_bars(root, false);
+        commit_krx_caps(root, &[]);
+    });
+    let gap = Repo::with_bars("rotation-gap", |root| {
+        commit_rotation_bars(root, false);
+        commit_krx_caps(root, &[weekdays(LONG_SESSIONS)[200]]);
+    });
+    let before = rotation_of(&fixed, "FIELD:KR:ELEC", None);
+    let after = rotation_of(&pit, "FIELD:KR:ELEC", None);
+    let holed = rotation_of(&gap, "FIELD:KR:ELEC", None);
+    assert_eq!(before["weight_basis"]["rule"], "FIXED_ASOF_CAP");
+    assert_eq!(after["weight_basis"]["rule"], "PIT_CAP");
+    assert_eq!(after["weight_basis"]["availability"], "RECEIPT");
+    assert_eq!(after["weight_basis"]["scan_input"], false);
+    assert!(after["rule"].as_str().unwrap().contains("PIT_CAP"));
+    assert!(!after["rule"].as_str().unwrap().contains("FIXED_ASOF_CAP"));
+    // The field's level moved with its members' caps of each session.
+    assert_ne!(after["parent_level"], before["parent_level"]);
+    assert!(after["parent_level"].as_array().unwrap().iter().filter(|v| v.is_number()).count() > 100);
+    // One session without a board: the whole series keeps the current caps.
+    assert_eq!(holed["weight_basis"]["rule"], "FIXED_ASOF_CAP");
+    assert_eq!(holed["weight_basis"]["pit_source"]["missing_sessions"], 1);
+    assert_eq!(holed["parent_level"], before["parent_level"]);
+    // The US never takes the KR boards.
+    let names = names(pit.root());
+    let mut atlas = Atlas::new(pit.root());
+    tick(&mut atlas, pit.root(), &names, NOW_US);
+    let index = atlas.index();
+    let (us, _) = atlas::rotation::rotation(&index, Some("US"), Some("MARKET"), None, None).unwrap();
+    assert_eq!(us["weight_basis"]["rule"], "FIXED_ASOF_CAP");
+}
+
 fn output_golden_value(name: &str, value: &Value, root: &Path) {
     golden(name, &portable(value, root));
 }

@@ -180,7 +180,7 @@ pub fn us_ticker(master: &SymbolMaster, id: &str) -> Option<String> {
 
 /// `(period partition, generation)` of every committed partition of `dir`'s
 /// `period=*` children.
-fn generations(dir: &Path) -> Result<Vec<(String, u64)>, String> {
+pub(super) fn generations(dir: &Path) -> Result<Vec<(String, u64)>, String> {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),

@@ -39,6 +39,7 @@
 //! changes; the runner facts are compared every tick and a market's map is
 //! republished only when they moved.
 
+pub mod caps;
 pub mod graph;
 pub mod lake;
 pub mod layout;
@@ -829,6 +830,8 @@ pub struct AtlasIndex {
     pub logos_blank: Option<String>,
     /// Customer·supplier edges of the lake (`relations` source=sampoq_sc), both ends US tickers.
     pub supply: Arc<supply::SupplySet>,
+    /// KR daily caps of the KRX boards (analysis lake) — the rotation's point-in-time weights.
+    pub caps_kr: Arc<caps::CapSet>,
 }
 
 impl AtlasIndex {
@@ -880,6 +883,7 @@ impl AtlasIndex {
             logos: Arc::new(logos::LogoSet::new()),
             logos_blank: None,
             supply: Arc::new(supply::SupplySet::default()),
+            caps_kr: Arc::new(caps::CapSet::default()),
         }
     }
 
@@ -1021,6 +1025,7 @@ pub struct Atlas {
     benchmarks: Watched<Benchmarks>,
     lake: LakeCoverage,
     supply: supply::SupplyReader,
+    caps: caps::CapReader,
     knowledge: Knowledge,
     library: Library,
     logos: logos::LogoStore,
@@ -1081,6 +1086,7 @@ impl Atlas {
             ),
             lake: LakeCoverage::new(root),
             supply: supply::SupplyReader::new(root),
+            caps: caps::CapReader::new(root),
             knowledge: Knowledge::default(),
             library: Library::default(),
             logos: logos::LogoStore::new(root),
@@ -1117,6 +1123,8 @@ impl Atlas {
         let links_changed = self.links.poll(&root, sources::parse_links);
         let lake_changed = self.lake.refresh(now_us);
         let supply_changed = self.supply.poll(now_us);
+        // Request-time only (the rotation): a new set is picked up by the next index, no model republishes.
+        self.caps.poll(now_us);
         let logos_changed = self.logos.refresh(now_us);
         let analysis_due = self
             .analysis_poll_us
@@ -1235,6 +1243,7 @@ impl Atlas {
             logos: Arc::clone(&self.logos.set),
             logos_blank: self.logos.blank_reason.clone(),
             supply: Arc::clone(&self.supply.set),
+            caps_kr: Arc::clone(&self.caps.set),
         };
         let map_changed = |market: &str| {
             first

@@ -8,11 +8,14 @@
 //! * **Levels (C).** A child or parent group's level is the cap-weighted daily
 //!   return chained from its first session with [`MIN_MEMBERS`] priced
 //!   members; a session with fewer is `null` and the next one chains from the
-//!   last valid session. Weights are the **current** caps
-//!   (`FIXED_ASOF_CAP`), so a level uses weights from after the session it
-//!   scales — published `DISPLAY_ONLY`, `scan_input: false`, never a scan
-//!   input. The market parent is the benchmark close; an instrument child is
-//!   its close.
+//!   last valid session. The step from session `p` to `t` weighs each member
+//!   by its cap **of `p`** when the market has a daily cap for every session of
+//!   the axis (`PIT_CAP` — KR from the KRX boards in the analysis lake,
+//!   [`super::caps`]; a member without a cap that day sits that step out);
+//!   otherwise every step uses the **current** caps (`FIXED_ASOF_CAP` — weights
+//!   from after the session they scale, published `DISPLAY_ONLY`, never a scan
+//!   input). One basis per series, never mixed. The market parent is the
+//!   benchmark close; an instrument child is its close.
 //! * **Ratio (A).** `rs = L_c / L_p`; `ratio = 100 · EMA_fast(rs) / EMA_slow(rs)`
 //!   once [`Params::warmup`] valid sessions have been folded in. A missing
 //!   session is `null` and the EMAs carry their state across it; more than
@@ -86,7 +89,12 @@ pub const PARAMS: Params = Params {
 };
 
 /// What the rule sentence says (published as `rule`).
-pub const RULE: &str = "상대선 rs = 자식 수준 ÷ 부모 수준(섹터·분야 = 시총 가중 일간 수익률 누적, 종목 = 종가, 시장 = 기준 종목 종가). 상대 추세 ratio = 100 × EMA12(rs) ÷ EMA36(rs) — 유효 세션 108개를 굴린 뒤부터. 빠진 세션은 null 이고 EMA 는 그대로 이어 가되, 5세션 넘게 연속으로 빠지면 다시 시작(그 뒤 108세션 동안 null). 추세 변화 momentum = 100 + (ratio(t) − ratio(t−10)) × k(t), k(t) = 같은 부모 아래 모든 자식의 t 까지 252세션(뒤쪽만, 미래 없음)에서 std(ratio − 100) ÷ std(ratio(t) − ratio(t−10)) 모집단 표준편차 — 쌍이 있는 세션 60 미만이면 null. 사분면 = 두 값의 부호(LEAD ≥100·≥100 · WEAK ≥100·<100 · LAG <100·<100 · IMPR <100·≥100), 점수·등급 아님. JdK RS-Ratio·RS-Momentum 의 공개 근사이며 원 공식이 아님. 묶음 가중치는 지금 시총(FIXED_ASOF_CAP) — 과거 날짜에 그 뒤 시총을 쓰므로 표시 전용, 검색·예측 입력으로 쓰지 않음";
+pub const RULE: &str = "상대선 rs = 자식 수준 ÷ 부모 수준(섹터·분야 = 시총 가중 일간 수익률 누적, 종목 = 종가, 시장 = 기준 종목 종가). 상대 추세 ratio = 100 × EMA12(rs) ÷ EMA36(rs) — 유효 세션 108개를 굴린 뒤부터. 빠진 세션은 null 이고 EMA 는 그대로 이어 가되, 5세션 넘게 연속으로 빠지면 다시 시작(그 뒤 108세션 동안 null). 추세 변화 momentum = 100 + (ratio(t) − ratio(t−10)) × k(t), k(t) = 같은 부모 아래 모든 자식의 t 까지 252세션(뒤쪽만, 미래 없음)에서 std(ratio − 100) ÷ std(ratio(t) − ratio(t−10)) 모집단 표준편차 — 쌍이 있는 세션 60 미만이면 null. 사분면 = 두 값의 부호(LEAD ≥100·≥100 · WEAK ≥100·<100 · LAG <100·<100 · IMPR <100·≥100), 점수·등급 아님. JdK RS-Ratio·RS-Momentum 의 공개 근사이며 원 공식이 아님.";
+
+/// The weight sentence of `FIXED_ASOF_CAP` (appended to [`RULE`]).
+pub const RULE_FIXED: &str = "묶음 가중치는 지금 시총(FIXED_ASOF_CAP) — 과거 날짜에 그 뒤 시총을 쓰므로 표시 전용, 검색·예측 입력으로 쓰지 않음";
+/// The weight sentence of `PIT_CAP` (appended to [`RULE`]).
+pub const RULE_PIT: &str = "묶음 가중치는 그날의 시총(PIT_CAP) — 세션 p→t 한 걸음을 p 날 KRX 보드 시가총액으로 가중, 그날 시총이 없는 종목은 그 걸음에서 빠짐. 값은 그 보드 날의 것이고 lake 의 available_at 은 받은 시각(소급 수집이면 그 수집 시각)";
 
 /// `ratio` of one child per axis session (see the module doc).
 pub fn ratio_series(rs: &[Option<f64>], p: &Params) -> (Vec<Option<f64>>, Vec<Gap>) {
@@ -235,18 +243,19 @@ pub fn quadrant(ratio: Option<f64>, momentum: Option<f64>) -> Option<&'static st
 /// axis). Chained from the first session with [`MIN_MEMBERS`] priced, weighted
 /// members; a session with fewer is `null` and the next valid one chains from
 /// the last valid session.
-pub fn group_level(members: &[(f64, &[Option<f64>])], len: usize) -> Vec<Option<f64>> {
+pub fn group_level(members: &[Member<'_>], len: usize) -> Vec<Option<f64>> {
     let mut out = vec![None; len];
     let mut last: Option<(usize, f64)> = None;
+    let weight_at = |w: &[Option<f64>], at: usize| w.get(at).copied().flatten().filter(|w| *w > 0.0);
+    let close_at = |c: &[Option<f64>], at: usize| c.get(at).copied().flatten().filter(|v| *v > 0.0);
     for t in 0..len {
-        let priced = |at: usize| {
-            members.iter().filter(move |(w, c)| {
-                *w > 0.0 && c.get(at).copied().flatten().is_some_and(|v| v > 0.0)
-            })
-        };
         match last {
             None => {
-                if priced(t).count() >= MIN_MEMBERS {
+                let priced = members
+                    .iter()
+                    .filter(|&&(w, c)| weight_at(w, t).is_some() && close_at(c, t).is_some())
+                    .count();
+                if priced >= MIN_MEMBERS {
                     out[t] = Some(100.0);
                     last = Some((t, 100.0));
                 }
@@ -254,9 +263,9 @@ pub fn group_level(members: &[(f64, &[Option<f64>])], len: usize) -> Vec<Option<
             Some((p, level)) => {
                 let (mut weight, mut weighted) = (0.0, 0.0);
                 let mut used = 0usize;
-                for (w, c) in priced(t) {
-                    if let Some(before) = c.get(p).copied().flatten().filter(|v| *v > 0.0) {
-                        let now = c[t].unwrap_or(before);
+                for &(w, c) in members {
+                    // The step p → t weighs by the cap of p (the step's start).
+                    if let (Some(w), Some(before), Some(now)) = (weight_at(w, p), close_at(c, p), close_at(c, t)) {
                         weight += w;
                         weighted += w * (now / before - 1.0);
                         used += 1;
@@ -271,6 +280,19 @@ pub fn group_level(members: &[(f64, &[Option<f64>])], len: usize) -> Vec<Option<
         }
     }
     out
+}
+
+/// One member of a group level: its weight per axis session (the step from a
+/// session weighs by that session's value) and its closes on the axis.
+pub type Member<'a> = (&'a [Option<f64>], &'a [Option<f64>]);
+
+/// The cap basis a series uses (one per series, never mixed).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CapBasis {
+    /// The current caps on every session (`FIXED_ASOF_CAP`).
+    Fixed,
+    /// The cap of each session (`PIT_CAP`).
+    Pit,
 }
 
 /// One instrument's closes on `axis`, knowable at `now_ns`.
@@ -419,13 +441,29 @@ pub fn rotation(
         .unwrap_or_default();
     let len = axis.len();
     let closes = |m: usize| closes_on_axis(rows_of(&graph.nodes[m].code), &axis, now_ns);
+    // KR weighs each step by that session's KRX cap when a board covers every session of the axis.
+    let caps = index.caps_kr.as_ref();
+    let basis = if market == "KR" && caps.covers(&axis) {
+        CapBasis::Pit
+    } else {
+        CapBasis::Fixed
+    };
     let level_of = |members: &[usize]| {
-        let series: Vec<(f64, Vec<Option<f64>>)> = members
+        let series: Vec<(Vec<Option<f64>>, Vec<Option<f64>>)> = members
             .iter()
-            .filter_map(|&m| Some((graph.nodes[m].cap? as f64, closes(m))))
+            .filter_map(|&m| {
+                let node = &graph.nodes[m];
+                let weights = match basis {
+                    CapBasis::Fixed => vec![Some(node.cap? as f64); len],
+                    CapBasis::Pit => axis.iter().map(|&d| caps.on(&node.code, d)).collect(),
+                };
+                Some((weights, closes(m)))
+            })
             .collect();
-        let refs: Vec<(f64, &[Option<f64>])> =
-            series.iter().map(|(w, c)| (*w, c.as_slice())).collect();
+        let refs: Vec<Member<'_>> = series
+            .iter()
+            .map(|(w, c)| (w.as_slice(), c.as_slice()))
+            .collect();
         group_level(&refs, len)
     };
     let market_fields: Vec<usize> = (0..tree.fields.len())
@@ -701,8 +739,23 @@ pub fn rotation(
     } else {
         ("READY", None)
     };
-    let weight_basis = mt.map_or(Value::Null, |m| {
-        json!({
+    let weight_basis = mt.map_or(Value::Null, |m| match basis {
+        CapBasis::Pit => json!({
+            "source": super::caps::KRX_DAILY,
+            "as_of": axis.last().copied().map(date_text),
+            "rule": "PIT_CAP",
+            "use": "PIT",
+            "availability": "RECEIPT",
+            "scan_input": false,
+            "note": "세션마다 그날 KRX 보드 시가총액으로 가중(분석 lake instrument_reference) — 값은 그 보드 날의 것이고 available_at 은 받은 시각(소급분은 소급 수집 시각). 검색·예측 입력으로 쓸지는 아직 정하지 않음",
+            "pit_source": {
+                "dataset": "analysis/instrument_reference",
+                "source_id": super::caps::KRX_DAILY,
+                "status": "IN_USE",
+                "first_date": caps.days.first().copied().map(date_text),
+            },
+        }),
+        CapBasis::Fixed => json!({
             "source": m.weight_basis["source"],
             "as_of": m.weight_basis["as_of"],
             "rule": "FIXED_ASOF_CAP",
@@ -713,9 +766,11 @@ pub fn rotation(
                 "dataset": "analysis/instrument_reference",
                 "source_id": if market == "KR" { "krx_openapi_daily" } else { "nasdaq_screener" },
                 "status": "INSUFFICIENT_HISTORY",
-                "note": "일별 시총이 쌓이는 중 — 필요 이력(워밍업 108 + 변화 10 + k 60 + 공개 120 세션)에 못 미쳐 아직 쓰지 않음, 채워지면 PIT_CAP 으로 바꾼다",
+                "first_date": if market == "KR" { caps.days.first().copied().map(date_text) } else { None },
+                "missing_sessions": if market == "KR" { Some(axis.iter().filter(|d| !caps.days.contains(d)).count()) } else { None },
+                "note": "일별 시총이 축의 모든 세션을 덮지 못함 — 덮을 때(국장 = KRX 보드 소급 채움 뒤) PIT_CAP 으로 바꾼다. 한 계열 안에서 기준을 섞지 않는다",
             },
-        })
+        }),
     });
     let mut files = graph.files.clone();
     files.push(index.lake_file.clone());
@@ -743,7 +798,7 @@ pub fn rotation(
             "min_members": MIN_MEMBERS,
             "days": shown,
         },
-        "rule": RULE,
+        "rule": format!("{RULE} {}", if basis == CapBasis::Pit { RULE_PIT } else { RULE_FIXED }),
         "axis": axis[from..].iter().map(|d| date_text(*d)).collect::<Vec<_>>(),
         "k": k[from..].iter().map(|v| v.map_or(Value::Null, |v| json!((v * 10_000.0).round() / 10_000.0))).collect::<Vec<_>>(),
         "parent_level": rebased(&parent_level, from),
@@ -889,7 +944,8 @@ mod tests {
         let a = [Some(10.0), Some(11.0), Some(12.0), Some(12.0)];
         let b = [Some(20.0), Some(20.0), None, Some(18.0)];
         let c = [Some(5.0), Some(6.0), Some(6.0), Some(6.0)];
-        let level = group_level(&[(1.0, &a[..]), (2.0, &b[..]), (1.0, &c[..])], 4);
+        let (one, two, zero) = ([Some(1.0); 4], [Some(2.0); 4], [Some(0.0); 4]);
+        let level = group_level(&[(&one[..], &a[..]), (&two[..], &b[..]), (&one[..], &c[..])], 4);
         near(level[0], 100.0);
         // (1·10 % + 2·0 % + 1·20 %) / 4 = 7.5 %.
         near(level[1], 107.5);
@@ -901,8 +957,27 @@ mod tests {
             107.5 * (1.0 + ((12.0 / 11.0 - 1.0) + 2.0 * (18.0 / 20.0 - 1.0)) / 4.0),
         );
         // A member without a weight is no member.
-        let level = group_level(&[(1.0, &a[..]), (0.0, &b[..]), (1.0, &c[..])], 4);
+        let level = group_level(&[(&one[..], &a[..]), (&zero[..], &b[..]), (&one[..], &c[..])], 4);
         assert!(level.iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn a_point_in_time_weight_is_the_cap_of_the_steps_start_and_a_member_without_one_sits_out() {
+        let a = [Some(10.0), Some(11.0), Some(11.0)];
+        let b = [Some(20.0), Some(22.0), Some(22.0)];
+        let c = [Some(5.0), Some(5.0), Some(6.0)];
+        let d = [Some(8.0), Some(8.0), Some(4.0)];
+        // Caps change by session; d has no cap on session 1.
+        let wa = [Some(1.0), Some(3.0), Some(9.0)];
+        let wb = [Some(1.0), Some(1.0), Some(9.0)];
+        let wc = [Some(2.0), Some(1.0), Some(9.0)];
+        let wd = [Some(1.0), None, Some(9.0)];
+        let level = group_level(&[(&wa[..], &a[..]), (&wb[..], &b[..]), (&wc[..], &c[..]), (&wd[..], &d[..])], 3);
+        near(level[0], 100.0);
+        // Step 0 → 1 by the caps of 0: (1·10 % + 1·10 % + 2·0 % + 1·0 %) / 5.
+        near(level[1], 100.0 * (1.0 + (0.1 + 0.1) / 5.0));
+        // Step 1 → 2 by the caps of 1 (d sits out): (3·0 % + 1·0 % + 1·20 %) / 5.
+        near(level[2], level[1].unwrap() * (1.0 + 0.2 / 5.0));
     }
 
     #[test]
