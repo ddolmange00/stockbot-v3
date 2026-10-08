@@ -2,7 +2,8 @@
 
 원천(SEC DERA, 키 없음 · SEC 공정 이용 = 연락처 있는 User-Agent): 분기 zip
 ``https://www.sec.gov/files/dera/data/financial-statement-data-sets/<YYYY>q<N>.zip`` (``--dataset fsds``) 또는 월별 Notes
-``…/financial-statement-and-notes-data-sets/<YYYY>_<MM>_notes.zip`` (``--dataset fsn``). 안의 탭 구분 UTF-8 ``sub.txt``
+``…/financial-statement-notes-data-sets/<YYYY>_<MM>_notes.zip`` (``--dataset fsn`` — 2026-10-08 실측: 예전
+``financial-statement-and-notes-data-sets`` 주소는 404). 안의 탭 구분 UTF-8 ``sub.txt``
 (제출 한 건 = 한 행) · ``num.txt``(수치 사실). 칸 정의 = SEC readme(``aqfsn_1.pdf``, 2026-10-03 실독): ``sub.accepted`` =
 "acceptance date and time … (yyyy-mm-dd hh:mm:ss)" — **EDGAR 접수 순간(미 동부)**, ``num`` 키 = adsh·tag·version·ddate·
 qtrs·uom·(coreg | dimh·iprx), 값은 "as filed"(정정 전 원문, 소수 4자리 반올림).
@@ -44,7 +45,7 @@ SOURCE_ID = "sec_fsds"
 PROVIDER_VERSION = "1.0.0"
 URLS = {
     "fsds": "https://www.sec.gov/files/dera/data/financial-statement-data-sets/{period}.zip",
-    "fsn": "https://www.sec.gov/files/dera/data/financial-statement-and-notes-data-sets/{period}_notes.zip",
+    "fsn": "https://www.sec.gov/files/dera/data/financial-statement-notes-data-sets/{period}_notes.zip",
 }
 FORMS = frozenset(
     {
@@ -127,6 +128,165 @@ CORE_TAGS = frozenset(
 )
 #: 차원 없음 표기(FSN ``dimh``).
 NO_DIMENSION = {"", "0", "0x00000000000000000000000000000000", "0x0"}
+
+
+#: 부문 매출 사실을 읽는 태그(us-gaap · ifrs-full 매출).
+SEGMENT_REVENUE_TAGS = frozenset(
+    {
+        "Revenues",
+        "RevenueFromContractWithCustomerExcludingAssessedTax",
+        "RevenueFromContractWithCustomerIncludingAssessedTax",
+        "SalesRevenueNet",
+        "Revenue",
+    }
+)
+#: 부문 축(DIM ``segments`` 의 축 이름 = 태그에서 앞 "Statement" · 끝 "Axis" 를 뗀 것, SEC readme §5.3).
+SEGMENT_AXES = frozenset({"BusinessSegments", "ProductOrService", "Geographical"})
+
+
+@dataclass(frozen=True)
+class SegmentFact:
+    """한 제출의 한 부문 매출 사실(차원 하나) — 원문 그대로(축·멤버는 DIM 표기)."""
+
+    cik: int
+    adsh: str
+    form: str
+    fiscal_end: date
+    fiscal_kind: str
+    metric_id: str
+    axis: str
+    member: str
+    value_raw: int
+    value_scale: int
+    unit: str
+    currency: str | None
+    accepted_ns: int
+    #: 같은 제출·태그·기간의 차원 없는 값(연결 합계) — 원천에 없으면 None(지어내지 않는다).
+    total: tuple[int, int] | None
+
+
+def parse_segments(text: str) -> list[tuple[str, str]] | None:
+    """DIM ``segments`` (``"{axis}={member};"`` 를 축 사전순으로 이은 것) → (축, 멤버) 목록. 형식 밖 = None."""
+    out: list[tuple[str, str]] = []
+    for part in (p for p in as_text(text).split(";") if p):
+        axis, sep, member = part.partition("=")
+        if not sep or not axis or not member:
+            return None
+        out.append((axis, member))
+    return out
+
+
+def dimensions(archive: zipfile.ZipFile) -> dict[str, tuple[str, bool]]:
+    """FSN ``dim.txt`` → ``dimh`` → (``segments``, 잘림 여부 ``segt``). FSDS 에는 없다(행의 ``segments`` 칸)."""
+    if not any(n.lower().rsplit("/", 1)[-1] == "dim.txt" for n in archive.namelist()):
+        return {}
+    out: dict[str, tuple[str, bool]] = {}
+    for row in read_tsv(archive, "dim.txt"):
+        dimh = as_text(row.get("dimh")).lower()
+        if dimh:
+            out[dimh] = (as_text(row.get("segments")), as_text(row.get("segt")) in ("1", "TRUE", "true"))
+    return out
+
+
+def segment_facts(
+    archive: zipfile.ZipFile,
+    subs: Mapping[str, Submission],
+    *,
+    axes: frozenset[str] = SEGMENT_AXES,
+    out: Collected,
+) -> dict[int, list[SegmentFact]]:
+    """CIK → 그 제출의 **자기 기간** 부문 매출 사실(차원 하나 · 연결 실체 · 표준 태그 · 기간 Q/H/FY).
+
+    ``fact_rows`` 가 버리는 차원 사실(``sec_fsds.py`` 의 ``dimension``)을 여기서 읽는다. 축이 둘 이상인 조합(부문 × 제품
+    등) · 잘린 ``segments`` · 관심 축 밖은 사유만 세고 싣지 않는다. 같은 제출·태그·기간의 차원 없는 값을 ``total`` 로 붙인다.
+    """
+    dims = dimensions(archive)
+    counts = {"multi_axis": 0, "axis": 0, "truncated": 0, "unknown_dim": 0, "malformed": 0, "coreg": 0}
+    parts: dict[tuple[str, str, date, str, str], tuple[str, str, int, int, str]] = {}
+    totals: dict[tuple[str, str, date, str, str], tuple[int, int]] = {}
+    for row in read_tsv(archive, "num.txt"):
+        sub = subs.get(row.get("adsh", ""))
+        if sub is None:
+            continue
+        version, tag = row.get("version", ""), row.get("tag", "")
+        if not version or version == sub.adsh or tag not in SEGMENT_REVENUE_TAGS:
+            continue
+        if as_text(row.get("iprx")) not in ("", "0", "1"):
+            continue
+        fiscal_end = day_of(row.get("ddate"))
+        if fiscal_end is None or (sub.period is not None and fiscal_end != sub.period):
+            continue
+        kind = QTRS_KIND.get(as_text(row.get("qtrs")))
+        if kind is None:
+            continue
+        exact = exact_decimal(row.get("value"))
+        if exact is None:
+            continue
+        uom = as_text(row.get("uom"))
+        metric = f"{version.split('/')[0]}:{tag}"
+        key = (sub.adsh, metric, fiscal_end, kind, uom)
+        if as_text(row.get("coreg")):
+            counts["coreg"] += 1
+            continue
+        text = as_text(row.get("segments"))
+        dimh = as_text(row.get("dimh")).lower()
+        if not text and dimh not in NO_DIMENSION:
+            found = dims.get(dimh)
+            if found is None:
+                counts["unknown_dim"] += 1
+                continue
+            text, truncated = found
+            if truncated:
+                counts["truncated"] += 1
+                continue
+        if not text:
+            totals.setdefault(key, exact)
+            continue
+        pairs = parse_segments(text)
+        if pairs is None:
+            counts["malformed"] += 1
+            continue
+        if len(pairs) != 1:
+            counts["multi_axis"] += 1
+            continue
+        axis, member = pairs[0]
+        if axis not in axes:
+            counts["axis"] += 1
+            continue
+        parts.setdefault((*key[:4], f"{axis}={member}|{uom}"), (axis, member, exact[0], exact[1], uom))
+    by_cik: dict[int, list[SegmentFact]] = {}
+    for (adsh, metric, fiscal_end, kind, _), (axis, member, raw, scale, uom) in sorted(parts.items(), key=lambda kv: kv[0][:2] + (kv[0][2].isoformat(),) + kv[0][3:]):
+        sub = subs[adsh]
+        by_cik.setdefault(sub.cik, []).append(
+            SegmentFact(
+                cik=sub.cik,
+                adsh=adsh,
+                form=sub.form,
+                fiscal_end=fiscal_end,
+                fiscal_kind=kind,
+                metric_id=metric,
+                axis=axis,
+                member=member,
+                value_raw=raw,
+                value_scale=scale,
+                unit=uom,
+                currency=uom if len(uom) == 3 and uom.isalpha() and uom.isupper() else None,
+                accepted_ns=sub.accepted_ns,
+                total=totals.get((adsh, metric, fiscal_end, kind, uom)),
+            )
+        )
+    labels = {
+        "multi_axis": "축이 둘 이상인 부문 조합",
+        "axis": "부문·제품·지역 밖 축",
+        "truncated": "segments 가 잘린 차원(segt)",
+        "unknown_dim": "dim.txt 에 없는 dimh",
+        "malformed": "segments 형식 밖",
+        "coreg": "공동 등록인 부문 사실",
+    }
+    for key, count in counts.items():
+        if count:
+            out.note(f"sec_fsds 부문: {labels[key]} {count}건 — 싣지 않음")
+    return by_cik
 
 
 @dataclass(frozen=True)
@@ -431,11 +591,17 @@ __all__ = [
     "PROVIDER_VERSION",
     "SOURCE_ID",
     "URLS",
+    "SEGMENT_AXES",
+    "SEGMENT_REVENUE_TAGS",
     "SecFsdsSource",
+    "SegmentFact",
     "Submission",
     "accepted_ns",
     "cik_ticker_map",
+    "dimensions",
     "fact_rows",
+    "parse_segments",
     "read_tsv",
+    "segment_facts",
     "submissions",
 ]
