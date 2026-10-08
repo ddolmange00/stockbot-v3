@@ -8,10 +8,16 @@ use std::process::Command;
 
 struct Temp(PathBuf);
 impl Temp {
+    /// A directory of its own per test: the tests run in parallel threads of
+    /// one process, and the clock's 100 ns grain can hand two of them the same
+    /// instant — the first to finish would delete the other's wrapper (cmd:
+    /// "the system cannot find the path specified", exit 1).
     fn new() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let path = std::env::temp_dir().join(format!(
-            "stock-launch-{}-{}",
+            "stock-launch-{}-{}-{}",
             std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
