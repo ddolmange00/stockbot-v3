@@ -31,7 +31,7 @@ if str(_PYTHON_ROOT) not in sys.path:
     sys.path.insert(0, str(_PYTHON_ROOT))
 
 import stockcore  # noqa: E402
-from stockbot_io.jobs.ingest_bars import EXIT_LAKE, EXIT_OK, EXIT_PROVIDER, main  # noqa: E402
+from stockbot_io.jobs.ingest_bars import EXIT_LAKE, EXIT_OK, EXIT_PARTIAL, EXIT_PROVIDER, main  # noqa: E402
 from stockbot_io.manifest import PIN_REGISTRY_SCHEMA, SCHEMA  # noqa: E402
 
 DATE = "2026-09-21"
@@ -485,7 +485,9 @@ def test_no_trade_is_stated_by_the_generation_itself(lake_root) -> None:
         assert main(argv(lake_root), client=client, now_ns=clock) == EXIT_OK
     assert stockcore.lake_current_generation(str(lake_root), "bars", PARTITION) == 1
 
-    # 체결이 있었던 봉을 원천이 나중에 체결 없음이라고 하면 한쪽을 고르지 않는다.
+    # 체결이 있었던 봉을 원천이 나중에 체결 없음이라고 하면 저장된 행을 두고 건너뛰고 센다(리드 결정
+    # 2026-10-07, e12b5442): 표지를 쓰지 않고, 파티션의 다른 봉은 막지 않으며, 부분(4)으로 드러낸다.
+    stored = {row["instrument_id"]: row for row in outcome["rows"]}["005930"]
     flipped = {
         KOSPI_PATH: [
             krx_row(
@@ -501,8 +503,14 @@ def test_no_trade_is_stated_by_the_generation_itself(lake_root) -> None:
         KOSDAQ_PATH: [krx_row("035720", MKT_NM="KOSDAQ")],
     }
     with client_for(flipped) as client:
-        assert main(argv(lake_root), client=client, now_ns=clock) == EXIT_LAKE
+        assert main(argv(lake_root), client=client, now_ns=clock) == EXIT_PARTIAL
+    # 새 행·새 표지가 없으니 커밋도 없다 — 세대 그대로, 저장된 체결 행 그대로, 005930 에 표지 없음.
     assert stockcore.lake_current_generation(str(lake_root), "bars", PARTITION) == 1
+    after = stockcore.lake_read_bars(str(lake_root), "KR", "D1", DATE)
+    assert {row["instrument_id"]: row for row in after["rows"]}["005930"] == stored
+    assert bar_coverage_of(after["source_revisions"]).statuses == {("D1", DATE, "000660"): "NO_TRADE"}
+    last = max(manifests(lake_root), key=lambda m: m["job_id"])
+    assert any("체결 없음 충돌 1종목" in line and "005930" in line for line in last["skipped"]), last["skipped"]
 
 
 def test_a_session_that_has_not_closed_is_refused(lake_root) -> None:
