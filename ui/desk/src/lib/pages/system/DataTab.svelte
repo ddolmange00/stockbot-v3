@@ -63,6 +63,26 @@
     return { text: scope, tip: null };
   }
 
+  /**
+   * 한 세션의 수집 표지를 원천 × 범위 종류로 묶는다 — 미장은 상장 목록을 여러 조각으로 받아 같은 원천이 목록 해시만 다른
+   * 표지로 수십 번 오므로, "상장 목록 N개"로 한 번만 쓰고 해시는 툴팁에 둔다(값을 만들지 않음, 원천·범위는 표지 그대로).
+   */
+  function groupSources(sources: readonly { source_id: string; scope: string }[]): { source_id: string; text: string; tip: string | null }[] {
+    const groups = new Map<string, { source_id: string; kind: string; tips: string[] }>();
+    for (const s of sources) {
+      const sc = scopeText(s.scope);
+      const key = `${s.source_id}|${sc.text}`;
+      const g = groups.get(key) ?? { source_id: s.source_id, kind: sc.text, tips: [] };
+      if (sc.tip) g.tips.push(sc.tip);
+      groups.set(key, g);
+    }
+    return [...groups.values()].map((g) => ({
+      source_id: g.source_id,
+      text: g.tips.length > 1 ? `${g.kind} ${g.tips.length}개` : g.kind,
+      tip: g.tips.length ? g.tips.join(' · ') : null,
+    }));
+  }
+
   /** 일봉 적재 결과 요약 — 생산자 날짜별 결과(`results`)의 수만 센다(값을 만들지 않음). 모양이 다르면 null. */
   function ingestSummary(results: unknown): { days: number; skipped: number; loaded: number; failed: number; first: string | null; last: string | null } | null {
     if (!Array.isArray(results)) return null;
@@ -106,7 +126,7 @@
                   <ul class="rows">
                     {#each l.coverage as c (c.date)}
                       <li>
-                        <span class="tnum">{c.date}</span> · {#each c.sources as s, i (s.source_id + s.scope)}{@const sc = scopeText(s.scope)}{i ? ', ' : ''}<Term domain="dataSource" code={s.source_id} /> <span class="dim" use:tip={sc.tip}>({sc.text})</span>{/each}{#if !c.sources.length}수집 표지 없음{/if}
+                        <span class="tnum">{c.date}</span> · {#each groupSources(c.sources) as g, i (g.source_id + g.text)}{i ? ', ' : ''}<Term domain="dataSource" code={g.source_id} /> <span class="dim" use:tip={g.tip}>({g.text})</span>{/each}{#if !c.sources.length}수집 표지 없음{/if}
                         · 거래 없음 {c.no_trade} · <span class:warn={c.missing > 0}>결손 {c.missing}</span>
                       </li>
                     {/each}
