@@ -100,6 +100,11 @@ struct Repo(PathBuf);
 
 impl Repo {
     fn new(tag: &str) -> Repo {
+        Repo::with_bars(tag, commit_bars)
+    }
+
+    /// A repository whose lake holds what `bars` commits.
+    fn with_bars(tag: &str, bars: impl Fn(&Path)) -> Repo {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!(
             "atlas-{tag}-{}-{}",
@@ -125,7 +130,7 @@ impl Repo {
                 std::fs::copy(&source, &target).unwrap();
             }
         }
-        commit_bars(&root);
+        bars(&root);
         Repo(root)
     }
 
@@ -776,6 +781,66 @@ fn the_sector_graph_ranks_every_member_in_its_sector_once() {
     );
     // No cap: no weight (null, not 0).
     assert_eq!(*graph_row(kr, "042700")["w_field_bp"], Value::Null);
+    // §21.3 I: one name at every level — the row's share_of_parent_bp is its
+    // w_field_bp; a parent's known shares sum to 10,000 (largest remainder).
+    assert_eq!(
+        graph_row(kr, "005930")["share_of_parent_bp"],
+        graph_row(kr, "005930")["w_field_bp"]
+    );
+    assert_eq!(*graph_row(kr, "042700")["share_of_parent_bp"], Value::Null);
+    let shares = |items: &[&Value]| -> i64 {
+        items
+            .iter()
+            .filter_map(|v| v["share_of_parent_bp"].as_i64())
+            .sum()
+    };
+    let sectors: Vec<&Value> = kr["sectors"].as_array().unwrap().iter().collect();
+    assert_eq!(shares(&sectors), 10_000, "sectors of the market");
+    for sector in &sectors {
+        let fields: Vec<&Value> = kr["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["sector"] == sector["id"])
+            .collect();
+        let known = fields
+            .iter()
+            .filter(|f| f["share_of_parent_bp"].is_i64())
+            .count();
+        assert_eq!(sector["share_coverage"]["count"], fields.len());
+        assert_eq!(sector["share_coverage"]["known"], known);
+        if known > 0 {
+            assert_eq!(shares(&fields), 10_000, "fields of {}", sector["id"]);
+        }
+        if sector["share_of_parent_bp"].is_null() {
+            assert!(
+                sector["share_blank_reason"]
+                    .as_str()
+                    .unwrap()
+                    .contains("시총")
+            );
+        }
+    }
+    let elec = kr["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["id"] == "KR:ELEC")
+        .unwrap();
+    assert_eq!(
+        elec["share_coverage"],
+        json!({"known": 3, "count": 4}),
+        "042700 has no cap"
+    );
+    let elec_rows: Vec<Value> = ["005930", "000660", "042700", "247540"]
+        .iter()
+        .map(|c| graph_row(kr, c)["share_of_parent_bp"].clone())
+        .collect();
+    assert_eq!(
+        elec_rows.iter().filter_map(Value::as_i64).sum::<i64>(),
+        10_000
+    );
+    assert_eq!(kr["share_coverage"]["count"], sectors.len());
     // 현대차 is in 운송장비·부품 (산업재) and a TIGER 200 경기소비재 fund.
     assert_eq!(graph_row(kr, "005380")["spans"], &json!(["DISCRETIONARY"]));
     assert_eq!(*samsung["spans"], Value::Null, "its fund is its own sector");
@@ -876,6 +941,499 @@ fn the_sector_graph_ranks_every_member_in_its_sector_once() {
     for word in ["score", "correlation", "strength"] {
         assert!(!text.contains(word), "{word} in the graph");
     }
+}
+
+/// The lake's US customer·supplier claims (`relations` source=sampoq_sc, 4f
+/// 2026-10-08): the symbol master lists NVDA·MSFT·AAPL under minted ids and
+/// the partition holds an NVDA `CUSTOMER` → MSFT row, an AAPL `SUPPLIER` →
+/// NVDA row and a claim whose counterparty no master resolves. The two
+/// resolved claims are projected as `a` sells, `b` buys, with whose filing
+/// said it, the third-party provenance and the row's quality; the unresolved
+/// one draws nothing; KR, with no rows, keeps `NO_PRODUCER` and its reason.
+fn commit_supply_claims(root: &Path) {
+    use sha2::{Digest, Sha256};
+    use stock_domain::canonical::{RelationRow, relations_batch};
+    use stock_lake::commit::{CommitRequest, commit_partition};
+    use stock_symbol::arrow_io::{self, CommitLedger};
+    use stock_symbol::{Alias, EventKind, ListingEvent, NewListingEvent, SymbolMaster, Venue};
+
+    let lake = root.join("data").join(LAKE_CANONICAL);
+    // 2025-01-02T00:00:00Z.
+    let listed_ns: i64 = 1_735_776_000_000_000_000;
+    let mut master = SymbolMaster::new();
+    let mut ids = BTreeMap::new();
+    let mut events = Vec::new();
+    for ticker in ["NVDA", "MSFT", "AAPL"] {
+        let id = master
+            .mint(MarketId::Us, "supply-fixture", "supply-fixture-rev")
+            .expect("mint");
+        events.push(
+            ListingEvent::new(NewListingEvent {
+                event_id: format!("nas-{ticker}"),
+                revision: 0,
+                kind: EventKind::Listed,
+                instrument: id.clone(),
+                provider_id: "kis".into(),
+                alias: Alias::Venue {
+                    venue: Venue::Nas,
+                    provider_symbol: ticker.into(),
+                },
+                valid_from_ns: listed_ns,
+                valid_to_ns: None,
+                source_id: "symbol-master-fixture".into(),
+                source_revision: "universe-1".into(),
+                occurred_at_ns: listed_ns,
+                available_at_ns: listed_ns,
+                ingested_at_ns: listed_ns,
+                supersedes: None,
+            })
+            .expect("listing"),
+        );
+        ids.insert(ticker, id.as_str().to_string());
+    }
+    arrow_io::commit(&CommitLedger {
+        root: &lake,
+        market: MarketId::Us,
+        period: "2025",
+        events: &events,
+        writer_id: "supply-fixture",
+        source_revisions: &[stock_symbol::id_scheme_marker("canonical")],
+        expected_prev: 0,
+    })
+    .expect("the symbol master");
+
+    // 2026-09-01T00:00:00Z — before NOW_US.
+    let known_ns: i64 = 1_788_220_800_000_000_000;
+    let attrs = [
+        r#"{"filing_accession":"0001045810-26-000024","source_name":"NVIDIA CORP","source_ticker":"NVDA"}"#,
+        r#"{"filing_accession":"0000320193-26-000011","source_name":"Apple Inc.","source_ticker":"AAPL"}"#,
+    ];
+    let digests: Vec<Vec<u8>> = attrs
+        .iter()
+        .map(|a| Sha256::digest(a.as_bytes()).to_vec())
+        .collect();
+    // NVDA's 10-K names MSFT a customer.
+    let customer = RelationRow {
+        edge_id: "sampoq_sc:nvda-msft:0",
+        source_id: "sampoq_sc",
+        source_edge_id: "nvda-msft",
+        relation_kind: "CUSTOMER",
+        source_relation_kind: Some("customer"),
+        src_node: "ticker:NVDA",
+        src_instrument_id: Some(ids["NVDA"].as_str()),
+        dst_node: "ticker:MSFT",
+        dst_instrument_id: Some(ids["MSFT"].as_str()),
+        period: "2026-02-25",
+        weight_raw: None,
+        weight_scale: None,
+        occurred_at_ns: None,
+        available_at_ns: Some(known_ns),
+        available_date: None,
+        availability_policy: "EXACT",
+        ingested_at_ns: known_ns + 1_000_000_000,
+        revision: 0,
+        supersedes: None,
+        attrs_json: attrs[0],
+        attrs_sha256: &digests[0],
+        quality: "DEGRADED",
+    };
+    // AAPL's 10-K names NVDA a supplier.
+    let supplier = RelationRow {
+        edge_id: "sampoq_sc:aapl-nvda:0",
+        source_edge_id: "aapl-nvda",
+        relation_kind: "SUPPLIER",
+        source_relation_kind: Some("supplier"),
+        src_node: "ticker:AAPL",
+        src_instrument_id: Some(ids["AAPL"].as_str()),
+        dst_node: "ticker:NVDA",
+        dst_instrument_id: Some(ids["NVDA"].as_str()),
+        attrs_json: attrs[1],
+        attrs_sha256: &digests[1],
+        ..customer.clone()
+    };
+    // A counterparty without a listing: no line.
+    let unresolved = RelationRow {
+        edge_id: "sampoq_sc:nvda-private:0",
+        source_edge_id: "nvda-private",
+        dst_node: "name:A PRIVATE CLOUD CO",
+        dst_instrument_id: None,
+        ..customer.clone()
+    };
+    let batch = relations_batch(&[customer, supplier, unresolved]).expect("valid claims");
+    commit_partition(&CommitRequest {
+        root: &lake,
+        dataset: "relations",
+        partition: "source=sampoq_sc/period=2026",
+        batches: &[batch],
+        schema_version: stock_lake::schema::RELATIONS_V1,
+        key_columns: &["edge_id"],
+        expected_prev: 0,
+        writer_id: "ingest-relations",
+        source_revisions: &[],
+        heartbeat_rows: None,
+    })
+    .expect("the relations partition");
+}
+
+#[test]
+fn lake_supply_claims_are_projected_as_third_party_edges_of_their_market_only() {
+    let repo = Repo::new("supply");
+    commit_supply_claims(repo.root());
+    let names = names(repo.root());
+    let mut atlas = Atlas::new(repo.root());
+    let first = tick(&mut atlas, repo.root(), &names, NOW_US);
+    let us = &first.graph_us.as_ref().unwrap().data;
+    let kr = &first.graph_kr.as_ref().unwrap().data;
+    let supply: Vec<&Value> = us["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["kind"] == "CUSTOMER" || e["kind"] == "SUPPLY_CHAIN")
+        .collect();
+    assert_eq!(
+        supply.len(),
+        2,
+        "the unresolved counterparty draws nothing: {supply:?}"
+    );
+    let ends = |e: &Value| {
+        (
+            e["kind"].as_str().unwrap().to_string(),
+            e["a"]["code"].as_str().unwrap().to_string(),
+            e["b"]["code"].as_str().unwrap().to_string(),
+            e["disclosed_by"].as_str().unwrap().to_string(),
+        )
+    };
+    let mut got: Vec<_> = supply.iter().map(|e| ends(e)).collect();
+    got.sort();
+    let want = |k: &str, a: &str, b: &str, by: &str| {
+        (k.to_string(), a.to_string(), b.to_string(), by.to_string())
+    };
+    assert_eq!(
+        got,
+        [
+            // NVDA's 10-K: MSFT buys from it.
+            want("CUSTOMER", "NVDA", "MSFT", "a"),
+            // AAPL's 10-K: NVDA sells to it.
+            want("SUPPLY_CHAIN", "NVDA", "AAPL", "b"),
+        ]
+    );
+    for e in &supply {
+        assert_eq!(e["provenance"], "THIRD_PARTY_EXTRACTION");
+        assert_eq!(e["quality"], "DEGRADED");
+        assert_eq!(e["source_id"], "sampoq_sc");
+        assert_eq!(e["period"], "2026-02-25");
+        assert!(
+            e["available_at"]
+                .as_str()
+                .unwrap()
+                .starts_with("2026-09-01T00:00:00")
+        );
+        assert!(e["basis"].as_str().unwrap().contains("제3자 언어모델 추출"));
+        assert_eq!(e["evidence_url"], Value::Null);
+    }
+    let customer = supply.iter().find(|e| e["kind"] == "CUSTOMER").unwrap();
+    assert_eq!(customer["filing_id"], "0001045810-26-000024");
+    assert!(
+        customer["basis"]
+            .as_str()
+            .unwrap()
+            .starts_with("NVIDIA CORP 10-K(2026-02-25)")
+    );
+    // No supply line crosses into the KR graph.
+    assert!(
+        kr["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["kind"] != "CUSTOMER" && e["kind"] != "SUPPLY_CHAIN")
+    );
+    // The kinds: US is OK now; KR, without a producer, keeps NO_PRODUCER and its reason.
+    let kinds = us["edge_kinds"].as_array().unwrap();
+    for (kind, why) in [
+        (
+            "SUPPLY_CHAIN",
+            "공시 원문에서 공급 관계를 뽑는 생산자가 없음",
+        ),
+        ("CUSTOMER", "공시 원문에서 주요 고객을 뽑는 생산자가 없음"),
+    ] {
+        let markets = kinds.iter().find(|k| k["kind"] == kind).unwrap()["markets"]
+            .as_array()
+            .unwrap();
+        let of = |m: &str| markets.iter().find(|r| r["market"] == m).unwrap();
+        assert_eq!(of("US")["status"], "OK", "{kind}");
+        assert_eq!(of("US")["blank_reason"], Value::Null);
+        assert_eq!(of("KR")["status"], "NO_PRODUCER", "{kind}");
+        assert_eq!(of("KR")["blank_reason"], why);
+    }
+}
+
+/// Sessions of the rotation lake: warm-up 108 + lag 10 + k 60 + 120 published
+/// and room to spare (§21.3).
+const LONG_SESSIONS: usize = 330;
+
+/// The weekdays ending 2026-09-24, `count` of them, oldest first.
+fn weekdays(count: usize) -> Vec<NaiveDate> {
+    let mut out = Vec::new();
+    let mut day = NaiveDate::from_ymd_opt(2026, 9, 24).unwrap();
+    while out.len() < count {
+        if !matches!(day.format("%a").to_string().as_str(), "Sat" | "Sun") {
+            out.push(day);
+        }
+        day = day.pred_opt().unwrap();
+    }
+    out.reverse();
+    out
+}
+
+/// A KR lake of [`LONG_SESSIONS`] for the rotation (§21.3): each instrument a
+/// drift and a cycle of its own so the relative trends turn; 000660 misses one
+/// session (a short gap the EMAs carry) and, with `late`, 005930 gets a
+/// 2026-09-25 bar knowable only after `NOW_US` (it must change nothing).
+fn commit_rotation_bars(root: &Path, late: bool) {
+    let lake = root.join("data").join(LAKE_CANONICAL);
+    let days = weekdays(LONG_SESSIONS);
+    // (code, base, drift per session, cycle amplitude, cycle sessions, phase)
+    let series: [(&str, f64, f64, f64, f64, f64); 7] = [
+        ("KOSPI", 2_500.0, 0.0004, 0.03, 90.0, 0.0),
+        ("005930", 60_000.0, 0.0008, 0.08, 70.0, 0.5),
+        ("000660", 150_000.0, 0.0002, 0.10, 55.0, 2.0),
+        ("042700", 80_000.0, 0.0010, 0.12, 40.0, 4.0),
+        ("247540", 100_000.0, -0.0003, 0.09, 80.0, 1.0),
+        ("005380", 200_000.0, 0.0001, 0.05, 60.0, 3.0),
+        ("000270", 90_000.0, 0.0005, 0.06, 50.0, 5.0),
+    ];
+    let mut units: BTreeMap<String, Vec<BarRow>> = BTreeMap::new();
+    for (code, base, drift, amp, cycle, phase) in series {
+        for (i, day) in days.iter().enumerate() {
+            if code == "000660" && i == 250 {
+                continue;
+            }
+            let x = i as f64;
+            let close = base
+                * (drift * x).exp()
+                * (1.0 + amp * (std::f64::consts::TAU * x / cycle + phase).sin());
+            units
+                .entry(day.format("%Y-%m").to_string())
+                .or_default()
+                .push(daily("KR", code, *day, 0, close.round() as i64));
+        }
+    }
+    if late {
+        let late_day = NaiveDate::from_ymd_opt(2026, 9, 25).unwrap();
+        let mut row = daily("KR", "005930", late_day, 0, 1);
+        row.pit_available_at_ns = LATER_NS;
+        units.entry("2026-09".to_string()).or_default().push(row);
+    }
+    for (month, rows) in units {
+        let domain = bars_partition(MarketId::Kr, Timeframe::D1, &format!("{month}-01")).unwrap();
+        let partition = stock_lake::layout::from_domain_partition("bars", &domain).unwrap();
+        LakeWriter::new(&lake, "atlas-rotation")
+            .commit(&CommitUnit {
+                partition,
+                rows,
+                source_revisions: Vec::new(),
+            })
+            .unwrap();
+    }
+}
+
+fn rotation_of(repo: &Repo, parent: &str, days: Option<&str>) -> Value {
+    let names = names(repo.root());
+    let mut atlas = Atlas::new(repo.root());
+    tick(&mut atlas, repo.root(), &names, NOW_US);
+    let index = atlas.index();
+    atlas::rotation::rotation(&index, Some("KR"), Some(parent), days, None)
+        .unwrap()
+        .0
+}
+
+/// §21.3 `ui.rs_rotation.v1` over a lake long enough to warm up: the field's
+/// level is its cap-weighted members (three with a cap), every child's relative
+/// trend and its change are published with a trailing k, quadrants are the
+/// signs, the short gap is marked and carried, a bar knowable only later
+/// changes nothing, and a group under three priced members has no level.
+#[test]
+fn the_rotation_is_published_against_its_parent_and_ignores_what_was_not_yet_knowable() {
+    let repo = Repo::with_bars("rotation", |root| commit_rotation_bars(root, false));
+    let field = rotation_of(&repo, "FIELD:KR:ELEC", None);
+    output_golden_value("rotation_kr_field_elec", &field, repo.root());
+    assert_eq!(field["status"], "READY");
+    assert_eq!(field["axis"].as_array().unwrap().len(), 120);
+    assert_eq!(field["axis"][119], "2026-09-24");
+    assert_eq!(field["weight_basis"]["rule"], "FIXED_ASOF_CAP");
+    assert_eq!(field["weight_basis"]["scan_input"], false);
+    assert_eq!(field["params"]["k_basis"], "TRAILING_252");
+    assert_eq!(field["share_coverage"], json!({"known": 3, "count": 4}));
+    assert_eq!(field["truncated"], false);
+    let children = field["children"].as_array().unwrap();
+    assert_eq!(children.len(), 4);
+    let ks = field["k"].as_array().unwrap();
+    assert!(
+        ks.iter().all(Value::is_number),
+        "k warm over the whole published window"
+    );
+    for child in children {
+        assert_eq!(child["blank_reason"], Value::Null, "{}", child["code"]);
+        let ratio = child["ratio"].as_array().unwrap();
+        let momentum = child["momentum"].as_array().unwrap();
+        let quadrant = child["quadrant"].as_array().unwrap();
+        assert_eq!(
+            (ratio.len(), momentum.len(), quadrant.len()),
+            (120, 120, 120)
+        );
+        for t in 0..120 {
+            let (r, m) = (ratio[t].as_f64(), momentum[t].as_f64());
+            let expect = match (r, m) {
+                (Some(r), Some(m)) => json!(match (r >= 100.0, m >= 100.0) {
+                    (true, true) => "LEAD",
+                    (true, false) => "WEAK",
+                    (false, false) => "LAG",
+                    (false, true) => "IMPR",
+                }),
+                _ => Value::Null,
+            };
+            assert_eq!(quadrant[t], expect, "{} session {t}", child["code"]);
+        }
+        assert_eq!(child["rel"][0], 100.0, "relative line rebased");
+        assert_eq!(
+            child["level"],
+            Value::Null,
+            "an instrument's level is its chart"
+        );
+        assert_eq!(child["windows"].as_array().unwrap().len(), 3);
+    }
+    // Several quadrants occur — the cycles turn.
+    let seen: std::collections::BTreeSet<&str> = children
+        .iter()
+        .flat_map(|c| {
+            c["quadrant"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(Value::as_str)
+        })
+        .collect();
+    assert!(seen.len() >= 3, "{seen:?}");
+    // 000660's missing session: marked, carried (not restarted), null that day.
+    let hynix = children.iter().find(|c| c["code"] == "000660").unwrap();
+    let gap = &hynix["gaps"][0];
+    assert_eq!(gap["restarted"], false);
+    let at = field["axis"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|d| *d == gap["from"])
+        .unwrap();
+    assert_eq!(hynix["ratio"][at], Value::Null);
+    assert!(hynix["ratio"][at + 1].is_number());
+    // That day the field has two priced capped members (< 3): no level, so no child has a ratio.
+    assert_eq!(field["parent_level"][at], Value::Null);
+    assert!(field["parent_level"][at + 1].is_number());
+    // No cap, no share (null with the reason), but a series all the same.
+    let no_cap = children.iter().find(|c| c["code"] == "042700").unwrap();
+    assert_eq!(no_cap["share_of_parent_bp"], Value::Null);
+    assert!(no_cap["share_blank_reason"].is_string());
+    assert_eq!(
+        children
+            .iter()
+            .filter_map(|c| c["share_of_parent_bp"].as_i64())
+            .sum::<i64>(),
+        10_000
+    );
+    // The field's own level is the parent line, rebased.
+    assert_eq!(field["parent_level"][0], 100.0);
+
+    // The market: TECH has three capped members and a level; the others fewer.
+    let market = rotation_of(&repo, "MARKET", Some("60"));
+    output_golden_value("rotation_kr_market", &market, repo.root());
+    assert_eq!(market["axis"].as_array().unwrap().len(), 60);
+    let tech = market["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "TECH")
+        .unwrap();
+    assert_eq!(tech["blank_reason"], Value::Null);
+    assert_eq!(tech["level"][0], 100.0);
+    let industrials = market["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "INDUSTRIALS")
+        .unwrap();
+    assert!(
+        industrials["blank_reason"]
+            .as_str()
+            .unwrap()
+            .contains("3 미만")
+    );
+    assert!(
+        industrials["level"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(Value::is_null)
+    );
+
+    // A bar knowable only after the computing instant changes nothing.
+    let later = Repo::with_bars("rotation-late", |root| commit_rotation_bars(root, true));
+    let with_late = rotation_of(&later, "FIELD:KR:ELEC", None);
+    assert_eq!(
+        portable(&with_late, later.root()),
+        portable(&field, repo.root()),
+        "a row available after NOW_US must not move any value"
+    );
+
+    // The 65-session fixture cannot warm up: every child null with the reason, still READY.
+    let short = Repo::new("rotation-short");
+    let warm = rotation_of(&short, "FIELD:KR:ELEC", Some("40"));
+    for child in warm["children"].as_array().unwrap() {
+        assert!(
+            child["blank_reason"].as_str().unwrap().contains("tail_max"),
+            "{}",
+            child["code"]
+        );
+        assert!(
+            child["ratio"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(Value::is_null)
+        );
+    }
+
+    // Refusals.
+    let names = names(repo.root());
+    let mut atlas = Atlas::new(repo.root());
+    tick(&mut atlas, repo.root(), &names, NOW_US);
+    let index = atlas.index();
+    let refused = |market, parent, days| {
+        atlas::rotation::rotation(&index, Some(market), Some(parent), days, None).err()
+    };
+    assert!(matches!(
+        refused("KR", "SECTOR:NOPE", None),
+        Some(Refused::NotFound(_))
+    ));
+    assert!(matches!(
+        refused("KR", "FIELD:US:Technology|Semiconductors", None),
+        Some(Refused::NotFound(_))
+    ));
+    assert!(matches!(
+        refused("KR", "THEME:AI", None),
+        Some(Refused::Invalid("INVALID_PARENT", _))
+    ));
+    assert!(matches!(
+        refused("KR", "MARKET", Some("10")),
+        Some(Refused::Invalid("INVALID_DAYS", _))
+    ));
+    assert!(matches!(
+        refused("JP", "MARKET", None),
+        Some(Refused::Invalid("INVALID_MARKET", _))
+    ));
+}
+
+fn output_golden_value(name: &str, value: &Value, root: &Path) {
+    golden(name, &portable(value, root));
 }
 
 /// A 10+ member sector part gets `LEAD`/`LAG` marks with the kernel's cut, and
@@ -1317,6 +1875,22 @@ async fn the_routes_serve_the_atlas() {
     let (status, _) = get(addr, "/api/v1/atlas/field?market=KR&id=KR%3ANOPE").await;
     assert_eq!(status, 404);
     let (status, _) = get(addr, "/api/v1/atlas/field?market=KR&id=KR%3AELEC&limit=500").await;
+    assert_eq!(status, 422);
+    let (status, body) = get(
+        addr,
+        "/api/v1/atlas/rotation?market=KR&parent=FIELD%3AKR%3AELEC&days=40",
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(body["schema"], "ui.rs_rotation.v1");
+    assert_eq!(body["data"]["parent"]["id"], "KR:ELEC");
+    let (status, _) = get(
+        addr,
+        "/api/v1/atlas/rotation?market=KR&parent=SECTOR%3ANOPE",
+    )
+    .await;
+    assert_eq!(status, 404);
+    let (status, _) = get(addr, "/api/v1/atlas/rotation?market=KR&days=500").await;
     assert_eq!(status, 422);
     for market in ["KR", "US"] {
         let (status, body) = get(addr, &format!("/api/v1/atlas/graph?market={market}")).await;

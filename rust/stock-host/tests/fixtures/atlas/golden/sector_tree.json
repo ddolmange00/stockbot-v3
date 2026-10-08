@@ -124,7 +124,7 @@
         "source": "atlas_taxonomy.issuer_pairs(SEC EDGAR 발행사 근거 주소)"
       },
       {
-        "basis": "공시가 밝힌 공급 관계",
+        "basis": "공시가 밝힌 공급 관계(a = 파는 쪽, b = 사는 쪽, disclosed_by = 밝힌 쪽)",
         "kind": "SUPPLY_CHAIN",
         "label": "공급망",
         "level": "INSTRUMENT",
@@ -135,15 +135,15 @@
             "status": "NO_PRODUCER"
           },
           {
-            "blank_reason": "공시 원문에서 공급 관계를 뽑는 생산자가 없음",
+            "blank_reason": "공시 원문에서 공급 관계를 뽑는 생산자가 없음 — 레이크에 relations source=sampoq_sc 파티션 없음",
             "market": "US",
             "status": "NO_PRODUCER"
           }
         ],
-        "source": "DART 사업보고서·SEC 10-K 원문의 거래 상대 추출"
+        "source": "DART 사업보고서·SEC 10-K 원문의 거래 상대 추출 — 지금은 미장만: Sampoq 공급망 데이터셋(10-K 의 제3자 언어모델 추출 · DEGRADED · 표시 전용)"
       },
       {
-        "basis": "공시가 밝힌 고객 관계",
+        "basis": "공시가 밝힌 고객 관계(a = 파는 쪽, b = 사는 쪽, disclosed_by = 밝힌 쪽)",
         "kind": "CUSTOMER",
         "label": "주요 고객",
         "level": "INSTRUMENT",
@@ -154,12 +154,12 @@
             "status": "NO_PRODUCER"
           },
           {
-            "blank_reason": "공시 원문에서 주요 고객을 뽑는 생산자가 없음",
+            "blank_reason": "공시 원문에서 주요 고객을 뽑는 생산자가 없음 — 레이크에 relations source=sampoq_sc 파티션 없음",
             "market": "US",
             "status": "NO_PRODUCER"
           }
         ],
-        "source": "DART 사업보고서 주요 매출처·SEC 10-K major customers"
+        "source": "DART 사업보고서 주요 매출처·SEC 10-K major customers — 지금은 미장만: Sampoq 공급망 데이터셋(10-K 의 제3자 언어모델 추출 · DEGRADED · 표시 전용)"
       },
       {
         "basis": "선언된 테마 소속",
@@ -210,6 +210,12 @@
             "rs": [
               {
                 "blank_reason": null,
+                "return_pct": 1.931,
+                "vs_field_pct": 0.958,
+                "window": 5
+              },
+              {
+                "blank_reason": null,
                 "return_pct": 8.197,
                 "vs_field_pct": 3.812,
                 "window": 20
@@ -227,6 +233,12 @@
             "mcap": 1500000,
             "name": "SK하이닉스",
             "rs": [
+              {
+                "blank_reason": null,
+                "return_pct": -2.075,
+                "vs_field_pct": -3.047,
+                "window": 5
+              },
               {
                 "blank_reason": null,
                 "return_pct": -7.813,
@@ -248,6 +260,12 @@
             "rs": [
               {
                 "blank_reason": null,
+                "return_pct": 3.145,
+                "vs_field_pct": 2.172,
+                "window": 5
+              },
+              {
+                "blank_reason": null,
                 "return_pct": 13.889,
                 "vs_field_pct": 9.504,
                 "window": 20
@@ -267,6 +285,14 @@
         "name": "전기·전자",
         "name_status": "OK",
         "rs": [
+          {
+            "blank_reason": null,
+            "members_used": 3,
+            "return_pct": 0.973,
+            "vs_market_pct": 0.078,
+            "vs_sector_pct": 0.0,
+            "window": 5
+          },
           {
             "blank_reason": null,
             "members_used": 3,
@@ -310,6 +336,12 @@
                 "blank_reason": "레이크에 최근 일봉 없음",
                 "return_pct": null,
                 "vs_field_pct": null,
+                "window": 5
+              },
+              {
+                "blank_reason": "레이크에 최근 일봉 없음",
+                "return_pct": null,
+                "vs_field_pct": null,
                 "window": 20
               },
               {
@@ -327,6 +359,14 @@
         "name": "금융",
         "name_status": "OK",
         "rs": [
+          {
+            "blank_reason": "일봉·시총이 있는 구성 종목 0개 < 3",
+            "members_used": 0,
+            "return_pct": null,
+            "vs_market_pct": null,
+            "vs_sector_pct": null,
+            "window": 5
+          },
           {
             "blank_reason": "일봉·시총이 있는 구성 종목 0개 < 3",
             "members_used": 0,
@@ -370,6 +410,12 @@
                 "blank_reason": null,
                 "return_pct": 0.0,
                 "vs_field_pct": null,
+                "window": 5
+              },
+              {
+                "blank_reason": null,
+                "return_pct": 0.0,
+                "vs_field_pct": null,
                 "window": 20
               },
               {
@@ -385,6 +431,12 @@
             "mcap": 400000,
             "name": "기아",
             "rs": [
+              {
+                "blank_reason": null,
+                "return_pct": 0.521,
+                "vs_field_pct": null,
+                "window": 5
+              },
               {
                 "blank_reason": null,
                 "return_pct": 2.119,
@@ -406,6 +458,14 @@
         "name": "운송장비·부품",
         "name_status": "OK",
         "rs": [
+          {
+            "blank_reason": "일봉·시총이 있는 구성 종목 2개 < 3",
+            "members_used": 2,
+            "return_pct": null,
+            "vs_market_pct": null,
+            "vs_sector_pct": null,
+            "window": 5
+          },
           {
             "blank_reason": "일봉·시총이 있는 구성 종목 2개 < 3",
             "members_used": 2,
@@ -449,6 +509,12 @@
                 "blank_reason": "레이크에 최근 일봉 없음",
                 "return_pct": null,
                 "vs_field_pct": null,
+                "window": 5
+              },
+              {
+                "blank_reason": "레이크에 최근 일봉 없음",
+                "return_pct": null,
+                "vs_field_pct": null,
                 "window": 20
               },
               {
@@ -466,6 +532,14 @@
         "name": "일반서비스",
         "name_status": "OK",
         "rs": [
+          {
+            "blank_reason": "일봉·시총이 있는 구성 종목 0개 < 3",
+            "members_used": 0,
+            "return_pct": null,
+            "vs_market_pct": null,
+            "vs_sector_pct": null,
+            "window": 5
+          },
           {
             "blank_reason": "일봉·시총이 있는 구성 종목 0개 < 3",
             "members_used": 0,
@@ -506,6 +580,12 @@
             "rs": [
               {
                 "blank_reason": null,
+                "return_pct": 4.587,
+                "vs_field_pct": null,
+                "window": 5
+              },
+              {
+                "blank_reason": null,
                 "return_pct": 21.277,
                 "vs_field_pct": null,
                 "window": 20
@@ -525,6 +605,14 @@
         "name": "Semiconductors",
         "name_status": "OK",
         "rs": [
+          {
+            "blank_reason": "일봉·시총이 있는 구성 종목 1개 < 3",
+            "members_used": 1,
+            "return_pct": null,
+            "vs_market_pct": null,
+            "vs_sector_pct": null,
+            "window": 5
+          },
           {
             "blank_reason": "일봉·시총이 있는 구성 종목 1개 < 3",
             "members_used": 1,
@@ -563,6 +651,12 @@
             "rs": [
               {
                 "blank_reason": null,
+                "return_pct": 1.931,
+                "vs_field_pct": null,
+                "window": 5
+              },
+              {
+                "blank_reason": null,
                 "return_pct": 8.197,
                 "vs_field_pct": null,
                 "window": 20
@@ -582,6 +676,14 @@
         "name": "Computer Manufacturing",
         "name_status": "OK",
         "rs": [
+          {
+            "blank_reason": "일봉·시총이 있는 구성 종목 1개 < 3",
+            "members_used": 1,
+            "return_pct": null,
+            "vs_market_pct": null,
+            "vs_sector_pct": null,
+            "window": 5
+          },
           {
             "blank_reason": "일봉·시총이 있는 구성 종목 1개 < 3",
             "members_used": 1,
@@ -620,6 +722,12 @@
             "rs": [
               {
                 "blank_reason": null,
+                "return_pct": -1.466,
+                "vs_field_pct": null,
+                "window": 5
+              },
+              {
+                "blank_reason": null,
                 "return_pct": -5.618,
                 "vs_field_pct": null,
                 "window": 20
@@ -639,6 +747,14 @@
         "name": "Computer Software: Prepackaged Software",
         "name_status": "OK",
         "rs": [
+          {
+            "blank_reason": "일봉·시총이 있는 구성 종목 1개 < 3",
+            "members_used": 1,
+            "return_pct": null,
+            "vs_market_pct": null,
+            "vs_sector_pct": null,
+            "window": 5
+          },
           {
             "blank_reason": "일봉·시총이 있는 구성 종목 1개 < 3",
             "members_used": 1,
@@ -679,6 +795,12 @@
                 "blank_reason": "레이크에 최근 일봉 없음",
                 "return_pct": null,
                 "vs_field_pct": null,
+                "window": 5
+              },
+              {
+                "blank_reason": "레이크에 최근 일봉 없음",
+                "return_pct": null,
+                "vs_field_pct": null,
                 "window": 20
               },
               {
@@ -694,6 +816,12 @@
             "mcap": 30000000000,
             "name": "KB 파이낸셜 그룹(ADR)",
             "rs": [
+              {
+                "blank_reason": "레이크에 최근 일봉 없음",
+                "return_pct": null,
+                "vs_field_pct": null,
+                "window": 5
+              },
               {
                 "blank_reason": "레이크에 최근 일봉 없음",
                 "return_pct": null,
@@ -715,6 +843,14 @@
         "name": "Major Banks",
         "name_status": "OK",
         "rs": [
+          {
+            "blank_reason": "일봉·시총이 있는 구성 종목 0개 < 3",
+            "members_used": 0,
+            "return_pct": null,
+            "vs_market_pct": null,
+            "vs_sector_pct": null,
+            "window": 5
+          },
           {
             "blank_reason": "일봉·시총이 있는 구성 종목 0개 < 3",
             "members_used": 0,
@@ -755,6 +891,12 @@
                 "blank_reason": null,
                 "return_pct": 0.0,
                 "vs_field_pct": null,
+                "window": 5
+              },
+              {
+                "blank_reason": null,
+                "return_pct": 0.0,
+                "vs_field_pct": null,
                 "window": 20
               },
               {
@@ -772,6 +914,14 @@
         "name": "Integrated oil Companies",
         "name_status": "OK",
         "rs": [
+          {
+            "blank_reason": "일봉·시총이 있는 구성 종목 1개 < 3",
+            "members_used": 1,
+            "return_pct": null,
+            "vs_market_pct": null,
+            "vs_sector_pct": null,
+            "window": 5
+          },
           {
             "blank_reason": "일봉·시총이 있는 구성 종목 1개 < 3",
             "members_used": 1,
@@ -869,6 +1019,12 @@
         },
         "windows": [
           {
+            "base_date": "2026-09-17",
+            "blank_reason": null,
+            "market_return_pct": 0.894,
+            "window": 5
+          },
+          {
             "base_date": "2026-08-27",
             "blank_reason": null,
             "market_return_pct": 3.676,
@@ -940,6 +1096,12 @@
         },
         "windows": [
           {
+            "base_date": "2026-09-17",
+            "blank_reason": null,
+            "market_return_pct": 1.089,
+            "window": 5
+          },
+          {
             "base_date": "2026-08-27",
             "blank_reason": null,
             "market_return_pct": 4.505,
@@ -1008,6 +1170,13 @@
               {
                 "blank_reason": null,
                 "members_used": 3,
+                "return_pct": 0.973,
+                "vs_market_pct": 0.078,
+                "window": 5
+              },
+              {
+                "blank_reason": null,
+                "members_used": 3,
                 "return_pct": 4.385,
                 "vs_market_pct": 0.708,
                 "window": 20
@@ -1027,6 +1196,13 @@
             "market": "US",
             "mcap_sum": 10700000000000,
             "rs": [
+              {
+                "blank_reason": null,
+                "members_used": 3,
+                "return_pct": 1.989,
+                "vs_market_pct": 0.9,
+                "window": 5
+              },
               {
                 "blank_reason": null,
                 "members_used": 3,
@@ -1061,6 +1237,13 @@
                 "members_used": 0,
                 "return_pct": null,
                 "vs_market_pct": null,
+                "window": 5
+              },
+              {
+                "blank_reason": "일봉·시총이 있는 구성 종목 0개 < 3",
+                "members_used": 0,
+                "return_pct": null,
+                "vs_market_pct": null,
                 "window": 20
               },
               {
@@ -1078,6 +1261,13 @@
             "market": "US",
             "mcap_sum": 730000000000,
             "rs": [
+              {
+                "blank_reason": "일봉·시총이 있는 구성 종목 0개 < 3",
+                "members_used": 0,
+                "return_pct": null,
+                "vs_market_pct": null,
+                "window": 5
+              },
               {
                 "blank_reason": "일봉·시총이 있는 구성 종목 0개 < 3",
                 "members_used": 0,
@@ -1112,6 +1302,13 @@
                 "members_used": 2,
                 "return_pct": null,
                 "vs_market_pct": null,
+                "window": 5
+              },
+              {
+                "blank_reason": "일봉·시총이 있는 구성 종목 2개 < 3",
+                "members_used": 2,
+                "return_pct": null,
+                "vs_market_pct": null,
                 "window": 20
               },
               {
@@ -1129,6 +1326,13 @@
             "market": "US",
             "mcap_sum": null,
             "rs": [
+              {
+                "blank_reason": "일봉·시총이 있는 구성 종목 0개 < 3",
+                "members_used": 0,
+                "return_pct": null,
+                "vs_market_pct": null,
+                "window": 5
+              },
               {
                 "blank_reason": "일봉·시총이 있는 구성 종목 0개 < 3",
                 "members_used": 0,
@@ -1163,6 +1367,13 @@
                 "members_used": 0,
                 "return_pct": null,
                 "vs_market_pct": null,
+                "window": 5
+              },
+              {
+                "blank_reason": "일봉·시총이 있는 구성 종목 0개 < 3",
+                "members_used": 0,
+                "return_pct": null,
+                "vs_market_pct": null,
                 "window": 20
               },
               {
@@ -1180,6 +1391,13 @@
             "market": "US",
             "mcap_sum": null,
             "rs": [
+              {
+                "blank_reason": "일봉·시총이 있는 구성 종목 0개 < 3",
+                "members_used": 0,
+                "return_pct": null,
+                "vs_market_pct": null,
+                "window": 5
+              },
               {
                 "blank_reason": "일봉·시총이 있는 구성 종목 0개 < 3",
                 "members_used": 0,
@@ -1220,6 +1438,7 @@
       "version": "0.0.1-test"
     },
     "windows": [
+      5,
       20,
       60
     ]

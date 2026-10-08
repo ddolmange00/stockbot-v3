@@ -48,8 +48,11 @@ use super::{BotFacts, MarketGraph, sort_members};
 use crate::legacy_import::py::rfc3339_micros;
 use crate::surface_http::runtime::session_date;
 
-/// Relative-strength windows, sessions.
-pub const WINDOWS: [usize; 2] = [20, 60];
+/// Relative-strength windows, sessions (§21.3 E: 5 added 2026-10-08). Readers
+/// find a window by its `window` value, never by its position.
+pub const WINDOWS: [usize; NW] = [5, 20, 60];
+/// How many windows.
+pub const NW: usize = 3;
 /// Leaders per field (cap known, cap order).
 pub const LEADERS: usize = 3;
 /// `SECTOR_RS_HORIZON_SESSIONS_DEFAULT` of the legacy scan.
@@ -271,7 +274,7 @@ pub struct Field {
     /// Member node indices (the market's graph), cap order.
     pub members: Vec<usize>,
     /// Per window.
-    pub rs: [GroupRs; 2],
+    pub rs: [GroupRs; NW],
     /// Members with a known cap.
     pub mcap_known: usize,
     /// Sum of known caps.
@@ -301,13 +304,13 @@ pub struct MarketTree {
     /// Node → field index.
     pub node_field: Vec<Option<usize>>,
     /// Node → per-window strength.
-    pub node_rs: Vec<[InstRs; 2]>,
+    pub node_rs: Vec<[InstRs; NW]>,
     /// Declared sector → per-window strength of this market's part.
-    pub sector_rs: Vec<[GroupRs; 2]>,
+    pub sector_rs: Vec<[GroupRs; NW]>,
     /// Declared sector → (fields, members, cap sum).
     pub sector_counts: Vec<(usize, usize, Option<i64>)>,
     /// Per window.
-    pub windows: [WindowMeta; 2],
+    pub windows: [WindowMeta; NW],
     /// Last session of the axis.
     pub as_of: Option<u32>,
     /// `benchmark{…}`.
@@ -354,6 +357,11 @@ pub struct Tree {
     pub defects: Vec<Value>,
     /// The earliest availability of a lake row not yet knowable.
     pub pending_pit_ns: Option<i64>,
+    /// The computing instant the closes were read at (ns) — the rotation
+    /// model (§21.3) reads the same closes at the same instant.
+    pub built_ns: i64,
+    /// The lake closes the tree read, per market.
+    pub series: BTreeMap<String, Arc<Series>>,
 }
 
 /// What the tree is built from.
@@ -393,6 +401,8 @@ impl Tree {
             edges: Vec::new(),
             defects: Vec::new(),
             pending_pit_ns: None,
+            built_ns: 0,
+            series: BTreeMap::new(),
         }
     }
 
@@ -605,6 +615,8 @@ impl Tree {
             edges,
             defects,
             pending_pit_ns: pending,
+            built_ns: inputs.now_ns,
+            series: inputs.series.clone(),
         }
     }
 }
@@ -720,10 +732,10 @@ fn market_rs(
         as_of.is_some_and(|d| closes[i].as_ref().is_some_and(|c| c.contains_key(&d)))
     };
 
-    let mut windows: [WindowMeta; 2] = Default::default();
-    let mut node_rs: Vec<[InstRs; 2]> = vec![Default::default(); graph.nodes.len()];
+    let mut windows: [WindowMeta; NW] = Default::default();
+    let mut node_rs: Vec<[InstRs; NW]> = vec![Default::default(); graph.nodes.len()];
     let sector_count = tax.map_or(0, |t| t.sectors.len());
-    let mut sector_rs: Vec<[GroupRs; 2]> = vec![Default::default(); sector_count];
+    let mut sector_rs: Vec<[GroupRs; NW]> = vec![Default::default(); sector_count];
     let market_fields: Vec<usize> = fields
         .iter()
         .enumerate()
@@ -986,7 +998,7 @@ fn sector_rs_capability(
 // ───────────────────────────── JSON ─────────────────────────────
 
 /// `rs[]` of a group (sector or field).
-pub fn group_rs_json(rs: &[GroupRs; 2], field: bool) -> Value {
+pub fn group_rs_json(rs: &[GroupRs; NW], field: bool) -> Value {
     Value::Array(
         WINDOWS
             .iter()
@@ -1009,7 +1021,7 @@ pub fn group_rs_json(rs: &[GroupRs; 2], field: bool) -> Value {
 }
 
 /// `rs[]` of an instrument; `full` adds the sector/market differences and the rank.
-pub fn inst_rs_json(rs: &[InstRs; 2], full: bool) -> Value {
+pub fn inst_rs_json(rs: &[InstRs; NW], full: bool) -> Value {
     Value::Array(
         WINDOWS
             .iter()

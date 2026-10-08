@@ -45,7 +45,7 @@ use stock_data::relative_strength::{Standing, standing};
 
 use super::layout::{self, SCALE};
 use super::logos::LogoSet;
-use super::tree::{Tree, WINDOWS, round3};
+use super::tree::{NW, Tree, WINDOWS, round3};
 use super::{AtlasIndex, MarketGraph};
 
 /// `ui.sector_graph.v1`.
@@ -64,10 +64,11 @@ const FIELD_PAD: f64 = 0.45;
 const LEADERS: usize = super::tree::LEADERS;
 
 /// The row columns of `ui.sector_graph.v1`, in order. Each window-bound
-/// column comes as a pair (20 then 60 sessions); the card's fuller numbers
-/// (three decimals, differences to the market, ranks) are the relations
-/// model's (`standing`, `rs`).
-pub const COLUMNS: [&str; 22] = [
+/// column comes once per window of [`WINDOWS`], named `<column>_<window>`;
+/// `marks` and `why` are arrays in [`WINDOWS`] order (published as
+/// `row_windows`). The card's fuller numbers (three decimals, differences to
+/// the market, ranks) are the relations model's (`standing`, `rs`).
+pub const COLUMNS: [&str; 27] = [
     "code",
     "name",
     "field",
@@ -77,12 +78,17 @@ pub const COLUMNS: [&str; 22] = [
     "r",
     "w_field_bp",
     "w_sector_bp",
+    "share_of_parent_bp",
+    "ret_5",
     "ret_20",
     "ret_60",
+    "vs_field_5",
     "vs_field_20",
     "vs_field_60",
+    "vs_sector_5",
     "vs_sector_20",
     "vs_sector_60",
+    "pct_5",
     "pct_20",
     "pct_60",
     "marks",
@@ -93,21 +99,22 @@ pub const COLUMNS: [&str; 22] = [
 ];
 
 /// Index of the `logo` column.
-const LOGO_COLUMN: usize = 20;
+const LOGO_COLUMN: usize = 25;
 
 /// The rule sentences a reader needs to read the numbers (published as `rules`).
 fn rules() -> Value {
     json!({
         "size": "원 넓이 ∝ 시총(반지름 ∝ √시총) — 시장마다 따로 척도(국장 억원 · 미장 백만 달러는 비교하지 않음), 시총 없음 = 작은 고정 원",
-        "color": "상대강도 차(%p) — 종목 vs 섹터(기본) · vs 분야, 고른 창(20·60세션), 서버 값 그대로(행은 소수 첫째 자리)",
+        "color": "상대강도 차(%p) — 종목 vs 섹터(기본) · vs 분야, 고른 창(5·20·60세션), 서버 값 그대로(행은 소수 첫째 자리)",
         "standing": "섹터(이 시장 부분) 안에서 그 창 수익률 큰 순 자리 — 같으면 코드 순, of = 수익률이 있는 구성 종목 수, 백분위 = (of − 자리) ÷ (of − 1) × 100(정수). 값의 순서이지 점수가 아님",
-        "mark": format!("marks = [20세션, 60세션] — 1 = 선도(섹터 안 상위 {:.0}%), −1 = 후행(하위 {:.0}%), 0 = 어느 쪽도 아님, 둘 다 0이면 null. 자르기는 섹터 커널과 같은 max(1, round(of × {MARK_QUANTILE})), 수익률이 있는 구성 종목 {MARK_MIN_RANKED}개 이상일 때만", MARK_QUANTILE * 100.0, MARK_QUANTILE * 100.0),
-        "weight": "시총 ÷ 분야(또는 섹터의 이 시장 부분) 시총 합, 만분율(bp) — 현재 시총 원천 기준",
+        "mark": format!("marks = row_windows 순서(5·20·60세션) — 1 = 선도(섹터 안 상위 {:.0}%), −1 = 후행(하위 {:.0}%), 0 = 어느 쪽도 아님, 모두 0이면 null. 자르기는 섹터 커널과 같은 max(1, round(of × {MARK_QUANTILE})), 수익률이 있는 구성 종목 {MARK_MIN_RANKED}개 이상일 때만", MARK_QUANTILE * 100.0, MARK_QUANTILE * 100.0),
+        "weight": "share_of_parent_bp = 부모 안 비중(만분율, 정수) — 종목은 분야 안 · 분야는 섹터(이 시장 부분) 안 · 섹터는 시장 안. 분모 = 시총을 아는 구성원 합, 합 10,000 을 맞추는 최대 잔여 반올림(같은 잔여면 앞 순서). 시총 모름 = null(0 아님) + share_blank_reason, 분모에서 뺌 · share_coverage = {known: 시총을 아는 구성원, count: 구성원}. 분야·섹터의 시총 = 시총을 아는 구성 종목 합(모르는 종목은 빠짐 — 그 분야 share_coverage 로 보인다). 현재 시총 원천 기준(과거 시점 아님). w_field_bp = 종목 share_of_parent_bp 의 별칭 · w_sector_bp = 섹터(이 시장 부분) 안 같은 규칙(데스크가 옮겨 갈 때까지 남김)",
         "leaders": super::tree::LEADERS_RULE,
         "position52": "52주 위치 = 1단 분석(analysis_universe.v1) week52_position_pct — 0 = 252세션 최저, 100 = 최고, 그 분석의 종가 기준",
-        "why": "why = [20세션, 60세션] 값이 없는 사유의 reasons 번호(없으면 null), 둘 다 있으면 null",
+        "why": "why = row_windows 순서(5·20·60세션) 값이 없는 사유의 reasons 번호(없으면 null), 모두 있으면 null",
+        "windows": "창이 걸린 열은 <열>_<창> 이름으로 창마다 한 칸 — 읽는 쪽은 위치가 아니라 이름·row_windows 의 창 값으로 찾는다",
         "layout": "그림 좌표(값 아님) — 종목은 분야 원 안에 시총 큰 순 원 채우기, 분야는 섹터·시장 묶음 안에 같은 방식. 좌표 ×100 정수, 종목은 분야 중심 기준 · 분야는 묶음 중심 기준",
-        "edges": "선 = 선언·생산자가 준 관계만(국장↔미장 대응 분야 · 동일 발행사 · 연계 자산). 선의 굵기·거리는 세기가 아님",
+        "edges": "선 = 선언·생산자가 준 관계만(국장↔미장 대응 분야 · 동일 발행사 · 연계 자산 · 미장 공급·고객 = 제3자 언어모델 추출, 표시 전용). 선의 굵기·거리는 세기가 아님",
         "desk": super::tree::RS_DESK,
         "runner": super::tree::RS_RUNNER,
     })
@@ -126,11 +133,20 @@ pub fn graph_mcap(market: &str, cap: Option<i64>) -> Value {
 #[derive(Clone, Debug, Default)]
 pub struct MarketFacts {
     /// Node → per-window standing in its sector part.
-    pub standing: Vec<[Option<Standing>; 2]>,
+    pub standing: Vec<[Option<Standing>; NW]>,
     /// Node → why it has no standing (per window).
-    pub standing_blank: Vec<[Option<String>; 2]>,
-    /// Node → (weight in field, weight in sector part), basis points.
+    pub standing_blank: Vec<[Option<String>; NW]>,
+    /// Node → (weight in field, weight in sector part), basis points
+    /// ([`share_bp`]; the first is the instrument's `share_of_parent_bp`).
     pub weights: Vec<(Option<i64>, Option<i64>)>,
+    /// Tree field → its share of its declared sector's part of this market.
+    pub field_share: BTreeMap<usize, Option<i64>>,
+    /// Declared sector → its share of this market (sectors with a known cap sum).
+    pub sector_share: Vec<Option<i64>>,
+    /// Declared sector → (fields with a known cap sum, fields).
+    pub sector_coverage: Vec<(usize, usize)>,
+    /// (Sectors with a known cap sum, sectors) of this market.
+    pub market_coverage: (usize, usize),
     /// Node → other declared sectors it spans.
     pub spans: Vec<Vec<usize>>,
     /// Node → (x, y, r) relative to its field centre, × [`SCALE`].
@@ -140,11 +156,11 @@ pub struct MarketFacts {
     /// Clusters: (declared sector or none, enclosing radius, fields in placement order).
     pub clusters: Vec<(Option<usize>, i64, Vec<usize>)>,
     /// Tree field → per-window (rank, of) among its sector's fields of this market.
-    pub field_rank: BTreeMap<usize, [Option<(usize, usize)>; 2]>,
+    pub field_rank: BTreeMap<usize, [Option<(usize, usize)>; NW]>,
     /// Declared sector → per-window standing among this market's sectors.
-    pub sector_rank: Vec<[Option<Standing>; 2]>,
+    pub sector_rank: Vec<[Option<Standing>; NW]>,
     /// Declared sector → members ranked per window.
-    pub sector_ranked: Vec<[usize; 2]>,
+    pub sector_ranked: Vec<[usize; NW]>,
     /// 52-week positions by code (stage 1), and the partition read.
     pub positions: HashMap<String, Position>,
     /// `analysis{…}` of the model.
@@ -168,9 +184,39 @@ impl Facts {
     }
 }
 
-fn bp(part: i64, whole: Option<i64>) -> Option<i64> {
-    let whole = whole.filter(|w| *w > 0)?;
-    (part > 0).then(|| ((part as f64) / (whole as f64) * 10_000.0).round() as i64)
+/// Shares of a parent in basis points (§21.3 I): each known part (`Some(c)`,
+/// `c > 0`) over the sum of the known parts, floored, the remaining points
+/// handed out by largest remainder (ties to the earlier part) so the known
+/// shares sum to exactly 10,000. An unknown part is `None` and out of the
+/// denominator; with no known part every share is `None`.
+pub fn share_bp(parts: &[Option<i64>]) -> Vec<Option<i64>> {
+    let known = |c: &Option<i64>| c.filter(|c| *c > 0);
+    let whole: i128 = parts.iter().filter_map(known).map(i128::from).sum();
+    if whole == 0 {
+        return vec![None; parts.len()];
+    }
+    let mut out: Vec<Option<i64>> = vec![None; parts.len()];
+    let mut rest: Vec<(i128, usize)> = Vec::new();
+    let mut given: i128 = 0;
+    for (i, part) in parts.iter().enumerate() {
+        if let Some(c) = known(part) {
+            let scaled = i128::from(c) * 10_000;
+            let floor = scaled / whole;
+            out[i] = Some(floor as i64);
+            given += floor;
+            rest.push((scaled % whole, i));
+        }
+    }
+    rest.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    for &(_, i) in rest.iter().take((10_000 - given) as usize) {
+        out[i] = out[i].map(|v| v + 1);
+    }
+    out
+}
+
+/// Why a part has no share (its own cap is unknown — the only way, see [`share_bp`]).
+fn share_blank(part: Option<i64>, what: &str) -> Option<String> {
+    (!part.is_some_and(|c| c > 0)).then(|| format!("{what} 시총을 몰라 비중 없음(분모에서 뺌)"))
 }
 
 fn scaled(value: f64) -> i64 {
@@ -188,8 +234,8 @@ fn market_facts(
     let market = graph.market;
     let n = graph.nodes.len();
     let mut out = MarketFacts {
-        standing: vec![[None, None]; n],
-        standing_blank: vec![[None, None]; n],
+        standing: vec![[None; NW]; n],
+        standing_blank: vec![Default::default(); n],
         weights: vec![(None, None); n],
         spans: vec![Vec::new(); n],
         node_xyr: vec![None; n],
@@ -218,7 +264,7 @@ fn market_facts(
     }
 
     // ── standing inside the sector part ──
-    out.sector_ranked = vec![[0, 0]; sector_count];
+    out.sector_ranked = vec![[0; NW]; sector_count];
     for (s, members) in sector_members.iter().enumerate() {
         let keys: Vec<&str> = members
             .iter()
@@ -265,12 +311,12 @@ fn market_facts(
                 .collect();
             let ranked = standing(&values, &keys, MARK_QUANTILE, usize::MAX);
             for (k, &f) in of_sector.iter().enumerate() {
-                out.field_rank.entry(f).or_insert([None, None])[w] =
+                out.field_rank.entry(f).or_insert([None; NW])[w] =
                     ranked[k].map(|r| (r.rank, r.of));
             }
         }
     }
-    out.sector_rank = vec![[None, None]; sector_count];
+    out.sector_rank = vec![[None; NW]; sector_count];
     if let Some(t) = tax {
         let keys: Vec<&str> = t.sectors.iter().map(|s| s.id.as_str()).collect();
         for w in 0..WINDOWS.len() {
@@ -284,17 +330,53 @@ fn market_facts(
         }
     }
 
-    // ── weights and spans ──
+    // ── shares of the parent (§21.3 I) and spans ──
+    for &f in &fields {
+        let field = &tree.fields[f];
+        let caps: Vec<Option<i64>> = field.members.iter().map(|&m| graph.nodes[m].cap).collect();
+        for (&m, share) in field.members.iter().zip(share_bp(&caps)) {
+            out.weights[m].0 = share;
+        }
+    }
+    for (s, members) in sector_members.iter().enumerate() {
+        let caps: Vec<Option<i64>> = members.iter().map(|&m| graph.nodes[m].cap).collect();
+        for (&m, share) in members.iter().zip(share_bp(&caps)) {
+            out.weights[m].1 = share;
+        }
+        let of_sector: Vec<usize> = fields
+            .iter()
+            .copied()
+            .filter(|&f| tree.fields[f].sector == Some(s))
+            .collect();
+        let sums: Vec<Option<i64>> = of_sector.iter().map(|&f| tree.fields[f].mcap_sum).collect();
+        for (&f, share) in of_sector.iter().zip(share_bp(&sums)) {
+            out.field_share.insert(f, share);
+        }
+    }
+    out.sector_share = share_bp(&sector_caps);
+    out.sector_coverage = (0..sector_count)
+        .map(|s| {
+            let of_sector = fields.iter().filter(|&&f| tree.fields[f].sector == Some(s));
+            (
+                of_sector
+                    .clone()
+                    .filter(|&&f| tree.fields[f].mcap_sum.is_some_and(|c| c > 0))
+                    .count(),
+                of_sector.count(),
+            )
+        })
+        .collect();
+    out.market_coverage = (
+        sector_caps
+            .iter()
+            .filter(|c| c.is_some_and(|c| c > 0))
+            .count(),
+        sector_count,
+    );
     for &f in &fields {
         let field = &tree.fields[f];
         for &m in &field.members {
             let node = &graph.nodes[m];
-            if let Some(cap) = node.cap {
-                out.weights[m] = (
-                    bp(cap, field.mcap_sum),
-                    field.sector.and_then(|s| bp(cap, sector_caps[s])),
-                );
-            }
             if let (Some(t), Some(fi)) = (tax, node.fund) {
                 let fund = &graph.funds[fi];
                 if let Some(&s) = t.fund_sectors.get(&fund.code.to_uppercase())
@@ -513,45 +595,50 @@ pub fn model(
                     .or_else(|| facts.standing_blank[m][w].as_ref())
                     .cloned()
             };
-            let (b20, b60) = (blank(0), blank(1));
-            let marks = (mark_code(s[0]), mark_code(s[1]));
-            let reasons_pair = if b20.is_none() && b60.is_none() {
+            let blanks: [Option<String>; NW] = std::array::from_fn(blank);
+            let marks: [i8; NW] = std::array::from_fn(|w| mark_code(s[w]));
+            let reasons_row = if blanks.iter().all(Option::is_none) {
                 Value::Null
             } else {
-                json!([why(b20.as_ref()), why(b60.as_ref())])
+                Value::Array(blanks.iter().map(|b| why(b.as_ref())).collect())
             };
-            rows.push(json!([
-                node.code,
-                node.name,
-                fi,
+            let mut row: Vec<Value> = vec![
+                json!(node.code),
+                json!(node.name),
+                json!(fi),
                 graph_mcap(market, node.cap),
-                x,
-                y,
-                rad,
-                facts.weights[m].0,
-                facts.weights[m].1,
-                p1(r(0).and_then(|x| x.ret)),
-                p1(r(1).and_then(|x| x.ret)),
-                p1(r(0).and_then(|x| x.vs_field)),
-                p1(r(1).and_then(|x| x.vs_field)),
-                p1(r(0).and_then(|x| x.vs_sector)),
-                p1(r(1).and_then(|x| x.vs_sector)),
-                s[0].and_then(|s| s.percentile).map(|p| p.round() as i64),
-                s[1].and_then(|s| s.percentile).map(|p| p.round() as i64),
-                if marks == (0, 0) {
+                json!(x),
+                json!(y),
+                json!(rad),
+                json!(facts.weights[m].0),
+                json!(facts.weights[m].1),
+                json!(facts.weights[m].0),
+            ];
+            row.extend((0..NW).map(|w| p1(r(w).and_then(|x| x.ret))));
+            row.extend((0..NW).map(|w| p1(r(w).and_then(|x| x.vs_field))));
+            row.extend((0..NW).map(|w| p1(r(w).and_then(|x| x.vs_sector))));
+            row.extend(
+                (0..NW).map(|w| json!(s[w].and_then(|s| s.percentile).map(|p| p.round() as i64))),
+            );
+            row.extend([
+                if marks.iter().all(|&m| m == 0) {
                     Value::Null
                 } else {
-                    json!([marks.0, marks.1])
+                    json!(marks)
                 },
-                pos,
+                json!(pos),
                 if spans.is_empty() {
                     Value::Null
                 } else {
                     Value::Array(spans)
                 },
-                u8::from(logos.contains(&(market.to_string(), node.code.clone()))),
-                reasons_pair,
-            ]));
+                json!(u8::from(
+                    logos.contains(&(market.to_string(), node.code.clone()))
+                )),
+                reasons_row,
+            ]);
+            debug_assert_eq!(row.len(), COLUMNS.len());
+            rows.push(Value::Array(row));
         }
     }
 
@@ -560,7 +647,7 @@ pub fn model(
         .map(|&f| {
             let field = &tree.fields[f];
             let (x, y, r, cluster) = facts.field_xyr.get(&f).copied().unwrap_or((0, 0, 1, 0));
-            let ranks = facts.field_rank.get(&f).copied().unwrap_or([None, None]);
+            let ranks = facts.field_rank.get(&f).copied().unwrap_or([None; NW]);
             let leaders = field
                 .members
                 .iter()
@@ -576,6 +663,13 @@ pub fn model(
                 "x": x, "y": y, "r": r,
                 "count": field.members.len(),
                 "mcap_sum": graph_mcap(market, field.mcap_sum),
+                "share_of_parent_bp": facts.field_share.get(&f).copied().flatten(),
+                "share_blank_reason": if field.sector.is_none() {
+                    Some("선언 섹터가 없는 분야 — 부모 섹터가 없어 비중 없음".to_string())
+                } else {
+                    share_blank(field.mcap_sum, "구성 종목")
+                },
+                "share_coverage": {"known": field.mcap_known, "count": field.members.len()},
                 "leaders": leaders,
                 "rs": WINDOWS.iter().enumerate().map(|(w, &window)| json!({
                     "window": window,
@@ -621,6 +715,9 @@ pub fn model(
                         "fields": nfields,
                         "count": count,
                         "mcap_sum": graph_mcap(market, sum),
+                        "share_of_parent_bp": facts.sector_share.get(s).copied().flatten(),
+                        "share_blank_reason": share_blank(sum, "구성 분야"),
+                        "share_coverage": facts.sector_coverage.get(s).map(|&(known, count)| json!({"known": known, "count": count})),
                         "rs": WINDOWS.iter().enumerate().map(|(w, &window)| {
                             let g = rs.map(|r| &r[w]);
                             let st = facts.sector_rank.get(s).and_then(|r| r[w]);
@@ -702,9 +799,11 @@ pub fn model(
             "clusters": facts.clusters.len(),
         },
         "sectors": sectors,
+        "share_coverage": {"known": facts.market_coverage.0, "count": facts.market_coverage.1},
         "clusters": clusters,
         "fields": fields,
         "columns": COLUMNS,
+        "row_windows": WINDOWS,
         "rows": rows,
         "reasons": reasons,
         "field_edges": field_edges,
@@ -761,6 +860,62 @@ pub fn instrument_edges(index: &AtlasIndex, market: &str) -> Vec<Value> {
             "review_state": Value::Null,
         }));
     }
+    // 공급·고객(레이크 relations source=sampoq_sc) — 제3자 언어모델 추출이라 출처·품질을 실어 보낸다(점선 "제3자 추출", 표시 전용).
+    for (e, a, b) in index.supply_on_roster(market) {
+        let (na, nb) = (&index.us.nodes[a], &index.us.nodes[b]);
+        let discloser = e.discloser_name.clone().unwrap_or_else(|| {
+            if e.disclosed_by == "a" {
+                na.name.clone()
+            } else {
+                nb.name.clone()
+            }
+        });
+        out.push(json!({
+            "kind": e.kind,
+            "a": {"market": "US", "code": na.code, "name": na.name},
+            "b": {"market": "US", "code": nb.code, "name": nb.name},
+            "disclosed_by": e.disclosed_by,
+            "provenance": super::supply::PROVENANCE,
+            "quality": e.quality,
+            "source_id": super::supply::SUPPLY_SOURCE,
+            "period": e.period,
+            "filing_id": e.filing_id,
+            "available_at": e.available_at_ns.and_then(|ns| crate::legacy_import::py::rfc3339_micros(ns.div_euclid(1_000))),
+            "basis": format!("{discloser} 10-K({}) — 제3자 언어모델 추출", e.period),
+            "evidence_url": Value::Null,
+            "review_state": Value::Null,
+        }));
+    }
     out.retain(|e| e["a"]["market"] == market || e["b"]["market"] == market);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::share_bp;
+
+    #[test]
+    fn shares_sum_to_ten_thousand_by_largest_remainder_and_unknown_caps_stay_out() {
+        // 4,500,000 · 1,500,000 · 120,000: floors 7352 · 2450 · 196 (9,998), the two
+        // points go to the largest remainders (.98, .94).
+        assert_eq!(
+            share_bp(&[Some(4_500_000), Some(1_500_000), Some(120_000)]),
+            [Some(7_353), Some(2_451), Some(196)]
+        );
+        // Three equal parts: 3,333 each and the last point to the first (ties by order).
+        assert_eq!(
+            share_bp(&[Some(1), Some(1), Some(1)]),
+            [Some(3_334), Some(3_333), Some(3_333)]
+        );
+        // An unknown (or non-positive) cap is null and out of the denominator.
+        assert_eq!(
+            share_bp(&[Some(3), None, Some(1), Some(0)]),
+            [Some(7_500), None, Some(2_500), None]
+        );
+        assert_eq!(share_bp(&[None, None]), [None, None]);
+        assert_eq!(share_bp(&[]), Vec::<Option<i64>>::new());
+        // Large caps do not overflow.
+        let big = share_bp(&[Some(i64::MAX / 2), Some(i64::MAX / 2), Some(1)]);
+        assert_eq!(big.iter().flatten().sum::<i64>(), 10_000);
+    }
 }

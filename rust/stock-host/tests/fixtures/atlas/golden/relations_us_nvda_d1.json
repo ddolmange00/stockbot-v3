@@ -169,7 +169,7 @@
         "source": "atlas_taxonomy.issuer_pairs(SEC EDGAR 발행사 근거 주소)"
       },
       {
-        "basis": "공시가 밝힌 공급 관계",
+        "basis": "공시가 밝힌 공급 관계(a = 파는 쪽, b = 사는 쪽, disclosed_by = 밝힌 쪽)",
         "kind": "SUPPLY_CHAIN",
         "label": "공급망",
         "level": "INSTRUMENT",
@@ -180,15 +180,15 @@
             "status": "NO_PRODUCER"
           },
           {
-            "blank_reason": "공시 원문에서 공급 관계를 뽑는 생산자가 없음",
+            "blank_reason": "공시 원문에서 공급 관계를 뽑는 생산자가 없음 — 레이크에 relations source=sampoq_sc 파티션 없음",
             "market": "US",
             "status": "NO_PRODUCER"
           }
         ],
-        "source": "DART 사업보고서·SEC 10-K 원문의 거래 상대 추출"
+        "source": "DART 사업보고서·SEC 10-K 원문의 거래 상대 추출 — 지금은 미장만: Sampoq 공급망 데이터셋(10-K 의 제3자 언어모델 추출 · DEGRADED · 표시 전용)"
       },
       {
-        "basis": "공시가 밝힌 고객 관계",
+        "basis": "공시가 밝힌 고객 관계(a = 파는 쪽, b = 사는 쪽, disclosed_by = 밝힌 쪽)",
         "kind": "CUSTOMER",
         "label": "주요 고객",
         "level": "INSTRUMENT",
@@ -199,12 +199,12 @@
             "status": "NO_PRODUCER"
           },
           {
-            "blank_reason": "공시 원문에서 주요 고객을 뽑는 생산자가 없음",
+            "blank_reason": "공시 원문에서 주요 고객을 뽑는 생산자가 없음 — 레이크에 relations source=sampoq_sc 파티션 없음",
             "market": "US",
             "status": "NO_PRODUCER"
           }
         ],
-        "source": "DART 사업보고서 주요 매출처·SEC 10-K major customers"
+        "source": "DART 사업보고서 주요 매출처·SEC 10-K major customers — 지금은 미장만: Sampoq 공급망 데이터셋(10-K 의 제3자 언어모델 추출 · DEGRADED · 표시 전용)"
       },
       {
         "basis": "선언된 테마 소속",
@@ -428,6 +428,24 @@
       },
       "windows": [
         {
+          "base_date": "2026-09-17",
+          "blank_reason": null,
+          "field_return_pct": null,
+          "field_vs_sector_pct": null,
+          "market_return_pct": 1.089,
+          "rank_in_field": {
+            "of": 1,
+            "rank": 1
+          },
+          "return_pct": 4.587,
+          "sector_return_pct": 1.989,
+          "sector_vs_market_pct": 0.9,
+          "vs_field_pct": null,
+          "vs_market_pct": 3.498,
+          "vs_sector_pct": 2.598,
+          "window": 5
+        },
+        {
           "base_date": "2026-08-27",
           "blank_reason": null,
           "field_return_pct": null,
@@ -469,6 +487,15 @@
       "TECH"
     ],
     "standing": [
+      {
+        "blank_reason": null,
+        "mark": null,
+        "of": 3,
+        "percentile": 100,
+        "rank": 1,
+        "vs_sector_pct": 2.598,
+        "window": 5
+      },
       {
         "blank_reason": null,
         "mark": null,

@@ -52,12 +52,17 @@
       "r",
       "w_field_bp",
       "w_sector_bp",
+      "share_of_parent_bp",
+      "ret_5",
       "ret_20",
       "ret_60",
+      "vs_field_5",
       "vs_field_20",
       "vs_field_60",
+      "vs_sector_5",
       "vs_sector_20",
       "vs_sector_60",
+      "pct_5",
       "pct_20",
       "pct_60",
       "marks",
@@ -189,7 +194,7 @@
         "source": "atlas_taxonomy.issuer_pairs(SEC EDGAR 발행사 근거 주소)"
       },
       {
-        "basis": "공시가 밝힌 공급 관계",
+        "basis": "공시가 밝힌 공급 관계(a = 파는 쪽, b = 사는 쪽, disclosed_by = 밝힌 쪽)",
         "kind": "SUPPLY_CHAIN",
         "label": "공급망",
         "level": "INSTRUMENT",
@@ -200,15 +205,15 @@
             "status": "NO_PRODUCER"
           },
           {
-            "blank_reason": "공시 원문에서 공급 관계를 뽑는 생산자가 없음",
+            "blank_reason": "공시 원문에서 공급 관계를 뽑는 생산자가 없음 — 레이크에 relations source=sampoq_sc 파티션 없음",
             "market": "US",
             "status": "NO_PRODUCER"
           }
         ],
-        "source": "DART 사업보고서·SEC 10-K 원문의 거래 상대 추출"
+        "source": "DART 사업보고서·SEC 10-K 원문의 거래 상대 추출 — 지금은 미장만: Sampoq 공급망 데이터셋(10-K 의 제3자 언어모델 추출 · DEGRADED · 표시 전용)"
       },
       {
-        "basis": "공시가 밝힌 고객 관계",
+        "basis": "공시가 밝힌 고객 관계(a = 파는 쪽, b = 사는 쪽, disclosed_by = 밝힌 쪽)",
         "kind": "CUSTOMER",
         "label": "주요 고객",
         "level": "INSTRUMENT",
@@ -219,12 +224,12 @@
             "status": "NO_PRODUCER"
           },
           {
-            "blank_reason": "공시 원문에서 주요 고객을 뽑는 생산자가 없음",
+            "blank_reason": "공시 원문에서 주요 고객을 뽑는 생산자가 없음 — 레이크에 relations source=sampoq_sc 파티션 없음",
             "market": "US",
             "status": "NO_PRODUCER"
           }
         ],
-        "source": "DART 사업보고서 주요 매출처·SEC 10-K major customers"
+        "source": "DART 사업보고서 주요 매출처·SEC 10-K major customers — 지금은 미장만: Sampoq 공급망 데이터셋(10-K 의 제3자 언어모델 추출 · DEGRADED · 표시 전용)"
       },
       {
         "basis": "선언된 테마 소속",
@@ -314,6 +319,16 @@
             "return_pct": null,
             "vs_market_pct": null,
             "vs_sector_pct": null,
+            "window": 5
+          },
+          {
+            "blank_reason": "일봉·시총이 있는 구성 종목 1개 < 3",
+            "members_used": 1,
+            "of": null,
+            "rank": null,
+            "return_pct": null,
+            "vs_market_pct": null,
+            "vs_sector_pct": null,
             "window": 20
           },
           {
@@ -329,6 +344,12 @@
         ],
         "sector": "TECH",
         "sector_blank_reason": null,
+        "share_blank_reason": null,
+        "share_coverage": {
+          "count": 1,
+          "known": 1
+        },
+        "share_of_parent_bp": 3925,
         "x": -128,
         "y": -107
       },
@@ -349,6 +370,16 @@
             "return_pct": null,
             "vs_market_pct": null,
             "vs_sector_pct": null,
+            "window": 5
+          },
+          {
+            "blank_reason": "일봉·시총이 있는 구성 종목 1개 < 3",
+            "members_used": 1,
+            "of": null,
+            "rank": null,
+            "return_pct": null,
+            "vs_market_pct": null,
+            "vs_sector_pct": null,
             "window": 20
           },
           {
@@ -364,6 +395,12 @@
         ],
         "sector": "TECH",
         "sector_blank_reason": null,
+        "share_blank_reason": null,
+        "share_coverage": {
+          "count": 1,
+          "known": 1
+        },
+        "share_of_parent_bp": 3178,
         "x": 134,
         "y": -107
       },
@@ -384,6 +421,16 @@
             "return_pct": null,
             "vs_market_pct": null,
             "vs_sector_pct": null,
+            "window": 5
+          },
+          {
+            "blank_reason": "일봉·시총이 있는 구성 종목 1개 < 3",
+            "members_used": 1,
+            "of": null,
+            "rank": null,
+            "return_pct": null,
+            "vs_market_pct": null,
+            "vs_sector_pct": null,
             "window": 20
           },
           {
@@ -399,6 +446,12 @@
         ],
         "sector": "TECH",
         "sector_blank_reason": null,
+        "share_blank_reason": null,
+        "share_coverage": {
+          "count": 1,
+          "known": 1
+        },
+        "share_of_parent_bp": 2897,
         "x": 8,
         "y": 114
       },
@@ -411,6 +464,16 @@
         "name": "Major Banks",
         "r": 78,
         "rs": [
+          {
+            "blank_reason": "일봉·시총이 있는 구성 종목 0개 < 3",
+            "members_used": 0,
+            "of": null,
+            "rank": null,
+            "return_pct": null,
+            "vs_market_pct": null,
+            "vs_sector_pct": null,
+            "window": 5
+          },
           {
             "blank_reason": "일봉·시총이 있는 구성 종목 0개 < 3",
             "members_used": 0,
@@ -434,6 +497,12 @@
         ],
         "sector": "FIN",
         "sector_blank_reason": null,
+        "share_blank_reason": null,
+        "share_coverage": {
+          "count": 2,
+          "known": 2
+        },
+        "share_of_parent_bp": 10000,
         "x": 0,
         "y": 0
       },
@@ -446,6 +515,16 @@
         "name": "Integrated oil Companies",
         "r": 53,
         "rs": [
+          {
+            "blank_reason": "일봉·시총이 있는 구성 종목 1개 < 3",
+            "members_used": 1,
+            "of": null,
+            "rank": null,
+            "return_pct": null,
+            "vs_market_pct": null,
+            "vs_sector_pct": null,
+            "window": 5
+          },
           {
             "blank_reason": "일봉·시총이 있는 구성 종목 1개 < 3",
             "members_used": 1,
@@ -469,6 +548,12 @@
         ],
         "sector": null,
         "sector_blank_reason": "스크리너 섹터 Energy 가 선언 섹터에 없음",
+        "share_blank_reason": "선언 섹터가 없는 분야 — 부모 섹터가 없어 비중 없음",
+        "share_coverage": {
+          "count": 1,
+          "known": 1
+        },
+        "share_of_parent_bp": null,
         "x": 0,
         "y": 0
       }
@@ -507,6 +592,11 @@
       "레이크에 최근 일봉 없음",
       "선언 섹터가 없는 분야 — 섹터 안 자리를 매기지 않음"
     ],
+    "row_windows": [
+      5,
+      20,
+      60
+    ],
     "rows": [
       [
         "NVDA",
@@ -518,12 +608,17 @@
         54,
         10000,
         3925,
+        10000,
+        4.6,
         21.3,
         111.1,
         null,
         null,
+        null,
+        2.6,
         11.9,
         62.5,
+        100,
         100,
         100,
         null,
@@ -542,12 +637,17 @@
         48,
         10000,
         3178,
+        10000,
+        1.9,
         8.2,
         29.4,
         null,
         null,
+        null,
+        -0.1,
         -1.1,
         -19.2,
+        50,
         50,
         50,
         null,
@@ -566,12 +666,17 @@
         46,
         10000,
         2897,
+        10000,
+        -1.5,
         -5.6,
         -15.2,
         null,
         null,
+        null,
+        -3.5,
         -14.9,
         -63.7,
+        0,
         0,
         0,
         null,
@@ -590,6 +695,11 @@
         22,
         9589,
         9589,
+        9589,
+        null,
+        null,
+        null,
+        null,
         null,
         null,
         null,
@@ -603,6 +713,7 @@
         null,
         0,
         [
+          0,
           0,
           0
         ]
@@ -617,6 +728,11 @@
         16,
         411,
         411,
+        411,
+        null,
+        null,
+        null,
+        null,
         null,
         null,
         null,
@@ -631,6 +747,7 @@
         0,
         [
           0,
+          0,
           0
         ]
       ],
@@ -644,8 +761,13 @@
         18,
         10000,
         null,
+        10000,
         0.0,
         0.0,
+        0.0,
+        null,
+        null,
+        null,
         null,
         null,
         null,
@@ -657,6 +779,7 @@
         null,
         0,
         [
+          1,
           1,
           1
         ]
@@ -683,18 +806,19 @@
       "with_bar": null
     },
     "rules": {
-      "color": "상대강도 차(%p) — 종목 vs 섹터(기본) · vs 분야, 고른 창(20·60세션), 서버 값 그대로(행은 소수 첫째 자리)",
+      "color": "상대강도 차(%p) — 종목 vs 섹터(기본) · vs 분야, 고른 창(5·20·60세션), 서버 값 그대로(행은 소수 첫째 자리)",
       "desk": "데스크 관측 — lake 저장 종가 그대로 · 분류표의 섹터·분야로 데스크가 계산하고 러너는 읽지 않음. 러너 등급(§3-3)이 읽는 섹터 상대강도는 러너 섹터 단면",
-      "edges": "선 = 선언·생산자가 준 관계만(국장↔미장 대응 분야 · 동일 발행사 · 연계 자산). 선의 굵기·거리는 세기가 아님",
+      "edges": "선 = 선언·생산자가 준 관계만(국장↔미장 대응 분야 · 동일 발행사 · 연계 자산 · 미장 공급·고객 = 제3자 언어모델 추출, 표시 전용). 선의 굵기·거리는 세기가 아님",
       "layout": "그림 좌표(값 아님) — 종목은 분야 원 안에 시총 큰 순 원 채우기, 분야는 섹터·시장 묶음 안에 같은 방식. 좌표 ×100 정수, 종목은 분야 중심 기준 · 분야는 묶음 중심 기준",
       "leaders": "분야 안 시총 큰 순(시총 없음은 뒤, 같으면 코드) — 선두 = 시총이 있는 앞의 3, 그 아래 = 선두 다음 순서 그대로. 크기 순 나열이지 순위·점수가 아님",
-      "mark": "marks = [20세션, 60세션] — 1 = 선도(섹터 안 상위 10%), −1 = 후행(하위 10%), 0 = 어느 쪽도 아님, 둘 다 0이면 null. 자르기는 섹터 커널과 같은 max(1, round(of × 0.1)), 수익률이 있는 구성 종목 10개 이상일 때만",
+      "mark": "marks = row_windows 순서(5·20·60세션) — 1 = 선도(섹터 안 상위 10%), −1 = 후행(하위 10%), 0 = 어느 쪽도 아님, 모두 0이면 null. 자르기는 섹터 커널과 같은 max(1, round(of × 0.1)), 수익률이 있는 구성 종목 10개 이상일 때만",
       "position52": "52주 위치 = 1단 분석(analysis_universe.v1) week52_position_pct — 0 = 252세션 최저, 100 = 최고, 그 분석의 종가 기준",
       "runner": "러너 섹터 단면 — 러너 등급(§3-3)이 읽는 그대로(수정주가 21세션 · 섹터는 국장 KIS 섹터 스냅샷, 미장 나스닥 스크리너) · 기준 세션과 계산 시각이 그 값의 시점",
       "size": "원 넓이 ∝ 시총(반지름 ∝ √시총) — 시장마다 따로 척도(국장 억원 · 미장 백만 달러는 비교하지 않음), 시총 없음 = 작은 고정 원",
       "standing": "섹터(이 시장 부분) 안에서 그 창 수익률 큰 순 자리 — 같으면 코드 순, of = 수익률이 있는 구성 종목 수, 백분위 = (of − 자리) ÷ (of − 1) × 100(정수). 값의 순서이지 점수가 아님",
-      "weight": "시총 ÷ 분야(또는 섹터의 이 시장 부분) 시총 합, 만분율(bp) — 현재 시총 원천 기준",
-      "why": "why = [20세션, 60세션] 값이 없는 사유의 reasons 번호(없으면 null), 둘 다 있으면 null"
+      "weight": "share_of_parent_bp = 부모 안 비중(만분율, 정수) — 종목은 분야 안 · 분야는 섹터(이 시장 부분) 안 · 섹터는 시장 안. 분모 = 시총을 아는 구성원 합, 합 10,000 을 맞추는 최대 잔여 반올림(같은 잔여면 앞 순서). 시총 모름 = null(0 아님) + share_blank_reason, 분모에서 뺌 · share_coverage = {known: 시총을 아는 구성원, count: 구성원}. 분야·섹터의 시총 = 시총을 아는 구성 종목 합(모르는 종목은 빠짐 — 그 분야 share_coverage 로 보인다). 현재 시총 원천 기준(과거 시점 아님). w_field_bp = 종목 share_of_parent_bp 의 별칭 · w_sector_bp = 섹터(이 시장 부분) 안 같은 규칙(데스크가 옮겨 갈 때까지 남김)",
+      "why": "why = row_windows 순서(5·20·60세션) 값이 없는 사유의 reasons 번호(없으면 null), 모두 있으면 null",
+      "windows": "창이 걸린 열은 <열>_<창> 이름으로 창마다 한 칸 — 읽는 쪽은 위치가 아니라 이름·row_windows 의 창 값으로 찾는다"
     },
     "scale": 100,
     "sectors": [
@@ -706,6 +830,16 @@
         "mcap_sum": 10700000,
         "name": "정보기술",
         "rs": [
+          {
+            "blank_reason": null,
+            "members_used": 3,
+            "of": 1,
+            "rank": 1,
+            "ranked_members": 3,
+            "return_pct": 1.99,
+            "vs_market_pct": 0.9,
+            "window": 5
+          },
           {
             "blank_reason": null,
             "members_used": 3,
@@ -726,7 +860,13 @@
             "vs_market_pct": 33.72,
             "window": 60
           }
-        ]
+        ],
+        "share_blank_reason": null,
+        "share_coverage": {
+          "count": 3,
+          "known": 3
+        },
+        "share_of_parent_bp": 9361
       },
       {
         "cluster": 1,
@@ -744,6 +884,16 @@
             "ranked_members": 0,
             "return_pct": null,
             "vs_market_pct": null,
+            "window": 5
+          },
+          {
+            "blank_reason": "일봉·시총이 있는 구성 종목 0개 < 3",
+            "members_used": 0,
+            "of": null,
+            "rank": null,
+            "ranked_members": 0,
+            "return_pct": null,
+            "vs_market_pct": null,
             "window": 20
           },
           {
@@ -756,7 +906,13 @@
             "vs_market_pct": null,
             "window": 60
           }
-        ]
+        ],
+        "share_blank_reason": null,
+        "share_coverage": {
+          "count": 1,
+          "known": 1
+        },
+        "share_of_parent_bp": 639
       },
       {
         "cluster": null,
@@ -774,6 +930,16 @@
             "ranked_members": 0,
             "return_pct": null,
             "vs_market_pct": null,
+            "window": 5
+          },
+          {
+            "blank_reason": "일봉·시총이 있는 구성 종목 0개 < 3",
+            "members_used": 0,
+            "of": null,
+            "rank": null,
+            "ranked_members": 0,
+            "return_pct": null,
+            "vs_market_pct": null,
             "window": 20
           },
           {
@@ -786,7 +952,13 @@
             "vs_market_pct": null,
             "window": 60
           }
-        ]
+        ],
+        "share_blank_reason": "구성 분야 시총을 몰라 비중 없음(분모에서 뺌)",
+        "share_coverage": {
+          "count": 0,
+          "known": 0
+        },
+        "share_of_parent_bp": null
       },
       {
         "cluster": null,
@@ -804,6 +976,16 @@
             "ranked_members": 0,
             "return_pct": null,
             "vs_market_pct": null,
+            "window": 5
+          },
+          {
+            "blank_reason": "일봉·시총이 있는 구성 종목 0개 < 3",
+            "members_used": 0,
+            "of": null,
+            "rank": null,
+            "ranked_members": 0,
+            "return_pct": null,
+            "vs_market_pct": null,
             "window": 20
           },
           {
@@ -816,9 +998,19 @@
             "vs_market_pct": null,
             "window": 60
           }
-        ]
+        ],
+        "share_blank_reason": "구성 분야 시총을 몰라 비중 없음(분모에서 뺌)",
+        "share_coverage": {
+          "count": 0,
+          "known": 0
+        },
+        "share_of_parent_bp": null
       }
     ],
+    "share_coverage": {
+      "count": 4,
+      "known": 2
+    },
     "status": "READY",
     "taxonomy_review": "PROPOSED",
     "weight_basis": {
@@ -827,6 +1019,12 @@
       "source": "nasdaq_screener"
     },
     "windows": [
+      {
+        "base_date": "2026-09-17",
+        "blank_reason": null,
+        "market_return_pct": 1.09,
+        "window": 5
+      },
       {
         "base_date": "2026-08-27",
         "blank_reason": null,

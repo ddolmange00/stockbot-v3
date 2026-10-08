@@ -27,10 +27,11 @@ use crate::surface_http::runtime::local_date;
 
 /// How often the lake is looked at (µs).
 pub const LAKE_POLL_US: i64 = 60_000_000;
-/// Month partitions whose closes are kept: a 60-session window and its start
-/// need 61 sessions, about three months; five leave room for holidays and a
-/// month that has just begun.
-pub const RECENT_PERIODS: usize = 5;
+/// Month partitions whose closes are kept: the rotation model (§21.3) needs
+/// warm-up 108 + lag 10 + trailing k 60 + 120 published ≈ 298 sessions, about
+/// fourteen months; sixteen leave room for holidays and a month that has just
+/// begun (4f 2026-10-08: ≈ +59 MB over five months, measured on the real lake).
+pub const RECENT_PERIODS: usize = 16;
 /// The quality a close must carry to be used.
 pub const HEALTHY: &str = "HEALTHY";
 

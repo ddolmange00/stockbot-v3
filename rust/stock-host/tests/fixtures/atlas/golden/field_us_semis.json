@@ -36,6 +36,18 @@
               "of": 1,
               "rank": 1
             },
+            "return_pct": 4.587,
+            "vs_field_pct": null,
+            "vs_market_pct": 3.498,
+            "vs_sector_pct": 2.598,
+            "window": 5
+          },
+          {
+            "blank_reason": null,
+            "rank_in_field": {
+              "of": 1,
+              "rank": 1
+            },
             "return_pct": 21.277,
             "vs_field_pct": null,
             "vs_market_pct": 16.772,

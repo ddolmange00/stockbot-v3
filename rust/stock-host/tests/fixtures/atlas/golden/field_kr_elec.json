@@ -36,6 +36,18 @@
               "of": 4,
               "rank": 3
             },
+            "return_pct": 1.931,
+            "vs_field_pct": 0.958,
+            "vs_market_pct": 1.036,
+            "vs_sector_pct": 0.958,
+            "window": 5
+          },
+          {
+            "blank_reason": null,
+            "rank_in_field": {
+              "of": 4,
+              "rank": 3
+            },
             "return_pct": 8.197,
             "vs_field_pct": 3.812,
             "vs_market_pct": 4.52,
@@ -72,6 +84,18 @@
         "mcap": 1500000,
         "name": "SK하이닉스",
         "rs": [
+          {
+            "blank_reason": null,
+            "rank_in_field": {
+              "of": 4,
+              "rank": 4
+            },
+            "return_pct": -2.075,
+            "vs_field_pct": -3.047,
+            "vs_market_pct": -2.969,
+            "vs_sector_pct": -3.047,
+            "window": 5
+          },
           {
             "blank_reason": null,
             "rank_in_field": {
@@ -120,6 +144,18 @@
               "of": 4,
               "rank": 1
             },
+            "return_pct": 3.145,
+            "vs_field_pct": 2.172,
+            "vs_market_pct": 2.25,
+            "vs_sector_pct": 2.172,
+            "window": 5
+          },
+          {
+            "blank_reason": null,
+            "rank_in_field": {
+              "of": 4,
+              "rank": 1
+            },
             "return_pct": 13.889,
             "vs_field_pct": 9.504,
             "vs_market_pct": 10.212,
@@ -156,6 +192,18 @@
         "mcap": null,
         "name": "한미반도체",
         "rs": [
+          {
+            "blank_reason": null,
+            "rank_in_field": {
+              "of": 4,
+              "rank": 2
+            },
+            "return_pct": 2.283,
+            "vs_field_pct": 1.31,
+            "vs_market_pct": 1.389,
+            "vs_sector_pct": 1.31,
+            "window": 5
+          },
           {
             "blank_reason": null,
             "rank_in_field": {

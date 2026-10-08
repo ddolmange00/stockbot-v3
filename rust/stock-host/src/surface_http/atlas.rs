@@ -7,6 +7,7 @@
 //! | `ui.relationship_graph.v1` | `GET /api/v1/atlas/relations?market=&code=&depth=1\|2` | one instrument, its groups and links (and at depth 2 their members), what the lake and the runner know of it |
 //! | `ui.sector_tree.v1` | `GET /api/v1/atlas/sectors` | both markets' sector → field hierarchy, field leaders, relative strength, cross-market field edges (§21.1) |
 //! | `ui.field_members.v1` | `GET /api/v1/atlas/field?market=&id=&offset=&limit=` | one field's members with their relative strength, a page at a time (§21.1) |
+//! | `ui.rs_rotation.v1` | `GET /api/v1/atlas/rotation?market=&parent=MARKET\|SECTOR:<id>\|FIELD:<id>[&days=40..120][&limit=]` | relative trend and its change against the parent, per session (§21.3, [`rotation`]) |
 //! | `ui.knowledge.v1` | `GET /api/v1/atlas/knowledge` | knowledge items |
 //! | `ui.report_library.v1` | `GET /api/v1/atlas/library` | broker-report records, inbox |
 //!
@@ -43,7 +44,9 @@ pub mod lake;
 pub mod layout;
 pub mod library;
 pub mod logos;
+pub mod rotation;
 pub mod sources;
+pub mod supply;
 pub mod taxonomy;
 pub mod tree;
 
@@ -824,6 +827,8 @@ pub struct AtlasIndex {
     pub logos: Arc<logos::LogoSet>,
     /// Why there are no logos.
     pub logos_blank: Option<String>,
+    /// Customer·supplier edges of the lake (`relations` source=sampoq_sc), both ends US tickers.
+    pub supply: Arc<supply::SupplySet>,
 }
 
 impl AtlasIndex {
@@ -874,7 +879,30 @@ impl AtlasIndex {
             analysis: [None, None],
             logos: Arc::new(logos::LogoSet::new()),
             logos_blank: None,
+            supply: Arc::new(supply::SupplySet::default()),
         }
+    }
+
+    /// The lake's customer·supplier edges whose both ends are on `market`'s
+    /// roster (`US` only — no KR producer), with the two node indices. A
+    /// ticker the master spells `BRK.B` is the roster's `BRK/B` (and back).
+    pub fn supply_on_roster(&self, market: &str) -> Vec<(&supply::SupplyEdge, usize, usize)> {
+        if market != "US" {
+            return Vec::new();
+        }
+        let g = &self.us;
+        let find = |t: &str| {
+            g.by_code
+                .get(t)
+                .or_else(|| g.by_code.get(&t.replace('.', "/")))
+                .or_else(|| g.by_code.get(&t.replace('/', ".")))
+                .copied()
+        };
+        self.supply
+            .edges
+            .iter()
+            .filter_map(|e| Some((e, find(&e.seller)?, find(&e.buyer)?)))
+            .collect()
     }
 
     /// The stage-1 snapshot of `market`.
@@ -992,6 +1020,7 @@ pub struct Atlas {
     taxonomy: Watched<Taxonomy>,
     benchmarks: Watched<Benchmarks>,
     lake: LakeCoverage,
+    supply: supply::SupplyReader,
     knowledge: Knowledge,
     library: Library,
     logos: logos::LogoStore,
@@ -1051,6 +1080,7 @@ impl Atlas {
                 "python/stockbot_io/universe/benchmarks.v1.json",
             ),
             lake: LakeCoverage::new(root),
+            supply: supply::SupplyReader::new(root),
             knowledge: Knowledge::default(),
             library: Library::default(),
             logos: logos::LogoStore::new(root),
@@ -1086,6 +1116,7 @@ impl Atlas {
             | self.holdings.poll(&root, sources::parse_holdings);
         let links_changed = self.links.poll(&root, sources::parse_links);
         let lake_changed = self.lake.refresh(now_us);
+        let supply_changed = self.supply.poll(now_us);
         let logos_changed = self.logos.refresh(now_us);
         let analysis_due = self
             .analysis_poll_us
@@ -1203,6 +1234,7 @@ impl Atlas {
             analysis: [self.analysis[0].0.clone(), self.analysis[1].0.clone()],
             logos: Arc::clone(&self.logos.set),
             logos_blank: self.logos.blank_reason.clone(),
+            supply: Arc::clone(&self.supply.set),
         };
         let map_changed = |market: &str| {
             first
@@ -1240,11 +1272,17 @@ impl Atlas {
             let (new, was) = (index.bot(market), old.bot(market));
             new.runner != was.runner || new.status != was.status
         };
-        if tree_changed || links_changed || runner_changed("KR") || runner_changed("US") {
+        if tree_changed
+            || links_changed
+            || supply_changed
+            || runner_changed("KR")
+            || runner_changed("US")
+        {
             tick.sectors = Some(sectors_model(&index));
         }
         if facts_changed
             || links_changed
+            || supply_changed
             || logos_changed
             || runner_changed("KR")
             || runner_changed("US")
@@ -1469,6 +1507,23 @@ fn edge_kinds(index: &AtlasIndex) -> Value {
     let no_producer = |why: &'static str| {
         move |_: &MarketGraph| ("NO_PRODUCER".to_string(), Some(why.to_string()))
     };
+    // 공급·고객: 레이크 관계 원천(미장 Sampoq)의 간선이 그 시장 명단에 있으면 OK, 없으면 생산자 없음 사유 그대로(4f 2026-10-08).
+    let supply_kind = |kind: &'static str, why: &'static str| {
+        move |g: &MarketGraph| -> (String, Option<String>) {
+            if index
+                .supply_on_roster(g.market)
+                .iter()
+                .any(|(e, ..)| e.kind == kind)
+            {
+                return ("OK".to_string(), None);
+            }
+            let blank = match (g.market, index.supply.blank.as_deref()) {
+                ("US", Some(b)) => format!("{why} — {b}"),
+                _ => why.to_string(),
+            };
+            ("NO_PRODUCER".to_string(), Some(blank))
+        }
+    };
     let rows = [
         (
             "IN_SECTOR",
@@ -1568,17 +1623,23 @@ fn edge_kinds(index: &AtlasIndex) -> Value {
             "SUPPLY_CHAIN",
             "INSTRUMENT",
             "공급망",
-            "DART 사업보고서·SEC 10-K 원문의 거래 상대 추출",
-            "공시가 밝힌 공급 관계",
-            per_market(&no_producer("공시 원문에서 공급 관계를 뽑는 생산자가 없음")),
+            "DART 사업보고서·SEC 10-K 원문의 거래 상대 추출 — 지금은 미장만: Sampoq 공급망 데이터셋(10-K 의 제3자 언어모델 추출 · DEGRADED · 표시 전용)",
+            "공시가 밝힌 공급 관계(a = 파는 쪽, b = 사는 쪽, disclosed_by = 밝힌 쪽)",
+            per_market(&supply_kind(
+                supply::SUPPLY_CHAIN,
+                "공시 원문에서 공급 관계를 뽑는 생산자가 없음",
+            )),
         ),
         (
             "CUSTOMER",
             "INSTRUMENT",
             "주요 고객",
-            "DART 사업보고서 주요 매출처·SEC 10-K major customers",
-            "공시가 밝힌 고객 관계",
-            per_market(&no_producer("공시 원문에서 주요 고객을 뽑는 생산자가 없음")),
+            "DART 사업보고서 주요 매출처·SEC 10-K major customers — 지금은 미장만: Sampoq 공급망 데이터셋(10-K 의 제3자 언어모델 추출 · DEGRADED · 표시 전용)",
+            "공시가 밝힌 고객 관계(a = 파는 쪽, b = 사는 쪽, disclosed_by = 밝힌 쪽)",
+            per_market(&supply_kind(
+                supply::CUSTOMER,
+                "공시 원문에서 주요 고객을 뽑는 생산자가 없음",
+            )),
         ),
         (
             "THEME",
