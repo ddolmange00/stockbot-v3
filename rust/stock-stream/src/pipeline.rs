@@ -2028,6 +2028,70 @@ pub fn read_generation_bars_within(
     }))
 }
 
+/// [`read_committed_bars_as_of`] of one given earlier `generation` of a `D1`
+/// partition of [`BARS_DATASET`] rather than the one `CURRENT` names: what a
+/// reader as of an instant before a later commit reads (`stock-host`
+/// `lake_daily.rs`, the readiness probe's history). Its split sessions are
+/// resolved from what was known at `as_of`, as the current generation's are.
+/// `None` when that generation's manifest is not there (never written, or
+/// collected); its files are verified as the current ones are, and a missing
+/// or corrupt one comes back quarantined, never as an empty success.
+pub fn read_d1_generation_bars_as_of(
+    root: &Path,
+    partition: &str,
+    generation: u64,
+    max_rows: u64,
+    as_of: Option<i64>,
+) -> Result<Option<CommittedBars>, StreamError> {
+    if !d1_session::is_d1_partition(partition) {
+        return Err(StreamError::BarRow {
+            reason: format!("{partition} is not a D1 partition"),
+        });
+    }
+    let manifest =
+        match stock_lake::reader::read_manifest_at(root, BARS_DATASET, partition, generation) {
+            Ok(manifest) => manifest,
+            Err(stock_lake::LakeError::ManifestMissing { .. }) => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+    let recorded = manifest.total_rows();
+    if recorded > max_rows {
+        return Err(StreamError::BarRow {
+            reason: format!(
+                "{partition} generation {generation} records {recorded} rows, over the \
+                 {max_rows} this reader holds"
+            ),
+        });
+    }
+    let outcome = stock_lake::reader::read_generation(
+        root,
+        BARS_DATASET,
+        partition,
+        generation,
+        Verify::Sha256,
+    )?;
+    let read = d1_session::normalize_outcome(root, BARS_DATASET, partition, outcome, as_of)?;
+    let quarantined = read
+        .outcome
+        .quarantined
+        .iter()
+        .map(|file| format!("{}: {}", file.path, file.reason))
+        .collect();
+    let mut rows = Vec::new();
+    for batch in read.outcome.batches {
+        rows.append(&mut batch_to_rows(&batch)?);
+    }
+    Ok(Some(CommittedBars {
+        generation,
+        committed_at_ns: manifest.committed_at_ns(),
+        schema_version: manifest.schema_version().to_string(),
+        source_revisions: manifest.source_revisions().to_vec(),
+        rows,
+        quarantined,
+        sessions: read.sessions,
+    }))
+}
+
 /// What the writer knows about one partition.
 #[derive(Debug, Default)]
 struct PartitionState {

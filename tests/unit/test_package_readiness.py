@@ -129,6 +129,31 @@ def test_stale_and_unknown_are_never_ready_and_an_unfinished_boot_counts_nothing
     assert all(row["ready"] == 0 for row in slot["capabilities"].values())
 
 
+def test_a_daily_month_not_readable_at_the_instant_is_not_measured_never_source_missing() -> None:
+    """2026-10-08: the US probe judged a pre-open after the lake rewrote the month — read as of the
+    instant at the generation then committed; when that generation is gone the block is not measured."""
+    missing = _ready()
+    missing["OHLCV.D1"] = _line("OHLCV.D1", available=False, quality="MISSING")
+    read = {"market": "KR", "partition": "market=KR/tf=D1/period=2026-10", "current_generation": 113,
+            "current_committed_at_ns": 2, "read_generation": 92, "read_committed_at_ns": 1, "not_measured": None}
+    report = _report(_instrument("005930", _ready()))
+    report["daily_history"] = [read, {**read, "market": "US"}]
+    block = _summarize(report)
+    assert block["status"] == pr.STATUS_OK and block["reason"] is None
+    assert block["daily_history"] == [read], "the generation read in CURRENT's place, this market's"
+
+    gone = {**read, "read_generation": None, "read_committed_at_ns": None,
+            "not_measured": "no generation committed by the instant is on disk"}
+    report = _report(_instrument("005930", missing))
+    report["daily_history"] = [gone]
+    block = _summarize(report)
+    assert block["status"] == pr.STATUS_NOT_MEASURED
+    assert "market=KR/tf=D1/period=2026-10" in block["reason"] and "no generation" in block["reason"]
+    slot = block["packages"][f"{S04}@1.4.0"]
+    assert slot["instruments"]["unknown"] == 1 and slot["instruments"]["blocked"] == 0
+    assert all(not row["reasons"] for row in slot["capabilities"].values()), "never source_missing"
+
+
 def test_a_session_tape_capability_before_the_open_is_awaiting_the_tape_not_a_lake_gap() -> None:
     lines = _ready()
     # As the real boot judges it (2026-10-07 08:55 KST probe): no fact, so no age — UNKNOWN, MISSING.

@@ -2629,3 +2629,147 @@ fn a_cut_lane_backfills_only_the_holders_bars() {
         "a malformed cut is refused"
     );
 }
+
+/// The readiness probe reads a commit-clock history as of its instant
+/// (`LakeDailyBackfill::read_as_of_generations`): a month the lake rewrote
+/// after the instant — every row of a generation is received at its commit,
+/// so `CURRENT` reads as nothing knowable there — is read at the newest
+/// generation committed by the instant, the month as it stood; when that
+/// generation is no longer on disk the month is not read and is recorded as
+/// not measured, with the reason. Without the mode (a live boot) nothing
+/// changes: the rewritten month is deferred as before.
+#[test]
+fn a_probe_reads_a_rewritten_month_as_of_its_instant_or_says_it_cannot() {
+    let (lake, rows) = history_lake();
+    let june_5 = rows
+        .iter()
+        .find(|row| {
+            row.instrument_id == SAMSUNG
+                && row.ts_ns == kst("2025-06-05", 9, 0)
+                && row.revision == 0
+        })
+        .expect("2025-06-05 in the fixture")
+        .close;
+    let june = stock_lake::reader::read_manifest_at(lake.root(), "bars", KR_JUNE, 1)
+        .expect("June generation 1");
+    // The probe instant: June as first committed.
+    let until = june.committed_at_ns();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    // The lake rewrites June after the instant: a correction of 2025-06-05.
+    let mut corrected = kr_row(SAMSUNG, "2025-06-05", 99_999, 9_999);
+    corrected.revision = 1;
+    corrected.pit_available_at_ns = kst("2025-06-05", 18, 0);
+    corrected.ingested_at_ns = Some(kst("2025-06-05", 18, 0) + NS);
+    commit(
+        &mut LakeWriter::new(lake.root(), "fixture-history"),
+        KR_JUNE,
+        vec![corrected],
+    );
+    let rewritten = stock_lake::reader::read_manifest_at(lake.root(), "bars", KR_JUNE, 2)
+        .expect("June generation 2");
+    assert!(rewritten.committed_at_ns() > until);
+
+    let doc = document(&ROUTES);
+    let truth = composition(&doc);
+    let by_commit = || DailyHistory {
+        ingest: IngestClock::GenerationCommit,
+        ..history(lake.root(), "2025-04-15", "2025-06-10")
+    };
+    let june_days = kr_open_days()
+        .range(date("2025-06-01")..=date("2025-06-10"))
+        .count();
+    let samsung_june_5 = |bars: &BarStore| -> Option<i64> {
+        let len = bars.completed_len(SAMSUNG, Timeframe::D1);
+        bars.bars(SAMSUNG, Timeframe::D1, len)
+            .ok()?
+            .iter()
+            .find(|bar| bar.ts_ns() == kst("2025-06-05", 9, 0))
+            .map(|bar| bar.close().raw())
+    };
+
+    // A live boot at that instant: June reads as nothing knowable yet.
+    let live = LakeDailyBackfill::new(&boot(&doc), by_commit()).expect("a backfill");
+    let mut bars = store(&truth, true);
+    let report = live.backfill(&mut bars, until).expect("backfilled");
+    assert!(report.as_of.is_empty(), "no as-of read without the mode");
+    assert!(
+        report.deferred >= 2 * june_days,
+        "June deferred whole: {}",
+        report.deferred
+    );
+    assert_eq!(samsung_june_5(&bars), None);
+
+    // The probe: June as it stood at the instant — generation 1, recorded.
+    let reads = stock_host::composition::lake_daily::AsOfReads::default();
+    let mut probe = LakeDailyBackfill::new(&boot(&doc), by_commit()).expect("a backfill");
+    probe.read_as_of_generations(reads.clone());
+    let mut bars = store(&truth, true);
+    let report = probe.backfill(&mut bars, until).expect("backfilled as of");
+    assert_eq!(report.deferred, 0);
+    assert_eq!(
+        samsung_june_5(&bars),
+        Some(june_5),
+        "2025-06-05 as generation 1 holds it, not the later correction"
+    );
+    let [read] = report.as_of.as_slice() else {
+        panic!("one month read as of the instant: {:?}", report.as_of)
+    };
+    assert_eq!(
+        (
+            read.partition.as_str(),
+            read.current_generation,
+            read.read_generation,
+            read.not_measured.as_deref()
+        ),
+        (KR_JUNE, 2, Some(1), None)
+    );
+    assert_eq!(
+        *reads.lock().expect("reads"),
+        report.as_of,
+        "the caller sees it"
+    );
+
+    // Generation 1's files collected: not measured, with the reason.
+    let partition =
+        stock_lake::layout::partition_dir(lake.root(), "bars", KR_JUNE).expect("June's directory");
+    fs::remove_dir_all(stock_lake::layout::generation_dir(&partition, 1)).expect("collect gen 1");
+    let mut probe = LakeDailyBackfill::new(&boot(&doc), by_commit()).expect("a backfill");
+    probe.read_as_of_generations(Default::default());
+    let mut bars = store(&truth, true);
+    let report = probe
+        .backfill(&mut bars, until)
+        .expect("not measured is no error");
+    let [read] = report.as_of.as_slice() else {
+        panic!("one month: {:?}", report.as_of)
+    };
+    assert_eq!(read.read_generation, None);
+    assert!(
+        read.not_measured
+            .as_deref()
+            .is_some_and(|why| why.contains("generation 1") && why.contains("did not verify")),
+        "{read:?}"
+    );
+    assert_eq!(samsung_june_5(&bars), None, "nothing of June read");
+    assert!(
+        bars.completed_len(SAMSUNG, Timeframe::D1) > 0,
+        "April and May still read"
+    );
+
+    // Its manifest collected too: no generation of the instant on disk.
+    fs::remove_file(stock_lake::layout::manifest_path(&partition, 1)).expect("collect manifest 1");
+    let mut probe = LakeDailyBackfill::new(&boot(&doc), by_commit()).expect("a backfill");
+    probe.read_as_of_generations(Default::default());
+    let mut bars = store(&truth, true);
+    let report = probe
+        .backfill(&mut bars, until)
+        .expect("not measured is no error");
+    let [read] = report.as_of.as_slice() else {
+        panic!("one month: {:?}", report.as_of)
+    };
+    assert!(
+        read.not_measured
+            .as_deref()
+            .is_some_and(|why| why.starts_with("no generation committed by the instant")),
+        "{read:?}"
+    );
+}

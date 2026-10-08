@@ -147,7 +147,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use chrono::{Datelike, Months, NaiveDate};
 use stock_data::calendar::{MarketCalendar, local_datetime, market_tz};
@@ -165,6 +165,7 @@ use stock_strategy::registry::capability::CapabilityId;
 use stock_stream::facts::NormalizedFact;
 use stock_stream::pipeline::{
     BARS_DATASET, BARS_V1, BARS_V2, BarRow, CommittedBars, read_committed_bars,
+    read_d1_generation_bars_as_of,
 };
 
 use super::bars::{Admitted, BarStore, HeldBar, WeeklyLane, derived_fact};
@@ -1144,6 +1145,33 @@ impl MarketSource for LakeDailySource {
 
 // ── the boot backfill ────────────────────────────────────────────────────────
 
+/// One month of a commit-clock history whose `CURRENT` was committed after
+/// the instant a backfill read as of ([`LakeDailyBackfill::read_as_of_generations`],
+/// the readiness probe): the generation read instead, or why none could be.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct AsOfRead {
+    /// The market's code.
+    pub market: String,
+    /// The month's daily partition.
+    pub partition: String,
+    /// The generation `CURRENT` names, and its commit instant.
+    pub current_generation: u64,
+    /// `CURRENT`'s commit instant, unix ns — after the instant read as of.
+    pub current_committed_at_ns: i64,
+    /// The newest generation committed by the instant, read in its place;
+    /// `None` when the month could not be read as of the instant.
+    pub read_generation: Option<u64>,
+    /// That generation's commit instant.
+    pub read_committed_at_ns: Option<i64>,
+    /// Why the month could not be read as of the instant — its rows are then
+    /// not measured, never read as missing.
+    pub not_measured: Option<String>,
+}
+
+/// Where a backfill reading as of its instant records each month it did not
+/// read at `CURRENT` (shared with the caller, which reads it after the boot).
+pub type AsOfReads = Arc<Mutex<Vec<AsOfRead>>>;
+
 /// What one [`LakeDailyBackfill::backfill`] did to the bar store.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BackfillReport {
@@ -1184,6 +1212,10 @@ pub struct BackfillReport {
     /// Rows of a cut lane before its `valid_from` (`stock_lake::lane_cuts`, DAT-30): another
     /// security's bars under the ticker — not in the holder's history, never admitted.
     pub lane_cut_rows: usize,
+    /// The months read as of the instant rather than at `CURRENT`, or not
+    /// measurable there ([`LakeDailyBackfill::read_as_of_generations`]);
+    /// empty unless that mode is on.
+    pub as_of: Vec<AsOfRead>,
 }
 
 impl BackfillReport {
@@ -1222,6 +1254,9 @@ pub struct DailyHistory {
 pub struct LakeDailyBackfill {
     history: DailyHistory,
     calendar: Arc<dyn MarketCalendar + Send + Sync>,
+    /// Read a commit-clock month as of the backfill's instant
+    /// ([`LakeDailyBackfill::read_as_of_generations`]); `None` = at `CURRENT`.
+    as_of: Option<AsOfReads>,
 }
 
 impl core::fmt::Debug for LakeDailyBackfill {
@@ -1268,7 +1303,95 @@ impl LakeDailyBackfill {
                 calendar.market()
             )));
         }
-        Ok(Self { history, calendar })
+        Ok(Self {
+            history,
+            calendar,
+            as_of: None,
+        })
+    }
+
+    /// The readiness probe's history (`readiness_probe.rs`): under
+    /// [`IngestClock::GenerationCommit`] a month whose `CURRENT` was committed
+    /// after the backfill's instant is read at the newest generation committed
+    /// by that instant — the month as it stood then — instead of reading as
+    /// nothing knowable (every row of a generation is received at its commit,
+    /// module doc "A restated history"). A month with no such generation on
+    /// disk any more — collected, its files gone, or a missing manifest
+    /// between it and `CURRENT` that leaves the newest one unprovable — is
+    /// not read and is recorded as not measured, with the reason. Each such
+    /// month is recorded in `reads`. A live boot and a restart never set this:
+    /// their semantics are unchanged.
+    pub fn read_as_of_generations(&mut self, reads: AsOfReads) {
+        self.as_of = Some(reads);
+    }
+
+    /// The newest generation of `partition` committed by `until_ns`, read as
+    /// of that instant — or why there is none to read
+    /// ([`LakeDailyBackfill::read_as_of_generations`]).
+    fn generation_as_of(
+        &self,
+        partition: &str,
+        current: &CommittedBars,
+        until_ns: i64,
+    ) -> Result<Result<CommittedBars, String>, SourceError> {
+        let root = &self.history.root;
+        let mut gap: Option<u64> = None;
+        let mut generation = current.generation;
+        while generation > 1 {
+            generation -= 1;
+            let manifest = match stock_lake::reader::read_manifest_at(
+                root,
+                BARS_DATASET,
+                partition,
+                generation,
+            ) {
+                Ok(manifest) => manifest,
+                Err(stock_lake::LakeError::ManifestMissing { .. }) => {
+                    gap.get_or_insert(generation);
+                    continue;
+                }
+                Err(error) => {
+                    return Err(SourceError::Contract(format!(
+                        "{partition:?} generation {generation}: {error}"
+                    )));
+                }
+            };
+            if manifest.committed_at_ns() > until_ns {
+                continue;
+            }
+            if let Some(missing) = gap {
+                return Ok(Err(format!(
+                    "generation {missing} is gone, so generation {generation} cannot be shown to be the newest committed by the instant"
+                )));
+            }
+            let read = read_d1_generation_bars_as_of(
+                root,
+                partition,
+                generation,
+                u64::MAX,
+                Some(until_ns),
+            )?;
+            return Ok(match read {
+                Some(bars) if bars.quarantined.is_empty() => Ok(bars),
+                Some(bars) => Err(format!(
+                    "generation {generation}, the newest committed by the instant, did not verify: {}",
+                    bars.quarantined.join("; ")
+                )),
+                None => Err(format!(
+                    "generation {generation}'s manifest went away during the read"
+                )),
+            });
+        }
+        Ok(Err(format!(
+            "no generation committed by the instant is on disk (CURRENT {} was committed at {}; every earlier one {})",
+            current.generation,
+            current.committed_at_ns,
+            if gap.is_some() {
+                "that is still listed was committed after it, the rest collected"
+            } else {
+                "was committed after it"
+            }
+        )))
     }
 
     /// Admits the range's daily bars knowable at `until_ns` — by their ingest
@@ -1361,6 +1484,7 @@ impl LakeDailyBackfill {
         let cuts = stock_lake::lane_cuts::LaneCuts::load(&history.root, market)
             .map_err(SourceError::Contract)?;
         let mut lane_cut_rows = 0;
+        let mut as_of = Vec::new();
         let daily_capability = CapabilityId(DAILY.to_string());
         let weekly_capability = CapabilityId(WEEKLY.to_string());
         let keeps_weeks = bars.capacity(Timeframe::W1).is_some();
@@ -1378,6 +1502,39 @@ impl LakeDailyBackfill {
         while month <= history.to {
             let partition = daily_partition(market, month)?;
             let committed = committed(&history.root, &partition, market, history.ingest)?;
+            // The readiness probe: the month as it stood at `until_ns`.
+            let committed =
+                if self.as_of.is_some() && commit_clock && committed.committed_at_ns > until_ns {
+                    let mut read = AsOfRead {
+                        market: market.code().to_string(),
+                        partition: partition.clone(),
+                        current_generation: committed.generation,
+                        current_committed_at_ns: committed.committed_at_ns,
+                        read_generation: None,
+                        read_committed_at_ns: None,
+                        not_measured: None,
+                    };
+                    match self.generation_as_of(&partition, &committed, until_ns)? {
+                        Ok(earlier) => {
+                            read.read_generation = Some(earlier.generation);
+                            read.read_committed_at_ns = Some(earlier.committed_at_ns);
+                            as_of.push(read);
+                            earlier
+                        }
+                        Err(reason) => {
+                            read.not_measured = Some(reason);
+                            as_of.push(read);
+                            month = month.checked_add_months(Months::new(1)).ok_or_else(|| {
+                                SourceError::Contract(format!(
+                                    "the month after {month} is not representable"
+                                ))
+                            })?;
+                            continue;
+                        }
+                    }
+                } else {
+                    committed
+                };
             if !committed.quarantined.is_empty() {
                 return Err(SourceError::ProvenanceMissing(format!(
                     "{partition:?} generation {} has files that did not verify: {}",
@@ -1521,6 +1678,14 @@ impl LakeDailyBackfill {
             sessions,
             refused,
             lane_cut_rows,
+            as_of: {
+                if let Some(reads) = &self.as_of
+                    && let Ok(mut reads) = reads.lock()
+                {
+                    reads.extend(as_of.iter().cloned());
+                }
+                as_of
+            },
         })
     }
 }
@@ -1627,6 +1792,11 @@ impl HistoryAdmission<'_> {
 /// boot step 5): [`LakeDailyBackfill::backfill`], counted in bars admitted,
 /// its refusal the boot's.
 impl super::runner::DailyBackfill for LakeDailyBackfill {
+    fn read_as_of_generations(&mut self, reads: AsOfReads) -> bool {
+        LakeDailyBackfill::read_as_of_generations(self, reads);
+        true
+    }
+
     fn backfill(&mut self, bars: &mut BarStore, until_ns: i64) -> crate::service::Result<usize> {
         LakeDailyBackfill::backfill(self, bars, until_ns)
             .map(|report| report.admitted())

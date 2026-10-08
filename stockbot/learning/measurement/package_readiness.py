@@ -178,8 +178,14 @@ def summarize(
 ) -> dict[str, Any]:
     """``package_readiness.v1`` → 패키지 × capability 판정표(``package.readiness``).
 
-    ``structural`` = 종목 → P(직전 세션)의 lake 구조 사유(:data:`STRUCTURAL_REASONS`)."""
-    caught_up = bool(report.get("caught_up"))
+    ``structural`` = 종목 → P(직전 세션)의 lake 구조 사유(:data:`STRUCTURAL_REASONS`).
+
+    ``daily_history`` (탐침 보고, 2026-10-08): 탐침 시각 뒤에 lake 가 다시 쓴 커밋 시계 일봉 달은 그 시각에
+    커밋된 세대로 읽고(``read_generation``), 그 세대가 디스크에 없으면 ``not_measured`` 다 — 그 시장의 일봉
+    판정은 이 시각에 잴 수 없으므로 블록 전체를 :data:`STATUS_NOT_MEASURED` 로 둔다(``source_missing`` 이 아니다)."""
+    daily_history = [read for read in report.get("daily_history") or [] if read.get("market") == market]
+    unmeasured = [read for read in daily_history if read.get("not_measured")]
+    caught_up = bool(report.get("caught_up")) and not unmeasured
     packages: dict[str, dict[str, Any]] = {}
     for item in report.get("instruments") or []:
         iid = item["instrument"]
@@ -259,9 +265,16 @@ def summarize(
         for row in slot["capabilities"].values():
             row["reasons"] = dict(sorted(row["reasons"].items()))
             row["verdict"] = (None if not caught_up else READY if row["not_ready"] == 0 else NOT_READY)
+    if unmeasured:
+        reason = "탐침 시각 기준 일봉 이력을 읽을 수 없다(그 시각의 세대가 디스크에 없다) — " + " · ".join(
+            f"{read.get('partition')}: {read.get('not_measured')}" for read in unmeasured)
+    elif not caught_up:
+        reason = "탐침 시각까지 러너가 일봉 피드를 다 따라잡지 못했다 — 판정 전 상태"
+    else:
+        reason = None
     return {
         "status": STATUS_OK if caught_up else STATUS_NOT_MEASURED,
-        "reason": None if caught_up else "탐침 시각까지 러너가 일봉 피드를 다 따라잡지 못했다 — 판정 전 상태",
+        "reason": reason,
         "producer": "stock-research readiness",
         "session": session,
         "prior_session": prior_session,
@@ -272,6 +285,7 @@ def summarize(
         "ticks": report.get("ticks"),
         "caught_up": caught_up,
         "packages_not_ready": dict(report.get("packages_not_ready") or {}),
+        "daily_history": daily_history,
         "packages": packages,
     }
 

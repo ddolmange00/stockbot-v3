@@ -1390,6 +1390,13 @@ fn declared_venue(venue: VenueDecl) -> Result<DeclaredVenue> {
 struct DailyBackfills(Vec<LakeDailyBackfill>);
 
 impl DailyBackfill for DailyBackfills {
+    fn read_as_of_generations(&mut self, reads: crate::composition::lake_daily::AsOfReads) -> bool {
+        for backfill in &mut self.0 {
+            backfill.read_as_of_generations(reads.clone());
+        }
+        !self.0.is_empty()
+    }
+
     fn backfill(&mut self, bars: &mut BarStore, until_ns: i64) -> Result<usize> {
         let mut admitted = 0;
         for backfill in &mut self.0 {

@@ -28,6 +28,16 @@
 //! before the session's first print, so the scan judges them `MISSING` there
 //! — the runner's truth at that instant, reported as such, never filled.
 //!
+//! The daily history is read **as of the boot instant**: under the commit
+//! clock a `bars.v1` month the lake rewrote after the instant reads as
+//! nothing knowable at `CURRENT` (`lake_daily.rs`, "A restated history" — the
+//! US daily ingest rewrites the month every morning KST, after the previous
+//! US pre-open), so the boot reads the newest generation committed by the
+//! instant instead (`LakeDailyBackfill::read_as_of_generations`, the probe
+//! only). A month whose generation of the instant is no longer on disk is
+//! not read and is reported in [`ProbeReport::daily_history`] as not
+//! measured, with the reason — its lanes are then not judged as missing data.
+//!
 //! The lake and the configuration's files are read only; everything written
 //! is below [`ProbeRequest::state`], which must not exist yet and which the
 //! caller removes. The probe instant must not be after the wall clock: a
@@ -47,6 +57,7 @@ use stock_domain::time::Pit4;
 use stock_runtime::lifecycle::ServiceKind;
 
 use crate::clock_sync::{ClockSyncPolicy, ClockSyncVerdict};
+use crate::composition::lake_daily::{AsOfRead, AsOfReads};
 use crate::composition::runner::Runner;
 use crate::composition::scan::PackageReadiness;
 use crate::packages::{self, Member};
@@ -125,6 +136,14 @@ pub struct ProbeReport {
     /// One line per instrument of the configuration (of the market), in
     /// instrument order.
     pub instruments: Vec<InstrumentReadiness>,
+    /// The daily history months the boot read as of the probe instant rather
+    /// than at `CURRENT` — a commit-clock month the lake rewrote after the
+    /// instant — or could not read there (`not_measured`: that market's daily
+    /// lanes are then not measured at this instant, never missing data).
+    /// Absent while empty, so a report without such a month keeps its shape
+    /// (module doc, "What the instant means").
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub daily_history: Vec<AsOfRead>,
 }
 
 fn refused(reason: impl Into<String>) -> ResearchRunError {
@@ -285,7 +304,13 @@ pub fn probe(request: &ProbeRequest) -> Result<ProbeReport> {
 
     let config = host(ShadowConfig::load(&request.shadow_config, &sha256))?;
     host(config.initialize_accounts(&mut runtime, now))?;
-    let runner_config = host(config.runner_config(RELEASE_IDENTITY, now))?;
+    let mut runner_config = host(config.runner_config(RELEASE_IDENTITY, now))?;
+    // The history as it stood at the boot instant, not as the lake was
+    // rewritten since (module doc, "What the instant means").
+    let as_of: AsOfReads = AsOfReads::default();
+    if let Some(daily) = runner_config.daily.as_mut() {
+        daily.read_as_of_generations(as_of.clone());
+    }
     let budget = config.budget();
     let markets = config.instrument_markets();
     let mut runner = host(Runner::boot(&mut runtime, runner_config, now))?;
@@ -338,6 +363,20 @@ pub fn probe(request: &ProbeRequest) -> Result<ProbeReport> {
         packages_not_ready: runner.scan().not_ready().clone(),
         market: request.market.map(|market| market.code().to_owned()),
         instruments,
+        daily_history: as_of
+            .lock()
+            .map(|reads| {
+                reads
+                    .iter()
+                    .filter(|read| {
+                        request
+                            .market
+                            .is_none_or(|wanted| wanted.code() == read.market)
+                    })
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default(),
     })
 }
 

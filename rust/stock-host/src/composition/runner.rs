@@ -1084,6 +1084,17 @@ pub trait DailyBackfill {
     /// how many bars were admitted.
     fn backfill(&mut self, bars: &mut BarStore, until_ns: i64) -> Result<usize>;
 
+    /// The readiness probe only (`readiness_probe.rs`): read a commit-clock
+    /// history as of the backfill's instant, recording each month not read at
+    /// `CURRENT` in `reads` (`lake_daily.rs`
+    /// `LakeDailyBackfill::read_as_of_generations`). `false` = this backfill
+    /// has no such mode (its rows keep their own clocks). A live boot never
+    /// calls it.
+    fn read_as_of_generations(&mut self, reads: super::lake_daily::AsOfReads) -> bool {
+        let _ = reads;
+        false
+    }
+
     /// The boot's warmup: [`DailyBackfill::backfill`] at `until_ns`, but a
     /// market whose history the lake restated after `until_ns` (by `now_ns`,
     /// the boot's instant) under a clock that no longer tells which rows were
