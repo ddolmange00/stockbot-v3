@@ -38,11 +38,11 @@ describe('가드 — 그래프·카드 골든', () => {
 
   it('relations 1단계 골든에 카드 필드(섹터 안 자리 · 비중 · 동일 발행사)가 실린다', () => {
     const samsung = parseRelationshipGraph(fixtureRelations({ market: 'KR', code: '005930', depth: 1 })).data;
-    expect(samsung.standing.map((s) => s.window)).toEqual([20, 60]);
+    expect(samsung.standing.map((s) => s.window)).toEqual([5, 20, 60]);
     expect(samsung.rs?.desk).toContain('데스크 관측');
     expect(samsung.rs?.runner?.status).toBe('NOT_READY');
     expect(samsung.rs?.runner?.reading).toBeNull();
-    expect(samsung.standing[0].rank).not.toBeNull();
+    expect(samsung.standing.find((s) => s.window === 20)?.rank).not.toBeNull();
     expect(samsung.weights?.field_bp).toBe(kr.rows.find((r) => r.code === '005930')?.w_field_bp);
     // 1단 분석이 없는 합성 저장소 — 52주 위치·판정은 비고 사유가 있다(0 으로 채우지 않는다).
     expect(samsung.position52?.pct).toBeNull();

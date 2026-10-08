@@ -3,6 +3,7 @@
  * 서버 골든(`rotation_kr_*`)은 Rust 재생성 뒤 붙는다 — 여기서는 서버 모양 그대로의 손 문서.
  */
 import { describe, expect, it } from 'vitest';
+import { fixtureRotation } from '../fixtures/index';
 import { parseRotation, quadrantStreak, rotationPath } from './atlasRotation';
 
 const axis = ['2026-09-21', '2026-09-22', '2026-09-23', '2026-09-24'];
@@ -86,5 +87,25 @@ describe('ui.rs_rotation.v1 가드', () => {
     expect(rotationPath({ market: 'US', parent: { kind: 'FIELD', id: 'US:Technology|Semiconductors' }, days: 60 })).toBe(
       '/api/v1/atlas/rotation?market=US&parent=FIELD%3AUS%3ATechnology%7CSemiconductors&days=60',
     );
+  });
+});
+
+describe('Rust 골든(rotation_kr_*)이 가드를 통과한다', () => {
+  it('분야 단계 KR:ELEC — 자식 넷, 축 120, k 가 공개 구간 내내 있고 사분면은 서버 어휘', () => {
+    const d = parseRotation(fixtureRotation({ market: 'KR', parent: { kind: 'FIELD', id: 'KR:ELEC' } })).data;
+    expect(d.status).toBe('READY');
+    expect(d.axis.length).toBe(120);
+    expect(d.children.map((c) => c.id).sort()).toEqual(['000660', '005930', '042700', '247540']);
+    expect(d.k.every((k) => k !== null)).toBe(true);
+    expect(d.weight_basis?.scan_input).toBe(false);
+    expect(d.children.reduce((n, c) => n + (c.share_of_parent_bp ?? 0), 0)).toBe(10_000);
+  });
+
+  it('시장 단계 — 묶음 3 미만 섹터는 사유와 함께 비고, TECH 는 값이 있다', () => {
+    const d = parseRotation(fixtureRotation({ market: 'KR', parent: { kind: 'MARKET' } })).data;
+    expect(d.axis.length).toBe(60);
+    const tech = d.children.find((c) => c.id === 'TECH');
+    expect(tech?.blank_reason).toBeNull();
+    expect(d.children.some((c) => c.blank_reason?.includes('3 미만'))).toBe(true);
   });
 });

@@ -66,6 +66,8 @@ import atlasRelationsKr005930d1 from '../../../../../rust/stock-host/tests/fixtu
 import atlasRelationsUsNvdaD1 from '../../../../../rust/stock-host/tests/fixtures/atlas/golden/relations_us_nvda_d1.json';
 import atlasRelationsKr105560 from '../../../../../rust/stock-host/tests/fixtures/atlas/golden/relations_kr_105560.json';
 import atlasFieldKrElec from '../../../../../rust/stock-host/tests/fixtures/atlas/golden/field_kr_elec.json';
+import atlasRotationKrMarket from '../../../../../rust/stock-host/tests/fixtures/atlas/golden/rotation_kr_market.json';
+import atlasRotationKrElec from '../../../../../rust/stock-host/tests/fixtures/atlas/golden/rotation_kr_field_elec.json';
 import atlasFieldUsSemis from '../../../../../rust/stock-host/tests/fixtures/atlas/golden/field_us_semis.json';
 import type { FieldRequest, RelationsRequest } from '../data/atlas';
 import type { RotationRequest } from '../data/atlasRotation';
@@ -420,10 +422,13 @@ export function fixtureField(req: FieldRequest): unknown {
 
 export const FIXTURE_FIELD_SCOPE = 'FIXTURE 골든 = 국장 KR:ELEC · 미장 US:Technology|Semiconductors 첫 쪽';
 
-/** §21.3 회전 골든(Rust `rotation_kr_*` — 330세션 합성 레이크). 재생성 전에는 없다(null → FIXTURE_NO_GOLDEN). */
+/** §21.3 회전 골든(Rust `rotation_kr_*` — 330세션 합성 레이크, 문서 본문만 저장돼 출처 파일 목록은 비운다). 그 밖의 단계는 없음. */
 export function fixtureRotation(req: RotationRequest): unknown {
-  void req;
+  const wrap = (data: unknown, id: string) => goldenEnvelope('ui.rs_rotation.v1', id, ATLAS_GOLDEN_NOW, { data, files: [] } as unknown as Golden);
+  if (req.market !== 'KR') return null;
+  if (req.parent.kind === 'MARKET') return wrap(atlasRotationKrMarket, 'f1a0c3e5b7d92d01');
+  if (req.parent.kind === 'FIELD' && req.parent.id === 'KR:ELEC') return wrap(atlasRotationKrElec, 'f1a0c3e5b7d92d02');
   return null;
 }
 
-export const FIXTURE_ROTATION_SCOPE = 'FIXTURE 골든 = 국장 시장 단계(60세션) · 국장 KR:ELEC 분야 단계 — Rust 골든 재생성 뒤';
+export const FIXTURE_ROTATION_SCOPE = 'FIXTURE 골든 = 국장 시장 단계(60세션) · 국장 KR:ELEC 분야 단계';
