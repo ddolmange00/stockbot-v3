@@ -2,6 +2,12 @@
 
 > `PLAN.md` 에서 닫힌 항목은 여기로 온다. 경위·설계 서술은 git 이력이 담당한다. 이 파일은 증가만 한다.
 
+## 2026-10-08 — STATUS 가동 줄 이관(리드, 새 릴리스 e7990174 로 교체)
+
+> 원문 그대로 옮김.
+
+- 가동(이전): **10-08 15:40~15:55 릴리스 ce23cdbc 설치(예약 작업, 스탬프 20261008a, rc 0, 러너·패키지 단계 제외).** 게이트(c75a08ee 고정 worktree, 13:27~15:39): Rust 19 crate 5,473 통과·1 실패(옛 계약 러너 테스트 → c687fa04) · clippy·fmt 0 · pytest 12,672 통과·1 실패(e12b5442 가 고치지 않은 ingest_bars 테스트 — 이번부터 게이트가 그 커밋의 stockcore 휠로 pytest 를 돌려 드러남 → de13c075·ce23cdbc) · 연구 실행 --release --ignored 5/5 · 마이그레이션 리허설(pre-deploy-20261007c 사본) runtime 10→19 10.8 초·execution 5→8 93 초·FK 0·quick_check ok · vitest 601 · svelte-check 0 · ruff·validate_state 0. 담은 것: 런타임 사실 생산자 0dcb9cda·안전 계측 5442c6c0·3f1c8f8d·연구 실행 930b0f50~fdb00672·대조 거부 사유 c7bf8042·DAT-14 86dcdd6b(옵트인)·US 일봉 07:00 명부 51fa0735·보호 청산 판본 거부 즉시 재발행 68306dc5·94002e6b·세대 19 manage_hold_record b6015d5e·데스크 b7 11건. 운영 DB 는 아직 runtime 10·execution 5 — 첫 러너 기동 때 19·8 로. 설치 뒤: 상시 승인 파일 C:/stock/state/approvals/us-daily-standing.txt(2026-10-08~2027-01-08, 50/20) + 예약 `STOCK Data us_identity standing apply` 매일 21:55(10-07 시험 14 사건 관문 통과) · b7 실화면 확인(차트·10단계 호가·미장 완결성·P3 null 사유 ca7a27c7) · 준비도 탐침 release 실측은 여유 메모리 0.9 GB 라 중단·미측정.
+
 ## 2026-10-08 — STATUS 가동 줄 이관(리드, 새 릴리스 ce23cdbc 로 교체)
 
 > 원문 그대로 옮김.
