@@ -28,6 +28,14 @@
 //!    action, and so are rows stating the same record date (a KR re-listing
 //!    comes weeks after its record date: a row received before the list date
 //!    was out is anchored by the record date, a later one by the ex-date).
+//!    **Two events of one family within the window** (WIMI 2025: a 2:1 split on
+//!    04-03 and a 1:20 consolidation on 04-14, both stated by Massive and by
+//!    Tiingo): a cluster in which one source states two different ex-dates with
+//!    ratios that are not equivalent is split into one action per (ex-date, ratio)
+//!    — the other sources' rows join the action whose ex-date and ratio they state.
+//!    A source restating one event under another ex-date with the **same** ratio (a
+//!    re-issue under a new id) stays one action, conflicted on the ex-date as
+//!    before ([`split_distinct_events`]).
 //!    A row without any date (DART 유상증자결정 states neither an
 //!    ex-date nor a record date) joins the one cluster whose anchors lie within
 //!    [`ResolveConfig::undated_window_days`] of the day the row became public;
@@ -82,7 +90,10 @@ use crate::error::KernelError;
 /// `2026-10-11.3`: step 2 — a fact-check holds its event: a row of another
 /// source restating it (a provider's re-issue under a new id) is set aside,
 /// never a second factor and never a conflict that drops the fact-checked one.
-pub const RESOLVE_RULE: &str = "ca-resolve.2026-10-11.3";
+/// `2026-10-11.4`: step 3 — two events of one family within the window that one
+/// source states with different ex-dates and non-equivalent ratios are two
+/// actions ([`split_distinct_events`]).
+pub const RESOLVE_RULE: &str = "ca-resolve.2026-10-11.4";
 
 /// The source id of a fact-checked statement (`commit_fact_check_actions`:
 /// a filing or exchange notice behind every row).
@@ -526,9 +537,75 @@ fn clusters<'a>(rows: Vec<&'a RawAction>, config: &ResolveConfig) -> Vec<Vec<&'a
             _ => unplaceable.push(row),
         }
     }
-    let mut out: Vec<Vec<&RawAction>> = out.into_iter().map(|(_, _, members)| members).collect();
+    let mut out: Vec<Vec<&RawAction>> = out
+        .into_iter()
+        .flat_map(|(_, _, members)| split_distinct_events(members, config))
+        .collect();
     // Each its own action: two unplaceable rows are not known to be one.
     out.extend(unplaceable.into_iter().map(|row| vec![row]));
+    out
+}
+
+/// Step 3, two events in one window (module doc): when one source states two different
+/// ex-dates with ratios that are not equivalent ([`ResolveConfig::equivalence_ppm`]),
+/// the cluster is one action per distinct (ex-date, ratio) that source states, and
+/// every other row joins the one whose ex-date it states and whose ratio is
+/// equivalent to its own (a row that matches none stays with the first, where the
+/// disagreement is reported as before). Otherwise the cluster is returned whole.
+fn split_distinct_events<'a>(
+    members: Vec<&'a RawAction>,
+    config: &ResolveConfig,
+) -> Vec<Vec<&'a RawAction>> {
+    let equivalent = |a: &RawAction, b: &RawAction| match (a.ratio, b.ratio) {
+        (Some(x), Some(y)) => x
+            .rel_diff_ppm(y)
+            .is_ok_and(|ppm| ppm <= config.equivalence_ppm),
+        (None, None) => true,
+        _ => false,
+    };
+    // The events one source states: its rows' distinct (ex-date, ratio) pairs.
+    let mut events: Vec<&RawAction> = Vec::new();
+    let mut by_source: BTreeMap<&str, Vec<&RawAction>> = BTreeMap::new();
+    for row in &members {
+        by_source
+            .entry(row.source_id.as_str())
+            .or_default()
+            .push(row);
+    }
+    let two_events = by_source.values().any(|rows| {
+        rows.iter().enumerate().any(|(i, a)| {
+            rows[i + 1..].iter().any(|b| {
+                a.ex_date.is_some()
+                    && b.ex_date.is_some()
+                    && a.ex_date != b.ex_date
+                    && !equivalent(a, b)
+            })
+        })
+    });
+    if !two_events {
+        return vec![members];
+    }
+    for rows in by_source.values() {
+        for row in rows {
+            if row.ex_date.is_some()
+                && !events
+                    .iter()
+                    .any(|event| event.ex_date == row.ex_date && equivalent(event, row))
+            {
+                events.push(row);
+            }
+        }
+    }
+    events.sort_by_key(|event| event.ex_date);
+    let mut out: Vec<Vec<&RawAction>> = vec![Vec::new(); events.len()];
+    for row in members {
+        let at = events
+            .iter()
+            .position(|event| event.ex_date == row.ex_date && equivalent(event, row))
+            .unwrap_or(0);
+        out[at].push(row);
+    }
+    out.retain(|cluster| !cluster.is_empty());
     out
 }
 

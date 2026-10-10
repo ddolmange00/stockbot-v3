@@ -1846,3 +1846,113 @@ fn a_fact_check_holds_its_event_against_a_provider_reissue() {
     );
     assert!(all[1].held.is_empty());
 }
+
+/// WIMI 2025 (`ca-resolve.2026-10-11.4`): a 2:1 split ex 04-03 and a 1:20 consolidation
+/// ex 04-14 — two events eleven days apart, each stated by Massive and by Tiingo. Before,
+/// the 20-day window made them one action conflicted on its ex-date and ratio (no factor,
+/// a cut). One source stating two ex-dates with ratios that are not equivalent is two
+/// events: two actions, each agreed by both sources. A source restating one event under
+/// another ex-date with the same ratio (a re-issue under a new id) stays one action,
+/// conflicted on the ex-date, as before.
+#[test]
+fn two_events_of_one_family_in_the_window_are_two_actions() {
+    let row = |id: &'static str, source: &'static str, kind, ex: &'static str, ratio| {
+        let mut r = Row::new(id, source, kind);
+        r.ex = Some(ex);
+        r.ratio = Some(ratio);
+        r.build()
+    };
+    let rows = [
+        row(
+            "massive_ca:split:A:e0",
+            "massive_ca",
+            CorporateActionKind::Split,
+            "2025-04-03",
+            (2, 1),
+        ),
+        row(
+            "tiingo_actions:split:WIMI:2025-04-03:e0",
+            "tiingo_actions",
+            CorporateActionKind::Split,
+            "2025-04-03",
+            (2, 1),
+        ),
+        row(
+            "massive_ca:split:B:e0",
+            "massive_ca",
+            CorporateActionKind::ReverseSplit,
+            "2025-04-14",
+            (1, 20),
+        ),
+        row(
+            "tiingo_actions:split:WIMI:2025-04-14:e0",
+            "tiingo_actions",
+            CorporateActionKind::ReverseSplit,
+            "2025-04-14",
+            (1, 20),
+        ),
+    ];
+    let resolved = resolve_actions(
+        &rows,
+        &as_of("2026-10-11"),
+        &[],
+        &|_, _| None,
+        &ResolveConfig::default(),
+    )
+    .expect("resolve");
+    let got: Vec<_> = resolved
+        .iter()
+        .map(|a| (a.kind, a.ex_date, a.status.code(), a.sources.len()))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            (
+                CorporateActionKind::Split,
+                Some(d("2025-04-03")),
+                "AGREED",
+                2
+            ),
+            (
+                CorporateActionKind::ReverseSplit,
+                Some(d("2025-04-14")),
+                "AGREED",
+                2
+            ),
+        ]
+    );
+
+    // The same 2:1 re-issued by Massive under a new id five days later: one action.
+    let reissue = [
+        row(
+            "massive_ca:split:A:e0",
+            "massive_ca",
+            CorporateActionKind::Split,
+            "2025-04-03",
+            (2, 1),
+        ),
+        row(
+            "massive_ca:split:A2:e0",
+            "massive_ca",
+            CorporateActionKind::Split,
+            "2025-04-08",
+            (2, 1),
+        ),
+        row(
+            "tiingo_actions:split:WIMI:2025-04-03:e0",
+            "tiingo_actions",
+            CorporateActionKind::Split,
+            "2025-04-03",
+            (2, 1),
+        ),
+    ];
+    let resolved = resolve_actions(
+        &reissue,
+        &as_of("2026-10-11"),
+        &[],
+        &|_, _| None,
+        &ResolveConfig::default(),
+    )
+    .expect("resolve");
+    assert_eq!(resolved.len(), 1, "{resolved:?}");
+}
