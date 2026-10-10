@@ -3104,3 +3104,156 @@ fn session_inputs_are_one_per_instrument_and_session_and_ride_the_checkpoint() {
         "a v2 checkpoint is not restored"
     );
 }
+
+// ── the price basis (DAT-13 consumer switch, `derive_basis.rs`) ─────────────
+
+/// A lane no ledger row reaches with a raw ×2 close five sessions before its
+/// end: a MEA-16 break the derivation of an unreached lane reads as stored.
+const CLIFF: &str = "KRX:000080";
+/// The day the price-basis lanes end on.
+const BASIS_END: &str = "2025-10-14";
+
+/// A 40-session triangle wave between 18,000 and 22,000 over `n` sessions,
+/// every close doubled over the last five.
+fn cliff_series(n: usize) -> Vec<Row> {
+    let mut rows = Vec::with_capacity(n);
+    let mut prev = 20_000_i64;
+    for i in 0..n as i64 {
+        let phase = i % 40;
+        let mut close = if phase < 20 {
+            18_000 + phase * 200
+        } else {
+            22_000 - (phase - 20) * 200
+        };
+        if i >= n as i64 - 5 {
+            close *= 2;
+        }
+        rows.push(bar_row(prev, close, 60, 500_000 + (i % 7) * 10_000));
+        prev = close;
+    }
+    rows
+}
+
+/// The unreached lanes: the rectangle (with its night correction), the
+/// 52-week breakout and the raw cliff, each through [`BASIS_END`].
+fn unaffected_world() -> World {
+    let mut series = rectangle_base();
+    let before = series.len();
+    series.extend(after_breakout());
+    let mut days = days_ending(BREAKOUT_DAY, before);
+    days.extend(AFTER_DAYS.map(date));
+    let mut all = rows(RECT, &days, &series);
+    let mut correction = all[before - 1].clone();
+    correction.revision = 1;
+    correction.volume = 460_000;
+    correction.pit_available_at_ns = kst(BREAKOUT_DAY, 21, 0);
+    correction.ingested_at_ns = Some(kst(BREAKOUT_DAY, 21, 0) + NS);
+    all.push(correction);
+    all.extend(rows(MOM, &days_ending(BASIS_END, 260), &momentum_base()));
+    all.extend(rows(CLIFF, &days_ending(BASIS_END, 260), &cliff_series(260)));
+    World::new(&all)
+}
+
+/// Every fact one derivation publishes over the unreached lanes: each
+/// lane's view at 20:00 of the last eight sessions, an hour between two of
+/// them and two hours of the session after, in that order.
+fn unaffected_run(
+    derive: &mut dyn FnMut(&mut Derivation, &TruthView, &BarStore) -> Vec<NormalizedFact>,
+) -> Vec<NormalizedFact> {
+    let mut world = unaffected_world();
+    let mut derivation = world.derivation(0);
+    let mut out = Vec::new();
+    let lanes = [RECT, MOM, CLIFF];
+    let hour_close = |instrument: &str| match instrument {
+        RECT => 9_900,
+        MOM => 9_870,
+        _ => 41_000,
+    };
+    for day in days_ending(BASIS_END, 8) {
+        let day = day.to_string();
+        if day == "2025-10-13" {
+            for instrument in lanes {
+                let end = kst(&day, 11, 0);
+                let hour = hour_bar(instrument, end, hour_close(instrument));
+                let at = end + 2 * NS;
+                out.extend(derive(
+                    &mut derivation,
+                    &view(MarketId::Kr, instrument, at, vec![hour]),
+                    &world.bars,
+                ));
+            }
+        }
+        let evening = kst(&day, 20, 0);
+        world.until(evening);
+        for instrument in lanes {
+            out.extend(derive(
+                &mut derivation,
+                &view(MarketId::Kr, instrument, evening, vec![]),
+                &world.bars,
+            ));
+        }
+    }
+    for hour in [10, 11] {
+        for instrument in lanes {
+            let end = kst("2025-10-15", hour, 0);
+            let bar = hour_bar(instrument, end, hour_close(instrument) - 10 * i64::from(hour));
+            out.extend(derive(
+                &mut derivation,
+                &view(MarketId::Kr, instrument, end + 2 * NS, vec![bar]),
+                &world.bars,
+            ));
+        }
+    }
+    out
+}
+
+/// `tests/fixtures/derive/<name>.json`: written when
+/// `STOCK_HOST_UPDATE_GOLDEN` is set (scope it to the test's name), compared
+/// otherwise.
+fn golden(name: &str, actual: &serde_json::Value) {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/derive")
+        .join(format!("{name}.json"));
+    if std::env::var_os("STOCK_HOST_UPDATE_GOLDEN").is_some() {
+        fs::create_dir_all(path.parent().expect("a parent")).expect("golden directory");
+        fs::write(
+            &path,
+            serde_json::to_string_pretty(actual).expect("json") + "\n",
+        )
+        .expect("golden written");
+        return;
+    }
+    let text = fs::read_to_string(&path).unwrap_or_else(|_| {
+        panic!(
+            "missing golden {} — run with STOCK_HOST_UPDATE_GOLDEN=1 and review it",
+            path.display()
+        )
+    });
+    let expected: serde_json::Value = serde_json::from_str(&text).expect("golden json");
+    assert_eq!(actual, &expected, "golden {name} differs");
+}
+
+/// The unreached lanes derive what the derivation derived before it read a
+/// price basis (golden written by the pre-basis code, 2026-10-10): every
+/// daily fact, the 52-week and rectangle breakouts, the zones of each hour
+/// and the ATR across the raw cliff.
+#[test]
+fn unreached_lanes_derive_as_before_the_price_basis() {
+    let facts = unaffected_run(&mut |derivation, view, bars| {
+        derivation.on_view(view, bars).expect("derived")
+    });
+    assert!(
+        facts.iter().any(|fact| fact.route == "kr-breakout"
+            && fact.flags.get(derived::BREAKOUT_DETECTED) == Some(&true)),
+        "a live breakout is in the golden"
+    );
+    assert!(
+        facts.iter().any(|fact| fact.route == "kr-zones"
+            && fact.values.contains_key(derived::ZONE_LO)),
+        "a zone is in the golden"
+    );
+    golden(
+        "unreached_lanes",
+        &serde_json::to_value(&facts).expect("facts serialize"),
+    );
+}

@@ -1,0 +1,2620 @@
+[
+  {
+    "available_at_ns": 1758870300000000000,
+    "codes": {
+      "bar_input_digest": "cdad8bb309630b3d09a5aa87e46e178598a16662cae23d574d2ec6c5a591298f",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "ingested_at_ns": 1758884400000000000,
+    "instrument": "KRX:000010",
+    "market": "KR",
+    "occurred_at_ns": 1758868200000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-atr",
+    "values": {
+      "atr_14": {
+        "raw": 206611278,
+        "scale": 6
+      }
+    }
+  },
+  {
+    "available_at_ns": 1758870300000000000,
+    "codes": {
+      "bar_input_digest": "7b597b2872e353dcd4b015054290905f46774e1c6ad2060f20c42526e63aa2a6",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "ingested_at_ns": 1758884400000000000,
+    "instrument": "KRX:000010",
+    "market": "KR",
+    "occurred_at_ns": 1758868200000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-avgvol",
+    "values": {
+      "avg_volume_20": {
+        "raw": 150000,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1758870300000000000,
+    "codes": {
+      "bar_input_digest": "cdad8bb309630b3d09a5aa87e46e178598a16662cae23d574d2ec6c5a591298f",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "flags": {
+      "breakout_detected": false
+    },
+    "ingested_at_ns": 1758884400000000000,
+    "instrument": "KRX:000010",
+    "market": "KR",
+    "occurred_at_ns": 1758868200000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-breakout",
+    "values": {}
+  },
+  {
+    "available_at_ns": 1758870300000000000,
+    "codes": {
+      "bar_input_digest": "62a2b355e5e8d26963a4b73418f6a80c58a98f23529cf4a76c3c5a6ccc2c4521",
+      "bar_input_version": "bar_read_set.v1",
+      "zone_role": "auto"
+    },
+    "ingested_at_ns": 1758884400000000000,
+    "instrument": "KRX:000010",
+    "market": "KR",
+    "occurred_at_ns": 1758868200000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-zones",
+    "values": {
+      "zone_anchor": {
+        "raw": 9400,
+        "scale": 0
+      },
+      "zone_hi": {
+        "raw": 9056,
+        "scale": 0
+      },
+      "zone_lo": {
+        "raw": 9000,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1758870300000000000,
+    "codes": {
+      "bar_input_digest": "aff07dc6c4c59dc0d31b48776e43de84f6630f4700eca420b2ec5682d13d847a",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "ingested_at_ns": 1758884400000000000,
+    "instrument": "KRX:000020",
+    "market": "KR",
+    "occurred_at_ns": 1758868200000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-atr",
+    "values": {
+      "atr_14": {
+        "raw": 77782398,
+        "scale": 6
+      }
+    }
+  },
+  {
+    "available_at_ns": 1758870300000000000,
+    "codes": {
+      "bar_input_digest": "0cc16352d7fe12d1fc9d8c199174939a1f33914e8b189d1c4f24bce773ae789a",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "ingested_at_ns": 1758884400000000000,
+    "instrument": "KRX:000020",
+    "market": "KR",
+    "occurred_at_ns": 1758868200000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-avgvol",
+    "values": {
+      "avg_volume_20": {
+        "raw": 104000,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1758870300000000000,
+    "codes": {
+      "bar_input_digest": "aff07dc6c4c59dc0d31b48776e43de84f6630f4700eca420b2ec5682d13d847a",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "flags": {
+      "breakout_detected": false
+    },
+    "ingested_at_ns": 1758884400000000000,
+    "instrument": "KRX:000020",
+    "market": "KR",
+    "occurred_at_ns": 1758868200000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-breakout",
+    "values": {}
+  },
+  {
+    "available_at_ns": 1758870300000000000,
+    "codes": {
+      "bar_input_digest": "c2561dd4158841387a3ee0a103bd395808eaff68f3c87e96cde65ac245e57c4b",
+      "bar_input_version": "bar_read_set.v1",
+      "zone_role": "auto"
+    },
+    "ingested_at_ns": 1758884400000000000,
+    "instrument": "KRX:000020",
+    "market": "KR",
+    "occurred_at_ns": 1758868200000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-zones",
+    "values": {
+      "zone_anchor": {
+        "raw": 9800,
+        "scale": 0
+      },
+      "zone_hi": {
+        "raw": 9770,
+        "scale": 0
+      },
+      "zone_lo": {
+        "raw": 9750,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1758870300000000000,
+    "codes": {
+      "bar_input_digest": "12d7b77cb040d816163de261651183eb7cd491ad31ddfb39bb09cf7c21490f02",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "ingested_at_ns": 1758884400000000000,
+    "instrument": "KRX:000080",
+    "market": "KR",
+    "occurred_at_ns": 1758868200000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-atr",
+    "values": {
+      "atr_14": {
+        "raw": 320,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1758870300000000000,
+    "codes": {
+      "bar_input_digest": "a1fc7fa4496d12c40492c86bbe2201cb365ff1be9ea274e7d0942457e5b73b98",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "ingested_at_ns": 1758884400000000000,
+    "instrument": "KRX:000080",
+    "market": "KR",
+    "occurred_at_ns": 1758868200000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-avgvol",
+    "values": {
+      "avg_volume_20": {
+        "raw": 531000,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1758870300000000000,
+    "codes": {
+      "bar_input_digest": "12d7b77cb040d816163de261651183eb7cd491ad31ddfb39bb09cf7c21490f02",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "flags": {
+      "breakout_detected": false
+    },
+    "ingested_at_ns": 1758884400000000000,
+    "instrument": "KRX:000080",
+    "market": "KR",
+    "occurred_at_ns": 1758868200000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-breakout",
+    "values": {}
+  },
+  {
+    "available_at_ns": 1758870300000000000,
+    "codes": {
+      "bar_input_digest": "4022ff7e41467beaf8bb6d677d6a919154934168dfe310bb78e3d02842b64738",
+      "bar_input_version": "bar_read_set.v1",
+      "zone_role": "auto"
+    },
+    "ingested_at_ns": 1758884400000000000,
+    "instrument": "KRX:000080",
+    "market": "KR",
+    "occurred_at_ns": 1758868200000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-zones",
+    "values": {
+      "zone_anchor": {
+        "raw": 20400,
+        "scale": 0
+      },
+      "zone_hi": {
+        "raw": 20300,
+        "scale": 0
+      },
+      "zone_lo": {
+        "raw": 20220,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1759129500000000000,
+    "codes": {
+      "bar_input_digest": "c05be75ab2838993aa05850d74f6da284eaa88e1c205b7cc10cbfcb8fa876696",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "ingested_at_ns": 1759143600000000000,
+    "instrument": "KRX:000010",
+    "market": "KR",
+    "occurred_at_ns": 1759127400000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-atr",
+    "values": {
+      "atr_14": {
+        "raw": 243281901,
+        "scale": 6
+      }
+    }
+  },
+  {
+    "available_at_ns": 1759129500000000000,
+    "codes": {
+      "bar_input_digest": "88a252edb322f7f77378e96bf5e6916fe0d837feb80752fbe39db8f8804a7063",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "ingested_at_ns": 1759143600000000000,
+    "instrument": "KRX:000010",
+    "market": "KR",
+    "occurred_at_ns": 1759127400000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-avgvol",
+    "values": {
+      "avg_volume_20": {
+        "raw": 165000,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1759129500000000000,
+    "codes": {
+      "bar_input_digest": "c05be75ab2838993aa05850d74f6da284eaa88e1c205b7cc10cbfcb8fa876696",
+      "bar_input_version": "bar_read_set.v1",
+      "breakout_detector": "RECTANGLE"
+    },
+    "flags": {
+      "breakout_detected": true
+    },
+    "ingested_at_ns": 1759143600000000000,
+    "instrument": "KRX:000010",
+    "market": "KR",
+    "occurred_at_ns": 1759127400000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-breakout",
+    "values": {
+      "base_low": {
+        "raw": 9000,
+        "scale": 0
+      },
+      "breakout_level": {
+        "raw": 10000,
+        "scale": 0
+      },
+      "detected_at_ns": {
+        "raw": 1759127400000000000,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1759129500000000000,
+    "codes": {
+      "bar_input_digest": "9ae62eb1764fbcb20b0a37a64a612d526d78c697804ca7c74383511f69ca6706",
+      "bar_input_version": "bar_read_set.v1",
+      "zone_role": "auto"
+    },
+    "ingested_at_ns": 1759143600000000000,
+    "instrument": "KRX:000010",
+    "market": "KR",
+    "occurred_at_ns": 1759127400000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-zones",
+    "values": {
+      "zone_anchor": {
+        "raw": 10100,
+        "scale": 0
+      },
+      "zone_hi": {
+        "raw": 10031,
+        "scale": 0
+      },
+      "zone_lo": {
+        "raw": 9969,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1759129500000000000,
+    "codes": {
+      "bar_input_digest": "d0f909351764deb75029c274499fb7c09b07a98c4344f44dc3a09fbefe7d1e7b",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "ingested_at_ns": 1759143600000000000,
+    "instrument": "KRX:000020",
+    "market": "KR",
+    "occurred_at_ns": 1759127400000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-atr",
+    "values": {
+      "atr_14": {
+        "raw": 77940798,
+        "scale": 6
+      }
+    }
+  },
+  {
+    "available_at_ns": 1759129500000000000,
+    "codes": {
+      "bar_input_digest": "e4039cfdd31637f8e0857764c673a99a7d3193af8e1509de975ad7671b625a25",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "ingested_at_ns": 1759143600000000000,
+    "instrument": "KRX:000020",
+    "market": "KR",
+    "occurred_at_ns": 1759127400000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-avgvol",
+    "values": {
+      "avg_volume_20": {
+        "raw": 104000,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1759129500000000000,
+    "codes": {
+      "bar_input_digest": "d0f909351764deb75029c274499fb7c09b07a98c4344f44dc3a09fbefe7d1e7b",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "flags": {
+      "breakout_detected": false
+    },
+    "ingested_at_ns": 1759143600000000000,
+    "instrument": "KRX:000020",
+    "market": "KR",
+    "occurred_at_ns": 1759127400000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-breakout",
+    "values": {}
+  },
+  {
+    "available_at_ns": 1759129500000000000,
+    "codes": {
+      "bar_input_digest": "3665a65e241e0f9d025541e71d63404f69ca35606988e28e894166372a678da0",
+      "bar_input_version": "bar_read_set.v1",
+      "zone_role": "auto"
+    },
+    "ingested_at_ns": 1759143600000000000,
+    "instrument": "KRX:000020",
+    "market": "KR",
+    "occurred_at_ns": 1759127400000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-zones",
+    "values": {
+      "zone_anchor": {
+        "raw": 9760,
+        "scale": 0
+      },
+      "zone_hi": {
+        "raw": 8610,
+        "scale": 0
+      },
+      "zone_lo": {
+        "raw": 8590,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1759129500000000000,
+    "codes": {
+      "bar_input_digest": "96340f40131f70348b1ce93205ee3150cbfff6380f5445b5177ecf8c9757c2eb",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "ingested_at_ns": 1759143600000000000,
+    "instrument": "KRX:000080",
+    "market": "KR",
+    "occurred_at_ns": 1759127400000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-atr",
+    "values": {
+      "atr_14": {
+        "raw": 320,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1759129500000000000,
+    "codes": {
+      "bar_input_digest": "183ae9dd9618d399d565f1415e404b4122a9fd7ede73eb75263eb474e9062322",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "ingested_at_ns": 1759143600000000000,
+    "instrument": "KRX:000080",
+    "market": "KR",
+    "occurred_at_ns": 1759127400000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-avgvol",
+    "values": {
+      "avg_volume_20": {
+        "raw": 530500,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1759129500000000000,
+    "codes": {
+      "bar_input_digest": "96340f40131f70348b1ce93205ee3150cbfff6380f5445b5177ecf8c9757c2eb",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "flags": {
+      "breakout_detected": false
+    },
+    "ingested_at_ns": 1759143600000000000,
+    "instrument": "KRX:000080",
+    "market": "KR",
+    "occurred_at_ns": 1759127400000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-breakout",
+    "values": {}
+  },
+  {
+    "available_at_ns": 1759129500000000000,
+    "codes": {
+      "bar_input_digest": "0847da926f0cf6df1a9819ca22e01f1fdefdc25165adca7afd77d7227da63c63",
+      "bar_input_version": "bar_read_set.v1",
+      "zone_role": "auto"
+    },
+    "ingested_at_ns": 1759143600000000000,
+    "instrument": "KRX:000080",
+    "market": "KR",
+    "occurred_at_ns": 1759127400000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-zones",
+    "values": {
+      "zone_anchor": {
+        "raw": 20600,
+        "scale": 0
+      },
+      "zone_hi": {
+        "raw": 20500,
+        "scale": 0
+      },
+      "zone_lo": {
+        "raw": 20420,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1759215900000000000,
+    "codes": {
+      "bar_input_digest": "4956ba0814c74b53f533b842b3b86d2fb168298475ae780d69021b92cfc0b4b4",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "ingested_at_ns": 1759230000000000000,
+    "instrument": "KRX:000010",
+    "market": "KR",
+    "occurred_at_ns": 1759213800000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-atr",
+    "values": {
+      "atr_14": {
+        "raw": 237333193,
+        "scale": 6
+      }
+    }
+  },
+  {
+    "available_at_ns": 1759215900000000000,
+    "codes": {
+      "bar_input_digest": "de48f8bbf6df07f658760a220d5e29e53a28625089a418dce7fd64624ba332a2",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "ingested_at_ns": 1759230000000000000,
+    "instrument": "KRX:000010",
+    "market": "KR",
+    "occurred_at_ns": 1759213800000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-avgvol",
+    "values": {
+      "avg_volume_20": {
+        "raw": 165500,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1759215900000000000,
+    "codes": {
+      "bar_input_digest": "4956ba0814c74b53f533b842b3b86d2fb168298475ae780d69021b92cfc0b4b4",
+      "bar_input_version": "bar_read_set.v1",
+      "breakout_detector": "RECTANGLE"
+    },
+    "flags": {
+      "breakout_detected": true
+    },
+    "ingested_at_ns": 1759230000000000000,
+    "instrument": "KRX:000010",
+    "market": "KR",
+    "occurred_at_ns": 1759213800000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-breakout",
+    "values": {
+      "base_low": {
+        "raw": 9000,
+        "scale": 0
+      },
+      "breakout_level": {
+        "raw": 10000,
+        "scale": 0
+      },
+      "detected_at_ns": {
+        "raw": 1759127400000000000,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1759215900000000000,
+    "codes": {
+      "bar_input_digest": "4c72ba62d049611df63e7286d41649fb2a4959d88b6ebd79cd82e3d0731aa3ec",
+      "bar_input_version": "bar_read_set.v1",
+      "zone_role": "auto"
+    },
+    "ingested_at_ns": 1759230000000000000,
+    "instrument": "KRX:000010",
+    "market": "KR",
+    "occurred_at_ns": 1759213800000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-zones",
+    "values": {
+      "zone_anchor": {
+        "raw": 9950,
+        "scale": 0
+      },
+      "zone_hi": {
+        "raw": 9800,
+        "scale": 0
+      },
+      "zone_lo": {
+        "raw": 9740,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1759215900000000000,
+    "codes": {
+      "bar_input_digest": "e9f38f21bee6fa2676f8b2c791363d6591c2fb63d6a80400fc5591e3497d9dd4",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "ingested_at_ns": 1759230000000000000,
+    "instrument": "KRX:000020",
+    "market": "KR",
+    "occurred_at_ns": 1759213800000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-atr",
+    "values": {
+      "atr_14": {
+        "raw": 78087884,
+        "scale": 6
+      }
+    }
+  },
+  {
+    "available_at_ns": 1759215900000000000,
+    "codes": {
+      "bar_input_digest": "805f7ae491071ee540443b8e3e665bec8739e1692dbcaafa048c09892a23841c",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "ingested_at_ns": 1759230000000000000,
+    "instrument": "KRX:000020",
+    "market": "KR",
+    "occurred_at_ns": 1759213800000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-avgvol",
+    "values": {
+      "avg_volume_20": {
+        "raw": 104000,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1759215900000000000,
+    "codes": {
+      "bar_input_digest": "e9f38f21bee6fa2676f8b2c791363d6591c2fb63d6a80400fc5591e3497d9dd4",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "flags": {
+      "breakout_detected": false
+    },
+    "ingested_at_ns": 1759230000000000000,
+    "instrument": "KRX:000020",
+    "market": "KR",
+    "occurred_at_ns": 1759213800000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-breakout",
+    "values": {}
+  },
+  {
+    "available_at_ns": 1759215900000000000,
+    "codes": {
+      "bar_input_digest": "aa460231918abeb140f8fbd9f018eab4eeaafe946e75b13e2e56f52dba769c35",
+      "bar_input_version": "bar_read_set.v1",
+      "zone_role": "auto"
+    },
+    "ingested_at_ns": 1759230000000000000,
+    "instrument": "KRX:000020",
+    "market": "KR",
+    "occurred_at_ns": 1759213800000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-zones",
+    "values": {
+      "zone_anchor": {
+        "raw": 9800,
+        "scale": 0
+      },
+      "zone_hi": {
+        "raw": 9750,
+        "scale": 0
+      },
+      "zone_lo": {
+        "raw": 9730,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1759215900000000000,
+    "codes": {
+      "bar_input_digest": "2e1e54c9672bb13248a54419b554ba2748d5d350632f8ef620a2b823fd4bf89c",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "ingested_at_ns": 1759230000000000000,
+    "instrument": "KRX:000080",
+    "market": "KR",
+    "occurred_at_ns": 1759213800000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-atr",
+    "values": {
+      "atr_14": {
+        "raw": 320,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1759215900000000000,
+    "codes": {
+      "bar_input_digest": "761491e65505f278eabaede4706bef82ba16b3665780143e8f460c36b907dfb6",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "ingested_at_ns": 1759230000000000000,
+    "instrument": "KRX:000080",
+    "market": "KR",
+    "occurred_at_ns": 1759213800000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-avgvol",
+    "values": {
+      "avg_volume_20": {
+        "raw": 530000,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1759215900000000000,
+    "codes": {
+      "bar_input_digest": "2e1e54c9672bb13248a54419b554ba2748d5d350632f8ef620a2b823fd4bf89c",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "flags": {
+      "breakout_detected": false
+    },
+    "ingested_at_ns": 1759230000000000000,
+    "instrument": "KRX:000080",
+    "market": "KR",
+    "occurred_at_ns": 1759213800000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-breakout",
+    "values": {}
+  },
+  {
+    "available_at_ns": 1759215900000000000,
+    "codes": {
+      "bar_input_digest": "2bba375b363a12c47a756ed44d86ad0df3b49c5482699f16f850962279e9b94a",
+      "bar_input_version": "bar_read_set.v1",
+      "zone_role": "auto"
+    },
+    "ingested_at_ns": 1759230000000000000,
+    "instrument": "KRX:000080",
+    "market": "KR",
+    "occurred_at_ns": 1759213800000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-zones",
+    "values": {
+      "zone_anchor": {
+        "raw": 20800,
+        "scale": 0
+      },
+      "zone_hi": {
+        "raw": 20700,
+        "scale": 0
+      },
+      "zone_lo": {
+        "raw": 20620,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1759302300000000000,
+    "codes": {
+      "bar_input_digest": "9ccbf790fd7131068fe9efafd73e354d3b582e94f254aa0df9e350e15f969fd0",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "ingested_at_ns": 1759316400000000000,
+    "instrument": "KRX:000010",
+    "market": "KR",
+    "occurred_at_ns": 1759300200000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-atr",
+    "values": {
+      "atr_14": {
+        "raw": 221809394,
+        "scale": 6
+      }
+    }
+  },
+  {
+    "available_at_ns": 1759302300000000000,
+    "codes": {
+      "bar_input_digest": "8ffc70cd3f8bf4adfa23e2174bd6a20b4656db78b28cf07fd17f31c4d798aa0a",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "ingested_at_ns": 1759316400000000000,
+    "instrument": "KRX:000010",
+    "market": "KR",
+    "occurred_at_ns": 1759300200000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-avgvol",
+    "values": {
+      "avg_volume_20": {
+        "raw": 165500,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1759302300000000000,
+    "codes": {
+      "bar_input_digest": "9ccbf790fd7131068fe9efafd73e354d3b582e94f254aa0df9e350e15f969fd0",
+      "bar_input_version": "bar_read_set.v1",
+      "breakout_detector": "RECTANGLE"
+    },
+    "flags": {
+      "breakout_detected": true
+    },
+    "ingested_at_ns": 1759316400000000000,
+    "instrument": "KRX:000010",
+    "market": "KR",
+    "occurred_at_ns": 1759300200000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-breakout",
+    "values": {
+      "base_low": {
+        "raw": 9000,
+        "scale": 0
+      },
+      "breakout_level": {
+        "raw": 10000,
+        "scale": 0
+      },
+      "detected_at_ns": {
+        "raw": 1759127400000000000,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1759302300000000000,
+    "codes": {
+      "bar_input_digest": "54b3325a9628615f4e69aff13e76a2dec1c4f37e4847dc0d81ea53e9659ae49a",
+      "bar_input_version": "bar_read_set.v1",
+      "zone_role": "auto"
+    },
+    "ingested_at_ns": 1759316400000000000,
+    "instrument": "KRX:000010",
+    "market": "KR",
+    "occurred_at_ns": 1759300200000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-zones",
+    "values": {
+      "zone_anchor": {
+        "raw": 9960,
+        "scale": 0
+      },
+      "zone_hi": {
+        "raw": 9830,
+        "scale": 0
+      },
+      "zone_lo": {
+        "raw": 9774,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1759302300000000000,
+    "codes": {
+      "bar_input_digest": "5999423cd444b6e24b3a6f61e192b8ef0c2468434c0e5766f2ad48a7324e2780",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "ingested_at_ns": 1759316400000000000,
+    "instrument": "KRX:000020",
+    "market": "KR",
+    "occurred_at_ns": 1759300200000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-atr",
+    "values": {
+      "atr_14": {
+        "raw": 78224464,
+        "scale": 6
+      }
+    }
+  },
+  {
+    "available_at_ns": 1759302300000000000,
+    "codes": {
+      "bar_input_digest": "ec676b57e418fdee940dd29c9889941b6e7f6996e299934d4467cf5c1a2884e6",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "ingested_at_ns": 1759316400000000000,
+    "instrument": "KRX:000020",
+    "market": "KR",
+    "occurred_at_ns": 1759300200000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-avgvol",
+    "values": {
+      "avg_volume_20": {
+        "raw": 104000,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1759302300000000000,
+    "codes": {
+      "bar_input_digest": "5999423cd444b6e24b3a6f61e192b8ef0c2468434c0e5766f2ad48a7324e2780",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "flags": {
+      "breakout_detected": false
+    },
+    "ingested_at_ns": 1759316400000000000,
+    "instrument": "KRX:000020",
+    "market": "KR",
+    "occurred_at_ns": 1759300200000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-breakout",
+    "values": {}
+  },
+  {
+    "available_at_ns": 1759302300000000000,
+    "codes": {
+      "bar_input_digest": "9cc7ba99786575aaad589dd3f0db97f15dd04573d5639561ce095ccc2a41c570",
+      "bar_input_version": "bar_read_set.v1",
+      "zone_role": "auto"
+    },
+    "ingested_at_ns": 1759316400000000000,
+    "instrument": "KRX:000020",
+    "market": "KR",
+    "occurred_at_ns": 1759300200000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-zones",
+    "values": {
+      "zone_anchor": {
+        "raw": 9840,
+        "scale": 0
+      },
+      "zone_hi": {
+        "raw": 9821,
+        "scale": 0
+      },
+      "zone_lo": {
+        "raw": 9801,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1759302300000000000,
+    "codes": {
+      "bar_input_digest": "980bc1fe4374e2ad8c823254c031beb582418e788ef65f15e57544526b5c8eb1",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "ingested_at_ns": 1759316400000000000,
+    "instrument": "KRX:000080",
+    "market": "KR",
+    "occurred_at_ns": 1759300200000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-atr",
+    "values": {
+      "atr_14": {
+        "raw": 1820,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1759302300000000000,
+    "codes": {
+      "bar_input_digest": "4d90b1c367314bf3de5c7752b0003a12f42c07e17d7eaffa598c2f0b9065850c",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "ingested_at_ns": 1759316400000000000,
+    "instrument": "KRX:000080",
+    "market": "KR",
+    "occurred_at_ns": 1759300200000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-avgvol",
+    "values": {
+      "avg_volume_20": {
+        "raw": 529500,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1759302300000000000,
+    "codes": {
+      "bar_input_digest": "980bc1fe4374e2ad8c823254c031beb582418e788ef65f15e57544526b5c8eb1",
+      "bar_input_version": "bar_read_set.v1",
+      "breakout_detector": "RECTANGLE"
+    },
+    "flags": {
+      "breakout_detected": true
+    },
+    "ingested_at_ns": 1759316400000000000,
+    "instrument": "KRX:000080",
+    "market": "KR",
+    "occurred_at_ns": 1759300200000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-breakout",
+    "values": {
+      "base_low": {
+        "raw": 17940,
+        "scale": 0
+      },
+      "breakout_level": {
+        "raw": 22060,
+        "scale": 0
+      },
+      "detected_at_ns": {
+        "raw": 1759300200000000000,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1759302300000000000,
+    "codes": {
+      "bar_input_digest": "68b59d57da59bc87aad03790ddb5e0f3be26f247c7b645ff127831bc96fb2831",
+      "bar_input_version": "bar_read_set.v1",
+      "zone_role": "auto"
+    },
+    "ingested_at_ns": 1759316400000000000,
+    "instrument": "KRX:000080",
+    "market": "KR",
+    "occurred_at_ns": 1759300200000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-zones",
+    "values": {
+      "zone_anchor": {
+        "raw": 42000,
+        "scale": 0
+      },
+      "zone_hi": {
+        "raw": 22288,
+        "scale": 0
+      },
+      "zone_lo": {
+        "raw": 21832,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1759388700000000000,
+    "codes": {
+      "bar_input_digest": "b41c6f442dfd64ff60a592d5ef0671e53973b6c27a234f76d85800bf3f59bbac",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "ingested_at_ns": 1759402800000000000,
+    "instrument": "KRX:000010",
+    "market": "KR",
+    "occurred_at_ns": 1759386600000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-atr",
+    "values": {
+      "atr_14": {
+        "raw": 208108723,
+        "scale": 6
+      }
+    }
+  },
+  {
+    "available_at_ns": 1759388700000000000,
+    "codes": {
+      "bar_input_digest": "8322265fa36a9316dd8b963088c6af04390238714bd2a055355316942c1167db",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "ingested_at_ns": 1759402800000000000,
+    "instrument": "KRX:000010",
+    "market": "KR",
+    "occurred_at_ns": 1759386600000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-avgvol",
+    "values": {
+      "avg_volume_20": {
+        "raw": 165500,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1759388700000000000,
+    "codes": {
+      "bar_input_digest": "b41c6f442dfd64ff60a592d5ef0671e53973b6c27a234f76d85800bf3f59bbac",
+      "bar_input_version": "bar_read_set.v1",
+      "breakout_detector": "RECTANGLE"
+    },
+    "flags": {
+      "breakout_detected": true
+    },
+    "ingested_at_ns": 1759402800000000000,
+    "instrument": "KRX:000010",
+    "market": "KR",
+    "occurred_at_ns": 1759386600000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-breakout",
+    "values": {
+      "base_low": {
+        "raw": 9000,
+        "scale": 0
+      },
+      "breakout_level": {
+        "raw": 10000,
+        "scale": 0
+      },
+      "detected_at_ns": {
+        "raw": 1759127400000000000,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1759388700000000000,
+    "codes": {
+      "bar_input_digest": "985199288e20ded10f2daca28bc14e8d221c5c60b21c1b1e2d6675da848d1756",
+      "bar_input_version": "bar_read_set.v1",
+      "zone_role": "auto"
+    },
+    "ingested_at_ns": 1759402800000000000,
+    "instrument": "KRX:000010",
+    "market": "KR",
+    "occurred_at_ns": 1759386600000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-zones",
+    "values": {
+      "zone_anchor": {
+        "raw": 9940,
+        "scale": 0
+      },
+      "zone_hi": {
+        "raw": 9027,
+        "scale": 0
+      },
+      "zone_lo": {
+        "raw": 8973,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1759388700000000000,
+    "codes": {
+      "bar_input_digest": "a3a8776941894b5b56e2dcbdf520290b0a37850a4d8d32522a96f93b9fb6dae6",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "ingested_at_ns": 1759402800000000000,
+    "instrument": "KRX:000020",
+    "market": "KR",
+    "occurred_at_ns": 1759386600000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-atr",
+    "values": {
+      "atr_14": {
+        "raw": 76922716,
+        "scale": 6
+      }
+    }
+  },
+  {
+    "available_at_ns": 1759388700000000000,
+    "codes": {
+      "bar_input_digest": "1a49982c95d0157ee16acb0ca2e47761fb02acc167df04b8c99b7882ae4f73a3",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "ingested_at_ns": 1759402800000000000,
+    "instrument": "KRX:000020",
+    "market": "KR",
+    "occurred_at_ns": 1759386600000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-avgvol",
+    "values": {
+      "avg_volume_20": {
+        "raw": 104000,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1759388700000000000,
+    "codes": {
+      "bar_input_digest": "a3a8776941894b5b56e2dcbdf520290b0a37850a4d8d32522a96f93b9fb6dae6",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "flags": {
+      "breakout_detected": false
+    },
+    "ingested_at_ns": 1759402800000000000,
+    "instrument": "KRX:000020",
+    "market": "KR",
+    "occurred_at_ns": 1759386600000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-breakout",
+    "values": {}
+  },
+  {
+    "available_at_ns": 1759388700000000000,
+    "codes": {
+      "bar_input_digest": "39855e90e735d19e69948246e939b04a870c0046ab5ba97f94035bcce0146bea",
+      "bar_input_version": "bar_read_set.v1",
+      "zone_role": "auto"
+    },
+    "ingested_at_ns": 1759402800000000000,
+    "instrument": "KRX:000020",
+    "market": "KR",
+    "occurred_at_ns": 1759386600000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-zones",
+    "values": {
+      "zone_anchor": {
+        "raw": 9820,
+        "scale": 0
+      },
+      "zone_hi": {
+        "raw": 9804,
+        "scale": 0
+      },
+      "zone_lo": {
+        "raw": 9780,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1759388700000000000,
+    "codes": {
+      "bar_input_digest": "1820db21a5b8524d7e018913ca40d23a8aee4806e896fc9e2c1a68101acc7b77",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "ingested_at_ns": 1759402800000000000,
+    "instrument": "KRX:000080",
+    "market": "KR",
+    "occurred_at_ns": 1759386600000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-atr",
+    "values": {
+      "atr_14": {
+        "raw": 1727142857,
+        "scale": 6
+      }
+    }
+  },
+  {
+    "available_at_ns": 1759388700000000000,
+    "codes": {
+      "bar_input_digest": "ee8b5b72e2e582eeceaddd70f4089233e052d7fab0f30f0bb661bec2ded7921c",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "ingested_at_ns": 1759402800000000000,
+    "instrument": "KRX:000080",
+    "market": "KR",
+    "occurred_at_ns": 1759386600000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-avgvol",
+    "values": {
+      "avg_volume_20": {
+        "raw": 529000,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1759388700000000000,
+    "codes": {
+      "bar_input_digest": "1820db21a5b8524d7e018913ca40d23a8aee4806e896fc9e2c1a68101acc7b77",
+      "bar_input_version": "bar_read_set.v1",
+      "breakout_detector": "RECTANGLE"
+    },
+    "flags": {
+      "breakout_detected": true
+    },
+    "ingested_at_ns": 1759402800000000000,
+    "instrument": "KRX:000080",
+    "market": "KR",
+    "occurred_at_ns": 1759386600000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-breakout",
+    "values": {
+      "base_low": {
+        "raw": 17940,
+        "scale": 0
+      },
+      "breakout_level": {
+        "raw": 22060,
+        "scale": 0
+      },
+      "detected_at_ns": {
+        "raw": 1759386600000000000,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1759388700000000000,
+    "codes": {
+      "bar_input_digest": "c81d9c2e96669316cb78f063a5216759808c3382df6d268dc63dc755cd5fd057",
+      "bar_input_version": "bar_read_set.v1",
+      "zone_role": "auto"
+    },
+    "ingested_at_ns": 1759402800000000000,
+    "instrument": "KRX:000080",
+    "market": "KR",
+    "occurred_at_ns": 1759386600000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-zones",
+    "values": {
+      "zone_anchor": {
+        "raw": 42400,
+        "scale": 0
+      },
+      "zone_hi": {
+        "raw": 42276,
+        "scale": 0
+      },
+      "zone_lo": {
+        "raw": 41844,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1760079900000000000,
+    "codes": {
+      "bar_input_digest": "e04b1a52dea98dd6ac7fc19c77442f9110799069d732ec7fa7fa20389a5d57b0",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "ingested_at_ns": 1760094000000000000,
+    "instrument": "KRX:000010",
+    "market": "KR",
+    "occurred_at_ns": 1760077800000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-atr",
+    "values": {
+      "atr_14": {
+        "raw": 195029528,
+        "scale": 6
+      }
+    }
+  },
+  {
+    "available_at_ns": 1760079900000000000,
+    "codes": {
+      "bar_input_digest": "6416e18516668f36f94a51d052be3bb8d651bf52ae17127a45b8a7f9d5b4cbde",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "ingested_at_ns": 1760094000000000000,
+    "instrument": "KRX:000010",
+    "market": "KR",
+    "occurred_at_ns": 1760077800000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-avgvol",
+    "values": {
+      "avg_volume_20": {
+        "raw": 165500,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1760079900000000000,
+    "codes": {
+      "bar_input_digest": "e04b1a52dea98dd6ac7fc19c77442f9110799069d732ec7fa7fa20389a5d57b0",
+      "bar_input_version": "bar_read_set.v1",
+      "breakout_detector": "RECTANGLE"
+    },
+    "flags": {
+      "breakout_detected": true
+    },
+    "ingested_at_ns": 1760094000000000000,
+    "instrument": "KRX:000010",
+    "market": "KR",
+    "occurred_at_ns": 1760077800000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-breakout",
+    "values": {
+      "base_low": {
+        "raw": 9000,
+        "scale": 0
+      },
+      "breakout_level": {
+        "raw": 10000,
+        "scale": 0
+      },
+      "detected_at_ns": {
+        "raw": 1759127400000000000,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1760079900000000000,
+    "codes": {
+      "bar_input_digest": "4f77992db6a59000ce4e58e082458bfc48ada853460d095e4713e600b86b27d2",
+      "bar_input_version": "bar_read_set.v1",
+      "zone_role": "auto"
+    },
+    "ingested_at_ns": 1760094000000000000,
+    "instrument": "KRX:000010",
+    "market": "KR",
+    "occurred_at_ns": 1760077800000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-zones",
+    "values": {
+      "zone_anchor": {
+        "raw": 9955,
+        "scale": 0
+      },
+      "zone_hi": {
+        "raw": 9699,
+        "scale": 0
+      },
+      "zone_lo": {
+        "raw": 9649,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1760079900000000000,
+    "codes": {
+      "bar_input_digest": "fc2766d48f24c6c578e3258b78dde963de37fa896aae75c3211c269323e773b9",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "ingested_at_ns": 1760094000000000000,
+    "instrument": "KRX:000020",
+    "market": "KR",
+    "occurred_at_ns": 1760077800000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-atr",
+    "values": {
+      "atr_14": {
+        "raw": 77142522,
+        "scale": 6
+      }
+    }
+  },
+  {
+    "available_at_ns": 1760079900000000000,
+    "codes": {
+      "bar_input_digest": "356a8c7ccf625f0f9a9cd760867da3d0c709bbdfc64044dfb13a1a7f739dbee7",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "ingested_at_ns": 1760094000000000000,
+    "instrument": "KRX:000020",
+    "market": "KR",
+    "occurred_at_ns": 1760077800000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-avgvol",
+    "values": {
+      "avg_volume_20": {
+        "raw": 104000,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1760079900000000000,
+    "codes": {
+      "bar_input_digest": "fc2766d48f24c6c578e3258b78dde963de37fa896aae75c3211c269323e773b9",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "flags": {
+      "breakout_detected": false
+    },
+    "ingested_at_ns": 1760094000000000000,
+    "instrument": "KRX:000020",
+    "market": "KR",
+    "occurred_at_ns": 1760077800000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-breakout",
+    "values": {}
+  },
+  {
+    "available_at_ns": 1760079900000000000,
+    "codes": {
+      "bar_input_digest": "3ebd9bf09b91fb79fe296bd7eaec2d4e15235f0d1375d5b41c0ac98c93a30cfd",
+      "bar_input_version": "bar_read_set.v1",
+      "zone_role": "auto"
+    },
+    "ingested_at_ns": 1760094000000000000,
+    "instrument": "KRX:000020",
+    "market": "KR",
+    "occurred_at_ns": 1760077800000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-zones",
+    "values": {
+      "zone_anchor": {
+        "raw": 9780,
+        "scale": 0
+      },
+      "zone_hi": {
+        "raw": 8610,
+        "scale": 0
+      },
+      "zone_lo": {
+        "raw": 8590,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1760079900000000000,
+    "codes": {
+      "bar_input_digest": "822a110353293173f5ca5bdbaa83f404e5914f26e55a965049101d790e676e8a",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "ingested_at_ns": 1760094000000000000,
+    "instrument": "KRX:000080",
+    "market": "KR",
+    "occurred_at_ns": 1760077800000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-atr",
+    "values": {
+      "atr_14": {
+        "raw": 1640918367,
+        "scale": 6
+      }
+    }
+  },
+  {
+    "available_at_ns": 1760079900000000000,
+    "codes": {
+      "bar_input_digest": "3a60869742355f9c422b421b7480967adfc9a77db43f608674706c9e5ad20064",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "ingested_at_ns": 1760094000000000000,
+    "instrument": "KRX:000080",
+    "market": "KR",
+    "occurred_at_ns": 1760077800000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-avgvol",
+    "values": {
+      "avg_volume_20": {
+        "raw": 528500,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1760079900000000000,
+    "codes": {
+      "bar_input_digest": "822a110353293173f5ca5bdbaa83f404e5914f26e55a965049101d790e676e8a",
+      "bar_input_version": "bar_read_set.v1",
+      "breakout_detector": "RECTANGLE"
+    },
+    "flags": {
+      "breakout_detected": true
+    },
+    "ingested_at_ns": 1760094000000000000,
+    "instrument": "KRX:000080",
+    "market": "KR",
+    "occurred_at_ns": 1760077800000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-breakout",
+    "values": {
+      "base_low": {
+        "raw": 17940,
+        "scale": 0
+      },
+      "breakout_level": {
+        "raw": 22060,
+        "scale": 0
+      },
+      "detected_at_ns": {
+        "raw": 1760077800000000000,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1760079900000000000,
+    "codes": {
+      "bar_input_digest": "beaa2fef1e420620c937580cfdeb73345e194547c867b828421048ec82d728e3",
+      "bar_input_version": "bar_read_set.v1",
+      "zone_role": "auto"
+    },
+    "ingested_at_ns": 1760094000000000000,
+    "instrument": "KRX:000080",
+    "market": "KR",
+    "occurred_at_ns": 1760077800000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-zones",
+    "values": {
+      "zone_anchor": {
+        "raw": 42800,
+        "scale": 0
+      },
+      "zone_hi": {
+        "raw": 42460,
+        "scale": 0
+      },
+      "zone_lo": {
+        "raw": 41940,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1760320800000000000,
+    "codes": {
+      "bar_input_digest": "eec77238f97587701507ee4668473b2992964c8d3be23f57cb3fc47309f2a2e7",
+      "bar_input_version": "bar_read_set.v1",
+      "zone_role": "auto"
+    },
+    "ingested_at_ns": 1760320802000000000,
+    "instrument": "KRX:000010",
+    "market": "KR",
+    "occurred_at_ns": 1760320800000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-zones",
+    "values": {
+      "zone_anchor": {
+        "raw": 9900,
+        "scale": 0
+      },
+      "zone_hi": {
+        "raw": 9699,
+        "scale": 0
+      },
+      "zone_lo": {
+        "raw": 9649,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1760320800000000000,
+    "codes": {
+      "bar_input_digest": "224c444650d318799cb0609286cbcc6628a969ba771c6d767d5c7b8158262203",
+      "bar_input_version": "bar_read_set.v1",
+      "zone_role": "auto"
+    },
+    "ingested_at_ns": 1760320802000000000,
+    "instrument": "KRX:000020",
+    "market": "KR",
+    "occurred_at_ns": 1760320800000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-zones",
+    "values": {
+      "zone_anchor": {
+        "raw": 9870,
+        "scale": 0
+      },
+      "zone_hi": {
+        "raw": 9810,
+        "scale": 0
+      },
+      "zone_lo": {
+        "raw": 9790,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1760320800000000000,
+    "codes": {
+      "bar_input_digest": "b82ceef73790c5367266dc73d5ce8c2d3ed23570a5fb75904b91296d3a1b92e0",
+      "bar_input_version": "bar_read_set.v1",
+      "zone_role": "auto"
+    },
+    "ingested_at_ns": 1760320802000000000,
+    "instrument": "KRX:000080",
+    "market": "KR",
+    "occurred_at_ns": 1760320800000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-zones",
+    "values": {
+      "zone_anchor": {
+        "raw": 41000,
+        "scale": 0
+      },
+      "zone_hi": {
+        "raw": 22266,
+        "scale": 0
+      },
+      "zone_lo": {
+        "raw": 21854,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1760339100000000000,
+    "codes": {
+      "bar_input_digest": "264d8f083c45bd44bfab7a7682a690ae6edfca584afa6b3f1bdbf95fd79c65c2",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "ingested_at_ns": 1760353200000000000,
+    "instrument": "KRX:000010",
+    "market": "KR",
+    "occurred_at_ns": 1760337000000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-atr",
+    "values": {
+      "atr_14": {
+        "raw": 182527419,
+        "scale": 6
+      }
+    }
+  },
+  {
+    "available_at_ns": 1760339100000000000,
+    "codes": {
+      "bar_input_digest": "e78601c9f55d40b2b7ef49fcc319fbc5a255e0bf3e0ce2cf66dd633a0c499f22",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "ingested_at_ns": 1760353200000000000,
+    "instrument": "KRX:000010",
+    "market": "KR",
+    "occurred_at_ns": 1760337000000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-avgvol",
+    "values": {
+      "avg_volume_20": {
+        "raw": 165500,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1760339100000000000,
+    "codes": {
+      "bar_input_digest": "264d8f083c45bd44bfab7a7682a690ae6edfca584afa6b3f1bdbf95fd79c65c2",
+      "bar_input_version": "bar_read_set.v1",
+      "breakout_detector": "RECTANGLE"
+    },
+    "flags": {
+      "breakout_detected": true
+    },
+    "ingested_at_ns": 1760353200000000000,
+    "instrument": "KRX:000010",
+    "market": "KR",
+    "occurred_at_ns": 1760337000000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-breakout",
+    "values": {
+      "base_low": {
+        "raw": 9000,
+        "scale": 0
+      },
+      "breakout_level": {
+        "raw": 10000,
+        "scale": 0
+      },
+      "detected_at_ns": {
+        "raw": 1759127400000000000,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1760339100000000000,
+    "codes": {
+      "bar_input_digest": "2047a280f3729a48905ae02350c25dc7c02934920b8ab82c85d3689a76f0b2f1",
+      "bar_input_version": "bar_read_set.v1",
+      "zone_role": "auto"
+    },
+    "ingested_at_ns": 1760353200000000000,
+    "instrument": "KRX:000010",
+    "market": "KR",
+    "occurred_at_ns": 1760337000000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-zones",
+    "values": {
+      "zone_anchor": {
+        "raw": 9945,
+        "scale": 0
+      },
+      "zone_hi": {
+        "raw": 9705,
+        "scale": 0
+      },
+      "zone_lo": {
+        "raw": 9659,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1760339100000000000,
+    "codes": {
+      "bar_input_digest": "879eb304d0ca1e24f363f4de5182da07c12bfb433d789294f948a35ea1471ba0",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "ingested_at_ns": 1760353200000000000,
+    "instrument": "KRX:000020",
+    "market": "KR",
+    "occurred_at_ns": 1760337000000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-atr",
+    "values": {
+      "atr_14": {
+        "raw": 75918057,
+        "scale": 6
+      }
+    }
+  },
+  {
+    "available_at_ns": 1760339100000000000,
+    "codes": {
+      "bar_input_digest": "f48e6a0098688d565071ab70d95108adeecd7219ddd75d8fea96b8390741e19c",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "ingested_at_ns": 1760353200000000000,
+    "instrument": "KRX:000020",
+    "market": "KR",
+    "occurred_at_ns": 1760337000000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-avgvol",
+    "values": {
+      "avg_volume_20": {
+        "raw": 104000,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1760339100000000000,
+    "codes": {
+      "bar_input_digest": "879eb304d0ca1e24f363f4de5182da07c12bfb433d789294f948a35ea1471ba0",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "flags": {
+      "breakout_detected": false
+    },
+    "ingested_at_ns": 1760353200000000000,
+    "instrument": "KRX:000020",
+    "market": "KR",
+    "occurred_at_ns": 1760337000000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-breakout",
+    "values": {}
+  },
+  {
+    "available_at_ns": 1760339100000000000,
+    "codes": {
+      "bar_input_digest": "468574b388fec48d7d4c7fa05cb7108cbe3223278b814d04eb6bad9eb376cf54",
+      "bar_input_version": "bar_read_set.v1",
+      "zone_role": "auto"
+    },
+    "ingested_at_ns": 1760353200000000000,
+    "instrument": "KRX:000020",
+    "market": "KR",
+    "occurred_at_ns": 1760337000000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-zones",
+    "values": {
+      "zone_anchor": {
+        "raw": 9800,
+        "scale": 0
+      },
+      "zone_hi": {
+        "raw": 9770,
+        "scale": 0
+      },
+      "zone_lo": {
+        "raw": 9750,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1760339100000000000,
+    "codes": {
+      "bar_input_digest": "d8b296abf894eaaf7df750b2cf6f48a81cc00030934a65aa0b527ba3f3fb1995",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "ingested_at_ns": 1760353200000000000,
+    "instrument": "KRX:000080",
+    "market": "KR",
+    "occurred_at_ns": 1760337000000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-atr",
+    "values": {
+      "atr_14": {
+        "raw": 156085277,
+        "scale": 5
+      }
+    }
+  },
+  {
+    "available_at_ns": 1760339100000000000,
+    "codes": {
+      "bar_input_digest": "3820511440fb1e27536844bb8cafeb3db2c1ca772eca2f1a9c3635863ada4be8",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "ingested_at_ns": 1760353200000000000,
+    "instrument": "KRX:000080",
+    "market": "KR",
+    "occurred_at_ns": 1760337000000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-avgvol",
+    "values": {
+      "avg_volume_20": {
+        "raw": 531500,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1760339100000000000,
+    "codes": {
+      "bar_input_digest": "d8b296abf894eaaf7df750b2cf6f48a81cc00030934a65aa0b527ba3f3fb1995",
+      "bar_input_version": "bar_read_set.v1",
+      "breakout_detector": "RECTANGLE"
+    },
+    "flags": {
+      "breakout_detected": true
+    },
+    "ingested_at_ns": 1760353200000000000,
+    "instrument": "KRX:000080",
+    "market": "KR",
+    "occurred_at_ns": 1760337000000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-breakout",
+    "values": {
+      "base_low": {
+        "raw": 17940,
+        "scale": 0
+      },
+      "breakout_level": {
+        "raw": 22060,
+        "scale": 0
+      },
+      "detected_at_ns": {
+        "raw": 1760337000000000000,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1760339100000000000,
+    "codes": {
+      "bar_input_digest": "c627e478cc7871319c832e37d957b894bfbfcdb48172447aeb4759fdba878abe",
+      "bar_input_version": "bar_read_set.v1",
+      "zone_role": "auto"
+    },
+    "ingested_at_ns": 1760353200000000000,
+    "instrument": "KRX:000080",
+    "market": "KR",
+    "occurred_at_ns": 1760337000000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-zones",
+    "values": {
+      "zone_anchor": {
+        "raw": 43200,
+        "scale": 0
+      },
+      "zone_hi": {
+        "raw": 42860,
+        "scale": 0
+      },
+      "zone_lo": {
+        "raw": 42340,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1760425500000000000,
+    "codes": {
+      "bar_input_digest": "4057cfd046bac0fa630422850141301d5d49970c4fb2f35630bb766fc86fd870",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "ingested_at_ns": 1760439600000000000,
+    "instrument": "KRX:000010",
+    "market": "KR",
+    "occurred_at_ns": 1760423400000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-atr",
+    "values": {
+      "atr_14": {
+        "raw": 170561175,
+        "scale": 6
+      }
+    }
+  },
+  {
+    "available_at_ns": 1760425500000000000,
+    "codes": {
+      "bar_input_digest": "01ad793aea69a44599252caea797c885e8e6dd7c0b1df731af639c4c1d5bbb10",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "ingested_at_ns": 1760439600000000000,
+    "instrument": "KRX:000010",
+    "market": "KR",
+    "occurred_at_ns": 1760423400000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-avgvol",
+    "values": {
+      "avg_volume_20": {
+        "raw": 165500,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1760425500000000000,
+    "codes": {
+      "bar_input_digest": "4057cfd046bac0fa630422850141301d5d49970c4fb2f35630bb766fc86fd870",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "flags": {
+      "breakout_detected": false
+    },
+    "ingested_at_ns": 1760439600000000000,
+    "instrument": "KRX:000010",
+    "market": "KR",
+    "occurred_at_ns": 1760423400000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-breakout",
+    "values": {}
+  },
+  {
+    "available_at_ns": 1760425500000000000,
+    "codes": {
+      "bar_input_digest": "1f41e3e73fd52fa00ef360548ade945da79520a4a2cae6eadc7ac696962eb5e3",
+      "bar_input_version": "bar_read_set.v1",
+      "zone_role": "auto"
+    },
+    "ingested_at_ns": 1760439600000000000,
+    "instrument": "KRX:000010",
+    "market": "KR",
+    "occurred_at_ns": 1760423400000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-zones",
+    "values": {
+      "zone_anchor": {
+        "raw": 9950,
+        "scale": 0
+      },
+      "zone_hi": {
+        "raw": 9702,
+        "scale": 0
+      },
+      "zone_lo": {
+        "raw": 9658,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1760425500000000000,
+    "codes": {
+      "bar_input_digest": "77a622ca935f2cc7b09af4616cd658d9ae4d8fb57df1012fefa3e5fefe6c4926",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "ingested_at_ns": 1760439600000000000,
+    "instrument": "KRX:000020",
+    "market": "KR",
+    "occurred_at_ns": 1760423400000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-atr",
+    "values": {
+      "atr_14": {
+        "raw": 82638195,
+        "scale": 6
+      }
+    }
+  },
+  {
+    "available_at_ns": 1760425500000000000,
+    "codes": {
+      "bar_input_digest": "0cd6610ae647c583e0c36dfd94b17ba3e9caaf90cf4a2ac43c7942db990e5320",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "ingested_at_ns": 1760439600000000000,
+    "instrument": "KRX:000020",
+    "market": "KR",
+    "occurred_at_ns": 1760423400000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-avgvol",
+    "values": {
+      "avg_volume_20": {
+        "raw": 113600,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1760425500000000000,
+    "codes": {
+      "bar_input_digest": "77a622ca935f2cc7b09af4616cd658d9ae4d8fb57df1012fefa3e5fefe6c4926",
+      "bar_input_version": "bar_read_set.v1",
+      "breakout_detector": "MOMENTUM_52W"
+    },
+    "flags": {
+      "breakout_detected": true
+    },
+    "ingested_at_ns": 1760439600000000000,
+    "instrument": "KRX:000020",
+    "market": "KR",
+    "occurred_at_ns": 1760423400000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-breakout",
+    "values": {
+      "breakout_level": {
+        "raw": 10000,
+        "scale": 0
+      },
+      "detected_at_ns": {
+        "raw": 1760423400000000000,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1760425500000000000,
+    "codes": {
+      "bar_input_digest": "3b8fb7d633d1c0a3658f1244265da3a971351e4084d2f8ee8c741e73643a4cb9",
+      "bar_input_version": "bar_read_set.v1",
+      "zone_role": "auto"
+    },
+    "ingested_at_ns": 1760439600000000000,
+    "instrument": "KRX:000020",
+    "market": "KR",
+    "occurred_at_ns": 1760423400000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-zones",
+    "values": {
+      "zone_anchor": {
+        "raw": 9950,
+        "scale": 0
+      },
+      "zone_hi": {
+        "raw": 9840,
+        "scale": 0
+      },
+      "zone_lo": {
+        "raw": 9818,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1760425500000000000,
+    "codes": {
+      "bar_input_digest": "06541fd7a66e187385070ad865a8611a89d6d63e697805e74c453ed7cdc2730f",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "ingested_at_ns": 1760439600000000000,
+    "instrument": "KRX:000080",
+    "market": "KR",
+    "occurred_at_ns": 1760423400000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-atr",
+    "values": {
+      "atr_14": {
+        "raw": 1486506143,
+        "scale": 6
+      }
+    }
+  },
+  {
+    "available_at_ns": 1760425500000000000,
+    "codes": {
+      "bar_input_digest": "9d46b456674acfaabe30ba461cb90ae5fc8d0eb821c623b56d04a1e27e72ce7c",
+      "bar_input_version": "bar_read_set.v1"
+    },
+    "ingested_at_ns": 1760439600000000000,
+    "instrument": "KRX:000080",
+    "market": "KR",
+    "occurred_at_ns": 1760423400000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-avgvol",
+    "values": {
+      "avg_volume_20": {
+        "raw": 531000,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1760425500000000000,
+    "codes": {
+      "bar_input_digest": "06541fd7a66e187385070ad865a8611a89d6d63e697805e74c453ed7cdc2730f",
+      "bar_input_version": "bar_read_set.v1",
+      "breakout_detector": "RECTANGLE"
+    },
+    "flags": {
+      "breakout_detected": true
+    },
+    "ingested_at_ns": 1760439600000000000,
+    "instrument": "KRX:000080",
+    "market": "KR",
+    "occurred_at_ns": 1760423400000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-breakout",
+    "values": {
+      "base_low": {
+        "raw": 17940,
+        "scale": 0
+      },
+      "breakout_level": {
+        "raw": 22060,
+        "scale": 0
+      },
+      "detected_at_ns": {
+        "raw": 1760423400000000000,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1760425500000000000,
+    "codes": {
+      "bar_input_digest": "d47f0ec633c2deb3633b7da8690105cb436e8cbcb584e1bbe130d8ccf7c80c0f",
+      "bar_input_version": "bar_read_set.v1",
+      "zone_role": "auto"
+    },
+    "ingested_at_ns": 1760439600000000000,
+    "instrument": "KRX:000080",
+    "market": "KR",
+    "occurred_at_ns": 1760423400000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-zones",
+    "values": {
+      "zone_anchor": {
+        "raw": 43600,
+        "scale": 0
+      },
+      "zone_hi": {
+        "raw": 43260,
+        "scale": 0
+      },
+      "zone_lo": {
+        "raw": 42740,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1760490000000000000,
+    "codes": {
+      "bar_input_digest": "fd669bb44c97d67e6cd96055b3479fc2567a45cd0561189537fa509b7b7be4e1",
+      "bar_input_version": "bar_read_set.v1",
+      "zone_role": "auto"
+    },
+    "ingested_at_ns": 1760490002000000000,
+    "instrument": "KRX:000010",
+    "market": "KR",
+    "occurred_at_ns": 1760490000000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-zones",
+    "values": {
+      "zone_anchor": {
+        "raw": 9800,
+        "scale": 0
+      },
+      "zone_hi": {
+        "raw": 9702,
+        "scale": 0
+      },
+      "zone_lo": {
+        "raw": 9658,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1760490000000000000,
+    "codes": {
+      "bar_input_digest": "dfcedac12d7baebf17900bcd4c98de72d137affd56bae6f84c469fe37cccbcb9",
+      "bar_input_version": "bar_read_set.v1",
+      "zone_role": "auto"
+    },
+    "ingested_at_ns": 1760490002000000000,
+    "instrument": "KRX:000020",
+    "market": "KR",
+    "occurred_at_ns": 1760490000000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-zones",
+    "values": {
+      "zone_anchor": {
+        "raw": 9770,
+        "scale": 0
+      },
+      "zone_hi": {
+        "raw": 8611,
+        "scale": 0
+      },
+      "zone_lo": {
+        "raw": 8589,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1760490000000000000,
+    "codes": {
+      "bar_input_digest": "e7e741758cd5471dc5df2e8af720a710949ee7db8b78d46b087a24292333f7dd",
+      "bar_input_version": "bar_read_set.v1",
+      "zone_role": "auto"
+    },
+    "ingested_at_ns": 1760490002000000000,
+    "instrument": "KRX:000080",
+    "market": "KR",
+    "occurred_at_ns": 1760490000000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-zones",
+    "values": {
+      "zone_anchor": {
+        "raw": 40900,
+        "scale": 0
+      },
+      "zone_hi": {
+        "raw": 22246,
+        "scale": 0
+      },
+      "zone_lo": {
+        "raw": 21874,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1760493600000000000,
+    "codes": {
+      "bar_input_digest": "a7892631f832e0c303a91593ce8f0379027aa9378a75e0fcb8345e7cc5501fd7",
+      "bar_input_version": "bar_read_set.v1",
+      "zone_role": "auto"
+    },
+    "ingested_at_ns": 1760493602000000000,
+    "instrument": "KRX:000010",
+    "market": "KR",
+    "occurred_at_ns": 1760493600000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-zones",
+    "values": {
+      "zone_anchor": {
+        "raw": 9790,
+        "scale": 0
+      },
+      "zone_hi": {
+        "raw": 9702,
+        "scale": 0
+      },
+      "zone_lo": {
+        "raw": 9658,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1760493600000000000,
+    "codes": {
+      "bar_input_digest": "bac3cc7819c99df150b14d4d948ba0faf5773e43a241e247537a950a659b9b10",
+      "bar_input_version": "bar_read_set.v1",
+      "zone_role": "auto"
+    },
+    "ingested_at_ns": 1760493602000000000,
+    "instrument": "KRX:000020",
+    "market": "KR",
+    "occurred_at_ns": 1760493600000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-zones",
+    "values": {
+      "zone_anchor": {
+        "raw": 9760,
+        "scale": 0
+      },
+      "zone_hi": {
+        "raw": 8611,
+        "scale": 0
+      },
+      "zone_lo": {
+        "raw": 8589,
+        "scale": 0
+      }
+    }
+  },
+  {
+    "available_at_ns": 1760493600000000000,
+    "codes": {
+      "bar_input_digest": "5a13c4cefcc4bc235107b9512ca00f695d4f2165aeb7bf98fa5161452286561a",
+      "bar_input_version": "bar_read_set.v1",
+      "zone_role": "auto"
+    },
+    "ingested_at_ns": 1760493602000000000,
+    "instrument": "KRX:000080",
+    "market": "KR",
+    "occurred_at_ns": 1760493600000000000,
+    "provider": "KRX_DAILY",
+    "quality": "HEALTHY",
+    "revision": 0,
+    "route": "kr-zones",
+    "values": {
+      "zone_anchor": {
+        "raw": 40890,
+        "scale": 0
+      },
+      "zone_hi": {
+        "raw": 22246,
+        "scale": 0
+      },
+      "zone_lo": {
+        "raw": 21874,
+        "scale": 0
+      }
+    }
+  }
+]
