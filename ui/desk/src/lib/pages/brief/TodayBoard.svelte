@@ -173,11 +173,14 @@
     }
   }
 
-  /* 좁은 화면 = 한 열 — 두 열 상자를 풀고(contents) 구획마다 정한 순서(boardAreas)로 쌓는다. */
+  /* 좁은 화면 = 한 열 — 두 열 상자를 풀고(contents) 구획마다 정한 순서(boardAreas)로 쌓는다.
+     구획은 전폭으로 늘인다(stretch): 구획(.zone)은 container-type: inline-size 라 내용으로 폭을 잡지 않으므로,
+     넓은 화면용 align-items: start 가 남으면 열 방향 flex 에서 폭이 0 으로 줄어 글이 한 자씩 세로로 선다. */
   @media (max-width: 1100px) {
     .board {
       display: flex;
       flex-direction: column;
+      align-items: stretch;
       gap: 36px;
     }
 
