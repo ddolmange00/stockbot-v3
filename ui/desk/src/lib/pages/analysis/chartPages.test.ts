@@ -145,6 +145,33 @@ describe('분봉 지난 쪽 잇기', () => {
     expect(all.has_older).toBe(true);
   });
 
+  it('주봉 쪽도 같은 방식 — 묶인 세션 수·마지막 거래일이 봉과 함께 붙고 잘린다', () => {
+    const weekly = (ts: number[], paging: { has_older: boolean; older_cursor: number | null; before?: number | null }): ChartData => ({
+      ...page(ts, paging),
+      tf: 'W1',
+      basis: 'DAILY_BARS_ROLLED_UP',
+      timezone: null,
+      sessions: null,
+      row_sources: null,
+      row_volume_basis: null,
+      rollup_rule: 'r',
+      bar_sessions: ts.map((t) => t % 5),
+      bar_last_trade_date: ts.map((t) => `2026-01-${String((t % 28) + 1).padStart(2, '0')}`),
+    });
+    const newer = weekly(range(200, 300), { has_older: true, older_cursor: 200 });
+    const older = weekly(range(120, 200), { has_older: false, older_cursor: null, before: 200 });
+    const all = appendOlder(newer, older) as ChartData;
+    expect(all.row_ts).toEqual(range(120, 300));
+    expect(all.bar_sessions).toEqual(range(120, 300).map((t) => t % 5));
+    expect(all.bar_last_trade_date?.length).toBe(180);
+    expect(all.bar_last_trade_date?.[0]).toBe(older.bar_last_trade_date?.[0]);
+    expect(all.overlays?.ma[0].values).toEqual(range(120, 300).map((t) => t / 10));
+    expect(all.has_older).toBe(false);
+    const cut = sliceOlder(all, 150);
+    expect(cut.bar_sessions).toEqual(range(120, 150).map((t) => t % 5));
+    expect(cut.bar_last_trade_date?.length).toBe(30);
+  });
+
   it('잘라 낸 쪽은 행별 값도 같이 잘린다', () => {
     const p = page(range(100, 200), { has_older: false, older_cursor: null }, [cut(120), cut(180)]);
     const s = sliceOlder(p, 150);

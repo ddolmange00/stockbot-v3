@@ -1,7 +1,9 @@
 /**
- * 분봉 지난 쪽 잇기(순수 함수) — 서버가 쪽마다 준 봉·행별 값을 시간 순서로 이어 붙일 뿐이다. 값·지표·기준을 만들지 않는다:
+ * 차트 지난 쪽 잇기(순수 함수, 분봉·일·주·월봉) — 서버가 쪽마다 준 봉·행별 값을 시간 순서로 이어 붙일 뿐이다. 값·지표·기준을 만들지 않는다:
  * - 쪽은 서버 `before` 커서로 받는다(받은 가장 오래된 봉의 `row_ts` — 그보다 앞선 봉들). 겹친 봉(같은 `row_ts`)은 새 쪽 것을 둔다.
- * - 행마다 붙은 값(봉 · 세션 · 시각 · 원천 · 거래량 기준 · 이동평균 · 볼린저 · RSI · MACD · 전봉 대비)은 그 쪽 서버 값을 그대로 앞에 붙인다.
+ *   일·주·월봉의 쪽은 서버가 한 가격 기준 뷰(전 구간, 마지막 봉 기준)에서 잘라 준 것이다 — 이어 붙이면 한 번에 받은 것과 같다.
+ * - 행마다 붙은 값(봉 · 세션 · 시각 · 원천 · 거래량 기준 · 주·월봉의 묶인 세션 수·마지막 거래일 · 이동평균 · 볼린저 · RSI · MACD · 전봉 대비)은
+ *   그 쪽 서버 값을 그대로 앞에 붙인다.
  *   존·매물대·스윙·구조·패턴처럼 "지금" 한 벌인 겹침은 첫 쪽(가장 새 쪽) 것만 쓴다.
  * - 두 쪽의 가격 기준(서버 `price_basis.code` · `factor_revision`)이 다르면 잇지 않는다(null) — 그사이 계수가 알려진 것이라 지난 쪽을 다시 받는다.
  */
@@ -55,6 +57,8 @@ export function sliceOlder(data: ChartData, ts: number): ChartData {
     sessions: keepRows(data.sessions, n, keep),
     row_sources: keepRows(data.row_sources, n, keep),
     row_volume_basis: keepRows(data.row_volume_basis, n, keep),
+    bar_sessions: keepRows(data.bar_sessions, n, keep),
+    bar_last_trade_date: keepRows(data.bar_last_trade_date, n, keep),
     overlays: data.overlays && mapRows(data.overlays, (values) => keepRows(values, n, keep) ?? nulls(keep.length)),
     cuts: data.cuts && data.cuts.filter((c) => c.row_ts === null || c.row_ts < ts),
     break_marks: data.break_marks && data.break_marks.filter((m) => m.row_ts === null || m.row_ts < ts),
@@ -115,6 +119,8 @@ export function appendOlder(newer: ChartData, older: ChartData): ChartData | nul
     sessions: join(prior.sessions, newer.sessions),
     row_sources: join(prior.row_sources, newer.row_sources),
     row_volume_basis: join(prior.row_volume_basis, newer.row_volume_basis),
+    bar_sessions: join(prior.bar_sessions, newer.bar_sessions),
+    bar_last_trade_date: join(prior.bar_last_trade_date, newer.bar_last_trade_date),
     overlays,
     cuts,
     break_marks: breakMarks,

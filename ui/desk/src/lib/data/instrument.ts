@@ -103,8 +103,8 @@ export function instrumentPath(req: InstrumentRequest): string {
       if (req.tf && req.tf !== 'D1') q.set('tf', req.tf);
       // 분봉 = 수집기 캐시의 장외 세션(프리·애프터·주간거래)까지(서버 `ext=1`). 일·주·월봉은 늘 정규장.
       if (req.tf && isIntradayTf(req.tf) && req.ext) q.set('ext', '1');
-      // 분봉 지난 쪽 한 쪽(서버 `before` = 받은 가장 오래된 봉의 row_ts — 그보다 앞선 봉들).
-      if (req.tf && isIntradayTf(req.tf) && req.before !== undefined) q.set('before', String(req.before));
+      // 지난 쪽 한 쪽(서버 `before` = 받은 가장 오래된 봉의 row_ts — 그보다 앞선 봉들). 분봉·일·주·월봉 모두.
+      if (req.before !== undefined) q.set('before', String(req.before));
       return `/api/v1/instrument/chart?${q}`;
     case 'bot':
       return `/api/v1/runtime/instrument?${q}`;
@@ -1136,7 +1136,10 @@ export interface ChartData {
   timezone: string | null;
   /** 분봉 행마다 세션(DAY·PRE·REGULAR·AFTER) — 옛 서버·일봉은 null. */
   sessions: (string | null)[] | null;
-  /** 분봉 행마다 봉 시작(유닉스 초) — 시간 축(미장 주간거래 봉은 거래일이 다음 날이라 날짜·시각 열만으로는 순서가 안 선다). */
+  /**
+   * 행마다 봉 시작(유닉스 초) — 분봉은 시간 축(미장 주간거래 봉은 거래일이 다음 날이라 날짜·시각 열만으로는 순서가 안 선다),
+   * 일·주·월봉은 쪽 넘기기 자리(기간 봉은 첫 세션의 시작)일 뿐 축은 거래일. 옛 서버의 일봉이면 null.
+   */
   row_ts: number[] | null;
   /** 분봉 행마다 원천(LAKE · LIVE). */
   row_sources: string[] | null;
@@ -1167,9 +1170,9 @@ export interface ChartData {
   cuts_blank_reason: string | null;
   /** 큰 하루 변동 표지(서버) — null = 서버가 밝히지 않음(옛 서버·기준 미확인). */
   break_marks: BreakMark[] | null;
-  /** 분봉 쪽 넘기기 — 이 응답을 끝낸 커서(요청한 `before`, 첫 쪽이면 null). */
+  /** 쪽 넘기기 — 이 응답을 끝낸 커서(요청한 `before`, 첫 쪽이면 null). */
   before: number | null;
-  /** 이 응답의 첫 봉보다 오래된 분봉이 더 있는가 — 일봉·옛 서버면 null(넘기기 없음). */
+  /** 이 응답의 첫 봉보다 오래된 봉이 더 있는가(분봉·일·주·월봉) — 옛 서버면 null(넘기기 없음). */
   has_older: boolean | null;
   /** 지난 쪽을 받을 커서(`before` 로 보낸다) — 더 없으면 null. */
   older_cursor: number | null;

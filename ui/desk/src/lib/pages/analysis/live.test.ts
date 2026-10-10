@@ -6,6 +6,15 @@ import { withLive } from './liveChart';
 import { tvSymbol, tvWidgetUrl } from './TradingViewChart.svelte';
 
 
+describe('일봉의 row_ts 는 쪽 넘기기 자리 — 시간 축이 아니다', () => {
+  it('일·주·월봉은 시간 축 없이(거래일), 분봉은 서버 row_ts 그대로', () => {
+    const daily = chart({ tf: 'D1', basis: 'COMPLETED_DAILY_BAR', row_ts: [1000, 87_400] });
+    expect(withLive(daily, null, [], false).times).toBeNull();
+    expect(withLive(chart({ tf: 'W1', row_ts: [1000, 87_400] }), null, [], false).times).toBeNull();
+    expect(withLive(chart(), null, [], false).times).toEqual([1000, 1060]);
+  });
+});
+
 function chart(over: Partial<ChartData> = {}): ChartData {
   return {
     market: 'KR',

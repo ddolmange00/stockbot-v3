@@ -73,8 +73,8 @@
   const first = $derived(env?.data ?? null);
   const resetKey = $derived(first ? `${first.market}/${first.symbol}/${first.tf}/${chartPrefs.ext ? 'ext' : 'reg'}` : null);
 
-  // ── 분봉 지난 쪽(서버 `before` 커서) — 왼쪽 끝에 닿으면 한 쪽씩 받아 첫 쪽 앞에 잇는다. 첫 쪽이 실시간으로 다시 와도
-  // 받아 둔 지난 쪽은 그대로(첫 쪽 첫 봉보다 앞선 봉만 붙인다 — `chartPages`). 일봉·옛 서버(has_older 없음)는 넘기기 없음.
+  // ── 지난 쪽(서버 `before` 커서, 분봉·일·주·월봉) — 왼쪽 끝에 닿으면 한 쪽씩 받아 첫 쪽 앞에 잇는다. 첫 쪽이 다시 와도
+  // 받아 둔 지난 쪽은 그대로(첫 쪽 첫 봉보다 앞선 봉만 붙인다 — `chartPages`). 옛 서버(has_older 없음)는 넘기기 없음.
   let older = $state.raw<{ key: string; data: ChartData } | null>(null);
   let olderBusy = $state(false);
   let olderError = $state<string | null>(null);
@@ -89,15 +89,20 @@
   $effect(() => {
     if (joinedPages.conflict) {
       older = null;
-      olderError = '가격 기준이 바뀌어 받아 둔 지난 분봉을 버림 — 왼쪽으로 가면 새 기준으로 다시 받음';
+      olderError = `가격 기준이 바뀌어 받아 둔 지난 ${pageUnit(first?.tf)}을 버림 — 왼쪽으로 가면 새 기준으로 다시 받음`;
     }
   });
   const data = $derived(joinedPages.data);
+  /** 넘기는 봉의 이름(안내 글자). */
+  function pageUnit(tf: string | undefined): string {
+    return tf && isIntradayTf(tf) ? '분봉' : (TF_LABEL[tf ?? ''] ?? '봉');
+  }
 
   async function loadOlder() {
     const d = data;
     const key = resetKey;
-    if (!d || !key || olderBusy || !isIntradayTf(d.tf) || d.has_older !== true || d.older_cursor === null) return;
+    if (!d || !key || olderBusy || d.has_older !== true || d.older_cursor === null) return;
+    const unit = pageUnit(d.tf);
     olderBusy = true;
     olderError = null;
     let cursor = d.older_cursor;
@@ -107,15 +112,20 @@
         const outcome = await requestInstrument({ kind: 'chart', market: d.market, symbol: d.symbol, tf: d.tf as ChartTf, ext: chartPrefs.ext, before: cursor });
         if (key !== resetKey) return;
         if (outcome.kind !== 'ready') {
-          olderError = `지난 분봉을 받지 못함 — ${outcome.error.message}`;
+          olderError = `지난 ${unit}을 받지 못함 — ${outcome.error.message}`;
           return;
         }
         const page = (outcome.env as ChartEnvelope).data;
+        // 일봉 색인이 아직 그 달들을 다 읽지 못함(서버 PARTIAL·NOT_READY) — 잇지 않고, 다음에 왼쪽 끝에 닿으면 다시 받는다.
+        if (page.completeness !== 'COMPLETE') {
+          olderError = `지난 ${unit} 색인 준비 중 — ${page.completeness_blank_reason ?? '잠시 뒤 왼쪽 끝에서 다시 받음'}`;
+          return;
+        }
         const held = older && older.key === key ? older.data : null;
         const joined = held ? appendOlder(held, page) : page;
         if (!joined) {
           older = null;
-          olderError = '가격 기준이 바뀌어 받아 둔 지난 분봉을 버림 — 왼쪽으로 가면 새 기준으로 다시 받음';
+          olderError = `가격 기준이 바뀌어 받아 둔 지난 ${unit}을 버림 — 왼쪽으로 가면 새 기준으로 다시 받음`;
           return;
         }
         older = { key, data: joined };
@@ -289,9 +299,9 @@
           data.price_basis?.overlay_from ? `겹침 값은 마지막 단절 뒤(${data.price_basis.overlay_from}부터)만 계산` : null,
           data.forming_last && data.rollup_rule ? `마지막 봉은 기간이 끝나지 않음(${data.bar_sessions?.at(-1) ?? '—'}세션까지)` : null,
           view && view.appended ? `실시간 덧붙임 ${view.appended}봉(수집기 캐시)` : null,
-          // 분봉 넘기기(서버 has_older) — 옛 서버면 줄 없음.
-          intraday && older && older.key === resetKey ? `지난 분봉 이어 받음 — ${data.bars?.[0]?.date ?? '—'}부터` : null,
-          intraday && data.has_older === false ? '저장된 가장 오래된 분봉까지 받음' : intraday && data.has_older ? '왼쪽 끝으로 가면 지난 분봉을 더 받음' : null,
+          // 쪽 넘기기(서버 has_older) — 옛 서버면 줄 없음.
+          older && older.key === resetKey ? `지난 ${pageUnit(data.tf)} 이어 받음 — ${data.bars?.[0]?.date ?? '—'}부터` : null,
+          data.has_older === false ? `저장된 가장 오래된 ${pageUnit(data.tf)}까지 받음` : data.has_older ? `왼쪽 끝으로 가면 지난 ${pageUnit(data.tf)}을 더 받음` : null,
           data.session_rule,
           data.last_trade_date ? `마지막 거래일 ${data.last_trade_date}` : null,
           data.received_at ? `수신 ${kstShort(data.received_at)}` : null,
@@ -352,7 +362,7 @@
       {/if}
       <span class="grow"></span>
       {#if pending}<LoadingNote label={TF_LABEL[tf] ?? null} {since} />{/if}
-      {#if olderBusy}<span class="older">지난 분봉 받는 중</span>{/if}
+      {#if olderBusy}<span class="older">지난 {pageUnit(data.tf)} 받는 중</span>{/if}
       {#if data.market === 'US'}
         <div class="seg" role="group" aria-label="차트 원천">
           <button type="button" class="tb" class:on={!tvMode} aria-pressed={!tvMode} onclick={() => setView('ours')}>우리 차트</button>
@@ -404,7 +414,7 @@
         label="{data.symbol} {TF_LABEL[data.tf] ?? data.tf} {view.bars.length}개"
         {onlevel}
         {onmark}
-        onolder={intraday && data.has_older === true ? loadOlder : undefined}
+        onolder={data.has_older === true ? loadOlder : undefined}
       >
         {#snippet legend(index)}
           {#each legendRows(ov, enabled, index, MA_UNIT[data.tf] ?? '봉') as row (row.key)}

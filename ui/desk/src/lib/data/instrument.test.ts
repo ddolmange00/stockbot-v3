@@ -218,7 +218,22 @@ describe('§19 가드 — 어긋나면 멈춘다', () => {
     env.data.has_older = 'yes';
     expect(() => parseInstrument('chart', env)).toThrow(ContractError);
     expect(instrumentPath({ kind: 'chart', market: 'KR', symbol: '005930', tf: 'M1', before: 1_759_881_600 })).toBe('/api/v1/instrument/chart?market=KR&symbol=005930&tf=M1&before=1759881600');
-    expect(instrumentPath({ kind: 'chart', market: 'KR', symbol: '005930', before: 1_759_881_600 })).toBe('/api/v1/instrument/chart?market=KR&symbol=005930');
+    expect(instrumentPath({ kind: 'chart', market: 'KR', symbol: '005930', before: 1_759_881_600 })).toBe('/api/v1/instrument/chart?market=KR&symbol=005930&before=1759881600');
+    expect(instrumentPath({ kind: 'chart', market: 'KR', symbol: '005930' })).toBe('/api/v1/instrument/chart?market=KR&symbol=005930');
+  });
+
+  it('일·주·월봉도 넘긴다 — 서버 일봉의 row_ts(쪽 자리)·has_older·older_cursor 를 그대로, 주봉 요청 주소에 before', () => {
+    const env = golden({ kind: 'chart', market: 'KR', symbol: '005930' }) as { data: Record<string, unknown> };
+    const out = parseChart(env).data;
+    expect(out.tf).toBe('D1');
+    expect(out.row_ts?.length).toBe(out.bars?.length);
+    expect(out.has_older).toBe(false);
+    expect(out.older_cursor).toBeNull();
+    expect(out.before).toBeNull();
+    env.data.has_older = true;
+    env.data.older_cursor = (env.data.row_ts as number[])[0];
+    expect(parseChart(env).data.older_cursor).toBe((env.data.row_ts as number[])[0]);
+    expect(instrumentPath({ kind: 'chart', market: 'US', symbol: 'AAPL', tf: 'W1', before: 1_400_000_000 })).toBe('/api/v1/instrument/chart?market=US&symbol=AAPL&tf=W1&before=1400000000');
   });
 
   it('봉 열 순서가 바뀌면 계약 불일치(화면이 열을 추측하지 않음)', () => {

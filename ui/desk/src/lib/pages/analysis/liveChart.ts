@@ -7,7 +7,7 @@
  * - 거래량을 공급자가 주지 않은 봉은 거래량 null 그대로(0 으로 바꾸지 않는다 — AGENTS §3).
  * - 거래량 기준은 서버가 행마다 밝힌 코드만 옮긴다. 서버 행에 없는 덧붙임 봉은 null(화면이 원천→기준을 다시 짓지 않는다 — 다음 서버 조회가 채운다).
  */
-import type { Bar, ChartData } from '../../data/instrument';
+import { isIntradayTf, type Bar, type ChartData } from '../../data/instrument';
 import type { LiveBar, LiveMessage } from '../../data/live';
 
 export interface ChartView {
@@ -42,7 +42,8 @@ export function withLive(data: ChartData, live: LiveMessage | null, liveBars: re
   const base: ChartView = {
     bars: bars as Bar[],
     sessions: data.sessions,
-    times: data.row_ts,
+    // 시간 축은 분봉만 — 일·주·월봉의 row_ts 는 쪽 넘기기 자리이고 축은 거래일이다.
+    times: isIntradayTf(data.tf) ? data.row_ts : null,
     bases: serverBases,
     formingLast: data.forming_last,
     appended: 0,
