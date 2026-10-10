@@ -4128,11 +4128,7 @@ fn chart_basis(
             // basis of the minutes") — the `RAW` policy's multiplier is the
             // migrated bar's `1 / baked`, the kernel's own, never a factor
             // made here.
-            if minutes
-                && bar_basis
-                    .iter()
-                    .any(|b| matches!(b, BarBasis::AdjustedThrough(_)))
-            {
+            if minutes && bar_basis.iter().any(|b| b.adjusted_through().is_some()) {
                 let (instrument, rows) = all
                     .last()
                     .and_then(|last| ledger.for_ticker(symbol, last.row.ts_ns))

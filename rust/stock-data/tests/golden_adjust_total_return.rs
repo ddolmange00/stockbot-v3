@@ -230,3 +230,72 @@ fn golden(name: &str, actual: &Value) {
 fn a_yfinance_stretch_on_the_capital_adjusted_basis() {
     golden("adjust_total_return_lane", &summary(&view()));
 }
+
+/// What the golden must say, in words: every bar of the view is the raw series on the
+/// split-adjusted basis (×½ before 2026-04-22) to the migration's rounding — the yfinance
+/// stretch has its dividend factors undone, the seam is the raw move (50.00 / 50.25), and no
+/// dividend is left in the bars.
+#[test]
+fn the_view_is_the_raw_series_on_the_capital_adjusted_basis() {
+    let series = view();
+    assert!(
+        series.dividends_not_undone.is_empty(),
+        "{:?}",
+        series.dividends_not_undone
+    );
+    let raw = raw_series();
+    let scale = 10f64.powi(i32::from(series.scale));
+    for ((date, close), bar) in raw.iter().zip(&series.bars) {
+        let expected = if *date < day(SPLIT) {
+            close / 2.0
+        } else {
+            *close
+        };
+        let got = bar.bar.close().raw() as f64 / scale;
+        assert!(
+            (got / expected - 1.0).abs() < 1e-5,
+            "{date}: view {got} vs raw on the view's basis {expected}"
+        );
+    }
+    let seam = raw
+        .iter()
+        .position(|(date, _)| *date == day(SEAM))
+        .expect("seam");
+    let ratio =
+        series.bars[seam].bar.close().raw() as f64 / series.bars[seam - 1].bar.close().raw() as f64;
+    assert!((ratio - 50.0 / 50.25).abs() < 1e-5, "seam {ratio}");
+}
+
+/// A total-return bar adjusted only through its own date (a stretch received on its last
+/// day) and a dividend on the last day a bar carries: no dividend between, nothing undone,
+/// no failure (the real US lake had both — the first draft panicked on an empty range).
+#[test]
+fn a_bar_adjusted_through_its_own_date_carries_no_dividend() {
+    let mut bars = lane();
+    let last_yf = bars
+        .iter()
+        .rposition(|bar| bar.date < d(SEAM))
+        .expect("a yfinance bar");
+    for bar in &mut bars[..=last_yf] {
+        bar.basis = stock_data::adjust::BarBasis::AdjustedTotalReturnThrough(bar.date);
+    }
+    let sessions: Vec<i32> = bars.iter().map(|bar| bar.date).collect();
+    let at_ns = i64::from(d("2026-10-11")) * DAY_NS;
+    let series = adjust_series(
+        ID,
+        MarketId::Us,
+        &bars,
+        &ledger(),
+        &[],
+        &AsOf {
+            at_ns,
+            market_date: d("2026-10-11"),
+            mode: ReplayMode::IdealPit,
+        },
+        &sessions,
+        &PricePolicy::back_adjusted(),
+        &ResolveConfig::default(),
+    )
+    .expect("view");
+    assert_eq!(series.bars.len(), bars.len());
+}

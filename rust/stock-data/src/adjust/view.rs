@@ -7,6 +7,10 @@
 //! * a **raw** bar (an exchange print: KRX/KIS ingest) is the price as traded;
 //! * a **migrated** bar ([`BarBasis::AdjustedThrough`]) was already adjusted by
 //!   the legacy provider for every action up to its series' last date `M`;
+//! * a **total-return** migrated bar ([`BarBasis::AdjustedTotalReturnThrough`] —
+//!   yfinance `auto_adjust`, [`TOTAL_RETURN_SOURCES`]) carries Yahoo's cash-dividend
+//!   factors through `M` as well; the policy is capital-adjusted only (owner
+//!   2026-10-11), so the view undoes those too ("Total-return history", below);
 //! * an **unknown** bar cannot be placed on any basis and is cut out.
 //!
 //! With `L` the view's last bar date, bar `i` (date `d`) is multiplied by
@@ -44,6 +48,32 @@
 //! [`AdjustedSeries::segments`] turns those
 //! into the segments the edge statistics and RS layers read — a break that a
 //! factor explains is no longer a cut.
+//!
+//! # Total-return history (owner decision 2026-10-11)
+//!
+//! Yahoo's adjusted close multiplies every close before a cash dividend's ex-date by
+//! `1 − D / C`, `C` the raw close of the session before the ex-date (on the basis
+//! the dividend `D` is stated on). A bar of a total-return source is divided by the
+//! factor of every ledger dividend (`dividends::dividend_events`, every row — undoing
+//! removes information, as the capital undo does) whose ex-date lies in `(d, M]`,
+//! on top of the capital undo. Each factor is computed exactly from the lane:
+//!
+//! * the bar before the ex-date is a raw print → `C` = its close (re-based onto the
+//!   ex-date's basis by any capital factor between them), `f = (C − D) / C`;
+//! * it is a total-return bar adjusted through the ex-date → its stored close is
+//!   `raw × capital × f × later`, `later` the factors of the later dividends it
+//!   carries (computed first: latest ex-date first), so
+//!   `f = adj / (adj + D · capital · later)`;
+//! * it is a migrated bar not adjusted through the ex-date → `C = adj / capital`.
+//!
+//! A dividend the lane cannot price — no bar before it, an amount in another
+//! currency or conflicting sources (no amount), a factor that is not positive — is
+//! not undone and is listed ([`AdjustedSeries::dividends_not_undone`]); the bars it
+//! covers stay that dividend's factor too low (a few percent at most for an
+//! ordinary dividend), never cut. Before `price-policy.2026-10-11.7` the factors
+//! stayed in the bars: every dividend between a yfinance bar and the receipt day
+//! showed as a step at the seam to the raw prints (`docs/research/
+//! 2026-10-11-yfinance-seam-audit.md`: median ×1.07 over the dividend payers).
 //!
 //! # Remaining breaks (owner decision 2026-10-10)
 //!
@@ -88,7 +118,8 @@ use stock_domain::canonical::CorporateActionKind;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::{MAX_SCALE, Price};
 
-use crate::adjust::action::{AsOf, RawAction};
+use crate::adjust::action::{AsOf, Cash, RawAction};
+use crate::adjust::dividends;
 use crate::adjust::ratio::Ratio;
 use crate::adjust::resolve::{
     CumClose, RESOLVE_RULE, ResolveConfig, ResolvedAction, previous_session, resolve_actions,
@@ -116,7 +147,17 @@ use crate::error::KernelError;
 /// `DATA_ERROR` one (module doc, "Remaining breaks"). KR unchanged. The edge
 /// statistics' segments and every grade input read on a reached US lane move
 /// with it.
-pub const PRICE_POLICY_RULE: &str = "price-policy.2026-10-10.6";
+///
+/// `2026-10-11.7`: a total-return migrated bar (yfinance `auto_adjust`) has its
+/// cash-dividend factors undone too (module doc, "Total-return history"); every
+/// other bar is unchanged.
+pub const PRICE_POLICY_RULE: &str = "price-policy.2026-10-11.7";
+
+/// Migrated sources whose provider adjusted for cash dividends as well as for
+/// capital actions (total return): the yfinance `auto_adjust` history the legacy US
+/// scan stored (`scripts/ops/migrate_us_ledgers.py`). Every other migrated source
+/// is capital-adjusted ([`BarBasis::AdjustedThrough`]).
+pub const TOTAL_RETURN_SOURCES: &[&str] = &["yfinance_adjusted_history"];
 /// Decimals a view adds to the bars' own scale.
 pub const DEFAULT_EXTRA_SCALE: u8 = 4;
 
@@ -175,8 +216,23 @@ pub enum BarBasis {
     Raw,
     /// Adjusted by its provider for every action with ex-date `≤` this date.
     AdjustedThrough(i32),
+    /// Adjusted by its provider for every action **and every cash dividend** with
+    /// ex-date `≤` this date (total return, [`TOTAL_RETURN_SOURCES`]).
+    AdjustedTotalReturnThrough(i32),
     /// Not known — the bar is cut out.
     Unknown,
+}
+
+impl BarBasis {
+    /// The date its provider adjusted it through (`None` = a raw or unknown bar).
+    pub fn adjusted_through(self) -> Option<i32> {
+        match self {
+            BarBasis::AdjustedThrough(through) | BarBasis::AdjustedTotalReturnThrough(through) => {
+                Some(through)
+            }
+            BarBasis::Raw | BarBasis::Unknown => None,
+        }
+    }
 }
 
 /// One stored bar of one instrument.
@@ -228,6 +284,9 @@ pub fn assign_basis_received(
     sources
         .iter()
         .map(|source| match migrated(source) {
+            Some(true) if TOTAL_RETURN_SOURCES.contains(source) => {
+                BarBasis::AdjustedTotalReturnThrough(through[source])
+            }
             Some(true) => BarBasis::AdjustedThrough(through[source]),
             Some(false) => BarBasis::Raw,
             None => BarBasis::Unknown,
@@ -380,6 +439,10 @@ pub struct AdjustedSeries {
     /// Migrated bars' volumes are assumed to share their prices' basis (the
     /// legacy chart's volume adjustment is not verified).
     pub migrated_volume_unverified: bool,
+    /// Ex-dates of the ledger cash dividends a total-return bar carries that the
+    /// view could not undo (module doc, "Total-return history"), ascending.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dividends_not_undone: Vec<i32>,
     /// Digest of the policy, the rules and every factor the view used — the
     /// lineage a feature or decision built on this series records.
     pub factor_revision: String,
@@ -502,6 +565,7 @@ pub fn adjust_series(
         unplaced: Vec::new(),
         lookahead_risk: false,
         migrated_volume_unverified: false,
+        dividends_not_undone: Vec::new(),
         factor_revision: String::new(),
     };
     let (Some(first), Some(last)) = (bars.first(), bars.last()) else {
@@ -530,7 +594,7 @@ pub fn adjust_series(
     let mut cuts: BTreeMap<usize, CutReason> = BTreeMap::new();
     for (i, stored) in bars.iter().enumerate() {
         match stored.basis {
-            BarBasis::AdjustedThrough(through) => {
+            BarBasis::AdjustedThrough(through) | BarBasis::AdjustedTotalReturnThrough(through) => {
                 series.migrated_volume_unverified = true;
                 if through > last_date {
                     series.lookahead_risk = true;
@@ -550,10 +614,11 @@ pub fn adjust_series(
 
     // Every bar on the view's basis, and the ex-dates where the chain of
     // factors stops being representable (`rebase_all`, below): each is a cut.
+    let (undo, not_undone) = dividend_undo(bars, &rows, market, &ledger, sessions)?;
+    series.dividends_not_undone = not_undone;
     let (rebased, breaks) = rebase_all(
         bars,
-        &series.actions,
-        &ledger,
+        (&series.actions, &ledger, &undo),
         policy.basis,
         last_date,
         scale,
@@ -596,7 +661,10 @@ pub fn adjust_series(
         {
             let on_new_basis = |bar: &SeriesBar| {
                 bar.date >= ex
-                    || matches!(bar.basis, BarBasis::AdjustedThrough(through) if through >= ex)
+                    || bar
+                        .basis
+                        .adjusted_through()
+                        .is_some_and(|through| through >= ex)
             };
             for i in 1..=index_of(ex) {
                 if on_new_basis(&bars[i]) != on_new_basis(&bars[i - 1]) {
@@ -619,8 +687,9 @@ pub fn adjust_series(
     for action in &ledger {
         let undone_by_a_migrated_bar = action.ex_date.is_some_and(|ex| {
             bars.iter().any(|bar| {
-                matches!(bar.basis, BarBasis::AdjustedThrough(through)
-                    if bar.date < ex && ex <= through)
+                bar.basis
+                    .adjusted_through()
+                    .is_some_and(|through| bar.date < ex && ex <= through)
             })
         });
         if undone_by_a_migrated_bar {
@@ -776,6 +845,131 @@ pub fn adjust_series(
     Ok(series)
 }
 
+/// The cash-dividend factors each total-return bar of `bars` carries (module doc,
+/// "Total-return history"): per bar, `Π f` over the ledger dividends with ex-date in
+/// `(date, through]` (one for every other bar), and the ex-dates of the dividends
+/// the lane cannot price.
+fn dividend_undo(
+    bars: &[SeriesBar],
+    rows: &[RawAction],
+    market: MarketId,
+    ledger: &[ResolvedAction],
+    sessions: &[i32],
+) -> Result<(Vec<Ratio>, Vec<i32>), KernelError> {
+    let ones = vec![Ratio::ONE; bars.len()];
+    let horizon = bars
+        .iter()
+        .filter_map(|bar| match bar.basis {
+            BarBasis::AdjustedTotalReturnThrough(through) => Some(through),
+            _ => None,
+        })
+        .max();
+    let (Some(horizon), Some(first)) = (horizon, bars.first()) else {
+        return Ok((ones, Vec::new()));
+    };
+    let open =
+        |date: chrono::NaiveDate| Some(sessions.binary_search(&dividends::day_of(date)).is_ok());
+    let read = dividends::dividend_events(rows, market, &AsOf::LEDGER, &open);
+    let currency = match market {
+        MarketId::Kr => "KRW",
+        MarketId::Us => "USD",
+    };
+    let mut not_undone: Vec<i32> = Vec::new();
+    let mut events: Vec<(i32, &Cash)> = Vec::new();
+    for event in &read.events {
+        let Some(ex) = event.ex_date else { continue };
+        if ex <= first.date || ex > horizon {
+            continue;
+        }
+        match &event.cash {
+            Some(cash) if cash.currency == currency && cash.raw > 0 => events.push((ex, cash)),
+            _ => not_undone.push(ex),
+        }
+    }
+    events.sort_by_key(|(ex, _)| *ex);
+    // Latest ex-date first: a total-return close carries the later factors.
+    let mut factors: BTreeMap<i32, Ratio> = BTreeMap::new();
+    for (ex, cash) in events.iter().rev() {
+        let Some(before) = bars.partition_point(|bar| bar.date < *ex).checked_sub(1) else {
+            not_undone.push(*ex);
+            continue;
+        };
+        let bar = &bars[before];
+        let scale = bar.bar.price_scale().max(cash.scale);
+        let lift = |raw: i128, from: u8| raw.checked_mul(10_i128.pow(u32::from(scale - from)));
+        let (Some(close), Some(amount)) = (
+            lift(i128::from(bar.bar.close().raw()), bar.bar.price_scale()),
+            lift(i128::from(cash.raw), cash.scale),
+        ) else {
+            not_undone.push(*ex);
+            continue;
+        };
+        // f = num / den, every term on one integer scale.
+        let terms = match bar.basis {
+            BarBasis::Raw => product(ledger, bar.date, ex - 1).ok().and_then(|capital| {
+                // C = close × capital: f = (close·c.num − D·c.den) / (close·c.num).
+                let c = close.checked_mul(capital.num())?;
+                Some((c.checked_sub(amount.checked_mul(capital.den())?)?, c))
+            }),
+            BarBasis::AdjustedTotalReturnThrough(through) if through >= *ex => {
+                let later = between(&factors, *ex, through)
+                    .try_fold(Ratio::ONE, |acc, (_, f)| acc.checked_mul(*f));
+                product(ledger, bar.date, through)
+                    .and_then(|capital| capital.checked_mul(later?))
+                    .ok()
+                    .and_then(|k| {
+                        // f = adj / (adj + D·k) = adj·k.den / (adj·k.den + D·k.num).
+                        let a = close.checked_mul(k.den())?;
+                        Some((a, a.checked_add(amount.checked_mul(k.num())?)?))
+                    })
+            }
+            BarBasis::AdjustedThrough(through) | BarBasis::AdjustedTotalReturnThrough(through) => {
+                product(ledger, bar.date, through).ok().and_then(|capital| {
+                    // C = adj / capital: f = (adj·c.den − D·c.num) / (adj·c.den).
+                    let a = close.checked_mul(capital.den())?;
+                    Some((a.checked_sub(amount.checked_mul(capital.num())?)?, a))
+                })
+            }
+            BarBasis::Unknown => None,
+        };
+        match terms.and_then(|(num, den)| Ratio::new(num, den).ok()) {
+            Some(factor) => {
+                factors.insert(*ex, factor);
+            }
+            None => not_undone.push(*ex),
+        }
+    }
+    let mut undo = ones;
+    for (bar, slot) in bars.iter().zip(undo.iter_mut()) {
+        if let BarBasis::AdjustedTotalReturnThrough(through) = bar.basis {
+            for (ex, factor) in between(&factors, bar.date, through) {
+                // A product past the fixed-point range leaves that dividend in the
+                // bar (listed), never fails the view.
+                match slot.checked_mul(*factor) {
+                    Ok(product) => *slot = product,
+                    Err(_) => not_undone.push(*ex),
+                }
+            }
+        }
+    }
+    not_undone.sort_unstable();
+    not_undone.dedup();
+    Ok((undo, not_undone))
+}
+
+/// The entries of `factors` with `after < ex ≤ through` (none when `through ≤ after` — a bar
+/// adjusted only through its own date, a dividend on the last day a bar carries).
+fn between(
+    factors: &BTreeMap<i32, Ratio>,
+    after: i32,
+    through: i32,
+) -> impl Iterator<Item = (&i32, &Ratio)> {
+    (after < through)
+        .then(|| factors.range(after + 1..=through))
+        .into_iter()
+        .flatten()
+}
+
 /// `Π factor` over the actions of `set` with a factor and `after < ex ≤ through`.
 fn product(set: &[ResolvedAction], after: i32, through: i32) -> Result<Ratio, KernelError> {
     let mut acc = Ratio::ONE;
@@ -815,8 +1009,7 @@ fn horizon(breaks: &[i32], day: i32) -> i32 {
 /// (its own price at the view's scale, or its provider's undo) is an error.
 fn rebase_all(
     bars: &[SeriesBar],
-    actions: &[ResolvedAction],
-    ledger: &[ResolvedAction],
+    (actions, ledger, undo): (&[ResolvedAction], &[ResolvedAction], &[Ratio]),
     basis: PriceBasis,
     last_date: i32,
     scale: u8,
@@ -837,6 +1030,10 @@ fn rebase_all(
                 };
                 let baked = match stored.basis {
                     BarBasis::AdjustedThrough(through) => product(ledger, stored.date, through),
+                    BarBasis::AdjustedTotalReturnThrough(through) => {
+                        product(ledger, stored.date, through)
+                            .and_then(|capital| capital.checked_mul(undo[i]))
+                    }
                     BarBasis::Raw | BarBasis::Unknown => Ok(Ratio::ONE),
                 };
                 target
@@ -945,6 +1142,13 @@ fn factor_revision(series: &AdjustedSeries, ledger: &[ResolvedAction]) -> String
             }
         }
     }
+    // Dividends a total-return bar carries that the view could not undo.
+    if !series.dividends_not_undone.is_empty() {
+        line(format!(
+            "dividends_not_undone|{:?}",
+            series.dividends_not_undone
+        ));
+    }
     // Only a view that had to stop a chain carries this line (every other
     // view's revision is what it was before the range guard).
     for cut in &series.cuts {
@@ -1010,7 +1214,7 @@ pub fn explain_breaks(bars: &[SeriesBar], view: &AdjustedSeries) -> BreakReport 
         );
         let kind = |basis: BarBasis| match basis {
             BarBasis::Raw => 0,
-            BarBasis::AdjustedThrough(_) => 1,
+            BarBasis::AdjustedThrough(_) | BarBasis::AdjustedTotalReturnThrough(_) => 1,
             BarBasis::Unknown => 2,
         };
         if kind(bars[i].basis) != kind(bars[i - 1].basis) {

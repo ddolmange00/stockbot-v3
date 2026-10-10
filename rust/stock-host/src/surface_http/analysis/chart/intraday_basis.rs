@@ -197,7 +197,7 @@ impl MinuteBasis {
                 .get(i)
                 .ok_or_else(|| "일봉 뷰에 그 세션 봉이 없음".to_string())?;
             match basis.bar_basis.get(i) {
-                Some(BarBasis::AdjustedThrough(_)) => {
+                Some(BarBasis::AdjustedThrough(_) | BarBasis::AdjustedTotalReturnThrough(_)) => {
                     let undone = raw.and_then(|raw| raw.get(i)).ok_or_else(|| {
                         format!(
                             "이관 일봉 세션의 원가 배수를 만들 수 없음{}",

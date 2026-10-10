@@ -143,7 +143,9 @@ impl BreakPlace {
         match (left, right) {
             (BarBasis::Unknown, _) | (_, BarBasis::Unknown) => BreakPlace::Unknown,
             (BarBasis::Raw, BarBasis::Raw) => BreakPlace::Raw,
-            (BarBasis::AdjustedThrough(_), BarBasis::AdjustedThrough(_)) => BreakPlace::Migrated,
+            (a, b) if a.adjusted_through().is_some() && b.adjusted_through().is_some() => {
+                BreakPlace::Migrated
+            }
             _ => BreakPlace::Seam,
         }
     }
@@ -353,7 +355,7 @@ pub const START_WINDOW_BARS: usize = 5;
 fn basis_code(basis: BarBasis) -> &'static str {
     match basis {
         BarBasis::Raw => "RAW",
-        BarBasis::AdjustedThrough(_) => "MIGRATED",
+        BarBasis::AdjustedThrough(_) | BarBasis::AdjustedTotalReturnThrough(_) => "MIGRATED",
         BarBasis::Unknown => "UNKNOWN",
     }
 }

@@ -30,7 +30,7 @@
     "completeness_blank_reason": null,
     "cuts": [],
     "cuts_blank_reason": null,
-    "factor_revision": "adj1:c412e8533a109aab36647d45b1576959",
+    "factor_revision": "adj1:eb9c2a1376033db59956cb84e7d6de34",
     "id_schemes": [
       "raw"
     ],
@@ -1328,11 +1328,11 @@
           "price_basis": {
             "blank_reason": null,
             "cuts": 0,
-            "factor_revision": "adj1:c412e8533a109aab36647d45b1576959",
+            "factor_revision": "adj1:eb9c2a1376033db59956cb84e7d6de34",
             "factors_applied": 1,
             "lookahead_risk": false,
             "policy": "BACK_ADJUSTED",
-            "rule": "price-policy.2026-10-10.6"
+            "rule": "price-policy.2026-10-11.7"
           },
           "scope": "INSTRUMENT",
           "segments": 1,
@@ -3466,7 +3466,7 @@
       "migrated_volume_unverified": false,
       "overlay_from": null,
       "policy": "BACK_ADJUSTED",
-      "rule": "price-policy.2026-10-10.6",
+      "rule": "price-policy.2026-10-11.7",
       "text": "수정주가 — 지금 아는 기업행위(분할·병합 등) 계수로 마지막 봉 기준에 맞춤 · 거래량은 같은 배수로 나눔"
     },
     "received_at": "2026-04-03T07:05:00.000000Z",
@@ -4650,7 +4650,7 @@
       }
     ],
     "cuts_blank_reason": null,
-    "factor_revision": "adj1:39b4ffeb98c3cc6b53959f8af4885d9a",
+    "factor_revision": "adj1:4601e56dd6eea488828bfb3dba909483",
     "id_schemes": [
       "raw"
     ],
@@ -6239,11 +6239,11 @@
           "price_basis": {
             "blank_reason": null,
             "cuts": 1,
-            "factor_revision": "adj1:39b4ffeb98c3cc6b53959f8af4885d9a",
+            "factor_revision": "adj1:4601e56dd6eea488828bfb3dba909483",
             "factors_applied": 1,
             "lookahead_risk": false,
             "policy": "BACK_ADJUSTED",
-            "rule": "price-policy.2026-10-10.6"
+            "rule": "price-policy.2026-10-11.7"
           },
           "scope": "INSTRUMENT",
           "segments": 2,
@@ -7852,7 +7852,7 @@
       "migrated_volume_unverified": false,
       "overlay_from": "2026-02-18",
       "policy": "BACK_ADJUSTED",
-      "rule": "price-policy.2026-10-10.6",
+      "rule": "price-policy.2026-10-11.7",
       "text": "수정주가 — 지금 아는 기업행위(분할·병합 등) 계수로 마지막 봉 기준에 맞춤 · 거래량은 같은 배수로 나눔"
     },
     "received_at": "2026-04-03T07:05:00.000000Z",
@@ -9051,7 +9051,7 @@
     "completeness_blank_reason": null,
     "cuts": [],
     "cuts_blank_reason": null,
-    "factor_revision": "adj1:c412e8533a109aab36647d45b1576959",
+    "factor_revision": "adj1:eb9c2a1376033db59956cb84e7d6de34",
     "forming_last": false,
     "id_schemes": [
       "raw"
@@ -9493,7 +9493,7 @@
       "migrated_volume_unverified": false,
       "overlay_from": null,
       "policy": "BACK_ADJUSTED",
-      "rule": "price-policy.2026-10-10.6",
+      "rule": "price-policy.2026-10-11.7",
       "text": "수정주가 — 지금 아는 기업행위(분할·병합 등) 계수로 마지막 봉 기준에 맞춤 · 거래량은 같은 배수로 나눔"
     },
     "received_at": "2026-04-03T07:05:00.000000Z",
@@ -9743,7 +9743,7 @@
     "completeness_blank_reason": null,
     "cuts": [],
     "cuts_blank_reason": null,
-    "factor_revision": "adj1:c412e8533a109aab36647d45b1576959",
+    "factor_revision": "adj1:eb9c2a1376033db59956cb84e7d6de34",
     "forming_last": false,
     "id_schemes": [
       "raw"
@@ -11150,7 +11150,7 @@
       "migrated_volume_unverified": false,
       "overlay_from": null,
       "policy": "BACK_ADJUSTED",
-      "rule": "price-policy.2026-10-10.6",
+      "rule": "price-policy.2026-10-11.7",
       "text": "수정주가 — 지금 아는 기업행위(분할·병합 등) 계수로 마지막 봉 기준에 맞춤 · 거래량은 같은 배수로 나눔"
     },
     "received_at": "2026-04-03T07:05:00.000000Z",
