@@ -18,8 +18,8 @@
   import { now } from '../../now.svelte';
   import { EVENT_TYPE_LABEL } from '../../pages/brief/EventLine.svelte';
   import { CAL_INTERP, calendarTitle, earningsEntries, interpValue, kstHm, reactionCell, reactionTable, releaseReactionTable, withUnit } from '../../pages/brief/calendar';
-  import { STEP_LABELS, axisBasisLine, directionLines, factLines, steps } from '../../pages/brief/event';
-  import FactList from '../../pages/brief/FactList.svelte';
+  import { STEP_LABELS, directionLines } from '../../pages/brief/event';
+  import EventDetail from '../../pages/brief/EventDetail.svelte';
   import EconomicReading from '../../pages/brief/EconomicReading.svelte';
   import ValueView from '../../pages/brief/ValueView.svelte';
   import { jsonText } from '../../pages/brief/view';
@@ -29,7 +29,7 @@
   import Skeleton from '../../widgets/state/Skeleton.svelte';
   import Modal from '../Modal.svelte';
   import { tip } from '../tooltip.svelte';
-  import { overlays, type OverlayEntry } from '../overlay.svelte';
+  import type { OverlayEntry } from '../overlay.svelte';
 
   let { entry, source, id }: { entry: OverlayEntry; source: 'events' | 'calendar'; id: string } = $props();
 
@@ -42,10 +42,6 @@
   const cal = $derived<CalendarRow | null>(source === 'calendar' ? (desk.calendar.env?.data.rows.find((r) => r.id === id) ?? null) : null);
   const title = $derived(ev ? (ev.title ?? ev.id) : cal ? calendarTitle(cal) : '이벤트');
 
-  function openSymbol(market: string | null, code: string) {
-    // 드로어를 열면 모달은 닫힌다(overlay.svelte — 드로어가 그 위 층을 대체).
-    if (market) overlays.open('drawer', { type: 'symbol', market, code });
-  }
 
   /** 출처·예측 원천 코드 → 사전 말(모르면 원문), 원 코드는 툴팁. */
   const srcText = (v: unknown) => (typeof v === 'string' ? say('quality', v, v) : jsonText(v));
@@ -147,89 +143,7 @@
 
   <div class="ev">
     {#if ev}
-      {#if ev.classification && (ev.classification.category_label || ev.classification.form_label || ev.classification.risk_level)}
-        <p class="chips">
-          {#each [say('category', ev.classification.category_label, ''), ev.classification.form_label ?? '', say('risk', ev.classification.risk_level, '')] as c, i (i)}
-            {#if c}<span class="chip">{c}</span>{/if}
-          {/each}
-          <span class="dim">분류(해석 아님)</span>
-        </p>
-      {/if}
-
-      <section aria-labelledby="ev-{entry.id}-steps">
-        <h3 id="ev-{entry.id}-steps">해석 — 원문 기반</h3>
-        {#if ev.interpretation === null}
-          <p class="dim">{ev.blank_reason ?? '해석 없음 — 사유 미제공'}</p>
-        {:else}
-          <ol class="steps">
-            {#each steps(ev.interpretation, ev.reaction) as s, i (s.label)}
-              <li>
-                <span class="n mono" aria-hidden="true">{i + 1}</span>
-                <span class="sk">{s.label}</span>
-                {#if s.lines.length}
-                  <span class="v">{#each s.lines as line, j (j)}<span class="line">{line}</span>{/each}</span>
-                {:else}
-                  <span class="v dim">없음</span>
-                {/if}
-              </li>
-            {/each}
-          </ol>
-          {@const why = [
-            ev.interpretation.blank_reason,
-            ev.interpretation.status ? `해석 상태 ${say('status', ev.interpretation.status, ev.interpretation.status)}` : null,
-            ev.interpretation.document_status ? `문서 ${say('document', ev.interpretation.document_status, ev.interpretation.document_status)}` : null,
-          ].filter((x): x is string => !!x)}
-          {#if why.length}
-            <p class="dim why">{why.join(' · ')}</p>
-          {/if}
-          {#if ev.reaction}
-            <!-- 반응 축 값 = 발표 직전 완결 5분봉 대비 변화율(%, §15). 축 근거 원문을 함께 — US2Y 는 수익률 방향 대리값(bp 아님). -->
-            {@const basis = axisBasisLine(ev.reaction.axis_rows)}
-            {#if basis}<p class="dim">반응 축 근거 — {basis}</p>{/if}
-          {/if}
-          {#if ev.interpretation.meaning}
-            {@const m = ev.interpretation.meaning}
-            <p class="dim">의미 출처 — {jsonText(m.basis ?? null)} · 모델 {jsonText(m.model ?? null)}{typeof m.generated_at === 'string' ? ` · ${kstStamp(m.generated_at, now.ms)}` : ''}</p>
-          {/if}
-          <FactList facts={factLines(ev.interpretation.facts)} total={ev.interpretation.facts_total ?? null} />
-        {/if}
-      </section>
-
-      <section aria-labelledby="ev-{entry.id}-sym">
-        <h3 id="ev-{entry.id}-sym">영향 종목 · 반응</h3>
-        {#if ev.symbols.length}
-          <p class="chips">
-            {#each ev.symbols as s, i (i)}
-              <button type="button" class="sym" disabled={!s.market} onclick={() => openSymbol(s.market, s.code)}>{s.name ?? s.code}</button>
-            {/each}
-          </p>
-        {:else}
-          <p class="dim">영향 종목 없음</p>
-        {/if}
-        <!-- 반응의 확인 코드·반응 축·관측 불가 사유는 방향·리스크 칸에 — 여기는 그 밖의 원문 칸(as_of · intraday_status · kr_next_session 등)을
-             구조 렌더러로(원문 JSON 문자열로 찍지 않는다). -->
-        {#if ev.reaction === null}
-          <p class="rx">반응 관측 없음</p>
-        {:else if Object.keys(ev.reaction.rest).length}
-          <div class="rest"><ValueView value={ev.reaction.rest} /></div>
-        {/if}
-      </section>
-
-      {#if ev.provider_text}
-        <details class="raw">
-          <summary>원문 발췌 · 발행처 요약</summary>
-          <p class="raw-body">{ev.provider_text}</p>
-        </details>
-      {/if}
-
-      {#if ev.ai_note?.text || ev.ai_note?.kr_impact}
-        <section aria-labelledby="ev-{entry.id}-ai">
-          <h3 id="ev-{entry.id}-ai">AI 메모 · 제목 기반</h3>
-          {#if ev.ai_note.text}<p class="ai">{ev.ai_note.text}</p>{/if}
-          {#if ev.ai_note.kr_impact}<p class="ai">국장 영향 — {ev.ai_note.kr_impact}</p>{/if}
-          <p class="dim">{ev.ai_note.model ?? '모델 미상'}{ev.ai_note.generated_at ? ` · ${kstStamp(ev.ai_note.generated_at, now.ms)}` : ''}</p>
-        </section>
-      {/if}
+      <EventDetail {ev} uid={entry.id} />
     {:else if cal}
       {@const what = term('macroIndicator', cal.code)}
       {#if what?.known}<p class="what">{what.text}</p>{/if}
@@ -395,73 +309,16 @@
     color: var(--ink3);
   }
 
-  .chips {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px;
-  }
 
-  .steps {
-    display: grid;
-    border-top: 1px solid var(--line);
-  }
 
-  .steps li {
-    display: grid;
-    grid-template-columns: 20px 88px minmax(0, 1fr);
-    align-items: start;
-    gap: 8px;
-    padding: 9px 0;
-    border-bottom: 1px solid var(--line);
-    font-size: var(--fs-14);
-  }
 
-  .n {
-    font-size: var(--fs-12);
-    color: var(--accent);
-    line-height: 1.6;
-  }
 
-  .sk {
-    font-size: var(--fs-13);
-    color: var(--ink2);
-    line-height: 1.6;
-  }
 
-  .v {
-    color: var(--ink);
-    line-height: 1.6;
-    overflow-wrap: anywhere;
-  }
 
-  .v .line {
-    display: block;
-  }
 
-  .why {
-    margin-top: 6px;
-  }
 
-  .sym {
-    height: 24px;
-    padding: 0 8px;
-    font-size: var(--fs-13);
-    border: 1px solid var(--line2);
-    border-radius: var(--r-chip);
-    color: var(--ink);
-  }
 
-  .sym:hover:not(:disabled) {
-    background: var(--s2);
-  }
 
-  .rx {
-    margin-top: 6px;
-    font: 400 var(--fs-12) / 1.5 var(--f-mono);
-    color: var(--ink2);
-    overflow-wrap: anywhere;
-  }
 
   .rest {
     margin-top: 6px;
@@ -529,24 +386,8 @@
     color: var(--ink3);
   }
 
-  .raw {
-    border: 1px solid var(--line);
-    border-radius: var(--r-panel);
-  }
 
-  .raw summary {
-    padding: 8px 12px;
-    font-size: var(--fs-13);
-    color: var(--ink2);
-    cursor: pointer;
-  }
 
-  .raw-body {
-    padding: 0 12px 12px;
-    font-size: var(--fs-14);
-    line-height: 1.6;
-    color: var(--ink);
-  }
 
   .ai {
     font-size: var(--fs-14);

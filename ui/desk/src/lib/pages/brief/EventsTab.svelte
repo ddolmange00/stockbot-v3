@@ -9,7 +9,7 @@
    * 표지를 만들지 않음). 제목 기반 AI 메모는 4단 해석 밖에 따로("AI 메모 · 제목 기반").
    */
   import { demandTopics, desk } from '../../data/client.svelte';
-  import { EVENT_TYPES, type EventType, type Row } from '../../data/briefing';
+  import { EVENT_TYPES, type EventRow, type EventType, type Row } from '../../data/briefing';
   import { currentError } from '../../data/protocol';
   import { now } from '../../now.svelte';
   import type { BriefMarket } from '../../router.svelte';
@@ -18,7 +18,13 @@
   import Blank from '../../widgets/state/Blank.svelte';
   import Skeleton from '../../widgets/state/Skeleton.svelte';
   import ToggleChip from '../../widgets/ToggleChip.svelte';
-  import EventLine, { EVENT_TYPE_LABEL } from './EventLine.svelte';
+  import Segmented from '../../widgets/Segmented.svelte';
+  import Mark from '../../widgets/state/Mark.svelte';
+  import { overlays } from '../../shell/overlay.svelte';
+  import EventDetail from './EventDetail.svelte';
+  import EventTable from './EventTable.svelte';
+  import { oneLine } from './event';
+  import { EVENT_TYPE_LABEL } from './EventLine.svelte';
   import Region from './Region.svelte';
   import TopicBody from './TopicBody.svelte';
   import RowDefects from './RowDefects.svelte';
@@ -26,7 +32,8 @@
 
   let { market }: { market: BriefMarket } = $props();
 
-  let shown = $state<Record<EventType, boolean>>({ DISCLOSURE: true, NEWS: true, FIGURE: true, OWNERSHIP: true });
+  // 유형 = 하나 고르기(2026-10-11 D3 — 칩 넷 대신 구간 단추), 중요도 = 드롭다운(R10).
+  let typeSel = $state<'ALL' | EventType>('ALL');
   let importance = $state<string | null>(null);
 
   // 시장을 바꾸면 중요도 선택을 비운다 — 다른 시장에 그 중요도 값이 없어 피드가 소리 없이 비는 일을 막는다.
@@ -50,7 +57,37 @@
   const watchRows = $derived(watchOnly ? (desk.watchlist.env?.data.rows ?? null) : null);
   const watchKeys = $derived(new Set((watchRows ?? []).filter((r) => r.active !== false && r.market && r.symbol).map((r) => `${r.market}:${r.symbol}`)));
   const watched = (e: (typeof items)[number]) => e.symbols.some((s) => watchKeys.has(`${s.market ?? e.market}:${s.code}`));
-  const feed = $derived(items.filter((e) => shown[e.type] && (importance === null || e.importance === importance) && (!watchOnly || watched(e))));
+  const feed = $derived(items.filter((e) => (typeSel === 'ALL' || e.type === typeSel) && (importance === null || e.importance === importance) && (!watchOnly || watched(e))));
+
+  // 원문 기반 해석이 없는 행 — 사유를 행마다 쓰지 않고 머리에서 한 번 센다(사유 원문의 첫 마디별 건수는 툴팁).
+  const missing = $derived.by(() => {
+    const counts = new Map<string, number>();
+    let n = 0;
+    for (const e of feed) {
+      if (oneLine(e.interpretation, e.reaction) !== null) continue;
+      n += 1;
+      const r = (e.interpretation?.blank_reason ?? e.blank_reason ?? '사유 미제공').split(' — ')[0];
+      counts.set(r, (counts.get(r) ?? 0) + 1);
+    }
+    const ranked = [...counts].sort((a, b) => b[1] - a[1]);
+    return n === 0 ? null : { n, top: ranked[0][0], tip: ranked.map(([r, c]) => `${r} ${c}건`).join(String.fromCharCode(10)) };
+  });
+
+  // 넓은 화면(≥1280px) = 목록 오른쪽에 고른 사건 상세(처음엔 첫 행), 좁은 화면 = 행을 누르면 P-06.
+  let wide = $state(false);
+  $effect(() => {
+    const mq = window.matchMedia('(min-width: 1280px)');
+    const set = () => (wide = mq.matches);
+    set();
+    mq.addEventListener('change', set);
+    return () => mq.removeEventListener('change', set);
+  });
+  let selectedId = $state<string | null>(null);
+  const selected = $derived(feed.find((e) => e.id === selectedId) ?? feed[0] ?? null);
+  function pick(e: EventRow) {
+    if (wide) selectedId = e.id;
+    else overlays.open('modal', { type: 'event', source: 'events', id: e.id });
+  }
   /** 막대 끝 = 원천 구획 상태(§15 state — 공시·뉴스·인물·지분·미장) + 보이는 건수(+ 시장 미상), 원천 절이 없으면 봉투 생성 시각. */
   const line = $derived.by(() => {
     const env = topic.env;
@@ -68,23 +105,19 @@
 <div class="events">
   <!-- 막대의 줄바꿈은 데이터와 무관하다: 중요도 칩 묶음은 고정 기준 폭(넘치면 가로로 밀림), 원천 줄은 기준 폭 0(CLS 0). -->
   <div class="bar">
-    <div class="grp" role="group" aria-label="유형 필터">
-      <span class="k">유형</span>
-      {#each EVENT_TYPES as t (t)}
-        <ToggleChip label={EVENT_TYPE_LABEL[t]} pressed={shown[t]} ontoggle={() => (shown[t] = !shown[t])} />
-      {/each}
-    </div>
-    <div class="grp levels" role="group" aria-label="중요도 필터">
+    <Segmented
+      label="유형"
+      options={[{ id: 'ALL', label: '전체' }, ...EVENT_TYPES.map((t) => ({ id: t, label: EVENT_TYPE_LABEL[t] }))]}
+      value={typeSel}
+      onchange={(v: string) => (typeSel = v === 'ALL' ? 'ALL' : (v as EventType))}
+    />
+    <label class="grp">
       <span class="k">중요도</span>
-      {#if topic.env === null}
-        <ToggleChip label="중요도" pending />
-      {:else}
-        <ToggleChip label="전체" pressed={importance === null} ontoggle={() => (importance = null)} />
-        {#each levels as lv (lv)}
-          <ToggleChip label={say('importance', lv, lv)} pressed={importance === lv} ontoggle={() => (importance = importance === lv ? null : lv)} />
-        {/each}
-      {/if}
-    </div>
+      <select class="sel" value={importance ?? ''} disabled={topic.env === null} onchange={(ev) => (importance = ev.currentTarget.value || null)}>
+        <option value="">전체</option>
+        {#each levels as lv (lv)}<option value={lv}>{say('importance', lv, lv)}</option>{/each}
+      </select>
+    </label>
     <ToggleChip label="관심종목만" pressed={watchOnly} ontoggle={() => (watchOnly = !watchOnly)} />
     {#if watchOnly && watchRows === null}<span class="meta tone-muted">관심종목 {desk.watchlist.env ? `— ${desk.watchlist.env.data.state.blank_reason ?? '구획 없음'}` : '받는 중'}</span>{/if}
     <span class="meta tone-{line?.tone ?? 'muted'}" use:tip={line?.tip ?? null}>{line?.text ?? ''}</span>
@@ -121,7 +154,7 @@
 
   <section aria-labelledby="ev-feed">
     <h2 id="ev-feed" class="visually-hidden">이벤트 피드</h2>
-    <Region minHeight="calc(var(--feed-row-h) * {FEED_ROWS})">
+    <Region minHeight="calc(36px * {FEED_ROWS})">
       <TopicBody state={topic} topic="eventRadar">
         {#snippet skeleton()}<SkFeed rows={FEED_ROWS} />{/snippet}
         {#snippet children(env)}
@@ -132,20 +165,20 @@
               <p class="none">사건 0건 — 받은 {env.data.items.length}건 중 시장·유형·중요도 필터가 맞는 사건 없음</p>
             {/if}
           {:else}
-            <ul class="feed">
-              {#each feed as e, i (i)}
-                <li>
-                  <EventLine event={e} />
-                  {#if e.ai_note?.text || e.ai_note?.kr_impact}
-                    <p class="note">
-                      <span class="ai">AI 메모 · 제목 기반</span>{e.ai_note.text ?? ''}{#if e.ai_note.kr_impact}<span class="impact"
-                          >국장 영향 — {e.ai_note.kr_impact}</span
-                        >{/if}
-                    </p>
+            {#if missing}
+              <p class="miss"><Mark tone="muted" label="원문 기반 해석 없음" reason={missing.tip} text="원문 기반 해석 없음 {missing.n}/{feed.length} · {missing.top}" /></p>
+            {/if}
+            <div class="split" class:wide>
+              <div class="list"><EventTable rows={feed} selected={wide ? (selected?.id ?? null) : null} onpick={pick} /></div>
+              {#if wide}
+                <aside class="pane" aria-label="고른 사건 상세">
+                  {#if selected}
+                    <h3 class="pt">{selected.title ?? selected.id}</h3>
+                    <EventDetail ev={selected} uid="pane" />
                   {/if}
-                </li>
-              {/each}
-            </ul>
+                </aside>
+              {/if}
+            </div>
           {/if}
           <RowDefects defects={env.data.row_defects} cuts={env.data.list_cuts} />
         {/snippet}
@@ -250,6 +283,61 @@
     background: var(--crit);
   }
 
+  /* 목록 | 고른 사건 상세(넓은 화면, D3). 상세 칸은 머리 밑에 붙어 따라오고 길면 제 안에서 내린다. */
+  .split {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 24px;
+    align-items: start;
+  }
+
+  .split.wide {
+    grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+  }
+
+  .list {
+    display: grid;
+    min-width: 0;
+  }
+
+  .pane {
+    position: sticky;
+    top: calc(var(--masthead-h) + 12px);
+    max-height: calc(100dvh - var(--masthead-h) - 24px);
+    overflow-y: auto;
+    display: grid;
+    align-content: start;
+    gap: 10px;
+    min-width: 0;
+    padding-left: 20px;
+    border-left: 1px solid var(--line);
+  }
+
+  .pt {
+    font-size: var(--fs-16);
+    font-weight: 600;
+    color: var(--ink);
+    overflow-wrap: anywhere;
+  }
+
+  .miss {
+    display: flex;
+    align-items: center;
+    margin-bottom: 6px;
+    font-size: var(--fs-13);
+    color: var(--ink3);
+  }
+
+  .sel {
+    height: 30px;
+    padding: 0 8px;
+    border: 1px solid var(--line2);
+    border-radius: var(--r-chip);
+    background: var(--s1);
+    color: var(--ink);
+    font-size: var(--fs-13);
+  }
+
   .own {
     display: flex;
     align-items: center;
@@ -264,13 +352,7 @@
     color: var(--ink);
   }
 
-  .feed {
-    display: grid;
-  }
 
-  .feed li + li {
-    border-top: 1px solid var(--line);
-  }
 
   .note {
     display: flex;

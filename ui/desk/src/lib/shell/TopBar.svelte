@@ -147,7 +147,7 @@
       {:else if data.mode === null}
         <!-- 모드를 모르면 빈 상자 대신 러너 상태(서버 runner.alive) + 주문 능력 — 2026-10-11 D5. 모드 미상 사유는 툴팁. -->
         <span class="ring" aria-hidden="true"></span>
-        <span class="m none">러너 {data.runner?.alive === true ? '가동' : data.runner?.alive === false ? '정지' : '모름'}</span>
+        <span class="m none">러너 {data.runner?.alive === true ? '가동' : data.runner?.alive === false || data.runner?.lifecycle_state === 'STOPPED' ? '정지' : '모름'}</span>
         <span class="oc">· {data.order_capability === 'DISABLED' ? '주문 없음' : say('capability', data.order_capability, '주문 능력 미상')}</span>
       {:else}
         <span class="pulse" aria-hidden="true"></span>
