@@ -8,6 +8,7 @@
   import { scopeOf, type CommandKind, type ScopeKey } from '../data/commands';
   import { COMMAND_EFFECT, say } from '../glossary';
   import LoadingNote from '../widgets/state/LoadingNote.svelte';
+  import Mark from '../widgets/state/Mark.svelte';
   import Skeleton from '../widgets/state/Skeleton.svelte';
   import { overlays } from './overlay.svelte';
 
@@ -49,6 +50,18 @@
     return whys.length > 1 && whys[0] !== null && whys.every((w) => w === whys[0]) ? whys[0] : null;
   });
 
+  // 서버 주의 문장(notice)이 단추마다 같으면 한 번만(2026-10-11 D1 — 단추 밑 5줄 반복 제거).
+  const sharedNotice = $derived.by((): string | null => {
+    const ns = items.filter((i) => i.allowed).map((i) => i.notice);
+    return ns.length > 1 && ns[0] !== null && ns.every((n) => n === ns[0]) ? ns[0] : null;
+  });
+
+  /** 서버 문장의 첫 마디(" — " 앞) — 단추 밑에는 이것만, 전문은 빈 원을 올리면(Mark). 글을 새로 짓지 않는다. */
+  function head(text: string): string {
+    const i = text.indexOf(' — ');
+    return i > 0 ? text.slice(0, i) : text;
+  }
+
   function open(item: Item, event: MouseEvent): void {
     if (!item.allowed) return;
     overlays.open('modal', { type: 'command', kind: item.kind as CommandKind, scope }, { returnFocus: event.currentTarget as HTMLElement });
@@ -68,7 +81,8 @@
     </div>
   {/if}
   {#if offReason}<p class="note">{offReason}</p>{/if}
-  {#if shared && shared !== offReason}<p class="note">{shared}</p>{/if}
+  {#if shared && shared !== offReason}<p class="note"><Mark tone="muted" reason={shared} text={head(shared)} /></p>{/if}
+  {#if sharedNotice}<p class="note"><Mark tone="warn" reason={sharedNotice} text={head(sharedNotice)} /></p>{/if}
   {#if items.length}
     <ul class="cmds">
       {#each items as item (item.key)}
@@ -77,7 +91,7 @@
             {say('humanCommand', item.kind)}
           </button>
           <span class="effect">{COMMAND_EFFECT[item.kind] ?? ''}</span>
-          {#if item.why && item.why !== shared}<span class="why">{item.why}</span>{:else if item.allowed && item.notice}<span class="notice">{item.notice}</span>{/if}
+          {#if item.why && item.why !== shared}<span class="why"><Mark tone="muted" label={say('humanCommand', item.kind)} reason={item.why} text={head(item.why)} /></span>{:else if item.allowed && item.notice && item.notice !== sharedNotice}<span class="notice"><Mark tone="warn" label={say('humanCommand', item.kind)} reason={item.notice} text={head(item.notice)} /></span>{/if}
         </li>
       {/each}
     </ul>

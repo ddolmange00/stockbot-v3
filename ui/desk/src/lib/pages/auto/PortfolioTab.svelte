@@ -16,7 +16,8 @@
   import { tip } from '../../shell/tooltip.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import Sparkline from '../../widgets/Sparkline.svelte';
-  import ContractGap from '../../widgets/state/ContractGap.svelte';
+  import Absent from '../../widgets/state/Absent.svelte';
+  import GapFold from '../../widgets/state/GapFold.svelte';
   import ErrorState from '../../widgets/state/ErrorState.svelte';
   import Term from '../../widgets/Term.svelte';
   import RowDefects from '../brief/RowDefects.svelte';
@@ -27,7 +28,7 @@
   import RiskBudgetBar from './RiskBudgetBar.svelte';
   import ShadowBook from './ShadowBook.svelte';
   import { bpText, rText } from '../../data/valuation';
-  import { MARKET_WORD, controlLine, decimalDirection, decimalText, markCell, moneyText, sourceLine } from './view';
+  import { MARKET_WORD, absentShort, controlLine, decimalDirection, decimalText, markCell, moneyText, sourceLine } from './view';
 
   $effect(() => demandTopics('auto-portfolio', ['runtimeAccountKr', 'runtimeAccountUs', 'runtimeSystem']));
 
@@ -65,6 +66,11 @@
   });
 
   const d = $derived(env !== null && env.data.market === market ? env.data : null);
+  // 고른 시장의 러너 원천이 준비되지 않았으면 구획은 짧은 말만 — 사유 전문은 맨 위 한 줄(2026-10-11 D1).
+  const selShort = $derived.by(() => {
+    const src = (market === 'KR' ? desk.runtimeAccountKr : desk.runtimeAccountUs).env?.data.runtime_source ?? null;
+    return src ? absentShort(src) : null;
+  });
   const packages = $derived(desk.runtimeSystem.env?.data.packages ?? null);
 
   function openPosition(id: string, event: Event) {
@@ -145,15 +151,15 @@
                   {/if}
                 </dl>
               {:else}
-                <p class="blank">Shadow 계좌 없음 — {acc.data.account_blank_reason ?? '사유 미제공'}</p>
+                <Absent what="Shadow 계좌" reason={[acc.data.account_blank_reason, `원천 ${src.text}`].filter(Boolean).join(' · ')} short={absentShort(acc.data.runtime_source)} />
               {/if}
-              <span class="src tone-{src.tone}" use:tip={src.tip}>{src.text}</span>
+              {#if acc.data.account || !absentShort(acc.data.runtime_source)}<span class="src tone-{src.tone}" use:tip={src.tip}>{src.text}</span>{/if}
             </div>
           {/snippet}
         </TopicBody>
       {/each}
       {#if d}
-        {#each gapsIn(d.gaps, 'P1') as g (g.field)}<ContractGap field={gapLabel(g.field)} reason={g.reason} compact />{/each}
+        <GapFold gaps={gapsIn(d.gaps, 'P1')} label={gapLabel} />
       {/if}
     </div>
   </Section>
@@ -202,9 +208,9 @@
               </div>
             {/if}
           {:else}
-            <p class="blank">{d.account_blank_reason ?? '사유 미제공'}</p>
+            <Absent what="세션 장부" reason={d.account_blank_reason} short={selShort} />
           {/if}
-          <div class="gaps">{#each gapsIn(d.gaps, 'P2') as g (g.field)}<ContractGap field={gapLabel(g.field)} reason={g.reason} compact />{/each}</div>
+          <div class="gaps"><GapFold gaps={gapsIn(d.gaps, 'P2')} label={gapLabel} /></div>
         </Section>
       </div>
 
@@ -237,11 +243,11 @@
               {/each}
             </ul>
           {:else}
-            <p class="blank">{d.account_blank_reason ?? '사유 미제공'}</p>
+            <Absent what="배분" reason={d.account_blank_reason} short={selShort} />
           {/if}
           <h3>리스크 예산(동결 1R)</h3>
           <RiskBudgetBar budget={d.risk_budget} by blank={d.account_blank_reason ?? d.blank_reason} />
-          <div class="gaps">{#each gapsIn(d.gaps, 'P3') as g (g.field)}<ContractGap field={gapLabel(g.field)} reason={g.reason} compact />{/each}</div>
+          <div class="gaps"><GapFold gaps={gapsIn(d.gaps, 'P3')} label={gapLabel} /></div>
         </Section>
       </div>
 
@@ -249,7 +255,7 @@
       <div class="p4">
         <Section id="pf-p4" title="보유 목록" meta={d.holdings ? { tone: 'muted', text: `보유 ${d.holdings.length}` } : null}>
           {#if d.holdings === null}
-            <p class="blank">{d.account_blank_reason ?? '사유 미제공'}</p>
+            <Absent what="보유" reason={d.account_blank_reason} short={selShort} />
           {:else if d.holdings.length === 0}
             <p class="blank">열린 포지션 없음</p>
           {:else}
@@ -277,7 +283,7 @@
               </table>
             </div>
           {/if}
-          <div class="gaps">{#each gapsIn(d.gaps, 'P4') as g (g.field)}<ContractGap field={gapLabel(g.field)} reason={g.reason} compact />{/each}</div>
+          <div class="gaps"><GapFold gaps={gapsIn(d.gaps, 'P4')} label={gapLabel} /></div>
         </Section>
       </div>
 
@@ -311,9 +317,9 @@
               <div><dt>수수료(누적 · 보유분)</dt><dd class="tnum">{decimalText(at.accrued_fee)} · {decimalText(at.open_fee_basis)}</dd></div>
             </dl>
           {:else}
-            <p class="blank">{d.account_blank_reason ?? '사유 미제공'}</p>
+            <Absent what="성과 귀속" reason={d.account_blank_reason} short={selShort} />
           {/if}
-          <div class="gaps">{#each gapsIn(d.gaps, 'P6') as g (g.field)}<ContractGap field={gapLabel(g.field)} reason={g.reason} compact />{/each}</div>
+          <div class="gaps"><GapFold gaps={gapsIn(d.gaps, 'P6')} label={gapLabel} /></div>
         </Section>
       </div>
 
@@ -334,7 +340,7 @@
           {:else}
             <p class="blank">전략 패키지 — 러너 시스템 주제를 받는 중</p>
           {/if}
-          <div class="gaps">{#each gapsIn(d.gaps, 'P5') as g (g.field)}<ContractGap field={gapLabel(g.field)} reason={g.reason} compact />{/each}</div>
+          <div class="gaps"><GapFold gaps={gapsIn(d.gaps, 'P5')} label={gapLabel} /></div>
         </Section>
       </div>
 

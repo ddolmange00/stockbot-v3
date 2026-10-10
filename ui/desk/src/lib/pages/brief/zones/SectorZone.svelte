@@ -13,6 +13,8 @@
   import type { BriefMarket } from '../../../router.svelte';
   import { overlays } from '../../../shell/overlay.svelte';
   import { tip } from '../../../shell/tooltip.svelte';
+  import Absent from '../../../widgets/state/Absent.svelte';
+  import { say } from '../../../glossary';
   import SkBars from '../../../widgets/skeleton/SkBars.svelte';
   import Blank from '../../../widgets/state/Blank.svelte';
   import { SECTOR_SHAPE, ZONES, sectorGroups, zoneMeta, type ZoneId } from '../board';
@@ -40,7 +42,7 @@
   }
 
   const meta = $derived(
-    data === null ? zoneMeta(ZONES[ID]) : market === 'US' ? usLine(data, now.ms) : stateLine(data.kr_rs.state, now.ms),
+    data === null ? zoneMeta(ZONES[ID]) : market === 'US' ? usLine(data, now.ms) : stateLine(data.kr_rs.state, now.ms, false),
   );
 
   interface Bar {
@@ -102,19 +104,21 @@
               top(krBars(sectors ?? [])),
               d.kr_rs.state.blank_reason ?? d.kr_rs.blank_reason,
               market === 'all' ? TOP : SECTOR_SHAPE.KR,
+              say('status', d.kr_rs.state.health ?? d.kr_rs.state.status, '비어 있음'),
             )}
           {/if}
           {#if market !== 'KR'}
             {@const live = d.us_sectors.live}
             {@const daily = d.us_sectors.daily}
             {#if live.rows && live.rows.length > 0}
-              {@render group(`미장 · 섹터 ETF ${market === 'all' ? `상위 ${Math.min(TOP, live.rows.length)} / ${live.rows.length}` : live.rows.length} · 실시간`, top(usBars(live.rows)), null, market === 'all' ? TOP : SECTOR_SHAPE.US)}
+              {@render group(`미장 · 섹터 ETF ${market === 'all' ? `상위 ${Math.min(TOP, live.rows.length)} / ${live.rows.length}` : live.rows.length} · 실시간`, top(usBars(live.rows)), null, market === 'all' ? TOP : SECTOR_SHAPE.US, null)}
             {:else}
               {@render group(
                 `미장 · 섹터 ETF ${daily.rows === null ? '—' : daily.rows.length} · 일간${daily.kst_date ? ` ${daily.kst_date}` : ''} (실시간 없음 — ${live.blank_reason ?? '사유 미제공'})`,
                 top(usBars(daily.rows ?? [])),
                 daily.blank_reason,
                 market === 'all' ? TOP : SECTOR_SHAPE.US,
+                null,
               )}
             {/if}
           {/if}
@@ -128,13 +132,14 @@
   </TopicBody>
 </Zone>
 
-{#snippet group(label: string, bars: Bar[], blank: string | null, rows: number)}
+{#snippet group(label: string, bars: Bar[], blank: string | null, rows: number, short: string | null)}
   {@const max = scale(bars)}
-  <!-- 목록 칸 높이 = 골격(생산 모양 행 수)의 높이 — 받은 행이 적거나 공백 사유여도 칸이 줄지 않는다(CLS 0). -->
+  <!-- 목록 칸 높이 = 골격(생산 모양 행 수)의 높이 — 받은 행이 적어도 칸이 줄지 않는다(CLS 0). 행이 하나도 없으면 한 줄만
+       (2026-10-11 D1 — 빈 막대 25개 자리 ≈ 450px 를 비워 두지 않는다. 보드는 주제가 다 온 뒤 통째로 바뀌므로 이동으로 세지 않는다). -->
   <div class="group" style:--shape-rows={rows}>
     <p class="gl">{label}</p>
     {#if bars.length === 0}
-      <div class="shape"><Blank reason={blank} compact /></div>
+      {#if short}<Absent what={label} reason={blank} {short} />{:else}<Blank reason={blank} compact />{/if}
     {:else}
       <ul class="shape">
         {#each bars as b, i (i)}

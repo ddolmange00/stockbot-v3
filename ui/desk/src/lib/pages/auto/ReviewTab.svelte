@@ -16,7 +16,9 @@
   import { now } from '../../now.svelte';
   import { tip } from '../../shell/tooltip.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
+  import Absent from '../../widgets/state/Absent.svelte';
   import ContractGap from '../../widgets/state/ContractGap.svelte';
+  import GapFold from '../../widgets/state/GapFold.svelte';
   import ErrorState from '../../widgets/state/ErrorState.svelte';
   import Segmented from '../../widgets/Segmented.svelte';
   import Term from '../../widgets/Term.svelte';
@@ -25,7 +27,7 @@
   import EntryArms from './EntryArms.svelte';
   import { gapLabel, gapsIn, shareText } from './ledger';
   import Section from './Section.svelte';
-  import { decimalDirection, decimalText, moneyText } from './view';
+  import { absentShort, decimalDirection, decimalText, moneyText } from './view';
 
   $effect(() => demandTopics('auto-review', ['runtimeAccountKr', 'runtimeAccountUs']));
 
@@ -75,6 +77,12 @@
 
   const a = $derived(attr !== null && attr.data.market === scope && attr.data.period.code === period ? attr.data : null);
   const d = $derived(scope !== 'ALL' && rev !== null && rev.data.market === scope ? rev.data : null);
+  // 고른 시장의 러너 원천이 준비되지 않았으면 검증 기록 칸은 짧은 말만 — 사유 전문은 맨 위 한 줄(2026-10-11 D1).
+  const absentLine = $derived.by(() => {
+    if (scope === 'ALL') return null;
+    const src = (scope === 'KR' ? desk.runtimeAccountKr : desk.runtimeAccountUs).env?.data.runtime_source ?? null;
+    return src ? absentShort(src) : null;
+  });
   const total = $derived(a?.totals.find((g) => g.key === `${scope}||`) ?? null);
   const rows = $derived(a ? (scope === 'ALL' ? (a.combined ?? []) : a.groups) : []);
   const selected = $derived(rows.find((g) => g.key === picked) ?? rows.find((g) => g.performance.closed > 0) ?? rows[0] ?? null);
@@ -247,7 +255,7 @@
       <Section id="rv-rec" title="검증 기록">
         <h3>세 갈래 모의 체결 <span class="dim">— execd 결과 · 대표값 = 현실</span></h3>
         {#if d.shadow_results === null}
-          <p class="blank">{d.shadow_results_blank_reason ?? '사유 미제공'}</p>
+          <Absent what="세 갈래 모의 체결" reason={d.shadow_results_blank_reason} short={absentLine} />
         {:else if d.shadow_results.rows.length === 0}
           <p class="blank">세 갈래 결과 없음 — 이 계좌에 execd 가 가격을 매긴 주문이 아직 없음</p>
         {:else}
@@ -265,7 +273,7 @@
 
         <h3>등록된 trial <span class="dim">— 봉인된 세션마다 러너가 등록</span></h3>
         {#if d.trials === null}
-          <p class="blank">{d.blank_reason ?? '사유 미제공'}</p>
+          <Absent what="등록된 trial" reason={d.blank_reason} short={absentLine} />
         {:else if d.trials.rows.length === 0}
           <p class="blank">등록된 trial 없음 — 봉인된 세션이 아직 없음</p>
         {:else}
@@ -283,7 +291,7 @@
 
         <h3>세션 감사 <span class="dim">— 최근 5 세션</span></h3>
         {#if d.sessions === null}
-          <p class="blank">{d.blank_reason ?? '사유 미제공'}</p>
+          <Absent what="세션 감사" reason={d.blank_reason} short={absentLine} />
         {:else if d.sessions.rows.length === 0}
           <p class="blank">이 계좌의 결정 기록(세션) 없음</p>
         {:else}
@@ -301,13 +309,13 @@
           </ul>
         {/if}
         <div class="gaps">
-          {#each ['R1', 'R2', 'R3', 'R4'] as z (z)}{#each gapsIn(d.gaps, z) as g (g.field)}<ContractGap field={gapLabel(g.field)} reason={g.reason} compact />{/each}{/each}
+          <GapFold gaps={['R1', 'R2', 'R3', 'R4'].flatMap((z) => gapsIn(d.gaps, z))} noun="검증 항목" label={gapLabel} />
         </div>
       </Section>
     {/if}
 
     <div class="gaps">
-      {#each a.gaps as g (g.field)}<ContractGap field={gapLabel(g.field)} reason={g.reason} compact />{/each}
+      <GapFold gaps={a.gaps} noun="귀인 항목" label={gapLabel} />
       {#each a.bars.filter((b) => b.status === 'UNREADABLE' || b.status === 'PARTIAL') as b (b.market)}
         <ContractGap field={`${say('reviewScope', b.market)} 일봉`} reason={b.blank_reason ?? `완료 일봉 ${b.with_bars}/${b.instruments} 종목 — 없는 종목은 경로·검출기 미상`} compact />
       {/each}

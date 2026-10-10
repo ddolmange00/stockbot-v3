@@ -12,6 +12,7 @@
   import { overlays } from '../../../shell/overlay.svelte';
   import { tip } from '../../../shell/tooltip.svelte';
   import SkTable from '../../../widgets/skeleton/SkTable.svelte';
+  import Absent from '../../../widgets/state/Absent.svelte';
   import Blank from '../../../widgets/state/Blank.svelte';
   import Skeleton from '../../../widgets/state/Skeleton.svelte';
   import Term from '../../../widgets/Term.svelte';
@@ -39,7 +40,8 @@
     const asOf = runners.map((r) => r?.runtime_source.as_of ?? null).filter((s): s is string => s !== null).sort().at(-1) ?? null;
     const reason = runners.map((r) => r?.blank_reason ?? r?.runtime_source.blank_reason ?? null).find((x) => x !== null) ?? null;
     const text = asOf ? `러너 ${kstStamp(asOf, now.ms)} (${ago(asOf, now.ms)})` : '러너 기록 시각 없음';
-    return { tone: ready && asOf ? 'ok' : 'muted', text: ready || !reason ? text : `${text} · ${reason}`, tip: reason ? `${text} · ${reason}` : text };
+    // 사유 전문은 툴팁으로 — 머리 줄에는 짧은 말만(2026-10-11 D1, 같은 사유가 머리·국장·미장에 세 번 나오던 것).
+    return { tone: ready && asOf ? 'ok' : 'muted', text: ready || !reason ? text : `${text} · 러너 준비 안 됨`, tip: reason ? `${text} · ${reason}` : text };
   });
 
   /** 열린 후보 수 — 레인 합(서버 값). 레인이 없으면 null. */
@@ -87,7 +89,7 @@
               </p>
               <div class="rows">
                 {#if r.rows === null}
-                  <Blank reason={r.blank_reason ?? r.runtime_source.blank_reason} compact />
+                  <Absent what="{MARKET_LABEL[m]} 러너 후보" reason={r.blank_reason ?? r.runtime_source.blank_reason} short={r.runtime_source.status === 'READY' ? null : '러너 준비 안 됨'} />
                 {:else if r.rows.length === 0}
                   <p class="none">열린 후보 없음</p>
                 {:else}

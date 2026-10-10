@@ -44,6 +44,14 @@ export function sourceLine(src: RuntimeSource): { tone: Tone; text: string; tip:
   return { tone, text, tip: [`원천 RUNTIME`, gens || '배포 없음', src.as_of_blank_reason].filter(Boolean).join(' · ') };
 }
 
+/**
+ * 러너 원천이 준비되지 않아 빈 구획의 짧은 말(2026-10-11 D1) — 페이지 맨 위 원천 줄이 사유 전문을 한 번 말하므로 구획은 이것만.
+ * 원천이 준비됐으면 null(그 구획만의 사유를 전문으로).
+ */
+export function absentShort(src: RuntimeSource): string | null {
+  return src.status === 'READY' ? null : `러너 ${say('runtimeSource', src.status, src.status)}`;
+}
+
 /** 노선도 역(Z3) — 서버가 준 순서 그대로, 이름만 사전으로. 종결 레인은 건수만(목록은 P-04 페이지). */
 export interface Station {
   key: string;

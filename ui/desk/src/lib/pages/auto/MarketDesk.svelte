@@ -17,6 +17,7 @@
   import { overlays } from '../../shell/overlay.svelte';
   import { tip } from '../../shell/tooltip.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
+  import Absent from '../../widgets/state/Absent.svelte';
   import ContractGap from '../../widgets/state/ContractGap.svelte';
   import Term from '../../widgets/Term.svelte';
   import RowDefects from '../brief/RowDefects.svelte';
@@ -25,7 +26,7 @@
   import Section from './Section.svelte';
   import ThesisView from './ThesisView.svelte';
   import { rText } from '../../data/valuation';
-  import { MARKET_WORD, controlLine, decimalDirection, decimalText, distanceCell, gapOf, ladder, markCell, moneyText, sourceLine, stations, untilText, type Tone } from './view';
+  import { MARKET_WORD, absentShort, controlLine, decimalDirection, decimalText, distanceCell, gapOf, ladder, markCell, moneyText, sourceLine, stations, untilText, type Tone } from './view';
 
   let { market }: { market: RuntimeMarket } = $props();
 
@@ -88,6 +89,7 @@
     {#snippet children(env)}
       {@const d = env.data}
       {@const src = sourceLine(d.runtime_source)}
+      {@const short = absentShort(d.runtime_source)}
       {@const control = controlLine(d.control, d.account_blank_reason)}
       {@const runner = safety?.runner ?? null}
       {#if commandDesk.state.kind === 'idle'}
@@ -153,7 +155,7 @@
               {#if d.today_realized?.blank_reason}<p class="note">오늘 실현 손익 — {d.today_realized.blank_reason}</p>{/if}
               <div class="risk"><RiskBudgetBar budget={d.risk_budget} blank={d.runtime_source.blank_reason ?? d.account_blank_reason} /></div>
             {:else}
-              <p class="blank">Shadow 계좌 없음 — {d.account_blank_reason ?? '사유 미제공'}</p>
+              <Absent what="Shadow 계좌" reason={d.account_blank_reason} {short} />
             {/if}
             <div class="gaps">
               {#each ['unrealized_pnl'] as field (field)}
@@ -192,7 +194,7 @@
                 {/each}
               </ul>
             {:else}
-              <p class="blank">레인 — {d.candidates_blank_reason ?? '사유 미제공'}</p>
+              <Absent what="레인" reason={d.candidates_blank_reason} {short} />
             {/if}
             {#if d.funnel}
               {@const f = d.funnel}
@@ -247,7 +249,7 @@
                 </details>
               {/if}
             {:else}
-              <p class="blank">대기 — {d.candidates_blank_reason ?? '사유 미제공'}</p>
+              <Absent what="대기" reason={d.candidates_blank_reason} {short} />
             {/if}
           </Section>
         </div>
@@ -299,7 +301,7 @@
                 {/each}
               </div>
             {:else}
-              <p class="blank">보유 — {d.positions_blank_reason ?? '사유 미제공'}</p>
+              <Absent what="보유" reason={d.positions_blank_reason} {short} />
             {/if}
           </Section>
         </div>
@@ -353,7 +355,7 @@
                 {/if}
               {/if}
             {:else}
-              <p class="blank">미진입 — {d.candidates_blank_reason ?? '사유 미제공'}</p>
+              <Absent what="미진입" reason={d.candidates_blank_reason} {short} />
             {/if}
           </Section>
         </div>
@@ -417,7 +419,7 @@
                 </ul>
               {/if}
             {:else}
-              <p class="blank">결정 기록 — {d.account_blank_reason ?? '계좌 없음'}</p>
+              <Absent what="결정 기록" reason={d.account_blank_reason ?? '계좌 없음'} {short} />
             {/if}
           </Section>
         </div>

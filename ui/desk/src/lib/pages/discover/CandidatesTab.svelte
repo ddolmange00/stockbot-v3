@@ -157,7 +157,8 @@
             </div>
           {/if}
         </div>
-      {:else}
+      {:else if d.scan}
+        <!-- 스캔이 없으면 위 스캔 줄이 같은 사유를 이미 말한다(2026-10-11 D1 — 같은 문장 두 줄). -->
         <p class="blank">후보 — {d.rows_blank_reason ?? '사유 미제공'}</p>
       {/if}
 
@@ -165,7 +166,7 @@
            러너 발굴이 그 시장의 후보라 펼친 채로 보인다. -->
       <details class="more" open={!shown}>
         <summary>
-          러너 발굴 — {#if d.runner.rows}{d.runner.rows.length === 0 ? '열린 후보 없음' : `열린 후보 ${d.runner.rows.length}`}{:else}{d.runner.blank_reason ?? d.runner.runtime_source.blank_reason ?? '모름'}{/if}
+          러너 발굴 — {#if d.runner.rows}{d.runner.rows.length === 0 ? '열린 후보 없음' : `열린 후보 ${d.runner.rows.length}`}{:else if d.runner.runtime_source.status !== 'READY'}<Mark tone="muted" label="러너 발굴" reason={d.runner.blank_reason ?? d.runner.runtime_source.blank_reason ?? '사유 미제공'} text="러너 준비 안 됨" />{:else}{d.runner.blank_reason ?? d.runner.runtime_source.blank_reason ?? '모름'}{/if}
         </summary>
         {#if d.runner.rows && d.runner.rows.length}
           {#if d.runner.not_in_scan}<p class="dim small">스캔 목록에 없는 러너 후보 {d.runner.not_in_scan}건 포함</p>{/if}
@@ -181,7 +182,8 @@
           </ul>
         {/if}
       </details>
-      <details class="more">
+      <!-- 스캔 목록도 러너 후보도 없으면 core 를 펼친 채로 — 첫 화면이 접힌 줄 두 개뿐이지 않게(2026-10-11 감사). -->
+      <details class="more" open={!shown && !d.runner.rows?.length}>
         <summary>장기 편입 후보(core) — {d.core.rows ? `${d.core.rows.length}행${d.core.trading_date ? ` · ${d.core.trading_date}` : ''}` : (d.core.blank_reason ?? '산출 없음')}</summary>
         {#if d.core.rows && d.core.rows.length}
           <ol class="core-list">
@@ -366,6 +368,11 @@
     flex-wrap: wrap;
     align-items: baseline;
     gap: 4px 12px;
+  }
+
+  /* 열 폭을 내용에 맞춘다 — 넓은 화면에서 이름과 점수 사이가 1,000px 넘게 벌어지지 않게(2026-10-11 감사). */
+  .core-list {
+    max-width: 760px;
   }
 
   .core-list li {
