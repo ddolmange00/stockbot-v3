@@ -1,0 +1,94 @@
+instrument_id,name,d,prev_close,close,r,prev_vol,volume,vol_x20,tv_x,source_id,prev_src,ledger
+ABVX,Abivax SA - American Depositary Shares,2026-06-02,1296900.0,725000,0.5590253681856735,8092794.0,16115575,14.19,7.94,kis_overseas_dailyprice,kis_overseas_dailyprice,
+AGIO,"Agios Pharmaceuticals, Inc. - Common Stock",2025-11-19,454900.0,223400,0.491096944383381,568958.0,17657857,31.15,15.3,kis_overseas_dailyprice,kis_overseas_dailyprice,
+AGL,"agilon health, inc. Common Stock",2026-05-07,278500.0,606600,2.178096947935368,342715.0,3892885,10.88,23.69,kis_overseas_dailyprice,kis_overseas_dailyprice,
+ALMS,Alumis Inc. - Common Stock,2026-01-06,83100.0,162300,1.9530685920577617,1925955.0,65139559,69.52,135.78,kis_us_daily_history,kis_us_daily_history,
+ALMS,Alumis Inc. - Common Stock,2026-09-01,218100.0,94700,0.43420449335167355,1373434.0,28399012,33.89,14.72,kis_us_daily_history,kis_us_daily_history,
+ANRO,"Alto Neuroscience, Inc. Common Stock",2025-10-20,60800.0,110000,1.8092105263157894,354230.0,17768396,64.61,116.9,kis_overseas_dailyprice,kis_overseas_dailyprice,
+ARCT,Arcturus Therapeutics Holdings Inc. - Common Stock,2025-10-22,231600.0,115400,0.49827288428324695,2265657.0,15239411,15.72,7.83,kis_overseas_dailyprice,kis_overseas_dailyprice,
+AVBP,"ArriVent BioPharma, Inc. - Common Stock",2026-10-06,284600.0,150900,0.5302178496134926,494757.0,19752235,32.9,17.44,kis_overseas_dailyprice,kis_overseas_dailyprice,
+CAPR,"Capricor Therapeutics, Inc. - Common Stock",2025-12-03,63600.0,299600,4.710691823899371,2742977.0,56959102,33.33,157.0,kis_overseas_dailyprice,kis_overseas_dailyprice,
+CAPR,"Capricor Therapeutics, Inc. - Common Stock",2026-07-27,197000.0,69950,0.3550761421319797,2469814.0,29995425,18.83,6.69,kis_overseas_dailyprice,kis_overseas_dailyprice,
+CAR,"Avis Budget Group, Inc. - Common Stock",2026-04-23,4439400.0,2291400,0.5161508311934045,12229735.0,17263420,3.64,1.88,kis_overseas_dailyprice,kis_overseas_dailyprice,
+COGT,"Cogent Biosciences, Inc. - Common Stock",2025-11-10,148200.0,324600,2.1902834008097165,3195979.0,23291227,10.45,22.9,kis_overseas_dailyprice,kis_overseas_dailyprice,
+CORT,Corcept Therapeutics Incorporated - Common Stock,2025-12-31,701950.0,348000,0.495761806396467,2382684.0,20304995,21.55,10.68,kis_overseas_dailyprice,kis_overseas_dailyprice,
+CRVS,"Corvus Pharmaceuticals, Inc. - Common Stock",2026-01-20,80500.0,214100,2.6596273291925465,3147006.0,83969882,58.03,154.35,kis_overseas_dailyprice,kis_overseas_dailyprice,
+CTVA,"Corteva, Inc. Common Stock",2026-10-01,776500.0,125700,0.16188023180940117,4035252.0,88375542,20.82,3.37,kis_overseas_dailyprice,kis_overseas_dailyprice,
+CYPH,Cypherpunk Technologies Inc. - Common Stock,2025-11-12,4380.0,20500,4.680365296803653,680300.0,786036400,908.56,4252.37,yfinance_adjusted_history,yfinance_adjusted_history,
+CYPH,Cypherpunk Technologies Inc. - Common Stock,2026-06-05,9814.0,5188,0.5286325657224373,5730520.0,30525676,6.8,3.59,kis_us_daily_history,kis_us_daily_history,
+DMRA,"Damora Therapeutics, Inc. - Ordinary Shares",2025-11-10,49500.0,172500,3.484848484848485,41200.0,43784000,473.08,1648.63,yfinance_adjusted_history,yfinance_adjusted_history,
+EFOR,"Everforth, Inc. Common Stock",2026-04-23,404300.0,195300,0.4830571357902548,553700.0,10048800,16.31,7.88,yfinance_adjusted_history,yfinance_adjusted_history,
+ERAS,"Erasca, Inc. - Common Stock",2026-04-28,191500.0,99000,0.5169712793733682,22572645.0,51259604,9.36,4.84,kis_overseas_dailyprice,kis_overseas_dailyprice,
+FISV,"Fiserv, Inc. - Common Stock",2025-10-29,1261700.0,706000,0.559562495046366,5802800.0,103454200,25.37,14.2,yfinance_adjusted_history,yfinance_adjusted_history,
+FMC,FMC Corporation Common Stock,2025-10-30,290400.0,155300,0.5347796143250688,5252013.0,45473453,21.82,11.67,kis_overseas_dailyprice,kis_overseas_dailyprice,
+FTH,"Faeth Therapeutics, Inc.  - Common Stock",2026-02-18,91300.0,262500,2.8751369112814897,9700.0,12540600,274.41,788.97,yfinance_adjusted_history,yfinance_adjusted_history,
+GPCR,Structure Therapeutics Inc. - American Depositary Shares,2025-12-08,345600.0,699800,2.024884259259259,1170530.0,19519994,19.04,38.55,kis_overseas_dailyprice,kis_overseas_dailyprice,
+GRAL,"GRAIL, Inc. - Common Stock",2026-02-20,1015300.0,502100,0.4945336353787058,2847245.0,15476127,21.16,10.47,kis_us_daily_history,kis_us_daily_history,
+INBX,"Inhibrx Biosciences, Inc. - Common Stock",2025-10-24,283600.0,572900,2.020098730606488,1595796.0,6079575,52.38,105.82,kis_overseas_dailyprice,kis_overseas_dailyprice,
+INOD,Innodata Inc. - Common Stock,2026-05-08,456400.0,848900,1.859991235758107,2627975.0,19182368,18.17,33.79,kis_us_daily_history,kis_us_daily_history,
+JANX,"Janux Therapeutics, Inc. - Common Stock",2025-12-02,339900.0,158600,0.4666078258311268,3314100.0,15978016,17.18,8.02,kis_overseas_dailyprice,kis_overseas_dailyprice,
+KD,"Kyndryl Holdings, Inc. Common Stock",2026-02-09,234900.0,105900,0.4508301404853129,3770287.0,60968889,28.16,12.7,kis_overseas_dailyprice,kis_overseas_dailyprice,
+KOD,Kodiak Sciences Inc - Common Stock,2026-09-28,323500.0,899200,2.7795981452859353,2277335.0,38551965,56.76,157.76,kis_overseas_dailyprice,kis_overseas_dailyprice,
+LQDA,Liquidia Corporation - Common Stock,2026-09-30,706900.0,302600,0.42806620455509975,1533175.0,22953195,21.29,9.11,kis_overseas_dailyprice,kis_overseas_dailyprice,
+LRN,"Stride, Inc. Common Stock",2025-10-29,1535300.0,700500,0.4562626196834495,1448630.0,25125678,41.18,18.79,kis_overseas_dailyprice,kis_overseas_dailyprice,
+MFP,"Midera Food Processing, Inc. - Common Stock",2026-06-29,1105000.0,350000,0.3167420814479638,0.0,82100,,,yfinance_adjusted_history,yfinance_adjusted_history,
+MRNA,"Moderna, Inc. - Common Stock",2026-08-19,629600.0,1743800,2.769695044472681,4304996.0,199252328,39.05,108.17,kis_overseas_dailyprice,kis_overseas_dailyprice,
+NUAI,"New Era Energy & Digital, Inc. - Common Stock",2025-10-09,15400.0,28300,1.8376623376623376,8276696.0,166766639,7.94,14.59,kis_us_daily_history,kis_us_daily_history,
+OBX,"Obsidian Therapeutics, Inc. - Common Stock",2026-08-04,189900.0,340000,1.7904160084254872,2400.0,13400,268.0,479.83,kis_overseas_dailyprice,yfinance_adjusted_history,
+ODD,ODDITY Tech Ltd. - Class A Ordinary Shares,2026-02-25,290200.0,147400,0.5079255685733977,2432640.0,24094284,21.77,11.06,kis_us_daily_history,kis_us_daily_history,
+OLMA,"Olema Pharmaceuticals, Inc. - Common Stock",2025-11-18,85200.0,201400,2.363849765258216,626521.0,87328043,89.21,210.87,kis_overseas_dailyprice,kis_overseas_dailyprice,
+OMER,Omeros Corporation - Common Stock,2025-10-15,41000.0,104200,2.5414634146341464,731976.0,125220957,125.55,319.08,kis_overseas_dailyprice,kis_overseas_dailyprice,
+POET,POET Technologies Inc. - Common Shares,2026-04-27,151000.0,79500,0.5264900662251656,78851211.0,199070233,18.86,9.93,kis_overseas_dailyprice,kis_overseas_dailyprice,
+PRAX,"Praxis Precision Medicines, Inc. - Common Stock",2025-10-16,573500.0,1627100,2.8371403661726244,341377.0,13741857,35.32,100.21,kis_overseas_dailyprice,kis_overseas_dailyprice,
+PRIM,Primoris Services Corporation Common Stock,2026-05-06,2029200.0,1012300,0.49886654839345557,2404616.0,13165521,20.37,10.16,kis_overseas_dailyprice,kis_overseas_dailyprice,
+QURE,uniQure N.V. - Ordinary Shares,2025-11-03,676900.0,342900,0.5065740877529916,890525.0,30679069,13.87,7.03,kis_overseas_dailyprice,kis_overseas_dailyprice,
+RARE,Ultragenyx Pharmaceutical Inc. - Common Stock,2026-09-03,265300.0,148500,0.559743686392763,7170810.0,27159724,14.27,7.99,kis_overseas_dailyprice,kis_overseas_dailyprice,
+REPL,"Replimune Group, Inc. - Common Stock",2025-10-20,45000.0,89450,1.9877777777777779,1652423.0,110714657,44.01,87.48,kis_overseas_dailyprice,kis_overseas_dailyprice,
+REPL,"Replimune Group, Inc. - Common Stock",2026-04-13,47600.0,17000,0.35714285714285715,8212440.0,67023981,35.56,12.7,kis_overseas_dailyprice,kis_overseas_dailyprice,
+REPL,"Replimune Group, Inc. - Common Stock",2026-05-29,46800.0,86900,1.856837606837607,1893080.0,51373461,9.35,17.35,kis_overseas_dailyprice,kis_overseas_dailyprice,
+REPL,"Replimune Group, Inc. - Common Stock",2026-07-31,54100.0,112000,2.0702402957486137,1265534.0,33629890,10.29,21.3,kis_overseas_dailyprice,kis_overseas_dailyprice,
+RHLD,Resolute Holdings Management Common Stock,2025-11-03,736600.0,1449700,1.9680966603312517,56119.0,282057,4.92,9.67,kis_overseas_dailyprice,kis_overseas_dailyprice,
+RXT,"Rackspace Technology, Inc. - Common Stock",2026-02-18,4190.0,13700,3.2696897374701672,1275916.0,542491528,248.19,811.51,kis_overseas_dailyprice,kis_overseas_dailyprice,
+SOC,Sable Offshore Corp. Common Stock,2026-06-30,69700.0,30800,0.4418938307030129,2703024.0,97071685,23.02,10.17,kis_overseas_dailyprice,kis_overseas_dailyprice,
+SRZN,"Surrozen, Inc. - Common Stock",2026-09-24,161600.0,336800,2.0841584158415842,115542.0,11526993,67.39,140.45,kis_overseas_dailyprice,kis_overseas_dailyprice,
+TJGC,TJGC Group Limited - Class A Ordinary Shares,2025-12-10,29310.0,8951,0.30539065165472534,10200.0,34115,3.34,1.02,kis_overseas_dailyprice,yfinance_adjusted_history,
+USDE,StablecoinX Inc. - Class A Common Stock,2026-08-21,40000.0,74100,1.8525,6979500.0,98971190,218.42,404.63,kis_overseas_dailyprice,kis_overseas_dailyprice,
+UTZ,Utz Brands Inc Class A Common Stock,2026-07-21,74500.0,140600,1.887248322147651,1728912.0,61827536,32.74,61.79,kis_overseas_dailyprice,kis_overseas_dailyprice,
+VISN,"Vistance Networks, Inc.  - Common Stock",2026-01-14,95544.0,190300,1.9917524909989115,5105200.0,3420649,1.02,2.02,kis_overseas_dailyprice,yfinance_adjusted_history,
+VISN,"Vistance Networks, Inc.  - Common Stock",2026-04-28,195300.0,99000,0.5069124423963134,5269520.0,20559552,4.22,2.14,kis_overseas_dailyprice,kis_overseas_dailyprice,
+VISN,"Vistance Networks, Inc.  - Common Stock",2026-08-28,116300.0,60600,0.5210662080825451,7603070.0,31223654,4.15,2.16,kis_overseas_dailyprice,kis_overseas_dailyprice,
+VOR,Vor Biopharma Inc. - Common Stock,2025-11-11,188000.0,98400,0.5234042553191489,436954.0,9187147,26.97,14.12,kis_overseas_dailyprice,kis_overseas_dailyprice,
+VRNS,"Varonis Systems, Inc. - Common Stock",2025-10-29,630000.0,323400,0.5133333333333333,3777398.0,29366728,26.07,13.38,kis_overseas_dailyprice,kis_overseas_dailyprice,
+VRRM,Verra Mobility Corporation - Class A Common Stock,2026-05-27,130800.0,38500,0.29434250764525993,3144842.0,75513161,43.71,12.87,kis_overseas_dailyprice,kis_overseas_dailyprice,
+WGS,GeneDx Holdings Corp. - Class A Common Stock,2026-05-05,679300.0,345100,0.508022964816723,3072650.0,11259727,19.39,9.85,kis_overseas_dailyprice,kis_overseas_dailyprice,
+WVE,"Wave Life Sciences, Inc. - Common Stock",2025-12-08,74900.0,185200,2.472630173564753,2550599.0,147251357,60.8,150.34,kis_overseas_dailyprice,kis_overseas_dailyprice,
+WVE,"Wave Life Sciences, Inc. - Common Stock",2026-03-26,123000.0,62000,0.5040650406504065,3610463.0,50156577,18.65,9.4,kis_overseas_dailyprice,kis_overseas_dailyprice,
+XNDU,Xanadu Quantum Technologies Limited - Class B Subordinate Voting Shares,2026-05-04,361200.0,139900,0.38732004429678846,4307000.0,49393465,20.93,8.11,kis_overseas_dailyprice,kis_overseas_dailyprice,
+ZBIO,"Zenas BioPharma, Inc. - Common Stock",2026-01-05,345000.0,166100,0.48144927536231885,201613.0,8145054,28.37,13.66,kis_overseas_dailyprice,kis_overseas_dailyprice,
+MNST,Monster Beverage Corporation - Common Stock,2026-08-11,914300.0,455300,0.49797659411571693,5972174.0,9579033,1.61,0.8,kis_overseas_dailyprice,kis_overseas_dailyprice,BONUS_ISSUE:2/1@2026-08-11
+SFBS,"ServisFirst Bancshares, Inc. Common Stock",2026-08-21,872800.0,433400,0.4965627864344638,222224.0,453796,2.04,1.01,kis_overseas_dailyprice,kis_overseas_dailyprice,BONUS_ISSUE:2/1@2026-08-21
+IESC,"IES Holdings, Inc. - Common Stock",2026-08-24,6850400.0,3241200,0.4731402545836739,115461.0,207308,1.36,0.64,kis_overseas_dailyprice,kis_overseas_dailyprice,BONUS_ISSUE:2/1@2026-08-24
+APH,Amphenol Corporation Common Stock,2026-09-03,1600800.0,820700,0.5126811594202898,6641999.0,10189410,1.86,0.95,kis_overseas_dailyprice,kis_overseas_dailyprice,BONUS_ISSUE:2/1@2026-09-03
+CRWD,"CrowdStrike Holdings, Inc. - Class A Common Stock",2026-07-02,7727400.0,1939800,0.25102880658436216,2685059.0,10432159,3.13,0.79,kis_overseas_dailyprice,kis_overseas_dailyprice,BONUS_ISSUE:4/1@2026-07-02
+TLRY,"Tilray Brands, Inc. - Common Stock",2025-12-02,7824.0,77100,9.854294478527608,53847601.0,9051585,0.22,2.21,kis_overseas_dailyprice,kis_overseas_dailyprice,REVERSE_SPLIT:1/10@2025-12-02
+REAX,Real REMAX Group Inc. - Common Stock,2026-08-25,24000.0,284300,11.845833333333333,20768665.0,2047904,0.35,4.18,kis_overseas_dailyprice,kis_overseas_dailyprice,REVERSE_SPLIT:1/10@2026-08-25
+FUBO,FuboTV Inc. Class A Common Stock,2026-03-24,11000.0,120200,10.927272727272728,21099158.0,3089421,0.28,3.09,kis_overseas_dailyprice,kis_overseas_dailyprice,REVERSE_SPLIT:1/12@2026-03-24
+ABTC,American Bitcoin Corp. - Class A Common Stock,2026-07-06,5617.0,84900,15.114829980416593,82537211.0,2178226,0.2,2.97,kis_overseas_dailyprice,kis_overseas_dailyprice,REVERSE_SPLIT:1/15@2026-07-06
+ASST,"Strive, Inc. - Class A Common Stock",2026-02-06,4931.0,119150,24.16345568850132,173273180.0,9359788,0.1,2.41,kis_overseas_dailyprice,kis_overseas_dailyprice,REVERSE_SPLIT:1/20@2026-02-06
+AGL,"agilon health, inc. Common Stock",2026-03-31,3214.0,79100,24.6110765401369,8250759.0,406191,0.09,2.12,kis_overseas_dailyprice,kis_overseas_dailyprice,REVERSE_SPLIT:1/25@2026-03-31
+TJGC,TJGC Group Limited - Class A Ordinary Shares,2026-05-26,21900.0,65700,3.0,0.0,0,0.0,0.0,kis_overseas_dailyprice,kis_overseas_dailyprice,REVERSE_SPLIT:1/3@2026-05-26
+DD,"DuPont de Nemours, Inc. Common Stock",2026-06-24,466700.0,1378200,2.9530747803728303,3534925.0,1990758,0.58,1.72,kis_overseas_dailyprice,kis_overseas_dailyprice,REVERSE_SPLIT:1/3@2026-06-24
+MQ,"Marqeta, Inc. - Class A Common Stock",2026-07-01,40600.0,166200,4.093596059113301,4973817.0,1075888,0.23,0.93,kis_overseas_dailyprice,kis_overseas_dailyprice,REVERSE_SPLIT:1/4@2026-07-01
+LXP,LXP Industrial Trust Common Stock (Maryland REIT),2025-11-11,94900.0,478900,5.0463645943098,2378581.0,732093,0.2,1.01,kis_overseas_dailyprice,kis_overseas_dailyprice,REVERSE_SPLIT:1/5@2025-11-11
+AMCR,Amcor plc Ordinary Shares,2026-01-15,88200.0,441600,5.006802721088436,20398538.0,4352528,0.25,1.23,kis_overseas_dailyprice,kis_overseas_dailyprice,REVERSE_SPLIT:1/5@2026-01-15
+NFLX,"Netflix, Inc. - Common Stock",2025-11-17,11121700.0,1102900,0.09916649433090265,4760713.0,26082730,6.38,0.63,kis_overseas_dailyprice,kis_overseas_dailyprice,SPLIT:10/1@2025-11-17
+KLAC,KLA Corporation  - Common Stock,2026-06-12,24116400.0,2545400,0.10554643313264003,1769402.0,10069200,10.07,1.06,kis_overseas_dailyprice,kis_overseas_dailyprice,SPLIT:10/1@2026-06-12
+MLI,"Mueller Industries, Inc. Common Stock",2026-07-01,1229300.0,574200,0.46709509476938094,781122.0,3050052,5.22,2.44,kis_overseas_dailyprice,kis_overseas_dailyprice,SPLIT:2/1@2026-07-01
+DD,"DuPont de Nemours, Inc. Common Stock",2025-11-03,816500.0,346900,0.4248622167789345,4005314.0,20503337,6.69,2.84,kis_overseas_dailyprice,kis_overseas_dailyprice,SPLIT:239/100@2025-11-03
+BKNG,Booking Holdings Inc. - Common Stock,2026-04-06,41943100.0,1761900,0.04200690936053844,234202.0,8190509,24.64,1.03,kis_overseas_dailyprice,kis_overseas_dailyprice,SPLIT:25/1@2026-04-06
+TPL,Texas Pacific Land Corporation Common Stock,2025-12-23,9084000.0,2973300,0.3273117569352708,146455.0,342270,2.28,0.75,kis_overseas_dailyprice,kis_overseas_dailyprice,SPLIT:3/1@2025-12-23
+POWL,"Powell Industries, Inc. - Common Stock",2026-04-06,5478100.0,1867200,0.34084810426972856,113246.0,397287,1.84,0.63,kis_overseas_dailyprice,kis_overseas_dailyprice,SPLIT:3/1@2026-04-06
+PIPR,Piper Sandler Companies Common Stock,2026-03-24,2989900.0,738100,0.24686444362687715,240947.0,881111,4.45,1.1,kis_overseas_dailyprice,kis_overseas_dailyprice,SPLIT:4/1@2026-03-24
+NOW,"ServiceNow, Inc. Common Stock",2025-12-18,7823900.0,1533800,0.1960403379388796,2354891.0,9644020,6.49,1.27,kis_overseas_dailyprice,kis_overseas_dailyprice,SPLIT:5/1@2025-12-18
+SBS,Companhia de saneamento Basico Do Estado De Sao Paulo - Sabesp American Depositary Shares (Each repstg 250 Common Shares),2026-05-07,331600.0,63700,0.19209891435464416,1999619.0,5048137,3.56,0.68,kis_overseas_dailyprice,kis_overseas_dailyprice,SPLIT:5/1@2026-05-07
+CVNA,Carvana Co. Class A Common Stock,2026-05-08,4000200.0,779400,0.19484025798710064,1987046.0,6955043,2.86,0.56,kis_overseas_dailyprice,kis_overseas_dailyprice,SPLIT:5/1@2026-05-08
