@@ -78,13 +78,14 @@
     const rows = byMarket(topic.env?.data.rows ?? [], market);
     return earningsOnly ? rows.filter((r) => r.kind === 'EARNINGS') : rows;
   });
-  /** 날짜 → 건수 · 시장별 건수(툴팁). */
+  /** 날짜 → 건수 · 시장별 건수(툴팁) · 칸에 보일 앞 두 이름(서버 순서, 2026-10-11 승인 — 칸에 건수만 있어 무엇인지 안 보이던 것). */
   const perDay = $derived.by(() => {
-    const map = new Map<string, { n: number; markets: Map<string, number> }>();
+    const map = new Map<string, { n: number; markets: Map<string, number>; names: { text: string; kind: string }[] }>();
     for (const r of scoped) {
       if (r.date === null) continue;
-      const e = map.get(r.date) ?? { n: 0, markets: new Map<string, number>() };
+      const e = map.get(r.date) ?? { n: 0, markets: new Map<string, number>(), names: [] };
       e.n += 1;
+      if (e.names.length < 2) e.names.push({ text: calendarTitle(r), kind: r.kind });
       e.markets.set(r.market ?? '시장 미상', (e.markets.get(r.market ?? '시장 미상') ?? 0) + 1);
       map.set(r.date, e);
     }
@@ -105,8 +106,21 @@
     });
   });
   const day = $derived(picked !== null && days.includes(picked) ? picked : today);
-  const list = $derived(showAll ? scoped : day ? scoped.filter((r) => r.date === day) : []);
-  const columns = $derived(showAll ? ALL_COLUMNS : COLUMNS);
+  // 날짜를 고르지 않았으면 오늘부터 7일(2026-10-11 승인 — 휴장일엔 목록이 비던 것). 고르면 그 날만.
+  const WEEK = 7;
+  const weekEnd = $derived(today ? addDays(today, WEEK - 1) : null);
+  const week = $derived(!showAll && picked === null && today !== null);
+  const list = $derived(
+    showAll ? scoped : week && weekEnd ? scoped.filter((r) => r.date !== null && r.date >= (today as string) && r.date <= weekEnd) : day ? scoped.filter((r) => r.date === day) : [],
+  );
+  const columns = $derived(showAll || week ? ALL_COLUMNS : COLUMNS);
+
+  /** "YYYY-MM-DD" + n일(달력 날짜 계산 — 시간대 없음). */
+  function addDays(date: string, n: number): string {
+    const d = new Date(`${date}T00:00:00Z`);
+    d.setUTCDate(d.getUTCDate() + n);
+    return d.toISOString().slice(0, 10);
+  }
   /** 중요도를 실은 행이 하나라도 있나(없으면 계약 공백 칸을 그대로). */
   const hasImportance = $derived((topic.env?.data.rows ?? []).some((r) => r.importance !== null));
 
@@ -165,7 +179,12 @@
           >
             <span class="num tnum">{Number(d.slice(8, 10))}</span>
             {#if d === today}<span class="tag">오늘</span>{/if}
-            {#if e}<span class="cnt tnum">{e.n}건</span>{/if}
+            {#if e}
+              <span class="names">
+                {#each e.names as nm, j (j)}<span class="nm"><span class="kd k-{nm.kind === 'EARNINGS' ? 'earnings' : 'macro'}" aria-hidden="true"></span>{nm.text}</span>{/each}
+                {#if e.n > e.names.length}<span class="cnt tnum">외 {e.n - e.names.length}</span>{/if}
+              </span>
+            {/if}
           </button>
         {:else if failed || month}
           <span class="cell blank" aria-hidden="true"></span>
@@ -180,14 +199,14 @@
     <div class="filters" role="group" aria-label="일정 필터">
       <ToggleChip label="실적만" pressed={earningsOnly} ontoggle={() => (earningsOnly = !earningsOnly)} />
       <ToggleChip label="전체 목록" pressed={showAll} ontoggle={() => (showAll = !showAll)} />
-      <span class="out tnum">{#if topic.env}이 달 밖 {outside}건{/if}</span>
+      <span class="out tnum">{#if topic.env}{week ? `오늘부터 7일 ${list.length}건 · ` : picked !== null && !showAll ? `${picked} ${list.length}건 · ` : ''}이 달 밖 {outside}건{/if}</span>
     </div>
     {#if !hasImportance}<ContractGap field="중요도" reason="생산자 중요도 미제공" compact />{/if}
     <p class="note">{depth}</p>
   </div>
 
   <section aria-labelledby="cal-list">
-    <h2 id="cal-list" class="visually-hidden">{showAll ? '전체 목록 — 서버 순서' : `시각순 목록${day ? ` — ${day}` : ''}`}</h2>
+    <h2 id="cal-list" class="visually-hidden">{showAll ? '전체 목록 — 서버 순서' : week ? '오늘부터 7일 — 서버 순서' : `시각순 목록${day ? ` — ${day}` : ''}`}</h2>
     <Region minHeight="calc(var(--row-h) * {LIST_ROWS + 1})">
       <TopicBody state={topic} topic="calendar">
         {#snippet skeleton()}<SkTable caption="일정 — 시각순(KST)" columns={COLUMNS} rows={LIST_ROWS} />{/snippet}
@@ -217,7 +236,7 @@
                     <!-- 폰은 표를 행 묶음으로 다시 흘린다(가로 밀기 없음) — 칸 이름은 data-label, 값 없는 칸(blank)은 폰에서 숨김. -->
                     <tr>
                       <td class="tnum when">
-                        {#if showAll}{r.date ? dayLabel(r.date) : '날짜 없음'}{r.at ? ` ${kstHm(r.at)}` : ''}{:else}{r.at ? kstHm(r.at) : '날짜만'}{/if}
+                        {#if showAll || week}{r.date ? dayLabel(r.date) : '날짜 없음'}{r.at ? ` ${kstHm(r.at)}` : ''}{:else}{r.at ? kstHm(r.at) : '날짜만'}{/if}
                       </td>
                       <td class="mkt">{r.market}</td>
                       <td class="title"><button type="button" class="link" onclick={() => open(r)}>{calendarTitle(r)}</button>{#if r.importance}<span class="imp">{say('importance', r.importance, r.importance)}</span>{/if}</td>
@@ -431,8 +450,43 @@
   }
 
   .cnt {
-    font: 500 var(--fs-13) / 1 var(--f-mono);
+    font: 500 var(--fs-12) / 1.3 var(--f-mono);
+    color: var(--ink3);
+  }
+
+  /* 칸 안 이름 두 개(종류 점 + 서버 이름, 말줄임 없이 줄 바꿈) · 나머지는 "외 n". */
+  .names {
+    display: grid;
+    gap: 2px;
+    width: 100%;
+    min-width: 0;
+    margin-top: 6px;
+  }
+
+  .nm {
+    display: flex;
+    align-items: baseline;
+    gap: 4px;
+    font-size: var(--fs-12);
+    line-height: 1.3;
     color: var(--ink2);
+    overflow-wrap: anywhere;
+  }
+
+  .kd {
+    flex: none;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    transform: translateY(-1px);
+  }
+
+  .k-macro {
+    background: var(--kind-macro);
+  }
+
+  .k-earnings {
+    background: var(--kind-earnings);
   }
 
   .cell.blank {

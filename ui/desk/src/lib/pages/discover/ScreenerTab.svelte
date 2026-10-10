@@ -41,6 +41,25 @@
     return Math.max(1, ...(m.receipts?.rows ?? []).map((r) => (r.hit_count ?? 0) + (r.died_count ?? 0)));
   }
 
+  // 팩터 스크린 표는 50행씩(2026-10-11 감사 — 2,418행을 한 번에 그려 페이지가 14,000px). 시장을 바꾸면 처음 50행부터.
+  const FACTOR_STEP = 50;
+  let factorLimit = $state(FACTOR_STEP);
+  let factorFor = '';
+  function factorRows<T>(market: string, rows: readonly T[]): readonly T[] {
+    return rows.slice(0, factorFor === market ? factorLimit : FACTOR_STEP);
+  }
+  // 꿀종목 입력 표도 20행씩(행마다 조건 네 칸의 근거 문장이 길다).
+  const GEM_STEP = 20;
+  let gemLimit = $state(GEM_STEP);
+  $effect.pre(() => {
+    const m = st.screenerMarket;
+    if (m !== factorFor) {
+      factorFor = m;
+      factorLimit = FACTOR_STEP;
+      gemLimit = GEM_STEP;
+    }
+  });
+
   function marketWord(m: DiscoverMarket): string {
     return m === 'KR' ? '국장' : '미장';
   }
@@ -166,7 +185,7 @@
                 <table class="tbl">
                   <thead><tr><th class="num">#</th><th>종목</th><th>섹터</th><th class="num">복합</th><th class="num">가치</th><th class="num">품질</th><th class="num">모멘텀</th><th>표지 · 결측</th></tr></thead>
                   <tbody>
-                    {#each f.rows as r, i (`${r.symbol}-${i}`)}
+                    {#each factorRows(market, f.rows) as r, i (`${r.symbol}-${i}`)}
                       {@const fam = r.family_scores ?? {}}
                       <tr>
                         <td class="num tnum dim">{r.position ?? '—'}</td>
@@ -189,6 +208,9 @@
                   </tbody>
                 </table>
               </div>
+              {#if f.rows.length > factorLimit}
+                <button type="button" class="more" onclick={() => (factorLimit += FACTOR_STEP)}>더 보기 · {f.rows.length - factorLimit}행 남음</button>
+              {/if}
               <p class="note">복합 점수는 백분위 가중평균(0–100)이지 기대수익률이 아니다(생산자 문구). 표 순서 = 파일 순서.</p>
             {:else}
               <p class="blank">{marketWord(market)} 팩터 스크린 — {m.factor_screen_blank_reason ?? '사유 미제공'}</p>
@@ -232,7 +254,7 @@
                       <tr><th>종목</th><th>등급</th>{#each GEM_CONDITIONS as c (c)}<th>{GEM_LABEL[c]}</th>{/each}</tr>
                     </thead>
                     <tbody>
-                      {#each g.rows as r (r.code)}
+                      {#each g.rows.slice(0, gemLimit) as r (r.code)}
                         <tr>
                           <td>
                             <button type="button" class="link" onclick={(e) => overlays.open('drawer', { type: 'symbol', market, code: r.code }, { returnFocus: e.currentTarget })}>{r.name ?? r.code}</button>
@@ -251,6 +273,9 @@
                     </tbody>
                   </table>
                 </div>
+                {#if g.rows.length > gemLimit}
+                  <button type="button" class="more" onclick={() => (gemLimit += GEM_STEP)}>더 보기 · {g.rows.length - gemLimit}종목 남음</button>
+                {/if}
                 {#if g.rows_total !== null && g.rows_total > g.rows.length}<p class="note">조건 충족 종목 {countText(g.rows_total)} 중 {g.rows.length}개(충족 수가 많은 순)</p>{/if}
               {:else}
                 <p class="note">조건을 하나라도 충족한 종목 없음</p>
@@ -374,6 +399,20 @@
     margin: 0;
     list-style: none;
     font-size: var(--fs-14);
+  }
+
+  .more {
+    justify-self: start;
+    margin-top: 8px;
+    padding: 4px 10px;
+    border: 1px solid var(--line2);
+    border-radius: var(--r-chip);
+    font-size: var(--fs-13);
+    color: var(--ink2);
+  }
+
+  .more:hover {
+    background: var(--s2);
   }
 
   .tbl-wrap {
