@@ -1365,6 +1365,11 @@ fn runner_liveness_follows_the_supervisor_documents() {
     publish_health(&mut fx.world, NOW_US * 1_000 - 16_000_000_000, true);
     let runner = runtime::runner_block(&RuntimeRead::poll(&fx.config, NOW_US));
     assert_eq!(runner["alive"], Value::Null, "{runner}");
+    assert_eq!(
+        runner["supervisor_stale"], true,
+        "a serving supervisor that stopped writing"
+    );
+    assert_eq!(runner["lifecycle_state"], Value::Null);
     assert!(
         runner["blank_reason"]
             .as_str()
@@ -2825,4 +2830,12 @@ fn an_operator_stopped_runner_is_stopped_not_unknown() {
     });
     let runner = runtime::runner_block(&RuntimeRead::poll(&fx.config, NOW_US));
     golden("safety_runner_stopped", &normalized(&runner, &dir));
+    assert_eq!(runner["alive"], false, "{runner}");
+    assert_eq!(runner["lifecycle_state"], "STOPPED");
+    assert_eq!(runner["supervisor_phase"], "STOPPED");
+    assert_eq!(
+        runner["supervisor_stale"], false,
+        "a stopped supervisor writes no more"
+    );
+    assert_eq!(runner["supervisor_age_sec"], 7.0 * 24.0 * 3600.0);
 }

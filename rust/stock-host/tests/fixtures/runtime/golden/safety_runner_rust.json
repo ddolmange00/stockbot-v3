@@ -7,7 +7,11 @@
       "alive": true,
       "blank_reason": null,
       "lifecycle_state": "RECOVERING",
-      "state_dir": "<state>"
+      "state_dir": "<state>",
+      "supervisor_age_sec": 1.0,
+      "supervisor_observed_at": "2023-11-14T22:13:20.000000Z",
+      "supervisor_phase": "SERVING",
+      "supervisor_stale": false
     }
   ],
   "heartbeat_age_sec": 2.0,
@@ -15,5 +19,9 @@
   "lifecycle_state": "RECOVERING",
   "pid": 4101,
   "source": "RUST_RUNTIME",
+  "supervisor_age_sec": 1.0,
+  "supervisor_observed_at": "2023-11-14T22:13:20.000000Z",
+  "supervisor_phase": "SERVING",
+  "supervisor_stale": false,
   "watchdog_verdict": null
 }

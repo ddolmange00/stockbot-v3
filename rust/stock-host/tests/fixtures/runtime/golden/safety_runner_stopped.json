@@ -1,19 +1,27 @@
 {
-  "alive": null,
-  "blank_reason": "감독기 문서가 2023-11-08 07:13:21 KST 이후 갱신되지 않음(기준 15000ms) — 감독기가 멈췄을 수 있음",
-  "broker_write_capable": null,
+  "alive": false,
+  "blank_reason": "감독기 단계 STOPPED; stock-runtime 종료(코드 3); stock-runtime 수명 상태 STOPPED",
+  "broker_write_capable": false,
   "deployments": [
     {
-      "alive": null,
-      "blank_reason": "감독기 문서가 2023-11-08 07:13:21 KST 이후 갱신되지 않음(기준 15000ms) — 감독기가 멈췄을 수 있음",
-      "lifecycle_state": null,
-      "state_dir": "<state>"
+      "alive": false,
+      "blank_reason": "감독기 단계 STOPPED; stock-runtime 종료(코드 3); stock-runtime 수명 상태 STOPPED",
+      "lifecycle_state": "STOPPED",
+      "state_dir": "<state>",
+      "supervisor_age_sec": 604800.0,
+      "supervisor_observed_at": "2023-11-07T22:13:21.000000Z",
+      "supervisor_phase": "STOPPED",
+      "supervisor_stale": false
     }
   ],
-  "heartbeat_age_sec": null,
-  "last_check_at": null,
-  "lifecycle_state": null,
-  "pid": null,
+  "heartbeat_age_sec": 2.0,
+  "last_check_at": "2023-11-07T22:13:21.000000Z",
+  "lifecycle_state": "STOPPED",
+  "pid": 4101,
   "source": "RUST_RUNTIME",
+  "supervisor_age_sec": 604800.0,
+  "supervisor_observed_at": "2023-11-07T22:13:21.000000Z",
+  "supervisor_phase": "STOPPED",
+  "supervisor_stale": false,
   "watchdog_verdict": null
 }

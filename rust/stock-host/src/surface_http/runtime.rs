@@ -2147,10 +2147,24 @@ pub(super) struct RunnerFacts {
     heartbeat_age_sec: Option<f64>,
     broker_write_capable: Option<bool>,
     pub(super) reason: Option<String>,
+    /// The supervisor document's phase, time and whether it is stale — stale only
+    /// matters for a phase that should still be writing (module doc of
+    /// [`runner_facts`]).
+    supervisor_phase: Option<&'static str>,
+    supervisor_observed_ns: Option<i64>,
+    supervisor_stale: Option<bool>,
 }
 
 /// The judgement of one state directory's supervisor documents — also what
 /// the operator-command gate asks before it forwards (plan/UI.md §22).
+///
+/// A supervisor in a live phase (STARTING … STOPPING) writes its document on a
+/// budget; past it the document is frozen and nothing it says is a fact now
+/// (`alive` unknown, `supervisor_stale` true). A supervisor that has **stopped**
+/// (phase STOPPED or FAILED) writes no more: its last document — and the
+/// runtime child's last document beside it — stays the standing fact until the
+/// next start, so the judgement reads them as usual (not running, the child's
+/// lifecycle), with `supervisor_stale` false and the document's time.
 pub(super) fn runner_facts(health: &HealthDocs, now_ns: i64) -> RunnerFacts {
     let mut out = RunnerFacts {
         alive: None,
@@ -2160,6 +2174,9 @@ pub(super) fn runner_facts(health: &HealthDocs, now_ns: i64) -> RunnerFacts {
         heartbeat_age_sec: None,
         broker_write_capable: None,
         reason: None,
+        supervisor_phase: None,
+        supervisor_observed_ns: None,
+        supervisor_stale: None,
     };
     let supervisor = match &health.stockctl {
         Doc::Missing => {
@@ -2175,7 +2192,14 @@ pub(super) fn runner_facts(health: &HealthDocs, now_ns: i64) -> RunnerFacts {
         }
         Doc::Loaded(doc, _) => doc,
     };
-    if let Err(reason) = supervisor_fresh(supervisor, now_ns) {
+    let terminal = matches!(supervisor.phase.code(), "FAILED" | "STOPPED");
+    out.supervisor_phase = Some(supervisor.phase.code());
+    out.supervisor_observed_ns = Some(supervisor.observed_at_ns);
+    let fresh = supervisor_fresh(supervisor, now_ns);
+    out.supervisor_stale = Some(fresh.is_err() && !terminal);
+    if let Err(reason) = fresh
+        && !terminal
+    {
         out.reason = Some(reason);
         return out;
     }
@@ -2237,6 +2261,11 @@ pub(super) fn runner_facts(health: &HealthDocs, now_ns: i64) -> RunnerFacts {
     out
 }
 
+/// Seconds from `at_ns` to `now_ns`, one decimal.
+fn age_sec(now_ns: i64, at_ns: i64) -> f64 {
+    (now_ns.saturating_sub(at_ns) as f64 / 1e8).round() / 10.0
+}
+
 /// `ui.safety.v1.runner` from the Rust deployments (§16).
 pub fn runner_block(read: &RuntimeRead) -> Value {
     let now_ns = read.now_ns();
@@ -2293,10 +2322,18 @@ pub fn runner_block(read: &RuntimeRead) -> Value {
         "heartbeat_age_sec": first.and_then(|f| f.heartbeat_age_sec),
         "watchdog_verdict": null,
         "broker_write_capable": broker,
+        "supervisor_phase": first.and_then(|f| f.supervisor_phase),
+        "supervisor_observed_at": at_value(first.and_then(|f| f.supervisor_observed_ns)),
+        "supervisor_age_sec": first.and_then(|f| f.supervisor_observed_ns).map(|at| age_sec(now_ns, at)),
+        "supervisor_stale": first.and_then(|f| f.supervisor_stale),
         "deployments": per.iter().map(|(dir, f)| json!({
             "state_dir": dir,
             "alive": f.alive,
             "lifecycle_state": f.lifecycle,
+            "supervisor_phase": f.supervisor_phase,
+            "supervisor_observed_at": at_value(f.supervisor_observed_ns),
+            "supervisor_age_sec": f.supervisor_observed_ns.map(|at| age_sec(now_ns, at)),
+            "supervisor_stale": f.supervisor_stale,
             "blank_reason": f.reason,
         })).collect::<Vec<_>>(),
         "blank_reason": join(&reasons),
