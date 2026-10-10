@@ -1,0 +1,19 @@
+{
+  "alive": null,
+  "blank_reason": "감독기 문서가 2023-11-08 07:13:21 KST 이후 갱신되지 않음(기준 15000ms) — 감독기가 멈췄을 수 있음",
+  "broker_write_capable": null,
+  "deployments": [
+    {
+      "alive": null,
+      "blank_reason": "감독기 문서가 2023-11-08 07:13:21 KST 이후 갱신되지 않음(기준 15000ms) — 감독기가 멈췄을 수 있음",
+      "lifecycle_state": null,
+      "state_dir": "<state>"
+    }
+  ],
+  "heartbeat_age_sec": null,
+  "last_check_at": null,
+  "lifecycle_state": null,
+  "pid": null,
+  "source": "RUST_RUNTIME",
+  "watchdog_verdict": null
+}

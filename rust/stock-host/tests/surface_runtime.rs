@@ -2796,3 +2796,33 @@ async fn the_server_serves_runner_models_as_runtime_source() {
     assert_eq!(status, 422);
     running.stop().await.unwrap();
 }
+
+/// An operator-stopped stack (2026-10-11 desk: `stockctl.json` phase STOPPED last written
+/// 2026-10-04, `stock-runtime.json` exited with lifecycle STOPPED): the supervisor stops
+/// writing once it has stopped, so its last document is the standing fact until the next
+/// start, not a frozen one. `ui.safety.v1.runner` keeps that judgement — not running,
+/// lifecycle STOPPED, the document's time and age — and staleness is its own mark, meaningful
+/// only for a supervisor that should still be writing. The golden is pinned by the code
+/// before the change first.
+#[test]
+fn an_operator_stopped_runner_is_stopped_not_unknown() {
+    let mut fx = fixture();
+    // A week before the poll, the stack stopped: the runtime exited, its last snapshot
+    // says STOPPED, the supervisor's last phase is STOPPED.
+    let stopped_ns = NOW_US * 1_000 - 7 * 24 * HOUR;
+    publish_health(&mut fx.world, stopped_ns, false);
+    let dir = fx.world.dir.0.clone();
+    let health_dir = dir.join("health");
+    let edit = |file: &str, change: &dyn Fn(&mut Value)| {
+        let path = health_dir.join(file);
+        let mut doc: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        change(&mut doc);
+        health::publish(&dir, file, &serde_json::to_vec(&doc).unwrap()).unwrap();
+    };
+    edit("stockctl.json", &|doc| doc["phase"] = json!("STOPPED"));
+    edit("stock-runtime.json", &|doc| {
+        doc["snapshot"]["lifecycle_state"] = json!("STOPPED");
+    });
+    let runner = runtime::runner_block(&RuntimeRead::poll(&fx.config, NOW_US));
+    golden("safety_runner_stopped", &normalized(&runner, &dir));
+}
