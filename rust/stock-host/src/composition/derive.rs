@@ -82,20 +82,23 @@
 //! S04 grade does (`derive_grade.rs`, "The series"), on the runner's
 //! `PriceBasisBook` (`derive_basis.rs`, [`Derivation::on_view_on`]):
 //!
-//! * A lane no ledger row reaches is the stored lane, read exactly as before:
-//!   no view is built, and its own MEA-16 breaks are not cuts here (pinned by
-//!   `tests/fixtures/derive/unreached_lanes.json`, written by the pre-basis
-//!   derivation). So is a lane a row reaches whose view moves no bar and cuts
-//!   nowhere.
-//! * A lane a row reaches is its DAT-13 back-adjusted view as of the view's
+//! * A lane no ledger row and no break verdict reaches is the stored lane,
+//!   read exactly as before: no view is built, and its own MEA-16 breaks are
+//!   not cuts here (pinned by `tests/fixtures/derive/unreached_lanes.json`,
+//!   written by the pre-basis derivation). So is a lane a row reaches whose
+//!   view moves no bar and cuts nowhere.
+//! * A lane a row or a verdict reaches is its DAT-13 back-adjusted view as of the view's
 //!   decision instant (`stock_analysis::price_basis::view`, no extra
 //!   decimals): only the factors knowable then — a replay of an earlier
 //!   instant reads that instant's view —, every price on the basis of the
 //!   lane's last bar, volume divided by the same multiplier. Of it only the
 //!   bars after the view's last cut are read (an action without a factor, a
-//!   bar of unknown basis, a factor out of range, a close ratio no session can
-//!   produce; the chart's `overlay_from`, `stock_analysis::compute`'s rule —
-//!   a calendar gap is not a cut, as it never was here). A cut inside a
+//!   bar of unknown basis, a factor out of range, a KR close ratio no session
+//!   can produce, a US bar a knowable fact-checked `DATA_ERROR` verdict names;
+//!   the chart's `overlay_from`, `stock_analysis::compute`'s rule — a calendar
+//!   gap is not a cut, as it never was here). A US break nothing explains is
+//!   flagged pending, not cut: the facts read across it (owner 2026-10-10,
+//!   `stock_data::adjust::view` "Remaining breaks"). A cut inside a
 //!   fact's window is that fact's warmup not met: nothing is published, as
 //!   before its first window — no value, no new code; the fact last published
 //!   ages out on its route's freshness (`truth.rs`).

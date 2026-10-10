@@ -7,9 +7,9 @@
 //! (effective ≠ knowable, delivery vs ideal clock, a late announcement).
 
 use stock_data::adjust::{
-    AdjustedSeries, AsOf, BarBasis, Cash, CumClose, CutReason, FactorStatus, Knowable, PricePolicy,
-    Ratio, RawAction, ReplayMode, ResolveConfig, SeriesBar, adjust_series, assign_basis,
-    assign_basis_received, explain_breaks, previous_session, resolve_actions,
+    AdjustedSeries, AsOf, BarBasis, Cash, CumClose, CutReason, FactorStatus, FlagReason, Knowable,
+    PricePolicy, Ratio, RawAction, ReplayMode, ResolveConfig, SeriesBar, adjust_series,
+    assign_basis, assign_basis_received, explain_breaks, previous_session, resolve_actions,
 };
 use stock_data::bar::Bar;
 use stock_data::edge::events::CensorReason;
@@ -136,6 +136,7 @@ fn view(
         market,
         bars,
         rows,
+        &[],
         when,
         &sessions,
         &PricePolicy::back_adjusted(),
@@ -300,6 +301,7 @@ fn split_view_keeps_the_traded_value_on_the_price_scale() {
         MarketId::Us,
         &bars,
         &[],
+        &[],
         &as_of("2026-08-18"),
         &sessions,
         &PricePolicy {
@@ -323,6 +325,7 @@ fn raw_policy_leaves_prints_alone() {
         MarketId::Us,
         &bars,
         &rows,
+        &[],
         &as_of("2026-08-18"),
         &sessions,
         &PricePolicy::raw(),
@@ -341,9 +344,10 @@ fn raw_policy_leaves_prints_alone() {
 // ── PIT ────────────────────────────────────────────────────────────────────
 
 /// The split's ex-date is 08-17, but its announcement only arrives on 08-20.
-/// A view as of 08-18 cannot know it: the series stays cut there, and its
-/// lineage is exactly that of a ledger without the row. From 08-20 on the
-/// same bars are adjusted.
+/// A view as of 08-18 cannot know it: its lineage is exactly that of a ledger
+/// without the row, and the US break nothing explains yet is flagged pending —
+/// not cut (owner 2026-10-10; before `price-policy.2026-10-10.6` it was an
+/// `UnexplainedBreak` cut). From 08-20 on the same bars are adjusted.
 #[test]
 fn a_late_announcement_changes_only_views_after_it_is_knowable() {
     let bars = split_bars();
@@ -353,11 +357,14 @@ fn a_late_announcement_changes_only_views_after_it_is_knowable() {
     let without = view(US_ID, MarketId::Us, &bars, &[], &as_of("2026-08-18"));
     assert_eq!(before, without, "an unknowable row changes nothing");
     assert_eq!(before.factor_revision, without.factor_revision);
-    assert_eq!(before.cuts.len(), 1);
-    assert_eq!(before.cuts[0].reason, CutReason::UnexplainedBreak);
+    assert!(before.cuts.is_empty());
+    assert_eq!(before.flags.len(), 1);
+    assert_eq!(before.flags[0].index, 3);
+    assert_eq!(before.flags[0].reason, FlagReason::PendingVerification);
 
     let after = view(US_ID, MarketId::Us, &bars, &late, &as_of("2026-08-20"));
     assert!(after.cuts.is_empty());
+    assert!(after.flags.is_empty(), "a knowable factor explains it");
     assert_ne!(after.factor_revision, before.factor_revision);
 }
 
@@ -381,7 +388,9 @@ fn next_session_and_delivery_clocks() {
     delivery.mode = ReplayMode::Delivery;
     let delivered = view(US_ID, MarketId::Us, &bars, &rows, &delivery);
     assert!(delivered.applied.is_empty());
-    assert_eq!(delivered.cuts.len(), 1);
+    // Not yet received: the US break is pending, not cut (owner 2026-10-10).
+    assert!(delivered.cuts.is_empty());
+    assert_eq!(delivered.flags.len(), 1);
 }
 
 // ── KR bonus issue: derived ex-date, field-level merge ─────────────────────
@@ -465,6 +474,7 @@ fn the_ex_day_view_needs_the_calendar_not_the_bars() {
         MarketId::Kr,
         ex_day,
         &rows,
+        &[],
         &as_of("2026-10-27"),
         &calendar,
         &PricePolicy::back_adjusted(),
@@ -782,6 +792,7 @@ fn a_correction_of_the_same_source_wins_from_when_it_is_known() {
         MarketId::Kr,
         &bars[..3],
         &rows,
+        &[],
         &as_of("2026-10-26"),
         &sessions,
         &PricePolicy::back_adjusted(),
@@ -1405,6 +1416,7 @@ fn a_rights_cum_close_is_the_session_before_the_ex_date() {
         MarketId::Kr,
         &bars,
         &[row.build()],
+        &[],
         &as_of("2026-10-26"),
         &calendar,
         &PricePolicy::back_adjusted(),
@@ -1682,6 +1694,7 @@ fn a_chain_past_the_fixed_point_range_is_cut_at_the_nearest_action() {
         US_ID,
         MarketId::Us,
         &alone,
+        &[],
         &[],
         &as_of("2020-02-12"),
         &[d("2020-01-02")],

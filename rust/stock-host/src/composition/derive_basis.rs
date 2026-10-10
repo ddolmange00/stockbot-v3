@@ -12,25 +12,28 @@
 //! | what | read from the canonical lake |
 //! |---|---|
 //! | the layer-1 rows, reachable by ticker | `corporate_actions` (every committed year) + the symbol master (`stock_analysis::price_basis::load_ledger`) |
+//! | the fact-checked break verdicts, reachable by ticker | `break_verdicts` (every committed year) + the same symbol master — a US break no factor explains is flagged pending (no cut, the facts read across it), cut only by a knowable `DATA_ERROR` verdict (owner 2026-10-10, `stock_data::adjust::view` "Remaining breaks") |
 //! | each bar's `source_id`, for the tickers the rows reach | the `D1` partitions of the factor window |
 //! | the market date each of those bar rows was received on (a migrated history is adjusted through it, DAT-13c) | the same partitions' `pit_available_at_ns` |
 //! | which sources are migrated history | those partitions' migration lineage (`stock_lake::price_basis`) |
 //!
-//! None of it is read while the ledger has no row: a lane no action touches is
-//! its stored series bit for bit (the policy keeps the bars' own scale), cut
-//! exactly at the MEA-16 price breaks and calendar gaps — so the grade does not
-//! move until a row arrives. A lane the rows reach whose bar the book has no
+//! None of the bar reads happen while the ledger has no action row: a lane no
+//! action touches is its stored series bit for bit (the policy keeps the bars'
+//! own scale), cut exactly at the KR MEA-16 price breaks and calendar gaps — a
+//! US price break nothing explains is flagged, not cut (`price-policy.2026-10-10.6`). A lane the rows reach whose bar the book has no
 //! source for (a bar newer than the last read) is on an unknown basis there —
 //! a cut, never a factor applied twice; the next read fills it.
 //!
 //! A cache over the lake, incremental: [`PriceBasisBook::refresh`] compares
 //! the committed generations of what a market depends on with those it read —
-//! the ledger again only when a `corporate_actions` partition (or, with rows,
-//! the symbol master its ticker windows come from) moved, and of the
+//! the ledger again only when a `corporate_actions` or `break_verdicts`
+//! partition (or, with either, the symbol master its ticker windows come from)
+//! moved, and of the
 //! factor window's `D1` partitions only the ones whose generation moved (or
 //! that entered the window; one that left it is dropped) — and a market where
 //! nothing moved is not read at all. [`PriceBasisBook::stamp`] changes with
-//! every read that changed something and whenever a row becomes knowable, so
+//! every read that changed something and whenever a row or a verdict becomes
+//! knowable, so
 //! the grade's caches recompute and a replay of earlier instants reads what was
 //! knowable then.
 //!
@@ -161,8 +164,8 @@ struct MarketBasis {
     /// bar date) — a migrated provider history is adjusted through the day it
     /// was fetched (`stock_data::adjust::assign_basis_received`).
     received: Received,
-    /// The instants the rows become knowable (`price_basis::knowable_from`),
-    /// ascending.
+    /// The instants the rows (`price_basis::knowable_from`) and the break
+    /// verdicts (`BreakVerdict::knowable_from`) become knowable, ascending.
     instants: Vec<i64>,
 }
 
@@ -176,6 +179,7 @@ impl MarketBasis {
         let mut instants: Vec<i64> = ledger
             .rows()
             .map(|row| price_basis::knowable_from(row, market))
+            .chain(ledger.verdicts().map(|verdict| verdict.knowable_from()))
             .collect();
         instants.sort_unstable();
         MarketBasis {
@@ -514,13 +518,13 @@ impl PriceBasisBook {
         }
     }
 
-    /// Whether a ledger row of `market` reaches `ticker`'s lane ending at
-    /// `last_ns` — at any instant, as [`PriceBasisBook::series`] reads it: a
-    /// lane no row reaches is its stored series and needs no view.
+    /// Whether a ledger row or a break verdict of `market` reaches `ticker`'s
+    /// lane ending at `last_ns` — at any instant, as [`PriceBasisBook::series`]
+    /// reads it: a lane neither reaches is its stored series and needs no view.
     pub fn reaches(&self, market: MarketId, ticker: &str, last_ns: i64) -> bool {
         self.markets
             .get(market.code())
-            .is_some_and(|basis| basis.ledger.for_ticker(ticker, last_ns).is_some())
+            .is_some_and(|basis| basis.ledger.reaches(ticker, last_ns))
     }
 }
 

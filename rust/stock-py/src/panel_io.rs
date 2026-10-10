@@ -330,7 +330,10 @@ fn market_record<'py>(
 /// price limit — an action without a factor, a basis nobody can tell).
 ///
 /// Returns the [`bars_daily_panel`] shape plus, per instrument, `"cuts"` (`YYYYMMDD` of each bar
-/// that follows a cut — the series is discontinuous right before it) and `"factor_revision"`
+/// that follows a cut — the series is discontinuous right before it), `"pending_breaks"`
+/// (`YYYYMMDD` of each bar after a US break the view flags pending — no factor explains it, no
+/// fact-checked verdict covers it yet; the series is continuous there, owner 2026-10-10) and
+/// `"factor_revision"`
 /// (`None` when the view applied no factor), and `"lanes_adjusted"` / `"invalid_bars"` /
 /// `"ledger_rows"` overall. Volumes are divided by the factor (turnover-preserving); `turnover` is
 /// the stored traded value.
@@ -449,6 +452,10 @@ fn bars_view_panel<'py>(
         entry.set_item(
             "cuts",
             view.cuts.iter().map(|d| key_of(*d)).collect::<Vec<_>>(),
+        )?;
+        entry.set_item(
+            "pending_breaks",
+            view.pending.iter().map(|d| key_of(*d)).collect::<Vec<_>>(),
         )?;
         entry.set_item("factor_revision", view.factor_revision)?;
         bars.set_item(instrument, entry)?;

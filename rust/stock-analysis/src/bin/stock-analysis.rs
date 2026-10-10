@@ -19,6 +19,11 @@
 //!                        [--symbol-provider kis] [--list N] [--json <file>] [--ledger-root <canonical>]
 //!                        (DAT-13, read only: of the stored D1 breaks, how many the corporate_actions
 //!                        ledger explains on the back-adjusted basis; every month unless --months)
+//! stock-analysis pending-breaks --market US --data-root <data> --out <file.parquet> [--months N]
+//!                        [--as-of YYYY-MM-DD] [--since YYYY-MM-DD] [--allow-file <master.json>]
+//!                        (owner 2026-10-10, read only: the US breaks no factor explains and no
+//!                        fact-checked verdict covers - the verification queue, ordered by the
+//!                        traded-value multiple as priority only; <file>.count.json beside it)
 //! stock-analysis convert-deep --market KR|US --data-root <data>   (observe/company_analysis JSON + the per-market layout → analysis_deep buckets)
 //! stock-analysis verify-deep  --market KR|US --data-root <data>   (old JSON files / per-market rows all in the buckets byte for byte; exit 2 if not)
 //! stock-analysis convert-filings --market KR --data-root <data>   (dart_analysis_cache doc_html_* / llm_digest_* → filing_documents / filing_digests)
@@ -110,6 +115,8 @@ struct Args {
     allow_file: Option<PathBuf>,
     /// `scan-setups`: the Parquet file the rows go to.
     out: Option<PathBuf>,
+    /// `pending-breaks`: keep the sessions from this date (`YYYY-MM-DD`).
+    since: Option<String>,
 }
 
 impl Args {
@@ -173,6 +180,7 @@ fn parse() -> Option<Args> {
         min_price: 0.0,
         allow_file: None,
         out: None,
+        since: None,
     };
     while let Some(flag) = it.next() {
         let value = it.next()?;
@@ -218,6 +226,7 @@ fn parse() -> Option<Args> {
             "--min-price" => args.min_price = value.parse().ok()?,
             "--allow-file" => args.allow_file = Some(PathBuf::from(value)),
             "--out" => args.out = Some(PathBuf::from(value)),
+            "--since" => args.since = Some(value),
             _ => return None,
         }
     }
@@ -436,10 +445,115 @@ fn compute_market(args: &Args) -> Result<(), (u8, String)> {
 
 /// DAT-13: of the stored D1 breaks, how many the corporate-action ledger explains (read only).
 fn adjust_breaks(args: &Args) -> Result<(), (u8, String)> {
+    let started = Instant::now();
+    let report = measure_breaks(args, stock_data::adjust::ReplayMode::IdealPit)?;
+    log_breaks(args, &report, started)
+}
+
+/// The owner-2026-10-10 verification queue: every US break the view flags pending (no factor,
+/// no knowable verdict), as of now on the `DELIVERY` clock (or the end of `--as-of`), to
+/// `--out <file.parquet>` with `<file>.count.json` beside it (read only; nothing is written to
+/// a lake). `--since YYYY-MM-DD` keeps the sessions from that date; `--allow-file` a universe.
+fn pending_breaks(args: &Args) -> Result<(), (u8, String)> {
+    use stock_analysis::adjust_check::{ADJUST_CHECK_RULE, write_pending_parquet};
+    if args.market != "US" {
+        return Err((
+            1,
+            "pending-breaks is US only: a KR break outside the price limit stays a cut \
+             (owner 2026-10-10)"
+                .to_string(),
+        ));
+    }
+    let out = args
+        .out
+        .clone()
+        .ok_or_else(|| (1, "pending-breaks needs --out <file.parquet>".to_string()))?;
+    let since = match &args.since {
+        Some(day) => Some(stock_analysis::time::parse_date(day).map_err(|e| (1, e.to_string()))?),
+        None => None,
+    };
+    let started = Instant::now();
+    let report = measure_breaks(args, stock_data::adjust::ReplayMode::Delivery)?;
+    let allow: Option<std::collections::HashSet<String>> = match &args.allow_file {
+        None => None,
+        Some(path) => {
+            let text = std::fs::read_to_string(path)
+                .map_err(|e| (2, format!("{}: {e}", path.display())))?;
+            let doc: serde_json::Value =
+                serde_json::from_str(&text).map_err(|e| (2, format!("{}: {e}", path.display())))?;
+            // A universe master (`symbols[]`) or a runner universe (`members[]`, e.g.
+            // `US_LIQUIDITY_FLOOR@<date>.json`); anything else is refused, never read as empty.
+            let list = doc["symbols"]
+                .as_array()
+                .or_else(|| doc["members"].as_array())
+                .ok_or_else(|| (2, format!("{}: no symbols[] or members[]", path.display())))?;
+            Some(
+                list.iter()
+                    .filter_map(|s| s["symbol"].as_str().map(str::to_string))
+                    .collect(),
+            )
+        }
+    };
+    let queue: Vec<_> = report
+        .pending
+        .iter()
+        .filter(|p| since.is_none_or(|day| p.session >= day))
+        .filter(|p| allow.as_ref().is_none_or(|set| set.contains(&p.symbol)))
+        .cloned()
+        .collect();
+    write_pending_parquet(&queue, &args.market, &report.as_of_date, &out)
+        .map_err(|e| (3, e.to_string()))?;
+    let count = serde_json::json!({
+        "market": args.market,
+        "as_of": report.as_of_date,
+        "rule": ADJUST_CHECK_RULE,
+        "price_policy_rule": report.price_policy_rule,
+        "pending": queue.len(),
+        "pending_all_sessions": report.pending.len(),
+        "since": args.since,
+        "allow_file": args.allow_file.as_ref().map(|p| p.display().to_string()),
+        "flagged_by_reason": report.flagged_by_reason,
+        "verdict_rows": report.verdict_rows,
+        "verdicts_applied": report.verdicts_applied,
+        "series": report.series,
+        "queue": out.display().to_string(),
+    });
+    let count_path = out.with_extension("count.json");
+    let tmp = out.with_extension("count.json.tmp");
+    std::fs::write(
+        &tmp,
+        serde_json::to_string_pretty(&count).map_err(|e| (2, e.to_string()))? + "\n",
+    )
+    .map_err(|e| (3, format!("{}: {e}", tmp.display())))?;
+    std::fs::rename(&tmp, &count_path)
+        .map_err(|e| (3, format!("{}: {e}", count_path.display())))?;
+    log(&format!(
+        "pending-breaks {} as_of={} pending={} (all sessions {}) flagged={:?} verdicts={} \
+         applied={:?} -> {} + {} ({:.2}s)",
+        args.market,
+        report.as_of_date,
+        queue.len(),
+        report.pending.len(),
+        report.flagged_by_reason,
+        report.verdict_rows,
+        report.verdicts_applied,
+        out.display(),
+        count_path.display(),
+        started.elapsed().as_secs_f64()
+    ));
+    Ok(())
+}
+
+/// The break measurement of `args.market` ([`stock_analysis::adjust_check::measure`]) on the
+/// `mode` clock: as of the end of `--as-of`, else now.
+fn measure_breaks(
+    args: &Args,
+    mode: stock_data::adjust::ReplayMode,
+) -> Result<stock_analysis::adjust_check::BreakMeasure, (u8, String)> {
     use stock_analysis::adjust_check::{
         MeasureInputs, load_actions, master_lookup, measure, migrated_sources,
     };
-    use stock_data::adjust::{AsOf, ReplayMode, ResolveConfig};
+    use stock_data::adjust::{AsOf, ResolveConfig};
     use stock_domain::market::MarketId;
 
     let market = MarketId::from_code(&args.market).map_err(|e| (1, e.to_string()))?;
@@ -454,6 +568,8 @@ fn adjust_breaks(args: &Args) -> Result<(), (u8, String)> {
         .clone()
         .unwrap_or_else(|| canonical.clone());
     let actions = load_actions(&ledger_root, market).map_err(|e| (2, format!("ledger: {e}")))?;
+    let verdicts = stock_analysis::price_basis::read_break_verdicts(&ledger_root, market)
+        .map_err(|e| (2, format!("break verdicts: {e}")))?;
     let lookup =
         master_lookup(&canonical, market, &args.symbol_provider).map_err(|e| (2, e.to_string()))?;
     let tz = market_tz(&args.market).map_err(|e| (1, e.to_string()))?;
@@ -476,13 +592,14 @@ fn adjust_breaks(args: &Args) -> Result<(), (u8, String)> {
     };
     log(&format!(
         "adjust-breaks {} bars: months={} rows={} instruments={} skipped={:?} · ledger rows={} · \
-         migrated sources={} unreadable lineage={} ({:.2}s)",
+         verdicts={} · migrated sources={} unreadable lineage={} ({:.2}s)",
         args.market,
         bars.months.len(),
         bars.rows,
         bars.series.len(),
         bars.skipped_months,
         actions.len(),
+        verdicts.len(),
         migrated.len(),
         unreadable.len(),
         started.elapsed().as_secs_f64()
@@ -508,20 +625,31 @@ fn adjust_breaks(args: &Args) -> Result<(), (u8, String)> {
             migrated: &migrated_of,
             instrument_of: &lookup,
             actions: &actions,
+            verdicts: &verdicts,
             as_of: AsOf {
                 at_ns,
                 market_date,
-                mode: ReplayMode::IdealPit,
+                mode,
             },
             config: ResolveConfig::default(),
             sample_limit: args.list,
         },
     )
     .map_err(|e| (2, e.to_string()))?;
+    log(&format!("  measured ({:.2}s)", t.elapsed().as_secs_f64()));
+    Ok(report)
+}
+
+/// The `adjust-breaks` report of `report`.
+fn log_breaks(
+    args: &Args,
+    report: &stock_analysis::adjust_check::BreakMeasure,
+    started: Instant,
+) -> Result<(), (u8, String)> {
     let s = &report.stored_breaks;
     let x = &report.explained;
     log(&format!(
-        "  as_of={} series={} mapped={} unmapped={} bars={} (not yet available {} · same session {}) sessions={} ({:.2}s)",
+        "  as_of={} series={} mapped={} unmapped={} bars={} (not yet available {} · same session {}) sessions={} ({:.2}s total)",
         report.as_of_date,
         report.series,
         report.mapped_series,
@@ -530,7 +658,7 @@ fn adjust_breaks(args: &Args) -> Result<(), (u8, String)> {
         report.bars_not_yet_available,
         report.bars_same_session,
         report.sessions,
-        t.elapsed().as_secs_f64()
+        started.elapsed().as_secs_f64()
     ));
     log(&format!(
         "  stored breaks {} (raw {} · migrated {} · seam {} · unknown {}) — explained {} ({:.1}%) \
@@ -576,6 +704,10 @@ fn adjust_breaks(args: &Args) -> Result<(), (u8, String)> {
         report.unexplained_by_context
     ));
     log(&format!(
+        "  flagged (not cut) {:?} · verdicts read={} applied {:?}",
+        report.flagged_by_reason, report.verdict_rows, report.verdicts_applied
+    ));
+    log(&format!(
         "  series whose view failed: {}",
         report.failed_series.len()
     ));
@@ -583,7 +715,7 @@ fn adjust_breaks(args: &Args) -> Result<(), (u8, String)> {
         log(&format!("    {symbol}: {why}"));
     }
     if let Some(path) = &args.json_out {
-        let text = serde_json::to_string_pretty(&report).map_err(|e| (2, e.to_string()))?;
+        let text = serde_json::to_string_pretty(report).map_err(|e| (2, e.to_string()))?;
         std::fs::write(path, text).map_err(|e| (3, format!("{}: {e}", path.display())))?;
         log(&format!("  wrote {}", path.display()));
     }
@@ -1709,6 +1841,7 @@ fn main() -> ExitCode {
         "setup-facts" => setup_facts(&args),
         "setup-events" => setup_events(&args),
         "adjust-breaks" => adjust_breaks(&args),
+        "pending-breaks" => pending_breaks(&args),
         "convert-deep" => convert_deep(&args),
         "verify-deep" => verify_deep(&args),
         "convert-filings" => convert_filings(&args),

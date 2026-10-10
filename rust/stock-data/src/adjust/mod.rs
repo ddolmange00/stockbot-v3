@@ -6,7 +6,7 @@
 //! |---|---|---|
 //! | 1 raw event | the source's own terms, per source | `corporate_actions.v1` `RAW_EVENT` rows → [`action::RawAction`] |
 //! | 2 adjustment factor | one price factor per action, as of one instant | [`resolve::resolve_actions`] → [`resolve::ResolvedAction`] |
-//! | 3 strategy price policy | which basis a consumer reads | [`view::PricePolicy`] → [`view::adjust_series`] |
+//! | 3 strategy price policy | which basis a consumer reads (and, for a US break no factor explains, the fact-checked [`verdict`]) | [`view::PricePolicy`] → [`view::adjust_series`] |
 //! | 4 account mutation | a holder's quantity, cost and cash | **not here** — the execution/accounting owner |
 //!
 //! Layer 2 is computed at read time from the layer-1 rows the view may read
@@ -29,6 +29,7 @@ pub mod action;
 pub mod dividends;
 pub mod ratio;
 pub mod resolve;
+pub mod verdict;
 pub mod view;
 
 pub use action::{AsOf, Cash, Knowable, RawAction, ReplayMode};
@@ -40,8 +41,9 @@ pub use resolve::{
     CumClose, FactorStatus, RESOLVE_RULE, ResolveConfig, ResolvedAction, previous_session,
     resolve_actions,
 };
+pub use verdict::{BreakVerdict, BreakVerdictKind, verdicts_as_of};
 pub use view::{
-    AdjustedBar, AdjustedSeries, BarBasis, BreakReport, CutReason, DEFAULT_EXTRA_SCALE,
-    PRICE_POLICY_RULE, PriceBasis, PricePolicy, SeriesBar, SeriesCut, adjust_series, assign_basis,
-    assign_basis_received, explain_breaks,
+    AdjustedBar, AdjustedSeries, AppliedVerdict, BarBasis, BreakReport, CutReason,
+    DEFAULT_EXTRA_SCALE, FlagReason, PRICE_POLICY_RULE, PriceBasis, PricePolicy, SeriesBar,
+    SeriesCut, SeriesFlag, adjust_series, assign_basis, assign_basis_received, explain_breaks,
 };

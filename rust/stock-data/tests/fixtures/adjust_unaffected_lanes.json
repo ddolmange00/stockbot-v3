@@ -1,0 +1,203 @@
+[
+  {
+    "applied": 0,
+    "closes": [
+      100000000,
+      101000000,
+      102000000,
+      200000000,
+      201000000
+    ],
+    "cuts": [
+      [
+        3,
+        "UnexplainedBreak"
+      ]
+    ],
+    "lane": "kr_limit_breach",
+    "lookahead_risk": false,
+    "multipliers": [
+      "1/1",
+      "1/1",
+      "1/1",
+      "1/1",
+      "1/1"
+    ],
+    "scale": 4,
+    "segments": [
+      [
+        0,
+        3,
+        "PriceBreak"
+      ],
+      [
+        3,
+        5,
+        "SeriesEnd"
+      ]
+    ],
+    "volumes": [
+      1000,
+      1000,
+      1000,
+      3000,
+      2000
+    ]
+  },
+  {
+    "applied": 1,
+    "closes": [
+      71250000,
+      71950000,
+      72000000,
+      71300000,
+      73100000
+    ],
+    "cuts": [],
+    "lane": "kr_consolidation_explained",
+    "lookahead_risk": false,
+    "multipliers": [
+      "5/1",
+      "5/1",
+      "5/1",
+      "1/1",
+      "1/1"
+    ],
+    "scale": 4,
+    "segments": [
+      [
+        0,
+        5,
+        "SeriesEnd"
+      ]
+    ],
+    "volumes": [
+      20659,
+      11207,
+      42701,
+      65039,
+      68699
+    ]
+  },
+  {
+    "applied": 0,
+    "closes": [
+      50000000,
+      50500000,
+      51000000,
+      51500000
+    ],
+    "cuts": [
+      [
+        1,
+        "UnknownBasis"
+      ],
+      [
+        2,
+        "UnknownBasis"
+      ]
+    ],
+    "lane": "kr_unknown_basis",
+    "lookahead_risk": false,
+    "multipliers": [
+      "1/1",
+      "1/1",
+      "1/1",
+      "1/1"
+    ],
+    "scale": 4,
+    "segments": [
+      [
+        0,
+        1,
+        "PriceBreak"
+      ],
+      [
+        1,
+        2,
+        "PriceBreak"
+      ],
+      [
+        2,
+        4,
+        "SeriesEnd"
+      ]
+    ],
+    "volumes": [
+      1000,
+      1000,
+      1000,
+      1000
+    ]
+  },
+  {
+    "applied": 1,
+    "closes": [
+      1157000,
+      1154000,
+      1112000,
+      1100000,
+      1140000
+    ],
+    "cuts": [],
+    "lane": "us_split_explained",
+    "lookahead_risk": false,
+    "multipliers": [
+      "1/10",
+      "1/10",
+      "1/10",
+      "1/1",
+      "1/1"
+    ],
+    "scale": 4,
+    "segments": [
+      [
+        0,
+        5,
+        "SeriesEnd"
+      ]
+    ],
+    "volumes": [
+      39220570,
+      40143590,
+      47607130,
+      26082730,
+      43440565
+    ]
+  },
+  {
+    "applied": 0,
+    "closes": [
+      1000000,
+      980000,
+      1660000,
+      1500000,
+      1520000
+    ],
+    "cuts": [],
+    "lane": "us_inside_band",
+    "lookahead_risk": false,
+    "multipliers": [
+      "1/1",
+      "1/1",
+      "1/1",
+      "1/1",
+      "1/1"
+    ],
+    "scale": 4,
+    "segments": [
+      [
+        0,
+        5,
+        "SeriesEnd"
+      ]
+    ],
+    "volumes": [
+      1000,
+      1200,
+      9000,
+      4000,
+      2000
+    ]
+  }
+]

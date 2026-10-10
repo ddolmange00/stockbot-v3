@@ -4,7 +4,9 @@
 //! * **golden, empty ledger** — the view path gives, instrument by instrument, exactly what the
 //!   pre-switch path gave (the stored bars cut by `series_segments`): the same events with the
 //!   same dates, segments and cuts, for KR and US break rules, splits and calendar gaps; a run
-//!   on no ledger is the run on an empty basis;
+//!   on no ledger is the run on an empty basis. Since `price-policy.2026-10-10.6` a US price
+//!   break nothing explains is flagged pending, not cut (owner 2026-10-10): the US reference
+//!   is the stored bars cut at calendar gaps only;
 //! * **a knowable factor joins a split** — the split instrument of the market fixture is one
 //!   continuous series once a SPLIT row is knowable at the run's instant, its events read
 //!   across the ex-date, and the run names the factor revision for the lineage; before the row
@@ -22,7 +24,7 @@ use stock_analysis::price_basis::{self, BasisLineage, Ledger};
 use stock_data::adjust::{AsOf, Knowable, Ratio, RawAction, ReplayMode};
 use stock_data::bar::Bar;
 use stock_data::edge::events::{CensorReason, EdgeEvent, segment_events};
-use stock_data::edge::segments::{DEFAULT_GAP_DAYS, series_segments};
+use stock_data::edge::segments::{DEFAULT_GAP_DAYS, Segment, series_segments};
 use stock_domain::canonical::CorporateActionKind;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::Price;
@@ -100,10 +102,38 @@ fn kernel(raw: &[RawBar]) -> (Vec<Bar>, Vec<i32>) {
         .unzip()
 }
 
+/// The stored series' segments under the reference rule: KR = `series_segments`; US = cut at
+/// calendar gaps only (a US price break is flagged, not cut — owner 2026-10-10).
+fn reference_segments(bars: &[Bar], kr: bool) -> Vec<Segment> {
+    if kr {
+        return series_segments(bars, kr, DEFAULT_GAP_DAYS);
+    }
+    let mut out = Vec::new();
+    let mut start = 0;
+    for i in 1..bars.len() {
+        if bars[i].ts_ns() - bars[i - 1].ts_ns() > DEFAULT_GAP_DAYS * DAY_NS {
+            out.push(Segment {
+                start,
+                end: i,
+                tail: CensorReason::CalendarGap,
+            });
+            start = i;
+        }
+    }
+    if !bars.is_empty() {
+        out.push(Segment {
+            start,
+            end: bars.len(),
+            tail: CensorReason::SeriesEnd,
+        });
+    }
+    out
+}
+
 /// The pre-switch `instrument_edge` (MEA-16, cc82c895): the stored bars cut by
-/// `series_segments`, each segment's events shifted to the whole series.
+/// [`reference_segments`], each segment's events shifted to the whole series.
 fn reference_edge(bars: &[Bar], days: &[i32], kr: bool) -> InstrumentEdge {
-    let segments = series_segments(bars, kr, DEFAULT_GAP_DAYS);
+    let segments = reference_segments(bars, kr);
     let mut out = InstrumentEdge {
         sessions: days.to_vec(),
         segments: u32::try_from(segments.len()).expect("segments"),

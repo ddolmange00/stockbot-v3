@@ -5,6 +5,7 @@
     "as_of_blank_reason": "일봉 — 거래일만(시각 없음)",
     "bar_count": 4,
     "basis": "COMPLETED_DAILY_BAR",
+    "break_marks": [],
     "columns": [
       "trade_date",
       "open",
@@ -442,7 +443,7 @@
       "migrated_volume_unverified": null,
       "overlay_from": null,
       "policy": null,
-      "rule": "price-policy.2026-10-04.5",
+      "rule": "price-policy.2026-10-10.6",
       "text": "원가 그대로 — 이 종목에 닿는 기업행위 원장 행 없음"
     },
     "received_at": "2026-09-02T07:05:00.000000Z",

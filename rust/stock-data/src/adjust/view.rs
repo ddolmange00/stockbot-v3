@@ -38,11 +38,47 @@
 //! an action whose factor is conflicted, missing or unsupported, an unknown
 //! basis, an action whose factor the chain cannot carry back inside the
 //! fixed-point range ([`CutReason::FactorOutOfRange`] — the bars before it stay
-//! on the basis that traded just before it), and any remaining close ratio no
-//! session can produce (the MEA-16 rule, `edge::segments::is_series_break`).
-//! [`AdjustedSeries::segments`] turns those into the segments the edge
-//! statistics and RS layers read — a break that a factor explains is no longer
-//! a cut.
+//! on the basis that traded just before it), and a remaining close ratio no
+//! session can produce (the MEA-16 rule, `edge::segments::is_series_break`) in
+//! KR, or in US at the ex-date of a ledger action ("Remaining breaks", below).
+//! [`AdjustedSeries::segments`] turns those
+//! into the segments the edge statistics and RS layers read — a break that a
+//! factor explains is no longer a cut.
+//!
+//! # Remaining breaks (owner decision 2026-10-10)
+//!
+//! A close ratio the factors leave standing is read per market:
+//!
+//! * **KR** — a cut ([`CutReason::UnexplainedBreak`]), as before. A KRX session
+//!   cannot close outside the daily price limit in force (`price_limit`), so a
+//!   ratio outside it is not a market move: it is a basis change the ledger
+//!   does not hold. The two KR sessions that trade without a limit are not
+//!   this rule's to excuse — 정리매매 at a delisting ends the series anyway,
+//!   and a new listing's first session has no previous bar to compare.
+//! * **US** — never cut by the ratio alone where the ledger names nothing (an
+//!   action with a factor whose ex-date lies between the two bars still cuts,
+//!   as in KR: on the raw basis, or after a factor that does not fit, the
+//!   ratio is that basis change). US equities have no daily limit, so
+//!   the ratio (below 0.56 or above 1.79) only says *something may have
+//!   happened*; the 2026-10-10 fact-check found 59 of 93 such sessions of the
+//!   runner universe to be real moves (trial results, FDA decisions, short
+//!   squeezes) that the old rule cut. The break is looked up in the
+//!   fact-checked verdicts ([`super::verdict`], point in time):
+//!   * no verdict knowable at `as_of` → a [`FlagReason::PendingVerification`]
+//!     flag: the series stays continuous and the flag says the session is
+//!     waiting for a check;
+//!   * `REAL_MOVE` → continuous, no flag (the verdict is listed in
+//!     [`AdjustedSeries::verdicts`]);
+//!   * `DATA_ERROR` → a cut ([`CutReason::VerifiedDataError`]) — for as long as
+//!     the stored ratio still breaks: a corrected bar (a new revision) heals it
+//!     without retracting the verdict;
+//!   * a corporate action (`SPLIT`, `REVERSE_SPLIT`, `SPINOFF`, `OTHER_ACTION`)
+//!     the ledger has no factor for → a [`FlagReason::ActionNotInLedger`] flag:
+//!     the check is done, the adjustment belongs to the ledger (a cash
+//!     distribution is a price move on this capital-adjusted basis and is never
+//!     re-based here).
+//!
+//! Flags never cut: [`AdjustedSeries::segments`] reads only the cuts.
 
 use std::collections::BTreeMap;
 
@@ -57,6 +93,7 @@ use crate::adjust::ratio::Ratio;
 use crate::adjust::resolve::{
     CumClose, RESOLVE_RULE, ResolveConfig, ResolvedAction, previous_session, resolve_actions,
 };
+use crate::adjust::verdict::{BreakVerdict, BreakVerdictKind, verdicts_as_of};
 use crate::bar::Bar;
 use crate::edge::events::CensorReason;
 use crate::edge::segments::{Segment, close_units, is_series_break};
@@ -73,7 +110,13 @@ use crate::error::KernelError;
 /// `2026-10-04.5`: a chain of factors the fixed-point types cannot carry back
 /// is stopped at the nearest action (`CutReason::FactorOutOfRange`) instead of
 /// failing the whole series (DAT-13d — JAGX).
-pub const PRICE_POLICY_RULE: &str = "price-policy.2026-10-04.5";
+///
+/// `2026-10-10.6`: a US remaining break is no longer cut by the ratio — it is
+/// flagged pending, continuous with a `REAL_MOVE` verdict, cut with a
+/// `DATA_ERROR` one (module doc, "Remaining breaks"). KR unchanged. The edge
+/// statistics' segments and every grade input read on a reached US lane move
+/// with it.
+pub const PRICE_POLICY_RULE: &str = "price-policy.2026-10-10.6";
 /// Decimals a view adds to the bars' own scale.
 pub const DEFAULT_EXTRA_SCALE: u8 = 4;
 
@@ -217,8 +260,17 @@ pub enum CutReason {
         /// Resolution status code.
         status: String,
     },
-    /// A close ratio no session can produce remains after adjustment.
+    /// A close ratio no session can produce remains after adjustment — KR,
+    /// or US at the ex-date of a ledger action with a factor (module doc,
+    /// "Remaining breaks").
     UnexplainedBreak,
+    /// A US close ratio the factors leave standing, where a knowable
+    /// fact-checked verdict says a stored bar is wrong (module doc, "Remaining
+    /// breaks").
+    VerifiedDataError {
+        /// The verdict's row id.
+        verdict_id: String,
+    },
     /// The action has a factor, but the chain of factors from the view's last
     /// bar back past its ex-date leaves the fixed-point range
     /// (`KernelError::FactorOutOfRange` — a decade of reverse splits): the bars
@@ -239,6 +291,53 @@ pub struct SeriesCut {
     pub index: usize,
     /// Why.
     pub reason: CutReason,
+}
+
+/// Why a US remaining break is flagged (module doc, "Remaining breaks").
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FlagReason {
+    /// No fact-checked verdict is knowable at the view's instant: the session
+    /// waits for a check (`검증 대기`).
+    PendingVerification,
+    /// A knowable verdict says a corporate action happened here that the
+    /// ledger has no factor for.
+    ActionNotInLedger {
+        /// The verdict's row id.
+        verdict_id: String,
+        /// The verdict.
+        kind: BreakVerdictKind,
+    },
+}
+
+impl FlagReason {
+    /// Stable code.
+    pub const fn code(&self) -> &'static str {
+        match self {
+            FlagReason::PendingVerification => "PENDING_VERIFICATION",
+            FlagReason::ActionNotInLedger { .. } => "ACTION_NOT_IN_LEDGER",
+        }
+    }
+}
+
+/// One non-cutting marker: the series stays continuous between bar
+/// `index − 1` and bar `index`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeriesFlag {
+    /// The bar after the break.
+    pub index: usize,
+    /// Why.
+    pub reason: FlagReason,
+}
+
+/// A knowable verdict the view applied at a remaining break.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppliedVerdict {
+    /// The bar after the break.
+    pub index: usize,
+    /// The verdict's row id.
+    pub verdict_id: String,
+    /// The verdict.
+    pub kind: BreakVerdictKind,
 }
 
 /// One instrument's series on one price basis, as of one instant.
@@ -265,6 +364,11 @@ pub struct AdjustedSeries {
     pub out_of_range: Vec<usize>,
     /// Cuts, ascending, one per index.
     pub cuts: Vec<SeriesCut>,
+    /// Non-cutting markers at US remaining breaks, ascending (module doc,
+    /// "Remaining breaks").
+    pub flags: Vec<SeriesFlag>,
+    /// Every knowable verdict applied at a remaining break, ascending.
+    pub verdicts: Vec<AppliedVerdict>,
     /// Indices into `actions` with no effective date to place them by whose
     /// anchor (record date) lies in the bars' range or up to the match window
     /// past it — the view cannot say whether they re-base it.
@@ -334,7 +438,8 @@ impl AdjustedSeries {
 
 /// The view of one instrument's `bars` (oldest first, strictly ascending
 /// dates, already limited to what `as_of` may read) on `policy`'s basis,
-/// using the layer-1 `rows` of that instrument.
+/// using the layer-1 `rows` and the break `verdicts` of that instrument (both
+/// read as of `as_of`; rows and verdicts of other instruments are ignored).
 ///
 /// `sessions` = the market's sorted session dates **from the exchange
 /// calendar**, reaching past the record dates in play (the KR ex-rights day is
@@ -348,6 +453,7 @@ pub fn adjust_series(
     market: MarketId,
     bars: &[SeriesBar],
     rows: &[RawAction],
+    verdicts: &[BreakVerdict],
     as_of: &AsOf,
     sessions: &[i32],
     policy: &PricePolicy,
@@ -391,6 +497,8 @@ pub fn adjust_series(
         applied: Vec::new(),
         out_of_range: Vec::new(),
         cuts: Vec::new(),
+        flags: Vec::new(),
+        verdicts: Vec::new(),
         unplaced: Vec::new(),
         lookahead_risk: false,
         migrated_volume_unverified: false,
@@ -561,6 +669,11 @@ pub fn adjust_series(
     // previous stored close is carried over by the exact multiplier ratio and
     // the pair is flagged `rebased` when a factor sits between the two bars.
     let kr = market == MarketId::Kr;
+    let known = if kr {
+        BTreeMap::new()
+    } else {
+        verdicts_as_of(verdicts, instrument_id, as_of)
+    };
     for i in 1..series.bars.len() {
         if cuts.contains_key(&i) {
             // Already cut: the test cannot add anything (the first reason stays).
@@ -599,14 +712,59 @@ pub fn adjust_series(
         } else {
             prev
         };
-        if is_series_break(
+        if !is_series_break(
             kr,
             bars[i].bar.ts_ns(),
             prev_on_basis,
             close_units(&bars[i].bar),
             rebased,
         ) {
+            continue;
+        }
+        // A ledger action with a factor between the two bars names the basis
+        // change there: a ratio still outside the band (on the raw basis, or
+        // after a factor that does not fit) is that change — a cut in either
+        // market, as before.
+        let at_action = series.actions.iter().any(|action| {
+            action.status.has_factor()
+                && action
+                    .ex_date
+                    .is_some_and(|ex| bars[i - 1].date < ex && ex <= bars[i].date)
+        });
+        if kr || at_action {
             cuts.entry(i).or_insert(CutReason::UnexplainedBreak);
+            continue;
+        }
+        // US, nothing in the ledger (module doc, "Remaining breaks").
+        let Some(verdict) = known.get(&bars[i].date) else {
+            series.flags.push(SeriesFlag {
+                index: i,
+                reason: FlagReason::PendingVerification,
+            });
+            continue;
+        };
+        series.verdicts.push(AppliedVerdict {
+            index: i,
+            verdict_id: verdict.verdict_id.clone(),
+            kind: verdict.kind,
+        });
+        match verdict.kind {
+            BreakVerdictKind::RealMove => {}
+            BreakVerdictKind::DataError => {
+                cuts.insert(
+                    i,
+                    CutReason::VerifiedDataError {
+                        verdict_id: verdict.verdict_id.clone(),
+                    },
+                );
+            }
+            kind => series.flags.push(SeriesFlag {
+                index: i,
+                reason: FlagReason::ActionNotInLedger {
+                    verdict_id: verdict.verdict_id.clone(),
+                    kind,
+                },
+            }),
         }
     }
     series.cuts = cuts
@@ -789,6 +947,15 @@ fn factor_revision(series: &AdjustedSeries, ledger: &[ResolvedAction]) -> String
             line(format!("range|{}|{}|{ex_date}", cut.index, kind.code()));
         }
     }
+    // Only a view that applied a verdict carries these lines.
+    for verdict in &series.verdicts {
+        line(format!(
+            "verdict|{}|{}|{}",
+            verdict.index,
+            verdict.kind.code(),
+            verdict.verdict_id
+        ));
+    }
     format!("adj1:{}", &hex::encode(hasher.finalize())[..32])
 }
 
@@ -797,8 +964,12 @@ fn factor_revision(series: &AdjustedSeries, ledger: &[ResolvedAction]) -> String
 pub struct BreakReport {
     /// Indices `i` whose stored close ratio to `i − 1` no session can produce.
     pub stored_breaks: Vec<usize>,
-    /// Stored breaks that the view no longer cuts (a factor explains them).
+    /// Stored breaks that the view no longer cuts and does not flag (a factor
+    /// explains them, or a knowable `REAL_MOVE` verdict does).
     pub explained: Vec<usize>,
+    /// Stored breaks the view does not cut but flags (US, module doc
+    /// "Remaining breaks"), with the flag.
+    pub flagged: Vec<(usize, FlagReason)>,
     /// Stored breaks the view still cuts, with its reason.
     pub remaining: Vec<(usize, CutReason)>,
     /// View cuts at indices the stored series did not break at (a wrong factor
@@ -816,6 +987,11 @@ pub fn explain_breaks(bars: &[SeriesBar], view: &AdjustedSeries) -> BreakReport 
         .cuts
         .iter()
         .map(|cut| (cut.index, &cut.reason))
+        .collect();
+    let flag_at: BTreeMap<usize, &FlagReason> = view
+        .flags
+        .iter()
+        .map(|flag| (flag.index, &flag.reason))
         .collect();
     for i in 1..bars.len() {
         // The stored series has no factor between its bars: the reference
@@ -838,7 +1014,10 @@ pub fn explain_breaks(bars: &[SeriesBar], view: &AdjustedSeries) -> BreakReport 
         match (stored_break, cut_at.get(&i)) {
             (true, None) => {
                 report.stored_breaks.push(i);
-                report.explained.push(i);
+                match flag_at.get(&i) {
+                    Some(flag) => report.flagged.push((i, (*flag).clone())),
+                    None => report.explained.push(i),
+                }
             }
             (true, Some(reason)) => {
                 report.stored_breaks.push(i);

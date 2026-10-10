@@ -137,6 +137,7 @@ fn a_ledger_factor_explains_its_break_and_nothing_else() {
             migrated: &raw_print,
             instrument_of: &instrument_of,
             actions: &actions,
+            verdicts: &[],
             as_of: AsOf {
                 at_ns: i64::MAX,
                 market_date: 30_000,
@@ -221,6 +222,7 @@ fn one_series_that_cannot_be_viewed_never_stops_the_market() {
             migrated: &raw_print,
             instrument_of: &instrument_of,
             actions: &actions,
+            verdicts: &[],
             as_of: AsOf {
                 at_ns: i64::MAX,
                 market_date: 30_000,
@@ -267,6 +269,7 @@ fn an_action_not_yet_knowable_explains_nothing() {
             migrated: &raw_print,
             instrument_of: &instrument_of,
             actions: &[late],
+            verdicts: &[],
             as_of: AsOf {
                 at_ns: i64::MAX - 2,
                 market_date: 30_000,

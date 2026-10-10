@@ -14,18 +14,19 @@
 //!   back-adjusted view of its bars as of the run with the market's corporate-action ledger
 //!   ([`crate::edge::MarketBasis`] — `corporate_actions`, the symbol master, the months'
 //!   migration lineage, the board's sessions), and only the bars **after** the view's last
-//!   cut are used — a close-to-close ratio no session can produce that no knowable factor
-//!   explains (KR outside the ±30 % daily limit, the test of
-//!   `stockbot_io/derive/kr_highs_lows.py`; US below 0.56 or above 1.79 — a 2:1 split or 1:2
-//!   reverse split on a ±10 % day; a genuine move that large also shortens the window, which
-//!   is harmless; a 3:2 split without a factor is **not** caught and is a known limit), an
-//!   action without a factor, or a bar of unknown basis. A split whose factor is knowable is
-//!   no cut: the window reaches across it on the last bar's basis (prices back-adjusted to
-//!   the tick, volume by the same factor), and `bar_revision` then names the factor revision.
-//!   An instrument no ledger row reaches (today every one: no `corporate_actions` dataset) is
-//!   read exactly as before the switch — the stored bars after the last stored break, bit for
-//!   bit. The cut date and ratio are columns, so a short window is never presented as a whole
-//!   one.
+//!   cut are used — a KR close-to-close ratio no session can produce that no knowable factor
+//!   explains (outside the daily limit, the test of `stockbot_io/derive/kr_highs_lows.py`),
+//!   an action without a factor, a bar of unknown basis, or a US bar a knowable fact-checked
+//!   `DATA_ERROR` verdict names. A US ratio below 0.56 or above 1.79 that nothing explains is
+//!   **not** a cut (owner decision 2026-10-10, `stock_data::adjust::view` "Remaining
+//!   breaks"): US sessions have no price limit, the 2026-10-10 fact-check found most such
+//!   sessions to be real moves, so the view flags them pending and the window reads across.
+//!   A split whose factor is knowable is no cut: the window reaches across it on the last
+//!   bar's basis (prices back-adjusted to the tick, volume by the same factor), and
+//!   `bar_revision` then names the factor revision. An instrument no ledger row or verdict
+//!   reaches is read as before the switch — the stored bars after the last stored KR break,
+//!   bit for bit; a US one whole. The cut date and ratio are columns, so a short window is
+//!   never presented as a whole one.
 //! * **Valuation.** KR: PER = market cap ÷ latest annual net income (`ProfitLoss`, incl.
 //!   non-controlling), PBR = market cap ÷ latest balance-sheet total equity; market cap =
 //!   close × KRX listed shares when both are known. Without statements the KIS master's
@@ -346,7 +347,7 @@ fn cut_series_on(
 ) -> Series {
     let reached = raw
         .last()
-        .is_some_and(|last| basis.ledger.for_ticker(symbol, last.ts_ns).is_some());
+        .is_some_and(|last| basis.ledger.reaches(symbol, last.ts_ns));
     if !reached {
         return cut_series(market, tz, raw);
     }
@@ -437,12 +438,14 @@ fn cut_series_on(
 }
 
 /// The stored series after its last price break (module doc, "Series break") — what every
-/// lane no ledger row reaches is read as.
+/// lane no ledger row or verdict reaches is read as. A US lane has none: a US ratio nothing
+/// explains is flagged pending by the view, never a cut (owner 2026-10-10).
 fn cut_series(market: &str, tz: chrono_tz::Tz, raw: &[RawBar]) -> Series {
     let bars = rescale(raw);
     let mut start = 0;
     let mut break_ratio = None;
-    for i in (1..bars.len()).rev() {
+    let breaks_cut = market == "KR";
+    for i in (1..bars.len()).rev().filter(|_| breaks_cut) {
         let prev = bars[i - 1].close;
         let ratio = if prev > 0 {
             bars[i].close as f64 / prev as f64

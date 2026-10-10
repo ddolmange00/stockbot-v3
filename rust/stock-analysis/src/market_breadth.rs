@@ -129,6 +129,10 @@ pub struct LaneView {
     pub sources: Vec<usize>,
     /// Sessions whose bar follows a cut (the series is discontinuous right before it).
     pub cuts: BTreeSet<NaiveDate>,
+    /// Sessions whose bar follows a US break the view flags pending — no factor explains it,
+    /// no fact-checked verdict covers it yet; the series is **continuous** there (owner
+    /// 2026-10-10, `stock_data::adjust::view` "Remaining breaks").
+    pub pending: BTreeSet<NaiveDate>,
     /// The view's factor revision when it applied a factor.
     pub factor_revision: Option<String>,
     /// Stored rows the kernel `Bar` refused (inverted, negative volume) — not read.
@@ -207,6 +211,13 @@ pub fn view_lane(
     for cut in &view.cuts {
         if let Some(day) = view.bars.get(cut.index).and_then(|b| date_of(b.date)) {
             out.cuts.insert(day);
+        }
+    }
+    for flag in &view.flags {
+        if flag.reason == stock_data::adjust::FlagReason::PendingVerification
+            && let Some(day) = view.bars.get(flag.index).and_then(|b| date_of(b.date))
+        {
+            out.pending.insert(day);
         }
     }
     if view.bars.len() != kept.len() {

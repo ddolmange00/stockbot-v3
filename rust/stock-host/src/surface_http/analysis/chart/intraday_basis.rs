@@ -40,6 +40,9 @@ pub(super) struct MinuteBasis {
     cuts: BTreeMap<i32, Value>,
     /// Sessions without a multiple, and why.
     unknown: BTreeMap<i32, String>,
+    /// Session → its `break_marks[]` entry (the daily view's flags and
+    /// verdicts; `row_ts` is set where it is placed).
+    marks: BTreeMap<i32, Value>,
 }
 
 /// Where the cuts fall in a served page ([`MinuteBasis::place`]).
@@ -49,6 +52,8 @@ pub(super) struct Placed {
     pub(super) basis_from: usize,
     /// The `cuts[]` of the served bars.
     cuts: Vec<Value>,
+    /// The `break_marks[]` of the served bars (at a session's first minute).
+    marks: Vec<Value>,
     /// The trade date of the session the last cut falls on (`BACK_ADJUSTED`).
     overlay_from: Option<String>,
 }
@@ -65,6 +70,7 @@ fn unreadable(why: String) -> ChartBasis {
         view: None,
         days: Vec::new(),
         cuts_blank_reason: Some("가격 기준을 정할 수 없어 단절 목록 없음".to_string()),
+        marks: Vec::new(),
         bar_basis: Vec::new(),
         raw_multipliers: None,
     }
@@ -107,6 +113,7 @@ impl MinuteBasis {
             multiples: HashMap::new(),
             cuts: BTreeMap::new(),
             unknown: BTreeMap::new(),
+            marks: BTreeMap::new(),
         };
         if sessions.is_empty() {
             return out;
@@ -148,13 +155,17 @@ impl MinuteBasis {
         );
         if let Some(view) = basis.view.as_deref() {
             // Every place the daily view cuts, by the session after it (on a
-            // `RAW_NO_ACTION` lane the stored daily rows' MEA-16 breaks).
+            // `RAW_NO_ACTION` lane the stored daily rows' KR MEA-16 breaks).
             for cut in &view.cuts {
                 if let Some(day) = basis.days.get(cut.index) {
                     out.cuts
                         .entry(*day)
                         .or_insert_with(|| cut_value(cut, &basis.days));
                 }
+            }
+            // The daily view's break marks, by their session.
+            for (day, mark) in &basis.marks {
+                out.marks.entry(*day).or_insert_with(|| mark.clone());
             }
         }
         if basis.code == BACK_ADJUSTED {
@@ -384,9 +395,24 @@ impl MinuteBasis {
             .copied()
             .rfind(|cut| reached.is_some_and(|day| *cut <= day))
             .filter(|_| back);
+        // A break mark sits on its session's first minute, when the page holds it.
+        let marks: Vec<Value> = self
+            .marks
+            .iter()
+            .filter_map(|(session, value)| {
+                let index = sessions.iter().position(|day| *day == Some(*session))?;
+                (index >= from).then(|| {
+                    let mut value = value.clone();
+                    value["trade_date"] = json!(series[index].trade_date);
+                    value["row_ts"] = json!(series[index].row.ts_ns.div_euclid(1_000_000_000));
+                    value
+                })
+            })
+            .collect();
         Placed {
             basis_from: last_cut.map_or(0, |cut| at(cut).unwrap_or(series.len())),
             cuts,
+            marks,
             overlay_from: last_cut.map(date_label),
         }
     }
@@ -402,11 +428,13 @@ impl MinuteBasis {
             data["applied_actions"] = json!([]);
             data["cuts"] = Value::Null;
             data["cuts_blank_reason"] = json!("봉 없음");
+            data["break_marks"] = Value::Null;
             return;
         };
         basis.insert_into(data);
         if basis.view.is_some() {
             data["cuts"] = json!(placed.cuts);
+            data["break_marks"] = json!(placed.marks);
         }
         if let Some(view) = basis.back_adjusted() {
             let oldest = first.and_then(|minute| session_of(&minute.trade_date));

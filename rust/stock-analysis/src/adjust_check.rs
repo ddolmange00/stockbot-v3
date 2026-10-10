@@ -17,7 +17,13 @@
 //! * **explained** = the adjusted view no longer cuts there (a factor accounts
 //!   for it);
 //! * **remaining** = still cut, by reason (`UNEXPLAINED_BREAK`, an action
-//!   without a factor and its resolution status, `UNKNOWN_BASIS`);
+//!   without a factor and its resolution status, `UNKNOWN_BASIS`,
+//!   `VERIFIED_DATA_ERROR`);
+//! * **flagged** = US breaks the view does not cut but flags (owner 2026-10-10,
+//!   `stock_data::adjust::view` "Remaining breaks"): `PENDING_VERIFICATION` (no
+//!   knowable fact-checked verdict) or `ACTION_NOT_IN_LEDGER` — each pending one
+//!   is listed in [`BreakMeasure::pending`], the daily verification queue
+//!   (`stock-analysis pending-breaks`, [`write_pending_parquet`]);
 //! * **introduced** = a cut the stored series did not have — a factor that
 //!   does not belong to that series (a wrong ticker mapping, a wrong ratio)
 //!   shows up here first.
@@ -45,11 +51,19 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
+use std::sync::Arc;
 
+use arrow::array::{ArrayRef, Date32Array, Float64Array, StringArray, UInt32Array};
+use arrow::datatypes::{DataType, Field, Schema};
+use arrow::record_batch::RecordBatch;
+use parquet::arrow::ArrowWriter;
+use parquet::basic::{Compression, ZstdLevel};
+use parquet::file::properties::WriterProperties;
 use serde::Serialize;
 use stock_data::adjust::{
-    AsOf, BarBasis, CutReason, FactorStatus, PRICE_POLICY_RULE, PricePolicy, RESOLVE_RULE,
-    RawAction, ResolveConfig, SeriesBar, adjust_series, assign_basis_received, explain_breaks,
+    AsOf, BarBasis, BreakVerdict, CutReason, FactorStatus, FlagReason, PRICE_POLICY_RULE,
+    PricePolicy, RESOLVE_RULE, RawAction, ResolveConfig, SeriesBar, adjust_series,
+    assign_basis_received, explain_breaks,
 };
 use stock_data::bar::Bar;
 use stock_data::edge::segments::{close_units, is_series_break};
@@ -68,7 +82,48 @@ use crate::time::{date_label, date32, market_tz, session_date};
 ///
 /// `2026-10-04.1`: `VIEW_FAILED` / `FACTOR_OUT_OF_RANGE:<kind>` reasons, per-series failure
 /// instead of a failed run, the unexplained-break context (DAT-13d).
-pub const ADJUST_CHECK_RULE: &str = "adjust-breaks.2026-10-04.1";
+///
+/// `2026-10-10.2`: the break verdicts are read with the ledger; a US break the view flags
+/// instead of cutting is counted as `flagged` (no longer `remaining`), a knowable `REAL_MOVE`
+/// verdict as `explained`, and each pending one is listed ([`BreakMeasure::pending`]).
+pub const ADJUST_CHECK_RULE: &str = "adjust-breaks.2026-10-10.2";
+
+/// Bars before a pending break the volume and traded-value multiples are taken over.
+pub const PENDING_LOOKBACK_BARS: usize = 20;
+
+/// One US break waiting for a fact-check: the view flags it
+/// ([`FlagReason::PendingVerification`]) — no factor explains it and no verdict is knowable.
+/// The multiples order the queue (**priority only** — a verdict comes from the evidence,
+/// never from these numbers, owner 2026-10-10).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct PendingBreak {
+    /// Symbol of the D1 series.
+    pub symbol: String,
+    /// Symbol-master id, when the series was mapped.
+    pub instrument_id: Option<String>,
+    /// Session of the bar after the break (`Date32`).
+    pub session: i32,
+    /// Its `YYYY-MM-DD`.
+    pub session_date: String,
+    /// Stored close ratio to the previous bar.
+    pub close_ratio: f64,
+    /// The previous bar's stored close.
+    pub prev_close: f64,
+    /// The bar's stored close.
+    pub close: f64,
+    /// The previous bar's `source_id`.
+    pub prev_source: String,
+    /// The bar's `source_id`.
+    pub source: String,
+    /// The bar's volume over the mean of the [`PENDING_LOOKBACK_BARS`] bars before it.
+    pub vol_x20: Option<f64>,
+    /// The bar's close × volume over the same mean.
+    pub tv_x20: Option<f64>,
+    /// Where it sits ([`BreakContext`]).
+    pub context: String,
+    /// raw / migrated / seam / unknown.
+    pub place: String,
+}
 
 /// Where a stored break sits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
@@ -211,6 +266,16 @@ pub struct BreakMeasure {
     /// Remaining `UNEXPLAINED_BREAK`s by where they sit ([`BreakContext`]) — what the ledger
     /// can and cannot be expected to explain.
     pub unexplained_by_context: BTreeMap<String, usize>,
+    /// Break verdicts read with the ledger.
+    pub verdict_rows: usize,
+    /// Knowable verdicts the views applied at a remaining break, by verdict.
+    pub verdicts_applied: BTreeMap<String, usize>,
+    /// Stored breaks the view flags instead of cutting, by flag (US).
+    pub flagged_by_reason: BTreeMap<String, usize>,
+    /// Every `PENDING_VERIFICATION` break, by symbol then session — the verification queue
+    /// (written by `pending-breaks`, not into this JSON).
+    #[serde(skip)]
+    pub pending: Vec<PendingBreak>,
     /// First breaks of each kind, by symbol then date.
     pub samples: BTreeMap<String, Vec<BreakSample>>,
     /// First actions without a factor per `<kind>/<status>: <reason>`, by symbol.
@@ -349,6 +414,8 @@ pub struct MeasureInputs<'a> {
     pub instrument_of: &'a dyn Fn(&str, i64) -> Option<String>,
     /// The market's layer-1 rows.
     pub actions: &'a [RawAction],
+    /// The market's break verdicts (`break_verdicts.v1`).
+    pub verdicts: &'a [BreakVerdict],
     /// The view instant.
     pub as_of: AsOf,
     /// Resolution priors.
@@ -377,10 +444,24 @@ fn cut_code(reason: &CutReason) -> String {
             format!("ACTION_WITHOUT_FACTOR:{}:{status}", kind.code())
         }
         CutReason::UnexplainedBreak => "UNEXPLAINED_BREAK".to_string(),
+        CutReason::VerifiedDataError { .. } => "VERIFIED_DATA_ERROR".to_string(),
         CutReason::FactorOutOfRange { kind, .. } => {
             format!("FACTOR_OUT_OF_RANGE:{}", kind.code())
         }
     }
+}
+
+/// `values[i]` over the mean of the up to `PENDING_LOOKBACK_BARS` values before it (`None`
+/// when there is none, or their mean is not positive).
+fn multiple(values: &[f64], i: usize) -> Option<f64> {
+    let before = &values[i.saturating_sub(PENDING_LOOKBACK_BARS)..i];
+    if before.is_empty() {
+        return None;
+    }
+    let mean = before.iter().sum::<f64>() / before.len() as f64;
+    (mean > 0.0 && values[i].is_finite())
+        .then(|| values[i] / mean)
+        .filter(|x| x.is_finite())
 }
 
 /// The stored breaks of `bars` (the stored series has no factor between its bars: the
@@ -430,6 +511,14 @@ pub fn measure(load: &BarsLoad, inputs: &MeasureInputs<'_>) -> Result<BreakMeasu
             .or_default()
             .push(action.clone());
     }
+    let mut verdicts_of: HashMap<&str, Vec<BreakVerdict>> = HashMap::new();
+    for verdict in inputs.verdicts {
+        verdicts_of
+            .entry(verdict.instrument_id.as_str())
+            .or_default()
+            .push(verdict.clone());
+    }
+    let no_verdict: Vec<BreakVerdict> = Vec::new();
 
     let mut out = BreakMeasure {
         rule: ADJUST_CHECK_RULE.to_string(),
@@ -439,6 +528,7 @@ pub fn measure(load: &BarsLoad, inputs: &MeasureInputs<'_>) -> Result<BreakMeasu
         as_of_date: date_label(inputs.as_of.market_date),
         sessions: sessions.len(),
         ledger_rows: inputs.actions.len(),
+        verdict_rows: inputs.verdicts.len(),
         ..BreakMeasure::default()
     };
     let mut matched_instruments: BTreeSet<String> = BTreeSet::new();
@@ -504,11 +594,16 @@ pub fn measure(load: &BarsLoad, inputs: &MeasureInputs<'_>) -> Result<BreakMeasu
             .as_deref()
             .and_then(|id| by_instrument.get(id))
             .unwrap_or(&empty);
+        let verdicts = instrument
+            .as_deref()
+            .and_then(|id| verdicts_of.get(id))
+            .unwrap_or(&no_verdict);
         let view = match adjust_series(
             &key,
             inputs.market,
             &bars,
             rows,
+            verdicts,
             &inputs.as_of,
             &sessions,
             &policy,
@@ -623,6 +718,42 @@ pub fn measure(load: &BarsLoad, inputs: &MeasureInputs<'_>) -> Result<BreakMeasu
             *out.introduced_by_reason.entry(code.clone()).or_default() += 1;
             sample("introduced", *i, code, &mut out);
         }
+        for verdict in &view.verdicts {
+            *out.verdicts_applied
+                .entry(verdict.kind.code().to_string())
+                .or_default() += 1;
+        }
+        let volumes: Vec<f64> = bars.iter().map(|b| b.bar.volume() as f64).collect();
+        let values: Vec<f64> = bars
+            .iter()
+            .map(|b| close_units(&b.bar) * b.bar.volume() as f64)
+            .collect();
+        for (i, reason) in &report.flagged {
+            let code = reason.code().to_string();
+            *out.flagged_by_reason.entry(code.clone()).or_default() += 1;
+            sample("flagged", *i, code, &mut out);
+            if *reason != FlagReason::PendingVerification {
+                continue;
+            }
+            let context = break_context(&bars, *i, &anchors, sessions.last().copied());
+            out.pending.push(PendingBreak {
+                symbol: symbol.clone(),
+                instrument_id: instrument.clone(),
+                session: bars[*i].date,
+                session_date: date_label(bars[*i].date),
+                close_ratio: ratio_at(*i),
+                prev_close: close_units(&bars[i - 1].bar),
+                close: close_units(&bars[*i].bar),
+                prev_source: sources[i - 1].to_string(),
+                source: sources[*i].to_string(),
+                vol_x20: multiple(&volumes, *i),
+                tv_x20: multiple(&values, *i),
+                context: context.code().to_string(),
+                place: BreakPlace::of(bars[i - 1].basis, bars[*i].basis)
+                    .code()
+                    .to_string(),
+            });
+        }
     }
     out.ledger_rows_on_series = inputs
         .actions
@@ -635,6 +766,112 @@ pub fn measure(load: &BarsLoad, inputs: &MeasureInputs<'_>) -> Result<BreakMeasu
         out.explained.total as f64 / out.stored_breaks.total as f64
     };
     Ok(out)
+}
+
+/// Writes `pending` (one market's verification queue, [`PendingBreak`]) as one Parquet file at
+/// `path`, highest traded-value multiple first (`priority` = 1, 2, … — an order for the
+/// checker, never a verdict). Written to `<path>.tmp` and renamed, so a reader never sees a
+/// half-written queue.
+pub fn write_pending_parquet(
+    pending: &[PendingBreak],
+    market: &str,
+    as_of_date: &str,
+    path: &Path,
+) -> Result<()> {
+    let mut order: Vec<&PendingBreak> = pending.iter().collect();
+    order.sort_by(|a, b| {
+        let key = |p: &PendingBreak| p.tv_x20.unwrap_or(f64::NEG_INFINITY);
+        key(b)
+            .total_cmp(&key(a))
+            .then_with(|| (a.session, &a.symbol).cmp(&(b.session, &b.symbol)))
+    });
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("market", DataType::Utf8, false),
+        Field::new("priority", DataType::UInt32, false),
+        Field::new("symbol", DataType::Utf8, false),
+        Field::new("instrument_id", DataType::Utf8, true),
+        Field::new("session_date", DataType::Date32, false),
+        Field::new("close_ratio", DataType::Float64, false),
+        Field::new("prev_close", DataType::Float64, false),
+        Field::new("close", DataType::Float64, false),
+        Field::new("prev_source", DataType::Utf8, false),
+        Field::new("source", DataType::Utf8, false),
+        Field::new("vol_x20", DataType::Float64, true),
+        Field::new("tv_x20", DataType::Float64, true),
+        Field::new("context", DataType::Utf8, false),
+        Field::new("place", DataType::Utf8, false),
+    ]));
+    let n = order.len();
+    let columns: Vec<ArrayRef> = vec![
+        Arc::new(StringArray::from(vec![market; n])),
+        Arc::new(UInt32Array::from_iter_values(
+            (1..=n).map(|p| u32::try_from(p).unwrap_or(u32::MAX)),
+        )),
+        Arc::new(StringArray::from_iter_values(
+            order.iter().map(|p| p.symbol.as_str()),
+        )),
+        Arc::new(
+            order
+                .iter()
+                .map(|p| p.instrument_id.as_deref())
+                .collect::<StringArray>(),
+        ),
+        Arc::new(Date32Array::from_iter_values(
+            order.iter().map(|p| p.session),
+        )),
+        Arc::new(Float64Array::from_iter_values(
+            order.iter().map(|p| p.close_ratio),
+        )),
+        Arc::new(Float64Array::from_iter_values(
+            order.iter().map(|p| p.prev_close),
+        )),
+        Arc::new(Float64Array::from_iter_values(
+            order.iter().map(|p| p.close),
+        )),
+        Arc::new(StringArray::from_iter_values(
+            order.iter().map(|p| p.prev_source.as_str()),
+        )),
+        Arc::new(StringArray::from_iter_values(
+            order.iter().map(|p| p.source.as_str()),
+        )),
+        Arc::new(Float64Array::from(
+            order.iter().map(|p| p.vol_x20).collect::<Vec<_>>(),
+        )),
+        Arc::new(Float64Array::from(
+            order.iter().map(|p| p.tv_x20).collect::<Vec<_>>(),
+        )),
+        Arc::new(StringArray::from_iter_values(
+            order.iter().map(|p| p.context.as_str()),
+        )),
+        Arc::new(StringArray::from_iter_values(
+            order.iter().map(|p| p.place.as_str()),
+        )),
+    ];
+    let batch =
+        RecordBatch::try_new(schema.clone(), columns).map_err(|e| invalid(e.to_string()))?;
+    let props = WriterProperties::builder()
+        .set_compression(Compression::ZSTD(ZstdLevel::default()))
+        .set_key_value_metadata(Some(vec![
+            parquet::file::metadata::KeyValue::new(
+                "adjust_check_rule".to_string(),
+                ADJUST_CHECK_RULE.to_string(),
+            ),
+            parquet::file::metadata::KeyValue::new(
+                "price_policy_rule".to_string(),
+                PRICE_POLICY_RULE.to_string(),
+            ),
+            parquet::file::metadata::KeyValue::new("as_of".to_string(), as_of_date.to_string()),
+        ]))
+        .build();
+    let tmp = path.with_extension("parquet.tmp");
+    let file =
+        std::fs::File::create(&tmp).map_err(|e| invalid(format!("{}: {e}", tmp.display())))?;
+    let mut writer =
+        ArrowWriter::try_new(file, schema, Some(props)).map_err(|e| invalid(e.to_string()))?;
+    writer.write(&batch).map_err(|e| invalid(e.to_string()))?;
+    writer.close().map_err(|e| invalid(e.to_string()))?;
+    std::fs::rename(&tmp, path).map_err(|e| invalid(format!("{}: {e}", path.display())))?;
+    Ok(())
 }
 
 /// Every layer-1 row of `corporate_actions/market=<M>/period=*`, read through

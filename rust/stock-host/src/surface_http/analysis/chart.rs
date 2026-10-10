@@ -47,8 +47,20 @@
 //!
 //! `cuts[]` lists every place the view still cuts (the first bar after it and
 //! why: `ACTION_WITHOUT_FACTOR`, `UNKNOWN_BASIS`, `UNEXPLAINED_BREAK`,
-//! `FACTOR_OUT_OF_RANGE`) — for a `RAW_NO_ACTION` lane the MEA-16 price breaks
-//! of the stored rows. On a `BACK_ADJUSTED` answer the drawn overlays read
+//! `FACTOR_OUT_OF_RANGE`, `VERIFIED_DATA_ERROR`) — for a `RAW_NO_ACTION` lane
+//! the KR MEA-16 price breaks of the stored rows.
+//!
+//! `break_marks[]` (owner decision 2026-10-10) lists the large one-day moves the
+//! view does **not** cut, and the checked ones it does: `PENDING_VERIFICATION`
+//! (a US close ratio below 0.56 or above 1.79 that no factor explains and no
+//! fact-checked verdict covers yet — the desk draws `검증 대기` there; the
+//! series is continuous), `VERIFIED_REAL_MOVE`, `VERIFIED_DATA_ERROR` (also in
+//! `cuts[]`) and `ACTION_NOT_IN_LEDGER` (the check found a corporate action the
+//! ledger has no factor for). A checked mark carries its verdict
+//! (`break_verdicts.v1`: verdict, evidence URL, kind and summary, confidence,
+//! checker, check time) for the hover. Display only — the marks are the
+//! view's own (`stock_data::adjust::view` "Remaining breaks"); the desk adds no
+//! judgement. On a `BACK_ADJUSTED` answer the drawn overlays read
 //! only the bars after the last cut (the analysis producer's rule,
 //! `stock_analysis::compute`, "Series break"; `price_basis.overlay_from`);
 //! before it their points are null. A `RAW_NO_ACTION` answer's overlays are
@@ -204,8 +216,8 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use stock_data::adjust::{
-    AdjustedSeries, BarBasis, CutReason, PRICE_POLICY_RULE, PriceBasis, PricePolicy, Ratio,
-    ResolveConfig, SeriesBar, SeriesCut, adjust_series,
+    AdjustedSeries, BarBasis, BreakVerdictKind, CutReason, FlagReason, PRICE_POLICY_RULE,
+    PriceBasis, PricePolicy, Ratio, ResolveConfig, SeriesBar, SeriesCut, adjust_series,
 };
 use stock_data::bar::{Bar, to_f64};
 use stock_data::calendar::session::local_minute;
@@ -3246,7 +3258,7 @@ fn read_daily(
                 "months_read": [], "unread": [], "schema_versions": [], "id_schemes": [],
                 "timeframes": timeframes,
                 "price_basis": null, "factor_revision": null, "applied_actions": [],
-                "cuts": null, "cuts_blank_reason": "봉 없음",
+                "cuts": null, "cuts_blank_reason": "봉 없음", "break_marks": null,
             });
             if rolled {
                 data["rollup_rule"] = json!(ROLLUP_RULE);
@@ -3515,6 +3527,9 @@ struct ChartBasis {
     days: Vec<i32>,
     /// Why `cuts` is `null`.
     cuts_blank_reason: Option<String>,
+    /// `break_marks[]` (module doc), by session (`Date32`) — the view's flags
+    /// and applied verdicts, with the verdicts' evidence.
+    marks: Vec<(i32, Value)>,
     /// Each assembled daily bar's stored basis (`BACK_ADJUSTED` only — what
     /// tells a migrated provider history from an exchange print).
     bar_basis: Vec<BarBasis>,
@@ -3587,7 +3602,107 @@ impl ChartBasis {
             None => Value::Null,
         };
         data["cuts_blank_reason"] = json!(self.cuts_blank_reason);
+        data["break_marks"] = match &self.view {
+            Some(_) => json!(
+                self.marks
+                    .iter()
+                    .map(|(_, mark)| mark.clone())
+                    .collect::<Vec<_>>()
+            ),
+            None => Value::Null,
+        };
     }
+}
+
+/// `break_marks[]` of `view` (module doc): every flag and every applied
+/// verdict, by the session of the bar after the break, with the verdict's
+/// evidence from `ledger` when it was read with it.
+fn break_marks(
+    view: &AdjustedSeries,
+    days: &[i32],
+    ledger: &stock_analysis::price_basis::Ledger,
+) -> Vec<(i32, Value)> {
+    use stock_analysis::time::{date_label, iso_utc};
+    let ratio = |index: usize| -> Option<f64> {
+        let now = view.bars.get(index)?.bar.close().raw() as f64;
+        let before = view.bars.get(index.checked_sub(1)?)?.bar.close().raw() as f64;
+        (before > 0.0)
+            .then(|| (now / before * 10_000.0).round() / 10_000.0)
+            .filter(|r| r.is_finite())
+    };
+    let verdict_value = |verdict_id: &str, kind: BreakVerdictKind| {
+        let evidence = ledger.evidence(verdict_id);
+        json!({
+            "verdict": kind.code(),
+            "verdict_id": verdict_id,
+            "evidence_url": evidence.map(|e| e.evidence_url.as_str()),
+            "evidence_kind": evidence.map(|e| e.evidence_kind.as_str()),
+            "evidence_summary": evidence.map(|e| e.evidence_summary.as_str()),
+            "confidence": evidence.map(|e| e.confidence.as_str()),
+            "checker": evidence.map(|e| e.checker.as_str()),
+            "id_resolved_at": evidence.map(|e| e.id_resolved_at.as_str()),
+            "checked_at": evidence.map(|e| iso_utc(e.checked_at_ns)),
+        })
+    };
+    let mut out: Vec<(usize, i32, Value)> = Vec::new();
+    let mut mark = |index: usize, status: &str, text: String, verdict: Value| {
+        if let Some(day) = days.get(index) {
+            out.push((
+                index,
+                *day,
+                json!({
+                    "trade_date": date_label(*day),
+                    "status": status,
+                    "text": text,
+                    "close_ratio": ratio(index),
+                    "verdict": verdict,
+                }),
+            ));
+        }
+    };
+    for flag in &view.flags {
+        match &flag.reason {
+            FlagReason::PendingVerification => mark(
+                flag.index,
+                "PENDING_VERIFICATION",
+                "검증 대기 — 원장이 설명하지 못하는 큰 하루 변동, 팩트체크 전(자르지 않고 이어 그림)"
+                    .to_string(),
+                Value::Null,
+            ),
+            FlagReason::ActionNotInLedger { verdict_id, kind } => mark(
+                flag.index,
+                "ACTION_NOT_IN_LEDGER",
+                format!(
+                    "검증됨: 기업행위({}) — 원장에 수정 계수 없음(이어 그림)",
+                    kind.code()
+                ),
+                verdict_value(verdict_id, *kind),
+            ),
+        }
+    }
+    for verdict in &view.verdicts {
+        let (status, text) = match verdict.kind {
+            BreakVerdictKind::RealMove => {
+                ("VERIFIED_REAL_MOVE", "검증됨: 실제 시장 움직임(이어 그림)")
+            }
+            BreakVerdictKind::DataError => (
+                "VERIFIED_DATA_ERROR",
+                "검증됨: 데이터 오류 — 봉 정정 전까지 이 자리에서 단절",
+            ),
+            // An action kind is the flag's mark (above).
+            _ => continue,
+        };
+        mark(
+            verdict.index,
+            status,
+            text.to_string(),
+            verdict_value(&verdict.verdict_id, verdict.kind),
+        );
+    }
+    out.sort_by_key(|(index, _, _)| *index);
+    out.into_iter()
+        .map(|(_, day, value)| (day, value))
+        .collect()
 }
 
 /// One `applied_actions[]` entry.
@@ -3627,6 +3742,11 @@ fn cut_value(cut: &SeriesCut, days: &[i32]) -> Value {
         CutReason::UnexplainedBreak => (
             "UNEXPLAINED_BREAK",
             "어떤 세션도 낼 수 없는 종가 비 — 원장으로 설명되지 않는 단절".to_string(),
+            None,
+        ),
+        CutReason::VerifiedDataError { .. } => (
+            "VERIFIED_DATA_ERROR",
+            "팩트체크로 확인된 데이터 오류 봉 — 정정 전까지 앞뒤를 잇지 않음".to_string(),
             None,
         ),
         CutReason::FactorOutOfRange { kind, ex_date } => (
@@ -3697,6 +3817,7 @@ fn chart_basis(
         view: None,
         days: Vec::new(),
         cuts_blank_reason: None,
+        marks: Vec::new(),
         bar_basis: Vec::new(),
         raw_multipliers: None,
     };
@@ -3744,10 +3865,14 @@ fn chart_basis(
     };
     if !reached {
         // No row reaches the lane: the stored rows are the view (multipliers
-        // one, `sessions` unread) — only its MEA-16 breaks are stated.
+        // one, `sessions` unread) — only its KR MEA-16 breaks and its break
+        // marks (the verdicts reach it by the same ticker windows) are stated.
         out.code = RAW_NO_ACTION;
         match view(symbol, id, &bars, &days, None, &ledger, &[], &at) {
-            Ok(series) => out.view = Some(Arc::new(series)),
+            Ok(series) => {
+                out.marks = break_marks(&series, &days, &ledger);
+                out.view = Some(Arc::new(series));
+            }
             Err(why) => out.cuts_blank_reason = Some(format!("단절을 셀 수 없음 — {why}")),
         }
         out.days = days;
@@ -3804,6 +3929,7 @@ fn chart_basis(
                 bar.row.scale = series.scale;
             }
             out.code = BACK_ADJUSTED;
+            out.marks = break_marks(series, &days, &ledger);
             out.view = Some(Arc::clone(series));
             // The minutes are exchange prints: on a migrated session their
             // multiple is the view's numerator alone (module notes, "Price
@@ -3835,6 +3961,8 @@ fn chart_basis(
                         id,
                         &stored,
                         rows,
+                        // Verdicts move no multiplier (they only cut or flag).
+                        &[],
                         &at,
                         &sessions,
                         &PricePolicy {
@@ -4142,5 +4270,117 @@ mod completion_tests {
             assert!(!period_is_completed(previous, tf, None));
             assert!(!period_is_completed("invalid-date", tf, Some(&period)));
         }
+    }
+}
+
+#[cfg(test)]
+mod break_mark_tests {
+    use super::*;
+    use stock_analysis::price_basis::{Ledger, VerdictEvidence};
+    use stock_data::adjust::{AsOf, BreakVerdict, ReplayMode};
+
+    const DAY_NS: i64 = 86_400_000_000_000;
+
+    /// Four US sessions: 100.00, 101.00, 45.00 (a -55 % day), 46.00.
+    fn lane() -> (Vec<SeriesBar>, Vec<i32>) {
+        let days = vec![20_605, 20_606, 20_607, 20_608];
+        let bars = days
+            .iter()
+            .zip([10_000i64, 10_100, 4_500, 4_600])
+            .map(|(day, close)| {
+                let p = |raw| Price::new(raw, 2).expect("price");
+                SeriesBar {
+                    date: *day,
+                    bar: Bar::new(
+                        i64::from(*day) * DAY_NS,
+                        p(close),
+                        p(close + 10),
+                        p(close - 10),
+                        p(close),
+                        1_000,
+                    )
+                    .expect("bar"),
+                    basis: BarBasis::Raw,
+                }
+            })
+            .collect();
+        (bars, days)
+    }
+
+    fn view_of(verdicts: &[BreakVerdict], at_ns: i64) -> AdjustedSeries {
+        let (bars, days) = lane();
+        adjust_series(
+            "US-000000123",
+            stock_domain::market::MarketId::Us,
+            &bars,
+            &[],
+            verdicts,
+            &AsOf {
+                at_ns,
+                market_date: 30_000,
+                mode: ReplayMode::IdealPit,
+            },
+            &days,
+            &PricePolicy::back_adjusted(),
+            &ResolveConfig::default(),
+        )
+        .expect("view")
+    }
+
+    #[test]
+    fn a_pending_break_and_a_checked_one_are_marked_with_their_evidence() {
+        let (_, days) = lane();
+        let checked = 30 * DAY_NS + 21_000 * DAY_NS;
+        let verdict = BreakVerdict {
+            verdict_id: "US:US-000000123:2026-06-03:r0".to_string(),
+            instrument_id: "US-000000123".to_string(),
+            session_date: 20_607,
+            kind: BreakVerdictKind::RealMove,
+            available_at_ns: checked,
+            ingested_at_ns: checked,
+            revision: 0,
+        };
+        let ledger = Ledger::from_parts(
+            Vec::new(),
+            vec![("ABVX".to_string(), "US-000000123".to_string(), 0, None)],
+        )
+        .with_verdicts(vec![verdict.clone()])
+        .with_evidence([(
+            verdict.verdict_id.clone(),
+            VerdictEvidence {
+                ticker: "ABVX".to_string(),
+                id_resolved_at: "CHECK".to_string(),
+                evidence_url: "https://example.com/abvx".to_string(),
+                evidence_kind: "news".to_string(),
+                evidence_summary: "trial result".to_string(),
+                confidence: "HIGH".to_string(),
+                checker: "fixture".to_string(),
+                checked_at_ns: checked,
+            },
+        )]);
+
+        let pending = break_marks(
+            &view_of(std::slice::from_ref(&verdict), checked - 1),
+            &days,
+            &ledger,
+        );
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].0, 20_607);
+        assert_eq!(pending[0].1["status"], "PENDING_VERIFICATION");
+        assert_eq!(pending[0].1["trade_date"], "2026-06-03");
+        assert_eq!(pending[0].1["close_ratio"], 0.4455);
+        assert!(pending[0].1["verdict"].is_null());
+
+        let checked_view = view_of(&[verdict], checked);
+        assert!(checked_view.cuts.is_empty());
+        let marks = break_marks(&checked_view, &days, &ledger);
+        assert_eq!(marks.len(), 1);
+        assert_eq!(marks[0].1["status"], "VERIFIED_REAL_MOVE");
+        assert_eq!(marks[0].1["verdict"]["verdict"], "REAL_MOVE");
+        assert_eq!(
+            marks[0].1["verdict"]["evidence_url"],
+            "https://example.com/abvx"
+        );
+        assert_eq!(marks[0].1["verdict"]["evidence_summary"], "trial result");
     }
 }

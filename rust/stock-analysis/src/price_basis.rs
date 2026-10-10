@@ -16,6 +16,7 @@
 //! | input | from |
 //! |---|---|
 //! | layer-1 rows | `corporate_actions.v1` `RAW_EVENT` rows of the market, every committed year partition ([`read_corporate_actions`]), keyed by the symbol master's canonical id |
+//! | break verdicts | `break_verdicts.v1` rows of the market, every committed year partition ([`read_break_verdicts`]), keyed by the canonical id: what a fact-check found at a US break no factor explains (owner 2026-10-10, `stock_data::adjust::view` "Remaining breaks") |
 //! | ticker ↔ id | the symbol master (`symbol_master.v1`): the venue tickers each id printed under, with their windows — the lake's `D1` lanes are raw tickers (`id-scheme:raw`), so a lane takes the rows of the id whose window covers its last bar ([`Ledger::for_ticker`]) |
 //! | bar basis | per bar, its row's `source_id` against the migration lineage of the `D1` partitions ([`BasisLineage`], `stock_lake::price_basis`) — needed only for a lane with rows |
 //! | sessions | the market's session dates, from the caller's calendar (or the board's own dates, [`observed_sessions`]) |
@@ -23,6 +24,10 @@
 //!
 //! A lane the ledger has no row for is read on the raw basis: with no action
 //! there is nothing to apply and nothing to undo, so its basis cannot matter.
+//! Its verdicts still reach it (by the same ticker windows): a US lane is never
+//! cut at a break nothing explains — it is flagged pending — unless a knowable
+//! `DATA_ERROR` verdict says the bar is wrong. A [`Ledger`] carries both, so
+//! every consumer that reads a view reads the verdicts with it.
 //! A lane **with** rows whose bars' basis the caller cannot state is read on an
 //! unknown basis — every bar a cut, never a factor applied twice.
 //!
@@ -43,12 +48,16 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use sha2::{Digest, Sha256};
 use stock_data::adjust::{
-    AdjustedSeries, AsOf, BarBasis, PRICE_POLICY_RULE, PriceBasis, PricePolicy, RawAction,
-    ReplayMode, ResolveConfig, SeriesBar, adjust_series, assign_basis, assign_basis_received,
+    AdjustedSeries, AsOf, BarBasis, BreakVerdict, PRICE_POLICY_RULE, PriceBasis, PricePolicy,
+    RawAction, ReplayMode, ResolveConfig, SeriesBar, adjust_series, assign_basis,
+    assign_basis_received,
 };
 use stock_data::bar::Bar;
 use stock_data::error::KernelError;
-use stock_domain::canonical::{CORPORATE_ACTIONS_DATASET, visit_corporate_action_rows};
+use stock_domain::canonical::{
+    BREAK_VERDICTS_DATASET, CORPORATE_ACTIONS_DATASET, visit_break_verdict_rows,
+    visit_corporate_action_rows,
+};
 use stock_domain::market::MarketId;
 use stock_lake::price_basis::{committed_periods, migration_lineage};
 use stock_lake::reader::{Verify, read_partition};
@@ -143,7 +152,90 @@ pub fn read_corporate_actions(root: &Path, market: MarketId) -> Result<Vec<RawAc
     Ok(rows)
 }
 
-/// One market's layer-1 rows, reachable from the lake's raw tickers.
+/// Every `break_verdicts.v1` row of `market` in the canonical lake `root`
+/// (`break_verdicts/market=<M>/period=<YYYY>`, each committed partition, files
+/// verified; none committed = none). A partition with a file that did not
+/// verify, or a row that does not convert, is an error — a short list would
+/// read as "pending" where a check says otherwise.
+pub fn read_break_verdicts(root: &Path, market: MarketId) -> Result<Vec<BreakVerdict>> {
+    Ok(read_break_verdict_rows(root, market)?
+        .into_iter()
+        .map(|(verdict, _)| verdict)
+        .collect())
+}
+
+/// What a verdict rests on — the evidence a surface shows beside it (`break_verdicts.v1`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VerdictEvidence {
+    /// The ticker as checked.
+    pub ticker: String,
+    /// `SESSION` · `CHECK`: the instant the ticker resolved to the id at.
+    pub id_resolved_at: String,
+    /// Where the evidence is.
+    pub evidence_url: String,
+    /// What it is (`SEC_filing`, `exchange_notice`, `news`, …).
+    pub evidence_kind: String,
+    /// What it says.
+    pub evidence_summary: String,
+    /// `HIGH` · `MEDIUM` · `LOW`.
+    pub confidence: String,
+    /// Who checked.
+    pub checker: String,
+    /// When the evidence was read.
+    pub checked_at_ns: i64,
+}
+
+/// [`read_break_verdicts`] with each verdict's evidence.
+pub fn read_break_verdict_rows(
+    root: &Path,
+    market: MarketId,
+) -> Result<Vec<(BreakVerdict, VerdictEvidence)>> {
+    let mut out = Vec::new();
+    for partition in committed_periods(root, BREAK_VERDICTS_DATASET, market.code())? {
+        let outcome = read_partition(root, BREAK_VERDICTS_DATASET, &partition, Verify::Sha256)?;
+        if !outcome.quarantined.is_empty() {
+            return Err(invalid(format!(
+                "{BREAK_VERDICTS_DATASET}/{partition} generation {} has files that did not \
+                 verify — the verdicts would be short",
+                outcome.generation
+            )));
+        }
+        for batch in &outcome.batches {
+            let mut failed: Option<String> = None;
+            visit_break_verdict_rows(batch, |row| {
+                match BreakVerdict::from_row(row) {
+                    Ok(verdict) => out.push((
+                        verdict,
+                        VerdictEvidence {
+                            ticker: row.ticker.to_string(),
+                            id_resolved_at: row.id_resolved_at.to_string(),
+                            evidence_url: row.evidence_url.to_string(),
+                            evidence_kind: row.evidence_kind.to_string(),
+                            evidence_summary: row.evidence_summary.to_string(),
+                            confidence: row.confidence.to_string(),
+                            checker: row.checker.to_string(),
+                            checked_at_ns: row.checked_at_ns,
+                        },
+                    )),
+                    Err(error) => {
+                        failed.get_or_insert_with(|| format!("{}: {error}", row.verdict_id));
+                    }
+                }
+                Ok(())
+            })
+            .map_err(|error| invalid(format!("{BREAK_VERDICTS_DATASET}/{partition}: {error}")))?;
+            if let Some(why) = failed {
+                return Err(invalid(format!(
+                    "{BREAK_VERDICTS_DATASET}/{partition}: {why}"
+                )));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// One market's layer-1 rows and break verdicts, reachable from the lake's raw
+/// tickers.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Ledger {
     /// Ticker → the canonical ids it printed as, `(id, valid_from_ns,
@@ -151,14 +243,102 @@ pub struct Ledger {
     windows: HashMap<String, Vec<(String, i64, Option<i64>)>>,
     /// Canonical id → its rows.
     rows: HashMap<String, Vec<RawAction>>,
-    /// Ids with rows no ticker window names: their rows reach no lane.
+    /// Canonical id → its break verdicts (`break_verdicts.v1`).
+    verdicts: HashMap<String, Vec<BreakVerdict>>,
+    /// Verdict id → what it rests on (what [`load_ledger`] read; none for a stated ledger).
+    evidence: HashMap<String, VerdictEvidence>,
+    /// Ids with rows or verdicts no ticker window names: they reach no lane.
     pub unmapped: Vec<String>,
 }
 
 impl Ledger {
-    /// No row: every lane is read raw.
+    /// No action row: every lane is read raw (verdicts move no price, so a
+    /// lane's bar basis is needed only where a row reaches it).
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty()
+    }
+
+    /// Verdicts held.
+    pub fn verdict_count(&self) -> usize {
+        self.verdicts.values().map(Vec::len).sum()
+    }
+
+    /// Every verdict held.
+    pub fn verdicts(&self) -> impl Iterator<Item = &BreakVerdict> {
+        self.verdicts.values().flatten()
+    }
+
+    /// `self` with `verdicts` (keyed by their canonical id) — what
+    /// [`load_ledger`] reads, or what a test states. The ticker windows must
+    /// name their ids ([`Ledger::from_parts`]).
+    pub fn with_verdicts(mut self, verdicts: Vec<BreakVerdict>) -> Ledger {
+        for verdict in verdicts {
+            self.verdicts
+                .entry(verdict.instrument_id.clone())
+                .or_default()
+                .push(verdict);
+        }
+        let named: BTreeSet<&str> = self
+            .windows
+            .values()
+            .flatten()
+            .map(|(id, _, _)| id.as_str())
+            .collect();
+        let mut unmapped: Vec<String> = self
+            .rows
+            .keys()
+            .chain(self.verdicts.keys())
+            .filter(|id| !named.contains(id.as_str()))
+            .cloned()
+            .collect();
+        unmapped.sort();
+        unmapped.dedup();
+        self.unmapped = unmapped;
+        self
+    }
+
+    /// `self` with the evidence of its verdicts, by verdict id.
+    pub fn with_evidence(
+        mut self,
+        evidence: impl IntoIterator<Item = (String, VerdictEvidence)>,
+    ) -> Ledger {
+        self.evidence.extend(evidence);
+        self
+    }
+
+    /// What the verdict `verdict_id` rests on, when the ledger was read with it.
+    pub fn evidence(&self, verdict_id: &str) -> Option<&VerdictEvidence> {
+        self.evidence.get(verdict_id)
+    }
+
+    /// The canonical id `ticker` printed as at `last_ns` (a lane's last bar),
+    /// whatever the ledger holds for it.
+    fn id_at(&self, ticker: &str, last_ns: i64) -> Option<&str> {
+        self.windows
+            .get(ticker)?
+            .iter()
+            .rev()
+            .find(|(_, from, to)| *from <= last_ns && to.is_none_or(|to| last_ns < to))
+            .map(|(id, _, _)| id.as_str())
+    }
+
+    /// The canonical id `ticker` printed as at `last_ns` and that id's break
+    /// verdicts — `None` when the id has none.
+    pub fn verdicts_for_ticker(
+        &self,
+        ticker: &str,
+        last_ns: i64,
+    ) -> Option<(&str, &[BreakVerdict])> {
+        let id = self.id_at(ticker, last_ns)?;
+        let verdicts = self.verdicts.get(id)?;
+        Some((id, verdicts.as_slice()))
+    }
+
+    /// Whether a row or a verdict reaches `ticker`'s lane ending at `last_ns` —
+    /// a lane neither reaches is its stored series (no factor, no verdict).
+    pub fn reaches(&self, ticker: &str, last_ns: i64) -> bool {
+        self.id_at(ticker, last_ns)
+            .is_some_and(|id| self.rows.contains_key(id) || self.verdicts.contains_key(id))
     }
 
     /// Rows held.
@@ -207,13 +387,7 @@ impl Ledger {
     /// The canonical id `ticker` printed as at `last_ns` (a lane's last bar)
     /// and that id's rows — `None` when the id has none.
     pub fn for_ticker(&self, ticker: &str, last_ns: i64) -> Option<(&str, &[RawAction])> {
-        let id = self
-            .windows
-            .get(ticker)?
-            .iter()
-            .rev()
-            .find(|(_, from, to)| *from <= last_ns && to.is_none_or(|to| last_ns < to))
-            .map(|(id, _, _)| id.as_str())?;
+        let id = self.id_at(ticker, last_ns)?;
         let rows = self.rows.get(id)?;
         Some((id, rows.as_slice()))
     }
@@ -234,18 +408,35 @@ impl Ledger {
 }
 
 /// The ledger of `market` from the canonical lake `root`: its rows
-/// ([`read_corporate_actions`]) and, when there are any, the symbol master's
-/// venue-ticker windows of the ids they name. No row = no master read.
+/// ([`read_corporate_actions`]), its break verdicts ([`read_break_verdicts`])
+/// and, when there are any of either, the symbol master's venue-ticker windows
+/// of the ids they name. Neither = no master read.
 pub fn load_ledger(root: &Path, market: MarketId) -> Result<Ledger> {
     let rows = read_corporate_actions(root, market)?;
-    if rows.is_empty() {
+    let checked = read_break_verdict_rows(root, market)?;
+    if rows.is_empty() && checked.is_empty() {
         return Ok(Ledger::default());
     }
     let master = stock_symbol::arrow_io::load_committed(root, market)
         .map_err(|error| invalid(format!("symbol master {}: {error}", market.code())))?;
-    let ids: BTreeSet<&str> = rows.iter().map(|row| row.instrument_id.as_str()).collect();
+    let ids: BTreeSet<&str> = rows
+        .iter()
+        .map(|row| row.instrument_id.as_str())
+        .chain(
+            checked
+                .iter()
+                .map(|(verdict, _)| verdict.instrument_id.as_str()),
+        )
+        .collect();
     let windows = ticker_windows(&master, &ids);
-    Ok(Ledger::from_parts(rows, windows))
+    let evidence: Vec<(String, VerdictEvidence)> = checked
+        .iter()
+        .map(|(verdict, evidence)| (verdict.verdict_id.clone(), evidence.clone()))
+        .collect();
+    let verdicts = checked.into_iter().map(|(verdict, _)| verdict).collect();
+    Ok(Ledger::from_parts(rows, windows)
+        .with_verdicts(verdicts)
+        .with_evidence(evidence))
 }
 
 fn ticker_windows(
@@ -368,7 +559,8 @@ impl BasisLineage {
 
 /// The view of one lane ([`POLICY`], module doc): `ticker`'s completed daily
 /// `bars` (oldest first, one scale) with their session dates `dates`, read as
-/// of `as_of`. `basis` = each bar's basis when the caller knows it (read only
+/// of `as_of`, with the ledger's rows and break verdicts of the id the ticker
+/// printed as at its last bar. `basis` = each bar's basis when the caller knows it (read only
 /// when the ledger has rows for the lane); `sessions` = the market's session
 /// dates from the bars' first through past their last (read only then too).
 #[allow(clippy::too_many_arguments)]
@@ -393,10 +585,14 @@ pub fn view(
             ),
         });
     }
-    let found = bars
-        .last()
-        .and_then(|last| ledger.for_ticker(ticker, last.ts_ns()));
+    let last_ns = bars.last().map(Bar::ts_ns);
+    let found = last_ns.and_then(|last| ledger.for_ticker(ticker, last));
+    let checked = last_ns.and_then(|last| ledger.verdicts_for_ticker(ticker, last));
     let (instrument, rows): (&str, &[RawAction]) = found.unwrap_or((ticker, &[]));
+    let (instrument, verdicts): (&str, &[BreakVerdict]) = match checked {
+        Some((id, verdicts)) => (id, verdicts),
+        None => (instrument, &[]),
+    };
     let series: Vec<SeriesBar> = bars
         .iter()
         .zip(dates)
@@ -416,6 +612,7 @@ pub fn view(
         market,
         &series,
         rows,
+        verdicts,
         as_of,
         sessions,
         &POLICY,
@@ -479,20 +676,22 @@ fn committed_generations(
 }
 
 /// What a market's ledger is read at: the committed `corporate_actions`
-/// generations and — while there are any (no row is no master read) — the
-/// `symbol_master` generations its ticker windows come from.
-pub type LedgerKey = (Vec<(String, u64)>, Vec<(String, u64)>);
+/// generations, the committed `break_verdicts` generations and — while there
+/// are any of either (none is no master read) — the `symbol_master`
+/// generations its ticker windows come from.
+pub type LedgerKey = (Vec<(String, u64)>, Vec<(String, u64)>, Vec<(String, u64)>);
 
 /// The [`LedgerKey`] of `market` in the canonical lake `root` now: a ledger
 /// read at another key is to be read again ([`load_ledger`]).
 pub fn ledger_key(root: &Path, market: MarketId) -> Result<LedgerKey> {
     let actions = committed_generations(root, CORPORATE_ACTIONS_DATASET, market)?;
-    let master = if actions.is_empty() {
+    let verdicts = committed_generations(root, BREAK_VERDICTS_DATASET, market)?;
+    let master = if actions.is_empty() && verdicts.is_empty() {
         Vec::new()
     } else {
         committed_generations(root, stock_symbol::arrow_io::DATASET, market)?
     };
-    Ok((actions, master))
+    Ok((actions, verdicts, master))
 }
 
 /// A ledger, by lake root and market.
@@ -533,7 +732,7 @@ impl BasisCache {
         {
             return Ok(Arc::clone(ledger));
         }
-        let ledger = Arc::new(if key.0.is_empty() {
+        let ledger = Arc::new(if key.0.is_empty() && key.1.is_empty() {
             Ledger::default()
         } else {
             load_ledger(root, market)?

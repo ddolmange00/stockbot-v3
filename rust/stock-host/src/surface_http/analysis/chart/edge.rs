@@ -14,7 +14,9 @@
 //!   view its candles and other overlays are drawn from. A split whose factor is knowable is
 //!   one segment across its ex-date; one without a factor, or a bar of unknown basis, is still
 //!   a cut. No row of the ledger reaching the lane is the stored bars and exactly the MEA-16
-//!   cuts — the overlay is the one it always was, bit for bit; when rows do reach it, `self`
+//!   cuts — the overlay is the one it always was, bit for bit, except that a US price break
+//!   nothing explains is flagged, not cut (owner 2026-10-10, `stock_data::adjust::view`
+//!   "Remaining breaks"); when rows do reach it, `self`
 //!   says so (`price_basis`: the policy, the factor revision, the factors applied and the cuts
 //!   left). The candles the chart draws are that view (`chart.rs` "Price basis"), drawn only
 //!   after its last cut for the zone-bearing overlays, so a zone's hover reads its condition on
@@ -300,7 +302,12 @@ fn own_events(
             lineage_error,
             as_of,
         }) => {
-            let segments = series_segments(bars, kr, DEFAULT_GAP_DAYS);
+            // A US break the view flags is no cut of the drawn series either: there the drawn
+            // segments are the view's own (its cuts and calendar gaps).
+            let segments = match view {
+                Ok(view) if !kr && view.bars.len() == bars.len() => view.segments(DEFAULT_GAP_DAYS),
+                _ => series_segments(bars, kr, DEFAULT_GAP_DAYS),
+            };
             let drawn_cut = (segments.len() > 1)
                 .then(|| {
                     segments
