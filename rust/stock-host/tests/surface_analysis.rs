@@ -3427,8 +3427,7 @@ fn install_minutes(lake: &Path, rows: Vec<(String, BarRow)>) {
     }
 }
 
-/// The `tf` answer of `005930` (`limit` bars ending before `before`, Unix seconds) once the
-/// month index is warm.
+/// The `tf` answer of `005930` (the newest `limit` bars) once the month index is warm.
 fn minute_chart(root: &Path, lake: &Path, tf: chart::Tf, limit: usize) -> Value {
     let reads = analysis::InstrumentReads::new(root);
     reads.index().warm(lake, "KR");
@@ -3470,7 +3469,8 @@ fn minute_chart_of_a_lane_no_ledger_row_reaches_is_unchanged() {
         json!({"rows": answer["rows"], "row_ts": answer["row_ts"], "overlays": overlays})
     };
     let (m1, m5) = split_minute_chart("minute-unaffected-none", None);
-    let (m1_elsewhere, m5_elsewhere) = split_minute_chart("minute-unaffected-elsewhere", Some(true));
+    let (m1_elsewhere, m5_elsewhere) =
+        split_minute_chart("minute-unaffected-elsewhere", Some(true));
     assert_eq!(m1["bar_count"], 12 * MINUTES);
     assert_eq!(m5["bar_count"], 12 * MINUTES / 5);
     let shape = json!({"M1": pick(&m1), "M5": pick(&m5)});
@@ -3479,6 +3479,389 @@ fn minute_chart_of_a_lane_no_ledger_row_reaches_is_unchanged() {
         json!({"M1": pick(&m1_elsewhere), "M5": pick(&m5_elsewhere)}),
         shape
     );
+    // The stored minutes, the daily view's statement: no row reaches the lane, and the
+    // stored daily rows' price break (the ex-date) is a cut at the session's first minute.
+    assert_eq!(m1["price_basis"]["code"], "RAW_NO_ACTION");
+    assert_eq!(m1["applied_actions"], json!([]));
+    let cuts = m1["cuts"].as_array().unwrap();
+    assert_eq!(cuts.len(), 1, "{cuts:?}");
+    assert_eq!(cuts[0]["reason"], "UNEXPLAINED_BREAK");
+    let ex = (SPLIT_AT - MINUTE_SESSIONS.start) * MINUTES as usize;
+    assert_eq!(cuts[0]["trade_date"], m1["rows"][ex][0]);
+    assert_eq!(cuts[0]["row_ts"], m1["row_ts"][ex]);
+    assert_eq!(m1["price_basis"]["overlay_from"], Value::Null);
+}
+
+/// Every page of `tf` from the newest back, `limit` bars each, on one reads (as the desk asks):
+/// the pages oldest first and each answer.
+fn pages(
+    reads: &analysis::InstrumentReads,
+    inst: &Instrument,
+    tf: chart::Tf,
+    limit: usize,
+) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::new();
+    let mut before: Option<i64> = None;
+    for _ in 0..1_000 {
+        let (data, _) = chart::read_tf_page(reads, inst, tf, limit, false, before).unwrap();
+        let older = data["older_cursor"].as_i64();
+        assert_eq!(data["has_older"], older.is_some(), "{}", data["has_older"]);
+        assert_eq!(data["before"], json!(before));
+        out.insert(0, data);
+        match older {
+            Some(cursor) => {
+                assert!(before.is_none_or(|b| cursor < b), "the cursor moves back");
+                before = Some(cursor);
+            }
+            None => return out,
+        }
+    }
+    panic!("paging did not end");
+}
+
+/// The rows, `row_ts` and sessions of `pages` joined oldest first.
+fn joined(pages: &[Value]) -> (Vec<Value>, Vec<i64>) {
+    let mut rows = Vec::new();
+    let mut stamps = Vec::new();
+    for page in pages {
+        rows.extend(page["rows"].as_array().cloned().unwrap_or_default());
+        stamps.extend(
+            page["row_ts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t.as_i64().unwrap()),
+        );
+    }
+    (rows, stamps)
+}
+
+/// Paging (`before` = the oldest served bar's `row_ts`): the pages of `M1` and of the derived
+/// `M5`, joined, are exactly the one answer that holds every bar — no bar twice, none missing
+/// across the day partitions — and the oldest page says `has_older: false`. Each page's cuts
+/// are the full answer's that fall on its bars. An older page is bounded by its cold partitions:
+/// an instrument whose only minutes are on the oldest day is reached by pages whose cursor
+/// moves to the start of the oldest day each read. `before` on a daily grain is refused.
+#[test]
+fn minute_pages_join_into_the_whole_history() {
+    let repo = legacy_repo::LegacyRepo::empty("minute-pages");
+    let root = repo.root();
+    let lake = chart::lake_root(root);
+    std::fs::create_dir_all(&lake).unwrap();
+    let rows = split_series("005930");
+    let ex_day = rows[SPLIT_AT].0.clone();
+    install_series(&lake, rows);
+    let mut minutes = split_minutes("005930", MINUTE_SESSIONS, false);
+    // A second instrument with minutes on the oldest day only.
+    let oldest_day = minutes[0].0.clone();
+    for (day, row) in split_minutes(
+        "005930",
+        MINUTE_SESSIONS.start..MINUTE_SESSIONS.start + 1,
+        false,
+    ) {
+        minutes.push((
+            day,
+            BarRow {
+                instrument_id: "000660".into(),
+                ..row
+            },
+        ));
+    }
+    install_minutes(&lake, minutes);
+    commit_split_ledger(&lake, "005930", &ex_day, false);
+    let reads = analysis::InstrumentReads::new(root);
+    reads.index().warm(&lake, "KR");
+    let samsung = kr_samsung();
+
+    for (tf, limit, total) in [
+        (chart::Tf::M1, 50, 12 * MINUTES as usize),
+        (chart::Tf::M5, 7, 12 * MINUTES as usize / 5),
+    ] {
+        let (whole, _) = chart::read_tf(&reads, &samsung, tf, 1_000, false).unwrap();
+        assert_eq!(whole["bar_count"], total);
+        assert_eq!(whole["has_older"], false);
+        assert_eq!(whole["older_cursor"], Value::Null);
+        assert_eq!(whole["price_basis"]["code"], "BACK_ADJUSTED");
+        let paged = pages(&reads, &samsung, tf, limit);
+        assert_eq!(paged.len(), total.div_ceil(limit), "{}", tf.code());
+        let (rows, stamps) = joined(&paged);
+        assert!(
+            stamps.windows(2).all(|w| w[0] < w[1]),
+            "ascending, no bar twice"
+        );
+        assert_eq!(&rows, whole["rows"].as_array().unwrap(), "{}", tf.code());
+        assert_eq!(json!(stamps), whole["row_ts"]);
+        assert_eq!(paged[0]["has_older"], false);
+        assert!(paged[1..].iter().all(|p| p["has_older"] == true));
+        // Every page is on the one view.
+        for page in &paged {
+            assert_eq!(page["price_basis"]["code"], "BACK_ADJUSTED");
+            assert_eq!(page["factor_revision"], whole["factor_revision"]);
+        }
+        let paged_cuts: Vec<Value> = paged
+            .iter()
+            .flat_map(|p| p["cuts"].as_array().unwrap().clone())
+            .collect();
+        assert_eq!(json!(paged_cuts), whole["cuts"]);
+    }
+
+    // The cold budget: a fresh cache, the cursor past the newest day — the pages walk back to
+    // the only day 000660 has minutes on.
+    let fresh = analysis::InstrumentReads::new(root);
+    fresh.index().warm(&lake, "KR");
+    let hynix = analysis::instrument(Some("KR"), Some("000660")).unwrap();
+    let far = local("2026-07-01", 0, 0, 9) / NS;
+    let (first, _) =
+        chart::read_tf_page(&fresh, &hynix, chart::Tf::M1, 100, false, Some(far)).unwrap();
+    assert_eq!(
+        first["rows"],
+        Value::Null,
+        "six cold days, no bar of it yet"
+    );
+    assert_eq!(first["has_older"], true);
+    let cursor = first["older_cursor"].as_i64().unwrap();
+    assert!(cursor < far);
+    let (next, _) =
+        chart::read_tf_page(&fresh, &hynix, chart::Tf::M1, 100, false, Some(cursor)).unwrap();
+    assert_eq!(next["bar_count"], MINUTES);
+    assert_eq!(next["rows"][0][0], oldest_day);
+    assert_eq!(next["has_older"], false);
+
+    // `before` is an intraday cursor only.
+    assert!(chart::read_tf_page(&reads, &samsung, chart::Tf::D1, 10, false, Some(far)).is_err());
+    for bad in ["0", "-5", "1.5", "x", ""] {
+        assert!(chart::parse_before(Some(bad)).is_err(), "{bad}");
+    }
+    assert_eq!(
+        chart::parse_before(Some("1760000000")).unwrap(),
+        Some(1_760_000_000)
+    );
+    assert_eq!(chart::parse_before(None).unwrap(), None);
+}
+
+/// The minutes of the split lane `rows_of` builds (daily bars `daily`, minutes `minutes`, the
+/// ledger committed by `ledger`) — the `M1` and `M5` answers.
+fn minute_answers(
+    tag: &str,
+    daily: Vec<(String, BarRow)>,
+    minutes: Vec<(String, BarRow)>,
+    ledger: impl FnOnce(&Path),
+) -> (Value, Value) {
+    let repo = legacy_repo::LegacyRepo::empty(tag);
+    let root = repo.root();
+    let lake = chart::lake_root(root);
+    std::fs::create_dir_all(&lake).unwrap();
+    install_series(&lake, daily);
+    install_minutes(&lake, minutes);
+    ledger(&lake);
+    (
+        minute_chart(root, &lake, chart::Tf::M1, 731),
+        minute_chart(root, &lake, chart::Tf::M5, 731),
+    )
+}
+
+/// The split lane stored already on its last bar's basis (daily and minutes halved before the
+/// ex-date, volume doubled), no ledger: what the adjusted minutes must be.
+fn minute_reference(tag: &str) -> (Value, Value) {
+    let daily: Vec<(String, BarRow)> = kr_series("005930", 130, usize::MAX)
+        .into_iter()
+        .map(|(day, mut row)| {
+            row.open /= 2;
+            row.high /= 2;
+            row.low /= 2;
+            row.close /= 2;
+            row.volume *= 2;
+            (day, row)
+        })
+        .collect();
+    minute_answers(
+        tag,
+        daily,
+        split_minutes("005930", MINUTE_SESSIONS, true),
+        |_| {},
+    )
+}
+
+/// A split inside the minute window, its factor in the ledger: every minute before the ex-date
+/// is put on the daily view's basis by its session's multiple (×½, volume ×2, turnover as
+/// traded), so the `M1` and `M5` rows and every drawn overlay are those of the lane stored on
+/// its last bar's basis — no cliff at the ex-session's first minute; the minutes from the
+/// ex-date (the latest segment) are the stored prints; `applied_actions[]` names the factor.
+#[test]
+fn minutes_are_put_on_the_daily_views_basis() {
+    let (m1, m5) = minute_answers(
+        "minute-view-split",
+        split_series("005930"),
+        split_minutes("005930", MINUTE_SESSIONS, false),
+        |lake| {
+            let ex_day = split_series("005930")[SPLIT_AT].0.clone();
+            commit_split_ledger(lake, "005930", &ex_day, false);
+        },
+    );
+    let (reference, reference_m5) = minute_reference("minute-view-reference");
+    let stored = split_minutes("005930", MINUTE_SESSIONS, false);
+
+    assert_eq!(
+        m1["price_basis"]["code"], "BACK_ADJUSTED",
+        "{}",
+        m1["price_basis"]
+    );
+    assert_eq!(m1["cuts"], json!([]));
+    assert_eq!(m1["price_basis"]["overlay_from"], Value::Null);
+    assert_eq!(
+        m1["rows"], reference["rows"],
+        "the minutes are the adjusted lane"
+    );
+    assert_eq!(
+        m5["rows"], reference_m5["rows"],
+        "M5 groups the adjusted minutes"
+    );
+    let ex = (SPLIT_AT - MINUTE_SESSIONS.start) * MINUTES as usize;
+    let close = |i: usize| m1["rows"][i][5].as_str().unwrap().parse::<f64>().unwrap();
+    assert!(
+        (close(ex) / close(ex - 1) - 1.0).abs() < 0.01,
+        "no cliff at the ex-date"
+    );
+    // Before: ×½ and the volume doubled, the turnover as traded; from the ex-date: stored.
+    assert_eq!(m1["rows"][0][6], json!(200));
+    assert_eq!(m1["rows"][0][5], json!((stored[0].1.close / 2).to_string()));
+    assert_eq!(
+        m1["rows"][0][7],
+        json!(stored[0].1.turnover.unwrap().to_string())
+    );
+    for (i, (_, row)) in stored.iter().enumerate().skip(ex) {
+        assert_eq!(
+            m1["rows"][i][5],
+            json!(row.close.to_string()),
+            "latest segment = prints"
+        );
+        assert_eq!(m1["rows"][i][6], json!(row.volume));
+    }
+    let applied = m1["applied_actions"].as_array().unwrap();
+    assert_eq!(applied.len(), 1, "{applied:?}");
+    assert_eq!(applied[0]["kind"], "SPLIT");
+    assert_eq!(applied[0]["price_factor"], "1/2");
+    for key in DRAWN {
+        assert_eq!(m1["overlays"][key], reference["overlays"][key], "{key}");
+        assert_eq!(
+            m5["overlays"][key], reference_m5["overlays"][key],
+            "M5 {key}"
+        );
+    }
+}
+
+/// A migrated provider history (received on the ex-date, so already on the split's basis) in
+/// the daily lane beside the minutes' exchange prints: the daily view's multiplier of such a
+/// session is one (its factor is baked in), but its minutes are prints — they take the
+/// factor itself (the daily multiplier over the `RAW` policy's), and the minutes are again the
+/// adjusted lane's.
+#[test]
+fn minutes_of_a_migrated_daily_session_take_the_factor_itself() {
+    let repo = legacy_repo::LegacyRepo::empty("minute-view-imported");
+    let root = repo.root();
+    let lake = chart::lake_root(root);
+    std::fs::create_dir_all(&lake).unwrap();
+    let rows = split_series("005930");
+    let ex_day = rows[SPLIT_AT].0.clone();
+    // The months before the ex-date's are the provider's (one minute session — the last of
+    // May — among them).
+    assert!(rows[MINUTE_SESSIONS.start].0[..7] < ex_day[..7]);
+    install_imported(&lake, rows, &ex_day, true);
+    install_minutes(&lake, split_minutes("005930", MINUTE_SESSIONS, false));
+    commit_split_ledger(&lake, "005930", &ex_day, false);
+    let m1 = minute_chart(root, &lake, chart::Tf::M1, 731);
+    let (reference, _) = minute_reference("minute-view-imported-reference");
+    assert_eq!(
+        m1["price_basis"]["code"], "BACK_ADJUSTED",
+        "{}",
+        m1["price_basis"]
+    );
+    assert_eq!(m1["price_basis"]["migrated_volume_unverified"], true);
+    assert_eq!(m1["cuts"], json!([]));
+    assert_eq!(m1["rows"], reference["rows"]);
+}
+
+/// Where the daily view has no factor, the minutes are not joined: an action the ledger states
+/// without one (a conflicted 1:5 reverse split inside the window of a lane that never split;
+/// the ledger's split row is not knowable yet) is a cut at its ex-session's first minute — the
+/// rows are not moved across it, the overlays start after it. (A conflicted row within the
+/// match window of the split itself leaves the split without a factor too — then the daily view
+/// cuts at both, and so do the minutes.) An ex-date past the daily view's last bar (the split,
+/// its session's daily bar not committed yet) is a cut too: the minutes before it stay on the
+/// view's basis, the ones from it are the prints (the runner's H1 rule) — no forward factor.
+#[test]
+fn minutes_are_cut_where_the_daily_view_has_no_factor() {
+    let day_of = |i: usize| split_series("005930")[i].0.clone();
+    let missing = SPLIT_AT + 3;
+    let (reference, _) = minute_reference("minute-view-factorless-reference");
+    let unsplit: Vec<(String, BarRow)> = kr_series("005930", 130, usize::MAX)
+        .into_iter()
+        .map(|(day, mut row)| {
+            row.open /= 2;
+            row.high /= 2;
+            row.low /= 2;
+            row.close /= 2;
+            row.volume *= 2;
+            (day, row)
+        })
+        .collect();
+    let (m1, _) = minute_answers(
+        "minute-view-factorless",
+        unsplit,
+        split_minutes("005930", MINUTE_SESSIONS, true),
+        |lake| {
+            commit_split_ledger_with(lake, "005930", "2026-12-01", false, Some(&day_of(missing)));
+        },
+    );
+    let at = (missing - MINUTE_SESSIONS.start) * MINUTES as usize;
+    assert_eq!(m1["price_basis"]["code"], "BACK_ADJUSTED");
+    let cuts = m1["cuts"].as_array().unwrap();
+    assert_eq!(cuts.len(), 1, "{cuts:?}");
+    assert_eq!(cuts[0]["reason"], "ACTION_WITHOUT_FACTOR");
+    assert_eq!(cuts[0]["action_kind"], "REVERSE_SPLIT");
+    assert_eq!(cuts[0]["trade_date"], day_of(missing));
+    assert_eq!(cuts[0]["row_ts"], m1["row_ts"][at]);
+    assert_eq!(m1["price_basis"]["overlay_from"], day_of(missing));
+    assert_eq!(
+        m1["rows"], reference["rows"],
+        "no factor: nothing moves across the cut"
+    );
+    let ma5 = m1["overlays"]["ma"][0]["values"].as_array().unwrap();
+    assert!(ma5[..at + 4].iter().all(Value::is_null));
+    assert!(ma5[at + 4].is_number());
+    assert_eq!(
+        m1["overlays"]["input_basis"]["before_price_basis_cut"]["count"],
+        at
+    );
+
+    // The daily lane ends the session before the split; the minutes run past it.
+    let (h1, _) = minute_answers(
+        "minute-view-after-daily",
+        split_series("005930")[..SPLIT_AT].to_vec(),
+        split_minutes("005930", MINUTE_SESSIONS, false),
+        |lake| commit_split_ledger(lake, "005930", &day_of(SPLIT_AT), false),
+    );
+    let ex = (SPLIT_AT - MINUTE_SESSIONS.start) * MINUTES as usize;
+    let stored = split_minutes("005930", MINUTE_SESSIONS, false);
+    assert_eq!(
+        h1["price_basis"]["code"], "BACK_ADJUSTED",
+        "{}",
+        h1["price_basis"]
+    );
+    assert_eq!(h1["applied_actions"], json!([]));
+    let cuts = h1["cuts"].as_array().unwrap();
+    assert_eq!(cuts.len(), 1, "{cuts:?}");
+    assert_eq!(cuts[0]["reason"], "EX_DATE_AFTER_DAILY_VIEW");
+    assert_eq!(cuts[0]["trade_date"], day_of(SPLIT_AT));
+    assert_eq!(cuts[0]["row_ts"], h1["row_ts"][ex]);
+    assert_eq!(h1["price_basis"]["overlay_from"], day_of(SPLIT_AT));
+    for (i, (_, row)) in stored.iter().enumerate() {
+        assert_eq!(
+            h1["rows"][i][5],
+            json!(row.close.to_string()),
+            "no forward factor"
+        );
+    }
 }
 
 /// The repository's own lake (skipped without one; reads every month of both markets, so it
@@ -3600,6 +3983,112 @@ fn real_lake_chart_request_latency() {
             );
         }
     }
+}
+
+/// The repository's own lake (skipped without one; `--ignored`): the desk's minute chart pages
+/// back through every stored day — `005930` and `AAPL`, `M1` and the derived `M5`, the default
+/// page size — until `has_older` is false, the pages join without a bar twice, the oldest page
+/// reaches the market's oldest `M1` partition, and every page states the daily view's basis.
+/// Prints the latency of the first page (cold partitions, then warm) and of each older page,
+/// and what the intraday cache holds after it.
+#[test]
+#[ignore = "reads the repository lake (every minute partition of both markets)"]
+fn real_lake_minute_pages_reach_the_oldest_partition() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let lake = chart::lake_root(&root);
+    if !lake.join("bars/market=KR/tf=M1").is_dir() {
+        eprintln!("no repository minute lake — skipped");
+        return;
+    }
+    let oldest_day = |market: &str| {
+        let mut days: Vec<String> =
+            std::fs::read_dir(lake.join(format!("bars/market={market}/tf=M1")))
+                .unwrap()
+                .filter_map(|e| e.ok()?.file_name().into_string().ok())
+                .filter_map(|n| n.strip_prefix("date=").map(str::to_string))
+                .collect();
+        days.sort();
+        days[0].clone()
+    };
+    let reads = analysis::InstrumentReads::new(&root);
+    let warm = std::time::Instant::now();
+    reads.index().warm(&lake, "KR");
+    reads.index().warm(&lake, "US");
+    eprintln!("daily index warm {:?}", warm.elapsed());
+    for (market, symbol) in [("KR", "005930"), ("US", "AAPL")] {
+        let inst = analysis::instrument(Some(market), Some(symbol)).unwrap();
+        for tf in [chart::Tf::M1, chart::Tf::M5] {
+            let mut took = Vec::new();
+            let start = std::time::Instant::now();
+            let (first, _) = chart::read_tf(&reads, &inst, tf, chart::DEFAULT_BARS, false).unwrap();
+            took.push(start.elapsed());
+            let start = std::time::Instant::now();
+            let _ = chart::read_tf(&reads, &inst, tf, chart::DEFAULT_BARS, false).unwrap();
+            let again = start.elapsed();
+            let mut stamps: Vec<i64> = first["row_ts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t.as_i64().unwrap())
+                .collect();
+            let mut oldest = first["rows"][0][0].as_str().unwrap_or("").to_string();
+            let mut page = first.clone();
+            let mut count = 1;
+            while let Some(cursor) = page["older_cursor"].as_i64() {
+                let start = std::time::Instant::now();
+                let (older, _) = chart::read_tf_page(
+                    &reads,
+                    &inst,
+                    tf,
+                    chart::DEFAULT_BARS,
+                    false,
+                    Some(cursor),
+                )
+                .unwrap();
+                took.push(start.elapsed());
+                assert_eq!(older["price_basis"]["code"], first["price_basis"]["code"]);
+                let ts: Vec<i64> = older["row_ts"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|t| t.as_i64().unwrap())
+                    .collect();
+                assert!(
+                    ts.last().is_none_or(|t| *t < stamps[0]),
+                    "pages do not overlap"
+                );
+                stamps.splice(0..0, ts);
+                if let Some(day) = older["rows"][0][0].as_str() {
+                    oldest = day.to_string();
+                }
+                page = older;
+                count += 1;
+            }
+            assert!(stamps.windows(2).all(|w| w[0] < w[1]));
+            assert_eq!(oldest, oldest_day(market), "{symbol} {}", tf.code());
+            let mut older_took = took[1..].to_vec();
+            older_took.sort();
+            eprintln!(
+                "PAGES {market} {symbol} {}: {} pages, {} bars, oldest {oldest}, basis {} cuts {} applied {} · first page {:?} (warm again {:?}) · older pages: first {:?}, median {:?}, max {:?}",
+                tf.code(),
+                count,
+                stamps.len(),
+                first["price_basis"]["code"],
+                first["cuts"].as_array().map_or(0, Vec::len),
+                first["applied_actions"].as_array().map_or(0, Vec::len),
+                took[0],
+                again,
+                took.get(1),
+                older_took.get(older_took.len() / 2),
+                older_took.last(),
+            );
+        }
+    }
+    eprintln!(
+        "intraday cache: {} partitions, {} rows",
+        reads.intraday().partitions(),
+        reads.intraday().rows()
+    );
 }
 
 /// The runner's own support zone (`runtime.sqlite` generation 17) reaches the

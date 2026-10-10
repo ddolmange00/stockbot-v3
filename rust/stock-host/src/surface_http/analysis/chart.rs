@@ -52,8 +52,8 @@
 //! only the bars after the last cut (the analysis producer's rule,
 //! `stock_analysis::compute`, "Series break"; `price_basis.overlay_from`);
 //! before it their points are null. A `RAW_NO_ACTION` answer's overlays are
-//! the ones it always had. Intraday answers are the stored minutes (no
-//! `price_basis`).
+//! the ones it always had. Intraday answers carry the same fields, on the
+//! same view, session by session ("Price basis of the minutes", below).
 //!
 //! # The month index ([`D1Index`])
 //!
@@ -75,14 +75,69 @@
 //!
 //! `bars/market=<M>/tf=M5|M1/date=YYYY-MM-DD[/bucket=NN]` — the day grain
 //! `stock_domain::lake::bars_partition` gives an intraday timeframe (a
-//! month-grained `period=YYYY-MM` directory is read the same way). The newest
-//! [`INTRADAY_PARTITIONS`] committed partitions are read through the same
-//! committed-generation reader, decoded once per generation into a bounded
-//! [`IntradayCache`]. A row is `[trade_date, local_time, open, high, low,
-//! close, volume, turnover, quality]` ([`INTRADAY_COLUMNS`]) — the market-local
-//! day and minute of the bar's label (its interval start). No partition yet
-//! is `200` with `rows: null` and "분봉 적재 전"; `timeframes[]` marks `M5` /
-//! `M1` available only when a committed partition exists.
+//! month-grained `period=YYYY-MM` directory is read the same way). Committed
+//! partitions are read newest first, through the same committed-generation
+//! reader, decoded once per generation into a bounded [`IntradayCache`], until
+//! the page and the overlays' warm-up are held. A row is `[trade_date,
+//! local_time, open, high, low, close, volume, turnover, quality]`
+//! ([`INTRADAY_COLUMNS`]) — the market-local day and minute of the bar's label
+//! (its interval start). No partition yet is `200` with `rows: null` and
+//! "분봉 적재 전"; `timeframes[]` marks `M5` / `M1` available only when a
+//! committed partition exists.
+//!
+//! # Paging (`before`, `has_older`, `older_cursor`)
+//!
+//! The first page (no `before`) is the newest `limit` bars, read from at most
+//! the newest `INTRADAY_PARTITIONS` trading days. `before=<Unix seconds>` asks
+//! for the `limit` bars that start before it — the trading days up to the
+//! cursor's (a minute's partition is its market-local trading day), the
+//! extended-session and live minutes filtered the same way — so the pages of
+//! one instrument join without a bar twice or a gap across the day partitions
+//! (`M5` too: a cursor is a window start). An older page reads every
+//! partition the cache holds, but at most `INTRADAY_COLD_PER_PAGE` trading days
+//! it must still verify and decode (about a million KR rows each). Every
+//! answer says `has_older` — bars before the served ones were read (the
+//! overlays' warm-up), or older trading days are left — and `older_cursor`,
+//! the `before` of the next page: the first served bar's `row_ts`, or, when
+//! the cold budget ran out before a bar of the instrument, the start of the
+//! oldest day read (the page is then empty and the next one moves on). The
+//! cursor always moves back; `before` on a daily grain is `422`.
+//! `before` echoes the request's cursor (`null` on the first page).
+//!
+//! # Price basis of the minutes (`price_basis`, `cuts[].row_ts`)
+//!
+//! An intraday answer is on the lane's daily view (module notes, "Price
+//! basis" — the daily chart's own: the same lane of completed daily bars, the
+//! same instant, the same `factor_revision`), put on the minutes per session
+//! (`intraday_basis`): each minute of a session is multiplied by the factor
+//! the view applies to that session — the product of the knowable factors
+//! whose ex-date lies after it up to the view's last daily bar — volume
+//! divided by it, turnover as traded, at the minute's own scale (half-even),
+//! before the five-minute grouping. The lake's minutes are exchange prints:
+//! on a session whose daily bar is a migrated provider history the factor is
+//! the view's multiplier over the `RAW` policy's (the kernel's `1 / baked`),
+//! never the daily multiplier, which would leave the provider's adjustment
+//! out. A session without a daily bar takes its neighbours' factor when they
+//! agree. So a minute series across a split has no cliff, and the minutes of
+//! the view's last session and after it — today's, the live cache's — are the
+//! prints themselves (they are on the basis the view adjusts onto; nothing is
+//! ever carried forward). Where the view has no factor the minutes are not
+//! joined, and `cuts[]` names it at the first minute after it (`row_ts` = its
+//! start, beside its `trade_date`): every cut of the daily view, the ex-session
+//! of an action without a factor (where the prints re-base), a session whose
+//! factor cannot be made (`UNKNOWN_BASIS`, cut from both neighbours, its
+//! minutes as stored) and — the runner's `H1` rule — the first session from
+//! an ex-date (else record date) past the view's last daily bar of an action
+//! that re-bases the lane (`EX_DATE_AFTER_DAILY_VIEW`: the minutes before it
+//! stay on the view's basis, the ones from it are the prints; it joins once
+//! that day's daily bar is committed). A page lists the cuts that fall on its
+//! bars; on a `BACK_ADJUSTED` answer the overlays start after the last cut
+//! any known minute reaches (`price_basis.overlay_from`), and
+//! `applied_actions[]` are the factors that moved a served bar. A lane no
+//! ledger row reaches keeps its stored minutes and overlays (`RAW_NO_ACTION`,
+//! `cuts[]` = the stored daily rows' breaks); a daily view that cannot be read
+//! — or a month index still warming — keeps them too and says why
+//! (`UNREADABLE`).
 //!
 //! # The live cache and the extended sessions (`ext`, `sessions[]`)
 //!
@@ -148,7 +203,10 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use stock_data::adjust::{AdjustedSeries, BarBasis, CutReason, PRICE_POLICY_RULE, SeriesCut};
+use stock_data::adjust::{
+    AdjustedSeries, BarBasis, CutReason, PRICE_POLICY_RULE, PriceBasis, PricePolicy, Ratio,
+    ResolveConfig, SeriesBar, SeriesCut, adjust_series,
+};
 use stock_data::bar::{Bar, to_f64};
 use stock_data::calendar::session::local_minute;
 use stock_data::calendar::{local_datetime, market_tz};
@@ -179,6 +237,7 @@ use super::{Instrument, InstrumentReads};
 
 pub(crate) mod edge;
 pub(crate) mod ema;
+mod intraday_basis;
 pub(crate) mod oscillators;
 pub(crate) mod patterns;
 use crate::legacy_import::SourceStatus;
@@ -783,12 +842,21 @@ pub fn lake_root(root: &Path) -> PathBuf {
 
 // ── intraday (M1 · M5) ──────────────────────────────────────────────────────
 
-/// Committed intraday partitions a request reads at most (newest first).
+/// Committed intraday partitions the first page (no `before`) reads at most
+/// (newest first); an older page is bounded by [`INTRADAY_COLD_PER_PAGE`].
 const INTRADAY_PARTITIONS: usize = 20;
+/// Trading days whose partitions are not in the cache (a whole-partition
+/// verify and decode each — about a million KR rows) an older page reads at
+/// most; the page then says `has_older` with a cursor at the oldest day it read.
+const INTRADAY_COLD_PER_PAGE: usize = 6;
 /// Instruments the intraday cache keeps rows of (the most recently asked).
 const INTRADAY_SYMBOLS: usize = 64;
-/// Partitions the intraday cache keeps (both markets, `M1` and `M5`).
-const INTRADAY_CACHE_PARTS: usize = 4 * INTRADAY_PARTITIONS + 8;
+/// Partitions the intraday cache keeps (both markets, `M1` and `M5`, `bars`
+/// and `bars_ext`): every stored day, so a desk paging back through the whole
+/// history does not decode a partition twice (2026-10-10: 33 + 32 KR and
+/// 25 + 24 US day partitions). A kept partition holds only the recently asked
+/// instruments' rows.
+const INTRADAY_CACHE_PARTS: usize = 192;
 /// A generation holding more rows than this is refused before it is decoded.
 const INTRADAY_MAX_PARTITION_ROWS: u64 = 5_000_000;
 
@@ -913,10 +981,30 @@ impl IntradayCache {
         Ok(Some(month))
     }
 
+    /// Whether `partition` of `dataset` at `generation` is held with
+    /// `symbol`'s rows (a read of it decodes nothing).
+    fn holds(&self, dataset: &str, partition: &str, generation: u64, symbol: &str) -> bool {
+        let held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        held.parts
+            .get(&format!("{dataset}/{partition}"))
+            .is_some_and(|thin| {
+                thin.month.generation == generation && thin.covered.contains(symbol)
+            })
+    }
+
     /// Rows held (diagnostics and tests).
     pub fn rows(&self) -> usize {
         let held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
         held.parts.values().map(|thin| thin.month.row_count()).sum()
+    }
+
+    /// Partitions held (diagnostics and tests).
+    pub fn partitions(&self) -> usize {
+        self.held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .parts
+            .len()
     }
 }
 
@@ -1037,6 +1125,8 @@ const RANGE_WINDOW: usize = 252;
 /// structure overlay's completed-week gaps; they are filtered with the rows.
 /// `edge` (daily charts: the session dates and the market summaries) feeds the
 /// MEA-16 `edge_stats` overlay; its dates are filtered with the rows too.
+/// (The unit tests' form: no price basis, every bar on it.)
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn completed_overlays(
     series: &[Row],
@@ -1062,7 +1152,7 @@ fn completed_overlays(
     )
 }
 
-/// [`completed_overlays`] with the daily bars' price basis (`basis`, aligned
+/// The geometry receipt above, with the daily bars' price basis (`basis`, aligned
 /// with `series`), which the `edge_stats` overlay reads the instrument's own
 /// statistics on ([`edge::edge_overlay_on`]), and the first bar on the served
 /// view's basis (`basis_from`, module doc "Price basis" — the bars after the
@@ -1987,9 +2077,47 @@ pub fn read_tf(
     limit: usize,
     ext: bool,
 ) -> Answer {
-    match tf {
-        Tf::D1 | Tf::W1 | Tf::MN1 => read_daily(reads, inst, tf, limit, true),
-        Tf::M1 | Tf::M5 => read_intraday(reads, inst, tf, limit, ext),
+    read_tf_page(reads, inst, tf, limit, ext, None)
+}
+
+/// [`read_tf`] of the page that ends before `before` (Unix seconds,
+/// exclusive — a served row's `row_ts`, as `older_cursor` gives it): the
+/// `limit` intraday bars that start before it (module notes, "Paging"). A
+/// daily-grain `tf` has no pages (`422 INVALID_BEFORE`).
+pub fn read_tf_page(
+    reads: &InstrumentReads,
+    inst: &Instrument,
+    tf: Tf,
+    limit: usize,
+    ext: bool,
+    before: Option<i64>,
+) -> Answer {
+    match (tf, before) {
+        (Tf::D1 | Tf::W1 | Tf::MN1, None) => read_daily(reads, inst, tf, limit, true),
+        (Tf::D1 | Tf::W1 | Tf::MN1, Some(_)) => Err(Refused::Invalid(
+            "INVALID_BEFORE",
+            "before 는 분봉(M5·M1)만 — 일·주·월봉은 한 응답".to_string(),
+        )),
+        (Tf::M1 | Tf::M5, _) => read_intraday(reads, inst, tf, limit, ext, before),
+    }
+}
+
+/// `before` of a request: a positive whole number of Unix seconds, or absent
+/// (`422` otherwise).
+pub fn parse_before(before: Option<&str>) -> Result<Option<i64>, Refused> {
+    match before {
+        None => Ok(None),
+        Some(text) => text
+            .parse::<i64>()
+            .ok()
+            .filter(|s| *s > 0 && *s < i64::MAX / 1_000_000_000)
+            .map(Some)
+            .ok_or_else(|| {
+                Refused::Invalid(
+                    "INVALID_BEFORE",
+                    format!("before {text} — 봉 시작 시각(유닉스 초, 양의 정수)"),
+                )
+            }),
     }
 }
 
@@ -2246,10 +2374,18 @@ fn read_intraday(
     tf: Tf,
     limit: usize,
     ext: bool,
+    before: Option<i64>,
 ) -> Answer {
     let lake = lake_root(reads.root());
     let market = market_key(inst.market);
     let market_id = market_id(market);
+    // An older page: only the bars that start before the cursor, from the
+    // trading days up to the cursor's (a minute's partition is its
+    // market-local trading day — `stock_domain::lake::bars_partition`).
+    let before_ns = before.map(|s| s.saturating_mul(1_000_000_000));
+    let newest_day: Option<String> =
+        before_ns.and_then(|ns| local_date(market, ns.saturating_sub(1)));
+    let wanted = |ts_ns: i64| before_ns.is_none_or(|b| ts_ns < b);
     // No M5 writer yet: five-minute bars are the lake's M1 bars grouped by
     // their five-minute window (open = first, high = max, low = min, close =
     // last, volume and turnover summed) — the same bars, a coarser grain.
@@ -2276,7 +2412,36 @@ fn read_intraday(
     let mut read_parts: Vec<String> = Vec::new();
     let mut schemas: Vec<String> = Vec::new();
     let mut by_ts: BTreeMap<i64, Minute> = BTreeMap::new();
-    for (day, parts) in listing.iter().take(INTRADAY_PARTITIONS) {
+    // The trading days a page may read, newest first.
+    let days: Vec<&DayPartitions> = listing
+        .iter()
+        .filter(|(day, _)| {
+            newest_day
+                .as_deref()
+                .is_none_or(|newest| label_of(day) <= newest)
+        })
+        .collect();
+    let mut cold_left = INTRADAY_COLD_PER_PAGE;
+    // Days read (a prefix of `days`).
+    let mut days_read = 0usize;
+    for (day, parts) in days.iter().copied() {
+        if before.is_none() && days_read >= INTRADAY_PARTITIONS {
+            break;
+        }
+        if before.is_some() {
+            let cold = parts.iter().any(|(partition, generation)| {
+                !reads
+                    .intraday()
+                    .holds(BARS_DATASET, partition, *generation, &inst.symbol)
+            });
+            if cold {
+                if cold_left == 0 {
+                    break;
+                }
+                cold_left -= 1;
+            }
+        }
+        days_read += 1;
         for (partition, generation) in parts {
             match reads.intraday().get_or_load(
                 &lake,
@@ -2291,6 +2456,9 @@ fn read_intraday(
                     }
                     unread.extend(month.quarantined.iter().map(|q| format!("{day}: {q}")));
                     for row in month.of(&inst.symbol) {
+                        if !wanted(row.ts_ns) {
+                            continue;
+                        }
                         match by_ts.get(&row.ts_ns) {
                             Some(kept) if kept.row.revision >= row.revision => {}
                             _ => {
@@ -2343,6 +2511,9 @@ fn read_intraday(
     // The extended-session minutes over the trading days the regular read
     // covered: the provider backfill's (`bars_ext`, whole days), then the
     // collector's REST tape's (`bars_rest_ext`, today's, inside its window).
+    // Older trading days the page did not read (it stopped on its need, the
+    // first page's ceiling or an older page's cold budget).
+    let days_left = days_read < days.len();
     let ext_reads: Vec<ExtendedRead> = if ext {
         let oldest = read_parts.last().map(|day| label_of(day));
         [BARS_EXT_DATASET, BARS_REST_EXT_DATASET]
@@ -2353,7 +2524,7 @@ fn read_intraday(
                     &lake,
                     inst,
                     (dataset, market, read_tf),
-                    oldest,
+                    (oldest, newest_day.as_deref(), before_ns),
                     &mut by_ts,
                     &mut schemas,
                 )
@@ -2372,13 +2543,16 @@ fn read_intraday(
     // The live cache: the minutes the lake does not hold (today's, the US day
     // market's). A minute the lake holds — in either dataset — is the lake's.
     let (cached, cache_file) = reads.live_minutes(market_id, &inst.symbol);
+    // The newest trading day the cache holds a minute of (an older page reads
+    // none of them, but a cut before it is still a cut).
+    let live_newest: Option<String> = cached.iter().map(|bar| bar.bar.trade_date.clone()).max();
     let mut live_rows = 0usize;
     for bar in cached {
         let session = bar.bar.session;
         if !ext && session.is_extended() {
             continue;
         }
-        if by_ts.contains_key(&bar.bar.ts_ns) {
+        if by_ts.contains_key(&bar.bar.ts_ns) || !wanted(bar.bar.ts_ns) {
             continue;
         }
         let b = &bar.bar;
@@ -2419,12 +2593,48 @@ fn read_intraday(
         );
     }
     let total_seen = by_ts.len();
+    // The daily view's basis (module notes, "Price basis of the minutes"):
+    // each session's minutes by the session's multiple, before the
+    // five-minute grouping (a window never spans two sessions).
+    let mut price_basis = intraday_basis::MinuteBasis::of(
+        reads,
+        &lake,
+        market,
+        &inst.symbol,
+        by_ts.values().map(|m| m.trade_date.as_str()),
+    );
+    price_basis.apply(by_ts.values_mut());
     let series: Vec<Minute> = if derive_m5 {
         five_minute(by_ts.into_values())
     } else {
         by_ts.into_values().collect()
     };
     let from = series.len().saturating_sub(limit);
+    // Paging: older bars exist when the read holds bars before the served
+    // ones (the overlays' warm-up) or older trading days are left unread.
+    let has_older = from > 0 || days_left;
+    let older_cursor: Option<i64> = if !has_older {
+        None
+    } else if let Some(first) = series.get(from) {
+        Some(first.row.ts_ns.div_euclid(1_000_000_000))
+    } else {
+        // Nothing served (an older page's cold budget ran out before a bar
+        // of the instrument): the start of the oldest day read, so the next
+        // page moves on.
+        read_parts
+            .last()
+            .and_then(|day| day_start_s(market_id, label_of(day)))
+    }
+    // A cursor that does not move back is no page.
+    .filter(|cursor| before.is_none_or(|b| *cursor < b));
+    let has_older = has_older && older_cursor.is_some();
+    let newest_known = listing
+        .first()
+        .map(|(day, _)| label_of(day).to_string())
+        .into_iter()
+        .chain(live_newest)
+        .max();
+    let placed = price_basis.place(&series, from, has_older, newest_known.as_deref());
     let mut rows: Vec<Value> = Vec::with_capacity(series.len() - from);
     let mut labels: Vec<String> = Vec::with_capacity(series.len() - from);
     let mut sessions: Vec<Value> = Vec::with_capacity(series.len() - from);
@@ -2484,7 +2694,7 @@ fn read_intraday(
     let mut overlays_value = if rows.is_empty() {
         Value::Null
     } else {
-        completed_overlays(
+        completed_overlays_on(
             &plain,
             &complete,
             from,
@@ -2497,10 +2707,12 @@ fn read_intraday(
             },
             None,
             None,
+            None,
+            placed.basis_from,
         )
     };
     // The volume profile's window (`volume_profile`: the last PROFILE_LOOKBACK
-    // completed bars, as `completed_overlays` keeps them) says what its volume
+    // completed bars, as `completed_overlays_on` keeps them) says what its volume
     // counts, as the bars do.
     if let Some(profile) = overlays_value
         .get_mut("volume_profile")
@@ -2519,8 +2731,7 @@ fn read_intraday(
     }
     let volume_bases = volume_bases_json(series[from..].iter().map(|m| m.basis));
     let timeframes = timeframes(&lake, market, cache_file.status == SourceStatus::Ok);
-    Ok((
-        json!({
+    let mut data = json!({
             "market": inst.market,
             "symbol": inst.symbol,
             "tf": tf.code(),
@@ -2566,7 +2777,13 @@ fn read_intraday(
             "id_schemes": [],
             "timeframes": timeframes,
             "overlays": overlays_value,
-        }),
+            "before": before,
+            "has_older": has_older,
+            "older_cursor": older_cursor,
+    });
+    price_basis.insert_into(&mut data, placed, series.get(from));
+    Ok((
+        data,
         [
             SourceFile {
                 name,
@@ -2601,7 +2818,9 @@ struct ExtendedRead {
 /// backfill's `bars_ext` (`stock_domain::lake::bars_ext_partition`) or the
 /// REST tape's `bars_rest_ext` (`stock_stream::tape`, "Extended sessions") —
 /// to `by_ts`, over the trading days from `oldest` (the oldest day the regular
-/// read covered; none = no day to align to, nothing read). A row's session is
+/// read covered; none = no day to align to, nothing read) — on an older page
+/// through `newest` (the cursor's day) and only the bars that start before
+/// `before_ns`. A row's session is
 /// its start's (`stock_data::volume_basis::extended_session_of`), its quality
 /// and volume basis its source's, as a regular lake row's; a minute `by_ts`
 /// already holds stays (the regular dataset's, or the dataset read before).
@@ -2610,7 +2829,7 @@ fn read_extended(
     lake: &Path,
     inst: &Instrument,
     (dataset, market, tf): (&'static str, &str, Tf),
-    oldest: Option<&str>,
+    (oldest, newest, before_ns): (Option<&str>, Option<&str>, Option<i64>),
     by_ts: &mut BTreeMap<i64, Minute>,
     schemas: &mut Vec<String>,
 ) -> ExtendedRead {
@@ -2656,7 +2875,8 @@ fn read_extended(
             Some("읽은 정규장 분봉 거래일이 없어 장외 분봉을 맞출 날이 없음".to_string());
         return read;
     };
-    for (day, parts) in listing.iter().filter(|(day, _)| label_of(day) >= oldest) {
+    let in_page = |day: &str| label_of(day) >= oldest && newest.is_none_or(|n| label_of(day) <= n);
+    for (day, parts) in listing.iter().filter(|(day, _)| in_page(day)) {
         for (partition, generation) in parts {
             match reads
                 .intraday()
@@ -2673,7 +2893,9 @@ fn read_extended(
                             .map(|q| format!("{dataset}/{day}: {q}")),
                     );
                     for row in month.of(&inst.symbol) {
-                        if by_ts.contains_key(&row.ts_ns) {
+                        if by_ts.contains_key(&row.ts_ns)
+                            || before_ns.is_some_and(|b| row.ts_ns >= b)
+                        {
                             continue;
                         }
                         let start_s =
@@ -2872,6 +3094,119 @@ fn roll_up(days: Vec<DayBar>, tf: Tf) -> Vec<DayBar> {
     out
 }
 
+/// One lane's completed daily bars as the month index holds them — what a
+/// daily-grain answer serves and what an intraday answer's price basis is
+/// read from ([`assemble_daily`]).
+struct DailyLane {
+    /// The months read, newest first.
+    months: Vec<(String, Arc<Month>)>,
+    /// Months not decoded yet (the background warmer is started).
+    pending: Vec<String>,
+    /// Months and bars that could not be read.
+    unread: Vec<String>,
+    schemas: Vec<String>,
+    id_schemes: Vec<String>,
+    /// Every assembled daily bar, oldest first: the highest revision of each day.
+    all: Vec<DayBar>,
+    /// Each bar's row `source_id` (the price basis).
+    bar_sources: Vec<String>,
+}
+
+/// The daily bars of `symbol` from the months of `listing` the index holds,
+/// stopping once they hold `stop_at` bars (as [`D1Index::find`]).
+fn assemble_daily(
+    reads: &InstrumentReads,
+    lake: &Path,
+    market: &'static str,
+    symbol: &str,
+    listing: &[(String, Option<u64>)],
+    stop_at: usize,
+) -> DailyLane {
+    let found = reads.index().find(lake, market, symbol, listing, stop_at);
+    if !found.pending.is_empty() {
+        reads.index().spawn_warm(lake.to_path_buf(), market);
+    }
+    // Assemble: the highest revision of each day, oldest first.
+    let mut by_ts: BTreeMap<i64, (Row, &Month)> = BTreeMap::new();
+    let mut schemas: Vec<String> = Vec::new();
+    let mut id_schemes: Vec<String> = Vec::new();
+    for (_, month) in &found.months {
+        if !schemas.contains(&month.schema) {
+            schemas.push(month.schema.clone());
+        }
+        for scheme in &month.id_schemes {
+            if !id_schemes.contains(scheme) {
+                id_schemes.push(scheme.clone());
+            }
+        }
+        for row in month.of(symbol) {
+            match by_ts.get(&row.ts_ns) {
+                Some((kept, _)) if kept.revision >= row.revision => {}
+                _ => {
+                    by_ts.insert(row.ts_ns, (*row, month));
+                }
+            }
+        }
+    }
+    let days_seen = by_ts.len();
+    let mut unread = found.unread;
+    // Every assembled daily bar (the overlays' warm-up), then the served tail,
+    // each with its row's `source_id` (the price basis).
+    let mut all: Vec<DayBar> = Vec::with_capacity(days_seen);
+    let mut bar_sources: Vec<String> = Vec::with_capacity(days_seen);
+    for (row, month) in by_ts.into_values() {
+        match local_date(market, row.ts_ns) {
+            Some(day) => {
+                bar_sources.push(
+                    month
+                        .sources
+                        .get(usize::from(row.source))
+                        .filter(|_| row.source != NO_SOURCE)
+                        .cloned()
+                        .unwrap_or_default(),
+                );
+                all.push(DayBar {
+                    last_day: day.clone(),
+                    day,
+                    row,
+                    quality: month
+                        .qualities
+                        .get(usize::from(row.quality))
+                        .cloned()
+                        .unwrap_or_default(),
+                    sessions: 1,
+                });
+            }
+            None => unread.push(format!("거래일을 정할 수 없는 봉 {}", row.ts_ns)),
+        }
+    }
+    DailyLane {
+        months: found.months,
+        pending: found.pending,
+        unread,
+        schemas,
+        id_schemes,
+        all,
+        bar_sources,
+    }
+}
+
+/// The Unix second the market-local trading day `day` (`YYYY-MM-DD`, or a
+/// month `YYYY-MM` — its first day) starts at.
+fn day_start_s(market: MarketId, day: &str) -> Option<i64> {
+    use chrono::TimeZone;
+    let text = if day.len() == 7 {
+        format!("{day}-01")
+    } else {
+        day.to_string()
+    };
+    let date = chrono::NaiveDate::parse_from_str(&text, "%Y-%m-%d").ok()?;
+    market_tz(market)
+        .from_local_datetime(&date.and_hms_opt(0, 0, 0)?)
+        .earliest()
+        .map(|at| at.timestamp())
+}
+
 /// `D1` (completed daily bars) or their `W1`/`MN1` roll-up.
 fn read_daily(
     reads: &InstrumentReads,
@@ -2940,67 +3275,15 @@ fn read_daily(
         }
     };
     let stop_at = if rolled { usize::MAX } else { MAX_BARS };
-    let found = reads
-        .index()
-        .find(&lake, market, &inst.symbol, &listing, stop_at);
-    if !found.pending.is_empty() {
-        reads.index().spawn_warm(lake.clone(), market);
-    }
-
-    // Assemble: the highest revision of each day, oldest first.
-    let mut by_ts: BTreeMap<i64, (Row, &Month)> = BTreeMap::new();
-    let mut schemas: Vec<String> = Vec::new();
-    let mut id_schemes: Vec<String> = Vec::new();
-    for (_, month) in &found.months {
-        if !schemas.contains(&month.schema) {
-            schemas.push(month.schema.clone());
-        }
-        for scheme in &month.id_schemes {
-            if !id_schemes.contains(scheme) {
-                id_schemes.push(scheme.clone());
-            }
-        }
-        for row in month.of(&inst.symbol) {
-            match by_ts.get(&row.ts_ns) {
-                Some((kept, _)) if kept.revision >= row.revision => {}
-                _ => {
-                    by_ts.insert(row.ts_ns, (*row, month));
-                }
-            }
-        }
-    }
-    let days_seen = by_ts.len();
-    let mut unread = found.unread;
-    // Every assembled daily bar (the overlays' warm-up), then the served tail,
-    // each with its row's `source_id` (the price basis, below).
-    let mut all: Vec<DayBar> = Vec::with_capacity(days_seen);
-    let mut bar_sources: Vec<String> = Vec::with_capacity(days_seen);
-    for (row, month) in by_ts.into_values() {
-        match local_date(market, row.ts_ns) {
-            Some(day) => {
-                bar_sources.push(
-                    month
-                        .sources
-                        .get(usize::from(row.source))
-                        .filter(|_| row.source != NO_SOURCE)
-                        .cloned()
-                        .unwrap_or_default(),
-                );
-                all.push(DayBar {
-                    last_day: day.clone(),
-                    day,
-                    row,
-                    quality: month
-                        .qualities
-                        .get(usize::from(row.quality))
-                        .cloned()
-                        .unwrap_or_default(),
-                    sessions: 1,
-                });
-            }
-            None => unread.push(format!("거래일을 정할 수 없는 봉 {}", row.ts_ns)),
-        }
-    }
+    let DailyLane {
+        months,
+        pending,
+        unread,
+        schemas,
+        id_schemes,
+        mut all,
+        bar_sources,
+    } = assemble_daily(reads, &lake, market, &inst.symbol, &listing, stop_at);
     // DAT-13: the served daily bars are the lane's view (module doc "Price
     // basis") — built once, before the weekly / monthly roll-up.
     let (price_basis, edge_basis) = chart_basis(
@@ -3009,7 +3292,8 @@ fn read_daily(
         &inst.symbol,
         &mut all,
         &bar_sources,
-        &found.months,
+        &months,
+        false,
     );
     if rolled {
         all = roll_up(all, tf);
@@ -3059,7 +3343,6 @@ fn read_daily(
             ])
         })
         .collect();
-    let pending = found.pending;
     let (completeness, completeness_reason) = if pending.is_empty() {
         ("COMPLETE", None)
     } else if rows.is_empty() {
@@ -3083,7 +3366,7 @@ fn read_daily(
         None
     } else if let Some(reason) = &completeness_reason {
         Some(reason.clone())
-    } else if found.months.is_empty() && unread.is_empty() {
+    } else if months.is_empty() && unread.is_empty() {
         Some("lake 에 커밋된 일봉 달이 없음".to_string())
     } else {
         Some("일봉 적재 전".to_string())
@@ -3100,7 +3383,7 @@ fn read_daily(
     } else {
         (SourceStatus::Ok, completeness_reason.clone())
     };
-    let months_read: Vec<&String> = found.months.iter().map(|(m, _)| m).collect();
+    let months_read: Vec<&String> = months.iter().map(|(m, _)| m).collect();
     let mut data = json!({
         "market": inst.market,
         "symbol": inst.symbol,
@@ -3232,6 +3515,14 @@ struct ChartBasis {
     days: Vec<i32>,
     /// Why `cuts` is `null`.
     cuts_blank_reason: Option<String>,
+    /// Each assembled daily bar's stored basis (`BACK_ADJUSTED` only — what
+    /// tells a migrated provider history from an exchange print).
+    bar_basis: Vec<BarBasis>,
+    /// The multiplier the `RAW` policy puts on each daily bar (`1 / baked`: it
+    /// undoes a migrated bar's provider adjustment) — read only for the minutes
+    /// of a `BACK_ADJUSTED` lane that holds migrated bars (`None` otherwise);
+    /// `Err` = the kernel could not build it.
+    raw_multipliers: Option<Result<Vec<Ratio>, String>>,
 }
 
 impl ChartBasis {
@@ -3254,7 +3545,7 @@ impl ChartBasis {
     /// `cuts_blank_reason` of the answer `data`.
     fn insert_into(&self, data: &mut Value) {
         use stock_analysis::price_basis::POLICY;
-        use stock_analysis::time::{date_label, iso_utc};
+        use stock_analysis::time::iso_utc;
         let back = self.back_adjusted();
         let text = match self.code {
             BACK_ADJUSTED => {
@@ -3281,15 +3572,7 @@ impl ChartBasis {
                 view.applied
                     .iter()
                     .filter_map(|i| view.actions.get(*i))
-                    .map(|action| {
-                        json!({
-                            "kind": action.kind.code(),
-                            "ex_date": action.ex_date.map(date_label),
-                            "price_factor": action.price_factor.map(|f| f.to_string()),
-                            "status": action.status.code(),
-                            "sources": action.sources,
-                        })
-                    })
+                    .map(action_value)
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default()
@@ -3305,6 +3588,18 @@ impl ChartBasis {
         };
         data["cuts_blank_reason"] = json!(self.cuts_blank_reason);
     }
+}
+
+/// One `applied_actions[]` entry.
+fn action_value(action: &stock_data::adjust::ResolvedAction) -> Value {
+    use stock_analysis::time::date_label;
+    json!({
+        "kind": action.kind.code(),
+        "ex_date": action.ex_date.map(date_label),
+        "price_factor": action.price_factor.map(|f| f.to_string()),
+        "status": action.status.code(),
+        "sources": action.sources,
+    })
 }
 
 /// One `cuts[]` entry: the first bar after the cut, why, and the action it
@@ -3385,6 +3680,7 @@ fn chart_basis(
     all: &mut [DayBar],
     sources: &[String],
     months: &[(String, Arc<Month>)],
+    minutes: bool,
 ) -> (ChartBasis, EdgeBasis) {
     use stock_analysis::price_basis::{BasisCache, as_of, bar_date, observed_sessions, view};
     let id = market_id(market);
@@ -3401,6 +3697,8 @@ fn chart_basis(
         view: None,
         days: Vec::new(),
         cuts_blank_reason: None,
+        bar_basis: Vec::new(),
+        raw_multipliers: None,
     };
     let ledger = match BasisCache::global().ledger(lake, id) {
         Ok(ledger) => ledger,
@@ -3507,6 +3805,49 @@ fn chart_basis(
             }
             out.code = BACK_ADJUSTED;
             out.view = Some(Arc::clone(series));
+            // The minutes are exchange prints: on a migrated session their
+            // multiple is the view's numerator alone (module notes, "Price
+            // basis of the minutes") — the `RAW` policy's multiplier is the
+            // migrated bar's `1 / baked`, the kernel's own, never a factor
+            // made here.
+            if minutes
+                && bar_basis
+                    .iter()
+                    .any(|b| matches!(b, BarBasis::AdjustedThrough(_)))
+            {
+                let (instrument, rows) = all
+                    .last()
+                    .and_then(|last| ledger.for_ticker(symbol, last.row.ts_ns))
+                    .unwrap_or((symbol, &[]));
+                let stored: Vec<SeriesBar> = bars
+                    .iter()
+                    .zip(&days)
+                    .zip(&bar_basis)
+                    .map(|((bar, date), basis)| SeriesBar {
+                        date: *date,
+                        bar: *bar,
+                        basis: *basis,
+                    })
+                    .collect();
+                out.raw_multipliers = Some(
+                    adjust_series(
+                        instrument,
+                        id,
+                        &stored,
+                        rows,
+                        &at,
+                        &sessions,
+                        &PricePolicy {
+                            basis: PriceBasis::Raw,
+                            extra_scale: 0,
+                        },
+                        &ResolveConfig::default(),
+                    )
+                    .map(|raw| raw.bars.iter().map(|bar| bar.multiplier).collect())
+                    .map_err(|why| why.to_string()),
+                );
+            }
+            out.bar_basis = bar_basis;
         }
         (Ok(series), Ok(_)) => {
             out.blank_reason = Some(format!(

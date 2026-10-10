@@ -4,7 +4,7 @@
 //! | route | model | source |
 //! |---|---|---|
 //! | `GET /api/v1/instrument?market=&symbol=&section=` | `ui.instrument_overview.v1` | `LEGACY_IMPORT` — the stored analysis in the analysis lake (`analysis_deep.v1`, `data/lake/analysis/analysis_deep/market=<M>/bucket=<NN>`) over its stage-1 row ([`overview`]) |
-//! | `GET /api/v1/instrument/chart?market=&symbol=[&tf=D1\|M5\|M1][&limit=][&ext=0\|1]` | `ui.instrument_chart.v1` | `LEGACY_IMPORT` — committed `D1` (or intraday `M5` · `M1`) bars of `data/lake/canonical`, intraday merged with the collector's live cache (every session labelled; `ext=1` = extended sessions too), with the drawn overlays ([`chart`]); a daily-grain answer (`D1` · `W1` · `MN1`) is the lane's DAT-13 back-adjusted view as of the request (`price_basis` `BACK_ADJUSTED` / `RAW_NO_ACTION` / `UNREADABLE` + reason, `factor_revision`, `applied_actions[]`, `cuts[]` — additive fields of v1, absent on older servers; `basis` stays the bar completeness) |
+//! | `GET /api/v1/instrument/chart?market=&symbol=[&tf=D1\|M5\|M1][&limit=][&ext=0\|1][&before=]` | `ui.instrument_chart.v1` | `LEGACY_IMPORT` — committed `D1` (or intraday `M5` · `M1`) bars of `data/lake/canonical`, intraday merged with the collector's live cache (every session labelled; `ext=1` = extended sessions too), with the drawn overlays ([`chart`]); a daily-grain answer (`D1` · `W1` · `MN1`) is the lane's DAT-13 back-adjusted view as of the request (`price_basis` `BACK_ADJUSTED` / `RAW_NO_ACTION` / `UNREADABLE` + reason, `factor_revision`, `applied_actions[]`, `cuts[]` — additive fields of v1, absent on older servers; `basis` stays the bar completeness); an intraday answer is on the same view, each session's minutes by that session's factor (`cuts[].row_ts` = the first minute after a cut), and pages back through every stored day: `before=<Unix s>` = the `limit` bars starting before it (`422 INVALID_BEFORE` on a daily grain), `has_older` / `older_cursor` (the next `before`) / `before` — additive too |
 //! | `GET /api/v1/runtime/instrument?market=&symbol=` | `ui.runtime_instrument.v1` | `RUNTIME` — the Rust Shadow runner's facts for the instrument ([`bot`]) |
 //! | `GET /api/v1/instrument/quick?market=&symbol=` | `ui.symbol_quick.v1` | `COMPOSITE` — the three above, cut to the P-01 drawer ([`quick`]) |
 //! | `GET /api/v1/instrument/research/history?market=&symbol=[&revision=&as_of_ns=&offset=&limit=]` | `ui.company_research_history.v1` | `LEGACY_IMPORT` — original captured research, independent of current inputs ([`research_history`]) |
@@ -401,7 +401,8 @@ async fn chart_route(
             let tf = chart::check_tf(last(pairs, "tf"))?;
             let limit = chart::parse_limit(last(pairs, "limit"))?;
             let ext = chart::check_ext(last(pairs, "ext"))?;
-            chart::read_tf(store.instrument(), &inst, tf, limit, ext)
+            let before = chart::parse_before(last(pairs, "before"))?;
+            chart::read_tf_page(store.instrument(), &inst, tf, limit, ext, before)
         },
     )
     .await
