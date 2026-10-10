@@ -3492,18 +3492,19 @@ fn minute_chart_of_a_lane_no_ledger_row_reaches_is_unchanged() {
     assert_eq!(m1["price_basis"]["overlay_from"], Value::Null);
 }
 
-/// Every page of `tf` from the newest back, `limit` bars each, on one reads (as the desk asks):
-/// the pages oldest first and each answer.
+/// Every page of `tf` (`ext` = with the extended sessions) from the newest back, `limit` bars
+/// each, on one reads (as the desk asks): the pages oldest first and each answer.
 fn pages(
     reads: &analysis::InstrumentReads,
     inst: &Instrument,
     tf: chart::Tf,
     limit: usize,
+    ext: bool,
 ) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
     let mut before: Option<i64> = None;
     for _ in 0..1_000 {
-        let (data, _) = chart::read_tf_page(reads, inst, tf, limit, false, before).unwrap();
+        let (data, _) = chart::read_tf_page(reads, inst, tf, limit, ext, before).unwrap();
         let older = data["older_cursor"].as_i64();
         assert_eq!(data["has_older"], older.is_some(), "{}", data["has_older"]);
         assert_eq!(data["before"], json!(before));
@@ -3582,7 +3583,7 @@ fn minute_pages_join_into_the_whole_history() {
         assert_eq!(whole["has_older"], false);
         assert_eq!(whole["older_cursor"], Value::Null);
         assert_eq!(whole["price_basis"]["code"], "BACK_ADJUSTED");
-        let paged = pages(&reads, &samsung, tf, limit);
+        let paged = pages(&reads, &samsung, tf, limit, false);
         assert_eq!(paged.len(), total.div_ceil(limit), "{}", tf.code());
         let (rows, stamps) = joined(&paged);
         assert!(
@@ -3637,6 +3638,90 @@ fn minute_pages_join_into_the_whole_history() {
         Some(1_760_000_000)
     );
     assert_eq!(chart::parse_before(None).unwrap(), None);
+}
+
+/// The extended sessions page and adjust like the regular one (`ext=1`): with the backfill's
+/// pre-market minutes (`bars_ext`, 08:30–08:39 of every minute session, split from the ex-date
+/// like the prints) the pages of `M1` join into the one answer, and a pre-split pre-market
+/// minute is put on the view's basis (×½, volume ×2) while one from the ex-date is the print.
+#[test]
+fn extended_minutes_page_and_take_the_session_factor() {
+    use stock_domain::arrow_schema::Timeframe;
+    use stock_domain::lake::BARS_EXT_DATASET;
+
+    let repo = legacy_repo::LegacyRepo::empty("minute-pages-ext");
+    let root = repo.root();
+    let lake = chart::lake_root(root);
+    std::fs::create_dir_all(&lake).unwrap();
+    let rows = split_series("005930");
+    let ex_day = rows[SPLIT_AT].0.clone();
+    install_series(&lake, rows);
+    let regular = split_minutes("005930", MINUTE_SESSIONS, false);
+    // The first ten minutes of each session, half an hour earlier: 08:30–08:39 (NXT PRE).
+    let mut pre: std::collections::BTreeMap<String, Vec<BarRow>> = Default::default();
+    for (day, row) in &regular {
+        let at = (row.ts_ns - local(day, 9, 0, 9)) / (60 * NS);
+        if at < 10 {
+            let mut early = row.clone();
+            early.ts_ns -= 30 * 60 * NS;
+            early.pit_available_at_ns -= 30 * 60 * NS;
+            early.ingested_at_ns = early.ingested_at_ns.map(|ns| ns - 30 * 60 * NS);
+            pre.entry(day.clone()).or_default().push(early);
+        }
+    }
+    let first_pre = pre.values().next().unwrap()[0].clone();
+    let ex_pre = pre[&ex_day][0].clone();
+    for (day, mut rows) in pre {
+        rows.sort_by_key(BarRow::key);
+        LakeWriter::for_dataset(&lake, "fixture-analysis", BARS_EXT_DATASET, Timeframe::M1)
+            .commit(&CommitUnit {
+                partition: format!("market=KR/tf=M1/date={day}"),
+                rows,
+                source_revisions: Vec::new(),
+            })
+            .unwrap();
+    }
+    install_minutes(&lake, regular);
+    commit_split_ledger(&lake, "005930", &ex_day, false);
+    let reads = analysis::InstrumentReads::new(root);
+    reads.index().warm(&lake, "KR");
+    let samsung = kr_samsung();
+
+    let (whole, _) = chart::read_tf(&reads, &samsung, chart::Tf::M1, 1_000, true).unwrap();
+    assert_eq!(whole["bar_count"], 12 * (MINUTES + 10));
+    assert_eq!(whole["extended"]["lake_rows"], 12 * 10);
+    assert_eq!(whole["price_basis"]["code"], "BACK_ADJUSTED");
+    assert_eq!(whole["cuts"], json!([]));
+    let stamp = |ts_ns: i64| json!(ts_ns / NS);
+    let row_at = |answer: &Value, ts_ns: i64| {
+        let i = answer["row_ts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|t| *t == stamp(ts_ns))
+            .unwrap();
+        (answer["rows"][i].clone(), answer["sessions"][i].clone())
+    };
+    let (early, session) = row_at(&whole, first_pre.ts_ns);
+    assert_eq!(session, "PRE");
+    assert_eq!(
+        early[5],
+        json!((first_pre.close / 2).to_string()),
+        "pre-split ×½"
+    );
+    assert_eq!(early[6], json!(first_pre.volume * 2));
+    let (on_ex, _) = row_at(&whole, ex_pre.ts_ns);
+    assert_eq!(
+        on_ex[5],
+        json!(ex_pre.close.to_string()),
+        "from the ex-date: the print"
+    );
+
+    let paged = pages(&reads, &samsung, chart::Tf::M1, 50, true);
+    let (rows, stamps) = joined(&paged);
+    assert!(stamps.windows(2).all(|w| w[0] < w[1]));
+    assert_eq!(&rows, whole["rows"].as_array().unwrap());
+    assert_eq!(json!(stamps), whole["row_ts"]);
 }
 
 /// The minutes of the split lane `rows_of` builds (daily bars `daily`, minutes `minutes`, the
