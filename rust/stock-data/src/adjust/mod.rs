@@ -38,8 +38,8 @@ pub use dividends::{
 };
 pub use ratio::Ratio;
 pub use resolve::{
-    CumClose, FactorStatus, RESOLVE_RULE, ResolveConfig, ResolvedAction, previous_session,
-    resolve_actions,
+    CumClose, FACT_CHECK_SOURCE, FactorStatus, RESOLVE_RULE, ResolveConfig, ResolvedAction,
+    previous_session, resolve_actions,
 };
 pub use verdict::{BreakVerdict, BreakVerdictKind, verdicts_as_of};
 pub use view::{

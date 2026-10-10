@@ -9,9 +9,17 @@
 //! actions within 20 days into one, places no KR dividend ex-date, and its `NotApplicable` arm
 //! hides a disagreement.
 //!
-//! # Rules (`dividend-events.2026-10-07.1`)
+//! # Rules (`dividend-events.2026-10-11.2`)
 //!
 //! 1. **Readable** rows only: kind `DIVIDEND` and `as_of.knows(knowable, ingested_at_ns)`.
+//!    A readable row that a readable row `supersedes` is gone (a fact-check correction is a new
+//!    revision of the row it corrects — VISN's $5 of 2026-08-28 corrects Massive's row that put
+//!    the ex-date on the record date 08-17; read apart, the two were two dividends). **A
+//!    fact-check holds its event** (`resolve` step 2, [`FACT_CHECK_SOURCE`]): a readable row of
+//!    another source with the same amount as the fact-check or as the row it corrected, and an
+//!    ex-date or record date within [`HOLD_WINDOW_DAYS`] of either's, is set aside — a provider's
+//!    re-issue of the corrected dividend under a new id is not a second dividend
+//!    ([`DividendRead::held_by_fact_check`]). A different amount is another dividend.
 //! 2. **Key**: the instrument and its key date — KR the record date (every KR source states it;
 //!    the ex-date is derived), US the ex-date (every US source states it). A row without its key
 //!    date is left out and counted.
@@ -29,7 +37,7 @@
 //!
 //! Pure: the caller reads the ledger and passes the calendar's open-day verdict.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{Datelike, Duration, NaiveDate};
 use serde::{Deserialize, Serialize};
@@ -37,9 +45,13 @@ use stock_domain::canonical::CorporateActionKind;
 use stock_domain::market::MarketId;
 
 use crate::adjust::action::{AsOf, Cash, RawAction};
+use crate::adjust::resolve::FACT_CHECK_SOURCE;
 
 /// Identity of the rules above.
-pub const DIVIDEND_RULE: &str = "dividend-events.2026-10-07.1";
+pub const DIVIDEND_RULE: &str = "dividend-events.2026-10-11.2";
+
+/// Rule 1's window: the resolver's same-action window (`ResolveConfig::match_window_days`).
+pub const HOLD_WINDOW_DAYS: i32 = 20;
 
 /// How far back a session is looked for before the answer is "unknown" (the longest KR closure
 /// run is under a week).
@@ -110,8 +122,11 @@ pub struct DividendRead {
     pub events: Vec<DividendEvent>,
     /// Readable `DIVIDEND` rows without their key date (rule 2).
     pub without_key_date: usize,
-    /// Readable `DIVIDEND` rows superseded within their source (rule 3).
+    /// Readable `DIVIDEND` rows superseded within their source (rule 3) or by a correction
+    /// (rule 1).
     pub superseded: usize,
+    /// Rows a fact-check set aside (rule 1): `(held row id, fact-check row id)`.
+    pub held_by_fact_check: Vec<(String, String)>,
 }
 
 fn cash_value(cash: &Cash) -> (String, i128, u8) {
@@ -174,12 +189,60 @@ pub fn dividend_events(
     open: &dyn Fn(NaiveDate) -> Option<bool>,
 ) -> DividendRead {
     let mut read = DividendRead::default();
+    let readable: Vec<&RawAction> = rows
+        .iter()
+        .filter(|row| {
+            row.kind == CorporateActionKind::Dividend
+                && as_of.knows(row.knowable, row.ingested_at_ns)
+        })
+        .collect();
+    let superseded: BTreeSet<&str> = readable
+        .iter()
+        .filter_map(|row| row.supersedes.as_deref())
+        .collect();
+    // Rule 1: each live fact-check and the row it corrected.
+    let checks: Vec<(&RawAction, Option<&RawAction>)> = readable
+        .iter()
+        .filter(|row| {
+            row.source_id == FACT_CHECK_SOURCE && !superseded.contains(row.action_row_id.as_str())
+        })
+        .map(|check| {
+            let corrected = check
+                .supersedes
+                .as_deref()
+                .and_then(|id| rows.iter().find(|row| row.action_row_id == id));
+            (*check, corrected)
+        })
+        .collect();
+    let holder = |row: &RawAction| -> Option<&RawAction> {
+        if row.source_id == FACT_CHECK_SOURCE {
+            return None;
+        }
+        let days = |r: &RawAction| [r.ex_date, r.record_date].into_iter().flatten();
+        checks.iter().find_map(|(check, corrected)| {
+            let held = std::iter::once(*check).chain(*corrected);
+            let restates = held.clone().any(|held| match (&row.cash, &held.cash) {
+                (Some(a), Some(b)) => same_cash(a, b),
+                _ => false,
+            });
+            let near = days(row).any(|day| {
+                held.clone()
+                    .flat_map(days)
+                    .any(|anchor| (day - anchor).abs() <= HOLD_WINDOW_DAYS)
+            });
+            (row.instrument_id == check.instrument_id && restates && near).then_some(*check)
+        })
+    };
     // (instrument, key date) → source → winning row.
     let mut groups: BTreeMap<(&str, i32), BTreeMap<&str, &RawAction>> = BTreeMap::new();
-    for row in rows {
-        if row.kind != CorporateActionKind::Dividend
-            || !as_of.knows(row.knowable, row.ingested_at_ns)
-        {
+    for row in readable.iter().copied() {
+        if superseded.contains(row.action_row_id.as_str()) {
+            read.superseded += 1;
+            continue;
+        }
+        if let Some(check) = holder(row) {
+            read.held_by_fact_check
+                .push((row.action_row_id.clone(), check.action_row_id.clone()));
             continue;
         }
         let key = match market {

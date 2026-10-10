@@ -30,7 +30,7 @@
     "completeness_blank_reason": null,
     "cuts": [],
     "cuts_blank_reason": null,
-    "factor_revision": "adj1:e55a553fbacd0b2c71870fca086aa46d",
+    "factor_revision": "adj1:c412e8533a109aab36647d45b1576959",
     "id_schemes": [
       "raw"
     ],
@@ -1328,7 +1328,7 @@
           "price_basis": {
             "blank_reason": null,
             "cuts": 0,
-            "factor_revision": "adj1:e55a553fbacd0b2c71870fca086aa46d",
+            "factor_revision": "adj1:c412e8533a109aab36647d45b1576959",
             "factors_applied": 1,
             "lookahead_risk": false,
             "policy": "BACK_ADJUSTED",
@@ -4650,7 +4650,7 @@
       }
     ],
     "cuts_blank_reason": null,
-    "factor_revision": "adj1:cc06b04867d787e5ec05594896b8aa8e",
+    "factor_revision": "adj1:39b4ffeb98c3cc6b53959f8af4885d9a",
     "id_schemes": [
       "raw"
     ],
@@ -6239,7 +6239,7 @@
           "price_basis": {
             "blank_reason": null,
             "cuts": 1,
-            "factor_revision": "adj1:cc06b04867d787e5ec05594896b8aa8e",
+            "factor_revision": "adj1:39b4ffeb98c3cc6b53959f8af4885d9a",
             "factors_applied": 1,
             "lookahead_risk": false,
             "policy": "BACK_ADJUSTED",
@@ -9051,7 +9051,7 @@
     "completeness_blank_reason": null,
     "cuts": [],
     "cuts_blank_reason": null,
-    "factor_revision": "adj1:e55a553fbacd0b2c71870fca086aa46d",
+    "factor_revision": "adj1:c412e8533a109aab36647d45b1576959",
     "forming_last": false,
     "id_schemes": [
       "raw"
@@ -9743,7 +9743,7 @@
     "completeness_blank_reason": null,
     "cuts": [],
     "cuts_blank_reason": null,
-    "factor_revision": "adj1:e55a553fbacd0b2c71870fca086aa46d",
+    "factor_revision": "adj1:c412e8533a109aab36647d45b1576959",
     "forming_last": false,
     "id_schemes": [
       "raw"

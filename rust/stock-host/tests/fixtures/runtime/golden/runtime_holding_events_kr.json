@@ -33,7 +33,7 @@
         "blank_reason": "국장 배당 원장 행 없음 — 예탁원 배당 일정·DART 배당결정 수집 전 · 배포 설정(--shadow-config)의 KR 거래소 달력 없음 — 배당락일(기준일 전 결제 거래일)을 정하지 못함",
         "ex_today": [],
         "rows": [],
-        "rule": "dividend-events.2026-10-07.1",
+        "rule": "dividend-events.2026-10-11.2",
         "source": "lake corporate_actions DIVIDEND",
         "status": "PARTIAL",
         "symbols_without_ledger_rows": [

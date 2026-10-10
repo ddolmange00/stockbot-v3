@@ -7,6 +7,21 @@
 //! 1. **Visible** — rows whose [`Knowable`](super::action::Knowable) the
 //!    [`AsOf`] admits (`ReplayMode` decides whether our receipt counts too).
 //! 2. **Corrections** — a visible row that a visible row `supersedes` is gone.
+//!    **A fact-check holds its event** (owner 2026-10-10: a fact-checked
+//!    statement, with its filing or notice, is not reverted by a provider): a
+//!    visible `fact_check` row ([`FACT_CHECK_SOURCE`]) sets aside every visible
+//!    row of another source that restates the same event — same instrument,
+//!    an anchor (ex-date or record date) within
+//!    [`ResolveConfig::match_window_days`] of the fact-check's or of the row it
+//!    corrected, and either (a) the fact-check's own kind family, whatever
+//!    terms it states (the fact-check is that event's authority — a re-issue
+//!    there would otherwise make the action `Conflicted`, no factor), or (b)
+//!    the family of the row it corrected with that row's terms (the same
+//!    mis-typed statement re-issued under a new id: Massive's DD `SPLIT
+//!    239/100` beside the fact-checked `SPINOFF` would otherwise stack a
+//!    second factor). A cash distribution is held only with the same amount
+//!    (two real dividends can fall within the window). The rows set aside are
+//!    listed on the fact-check's action ([`ResolvedAction::held`]).
 //! 3. **Same action** — rows of one instrument and kind family whose anchor
 //!    dates (ex-date, else record date) lie within
 //!    [`ResolveConfig::match_window_days`] of the cluster's first anchor are one
@@ -64,7 +79,14 @@ use crate::error::KernelError;
 /// cluster that state a common ex-date and share no source are one action (a
 /// source that states only a split factor meets one that types the event a
 /// stock dividend; see `join_us_share_distributions`).
-pub const RESOLVE_RULE: &str = "ca-resolve.2026-10-04.2";
+/// `2026-10-11.3`: step 2 — a fact-check holds its event: a row of another
+/// source restating it (a provider's re-issue under a new id) is set aside,
+/// never a second factor and never a conflict that drops the fact-checked one.
+pub const RESOLVE_RULE: &str = "ca-resolve.2026-10-11.3";
+
+/// The source id of a fact-checked statement (`commit_fact_check_actions`:
+/// a filing or exchange notice behind every row).
+pub const FACT_CHECK_SOURCE: &str = "fact_check";
 
 /// Resolution parameters — priors fixed by [`RESOLVE_RULE`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -206,6 +228,10 @@ pub struct ResolvedAction {
     /// Fields the sources disagree on that the factor does not use (a record
     /// date when an ex-date is stated) — reported, not blocking.
     pub immaterial: Vec<String>,
+    /// Rows of other sources a fact-check of this action set aside (step 2),
+    /// `(action_row_id, revision)`, sorted — empty for every other action.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub held: Vec<(String, u32)>,
 }
 
 impl ResolvedAction {
@@ -279,6 +305,67 @@ fn join_us_share_distributions(mut clusters: Vec<Vec<&RawAction>>) -> Vec<Vec<&R
     clusters
 }
 
+/// Step 2, second half: what one fact-check row holds (module doc).
+struct Hold<'a> {
+    fact_check: &'a RawAction,
+    /// The row it corrected (`supersedes`), when that row is in the ledger.
+    corrected: Option<&'a RawAction>,
+}
+
+impl Hold<'_> {
+    /// Whether `row` restates the held event.
+    fn holds(&self, row: &RawAction, window: i32) -> bool {
+        let checked = self.fact_check;
+        if row.source_id == FACT_CHECK_SOURCE || row.instrument_id != checked.instrument_id {
+            return false;
+        }
+        let dates = |r: &RawAction| [r.ex_date, r.record_date];
+        let mut anchors: Vec<i32> = dates(checked).into_iter().flatten().collect();
+        if let Some(corrected) = self.corrected {
+            anchors.extend(dates(corrected).into_iter().flatten());
+        }
+        let near = dates(row)
+            .into_iter()
+            .flatten()
+            .any(|day| anchors.iter().any(|anchor| (day - anchor).abs() <= window));
+        if !near {
+            return false;
+        }
+        let same_cash = |held: &RawAction| match (&row.cash, &held.cash) {
+            (Some(a), Some(b)) => a == b,
+            (None, None) => true,
+            _ => false,
+        };
+        // (a) The fact-check's own family: its authority, whatever the terms —
+        // a cash distribution only with the same amount.
+        let own = family(row.kind) == family(checked.kind)
+            && (row.kind != CorporateActionKind::Dividend || same_cash(checked));
+        // (b) The corrected row's family, restating its terms.
+        let restated = self.corrected.is_some_and(|corrected| {
+            family(row.kind) == family(corrected.kind)
+                && row.ratio == corrected.ratio
+                && same_cash(corrected)
+        });
+        own || restated
+    }
+}
+
+/// The holds of the visible, not superseded fact-check rows of `live`;
+/// `rows` = the whole ledger (a corrected row's terms are a fact whatever
+/// the instant).
+fn fact_check_holds<'a>(live: &[&'a RawAction], rows: &'a [RawAction]) -> Vec<Hold<'a>> {
+    live.iter()
+        .filter(|row| row.source_id == FACT_CHECK_SOURCE)
+        .map(|fact_check| Hold {
+            fact_check,
+            corrected: fact_check
+                .supersedes
+                .as_deref()
+                .and_then(|id| rows.iter().find(|row| row.action_row_id == id)),
+        })
+        .collect()
+}
+
 fn currency_of(market: MarketId) -> &'static str {
     match market {
         MarketId::Kr => "KRW",
@@ -327,9 +414,22 @@ pub fn resolve_actions(
         .iter()
         .filter_map(|row| row.supersedes.as_deref())
         .collect();
+    let live: Vec<&RawAction> = visible
+        .into_iter()
+        .filter(|row| !superseded.contains(row.action_row_id.as_str()))
+        .collect();
+    let holds = fact_check_holds(&live, rows);
+    // Fact-check row id → the rows it set aside.
+    let mut held: BTreeMap<&str, Vec<(String, u32)>> = BTreeMap::new();
     let mut buckets: BTreeMap<(&str, &'static str), Vec<&RawAction>> = BTreeMap::new();
-    for row in visible {
-        if superseded.contains(row.action_row_id.as_str()) {
+    for row in live {
+        if let Some(hold) = holds
+            .iter()
+            .find(|hold| hold.holds(row, config.match_window_days))
+        {
+            held.entry(hold.fact_check.action_row_id.as_str())
+                .or_default()
+                .push((row.action_row_id.clone(), row.revision));
             continue;
         }
         buckets
@@ -344,7 +444,14 @@ pub fn resolve_actions(
     }
     let mut out = Vec::new();
     for cluster in join_us_share_distributions(all) {
-        out.push(merge(&cluster, sessions, cum_close, config)?);
+        let mut action = merge(&cluster, sessions, cum_close, config)?;
+        for member in &cluster {
+            if let Some(rows) = held.remove(member.action_row_id.as_str()) {
+                action.held.extend(rows);
+            }
+        }
+        action.held.sort();
+        out.push(action);
     }
     out.sort_by(|a, b| {
         (a.instrument_id.as_str(), a.anchor(), a.kind.code()).cmp(&(
@@ -717,6 +824,7 @@ fn merge(
         rows: contributing,
         cum_close: cum,
         immaterial,
+        held: Vec::new(),
     })
 }
 

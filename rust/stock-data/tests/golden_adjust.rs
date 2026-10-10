@@ -8,8 +8,9 @@
 
 use stock_data::adjust::{
     AdjustedSeries, AsOf, BarBasis, Cash, CumClose, CutReason, FactorStatus, FlagReason, Knowable,
-    PricePolicy, Ratio, RawAction, ReplayMode, ResolveConfig, SeriesBar, adjust_series,
-    assign_basis, assign_basis_received, explain_breaks, previous_session, resolve_actions,
+    PricePolicy, Ratio, RawAction, ReplayMode, ResolveConfig, ResolvedAction, SeriesBar,
+    adjust_series, assign_basis, assign_basis_received, explain_breaks, previous_session,
+    resolve_actions,
 };
 use stock_data::bar::Bar;
 use stock_data::edge::events::CensorReason;
@@ -1730,4 +1731,118 @@ fn stated_terms_past_the_exact_range_are_a_status_not_an_error() {
     assert_eq!(v.actions[0].status.code(), "OUT_OF_RANGE");
     assert!(v.actions[0].status.breaks_basis());
     assert_eq!(v.actions[0].price_factor, None);
+}
+
+/// DD 2025-11-03 (fact-check 2026-10-10, OCC #57534): Massive typed the
+/// Qnity distribution `SPLIT 239/100`; the fact-check is revision 1 of that
+/// row, a `SPINOFF` with the retained value 3469/8319. Massive re-issuing the
+/// same `SPLIT 239/100` under a new id is outside the `supersedes` chain: read
+/// as before it would be a second action (another family) and stack ×100/239
+/// on top of the spin-off. The fact-check holds it (step 2): one factor, the
+/// re-issue listed on the action. A share distribution of another family in
+/// the window is another event and stays. A re-issue in the fact-check's own
+/// family with other terms is held too (CTVA: no conflict that would drop the
+/// fact-checked factor).
+#[test]
+fn a_fact_check_holds_its_event_against_a_provider_reissue() {
+    let mut split = Row::new(
+        "massive_ca:split:P:e0:SPLIT",
+        "massive_ca",
+        CorporateActionKind::Split,
+    );
+    split.ex = Some("2025-11-03");
+    split.ratio = Some((239, 100));
+    let split = split.build();
+    let mut spin = Row::new(
+        "massive_ca:split:P:e0:SPINOFF",
+        "fact_check",
+        CorporateActionKind::Spinoff,
+    );
+    spin.ex = Some("2025-11-03");
+    spin.ratio = Some((3469, 8319));
+    let mut spin = spin.build();
+    spin.action_row_id = "massive_ca:split:P:e0:SPINOFF:r1".to_string();
+    spin.revision = 1;
+    spin.supersedes = Some(split.action_row_id.clone());
+    let mut reissue = Row::new(
+        "massive_ca:split:P:e1:SPLIT",
+        "massive_ca",
+        CorporateActionKind::Split,
+    );
+    reissue.ex = Some("2025-11-03");
+    reissue.ratio = Some((239, 100));
+    let reissue = reissue.build();
+    let mut bonus = Row::new(
+        "massive_ca:split:B:e0",
+        "massive_ca",
+        CorporateActionKind::BonusIssue,
+    );
+    bonus.ex = Some("2025-11-14");
+    bonus.ratio = Some((11, 10));
+    let bonus = bonus.build();
+    let mut other_terms = Row::new(
+        "massive_ca:spinoff:Q:e0",
+        "massive_ca",
+        CorporateActionKind::Spinoff,
+    );
+    other_terms.ex = Some("2025-11-03");
+    other_terms.ratio = Some((1, 2));
+    let other_terms = other_terms.build();
+
+    let resolve = |rows: &[RawAction]| {
+        resolve_actions(
+            rows,
+            &as_of("2026-10-11"),
+            &[],
+            &|_, _| None,
+            &ResolveConfig::default(),
+        )
+        .expect("resolve")
+    };
+    let factors =
+        |actions: &[ResolvedAction]| -> Vec<(CorporateActionKind, Option<Ratio>, &'static str)> {
+            actions
+                .iter()
+                .map(|a| (a.kind, a.price_factor, a.status.code()))
+                .collect()
+        };
+
+    // The corrected row alone: the spin-off, nothing held.
+    let alone = resolve(&[split.clone(), spin.clone()]);
+    assert_eq!(
+        factors(&alone),
+        vec![(
+            CorporateActionKind::Spinoff,
+            Some(ratio(3469, 8319)),
+            "SINGLE_SOURCE"
+        )]
+    );
+    assert!(alone[0].held.is_empty());
+
+    // The re-issue (and a re-issue in the spin-off's family with other terms):
+    // held, listed; the bonus issue of another family stays its own action.
+    let all = resolve(&[split, spin, reissue, bonus, other_terms]);
+    assert_eq!(
+        factors(&all),
+        vec![
+            (
+                CorporateActionKind::Spinoff,
+                Some(ratio(3469, 8319)),
+                "SINGLE_SOURCE"
+            ),
+            (
+                CorporateActionKind::BonusIssue,
+                Some(ratio(10, 11)),
+                "SINGLE_SOURCE"
+            ),
+        ]
+    );
+    assert_eq!(
+        all[0].held,
+        vec![
+            ("massive_ca:spinoff:Q:e0:r0".to_string(), 0),
+            ("massive_ca:split:P:e1:SPLIT:r0".to_string(), 0),
+        ]
+    );
+    assert!(all[1].held.is_empty());
 }

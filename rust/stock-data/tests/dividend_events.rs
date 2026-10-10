@@ -307,3 +307,80 @@ fn us_events_key_on_the_stated_ex_date() {
         Some("the per-share amount is not stated yet")
     );
 }
+
+/// VISN 2026-08 (fact-check 2026-10-10): Massive stated the $5 special
+/// dividend with its record date as the ex-date (08-17); the fact-check is
+/// revision 1 of that row, ex-date 08-28. Read apart, the corrected row and its
+/// correction were two dividends. Massive re-issuing the same $5 under a new id
+/// is held by the fact-check; a dividend of another amount in the window is
+/// another dividend.
+#[test]
+fn a_fact_check_correction_is_one_dividend_and_holds_a_reissue() {
+    let open = |_: NaiveDate| None;
+    let visn = |r: Row| {
+        Row {
+            instrument: "US-000005791",
+            ..r
+        }
+        .build()
+    };
+    let massive = visn(Row {
+        ex: Some("2026-08-17"),
+        cash: Some((5, 0, "USD")),
+        ..row("massive:E4e6", "massive_ca")
+    });
+    let mut checked = visn(Row {
+        ex: Some("2026-08-28"),
+        record: Some("2026-08-17"),
+        cash: Some((500, 2, "USD")),
+        ..row("massive:E4e6", "fact_check")
+    });
+    checked.action_row_id = "massive:E4e6:DIVIDEND:r1".to_string();
+    checked.revision = 1;
+    checked.supersedes = Some(massive.action_row_id.clone());
+    let reissue = visn(Row {
+        ex: Some("2026-08-17"),
+        cash: Some((5, 0, "USD")),
+        ..row("massive:E4e6:e1", "massive_ca")
+    });
+    let regular = visn(Row {
+        ex: Some("2026-08-20"),
+        cash: Some((10, 2, "USD")),
+        ..row("massive:Ereg", "massive_ca")
+    });
+    let events = |read: &stock_data::adjust::DividendRead| -> Vec<(Option<i32>, Vec<String>)> {
+        read.events
+            .iter()
+            .map(|e| (e.ex_date, e.sources.clone()))
+            .collect()
+    };
+    let expected = vec![
+        (Some(d("2026-08-20")), vec!["massive_ca".to_string()]),
+        (Some(d("2026-08-28")), vec!["fact_check".to_string()]),
+    ];
+
+    let read = dividend_events(
+        &[massive.clone(), checked.clone(), regular.clone()],
+        MarketId::Us,
+        &now("2026-10-11"),
+        &open,
+    );
+    assert_eq!(events(&read), expected);
+    assert_eq!(read.superseded, 1, "the corrected row");
+    assert!(read.held_by_fact_check.is_empty());
+
+    let read = dividend_events(
+        &[massive, checked, reissue, regular],
+        MarketId::Us,
+        &now("2026-10-11"),
+        &open,
+    );
+    assert_eq!(events(&read), expected);
+    assert_eq!(
+        read.held_by_fact_check,
+        vec![(
+            "massive:E4e6:e1:DIVIDEND:r0".to_string(),
+            "massive:E4e6:DIVIDEND:r1".to_string()
+        )]
+    );
+}

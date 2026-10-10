@@ -15,7 +15,7 @@
         "blank_reason": "배당락을 조회할 보유 종목이 없음",
         "ex_today": [],
         "rows": [],
-        "rule": "dividend-events.2026-10-07.1",
+        "rule": "dividend-events.2026-10-11.2",
         "source": "lake corporate_actions DIVIDEND",
         "status": "EMPTY",
         "symbols_without_ledger_rows": [],

@@ -938,6 +938,11 @@ fn factor_revision(series: &AdjustedSeries, ledger: &[ResolvedAction]) -> String
                 action.status.code(),
                 action.rows,
             ));
+            // Rows a fact-check set aside: input, though they move no factor
+            // (only an action that holds one carries this line).
+            if !action.held.is_empty() {
+                line(format!("{tag}|held|{:?}", action.held));
+            }
         }
     }
     // Only a view that had to stop a chain carries this line (every other
