@@ -644,9 +644,10 @@ fn compose(
         return structure_lost(CALENDAR_UNKNOWN);
     };
     let held_weeks = held_bars(bars, instrument, Timeframe::W1).unwrap_or_default();
-    let w1 = match lane.weeks_before(held_weeks, &week, calendar) {
-        Ok(w1) => w1,
-        Err(_) => return structure_lost(KERNEL_REFUSED),
+    // Weeks of a view the calendar cannot roll: no zones there either
+    // (`derive.rs`) — nothing to compose yet.
+    let Ok(w1) = lane.weeks_before(held_weeks, &week, calendar) else {
+        return Step::Wait;
     };
     let entry = match trigger_level(view.market, level) {
         Ok(entry) => entry,

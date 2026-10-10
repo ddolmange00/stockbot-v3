@@ -80,10 +80,12 @@ pub struct BasisSeries {
     /// The latest instant a factor that moved a bar became knowable
     /// (`price_basis::knowable_from`); `None` when none moved one.
     pub factors_known_at: Option<i64>,
-    /// The first ex-date after the lane's last bar of an action of the lane
-    /// that changes its basis (a factor, or one the view could not resolve),
-    /// as knowable at the instant — the session from which a price of the
-    /// instrument is no longer on the view's basis. `None` when none is placed.
+    /// The first ex-date (else record date: a KR split or consolidation the
+    /// sources state no ex-date for re-lists after it) after the lane's last
+    /// bar of an action of the lane that changes its basis (a factor, or one
+    /// the view could not resolve), as knowable at the instant — the session
+    /// from which a price of the instrument may no longer be on the view's
+    /// basis. `None` when none is placed.
     pub next_rebase: Option<NaiveDate>,
 }
 
@@ -494,7 +496,7 @@ impl PriceBasisBook {
                         !matches!(action.status, FactorStatus::NotApplicable { .. })
                             && action.price_factor != Some(Ratio::ONE)
                     })
-                    .filter_map(|action| action.ex_date)
+                    .filter_map(|action| action.anchor())
                     .filter(|ex| *ex > last_date)
                     .min()
                     .and_then(stock_analysis::time::date_of);

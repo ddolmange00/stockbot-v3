@@ -101,8 +101,9 @@
 //!   ages out on its route's freshness (`truth.rs`).
 //! * The weeks the zones read beside a view are the view's own — rolled up
 //!   `D1 → W1` as the store rolls its weekly lane (`resample_sessions`), the
-//!   first left out when the bars begin after its first session — beside the
-//!   stored lane, the store's weekly lane.
+//!   first left out when the bars begin after its first session; weeks the
+//!   calendar cannot roll are no zone that day, never a refused view — beside
+//!   the stored lane, the store's weekly lane.
 //! * A window the view moved a bar of carries the view's factor revision in
 //!   its `bar_input_digest` and the factors' receipt in its availability: a
 //!   factor that becomes knowable is new input even when a number does not
@@ -113,7 +114,8 @@
 //!   the levels and a stored last price of that bar are on one basis.
 //! * An `H1` bar re-anchors the day's levels. An hour of a session from an
 //!   ex-date on — the first one past the day of an action that re-bases the
-//!   lane, as knowable at the view (`BasisSeries::next_rebase`) — is not on
+//!   lane (else its record date), as knowable at the view
+//!   (`BasisSeries::next_rebase`) — is not on
 //!   their basis: a cut, no zone is derived from it, and the ex-day's own
 //!   daily bar re-bases the levels at its close. The levels are not carried
 //!   forward by the session's factor: the view back-adjusts onto its last
@@ -1413,36 +1415,39 @@ impl Derivation {
                     .unwrap_or_else(|| super::identity::input_digest("W1", []));
                 zone_inputs =
                     super::identity::input_digest("ZONES.D1.W1", [read_set, weekly_inputs]);
-                Cow::Borrowed(&held[..before])
+                Some(Cow::Borrowed(&held[..before]))
             } else {
-                // The view's own weeks: every input is the daily window's.
+                // The view's own weeks: every input is the daily window's. Weeks
+                // the calendar cannot roll are no zone, never a refused view.
                 zone_inputs = super::identity::input_digest("ZONES.D1.PRICE_BASIS", [read_set]);
-                Cow::Owned(weeks_of_view(lane, &week, calendar)?)
+                weeks_of_view(lane, &week, calendar).ok().map(Cow::Owned)
             };
-            // The view is on the basis of its last bar: its close is the
-            // stored close of a print (`DailyLane`).
-            let close = lane.last().map_or(latest.bar.close(), Bar::close);
-            let key_levels = build_key_levels(
-                &KeyLevelInputs {
-                    d1: lane,
-                    w1: &weeks,
-                    price: close,
-                    atr: Some(atr),
-                    detections: &today,
-                },
-                None,
-            )?;
-            if let Some(fact) = self.zones(
-                instrument,
-                market,
-                (&key_levels, atr),
-                close,
-                (clocks.0, zones_available, clocks.2),
-                zones_quality,
-            )? {
-                publish(state, ZONES, with_bar_inputs(fact, zone_inputs), out)?;
+            if let Some(weeks) = weeks {
+                // The view is on the basis of its last bar: its close is the
+                // stored close of a print (`DailyLane`).
+                let close = lane.last().map_or(latest.bar.close(), Bar::close);
+                let key_levels = build_key_levels(
+                    &KeyLevelInputs {
+                        d1: lane,
+                        w1: &weeks,
+                        price: close,
+                        atr: Some(atr),
+                        detections: &today,
+                    },
+                    None,
+                )?;
+                if let Some(fact) = self.zones(
+                    instrument,
+                    market,
+                    (&key_levels, atr),
+                    close,
+                    (clocks.0, zones_available, clocks.2),
+                    zones_quality,
+                )? {
+                    publish(state, ZONES, with_bar_inputs(fact, zone_inputs), out)?;
+                }
+                levels = Some((atr, key_levels));
             }
-            levels = Some((atr, key_levels));
         }
         provenance.available_at_ns = zones_available;
         provenance.quality = zones_quality;
@@ -1847,17 +1852,28 @@ pub(crate) fn daily_lane<'s>(
 /// rolled up as the bar store rolls its weekly lane (`D1 → W1` on the
 /// calendar's weeks, regular session: `resample_sessions`) — without the
 /// first one when `lane` begins after that week's first session (a cut inside
-/// it, or a lane that starts mid-week): a part of a week is not a week.
+/// it, or a lane that starts mid-week): a part of a week is not a week. Bars
+/// at the lane's start in weeks the calendar cannot place (its first days)
+/// are left out, as the store's weekly lane refuses them; one later is a
+/// refusal.
 fn weeks_of_view(
     lane: &[Bar],
     week: &SessionInterval,
     calendar: &dyn MarketCalendar,
 ) -> Result<Vec<Bar>> {
-    let before = &lane[..lane.partition_point(|bar| bar.ts_ns() < week.start_ns)];
+    let market = calendar.market();
+    let placed = |bar: &Bar| {
+        matches!(
+            session_interval(Timeframe::W1, calendar, local_date(market, bar.ts_ns())),
+            Ok(Some(_))
+        )
+    };
+    let end = lane.partition_point(|bar| bar.ts_ns() < week.start_ns);
+    let start = lane[..end].iter().position(placed).unwrap_or(end);
+    let before = &lane[start..end];
     let Some(first) = before.first() else {
         return Ok(Vec::new());
     };
-    let market = calendar.market();
     let spec = SessionResampleSpec {
         source_tf: Timeframe::D1,
         target_tf: Timeframe::W1,
