@@ -855,6 +855,21 @@ pub trait DecisionInputs {
         at: Pit4,
     ) -> Result<Injected>;
 
+    /// [`DecisionInputs::on_views`] with the price basis the runner's daily
+    /// facts read (`derive.rs`, "The price basis") — the one a producer that
+    /// reads the daily lanes must read them on; one that reads none ignores it.
+    fn on_views_on(
+        &mut self,
+        views: &[TruthView],
+        bars: &BarStore,
+        scan: &ScanRuntime,
+        at: Pit4,
+        basis: &PriceBasisBook,
+    ) -> Result<Injected> {
+        let _ = basis;
+        self.on_views(views, bars, scan, at)
+    }
+
     /// The producer's position; `None` = it keeps none.
     fn checkpoint(&self) -> Option<serde_json::Value> {
         None
@@ -4837,12 +4852,6 @@ impl Runner {
         if let Err(error) = self.grades.references_mut().refresh(&markets, now.unix_ns) {
             report.refuse("instrument_reference", "REFERENCE_NOT_READ", error);
         }
-        // Reads only what moved since the last probe (`PriceBasisBook::
-        // refresh`): the ledger when a `corporate_actions` generation moved,
-        // and the `D1` partitions whose generation the daily ingest moved.
-        if let Err(error) = self.grades.price_basis_mut().refresh(&markets, now.unix_ns) {
-            report.refuse("price_basis", "PRICE_BASIS_NOT_READ", error);
-        }
         if let Err(error) = self.lake_inputs.refresh(&markets, now.unix_ns) {
             report.refuse("lake_inputs", "LAKE_INPUTS_NOT_READ", error);
         }
@@ -4914,6 +4923,17 @@ impl Runner {
                     format!("{name}: {error}"),
                 ),
             }
+        }
+        // Reads only what moved since the last probe (`PriceBasisBook::
+        // refresh`): the ledger when a `corporate_actions` generation moved,
+        // and the `D1` partitions whose generation the daily ingest moved.
+        // After the daily feeds reopened: the bar sources it reads are at
+        // least as new as the bars this tick admits, so a new day of a lane a
+        // row reaches is never of unknown basis — a cut — for want of a read
+        // (`derive.rs`, "The price basis"). Without a lake root it has no
+        // root either and reads nothing.
+        if let Err(error) = self.grades.price_basis_mut().refresh(&markets, now.unix_ns) {
+            report.refuse("price_basis", "PRICE_BASIS_NOT_READ", error);
         }
     }
 
@@ -5149,7 +5169,8 @@ impl Runner {
                 drained.bar_refusals += self.observe_view(view);
                 self.ensure_session_inputs(view, refusals);
                 if let Some(derivation) = self.derivation.as_mut() {
-                    match derivation.on_view(view, &self.bars) {
+                    // The daily facts on the grade's price basis (`derive.rs`).
+                    match derivation.on_view_on(view, &self.bars, self.grades.price_basis()) {
                         Ok(facts) => derived.extend(facts),
                         Err(error) => refusals.push(format!(
                             "derive.on_view: DERIVATION_REFUSED: {} at {}: {error}",
@@ -5251,7 +5272,7 @@ impl Runner {
                 .derivation
                 .as_mut()
                 .expect("derivation checked")
-                .on_view(&view, &self.bars)
+                .on_view_on(&view, &self.bars, self.grades.price_basis())
             {
                 Ok(derived) => facts.extend(derived),
                 Err(error) => refusals.push(format!(
@@ -6045,7 +6066,10 @@ impl Runner {
             Some(pending) => pending.into_kernel()?,
             None => Injected::default(),
         };
-        match self.inputs.on_views(views, &self.bars, &self.scan, at) {
+        match self
+            .inputs
+            .on_views_on(views, &self.bars, &self.scan, at, self.grades.price_basis())
+        {
             Ok(mut fresh) => {
                 self.gate_kr_discoveries(&mut fresh, at, report);
                 self.gate_us_discoveries(&mut fresh, at, report);

@@ -17,8 +17,8 @@
 //!
 //! | capability | keys | derived at |
 //! |---|---|---|
-//! | `FEATURE.atr_14` | value `atr_14` | each completed `D1` bar: `wilder_atr(D1, 14)` over the store's `D1` lane |
-//! | `FEATURE.avg_volume_20` | value `avg_volume_20` | each completed `D1` bar: `avg_volume(D1, 20)` |
+//! | `FEATURE.atr_14` | value `atr_14` | each completed `D1` bar: `wilder_atr(D1, 14)` over the store's `D1` lane on its price basis ("The price basis") |
+//! | `FEATURE.avg_volume_20` | value `avg_volume(D1, 20)` on the same lane | each completed `D1` bar |
 //! | `STRUCTURE.BREAKOUT` | values `breakout_level`, `base_low` (only when the detection has one), `detected_at_ns`; code `breakout_detector`; flag `breakout_detected` | each completed `D1` bar, once the lane holds [`BREAKOUT_WARMUP`] bars |
 //! | `STRUCTURE.ZONES` | values `zone_anchor`, `zone_lo`, `zone_hi`; code `zone_role` | each completed `D1` bar, and again on each completed `H1` bar |
 //! | `SESSION.ACTIVITY` | values `tick_rvol`, `session_turnover`, `turnover_floor`, `session_volume`, `session_start_ns`; codes `rvol_band`, `rvol_baseline_basis`, `turnover_floor_basis` | each admitted `S1` bar of the regular session, and each `M15` boundary of the session |
@@ -71,6 +71,53 @@
 //!   `zone_lo`/`zone_hi`/`zone_role` only when a support zone lies below it, so
 //!   an absent zone reads as missing, never as the previous one. `zone_role`
 //!   is the kernel's own role label, verbatim.
+//!
+//! ## The price basis
+//!
+//! The lake's `D1` lanes hold exchange prints beside migrated
+//! provider-adjusted history, and a split or reverse split is stored as a
+//! cliff (`docs/research/2026-10-10-split-price-anomaly.md` §5-1). The daily
+//! facts — ATR, mean volume, both detectors, the zones and the key levels a
+//! starter's ladder reads ([`Derivation::key_levels`]) — read a lane as the
+//! S04 grade does (`derive_grade.rs`, "The series"), on the runner's
+//! `PriceBasisBook` (`derive_basis.rs`, [`Derivation::on_view_on`]):
+//!
+//! * A lane no ledger row reaches is the stored lane, read exactly as before:
+//!   no view is built, and its own MEA-16 breaks are not cuts here (pinned by
+//!   `tests/fixtures/derive/unreached_lanes.json`, written by the pre-basis
+//!   derivation). So is a lane a row reaches whose view moves no bar and cuts
+//!   nowhere.
+//! * A lane a row reaches is its DAT-13 back-adjusted view as of the view's
+//!   decision instant (`stock_analysis::price_basis::view`, no extra
+//!   decimals): only the factors knowable then — a replay of an earlier
+//!   instant reads that instant's view —, every price on the basis of the
+//!   lane's last bar, volume divided by the same multiplier. Of it only the
+//!   bars after the view's last cut are read (an action without a factor, a
+//!   bar of unknown basis, a factor out of range, a close ratio no session can
+//!   produce; the chart's `overlay_from`, `stock_analysis::compute`'s rule —
+//!   a calendar gap is not a cut, as it never was here). A cut inside a
+//!   fact's window is that fact's warmup not met: nothing is published, as
+//!   before its first window — no value, no new code; the fact last published
+//!   ages out on its route's freshness (`truth.rs`).
+//! * The weeks the zones read beside a view are the view's own — rolled up
+//!   `D1 → W1` as the store rolls its weekly lane (`resample_sessions`), the
+//!   first left out when the bars begin after its first session — beside the
+//!   stored lane, the store's weekly lane.
+//! * A window the view moved a bar of carries the view's factor revision in
+//!   its `bar_input_digest` and the factors' receipt in its availability: a
+//!   factor that becomes knowable is new input even when a number does not
+//!   move. The daily key of a lane a row reaches holds the book's stamp, so
+//!   such a factor re-derives the day at the lane's next view.
+//! * The view's last bar is the stored print itself (a factor moves only the
+//!   bars before its ex-date, and none lies past the last bar): `zone_anchor`,
+//!   the levels and a stored last price of that bar are on one basis.
+//! * An `H1` bar re-anchors the day's levels. An hour of a session from an
+//!   ex-date on — the first one past the day of an action that re-bases the
+//!   lane, as knowable at the view (`BasisSeries::next_rebase`) — is not on
+//!   their basis: a cut, no zone is derived from it, and the ex-day's own
+//!   daily bar re-bases the levels at its close. The levels are not carried
+//!   forward by the session's factor: the view back-adjusts onto its last
+//!   bar and states no forward factor, and an unresolved action has none.
 //!
 //! Quality follows the actual calculation window: Wilder ATR (and structure
 //! that depends on it) retains the whole daily seed/history; mean volume uses
@@ -155,6 +202,7 @@
 //! A call that fails changes nothing: every state change of one view is
 //! committed only after all of it succeeded.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -166,7 +214,9 @@ use stock_data::intraday::{
     RVOL_BANDS_COLD_START, SessionAccumulator, SessionAdmission, rvol_band, rvol_pace,
     session_elapsed_fraction,
 };
-use stock_data::resample::session_interval;
+use stock_data::resample::{
+    SessionInterval, SessionPolicy, SessionResampleSpec, resample_sessions, session_interval,
+};
 use stock_data::structure::breakout::{
     Detection, Detector, MOMENTUM_52W_MIN_BARS, RECTANGLE_MIN_BARS, momentum_52w, rectangle,
 };
@@ -191,6 +241,7 @@ use super::bars::{BarProvenance, BarStore, HeldBar};
 use super::derive_acc::{
     self, BenchmarkGate, GradeRoutes, HiddenGemGrade, TradingDayAxis, TrancheSchedule,
 };
+use super::derive_basis::{BasisSeries, PriceBasisBook};
 use super::{CompositionError, Result, RuntimeComposition, TruthView};
 
 mod intraday_checkpoint;
@@ -487,13 +538,19 @@ impl Instrument {
 /// What one completed daily bar gave: the levels an `H1` bar re-anchors.
 #[derive(Clone, Copy, Debug)]
 struct Daily {
-    /// Dependency versions of the whole daily and weekly lanes, not just their tails.
-    key: (u64, u64),
+    /// Dependency versions of the whole daily and weekly lanes, not just their
+    /// tails, and of the price basis of a lane a ledger row reaches
+    /// (`PriceBasisBook::stamp`; 0 for one no row reaches).
+    key: (u64, u64, u64),
     provenance: BarProvenance,
     /// D1 and prior-W1 identities that produced the cached levels.
     zone_inputs: [u8; 32],
     /// `ATR(14)` and the key levels built with it, when the lane had one.
     levels: Option<(AtrValue, KeyLevels)>,
+    /// The first ex-date past the day of an action that re-bases the lane
+    /// ([`DailyLane::next_rebase`]): an hour of that session or later is not
+    /// on the levels' basis.
+    next_rebase: Option<chrono::NaiveDate>,
 }
 
 /// One instrument's session accumulation. The latest `S1` bar is held apart
@@ -972,7 +1029,22 @@ impl Derivation {
     ///
     /// `bars` must have observed `view` and every view delivered before it,
     /// and none after it (module doc). A refusal changes nothing.
+    ///
+    /// The daily facts read every lane as stored — no ledger
+    /// ([`Derivation::on_view_on`] reads them on a price basis).
     pub fn on_view(&mut self, view: &TruthView, bars: &BarStore) -> Result<Vec<NormalizedFact>> {
+        self.on_view_on(view, bars, &PriceBasisBook::default())
+    }
+
+    /// [`Derivation::on_view`] with the daily facts of a lane a ledger row
+    /// reaches read on its price basis as of the view (module doc, "The price
+    /// basis") — the runner's book, the one its S04 grade reads.
+    pub fn on_view_on(
+        &mut self,
+        view: &TruthView,
+        bars: &BarStore,
+        basis: &PriceBasisBook,
+    ) -> Result<Vec<NormalizedFact>> {
         let mut state = match self.instruments.get(&view.instrument) {
             Some(held) if held.market != view.market => {
                 return Err(contract(format!(
@@ -989,7 +1061,7 @@ impl Derivation {
         // views derive none of this module's facts.
         if derived && !self.benchmark.is_benchmark(&view.instrument) {
             self.prints(&mut state, view, &mut out)?;
-            self.daily(&mut state, view, bars, &mut out)?;
+            self.daily(&mut state, view, bars, basis, &mut out)?;
             self.hour(&mut state, view, &mut out)?;
         }
         let (gate, gate_step) = self.benchmark.on_view(
@@ -1182,12 +1254,14 @@ impl Derivation {
         ))
     }
 
-    /// The store's latest completed daily bar → the daily facts (module doc).
+    /// The store's latest completed daily bar → the daily facts (module doc),
+    /// on the lane's price basis ("The price basis").
     fn daily(
         &self,
         state: &mut Instrument,
         view: &TruthView,
         bars: &BarStore,
+        basis: &PriceBasisBook,
         out: &mut Vec<NormalizedFact>,
     ) -> Result<()> {
         let market = view.market;
@@ -1202,9 +1276,17 @@ impl Derivation {
             return Ok(());
         };
         let mut provenance = latest.provenance;
+        // A factor that becomes knowable re-derives a lane a row reaches; a
+        // lane no row reaches is keyed as it always was.
+        let reached = basis.reaches(market, instrument, latest.bar.ts_ns());
         let key = (
             bars.generation(instrument, Timeframe::D1),
             bars.generation(instrument, Timeframe::W1),
+            if reached {
+                basis.stamp(market, view.decision_at_ns)
+            } else {
+                0
+            },
         );
         if state.daily.is_some_and(|daily| daily.key == key)
             || provenance.ingested_at_ns > view.decision_at_ns
@@ -1212,17 +1294,34 @@ impl Derivation {
             return Ok(());
         }
         let calendar = self.calendar(market)?;
-        let lane = held_bars(bars, instrument, Timeframe::D1)?;
+        let stored = held_bars(bars, instrument, Timeframe::D1)?;
+        let daily = DailyLane::of(
+            stored,
+            reached.then(|| {
+                basis.series(
+                    market,
+                    instrument,
+                    stored,
+                    Some(calendar),
+                    view.decision_at_ns,
+                )
+            }),
+        );
+        let lane: &[Bar] = &daily.bars;
+        let end = stored.len();
         let inputs = bars
-            .input_window(instrument, Timeframe::D1, 0..lane.len())
+            .input_window(instrument, Timeframe::D1, daily.from..end)
             .expect("the daily lane has a latest bar");
         if inputs.ingested_at_ns > view.decision_at_ns {
             return Ok(());
         }
-        let available = inputs.available_at_ns;
-        let read_set = bars
-            .input_digest(instrument, Timeframe::D1, 0..lane.len())
-            .expect("the daily lane has a latest bar");
+        let available = daily.available(stored, daily.from, inputs.available_at_ns);
+        let read_set = daily.digest(
+            stored,
+            daily.from,
+            bars.input_digest(instrument, Timeframe::D1, daily.from..end)
+                .expect("the daily lane has a latest bar"),
+        );
         let mut zone_inputs = read_set;
         let mut zones_available = available;
         let clocks = (provenance.occurred_at_ns, available, view.decision_at_ns);
@@ -1241,28 +1340,28 @@ impl Derivation {
             publish(state, ATR_14, with_bar_inputs(fact, read_set), out)?;
         }
         if let Some(mean) = avg_volume(lane, VOLUME_WINDOW)? {
+            let window = end - VOLUME_WINDOW;
             let inputs = bars
-                .input_window(
-                    instrument,
-                    Timeframe::D1,
-                    lane.len() - VOLUME_WINDOW..lane.len(),
-                )
+                .input_window(instrument, Timeframe::D1, window..end)
                 .expect("a warm volume mean has its input window");
             if let Some(fact) = self.fact(
                 AVG_VOLUME_20,
                 instrument,
                 market,
-                (clocks.0, inputs.available_at_ns, clocks.2),
+                (
+                    clocks.0,
+                    daily.available(stored, window, inputs.available_at_ns),
+                    clocks.2,
+                ),
                 inputs.quality,
                 Datum::default().value(AVG_VOLUME_20_KEY, fixed_from_stat(mean)?),
             ) {
-                let read_set = bars
-                    .input_digest(
-                        instrument,
-                        Timeframe::D1,
-                        lane.len() - VOLUME_WINDOW..lane.len(),
-                    )
-                    .expect("a warm volume mean has its input window");
+                let read_set = daily.digest(
+                    stored,
+                    window,
+                    bars.input_digest(instrument, Timeframe::D1, window..end)
+                        .expect("a warm volume mean has its input window"),
+                );
                 publish(state, AVG_VOLUME_20, with_bar_inputs(fact, read_set), out)?;
             }
         }
@@ -1297,26 +1396,37 @@ impl Derivation {
                 local_date(market, latest.bar.ts_ns()),
             )?
             .ok_or_else(|| contract("a completed daily bar lies in no week"))?;
-            let weeks = held_bars(bars, instrument, Timeframe::W1)?;
-            let before = weeks.partition_point(|bar| bar.ts_ns() < week.start_ns);
-            if let Some(inputs) = bars.input_window(instrument, Timeframe::W1, 0..before) {
-                if inputs.ingested_at_ns > view.decision_at_ns {
-                    // Daily-only facts above are knowable independently. Do
-                    // not cache these levels until their weekly inputs are.
-                    return Ok(());
+            let weeks = if daily.basis.is_none() {
+                let held = held_bars(bars, instrument, Timeframe::W1)?;
+                let before = held.partition_point(|bar| bar.ts_ns() < week.start_ns);
+                if let Some(inputs) = bars.input_window(instrument, Timeframe::W1, 0..before) {
+                    if inputs.ingested_at_ns > view.decision_at_ns {
+                        // Daily-only facts above are knowable independently. Do
+                        // not cache these levels until their weekly inputs are.
+                        return Ok(());
+                    }
+                    zones_available = zones_available.max(inputs.available_at_ns);
+                    zones_quality = worse_of(zones_quality, inputs.quality);
                 }
-                zones_available = zones_available.max(inputs.available_at_ns);
-                zones_quality = worse_of(zones_quality, inputs.quality);
-            }
-            let weekly_inputs = bars
-                .input_digest(instrument, Timeframe::W1, 0..before)
-                .unwrap_or_else(|| super::identity::input_digest("W1", []));
-            zone_inputs = super::identity::input_digest("ZONES.D1.W1", [read_set, weekly_inputs]);
+                let weekly_inputs = bars
+                    .input_digest(instrument, Timeframe::W1, 0..before)
+                    .unwrap_or_else(|| super::identity::input_digest("W1", []));
+                zone_inputs =
+                    super::identity::input_digest("ZONES.D1.W1", [read_set, weekly_inputs]);
+                Cow::Borrowed(&held[..before])
+            } else {
+                // The view's own weeks: every input is the daily window's.
+                zone_inputs = super::identity::input_digest("ZONES.D1.PRICE_BASIS", [read_set]);
+                Cow::Owned(weeks_of_view(lane, &week, calendar)?)
+            };
+            // The view is on the basis of its last bar: its close is the
+            // stored close of a print (`DailyLane`).
+            let close = lane.last().map_or(latest.bar.close(), Bar::close);
             let key_levels = build_key_levels(
                 &KeyLevelInputs {
                     d1: lane,
-                    w1: &weeks[..before],
-                    price: latest.bar.close(),
+                    w1: &weeks,
+                    price: close,
                     atr: Some(atr),
                     detections: &today,
                 },
@@ -1326,7 +1436,7 @@ impl Derivation {
                 instrument,
                 market,
                 (&key_levels, atr),
-                latest.bar.close(),
+                close,
                 (clocks.0, zones_available, clocks.2),
                 zones_quality,
             )? {
@@ -1342,6 +1452,7 @@ impl Derivation {
             provenance,
             zone_inputs,
             levels,
+            next_rebase: daily.next_rebase,
         });
         Ok(())
     }
@@ -1392,11 +1503,21 @@ impl Derivation {
             provenance,
             zone_inputs,
             levels: Some((atr, key_levels)),
+            next_rebase,
             ..
         }) = state.daily
         else {
             return Ok(());
         };
+        // The levels are on the basis of the day's close; an hour of a session
+        // from an ex-date on is not, and no factor carries them forward: a cut
+        // (module doc, "The price basis"). The ex-day's own daily bar re-bases
+        // them at its close.
+        if next_rebase
+            .is_some_and(|ex| local_date(view.market, hour.occurred_at_ns.saturating_sub(1)) >= ex)
+        {
+            return Ok(());
+        }
         // An hour that ended before the day's close is older than the zones
         // the day itself published, so `publish` never takes it: the day's
         // levels are never judged against an earlier hour.
@@ -1587,6 +1708,172 @@ pub(crate) fn held_bars<'s>(
             .bars(instrument, timeframe, held)
             .map_err(|refused| contract(format!("{instrument} {timeframe}: {refused}"))),
     }
+}
+
+/// One instrument's completed daily bars as the daily facts read them (module
+/// doc, "The price basis"): the stored lane, or its view from the first bar
+/// after the view's last cut.
+#[derive(Clone, Debug)]
+pub(crate) struct DailyLane<'s> {
+    /// The bars read, oldest first; they end on the stored lane's last bar.
+    pub(crate) bars: Cow<'s, [Bar]>,
+    /// Index of `bars[0]` in the stored lane.
+    pub(crate) from: usize,
+    /// The view's factor revision and the latest receipt of a factor it
+    /// applied, when `bars` are not the stored bars; `None` = they are.
+    pub(crate) basis: Option<(String, Option<i64>)>,
+    /// The first ex-date after the lane's last bar of an action that
+    /// re-bases it, as knowable at the instant (`BasisSeries::next_rebase`).
+    pub(crate) next_rebase: Option<chrono::NaiveDate>,
+}
+
+impl<'s> DailyLane<'s> {
+    /// `stored` read as stored — a lane no ledger row reaches.
+    pub(crate) fn stored(stored: &'s [Bar]) -> DailyLane<'s> {
+        DailyLane {
+            bars: Cow::Borrowed(stored),
+            from: 0,
+            basis: None,
+            next_rebase: None,
+        }
+    }
+
+    /// `stored` on its price basis `series` (`PriceBasisBook::series` of the
+    /// same bars; `None` = no row reaches it): the bars after the view's last
+    /// cut. A view that moved no bar and cut nowhere is the stored lane, read
+    /// as it always was.
+    pub(crate) fn of(stored: &'s [Bar], series: Option<BasisSeries>) -> DailyLane<'s> {
+        let Some(series) = series else {
+            return DailyLane::stored(stored);
+        };
+        let next_rebase = series.next_rebase;
+        // The kernel gives one bar per stored bar; a view that does not is
+        // read as cut before the last bar, never as continuous.
+        let from = if series.bars.len() == stored.len() {
+            series.after_last_cut.min(stored.len().saturating_sub(1))
+        } else {
+            stored.len().saturating_sub(1)
+        };
+        if from == 0 && series.bars == stored {
+            return DailyLane {
+                next_rebase,
+                ..DailyLane::stored(stored)
+            };
+        }
+        let mut bars = series.bars;
+        if bars.len() != stored.len() {
+            bars = stored.to_vec();
+        }
+        bars.drain(..from);
+        DailyLane {
+            bars: Cow::Owned(bars),
+            from,
+            basis: Some((series.factor_revision, series.factors_known_at)),
+            next_rebase,
+        }
+    }
+
+    /// Whether the view moved a bar of the stored lane from `start` on.
+    fn moved(&self, stored: &[Bar], start: usize) -> bool {
+        self.basis.is_some()
+            && start >= self.from
+            && self.bars[start - self.from..] != stored[start..]
+    }
+
+    /// The availability of the window from `start` (the stored bars' is
+    /// `bars_available`): also the receipt of the factors when the view moved
+    /// one of its bars.
+    fn available(&self, stored: &[Bar], start: usize, bars_available: i64) -> i64 {
+        match &self.basis {
+            Some((_, Some(known))) if self.moved(stored, start) => bars_available.max(*known),
+            _ => bars_available,
+        }
+    }
+
+    /// The input identity of the window from `start` (the stored bars' is
+    /// `stored_digest`): with the view's factor revision when the view moved
+    /// one of its bars — new factor knowledge is new input even when a
+    /// statistic does not move.
+    fn digest(&self, stored: &[Bar], start: usize, stored_digest: [u8; 32]) -> [u8; 32] {
+        match &self.basis {
+            Some((revision, _)) if self.moved(stored, start) => super::identity::input_digest(
+                "D1.PRICE_BASIS",
+                [stored_digest, super::identity::text_digest(revision)],
+            ),
+            _ => stored_digest,
+        }
+    }
+
+    /// The completed weeks the zones read beside these bars, those that began
+    /// before `week` (the latest bar's): the store's weekly lane `held` for
+    /// the stored lane, else the view's own weeks ([`weeks_of_view`]).
+    pub(crate) fn weeks_before(
+        &self,
+        held: &'s [Bar],
+        week: &SessionInterval,
+        calendar: &dyn MarketCalendar,
+    ) -> Result<Cow<'s, [Bar]>> {
+        match self.basis {
+            None => Ok(Cow::Borrowed(
+                &held[..held.partition_point(|bar| bar.ts_ns() < week.start_ns)],
+            )),
+            Some(_) => weeks_of_view(&self.bars, week, calendar).map(Cow::Owned),
+        }
+    }
+}
+
+/// `lane`'s instrument's completed daily bars on its price basis as of
+/// `now_ns` ([`DailyLane`]) — what the daily facts read, for a reader that
+/// holds no derivation (`discovery.rs`). `None` without a completed bar.
+pub(crate) fn daily_lane<'s>(
+    bars: &'s BarStore,
+    basis: &PriceBasisBook,
+    instrument: &str,
+    market: MarketId,
+    calendar: &dyn MarketCalendar,
+    now_ns: i64,
+) -> Result<Option<DailyLane<'s>>> {
+    let stored = held_bars(bars, instrument, Timeframe::D1)?;
+    let Some(last) = stored.last() else {
+        return Ok(None);
+    };
+    let series = basis
+        .reaches(market, instrument, last.ts_ns())
+        .then(|| basis.series(market, instrument, stored, Some(calendar), now_ns));
+    Ok(Some(DailyLane::of(stored, series)))
+}
+
+/// The completed weeks of a daily view `lane` that began before `week`,
+/// rolled up as the bar store rolls its weekly lane (`D1 → W1` on the
+/// calendar's weeks, regular session: `resample_sessions`) — without the
+/// first one when `lane` begins after that week's first session (a cut inside
+/// it, or a lane that starts mid-week): a part of a week is not a week.
+fn weeks_of_view(
+    lane: &[Bar],
+    week: &SessionInterval,
+    calendar: &dyn MarketCalendar,
+) -> Result<Vec<Bar>> {
+    let before = &lane[..lane.partition_point(|bar| bar.ts_ns() < week.start_ns)];
+    let Some(first) = before.first() else {
+        return Ok(Vec::new());
+    };
+    let market = calendar.market();
+    let spec = SessionResampleSpec {
+        source_tf: Timeframe::D1,
+        target_tf: Timeframe::W1,
+        session_policy: SessionPolicy::RegularOnly,
+    };
+    let rolled = resample_sessions(before, &spec, calendar, week.start_ns)?;
+    let first_day = local_date(market, first.ts_ns());
+    let partial = session_interval(Timeframe::W1, calendar, first_day)?
+        .filter(|held| held.first_day < first_day)
+        .map(|held| held.start_ns);
+    Ok(rolled
+        .bars()
+        .iter()
+        .map(|week| week.bar())
+        .filter(|week| Some(week.ts_ns()) != partial)
+        .collect())
 }
 
 /// The breakout `STRUCTURE.BREAKOUT` publishes at a lane's latest completed

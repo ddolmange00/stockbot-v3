@@ -31,6 +31,19 @@
 //! The last price is the latest completed daily close (the lake has no
 //! intraday bars), as in the scenario route; `gaps[]` says so.
 //!
+//! **Price basis.** The bars here are the lake's completed `D1` rows as stored
+//! (`basis.bars = LAKE_COMPLETED_D1`, `last_price_basis = D1_CLOSE`). The
+//! runner reads a lane a corporate-action row reaches on its DAT-13
+//! back-adjusted view, from the view's last cut (`composition/derive.rs`,
+//! "The price basis"): a runner candidate's coordinates are on that basis. The
+//! view puts every bar on the basis of the lane's last bar and moves only bars
+//! before an ex-date, so its last bar is the stored print itself: `last_close`
+//! and the runner's coordinates are on one basis at the latest bar, and so are
+//! the levels drawn here over the bars after the lane's last action. Across a
+//! split or reverse split inside their windows, the request-time ATR,
+//! breakout, key levels and zones of this module are the stored series' — not
+//! the runner's — until this module reads the same view.
+//!
 //! # Plan models (version-aware)
 //!
 //! The plan is the one the package **the scenario is pinned to** declares,

@@ -68,3 +68,9 @@ pub(super) fn input_digest(domain: &str, inputs: impl IntoIterator<Item = [u8; 3
     hash.update(count.to_be_bytes());
     hash.finalize().into()
 }
+
+/// The identity of a text input (a price view's factor revision), to compose
+/// with [`input_digest`].
+pub(super) fn text_digest(text: &str) -> [u8; 32] {
+    Sha256::digest(text.as_bytes()).into()
+}

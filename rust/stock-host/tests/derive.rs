@@ -31,13 +31,15 @@
 //!   whose run is left for review in `wpc/derive_e2e.jsonl` under the cargo
 //!   target's tmp directory.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use chrono::{Datelike, NaiveDate};
 use serde_json::json;
+use stock_analysis::price_basis::{self, BasisLineage, Ledger};
+use stock_data::adjust::{Knowable, Ratio, RawAction};
 use stock_data::bar::Bar;
 use stock_data::indicators::{avg_volume, wilder_atr};
 use stock_data::intraday::{RVOL_BANDS_COLD_START, rvol_band, rvol_pace, session_elapsed_fraction};
@@ -46,6 +48,7 @@ use stock_data::structure::breakout::{Detector, momentum_52w, rectangle};
 use stock_data::structure::key_levels::{KeyLevelInputs, build_key_levels};
 use stock_data::structure::nearest_support_zone;
 use stock_domain::arrow_schema::Timeframe;
+use stock_domain::canonical::CorporateActionKind;
 use stock_domain::exec_mode::ExecutionMode;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::Fixed;
@@ -55,6 +58,7 @@ use stock_host::composition::derive as derived;
 use stock_host::composition::derive::{
     BaselineTerms, DERIVED_CAPABILITIES, Derivation, FloorTerms, SessionInputs, fixed_from_stat,
 };
+use stock_host::composition::derive_basis::PriceBasisBook;
 use stock_host::composition::lake_daily::{DailyHistory, LakeDailyBackfill};
 use stock_host::composition::{
     Admission, BarStore, BootDocument, BootInputs, CalendarInput, IngestClock, KrCalendarInput,
@@ -3137,6 +3141,11 @@ fn cliff_series(n: usize) -> Vec<Row> {
 /// The unreached lanes: the rectangle (with its night correction), the
 /// 52-week breakout and the raw cliff, each through [`BASIS_END`].
 fn unaffected_world() -> World {
+    World::new(&unaffected_rows())
+}
+
+/// The rows of [`unaffected_world`].
+fn unaffected_rows() -> Vec<BarRow> {
     let mut series = rectangle_base();
     let before = series.len();
     series.extend(after_breakout());
@@ -3150,8 +3159,12 @@ fn unaffected_world() -> World {
     correction.ingested_at_ns = Some(kst(BREAKOUT_DAY, 21, 0) + NS);
     all.push(correction);
     all.extend(rows(MOM, &days_ending(BASIS_END, 260), &momentum_base()));
-    all.extend(rows(CLIFF, &days_ending(BASIS_END, 260), &cliff_series(260)));
-    World::new(&all)
+    all.extend(rows(
+        CLIFF,
+        &days_ending(BASIS_END, 260),
+        &cliff_series(260),
+    ));
+    all
 }
 
 /// Every fact one derivation publishes over the unreached lanes: each
@@ -3196,7 +3209,11 @@ fn unaffected_run(
     for hour in [10, 11] {
         for instrument in lanes {
             let end = kst("2025-10-15", hour, 0);
-            let bar = hour_bar(instrument, end, hour_close(instrument) - 10 * i64::from(hour));
+            let bar = hour_bar(
+                instrument,
+                end,
+                hour_close(instrument) - 10 * i64::from(hour),
+            );
             out.extend(derive(
                 &mut derivation,
                 &view(MarketId::Kr, instrument, end + 2 * NS, vec![bar]),
@@ -3248,12 +3265,484 @@ fn unreached_lanes_derive_as_before_the_price_basis() {
         "a live breakout is in the golden"
     );
     assert!(
-        facts.iter().any(|fact| fact.route == "kr-zones"
-            && fact.values.contains_key(derived::ZONE_LO)),
+        facts
+            .iter()
+            .any(|fact| fact.route == "kr-zones" && fact.values.contains_key(derived::ZONE_LO)),
         "a zone is in the golden"
     );
     golden(
         "unreached_lanes",
         &serde_json::to_value(&facts).expect("facts serialize"),
     );
+}
+
+/// A row of `id` of `kind`: ex on `ex`, `num:den` shares after to before,
+/// public and received at `known_ns`.
+fn action_row(
+    id: &str,
+    kind: CorporateActionKind,
+    (num, den): (i64, i64),
+    ex: NaiveDate,
+    known_ns: i64,
+) -> RawAction {
+    RawAction {
+        action_row_id: format!("fixture:{id}:{ex}:r0"),
+        action_id: format!("fixture:{id}:{ex}"),
+        instrument_id: id.into(),
+        kind,
+        ex_date: Some(price_basis::bar_date(MarketId::Kr, at(ex, 9, 0, KST))),
+        record_date: None,
+        ratio: Some(Ratio::new(i128::from(num), i128::from(den)).expect("ratio")),
+        cash: None,
+        knowable: Knowable::At(known_ns),
+        ingested_at_ns: known_ns,
+        source_id: "kis_ksd".into(),
+        source_revision: "kis_ksd:fixture".into(),
+        revision: 0,
+        supersedes: None,
+        quality: Quality::Healthy,
+    }
+}
+
+/// A KR book of `actions` (ticker, row): each ticker mapped to its row's id,
+/// every bar of `lanes` a raw print (`krx_openapi`).
+fn basis_book(actions: Vec<(&str, RawAction)>, lanes: &[BarRow]) -> PriceBasisBook {
+    let windows = actions
+        .iter()
+        .map(|(ticker, row)| ((*ticker).to_string(), row.instrument_id.clone(), 0, None))
+        .collect();
+    let ledger = Ledger::from_parts(actions.into_iter().map(|(_, row)| row).collect(), windows);
+    let mut sources: HashMap<String, BTreeMap<i32, String>> = HashMap::new();
+    for row in lanes {
+        sources
+            .entry(row.instrument_id.clone())
+            .or_default()
+            .insert(
+                price_basis::bar_date(MarketId::Kr, row.ts_ns),
+                "krx_openapi".to_string(),
+            );
+    }
+    PriceBasisBook::from_parts(MarketId::Kr, ledger, BasisLineage::of([]), sources)
+}
+
+/// A ledger over the unreached lanes' market: a row of another ticker that
+/// becomes knowable mid-run, and a 2:1 split of `MOM` ex on `mom_ex`, after
+/// its last bar — a view that moves no bar and cuts nowhere.
+fn unaffected_book(mom_ex: &str) -> PriceBasisBook {
+    basis_book(
+        vec![
+            (
+                "KRX:000099",
+                action_row(
+                    "KR-000000099",
+                    CorporateActionKind::Split,
+                    (2, 1),
+                    date("2025-10-01"),
+                    kst("2025-10-10", 18, 0),
+                ),
+            ),
+            (
+                MOM,
+                action_row(
+                    "KR-000000020",
+                    CorporateActionKind::Split,
+                    (2, 1),
+                    date(mom_ex),
+                    kst("2025-10-02", 18, 0),
+                ),
+            ),
+        ],
+        &unaffected_rows(),
+    )
+}
+
+/// (d) A lane no ledger row reaches derives what it derived before the price
+/// basis on a book whose ledger has rows (one becoming knowable mid-run), and
+/// so does a lane a row reaches whose view moves no bar and cuts nowhere (a
+/// split ex after its last bar): the pre-basis golden, unchanged.
+#[test]
+fn unreached_and_unmoved_lanes_derive_the_golden_on_a_ledger() {
+    let book = unaffected_book("2025-10-16");
+    let facts = unaffected_run(&mut |derivation, view, bars| {
+        derivation.on_view_on(view, bars, &book).expect("derived")
+    });
+    golden(
+        "unreached_lanes",
+        &serde_json::to_value(&facts).expect("facts serialize"),
+    );
+}
+
+/// An hour of the ex-date's session is not on the day's levels: a cut — no
+/// zone is derived from that session's hours for the lane the action
+/// re-bases; every other fact, and every other lane, is the golden's.
+#[test]
+fn an_hour_from_an_ex_date_on_is_not_judged_against_the_days_levels() {
+    let book = unaffected_book("2025-10-15");
+    let facts = unaffected_run(&mut |derivation, view, bars| {
+        derivation.on_view_on(view, bars, &book).expect("derived")
+    });
+    let plain = unaffected_run(&mut |derivation, view, bars| {
+        derivation.on_view(view, bars).expect("derived")
+    });
+    let ex_session = kst("2025-10-15", 0, 0);
+    let expected: Vec<&NormalizedFact> = plain
+        .iter()
+        .filter(|fact| {
+            !(fact.instrument == MOM
+                && fact.route == "kr-zones"
+                && fact.occurred_at_ns > ex_session)
+        })
+        .collect();
+    assert_eq!(
+        plain.len() - expected.len(),
+        2,
+        "MOM's two hours of the ex session"
+    );
+    assert_eq!(facts.iter().collect::<Vec<_>>(), expected);
+}
+
+/// The lane a raw board stores across an action of `num:den` shares (after
+/// to before) at `ex`, from `twin` — the series in the post-action unit: the
+/// rows before `ex` print `num/den` times its prices, `den/num` times its
+/// volume.
+fn raw_across(twin: &[Row], ex: usize, (num, den): (i64, i64)) -> Vec<Row> {
+    let price = |p: i64| {
+        assert_eq!(p * num % den, 0, "an exact pre-action price");
+        p * num / den
+    };
+    twin.iter()
+        .enumerate()
+        .map(|(i, &[open, high, low, close, volume])| {
+            if i >= ex {
+                return [open, high, low, close, volume];
+            }
+            assert_eq!(volume * den % num, 0, "an exact pre-action volume");
+            [
+                price(open),
+                price(high),
+                price(low),
+                price(close),
+                volume * den / num,
+            ]
+        })
+        .collect()
+}
+
+/// The last `n` open days to [`BASIS_END`], `n` the least at or above
+/// `at_least` whose first day is its week's first session — a lane of whole
+/// weeks, which the store's weekly lane and a view's weeks both read whole.
+fn whole_weeks(at_least: usize) -> Vec<NaiveDate> {
+    (at_least..at_least + 7)
+        .map(|n| days_ending(BASIS_END, n))
+        .find(|days| {
+            let first = days[0];
+            let monday =
+                first - chrono::Days::new(u64::from(first.weekday().num_days_from_monday()));
+            open_days().range(monday..first).next().is_none()
+        })
+        .expect("a whole first week")
+}
+
+/// The split lane and its twin, the series that never split (the split
+/// lane's post-action unit throughout).
+const SPLIT: &str = "KRX:000090";
+const TWIN: &str = "KRX:000091";
+
+struct Split {
+    world: World,
+    days: Vec<NaiveDate>,
+    raw: Vec<Row>,
+    twin: Vec<Row>,
+    rows: Vec<BarRow>,
+    /// The ex-date's index.
+    ex: usize,
+}
+
+/// `twin` (padded at its start with its first row to whole weeks) and the
+/// raw lane across an action of `ratio` ex `from_end` sessions before the
+/// end, in one lake.
+fn split_world(twin: Vec<Row>, from_end: usize, ratio: (i64, i64)) -> Split {
+    let days = whole_weeks(twin.len());
+    let mut padded = vec![twin[0]; days.len() - twin.len()];
+    padded.extend(twin);
+    let ex = days.len() - from_end;
+    let raw = raw_across(&padded, ex, ratio);
+    let mut all = rows(SPLIT, &days, &raw);
+    all.extend(rows(TWIN, &days, &padded));
+    Split {
+        world: World::new(&all),
+        days,
+        raw,
+        twin: padded,
+        rows: all,
+        ex,
+    }
+}
+
+impl Split {
+    /// The book that states the action, received at `known_ns`.
+    fn book(&self, kind: CorporateActionKind, ratio: (i64, i64), known_ns: i64) -> PriceBasisBook {
+        basis_book(
+            vec![(
+                SPLIT,
+                action_row("KR-000000090", kind, ratio, self.days[self.ex], known_ns),
+            )],
+            &self.rows,
+        )
+    }
+
+    /// Both lanes' facts at `at_ns` on `book`, the split lane first.
+    fn derive(&self, book: &PriceBasisBook, at_ns: i64) -> Vec<NormalizedFact> {
+        let mut derivation = self.world.derivation(0);
+        [SPLIT, TWIN]
+            .into_iter()
+            .flat_map(|instrument| {
+                derivation
+                    .on_view_on(
+                        &view(MarketId::Kr, instrument, at_ns, vec![]),
+                        &self.world.bars,
+                        book,
+                    )
+                    .expect("derived")
+            })
+            .collect()
+    }
+
+    /// The split lane's facts read as stored (no book).
+    fn stored(&self, at_ns: i64) -> Vec<NormalizedFact> {
+        self.world
+            .derivation(0)
+            .on_view(&view(MarketId::Kr, SPLIT, at_ns, vec![]), &self.world.bars)
+            .expect("derived")
+    }
+}
+
+/// Values, flags and codes of a fact, without its input digest (the split
+/// lane's carries its view's factor revision).
+type FactDatum = (
+    BTreeMap<String, Fixed>,
+    BTreeMap<String, bool>,
+    BTreeMap<String, String>,
+);
+
+/// Every fact of `instrument` among `facts`, by route.
+fn datum(facts: &[NormalizedFact], instrument: &str) -> BTreeMap<String, FactDatum> {
+    facts
+        .iter()
+        .filter(|fact| fact.instrument == instrument)
+        .map(|fact| {
+            let mut codes = fact.codes.clone();
+            codes.remove(derived::BAR_INPUT_DIGEST);
+            (
+                fact.route.clone(),
+                (fact.values.clone(), fact.flags.clone(), codes),
+            )
+        })
+        .collect()
+}
+
+/// The fact on `route` of `instrument` among `facts`.
+fn of<'f>(facts: &'f [NormalizedFact], instrument: &str, route: &str) -> &'f NormalizedFact {
+    let found: Vec<&NormalizedFact> = facts
+        .iter()
+        .filter(|fact| fact.instrument == instrument && fact.route == route)
+        .collect();
+    match found.as_slice() {
+        [fact] => fact,
+        other => panic!("{instrument} {route}: {} facts, one expected", other.len()),
+    }
+}
+
+/// The wave of [`cliff_series`] without its cliff, in half its unit: even
+/// prices on the pre-action side of a 2:1 split.
+fn half_wave(n: usize) -> Vec<Row> {
+    cliff_series(n + 5)
+        .into_iter()
+        .take(n)
+        .map(|[open, high, low, close, volume]| {
+            [open / 2, high / 2, low / 2, close / 2, volume * 2]
+        })
+        .collect()
+}
+
+/// (a) A 2:1 split five sessions before the lane's end — inside the ATR's 14
+/// and the mean volume's 20. Its factor knowable, the daily facts are those
+/// of the series that never split (ATR, mean volume, breakout, zones — the
+/// view's weeks read as the store's weekly lane reads the twin's), available
+/// from the factor's receipt; the stored lane's ATR spans the cliff. Only the
+/// split known, not its factor (the row received after the decision): the
+/// view cuts at the ex-date and no daily fact is derived — each warmup is
+/// unmet after the cut.
+#[test]
+fn a_split_inside_the_atr_window_derives_the_adjusted_series() {
+    let mut split = split_world(half_wave(255), 5, (2, 1));
+    let evening = kst(BASIS_END, 20, 0);
+    split.world.until(evening);
+    let known = kst(BASIS_END, 18, 0);
+    let out = split.derive(
+        &split.book(CorporateActionKind::Split, (2, 1), known),
+        evening,
+    );
+    let twin = datum(&out, TWIN);
+    assert_eq!(datum(&out, SPLIT), twin, "the split lane derives its twin");
+    assert_eq!(
+        twin.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["kr-atr", "kr-avgvol", "kr-breakout", "kr-zones"]
+    );
+    let adjusted = wilder_atr(&bars_of(&split.twin), 14)
+        .expect("kernel")
+        .expect("warm");
+    let atr = of(&out, SPLIT, "kr-atr");
+    assert_eq!(
+        atr.values[derived::ATR_14_KEY],
+        fixed_from_stat(adjusted.stat()).expect("finite")
+    );
+    assert_eq!(
+        atr.available_at_ns, known,
+        "the factor's receipt is an input clock"
+    );
+    let zones = of(&out, SPLIT, "kr-zones");
+    assert!(zones.values.contains_key(derived::ZONE_LO));
+    // The view's last bar is the stored print: the anchor is the stored close.
+    let last = split.raw.last().expect("a last row");
+    assert_eq!(zones.values[derived::ZONE_ANCHOR], fixed(last[3], 0));
+
+    // As stored: the cliff inside the window.
+    let raw = wilder_atr(&bars_of(&split.raw), 14)
+        .expect("kernel")
+        .expect("warm");
+    assert!(raw.stat() > 1.5 * adjusted.stat(), "{raw:?} {adjusted:?}");
+    assert_eq!(
+        one(&split.stored(evening), "kr-atr").values[derived::ATR_14_KEY],
+        fixed_from_stat(raw.stat()).expect("finite")
+    );
+
+    // The row received after the decision: cut at the ex-date, no fact.
+    let late = split.book(CorporateActionKind::Split, (2, 1), evening + HOUR);
+    let lane = split
+        .world
+        .bars
+        .bars(SPLIT, Timeframe::D1, split.days.len())
+        .expect("the lane")
+        .to_vec();
+    let calendar = split.world.truth.calendar_handle(MarketId::Kr);
+    let cut = late.series(MarketId::Kr, SPLIT, &lane, Some(calendar.as_ref()), evening);
+    assert_eq!((cut.after_last_cut, cut.adjusted), (split.ex, false));
+    let early = split.derive(&late, evening);
+    assert!(datum(&early, SPLIT).is_empty(), "{early:?}");
+}
+
+/// (b) The 52-week detector after a 2:1 split 140 sessions back: as stored,
+/// the 52-week high is a pre-split print and nothing can break out; on the
+/// adjusted series the breakout fires at the split-adjusted level — the
+/// twin's.
+#[test]
+fn a_forward_split_months_back_lets_the_52_week_breakout_fire() {
+    let twin: Vec<Row> = momentum_base()
+        .into_iter()
+        .map(|[open, high, low, close, volume]| {
+            [open / 2, high / 2, low / 2, close / 2, volume * 2]
+        })
+        .collect();
+    let mut split = split_world(twin, 140, (2, 1));
+    assert!(
+        momentum_52w(&bars_of(&split.twin))
+            .expect("kernel")
+            .is_some()
+    );
+    assert_eq!(momentum_52w(&bars_of(&split.raw)).expect("kernel"), None);
+    let evening = kst(BASIS_END, 20, 0);
+    split.world.until(evening);
+    let book = split.book(CorporateActionKind::Split, (2, 1), kst("2025-06-02", 18, 0));
+    let out = split.derive(&book, evening);
+    assert_eq!(datum(&out, SPLIT), datum(&out, TWIN));
+    let breakout = of(&out, SPLIT, "kr-breakout");
+    assert!(breakout.flags[derived::BREAKOUT_DETECTED]);
+    assert_eq!(breakout.codes[derived::BREAKOUT_DETECTOR], "MOMENTUM_52W");
+    assert_eq!(breakout.values[derived::BREAKOUT_LEVEL], fixed(5_000, 0));
+    assert!(!one(&split.stored(evening), "kr-breakout").flags[derived::BREAKOUT_DETECTED]);
+}
+
+/// (c) A 1:5 reverse split on the lane's last day, a heavy print: as stored
+/// the close is five times every 52-week high and the lane breaks out; on the
+/// adjusted series the close sits inside its range — no breakout, the twin's.
+#[test]
+fn a_reverse_split_is_no_breakout() {
+    // The post-action unit: a tight wave about 10,000; the last day closes
+    // 10,000 on twelve times the volume.
+    let mut prev = 10_000;
+    let mut twin: Vec<Row> = (0..259_i64)
+        .map(|i| {
+            let step = i % 12;
+            let close = 9_850 + 50 * if step < 6 { step } else { 12 - step };
+            let row = bar_row(prev, close, 50, 200_000);
+            prev = close;
+            row
+        })
+        .collect();
+    twin.push([9_950, 10_025, 9_925, 10_000, 2_400_000]);
+    let mut split = split_world(twin, 1, (1, 5));
+    let evening = kst(BASIS_END, 20, 0);
+    split.world.until(evening);
+    let calendar = split.world.truth.calendar_handle(MarketId::Kr);
+    let held = |instrument: &str| {
+        split
+            .world
+            .bars
+            .bars(instrument, Timeframe::D1, split.days.len())
+            .expect("the lane")
+            .to_vec()
+    };
+    let stored = derived::lane_breakout(&held(SPLIT), calendar.as_ref()).expect("kernel");
+    assert!(stored.live.is_some(), "as stored it breaks out: {stored:?}");
+    let adjusted = derived::lane_breakout(&held(TWIN), calendar.as_ref()).expect("kernel");
+    assert_eq!(adjusted.live, None);
+    let book = split.book(
+        CorporateActionKind::ReverseSplit,
+        (1, 5),
+        kst("2025-10-01", 18, 0),
+    );
+    let out = split.derive(&book, evening);
+    assert_eq!(datum(&out, SPLIT), datum(&out, TWIN));
+    assert!(!of(&out, SPLIT, "kr-breakout").flags[derived::BREAKOUT_DETECTED]);
+    assert!(one(&split.stored(evening), "kr-breakout").flags[derived::BREAKOUT_DETECTED]);
+}
+
+/// (e) Replay: a decision before the split's row was knowable reads the view
+/// of its instant — cut at the ex-date, no daily fact; the next view of the
+/// same bars after the row is knowable derives the adjusted facts (the
+/// book's stamp moved, the day did not); the same views replayed give the
+/// same facts, bit for bit.
+#[test]
+fn a_replay_reads_the_basis_knowable_at_each_instant() {
+    let mut split = split_world(half_wave(255), 5, (2, 1));
+    let evening = kst(BASIS_END, 20, 0);
+    split.world.until(evening);
+    let known = kst(BASIS_END, 21, 0);
+    let book = split.book(CorporateActionKind::Split, (2, 1), known);
+    let views = [
+        view(MarketId::Kr, SPLIT, evening, vec![]),
+        view(MarketId::Kr, TWIN, evening, vec![]),
+        view(MarketId::Kr, SPLIT, known + MINUTE, vec![]),
+    ];
+    let run = || {
+        let mut derivation = split.world.derivation(0);
+        views
+            .iter()
+            .map(|view| {
+                derivation
+                    .on_view_on(view, &split.world.bars, &book)
+                    .expect("derived")
+            })
+            .collect::<Vec<_>>()
+    };
+    let first = run();
+    assert!(first[0].is_empty(), "before the row: {:?}", first[0]);
+    assert_eq!(datum(&first[2], SPLIT), datum(&first[1], TWIN));
+    assert!(
+        first[2]
+            .iter()
+            .all(|fact| fact.ingested_at_ns == known + MINUTE && fact.revision == 0)
+    );
+    assert_eq!(run(), first, "a replay derives the same facts");
 }

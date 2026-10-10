@@ -1,7 +1,9 @@
 //! The price basis the S04 grade reads its daily series on
-//! (`derive_grade.rs`, "The series") — the DAT-13 consumer switch: the
-//! back-adjusted view of each lane as of the decision instant, cut only where
-//! the view still cuts (`stock_analysis::price_basis`, module doc).
+//! (`derive_grade.rs`, "The series") and the runner's daily facts read their
+//! lanes on (`derive.rs`, "The price basis"; the scenario inputs of
+//! `discovery.rs` with them) — the DAT-13 consumer switch: the back-adjusted
+//! view of each lane as of the decision instant, cut only where the view
+//! still cuts (`stock_analysis::price_basis`, module doc).
 //!
 //! The bar store holds the lake's `D1` lanes under raw tickers, with no
 //! `source_id`; a corporate action is a `corporate_actions.v1` row of a
@@ -33,16 +35,17 @@
 //! knowable then.
 //!
 //! The runner (`runner.rs`) holds one over its lake root: read at boot, before
-//! the journal replay re-grades, and again at every daily probe beside the
-//! reference rows (`PRICE_BASIS_NOT_READ` when it cannot be read — the basis
-//! already held stays).
+//! the journal replay re-grades, and again at every daily probe, after the
+//! daily feeds reopened — so the bar sources it holds are at least as new as
+//! the bars the tick admits (`PRICE_BASIS_NOT_READ` when it cannot be read —
+//! the basis already held stays).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use chrono::{Datelike, Duration, NaiveDate};
 use stock_analysis::price_basis::{self, BasisLineage, Ledger, LedgerKey};
-use stock_data::adjust::BarBasis;
+use stock_data::adjust::{BarBasis, FactorStatus, Ratio};
 use stock_data::bar::Bar;
 use stock_data::calendar::{MarketCalendar, local_datetime, market_tz};
 use stock_data::edge::events::CensorReason;
@@ -67,6 +70,21 @@ pub struct BasisSeries {
     pub segments: Vec<Segment>,
     /// A knowable factor moved at least one bar.
     pub adjusted: bool,
+    /// The first bar after the view's last cut (`AdjustedSeries::cuts`), 0
+    /// when it cuts nowhere — a calendar gap is not a cut here (`segments`
+    /// adds those).
+    pub after_last_cut: usize,
+    /// `AdjustedSeries::factor_revision`: the policy, the rules and every
+    /// factor the view used — empty when no view could be built.
+    pub factor_revision: String,
+    /// The latest instant a factor that moved a bar became knowable
+    /// (`price_basis::knowable_from`); `None` when none moved one.
+    pub factors_known_at: Option<i64>,
+    /// The first ex-date after the lane's last bar of an action of the lane
+    /// that changes its basis (a factor, or one the view could not resolve),
+    /// as knowable at the instant — the session from which a price of the
+    /// instrument is no longer on the view's basis. `None` when none is placed.
+    pub next_rebase: Option<NaiveDate>,
 }
 
 impl BasisSeries {
@@ -102,6 +120,10 @@ impl BasisSeries {
             bars: lane.to_vec(),
             segments,
             adjusted: false,
+            after_last_cut: lane.len().saturating_sub(1),
+            factor_revision: String::new(),
+            factors_known_at: None,
+            next_rebase: None,
         }
     }
 }
@@ -409,9 +431,11 @@ impl PriceBasisBook {
             .iter()
             .map(|bar| price_basis::bar_date(market, bar.ts_ns()))
             .collect();
-        let reached = lane
+        let rows = lane
             .last()
-            .is_some_and(|last| basis.ledger.for_ticker(ticker, last.ts_ns()).is_some());
+            .and_then(|last| basis.ledger.for_ticker(ticker, last.ts_ns()))
+            .map(|(_, rows)| rows);
+        let reached = rows.is_some();
         let (bar_basis, sessions): (Option<Vec<BarBasis>>, Vec<i32>) = if reached {
             let known = basis.sources.get(ticker);
             let names: Vec<&str> = dates
@@ -449,13 +473,52 @@ impl PriceBasisBook {
             &sessions,
             &price_basis::as_of(market, now_ns),
         ) {
-            Ok(view) => BasisSeries {
-                bars: view.kernel_bars(),
-                segments: view.segments(DEFAULT_GAP_DAYS),
-                adjusted: !view.applied.is_empty(),
-            },
+            Ok(view) => {
+                // The receipt of every row behind a factor that moved a bar.
+                let factors_known_at = view
+                    .applied
+                    .iter()
+                    .flat_map(|at| &view.actions[*at].rows)
+                    .filter_map(|(id, revision)| {
+                        rows?
+                            .iter()
+                            .find(|row| row.action_row_id == *id && row.revision == *revision)
+                    })
+                    .map(|row| price_basis::knowable_from(row, market))
+                    .max();
+                let last_date = dates.last().copied().unwrap_or(i32::MIN);
+                let next_rebase = view
+                    .actions
+                    .iter()
+                    .filter(|action| {
+                        !matches!(action.status, FactorStatus::NotApplicable { .. })
+                            && action.price_factor != Some(Ratio::ONE)
+                    })
+                    .filter_map(|action| action.ex_date)
+                    .filter(|ex| *ex > last_date)
+                    .min()
+                    .and_then(stock_analysis::time::date_of);
+                BasisSeries {
+                    bars: view.kernel_bars(),
+                    segments: view.segments(DEFAULT_GAP_DAYS),
+                    adjusted: !view.applied.is_empty(),
+                    after_last_cut: view.cuts.last().map_or(0, |cut| cut.index),
+                    factor_revision: view.factor_revision,
+                    factors_known_at,
+                    next_rebase,
+                }
+            }
             Err(_) => BasisSeries::cut_everywhere(lane),
         }
+    }
+
+    /// Whether a ledger row of `market` reaches `ticker`'s lane ending at
+    /// `last_ns` — at any instant, as [`PriceBasisBook::series`] reads it: a
+    /// lane no row reaches is its stored series and needs no view.
+    pub fn reaches(&self, market: MarketId, ticker: &str, last_ns: i64) -> bool {
+        self.markets
+            .get(market.code())
+            .is_some_and(|basis| basis.ledger.for_ticker(ticker, last_ns).is_some())
     }
 }
 

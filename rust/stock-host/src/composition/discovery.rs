@@ -51,7 +51,10 @@
 //!    the key levels of the bar store's completed `D1` bars and of its `W1`
 //!    bars before the latest `D1` bar's own week — the legacy drops that week
 //!    even when it is complete (`key_levels::weekly_swing_levels`), and so do
-//!    the zones the host derives (`derive.rs`) —
+//!    the zones the host derives (`derive.rs`); a lane a corporate-action row
+//!    reaches on the price basis the breakout and the ATR were derived on, as
+//!    of the decision ([`DiscoveryPlanner::plan_on`]; `derive.rs`, "The price
+//!    basis") —
 //!    (`key_levels::build_key_levels` against the latest `D1` close, the
 //!    detection as the detector levels), the entry
 //!    ([`factory::trigger_level`]) and the base-low resolution there
@@ -122,6 +125,8 @@ use stock_strategy::registry::capability::CapabilityId;
 use stock_strategy::registry::policy::DiscoveryRule;
 use stock_stream::facts::NormalizedFact;
 
+use super::derive::daily_lane;
+use super::derive_basis::PriceBasisBook;
 use super::runner::{DecisionInputs, Injected};
 use super::scan::{FamilyFact, ScanRuntime};
 use super::{BarStore, TruthView};
@@ -262,13 +267,27 @@ enum Step {
 }
 
 impl DiscoveryPlanner {
-    /// Plans the decision inputs due at `at` (module doc, "One call").
+    /// Plans the decision inputs due at `at` (module doc, "One call"), every
+    /// daily lane read as stored — no ledger ([`DiscoveryPlanner::plan_on`]).
     pub fn plan(
         &self,
         views: &[TruthView],
         bars: &BarStore,
         scan: &ScanRuntime,
         at: Pit4,
+    ) -> Result<DiscoveryPlan, DiscoveryError> {
+        self.plan_on(views, bars, scan, at, &PriceBasisBook::default())
+    }
+
+    /// [`DiscoveryPlanner::plan`] with the scenarios' daily lanes on `basis`
+    /// — the runner's, the one its daily facts read (module doc, step 2).
+    pub fn plan_on(
+        &self,
+        views: &[TruthView],
+        bars: &BarStore,
+        scan: &ScanRuntime,
+        at: Pit4,
+        basis: &PriceBasisBook,
     ) -> Result<DiscoveryPlan, DiscoveryError> {
         let now = at.decision_at_ns();
         let mut last: BTreeMap<&str, &TruthView> = BTreeMap::new();
@@ -311,7 +330,7 @@ impl DiscoveryPlanner {
             let breakout = read_breakout(view, &mut plan.faults);
             signals(instrument, &breakout, &packages, scan, at, &mut plan)?;
             scenarios(
-                instrument, view, &breakout, &packages, bars, scan, at, &mut plan,
+                instrument, view, &breakout, &packages, bars, basis, scan, at, &mut plan,
             );
             family(
                 instrument, view, &breakout, &packages, bars, scan, at, &mut plan,
@@ -329,7 +348,18 @@ impl DecisionInputs for DiscoveryPlanner {
         scan: &ScanRuntime,
         at: Pit4,
     ) -> crate::service::Result<Injected> {
-        self.plan(views, bars, scan, at)
+        self.on_views_on(views, bars, scan, at, &PriceBasisBook::default())
+    }
+
+    fn on_views_on(
+        &mut self,
+        views: &[TruthView],
+        bars: &BarStore,
+        scan: &ScanRuntime,
+        at: Pit4,
+        basis: &PriceBasisBook,
+    ) -> crate::service::Result<Injected> {
+        self.plan_on(views, bars, scan, at, basis)
             .map(DiscoveryPlan::into_injected)
             .map_err(|error| HostError::Composition(format!("{}: {error}", error.code())))
     }
@@ -508,6 +538,7 @@ fn scenarios(
     breakout: &Breakout<'_>,
     packages: &[Discovering<'_>],
     bars: &BarStore,
+    basis: &PriceBasisBook,
     scan: &ScanRuntime,
     at: Pit4,
     plan: &mut DiscoveryPlan,
@@ -530,7 +561,7 @@ fn scenarios(
             package.ir,
             view,
             breakout,
-            bars,
+            (bars, basis),
             at,
             &mut plan.faults,
         ) {
@@ -552,7 +583,7 @@ fn compose(
     ir: &NormalizedStrategyIr,
     view: &TruthView,
     breakout: &Breakout<'_>,
-    bars: &BarStore,
+    (bars, basis): (&BarStore, &PriceBasisBook),
     at: Pit4,
     faults: &mut Vec<PlanFault>,
 ) -> Step {
@@ -586,15 +617,36 @@ fn compose(
     let Some(last) = bars.latest_completed(instrument, ir.entry.trigger_tf) else {
         return Step::Wait;
     };
-    let Some(d1) = held_bars(bars, instrument, Timeframe::D1) else {
-        return Step::Wait;
+    // The daily lane the breakout and the ATR were derived on: its price
+    // basis as of the decision, from the view's last cut (`derive.rs`, "The
+    // price basis"); the stored lane when no ledger row reaches it.
+    let lane = match daily_lane(
+        bars,
+        basis,
+        instrument,
+        view.market,
+        calendar,
+        at.decision_at_ns(),
+    ) {
+        Ok(Some(lane)) => lane,
+        // No lane, or one the store cannot hand out: nothing to compose yet.
+        Ok(None) | Err(_) => return Step::Wait,
     };
+    let d1: &[Bar] = &lane.bars;
     let Some(latest_d1) = d1.last() else {
         return Step::Wait;
     };
-    let held_weeks = held_bars(bars, instrument, Timeframe::W1).unwrap_or_default();
-    let Some(w1) = weeks_before(held_weeks, latest_d1, calendar, view.market) else {
+    let date = local_datetime(latest_d1.ts_ns(), market_tz(view.market)).date_naive();
+    let Some(week) = session_interval(Timeframe::W1, calendar, date)
+        .ok()
+        .flatten()
+    else {
         return structure_lost(CALENDAR_UNKNOWN);
+    };
+    let held_weeks = held_bars(bars, instrument, Timeframe::W1).unwrap_or_default();
+    let w1 = match lane.weeks_before(held_weeks, &week, calendar) {
+        Ok(w1) => w1,
+        Err(_) => return structure_lost(KERNEL_REFUSED),
     };
     let entry = match trigger_level(view.market, level) {
         Ok(entry) => entry,
@@ -610,7 +662,7 @@ fn compose(
     let key_levels = match build_key_levels(
         &KeyLevelInputs {
             d1,
-            w1,
+            w1: &w1,
             price: latest_d1.close(),
             atr: Some(atr),
             detections: &detections,
