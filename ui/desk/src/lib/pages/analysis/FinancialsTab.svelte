@@ -12,13 +12,14 @@
   import Section from '../auto/Section.svelte';
   import SourceNote from './SourceNote.svelte';
   import FinancialComparison from './FinancialComparison.svelte';
-  import SelectionQuality from './SelectionQuality.svelte';
+  import { analysisPath } from '../../nav';
+  import { router } from '../../router.svelte';
   import ValuationInputs from './ValuationInputs.svelte';
   import { basisLabel, financialReason, fiscalOrder, periodGroupKey, periodGroupLabel } from './financialView';
   import { parsePiotroskiEvidence, piotroskiBasisLabel } from '../../data/piotroskiEvidence';
   import { field, kstShort, moneyText, numberText } from './view';
 
-  let { body, market }: { body: FinancialsBody; market: 'KR' | 'US' } = $props();
+  let { body, market, symbol }: { body: FinancialsBody; market: 'KR' | 'US'; symbol: string } = $props();
 
   type Period = Record<string, unknown>;
   const periods = $derived((Array.isArray(body.periods.value) ? body.periods.value : []).filter((p): p is Period => typeof p === 'object' && p !== null));
@@ -213,7 +214,8 @@
     </Section>
   </div>
 
-  <SelectionQuality block={body.selection_quality} />
+  <!-- 선정 품질 축은 종합 탭에만(정본 1곳 §2 — 2026-10-11 감사: 종합·재무에 같은 구획). 여기서는 이동 한 줄. -->
+  {#if body.selection_quality}<p class="moved">선정 품질 축 — <a href={router.href(analysisPath(market, symbol, 'overview'))}>종합 탭 →</a></p>{/if}
 
   {#if facts.length}
     <Section id="fin-biz" title="사업 사실">
@@ -295,16 +297,17 @@
     opacity: 0.6;
   }
 
+  /* 계열색 = 무채색 둘 + 강조 하나(2026-10-11 — 보라는 선택·브랜드, 초록은 시스템 정상 전용 §10). */
   .rev {
-    background: var(--ink2);
+    background: var(--ink3);
   }
 
   .op {
-    background: var(--accent);
+    background: var(--ink);
   }
 
   .ni {
-    background: var(--ok);
+    background: var(--ma-20);
   }
 
   .pl {
@@ -446,5 +449,14 @@
     color: var(--ink2);
     white-space: pre-line;
     overflow-wrap: anywhere;
+  }
+
+  .moved {
+    font-size: var(--fs-13);
+    color: var(--ink3);
+  }
+
+  .moved a {
+    color: var(--ink2);
   }
 </style>

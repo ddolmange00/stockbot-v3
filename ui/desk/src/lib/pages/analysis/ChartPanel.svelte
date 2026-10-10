@@ -16,7 +16,8 @@
   import type { FetchError } from '../../data/protocol';
   import { kstStamp } from '../../format';
   import { now } from '../../now.svelte';
-  import { chartPrefs, setView, toggleExt } from './chartPrefs.svelte';
+  import StateMark from '../../widgets/state/Mark.svelte';
+  import { chartPrefs, setLegend, setView, toggleExt } from './chartPrefs.svelte';
   import { withLive } from './liveChart';
   import { priceBasisLine } from './chart';
   import TradingViewChart from './TradingViewChart.svelte';
@@ -393,6 +394,7 @@
       <TradingViewChart symbol={data.symbol} listing={live?.listing ?? null} interval={TV_INTERVAL[data.tf] ?? 'D'} {height} />
     {:else if view && view.bars.length}
       <CandleChart
+        bind:legendOpen={() => chartPrefs.legend, (open) => setLegend(open)}
         bars={view.bars}
         sessions={view.sessions}
         times={view.times}
@@ -436,10 +438,11 @@
               </span>
             </div>
           {/each}
-          {#if runnerZone}
+          <!-- 러너 지지 존은 값이 있을 때만 범례에 — 준비 안 됨 사유 문장은 차트 아래 줄로(2026-10-11 D4, 범례가 봉을 가리지 않게). -->
+          {#if runnerZone && runnerZone.status === 'READY'}
             <div class="lr">
               <span class="ln">러너 지지 존</span>
-              <span class="lv">{#if runnerZone.status === 'READY' && runnerZone.has_zone}{priceText(runnerZone.lo)}–{priceText(runnerZone.hi)} · 기준 {runnerZone.as_of_date ?? '—'} 종가 {priceText(runnerZone.anchor)}{:else if runnerZone.status === 'READY'}기준가 {priceText(runnerZone.anchor)} 아래 지지 존 없음{:else}없음 — {runnerZone.blank_reason ?? '사유 미상'}{/if}</span>
+              <span class="lv">{#if runnerZone.has_zone}{priceText(runnerZone.lo)}–{priceText(runnerZone.hi)} · 기준 {runnerZone.as_of_date ?? '—'} 종가 {priceText(runnerZone.anchor)}{:else}기준가 {priceText(runnerZone.anchor)} 아래 지지 존 없음{/if}</span>
             </div>
           {/if}
         {/snippet}
@@ -448,7 +451,8 @@
       <p class="legend">
         {#if show.zones && ov?.zones?.runner}<span class="lg">존 — {ov.zones.runner}</span>{/if}
         {#if planZones.some((z) => z.tone !== 'runner') && ov?.zones?.runner}<span class="lg"><i class="box"></i>계획 자리 상자(같은 존 계산)</span>{/if}
-        {#if marks.length}<span class="lg">▼ 공시 접수일</span>{/if}
+        {#if marks.length}<span class="lg">▼ 공시 접수일(같은 날 여럿이면 숫자)</span>{/if}
+        {#if runnerZone && runnerZone.status !== 'READY'}<span class="lg"><StateMark tone="muted" label="러너 지지 존" reason={runnerZone.blank_reason ?? '사유 미상'} text="러너 지지 존 없음" /></span>{/if}
         {#if pendingBreaks}<span class="lg">● 검증 대기 {pendingBreaks}곳(원장이 설명하지 못하는 큰 하루 변동 — 자르지 않고 이어 그림)</span>{/if}
         {#if checkedBreaks}<span class="lg">● 검증됨 {checkedBreaks}곳(표식을 누르면 근거)</span>{/if}
         {#if hasExtended}<span class="lg"><i class="ext"></i>장외 세션(프리·애프터·주간거래 — 러너 판단 제외)</span>{/if}

@@ -49,6 +49,7 @@
     muted: 'var(--ink3)',
     accent: 'var(--accent)',
     warn: 'var(--warn)',
+    gold: 'var(--ma-20)',
   };
 
   let measured = $state(0);

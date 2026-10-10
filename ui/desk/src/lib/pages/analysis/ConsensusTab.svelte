@@ -13,7 +13,26 @@
   import CompanyMacroReview from './CompanyMacroReview.svelte';
   import { field, kstShort, numberText } from './view';
 
-  let { body, market }: { body: ConsensusBody; market: 'KR' | 'US' } = $props();
+  let { body, market, price = null }: { body: ConsensusBody; market: 'KR' | 'US'; /** 현재가(수집기 값, 없으면 마지막 일봉 종가 — 서버 10진 문자열). */ price?: string | null } = $props();
+
+  /**
+   * 목표가 범위 막대(2026-10-11 승인) — 최저–최고 위에 평균·중앙·현재가를 같은 눈금으로 찍는다. 값은 서버 값 그대로, 눈금 끝은
+   * 최저·최고(현재가가 밖이면 현재가까지 넓힌다). 새 판정 없음.
+   */
+  const range = $derived.by(() => {
+    if (!c) return null;
+    const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+    const lo = num(c.target_price_low);
+    const hi = num(c.target_price_high);
+    if (lo === null || hi === null || hi <= lo) return null;
+    const now = price !== null && Number.isFinite(Number(price)) ? Number(price) : null;
+    const min = Math.min(lo, now ?? lo);
+    const max = Math.max(hi, now ?? hi);
+    const at = (v: number) => ((v - min) / (max - min)) * 100;
+    const avg = num(c.target_price_avg);
+    const med = num(c.target_price_median);
+    return { lo, hi, now, avg, med, x: { lo: at(lo), hi: at(hi), now: now === null ? null : at(now), avg: avg === null ? null : at(avg), med: med === null ? null : at(med) } };
+  });
 
   type Row = Record<string, unknown>;
   const asObj = (v: unknown): Row | null => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Row) : null);
@@ -64,6 +83,23 @@
       {/if}
       {#if hasTargets && c}
         <h3>목표가 <span class="dim">— {c.target_price_sample === 1 ? '유효 목표가 1건' : typeof c.target_price_sample === 'number' ? `평균 채택 표본 ${c.target_price_sample}건` : '평균 채택 표본 수 미확인'}{typeof c.adopted_target_firm_count === 'number' ? ` · 채택 증권사 ${c.adopted_target_firm_count}곳` : ' · 채택 증권사 수 미확인'}{c.target_latest_date ? ` · 최근 ${c.target_latest_date}` : ''}</span></h3>
+        {#if range}
+          {@const r = range}
+          <div class="range" role="img" aria-label="목표가 최저 {numberText(r.lo)} 최고 {numberText(r.hi)}{r.avg !== null ? ` 평균 ${numberText(r.avg)}` : ''}{r.now !== null ? ` 현재가 ${numberText(r.now)}` : ''}">
+            <div class="trk">
+              <span class="band" style:left="{r.x.lo}%" style:width="{r.x.hi - r.x.lo}%"></span>
+              {#if r.x.med !== null}<span class="pin med" style:left="{r.x.med}%" use:tip={`중앙 ${numberText(r.med)}`}></span>{/if}
+              {#if r.x.avg !== null}<span class="pin avg" style:left="{r.x.avg}%" use:tip={`평균 ${numberText(r.avg)}`}></span>{/if}
+              {#if r.x.now !== null}<span class="now" style:left="{r.x.now}%" use:tip={`현재가 ${numberText(r.now)}`}></span>{/if}
+            </div>
+            <div class="lbl tnum">
+              <span style:left="{r.x.lo}%">최저 {numberText(r.lo)}</span>
+              {#if r.x.avg !== null}<span class="mid" style:left="{r.x.avg}%">평균 {numberText(r.avg)}</span>{/if}
+              <span class="end" style:left="{r.x.hi}%">최고 {numberText(r.hi)}</span>
+            </div>
+            {#if r.now !== null}<p class="dim">● 현재가 {numberText(r.now)} · 평균까지 {r.avg !== null ? `${(((r.avg - r.now) / r.now) * 100).toFixed(1)}%` : '—'}</p>{/if}
+          </div>
+        {/if}
         <dl class="read">
           <div><dt>평균</dt><dd class="tnum">{numberText(c.target_price_avg)}</dd></div>
           <div><dt>중앙</dt><dd class="tnum">{numberText(c.target_price_median)}</dd></div>
@@ -225,6 +261,7 @@
 
   .read {
     display: grid;
+    max-width: 640px;
   }
 
   .read div {
@@ -281,5 +318,81 @@
   .nm {
     text-decoration: underline dotted;
     text-underline-offset: 3px;
+  }
+
+  /* 목표가 범위 막대 — 회색 띠 = 최저–최고, 세로 눈금 = 평균(진하게)·중앙(흐리게), 점 = 현재가. */
+  .range {
+    display: grid;
+    gap: 4px;
+    max-width: 640px;
+    margin: 6px 0 10px;
+  }
+
+  .trk {
+    position: relative;
+    height: 18px;
+  }
+
+  .trk::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 8px;
+    height: 2px;
+    background: var(--line);
+  }
+
+  .band {
+    position: absolute;
+    top: 6px;
+    height: 6px;
+    border-radius: 3px;
+    background: var(--s3);
+  }
+
+  .pin {
+    position: absolute;
+    top: 2px;
+    width: 2px;
+    height: 14px;
+    transform: translateX(-1px);
+    background: var(--ink3);
+  }
+
+  .pin.avg {
+    background: var(--ink);
+  }
+
+  .now {
+    position: absolute;
+    top: 4px;
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    transform: translateX(-5px);
+    background: var(--ink);
+    box-shadow: 0 0 0 2px var(--bg);
+  }
+
+  .lbl {
+    position: relative;
+    height: 16px;
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .lbl span {
+    position: absolute;
+    white-space: nowrap;
+  }
+
+  .lbl .mid {
+    transform: translateX(-50%);
+    color: var(--ink2);
+  }
+
+  .lbl .end {
+    transform: translateX(-100%);
   }
 </style>

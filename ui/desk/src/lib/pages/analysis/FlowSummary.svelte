@@ -78,7 +78,7 @@
     const k = investorMillion ? 'value' : 'qty';
     const scale = investorScale ?? 1;
     return [
-      { id: 'f', label: '외국인', points: line(investorRows, `foreign_net_${k}`, scale), tone: 'accent' },
+      { id: 'f', label: '외국인', points: line(investorRows, `foreign_net_${k}`, scale), tone: 'gold' },
       { id: 'i', label: '기관', points: line(investorRows, `institution_net_${k}`, scale), tone: 'ink' },
       { id: 'p', label: '개인', points: line(investorRows, `individual_net_${k}`, scale), tone: 'muted' },
     ];

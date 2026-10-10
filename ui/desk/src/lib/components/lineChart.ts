@@ -13,7 +13,7 @@ export interface LinePoint {
   note?: string | null;
 }
 
-export type LineTone = 'ink' | 'up' | 'down' | 'muted' | 'accent' | 'warn';
+export type LineTone = 'ink' | 'up' | 'down' | 'muted' | 'accent' | 'warn' | 'gold';
 
 export interface LineSeries {
   id: string;

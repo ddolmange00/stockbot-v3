@@ -363,18 +363,17 @@
     {:else}
       {@const s = section.state}
       {@const content = s.env?.data.content ?? null}
-      {#if tab === 'consensus'}{#key `${mkt}:${symbol}`}<ResearchHistory market={mkt} {symbol} />{/key}{/if}
       {#if s.error}<ErrorState error={s.error} pending={s.pending} onretry={() => sectionReq && section.reload(sectionReq)} compact={!!s.env} />{/if}
       {#if s.env && !content}
         <Blank reason={s.env.data.blank_reason} />
       {:else if content?.section === 'financials'}
-        <FinancialsTab body={content.body} market={mkt} />
+        <FinancialsTab body={content.body} market={mkt} {symbol} />
       {:else if content?.section === 'news'}
         <NewsTab body={content.body} market={mkt} {symbol} marks={overviewBody?.disclosure_marks ?? []} chartFrom={chart.state.env?.data.bars?.[0]?.date ?? null} />
       {:else if content?.section === 'flow'}
         <FlowTab body={content.body} market={mkt} />
       {:else if content?.section === 'consensus'}
-        <ConsensusTab body={content.body} market={mkt} />
+        <ConsensusTab body={content.body} market={mkt} price={liveQuote?.price ?? lastBar?.close ?? null} />
       {:else if content?.section === 'relations'}
         <RelationsTab body={content.body} market={mkt} {symbol} />
       {:else if content?.section === 'evidence'}
@@ -382,6 +381,8 @@
       {:else if !s.error}
         <SkLines lines={10} label={TAB_LABEL[tab] ?? null} since={s.since} />
       {/if}
+      <!-- 보존된 연구 원문은 컨센서스 아래로(2026-10-11 — 의견·목표가가 먼저). -->
+      {#if tab === 'consensus'}{#key `${mkt}:${symbol}`}<ResearchHistory market={mkt} {symbol} />{/key}{/if}
       {#if s.env?.data.defects.length}
         <p class="note">화면 가드가 뺀 행 {s.env.data.defects.length}건 — {s.env.data.defects.map((d) => d.reason).join(' · ')}</p>
       {/if}

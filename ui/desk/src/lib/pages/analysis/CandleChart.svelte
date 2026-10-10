@@ -127,6 +127,7 @@
     breakMarks = null,
     resetKey = null,
     legend,
+    legendOpen = $bindable(true),
     volumePane = false,
     onlevel,
     onmark,
@@ -164,6 +165,8 @@
     resetKey?: string | null;
     /** 차트 왼쪽 위 범례(트레이딩뷰식) — 인자 = 십자선이 가리킨 봉(없으면 마지막 봉). 주면 위 판독 줄 대신 차트 안에 그린다. */
     legend?: Snippet<[number | null]>;
+    /** 범례 펼침(부모가 저장소와 묶는다 — 종목분석 차트 = 기본 접힘). */
+    legendOpen?: boolean;
     /** 거래량을 가격 아래 별도 칸으로(작업 차트). 끄면 가격 칸 바닥에 겹친다(미니 차트). */
     volumePane?: boolean;
     onlevel?: (key: string | null) => void;
@@ -187,7 +190,6 @@
   const macdOn = $derived(volumePane && !!show.macd && !!overlays?.macd);
   /** 가격 칸 아래 칸들의 합(거래량 + 켜진 RSI·MACD). */
   const lowerPanes = $derived((volumePane ? VOLUME_PANE : 0) + (rsiOn ? OSC_PANE : 0) + (macdOn ? OSC_PANE : 0));
-  let legendOpen = $state(true);
   let host: HTMLDivElement;
   let box: HTMLDivElement;
   let chart: IChartApi | null = null;

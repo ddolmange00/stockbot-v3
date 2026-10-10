@@ -11,17 +11,20 @@ export interface ChartPrefs {
   ext: boolean;
   /** 미장 차트 칸: 우리 데이터 차트('ours') 또는 TradingView 위젯('tv'). */
   view: 'ours' | 'tv';
+  /** 차트 왼쪽 위 범례를 펼쳐 둘지 — 기본 접힘(마지막 봉 OHLC 한 줄만, 2026-10-11 대표님 승인 D4 — 범례가 봉을 가리던 것). */
+  legend: boolean;
 }
 
-const DEFAULT: ChartPrefs = { ext: true, view: 'ours' };
+const DEFAULT: ChartPrefs = { ext: true, view: 'ours', legend: false };
 
 function isPrefs(value: unknown): value is ChartPrefs {
   if (typeof value !== 'object' || value === null) return false;
   const v = value as Record<string, unknown>;
-  return typeof v.ext === 'boolean' && (v.view === 'ours' || v.view === 'tv');
+  // legend 는 나중에 더한 칸 — 이전 저장값(없음)도 받아 기본값을 채운다.
+  return typeof v.ext === 'boolean' && (v.view === 'ours' || v.view === 'tv') && (v.legend === undefined || typeof v.legend === 'boolean');
 }
 
-export const chartPrefs = $state<ChartPrefs>({ ...(readJson(KEY, isPrefs) ?? DEFAULT) });
+export const chartPrefs = $state<ChartPrefs>({ ...DEFAULT, ...(readJson(KEY, isPrefs) ?? {}) });
 
 function save(): void {
   writeString(KEY, JSON.stringify({ ...chartPrefs }));
@@ -29,6 +32,11 @@ function save(): void {
 
 export function toggleExt(): void {
   chartPrefs.ext = !chartPrefs.ext;
+  save();
+}
+
+export function setLegend(open: boolean): void {
+  chartPrefs.legend = open;
   save();
 }
 
