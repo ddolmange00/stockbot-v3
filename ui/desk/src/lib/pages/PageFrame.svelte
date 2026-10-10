@@ -8,6 +8,7 @@
   import { tick, type Snippet } from 'svelte';
   import { pageDef, type PageId } from '../nav';
   import { router } from '../router.svelte';
+  import { tip } from '../shell/tooltip.svelte';
 
   let {
     page,
@@ -58,32 +59,45 @@
 </script>
 
 <section class="page" data-page={page} data-subtab={tab} aria-labelledby="page-title">
-  <header class="head">
-    <div class="title">
-      <h1 id="page-title" tabindex="-1">{def.label}</h1>
-    </div>
-    {#if lead}{@render lead()}{/if}
-    {#if above}<div class="above">{@render above()}</div>{/if}
-    <nav class="tabs" class:below={!!above} aria-label="{def.label} 서브탭" bind:this={nav}>
-      <ul>
-        {#each def.tabs as t (t.id)}
-          {@const href = tabHref(t.id)}
-          <li>
-            {#if href !== null}
-              <a href={router.href(href)} aria-current={t.id === tab ? 'page' : undefined}>{t.label}{#if t.id === tab}<span class="ul" aria-hidden="true"></span>{/if}</a>
-            {:else}
-              <span class="off" aria-disabled="true">{t.label}</span>
-            {/if}
-          </li>
-        {/each}
-      </ul>
-      <p class="hint" aria-hidden="true"><kbd>[</kbd><kbd>]</kbd> 서브탭</p>
-    </nav>
+  <!-- 한 줄 머리(2026-10-11 대표님 승인 D2): 제목 · 서브탭 · 페이지 머리(브리핑 시장 토글)를 한 줄에. 서브탭 줄이 머리 아래에 있는
+       페이지(종목분석)는 제목 · 종목 머리 · 머리 구획 · 서브탭 순서 그대로. -->
+  <header class="head" class:line={!above}>
+    {#if above}
+      <div class="title">
+        <h1 id="page-title" tabindex="-1">{def.label}</h1>
+      </div>
+      {#if lead}{@render lead()}{/if}
+      <div class="above">{@render above()}</div>
+      {@render tabs()}
+    {:else}
+      <div class="row">
+        <h1 id="page-title" tabindex="-1" use:tip={'[ · ] 키 = 이전 · 다음 서브탭 · 1–7 = 페이지'}>{def.label}</h1>
+        {@render tabs()}
+        {#if lead}<div class="lead">{@render lead()}</div>{/if}
+      </div>
+    {/if}
   </header>
   <div class="body" class:tall={!!above}>
     {@render children()}
   </div>
 </section>
+
+{#snippet tabs()}
+  <nav class="tabs" class:below={!!above} aria-label="{def.label} 서브탭" bind:this={nav}>
+    <ul>
+      {#each def.tabs as t (t.id)}
+        {@const href = tabHref(t.id)}
+        <li>
+          {#if href !== null}
+            <a href={router.href(href)} aria-current={t.id === tab ? 'page' : undefined}>{t.label}{#if t.id === tab}<span class="ul" aria-hidden="true"></span>{/if}</a>
+          {:else}
+            <span class="off" aria-disabled="true">{t.label}</span>
+          {/if}
+        </li>
+      {/each}
+    </ul>
+  </nav>
+{/snippet}
 
 <style>
   .page {
@@ -196,13 +210,28 @@
     cursor: not-allowed;
   }
 
-  .hint {
-    flex: none;
+
+  /* 한 줄 머리(D2) — 아래 가는 선은 줄 전체가 진다(서브탭 밑줄이 그 선 위에 놓인다). 좁으면 서브탭이 다음 줄로. */
+  .row {
     display: flex;
-    align-items: center;
-    gap: 4px;
-    font-size: var(--fs-12);
-    color: var(--ink3);
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 0 var(--sp-24);
+    min-width: 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .row h1 {
+    padding-bottom: 10px;
+  }
+
+  .row .tabs {
+    flex: 1 1 auto;
+    border-bottom: none;
+  }
+
+  .lead {
+    margin-left: auto;
     padding-bottom: 8px;
   }
 
@@ -216,12 +245,19 @@
   }
 
   @media (max-width: 760px) {
-    .hint {
-      display: none;
-    }
-
     h1 {
       font-size: var(--fs-20);
+    }
+
+    /* 폰: 한 줄 머리의 제목은 화면에서 숨긴다(하단 탭 바가 페이지를 말한다) — 포커스·스크린리더용으로는 남긴다(D2). */
+    .row h1 {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
     }
 
     /* 서브탭이 폭을 넘으면 가로로 밀지 않고 다음 줄로(2026-09-28 폰 점검 — 종목분석 9탭의 끝 탭이 화면 밖에서 잘림). */

@@ -45,26 +45,28 @@
     {#if session.kind === 'error'}
       <span class="one">세션 —</span>
     {:else}
-      <Skeleton width="56px" height="10px" />
-      <Skeleton width="48px" height="10px" />
+      <Skeleton width="96px" height="10px" />
     {/if}
   {:else if view.kr === null}
     <span class="one">세션 미상</span>
   {:else}
-    <span class="ln"><span class="k">국장</span>{' '}{view.kr}</span>
-    <span class="ln"><span class="k">미장</span>{' '}{view.us}</span>
+    <!-- 한 줄(2026-10-11 D5) — 두 시장이 같으면 "국장·미장 휴장", 다르면 "국장 정규 · 미장 휴장". -->
+    {#if view.kr === view.us}
+      <span class="ln"><span class="k">국장·미장</span>{' '}{view.kr}</span>
+    {:else}
+      <span class="ln"><span class="k">국장</span>{' '}{view.kr}<span class="k"> · 미장</span>{' '}{view.us}</span>
+    {/if}
   {/if}
 </button>
 
 <style>
+  /* 상자 없는 한 줄(2026-10-11 D5) — 폭 고정이라 값이 와도 옆 칸이 움직이지 않는다. */
   .chip {
     display: inline-grid;
     align-content: center;
-    gap: 2px;
-    width: 84px;
+    width: 150px;
     height: 32px;
     padding: 0 6px;
-    border: 1px solid var(--line);
     border-radius: var(--r-chip);
     overflow: hidden;
     text-align: left;
@@ -76,7 +78,6 @@
   }
 
   .chip.unknown {
-    border-style: dashed;
     color: var(--ink3);
   }
 

@@ -145,7 +145,10 @@
           <Skeleton width="100%" height="12px" />
         {/if}
       {:else if data.mode === null}
-        <span class="m none">모드 —</span>
+        <!-- 모드를 모르면 빈 상자 대신 러너 상태(서버 runner.alive) + 주문 능력 — 2026-10-11 D5. 모드 미상 사유는 툴팁. -->
+        <span class="ring" aria-hidden="true"></span>
+        <span class="m none">러너 {data.runner?.alive === true ? '가동' : data.runner?.alive === false ? '정지' : '모름'}</span>
+        <span class="oc">· {data.order_capability === 'DISABLED' ? '주문 없음' : say('capability', data.order_capability, '주문 능력 미상')}</span>
       {:else}
         <span class="pulse" aria-hidden="true"></span>
         <span class="m">{say('mode', data.mode)}</span>
@@ -369,7 +372,6 @@
     gap: 4px;
   }
 
-  .mode,
   .req {
     display: inline-flex;
     align-items: center;
@@ -388,16 +390,29 @@
     background: var(--s2);
   }
 
-  /* 폭 고정 — 로딩 골격 → 값으로 바뀌어도 옆 칸이 움직이지 않는다. */
+  /* 상태 배지 — 상자 없는 글자(2026-10-11 D5). 폭 고정 — 로딩 골격 → 값으로 바뀌어도 옆 칸이 움직이지 않는다. */
   .mode {
-    width: 196px;
-    overflow: hidden;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 30px;
+    padding: 0 8px;
+    border-radius: var(--r-chip);
+    white-space: nowrap;
+    transition: background var(--dur-hover) var(--ease);
+    min-width: 168px;
+  }
+
+  .ring {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    border: 1.5px solid var(--ink3);
   }
 
   .mode .oc {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    flex: none;
   }
 
   .req {
@@ -411,13 +426,16 @@
     color: var(--ink);
   }
 
+  /* 한글 상태 말은 고정폭이 아니라 본문 서체로. */
   .m.none {
+    font-family: var(--f-sans);
+    letter-spacing: 0;
     font-weight: 500;
     color: var(--ink3);
   }
 
   .oc {
-    font: 500 var(--fs-12) / 1 var(--f-mono);
+    font: 500 var(--fs-12) / 1 var(--f-sans);
     color: var(--ink2);
   }
 
@@ -581,7 +599,7 @@
     }
 
     .mode {
-      width: 88px;
+      min-width: 88px;
       height: 40px;
     }
 
