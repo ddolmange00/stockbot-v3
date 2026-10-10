@@ -1,12 +1,11 @@
 <script lang="ts">
   /**
-   * 종합(기본 탭, §5.4 · 2026-09-27 재구성) — 결론 먼저, 근거는 펼쳐 보기.
-   * 왼쪽: 종목 요약 = 지금 계획(`ui.symbol_plan.v1` — 기다리는 자리·조건·근거·손절·사다리, 서버 문장 그대로, 차트에 계획 선·자리 상자) 다음에
-   * 종합 전망(§19.2 — 패턴 · 시나리오 · 관점 · 꿀종목 한 줄 결론 + AI 요약 + 근거) 다음에 지표 요약(추세 · 가격 위치 ·
-   * 밸류에이션 · 수익성·안정성 · 성장 · 수급 · 레벨 · 일정 — 값마다 생산자 판정) → 차트(겹침 토글)
-   * → 최근 공시(같은 제목 묶음 + 요지) → [근거 펼쳐 보기](지평 점수 · 슬리브 신호 · 사업 개요).
-   * 오른쪽: 호가(실시간 1단계) · 지표 판정(섹터 · 자기 이력 대비) · 선정 품질(재무 구획의 생산자 판정) · 핵심 레벨 · 시나리오(러너 카드,
-   * 없으면 [시나리오 보기] 요청) · 수급 N거래일(국장 — 수급 구획의 일별 행). 2026-10-07 대표님: 다른 탭에 들어가야 보이던 것을 첫 화면에.
+   * 종목분석 머리 + 종합 탭(§5.4 · 2026-10-11 대표님 배치 — 중복 없이 밀도 있게).
+   * 머리(part="head", 서브탭 줄 위에 늘 보임): 종목 요약 = 지금 계획(`ui.symbol_plan.v1` — 서버 문장 그대로, 차트에 계획 선·자리 상자)
+   * 한 줄 전폭 → 차트(겹침 토글) | 바로 오른쪽 호가(실시간) · 그 밑 시나리오(러너 카드, 없으면 [시나리오 보기] 요청).
+   * 종합 탭(part="rest"): 지표 판정(추세 · 가격 위치 · 밸류에이션 · 수익성·안정성 · 성장 · 수급 · 일정 — 값마다 생산자 판정) →
+   * 종합 전망(§19.2 — LLM 없이 먼저 뜨는 차트 패턴 · 시나리오 · 지평 점수 · 꿀종목 줄 + AI 요약 + 근거) → 최근 공시(요약, 전체는 공시 탭)
+   * → [근거 펼쳐 보기](지평 점수 상세 · 슬리브 신호 · 사업 개요). 오른쪽: 관측 태그 · 선정 품질 · 수급 N거래일(국장).
    * 화면은 값·판정을 만들지 않는다 — 판정 = `metric_evaluations.v1`, 차트 값 = 서버 `overlays`, 시나리오 = 러너·분석용 계약.
    */
   import type { BotEnvelope, ChartEnvelope, ChartTf, FinancialsBody, FlowBody, OverviewBody } from '../../data/instrument';
@@ -83,7 +82,7 @@
     /** 이 종목의 실시간 값(다른 종목이면 null) — 호가. */
     live?: LiveMessage | null;
     onchartretry: () => void;
-    /** head = 서브탭 줄 위에 늘 보이는 머리(종목 요약 · 지표 판정 · 차트 · AI 해석 · 호가 · 시나리오), rest = 종합 탭 본문. */
+    /** head = 서브탭 줄 위에 늘 보이는 머리(종목 요약 · 차트 · 호가 · 시나리오), rest = 종합 탭 본문(지표 판정 · 종합 전망 · 공시 요약 · 근거). */
     part?: 'head' | 'rest';
   } = $props();
 
@@ -134,7 +133,7 @@
 
 {#if part === 'head'}
   <div class="ov">
-    <div class="main">
+    <div class="full">
     <Section id="summary" title="종목 요약">
       <PlanBlock plan={planData} error={plan.error} pending={plan.pending} since={plan.since} onretry={() => plan.retry()} />
       {#if body}
@@ -143,15 +142,9 @@
         {/if}
       {/if}
     </Section>
+    </div>
 
-    <Section id="metrics" title="지표 판정">
-      {#if !body && headPending}
-        <SkKeyValues labels={SUMMARY_ROWS} label="1단 분석" since={headSince} />
-      {:else}
-        <SummaryPanel {market} {body} chart={daily} />
-      {/if}
-    </Section>
-
+    <div class="main">
     <Section id="chart" title="차트">
       <ChartPanel
         env={chart}
@@ -169,10 +162,6 @@
         onlevel={(key) => (activeSlot = slotOfLevel(key))}
         onmark={openEvent}
       />
-    </Section>
-
-    <Section id="outlook" title="AI 종목 해석">
-      <OutlookPanel {market} {symbol} />
     </Section>
     </div>
 
@@ -197,6 +186,18 @@
 {:else}
   <div class="ov">
     <div class="main">
+    <Section id="metrics" title="지표 판정">
+      {#if !body && headPending}
+        <SkKeyValues labels={SUMMARY_ROWS} label="1단 분석" since={headSince} />
+      {:else}
+        <SummaryPanel {market} {body} chart={daily} />
+      {/if}
+    </Section>
+
+    <Section id="outlook" title="종합 전망">
+      <OutlookPanel {market} {symbol} />
+    </Section>
+
     <Section id="filings" title="최근 공시" action={{ href: newsHref, label: body && body.disclosure_total > body.latest_disclosures.length ? `전체 ${body.disclosure_total}건 →` : '공시·뉴스 →' }}>
       {#if body}
         <DisclosureList items={body.latest_disclosures} {market} {symbol} />
@@ -291,6 +292,11 @@
   .side {
     display: grid;
     gap: var(--sp-24);
+    min-width: 0;
+  }
+
+  .full {
+    grid-column: 1 / -1;
     min-width: 0;
   }
 

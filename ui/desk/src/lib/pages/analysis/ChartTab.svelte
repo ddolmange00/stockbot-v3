@@ -1,7 +1,7 @@
 <script lang="ts">
   /**
-   * 차트 탭(§5.4) — 큰 차트 작업면(일봉 · 5분 · 1분, 겹침 토글) · 공시 핀 목록(같은 날 같은 제목은 한 줄) · 기술지표 표
-   * (분석 정본 기술지표 원값을 읽는 이름으로 — 리비전·봉 수 같은 메타는 "출처").
+   * 차트 탭(§5.4) — 큰 차트 작업면(일봉 · 5분 · 1분, 겹침 토글) · 기술지표 표
+   * (분석 정본 기술지표 원값을 읽는 이름으로 — 리비전·봉 수 같은 메타는 "출처"). 차트 구간 공시 목록은 공시·뉴스 탭(2026-10-11).
    */
   import type { BotEnvelope, ChartEnvelope, ChartTf, OverviewBody } from '../../data/instrument';
   import type { FetchError } from '../../data/protocol';
@@ -54,17 +54,6 @@
   const planZones = $derived([...runnerZoneBox(runnerZone, chart?.data.bars ?? []), ...planBoxes(plan.data, chart?.data.bars ?? [])]);
   const pins = $derived(body?.disclosure_marks.filter((m) => m.date !== null) ?? []);
   const marks = $derived(tf === 'D1' ? pins.map((m) => ({ id: m.id, date: m.date as string, label: m.title ?? m.id })) : []);
-  const first = $derived(chart?.data.bars?.[0]?.date ?? null);
-  const pinGroups = $derived.by(() => {
-    const out: { key: string; date: string; title: string; ids: string[] }[] = [];
-    for (const m of first ? pins.filter((p) => (p.date as string) >= first) : pins) {
-      const title = m.title ?? '제목 없음';
-      const last = out.at(-1);
-      if (last && last.date === m.date && last.title === title) last.ids.push(m.id);
-      else out.push({ key: m.id, date: m.date as string, title, ids: [m.id] });
-    }
-    return out;
-  });
 
   /** 기술지표 표 — 읽는 순서와 이름(값은 분석 정본 원값). */
   const TECH_ROWS: { label: string; keys: string[]; join?: string }[] = [
@@ -96,6 +85,7 @@
   {/if}
 
   <div class="cols">
+    <!-- 차트 구간 공시 목록은 공시·뉴스 탭의 [차트 구간] 보기로 옮겼다(2026-10-11 대표님 — 같은 공시가 두 탭에 나오지 않게). 차트 위 공시 핀은 그대로. -->
     <Section id="tech" title="기술지표">
       {#if techRows.length}
         <dl class="read">
@@ -116,19 +106,6 @@
         <Blank reason={body?.technicals.blank_reason ?? '기술지표 없음'} compact />
       {/if}
     </Section>
-
-    <Section id="pins" title="차트 구간 공시">
-      <ol class="pins">
-        {#each pinGroups as g (g.key)}
-          <li>
-            <span class="d tnum">{g.date.slice(5, 7)}.{g.date.slice(8, 10)}</span>
-            <button type="button" onclick={() => openEvent(g.ids[0])}>{g.title}{#if g.ids.length > 1}<span class="n"> ×{g.ids.length}</span>{/if}</button>
-          </li>
-        {:else}
-          <li class="meta">차트 구간 안의 공시 없음</li>
-        {/each}
-      </ol>
-    </Section>
   </div>
 </div>
 
@@ -140,14 +117,9 @@
 
   .cols {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
+    max-width: 880px;
     gap: var(--sp-24) var(--gutter);
-  }
-
-  @media (max-width: 1100px) {
-    .cols {
-      grid-template-columns: minmax(0, 1fr);
-    }
   }
 
   .meta {
@@ -177,51 +149,5 @@
   dd {
     font-size: var(--fs-14);
     color: var(--ink);
-  }
-
-  .pins {
-    display: grid;
-  }
-
-  .pins li {
-    display: flex;
-    gap: 10px;
-    align-items: baseline;
-    padding: 6px 0;
-    border-top: 1px solid var(--line);
-    font-size: var(--fs-14);
-  }
-
-  .d {
-    color: var(--ink3);
-    font-size: var(--fs-13);
-  }
-
-  .n {
-    color: var(--ink3);
-    font-size: var(--fs-12);
-  }
-
-  .pins button {
-    text-align: left;
-    color: var(--ink);
-    overflow-wrap: anywhere;
-  }
-
-  .pins button:hover {
-    text-decoration: underline;
-  }
-
-  /* 손가락: 공시 줄 전체 높이를 누름 영역으로(40px 이상). */
-  @media (pointer: coarse) {
-    .pins li {
-      align-items: center;
-      padding: 0;
-    }
-
-    .pins button {
-      flex: 1 1 auto;
-      min-height: 40px;
-    }
   }
 </style>

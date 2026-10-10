@@ -370,7 +370,7 @@
       {:else if content?.section === 'financials'}
         <FinancialsTab body={content.body} market={mkt} />
       {:else if content?.section === 'news'}
-        <NewsTab body={content.body} market={mkt} {symbol} />
+        <NewsTab body={content.body} market={mkt} {symbol} marks={overviewBody?.disclosure_marks ?? []} chartFrom={chart.state.env?.data.bars?.[0]?.date ?? null} />
       {:else if content?.section === 'flow'}
         <FlowTab body={content.body} market={mkt} />
       {:else if content?.section === 'consensus'}

@@ -111,11 +111,17 @@
   }
 
   // ─── 이동 뒤 포커스: 초기 진입이 아니면 페이지 제목으로(스크린리더·키보드 사용자) ───
+  // 같은 페이지·같은 종목에서 서브탭만 바뀌면 맨 위로 올리지 않는다 — 스크롤은 PageFrame 이 정한다(서브탭 줄이 머리 아래에 있는
+  // 종목분석은 서브탭 줄을 화면 위로, 2026-10-11 대표님 승인 — 탭을 눌러도 바뀐 내용이 화면 밖에 있던 결함).
+  let lastShown: PageRoute | null = null;
   $effect(() => {
     const s = shown;
+    const prev = lastShown;
+    lastShown = s;
     if (!s || !untrack(() => router.navigated)) return;
+    const tabOnly = prev !== null && prev.page === s.page && prev.market === s.market && prev.symbol === s.symbol && prev.tab !== s.tab;
     tick().then(() => {
-      window.scrollTo({ top: 0 });
+      if (!tabOnly) window.scrollTo({ top: 0 });
       document.getElementById('page-title')?.focus({ preventScroll: true });
     });
   });

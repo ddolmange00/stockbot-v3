@@ -5,7 +5,7 @@
    * 서브탭은 주소가 있는 화면 이동이므로 탭 위젯이 아니라 링크 목록(aria-current)이다.
    * `above` = 서브탭 줄 위에 늘 보이는 머리(종목분석: 종목 요약 · 차트 · AI 해석 — 2026-10-08 대표님 "자세한 정보 탭은 AI 해석 밑에").
    */
-  import type { Snippet } from 'svelte';
+  import { tick, type Snippet } from 'svelte';
   import { pageDef, type PageId } from '../nav';
   import { router } from '../router.svelte';
 
@@ -29,6 +29,32 @@
   } = $props();
 
   const def = $derived(pageDef(page));
+
+  // 서브탭만 바뀌면(App 은 이때 맨 위로 올리지 않는다) — 머리 아래 서브탭 줄(종목분석)은 서브탭 줄을 머리(상단 바·주의 띠) 바로 밑으로,
+  // 그 밖의 페이지는 맨 위로. 처음 그릴 때는 건드리지 않는다.
+  let nav = $state<HTMLElement | null>(null);
+  let lastTab: string | null = null;
+  $effect(() => {
+    const t = tab;
+    const prev = lastTab;
+    lastTab = t;
+    if (prev === null || prev === t) return;
+    tick().then(() => {
+      if (!above || !nav) {
+        window.scrollTo({ top: 0 });
+        return;
+      }
+      const el = nav;
+      const masthead = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--masthead-h')) || 0;
+      const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      window.scrollTo({ top: window.scrollY + el.getBoundingClientRect().top - masthead, behavior: reduce ? 'auto' : 'smooth' });
+      // 머리(차트·호가)가 스크롤 도중 늦게 자라면 한 번만 바로잡는다.
+      setTimeout(() => {
+        const off = el.getBoundingClientRect().top - masthead;
+        if (off > 2) window.scrollTo({ top: window.scrollY + off });
+      }, reduce ? 50 : 700);
+    });
+  });
 </script>
 
 <section class="page" data-page={page} data-subtab={tab} aria-labelledby="page-title">
@@ -38,7 +64,7 @@
     </div>
     {#if lead}{@render lead()}{/if}
     {#if above}<div class="above">{@render above()}</div>{/if}
-    <nav class="tabs" class:below={!!above} aria-label="{def.label} 서브탭">
+    <nav class="tabs" class:below={!!above} aria-label="{def.label} 서브탭" bind:this={nav}>
       <ul>
         {#each def.tabs as t (t.id)}
           {@const href = tabHref(t.id)}
@@ -54,7 +80,7 @@
       <p class="hint" aria-hidden="true"><kbd>[</kbd><kbd>]</kbd> 서브탭</p>
     </nav>
   </header>
-  <div class="body">
+  <div class="body" class:tall={!!above}>
     {@render children()}
   </div>
 </section>
@@ -98,9 +124,14 @@
     margin-top: var(--sp-8);
   }
 
-  /* 머리 아래로 내려온 서브탭 줄은 구획 사이 여백을 더 둔다. */
+  /* 머리 아래로 내려온 서브탭 줄은 구획 사이 여백을 더 두고, 내려 읽는 동안 머리(상단 바·주의 띠) 밑에 붙어 따라온다 —
+     긴 머리(종목분석 차트·호가) 아래에서도 탭을 바로 바꿀 수 있게. */
   .tabs.below {
     margin-top: var(--sp-16);
+    position: sticky;
+    top: var(--masthead-h);
+    z-index: 5;
+    background: var(--bg);
   }
 
   .tabs {
@@ -177,6 +208,11 @@
 
   .body {
     min-width: 0;
+  }
+
+  /* 머리 아래 서브탭: 탭 내용이 아직 오는 중이거나 짧아도 서브탭 줄을 화면 위까지 올릴 수 있게 본문을 화면 높이만큼 잡는다. */
+  .body.tall {
+    min-height: calc(100dvh - var(--masthead-h) - 64px);
   }
 
   @media (max-width: 760px) {
