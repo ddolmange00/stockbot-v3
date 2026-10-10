@@ -519,6 +519,9 @@
             {#each doc.windows as w (w.window)} · {w.window}세션 시작 {w.base_date ?? '없음'}{/each}
             {#if gState.env} · 생성 {kstStamp(gState.env.generated_at, now.ms)}{/if}
           </p>
+          <!-- 원천 · 축 읽는 법 · 계산 규칙 · 계약 공백은 접어 둔다(2026-10-11 승인 — 내용은 그대로, 그림 아래 문단이 길던 것). -->
+          <details class="rule">
+            <summary>읽는 법 · 계산 규칙 · 원천{doc.gaps.length ? ` · 아직 없는 항목 ${doc.gaps.length}` : ''}</summary>
           {#if map}
             <p class="dim">
               {#each map.sources_as_of as s (s.source)}<span use:tip={s.blank_reason ?? (s.fetched_at ? `받은 시각 ${s.fetched_at}` : null)}>{s.source} {s.as_of ?? '기준일 없음'}</span> · {/each}
@@ -535,6 +538,7 @@
           {#each doc.gaps as g (g.field)}
             <ContractGap field={g.field === 'day_change' ? '오늘 등락' : g.field === 'business_relations' ? '사업 관계' : g.field === 'market_transmission' ? '전파 강도' : g.field === 'theme_exposure' ? '테마 노출' : g.field === 'instrument_capability' ? '종목별 능력 상태' : g.field} reason={g.reason} compact />
           {/each}
+          </details>
         </div>
       </section>
 

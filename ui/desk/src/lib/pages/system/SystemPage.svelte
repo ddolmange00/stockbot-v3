@@ -104,6 +104,10 @@
 
             <Section id="sys-services" title="서비스 램프" meta={{ tone: 'muted', text: '칸 = 감독기·자식 스냅샷 값 그대로' }}>
               {#if d.services.length === 0}<p class="blank">게시된 서비스 문서 없음</p>{/if}
+              <!-- 행마다 같은 사유(감독기 문서 지연 등)면 표 위에 한 번만(2026-10-11 D1). 다른 사유는 그 행에. -->
+              {@const svcReasons = [...new Set(d.services.map((x) => x.blank_reason))]}
+              {@const sharedReason = d.services.length > 1 && svcReasons.length === 1 ? svcReasons[0] : null}
+              {#if sharedReason}<p class="blank">모든 서비스 — {sharedReason}</p>{/if}
               <div class="tbl-wrap">
                 <table class="lamps">
                   <thead>
@@ -112,7 +116,7 @@
                   <tbody>
                     {#each d.services as s (s.state_dir + s.file)}
                       <tr>
-                        <td><Term domain="service" code={s.service ?? s.file} />{#if s.blank_reason}<span class="reason">{s.blank_reason}</span>{/if}</td>
+                        <td><Term domain="service" code={s.service ?? s.file} />{#if s.blank_reason && !sharedReason}<span class="reason">{s.blank_reason}</span>{/if}</td>
                         <td><Term domain="lifecycle" code={s.lifecycle_state} empty="—" /></td>
                         {#each lamps(s) as l (l.label)}
                           <td><span class="lamp tone-{lampTone(l)}" use:tip={l.tip}>{l.value === null ? '?' : l.value ? '예' : '아니오'}</span></td>
