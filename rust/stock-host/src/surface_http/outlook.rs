@@ -1608,8 +1608,12 @@ pub fn outlook(
         SourceStatus::Ok,
         None,
     ));
-    let d1 = history.lane(instrument, Timeframe::D1);
-    let w1 = history.lane(instrument, Timeframe::W1);
+    // The runner's price basis: the stored lane, or its DAT-13 view from the
+    // last cut (`scenario::lanes_on_basis`) — the S04 answer and the pattern
+    // blocks read the bars the runner's daily facts read.
+    let lanes = history.on_basis(instrument, market, now_ns);
+    files.extend(lanes.file(&history.lake_root));
+    let (d1, w1) = (&lanes.d1, &lanes.w1);
     let calendar = history.calendar.as_ref();
     // ── basis ──
     let last = d1.last();
@@ -1645,6 +1649,7 @@ pub fn outlook(
             "evaluated_at": at(now_ns),
             "decision_date": today.to_string(),
             "cache": if hit { "HIT" } else { "MISS" },
+            "price_basis": lanes.basis.clone(),
         }),
     );
     match (last, last_date) {
@@ -1673,11 +1678,12 @@ pub fn outlook(
         ),
     }
     // ── S04 (the scenario route's own answer over these bars) ──
-    let s04 = scenario::answer_over(&identity, &set, market, &d1, &w1, calendar, now_ns);
+    let mut s04 = scenario::answer_over(&identity, &set, market, d1, w1, calendar, now_ns);
+    lanes.annotate(&mut s04);
     breakout_facts(&s04, &mut facts, as_of);
     // ── pattern ──
-    let (trend, trend_facts) = trend_block(&d1, &mut facts, as_of);
-    let boxed = box_block(&d1, &s04, &mut facts, as_of);
+    let (trend, trend_facts) = trend_block(d1, &mut facts, as_of);
+    let boxed = box_block(d1, &s04, &mut facts, as_of);
     let week52 = week52_block(trend_facts.as_ref(), d1.len(), &mut facts, as_of);
     level_facts(&s04, &mut facts, as_of);
     s04_facts(&s04, &mut facts, as_of);

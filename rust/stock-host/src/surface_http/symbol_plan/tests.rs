@@ -22,6 +22,7 @@ const S04_110: &str =
 const S04_130: &str =
     include_str!("../../../../../strategies/packages/S04_SWING_BREAKOUT/1.3.0/strategy.toml");
 
+mod price_basis;
 mod runner_parity;
 
 /// The breakout fixture's wick above and below each body (raw units).

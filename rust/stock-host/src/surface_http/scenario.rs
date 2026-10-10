@@ -30,6 +30,7 @@
 //! their conditions were not met — never an empty answer.
 
 use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use chrono::Datelike;
@@ -44,6 +45,7 @@ use serde_json::{Value, json};
 use stock_data::bar::{Bar, to_f64};
 use stock_data::calendar::{MarketCalendar, local_datetime, market_tz, trading_days_between};
 use stock_data::indicators::{AtrValue, wilder_atr};
+use stock_data::resample::session_interval;
 use stock_data::structure::KeyLevels;
 use stock_data::structure::breakout::{
     Detection, STALE_BREAKOUT_BP, breakout_is_stale, momentum_52w_facts, rectangle_facts,
@@ -73,7 +75,10 @@ use super::runtime::read::{self, InstrumentMap, decimal};
 use super::runtime::{Answer, Refused, RuntimeConfig};
 use super::server::AppState;
 use crate::composition::BarStore;
-use crate::composition::derive::{ATR_PERIOD, BREAKOUT_WARMUP, fixed_from_stat, lane_breakout};
+use crate::composition::derive::{
+    ATR_PERIOD, BREAKOUT_WARMUP, DailyLane, fixed_from_stat, lane_breakout,
+};
+use crate::composition::derive_basis::PriceBasisBook;
 use crate::composition::discovery::weeks_before;
 use crate::composition::plan::{ChaseArchetype, MAX_STOP_WIDTH_BP, RISK_BUDGETS};
 use crate::composition::runner::lane_depths;
@@ -249,6 +254,9 @@ pub(super) struct History {
     pub(super) store: BarStore,
     pub(super) calendar: Arc<dyn MarketCalendar + Send + Sync>,
     pub(super) config: String,
+    /// The deployment's lake root — the runner's (`RunnerConfig::lake_root`),
+    /// whose canonical ledger the price basis is read from.
+    pub(super) lake_root: PathBuf,
 }
 
 impl History {
@@ -346,7 +354,214 @@ pub(super) fn history_with(
         store,
         calendar,
         config: config_path,
+        lake_root: shadow.lake_root().to_path_buf(),
     })
+}
+
+// ── the price basis ──────────────────────────────────────────────────────────
+
+/// The runner's price basis (`derive_basis.rs`) over the deployment's lake
+/// root, held for the process: each request refreshes the market it reads,
+/// which reads again only what moved — on an unchanged lake, the committed
+/// generations only. The markets refreshed at least once are kept beside it:
+/// a market never read is not the runner's basis, whatever the book says.
+static PRICE_BASIS: Mutex<Option<HeldBasis>> = Mutex::new(None);
+
+struct HeldBasis {
+    root: PathBuf,
+    book: PriceBasisBook,
+    read: BTreeSet<&'static str>,
+}
+
+/// `basis.price_basis.code`: the bars are the stored lane — as the runner's
+/// daily facts read a lane no ledger row or break verdict reaches, or one
+/// whose view moves no bar and cuts nowhere.
+pub const STORED_LANE: &str = "STORED_LANE";
+/// `basis.price_basis.code`: the bars are the lane's DAT-13 back-adjusted
+/// view as of the request, from the bar after its last cut — the runner's.
+pub const ADJUSTED_VIEW: &str = "ADJUSTED_VIEW";
+/// `basis.price_basis.code`: the ledger could not be read — the bars are the
+/// stored lane, which is not what the runner reads where a row reaches it.
+pub const BASIS_NOT_READ: &str = "PRICE_BASIS_NOT_READ";
+
+/// One instrument's completed bars as the runner's daily facts and its
+/// scenario factory read them (`derive.rs`, "The price basis";
+/// `discovery.rs` `compose`).
+#[derive(Clone, Debug)]
+pub(super) struct BasisLanes {
+    /// Completed daily bars, oldest first: the stored lane, or its view from
+    /// the bar after the view's last cut.
+    pub(super) d1: Vec<Bar>,
+    /// The completed weeks beside them: the store's weekly lane beside the
+    /// stored lane; beside a view, the view's own weeks before the latest
+    /// day's week.
+    pub(super) w1: Vec<Bar>,
+    /// `basis.price_basis` of the answers.
+    pub(super) basis: Value,
+    /// Why the bars are not the runner's when the ledger could not be read
+    /// (a `gaps[]` entry and a source file).
+    pub(super) not_read: Option<String>,
+}
+
+impl BasisLanes {
+    /// Merges `price_basis` into `answer`'s `basis` block and, when the lanes
+    /// are not the runner's, a `price_basis` gap into its `gaps`.
+    pub(super) fn annotate(&self, answer: &mut Value) {
+        if let Some(basis) = answer.get_mut("basis").and_then(Value::as_object_mut) {
+            basis.insert("price_basis".into(), self.basis.clone());
+        }
+        let reason = self
+            .not_read
+            .clone()
+            .or_else(|| self.basis["weeks_reason"].as_str().map(str::to_string));
+        if let Some(reason) = reason
+            && let Some(gaps) = answer.get_mut("gaps").and_then(Value::as_array_mut)
+        {
+            gaps.push(gap("price_basis", &reason));
+        }
+    }
+
+    /// The source file an unread ledger is reported as.
+    pub(super) fn file(&self, root: &Path) -> Option<SourceFile> {
+        self.not_read.as_ref().map(|reason| {
+            file(
+                "price_basis",
+                &root.display().to_string(),
+                SourceStatus::Unreadable,
+                Some(reason.clone()),
+            )
+        })
+    }
+}
+
+impl History {
+    /// `instrument`'s lanes on the runner's price basis as of `now_ns`
+    /// ([`lanes_on_basis`] over the process's book, refreshed first).
+    pub(super) fn on_basis(&self, instrument: &str, market: MarketId, now_ns: i64) -> BasisLanes {
+        let d1 = self.lane(instrument, Timeframe::D1);
+        let w1 = self.lane(instrument, Timeframe::W1);
+        let mut held = PRICE_BASIS.lock().unwrap_or_else(PoisonError::into_inner);
+        if held.as_ref().is_none_or(|held| held.root != self.lake_root) {
+            *held = Some(HeldBasis {
+                root: self.lake_root.clone(),
+                book: PriceBasisBook::from_lake(self.lake_root.clone()),
+                read: BTreeSet::new(),
+            });
+        }
+        let held = held.as_mut().expect("set above");
+        let refused = match held.book.refresh(&[market], now_ns) {
+            Ok(_) => {
+                held.read.insert(market.code());
+                None
+            }
+            Err(error) => Some(error),
+        };
+        if !held.read.contains(market.code()) {
+            let reason = format!(
+                "기업행위 원장을 읽지 못함 — 저장된 일봉 그대로 계산(러너는 분할·병합을 수정한 봉으로 판단): {}",
+                refused.unwrap_or_default()
+            );
+            return BasisLanes {
+                d1,
+                w1,
+                basis: json!({"code": BASIS_NOT_READ, "reason": reason}),
+                not_read: Some(reason),
+            };
+        }
+        let mut lanes = lanes_on_basis(
+            &d1,
+            &w1,
+            &held.book,
+            (market, instrument),
+            self.calendar.as_ref(),
+            now_ns,
+        );
+        if let Some(error) = refused
+            && let Value::Object(basis) = &mut lanes.basis
+        {
+            // The runner keeps the basis it holds when a refresh fails.
+            basis.insert(
+                "refresh_refused".into(),
+                json!(format!(
+                    "원장 다시 읽기 실패 — 직전에 읽은 원장으로 계산: {error}"
+                )),
+            );
+        }
+        lanes
+    }
+}
+
+/// `stored_d1` / `stored_w1` of `instrument` (completed, oldest first) as the
+/// runner reads them at `now_ns` on `book` — the runner's own steps
+/// (`derive::daily_lane`, `discovery.rs` `compose`): a lane no row or verdict
+/// reaches is the stored lane, bit for bit; a reached one is its view as of
+/// `now_ns` (only the factors and verdicts knowable then; a US break nothing
+/// explains is pending and read across, a knowable `DATA_ERROR` verdict
+/// cuts) from the bar after its last cut, beside its own weeks.
+pub(super) fn lanes_on_basis(
+    stored_d1: &[Bar],
+    stored_w1: &[Bar],
+    book: &PriceBasisBook,
+    (market, instrument): (MarketId, &str),
+    calendar: &dyn MarketCalendar,
+    now_ns: i64,
+) -> BasisLanes {
+    let stored = |reached: bool| BasisLanes {
+        d1: stored_d1.to_vec(),
+        w1: stored_w1.to_vec(),
+        basis: json!({"code": STORED_LANE, "reached": reached}),
+        not_read: None,
+    };
+    let Some(last) = stored_d1.last() else {
+        return stored(false);
+    };
+    if !book.reaches(market, instrument, last.ts_ns()) {
+        return stored(false);
+    }
+    let series = book.series(market, instrument, stored_d1, Some(calendar), now_ns);
+    let lane = DailyLane::of(stored_d1, Some(series));
+    let Some((revision, known)) = lane.basis.clone() else {
+        let mut out = stored(true);
+        out.basis["next_rebase"] = json!(lane.next_rebase.map(|d| d.to_string()));
+        return out;
+    };
+    let d1 = lane.bars.to_vec();
+    let latest = d1
+        .last()
+        .expect("a view ends on the stored lane's last bar");
+    let week = session_interval(
+        Timeframe::W1,
+        calendar,
+        local_datetime(latest.ts_ns(), market_tz(market)).date_naive(),
+    )
+    .ok()
+    .flatten();
+    // Weeks the calendar cannot roll are no zone for the runner that day
+    // (`derive.rs`): no weeks here either.
+    let weeks = week.and_then(|week| {
+        lane.weeks_before(stored_w1, &week, calendar)
+            .ok()
+            .map(|weeks| weeks.into_owned())
+    });
+    let weeks_reason = weeks.is_none().then_some(
+        "수정 봉의 주봉을 달력으로 묶지 못함 — 러너도 이날 존을 만들지 않는다(주봉 없이 계산)",
+    );
+    BasisLanes {
+        basis: json!({
+            "code": ADJUSTED_VIEW,
+            "reached": true,
+            "from_date": d1.first().map(|bar| local_date_text(market, bar.ts_ns())),
+            "bars_before_cut": lane.from,
+            "factor_revision": revision,
+            "factors_known_at": known.map_or(Value::Null, at),
+            "next_rebase": lane.next_rebase.map(|d| d.to_string()),
+            "weeks": if weeks.is_some() { "VIEW_WEEKS" } else { "NOT_ROLLED" },
+            "weeks_reason": weeks_reason,
+        }),
+        d1,
+        w1: weeks.unwrap_or_default(),
+        not_read: None,
+    }
 }
 
 // ── request ──────────────────────────────────────────────────────────────────
@@ -409,17 +624,18 @@ pub fn read(
         SourceStatus::Ok,
         None,
     ));
-    let d1 = history.lane(instrument, Timeframe::D1);
-    let w1 = history.lane(instrument, Timeframe::W1);
-    let data = answer_over(
+    let lanes = history.on_basis(instrument, market, now_ns);
+    files.extend(lanes.file(&history.lake_root));
+    let mut data = answer_over(
         &identity,
         &set,
         market,
-        &d1,
-        &w1,
+        &lanes.d1,
+        &lanes.w1,
         history.calendar.as_ref(),
         now_ns,
     );
+    lanes.annotate(&mut data);
     Ok((data, files))
 }
 

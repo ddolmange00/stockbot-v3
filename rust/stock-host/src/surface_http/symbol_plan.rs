@@ -31,18 +31,25 @@
 //! The last price is the latest completed daily close (the lake has no
 //! intraday bars), as in the scenario route; `gaps[]` says so.
 //!
-//! **Price basis.** The bars here are the lake's completed `D1` rows as stored
-//! (`basis.bars = LAKE_COMPLETED_D1`, `last_price_basis = D1_CLOSE`). The
-//! runner reads a lane a corporate-action row reaches on its DAT-13
-//! back-adjusted view, from the view's last cut (`composition/derive.rs`,
-//! "The price basis"): a runner candidate's coordinates are on that basis. The
-//! view puts every bar on the basis of the lane's last bar and moves only bars
-//! before an ex-date, so its last bar is the stored print itself: `last_close`
-//! and the runner's coordinates are on one basis at the latest bar, and so are
-//! the levels drawn here over the bars after the lane's last action. Across a
-//! split or reverse split inside their windows, the request-time ATR,
-//! breakout, key levels and zones of this module are the stored series' — not
-//! the runner's — until this module reads the same view.
+//! **Price basis.** The bars are the lake's completed `D1` rows read as the
+//! runner's daily facts read them (`composition/derive.rs`, "The price
+//! basis"), through the same functions (`scenario::lanes_on_basis`: the
+//! runner's `PriceBasisBook` over the deployment's lake root, `series`,
+//! `DailyLane::of`, `DailyLane::weeks_before`): a lane no corporate-action row
+//! or break verdict reaches is the stored lane, bit for bit; a reached lane is
+//! its DAT-13 back-adjusted view as of the request — only the factors and
+//! verdicts knowable then; a US break nothing explains is pending and read
+//! across, a knowable `DATA_ERROR` verdict cuts — from the bar after the
+//! view's last cut, beside the view's own weeks. The request-time ATR,
+//! breakout, key levels, zones, structure and edge overlay are therefore the
+//! runner's across a split, and so are the coordinates of a runner candidate.
+//! The view's last bar is the stored print itself, so `last_close` is the
+//! stored close (`last_price_basis = D1_CLOSE`). `basis.price_basis` states
+//! which (`STORED_LANE` | `ADJUSTED_VIEW` with its first bar, the bars before
+//! the cut and the factor revision | `PRICE_BASIS_NOT_READ` with a gap and a
+//! source file: the stored lane, which is not the runner's where a row
+//! reaches it). `ui.scenario_request.v1` and `ui.instrument_outlook.v1` read
+//! the same lanes, so the three never differ for one instrument.
 //!
 //! # Plan models (version-aware)
 //!
@@ -141,7 +148,7 @@ use stock_domain::sqlite::registry;
 pub const SYMBOL_PLAN: &str = "ui.symbol_plan.v1";
 /// The template and reading-rule revision of this model (a change of any
 /// sentence, rule or field bumps it).
-pub const PLAN_RULE: &str = "symbol_plan.2026-10-04.1";
+pub const PLAN_RULE: &str = "symbol_plan.2026-10-11.1";
 /// The reference account the §4-1 plan is sized on (module doc, "The §4-1
 /// plan"): raw money at the price scale — 1R of it is 10¹⁰ raw units at the
 /// 50 bp budget, so the kernel's whole-share floors move a tranche's share of
@@ -3971,8 +3978,9 @@ pub fn read(inputs: &outlook::Inputs<'_>, inst: &analysis::Instrument, now_us: i
         SourceStatus::Ok,
         None,
     ));
-    let d1 = history.lane(instrument, Timeframe::D1);
-    let w1 = history.lane(instrument, Timeframe::W1);
+    // The runner's price basis (module doc, "Price basis").
+    let lanes = history.on_basis(instrument, market, now_ns);
+    files.extend(lanes.file(&history.lake_root));
     let runner = match bot::read_detailed(inputs.config, inputs.names, inst, now_us, true) {
         Ok(read) => {
             files.extend(read.files);
@@ -4014,14 +4022,15 @@ pub fn read(inputs: &outlook::Inputs<'_>, inst: &analysis::Instrument, now_us: i
         market,
         strategy_id,
         ir: plan_ir,
-        d1: &d1,
-        w1: &w1,
+        d1: &lanes.d1,
+        w1: &lanes.w1,
         calendar: history.calendar.as_ref(),
         now_ns,
         runner: &runner,
         market_edge: &market_edge,
         active_version,
     });
+    lanes.annotate(&mut data);
     if let Value::Object(map) = &mut data {
         for (key, value) in &identity {
             map.insert(key.clone(), value.clone());

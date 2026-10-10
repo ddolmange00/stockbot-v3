@@ -510,7 +510,7 @@
         "trail_r": 2.0
       }
     },
-    "rule": "symbol_plan.2026-10-04.1",
+    "rule": "symbol_plan.2026-10-11.1",
     "rules": {
       "against": [
         {
@@ -547,7 +547,7 @@
         }
       ],
       "against_note": "러너 자신의 거부 규칙·사실만 — 러너가 이 이유로 진입하지 않는다",
-      "id": "symbol_plan.2026-10-04.1",
+      "id": "symbol_plan.2026-10-11.1",
       "note": "읽기 규칙일 뿐 진입·사이징·차단 입력이 아님. 통계는 관측 전용",
       "observations": [
         {
