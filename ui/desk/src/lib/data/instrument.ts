@@ -1017,6 +1017,58 @@ export interface ChartCut {
   ex_date: string | null;
 }
 
+/** 팩트체크 판정(서버 `break_verdicts.v1`) — 그 판정이 기대는 근거. 화면은 옮겨 보여 주기만 한다. */
+export interface BreakVerdictInfo {
+  verdict: string;
+  verdict_id: string;
+  evidence_url: string | null;
+  evidence_kind: string | null;
+  evidence_summary: string | null;
+  confidence: string | null;
+  checker: string | null;
+  checked_at: string | null;
+  id_resolved_at: string | null;
+}
+
+/**
+ * 큰 하루 변동 표지(서버 `break_marks`, 대표님 2026-10-10) — `PENDING_VERIFICATION`(원장이 설명하지 못하는 US 변동, 팩트체크 전 —
+ * 자르지 않고 이어 그림) · `VERIFIED_REAL_MOVE` · `VERIFIED_DATA_ERROR`(단절에도 있음) · `ACTION_NOT_IN_LEDGER`. 판정은 서버 것.
+ */
+export interface BreakMark {
+  trade_date: string;
+  /** 분봉 — 그 세션 첫 봉의 시작(유닉스 초). 일봉이면 null. */
+  row_ts: number | null;
+  status: string;
+  text: string | null;
+  close_ratio: number | null;
+  verdict: BreakVerdictInfo | null;
+}
+
+function parseBreakMarks(value: unknown, path: string): BreakMark[] | null {
+  if (value === null) return null;
+  return list(value, path, (v, p) => {
+    const o = obj(v, p);
+    return {
+      trade_date: date(has(o, 'trade_date', p), `${p}.trade_date`),
+      row_ts: numOrNull(opt(o, 'row_ts'), `${p}.row_ts`),
+      status: str(has(o, 'status', p), `${p}.status`),
+      text: strOrNull(opt(o, 'text'), `${p}.text`),
+      close_ratio: numOrNull(opt(o, 'close_ratio'), `${p}.close_ratio`),
+      verdict: nullableObj(opt(o, 'verdict'), `${p}.verdict`, (x, q) => ({
+        verdict: str(has(x, 'verdict', q), `${q}.verdict`),
+        verdict_id: str(has(x, 'verdict_id', q), `${q}.verdict_id`),
+        evidence_url: strOrNull(opt(x, 'evidence_url'), `${q}.evidence_url`),
+        evidence_kind: strOrNull(opt(x, 'evidence_kind'), `${q}.evidence_kind`),
+        evidence_summary: strOrNull(opt(x, 'evidence_summary'), `${q}.evidence_summary`),
+        confidence: strOrNull(opt(x, 'confidence'), `${q}.confidence`),
+        checker: strOrNull(opt(x, 'checker'), `${q}.checker`),
+        checked_at: strOrNull(opt(x, 'checked_at'), `${q}.checked_at`),
+        id_resolved_at: strOrNull(opt(x, 'id_resolved_at'), `${q}.id_resolved_at`),
+      })),
+    };
+  });
+}
+
 function parsePriceBasis(value: unknown, path: string): PriceBasis | null {
   return nullableObj(value, path, (o, p) => ({
     code: oneOf(has(o, 'code', p), `${p}.code`, PRICE_BASIS_CODES),
@@ -1113,6 +1165,8 @@ export interface ChartData {
   /** 뷰가 잇지 못한 자리(서버) — null = 서버가 밝히지 않음(옛 서버·기준 미확인). */
   cuts: ChartCut[] | null;
   cuts_blank_reason: string | null;
+  /** 큰 하루 변동 표지(서버) — null = 서버가 밝히지 않음(옛 서버·기준 미확인). */
+  break_marks: BreakMark[] | null;
   /** 분봉 쪽 넘기기 — 이 응답을 끝낸 커서(요청한 `before`, 첫 쪽이면 null). */
   before: number | null;
   /** 이 응답의 첫 봉보다 오래된 분봉이 더 있는가 — 일봉·옛 서버면 null(넘기기 없음). */
@@ -1212,6 +1266,7 @@ function parseChartBase(o: Obj, path: string): ChartData {
       applied_actions: parseAppliedActions(opt(o, 'applied_actions'), `${path}.applied_actions`),
       cuts: parseCuts(opt(o, 'cuts'), `${path}.cuts`),
       cuts_blank_reason: strOrNull(opt(o, 'cuts_blank_reason'), `${path}.cuts_blank_reason`),
+      break_marks: parseBreakMarks(opt(o, 'break_marks'), `${path}.break_marks`),
       before: numOrNull(opt(o, 'before'), `${path}.before`),
       has_older: boolOrNull(opt(o, 'has_older'), `${path}.has_older`),
       older_cursor: numOrNull(opt(o, 'older_cursor'), `${path}.older_cursor`),

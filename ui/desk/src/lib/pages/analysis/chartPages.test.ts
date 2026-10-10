@@ -70,6 +70,7 @@ function page(ts: number[], paging: { has_older: boolean; older_cursor: number |
     applied_actions: [],
     cuts,
     cuts_blank_reason: null,
+    break_marks: null,
     before: paging.before ?? null,
     has_older: paging.has_older,
     older_cursor: paging.older_cursor,
@@ -118,6 +119,15 @@ describe('분봉 지난 쪽 잇기', () => {
     expect(shown.row_ts).toEqual(range(100, 330));
     expect(shown.has_older).toBe(true);
     expect(shown.older_cursor).toBe(100);
+  });
+
+  it('큰 하루 변동 표지는 두 쪽을 이어도 한 번씩, 잘라 낸 쪽에서는 그 앞 것만', () => {
+    const mark = (row_ts: number) => ({ trade_date: '2026-10-08', row_ts, status: 'PENDING_VERIFICATION', text: null, close_ratio: 0.5, verdict: null });
+    const newer = { ...page(range(200, 300), { has_older: true, older_cursor: 200 }), break_marks: [mark(250)] };
+    const older = { ...page(range(100, 210), { has_older: false, older_cursor: null }), break_marks: [mark(150), mark(205)] };
+    const all = appendOlder(newer, older) as ChartData;
+    expect(all.break_marks?.map((m) => m.row_ts)).toEqual([150, 250]);
+    expect(sliceOlder(all, 200).break_marks?.map((m) => m.row_ts)).toEqual([150]);
   });
 
   it('가격 기준이 다른 쪽은 잇지 않는다(그사이 계수가 알려짐)', () => {

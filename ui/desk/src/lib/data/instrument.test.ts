@@ -165,6 +165,29 @@ describe('§19 가드 — 어긋나면 멈춘다', () => {
     expect(() => parseInstrument('chart', env)).toThrow(ContractError);
   });
 
+  it('큰 하루 변동 표지(break_marks)는 서버 값 그대로 — 검증 대기는 판정 없음, 검증된 것은 근거째, 옛 서버(키 없음)는 null', () => {
+    for (const [market, symbol] of MARKETS) {
+      expect(parseChart(golden({ kind: 'chart', market, symbol })).data.break_marks).toEqual([]);
+    }
+    const env = golden({ kind: 'chart', market: 'US', symbol: 'NVDA' }) as { data: Record<string, unknown> };
+    const verdict = {
+      verdict: 'REAL_MOVE', verdict_id: 'US:US-000000038:2026-06-02:r0', evidence_url: 'https://www.axios.com/abvx', evidence_kind: 'news',
+      evidence_summary: 'Abivax fell 44%', confidence: 'HIGH', checker: 'fact-check batch A', checked_at: '2026-10-10T08:32:00.000000Z', id_resolved_at: 'SESSION',
+    };
+    env.data.break_marks = [
+      { trade_date: '2026-06-02', status: 'PENDING_VERIFICATION', text: '검증 대기', close_ratio: 0.559, verdict: null },
+      { trade_date: '2026-06-03', row_ts: 1780493400, status: 'VERIFIED_REAL_MOVE', text: '검증됨', close_ratio: 0.5, verdict },
+    ];
+    const out = parseChart(env).data.break_marks;
+    expect(out?.[0]).toEqual({ trade_date: '2026-06-02', row_ts: null, status: 'PENDING_VERIFICATION', text: '검증 대기', close_ratio: 0.559, verdict: null });
+    expect(out?.[1].verdict).toEqual(verdict);
+    expect(out?.[1].row_ts).toBe(1780493400);
+    delete env.data.break_marks;
+    expect(parseChart(env).data.break_marks).toBeNull();
+    env.data.break_marks = [{ trade_date: '2026-06-02', status: 'PENDING_VERIFICATION', verdict: { verdict_id: 'x' } }];
+    expect(() => parseInstrument('chart', env)).toThrow(ContractError);
+  });
+
   it('분봉 넘기기(before·has_older·older_cursor)와 단절의 row_ts 는 서버 값 그대로, 옛 서버(키 없음)는 null, 요청 주소에 before', () => {
     const env = golden({ kind: 'chart', market: 'KR', symbol: '005930' }) as { data: Record<string, unknown> };
     env.data.tf = 'M1';

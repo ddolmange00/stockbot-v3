@@ -2,7 +2,7 @@
  * 캔버스 차트의 배치 계산(순수 함수) — 서버 봉(10진 문자열)을 그리기 좌표로 옮길 뿐이다. 값·지표·판정은 만들지 않는다:
  * 이동평균·패턴·지지/저항을 화면이 계산하지 않고, 겹치는 선은 서버가 준 레벨(러너 시나리오 진입·손절·목표 · 포지션 평단·손절)뿐이다.
  */
-import type { Bar, ChartCut, PriceBasis } from '../../data/instrument';
+import type { Bar, BreakMark, ChartCut, PriceBasis } from '../../data/instrument';
 
 /** 그리기용 봉(수는 좌표 계산에만 — 글자는 서버 문자열 그대로). */
 export interface PlotBar {
@@ -176,21 +176,67 @@ export interface CutMark {
 export function cutMarks(cuts: readonly ChartCut[] | null | undefined, bars: readonly Bar[], times: readonly number[] | null = null): CutMark[] {
   if (!cuts?.length || !bars.length) return [];
   const out: CutMark[] = [];
-  const timed = times !== null && times.length === bars.length;
   for (const cut of cuts) {
-    let index = -1;
-    if (timed && cut.row_ts !== null) {
-      // 분봉: 단절 뒤 첫 봉 — 보이는 봉 밖(앞)이면 그리지 않는다.
-      const at = times.findIndex((t) => t >= (cut.row_ts as number));
-      index = at > 0 || (at === 0 && times[0] === cut.row_ts) ? at : -1;
-    } else {
-      // 봉 날짜(기간 봉은 그 기간의 첫 거래일)가 단절 거래일 이하인 마지막 봉.
-      for (let i = 0; i < bars.length && bars[i].date <= cut.trade_date; i += 1) index = i;
-    }
+    const index = placeAt(cut.trade_date, cut.row_ts, bars, times);
     // 보이는 첫 봉보다 앞선 단절은 그리지 않는다(창 밖).
     if (index < 0) continue;
     if (out.at(-1)?.index === index) continue;
     out.push({ index, date: cut.trade_date, text: cut.text ?? cut.reason });
+  }
+  return out;
+}
+
+/** 서버가 준 자리(거래일 · 분봉이면 그 첫 봉의 `row_ts`)가 든 봉 — 없으면 -1. */
+function placeAt(tradeDate: string, rowTs: number | null, bars: readonly Bar[], times: readonly number[] | null): number {
+  let index = -1;
+  if (times !== null && times.length === bars.length && rowTs !== null) {
+    // 분봉: 그 시각에 시작하는(또는 그 뒤 첫) 봉 — 보이는 봉 밖(앞)이면 그리지 않는다.
+    const at = times.findIndex((t) => t >= rowTs);
+    index = at > 0 || (at === 0 && times[0] === rowTs) ? at : -1;
+  } else {
+    // 봉 날짜(기간 봉은 그 기간의 첫 거래일)가 그 거래일 이하인 마지막 봉.
+    for (let i = 0; i < bars.length && bars[i].date <= tradeDate; i += 1) index = i;
+  }
+  return index;
+}
+
+/** 큰 하루 변동 표지의 짧은 이름(서버 `break_marks[].status`) — 모르는 코드는 코드 그대로. */
+export const BREAK_LABEL: Readonly<Record<string, string>> = {
+  PENDING_VERIFICATION: '검증 대기',
+  VERIFIED_REAL_MOVE: '검증됨',
+  VERIFIED_DATA_ERROR: '데이터 오류',
+  ACTION_NOT_IN_LEDGER: '기업행위',
+};
+
+/** 서버 `break_marks` 를 그릴 자리 — 그 거래일(분봉은 그 세션 첫 봉)이 든 봉. 화면은 자리만 찾는다(판정 없음). */
+export interface BreakPlace {
+  index: number;
+  mark: BreakMark;
+}
+
+export function breakPlaces(marks: readonly BreakMark[] | null | undefined, bars: readonly Bar[], times: readonly number[] | null = null): BreakPlace[] {
+  if (!marks?.length || !bars.length) return [];
+  const out: BreakPlace[] = [];
+  for (const mark of marks) {
+    const index = placeAt(mark.trade_date, mark.row_ts, bars, times);
+    // 일봉은 그 거래일의 봉에만(기간 봉은 그 거래일을 품은 봉) — 창 앞은 그리지 않는다.
+    if (index < 0) continue;
+    out.push({ index, mark });
+  }
+  return out;
+}
+
+/** 표지 하나의 설명 줄(서버 글자) — 판정이 있으면 근거 요약·종류·신뢰도·주소. */
+export function breakLines(mark: BreakMark): string[] {
+  const head = `${BREAK_LABEL[mark.status] ?? mark.status}${mark.close_ratio !== null ? ` · 종가 비 ${mark.close_ratio}` : ''}`;
+  const out = [head];
+  if (mark.text) out.push(mark.text);
+  const v = mark.verdict;
+  if (v) {
+    if (v.evidence_summary) out.push(v.evidence_summary);
+    const meta = [v.evidence_kind, v.confidence ? `신뢰도 ${v.confidence}` : null, v.checked_at ? `확인 ${v.checked_at.slice(0, 10)}` : null].filter(Boolean);
+    if (meta.length) out.push(meta.join(' · '));
+    if (v.evidence_url) out.push(v.evidence_url);
   }
   return out;
 }

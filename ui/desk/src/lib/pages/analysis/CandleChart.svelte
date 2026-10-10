@@ -97,9 +97,9 @@
     type UTCTimestamp,
     type WhitespaceData,
   } from 'lightweight-charts';
-  import type { Bar, ChartCut, ChartOverlays, VolumeBasis } from '../../data/instrument';
+  import type { Bar, BreakMark, ChartCut, ChartOverlays, VolumeBasis } from '../../data/instrument';
   import { SESSION_LABEL, type Session } from '../../data/live';
-  import { PERIOD_LABEL, clampWindow, cutMarks, decimals, periodSpan, periodsFor, type Period } from './chart';
+  import { BREAK_LABEL, PERIOD_LABEL, breakLines, breakPlaces, clampWindow, cutMarks, decimals, periodSpan, periodsFor, type Period } from './chart';
   import { PatternLines, SessionBands, VolumeProfile, ZoneBoxes, extendedRuns } from './chartPrimitives';
   import { patternDraws, patternMarks } from './patterns';
   import { structureAt, structureBoxes, structureLines, structureMarks, zoneEvidenceLines, type StructureBox } from './structure';
@@ -124,11 +124,13 @@
     volumeBases = null,
     basisNames = null,
     cuts = null,
+    breakMarks = null,
     resetKey = null,
     legend,
     volumePane = false,
     onlevel,
     onmark,
+    onbreak,
     onolder,
   }: {
     bars: readonly Bar[];
@@ -156,6 +158,8 @@
     basisNames?: readonly VolumeBasis[] | null;
     /** 서버 가격 기준 뷰가 잇지 못한 자리(`ChartData.cuts`) — 봉 위 표식으로만 그린다(화면은 계수를 계산하지 않음). */
     cuts?: readonly ChartCut[] | null;
+    /** 큰 하루 변동 표지(`ChartData.break_marks`) — `검증 대기`·검증된 판정을 봉 위 표식으로만 그린다(판정은 서버 것). */
+    breakMarks?: readonly BreakMark[] | null;
     /** 이 값이 바뀌면(다른 종목·시간틀) 처음 보기로 — 같으면 확대 범위를 지킨다. 없으면 봉이 바뀔 때마다 처음 보기로. */
     resetKey?: string | null;
     /** 차트 왼쪽 위 범례(트레이딩뷰식) — 인자 = 십자선이 가리킨 봉(없으면 마지막 봉). 주면 위 판독 줄 대신 차트 안에 그린다. */
@@ -164,6 +168,8 @@
     volumePane?: boolean;
     onlevel?: (key: string | null) => void;
     onmark?: (id: string) => void;
+    /** 판정이 있는 큰 하루 변동 표지를 누르면 — 그 판정(근거 주소는 부모가 연다). */
+    onbreak?: (mark: BreakMark) => void;
     /** 보는 범위가 왼쪽 끝(첫 봉 근처)에 닿으면 — 지난 봉을 더 받을 수 있는 쪽(분봉)이 준다. 받아 붙인 봉 앞으로 보던 자리는 그대로. */
     onolder?: () => void;
   } = $props();
@@ -649,6 +655,20 @@
     for (const m of cutMarks(cuts, bars, times && times.length === bars.length ? times : null)) {
       out.push({ time: t[m.index], position: 'aboveBar', shape: 'square', color: c.warn, size: 0.7, text: '단절', id: `cut:${m.date}` });
     }
+    // 큰 하루 변동(서버 `break_marks`) — `검증 대기` = 경고색 원, 검증된 것 = 흐린 원. 데이터 오류는 위 `단절` 표식이 같은 자리에 있다.
+    for (const p of breakPlaces(breakMarks, bars, times && times.length === bars.length ? times : null)) {
+      if (p.mark.status === 'VERIFIED_DATA_ERROR') continue;
+      const pending = p.mark.status === 'PENDING_VERIFICATION';
+      out.push({
+        time: t[p.index],
+        position: 'belowBar',
+        shape: 'circle',
+        color: pending ? c.warn : c.ink3,
+        size: 0.6,
+        text: BREAK_LABEL[p.mark.status] ?? p.mark.status,
+        id: `break:${p.mark.trade_date}`,
+      });
+    }
     out.sort((a, b) => (held.times.indexOf(a.time) - held.times.indexOf(b.time)));
     if (!markers) markers = createSeriesMarkers(candles, out);
     else markers.setMarkers(out);
@@ -704,10 +724,16 @@
   }
 
   function onClick(param: MouseEventParams<Time>) {
-    if (!onmark || param.logical === undefined || param.logical === null) return;
+    if (param.logical === undefined || param.logical === null) return;
     const i = Math.round(param.logical);
     const bar = bars[i];
     if (!bar) return;
+    const checked = breakAt.get(i)?.find((m) => m.verdict?.evidence_url);
+    if (checked && onbreak) {
+      onbreak(checked);
+      return;
+    }
+    if (!onmark) return;
     const hit = marks.find((m) => m.date === bar.date);
     if (hit) onmark(hit.id);
   }
@@ -816,7 +842,7 @@
   });
 
   $effect(() => {
-    void [overlays, levels, planZones, marks, cuts, show.ma, show.ema, show.bollinger, show.profile, show.swings, show.zones, show.range, show.structure, show.orderBlocks, show.fvg, show.patterns, show.rsi, show.macd];
+    void [overlays, levels, planZones, marks, cuts, breakMarks, show.ma, show.ema, show.bollinger, show.profile, show.swings, show.zones, show.range, show.structure, show.orderBlocks, show.fvg, show.patterns, show.rsi, show.macd];
     applyOverlays();
     applyMarkers();
   });
@@ -851,6 +877,15 @@
 
   const lastIndex = $derived(bars.length ? bars.length - 1 : null);
   const shownIndex = $derived(hover ?? lastIndex);
+  /** 봉 → 그 봉의 큰 하루 변동 표지(툴팁·누름). */
+  const breakAt = $derived.by(() => {
+    const at = new Map<number, BreakMark[]>();
+    for (const p of breakPlaces(breakMarks, bars, times && times.length === bars.length ? times : null)) {
+      at.set(p.index, [...(at.get(p.index) ?? []), p.mark]);
+    }
+    return at;
+  });
+  const hoverBreaks = $derived(hover !== null ? (breakAt.get(hover) ?? []) : []);
   const shown = $derived(shownIndex !== null ? (bars[shownIndex] ?? null) : null);
   const change = $derived(shownIndex !== null && overlays && shownIndex < overlays.change_pct.length ? (overlays.change_pct[shownIndex] ?? null) : null);
   const shownSession = $derived(shownIndex !== null && sessions ? (sessions[shownIndex] ?? null) : null);
@@ -906,7 +941,7 @@
         </p>
       {/if}
     {/if}
-    {#if interactive && hover !== null && shown && (!legend || hoverZone || hoverStruct)}
+    {#if interactive && hover !== null && shown && (!legend || hoverZone || hoverStruct || hoverBreaks.length)}
       <div class="float tnum" class:left={tipLeft} style:--x="{pointerX}px" aria-hidden="true">
         <b>{barLabel(shown)}{shownSession && shownSession !== 'REGULAR' ? ` · ${SESSION_LABEL[shownSession as Session] ?? shownSession}` : ''}</b>
         {#if !legend}
@@ -927,6 +962,12 @@
             {#each structureLines(hoverStruct) as text, k (k)}<span class:zh={k === 0}>{text}</span>{/each}
           </span>
         {/if}
+        {#each hoverBreaks as mark (mark.status + mark.trade_date)}
+          <span class="zone">
+            {#each breakLines(mark) as text, k (k)}<span class:zh={k === 0}>{text}</span>{/each}
+            {#if mark.verdict?.evidence_url}<span>누르면 근거 열기</span>{/if}
+          </span>
+        {/each}
       </div>
     {/if}
   </div>

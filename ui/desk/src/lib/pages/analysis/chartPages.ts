@@ -57,6 +57,7 @@ export function sliceOlder(data: ChartData, ts: number): ChartData {
     row_volume_basis: keepRows(data.row_volume_basis, n, keep),
     overlays: data.overlays && mapRows(data.overlays, (values) => keepRows(values, n, keep) ?? nulls(keep.length)),
     cuts: data.cuts && data.cuts.filter((c) => c.row_ts === null || c.row_ts < ts),
+    break_marks: data.break_marks && data.break_marks.filter((m) => m.row_ts === null || m.row_ts < ts),
     bar_count: keep.length,
   };
 }
@@ -94,6 +95,16 @@ export function appendOlder(newer: ChartData, older: ChartData): ChartData | nul
           seen.add(key);
           return true;
         });
+  const marked = new Set<string>();
+  const breakMarks =
+    newer.break_marks === null && prior.break_marks === null
+      ? null
+      : [...(prior.break_marks ?? []), ...(newer.break_marks ?? [])].filter((m) => {
+          const key = `${m.row_ts ?? m.trade_date}|${m.status}`;
+          if (marked.has(key)) return false;
+          marked.add(key);
+          return true;
+        });
   const actions = new Map(newer.applied_actions.map((a) => [`${a.kind}|${a.ex_date}|${a.price_factor}`, a]));
   for (const a of prior.applied_actions) actions.set(`${a.kind}|${a.ex_date}|${a.price_factor}`, a);
   return {
@@ -106,6 +117,7 @@ export function appendOlder(newer: ChartData, older: ChartData): ChartData | nul
     row_volume_basis: join(prior.row_volume_basis, newer.row_volume_basis),
     overlays,
     cuts,
+    break_marks: breakMarks,
     applied_actions: [...actions.values()],
     bar_count: n + m,
     months_read: [...new Set([...prior.months_read, ...newer.months_read])],

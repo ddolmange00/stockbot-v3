@@ -2,8 +2,8 @@
  * 차트 확대·이동 계산(2026-09-28 폰 피드백) — 핀치/휠의 기준점 고정, 끝 넘침 자르기, 가로/세로 판정, 기간 단추의 봉 수.
  */
 import { describe, expect, it } from 'vitest';
-import type { Bar } from '../../data/instrument';
-import { clampWindow, cutMarks, gestureAxis, panEnd, periodSpan, periodsFor, priceBasisLine, priceRange, zoomWindow } from './chart';
+import type { Bar, BreakMark } from '../../data/instrument';
+import { breakLines, breakPlaces, clampWindow, cutMarks, gestureAxis, panEnd, periodSpan, periodsFor, priceBasisLine, priceRange, zoomWindow } from './chart';
 
 const bar = (date: string, time?: string): Bar => ({ date, open: '1', high: '1', low: '1', close: '1', volume: 0, turnover: null, quality: 'HEALTHY', ...(time ? { time } : {}) });
 
@@ -85,6 +85,27 @@ describe('기간 단추', () => {
     expect(periodSpan(bars, '1D')).toBe(3);
     expect(periodSpan(bars, '3D')).toBe(9);
     expect(periodSpan(bars, '5D')).toBe(9);
+  });
+});
+
+describe('큰 하루 변동 표지(서버 break_marks → 봉 자리·설명 줄만)', () => {
+  const bar = (date: string): Bar => ({ date, open: '1', high: '1', low: '1', close: '1', volume: 1, turnover: null, quality: 'HEALTHY' });
+  const pending: BreakMark = { trade_date: '2026-06-02', row_ts: null, status: 'PENDING_VERIFICATION', text: '검증 대기 — 팩트체크 전', close_ratio: 0.559, verdict: null };
+  const real: BreakMark = {
+    trade_date: '2026-06-03', row_ts: null, status: 'VERIFIED_REAL_MOVE', text: '검증됨: 실제 시장 움직임', close_ratio: 1.9,
+    verdict: { verdict: 'REAL_MOVE', verdict_id: 'v', evidence_url: 'https://example.com/a', evidence_kind: 'news', evidence_summary: 'trial result', confidence: 'HIGH', checker: 'A', checked_at: '2026-10-10T08:32:00Z', id_resolved_at: 'SESSION' },
+  };
+  it('일봉은 그 거래일 봉, 분봉은 그 세션 첫 분, 창 앞·없는 값은 그리지 않는다', () => {
+    const daily = ['2026-06-01', '2026-06-02', '2026-06-03'].map(bar);
+    expect(breakPlaces([pending, real], daily).map((p) => [p.index, p.mark.status])).toEqual([[1, 'PENDING_VERIFICATION'], [2, 'VERIFIED_REAL_MOVE']]);
+    expect(breakPlaces([{ ...pending, trade_date: '2026-05-01' }], daily)).toEqual([]);
+    expect(breakPlaces(null, daily)).toEqual([]);
+    const minutes = ['2026-06-02', '2026-06-02', '2026-06-03'].map(bar);
+    expect(breakPlaces([{ ...real, row_ts: 3000 }], minutes, [1000, 2000, 3000]).map((p) => p.index)).toEqual([2]);
+  });
+  it('설명 줄은 서버 글자 — 판정이 있으면 근거 요약·종류·신뢰도·주소, 검증 대기는 판정 줄 없음', () => {
+    expect(breakLines(pending)).toEqual(['검증 대기 · 종가 비 0.559', '검증 대기 — 팩트체크 전']);
+    expect(breakLines(real)).toEqual(['검증됨 · 종가 비 1.9', '검증됨: 실제 시장 움직임', 'trial result', 'news · 신뢰도 HIGH · 확인 2026-10-10', 'https://example.com/a']);
   });
 });
 

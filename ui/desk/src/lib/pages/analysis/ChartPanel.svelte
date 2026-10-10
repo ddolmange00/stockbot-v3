@@ -30,7 +30,7 @@
   import IndicatorDialog from './IndicatorDialog.svelte';
   import { overlayPrefs, toggleOverlay } from './overlayPrefs.svelte';
   import SourceNote from './SourceNote.svelte';
-  import type { StructureZone } from '../../data/instrument';
+  import type { BreakMark, StructureZone } from '../../data/instrument';
   import { kstShort, priceText } from './view';
 
   let {
@@ -259,6 +259,16 @@
   const enabledCount = $derived(INDICATORS.filter((d) => enabled[d.key]).length);
   const tfLabel = $derived(TF_LABEL[tf] ?? tf);
 
+  /** 큰 하루 변동 표지 수(서버 `break_marks`) — 범례 글자만. */
+  const pendingBreaks = $derived(data?.break_marks?.filter((m) => m.status === 'PENDING_VERIFICATION').length ?? 0);
+  const checkedBreaks = $derived(data?.break_marks?.filter((m) => m.verdict !== null).length ?? 0);
+
+  /** 판정 근거(서버가 준 주소) — 새 창, 이 창과 끊어서. http(s) 만. */
+  function openEvidence(mark: BreakMark) {
+    const url = mark.verdict?.evidence_url;
+    if (url && /^https?:\/\//.test(url)) window.open(url, '_blank', 'noopener,noreferrer');
+  }
+
   const sourceLines = $derived(
     data
       ? [
@@ -381,6 +391,8 @@
         volumeBases={view.bases}
         basisNames={data.volume_bases}
         cuts={data.cuts}
+        breakMarks={data.break_marks}
+        onbreak={openEvidence}
         {resetKey}
         {levels}
         {planZones}
@@ -427,6 +439,8 @@
         {#if show.zones && ov?.zones?.runner}<span class="lg">존 — {ov.zones.runner}</span>{/if}
         {#if planZones.some((z) => z.tone !== 'runner') && ov?.zones?.runner}<span class="lg"><i class="box"></i>계획 자리 상자(같은 존 계산)</span>{/if}
         {#if marks.length}<span class="lg">▼ 공시 접수일</span>{/if}
+        {#if pendingBreaks}<span class="lg">● 검증 대기 {pendingBreaks}곳(원장이 설명하지 못하는 큰 하루 변동 — 자르지 않고 이어 그림)</span>{/if}
+        {#if checkedBreaks}<span class="lg">● 검증됨 {checkedBreaks}곳(표식을 누르면 근거)</span>{/if}
         {#if hasExtended}<span class="lg"><i class="ext"></i>장외 세션(프리·애프터·주간거래 — 러너 판단 제외)</span>{/if}
         {#if view?.formingLast}<span class="lg"><i class="forming"></i>형성 중인 봉</span>{/if}
         <SourceNote lines={sourceLines} />
