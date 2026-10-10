@@ -9,6 +9,8 @@
    */
   import { desk } from '../data/client.svelte';
   import { describeError } from '../data/protocol';
+  import { kstStamp } from '../format';
+  import { now } from '../now.svelte';
   import { router } from '../router.svelte';
   import Skeleton from '../widgets/state/Skeleton.svelte';
   import { caution } from './caution.svelte';
@@ -32,7 +34,10 @@
     const source = data.mode_source === 'RUST_RUNTIME' ? ' · 모드 = 러너 heartbeat' : '';
     const why = data.mode_blank_reason ?? data.blank_reason;
     const blank = data.mode === null && why ? ` · 모드 미상: ${why}` : '';
-    return `주문 능력 ${cap}${reason} · env ${env}${source}${blank} · 누르면 운용 상태`;
+    // 정지·실패 감독기의 마지막 문서 시각(서버 supervisor_observed_at) — "러너 정지"가 언제부터인지.
+    const r = data.runner;
+    const stopped = r && (r.alive === false || r.lifecycle_state === 'STOPPED') && r.supervisor_observed_at ? ` · 러너 정지 기록 ${kstStamp(r.supervisor_observed_at, now.minute)}` : '';
+    return `주문 능력 ${cap}${reason} · env ${env}${source}${stopped}${blank} · 누르면 운용 상태`;
   });
 
   /** 모드 배지의 접근 이름 — 받기 전에는 "불러오는 중", 조회 실패면 실패, 받은 뒤 null 이면 "미상". */
