@@ -858,6 +858,10 @@ def massive_actions(
 # ── 커밋 전 병합 ───────────────────────────────────────────────────────────
 
 
+#: 팩트체크 정정의 원천 id(`normalize.fact_check.SOURCE_ID` 가 이 값을 쓴다).
+FACT_CHECK_SOURCE_ID = "fact_check"
+
+
 def _content(row: Mapping[str, Any]) -> tuple:
     return tuple(
         row.get(column) for column in CORPORATE_ACTION_COLUMNS if column not in _LINEAGE_COLUMNS
@@ -880,6 +884,8 @@ class MergedActions:
     revised: list[str] = field(default_factory=list)
     #: 커밋돼 있는데 이번 정규화가 만들지 않은 논리 사실 수(지우지 않는다 — 원장은 덧붙이기만).
     not_reproduced: int = 0
+    #: 최신 revision 이 팩트체크 정정(``source_id = fact_check``)이라 원천 재정규화로 되돌리지 않은 행 id.
+    held_by_fact_check: list[str] = field(default_factory=list)
 
 
 def merge_actions(
@@ -898,6 +904,9 @@ def merge_actions(
       파티션 이력에서 증명하고(`stock_lake::commit::verify_supersedes_history`), 2층은 시장의 모든 해를 읽어 대체된
       행을 뺀다 — 파티션을 건너는 계보가 맞다. 커밋된 행은 고치지 않는다.
     * 처음 보는 사실은 ``partition_of(row)`` 의 파티션에 revision 0 으로.
+    * 최신 revision 이 팩트체크 정정(``source_id = fact_check`` — 원천 행을 공시 근거로 고친 다음 revision, 대표님 2026-10-10)이면
+      다른 원천의 재정규화는 그 위에 다음 revision 을 쌓지 않는다(``held_by_fact_check``) — 원천이 같은 이벤트를 다시 보내도
+      정정이 원천 판으로 되돌아가지 않는다. 팩트체크 행끼리는 보통 규칙(내용이 다르면 다음 revision).
     """
     out = MergedActions()
     committed: dict[str, list[dict[str, Any]]] = {
@@ -921,6 +930,11 @@ def merge_actions(
             partition, row = partition_of(candidate), dict(candidate)
         elif _content(held[1]) == _content(candidate):
             out.unchanged += 1
+            continue
+        elif held[1].get("source_id") == FACT_CHECK_SOURCE_ID and (
+            candidate.get("source_id") != FACT_CHECK_SOURCE_ID
+        ):
+            out.held_by_fact_check.append(str(held[1]["action_row_id"]))
             continue
         else:
             previous = held[1]

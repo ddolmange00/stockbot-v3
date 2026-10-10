@@ -216,6 +216,11 @@ def main(argv: Sequence[str] | None = None, *, now_ns: Callable[[], int] = time.
         notes.append(
             f"커밋돼 있으나 이번 정규화가 만들지 않은 원장 행 {merged.not_reproduced}건 — 지우지 않음"
         )
+    if merged.held_by_fact_check:
+        notes.append(
+            f"팩트체크 정정이 최신이라 원천 판으로 되돌리지 않은 행 {len(merged.held_by_fact_check)}건: "
+            + "; ".join(merged.held_by_fact_check[:MAX_LISTED])
+        )
     if market == "KR":
         all_actions = [row for rows in existing.values() for row in rows]
         all_actions += [row for rows in merged.added.values() for row in rows]
