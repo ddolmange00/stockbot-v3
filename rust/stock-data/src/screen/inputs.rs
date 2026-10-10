@@ -389,7 +389,10 @@ pub struct ShortSignal {
 }
 
 /// `compute_short_signal` over observations **oldest first**; `lookback`
-/// counts observations (the legacy's index arithmetic).
+/// counts observations. The change needs the latest and the observation
+/// `lookback` before it (`lookback + 1` rows): fewer is no change, never one over
+/// a shorter span (대표님 2026-10-10 — the legacy fell back to the oldest row,
+/// so two observations were judged as "five back").
 pub fn short_signal(days: &[BalanceDay], lookback: usize) -> ShortSignal {
     let empty = ShortSignal {
         rel_change: None,
@@ -400,10 +403,10 @@ pub fn short_signal(days: &[BalanceDay], lookback: usize) -> ShortSignal {
     let Some(latest) = days.last() else {
         return empty;
     };
-    if !latest.level.is_finite() || days.len() < 2 {
+    if !latest.level.is_finite() || days.len() < lookback + 1 {
         return empty;
     }
-    let prior = days[days.len().saturating_sub(1 + lookback)].level;
+    let prior = days[days.len() - 1 - lookback].level;
     if !prior.is_finite() || prior <= 0.0 {
         return empty;
     }

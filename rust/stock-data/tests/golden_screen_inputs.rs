@@ -245,8 +245,14 @@ fn short_cover_states() {
         k::short_cover(&drop, 200 + k::SHORT_MAX_STALE_DAYS + 1),
         TagVerdict::unknown(reasons::BALANCE_STALE)
     );
-    let flat = k::short_signal(&mk(&[1.0, 0.9], 200), 5);
+    let flat = k::short_signal(&mk(&[1.0, 1.0, 1.0, 1.0, 1.0, 0.9], 200), 5);
     assert_eq!(k::short_cover(&flat, 200), TagVerdict::decided(false));
+    // Two observations are not "five back" (대표님 2026-10-10): undecided.
+    let two = k::short_signal(&mk(&[1.0, 0.5], 200), 5);
+    assert_eq!(
+        k::short_cover(&two, 200),
+        TagVerdict::unknown(reasons::BALANCE_SHORT)
+    );
     let one = k::short_signal(&mk(&[1.0], 200), 5);
     assert_eq!(
         k::short_cover(&one, 200),

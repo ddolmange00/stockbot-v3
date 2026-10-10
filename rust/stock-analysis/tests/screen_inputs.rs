@@ -296,6 +296,84 @@ fn acc_inputs_choice_is_by_production_instant() {
     );
 }
 
+/// One publication with a balance for each `(ticker, ratio)`.
+fn balance_file_of(dir: &Path, day: &str, imported: &str, rows: &[(&str, f64)]) {
+    let compact = day.replace('-', "");
+    let bars: serde_json::Map<String, serde_json::Value> = rows
+        .iter()
+        .map(|(t, r)| {
+            (
+                (*t).to_owned(),
+                json!([{"date": compact, "short_ratio_pct": r, "balance_qty": 1.0,
+                        "listed_shares": 100.0, "market": "KOSDAQ"}]),
+            )
+        })
+        .collect();
+    let doc = json!({
+        "version": 1, "published_for": compact, "imported_at_utc": imported,
+        "sources": [], "conflicts": [], "bars": bars
+    });
+    std::fs::write(
+        dir.join(format!("KR_short_balance_{compact}.json")),
+        serde_json::to_vec(&doc).unwrap(),
+    )
+    .unwrap();
+}
+
+/// 대표님 2026-10-10: "five back" needs six KRX balance days — two observations are
+/// not judged as five back, and a ticker missing one of its six days is a gap.
+#[test]
+fn kr_short_cover_needs_six_balance_days() {
+    let tmp = Temp::new("short_six");
+    let dir = tmp.path();
+    let imported = "2026-09-04T18:41:58.798606+00:00";
+    let days = [
+        "2026-08-26",
+        "2026-08-27",
+        "2026-08-28",
+        "2026-08-31",
+        "2026-09-01",
+        "2026-09-02",
+    ];
+    for (i, d) in days.iter().enumerate() {
+        let mut rows = vec![("005930", 1.0 - 0.1 * i as f64)];
+        // 000660 has the last two days only (1.00 → 0.50: −50 % over one day, not five).
+        if i >= 4 {
+            rows.push(("000660", if i == 4 { 1.0 } else { 0.5 }));
+        }
+        // 060310 misses 08-28: a hole in its window.
+        if i != 2 {
+            rows.push(("060310", 1.0 - 0.1 * i as f64));
+        }
+        balance_file_of(dir, d, imported, &rows);
+    }
+    let clock = Clock::new(
+        "KR",
+        Some(parse_date("2026-09-05").unwrap()),
+        kst("2026-10-04", 12),
+    )
+    .unwrap();
+    let mut report = si::Report::default();
+    let rows = si::kr_short_rows(dir, clock, &resolve, &mut report).unwrap();
+    let full = values(&rows, "KR-000000335");
+    assert_eq!(full["scrin_short__short_cover"].0, Some(1));
+    assert!((full["scrin_short__short_rel_change"].1.unwrap() + 0.5).abs() < 1e-9);
+    let two = values(&rows, "KR-000000044");
+    assert_eq!(two["scrin_short__short_cover"].2, "MISSING");
+    assert_eq!(two["scrin_short__short_surge"].2, "MISSING");
+    assert!(!two.contains_key("scrin_short__short_rel_change"));
+    let holed = values(&rows, "KR-000000500");
+    assert_eq!(holed["scrin_short__short_cover"].2, "MISSING");
+    assert_eq!(
+        report.unknown["scrin_short__short_cover"]["SHORT_BALANCE_HISTORY_SHORT"],
+        1
+    );
+    assert_eq!(
+        report.unknown["scrin_short__short_cover"][si::KRX_BALANCE_GAP],
+        1
+    );
+}
+
 fn balance_file(dir: &Path, day: &str, imported: &str, ratio: f64) {
     let compact = day.replace('-', "");
     let doc = json!({

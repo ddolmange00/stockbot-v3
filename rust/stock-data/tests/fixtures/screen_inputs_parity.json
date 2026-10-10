@@ -14818,8 +14818,8 @@
     1.0,
     0.7
    ],
-   "rel_change": -0.30000000000000004,
-   "cover_meets": true,
+   "rel_change": null,
+   "cover_meets": false,
    "surge_risk": false
   },
   {
@@ -14865,7 +14865,7 @@
     1.72,
     1.75
    ],
-   "rel_change": 0.017441860465116296,
+   "rel_change": null,
    "cover_meets": false,
    "surge_risk": false
   },
@@ -14906,8 +14906,8 @@
     1.15,
     1.03
    ],
-   "rel_change": -0.42134831460674155,
-   "cover_meets": true,
+   "rel_change": null,
+   "cover_meets": false,
    "surge_risk": false
   },
   {
@@ -14931,8 +14931,8 @@
     1.35,
     1.03
    ],
-   "rel_change": -0.5462555066079295,
-   "cover_meets": true,
+   "rel_change": null,
+   "cover_meets": false,
    "surge_risk": false
   },
   {
@@ -14947,8 +14947,8 @@
     2.77,
     0.03
    ],
-   "rel_change": -0.963855421686747,
-   "cover_meets": true,
+   "rel_change": null,
+   "cover_meets": false,
    "surge_risk": false
   },
   {
@@ -14963,16 +14963,16 @@
     0.53,
     2.73
    ],
-   "rel_change": 4.055555555555555,
+   "rel_change": null,
    "cover_meets": false,
-   "surge_risk": true
+   "surge_risk": false
   },
   {
    "levels": [
     1.7,
     1.99
    ],
-   "rel_change": 0.17058823529411768,
+   "rel_change": null,
    "cover_meets": false,
    "surge_risk": false
   },
@@ -14984,7 +14984,7 @@
     1.27,
     0.82
    ],
-   "rel_change": -0.2336448598130842,
+   "rel_change": null,
    "cover_meets": false,
    "surge_risk": false
   },
@@ -15043,9 +15043,9 @@
     1.39,
     2.76
    ],
-   "rel_change": 1.13953488372093,
+   "rel_change": null,
    "cover_meets": false,
-   "surge_risk": true
+   "surge_risk": false
   },
   {
    "levels": [
@@ -15066,9 +15066,9 @@
     1.43,
     2.61
    ],
-   "rel_change": 0.562874251497006,
+   "rel_change": null,
    "cover_meets": false,
-   "surge_risk": true
+   "surge_risk": false
   },
   {
    "levels": [
@@ -15093,8 +15093,8 @@
     2.14,
     1.09
    ],
-   "rel_change": -0.6093189964157706,
-   "cover_meets": true,
+   "rel_change": null,
+   "cover_meets": false,
    "surge_risk": false
   },
   {
@@ -15104,9 +15104,9 @@
     0.31,
     2.47
    ],
-   "rel_change": 1.3084112149532712,
+   "rel_change": null,
    "cover_meets": false,
-   "surge_risk": true
+   "surge_risk": false
   },
   {
    "levels": [],
@@ -15141,8 +15141,8 @@
     1.59,
     0.25
    ],
-   "rel_change": -0.8554913294797688,
-   "cover_meets": true,
+   "rel_change": null,
+   "cover_meets": false,
    "surge_risk": false
   },
   {
@@ -15159,8 +15159,8 @@
     1.89,
     0.87
    ],
-   "rel_change": -0.6561264822134386,
-   "cover_meets": true,
+   "rel_change": null,
+   "cover_meets": false,
    "surge_risk": false
   },
   {
@@ -15211,8 +15211,8 @@
     2.61,
     0.67
    ],
-   "rel_change": -0.4416666666666666,
-   "cover_meets": true,
+   "rel_change": null,
+   "cover_meets": false,
    "surge_risk": false
   },
   {
@@ -15221,9 +15221,9 @@
     2.64,
     2.82
    ],
-   "rel_change": 2.0989010989010985,
+   "rel_change": null,
    "cover_meets": false,
-   "surge_risk": true
+   "surge_risk": false
   },
   {
    "levels": [
@@ -15248,8 +15248,8 @@
     0.96,
     0.03
    ],
-   "rel_change": -0.9850746268656716,
-   "cover_meets": true,
+   "rel_change": null,
+   "cover_meets": false,
    "surge_risk": false
   },
   {
@@ -15257,7 +15257,7 @@
     1.06,
     1.22
    ],
-   "rel_change": 0.150943396226415,
+   "rel_change": null,
    "cover_meets": false,
    "surge_risk": false
   },
@@ -15266,8 +15266,8 @@
     3.0,
     0.41
    ],
-   "rel_change": -0.8633333333333333,
-   "cover_meets": true,
+   "rel_change": null,
+   "cover_meets": false,
    "surge_risk": false
   },
   {
@@ -15332,9 +15332,9 @@
     0.56,
     1.12
    ],
-   "rel_change": 1.0,
+   "rel_change": null,
    "cover_meets": false,
-   "surge_risk": true
+   "surge_risk": false
   },
   {
    "levels": [
@@ -15368,9 +15368,9 @@
     1.8,
     2.57
    ],
-   "rel_change": 0.42777777777777765,
+   "rel_change": null,
    "cover_meets": false,
-   "surge_risk": true
+   "surge_risk": false
   },
   {
    "levels": [
@@ -15406,8 +15406,8 @@
     1.99,
     1.85
    ],
-   "rel_change": -0.32971014492753614,
-   "cover_meets": true,
+   "rel_change": null,
+   "cover_meets": false,
    "surge_risk": false
   },
   {
@@ -15429,9 +15429,9 @@
     0.05,
     0.5
    ],
-   "rel_change": 9.0,
+   "rel_change": null,
    "cover_meets": false,
-   "surge_risk": true
+   "surge_risk": false
   },
   {
    "levels": [
@@ -15461,9 +15461,9 @@
     0.99,
     2.18
    ],
-   "rel_change": 1.2020202020202022,
+   "rel_change": null,
    "cover_meets": false,
-   "surge_risk": true
+   "surge_risk": false
   },
   {
    "levels": [
@@ -15487,26 +15487,26 @@
     0.1,
     2.96
    ],
-   "rel_change": 2.7468354430379747,
+   "rel_change": null,
    "cover_meets": false,
-   "surge_risk": true
+   "surge_risk": false
   },
   {
    "levels": [
     0.6,
     2.72
    ],
-   "rel_change": 3.5333333333333337,
+   "rel_change": null,
    "cover_meets": false,
-   "surge_risk": true
+   "surge_risk": false
   },
   {
    "levels": [
     1.95,
     1.11
    ],
-   "rel_change": -0.4307692307692307,
-   "cover_meets": true,
+   "rel_change": null,
+   "cover_meets": false,
    "surge_risk": false
   },
   {
@@ -15571,7 +15571,7 @@
     0.93,
     2.07
    ],
-   "rel_change": 0.06153846153846148,
+   "rel_change": null,
    "cover_meets": false,
    "surge_risk": false
   },
@@ -15684,9 +15684,9 @@
     0.94,
     0.87
    ],
-   "rel_change": 1.9000000000000004,
+   "rel_change": null,
    "cover_meets": false,
-   "surge_risk": true
+   "surge_risk": false
   },
   {
    "levels": [
@@ -15706,9 +15706,9 @@
     0.79,
     1.83
    ],
-   "rel_change": 1.3164556962025316,
+   "rel_change": null,
    "cover_meets": false,
-   "surge_risk": true
+   "surge_risk": false
   },
   {
    "levels": [
@@ -15728,7 +15728,7 @@
     1.68,
     1.56
    ],
-   "rel_change": -0.07142857142857137,
+   "rel_change": null,
    "cover_meets": false,
    "surge_risk": false
   },
@@ -15737,8 +15737,8 @@
     2.92,
     1.66
    ],
-   "rel_change": -0.4315068493150685,
-   "cover_meets": true,
+   "rel_change": null,
+   "cover_meets": false,
    "surge_risk": false
   },
   {
@@ -15817,8 +15817,8 @@
     2.15,
     1.05
    ],
-   "rel_change": -0.38596491228070173,
-   "cover_meets": true,
+   "rel_change": null,
+   "cover_meets": false,
    "surge_risk": false
   },
   {
@@ -15850,9 +15850,9 @@
     1.05,
     1.96
    ],
-   "rel_change": 0.7818181818181816,
+   "rel_change": null,
    "cover_meets": false,
-   "surge_risk": true
+   "surge_risk": false
   },
   {
    "levels": [],
@@ -15868,8 +15868,8 @@
     0.27,
     0.01
    ],
-   "rel_change": -0.9880952380952381,
-   "cover_meets": true,
+   "rel_change": null,
+   "cover_meets": false,
    "surge_risk": false
   },
   {
@@ -15880,16 +15880,16 @@
     0.26,
     2.87
    ],
-   "rel_change": 0.3798076923076923,
+   "rel_change": null,
    "cover_meets": false,
-   "surge_risk": true
+   "surge_risk": false
   },
   {
    "levels": [
     2.27,
     1.68
    ],
-   "rel_change": -0.2599118942731278,
+   "rel_change": null,
    "cover_meets": false,
    "surge_risk": false
   },
@@ -15899,8 +15899,8 @@
     0.61,
     0.82
    ],
-   "rel_change": -0.7162629757785468,
-   "cover_meets": true,
+   "rel_change": null,
+   "cover_meets": false,
    "surge_risk": false
   },
   {
@@ -15910,18 +15910,18 @@
     2.39,
     1.13
    ],
-   "rel_change": 3.5199999999999996,
+   "rel_change": null,
    "cover_meets": false,
-   "surge_risk": true
+   "surge_risk": false
   },
   {
    "levels": [
     1.42,
     2.19
    ],
-   "rel_change": 0.5422535211267606,
+   "rel_change": null,
    "cover_meets": false,
-   "surge_risk": true
+   "surge_risk": false
   },
   {
    "levels": [
@@ -15936,8 +15936,8 @@
     1.99,
     0.35
    ],
-   "rel_change": -0.8241206030150754,
-   "cover_meets": true,
+   "rel_change": null,
+   "cover_meets": false,
    "surge_risk": false
   },
   {
@@ -15961,7 +15961,7 @@
     1.87,
     0.86
    ],
-   "rel_change": -0.03370786516853935,
+   "rel_change": null,
    "cover_meets": false,
    "surge_risk": false
   },
@@ -15987,7 +15987,7 @@
     2.41,
     1.36
    ],
-   "rel_change": -0.2568306010928961,
+   "rel_change": null,
    "cover_meets": false,
    "surge_risk": false
   },
@@ -16026,8 +16026,8 @@
     0.25,
     0.51
    ],
-   "rel_change": -0.8271186440677967,
-   "cover_meets": true,
+   "rel_change": null,
+   "cover_meets": false,
    "surge_risk": false
   },
   {
@@ -16037,8 +16037,8 @@
     2.48,
     1.78
    ],
-   "rel_change": -0.3819444444444444,
-   "cover_meets": true,
+   "rel_change": null,
+   "cover_meets": false,
    "surge_risk": false
   },
   {
@@ -16046,8 +16046,8 @@
     2.87,
     0.64
    ],
-   "rel_change": -0.7770034843205574,
-   "cover_meets": true,
+   "rel_change": null,
+   "cover_meets": false,
    "surge_risk": false
   },
   {
@@ -16071,8 +16071,8 @@
     1.04,
     1.12
    ],
-   "rel_change": -0.4042553191489361,
-   "cover_meets": true,
+   "rel_change": null,
+   "cover_meets": false,
    "surge_risk": false
   },
   {
@@ -16117,9 +16117,9 @@
     2.55,
     2.56
    ],
-   "rel_change": 0.8823529411764705,
+   "rel_change": null,
    "cover_meets": false,
-   "surge_risk": true
+   "surge_risk": false
   },
   {
    "levels": [
@@ -16148,9 +16148,9 @@
     1.62,
     2.6
    ],
-   "rel_change": 0.35416666666666674,
+   "rel_change": null,
    "cover_meets": false,
-   "surge_risk": true
+   "surge_risk": false
   },
   {
    "levels": [
@@ -16159,8 +16159,8 @@
     2.74,
     0.24
    ],
-   "rel_change": -0.9139784946236559,
-   "cover_meets": true,
+   "rel_change": null,
+   "cover_meets": false,
    "surge_risk": false
   },
   {
@@ -16169,9 +16169,9 @@
     2.03,
     2.29
    ],
-   "rel_change": 2.136986301369863,
+   "rel_change": null,
    "cover_meets": false,
-   "surge_risk": true
+   "surge_risk": false
   },
   {
    "levels": [
@@ -16208,9 +16208,9 @@
     0.22,
     1.65
    ],
-   "rel_change": 6.5,
+   "rel_change": null,
    "cover_meets": false,
-   "surge_risk": true
+   "surge_risk": false
   },
   {
    "levels": [
@@ -16232,7 +16232,7 @@
     0.35,
     1.77
    ],
-   "rel_change": -0.05851063829787228,
+   "rel_change": null,
    "cover_meets": false,
    "surge_risk": false
   },
@@ -16242,7 +16242,7 @@
     2.92,
     2.75
    ],
-   "rel_change": 0.12244897959183665,
+   "rel_change": null,
    "cover_meets": false,
    "surge_risk": false
   },
@@ -16268,9 +16268,9 @@
     2.94,
     2.12
    ],
-   "rel_change": 1.1855670103092786,
+   "rel_change": null,
    "cover_meets": false,
-   "surge_risk": true
+   "surge_risk": false
   },
   {
    "levels": [
@@ -16337,8 +16337,8 @@
     1.41,
     1.32
    ],
-   "rel_change": -0.5599999999999999,
-   "cover_meets": true,
+   "rel_change": null,
+   "cover_meets": false,
    "surge_risk": false
   },
   {
@@ -16373,9 +16373,9 @@
     0.56,
     2.59
    ],
-   "rel_change": 3.624999999999999,
+   "rel_change": null,
    "cover_meets": false,
-   "surge_risk": true
+   "surge_risk": false
   },
   {
    "levels": [],
@@ -16419,8 +16419,8 @@
     2.59,
     0.52
    ],
-   "rel_change": -0.7094972067039106,
-   "cover_meets": true,
+   "rel_change": null,
+   "cover_meets": false,
    "surge_risk": false
   },
   {
@@ -16495,9 +16495,9 @@
     2.19,
     2.42
    ],
-   "rel_change": 16.28571428571428,
+   "rel_change": null,
    "cover_meets": false,
-   "surge_risk": true
+   "surge_risk": false
   },
   {
    "levels": [
@@ -16555,7 +16555,7 @@
     1.26,
     2.67
    ],
-   "rel_change": 0.08979591836734684,
+   "rel_change": null,
    "cover_meets": false,
    "surge_risk": false
   },
@@ -16594,9 +16594,9 @@
     0.87,
     2.29
    ],
-   "rel_change": 1.632183908045977,
+   "rel_change": null,
    "cover_meets": false,
-   "surge_risk": true
+   "surge_risk": false
   },
   {
    "levels": [
@@ -16637,9 +16637,9 @@
     0.68,
     2.85
    ],
-   "rel_change": 1.544642857142857,
+   "rel_change": null,
    "cover_meets": false,
-   "surge_risk": true
+   "surge_risk": false
   },
   {
    "levels": [
@@ -16718,7 +16718,7 @@
     2.67,
     2.5
    ],
-   "rel_change": -0.0636704119850187,
+   "rel_change": null,
    "cover_meets": false,
    "surge_risk": false
   },
@@ -16727,7 +16727,7 @@
     1.94,
     2.19
    ],
-   "rel_change": 0.1288659793814433,
+   "rel_change": null,
    "cover_meets": false,
    "surge_risk": false
   },
@@ -16782,8 +16782,8 @@
     2.41,
     0.23
    ],
-   "rel_change": -0.603448275862069,
-   "cover_meets": true,
+   "rel_change": null,
+   "cover_meets": false,
    "surge_risk": false
   },
   {
@@ -16923,7 +16923,7 @@
     0.12,
     1.83
    ],
-   "rel_change": 0.02808988764044946,
+   "rel_change": null,
    "cover_meets": false,
    "surge_risk": false
   },
@@ -16932,7 +16932,7 @@
     1.82,
     1.66
    ],
-   "rel_change": -0.08791208791208799,
+   "rel_change": null,
    "cover_meets": false,
    "surge_risk": false
   },
@@ -16988,9 +16988,9 @@
     1.76,
     1.42
    ],
-   "rel_change": 0.44897959183673464,
+   "rel_change": null,
    "cover_meets": false,
-   "surge_risk": true
+   "surge_risk": false
   },
   {
    "levels": [],
@@ -17020,7 +17020,7 @@
     0.83,
     1.27
    ],
-   "rel_change": -0.015503875968992262,
+   "rel_change": null,
    "cover_meets": false,
    "surge_risk": false
   },
@@ -17079,9 +17079,9 @@
     0.88,
     2.56
    ],
-   "rel_change": 0.5147928994082841,
+   "rel_change": null,
    "cover_meets": false,
-   "surge_risk": true
+   "surge_risk": false
   },
   {
    "levels": [
@@ -17112,9 +17112,9 @@
     0.93,
     0.76
    ],
-   "rel_change": 1.620689655172414,
+   "rel_change": null,
    "cover_meets": false,
-   "surge_risk": true
+   "surge_risk": false
   },
   {
    "levels": [
@@ -17136,8 +17136,8 @@
     0.44,
     0.1
    ],
-   "rel_change": -0.7727272727272727,
-   "cover_meets": true,
+   "rel_change": null,
+   "cover_meets": false,
    "surge_risk": false
   },
   {
@@ -17162,9 +17162,9 @@
     1.4,
     2.94
    ],
-   "rel_change": 1.0275862068965518,
+   "rel_change": null,
    "cover_meets": false,
-   "surge_risk": true
+   "surge_risk": false
   },
   {
    "levels": [
@@ -17278,7 +17278,7 @@
     2.75,
     2.29
    ],
-   "rel_change": -0.029661016949152477,
+   "rel_change": null,
    "cover_meets": false,
    "surge_risk": false
   },
@@ -17289,8 +17289,8 @@
     0.19,
     0.36
    ],
-   "rel_change": -0.6,
-   "cover_meets": true,
+   "rel_change": null,
+   "cover_meets": false,
    "surge_risk": false
   },
   {
@@ -17299,8 +17299,8 @@
     1.44,
     0.46
    ],
-   "rel_change": -0.7899543378995434,
-   "cover_meets": true,
+   "rel_change": null,
+   "cover_meets": false,
    "surge_risk": false
   },
   {
@@ -17309,8 +17309,8 @@
     2.57,
     0.37
    ],
-   "rel_change": -0.7771084337349398,
-   "cover_meets": true,
+   "rel_change": null,
+   "cover_meets": false,
    "surge_risk": false
   },
   {
@@ -17423,8 +17423,8 @@
     2.23,
     0.9
    ],
-   "rel_change": -0.5108695652173914,
-   "cover_meets": true,
+   "rel_change": null,
+   "cover_meets": false,
    "surge_risk": false
   },
   {
@@ -17434,8 +17434,8 @@
     0.11,
     1.19
    ],
-   "rel_change": -0.3865979381443299,
-   "cover_meets": true,
+   "rel_change": null,
+   "cover_meets": false,
    "surge_risk": false
   },
   {
@@ -17444,8 +17444,8 @@
     1.38,
     0.26
    ],
-   "rel_change": -0.856353591160221,
-   "cover_meets": true,
+   "rel_change": null,
+   "cover_meets": false,
    "surge_risk": false
   },
   {
@@ -17477,8 +17477,8 @@
     2.29,
     0.64
    ],
-   "rel_change": -0.6342857142857142,
-   "cover_meets": true,
+   "rel_change": null,
+   "cover_meets": false,
    "surge_risk": false
   },
   {
@@ -17546,9 +17546,9 @@
     2.47,
     0.99
    ],
-   "rel_change": 6.615384615384615,
+   "rel_change": null,
    "cover_meets": false,
-   "surge_risk": true
+   "surge_risk": false
   },
   {
    "levels": [
@@ -17566,9 +17566,9 @@
     2.02,
     1.69
    ],
-   "rel_change": 3.447368421052632,
+   "rel_change": null,
    "cover_meets": false,
-   "surge_risk": true
+   "surge_risk": false
   },
   {
    "levels": [
@@ -17577,8 +17577,8 @@
     1.2,
     1.42
    ],
-   "rel_change": -0.3957446808510639,
-   "cover_meets": true,
+   "rel_change": null,
+   "cover_meets": false,
    "surge_risk": false
   },
   {
@@ -17588,8 +17588,8 @@
     0.04,
     0.03
    ],
-   "rel_change": -0.9899328859060403,
-   "cover_meets": true,
+   "rel_change": null,
+   "cover_meets": false,
    "surge_risk": false
   },
   {
@@ -17663,8 +17663,8 @@
     2.36,
     1.45
    ],
-   "rel_change": -0.4057377049180328,
-   "cover_meets": true,
+   "rel_change": null,
+   "cover_meets": false,
    "surge_risk": false
   },
   {
@@ -17712,8 +17712,8 @@
     1.93,
     0.55
    ],
-   "rel_change": -0.5599999999999999,
-   "cover_meets": true,
+   "rel_change": null,
+   "cover_meets": false,
    "surge_risk": false
   },
   {
@@ -17755,9 +17755,9 @@
     1.47,
     2.03
    ],
-   "rel_change": 2.4999999999999996,
+   "rel_change": null,
    "cover_meets": false,
-   "surge_risk": true
+   "surge_risk": false
   },
   {
    "levels": [],
@@ -17780,8 +17780,8 @@
     1.72,
     0.21
    ],
-   "rel_change": -0.9121338912133892,
-   "cover_meets": true,
+   "rel_change": null,
+   "cover_meets": false,
    "surge_risk": false
   },
   {
@@ -17836,7 +17836,7 @@
     0.44,
     0.51
    ],
-   "rel_change": 0.15909090909090912,
+   "rel_change": null,
    "cover_meets": false,
    "surge_risk": false
   },
@@ -17860,7 +17860,7 @@
     0.15,
     2.25
    ],
-   "rel_change": 0.00896860986547086,
+   "rel_change": null,
    "cover_meets": false,
    "surge_risk": false
   },
@@ -17893,8 +17893,8 @@
     2.94,
     0.17
    ],
-   "rel_change": -0.915,
-   "cover_meets": true,
+   "rel_change": null,
+   "cover_meets": false,
    "surge_risk": false
   },
   {
@@ -17905,9 +17905,9 @@
     1.8,
     0.91
    ],
-   "rel_change": 1.1666666666666667,
+   "rel_change": null,
    "cover_meets": false,
-   "surge_risk": true
+   "surge_risk": false
   },
   {
    "levels": [
@@ -17915,9 +17915,9 @@
     1.37,
     2.39
    ],
-   "rel_change": 0.4573170731707319,
+   "rel_change": null,
    "cover_meets": false,
-   "surge_risk": true
+   "surge_risk": false
   },
   {
    "levels": [],
@@ -17931,9 +17931,9 @@
     2.84,
     1.31
    ],
-   "rel_change": 7.733333333333334,
+   "rel_change": null,
    "cover_meets": false,
-   "surge_risk": true
+   "surge_risk": false
   },
   {
    "levels": [
@@ -17941,7 +17941,7 @@
     2.39,
     1.23
    ],
-   "rel_change": 0.25510204081632654,
+   "rel_change": null,
    "cover_meets": false,
    "surge_risk": false
   },
@@ -18004,9 +18004,9 @@
     1.48,
     2.27
    ],
-   "rel_change": 0.7196969696969696,
+   "rel_change": null,
    "cover_meets": false,
-   "surge_risk": true
+   "surge_risk": false
   },
   {
    "levels": [
@@ -18033,9 +18033,9 @@
     0.32,
     1.46
    ],
-   "rel_change": 3.5624999999999996,
+   "rel_change": null,
    "cover_meets": false,
-   "surge_risk": true
+   "surge_risk": false
   },
   {
    "levels": [
@@ -18065,7 +18065,7 @@
     1.98,
     2.07
    ],
-   "rel_change": 0.029850746268656747,
+   "rel_change": null,
    "cover_meets": false,
    "surge_risk": false
   },
@@ -18113,8 +18113,8 @@
     1.26,
     0.57
    ],
-   "rel_change": -0.6627218934911243,
-   "cover_meets": true,
+   "rel_change": null,
+   "cover_meets": false,
    "surge_risk": false
   },
   {
@@ -18152,8 +18152,8 @@
     0.92,
     0.04
    ],
-   "rel_change": -0.9565217391304347,
-   "cover_meets": true,
+   "rel_change": null,
+   "cover_meets": false,
    "surge_risk": false
   },
   {
@@ -18167,7 +18167,7 @@
     2.36,
     2.97
    ],
-   "rel_change": 0.2584745762711866,
+   "rel_change": null,
    "cover_meets": false,
    "surge_risk": false
   },
@@ -18178,7 +18178,7 @@
     1.91,
     1.1
    ],
-   "rel_change": 0.23595505617977536,
+   "rel_change": null,
    "cover_meets": false,
    "surge_risk": false
   },
@@ -18248,7 +18248,7 @@
     1.08,
     0.31
    ],
-   "rel_change": -0.1842105263157895,
+   "rel_change": null,
    "cover_meets": false,
    "surge_risk": false
   },
@@ -18257,17 +18257,17 @@
     0.79,
     1.95
    ],
-   "rel_change": 1.4683544303797467,
+   "rel_change": null,
    "cover_meets": false,
-   "surge_risk": true
+   "surge_risk": false
   },
   {
    "levels": [
     1.62,
     0.3
    ],
-   "rel_change": -0.8148148148148148,
-   "cover_meets": true,
+   "rel_change": null,
+   "cover_meets": false,
    "surge_risk": false
   }
  ]

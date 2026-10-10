@@ -38,6 +38,13 @@
 //!   provider read net **amounts**. The streak is sign-only (identical); the
 //!   acceleration compares the latest day with the streak's mean in the same unit
 //!   (the legacy calls the unit harmless — a price move inside the streak can tip it).
+//! * `short_cover` / `short_surge` (KR) need the latest balance and the one five KRX
+//!   balance days before it (six days; the calendar = every day any instrument has a
+//!   balance in the files read): fewer, or an instrument whose balances start inside
+//!   the window, is `SHORT_BALANCE_HISTORY_SHORT`; a hole on one of its six days is
+//!   `KRX_BALANCE_GAP` — never a
+//!   change over a shorter span (대표님 2026-10-10; the legacy compared against the
+//!   oldest of as few as two observations).
 //! * `short_cover_finra` runs the KRX rule over FINRA's semi-monthly reports: five
 //!   **reports** back (≈ ten weeks, not five sessions), shares (not a ratio of listed
 //!   shares), and a 35-day staleness limit (a report is published ≈ a week after its
@@ -90,6 +97,9 @@ pub const FINRA_MONTHS: i32 = 6;
 /// `short_cover_finra` unknown reason: the instrument has no position on one of the
 /// six settlement days its window spans.
 pub const FINRA_SETTLEMENT_GAP: &str = "FINRA_SETTLEMENT_GAP";
+/// `short_cover` / `short_surge` (KR) unknown reason: the instrument has no balance
+/// on one of the six KRX balance days its window spans.
+pub const KRX_BALANCE_GAP: &str = "KRX_BALANCE_GAP";
 /// KIS lending rows (DAT-27 proxy input).
 pub const SET_KR_LOAN: &str = "kr_loan";
 /// KIS short-sale rows (DAT-27 proxy input).
@@ -568,6 +578,16 @@ pub fn kr_short_rows(
         "kr short balance: {read} publication file(s) read of {} on or before the as-of date",
         files.len()
     ));
+    // KRX's balance calendar as the cutoff knows it: every day any instrument has a
+    // balance in the files read. "Five observations back" counts these days, so an
+    // instrument missing one cannot stretch its window (the FINRA rule, 대표님
+    // 2026-10-10).
+    let calendar: Vec<i32> = series
+        .values()
+        .flat_map(|by_day| by_day.keys().copied())
+        .collect::<BTreeSet<i32>>()
+        .into_iter()
+        .collect();
     let mut rows = Vec::new();
     for (ticker, by_day) in series {
         let Some(id) = resolve(&ticker, clock.cutoff_ns) else {
@@ -578,7 +598,26 @@ pub fn kr_short_rows(
             .into_iter()
             .map(|(date, level)| BalanceDay { date, level })
             .collect();
-        let signal = kernel::short_signal(&days, kernel::SHORT_LOOKBACK);
+        let Some(latest) = days.last() else {
+            continue;
+        };
+        let at = calendar.partition_point(|d| *d < latest.date);
+        let window: Option<&[i32]> = at
+            .checked_sub(kernel::SHORT_LOOKBACK)
+            .map(|start| &calendar[start..=at]);
+        let in_window: Vec<BalanceDay> = window.map_or_else(Vec::new, |w| {
+            days.iter()
+                .filter(|d| w.binary_search(&d.date).is_ok())
+                .copied()
+                .collect()
+        });
+        // A hole inside the instrument's own span is a gap; a span that starts after
+        // the window does is a short history (the kernel says so on fewer rows).
+        let gap = window.is_some_and(|w| in_window.len() != w.len() && days[0].date <= w[0]);
+        let signal = kernel::short_signal(
+            if window.is_some() { &in_window } else { &days },
+            kernel::SHORT_LOOKBACK,
+        );
         let mut emit = Emit {
             id: &id,
             set: SET_SHORT,
@@ -586,12 +625,19 @@ pub fn kr_short_rows(
             quality: "HEALTHY",
             rows: &mut rows,
         };
-        let verdict = kernel::short_cover(&signal, clock.as_of);
+        let held = |v: TagVerdict| {
+            if gap && v.reason != Some(kernel::reasons::BALANCE_STALE) {
+                TagVerdict::unknown(KRX_BALANCE_GAP)
+            } else {
+                v
+            }
+        };
+        let verdict = held(kernel::short_cover(&signal, clock.as_of));
         emit.tag(report, "short_cover", verdict);
         emit.tag(
             report,
             "short_surge",
-            kernel::short_surge(&signal, clock.as_of),
+            held(kernel::short_surge(&signal, clock.as_of)),
         );
         if verdict.state != TagState::Unknown {
             emit.stat("short_rel_change", signal.rel_change);

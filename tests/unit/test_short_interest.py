@@ -6,7 +6,7 @@
 - 잔고 비중 급증 → surge_risk
 - flat → 둘 다 아님
 - prior<=0 / 비유한 → rel None
-- lookback > 보유일 → 가장 오래된 것 사용
+- lookback > 보유일 → honest-None(가장 오래된 것과 비교하지 않음, 2026-10-10)
 - params 임계 보정 + 검증
 - balance_qty 전달/NaN→None
 """
@@ -105,12 +105,15 @@ def test_non_finite_current_ratio_none():
     assert sig.rel_change is None
 
 
-def test_lookback_exceeds_available_uses_oldest():
-    # lookback 5 지만 3일만 보유 → prior = 가장 오래된 것(idx 0)
+def test_lookback_exceeds_available_is_undecided():
+    # lookback 5 지만 3일만 보유 → 가장 오래된 것과 비교하지 않는다(대표님 2026-10-10, 정직 None)
     days = [_d("20250521", 4.0), _d("20250522", 3.5), _d("20250523", 2.0)]
     sig = compute_short_signal(days)  # default lookback 5
-    assert sig.prior_ratio_pct == 4.0
-    assert sig.cover_drop == pytest.approx((4.0 - 2.0) / 4.0)
+    assert sig.current_ratio_pct == 2.0
+    assert sig.prior_ratio_pct is None
+    assert sig.rel_change is None
+    assert sig.cover_meets is False
+    assert sig.data_as_of == "20250523"
 
 
 def test_balance_qty_nan_to_none():

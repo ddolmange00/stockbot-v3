@@ -872,8 +872,10 @@ def test_kr_producer_wires_krx_short_interest_when_provider_injected(tmp_path) -
     from stockbot.strategies.signals.flow_signals.short_interest import ShortBalanceDay
 
     # 커버 진행(잔고 급감): 오래된 5.0% → 최신 3.0% (역순 입력으로 정렬 의존 제거 검증).
+    # "5관측 전 대비"라 최신 + 5관측(대표님 2026-10-10).
     days = [
         ShortBalanceDay(date="20260727", short_ratio_pct=3.0, balance_qty=1_500_000.0),
+        *(ShortBalanceDay(date=f"202607{d}", short_ratio_pct=4.0, balance_qty=2_000_000.0) for d in (24, 23, 22, 21)),
         ShortBalanceDay(date="20260717", short_ratio_pct=5.0, balance_qty=2_500_000.0),
     ]
     analysis = produce_kr_company_analysis(

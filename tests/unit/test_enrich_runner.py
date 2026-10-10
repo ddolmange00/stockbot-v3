@@ -158,9 +158,9 @@ class _StaleShortProvider:
 
     def get_short_balances(self, symbol, trading_date):
         from stockbot.strategies.signals.flow_signals.short_interest import ShortBalanceDay
-        # cover_meets 가 성립하도록 급감 시계열(신호 자체는 발화 조건 충족)
+        # cover_meets 가 성립하도록 급감 시계열(신호 자체는 발화 조건 충족) — "5관측 전 대비"라 최신 + 5관측
         return [
-            ShortBalanceDay(date="20260601", short_ratio_pct=2.0, balance_qty=1_000_000.0),
+            *(ShortBalanceDay(date=f"2026060{i}", short_ratio_pct=2.0, balance_qty=1_000_000.0) for i in range(1, 6)),
             ShortBalanceDay(date=self._as_of, short_ratio_pct=0.5, balance_qty=250_000.0),
         ]
 

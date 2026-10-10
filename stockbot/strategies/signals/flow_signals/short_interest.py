@@ -126,7 +126,9 @@ def compute_short_signal(
     current = latest.short_ratio_pct if _finite(latest.short_ratio_pct) else None
     latest_qty = latest.balance_qty if _finite(latest.balance_qty) else None
 
-    if current is None or len(days) < 2:
+    # "lookback 전" = 최신 + lookback 개 관측이 있어야 한다. 부족하면 가장 오래된 것과 비교하지 않는다
+    # (대표님 2026-10-10 — 두 관측을 "5관측 전 대비"로 판정하던 결함, Rust 커널과 같은 규칙).
+    if current is None or len(days) < p.lookback_days + 1:
         return ShortSignal(
             current_ratio_pct=current,
             prior_ratio_pct=None,
@@ -138,8 +140,8 @@ def compute_short_signal(
             data_as_of=latest.date,
         )
 
-    # lookback 전 일자(부족하면 가장 오래된 것). 비유한 prior 는 변화 계산 불가.
-    prior_idx = max(0, len(days) - 1 - p.lookback_days)
+    # lookback 전 일자. 비유한 prior 는 변화 계산 불가.
+    prior_idx = len(days) - 1 - p.lookback_days
     prior = days[prior_idx].short_ratio_pct
     if not _finite(prior) or prior <= 0:
         return ShortSignal(

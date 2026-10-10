@@ -124,8 +124,10 @@ def test_enrich_both_providers_combine():
         InvestorFlowDay(date="20260530", foreign_net=100.0, inst_net=100.0),
         InvestorFlowDay(date="20260601", foreign_net=100.0, inst_net=100.0),
     ]
+    # "5관측 전 대비"라 최신 + 5관측(대표님 2026-10-10).
     days = [
-        ShortBalanceDay(date="20260529", short_ratio_pct=10.0, balance_qty=1000.0),
+        ShortBalanceDay(date="20260525", short_ratio_pct=10.0, balance_qty=1000.0),
+        *(ShortBalanceDay(date=f"202605{d}", short_ratio_pct=8.0, balance_qty=800.0) for d in (26, 27, 28, 29)),
         ShortBalanceDay(date="20260601", short_ratio_pct=6.0, balance_qty=600.0),
     ]
     votes = enrich_supply_short(
