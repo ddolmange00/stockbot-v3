@@ -9,6 +9,7 @@ import pytest
 from stockbot.markets.kr.sources.dart_client import (
     DartApiError,
     DartDisclosureProvider,
+    OpenDartServiceError,
     fetch_corp_code_map,
     fetch_disclosure_list,
     load_dart_corp_code_map,
@@ -394,3 +395,47 @@ def test_load_dart_corp_names_daily_cache(tmp_path):
     assert calls["n"] == 1
     n3 = load_dart_corp_names(get_bytes, "k", cache, "20260719")  # 날짜 변경 = 재다운로드
     assert calls["n"] == 2 and n3
+
+
+_MAINTENANCE = (
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><result><status>800</status>'
+    "<message>시스템 점검으로 인한  서비스가 중지 중입니다.</message></result>"
+).encode()
+
+
+def test_fetch_corp_code_map_raises_the_opendart_error_body_not_an_empty_map():
+    """2026-10-08~: corpCode.xml 이 ZIP 대신 status 800 XML 을 줬고, 빈 매핑으로 숨겨져 KR 종목분석이 전부
+    "고유번호 없음(LookupError)" 으로 실패했다 — 오류 본문은 그 status·message 로 올라가야 한다."""
+    with pytest.raises(OpenDartServiceError) as info:
+        fetch_corp_code_map(lambda _u, _p: _MAINTENANCE, "KEY")
+    assert info.value.status == "800"
+    assert "점검" in info.value.desk_reason
+    # A body that is neither a ZIP nor an OpenDART result stays the honest empty map.
+    assert fetch_corp_code_map(lambda _u, _p: b"not a zip", "KEY") == {}
+
+
+def test_load_dart_corp_code_map_uses_the_last_good_map_while_opendart_is_down(tmp_path):
+    cache = tmp_path / "corp_codes.json"
+    store_cached_json(cache, {"date": "20261008", "mapping": {"005930": "00126380"}})
+    got = load_dart_corp_code_map(lambda _u, _p: _MAINTENANCE, "KEY", cache, "20261011")
+    assert got == {"005930": "00126380"}
+    # The stale map is not re-stamped as today's: the next call fetches again.
+    calls = 0
+
+    def ok(_u, _p):
+        nonlocal calls
+        calls += 1
+        return _corp_zip([("00126380", "삼성전자", "005930"), ("00164779", "SK하이닉스", "000660")])
+
+    fresh = load_dart_corp_code_map(ok, "KEY", cache, "20261011")
+    assert calls == 1 and fresh == {"005930": "00126380", "000660": "00164779"}
+
+
+def test_load_dart_corp_code_map_does_not_use_a_map_older_than_30_days(tmp_path):
+    cache = tmp_path / "corp_codes.json"
+    store_cached_json(cache, {"date": "20260901", "mapping": {"005930": "00126380"}})
+    with pytest.raises(OpenDartServiceError):
+        load_dart_corp_code_map(lambda _u, _p: _MAINTENANCE, "KEY", cache, "20261011")
+    # No cache at all: the error is raised, never an empty map in its place.
+    with pytest.raises(OpenDartServiceError):
+        load_dart_corp_code_map(lambda _u, _p: _MAINTENANCE, "KEY", tmp_path / "none.json", "20261011")

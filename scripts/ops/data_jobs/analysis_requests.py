@@ -387,7 +387,8 @@ def _run(args, conn, settings, missing, state_dir, data_root, clock, analyzer_fo
         except Unavailable as exc:
             detail = str(exc)
         except Exception as exc:
-            detail = f"원천 조회·저장 중 멈춤({type(exc).__name__})"
+            # A producer error that states its own reason (OpenDART maintenance, …) shows that reason.
+            detail = getattr(exc, "desk_reason", None) or f"원천 조회·저장 중 멈춤({type(exc).__name__})"
         else:
             finish(conn, request.request_id, ok=True, now_us=to_us(clock()),
                    analysis_id=analysis_id)

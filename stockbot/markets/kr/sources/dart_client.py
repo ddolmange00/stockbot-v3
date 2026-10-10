@@ -205,11 +205,61 @@ def parse_disclosure_list(payload: dict) -> list[DisclosureRecord]:
     return out
 
 
+class OpenDartServiceError(RuntimeError):
+    """OpenDART 가 ZIP 대신 오류 응답(``<result><status>…</status><message>…</message></result>``)을 준 것.
+
+    2026-10-08 저녁부터 corpCode.xml 이 ``status 800``(시스템 점검으로 서비스 중지)을 돌려줬는데, 파서가 그것을
+    빈 매핑으로 바꿔 KR 종목분석 전체가 "고유번호 없음(LookupError)"으로 실패했다 — 원인을 숨기지 않는다.
+    ``desk_reason`` = 데스크·작업 로그에 그대로 쓰는 한 줄."""
+
+    def __init__(self, status: str, message: str) -> None:
+        self.status = status
+        self.message = message
+        self.desk_reason = f"OpenDART 응답 오류(status {status}: {message})"
+        super().__init__(self.desk_reason)
+
+
+def _service_error(body: bytes) -> OpenDartServiceError | None:
+    """ZIP 이 아닌 OpenDART 오류 본문(XML 또는 JSON)의 status·message, 아니면 None."""
+    text = body[:2000].decode("utf-8", "replace").strip()
+    status = message = None
+    if text.startswith("<"):
+        try:
+            root = ET.fromstring(text)
+        except ET.ParseError:
+            return None
+        status = (root.findtext("status") or "").strip() or None
+        message = " ".join((root.findtext("message") or "").split())
+    elif text.startswith("{"):
+        try:
+            payload = json.loads(text)
+        except ValueError:
+            return None
+        if isinstance(payload, dict):
+            status = str(payload.get("status") or "").strip() or None
+            message = " ".join(str(payload.get("message") or "").split())
+    if status is None or status == "000":
+        return None
+    return OpenDartServiceError(status, message or "")
+
+
 def fetch_corp_code_map(
     get_bytes: Callable[[str, dict[str, str]], bytes], api_key: str
 ) -> dict[str, str]:
-    """corpCode.xml ZIP 다운로드 → {stock_code: corp_code}. get_bytes(url, params)→ZIP bytes 주입."""
-    return parse_corp_code_zip(get_bytes(_CORPCODE_URL, {"crtfc_key": api_key}))
+    """corpCode.xml ZIP 다운로드 → {stock_code: corp_code}. get_bytes(url, params)→ZIP bytes 주입.
+
+    ZIP 이 아니고 OpenDART 오류 본문이면 :class:`OpenDartServiceError` (빈 매핑으로 숨기지 않는다)."""
+    body = get_bytes(_CORPCODE_URL, {"crtfc_key": api_key})
+    if not zipfile.is_zipfile(io.BytesIO(body)):
+        error = _service_error(body)
+        if error is not None:
+            raise error
+    return parse_corp_code_zip(body)
+
+
+# 고유번호(corp_code)는 회사에 붙는 영구 번호라, 오늘 목록을 못 받으면 최근 성공 목록을 쓴다 — 빠지는 것은
+# 그 뒤 신규 상장뿐(그 종목은 "고유번호 없음"으로 정직하게 실패). 이보다 오래된 목록은 쓰지 않는다.
+CORP_CODE_MAX_STALE_DAYS = 30
 
 
 def load_dart_corp_code_map(
@@ -226,16 +276,19 @@ def load_dart_corp_code_map(
     있었다(2026-08-04 SC-3 실측: 같은 스크립트의 커버리지가 96↔97 로 흔들림). 같은 함수가 캐시
     상태에 따라 다른 맵을 돌려주면 그것을 소비하는 산출물이 비결정적이 된다.
 
-    잘못된 날짜·손상 캐시·빈 매핑은 공식 ZIP 재조회를 부르고, 못 쓸 조회 결과는 정직한 빈 매핑으로
-    남으며 성공한 하루로 캐시되지 않는다.
+    잘못된 날짜·손상 캐시·빈 매핑은 공식 ZIP 재조회를 부르고, 못 쓸 조회 결과는 성공한 하루로 캐시되지
+    않는다. 재조회가 OpenDART 오류(점검 status 800 등)나 빈 결과면 최근 성공 목록(30일 안)을 쓰고 경고를
+    남긴다 — 그것도 없으면 오류는 :class:`OpenDartServiceError` 로 올라가고, 빈 결과는 빈 매핑이다.
     """
     if len(today_yyyymmdd) != 8 or not today_yyyymmdd.isdigit():
         raise ValueError("today_yyyymmdd must be YYYYMMDD")
     cached = cached_json(cache_path)
-    if isinstance(cached, dict) and cached.get("date") == today_yyyymmdd:
+    held: dict[str, str] = {}
+    held_date = ""
+    if isinstance(cached, dict):
         raw_mapping = cached.get("mapping")
         if isinstance(raw_mapping, dict):
-            mapping = {
+            held = {
                 symbol: corp_code
                 for symbol, corp_code in raw_mapping.items()
                 if isinstance(symbol, str)
@@ -245,12 +298,39 @@ def load_dart_corp_code_map(
                 and len(corp_code) == 8
                 and corp_code.isdigit()
             }
-            if mapping:
-                return mapping
-    mapping = fetch_corp_code_map(get_bytes, api_key)
+            held_date = str(cached.get("date") or "")
+    if held and held_date == today_yyyymmdd:
+        return held
+    try:
+        mapping = fetch_corp_code_map(get_bytes, api_key)
+    except OpenDartServiceError as exc:
+        if _usable_stale(held, held_date, today_yyyymmdd):
+            log.warning(
+                "dart_corp_codes_stale",
+                extra={"held_date": held_date, "dart_status": exc.status, "dart_message": exc.message},
+            )
+            return held
+        raise
     if mapping:
         store_cached_json(cache_path, {"date": today_yyyymmdd, "mapping": mapping})
+        return mapping
+    if _usable_stale(held, held_date, today_yyyymmdd):
+        log.warning("dart_corp_codes_stale", extra={"held_date": held_date, "dart_status": "EMPTY"})
+        return held
     return mapping
+
+
+def _usable_stale(held: dict[str, str], held_date: str, today_yyyymmdd: str) -> bool:
+    """최근 성공 목록을 오늘 대신 써도 되는가(:data:`CORP_CODE_MAX_STALE_DAYS` 안, 미래 날짜 아님)."""
+    if not held or len(held_date) != 8 or not held_date.isdigit():
+        return False
+    try:
+        age = (
+            datetime.strptime(today_yyyymmdd, "%Y%m%d") - datetime.strptime(held_date, "%Y%m%d")
+        ).days
+    except ValueError:
+        return False
+    return 0 <= age <= CORP_CODE_MAX_STALE_DAYS
 
 
 def fetch_disclosure_list(
