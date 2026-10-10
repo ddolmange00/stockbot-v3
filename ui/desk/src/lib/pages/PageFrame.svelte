@@ -8,7 +8,6 @@
   import { tick, type Snippet } from 'svelte';
   import { pageDef, type PageId } from '../nav';
   import { router } from '../router.svelte';
-  import { tip } from '../shell/tooltip.svelte';
 
   let {
     page,
@@ -71,7 +70,9 @@
       {@render tabs()}
     {:else}
       <div class="row">
-        <h1 id="page-title" tabindex="-1" use:tip={'[ · ] 키 = 이전 · 다음 서브탭 · 1–7 = 페이지'}>{def.label}</h1>
+        <!-- 제목에는 툴팁을 달지 않는다 — 이동 뒤 앱이 제목에 포커스를 주므로 툴팁이 매번 뜨고, 페이지가 바뀌며 포커스된 제목이 빠질 때
+             툴팁 정리가 화면 교체 도중 상태를 바꿔 오류가 난다(2026-10-11 perf-gate). 단축키는 명령 팔레트 목록에 있다. -->
+        <h1 id="page-title" tabindex="-1">{def.label}</h1>
         {@render tabs()}
         {#if lead}<div class="lead">{@render lead()}</div>{/if}
       </div>

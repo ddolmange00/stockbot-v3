@@ -126,7 +126,7 @@
   .cols,
   .row {
     display: grid;
-    grid-template-columns: 22px minmax(0, 1fr) 64px 64px 40px;
+    grid-template-columns: 18px minmax(0, 1fr) 58px 58px 38px;
     gap: 8px;
     align-items: center;
   }

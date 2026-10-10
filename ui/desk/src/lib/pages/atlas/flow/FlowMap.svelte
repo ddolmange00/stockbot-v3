@@ -431,6 +431,8 @@
         {axes.rot ? `${axes.rot.dates[tInt] ?? ''} 상대 추세가 가장 높은` : `${axes.long}세션 기준보다 가장 강한`} {KIND_WORD[view.level]}는 <b>{summary.best.name}</b> <span class="tnum tone-{(b ?? 0) >= 0 ? 'up' : 'down'}">{coordText(b, axes)}</span>, 가장 낮은 쪽은 <b>{summary.worst.name}</b> <span class="tnum tone-{(w ?? 0) >= 0 ? 'up' : 'down'}">{coordText(w, axes)}</span>.
       {/if}
     </p>
+    <!-- 지도 조회(map)는 섹터 그래프보다 늦게 온다 — 줄 자리를 먼저 잡아 아래 그림이 밀리지 않게(2026-10-11 perf-gate 레이아웃 이동 31px). -->
+    {#if !map}<p class="counts" aria-hidden="true">&nbsp;</p>{/if}
     {#if map}
       {@const lake = map.bot.lake}
       <p class="counts">
@@ -678,9 +680,10 @@
     color: var(--ink3);
   }
 
+  /* 순위 칸 = 넉넉히(2026-10-11 감사 — 345px 에 고정 열이 260px 라 "경기소비재"가 세 줄로 접혔다). */
   .work {
     display: grid;
-    grid-template-columns: minmax(0, 9fr) minmax(300px, 3fr);
+    grid-template-columns: minmax(0, 8fr) minmax(380px, 4fr);
     gap: var(--sp-24);
     align-items: start;
   }

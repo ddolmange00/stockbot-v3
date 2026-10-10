@@ -11,10 +11,16 @@
   import { router } from '../../router.svelte';
   import PageFrame from '../PageFrame.svelte';
   import BriefHeader from './BriefHeader.svelte';
-  import CalendarTab from './CalendarTab.svelte';
-  import EventsTab from './EventsTab.svelte';
-  import ReportsTab from './ReportsTab.svelte';
+  import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import TodayBoard from './TodayBoard.svelte';
+
+  // 기본 서브탭(오늘 보드)만 첫 화면 묶음에 — 캘린더·이벤트·세션 리포트는 그 탭을 처음 열 때 받는다(§11 초기 JS 250KB,
+  // 2026-10-11 이벤트 표·상세가 붙으며 예산을 넘던 것). 한 번 받은 모듈은 다시 받지 않는다(import 캐시).
+  const SUBTABS = {
+    calendar: () => import('./CalendarTab.svelte'),
+    events: () => import('./EventsTab.svelte'),
+    reports: () => import('./ReportsTab.svelte'),
+  } as const;
 
   let { tab }: { tab: string } = $props();
 
@@ -24,13 +30,22 @@
 
 <PageFrame page="brief" {tab} tabHref={(t) => tabPath('brief', t)}>
   {#snippet lead()}<BriefHeader />{/snippet}
-  {#if tab === 'calendar'}
-    <CalendarTab market={router.briefMarket} />
-  {:else if tab === 'events'}
-    <EventsTab market={router.briefMarket} />
-  {:else if tab === 'reports'}
-    <ReportsTab market={router.briefMarket} />
+  {#if tab === 'calendar' || tab === 'events' || tab === 'reports'}
+    {#await SUBTABS[tab]()}
+      <SkLines lines={10} />
+    {:then mod}
+      <mod.default market={router.briefMarket} />
+    {:catch e}
+      <p class="err">탭을 불러오지 못함 — {e instanceof Error ? e.message : String(e)}</p>
+    {/await}
   {:else}
     <TodayBoard market={router.briefMarket} />
   {/if}
 </PageFrame>
+
+<style>
+  .err {
+    font-size: var(--fs-13);
+    color: var(--ink2);
+  }
+</style>
