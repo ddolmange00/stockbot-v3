@@ -7,7 +7,7 @@
  */
 import { parseState, type SectionState } from './briefing';
 import { SCHEMA } from './contracts';
-import { arr, fail, has, intOrNull, num, numOrNull, obj, oneOf, parseEnvelope, str, strOrNull, time, timeOrNull, type Envelope, type Obj } from './guard';
+import { arr, fail, has, intOrNull, num, numOrNull, obj, oneOf, opt, parseEnvelope, str, strOrNull, time, timeOrNull, type Envelope, type Obj } from './guard';
 
 export const FEATURE_KINDS = ['RATIO', 'STAT', 'PROB', 'PRICE', 'MONEY', 'QTY'] as const;
 export type FeatureKind = (typeof FEATURE_KINDS)[number];
@@ -55,6 +55,8 @@ export interface MarketContextMarket {
   state: SectionState;
   partitions_read: number;
   latest: Readonly<Record<string, FeatureValue>>;
+  /** 화면 소비자가 없어 `latest` 에서 뺀 지표 묶음(서버 `latest_omitted` — 예: CFTC `cot_*`) · 건수 · 사유. health 계산에는 들어 있다. 이전 서버 = 빈 목록. */
+  latest_omitted: readonly { prefix: string; count: number; reason: string }[];
   series: Readonly<Record<string, FeatureSeries>>;
 }
 
@@ -118,6 +120,14 @@ function parseMarket(value: unknown, path: string): MarketContextMarket {
     state: parseState(has(o, 'state', path), `${path}.state`),
     partitions_read: num(has(o, 'partitions_read', path), `${path}.partitions_read`),
     latest: record(has(o, 'latest', path), `${path}.latest`, parseValue),
+    latest_omitted:
+      opt(o, 'latest_omitted') === null
+        ? []
+        : arr(opt(o, 'latest_omitted'), `${path}.latest_omitted`).map((x, i) => {
+            const xp = `${path}.latest_omitted[${i}]`;
+            const xo = obj(x, xp);
+            return { prefix: str(has(xo, 'prefix', xp), `${xp}.prefix`), count: num(has(xo, 'count', xp), `${xp}.count`), reason: str(has(xo, 'reason', xp), `${xp}.reason`) };
+          }),
     series: record(has(o, 'series', path), `${path}.series`, parseSeries),
   };
 }

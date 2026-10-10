@@ -509,6 +509,7 @@
             "value_scale": 0
           }
         },
+        "latest_omitted": [],
         "partitions_read": 1,
         "series": {
           "kr_mkt_fear_greed_kospi_daily": {
@@ -689,6 +690,7 @@
             "value_scale": null
           }
         },
+        "latest_omitted": [],
         "partitions_read": 1,
         "series": {
           "us_mkt_fear_greed_cnn": {

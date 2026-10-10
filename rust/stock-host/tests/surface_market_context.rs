@@ -207,6 +207,45 @@ fn nothing_collected_says_so() {
     );
 }
 
+/// The CFTC positions (`cot_*`) no screen reads are left out of `latest` and counted in
+/// `latest_omitted` — but they still take part in the market's health and `as_of`, so the
+/// verdict is the same as when they were served.
+#[test]
+fn unread_families_leave_latest_but_still_count() {
+    let repo = Repo::new("omitted");
+    let fresh = NOW_NS - HOUR;
+    let old = NOW_NS - 3 * 24 * HOUR; // past the 36-hour US age rule
+    commit(
+        &repo,
+        MarketId::Us,
+        &[
+            row(MarketId::Us, "us_mkt_fear_greed_cnn", fresh, 45.0),
+            row(MarketId::Us, "cot_001602_noncommercial_long", old, 1000.0),
+            row(MarketId::Us, "cot_001602_noncommercial_short", old, 900.0),
+        ],
+        0,
+    );
+    let data = built(&repo, NOW_NS);
+    let us = &data["markets"]["US"];
+    let latest = us["latest"].as_object().unwrap();
+    assert_eq!(latest.keys().collect::<Vec<_>>(), ["us_mkt_fear_greed_cnn"]);
+    assert_eq!(us["latest_omitted"][0]["prefix"], "cot_");
+    assert_eq!(us["latest_omitted"][0]["count"], 2);
+    assert!(
+        us["latest_omitted"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("health")
+    );
+    // One fresh and two stale values count toward health: PARTIAL, as before the omission.
+    assert_eq!(us["state"]["health"], "PARTIAL");
+    // A market with nothing omitted says so with an empty list.
+    assert_eq!(
+        data["markets"]["KR"]["latest_omitted"],
+        serde_json::json!([])
+    );
+}
+
 #[test]
 fn kr_values_follow_the_sessions_the_collector_judged() {
     let repo = Repo::new("session");

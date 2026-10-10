@@ -1,5 +1,6 @@
 //! `ui.market_context.v1` — market-scope features from the lake (`plan/DAT.md` DAT-22):
-//! the latest value of every `MKT:KR` / `MKT:US` feature with its own clocks and an
+//! the latest value of every `MKT:KR` / `MKT:US` feature (except the families no screen
+//! reads, counted in `latest_omitted` — `LATEST_OMITTED`) with its own clocks and an
 //! age verdict, plus a series for the daily gauges (VKOSPI, KOSPI, KOSDAQ, the KOSPI
 //! and CNN fear-greed indices, the KRX close counts of KOSPI advancers and decliners
 //! and of its 52-week highs and lows) with two display statistics (change from the
@@ -88,6 +89,15 @@ const SERIES_FEATURES: [&str; 9] = [
     "kr_breadth_kospi_low52w_close",
 ];
 const NS_PER_MINUTE: i64 = 60_000_000_000;
+/// Feature families the lake keeps under `MKT:<M>` that no screen reads, left out of
+/// `latest` (delivery only — every row still counts in the market's `health` and
+/// `as_of`, and the response says how many were left out and why). The CFTC
+/// commitments-of-traders positions (`cot_*`, ~4,300 US rows) were 90% of the
+/// response (1.4 MB against the 1 MB single-response budget, `plan/UI.md` §11).
+const LATEST_OMITTED: [(&str, &str); 1] = [(
+    "cot_",
+    "CFTC 미결제 포지션(주간) — 화면 소비자 없음, 응답 크기 예산 때문에 latest 에서 뺌 · health·as_of 계산에는 그대로 들어감",
+)];
 /// The collector's trading-day verdict for the KST date of its `ts_ns` (1 open, 0 closed).
 const KR_OPEN_DAY: &str = "kr_mkt_open_day";
 /// KRX regular session in KST minutes of the day: continuous matching opens to the
@@ -513,6 +523,7 @@ fn market_block(market: MarketId, read: &MarketRead, now_ns: i64) -> Value {
     let mut health_count = 0usize;
     let mut as_of_ns: Option<i64> = None;
     let mut entries = Map::new();
+    let mut omitted = [0usize; LATEST_OMITTED.len()];
     for (feature_id, row) in &read.latest {
         let (stale, market_closed, rule, minutes) =
             age_verdict(market, feature_id, row.ts_ns, now_ns, &read.closed);
@@ -521,6 +532,13 @@ fn market_block(market: MarketId, read: &MarketRead, now_ns: i64) -> Value {
             stale_count += usize::from(stale);
         }
         as_of_ns = Some(as_of_ns.map_or(row.available_at_ns, |at| at.max(row.available_at_ns)));
+        if let Some(slot) = LATEST_OMITTED
+            .iter()
+            .position(|(prefix, _)| feature_id.starts_with(prefix))
+        {
+            omitted[slot] += 1;
+            continue;
+        }
         entries.insert(
             feature_id.clone(),
             json!({
@@ -582,6 +600,12 @@ fn market_block(market: MarketId, read: &MarketRead, now_ns: i64) -> Value {
         },
         "partitions_read": read.partitions,
         "latest": Value::Object(entries),
+        "latest_omitted": LATEST_OMITTED
+            .iter()
+            .zip(omitted)
+            .filter(|(_, count)| *count > 0)
+            .map(|((prefix, reason), count)| json!({ "prefix": prefix, "count": count, "reason": reason }))
+            .collect::<Vec<_>>(),
         "series": Value::Object(series),
     })
 }

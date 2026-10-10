@@ -938,7 +938,7 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
 | ui.capital.v1 | portfolio · capital · regime_plan · benchmark_race · shadow_perf 귀속 | 포트폴리오 |
 | ui.review.v1 | eod_review · weekly_review · candidate_grade_forward · direction_grade · tag_edge · cohort · event_window_cohort · shadow · improvement · strategy_proposals · live_session_audit | 복기·검증 |
 | ui.candidate_row.v1 | candidates · intake_funnel · us/scan · core_screen · us/screen | 시장 후보 · 보드 H |
-| ui.market_context.v1 | lake `features` 시장 범위(`MKT:KR`·`MKT:US`, 13개월 파티션) — feature 별 최신값 · 서버 나이 판정(국장 = 거래일 기준, 수집기 `kr_mkt_open_day` 휴장 판정) · 장 마감 판정 `market_closed` · 일봉 게이지 시계열(VKOSPI · KOSPI · KOSDAQ · KOSPI 공포·탐욕 일별 · CNN · 2026-09-27 부터 KRX 종가 기준 코스피 상승·하락·52주 신고가·신저가 종목 수 — 정수 QTY 는 value_raw/10^scale 숫자로) + 직전 대비 · 창 안 백분위 | 시장판(VKOSPI 칸 · 시장 폭 · 장전 예상 · 게이지 둘) · 공포·탐욕 팝오버 · VKOSPI 팝오버 · 세션 리포트 시장 폭 추세(리포트 날짜까지만) |
+| ui.market_context.v1 | lake `features` 시장 범위(`MKT:KR`·`MKT:US`, 13개월 파티션) — feature 별 최신값(화면 소비자가 없는 묶음은 `latest` 에서 빼고 `latest_omitted[{prefix, count, reason}]` 로 건수·사유 — 지금 CFTC `cot_*` 약 4,300행, 2026-10-11 응답 1,410,741B → 142,049B. health·as_of 판정은 뺀 행까지 전부로 계산해 의미 불변) · 서버 나이 판정(국장 = 거래일 기준, 수집기 `kr_mkt_open_day` 휴장 판정) · 장 마감 판정 `market_closed` · 일봉 게이지 시계열(VKOSPI · KOSPI · KOSDAQ · KOSPI 공포·탐욕 일별 · CNN · 2026-09-27 부터 KRX 종가 기준 코스피 상승·하락·52주 신고가·신저가 종목 수 — 정수 QTY 는 value_raw/10^scale 숫자로) + 직전 대비 · 창 안 백분위 | 시장판(VKOSPI 칸 · 시장 폭 · 장전 예상 · 게이지 둘) · 공포·탐욕 팝오버 · VKOSPI 팝오버 · 세션 리포트 시장 폭 추세(리포트 날짜까지만) |
 | ui.symbol_search.v1 | universe/search · universe/names | 검색 · P-14 |
 | ui.symbol_quick.v1 | stock/analysis quick · chart 1d · 봇 상태 · V108 symbol/presentation | P-01 · P-09 |
 | ui.instrument_overview.v1 | stock/analysis full(탭별로 나눠 요청) | 종목분석 |
