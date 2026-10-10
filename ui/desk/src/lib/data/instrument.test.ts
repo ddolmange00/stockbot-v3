@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { fixtureInstrument } from '../fixtures/instrument';
 import { ContractError } from './guard';
-import { SECTIONS, parseBot, parseChart, parseInstrument, parseOverview, parseQuick, type InstrumentRequest } from './instrument';
+import { SECTIONS, instrumentPath, parseBot, parseChart, parseInstrument, parseOverview, parseQuick, type InstrumentRequest } from './instrument';
 
 const MARKETS = [
   ['KR', '005930'],
@@ -153,7 +153,7 @@ describe('§19 가드 — 어긋나면 멈춘다', () => {
     expect(back.price_basis?.code).toBe('BACK_ADJUSTED');
     expect(back.price_basis?.overlay_from).toBe('2026-09-01');
     expect(back.applied_actions).toEqual([{ kind: 'SPLIT', ex_date: '2025-11-17', price_factor: '1/10', status: 'SINGLE_SOURCE' }]);
-    expect(back.cuts).toEqual([{ trade_date: '2026-09-01', reason: 'ACTION_WITHOUT_FACTOR', text: '계수 없는 기업행위', action_kind: 'REVERSE_SPLIT', ex_date: '2026-09-01' }]);
+    expect(back.cuts).toEqual([{ trade_date: '2026-09-01', row_ts: null, reason: 'ACTION_WITHOUT_FACTOR', text: '계수 없는 기업행위', action_kind: 'REVERSE_SPLIT', ex_date: '2026-09-01' }]);
     // 옛 서버: 칸이 없으면 기준 미표기(null) — 원가로 단정하지 않는다.
     for (const key of ['price_basis', 'factor_revision', 'applied_actions', 'cuts', 'cuts_blank_reason']) delete env.data[key];
     const old = parseChart(env).data;
@@ -163,6 +163,39 @@ describe('§19 가드 — 어긋나면 멈춘다', () => {
     expect(old.bars?.length).toBeGreaterThan(0);
     env.data.price_basis = { code: 'GUESSED' };
     expect(() => parseInstrument('chart', env)).toThrow(ContractError);
+  });
+
+  it('분봉 넘기기(before·has_older·older_cursor)와 단절의 row_ts 는 서버 값 그대로, 옛 서버(키 없음)는 null, 요청 주소에 before', () => {
+    const env = golden({ kind: 'chart', market: 'KR', symbol: '005930' }) as { data: Record<string, unknown> };
+    env.data.tf = 'M1';
+    env.data.columns = ['trade_date', 'local_time', 'open', 'high', 'low', 'close', 'volume', 'turnover', 'quality'];
+    env.data.rows = [
+      ['2026-10-08', '09:00', '61000', '61100', '60900', '61000', 100, null, 'HEALTHY'],
+      ['2026-10-08', '09:01', '61000', '61200', '61000', '61100', 120, null, 'HEALTHY'],
+    ];
+    env.data.row_ts = [1_759_881_600, 1_759_881_660];
+    env.data.overlays = null;
+    env.data.before = 1_759_900_000;
+    env.data.has_older = true;
+    env.data.older_cursor = 1_759_881_600;
+    env.data.cuts = [{ trade_date: '2026-10-08', row_ts: 1_759_881_660, reason: 'EX_DATE_AFTER_DAILY_VIEW', text: '효력일 이후', action_kind: 'SPLIT', ex_date: '2026-10-08', status: 'SINGLE_SOURCE' }];
+    const out = parseChart(env).data;
+    expect(out.bars?.map((b) => b.time)).toEqual(['09:00', '09:01']);
+    expect(out.before).toBe(1_759_900_000);
+    expect(out.has_older).toBe(true);
+    expect(out.older_cursor).toBe(1_759_881_600);
+    expect(out.cuts?.[0].row_ts).toBe(1_759_881_660);
+    for (const key of ['before', 'has_older', 'older_cursor']) delete env.data[key];
+    delete (env.data.cuts as Record<string, unknown>[])[0].row_ts;
+    const old = parseChart(env).data;
+    expect(old.has_older).toBeNull();
+    expect(old.older_cursor).toBeNull();
+    expect(old.before).toBeNull();
+    expect(old.cuts?.[0].row_ts).toBeNull();
+    env.data.has_older = 'yes';
+    expect(() => parseInstrument('chart', env)).toThrow(ContractError);
+    expect(instrumentPath({ kind: 'chart', market: 'KR', symbol: '005930', tf: 'M1', before: 1_759_881_600 })).toBe('/api/v1/instrument/chart?market=KR&symbol=005930&tf=M1&before=1759881600');
+    expect(instrumentPath({ kind: 'chart', market: 'KR', symbol: '005930', before: 1_759_881_600 })).toBe('/api/v1/instrument/chart?market=KR&symbol=005930');
   });
 
   it('봉 열 순서가 바뀌면 계약 불일치(화면이 열을 추측하지 않음)', () => {

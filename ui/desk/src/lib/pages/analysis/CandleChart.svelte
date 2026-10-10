@@ -129,6 +129,7 @@
     volumePane = false,
     onlevel,
     onmark,
+    onolder,
   }: {
     bars: readonly Bar[];
     levels?: readonly Level[];
@@ -163,7 +164,12 @@
     volumePane?: boolean;
     onlevel?: (key: string | null) => void;
     onmark?: (id: string) => void;
+    /** 보는 범위가 왼쪽 끝(첫 봉 근처)에 닿으면 — 지난 봉을 더 받을 수 있는 쪽(분봉)이 준다. 받아 붙인 봉 앞으로 보던 자리는 그대로. */
+    onolder?: () => void;
   } = $props();
+
+  /** 왼쪽 끝에서 이만큼 봉 안쪽에 들어오면 지난 쪽을 청한다. */
+  const OLDER_EDGE = 10;
 
   /** 거래량 칸 높이(px) — 가격 칸 높이 `height` 와 따로. */
   const VOLUME_PANE = 88;
@@ -368,9 +374,11 @@
     }
     const next = bars.map((b, i) => candlePoint(b, t[i], forming(i), c));
     const keep = sameView ? chart.timeScale().getVisibleLogicalRange() : null;
+    // 지난 봉을 앞에 붙였으면(같은 보기, 옛 첫 봉이 k 번째로 밀림) 보던 범위도 k 봉 뒤로 — 화면이 튀지 않게.
+    const shift = sameView && n0 > 0 ? Math.max(0, t.indexOf(held.times[0])) : 0;
     candles.setData(next);
     volume.setData(bars.map((b, i) => volumePoint(b, t[i], c)));
-    if (keep) chart.timeScale().setVisibleLogicalRange(keep);
+    if (keep) chart.timeScale().setVisibleLogicalRange({ from: keep.from + shift, to: keep.to + shift });
     else showLast(initialSpan);
     held = { key: resetKey, times: t, candles: next, sessions: sessionKey };
     applyOverlays();
@@ -638,7 +646,7 @@
       }
     }
     // 가격 기준 단절(서버 `cuts`) — 그 뒤 첫 봉 위 경고색 사각 + "단절". 이 앞뒤 가격은 한 기준으로 이어지지 않는다.
-    for (const m of cutMarks(cuts, bars)) {
+    for (const m of cutMarks(cuts, bars, times && times.length === bars.length ? times : null)) {
       out.push({ time: t[m.index], position: 'aboveBar', shape: 'square', color: c.warn, size: 0.7, text: '단절', id: `cut:${m.date}` });
     }
     out.sort((a, b) => (held.times.indexOf(a.time) - held.times.indexOf(b.time)));
@@ -707,6 +715,7 @@
   function onRange() {
     const r = chart?.timeScale().getVisibleLogicalRange();
     range = r ? { from: r.from, to: r.to } : null;
+    if (r && onolder && bars.length && r.from < OLDER_EDGE) onolder();
   }
 
   onMount(() => {

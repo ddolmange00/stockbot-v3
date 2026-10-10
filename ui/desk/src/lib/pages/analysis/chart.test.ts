@@ -90,7 +90,18 @@ describe('기간 단추', () => {
 
 describe('가격 기준 단절 표식(서버 cuts → 봉 자리만)', () => {
   const bar = (date: string): Bar => ({ date, open: '1', high: '1', low: '1', close: '1', volume: 1, turnover: null, quality: 'HEALTHY' });
-  const cut = (trade_date: string) => ({ trade_date, reason: 'UNEXPLAINED_BREAK', text: '설명되지 않는 단절', action_kind: null, ex_date: null });
+  const cut = (trade_date: string, row_ts: number | null = null) => ({ trade_date, row_ts, reason: 'UNEXPLAINED_BREAK', text: '설명되지 않는 단절', action_kind: null, ex_date: null });
+  it('분봉은 서버가 준 row_ts 의 봉(단절 뒤 첫 분) — 거래일의 마지막 분이 아니다, 보이는 봉 앞이면 그리지 않는다', () => {
+    const minutes = ['2026-09-01', '2026-09-02', '2026-09-02', '2026-09-02'].map(bar);
+    const times = [1000, 2000, 2060, 3000];
+    expect(cutMarks([cut('2026-09-02', 2000)], minutes, times).map((m) => m.index)).toEqual([1]);
+    // 옛 서버(row_ts 없음)·시각 없음은 거래일 규칙.
+    expect(cutMarks([cut('2026-09-02')], minutes, times).map((m) => m.index)).toEqual([3]);
+    expect(cutMarks([cut('2026-09-02', 2000)], minutes).map((m) => m.index)).toEqual([3]);
+    // 받은 첫 봉보다 앞선 단절(지난 쪽에 있음)은 그리지 않고, 첫 봉에 딱 맞으면 그 봉.
+    expect(cutMarks([cut('2026-08-31', 500)], minutes, times)).toEqual([]);
+    expect(cutMarks([cut('2026-09-01', 1000)], minutes, times).map((m) => m.index)).toEqual([0]);
+  });
   it('일봉은 그 거래일 봉, 주봉은 그 거래일을 품은 기간 봉, 창 밖·없는 값은 그리지 않는다', () => {
     const daily = ['2026-09-01', '2026-09-02', '2026-09-03'].map(bar);
     expect(cutMarks([cut('2026-09-02')], daily)).toEqual([{ index: 1, date: '2026-09-02', text: '설명되지 않는 단절' }]);

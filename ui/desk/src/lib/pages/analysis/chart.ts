@@ -169,13 +169,24 @@ export interface CutMark {
   text: string;
 }
 
-export function cutMarks(cuts: readonly ChartCut[] | null | undefined, bars: readonly Bar[]): CutMark[] {
+/**
+ * `times` = 봉마다 시작(유닉스 초, 분봉) — 서버가 단절 뒤 첫 봉의 `row_ts` 를 주면 그 시각에 시작하는(또는 그 뒤 첫) 봉.
+ * 없으면(일봉 · 옛 서버) 거래일로 찾는다.
+ */
+export function cutMarks(cuts: readonly ChartCut[] | null | undefined, bars: readonly Bar[], times: readonly number[] | null = null): CutMark[] {
   if (!cuts?.length || !bars.length) return [];
   const out: CutMark[] = [];
+  const timed = times !== null && times.length === bars.length;
   for (const cut of cuts) {
-    // 봉 날짜(기간 봉은 그 기간의 첫 거래일)가 단절 거래일 이하인 마지막 봉.
     let index = -1;
-    for (let i = 0; i < bars.length && bars[i].date <= cut.trade_date; i += 1) index = i;
+    if (timed && cut.row_ts !== null) {
+      // 분봉: 단절 뒤 첫 봉 — 보이는 봉 밖(앞)이면 그리지 않는다.
+      const at = times.findIndex((t) => t >= (cut.row_ts as number));
+      index = at > 0 || (at === 0 && times[0] === cut.row_ts) ? at : -1;
+    } else {
+      // 봉 날짜(기간 봉은 그 기간의 첫 거래일)가 단절 거래일 이하인 마지막 봉.
+      for (let i = 0; i < bars.length && bars[i].date <= cut.trade_date; i += 1) index = i;
+    }
     // 보이는 첫 봉보다 앞선 단절은 그리지 않는다(창 밖).
     if (index < 0) continue;
     if (out.at(-1)?.index === index) continue;

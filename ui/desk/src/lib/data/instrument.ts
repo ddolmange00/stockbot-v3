@@ -74,7 +74,7 @@ export type InstrumentSection = (typeof SECTIONS)[number];
 /** 요청 때 읽는 모델의 주소(쿼리 순서 고정 — 캐시 키로도 쓴다). */
 export type InstrumentRequest =
   | { kind: 'overview'; market: RuntimeMarket; symbol: string; section: InstrumentSection }
-  | { kind: 'chart'; market: RuntimeMarket; symbol: string; tf?: ChartTf; ext?: boolean }
+  | { kind: 'chart'; market: RuntimeMarket; symbol: string; tf?: ChartTf; ext?: boolean; before?: number }
   | { kind: 'bot'; market: RuntimeMarket; symbol: string }
   | { kind: 'quick'; market: RuntimeMarket; symbol: string }
   | { kind: 'researchHistory'; market: RuntimeMarket; symbol: string; revision?: string; asOfNs?: string; offset?: number };
@@ -103,6 +103,8 @@ export function instrumentPath(req: InstrumentRequest): string {
       if (req.tf && req.tf !== 'D1') q.set('tf', req.tf);
       // 분봉 = 수집기 캐시의 장외 세션(프리·애프터·주간거래)까지(서버 `ext=1`). 일·주·월봉은 늘 정규장.
       if (req.tf && isIntradayTf(req.tf) && req.ext) q.set('ext', '1');
+      // 분봉 지난 쪽 한 쪽(서버 `before` = 받은 가장 오래된 봉의 row_ts — 그보다 앞선 봉들).
+      if (req.tf && isIntradayTf(req.tf) && req.before !== undefined) q.set('before', String(req.before));
       return `/api/v1/instrument/chart?${q}`;
     case 'bot':
       return `/api/v1/runtime/instrument?${q}`;
@@ -1007,6 +1009,8 @@ export interface AppliedAction {
 /** 서버 뷰가 잇지 못한 자리 — 그 뒤 첫 거래일과 사유(코드 + 서버 글자). */
 export interface ChartCut {
   trade_date: string;
+  /** 분봉 — 단절 뒤 첫 봉의 시작(유닉스 초). 일봉·옛 서버면 null(거래일로 자리를 찾는다). */
+  row_ts: number | null;
   reason: string;
   text: string | null;
   action_kind: string | null;
@@ -1046,6 +1050,7 @@ function parseCuts(value: unknown, path: string): ChartCut[] | null {
     const o = obj(v, p);
     return {
       trade_date: date(has(o, 'trade_date', p), `${p}.trade_date`),
+      row_ts: numOrNull(opt(o, 'row_ts'), `${p}.row_ts`),
       reason: str(has(o, 'reason', p), `${p}.reason`),
       text: strOrNull(opt(o, 'text'), `${p}.text`),
       action_kind: strOrNull(opt(o, 'action_kind'), `${p}.action_kind`),
@@ -1099,15 +1104,21 @@ export interface ChartData {
   session_rule: string | null;
   /** 차트 경로의 겹침 값 — P-01 미니 차트·옛 서버면 null. */
   overlays: ChartOverlays | null;
-  /** 일봉·주봉·월봉 행의 가격 기준 — 분봉·옛 서버면 null(옛 서버 = 저장 봉 그대로, 기준 미표기). */
+  /** 행의 가격 기준(일봉 뷰 — 분봉은 세션마다 그 일봉의 배수) — 옛 서버면 null(저장 봉 그대로, 기준 미표기). */
   price_basis: PriceBasis | null;
   /** 서버 뷰가 쓴 계수 판본(BACK_ADJUSTED 일 때만). */
   factor_revision: string | null;
   /** 수정에 쓴 기업행위 — 옛 서버·없으면 빈 목록. */
   applied_actions: AppliedAction[];
-  /** 뷰가 잇지 못한 자리(서버) — null = 서버가 밝히지 않음(옛 서버·분봉·기준 미확인). */
+  /** 뷰가 잇지 못한 자리(서버) — null = 서버가 밝히지 않음(옛 서버·기준 미확인). */
   cuts: ChartCut[] | null;
   cuts_blank_reason: string | null;
+  /** 분봉 쪽 넘기기 — 이 응답을 끝낸 커서(요청한 `before`, 첫 쪽이면 null). */
+  before: number | null;
+  /** 이 응답의 첫 봉보다 오래된 분봉이 더 있는가 — 일봉·옛 서버면 null(넘기기 없음). */
+  has_older: boolean | null;
+  /** 지난 쪽을 받을 커서(`before` 로 보낸다) — 더 없으면 null. */
+  older_cursor: number | null;
 }
 
 export type ChartEnvelope = Envelope<typeof INSTRUMENT_SCHEMA.chart, ChartData>;
@@ -1201,6 +1212,9 @@ function parseChartBase(o: Obj, path: string): ChartData {
       applied_actions: parseAppliedActions(opt(o, 'applied_actions'), `${path}.applied_actions`),
       cuts: parseCuts(opt(o, 'cuts'), `${path}.cuts`),
       cuts_blank_reason: strOrNull(opt(o, 'cuts_blank_reason'), `${path}.cuts_blank_reason`),
+      before: numOrNull(opt(o, 'before'), `${path}.before`),
+      has_older: boolOrNull(opt(o, 'has_older'), `${path}.has_older`),
+      older_cursor: numOrNull(opt(o, 'older_cursor'), `${path}.older_cursor`),
     };
 }
 

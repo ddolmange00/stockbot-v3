@@ -47,6 +47,9 @@ function chart(over: Partial<ChartData> = {}): ChartData {
     applied_actions: [],
     cuts: null,
     cuts_blank_reason: null,
+    before: null,
+    has_older: null,
+    older_cursor: null,
     ...over,
   };
 }

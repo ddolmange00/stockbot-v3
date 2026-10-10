@@ -1,0 +1,114 @@
+/**
+ * 분봉 지난 쪽 잇기(순수 함수) — 서버가 쪽마다 준 봉·행별 값을 시간 순서로 이어 붙일 뿐이다. 값·지표·기준을 만들지 않는다:
+ * - 쪽은 서버 `before` 커서로 받는다(받은 가장 오래된 봉의 `row_ts` — 그보다 앞선 봉들). 겹친 봉(같은 `row_ts`)은 새 쪽 것을 둔다.
+ * - 행마다 붙은 값(봉 · 세션 · 시각 · 원천 · 거래량 기준 · 이동평균 · 볼린저 · RSI · MACD · 전봉 대비)은 그 쪽 서버 값을 그대로 앞에 붙인다.
+ *   존·매물대·스윙·구조·패턴처럼 "지금" 한 벌인 겹침은 첫 쪽(가장 새 쪽) 것만 쓴다.
+ * - 두 쪽의 가격 기준(서버 `price_basis.code` · `factor_revision`)이 다르면 잇지 않는다(null) — 그사이 계수가 알려진 것이라 지난 쪽을 다시 받는다.
+ */
+import type { ChartCut, ChartData, ChartOverlays } from '../../data/instrument';
+
+type Series = (number | null)[];
+
+/** 행별 겹침 값 배열을 `pick` 으로 고친 겹침(행 수가 맞지 않으면 그 배열은 null 로 채운다). */
+function mapRows(o: ChartOverlays, pick: (values: Series, key: string) => Series): ChartOverlays {
+  return {
+    ...o,
+    ma: o.ma.map((m) => ({ ...m, values: pick(m.values, `ma:${m.window}`) })),
+    ema: o.ema.map((m) => ({ ...m, values: pick(m.values, `ema:${m.window}`) })),
+    bollinger: o.bollinger && { ...o.bollinger, lower: pick(o.bollinger.lower, 'bb:lower'), mid: pick(o.bollinger.mid, 'bb:mid'), upper: pick(o.bollinger.upper, 'bb:upper') },
+    rsi: o.rsi && { ...o.rsi, values: pick(o.rsi.values, 'rsi') },
+    macd: o.macd && { ...o.macd, macd: pick(o.macd.macd, 'macd:macd'), signal_line: pick(o.macd.signal_line, 'macd:signal'), histogram: pick(o.macd.histogram, 'macd:hist') },
+    change_pct: pick(o.change_pct, 'change'),
+  };
+}
+
+/** 키 → 행별 값 배열(이어 붙일 쪽에서 같은 이름의 배열을 찾는다). */
+function rowSeries(o: ChartOverlays | null): Map<string, Series> {
+  const out = new Map<string, Series>();
+  if (!o) return out;
+  mapRows(o, (values, key) => {
+    out.set(key, values);
+    return values;
+  });
+  return out;
+}
+
+const nulls = (n: number): null[] => Array.from({ length: n }, () => null);
+
+/** 행 배열을 `keep` 의 행만 남긴다(길이가 봉과 다르면 null). */
+function keepRows<T>(values: readonly T[] | null, n: number, keep: readonly number[]): T[] | null {
+  return values && values.length === n ? keep.map((i) => values[i]) : null;
+}
+
+/** `data` 의 봉 중 `ts` 보다 앞서 시작한 것만(지난 쪽을 첫 쪽 앞에 다시 붙일 때 — 첫 쪽이 앞으로 밀려도 빈틈이 없다). */
+export function sliceOlder(data: ChartData, ts: number): ChartData {
+  const bars = data.bars ?? [];
+  const stamps = data.row_ts;
+  if (!stamps || stamps.length !== bars.length) return { ...data, bars: [], row_ts: [], bar_count: 0 };
+  const keep = stamps.flatMap((t, i) => (t < ts ? [i] : []));
+  if (keep.length === bars.length) return data;
+  const n = bars.length;
+  return {
+    ...data,
+    bars: keep.map((i) => bars[i]),
+    row_ts: keep.map((i) => stamps[i]),
+    sessions: keepRows(data.sessions, n, keep),
+    row_sources: keepRows(data.row_sources, n, keep),
+    row_volume_basis: keepRows(data.row_volume_basis, n, keep),
+    overlays: data.overlays && mapRows(data.overlays, (values) => keepRows(values, n, keep) ?? nulls(keep.length)),
+    cuts: data.cuts && data.cuts.filter((c) => c.row_ts === null || c.row_ts < ts),
+    bar_count: keep.length,
+  };
+}
+
+function cutKey(c: ChartCut): string {
+  return `${c.row_ts ?? c.trade_date}|${c.reason}`;
+}
+
+/**
+ * 지난 쪽 `older` 를 `newer` 앞에 잇는다 — `newer` 의 첫 봉보다 앞선 봉만, 같은 시각은 `newer` 것.
+ * 넘기기 상태(`has_older` · `older_cursor`)는 `older` 의 것(더 오래된 쪽이 다음 커서를 안다). 가격 기준이 다르면 null.
+ */
+export function appendOlder(newer: ChartData, older: ChartData): ChartData | null {
+  if ((newer.price_basis?.code ?? null) !== (older.price_basis?.code ?? null) || newer.factor_revision !== older.factor_revision) return null;
+  const head = newer.bars ?? [];
+  const first = newer.row_ts?.[0];
+  const prior = first === undefined ? older : sliceOlder(older, first);
+  const add = prior.bars ?? [];
+  const paging = { has_older: older.has_older, older_cursor: older.older_cursor };
+  if (!head.length) return { ...prior, ...paging };
+  if (!add.length) return { ...newer, ...paging };
+  const n = add.length;
+  const m = head.length;
+  const join = <T>(a: readonly T[] | null, b: readonly T[] | null): T[] | null =>
+    a && b && a.length === n && b.length === m ? [...a, ...b] : null;
+  const priorRows = rowSeries(prior.overlays);
+  const overlays = newer.overlays && mapRows(newer.overlays, (values, key) => [...(priorRows.get(key)?.length === n ? (priorRows.get(key) as Series) : nulls(n)), ...values]);
+  const seen = new Set<string>();
+  const cuts =
+    newer.cuts === null && prior.cuts === null
+      ? null
+      : [...(prior.cuts ?? []), ...(newer.cuts ?? [])].filter((c) => {
+          const key = cutKey(c);
+          if (seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        });
+  const actions = new Map(newer.applied_actions.map((a) => [`${a.kind}|${a.ex_date}|${a.price_factor}`, a]));
+  for (const a of prior.applied_actions) actions.set(`${a.kind}|${a.ex_date}|${a.price_factor}`, a);
+  return {
+    ...newer,
+    ...paging,
+    bars: [...add, ...head],
+    row_ts: join(prior.row_ts, newer.row_ts),
+    sessions: join(prior.sessions, newer.sessions),
+    row_sources: join(prior.row_sources, newer.row_sources),
+    row_volume_basis: join(prior.row_volume_basis, newer.row_volume_basis),
+    overlays,
+    cuts,
+    applied_actions: [...actions.values()],
+    bar_count: n + m,
+    months_read: [...new Set([...prior.months_read, ...newer.months_read])],
+    unread: [...new Set([...prior.unread, ...newer.unread])],
+  };
+}

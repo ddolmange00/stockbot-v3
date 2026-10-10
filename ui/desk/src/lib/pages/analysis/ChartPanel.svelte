@@ -9,8 +9,9 @@
    * 조작은 트레이딩뷰식(2026-10-07 대표님 A안): 도구줄 = 봉 단위 드롭다운 · [지표] 창 · 장외 포함, 차트 왼쪽 위 범례 = 켜진 지표의 이름·인자·값
    * (올리면 숨기기·지우기), 거래량 = 가격 아래 별도 칸.
    */
-  import { CHART_TFS, isIntradayTf, type ChartEnvelope, type ChartTf } from '../../data/instrument';
-  import { desk } from '../../data/client.svelte';
+  import { CHART_TFS, isIntradayTf, type ChartData, type ChartEnvelope, type ChartTf } from '../../data/instrument';
+  import { desk, requestInstrument } from '../../data/client.svelte';
+  import { appendOlder, sliceOlder } from './chartPages';
   import { SESSION_LABEL, type Session } from '../../data/live';
   import type { FetchError } from '../../data/protocol';
   import { kstStamp } from '../../format';
@@ -68,11 +69,67 @@
   } = $props();
 
   const TF_LABEL: Record<string, string> = { D1: '일봉', M5: '5분', M1: '1분', W1: '주봉', MN1: '월봉' };
-  const data = $derived(env?.data ?? null);
+  /** 첫 쪽(서버 최신 봉) — 위 조회가 들고 있는 봉투. */
+  const first = $derived(env?.data ?? null);
+  const resetKey = $derived(first ? `${first.market}/${first.symbol}/${first.tf}/${chartPrefs.ext ? 'ext' : 'reg'}` : null);
+
+  // ── 분봉 지난 쪽(서버 `before` 커서) — 왼쪽 끝에 닿으면 한 쪽씩 받아 첫 쪽 앞에 잇는다. 첫 쪽이 실시간으로 다시 와도
+  // 받아 둔 지난 쪽은 그대로(첫 쪽 첫 봉보다 앞선 봉만 붙인다 — `chartPages`). 일봉·옛 서버(has_older 없음)는 넘기기 없음.
+  let older = $state.raw<{ key: string; data: ChartData } | null>(null);
+  let olderBusy = $state(false);
+  let olderError = $state<string | null>(null);
+  const joinedPages = $derived.by(() => {
+    if (!first) return { data: null, conflict: false };
+    if (!older || older.key !== resetKey) return { data: first, conflict: false };
+    const head = first.row_ts?.[0];
+    const merged = appendOlder(first, head === undefined ? older.data : sliceOlder(older.data, head));
+    return merged ? { data: merged, conflict: false } : { data: first, conflict: true };
+  });
+  // 가격 기준이 바뀌었으면(그사이 계수가 알려짐) 받아 둔 지난 쪽을 버린다 — 다시 왼쪽으로 가면 새 기준으로 받는다.
+  $effect(() => {
+    if (joinedPages.conflict) {
+      older = null;
+      olderError = '가격 기준이 바뀌어 받아 둔 지난 분봉을 버림 — 왼쪽으로 가면 새 기준으로 다시 받음';
+    }
+  });
+  const data = $derived(joinedPages.data);
+
+  async function loadOlder() {
+    const d = data;
+    const key = resetKey;
+    if (!d || !key || olderBusy || !isIntradayTf(d.tf) || d.has_older !== true || d.older_cursor === null) return;
+    olderBusy = true;
+    olderError = null;
+    let cursor = d.older_cursor;
+    try {
+      // 빈 쪽(서버가 아직 해독하지 않은 날만 읽고 멈춤)이면 커서를 따라 몇 번 더.
+      for (let tries = 0; tries < 5; tries += 1) {
+        const outcome = await requestInstrument({ kind: 'chart', market: d.market, symbol: d.symbol, tf: d.tf as ChartTf, ext: chartPrefs.ext, before: cursor });
+        if (key !== resetKey) return;
+        if (outcome.kind !== 'ready') {
+          olderError = `지난 분봉을 받지 못함 — ${outcome.error.message}`;
+          return;
+        }
+        const page = (outcome.env as ChartEnvelope).data;
+        const held = older && older.key === key ? older.data : null;
+        const joined = held ? appendOlder(held, page) : page;
+        if (!joined) {
+          older = null;
+          olderError = '가격 기준이 바뀌어 받아 둔 지난 분봉을 버림 — 왼쪽으로 가면 새 기준으로 다시 받음';
+          return;
+        }
+        older = { key, data: joined };
+        if (page.bars?.length || page.has_older !== true || page.older_cursor === null) return;
+        cursor = page.older_cursor;
+      }
+    } finally {
+      olderBusy = false;
+    }
+  }
+
   /** 이 차트 종목의 실시간 값(다른 종목의 것이면 null). */
   const live = $derived(data && desk.live && desk.live.market === data.market && desk.live.symbol === data.symbol ? desk.live : null);
   const view = $derived(data ? withLive(data, live, live ? desk.liveBars : [], chartPrefs.ext) : null);
-  const resetKey = $derived(data ? `${data.market}/${data.symbol}/${data.tf}/${chartPrefs.ext ? 'ext' : 'reg'}` : null);
   const hasExtended = $derived(!!view?.sessions?.some((s) => s !== null && s !== 'REGULAR'));
   const tvMode = $derived(data?.market === 'US' && chartPrefs.view === 'tv');
   const quote = $derived(live?.quote ?? null);
@@ -222,6 +279,9 @@
           data.price_basis?.overlay_from ? `겹침 값은 마지막 단절 뒤(${data.price_basis.overlay_from}부터)만 계산` : null,
           data.forming_last && data.rollup_rule ? `마지막 봉은 기간이 끝나지 않음(${data.bar_sessions?.at(-1) ?? '—'}세션까지)` : null,
           view && view.appended ? `실시간 덧붙임 ${view.appended}봉(수집기 캐시)` : null,
+          // 분봉 넘기기(서버 has_older) — 옛 서버면 줄 없음.
+          intraday && older && older.key === resetKey ? `지난 분봉 이어 받음 — ${data.bars?.[0]?.date ?? '—'}부터` : null,
+          intraday && data.has_older === false ? '저장된 가장 오래된 분봉까지 받음' : intraday && data.has_older ? '왼쪽 끝으로 가면 지난 분봉을 더 받음' : null,
           data.session_rule,
           data.last_trade_date ? `마지막 거래일 ${data.last_trade_date}` : null,
           data.received_at ? `수신 ${kstShort(data.received_at)}` : null,
@@ -282,6 +342,7 @@
       {/if}
       <span class="grow"></span>
       {#if pending}<LoadingNote label={TF_LABEL[tf] ?? null} {since} />{/if}
+      {#if olderBusy}<span class="older">지난 분봉 받는 중</span>{/if}
       {#if data.market === 'US'}
         <div class="seg" role="group" aria-label="차트 원천">
           <button type="button" class="tb" class:on={!tvMode} aria-pressed={!tvMode} onclick={() => setView('ours')}>우리 차트</button>
@@ -331,6 +392,7 @@
         label="{data.symbol} {TF_LABEL[data.tf] ?? data.tf} {view.bars.length}개"
         {onlevel}
         {onmark}
+        onolder={intraday && data.has_older === true ? loadOlder : undefined}
       >
         {#snippet legend(index)}
           {#each legendRows(ov, enabled, index, MA_UNIT[data.tf] ?? '봉') as row (row.key)}
@@ -380,6 +442,9 @@
     {/if}
     {#if data.price_basis?.code === 'UNREADABLE'}
       <p class="warn">{priceBasisLine(data.price_basis)}</p>
+    {/if}
+    {#if olderError}
+      <p class="warn">{olderError}</p>
     {/if}
   {:else if error}
     <ErrorState {error} {pending} onretry={onretry} />
@@ -699,5 +764,10 @@
     font-size: var(--fs-12);
     color: var(--warn);
     overflow-wrap: anywhere;
+  }
+
+  .older {
+    font-size: var(--fs-12);
+    color: var(--ink3);
   }
 </style>
