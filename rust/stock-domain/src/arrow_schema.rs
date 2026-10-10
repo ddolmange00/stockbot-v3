@@ -468,6 +468,34 @@ pub fn investor_flows_schema() -> Schema {
     Schema::new(fields)
 }
 
+/// One fact-checked verdict on one session's close-ratio break of one
+/// instrument (`break_verdicts.v1`, `crate::canonical::break_verdicts` — what a
+/// verdict means to the price view, and its clocks).
+pub fn break_verdicts_schema() -> Schema {
+    Schema::new(vec![
+        Field::new("verdict_id", DataType::Utf8, false),
+        Field::new("market", DataType::Utf8, false),
+        Field::new("instrument_id", DataType::Utf8, false),
+        Field::new("ticker", DataType::Utf8, false),
+        Field::new("id_resolved_at", DataType::Utf8, false),
+        Field::new("session_date", DataType::Date32, false),
+        Field::new("verdict", DataType::Utf8, false),
+        Field::new("evidence_url", DataType::Utf8, false),
+        Field::new("evidence_kind", DataType::Utf8, false),
+        Field::new("evidence_summary", DataType::Utf8, false),
+        Field::new("confidence", DataType::Utf8, false),
+        Field::new("checker", DataType::Utf8, false),
+        Field::new("notes", DataType::Utf8, true),
+        Field::new("source_id", DataType::Utf8, false),
+        Field::new("source_revision", DataType::Utf8, false),
+        Field::new("checked_at_ns", DataType::Int64, false),
+        Field::new("available_at_ns", DataType::Int64, false),
+        Field::new("ingested_at_ns", DataType::Int64, false),
+        Field::new("revision", DataType::UInt32, false),
+        Field::new("supersedes", DataType::Utf8, true),
+    ])
+}
+
 /// Durable decision transitions (`ARCHITECTURE.md` §8 event sourcing).
 ///
 /// `ordering_seq` is the causal engine sequence; the four `pit_*` columns keep

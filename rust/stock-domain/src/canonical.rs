@@ -54,6 +54,15 @@ use crate::market::MarketId;
 use crate::numeric::MAX_SCALE;
 use crate::quality::Quality;
 
+mod break_verdicts;
+pub use break_verdicts::{
+    BREAK_VERDICT_CONFIDENCE, BREAK_VERDICT_KINDS, BREAK_VERDICT_RESOLUTIONS,
+    BREAK_VERDICTS_DATASET, BreakVerdictRow, break_verdict_id, break_verdicts_batch,
+    validate_break_verdict_row, validate_break_verdicts_batch, validate_break_verdicts_batches,
+    visit_break_verdict_rows,
+};
+use break_verdicts::{BreakVerdictColumns, break_verdict_logical_key};
+
 /// Dataset name of `fundamentals.v1` — the directory below `lake/canonical`.
 pub const FUNDAMENTALS_DATASET: &str = "fundamentals";
 /// Dataset name of `events.v1`.
@@ -3151,6 +3160,7 @@ pub fn has_supersedes_lineage(dataset: &str) -> bool {
             | RELATIONS_DATASET
             | DAILY_VALUES_DATASET
             | INVESTOR_FLOWS_DATASET
+            | BREAK_VERDICTS_DATASET
     )
 }
 
@@ -3232,6 +3242,19 @@ fn lineage_rows(dataset: &str, batches: &[RecordBatch]) -> Result<Vec<LineageRow
                     out.push((
                         row.flow_id.to_owned(),
                         investor_flow_logical_key(&row),
+                        row.revision,
+                        row.supersedes.map(str::to_owned),
+                    ));
+                    index += 1;
+                }
+            }
+            BREAK_VERDICTS_DATASET => {
+                let columns = BreakVerdictColumns::new(batch)?;
+                for position in 0..batch.num_rows() {
+                    let row = columns.row(position).map_err(|err| at_row(index, err))?;
+                    out.push((
+                        row.verdict_id.to_owned(),
+                        break_verdict_logical_key(&row),
                         row.revision,
                         row.supersedes.map(str::to_owned),
                     ));
@@ -3540,6 +3563,20 @@ pub fn validate_partition(
                 for position in 0..batch.num_rows() {
                     let row = columns.row(position).map_err(|err| at_row(index, err))?;
                     check_month_partition(index, partition, row.market, row.session_date)?;
+                    index += 1;
+                }
+            }
+            BREAK_VERDICTS_DATASET => {
+                let columns = BreakVerdictColumns::new(batch)?;
+                for position in 0..batch.num_rows() {
+                    let row = columns.row(position).map_err(|err| at_row(index, err))?;
+                    check_partition(
+                        index,
+                        partition,
+                        row.market,
+                        row.session_date,
+                        "session_date",
+                    )?;
                     index += 1;
                 }
             }

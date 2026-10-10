@@ -1292,7 +1292,7 @@ fn symbol_issuer_instruments(
 /// 키가 행 id 하나인 것은 계약이다: `fact_id`·`event_id`·`action_row_id` 는 "source 신원 +
 /// revision" 으로 만들어진 **불변 행 식별자**라 정정판(revision+1)은 다른 행이고, 논리 신원으로
 /// 키를 잡으면 정정이 원본을 덮어쓴다.
-const CANONICAL_DATASETS: [(&str, &str, &str); 6] = [
+const CANONICAL_DATASETS: [(&str, &str, &str); 7] = [
     (
         domain_canonical::FUNDAMENTALS_DATASET,
         lake_schema::FUNDAMENTALS_V1,
@@ -1322,6 +1322,11 @@ const CANONICAL_DATASETS: [(&str, &str, &str); 6] = [
         domain_canonical::INVESTOR_FLOWS_DATASET,
         lake_schema::INVESTOR_FLOWS_V1,
         "flow_id",
+    ),
+    (
+        domain_canonical::BREAK_VERDICTS_DATASET,
+        lake_schema::BREAK_VERDICTS_V1,
+        "verdict_id",
     ),
 ];
 
@@ -1743,6 +1748,12 @@ fn canonical_partition(
                 PyValueError::new_err("investor_flows 파티션에는 market 이 필요하다")
             })?;
             domain_lake::investor_flows_partition(market_id, date_iso).map_err(arg_err)?
+        }
+        domain_canonical::BREAK_VERDICTS_DATASET => {
+            let market_id = market_id.ok_or_else(|| {
+                PyValueError::new_err("break_verdicts 파티션에는 market 이 필요하다")
+            })?;
+            domain_lake::break_verdicts_partition(market_id, date_iso).map_err(arg_err)?
         }
         other => {
             canonical_binding(other)?;

@@ -513,6 +513,24 @@ pub fn daily_values_partition(market: MarketId, session_iso: &str) -> Result<Str
     ))
 }
 
+/// Partition directory of one market's `break_verdicts.v1` rows for the year
+/// of the session they judge (`crate::canonical::BREAK_VERDICTS_DATASET`).
+///
+/// ```text
+/// lake/canonical/break_verdicts/market=US/period=2026
+/// ```
+pub fn break_verdicts_partition(
+    market: MarketId,
+    session_iso: &str,
+) -> Result<String, DomainError> {
+    let period = canonical_period(session_iso)?;
+    Ok(format!(
+        "{LAKE_CANONICAL}/{}/{}",
+        crate::canonical::BREAK_VERDICTS_DATASET,
+        canonical_partition_segment(market.code(), &period.label)
+    ))
+}
+
 /// Partition directory of one market's `investor_flows.v1` rows for the
 /// **month** of their session (`crate::canonical::INVESTOR_FLOWS_DATASET`) —
 /// unlike the year grain of the other canonical sources: a commit is a full
