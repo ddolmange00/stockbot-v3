@@ -3371,6 +3371,116 @@ fn chart_of_a_lane_no_ledger_row_reaches_is_unchanged() {
     assert_eq!(elsewhere["price_basis"]["code"], "RAW_NO_ACTION");
 }
 
+// ── minutes on the daily view's basis ───────────────────────────────────────
+
+/// Sessions of the split series with minutes: six before the ex-date, six from it.
+const MINUTE_SESSIONS: std::ops::Range<usize> = SPLIT_AT - 6..SPLIT_AT + 6;
+/// Minutes per session (09:00–09:29 KST).
+const MINUTES: u32 = 30;
+
+/// The `M1` rows of [`split_series`]'s sessions `sessions`: minute `m` of session `i` closes at
+/// the session's close + 20·(m − 15), opens 20 below, high/low ±40, volume 100 — every print
+/// from [`SPLIT_AT`] on halved and its volume doubled, as the exchange prints a 2:1 split
+/// (`halved_before` = the prints before it halved too: the lane stored on its last bar's
+/// basis). Turnover = close × volume (a split does not move it).
+fn split_minutes(
+    symbol: &str,
+    sessions: std::ops::Range<usize>,
+    halved_before: bool,
+) -> Vec<(String, BarRow)> {
+    let daily = kr_series(symbol, 130, usize::MAX);
+    let mut out = Vec::new();
+    for i in sessions {
+        let (day, base) = &daily[i];
+        for m in 0..MINUTES {
+            let mut row = base.clone();
+            row.ts_ns = local(day, 9, m, 9);
+            row.close = base.close + 20 * (i64::from(m) - 15);
+            row.open = row.close - 20;
+            row.high = row.close + 40;
+            row.low = row.close - 40;
+            row.volume = 100;
+            row.pit_available_at_ns = row.ts_ns + 61 * NS;
+            row.ingested_at_ns = Some(row.pit_available_at_ns + NS);
+            if i >= SPLIT_AT || halved_before {
+                row.open /= 2;
+                row.high /= 2;
+                row.low /= 2;
+                row.close /= 2;
+                row.volume *= 2;
+            }
+            row.turnover = Some(row.close * row.volume);
+            out.push((day.clone(), row));
+        }
+    }
+    out
+}
+
+/// Commits `rows` as one `M1` partition per trading day.
+fn install_minutes(lake: &Path, rows: Vec<(String, BarRow)>) {
+    let mut days: std::collections::BTreeMap<String, Vec<BarRow>> = Default::default();
+    for (day, row) in rows {
+        days.entry(day).or_default().push(row);
+    }
+    for (day, rows) in days {
+        commit(lake, &format!("market=KR/tf=M1/date={day}"), rows);
+    }
+}
+
+/// The `tf` answer of `005930` (`limit` bars ending before `before`, Unix seconds) once the
+/// month index is warm.
+fn minute_chart(root: &Path, lake: &Path, tf: chart::Tf, limit: usize) -> Value {
+    let reads = analysis::InstrumentReads::new(root);
+    reads.index().warm(lake, "KR");
+    chart::read_tf(&reads, &kr_samsung(), tf, limit, false)
+        .unwrap()
+        .0
+}
+
+/// The `M1` and `M5` answers of the split lane with minutes around the ex-date, `ledger` as in
+/// [`split_edge`].
+fn split_minute_chart(tag: &str, ledger: Option<bool>) -> (Value, Value) {
+    let repo = legacy_repo::LegacyRepo::empty(tag);
+    let root = repo.root();
+    let lake = chart::lake_root(root);
+    std::fs::create_dir_all(&lake).unwrap();
+    let rows = split_series("005930");
+    let ex_day = rows[SPLIT_AT].0.clone();
+    install_series(&lake, rows);
+    install_minutes(&lake, split_minutes("005930", MINUTE_SESSIONS, false));
+    if let Some(elsewhere) = ledger {
+        commit_split_ledger(&lake, "005930", &ex_day, elsewhere);
+    }
+    (
+        minute_chart(root, &lake, chart::Tf::M1, 731),
+        minute_chart(root, &lake, chart::Tf::M5, 731),
+    )
+}
+
+/// A lane no ledger row reaches keeps its stored minutes: the golden
+/// `minute_chart_unaffected_split_lane` was written by the chart of d8ef35ee (before the minutes
+/// read the daily view) for the stored split minutes without a ledger — the `M1` and derived
+/// `M5` rows and every overlay (the receipt `input_basis` aside). A ledger whose rows reach
+/// another instrument changes nothing.
+#[test]
+fn minute_chart_of_a_lane_no_ledger_row_reaches_is_unchanged() {
+    let pick = |answer: &Value| {
+        let mut overlays = answer["overlays"].clone();
+        overlays.as_object_mut().unwrap().remove("input_basis");
+        json!({"rows": answer["rows"], "row_ts": answer["row_ts"], "overlays": overlays})
+    };
+    let (m1, m5) = split_minute_chart("minute-unaffected-none", None);
+    let (m1_elsewhere, m5_elsewhere) = split_minute_chart("minute-unaffected-elsewhere", Some(true));
+    assert_eq!(m1["bar_count"], 12 * MINUTES);
+    assert_eq!(m5["bar_count"], 12 * MINUTES / 5);
+    let shape = json!({"M1": pick(&m1), "M5": pick(&m5)});
+    golden("minute_chart_unaffected_split_lane", &shape);
+    assert_eq!(
+        json!({"M1": pick(&m1_elsewhere), "M5": pick(&m5_elsewhere)}),
+        shape
+    );
+}
+
 /// The repository's own lake (skipped without one; reads every month of both markets, so it
 /// is `--ignored`): the 2026-10-10 research cases are continuous on the served view ±5 sessions
 /// around each seam and ex-date (KR within the ±30 % limit, US inside the MEA-16 0.56–1.79
