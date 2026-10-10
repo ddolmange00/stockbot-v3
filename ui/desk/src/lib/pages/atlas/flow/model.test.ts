@@ -357,4 +357,10 @@ describe('상대 추세 회전 보기(§21.3) — 서버 배열을 고르고 놓
     expect(build.scene.dom).toBeTruthy();
     expect(sceneOf(view, at(0), 20, 'KRW_100M', new Set(), 3).scene.dom).toEqual(build.scene.dom);
   });
+
+  it('원 색은 그 세션의 서버 사분면(대표님 2026-10-10) — 창 보기에는 사분면 코드가 없다', () => {
+    expect(sceneOf(view, at(3), 20, 'KRW_100M', new Set(), 3).scene.items.find((s) => s.key === 'S:IT')?.quad).toBe('WEAK');
+    expect(sceneOf(view, at(1), 20, 'KRW_100M', new Set(), 3).scene.items.find((s) => s.key === 'S:IT')?.quad).toBe('IMPR');
+    expect(sceneOf(view, axes, 20, 'KRW_100M', new Set(), 0).scene.items.every((s) => s.quad === undefined)).toBe(true);
+  });
 });

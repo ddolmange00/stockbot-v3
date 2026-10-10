@@ -6,7 +6,7 @@
 import { pctText } from '../graph';
 import { mcapText } from '../view';
 import { domainOf, type Scene, type SceneItem } from './engine';
-import { axisWords, coords, drawable, quadrantWords, seriesAt, shareText, valueAt, type Axes, type FlowItem, type LevelView } from './model';
+import { axisWords, coords, drawable, quadrantAt, quadrantWords, seriesAt, shareText, valueAt, type Axes, type FlowItem, type LevelView } from './model';
 
 export const DRAW_LIMIT = 40;
 
@@ -67,7 +67,7 @@ export function sceneOf(view: LevelView, axes: Axes, colorWindow: number, mcapUn
       bot: it.code !== null && botCodes.has(it.code),
       spans: it.spans.length,
       packSub: it.shareBp !== null ? (shareText(it.shareBp) ?? '') : (mcapText(it.mcap, mcapUnit) ?? ''),
-      ...(axes.rot ? { tail: tailOf(it, axes.rot.t, tail) } : {}),
+      ...(axes.rot ? { tail: tailOf(it, axes.rot.t, tail), quad: quadrantAt(it, axes) } : {}),
     });
   }
   const w = (q: 'LEAD' | 'WEAK' | 'LAG' | 'IMPR'): [string, string] => {

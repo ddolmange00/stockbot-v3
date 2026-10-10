@@ -17,8 +17,10 @@ export interface SceneItem {
   y: number;
   /** 크기 원천(시총) — 없으면 가장 작은 원. */
   size: number | null;
-  /** 색 기준 값(%p) — 부호 = 색, 크기 = 진하기. null = 회색. */
+  /** 색 기준 값(%p) — 부호 = 색, 크기 = 진하기. null = 회색. 회전 보기는 `quad` 가 색을 정하고 이 값은 이름 아래 글자에만 쓴다. */
   tone: number | null;
+  /** 회전 보기만: 그 세션의 서버 사분면 코드 — 원 색 = 사분면 바탕색(선도 = 상승색·침체 = 하락색·약화·개선 = 회색), 진하기 = 중심(100, 100)에서의 거리. null = 회색. */
+  quad?: 'LEAD' | 'WEAK' | 'LAG' | 'IMPR' | null;
   /** 이름 아래 줄. */
   sub: string;
   /** 봇이 아는 종목(배포·후보·보유) — 바깥 점선 고리. */
@@ -284,6 +286,7 @@ export class FlowEngine {
     if (!this.pal.ink) this.readPalette();
     const max = Math.max(0, ...L.scene.items.map((i) => i.size ?? 0));
     const maxAbs = Math.max(0.8, ...L.scene.items.map((i) => (i.tone === null ? 0 : Math.abs(i.tone))));
+    const maxDist = Math.max(1e-9, ...L.scene.items.map((i) => Math.hypot(i.x, i.y)));
     const lim = (v: number, lo: number, hi: number) => Math.max(lo + (hi - lo) * 0.015, Math.min(hi - (hi - lo) * 0.015, v));
     for (const n of L.nodes) {
       n.cx = n.it.x > L.dom.x1 ? 1 : n.it.x < L.dom.x0 ? -1 : 0;
@@ -291,10 +294,16 @@ export class FlowEngine {
       n.tx = this.X(L, lim(n.it.x, L.dom.x0, L.dom.x1));
       n.ty = this.Y(L, lim(n.it.y, L.dom.y0, L.dom.y1));
       n.tr = this.radius(n.it.size, max);
-      const t = n.it.tone;
-      const flat = t === null || Math.abs(t) < 0.05;
-      n.col = flat ? this.pal.ink3 : t > 0 ? this.pal.up : this.pal.down;
-      n.inten = flat ? 0 : Math.min(1, Math.abs(t) / maxAbs);
+      if (n.it.quad !== undefined) {
+        const q = n.it.quad;
+        n.col = q === 'LEAD' ? this.pal.up : q === 'LAG' ? this.pal.down : this.pal.ink3;
+        n.inten = q === 'LEAD' || q === 'LAG' ? Math.min(1, Math.hypot(n.it.x, n.it.y) / maxDist) : 0;
+      } else {
+        const t = n.it.tone;
+        const flat = t === null || Math.abs(t) < 0.05;
+        n.col = flat ? this.pal.ink3 : t > 0 ? this.pal.up : this.pal.down;
+        n.inten = flat ? 0 : Math.min(1, Math.abs(t) / maxAbs);
+      }
       if (!n.ov) {
         n.x = n.tx;
         n.y = n.ty;

@@ -2,7 +2,7 @@
   /**
    * 지도·자료실 > 시장 지도 = **흐름 지도**(plan/UI.md §5.7.1 · 2026-10-08 대표님 "지금의 지도 섹터맵을 이거로 대체").
    * 시장 → 섹터 → 분야 → 종목을 내려가며 단계마다 "부모보다 강한가"를 본다. x = 긴 창(60세션) 부모 대비, y = 짧은 창(20세션) 부모 대비,
-   * 원 넓이 = 시총, 색 = 고른 창 부모 대비 부호. 모든 값은 `ui.sector_graph.v1`(관계망과 같은 주제)의 서버 값 — 화면은 고르고 놓을 뿐이다.
+   * 원 넓이 = 시총, 색 = 고른 창 부모 대비 부호(회전 보기는 그 세션 서버 사분면 — 대표님 2026-10-10). 모든 값은 `ui.sector_graph.v1`(관계망과 같은 주제)의 서버 값 — 화면은 고르고 놓을 뿐이다.
    * 기본 축 = 상대 추세 회전(§21.3 `ui.rs_rotation.v1`, 단계 들어갈 때 한 번 요청): x = 상대 추세 · y = 추세 변화(100 기준), 꼬리·재생·체류 일수·
    * 부모 지수 배경은 그 배열 그대로. 회전 값을 못 받거나 NOT_READY 면 창 차이(60·20세션 부모 대비) 보기로 돌아가고 사유를 적는다 — 빈 지도는 없다(4f 2026-10-08).
    * 묶음 가중이 표시 전용(FIXED_ASOF_CAP)이면 그 표지를 지도에 보인다. 5세션 창은 서버가 실으면 창 선택에 그대로.
@@ -403,7 +403,7 @@
             flowState.basis = v as 'rotation' | 'windows';
           }}
         />
-        <Segmented label="색·순위 창" options={windows.map((w) => ({ id: String(w), label: `${w}세션` }))} value={String(win)} onchange={(v) => (flowState.window = Number(v))} />
+        <Segmented label={useRot ? '순위 창' : '색·순위 창'} options={windows.map((w) => ({ id: String(w), label: `${w}세션` }))} value={String(win)} onchange={(v) => (flowState.window = Number(v))} />
         <label class="search">
           <span class="sr">종목 찾기</span>
           <input type="search" placeholder="종목 찾기(이름·코드)" bind:value={query} autocomplete="off" />
