@@ -10,7 +10,11 @@ US 종가 비율 이탈을 종목마다 공시·거래소 공지·보도로 확�
   → ``CHECK``. US 기업행위 원천(`providers.us.ticker_resolution`)의 "사건 날짜, 안 되면 받은 순간" 규칙과 같다.
 * 두 시각이 서로 **다른 id** 를 가리키면(티커 재사용) 행을 만들지 않는다 — 어느 쪽인지 고르지 않는다(원천 job 은 받은 순간 쪽을
   고르지만, 팩트체크 판정은 사람이 읽을 증거라 추정으로 붙이지 않는다).
-* 둘 다 판정 못 하면 행 없음 + 사유.
+* 둘 다 판정 못 하면(리드 2026-10-11) 그 **티커 이름의 D1 lane 마지막 봉** 시각에 판정 → ``LANE``. 이관 이력은 공급자가 나중
+  티커 아래 저장한다(FLZH: 2026-03 봉은 개명 전 UGRO 의 이력, FLZH 창 06-16~08-26 · 확인 시각엔 상폐) — 가격 뷰
+  (`adjust-breaks`·러너 basis)가 lane 을 바로 그 규칙(마지막 봉의 티커)으로 id 에 잇기 때문에, 판정도 뷰가 보는 id 에 붙는다.
+  lane 은 같은 티커 이름으로 열쇠가 걸려 있어 그 시각의 티커가 판정 티커와 같다(다른 이름이면 그 lane 이 아니다).
+* 셋 다 판정 못 하면 행 없음 + 사유.
 
 판단 권한 0.
 """
@@ -18,7 +22,7 @@ US 종가 비율 이탈을 종목마다 공시·거래소 공지·보도로 확�
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -61,10 +65,12 @@ def resolve_checked(
     items: Iterable[tuple[str, str, int]],
     *,
     provider: str = "kis",
+    lane_last: Callable[[set[str]], dict[str, int]] | None = None,
 ) -> tuple[dict[tuple[str, str], tuple[str, str]], dict[tuple[str, str], str]]:
-    """``(티커, 사건 날짜, 확인 시각 ns)`` 들 → (``(티커, 날짜) → (영구 id, SESSION|CHECK)``, ``(티커, 날짜) → 판정 못 한 사유``).
+    """``(티커, 사건 날짜, 확인 시각 ns)`` 들 → (``(티커, 날짜) → (영구 id, SESSION|CHECK|LANE)``, ``(티커, 날짜) → 판정 못 한 사유``).
 
-    모듈 문서의 규칙. 판정은 Rust(`stockcore.symbol_resolve`, `providers.symbols.resolve_many`)가 한다.
+    모듈 문서의 규칙. 판정은 Rust(`stockcore.symbol_resolve`, `providers.symbols.resolve_many`)가 한다. ``lane_last`` =
+    티커들 → 그 이름의 D1 lane 마지막 봉 ``ts_ns``(없는 티커는 빠짐) — 세션·확인 시각 둘 다 실패한 티커에만 부른다.
     """
     wanted = sorted(set(items))
     by_day: dict[str, set[str]] = {}
@@ -98,6 +104,28 @@ def resolve_checked(
         for entry in missing:
             ticker, _, status = entry.partition(":")
             unresolved_check[(ticker, checked)] = status
+    neither = {
+        ticker
+        for ticker, day, checked in wanted
+        if not at_day.get((ticker, day)) and not at_check.get((ticker, checked))
+    }
+    at_lane: dict[str, str] = {}
+    lane_ns: dict[str, int] = {}
+    if neither and lane_last is not None and symbol_master:
+        lane_ns = {t: ns for t, ns in lane_last(set(neither)).items() if t in neither}
+        by_lane: dict[int, set[str]] = {}
+        for ticker, last_ns in lane_ns.items():
+            by_lane.setdefault(last_ns, set()).add(ticker)
+        for last_ns, tickers in sorted(by_lane.items()):
+            found, _ = resolve_many(
+                symbol_master,
+                market,
+                {(t, None) for t in tickers},
+                provider=provider,
+                at_ns=last_ns,
+            )
+            for (ticker, _venue), instrument in found.items():
+                at_lane[ticker] = instrument
     resolved: dict[tuple[str, str], tuple[str, str]] = {}
     refused: dict[tuple[str, str], str] = {}
     for ticker, day, checked in wanted:
@@ -112,10 +140,19 @@ def resolve_checked(
             resolved[key] = (session, "SESSION")
         elif check:
             resolved[key] = (check, "CHECK")
+        elif ticker in at_lane:
+            resolved[key] = (at_lane[ticker], "LANE")
         else:
+            lane_note = (
+                "lane 마지막 봉에서도 판정 못 함"
+                if ticker in lane_ns
+                else "이 이름의 D1 lane 없음"
+                if lane_last is not None
+                else "lane 판정 안 함"
+            )
             refused[key] = (
                 f"UNRESOLVED: 사건 날짜·확인 시각 모두 판정 못 함 "
-                f"({unresolved_check.get((ticker, checked), 'NO_SYMBOL_MASTER' if not symbol_master else 'UNKNOWN')})"
+                f"({unresolved_check.get((ticker, checked), 'NO_SYMBOL_MASTER' if not symbol_master else 'UNKNOWN')}) · {lane_note}"
             )
     return resolved, refused
 

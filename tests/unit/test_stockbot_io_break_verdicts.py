@@ -122,7 +122,7 @@ def test_verdicts_dry_run_writes_nothing_and_apply_commits_point_in_time(tmp_pat
     plan = json.loads(capsys.readouterr().out)
     assert plan["dry_run"] is True
     assert plan["rows_read"] == 4
-    assert plan["resolved_at"] == {"CHECK": 1, "SESSION": 1}
+    assert plan["resolved_at"] == {"CHECK": 1, "SESSION": 1, "LANE": 0}
     assert [u.split(":")[0] for u in plan["unresolved"]] == ["OBX 2026-08-04", "ZZZZ 2026-05-01"]
     assert "TICKER_REUSED" in plan["unresolved"][0]
     assert not (root / "break_verdicts").exists(), "dry-run wrote nothing"
@@ -298,3 +298,54 @@ def test_a_source_renormalization_never_reverts_a_fact_check_correction() -> Non
     )
     assert merged.added == {}
     assert merged.held_by_fact_check == [f"{MASSIVE_ID}:SPINOFF:r1"]
+
+
+def test_a_ticker_neither_instant_knows_resolves_at_its_lane_last_bar(monkeypatch) -> None:
+    """FLZH (lead 2026-10-11): the 2026-03 breaks are UGRO-era history yfinance stored under the
+    later ticker. The master has FLZH only 06-16 .. 08-26, so neither the session (UGRO then) nor
+    the check instant (FLZH delisted) resolves it; the D1 lane named FLZH ends inside the FLZH
+    window, which is how the price view maps the lane — the verdict resolves there (``LANE``).
+    LANE is asked only after both fail, and a ticker with no lane stays unresolved with the reason."""
+    from stockbot_io.normalize import fact_check
+
+    window = (
+        ns(datetime(2026, 6, 16, 4, tzinfo=UTC)),
+        ns(datetime(2026, 8, 26, 4, tzinfo=UTC)),
+    )
+
+    def resolve(root, market, symbols, *, provider, at_ns, **_kw):
+        out = []
+        for s in symbols:
+            known = s == "FLZH" and window[0] <= at_ns < window[1]
+            out.append(
+                {
+                    "symbol": s,
+                    "status": "RESOLVED" if known else "UNKNOWN",
+                    "instrument_id": "US-000014190" if known else None,
+                }
+            )
+        return out
+
+    monkeypatch.setattr(stockcore, "symbol_resolve", resolve)
+    asked: list[set[str]] = []
+
+    def lane_last(tickers: set[str]) -> dict[str, int]:
+        asked.append(set(tickers))
+        lanes = {"FLZH": ns(datetime(2026, 8, 21, 13, 30, tzinfo=UTC))}
+        return {t: lanes[t] for t in tickers if t in lanes}
+
+    checked = ns(datetime(2026, 10, 10, 8, 35, tzinfo=UTC))
+    resolved, refused = fact_check.resolve_checked(
+        "lake",
+        "US",
+        [("FLZH", "2026-03-23", checked), ("ZZZZ", "2026-05-01", checked)],
+        lane_last=lane_last,
+    )
+    assert resolved == {("FLZH", "2026-03-23"): ("US-000014190", "LANE")}
+    assert "이 이름의 D1 lane 없음" in refused[("ZZZZ", "2026-05-01")]
+    assert asked == [{"FLZH", "ZZZZ"}], "only the tickers both instants failed"
+
+    # Without a lane reader the old answer stands.
+    resolved, refused = fact_check.resolve_checked("lake", "US", [("FLZH", "2026-03-23", checked)])
+    assert resolved == {}
+    assert ("FLZH", "2026-03-23") in refused

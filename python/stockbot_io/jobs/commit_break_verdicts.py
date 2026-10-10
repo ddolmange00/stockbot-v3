@@ -10,7 +10,8 @@
 SPINOFF · OTHER_ACTION), ``evidence_url``, ``evidence_kind``, ``evidence_summary``, ``confidence`` (HIGH · MEDIUM · LOW),
 ``checked_at_utc`` (``2026-10-10T08:35Z``), 선택 ``notes`` · ``checker``(없으면 ``batch`` 열로 ``fact-check batch <A>``).
 
-* 티커 → 영구 id 는 `normalize.fact_check.resolve_checked`(세션 날짜, 안 되면 확인 시각; 두 시각이 다른 id 면 거부). 판정 못 한
+* 티커 → 영구 id 는 `normalize.fact_check.resolve_checked`(세션 날짜, 안 되면 확인 시각, 둘 다 안 되면 그 이름의 D1 lane 마지막
+  봉 시각 ``LANE``; 두 시각이 다른 id 면 거부). 판정 못 한
   행은 만들지 않고 보고한다(``unresolved``).
 * 같은 판정(시장·종목·세션)이 이미 같은 내용으로 커밋돼 있으면 쓰지 않는다(재실행 멱등). 내용이 다르면 다음 revision
   (``supersedes`` = 직전 행) — 재확인. 커밋된 행은 고치지 않는다.
@@ -247,6 +248,26 @@ def committed_partitions(lake_root: Path, market: str) -> list[str]:
     return out
 
 
+def lane_last_reader(lake_root: Path, market: str, days: list[str]):
+    """티커들 → 그 이름의 D1 lane 마지막 봉 ``ts_ns`` — 가장 이른 판정 세션의 달부터 이번 달까지 월 파티션마다 한 번
+    (`stockcore.bars_last_ts_of_other_sources`, 원천 제외 없음). 커밋 안 된 달은 건너뛴다."""
+
+    def read(tickers: set[str]) -> dict[str, int]:
+        if not tickers or not days:
+            return {}
+        first = min(days)[:7]
+        today = datetime.now(UTC).date()
+        months: list[str] = []
+        year, month = int(first[:4]), int(first[5:7])
+        while (year, month) <= (today.year, today.month):
+            months.append(f"{year:04d}-{month:02d}-01")
+            year, month = (year + 1, 1) if month == 12 else (year, month + 1)
+        last = stockcore.bars_last_ts_of_other_sources(str(lake_root), market, "D1", months, "")
+        return {t: int(ns) for t, ns in last.items() if t in tickers}
+
+    return read
+
+
 def read_committed(lake_root: Path, partition: str) -> dict[str, Any]:
     outcome = stockcore.lake_read_rows(str(lake_root), DATASET, partition)
     if outcome["quarantined"]:
@@ -286,7 +307,11 @@ def main(argv: Sequence[str] | None = None, *, now_ns: Callable[[], int] = time.
     symbol_master = args.symbol_master or str(lake_root)
     try:
         resolved, refused = resolve_checked(
-            symbol_master, market, items, provider=args.symbol_provider
+            symbol_master,
+            market,
+            items,
+            provider=args.symbol_provider,
+            lane_last=lane_last_reader(lake_root, market, [day for _, day, _ in items]),
         )
         candidates = candidate_rows(
             rows, market, resolved, source_revision=revision, ingested_at_ns=started
@@ -304,7 +329,8 @@ def main(argv: Sequence[str] | None = None, *, now_ns: Callable[[], int] = time.
             "rows_read": len(rows),
             "resolved": len(resolved),
             "resolved_at": {
-                at: sum(1 for _, a in resolved.values() if a == at) for at in ("SESSION", "CHECK")
+                at: sum(1 for _, a in resolved.values() if a == at)
+                for at in ("SESSION", "CHECK", "LANE")
             },
             "unresolved": sorted(f"{t} {d}: {why}" for (t, d), why in refused.items()),
             "by_verdict": {
