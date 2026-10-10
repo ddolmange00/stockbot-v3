@@ -2,7 +2,7 @@
  * 캔버스 차트의 배치 계산(순수 함수) — 서버 봉(10진 문자열)을 그리기 좌표로 옮길 뿐이다. 값·지표·판정은 만들지 않는다:
  * 이동평균·패턴·지지/저항을 화면이 계산하지 않고, 겹치는 선은 서버가 준 레벨(러너 시나리오 진입·손절·목표 · 포지션 평단·손절)뿐이다.
  */
-import type { Bar } from '../../data/instrument';
+import type { Bar, ChartCut, PriceBasis } from '../../data/instrument';
 
 /** 그리기용 봉(수는 좌표 계산에만 — 글자는 서버 문자열 그대로). */
 export interface PlotBar {
@@ -160,4 +160,33 @@ export function priceRange(bars: readonly PlotBar[], levels: readonly number[], 
   }
   const pad = (hi - lo || span) * 0.04;
   return { lo: lo - pad, hi: hi + pad };
+}
+
+/** 서버 `cuts` 를 그릴 자리 — 단절 뒤 첫 거래일이 든 봉(주봉·월봉은 그 거래일을 품은 기간 봉). 화면은 위치만 찾는다(판정·계수 없음). */
+export interface CutMark {
+  index: number;
+  date: string;
+  text: string;
+}
+
+export function cutMarks(cuts: readonly ChartCut[] | null | undefined, bars: readonly Bar[]): CutMark[] {
+  if (!cuts?.length || !bars.length) return [];
+  const out: CutMark[] = [];
+  for (const cut of cuts) {
+    // 봉 날짜(기간 봉은 그 기간의 첫 거래일)가 단절 거래일 이하인 마지막 봉.
+    let index = -1;
+    for (let i = 0; i < bars.length && bars[i].date <= cut.trade_date; i += 1) index = i;
+    // 보이는 첫 봉보다 앞선 단절은 그리지 않는다(창 밖).
+    if (index < 0) continue;
+    if (out.at(-1)?.index === index) continue;
+    out.push({ index, date: cut.trade_date, text: cut.text ?? cut.reason });
+  }
+  return out;
+}
+
+/** 가격 기준 한 줄(서버 글자 우선) — 옛 서버(기준 미표기)면 null. */
+export function priceBasisLine(basis: PriceBasis | null | undefined): string | null {
+  if (!basis) return null;
+  const head = basis.text ?? basis.code;
+  return basis.blank_reason ? `${head} — ${basis.blank_reason}` : head;
 }

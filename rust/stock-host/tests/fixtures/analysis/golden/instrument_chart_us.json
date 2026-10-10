@@ -1,5 +1,6 @@
 {
   "data": {
+    "applied_actions": [],
     "as_of": null,
     "as_of_blank_reason": "일봉 — 거래일만(시각 없음)",
     "bar_count": 3,
@@ -16,6 +17,9 @@
     ],
     "completeness": "COMPLETE",
     "completeness_blank_reason": null,
+    "cuts": [],
+    "cuts_blank_reason": null,
+    "factor_revision": null,
     "id_schemes": [
       "raw"
     ],
@@ -130,6 +134,7 @@
       ],
       "input_basis": {
         "analysis_link": "NOT_LINKED",
+        "before_price_basis_cut": null,
         "completed_count": 3,
         "completed_sha256": "fbb7c3aa2423429a431a2c4553a4c13be7241f11ea46c1393e9a35ab5e3502f2",
         "completed_start_ns": "1788355800000000000",
@@ -312,6 +317,17 @@
       }
     },
     "pending_months": [],
+    "price_basis": {
+      "as_of": null,
+      "blank_reason": null,
+      "code": "RAW_NO_ACTION",
+      "lookahead_risk": null,
+      "migrated_volume_unverified": null,
+      "overlay_from": null,
+      "policy": null,
+      "rule": "price-policy.2026-10-04.5",
+      "text": "원가 그대로 — 이 종목에 닿는 기업행위 원장 행 없음"
+    },
     "received_at": "2026-09-02T20:30:00.000000Z",
     "row_complete": [
       true,

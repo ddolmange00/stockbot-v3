@@ -132,6 +132,39 @@ describe('§19 가드 — 어긋나면 멈춘다', () => {
     expect(old?.patterns).toBeNull();
   });
 
+  it('가격 기준(DAT-13 뷰)·단절은 서버 값 그대로, 옛 서버(키 없음)는 null·빈 목록, 모르는 기준 코드는 거부', () => {
+    for (const [market, symbol] of MARKETS) {
+      const out = parseChart(golden({ kind: 'chart', market, symbol })).data;
+      expect(out.price_basis?.code).toBe('RAW_NO_ACTION');
+      expect(out.price_basis?.text).toContain('원가 그대로');
+      expect(out.cuts).toEqual([]);
+      expect(out.applied_actions).toEqual([]);
+      expect(out.factor_revision).toBeNull();
+    }
+    const env = golden({ kind: 'chart', market: 'US', symbol: 'NVDA' }) as { data: Record<string, unknown> };
+    env.data.price_basis = {
+      code: 'BACK_ADJUSTED', text: '수정주가', policy: 'BACK_ADJUSTED', rule: 'price-policy.2026-10-04.5', as_of: '2026-10-10T06:00:00.000000Z',
+      lookahead_risk: false, migrated_volume_unverified: true, overlay_from: '2026-09-01', blank_reason: null,
+    };
+    env.data.factor_revision = 'adj1:abc';
+    env.data.applied_actions = [{ kind: 'SPLIT', ex_date: '2025-11-17', price_factor: '1/10', status: 'SINGLE_SOURCE', sources: ['massive_ca'] }];
+    env.data.cuts = [{ trade_date: '2026-09-01', reason: 'ACTION_WITHOUT_FACTOR', text: '계수 없는 기업행위', action_kind: 'REVERSE_SPLIT', ex_date: '2026-09-01', status: 'CONFLICTED' }];
+    const back = parseChart(env).data;
+    expect(back.price_basis?.code).toBe('BACK_ADJUSTED');
+    expect(back.price_basis?.overlay_from).toBe('2026-09-01');
+    expect(back.applied_actions).toEqual([{ kind: 'SPLIT', ex_date: '2025-11-17', price_factor: '1/10', status: 'SINGLE_SOURCE' }]);
+    expect(back.cuts).toEqual([{ trade_date: '2026-09-01', reason: 'ACTION_WITHOUT_FACTOR', text: '계수 없는 기업행위', action_kind: 'REVERSE_SPLIT', ex_date: '2026-09-01' }]);
+    // 옛 서버: 칸이 없으면 기준 미표기(null) — 원가로 단정하지 않는다.
+    for (const key of ['price_basis', 'factor_revision', 'applied_actions', 'cuts', 'cuts_blank_reason']) delete env.data[key];
+    const old = parseChart(env).data;
+    expect(old.price_basis).toBeNull();
+    expect(old.cuts).toBeNull();
+    expect(old.applied_actions).toEqual([]);
+    expect(old.bars?.length).toBeGreaterThan(0);
+    env.data.price_basis = { code: 'GUESSED' };
+    expect(() => parseInstrument('chart', env)).toThrow(ContractError);
+  });
+
   it('봉 열 순서가 바뀌면 계약 불일치(화면이 열을 추측하지 않음)', () => {
     const env = golden({ kind: 'chart', market: 'KR', symbol: '005930' }) as { data: { columns: string[] } };
     env.data.columns = ['trade_date', 'close', 'high', 'low', 'open', 'volume', 'turnover', 'quality'];

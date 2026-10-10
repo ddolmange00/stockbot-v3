@@ -42,6 +42,11 @@ function chart(over: Partial<ChartData> = {}): ChartData {
     bar_last_trade_date: null,
     session_rule: null,
     overlays: null,
+    price_basis: null,
+    factor_revision: null,
+    applied_actions: [],
+    cuts: null,
+    cuts_blank_reason: null,
     ...over,
   };
 }

@@ -335,7 +335,19 @@
       ],
       "completeness": "COMPLETE",
       "completeness_blank_reason": null,
+      "cuts": [],
       "last_trade_date": "2026-09-02",
+      "price_basis": {
+        "as_of": null,
+        "blank_reason": null,
+        "code": "RAW_NO_ACTION",
+        "lookahead_risk": null,
+        "migrated_volume_unverified": null,
+        "overlay_from": null,
+        "policy": null,
+        "rule": "price-policy.2026-10-04.5",
+        "text": "원가 그대로 — 이 종목에 닿는 기업행위 원장 행 없음"
+      },
       "rows": [
         [
           "2026-08-27",

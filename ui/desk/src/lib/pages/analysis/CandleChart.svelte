@@ -97,9 +97,9 @@
     type UTCTimestamp,
     type WhitespaceData,
   } from 'lightweight-charts';
-  import type { Bar, ChartOverlays, VolumeBasis } from '../../data/instrument';
+  import type { Bar, ChartCut, ChartOverlays, VolumeBasis } from '../../data/instrument';
   import { SESSION_LABEL, type Session } from '../../data/live';
-  import { PERIOD_LABEL, clampWindow, decimals, periodSpan, periodsFor, type Period } from './chart';
+  import { PERIOD_LABEL, clampWindow, cutMarks, decimals, periodSpan, periodsFor, type Period } from './chart';
   import { PatternLines, SessionBands, VolumeProfile, ZoneBoxes, extendedRuns } from './chartPrimitives';
   import { patternDraws, patternMarks } from './patterns';
   import { structureAt, structureBoxes, structureLines, structureMarks, zoneEvidenceLines, type StructureBox } from './structure';
@@ -123,6 +123,7 @@
     formingLast = false,
     volumeBases = null,
     basisNames = null,
+    cuts = null,
     resetKey = null,
     legend,
     volumePane = false,
@@ -152,6 +153,8 @@
     volumeBases?: readonly (string | null)[] | null;
     /** 거래량 기준 코드 → 서버 글자(`ChartData.volume_bases`). */
     basisNames?: readonly VolumeBasis[] | null;
+    /** 서버 가격 기준 뷰가 잇지 못한 자리(`ChartData.cuts`) — 봉 위 표식으로만 그린다(화면은 계수를 계산하지 않음). */
+    cuts?: readonly ChartCut[] | null;
     /** 이 값이 바뀌면(다른 종목·시간틀) 처음 보기로 — 같으면 확대 범위를 지킨다. 없으면 봉이 바뀔 때마다 처음 보기로. */
     resetKey?: string | null;
     /** 차트 왼쪽 위 범례(트레이딩뷰식) — 인자 = 십자선이 가리킨 봉(없으면 마지막 봉). 주면 위 판독 줄 대신 차트 안에 그린다. */
@@ -634,6 +637,10 @@
         });
       }
     }
+    // 가격 기준 단절(서버 `cuts`) — 그 뒤 첫 봉 위 경고색 사각 + "단절". 이 앞뒤 가격은 한 기준으로 이어지지 않는다.
+    for (const m of cutMarks(cuts, bars)) {
+      out.push({ time: t[m.index], position: 'aboveBar', shape: 'square', color: c.warn, size: 0.7, text: '단절', id: `cut:${m.date}` });
+    }
     out.sort((a, b) => (held.times.indexOf(a.time) - held.times.indexOf(b.time)));
     if (!markers) markers = createSeriesMarkers(candles, out);
     else markers.setMarkers(out);
@@ -800,7 +807,7 @@
   });
 
   $effect(() => {
-    void [overlays, levels, planZones, marks, show.ma, show.ema, show.bollinger, show.profile, show.swings, show.zones, show.range, show.structure, show.orderBlocks, show.fvg, show.patterns, show.rsi, show.macd];
+    void [overlays, levels, planZones, marks, cuts, show.ma, show.ema, show.bollinger, show.profile, show.swings, show.zones, show.range, show.structure, show.orderBlocks, show.fvg, show.patterns, show.rsi, show.macd];
     applyOverlays();
     applyMarkers();
   });

@@ -3,7 +3,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import type { Bar } from '../../data/instrument';
-import { clampWindow, gestureAxis, panEnd, periodSpan, periodsFor, priceRange, zoomWindow } from './chart';
+import { clampWindow, cutMarks, gestureAxis, panEnd, periodSpan, periodsFor, priceBasisLine, priceRange, zoomWindow } from './chart';
 
 const bar = (date: string, time?: string): Bar => ({ date, open: '1', high: '1', low: '1', close: '1', volume: 0, turnover: null, quality: 'HEALTHY', ...(time ? { time } : {}) });
 
@@ -85,5 +85,24 @@ describe('기간 단추', () => {
     expect(periodSpan(bars, '1D')).toBe(3);
     expect(periodSpan(bars, '3D')).toBe(9);
     expect(periodSpan(bars, '5D')).toBe(9);
+  });
+});
+
+describe('가격 기준 단절 표식(서버 cuts → 봉 자리만)', () => {
+  const bar = (date: string): Bar => ({ date, open: '1', high: '1', low: '1', close: '1', volume: 1, turnover: null, quality: 'HEALTHY' });
+  const cut = (trade_date: string) => ({ trade_date, reason: 'UNEXPLAINED_BREAK', text: '설명되지 않는 단절', action_kind: null, ex_date: null });
+  it('일봉은 그 거래일 봉, 주봉은 그 거래일을 품은 기간 봉, 창 밖·없는 값은 그리지 않는다', () => {
+    const daily = ['2026-09-01', '2026-09-02', '2026-09-03'].map(bar);
+    expect(cutMarks([cut('2026-09-02')], daily)).toEqual([{ index: 1, date: '2026-09-02', text: '설명되지 않는 단절' }]);
+    const weekly = ['2026-08-31', '2026-09-07', '2026-09-14'].map(bar);
+    expect(cutMarks([cut('2026-09-09')], weekly).map((m) => m.index)).toEqual([1]);
+    expect(cutMarks([cut('2026-08-01')], daily)).toEqual([]);
+    expect(cutMarks(null, daily)).toEqual([]);
+    expect(cutMarks([cut('2026-09-08'), cut('2026-09-09')], weekly).map((m) => m.index)).toEqual([1]);
+  });
+  it('기준 줄은 서버 글자 그대로, 이유가 있으면 붙이고 옛 서버는 줄 없음', () => {
+    const basis = { code: 'UNREADABLE' as const, text: '가격 기준 미확인', policy: null, rule: null, as_of: null, lookahead_risk: null, migrated_volume_unverified: null, overlay_from: null, blank_reason: '원장 읽기 실패' };
+    expect(priceBasisLine(basis)).toBe('가격 기준 미확인 — 원장 읽기 실패');
+    expect(priceBasisLine(null)).toBeNull();
   });
 });

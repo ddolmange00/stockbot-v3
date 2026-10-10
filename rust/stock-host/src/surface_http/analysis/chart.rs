@@ -13,11 +13,47 @@
 //! completed — `stock-migrate` `INCOMPLETE_SESSION`), labelled at the
 //! session's regular open; its day is the market-local date of that label.
 //! Of several revisions of one day the highest is taken (a correction is a
-//! new revision). Prices and turnover are decimal strings at the row's own
-//! scale — nothing is rounded or rescaled. Weekly (`W1`) and monthly (`MN1`)
-//! bars are those same completed daily bars rolled up per ISO week / month
-//! ([`ROLLUP_RULE`]; each bar says how many sessions it holds and its last
-//! trade date, and a period that has not ended is `forming_last`).
+//! new revision). Prices and turnover are decimal strings. Weekly (`W1`) and
+//! monthly (`MN1`) bars are the served completed daily bars rolled up per ISO
+//! week / month ([`ROLLUP_RULE`]; each bar says how many sessions it holds and
+//! its last trade date, and a period that has not ended is `forming_last`).
+//!
+//! # Price basis (`price_basis`, `factor_revision`, `applied_actions`, `cuts`)
+//!
+//! The lake's `D1` holds exchange prints beside migrated provider-adjusted
+//! history (`stock_lake::price_basis`); stitched as stored they show cliffs on
+//! split dates and at the source seams (2026-10-10 research,
+//! `docs/research/2026-10-10-split-price-anomaly.md`). A daily-grain answer
+//! (`D1`, `W1`, `MN1`, the drawer's mini chart) is therefore the lane's
+//! **DAT-13 view** (`stock_analysis::price_basis::view`, policy
+//! `BACK_ADJUSTED`, no extra decimals) as of the request on the `DELIVERY`
+//! clock — built once per request ([`chart_basis`]) from the market's
+//! corporate-action ledger and the months' migration lineage
+//! (`price_basis::BasisCache`, read once per committed generation), each bar's
+//! receipt day and the sessions the months hold — the view the analysis
+//! producer, the S04 grade and `edge_stats` read:
+//!
+//! * `BACK_ADJUSTED` — a ledger row reaches the lane: every price is on the
+//!   basis of the last bar (a back-adjusted price rounds half-even to the
+//!   tick), volume divided by the same multiplier, turnover unchanged (at the
+//!   view's scale). The weekly / monthly bars roll up those bars.
+//!   `factor_revision` names the factors used and `applied_actions[]` lists
+//!   each one that moved a bar.
+//! * `RAW_NO_ACTION` — no ledger row reaches the lane: the stored rows as
+//!   they are (with no action there is nothing to apply and nothing to undo).
+//! * `UNREADABLE` — the ledger, the lineage or the view could not be read:
+//!   the stored rows as they are, and `price_basis.blank_reason` says why —
+//!   never a silent fallback.
+//!
+//! `cuts[]` lists every place the view still cuts (the first bar after it and
+//! why: `ACTION_WITHOUT_FACTOR`, `UNKNOWN_BASIS`, `UNEXPLAINED_BREAK`,
+//! `FACTOR_OUT_OF_RANGE`) — for a `RAW_NO_ACTION` lane the MEA-16 price breaks
+//! of the stored rows. On a `BACK_ADJUSTED` answer the drawn overlays read
+//! only the bars after the last cut (the analysis producer's rule,
+//! `stock_analysis::compute`, "Series break"; `price_basis.overlay_from`);
+//! before it their points are null. A `RAW_NO_ACTION` answer's overlays are
+//! the ones it always had. Intraday answers are the stored minutes (no
+//! `price_basis`).
 //!
 //! # The month index ([`D1Index`])
 //!
@@ -112,6 +148,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use stock_data::adjust::{AdjustedSeries, BarBasis, CutReason, PRICE_POLICY_RULE, SeriesCut};
 use stock_data::bar::{Bar, to_f64};
 use stock_data::calendar::session::local_minute;
 use stock_data::calendar::{local_datetime, market_tz};
@@ -1021,13 +1058,19 @@ fn completed_overlays(
         week_keys,
         edge,
         None,
+        0,
     )
 }
 
 /// [`completed_overlays`] with the daily bars' price basis (`basis`, aligned
 /// with `series`), which the `edge_stats` overlay reads the instrument's own
-/// statistics on ([`edge::edge_overlay_on`]); its sources are filtered with
-/// the rows.
+/// statistics on ([`edge::edge_overlay_on`]), and the first bar on the served
+/// view's basis (`basis_from`, module doc "Price basis" — the bars after the
+/// view's last cut): the bars before it enter no drawn overlay (their points
+/// are null and `input_basis.excluded` names them `BEFORE_PRICE_BASIS_CUT`),
+/// the way the analysis producer reads only the bars after the last cut
+/// (`stock_analysis::compute`). The instrument's own `edge_stats` still read
+/// the whole view, cut into its segments.
 #[allow(clippy::too_many_arguments)]
 fn completed_overlays_on(
     series: &[Row],
@@ -1039,9 +1082,20 @@ fn completed_overlays_on(
     week_keys: Option<&[i64]>,
     edge: Option<&EdgeInput>,
     basis: Option<&EdgeBasis>,
+    basis_from: usize,
 ) -> Value {
     assert_eq!(series.len(), complete.len());
     assert_eq!(series.len() - from, labels.len());
+    // The edge basis is the whole view's (completion only); every drawn value
+    // reads the completed bars on the served basis.
+    let kept_basis: Option<EdgeBasis> = basis.map(|basis| basis.kept(complete));
+    let finished = complete;
+    let usable: Vec<bool> = complete
+        .iter()
+        .enumerate()
+        .map(|(i, done)| *done && i >= basis_from)
+        .collect();
+    let complete = usable.as_slice();
     let kept: Vec<Row> = series
         .iter()
         .zip(complete)
@@ -1064,7 +1118,6 @@ fn completed_overlays_on(
                     .collect(),
                 ..e.clone()
             });
-    let kept_basis: Option<EdgeBasis> = basis.map(|basis| basis.kept(complete));
     let kept_from = complete[..from].iter().filter(|done| **done).count();
     let kept_labels: Vec<String> = labels
         .iter()
@@ -1151,7 +1204,7 @@ fn completed_overlays_on(
         .iter()
         .zip(complete)
         .enumerate()
-        .filter(|(_, (_, done))| !**done)
+        .filter(|(index, _)| !finished[*index])
         .map(|(index, (row, _))| {
             json!({
                 "input_index": index,
@@ -1161,6 +1214,17 @@ fn completed_overlays_on(
             })
         })
         .collect();
+    // The bars before the served basis's last cut, as one range (not a row per
+    // bar): `null` when every bar is on the served basis.
+    let cut_from = basis_from.min(series.len());
+    let before_cut = (cut_from > 0).then(|| {
+        json!({
+            "reason": "BEFORE_PRICE_BASIS_CUT",
+            "count": cut_from,
+            "first_on_basis_index": cut_from,
+            "first_on_basis_label": label_at(labels, from, cut_from),
+        })
+    });
     value["input_basis"] = json!({
         "schema_version": "chart_overlay_basis.v1",
         "role": "INDEPENDENT_CHART_GEOMETRY",
@@ -1174,6 +1238,7 @@ fn completed_overlays_on(
         "completed_through": kept_labels.last(),
         "completed_start_ns": kept.last().map(|r| r.ts_ns.to_string()),
         "excluded": excluded,
+        "before_price_basis_cut": before_cut,
         "status": if kept.is_empty() { "NOT_READY" } else { "READY" },
     });
     value
@@ -2845,6 +2910,8 @@ fn read_daily(
                 "received_at": null,
                 "months_read": [], "unread": [], "schema_versions": [], "id_schemes": [],
                 "timeframes": timeframes,
+                "price_basis": null, "factor_revision": null, "applied_actions": [],
+                "cuts": null, "cuts_blank_reason": "봉 없음",
             });
             if rolled {
                 data["rollup_rule"] = json!(ROLLUP_RULE);
@@ -2904,23 +2971,21 @@ fn read_daily(
     }
     let days_seen = by_ts.len();
     let mut unread = found.unread;
-    // Every assembled bar (the overlays' warm-up), then the served tail; for
-    // a daily chart each bar's `source_id` too (the price basis, below).
+    // Every assembled daily bar (the overlays' warm-up), then the served tail,
+    // each with its row's `source_id` (the price basis, below).
     let mut all: Vec<DayBar> = Vec::with_capacity(days_seen);
-    let mut bar_sources: Vec<String> = Vec::new();
+    let mut bar_sources: Vec<String> = Vec::with_capacity(days_seen);
     for (row, month) in by_ts.into_values() {
         match local_date(market, row.ts_ns) {
             Some(day) => {
-                if !rolled {
-                    bar_sources.push(
-                        month
-                            .sources
-                            .get(usize::from(row.source))
-                            .filter(|_| row.source != NO_SOURCE)
-                            .cloned()
-                            .unwrap_or_default(),
-                    );
-                }
+                bar_sources.push(
+                    month
+                        .sources
+                        .get(usize::from(row.source))
+                        .filter(|_| row.source != NO_SOURCE)
+                        .cloned()
+                        .unwrap_or_default(),
+                );
                 all.push(DayBar {
                     last_day: day.clone(),
                     day,
@@ -2936,9 +3001,26 @@ fn read_daily(
             None => unread.push(format!("거래일을 정할 수 없는 봉 {}", row.ts_ns)),
         }
     }
+    // DAT-13: the served daily bars are the lane's view (module doc "Price
+    // basis") — built once, before the weekly / monthly roll-up.
+    let (price_basis, edge_basis) = chart_basis(
+        &lake,
+        market,
+        &inst.symbol,
+        &mut all,
+        &bar_sources,
+        &found.months,
+    );
     if rolled {
         all = roll_up(all, tf);
     }
+    // The first served-grain bar on the view's basis (after its last cut);
+    // the drawn overlays start there.
+    let basis_from = price_basis.overlay_from().map_or(0, |cut| {
+        all.iter()
+            .position(|bar| bar.day.as_str() >= cut.as_str())
+            .unwrap_or(all.len())
+    });
     // The current local period is displayed but not treated as a completed
     // weekly/monthly input. This is conservative at the last session close;
     // proving that close requires the pinned exchange calendar (not owned by
@@ -3042,6 +3124,7 @@ fn read_daily(
         "id_schemes": id_schemes,
         "timeframes": timeframes,
     });
+    price_basis.insert_into(&mut data);
     if rolled {
         data["rollup_rule"] = json!(ROLLUP_RULE);
         data["bar_sessions"] = json!(days.iter().map(|bar| bar.sessions).collect::<Vec<_>>());
@@ -3091,18 +3174,8 @@ fn read_daily(
                 None
             };
             // DAT-13: the instrument's own statistics on its price basis — the
-            // market's corporate-action ledger, read once per generation.
-            let edge_basis: Option<EdgeBasis> = edge_input.as_ref().map(|input| {
-                edge_basis(
-                    &lake,
-                    market,
-                    &inst.symbol,
-                    &all,
-                    &bar_sources,
-                    &input.days,
-                    &found.months,
-                )
-            });
+            // view the served bars are (built once, above).
+            let edge_basis: Option<&EdgeBasis> = edge_input.as_ref().map(|_| &edge_basis);
             completed_overlays_on(
                 &plain,
                 &complete,
@@ -3116,7 +3189,8 @@ fn read_daily(
                 },
                 weeks.as_deref(),
                 edge_input.as_ref(),
-                edge_basis.as_ref(),
+                edge_basis,
+                basis_from,
             )
         };
     }
@@ -3132,32 +3206,254 @@ fn read_daily(
     ))
 }
 
-/// The price basis of `symbol`'s daily bars `all` (with their `source_id`s
-/// `sources` and session dates `days`, from the months `months`) as of now
-/// (`edge` module doc): no row of the market's ledger reaches the lane — the
-/// stored bars are the view — or the rows that do, the bars' basis from the
-/// months' migration lineage and the sessions the months hold.
-#[allow(clippy::too_many_arguments)]
-fn edge_basis(
+/// `price_basis.code` of a daily-grain answer (module doc "Price basis").
+pub const BACK_ADJUSTED: &str = "BACK_ADJUSTED";
+/// No ledger row reaches the lane: the stored rows.
+pub const RAW_NO_ACTION: &str = "RAW_NO_ACTION";
+/// The basis could not be read: the stored rows, and why.
+pub const BASIS_UNREADABLE: &str = "UNREADABLE";
+
+/// What a daily-grain answer's bars are on ([`chart_basis`], module doc
+/// "Price basis").
+#[derive(Debug)]
+struct ChartBasis {
+    /// [`BACK_ADJUSTED`] · [`RAW_NO_ACTION`] · [`BASIS_UNREADABLE`].
+    code: &'static str,
+    /// Why the basis is not the one it should be (`UNREADABLE`), or what the
+    /// view could not tell.
+    blank_reason: Option<String>,
+    /// The request's instant (`DELIVERY` clock).
+    as_of_ns: i64,
+    /// The view the served rows are (`BACK_ADJUSTED`) or the stored rows'
+    /// own (`RAW_NO_ACTION`, multipliers one — its cuts are the MEA-16
+    /// breaks); `None` when there is none to state.
+    view: Option<Arc<AdjustedSeries>>,
+    /// Each assembled daily bar's session date (`Date32`), the view's index.
+    days: Vec<i32>,
+    /// Why `cuts` is `null`.
+    cuts_blank_reason: Option<String>,
+}
+
+impl ChartBasis {
+    /// The served rows are the back-adjusted view.
+    fn back_adjusted(&self) -> Option<&AdjustedSeries> {
+        self.view.as_deref().filter(|_| self.code == BACK_ADJUSTED)
+    }
+
+    /// The trade date of the first daily bar after the view's last cut — on a
+    /// `BACK_ADJUSTED` answer the drawn overlays start there.
+    fn overlay_from(&self) -> Option<String> {
+        let view = self.back_adjusted()?;
+        let cut = view.cuts.last()?;
+        self.days
+            .get(cut.index)
+            .map(|day| stock_analysis::time::date_label(*day))
+    }
+
+    /// `price_basis`, `factor_revision`, `applied_actions[]`, `cuts[]` and
+    /// `cuts_blank_reason` of the answer `data`.
+    fn insert_into(&self, data: &mut Value) {
+        use stock_analysis::price_basis::POLICY;
+        use stock_analysis::time::{date_label, iso_utc};
+        let back = self.back_adjusted();
+        let text = match self.code {
+            BACK_ADJUSTED => {
+                "수정주가 — 지금 아는 기업행위(분할·병합 등) 계수로 마지막 봉 기준에 맞춤 · 거래량은 같은 배수로 나눔"
+            }
+            RAW_NO_ACTION => "원가 그대로 — 이 종목에 닿는 기업행위 원장 행 없음",
+            _ => "가격 기준 미확인 — 저장 봉 그대로(원가·이관 수정 이력이 섞였을 수 있음)",
+        };
+        data["price_basis"] = json!({
+            "code": self.code,
+            "text": text,
+            "policy": back.map(|_| POLICY.basis.code()),
+            "rule": PRICE_POLICY_RULE,
+            // The instant matters only to a view that applied the ledger.
+            "as_of": back.map(|_| iso_utc(self.as_of_ns)),
+            "lookahead_risk": back.map(|view| view.lookahead_risk),
+            "migrated_volume_unverified": back.map(|view| view.migrated_volume_unverified),
+            "overlay_from": self.overlay_from(),
+            "blank_reason": self.blank_reason,
+        });
+        data["factor_revision"] = json!(back.map(|view| view.factor_revision.as_str()));
+        data["applied_actions"] = json!(
+            back.map(|view| {
+                view.applied
+                    .iter()
+                    .filter_map(|i| view.actions.get(*i))
+                    .map(|action| {
+                        json!({
+                            "kind": action.kind.code(),
+                            "ex_date": action.ex_date.map(date_label),
+                            "price_factor": action.price_factor.map(|f| f.to_string()),
+                            "status": action.status.code(),
+                            "sources": action.sources,
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+        );
+        data["cuts"] = match &self.view {
+            Some(view) => json!(
+                view.cuts
+                    .iter()
+                    .map(|cut| cut_value(cut, &self.days))
+                    .collect::<Vec<_>>()
+            ),
+            None => Value::Null,
+        };
+        data["cuts_blank_reason"] = json!(self.cuts_blank_reason);
+    }
+}
+
+/// One `cuts[]` entry: the first bar after the cut, why, and the action it
+/// names (`ACTION_WITHOUT_FACTOR` · `FACTOR_OUT_OF_RANGE`).
+fn cut_value(cut: &SeriesCut, days: &[i32]) -> Value {
+    use stock_analysis::time::date_label;
+    let (code, text, action) = match &cut.reason {
+        CutReason::UnknownBasis => (
+            "UNKNOWN_BASIS",
+            "가격 기준을 알 수 없는 봉(이관 계보 미확인) — 앞뒤를 잇지 않음".to_string(),
+            None,
+        ),
+        CutReason::ActionWithoutFactor {
+            kind,
+            ex_date,
+            status,
+        } => (
+            "ACTION_WITHOUT_FACTOR",
+            format!(
+                "계수 없는 기업행위({} · {status}) — 앞뒤 가격 기준이 다름",
+                kind.code()
+            ),
+            Some((kind.code(), *ex_date, Some(status.as_str()))),
+        ),
+        CutReason::UnexplainedBreak => (
+            "UNEXPLAINED_BREAK",
+            "어떤 세션도 낼 수 없는 종가 비 — 원장으로 설명되지 않는 단절".to_string(),
+            None,
+        ),
+        CutReason::FactorOutOfRange { kind, ex_date } => (
+            "FACTOR_OUT_OF_RANGE",
+            format!(
+                "계수 사슬이 고정소수 범위 밖({}) — 그 앞은 이어 붙이지 않음",
+                kind.code()
+            ),
+            Some((kind.code(), *ex_date, None)),
+        ),
+    };
+    json!({
+        "trade_date": days.get(cut.index).map(|day| date_label(*day)),
+        "reason": code,
+        "text": text,
+        "action_kind": action.map(|(kind, _, _)| kind),
+        "ex_date": action.map(|(_, ex, _)| date_label(ex)),
+        "status": action.and_then(|(_, _, status)| status),
+    })
+}
+
+/// A served row as the view's input bar (its own scale, turnover kept).
+fn view_bar(row: &Row) -> Result<Bar, String> {
+    let price = |raw: i64| Price::new(raw, row.scale).map_err(|e| e.to_string());
+    Bar::with_turnover(
+        row.ts_ns,
+        price(row.open)?,
+        price(row.high)?,
+        price(row.low)?,
+        price(row.close)?,
+        row.volume,
+        row.turnover(),
+    )
+    .map_err(|e| e.to_string())
+}
+
+/// The price basis of `symbol`'s assembled daily bars `all` (with their
+/// `source_id`s `sources`, from the months `months`) as of now — module doc
+/// "Price basis". Builds the lane's view **once**: when a ledger row reaches
+/// the lane and the view reads, its bars are written into `all` (prices on the
+/// last bar's basis, volume by the same multiplier, turnover at the view's
+/// scale) and the answer is `BACK_ADJUSTED`; a lane no row reaches keeps its
+/// stored rows (`RAW_NO_ACTION`, its view only names the MEA-16 breaks);
+/// a ledger, lineage or view that cannot be read keeps the stored rows and
+/// says why (`UNREADABLE`). The second value is what `edge_stats` reads — the
+/// same view, never a second one.
+fn chart_basis(
     lake: &Path,
     market: &'static str,
     symbol: &str,
-    all: &[DayBar],
+    all: &mut [DayBar],
     sources: &[String],
-    days: &[i32],
     months: &[(String, Arc<Month>)],
-) -> EdgeBasis {
-    use stock_analysis::price_basis::{BasisCache, as_of};
+) -> (ChartBasis, EdgeBasis) {
+    use stock_analysis::price_basis::{BasisCache, as_of, bar_date, observed_sessions, view};
     let id = market_id(market);
+    let now_ns = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_nanos()).ok())
+        .unwrap_or(i64::MAX);
+    let at = as_of(id, now_ns);
+    let mut out = ChartBasis {
+        code: BASIS_UNREADABLE,
+        blank_reason: None,
+        as_of_ns: now_ns,
+        view: None,
+        days: Vec::new(),
+        cuts_blank_reason: None,
+    };
     let ledger = match BasisCache::global().ledger(lake, id) {
         Ok(ledger) => ledger,
-        Err(why) => return EdgeBasis::Unreadable(why.to_string()),
+        Err(why) => {
+            let why = why.to_string();
+            out.blank_reason = Some(format!(
+                "기업행위 원장을 읽을 수 없어 저장 봉 그대로 — {why}"
+            ));
+            out.cuts_blank_reason = Some("가격 기준을 정할 수 없어 단절 목록 없음".to_string());
+            return (out, EdgeBasis::Unreadable(why));
+        }
     };
-    let reached = all
-        .last()
-        .is_some_and(|last| ledger.for_ticker(symbol, last.row.ts_ns).is_some());
-    if !reached || sources.len() != days.len() {
-        return EdgeBasis::Unreached;
+    let reached = sources.len() == all.len()
+        && all
+            .last()
+            .is_some_and(|last| ledger.for_ticker(symbol, last.row.ts_ns).is_some());
+    let days: Result<Vec<i32>, String> = all
+        .iter()
+        .map(|bar| {
+            stock_analysis::time::parse_date(&bar.day)
+                .map_err(|e| format!("거래일 {} — {e}", bar.day))
+        })
+        .collect();
+    let bars: Result<Vec<Bar>, String> = all.iter().map(|bar| view_bar(&bar.row)).collect();
+    let (days, bars) = match (days, bars) {
+        (Ok(days), Ok(bars)) => (days, bars),
+        (Err(why), _) | (_, Err(why)) => {
+            let why = format!("봉을 가격 기준 뷰에 넣을 수 없음 — {why}");
+            out.cuts_blank_reason = Some(why.clone());
+            if reached {
+                out.blank_reason = Some(format!("{why} · 저장 봉 그대로"));
+                let edge = EdgeBasis::Viewed {
+                    view: Err(why),
+                    days: Vec::new(),
+                    lineage_error: None,
+                    as_of: at,
+                };
+                return (out, edge);
+            }
+            out.code = RAW_NO_ACTION;
+            return (out, EdgeBasis::Unreached);
+        }
+    };
+    if !reached {
+        // No row reaches the lane: the stored rows are the view (multipliers
+        // one, `sessions` unread) — only its MEA-16 breaks are stated.
+        out.code = RAW_NO_ACTION;
+        match view(symbol, id, &bars, &days, None, &ledger, &[], &at) {
+            Ok(series) => out.view = Some(Arc::new(series)),
+            Err(why) => out.cuts_blank_reason = Some(format!("단절을 셀 수 없음 — {why}")),
+        }
+        out.days = days;
+        return (out, EdgeBasis::Unreached);
     }
     let partitions: Vec<(String, u64)> = months
         .iter()
@@ -3166,37 +3462,81 @@ fn edge_basis(
     let lineage = BasisCache::global()
         .lineage(lake, &partitions)
         .map_err(|why| why.to_string());
-    let sessions = stock_analysis::price_basis::observed_sessions(
-        months.iter().map(|(_, held)| &held.sessions[..]),
-    );
-    let now_ns = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()
-        .and_then(|d| i64::try_from(d.as_nanos()).ok())
-        .unwrap_or(i64::MAX);
+    let sessions = observed_sessions(months.iter().map(|(_, held)| &held.sessions[..]));
     // DAT-13c: each bar's receipt day (a migrated history is adjusted through
     // the day it was received, as the market cross-section reads it).
     // A receipt instant the market cannot date falls back to the bar's own day.
     let received: Vec<i32> = all
         .iter()
-        .zip(days)
-        .map(
-            |(bar, day)| match stock_analysis::price_basis::bar_date(id, bar.row.available_ns) {
-                i32::MIN => *day,
-                on => on,
-            },
-        )
+        .zip(&days)
+        .map(|(bar, day)| match bar_date(id, bar.row.available_ns) {
+            i32::MIN => *day,
+            on => on,
+        })
         .collect();
-    EdgeBasis::Reached {
-        ticker: symbol.to_owned(),
-        market: id,
-        ledger,
-        sources: sources.to_vec(),
-        received,
-        lineage,
-        sessions,
-        as_of: as_of(id, now_ns),
+    let bar_basis: Vec<BarBasis> = match &lineage {
+        Ok(lineage) => {
+            let names: Vec<&str> = sources.iter().map(String::as_str).collect();
+            lineage.basis_received(&days, &names, &received)
+        }
+        Err(_) => vec![BarBasis::Unknown; bars.len()],
+    };
+    let viewed = view(
+        symbol,
+        id,
+        &bars,
+        &days,
+        Some(&bar_basis),
+        &ledger,
+        &sessions,
+        &at,
+    )
+    .map(Arc::new)
+    .map_err(|why| why.to_string());
+    match (&viewed, &lineage) {
+        (Ok(series), Ok(_)) if series.bars.len() == all.len() => {
+            for (bar, adjusted) in all.iter_mut().zip(&series.bars) {
+                let b = &adjusted.bar;
+                bar.row.open = b.open().raw();
+                bar.row.high = b.high().raw();
+                bar.row.low = b.low().raw();
+                bar.row.close = b.close().raw();
+                bar.row.volume = b.volume();
+                bar.row.turnover_raw = b.turnover().unwrap_or(NO_TURNOVER);
+                bar.row.scale = series.scale;
+            }
+            out.code = BACK_ADJUSTED;
+            out.view = Some(Arc::clone(series));
+        }
+        (Ok(series), Ok(_)) => {
+            out.blank_reason = Some(format!(
+                "가격 기준 뷰의 봉 수({})가 저장 봉 수({})와 달라 저장 봉 그대로",
+                series.bars.len(),
+                all.len()
+            ));
+            out.cuts_blank_reason = out.blank_reason.clone();
+        }
+        (Ok(_), Err(why)) => {
+            out.blank_reason = Some(format!(
+                "이관 계보를 읽을 수 없어 봉마다 가격 기준 미상 — 저장 봉 그대로 — {why}"
+            ));
+            out.cuts_blank_reason = Some("봉마다 가격 기준 미상(전 구간 단절)".to_string());
+        }
+        (Err(why), _) => {
+            out.blank_reason = Some(format!(
+                "가격 기준 뷰를 만들 수 없어 저장 봉 그대로 — {why}"
+            ));
+            out.cuts_blank_reason = out.blank_reason.clone();
+        }
     }
+    out.days = days.clone();
+    let edge = EdgeBasis::Viewed {
+        view: viewed,
+        days,
+        lineage_error: lineage.err(),
+        as_of: at,
+    };
+    (out, edge)
 }
 
 #[cfg(test)]

@@ -9,15 +9,17 @@
 //!   back-adjusted view of the bars as of the request, with the market's corporate-action
 //!   ledger (`corporate_actions` + the symbol master, read once per committed generation —
 //!   `price_basis::BasisCache`), each bar's basis from its row's `source_id` against the
-//!   months' migration lineage, and the sessions those months hold ([`EdgeBasis`], built in
-//!   `chart.rs`). A split whose factor is knowable is one segment across its ex-date; one
-//!   without a factor, or a bar of unknown basis, is still a cut. No row of the ledger reaching
-//!   the lane (today: no `corporate_actions` dataset) is the stored bars and exactly the MEA-16
+//!   months' migration lineage, and the sessions those months hold. The chart builds that view
+//!   **once** (`chart.rs` `chart_basis`) and hands it here ([`EdgeBasis::Viewed`]) — the same
+//!   view its candles and other overlays are drawn from. A split whose factor is knowable is
+//!   one segment across its ex-date; one without a factor, or a bar of unknown basis, is still
+//!   a cut. No row of the ledger reaching the lane is the stored bars and exactly the MEA-16
 //!   cuts — the overlay is the one it always was, bit for bit; when rows do reach it, `self`
 //!   says so (`price_basis`: the policy, the factor revision, the factors applied and the cuts
-//!   left). The candles the chart draws stay the stored prints (the UI contract has no
-//!   raw / adjusted switch), so a zone's hover still reads its condition on the drawn bars and
-//!   a zone born before a cut **of the drawn series** stays outside the rule.
+//!   left). The candles the chart draws are that view (`chart.rs` "Price basis"), drawn only
+//!   after its last cut for the zone-bearing overlays, so a zone's hover reads its condition on
+//!   the drawn (adjusted) bars and a zone born before a cut **of the drawn series** stays
+//!   outside the rule.
 //! * `market` — the same market's cross-section, read from the committed `edge_stats.v1`
 //!   partition (`stock-analysis edge`); its own `as_of`. A partition written under another
 //!   rule version is not shown.
@@ -33,9 +35,9 @@ use stock_analysis::edge::{
     DatedEvent, GroupSummary, InstrumentEdge, MarketEdge, instrument_edge, instrument_edge_view,
     summarize_groups,
 };
-use stock_analysis::price_basis::{self, BasisLineage, Ledger};
+use stock_analysis::price_basis;
 use stock_analysis::time::{date_label, iso_utc};
-use stock_data::adjust::{AsOf, BarBasis, PRICE_POLICY_RULE};
+use stock_data::adjust::{AdjustedSeries, AsOf, PRICE_POLICY_RULE};
 use stock_data::bar::Bar;
 use stock_data::edge::events::{
     CensorReason, DEFAULT_FVG_HORIZON, DEFAULT_HORIZON, DEFAULT_RETEST_WINDOW, DEFAULT_TARGET_ATR,
@@ -47,7 +49,6 @@ use stock_data::edge::stats::{
 };
 use stock_data::structure::swings::SwingKind;
 use stock_data::structure::zones::{Zone, ZoneSet};
-use stock_domain::market::MarketId;
 
 /// What the daily chart hands the overlay.
 #[derive(Clone, Debug)]
@@ -67,67 +68,29 @@ pub(crate) enum EdgeBasis {
     Unreached,
     /// The ledger could not be read: the stored bars, and `self` says why.
     Unreadable(String),
-    /// Rows of the ledger reach the lane.
-    Reached {
-        /// The lane's ticker (the ledger's key through the symbol master).
-        ticker: String,
-        /// Its market.
-        market: MarketId,
-        /// The market's ledger.
-        ledger: Arc<Ledger>,
-        /// Each series bar's `source_id` (`""` = unknown), aligned with [`EdgeInput::days`].
-        sources: Vec<String>,
-        /// Each series bar's receipt day (the market date its row was received on), aligned
-        /// with [`EdgeInput::days`]: a migrated source is adjusted through the later of its last
-        /// bar and this day (`stock_data::adjust::assign_basis_received`).
-        received: Vec<i32>,
-        /// The months' migration lineage, or why it could not be read (every bar's basis is
-        /// then unknown — a cut, never a factor applied twice).
-        lineage: Result<BasisLineage, String>,
-        /// The sessions the months hold.
-        sessions: Vec<i32>,
+    /// Rows of the ledger reach the lane: the lane's back-adjusted view as the chart built it
+    /// (`chart.rs` `chart_basis` — one view per request, never a second one here).
+    Viewed {
+        /// The view of every assembled daily bar, or why it could not be built.
+        view: Result<Arc<AdjustedSeries>, String>,
+        /// Each view bar's session date (`Date32`).
+        days: Vec<i32>,
+        /// Why the months' migration lineage could not be read (every bar's basis was then
+        /// unknown — a cut, never a factor applied twice).
+        lineage_error: Option<String>,
         /// The request's instant on the `DELIVERY` clock.
         as_of: AsOf,
     },
 }
 
 impl EdgeBasis {
-    /// The basis of the bars `complete` keeps (`chart.rs` `completed_overlays_on`).
+    /// The basis of the bars `complete` keeps (`chart.rs` `completed_overlays_on`): the view
+    /// is of every assembled daily bar, which a daily chart always keeps (a `D1` row is a
+    /// completed session) — a mask that drops one cannot reuse it.
     pub(crate) fn kept(&self, complete: &[bool]) -> EdgeBasis {
         match self {
-            EdgeBasis::Reached {
-                ticker,
-                market,
-                ledger,
-                sources,
-                received,
-                lineage,
-                sessions,
-                as_of,
-            } if sources.len() == complete.len() && received.len() == complete.len() => {
-                EdgeBasis::Reached {
-                    ticker: ticker.clone(),
-                    market: *market,
-                    ledger: Arc::clone(ledger),
-                    sources: sources
-                        .iter()
-                        .zip(complete)
-                        .filter(|(_, done)| **done)
-                        .map(|(source, _)| source.clone())
-                        .collect(),
-                    received: received
-                        .iter()
-                        .zip(complete)
-                        .filter(|(_, done)| **done)
-                        .map(|(day, _)| *day)
-                        .collect(),
-                    lineage: lineage.clone(),
-                    sessions: sessions.clone(),
-                    as_of: *as_of,
-                }
-            }
-            EdgeBasis::Reached { .. } => {
-                EdgeBasis::Unreadable("봉과 원천 목록의 길이가 다름".to_string())
+            EdgeBasis::Viewed { .. } if complete.iter().any(|done| !done) => {
+                EdgeBasis::Unreadable("가격 기준 뷰와 완료 봉 목록이 맞지 않음".to_string())
             }
             other => other.clone(),
         }
@@ -331,23 +294,12 @@ fn own_events(
 ) {
     let kr = input.market == "KR";
     match basis {
-        Some(EdgeBasis::Reached {
-            ticker,
-            market,
-            ledger,
-            sources,
-            received,
-            lineage,
-            sessions,
+        Some(EdgeBasis::Viewed {
+            view,
+            days,
+            lineage_error,
             as_of,
         }) => {
-            let bar_basis: Vec<BarBasis> = match lineage {
-                Ok(lineage) => {
-                    let names: Vec<&str> = sources.iter().map(String::as_str).collect();
-                    lineage.basis_received(&input.days, &names, received)
-                }
-                Err(_) => vec![BarBasis::Unknown; bars.len()],
-            };
             let segments = series_segments(bars, kr, DEFAULT_GAP_DAYS);
             let drawn_cut = (segments.len() > 1)
                 .then(|| {
@@ -356,16 +308,7 @@ fn own_events(
                         .and_then(|s| input.days.get(s.start).copied())
                 })
                 .flatten();
-            match price_basis::view(
-                ticker,
-                *market,
-                bars,
-                &input.days,
-                Some(&bar_basis),
-                ledger,
-                sessions,
-                as_of,
-            ) {
+            match view {
                 Ok(view) => {
                     let note = json!({
                         "policy": price_basis::POLICY.basis.code(),
@@ -375,12 +318,12 @@ fn own_events(
                         "factors_applied": view.applied.len(),
                         "cuts": view.cuts.len(),
                         "lookahead_risk": view.lookahead_risk,
-                        "blank_reason": lineage.as_ref().err().map(|why| format!(
+                        "blank_reason": lineage_error.as_ref().map(|why| format!(
                             "이관 계보를 읽을 수 없어 봉마다 가격 기준 미상(단절로 봄) — {why}"
                         )),
                     });
                     (
-                        instrument_edge_view(&view, &input.days, None).map_err(|e| e.to_string()),
+                        instrument_edge_view(view, days, None).map_err(|e| e.to_string()),
                         Some(note),
                         Some(drawn_cut),
                     )
@@ -467,7 +410,9 @@ pub(crate) fn edge_overlay_on(
         .collect();
     out["self"] = json!({
         "scope": "INSTRUMENT",
-        "bars": bars.len(),
+        // The bars the statistics read (the view's — every assembled bar — when the chart
+        // drew its overlays after a cut only).
+        "bars": own.sessions.len(),
         "from": own.sessions.first().map_or(Value::Null, |d| day(*d)),
         "to": own.sessions.last().map_or(Value::Null, |d| day(*d)),
         "segments": own.segments,

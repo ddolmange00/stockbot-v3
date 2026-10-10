@@ -17,6 +17,7 @@
   import { now } from '../../now.svelte';
   import { chartPrefs, setView, toggleExt } from './chartPrefs.svelte';
   import { withLive } from './liveChart';
+  import { priceBasisLine } from './chart';
   import TradingViewChart from './TradingViewChart.svelte';
   import { tip } from '../../shell/tooltip.svelte';
   import Blank from '../../widgets/state/Blank.svelte';
@@ -210,6 +211,15 @@
               ? `lake 완료 일봉을 묶은 ${TF_LABEL[data.tf] ?? data.tf} ${data.bar_count}개`
               : `lake·수집기 캐시 ${TF_LABEL[data.tf] ?? data.tf} ${data.bar_count}개`,
           data.rollup_rule,
+          // 가격 기준(서버 DAT-13 뷰) — 옛 서버면 줄 없음.
+          priceBasisLine(data.price_basis),
+          data.applied_actions.length
+            ? `수정에 쓴 기업행위 ${data.applied_actions.map((a) => `${a.ex_date ?? '효력일 미상'} ${a.kind}${a.price_factor ? ` ×${a.price_factor}` : ''}`).join(' · ')}`
+            : null,
+          data.cuts?.length
+            ? `가격 단절 ${data.cuts.length}곳(봉 위 '단절' 표식)${data.cuts.length > 5 ? ' · 최근 5곳' : ''} — ${data.cuts.slice(-5).map((c) => `${c.trade_date} ${c.text ?? c.reason}`).join(' · ')}`
+            : data.cuts_blank_reason,
+          data.price_basis?.overlay_from ? `겹침 값은 마지막 단절 뒤(${data.price_basis.overlay_from}부터)만 계산` : null,
           data.forming_last && data.rollup_rule ? `마지막 봉은 기간이 끝나지 않음(${data.bar_sessions?.at(-1) ?? '—'}세션까지)` : null,
           view && view.appended ? `실시간 덧붙임 ${view.appended}봉(수집기 캐시)` : null,
           data.session_rule,
@@ -309,6 +319,7 @@
         formingLast={view.formingLast}
         volumeBases={view.bases}
         basisNames={data.volume_bases}
+        cuts={data.cuts}
         {resetKey}
         {levels}
         {planZones}
@@ -366,6 +377,9 @@
     {/if}
     {#if data.unread.length}
       <p class="warn" use:tip={data.unread.join(' · ')}>읽지 못한 달·파일 {data.unread.length}건 — 그 구간의 봉은 빠져 있음</p>
+    {/if}
+    {#if data.price_basis?.code === 'UNREADABLE'}
+      <p class="warn">{priceBasisLine(data.price_basis)}</p>
     {/if}
   {:else if error}
     <ErrorState {error} {pending} onretry={onretry} />

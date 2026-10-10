@@ -974,6 +974,86 @@ export interface Timeframe {
   blank_reason: string | null;
 }
 
+/**
+ * 일봉·주봉·월봉 행의 가격 기준(서버 DAT-13 뷰) — BACK_ADJUSTED = 서버가 원장 계수로 마지막 봉 기준에 맞춘 수정주가,
+ * RAW_NO_ACTION = 닿는 기업행위 원장 행 없음(저장 봉 그대로), UNREADABLE = 기준을 읽지 못해 저장 봉 그대로(이유 있음).
+ * 화면은 표시만 한다 — 계수를 계산하지 않는다(AGENTS §3).
+ */
+export const PRICE_BASIS_CODES = ['BACK_ADJUSTED', 'RAW_NO_ACTION', 'UNREADABLE'] as const;
+export type PriceBasisCode = (typeof PRICE_BASIS_CODES)[number];
+
+export interface PriceBasis {
+  code: PriceBasisCode;
+  /** 서버 글자 그대로. */
+  text: string | null;
+  policy: string | null;
+  rule: string | null;
+  as_of: string | null;
+  lookahead_risk: boolean | null;
+  migrated_volume_unverified: boolean | null;
+  /** 겹침 값이 시작하는 거래일(마지막 단절 뒤) — 단절이 없으면 null. */
+  overlay_from: string | null;
+  blank_reason: string | null;
+}
+
+/** 서버가 수정에 쓴 기업행위 하나(종류·효력일·가격 계수 "분자/분모"). */
+export interface AppliedAction {
+  kind: string;
+  ex_date: string | null;
+  price_factor: string | null;
+  status: string | null;
+}
+
+/** 서버 뷰가 잇지 못한 자리 — 그 뒤 첫 거래일과 사유(코드 + 서버 글자). */
+export interface ChartCut {
+  trade_date: string;
+  reason: string;
+  text: string | null;
+  action_kind: string | null;
+  ex_date: string | null;
+}
+
+function parsePriceBasis(value: unknown, path: string): PriceBasis | null {
+  return nullableObj(value, path, (o, p) => ({
+    code: oneOf(has(o, 'code', p), `${p}.code`, PRICE_BASIS_CODES),
+    text: strOrNull(opt(o, 'text'), `${p}.text`),
+    policy: strOrNull(opt(o, 'policy'), `${p}.policy`),
+    rule: strOrNull(opt(o, 'rule'), `${p}.rule`),
+    as_of: timeOrNull(opt(o, 'as_of'), `${p}.as_of`),
+    lookahead_risk: boolOrNull(opt(o, 'lookahead_risk'), `${p}.lookahead_risk`),
+    migrated_volume_unverified: boolOrNull(opt(o, 'migrated_volume_unverified'), `${p}.migrated_volume_unverified`),
+    overlay_from: dateOrNull(opt(o, 'overlay_from'), `${p}.overlay_from`),
+    blank_reason: strOrNull(opt(o, 'blank_reason'), `${p}.blank_reason`),
+  }));
+}
+
+function parseAppliedActions(value: unknown, path: string): AppliedAction[] {
+  if (value === null) return [];
+  return list(value, path, (v, p) => {
+    const o = obj(v, p);
+    return {
+      kind: str(has(o, 'kind', p), `${p}.kind`),
+      ex_date: dateOrNull(opt(o, 'ex_date'), `${p}.ex_date`),
+      price_factor: strOrNull(opt(o, 'price_factor'), `${p}.price_factor`),
+      status: strOrNull(opt(o, 'status'), `${p}.status`),
+    };
+  });
+}
+
+function parseCuts(value: unknown, path: string): ChartCut[] | null {
+  if (value === null) return null;
+  return list(value, path, (v, p) => {
+    const o = obj(v, p);
+    return {
+      trade_date: date(has(o, 'trade_date', p), `${p}.trade_date`),
+      reason: str(has(o, 'reason', p), `${p}.reason`),
+      text: strOrNull(opt(o, 'text'), `${p}.text`),
+      action_kind: strOrNull(opt(o, 'action_kind'), `${p}.action_kind`),
+      ex_date: dateOrNull(opt(o, 'ex_date'), `${p}.ex_date`),
+    };
+  });
+}
+
 export interface ChartData {
   market: RuntimeMarket;
   symbol: string;
@@ -1019,6 +1099,15 @@ export interface ChartData {
   session_rule: string | null;
   /** 차트 경로의 겹침 값 — P-01 미니 차트·옛 서버면 null. */
   overlays: ChartOverlays | null;
+  /** 일봉·주봉·월봉 행의 가격 기준 — 분봉·옛 서버면 null(옛 서버 = 저장 봉 그대로, 기준 미표기). */
+  price_basis: PriceBasis | null;
+  /** 서버 뷰가 쓴 계수 판본(BACK_ADJUSTED 일 때만). */
+  factor_revision: string | null;
+  /** 수정에 쓴 기업행위 — 옛 서버·없으면 빈 목록. */
+  applied_actions: AppliedAction[];
+  /** 뷰가 잇지 못한 자리(서버) — null = 서버가 밝히지 않음(옛 서버·분봉·기준 미확인). */
+  cuts: ChartCut[] | null;
+  cuts_blank_reason: string | null;
 }
 
 export type ChartEnvelope = Envelope<typeof INSTRUMENT_SCHEMA.chart, ChartData>;
@@ -1107,6 +1196,11 @@ function parseChartBase(o: Obj, path: string): ChartData {
       bar_last_trade_date: opt(o, 'bar_last_trade_date') === null ? null : list(opt(o, 'bar_last_trade_date'), `${path}.bar_last_trade_date`, (v, p) => date(v, p)),
       session_rule: strOrNull(opt(o, 'session_rule'), `${path}.session_rule`),
       overlays: null,
+      price_basis: parsePriceBasis(opt(o, 'price_basis'), `${path}.price_basis`),
+      factor_revision: strOrNull(opt(o, 'factor_revision'), `${path}.factor_revision`),
+      applied_actions: parseAppliedActions(opt(o, 'applied_actions'), `${path}.applied_actions`),
+      cuts: parseCuts(opt(o, 'cuts'), `${path}.cuts`),
+      cuts_blank_reason: strOrNull(opt(o, 'cuts_blank_reason'), `${path}.cuts_blank_reason`),
     };
 }
 

@@ -2839,6 +2839,20 @@ fn split_series(symbol: &str) -> Vec<(String, BarRow)> {
 /// id, and the `corporate_actions` row of that id (2:1, ex on `ex_day`, public and received a
 /// week before) — or, `elsewhere`, the same row of an id no ticker of the lake prints as.
 fn commit_split_ledger(lake: &Path, symbol: &str, ex_day: &str, elsewhere: bool) {
+    commit_split_ledger_with(lake, symbol, ex_day, elsewhere, None);
+}
+
+/// [`commit_split_ledger`] plus, with `factorless = Some(day)`, a second action of the same id
+/// that its source flagged `CONFLICTED` (a 1:5 reverse split, ex on `day`, known a week before;
+/// a split row without its ratio is refused at write): the resolution produces no factor
+/// (`FactorStatus::Conflicted`), so the view cuts there (`ACTION_WITHOUT_FACTOR`).
+fn commit_split_ledger_with(
+    lake: &Path,
+    symbol: &str,
+    ex_day: &str,
+    elsewhere: bool,
+    factorless: Option<&str>,
+) {
     use stock_domain::canonical::{CorporateActionRow, corporate_actions_batch};
     use stock_domain::market::MarketId;
     use stock_lake::commit::{CommitRequest, commit_partition};
@@ -2918,11 +2932,29 @@ fn commit_split_ledger(lake: &Path, symbol: &str, ex_day: &str, elsewhere: bool)
         supersedes: None,
         quality: "HEALTHY",
     };
+    let mut rows = vec![row];
+    if let Some(day) = factorless {
+        let ex = stock_analysis::time::parse_date(day).expect("ex day");
+        let known_ns = local(day, 9, 0, 9) - 7 * DAY;
+        rows.push(CorporateActionRow {
+            action_row_id: "dart_ds005:chart-basis-nofactor:REVERSE_SPLIT:r0",
+            action_id: "dart_ds005:chart-basis-nofactor",
+            action_kind: "REVERSE_SPLIT",
+            ex_date: Some(ex),
+            ratio_num: Some(1),
+            ratio_den: Some(5),
+            quality: "CONFLICTED",
+            available_at_ns: Some(known_ns),
+            ingested_at_ns: known_ns,
+            source_revision: "dart_ds005:chart-basis-nofactor:0",
+            ..rows[0].clone()
+        });
+    }
     commit_partition(&CommitRequest {
         root: lake,
         dataset: "corporate_actions",
         partition: "market=KR/period=2026",
-        batches: &[corporate_actions_batch(&[row]).expect("batch")],
+        batches: &[corporate_actions_batch(&rows).expect("batch")],
         schema_version: stock_lake::schema::CORPORATE_ACTIONS_V1,
         key_columns: &["action_row_id"],
         expected_prev: 0,
@@ -2951,16 +2983,7 @@ fn split_edge(tag: &str, ledger: Option<bool>) -> Value {
 
 /// The daily chart's `edge_stats` overlay of `005930` once the month index is warm.
 fn daily_edge(root: &Path, lake: &Path) -> Value {
-    let reads = analysis::InstrumentReads::new(root);
-    for _ in 0..200 {
-        reads.index().warm(lake, "KR");
-        let (data, _) = chart::read_tf(&reads, &kr_samsung(), chart::Tf::D1, 731, false).unwrap();
-        if data["completeness"] == "COMPLETE" {
-            return data["overlays"]["edge_stats"].clone();
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    panic!("month index did not warm");
+    daily_chart(root, lake, chart::Tf::D1)["overlays"]["edge_stats"].clone()
 }
 
 /// The chart's own MEA-16 statistics read the instrument's price basis, the market
@@ -2995,7 +3018,10 @@ fn chart_edge_reads_the_instruments_price_basis() {
             .is_some_and(|r| r.starts_with("adj1:"))
     );
     assert_eq!(basis["blank_reason"], Value::Null);
-    assert_eq!(with["zones"], without["zones"]);
+    // The zones are the drawn bars' — since 2026-10-10 the view's, not the stored prints'
+    // (`chart_serves_the_split_lane_on_its_back_adjusted_view` pins them against the lane
+    // stored already adjusted).
+    assert_ne!(with["zones"], without["zones"]);
     assert_eq!(with["market"], without["market"]);
 }
 
@@ -3011,8 +3037,22 @@ fn imported_edge(tag: &str, fetched_on_ex_day: bool) -> Value {
     std::fs::create_dir_all(&lake).unwrap();
     let rows = split_series("005930");
     let ex_day = rows[SPLIT_AT].0.clone();
+    install_imported(&lake, rows, &ex_day, fetched_on_ex_day);
+    commit_split_ledger(&lake, "005930", &ex_day, false);
+    daily_edge(root, &lake)
+}
+
+/// The split series `rows` below `lake` as [`imported_edge`] lays it out: the months before
+/// `ex_day`'s a provider's adjusted history (`legacy-chart-series:` lineage, prices halved,
+/// volume doubled), the rest the exchange's prints.
+fn install_imported(
+    lake: &Path,
+    rows: Vec<(String, BarRow)>,
+    ex_day: &str,
+    fetched_on_ex_day: bool,
+) {
     let ex_month = ex_day[..7].to_string();
-    let fetched = local(&ex_day, 11, 0, 9);
+    let fetched = local(ex_day, 11, 0, 9);
     let mut months: std::collections::BTreeMap<String, Vec<BarRow>> = Default::default();
     for (day, mut row) in rows {
         if day[..7] < *ex_month {
@@ -3035,7 +3075,7 @@ fn imported_edge(tag: &str, fetched_on_ex_day: bool) -> Value {
         if month < ex_month {
             lineage.push("legacy-chart-series:005930".into());
         }
-        LakeWriter::new(&lake, "fixture-analysis")
+        LakeWriter::new(lake, "fixture-analysis")
             .commit(&CommitUnit {
                 partition: format!("market=KR/tf=D1/period={month}"),
                 rows,
@@ -3043,8 +3083,6 @@ fn imported_edge(tag: &str, fetched_on_ex_day: bool) -> Value {
             })
             .unwrap();
     }
-    commit_split_ledger(&lake, "005930", &ex_day, false);
-    daily_edge(root, &lake)
 }
 
 /// DAT-13c's receipt-day horizon on the chart's own statistics: a provider's history fetched on
@@ -3065,6 +3103,393 @@ fn chart_edge_reads_an_imported_history_through_the_day_it_was_received() {
     assert_eq!(fetched["self"]["bars"], split["self"]["bars"]);
 
     assert_eq!(each_day["self"]["segments"], 2, "{:#}", each_day["self"]);
+}
+
+// ── the chart is the DAT-13 view (2026-10-10 split / seam anomaly) ──────────
+
+/// The answer of `005930` at `tf` (overlays included, as the route serves it) once the month
+/// index is warm.
+fn daily_chart(root: &Path, lake: &Path, tf: chart::Tf) -> Value {
+    let reads = analysis::InstrumentReads::new(root);
+    for _ in 0..200 {
+        reads.index().warm(lake, "KR");
+        let (data, _) = chart::read_tf(&reads, &kr_samsung(), tf, 731, false).unwrap();
+        if data["completeness"] == "COMPLETE" {
+            return data;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!("month index did not warm");
+}
+
+/// The `D1` and `W1` answers of the split series of [`split_edge`] (`ledger` as there).
+fn split_chart(tag: &str, ledger: Option<bool>) -> (Value, Value) {
+    let repo = legacy_repo::LegacyRepo::empty(tag);
+    let root = repo.root();
+    let lake = chart::lake_root(root);
+    std::fs::create_dir_all(&lake).unwrap();
+    let rows = split_series("005930");
+    let ex_day = rows[SPLIT_AT].0.clone();
+    install_series(&lake, rows);
+    if let Some(elsewhere) = ledger {
+        commit_split_ledger(&lake, "005930", &ex_day, elsewhere);
+    }
+    (
+        daily_chart(root, &lake, chart::Tf::D1),
+        daily_chart(root, &lake, chart::Tf::W1),
+    )
+}
+
+/// What the split series is on the basis of its last bar, stored as such with no ledger: every
+/// print before the ex-date halved and its volume doubled (turnover, a money amount, as
+/// traded) — the series the view of [`split_chart`] must serve.
+fn adjusted_reference(tag: &str) -> (Value, Value) {
+    let repo = legacy_repo::LegacyRepo::empty(tag);
+    let root = repo.root();
+    let lake = chart::lake_root(root);
+    std::fs::create_dir_all(&lake).unwrap();
+    let rows: Vec<(String, BarRow)> = kr_series("005930", 130, usize::MAX)
+        .into_iter()
+        .map(|(day, mut row)| {
+            row.open /= 2;
+            row.high /= 2;
+            row.low /= 2;
+            row.close /= 2;
+            row.volume *= 2;
+            (day, row)
+        })
+        .collect();
+    install_series(&lake, rows);
+    (
+        daily_chart(root, &lake, chart::Tf::D1),
+        daily_chart(root, &lake, chart::Tf::W1),
+    )
+}
+
+/// The imported-history lake of [`imported_edge`] (received on the ex-date), the split's row in
+/// the ledger and, with `factorless = Some(i)`, an action without a factor ex on session `i`:
+/// the `D1` answer.
+fn imported_chart(tag: &str, factorless: Option<usize>) -> Value {
+    let repo = legacy_repo::LegacyRepo::empty(tag);
+    let root = repo.root();
+    let lake = chart::lake_root(root);
+    std::fs::create_dir_all(&lake).unwrap();
+    let rows = split_series("005930");
+    let ex_day = rows[SPLIT_AT].0.clone();
+    let missing_day = factorless.map(|i| rows[i].0.clone());
+    install_imported(&lake, rows, &ex_day, true);
+    commit_split_ledger_with(&lake, "005930", &ex_day, false, missing_day.as_deref());
+    daily_chart(root, &lake, chart::Tf::D1)
+}
+
+fn closes(answer: &Value) -> Vec<f64> {
+    answer["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row[4].as_str().unwrap().parse::<f64>().unwrap())
+        .collect()
+}
+
+/// The drawn overlays a chart answer carries (every one but the receipt and the
+/// instrument's own statistics' basis note).
+const DRAWN: [&str; 12] = [
+    "ma",
+    "ema",
+    "rsi",
+    "macd",
+    "bollinger",
+    "change_pct",
+    "volume_profile",
+    "swings",
+    "zones",
+    "structure",
+    "patterns",
+    "range_52w",
+];
+
+/// A split whose factor the ledger holds is served on the view (§7 of the 2026-10-10 split
+/// research): the candles, the volume, the weekly roll-up and every drawn overlay of the split
+/// lane are exactly those of the same lane stored already on its last bar's basis — no cliff on
+/// the ex-date (stored: ×0.5); `applied_actions[]` names the factor. A lane no ledger row
+/// reaches is the stored rows (`RAW_NO_ACTION`) and states its price break as a cut.
+#[test]
+fn chart_serves_the_split_lane_on_its_back_adjusted_view() {
+    let (with, with_w1) = split_chart("chart-view-split", Some(false));
+    let (without, _) = split_chart("chart-view-none", None);
+    let (reference, reference_w1) = adjusted_reference("chart-view-reference");
+
+    // Stored: the cliff, stated as a cut, the overlays as they always were.
+    let raw = closes(&without);
+    assert!((raw[SPLIT_AT] / raw[SPLIT_AT - 1] - 0.5).abs() < 0.01);
+    assert_eq!(without["price_basis"]["code"], "RAW_NO_ACTION");
+    assert_eq!(without["factor_revision"], Value::Null);
+    assert_eq!(without["applied_actions"], json!([]));
+    let ex_day = without["rows"][SPLIT_AT][0].clone();
+    assert_eq!(
+        without["cuts"].as_array().unwrap().len(),
+        1,
+        "{}",
+        without["cuts"]
+    );
+    assert_eq!(without["cuts"][0]["trade_date"], ex_day);
+    assert_eq!(without["cuts"][0]["reason"], "UNEXPLAINED_BREAK");
+    assert_eq!(without["price_basis"]["overlay_from"], Value::Null);
+    assert_eq!(
+        without["overlays"]["input_basis"]["before_price_basis_cut"],
+        Value::Null
+    );
+
+    // The view: continuous, volume rescaled, the factor named.
+    let basis = &with["price_basis"];
+    assert_eq!(basis["code"], "BACK_ADJUSTED", "{basis:#}");
+    assert_eq!(basis["policy"], "BACK_ADJUSTED");
+    assert_eq!(basis["blank_reason"], Value::Null);
+    assert!(basis["as_of"].is_string());
+    assert_eq!(with["cuts"], json!([]));
+    assert!(
+        with["factor_revision"]
+            .as_str()
+            .is_some_and(|r| r.starts_with("adj1:"))
+    );
+    let applied = with["applied_actions"].as_array().unwrap();
+    assert_eq!(applied.len(), 1, "{applied:?}");
+    assert_eq!(applied[0]["kind"], "SPLIT");
+    assert_eq!(applied[0]["ex_date"], ex_day);
+    assert_eq!(applied[0]["price_factor"], "1/2");
+    let served = closes(&with);
+    assert!(
+        served.windows(2).all(|w| (w[1] / w[0] - 1.0).abs() < 0.3),
+        "a close ratio no session can produce remains: {served:?}"
+    );
+    assert_eq!(
+        with["rows"], reference["rows"],
+        "the view is the adjusted series"
+    );
+    assert_eq!(
+        with["rows"][0][5],
+        json!(2_000),
+        "volume ÷ the price multiplier"
+    );
+    assert_eq!(without["rows"][0][5], json!(1_000));
+    assert_eq!(
+        with_w1["rows"], reference_w1["rows"],
+        "the weekly bars roll up the view"
+    );
+    assert_eq!(with_w1["price_basis"]["code"], "BACK_ADJUSTED");
+    for key in DRAWN {
+        assert_eq!(
+            with["overlays"][key], reference["overlays"][key],
+            "{key} is drawn from the view"
+        );
+        assert_eq!(
+            with_w1["overlays"][key], reference_w1["overlays"][key],
+            "W1 {key}"
+        );
+    }
+    // The instrument's own statistics: the view, one segment, the zones the drawn ones.
+    let (edge, reference_edge) = (
+        &with["overlays"]["edge_stats"],
+        &reference["overlays"]["edge_stats"],
+    );
+    assert_eq!(edge["self"]["segments"], 1);
+    assert_eq!(edge["self"]["groups"], reference_edge["self"]["groups"]);
+    assert_eq!(edge["zones"], reference_edge["zones"]);
+    assert_eq!(edge["self"]["price_basis"]["factors_applied"], 1);
+}
+
+/// The 2024-08 US / 2023-09 KR seam shape: a provider's adjusted history (received on the
+/// ex-date, so it already carries the split) followed by the exchange's prints, which still
+/// split on the ex-date. Stored, the lane jumps ×2 where the prints begin and ×0.5 on the
+/// ex-date; served, it is the one adjusted series. An action the ledger states without a
+/// factor is a cut the answer names: the overlays start after it, the edge statistics count
+/// two segments, and the rows are not moved across it.
+#[test]
+fn chart_view_joins_a_migrated_seam_and_names_a_factorless_cut() {
+    let (reference, _) = adjusted_reference("chart-seam-reference");
+    let joined = imported_chart("chart-seam-joined", None);
+    assert_eq!(joined["price_basis"]["code"], "BACK_ADJUSTED");
+    assert_eq!(joined["price_basis"]["migrated_volume_unverified"], true);
+    assert_eq!(joined["cuts"], json!([]));
+    assert_eq!(joined["rows"], reference["rows"], "seam and ex-date joined");
+
+    const MISSING_AT: usize = 110;
+    let cut = imported_chart("chart-seam-factorless", Some(MISSING_AT));
+    let day = cut["rows"][MISSING_AT][0].clone();
+    assert_eq!(cut["price_basis"]["code"], "BACK_ADJUSTED");
+    let cuts = cut["cuts"].as_array().unwrap();
+    assert_eq!(cuts.len(), 1, "{cuts:?}");
+    assert_eq!(cuts[0]["trade_date"], day);
+    assert_eq!(cuts[0]["reason"], "ACTION_WITHOUT_FACTOR");
+    assert_eq!(cuts[0]["action_kind"], "REVERSE_SPLIT");
+    assert_eq!(cuts[0]["ex_date"], day);
+    assert!(cuts[0]["status"].is_string() && cuts[0]["text"].is_string());
+    assert_eq!(cut["price_basis"]["overlay_from"], day);
+    assert_eq!(
+        cut["rows"], reference["rows"],
+        "no factor: nothing moves across the cut"
+    );
+    let overlays = &cut["overlays"];
+    let before = &overlays["input_basis"]["before_price_basis_cut"];
+    assert_eq!(before["count"], MISSING_AT);
+    assert_eq!(before["first_on_basis_label"], day);
+    let ma5 = overlays["ma"][0]["values"].as_array().unwrap();
+    assert!(ma5[..MISSING_AT + 4].iter().all(Value::is_null), "{ma5:?}");
+    assert!(ma5[MISSING_AT + 4].is_number());
+    assert_eq!(overlays["change_pct"][MISSING_AT - 1], Value::Null);
+    assert_eq!(
+        overlays["volume_profile"]["blank_reason"]
+            .as_str()
+            .map(|s| s.contains("최소")),
+        Some(true),
+        "20 bars on the basis — under the profile's minimum"
+    );
+    assert_eq!(overlays["edge_stats"]["self"]["segments"], 2);
+    assert_eq!(overlays["edge_stats"]["self"]["bars"], 130);
+}
+
+/// A lane no ledger row reaches is served exactly as before the chart became a consumer of the
+/// view: the golden `chart_unaffected_split_lane` was written by the chart of f8f42b8c (before
+/// the change) for the stored split series without a ledger — its rows and every overlay,
+/// `edge_stats` included (the receipt `input_basis` aside: it only gained a field). A ledger
+/// whose rows reach another instrument changes nothing.
+#[test]
+fn chart_of_a_lane_no_ledger_row_reaches_is_unchanged() {
+    let pick = |answer: &Value| {
+        let mut overlays = answer["overlays"].clone();
+        overlays.as_object_mut().unwrap().remove("input_basis");
+        json!({"rows": answer["rows"], "overlays": overlays})
+    };
+    let (without, without_w1) = split_chart("chart-unaffected-none", None);
+    let (elsewhere, elsewhere_w1) = split_chart("chart-unaffected-elsewhere", Some(true));
+    let shape = json!({"D1": pick(&without), "W1_rows": without_w1["rows"]});
+    golden("chart_unaffected_split_lane", &shape);
+    assert_eq!(
+        json!({"D1": pick(&elsewhere), "W1_rows": elsewhere_w1["rows"]}),
+        shape
+    );
+    assert_eq!(elsewhere["price_basis"]["code"], "RAW_NO_ACTION");
+}
+
+/// The repository's own lake (skipped without one; reads every month of both markets, so it
+/// is `--ignored`): the 2026-10-10 research cases are continuous on the served view ±5 sessions
+/// around each seam and ex-date (KR within the ±30 % limit, US inside the MEA-16 0.56–1.79
+/// band), none of those dates is a cut, and the answer is `BACK_ADJUSTED`.
+#[test]
+#[ignore = "reads the repository lake (every month of both markets)"]
+fn real_lake_split_cases_are_continuous_on_the_view() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let lake = chart::lake_root(&root);
+    if !lake.join("corporate_actions").is_dir() || !lake.join("bars").is_dir() {
+        eprintln!("no repository lake with a ledger — skipped");
+        return;
+    }
+    let reads = analysis::InstrumentReads::new(&root);
+    reads.index().warm(&lake, "KR");
+    reads.index().warm(&lake, "US");
+    let cases: [(&str, &str, &[&str]); 7] = [
+        (
+            "KR",
+            "086520",
+            &["2023-09-07", "2024-01-02", "2024-01-03", "2024-04-25"],
+        ),
+        ("KR", "010120", &["2026-04-13"]),
+        ("KR", "000180", &["2026-04-27"]),
+        ("KR", "001000", &["2026-09-11"]),
+        ("US", "NFLX", &["2024-08-29", "2025-11-17"]),
+        ("US", "LCID", &["2025-09-02"]),
+        ("US", "LRCX", &["2024-10-03"]),
+    ];
+    for (market, symbol, dates) in cases {
+        let inst = analysis::instrument(Some(market), Some(symbol)).unwrap();
+        let (data, _) = chart::read_tf(&reads, &inst, chart::Tf::D1, 1_000, false).unwrap();
+        assert_eq!(data["completeness"], "COMPLETE", "{symbol}");
+        assert_eq!(
+            data["price_basis"]["code"], "BACK_ADJUSTED",
+            "{symbol}: {}",
+            data["price_basis"]
+        );
+        let rows = data["rows"].as_array().unwrap();
+        let close = |i: usize| rows[i][4].as_str().unwrap().parse::<f64>().unwrap();
+        let cut_dates: Vec<&str> = data["cuts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|c| c["trade_date"].as_str())
+            .collect();
+        for date in dates {
+            let at = rows
+                .iter()
+                .position(|row| row[0].as_str().is_some_and(|d| d >= *date))
+                .unwrap_or_else(|| panic!("{symbol} {date} outside the window"));
+            assert!(!cut_dates.contains(date), "{symbol} {date} is a cut");
+            let (from, to) = (at.saturating_sub(5).max(1), (at + 6).min(rows.len()));
+            for (i, row) in rows.iter().enumerate().take(to).skip(from) {
+                let ratio = close(i) / close(i - 1);
+                let inside = if market == "KR" {
+                    (ratio - 1.0).abs() <= 0.305
+                } else {
+                    ratio > 0.56 && ratio < 1.79
+                };
+                let day = &row[0];
+                eprintln!("{symbol} {day} close {} ×{ratio:.4}", row[4]);
+                assert!(inside, "{symbol} {day}: ×{ratio}");
+            }
+        }
+        eprintln!(
+            "{symbol}: {} applied, {} cuts {:?}",
+            data["applied_actions"].as_array().unwrap().len(),
+            cut_dates.len(),
+            cut_dates
+        );
+    }
+}
+
+/// One chart request's latency on the repository's lake, the month index warm (skipped without
+/// a lake; `--ignored`): the first request of an instrument (the ledger and the months'
+/// lineage read once per generation, then cached process-wide) and the median of the next
+/// five — printed, nothing asserted beyond a served answer.
+#[test]
+#[ignore = "measures on the repository lake (every month of both markets)"]
+fn real_lake_chart_request_latency() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let lake = chart::lake_root(&root);
+    if !lake.join("bars").is_dir() {
+        eprintln!("no repository lake — skipped");
+        return;
+    }
+    let reads = analysis::InstrumentReads::new(&root);
+    let warm = std::time::Instant::now();
+    reads.index().warm(&lake, "KR");
+    reads.index().warm(&lake, "US");
+    eprintln!("index warm {:?}", warm.elapsed());
+    for (market, symbol) in [
+        ("US", "NFLX"),
+        ("KR", "086520"),
+        ("KR", "005930"),
+        ("US", "AAPL"),
+    ] {
+        let inst = analysis::instrument(Some(market), Some(symbol)).unwrap();
+        for tf in [chart::Tf::D1, chart::Tf::W1] {
+            let mut took = Vec::new();
+            for _ in 0..6 {
+                let start = std::time::Instant::now();
+                let (data, _) =
+                    chart::read_tf(&reads, &inst, tf, chart::DEFAULT_BARS, false).unwrap();
+                took.push(start.elapsed());
+                assert!(data["rows"].is_array(), "{symbol}");
+            }
+            let first = took[0];
+            let mut rest = took[1..].to_vec();
+            rest.sort();
+            eprintln!(
+                "LATENCY {market} {symbol} {}: first {:?}, median of 5 {:?}",
+                tf.code(),
+                first,
+                rest[2]
+            );
+        }
+    }
 }
 
 /// The runner's own support zone (`runtime.sqlite` generation 17) reaches the
