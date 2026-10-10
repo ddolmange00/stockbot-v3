@@ -27,7 +27,7 @@
 //! (`D1`, `W1`, `MN1`, the drawer's mini chart) is therefore the lane's
 //! **DAT-13 view** (`stock_analysis::price_basis::view`, policy
 //! `BACK_ADJUSTED`, no extra decimals) as of the request on the `DELIVERY`
-//! clock — built once per request ([`chart_basis`]) from the market's
+//! clock — built once per request (`chart_basis`) from the market's
 //! corporate-action ledger and the months' migration lineage
 //! (`price_basis::BasisCache`, read once per committed generation), each bar's
 //! receipt day and the sessions the months hold — the view the analysis
