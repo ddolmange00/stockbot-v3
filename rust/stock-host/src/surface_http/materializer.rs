@@ -858,9 +858,15 @@ impl Materializer {
                 .unwrap_or_default(),
             volatile: &[],
         };
+        // The system page's files are read first: the briefing's data-state line carries
+        // the break verification counts the data model reads (one reader, one parse).
+        self.system.poll(now_us);
+        let break_counts = system_ext::break_verification_brief(&self.system);
         let (mut built, onsets, ai) = {
             let ctx = Context::with_memory(&self.importer, &OsProcessQuery, now_us, &self.onsets);
-            let view = View::new(&ctx, &self.names).with_semantic(&semantic);
+            let view = View::new(&ctx, &self.names)
+                .with_semantic(&semantic)
+                .with_break_verification(&break_counts);
             let mut built: Vec<(Model, ModelOutput)> = vec![
                 (Model::Safety, models::safety(&ctx)),
                 (Model::IndexStrip, models::index_strip(&ctx)),
@@ -991,7 +997,6 @@ impl Materializer {
             Model::Account,
             account_toss::account(&self.toss, &self.names, now_us),
         ));
-        self.system.poll(now_us);
         built.push((
             Model::DataHealth,
             system_ext::data_health(&self.system, &self.importer, &runtime_read),

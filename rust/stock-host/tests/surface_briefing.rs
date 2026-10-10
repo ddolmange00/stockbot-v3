@@ -29,6 +29,7 @@ use stock_host::surface_http::hub::Hub;
 use stock_host::surface_http::materializer::{Materializer, ProcessFacts, now_us};
 use stock_host::surface_http::models::{self, Context, ModelOutput};
 use stock_host::surface_http::session_briefs::{self, SessionBriefs};
+use stock_host::surface_http::system_ext::{self, SystemReader};
 
 fn python() -> Value {
     let text = std::fs::read_to_string(fixtures().join("python_expected.json")).unwrap();
@@ -1587,4 +1588,46 @@ fn board_flows_name_the_unit_of_their_cumulative_flows() {
             assert_eq!(board["unit_verified_reason"], why);
         }
     }
+}
+
+/// The briefing's data-state line carries the US break verification counts the system
+/// page reads (`system_ext::break_verification_brief`, one reader): the runner-universe
+/// queue, every lane and the job's as-of. A view without them says so, never zero.
+#[test]
+fn the_briefing_header_carries_the_break_verification_counts() {
+    let repo = LegacyRepo::full("break-counts");
+    let dir = repo.root().join(system_ext::BREAK_VERIFICATION_REL);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("US.pending.count.json"),
+        serde_json::to_vec(&json!({
+            "market": "US", "as_of": "2026-10-10", "pending": 1, "pending_all_sessions": 1090,
+            "allow_file": "C:/stock/data/state/us_universe/US_LIQUIDITY_FLOOR@2026-10-06.json",
+            "flagged_by_reason": {"PENDING_VERIFICATION": 1090}, "verdict_rows": 93,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let importer = imported_at(&repo, now_a());
+    let ctx = Context::new(&importer, &FixedProcess::gone(), now_a());
+    let s = &importer.sources;
+    let names = NameIndex::build(&s.kr_master.outcome, &s.us_master.outcome);
+    let mut reader = SystemReader::new(repo.root());
+    reader.poll(now_a());
+    let counts = system_ext::break_verification_brief(&reader);
+    let joined = briefing::briefing(&View::new(&ctx, &names).with_break_verification(&counts));
+    let us = &joined.data["header"]["break_verification"]["markets"]["US"];
+    assert_eq!(us["queue_pending"], 1);
+    assert_eq!(us["queue_universe"], "US_LIQUIDITY_FLOOR@2026-10-06.json");
+    assert_eq!(us["all_pending"], 1090);
+    assert_eq!(us["as_of"], "2026-10-10");
+    assert!(
+        us.get("flagged_by_reason").is_none(),
+        "the system page keeps the detail"
+    );
+
+    let plain = briefing::briefing(&View::new(&ctx, &names));
+    let header = &plain.data["header"]["break_verification"];
+    assert_eq!(header["markets"], json!({}));
+    assert!(header["blank_reason"].is_string());
 }

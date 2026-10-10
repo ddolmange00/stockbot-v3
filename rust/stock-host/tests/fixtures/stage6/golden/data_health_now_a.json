@@ -49,6 +49,40 @@
       ],
       "supervisors_blank_reason": null
     },
+    "break_verification": {
+      "blank_reason": null,
+      "dir": "data/state/break_verification",
+      "markets": {
+        "KR": {
+          "blank_reason": "KR.pending.count.json: pending 없음",
+          "file": "KR.pending.count.json",
+          "market": "KR"
+        },
+        "US": {
+          "all_pending": 1090,
+          "as_of": "2026-10-10",
+          "blank_reason": null,
+          "file": "US.pending.count.json",
+          "flagged_by_reason": {
+            "ACTION_NOT_IN_LEDGER": 3,
+            "PENDING_VERIFICATION": 1090
+          },
+          "lanes": 6259,
+          "market": "US",
+          "price_policy_rule": "price-policy.2026-10-10.6",
+          "queue_pending": 1,
+          "queue_since": null,
+          "queue_universe": "US_LIQUIDITY_FLOOR@2026-10-06.json",
+          "rule": "adjust-breaks.2026-10-10.2",
+          "verdict_rows": 93,
+          "verdicts_applied": {
+            "DATA_ERROR": 1,
+            "OTHER_ACTION": 3,
+            "REAL_MOVE": 59
+          }
+        }
+      }
+    },
     "collector": {
       "blank_reason": null,
       "rows": [
@@ -459,6 +493,12 @@
       "blank_reason": null,
       "name": "symbol_master_us_daily",
       "path": "data/state/symbol_master/us_daily",
+      "status": "OK"
+    },
+    {
+      "blank_reason": "읽지 못한 파일 1개 — KR.pending.count.json: pending 없음",
+      "name": "break_verification",
+      "path": "data/state/break_verification",
       "status": "OK"
     },
     {

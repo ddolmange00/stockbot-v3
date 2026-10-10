@@ -40,6 +40,14 @@
 //!   (`stock-migrate symbols us-daily`, `symbols_us_daily_report.v2`, DAT-30 ④): the
 //!   newest day's result, gates and change list as the job wrote them, and the last
 //!   seven days' results. Nothing is judged here — the job's gates are the verdict.
+//! * **break verification** — `data/state/break_verification/<M>.pending.count.json`
+//!   (`stock-analysis pending-breaks`, the daily 22:30 task; owner 2026-10-10: a US
+//!   one-day move the ledger does not explain is flagged pending and checked per symbol,
+//!   never cut by rule): how many breaks wait for a fact-check — in the runner universe
+//!   the job was given (`--allow-file`) and across every lane —, the flags by reason and
+//!   the verdicts applied, as the job counted them, with its as-of and rules. The queue
+//!   rows stay in the job's parquet; whether the count is current is the job's as-of
+//!   against the calendar, which this module does not hold.
 
 use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom};
@@ -77,6 +85,9 @@ pub const COMPLETENESS_US_REL: &str = "data/us/learning/data_completeness";
 pub const SYMBOL_MASTER_DAILY_REL: &str = "data/state/symbol_master/us_daily";
 /// Days of results the block lists besides the newest report.
 const SYMBOL_MASTER_DAILY_RECENT: usize = 7;
+/// The break verification queue's counts (`stock-analysis pending-breaks --out
+/// <dir>/<M>.pending.parquet` writes `<M>.pending.count.json` beside it).
+pub const BREAK_VERIFICATION_REL: &str = "data/state/break_verification";
 /// The Python fence's state root (`legacy_retirement.authority_root`).
 pub const AUTHORITY_ROOT_REL: &str = "data/state";
 /// Lines of a log tail.
@@ -596,6 +607,57 @@ fn parse_symbol_master_daily(bytes: &[u8]) -> Result<Value, String> {
     }))
 }
 
+// ── break verification ──────────────────────────────────────────────────────
+
+/// `US.pending.count.json` → `US`.
+fn break_count_market(name: &str) -> Option<&str> {
+    name.strip_suffix(".pending.count.json")
+        .filter(|market| matches!(*market, "KR" | "US"))
+}
+
+fn is_break_count(name: &str) -> bool {
+    break_count_market(name).is_some()
+}
+
+/// A `pending-breaks` count, as the job wrote it, under names that say what each number
+/// counts: `pending` is the queue the job wrote (the `--allow-file` universe, from
+/// `--since`), `pending_all_sessions` every pending break of every lane. A file without
+/// its market, as-of or either count is unreadable, never read as zero.
+fn parse_break_count(bytes: &[u8]) -> Result<Value, String> {
+    let body: Value = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+    let text = |key: &str| {
+        body.get(key)
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| format!("{key} 없음"))
+    };
+    let count = |key: &str| {
+        body.get(key)
+            .and_then(Value::as_u64)
+            .ok_or_else(|| format!("{key} 없음"))
+    };
+    // The file name only (the job writes the full path; either separator).
+    let universe_file = body
+        .get("allow_file")
+        .and_then(Value::as_str)
+        .and_then(|path| path.rsplit(['/', '\\']).next());
+    let pick = |key: &str| body.get(key).cloned().unwrap_or(Value::Null);
+    Ok(json!({
+        "market": text("market")?,
+        "as_of": text("as_of")?,
+        "rule": pick("rule"),
+        "price_policy_rule": pick("price_policy_rule"),
+        "queue_pending": count("pending")?,
+        "queue_universe": universe_file,
+        "queue_since": pick("since"),
+        "all_pending": count("pending_all_sessions")?,
+        "lanes": pick("series"),
+        "flagged_by_reason": pick("flagged_by_reason"),
+        "verdict_rows": pick("verdict_rows"),
+        "verdicts_applied": pick("verdicts_applied"),
+    }))
+}
+
 /// `2026-10-07.json`.
 fn is_symbol_master_daily(name: &str) -> bool {
     name.strip_suffix(".json")
@@ -623,6 +685,7 @@ pub struct SystemReader {
     completeness: CachedDir<Value>,
     completeness_us: CachedDir<Value>,
     symbol_master_daily: CachedDir<Value>,
+    break_verification: CachedDir<Value>,
     marker: CachedFile<String>,
     manifest: CachedFile<Value>,
     runner_log: TailFile,
@@ -642,6 +705,7 @@ impl SystemReader {
             completeness: CachedDir::new(root, COMPLETENESS_REL),
             completeness_us: CachedDir::new(root, COMPLETENESS_US_REL),
             symbol_master_daily: CachedDir::new(root, SYMBOL_MASTER_DAILY_REL),
+            break_verification: CachedDir::new(root, BREAK_VERIFICATION_REL),
             marker: CachedFile::new(root, &format!("{AUTHORITY_ROOT_REL}/{RUST_MARKER}")),
             manifest: CachedFile::new(root, &format!("{AUTHORITY_ROOT_REL}/{LEGACY_MANIFEST}")),
             runner_log: TailFile::new("trade_runner", root, "logs/trade_runner.log"),
@@ -664,6 +728,8 @@ impl SystemReader {
             .poll(is_completeness, parse_completeness);
         self.symbol_master_daily
             .poll(is_symbol_master_daily, parse_symbol_master_daily);
+        self.break_verification
+            .poll(is_break_count, parse_break_count);
         self.marker.poll(parse_text);
         self.manifest.poll(parse_value);
         self.runner_log.poll();
@@ -1215,6 +1281,64 @@ fn symbol_master_daily_block(reader: &SystemReader) -> Value {
     })
 }
 
+/// Each market's latest verification-queue count (module doc, "break verification") —
+/// `ui.data_health.v1` `break_verification`.
+pub fn break_verification(reader: &SystemReader) -> Value {
+    let mut markets = Map::new();
+    for (name, file) in &reader.break_verification.files {
+        let Some(market) = break_count_market(name) else {
+            continue;
+        };
+        let value = match &file.outcome {
+            Outcome::Loaded(count) => {
+                let mut value = count.clone();
+                value["file"] = json!(name);
+                value["blank_reason"] = Value::Null;
+                value
+            }
+            Outcome::Unreadable(reason) => {
+                json!({"file": name, "market": market, "blank_reason": reason})
+            }
+            _ => json!({"file": name, "market": market, "blank_reason": "읽지 못함"}),
+        };
+        markets.insert(market.to_string(), value);
+    }
+    json!({
+        "dir": BREAK_VERIFICATION_REL,
+        "blank_reason": if markets.is_empty() {
+            Some("검증 대기 집계가 아직 없음 — 매일 22:30 미장 검증 대기 작업이 쓴다")
+        } else {
+            None
+        },
+        "markets": markets,
+    })
+}
+
+/// The same counts, per market, as the briefing's data-state line carries them
+/// (`ui.briefing.v1` `header.break_verification`): the queue (`queue_pending` in
+/// `queue_universe`), every lane (`all_pending`) and the job's `as_of` — the flags and
+/// verdicts stay on the system page.
+pub fn break_verification_brief(reader: &SystemReader) -> Value {
+    let full = break_verification(reader);
+    let mut markets = Map::new();
+    if let Some(all) = full["markets"].as_object() {
+        for (market, count) in all {
+            let pick = |key: &str| count.get(key).cloned().unwrap_or(Value::Null);
+            markets.insert(
+                market.clone(),
+                json!({
+                    "as_of": pick("as_of"),
+                    "queue_pending": pick("queue_pending"),
+                    "queue_universe": pick("queue_universe"),
+                    "all_pending": pick("all_pending"),
+                    "blank_reason": pick("blank_reason"),
+                }),
+            );
+        }
+    }
+    json!({"markets": markets, "blank_reason": full["blank_reason"]})
+}
+
 /// `ui.data_health.v1`.
 pub fn data_health(reader: &SystemReader, importer: &Importer, read: &RuntimeRead) -> ModelOutput {
     let mut files = vec![
@@ -1249,6 +1373,9 @@ pub fn data_health(reader: &SystemReader, importer: &Importer, read: &RuntimeRea
             "미장 종목 마스터 일일 보고서 폴더 없음",
         ),
         reader
+            .break_verification
+            .source_file("break_verification", "검증 대기 집계 폴더 없음"),
+        reader
             .marker
             .source_file("rust_authority_marker", "Rust 권한 표지 없음 — 전환 전"),
         reader
@@ -1278,6 +1405,7 @@ pub fn data_health(reader: &SystemReader, importer: &Importer, read: &RuntimeRea
         "sections": sections_block(importer),
         "completeness": completeness_block(reader),
         "symbol_master_daily": symbol_master_daily_block(reader),
+        "break_verification": break_verification(reader),
         "gaps": gaps,
     });
     ModelOutput {

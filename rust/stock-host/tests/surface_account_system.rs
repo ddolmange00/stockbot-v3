@@ -1003,6 +1003,24 @@ fn system_repo() -> (Temp, Temp) {
         &json!({"schema_version": "symbols_us_daily_report.v2", "date": "2026-09-23", "result": "GATE_HOLD",
                 "counts": {"events": 0}, "gates": [], "items": [], "still_listed": []}),
     );
+    // `stock-analysis pending-breaks` (the 2026-10-11 repository file's shape); a KR
+    // count without its numbers is unreadable, never zero.
+    repo.json(
+        "data/state/break_verification/US.pending.count.json",
+        &json!({
+            "allow_file": "C:\\stock\\data\\state\\us_universe\\US_LIQUIDITY_FLOOR@2026-10-06.json",
+            "as_of": "2026-10-10", "market": "US", "pending": 1, "pending_all_sessions": 1090,
+            "flagged_by_reason": {"ACTION_NOT_IN_LEDGER": 3, "PENDING_VERIFICATION": 1090},
+            "price_policy_rule": "price-policy.2026-10-10.6",
+            "queue": "C:\\stock\\data\\state\\break_verification\\US.pending.parquet",
+            "rule": "adjust-breaks.2026-10-10.2", "series": 6259, "since": null, "verdict_rows": 93,
+            "verdicts_applied": {"DATA_ERROR": 1, "OTHER_ACTION": 3, "REAL_MOVE": 59},
+        }),
+    );
+    repo.json(
+        "data/state/break_verification/KR.pending.count.json",
+        &json!({"market": "KR", "as_of": "2026-10-10"}),
+    );
     repo.json(
         "data/state/active_runtime.json",
         &json!({
@@ -1143,6 +1161,25 @@ fn golden_data_health_and_log_tail() {
         "names become their count"
     );
     assert_eq!(daily["recent"][1]["result"], "GATE_HOLD", "newest first");
+    let breaks = &d["break_verification"]["markets"];
+    assert_eq!(
+        breaks["US"]["queue_pending"], 1,
+        "the runner-universe queue"
+    );
+    assert_eq!(
+        breaks["US"]["queue_universe"], "US_LIQUIDITY_FLOOR@2026-10-06.json",
+        "which universe the queue is"
+    );
+    assert_eq!(breaks["US"]["all_pending"], 1090, "every lane");
+    assert_eq!(breaks["US"]["as_of"], "2026-10-10");
+    assert_eq!(breaks["US"]["flagged_by_reason"]["ACTION_NOT_IN_LEDGER"], 3);
+    assert_eq!(breaks["US"]["verdicts_applied"]["REAL_MOVE"], 59);
+    assert_eq!(
+        breaks["KR"]["queue_pending"],
+        Value::Null,
+        "never read as zero"
+    );
+    assert!(breaks["KR"]["blank_reason"].is_string());
     assert_eq!(d["collector"]["rows"][0]["collector_state"], "IDLE");
     assert_eq!(d["authority"]["fence"], "PYTHON_LEGACY");
     assert_eq!(

@@ -214,6 +214,9 @@ pub struct View<'a> {
     today_kst: Option<String>,
     /// The semantic overlays (plan/UI.md §24), when the caller joins them.
     semantic: Option<&'a SemanticOverlay>,
+    /// The break verification counts (`system_ext::break_verification_brief`), when the
+    /// caller joins them.
+    break_verification: Option<&'a Value>,
 }
 
 impl<'a> View<'a> {
@@ -225,7 +228,15 @@ impl<'a> View<'a> {
             names,
             today_kst: kst_date(ctx.now_us),
             semantic: None,
+            break_verification: None,
         }
+    }
+
+    /// The same view carrying the US break verification counts in the header's
+    /// data-state line (`system_ext::break_verification_brief`; owner 2026-10-10).
+    pub fn with_break_verification(mut self, counts: &'a Value) -> View<'a> {
+        self.break_verification = Some(counts);
+        self
     }
 
     /// The same view joining the semantic overlays (plan/UI.md §24) onto the
@@ -768,6 +779,10 @@ pub fn briefing(view: &View<'_>) -> ModelOutput {
         "anchor_dates": field(session, "anchor_dates"),
         "stale_sources": field(session, "stale_sources"),
         "export_as_of": ctx.freshness.generated_at_us.and_then(rfc3339_micros),
+        "break_verification": view.break_verification.cloned().unwrap_or_else(|| json!({
+            "markets": {},
+            "blank_reason": "이 보기에는 검증 대기 집계가 연결되지 않음",
+        })),
         "blank_reason": header_reasons.value(),
     });
 
