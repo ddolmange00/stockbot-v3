@@ -366,7 +366,7 @@
       </details>
     {/if}
     <RowDefects defects={d.defects} />
-    <p class="foot">원천 RUNTIME · 요청 때 읽음(계좌 스냅샷이 바뀌면 다시 읽음) · {env ? kstStamp(env.generated_at, now.minute) : '—'}</p>
+    <p class="foot">원천 러너 기록 · 요청 때 읽음(계좌 스냅샷이 바뀌면 다시 읽음) · {env ? kstStamp(env.generated_at, now.minute) : '—'}</p>
   {/if}
 </div>
 

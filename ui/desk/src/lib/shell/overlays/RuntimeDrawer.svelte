@@ -138,7 +138,7 @@
 </script>
 
 <Drawer {entry} {title} width={560}>
-  {#snippet subtitle()}원천 RUNTIME · 요청 때 읽음 · 러너 상태 DB 읽기 전용{/snippet}
+  {#snippet subtitle()}원천 러너 기록 · 요청 때 읽음 · 러너 상태 DB 읽기 전용{/snippet}
 
   {#if error}
     <p class="err" role="status">{describeError(error)} <button type="button" class="retry" onclick={() => load(0)}>다시 시도</button></p>
@@ -259,7 +259,7 @@
         <li><span class="tnum">#{e.causal_seq}</span> · <span class="mono dim">{e.fill_id}</span> · 가격 {decimalText(e.price)}</li>
       {/each}
     </ul>
-    <p class="dim">수동 청산은 live 전까지 표시하지 않는다(§6 P-03).</p>
+    <p class="dim">수동 청산 단추는 실거래 전까지 두지 않는다.</p>
   {/if}
 
   {#if content.type === 'runtimeLane' && lane}

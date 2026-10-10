@@ -4,6 +4,7 @@
    * ui.safety.v1 의 alerts · owner_requests · surface_snapshot · 값 미상 원문, ui.health.v1 표면 서버 상태,
    * 변경 스트림 끊김, 조회 실패 관측만 적는다. 조치 요청 상세 모달(P-12)은 단계 6에서 연결한다.
    */
+  import Term from '../../widgets/Term.svelte';
   import { onMount } from 'svelte';
   import { retryTopic } from '../../data/client.svelte';
   import { ago, kstStamp } from '../../format';
@@ -35,7 +36,7 @@
       안전 조회 모델 확인 중
     {:else}
       {view.items.length}건 · 미확인 {caution.unacked.length}건
-      {#if view.env}· ui.safety.v1 생성 {kstStamp(view.env.generated_at, now.ms)}{/if}
+      {#if view.env}· 안전 상태 생성 {kstStamp(view.env.generated_at, now.ms)}{/if}
     {/if}
   {/snippet}
 
@@ -56,7 +57,7 @@
 
   {#if server.length}
     <section>
-      <h3>표면 서버 <span class="n">ui.health.v1</span></h3>
+      <h3>표면 서버</h3>
       <ul>
         {#each server as c, i (`${c.key}:${i}`)}{@render itemRow(c)}{/each}
       </ul>
@@ -65,7 +66,7 @@
 
   {#if unknown.length}
     <section>
-      <h3>값 미상 <span class="n">ui.safety.v1 null</span></h3>
+      <h3>값 미상</h3>
       <ul>
         {#each unknown as c, i (`${c.key}:${i}`)}{@render itemRow(c)}{/each}
       </ul>
@@ -92,14 +93,14 @@
           {#each data.alerts as a, i (`${a.code}:${i}`)}
             <li class="row">
               <span class="t">
-                <span class="mono code">{a.code}</span>{#if a.severity}<span class="sev mono">{a.severity}</span>{/if}
+                <span class="code"><Term domain="alert" code={a.code} /></span>{#if a.severity}<span class="sev"><Term domain="alertSeverity" code={a.severity} /></span>{/if}
                 {#if a.onset}
                   <span class="at tnum">발생 {kstStamp(a.onset, now.ms)} ({ago(a.onset, now.ms)}){a.onset_basis === 'FIRST_SEEN' ? ' · 처음 본 시각' : ''}</span>
                 {:else}
                   <span class="at tnum">{a.as_of ? `${kstStamp(a.as_of, now.ms)} (${ago(a.as_of, now.ms)})` : '기준 시각 없음'}</span>
                 {/if}
               </span>
-              <span class="d">{a.detail ?? '상세 없음(detail null)'}</span>
+              <span class="d">{a.detail ?? '상세 없음'}</span>
             </li>
           {/each}
         </ul>
@@ -112,7 +113,7 @@
       <h3>표면 스냅샷</h3>
       {#if data.surface_snapshot}
         <dl class="kv">
-          <div><dt>상태</dt><dd class="mono">{data.surface_snapshot.status ?? '—'}</dd></div>
+          <div><dt>상태</dt><dd><Term domain="status" code={data.surface_snapshot.status} /></dd></div>
           <div>
             <dt>as-of</dt>
             <dd class="tnum">

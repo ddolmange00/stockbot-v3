@@ -204,7 +204,7 @@
           </figure>
         {/if}
       {:else}
-        <ContractGap field="부모 대비 상대선(120세션)·사분면 체류 일수" reason={axes.rot ? (item ? (coordBlank(item, axes, 'x') ?? '회전 값 없음') : '고른 대상 없음') : '창 차이 보기 — 상대선·체류 일수는 상대 추세 회전 보기에서(§21.3)'} compact />
+        <ContractGap field="부모 대비 상대선(120세션)·사분면 체류 일수" reason={axes.rot ? (item ? (coordBlank(item, axes, 'x') ?? '회전 값 없음') : '고른 대상 없음') : '창 차이 보기 — 상대선·체류 일수는 상대 추세 회전 보기에서'} compact />
       {/if}
     </div>
 

@@ -314,7 +314,7 @@ describe('ui.event_radar.v1', () => {
       ['반도체 관세 언급(원문 실독).'],
       ['입장 판단 불가', '근거 관세 발언 — 통화정책 톤을 판정할 원문 근거가 없음'],
     ]);
-    expect(steps(byId('DART:20260923900001'))[1]?.lines).toContain('shares_change 1000');
+    expect(steps(byId('DART:20260923900001'))[1]?.lines).toContain('변동 주식 1,000');
   });
 
   it('인물 반응 = 확인 코드 · 반응 축 "label_ko · +5분 p5% · +30분 p30%"(§15 변화율) — 규칙 문장(confirmation_ko)은 서버가 싣지 않는다', () => {

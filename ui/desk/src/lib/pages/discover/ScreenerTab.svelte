@@ -151,7 +151,7 @@
                 {#if f.design_weight_covered !== null} · 설계 가중 충족 {share(f.design_weight_covered)}{/if}
               </p>
               {#if f.missing_design_axes && f.missing_design_axes.length}
-                <p class="line warn">빠진 축 {f.missing_design_axes.join(', ')}</p>
+                <p class="line warn">빠진 축 {#each f.missing_design_axes as ax, i (ax)}{i > 0 ? ' · ' : ''}<Term domain="factorFamily" code={ax} />{/each}</p>
               {/if}
               {#if f.realized_axis_exposure}
                 <p class="line dim">실현 노출 {#each entries(f.realized_axis_exposure) as [k, v], i (k)}{i > 0 ? ' · ' : ' '}<Term domain="factorFamily" code={k} /> {share(v)}{/each}</p>
@@ -177,7 +177,8 @@
                         <td>{r.sector ?? '—'}</td>
                         <td class="num tnum">{scoreText(r.composite_score)}</td>
                         <td class="num tnum">{scoreText(typeof fam.value === 'number' ? fam.value : null)}</td>
-                        <td class="num tnum">{scoreText(typeof fam.quality === 'number' ? fam.quality : null)}</td>
+                        <!-- 품질 팩터군 키 = 미장 quality · 국장 quality_proxy(생산자 이름이 시장마다 다름 — 국장 열이 늘 "—"이던 결함, 2026-10-11 감사). -->
+                        <td class="num tnum">{scoreText(typeof fam.quality === 'number' ? fam.quality : typeof fam.quality_proxy === 'number' ? fam.quality_proxy : null)}</td>
                         <td class="num tnum">{scoreText(typeof fam.momentum === 'number' ? fam.momentum : null)}</td>
                         <td class="dim">
                           {#each r.flags as fl, j (fl)}{j > 0 ? ' · ' : ''}<Term domain="coreFlag" code={fl} />{/each}

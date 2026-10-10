@@ -32,7 +32,7 @@
           {#each Object.entries(d.counts) as [k, n], i (k)}{i ? ' · ' : ''}{say('docKind', k)} {n}{/each}
           · 받은 편지함 대기 <span use:tip={d.inbox.blank_reason ?? `폴더 ${d.inbox.path}`}>{d.inbox.pending ?? '모름'}</span>
         </p>
-        <button type="button" class="upload" aria-disabled="true" use:tip={'업로드 쓰기 경로 없음 — §22 운영 명령은 제동·해제뿐. data/inbox/reports/ 에 PDF 를 넣으면 리포트 처리 생산자가 돌 때 처리(대기 수 = 받은 편지함 대기)'}>PDF 업로드</button>
+        <button type="button" class="upload" aria-disabled="true" use:tip={'업로드 쓰기 경로 없음 — 운영 명령은 제동·해제뿐. 받은 편지함 폴더(data/inbox/reports)에 PDF 를 넣으면 리포트 처리 생산자가 돌 때 처리(대기 수 = 받은 편지함 대기)'}>PDF 업로드</button>
       </div>
       <div class="filters" role="group" aria-label="종류">
         {#each Object.keys(d.counts) as k (k)}

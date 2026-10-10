@@ -455,8 +455,15 @@ export function priceText(value: string | null): string {
   const [whole, frac] = value.split('.');
   const n = Number(whole);
   if (!Number.isFinite(n) || whole === '') return value;
-  const head = `${whole.startsWith('-') ? '−' : ''}${Math.abs(n).toLocaleString('en-US')}`;
   const trimmed = frac?.replace(/0+$/, '') ?? '';
+  // 표시 자릿수(2026-10-11 대표님 승인 — 미장 229.3182 같은 넷째 자리): 1 이상은 소수 둘째 자리까지 반올림해 보이고,
+  // 1 미만은 넷째 자리까지. 값(서버 10진 문자열)은 바꾸지 않는다 — 화면 글자만.
+  const maxDigits = Math.abs(Number(value)) >= 1 ? 2 : 4;
+  if (trimmed.length > maxDigits) {
+    const shown = Math.abs(Number(value)).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: maxDigits });
+    return `${value.startsWith('-') ? '−' : ''}${shown}`;
+  }
+  const head = `${whole.startsWith('-') ? '−' : ''}${Math.abs(n).toLocaleString('en-US')}`;
   return trimmed ? `${head}.${trimmed.length < 2 ? trimmed.padEnd(2, '0') : trimmed}` : head;
 }
 

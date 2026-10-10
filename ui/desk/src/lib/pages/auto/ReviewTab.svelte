@@ -328,7 +328,7 @@
       </details>
     {/if}
     <RowDefects defects={[...a.defects, ...(d?.defects ?? [])]} />
-    <p class="foot">원천 RUNTIME · 요청 때 읽음(계좌 스냅샷이 바뀌면 다시 읽음) · {attr ? stamp(attr.generated_at) : '—'}</p>
+    <p class="foot">원천 러너 기록 · 요청 때 읽음(계좌 스냅샷이 바뀌면 다시 읽음) · {attr ? stamp(attr.generated_at) : '—'}</p>
   {/if}
 </div>
 

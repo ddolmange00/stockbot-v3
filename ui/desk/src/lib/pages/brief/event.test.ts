@@ -47,6 +47,15 @@ describe('핵심 변화 칸', () => {
     expect(changeLines({ report_type: '대량보유', ratio_after: 5.02, delta_ratio_pp: null })).toEqual(['report_type 대량보유', 'ratio_after 5.02']);
   });
 
+  it('러너 지분 사실 키는 화면 말 · 거래 코드는 이름(원 코드) · 숫자 문자열은 천 단위만 묶음', () => {
+    expect(changeLines({ shares_after: '173172', shares_change: '-1168', transaction_codes: 'S/Z', transaction_price: '20.5', relation: null })).toEqual([
+      '거래 후 보유 주식 173,172',
+      '변동 주식 −1,168',
+      '거래 유형 장내·사적 매도(S) · Z',
+      '거래 가격 20.5',
+    ]);
+  });
+
   it('인물 요지(key_points) = "topic — point"', () => {
     expect(keyPointLines([{ topic: '물가', point: '원문 요지 1' }, { topic: '고용', point: '원문 요지 2' }])).toEqual(['물가 — 원문 요지 1', '고용 — 원문 요지 2']);
   });

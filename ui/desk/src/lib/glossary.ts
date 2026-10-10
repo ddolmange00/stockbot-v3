@@ -86,6 +86,9 @@ export type Domain =
   | 'factorFamily'
   | 'coreFlag'
   | 'coreBlank'
+  // 지분 공시 사실 키(rust legacy_import/ownership.rs facts) · SEC Form 4 거래 코드
+  | 'ownershipFact'
+  | 'secTxCode'
   | 'exclusion'
   | 'capabilityCode'
   | 'tag'
@@ -1285,21 +1288,77 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   factorFamily: {
     value: '가치',
     quality: '품질',
+    // 국장 1층 품질 팩터군의 생산자 이름(ROE · OP/P — 가격 yield 가 섞인 대리 지표, core_screen FAMILY_QUALITY).
+    quality_proxy: '품질(대리)',
+    // 설계에 있으나 아직 못 채운 축(가중 0.10) — 생산자 missing_design_axes.
+    'investment_asset_growth_0.10': '자산 증가율(투자) 축 10%',
     momentum: '모멘텀',
     price_yield: '가격 수익률',
     quality_non_price: '가격 무관 품질',
   },
+  // core 스크린 행 표지 — 값은 있지만 그대로 믿으면 안 되는 이유(stockbot/shared/contracts/core_screen.py FLAG_*).
   coreFlag: {
     thin_liquidity: '유동성 얇음',
+    annualization_tail: '연환산 꼬리(1분기 ×4 극단값)',
+    consolidated_scale_suspect: '연결 매출 규모 의심(지주·유통 구조)',
+    stale_fiscal_vintage: '재무 기준일 오래됨',
+    ttm_incomplete: '최근 4분기 못 채움',
+    bp_equity_newer_than_anchor: '자기자본 시점이 손익보다 늦음',
   },
+  // core 스크린 행 결측 사유(국장 = KIS 종목 마스터·run_core_screen, 미장 = SEC companyfacts). ':' 뒤는 기간(원문 그대로).
   coreBlank: {
+    kis_master_sector_unassigned: '업종 미배정(종목 마스터)',
+    momentum_history_missing_or_corporate_action: '모멘텀 이력 없음(상장 짧음·기업행동)',
+    recent_bars_missing_or_corporate_action: '최근 일봉 없음(거래정지·기업행동)',
+    momentum_window_unusable: '모멘텀 창 사용 불가',
+    liquidity_window_unusable: '유동성 창 사용 불가',
+    roe_missing: 'ROE 없음',
+    roe_out_of_range: 'ROE 범위 밖(자본잠식)',
+    earnings_yield_ttm_unavailable: '최근 4분기 이익수익률 없음',
+    operating_cash_flow_to_assets_unavailable: '총자산 대비 영업현금흐름 없음',
+    total_assets_unavailable: '총자산 없음',
+    ttm_revenue_unavailable: '최근 4분기 매출 없음',
+    ttm_net_income_unavailable: '최근 4분기 순이익 없음',
+    ttm_operating_cash_flow_unavailable: '최근 4분기 영업현금흐름 없음',
+    ttm_ytd_quarters_missing: '누적 분기 빠짐(4분기 합 불가)',
+    ttm_revenue_flow_basis_unverified: '매출 기간 기준 미확인',
+    ttm_gross_profit_flow_basis_unverified: '매출총이익 기간 기준 미확인',
+    ttm_net_income_flow_basis_unverified: '순이익 기간 기준 미확인',
+    ttm_operating_cash_flow_flow_basis_unverified: '영업현금흐름 기간 기준 미확인',
     ttm_gross_profit_unavailable: '최근 4분기 매출총이익 없음',
     book_value_inputs_unavailable: '장부가 입력 없음',
     book_to_price_unavailable: '주가순자산 비율 없음',
     gross_profit_to_assets_unavailable: '총자산 대비 매출총이익 없음',
   },
+  ownershipFact: {
+    relation: '관계',
+    shares_after: '거래 후 보유 주식',
+    shares_change: '변동 주식',
+    pct_after: '거래 후 지분율(%)',
+    pct_change_pp: '지분율 변동(%p)',
+    transaction_codes: '거래 유형',
+    transaction_price: '거래 가격',
+    reason: '사유',
+  },
+  // SEC Form 4 표 1 거래 코드(sec.gov Form 4 지침 General Instruction 8).
+  secTxCode: {
+    P: '장내·사적 매수',
+    S: '장내·사적 매도',
+    A: '보상 부여',
+    M: '파생 행사·전환',
+    X: '옵션 행사',
+    C: '파생 전환',
+    F: '세금·행사가 납부용 처분',
+    G: '증여',
+    D: '발행사에 처분',
+    J: '기타',
+  },
   exclusion: {
     family_missing: '팩터군 없음',
+    net_income_missing: '순이익 없음',
+    revenue_missing: '매출 없음',
+    operating_profit_missing: '영업이익 없음',
+    roe_missing: 'ROE 없음',
     insufficient_families: '팩터군 부족',
     sec_facts_missing: 'SEC 재무 없음',
     financials_filed_date_unknown: '재무 공시일 미상',
@@ -2688,6 +2747,8 @@ const FALLBACK: Partial<Record<Domain, readonly Domain[]>> = {
 /** `코드:꼬리` 의 꼬리를 옮길 사전 — 경보 꼬리는 구획 이름(`FALLBACK_IN_USE:kr_earnings` → "… · 국장 실적 일정"). */
 const TAIL: Partial<Record<Domain, Domain>> = {
   alert: 'exportSection',
+  // family_missing:value → "팩터군 없음 · 가치"
+  exclusion: 'factorFamily',
 };
 
 export function term(domain: Domain, code: string | null | undefined): Term | null {

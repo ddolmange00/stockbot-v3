@@ -34,7 +34,7 @@ export const GAP_LABEL: Readonly<Record<string, string>> = {
   event_window_cohort: '이벤트 창 코호트',
   setup_tables: '셋업·등급·상황·레짐×방향·LLM arm 표',
   llm_comparison: 'LLM 비교군(미장 LLM 증분가치)',
-  deterministic_baseline: '비교군 DETERMINISTIC_BASELINE',
+  deterministic_baseline: '비교군 — 결정론 기준선',
   adoption_hit_series: '채택 적중률 시계열',
   external_signal_scorecard: '외부 컨텍스트 신호 적중 점수판(브리핑에서 이동)',
   holding_narrative_coverage: '보유 서술 커버리지(품질)',

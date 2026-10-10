@@ -129,7 +129,7 @@
       {/if}
 
       {#if d.acc}
-        <h3 class="sub">모아가기 · 꿀종목 <span class="dim">— STRATEGY §3-2 · §7-2</span></h3>
+        <h3 class="sub">모아가기 · 꿀종목 <span class="dim">— 전략 명세의 편입 자격 규칙</span></h3>
         <dl class="read">
           {#if d.acc.gate}
             <div>

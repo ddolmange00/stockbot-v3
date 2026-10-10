@@ -123,7 +123,7 @@
       <button type="button" class="act" aria-disabled={compareBlocked !== null} aria-pressed={inBasket} use:tip={compareBlocked} onclick={toggleCompare}>
         {inBasket ? '비교에서 빼기' : '비교에 담기'}{discoverState.compare.length ? ` (${discoverState.compare.length}/${COMPARE_MAX})` : ''}
       </button>
-      <button type="button" class="act" aria-disabled="true" use:tip={'관심 추가 — Rust 쓰기 경로 없음(§22 운영 명령은 제동·해제뿐, 관심종목 쓰기는 legacy Python 에만)'}>관심 추가</button>
+      <button type="button" class="act" aria-disabled="true" use:tip={'관심 추가 — 아직 쓰기 경로 없음(운영 명령은 제동·해제뿐, 관심종목 원천이 새 서버에 없음)'}>관심 추가</button>
     </div>
   {/snippet}
 </Drawer>

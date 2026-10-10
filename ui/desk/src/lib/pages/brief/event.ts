@@ -7,7 +7,7 @@
  *   "label_ko · +5분 p5% · +30분 p30%"(§15 — 변화율 %, 값이 없는 사유가 있으면 "· 갭 사유") · 관측 불가 사유(reaction.blank_reason).
  *   규칙이 만든 한국어 문장(구 confirmation_ko)은 서버가 싣지 않는다(§15).
  */
-import { say } from '../../glossary';
+import { say, term } from '../../glossary';
 import type { EventInterpretation, EventReaction, KeyPoint, ReactionAxis } from '../../data/briefing';
 import type { JsonObject } from '../../data/guard';
 import { jsonText } from './view';
@@ -40,12 +40,32 @@ export function changeLines(value: unknown): string[] {
       .filter((line) => line !== '—');
   }
   if (typeof value === 'object') {
-    // 사실 객체(지분) — 값이 null 인 항목은 사실이 아니라 빈 칸이라 줄로 옮기지 않는다.
+    // 사실 객체(지분) — 값이 null 인 항목은 사실이 아니라 빈 칸이라 줄로 옮기지 않는다. 아는 키는 사전 이름(2026-10-11 감사 —
+    // shares_after 같은 원시 키 노출), 모르는 키는 원문 그대로. 숫자 문자열은 자릿수만 묶고 값은 바꾸지 않는다.
     return Object.entries(value as JsonObject)
       .filter(([, v]) => v !== null && v !== undefined)
-      .map(([k, v]) => `${k} ${jsonText(v, 80)}`);
+      .map(([k, v]) => `${term('ownershipFact', k)?.known ? say('ownershipFact', k) : k} ${factValue(k, v)}`);
   }
   return [jsonText(value, 200)];
+}
+
+const DECIMAL_RE = /^-?\d+(\.\d+)?$/;
+
+/** 지분 사실 값 한 칸 — 거래 코드는 사전 이름(원 코드 괄호), 숫자 문자열은 천 단위 묶음, 나머지는 원문. */
+function factValue(key: string, v: unknown): string {
+  if (key === 'transaction_codes' && typeof v === 'string') {
+    return v
+      .split('/')
+      .map((c) => (term('secTxCode', c)?.known ? `${say('secTxCode', c)}(${c})` : c))
+      .join(' · ');
+  }
+  if (typeof v === 'string' && DECIMAL_RE.test(v)) {
+    const [whole, frac] = v.split('.');
+    const sign = whole.startsWith('-') ? '−' : '';
+    const digits = whole.replace('-', '').replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    return `${sign}${digits}${frac !== undefined ? `.${frac}` : ''}`;
+  }
+  return jsonText(v, 80);
 }
 
 /** 의미 칸 → 원문 줄(문서·원문 요약 `text`). */

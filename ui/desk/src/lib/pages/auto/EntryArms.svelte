@@ -57,7 +57,7 @@
   <p class="summary">
     <span class="tnum">후보 {block.candidates} · 기록 {block.rows}행</span>
     {#if block.from_date} · <span class="tnum">{block.from_date} ~ {block.to_date ?? '—'}</span>{/if}
-    <span class="sub" use:tip={`${block.generator} · ${block.fill_rule} · ${block.pm_rule}`}>같은 손절·§7-1 관리·수수료·세금·슬리피지로 완료 일봉 위에서 따라간 관측(정밀도 일봉만) · 최근 {block.window_days}일 · 매매 판단에 쓰이지 않음</span>
+    <span class="sub" use:tip={`${block.generator} · ${block.fill_rule} · ${block.pm_rule}`}>같은 손절·보유 관리 규칙·수수료·세금·슬리피지로 완료 일봉 위에서 따라간 관측(정밀도 일봉만) · 최근 {block.window_days}일 · 매매 판단에 쓰이지 않음</span>
   </p>
   {#if block.blank_reason}<p class="blank">{block.blank_reason}</p>{/if}
 

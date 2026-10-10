@@ -500,8 +500,8 @@
               <p class="dim" use:tip={display.build.unplaced.map((u) => `${u.name}: ${coordBlank(u, axes, 'y') ?? coordBlank(u, axes, 'x') ?? '값 없음'}`).join('\n')}>{useRot ? '상대 추세 값이 없어' : '창 값이 없어'} 그림에 못 올림 {display.build.unplaced.length} — {display.build.unplaced.slice(0, 6).map((u) => u.name).join(', ')}{display.build.unplaced.length > 6 ? ' 외' : ''}</p>
             {/if}
             {#if !useRot}<ContractGap field="꼬리·지난 시점 재생·사분면 체류 일수" reason={flowState.basis === 'rotation' ? '상대 추세 회전을 받지 못함(위 사유)' : '창 차이 보기 — 꼬리·재생은 상대 추세 회전 보기에서'} compact />{/if}
-            {#if !windows.includes(5)}<ContractGap field="5세션 창" reason="서버 창이 20·60세션뿐(§21.3 E 이전 서버)" compact />{/if}
-            {#if view.level !== 'FIELD' && doc.share_coverage === null}<ContractGap field="{view.parent.name} 안 비중 %" reason="섹터·분야 단계 share_of_parent_bp 를 싣지 않는 이전 서버(§21.3 I) — 원 넓이는 서버 시총 합" compact />{/if}
+            {#if !windows.includes(5)}<ContractGap field="5세션 창" reason="서버 창이 20·60세션뿐(이전 판 서버)" compact />{/if}
+            {#if view.level !== 'FIELD' && doc.share_coverage === null}<ContractGap field="{view.parent.name} 안 비중 %" reason="섹터·분야 단계 부모 안 비중을 싣지 않는 이전 판 서버 — 원 넓이는 서버 시총 합" compact />{/if}
             <p class="legend">
               <span><i class="up"></i>{win}세션 부모보다 더 오름</span><span><i class="down"></i>덜 오름</span><span>원 넓이 = 시총{view.level === 'FIELD' ? '' : ' 합'}</span>
               {#if useRot && flowState.tail > 0}<span>꼬리 = 지난 {flowState.tail}세션의 자리(작은 점 = 5세션마다)</span>{/if}

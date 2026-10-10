@@ -111,7 +111,7 @@
     {/each}
     <div class="foot">
       <p>{rows.length}종목 · 칠한 점 = 자기 분야의 섹터({window}세션 그 섹터 대비) · 테두리 점 = 섹터 ETF 편입으로 걸친 섹터 · 위 숫자 = 그 섹터에 걸친 종목 수 · 행 누름 = 아래 상세</p>
-      <ContractGap field="사업부문 매출 기준 걸침" reason="종목당 분야는 하나 — 사업부문 매출 구성 원천·생산자 없음(§21.3 F)" compact />
+      <ContractGap field="사업부문 매출 기준 걸침" reason="종목당 분야는 하나 — 사업부문 매출 구성 원천·생산자 없음" compact />
     </div>
   {/if}
 </div>

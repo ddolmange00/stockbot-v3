@@ -99,6 +99,10 @@ describe('지표 판정(metric_evaluations.v1)', () => {
     expect(metricValueText(null, 'x')).toBe('—');
     expect(priceText('95.7800')).toBe('95.78');
     expect(priceText('14030')).toBe('14,030');
+    // 표시 자릿수 — 1 이상은 둘째 자리, 1 미만은 넷째 자리(2026-10-11 승인). 값은 그대로, 화면 글자만.
+    expect(priceText('229.3182')).toBe('229.32');
+    expect(priceText('-163.8953')).toBe('−163.90');
+    expect(priceText('0.123456')).toBe('0.1235');
   });
 });
 

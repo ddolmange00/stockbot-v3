@@ -41,7 +41,7 @@ export function sourceLine(src: RuntimeSource): { tone: Tone; text: string; tip:
   const status = say('runtimeSource', src.status, src.status);
   const tone: Tone = src.status === 'READY' ? 'ok' : src.status === 'NOT_READY' ? 'warn' : 'muted';
   const text = src.blank_reason ? `${status} — ${src.blank_reason}` : status;
-  return { tone, text, tip: [`원천 RUNTIME`, gens || '배포 없음', src.as_of_blank_reason].filter(Boolean).join(' · ') };
+  return { tone, text, tip: [`원천 러너 기록`, gens || '배포 없음', src.as_of_blank_reason].filter(Boolean).join(' · ') };
 }
 
 /**
