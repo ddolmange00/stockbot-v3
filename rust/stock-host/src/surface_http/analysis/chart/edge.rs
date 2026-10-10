@@ -97,6 +97,82 @@ impl EdgeBasis {
             other => other.clone(),
         }
     }
+
+    /// The basis of the bars from `start` on (`chart.rs` `completed_overlays_on`: the
+    /// single-set window of a daily chart): the view's bars, cuts, flags and verdicts from
+    /// there — the same prices, anchored on the same last bar — and the factors that moved
+    /// one of them (ex-date after the window's first session). `0` = the basis itself.
+    pub(crate) fn window_from(&self, start: usize) -> EdgeBasis {
+        match self {
+            EdgeBasis::Viewed {
+                view: Ok(view),
+                days,
+                lineage_error,
+                as_of,
+            } if start > 0 && view.bars.len() == days.len() => {
+                let mut window = AdjustedSeries {
+                    bars: view
+                        .bars
+                        .get(start..)
+                        .map(<[_]>::to_vec)
+                        .unwrap_or_default(),
+                    cuts: Vec::new(),
+                    flags: Vec::new(),
+                    verdicts: Vec::new(),
+                    applied: Vec::new(),
+                    ..(**view).clone()
+                };
+                let inside = |index: usize| (index > start).then(|| index - start);
+                window.cuts = view
+                    .cuts
+                    .iter()
+                    .filter_map(|cut| {
+                        let mut cut = cut.clone();
+                        cut.index = inside(cut.index)?;
+                        Some(cut)
+                    })
+                    .collect();
+                window.flags = view
+                    .flags
+                    .iter()
+                    .filter_map(|flag| {
+                        let mut flag = flag.clone();
+                        flag.index = inside(flag.index)?;
+                        Some(flag)
+                    })
+                    .collect();
+                window.verdicts = view
+                    .verdicts
+                    .iter()
+                    .filter_map(|verdict| {
+                        let mut verdict = verdict.clone();
+                        verdict.index = inside(verdict.index)?;
+                        Some(verdict)
+                    })
+                    .collect();
+                let first = days.get(start).copied();
+                window.applied = view
+                    .applied
+                    .iter()
+                    .copied()
+                    .filter(|i| {
+                        view.actions
+                            .get(*i)
+                            .and_then(|action| action.ex_date)
+                            .zip(first)
+                            .is_some_and(|(ex, first)| ex > first)
+                    })
+                    .collect();
+                EdgeBasis::Viewed {
+                    view: Ok(Arc::new(window)),
+                    days: days.get(start..).map(<[i32]>::to_vec).unwrap_or_default(),
+                    lineage_error: lineage_error.clone(),
+                    as_of: *as_of,
+                }
+            }
+            other => other.clone(),
+        }
+    }
 }
 
 /// The overlay's rule in words (the desk shows it as the source note).

@@ -19,8 +19,8 @@ use stock_analysis::time::date_label;
 use stock_data::adjust::{BarBasis, CutReason, FactorStatus, Ratio, SeriesCut};
 
 use super::{
-    BACK_ADJUSTED, BASIS_UNREADABLE, ChartBasis, InstrumentReads, MAX_BARS, Minute, Row,
-    action_value, assemble_daily, chart_basis, cut_value, scan,
+    BACK_ADJUSTED, BASIS_UNREADABLE, ChartBasis, InstrumentReads, Minute, Row, action_value,
+    assemble_daily, chart_basis, cut_value, scan,
 };
 
 /// `cuts[].reason` at the first session from an ex-date the daily view does
@@ -128,7 +128,7 @@ impl MinuteBasis {
                 return out;
             }
         };
-        let mut lane = assemble_daily(reads, lake, market, symbol, &listing, MAX_BARS);
+        let mut lane = assemble_daily(reads, lake, market, symbol, &listing);
         if !lane.pending.is_empty() {
             out.basis = Some(unreadable(format!(
                 "일봉 색인 준비 중 — {}개월 검증·해독 전이라 분봉의 가격 기준을 아직 정할 수 없어 저장 분봉 그대로(곧 다시 요청)",

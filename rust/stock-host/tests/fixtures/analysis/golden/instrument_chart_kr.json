@@ -5,6 +5,7 @@
     "as_of_blank_reason": "일봉 — 거래일만(시각 없음)",
     "bar_count": 4,
     "basis": "COMPLETED_DAILY_BAR",
+    "before": null,
     "break_marks": [],
     "columns": [
       "trade_date",
@@ -21,6 +22,7 @@
     "cuts": [],
     "cuts_blank_reason": null,
     "factor_revision": null,
+    "has_older": false,
     "id_schemes": [
       "raw"
     ],
@@ -30,6 +32,7 @@
       "period=2026-09",
       "period=2026-08"
     ],
+    "older_cursor": null,
     "overlays": {
       "blank_reason": null,
       "bollinger": {
@@ -230,6 +233,7 @@
         "input_sha256": "303d6c98f74ac298f5cc75702600ed795b52e0efb1577b2d0a9951a2b1e96f85",
         "role": "INDEPENDENT_CHART_GEOMETRY",
         "schema_version": "chart_overlay_basis.v1",
+        "single_set_from_index": 0,
         "status": "READY",
         "visible_completed_count": 4
       },
@@ -452,6 +456,12 @@
       true,
       true,
       true
+    ],
+    "row_ts": [
+      1787788800,
+      1787875200,
+      1788220800,
+      1788307200
     ],
     "rows": [
       [

@@ -27,7 +27,9 @@
 //! (`D1`, `W1`, `MN1`, the drawer's mini chart) is therefore the lane's
 //! **DAT-13 view** (`stock_analysis::price_basis::view`, policy
 //! `BACK_ADJUSTED`, no extra decimals) as of the request on the `DELIVERY`
-//! clock — built once per request (`chart_basis`) from the market's
+//! clock — built once per request (`chart_basis`) over every stored daily bar
+//! of the lane (so it is anchored on the lane's last bar whichever page is
+//! asked for — "Paging", below) from the market's
 //! corporate-action ledger and the months' migration lineage
 //! (`price_basis::BasisCache`, read once per committed generation), each bar's
 //! receipt day and the sessions the months hold — the view the analysis
@@ -80,8 +82,9 @@
 //! is not warm. A request loads at most [`SYNC_MONTHS`] cold month itself; a
 //! month it does not load is `pending` and the answer says so
 //! (`completeness: PARTIAL`, or `NOT_READY` with `rows: null` when no bar of
-//! the window is warm) — the desk asks again shortly. Only months newer than
-//! the oldest one the series needs count as pending.
+//! the window is warm) — the desk asks again shortly. A daily-grain answer
+//! (and an intraday answer's price basis) reads every month of the lane, so
+//! every cold month counts as pending until the warmer has read it.
 //!
 //! # Intraday (`tf=M5` · `tf=M1`)
 //!
@@ -99,9 +102,40 @@
 //!
 //! # Paging (`before`, `has_older`, `older_cursor`)
 //!
-//! The first page (no `before`) is the newest `limit` bars, read from at most
-//! the newest `INTRADAY_PARTITIONS` trading days. `before=<Unix seconds>` asks
-//! for the `limit` bars that start before it — the trading days up to the
+//! Every chart answer pages back the same way: `before=<Unix seconds>` asks
+//! for the `limit` bars that start before it, `row_ts[]` is each served bar's
+//! start, `older_cursor` the `before` of the next page (the first served
+//! bar's `row_ts`), `has_older` whether there is one, and `before` echoes the
+//! request's cursor (`null` on the first page).
+//!
+//! **Daily grains** (`D1`, `W1`, `MN1`): every page is a slice of the one view
+//! of the whole stored lane (module notes, "Price basis") — the first page
+//! (no `before`) the newest `limit` bars, an older page the `limit` bars that
+//! start before the cursor (a weekly / monthly bar starts at its first
+//! session's label) — never a page re-based on its own last bar: every page
+//! of one instant names the same `factor_revision`, and its rows are the ones
+//! one long answer gives. A page lists the `cuts[]` and `break_marks[]` that
+//! fall on its bars' sessions, and as `applied_actions[]` the factors that
+//! moved one of them (ex-date after its first session); `overlay_from` is the
+//! view's own. The drawn per-row values (moving averages, Bollinger, EMA, RSI,
+//! MACD, change) read every bar of the lane before each point (from the
+//! view's last cut): the bars before the page are read but not returned, so a
+//! page's values are the long answer's at the same bars, and a page whose
+//! bars all lie before the last cut draws none. The single-set overlays
+//! (zones, swings, structure, patterns, volume profile, 52-week range) read
+//! the window a daily request always gave them — the months, newest first
+//! from the page's last bar, that hold [`MAX_BARS`] daily bars (a roll-up:
+//! every month) — and the instrument's own `edge_stats` are on the page that
+//! ends at the lane's last bar only (an older page says so). The month index
+//! holds every month, so a page reads no partition again. `has_older` = bars
+//! before the page, or older months still being decoded (the page then says
+//! `PARTIAL`); a cursor at or before the first bar answers no bar and
+//! `has_older: false`. Weekly and monthly bars page like the daily ones
+//! (`limit` keeps its meaning: about 870 weeks exceed one page of 731).
+//!
+//! **Intraday**: the first page (no `before`) is the newest `limit` bars,
+//! read from at most the newest `INTRADAY_PARTITIONS` trading days; an older
+//! page is the `limit` bars that start before the cursor — the trading days up to the
 //! cursor's (a minute's partition is its market-local trading day), the
 //! extended-session and live minutes filtered the same way — so the pages of
 //! one instrument join without a bar twice or a gap across the day partitions
@@ -113,8 +147,7 @@
 //! the `before` of the next page: the first served bar's `row_ts`, or, when
 //! the cold budget ran out before a bar of the instrument, the start of the
 //! oldest day read (the page is then empty and the next one moves on). The
-//! cursor always moves back; `before` on a daily grain is `422`.
-//! `before` echoes the request's cursor (`null` on the first page).
+//! cursor always moves back.
 //!
 //! # Price basis of the minutes (`price_basis`, `cuts[].row_ts`)
 //!
@@ -750,8 +783,9 @@ impl D1Index {
     }
 
     /// The months a request for `symbol` uses, newest first, stopping once
-    /// they hold `stop_at` daily bars of it ([`MAX_BARS`] for daily answers,
-    /// every month for the weekly and monthly roll-ups).
+    /// they hold `stop_at` daily bars of it (`usize::MAX` = every month: a
+    /// daily-grain answer is one view over the lane's whole stored history,
+    /// module notes "Paging"; the last-close reads stop at one bar).
     fn find(
         &self,
         lake: &Path,
@@ -1161,6 +1195,7 @@ fn completed_overlays(
         edge,
         None,
         0,
+        0,
     )
 }
 
@@ -1172,7 +1207,11 @@ fn completed_overlays(
 /// are null and `input_basis.excluded` names them `BEFORE_PRICE_BASIS_CUT`),
 /// the way the analysis producer reads only the bars after the last cut
 /// (`stock_analysis::compute`). The instrument's own `edge_stats` still read
-/// the whole view, cut into its segments.
+/// the whole view, cut into its segments. `set_from` (≤ `from`) is the first
+/// bar the single-set overlays read (module notes, "Paging": the per-row
+/// values read every bar, the zones, swings, structure, patterns, volume
+/// profile, 52-week range and `edge_stats` the window a chart request always
+/// gave them); the view `basis` is read from there too.
 #[allow(clippy::too_many_arguments)]
 fn completed_overlays_on(
     series: &[Row],
@@ -1185,12 +1224,16 @@ fn completed_overlays_on(
     edge: Option<&EdgeInput>,
     basis: Option<&EdgeBasis>,
     basis_from: usize,
+    set_from: usize,
 ) -> Value {
     assert_eq!(series.len(), complete.len());
     assert_eq!(series.len() - from, labels.len());
-    // The edge basis is the whole view's (completion only); every drawn value
-    // reads the completed bars on the served basis.
-    let kept_basis: Option<EdgeBasis> = basis.map(|basis| basis.kept(complete));
+    assert!(set_from <= from);
+    // The edge basis is the whole view's from the single-set window on
+    // (completion only); every drawn value reads the completed bars on the
+    // served basis.
+    let kept_basis: Option<EdgeBasis> =
+        basis.map(|basis| basis.window_from(set_from).kept(&complete[set_from..]));
     let finished = complete;
     let usable: Vec<bool> = complete
         .iter()
@@ -1221,6 +1264,7 @@ fn completed_overlays_on(
                 ..e.clone()
             });
     let kept_from = complete[..from].iter().filter(|done| **done).count();
+    let kept_set_from = complete[..set_from].iter().filter(|done| **done).count();
     let kept_labels: Vec<String> = labels
         .iter()
         .zip(&complete[from..])
@@ -1234,6 +1278,7 @@ fn completed_overlays_on(
         kept_weeks.as_deref(),
         kept_edge.as_ref(),
         kept_basis.as_ref(),
+        kept_set_from,
     );
     let align = |values: &mut Value| {
         if let Some(points) = values.as_array() {
@@ -1341,6 +1386,7 @@ fn completed_overlays_on(
         "completed_start_ns": kept.last().map(|r| r.ts_ns.to_string()),
         "excluded": excluded,
         "before_price_basis_cut": before_cut,
+        "single_set_from_index": set_from,
         "status": if kept.is_empty() { "NOT_READY" } else { "READY" },
     });
     value
@@ -1366,7 +1412,12 @@ fn pct(value: f64) -> Value {
 
 /// Overlays over `series` (every bar assembled, oldest first); the served
 /// bars are `series[from..]`, and every array is aligned with them. Each
-/// point uses only bars up to and including its own (no look-ahead).
+/// point uses only bars up to and including its own (no look-ahead). The
+/// per-row values read every bar of `series`; the single-set overlays (zones,
+/// swings, structure, patterns, volume profile, 52-week range, `edge_stats`)
+/// read `series[set_from..]` (`edge` and `week_keys` are aligned with
+/// `series`, `basis` with `series[set_from..]`).
+#[allow(clippy::too_many_arguments)]
 fn overlays(
     series: &[Row],
     from: usize,
@@ -1375,6 +1426,7 @@ fn overlays(
     week_keys: Option<&[i64]>,
     edge: Option<&EdgeInput>,
     basis: Option<&EdgeBasis>,
+    set_from: usize,
 ) -> Value {
     let rule = json!({
         "ma": "단순 이동평균(종가, 창 5·20·60·120봉) — stock_data::indicators::sma, 창이 차기 전은 null",
@@ -1454,6 +1506,21 @@ fn overlays(
             }
         })
         .collect();
+    // The single-set overlays' window (doc above).
+    let set_from = set_from.min(from);
+    let (whole, from) = (series, from);
+    let series = &whole[set_from..];
+    let from = from - set_from;
+    let week_keys = week_keys.and_then(|keys| keys.get(set_from..));
+    let edge_window: Option<EdgeInput> = edge.map(|input| EdgeInput {
+        days: input
+            .days
+            .get(set_from..)
+            .map(<[i32]>::to_vec)
+            .unwrap_or_default(),
+        ..input.clone()
+    });
+    let edge = edge_window.as_ref();
     let (zones_overlay, zone_set) = zones(series, from, labels, scale, tf);
     let edge_blank = |why: String| {
         json!({
@@ -1472,13 +1539,14 @@ fn overlays(
         }
         _ => edge_blank("조건부 빈도는 일봉 차트에서만(사건·결과 = 완료 일봉)".into()),
     };
+    let row_from = from + set_from;
     json!({
         "rule_version": OVERLAY_RULE,
         "rules": rule,
         "ma": ma,
-        "ema": ema::ema_overlay(&closes, from, scale),
-        "rsi": oscillators::rsi_overlay(&closes, from),
-        "macd": oscillators::macd_overlay(&closes, from, scale),
+        "ema": ema::ema_overlay(&closes, row_from, scale),
+        "rsi": oscillators::rsi_overlay(&closes, row_from),
+        "macd": oscillators::macd_overlay(&closes, row_from, scale),
         "bollinger": bollinger,
         "change_pct": change,
         "volume_profile": volume_profile(series, labels, from, scale),
@@ -2075,7 +2143,7 @@ fn range_52w(series: &[Row], from: usize, labels: &[String], scale: u8) -> Value
 /// `ui.instrument_chart.v1` of the daily bars without overlays (the P-01
 /// drawer's mini chart).
 pub fn read(reads: &InstrumentReads, inst: &Instrument, limit: usize) -> Answer {
-    read_daily(reads, inst, Tf::D1, limit, false)
+    read_daily(reads, inst, Tf::D1, limit, false, None)
 }
 
 /// `ui.instrument_chart.v1` for a request's `tf`, overlays included (the
@@ -2094,8 +2162,8 @@ pub fn read_tf(
 
 /// [`read_tf`] of the page that ends before `before` (Unix seconds,
 /// exclusive — a served row's `row_ts`, as `older_cursor` gives it): the
-/// `limit` intraday bars that start before it (module notes, "Paging"). A
-/// daily-grain `tf` has no pages (`422 INVALID_BEFORE`).
+/// `limit` bars that start before it (module notes, "Paging" — intraday
+/// bars, or daily / weekly / monthly bars of the one daily view).
 pub fn read_tf_page(
     reads: &InstrumentReads,
     inst: &Instrument,
@@ -2104,13 +2172,9 @@ pub fn read_tf_page(
     ext: bool,
     before: Option<i64>,
 ) -> Answer {
-    match (tf, before) {
-        (Tf::D1 | Tf::W1 | Tf::MN1, None) => read_daily(reads, inst, tf, limit, true),
-        (Tf::D1 | Tf::W1 | Tf::MN1, Some(_)) => Err(Refused::Invalid(
-            "INVALID_BEFORE",
-            "before 는 분봉(M5·M1)만 — 일·주·월봉은 한 응답".to_string(),
-        )),
-        (Tf::M1 | Tf::M5, _) => read_intraday(reads, inst, tf, limit, ext, before),
+    match tf {
+        Tf::D1 | Tf::W1 | Tf::MN1 => read_daily(reads, inst, tf, limit, true, before),
+        Tf::M1 | Tf::M5 => read_intraday(reads, inst, tf, limit, ext, before),
     }
 }
 
@@ -2721,6 +2785,7 @@ fn read_intraday(
             None,
             None,
             placed.basis_from,
+            0,
         )
     };
     // The volume profile's window (`volume_profile`: the last PROFILE_LOOKBACK
@@ -3124,17 +3189,19 @@ struct DailyLane {
     bar_sources: Vec<String>,
 }
 
-/// The daily bars of `symbol` from the months of `listing` the index holds,
-/// stopping once they hold `stop_at` bars (as [`D1Index::find`]).
+/// Every daily bar of `symbol` in the months of `listing` the index holds
+/// ([`D1Index::find`]) — the whole stored lane, the one every daily-grain
+/// page and every intraday answer's price basis is read from.
 fn assemble_daily(
     reads: &InstrumentReads,
     lake: &Path,
     market: &'static str,
     symbol: &str,
     listing: &[(String, Option<u64>)],
-    stop_at: usize,
 ) -> DailyLane {
-    let found = reads.index().find(lake, market, symbol, listing, stop_at);
+    let found = reads
+        .index()
+        .find(lake, market, symbol, listing, usize::MAX);
     if !found.pending.is_empty() {
         reads.index().spawn_warm(lake.to_path_buf(), market);
     }
@@ -3203,6 +3270,22 @@ fn assemble_daily(
     }
 }
 
+/// The first bar of `lane` (a page's bars and every bar before them) the
+/// single-set overlays read (module notes, "Paging"): the window a daily
+/// request has always read — its months, newest first, until they held
+/// [`MAX_BARS`] daily bars, i.e. from the first bar of the month the
+/// [`MAX_BARS`]-th bar back from the page's last falls in — never past the
+/// page's first bar (`from`); the whole lane for a weekly / monthly roll-up
+/// (it always read every month).
+fn single_set_from(lane: &[DayBar], from: usize, rolled: bool) -> usize {
+    if rolled || lane.len() <= MAX_BARS {
+        return 0;
+    }
+    let month = lane[lane.len() - MAX_BARS].day.get(..7);
+    lane.partition_point(|bar| bar.day.get(..7) < month)
+        .min(from)
+}
+
 /// The Unix second the market-local trading day `day` (`YYYY-MM-DD`, or a
 /// month `YYYY-MM` — its first day) starts at.
 fn day_start_s(market: MarketId, day: &str) -> Option<i64> {
@@ -3219,13 +3302,16 @@ fn day_start_s(market: MarketId, day: &str) -> Option<i64> {
         .map(|at| at.timestamp())
 }
 
-/// `D1` (completed daily bars) or their `W1`/`MN1` roll-up.
+/// `D1` (completed daily bars) or their `W1`/`MN1` roll-up: the `limit` bars
+/// that start before `before` (Unix seconds; `None` = the newest), sliced from
+/// the one view of the whole stored lane (module notes, "Paging").
 fn read_daily(
     reads: &InstrumentReads,
     inst: &Instrument,
     tf: Tf,
     limit: usize,
     with_overlays: bool,
+    before: Option<i64>,
 ) -> Answer {
     let rolled = matches!(tf, Tf::W1 | Tf::MN1);
     let basis = if rolled {
@@ -3259,6 +3345,7 @@ fn read_daily(
                 "timeframes": timeframes,
                 "price_basis": null, "factor_revision": null, "applied_actions": [],
                 "cuts": null, "cuts_blank_reason": "봉 없음", "break_marks": null,
+                "row_ts": [], "before": before, "has_older": false, "older_cursor": null,
             });
             if rolled {
                 data["rollup_rule"] = json!(ROLLUP_RULE);
@@ -3286,7 +3373,6 @@ fn read_daily(
             )));
         }
     };
-    let stop_at = if rolled { usize::MAX } else { MAX_BARS };
     let DailyLane {
         months,
         pending,
@@ -3295,9 +3381,11 @@ fn read_daily(
         id_schemes,
         mut all,
         bar_sources,
-    } = assemble_daily(reads, &lake, market, &inst.symbol, &listing, stop_at);
+    } = assemble_daily(reads, &lake, market, &inst.symbol, &listing);
     // DAT-13: the served daily bars are the lane's view (module doc "Price
-    // basis") — built once, before the weekly / monthly roll-up.
+    // basis") — built once over the whole stored lane, before the weekly /
+    // monthly roll-up, so every page is a slice of the one view (anchored on
+    // the lane's last bar) and never re-based on a page of its own.
     let (price_basis, edge_basis) = chart_basis(
         &lake,
         market,
@@ -3336,8 +3424,36 @@ fn read_daily(
         .map(|bar| !rolled || period_is_completed(&bar.day, tf, current_period.as_deref()))
         .collect();
     let total_seen = all.len();
-    let from = all.len().saturating_sub(limit);
-    let days = &all[from..];
+    // The page: the `limit` bars that start before `before` (a bar's start =
+    // its first session's label), the newest ones without it.
+    let end = before.map_or(all.len(), |before| {
+        all.partition_point(|bar| bar.row.ts_ns.div_euclid(1_000_000_000) < before)
+    });
+    let from = end.saturating_sub(limit);
+    let days = &all[from..end];
+    // Older bars exist when the lane holds bars before the page — or months
+    // older than its first bar are still being decoded (the page then says
+    // `PARTIAL`; the next page reads them once they are warm).
+    let older_pending = days.first().is_some_and(|first| {
+        pending.iter().any(|month| {
+            month
+                .strip_prefix("period=")
+                .is_some_and(|m| first.day.get(..7).is_some_and(|f| m < f))
+        })
+    });
+    let older_cursor = (from > 0 || older_pending)
+        .then(|| {
+            days.first()
+                .map(|bar| bar.row.ts_ns.div_euclid(1_000_000_000))
+        })
+        .flatten();
+    // The sessions the page's bars hold (a weekly / monthly bar: its first to
+    // its last session) — its cuts, marks and applied factors are read there.
+    let page_sessions = days.first().zip(days.last()).and_then(|(first, last)| {
+        let first = stock_analysis::time::parse_date(&first.day).ok()?;
+        let last = stock_analysis::time::parse_date(&last.last_day).ok()?;
+        Some((first, last))
+    });
     let rows: Vec<Value> = days
         .iter()
         .map(|bar| {
@@ -3380,6 +3496,8 @@ fn read_daily(
         Some(reason.clone())
     } else if months.is_empty() && unread.is_empty() {
         Some("lake 에 커밋된 일봉 달이 없음".to_string())
+    } else if before.is_some() && end < all.len() {
+        Some("이 커서보다 앞선 봉 없음 — 저장된 가장 오래된 봉까지 받음".to_string())
     } else {
         Some("일봉 적재 전".to_string())
     };
@@ -3418,8 +3536,15 @@ fn read_daily(
         "schema_versions": schemas,
         "id_schemes": id_schemes,
         "timeframes": timeframes,
+        "row_ts": days
+            .iter()
+            .map(|bar| bar.row.ts_ns.div_euclid(1_000_000_000))
+            .collect::<Vec<_>>(),
+        "before": before,
+        "has_older": older_cursor.is_some(),
+        "older_cursor": older_cursor,
     });
-    price_basis.insert_into(&mut data);
+    price_basis.insert_page(&mut data, page_sessions);
     if rolled {
         data["rollup_rule"] = json!(ROLLUP_RULE);
         data["bar_sessions"] = json!(days.iter().map(|bar| bar.sessions).collect::<Vec<_>>());
@@ -3428,28 +3553,38 @@ fn read_daily(
                 .map(|bar| bar.last_day.as_str())
                 .collect::<Vec<_>>()
         );
-        data["forming_last"] = json!(complete.last().is_some_and(|done| !done));
+        data["forming_last"] = json!(complete[..end].last().is_some_and(|done| !done));
     }
     if with_overlays {
-        data["row_complete"] = json!(&complete[from..]);
+        data["row_complete"] = json!(&complete[from..end]);
         data["overlays"] = if rows.is_empty() || completeness == "NOT_READY" {
             Value::Null
         } else {
-            let plain: Vec<Row> = all.iter().map(|bar| bar.row).collect();
+            // Every point reads the lane's bars up to its own (from the first
+            // bar on the view's basis): a page's values are the ones one long
+            // answer gives at the same bars — the bars before the page are its
+            // warm-up, read but not returned.
+            let lane = &all[..end];
+            let complete = &complete[..end];
+            let plain: Vec<Row> = lane.iter().map(|bar| bar.row).collect();
             let labels: Vec<String> = days.iter().map(|bar| bar.day.clone()).collect();
             // Daily bars carry their ISO week (the market-local trade date's)
             // for the structure overlay's completed-week gaps; one date that
             // does not parse drops them rather than mis-grouping a week.
             let weeks: Option<Vec<i64>> = if tf == Tf::D1 {
-                all.iter().map(|bar| iso_week_key(&bar.day)).collect()
+                lane.iter().map(|bar| iso_week_key(&bar.day)).collect()
             } else {
                 None
             };
+            // The instrument's own `edge_stats` read the whole view (through
+            // its last bar): the page that ends there carries them; an older
+            // page says where they are.
+            let newest_page = end == all.len();
             // MEA-16: the session dates of the daily bars and the market's committed
             // summaries (read once per generation); one date that does not parse leaves
             // the overlay blank rather than mis-dating an event.
-            let edge_input: Option<EdgeInput> = if tf == Tf::D1 {
-                all.iter()
+            let edge_input: Option<EdgeInput> = if tf == Tf::D1 && newest_page {
+                lane.iter()
                     .map(|bar| stock_analysis::time::parse_date(&bar.day).ok())
                     .collect::<Option<Vec<i32>>>()
                     .map(|days| EdgeInput {
@@ -3471,9 +3606,9 @@ fn read_daily(
             // DAT-13: the instrument's own statistics on its price basis — the
             // view the served bars are (built once, above).
             let edge_basis: Option<&EdgeBasis> = edge_input.as_ref().map(|_| &edge_basis);
-            completed_overlays_on(
+            let mut value = completed_overlays_on(
                 &plain,
-                &complete,
+                complete,
                 from,
                 &labels,
                 tf,
@@ -3485,8 +3620,22 @@ fn read_daily(
                 weeks.as_deref(),
                 edge_input.as_ref(),
                 edge_basis,
-                basis_from,
-            )
+                basis_from.min(end),
+                single_set_from(lane, from, rolled),
+            );
+            if tf == Tf::D1 && !newest_page && value.get("edge_stats").is_some() {
+                value["edge_stats"] = json!({
+                    "rule_version": stock_data::edge::stats::EDGE_STATS_RULE,
+                    "role": "OBSERVE_ONLY",
+                    "blank_reason": "지난 쪽 — 이 종목의 조건부 빈도는 가장 새 봉까지 읽는 첫 쪽에",
+                });
+            }
+            if basis_from >= end {
+                value["blank_reason"] = json!(
+                    "이 쪽의 봉은 모두 가격 기준 단절 앞 — 겹침은 단절 뒤 봉부터(price_basis.overlay_from)"
+                );
+            }
+            value
         };
     }
     Ok((
@@ -3611,6 +3760,49 @@ impl ChartBasis {
             ),
             None => Value::Null,
         };
+    }
+}
+
+impl ChartBasis {
+    /// [`Self::insert_into`] for a daily-grain page whose bars hold the
+    /// sessions `page` (`Date32`, first and last; `None` = no bar served):
+    /// `cuts[]` and `break_marks[]` that fall on those sessions, and
+    /// `applied_actions[]` the factors that moved one of its bars (ex-date
+    /// after its first session) — the whole view's, read on the page.
+    fn insert_page(&self, data: &mut Value, page: Option<(i32, i32)>) {
+        self.insert_into(data);
+        let on_page = |day: i32| page.is_some_and(|(first, last)| first <= day && day <= last);
+        if let Some(view) = &self.view {
+            data["cuts"] = json!(
+                view.cuts
+                    .iter()
+                    .filter(|cut| self.days.get(cut.index).is_some_and(|day| on_page(*day)))
+                    .map(|cut| cut_value(cut, &self.days))
+                    .collect::<Vec<_>>()
+            );
+            data["break_marks"] = json!(
+                self.marks
+                    .iter()
+                    .filter(|(day, _)| on_page(*day))
+                    .map(|(_, mark)| mark.clone())
+                    .collect::<Vec<_>>()
+            );
+        }
+        if let Some(view) = self.back_adjusted() {
+            data["applied_actions"] = json!(
+                view.applied
+                    .iter()
+                    .filter_map(|i| view.actions.get(*i))
+                    .filter(|action| {
+                        action
+                            .ex_date
+                            .zip(page)
+                            .is_some_and(|(ex, (first, _))| ex > first)
+                    })
+                    .map(action_value)
+                    .collect::<Vec<_>>()
+            );
+        }
     }
 }
 

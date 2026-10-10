@@ -3542,7 +3542,7 @@ fn joined(pages: &[Value]) -> (Vec<Value>, Vec<i64>) {
 /// across the day partitions — and the oldest page says `has_older: false`. Each page's cuts
 /// are the full answer's that fall on its bars. An older page is bounded by its cold partitions:
 /// an instrument whose only minutes are on the oldest day is reached by pages whose cursor
-/// moves to the start of the oldest day each read. `before` on a daily grain is refused.
+/// moves to the start of the oldest day each read.
 #[test]
 fn minute_pages_join_into_the_whole_history() {
     let repo = legacy_repo::LegacyRepo::empty("minute-pages");
@@ -3628,8 +3628,6 @@ fn minute_pages_join_into_the_whole_history() {
     assert_eq!(next["rows"][0][0], oldest_day);
     assert_eq!(next["has_older"], false);
 
-    // `before` is an intraday cursor only.
-    assert!(chart::read_tf_page(&reads, &samsung, chart::Tf::D1, 10, false, Some(far)).is_err());
     for bad in ["0", "-5", "1.5", "x", ""] {
         assert!(chart::parse_before(Some(bad)).is_err(), "{bad}");
     }
@@ -3947,6 +3945,437 @@ fn minutes_are_cut_where_the_daily_view_has_no_factor() {
             "no forward factor"
         );
     }
+}
+
+// ── daily paging ────────────────────────────────────────────────────────────
+
+/// Sessions of the long daily lane ([`wave_lane`]).
+const LONG_SESSIONS: usize = 480;
+
+/// `n` KR sessions of `005930` on weekdays from 2024-06-03 (two years, two dozen months): close
+/// 100 000 + 100·i plus a 40-session triangle wave of ±12 000 and a jitter of up to ±2 200
+/// (every price even, so a 2:1 split halves it exactly) so that the swings, zones and
+/// oscillators have something to draw; from session
+/// `split` on every print is halved and its volume doubled (a 2:1 split, as [`split_series`]).
+fn wave_lane(n: usize, split: Option<usize>) -> Vec<(String, BarRow)> {
+    let mut day = NaiveDate::from_ymd_opt(2024, 6, 3).unwrap();
+    let mut out = Vec::new();
+    while out.len() < n {
+        if day.format("%u").to_string().parse::<u32>().unwrap() <= 5 {
+            let i = out.len();
+            let label = day.format("%Y-%m-%d").to_string();
+            let step = i64::try_from(i).unwrap();
+            let phase = step % 40;
+            let wave = ((if phase < 20 { phase } else { 40 - phase }) - 10) * 1_200
+                + (i64::try_from(i * 37 % 23).unwrap() - 11) * 200;
+            let volume = 1_000 + (step % 7) * 100;
+            let mut row = kr_row("005930", &label, 100_000 + step * 100 + wave, volume);
+            if split.is_some_and(|at| i >= at) {
+                row.open /= 2;
+                row.high /= 2;
+                row.low /= 2;
+                row.close /= 2;
+                row.volume *= 2;
+            }
+            out.push((label, row));
+        }
+        day = day.succ_opt().unwrap();
+    }
+    out
+}
+
+/// The session of [`wave_lane`] the split is ex on (the third of 2026 — the ledger fixture's
+/// period) and the one the factorless action of [`long_lane`] is ex on (30 sessions later).
+fn long_split_at() -> (usize, usize) {
+    let at = wave_lane(LONG_SESSIONS, None)
+        .iter()
+        .position(|(day, _)| day.as_str() >= "2026-01-05")
+        .unwrap()
+        + 2;
+    (at, at + 30)
+}
+
+/// The long split lane below a fresh repository (the split's row in the ledger; with
+/// `factorless`, the conflicted action of [`commit_split_ledger_with`] too), the month index
+/// warm: the repository (kept alive) and its reads.
+fn long_lane(tag: &str, factorless: bool) -> (legacy_repo::LegacyRepo, analysis::InstrumentReads) {
+    let repo = legacy_repo::LegacyRepo::empty(tag);
+    let root = repo.root().to_path_buf();
+    let lake = chart::lake_root(&root);
+    std::fs::create_dir_all(&lake).unwrap();
+    let (split, cut) = long_split_at();
+    let rows = wave_lane(LONG_SESSIONS, Some(split));
+    let ex_day = rows[split].0.clone();
+    let cut_day = rows[cut].0.clone();
+    install_series(&lake, rows);
+    commit_split_ledger_with(
+        &lake,
+        "005930",
+        &ex_day,
+        false,
+        factorless.then_some(cut_day.as_str()),
+    );
+    let reads = analysis::InstrumentReads::new(&root);
+    for _ in 0..200 {
+        reads.index().warm(&lake, "KR");
+        let (data, _) = chart::read_tf(&reads, &kr_samsung(), chart::Tf::D1, 10, false).unwrap();
+        if data["completeness"] == "COMPLETE" {
+            return (repo, reads);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!("month index did not warm");
+}
+
+/// A daily-grain answer without the request's instant (`price_basis.as_of`, and the one the
+/// instrument's own `edge_stats` state) and the paging fields the chart gained with the daily
+/// pages (`row_ts`, `before`, `has_older`, `older_cursor`, the receipt's
+/// `single_set_from_index`) — what the first page was before them.
+fn first_page_shape(answer: &Value) -> Value {
+    let mut out = answer.clone();
+    let object = out.as_object_mut().unwrap();
+    for key in ["row_ts", "before", "has_older", "older_cursor"] {
+        object.remove(key);
+    }
+    if let Some(receipt) = out
+        .pointer_mut("/overlays/input_basis")
+        .and_then(Value::as_object_mut)
+    {
+        receipt.remove("single_set_from_index");
+    }
+    for path in ["/price_basis", "/overlays/edge_stats/self/price_basis"] {
+        if let Some(basis) = out.pointer_mut(path).and_then(Value::as_object_mut) {
+            basis.remove("as_of");
+        }
+    }
+    out
+}
+
+/// The first page (no `before`) of every daily grain is what it was before the daily pages:
+/// the golden `chart_daily_first_page` was written by the chart of 65f543d6 (before the change)
+/// for the long split lane — `D1` (100 of 480 sessions, the split inside), `W1` (30), `MN1`
+/// (10) — and the lane with a factorless action inside the page (`D1`, the cut and the overlays
+/// after it): rows, overlays, basis, cuts, actions, counts, byte for byte.
+#[test]
+fn daily_first_page_is_unchanged_by_paging() {
+    let (_repo, reads) = long_lane("daily-first-page", false);
+    let (_cut_repo, cut_reads) = long_lane("daily-first-page-cut", true);
+    let samsung = kr_samsung();
+    let page = |reads: &analysis::InstrumentReads, tf: chart::Tf, limit: usize| {
+        first_page_shape(&chart::read_tf(reads, &samsung, tf, limit, false).unwrap().0)
+    };
+    let shape = json!({
+        "D1": page(&reads, chart::Tf::D1, 100),
+        "W1": page(&reads, chart::Tf::W1, 30),
+        "MN1": page(&reads, chart::Tf::MN1, 10),
+        "D1_cut": page(&cut_reads, chart::Tf::D1, 100),
+    });
+    assert_eq!(shape["D1"]["price_basis"]["code"], "BACK_ADJUSTED");
+    assert_eq!(shape["D1"]["applied_actions"].as_array().unwrap().len(), 1);
+    assert_eq!(shape["D1_cut"]["cuts"].as_array().unwrap().len(), 1);
+    golden("chart_daily_first_page", &shape);
+}
+
+/// The per-row overlay values of a chart answer by name (`ma:5`, `bb:lower`, `rsi`, …), each as
+/// long as its rows; an answer whose overlays drew nothing (every bar before the view's last
+/// cut) gives nulls — what the desk joins in their place.
+fn row_overlays(answer: &Value) -> std::collections::BTreeMap<String, Vec<Value>> {
+    let n = answer["rows"].as_array().map_or(0, Vec::len);
+    let o = &answer["overlays"];
+    let mut out = std::collections::BTreeMap::new();
+    let mut put = |key: String, values: &Value| {
+        let values = values
+            .as_array()
+            .cloned()
+            .unwrap_or_else(|| vec![Value::Null; n]);
+        assert_eq!(values.len(), n, "{key}");
+        out.insert(key, values);
+    };
+    for window in [5, 20, 60, 120] {
+        let ma = o["ma"].as_array().and_then(|ma| {
+            ma.iter()
+                .find(|m| m["window"] == window)
+                .map(|m| m["values"].clone())
+        });
+        put(format!("ma:{window}"), &ma.unwrap_or(Value::Null));
+    }
+    for (i, ema) in o["ema"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .enumerate()
+    {
+        put(format!("ema:{i}"), &ema["values"]);
+    }
+    for band in ["lower", "mid", "upper"] {
+        put(format!("bb:{band}"), &o["bollinger"][band]);
+    }
+    put("rsi".into(), &o["rsi"]["values"]);
+    for line in ["macd", "signal_line", "histogram"] {
+        put(format!("macd:{line}"), &o["macd"][line]);
+    }
+    put("change".into(), &o["change_pct"]);
+    out
+}
+
+/// The pages of `tf` joined oldest first: rows, `row_ts`, the per-row overlays and the
+/// per-row fields of a daily-grain answer (`row_complete`, and on a roll-up `bar_sessions` /
+/// `bar_last_trade_date`), with each page's `cuts[]` and `break_marks[]` in order.
+fn joined_daily(pages: &[Value]) -> Value {
+    let mut rows = Vec::new();
+    let mut stamps = Vec::new();
+    let mut overlays: std::collections::BTreeMap<String, Vec<Value>> = Default::default();
+    let mut per_row: std::collections::BTreeMap<&str, Vec<Value>> = Default::default();
+    let mut cuts = Vec::new();
+    let mut marks = Vec::new();
+    // A page that drew nothing names no EMA: every page gives every name (nulls where absent).
+    let names: std::collections::BTreeSet<String> = pages
+        .iter()
+        .flat_map(|page| row_overlays(page).into_keys())
+        .collect();
+    for page in pages {
+        rows.extend(page["rows"].as_array().cloned().unwrap_or_default());
+        stamps.extend(page["row_ts"].as_array().cloned().unwrap());
+        let n = page["rows"].as_array().map_or(0, Vec::len);
+        let mut drawn = row_overlays(page);
+        for name in &names {
+            let values = drawn.remove(name).unwrap_or_else(|| vec![Value::Null; n]);
+            overlays.entry(name.clone()).or_default().extend(values);
+        }
+        for key in ["row_complete", "bar_sessions", "bar_last_trade_date"] {
+            if let Some(values) = page[key].as_array() {
+                per_row
+                    .entry(key)
+                    .or_default()
+                    .extend(values.iter().cloned());
+            }
+        }
+        cuts.extend(page["cuts"].as_array().cloned().unwrap());
+        marks.extend(page["break_marks"].as_array().cloned().unwrap());
+    }
+    json!({
+        "rows": rows, "row_ts": stamps, "overlays": overlays, "per_row": per_row,
+        "cuts": cuts, "break_marks": marks,
+    })
+}
+
+/// [`joined_daily`] of the one long answer (every bar in one page).
+fn whole_daily(answer: &Value) -> Value {
+    joined_daily(std::slice::from_ref(answer))
+}
+
+/// The daily grains page like the minutes (`before` = the first served bar's `row_ts`): every
+/// page of `D1` (37 bars), `W1` (9) and `MN1` (5) of the long split lane is a slice of the one
+/// view — joined, the pages are exactly the one answer that holds all 480 sessions (rows,
+/// `row_ts`, every per-row overlay value, completion and roll-up fields; no bar twice, none
+/// missing), every page names the same `factor_revision`, and the oldest says `has_older:
+/// false` (a cursor at or before the first bar gives an empty page that says so too). The split
+/// (2:1, inside an older page) is joined on every page exactly as the lane stored on its last
+/// bar's basis — a page re-based on its own last bar would leave the bars before the split
+/// unhalved — and only the pages with bars before its ex-date name it in `applied_actions[]`.
+/// An older `D1` page leaves the instrument's own `edge_stats` to the first page and says so.
+#[test]
+fn daily_pages_join_into_the_one_long_answer() {
+    let (_repo, reads) = long_lane("daily-pages", false);
+    let samsung = kr_samsung();
+    let (split, _) = long_split_at();
+    let ex_day = wave_lane(LONG_SESSIONS, None)[split].0.clone();
+    // The lane stored already on its last bar's basis (no ledger): the view's reference.
+    let reference_repo = legacy_repo::LegacyRepo::empty("daily-pages-reference");
+    let reference_lake = chart::lake_root(reference_repo.root());
+    std::fs::create_dir_all(&reference_lake).unwrap();
+    install_series(&reference_lake, wave_lane(LONG_SESSIONS, Some(0)));
+    let reference = daily_chart(reference_repo.root(), &reference_lake, chart::Tf::D1);
+
+    for (tf, limit, total) in [
+        (chart::Tf::D1, 37, LONG_SESSIONS),
+        (chart::Tf::W1, 9, 96),
+        (chart::Tf::MN1, 5, 23),
+    ] {
+        let code = tf.code();
+        let (whole, _) = chart::read_tf(&reads, &samsung, tf, 1_000, false).unwrap();
+        assert_eq!(whole["bar_count"], total, "{code}");
+        assert_eq!(whole["has_older"], false);
+        assert_eq!(whole["older_cursor"], Value::Null);
+        assert_eq!(whole["before"], Value::Null);
+        assert_eq!(whole["price_basis"]["code"], "BACK_ADJUSTED");
+        let paged = pages(&reads, &samsung, tf, limit, false);
+        assert_eq!(paged.len(), total.div_ceil(limit), "{code}");
+        assert_eq!(paged[0]["has_older"], false);
+        assert!(paged[1..].iter().all(|p| p["has_older"] == true));
+        let (joined, all) = (joined_daily(&paged), whole_daily(&whole));
+        let stamps: Vec<i64> = joined["row_ts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t.as_i64().unwrap())
+            .collect();
+        assert!(
+            stamps.windows(2).all(|w| w[0] < w[1]),
+            "{code}: ascending, no bar twice"
+        );
+        for key in ["rows", "row_ts", "per_row", "cuts", "break_marks"] {
+            assert_eq!(joined[key], all[key], "{code} {key}");
+        }
+        for (key, values) in all["overlays"].as_object().unwrap() {
+            assert!(
+                tf != chart::Tf::D1 || values.as_array().unwrap().iter().any(Value::is_number),
+                "{code} {key} draws something"
+            );
+            assert_eq!(&joined["overlays"][key], values, "{code} {key}");
+        }
+        for page in &paged {
+            assert_eq!(page["factor_revision"], whole["factor_revision"], "{code}");
+            assert_eq!(page["price_basis"]["code"], "BACK_ADJUSTED");
+            assert_eq!(page["total_count"], total);
+            let first_session = page["rows"][0][0].as_str().unwrap();
+            let applied = page["applied_actions"].as_array().unwrap();
+            if first_session < ex_day.as_str() {
+                assert_eq!(applied.len(), 1, "{code} {first_session}");
+                assert_eq!(applied[0]["ex_date"], json!(ex_day));
+            } else {
+                assert!(applied.is_empty(), "{code} {first_session}: {applied:?}");
+            }
+        }
+        // The oldest cursor: nothing before it.
+        let oldest = stamps[0];
+        for before in [oldest, oldest - 86_400 * 30] {
+            let (empty, _) =
+                chart::read_tf_page(&reads, &samsung, tf, limit, false, Some(before)).unwrap();
+            assert_eq!(empty["bar_count"], 0, "{code}");
+            assert_eq!(empty["has_older"], false);
+            assert_eq!(empty["older_cursor"], Value::Null);
+            assert_eq!(empty["before"], before);
+            assert_eq!(empty["factor_revision"], whole["factor_revision"]);
+        }
+    }
+
+    // Anchored on the lane's last bar on every page: the pages are the reference lane.
+    let paged = pages(&reads, &samsung, chart::Tf::D1, 37, false);
+    let holding_split = paged
+        .iter()
+        .find(|p| {
+            let rows = p["rows"].as_array().unwrap();
+            rows.first().unwrap()[0].as_str().unwrap() < ex_day.as_str()
+                && rows.last().unwrap()[0].as_str().unwrap() >= ex_day.as_str()
+        })
+        .expect("a page holds the ex-date");
+    assert_eq!(
+        holding_split["has_older"], true,
+        "the split is inside an older page"
+    );
+    assert_eq!(joined_daily(&paged)["rows"], reference["rows"]);
+    // The instrument's own statistics: the first page's.
+    assert!(paged.last().unwrap()["overlays"]["edge_stats"]["self"].is_object());
+    let older_edge = &paged[0]["overlays"]["edge_stats"];
+    assert!(older_edge["self"].is_null());
+    assert!(
+        older_edge["blank_reason"]
+            .as_str()
+            .unwrap()
+            .contains("지난 쪽")
+    );
+}
+
+/// A page carries the cuts that fall on its bars and only those, and the view's last cut rules
+/// every page's overlays: with an action without a factor inside the lane, the pages' `cuts[]`
+/// join into the long answer's (one), `overlay_from` is the same on every page, and a page whose
+/// bars all lie before the cut draws no value (as the long answer does not). A US lane's
+/// unexplained ×2 close (no ledger: `RAW_NO_ACTION`, flagged `PENDING_VERIFICATION`, never cut)
+/// is in `break_marks[]` of the one page that holds it.
+#[test]
+fn daily_pages_carry_the_cuts_and_marks_that_fall_on_them() {
+    let (_repo, reads) = long_lane("daily-pages-cut", true);
+    let samsung = kr_samsung();
+    let (_, cut) = long_split_at();
+    let cut_day = wave_lane(LONG_SESSIONS, None)[cut].0.clone();
+    let (whole, _) = chart::read_tf(&reads, &samsung, chart::Tf::D1, 1_000, false).unwrap();
+    assert_eq!(whole["cuts"].as_array().unwrap().len(), 1);
+    assert_eq!(whole["cuts"][0]["trade_date"], json!(cut_day));
+    let paged = pages(&reads, &samsung, chart::Tf::D1, 20, false);
+    let (joined, all) = (joined_daily(&paged), whole_daily(&whole));
+    for key in ["rows", "row_ts", "cuts", "overlays"] {
+        assert_eq!(joined[key], all[key], "{key}");
+    }
+    for page in &paged {
+        assert_eq!(page["price_basis"]["overlay_from"], json!(cut_day));
+        let rows = page["rows"].as_array().unwrap();
+        let (first, last) = (
+            rows.first().unwrap()[0].as_str().unwrap(),
+            rows.last().unwrap()[0].as_str().unwrap(),
+        );
+        let holds = first <= cut_day.as_str() && cut_day.as_str() <= last;
+        assert_eq!(page["cuts"].as_array().unwrap().len(), usize::from(holds));
+        if last < cut_day.as_str() {
+            assert!(
+                row_overlays(page)
+                    .values()
+                    .all(|values| values.iter().all(Value::is_null)),
+                "{first}..{last} lies before the cut"
+            );
+            assert!(
+                page["overlays"]["blank_reason"]
+                    .as_str()
+                    .unwrap()
+                    .contains("단절")
+            );
+        }
+    }
+
+    // US: a ×2 close nothing explains — pending, continuous, marked on its page.
+    let repo = legacy_repo::LegacyRepo::empty("daily-pages-marks");
+    let lake = chart::lake_root(repo.root());
+    std::fs::create_dir_all(&lake).unwrap();
+    let mut months: std::collections::BTreeMap<String, Vec<BarRow>> = Default::default();
+    let mut day = NaiveDate::from_ymd_opt(2025, 3, 3).unwrap();
+    let mut jump_day = String::new();
+    let mut i = 0i64;
+    while i < 200 {
+        if day.format("%u").to_string().parse::<u32>().unwrap() <= 5 {
+            let label = day.format("%Y-%m-%d").to_string();
+            let close = (10_000 + i * 10) * if i >= 120 { 2 } else { 1 };
+            if i == 120 {
+                jump_day = label.clone();
+            }
+            months
+                .entry(label[..7].to_string())
+                .or_default()
+                .push(us_row("NVDA", &label, close, 5_000, 0));
+            i += 1;
+        }
+        day = day.succ_opt().unwrap();
+    }
+    for (month, rows) in months {
+        commit(&lake, &format!("market=US/tf=D1/period={month}"), rows);
+    }
+    let reads = analysis::InstrumentReads::new(repo.root());
+    reads.index().warm(&lake, "US");
+    let nvda = us_nvda();
+    let (whole, _) = chart::read_tf(&reads, &nvda, chart::Tf::D1, 1_000, false).unwrap();
+    assert_eq!(whole["completeness"], "COMPLETE");
+    let marks = whole["break_marks"].as_array().unwrap();
+    assert_eq!(marks.len(), 1, "{marks:?}");
+    assert_eq!(marks[0]["status"], "PENDING_VERIFICATION");
+    assert_eq!(marks[0]["trade_date"], json!(jump_day));
+    assert_eq!(whole["cuts"], json!([]));
+    let paged = pages(&reads, &nvda, chart::Tf::D1, 30, false);
+    assert_eq!(paged.len(), 7);
+    let joined = joined_daily(&paged);
+    assert_eq!(joined["break_marks"], whole["break_marks"]);
+    assert_eq!(joined["rows"], whole_daily(&whole)["rows"]);
+    let marked: Vec<&Value> = paged
+        .iter()
+        .filter(|p| !p["break_marks"].as_array().unwrap().is_empty())
+        .collect();
+    assert_eq!(marked.len(), 1);
+    assert!(
+        marked[0]["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row[0] == json!(jump_day))
+    );
 }
 
 /// The repository's own lake (skipped without one; reads every month of both markets, so it
@@ -4355,4 +4784,105 @@ fn the_runner_session_floor_is_carried_with_its_session_and_instants() {
             .contains("세션 하한을 아직 게시하지 않음"),
         "{none}"
     );
+}
+
+/// The repository's own lake (skipped without one; `--ignored`): the desk's daily chart pages
+/// back through every stored month — `005930` and `AAPL`, `D1` / `W1` / `MN1`, the default page
+/// size — until `has_older` is false; the pages join without a bar twice, every page names the
+/// first page's `factor_revision`, and together they hold every bar of the lane (`total_count`), back to its first.
+/// Prints the latency of the first page (cold, then warm) and of the older pages.
+#[test]
+#[ignore = "reads the repository lake (every month of both markets)"]
+fn real_lake_daily_pages_reach_the_oldest_month() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let lake = chart::lake_root(&root);
+    if !lake.join("bars/market=KR/tf=D1").is_dir() {
+        eprintln!("no repository lake — skipped");
+        return;
+    }
+    let oldest_month = |market: &str| {
+        let mut months: Vec<String> =
+            std::fs::read_dir(lake.join(format!("bars/market={market}/tf=D1")))
+                .unwrap()
+                .filter_map(|e| e.ok()?.file_name().into_string().ok())
+                .filter_map(|n| n.strip_prefix("period=").map(str::to_string))
+                .collect();
+        months.sort();
+        months[0].clone()
+    };
+    let reads = analysis::InstrumentReads::new(&root);
+    let warm = std::time::Instant::now();
+    reads.index().warm(&lake, "KR");
+    reads.index().warm(&lake, "US");
+    eprintln!("daily index warm {:?}", warm.elapsed());
+    for (market, symbol) in [("KR", "005930"), ("US", "AAPL")] {
+        let inst = analysis::instrument(Some(market), Some(symbol)).unwrap();
+        for tf in [chart::Tf::D1, chart::Tf::W1, chart::Tf::MN1] {
+            let start = std::time::Instant::now();
+            let (first, _) = chart::read_tf(&reads, &inst, tf, chart::DEFAULT_BARS, false).unwrap();
+            let cold = start.elapsed();
+            let start = std::time::Instant::now();
+            let _ = chart::read_tf(&reads, &inst, tf, chart::DEFAULT_BARS, false).unwrap();
+            let again = start.elapsed();
+            assert_eq!(first["completeness"], "COMPLETE", "{symbol}");
+            let stamps_of = |page: &Value| -> Vec<i64> {
+                page["row_ts"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|t| t.as_i64().unwrap())
+                    .collect()
+            };
+            let mut stamps = stamps_of(&first);
+            let mut oldest = first["rows"][0][0].as_str().unwrap_or("").to_string();
+            let mut page = first.clone();
+            let mut took = Vec::new();
+            let mut count = 1;
+            while let Some(cursor) = page["older_cursor"].as_i64() {
+                let start = std::time::Instant::now();
+                let (older, _) = chart::read_tf_page(
+                    &reads,
+                    &inst,
+                    tf,
+                    chart::DEFAULT_BARS,
+                    false,
+                    Some(cursor),
+                )
+                .unwrap();
+                took.push(start.elapsed());
+                assert_eq!(older["factor_revision"], first["factor_revision"]);
+                assert_eq!(older["price_basis"]["code"], first["price_basis"]["code"]);
+                let ts = stamps_of(&older);
+                assert!(
+                    ts.last().is_some_and(|t| *t < stamps[0]),
+                    "pages do not overlap"
+                );
+                stamps.splice(0..0, ts);
+                oldest = older["rows"][0][0].as_str().unwrap().to_string();
+                page = older;
+                count += 1;
+            }
+            assert!(stamps.windows(2).all(|w| w[0] < w[1]));
+            // Every bar of the lane, back to its first in the market's oldest stored months.
+            assert_eq!(
+                stamps.len(),
+                first["total_count"].as_u64().unwrap() as usize
+            );
+            assert!(
+                oldest[..7] >= *oldest_month(market),
+                "{symbol} {}",
+                tf.code()
+            );
+            took.sort();
+            eprintln!(
+                "DAILY PAGES {market} {symbol} {}: {count} pages, {} bars, oldest {oldest}, basis {} revision {} · first page {cold:?} (warm again {again:?}) · older pages: median {:?}, max {:?}",
+                tf.code(),
+                stamps.len(),
+                first["price_basis"]["code"],
+                first["factor_revision"],
+                took.get(took.len() / 2),
+                took.last(),
+            );
+        }
+    }
 }
