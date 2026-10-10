@@ -7,13 +7,15 @@
 
 use stock_data::adjust::{
     AdjustedSeries, AsOf, BarBasis, BreakVerdict, BreakVerdictKind, CutReason, FlagReason,
-    PricePolicy, ReplayMode, ResolveConfig, SeriesBar, adjust_series, explain_breaks,
+    Knowable, PricePolicy, Ratio, RawAction, ReplayMode, ResolveConfig, SeriesBar, adjust_series,
+    explain_breaks,
 };
 use stock_data::bar::Bar;
 use stock_data::edge::events::CensorReason;
-use stock_domain::canonical::date32_from_iso;
+use stock_domain::canonical::{CorporateActionKind, date32_from_iso};
 use stock_domain::market::MarketId;
 use stock_domain::numeric::Price;
+use stock_domain::quality::Quality;
 
 const DAY_NS: i64 = 86_400_000_000_000;
 const US_ID: &str = "US-000000123";
@@ -289,4 +291,110 @@ fn kr_breaks_stay_cuts_whatever_a_verdict_says() {
     assert_eq!(with.cuts[0].reason, CutReason::UnexplainedBreak);
     assert!(with.flags.is_empty());
     assert!(with.verdicts.is_empty());
+}
+
+/// TJGC 2025-12-10 (`verdicts.csv`): the last migrated bar (yfinance,
+/// adjusted through its receipt for the 2026-05-26 1:3 consolidation) closed
+/// 2.931, the first raw print 0.8951 — a stored ratio of 0.305, and the
+/// fact-check recorded `DATA_ERROR` for it. On the view the ledger's 1:3 row
+/// re-bases the raw prints before the ex-date (×3), so the pair reads
+/// 2.931 → 2.6853 (−8.4 %, the move the checker found): no break, so the
+/// verdict is not consulted and nothing is cut. Without the ledger row the
+/// same verdict cuts — a `DATA_ERROR` cuts only while the pair still breaks
+/// on the view's basis.
+#[test]
+fn a_data_error_verdict_does_not_cut_a_seam_the_view_joins() {
+    let tjgc = "US-000005440";
+    let receipt = d("2026-08-24");
+    let bar = |iso: &str, close: i64, basis: BarBasis| {
+        let p = |raw| Price::new(raw, 4).expect("price");
+        SeriesBar {
+            date: d(iso),
+            bar: Bar::new(
+                i64::from(d(iso)) * DAY_NS,
+                p(close),
+                p(close + 50),
+                p(close - 50),
+                p(close),
+                1_000,
+            )
+            .expect("bar"),
+            basis,
+        }
+    };
+    let migrated = BarBasis::AdjustedThrough(receipt);
+    let bars = vec![
+        bar("2025-12-05", 29_000, migrated),
+        bar("2025-12-08", 29_500, migrated),
+        bar("2025-12-09", 29_310, migrated),
+        bar("2025-12-10", 8_951, BarBasis::Raw),
+        bar("2025-12-11", 9_000, BarBasis::Raw),
+        bar("2026-05-22", 7_300, BarBasis::Raw),
+        bar("2026-05-26", 21_900, BarBasis::Raw),
+        bar("2026-05-27", 22_000, BarBasis::Raw),
+    ];
+    let consolidation = RawAction {
+        action_row_id: format!("massive_ca:split:{tjgc}:2026-05-26:e0:r0"),
+        action_id: format!("massive_ca:split:{tjgc}:2026-05-26:e0"),
+        instrument_id: tjgc.to_string(),
+        kind: CorporateActionKind::ReverseSplit,
+        ex_date: Some(d("2026-05-26")),
+        record_date: None,
+        ratio: Some(Ratio::new(1, 3).expect("ratio")),
+        cash: None,
+        knowable: Knowable::At(CHECKED - 7 * DAY_NS),
+        ingested_at_ns: CHECKED - 7 * DAY_NS,
+        source_id: "massive_ca".to_string(),
+        source_revision: "massive_ca:rev".to_string(),
+        revision: 0,
+        supersedes: None,
+        quality: Quality::Healthy,
+    };
+    let mut error = verdict(BreakVerdictKind::DataError, tjgc, CHECKED);
+    error.session_date = d("2025-12-10");
+    error.verdict_id = format!("US:{tjgc}:2025-12-10:r0");
+    let when = at(CHECKED, ReplayMode::IdealPit);
+    let sessions: Vec<i32> = bars.iter().map(|b| b.date).collect();
+    let run = |actions: &[RawAction]| {
+        adjust_series(
+            tjgc,
+            MarketId::Us,
+            &bars,
+            actions,
+            std::slice::from_ref(&error),
+            &when,
+            &sessions,
+            &PricePolicy::back_adjusted(),
+            &ResolveConfig::default(),
+        )
+        .expect("view")
+    };
+
+    let joined = run(std::slice::from_ref(&consolidation));
+    assert_eq!(
+        joined.applied.len(),
+        1,
+        "the 1:3 factor re-bases the raw prints"
+    );
+    assert!(joined.cuts.is_empty(), "{:?}", joined.cuts);
+    assert!(joined.flags.is_empty(), "{:?}", joined.flags);
+    assert!(joined.verdicts.is_empty(), "no break, no verdict consulted");
+    // One stretch (the fixture skips Dec–May: a calendar gap, not a cut).
+    assert_eq!(joined.segments(400).len(), 1);
+
+    // The ledger row absent: the stored ratio is the view's, the verdict cuts.
+    let stored = run(&[]);
+    assert_eq!(
+        stored
+            .cuts
+            .iter()
+            .map(|c| (c.index, c.reason.clone()))
+            .collect::<Vec<_>>(),
+        vec![(
+            3,
+            CutReason::VerifiedDataError {
+                verdict_id: format!("US:{tjgc}:2025-12-10:r0")
+            }
+        )]
+    );
 }
