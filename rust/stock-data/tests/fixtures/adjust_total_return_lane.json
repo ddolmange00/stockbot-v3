@@ -1,0 +1,232 @@
+{
+  "bars": [
+    {
+      "close": 2420190000,
+      "date": 20514,
+      "multiplier": "1/1"
+    },
+    {
+      "close": 2408170000,
+      "date": 20515,
+      "multiplier": "1/1"
+    },
+    {
+      "close": 2412980000,
+      "date": 20516,
+      "multiplier": "1/1"
+    },
+    {
+      "close": 2434610000,
+      "date": 20517,
+      "multiplier": "1/1"
+    },
+    {
+      "close": 2422590000,
+      "date": 20518,
+      "multiplier": "1/1"
+    },
+    {
+      "close": 2427500000,
+      "date": 20521,
+      "multiplier": "1/1"
+    },
+    {
+      "close": 2449560000,
+      "date": 20522,
+      "multiplier": "1/1"
+    },
+    {
+      "close": 2437300000,
+      "date": 20523,
+      "multiplier": "1/1"
+    },
+    {
+      "close": 2442210000,
+      "date": 20524,
+      "multiplier": "1/1"
+    },
+    {
+      "close": 2464280000,
+      "date": 20525,
+      "multiplier": "1/1"
+    },
+    {
+      "close": 2500000000,
+      "date": 20528,
+      "multiplier": "1/2"
+    },
+    {
+      "close": 2505000000,
+      "date": 20529,
+      "multiplier": "1/2"
+    },
+    {
+      "close": 2527500000,
+      "date": 20530,
+      "multiplier": "1/2"
+    },
+    {
+      "close": 2515000000,
+      "date": 20531,
+      "multiplier": "1/2"
+    },
+    {
+      "close": 2520000000,
+      "date": 20532,
+      "multiplier": "1/2"
+    },
+    {
+      "close": 2542500000,
+      "date": 20535,
+      "multiplier": "1/2"
+    },
+    {
+      "close": 2530000000,
+      "date": 20536,
+      "multiplier": "1/2"
+    },
+    {
+      "close": 2535000000,
+      "date": 20537,
+      "multiplier": "1/2"
+    },
+    {
+      "close": 2557500000,
+      "date": 20538,
+      "multiplier": "1/2"
+    },
+    {
+      "close": 2545000000,
+      "date": 20539,
+      "multiplier": "1/2"
+    },
+    {
+      "close": 2550000000,
+      "date": 20542,
+      "multiplier": "1/2"
+    },
+    {
+      "close": 2572500000,
+      "date": 20543,
+      "multiplier": "1/2"
+    },
+    {
+      "close": 2560000000,
+      "date": 20544,
+      "multiplier": "1/2"
+    },
+    {
+      "close": 2565000000,
+      "date": 20545,
+      "multiplier": "1/2"
+    },
+    {
+      "close": 2587500000,
+      "date": 20546,
+      "multiplier": "1/2"
+    },
+    {
+      "close": 2575000000,
+      "date": 20549,
+      "multiplier": "1/2"
+    },
+    {
+      "close": 2580000000,
+      "date": 20550,
+      "multiplier": "1/2"
+    },
+    {
+      "close": 2602500000,
+      "date": 20551,
+      "multiplier": "1/2"
+    },
+    {
+      "close": 2590000000,
+      "date": 20552,
+      "multiplier": "1/2"
+    },
+    {
+      "close": 2595000000,
+      "date": 20553,
+      "multiplier": "1/2"
+    },
+    {
+      "close": 2617500000,
+      "date": 20556,
+      "multiplier": "1/2"
+    },
+    {
+      "close": 2605000000,
+      "date": 20557,
+      "multiplier": "1/2"
+    },
+    {
+      "close": 2560000000,
+      "date": 20558,
+      "multiplier": "1/2"
+    },
+    {
+      "close": 2582500000,
+      "date": 20559,
+      "multiplier": "1/2"
+    },
+    {
+      "close": 2570000000,
+      "date": 20560,
+      "multiplier": "1/2"
+    },
+    {
+      "close": 2575000000,
+      "date": 20563,
+      "multiplier": "1/2"
+    },
+    {
+      "close": 2597500000,
+      "date": 20564,
+      "multiplier": "1/2"
+    },
+    {
+      "close": 2585000000,
+      "date": 20565,
+      "multiplier": "1/1"
+    },
+    {
+      "close": 2590000000,
+      "date": 20566,
+      "multiplier": "1/1"
+    },
+    {
+      "close": 2612500000,
+      "date": 20567,
+      "multiplier": "1/1"
+    },
+    {
+      "close": 2600000000,
+      "date": 20570,
+      "multiplier": "1/1"
+    },
+    {
+      "close": 2605000000,
+      "date": 20571,
+      "multiplier": "1/1"
+    },
+    {
+      "close": 2627500000,
+      "date": 20572,
+      "multiplier": "1/1"
+    },
+    {
+      "close": 2615000000,
+      "date": 20573,
+      "multiplier": "1/1"
+    },
+    {
+      "close": 2620000000,
+      "date": 20574,
+      "multiplier": "1/1"
+    }
+  ],
+  "cuts": [],
+  "flags": [],
+  "scale": 8
+}
