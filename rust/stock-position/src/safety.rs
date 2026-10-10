@@ -14,6 +14,7 @@ use crate::intent::{PositionIntent, Purpose, Side};
 use crate::state::{
     KillState, LotOrigin, PositionPhase, PositionState, RungKind, RungStatus, Sleeve, whole_shares,
 };
+use stock_domain::numeric::RoundMode;
 
 /// Refuses a state that is already inconsistent.
 ///
@@ -419,8 +420,14 @@ pub(crate) fn check_invariants_rearming(
     intents: &[PositionIntent],
     rearmed: Option<usize>,
 ) -> Result<(), PositionError> {
-    // 1, 2, 6 — the stop is monotone upward.
-    match (prev.stop(), next.stop()) {
+    // 1, 2, 6 — the stop is monotone upward — compared on one price basis: a capital
+    // action applied by this transition puts the old stop on the new basis first
+    // (LIVE-12; rounded up, as the reducer re-bases it).
+    let prev_stop = match (prev.stop(), next.price_step_from(prev)?) {
+        (Some(stop), Some(step)) => Some(step.price(stop, RoundMode::Up)?),
+        (stop, _) => stop,
+    };
+    match (prev_stop, next.stop()) {
         (Some(before), Some(after)) if after.raw() < before.raw() => {
             return Err(PositionError::InvariantViolated(Invariant::StopRaiseOnly));
         }

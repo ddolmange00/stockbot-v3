@@ -36,7 +36,7 @@
 use std::collections::BTreeMap;
 
 use stock_domain::instrument::InstrumentId;
-use stock_domain::numeric::{Fixed, Money, Price, Qty};
+use stock_domain::numeric::{Fixed, Money, Price, Qty, RoundMode};
 use stock_domain::package::PositionPin;
 use stock_domain::time::OrderingKey;
 
@@ -1717,6 +1717,258 @@ pub struct PyramidBook {
     pub plan_live: bool,
 }
 
+// ── corporate actions on a held lot (plan/LIVE.md LIVE-12) ───────────────────
+
+/// Largest term a [`QtyFactor`] keeps: real share actions are small integer pairs
+/// (2:1, 1:10, 11:10, 1:32 000 at the extreme); anything past this is refused, never
+/// rounded.
+pub const QTY_FACTOR_TERM_LIMIT: i64 = 1_000_000_000;
+
+fn gcd_i64(mut a: i64, mut b: i64) -> i64 {
+    while b != 0 {
+        let t = a % b;
+        a = b;
+        b = t;
+    }
+    a.abs()
+}
+
+/// The share factor of a capital action on a held lot: `num / den` new shares per old
+/// share — a 2:1 split is `2/1`, a 1:10 consolidation `1/10`, a 10 % bonus issue
+/// `11/10`. Prices move by its reciprocal (`price × den / num`): the actions this
+/// covers (split, reverse split, bonus issue, a capital reduction by consolidation)
+/// re-base price and quantity by one factor and leave the money the lot cost alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "QtyFactorWire", into = "QtyFactorWire")]
+pub struct QtyFactor {
+    num: i64,
+    den: i64,
+}
+
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QtyFactorWire {
+    num: i64,
+    den: i64,
+}
+
+impl From<QtyFactor> for QtyFactorWire {
+    fn from(factor: QtyFactor) -> QtyFactorWire {
+        QtyFactorWire {
+            num: factor.num,
+            den: factor.den,
+        }
+    }
+}
+
+impl TryFrom<QtyFactorWire> for QtyFactor {
+    type Error = PositionError;
+
+    fn try_from(wire: QtyFactorWire) -> Result<QtyFactor, PositionError> {
+        QtyFactor::new(wire.num, wire.den)
+    }
+}
+
+impl QtyFactor {
+    /// One.
+    pub const ONE: QtyFactor = QtyFactor { num: 1, den: 1 };
+
+    /// `num / den`, both positive and at most [`QTY_FACTOR_TERM_LIMIT`], reduced.
+    pub fn new(num: i64, den: i64) -> Result<QtyFactor, PositionError> {
+        if num <= 0 || den <= 0 || num > QTY_FACTOR_TERM_LIMIT || den > QTY_FACTOR_TERM_LIMIT {
+            return Err(PositionError::invalid_field(
+                "qty_factor",
+                &format!("{num}/{den} is not a positive share factor within the term limit"),
+            ));
+        }
+        let g = gcd_i64(num, den);
+        Ok(QtyFactor {
+            num: num / g,
+            den: den / g,
+        })
+    }
+
+    /// Numerator (new shares).
+    pub const fn num(self) -> i64 {
+        self.num
+    }
+
+    /// Denominator (old shares).
+    pub const fn den(self) -> i64 {
+        self.den
+    }
+
+    /// `self / other` — the step from a factor already applied to a corrected one.
+    pub fn over(self, other: QtyFactor) -> Result<QtyFactor, PositionError> {
+        let num = i128::from(self.num) * i128::from(other.den);
+        let den = i128::from(self.den) * i128::from(other.num);
+        let g = {
+            let (mut a, mut b) = (num, den);
+            while b != 0 {
+                let t = a % b;
+                a = b;
+                b = t;
+            }
+            a
+        };
+        let (num, den) = (num / g, den / g);
+        QtyFactor::new(
+            i64::try_from(num).map_err(|_| PositionError::Overflow("qty_factor.over"))?,
+            i64::try_from(den).map_err(|_| PositionError::Overflow("qty_factor.over"))?,
+        )
+    }
+
+    /// `self × other`.
+    pub fn then(self, other: QtyFactor) -> Result<QtyFactor, PositionError> {
+        self.over(QtyFactor {
+            num: other.den,
+            den: other.num,
+        })
+    }
+
+    /// `floor(qty × num / den)` and the fraction of a share left over (`rem / den`).
+    pub fn shares(self, qty: i64) -> Result<(i64, i64), PositionError> {
+        let exact = i128::from(qty) * i128::from(self.num);
+        let den = i128::from(self.den);
+        let kept = i64::try_from(exact.div_euclid(den))
+            .map_err(|_| PositionError::Overflow("qty_factor.shares"))?;
+        let rem = i64::try_from(exact.rem_euclid(den))
+            .map_err(|_| PositionError::Overflow("qty_factor.shares"))?;
+        Ok((kept, rem))
+    }
+
+    /// `price × den / num` at the price's own scale, rounded by `mode`.
+    pub fn price(self, price: Price, mode: RoundMode) -> Result<Price, PositionError> {
+        let n = i128::from(price.raw()) * i128::from(self.den);
+        let d = i128::from(self.num);
+        let floor = n.div_euclid(d);
+        let rem = n.rem_euclid(d);
+        let raw = match mode {
+            RoundMode::Down => floor,
+            RoundMode::Up if rem > 0 => floor + 1,
+            RoundMode::Up => floor,
+            RoundMode::Nearest if rem * 2 >= d => floor + 1,
+            RoundMode::Nearest => floor,
+        };
+        let raw = i64::try_from(raw).map_err(|_| PositionError::Overflow("qty_factor.price"))?;
+        Ok(Price::new(raw, price.scale())?)
+    }
+}
+
+code_enum! {
+    /// Whether the broker has shown the re-based quantity (`plan/LIVE.md` LIVE-12).
+    pub enum RebaseStatus {
+        /// Applied before the ex session from the ledger's factor: prices are on the new
+        /// basis now (the stop must be read against new-basis prints); the quantity is
+        /// the expected one until the broker's holdings show it.
+        Provisional => "PROVISIONAL",
+        /// A reconciliation saw the broker hold exactly the expected quantity.
+        Confirmed => "CONFIRMED",
+    }
+}
+
+/// A later ledger revision of an applied action, kept as an audit record (who: the
+/// revision; when: the event's ordering key; what moved).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RebaseCorrection {
+    /// The ledger revision the correction came from.
+    pub revision: u32,
+    /// The factor in force before it.
+    pub from: QtyFactor,
+    /// The corrected factor.
+    pub to: QtyFactor,
+    /// The status the rebase had when it was corrected: a `PROVISIONAL` one re-bases
+    /// quantity and prices from the lot it started from; a `CONFIRMED` one moves the
+    /// prices only — the quantity is the broker's.
+    pub status: RebaseStatus,
+    /// The event that applied it.
+    pub at: OrderingKey,
+}
+
+/// One capital action applied to a held lot (`plan/LIVE.md` LIVE-12).
+///
+/// The lot's orders and fills are broker statements and stay as they were stated, in
+/// the shares of their own day: `prior_orders` names every order that existed when the
+/// action was applied, and every check that compares an order with the plan or the
+/// book converts it by the factors of the actions it predates
+/// ([`PositionState::order_basis_factor`]). The plan (stop, ladder triggers, planned
+/// quantities of the rungs not yet sent) and the book (quantity, average) move to the
+/// new basis; the money the lot cost does not, except the cost of a fraction of a share
+/// the action leaves (`removed_cost` — paid out as cash in lieu, outside this ledger).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BasisRebase {
+    /// The ledger action (`corporate_actions.v1` `action_id`).
+    pub action_id: String,
+    /// The ledger revision last applied.
+    pub revision: u32,
+    /// The first session on the new basis (`Date32`, market-local).
+    pub ex_date: i32,
+    /// The share factor applied to the quantity.
+    pub qty_factor: QtyFactor,
+    /// The factor the prices were divided by — `qty_factor` unless a correction
+    /// arrived after the broker confirmed the quantity.
+    pub price_factor: QtyFactor,
+    /// The quantity and cost before the action (a provisional correction starts
+    /// over from them).
+    pub qty_before: Qty,
+    /// Cost basis before the action.
+    pub cost_before: Money,
+    /// The quantity the broker must show for the rebase to be confirmed.
+    pub expected_qty: Qty,
+    /// The fraction of a share left over (`fraction_rem / qty_factor.den`), paid as
+    /// cash in lieu.
+    pub fraction_rem: i64,
+    /// The cost basis that fraction carried, taken off the lot.
+    pub removed_cost: Money,
+    /// Every order of the lot when the action was applied (orders are in the shares
+    /// of their own day).
+    pub prior_orders: std::collections::BTreeSet<OrderId>,
+    /// Provisional until the broker's holdings show `expected_qty`.
+    pub status: RebaseStatus,
+    /// The event that applied it.
+    pub applied_at: OrderingKey,
+    /// Later revisions, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub corrections: Vec<RebaseCorrection>,
+}
+
+impl LadderRung {
+    /// The same rung on a new price basis (LIVE-12): its trigger re-based, and — for a
+    /// rung not yet sent — its planned size; a `PLANNED` rung the action leaves less
+    /// than a share is written off (`DISCARDED`). A rung whose order exists keeps its
+    /// size, stated in its order's shares (the order is in `prior_orders`).
+    pub(crate) fn rebased(&self, factor: QtyFactor) -> Result<LadderRung, PositionError> {
+        let trigger_price = factor.price(self.trigger_price, RoundMode::Nearest)?;
+        if trigger_price.raw() <= 0 {
+            return Err(PositionError::RebaseRefused(
+                "a rung's re-based trigger is not a positive price",
+            ));
+        }
+        if self.status != RungStatus::Planned {
+            return Ok(LadderRung {
+                trigger_price,
+                ..self.clone()
+            });
+        }
+        let (planned, _) = factor.shares(self.planned_qty.raw())?;
+        Ok(if planned > 0 {
+            LadderRung {
+                trigger_price,
+                planned_qty: Qty::new(planned, 0)?,
+                ..self.clone()
+            }
+        } else {
+            LadderRung {
+                trigger_price,
+                status: RungStatus::Discarded,
+                ..self.clone()
+            }
+        })
+    }
+}
+
 // ── state ────────────────────────────────────────────────────────────────────
 
 /// What a caller supplies to open a position whose opening fill has already
@@ -1838,6 +2090,8 @@ pub struct PositionState {
     /// are the names of shares already counted or a further sale
     /// (`GPT-AUTO-CHECK-8c-0008` P0-1).
     pending: FillLedger,
+    /// Capital actions applied to the lot, oldest first (LIVE-12, [`BasisRebase`]).
+    rebases: Vec<BasisRebase>,
     last_event_seq: OrderingKey,
 }
 
@@ -1873,6 +2127,10 @@ struct PositionStateWire {
     exit_orders: BTreeMap<OrderId, ExitOrder>,
     fills: FillLedger,
     pending: FillLedger,
+    /// Absent in a document written before LIVE-12 (no action applied) and omitted
+    /// while empty, so such a lot's bytes do not change.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    rebases: Vec<BasisRebase>,
     last_event_seq: OrderingKey,
 }
 
@@ -1900,6 +2158,7 @@ impl From<PositionState> for PositionStateWire {
             exit_orders: state.exit_orders,
             fills: state.fills,
             pending: state.pending,
+            rebases: state.rebases,
             last_event_seq: state.last_event_seq,
         }
     }
@@ -1931,6 +2190,7 @@ impl TryFrom<PositionStateWire> for PositionState {
             exit_orders: wire.exit_orders,
             fills: wire.fills,
             pending: wire.pending,
+            rebases: wire.rebases,
             last_event_seq: wire.last_event_seq,
         };
         state.check_restored()?;
@@ -2067,6 +2327,7 @@ impl PositionState {
             exit_orders: BTreeMap::new(),
             fills: FillLedger::new(),
             pending: FillLedger::new(),
+            rebases: Vec::new(),
             last_event_seq: opened_at_seq,
         };
         crate::safety::check_state_wellformed(&state)?;
@@ -2256,6 +2517,7 @@ impl PositionState {
             exit_orders: BTreeMap::new(),
             fills: FillLedger::new(),
             pending: FillLedger::new(),
+            rebases: Vec::new(),
             last_event_seq: opened_at_seq,
         };
         crate::safety::check_state_wellformed(&state)?;
@@ -2349,7 +2611,13 @@ impl PositionState {
     /// a lot opened by its fill, whose original size no order records.
     pub fn pyramid_book(&self) -> Option<PyramidBook> {
         let entry = self.entry.as_ref()?;
-        let mut base = entry.order().cumulative_filled().raw();
+        // Orders are in the shares of their own day; the book is in today's (LIVE-12).
+        let current = |order_id: &OrderId, qty: i64| -> i64 {
+            self.order_basis_factor(order_id)
+                .and_then(|factor| factor.shares(qty))
+                .map_or(qty, |(kept, _)| kept)
+        };
+        let mut base = current(entry.order_id(), entry.order().cumulative_filled().raw());
         let mut adds_taken: u32 = 0;
         let mut last_add_qty = None;
         let mut add_live = false;
@@ -2357,15 +2625,20 @@ impl PositionState {
         for rung in self.ladder.rungs() {
             match rung.kind() {
                 RungKind::Ladder | RungKind::Main => {
-                    base = base.saturating_add(rung.filled_qty());
+                    let filled = rung
+                        .order()
+                        .map_or(0, |order| current(order.order_id(), rung.filled_qty()));
+                    base = base.saturating_add(filled);
                     plan_live |= !rung.status().is_terminal();
                 }
                 RungKind::Pyramid => {
                     if rung.counts_as_add() {
                         adds_taken = adds_taken.saturating_add(1);
                     }
-                    if rung.filled_qty() > 0 {
-                        last_add_qty = Some(rung.filled_qty());
+                    if let Some(order) = rung.order()
+                        && rung.filled_qty() > 0
+                    {
+                        last_add_qty = Some(current(order.order_id(), rung.filled_qty()));
                     }
                     add_live |= !rung.status().is_terminal();
                 }
@@ -2639,6 +2912,87 @@ impl PositionState {
     }
 
     // ── policy-visible transitions ──────────────────────────────────────────
+
+    /// Capital actions applied to the lot, oldest first (LIVE-12).
+    pub fn rebases(&self) -> &[BasisRebase] {
+        &self.rebases
+    }
+
+    /// Whether `order_id` existed when a capital action was applied — its quantities are
+    /// in the shares of its own day.
+    pub fn is_prior_order(&self, order_id: &OrderId) -> bool {
+        self.rebases
+            .iter()
+            .any(|rebase| rebase.prior_orders.contains(order_id))
+    }
+
+    /// The share factor from `order_id`'s basis to the lot's current one: the product
+    /// of the factors of every action it predates (one for an order sent since).
+    pub fn order_basis_factor(&self, order_id: &OrderId) -> Result<QtyFactor, PositionError> {
+        let mut factor = QtyFactor::ONE;
+        for rebase in &self.rebases {
+            if rebase.prior_orders.contains(order_id) {
+                factor = factor.then(rebase.qty_factor)?;
+            }
+        }
+        Ok(factor)
+    }
+
+    /// The price step a transition from `prev` to `self` applied: a new action's factor,
+    /// or a correction's `new / old` (LIVE-12 — the stop-raise-only check compares the
+    /// old stop on the new basis). `None` = no capital action moved prices.
+    pub fn price_step_from(
+        &self,
+        prev: &PositionState,
+    ) -> Result<Option<QtyFactor>, PositionError> {
+        match (prev.rebases.last(), self.rebases.last()) {
+            _ if self.rebases.len() == prev.rebases.len() + 1 => {
+                Ok(self.rebases.last().map(|r| r.price_factor))
+            }
+            (Some(before), Some(after))
+                if self.rebases.len() == prev.rebases.len()
+                    && before.price_factor != after.price_factor =>
+            {
+                Ok(Some(after.price_factor.over(before.price_factor)?))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Every order the lot has sent: its entry, its rungs' and its reduce orders.
+    pub(crate) fn order_ids(&self) -> std::collections::BTreeSet<OrderId> {
+        let mut ids = std::collections::BTreeSet::new();
+        if let Some(entry) = &self.entry {
+            ids.insert(entry.order_id().clone());
+        }
+        for rung in self.ladder.rungs() {
+            if let Some(order) = rung.order() {
+                ids.insert(order.order_id().clone());
+            }
+        }
+        ids.extend(self.exit_orders.keys().cloned());
+        ids
+    }
+
+    pub(crate) fn with_rebases(&self, rebases: Vec<BasisRebase>) -> PositionState {
+        PositionState {
+            rebases,
+            ..self.clone()
+        }
+    }
+
+    /// Re-bases both stops at once (LIVE-12): the reducer's, never a policy's.
+    pub(crate) fn with_stops(
+        &self,
+        stop: Option<Price>,
+        initial_stop: Option<Price>,
+    ) -> PositionState {
+        PositionState {
+            stop,
+            initial_stop,
+            ..self.clone()
+        }
+    }
 
     /// Proposes a new stop. Public because a [`crate::PositionPolicy`] must be
     /// able to trail; a proposal that lowers the stop is refused by

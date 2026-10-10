@@ -337,6 +337,25 @@ pub enum PositionEvent {
         /// Engine time, ns since the unix epoch.
         now_ns: i64,
     },
+    /// A capital action re-bases the lot by one share factor (`plan/LIVE.md` LIVE-12):
+    /// a split, reverse split, bonus issue or capital reduction by consolidation,
+    /// `qty_num / qty_den` new shares per old one, prices by the reciprocal. Issued by
+    /// the runner before the action's first session on the new basis, from the ledger
+    /// row knowable then; the same action with a later revision is a correction.
+    CorporateAction {
+        /// Causal order.
+        ordering: OrderingKey,
+        /// Ledger action id.
+        action_id: String,
+        /// Ledger revision.
+        revision: u32,
+        /// First session on the new basis (`Date32`, market-local).
+        ex_date: i32,
+        /// New shares.
+        qty_num: i64,
+        /// Old shares.
+        qty_den: i64,
+    },
     /// A new mark and, when one is confirmed, the structural level under it.
     MarketData {
         /// Causal order.
@@ -371,6 +390,7 @@ impl PositionEvent {
             | PositionEvent::SleeveChangeRequested { ordering, .. }
             | PositionEvent::Kill { ordering, .. }
             | PositionEvent::Clock { ordering, .. }
+            | PositionEvent::CorporateAction { ordering, .. }
             | PositionEvent::MarketData { ordering, .. } => ordering,
         }
     }
@@ -396,6 +416,7 @@ impl PositionEvent {
             PositionEvent::SleeveChangeRequested { .. } => "SLEEVE_CHANGE_REQUESTED",
             PositionEvent::Kill { .. } => "KILL",
             PositionEvent::Clock { .. } => "CLOCK",
+            PositionEvent::CorporateAction { .. } => "CORPORATE_ACTION",
             PositionEvent::MarketData { .. } => "MARKET_DATA",
         }
     }

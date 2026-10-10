@@ -150,7 +150,8 @@ pub use policies::{
 pub use policy::{HoldPolicy, PolicyContext, PositionPolicy, PromotionGate};
 pub use reducer::reduce_position;
 pub use state::{
-    EntryOpen, EntryOrder, ExitOrder, FillId, KillState, LadderRung, LotOrigin, OrderId,
-    OrderProgress, PlannedLadder, PositionOpen, PositionPhase, PositionState, PyramidBook, RungId,
-    RungKind, RungStatus, Sleeve,
+    BasisRebase, EntryOpen, EntryOrder, ExitOrder, FillId, KillState, LadderRung, LotOrigin,
+    OrderId, OrderProgress, PlannedLadder, PositionOpen, PositionPhase, PositionState, PyramidBook,
+    QTY_FACTOR_TERM_LIMIT, QtyFactor, RebaseCorrection, RebaseStatus, RungId, RungKind, RungStatus,
+    Sleeve,
 };

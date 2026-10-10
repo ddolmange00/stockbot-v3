@@ -64,9 +64,11 @@ use crate::intent::{PositionIntent, Purpose, ReasonCode, Side, Transition};
 use crate::policy::{PolicyContext, PositionPolicy};
 use crate::safety::{check_invariants_rearming, check_policy_scope, check_state_wellformed};
 use crate::state::{
-    ExitOrder, FillId, KillState, LadderRung, LotOrigin, OrderId, OrderProgress, PositionPhase,
-    PositionState, RungId, RungKind, RungStatus, Sleeve, ceil_div, checked_mul_qty_price,
+    BasisRebase, ExitOrder, FillId, KillState, LadderRung, LotOrigin, OrderId, OrderProgress,
+    PlannedLadder, PositionPhase, PositionState, QtyFactor, RebaseCorrection, RebaseStatus, RungId,
+    RungKind, RungStatus, Sleeve, ceil_div, checked_mul_qty_price,
 };
+use stock_domain::time::OrderingKey;
 
 /// Applies one event to one position.
 ///
@@ -223,6 +225,21 @@ fn apply_mechanical(
     match event {
         PositionEvent::Clock { now_ns, .. } => on_clock(state, *now_ns),
         PositionEvent::MarketData { last, .. } => on_market_data(state, *last, ctx),
+        PositionEvent::CorporateAction {
+            ordering,
+            action_id,
+            revision,
+            ex_date,
+            qty_num,
+            qty_den,
+        } => on_corporate_action(
+            state,
+            action_id,
+            *revision,
+            *ex_date,
+            QtyFactor::new(*qty_num, *qty_den)?,
+            ordering,
+        ),
         PositionEvent::Kill { engaged, .. } => on_kill(state, *engaged),
         PositionEvent::StopUpdateRequested { new_stop, .. } => on_stop_update(state, *new_stop),
         PositionEvent::AddRequested {
@@ -332,6 +349,276 @@ fn under_order(err: PositionError, order_id: &OrderId) -> PositionError {
         },
         other => other,
     }
+}
+
+// ── corporate actions on a held lot (plan/LIVE.md LIVE-12) ───────────────────
+
+/// A capital action re-bases the lot by one share factor `q` (`STRATEGY.md` §1 4분리:
+/// price and accounting move together). Applied once, before the ex session, from the
+/// ledger's factor — the runner issues it; the reducer only does the arithmetic:
+///
+/// * quantity `floor(qty × q)`, the fraction left over paid as cash in lieu: its share
+///   of the cost leaves the lot (`removed_cost`, rounded up so the cost kept never
+///   grows); the average is `ceil(cost / qty)` as for a fill;
+/// * the stop and the initial stop `÷ q` rounded **up** (the protective side: the
+///   re-based stop is never looser than the old one on the new basis), the mark `÷ q`
+///   to nearest, every rung trigger `÷ q` to nearest, and the planned size of a rung
+///   not yet sent `× q` (floor — written off below a share);
+/// * the frozen 1R, the reservation, the kill latch, the phase and the pin do not move;
+///   the lot's orders and fills stay as the broker stated them ([`BasisRebase`]).
+///
+/// Refused ([`PositionError::RebaseRefused`]) — the caller reconciles first and keeps
+/// adds blocked; a protective exit is never blocked by the refusal: while a buy or a
+/// reduce order is still live or a fill is held (an order straddling the ex-date cannot
+/// be counted in one share), outside `OPEN`, under unknown broker truth (frozen), when
+/// the action leaves no whole share, or when the re-based ladder no longer fits its
+/// price grid. A later ledger revision of the same action corrects it
+/// ([`on_corporate_action_correction`]); the same revision again is no change.
+fn on_corporate_action(
+    state: &PositionState,
+    action_id: &str,
+    revision: u32,
+    ex_date: i32,
+    factor: QtyFactor,
+    at: &OrderingKey,
+) -> Result<Mechanical, PositionError> {
+    refuse_if_closed(state)?;
+    refuse_if_unknown(state)?;
+    if action_id.trim().is_empty() {
+        return Err(PositionError::invalid_field(
+            "corporate_action.action_id",
+            "must not be blank",
+        ));
+    }
+    if let Some(index) = state
+        .rebases()
+        .iter()
+        .position(|rebase| rebase.action_id == action_id)
+    {
+        return on_corporate_action_correction(state, index, revision, factor, at);
+    }
+    rebase_preconditions(state)?;
+    let qty_before = state.qty();
+    let cost_before = state.cost_basis();
+    let (qty, cost, removed, fraction_rem) = rebased_book(qty_before, cost_before, factor)?;
+    let mut next = rebase_prices(state, factor)?;
+    next = next.with_book(qty, cost, average(cost, qty)?);
+    let mut rebases = state.rebases().to_vec();
+    rebases.push(BasisRebase {
+        action_id: action_id.to_string(),
+        revision,
+        ex_date,
+        qty_factor: factor,
+        price_factor: factor,
+        qty_before,
+        cost_before,
+        expected_qty: qty,
+        fraction_rem,
+        removed_cost: removed,
+        prior_orders: state.order_ids(),
+        status: RebaseStatus::Provisional,
+        applied_at: at.clone(),
+        corrections: Vec::new(),
+    });
+    Ok((
+        next.with_rebases(rebases),
+        Vec::new(),
+        ReasonCode::CorporateActionRebased,
+    ))
+}
+
+/// A later ledger revision of an applied action (owner decision 2026-10-11, lead
+/// relay): the same revision is no change; an older one is refused; a newer one with
+/// the same factor only records the revision. A different factor `q′` while the rebase
+/// is `PROVISIONAL` re-bases the book again from the lot it started from (and the
+/// prices by `q′ / q`), kept as a [`RebaseCorrection`].
+///
+/// Once the broker **confirmed** the quantity, that quantity is the factor (`qty_before
+/// × q` shares are held): a revision stating another factor contradicts the broker, and
+/// moving the prices alone would put the stop on a basis the shares are not on — the
+/// frozen 1R would no longer bound the lot (a 2:1 lot of 200 shares re-priced to 3:1
+/// moves the stop from 47.50 to 31.67 under 200 shares). It is refused
+/// ([`PositionError::RebaseRefused`]); the caller reconciles with the evidence.
+fn on_corporate_action_correction(
+    state: &PositionState,
+    index: usize,
+    revision: u32,
+    factor: QtyFactor,
+    at: &OrderingKey,
+) -> Result<Mechanical, PositionError> {
+    let applied = &state.rebases()[index];
+    if revision == applied.revision && factor == applied.price_factor {
+        return Ok((state.clone(), Vec::new(), ReasonCode::NoChange));
+    }
+    if revision <= applied.revision {
+        return Err(PositionError::RebaseRefused(
+            "an older or conflicting revision of an applied action",
+        ));
+    }
+    if index + 1 != state.rebases().len() {
+        return Err(PositionError::RebaseRefused(
+            "a correction of an action another action has since re-based",
+        ));
+    }
+    let mut record = applied.clone();
+    record.revision = revision;
+    if factor == applied.price_factor {
+        let mut rebases = state.rebases().to_vec();
+        rebases[index] = record;
+        return Ok((
+            state.with_rebases(rebases),
+            Vec::new(),
+            ReasonCode::CorporateActionCorrected,
+        ));
+    }
+    if applied.status == RebaseStatus::Confirmed {
+        return Err(PositionError::RebaseRefused(
+            "a revision contradicts the quantity the broker confirmed",
+        ));
+    }
+    let step = factor.over(applied.price_factor)?;
+    record.corrections.push(RebaseCorrection {
+        revision,
+        from: applied.price_factor,
+        to: factor,
+        status: applied.status,
+        at: at.clone(),
+    });
+    record.price_factor = factor;
+    rebase_preconditions(state)?;
+    let (qty, cost, removed, fraction_rem) =
+        rebased_book(applied.qty_before, applied.cost_before, factor)?;
+    let next = rebase_prices(state, step)?.with_book(qty, cost, average(cost, qty)?);
+    record.qty_factor = factor;
+    record.expected_qty = qty;
+    record.removed_cost = removed;
+    record.fraction_rem = fraction_rem;
+    let mut rebases = state.rebases().to_vec();
+    rebases[index] = record;
+    Ok((
+        next.with_rebases(rebases),
+        Vec::new(),
+        ReasonCode::CorporateActionCorrected,
+    ))
+}
+
+/// What a quantity re-base needs (module doc of [`on_corporate_action`]).
+fn rebase_preconditions(state: &PositionState) -> Result<(), PositionError> {
+    if state.phase() != PositionPhase::Open {
+        return Err(PositionError::RebaseRefused(
+            "the lot is not OPEN (a reduce or full exit is working)",
+        ));
+    }
+    let live_rung = state
+        .ladder()
+        .rungs()
+        .iter()
+        .any(|rung| rung.status().is_open());
+    let live_entry = state.entry().is_some_and(|entry| entry.status().is_open());
+    let live_exit = state
+        .exit_orders()
+        .values()
+        .any(|order| order.outstanding_raw() > 0);
+    if live_rung || live_entry || live_exit {
+        return Err(PositionError::RebaseRefused(
+            "an order is still live: it would straddle the ex-date",
+        ));
+    }
+    if state.pending_fills().ids().next().is_some() {
+        return Err(PositionError::RebaseRefused(
+            "a fill is held for reconciliation",
+        ));
+    }
+    Ok(())
+}
+
+/// `(qty, cost, removed cost, fraction remainder)` of `qty`/`cost` re-based by `factor`.
+fn rebased_book(
+    qty: Qty,
+    cost: Money,
+    factor: QtyFactor,
+) -> Result<(Qty, Money, Money, i64), PositionError> {
+    let (kept, rem) = factor.shares(qty.raw())?;
+    if kept <= 0 {
+        return Err(PositionError::RebaseRefused(
+            "the action leaves the lot no whole share",
+        ));
+    }
+    // cost kept = cost × kept / (qty × q) = cost × kept × den / (qty × num), floor.
+    let kept_cost = if rem == 0 {
+        cost.raw()
+    } else {
+        let n = i128::from(cost.raw()) * i128::from(kept) * i128::from(factor.den());
+        let d = i128::from(qty.raw()) * i128::from(factor.num());
+        i64::try_from(n.div_euclid(d)).map_err(|_| PositionError::Overflow("rebase.cost"))?
+    };
+    let removed = cost
+        .raw()
+        .checked_sub(kept_cost)
+        .ok_or(PositionError::Overflow("rebase.removed_cost"))?;
+    Ok((
+        Qty::new(kept, 0)?,
+        Money::new(kept_cost, cost.scale())?,
+        Money::new(removed, cost.scale())?,
+        rem,
+    ))
+}
+
+/// The displayed average, as a fill computes it (rounded up from the exact cost).
+fn average(cost: Money, qty: Qty) -> Result<Price, PositionError> {
+    Ok(Price::new(ceil_div(cost.raw(), qty.raw()), cost.scale())?)
+}
+
+/// The plan on the new price basis: stops up, mark and triggers to nearest, planned
+/// sizes of unsent rungs scaled (module doc of [`on_corporate_action`]).
+fn rebase_prices(state: &PositionState, factor: QtyFactor) -> Result<PositionState, PositionError> {
+    let stop = state
+        .stop()
+        .map(|stop| factor.price(stop, RoundMode::Up))
+        .transpose()?;
+    let initial = state
+        .initial_stop()
+        .map(|stop| factor.price(stop, RoundMode::Up))
+        .transpose()?;
+    let rungs = state
+        .ladder()
+        .rungs()
+        .iter()
+        .map(|rung| rung.rebased(factor))
+        .collect::<Result<Vec<_>, _>>()?;
+    let ladder = PlannedLadder::new(rungs).map_err(|_| {
+        PositionError::RebaseRefused("the re-based ladder no longer fits its price grid")
+    })?;
+    let mut next = state.with_stops(stop, initial).with_ladder(ladder);
+    if let Some(mark) = state.mark() {
+        next = next.with_mark(factor.price(mark, RoundMode::Nearest)?);
+    }
+    Ok(next)
+}
+
+/// A reconciliation that sees the broker hold the quantity a provisional rebase
+/// expects confirms it (LIVE-12: confirmed only on the broker's holdings). A different
+/// quantity leaves it provisional — the caller's reconciliation decides.
+fn confirm_rebases(state: &PositionState, broker_qty: Qty) -> PositionState {
+    if !state
+        .rebases()
+        .iter()
+        .any(|r| r.status == RebaseStatus::Provisional && r.expected_qty == broker_qty)
+    {
+        return state.clone();
+    }
+    let rebases = state
+        .rebases()
+        .iter()
+        .map(|r| {
+            let mut r = r.clone();
+            if r.status == RebaseStatus::Provisional && r.expected_qty == broker_qty {
+                r.status = RebaseStatus::Confirmed;
+            }
+            r
+        })
+        .collect();
+    state.with_rebases(rebases)
 }
 
 // ── clock and marks ──────────────────────────────────────────────────────────
@@ -2055,6 +2342,9 @@ fn on_reconciled(
     truth: &BrokerTruth,
     grid: Option<MarketId>,
 ) -> Result<Mechanical, PositionError> {
+    // A provisional capital action is confirmed by the broker's quantity (LIVE-12).
+    let confirmed = confirm_rebases(state, truth.qty);
+    let state = &confirmed;
     let scale = state.avg_price().scale();
     if truth.qty.scale() != 0 || truth.qty.raw() < 0 {
         return Err(PositionError::invalid_field(

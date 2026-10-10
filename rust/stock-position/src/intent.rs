@@ -64,6 +64,10 @@ code_enum! {
     pub enum ReasonCode {
         /// Nothing to do for this event.
         NoChange => "NO_CHANGE",
+        /// A capital action re-based the lot (LIVE-12).
+        CorporateActionRebased => "CORPORATE_ACTION_REBASED",
+        /// A later ledger revision corrected an applied capital action (LIVE-12).
+        CorporateActionCorrected => "CORPORATE_ACTION_CORRECTED",
         /// A fill was applied to the book.
         FillApplied => "FILL_APPLIED",
         /// A partial fill was applied; the remainder stays reserved.

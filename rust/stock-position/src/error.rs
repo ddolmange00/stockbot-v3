@@ -176,6 +176,13 @@ pub enum PositionError {
     #[error("scale mismatch: {0}")]
     ScaleMismatch(&'static str),
 
+    /// A capital action could not be applied to the lot as it stands (LIVE-12): an
+    /// order would straddle the ex-date, broker truth is unknown, the action leaves no
+    /// whole share, or the re-based ladder no longer fits its grid. The caller
+    /// reconciles first and keeps adds blocked; protective exits are not blocked.
+    #[error("corporate action rebase refused: {0}")]
+    RebaseRefused(&'static str),
+
     /// Integer arithmetic overflowed. Refused rather than wrapped.
     #[error("arithmetic overflow in {0}")]
     Overflow(&'static str),
