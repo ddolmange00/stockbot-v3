@@ -436,6 +436,8 @@ pub struct Store {
     instrument: super::analysis::InstrumentReads,
     /// What an atlas relations request reads (plan/UI.md §21).
     atlas: RwLock<Arc<AtlasIndex>>,
+    /// The rotation bodies built over the atlas index (§21.3).
+    rotations: atlas::rotation::Cache,
     /// The semantic overlays of the last tick (plan/UI.md §24) — the
     /// instrument page joins them at request time.
     semantic: RwLock<Arc<SemanticOverlay>>,
@@ -498,6 +500,7 @@ impl Store {
                 .with_live_state(runtime.state_dirs.first().cloned()),
             runtime,
             atlas: RwLock::new(Atlas::new(Path::new("")).index()),
+            rotations: atlas::rotation::Cache::default(),
             semantic: RwLock::new(Arc::new(SemanticOverlay::default())),
             last_request_us: AtomicI64::new(0),
             wake: (Mutex::new(false), Condvar::new()),
@@ -554,6 +557,11 @@ impl Store {
     /// The atlas index the last tick built (plan/UI.md §21).
     pub fn atlas(&self) -> Arc<AtlasIndex> {
         read(&self.atlas)
+    }
+
+    /// The rotation bodies kept built over the atlas index (§21.3).
+    pub fn rotations(&self) -> &atlas::rotation::Cache {
+        &self.rotations
     }
 
     /// The symbol dictionary index the last tick built.

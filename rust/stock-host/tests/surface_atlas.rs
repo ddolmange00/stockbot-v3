@@ -1550,6 +1550,73 @@ fn kr_group_levels_take_the_cap_of_each_session_once_the_boards_cover_the_axis()
     assert_eq!(us["weight_basis"]["rule"], "FIXED_ASOF_CAP");
 }
 
+/// The rotation cache (§21.3): a body is kept per checked arguments and the
+/// index parts it was built from — a quiet tick serves the kept body, a new
+/// cap set (a new tree at a new instant) is a miss whose body is the one the
+/// new index computes, and the older bodies go.
+#[test]
+fn a_kept_rotation_is_served_until_a_part_it_read_is_rebuilt() {
+    use stock_host::surface_http::atlas::rotation::{Args, Cache, ROTATION, rotation_of};
+    use stock_host::surface_http::envelope::{Effort, Published};
+
+    let repo = Repo::with_bars("rotation-cache", |root| commit_rotation_bars(root, false));
+    let names = names(repo.root());
+    let mut atlas = Atlas::new(repo.root());
+    let build = |index: &atlas::AtlasIndex, args: &Args| {
+        let (data, files) = rotation_of(index, args).unwrap();
+        Arc::new(Published::build(
+            ROTATION,
+            &data,
+            &files,
+            NOW_US,
+            String::new(),
+            Effort::Dynamic,
+        ))
+    };
+    let field = Args::parse(Some("KR"), Some("FIELD:KR:ELEC"), None, None).unwrap();
+    // An omitted argument and its default are one request.
+    assert_eq!(
+        Args::parse(Some("KR"), Some("FIELD:KR:ELEC"), Some("120"), Some("30")).unwrap(),
+        field
+    );
+    let market = Args::parse(Some("KR"), None, Some("60"), None).unwrap();
+    let cache = Cache::default();
+
+    tick(&mut atlas, repo.root(), &names, NOW_US);
+    let first = atlas.index();
+    assert!(cache.get(&first, &field).is_none());
+    let kept = build(&first, &field);
+    cache.put(&first, field.clone(), Arc::clone(&kept));
+    cache.put(&first, market.clone(), build(&first, &market));
+    assert_eq!(cache.len(), 2);
+
+    // A quiet tick: nothing the rotation reads moved, the kept body is served as it was built.
+    let hour = 3_600_000_000;
+    tick(&mut atlas, repo.root(), &names, NOW_US + hour);
+    let quiet = atlas.index();
+    let served = cache.get(&quiet, &field).expect("kept over a quiet tick");
+    assert!(Arc::ptr_eq(&served, &kept));
+    assert_eq!(build(&quiet, &field).body, kept.body);
+
+    // The boards arrive (received before the next tick): the tree is rebuilt at the new instant.
+    commit_krx_caps(repo.root(), &[], (NOW_US + hour) * 1_000);
+    tick(&mut atlas, repo.root(), &names, NOW_US + 2 * hour);
+    let moved = atlas.index();
+    assert!(!Arc::ptr_eq(&moved.tree, &quiet.tree));
+    assert!(cache.get(&moved, &field).is_none());
+    assert!(cache.get(&moved, &market).is_none());
+    let rebuilt = build(&moved, &field);
+    assert_ne!(rebuilt.snapshot_id, kept.snapshot_id);
+    let body: Value = serde_json::from_slice(&rebuilt.body).unwrap();
+    assert_eq!(body["data"]["weight_basis"]["rule"], "PIT_CAP");
+    cache.put(&moved, field.clone(), Arc::clone(&rebuilt));
+    // The bodies of the replaced parts are gone, not only unreachable.
+    assert_eq!(cache.len(), 1);
+    assert!(Arc::ptr_eq(&cache.get(&moved, &field).unwrap(), &rebuilt));
+    // Another parent of the same index is its own entry.
+    assert!(cache.get(&moved, &market).is_none());
+}
+
 fn output_golden_value(name: &str, value: &Value, root: &Path) {
     golden(name, &portable(value, root));
 }
@@ -1911,6 +1978,26 @@ fn the_library_and_knowledge_keep_broken_records_apart() {
     );
 }
 
+/// The status of a GET with one extra header.
+async fn status_with(addr: SocketAddr, path: &str, (name, value): (&str, &str)) -> u16 {
+    let request = format!(
+        "GET {path} HTTP/1.1\r\nHost: {addr}\r\n{name}: {value}\r\nConnection: close\r\n\r\n"
+    );
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut raw = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), stream.read_to_end(&mut raw))
+        .await
+        .expect("response within 10 s")
+        .unwrap();
+    String::from_utf8_lossy(&raw)
+        .split(' ')
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
 async fn get(addr: SocketAddr, path: &str) -> (u16, Value) {
     let request = format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
     let mut stream = TcpStream::connect(addr).await.unwrap();
@@ -2002,6 +2089,15 @@ async fn the_routes_serve_the_atlas() {
     assert_eq!(status, 200);
     assert_eq!(body["schema"], "ui.rs_rotation.v1");
     assert_eq!(body["data"]["parent"]["id"], "KR:ELEC");
+    // The same request again (the default `limit` spelled out) is the kept body, not a rebuild,
+    // and its ETag answers 304.
+    let path = "/api/v1/atlas/rotation?market=KR&parent=FIELD%3AKR%3AELEC&days=40&limit=30";
+    let (status, again) = get(addr, path).await;
+    assert_eq!(status, 200);
+    assert_eq!(again["generated_at"], body["generated_at"]);
+    assert_eq!(again["snapshot_id"], body["snapshot_id"]);
+    let tag = format!("W/\"{}\"", body["snapshot_id"].as_str().unwrap());
+    assert_eq!(status_with(addr, path, ("If-None-Match", &tag)).await, 304);
     let (status, _) = get(
         addr,
         "/api/v1/atlas/rotation?market=KR&parent=SECTOR%3ANOPE",

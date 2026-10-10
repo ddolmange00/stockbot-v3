@@ -34,14 +34,17 @@
 //! An approximation of JdK RS-Ratio / RS-Momentum, not the original formula
 //! (the `rule` sentence says so).
 
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+
 use serde_json::{Value, json};
 
-use super::graph::graph_mcap;
+use super::caps::CapSet;
+use super::graph::{Facts, graph_mcap};
 use super::lake::{DailyClose, date_text, usable_closes};
-use super::tree::{NW, WINDOWS, round3};
+use super::tree::{NW, Tree, WINDOWS, round3};
 use super::{AtlasIndex, MarketGraph, Refused};
 use crate::legacy_import::py::rfc3339_micros;
-use crate::surface_http::envelope::SourceFile;
+use crate::surface_http::envelope::{Published, SourceFile};
 
 /// The model.
 pub const ROTATION: &str = "ui.rs_rotation.v1";
@@ -397,8 +400,66 @@ struct Child {
     blank: Option<String>,
 }
 
+/// A request's arguments, checked — `parent`, `days` and `limit` with their
+/// defaults filled in, so an omitted argument and its default are one request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Args {
+    /// `KR` or `US`.
+    pub market: &'static str,
+    /// The parent.
+    pub parent: Parent,
+    /// Sessions published.
+    pub days: usize,
+    /// Instruments under a field.
+    pub limit: usize,
+}
+
+impl Args {
+    /// The query's arguments, or why they are refused.
+    pub fn parse(
+        market: Option<&str>,
+        parent: Option<&str>,
+        days: Option<&str>,
+        limit: Option<&str>,
+    ) -> Result<Args, Refused> {
+        let market = match market {
+            Some("KR") => "KR",
+            Some("US") => "US",
+            _ => {
+                return Err(Refused::Invalid(
+                    "INVALID_MARKET",
+                    "market must be KR or US".to_string(),
+                ));
+            }
+        };
+        let parent = parse_parent(parent)?;
+        let number = |raw: Option<&str>,
+                      default: usize,
+                      (lo, hi): (usize, usize),
+                      code: &'static str|
+         -> Result<usize, Refused> {
+            let n = match raw {
+                None => default,
+                Some(text) => text.parse::<usize>().map_err(|_| {
+                    Refused::Invalid(code, format!("must be an integer {lo}..={hi}"))
+                })?,
+            };
+            if (lo..=hi).contains(&n) {
+                Ok(n)
+            } else {
+                Err(Refused::Invalid(code, format!("must be {lo}..={hi}")))
+            }
+        };
+        Ok(Args {
+            market,
+            parent,
+            days: number(days, DAYS.1, DAYS, "INVALID_DAYS")?,
+            limit: number(limit, LIMIT.0, (1, LIMIT.1), "INVALID_LIMIT")?,
+        })
+    }
+}
+
 /// `ui.rs_rotation.v1` of `market` under `parent`.
-#[allow(clippy::too_many_lines)]
 pub fn rotation(
     index: &AtlasIndex,
     market: Option<&str>,
@@ -406,32 +467,19 @@ pub fn rotation(
     days: Option<&str>,
     limit: Option<&str>,
 ) -> Result<(Value, Vec<SourceFile>), Refused> {
-    let market = market
-        .filter(|m| matches!(*m, "KR" | "US"))
-        .ok_or_else(|| Refused::Invalid("INVALID_MARKET", "market must be KR or US".to_string()))?;
-    let parent = parse_parent(parent)?;
-    let number = |raw: Option<&str>,
-                  default: usize,
-                  (lo, hi): (usize, usize),
-                  code: &'static str|
-     -> Result<usize, Refused> {
-        let n = match raw {
-            None => default,
-            Some(text) => text
-                .parse::<usize>()
-                .map_err(|_| Refused::Invalid(code, format!("must be an integer {lo}..={hi}")))?,
-        };
-        if (lo..=hi).contains(&n) {
-            Ok(n)
-        } else {
-            Err(Refused::Invalid(code, format!("must be {lo}..={hi}")))
-        }
-    };
-    let days = number(days, DAYS.1, DAYS, "INVALID_DAYS")?;
-    let limit = number(limit, LIMIT.0, (1, LIMIT.1), "INVALID_LIMIT")?;
+    rotation_of(index, &Args::parse(market, parent, days, limit)?)
+}
+
+/// `ui.rs_rotation.v1` of checked arguments.
+#[allow(clippy::too_many_lines)]
+pub fn rotation_of(index: &AtlasIndex, args: &Args) -> Result<(Value, Vec<SourceFile>), Refused> {
+    let market = args.market;
+    let parent = &args.parent;
+    let days = args.days;
+    let limit = args.limit;
 
     let tree = &index.tree;
-    let graph: &MarketGraph = if market == "KR" { &index.kr } else { &index.us };
+    let graph: &MarketGraph = graph_of(index, market);
     let facts = index.facts.market(market);
     let tax = tree.taxonomy.as_deref();
     let mt = tree.market(market);
@@ -496,7 +544,7 @@ pub fn rotation(
     let no_level =
         "구성 종목 중 시총·종가가 있는 종목이 어느 세션에도 3 미만 — 묶음 지수 없음".to_string();
 
-    let (parent_json, parent_level, mut children, coverage, truncated) = match &parent {
+    let (parent_json, parent_level, mut children, coverage, truncated) = match parent {
         Parent::Market => {
             let bench_closes = closes_on_axis(bench_rows, &axis, now_ns);
             let children: Vec<Child> = tax
@@ -829,6 +877,107 @@ pub fn rotation(
         "gaps": [],
     });
     Ok((data, files))
+}
+
+/// Rotation bodies kept built — the parents the desk walks, per market.
+pub const CACHE: usize = 16;
+
+/// What a kept body was built from: the index parts [`rotation_of`] reads, by
+/// identity, and the source entries it publishes. A part is rebuilt (a new
+/// allocation) whenever its inputs move — the tree when the lake, the masters,
+/// the declared taxonomy or the cap set moved or a pending instant passed, a
+/// graph when its masters or the links moved, the facts when the tree or an
+/// analysis snapshot moved — so the same parts are the same tree instant, the
+/// same caps known by it, the same closes. A [`Weak`] keeps the address of a
+/// part it names from being reused while the entry lives; the part's contents
+/// go with the last index that held it.
+#[derive(Debug)]
+struct Built {
+    tree: Weak<Tree>,
+    graph: Weak<MarketGraph>,
+    facts: Weak<Facts>,
+    caps: Weak<CapSet>,
+    lake_file: SourceFile,
+    tree_files: Vec<SourceFile>,
+}
+
+impl Built {
+    fn of(index: &AtlasIndex, market: &str) -> Built {
+        Built {
+            tree: Arc::downgrade(&index.tree),
+            graph: Arc::downgrade(graph_of(index, market)),
+            facts: Arc::downgrade(&index.facts),
+            caps: Arc::downgrade(&index.caps_kr),
+            lake_file: index.lake_file.clone(),
+            tree_files: index.tree_files.clone(),
+        }
+    }
+
+    /// Whether `index` still holds every part this was built from.
+    fn current(&self, index: &AtlasIndex, market: &str) -> bool {
+        Weak::as_ptr(&self.tree) == Arc::as_ptr(&index.tree)
+            && Weak::as_ptr(&self.graph) == Arc::as_ptr(graph_of(index, market))
+            && Weak::as_ptr(&self.facts) == Arc::as_ptr(&index.facts)
+            && Weak::as_ptr(&self.caps) == Arc::as_ptr(&index.caps_kr)
+            && self.lake_file == index.lake_file
+            && self.tree_files == index.tree_files
+    }
+}
+
+fn graph_of<'a>(index: &'a AtlasIndex, market: &str) -> &'a Arc<MarketGraph> {
+    if market == "KR" { &index.kr } else { &index.us }
+}
+
+/// The kept bodies, most recent first.
+type Entries = Vec<(Args, Built, Arc<Published>)>;
+
+/// The last [`CACHE`] rotation bodies built, most recent first, keyed by the
+/// checked arguments and the index parts they were built from ([`Built`]): a
+/// repeated request over an unchanged index is served (and answered 304 on its
+/// ETag, the body's content id) without computing again. Only a body that
+/// was built is kept — a refusal is answered again on the next request.
+#[derive(Debug, Default)]
+pub struct Cache {
+    entries: Mutex<Entries>,
+}
+
+impl Cache {
+    fn lock(&self) -> MutexGuard<'_, Entries> {
+        self.entries.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The body of `args` built over `index`'s parts, moved to the front.
+    pub fn get(&self, index: &AtlasIndex, args: &Args) -> Option<Arc<Published>> {
+        let mut entries = self.lock();
+        let at = entries
+            .iter()
+            .position(|(known, built, _)| known == args && built.current(index, args.market))?;
+        let entry = entries.remove(at);
+        let published = Arc::clone(&entry.2);
+        entries.insert(0, entry);
+        Some(published)
+    }
+
+    /// Keeps a body built over `index`: bodies of parts `index` no longer
+    /// holds go first (never served again), then the least recently used
+    /// past [`CACHE`].
+    pub fn put(&self, index: &AtlasIndex, args: Args, published: Arc<Published>) {
+        let mut entries = self.lock();
+        entries.retain(|(known, built, _)| *known != args && built.current(index, known.market));
+        let built = Built::of(index, args.market);
+        entries.insert(0, (args, built, published));
+        entries.truncate(CACHE);
+    }
+
+    /// Kept bodies.
+    pub fn len(&self) -> usize {
+        self.lock().len()
+    }
+
+    /// Whether nothing is kept.
+    pub fn is_empty(&self) -> bool {
+        self.lock().is_empty()
+    }
 }
 
 #[cfg(test)]
