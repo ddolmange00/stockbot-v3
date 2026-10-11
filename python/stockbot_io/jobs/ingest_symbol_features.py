@@ -48,7 +48,7 @@ from ..providers import kis_symbol_observe as kso
 from ..providers.base import CallBudget, ProviderError
 from ..providers.kis import KisQuoteClient, QuoteCredentials
 from ..providers.kis_observe import ZONES, runner_window
-from ..providers.kr.listing_dates import universe_symbols
+from ..providers.kr.listing_dates import status_symbols, universe_symbols
 from ..providers.symbols import resolve_many
 from .ingest_market_context import MAX_CONFLICT_LINES, merge_rows
 
@@ -76,6 +76,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--universe", default=None, help="KR 종목마다 묶음: kis_sector_master.json")
     parser.add_argument(
         "--symbols", default=None, help="KR 종목마다 묶음: 쉼표 목록(유니버스 대신)"
+    )
+    parser.add_argument(
+        "--status-dictionary",
+        default=None,
+        help="kr_status: symbol_dictionary.json — 유니버스 보통주에 더해 러너 유니버스의 KIS 종류"
+        "(리츠·인프라/투자회사·외국주·KDR, listing_dates.KR_STATUS_KINDS)도 관측",
     )
     parser.add_argument(
         "--hot-demand",
@@ -208,6 +214,22 @@ def main(
                     symbols = universe_symbols(
                         json.loads(Path(args.universe).read_text(encoding="utf-8"))
                     )
+                    if args.status_dictionary and "kr_status" in per_symbol:
+                        # kr_status also covers the KIS kinds the runner's universe holds beyond the
+                        # ordinary shares (listing_dates.KR_STATUS_KINDS). An unreadable dictionary
+                        # leaves the ordinary shares observed and says so — never a guessed list.
+                        try:
+                            extra = status_symbols(
+                                json.loads(Path(args.status_dictionary).read_text(encoding="utf-8"))
+                            )
+                        except (OSError, ValueError) as exc:
+                            extra = []
+                            skipped.append(f"kr_status: 종목 사전 읽기 실패 — 보통주만 관측({exc})")
+                        if not extra:
+                            skipped.append(
+                                "kr_status: 종목 사전에 KR 대상 종류가 없다 — 리츠·펀드·외국주·KDR 미관측"
+                            )
+                        symbols = sorted(set(symbols) | set(extra))
                 else:
                     raise ProviderError(
                         f"{', '.join(per_symbol)}: --universe 또는 --symbols 가 필요하다"
