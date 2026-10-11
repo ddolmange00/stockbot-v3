@@ -6,6 +6,7 @@
    */
   import type { Block, FlowBody } from '../../data/instrument';
   import { tip } from '../../shell/tooltip.svelte';
+  import { commonObserve } from '../../widgets/state/observe';
   import Section from '../auto/Section.svelte';
   import BlockView from './BlockView.svelte';
   import FlowSummary from './FlowSummary.svelte';
@@ -26,6 +27,8 @@
 
   const isEmpty = (b: Block) => b.value === null || (Array.isArray(b.value) && b.value.length === 0) || (typeof b.value === 'object' && b.value !== null && Object.keys(b.value).length === 0);
   const present = $derived(BLOCKS.filter((x) => !isEmpty(body[x.key] as Block)));
+  /** 수급 요약에 보이는 구획이 모두 판단 권한 0(서버 `CONTEXT_ONLY`)일 때만 관측 표지 하나. */
+  const observe = $derived(commonObserve(present.map((x) => (body[x.key] as Block).authority)));
   const absent = $derived([
     ...(market === 'US' || !body.investor_daily ? [{ title: '종목 투자자 순매수(일별)', reason: body.investor_blank_reason }] : []),
     ...BLOCKS.filter((x) => isEmpty(body[x.key] as Block)).map((x) => ({ title: x.title, reason: (body[x.key] as Block).blank_reason })),
@@ -47,7 +50,7 @@
 </script>
 
 <div class="stack">
-  <Section id="flow-summary" title="수급 요약">
+  <Section id="flow-summary" title="수급 요약" {observe}>
     <FlowSummary {body} {market} />
   </Section>
 

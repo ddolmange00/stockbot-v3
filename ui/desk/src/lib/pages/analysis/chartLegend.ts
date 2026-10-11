@@ -34,10 +34,12 @@ export interface IndicatorDef {
   desc: string;
 }
 
-/** 지표 창 한 줄 — 정의 + 지금 켜짐 + 그릴 값이 없는 사유(서버, 있으면 끌 수 없다). */
+/** 지표 창 한 줄 — 정의 + 지금 켜짐 + 그릴 값이 없는 사유(서버, 있으면 끌 수 없다) + 서버가 밝힌 역할(`role`, 관측 표지). */
 export interface IndicatorItem extends IndicatorDef {
   on: boolean;
   off: string | null;
+  /** 서버 겹침의 `role`(예: `OBSERVE_ONLY` = 러너가 읽지 않음) — 밝히지 않은 겹침은 null. */
+  observe: string | null;
 }
 
 export const INDICATORS: readonly IndicatorDef[] = [
@@ -48,8 +50,8 @@ export const INDICATORS: readonly IndicatorDef[] = [
   { key: 'zones', label: '지지·저항 존', group: '레벨', desc: '스윙·거래 군집으로 만든 띠 — 진할수록 근거가 많고, 점선은 이탈·역할 전환' },
   { key: 'profile', label: '매물대', group: '레벨', desc: '가격대별 거래량 — 가장 진한 칸이 거래 집중 가격' },
   { key: 'swings', label: '스윙 선', group: '레벨', desc: '가장 가까운 확정 스윙 고점·저점' },
-  { key: 'patterns', label: '차트 패턴', group: '구조', desc: '삼각형·쐐기·채널 7종(일봉 스캔 검출기, 관측 전용)' },
-  { key: 'structure', label: '구조 표식', group: '구조', desc: 'BOS·CHoCH·스윕·추세선 돌파·동일 고저(관측 전용)' },
+  { key: 'patterns', label: '차트 패턴', group: '구조', desc: '삼각형·쐐기·채널 7종(일봉 스캔 검출기)' },
+  { key: 'structure', label: '구조 표식', group: '구조', desc: 'BOS·CHoCH·스윕·추세선 돌파·동일 고저' },
   { key: 'orderBlocks', label: '오더블록', group: '구조', desc: '큰 이탈 직전 반대 봉의 가격대(살아 있는 것만)' },
   { key: 'fvg', label: 'FVG', group: '구조', desc: '세 봉 사이 가격 공백(살아 있는 것만, 일봉은 주봉 포함)' },
   { key: 'rsi', label: 'RSI', group: '아래 칸', desc: '와일더 RSI 14 — 가격 아래 칸, 70·30 기준선' },

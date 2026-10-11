@@ -266,7 +266,13 @@
   const enabled = $derived<OverlayShow>(Object.fromEntries(INDICATORS.map((d) => [d.key, overlayPrefs[d.key] && !unavailable(d.key)])) as OverlayShow);
   /** 차트에 그리는 겹침 = 켜짐 − 눈 단추로 숨김. */
   const show = $derived<OverlayShow>(Object.fromEntries(INDICATORS.map((d) => [d.key, !!enabled[d.key] && !hidden.has(d.key)])) as OverlayShow);
-  const indicatorItems = $derived<IndicatorItem[]>(INDICATORS.map((d) => ({ ...d, on: overlayPrefs[d.key], off: unavailable(d.key) })));
+  /** 서버 겹침이 밝힌 역할(`role`) — 존·패턴·구조(오더블록·FVG 포함)만 싣는다. 나머지 겹침은 밝히지 않음(null). */
+  const roleOf = (key: OverlayKey): string | null =>
+    key === 'zones' ? (ov?.zones?.role ?? null)
+      : key === 'patterns' ? (ov?.patterns?.role ?? null)
+        : key === 'structure' || key === 'orderBlocks' || key === 'fvg' ? (ov?.structure?.role ?? null)
+          : null;
+  const indicatorItems = $derived<IndicatorItem[]>(INDICATORS.map((d) => ({ ...d, on: overlayPrefs[d.key], off: unavailable(d.key), observe: roleOf(d.key) })));
   const enabledCount = $derived(INDICATORS.filter((d) => enabled[d.key]).length);
   const tfLabel = $derived(TF_LABEL[tf] ?? tf);
 

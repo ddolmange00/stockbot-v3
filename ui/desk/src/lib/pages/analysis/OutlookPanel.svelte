@@ -13,6 +13,7 @@
   import { tip } from '../../shell/tooltip.svelte';
   import Term from '../../widgets/Term.svelte';
   import Mark from '../../widgets/state/Mark.svelte';
+  import ObserveMark from '../../widgets/state/ObserveMark.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import LoadingNote from '../../widgets/state/LoadingNote.svelte';
   import ScenarioRequestView from '../discover/ScenarioRequestView.svelte';
@@ -88,7 +89,7 @@
           <p class="para"><span class="topic">{p.label}</span>{#each p.sentences as s, j (j)}<span class="sent" use:tip={cite(s.fact_ids)}>{s.text}</span>{' '}{/each}</p>
         {/each}
         {#if sum.caveats}<p class="para dim">{sum.caveats}</p>{/if}
-        <p class="meta">AI 해설 — 문장마다 위 사실만 인용(올리면 원문) · 해설 전용, 매매 판단 아님{sum.model ? ` · 로컬 ${sum.model}` : ''}{sum.generated_at ? ` · ${kstStamp(sum.generated_at, now.minute)}` : ''}</p>
+        <p class="meta">AI 해설 <ObserveMark code={sum.authority} /> — 문장마다 위 사실만 인용(올리면 원문){sum.model ? ` · 로컬 ${sum.model}` : ''}{sum.generated_at ? ` · ${kstStamp(sum.generated_at, now.minute)}` : ''}</p>
       {:else if summaryActive(d) || t.busy}
         <LoadingNote label="AI 요약" verb={sum?.status === 'QUEUED' ? '생성 대기' : t.busy && !summaryActive(d) ? '요청 보내는 중' : '생성 중'} detail={sum?.worker_silent ? (sum.worker_reason ?? '처리 작업 응답 없음') : null} since={t.summarySince} always />
         <SkLines lines={3} />

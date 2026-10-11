@@ -3,10 +3,13 @@
    * 구획 — 머리(이름 · 상태 한 줄 · 이동 링크) + 몸통. 영문 대문자 칸 표지는 두지 않는다(2026-10-07 대표님 "없애 규정대로").
    * 브리핑 보드와 같은 결: 박스 없이 위 가는 선 · 여백 · 글자 위계.
    * 상태 줄은 말줄임 없이 접힌다.
+   * `observe` = 서버가 이 구획 값에 실어 보낸 권한 코드 — 판단 권한 0 이면 제목 옆에 관측 표지 하나(러너가 읽지 않는 연구·관측 구획,
+   * desk ↔ runner parity 2). 모르는 코드·없는 코드면 표지 없음.
    */
   import type { Snippet } from 'svelte';
   import { router } from '../../router.svelte';
   import { tip } from '../../shell/tooltip.svelte';
+  import ObserveMark from '../../widgets/state/ObserveMark.svelte';
   import type { Tone } from './view';
 
   let {
@@ -14,12 +17,14 @@
     title,
     meta = null,
     action,
+    observe = null,
     children,
   }: {
     id: string;
     title: string;
     meta?: { tone: Tone; text: string; tip?: string | null } | null;
     action?: { href: string; label: string };
+    observe?: string | null;
     children: Snippet;
   } = $props();
 </script>
@@ -28,6 +33,7 @@
   <header class="zh">
     <div class="ttl">
       <h2 id="zone-{id}-t">{title}</h2>
+      <ObserveMark code={observe} label={title} />
     </div>
     {#if meta}
       <span class="meta tone-{meta.tone}" use:tip={meta.tip ?? null}><span class="dot" aria-hidden="true"></span>{meta.text}</span>
@@ -59,13 +65,17 @@
 
   /* 제목은 줄어들 수 있다 — 긴 제목이 폰 화면 밖으로 밀려 나가지 않고 줄을 바꾼다(2026-09-28 폰 점검). */
   .ttl {
-    display: grid;
-    gap: 4px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: 8px;
+    row-gap: 4px;
     flex: 0 1 auto;
     min-width: 0;
   }
 
   h2 {
+    min-width: 0;
     font-size: var(--fs-18);
     font-weight: 600;
     line-height: 1.25;

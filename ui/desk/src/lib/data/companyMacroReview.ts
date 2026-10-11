@@ -64,6 +64,9 @@ const atOrBefore = (left: string, right: string): boolean => {
   return lf.padEnd(width, '0') <= rf.padEnd(width, '0');
 };
 
+/** 생산자 계약의 판단 권한(검증 값 — 다르면 파싱 실패). 화면의 관측 표지가 읽는다. */
+export const MACRO_REVIEW_AUTHORITY = 'EXPLANATION_ONLY';
+
 export function parseCompanyMacroReview(value: unknown, path = 'macro_review'): CompanyMacroReview | null {
   if (value === undefined || value === null) return null; // Old server: display absence explicitly.
   const o = obj(value, path);
@@ -141,7 +144,7 @@ export function parseCompanyMacroReview(value: unknown, path = 'macro_review'): 
   if (blankReason !== null || !sourceAnalysisId || !sourceRevision || !cutoff || !generatedAt || !packetId || !atOrBefore(cutoff, generatedAt)) fail(path, '당시 연구의 판본·시각·패킷 출처', value);
   const r = obj(reviewValue, `${path}.macro_review`);
   const receipt = obj(o.research_basis_receipt, `${path}.research_basis_receipt`);
-  for (const [key, expected] of Object.entries({ schema: 'company_macro_context.v1', rule_version: 'company-macro.v1.pit_conditional_review', authority: 'EXPLANATION_ONLY', trade_weight: 0, analysis_id: sourceAnalysisId, pit_cutoff: cutoff })) {
+  for (const [key, expected] of Object.entries({ schema: 'company_macro_context.v1', rule_version: 'company-macro.v1.pit_conditional_review', authority: MACRO_REVIEW_AUTHORITY, trade_weight: 0, analysis_id: sourceAnalysisId, pit_cutoff: cutoff })) {
     if (r[key] !== expected) fail(`${path}.macro_review.${key}`, String(expected), r[key]);
   }
   if (receipt.schema !== 'company_research_basis.v1' || receipt.source_analysis_id !== sourceAnalysisId || receipt.source_analysis_revision !== sourceRevision || receipt.source_pit_cutoff !== cutoff

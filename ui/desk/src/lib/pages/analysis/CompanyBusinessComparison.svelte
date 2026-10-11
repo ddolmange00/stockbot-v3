@@ -1,5 +1,6 @@
 <script lang="ts">
-  import type { CompanyBusinessComparison } from '../../data/companyBusinessComparison';
+  import { BUSINESS_COMPARISON_AUTHORITY, type CompanyBusinessComparison } from '../../data/companyBusinessComparison';
+  import ObserveMark from '../../widgets/state/ObserveMark.svelte';
   import { kstShort } from './view';
   let { value }: { value: CompanyBusinessComparison | null } = $props();
   const labels: Record<string, string> = {
@@ -17,11 +18,11 @@
 </script>
 
 <div class="business">
-  <h3>공시 사업 구성 · 동일 기간 비교</h3>
+  <h3>공시 사업 구성 · 동일 기간 비교 <ObserveMark code={value ? BUSINESS_COMPARISON_AUTHORITY : null} /></h3>
   {#if !value}
     <p class="basis">이 원 연구 판본에는 검증한 사업 비교가 제공되지 않았습니다.</p>
   {:else}
-    <p class="basis">당시 분석 기준 {kstShort(value.cutoff)} · 설명 전용 · 매매 가중 0</p>
+    <p class="basis">당시 분석 기준 {kstShort(value.cutoff)}</p>
     <p>보존된 동일 기업·사업 차원·단위·기간의 값만 비교했습니다. 전체 기업의 최신 노출이나 실제 매매 후보를 뜻하지 않습니다.</p>
     {#if value.reason}<p>{label(value.reason)}</p>{/if}
     {#if value.coverage}

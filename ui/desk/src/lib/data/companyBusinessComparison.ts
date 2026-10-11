@@ -27,10 +27,13 @@ const before = (a: string, b: string) => {
   return l.padEnd(width, '0') <= r.padEnd(width, '0');
 };
 
+/** 생산자 계약의 판단 권한(검증 값 — 다르면 파싱 실패). 화면의 관측 표지가 읽는다. */
+export const BUSINESS_COMPARISON_AUTHORITY = 'EXPLANATION_ONLY';
+
 export function parseCompanyBusinessComparison(value: unknown, sourceId: string, cutoff: string, path = 'business_comparison'): CompanyBusinessComparison | null {
   if (value === undefined || value === null) return null;
   const o = obj(value, path);
-  for (const [k, expected] of Object.entries({ schema: 'ui.company_business_comparison.v1', authority: 'EXPLANATION_ONLY', trade_weight: 0,
+  for (const [k, expected] of Object.entries({ schema: 'ui.company_business_comparison.v1', authority: BUSINESS_COMPARISON_AUTHORITY, trade_weight: 0,
     validation_scope: 'RETAINED_TYPED_SOURCE_QNAMES_AND_ARITHMETIC_NOT_UPSTREAM_OR_AVAILABILITY', source_analysis_id: sourceId, pit_cutoff: cutoff })) {
     if (o[k] !== expected) fail(`${path}.${k}`, String(expected), o[k]);
   }

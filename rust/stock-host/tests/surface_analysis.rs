@@ -1216,6 +1216,39 @@ fn golden_instrument_models_for_both_markets() {
     }
 }
 
+/// Desk <-> runner parity 2 (2026-10-11): the research blocks the runner reads
+/// none of state `CONTEXT_ONLY` — the one field the desk's observation mark
+/// reads; the blocks the runner has a counterpart for (the earnings schedule,
+/// governance) state nothing, so the desk makes no claim about them.
+#[test]
+fn research_blocks_state_they_carry_no_decision_authority() {
+    let fx = fixture("analysis-authority");
+    let root = fx.repo.root();
+    let inst = kr_samsung();
+    let (overview, _) = overview::read(root, &fx.names, &inst, Section::Overview).unwrap();
+    let body = &overview["body"];
+    assert!(body["metric_evaluations"].is_object());
+    assert_eq!(body["metric_evaluations"]["authority"], "CONTEXT_ONLY");
+    assert_eq!(body["consensus"]["authority"], "CONTEXT_ONLY");
+    assert!(body["upcoming_earnings"].get("authority").is_none());
+    let (flow, _) = overview::read(root, &fx.names, &inst, Section::Flow).unwrap();
+    for key in [
+        "supply_snapshot",
+        "investor_flow",
+        "short_interest",
+        "short_flow",
+        "credit_balance",
+        "institutional_ownership",
+    ] {
+        assert_eq!(flow["body"][key]["authority"], "CONTEXT_ONLY", "{key}");
+    }
+    assert!(flow["body"]["governance"].get("authority").is_none());
+    let (consensus, _) = overview::read(root, &fx.names, &inst, Section::Consensus).unwrap();
+    assert_eq!(consensus["body"]["consensus"]["authority"], "CONTEXT_ONLY");
+    assert_eq!(consensus["body"]["us_research"]["authority"], "CONTEXT_ONLY");
+    assert!(consensus["body"]["upcoming_earnings"].get("authority").is_none());
+}
+
 #[test]
 fn v18_business_comparisons_flow_through_consensus_with_unchanged_original_bytes() {
     let fx = fixture("company-business-consensus");

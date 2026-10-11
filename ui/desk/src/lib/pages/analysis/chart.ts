@@ -205,6 +205,8 @@ export const BREAK_LABEL: Readonly<Record<string, string>> = {
   PENDING_VERIFICATION: '검증 대기',
   VERIFIED_REAL_MOVE: '검증됨',
   VERIFIED_DATA_ERROR: '데이터 오류',
+  // 팩트체크 IDENTITY_CHANGE — 이 세션 앞의 같은 티커 봉은 다른 증권(티커 재사용·재편으로 소각된 옛 주식)이라 여기서 자른다(표지·단절 둘 다 이 코드).
+  VERIFIED_IDENTITY_CHANGE: '회사 교체',
   ACTION_NOT_IN_LEDGER: '기업행위',
 };
 

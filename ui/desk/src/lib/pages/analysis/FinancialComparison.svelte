@@ -31,7 +31,7 @@
   const flowName = (name: string): string => ({ revenue: '매출', operating_profit: '영업이익', net_income: '순이익', gross_profit: '매출총이익', operating_cash_flow: '영업현금흐름', capital_expenditure: '설비투자', eps: 'EPS', interest_paid: '현금 이자지급', free_cash_flow: 'FCF', interest_coverage: '영업이익 / 현금 이자지급 · 대리 계산', gross_margin_pct: '매출총이익률', revenue_yoy_pct: '매출 증가율', operating_profit_yoy_pct: '영업이익 증가율', net_income_yoy_pct: '순이익 증가율' } as Record<string, string>)[name] ?? name;
 </script>
 
-<Section id="fin-comparison" title="최근 네 회계분기 · TTM">
+<Section id="fin-comparison" title="최근 네 회계분기 · TTM" observe={comparison?.authority ?? null}>
   {#if comparison && comparison.groups.length}
     <p class="dim">각 분기는 3개월, TTM은 동일 범위의 네 연속 분기입니다. 회계연도는 원자료 기준이며 달력연도와 다를 수 있습니다.</p>
     {#each comparison.groups as group (`${group.statement_scope}-${group.currency}`)}

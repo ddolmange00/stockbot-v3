@@ -203,6 +203,8 @@ export interface ReportsStatus {
 }
 
 export interface External {
+  /** 판단 권한(서버 `CONTEXT_ONLY` — 연구 전용, 러너가 읽지 않음) — 옛 서버면 null. */
+  authority: string | null;
   night_products: { state: SectionState; source: string | null; tokenized: Row[] | null; gdr: Row[] | null };
   tokenized_markets: { state: SectionState; source: string | null; counts: [string, number][] | null; kr_underlying: Row[]; backed_spot: Row[] };
   position_consensus: {
@@ -350,6 +352,7 @@ function parseBriefingData(value: unknown, path: string): BriefingData {
       blank_reason: blankReasonRequired(r, rp),
     },
     external: {
+      authority: strOrNull(opt(x, 'authority'), `${xp}.authority`),
       night_products: section('night_products', (so, p) => ({
         state: parseState(has(so, 'state', p), `${p}.state`),
         source: strOrNull(has(so, 'source', p), `${p}.source`),

@@ -128,6 +128,8 @@ export interface Block {
   as_of: string | null;
   note: string | null;
   blank_reason: string | null;
+  /** 판단 권한(서버, 예: `CONTEXT_ONLY` = 러너가 읽지 않는 참고 구획) — 표면이 밝힌 구획만, 옛 서버·밝히지 않은 구획은 null. */
+  authority: string | null;
 }
 
 function parseBlock(value: unknown, path: string): Block {
@@ -139,6 +141,7 @@ function parseBlock(value: unknown, path: string): Block {
     as_of: timeOrNull(has(o, 'as_of', path), `${path}.as_of`),
     note: strOrNull(has(o, 'note', path), `${path}.note`),
     blank_reason: blankReasonRequired(o, path),
+    authority: strOrNull(opt(o, 'authority'), `${path}.authority`),
   };
 }
 
@@ -156,6 +159,7 @@ function parseEventBlock(value: unknown, path: string, sink: RowDefect[]): Event
     as_of: timeOrNull(has(o, 'as_of', path), `${path}.as_of`),
     note: strOrNull(has(o, 'note', path), `${path}.note`),
     blank_reason: blankReasonRequired(o, path),
+    authority: strOrNull(opt(o, 'authority'), `${path}.authority`),
     total: num(has(o, 'total', path), `${path}.total`),
     items: lenientList(has(o, 'items', path), `${path}.items`, (v, p) => parseEventRow(v, p, sink), sink, looseId('id')),
   };
@@ -451,6 +455,8 @@ export interface MetricEvaluation {
 
 /** 생산자 `analysis_scores` 의 `metric_evaluations.v1`(규칙 판본 `rule_version`). */
 export interface MetricEvaluations {
+  /** 판단 권한(서버 `CONTEXT_ONLY` — 러너가 읽지 않는 연구 판정) — 옛 서버면 null. */
+  authority: string | null;
   rule_version: string | null;
   as_of: string | null;
   universe_count: number | null;
@@ -486,6 +492,7 @@ export function parseMetricEvaluations(value: unknown, path: string): MetricEval
   if (value === null) return null;
   const o = obj(value, path);
   return {
+    authority: strOrNull(opt(o, 'authority'), `${path}.authority`),
     rule_version: strOrNull(opt(o, 'rule_version'), `${path}.rule_version`),
     as_of: timeOrNull(opt(o, 'as_of'), `${path}.as_of`),
     universe_count: numOrNull(opt(o, 'universe_count'), `${path}.universe_count`),
@@ -669,7 +676,7 @@ function parseSectionBody(section: InstrumentSection, value: unknown, path: stri
     case 'financials': {
       const comparison: Block = 'comparison' in o ? block('comparison') : {
         value: null, evidence_section: 'fundamentals', health: null, as_of: null, note: null,
-        blank_reason: '현재 서버 판본이 최근 분기·TTM 계산 근거를 제공하지 않습니다',
+        blank_reason: '현재 서버 판본이 최근 분기·TTM 계산 근거를 제공하지 않습니다', authority: null,
       };
       parseFinancialComparison(comparison.value, `${path}.comparison.value`);
       return {

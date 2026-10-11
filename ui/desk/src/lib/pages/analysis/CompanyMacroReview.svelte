@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { CompanyMacroReview } from '../../data/companyMacroReview';
+  import { MACRO_REVIEW_AUTHORITY, type CompanyMacroReview } from '../../data/companyMacroReview';
   import { say } from '../../glossary';
   import EconomicReading from '../brief/EconomicReading.svelte';
   import CompanyBusinessComparison from './CompanyBusinessComparison.svelte';
@@ -41,7 +41,7 @@
   const measured = (n: number | null, unit: string | null) => n === null ? '미확인' : `${n > 0 ? '+' : ''}${String(n)}${unit === 'PERCENT' ? '%' : unit ? ` ${unit}` : ' · 단위 미확인'}`;
 </script>
 
-<Section {id} title="경제 관측 → 기업 연결">
+<Section {id} title="경제 관측 → 기업 연결" observe={review ? MACRO_REVIEW_AUTHORITY : null}>
   {#if value?.references}
     <details>
       <summary>설명 참고자료 · {value.references.selected}건 선택 / 전체 {value.references.corpus}건</summary>
@@ -67,7 +67,7 @@
   {#if !value || !review}
     <p class="missing">{value?.blankReason ?? '이 서버 판본은 기업 매크로 연구 입력을 제공하지 않습니다.'}</p>
   {:else}
-    <p class="basis">당시 연구 기준 {value.cutoff ? kstShort(value.cutoff) : '미확인'} · 설명 전용</p>
+    <p class="basis">당시 연구 기준 {value.cutoff ? kstShort(value.cutoff) : '미확인'}</p>
     {#if value.matchesCurrent === false}<p class="missing">현재 저장 분석과 다른 판본의 연구입니다. 아래 조건은 당시 입력 기준입니다.</p>
     {:else if value.matchesCurrent === null}<p class="missing">현재 저장 분석과의 일치 여부를 확인하지 못했습니다.</p>{/if}
     <p>{label(review.effectStatus)}</p>

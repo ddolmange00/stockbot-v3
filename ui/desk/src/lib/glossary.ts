@@ -327,10 +327,16 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   },
   authority: {
     SHADOW_DECISION: '섀도 판단(실주문 없음)',
-    OBSERVE_ONLY: '관찰 전용',
+    // 아래 판단 권한 0 코드는 '관측'으로 부른다 — '관찰'은 러너 레인 상태(WATCHING)라 섞지 않는다(widgets/state/observe.ts).
+    OBSERVE_ONLY: '관측 전용',
     CONTEXT_ONLY: '참고 전용',
+    EXPLANATION_ONLY: '설명 전용',
+    DISPLAY_ONLY: '표시 전용',
+    RESEARCH_ONLY_NOT_EXECUTION: '연구 전용 — 주문 입력 아님',
     RESEARCH_ONLY_THEORY_PRIOR_NOT_EXECUTION: '연구용 사전 점수 — 주문 입력 아님',
-    WATCH_ONLY: '관찰 전용',
+    WATCH_ONLY: '관측 전용',
+    OBSERVATION_WEIGHT_0: '관측 태그 — 가중 0',
+    OBSERVATION_ONLY_NOT_SELECTION_OR_ENTRY: '관측 전용 — 선정·진입에 쓰지 않음',
     NO_CROSS_HORIZON_OVERALL_SCORE: '지평끼리 합산하지 않음',
   },
   lane: {

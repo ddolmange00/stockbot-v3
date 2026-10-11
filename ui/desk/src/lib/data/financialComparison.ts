@@ -24,6 +24,8 @@ export interface FinancialGroup {
   ratios: Record<'cash_conversion' | 'free_cash_flow_margin_pct' | 'operating_margin_pct', FinancialMetric>;
 }
 export interface FinancialComparison {
+  /** 판단 권한 — 생산자 계약상 늘 연구 전용(검증된 값). 화면의 관측 표지가 읽는다. */
+  authority: 'RESEARCH_ONLY_NOT_EXECUTION';
   analysis_id: string;
   evidence_set_id: string;
   pit_cutoff: string;
@@ -117,6 +119,7 @@ export function parseFinancialComparison(value: unknown, path = 'financial_compa
     }
   }
   return {
+    authority: 'RESEARCH_ONLY_NOT_EXECUTION',
     analysis_id: str(root.analysis_id, `${path}.analysis_id`), evidence_set_id: str(root.evidence_set_id, `${path}.evidence_set_id`),
     pit_cutoff: time(root.pit_cutoff, `${path}.pit_cutoff`), status: oneOf(root.status, `${path}.status`, ['READY', 'PARTIAL', 'NOT_READY'] as const),
     groups, input_receipts: inputs, limits: list(root.limits, `${path}.limits`, str),

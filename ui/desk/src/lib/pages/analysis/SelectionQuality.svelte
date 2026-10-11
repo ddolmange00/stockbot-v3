@@ -28,13 +28,13 @@
         : `판정 불가 · ${say('selectMissing', reason, '사유 없음')}${reason === 'unlisted_reason_code' && code !== null ? ` ${code}` : ''}`;
 </script>
 
-<Section id="fin-select" title="선정 품질 축">
+<Section id="fin-select" title="선정 품질 축" observe={block?.kind === 'facts' ? block.authority : null}>
   {#if block === null}
     <Blank reason="현재 서버 판본이 선정 품질 축을 제공하지 않습니다" compact />
   {:else if block.kind === 'blank'}
     <Blank reason={block.blankReason} compact />
   {:else}
-    <p class="dim">관측 태그(가중 0) — 선정·진입·사이징에 쓰지 않음 · 판정 세션 {block.session ?? '—'}</p>
+    <p class="dim">판정 세션 {block.session ?? '—'}</p>
     {#if block.stale === true}
       <p class="stale">지난 판정 — 판정 세션 {block.session ?? '—'} ≠ 지금 기준 세션 {block.asOfSession ?? '—'} · 러너는 이 판정을 '모름'으로 읽음</p>
     {:else if block.asOfSessionBlankReason}

@@ -48,6 +48,26 @@ use crate::surface_http::semantic::{self, SemanticOverlay};
 
 /// The schema the file must declare.
 const ANALYSIS_SCHEMA: &str = "company_analysis.v1";
+
+/// `block` with the decision authority it carries (desk <-> runner parity 2,
+/// `docs/research/2026-10-11-desk-runner-parity.md` B): the runner reads none
+/// of the research blocks this marks — the S04 data contract
+/// (`strategies/packages/S04_SWING_BREAKOUT/1.4.0/strategy.toml`) declares no
+/// capability for analyst consensus, research coverage, investor flows, short
+/// interest, credit balances, ownership or the metric evaluations — so they
+/// say `CONTEXT_ONLY` ([`stock_domain::data_role::DataAuthority`], "explanation
+/// / display only, zero decision authority") and the desk puts its one
+/// observation mark on them. A null block stays null; blocks the runner has a
+/// counterpart for (disclosures, the earnings schedule, prices) say nothing.
+fn context_only(mut block: Value) -> Value {
+    if let Value::Object(map) = &mut block {
+        map.insert(
+            "authority".into(),
+            json!(stock_domain::data_role::DataAuthority::ContextOnly.code()),
+        );
+    }
+    block
+}
 /// Disclosures on the overview tab (A3 "최신 핵심 공시").
 const LATEST_DISCLOSURES: usize = 4;
 
@@ -948,8 +968,8 @@ fn overview_body(
     json!({
         "horizon_scores": extras.horizon,
         "sleeves": extras.sleeves,
-        "metric_evaluations": extras.metric_evaluations,
-        "consensus": doc.block("consensus", "consensus"),
+        "metric_evaluations": context_only(extras.metric_evaluations.clone()),
+        "consensus": context_only(doc.block("consensus", "consensus")),
         "upcoming_earnings": doc.block("upcoming_earnings", "earnings_event"),
         "investor_latest": investor_latest,
         "investor_estimate": extras.investor_estimate,
@@ -1099,12 +1119,12 @@ pub fn body_joined(
                 }
             }
             json!({
-                "supply_snapshot": doc.block("supply_snapshot", "ownership"),
-                "investor_flow": flow,
-                "short_interest": doc.block("short_interest", "short"),
-                "short_flow": doc.block("short_flow", "short_flow"),
-                "credit_balance": doc.block("credit_balance", "credit_balance"),
-                "institutional_ownership": doc.block("institutional_ownership", "institutional_ownership"),
+                "supply_snapshot": context_only(doc.block("supply_snapshot", "ownership")),
+                "investor_flow": context_only(flow),
+                "short_interest": context_only(doc.block("short_interest", "short")),
+                "short_flow": context_only(doc.block("short_flow", "short_flow")),
+                "credit_balance": context_only(doc.block("credit_balance", "credit_balance")),
+                "institutional_ownership": context_only(doc.block("institutional_ownership", "institutional_ownership")),
                 "governance": doc.block("governance", "governance"),
                 "investor_daily": daily,
                 "investor_estimate": extras.investor_estimate,
@@ -1116,9 +1136,9 @@ pub fn body_joined(
             })
         }
         Section::Consensus => json!({
-            "consensus": doc.block("consensus", "consensus"),
+            "consensus": context_only(doc.block("consensus", "consensus")),
             "upcoming_earnings": doc.block("upcoming_earnings", "earnings_event"),
-            "us_research": doc.block("us_research", "us_research"),
+            "us_research": context_only(doc.block("us_research", "us_research")),
         }),
         Section::Relations => relations_body(doc),
         Section::Evidence => evidence_body(doc),

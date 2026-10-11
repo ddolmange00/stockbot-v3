@@ -5,6 +5,8 @@
    * 네이티브 <dialog>(포커스 가두기·Esc 닫기·배경 클릭 닫기) — 차트 위 칸이 잘려도 창은 잘리지 않는다.
    */
   import type { IndicatorGroup, IndicatorItem, OverlayKey } from './chartLegend';
+  import ObserveMark from '../../widgets/state/ObserveMark.svelte';
+  import { OBSERVE_SR, observeOnly } from '../../widgets/state/observe';
 
   let { open = $bindable(false), items, ontoggle }: { open?: boolean; items: readonly IndicatorItem[]; ontoggle: (key: OverlayKey) => void } = $props();
 
@@ -54,9 +56,10 @@
       <ul class="list" role="list">
         {#each shown as it (it.key)}
           <li>
-            <button type="button" class="item" role="switch" aria-checked={it.on && !it.off} disabled={!!it.off} onclick={() => ontoggle(it.key)}>
+            <button type="button" class="item" role="switch" aria-checked={it.on && !it.off} disabled={!!it.off} onclick={() => ontoggle(it.key)}
+              aria-label={`${it.label} ${it.group} — ${it.off ?? it.desc}${observeOnly(it.observe) ? ` · ${OBSERVE_SR}` : ''}`}>
               <span class="txt">
-                <span class="nm">{it.label} <span class="grp">{it.group}</span></span>
+                <span class="nm">{it.label} <span class="grp">{it.group}</span> <ObserveMark code={it.observe} passive /></span>
                 <span class="ds">{it.off ?? it.desc}</span>
               </span>
               <span class="sw" class:on={it.on && !it.off} aria-hidden="true"></span>

@@ -1033,6 +1033,9 @@ fn external(view: &View<'_>, interp: Option<&Section>) -> Value {
     });
 
     json!({
+        // research only: the runner reads none of J (desk <-> runner parity 2) — the desk's
+        // one observation mark reads this, instead of a sentence the screen wrote itself.
+        "authority": stock_domain::data_role::DataAuthority::ContextOnly.code(),
         "night_products": night_products,
         "tokenized_markets": tokenized_markets,
         "position_consensus": position_consensus,

@@ -61,7 +61,7 @@
 <div class="stack">
   <CompanyMacroReview value={body.macro_review} />
   {#if c}
-    <Section id="cons" title="의견 · 목표가">
+    <Section id="cons" title="의견 · 목표가" observe={body.consensus.authority}>
       {#if recs.length}
         <h3>추천 분포 <span class="dim">— 월별 애널리스트 수</span></h3>
         <ul class="recs">
@@ -143,7 +143,7 @@
   {/if}
 
   {#if research.length}
-    <Section id="research" title="미국 리서치 구성">
+    <Section id="research" title="미국 리서치 구성" observe={body.us_research.authority}>
       <ul class="ops">
         {#each research as r, i (String(r.key ?? i))}
           <li>
