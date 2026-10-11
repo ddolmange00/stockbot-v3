@@ -406,8 +406,8 @@ struct Row {
     close: i64,
     volume: i64,
     /// Turnover at the price scale; [`NO_TURNOVER`] when the row has none
-    /// (a sentinel instead of `Option<i64>`: 72 bytes a row, not 80 — the
-    /// month index holds every daily bar of both markets).
+    /// (a sentinel instead of `Option<i64>`: 72 bytes a row, not 80; a month
+    /// keeps its rows [`Packed`]).
     turnover_raw: i64,
     available_ns: i64,
     revision: u32,
@@ -428,7 +428,7 @@ const NO_TURNOVER: i64 = i64::MIN;
 /// basis is unknown (`stock_analysis::price_basis` reads it as a cut).
 const NO_SOURCE: u8 = u8::MAX;
 
-// The month index holds every daily bar of both markets.
+// A decoded row (what `Month::of` yields; a month keeps them packed).
 const _: () = assert!(std::mem::size_of::<Row>() == 72);
 
 impl Row {

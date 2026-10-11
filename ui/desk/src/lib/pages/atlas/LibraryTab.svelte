@@ -54,7 +54,7 @@
               <span class="kind"><Term domain="docKind" code={r.doc_kind} /></span>
               {#if r.symbol}
                 <!-- 종목이 맞으면 종목이 머리 — 문서 첫 줄(제목)은 '기업분석 | 2026.10.02' 같은 양식 글자가 많다. -->
-                <span class="title">{r.name ?? r.symbol} <span class="mono code">{r.symbol}</span></span>
+                <span class="title">{#if r.name}{r.name} <span class="mono code">{r.symbol}</span>{:else}<span class="mono">{r.symbol}</span>{/if}</span>
               {:else}
                 <span class="title">{r.title ?? r.source_file}</span>
               {/if}

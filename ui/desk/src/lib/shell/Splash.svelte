@@ -368,7 +368,8 @@
     window.addEventListener('keydown', skip, { capture: true });
     window.addEventListener('pointerdown', skip, { capture: true });
     window.addEventListener('resize', onResize);
-    void document.fonts.ready.then(() => {
+    // 서체가 늦으면(300ms) 안내는 시스템 서체로라도 보인다 — 걷기(leave)와 같은 경주.
+    void Promise.race([document.fonts.ready, new Promise((r) => setTimeout(r, 300))]).then(() => {
       if (alive) fontsReady = true;
     });
 

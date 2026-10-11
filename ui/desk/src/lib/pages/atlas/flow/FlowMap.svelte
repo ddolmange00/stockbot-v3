@@ -429,7 +429,7 @@
     {@const pw = view.parentWindows.find((w) => w.window === win)}
     <!-- 첫 회전 문서가 오기 전(대개 0.1–0.2초)에는 요약·순위·그림을 자리째 감춘다 — 창 기준 값으로 먼저 그렸다 회전 값으로 다시 줄바꿈·줄 세우면
          아래가 밀린다(2026-10-11 perf-gate 390px 24px). 회전 조회가 실패·시간 초과면 rotPending 이 풀려 창 기준으로 보인다. -->
-    <div class="settle" class:waiting={rotPending && !rotSeen} aria-busy={rotPending && !rotSeen}>
+    <div class="settle" class:waiting={rotPending && !rotSeen}>
     <p class="summary">
       <b>{view.parent.name}</b> {win}세션 <span class="tnum tone-{pw?.ret === null || pw?.ret === undefined ? 'none' : pw.ret >= 0 ? 'up' : 'down'}" use:tip={pw?.blank ?? null}>{pctText(pw?.ret ?? null) ?? '값 없음'}</span>
       · {KIND_WORD[view.level]} {view.items.length.toLocaleString('ko-KR')}개 중 선도 <b>{summary.counts.LEAD}</b> · 개선 <b>{summary.counts.IMPR}</b> · 약화 <b>{summary.counts.WEAK}</b> · 침체 <b>{summary.counts.LAG}</b>{summary.unknown ? ` · 값 없음 ${summary.unknown}` : ''}.
