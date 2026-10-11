@@ -5,7 +5,7 @@
 - 이어서 어느 모듈이 어떤 기록으로 자르는지 적는다.
 - '거래량 0 반복 봉' 규칙은 따로 다루고, 적용 전에 대상 구간 목록부터 보인다.
 
-구현은 정합 2번 뒤, af B·C0 다음 빌드 슬롯에서 한다. 이 문서는 설계와 대상 목록뿐이고 코드·lake 는 바꾸지 않았다.
+구현 = af(97 결정 2026-10-11 — view.rs 를 B 가 만지는 중이라 한 사람, 순서 B → C0 → IDENTITY_CHANGE), 5a = 판정 행 공급·dry-run 검토. 판정 9행 `--apply` 는 새 종류가 든 릴리스(바이너리 + 휠) 설치 뒤, dry-run 도 그 휠로. 이 문서는 설계와 대상 목록뿐이고 코드·lake 는 바꾸지 않았다.
 
 ## 1. ARIS·B
 
@@ -62,10 +62,10 @@
 |---|---|
 | `stock_domain::canonical::break_verdicts` | `BREAK_VERDICT_KINDS` += `IDENTITY_CHANGE`. 모듈 문서 "What a verdict is" 에 뜻을 적고, `OTHER_ACTION` 설명의 "다른 증권의 상장" 문구는 이 판정으로 옮긴다. 열은 그대로다 |
 | `stock_data::adjust::verdict` | `BreakVerdictKind::IdentityChange` |
-| `stock_data::adjust::view` "Remaining breaks" | 다른 판정은 종가 비율 이탈에서만 찾는다. `IDENTITY_CHANGE` 는 **비율과 무관하게** 그 세션 앞에서 자르고(`CutReason::IdentityChange`), 봉 정정으로 낫지 않는다. ARIS 2026-02-19 는 ×0.84 라 이탈이 아니다 |
+| `stock_data::adjust::view` "Remaining breaks" | 다른 판정은 종가 비율 이탈에서만 찾는다. `IDENTITY_CHANGE` 는 **비율과 무관하게** 그 세션 앞에서 자르고(`CutReason::VerifiedIdentityChange { verdict_id }` = `VERIFIED_IDENTITY_CHANGE`, `VERIFIED_DATA_ERROR` 와 짝 — af 와 2026-10-11 합의), 봉 정정으로 낫지 않는다. ARIS 2026-02-19 는 ×0.84 라 이탈이 아니다 |
 | `stock_analysis::price_basis` | 판정은 지금처럼 레인의 id 로 모은다. 다만 `IDENTITY_CHANGE` 는 **판정의 `ticker` = 레인 티커**일 때만 넘긴다. 같은 id 가 옛 별칭으로 쓴 다른 레인을 자르지 않게 하려는 것이다(예: Barrick 의 GOLD 시절) |
 | `stockbot_io.jobs.commit_break_verdicts` | `VERDICTS` 상수 + 테스트 |
-| 데스크 | 판정·cut 사유 코드 용어집 1줄 |
+| 데스크 | 차트 큰 변동 표지 이름 `VERIFIED_IDENTITY_CHANGE` = '회사 교체'(chart.ts `BREAK_LABEL`, 5a 정합 worktree) |
 
 - 그 밖은 손대지 않는다. 같은 cut 을 러너 일봉(`DailyLane::of` — 마지막 cut 뒤만), 등급(`segments`, 마지막 구간), 차트(`overlay_from`)가 그대로 읽는다.
 - **시점(PIT)**: available_at = 확인 시각이다. 확인 전 시각을 재생하면 지금처럼 이어 읽는다.
