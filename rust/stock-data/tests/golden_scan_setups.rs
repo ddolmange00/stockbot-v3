@@ -381,15 +381,15 @@ fn rule_three_appends_d3_and_shapes_c5() {
     assert_eq!(SETUP_TIMINGS.len(), 33);
     assert_eq!(SETUP_TIMINGS[32], (D3, Timing::LimitAtLine));
     // The 32 pairs of `.2` keep their order and indices.
-    let rule_2: Vec<(&str, &str)> = rule_2::SETUP_TIMINGS
+    let pairs_2: Vec<(&str, &str)> = rule_2::SETUP_TIMINGS
         .iter()
         .map(|(s, t)| (*s, t.code()))
         .collect();
-    let rule_3: Vec<(&str, &str)> = SETUP_TIMINGS[..32]
+    let pairs_3: Vec<(&str, &str)> = SETUP_TIMINGS[..32]
         .iter()
         .map(|(s, t)| (*s, t.code()))
         .collect();
-    assert_eq!(rule_3, rule_2);
+    assert_eq!(pairs_3, pairs_2);
     assert!(rule_2::OBSERVE_ONLY.contains(&"C5_H2_PULLBACK"));
     assert!(!OBSERVE_ONLY.contains(&"C5_H2_PULLBACK"));
 }

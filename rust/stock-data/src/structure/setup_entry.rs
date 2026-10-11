@@ -158,6 +158,8 @@ pub fn arm_fire(
     held: &Held<'_>,
 ) -> Result<Option<ArmFire>, KernelError> {
     scenario.validate()?;
+    check_series(held.trigger)?;
+    check_series(held.d1)?;
     let same = |fire: Option<bool>| fire.map(|fire| ArmFire { arm: fire, fire });
     let latest_close = held.trigger.last().map(Bar::close);
     Ok(match timing {
