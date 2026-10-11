@@ -9223,33 +9223,46 @@ const SETUP_WAIT_SESSIONS: u64 = 6;
 /// US 09:30–16:00): 390 minutes.
 const REGULAR_SESSION_NS: u64 = 390 * 60 * 1_000_000_000;
 
-/// The trigger lanes of the active setup packages (they require
-/// `STRUCTURE.SETUPS`), deep enough for their wait: [`SETUP_WAIT_SESSIONS`]
-/// regular sessions of the trigger timeframe — `M15` 156 bars, `M1` 2,340.
-/// A capacity, not a warmup: readiness is unchanged (lead 97 2026-10-11, on
-/// WP-A's finding).
+/// The lanes the active setup packages (they require `STRUCTURE.SETUPS`)
+/// judge "since `ready_at`" on, deep enough for their wait (contract v1.5):
+/// the `M15` lane of completed bars, [`SETUP_WAIT_SESSIONS`] regular sessions
+/// (156 bars) — every setup package's, S08's included (it declares
+/// `OHLCV.M15` beside its `M1` trigger); and a trigger lane of another
+/// timeframe the same depth, except `M1`, which holds the current session
+/// only (390 bars: T1's opening window and today's part of the wait — six
+/// sessions of `M1` over the universe would be ≈ 2 GB). Capacities, not
+/// warmups: readiness is unchanged (lead 97 2026-10-11, on WP-A's finding).
 fn setup_trigger_depths(active: &ActiveSet) -> Vec<(Timeframe, usize)> {
-    active
-        .members
-        .values()
-        .filter_map(|member| {
-            let ir = &member.verified.compiled.frozen.ir;
-            let contract = &ir.data_contract;
-            let setups = contract
-                .required
-                .iter()
-                .chain(&contract.optional)
-                .any(|requirement| requirement.capability.0 == super::derive::SETUPS);
-            if !setups {
-                return None;
-            }
-            let timeframe = ir.entry.trigger_tf;
-            let width = u64::try_from(super::interval_ns(timeframe)?).ok()?;
-            let per_session = REGULAR_SESSION_NS.div_ceil(width);
-            let depth = usize::try_from(per_session.checked_mul(SETUP_WAIT_SESSIONS)?).ok()?;
-            Some((timeframe, depth))
-        })
-        .collect()
+    let regular = |timeframe: Timeframe, sessions: u64| -> Option<(Timeframe, usize)> {
+        let width = u64::try_from(super::interval_ns(timeframe)?).ok()?;
+        let per_session = REGULAR_SESSION_NS.div_ceil(width);
+        let depth = usize::try_from(per_session.checked_mul(sessions)?).ok()?;
+        Some((timeframe, depth))
+    };
+    let mut depths = Vec::new();
+    for member in active.members.values() {
+        let ir = &member.verified.compiled.frozen.ir;
+        let contract = &ir.data_contract;
+        let setups = contract
+            .required
+            .iter()
+            .chain(&contract.optional)
+            .any(|requirement| requirement.capability.0 == super::derive::SETUPS);
+        if !setups {
+            continue;
+        }
+        depths.extend(regular(Timeframe::M15, SETUP_WAIT_SESSIONS));
+        let trigger = ir.entry.trigger_tf;
+        let sessions = if trigger == Timeframe::M1 {
+            1
+        } else {
+            SETUP_WAIT_SESSIONS
+        };
+        if trigger != Timeframe::M15 {
+            depths.extend(regular(trigger, sessions));
+        }
+    }
+    depths
 }
 
 /// The `D1` depth the S04 grade reads (`derive_grade::daily_depth`), the
