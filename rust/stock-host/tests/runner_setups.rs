@@ -1410,6 +1410,12 @@ impl Run {
     }
 }
 
+/// The gate preview every `every` (`None` = off), reading the test book
+/// through its own reader.
+fn preview(every: Option<i64>) -> Option<(i64, Box<dyn QuoteSource>)> {
+    every.map(|every| (every, Box::new(Book) as Box<dyn QuoteSource>))
+}
+
 /// [`t4_support_zone_rests_at_entry_and_rearms`]'s two sessions — the
 /// trigger at 09:15, the DAY order resting and ending at the close, the next
 /// session's re-arm — with the gate preview every `every` (`None` = off),
@@ -1419,7 +1425,7 @@ fn t4_with_preview(every: Option<i64>) -> Run {
     let mut rig = Rig::new(&lake.0);
     let mut run = Run::default();
     rig.boot(day(8, 55, 0));
-    rig.runner().set_gate_preview(every);
+    rig.runner().set_gate_preview(preview(every));
     for at in [day(9, 0, 1), day(9, 0, 2), day(9, 1, 0), day(9, 2, 0)] {
         run.note(&rig.tick(at));
     }
@@ -1444,7 +1450,7 @@ fn t4_with_preview(every: Option<i64>) -> Run {
     drop(rig.runtime.take());
     rig.open_runtime(time(next_day(9, 16, 0)));
     rig.boot(next_day(9, 16, 0) + MS);
-    rig.runner().set_gate_preview(every);
+    rig.runner().set_gate_preview(preview(every));
     run.restarted = rig.tick(next_day(9, 16, 1)).commit_digest;
     run.tables = [
         "SELECT record_json FROM candidate_record ORDER BY rowid",

@@ -25,22 +25,40 @@
 //!   the reservations of this tick's exits and entries (`runner.rs` `spent`):
 //!   what the next tick's planner starts from.
 //! * **Facts** — the planner's facts of the instrument at the instant
-//!   (`Runner::instrument_facts`), on the tick's view of the instrument, else
-//!   common truth's view at the tick's instant (as the boot's views): the real
-//!   planner never judges a draft without a delivered view, the preview reads
-//!   the same truth at the same instant.
+//!   (`Runner::facts_with`, the constructor of the entries' and the
+//!   starters'), on the tick's view of the instrument, else common truth's
+//!   view at the tick's instant (as the boot's views): the real planner never
+//!   judges a draft without a delivered view, the preview reads the same truth
+//!   at the same instant. The book is read through the preview's own reader
+//!   (`Runner::set_gate_preview`): `LakeQuotes` keeps every instrument it was
+//!   asked about for the day and rebuilds them all when a generation moves, so
+//!   a shared reader would make the decisions' reads carry every waiting
+//!   candidate (2a's review).
+//! * **What the scan would not step** — before the draft: a package the scan
+//!   does not step (not `ACTIVE`, not ready) or whose required capability is
+//!   not available on the instrument's view (`scan.rs` step 6, the readiness
+//!   judgement a decision on that view takes) never triggers, so it is not
+//!   previewed as if it could (`PACKAGE_NOT_STEPPING`, `SCAN_DATA_NOT_READY`);
+//!   nor is a package whose loaded version is not the candidate's, nor a
+//!   waiting decision that read no market fact (a trigger reads its bar).
+//! * **At most so many a run** — a run judges at most [`PREVIEW_MAX_PER_RUN`]
+//!   (account, candidate)s, the never judged first, then the longest unjudged;
+//!   the others carry their last verdict, at its own instant, and one never
+//!   judged yet is `QUEUED`. The run's time is the tick's (`tick.preview`):
+//!   the cap bounds what it adds before the next tick, protective exits
+//!   included.
 //!
 //! # Never a decision
 //!
 //! The preview runs after the tick's commit, on ticks that decide and whose
-//! commit was not refused, at most once per interval of the engine clock
+//! commit was not refused, at most once per interval of the tick's instant
 //! (`Runner::set_gate_preview`; off by default — the local runner turns it on
 //! with its observation recorder). It writes nothing, takes no sequence value
 //! (its cursor is a copy) and moves no candidate: the commit cannot see it,
 //! and a tick commits the same bytes with it or without it
 //! (`tests/runner_setups.rs`, `the_gate_preview_never_changes_a_decision`).
-//! The only state it touches is the quote and VI readers' caches, whose
-//! answers are point-in-time.
+//! The only state it touches is its own: its reader of the book and the
+//! verdicts it carries.
 //!
 //! # Output
 //!
@@ -62,9 +80,12 @@ use stock_runtime::no_trade::NoTradeReason;
 use super::plan::{Refusal, Sized};
 use super::valuation::decimal;
 
-/// The engine-clock interval the local runner previews at (lead 97,
-/// 2026-10-11: every 15 s, not every tick).
+/// The interval the local runner previews at, on the tick's instant (lead
+/// 97, 2026-10-11: every 15 s, not every tick).
 pub const PREVIEW_EVERY_NS: i64 = 15 * 1_000_000_000;
+/// The most (account, candidate)s one run judges (module doc, "At most so
+/// many a run"); the slot's measurement of `tick.preview` sets it.
+pub const PREVIEW_MAX_PER_RUN: usize = 128;
 
 /// One waiting candidate's preview for one account (module doc).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -114,12 +135,23 @@ pub enum PreviewOutcome {
 }
 
 /// The codes of [`PreviewOutcome::NotPreviewed`].
-pub const NOT_PREVIEWED_CODES: [&str; 7] = [
+pub const NOT_PREVIEWED_CODES: [&str; 11] = [
     // No waiting decision of this process to draft from (a restart, until the
     // candidate's next decision waits).
     "NO_WAITING_DECISION",
-    // The candidate's package is not in the active set.
+    // Not judged yet: more (account, candidate)s wait than a run judges.
+    "QUEUED",
+    // The candidate's package is not in the active set, or another version
+    // of it is loaded.
     "PACKAGE_NOT_ACTIVE",
+    // The scan does not step the package (not `ACTIVE`, not ready): it never
+    // triggers.
+    "PACKAGE_NOT_STEPPING",
+    // A required capability of the package is not available on the
+    // instrument's view: the scan holds it `DATA_NOT_READY`.
+    "SCAN_DATA_NOT_READY",
+    // The last waiting decision read no market fact.
+    "NO_MARKET_FACT",
     // Neither the tick nor common truth holds a view of the instrument.
     "NO_VIEW",
     // The planner's facts of the instrument could not be read.

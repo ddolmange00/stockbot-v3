@@ -388,7 +388,7 @@ use super::forecast_inputs::{
     ForecastContext, RegimeReading, WindowRefusal, benchmark_basis, benchmark_regime,
     indicator_adv, indicator_rsi, sector_strength,
 };
-use super::gate_preview::{GatePreview, PreviewOutcome};
+use super::gate_preview::{GatePreview, PREVIEW_MAX_PER_RUN, PreviewOutcome};
 use super::lake_daily::{LakeDailySource, RefusedRow};
 use super::lake_intraday::{self, IntradayHistory};
 use super::lake_tail::{LakeTailSource, TailPin, TailTape};
@@ -412,8 +412,8 @@ use super::regular_sessions::{KrX1Reading, RegularReadReport, RegularSessionBook
 use super::runner_facts::{HeldFloor, hold_floor};
 use super::runner_inputs::{DesignationReading, LakeInputs};
 use super::scan::{
-    DraftSource, EntryIntentDraft, FamilyFact, PlanFailure, PreviewSource, ScanOutput, ScanRuntime,
-    ScanSnapshot, draft_for, fact_event_id, waits_for_entry,
+    DraftSource, EntryIntentDraft, FamilyFact, PackageReadiness, PlanFailure, PreviewSource,
+    ScanOutput, ScanRuntime, ScanSnapshot, draft_for, fact_event_id, waits_for_entry,
 };
 use super::setup_priority::SetupPriorityTable;
 use super::universe_gate::{GateInputs, UniverseExclusion, UniverseGate, completed_session};
@@ -1827,6 +1827,41 @@ struct PreviewAccount {
     mode: ExecutionMode,
 }
 
+/// The gate preview's own state (`gate_preview.rs`): no decision reads it.
+struct GatePreviewState {
+    /// The least interval between previews, on the tick's instant (unix ns).
+    every_ns: i64,
+    /// The preview's own reader of the book: its caches are never the
+    /// decisions' (`quotes.rs` `LakeQuotes` keeps every instrument it was
+    /// asked about for the day and rebuilds them all when a generation
+    /// moves).
+    quotes: Box<dyn QuoteSource>,
+    /// The instant the preview last ran.
+    at_ns: Option<i64>,
+    /// Each (account, candidate)'s last judged preview: what a run that
+    /// judges others carries (`gate_preview.rs`, "At most so many a run").
+    last: BTreeMap<(String, String), GatePreview>,
+}
+
+/// One preview run's reads beside the runner's (`Runner::preview_gates`).
+struct PreviewRun<'a> {
+    /// The tick's decision instant.
+    at: Pit4,
+    /// The tick's last view of each instrument.
+    views: BTreeMap<&'a str, &'a TruthView>,
+    /// The preview's own reader of the book.
+    quotes: &'a mut dyn QuoteSource,
+    /// Each account, its planner account built once (`Runner::preview_one`)
+    /// or why not, and its lots by pair scope.
+    accounts: Vec<(
+        &'a PreviewAccount,
+        std::result::Result<PlanAccount, String>,
+        BTreeMap<String, u32>,
+    )>,
+    /// The scan's package readiness on an instrument's view, by instrument.
+    readiness: BTreeMap<String, Vec<PackageReadiness>>,
+}
+
 /// The Shadow accounts of `reads` as this tick's plans leave them, for the
 /// gate preview (`gate_preview.rs`, "The account as this tick left it").
 fn preview_accounts(reads: &[AccountRead], gathered: &Gathered) -> Vec<PreviewAccount> {
@@ -2021,11 +2056,8 @@ pub struct Runner {
     /// A seed queued facts in common truth that the next tick must drain
     /// even when it applies no input ([`Runner::seed_intraday_due`]).
     intraday_drain_due: bool,
-    /// The gate preview's interval on the engine clock
-    /// ([`Runner::set_gate_preview`]); `None` = off.
-    gate_preview_every: Option<i64>,
-    /// The instant the gate preview last ran.
-    gate_preview_at: Option<i64>,
+    /// The gate preview ([`Runner::set_gate_preview`]); `None` = off.
+    gate_preview: Option<GatePreviewState>,
 }
 
 // ── helpers ──────────────────────────────────────────────────────────────────
@@ -3258,8 +3290,7 @@ impl Runner {
             intraday_seeds,
             intraday_seeded: BTreeMap::new(),
             intraday_drain_due: false,
-            gate_preview_every: None,
-            gate_preview_at: None,
+            gate_preview: None,
         };
         trace("restore");
         runner.warm_daily(earlier, &daily_generations, window)?;
@@ -3611,13 +3642,21 @@ impl Runner {
         &self.scan
     }
 
-    /// Turns the gate preview (`gate_preview.rs`) on, at most once per
-    /// `every_ns` of the engine clock, or off (`None`, the default; a
+    /// Turns the gate preview (`gate_preview.rs`) on — at most once per
+    /// `every_ns` of the tick's instant, reading the book through its own
+    /// `quotes`, never the decisions' reader — or off (`None`, the default; a
     /// non-positive interval is off too). It never changes a decision: the
     /// local runner turns it on with its observation recorder.
-    pub fn set_gate_preview(&mut self, every_ns: Option<i64>) {
-        self.gate_preview_every = every_ns.filter(|every| *every > 0);
-        self.gate_preview_at = None;
+    pub fn set_gate_preview(&mut self, preview: Option<(i64, Box<dyn QuoteSource>)>) {
+        self.gate_preview =
+            preview
+                .filter(|(every_ns, _)| *every_ns > 0)
+                .map(|(every_ns, quotes)| GatePreviewState {
+                    every_ns,
+                    quotes,
+                    at_ns: None,
+                    last: BTreeMap::new(),
+                });
     }
 
     /// Management, as it stands.
@@ -4908,7 +4947,6 @@ impl Runner {
             && report.refused.is_none()
         {
             report.gate_preview = Some(self.preview_gates(&views, &accounts, at));
-            self.gate_preview_at = Some(now.unix_ns);
             stage_mark(clock, &mut stage_from, &mut report, "tick.preview")?;
         }
         // ⑨ sessions over: seal and register trials.
@@ -5747,13 +5785,31 @@ impl Runner {
         family: Option<Family>,
         now_ns: i64,
     ) -> Result<InstrumentFacts> {
+        let quote = self.quotes.quote(view.market, instrument, now_ns)?;
+        let vi = self.quotes.vi(view.market, instrument, now_ns);
+        Ok(self.facts_with(view, instrument, scale, family, now_ns, quote, vi))
+    }
+
+    /// [`Runner::instrument_facts`] with the book's answers given: the gate
+    /// preview reads them through its own reader (`gate_preview.rs`).
+    #[allow(clippy::too_many_arguments)]
+    fn facts_with(
+        &self,
+        view: &TruthView,
+        instrument: &str,
+        scale: u8,
+        family: Option<Family>,
+        now_ns: i64,
+        quote: Option<PreflightQuote>,
+        vi: ViState,
+    ) -> InstrumentFacts {
         let market = view.market;
-        Ok(InstrumentFacts {
+        InstrumentFacts {
             market,
             session: view.session,
             last_market_event_ns: self.market_events.get(instrument).copied(),
-            quote: self.quotes.quote(market, instrument, now_ns)?,
-            vi: self.quotes.vi(market, instrument, now_ns),
+            quote,
+            vi,
             adv_turnover: self.adv_turnover(market, instrument, scale, now_ns),
             sector: self.sector_of(market, instrument, now_ns),
             family,
@@ -5769,7 +5825,7 @@ impl Runner {
             designation: self.designation_gate(market, instrument, now_ns),
             sizing: self.sizing_context(market, instrument, scale, now_ns),
             macro_window: self.macro_dial(market, now_ns),
-        })
+        }
     }
 
     /// The concentration bucket of `instrument` at `now_ns`: its sector in
@@ -6789,15 +6845,18 @@ impl Runner {
     /// ([`Runner::set_gate_preview`]): on, and never run yet, run at least its
     /// interval ago, or run at a later instant (a clock that went back).
     fn gate_preview_due(&self, now_ns: i64) -> bool {
-        self.gate_preview_every.is_some_and(|every| {
-            self.gate_preview_at
-                .is_none_or(|last| now_ns < last || now_ns - last >= every)
+        self.gate_preview.as_ref().is_some_and(|state| {
+            state
+                .at_ns
+                .is_none_or(|last| now_ns < last || now_ns - last >= state.every_ns)
         })
     }
 
     /// The gate preview (`gate_preview.rs`): every candidate waiting for its
-    /// entry, judged for the Shadow account of its market by the planner's
-    /// own gates 0–5 — nothing written, no sequence value taken, no candidate
+    /// entry, for the Shadow account of its market — at most
+    /// [`PREVIEW_MAX_PER_RUN`] judged by the planner's own gates 0–5 (the
+    /// never judged first, then the longest unjudged), the others' last
+    /// verdict carried. Nothing written, no sequence value taken, no candidate
     /// moved. `views` = the tick's (an instrument's last one is its facts'
     /// view); `accounts` as [`preview_accounts`] took them.
     fn preview_gates(
@@ -6806,69 +6865,126 @@ impl Runner {
         accounts: &[PreviewAccount],
         at: Pit4,
     ) -> Vec<GatePreview> {
-        let last = last_views(views);
-        // Read before any facts are built: `instrument_facts` borrows the
-        // runner mutably.
-        let waiting: Vec<(CandidateId, Option<PreviewSource>)> = self
+        let Some(mut state) = self.gate_preview.take() else {
+            return Vec::new();
+        };
+        let now_ns = at.decision_at_ns();
+        let waiting: Vec<(&CandidateId, Option<&PreviewSource>)> = self
             .scan
             .candidates()
             .iter()
             .filter(|record| waits_for_entry(record))
-            .map(|record| {
-                (
-                    record.id().clone(),
-                    self.scan.preview_source(record.id()).cloned(),
-                )
-            })
+            .map(|record| (record.id(), self.scan.preview_source(record.id())))
             .collect();
-        let mut out = Vec::new();
-        for account in accounts {
-            let open = self.manage.open_lots_by_scope(&account.account);
-            // The real planner names a held instrument's sector from the
-            // drafts' facts only: one account for every candidate on an
-            // instrument the account does not hold (`preview_one`).
-            let base = account.view.clone().and_then(|view| {
-                PlanAccount::from_view(&view, &PlanMarket::default())
-                    .map_err(|error| format!("{}: {error}", error.code()))
-            });
+        // Every (account, candidate) the preview owes a verdict, in account
+        // then candidate order.
+        let mut owed: Vec<(usize, &CandidateId, Option<&PreviewSource>)> = Vec::new();
+        for (index, account) in accounts.iter().enumerate() {
             for (candidate, source) in &waiting {
-                if self.markets.get(candidate.instrument_id()) != Some(&account.market) {
-                    continue;
+                if self.markets.get(candidate.instrument_id()) == Some(&account.market) {
+                    owed.push((index, candidate, *source));
                 }
-                let outcome =
-                    self.preview_one(account, &base, &open, &last, candidate, source.as_ref(), at);
-                out.push(GatePreview {
-                    candidate_id: candidate.clone(),
+            }
+        }
+        let key = |index: usize, candidate: &CandidateId| {
+            (
+                accounts[index].account.clone(),
+                candidate.as_str().to_owned(),
+            )
+        };
+        let mut order: Vec<usize> = (0..owed.len()).collect();
+        order.sort_by_key(|&i| {
+            let (index, candidate, _) = owed[i];
+            (
+                state
+                    .last
+                    .get(&key(index, candidate))
+                    .map(|held| held.at_ns),
+                i,
+            )
+        });
+        let judged: BTreeSet<usize> = order.into_iter().take(PREVIEW_MAX_PER_RUN).collect();
+        let mut run = PreviewRun {
+            at,
+            views: last_views(views),
+            quotes: &mut *state.quotes,
+            accounts: accounts
+                .iter()
+                .map(|account| {
+                    // The real planner names a held instrument's sector from
+                    // the drafts' facts only: one planner account for every
+                    // candidate on an instrument the account does not hold.
+                    let base = account.view.clone().and_then(|view| {
+                        PlanAccount::from_view(&view, &PlanMarket::default())
+                            .map_err(|error| format!("{}: {error}", error.code()))
+                    });
+                    (
+                        account,
+                        base,
+                        self.manage.open_lots_by_scope(&account.account),
+                    )
+                })
+                .collect(),
+            readiness: BTreeMap::new(),
+        };
+        let mut out = Vec::with_capacity(owed.len());
+        let mut kept = BTreeMap::new();
+        for (i, (index, candidate, source)) in owed.iter().enumerate() {
+            let account = &accounts[*index];
+            let held = state.last.get(&key(*index, candidate));
+            let preview = match held {
+                Some(held) if !judged.contains(&i) => held.clone(),
+                _ => GatePreview {
+                    candidate_id: (*candidate).clone(),
                     account_id: account.account.clone(),
                     instrument: candidate.instrument_id().to_owned(),
                     market: account.market,
-                    at_ns: at.decision_at_ns(),
-                    source_decided_at_ns: source.as_ref().map(|source| source.decided_at_ns),
-                    outcome,
-                });
+                    at_ns: now_ns,
+                    source_decided_at_ns: source.map(|source| source.decided_at_ns),
+                    outcome: if judged.contains(&i) {
+                        self.preview_one(&mut run, *index, candidate, *source)
+                    } else {
+                        PreviewOutcome::NotPreviewed {
+                            code: "QUEUED",
+                            why: format!(
+                                "a later preview judges it: at most {PREVIEW_MAX_PER_RUN} a run, \
+                                 the never judged first"
+                            ),
+                        }
+                    },
+                },
+            };
+            if judged.contains(&i) || held.is_some() {
+                kept.insert(key(*index, candidate), preview.clone());
             }
+            out.push(preview);
         }
+        drop(run);
+        // Candidates that wait no more leave the carried verdicts.
+        state.last = kept;
+        state.at_ns = Some(now_ns);
+        self.gate_preview = Some(state);
         out
     }
 
-    /// One waiting candidate's verdict for `account` ([`Runner::preview_gates`]):
-    /// the draft its trigger would make now — its latest waiting decision
-    /// decided at the tick's instant, keyed from a copy of the cursor — through
-    /// [`judge_one`] as the tick's only trigger.
-    #[allow(clippy::too_many_arguments)]
+    /// One waiting candidate's verdict for `run`'s account `account`
+    /// ([`Runner::preview_gates`]): the draft its trigger would make now — its
+    /// latest waiting decision decided at the tick's instant, keyed from a
+    /// copy of the cursor — through [`judge_one`] as the tick's only trigger;
+    /// first what would keep the scan from stepping it at all (`scan.rs` step
+    /// 6: a package not stepping, a required capability not available).
     fn preview_one(
-        &mut self,
-        account: &PreviewAccount,
-        base: &std::result::Result<PlanAccount, String>,
-        open: &BTreeMap<String, u32>,
-        last: &BTreeMap<&str, &TruthView>,
+        &self,
+        run: &mut PreviewRun<'_>,
+        account: usize,
         candidate: &CandidateId,
         source: Option<&PreviewSource>,
-        at: Pit4,
     ) -> PreviewOutcome {
         let not = |code: &'static str, why: String| PreviewOutcome::NotPreviewed { code, why };
+        let at = run.at;
         let now_ns = at.decision_at_ns();
         let instrument = candidate.instrument_id();
+        let (preview_account, base, open) = &run.accounts[account];
         let Some(source) = source else {
             return not(
                 "NO_WAITING_DECISION",
@@ -6877,49 +6993,9 @@ impl Runner {
                     .to_string(),
             );
         };
-        let view = match &account.view {
+        let view = match &preview_account.view {
             Ok(view) => view,
             Err(why) => return not("ACCOUNT_UNREADABLE", why.clone()),
-        };
-        let Some(scale) = self
-            .scan
-            .candidates()
-            .get(candidate)
-            .and_then(|record| record.scenario())
-            .map(|scenario| scenario.coordinates().entry().scale())
-        else {
-            return not(
-                "DRAFT_REFUSED",
-                "the candidate holds no scenario to draft on".to_string(),
-            );
-        };
-        // The tick's view of the instrument, else common truth's at the
-        // tick's instant — as the boot's views read it.
-        let owned;
-        let truth = match last.get(instrument) {
-            Some(view) => *view,
-            None => match self.composition.view(account.market, instrument, 0, now_ns) {
-                Ok(view) => {
-                    owned = view;
-                    &owned
-                }
-                Err(error) => return not("NO_VIEW", error.to_string()),
-            },
-        };
-        let family = self
-            .families
-            .get(instrument)
-            .filter(|fact| fact.at.decision_at_ns() <= now_ns)
-            .map(|fact| fact.family);
-        let facts = match self.instrument_facts(truth, instrument, scale, family, now_ns) {
-            Ok(facts) => facts,
-            Err(error) => return not("FACTS_UNREADABLE", error.to_string()),
-        };
-        let Some(member) = self.active.members.get(candidate.strategy_id()) else {
-            return not(
-                "PACKAGE_NOT_ACTIVE",
-                format!("{} is not in the active set", candidate.strategy_id()),
-            );
         };
         let Some((record, scenario)) = self
             .scan
@@ -6932,6 +7008,94 @@ impl Runner {
                 "the candidate holds no scenario to draft on".to_string(),
             );
         };
+        let Some(member) = self.active.members.get(candidate.strategy_id()) else {
+            return not(
+                "PACKAGE_NOT_ACTIVE",
+                format!("{} is not in the active set", candidate.strategy_id()),
+            );
+        };
+        let loaded = &member.verified.compiled.frozen.ir.identity.version;
+        if loaded != candidate.strategy_version() {
+            return not(
+                "PACKAGE_NOT_ACTIVE",
+                format!(
+                    "{}@{loaded} is loaded, the candidate is {}@{}",
+                    candidate.strategy_id(),
+                    candidate.strategy_id(),
+                    candidate.strategy_version()
+                ),
+            );
+        }
+        // The tick's view of the instrument, else common truth's at the
+        // tick's instant — as the boot's views read it.
+        let owned;
+        let truth = match run.views.get(instrument) {
+            Some(view) => *view,
+            None => match self
+                .composition
+                .view(preview_account.market, instrument, 0, now_ns)
+            {
+                Ok(view) => {
+                    owned = view;
+                    &owned
+                }
+                Err(error) => return not("NO_VIEW", error.to_string()),
+            },
+        };
+        let readiness = run
+            .readiness
+            .entry(instrument.to_owned())
+            .or_insert_with(|| self.scan.readiness(truth, &self.bars, at));
+        match readiness
+            .iter()
+            .find(|package| package.strategy_id == candidate.strategy_id())
+        {
+            None => {
+                return not(
+                    "PACKAGE_NOT_STEPPING",
+                    format!("the scan loads no {}", candidate.strategy_id()),
+                );
+            }
+            Some(package) if !package.steps => {
+                return not(
+                    "PACKAGE_NOT_STEPPING",
+                    package
+                        .not_ready
+                        .clone()
+                        .unwrap_or_else(|| "the package is not ACTIVE".to_string()),
+                );
+            }
+            Some(package) if !package.blocked.is_empty() => {
+                return not(
+                    "SCAN_DATA_NOT_READY",
+                    format!(
+                        "DATA_NOT_READY: required capabilities not available: {}",
+                        package.blocked.join(", ")
+                    ),
+                );
+            }
+            Some(_) => {}
+        }
+        if source.fact_ids.is_empty() {
+            return not(
+                "NO_MARKET_FACT",
+                "the candidate's last waiting decision read no market fact (a trigger reads \
+                 its bar)"
+                    .to_string(),
+            );
+        }
+        let scale = scenario.coordinates().entry().scale();
+        let quote = match run.quotes.quote(preview_account.market, instrument, now_ns) {
+            Ok(quote) => quote,
+            Err(error) => return not("FACTS_UNREADABLE", error.to_string()),
+        };
+        let vi = run.quotes.vi(preview_account.market, instrument, now_ns);
+        let family = self
+            .families
+            .get(instrument)
+            .filter(|fact| fact.at.decision_at_ns() <= now_ns)
+            .map(|fact| fact.family);
+        let facts = self.facts_with(truth, instrument, scale, family, now_ns, quote, vi);
         let drafted = draft_for(
             record,
             scenario,
@@ -6974,8 +7138,8 @@ impl Runner {
             active: &self.active,
             account: planned,
             market: &market,
-            policy: &account.policy,
-            mode: account.mode,
+            policy: &preview_account.policy,
+            mode: preview_account.mode,
             at,
             // Gate 6 — the outbox's room — is outside `judge_one`.
             frame_budget: 0,
