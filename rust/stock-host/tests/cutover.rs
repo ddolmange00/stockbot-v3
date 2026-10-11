@@ -1024,6 +1024,118 @@ fn a_live_pid_recorded_by_the_legacy_runner_refuses_even_outside_the_tree() {
     assert!(!fixture.marker().exists());
 }
 
+/// Process creation time of a live pid, in Unix nanoseconds (the helper of `tests/stockctl.rs`).
+#[cfg(windows)]
+fn start_time_of(pid: u32) -> i64 {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::{
+        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    // SAFETY: OpenProcess takes no pointers and reports failure with null.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    assert!(!handle.is_null(), "OpenProcess({pid}) failed");
+    // SAFETY: a successful OpenProcess transfers one owned handle.
+    let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+    let mut creation = FILETIME::default();
+    let mut exit = FILETIME::default();
+    let mut kernel = FILETIME::default();
+    let mut user = FILETIME::default();
+    // SAFETY: live handle and four writable, correctly typed outputs.
+    assert_ne!(
+        unsafe {
+            GetProcessTimes(
+                handle.as_raw_handle(),
+                &mut creation,
+                &mut exit,
+                &mut kernel,
+                &mut user,
+            )
+        },
+        0,
+        "GetProcessTimes({pid}) failed"
+    );
+    let ticks = (i64::from(creation.dwHighDateTime) << 32) | i64::from(creation.dwLowDateTime);
+    (ticks - 116_444_736_000_000_000) * 100
+}
+
+/// `active_runtime.v2` as the legacy runner wrote it: `process_started_at_utc` is Python's
+/// `datetime.isoformat()` of `psutil.Process.create_time()` — microseconds and `+00:00`.
+#[cfg(windows)]
+fn manifest_with_start(pid: u32, started_at: &str) -> String {
+    format!(
+        "{{\"schema\":\"active_runtime.v2\",\"pid\":{pid},\"process_started_at_utc\":\"{started_at}\"}}"
+    )
+}
+
+#[cfg(windows)]
+fn isoformat(unix_ns: i64) -> String {
+    chrono::DateTime::from_timestamp_nanos(unix_ns)
+        .format("%Y-%m-%dT%H:%M:%S%.6f+00:00")
+        .to_string()
+}
+
+#[cfg(windows)]
+#[test]
+fn the_recorded_runner_at_its_recorded_creation_time_still_refuses() {
+    let _serial = serial();
+    let fixture = Fixture::new(None);
+    // This test process, recorded with its own creation time: exactly the runner the manifest
+    // names, still alive.
+    let pid = std::process::id();
+    fs::write(
+        fixture.temp.0.join("active_runtime.json"),
+        manifest_with_start(pid, &isoformat(start_time_of(pid))),
+    )
+    .unwrap();
+    let error = fixture.load().cutover(NOW_NS).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "host contract: old Python daemon count must be zero"
+    );
+    assert!(!fixture.marker().exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_recorded_pid_now_held_by_a_later_process_is_not_the_legacy_runner() {
+    let _serial = serial();
+    let fixture = Fixture::new(None);
+    // The record names this pid with a creation time an hour before this test process was
+    // created: the OS handed the number to a later process, so the recorded runner exited
+    // (the operating host's 2026-09-25 manifest against whatever holds pid 13252 today).
+    let pid = std::process::id();
+    let recorded = start_time_of(pid) - 3_600_000_000_000;
+    fs::write(
+        fixture.temp.0.join("active_runtime.json"),
+        manifest_with_start(pid, &isoformat(recorded)),
+    )
+    .unwrap();
+    fixture
+        .load()
+        .cutover(NOW_NS)
+        .expect("a reused pid is not the recorded runner");
+    assert!(fixture.marker().exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_recorded_time_that_does_not_parse_leaves_the_pid_counted() {
+    let _serial = serial();
+    let fixture = Fixture::new(None);
+    fs::write(
+        fixture.temp.0.join("active_runtime.json"),
+        manifest_with_start(std::process::id(), "25 September 2026"),
+    )
+    .unwrap();
+    let error = fixture.load().cutover(NOW_NS).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "host contract: old Python daemon count must be zero"
+    );
+    assert!(!fixture.marker().exists());
+}
+
 #[test]
 fn an_unparsable_legacy_manifest_refuses_instead_of_reading_as_absent() {
     let _serial = serial();
