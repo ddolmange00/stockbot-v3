@@ -54,10 +54,10 @@ use stock_domain::market::MarketId;
 use stock_domain::numeric::{Fixed, Price, RoundMode};
 use stock_strategy::registry::policy::DiscoveryRule;
 
-use super::{Tf, market_id, stat};
+use super::{Row, Tf, market_id, stat};
 use crate::legacy_import::SourceStatus;
 use crate::legacy_import::py::rfc3339_micros;
-use crate::surface_http::analysis::Instrument;
+use crate::surface_http::analysis::{Instrument, InstrumentReads};
 use crate::surface_http::envelope::SourceFile;
 use crate::surface_http::runtime::read::{Candidate, candidate_rows, fixed};
 use crate::surface_http::runtime::{RuntimeConfig, open_all};
@@ -417,6 +417,55 @@ pub(crate) fn last_bar_overlay(
         "items": items,
         "blank_reason": null,
     })
+}
+
+/// The quick drawer's mini chart `setups` (`ui.symbol_quick.v1` `mini_chart.overlays.setups`,
+/// contract §6): the lane's daily view assembled the way the chart route assembles it
+/// (`assemble_daily`, `chart_basis`, the bars after the view's last cut), then
+/// [`last_bar_overlay`] with the last `mini_bars` bars served. The drawer draws setups only, so
+/// the rest of the overlay set is not computed; `runner` stays null (the drawer's runner block
+/// states the instrument's candidates).
+pub(crate) fn mini_overlay(reads: &InstrumentReads, inst: &Instrument, mini_bars: usize) -> Value {
+    let lake = super::lake_root(reads.root());
+    let market = super::market_key(inst.market);
+    let Ok(listing) = super::scan(&lake, market) else {
+        return blank("lake 에 이 시장 일봉 파티션 없음");
+    };
+    let lane = super::assemble_daily(reads, &lake, market, &inst.symbol, &listing);
+    let mut all = lane.all;
+    let (basis, _) = super::chart_basis(
+        &lake,
+        market,
+        &inst.symbol,
+        &mut all,
+        &lane.bar_sources,
+        &lane.months,
+        false,
+    );
+    let basis_from = basis.overlay_from().map_or(0, |cut| {
+        all.iter()
+            .position(|bar| bar.day.as_str() >= cut.as_str())
+            .unwrap_or(all.len())
+    });
+    let on_basis = &all[basis_from..];
+    let Some(first) = on_basis.first() else {
+        return blank("가격 기준 단절 뒤 봉 없음");
+    };
+    let scale = first.row.scale;
+    let rows: Vec<Row> = on_basis.iter().map(|bar| bar.row).collect();
+    let days: Option<Vec<i32>> = on_basis
+        .iter()
+        .map(|bar| stock_analysis::time::parse_date(&bar.day).ok())
+        .collect();
+    let from = rows.len().saturating_sub(mini_bars);
+    let labels: Vec<String> = on_basis[from..].iter().map(|bar| bar.day.clone()).collect();
+    last_bar_overlay(
+        super::kernel_bars(&rows, scale),
+        days.as_deref(),
+        from,
+        scale,
+        &|i| super::label_at(&labels, from, i),
+    )
 }
 
 // ── the runner join (contract v1.8: the chart route, after `read_tf_page`) ─────
