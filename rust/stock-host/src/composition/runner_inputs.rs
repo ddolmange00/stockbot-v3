@@ -189,8 +189,8 @@ fn select_feature(field: &str) -> String {
 
 /// The scan setup facts set (module doc, "Scan setup facts").
 pub const SETUP_SET: &str = "scan_setup";
-/// The `feature_version` major this reader knows (§19: `1.0.0`); a row of
-/// another major is not read.
+/// The `feature_version` major this reader knows (§19: `1.1.0` since setup
+/// rule `.3`, the major unchanged); a row of another major is not read.
 const SETUP_MAJOR: &str = "1.";
 
 /// One fired setup's three flags in one run; `None` = no row or `MISSING`.
