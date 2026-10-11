@@ -42,6 +42,7 @@ quote_max_age_ns = 30_000_000_000                      # owner decision 2026-09-
 tape_from = "2026-09-28T08:40:00+09:00"                # [U] the collector is supervised from here on (KR window opens 08:50)
 corporate_action_revision = "lake-d1:as-committed-2026-09-26"   # [U] state the adjustment basis the lake's D1 carries
 preregistered_change_axis = "NONE"
+# gate_preview_every_s = 15                            # optional: the runner's gate preview interval (desk <-> runner parity 5), absent = 15, 0 = off without a rebuild (lead 97 2026-10-11), at most 3600
 
 [markets.KR]
 account_id = "KR-SHADOW-1"

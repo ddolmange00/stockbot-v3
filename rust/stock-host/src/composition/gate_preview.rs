@@ -53,7 +53,11 @@
 //! The preview runs after the tick's commit, on ticks that decide and whose
 //! commit was not refused, at most once per interval of the tick's instant
 //! (`Runner::set_gate_preview`; off by default — the local runner turns it on
-//! with its observation recorder). It writes nothing, takes no sequence value
+//! with its observation recorder, at the interval the deployment states:
+//! `shadow_config` `runner.gate_preview_every_s`, absent = 15 s, `0` = off).
+//! It runs on the tick's thread between the commit and the seal, so its time
+//! delays the next tick, protective exits included: the switch turns it off
+//! without a rebuild until its cost on live data is measured. It writes nothing, takes no sequence value
 //! (its cursor is a copy) and moves no candidate: the commit cannot see it,
 //! and a tick commits the same bytes with it or without it
 //! (`tests/runner_setups.rs`, `the_gate_preview_never_changes_a_decision`).

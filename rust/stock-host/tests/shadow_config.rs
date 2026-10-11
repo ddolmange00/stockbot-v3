@@ -1186,6 +1186,66 @@ impl stock_host::execution::KillSource for Unreadable {
 /// safety-auditor 2026-10-11: the rollover's new venue reads the kill source
 /// the one it replaces read — a source that does not read is said on the
 /// first tick after the roll as on the tick before it.
+// ── the gate preview's switch (lead 97 2026-10-11) ──────────────────────────
+
+/// `runner.gate_preview_every_s` absent: the preview runs every 15 s, its own
+/// reader of the book opened.
+#[test]
+fn the_gate_preview_runs_every_15_s_when_the_file_is_silent() {
+    let deploy = Deploy::new();
+    let config = deploy
+        .load(&deploy.document())
+        .expect("a complete config loads");
+    assert_eq!(config.gate_preview_every_ns(), Some(15_000_000_000));
+    let (every, _quotes) = config.gate_preview().expect("the book opens").expect("on");
+    assert_eq!(every, 15_000_000_000);
+    let sixty = deploy
+        .load(&with(
+            &deploy.document(),
+            "/runner/gate_preview_every_s",
+            json!(60),
+        ))
+        .expect("60 s loads");
+    assert_eq!(sixty.gate_preview_every_ns(), Some(60_000_000_000));
+}
+
+/// `0` turns it off: no interval, no reader of the book opened.
+#[test]
+fn the_gate_preview_is_off_at_zero() {
+    let deploy = Deploy::new();
+    let config = deploy
+        .load(&with(
+            &deploy.document(),
+            "/runner/gate_preview_every_s",
+            json!(0),
+        ))
+        .expect("0 loads");
+    assert_eq!(config.gate_preview_every_ns(), None);
+    assert!(config.gate_preview().expect("nothing to open").is_none());
+}
+
+/// Outside `0..=3600` — a negative interval, over an hour, not an integer —
+/// the file is refused.
+#[test]
+fn a_gate_preview_interval_out_of_range_is_refused() {
+    let deploy = Deploy::new();
+    for value in [json!(-1), json!(3_601), json!(1.5), json!("15")] {
+        let shown = value.to_string();
+        let refused = deploy
+            .load(&with(
+                &deploy.document(),
+                "/runner/gate_preview_every_s",
+                value,
+            ))
+            .expect_err(&shown);
+        assert!(
+            refused.to_string().contains("gate_preview_every_s")
+                || refused.to_string().contains("invalid type"),
+            "{shown}: {refused}"
+        );
+    }
+}
+
 #[test]
 fn the_rollover_keeps_the_kill_source() {
     let deploy = Deploy::new();

@@ -135,6 +135,17 @@
 //! tapes are bars-only. The book is read per market: a market whose collector
 //! commits no book has none, and none of its entries is planned.
 //!
+//! # The gate preview
+//!
+//! `runner.gate_preview_every_s` (optional, an integer; lead 97 2026-10-11) is
+//! the gate preview's interval (`composition::gate_preview`): absent = every
+//! [`PREVIEW_EVERY_NS`] (15 s), `0` = off — no preview runs and no second
+//! reader of the book is opened ([`ShadowConfig::gate_preview`]) — anything
+//! outside `0..=`[`GATE_PREVIEW_MAX_S`] is refused. The preview runs on the
+//! tick's thread after the commit, so its time delays the next tick: the
+//! switch turns it off without a rebuild while its cost on live data is
+//! measured. `deploy init` writes the key only when the operator file names it.
+//!
 //! # Benchmarks
 //!
 //! `runner.derivations.benchmarks` — `[{ "market": "KR", "instrument_id":
@@ -390,6 +401,7 @@ use stock_stream::hot_demand::{HOT_DEMAND_STALE_NS, HotDemandDocument};
 use crate::composition::derive::DERIVED_CAPABILITIES;
 use crate::composition::derive_acc::{self, BenchmarkGate};
 use crate::composition::discovery::DiscoveryPlanner;
+use crate::composition::gate_preview::PREVIEW_EVERY_NS;
 use crate::composition::lake_daily::{DailyHistory, LakeDailyBackfill};
 use crate::composition::quotes::LakeQuotes;
 use crate::composition::regime_basis::RegimeBasisTable;
@@ -523,7 +535,15 @@ struct RunnerDecl {
     derivations: DerivationsDecl,
     trial: TrialDecl,
     quotes: QuotesDecl,
+    /// The gate preview's interval in seconds (module doc, "The gate
+    /// preview"): absent = 15, `0` = off.
+    #[serde(default)]
+    gate_preview_every_s: Option<i64>,
 }
+
+/// The longest gate preview interval a file may state, seconds (module doc,
+/// "The gate preview").
+pub const GATE_PREVIEW_MAX_S: i64 = 3_600;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1267,6 +1287,9 @@ pub struct ShadowConfig {
     derivations: Derivations,
     trial: TrialProvenance,
     quotes: Quotes,
+    /// The gate preview's interval, ns; `None` = off (module doc, "The gate
+    /// preview").
+    gate_preview_every_ns: Option<i64>,
     /// One per market, in market order.
     venues: Vec<VenueConfig>,
     /// The paper venues (module doc, "Paper venues"), as declared.
@@ -1945,6 +1968,18 @@ impl ShadowConfig {
             }
             QuotesDecl::Absent {} => Quotes::Absent,
         };
+        let gate_preview_every_ns = match runner.gate_preview_every_s {
+            None => Some(PREVIEW_EVERY_NS),
+            Some(0) => None,
+            Some(seconds) if (1..=GATE_PREVIEW_MAX_S).contains(&seconds) => {
+                Some(seconds * 1_000_000_000)
+            }
+            Some(_) => {
+                return Err(refuse(
+                    "shadow config: runner.gate_preview_every_s is outside 0..=3600 (0 = off)",
+                ));
+            }
+        };
 
         // Common truth, assembled once as the runner assembles it: a lane,
         // roll-up or derivation it cannot run is refused before a database
@@ -2017,6 +2052,7 @@ impl ShadowConfig {
             derivations,
             trial,
             quotes,
+            gate_preview_every_ns,
             venues,
             paper,
         })
@@ -2249,11 +2285,20 @@ impl ShadowConfig {
             .collect()
     }
 
-    /// A second reader of the runner's stated book, for the gate preview
-    /// (`composition::gate_preview`): its caches are its own, never the
-    /// decisions'.
-    pub fn preview_quotes(&self) -> Result<Box<dyn QuoteSource>> {
-        self.quotes.source()
+    /// The gate preview the file states (module doc, "The gate preview"):
+    /// its interval and a second reader of the runner's stated book — its
+    /// caches its own, never the decisions' — or `None` when the file turns
+    /// it off, no reader opened.
+    pub fn gate_preview(&self) -> Result<Option<(i64, Box<dyn QuoteSource>)>> {
+        self.gate_preview_every_ns
+            .map(|every_ns| Ok((every_ns, self.quotes.source()?)))
+            .transpose()
+    }
+
+    /// The gate preview's interval, ns; `None` = off (module doc, "The gate
+    /// preview").
+    pub const fn gate_preview_every_ns(&self) -> Option<i64> {
+        self.gate_preview_every_ns
     }
 
     /// The runtime's [`RunnerConfig`] at `now`, under the deployment's

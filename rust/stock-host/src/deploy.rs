@@ -384,6 +384,11 @@ pub struct RunnerDecl {
     pub tape_from: String,
     pub corporate_action_revision: String,
     pub preregistered_change_axis: String,
+    /// The gate preview's interval, seconds (`shadow_config.rs`, "The gate
+    /// preview"): absent = 15, `0` = off; written into the shadow config
+    /// only when named.
+    #[serde(default)]
+    pub gate_preview_every_s: Option<i64>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -1789,6 +1794,11 @@ fn shadow_config(
         document["runner"]["derivations"]["setup_priority"] = json!({
             "path": pin.path, "sha256": pin.sha256, "table": pin.document
         });
+    }
+    // Likewise the gate preview's switch (`shadow_config.rs`, "The gate
+    // preview"): checked when the document is loaded back.
+    if let Some(every) = operator.runner.gate_preview_every_s {
+        document["runner"]["gate_preview_every_s"] = json!(every);
     }
     // Likewise the paper venues: a Shadow-only deployment's document is
     // unchanged (`shadow_config.rs`, "Paper venues").

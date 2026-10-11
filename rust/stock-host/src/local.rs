@@ -717,11 +717,9 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             // an instrument by the views it arrived on.
             runner.place_instruments(config.instrument_markets());
             // The gate preview the observation recorder below keeps for the desk
-            // (`composition::gate_preview`, parity 5): never a decision.
-            runner.set_gate_preview(Some((
-                crate::composition::gate_preview::PREVIEW_EVERY_NS,
-                config.preview_quotes()?,
-            )));
+            // (`composition::gate_preview`, parity 5): never a decision; off when
+            // the file says `runner.gate_preview_every_s = 0`.
+            runner.set_gate_preview(config.gate_preview()?);
             let mut booted = serde_json::json!({
                 "event": "SHADOW_RUNNER_BOOTED", "config_sha256": config.sha256(),
                 "release_identity": release, "tick_seq": runner.tick_seq(),
