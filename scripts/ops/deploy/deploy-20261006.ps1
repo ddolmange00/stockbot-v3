@@ -1591,6 +1591,21 @@ function Step-F-Install {
     $exempted = Set-PaperIdentityExemption $after
     if ($exempted -cne $after) { $edits += ', paper_identity_exemption' }
     $after = $exempted
+    # 5d. [runner] corporate_action_revision: the trial's ledger label by content (readiness follow-up 4, lead
+    #     2026-10-11) - the release's PRICE_POLICY_RULE and a digest of the committed corporate_actions,
+    #     break_verdicts and symbol_master generations, computed read-only by the release checkout's
+    #     corporate_action_revision.py right before deploy init (the trial's lake pins hold market data only).
+    $lakeHit = [regex]::Match($after, "(?m)^lake_root = '([^']*)'")
+    Assert $lakeHit.Success 'deploy.toml: no [paths] lake_root line'
+    $caScript = Join-Path $SrcTree 'scripts\ops\deploy\corporate_action_revision.py'
+    Assert (Test-Path -LiteralPath $caScript) "missing $caScript - the release checkout predates the label script"
+    $caOut = Join-Path $Work 'corporate-action-revision.txt'
+    $ca = Invoke-Native $VenvPy @('-I', $caScript, '--lake-root', $lakeHit.Groups[1].Value, '--repo', $SrcTree) $caOut
+    Assert ($ca.ExitCode -eq 0) "corporate_action_revision.py exit $($ca.ExitCode); output in $caOut"
+    $caLabel = @($ca.Lines | Where-Object { $_ -match '^price-policy\.[^|]+\|ledger-sha256:[0-9a-f]{16}$' }) | Select-Object -Last 1
+    Assert ($null -ne $caLabel) "corporate_action_revision.py printed no label; output in $caOut"
+    $after = Set-TomlLine $after '^corporate_action_revision = "[^"]*"[^\r\n]*' ('corporate_action_revision = "{0}"   # by content: scripts/ops/deploy/corporate_action_revision.py (lead 2026-10-11)' -f $caLabel) 1 '[runner] corporate_action_revision'
+    $edits += ", corporate_action_revision=$caLabel"
     if ($after -ne $before) {
         $changed = @(Compare-Object @($before -split "`r?`n") @($after -split "`r?`n") | ForEach-Object { '{0} {1}' -f $_.SideIndicator, $_.InputObject })
         foreach ($c in $changed) { Log "  deploy.toml $c" }
