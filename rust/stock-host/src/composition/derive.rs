@@ -1,7 +1,8 @@
 //! Facts the host derives per instrument from common truth and the bar store
-//! (S-4b WP-C): the daily features, the breakout and zone structure and the
-//! session activity the canonical S04 reads (`WAVE4_CONTRACT` frozen
-//! interface), published into common truth on the routes
+//! (S-4b WP-C): the daily features, the breakout, setup and zone structure and
+//! the session activity the canonical S04 and the setup packages read
+//! (`WAVE4_CONTRACT` frozen interface, STR-31), published into common truth on
+//! the routes
 //! `RuntimeComposition::with_derived_facts` declares
 //! (`RuntimeComposition::publish_derived`).
 //!
@@ -20,6 +21,7 @@
 //! | `FEATURE.atr_14` | value `atr_14` | each completed `D1` bar: `wilder_atr(D1, 14)` over the store's `D1` lane on its price basis ("The price basis") |
 //! | `FEATURE.avg_volume_20` | value `avg_volume(D1, 20)` on the same lane | each completed `D1` bar |
 //! | `STRUCTURE.BREAKOUT` | values `breakout_level`, `base_low` (only when the detection has one), `detected_at_ns`; code `breakout_detector`; flag `breakout_detected` | each completed `D1` bar, once the lane holds [`BREAKOUT_WARMUP`] bars |
+//! | `STRUCTURE.SETUPS` | flag `setups_judged`, value `setups_as_of`; judged: per candidate-shaped pair `<id>` (`setups::fact_id`) values `<id>__entry`, `<id>__invalidation`, `<id>__detected_at_ns`, flags `<id>__fired`, `<id>__bucket_ready`, `<id>__proximity_ok`; not judged: code `setups_unjudged` | each completed `D1` bar, once the lane holds [`SETUPS_WARMUP`] bars |
 //! | `STRUCTURE.ZONES` | values `zone_anchor`, `zone_lo`, `zone_hi`; code `zone_role` | each completed `D1` bar, and again on each completed `H1` bar |
 //! | `SESSION.ACTIVITY` | values `tick_rvol`, `session_turnover`, `turnover_floor`, `session_volume`, `session_start_ns`; codes `rvol_band`, `rvol_baseline_basis`, `turnover_floor_basis` | each admitted `S1` bar of the regular session, and each `M15` boundary of the session |
 //! | `BENCHMARK.MA50_MA200` | see `derive_acc.rs` (the ACCUMULATE market-direction gate over the market benchmark's `D1` bars) | each new benchmark bar, for every instrument of its market; a benchmark's own views derive none of the rows above |
@@ -30,8 +32,8 @@
 //!
 //! Each fact is published only once its producer's own warmup is met (C11: the
 //! requirement's `warmup_bars` is 0 and the producer decides): a feature needs
-//! its window, the breakout its first detector's history, the zones an ATR,
-//! the session activity a 20-day volume baseline.
+//! its window, the breakout its first detector's history, the setups the scan's
+//! lookback, the zones an ATR, the session activity a 20-day volume baseline.
 //!
 //! ## Daily facts
 //!
@@ -61,6 +63,32 @@
 //!   (never a stale `true`). The breakout is warm once either detector can
 //!   evaluate ([`BREAKOUT_WARMUP`] daily bars): a detector that cannot evaluate
 //!   yet cannot fire, which is the rule's own answer.
+//! * **Setups** (STR-31, `plan/impl/STR-31-setups.md` §1). At each completed
+//!   day `D`, once the lane holds [`SETUPS_WARMUP`] bars,
+//!   `stock_data::screen::setups::scan` judges the lane's last
+//!   [`SETUPS_WINDOW`] bars ending at `D` (each bar's local date as `Date32`,
+//!   the lake's scan's reading, `stock_analysis::scan_setups`) on the same lane
+//!   as the breakout — the price basis, the bars after the last cut. The fact
+//!   names every pair that is candidate-shaped there
+//!   (`stock_strategy::candidate_tags::SetupFired::candidate_shaped`: `READY`,
+//!   within the timing's reach, not observe-only) with its entry and
+//!   invalidation lines as statistics ([`fixed_from_stat`]; tick rounding is
+//!   the scenario factory's) and `detected_at_ns` = `D`'s session completion,
+//!   so a detection is keyed (instrument, pair, session); `setups_judged` says
+//!   a pair it does not name was decided not shaped. Nothing is carried from an
+//!   earlier day: a pair that holds again the next day is a new detection, and
+//!   the discovery planner keeps an open candidate's frozen lines
+//!   (`discovery.rs`). The fact's clocks, quality and input lineage are its
+//!   window's, as the mean volume's are its 20 bars'. The lake judges a window
+//!   only when it is one segment — no price break, no calendar gap over 20
+//!   days (`scan_setups`, `price_break_or_gap_in_window`) — and so does this
+//!   (STR-31 §1 v1.3.1): any other window publishes `setups_judged` false with
+//!   `setups_unjudged` = `PRICE_BREAK_OR_GAP_IN_WINDOW` and no pair, which
+//!   decides nothing (discovery waits). On a lane a ledger row reaches that is
+//!   the gaps (the lane is already after the view's last cut); on a lane read
+//!   as stored also every KR close outside the price limit — the cuts the
+//!   lake's view of such a lane makes — and no US close (a flag there, never a
+//!   cut).
 //! * **Zones.** `key_levels::build_key_levels` over the lane ending at `D`,
 //!   the completed weeks before `D`'s own week (the legacy drops the latest
 //!   week), the day's close, `ATR(14)` and the day's detections; the
@@ -224,9 +252,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use chrono::Datelike;
 use stock_data::adjust::Ratio;
 use stock_data::bar::Bar;
 use stock_data::calendar::{MarketCalendar, local_datetime, market_tz, trading_days_between};
+use stock_data::edge::segments::{DEFAULT_GAP_DAYS, series_segments};
 use stock_data::indicators::{AtrValue, avg_volume, wilder_atr};
 use stock_data::intraday::{
     RVOL_BANDS_COLD_START, SessionAccumulator, SessionAdmission, rvol_band, rvol_pace,
@@ -235,6 +265,7 @@ use stock_data::intraday::{
 use stock_data::resample::{
     SessionInterval, SessionPolicy, SessionResampleSpec, resample_sessions, session_interval,
 };
+use stock_data::screen::setups::{self, Bucket};
 use stock_data::structure::breakout::{
     Detection, Detector, MOMENTUM_52W_MIN_BARS, RECTANGLE_MIN_BARS, momentum_52w, rectangle,
 };
@@ -249,6 +280,7 @@ use stock_domain::quality::Quality;
 use stock_provider::orchestrator::health::worse_of;
 use stock_provider::orchestrator::registry::ProviderId;
 use stock_strategy::accumulate::tranche::AccPlan;
+use stock_strategy::candidate_tags::SetupFired;
 use stock_strategy::lifecycle::QUEUE_TTL_TRADING_DAYS;
 use stock_strategy::registry::capability::CapabilityId;
 use stock_strategy::x1_floor::{X1_NOT_READY, X1Basis, X1Floor};
@@ -277,11 +309,20 @@ pub const BREAKOUT: &str = "STRUCTURE.BREAKOUT";
 pub const ZONES: &str = "STRUCTURE.ZONES";
 /// The instrument's regular-session activity.
 pub const SESSION_ACTIVITY: &str = "SESSION.ACTIVITY";
+/// The scan setups that are candidate-shaped on the instrument's latest day
+/// (STR-31, `plan/impl/STR-31-setups.md` §1).
+pub const SETUPS: &str = "STRUCTURE.SETUPS";
 
 /// Every capability this module derives — what a composition declares with
 /// `RuntimeComposition::with_derived_facts` (a subset of it, per market).
-pub const DERIVED_CAPABILITIES: [&str; 5] =
-    [ATR_14, AVG_VOLUME_20, BREAKOUT, ZONES, SESSION_ACTIVITY];
+pub const DERIVED_CAPABILITIES: [&str; 6] = [
+    ATR_14,
+    AVG_VOLUME_20,
+    BREAKOUT,
+    ZONES,
+    SESSION_ACTIVITY,
+    SETUPS,
+];
 
 /// Identity of the actual admitted whole-bar input window, including revisions.
 pub const BAR_INPUT_DIGEST: &str = "bar_input_digest";
@@ -305,6 +346,36 @@ pub const DETECTED_AT_NS: &str = "detected_at_ns";
 pub const BREAKOUT_DETECTOR: &str = "breakout_detector";
 /// `STRUCTURE.BREAKOUT` flag: a live detection exists.
 pub const BREAKOUT_DETECTED: &str = "breakout_detected";
+/// `STRUCTURE.SETUPS` flag: the lane was judged on its latest day — a pair
+/// the fact does not name was decided not candidate-shaped there. `false`:
+/// the window is not one the lake judges ([`SETUPS_UNJUDGED`]), nothing was
+/// decided.
+pub const SETUPS_JUDGED: &str = "setups_judged";
+/// `STRUCTURE.SETUPS` code, with `setups_judged` false only: why the window
+/// was not judged ([`PRICE_BREAK_OR_GAP_IN_WINDOW`]).
+pub const SETUPS_UNJUDGED: &str = "setups_unjudged";
+/// [`SETUPS_UNJUDGED`]: the scan's window is not one segment under the lake's
+/// rule — a price break or a calendar gap over `DEFAULT_GAP_DAYS` inside it
+/// (`stock_analysis::scan_setups`, `price_break_or_gap_in_window`).
+pub const PRICE_BREAK_OR_GAP_IN_WINDOW: &str = "PRICE_BREAK_OR_GAP_IN_WINDOW";
+/// `STRUCTURE.SETUPS` value: the judged session, `YYYYMMDD` (scale 0).
+pub const SETUPS_AS_OF: &str = "setups_as_of";
+/// `STRUCTURE.SETUPS` per-pair value: the entry line `E` (price units on the
+/// lane's basis, a statistic — [`fixed_from_stat`]).
+pub const SETUP_ENTRY: &str = "entry";
+/// `STRUCTURE.SETUPS` per-pair value: the invalidation line `X` (as `entry`).
+pub const SETUP_INVALIDATION: &str = "invalidation";
+/// `STRUCTURE.SETUPS` per-pair value: the detection's instant — the judged
+/// day's session completion (scale 0).
+pub const SETUP_DETECTED_AT_NS: &str = "detected_at_ns";
+/// `STRUCTURE.SETUPS` per-pair flag: the setup's signal completed on the
+/// judged bar (vs. still forming).
+pub const SETUP_FIRED: &str = "fired";
+/// `STRUCTURE.SETUPS` per-pair flag: `READY` (always true for a written pair).
+pub const SETUP_BUCKET_READY: &str = "bucket_ready";
+/// `STRUCTURE.SETUPS` per-pair flag: within the timing's reach of the entry
+/// line (always true for a written pair).
+pub const SETUP_PROXIMITY_OK: &str = "proximity_ok";
 /// `STRUCTURE.ZONES` value: the price the zone was selected below.
 pub const ZONE_ANCHOR: &str = "zone_anchor";
 /// `STRUCTURE.ZONES` value: the zone's lower bound.
@@ -356,6 +427,20 @@ pub const BREAKOUT_WARMUP: usize = if RECTANGLE_MIN_BARS < MOMENTUM_52W_MIN_BARS
 } else {
     MOMENTUM_52W_MIN_BARS
 };
+
+/// Daily bars `STRUCTURE.SETUPS` needs before it publishes: the scan's own
+/// lookback, the universe's minimum history (`stock_analysis::scan_setups`).
+pub const SETUPS_WARMUP: usize = stock_analysis::scan_setups::LOOKBACK;
+/// Daily bars the setups scan reads at most (`stock_analysis::scan_setups`).
+pub const SETUPS_WINDOW: usize = stock_analysis::scan_setups::SCAN_WINDOW;
+
+/// The key of one pair's field in `STRUCTURE.SETUPS`: `<id>__<field>`, `<id>`
+/// = `stock_data::screen::setups::fact_id(setup, timing)` (e.g.
+/// `a2_box_breakout_t2__entry`) — the lake's `scan_setup__<id>__<field>`
+/// without its set prefix (`stock_analysis::setup_facts`).
+pub fn setup_key(id: &str, field: &str) -> String {
+    format!("{id}__{field}")
+}
 
 /// Wilder ATR period of `FEATURE.atr_14` (`feature_registry.rs` `atr_14`).
 pub const ATR_PERIOD: usize = 14;
@@ -674,7 +759,8 @@ impl Derivation {
     /// Refused: nothing declared, a declared capability this module does not
     /// derive, and a store that can never hold what a declared capability
     /// reads — a `D1` lane shorter than the breakout's live window
-    /// (`MOMENTUM_52W_MIN_BARS + QUEUE_TTL_TRADING_DAYS`), than the longest
+    /// (`MOMENTUM_52W_MIN_BARS + QUEUE_TTL_TRADING_DAYS`), than the setups
+    /// scan's window ([`SETUPS_WINDOW`]), than the longest
     /// moving-average level (`MA_LEVEL_PERIODS`) for the zones, or than a
     /// feature's own window (the session activity reads no `D1` bar: its
     /// inputs are the runner's, [`Derivation::set_session_inputs`]); no `W1`
@@ -717,6 +803,12 @@ impl Derivation {
         }
         if declares(BREAKOUT) {
             daily_need = daily_need.max(MOMENTUM_52W_MIN_BARS + QUEUE_TTL_TRADING_DAYS as usize);
+        }
+        if declares(SETUPS) {
+            // The scan's whole window, not only its lookback: a store that keeps
+            // fewer bars would judge every lane on a shorter window than the
+            // lake's run, and the weekly setup (A8) reads its 60 weeks.
+            daily_need = daily_need.max(SETUPS_WINDOW);
         }
         if declares(derive_acc::BENCHMARK_GATE) {
             daily_need = daily_need.max(derive_acc::SLOW_WINDOW);
@@ -1284,7 +1376,7 @@ impl Derivation {
         out: &mut Vec<NormalizedFact>,
     ) -> Result<()> {
         let market = view.market;
-        let wanted = [ATR_14, AVG_VOLUME_20, BREAKOUT, ZONES]
+        let wanted = [ATR_14, AVG_VOLUME_20, BREAKOUT, ZONES, SETUPS]
             .into_iter()
             .any(|capability| self.route(market, capability).is_some());
         if !wanted {
@@ -1418,6 +1510,42 @@ impl Derivation {
             };
             if let Some(fact) = self.fact(BREAKOUT, instrument, market, clocks, quality, datum) {
                 publish(state, BREAKOUT, with_bar_inputs(fact, read_set), out)?;
+            }
+        }
+        if self.route(market, SETUPS).is_some() && lane.len() >= SETUPS_WARMUP {
+            // The scan reads its own window (module doc, "Setups"): its clocks,
+            // quality and input lineage are that window's, as the mean volume's
+            // are its 20 bars'.
+            let start = lane.len() - lane.len().min(SETUPS_WINDOW);
+            let from = daily.from + start;
+            let inputs = bars
+                .input_window(instrument, Timeframe::D1, from..end)
+                .expect("a warm setups window has its input window");
+            let window = &lane[start..];
+            let datum = if setups_continuous(window, market, reached) {
+                setups_datum(window, calendar)?
+            } else {
+                setups_unjudged(window, market)?
+            };
+            if let Some(fact) = self.fact(
+                SETUPS,
+                instrument,
+                market,
+                (
+                    clocks.0,
+                    daily.available(stored, from, inputs.available_at_ns),
+                    clocks.2,
+                ),
+                inputs.quality,
+                datum,
+            ) {
+                let read_set = daily.digest(
+                    stored,
+                    from,
+                    bars.input_digest(instrument, Timeframe::D1, from..end)
+                        .expect("a warm setups window has its input window"),
+                );
+                publish(state, SETUPS, with_bar_inputs(fact, read_set), out)?;
             }
         }
         let mut levels = None;
@@ -2021,6 +2149,111 @@ pub fn lane_breakout(lane: &[Bar], calendar: &dyn MarketCalendar) -> Result<Lane
         detected_at_ns: live.detected_at_ns,
     });
     Ok(LaneBreakout { today, live })
+}
+
+/// The `STRUCTURE.SETUPS` datum of `window`'s last day (module doc, "Setups"):
+/// `setups_judged`, `setups_as_of` and, for every candidate-shaped pair of
+/// `setups::scan` over the window — the consumer boundary of the published
+/// setup facts, `SetupFired::candidate_shaped` (`READY`, within the timing's
+/// reach, not observe-only) — its lines, its detection instant and its flags.
+fn setups_datum(window: &[Bar], calendar: &dyn MarketCalendar) -> Result<Datum> {
+    let market = calendar.market();
+    let judged = setups_day(window, market)?;
+    let days: Vec<i32> = window
+        .iter()
+        .map(|bar| date32(local_date(market, bar.ts_ns())))
+        .collect();
+    let detected_at_ns = session_interval(Timeframe::D1, calendar, judged)?
+        .ok_or_else(|| contract(format!("{judged} holds a daily bar and no session")))?
+        .end_ns;
+    let mut datum = Datum::default()
+        .flag(SETUPS_JUDGED, true)
+        .value(SETUPS_AS_OF, fixed(yyyymmdd(judged), 0)?);
+    for hit in setups::scan(window, &days) {
+        let fired = SetupFired {
+            setup: hit.setup,
+            timing: hit.timing,
+            ready: hit.bucket == Bucket::Ready,
+            proximity_ok: hit.proximity_ok(),
+            observe_only: hit.observe_only(),
+        };
+        if !fired.candidate_shaped() {
+            continue;
+        }
+        let id = setups::fact_id(hit.setup, hit.timing);
+        datum = datum
+            .value(&setup_key(&id, SETUP_ENTRY), fixed_from_stat(hit.entry)?)
+            .value(
+                &setup_key(&id, SETUP_INVALIDATION),
+                fixed_from_stat(hit.invalidation)?,
+            )
+            .value(
+                &setup_key(&id, SETUP_DETECTED_AT_NS),
+                fixed(detected_at_ns, 0)?,
+            )
+            .flag(&setup_key(&id, SETUP_FIRED), hit.fired)
+            .flag(&setup_key(&id, SETUP_BUCKET_READY), fired.ready)
+            .flag(&setup_key(&id, SETUP_PROXIMITY_OK), fired.proximity_ok);
+    }
+    Ok(datum)
+}
+
+/// The `STRUCTURE.SETUPS` datum of a window the lake does not judge (module
+/// doc, "Setups"): `setups_judged` false, its day and why — no pair, which
+/// decides nothing about any.
+fn setups_unjudged(window: &[Bar], market: MarketId) -> Result<Datum> {
+    let judged = setups_day(window, market)?;
+    Ok(Datum::default()
+        .flag(SETUPS_JUDGED, false)
+        .value(SETUPS_AS_OF, fixed(yyyymmdd(judged), 0)?)
+        .code(SETUPS_UNJUDGED, PRICE_BREAK_OR_GAP_IN_WINDOW))
+}
+
+/// The local date of `window`'s last bar: the session a setups fact is of.
+fn setups_day(window: &[Bar], market: MarketId) -> Result<chrono::NaiveDate> {
+    let last = window
+        .last()
+        .ok_or_else(|| contract("a setups window without a bar"))?;
+    Ok(local_date(market, last.ts_ns()))
+}
+
+/// Whether the lake would judge `window` (STR-31 §1 v1.3.1): one segment of
+/// `stock_analysis::scan_setups` — no calendar gap over `DEFAULT_GAP_DAYS`
+/// between two bars, and no cut of the view the lake reads the lane on
+/// (`AdjustedSeries::segments`). A lane a ledger row reaches (`reached`) is
+/// already the bars after its view's last cut, so only the gaps remain to
+/// test — the break test on adjusted bars would cut at their ex-dates. A lane
+/// no row reaches is read as stored, where the lake's view of it (no row, no
+/// bar basis) cuts every KR close outside the price limit in force
+/// (`UnexplainedBreak`, the `series_segments` rule) and no US close: a US
+/// ratio the ledger names nothing for is a flag, never a cut (`adjust::view`,
+/// "Remaining breaks").
+fn setups_continuous(window: &[Bar], market: MarketId, reached: bool) -> bool {
+    if !reached && market == MarketId::Kr {
+        return series_segments(window, true, DEFAULT_GAP_DAYS).len() == 1;
+    }
+    let gap = DEFAULT_GAP_DAYS.saturating_mul(DAY_NS);
+    window
+        .windows(2)
+        .all(|pair| pair[1].ts_ns().saturating_sub(pair[0].ts_ns()) <= gap)
+}
+
+/// Nanoseconds in a calendar day — the unit of the lake's calendar-gap cut
+/// (`stock_data::edge::segments`).
+const DAY_NS: i64 = 86_400_000_000_000;
+
+/// Days from 0001-01-01 (chrono's day 1) to 1970-01-01, Arrow `Date32`'s 0.
+const UNIX_EPOCH_DAY_FROM_CE: i32 = 719_163;
+
+/// `day` as Arrow `Date32` (days since 1970-01-01): the `days` the setups scan
+/// takes per bar, as the lake's scan reads them (`stock_analysis::scan_setups`).
+fn date32(day: chrono::NaiveDate) -> i32 {
+    day.num_days_from_ce() - UNIX_EPOCH_DAY_FROM_CE
+}
+
+/// `day` as `YYYYMMDD` — `setups_as_of`, the lake's `scan_setup__as_of`.
+fn yyyymmdd(day: chrono::NaiveDate) -> i64 {
+    i64::from(day.year()) * 10_000 + i64::from(day.month()) * 100 + i64::from(day.day())
 }
 
 /// Both v1 detectors on the lane's latest bar, in `Detector::ALL` order.

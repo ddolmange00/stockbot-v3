@@ -20,6 +20,11 @@
 //!   legacy ranker;
 //! * zones follow each completed hour against the day's levels, and say so
 //!   when no support lies below;
+//! * the setups fact (STR-31) is the kernel's candidate-shaped pairs over the
+//!   last 310 bars of the lane on its price basis, from the lane's 260th bar,
+//!   on the windows the lake judges only: a KR close outside the limit on a
+//!   lane read as stored, or a halt over 20 calendar days, publishes it
+//!   unjudged, with no pair;
 //! * session activity is the regular-session pace at each print and at each
 //!   `M15` boundary a view passes, never pairs one session's totals with
 //!   another's clock, marks what its sums miss, waits for its baseline, and
@@ -44,6 +49,7 @@ use stock_data::bar::Bar;
 use stock_data::indicators::{avg_volume, wilder_atr};
 use stock_data::intraday::{RVOL_BANDS_COLD_START, rvol_band, rvol_pace, session_elapsed_fraction};
 use stock_data::resample::{SessionPolicy, session_interval};
+use stock_data::screen::setups::{self, Bucket};
 use stock_data::structure::breakout::{Detector, momentum_52w, rectangle};
 use stock_data::structure::key_levels::{KeyLevelInputs, build_key_levels};
 use stock_data::structure::{LevelZone, nearest_support_zone};
@@ -67,6 +73,7 @@ use stock_host::composition::{
 use stock_host::service::Time;
 use stock_provider::orchestrator::registry::{ProviderId, ProviderRegistry};
 use stock_runtime::config::{CONFIG_SCHEMA, CapabilityBinding, RuntimeConfigSnapshot, digest};
+use stock_strategy::candidate_tags::SetupFired;
 use stock_strategy::registry::capability::{CapabilityId, builtin};
 use stock_stream::facts::NormalizedFact;
 use stock_stream::pipeline::{BarRow, CommitUnit, LakeWriter};
@@ -85,7 +92,7 @@ const NYSE: &str = "US_DAILY";
 /// Every binding: the feeds, the provider daily and weekly bars, and the
 /// routes the host derives onto — each derived route under the provider of
 /// the data it is derived from.
-const ROUTES: [(&str, &str, &str); 13] = [
+const ROUTES: [(&str, &str, &str); 14] = [
     ("kr-bars", "OHLCV.S1", KIS),
     ("kr-h1", "OHLCV.H1", KIS),
     ("kr-d1", "OHLCV.D1", KRX),
@@ -94,6 +101,7 @@ const ROUTES: [(&str, &str, &str); 13] = [
     ("kr-avgvol", "FEATURE.avg_volume_20", KRX),
     ("kr-breakout", "STRUCTURE.BREAKOUT", KRX),
     ("kr-zones", "STRUCTURE.ZONES", KRX),
+    ("kr-setups", "STRUCTURE.SETUPS", KRX),
     ("kr-session", "SESSION.ACTIVITY", KIS),
     ("us-bars", "OHLCV.S1", KIS),
     ("us-h1", "OHLCV.H1", KIS),
@@ -783,7 +791,14 @@ struct World {
 }
 
 impl World {
+    /// The lake of `rows` and a store keeping the setups scan's window of
+    /// daily bars — what `STRUCTURE.SETUPS`, declared here, reads.
     fn new(rows: &[BarRow]) -> World {
+        World::holding(rows, derived::SETUPS_WINDOW)
+    }
+
+    /// [`World::new`] with a store keeping `daily` `D1` bars.
+    fn holding(rows: &[BarRow], daily: usize) -> World {
         let lake = Temp::new();
         let mut partitions: BTreeMap<String, Vec<BarRow>> = BTreeMap::new();
         for row in rows {
@@ -820,6 +835,7 @@ impl World {
         let bars = BarStore::from_capabilities(&builtin())
             .with_calendar(truth.calendar_handle(MarketId::Kr))
             .and_then(|store| store.with_calendar(truth.calendar_handle(MarketId::Us)))
+            .and_then(|store| store.with_capacity(Timeframe::D1, daily))
             .and_then(|store| store.with_capacity(Timeframe::W1, 64))
             .and_then(|store| store.with_capacity(Timeframe::S1, 4_096))
             .and_then(|store| store.with_capacity(Timeframe::H1, 64))
@@ -2825,6 +2841,26 @@ fn the_derived_routes_are_declared_and_closed_to_outside_facts() {
         Derivation::new(&truth, &no_weeks, 0).is_err(),
         "zones read weeks"
     );
+    // The registry's own D1 depth (264) is under the setups scan's window: a
+    // store that keeps it would judge every lane on fewer bars than the lake.
+    let registry_depth = BarStore::from_capabilities(&builtin())
+        .with_calendar(truth.calendar_handle(MarketId::Kr))
+        .and_then(|store| store.with_capacity(Timeframe::W1, 64))
+        .expect("store");
+    assert!(
+        registry_depth
+            .capacity(Timeframe::D1)
+            .is_some_and(|held| held < derived::SETUPS_WINDOW)
+    );
+    match Derivation::new(&truth, &registry_depth, 0) {
+        Err(refusal) => assert!(
+            refusal
+                .to_string()
+                .contains(&format!("read {} D1 bars", derived::SETUPS_WINDOW)),
+            "{refusal}"
+        ),
+        Ok(_) => panic!("a store under the setups window derives the setups"),
+    }
     assert!(
         Derivation::new(&truth, &BarStore::default(), 0).is_err(),
         "no daily lane"
@@ -3272,8 +3308,19 @@ fn unreached_lanes_derive_as_before_the_price_basis() {
     );
     golden(
         "unreached_lanes",
-        &serde_json::to_value(&facts).expect("facts serialize"),
+        &serde_json::to_value(before_setups(&facts)).expect("facts serialize"),
     );
+}
+
+/// `facts` without `STRUCTURE.SETUPS`: the `unreached_lanes` golden predates
+/// it (STR-31) and stays the pre-basis code's bytes; the setups facts of the
+/// same run are judged against their kernel
+/// (`setups_are_the_kernels_on_the_lakes_windows_only`).
+fn before_setups(facts: &[NormalizedFact]) -> Vec<&NormalizedFact> {
+    facts
+        .iter()
+        .filter(|fact| fact.route != "kr-setups")
+        .collect()
 }
 
 /// A row of `id` of `kind`: ex on `ex`, `num:den` shares after to before,
@@ -3370,7 +3417,7 @@ fn unreached_and_unmoved_lanes_derive_the_golden_on_a_ledger() {
     });
     golden(
         "unreached_lanes",
-        &serde_json::to_value(&facts).expect("facts serialize"),
+        &serde_json::to_value(before_setups(&facts)).expect("facts serialize"),
     );
 }
 
@@ -4009,4 +4056,259 @@ fn the_ex_session_carries_the_daily_facts_onto_the_new_basis() {
         datum(&evening, TWIN),
         "before the ex session the lane is the stored, pre-action one"
     );
+}
+
+// ── the setups (STR-31, `plan/impl/STR-31-setups.md` §1) ────────────────────
+
+/// A lane halted for 17 sessions before its last 310 bars.
+const HALT_BEFORE: &str = "KRX:000100";
+/// The same lane halted inside its last 310 bars.
+const HALT_INSIDE: &str = "KRX:000101";
+
+/// Local (KST) date of a KR daily bar labelled `ts_ns`.
+fn kst_day(ts_ns: i64) -> NaiveDate {
+    chrono::DateTime::from_timestamp_nanos(ts_ns + KST).date_naive()
+}
+
+/// Values and flags of a `STRUCTURE.SETUPS` fact.
+type SetupsDatum = (BTreeMap<String, Fixed>, BTreeMap<String, bool>);
+
+/// What the kernel states for the last day of `window` (the bars the scan
+/// reads, oldest first, each day its KST date as the lake's `Date32`):
+/// `setups_judged`, `setups_as_of` and every candidate-shaped pair of
+/// `setups::scan` — READY, within the timing's reach, not observe-only — with
+/// its lines and flags, detected at `detected_at_ns`.
+fn kernel_setups(window: &[Bar], detected_at_ns: i64) -> SetupsDatum {
+    let days: Vec<i32> = window
+        .iter()
+        .map(|bar| stock_analysis::time::date32(kst_day(bar.ts_ns())))
+        .collect();
+    let judged = kst_day(window.last().expect("a window").ts_ns());
+    let as_of: i64 = judged.format("%Y%m%d").to_string().parse().expect("a date");
+    let mut values = BTreeMap::from([(derived::SETUPS_AS_OF.to_string(), fixed(as_of, 0))]);
+    let mut flags = BTreeMap::from([(derived::SETUPS_JUDGED.to_string(), true)]);
+    for hit in setups::scan(window, &days) {
+        let fired = SetupFired {
+            setup: hit.setup,
+            timing: hit.timing,
+            ready: hit.bucket == Bucket::Ready,
+            proximity_ok: hit.proximity_ok(),
+            observe_only: hit.observe_only(),
+        };
+        if !fired.candidate_shaped() {
+            continue;
+        }
+        let id = setups::fact_id(hit.setup, hit.timing);
+        let key = |field: &str| derived::setup_key(&id, field);
+        values.insert(
+            key(derived::SETUP_ENTRY),
+            fixed_from_stat(hit.entry).expect("a finite line"),
+        );
+        values.insert(
+            key(derived::SETUP_INVALIDATION),
+            fixed_from_stat(hit.invalidation).expect("a finite line"),
+        );
+        values.insert(key(derived::SETUP_DETECTED_AT_NS), fixed(detected_at_ns, 0));
+        flags.insert(key(derived::SETUP_FIRED), hit.fired);
+        flags.insert(key(derived::SETUP_BUCKET_READY), true);
+        flags.insert(key(derived::SETUP_PROXIMITY_OK), true);
+    }
+    (values, flags)
+}
+
+/// The values and flags `fact` carries.
+fn setups_datum(fact: &NormalizedFact) -> SetupsDatum {
+    (fact.values.clone(), fact.flags.clone())
+}
+
+/// `fact` is the setups fact of a window the lake does not judge, of the
+/// session `as_of` (`YYYYMMDD`): no pair, which decides nothing.
+fn assert_unjudged(fact: &NormalizedFact, as_of: i64) {
+    assert_eq!(
+        setups_datum(fact),
+        (
+            BTreeMap::from([(derived::SETUPS_AS_OF.to_string(), fixed(as_of, 0))]),
+            BTreeMap::from([(derived::SETUPS_JUDGED.to_string(), false)]),
+        ),
+        "{} {}",
+        fact.instrument,
+        fact.route
+    );
+    assert_eq!(
+        fact.codes[derived::SETUPS_UNJUDGED],
+        derived::PRICE_BREAK_OR_GAP_IN_WINDOW
+    );
+}
+
+/// The end of `day`'s regular session in `world`'s KR calendar — a setups
+/// detection's instant.
+fn session_end(world: &World, day: NaiveDate) -> i64 {
+    let calendar = world.truth.calendar_handle(MarketId::Kr);
+    session_interval(Timeframe::D1, calendar.as_ref(), day)
+        .expect("the calendar")
+        .expect("a session")
+        .end_ns
+}
+
+/// The unreached lanes, read as stored and on a ledger that reaches MOM
+/// without moving a bar: no setups fact before a lane holds 260 bars, then one
+/// on MOM's and on CLIFF's 260th (BASIS_END), clocked as the breakout. MOM is
+/// one segment: judged, and the fact is exactly the kernel's candidate-shaped
+/// pairs over the bars the store holds. CLIFF's closes double over its last
+/// five sessions — outside the KR price limit, a window the lake does not
+/// judge (STR-31 §1 v1.3.1): the fact says so, with no pair.
+#[test]
+fn setups_are_the_kernels_on_the_lakes_windows_only() {
+    let mut world = unaffected_world();
+    world.until(kst(BASIS_END, 20, 0));
+    let held = world
+        .bars
+        .bars(MOM, Timeframe::D1, 260)
+        .expect("MOM's lane")
+        .to_vec();
+    let expected = kernel_setups(&held, session_end(&world, date(BASIS_END)));
+    assert!(
+        expected.1.len() > 1,
+        "the fixture names a candidate-shaped pair: {expected:?}"
+    );
+    let book = unaffected_book(mom_split("2025-10-16"));
+    let runs = [
+        unaffected_run(&mut |derivation, view, bars| {
+            derivation.on_view(view, bars).expect("derived")
+        }),
+        unaffected_run(&mut |derivation, view, bars| {
+            derivation.on_view_on(view, bars, &book).expect("derived")
+        }),
+    ];
+    for facts in &runs {
+        let setups = on(facts, "kr-setups");
+        assert_eq!(
+            setups
+                .iter()
+                .map(|fact| fact.instrument.as_str())
+                .collect::<Vec<_>>(),
+            [MOM, CLIFF],
+            "one fact per lane, on its 260th bar"
+        );
+        let mom = setups[0];
+        assert_eq!(setups_datum(mom), expected);
+        assert!(!mom.codes.contains_key(derived::SETUPS_UNJUDGED));
+        let breakout = on(facts, "kr-breakout")
+            .into_iter()
+            .rfind(|fact| fact.instrument == MOM)
+            .expect("MOM's breakout fact");
+        assert_eq!(
+            (mom.occurred_at_ns, mom.available_at_ns, mom.quality),
+            (
+                breakout.occurred_at_ns,
+                breakout.available_at_ns,
+                breakout.quality
+            ),
+            "the setups read the breakout's whole lane here: its clocks"
+        );
+        assert_unjudged(setups[1], 20_251_014);
+    }
+}
+
+/// A lane of 330 sessions in a store keeping 400: the setups read its last 310
+/// (`SETUPS_WINDOW`) — a 17-session halt (over 20 calendar days) before them
+/// is outside the window and the fact is the kernel's over those 310; the same
+/// halt inside them is a window the lake does not judge, read as stored and on
+/// a ledger that reaches the lane alike (a lane the ledger reaches is cut by
+/// its view only; the gaps of its bars after the last cut are still checked).
+#[test]
+fn setups_read_their_window_and_never_across_a_halt() {
+    let halted = |at: usize| -> Vec<NaiveDate> {
+        let mut days = days_ending(BASIS_END, 330 + 17);
+        days.drain(at..at + 17);
+        days
+    };
+    let series = half_wave(330);
+    let before = halted(10);
+    let inside = halted(100);
+    assert!(
+        (before[10] - before[9]).num_days() > 20,
+        "a halt, not a holiday"
+    );
+    let mut all = rows(HALT_BEFORE, &before, &series);
+    all.extend(rows(HALT_INSIDE, &inside, &series));
+    let mut world = World::holding(&all, 400);
+    let evening = kst(BASIS_END, 20, 0);
+    world.until(evening);
+    let held = world
+        .bars
+        .bars(HALT_BEFORE, Timeframe::D1, 330)
+        .expect("the whole lane is held")
+        .to_vec();
+    let expected = kernel_setups(
+        &held[330 - derived::SETUPS_WINDOW..],
+        session_end(&world, date(BASIS_END)),
+    );
+    let derive = |instrument: &str, book: &PriceBasisBook| {
+        world
+            .derivation(0)
+            .on_view_on(
+                &view(MarketId::Kr, instrument, evening, vec![]),
+                &world.bars,
+                book,
+            )
+            .expect("derived")
+    };
+    let stored = PriceBasisBook::default();
+    assert_eq!(
+        setups_datum(one(&derive(HALT_BEFORE, &stored), "kr-setups")),
+        expected
+    );
+    assert_unjudged(one(&derive(HALT_INSIDE, &stored), "kr-setups"), 20_251_014);
+    let ledger = basis_book(
+        vec![(
+            HALT_INSIDE,
+            action_row(
+                "KR-000000101",
+                CorporateActionKind::Split,
+                (2, 1),
+                date("2025-10-16"),
+                kst("2025-10-02", 18, 0),
+            ),
+        )],
+        &all,
+    );
+    assert_unjudged(one(&derive(HALT_INSIDE, &ledger), "kr-setups"), 20_251_014);
+}
+
+/// The 52-week fixture in half its unit, split 2:1 140 sessions back (a ×½
+/// close, outside the KR limit). Read as stored, the window holds that break
+/// and the fact is unjudged; on the ledger that states the split the lane is
+/// its never-split twin, and both facts are the kernel's over the twin's bars.
+#[test]
+fn setups_fact_equals_kernel_on_basis_lane() {
+    let twin: Vec<Row> = momentum_base()
+        .into_iter()
+        .map(|[open, high, low, close, volume]| {
+            [open / 2, high / 2, low / 2, close / 2, volume * 2]
+        })
+        .collect();
+    let mut split = split_world(twin, 140, (2, 1));
+    let evening = kst(BASIS_END, 20, 0);
+    split.world.until(evening);
+    let held = split
+        .world
+        .bars
+        .bars(TWIN, Timeframe::D1, split.days.len())
+        .expect("the twin's lane")
+        .to_vec();
+    let expected = kernel_setups(&held, session_end(&split.world, date(BASIS_END)));
+    assert!(
+        expected.1.len() > 1,
+        "the fixture names a candidate-shaped pair: {expected:?}"
+    );
+    let book = split.book(CorporateActionKind::Split, (2, 1), kst("2025-06-02", 18, 0));
+    let out = split.derive(&book, evening);
+    assert_eq!(setups_datum(of(&out, TWIN, "kr-setups")), expected);
+    assert_eq!(
+        setups_datum(of(&out, SPLIT, "kr-setups")),
+        expected,
+        "the split lane on its basis"
+    );
+    assert_unjudged(one(&split.stored(evening), "kr-setups"), 20_251_014);
 }
