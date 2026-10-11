@@ -243,18 +243,47 @@ def load_scan(market: str) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, li
 PAIR_PACKAGE_SHORT = set(PAIR_PACKAGE)
 
 
+PANEL_BATCH = 200
+
+
+def precursor_panel(market: str, ids: list[str]) -> tuple[pd.DatetimeIndex, dict[str, tuple]]:
+    """`afs.read_panel` 의 종가·고가·세그먼트만 — 같은 호출(같은 as-of·같은 끝날)·같은 축 규칙(전 종목 세션의 정렬된 합집합,
+    세그먼트 = 단절일 누적합, 빈 날은 앞 세그먼트를 잇는다). 받은 필드는 바로 숫자 배열로 두고 묶음을 200 종목으로 줄여
+    (2,890 종목 한 번에 6필드 = 2 GB 넘음, 10-11 실측) 메모리를 묶는다. 반환 = (세션 축, 종목 → (세션, 종가, 고가, 세그))."""
+    known = time.time_ns()
+    end = str(pd.Timestamp.today().date())
+    store: dict[str, tuple] = {}
+    union: pd.DatetimeIndex | None = None
+    for at in range(0, len(ids), PANEL_BATCH):
+        part = ids[at: at + PANEL_BATCH]
+        panel = afs.stockcore.bars_view_panel(str(afs.LAKE), market, afs.START[market], end, known_at_ns=known,
+                                              symbols=part)
+        for sym, b in panel["bars"].items():
+            idx = pd.to_datetime(b["days"], format="%Y%m%d")
+            cut_days = set(b.get("cuts") or [])
+            seg = np.cumsum([1 if d in cut_days else 0 for d in b["days"]]).astype(np.int16)
+            store[sym] = (idx, np.asarray(b["close"], dtype=np.float32), np.asarray(b["high"], dtype=np.float32), seg)
+            union = idx if union is None else union.union(idx)
+        del panel
+        log(f"  panel {market} {min(at + PANEL_BATCH, len(ids))}/{len(ids)}")
+    return (union.sort_values() if union is not None else pd.DatetimeIndex([])), store
+
+
 def precursor_hits(market: str, pop: pd.DataFrame) -> dict[str, pd.DataFrame]:
     """오늘 뷰에서 dd_h20/60·ma20r/60r (mover_features 정의 그대로) → 규칙 적중(모집단 안). 패널은 전 종목 세션 축 그대로,
     특성은 열 묶음마다(열마다 독립이라 한 번에 계산한 값과 같다)."""
     ids = sorted(pop["instrument"].astype(str).unique())
-    p = afs.read_panel(market, ids, str(pd.Timestamp.today().date()))
-    close, high, segs = p["close"], p["high"], p["seg"]
-    del p
+    sessions, store = precursor_panel(market, ids)
     keyed = pd.MultiIndex.from_arrays([pop["decided"].to_numpy(), pop["instrument"].astype(str).to_numpy()])
     found: dict[str, list[pd.DataFrame]] = {name: [] for name in PRECURSORS}
+
+    def panel_of(cols: list[str], field: int) -> pd.DataFrame:
+        return pd.DataFrame({sym: pd.Series(store[sym][field], index=store[sym][0]) for sym in cols if sym in store},
+                            index=None).reindex(index=sessions, columns=cols)
+
     for at in range(0, len(ids), FEATURE_BATCH):
         cols = ids[at: at + FEATURE_BATCH]
-        c, h, seg = close[cols], high[cols], segs[cols]
+        c, h, seg = panel_of(cols, 1), panel_of(cols, 2), panel_of(cols, 3).ffill()
 
         def ok(n: int, seg: pd.DataFrame = seg) -> pd.DataFrame:
             return seg.eq(seg.shift(n))
