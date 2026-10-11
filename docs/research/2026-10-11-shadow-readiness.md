@@ -299,6 +299,16 @@
 
 #### 6~7. DB 사본 리허설 + step o 리허설 (새 릴리스)
 
+> **상태(10-12 02:39) — 재부팅 뒤 7-1 부터.**
+>
+> - 6-1 prep 은 끝났다(02:35). `C:\t\33-shadow` 를 그대로 두었다. 다시 돌려도 같은 결과로 덮어쓴다.
+> - 7-1 은 두 번 멈췄다.
+>   - 1차: 시작 순간 여유가 `-MinFreeMb` 아래였다.
+>   - 2차(02:36:41 시작): 2분 32초 뒤 HOST GUARD 가 멈췄다. 호스트 여유 819 MB, deploy init 최대 작업집합 1,721 MB 에서 아직 오르는 중이었다.
+> - 운영자 편집은 이미 사본에 써졌다. 멱등이다.
+> - 97 결정: 재부팅 → 이 리허설 → Shadow.
+> - 6-1 행부터 다시 돌려도 무해하다. 33 세션이 없으면 97 이 아래 표대로 돌린다.
+
 - **언제·누가.**
   - 1·3·3b(C0-2) 뒤에 한다. IDENTITY_CHANGE 와 C0 원장이 들어간 lake 로 deploy init 리허설·러너 부팅을 재야 Shadow 와 원장이 같다.
   - C0-2 가 05:00 전에 끝나지 않으면 설치 뒤 C0-2 → 리허설 순서가 된다.
@@ -312,9 +322,9 @@
 | 순서 | `-Phase …` | 합격(무엇을 보면 통과) |
 |---|---|---|
 | 6-1 | `prep -TaskStoreShim -Backup C:\stock\backup\pre-deploy-20261012a` | DB 3개 sha = 백업 manifest(runtime 10 · execution 5) · 바이너리 = 설치본 사본 · 리허설 운영자 파일에 운영 패키지 줄(S04 1.0.0 + ACC) · `[[paper]]` 표는 없다 — prep 이 지운다(1e8a47d5: 리허설 execd 가 정민님 키 파일과 운영 토큰 캐시 `C:/stock/state/kis-paper` 를 쓰지 않게) |
-| 7-1 | `init -Edit set -Commit <설치 릴리스 SHA>` | 로그의 편집 보고 = 패키지 8줄 · 표 `+STRUCTURE.SETUPS` `−OHLCV.M30 −OHLCV.H1 −STRUCTURE.BREAKOUT −BENCHMARK.MA50_MA200 −CALENDAR.TRADING_DAYS −THESIS.INVALIDATION −ACCUMULATION.TRANCHE_DUE` · `HIDDEN_GEM.GRADE` 주석 갱신. deploy init exit 0 · `rehearsal: Runner::boot passed with` 줄에 8개 전부·ACC 없음(`rehearsal names the set`) · 출력에 `refus` 없음. 소요·최고 작업집합·최저 여유 메모리 기록 — 셋업 8개(전 유니버스 STRUCTURE.SETUPS)로 처음 재는 값. 편차 1: 원장 라벨 재계산(`Set-ShadowLedgerLabel`)은 배포 스크립트에만 있어 리허설 사본은 설치 때 라벨을 쓴다. deploy init 은 라벨이 비어 있지 않은지만 보므로 합격 판정에는 영향이 없다 |
+| 7-1 | `init -Edit set -Commit 90193ac6`(10-12 설치 릴리스) — 시작 하한 `-MinFreeMb`(기본 3072 MB; 97 기준 2 GB 로 돌리면 `-MinFreeMb 2048`). `-TaskStoreShim` 은 붙이지 않는다(6-3 의 거부 확인 뒤 6-4 `shim` 이 붙인다) | 로그의 편집 보고 = 패키지 8줄 · 표 `+STRUCTURE.SETUPS` `−OHLCV.M30 −OHLCV.H1 −STRUCTURE.BREAKOUT −BENCHMARK.MA50_MA200 −CALENDAR.TRADING_DAYS −THESIS.INVALIDATION −ACCUMULATION.TRANCHE_DUE` · `HIDDEN_GEM.GRADE` 주석 갱신. deploy init exit 0 · `rehearsal: Runner::boot passed with` 줄에 8개 전부·ACC 없음(`rehearsal names the set`) · 출력에 `refus` 없음. 소요·최고 작업집합·최저 여유 메모리 기록 — 셋업 8개(전 유니버스 STRUCTURE.SETUPS)로 처음 재는 값. 편차 1: 원장 라벨 재계산(`Set-ShadowLedgerLabel`)은 배포 스크립트에만 있어 리허설 사본은 설치 때 라벨을 쓴다. deploy init 은 라벨이 비어 있지 않은지만 보므로 합격 판정에는 영향이 없다 |
 | 6-2 | `backup` | step d 와 같은 `state_db.py backup` 성공(runtime 10 · execution 5 — 첫 부팅 전이어야 함) |
-| 6-3 | `firstboot` | 비승격·봉인 그대로 → `legacy_scan_incomplete` 거부(§4.4 를 새 릴리스로 재확인 — 기대값이 거부) |
+| 6-3 | `firstboot` | 비승격·봉인 그대로 → `legacy_scan_incomplete` 거부(§4.4 를 새 릴리스로 재확인 — 기대값이 거부). 관리자 셸에서 돌리면 작업 정의를 다 읽으므로 거부 없이 이관까지 간다 — 그때는 이 행이 6-4 의 측정을 대신하고 6-4 는 건너뛴다 |
 | 6-4 | `shim` → `firstboot` | 이관 10→21 · 5→8 소요(`HOST_OPEN_STAGE`)와 SERVING 까지 시간 · 세대 21/8 |
 | 7-2 | `packages` | `package-set.ps1` `Invoke-PackageSetRegistry`. handover S04 1.0.0 = 열린 후보 145 · lot 0 이 기대값(10-11 밤 실DB 읽기 전용 조사와 같음 — §5.1-5) → `register` 1회(8개) → `supersede S04_SWING_BREAKOUT@1.0.0 --by 1.5.0`(145 SUPERSEDED) → handover 재확인 clear → `activate` 1회 → list = 8 ACTIVE + `ACC_HIDDEN_GEM@1.0.0=RETIRED`. `work\packages.json` |
 | 6-5 | `runner -RunMinutes 10` | 셋업 8개로 러너 SERVING · 부팅 단계별 시간 · 메모리 궤적·최고치(runtime·execd) · `sla.json` 측정 축 · `SHADOW_SLOW_STEP` 반복 여부 |
@@ -496,7 +506,10 @@
    - 0 이 아니면 step h 전에 `data\state\active_runtime.json` → `active_runtime.json.retired-20261012` 이름 변경(97, 보호 경로 승인).
 8. **저장소 인터프리터 0.** 모든 세션이 `C:\stock\venv-dev\Scripts\python.exe` 를 쓰고 실행 중인 저장소 python 이 없어야 한다. 사전 점검(acc04a7c)이 o·h 직전에 다시 본다.
 9. **메모리.**
-   - cargo/rustc 없음, 물리 여유 ≥ 3 GB(스크립트 자체 하한은 1.5 GB).
+   - cargo/rustc 없음.
+   - 물리 여유 ≥ (6~7 리허설의 deploy init 최대 작업집합 실측 + 1 GB)(97 결정, 10-12).
+     - step o 의 deploy init·첫 부팅에는 메모리 정지 장치가 없다. `Wait-FreeMemory`(1.5 GB)는 step a 에만 있다(`deploy-20261006.ps1:1210`).
+     - 실측 전 하한: 10-12 02:39 리허설의 deploy init 이 작업집합 1,721 MB 에서도 오르던 중이었으므로 2.7 GB 를 넘는다. 재부팅 뒤 리허설 값으로 이 줄을 확정한다.
    - 리허설 스택이 떠 있지 않음 — 이미지 이름으로 세므로 step c 가 거부한다.
 10. **시점.** KR·US 장 밖. 10-12(월)이면 KR 마감 뒤(15:40~)부터 US 정규장(22:30 KST) 전이 맞다. 수집기 창은 KR 08:50부터다.
 11. **모의.**
@@ -683,6 +696,7 @@ Get-Content C:\stock\state\paper_account_status.json -Raw
   - `"paper"` 가 1곳 이상 있다.
   - 키 파일이 없으면 `PAPER_VENUE_STATUS` 의 `state` 가 `DISABLED`, `reason_code` 가 `PAPER_ENV_MISSING` 이고 Shadow 는 READY 다. 이것은 설계이며 실패가 아니다.
   - 키가 있으면 `ENABLED` 이고, `degraded` 에 대회 목록 `NOT_READY` 가 없어야 한다(대회 목록 경로, 런북 §3).
+  - `paper_account_status.json` 은 러너가 돈 뒤에 생긴다. h 직후에 없으면 첫 틱 뒤에 다시 읽는다(2a).
   - `KIS_PAPER_SUBMIT=1` 은 별도 승인이다.
 
 **5. 프로세스(h 직후).**
@@ -718,6 +732,7 @@ $sla.verdicts | Select-Object axis, metric, status, observed, budget, gap | Form
 
 - 합격:
   - 스키마가 `sla_report.v4` 다. 지금 설치본은 `v3` 이고 `stages` 가 없다(10-11 밤에 읽어 봄). `v4` 이면 새 릴리스의 표본기다.
+  - h 전에 읽은 `sla.json` 은 옛 릴리스의 것이다. h 뒤 새 러너의 첫 표본이 쓰인 뒤에 읽는다(2a).
   - `samples` ≥ 1 이다.
   - FAIL 행이 있으면 metric·observed·budget 을 그대로 적어 보고한다.
   - NOT_MEASURED 행에는 `gap` 이름이 있다.
