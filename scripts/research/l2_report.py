@@ -209,13 +209,13 @@ def expectancy(table: pd.DataFrame, ladder: set[tuple[str, str]]) -> pd.DataFram
     cat["timing"] = [catalog_pair(s)[1] for s in cat["source"]]
     dev = cat[cat["period"] == "DEV"].copy()
     val = cat[cat["period"] == "VAL"].set_index(["run", "source", "variant"])
-    dev["ladder_dependent"] = [(s, t) in ladder for s, t in zip(dev["setup"], dev["timing"])]
+    dev["ladder_dependent"] = [(s, t) in ladder for s, t in zip(dev["setup"], dev["timing"], strict=True)]
     se_ok = dev["se"].notna() & (dev["se"] > 0) & dev["mean_R"].notna()
     dev["status"] = np.where(dev["ladder_dependent"], "LADDER_UNMEASURABLE_V1",
                              np.where((dev["n"] >= PASS_MIN_N) & se_ok, "MEASURED", "MEASUREMENT_INSUFFICIENT"))
     for col in ("mu", "tau2", "weight", "shrunk_R", "value_R"):
         dev[col] = math.nan
-    for run, rows in dev.groupby("run"):
+    for _, rows in dev.groupby("run"):
         measured = rows[rows["status"] == "MEASURED"]
         mu, tau2 = dersimonian_laird(measured["mean_R"].to_numpy(), measured["se"].to_numpy())
         if measured.empty:
@@ -297,7 +297,7 @@ def priority(exp: pd.DataFrame, current: dict, val_end: str) -> dict:
                         "direction_agrees": finite(e["direction_agrees"])},
                 "package_hash": prov["package_hash"], "engine_build": prov["engine_build"],
             }
-        row["value_ppm"] = int(round(value * 1e6))
+        row["value_ppm"] = round(value * 1e6)
     ordered = sorted(table["rows"], key=lambda r: (-r["value_ppm"], r["prereg_rank"]))
     for rank, row in enumerate(ordered, start=1):
         row["rank"] = rank
