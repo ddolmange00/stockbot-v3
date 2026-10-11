@@ -2691,6 +2691,7 @@ impl Runner {
         for (timeframe, depth) in lane_depths(&active)
             .into_iter()
             .chain(ladder_lane_depths(&active))
+            .chain(setup_trigger_depths(&active))
         {
             if bars.capacity(timeframe).is_none_or(|held| held < depth) {
                 bars = bars.with_capacity(timeframe, depth).map_err(composition)?;
@@ -9205,6 +9206,48 @@ fn ladder_lane_depths(active: &ActiveSet) -> Vec<(Timeframe, usize)> {
                 }
                 _ => None,
             }
+        })
+        .collect()
+}
+
+/// The sessions a setup scenario waits for its entry: its queue TTL ends on
+/// the 5th trading day after it is ready (`queue_ttl_5_trading_days`), plus
+/// the session `ready_at` falls in. `setup_x_broken`'s "a trigger-TF low ≤ H
+/// since `ready_at`" and T5's "a trigger-TF high ≥ E since `ready_at`"
+/// (`plan/impl/STR-31-setups.md` §4) read every completed trigger bar from
+/// `ready_at` on — a lane shorter than the wait reads `None`, `MISSING`, and
+/// the guard holds the entry.
+const SETUP_WAIT_SESSIONS: u64 = 6;
+
+/// The longest regular session of the markets traded (KRX 09:00–15:30, the
+/// US 09:30–16:00): 390 minutes.
+const REGULAR_SESSION_NS: u64 = 390 * 60 * 1_000_000_000;
+
+/// The trigger lanes of the active setup packages (they require
+/// `STRUCTURE.SETUPS`), deep enough for their wait: [`SETUP_WAIT_SESSIONS`]
+/// regular sessions of the trigger timeframe — `M15` 156 bars, `M1` 2,340.
+/// A capacity, not a warmup: readiness is unchanged (lead 97 2026-10-11, on
+/// WP-A's finding).
+fn setup_trigger_depths(active: &ActiveSet) -> Vec<(Timeframe, usize)> {
+    active
+        .members
+        .values()
+        .filter_map(|member| {
+            let ir = &member.verified.compiled.frozen.ir;
+            let contract = &ir.data_contract;
+            let setups = contract
+                .required
+                .iter()
+                .chain(&contract.optional)
+                .any(|requirement| requirement.capability.0 == super::derive::SETUPS);
+            if !setups {
+                return None;
+            }
+            let timeframe = ir.entry.trigger_tf;
+            let width = u64::try_from(super::interval_ns(timeframe)?).ok()?;
+            let per_session = REGULAR_SESSION_NS.div_ceil(width);
+            let depth = usize::try_from(per_session.checked_mul(SETUP_WAIT_SESSIONS)?).ok()?;
+            Some((timeframe, depth))
         })
         .collect()
 }
