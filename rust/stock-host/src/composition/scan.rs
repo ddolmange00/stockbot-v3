@@ -111,6 +111,7 @@
 //! |---|---|---|
 //! | bar field (`OHLCV.<trigger_tf>`) | the identifier's field of the latest completed bar in the [`BarStore`] (`open` `high` `low` `close` at the price scale, `volume` at scale 0, `turnover` at the price scale) — only when that bar is the view's own fact for the capability (same interval end and revision) and the lane holds the requirement's `warmup_bars` | the capability's judged quality, worsened by the bar's own quality |
 //! | candidate-scoped (`OHLCV.<trigger_tf>`) | `BOOL`, the same latest completed bar against the candidate's own frozen trigger `T` (`scenario.coordinates().entry()`), by `stock_data::structure::breakout_geometry`: `level_respect` = `close >= T × 1.001`, `resistance_break` = `close >= T`, `trigger_level_break_intraday` = `touched && close < T × 0.995`, touched = a completed bar that began at or after the candidate's `ready_at_ns` has `high >= T` | as a bar field |
+//! | setup pair (`OHLCV.<trigger_tf>`: `setup_arm` `setup_fire` `setup_needs_rvol` `setup_x_broken`) | `BOOL`, the pair's entry kernel (`stock_data::structure::setup_entry`, `plan/impl/STR-31-setups.md` §4) over the candidate's `E`/`X`/`H`, its `ready_at_ns`, the trigger lane's completed bars, the `D1` lane's and the calendar's session — "since ready" on the `M15` lane (with a `M1` trigger's bars after it) — see `setup_slot` | as a bar field; `setup_needs_rvol`, a constant of the pair, `HEALTHY` |
 //! | any other | the view's fact datum keyed by the identifier (`values` → `NUMBER`, `codes` → `CODE`, `flags` → `BOOL`); for a capability exactly one identifier binds to (every `FEATURE.*`), the fact's datum when the fact carries exactly one | the capability's judged quality |
 //!
 //! * A slot without a value is `MISSING`, never `HEALTHY`: a missing fact or
@@ -324,6 +325,7 @@
 //! trading-day expiry) and the Family classifier behind `on_family` are
 //! `super::discovery`'s.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use chrono::Days;
@@ -332,7 +334,8 @@ use stock_data::bar::Bar;
 use stock_data::calendar::{MarketCalendar, local_datetime, market_tz};
 use stock_data::intraday::session_elapsed_ns;
 use stock_data::resample::session_interval;
-use stock_data::structure::breakout_geometry;
+use stock_data::screen::setups::Timing;
+use stock_data::structure::{breakout_geometry, setup_entry};
 use stock_domain::abi::SemanticAbiV1;
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::candidate::{CandidateId, CandidateState, CandidateTerminalReason};
@@ -369,6 +372,7 @@ use stock_strategy::registry::capability::{
     CapabilityGate, CapabilityId, CapabilityRegistry, FEATURE_FAMILY, RuntimeCapability,
 };
 use stock_strategy::registry::inputs::{self, BINDINGS, InputSource};
+use stock_strategy::registry::policy::DiscoveryRule;
 use stock_strategy::registry::store::{ActiveMember, ActiveSet};
 use stock_stream::facts::NormalizedFact;
 
@@ -392,6 +396,13 @@ const SESSION_START_KEY: &str = "session_start_ns";
 const LEVEL_RESPECT: &str = "level_respect";
 const RESISTANCE_BREAK: &str = "resistance_break";
 const TRIGGER_LEVEL_BREAK: &str = "trigger_level_break_intraday";
+/// A setup pair's candidate-scoped inputs ([`setup_slot`],
+/// `plan/impl/STR-31-setups.md` §4).
+const SETUP_ARM: &str = "setup_arm";
+const SETUP_FIRE: &str = "setup_fire";
+const SETUP_NEEDS_RVOL: &str = "setup_needs_rvol";
+const SETUP_X_BROKEN: &str = "setup_x_broken";
+const SETUP_INPUTS: [&str; 4] = [SETUP_ARM, SETUP_FIRE, SETUP_NEEDS_RVOL, SETUP_X_BROKEN];
 
 /// Rule id leading every read-set digest.
 const READ_SET_RULE: &str = "scan_read_set.v1";
@@ -2367,6 +2378,7 @@ fn assemble(
         let timeframe = bar_timeframe(capability);
         let slot = match (inputs::source(identifier), timeframe) {
             (Some(InputSource::Scenario), Some(timeframe)) => scenario_slot(
+                package,
                 identifier,
                 capability,
                 timeframe,
@@ -2472,8 +2484,11 @@ fn bar_slot(
 }
 
 /// A candidate-scoped input (module doc, "Guard inputs"): the latest
-/// completed trigger-timeframe bar against the candidate's frozen trigger.
+/// completed trigger-timeframe bar against the candidate's frozen trigger, or
+/// a setup pair's entry kernel ([`setup_slot`]).
+#[allow(clippy::too_many_arguments)]
 fn scenario_slot(
+    package: &Package,
     identifier: &str,
     capability: &CapabilityId,
     timeframe: Timeframe,
@@ -2487,6 +2502,20 @@ fn scenario_slot(
             "a candidate-scoped input without the candidate's scenario",
         )));
     };
+    if SETUP_INPUTS.contains(&identifier) {
+        return setup_slot(
+            package,
+            identifier,
+            capability,
+            timeframe,
+            requirement,
+            record,
+            scenario,
+            ready_at_ns,
+            context,
+            quality,
+        );
+    }
     let Some(latest) = own_bar(
         capability,
         timeframe,
@@ -2526,6 +2555,223 @@ fn scenario_slot(
 /// A breakout-geometry kernel refused the candidate's prices.
 fn geometry(error: stock_data::error::KernelError) -> PlanFailure {
     refused("GEOMETRY_REFUSED", error)
+}
+
+/// A setup pair's entry kernel (`plan/impl/STR-31-setups.md` §4,
+/// `stock_data::structure::setup_entry`) for one candidate-scoped input:
+///
+/// | input | value |
+/// |---|---|
+/// | `setup_needs_rvol` | `true` for a T2 pair — a constant of the pair, supplied `HEALTHY` whatever the bars (without it `NOT setup_needs_rvol` stays undecided and holds every non-T2 guard) |
+/// | `setup_arm`, `setup_fire` | the timing's arm and fire verdicts (`setup_entry::arm_fire`) |
+/// | `setup_x_broken` | a completed `D1` close under `X × (1 − b)` or a trigger low at or under `H`, since `ready_at` (`setup_entry::x_broken`) |
+///
+/// The pair is the candidate's structural scope in its package's discovery
+/// rule (`DiscoveryRule::pair_of_scope`); `E`, `X`, `H` the scenario's
+/// `entry`, `structure_floor` and `stop`; `b` the package's
+/// `invalidation_confirm_buffer_bps`. The bars: the trigger lane's completed
+/// bars (the view's own latest bar, as every candidate-scoped input reads), the
+/// `D1` lane's, and — for what is judged "since `ready_at`" (`setup_x_broken`,
+/// T5) — the `M15` lane of completed bars, with a `M1` trigger's bars after
+/// its last completed `M15` bar appended (contract v1.5: an `M1` lane holds the
+/// current session only). An answer the held bars cannot give is `MISSING`.
+#[allow(clippy::too_many_arguments)]
+fn setup_slot(
+    package: &Package,
+    identifier: &str,
+    capability: &CapabilityId,
+    timeframe: Timeframe,
+    requirement: &NormalizedCapabilityRequirement,
+    record: &CandidateRecord,
+    scenario: &ScenarioEnvelope,
+    ready_at_ns: i64,
+    context: &Context<'_>,
+    quality: Quality,
+) -> Result<InputSlot, PlanFailure> {
+    let rule = package
+        .ir
+        .discovery
+        .policy_ref
+        .as_ref()
+        .and_then(DiscoveryRule::of)
+        .ok_or_else(|| {
+            refused(
+                "SETUP_PAIR_UNKNOWN",
+                format!("{identifier} on a package whose discovery rule this build does not know"),
+            )
+        })?;
+    let scope = record.id().structural_scope();
+    let (_, timing) = rule.pair_of_scope(scope).ok_or_else(|| {
+        refused(
+            "SETUP_PAIR_UNKNOWN",
+            format!(
+                "{identifier} on {scope}, which is no pair of {}",
+                rule.pin()
+            ),
+        )
+    })?;
+    if identifier == SETUP_NEEDS_RVOL {
+        return Ok(InputSlot {
+            value: Some(Value::Bool(setup_entry::needs_rvol(timing))),
+            quality: Quality::Healthy,
+        });
+    }
+    let Some(latest) = own_bar(
+        capability,
+        timeframe,
+        requirement,
+        context.view,
+        context.bars,
+    )?
+    else {
+        return Ok(missing());
+    };
+    let coordinates = scenario.coordinates();
+    let (Some(invalidation), Some(hard_stop)) = (coordinates.structure_floor(), coordinates.stop())
+    else {
+        return Err(refused(
+            "SETUP_SCENARIO_INCOMPLETE",
+            format!("{identifier} on a scenario without its invalidation line or hard stop"),
+        ));
+    };
+    let buffer_bp = stock_strategy::position_policy_params(&package.ir)
+        .ok()
+        .and_then(|params| params.invalidation_model())
+        .map(|v3| v3.invalidation_confirm_buffer_bps())
+        .ok_or_else(|| {
+            refused(
+                "SETUP_SCENARIO_INCOMPLETE",
+                format!("{identifier} on a package without the invalidation model"),
+            )
+        })?;
+    let kernel_scenario = setup_entry::Scenario {
+        entry: coordinates.entry(),
+        invalidation,
+        hard_stop,
+        ready_at_ns,
+        buffer_bp,
+    };
+    let trigger_lane = completed_lane(context, timeframe)?;
+    let d1 = completed_lane(context, Timeframe::D1)?;
+    let session = session_position(context, ready_at_ns);
+    let since_ready = since_ready_lane(context, timeframe, trigger_lane)?;
+    let kernel = |error| refused("SETUP_ENTRY_REFUSED", error);
+    let value = if identifier == SETUP_X_BROKEN {
+        let held = setup_entry::Held {
+            trigger: &since_ready[..],
+            d1,
+            session,
+        };
+        setup_entry::x_broken(&kernel_scenario, &held).map_err(kernel)?
+    } else {
+        let held = setup_entry::Held {
+            trigger: if timing == Timing::SignalBar {
+                &since_ready[..]
+            } else {
+                trigger_lane
+            },
+            d1,
+            session,
+        };
+        setup_entry::arm_fire(timing, &kernel_scenario, &held)
+            .map_err(kernel)?
+            .map(|verdict| {
+                if identifier == SETUP_ARM {
+                    verdict.arm
+                } else {
+                    verdict.fire
+                }
+            })
+    };
+    let Some(value) = value else {
+        return Ok(missing());
+    };
+    Ok(InputSlot {
+        value: Some(Value::Bool(value)),
+        quality: worse_of(quality, latest.provenance.quality),
+    })
+}
+
+/// Every completed bar the store holds of `timeframe` for the view's
+/// instrument, oldest first; empty when the lane has no input yet, is warming
+/// up or reaches a refused session (an unknown the kernel answers `None` on).
+fn completed_lane<'b>(
+    context: &Context<'b>,
+    timeframe: Timeframe,
+) -> Result<&'b [Bar], PlanFailure> {
+    let instrument = &context.view.instrument;
+    let held = context.bars.completed_len(instrument, timeframe);
+    if held == 0 {
+        return Ok(&[]);
+    }
+    match context.bars.bars(instrument, timeframe, held) {
+        Ok(series) => Ok(series),
+        Err(
+            BarsUnavailable::NoInput { .. }
+            | BarsUnavailable::Warmup { .. }
+            | BarsUnavailable::Refused { .. },
+        ) => Ok(&[]),
+        Err(unfit) => Err(refused("BAR_STORE_UNFIT", unfit)),
+    }
+}
+
+/// The bars a setup judges "since `ready_at`" on: the trigger lane itself,
+/// except for an `M1` trigger — the `M15` lane of completed bars, then the
+/// `M1` bars that began at or after the end of the last of them (contract
+/// v1.5).
+fn since_ready_lane<'b>(
+    context: &Context<'b>,
+    timeframe: Timeframe,
+    trigger_lane: &'b [Bar],
+) -> Result<Cow<'b, [Bar]>, PlanFailure> {
+    if timeframe != Timeframe::M1 {
+        return Ok(Cow::Borrowed(trigger_lane));
+    }
+    let m15 = completed_lane(context, Timeframe::M15)?;
+    let width = interval_ns(Timeframe::M15).ok_or(PlanFailure::Fatal(ScanError::Internal(
+        "the M15 interval has no fixed width",
+    )))?;
+    let after = m15.last().map(|bar| bar.ts_ns().saturating_add(width));
+    let mut merged = m15.to_vec();
+    merged.extend(
+        trigger_lane
+            .iter()
+            .filter(|bar| after.is_none_or(|end| bar.ts_ns() >= end))
+            .copied(),
+    );
+    Ok(Cow::Owned(merged))
+}
+
+/// The regular session the decision instant falls in, and its place among
+/// the sessions that opened at or after `ready_at_ns` (`setup_entry::
+/// SessionPosition`) — the calendar's answer; `None` outside a regular
+/// session or without one.
+fn session_position(
+    context: &Context<'_>,
+    ready_at_ns: i64,
+) -> Option<setup_entry::SessionPosition> {
+    let calendar = context.calendar?;
+    let now = context.at.decision_at_ns();
+    let tz = market_tz(context.view.market);
+    let today = local_datetime(now, tz).date_naive();
+    let session = session_interval(Timeframe::D1, calendar, today).ok()??;
+    if !(session.start_ns <= now && now < session.end_ns) {
+        return None;
+    }
+    let mut day = local_datetime(ready_at_ns, tz).date_naive();
+    let mut after_ready = 0_u32;
+    while day <= today {
+        if let Ok(Some(opened)) = session_interval(Timeframe::D1, calendar, day)
+            && opened.start_ns >= ready_at_ns
+        {
+            after_ready = after_ready.saturating_add(1);
+        }
+        day = day.succ_opt()?;
+    }
+    Some(setup_entry::SessionPosition {
+        open_ns: session.start_ns,
+        after_ready,
+    })
 }
 
 /// Whether a completed bar of the lane that began at or after `ready_at_ns`
