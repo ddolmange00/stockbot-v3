@@ -35,7 +35,7 @@
 //! stock-research l2-daily --market KR|US --lake <canonical> --candidates <l2_candidates.parquet>
 //!     --package <strategy.toml> --out <fresh-dir> [--months N] [--known-at <RFC 3339>]
 //!     [--cap-pct P | --no-cap] [--no-fallback-breakeven] [--adds on|off]
-//!     [--exclude-lanes <file>] [--threads N]
+//!     [--no-x-exit] [--cushion-atr A] [--exclude-lanes <file>] [--threads N]
 //! ```
 //!
 //! `l2-daily` (`stock_host::research_l2`): the daily `BAR_ONLY` L2 harness —
@@ -60,8 +60,8 @@ const USAGE: &str = "usage: stock-research run <request.json> <out-dir>\n       
                      stock-research l2-daily --market KR|US --lake <canonical> \
                      --candidates <file.parquet> --package <strategy.toml> --out <fresh-dir> \
                      [--months N] [--known-at <RFC 3339>] [--cap-pct P | --no-cap] \
-                     [--no-fallback-breakeven] [--adds on|off] [--exclude-lanes <file>] \
-                     [--threads N]";
+                     [--no-fallback-breakeven] [--adds on|off] [--no-x-exit] \
+                     [--cushion-atr A] [--exclude-lanes <file>] [--threads N]";
 
 /// `l2-daily`'s arguments; `Err` = usage.
 fn l2_request(args: &[String]) -> Result<L2Request, String> {
@@ -76,6 +76,8 @@ fn l2_request(args: &[String]) -> Result<L2Request, String> {
     let mut no_cap = false;
     let mut fallback_breakeven = true;
     let mut adds = None;
+    let mut no_x_exit = false;
+    let mut cushion_atr: Option<String> = None;
     let mut exclude_lanes = None;
     let mut threads: usize = 4;
     let mut rest = args.iter();
@@ -87,6 +89,10 @@ fn l2_request(args: &[String]) -> Result<L2Request, String> {
             }
             "--no-fallback-breakeven" => {
                 fallback_breakeven = false;
+                continue;
+            }
+            "--no-x-exit" => {
+                no_x_exit = true;
                 continue;
             }
             _ => {}
@@ -101,6 +107,7 @@ fn l2_request(args: &[String]) -> Result<L2Request, String> {
             "--months" => months = value.parse().map_err(|_| "--months N")?,
             "--known-at" => known_at = Some(value.clone()),
             "--cap-pct" => cap_pct = Some(value.clone()),
+            "--cushion-atr" => cushion_atr = Some(value.clone()),
             "--adds" => {
                 adds = Some(match value.as_str() {
                     "on" => true,
@@ -139,6 +146,19 @@ fn l2_request(args: &[String]) -> Result<L2Request, String> {
         }
         None => None,
     };
+    // `--cushion-atr 1.0` = 1 000 000 ppm of ATR (E2 §3 (e)).
+    let cushion_ppm = match cushion_atr {
+        Some(text) => {
+            let atr: f64 = text.parse().map_err(|_| "--cushion-atr A")?;
+            if !(atr > 0.0 && atr <= 10.0) {
+                return Err("--cushion-atr is in (0, 10]".to_owned());
+            }
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let ppm = (atr * 1_000_000.0).round() as u32;
+            Some(ppm)
+        }
+        None => None,
+    };
     Ok(L2Request {
         market,
         lake_root: lake.ok_or("--lake is required")?,
@@ -151,6 +171,8 @@ fn l2_request(args: &[String]) -> Result<L2Request, String> {
         no_cap,
         fallback_breakeven,
         adds,
+        no_x_exit,
+        cushion_ppm,
         exclude_lanes,
         threads: threads.max(1),
     })

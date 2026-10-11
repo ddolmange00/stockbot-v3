@@ -291,6 +291,10 @@ pub struct ManagePlan {
     pub confirm_bars: u32,
     /// How far under `X`, in bp of it.
     pub confirm_buffer_bps: u32,
+    /// The lot's `X` close-confirm exit (`EXIT_BY_AVG`) on; off only in a
+    /// research variant (`--no-x-exit`, E2 §3 (e)) — the pre-entry `X`
+    /// invalidation stays either way.
+    pub x_exit: bool,
     /// The variant.
     pub variant: Variant,
     /// The venue's fee schedule.
@@ -742,7 +746,7 @@ pub fn manage_lot(plan: &ManagePlan, input: &LotInput<'_>) -> Option<LotResult> 
         } else {
             below = 0;
         }
-        if below >= plan.confirm_bars.max(1) {
+        if plan.x_exit && below >= plan.confirm_bars.max(1) {
             let price = slipped(market, close, plan.slippage, Side::Sell)?;
             let cause = if close.raw() < avg.raw() {
                 "EXIT_BY_AVG_STOP_LOSS"
@@ -1470,6 +1474,11 @@ pub struct L2Request {
     pub fallback_breakeven: bool,
     /// Structural adds; `None` = the runner's (KR on, US off).
     pub adds: Option<bool>,
+    /// The lot's `X` close-confirm exit off (E2 §3 (e)).
+    pub no_x_exit: bool,
+    /// The hard stop's cushion, ppm of ATR, instead of the package's (E2 §3
+    /// (e)); `None` = the package's.
+    pub cushion_ppm: Option<u32>,
     /// Lanes to leave out (one id per line, or a CSV's first column).
     pub exclude_lanes: Option<PathBuf>,
     /// Worker threads.
@@ -1572,6 +1581,7 @@ pub fn manage_plan(
         hard_stop_cushion_ppm: v3.hard_stop_cushion_atr_ppm(),
         confirm_bars: v3.invalidation_confirm_bars(),
         confirm_buffer_bps: v3.invalidation_confirm_buffer_bps(),
+        x_exit: true,
         variant: Variant {
             stop_width_cap_ppm: variant.stop_width_cap_ppm.or(Some(v3.stop_width_cap_ppm())),
             ..variant
@@ -1790,6 +1800,12 @@ pub fn run(request: &L2Request) -> Result<Manifest, L2Error> {
     if request.no_cap {
         plan.variant.stop_width_cap_ppm = None;
     }
+    if request.no_x_exit {
+        plan.x_exit = false;
+    }
+    if let Some(ppm) = request.cushion_ppm {
+        plan.hard_stop_cushion_ppm = ppm;
+    }
     let (candidates, candidate_bytes) = read_candidates(&request.candidates)?;
     let excluded = match &request.exclude_lanes {
         Some(path) => read_exclusions(path)?,
@@ -1901,6 +1917,7 @@ pub fn run(request: &L2Request) -> Result<Manifest, L2Error> {
             "hard_stop_cushion_ppm": plan.hard_stop_cushion_ppm,
             "confirm_bars": plan.confirm_bars,
             "confirm_buffer_bps": plan.confirm_buffer_bps,
+            "x_exit": plan.x_exit,
             "stop_width_cap_ppm": plan.variant.stop_width_cap_ppm,
             "fallback_breakeven": plan.variant.fallback_breakeven,
             "adds": plan.variant.adds,
@@ -2319,6 +2336,26 @@ mod tests {
         let lot = trade.lot.as_ref().unwrap();
         assert_eq!(lot.exits[0].price, "9330");
         assert_eq!(lot_r(lot, 710_000), (Some(-9_882), Some(-9_578)));
+    }
+
+    /// The same bars as above with the `X` close-confirm exit off (E2 §3 (e)):
+    /// the close under `X` sells nothing, the low stays above `H`, and the
+    /// lot is still open where the data ends.
+    #[test]
+    fn with_the_x_exit_off_a_close_under_x_sells_nothing() {
+        let mut plan = plan(true);
+        plan.x_exit = false;
+        let lane = lane(&[
+            (10_000, 10_150, 9_950, 10_100),
+            (10_100, 10_150, 9_310, 9_340),
+        ]);
+        let trade = simulate(
+            &plan,
+            &lane,
+            &candidate(Trigger::NextOpen, XRule::Given(9_400.0)),
+        );
+        assert_eq!(trade.status, Status::Censored, "{trade:?}");
+        assert!(!trade.reason.starts_with("EXIT_BY_AVG"), "{trade:?}");
     }
 
     /// A buy-stop at 19's high 10 100 fills inside 20 (open 10 000) at
