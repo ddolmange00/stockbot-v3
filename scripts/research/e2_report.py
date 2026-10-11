@@ -122,6 +122,10 @@ def main() -> None:
             x["run_dir"] = d.name
             frames.append(x)
     t = pd.concat(frames, ignore_index=True)
+    # E1′ 과 E2 는 같은 측정 정책(사전등록 v2.3)이어야 짝비교가 된다.
+    slips = {prov["slip_policy"] for prov in l2.PROVENANCE.values()}
+    if len(slips) != 1:
+        raise SystemExit(f"runs measured under different slip policies {sorted(slips)}")
     t["R_stress"] = t.apply(l2.stress_r, axis=1)
     t["archetype"] = t["source"].map(archetype_of)
     t["decided_ymd"] = t["decided"].dt.strftime("%Y%m%d").astype(int)
