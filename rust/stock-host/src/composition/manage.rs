@@ -1857,7 +1857,7 @@ fn swing_watch(
 /// reverse signal's, and the add's depth and size. The earlier grid's fields
 /// are `StrategyParams::canonical()`'s and are not read under a ladder (the
 /// walk branches on `ladder` right after ③).
-fn ladder_params(declared: &SwingLadderParams) -> Result<StrategyParams, PositionError> {
+pub(crate) fn ladder_params(declared: &SwingLadderParams) -> Result<StrategyParams, PositionError> {
     let ppm = |value: u32| Ratio::new(i64::from(value), i64::from(PPM));
     let canonical = StrategyParams::canonical()?;
     let size_ratio = ppm(declared.pyramid_size_ratio_ppm())?;

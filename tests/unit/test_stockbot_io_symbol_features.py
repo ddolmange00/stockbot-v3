@@ -343,3 +343,26 @@ def test_kr_short_inputs_lending_settles_next_morning_short_sales_the_same_eveni
     assert params["HHPST074500C0"]["MRKT_DIV_CLS_CODE"] == "3" and params["HHPST074500C0"]["MKSC_SHRN_ISCD"] == "005930"
     trs = {m["partition"].split("set=")[1].split("/")[0]: m for m in manifests(tmp_path)}
     assert set(trs) == {"kr_loan", "kr_ssts"}
+
+
+def test_kr_status_adds_the_dictionary_kinds_to_the_ordinary_shares(tmp_path, resolver, monkeypatch):
+    """Readiness follow-up ② (lead 2026-10-11): the daily kr_status asks the universe's ordinary shares and the
+    symbol dictionary's REIT · fund · KDR · foreign shares, never an ETF; an unreadable dictionary leaves the
+    ordinary shares asked."""
+    universe = tmp_path / "kis_sector_master.json"
+    universe.write_text(json.dumps({"markets": {"KOSPI": {"005930": ["삼성전자", "ST"]}}}), encoding="utf-8")
+    dictionary = tmp_path / "symbol_dictionary.json"
+    dictionary.write_text(json.dumps({"markets": {"KR": {"status": "OK", "rows": {
+        "005930": ["삼성전자", None, "KOSPI", "STOCK"],
+        "000660": ["리츠라 치고", None, "KOSPI", "REIT"],
+        "123456": ["어느 ETF", None, "KOSPI", "ETF"],
+    }}}}), encoding="utf-8")  # fmt: skip
+    handler = StatusKis()
+    assert run(tmp_path, handler, "--set", "kr_status", "--universe", str(universe),
+               "--status-dictionary", str(dictionary), "--dry-run") == 0  # fmt: skip
+    assert sorted(p["FID_INPUT_ISCD"] for _tr, p in handler.calls) == ["000660", "005930"]
+
+    missing = StatusKis()
+    assert run(tmp_path, missing, "--set", "kr_status", "--universe", str(universe),
+               "--status-dictionary", str(tmp_path / "nope.json"), "--dry-run") == 0  # fmt: skip
+    assert [p["FID_INPUT_ISCD"] for _tr, p in missing.calls] == ["005930"]

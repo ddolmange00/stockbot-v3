@@ -115,14 +115,14 @@ fn the_setup_tags_are_their_own_fdr_family_and_gated_on_the_scan() {
         assert_eq!(fdr_family(tag), FDR_FAMILY_FUNDAMENTALS, "{tag}");
         assert_eq!(decided_gate(tag), Some(FUNDAMENTALS_JUDGED), "{tag}");
     }
-    // The registry splits 57 base · 64 scan-setup · 3 selection-quality · 3 supply-flow · 3
+    // The registry splits 57 base · 67 scan-setup · 3 selection-quality · 3 supply-flow · 3
     // fundamentals: adding a gated family left the others as they were.
     let mut count = std::collections::BTreeMap::new();
     for (tag, _) in registry() {
         *count.entry(fdr_family(tag)).or_insert(0) += 1;
     }
     assert_eq!(count[FDR_FAMILY_BASE], 57);
-    assert_eq!(count[FDR_FAMILY_SCAN_SETUP], 64);
+    assert_eq!(count[FDR_FAMILY_SCAN_SETUP], 67);
     assert_eq!(count[FDR_FAMILY_SELECT_QUALITY], 3);
     assert_eq!(count[FDR_FAMILY_SUPPLY_FLOW], 3);
     assert_eq!(count[FDR_FAMILY_FUNDAMENTALS], 3);

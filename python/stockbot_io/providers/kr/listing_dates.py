@@ -246,17 +246,46 @@ def universe_symbols(document: Mapping[str, Any]) -> list[str]:
     return sorted(symbols)
 
 
+#: The KIS master kinds the runner's KR universe holds — every KRX board share the D1 lake carries
+#: (ETF·ETN are not in it). kr_status covers all of them: the STOCK-only targets left 46 traded names
+#: (22 REIT · 3 infrastructure/investment funds · 10 KDR · 11 foreign shares) without a designation
+#: reading, so the universe gate and A16 never decided them (readiness follow-up ②, lead 2026-10-11;
+#: a 2026-10-11 dry-run returned all five status fields for each kind).
+KR_STATUS_KINDS = ("STOCK", "REIT", "INFRA_FUND", "FUND", "FS", "DR")
+
+
+def status_symbols(
+    dictionary: Mapping[str, Any], kinds: tuple[str, ...] = KR_STATUS_KINDS
+) -> list[str]:
+    """``symbol_dictionary.json`` (``symbol_dictionary.v1``) KR rows of ``kinds`` on a KRX board — kr_status's
+    targets beyond the ordinary shares of :func:`universe_symbols`. A dictionary whose KR section is not
+    ``OK`` gives nothing (the caller reports it; it never guesses a list)."""
+    market = (dictionary.get("markets") or {}).get("KR") or {}
+    if market.get("status") != "OK":
+        return []
+    symbols: set[str] = set()
+    for code, columns in (market.get("rows") or {}).items():
+        if not isinstance(columns, list) or len(columns) < 4:
+            continue
+        board, kind = str(columns[2] or "").strip().upper(), columns[3]
+        if board in KRX_BOARDS and kind in kinds:
+            symbols.add(code)
+    return sorted(symbols)
+
+
 __all__ = [
     "DEFAULT_MAX_CALLS",
     "KIS_SOURCE_ID",
     "KIS_TR",
     "KRX_ENDPOINTS",
     "KRX_SOURCE_ID",
+    "KR_STATUS_KINDS",
     "SCHEMA",
     "ListingDates",
     "fetch_kis",
     "fetch_krx",
     "kis_listing_date",
     "parse_ymd",
+    "status_symbols",
     "universe_symbols",
 ]

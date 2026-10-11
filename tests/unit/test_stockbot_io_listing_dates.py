@@ -192,3 +192,22 @@ def test_the_bootstrap_universe_rule_is_the_rust_rule() -> None:
         "NXT": {"4": ["d", "ST"]},
     }}  # fmt: skip
     assert ld.universe_symbols(doc) == ["1", "3"]
+
+
+def test_status_symbols_cover_the_runner_kr_kinds_on_krx_boards() -> None:
+    """kr_status 대상 = 러너 KR 유니버스의 KIS 종류(보통주·리츠·인프라/투자회사·외국주·KDR) — ETF·ETN 과 KRX 밖
+    보드는 아니다. KR 절이 OK 가 아니면 빈 목록(목록을 짓지 않는다)."""
+    rows = {
+        "005930": ["삼성전자", None, "KOSPI", "STOCK"],
+        "088260": ["이리츠코크렙", None, "KOSPI", "REIT"],
+        "088980": ["맥쿼리인프라", None, "KOSPI", "INFRA_FUND"],
+        "094800": ["맵스리얼티", None, "KOSPI", "FUND"],
+        "900140": ["엘브이엠씨", None, "KOSDAQ", "FS"],
+        "950130": ["엑세스바이오", None, "KOSDAQ", "DR"],
+        "069500": ["KODEX 200", None, "KOSPI", "ETF"],
+        "530001": ["어느 ETN", None, "KOSPI", "ETN"],
+        "999999": ["다른 보드", None, "NXT", "STOCK"],
+    }
+    doc = {"markets": {"KR": {"status": "OK", "rows": rows}}}
+    assert ld.status_symbols(doc) == ["005930", "088260", "088980", "094800", "900140", "950130"]
+    assert ld.status_symbols({"markets": {"KR": {"status": "FAILED", "rows": rows}}}) == []

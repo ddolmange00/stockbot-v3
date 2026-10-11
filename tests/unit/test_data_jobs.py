@@ -590,6 +590,17 @@ def test_symbol_features_symbols_replace_the_universe_for_a_sample_run(in_proces
         )  # fmt: skip
 
 
+def test_symbol_features_daily_kr_status_reads_the_status_dictionary_too():
+    """Readiness follow-up ② (lead 2026-10-11): the daily kr_status phase hands the collector the symbol
+    dictionary beside the universe; the other per-symbol phases do not."""
+    module = _load("symbol_features")
+    kwargs = {"lake_root": "L", "symbol_master": "M", "universe": "U", "state_dir": "S", "dry_run": False}
+    argv = module.collector_argv("kr_status", **kwargs)
+    assert argv[argv.index("--universe") + 1] == "U"
+    assert argv[argv.index("--status-dictionary") + 1].replace("\\", "/") == "S/symbol_dictionary.json"
+    assert "--status-dictionary" not in module.collector_argv("kr_est", **kwargs)
+
+
 @pytest.mark.parametrize(
     ("phase", "env_values", "expected_names", "expected_flags"),
     [

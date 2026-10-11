@@ -14,13 +14,21 @@
 //! | variable | what |
 //! |---|---|
 //! | `SHADOW_REPLAY_CONFIG` | the deployed `shadow_config.json` (its sha256 is computed) |
+//! | `SHADOW_REPLAY_OPERATOR` | the deployed operator file (`deploy.toml`): its `paths.packages` are registered and each source's `strategy_id@version` activated — what `stockctl deploy init` deployed |
+//! | `SHADOW_REPLAY_PACKAGES` | instead of the operator file, `ID@VERSION,…` from this repository's `strategies/packages` |
 //! | `SHADOW_REPLAY_STATE` | a directory that does not exist yet: the fresh state |
 //! | `SHADOW_REPLAY_FROM` / `SHADOW_REPLAY_UNTIL` | RFC 3339 instants (the boot, the last step) |
 //! | `SHADOW_REPLAY_STEP_MS` | the scripted clock's step (default 1000) |
 //! | `SHADOW_REPLAY_REPORT` | optional JSONL file of every step that did something |
 //!
+//! Exactly one of `SHADOW_REPLAY_OPERATOR` and `SHADOW_REPLAY_PACKAGES`: the
+//! replay runs the deployment's packages, never every version the
+//! repository holds — a version the deployment does not run is not the day's
+//! decision, and one this build cannot compile yet would refuse the register.
+//!
 //! ```text
 //! SHADOW_REPLAY_CONFIG=C:/stock/deploy/shadow_config.json \
+//! SHADOW_REPLAY_OPERATOR=C:/stock/etc/deploy.toml \
 //! SHADOW_REPLAY_STATE=C:/stock/tmp/replay-kr \
 //! SHADOW_REPLAY_FROM=2026-09-28T08:30:00+09:00 SHADOW_REPLAY_UNTIL=2026-09-28T15:45:00+09:00 \
 //! cargo test --release -p stock-host --test shadow_replay -- --ignored --nocapture
@@ -34,7 +42,7 @@
 #[path = "support/world.rs"]
 mod world;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -44,6 +52,7 @@ use stock_domain::error::DomainError;
 use stock_domain::sqlite::{self, LeaseClock, LeasePolicy, WriterId};
 use stock_host::composition::hot_set::HotSetPublisher;
 use stock_host::composition::runner::Runner;
+use stock_host::deploy::OperatorFile;
 use stock_host::packages::{self, Member};
 use stock_host::service::{Clock, HostService, Result as HostResult, Time};
 use stock_host::shadow_config::{ShadowConfig, ShadowExecd};
@@ -80,46 +89,81 @@ fn instant(text: &str) -> i64 {
         .expect("in range")
 }
 
-fn strategies() -> Vec<PathBuf> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../strategies/packages");
-    let mut sources = Vec::new();
-    for entry in std::fs::read_dir(&root).expect("strategies/packages") {
-        let strategy = entry.expect("entry").path();
-        for version in std::fs::read_dir(&strategy).expect("versions") {
-            let file = version.expect("version").path().join("strategy.toml");
-            if file.exists() {
-                sources.push(file);
-            }
+/// The deployed strategy sources (module doc): the operator file's
+/// `paths.packages`, read as `stockctl deploy init` reads them
+/// ([`OperatorFile`]), or the repository's
+/// `strategies/packages/<ID>/<VERSION>/strategy.toml` of each listed member.
+fn deployed_sources() -> Vec<PathBuf> {
+    let operator = std::env::var("SHADOW_REPLAY_OPERATOR").ok();
+    let listed = std::env::var("SHADOW_REPLAY_PACKAGES").ok();
+    match (operator, listed) {
+        (Some(path), None) => {
+            let text =
+                std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{path}: {error}"));
+            let operator: OperatorFile =
+                toml::from_str(&text).unwrap_or_else(|error| panic!("{path}: {error}"));
+            assert!(
+                !operator.paths.packages.is_empty(),
+                "{path}: paths.packages names no strategy source"
+            );
+            operator.paths.packages
         }
+        (None, Some(list)) => {
+            let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../strategies/packages");
+            let sources: Vec<PathBuf> = list
+                .split(',')
+                .map(str::trim)
+                .filter(|member| !member.is_empty())
+                .map(|member| {
+                    let (id, version) = member
+                        .split_once('@')
+                        .unwrap_or_else(|| panic!("{member}: not ID@VERSION"));
+                    let source = root.join(id).join(version).join("strategy.toml");
+                    assert!(source.exists(), "{member}: no {}", source.display());
+                    source
+                })
+                .collect();
+            assert!(
+                !sources.is_empty(),
+                "SHADOW_REPLAY_PACKAGES names no member"
+            );
+            sources
+        }
+        (Some(_), Some(_)) => {
+            panic!("SHADOW_REPLAY_OPERATOR and SHADOW_REPLAY_PACKAGES are exclusive")
+        }
+        (None, None) => panic!(
+            "SHADOW_REPLAY_OPERATOR (the deployed deploy.toml) or SHADOW_REPLAY_PACKAGES \
+             (ID@VERSION,...) is required: the replay runs the deployment's packages"
+        ),
     }
-    sources.sort();
-    sources
 }
 
-/// One member per strategy: its first version in path order. Every version
-/// is registered, but an active set holds one version of a strategy, and
-/// which later version replaces it is a deployment decision, not this
-/// replay's (`S04_SWING_BREAKOUT@1.1.0` beside 1.0.0).
+/// One member per source, the `strategy_id@version` its `[identity]` states —
+/// what deploy init activates for each source it registers. Two versions of
+/// one strategy are refused: an active set holds one.
 fn members(sources: &[PathBuf]) -> Vec<Member> {
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen = BTreeSet::new();
     sources
         .iter()
-        .filter(|source| {
-            let strategy = source
-                .parent()
-                .and_then(Path::parent)
-                .map(|strategy| strategy.to_path_buf());
-            seen.insert(strategy)
-        })
         .map(|source| {
-            let version = source.parent().expect("version dir");
-            let strategy = version.parent().expect("strategy dir");
-            Member::parse(&format!(
-                "{}@{}",
-                strategy.file_name().unwrap().to_string_lossy(),
-                version.file_name().unwrap().to_string_lossy()
-            ))
-            .expect("member")
+            let text = std::fs::read_to_string(source)
+                .unwrap_or_else(|error| panic!("{}: {error}", source.display()));
+            let file: toml::Value = toml::from_str(&text)
+                .unwrap_or_else(|error| panic!("{}: {error}", source.display()));
+            let field = |name: &str| {
+                file.get("identity")
+                    .and_then(|identity| identity.get(name))
+                    .and_then(toml::Value::as_str)
+                    .unwrap_or_else(|| panic!("{}: no identity.{name}", source.display()))
+                    .to_string()
+            };
+            let (id, version) = (field("strategy_id"), field("version"));
+            assert!(
+                seen.insert(id.clone()),
+                "{id}: two versions in one deployment"
+            );
+            Member::parse(&format!("{id}@{version}")).expect("member")
         })
         .collect()
 }
@@ -198,17 +242,13 @@ fn replay_a_shadow_session() {
     .expect("runtime.sqlite")
     .release_lease()
     .expect("released");
-    let sources = strategies();
+    let sources = deployed_sources();
+    let members = members(&sources);
+    eprintln!("replaying {members:?}");
     packages::register(&state, &sources, &At(from - 50 * NS), "shadow-replay")
         .expect("packages register");
-    packages::activate(
-        &state,
-        &members(&sources),
-        0,
-        &At(from - 40 * NS),
-        "shadow-replay",
-    )
-    .expect("packages activate");
+    packages::activate(&state, &members, 0, &At(from - 40 * NS), "shadow-replay")
+        .expect("packages activate");
 
     let now = time(from);
     let mut execd = HostService::open(

@@ -4315,3 +4315,95 @@ fn setups_fact_equals_kernel_on_basis_lane() {
     );
     assert_unjudged(one(&split.stored(evening), "kr-setups"), 20_251_014);
 }
+
+/// A lane of `n` sessions to [`BASIS_END`] whose prices double from its bar
+/// `n − after` on, in a store keeping 400 daily bars, and the book whose one
+/// row — a 3:1 split ex that day, a factor that does not explain the move —
+/// cuts the view there (the ratio left standing at a ledger action): the
+/// lane after the cut holds `after` bars.
+fn cut_lane(id: &str, row_id: &str, n: usize, after: usize) -> (World, PriceBasisBook) {
+    let days = days_ending(BASIS_END, n);
+    let at = n - after;
+    let series: Vec<Row> = half_wave(n)
+        .into_iter()
+        .enumerate()
+        .map(|(i, [open, high, low, close, volume])| {
+            if i >= at {
+                [open * 2, high * 2, low * 2, close * 2, volume]
+            } else {
+                [open, high, low, close, volume]
+            }
+        })
+        .collect();
+    let rows = rows(id, &days, &series);
+    let book = basis_book(
+        vec![(
+            id,
+            action_row(
+                row_id,
+                CorporateActionKind::Split,
+                (3, 1),
+                days[at],
+                kst("2025-06-02", 18, 0),
+            ),
+        )],
+        &rows,
+    );
+    (World::holding(&rows, 400), book)
+}
+
+/// The view's last cut 285 bars back, inside the lake's 310-bar window, with
+/// 285 bars after it — over the scan's 260-bar lookback: the lake reads the
+/// window across the cut and does not judge it, and neither does the runner
+/// (STR-31 §1 v1.11) — not a 285-bar history.
+#[test]
+fn setups_with_a_view_cut_inside_the_window_are_unjudged() {
+    let (mut world, book) = cut_lane("KRX:000102", "KR-000000102", 330, 285);
+    let evening = kst(BASIS_END, 20, 0);
+    world.until(evening);
+    assert_eq!(
+        world
+            .bars
+            .bars("KRX:000102", Timeframe::D1, 330)
+            .expect("the whole lane is held")
+            .len(),
+        330
+    );
+    let out = world
+        .derivation(0)
+        .on_view_on(
+            &view(MarketId::Kr, "KRX:000102", evening, vec![]),
+            &world.bars,
+            &book,
+        )
+        .expect("derived");
+    assert_unjudged(one(&out, "kr-setups"), 20_251_014);
+}
+
+/// The view's last cut 325 bars back, before the lake's 310-bar window: the
+/// window lies after it and is judged — the kernel's pairs over the last 310
+/// stored bars.
+#[test]
+fn setups_with_a_view_cut_before_the_window_judge_its_last_310_bars() {
+    let (mut world, book) = cut_lane("KRX:000103", "KR-000000103", 340, 325);
+    let evening = kst(BASIS_END, 20, 0);
+    world.until(evening);
+    let held = world
+        .bars
+        .bars("KRX:000103", Timeframe::D1, 340)
+        .expect("the whole lane is held")
+        .to_vec();
+    let expected = kernel_setups(
+        &held[340 - derived::SETUPS_WINDOW..],
+        session_end(&world, date(BASIS_END)),
+    );
+    let out = world
+        .derivation(0)
+        .on_view_on(
+            &view(MarketId::Kr, "KRX:000103", evening, vec![]),
+            &world.bars,
+            &book,
+        )
+        .expect("derived");
+    assert_eq!(setups_datum(one(&out, "kr-setups")), expected);
+}

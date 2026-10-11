@@ -5,7 +5,8 @@
 //! Startup folders and the Run/RunOnce registry values; the legacy holdings count comes from
 //! the legacy `RuntimeStateStore` file itself. Command lines are never read: they can carry
 //! credentials and need debug rights, so a legacy interpreter is identified by the deployment
-//! tree its image lives in and by the PID the legacy runner recorded for itself.
+//! tree its image lives in and by the PID the legacy runner recorded for itself — with the
+//! creation time it recorded, when it did, so a later process holding a reused PID is not it.
 //!
 //! The only write is the authority marker, and only after every gate passed. Order matters:
 //! the marker (and the first SQLite file) is what latches the Python fence
@@ -48,7 +49,7 @@ use crate::safety::{
     HostObservation,
 };
 use crate::service::{HostError, Result};
-use crate::supervisor::{config, health, legacy, lock};
+use crate::supervisor::{config, health, legacy, lock, os};
 
 /// This release's service images. A process running one of them is a Rust authority, never a
 /// legacy candidate, even when the binary lives inside the legacy deployment tree.
@@ -344,16 +345,21 @@ impl Deployment {
                 });
             }
         }
-        if let Some(pid) = legacy_manifest_pid(&self.authority_root)? {
-            let alive = processes.iter().find(|process| process.pid == pid);
-            // A recorded runner whose PID is alive and is not one of OUR images counts, PID
-            // reuse included: a reused PID cannot prove the old runner died.
+        if let Some(recorded) = legacy_manifest(&self.authority_root)? {
+            let alive = processes.iter().find(|process| process.pid == recorded.pid);
+            // A recorded runner whose PID is alive and is not one of OUR images counts. A pid
+            // and a creation time name one process for as long as it lives, so a live pid the
+            // OS created at another instant than the recorded one is a later process holding a
+            // reused number: the recorded runner has exited (`LegacyManifest::may_be`). Without
+            // a recorded time, or when the live process's own cannot be read, PID reuse counts
+            // as before — the pid alone cannot prove the old runner died.
             if let Some(process) = alive
                 && !is_service_image(&process.name)
-                && seen.insert(pid)
+                && recorded.may_be(os::identity(recorded.pid))
+                && seen.insert(recorded.pid)
             {
                 roles.push(AuthorityProcess {
-                    pid,
+                    pid: recorded.pid,
                     role: AuthorityRole::LegacyTrading,
                 });
             }
@@ -1611,7 +1617,42 @@ fn role_of(
     }
 }
 
-fn legacy_manifest_pid(authority_root: &Path) -> Result<Option<u32>> {
+/// The legacy runner's record of itself (`active_runtime.json`): its pid and, from
+/// `active_runtime.v2` on, `process_started_at_utc` — the OS creation time of that process as
+/// `psutil.Process(pid).create_time()` read it (`stockbot/shared/utils/process_probe.py`),
+/// printed by `datetime.isoformat()` with microseconds.
+struct LegacyManifest {
+    pid: u32,
+    /// The recorded creation time, Unix nanoseconds; `None` when the record has none or it does
+    /// not parse as RFC 3339.
+    started_at_ns: Option<i64>,
+}
+
+/// How far the recorded creation time may sit from the one the OS reports for the same process:
+/// the record is a float of seconds printed with microseconds, so the two differ by about a
+/// microsecond. A reused pid belongs to a process created after the recorded one exited.
+const MANIFEST_START_TOLERANCE_NS: u64 = 1_000_000;
+
+impl LegacyManifest {
+    /// Whether the live process at the recorded pid may still be the recorded runner. Only a
+    /// readable creation time that differs from a recorded one rules it out (the supervisor's
+    /// own pid-reuse rule, `supervisor::os` "pid **and** start time"); an exit since the
+    /// snapshot does too. Anything unreadable keeps it counted.
+    fn may_be(&self, identity: std::io::Result<os::Identity>) -> bool {
+        let Some(recorded) = self.started_at_ns else {
+            return true;
+        };
+        match identity {
+            Ok(os::Identity::Alive { start_time_ns }) => {
+                start_time_ns.abs_diff(recorded) <= MANIFEST_START_TOLERANCE_NS
+            }
+            Ok(os::Identity::Gone) => false,
+            Ok(os::Identity::Opaque) | Err(_) => true,
+        }
+    }
+}
+
+fn legacy_manifest(authority_root: &Path) -> Result<Option<LegacyManifest>> {
     let bytes = match fs::read(authority_root.join(LEGACY_MANIFEST)) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -1620,10 +1661,23 @@ fn legacy_manifest_pid(authority_root: &Path) -> Result<Option<u32>> {
     #[derive(Deserialize)]
     struct Manifest {
         pid: i64,
+        // Any JSON value: a record whose time is missing, null or not a string still names its
+        // pid, which then counts as it did before the time was read.
+        #[serde(default)]
+        process_started_at_utc: Option<serde_json::Value>,
     }
     let manifest: Manifest = serde_json::from_slice(&bytes)
         .map_err(|_| HostError::Contract("legacy active_runtime.json is unparsable"))?;
-    Ok(u32::try_from(manifest.pid).ok().filter(|pid| *pid != 0))
+    let Some(pid) = u32::try_from(manifest.pid).ok().filter(|pid| *pid != 0) else {
+        return Ok(None);
+    };
+    let started_at_ns = manifest
+        .process_started_at_utc
+        .as_ref()
+        .and_then(serde_json::Value::as_str)
+        .and_then(|text| chrono::DateTime::parse_from_rfc3339(text).ok())
+        .and_then(|at| at.timestamp_nanos_opt());
+    Ok(Some(LegacyManifest { pid, started_at_ns }))
 }
 
 fn this_process_has_broker_credentials() -> bool {

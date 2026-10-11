@@ -100,6 +100,10 @@ def collector_argv(
         argv += ["--symbols", symbols]
     elif per_symbol:
         argv += ["--universe", universe]
+        if phase == "kr_status":
+            # The runner's KR universe beyond the ordinary shares (REIT · fund · KDR · foreign shares,
+            # readiness follow-up ② 2026-10-11): the symbol_dictionary job's master of every KIS kind.
+            argv += ["--status-dictionary", str(Path(state_dir) / "symbol_dictionary.json")]
     if history_sessions is not None:
         # A one-time backfill of the history sets (the daily slot keeps the collector default).
         argv += ["--history-sessions", str(history_sessions)]

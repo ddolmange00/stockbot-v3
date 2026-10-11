@@ -86,3 +86,28 @@ FINAL_UNTOUCHED = 앞으로의 Shadow. 같은 구간을 다시 OOS 로 부르지
 - 연구용 `stockcore`(.venv)는 `C:/stock/wheels/5826d528` 휠이고 5826d528 은 c580cafd(price-policy.2026-10-11.7)를 포함한다 — 빌드
   SHA 계보로 추론했고 바이너리에서 직접 읽지 않았다. 설치 `C:/stock/bin/stock-analysis.exe`(10-11 08:53, 릴리스 5ac7ef4f)도 같다.
 - 확인 범위: lake 파티션 목록·D1 CURRENT 세대의 종목별 첫/마지막 봉, 코드 읽기. 하네스 실행·빌드는 하지 않았다.
+
+## 7. 하네스 v2 — 사다리 leg 일봉 근사 (설계, 결과 전 2026-10-11)
+
+대상 = STR-31 §4 사다리 쌍 C4·D2·D3(T4). 계획은 러너 함수를 그대로 부르고(`stock_strategy::swing_ladder::plan_setup_ladder`, WP-B),
+leg 의 무장·체결만 일봉으로 근사한다. 러너 규칙 = `composition/manage.rs` 의 leg 처리(`:8420-8515`, 무장 폭 `LEG_ARMING_BAND_BP` = 100bp
+`:634`, 재무장 `rearm_legs` `:8533`).
+
+| 항목 | 러너 | v2 일봉 근사 |
+|---|---|---|
+| 계획 | E · ⌊(E + X)/2⌋ · ⌊X + (E − X)/4⌋(틱 아래, 각각 X 위), 같은 주식 수 q, Σq(pᵢ − H) ≤ 1R, 발견 때 고정 | 같은 함수. B = (E − H) × 1,000주(v1 의 1R 과 같은 돈), 명목·주문 상한 없음 |
+| 첫 트랜치 | T4 = E 지정가 DAY, 위로 안 감, 미체결이면 다음 세션 다시 | v1 `LIMIT_AT_LINE` 그대로(저가 < E 면 min(시가, E)) |
+| leg 무장 | 첫 트랜치 체결 뒤, 가격이 leg 위 100bp 안에 오면 그 값에 LIMIT DAY(위 leg 부터 하나씩) | 그 세션 저가 ≤ p × 1.01 |
+| 갭 관통 | 처음 볼 때 가격 ≤ leg 면 버림 — 체결을 지어내지 않음 | 첫 트랜치 체결 순간 가격(시가 체결이면 시가, 장중 체결이면 E) 또는 다음 세션 시가 ≤ p 면 버림 |
+| 체결 | 지정가 관통 | 저가 < p 이면 p. 한 세션 안에서는 위 leg → 아래 leg 순(내려가는 경로라 순서가 정해진다) |
+| 미체결 DAY | 다음 거래일 같은 값·같은 수량으로 재무장(X 유지 ∧ Horizon 안) | p < 저가 ≤ p × 1.01 = 무장했으나 미체결 → 다음 세션 다시 |
+| Horizon | 진입 때 고정된 시나리오 만기(5번째 거래일) 뒤 계획 leg 버림 | 같은 날짜 |
+| X 확인 이탈 | EXIT_BY_AVG, 미체결 leg 회수 | v1 의 X 확인 그대로 + 남은 leg 버림 |
+| H | 장중 H 터치 = 보호 청산 | 같은 날 저가 ≤ H 면 leg(모두 H 위)가 먼저 체결된 뒤 손절 — 내려가는 경로의 순서 |
+| 불타기 | 손절선 ≥ 평단일 때만, arm 이면 남은 leg 회수 | v1 그대로 + arm 때 leg 버림 |
+| R | 손익 ÷ 계획 1R | 손익 ÷ B |
+
+**S04 1.5.0 의 T2 쌍(스타터)**: 러너는 스타터가 없으면 단일 진입이다(`composition/plan.rs:184-185` — single entry: legs 없음, 1R =
+limit − H). v1 이 바로 그 갈래를 잰다. 스타터 갈래(후보 등급 A ∧ 소스 HIDDEN_GEM·SWING_QUALITY·SEPA·MEGA, `decide_starter`)는 과거의
+등급·소스 이력이 없어 일봉 과거로 다시 만들 수 없다 — Shadow 전방 측정(`SHADOW_FORWARD` 행)의 몫이다. 그래서 v2 가 새로 재는 것은
+C4·D2·D3 이고, S04 T2 쌍의 상태(`LADDER_UNMEASURABLE_V1` 유지 vs 단일 진입 갈래 = MEASURED)는 리드가 정한다.

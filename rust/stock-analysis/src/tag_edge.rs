@@ -51,12 +51,13 @@
 //!
 //! `significant` is a screening flag at FDR [`FDR_LEVEL`], never a proven edge.
 //!
-//! # Gated tag families (lead decisions 2026-10-06 · 2026-10-07 · owner 2026-10-08, rule `tag-edge.2026-10-08.1`)
+//! # Gated tag families (lead decisions 2026-10-06 · 2026-10-07 · owner 2026-10-08 · STR-31 2026-10-11, rule `tag-edge.2026-10-11.1`)
 //!
 //! Four kinds of tag are measured apart from the rest (`stock_strategy::candidate_tags`): the §19
-//! setup tags (families `scan_setup` · `scan_setup_shaped`, 64 of the registry's 130, gate
-//! `SCAN_SETUP_SCANNED`), the selection-quality tags (family `select_quality`, 3, STR-30, gate
-//! `SELECT_QUALITY_JUDGED`), the supply-flow tags (family `supply_flow`, 3, owner decision
+//! setup tags (families `scan_setup` · `scan_setup_shaped`, 67 of the registry's 133, gate
+//! `SCAN_SETUP_SCANNED`; setup rule `.3` added `D3_DOWNTREND_SUPPORT_LADDER` T4, fired and shaped,
+//! and C5's shaped tag when C5 left observe-only, STR-31 §0), the selection-quality tags (family
+//! `select_quality`, 3, STR-30, gate `SELECT_QUALITY_JUDGED`), the supply-flow tags (family `supply_flow`, 3, owner decision
 //! 2026-10-07, gate `SUPPLY_FLOW_JUDGED`) and the fundamentals tags (family `fundamentals`, 3,
 //! owner decision 2026-10-08, gate `FUNDAMENTALS_JUDGED` — present when either tag was decided;
 //! the two go undecided one by one, so each is judged on its own decided candidates). The other
@@ -110,7 +111,7 @@ use crate::table::{Cell, Table, column, opt_bool, opt_f64, opt_i32, opt_str};
 use crate::time::{date_label, market_tz, month_label, session_date};
 
 /// Identity of the measurement rules above.
-pub const TAG_EDGE_RULE: &str = "tag-edge.2026-10-08.1";
+pub const TAG_EDGE_RULE: &str = "tag-edge.2026-10-11.1";
 /// Net upside (%) a forward session must reach to be a hit (`missed_upside_pct`).
 pub const HIT_THRESHOLD_PCT: f64 = 5.0;
 /// Target FDR of both layers (`fdr_level`).
