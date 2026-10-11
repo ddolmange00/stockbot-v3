@@ -515,3 +515,125 @@ fn measure_daily_lane_quality() {
         std::fs::write(&out, serde_json::to_vec_pretty(&result).expect("json")).expect("out");
     }
 }
+
+/// F2 B (lead 2026-10-11): the price-basis view's closes of the US daily lanes of
+/// `MEASURE_INSTRUMENTS`, as the runner reads them (`PriceBasisBook` over the deployed
+/// lake root, the store warmed by the runner's own backfill) — run on two builds to
+/// show what a change of the basis rule moves. Per instrument: `[date, view close,
+/// stored close]` of every bar and the view's factor revision.
+///
+/// ```text
+/// MEASURE_SHADOW_CONFIG=C:/stock/deploy/shadow_config.json MEASURE_TO=2026-10-09 \
+/// MEASURE_INSTRUMENTS=<file> MEASURE_OUT=<json> \
+/// cargo test -p stock-host --test lake_daily_measure measure_view_closes -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "reads a real deployment and lake; see the module doc"]
+fn measure_view_closes() {
+    let config_path = PathBuf::from(env("MEASURE_SHADOW_CONFIG").expect("MEASURE_SHADOW_CONFIG"));
+    let to: NaiveDate = env("MEASURE_TO")
+        .expect("MEASURE_TO")
+        .parse()
+        .expect("MEASURE_TO is an ISO date");
+    let wanted: BTreeSet<String> =
+        std::fs::read_to_string(env("MEASURE_INSTRUMENTS").expect("MEASURE_INSTRUMENTS"))
+            .expect("instrument file")
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_owned)
+            .collect();
+    let document: Value =
+        serde_json::from_slice(&std::fs::read(&config_path).expect("shadow config")).expect("json");
+    let path = document["boot"]["path"].as_str().expect("boot.path");
+    let mut doc: BootDocument =
+        serde_json::from_slice(&std::fs::read(path).expect("boot document")).expect("boot");
+    doc.runtime.session_revision = session_revision();
+    let bytes = serde_json::to_vec(&doc).expect("boot bytes");
+    let boot = BootInputs::load(&bytes, &digest(&bytes)).expect("boot loads");
+    let lake_root = PathBuf::from(document["lake_root"].as_str().expect("lake_root"));
+    let history = document["runner"]["daily_history"]
+        .as_array()
+        .expect("daily_history")
+        .iter()
+        .find(|h| h["market"].as_str() == Some("US"))
+        .expect("the US daily history");
+    let instruments: BTreeSet<String> = wanted.clone();
+    let mut store = BarStore::default()
+        .with_calendar(boot.calendar_handle(MarketId::Us))
+        .expect("calendar")
+        .with_capacity(Timeframe::D1, 501)
+        .expect("D1 capacity")
+        .with_capacity(Timeframe::W1, 104)
+        .expect("W1 capacity");
+    let ingest = match history["ingest"].as_str().expect("ingest") {
+        "GENERATION_COMMIT" => IngestClock::GenerationCommit,
+        "ROW" => IngestClock::Row,
+        other => panic!("ingest clock {other}"),
+    };
+    let backfill = LakeDailyBackfill::new(
+        &boot,
+        DailyHistory {
+            root: lake_root.clone(),
+            market: MarketId::Us,
+            route: history["route"].as_str().expect("route").to_owned(),
+            provider: ProviderId::new(history["provider"].as_str().expect("provider"))
+                .expect("provider"),
+            ingest,
+            instruments: instruments.clone(),
+            from: history["from"]
+                .as_str()
+                .expect("from")
+                .parse()
+                .expect("from date"),
+            to,
+        },
+    )
+    .expect("backfill");
+    let now_ns = chrono::Utc::now()
+        .timestamp_nanos_opt()
+        .expect("now in range");
+    backfill
+        .backfill(&mut store, now_ns)
+        .expect("backfill runs");
+    let mut book = stock_host::composition::derive_basis::PriceBasisBook::from_lake(lake_root);
+    book.refresh(&[MarketId::Us], now_ns)
+        .expect("the price basis reads");
+    let calendar = boot.calendar_handle(MarketId::Us);
+    let mut rows = Vec::new();
+    for id in &instruments {
+        let lane: Vec<stock_data::bar::Bar> = store
+            .completed(id, Timeframe::D1)
+            .map(|bar| *bar.bar)
+            .collect();
+        if lane.is_empty() {
+            continue;
+        }
+        let series = book.series(MarketId::Us, id, &lane, Some(calendar.as_ref()), now_ns);
+        let closes: Vec<Value> = lane
+            .iter()
+            .zip(&series.bars)
+            .map(|(stored, view)| {
+                json!([
+                    stock_analysis::price_basis::bar_date(MarketId::Us, stored.ts_ns()),
+                    view.close().raw(),
+                    stored.close().raw()
+                ])
+            })
+            .collect();
+        rows.push(json!({
+            "instrument": id,
+            "factor_revision": series.factor_revision,
+            "after_last_cut": series.after_last_cut,
+            "closes": closes,
+        }));
+    }
+    println!("MEASURE views {}", rows.len());
+    if let Some(out) = env("MEASURE_OUT") {
+        std::fs::write(
+            &out,
+            serde_json::to_vec(&json!({ "instruments": rows })).expect("json"),
+        )
+        .expect("out");
+    }
+}
