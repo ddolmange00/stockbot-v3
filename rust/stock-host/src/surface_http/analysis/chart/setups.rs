@@ -7,8 +7,12 @@
 //! **Judgement = the lake's.** Each of the last [`SETUP_LOOKBACK`] completed bars `t` is judged
 //! the way `stock-analysis scan-setups` judges a session: on `bars[t + 1 − SCAN_WINDOW ..= t]`
 //! with their session dates, and only when `t + 1 ≥ LOOKBACK` (the lake's minimum history,
-//! [`stock_analysis::scan_setups`]) — the chart never draws a verdict the lake would not
-//! publish. A pair's **reference** is the latest `t` whose verdict holds it, so a live setup
+//! [`stock_analysis::scan_setups`]) — the lake's window and history, so a verdict here is the
+//! verdict the lake states for the same bars. The lake's other gates are not applied: its
+//! liquidity floor (price, turnover) and its continuity check (one segment through the
+//! horizon) decide which lanes it publishes, so the setups screen lists only lanes over the
+//! floor while a chart judges any lane with the history — a setup can be drawn on a chart and be
+//! absent from the screen. A pair's **reference** is the latest `t` whose verdict holds it, so a live setup
 //! states the values the setups screen states for the same day; its lines, boxes and pivots are
 //! that verdict's geometry, judged again with geometry at the reference only.
 //!
@@ -72,7 +76,8 @@ pub const STATE_SESSIONS: usize = 5;
 
 /// The `setups` overlay rule in words (the desk shows it as the source note).
 pub const SETUPS_RULE_TEXT: &str = "셋업(stock_data::screen::setups — 레이크 scan-setups 와 같은 판정) — 최근 완료 일봉 60개 각각을 \
-    판정 봉으로 두고 레이크와 같은 창(그 봉까지 310봉, 앞 이력 260봉 이상)으로 판정. 셋업마다 가장 최근에 성립한 봉의 판정 \
+    판정 봉으로 두고 레이크와 같은 창(그 봉까지 310봉, 앞 이력 260봉 이상)으로 판정 — 레이크의 유동성 하한·연속성 검사는 \
+    적용하지 않아 셋업 검색 표에 없는 종목에도 그려질 수 있음. 셋업마다 가장 최근에 성립한 봉의 판정 \
     (진입선 E · 무효선 X · 하드 손절 H · 판정 기하)을 그리고 그 뒤 5봉으로 상태를 정함: 그 봉이 마지막 봉 = 준비, \
     진입선 체결 = 체결, 대기 중 X 아래 마감·H 닿음 = 무효, 그 밖 = 만료(셋업이 더 이상 성립하지 않음 — 러너도 후보를 닫음). \
     표시 전용 — 매매 신호·점수·주문 입력 아님";
@@ -107,14 +112,15 @@ fn state_of(reference: usize, last: usize, track: Option<&Track>) -> (State, usi
     if reference >= last {
         return (State::Ready, last);
     }
-    match track {
-        Some(t) if t.fill_after.is_some() => {
-            (State::Triggered, reference + t.fill_after.unwrap_or(0))
-        }
-        Some(t) if t.outcome == Outcome::WatchInvalidated => {
-            (State::Invalidated, reference + t.end_after)
-        }
-        _ => (State::Expired, reference + 1),
+    let Some(t) = track else {
+        return (State::Expired, reference + 1);
+    };
+    if let Some(k) = t.fill_after {
+        (State::Triggered, reference + k)
+    } else if t.outcome == Outcome::WatchInvalidated {
+        (State::Invalidated, reference + t.end_after)
+    } else {
+        (State::Expired, reference + 1)
     }
 }
 
