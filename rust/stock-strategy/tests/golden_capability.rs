@@ -726,10 +726,11 @@ fn builtin_bar_capabilities_are_exactly_the_supported_timeframes() {
     assert!(!bars.contains(&"OHLCV.H4"));
 
     // Registering the same id twice would overwrite silently, so the total is
-    // pinned: 8 bars + 4 structure + 1 session + 13 features + 2 calendar
-    // + 5 regime + 1 breadth + 1 sector RS + 3 factor + 1 event + 1 quality
-    // + 1 integrity + 5 ACCUMULATE (benchmark gate + four ahead of producer).
-    assert_eq!(builtin.specs.len(), 46);
+    // pinned: 8 bars + 5 structure (STR-31 adds STRUCTURE.SETUPS) + 1 session
+    // + 13 features + 2 calendar + 5 regime + 1 breadth + 1 sector RS
+    // + 3 factor + 1 event + 1 quality + 1 integrity + 5 ACCUMULATE (benchmark
+    // gate + four ahead of producer).
+    assert_eq!(builtin.specs.len(), 47);
 }
 
 #[test]
@@ -774,16 +775,18 @@ fn no_registered_capability_grants_broker_write() {
 
 // ------------------------------------------------- S-4b registrations
 
-/// The two S-4b ids and the five ACCUMULATE ids carry no timeframe pin, a
-/// REQUIRED ceiling and no registry warmup: their producers publish only once
-/// their own history is met (four of them have none yet and publish nothing),
-/// so a package declares them without `timeframe` or `warmup_bars`.
+/// The two S-4b ids, STR-31's `STRUCTURE.SETUPS` and the five ACCUMULATE ids
+/// carry no timeframe pin, a REQUIRED ceiling and no registry warmup: their
+/// producers publish only once their own history is met (four of them have
+/// none yet and publish nothing), so a package declares them without
+/// `timeframe` or `warmup_bars`.
 #[test]
 fn the_s4b_capabilities_are_timeframe_free_with_a_required_ceiling() {
     let builtin = capability::builtin();
     for id in [
         "SESSION.ACTIVITY",
         "STRUCTURE.BREAKOUT",
+        "STRUCTURE.SETUPS",
         "BENCHMARK.MA50_MA200",
         "HIDDEN_GEM.GRADE",
         "PROMOTION.SWING_TO_ACCUMULATE",
@@ -803,6 +806,7 @@ fn the_s4b_capabilities_are_timeframe_free_with_a_required_ceiling() {
 /// The guard rows S-4b adds are exactly the frozen interface: three
 /// candidate-scoped names that bind like bar fields, and four
 /// `SESSION.ACTIVITY` keys. The legacy names they replace stay unbound.
+/// STR-31 §4 adds the four candidate-scoped setup-entry names.
 #[test]
 fn the_s4b_guard_rows_are_the_frozen_interface() {
     let rows = |wanted: inputs::InputSource| -> Vec<&str> {
@@ -817,9 +821,15 @@ fn the_s4b_guard_rows_are_the_frozen_interface() {
         [
             "level_respect",
             "resistance_break",
+            "setup_arm",
+            "setup_fire",
+            "setup_needs_rvol",
+            "setup_x_broken",
             "trigger_level_break_intraday"
         ]
     );
+    // The setup facts feed discovery and the scenario factory, not a guard.
+    assert!(rows(inputs::InputSource::Capability("STRUCTURE.SETUPS")).is_empty());
     assert_eq!(
         rows(inputs::InputSource::Capability("SESSION.ACTIVITY")),
         [
