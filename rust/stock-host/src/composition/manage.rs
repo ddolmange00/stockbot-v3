@@ -76,7 +76,11 @@
 //!   planned price, `LIMIT` `DAY`, sized by the reducer against what the 1R
 //!   has left and held to the account's free cash ([`AccountGates::cash_available`]);
 //!   a leg that expires unfilled is reaped by its cancel. Only once the
-//!   starter has filled; never at or below the stop.
+//!   starter has filled; never at or below the stop. A leg the stop in force
+//!   rose to (at or over its price) is folded `LADDER_UNDER_STOP` before any
+//!   order and never re-armed: it can buy no positive risk. Any add of a leg
+//!   the lot's books still refuse is held `ADD_REFUSED`, as a ⑥.5 add is —
+//!   never a `LOT_CONTRADICTION` freeze, which would hold the protection too.
 //! * **Main entry** — the candidate's trigger: sized against the 1R left
 //!   after everything committed (every live leg at its worst case), under the
 //!   trigger's own decision prefix; the legs below are withdrawn. Its fill
@@ -809,8 +813,9 @@ pub enum HoldReason {
     /// could go into a VI single-price call unseen — held, not guessed clear.
     #[serde(rename = "VI_UNKNOWN")]
     ViUnknown,
-    /// ⑥.5: the lot's books refused an add the gates passed; the refusal is
-    /// the evidence, the books are unchanged and the lot is not frozen.
+    /// ⑥.5 or a planned leg: the lot's books refused an add the gates passed;
+    /// the refusal is the evidence, the books are unchanged and the lot is
+    /// not frozen.
     #[serde(rename = "ADD_REFUSED")]
     AddRefused,
     /// New risk (a ladder leg, the main entry, a ⑥.5 add) of a lot whose §4-1
@@ -930,6 +935,11 @@ pub enum Cause {
     /// Planned rungs written off before any order (`STRATEGY.md` §5-2: the
     /// price traded through the level, the plan resolved, the scenario ended).
     LadderDiscard,
+    /// A planned ladder leg at or under the stop in force, written off before
+    /// any order: the stop rose to it (RAISE_ONLY) after it was planned, so it
+    /// can buy no positive risk — sent, the reducer would refuse the add and
+    /// the lot would freeze, its protective exit with it (PM 97, 2026-10-11).
+    LadderUnderStop,
     /// A starter lot's main entry at the scenario trigger (`STRATEGY.md` §5-2
     /// leg 1).
     MainEntry,
@@ -973,6 +983,7 @@ impl Cause {
             Cause::Kill => "KILL",
             Cause::LadderLeg => "LADDER_LEG",
             Cause::LadderDiscard => "LADDER_DISCARD",
+            Cause::LadderUnderStop => "LADDER_UNDER_STOP",
             Cause::MainEntry => "MAIN_ENTRY",
             Cause::ThesisInvalidated => "THESIS_INVALIDATED",
             Cause::ExitByAvgStopLoss => "EXIT_BY_AVG_STOP_LOSS",
@@ -998,6 +1009,7 @@ impl Cause {
             "KILL" => Cause::Kill,
             "LADDER_LEG" => Cause::LadderLeg,
             "LADDER_DISCARD" => Cause::LadderDiscard,
+            "LADDER_UNDER_STOP" => Cause::LadderUnderStop,
             "MAIN_ENTRY" => Cause::MainEntry,
             "THESIS_INVALIDATED" => Cause::ThesisInvalidated,
             "EXIT_BY_AVG_STOP_LOSS" => Cause::ExitByAvgStopLoss,
@@ -8166,15 +8178,17 @@ fn emit_add(
             order_id,
         },
     };
-    let pyramid = matches!(event, PositionEvent::PyramidRequested { .. });
     let context = protection_context(Quality::Healthy, lot.market())?;
     let transition = match reduce_position(&lot.state, &event, &context, &HoldPolicy) {
         Ok(transition) => transition,
         Err(PositionError::NoAddQuantity(_)) => return Ok(Added::NoBudget),
-        // An add the gates passed and the lot's books refuse is held, the
-        // refusal its evidence: the books are unchanged (the reducer is pure),
-        // and freezing the lot on it would hold its protection too.
-        Err(error) if pyramid => {
+        // An add the gates passed and the lot's books refuse — a ⑥.5 add or a
+        // planned leg — is held, the refusal its evidence: the books are
+        // unchanged (the reducer is pure), and freezing the lot on it would
+        // hold its protection too (PM 97, 2026-10-11: a leg the stop had risen
+        // to froze its lot; that leg is now folded before it is sent,
+        // `LADDER_UNDER_STOP`, and any other refusal is held here).
+        Err(error) => {
             return Ok(Added::Held(
                 HoldReason::AddRefused,
                 Some(error.to_string()),
@@ -8184,7 +8198,6 @@ fn emit_add(
                 },
             ));
         }
-        Err(error) => return Err(error.into()),
     };
     let Some((qty, limit, rung)) = transition.intents.iter().find_map(|intent| match intent {
         PositionIntent::OrderIntent {
@@ -8382,10 +8395,22 @@ fn discard_rungs(
     decision: &Decision<'_>,
     indexes: &[usize],
 ) -> Result<(), ManageError> {
+    discard_rungs_noted(work, lot, decision, indexes, &[])
+}
+
+/// [`discard_rungs`] whose PM link also states `notes` — the prices the
+/// write-off was judged against (the stop in force, for `LADDER_UNDER_STOP`).
+fn discard_rungs_noted(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    decision: &Decision<'_>,
+    indexes: &[usize],
+    notes: &[(&str, Price)],
+) -> Result<(), ManageError> {
     if indexes.is_empty() {
         return Ok(());
     }
-    let mut numeric = Vec::with_capacity(indexes.len());
+    let mut numeric = Vec::with_capacity(indexes.len() + notes.len());
     for &index in indexes {
         let rung = lot
             .state
@@ -8416,6 +8441,9 @@ fn discard_rungs(
             Quality::Healthy,
             &HoldPolicy,
         )?;
+    }
+    for &(label, price) in notes {
+        numeric.push(observation(label, price)?);
     }
     let (link, _) = pm_link(work, lot, decision, numeric)?;
     work.link(&lot.account, link);
@@ -8526,6 +8554,40 @@ fn ladder_step(
         }
         rearm_legs(work, lot, judge, account, facts, source_seq, calendar)?;
     }
+    let leg = Decision {
+        cause: Cause::LadderLeg,
+        actor: ActionActor::Auto,
+        facts: facts.to_vec(),
+        class: PriorityClass::Position,
+        source_seq,
+        at_ns: judge.now_ns,
+        account,
+        context: judge.context(),
+    };
+    // A leg at or under the stop in force can buy no positive risk: the stop
+    // rose to it (RAISE_ONLY) after it was planned. It is folded
+    // `LADDER_UNDER_STOP`, never sent — the reducer refuses such an add, and
+    // the refusal would freeze the lot, its protective exit included.
+    let under_stop: Vec<usize> = lot
+        .state
+        .ladder()
+        .rungs()
+        .iter()
+        .enumerate()
+        .filter(|(_, rung)| {
+            rung.kind() == RungKind::Ladder
+                && rung.status() == RungStatus::Planned
+                && rung.trigger_price().raw() <= stop.raw()
+        })
+        .map(|(index, _)| index)
+        .collect();
+    discard_rungs_noted(
+        work,
+        lot,
+        &recaused(&leg, Cause::LadderUnderStop),
+        &under_stop,
+        &[("stop", stop)],
+    )?;
     let mut discard = Vec::new();
     let mut arm = None;
     for (index, rung) in lot.state.ladder().rungs().iter().enumerate() {
@@ -8542,16 +8604,6 @@ fn ladder_step(
         }
         break;
     }
-    let leg = Decision {
-        cause: Cause::LadderLeg,
-        actor: ActionActor::Auto,
-        facts: facts.to_vec(),
-        class: PriorityClass::Position,
-        source_seq,
-        at_ns: judge.now_ns,
-        account,
-        context: judge.context(),
-    };
     discard_rungs(work, lot, &recaused(&leg, Cause::LadderDiscard), &discard)?;
     let Some(index) = arm else {
         return Ok(());
@@ -8622,11 +8674,15 @@ fn rearm_legs(
     if ladder.rearm_off.is_some() {
         return Ok(());
     }
+    let stop = lot.state.stop();
     let mut rearm = Vec::new();
     for (index, rung) in lot.state.ladder().rungs().iter().enumerate() {
+        // A leg the stop in force rose to stays reaped: re-armed, it would
+        // only be folded `LADDER_UNDER_STOP` ([`ladder_step`]).
         if rung.kind() != RungKind::Ladder
             || rung.status() != RungStatus::Reaped
             || rung.filled_qty() != 0
+            || stop.is_some_and(|stop| rung.trigger_price().raw() <= stop.raw())
         {
             continue;
         }
@@ -10764,6 +10820,7 @@ mod tests {
             Cause::Kill,
             Cause::LadderLeg,
             Cause::LadderDiscard,
+            Cause::LadderUnderStop,
             Cause::MainEntry,
             Cause::ThesisInvalidated,
             Cause::ExitByAvgStopLoss,

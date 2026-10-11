@@ -2285,3 +2285,111 @@ fn an_unfilled_setup_ladder_entry_sends_its_candidate_back_to_watch() {
     ];
     assert!(moves(&starter.exec(facts)).is_empty());
 }
+
+// ── a leg the stop rose over (PM 97, 2026-10-11) ────────────────────────────
+
+/// PM 97 (2026-10-11): a planned leg the stop in force has risen to
+/// (RAISE_ONLY) is folded `LADDER_UNDER_STOP` the next time the legs are
+/// judged — never sent: the reducer refuses an add at or under the stop, and
+/// that refusal froze the lot (`LOT_CONTRADICTION`), its protective exit
+/// with it. Before the raise the leg waits under a stop below it; TP1 raises
+/// the stop to break-even inside leg2's band (9,850 × 1.01 = 9,948.5); a
+/// print in that band folds both legs, the lot stays free, and a print at
+/// the stop still exits.
+#[test]
+fn a_leg_the_stop_rose_over_is_folded_and_the_lot_still_protects() {
+    // The starter fills at 9,920: R = 220, TP1 at +1R, break-even 9,920.
+    let mut lot = Lot::open();
+    let starter = lot.starter.clone();
+    let at = kst(10, 0, 1);
+    lot.ack(&starter, at);
+    lot.fill(&starter, "f-starter", 111, 9_920, at);
+    let account = lot.gates.accounts.get_mut(ACCOUNT).expect("account");
+    account.ledger_qty.insert(lot.lot_id.clone(), shares(111));
+
+    // Before the raise: both legs wait above the stop.
+    assert_eq!(lot.state().stop(), Some(price(STOP)));
+    let far = lot.mark(9_960, kst(10, 5, 0));
+    assert!(far.outputs.is_empty(), "{:?}", far.outputs);
+    assert_eq!(lot.rung("leg2"), RungStatus::Planned);
+    assert_eq!(lot.rung("leg3"), RungStatus::Planned);
+
+    // The raise: TP1 takes its part and moves the stop to break-even.
+    let account = lot.gates.accounts.get_mut(ACCOUNT).expect("account");
+    account.cash_available = Some(money(NAV));
+    account.capital_base = Some(money(NAV));
+    account.per_instrument_cap_ppm = Some(200_000);
+    account
+        .exposure_by_instrument
+        .insert(INSTRUMENT.to_owned(), money(111 * 9_920));
+    account
+        .instruments
+        .get_mut(INSTRUMENT)
+        .expect("instrument")
+        .book = Some(book(kst(10, 0, 0)));
+    let mut bars = rising_history();
+    let tp1 = bar(
+        &mut lot,
+        &mut bars,
+        kst(10, 30, 0),
+        [10_200, 10_310, 10_190, 10_300],
+        false,
+    );
+    let plan = buy_or_sell(&tp1);
+    assert_eq!(plan.purpose, Purpose::Reduce, "{:?}", tp1.outputs);
+    let sold = plan.intents[0].qty().raw();
+    let intent = plan.intents[0].intent_id().as_str().to_owned();
+    lot.ack(&intent, kst(10, 30, 5));
+    lot.fill(&intent, "f-tp1", sold, 10_300, kst(10, 30, 5));
+    let held = 111 - sold;
+    lot.gates
+        .accounts
+        .get_mut(ACCOUNT)
+        .expect("account")
+        .ledger_qty
+        .insert(lot.lot_id.clone(), shares(held));
+    assert_eq!(lot.state().stop(), Some(price(9_920)), "break-even");
+    assert_eq!(
+        lot.rung("leg2"),
+        RungStatus::Planned,
+        "the raise folds nothing"
+    );
+
+    // Band entry: 9,930 is over the stop and inside leg2's band. Both legs
+    // sit at or under the stop: folded, never sent, the lot not frozen.
+    let near = lot.mark(9_930, kst(10, 40, 0));
+    assert!(
+        !near
+            .outputs
+            .iter()
+            .any(|output| matches!(output, ManageOutput::Plan { .. })),
+        "{:?}",
+        near.outputs
+    );
+    assert_eq!(lot.rung("leg2"), RungStatus::Discarded);
+    assert_eq!(lot.rung("leg3"), RungStatus::Discarded);
+    assert!(
+        !holds(&near)
+            .iter()
+            .any(|(_, reason)| *reason == HoldReason::LotContradiction),
+        "{:?}",
+        near.outputs
+    );
+    let managed = lot.manage.lot(&lot.position_id).expect("the lot");
+    assert!(!managed.memory().contradicted(), "the lot is not frozen");
+    let fold = near
+        .links
+        .iter()
+        .find(|link| link.item.id().contains(":LADDER_UNDER_STOP:"))
+        .expect("the fold's PM link");
+    let said: BTreeMap<String, i128> = numbers(fold);
+    assert_eq!(said["discard_leg2"], 9_850);
+    assert_eq!(said["discard_leg3"], 9_750);
+    assert_eq!(said["stop"], 9_920);
+
+    // The protection is untouched: a print at the stop exits what is held.
+    let exit = lot.mark(9_910, kst(10, 45, 0));
+    let sell = buy_or_sell(&exit);
+    assert_eq!(sell.intents[0].side(), Side::Sell, "{:?}", exit.outputs);
+    assert_eq!(sell.intents[0].qty(), shares(held));
+}
