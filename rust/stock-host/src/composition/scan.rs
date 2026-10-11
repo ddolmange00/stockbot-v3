@@ -326,7 +326,7 @@
 //! `super::discovery`'s.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use chrono::Days;
 use serde::{Deserialize, Serialize};
@@ -717,8 +717,9 @@ pub struct ScanRuntime {
     families: BTreeMap<String, FamilyFact>,
     /// Each waiting candidate's latest decision that waited, as the gate
     /// preview drafts it ([`PreviewSource`]). Memory only — not in the
-    /// snapshot, not in any output: a restart starts it empty.
-    previews: BTreeMap<CandidateId, PreviewSource>,
+    /// snapshot, not in any output: a restart starts it empty. Looked up by
+    /// candidate only, never walked in order (`CandidateId` has no order).
+    previews: HashMap<CandidateId, PreviewSource>,
 }
 
 impl ScanRuntime {
@@ -749,7 +750,7 @@ impl ScanRuntime {
             candidates: CandidateRegistry::new(),
             issued_seq: 0,
             families: BTreeMap::new(),
-            previews: BTreeMap::new(),
+            previews: HashMap::new(),
         })
     }
 
@@ -2636,8 +2637,11 @@ fn setup_slot(
     };
     let buffer_bp = stock_strategy::position_policy_params(&package.ir)
         .ok()
-        .and_then(|params| params.invalidation_model())
-        .map(|v3| v3.invalidation_confirm_buffer_bps())
+        .and_then(|params| {
+            params
+                .invalidation_model()
+                .map(|v3| v3.invalidation_confirm_buffer_bps())
+        })
         .ok_or_else(|| {
             refused(
                 "SETUP_SCENARIO_INCOMPLETE",
@@ -3066,10 +3070,6 @@ pub(crate) struct DraftSource<'a> {
 /// waited — owned, so it outlives the tick's views. The hook takes the ABI
 /// from the active set ([`PreviewSource::draft_source`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[expect(
-    dead_code,
-    reason = "read by the gate preview (STR-31, 5a), which lands after WP-D"
-)]
 pub(crate) struct PreviewSource {
     /// `ir.identity.strategy_id`.
     pub(crate) strategy_id: String,

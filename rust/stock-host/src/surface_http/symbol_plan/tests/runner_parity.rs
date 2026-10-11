@@ -48,7 +48,7 @@ use super::*;
 use crate::composition::disclosure::DisclosureGate;
 use crate::composition::manage::ViState;
 use crate::composition::plan::{
-    DesignationGate, InstrumentFacts, MacroDial, PlanAccount, PlanMarket, PlanPolicy,
+    DesignationGate, InstrumentFacts, MacroDial, PlanAccount, PlanMarket, PlanPolicy, SetupCapital,
     SizingContext, StarterBatch, StarterDraft, StarterInput, plan_starters, starter_draft,
 };
 use crate::execution::KillView;
@@ -270,6 +270,7 @@ fn runner_plan(source: &str, version: &str, data: &Value, nav: i64) -> StarterBa
             at: pit(AT),
             frame_budget: 64,
             started: &BTreeSet::new(),
+            setup: SetupCapital::none(),
         },
         &mut seq,
     )
