@@ -33,16 +33,18 @@ All paths are under `C:\Users\ddolm\orca\stockbot-v3\`; **U** marks anything unv
 | Package @ version | Rule | Pairs | Wait label | Trigger TF | Chase (not T4) |
 |---|---|---|---|---|---|
 | S04_SWING_BREAKOUT@1.5.0 | D1_SETUPS_BREAKOUT_V1 | A1, A2, A3 ×4, A4, A5, A6, A7, A9 on T2; A5, A8 on T3 | BREAKOUT_WAIT | M15 | 300 bp |
-| S04_SWING_RETEST@1.0.0 (new catalog row) | D1_SETUPS_RETEST_V1 | B1, B2 on T4 | RETEST_WAIT | M1 | — |
-| S03S_SWING_PULLBACK_BUY@1.0.0 | D1_SETUPS_PULLBACK_V1 | C2 ×2, C3, C4, D1, D2 on T4; C5 on T5 | SUPPORT_WAIT | M1 | 100 bp |
-| S06_SWING_TREND_FOLLOW@1.0.0 | D1_SETUPS_TREND_V1 | C6 on T4; C1 on T5 | SUPPORT_WAIT | M1 | 100 bp |
-| S09_VALUE_PULLBACK_BUY@1.0.0 | D1_SETUPS_VALUE_V1 | E3 on T3 and T6; E4 on T6; D3 on T4 | REVERSAL_CONFIRM_WAIT | M1 | 100 bp |
-| S10_WYCKOFF_SPRING@1.0.0 | D1_SETUPS_SPRING_V1 | E1, E2 on T3 | REVERSAL_CONFIRM_WAIT | M1 | 150 bp |
-| S07_EVENT_GAP_FILL@1.0.0 | D1_SETUPS_GAP_FILL_V1 | F3 on T6 | REVERSAL_CONFIRM_WAIT | M1 | 150 bp |
+| S04_SWING_RETEST@1.0.0 (new catalog row) | D1_SETUPS_RETEST_V1 | B1, B2 on T4 | RETEST_WAIT | M15 | — |
+| S03S_SWING_PULLBACK_BUY@1.0.0 | D1_SETUPS_PULLBACK_V1 | C2 ×2, C3, C4, D1, D2 on T4; C5 on T5 | SUPPORT_WAIT | M15 | 100 bp |
+| S06_SWING_TREND_FOLLOW@1.0.0 | D1_SETUPS_TREND_V1 | C6 on T4; C1 on T5 | SUPPORT_WAIT | M15 | 100 bp |
+| S09_VALUE_PULLBACK_BUY@1.0.0 | D1_SETUPS_VALUE_V1 | E3 on T3 and T6; E4 on T6; D3 on T4 | REVERSAL_CONFIRM_WAIT | M15 | 100 bp |
+| S10_WYCKOFF_SPRING@1.0.0 | D1_SETUPS_SPRING_V1 | E1, E2 on T3 | REVERSAL_CONFIRM_WAIT | M15 | 150 bp |
+| S07_EVENT_GAP_FILL@1.0.0 | D1_SETUPS_GAP_FILL_V1 | F3 on T6 | REVERSAL_CONFIRM_WAIT | M15 | 150 bp |
 | S08_EVENT_CONTINUATION@1.0.0 | D1_SETUPS_EVENT_V1 | F1 on T1; F2 on T4 | BREAKOUT_WAIT | M1 | 300 bp |
 
 - **Shared by all 8:** scenario factory `SETUP_SCENARIO_FACTORY_V1`; PM `SWING_PM_V4` with S04 1.4.0's values; exit `STRUCTURE_LADDER_V1`; tranche `SWING_INVALIDATION_LADDER_V1`; loss definition `INVALIDATION_HARD_STOP_V1`; coordinates entry `setup_entry_line`, stop `invalidation_hard_stop`, target `NONE`, expiry `queue_ttl_5_trading_days`; no `eligible_families` (Family v0 knows only the two old detectors); `entry_opportunities` = the `Timing::code()` values of the package's pairs; required data `STRUCTURE.SETUPS`, `OHLCV.D1`/`W1`, the trigger TF (S04 1.5.0 also `SESSION.ACTIVITY`, `STRUCTURE.ZONES`).
 - **S04 1.4.0 → 1.5.0:** discovery rule and scopes; factory (X = the setup's own X instead of `resolve_base_low`); no F02 Family gate; new guards (§4); chase cap from the rule; starters only for T2 pairs.
+
+**v1.2 (lead-signed 2026-10-11, c2's WP-F finding):** `anticipatory_observation_tf` must equal `entry.trigger_tf` (`policy_params.rs:93`, `check_observation_tf` `:1411`), and S04 1.4.0's ① pre-emptive exit is M15 × 3 bars. So the trigger TF is **M15 for every package without T1** (S04 1.5.0, RETEST, S03S, S06, S09, S10, S07 — ① stays exactly 1.4.0's M15 × 3, and no whole-universe M1 lane is needed, which was unverified); **S08 (F1 on T1) keeps M1** with ① = M1 × 45 bars (the same 45-minute scale as M15 × 3, derived not tuned). On M15, T4 fires on an M15 close ≤ E × 1.01 and T5 on an M15 high ≥ E; the resting DAY limit at E is unchanged. WP-B: the compile check is "T1 ⇒ M1", and `golden_setup_packages` also compares each package's `pm` fingerprint axis (`fingerprint.rs:174`, "4.0.0+SWING_PM_V4@1.0.0#<sha256>") with `setup_priority.v1.json` (a mismatch drops every row to `priority_row_missing`). WP-D: e2e fixtures use M15 except the T1 test.
 
 ### 2-1. B↔C interface (v1.1, lead-signed 2026-10-11 on 33's proposal)
 
