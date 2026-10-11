@@ -6,6 +6,7 @@
 import type { SetupFacet, SetupScreenData, SetupScreenRow } from '../../data/setups';
 import { setupKey } from '../../data/setups';
 import { say, type Domain } from '../../glossary';
+import type { OverlayContent } from '../../shell/overlay.svelte';
 
 /** 거름 칸 — 서버 facets 의 칸 이름과 용어집. */
 export const FILTERS = [
@@ -87,7 +88,12 @@ export function rowView(r: SetupScreenRow): SetupRowView {
   };
 }
 
-/** 행 → 종목분석 차트(셋업 겹침이 켜진 차트 탭). 코드가 없으면 갈 곳이 없다. */
+/** 행 → 종목분석 차트 탭(그 셋업 강조는 `setupFocus` 가 넘긴다 — 앱 안 이동은 주소의 쿼리를 싣지 않는다). 코드가 없으면 갈 곳이 없다. */
 export function analysisHref(market: string, r: SetupScreenRow): string | null {
   return r.symbol ? `/analysis/${market}/${encodeURIComponent(r.symbol)}/chart` : null;
+}
+
+/** 러너 후보 → 그 후보의 서랍(P-02 — 후보 탭 러너 발굴과 같은 카드, 후보 id 로 열려 스캔 목록·시장과 무관). 러너 후보가 없으면 null. */
+export function runnerTarget(r: SetupScreenRow): Extract<OverlayContent, { type: 'runtimeCandidate' }> | null {
+  return r.runner ? { type: 'runtimeCandidate', id: r.runner.candidate_id } : null;
 }

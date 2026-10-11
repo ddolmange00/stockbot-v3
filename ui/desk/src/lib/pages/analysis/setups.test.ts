@@ -7,7 +7,7 @@ import type { Bar, ChartOverlays } from '../../data/instrument';
 import { parseSetupOverlay } from '../../data/setups';
 import { SETUP_OVERLAY_KR } from '../../fixtures/setups';
 import { INDICATORS, legendRows } from './chartLegend';
-import { faded, itemKey, runnerNote, setupDraws, setupLegend, setupName } from './setups';
+import { dimmed, faded, focusIn, focused, itemKey, runnerNote, setupDraws, setupLegend, setupName } from './setups';
 
 const bar = (date: string): Bar => ({ date, open: '270000', high: '271000', low: '269000', close: '270000', volume: 0, turnover: null, quality: 'HEALTHY' });
 const bars = ['2026-08-27', '2026-08-28', '2026-08-31', '2026-09-01', '2026-09-02'].map(bar);
@@ -59,6 +59,32 @@ describe('범례 · 이름', () => {
     const a2 = ov().items![0];
     expect(runnerNote({ ...a2, runner: { ...a2.runner!, chart_matches_runner: false } })).toContain('차트 값이 러너 시나리오와 다름');
     expect(runnerNote({ ...a2, runner: null })).toBeNull();
+  });
+});
+
+describe('셋업 검색에서 고른 셋업 강조', () => {
+  it('고른 셋업만 또렷하게 — 나머지는 흐리게, 지나간 셋업은 고르지 않아도 흐리게', () => {
+    const [a2, c4, a7] = ov().items!;
+    expect([a2, c4, a7].map((i) => dimmed(i, null))).toEqual([false, true, true]);
+    expect(dimmed(a2, 'A2_BOX_BREAKOUT_T2')).toBe(false);
+    expect(dimmed(a2, 'A7_DONCHIAN_55_T2')).toBe(true);
+    // 긴 타이밍 표기(T2_LINE_CROSS)도 같은 키
+    expect(focused(a7, 'A7_DONCHIAN_55_T2')).toBe(true);
+    expect(focused(a7, null)).toBe(false);
+  });
+
+  it('고른 셋업이 이 겹침에 없으면 강조하지 않는다', () => {
+    expect(focusIn(ov(), 'A2_BOX_BREAKOUT_T2')).toBe(true);
+    expect(focusIn(ov(), 'C2_EMA21_PULLBACK_T4')).toBe(false);
+    expect(focusIn(ov(), null)).toBe(false);
+    expect(focusIn(null, 'A2_BOX_BREAKOUT_T2')).toBe(false);
+  });
+
+  it('범례 — 고른 셋업 줄만 굵게', () => {
+    const overlays = { setups: ov() } as unknown as ChartOverlays;
+    const strong = (focus: string | null) => legendRows(overlays, { setups: true }, null, '일', focus).find((r) => r.key === 'setups')!.values.map((v) => v.strong ?? false);
+    expect(strong('A2_BOX_BREAKOUT_T2')).toEqual([true, false, false]);
+    expect(strong(null)).toEqual([false, false, false]);
   });
 });
 

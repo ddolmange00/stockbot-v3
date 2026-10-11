@@ -47,6 +47,21 @@ export function faded(item: SetupItem): boolean {
   return item.state === 'INVALIDATED' || item.state === 'EXPIRED';
 }
 
+/** 셋업 검색에서 고른 셋업인가(`focus` = `setupKey`, 없으면 null). */
+export function focused(item: Pick<SetupItem, 'setup' | 'timing'>, focus: string | null): boolean {
+  return focus !== null && itemKey(item) === focus;
+}
+
+/** 흐리게 그릴지 — 지나간 셋업이거나, 셋업 검색에서 고른 셋업이 있을 때 그 밖의 셋업. */
+export function dimmed(item: SetupItem, focus: string | null): boolean {
+  return faded(item) || (focus !== null && !focused(item, focus));
+}
+
+/** 고른 셋업이 이 차트 겹침에 있는가 — 없으면 강조하지 않는다(다른 셋업을 흐리게만 만들지 않게). */
+export function focusIn(ov: SetupOverlay | null | undefined, focus: string | null): boolean {
+  return focus !== null && !!ov?.items?.some((item) => focused(item, focus));
+}
+
 function barIndex(bars: readonly Bar[]): Map<string, number> {
   return new Map(bars.map((b, i) => [b.time ? `${b.date} ${b.time}` : b.date, i]));
 }

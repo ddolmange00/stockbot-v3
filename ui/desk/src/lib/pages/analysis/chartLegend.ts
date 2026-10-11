@@ -6,7 +6,7 @@
 import type { ChartOverlays } from '../../data/instrument';
 import type { OverlayShow } from './CandleChart.svelte';
 import { patternLegend } from './patterns';
-import { setupLegend } from './setups';
+import { focused, setupLegend } from './setups';
 import { numberText, priceText } from './view';
 
 export type OverlayKey = keyof OverlayShow;
@@ -15,6 +15,8 @@ export interface LegendValue {
   text: string;
   /** 선 색(CSS 값) — 이동평균 창별 색처럼 값마다 다른 것만. */
   color?: string;
+  /** 셋업 검색에서 고른 셋업의 줄(굵게). */
+  strong?: boolean;
 }
 
 export interface LegendRow {
@@ -69,18 +71,18 @@ const at = (xs: readonly (number | null)[] | undefined, i: number | null): numbe
 const num = (v: number | null): string => (v === null ? '—' : numberText(v));
 
 /** 켜진 겹쳐 보기의 범례 줄 — 순서는 지표 창 순서, 값이 없는 겹침은 줄을 만들지 않는다(사유는 지표 창에). */
-export function legendRows(ov: ChartOverlays | null, show: OverlayShow, index: number | null, unit = '봉'): LegendRow[] {
+export function legendRows(ov: ChartOverlays | null, show: OverlayShow, index: number | null, unit = '봉', setupFocus: string | null = null): LegendRow[] {
   if (!ov) return [];
   const rows: LegendRow[] = [];
   for (const def of INDICATORS) {
     if (!show[def.key] || PANE_KEYS.includes(def.key)) continue;
-    const row = rowFor(def, ov, index, unit);
+    const row = rowFor(def, ov, index, unit, setupFocus);
     if (row) rows.push(row);
   }
   return rows;
 }
 
-function rowFor(def: IndicatorDef, ov: ChartOverlays, i: number | null, unit: string): LegendRow | null {
+function rowFor(def: IndicatorDef, ov: ChartOverlays, i: number | null, unit: string, setupFocus: string | null): LegendRow | null {
   const base = { key: def.key, name: def.label };
   switch (def.key) {
     case 'ma':
@@ -131,7 +133,7 @@ function rowFor(def: IndicatorDef, ov: ChartOverlays, i: number | null, unit: st
     }
     case 'setups': {
       const items = ov.setups?.items;
-      return items?.length ? { ...base, args: '', values: items.map((s) => ({ text: setupLegend(s) })) } : null;
+      return items?.length ? { ...base, args: '', values: items.map((s) => (focused(s, setupFocus) ? { text: setupLegend(s), strong: true } : { text: setupLegend(s) })) } : null;
     }
     case 'structure': {
       const s = ov.structure;

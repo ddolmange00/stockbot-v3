@@ -30,6 +30,8 @@
   import { INDICATORS, legendRows, type IndicatorItem, type OverlayKey } from './chartLegend';
   import IndicatorDialog from './IndicatorDialog.svelte';
   import { overlayPrefs, toggleOverlay } from './overlayPrefs.svelte';
+  import { setupFocus } from './setupFocus.svelte';
+  import { focusIn } from './setups';
   import SourceNote from './SourceNote.svelte';
   import type { BreakMark, StructureZone } from '../../data/instrument';
   import { kstShort, priceText } from './view';
@@ -142,6 +144,9 @@
   const live = $derived(data && desk.live && desk.live.market === data.market && desk.live.symbol === data.symbol ? desk.live : null);
   const view = $derived(data ? withLive(data, live, live ? desk.liveBars : [], chartPrefs.ext) : null);
   const hasExtended = $derived(!!view?.sessions?.some((s) => s !== null && s !== 'REGULAR'));
+  /** 셋업 검색 행에서 넘어온 강조(이 종목일 때만) — 그 셋업이 이 차트 겹침에 있을 때만 차트·범례에 건다. */
+  const focus = $derived(data ? setupFocus.of(data.market, data.symbol) : null);
+  const focusKey = $derived(focus && focusIn(data?.overlays?.setups, focus.key) ? focus.key : null);
   const tvMode = $derived(data?.market === 'US' && chartPrefs.view === 'tv');
   const quote = $derived(live?.quote ?? null);
   const watchState = $derived(live?.watch ?? null);
@@ -416,6 +421,7 @@
         basisNames={data.volume_bases}
         cuts={data.cuts}
         breakMarks={data.break_marks}
+        setupFocus={focusKey}
         onbreak={openEvidence}
         {resetKey}
         {levels}
@@ -431,11 +437,11 @@
         onolder={data.has_older === true ? loadOlder : undefined}
       >
         {#snippet legend(index)}
-          {#each legendRows(ov, enabled, index, MA_UNIT[data.tf] ?? '봉') as row (row.key)}
+          {#each legendRows(ov, enabled, index, MA_UNIT[data.tf] ?? '봉', focusKey) as row (row.key)}
             <div class="lr" class:off={hidden.has(row.key)}>
               <span class="ln">{row.name}</span>
               {#if row.args}<span class="la">{row.args}</span>{/if}
-              {#each row.values as v, i (i)}<span class="lv" style:color={v.color ?? null}>{v.text}</span>{/each}
+              {#each row.values as v, i (i)}<span class="lv" class:strong={v.strong} style:color={v.color ?? null}>{v.text}</span>{/each}
               <span class="acts">
                 <button type="button" aria-label="{row.name} {hidden.has(row.key) ? '보이기' : '숨기기'}" onclick={() => toggleHidden(row.key)}>
                   {#if hidden.has(row.key)}
@@ -467,6 +473,12 @@
         {#if runnerZone && runnerZone.status !== 'READY'}<span class="lg"><StateMark tone="muted" label="러너 지지 존" reason={runnerZone.blank_reason ?? '사유 미상'} text="러너 지지 존 없음" /></span>{/if}
         {#if pendingBreaks}<span class="lg">● 검증 대기 {pendingBreaks}곳(원장이 설명하지 못하는 큰 하루 변동 — 자르지 않고 이어 그림)</span>{/if}
         {#if checkedBreaks}<span class="lg">● 검증됨 {checkedBreaks}곳(표식을 누르면 근거)</span>{/if}
+        {#if focus && data.tf === 'D1'}
+          <span class="lg">
+            셋업 검색에서 고른 셋업 — {focus.name}{focusKey ? (show.setups ? ' · 나머지 셋업은 흐리게' : ' · 셋업 겹침이 숨겨져 있음') : ' · 이 차트의 셋업 겹침에 없음'}
+            <button type="button" class="unfocus" onclick={() => setupFocus.clear()}>강조 해제</button>
+          </span>
+        {/if}
         {#if hasExtended}<span class="lg"><i class="ext"></i>장외 세션(프리·애프터·주간거래 — 러너 판단 제외)</span>{/if}
         {#if view?.formingLast}<span class="lg"><i class="forming"></i>형성 중인 봉</span>{/if}
         <SourceNote lines={sourceLines} />
@@ -685,6 +697,26 @@
 
   .lv {
     font-variant-numeric: tabular-nums;
+  }
+
+  .lv.strong {
+    color: var(--ink);
+    font-weight: 600;
+  }
+
+  .unfocus {
+    padding: 0;
+    font: inherit;
+    color: var(--ink2);
+    background: none;
+    border: 0;
+    cursor: pointer;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  .unfocus:hover {
+    color: var(--ink);
   }
 
   .acts {

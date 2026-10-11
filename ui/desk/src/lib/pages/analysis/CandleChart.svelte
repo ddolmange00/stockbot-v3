@@ -104,7 +104,7 @@
   import { BREAK_LABEL, PERIOD_LABEL, breakLines, breakPlaces, clampWindow, cutMarks, decimals, periodSpan, periodsFor, type Period } from './chart';
   import { PatternLines, SegmentLines, SessionBands, VolumeProfile, ZoneBoxes, extendedRuns } from './chartPrimitives';
   import { patternDraws, patternMarks } from './patterns';
-  import { faded, setupDraws } from './setups';
+  import { dimmed, focused, setupDraws } from './setups';
   import { structureAt, structureBoxes, structureLines, structureMarks, zoneEvidenceLines, type StructureBox } from './structure';
   import { priceText } from './view';
   import { zoneAt, zoneDraws, zoneLines, type ZoneDraw } from './zones';
@@ -128,6 +128,7 @@
     basisNames = null,
     cuts = null,
     breakMarks = null,
+    setupFocus = null,
     resetKey = null,
     legend,
     legendOpen = $bindable(true),
@@ -164,6 +165,8 @@
     cuts?: readonly ChartCut[] | null;
     /** 큰 하루 변동 표지(`ChartData.break_marks`) — `검증 대기`·검증된 판정을 봉 위 표식으로만 그린다(판정은 서버 것). */
     breakMarks?: readonly BreakMark[] | null;
+    /** 셋업 검색에서 고른 셋업(`setupKey`) — 그 셋업만 또렷하게, 나머지 셋업은 흐리게(부모가 이 겹침에 있을 때만 준다). */
+    setupFocus?: string | null;
     /** 이 값이 바뀌면(다른 종목·시간틀) 처음 보기로 — 같으면 확대 범위를 지킨다. 없으면 봉이 바뀔 때마다 처음 보기로. */
     resetKey?: string | null;
     /** 차트 왼쪽 위 범례(트레이딩뷰식) — 인자 = 십자선이 가리킨 봉(없으면 마지막 봉). 주면 위 판독 줄 대신 차트 안에 그린다. */
@@ -558,10 +561,11 @@
       interactive,
     );
     // 셋업(STR-31) — 서버 상자·선을 그 자리에. 무효·만료는 흐리게, 러너가 이 셋업으로 연 후보면 진입선을 강조색으로.
+    // 셋업 검색에서 고른 셋업이 있으면 그 셋업만 또렷하게(진입선 굵게), 나머지는 흐리게.
     const sd = show.setups && overlays ? setupDraws(overlays.setups, bars) : { boxes: [], lines: [], pivots: [] };
     setupBoxLayer.set(
       sd.boxes.map((b) => {
-        const dim = faded(b.item);
+        const dim = dimmed(b.item, setupFocus);
         return {
           from: b.from,
           to: b.to,
@@ -580,7 +584,7 @@
     );
     setupLineLayer.set(
       sd.lines.map((l) => {
-        const dim = faded(l.item);
+        const dim = dimmed(l.item, setupFocus);
         const runner = l.role === 'ENTRY' && l.item.runner !== null;
         const base = l.role === 'HARD_STOP' ? c.warn : runner ? c.accent : l.role === 'ENTRY' ? c.ink : l.role === 'MA' ? c.ink3 : c.ink2;
         return {
@@ -589,7 +593,7 @@
           extend: l.extend && !dim,
           color: alpha(base, dim ? 0.35 : l.role === 'ENTRY' ? 0.9 : 0.7),
           dashed: l.role === 'INVALIDATION' || l.role === 'HARD_STOP' || l.role === 'MA',
-          width: l.role === 'ENTRY' ? 1.5 : 1,
+          width: l.role === 'ENTRY' ? (focused(l.item, setupFocus) ? 2 : 1.5) : 1,
           label: dim ? null : l.label,
           ink: alpha(base, 0.85),
         };
@@ -703,7 +707,7 @@
     // 셋업 피벗(서버 이름표) — 봉 아래 작은 원.
     if (show.setups && overlays?.setups) {
       for (const pv of setupDraws(overlays.setups, bars).pivots) {
-        out.push({ time: t[pv.index], position: 'belowBar', shape: 'circle', color: alpha(c.ink2, faded(pv.item) ? 0.4 : 0.8), size: 0.4, text: pv.label });
+        out.push({ time: t[pv.index], position: 'belowBar', shape: 'circle', color: alpha(c.ink2, dimmed(pv.item, setupFocus) ? 0.4 : 0.8), size: 0.4, text: pv.label });
       }
     }
     // 가격 기준 단절(서버 `cuts`) — 그 뒤 첫 봉 위 경고색 사각 + "단절". 이 앞뒤 가격은 한 기준으로 이어지지 않는다.
@@ -899,7 +903,7 @@
   });
 
   $effect(() => {
-    void [overlays, levels, planZones, marks, cuts, breakMarks, show.ma, show.ema, show.bollinger, show.profile, show.swings, show.zones, show.range, show.structure, show.orderBlocks, show.fvg, show.patterns, show.setups, show.rsi, show.macd];
+    void [overlays, levels, planZones, marks, cuts, breakMarks, show.ma, show.ema, show.bollinger, show.profile, show.swings, show.zones, show.range, show.structure, show.orderBlocks, show.fvg, show.patterns, show.setups, setupFocus, show.rsi, show.macd];
     applyOverlays();
     applyMarkers();
   });

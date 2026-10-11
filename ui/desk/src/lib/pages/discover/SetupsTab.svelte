@@ -4,20 +4,24 @@
    * 질문: 지금 어떤 종목이 어떤 셋업으로 진입선 가까이 와 있고, 러너는 그중 무엇을 쥐고 있나?
    * - 맨 위 한 줄 = 서버 facets 건수(원형별 · 버킷별 · 러너 보유) 그대로 — 화면이 세지 않는다.
    * - 거름 넷(셋업 · 타이밍 · 원형 · 버킷)은 서버가 건다. 표 순서 = 서버(자본 순위 → 근접 점수), 화면은 다시 매기지 않는다.
-   * - 행 → 종목분석 차트(셋업 겹침), 러너 후보 → 후보 탭 카드. 박스 없는 무채색 표, 코드는 용어집 문장(말줄임 없음).
+   * - 행 → 종목분석 차트(셋업 겹침 켬, 그 셋업 강조 — `setupFocus`), 러너 후보 → 그 후보 서랍(P-02, 후보 탭 러너 발굴과 같은 카드).
+   *   박스 없는 무채색 표, 코드는 용어집 문장(말줄임 없음).
    */
   import type { DetailRequest } from '../../data/candidateDetail';
   import type { DiscoverMarket } from '../../data/discover';
   import { kstStamp } from '../../format';
   import { now } from '../../now.svelte';
   import { router } from '../../router.svelte';
+  import { overlays } from '../../shell/overlay.svelte';
   import { tip } from '../../shell/tooltip.svelte';
   import Segmented from '../../widgets/Segmented.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import ErrorState from '../../widgets/state/ErrorState.svelte';
+  import { setupFocus } from '../analysis/setupFocus.svelte';
   import Section from '../auto/Section.svelte';
   import { DetailQuery } from './detail.svelte';
-  import { FILTERS, NO_FILTERS, activeFilters, analysisHref, filterOptions, rowView, summaryLine, type FilterKey, type Filters } from './setupScreen';
+  import { FILTERS, NO_FILTERS, activeFilters, analysisHref, filterOptions, rowView, runnerTarget, summaryLine, type FilterKey, type Filters } from './setupScreen';
+  import type { SetupScreenRow } from '../../data/setups';
 
   type SetupsRequest = Extract<DetailRequest, { kind: 'setups' }>;
 
@@ -47,7 +51,16 @@
     filters = { ...filters, [key]: value || null };
   }
 
-  const candidateHref = (symbol: string | null) => (symbol ? router.href(`/discover/candidates?m=${market.toLowerCase()}&sel=${encodeURIComponent(symbol)}`) : null);
+  /** 행 이름을 그냥 눌렀을 때(새 탭·새 창이 아니면) — 차트가 그 셋업을 강조하도록 넘긴다. 이동은 앱 안 링크가 한다. */
+  function focusRow(event: MouseEvent, r: SetupScreenRow) {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || !r.symbol) return;
+    setupFocus.set(market, r.symbol, r);
+  }
+
+  function openRunner(event: MouseEvent, r: SetupScreenRow) {
+    const target = runnerTarget(r);
+    if (target) overlays.open('drawer', target, { returnFocus: event.currentTarget as HTMLElement });
+  }
 </script>
 
 <Section id="setups" title="셋업" {meta}>
@@ -107,7 +120,7 @@
               {@const href = analysisHref(market, r)}
               <tr>
                 <td>
-                  {#if href}<a href={router.href(href)} class="nm">{v.name}</a>{:else}<span class="nm">{v.name}</span>{/if}
+                  {#if href}<a href={router.href(href)} class="nm" onclick={(e) => focusRow(e, r)}>{v.name}</a>{:else}<span class="nm">{v.name}</span>{/if}
                   {#if v.code}<span class="code mono">{v.code}</span>{/if}
                 </td>
                 <td><span class="setup">{v.setup}</span><span class="sub">{v.timing}</span></td>
@@ -118,8 +131,7 @@
                 <td class="num tnum" use:tip={r.capital_rank === null ? rankGap : null}>{v.rank}</td>
                 <td>
                   {#if v.runner}
-                    {@const ch = candidateHref(r.symbol)}
-                    {#if ch}<a href={ch}>{v.runner}</a>{:else}{v.runner}{/if}
+                    <button type="button" class="link" onclick={(e) => openRunner(e, r)}>{v.runner}</button>
                   {:else}
                     <span class="dim">—</span>
                   {/if}
@@ -228,5 +240,22 @@
 
   .dim {
     color: var(--ink3);
+  }
+
+  .link {
+    padding: 0;
+    font: inherit;
+    color: var(--ink2);
+    background: none;
+    border: 0;
+    cursor: pointer;
+    text-align: left;
+    overflow-wrap: anywhere;
+  }
+
+  .link:hover {
+    color: var(--ink);
+    text-decoration: underline;
+    text-underline-offset: 3px;
   }
 </style>

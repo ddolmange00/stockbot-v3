@@ -8,7 +8,7 @@ import { SETUP_BUCKETS, SETUP_STATES, parseSetupScreen } from '../../data/setups
 import { fixtureSetups } from '../../fixtures';
 import { term } from '../../glossary';
 import { PAGES } from '../../nav';
-import { NO_FILTERS, activeFilters, analysisHref, filterOptions, rowView, summaryLine } from './setupScreen';
+import { NO_FILTERS, activeFilters, analysisHref, filterOptions, rowView, runnerTarget, summaryLine } from './setupScreen';
 
 const kr = () => parseSetupScreen(fixtureSetups('a', { kind: 'setups', market: 'KR', ...NO_FILTERS })).data;
 
@@ -56,9 +56,15 @@ describe('행', () => {
     expect(rows[2]).toMatchObject({ setup: '하락추세 지지선 분할 매수', rank: '—', runner: null });
   });
 
-  it('행 → 종목분석 차트 탭', () => {
+  it('행 → 종목분석 차트 탭(쿼리 없이 — 강조는 setupFocus 가 넘긴다)', () => {
     expect(analysisHref('KR', kr().rows[0])).toBe('/analysis/KR/005930/chart');
     expect(analysisHref('KR', { ...kr().rows[0], symbol: null })).toBeNull();
+  });
+
+  it('러너 후보 → 그 후보 서랍(후보 id — 스캔 목록·시장과 무관), 러너 후보가 없으면 null', () => {
+    const [held, none] = kr().rows;
+    expect(runnerTarget(held)).toEqual({ type: 'runtimeCandidate', id: 'cand:S04_SWING_BREAKOUT:005930:1791000000000000000' });
+    expect(runnerTarget(none)).toBeNull();
   });
 });
 
