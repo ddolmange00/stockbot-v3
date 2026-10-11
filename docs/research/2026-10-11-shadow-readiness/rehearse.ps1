@@ -8,15 +8,19 @@
   connection); never opens C:\stock\state databases; never runs anything from C:\stock\bin.
   The live deploy script counts stack processes by IMAGE NAME: never run a phase that starts processes while the
   PM's install / Shadow run is in progress.
-  Phases: prep | init [-Edit s04|acc|none] | backup | firstboot | packages | retire | runner | legacy (stack stopped;
+  Phases: prep | init [-Edit set|s04|acc|none] | backup | firstboot | packages | retire | runner | legacy (stack stopped;
           three inventory experiments over a scratch legacy root) | stop | restart | restore | status | cleanup
+  2026-10-11 (lead 97): the STR-31 package set. 'init -Edit set' edits the scratch operator file and 'packages' runs the
+  registry sequence through scripts\ops\deploy\package-set.ps1 - the functions deploy-20261006.ps1 step o runs - so the
+  rehearsal tests step o's own code: -PackageSet (absent: the STR-31 set) ACTIVE and -Retire RETIRED in one activate.
+  -PackageStrategy / -PackageVersion name a set of one (the path before); 'retire' is that path's separate retirement.
   PowerShell 7. ASCII only.
 #>
 param(
     [Parameter(Mandatory = $true)]
     [ValidateSet('prep', 'init', 'shim', 'backup', 'firstboot', 'packages', 'retire', 'runner', 'legacy', 'stop', 'restart', 'restore', 'status', 'cleanup')]
     [string]$Phase,
-    [ValidateSet('none', 's04', 'acc')][string]$Edit = 'none',
+    [ValidateSet('none', 'set', 's04', 'acc')][string]$Edit = 'none',
     [string]$Root = 'C:\t\33-shadow',
     [string]$Backup = 'C:\stock\backup\pre-deploy-20261011b',
     [string]$LiveBin = 'C:\stock\bin',
@@ -26,9 +30,16 @@ param(
     [string]$Namespace = 'stockbot-33-rehearsal',
     [string]$RuntimeSid = 'S-1-5-21-1367474777-677569335-3138092759-1001',
     [string]$Account = 'KR-SHADOW-1',
+    # deploy-20261006.ps1's -PackageSet default; -PackageStrategy / -PackageVersion = a set of one, not both.
+    [string[]]$PackageSet = @('S04_SWING_BREAKOUT@1.5.0', 'S04_SWING_RETEST@1.0.0', 'S03S_SWING_PULLBACK_BUY@1.0.0',
+                              'S06_SWING_TREND_FOLLOW@1.0.0', 'S07_EVENT_GAP_FILL@1.0.0', 'S08_EVENT_CONTINUATION@1.0.0',
+                              'S09_VALUE_PULLBACK_BUY@1.0.0', 'S10_WYCKOFF_SPRING@1.0.0'),
     [string]$PackageStrategy = 'S04_SWING_BREAKOUT',
     [string]$PackageVersion = '1.4.0',
     [string[]]$Retire = @('ACC_HIDDEN_GEM'),
+    # The release the derived-capability vocabulary is read at (init -Edit set): the installed release's commit.
+    [string]$Commit = 'HEAD',
+    [switch]$NoCapabilityReconcile,
     [int]$RunMinutes = 10,
     [int]$LegacySeconds = 90,
     [int]$StartTimeoutMs = 900000,
@@ -67,6 +78,14 @@ function Log([string]$m) {
     if (Test-Path -LiteralPath $Logs) { Add-Content -LiteralPath $LogFile -Value $t -Encoding utf8 }
 }
 function Fail([string]$m) { Log "FAILED: $m"; throw $m }
+# deploy-20261006.ps1 step o's package-set functions (they call Log, Fail, Assert and Invoke-Change).
+function Assert([bool]$c, [string]$m) { if (-not $c) { Fail $m } }
+function Invoke-Change([string]$What, [scriptblock]$Action) { Log $What; & $Action }
+. (Join-Path $Repo 'scripts\ops\deploy\package-set.ps1')
+$PackageSingle = $PSBoundParameters.ContainsKey('PackageStrategy') -or $PSBoundParameters.ContainsKey('PackageVersion')
+if ($PackageSingle -and $PSBoundParameters.ContainsKey('PackageSet')) { throw '-PackageSet, or -PackageStrategy / -PackageVersion - not both' }
+$PackageNames = @(if ($PackageSingle) { '{0}@{1}' -f $PackageStrategy, $PackageVersion } else {
+                      $PackageSet | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ } })
 function Sha([string]$p) { (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant() }
 function FreeMb { [int]((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1024) }
 function Native([string]$exe, [string[]]$argv, [string]$out = '') {
@@ -302,7 +321,15 @@ switch ($Phase) {
     }
     'init' {
         $text = [System.IO.File]::ReadAllText($Op)
-        if ($Edit -eq 's04') {
+        $setTargets = @()
+        if ($Edit -eq 'set') {
+            # deploy-20261006.ps1 step o's operator edit (package-set.ps1): the packages array and the capability tables.
+            $setTargets = @(Resolve-PackageTargets $PackageNames $Retire $Repo)
+            $e = Edit-PackageSetOperatorText -Text $text -Targets $setTargets -Retire $Retire -Derivable (Get-DerivedVocabulary $Repo $Commit) `
+                -Templates (Get-CapabilityTemplates) -NoReconcile:$NoCapabilityReconcile
+            foreach ($l in $e.Report) { Log "  $l" }
+            $text = $e.Text
+        } elseif ($Edit -eq 's04') {
             $pattern = "'(?<pre>[^']*/strategies/packages/{0}/)(?<ver>[^/']+)(?<post>/strategy\.toml)'" -f [regex]::Escape($PackageStrategy)
             $hits = [regex]::Matches($text, $pattern)
             if ($hits.Count -ne 1) { Fail "expected one $PackageStrategy source, found $($hits.Count)" }
@@ -341,6 +368,13 @@ switch ($Phase) {
         Log ("deploy init exit {0} in {1:n1} s, peak ws {2:n0} MB, peak private {3:n0} MB -> {4}" -f $p.ExitCode, $secs, ($peak / 1MB), ($priv / 1MB), $out)
         foreach ($l in ($body -split "`n" | Where-Object { $_ -match 'WARNING|refus|rehearsal|shadow config sha256|universe|without|bound|unbound' } | Select-Object -First 60)) { Log "  $($l.TrimEnd())" }
         if ($p.ExitCode -ne 0 -or $body -notmatch 'rehearsal: Runner::boot passed') { Fail 'deploy init did not pass' }
+        if ($Edit -eq 'set') {
+            $passed = [regex]::Match($body, 'rehearsal: Runner::boot passed with (?<set>[^\r\n]*?) active;')
+            $rehearsed = @($passed.Groups['set'].Value -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+            foreach ($t in $setTargets) { if ($rehearsed -cnotcontains $t.Target) { Fail "deploy init's rehearsal names no $($t.Target) (it rehearsed $($rehearsed -join ', '))" } }
+            foreach ($s in $Retire) { if (@($rehearsed | Where-Object { $_.StartsWith("$s@") }).Count -gt 0) { Fail "deploy init still rehearses $s" } }
+            Log "rehearsal names the set: $($rehearsed -join ', ')"
+        }
         # The rehearsal stack: the generated Shadow stockctl.toml without [collector] / [broker_view] (no KIS, no Toss).
         $full = [System.IO.File]::ReadAllText($FullCfg)
         foreach ($table in @('collector', 'broker_view')) {
@@ -401,28 +435,13 @@ switch ($Phase) {
         if (-not $ok) { Fail 'first boot not SERVING' }
     }
     'packages' {
-        $target = '{0}@{1}' -f $PackageStrategy, $PackageVersion
-        $pk = { param([string[]]$a) $r = Native $Ctl (@('packages') + $a); $line = @($r.Lines | Where-Object { $_.TrimStart().StartsWith('{') }) | Select-Object -Last 1; Log "  packages $($a -join ' ') -> exit $($r.Code): $line"; if ($line) { $line | ConvertFrom-Json } else { $null } }
-        $h = & $pk @('handover', $State, $target)
-        Set-Content -LiteralPath (Join-Path $Work 'handover-1.json') -Value ($h | ConvertTo-Json -Depth 12) -Encoding utf8
-        if (-not $h -or $h.ok -ne $true) { Fail 'handover refused' }
-        $cand = [int64]0; foreach ($g in @($h.open_candidates)) { if ($g) { $cand += [int64]$g.count } }
-        Log ("handover: revision {0}, current {1} {2}, open candidates {3}, open lots {4}, target registered {5}, blocked_by {6}" -f $h.active_revision, $h.current.strategy, $h.current.state, $cand, $h.open_lots, $h.target_registered, (@($h.blocked_by) -join '; '))
-        if ([int64]$h.open_lots -gt 0) { Fail 'open lots: the drain applies (owner approval)' }
-        if (-not $h.target_registered) { [void](& $pk @('register', $State, (Join-Path $Repo "strategies\packages\$PackageStrategy\$PackageVersion\strategy.toml").Replace('\', '/'))) }
-        if ($cand -gt 0) {
-            $s = & $pk @('supersede', $State, [string]$h.current.strategy, '--by', $PackageVersion)
-            if (-not $s -or $s.ok -ne $true) { Fail 'supersede refused' }
-            $h = & $pk @('handover', $State, $target)
-            Set-Content -LiteralPath (Join-Path $Work 'handover-2.json') -Value ($h | ConvertTo-Json -Depth 12) -Encoding utf8
-        }
-        $list = & $pk @('list', $State)
-        $rev = if ($list.active) { [int64]$list.active.revision } else { 0 }
-        $others = @(if ($list.active) { @($list.active.members) | Where-Object { $_ -and -not ([string]$_.strategy).StartsWith("$PackageStrategy@") } | ForEach-Object { '{0}={1}' -f $_.strategy, $_.state } })
-        $act = & $pk (@('activate', $State, $target) + $others + @('--expected-revision', [string]$rev))
-        if (-not $act -or $act.ok -ne $true) { Fail 'activate refused' }
-        $after = & $pk @('list', $State)
-        Log ("after activate: revision {0}: {1}" -f $after.active.revision, ((@($after.active.members) | ForEach-Object { "$($_.strategy)=$($_.state)" }) -join ' '))
+        # deploy-20261006.ps1 step o's registry sequence (package-set.ps1 Invoke-PackageSetRegistry) over the scratch
+        # state: the set ACTIVE and -Retire RETIRED in one activate, open lots stopping it before any write.
+        $targets = @(Resolve-PackageTargets $PackageNames $Retire $Repo)
+        $r = Invoke-PackageSetRegistry $Ctl $State $targets $Retire
+        if (-not $r) { Fail 'the registry sequence returned nothing' }
+        Set-Content -LiteralPath (Join-Path $Work 'packages.json') -Value ($r | ConvertTo-Json -Depth 6) -Encoding utf8
+        Log ("after the set: revision {0} -> {1}: {2}" -f $r.Previous, $r.Revision, ($r.Members -join ' '))
     }
     'retire' {
         $pk = { param([string[]]$a) $r = Native $Ctl (@('packages') + $a); $line = @($r.Lines | Where-Object { $_.TrimStart().StartsWith('{') }) | Select-Object -Last 1; Log "  packages $($a -join ' ') -> exit $($r.Code): $line"; if ($line) { $line | ConvertFrom-Json } else { $null } }

@@ -1,0 +1,520 @@
+<#
+  deploy-20261006.ps1 step o's package set, dot-sourced by that script and by the DB-copy rehearsal
+  (docs\research\2026-10-11-shadow-readiness\rehearse.ps1), so the rehearsal edits the operator file and runs the
+  registry sequence exactly as the deploy does.
+
+  The caller defines Log, Fail, Assert and Invoke-Change (deploy-20261006.ps1: under -WhatIf every change is printed
+  instead of made and a failed check is logged). Nothing here writes a file: the operator text comes back for the
+  caller to write, and the registry changes only through `stockctl packages`.
+
+  Windows PowerShell 5.1 and PowerShell 7. ASCII only.
+#>
+
+# A native program; stderr captured as text (no NativeCommandError under 'Stop').
+function Invoke-PackageSetNative([string]$FilePath, [string[]]$ArgumentList) {
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $lines = @(& $FilePath @ArgumentList 2>&1 | ForEach-Object { "$_" })
+        $code = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $previous
+    }
+    return [pscustomobject]@{ ExitCode = $code; Lines = $lines; Text = ($lines -join "`n") }
+}
+
+# '<strategy>@<version>' names -> the targets: strategy, version, 'strategy@version', the package's repository path and
+# its strategy.toml (forward slashes, as deploy.toml names it). Refused: a name that is not a strategy id at a semantic
+# version, a strategy named twice (the registry deploys one package per strategy), a strategy both set and retired.
+function Resolve-PackageTargets([string[]]$Names, [string[]]$Retire, [string]$Repo) {
+    $seen = @{}
+    $targets = @()
+    foreach ($name in @($Names)) {
+        $m = [regex]::Match($name, '^(?<s>[A-Z][A-Z0-9_]*)@(?<v>\d+\.\d+\.\d+)$')
+        if (-not $m.Success) { Fail "package set: '$name' is not <STRATEGY_ID>@<major.minor.patch>" }
+        $s = $m.Groups['s'].Value
+        $v = $m.Groups['v'].Value
+        if ($seen.ContainsKey($s)) { Fail "package set: $s is named twice - the registry deploys one package per strategy" }
+        if (@($Retire) -ccontains $s) { Fail "package set: $s is both in the set and retired" }
+        $seen[$s] = $true
+        $rel = 'strategies/packages/{0}/{1}' -f $s, $v
+        $targets += [pscustomobject]@{
+            Strategy = $s; Version = $v; Target = "$s@$v"; Rel = $rel
+            Source   = (Join-Path $Repo ($rel + '/strategy.toml')).Replace('\', '/')
+        }
+    }
+    if ($targets.Count -eq 0) { Fail 'package set: no package named' }
+    return $targets
+}
+
+# What a strategy.toml declares: one entry per [[data_contract.required]] / [[data_contract.optional]] table, its
+# capability and max_staleness_ms (strategies/schema/strategy_package.v1.json).
+function Get-PackageDeclarations([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { Fail "missing $Path" }
+    $text = [System.IO.File]::ReadAllText($Path, [System.Text.Encoding]::UTF8)
+    $heads = [regex]::Matches($text, '(?m)^[ \t]*\[\[data_contract\.(?:required|optional)\]\][ \t]*(?:#[^\r\n]*)?\r?$')
+    foreach ($h in $heads) {
+        $rest = $text.Substring($h.Index + $h.Length)
+        $next = [regex]::Match($rest, '(?m)^[ \t]*\[')
+        $block = if ($next.Success) { $rest.Substring(0, $next.Index) } else { $rest }
+        $c = [regex]::Match($block, '(?m)^[ \t]*capability[ \t]*=[ \t]*"(?<c>[^"]+)"')
+        $s = [regex]::Match($block, '(?m)^[ \t]*max_staleness_ms[ \t]*=[ \t]*(?<n>[0-9_]+)')
+        if (-not $c.Success) { Fail "${Path}: a data_contract entry names no capability" }
+        [pscustomobject]@{
+            Capability     = $c.Groups['c'].Value
+            MaxStalenessMs = $(if ($s.Success) { [int64]($s.Groups['n'].Value.Replace('_', '')) } else { $null })
+        }
+    }
+}
+
+# The capabilities the host derives - deploy.rs `plan` reads derive::DERIVED_CAPABILITIES, then derive_acc's - from the
+# release's own source, so a derived fact added later is followed; a source this cannot read stops the step.
+function Get-DerivedVocabulary([string]$Repo, [string]$Rev) {
+    $vocabulary = New-Object System.Collections.Generic.List[string]
+    foreach ($file in @('rust/stock-host/src/composition/derive.rs', 'rust/stock-host/src/composition/derive_acc.rs')) {
+        $src = Invoke-PackageSetNative 'git' @('-C', $Repo, 'show', "${Rev}:$file")
+        if ($src.ExitCode -ne 0) { Fail "cannot read $file at ${Rev}: $($src.Text)" }
+        $consts = @{}
+        foreach ($m in [regex]::Matches($src.Text, 'pub const (?<n>[A-Z0-9_]+): &str = "(?<v>[^"]+)";')) {
+            $consts[$m.Groups['n'].Value] = $m.Groups['v'].Value
+        }
+        $list = [regex]::Match($src.Text, 'pub const DERIVED_CAPABILITIES: \[&str; (?<k>\d+)\] = \[(?<body>[^\]]*)\];')
+        if (-not $list.Success) { Fail "no DERIVED_CAPABILITIES in $file at $Rev" }
+        $names = @($list.Groups['body'].Value -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        if ($names.Count -ne [int]$list.Groups['k'].Value) {
+            Fail "$file at ${Rev}: DERIVED_CAPABILITIES lists $($names.Count) names for [&str; $($list.Groups['k'].Value)]"
+        }
+        foreach ($n in $names) {
+            if (-not $consts.ContainsKey($n)) { Fail "$file at ${Rev}: DERIVED_CAPABILITIES names $n, not a &str constant of the file" }
+            $vocabulary.Add($consts[$n])
+        }
+    }
+    if (-not ($vocabulary -ccontains 'FEATURE.atr_14')) { Fail 'the derived vocabulary has no FEATURE.atr_14 (deploy.rs binds it whatever the packages declare)' }
+    return ,$vocabulary
+}
+
+# What deploy init binds for these declarations (deploy.rs `plan`): OHLCV.S1 always; OHLCV.M1 when the operator file
+# states it (the tiered tape); every other declared bar timeframe; OHLCV.D1 always (FEATURE.atr_14, read by the host's
+# discovery planner and position manager, is derived whatever the packages declare, and a derived fact needs the daily
+# feed); OHLCV.W1 when declared or STRUCTURE.ZONES is derived; every declared capability the host derives, in the
+# vocabulary's order. A declared capability the host does not produce (SECTOR_RS.MAP) is bound to nothing: deploy init
+# reports it and it takes no table.
+function Get-BoundCapabilities([string[]]$Declared, [string[]]$Derivable, [bool]$MinutesStated) {
+    $timeframes = @('S1', 'M1', 'M5', 'M15', 'M30', 'H1', 'D1', 'W1')   # stock-domain arrow_schema.rs Timeframe
+    $bars = @(@($Declared) | Where-Object { $_.StartsWith('OHLCV.') } | ForEach-Object { $_.Substring(6) } |
+              Where-Object { $timeframes -ccontains $_ })
+    $derived = @(@($Derivable) | Where-Object { $_ -ceq 'FEATURE.atr_14' -or @($Declared) -ccontains $_ })
+    $bound = New-Object System.Collections.Generic.List[string]
+    $bound.Add('OHLCV.S1')
+    if ($MinutesStated) { $bound.Add('OHLCV.M1') }
+    foreach ($tf in $timeframes) {
+        if (@('S1', 'D1', 'W1') -ccontains $tf) { continue }
+        if ($MinutesStated -and $tf -ceq 'M1') { continue }
+        if ($bars -ccontains $tf) { $bound.Add("OHLCV.$tf") }
+    }
+    $bound.Add('OHLCV.D1')
+    if ($bars -ccontains 'W1' -or $derived -ccontains 'STRUCTURE.ZONES') { $bound.Add('OHLCV.W1') }
+    foreach ($d in $derived) { $bound.Add($d) }
+    return ,$bound
+}
+
+# A capability table the set binds and deploy.toml does not state is written from here (deploy init refuses an
+# unstated bound capability and defaults none of these: they are the operator's statements, reviewed by lead 97
+# 2026-10-11). Its freshness_ns is not here: it is the max_staleness_ms of the packages that declare the capability,
+# which must agree (a package that changes it later must not leave the table behind silently).
+#   STRUCTURE.SETUPS (STR-31, plan/impl/STR-31-setups.md 1, "Clocks: as BREAKOUT"): host-derived from the daily lake
+#   once per completed D1 bar (composition/derive.rs), carried on the daily provider like STRUCTURE.BREAKOUT.
+function Get-CapabilityTemplates {
+    $templates = [ordered]@{}
+    $templates['STRUCTURE.SETUPS'] = [pscustomobject]@{
+        Comment = @('# STR-31 (plan/impl/STR-31-setups.md 1): the setup catalogue, host-derived from the daily lake once per completed',
+                    '# D1 bar (composition/derive.rs), carried on the daily provider like the other host-derived daily facts;',
+                    '# freshness = the setup packages'' max_staleness_ms. Written by deploy-20261006.ps1 step o (package-set.ps1).')
+        Keys    = @('provider = "LAKE_D1"',
+                    'freshness_clock = "EVENT"',
+                    'class = "NEW_ENTRY"',
+                    'budget_priority = "REQUIRED_LIVE_TRUTH"',
+                    'timestamp_semantics = "exchange_event_time"',
+                    'revision_policy = "append_revision"')
+    }
+    return $templates
+}
+
+# 35100000000000 -> '35_100_000_000_000' (the operator file's digit grouping).
+function Format-TomlInteger([int64]$Value) {
+    $digits = $Value.ToString([System.Globalization.CultureInfo]::InvariantCulture)
+    $out = New-Object System.Text.StringBuilder
+    for ($i = 0; $i -lt $digits.Length; $i++) {
+        if ($i -gt 0 -and $digits[$i - 1] -ne '-' -and (($digits.Length - $i) % 3) -eq 0) { [void]$out.Append('_') }
+        [void]$out.Append($digits[$i])
+    }
+    return $out.ToString()
+}
+
+function Get-PackageSetLineBody([string]$Line) { return $Line.TrimEnd([char[]]"`r`n") }
+
+# The tables of the operator file (lines with their own endings): header line, the first line of the comment block
+# right above it, its last key line; a capabilities table's id and provider, a providers table's name.
+function Get-PackageSetTables($Lines) {
+    $headers = New-Object System.Collections.Generic.List[int]
+    for ($i = 0; $i -lt $Lines.Count; $i++) {
+        if ((Get-PackageSetLineBody $Lines[$i]) -match '^[ \t]*\[\[?[^\[\],]+\]\]?[ \t]*(#.*)?$') { $headers.Add($i) }
+    }
+    for ($k = 0; $k -lt $headers.Count; $k++) {
+        $at = $headers[$k]
+        $next = if ($k + 1 -lt $headers.Count) { $headers[$k + 1] } else { $Lines.Count }
+        $last = $at
+        for ($i = $at + 1; $i -lt $next; $i++) {
+            if ((Get-PackageSetLineBody $Lines[$i]) -notmatch '^[ \t]*(#.*)?$') { $last = $i }
+        }
+        $first = $at
+        while ($first -gt 0 -and (Get-PackageSetLineBody $Lines[$first - 1]) -match '^[ \t]*#') { $first-- }
+        $head = Get-PackageSetLineBody $Lines[$at]
+        $cap = [regex]::Match($head, '^[ \t]*\[capabilities\."(?<id>[^"]+)"\][ \t]*(#.*)?$')
+        if (-not $cap.Success -and $head -match '^[ \t]*\[capabilities[.\]]') { Fail "deploy.toml: a capabilities table this cannot read: $head" }
+        $prov = [regex]::Match($head, '^[ \t]*\[providers\.(?:"(?<q>[^"]+)"|(?<p>[A-Za-z0-9_-]+))\][ \t]*(#.*)?$')
+        $provider = $null
+        if ($cap.Success) {
+            for ($i = $at + 1; $i -le $last; $i++) {
+                $pm = [regex]::Match((Get-PackageSetLineBody $Lines[$i]), '^[ \t]*provider[ \t]*=[ \t]*"(?<p>[^"]+)"')
+                if ($pm.Success) { $provider = $pm.Groups['p'].Value }
+            }
+        }
+        [pscustomobject]@{
+            Header        = $at
+            First         = $first
+            Last          = $last
+            Capability    = $(if ($cap.Success) { $cap.Groups['id'].Value } else { $null })
+            Provider      = $provider
+            ProviderTable = $(if ($prov.Success) { if ($prov.Groups['q'].Success) { $prov.Groups['q'].Value } else { $prov.Groups['p'].Value } } else { $null })
+        }
+    }
+}
+
+# deploy.toml for the set. In the packages array each set strategy names its target (re-versioned in place, or
+# appended), a retired strategy's line goes, every other line stays. Then the [capabilities] tables are made exactly
+# what deploy init binds for the resulting packages (Get-BoundCapabilities): a table nothing binds goes (deploy.rs
+# refuses one: "capabilities states what the deployment does not bind"), with the comment block right above it, and
+# a bound capability without one is written from Get-CapabilityTemplates (deploy.rs refuses it unstated) after the
+# last capabilities table, its freshness_ns = the declaring packages' max_staleness_ms, which must agree; the
+# [providers] tables must then be exactly the providers those tables name (deploy.rs refuses otherwise - not edited
+# here). -NoReconcile leaves the tables alone and stops when they differ. Every check runs before the caller writes.
+# Returns the text, whether it changed, the lines to log, the package list, and the tables added and removed.
+function Edit-PackageSetOperatorText {
+    param([string]$Text, $Targets, [string[]]$Retire, [string[]]$Derivable, $Templates, [switch]$NoReconcile)
+    $Targets = @($Targets)
+    $Retire = @($Retire | Where-Object { $_ })
+    $nl = if ($Text.Contains("`r`n")) { "`r`n" } else { "`n" }
+    $lines = New-Object System.Collections.Generic.List[string]
+    foreach ($piece in [regex]::Split($Text, '(?<=\n)')) { if ($piece.Length -gt 0) { $lines.Add($piece) } }
+    $report = New-Object System.Collections.Generic.List[string]
+
+    # 1. the packages array
+    $open = @(for ($i = 0; $i -lt $lines.Count; $i++) {
+        if ((Get-PackageSetLineBody $lines[$i]) -match '^[ \t]*packages[ \t]*=[ \t]*\[[ \t]*(#.*)?$') { $i }
+    })
+    if ($open.Count -ne 1) { Fail "deploy.toml: expected one 'packages = [' line (one package per line below it), found $($open.Count)" }
+    $close = -1
+    for ($i = $open[0] + 1; $i -lt $lines.Count; $i++) {
+        if ((Get-PackageSetLineBody $lines[$i]) -match '^[ \t]*\][ \t]*(#.*)?$') { $close = $i; break }
+    }
+    if ($close -lt 0) { Fail 'deploy.toml: the packages array is not closed' }
+    $pkgLine = '^(?<indent>[ \t]*)''(?<path>[^'']*/strategies/packages/(?<s>[^/'']+)/(?<v>[^/'']+)/strategy\.toml)''[ \t]*,?[ \t]*(?<comment>#.*)?$'
+    $body = New-Object System.Collections.Generic.List[string]
+    $members = New-Object System.Collections.Generic.List[object]
+    $seen = @{}
+    $indent = $null
+    for ($i = $open[0] + 1; $i -lt $close; $i++) {
+        $line = $lines[$i]
+        $text1 = Get-PackageSetLineBody $line
+        if ($text1 -match '^[ \t]*(#.*)?$') { $body.Add($line); continue }
+        $m = [regex]::Match($text1, $pkgLine)
+        if (-not $m.Success) { Fail "deploy.toml packages: a line this cannot read: $text1" }
+        if ($null -eq $indent) { $indent = $m.Groups['indent'].Value }
+        $s = $m.Groups['s'].Value
+        $v = $m.Groups['v'].Value
+        $path = $m.Groups['path'].Value
+        if ($seen.ContainsKey($s)) { Fail "deploy.toml packages: $s is named twice" }
+        $seen[$s] = $true
+        $ending = $line.Substring($text1.Length)
+        if ($ending -eq '') { $ending = $nl }
+        if ($Retire -ccontains $s) { $report.Add("deploy.toml packages: - $s@$v (retired)"); continue }
+        $t = @($Targets | Where-Object { $_.Strategy -ceq $s })
+        if ($t.Count -gt 0) {
+            if ($path -ceq $t[0].Source) {
+                $body.Add($line)
+            } else {
+                $comment = if ($m.Groups['comment'].Success) { ' ' + $m.Groups['comment'].Value } else { '' }
+                $body.Add(("{0}'{1}',{2}{3}" -f $m.Groups['indent'].Value, $t[0].Source, $comment, $ending))
+                if ($v -cne $t[0].Version) { $report.Add("deploy.toml packages: $s $v -> $($t[0].Version)") }
+                else { $report.Add("deploy.toml packages: $s@$v $path -> $($t[0].Source)") }
+            }
+            $members.Add([pscustomobject]@{ Id = $t[0].Target; Path = $t[0].Source })
+        } else {
+            $body.Add($line)
+            $members.Add([pscustomobject]@{ Id = "$s@$v"; Path = $path })
+        }
+    }
+    if ($null -eq $indent) { $indent = '  ' }
+    foreach ($t in $Targets) {
+        if ($seen.ContainsKey($t.Strategy)) { continue }
+        $body.Add(("{0}'{1}',{2}" -f $indent, $t.Source, $nl))
+        $report.Add("deploy.toml packages: + $($t.Target)")
+        $members.Add([pscustomobject]@{ Id = $t.Target; Path = $t.Source })
+    }
+    if ($members.Count -eq 0) { Fail 'deploy.toml packages: the set leaves no package' }
+    $lines.RemoveRange($open[0] + 1, $close - $open[0] - 1)
+    $lines.InsertRange($open[0] + 1, $body)
+    $report.Add("deploy.toml packages: $(($members | ForEach-Object { $_.Id }) -join ' ')")
+
+    # 2. the capability tables
+    $declared = New-Object System.Collections.Generic.List[object]
+    foreach ($member in $members) {
+        foreach ($d in @(Get-PackageDeclarations $member.Path)) {
+            $declared.Add([pscustomobject]@{ Package = $member.Id; Capability = $d.Capability; MaxStalenessMs = $d.MaxStalenessMs })
+        }
+    }
+    $declaredIds = @($declared | ForEach-Object { $_.Capability })
+    $tables = @(Get-PackageSetTables $lines)
+    $stated = @($tables | Where-Object { $_.Capability } | ForEach-Object { $_.Capability })
+    $bound = Get-BoundCapabilities $declaredIds $Derivable ($stated -ccontains 'OHLCV.M1')
+    $added = @($bound | Where-Object { $stated -cnotcontains $_ })
+    $removed = @($stated | Where-Object { $bound -cnotcontains $_ })
+    $report.Add("capabilities the packages bind (deploy.rs plan): $($bound -join ' ')")
+    $unbound = @($declared | Where-Object { $bound -cnotcontains $_.Capability } | ForEach-Object { '{0} {1}' -f $_.Package, $_.Capability })
+    if ($unbound.Count -gt 0) { $report.Add("declared, produced by nothing (deploy init reports them; no table): $($unbound -join ', ')") }
+    if ($NoReconcile) {
+        if ($added.Count -gt 0 -or $removed.Count -gt 0) {
+            Fail ("deploy.toml's capability tables are not what the set binds (deploy init would refuse them) and -NoCapabilityReconcile leaves them: add {0}; remove {1}" -f
+                  $(if ($added.Count) { $added -join ', ' } else { 'none' }), $(if ($removed.Count) { $removed -join ', ' } else { 'none' }))
+        }
+    } else {
+        foreach ($table in @($tables | Where-Object { $_.Capability -and $removed -ccontains $_.Capability } | Sort-Object First -Descending)) {
+            $lines.RemoveRange($table.First, $table.Last - $table.First + 1)
+            $at = $table.First
+            if ($at -gt 0 -and $at -lt $lines.Count -and (Get-PackageSetLineBody $lines[$at - 1]) -match '^[ \t]*$' -and
+                (Get-PackageSetLineBody $lines[$at]) -match '^[ \t]*$') { $lines.RemoveAt($at) }
+        }
+        if ($removed.Count -gt 0) { $report.Add("capability tables removed (bound by none of the packages): $($removed -join ' ')") }
+        if ($added.Count -gt 0) {
+            $inserted = New-Object System.Collections.Generic.List[string]
+            foreach ($id in $added) {
+                if (-not $Templates.Contains($id)) { Fail "the set binds $id and deploy.toml states no table for it - no template here: state it by hand (provider, freshness, class, budget, timestamps, revisions)" }
+                $ms = @($declared | Where-Object { $_.Capability -ceq $id -and $null -ne $_.MaxStalenessMs })
+                $values = @($ms | ForEach-Object { $_.MaxStalenessMs } | Sort-Object -Unique)
+                if ($values.Count -eq 0) { Fail "the set binds $id and no package states its max_staleness_ms: its freshness_ns cannot be derived" }
+                if ($values.Count -gt 1) {
+                    Fail ("the packages disagree on {0}'s max_staleness_ms ({1}): one freshness_ns cannot be stated for them" -f $id,
+                          (($ms | ForEach-Object { '{0} {1}' -f $_.Package, $_.MaxStalenessMs }) -join ', '))
+                }
+                $freshness = Format-TomlInteger ([int64]$values[0] * 1000000)
+                $template = $Templates[$id]
+                $inserted.Add($nl)
+                foreach ($c in @($template.Comment)) { $inserted.Add($c + $nl) }
+                $inserted.Add(('[capabilities."{0}"]' -f $id) + $nl)
+                $keys = @($template.Keys)
+                $inserted.Add($keys[0] + $nl)
+                $inserted.Add("freshness_ns = $freshness" + $nl)
+                foreach ($k in @($keys | Select-Object -Skip 1)) { $inserted.Add($k + $nl) }
+                $report.Add(("capability table added: {0} ({1}; freshness_ns {2} = max_staleness_ms {3} of {4})" -f $id, $keys[0], $freshness,
+                             $values[0], (($ms | ForEach-Object { $_.Package }) -join ', ')))
+            }
+            $after = @(Get-PackageSetTables $lines | Where-Object { $_.Capability })
+            if ($after.Count -eq 0) { Fail 'deploy.toml: no capabilities table to write the new ones after' }
+            $last = ($after | Sort-Object Header | Select-Object -Last 1).Last
+            if (-not $lines[$last].EndsWith("`n")) { $lines[$last] = $lines[$last] + $nl }
+            $lines.InsertRange($last + 1, $inserted)
+        }
+    }
+
+    # 3. the providers the capability tables name = the [providers] tables (deploy.rs)
+    $final = @(Get-PackageSetTables $lines)
+    $orphans = @($final | Where-Object { $_.Capability -and -not $_.Provider } | ForEach-Object { $_.Capability })
+    if ($orphans.Count -gt 0) { Fail "deploy.toml: capability table(s) naming no provider: $($orphans -join ', ')" }
+    $named = @($final | Where-Object { $_.Capability } | ForEach-Object { $_.Provider } | Sort-Object -Unique)
+    $providers = @($final | Where-Object { $_.ProviderTable } | ForEach-Object { $_.ProviderTable } | Sort-Object -Unique)
+    if (($named -join ' ') -cne ($providers -join ' ')) {
+        Fail ("deploy.toml: the [providers] tables ({0}) are not the providers the capability tables name ({1}) - deploy init would refuse; state or remove them by hand" -f
+              ($providers -join ', '), ($named -join ', '))
+    }
+    $out = -join $lines
+    return [pscustomobject]@{
+        Text = $out; Changed = ($out -cne $Text); Report = @($report); Members = @($members | ForEach-Object { $_.Id })
+        Bound = @($bound); Added = $added; Removed = $removed
+    }
+}
+
+# One `stockctl packages <verb>`: its JSON line (`{"verb":...,"ok":true,...}` or `{"ok":false,"reason":...}`,
+# packages.rs `render`), parsed. A refusal comes back as it is, for the caller to judge.
+function Invoke-PackagesCli([string]$Ctl, [string[]]$PackageArgs) {
+    $r = Invoke-PackageSetNative $Ctl (@('packages') + $PackageArgs)
+    $line = @($r.Lines | Where-Object { "$_".TrimStart().StartsWith('{') }) | Select-Object -Last 1
+    if (-not $line) { return [pscustomobject]@{ ok = $false; reason = 'NO_JSON'; detail = $r.Text } }
+    try { return ($line | ConvertFrom-Json) } catch { return [pscustomobject]@{ ok = $false; reason = 'BAD_JSON'; detail = $line } }
+}
+
+function Get-OpenCandidateCount($Handover) {
+    $n = [int64]0
+    foreach ($g in @($Handover.open_candidates)) { if ($g) { $n += [int64]$g.count } }
+    return $n
+}
+
+# The activate set: every current member as it is, except a set strategy (its target ACTIVE - or, when the target is
+# the deployed package already, its state as it is: step o does not lift a NO_NEW it did not set) and a retired one
+# (RETIRED); then each set strategy no revision deploys yet, ACTIVE.
+function Get-PackageSetTokens($Members, $Targets, [string[]]$Retire) {
+    $tokens = New-Object System.Collections.Generic.List[string]
+    $placed = @{}
+    foreach ($m in @($Members)) {
+        $strategy = [string]$m.strategy
+        $s = $strategy.Split('@')[0]
+        $t = @(@($Targets) | Where-Object { $_.Strategy -ceq $s })
+        if ($t.Count -gt 0) {
+            $placed[$s] = $true
+            if ($strategy -ceq $t[0].Target) { $tokens.Add(('{0}={1}' -f $strategy, $m.state)) }
+            else { $tokens.Add(('{0}=ACTIVE' -f $t[0].Target)) }
+        } elseif (@($Retire) -ccontains $s) {
+            $tokens.Add(('{0}=RETIRED' -f $strategy))
+        } else {
+            $tokens.Add(('{0}={1}' -f $strategy, $m.state))
+        }
+    }
+    foreach ($t in @($Targets)) { if (-not $placed.ContainsKey($t.Strategy)) { $tokens.Add(('{0}=ACTIVE' -f $t.Target)) } }
+    return ,$tokens
+}
+
+# The registry to the set in one revision (packages.rs module doc, "Handing a strategy to a new version"). Read-only
+# first: the active set, each target's handover and each retired strategy's. Stops before any write when a target's
+# deployed version (re-versioned) or a retired strategy still owns an open lot - a lot stays on the version it entered
+# under, and RETIRED is refused while one is open: the drain comes first (its runtime start is the owner's approval) -
+# or when open candidates belong to another version than the deployed one. Then one register of every unregistered
+# target (a refusal of any source writes nothing), each re-versioned strategy's open candidates closed SUPERSEDED by
+# its target (refused while an entry is past its trigger or the runtime holds a working order), every changed
+# target's handover read again (clear) and one activate - every other member as it was, the revision the one read
+# first - checked against the list read back. A failure after a supersession says the runner must not start: the old
+# versions are still the deployed ones and their candidates are closed. Returns the revisions and the members, or
+# $null under -WhatIf (each change printed instead) and when nothing could be read.
+function Invoke-PackageSetRegistry([string]$Ctl, [string]$StateDir, $Targets, [string[]]$Retire) {
+    $Targets = @($Targets)
+    $Retire = @($Retire | Where-Object { $_ })
+    $list = Invoke-PackagesCli $Ctl @('list', $StateDir)
+    Assert ($list.ok -eq $true) "stockctl packages list: $($list.reason) $($list.detail)"
+    if ($list.ok -ne $true) { return $null }
+    $members = @(if ($list.active) { @($list.active.members) | Where-Object { $_ } })
+    $revision = if ($list.active) { [int64]$list.active.revision } else { [int64]0 }
+    Log ("  registry revision {0}: {1}" -f $revision, $(if ($members.Count) { ($members | ForEach-Object { '{0}={1}' -f $_.strategy, $_.state }) -join ' ' } else { '(none)' }))
+
+    $plans = @()
+    foreach ($t in $Targets) {
+        $h = Invoke-PackagesCli $Ctl @('handover', $StateDir, $t.Target)
+        Assert ($h.ok -eq $true) "stockctl packages handover $($t.Target): $($h.reason) $($h.detail)"
+        if ($h.ok -ne $true) { return $null }
+        $current = if ($h.current) { [string]$h.current.strategy } else { '' }
+        $candidates = Get-OpenCandidateCount $h
+        Log ("  handover {0}: deployed {1}{2}, open candidates {3}, open lots {4}, registered {5}" -f $t.Target,
+             $(if ($current) { $current } else { '(none)' }), $(if ($h.current) { ' ' + $h.current.state } else { '' }), $candidates, $h.open_lots, $h.target_registered)
+        foreach ($g in @($h.open_candidates)) { if ($g) { Log ("    open: {0} {1}{2} x{3}" -f $g.version, $g.state, $(if ($g.entry_state) { '/' + $g.entry_state } else { '' }), $g.count) } }
+        $kind = if ($current -ceq $t.Target) { 'deployed' } elseif ($current) { 'reversion' } else { 'new' }
+        if ($kind -eq 'deployed') {
+            if ([string]$h.current.state -cne 'ACTIVE') { Log "  WARNING $($t.Target) is deployed $($h.current.state): kept (step o does not lift a state it did not set)" }
+        } elseif ([int64]$h.open_lots -gt 0) {
+            foreach ($step in @($h.steps)) { if ($step) { Log "    drain step: $step" } }
+            Fail ("{0} still owns {1} open lot(s) and {2} open candidate(s): a lot stays on the version it entered under, so the drain comes first (steps above; the runtime start it needs is the owner's approval) - {3} is not activated, nothing in the registry was changed" -f
+                  $(if ($current) { $current } else { $t.Strategy }), $h.open_lots, $candidates, $t.Target)
+        } elseif ($candidates -gt 0) {
+            if ($kind -eq 'new') { Fail "$($t.Strategy) has $candidates open candidate(s) and no deployed version - nothing in the registry was changed" }
+            $old = $current.Split('@')[1]
+            $foreign = @(@($h.open_candidates) | Where-Object { $_ -and [string]$_.version -cne $old })
+            if ($foreign.Count -gt 0) {
+                Fail ("open {0} candidates of a version other than the deployed {1}: {2} - nothing in the registry was changed" -f $t.Strategy, $current,
+                      (($foreign | ForEach-Object { '{0} x{1}' -f $_.version, $_.count }) -join ', '))
+            }
+        }
+        $plans += [pscustomobject]@{ Target = $t; Kind = $kind; Current = $current; Candidates = $candidates; Registered = [bool]$h.target_registered }
+    }
+    $retiring = @()
+    foreach ($s in $Retire) {
+        $m = @($members | Where-Object { ([string]$_.strategy).Split('@')[0] -ceq $s })
+        if ($m.Count -eq 0) { Log "  retire ${s}: not deployed"; continue }
+        if ([string]$m[0].state -ceq 'RETIRED') { Log "  retire ${s}: $($m[0].strategy) is RETIRED already"; continue }
+        $h = Invoke-PackagesCli $Ctl @('handover', $StateDir, [string]$m[0].strategy)
+        Assert ($h.ok -eq $true) "stockctl packages handover $($m[0].strategy): $($h.reason) $($h.detail)"
+        if ($h.ok -ne $true) { return $null }
+        $candidates = Get-OpenCandidateCount $h
+        Log ("  retire {0}: deployed {1}, open candidates {2}, open lots {3}" -f $m[0].strategy, $m[0].state, $candidates, $h.open_lots)
+        if ([int64]$h.open_lots -gt 0) {
+            Fail ("{0} owns {1} open lot(s): RETIRED is refused while a lot is open (packages.rs) - the drain comes first (NO_NEW, then a runtime start: the owner's approval); nothing in the registry was changed" -f $m[0].strategy, $h.open_lots)
+        }
+        if ($candidates -gt 0) { Log "  WARNING $($m[0].strategy) RETIRED with $candidates open candidate(s): the registry admits it (its gate counts lots); a RETIRED package is never ready (composition/scan.rs), so they enter nothing" }
+        $retiring += $m[0]
+    }
+    $changing = @($plans | Where-Object { $_.Kind -ne 'deployed' })
+    if ($changing.Count -eq 0 -and $retiring.Count -eq 0) {
+        Log "  registry: every target is deployed and nothing is left to retire (revision $revision)"
+        return [pscustomobject]@{ Previous = $revision; Revision = $revision; Members = @($members | ForEach-Object { '{0}={1}' -f $_.strategy, $_.state }); Changed = $false }
+    }
+
+    $unregistered = @($changing | Where-Object { -not $_.Registered } | ForEach-Object { $_.Target.Source })
+    if ($unregistered.Count -gt 0) {
+        Invoke-Change ("stockctl packages register {0} {1}" -f $StateDir, ($unregistered -join ' ')) {
+            $reg = Invoke-PackagesCli $Ctl (@('register', $StateDir) + $unregistered)
+            Assert ($reg.ok -eq $true) "stockctl packages register: $($reg.reason) $($reg.detail)"
+            foreach ($pkg in @($reg.packages)) { if ($pkg) { Log "  register: $($pkg.strategy) $($pkg.outcome) $($pkg.package_hash)" } }
+        }
+    }
+    $superseded = New-Object System.Collections.Generic.List[string]
+    foreach ($p in @($changing | Where-Object { $_.Kind -eq 'reversion' -and $_.Candidates -gt 0 })) {
+        Invoke-Change ("stockctl packages supersede {0} {1} --by {2}" -f $StateDir, $p.Current, $p.Target.Version) {
+            $sup = Invoke-PackagesCli $Ctl @('supersede', $StateDir, $p.Current, '--by', $p.Target.Version)
+            if ($sup.ok -eq $true) {
+                $superseded.Add(("{0} open candidate(s) of {1} closed SUPERSEDED by {2}" -f $sup.closed, $p.Current, $sup.by))
+                $groups = (@($sup.closed_groups) | Where-Object { $_ } | ForEach-Object {
+                    '{0}{1} x{2}' -f $_.state, $(if ($_.entry_state) { '/' + $_.entry_state } else { '' }), $_.count }) -join ', '
+                Log ("  supersede: {0} ({1}); {2} linked by an earlier run; {3} past their scenario expiry at the instant (closed SUPERSEDED, not HORIZON_EXPIRED)" -f
+                     $superseded[$superseded.Count - 1], $groups, $sup.previously_superseded, $sup.past_expiry)
+            } elseif ($superseded.Count -gt 0) {
+                Fail ("NOT ACTIVATED AFTER THE SUPERSESSION - DO NOT START THE RUNNER: {0}; the deployed versions are still the old ones - run step o again. Cause: stockctl packages supersede {1}: {2} {3}" -f
+                      ($superseded -join '; '), $p.Current, $sup.reason, $sup.detail)
+            } else {
+                Fail "stockctl packages supersede $($p.Current): $($sup.reason) $($sup.detail)"
+            }
+        }
+    }
+    if ($WhatIfPreference) {
+        $plan = Get-PackageSetTokens $members $Targets $Retire
+        Log ("WHATIF: then every changed target's handover read again (clear) and stockctl packages activate {0} {1} --expected-revision {2}" -f $StateDir, ($plan -join ' '), $revision)
+        return $null
+    }
+    try {
+        foreach ($p in $changing) {
+            $h = Invoke-PackagesCli $Ctl @('handover', $StateDir, $p.Target.Target)
+            Assert ($h.ok -eq $true) "stockctl packages handover $($p.Target.Target) before activate: $($h.reason) $($h.detail)"
+            $left = Get-OpenCandidateCount $h
+            Assert ($left -eq 0 -and [int64]$h.open_lots -eq 0) "before activate the handover of $($p.Target.Target) reads $left open candidate(s) and $($h.open_lots) open lot(s)"
+            $blocked = @(@($h.blocked_by) | Where-Object { $_ })
+            Assert ($blocked.Count -eq 0) "before activate the handover of $($p.Target.Target) is blocked by: $($blocked -join '; ')"
+        }
+        $now = Invoke-PackagesCli $Ctl @('list', $StateDir)
+        Assert ($now.ok -eq $true) "stockctl packages list before activate: $($now.reason) $($now.detail)"
+        $nowRevision = if ($now.active) { [int64]$now.active.revision } else { [int64]0 }
+        Assert ($nowRevision -eq $revision) "the active revision moved from $revision to $nowRevision while step o ran"
+        $tokens = Get-PackageSetTokens $members $Targets $Retire
+        Invoke-Change ("stockctl packages activate {0} {1} --expected-revision {2}" -f $StateDir, ($tokens -join ' '), $revision) {
+            $act = Invoke-PackagesCli $Ctl (@('activate', $StateDir) + @($tokens) + @('--expected-revision', [string]$revision))
+            Assert ($act.ok -eq $true) "stockctl packages activate: $($act.reason) $($act.detail)"
+            Log "  activate: revision $($act.previous_revision) -> $($act.revision)"
+        }
+        $after = Invoke-PackagesCli $Ctl @('list', $StateDir)
+        Assert ($after.ok -eq $true -and $null -ne $after.active) "stockctl packages list after activate: $($after.reason) $($after.detail)"
+        $read = @(@($after.active.members) | Where-Object { $_ } | ForEach-Object { '{0}={1}' -f $_.strategy, $_.state })
+        $want = @($tokens)
+        Assert ((@($read | Sort-Object -CaseSensitive) -join ' ') -ceq (@($want | Sort-Object -CaseSensitive) -join ' ')) "after activate the registry reads '$($read -join ' ')', the set asked '$($want -join ' ')'"
+        Log ("registry revision {0}: {1}" -f $after.active.revision, ($read -join ' '))
+        return [pscustomobject]@{ Previous = $revision; Revision = [int64]$after.active.revision; Members = $read; Changed = $true }
+    } catch {
+        if ($superseded.Count -gt 0 -and "$_" -notmatch '^NOT ACTIVATED AFTER THE SUPERSESSION') {
+            Fail ("NOT ACTIVATED AFTER THE SUPERSESSION - DO NOT START THE RUNNER: {0}; the deployed versions are still the old ones - run step o again. Cause: {1}" -f ($superseded -join '; '), "$_")
+        }
+        throw
+    }
+}

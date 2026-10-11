@@ -44,16 +44,22 @@
                   and the exported calendar against what exists - a conflict stops f with nothing changed
     g  warm       sequential read of runtime.sqlite and execution.sqlite; row counts of the tables the first start
                   rewrites
-    o  package    [Shadow] -PackageStrategy@-PackageVersion (S04_SWING_BREAKOUT@1.4.0 - no holding time, structural ladder; owner decision 2026-10-06, PLAN STR-28)
-                  and -RetireStrategies (ACC_HIDDEN_GEM, owner 2026-10-06) out of deploy.toml and RETIRED in the registry;
-                  active before the runner starts: deploy.toml names it and deploy init rehearses it; a first boot
-                  without the runner (stockctl.first-boot.toml) migrates the databases when they are behind, since
-                  stockctl packages reads only this release's generation; stockctl packages handover (read-only) -
-                  an open lot of the old version stops the run with the drain order; else register, close the old
-                  version's open candidates SUPERSEDED by the new one (stockctl packages supersede, refused while an
-                  entry is past its trigger or a working order remains), read the handover again (clear) and
-                  activate, every other member as it was - a failure after the supersession says the runner must not
-                  start before o is run again
+    o  package    [Shadow] the -PackageSet packages ACTIVE (absent: the STR-31 set - S04_SWING_BREAKOUT@1.5.0 and the seven
+                  setup packages @1.0.0, lead 97 2026-10-11; -PackageStrategy@-PackageVersion: a set of one) and
+                  -RetireStrategies (ACC_HIDDEN_GEM, owner 2026-10-06) RETIRED, in one registry revision, before the
+                  runner starts (scripts\ops\deploy\package-set.ps1, which the DB-copy rehearsal runs too): deploy.toml's
+                  packages array rewritten to the set (the retired lines out) and its [capabilities] tables to what the
+                  set binds (deploy.rs plan: a table nothing binds goes, a missing one is written from package-set.ps1's
+                  templates with the declaring packages' max_staleness_ms; -NoCapabilityReconcile: checked only), then
+                  deploy init rehearses it; a first boot without the runner (stockctl.first-boot.toml) migrates the
+                  databases when they are behind, since stockctl packages reads only this release's generation;
+                  stockctl packages handover per strategy (read-only) - an open lot of a re-versioned or retired
+                  strategy stops the run with the drain order; else one register of the new packages, a re-versioned
+                  strategy's open candidates closed SUPERSEDED by its new version (stockctl packages supersede, refused
+                  while an entry is past its trigger or a working order remains), the handovers read again (clear) and
+                  one activate, every other member as it was - a failure after a supersession says the runner must not
+                  start before o is run again. RETIRED is terminal: the revision before o comes back only with -Rollback
+                  (the pre-deploy database backup), not with stockctl packages rollback
     h  start      [Shadow] schtasks /run "STOCK Rust runner"; stockctl health until SERVING; HOST_OPEN_STAGE
                   host_migrate for both services; user_version = the release's generations
     i  desk-data  desk_sections_seed, one desk_sections run, task "STOCK Data desk_sections" registered or enabled
@@ -196,15 +202,26 @@ param(
     [string]$Uv = '',
     # stack-boot.cmd as it was before its runner line was held (2026-10-04).
     [string]$StackBootBackup = 'C:\stock\bin\stack-boot.cmd.bak-20261004',
-    # Step o: the strategy package the Shadow phase activates before the runner starts (owner decision 2026-10-05:
-    # S04 before the first start; 2026-10-06: 1.4.0, the no-holding-time structural ladder - PLAN STR-28). Its source
-    # is <Repo>\strategies\packages\<strategy>\<version>\strategy.toml.
+    # Step o: the strategy packages the Shadow phase deploys ACTIVE before the runner starts, '<strategy>@<version>'
+    # each (source <Repo>\strategies\packages\<strategy>\<version>\strategy.toml). The STR-31 set (owner decision
+    # 2026-10-11: the setup catalogue before Shadow; lead 97 2026-10-11; plan/impl/STR-31-setups.md 2): S04 1.5.0, whose
+    # discovery is the setup pairs, and the seven setup packages. S04 goes from the deployed 1.0.0 straight to 1.5.0 -
+    # contract v1.5 0's "1.4.0 NO_NEW when 1.5.0 is activated" does not apply, 1.4.0 was never deployed. A comma list is
+    # split (powershell -File passes -PackageSet a,b as one string).
+    [string[]]$PackageSet = @('S04_SWING_BREAKOUT@1.5.0', 'S04_SWING_RETEST@1.0.0', 'S03S_SWING_PULLBACK_BUY@1.0.0',
+                              'S06_SWING_TREND_FOLLOW@1.0.0', 'S07_EVENT_GAP_FILL@1.0.0', 'S08_EVENT_CONTINUATION@1.0.0',
+                              'S09_VALUE_PULLBACK_BUY@1.0.0', 'S10_WYCKOFF_SPRING@1.0.0'),
+    # Step o, the path before 2026-10-11: either one given = a set of that one package (owner decision 2026-10-06:
+    # S04 1.4.0, the no-holding-time structural ladder - PLAN STR-28); not with -PackageSet.
     [string]$PackageStrategy = 'S04_SWING_BREAKOUT',
     [string]$PackageVersion = '1.4.0',
-    # Step o [Shadow], second half: strategies that leave the deployment for good - their deploy.toml package line
-    # goes and the live registry marks them RETIRED (terminal). ACC_HIDDEN_GEM: owner decision 2026-10-06, no separate
-    # long-hold path, Shadow without it (docs/research/2026-10-06-owner-decision-no-holding-time.md, PLAN STR-23).
+    # Step o [Shadow]: strategies that leave the deployment for good, in the set's registry revision - their deploy.toml
+    # package line goes and the registry marks them RETIRED (terminal). ACC_HIDDEN_GEM: owner decision 2026-10-06, no
+    # separate long-hold path, Shadow without it (docs/research/2026-10-06-owner-decision-no-holding-time.md, PLAN STR-23).
     [string[]]$RetireStrategies = @('ACC_HIDDEN_GEM'),
+    # Step o: deploy.toml's [capabilities] tables are left as they are - the step then stops before any write when they
+    # are not exactly what the set binds (deploy init would refuse them).
+    [switch]$NoCapabilityReconcile,
     # Step f, deploy.toml [markets.US] universe: the US liquidity universe the owner decided. Absent = the version
     # of -UsUniverseDir valid on the session the deployment trades next (us-universe.exe latest --next-session,
     # deploy init's own date), its file path written so the version logged is the one deploy reads; a file is
@@ -304,6 +321,14 @@ $CmdExe = 'C:\Windows\System32\cmd.exe'
 $DeskHealthUrl = 'http://127.0.0.1:9120/api/v1/health'
 $MinFreeMemoryMb = 1536
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+# Step o's package set: the shared functions (the DB-copy rehearsal dot-sources the same file) and the names -
+# -PackageSet, or the one package -PackageStrategy / -PackageVersion name.
+. (Join-Path $PSScriptRoot 'package-set.ps1')
+$PackageSingle = $PSBoundParameters.ContainsKey('PackageStrategy') -or $PSBoundParameters.ContainsKey('PackageVersion')
+if ($PackageSingle -and $PSBoundParameters.ContainsKey('PackageSet')) { throw 'step o: -PackageSet, or -PackageStrategy / -PackageVersion - not both' }
+$PackageNames = @(if ($PackageSingle) { '{0}@{1}' -f $PackageStrategy, $PackageVersion } else {
+                      $PackageSet | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ } })
+$RetireNames = @($RetireStrategies | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 
 # ---------------------------------------------------------------- helpers
 function Log([string]$Message) {
@@ -1662,28 +1687,30 @@ function Step-G-Warm {
     Log ("  rows the first start rewrites: {0}" -f $(if ($c.ExitCode -eq 0) { ($c.Text -replace '\s+', ' ').Trim() } else { "unavailable ($($c.Text))" }))
 }
 
-# ---------------------------------------------------------------- strategy package (step o)
-# One `stockctl packages <verb>`: its one JSON line (`{"verb":...,"ok":true,...}` or `{"ok":false,"reason":...}`,
-# packages.rs `render`), parsed. A refusal comes back as it is, for the caller to judge.
+# ---------------------------------------------------------------- strategy packages (step o)
+# One `stockctl packages <verb>` of the installed stockctl, parsed (package-set.ps1 Invoke-PackagesCli).
 function Invoke-PackagesJson([string[]]$PackageArgs) {
-    $r = Invoke-Native $Ctl (@('packages') + $PackageArgs)
-    $line = @($r.Lines | Where-Object { "$_".TrimStart().StartsWith('{') }) | Select-Object -Last 1
-    if (-not $line) { return [pscustomobject]@{ ok = $false; reason = 'NO_JSON'; detail = $r.Text } }
-    try { return ($line | ConvertFrom-Json) } catch { return [pscustomobject]@{ ok = $false; reason = 'BAD_JSON'; detail = $line } }
+    return (Invoke-PackagesCli $Ctl $PackageArgs)
 }
 
 # deploy init over the edited deploy.toml: the rehearsal registers and activates the listed packages in a scratch
 # directory and boots the runner over the real lake (deploy.rs step 6), so a package that does not compile or boot is
-# refused here, before the live registry is touched.
-function Invoke-DeployInit([string]$OutName, [string]$Expect) {
+# refused here, before the live registry is touched. Its "Runner::boot passed with <strategy@version, ...> active" line
+# must name every -Expect package and no strategy of -Absent.
+function Invoke-DeployInit([string]$OutName, [string[]]$Expect, [string[]]$Absent = @()) {
     $out = Join-Path $Work $OutName
     $started = Get-Date
-    Invoke-Change "stockctl deploy init $OperatorToml (rehearses $Expect)" {
+    Invoke-Change ("stockctl deploy init {0} (rehearses {1})" -f $OperatorToml, ($Expect -join ', ')) {
         $r = Invoke-Native $Ctl @('deploy', 'init', $OperatorToml.Replace('\', '/')) $out
         foreach ($l in $r.Lines) { if ($l -match 'WARNING|refus|rehearsal|shadow config sha256') { Log "  $l" } }
         Assert ($r.ExitCode -eq 0) "deploy init exit $($r.ExitCode); output in $out"
-        Assert ($r.Text -match 'rehearsal: Runner::boot passed') 'deploy init did not pass its rehearsal'
-        Assert ($r.Text -match [regex]::Escape($Expect)) "deploy init's output names no $Expect"
+        $passed = [regex]::Match($r.Text, 'rehearsal: Runner::boot passed with (?<set>[^\r\n]*?) active;')
+        Assert $passed.Success 'deploy init did not pass its rehearsal'
+        $rehearsed = @($passed.Groups['set'].Value -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        foreach ($e in @($Expect)) { Assert ($rehearsed -ccontains $e) "deploy init's rehearsal names no $e (it rehearsed $($rehearsed -join ', '))" }
+        foreach ($a in @($Absent | Where-Object { $_ })) {
+            Assert (@($rehearsed | Where-Object { $_.StartsWith("$a@") }).Count -eq 0) "deploy init still rehearses $a"
+        }
     }
     Log ("deploy init {0:n0} s" -f ((Get-Date) - $started).TotalSeconds)
     if (-not $WhatIfPreference) {
@@ -1740,44 +1767,59 @@ function Invoke-FirstBoot {
     }
 }
 
-# Step o [Shadow]: -PackageStrategy@-PackageVersion (S04_SWING_BREAKOUT@1.4.0, owner decision 2026-10-06) active
-# before the runner starts, by the handover packages.rs documents: the registry deploys one package per strategy and
-# refuses to re-version one that still owns open candidates or lots, so the old version must have nothing open. Open
-# candidates and no lot: they are closed SUPERSEDED by the new version (`stockctl packages supersede`, refused while an
-# entry is past its trigger or the runtime holds a working order), the count logged, and the handover read again. An
-# open lot stays on the version it entered under: this stops and prints the drain (old version NO_NEW, the runtime run
-# until nothing is open - a runtime start the owner approves - then the new version ACTIVE). Every other member keeps
-# its version and state.
-function Step-O-ActivatePackage {
-    $target = '{0}@{1}' -f $PackageStrategy, $PackageVersion
+# Step o [Shadow]: the package set ACTIVE and -RetireStrategies RETIRED in one registry revision before the runner
+# starts (package-set.ps1; packages.rs module doc, "Handing a strategy to a new version"). The registry deploys one
+# package per strategy, refuses to re-version one that still owns open candidates or lots and to retire one that owns a
+# lot: open candidates and no lot are closed SUPERSEDED by the new version (`stockctl packages supersede`), an open lot
+# stops this with the drain order (the old version NO_NEW, the runtime run until nothing is open - a runtime start the
+# owner approves - then step o again). Every other member keeps its version and state.
+function Step-O-Packages {
     Assert (@(Get-StackProcesses).Count -eq 0) 'a runner/desk process is up (step c): the registry is written only while the platform is stopped'
     $wd = Get-TaskOrNull $TaskWatchdog.Path $TaskWatchdog.Name
     Assert ($wd -and $wd.State -eq 'Disabled') 'the watchdog is not disabled (step b)'
     $st = Get-DeployState
     $release = if ($st.commit) { [string]$st.commit } else { (Invoke-Native 'git' @('-C', $Repo, 'rev-parse', 'HEAD')).Text.Trim() }
+    $retire = @($RetireNames)
+    $targets = @(Resolve-PackageTargets $PackageNames $retire $Repo)
+    Log ("  set {0}; retire {1}; release {2}" -f (($targets | ForEach-Object { $_.Target }) -join ' '),
+         $(if ($retire.Count) { $retire -join ' ' } else { '(none)' }), $release)
 
-    # 1. the package is the release's, byte for byte
-    $rel = 'strategies/packages/{0}/{1}' -f $PackageStrategy, $PackageVersion
-    $source = (Join-Path $Repo ($rel + '/strategy.toml')).Replace('\', '/')
-    Assert (Test-Path -LiteralPath $source) "missing $source"
-    Assert ((Invoke-Native 'git' @('-C', $Repo, 'diff', '--quiet', $release, '--', $rel)).ExitCode -eq 0) "$rel in $Repo differs from the release $release"
-    $dirty = (Invoke-Native 'git' @('-C', $Repo, 'status', '--porcelain', '--untracked-files=all', '--', $rel)).Text.Trim()
-    Assert ($dirty -eq '') "$rel has uncommitted changes in ${Repo}: $dirty"
+    # 1. every package is the release's, byte for byte
+    foreach ($t in $targets) {
+        Assert (Test-Path -LiteralPath $t.Source) "missing $($t.Source)"
+        Assert ((Invoke-Native 'git' @('-C', $Repo, 'diff', '--quiet', $release, '--', $t.Rel)).ExitCode -eq 0) "$($t.Rel) in $Repo differs from the release $release"
+        $dirty = (Invoke-Native 'git' @('-C', $Repo, 'status', '--porcelain', '--untracked-files=all', '--', $t.Rel)).Text.Trim()
+        Assert ($dirty -eq '') "$($t.Rel) has uncommitted changes in ${Repo}: $dirty"
+    }
+    # ... and so is the setup packages' capital priority table deploy init pins into the shadow config (deploy.rs
+    # setup_priority: paths.setup_priority, else the repository's), when deploy.toml names no other
+    $priorityRel = 'strategies/capital/setup_priority.v1.json'
+    if ([System.IO.File]::ReadAllText($OperatorToml, [System.Text.Encoding]::UTF8) -notmatch '(?m)^[ \t]*setup_priority[ \t]*=') {
+        Assert ((Invoke-Native 'git' @('-C', $Repo, 'diff', '--quiet', $release, '--', $priorityRel)).ExitCode -eq 0) "$priorityRel in $Repo differs from the release $release"
+        $dirty = (Invoke-Native 'git' @('-C', $Repo, 'status', '--porcelain', '--untracked-files=all', '--', $priorityRel)).Text.Trim()
+        Assert ($dirty -eq '') "$priorityRel has uncommitted changes in ${Repo}: $dirty"
+    }
 
-    # 2. deploy.toml names it and deploy init rehearses the set with it (a refusal stops before the live registry)
+    # 2. deploy.toml names the set and states what it binds (package-set.ps1 Edit-PackageSetOperatorText: every check
+    #    before the write), and deploy init rehearses it - a refusal stops before the live registry. Run again whenever
+    #    this run's last passing deploy init was over other bytes: a refused init leaves the edited file behind, and the
+    #    next run must not take it as rehearsed.
     $text = [System.IO.File]::ReadAllText($OperatorToml, [System.Text.Encoding]::UTF8)
-    $pattern = "'(?<pre>[^']*/strategies/packages/{0}/)(?<ver>[^/']+)(?<post>/strategy\.toml)'" -f [regex]::Escape($PackageStrategy)
-    $hits = [regex]::Matches($text, $pattern)
-    Assert ($hits.Count -eq 1) "deploy.toml: expected one $PackageStrategy package source, found $($hits.Count)"
-    if ($hits.Count -eq 1 -and $hits[0].Groups['ver'].Value -ne $PackageVersion) {
-        $from = $hits[0].Groups['ver'].Value
-        $evaluator = [System.Text.RegularExpressions.MatchEvaluator] { param($m) "'" + $m.Groups['pre'].Value + $PackageVersion + $m.Groups['post'].Value + "'" }
-        $edited = [regex]::Replace($text, $pattern, $evaluator)
-        Log "  deploy.toml $PackageStrategy $from -> $PackageVersion"
-        Invoke-Change "edit $OperatorToml ($PackageStrategy $from -> $PackageVersion)" { Write-Utf8 $OperatorToml $edited }
-        Invoke-DeployInit 'deploy-init-package.txt' $target
-    } elseif ($hits.Count -eq 1) {
-        Log "  deploy.toml already names $target"
+    $edit = Edit-PackageSetOperatorText -Text $text -Targets $targets -Retire $retire -Derivable (Get-DerivedVocabulary $Repo $release) `
+        -Templates (Get-CapabilityTemplates) -NoReconcile:$NoCapabilityReconcile
+    foreach ($line in $edit.Report) { Log "  $line" }
+    if ($edit.Changed) {
+        Invoke-Change "edit $OperatorToml (the package set and its capability tables, above)" { Write-Utf8 $OperatorToml $edit.Text }
+    }
+    $sha = Get-TextSha $edit.Text
+    $init = $st.package_init
+    if ($edit.Changed -or -not $init -or [string]$init.operator_sha -ne $sha) {
+        Invoke-DeployInit 'deploy-init-package.txt' @($targets | ForEach-Object { $_.Target }) $retire
+        if (-not $WhatIfPreference) {
+            Set-DeployState 'package_init' ([pscustomobject]@{ operator_sha = $sha; members = $edit.Members; at = (Get-Date).ToString('s') })
+        }
+    } else {
+        Log "  deploy.toml names the set and this run's deploy init passed over these bytes (sha256 $sha)"
     }
 
     # 3. the databases at this release's generations: a first boot without the runner when they are not
@@ -1788,162 +1830,17 @@ function Step-O-ActivatePackage {
              $gen['runtime.sqlite'], $gen['execution.sqlite'], $want['runtime.sqlite'], $want['execution.sqlite'])
         Invoke-FirstBoot
         if ($WhatIfPreference) {
-            Log "WHATIF: the handover is read after the first boot (stockctl packages reads generation $($want['runtime.sqlite']) only); then register $target, supersede the open candidates when no lot is open, and activate"
+            Log ("WHATIF: the handovers are read after the first boot (stockctl packages reads generation {0} only); then one register of the new packages, the open candidates of a re-versioned strategy with no open lot superseded, and one activate: the set ACTIVE, {1} RETIRED, every other member as it is" -f
+                 $want['runtime.sqlite'], $(if ($retire.Count) { $retire -join ', ' } else { 'none' }))
             return
         }
     }
 
-    # 4. the handover, read-only
-    $h = Invoke-PackagesJson @('handover', 'C:/stock/state', $target)
-    Assert ($h.ok -eq $true) "stockctl packages handover: $($h.reason) $($h.detail)"
-    if ($h.ok -ne $true) { return }
-    $current = if ($h.current) { [string]$h.current.strategy } else { '(none)' }
-    $candidates = [int64]0
-    foreach ($g in @($h.open_candidates)) { if ($g) { $candidates += [int64]$g.count } }
-    Log ("  handover: revision {0}, {1} now {2} {3}, open candidates {4}, open lots {5}, {6} registered {7}" -f
-         $h.active_revision, $PackageStrategy, $current, $(if ($h.current) { $h.current.state } else { '' }), $candidates, $h.open_lots, $target, $h.target_registered)
-    foreach ($b in @($h.blocked_by)) { if ($b) { Log "  blocked by: $b" } }
-    if ($h.current -and [string]$h.current.strategy -eq $target) {
-        Log "$target is already $($h.current.state) in revision $($h.active_revision)"
-        Set-DeployState 'package' ([pscustomobject]@{ target = $target; revision = $h.active_revision; from = $current })
-        return
+    # 4. the registry, one revision (package-set.ps1 Invoke-PackageSetRegistry)
+    $r = Invoke-PackageSetRegistry $Ctl ($State.Replace('\', '/')) $targets $retire
+    if ($r -and -not $WhatIfPreference) {
+        Set-DeployState 'packages' ([pscustomobject]@{ previous_revision = $r.Previous; revision = $r.Revision; members = $r.Members })
     }
-    if ([int64]$h.open_lots -gt 0) {
-        foreach ($step in @($h.steps)) { if ($step) { Log "  drain step: $step" } }
-        Fail ("{0} still owns {1} open lot(s) and {2} open candidate(s): a lot stays on the version it entered under, so the drain comes first (steps above; the runtime start it needs is the owner's approval) - {3} is not activated" -f
-              $current, $h.open_lots, $candidates, $target)
-    }
-
-    # 5. registered (idempotent): the supersession links to its package, the activation deploys it
-    if (-not $h.target_registered) {
-        Invoke-Change "stockctl packages register C:/stock/state $source" {
-            $reg = Invoke-PackagesJson @('register', 'C:/stock/state', $source)
-            Assert ($reg.ok -eq $true) "stockctl packages register: $($reg.reason) $($reg.detail)"
-            foreach ($pkg in @($reg.packages)) { if ($pkg) { Log "  register: $($pkg.strategy) $($pkg.outcome) $($pkg.package_hash)" } }
-        }
-    }
-
-    # 6. open candidates and no lot: the deployed version's candidates closed SUPERSEDED by the target (packages.rs
-    #    `supersede`, each linked to the target's package with the operator and the instant); a refusal stops here
-    $script:SupersededNote = $null
-    if ($candidates -gt 0) {
-        Assert ($null -ne $h.current) "$candidates open $PackageStrategy candidate(s) and no deployed $PackageStrategy version to supersede"
-        $old = [string]$h.current.strategy
-        $foreign = @(@($h.open_candidates) | Where-Object { $_ -and ('{0}@{1}' -f $PackageStrategy, $_.version) -ne $old })
-        Assert ($foreign.Count -eq 0) ("open candidates of a version other than {0}: {1}" -f $old, (($foreign | ForEach-Object { '{0} x{1}' -f $_.version, $_.count }) -join ', '))
-        Invoke-Change "stockctl packages supersede C:/stock/state $old --by $PackageVersion" {
-            $sup = Invoke-PackagesJson @('supersede', 'C:/stock/state', $old, '--by', $PackageVersion)
-            Assert ($sup.ok -eq $true) "stockctl packages supersede: $($sup.reason) $($sup.detail)"
-            $groups = (@($sup.closed_groups) | Where-Object { $_ } | ForEach-Object {
-                '{0}{1} x{2}' -f $_.state, $(if ($_.entry_state) { '/' + $_.entry_state } else { '' }), $_.count }) -join ', '
-            Log ("  supersede: {0} open candidate(s) of {1} closed SUPERSEDED by {2} ({3}); {4} linked by an earlier run" -f
-                 $sup.closed, $old, $sup.by, $groups, $sup.previously_superseded)
-            Log ("  supersede: {0} already past their scenario expiry at the instant: closed SUPERSEDED, not HORIZON_EXPIRED" -f $sup.past_expiry)
-            $script:SupersededNote = ("{0} open candidate(s) of {1} were closed SUPERSEDED by {2} while {1} stays the deployed version: a runner started now runs {1} with no open {3} candidate (their watch records end, no order is affected, new discoveries go on) - run step o again, which activates {2}" -f
-                                      $sup.closed, $old, $sup.by, $PackageStrategy)
-        }
-        if ($WhatIfPreference) {
-            Log "WHATIF: the handover is read again after the supersession; then activate $target"
-            return
-        }
-    }
-
-    # 7. the set with this strategy re-versioned and every other member as it is. After a supersession every failure
-    #    from here stops loudly: the strategy's candidates are closed and the old version is still the deployed one.
-    try {
-        if ($script:SupersededNote) {
-            $h = Invoke-PackagesJson @('handover', 'C:/stock/state', $target)
-            Assert ($h.ok -eq $true) "stockctl packages handover after supersede: $($h.reason) $($h.detail)"
-            $left = [int64]0
-            foreach ($g in @($h.open_candidates)) { if ($g) { $left += [int64]$g.count } }
-            Assert ($left -eq 0 -and [int64]$h.open_lots -eq 0) "after supersede the handover reads $left open candidate(s) and $($h.open_lots) open lot(s)"
-            $blocked = @(@($h.blocked_by) | Where-Object { $_ })
-            Assert ($blocked.Count -eq 0) "after supersede the handover is blocked by: $($blocked -join '; ')"
-            Log "  handover after supersede: clear"
-        }
-        $list = Invoke-PackagesJson @('list', 'C:/stock/state')
-        Assert ($list.ok -eq $true) "stockctl packages list: $($list.reason) $($list.detail)"
-        $revision = if ($list.active) { [int64]$list.active.revision } else { [int64]0 }
-        $others = @(if ($list.active) { @($list.active.members) | Where-Object { $_ -and -not ([string]$_.strategy).StartsWith("$PackageStrategy@") } })
-        $kept = @($others | ForEach-Object { '{0}={1}' -f $_.strategy, $_.state })
-        $tokens = @($target) + $kept
-        Invoke-Change ("stockctl packages activate C:/stock/state {0} --expected-revision {1}" -f ($tokens -join ' '), $revision) {
-            $act = Invoke-PackagesJson (@('activate', 'C:/stock/state') + $tokens + @('--expected-revision', [string]$revision))
-            Assert ($act.ok -eq $true) "stockctl packages activate: $($act.reason) $($act.detail)"
-            Log "  activate: revision $($act.previous_revision) -> $($act.revision)"
-        }
-        if (-not $WhatIfPreference) {
-            $after = Invoke-PackagesJson @('list', 'C:/stock/state')
-            Assert ($after.ok -eq $true -and $null -ne $after.active) "stockctl packages list after activate: $($after.reason) $($after.detail)"
-            $mine = @(@($after.active.members) | Where-Object { $_ -and ([string]$_.strategy).StartsWith("$PackageStrategy@") })
-            Assert ($mine.Count -eq 1 -and [string]$mine[0].strategy -eq $target -and [string]$mine[0].state -eq 'ACTIVE') ("after activate {0} reads {1}" -f $PackageStrategy, (($mine | ForEach-Object { "$($_.strategy)=$($_.state)" }) -join ', '))
-            $now = @(@($after.active.members) | Where-Object { $_ -and -not ([string]$_.strategy).StartsWith("$PackageStrategy@") } | ForEach-Object { '{0}={1}' -f $_.strategy, $_.state })
-            Assert (($now -join ' ') -eq ($kept -join ' ')) "the other members changed: before '$($kept -join ' ')', after '$($now -join ' ')'"
-            Log ("{0} ACTIVE in revision {1} (was {2}); kept {3}" -f $target, $after.active.revision, $current, ($now -join ' '))
-            Set-DeployState 'package' ([pscustomobject]@{ target = $target; revision = $after.active.revision; from = $current })
-        }
-    } catch {
-        if ($script:SupersededNote) {
-            Fail ("NOT ACTIVATED AFTER THE SUPERSESSION - DO NOT START THE RUNNER: {0}. Cause: {1}" -f $script:SupersededNote, "$_")
-        }
-        throw
-    }
-}
-
-# Step o [Shadow], second half: every strategy of -RetireStrategies leaves deploy.toml's packages (deploy init then
-# rehearses the set without it) and is RETIRED in the live registry, every other member kept as it is. RETIRED is
-# terminal (packages.rs: a retired package is never ACTIVE or NO_NEW again) and the store refuses it while the
-# strategy still owns an open lot - a refusal stops here with the registry as it was. Runs on its own even when the
-# first half found -PackageStrategy already at -PackageVersion and returned early.
-function Step-O-RetireStrategies {
-    $retire = @($RetireStrategies | Where-Object { $_ })
-    if ($retire.Count -eq 0) { Log '  retire: no strategy listed'; return }
-    Assert (@(Get-StackProcesses).Count -eq 0) 'a runner/desk process is up (step c): the registry is written only while the platform is stopped'
-    $names = $retire -join ', '
-
-    # 1. deploy.toml: the package lines go, deploy init rehearses the set without them
-    $text = [System.IO.File]::ReadAllText($OperatorToml, [System.Text.Encoding]::UTF8)
-    $edited = $text
-    foreach ($s in $retire) {
-        $line = "(?m)^[ \t]*'[^']*/strategies/packages/{0}/[^/']+/strategy\.toml',?[ \t]*(#[^\r\n]*)?\r?\n" -f [regex]::Escape($s)
-        $edited = [regex]::Replace($edited, $line, '')
-    }
-    if ($edited -ne $text) {
-        Log "  deploy.toml: the package line(s) of $names removed"
-        Invoke-Change "edit $OperatorToml (retire $names)" { Write-Utf8 $OperatorToml $edited }
-        Invoke-DeployInit 'deploy-init-retire.txt' ('{0}@{1}' -f $PackageStrategy, $PackageVersion)
-        if (-not $WhatIfPreference) {
-            $out = [System.IO.File]::ReadAllText((Join-Path $Work 'deploy-init-retire.txt'))
-            foreach ($s in $retire) { Assert (-not ($out -match ('rehearsal: Runner::boot passed with[^\r\n]*' + [regex]::Escape($s) + '@'))) "deploy init still rehearses $s" }
-        }
-    } else {
-        Log "  deploy.toml names none of $names"
-    }
-    if ($WhatIfPreference) { Log "WHATIF: then $names RETIRED in the live registry (stockctl packages activate ... =RETIRED)"; return }
-
-    # 2. the live registry: one activate, the retired members =RETIRED, every other member at its state
-    $list = Invoke-PackagesJson @('list', 'C:/stock/state')
-    Assert ($list.ok -eq $true) "stockctl packages list: $($list.reason) $($list.detail)"
-    if ($null -eq $list.active) { Log '  registry: no active revision - nothing to retire'; return }
-    $members = @(@($list.active.members) | Where-Object { $_ })
-    $leaving = { param($m) $retire -contains ([string]$m.strategy).Split('@')[0] }
-    $todo = @($members | Where-Object { (& $leaving $_) -and [string]$_.state -ne 'RETIRED' })
-    if ($todo.Count -eq 0) { Log "  registry: none of $names deployed, or already RETIRED"; return }
-    $tokens = @($members | ForEach-Object { if (& $leaving $_) { '{0}=RETIRED' -f $_.strategy } else { '{0}={1}' -f $_.strategy, $_.state } })
-    $kept = @($members | Where-Object { -not (& $leaving $_) } | ForEach-Object { '{0}={1}' -f $_.strategy, $_.state })
-    $revision = [int64]$list.active.revision
-    Invoke-Change ("stockctl packages activate C:/stock/state {0} --expected-revision {1}" -f ($tokens -join ' '), $revision) {
-        $act = Invoke-PackagesJson (@('activate', 'C:/stock/state') + $tokens + @('--expected-revision', [string]$revision))
-        Assert ($act.ok -eq $true) "stockctl packages activate (retire $names): $($act.reason) $($act.detail)"
-        Log "  retire: revision $($act.previous_revision) -> $($act.revision)"
-    }
-    $after = Invoke-PackagesJson @('list', 'C:/stock/state')
-    Assert ($after.ok -eq $true -and $null -ne $after.active) "stockctl packages list after retire: $($after.reason) $($after.detail)"
-    $am = @(@($after.active.members) | Where-Object { $_ })
-    foreach ($m in @($am | Where-Object { & $leaving $_ })) { Assert ([string]$m.state -eq 'RETIRED') "after retire $($m.strategy) reads $($m.state)" }
-    $now = @($am | Where-Object { -not (& $leaving $_) } | ForEach-Object { '{0}={1}' -f $_.strategy, $_.state })
-    Assert (($now -join ' ') -eq ($kept -join ' ')) "the other members changed: before '$($kept -join ' ')', after '$($now -join ' ')'"
-    Log ("{0} RETIRED in revision {1}; kept {2}" -f (($todo | ForEach-Object { $_.strategy }) -join ', '), $after.active.revision, ($now -join ' '))
 }
 
 function Step-H-Start {
@@ -2369,7 +2266,7 @@ function Step-H-StartPrevious([long]$Offset) {
 # ---------------------------------------------------------------- main
 $order = [ordered]@{
     'a' = { Step-A-Build }; 'b' = { Step-B-Quiet }; 'c' = { Step-C-NoProcesses }; 'd' = { Step-D-Backup }
-    'e' = { Step-E-Archive }; 'f' = { Step-F-Install }; 'g' = { Step-G-Warm }; 'o' = { Step-O-ActivatePackage; Step-O-RetireStrategies }
+    'e' = { Step-E-Archive }; 'f' = { Step-F-Install }; 'g' = { Step-G-Warm }; 'o' = { Step-O-Packages }
     'h' = { Step-H-Start }
     'i' = { Step-I-DeskData }; 'j' = { Step-J-Desk }; 'k' = { Step-K-WatchdogOn }; 'm' = { Step-M-ShadowInputs }
     'n' = { Step-N-LogonRunner }; 'l' = { Step-L-Summary }
