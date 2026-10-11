@@ -51,6 +51,9 @@ WINDOW = 5  # 미체결 시나리오 TTL 5거래일(STRATEGY §4, STR-31 §2 exp
 READY_ATR = 0.5  # setups::READY_ATR — STR-31 §1 candidate-shaped 근접
 CATALOG_CHASE = 0.05  # 규칙 .2·.3 의 setups::CHASE_CAP — within_reach 의 돌파형 상한(근접 판정용, 주문 상한 아님)
 RULE_PACKAGE_CHASE = 4  # 규칙 .4 부터 근접 상한 = 쌍의 패키지 추격 상한, T3 에도(rule-4-definitions.md §2-4)
+# 앵커 연구 A3 = 급등일 저가(사전등록 §3 (b)). 규칙 .3 까지는 C6 무효화선이 곧 급등일 저가였고, .4 부터 C6 의 X 는 지지존
+# 하단·직전 스윙 저점 중 깊은 쪽이라 스캔 출력의 `surge_low` 열(검출기의 급등일 저가)을 읽는다 — 없으면 멈춘다(사전등록 §10-8).
+RULE_SURGE_COLUMN = 4
 MIN_TURNOVER = {"KR": 1.0e9}
 MIN_PRICE = {"KR": 1000.0}
 FIRST_DECISION = {"KR": 20110103}
@@ -202,6 +205,7 @@ def first_day(market: str) -> int:
 
 
 def load_scan(market: str, rule: int) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, list[str]]:
+    # (규칙 .4 부터 C6 행의 급등일 저가는 `surge_low` 열 — 위 RULE_SURGE_COLUMN)
     """청크마다: 모집단 lane(보통주·실거래 종가·거래대금·첫 결정일) → 그 lane 의 스캔 행 중 카탈로그 쌍의 READY ∧ 근접 행과
     C6 행(앵커 연구, 버킷 무관). 반환 = (카탈로그 후보 모양 행, C6 행, 모집단, 입력 파일)."""
     shaped, c6s, pops, files = [], [], [], []
@@ -218,7 +222,12 @@ def load_scan(market: str, rule: int) -> tuple[pd.DataFrame, pd.DataFrame, pd.Da
                                pc.greater_equal(m["as_of"], first_day(market))))
         p = m.filter(keep).select(["as_of", "instrument", "baseline"]).to_pandas()
         p = p.drop_duplicates(["as_of", "instrument"])
-        t = pq.read_table(path, columns=SCAN_COLUMNS)
+        names = pq.read_schema(path).names
+        surge_column = "surge_low" if rule >= RULE_SURGE_COLUMN else "invalidation"
+        if surge_column not in names:
+            raise SystemExit(f"{path.name}: 규칙 .{rule} 스캔에 `surge_low` 열이 없다 — 앵커 연구 A3(급등일 저가)를 C6 의 새 X 로 "
+                             "바꿔 쓰지 않으려고 멈춘다(사전등록 §10-8)")
+        t = pq.read_table(path, columns=list(dict.fromkeys([*SCAN_COLUMNS, surge_column])))
         counts = t.group_by(SETUP_KEY).aggregate([([], "count_all")])
         if counts.num_rows != t.num_rows:
             raise SystemExit(f"{path.name}: 같은 (as_of, instrument, setup, timing) 행이 둘 이상 — 청크 필터가 순서 의존이 된다")
@@ -230,7 +239,8 @@ def load_scan(market: str, rule: int) -> tuple[pd.DataFrame, pd.DataFrame, pd.Da
         del t, key, cat, c6
         r = r.merge(p[["as_of", "instrument"]], on=["as_of", "instrument"], how="inner", sort=False)
         r["decided"] = ymd_of_d32(r["as_of"])
-        c6s.append(r.loc[r["setup"] == "C6_SURGE_PULLBACK", ["decided", "instrument", "invalidation"]])
+        c6s.append(r.loc[r["setup"] == "C6_SURGE_PULLBACK", ["decided", "instrument", surge_column]]
+                   .rename(columns={surge_column: "surge_low"}))
         r = r[r["bucket"] == "READY"]
         ok = np.zeros(len(r), dtype=bool)
         package_chase = rule >= RULE_PACKAGE_CHASE
@@ -484,7 +494,7 @@ def build(market: str) -> None:
         study: dict[str, pd.DataFrame] = {
             "BASE": pop.loc[pop["baseline"], ["decided", "instrument"]].assign(
                 instrument=lambda x: x["instrument"].astype(str)),
-            "C6": c6.rename(columns={"invalidation": "surge_low"}).drop_duplicates(["decided", "instrument"]),
+            "C6": c6.drop_duplicates(["decided", "instrument"]),
         }
         study.update(precursor_hits(market, pop))
         for name, df in study.items():
