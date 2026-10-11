@@ -111,3 +111,9 @@ leg 의 무장·체결만 일봉으로 근사한다. 러너 규칙 = `compositio
 limit − H). v1 이 바로 그 갈래를 잰다. 스타터 갈래(후보 등급 A ∧ 소스 HIDDEN_GEM·SWING_QUALITY·SEPA·MEGA, `decide_starter`)는 과거의
 등급·소스 이력이 없어 일봉 과거로 다시 만들 수 없다 — Shadow 전방 측정(`SHADOW_FORWARD` 행)의 몫이다. 그래서 v2 가 새로 재는 것은
 C4·D2·D3 이고, S04 T2 쌍의 상태(`LADDER_UNMEASURABLE_V1` 유지 vs 단일 진입 갈래 = MEASURED)는 리드가 정한다.
+
+**T1(F1) 체결 창 (PM 97 2026-10-12, F1-ORH 결과 뒤)**: 러너의 T1 은 신호 다음 세션부터 **09:05~09:30 창에서만** 발화한다(계약 §4 T1).
+일봉 하네스(v1 `LINE_CROSS`)는 하루 어느 때든 E 를 넘으면 체결해, F1 사건 454 중 러너 81 % 대 49 % 로 체결 표본을 1.65 배로 부풀렸다
+(`docs/research/2026-10-12-f1-orh-5m/RESULTS.md` Q1 — 거래당 값은 같다). v2 의 사전등록은 **T1 쌍의 체결을 러너 발화 창으로 거른다**:
+KR 은 5분봉 보관본(2021-07 ~)의 그 세션 슬롯 1~5 로 판정하고(참조 구현 = `scripts/research/f1_orh.py` 갈래 A), 보관본 밖의 날은 T1 행을
+`T1_WINDOW_UNMEASURABLE` 로 둔다(일봉으로 지어내지 않음). 하네스 v2 는 정민님 10-12 방향에 따라 미뤄져 있다(PM 97).
