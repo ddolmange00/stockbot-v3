@@ -2,7 +2,8 @@
 
 > 사전등록: E1 `PREREGISTRATION.md` v2.3(§10), E2 `../2026-10-11-e2-regime-entry-management/PREREGISTRATION.md` v1.1.
 > 산출(git 밖): `data/research/l2-e1p/` — `report/`(configs·funnel·expectancy·`rejections_by_pair`·`setup_priority.v1.json`),
-> `report_e2/`. **자본 순서 표는 커밋하지 않았다**(PM 97 검토 뒤, `strategies/capital` 은 PREREGISTERED 그대로).
+> `report_e2/`. 자본 순서 표는 PM 97 이 검토해 본선에 커밋했다(6324c73f — 이 산출과 같은 바이트, sha256 `cb70bb6a…`). 이 표는 순서이지
+> 우위 주장이 아니다(수축 뒤 전부 음수).
 
 ## 출처
 
@@ -80,11 +81,11 @@
   A8 147/19,481, B1 380/24,641, A7 574/36,745, A4 345/17,453, A1 173/7,025 — 거의 전부 STOP_TOO_WIDE. 반대로 E2 85 %, E1 75 %, D1 72 %,
   C5 55 % 는 대부분 진입. 전체 표 = `report/rejections_by_pair.md`(M0C8 · M0C0, 사유별 열).
 
-## 5. 자본 순서 표 (커밋 안 함 — PM 검토 대기)
+## 5. 자본 순서 표 (PM 검토 뒤 커밋 6324c73f)
 
 `report/setup_priority.v1.json`: MEASURED 17행(C8, DEV n ≥ 100), M15 그룹 μ = −0.085R(DerSimonian–Laird 수축). 순위 상위 = A8 T3(−0.016) ·
-B1 T4(−0.027) · C2 EMA21(−0.028) · C2 EMA10(−0.033) · E4 T6(−0.045) · C5 T5(−0.054) · C1 T5(−0.073) · B2(−0.080) · C3(−0.083), 사다리 의존 13행은
-μ(−0.085), 아래로 C6 · E3 T6 · F2(S08 그룹) · E2 · D1 · E3 T3 · E1 · F1(−0.282). 수축 뒤 값은 모두 음수다. 측정 기록의 `harness` 에
+B1 T4(−0.027) · C2 EMA21(−0.028) · C2 EMA10(−0.033) · E4 T6(−0.045) · C5 T5(−0.054) · C1 T5(−0.073) · B2(−0.080) · C3(−0.083), 사다리 의존 14행(S04 1.5.0 T2 11 · C4 · D2 · D3)과 측정 부족 2행(A5 T3 n 4 ·
+F3 n 49)은 μ(−0.085), 아래로 C6 · E3 T6 · F2(S08 그룹) · E2 · D1 · E3 T3 · E1 · F1(−0.282). 수축 뒤 값은 모두 음수다. 측정 기록의 `harness` 에
 `slip_policy: l2_slip.v2` 가 들어 있다.
 
 ## 6. E2 (유망 0)
@@ -107,8 +108,8 @@ B1 T4(−0.027) · C2 EMA21(−0.028) · C2 EMA10(−0.033) · E4 T6(−0.045) �
 
 ## 8. 다음
 
-- 하네스 v2(사다리 leg): 사다리 의존 13행(S04 1.5.0 T2 · C4 · D2 · D3) 측정.
+- 하네스 v2(사다리 leg): 사다리 의존 14행(S04 1.5.0 T2 11 · C4 · D2 · D3) 측정 — Shadow 시작 뒤(PM 97).
+- **Shadow 전방 비교 후보**(PM 97 10-12): E2 (e) K10 — 하드손절 여유 0.5 → 1.0 ATR. 문턱 미달이라 지금 패키지를 바꾸지 않는다.
 - tag_edge 셋업 태그 두 가족을 현재 태그 규칙 판으로만 거르기(PM 수용, 다음 슬롯).
 - F1 1일차 ORH(KR 5분봉 보관본) 별도 사전등록.
-- 자본 순서 표: PM 검토 뒤 커밋 여부.
 - 재료: `C:\t\c2l2-target` 2.9 GB · worktree `c2-e1p` 는 하네스 v2 까지 둔다. `data/research/l2-e1p` 895 MB(연구 산출, 유지).
