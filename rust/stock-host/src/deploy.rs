@@ -1639,6 +1639,7 @@ fn boot_document(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn shadow_config(
     operator: &OperatorFile,
     plan: &Plan,
