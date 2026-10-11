@@ -297,10 +297,10 @@ RN = `tests/runner.rs`, KV = `src/execution/kis_venue.rs`, PF = `rust/stock-exec
 6. **`plan/LIVE.md:24`** 인수 "LIVE-5 골든 'restart during pending order'" → 골든은 있다(PE `:275`·`:297`, 가짜 브로커, UNKNOWN 까지).
    남은 것 = 실제 venue 로 확정까지(§6 행 4)와 `--features order` 시험의 게이트 편입(§6 '먼저'). `:25` "전송 꺼짐 상태의 보호 청산 자체를 돌린
    골든은 없다" → 동작은 확인됨(check 5 `PAPER_AUTHORITY_MISSING` 거부, §6 행 11), 골든은 추가안 3.
-7. **원화 NAV v2 뒤(§7)** 남는 v1 표기 — 2a 파일 소유 밖이라 손대지 않음:
-   `STRATEGY.md:31` "일 1회 `capital_snapshot.v1`(NAV = 예수금 + USD 예수금 환산 + 보유 평가)" → `capital_snapshot.v2`(보유 = 포지션, USD 보유도 환산),
-   `rust/stock-host/src/surface_http/account_toss.rs:16` 표 `capital_snapshot.v1` → `v2`(v1 은 재계산 못 한 2026-09-27 이전 날), `rust/stock-host/README.md:651` 같음.
-   데스크 읽기 코드는 스키마를 검사하지 않고 `components` 를 그대로 넘기므로(`stage6.ts` `jsonObjectOrNull`) 동작 변경은 없다.
+7. **원화 NAV v2 뒤(§7)** 남는 v1 표기: `STRATEGY.md:31`·`rust/stock-host/README.md:651` 은 리드 허락으로 2a 가 고침(ea5f50fc).
+   남은 것 = `rust/stock-host/src/surface_http/account_toss.rs:16` 표 `capital_snapshot.v1` → `v2`(5a 파일, 다음 묶음). 데스크 읽기 코드는 스키마를
+   검사하지 않고 `components` 를 그대로 넘기므로(`stage6.ts` `jsonObjectOrNull`) 동작 변경은 없다. 리드 결정(10-11): 재계산 못 한 v1 점은 보존하고
+   데스크가 '미장 보유 미포함(v1)' 으로 구분 표시(정상 NAV 와 섞어 그리지 않음) — 5a 데스크 범위.
 
 ## 9. 새로 찾은 위험·설계 공백
 
