@@ -519,6 +519,7 @@ fn config(lake: &Path, history: &History, tape_from_ns: i64) -> RunnerConfig {
             analysis_lake: None,
             features_lake: None,
             regime_basis: None,
+            setup_priority: None,
             regular_cache: None,
         },
         release_identity: RELEASE.into(),

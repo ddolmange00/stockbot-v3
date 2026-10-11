@@ -412,6 +412,7 @@ use super::runner_inputs::{DesignationReading, LakeInputs};
 use super::scan::{
     EntryIntentDraft, FamilyFact, ScanOutput, ScanRuntime, ScanSnapshot, fact_event_id,
 };
+use super::setup_priority::SetupPriorityTable;
 use super::universe_gate::{GateInputs, UniverseExclusion, UniverseGate, completed_session};
 use super::us_universe_gate;
 use super::valuation::{
@@ -726,6 +727,12 @@ pub struct Derivations {
     /// probe. `None` reads none — every `vol_mult` and every US `regime_mult`
     /// stays 1.0 `NOT_READY` (the KR `regime_mult` reads the benchmark).
     pub regime_basis: Option<RegimeBasisTable>,
+    /// The setup packages' capital priority table (`setup_priority.rs`,
+    /// `plan/impl/STR-31-setups.md` §5, 정민님 2026-10-11): each pair's rank,
+    /// ranking value and concurrency cap in its package, which the planner
+    /// orders one tick's requests by. `None` gives no pair a row: the setup
+    /// pairs rank in catalog order, each `priority_row_missing`.
+    pub setup_priority: Option<SetupPriorityTable>,
     /// The directory the past sessions' regular totals are cached in
     /// (`regular_sessions.rs`, "The cache" — the runtime's state directory);
     /// `None` = no cache: every boot reads its window from the lake.
@@ -2696,6 +2703,21 @@ impl Runner {
         {
             bars = bars
                 .with_capacity(Timeframe::D1, depth)
+                .map_err(composition)?;
+        }
+        // `STRUCTURE.SETUPS` reads the lake scan's whole window
+        // (`derive::SETUPS_WINDOW` `D1` bars, `plan/impl/STR-31-setups.md` §1
+        // v1.3): a capacity, not a warmup — the packages' `OHLCV.D1` warmup
+        // stays 260, so a lane is judged from 260 bars while the store keeps
+        // the window. Without it a deployment of setup packages alone (no S04
+        // grade depth above it) is refused by `Derivation::new`.
+        if config.derivations.facts.contains(&super::derive::SETUPS)
+            && bars
+                .capacity(Timeframe::D1)
+                .is_none_or(|held| held < super::derive::SETUPS_WINDOW)
+        {
+            bars = bars
+                .with_capacity(Timeframe::D1, super::derive::SETUPS_WINDOW)
                 .map_err(composition)?;
         }
         let critical = critical_capabilities(&boot, &active, &accounts);

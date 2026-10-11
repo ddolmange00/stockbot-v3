@@ -25,6 +25,7 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 use stock_data::calendar::UsRuleCalendar;
 use stock_data::cost::{KrCostModel, UsCostModel};
+use stock_data::screen::setups::Timing;
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::error::DomainError;
 use stock_domain::exec_mode::ExecutionMode;
@@ -3123,4 +3124,151 @@ fn a_paper_account_declared_before_its_key_is_off_and_shadow_is_ready() {
     let line: Value = serde_json::from_str(line).expect("a JSON line");
     assert_eq!(line["state"], PAPER_ACCOUNT_EXCLUDED);
     assert_eq!(line["reason_code"], PAPER_ACCOUNT_NOT_OPENED);
+}
+
+// ── the setup packages' capital priority ───────────────────────────────────
+
+/// The repository's capital priority table (WP-F, `plan/impl/STR-31-setups.md`
+/// §5).
+fn priority_table_file() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../strategies/capital/setup_priority.v1.json")
+}
+
+/// STR-31 §5: the capital priority table `deploy init` pins
+/// (`runner.derivations.setup_priority`) is checked at load as the file is
+/// and handed to the runner whole — the runner never reads the file. A
+/// document without it loads with none; a table the checker refuses refuses
+/// the config.
+#[test]
+fn the_setup_priority_table_is_read_from_the_config_never_the_file() {
+    let deploy = Deploy::new();
+    let now = time(day(8, 50, 0));
+    let none = deploy
+        .load(&deploy.document())
+        .expect("a config without the table loads")
+        .runner_config(RELEASE, now)
+        .expect("the runner's config");
+    assert!(none.derivations.setup_priority.is_none());
+
+    let file = priority_table_file();
+    let bytes = std::fs::read(&file).expect("the repository's table");
+    let table: Value = serde_json::from_slice(&bytes).expect("a JSON table");
+    let pinned = with(
+        &deploy.document(),
+        "/runner/derivations/setup_priority",
+        json!({"path": file, "sha256": digest(&bytes), "table": table}),
+    );
+    let runner = deploy
+        .load(&pinned)
+        .expect("a pinned table loads")
+        .runner_config(RELEASE, now)
+        .expect("the runner's config");
+    let read = runner
+        .derivations
+        .setup_priority
+        .as_ref()
+        .expect("the pinned table");
+    assert_eq!(read.sha256(), digest(&bytes), "the file's identity");
+    assert_eq!(read.rows().len(), 33, "the 33 runner pairs");
+    let a2 = read
+        .row(
+            "S04_SWING_BREAKOUT@1.5.0",
+            "A2_BOX_BREAKOUT",
+            Timing::LineCross,
+        )
+        .expect("A2 on T2");
+    assert_eq!(
+        (a2.rank, a2.max_concurrent, a2.cap_ppm, a2.value_ppm),
+        (2, 2, 80_000, 0)
+    );
+    assert!(
+        read.row(
+            "S04_SWING_BREAKOUT@1.4.0",
+            "A2_BOX_BREAKOUT",
+            Timing::LineCross
+        )
+        .is_none(),
+        "a row ranks its pair in its own package only"
+    );
+
+    let cases: Vec<(&str, Value, &str)> = vec![
+        (
+            "/runner/derivations/setup_priority/table/schema",
+            json!("stockbot_setup_priority.v0"),
+            "is not stockbot_setup_priority.v1",
+        ),
+        (
+            "/runner/derivations/setup_priority/sha256",
+            json!("ABC"),
+            "is not 64 lowercase hex digits",
+        ),
+        (
+            "/runner/derivations/setup_priority/table/rows/0/timing",
+            json!("T2"),
+            "is not a Timing code",
+        ),
+        (
+            "/runner/derivations/setup_priority/table/rows/1/rank",
+            json!(1),
+            "rank 1 is taken twice",
+        ),
+        (
+            "/runner/derivations/setup_priority/table/rows/1/setup",
+            json!("A1_52W_HIGH"),
+            "is ranked twice",
+        ),
+        (
+            "/runner/derivations/setup_priority/table/rows/0/measurement",
+            json!({"dev": {"n_trades": 0}}),
+            "PREREGISTERED row states a measurement",
+        ),
+        (
+            "/runner/derivations/setup_priority/table/rows/0/cap_variant",
+            json!("8%"),
+            "is not C<whole percent",
+        ),
+        (
+            "/runner/derivations/setup_priority/table/rows/0/package",
+            json!("S04_SWING_BREAKOUT"),
+            "is not ID@VERSION",
+        ),
+        (
+            "/runner/derivations/setup_priority/table/rows/0/max_concurrent",
+            json!(0),
+            "max_concurrent below 1",
+        ),
+        (
+            "/runner/derivations/setup_priority/table/rows/0/source",
+            json!("GUESS"),
+            "is not a priority source",
+        ),
+        (
+            "/runner/derivations/setup_priority/table/rows/0/extra",
+            json!(1),
+            "unknown field `extra`",
+        ),
+        (
+            "/runner/derivations/setup_priority/extra",
+            json!(1),
+            "unknown field `extra`",
+        ),
+    ];
+    for (pointer, value, reason) in cases {
+        let shown = value.to_string();
+        match deploy.load(&with(&pinned, pointer, value)) {
+            Err(error) => assert!(
+                error.to_string().contains(reason),
+                "{pointer} = {shown}: {error}"
+            ),
+            Ok(_) => panic!("{pointer} = {shown} was accepted"),
+        }
+    }
+    let unstated = without(
+        &pinned,
+        "/runner/derivations/setup_priority/table/rows/0/measurement",
+    );
+    let refused = deploy
+        .load(&unstated)
+        .expect_err("an omitted measurement is not a statement");
+    assert!(refused.to_string().contains("measurement"), "{refused}");
 }

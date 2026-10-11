@@ -203,6 +203,19 @@
 //! `NOT_READY` (there is no default target), and every US `regime_mult` too.
 //! `stockctl deploy init` writes it whenever the table file exists.
 //!
+//! # Setup priority
+//!
+//! `runner.derivations.setup_priority` — `{ "path", "sha256", "table" }`, a
+//! key a document may omit — is the capital priority of the setup packages
+//! (`composition/setup_priority.rs`, `plan/impl/STR-31-setups.md` §5, 정민님
+//! 2026-10-11): `table` the `stockbot_setup_priority.v1` file's content as
+//! `deploy init` read it, `path` and `sha256` that file's (provenance — the
+//! runner reads the table here, never the file, and this document's digest
+//! pins it). Checked at load as the file is. Without it no pair has a row:
+//! the setup pairs rank in catalog order, each `priority_row_missing`.
+//! `stockctl deploy init` writes it whenever a setup package is deployed, and
+//! refuses such a deployment without the table.
+//!
 //! # Validated at load
 //!
 //! Before any database or transport opens: the file's digest; the boot
@@ -385,6 +398,7 @@ use crate::composition::runner::{
     PinnedBoot, QuoteSource, Runner, RunnerAccount, RunnerConfig, RunnerPaperAccount, TailFeed,
     TickBudget, TickReport, TrialProvenance, contest_tradable,
 };
+use crate::composition::setup_priority::SetupPriorityTable;
 use crate::composition::{BarStore, BootInputs, IngestClock, RuntimeComposition, SourceProvenance};
 use crate::execution::driver::{
     BookedOrder, DriverError, DriverReport, ExecdDriver, RECONCILE_INTERVAL_NS,
@@ -646,6 +660,10 @@ struct DerivationsDecl {
     /// document may omit — it then names none.
     #[serde(default)]
     regime_basis: Option<RegimeBasisDecl>,
+    /// The setup packages' capital priority table (module doc, "Setup
+    /// priority"); a key a document may omit — it then names none.
+    #[serde(default)]
+    setup_priority: Option<PinnedTableDecl>,
 }
 
 /// `runner.derivations.regime_basis`: the table file `deploy init` read,
@@ -653,6 +671,17 @@ struct DerivationsDecl {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RegimeBasisDecl {
+    #[serde(rename = "path")]
+    _path: PathBuf,
+    sha256: String,
+    table: serde_json::Value,
+}
+
+/// `runner.derivations.setup_priority`: as [`RegimeBasisDecl`] — the file
+/// `deploy init` read, by path and sha256 (provenance), and its content.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PinnedTableDecl {
     #[serde(rename = "path")]
     _path: PathBuf,
     sha256: String,
@@ -1849,6 +1878,16 @@ impl ShadowConfig {
                 })?,
             ),
         };
+        let setup_priority = match runner.derivations.setup_priority {
+            None => None,
+            Some(decl) => Some(
+                SetupPriorityTable::from_value(&decl.table, &decl.sha256).map_err(|error| {
+                    composition(format!(
+                        "shadow config: derivations.setup_priority: {error}"
+                    ))
+                })?,
+            ),
+        };
         let derivations = Derivations {
             weekly_from_daily: runner.derivations.weekly_from_daily,
             facts,
@@ -1863,6 +1902,7 @@ impl ShadowConfig {
             analysis_lake: runner.derivations.analysis_lake,
             features_lake: runner.derivations.features_lake,
             regime_basis,
+            setup_priority,
             // The runtime names its state directory (`local.rs`).
             regular_cache: None,
         };

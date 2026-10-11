@@ -32,6 +32,7 @@ pub mod runner;
 pub mod runner_facts;
 pub mod runner_inputs;
 pub mod scan;
+pub mod setup_priority;
 mod source;
 mod truth;
 pub mod universe_gate;

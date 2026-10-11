@@ -881,6 +881,7 @@ fn config(m: Mkt, dir: &Path, variant: &Variant) -> RunnerConfig {
             analysis_lake: Some(analysis_lake(m, dir)),
             features_lake: features,
             regime_basis: None,
+            setup_priority: None,
             regular_cache: None,
         },
         release_identity: "release-grade-starter".into(),
