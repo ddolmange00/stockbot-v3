@@ -285,6 +285,7 @@ pub(crate) mod ema;
 mod intraday_basis;
 pub(crate) mod oscillators;
 pub(crate) mod patterns;
+pub(crate) mod setups;
 use crate::legacy_import::SourceStatus;
 use crate::legacy_import::py::rfc3339_micros;
 use crate::surface_http::envelope::SourceFile;
@@ -1699,6 +1700,7 @@ fn overlays(
         "zones": ZONES_RULE_TEXT,
         "structure": STRUCTURE_RULE_TEXT,
         "patterns": patterns::PATTERNS_RULE_TEXT,
+        "setups": setups::SETUPS_RULE_TEXT,
         "edge_stats": edge::EDGE_RULE_TEXT,
         "range_52w": "최근 완료 일봉 252세션 고가 최고·저가 최저와 마지막 종가의 위치(%) — 달력 52주 범위는 별도 미구현",
         "change_pct": "직전 봉 종가 대비 종가 변화율(%)",
@@ -1820,6 +1822,7 @@ fn overlays(
                 "blank_reason": format!("봉을 커널 입력으로 옮길 수 없음 — {why}"),
             }),
         },
+        "setups": setups::setups_overlay(tf, kernel_bars(series, scale), edge.map(|e| e.days.as_slice()), from, scale, &|i| label_at(labels, from, i)),
         "edge_stats": edge_stats,
         "range_52w": if tf == Tf::D1 { range_52w(series, from, labels, scale) } else {
             json!({"blank_reason": match tf {

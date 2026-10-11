@@ -1,0 +1,819 @@
+//! `overlays.setups` — the setups the runner trades (STR-31, `plan/impl/STR-31-setups.md` §6)
+//! drawn where the daily scan judged them: identity, state, E / X / H and the geometry the
+//! verdict was judged on (`stock_data::screen::setups::scan_with_geometry`). A display of the
+//! lake's judgement, not a signal: nothing here ranks, sizes or orders, and no level is
+//! re-fitted (the geometry's known limits are WP-A's, `scan_with_geometry` doc).
+//!
+//! **Judgement = the lake's.** Each of the last [`SETUP_LOOKBACK`] completed bars `t` is judged
+//! the way `stock-analysis scan-setups` judges a session: on `bars[t + 1 − SCAN_WINDOW ..= t]`
+//! with their session dates, and only when `t + 1 ≥ LOOKBACK` (the lake's minimum history,
+//! [`stock_analysis::scan_setups`]) — the chart never draws a verdict the lake would not
+//! publish. A pair's **reference** is the latest `t` whose verdict holds it, so a live setup
+//! states the values the setups screen states for the same day; its lines, boxes and pivots are
+//! that verdict's geometry, judged again with geometry at the reference only.
+//!
+//! **State** (the runner's 5-trading-day queue, [`STATE_SESSIONS`]): reference = the last bar →
+//! `READY`; otherwise [`setups::track`] over at most five bars after the reference: the entry
+//! filled → `TRIGGERED` (at the fill bar; a T6 or fired T3 verdict fills at its own close), a
+//! close under X or the hard stop touched while waiting → `INVALIDATED` (at that bar), neither →
+//! `EXPIRED` at the first bar the pair no longer held. The contract's "READY otherwise" would
+//! draw a setup that stopped holding at full strength; the runner closes such a candidate
+//! `SETUP_NOT_LIVE` (contract v1.7), so it is `EXPIRED` here.
+//!
+//! `formed_at` = the first bar of the reference's run inside the lookback; a run that reaches
+//! the first judged bar may have formed earlier than the chart judged, so `formed_at` and
+//! `bars_since_formed` are then null (unknown, not "today"). Every anchor is a served bar's
+//! label; a line, box or pivot reaching before the first served bar starts at it
+//! (`start_clipped`). Levels are statistics (two digits past the price scale), not prices.
+//! `package` and `runner` stay null here: the chart route joins the runner's candidate on the
+//! same pair ([`join_runner`], contract v1.8).
+//!
+//! **Runner join.** [`join_runner`] reads the instrument's candidates from every deployment's
+//! runtime DB (the §16 read-only opener) and, per item, takes the newest open candidate whose
+//! structural scope is the item's pair (`DiscoveryRule::pair_of_scope`, contract §2-1): its id,
+//! package, states and scenario prices (decimal strings, as the runner froze them), and
+//! `chart_matches_runner` — the drawn E and X put on the market tick the way the setup factory
+//! puts the fact's (E up, T4's down; X down) equal the scenario's entry and structure floor.
+//! A drawn verdict newer than the candidate's detection, or a later corporate action on the
+//! back-adjusted chart, makes them differ; the desk says so. The block's `runner_source` states
+//! whether the runtime was read (`READY`) or why not (`NOT_CONFIGURED` / `NOT_READY`), so a null
+//! `runner` is "no candidate" only when the read happened.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use rusqlite::ToSql;
+use serde_json::{Value, json};
+use stock_analysis::scan_setups::{LOOKBACK, SCAN_WINDOW};
+use stock_data::bar::Bar;
+use stock_data::screen::pyf::{Ohlcv, ohlcv_of};
+use stock_data::screen::setups::{
+    self, Bucket, GeometryHit, Outcome, SETUP_RULE, SETUP_TIMINGS, SetupHit, Timing, Track,
+};
+use stock_data::tick::round_to_market_tick;
+use stock_domain::market::MarketId;
+use stock_domain::numeric::{Fixed, Price, RoundMode};
+use stock_strategy::registry::policy::DiscoveryRule;
+
+use super::{Tf, market_id, stat};
+use crate::legacy_import::SourceStatus;
+use crate::legacy_import::py::rfc3339_micros;
+use crate::surface_http::analysis::Instrument;
+use crate::surface_http::envelope::SourceFile;
+use crate::surface_http::runtime::read::{Candidate, candidate_rows, fixed};
+use crate::surface_http::runtime::{RuntimeConfig, open_all};
+
+/// The `setups` overlay rule version (bump on any change of a window, a state rule or a field).
+pub const SETUPS_OVERLAY_RULE: &str = "chart-setups.2026-10-11.1";
+/// How many latest completed bars are judged.
+pub const SETUP_LOOKBACK: usize = 60;
+/// Bars after the reference a state is decided over — the runner's 5-trading-day queue
+/// (`queue_ttl_5_trading_days`).
+pub const STATE_SESSIONS: usize = 5;
+
+/// The `setups` overlay rule in words (the desk shows it as the source note).
+pub const SETUPS_RULE_TEXT: &str = "셋업(stock_data::screen::setups — 레이크 scan-setups 와 같은 판정) — 최근 완료 일봉 60개 각각을 \
+    판정 봉으로 두고 레이크와 같은 창(그 봉까지 310봉, 앞 이력 260봉 이상)으로 판정. 셋업마다 가장 최근에 성립한 봉의 판정 \
+    (진입선 E · 무효선 X · 하드 손절 H · 판정 기하)을 그리고 그 뒤 5봉으로 상태를 정함: 그 봉이 마지막 봉 = 준비, \
+    진입선 체결 = 체결, 대기 중 X 아래 마감·H 닿음 = 무효, 그 밖 = 만료(셋업이 더 이상 성립하지 않음 — 러너도 후보를 닫음). \
+    표시 전용 — 매매 신호·점수·주문 입력 아님";
+
+/// A `(setup, timing)` pair — the `SETUP_TIMINGS` element.
+type Pair = (&'static str, Timing);
+
+/// A chart state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum State {
+    Ready,
+    Triggered,
+    Invalidated,
+    Expired,
+}
+
+impl State {
+    const fn code(self) -> &'static str {
+        match self {
+            State::Ready => "READY",
+            State::Triggered => "TRIGGERED",
+            State::Invalidated => "INVALIDATED",
+            State::Expired => "EXPIRED",
+        }
+    }
+}
+
+/// The state of a pair whose latest holding verdict is on bar `reference`, and the bar the state
+/// is stated at (module doc, "State"). `track` = the hit tracked over the bars after the
+/// reference (at most [`STATE_SESSIONS`]); unused when the reference is the last bar.
+fn state_of(reference: usize, last: usize, track: Option<&Track>) -> (State, usize) {
+    if reference >= last {
+        return (State::Ready, last);
+    }
+    match track {
+        Some(t) if t.fill_after.is_some() => {
+            (State::Triggered, reference + t.fill_after.unwrap_or(0))
+        }
+        Some(t) if t.outcome == Outcome::WatchInvalidated => {
+            (State::Invalidated, reference + t.end_after)
+        }
+        _ => (State::Expired, reference + 1),
+    }
+}
+
+fn blank(why: &str) -> Value {
+    json!({
+        "rule_version": SETUP_RULE,
+        "overlay_rule": SETUPS_OVERLAY_RULE,
+        "lookback": SETUP_LOOKBACK,
+        "items": null,
+        "blank_reason": why,
+    })
+}
+
+/// A ratio to four decimals (`entry_dist_atr`).
+fn ratio(value: f64) -> Value {
+    if value.is_finite() {
+        json!((value * 10_000.0).round() / 10_000.0)
+    } else {
+        Value::Null
+    }
+}
+
+/// The window the lake judges bar `t` on.
+fn window(t: usize) -> std::ops::RangeInclusive<usize> {
+    (t + 1).saturating_sub(SCAN_WINDOW)..=t
+}
+
+/// `D1_SETUP_<SETUP>_<Tn>` — the runner's structural scope of a pair (contract §2).
+pub(crate) fn scope_of(setup: &str, timing: Timing) -> String {
+    format!("D1_SETUP_{setup}_{}", timing.short())
+}
+
+/// What one item is built from.
+struct Judged {
+    /// The bar whose verdict is drawn.
+    reference: usize,
+    pair: Pair,
+    /// The judged window's first bar (geometry anchors are offsets from it).
+    offset: usize,
+    geometry: GeometryHit,
+    state: State,
+    state_at: usize,
+    /// The run's first bar inside the lookback, when the run did not reach its first judged bar.
+    formed: Option<usize>,
+}
+
+/// One item's JSON; anchors before `from` start at it.
+fn item(j: &Judged, last: usize, from: usize, scale: u8, label: &dyn Fn(usize) -> Value) -> Value {
+    let hit: &SetupHit = &j.geometry.hit;
+    let g = &j.geometry.geometry;
+    let mut clipped = false;
+    let mut lines = Vec::new();
+    for l in &g.lines {
+        let (a, b) = (j.offset + l.from.at, j.offset + l.to.at);
+        if b < from {
+            clipped = true;
+            continue;
+        }
+        let start = a.max(from);
+        clipped |= start > a;
+        // A straight line between its two anchors, read at the clipped start.
+        let level = if b > a {
+            l.from.level + (l.to.level - l.from.level) * (start - a) as f64 / (b - a) as f64
+        } else {
+            l.from.level
+        };
+        lines.push(json!({
+            "role": l.role.code(),
+            "from": {"at": label(start), "level": stat(level, scale)},
+            "to": {"at": label(b), "level": stat(l.to.level, scale)},
+            "extend": l.extend,
+        }));
+    }
+    let mut boxes = Vec::new();
+    for x in &g.boxes {
+        let (a, b) = (j.offset + x.from_at, j.offset + x.to_at);
+        if b < from {
+            clipped = true;
+            continue;
+        }
+        let start = a.max(from);
+        clipped |= start > a;
+        boxes.push(json!({
+            "role": x.role.code(),
+            "from_at": label(start),
+            "to_at": label(b),
+            "lo": stat(x.lo.min(x.hi), scale),
+            "hi": stat(x.lo.max(x.hi), scale),
+        }));
+    }
+    let mut pivots = Vec::new();
+    for p in &g.pivots {
+        let at = j.offset + p.at;
+        if at < from {
+            clipped = true;
+            continue;
+        }
+        pivots
+            .push(json!({"at": label(at), "price": stat(p.price, scale), "label": p.label.code()}));
+    }
+    json!({
+        "setup": hit.setup,
+        "timing": hit.timing.short(),
+        "fact_id": setups::fact_id(hit.setup, hit.timing),
+        "archetype": hit.archetype.code(),
+        "playbook": hit.playbook,
+        "package": null,
+        "scope": scope_of(hit.setup, hit.timing),
+        "state": j.state.code(),
+        "state_at": label(j.state_at),
+        "bucket": hit.bucket.code(),
+        "fired": hit.fired,
+        // `candidate_tags::SetupFired::candidate_shaped`: READY ∧ within reach ∧ not observe-only.
+        "shaped": hit.bucket == Bucket::Ready && hit.proximity_ok() && !hit.observe_only(),
+        "formed_at": j.formed.map_or(Value::Null, |f| label(f)),
+        "bars_since_formed": j.formed.map_or(Value::Null, |f| json!(last - f)),
+        "start_clipped": clipped,
+        "entry": stat(hit.entry, scale),
+        "invalidation": stat(hit.invalidation, scale),
+        "hard_stop": stat(hit.hard_stop, scale),
+        "atr": stat(hit.atr, scale),
+        "entry_dist_atr": ratio(hit.entry_dist_atr()),
+        "lines": lines,
+        "boxes": boxes,
+        "pivots": pivots,
+        "runner": null,
+    })
+}
+
+/// The inputs both overlays read, or the blank that says why there are none.
+fn inputs<'a>(
+    tf: Tf,
+    kernel: Result<Vec<Bar>, String>,
+    days: Option<&'a [i32]>,
+) -> Result<(Vec<Bar>, &'a [i32]), Value> {
+    if tf != Tf::D1 {
+        return Err(blank("셋업은 일봉 차트에서만(판정 = 일봉 스캔 규칙)"));
+    }
+    let bars = kernel.map_err(|why| blank(&format!("봉을 커널 입력으로 옮길 수 없음 — {why}")))?;
+    let Some(days) = days else {
+        return Err(blank(
+            "거래일을 해석할 수 없는 봉이 있어 셋업을 판정하지 않음",
+        ));
+    };
+    if days.len() != bars.len() {
+        return Err(blank("봉과 거래일 수가 맞지 않아 셋업을 판정하지 않음"));
+    }
+    if bars.is_empty() {
+        return Err(blank("봉 없음"));
+    }
+    if bars.len() < LOOKBACK {
+        return Err(blank(&format!(
+            "이력 부족 — 판정 봉까지 {LOOKBACK}봉이 있어야 판정(레이크와 같은 기준), 이 차트 {}봉",
+            bars.len()
+        )));
+    }
+    Ok((bars, days))
+}
+
+/// Orders items: latest reference first, then the `SETUP_TIMINGS` order.
+fn order(pair: &Pair) -> usize {
+    SETUP_TIMINGS
+        .iter()
+        .position(|p| p == pair)
+        .unwrap_or(usize::MAX)
+}
+
+/// The `setups` overlay of a chart's completed bars (`kernel` = the bars as kernel input, one
+/// scale `scale`; `days` = each bar's session date; the served bars are `from..`, `label(i)`
+/// names bar `i`). Daily charts only.
+pub(crate) fn setups_overlay(
+    tf: Tf,
+    kernel: Result<Vec<Bar>, String>,
+    days: Option<&[i32]>,
+    from: usize,
+    scale: u8,
+    label: &dyn Fn(usize) -> Value,
+) -> Value {
+    let (bars, days) = match inputs(tf, kernel, days) {
+        Ok(inputs) => inputs,
+        Err(blank) => return blank,
+    };
+    let last = bars.len() - 1;
+    let first = (last + 1).saturating_sub(SETUP_LOOKBACK).max(LOOKBACK - 1);
+    // Presence: the pairs each judged bar's verdict holds.
+    let held: Vec<BTreeSet<Pair>> = (first..=last)
+        .map(|t| {
+            let w = window(t);
+            setups::scan(&bars[w.clone()], &days[w])
+                .iter()
+                .map(|h| (h.setup, h.timing))
+                .collect()
+        })
+        .collect();
+    let holds = |t: usize, pair: &Pair| held[t - first].contains(pair);
+    // Each pair's reference: the latest judged bar holding it.
+    let mut reference: BTreeMap<Pair, usize> = BTreeMap::new();
+    for (k, set) in held.iter().enumerate() {
+        for pair in set {
+            reference.insert(*pair, first + k);
+        }
+    }
+    // Geometry once per reference bar.
+    let mut by_bar: BTreeMap<usize, Vec<Pair>> = BTreeMap::new();
+    for (pair, t) in &reference {
+        if *t >= from {
+            by_bar.entry(*t).or_default().push(*pair);
+        }
+    }
+    let ohlcv: Vec<Ohlcv> = ohlcv_of(&bars);
+    let mut judged: Vec<Judged> = Vec::new();
+    for (t, pairs) in by_bar {
+        let w = window(t);
+        let offset = *w.start();
+        let geometry = setups::scan_with_geometry(&bars[w.clone()], &days[w]);
+        for pair in pairs {
+            let Some(g) = geometry
+                .iter()
+                .find(|g| (g.hit.setup, g.hit.timing) == pair)
+            else {
+                continue;
+            };
+            let track = (t < last).then(|| {
+                let after = &ohlcv[t + 1..=(t + STATE_SESSIONS).min(last)];
+                setups::track(&g.hit, after)
+            });
+            let (state, state_at) = state_of(t, last, track.as_ref());
+            let mut formed = t;
+            while formed > first && holds(formed - 1, &pair) {
+                formed -= 1;
+            }
+            judged.push(Judged {
+                reference: t,
+                pair,
+                offset,
+                geometry: g.clone(),
+                state,
+                state_at,
+                formed: (formed > first).then_some(formed),
+            });
+        }
+    }
+    judged.sort_by(|a, b| {
+        b.reference
+            .cmp(&a.reference)
+            .then_with(|| order(&a.pair).cmp(&order(&b.pair)))
+    });
+    let items: Vec<Value> = judged
+        .iter()
+        .map(|j| item(j, last, from, scale, label))
+        .collect();
+    json!({
+        "rule_version": SETUP_RULE,
+        "overlay_rule": SETUPS_OVERLAY_RULE,
+        "lookback": SETUP_LOOKBACK,
+        "items": items,
+        "blank_reason": null,
+    })
+}
+
+/// The mini chart's `setups` (`ui.symbol_quick.v1` `mini_chart.overlays.setups`, contract §6):
+/// the verdict of the last bar only — every pair it holds, `READY` — with the same item schema,
+/// anchors before `from` (the first mini bar) starting at it; no run is walked, so `formed_at`
+/// is null.
+pub(crate) fn last_bar_overlay(
+    kernel: Result<Vec<Bar>, String>,
+    days: Option<&[i32]>,
+    from: usize,
+    scale: u8,
+    label: &dyn Fn(usize) -> Value,
+) -> Value {
+    let (bars, days) = match inputs(Tf::D1, kernel, days) {
+        Ok(inputs) => inputs,
+        Err(blank) => return blank,
+    };
+    let last = bars.len() - 1;
+    let w = window(last);
+    let offset = *w.start();
+    let mut hits = setups::scan_with_geometry(&bars[w.clone()], &days[w]);
+    hits.sort_by_key(|g| order(&(g.hit.setup, g.hit.timing)));
+    let items: Vec<Value> = hits
+        .into_iter()
+        .map(|geometry| {
+            let judged = Judged {
+                reference: last,
+                pair: (geometry.hit.setup, geometry.hit.timing),
+                offset,
+                geometry,
+                state: State::Ready,
+                state_at: last,
+                formed: None,
+            };
+            item(&judged, last, from, scale, label)
+        })
+        .collect();
+    json!({
+        "rule_version": SETUP_RULE,
+        "overlay_rule": SETUPS_OVERLAY_RULE,
+        "lookback": 1,
+        "items": items,
+        "blank_reason": null,
+    })
+}
+
+// ── the runner join (contract v1.8: the chart route, after `read_tf_page`) ─────
+
+/// Candidates read per instrument and deployment for the join (newest first).
+const JOIN_CANDIDATES: usize = 50;
+
+/// The pair a candidate's structural scope names, when a setup rule owns it.
+fn pair_of(candidate: &Candidate) -> Option<Pair> {
+    let scope = candidate.record.id.structural_scope();
+    DiscoveryRule::ALL
+        .iter()
+        .find_map(|rule| rule.pair_of_scope(scope))
+}
+
+/// A drawn level put on the market tick the way the setup factory puts a fact's
+/// (`factory.rs` `on_lane_tick`): the statistic at six decimals (the fact's precision), rounded
+/// to the market tick in `mode`, on `lane` (the scenario price's scale).
+fn on_tick(market: MarketId, value: f64, mode: RoundMode, lane: u8) -> Option<Price> {
+    let raw = (value * 1e6).round();
+    if !raw.is_finite() || raw.abs() >= 9.0e18 {
+        return None;
+    }
+    let price: Price = Fixed::new(raw as i64, 6).ok()?;
+    let work = price.normalize_to(lane.max(6)).ok()?;
+    round_to_market_tick(market, work, mode)
+        .ok()?
+        .normalize_to(lane)
+        .ok()
+}
+
+/// The drawn E and X against the candidate's scenario (module doc, "Runner join"); `None` when
+/// the candidate has no scenario or a level cannot be put on the tick.
+fn chart_matches(
+    item: &Value,
+    candidate: &Candidate,
+    timing: Timing,
+    market: MarketId,
+) -> Option<bool> {
+    let scenario = candidate.record.scenario.as_ref()?;
+    let c = scenario.coordinates();
+    let entry = c.entry();
+    let floor = c.structure_floor()?;
+    let mode = if timing == Timing::LimitAtLine {
+        RoundMode::Down
+    } else {
+        RoundMode::Up
+    };
+    let e = on_tick(market, item["entry"].as_f64()?, mode, entry.scale())?;
+    let x = on_tick(
+        market,
+        item["invalidation"].as_f64()?,
+        RoundMode::Down,
+        floor.scale(),
+    )?;
+    Some(e.raw() == entry.raw() && x.raw() == floor.raw())
+}
+
+/// The runner's block of one joined item.
+fn runner_block(item: &Value, candidate: &Candidate, timing: Timing, market: MarketId) -> Value {
+    let record = &candidate.record;
+    let coordinates = record.scenario.as_ref().map(|s| s.coordinates());
+    json!({
+        "candidate_id": record.id.as_str(),
+        "strategy": record.id.strategy_id(),
+        "candidate_state": record.state.code(),
+        "entry_state": record.entry.map(|e| e.code()),
+        "entry": coordinates.map(|c| fixed(c.entry())),
+        "invalidation": coordinates.and_then(|c| c.structure_floor().map(fixed)),
+        "hard_stop": coordinates.and_then(|c| c.stop().map(fixed)),
+        "expiry_at": coordinates.and_then(|c| rfc3339_micros(c.expiry_at_ns().div_euclid(1_000))),
+        "chart_matches_runner": chart_matches(item, candidate, timing, market),
+    })
+}
+
+/// The instrument's candidates in every deployment's runtime DB (newest first), or why the
+/// runtime was not read: `(candidates, status, reason)`.
+fn runner_candidates(
+    config: &RuntimeConfig,
+    inst: &Instrument,
+) -> (Vec<Candidate>, &'static str, Option<String>) {
+    if !config.configured() {
+        return (
+            Vec::new(),
+            "NOT_CONFIGURED",
+            Some("러너 상태 폴더가 지정되지 않음 — 러너 후보를 잇지 않음".into()),
+        );
+    }
+    let opened = open_all(config);
+    if !opened.instruments.configured() {
+        return (
+            Vec::new(),
+            "NOT_READY",
+            Some("배포 설정(--shadow-config)이 없어 종목을 러너 종목으로 잇지 못함".into()),
+        );
+    }
+    let unread: Vec<String> = opened
+        .files
+        .iter()
+        .filter(|f| f.name == "runtime_db" && f.status != SourceStatus::Ok)
+        .filter_map(|f| f.blank_reason.clone())
+        .collect();
+    if !unread.is_empty() {
+        return (Vec::new(), "NOT_READY", Some(unread.join("; ")));
+    }
+    let ids = opened.instruments.ids_of(inst.market, &inst.symbol);
+    let sql = format!(
+        "SELECT candidate_id, instrument_id, record_json FROM candidate_record WHERE instrument_id = ?1 \
+         ORDER BY created_at_ns DESC, candidate_id LIMIT {JOIN_CANDIDATES}"
+    );
+    let mut found = Vec::new();
+    let mut defects = Vec::new();
+    for (_, runtime, _) in &opened.deployments {
+        let Some(conn) = runtime else {
+            continue;
+        };
+        for id in &ids {
+            match candidate_rows(conn, &sql, &[id as &dyn ToSql], &mut defects) {
+                Ok(rows) => found.extend(rows),
+                Err(e) => {
+                    return (
+                        Vec::new(),
+                        "NOT_READY",
+                        Some(format!("러너 DB 읽기 실패 — {e}")),
+                    );
+                }
+            }
+        }
+    }
+    found.sort_by(|a, b| {
+        b.record
+            .created
+            .decision_at_ns()
+            .cmp(&a.record.created.decision_at_ns())
+    });
+    let outside = ids.is_empty().then(|| {
+        format!(
+            "배포 설정에 {} {} 없음 — 러너 유니버스 밖 종목(러너가 보지 않음)",
+            inst.market, inst.symbol
+        )
+    });
+    (found, "READY", outside)
+}
+
+/// The chart route's join (contract v1.8): each `overlays.setups` item gains the runner's newest
+/// open candidate on its pair (module doc, "Runner join"), the block its `runner_source`. An
+/// answer without setup items (another timeframe, a blank block) is returned untouched, with no
+/// runtime read.
+pub(crate) fn join_runner(
+    answer: (Value, Vec<SourceFile>),
+    config: &RuntimeConfig,
+    inst: &Instrument,
+) -> (Value, Vec<SourceFile>) {
+    let (mut data, files) = answer;
+    let has_items = data
+        .pointer("/overlays/setups/items")
+        .is_some_and(Value::is_array);
+    if !has_items {
+        return (data, files);
+    }
+    let (candidates, status, reason) = runner_candidates(config, inst);
+    let market = market_id(inst.market);
+    let open: Vec<(&Candidate, Pair)> = candidates
+        .iter()
+        .filter(|c| c.record.state.code() != "CLOSED")
+        .filter_map(|c| pair_of(c).map(|pair| (c, pair)))
+        .collect();
+    if let Some(block) = data.pointer_mut("/overlays/setups") {
+        if let Some(items) = block.get_mut("items").and_then(Value::as_array_mut) {
+            for item in items.iter_mut() {
+                let joined = open.iter().find(|(_, (setup, timing))| {
+                    item["setup"] == *setup && item["timing"] == timing.short()
+                });
+                if let Some((candidate, (_, timing))) = joined {
+                    let runner = runner_block(item, candidate, *timing, market);
+                    item["package"] = json!(format!(
+                        "{}@{}",
+                        candidate.record.id.strategy_id(),
+                        candidate.record.id.strategy_version()
+                    ));
+                    item["runner"] = runner;
+                }
+            }
+        }
+        block["runner_source"] = json!({"status": status, "blank_reason": reason});
+    }
+    (data, files)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use stock_domain::numeric::{Fixed, Price};
+
+    fn track(outcome: Outcome, fill_after: Option<usize>, end_after: usize) -> Track {
+        Track {
+            outcome,
+            fill_after,
+            fill: fill_after.map(|_| 1.0),
+            exit: None,
+            end_after,
+            gross: None,
+            r: None,
+            mfe_r: None,
+            mae_r: None,
+        }
+    }
+
+    #[test]
+    fn state_follows_the_reference_and_what_the_next_five_bars_did() {
+        // The last bar holds it: ready now.
+        assert_eq!(state_of(99, 99, None), (State::Ready, 99));
+        // Filled two bars after its latest verdict.
+        let filled = track(Outcome::Timeout, Some(2), 5);
+        assert_eq!(state_of(90, 99, Some(&filled)), (State::Triggered, 92));
+        // A T6 verdict fills at its own close.
+        let at_close = track(Outcome::Target, Some(0), 3);
+        assert_eq!(state_of(90, 99, Some(&at_close)), (State::Triggered, 90));
+        // A close under X while waiting.
+        let broken = track(Outcome::WatchInvalidated, None, 3);
+        assert_eq!(state_of(90, 99, Some(&broken)), (State::Invalidated, 93));
+        // Neither: the pair stopped holding the bar after its reference — expired there, even
+        // with fewer than five bars left (the runner closes it SETUP_NOT_LIVE).
+        let open = track(Outcome::WatchOpen, None, 2);
+        assert_eq!(state_of(97, 99, Some(&open)), (State::Expired, 98));
+        let open5 = track(Outcome::WatchOpen, None, 5);
+        assert_eq!(state_of(80, 99, Some(&open5)), (State::Expired, 81));
+    }
+
+    fn day(i: usize) -> i32 {
+        // Weekdays from 2025-01-06 (a Monday; Date32 20094), five a week.
+        let weeks = (i / 5) as i32;
+        20_094 + weeks * 7 + (i % 5) as i32
+    }
+
+    /// `n` bars climbing slowly with a five-bar wobble, the last close `last_gap` under the
+    /// highest high of the 20 bars before it.
+    fn series(n: usize, last_gap: f64) -> (Vec<Bar>, Vec<i32>) {
+        let mut bars = Vec::with_capacity(n);
+        for i in 0..n {
+            let base = 100.0 + i as f64 * 0.2 + [0.0, 0.8, 1.6, 0.8, 0.0][i % 5];
+            let close = if i == n - 1 {
+                let peak = (n - 21..n - 1)
+                    .map(|k| 100.0 + k as f64 * 0.2 + [0.0, 0.8, 1.6, 0.8, 0.0][k % 5] + 0.6)
+                    .fold(f64::MIN, f64::max);
+                peak - last_gap
+            } else {
+                base
+            };
+            let raw = |v: f64| -> Price { Fixed::new((v * 100.0).round() as i64, 2).unwrap() };
+            bars.push(
+                Bar::new(
+                    (i as i64) * 86_400_000_000_000,
+                    raw(close - 0.2),
+                    raw(close + 0.6),
+                    raw(close - 0.6),
+                    raw(close),
+                    1_000_000,
+                )
+                .unwrap(),
+            );
+        }
+        let days = (0..n).map(day).collect();
+        (bars, days)
+    }
+
+    fn label(i: usize) -> Value {
+        json!(format!("d{i}"))
+    }
+
+    #[test]
+    fn the_last_bar_states_exactly_the_lakes_verdict() {
+        let (bars, days) = series(330, 0.3);
+        let v = setups_overlay(
+            Tf::D1,
+            Ok(bars.clone()),
+            Some(days.as_slice()),
+            0,
+            2,
+            &label,
+        );
+        let items = v["items"].as_array().unwrap();
+        let w = window(bars.len() - 1);
+        let lake = setups::scan(&bars[w.clone()], &days[w]);
+        assert!(
+            !lake.is_empty(),
+            "the series is built to hold a channel setup"
+        );
+        let ready: Vec<&Value> = items.iter().filter(|i| i["state"] == "READY").collect();
+        assert_eq!(ready.len(), lake.len(), "{v}");
+        for hit in &lake {
+            let it = ready
+                .iter()
+                .find(|i| i["setup"] == hit.setup && i["timing"] == hit.timing.short())
+                .unwrap_or_else(|| panic!("{} missing", hit.setup));
+            assert_eq!(it["entry"], stat(hit.entry, 2));
+            assert_eq!(it["invalidation"], stat(hit.invalidation, 2));
+            assert_eq!(it["hard_stop"], stat(hit.hard_stop, 2));
+            assert_eq!(it["state_at"], "d329");
+            assert_eq!(it["scope"], scope_of(hit.setup, hit.timing));
+            assert_eq!(it["runner"], Value::Null);
+        }
+        // The mini states the same verdict.
+        let mini = last_bar_overlay(Ok(bars), Some(days.as_slice()), 270, 2, &label);
+        assert_eq!(mini["items"].as_array().unwrap().len(), lake.len());
+    }
+
+    #[test]
+    fn anchors_before_the_served_bars_start_at_the_first_served_bar() {
+        let (bars, days) = series(330, 0.3);
+        let from = 325;
+        let v = setups_overlay(Tf::D1, Ok(bars), Some(days.as_slice()), from, 2, &label);
+        let items = v["items"].as_array().unwrap();
+        let at = |v: &Value| -> usize { v.as_str().unwrap()[1..].parse().unwrap() };
+        for it in items {
+            for l in it["lines"].as_array().unwrap() {
+                assert!(at(&l["from"]["at"]) >= from, "{l}");
+            }
+            for b in it["boxes"].as_array().unwrap() {
+                assert!(at(&b["from_at"]) >= from, "{b}");
+            }
+            for p in it["pivots"].as_array().unwrap() {
+                assert!(at(&p["at"]) >= from, "{p}");
+            }
+        }
+        // The channel setups' 20- and 55-bar ranges begin long before the five served bars.
+        assert!(items.iter().any(|it| it["start_clipped"] == true), "{v}");
+    }
+
+    #[test]
+    fn a_drawn_level_goes_on_the_tick_the_factory_rounds_to() {
+        // KR 50,000–200,000: a 100 won tick; E up (a buy-stop), T4 and X down.
+        let up = on_tick(MarketId::Kr, 70_050.0, RoundMode::Up, 4).unwrap();
+        assert_eq!((up.raw(), up.scale()), (700_000_000 + 1_000_000, 4));
+        let down = on_tick(MarketId::Kr, 70_050.0, RoundMode::Down, 4).unwrap();
+        assert_eq!((down.raw(), down.scale()), (700_000_000, 4));
+        // US: a cent.
+        let us = on_tick(MarketId::Us, 12.345, RoundMode::Up, 4).unwrap();
+        assert_eq!((us.raw(), us.scale()), (123_500, 4));
+        assert!(on_tick(MarketId::Us, f64::NAN, RoundMode::Up, 4).is_none());
+    }
+
+    #[test]
+    fn an_answer_without_setup_items_is_returned_untouched() {
+        let config = RuntimeConfig::default();
+        let inst = Instrument {
+            market: "KR",
+            symbol: "005930".into(),
+        };
+        let blank_block = json!({"overlays": {"setups": {"items": null, "blank_reason": "x"}}});
+        let (out, _) = join_runner((blank_block.clone(), Vec::new()), &config, &inst);
+        assert_eq!(out, blank_block);
+        // Items present, the runtime not configured: no runner, and the block says why.
+        let with_items = json!({"overlays": {"setups": {"items": [{"setup": "A2_BOX_BREAKOUT", "timing": "T2", "runner": null}]}}});
+        let (out, _) = join_runner((with_items, Vec::new()), &config, &inst);
+        assert_eq!(
+            out["overlays"]["setups"]["runner_source"]["status"],
+            "NOT_CONFIGURED"
+        );
+        assert_eq!(out["overlays"]["setups"]["items"][0]["runner"], Value::Null);
+    }
+
+    #[test]
+    fn other_timeframes_short_history_and_unreadable_days_are_blank_not_empty() {
+        let (bars, days) = series(330, 0.3);
+        let w = setups_overlay(
+            Tf::W1,
+            Ok(bars.clone()),
+            Some(days.as_slice()),
+            0,
+            2,
+            &label,
+        );
+        assert_eq!(w["items"], Value::Null);
+        assert!(w["blank_reason"].is_string());
+        let no_days = setups_overlay(Tf::D1, Ok(bars.clone()), None, 0, 2, &label);
+        assert_eq!(no_days["items"], Value::Null);
+        let short = setups_overlay(
+            Tf::D1,
+            Ok(bars[..200].to_vec()),
+            Some(&days[..200]),
+            0,
+            2,
+            &label,
+        );
+        assert_eq!(short["items"], Value::Null);
+        assert!(short["blank_reason"].as_str().unwrap().contains("260"));
+        let bad = setups_overlay(
+            Tf::D1,
+            Err("scale".into()),
+            Some(days.as_slice()),
+            0,
+            2,
+            &label,
+        );
+        assert_eq!(bad["items"], Value::Null);
+        assert_eq!(bad["rule_version"], SETUP_RULE);
+        assert_eq!(bad["overlay_rule"], SETUPS_OVERLAY_RULE);
+    }
+}

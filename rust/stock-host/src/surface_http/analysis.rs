@@ -403,6 +403,7 @@ async fn chart_route(
             let ext = chart::check_ext(last(pairs, "ext"))?;
             let before = chart::parse_before(last(pairs, "before"))?;
             chart::read_tf_page(store.instrument(), &inst, tf, limit, ext, before)
+                .map(|answer| chart::setups::join_runner(answer, store.runtime_config(), &inst))
         },
     )
     .await
