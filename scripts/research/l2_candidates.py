@@ -49,7 +49,8 @@ SEED = 20261011
 COOLDOWN = 20
 WINDOW = 5  # 미체결 시나리오 TTL 5거래일(STRATEGY §4, STR-31 §2 expiry) — 카탈로그 대기
 READY_ATR = 0.5  # setups::READY_ATR — STR-31 §1 candidate-shaped 근접
-CATALOG_CHASE = 0.05  # setups::CHASE_CAP — within_reach 의 돌파형 상한(근접 판정용, 주문 상한 아님)
+CATALOG_CHASE = 0.05  # 규칙 .2·.3 의 setups::CHASE_CAP — within_reach 의 돌파형 상한(근접 판정용, 주문 상한 아님)
+RULE_PACKAGE_CHASE = 4  # 규칙 .4 부터 근접 상한 = 쌍의 패키지 추격 상한, T3 에도(rule-4-definitions.md §2-4)
 MIN_TURNOVER = {"KR": 1.0e9}
 MIN_PRICE = {"KR": 1000.0}
 FIRST_DECISION = {"KR": 20110103}
@@ -99,15 +100,23 @@ LADDER_DEPENDENT = {pair for pair in PACKAGES["S04_SWING_BREAKOUT@1.5.0"][1] if 
     ("C4_SUPPORT_ZONE", "T4"), ("D2_CONFLUENCE_ZONE", "T4"), ("D3_DOWNTREND_SUPPORT_LADDER", "T4")}
 
 
-def within_reach(timing: str, entry: np.ndarray, x: np.ndarray, close: np.ndarray, atr: np.ndarray) -> np.ndarray:
-    """`setups::within_reach` 그대로 — STR-31 §1 candidate-shaped = READY ∧ 이것 ∧ 관측 전용 아님(C5 포함)."""
+def within_reach(timing: str, entry: np.ndarray, x: np.ndarray, close: np.ndarray, atr: np.ndarray,
+                 chase: np.ndarray | float = CATALOG_CHASE, t3_cap: bool = False) -> np.ndarray:
+    """`setups::within_reach` 그대로 — STR-31 §1 candidate-shaped = READY ∧ 이것 ∧ 관측 전용 아님(C5 포함).
+    `chase` = 근접 상한(규칙 .3 까지 +5 %, .4 부터 쌍의 패키지 추격 상한), `t3_cap` = .4 의 T3 상한."""
     if timing in ("T1_OPEN_RANGE", "T2_LINE_CROSS", "T5_SIGNAL_BAR"):
-        return ((entry - close) <= READY_ATR * atr) & (close <= entry * (1.0 + CATALOG_CHASE))
+        return ((entry - close) <= READY_ATR * atr) & (close <= entry * (1.0 + chase))
     if timing == "T4_LIMIT_AT_LINE":
         return (close >= entry - 0.25 * atr) & ((close - entry) <= READY_ATR * atr)
     if timing == "T3_CLOSE_CONFIRM":
-        return ((entry - close) <= READY_ATR * atr) & (close >= x)
+        reach = ((entry - close) <= READY_ATR * atr) & (close >= x)
+        return reach & (close <= entry * (1.0 + chase)) if t3_cap else reach
     return np.ones(len(entry), dtype=bool)
+
+
+def setup_rule_number(engine: dict) -> int:
+    """스캔 바이너리에 박힌 셋업 규칙 중 가장 새 판의 끝 번호(scan-setups.<날짜>.<n>)."""
+    return max((int(r.rsplit(".", 1)[1]) for r in engine.get("setup_rule", [])), default=0)
 EPOCH = pd.Timestamp("1970-01-01")
 SCHEMA = pa.schema([
     ("candidate_id", pa.string()), ("instrument", pa.string()), ("decided", pa.int32()), ("source", pa.string()),
@@ -192,7 +201,7 @@ def first_day(market: str) -> int:
     return (pd.Timestamp(str(FIRST_DECISION[market])) - EPOCH).days
 
 
-def load_scan(market: str) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, list[str]]:
+def load_scan(market: str, rule: int) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, list[str]]:
     """청크마다: 모집단 lane(보통주·실거래 종가·거래대금·첫 결정일) → 그 lane 의 스캔 행 중 카탈로그 쌍의 READY ∧ 근접 행과
     C6 행(앵커 연구, 버킷 무관). 반환 = (카탈로그 후보 모양 행, C6 행, 모집단, 입력 파일)."""
     shaped, c6s, pops, files = [], [], [], []
@@ -224,10 +233,16 @@ def load_scan(market: str) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, li
         c6s.append(r.loc[r["setup"] == "C6_SURGE_PULLBACK", ["decided", "instrument", "invalidation"]])
         r = r[r["bucket"] == "READY"]
         ok = np.zeros(len(r), dtype=bool)
+        package_chase = rule >= RULE_PACKAGE_CHASE
         for timing, idx in r.groupby("timing", sort=False).indices.items():
             g = r.iloc[idx]
+            if package_chase:
+                bp = [PAIR_PACKAGE.get((s, str(timing)[:2]), (None, None))[1] for s in g["setup"]]
+                chase = np.array([CATALOG_CHASE if b is None else b / 1e4 for b in bp])
+            else:
+                chase = CATALOG_CHASE
             ok[idx] = within_reach(str(timing), g["entry"].to_numpy(), g["invalidation"].to_numpy(),
-                                   g["close"].to_numpy(), g["atr"].to_numpy())
+                                   g["close"].to_numpy(), g["atr"].to_numpy(), chase, t3_cap=package_chase)
         r = r[ok]
         r = r[[s in PAIR_PACKAGE_SHORT for s in zip(r["setup"], r["timing"].str[:2], strict=True)]]
         shaped.append(r[["decided", "instrument", "setup", "timing", "entry", "invalidation", "fired", "as_of"]])
@@ -413,7 +428,10 @@ def build(market: str) -> None:
     engine_file = OUT / "scan" / "scan_engine.json"
     engine = (json.loads(engine_file.read_text(encoding="utf-8")) if engine_file.exists()
               else {**scan_engine(), "recorded": "at build (no scan_engine.json from the scan)"})
-    shaped, c6, pop, files = load_scan(market)
+    rule = setup_rule_number(engine)
+    log(f"스캔 셋업 규칙 {engine.get('setup_rule')} → 근접 상한 "
+        f"{'쌍의 패키지 추격 상한(T3 포함)' if rule >= RULE_PACKAGE_CHASE else f'+{CATALOG_CHASE:.0%}'}")
+    shaped, c6, pop, files = load_scan(market, rule)
     sessions = sorted(pop["decided"].unique())
     index_of = {int(d): i for i, d in enumerate(sessions)}
     log(f"모집단 {len(pop):,} 종목-세션 · 결정일 {sessions[0]}~{sessions[-1]} ({len(sessions):,})")
