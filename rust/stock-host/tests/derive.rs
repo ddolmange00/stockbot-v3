@@ -2777,6 +2777,7 @@ fn the_derived_routes_are_declared_and_closed_to_outside_facts() {
             ("kr-avgvol", KRX),
             ("kr-breakout", KRX),
             ("kr-session", KIS),
+            ("kr-setups", KRX),
             ("kr-zones", KRX),
             ("us-session", KIS),
         ]

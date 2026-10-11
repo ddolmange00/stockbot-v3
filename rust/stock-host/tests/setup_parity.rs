@@ -328,11 +328,14 @@ fn truth() -> RuntimeComposition {
 
 // ── one market ──────────────────────────────────────────────────────────────
 
-/// One market's lanes: id → (sessions, rows).
+/// One lane: its sessions as `(start_ns, end_ns)`, oldest first, and their rows.
+type Lane = (Vec<(i64, i64)>, Vec<Row>);
+
+/// One market's lanes: id → lane.
 struct Fixture {
     market: MarketId,
     scale: u8,
-    lanes: BTreeMap<String, (Vec<(i64, i64)>, Vec<Row>)>,
+    lanes: BTreeMap<String, Lane>,
 }
 
 impl Fixture {
