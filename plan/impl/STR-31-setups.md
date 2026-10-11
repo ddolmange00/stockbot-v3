@@ -11,7 +11,7 @@ All paths are under `C:\Users\ddolm\orca\stockbot-v3\`; **U** marks anything unv
 - **Runner pairs:** 33 — the 32 existing `SETUP_TIMINGS` pairs (`rust/stock-data/src/screen/setups.rs:152-185`) plus `D3_DOWNTREND_SUPPORT_LADDER` with timing T4.
 - **C5:** leaves `OBSERVE_ONLY` (`setups.rs:147`) — 정민님 decided "all".
 - **A10:** stays a filter tag (no X; §4-1 forbids a scenario without X).
-- **S04 1.4.0:** file, fingerprint and scope `D1_BREAKOUT` untouched. Proposal: it moves to NO_NEW when 1.5.0 is activated (a deploy decision).
+- **S04 1.4.0:** file, fingerprint and scope `D1_BREAKOUT` untouched. Lead-decided (v1.5): it moves to NO_NEW when 1.5.0 is activated (open 1.4.0 lots keep 1.4.0 management; no new 1.4.0 entries), so setup and non-setup drafts rarely share a batch; if they do, the order is setup pairs with a priority row (rank) → setup pairs without a row (catalog order) → non-setup drafts (today's key order). S08 (v1.5): the "since ready" judgments (`setup_x_broken` trigger-TF low ≤ H, T5) read the M15 rollup lane of completed bars plus today's M1 — S08 also declares `OHLCV.M15`; the M1 lane holds the current session only (a 6-session M1 lane would be ≈ 2 GB over the universe).
 - **D3 definition (WP-A owns it):** downtrend = SMA50 < SMA200 and close < SMA200 (mirror of `uptrend`, `setups.rs:354`); support = nearest support zone in state `Active` with `touches ≥ 2` and close ∈ [lo, hi + 0.5 ATR] (C4's proximity rule, `:656`); E = zone top, X = zone bottom; archetype `Support`, playbook `S09`, timing `LimitAtLine`. (c2's preregistration appendix A `D3_DOWNTREND_SUPPORT_LADDER` is the research definition; WP-A reconciles the two and records any difference before rule `.3` is frozen.)
 
 ## 1. Fact `STRUCTURE.SETUPS`
