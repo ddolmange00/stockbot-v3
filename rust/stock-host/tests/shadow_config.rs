@@ -1183,9 +1183,6 @@ impl stock_host::execution::KillSource for Unreadable {
     }
 }
 
-/// safety-auditor 2026-10-11: the rollover's new venue reads the kill source
-/// the one it replaces read — a source that does not read is said on the
-/// first tick after the roll as on the tick before it.
 // ── the gate preview's switch (lead 97 2026-10-11) ──────────────────────────
 
 /// `runner.gate_preview_every_s` absent: the preview runs every 15 s, its own
@@ -1246,6 +1243,9 @@ fn a_gate_preview_interval_out_of_range_is_refused() {
     }
 }
 
+/// safety-auditor 2026-10-11: the rollover's new venue reads the kill source
+/// the one it replaces read — a source that does not read is said on the
+/// first tick after the roll as on the tick before it.
 #[test]
 fn the_rollover_keeps_the_kill_source() {
     let deploy = Deploy::new();
