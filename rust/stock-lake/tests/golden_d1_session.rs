@@ -421,3 +421,28 @@ fn a_session_nothing_traded_in_is_no_bar_but_a_known_no_trade_session() {
     let clean = select(MarketId::Kr, &traded, &lineage, None);
     assert!(clean.keeps_all() && clean.report.no_trade.is_empty());
 }
+
+/// C0 (owner decision 2026-10-11): a raw print that corrected a migrated row is that bar's next
+/// revision — one chain, never two prints of a session that disagree. The chain is kept whole at
+/// every instant (which revision an instant reads is the reader's: the latest received by then).
+#[test]
+fn a_raw_correction_of_a_migrated_row_is_one_chain_at_every_instant() {
+    let mut corrected = row("000100", OPEN_0900, 67_900, BOARD_AT, "krx_openapi");
+    corrected.revision = 1;
+    let rows = [
+        row(
+            "000100",
+            OPEN_0900,
+            67_800,
+            MIGRATED_AT,
+            "krx_daily_history",
+        ),
+        corrected,
+    ];
+    for as_of in [None, Some(BOARD_AT - 1), Some(BOARD_AT)] {
+        let selection = select(MarketId::Kr, &session_rows(&rows), &lineage, as_of);
+        assert_eq!(selection.keep, vec![true, true], "{as_of:?}");
+        assert!(selection.report.unknown.is_empty(), "{as_of:?}");
+        assert_eq!(selection.report.split_sessions, 0, "{as_of:?}");
+    }
+}

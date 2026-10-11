@@ -37,6 +37,11 @@ Tiingo 무료         종목당 **1 호출**에 전 이력         시간 50 · 
 4. 이어 하기: 커밋이 끝난 종목은 ``<state-dir>/backfill_us_history/progress-<from>.json`` 에 적고 다시 부르지 않는다(월 고유
    종목 한도를 같은 종목에 두 번 쓰지 않는다).
 
+``--replace-migrated`` (F2 C, 리드 2026-10-11): 경계를 lake 의 첫 **원가** 봉(``MIGRATED_SOURCES`` = 이관 수정주가 밖)으로 —
+이관 수정주가만 있는 세션에도 원가 행을 쓴다. 읽기는 `stock_lake::d1_session` 규칙 3(같은 세션의 원가 봉 옆 이관 봉은 버린다)으로
+원가를 고른다. 이관 행은 지우지 않는다(행은 다시 쓰지 않는다). yfinance 소급 조정의 극단 크기·반올림된 거래량 0 대신 실제 체결
+가격·거래량이 들어오고, 분할·병합은 원장(``tiingo_actions``)이 계수로 설명한다. 진행 기록 = ``progress-<from>-replace-migrated.json``.
+
 원가 기준 = 원천의 ``open``·``high``·``low``·``close``·``volume``(조정값 ``adj*`` 은 버린다 — DAT-13). 거래대금 없음 =
 ``DEGRADED``. 원천의 분할·배당 표시(``splitFactor``·``divCash``)는 봉에 싣지 않고 manifest 에 센다(DAT-13 US 원천 후보).
 
@@ -144,6 +149,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--max-symbols", type=int, default=0, help="이번 실행이 부르는 종목 수 상한(0 = 없음)"
     )
+    parser.add_argument(
+        "--replace-migrated",
+        action="store_true",
+        help="이관 수정주가만 있는 세션도 원가로 — 경계 = lake 의 첫 **원가** 봉(이관 원천 밖, F2 C)",
+    )
     parser.add_argument("--dry-run", action="store_true")
     add_gc_arguments(parser)
     return parser
@@ -183,6 +193,30 @@ def earliest_bars(lake_root: Path, symbols: Iterable[str]) -> dict[str, int]:
         for (instrument, ts_ns), _source in sources.items():
             if first_month.get(instrument) == month:
                 out[instrument] = min(out.get(instrument, ts_ns), int(ts_ns))
+    return out
+
+
+#: 이관된 공급자 수정주가 원천 — `stock_lake::d1_session` 규칙 3 이 같은 세션의 원가 봉 옆이면 버리는 쪽
+#: (`migrate_us_ledgers.py` 의 yfinance · `stock-migrate` 차트 시계열).
+MIGRATED_SOURCES = frozenset({"yfinance_adjusted_history", "kis_us_daily_history"})
+
+
+def earliest_raw_bars(lake_root: Path, symbols: Iterable[str]) -> dict[str, int]:
+    """종목 → lake 의 가장 이른 **원가** 봉 `ts_ns`([`MIGRATED_SOURCES`] 밖). 없으면 키 없음(이관분만 있거나 아무것도
+    없음 — 그러면 Tiingo 의 전 범위를 쓴다)."""
+    wanted = set(symbols)
+    out: dict[str, int] = {}
+    for month in committed_months(lake_root):
+        if wanted <= set(out):
+            break
+        sources = call_kernel(
+            stockcore.bars_bar_sources, str(lake_root), MARKET, TIMEFRAME, f"{month}-01"
+        )
+        found: dict[str, int] = {}
+        for (instrument, ts_ns), source in sources.items():
+            if instrument in wanted and instrument not in out and source not in MIGRATED_SOURCES:
+                found[instrument] = min(found.get(instrument, int(ts_ns)), int(ts_ns))
+        out.update(found)
     return out
 
 
@@ -239,8 +273,10 @@ def parity(history: tiingo.TiingoHistory, kis: Mapping[int, Decimal]) -> tuple[i
 # ── 진행 ──────────────────────────────────────────────────────────────────
 
 
-def progress_path(state_dir: Path, start: date) -> Path:
-    return state_dir / "backfill_us_history" / f"progress-{start.isoformat()}.json"
+def progress_path(state_dir: Path, start: date, replace_migrated: bool = False) -> Path:
+    # `--replace-migrated` 는 경계가 달라 진행 기록도 따로(앞만 채운 실행의 'nothing-before' 를 끝난 것으로 읽지 않는다).
+    suffix = "-replace-migrated" if replace_migrated else ""
+    return state_dir / "backfill_us_history" / f"progress-{start.isoformat()}{suffix}.json"
 
 
 def load_progress(path: Path) -> dict[str, str]:
@@ -328,7 +364,7 @@ def main(
         return EXIT_USAGE
     end = calendar[-1]
 
-    progress_file = progress_path(state_dir, start)
+    progress_file = progress_path(state_dir, start, args.replace_migrated)
     progress = load_progress(progress_file)
     todo = [s for s in symbols if progress.get(s, "").split(":")[0] not in DONE_STATUSES]
     if args.max_symbols > 0:
@@ -340,7 +376,11 @@ def main(
         f"[us_history] 종목 {len(symbols)} · 끝난 {len(symbols) - len(todo) - len(left_over)} · 이번 {len(todo)}"
     )
     try:
-        earliest = earliest_bars(lake_root, todo)
+        earliest = (
+            earliest_raw_bars(lake_root, todo)
+            if args.replace_migrated
+            else earliest_bars(lake_root, todo)
+        )
         kis = kis_raw_closes(
             lake_root, parity_months(args.parity_period, today_ny.strftime("%Y-%m")), todo
         )
@@ -425,7 +465,8 @@ def main(
                 else:
                     pending.rows.setdefault(partition, []).append(row)
             pending.statuses[symbol] = f"ok:{len(days)}"
-            pending.notes.append(f"{note} — 씀 {first}~{last} {len(days)}행(lake 첫 봉 앞)")
+            bound = "lake 첫 원가 봉 앞" if args.replace_migrated else "lake 첫 봉 앞"
+            pending.notes.append(f"{note} — 씀 {first}~{last} {len(days)}행({bound})")
             log(f"[us_history] {pending.notes[-1]}")
     finally:
         if owns_client:
