@@ -1,0 +1,737 @@
+//! Golden: the discovery planner on a setup package (`composition::discovery`,
+//! STR-31 WP-C, `plan/impl/STR-31-setups.md` §1-§3) — signals, scenario
+//! coordinates and closes planned from crafted `STRUCTURE.SETUPS` facts.
+//!
+//! The package is `S04_SWING_RETEST@1.0.0` (`strategies/packages`, WP-F): the
+//! rule `D1_SETUPS_RETEST_V1` with the pairs `B1_PIVOT_RETEST` and
+//! `B2_FLIP_RETEST` on T4, the factory `SETUP_SCENARIO_FACTORY_V1`, trigger TF
+//! `M15`. The view carries the instrument's setups fact — judged at Friday
+//! 2026-09-25's close — and `FEATURE.atr_14` = 200; the store holds 30 daily
+//! bars ending that Friday and one `M15` bar ending at its close.
+//!
+//! What is pinned here is the planner's own contract, through the real scan
+//! (the factory's arithmetic is `golden_factory.rs`'s, the kernel's
+//! `golden_scan_setups.rs`'s):
+//!
+//! * each pair of the rule the judged day names is one signal in its own
+//!   scope `D1_SETUP_<SETUP>_<Tn>` with the pair's clocks; a pair of another
+//!   rule's is not this package's; the same detection delivered again
+//!   signals nothing;
+//! * an observed candidate gets exactly the setup factory's facts for the
+//!   pair's lines as published, the ATR and the trigger close;
+//! * a judged day without the pair ends the candidate, a later detection of
+//!   the pair supersedes it, a factory refusal closes it with its code;
+//! * a day that is not judged, or a fact the view does not report healthy,
+//!   decides nothing, and an unreadable fact is a fault;
+//! * a setup package takes no part in the Family, and a factory that does not
+//!   fit the rule's kind is a fault of the package.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, LazyLock};
+
+use chrono::{DateTime, Datelike, Days, NaiveDate, Weekday};
+use stock_data::calendar::{MarketCalendar, TradingDaySet};
+use stock_data::indicators::AtrValue;
+use stock_data::resample::session_interval;
+use stock_data::screen::setups::{Timing, fact_id};
+use stock_domain::arrow_schema::Timeframe;
+use stock_domain::candidate::{CandidateId, CandidateState, CandidateTerminalReason};
+use stock_domain::market::MarketId;
+use stock_domain::numeric::Fixed;
+use stock_domain::quality::Quality;
+use stock_domain::scenario::Horizon;
+use stock_domain::time::Pit4;
+use stock_host::composition::derive::{
+    PRICE_BREAK_OR_GAP_IN_WINDOW, SETUP_BUCKET_READY, SETUP_DETECTED_AT_NS, SETUP_ENTRY,
+    SETUP_FIRED, SETUP_INVALIDATION, SETUP_PROXIMITY_OK, SETUPS, SETUPS_AS_OF, SETUPS_JUDGED,
+    SETUPS_UNJUDGED, setup_key,
+};
+use stock_host::composition::discovery::{DiscoveryPlan, DiscoveryPlanner, PlannedClose};
+use stock_host::composition::scan::{ScanRuntime, ScenarioAttach};
+use stock_host::composition::{Admitted, BarStore, TruthView};
+use stock_provider::orchestrator::registry::ProviderId;
+use stock_strategy::ir::{CompileContext, RuntimeState};
+use stock_strategy::lifecycle::{SetupInputs, setup_scenario};
+use stock_strategy::registry::capability::{self, CapabilityId, RuntimeCapability};
+use stock_strategy::registry::policy::{PolicyKind, PolicyRef};
+use stock_strategy::registry::store::{ActiveMember, ActiveSet};
+use stock_strategy::{VerifiedPackage, compile_and_lower, load_spkg};
+use stock_stream::facts::NormalizedFact;
+
+// ── the package ─────────────────────────────────────────────────────────────
+
+const RETEST: &str = "S04_SWING_RETEST";
+const INSTRUMENT: &str = "KRX:005930";
+
+/// The rule's two pairs and a pair of another rule's (S04 1.5.0's box
+/// breakout on T2).
+const B1: (&str, Timing) = ("B1_PIVOT_RETEST", Timing::LimitAtLine);
+const B2: (&str, Timing) = ("B2_FLIP_RETEST", Timing::LimitAtLine);
+const A2: (&str, Timing) = ("A2_BOX_BREAKOUT", Timing::LineCross);
+
+fn lf(source: &str) -> String {
+    source.replace("\r\n", "\n")
+}
+
+fn verified(source: &str) -> VerifiedPackage {
+    let ctx = CompileContext::builtin("0.1.0", "0.1.0", 1_758_400_000_000_000_000)
+        .expect("the builtin registries must build");
+    let (_, artifacts) = compile_and_lower(source, &ctx)
+        .unwrap_or_else(|error| panic!("the package must compile: {} {error}", error.code()));
+    load_spkg(&artifacts.spkg_pb, &ctx).expect("the artifact proves its source")
+}
+
+/// `S04_SWING_RETEST@1.0.0` as deployed.
+static PACKAGE: LazyLock<VerifiedPackage> = LazyLock::new(|| {
+    verified(&lf(include_str!(
+        "../../../strategies/packages/S04_SWING_RETEST/1.0.0/strategy.toml"
+    )))
+});
+
+fn active(member: ActiveMember) -> ActiveSet {
+    ActiveSet {
+        revision: 1,
+        members: BTreeMap::from([(RETEST.to_string(), member)]),
+    }
+}
+
+fn member() -> ActiveMember {
+    ActiveMember {
+        package_id: PACKAGE.compiled.package_hash.clone(),
+        runtime_state: RuntimeState::Active,
+        verified: PACKAGE.clone(),
+    }
+}
+
+// ── the market ──────────────────────────────────────────────────────────────
+
+const NS: i64 = 1_000_000_000;
+const MINUTE: i64 = 60 * NS;
+const ATR: i64 = 200;
+
+fn kst(date: &str, hh: u32, mm: u32) -> i64 {
+    DateTime::parse_from_rfc3339(&format!("{date}T{hh:02}:{mm:02}:00+09:00"))
+        .expect("instant")
+        .timestamp_nanos_opt()
+        .expect("in range")
+}
+
+fn pit(at: i64) -> Pit4 {
+    Pit4::new(at, at, at, at).expect("pit4")
+}
+
+fn px(raw: i64, scale: u8) -> Fixed {
+    Fixed::new(raw, scale).expect("in contract")
+}
+
+/// Every weekday of 2026-07-01 through 10-31 open.
+fn calendar() -> Arc<dyn MarketCalendar + Send + Sync> {
+    let first = NaiveDate::from_ymd_opt(2026, 7, 1).expect("date");
+    let last = NaiveDate::from_ymd_opt(2026, 10, 31).expect("date");
+    let mut open = BTreeSet::new();
+    let mut day = first;
+    while day <= last {
+        if !matches!(day.weekday(), Weekday::Sat | Weekday::Sun) {
+            open.insert(day);
+        }
+        day = day.checked_add_days(Days::new(1)).expect("date");
+    }
+    Arc::new(TradingDaySet::kr(open, (first, last), "kr-setup-discovery").expect("calendar"))
+}
+
+/// The session close of local date `date`.
+fn close(date: &str) -> i64 {
+    let calendar = calendar();
+    session_interval(
+        Timeframe::D1,
+        calendar.as_ref(),
+        date.parse().expect("date"),
+    )
+    .expect("known")
+    .expect("a trading day")
+    .end_ns
+}
+
+/// Friday 2026-09-25's close: the judged day.
+fn friday() -> i64 {
+    close("2026-09-25")
+}
+
+/// Friday 15:45, after the judged day's close.
+fn after_close() -> i64 {
+    kst("2026-09-25", 15, 45)
+}
+
+fn fact(capability: &str, at: i64) -> NormalizedFact {
+    NormalizedFact {
+        provider: ProviderId::new("DERIVE").expect("provider"),
+        route: format!("r-{capability}"),
+        instrument: INSTRUMENT.into(),
+        market: MarketId::Kr,
+        occurred_at_ns: at,
+        available_at_ns: at,
+        ingested_at_ns: at,
+        revision: 0,
+        quality: Quality::Healthy,
+        values: BTreeMap::new(),
+        codes: BTreeMap::new(),
+        flags: BTreeMap::new(),
+    }
+}
+
+/// The lines of one named pair: entry and invalidation as the producer
+/// publishes them (a statistic, before any tick rounding).
+#[derive(Clone, Copy)]
+struct Lines {
+    entry: Fixed,
+    invalidation: Fixed,
+}
+
+/// B1's and B2's lines: off the KRX tick grid on purpose — the planner hands
+/// them to the factory as published.
+fn retest_lines() -> Lines {
+    Lines {
+        entry: px(100_035, 1),
+        invalidation: px(949_625, 2),
+    }
+}
+
+/// The setups fact of the day judged at `detected_at`, republished at `at`,
+/// naming `pairs`.
+fn judged(detected_at: i64, at: i64, pairs: &[((&str, Timing), Lines)]) -> NormalizedFact {
+    let mut setups = fact(SETUPS, at);
+    setups.flags.insert(SETUPS_JUDGED.to_string(), true);
+    setups
+        .values
+        .insert(SETUPS_AS_OF.to_string(), px(20_260_925, 0));
+    for ((setup, timing), lines) in pairs {
+        let id = fact_id(setup, *timing);
+        let key = |field: &str| setup_key(&id, field);
+        setups.values.insert(key(SETUP_ENTRY), lines.entry);
+        setups
+            .values
+            .insert(key(SETUP_INVALIDATION), lines.invalidation);
+        setups
+            .values
+            .insert(key(SETUP_DETECTED_AT_NS), px(detected_at, 0));
+        setups.flags.insert(key(SETUP_FIRED), false);
+        setups.flags.insert(key(SETUP_BUCKET_READY), true);
+        setups.flags.insert(key(SETUP_PROXIMITY_OK), true);
+    }
+    setups
+}
+
+/// The setups fact of a window the lake does not judge.
+fn unjudged(at: i64) -> NormalizedFact {
+    let mut setups = fact(SETUPS, at);
+    setups.flags.insert(SETUPS_JUDGED.to_string(), false);
+    setups
+        .values
+        .insert(SETUPS_AS_OF.to_string(), px(20_260_925, 0));
+    setups.codes.insert(
+        SETUPS_UNJUDGED.to_string(),
+        PRICE_BREAK_OR_GAP_IN_WINDOW.to_string(),
+    );
+    setups
+}
+
+fn atr(at: i64) -> NormalizedFact {
+    let mut feature = fact("FEATURE.atr_14", at);
+    feature.values.insert("atr_14".to_string(), px(ATR, 0));
+    feature
+}
+
+fn bar_fact(capability: &str, end: i64, close: i64) -> NormalizedFact {
+    let mut bar = fact(capability, end);
+    bar.values = BTreeMap::from([
+        ("open".to_string(), px(close, 0)),
+        ("high".to_string(), px(close + 50, 0)),
+        ("low".to_string(), px(close - 100, 0)),
+        ("close".to_string(), px(close, 0)),
+        ("volume".to_string(), px(1_000, 0)),
+    ]);
+    bar
+}
+
+/// One scan and its bar store, planned for on crafted views.
+struct Market {
+    scan: ScanRuntime,
+    bars: BarStore,
+    seq: u64,
+    delivery: u64,
+    facts: BTreeMap<CapabilityId, (NormalizedFact, Quality)>,
+}
+
+impl Market {
+    /// 30 daily bars ending Friday closing at 10 050, the `M15` bar ending at
+    /// Friday's close closing at `last`; on the view the setups fact naming
+    /// B1 and A2 and the ATR.
+    fn new(active: &ActiveSet, last: i64) -> Market {
+        let calendar = calendar();
+        let mut bars = BarStore::from_capabilities(&capability::builtin())
+            .with_calendar(calendar.clone())
+            .expect("calendar");
+        for timeframe in [Timeframe::M15, Timeframe::H1, Timeframe::W1] {
+            bars = bars.with_capacity(timeframe, 16).expect("capacity");
+        }
+        let mut market = Market {
+            scan: ScanRuntime::new(active, &capability::builtin()).expect("scan"),
+            bars,
+            seq: 0,
+            delivery: 0,
+            facts: BTreeMap::new(),
+        };
+        let mut date: NaiveDate = "2026-09-25".parse().expect("date");
+        let mut days = Vec::new();
+        while days.len() < 30 {
+            if let Some(session) =
+                session_interval(Timeframe::D1, calendar.as_ref(), date).expect("known")
+            {
+                days.push(session.end_ns);
+            }
+            date = date.checked_sub_days(Days::new(1)).expect("date");
+        }
+        days.reverse();
+        for end in &days {
+            market.admit("OHLCV.D1", bar_fact("OHLCV.D1", *end, 10_050));
+        }
+        market.admit("OHLCV.M15", bar_fact("OHLCV.M15", friday(), last));
+        market.carry(
+            judged(
+                friday(),
+                friday(),
+                &[(B1, retest_lines()), (A2, retest_lines())],
+            ),
+            Quality::Healthy,
+        );
+        market.carry(atr(friday()), Quality::Healthy);
+        market
+    }
+
+    fn admit(&mut self, capability: &str, bar: NormalizedFact) {
+        let end = bar.occurred_at_ns;
+        assert_eq!(
+            self.bars.admit(&CapabilityId(capability.into()), &bar, end),
+            Ok(Admitted::Appended)
+        );
+    }
+
+    /// The next views carry `fact`, reported at `quality`.
+    fn carry(&mut self, fact: NormalizedFact, quality: Quality) {
+        let capability = CapabilityId(
+            fact.route
+                .strip_prefix("r-")
+                .expect("a crafted route")
+                .to_string(),
+        );
+        self.facts.insert(capability, (fact, quality));
+    }
+
+    fn view(&mut self, now: i64) -> TruthView {
+        self.delivery += 1;
+        TruthView {
+            market: MarketId::Kr,
+            instrument: INSTRUMENT.to_string(),
+            delivery_seq: self.delivery,
+            decision_at_ns: now,
+            session: None,
+            calendar_revision: String::new(),
+            session_revision: String::new(),
+            semantic_config_hash: String::new(),
+            clock_healthy: true,
+            tape: None,
+            capabilities: self
+                .facts
+                .iter()
+                .map(|(capability, (fact, quality))| {
+                    (
+                        capability.clone(),
+                        RuntimeCapability {
+                            id: capability.clone(),
+                            quality: *quality,
+                            observed_at_ns: fact.occurred_at_ns,
+                            revision: "r".to_string(),
+                            observations: 0,
+                        },
+                    )
+                })
+                .collect(),
+            facts: self
+                .facts
+                .iter()
+                .map(|(capability, (fact, _))| (capability.clone(), fact.clone()))
+                .collect(),
+        }
+    }
+
+    fn plan(&mut self, now: i64) -> DiscoveryPlan {
+        let view = self.view(now);
+        DiscoveryPlanner
+            .plan(
+                std::slice::from_ref(&view),
+                &self.bars,
+                &self.scan,
+                pit(now),
+            )
+            .expect("planned")
+    }
+
+    /// Applies a plan as the runner does: signals, scenarios, closes.
+    fn apply(&mut self, plan: &DiscoveryPlan, now: i64) {
+        for (signal, strategy) in &plan.signals {
+            let outputs = self
+                .scan
+                .on_signal(signal.clone(), strategy)
+                .expect("signal");
+            assert!(outputs.is_empty(), "{outputs:?}");
+        }
+        for (candidate, facts, at) in &plan.scenario_facts {
+            assert!(matches!(
+                self.scan
+                    .on_scenario_facts(candidate, facts.clone(), *at)
+                    .expect("attached"),
+                ScenarioAttach::Attached(_)
+            ));
+        }
+        for close in &plan.closes {
+            self.scan
+                .close_candidate(&close.candidate, close.why, pit(now))
+                .expect("closed");
+        }
+    }
+
+    fn open(&self) -> Vec<CandidateId> {
+        self.scan
+            .candidates()
+            .open_for_instrument(INSTRUMENT)
+            .into_iter()
+            .map(|record| record.id().clone())
+            .collect()
+    }
+
+    /// Plans B1's signal at `now`, applies it and observes the candidate a
+    /// minute later.
+    fn observed(&mut self, now: i64) -> CandidateId {
+        let plan = self.plan(now);
+        assert_eq!(plan.signals.len(), 1, "{plan:?}");
+        self.apply(&plan, now);
+        let id = self.open()[0].clone();
+        let view = self.view(now + MINUTE);
+        let outputs = self
+            .scan
+            .on_views(
+                std::slice::from_ref(&view),
+                &self.bars,
+                &mut self.seq,
+                pit(now + MINUTE),
+            )
+            .expect("scanned");
+        assert!(outputs.is_empty(), "{outputs:?}");
+        assert_eq!(
+            self.scan.candidates().get(&id).expect("record").state(),
+            CandidateState::Observing
+        );
+        id
+    }
+}
+
+// ── signals ─────────────────────────────────────────────────────────────────
+
+/// The judged day names B1 (the rule's) and A2 (another rule's): one signal,
+/// B1's, in B1's own scope, of the rule's horizon, with the pair's detection
+/// instant as its event and the fact's availability and receipt. Delivered
+/// again, the candidate open or closed, the same detection signals nothing;
+/// B2 named the next session is a second identity beside B1's, and B1
+/// detected again that session is B1's second epoch once B1's first closed.
+#[test]
+fn each_named_pair_of_the_rule_is_one_signal_in_its_own_scope() {
+    let mut market = Market::new(&active(member()), 10_050);
+    let now = after_close();
+    let plan = market.plan(now);
+    assert!(plan.faults.is_empty(), "{:?}", plan.faults);
+    assert_eq!(plan.signals.len(), 1, "{plan:?}");
+    let (signal, strategy) = &plan.signals[0];
+    assert_eq!(strategy, RETEST);
+    assert_eq!(signal.instrument_id().as_str(), INSTRUMENT);
+    assert_eq!(signal.structural_scope(), "D1_SETUP_B1_PIVOT_RETEST_T4");
+    assert_eq!(signal.horizon(), Horizon::Days);
+    assert_eq!(
+        signal.at(),
+        Pit4::new(friday(), friday(), friday(), now).expect("pit4")
+    );
+    market.apply(&plan, now);
+    let b1 = market.open()[0].clone();
+    assert_eq!(b1.structural_scope(), "D1_SETUP_B1_PIVOT_RETEST_T4");
+    assert!(market.plan(now + MINUTE).signals.is_empty(), "open");
+    market
+        .scan
+        .close_candidate(
+            &b1,
+            CandidateTerminalReason::Superseded,
+            pit(now + 2 * MINUTE),
+        )
+        .expect("closed");
+    assert!(
+        market.plan(now + 3 * MINUTE).signals.is_empty(),
+        "the same detection, closed"
+    );
+
+    let monday = close("2026-09-28");
+    market.carry(
+        judged(
+            monday,
+            monday,
+            &[(B1, retest_lines()), (B2, retest_lines())],
+        ),
+        Quality::Healthy,
+    );
+    let later = monday + MINUTE;
+    let plan = market.plan(later);
+    let scopes: BTreeSet<&str> = plan
+        .signals
+        .iter()
+        .map(|(signal, _)| signal.structural_scope())
+        .collect();
+    assert_eq!(
+        scopes,
+        BTreeSet::from(["D1_SETUP_B1_PIVOT_RETEST_T4", "D1_SETUP_B2_FLIP_RETEST_T4"])
+    );
+    assert!(
+        plan.signals
+            .iter()
+            .all(|(signal, _)| signal.at().occurred_at_ns() == monday)
+    );
+    market.apply(&plan, later);
+    let epochs: BTreeMap<String, u32> = market
+        .open()
+        .iter()
+        .map(|id| (id.structural_scope().to_string(), id.discovery_epoch()))
+        .collect();
+    assert_eq!(
+        epochs,
+        BTreeMap::from([
+            ("D1_SETUP_B1_PIVOT_RETEST_T4".to_string(), 2),
+            ("D1_SETUP_B2_FLIP_RETEST_T4".to_string(), 1),
+        ])
+    );
+}
+
+// ── scenarios ───────────────────────────────────────────────────────────────
+
+/// An observing candidate gets exactly the setup factory's facts for its
+/// pair's lines as published (off the tick grid: the factory rounds), the
+/// ATR on the daily bars' scale, the pair's timing and the latest `M15` close
+/// — attached at the planning instant, which the scan takes. The factory's
+/// own contract shows through: T4's entry rounded down onto the KRX grid, a
+/// stop under the invalidation line, no target, the five-trading-day expiry.
+#[test]
+fn an_observing_setup_candidate_gets_the_setup_factorys_facts() {
+    let mut market = Market::new(&active(member()), 10_050);
+    let id = market.observed(after_close());
+    let now = after_close() + 2 * MINUTE;
+    let plan = market.plan(now);
+    assert!(
+        plan.signals.is_empty() && plan.closes.is_empty() && plan.faults.is_empty(),
+        "{plan:?}"
+    );
+    assert_eq!(plan.scenario_facts.len(), 1, "{plan:?}");
+    let (candidate, facts, at) = &plan.scenario_facts[0];
+    assert_eq!(candidate, &id);
+    assert_eq!(*at, pit(now));
+
+    let record = market.scan.candidates().get(&id).expect("record");
+    let lines = retest_lines();
+    let expected = setup_scenario(
+        &PACKAGE.compiled.frozen.ir,
+        record,
+        &SetupInputs {
+            market: MarketId::Kr,
+            last_price: px(10_050, 0),
+            entry: lines.entry,
+            invalidation: lines.invalidation,
+            detected_at_ns: friday(),
+            timing: Timing::LimitAtLine,
+            atr_14: AtrValue::new(ATR as f64, 0).expect("an ATR"),
+        },
+        calendar().as_ref(),
+    )
+    .expect("the factory's facts");
+    assert_eq!(facts, &expected.facts);
+    assert_eq!(facts.entry_price, px(10_000, 0), "T4 rounds the entry down");
+    let stop = facts.stop_price.expect("a stop").raw();
+    assert_eq!(stop % 10, 0, "{stop}");
+    assert!(stop < 9_496, "{stop}");
+    assert_eq!(facts.target_price, None);
+    assert_eq!(facts.expiry_at_ns, kst("2026-10-02", 15, 45));
+    market.apply(&plan, now);
+    assert_eq!(
+        market.scan.candidates().get(&id).expect("record").state(),
+        CandidateState::ScenarioReady
+    );
+    let again = market.plan(now + MINUTE);
+    assert!(again.scenario_facts.is_empty() && again.closes.is_empty());
+}
+
+/// A judged day that no longer names the candidate's pair ends it; a later
+/// detection of the pair supersedes it, and that detection is signalled once
+/// it closed.
+#[test]
+fn a_judged_day_without_the_pair_ends_it_and_a_later_detection_supersedes_it() {
+    let monday = close("2026-09-28");
+    let mut market = Market::new(&active(member()), 10_050);
+    let id = market.observed(after_close());
+    market.carry(
+        judged(monday, monday, &[(B2, retest_lines())]),
+        Quality::Healthy,
+    );
+    let plan = market.plan(monday + MINUTE);
+    assert_eq!(
+        plan.closes,
+        [PlannedClose {
+            candidate: id,
+            why: CandidateTerminalReason::StructureLost,
+            code: "DETECTION_ENDED".to_string(),
+        }]
+    );
+
+    let mut market = Market::new(&active(member()), 10_050);
+    let id = market.observed(after_close());
+    market.carry(
+        judged(monday, monday, &[(B1, retest_lines())]),
+        Quality::Healthy,
+    );
+    let now = monday + MINUTE;
+    let plan = market.plan(now);
+    assert!(plan.signals.is_empty(), "the candidate is still open");
+    assert_eq!(
+        plan.closes,
+        [PlannedClose {
+            candidate: id,
+            why: CandidateTerminalReason::Superseded,
+            code: "DETECTION_SUPERSEDED".to_string(),
+        }]
+    );
+    market.apply(&plan, now);
+    let next = market.plan(now + MINUTE);
+    assert_eq!(next.signals.len(), 1, "{next:?}");
+    assert_eq!(next.signals[0].0.at().occurred_at_ns(), monday);
+}
+
+/// A factory refusal closes the observing candidate as a lost structure with
+/// the refusal's code: an invalidation line 20 % under the entry puts the hard
+/// stop past the 8 % width cap.
+#[test]
+fn a_setup_factory_refusal_closes_the_candidate_with_its_code() {
+    let mut market = Market::new(&active(member()), 10_050);
+    let deep = Lines {
+        entry: px(10_000, 0),
+        invalidation: px(8_000, 0),
+    };
+    market.carry(judged(friday(), friday(), &[(B1, deep)]), Quality::Healthy);
+    let id = market.observed(after_close());
+    let now = after_close() + 2 * MINUTE;
+    let plan = market.plan(now);
+    assert!(plan.scenario_facts.is_empty(), "{plan:?}");
+    assert_eq!(
+        plan.closes,
+        [PlannedClose {
+            candidate: id,
+            why: CandidateTerminalReason::StructureLost,
+            code: "STOP_TOO_WIDE".to_string(),
+        }]
+    );
+}
+
+// ── what decides nothing ────────────────────────────────────────────────────
+
+/// A window the lake does not judge, and a fact the view does not report
+/// healthy, decide nothing: no signal, no scenario, no close, no fault — the
+/// observing candidate waits.
+#[test]
+fn an_unjudged_or_unhealthy_day_decides_nothing() {
+    let mut market = Market::new(&active(member()), 10_050);
+    let id = market.observed(after_close());
+    let monday = close("2026-09-28");
+    for (fact, quality) in [
+        (unjudged(monday), Quality::Healthy),
+        (
+            judged(monday, monday, &[(B2, retest_lines())]),
+            Quality::Stale,
+        ),
+    ] {
+        market.carry(fact, quality);
+        let plan = market.plan(monday + MINUTE);
+        assert_eq!(plan, DiscoveryPlan::default(), "{plan:?}");
+        assert_eq!(
+            market.scan.candidates().get(&id).expect("record").state(),
+            CandidateState::Observing
+        );
+    }
+}
+
+/// A setups fact the planner cannot read — a named pair without its
+/// invalidation line, or a judged fact without `setups_judged` — is a fault of
+/// the instrument and plans nothing for it.
+#[test]
+fn an_unreadable_setups_fact_is_a_fault_and_plans_nothing() {
+    let mut without_line = judged(friday(), friday(), &[(B1, retest_lines())]);
+    without_line
+        .values
+        .remove(&setup_key(&fact_id(B1.0, B1.1), SETUP_INVALIDATION));
+    let mut without_flag = judged(friday(), friday(), &[(B1, retest_lines())]);
+    without_flag.flags.remove(SETUPS_JUDGED);
+    for broken in [without_line, without_flag] {
+        let mut market = Market::new(&active(member()), 10_050);
+        market.carry(broken, Quality::Healthy);
+        let plan = market.plan(after_close());
+        assert!(
+            plan.signals.is_empty() && plan.families.is_empty(),
+            "{plan:?}"
+        );
+        assert_eq!(plan.faults.len(), 1, "{plan:?}");
+        assert_eq!(plan.faults[0].scope, INSTRUMENT);
+        assert_eq!(plan.faults[0].code, "SETUPS_UNREADABLE");
+    }
+}
+
+// ── Family and packages ─────────────────────────────────────────────────────
+
+/// A setup package takes no part in the Family: a live breakout on the view
+/// classifies nothing for it.
+#[test]
+fn a_setup_package_gets_no_family() {
+    let mut market = Market::new(&active(member()), 10_050);
+    let mut breakout = fact("STRUCTURE.BREAKOUT", friday());
+    breakout.values = BTreeMap::from([
+        ("breakout_level".to_string(), px(10_000, 0)),
+        ("detected_at_ns".to_string(), px(friday(), 0)),
+    ]);
+    breakout.codes =
+        BTreeMap::from([("breakout_detector".to_string(), "MOMENTUM_52W".to_string())]);
+    breakout.flags = BTreeMap::from([("breakout_detected".to_string(), true)]);
+    market.carry(breakout, Quality::Healthy);
+    let plan = market.plan(after_close());
+    assert!(plan.families.is_empty(), "{plan:?}");
+    assert_eq!(plan.signals.len(), 1, "B1 only: {plan:?}");
+}
+
+/// A setup rule beside a swing factory is a fault of the package, which is
+/// not planned for: no candidate of it could get a scenario.
+#[test]
+fn a_factory_that_does_not_fit_the_rule_is_a_package_fault() {
+    let mut misfit = member();
+    misfit.verified.compiled.frozen.ir.scenario.policy_refs = vec![PolicyRef {
+        id: "SWING_SCENARIO_FACTORY_V2".to_string(),
+        version: "1.0.0".to_string(),
+        kind: PolicyKind::Scenario,
+    }];
+    let mut market = Market::new(&active(misfit), 10_050);
+    let plan = market.plan(after_close());
+    assert!(
+        plan.signals.is_empty() && plan.scenario_facts.is_empty() && plan.closes.is_empty(),
+        "{plan:?}"
+    );
+    assert_eq!(plan.faults.len(), 1, "{plan:?}");
+    assert_eq!(plan.faults[0].scope, RETEST);
+    assert_eq!(plan.faults[0].code, "FACTORY_RULE_MISMATCH");
+}
