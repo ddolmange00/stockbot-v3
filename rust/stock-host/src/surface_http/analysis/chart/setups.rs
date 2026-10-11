@@ -43,17 +43,20 @@
 //! whether the runtime was read (`READY`) or why not (`NOT_CONFIGURED` / `NOT_READY`), so a null
 //! `runner` is "no candidate" only when the read happened.
 //!
-//! **Eligibility** (lead 97 2026-10-11, desk ↔ runner parity). The chart draws what the lake's
-//! rule states on any lane; each item says whether the runner can act on that verdict, as codes
-//! in priority order (all that apply; the desk shows the first): `OUTSIDE_RUNNER_UNIVERSE` — no
-//! deployment names a runner instrument for the symbol (`InstrumentMap`); `PRICE_BREAK_OR_GAP_IN_WINDOW`
-//! — the window ending at the item's verdict (`judged_at`) is not one segment of the chart's view
-//! (`AdjustedSeries::segments`, the lake's rule `scan_setups` `price_break_or_gap_in_window`,
-//! which the runner follows, STR-31 §1 v1.3.1); `BELOW_LIQUIDITY_FLOOR` — the lane's last session
-//! is under the setup facts' floor (`scan_setups::over_floor` with `setup_facts::facts_floor`):
-//! the lake scan does not publish the lane, which is why the setups screen does not list it;
-//! `ELIGIBLE` — every gate known and none excludes. A gate that cannot be told (no view, no
-//! deployment) is no code: `eligibility_blank_reason` says why, and no `ELIGIBLE` is stated.
+//! **Eligibility** (lead 97 2026-10-11, contract v1.12, desk ↔ runner parity). The chart draws
+//! what the lake's rule states on any lane; each item says whether the runner can act on that
+//! verdict — the runner's own gates only, as codes in priority order (all that apply; the desk
+//! shows the first): `OUTSIDE_RUNNER_UNIVERSE` — no deployment names a runner instrument for the
+//! symbol (`InstrumentMap`); `PRICE_BREAK_OR_GAP_IN_WINDOW` — the window ending at the item's
+//! verdict (`judged_at`) is not one segment of the chart's view (`AdjustedSeries::segments`, the
+//! lake's rule `scan_setups` `price_break_or_gap_in_window`, which the runner follows, STR-31 §1
+//! v1.11); `ELIGIBLE` — every gate known and none excludes. A gate that cannot be told (no view,
+//! no deployment) is no code: `eligibility_blank_reason` says why, and no `ELIGIBLE` is stated.
+//! The lake's liquidity floor is not a runner gate — the runner judges any universe lane with the
+//! history — so the block states it apart: `lake_listing` = `LISTED`, or `BELOW_LIQUIDITY_FLOOR`
+//! when the lane's last session is under the setup facts' floor (`scan_setups::over_floor` with
+//! `setup_facts::facts_floor`) — the lake scan does not publish the lane, the reason the setups
+//! screen does not list it (`lake_listing_blank_reason` when the view cannot tell).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -503,7 +506,10 @@ pub(crate) fn mini_overlay(
 pub const OUTSIDE_RUNNER_UNIVERSE: &str = "OUTSIDE_RUNNER_UNIVERSE";
 /// The window ending at the verdict is not one segment of the view (the lake's rule).
 pub const PRICE_BREAK_OR_GAP_IN_WINDOW: &str = "PRICE_BREAK_OR_GAP_IN_WINDOW";
-/// The lane's last session is under the setup facts' floor: the lake scan does not publish it.
+/// A block's `lake_listing`: the lane's last session clears the setup facts' floor.
+pub const LISTED: &str = "LISTED";
+/// A block's `lake_listing`: the lane's last session is under the setup facts' floor — the lake
+/// scan does not publish it (not a runner gate).
 pub const BELOW_LIQUIDITY_FLOOR: &str = "BELOW_LIQUIDITY_FLOOR";
 /// Every gate known and none excludes.
 pub const ELIGIBLE: &str = "ELIGIBLE";
@@ -553,26 +559,36 @@ fn in_one_segment(segments: &[Segment], t: usize) -> bool {
     segments.iter().any(|s| s.start <= from && s.end > t)
 }
 
-/// The lake's gates of every item of a `setups` block, at its verdict (`judged_at`): the codes
-/// they state, or why they cannot be told. The universe and `ELIGIBLE` come after
-/// ([`finish_eligibility`]).
+/// The lake's continuity gate of every item of a `setups` block, at its verdict (`judged_at`),
+/// and the block's `lake_listing` (the floor) — or why the view cannot tell. The universe and
+/// `ELIGIBLE` come after ([`finish_eligibility`]).
 fn mark_lake(block: &mut Value, basis: &ChartBasis, lane: &[DayBar], market: MarketId) {
+    if !block["items"].is_array() {
+        return;
+    }
+    let gates = lake_gates(basis, lane, market);
+    match &gates {
+        Ok((_, over)) => {
+            block["lake_listing"] = json!(if *over { LISTED } else { BELOW_LIQUIDITY_FLOOR });
+            block["lake_listing_blank_reason"] = Value::Null;
+        }
+        Err(why) => {
+            block["lake_listing"] = Value::Null;
+            block["lake_listing_blank_reason"] = json!(why);
+        }
+    }
     let Some(items) = block.get_mut("items").and_then(Value::as_array_mut) else {
         return;
     };
-    let gates = lake_gates(basis, lane, market);
     for item in items.iter_mut() {
         let at = item["judged_at"]
             .as_str()
             .and_then(|day| lane.binary_search_by(|bar| bar.day.as_str().cmp(day)).ok());
         let (codes, reason): (Vec<&str>, Option<String>) = match (&gates, at) {
-            (Ok((segments, over)), Some(t)) => {
+            (Ok((segments, _)), Some(t)) => {
                 let mut codes = Vec::new();
                 if !in_one_segment(segments, t) {
                     codes.push(PRICE_BREAK_OR_GAP_IN_WINDOW);
-                }
-                if !over {
-                    codes.push(BELOW_LIQUIDITY_FLOOR);
                 }
                 (codes, None)
             }
@@ -1032,19 +1048,13 @@ mod tests {
         let mut b = block(json!([]), Value::Null);
         finish_eligibility(&mut b, &Ok(true));
         assert_eq!(codes(&b), json!([ELIGIBLE]));
-        // The universe first, the lake's after; all that apply.
-        let mut b = block(
-            json!([PRICE_BREAK_OR_GAP_IN_WINDOW, BELOW_LIQUIDITY_FLOOR]),
-            Value::Null,
-        );
+        // The universe first, the window's after; all that apply. The floor is no runner gate
+        // (contract v1.12): it is the block's `lake_listing`, never an item code.
+        let mut b = block(json!([PRICE_BREAK_OR_GAP_IN_WINDOW]), Value::Null);
         finish_eligibility(&mut b, &Ok(false));
         assert_eq!(
             codes(&b),
-            json!([
-                OUTSIDE_RUNNER_UNIVERSE,
-                PRICE_BREAK_OR_GAP_IN_WINDOW,
-                BELOW_LIQUIDITY_FLOOR
-            ])
+            json!([OUTSIDE_RUNNER_UNIVERSE, PRICE_BREAK_OR_GAP_IN_WINDOW])
         );
         // A gate that cannot be told is no code and no ELIGIBLE, with its reason.
         let mut b = block(json!([]), json!("가격 기준 뷰 없음"));

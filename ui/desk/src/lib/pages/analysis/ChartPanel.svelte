@@ -31,6 +31,7 @@
   import IndicatorDialog from './IndicatorDialog.svelte';
   import { overlayPrefs, toggleOverlay } from './overlayPrefs.svelte';
   import { setupFocus } from './setupFocus.svelte';
+  import { say } from '../../glossary';
   import { focusIn } from './setups';
   import SourceNote from './SourceNote.svelte';
   import type { BreakMark, StructureZone } from '../../data/instrument';
@@ -478,6 +479,9 @@
             셋업 검색에서 고른 셋업 — {focus.name}{focusKey ? (show.setups ? ' · 나머지 셋업은 흐리게' : ' · 셋업 겹침이 숨겨져 있음') : ' · 이 차트의 셋업 겹침에 없음'}
             <button type="button" class="unfocus" onclick={() => setupFocus.clear()}>강조 해제</button>
           </span>
+        {/if}
+        {#if show.setups && ov?.setups?.lake_listing === 'BELOW_LIQUIDITY_FLOOR'}
+          <span class="lg" use:tip={say('lakeListingDetail', 'BELOW_LIQUIDITY_FLOOR')}>{say('lakeListing', 'BELOW_LIQUIDITY_FLOOR')}</span>
         {/if}
         {#if hasExtended}<span class="lg"><i class="ext"></i>장외 세션(프리·애프터·주간거래 — 러너 판단 제외)</span>{/if}
         {#if view?.formingLast}<span class="lg"><i class="forming"></i>형성 중인 봉</span>{/if}

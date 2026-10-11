@@ -8,6 +8,8 @@ export const SETUP_OVERLAY_KR = {
   rule_version: 'scan-setups.2026-10-11.3',
   overlay_rule: 'chart-setups.2026-10-11.1',
   lookback: 60,
+  lake_listing: 'LISTED',
+  lake_listing_blank_reason: null,
   blank_reason: null,
   items: [
     {

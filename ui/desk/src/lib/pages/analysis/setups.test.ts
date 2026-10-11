@@ -62,7 +62,7 @@ describe('범례 · 이름', () => {
     const [a2, , a7] = ov().items!;
     expect(setupLegend(a7)).toContain('55일 채널 돌파(장중 진입선 돌파) · 판정 창에 가격 단절 또는 20일 넘는 공백');
     expect(setupLegend(a2)).not.toContain('러너 판정 대상');
-    expect(excludedBy(['OUTSIDE_RUNNER_UNIVERSE', 'BELOW_LIQUIDITY_FLOOR'])).toBe('OUTSIDE_RUNNER_UNIVERSE');
+    expect(excludedBy(['OUTSIDE_RUNNER_UNIVERSE', 'PRICE_BREAK_OR_GAP_IN_WINDOW'])).toBe('OUTSIDE_RUNNER_UNIVERSE');
     expect(excludedBy(['ELIGIBLE'])).toBeNull();
     expect(excludedBy(null)).toBeNull();
     expect(eligibilityText([], '가격 기준 뷰 없음')).toBe('판정 불가 — 가격 기준 뷰 없음');

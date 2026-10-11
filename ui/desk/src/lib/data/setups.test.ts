@@ -32,6 +32,8 @@ describe('overlays.setups', () => {
     // 러너 적격 표지(서버 우선순위 순)와 판정 봉
     expect(ov.items!.map((i) => i.eligibility)).toEqual([['ELIGIBLE'], ['ELIGIBLE'], ['PRICE_BREAK_OR_GAP_IN_WINDOW']]);
     expect(ov.items![0].judged_at).toBe('2026-09-02');
+    // 레이크 게시는 블록 단위(러너 관문 아님, 계약 v1.12)
+    expect(ov.lake_listing).toBe('LISTED');
     // 옛 서버(키 없음)는 null — 적격으로 보지 않는다.
     const old = structuredClone(SETUP_OVERLAY_KR) as { items: Record<string, unknown>[] };
     delete old.items[0].eligibility;

@@ -26,10 +26,12 @@ export const SETUP_STATES = ['READY', 'TRIGGERED', 'INVALIDATED', 'EXPIRED'] as 
 export type SetupState = (typeof SETUP_STATES)[number];
 export const SETUP_BUCKETS = ['READY', 'WATCH'] as const;
 /**
- * 러너 적격 표지(서버 우선순위 순 — 화면은 첫째를 크게): 러너 유니버스 밖 > 판정 창 단절 > 레이크 하한 미달 > 적격.
+ * 러너 적격 표지 — 러너 관문만(계약 v1.12, 서버 우선순위 순 — 화면은 첫째를 크게): 러너 유니버스 밖 > 판정 창 단절 > 적격.
  * 판정을 못 한 관문은 표지가 없고 `eligibility_blank_reason` 이 사유 — 화면이 적격으로 채우지 않는다.
+ * 레이크 하한은 러너 관문이 아니라 블록의 `lake_listing`(LISTED · BELOW_LIQUIDITY_FLOOR — 셋업 검색 표에 없는 이유).
  */
-export const SETUP_ELIGIBILITY = ['OUTSIDE_RUNNER_UNIVERSE', 'PRICE_BREAK_OR_GAP_IN_WINDOW', 'BELOW_LIQUIDITY_FLOOR', 'ELIGIBLE'] as const;
+export const SETUP_ELIGIBILITY = ['OUTSIDE_RUNNER_UNIVERSE', 'PRICE_BREAK_OR_GAP_IN_WINDOW', 'ELIGIBLE'] as const;
+export const LAKE_LISTING = ['LISTED', 'BELOW_LIQUIDITY_FLOOR'] as const;
 export type SetupBucket = (typeof SETUP_BUCKETS)[number];
 export const SETUP_ARCHETYPES = ['BREAKOUT', 'RETEST', 'PULLBACK', 'SUPPORT', 'REVERSAL', 'EVENT'] as const;
 export const LINE_ROLES = ['UPPER', 'LOWER', 'ENTRY', 'INVALIDATION', 'HARD_STOP', 'MA'] as const;
@@ -126,6 +128,9 @@ export interface SetupOverlay {
   lookback: number | null;
   items: SetupItem[] | null;
   blank_reason: string | null;
+  /** 레이크 셋업 스캔이 이 종목을 싣는가(마지막 세션의 하한 — 러너 관문 아님). 옛 서버·판정 불가면 null. */
+  lake_listing: string | null;
+  lake_listing_blank_reason: string | null;
 }
 
 function point(value: unknown, path: string): SetupPoint {
@@ -221,6 +226,8 @@ export function parseSetupOverlay(value: unknown, path: string): SetupOverlay | 
   return {
     rule_version: strOrNull(opt(o, 'rule_version'), `${path}.rule_version`),
     overlay_rule: strOrNull(opt(o, 'overlay_rule'), `${path}.overlay_rule`),
+    lake_listing: strOrNull(opt(o, 'lake_listing'), `${path}.lake_listing`),
+    lake_listing_blank_reason: strOrNull(opt(o, 'lake_listing_blank_reason'), `${path}.lake_listing_blank_reason`),
     lookback: numOrNull(opt(o, 'lookback'), `${path}.lookback`),
     items: items === null || items === undefined ? null : list(items, `${path}.items`, parseSetupItem),
     blank_reason: strOrNull(opt(o, 'blank_reason'), `${path}.blank_reason`),

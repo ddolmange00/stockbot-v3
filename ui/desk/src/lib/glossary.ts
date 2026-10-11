@@ -62,6 +62,8 @@ export type Domain =
   | 'capitalSchema'
   | 'setupEligibility'
   | 'setupEligibilityShort'
+  | 'lakeListing'
+  | 'lakeListingDetail'
   | 'runnerObsCode'
   | 'killState'
   | 'family'
@@ -893,16 +895,25 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   /** 러너 적격 표지(서버 우선순위 순, 첫째를 크게) — 차트 범례·툴팁의 문장. */
   setupEligibility: {
     OUTSIDE_RUNNER_UNIVERSE: '러너 유니버스 밖 — 배포 설정에 없는 종목이라 러너가 보지 않음',
-    PRICE_BREAK_OR_GAP_IN_WINDOW: '판정 창에 가격 단절 또는 20일 넘는 공백 — 레이크 규칙상 판정하지 않는 창',
-    BELOW_LIQUIDITY_FLOOR: '레이크 스캔 하한 미달(20일 평균 거래대금) — 레이크가 이 종목을 싣지 않아 셋업 검색 표에 없음',
+    PRICE_BREAK_OR_GAP_IN_WINDOW: '판정 창에 가격 단절 또는 20일 넘는 공백 — 레이크·러너 규칙상 판정하지 않는 창',
     ELIGIBLE: '러너 판정 대상',
   },
   /** 같은 표지의 짧은 말 — 표 칸·칩에(문장은 툴팁). */
   setupEligibilityShort: {
     OUTSIDE_RUNNER_UNIVERSE: '러너 유니버스 밖',
     PRICE_BREAK_OR_GAP_IN_WINDOW: '판정 창 단절',
-    BELOW_LIQUIDITY_FLOOR: '레이크 하한 미달',
     ELIGIBLE: '러너 판정 대상',
+  },
+  /** 레이크 셋업 스캔 게시(블록 `lake_listing` — 러너 관문 아님): 범례 꼬리 한 줄. */
+  lakeListing: {
+    LISTED: '레이크 셋업 스캔에 실림',
+    BELOW_LIQUIDITY_FLOOR: '레이크 하한 미달 — 셋업 검색 표에 없음',
+  },
+  /** 같은 게시 표지의 뜻(툴팁). */
+  lakeListingDetail: {
+    LISTED: '마지막 세션이 셋업 사실의 유동성 하한을 넘어 레이크가 이 종목을 실음',
+    BELOW_LIQUIDITY_FLOOR:
+      '마지막 세션의 20일 평균 거래대금이 셋업 사실의 하한(KR 50억 원 · US 1,000만 달러) 아래라 레이크 셋업 스캔이 이 종목을 싣지 않음 — 러너 판정과는 별개(러너는 하한을 쓰지 않음)',
   },
   /** 셋업 피벗 이름표(scan-setups `.3` PivotLabel — 차트 봉 아래 작은 원의 글). */
   setupPivot: {
