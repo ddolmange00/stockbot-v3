@@ -157,11 +157,7 @@ fn link(kind: StepKind, item: &str, seq: u64, parent: Option<&str>) -> RunLink {
     }
 }
 
-/// One tick that opens the session's run and commits the held position.
-fn commit_position(world: &mut World) {
-    commit_position_with(world, held_state(), sidecar());
-}
-
+/// One tick that opens the session's run and commits `state` and `sidecar` as the held position.
 fn commit_position_with(world: &mut World, state: PositionState, sidecar: Value) {
     let mut seq = world.runtime().runner_state().unwrap().issued_seq;
     seq += 1;
@@ -452,11 +448,18 @@ fn without_execds_fills_today_is_unknown_never_zero() {
 fn a_lot_states_its_re_arm_ledger_capital_action_flags_and_rebase() {
     use stock_domain::quality::Quality;
     use stock_domain::time::{Deadline, DeadlineClass, MissPolicy};
-    use stock_position::{HoldPolicy, PolicyContext, PositionEvent, PromotionGate, reduce_position};
+    use stock_position::{
+        HoldPolicy, PolicyContext, PositionEvent, PromotionGate, reduce_position,
+    };
 
     let ctx = PolicyContext::new(
         Quality::Healthy,
-        Deadline::new(500, DeadlineClass::PmProtection, MissPolicy::FallbackProtection).unwrap(),
+        Deadline::new(
+            500,
+            DeadlineClass::PmProtection,
+            MissPolicy::FallbackProtection,
+        )
+        .unwrap(),
         PromotionGate::blocked(),
     )
     .unwrap();
@@ -489,7 +492,11 @@ fn a_lot_states_its_re_arm_ledger_capital_action_flags_and_rebase() {
     let data = auto(&config(&world), "KR", NOW_US);
     let position = &data["positions"][0];
     let m = &position["thesis"]["memory"];
-    assert_eq!(position["thesis"]["blank_reason"], Value::Null, "{position}");
+    assert_eq!(
+        position["thesis"]["blank_reason"],
+        Value::Null,
+        "{position}"
+    );
     let legs = m["ladder_legs"].as_array().unwrap();
     assert_eq!(legs.len(), 2, "{m}");
     assert_eq!(legs[0]["intent_id"], "i-leg2");
