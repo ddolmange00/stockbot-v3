@@ -4,7 +4,7 @@ Until 2026-10-04 the KR core screen, its forward settlement, the desk's market i
 scan's universe read ``data/state/market_ohlcv_history/KR_<date>.json`` (one ~300 KB file per session,
 669 files / 201 MB, written by ``krx_ohlcv_cache``'s backfill CLI and the KIS sweep write-through). The
 same fact is in the lake: ``bars/market=KR/tf=D1`` holds every listed name's KRX board print (the board
-backfill from 2010-01-04 and the daily ingest, task ``STOCK Ingest D1 KR evening``). This module reads
+backfill from 2010-01-04 and the daily ingest, task ``STOCK Ingest D1 KR morning``). This module reads
 that lake through ``stockcore.bars_view_panel`` (Rust reads the month partitions and applies each lane's
 corporate-action view; only the requested columns reach Python) and keeps the read API the ledger's
 consumers used (:meth:`load_cached_trading_days`, :meth:`history_fetch`, :meth:`official_values`,

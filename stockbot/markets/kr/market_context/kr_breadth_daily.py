@@ -9,7 +9,7 @@ to ``features`` ``MKT:KR`` (``kr_breadth_<board|all>_<field>_close``); the desk 
 
 One pass computes every recent completed KRX session (the last :data:`CATCH_UP_SESSIONS`) that the lake
 holds as a board cross-section and the features do not hold yet; a session the board ingest has not
-collected (``STOCK Ingest D1 KR evening`` 18:30, morning retry 08:15) is left for the next run. Rows are
+collected (``STOCK Ingest D1 KR morning`` 08:15, re-run 09:20) is left for the next run. Rows are
 append-only (first receipt wins in the features merge). Runs inside the ``market_context`` job's ``krx``
 phase (same KR features lock); keyless — it reads lakes only.
 

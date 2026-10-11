@@ -16,7 +16,7 @@
 세 소스가 **전부 디스크**다. KIS 마스터 재다운로드(``load_or_build_taxonomy``)나 KRX 호출은 이 스크립트가
 하지 않는다 — 원천이 낡았으면 그 as-of 를 그대로 스냅샷에 각인해 화면이 낡음을 보게 한다(신선도를 오늘
 날짜로 갈아끼우지 않는다). 채우는 것은 ``symbol_dictionary`` 작업(업종·밸류)과 KRX 보드 일봉 적재(작업
-``STOCK Ingest D1 KR evening`` · ``scripts/ops/ingest_daily.py``)의 몫이다.
+``STOCK Ingest D1 KR morning`` · ``scripts/ops/ingest_daily.py``)의 몫이다.
 
 일봉 = :class:`~stockbot.markets.kr.sources.kr_lake_daily.KrLakeDailyBars` — 종목마다 기업행위 view(원장이
 아는 인자로 수정, 설명 못 하는 단절 = cut). 창이 cut 을 가로지르면 그 종목은 그 창에서 빠진다(구 원장 판독의
