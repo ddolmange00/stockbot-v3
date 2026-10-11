@@ -396,7 +396,7 @@ fn local_date(market: MarketId, at_ns: i64) -> NaiveDate {
 
 /// `price × (1 ± rate)` on the tick grid, against the order: a buy up, a
 /// sell down.
-fn slipped(market: MarketId, price: Price, rate: Fixed, side: Side) -> Option<Price> {
+pub(crate) fn slipped(market: MarketId, price: Price, rate: Fixed, side: Side) -> Option<Price> {
     let unit = 10_i128.checked_pow(u32::from(rate.scale()))?;
     let factor = match side {
         Side::Buy => unit.checked_add(i128::from(rate.raw()))?,
@@ -417,7 +417,13 @@ fn slipped(market: MarketId, price: Price, rate: Fixed, side: Side) -> Option<Pr
 }
 
 /// The venue's fee of one fill at the price grid's minor unit, rounded up.
-fn fee_raw(fees: &FeeSchedule, side: Side, price: Price, qty: i64, scale: u8) -> Option<i128> {
+pub(crate) fn fee_raw(
+    fees: &FeeSchedule,
+    side: Side,
+    price: Price,
+    qty: i64,
+    scale: u8,
+) -> Option<i128> {
     let fee = fees.fill_fee(side, price, Qty::new(qty, 0).ok()?).ok()?;
     let raw = i128::from(fee.raw());
     if fee.scale() <= scale {
@@ -554,7 +560,7 @@ pub struct SimInput<'a> {
 
 const PIN_HASH: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
-fn arm_state(
+pub(crate) fn arm_state(
     instrument: &InstrumentId,
     qty: i64,
     avg: Price,
@@ -598,7 +604,7 @@ fn arm_state(
     })
 }
 
-fn key(seq: u64) -> OrderingKey {
+pub(crate) fn key(seq: u64) -> OrderingKey {
     OrderingKey {
         engine_delivery_seq: seq,
         priority_class: 0,
