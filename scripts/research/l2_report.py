@@ -99,6 +99,8 @@ def summarize(x: pd.DataFrame) -> dict:
         and losses.mean() < 0 else math.nan,
         "top10_share": top10, "years_pos": float((years > 0).mean()), "years": len(years),
         "mean_R_alt": float(x["R_alt"].mean()), "mean_R_stress": float(x["R_stress"].mean()),
+        "t_stress": cluster_t(x["R_stress"].to_numpy(), x["month"].to_numpy())[1],
+        "data_ended_share": float((x["reason"] == "DATA_ENDED").mean()),
         "ambiguous": int(x["ambiguous_entry"].sum()),
         "hold_med": float(x["sessions"].median()), "hold_p90": float(x["sessions"].quantile(0.9)),
         "adds_mean": float(x["adds"].mean()),
@@ -184,7 +186,8 @@ def main() -> None:
     dev = table["period"] == "DEV"
     table["pass_dev"] = dev & (table["mean_R"] > 0) & (table["t_month"] >= PASS_T) \
         & (table["edge_R"] >= PASS_EDGE_R) & (table["edge_t"] >= PASS_T) & (table["years_pos"] >= PASS_YEARS) \
-        & (table["top10_share"] < PASS_TOP10) & (table["n"] >= PASS_MIN_N)
+        & (table["top10_share"] < PASS_TOP10) & (table["n"] >= PASS_MIN_N) \
+        & (table["mean_R_stress"] > 0) & (table["t_stress"] >= PASS_T)
     table.to_csv(out_dir / "configs.csv", index=False)
     n_configs = int(dev.sum())
     lines = [f"# E1 결과 — 구성 {n_configs}개(DEV 기준), 통과 {int(table['pass_dev'].sum())}개", "",
