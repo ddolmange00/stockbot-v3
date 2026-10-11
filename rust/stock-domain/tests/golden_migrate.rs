@@ -1007,7 +1007,8 @@ fn the_declared_paths_match_the_committed_generations() {
             (16, 17),
             (17, 18),
             (18, 19),
-            (19, sqlite::RUNTIME_SCHEMA_VERSION)
+            (19, 20),
+            (20, sqlite::RUNTIME_SCHEMA_VERSION)
         ]
     );
 
@@ -2453,13 +2454,14 @@ fn a_generation_five_file_repairs_only_at_the_step_that_needs_it() {
             (16, 17),
             (17, 18),
             (18, 19),
-            (19, sqlite::RUNTIME_SCHEMA_VERSION)
+            (19, 20),
+            (20, sqlite::RUNTIME_SCHEMA_VERSION)
         ],
         "the repair is offered every step of the path, named by generation"
     );
     assert_eq!(
         outside_versions,
-        vec![5; 15],
+        vec![5; 16],
         "nothing is published until the whole path commits"
     );
 
@@ -2674,6 +2676,67 @@ fn runtime_generation_19_to_20_adds_the_nav_history_empty() {
     );
     assert!(
         conn.execute("DELETE FROM runtime_nav_point", []).is_err(),
+        "nor deleted"
+    );
+}
+
+/// Generation 20 → 21 adds the capital actions of the execution lot book (LIVE-12) and
+/// nothing else: the table starts empty — no action is invented for a lot held before
+/// it — and every older row comes across unchanged. Run twice, the step changes
+/// nothing. An action is append-only, one row per (account, instrument, action,
+/// revision), with a positive share factor.
+#[test]
+fn runtime_generation_20_to_21_adds_the_lot_actions_empty() {
+    let scratch = Scratch::new("runtime-20-to-21");
+    write_generation_one(scratch.path(), RUNTIME_V1, &runtime_rows(&["CONSUMED"]));
+    let mut conn = Connection::open(scratch.path()).expect("open");
+    migrate::migrate(&mut conn, DbKind::Runtime, 1, 20).expect("reach generation 20");
+    let present: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name = 'execution_lot_actions'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("master");
+    assert_eq!(present, 0, "generation 20 has no execution_lot_actions");
+    let positions = dump(&conn, "open_positions");
+    assert!(!positions.is_empty());
+
+    let report =
+        migrate::migrate(&mut conn, DbKind::Runtime, 20, 21).expect("generation 20 migrates");
+    assert_eq!((report.from, report.to, report.steps_applied), (20, 21, 1));
+    assert_eq!(user_version(scratch.path()), 21);
+    assert!(
+        dump(&conn, "execution_lot_actions").is_empty(),
+        "it starts empty"
+    );
+    assert_eq!(
+        dump(&conn, "open_positions"),
+        positions,
+        "the positions are carried"
+    );
+    conn.execute_batch(sqlite::LOT_ACTIONS_DDL)
+        .expect("the generation-21 DDL re-runs");
+    assert!(dump(&conn, "execution_lot_actions").is_empty());
+
+    let insert = |revision: i64, num: i64| {
+        conn.execute(
+            "INSERT INTO execution_lot_actions (account_id, instrument_id, action_id, revision, ex_date, qty_num, qty_den, after_causal_seq, applied_at_ns) VALUES ('US-1', 'US:AAA', 'massive_ca:split:A:e0', ?1, '2026-10-12', ?2, 1, 7, 100)",
+            rusqlite::params![revision, num],
+        )
+    };
+    assert!(insert(0, 0).is_err(), "a positive factor");
+    insert(0, 2).expect("an action is recorded");
+    assert!(insert(0, 2).is_err(), "one row per action revision");
+    insert(1, 3).expect("a later revision is a new row");
+    assert!(
+        conn.execute("UPDATE execution_lot_actions SET qty_num = 5", [])
+            .is_err(),
+        "an action is never rewritten"
+    );
+    assert!(
+        conn.execute("DELETE FROM execution_lot_actions", [])
+            .is_err(),
         "nor deleted"
     );
 }

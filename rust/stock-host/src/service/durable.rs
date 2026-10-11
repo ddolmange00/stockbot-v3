@@ -118,9 +118,21 @@ pub(super) struct DurableExecution {
     /// decided (`observability::HostTally`). A process's own memory, which is
     /// what a sample run is (one run per boot).
     tally: crate::observability::HostTally,
+    /// Execd: the capital actions a broker holding is reconciled against, read from the
+    /// lake's ledger (`plan/LIVE.md` LIVE-12, `execution::share_actions`); `None` = no
+    /// lake named — every holding is the plain signed sum of fills, as before.
+    share_actions: Option<crate::execution::share_actions::ShareActionBook>,
 }
 
 impl DurableExecution {
+    /// Execd: reconcile broker holdings across the capital actions of the canonical
+    /// lake at `root` (`plan/LIVE.md` LIVE-12).
+    pub(super) fn enable_share_actions(&mut self, root: std::path::PathBuf) {
+        self.share_actions = Some(crate::execution::share_actions::ShareActionBook::from_lake(
+            root,
+        ));
+    }
+
     /// Opens `kind`'s file and claims its writer lease at `now`.
     ///
     /// `claimed` runs the moment the lease is held, before anything else this
@@ -215,6 +227,7 @@ impl DurableExecution {
             renewals_since_mono: None,
             held: BTreeSet::new(),
             tally: crate::observability::HostTally::default(),
+            share_actions: None,
         };
         host.recover_chain(now)?;
         if host.counts()?.1 > MAX_UNACKED {

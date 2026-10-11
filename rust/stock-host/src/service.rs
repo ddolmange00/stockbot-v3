@@ -876,6 +876,34 @@ impl HostService {
     /// generation 17): each given market's section with its members, the zone
     /// set when given, and the session floors when given — each a snapshot
     /// replacing the one before. No decision reads the tables.
+    /// Runtime: applies one capital action (a split, reverse split or bonus issue of a
+    /// held instrument) to the execution lots of `account` × `instrument` — the lot
+    /// book, the open position rows, capital and the pair's truth together
+    /// (`plan/LIVE.md` LIVE-12). A refusal writes nothing and says why.
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_corporate_action(
+        &mut self,
+        account: &str,
+        instrument: &stock_domain::instrument::InstrumentId,
+        action_id: &str,
+        revision: u32,
+        ex_date: &str,
+        factor: stock_position::QtyFactor,
+        now_ns: i64,
+    ) -> Result<crate::execution::LotActionOutcome> {
+        let result = self.durable.apply_corporate_action(
+            account, instrument, action_id, revision, ex_date, factor, now_ns,
+        );
+        self.storage_result(result)
+    }
+
+    /// Execd: reconcile broker holdings across the capital actions of the canonical lake
+    /// at `root` (`plan/LIVE.md` LIVE-12) — the deployment's lake root, which execd reads
+    /// already.
+    pub fn enable_share_actions(&mut self, root: std::path::PathBuf) {
+        self.durable.enable_share_actions(root);
+    }
+
     pub fn publish_runner_facts(
         &mut self,
         sections: &[&crate::composition::runner_facts::SectionPublication],

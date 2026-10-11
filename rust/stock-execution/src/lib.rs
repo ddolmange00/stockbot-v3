@@ -76,6 +76,7 @@
 pub mod attribution;
 pub mod bridge;
 pub mod broker_error;
+pub mod corporate;
 pub mod error;
 pub mod fill;
 pub mod fill_model;
@@ -107,7 +108,10 @@ pub use fill_model::{
     StressProfile, StressedFillModel, Trade, TradeOrigin, impact_ppm,
 };
 pub use idempotency::{IDEMPOTENCY_RULE_ID, IdempotencyDisposition, IdempotencyKey};
-pub use lot::{LotApplied, LotError, LotId, LotLedger, LotReconcile, PIN_FIELDS, PositionLot};
+pub use lot::{
+    CorporateActionApplied, LotApplied, LotError, LotId, LotLedger, LotRebase, LotReconcile,
+    PIN_FIELDS, PositionLot,
+};
 pub use netting::{
     AccountKey, BrokerOrder, CancelIntent, ExecutedAllocation, IntentAttribution, IntentId,
     InternalNetted, NettingError, NettingResult, NettingWarning, StrategyId, StrategyIntent,

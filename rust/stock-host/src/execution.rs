@@ -6,6 +6,7 @@ pub mod kis_venue;
 pub mod market_feed;
 mod runtime;
 mod shadow_adapter;
+pub(crate) mod share_actions;
 mod storage;
 mod tick;
 mod view;
@@ -24,6 +25,7 @@ use stock_position::Purpose;
 use stock_runtime::tape::{DecisionStep, StepKind};
 
 pub(crate) use execd::*;
+pub use runtime::LotActionOutcome;
 pub(crate) use runtime::*;
 pub(crate) use shadow_adapter::fee_at_scale;
 pub use shadow_adapter::{

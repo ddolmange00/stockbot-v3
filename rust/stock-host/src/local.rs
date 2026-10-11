@@ -798,6 +798,9 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             } else {
                 &mut kis
             };
+            // Broker holdings are reconciled across the capital actions of the same
+            // committed ledger the runtime applies to its lots (LIVE-12).
+            host.enable_share_actions(config.lake_root().to_path_buf());
             let at = clock.sample()?;
             let execd = shadow_boot("venue", ShadowExecd::open(config, &host, at, opener))?
                 .following_demand(&options.directory);

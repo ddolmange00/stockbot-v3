@@ -48,6 +48,19 @@
 //! difference is reported only after both paths close, never posted as cash.
 //! Legacy `new` ledgers remain unclassified and cannot publish book P&L.
 //!
+//! # Capital actions (LIVE-12)
+//!
+//! A split, reverse split or bonus issue re-bases every open lot by one share factor
+//! ([`LotLedger::apply_corporate_action`]): `qty × q` whole shares, the average re-derived
+//! from the cost (never `avg / q`), fees and realized P&L unchanged, and the lot's fills
+//! left as the broker stated them. The cost of a fraction of a share stays in the book as
+//! [`PositionLot::in_lieu_pending`] — still deployed money — until the cash in lieu
+//! arrives; it is not released at the action, because the amount paid is not known yet.
+//! Per-lot rounding must agree with the broker's account-level rounding: an action that
+//! leaves a share the lots cannot attribute (two 3-share lots at 1:2 keep 1 + 1, the broker
+//! holds 3) is refused ([`LotError::CorporateActionLeftover`]) — assigning that share to a
+//! strategy is the forbidden "임의 strategy owner 할당".
+//!
 //! # Rounding
 //!
 //! `cost_basis` is the exact integer sum of `allocated_qty × price` and is the
@@ -94,7 +107,7 @@ use stock_domain::human::{ActionActor, EconomicBook, InterventionStatus};
 use stock_domain::instrument::InstrumentId;
 use stock_domain::numeric::{Money, Price, Qty};
 use stock_domain::package::PositionPin;
-use stock_position::{FillId, OrderId, Side};
+use stock_position::{FillId, OrderId, QtyFactor, Side};
 use thiserror::Error;
 
 use crate::attribution::{AllocationRule, BrokerFill, FillAllocator, VirtualFillAllocation};
@@ -163,9 +176,138 @@ pub struct PositionLot {
     /// stated. Consulted before any economic field changes, so the same fill
     /// cannot be counted twice (`GPT-AUTO-CHECK-8c-0005` P0-2).
     fills: FillLedger,
+    /// The cost basis of the fractions of a share capital actions left, awaiting the
+    /// cash in lieu (module doc, "Capital actions"): still deployed money.
+    in_lieu_pending: Money,
+    /// Capital actions applied to the lot, oldest first.
+    rebases: Vec<LotRebase>,
+}
+
+/// One capital action applied to a lot (module doc, "Capital actions").
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct LotRebase {
+    /// Ledger action id.
+    pub action_id: String,
+    /// Ledger revision last applied.
+    pub revision: u32,
+    /// The share factor in force.
+    pub qty_factor: QtyFactor,
+    /// Quantity and cost basis before the action (a correction starts over from them).
+    pub qty_before: Qty,
+    /// Cost basis before the action, the fraction's included.
+    pub cost_before: Money,
+    /// The fraction of a share left over, `fraction_rem / qty_factor.den()`.
+    pub fraction_rem: i64,
+    /// The cost basis that fraction carries (in [`PositionLot::in_lieu_pending`]).
+    pub in_lieu_cost: Money,
+}
+
+/// What [`LotLedger::apply_corporate_action`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CorporateActionApplied {
+    /// Applied to this many open lots.
+    Applied {
+        /// Open lots re-based.
+        lots: usize,
+    },
+    /// This action at this revision was already applied: nothing moved.
+    Replayed,
+    /// A later revision of an applied action: re-based again from the lots it started
+    /// from (or, the factor unchanged, only the revision recorded).
+    Corrected {
+        /// Open lots re-based.
+        lots: usize,
+    },
 }
 
 impl PositionLot {
+    /// The cost basis of share fractions awaiting their cash in lieu (LIVE-12).
+    pub const fn in_lieu_pending(&self) -> Money {
+        self.in_lieu_pending
+    }
+
+    /// Capital actions applied to the lot, oldest first (LIVE-12).
+    pub fn rebases(&self) -> &[LotRebase] {
+        &self.rebases
+    }
+
+    /// `(qty, cost, fraction remainder, in-lieu cost)` of a lot holding `qty` at
+    /// `cost` re-based by `factor`; the kept cost rounds down so it never grows.
+    fn rebased(
+        qty: Qty,
+        cost: Money,
+        factor: QtyFactor,
+    ) -> Result<(Qty, Money, i64, Money), LotError> {
+        let (kept, rem) = factor
+            .shares(qty.raw())
+            .map_err(|_| LotError::Overflow("corporate_action.shares"))?;
+        let kept_cost = if rem == 0 {
+            cost.raw()
+        } else {
+            let n = i128::from(cost.raw()) * i128::from(kept) * i128::from(factor.den());
+            let d = i128::from(qty.raw()) * i128::from(factor.num());
+            i64::try_from(n.div_euclid(d))
+                .map_err(|_| LotError::Overflow("corporate_action.cost"))?
+        };
+        let in_lieu = cost
+            .raw()
+            .checked_sub(kept_cost)
+            .ok_or(LotError::Overflow("corporate_action.in_lieu"))?;
+        Ok((
+            Qty::new(kept, 0)?,
+            Money::new(kept_cost, cost.scale())?,
+            rem,
+            Money::new(in_lieu, cost.scale())?,
+        ))
+    }
+
+    /// Re-bases this lot by `factor` from `qty_before`/`cost_before` (module doc).
+    fn apply_rebase(
+        &mut self,
+        action_id: &str,
+        revision: u32,
+        factor: QtyFactor,
+        qty_before: Qty,
+        cost_before: Money,
+    ) -> Result<(), LotError> {
+        let (qty, cost, rem, in_lieu) = PositionLot::rebased(qty_before, cost_before, factor)?;
+        if qty.raw() <= 0 {
+            return Err(LotError::InvalidField {
+                field: "corporate_action",
+                reason: "the action leaves a lot no whole share",
+            });
+        }
+        // A correction replaces the earlier in-lieu cost of the same action.
+        let earlier = self
+            .rebases
+            .iter()
+            .find(|r| r.action_id == action_id)
+            .map(|r| r.in_lieu_cost);
+        let mut pending = self.in_lieu_pending;
+        if let Some(earlier) = earlier {
+            pending = checked_sub("lot.in_lieu_pending", pending, earlier)?;
+        }
+        pending = checked_add("lot.in_lieu_pending", pending, in_lieu)?;
+        self.qty = qty;
+        self.cost_basis = cost;
+        self.avg_cost = Price::new(ceil_div(cost.raw(), qty.raw()), cost.scale())?;
+        self.in_lieu_pending = pending;
+        let record = LotRebase {
+            action_id: action_id.to_string(),
+            revision,
+            qty_factor: factor,
+            qty_before,
+            cost_before,
+            fraction_rem: rem,
+            in_lieu_cost: in_lieu,
+        };
+        match self.rebases.iter_mut().find(|r| r.action_id == action_id) {
+            Some(existing) => *existing = record,
+            None => self.rebases.push(record),
+        }
+        Ok(())
+    }
+
     /// Economic book fixed by the opening allocation. Legacy rows remain unknown.
     pub fn economic_book(&self) -> Option<EconomicBook> {
         self.actions
@@ -257,6 +399,8 @@ impl PositionLot {
             management_owner: alloc.pin().clone(),
             opened_by_fill_ids: vec![alloc.fill_id().clone()],
             fills,
+            in_lieu_pending: Money::new(0, price.scale())?,
+            rebases: Vec::new(),
         })
     }
 
@@ -1025,6 +1169,123 @@ impl LotLedger {
         Ok(LotApplied::Applied)
     }
 
+    /// Re-bases every open lot (and every open autonomous continuation) by one capital
+    /// action's share factor (module doc, "Capital actions"; `plan/LIVE.md` LIVE-12).
+    ///
+    /// The same action at the same revision is [`CorporateActionApplied::Replayed`]; a
+    /// later revision re-bases again from the quantities and costs the lots had before
+    /// the action ([`CorporateActionApplied::Corrected`]); an earlier one is refused.
+    /// Refused with nothing moved: a factor that leaves a share the lots cannot attribute
+    /// ([`LotError::CorporateActionLeftover`], with the broker's expected count), or a lot
+    /// with no whole share left. The caller applies it only with no order live (an order
+    /// would straddle the ex-date — the position reducer refuses the same).
+    pub fn apply_corporate_action(
+        &mut self,
+        action_id: &str,
+        revision: u32,
+        factor: QtyFactor,
+    ) -> Result<CorporateActionApplied, LotError> {
+        if action_id.trim().is_empty() {
+            return Err(LotError::BlankField("corporate_action.action_id"));
+        }
+        let open: Vec<usize> = (0..self.lots.len())
+            .filter(|&i| self.lots[i].qty.raw() > 0)
+            .collect();
+        let applied = open
+            .iter()
+            .filter_map(|&i| {
+                self.lots[i]
+                    .rebases
+                    .iter()
+                    .find(|r| r.action_id == action_id)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        let correction = !applied.is_empty();
+        if correction {
+            if applied.len() != open.len() {
+                return Err(LotError::InvalidField {
+                    field: "corporate_action",
+                    reason: "the action reached only some of the open lots",
+                });
+            }
+            let held = applied[0].revision;
+            if applied
+                .iter()
+                .all(|r| r.revision == revision && r.qty_factor == factor)
+            {
+                return Ok(CorporateActionApplied::Replayed);
+            }
+            if revision <= held {
+                return Err(LotError::InvalidField {
+                    field: "corporate_action.revision",
+                    reason: "an older or conflicting revision of an applied action",
+                });
+            }
+        }
+        // The lots' starting points: before the action (a correction starts over).
+        let starts: Vec<(usize, Qty, Money)> = open
+            .iter()
+            .map(|&i| {
+                let lot = &self.lots[i];
+                match lot.rebases.iter().find(|r| r.action_id == action_id) {
+                    Some(r) => (i, r.qty_before, r.cost_before),
+                    None => (i, lot.qty, lot.cost_basis),
+                }
+            })
+            .collect();
+        // Account-level rounding (the broker's) must equal the lots' (module doc).
+        let mut held_before: i64 = 0;
+        let mut kept: i64 = 0;
+        for (_, qty, _) in &starts {
+            held_before = held_before
+                .checked_add(qty.raw())
+                .ok_or(LotError::Overflow("corporate_action.held"))?;
+            let (k, _) = factor
+                .shares(qty.raw())
+                .map_err(|_| LotError::Overflow("corporate_action.shares"))?;
+            kept = kept
+                .checked_add(k)
+                .ok_or(LotError::Overflow("corporate_action.kept"))?;
+        }
+        let (broker_expected, _) = factor
+            .shares(held_before)
+            .map_err(|_| LotError::Overflow("corporate_action.shares"))?;
+        if kept != broker_expected {
+            return Err(LotError::CorporateActionLeftover {
+                action_id: action_id.to_string(),
+                lots_kept: kept,
+                broker_expected,
+            });
+        }
+        // Everything is checked on copies first: a refusal moves nothing.
+        let mut next = self.lots.clone();
+        for (i, qty, cost) in &starts {
+            next[*i].apply_rebase(action_id, revision, factor, *qty, *cost)?;
+        }
+        let mut autonomous = self.autonomous.clone();
+        for branch in autonomous.values_mut() {
+            if branch.lot.qty.raw() > 0 {
+                let (qty, cost) = match branch.lot.rebases.iter().find(|r| r.action_id == action_id)
+                {
+                    Some(r) => (r.qty_before, r.cost_before),
+                    None => (branch.lot.qty, branch.lot.cost_basis),
+                };
+                branch
+                    .lot
+                    .apply_rebase(action_id, revision, factor, qty, cost)?;
+            }
+        }
+        self.lots = next;
+        self.autonomous = autonomous;
+        let lots = starts.len();
+        Ok(if correction {
+            CorporateActionApplied::Corrected { lots }
+        } else {
+            CorporateActionApplied::Applied { lots }
+        })
+    }
+
     /// `Σ` open lot quantity, in whole shares.
     pub fn net_position(&self) -> Result<Qty, LotError> {
         let mut total: i64 = 0;
@@ -1273,6 +1534,22 @@ pub enum LotError {
         fill_id: String,
         /// Fields that disagree, in [`crate::fill::FILL_FACT_FIELDS`] order.
         differs: Vec<&'static str>,
+    },
+
+    /// A capital action would leave shares the lots cannot attribute: per-lot rounding
+    /// keeps `lots_kept`, the broker's account-level rounding `broker_expected`
+    /// (LIVE-12). Nothing moved; the caller reconciles and blocks adds.
+    #[error(
+        "corporate action {action_id}: the lots keep {lots_kept} shares, the broker {broker_expected}          ({} share(s) no lot can own)",
+        .broker_expected - .lots_kept
+    )]
+    CorporateActionLeftover {
+        /// Ledger action id.
+        action_id: String,
+        /// Σ whole shares the lots keep.
+        lots_kept: i64,
+        /// Whole shares the broker's account-level rounding keeps.
+        broker_expected: i64,
     },
 
     /// A reduce asked for more than the lot holds.

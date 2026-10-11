@@ -215,6 +215,12 @@ pub const MANAGE_HOLD_DDL: &str = include_str!("../migrations/manage_hold_record
 /// flow-adjusted series and, where the valuation was complete, the
 /// mark-to-market NAV — append-only, kept indefinitely.
 pub const NAV_POINT_DDL: &str = include_str!("../migrations/runtime_nav_point.sql");
+
+/// The capital actions applied to the execution lot book
+/// (`migrations/runtime_lot_actions.sql`, generation 21, `plan/LIVE.md` LIVE-12):
+/// one row per (account, instrument, ledger action, revision) with its share factor
+/// and the last lot event it followed — append-only; fills stay as stated.
+pub const LOT_ACTIONS_DDL: &str = include_str!("../migrations/runtime_lot_actions.sql");
 /// The candidate supersessions (`migrations/candidate_supersession.sql`,
 /// generation 17 in place): for each open candidate an operator closed
 /// `SUPERSEDED` by a new version of its strategy (`stockctl packages
@@ -245,6 +251,7 @@ pub const RUNTIME_DDL: &str = concat!(
     include_str!("../migrations/research_attempt.sql"),
     include_str!("../migrations/manage_hold_record.sql"),
     include_str!("../migrations/runtime_nav_point.sql"),
+    include_str!("../migrations/runtime_lot_actions.sql"),
 );
 /// Schema generation of [`RUNTIME_DDL`]; bump it with any incompatible change.
 ///
@@ -342,7 +349,13 @@ pub const RUNTIME_DDL: &str = concat!(
 /// per account per session close, owner decision 2026-10-08): additive, empty
 /// at migration (no point is invented for a session before it), read by no
 /// decision — no existing table changes.
-pub const RUNTIME_SCHEMA_VERSION: i64 = 20;
+/// Generation 21 adds [`LOT_ACTIONS_DDL`] (`execution_lot_actions`, the capital
+/// actions — split, reverse split, bonus issue — the runtime applied to its
+/// execution lots, `plan/LIVE.md` LIVE-12): additive, empty at migration (no action
+/// is invented for a lot held before it), no existing table or row changes. Binary
+/// rollback across it is not possible once a row exists: an older build would
+/// rebuild the lots from fills alone and lose the action.
+pub const RUNTIME_SCHEMA_VERSION: i64 = 21;
 
 /// DDL for `execution.sqlite`.
 pub const EXECUTION_DDL: &str = concat!(

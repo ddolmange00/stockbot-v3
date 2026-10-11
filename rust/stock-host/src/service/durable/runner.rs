@@ -43,6 +43,27 @@ pub(crate) const MAX_EVENT_PAGE: usize = 1024;
 type AccountRow = (String, u8, i64, i64, i64, i64, i64, i64, i64);
 
 impl DurableExecution {
+    /// Applies one capital action to the execution lots of `account` × `instrument` in
+    /// one write transaction (`plan/LIVE.md` LIVE-12, `execution::apply_corporate_action`).
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::service) fn apply_corporate_action(
+        &mut self,
+        account: &str,
+        instrument: &stock_domain::instrument::InstrumentId,
+        action_id: &str,
+        revision: u32,
+        ex_date: &str,
+        factor: stock_position::QtyFactor,
+        now_ns: i64,
+    ) -> Result<crate::execution::LotActionOutcome> {
+        self.runtime_seam()?;
+        Ok(self.writer.write_transaction(|tx| {
+            crate::execution::apply_corporate_action(
+                tx, account, instrument, action_id, revision, ex_date, factor, now_ns,
+            )
+        })?)
+    }
+
     pub(super) fn runtime_seam(&self) -> Result<()> {
         if self.kind != ServiceKind::Runtime {
             return Err(HostError::Contract(

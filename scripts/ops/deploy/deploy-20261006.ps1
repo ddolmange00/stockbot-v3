@@ -103,6 +103,13 @@
   Roll back only with -Rollback (it restores the pre-deploy database backup, which holds no such
   lot), or fix forward.
 
+  NO BINARY-ONLY ROLLBACK past LIVE-12 (corporate actions on held lots: runtime generation 21)
+  once any capital action has been applied to a lot: its position_state
+  carries a 'rebases' list a pre-LIVE-12 binary refuses to restore (deny_unknown_fields), and an
+  older build would rebuild the execution lots from fills alone, dropping the action (a quantity
+  the broker does not hold). Lots no action reached keep their bytes (the field is omitted while
+  empty). Roll back only with -Rollback (the pre-deploy database backup), or fix forward.
+
   Windows PowerShell 5.1. ASCII only (a BOM-less non-ASCII .ps1 is read as the ANSI code page).
 
 .EXAMPLE

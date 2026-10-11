@@ -819,6 +819,13 @@ pub const RUNTIME_MIGRATIONS: &[Migration] = &[
         to: 20,
         steps: &[super::NAV_POINT_DDL],
     },
+    // Additive: the capital actions start empty — no action is invented for a lot
+    // held before the generation; the runtime records the next one it applies.
+    Migration {
+        from: 20,
+        to: 21,
+        steps: &[super::LOT_ACTIONS_DDL],
+    },
 ];
 
 /// `execution.sqlite` generation 1 → 8.

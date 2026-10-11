@@ -1382,6 +1382,24 @@ impl DurableExecution {
             && observation.valid_until_ns >= now.unix_ns
             && observation.position_qty.is_some();
         let mut expected_qty = 0_i64;
+        // Each order's signed fills at its submission instant, for the capital-action
+        // rule (LIVE-12, `stock_execution::corporate::expected_holding`); the market of
+        // the pair from its orders' account.
+        let mut timed: Vec<(i64, i64)> = Vec::new();
+        let mut pair_market: Option<stock_domain::market::MarketId> = None;
+        let submitted: std::collections::BTreeMap<String, i64> = self.writer.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT i.intent_id, o.submitted_at_ns FROM execution_intents i \
+                 JOIN orders o ON o.order_id=i.intent_id \
+                 WHERE i.account_id=?1 AND i.instrument_id=?2 AND o.submitted_at_ns IS NOT NULL",
+            )?;
+            Ok(stmt
+                .query_map(
+                    params![observation.account_id, observation.instrument_id.as_str()],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+                )?
+                .collect::<std::result::Result<_, _>>()?)
+        })?;
         let mut seen = std::collections::BTreeSet::new();
         if observation
             .orders
@@ -1417,13 +1435,16 @@ impl DurableExecution {
                     // Its durable fills are still part of what the broker's position
                     // must add up to (GPT-0055): absence from the listing is not
                     // absence from the book.
+                    let signed = if request.order.side() == stock_position::Side::Buy {
+                        record.cumulative_filled().raw()
+                    } else {
+                        -record.cumulative_filled().raw()
+                    };
                     expected_qty = expected_qty
-                        .checked_add(if request.order.side() == stock_position::Side::Buy {
-                            record.cumulative_filled().raw()
-                        } else {
-                            -record.cumulative_filled().raw()
-                        })
+                        .checked_add(signed)
                         .ok_or(HostError::Contract("position overflow"))?;
+                    timed.push((submitted.get(id).copied().unwrap_or(i64::MAX), signed));
+                    pair_market.get_or_insert(request.account().market());
                     let prefix = format!("{}:{id}", observation.observation_id);
                     if !confirming {
                         self.writer.write_transaction(|tx| {
@@ -1597,13 +1618,16 @@ impl DurableExecution {
                 && record.pending_attribution().is_empty()
                 && classified.state == stock_domain::reconcile::ReconcileState::Matched;
             matched &= clean;
+            let signed = if request.order.side() == stock_position::Side::Buy {
+                record.cumulative_filled().raw()
+            } else {
+                -record.cumulative_filled().raw()
+            };
             expected_qty = expected_qty
-                .checked_add(if request.order.side() == stock_position::Side::Buy {
-                    record.cumulative_filled().raw()
-                } else {
-                    -record.cumulative_filled().raw()
-                })
+                .checked_add(signed)
                 .ok_or(HostError::Contract("position overflow"))?;
+            timed.push((submitted.get(id).copied().unwrap_or(i64::MAX), signed));
+            pair_market.get_or_insert(request.account().market());
             // A settled order that agrees again, in a confirmation, has its
             // MATCHED finding on file already.
             let repeat = confirming && settled && clean;
@@ -1612,6 +1636,72 @@ impl DurableExecution {
                 if clean {tx.execute("UPDATE execution_reconcile SET resolved_at_ns=?2 WHERE order_id=?1 AND resolved_at_ns IS NULL",params![id,now.unix_ns])?;}
                 Ok(())
             })?;
+        }
+        // Capital actions (LIVE-12): the holding a broker shows across a split is
+        // floor(held before the ex-date × q) + later fills — the one rule the runtime's
+        // lot book applies too, from the same committed ledger row. When the broker still
+        // shows the holding without the newest action, the divergence says so
+        // (`CA_NOT_YET_REBASED`) instead of reading as an unexplained one; fail-closed.
+        let mut divergence_note: Option<String> = None;
+        // The ledger rows the holding was judged across (action row id, revision) — the
+        // evidence a later revision skew is read against.
+        let mut applied_note: Option<String> = None;
+        if let (Some(book), Some(market)) = (self.share_actions.as_mut(), pair_market) {
+            match book.actions(market, observation.instrument_id.as_str(), now.unix_ns) {
+                Ok(actions) if !actions.is_empty() => {
+                    let shares: Vec<_> = actions.iter().map(|a| a.share).collect();
+                    let with = stock_execution::corporate::expected_holding(&timed, &shares)
+                        .map_err(|_| HostError::Contract("position overflow"))?;
+                    let without = stock_execution::corporate::expected_holding(
+                        &timed,
+                        &shares[..shares.len() - 1],
+                    )
+                    .map_err(|_| HostError::Contract("position overflow"))?;
+                    let newest = &actions[actions.len() - 1];
+                    if observation.position_qty.is_some_and(|q| q.raw() == without)
+                        && without != with
+                    {
+                        divergence_note = Some(format!(
+                            "CA_NOT_YET_REBASED: the broker shows {without} shares, the capital action ex {} ({:?}) makes {with} — the broker has not re-based yet",
+                            newest.ex_date, newest.rows
+                        ));
+                    }
+                    // A revision of the newest action's factor after it was first known:
+                    // a broker holding on the earlier factor is a skew between the ledger
+                    // revisions, not an unexplained divergence (`CA_REVISION_SKEW`).
+                    if let Some(prior) = newest.prior {
+                        let mut stated = shares.clone();
+                        if let Some(last) = stated.last_mut() {
+                            last.factor = prior;
+                        }
+                        let earlier = stock_execution::corporate::expected_holding(&timed, &stated)
+                            .map_err(|_| HostError::Contract("position overflow"))?;
+                        if observation.position_qty.is_some_and(|q| q.raw() == earlier)
+                            && earlier != with
+                        {
+                            divergence_note = Some(format!(
+                                "CA_REVISION_SKEW: the broker shows {earlier} shares — the capital action ex {} on the factor the ledger stated before its revision ({prior:?}); the ledger now states {:?} ({:?}), making {with}",
+                                newest.ex_date, newest.share.factor, newest.rows
+                            ));
+                        }
+                    }
+                    applied_note = Some(format!(
+                        "account/instrument reconcile; capital actions {}",
+                        actions
+                            .iter()
+                            .map(|a| format!("ex {} {:?}", a.ex_date, a.rows))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ));
+                    expected_qty = with;
+                }
+                Ok(_) => {}
+                Err(reason) => {
+                    divergence_note = Some(format!(
+                        "CA_LEDGER_UNREADABLE: {reason} — the holding is judged without capital actions"
+                    ));
+                }
+            }
         }
         matched &= observation
             .orders
@@ -1640,7 +1730,7 @@ impl DurableExecution {
         }
         self.enqueue_chain(&wire,now,CrashPoint::None,|tx|{
             chain::store_truth(tx,&observation,matched)?;
-            if !repeat {tx.execute("INSERT INTO execution_reconcile VALUES (?1,?2,?3,NULL,?4,?5,?6,?7,?8,?9)",params![observation.observation_id,observation.account_id,observation.instrument_id.as_str(),if matched {"MATCHED"} else {"DIVERGED_UNKNOWN"},chain::json(&expected_qty)?,chain::json(&observation)?,"account/instrument reconcile",now.unix_ns,if matched {Some(now.unix_ns)} else {None}])?;}
+            if !repeat {tx.execute("INSERT INTO execution_reconcile VALUES (?1,?2,?3,NULL,?4,?5,?6,?7,?8,?9)",params![observation.observation_id,observation.account_id,observation.instrument_id.as_str(),if matched {"MATCHED"} else {"DIVERGED_UNKNOWN"},chain::json(&expected_qty)?,chain::json(&observation)?,divergence_note.as_deref().filter(|_| !matched).or(applied_note.as_deref()).unwrap_or("account/instrument reconcile"),now.unix_ns,if matched {Some(now.unix_ns)} else {None}])?;}
             if matched {tx.execute("UPDATE execution_reconcile SET resolved_at_ns=?3 WHERE account_id=?1 AND instrument_id=?2 AND order_id IS NULL AND resolved_at_ns IS NULL",params![observation.account_id,observation.instrument_id.as_str(),now.unix_ns])?;}
             Ok(())
         })?;

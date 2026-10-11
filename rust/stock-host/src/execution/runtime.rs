@@ -5,9 +5,11 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::collections::{BTreeMap, BTreeSet};
 use stock_domain::error::DomainError;
 use stock_domain::numeric::Qty;
-use stock_execution::{ExecutionEffect, FillAllocator, LotId, LotLedger};
+use stock_execution::{
+    CorporateActionApplied, ExecutionEffect, FillAllocator, LotError, LotId, LotLedger,
+};
 use stock_position::capital::{Reservation, ReservationClass, SagaState};
-use stock_position::{FillId, Side};
+use stock_position::{FillId, QtyFactor, Side};
 use stock_runtime::human::HumanHandoff;
 
 pub(crate) fn initialize_account(
@@ -284,15 +286,204 @@ pub(crate) fn books(
     instrument: &stock_domain::instrument::InstrumentId,
 ) -> Result<Books> {
     let mut books = BTreeMap::new();
-    let mut stmt=conn.prepare("SELECT fill_id,allocator_json,price_raw,price_scale FROM execution_lot_events WHERE account_id=?1 AND instrument_id=?2 ORDER BY causal_seq")?;
+    let actions = lot_actions(conn, account, instrument)?;
+    let mut next = 0;
+    let mut stmt=conn.prepare("SELECT causal_seq,fill_id,allocator_json,price_raw,price_scale FROM execution_lot_events WHERE account_id=?1 AND instrument_id=?2 ORDER BY causal_seq")?;
     let mut rows = stmt.query(params![account, instrument.as_str()])?;
     while let Some(row) = rows.next()? {
-        let id = FillId::new(row.get::<_, String>(0)?).map_err(invalid)?;
-        let allocator: FillAllocator = decode(&row.get::<_, String>(1)?)?;
-        let price = Price::new(row.get(2)?, row.get(3)?)?;
+        apply_actions_before(&mut books, &actions, &mut next, Some(row.get(0)?))?;
+        let id = FillId::new(row.get::<_, String>(1)?).map_err(invalid)?;
+        let allocator: FillAllocator = decode(&row.get::<_, String>(2)?)?;
+        let price = Price::new(row.get(3)?, row.get(4)?)?;
         apply_lots(&mut books, instrument, &allocator, &id, price)?;
     }
+    apply_actions_before(&mut books, &actions, &mut next, None)?;
     Ok(books)
+}
+
+/// One `execution_lot_actions` row (runtime generation 21, `plan/LIVE.md` LIVE-12).
+#[derive(Clone, Debug)]
+struct LotAction {
+    /// The last lot event the lots had absorbed when it was applied.
+    after: i64,
+    action_id: String,
+    revision: u32,
+    factor: QtyFactor,
+}
+
+/// The capital actions of one pair, in the order they were applied. Empty when the
+/// table does not exist: `revalue_account` also runs as a migration repair at
+/// generation 7, before generation 21 created it.
+fn lot_actions(
+    conn: &Connection,
+    account: &str,
+    instrument: &stock_domain::instrument::InstrumentId,
+) -> Result<Vec<LotAction>> {
+    let exists: i64 = conn.query_row(
+        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='execution_lot_actions'",
+        [],
+        |r| r.get(0),
+    )?;
+    if exists == 0 {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn.prepare(
+        "SELECT after_causal_seq,action_id,revision,qty_num,qty_den FROM execution_lot_actions \
+         WHERE account_id=?1 AND instrument_id=?2 ORDER BY action_seq",
+    )?;
+    let rows = stmt
+        .query_map(params![account, instrument.as_str()], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, i64>(4)?,
+            ))
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    rows.into_iter()
+        .map(|(after, action_id, revision, num, den)| {
+            Ok(LotAction {
+                after,
+                action_id,
+                revision: u32::try_from(revision).map_err(|_| invalid("lot action revision"))?,
+                factor: QtyFactor::new(num, den).map_err(invalid)?,
+            })
+        })
+        .collect()
+}
+
+/// Applies, to every book of the pair, the actions recorded before the lot event
+/// `before` (every remaining one when `None`) — a replay in the order they happened.
+fn apply_actions_before(
+    books: &mut Books,
+    actions: &[LotAction],
+    next: &mut usize,
+    before: Option<i64>,
+) -> Result<()> {
+    while let Some(action) = actions.get(*next) {
+        if before.is_some_and(|seq| action.after >= seq) {
+            break;
+        }
+        for ledger in books.values_mut() {
+            ledger
+                .apply_corporate_action(&action.action_id, action.revision, action.factor)
+                .map_err(invalid)?;
+        }
+        *next += 1;
+    }
+    Ok(())
+}
+
+/// What [`apply_corporate_action`] did (`plan/LIVE.md` LIVE-12).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LotActionOutcome {
+    /// Applied (or, a later revision, re-applied) to this many open lots.
+    Applied {
+        /// Open lots re-based.
+        lots: usize,
+    },
+    /// This action at this revision was already applied: nothing written.
+    Replayed,
+    /// Not applied, nothing written: why, in words the operator surface shows. The
+    /// caller blocks adds on the pair and reconciles; protective exits are not touched.
+    Refused(String),
+}
+
+/// Applies one capital action to every lot of `account` × `instrument`
+/// (`plan/LIVE.md` LIVE-12): the lot book re-bases (fills untouched,
+/// [`LotLedger::apply_corporate_action`]), the action is recorded
+/// (`execution_lot_actions`, after the last lot event), every open position row takes
+/// its new quantity and average (`state_revision + 1`), capital is restated (the cost
+/// of a fraction stays deployed as in-lieu pending) and the pair's truth is
+/// invalidated until the broker confirms. Refused, writing nothing, while an order of
+/// the pair is live or a protective handoff on it is unresolved (an order or a
+/// protective target stated in the old shares would straddle the ex-date), or when
+/// the lots cannot attribute every share the broker keeps.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn apply_corporate_action(
+    tx: &Transaction<'_>,
+    account: &str,
+    instrument: &stock_domain::instrument::InstrumentId,
+    action_id: &str,
+    revision: u32,
+    ex_date: &str,
+    factor: QtyFactor,
+    now_ns: i64,
+) -> Result<LotActionOutcome> {
+    let live: i64 = tx.query_row(
+        "SELECT count(*) FROM open_orders WHERE account_id=?1 AND instrument_id=?2 \
+         AND state NOT IN ('FILLED','CANCELLED','REJECTED','EXPIRED')",
+        params![account, instrument.as_str()],
+        |r| r.get(0),
+    )?;
+    if live > 0 {
+        return Ok(LotActionOutcome::Refused(format!(
+            "주문 {live}건이 살아 있음 — 주문이 효력일을 넘기면 한 단위로 셀 수 없다(대조 후 다시)"
+        )));
+    }
+    let protecting: i64 = tx.query_row(
+        "SELECT count(*) FROM human_execution_handoffs h \
+         LEFT JOIN human_handoff_resolutions r ON r.command_id=h.command_id \
+         JOIN open_positions p ON p.position_id=json_extract(h.handoff_json,'$.Protect.position.position_id') \
+         WHERE h.account_id=?1 AND r.command_id IS NULL AND p.instrument_id=?2",
+        params![account, instrument.as_str()],
+        |r| r.get(0),
+    )?;
+    if protecting > 0 {
+        return Ok(LotActionOutcome::Refused(format!(
+            "보호 명령 {protecting}건이 미해결 — 목표 수량이 옛 주식 수라 해결된 뒤 적용"
+        )));
+    }
+    let mut books = books(tx, account, instrument)?;
+    let mut lots = 0;
+    let mut replayed = true;
+    for ledger in books.values_mut() {
+        match ledger.apply_corporate_action(action_id, revision, factor) {
+            Ok(CorporateActionApplied::Replayed) => {}
+            Ok(
+                CorporateActionApplied::Applied { lots: n }
+                | CorporateActionApplied::Corrected { lots: n },
+            ) => {
+                replayed = false;
+                lots += n;
+            }
+            Err(
+                error @ (LotError::CorporateActionLeftover { .. } | LotError::InvalidField { .. }),
+            ) => {
+                return Ok(LotActionOutcome::Refused(error.to_string()));
+            }
+            Err(error) => return Err(invalid(error)),
+        }
+    }
+    if replayed {
+        return Ok(LotActionOutcome::Replayed);
+    }
+    let after: i64 = tx.query_row(
+        "SELECT COALESCE(max(causal_seq),0) FROM execution_lot_events WHERE account_id=?1 AND instrument_id=?2",
+        params![account, instrument.as_str()],
+        |r| r.get(0),
+    )?;
+    tx.execute(
+        "INSERT INTO execution_lot_actions (account_id,instrument_id,action_id,revision,ex_date,qty_num,qty_den,after_causal_seq,applied_at_ns) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+        params![account, instrument.as_str(), action_id, revision, ex_date, factor.num(), factor.den(), after, now_ns],
+    )?;
+    for ledger in books.values() {
+        for lot in ledger.lots().iter().filter(|lot| lot.qty().raw() > 0) {
+            let id = format!("{account}:{}", lot.lot_id().as_str());
+            let changed = tx.execute(
+                "UPDATE open_positions SET qty_raw=?2,avg_price_raw=?3,updated_at_ns=?4,state_revision=state_revision+1 WHERE position_id=?1",
+                params![id, lot.qty().raw(), lot.avg_cost().raw(), now_ns],
+            )?;
+            if changed != 1 {
+                return Err(invalid("an open lot has no open position row"));
+            }
+        }
+    }
+    revalue_account(tx, account)?;
+    invalidate_truth(tx, account, instrument.as_str())?;
+    Ok(LotActionOutcome::Applied { lots })
 }
 
 /// What one `execution_lot_events` row moved: the realized P&L its
@@ -336,12 +527,17 @@ pub(crate) fn realized_by_fill(
     }
     let mut books = BTreeMap::new();
     let mut out = Vec::new();
-    let mut stmt=conn.prepare("SELECT fill_id,allocator_json,price_raw,price_scale FROM execution_lot_events WHERE account_id=?1 AND instrument_id=?2 ORDER BY causal_seq")?;
+    // A capital action realizes nothing (the cash in lieu is not known yet): it is
+    // replayed in order, and adds no row (`plan/LIVE.md` LIVE-12).
+    let actions = lot_actions(conn, account, instrument)?;
+    let mut next = 0;
+    let mut stmt=conn.prepare("SELECT causal_seq,fill_id,allocator_json,price_raw,price_scale FROM execution_lot_events WHERE account_id=?1 AND instrument_id=?2 ORDER BY causal_seq")?;
     let mut rows = stmt.query(params![account, instrument.as_str()])?;
     while let Some(row) = rows.next()? {
-        let id = FillId::new(row.get::<_, String>(0)?).map_err(invalid)?;
-        let allocator: FillAllocator = decode(&row.get::<_, String>(1)?)?;
-        let price = Price::new(row.get(2)?, row.get(3)?)?;
+        apply_actions_before(&mut books, &actions, &mut next, Some(row.get(0)?))?;
+        let id = FillId::new(row.get::<_, String>(1)?).map_err(invalid)?;
+        let allocator: FillAllocator = decode(&row.get::<_, String>(2)?)?;
+        let price = Price::new(row.get(3)?, row.get(4)?)?;
         let (before, before_scale) = total(&books);
         apply_lots(&mut books, instrument, &allocator, &id, price)?;
         let (after, scale) = total(&books);
@@ -708,8 +904,11 @@ fn revalue_account(tx: &Transaction<'_>, account: &str) -> Result<()> {
         .values()
         {
             for lot in ledger.lots() {
+                // The cost of a share fraction a capital action left stays deployed until
+                // its cash in lieu arrives (`plan/LIVE.md` LIVE-12).
                 deployed = deployed
                     .checked_add(lot.cost_basis().raw())
+                    .and_then(|d| d.checked_add(lot.in_lieu_pending().raw()))
                     .ok_or_else(|| invalid("deployed overflow"))?;
                 open_fee_basis = open_fee_basis
                     .checked_add(lot.entry_fee_basis().raw())
