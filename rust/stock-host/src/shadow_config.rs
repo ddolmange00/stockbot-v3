@@ -3337,6 +3337,8 @@ impl ExecdWindow {
             &mut self.degraded_samples,
             report.demand_fault.iter().cloned(),
         );
+        // The driver's own faults (an unreadable kill switch).
+        sample(&mut self.degraded_samples, report.faults.iter().cloned());
         sample(&mut self.isolated_samples, report.isolated.iter().cloned());
         sample(
             &mut self.refusal_samples,

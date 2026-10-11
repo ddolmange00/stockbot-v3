@@ -4680,8 +4680,9 @@ mod paper_audit {
     /// kill. A new paper BUY is held unsent — the host refuses its drive and
     /// it stays queued, never `REJECTED` — while the held lot's protective
     /// SELL goes out as under a kill; the tick states why apart from a kill
-    /// (`KILL_SOURCE_UNREADABLE`), and once the switch reads clear the held
-    /// BUY goes.
+    /// (`KILL_SOURCE_UNREADABLE`), and once the switch reads clear the switch
+    /// holds the BUY no longer — it is judged on its own (here refused
+    /// `OWNERSHIP_BLOCKED` while the exit works the instrument).
     #[test]
     fn a_kill_switch_that_does_not_read_holds_the_buy_and_still_sends_the_exit() {
         let (mut rig, io, mut driver) = acked("paper-held-u", "0000032420", Some("00950"));
@@ -4702,6 +4703,31 @@ mod paper_audit {
             .set_kill_source(&(Arc::new(Unreadable) as Arc<dyn stock_host::execution::KillSource>));
 
         submit(&mut rig, "paper-new-u");
+        rig.pump();
+        // The BUY alone, the switch unreadable: its drive is refused and it
+        // stays queued — held, never `REJECTED`, nothing sent.
+        let held = rig.tick(&mut driver, sec(9));
+        assert_eq!(
+            rig.order_state("paper-new-u"),
+            "INTENT",
+            "held, not refused: {held:?}"
+        );
+        assert!(
+            held.refused
+                .iter()
+                .any(|refusal| refusal.intent_id == "paper-new-u"),
+            "{held:?}"
+        );
+        assert!(
+            !events_of(&rig, "paper-new-u")
+                .iter()
+                .any(|event| event.contains("KILL_ENGAGED")),
+            "an unreadable switch is not a kill"
+        );
+
+        // The held lot's protective SELL, the switch still unreadable: it goes
+        // out as under a kill. The paper venue sends one intent a tick and
+        // exits before new risk, so the held BUY waits behind it.
         let lot = "lot-paper-held-u";
         let revision = revision_of(&rig, PAPER);
         let position = rig.lot_revision_on(PAPER, lot);
@@ -4723,34 +4749,9 @@ mod paper_audit {
             )
             .unwrap();
         rig.pump();
-        let held = rig.tick(&mut driver, sec(9));
-        rig.tick(&mut driver, sec(10));
-
-        assert_eq!(
-            rig.order_state("paper-new-u"),
-            "INTENT",
-            "held, not refused: {held:?}"
-        );
-        assert!(
-            held.refused
-                .iter()
-                .any(|refusal| refusal.intent_id == "paper-new-u"),
-            "{held:?}"
-        );
-        assert!(
-            held.faults
-                .iter()
-                .any(|fault| fault == "KILL_SOURCE_UNREADABLE: golden lock"),
-            "{:?}",
-            held.faults
-        );
-        assert!(
-            !events_of(&rig, "paper-new-u")
-                .iter()
-                .any(|event| event.contains("KILL_ENGAGED")),
-            "an unreadable switch is not a kill"
-        );
-        assert_eq!(rig.order_state("paper-exit-u"), "ACK");
+        io.push_answer(accepted("0000032421", Some("00950")));
+        let exiting = rig.tick(&mut driver, sec(10));
+        assert_eq!(rig.order_state("paper-exit-u"), "ACK", "{exiting:?}");
         assert!(
             events_of(&rig, "paper-exit-u")
                 .iter()
@@ -4758,11 +4759,24 @@ mod paper_audit {
             "the exit ran as under a kill: {:?}",
             events_of(&rig, "paper-exit-u")
         );
+        assert_eq!(rig.order_state("paper-new-u"), "INTENT");
+        for report in [&held, &exiting] {
+            assert!(
+                report
+                    .faults
+                    .iter()
+                    .any(|fault| fault == "KILL_SOURCE_UNREADABLE: golden lock"),
+                "{:?}",
+                report.faults
+            );
+        }
         // The entry's send and the exit's: the held BUY sent nothing.
         assert_eq!(io.state().sent.len(), 2);
 
+        // The switch reads clear: it no longer holds the BUY, which is judged
+        // on its own — and refused while the held lot's protective exit works
+        // the instrument (`OWNERSHIP_BLOCKED`), never for the switch.
         driver.set_kill_source(&killed(&[]));
-        io.push_answer(accepted("0000032421", Some("00950")));
         let after = rig.tick(&mut driver, sec(11));
         assert!(
             !after
@@ -4772,8 +4786,19 @@ mod paper_audit {
             "{:?}",
             after.faults
         );
-        assert_eq!(rig.order_state("paper-new-u"), "ACK", "{after:?}");
-        assert_eq!(io.state().sent.len(), 3);
+        let events = events_of(&rig, "paper-new-u");
+        assert_eq!(rig.order_state("paper-new-u"), "REJECTED", "{events:?}");
+        assert!(
+            events
+                .iter()
+                .any(|event| event.contains("OWNERSHIP_BLOCKED")),
+            "{events:?}"
+        );
+        assert!(
+            !events.iter().any(|event| event.contains("KILL")),
+            "{events:?}"
+        );
+        assert_eq!(io.state().sent.len(), 2);
     }
 
     // ── LIVE-5 / LIVE-12 rows the 2026-10-11 audit found untested ──────────
@@ -5057,8 +5082,10 @@ mod paper_audit {
     fn broker_only_shares_diverge_and_hold_new_risk() {
         let (mut rig, io, mut driver) = paper_world();
         io.healthy(sec(3), 50_000_000, 10);
-        rig.tick(&mut driver, sec(4));
-        rig.tick(&mut driver, sec(5));
+        // The pair was reconciled at second 2 (`paper_world`): its next
+        // reconcile is due a `RECONCILE_INTERVAL_NS` later.
+        rig.tick(&mut driver, sec(8));
+        rig.tick(&mut driver, sec(9));
         assert_ne!(
             truth_of(&rig, K::Runtime, PAPER).as_deref(),
             Some("MATCHED"),

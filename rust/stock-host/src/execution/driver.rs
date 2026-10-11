@@ -473,6 +473,13 @@ pub struct DriverReport {
     /// Accounts isolated because no venue books them, `account: why` (module
     /// doc, "Accounts no venue books"). The tick went on without them.
     pub isolated: Vec<String>,
+    /// The driver's own faults this tick: a kill switch that does not read
+    /// (`KILL_SOURCE_UNREADABLE: why`, `kill_source.rs`) — its new-risk
+    /// orders held, every other order driven as under a kill. The tick went
+    /// on. Left out of the serialized report when empty, so a fault-free
+    /// report reads byte for byte as before the field.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub faults: Vec<String>,
 }
 
 /// What one paper venue did in one tick.
