@@ -108,12 +108,7 @@ fn read(relative: &str) -> String {
         .join("../..")
         .join(relative);
     fs::read_to_string(&path)
-        .unwrap_or_else(|error| {
-            panic!(
-                "{}: {error} (STR-31 WP-F writes it)",
-                path.display()
-            )
-        })
+        .unwrap_or_else(|error| panic!("{}: {error} (STR-31 WP-F writes it)", path.display()))
         .replace("\r\n", "\n")
 }
 
@@ -146,7 +141,10 @@ fn the_eight_setup_packages_compile() {
         let package = compiled_in(&package_source(id, version), &context);
         let ir = &package.frozen.ir;
         assert_eq!(
-            (ir.identity.strategy_id.as_str(), ir.identity.version.as_str()),
+            (
+                ir.identity.strategy_id.as_str(),
+                ir.identity.version.as_str()
+            ),
             (id, version)
         );
         assert_eq!(

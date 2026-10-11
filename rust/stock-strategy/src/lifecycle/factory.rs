@@ -758,7 +758,11 @@ pub fn swing_v2_at(
     if factory != ScenarioFactory::SwingV2 {
         return Err(FactoryRefusal::UnsupportedFactory { pin: factory.pin() });
     }
-    coordinate_labels(&ir.scenario.coordinates, TRIGGER_LEVEL, INVALIDATION_HARD_STOP)?;
+    coordinate_labels(
+        &ir.scenario.coordinates,
+        TRIGGER_LEVEL,
+        INVALIDATION_HARD_STOP,
+    )?;
     let cushion_ppm = match position_policy_params(ir) {
         Ok(params) => params
             .invalidation_model()
@@ -864,7 +868,12 @@ fn setup_facts(
     let (cushion_ppm, cap_ppm) = match position_policy_params(ir) {
         Ok(params) => params
             .invalidation_model()
-            .map(|model| (model.hard_stop_cushion_atr_ppm(), model.stop_width_cap_ppm()))
+            .map(|model| {
+                (
+                    model.hard_stop_cushion_atr_ppm(),
+                    model.stop_width_cap_ppm(),
+                )
+            })
             .ok_or(FactoryRefusal::NoHardStopCushion)?,
         Err(_) => return Err(FactoryRefusal::NoHardStopCushion),
     };

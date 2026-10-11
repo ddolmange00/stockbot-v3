@@ -1295,7 +1295,11 @@ fn setup_factory_rounds_kr_us_ticks() {
     assert!(provenance.factory.is_invalidation_model());
     assert_eq!(provenance.breakout_level, published_e, "E as published");
     assert_eq!(provenance.breakout_detector, "a2_box_breakout_t2");
-    assert_eq!(provenance.detector_base_low, Some(published_x), "X as published");
+    assert_eq!(
+        provenance.detector_base_low,
+        Some(published_x),
+        "X as published"
+    );
     assert_eq!(provenance.floor, px(47_950));
     assert_eq!(provenance.floor_source, FloorSource::SetupInvalidation);
     assert_eq!(provenance.floor_source.code(), "setup_invalidation");

@@ -49,8 +49,8 @@ use stock_strategy::position_policy_params;
 use stock_strategy::registry::policy::DiscoveryRule;
 use stock_strategy::swing_ladder::{
     InvalidationLadderInput, LadderGeometry, LadderRefusal, LegSource, PlannedTranche,
-    SETUP_LADDER_PAIRS, SetupLadder, SetupLadderInput, plan_invalidation_ladder,
-    plan_setup_ladder, setup_ladder_prices,
+    SETUP_LADDER_PAIRS, SetupLadder, SetupLadderInput, plan_invalidation_ladder, plan_setup_ladder,
+    setup_ladder_prices,
 };
 
 fn lf(source: &str) -> String {
@@ -759,10 +759,7 @@ fn x_model_unit_accepts_setup_factory() {
     };
     // SWING_PM_V4 (1.4.0) and SWING_PM_V3 (1.3.0) take the setup factory, as
     // they take V2.
-    for (source, version) in [
-        (S04_1_4_0.as_str(), "1.4.0"),
-        (S04_1_3_0.as_str(), "1.3.0"),
-    ] {
+    for (source, version) in [(S04_1_4_0.as_str(), "1.4.0"), (S04_1_3_0.as_str(), "1.3.0")] {
         let without_rule = ruleless(source);
         let setup = compiled(&to_setup(&without_rule, "\"SWING_SCENARIO_FACTORY_V2\""));
         assert_eq!(
@@ -857,7 +854,10 @@ fn the_setup_ladder_is_three_equal_tranches_between_e_and_x() {
         .iter()
         .map(|tranche| i128::from(tranche.qty) * (i128::from(tranche.price.raw()) - 45_500))
         .sum();
-    assert_eq!(at_h, plan.planned_risk, "every tranche filled and stopped at H");
+    assert_eq!(
+        at_h, plan.planned_risk,
+        "every tranche filled and stopped at H"
+    );
     // The legs are a function of the frozen (E, X) alone.
     assert_eq!(
         setup_ladder_prices(MarketId::Kr, px(50_000), px(46_000)),
@@ -882,10 +882,7 @@ fn setup_ladder_legs_go_down_onto_the_tick_and_stay_above_x() {
         Ok(vec![px(50_000), px(49_900), px(49_850)])
     );
     // X 49,900: 49,950; ⌊199,700 / 4⌋ = 49,925 → 49,900 = X is not placed.
-    assert_eq!(
-        prices(50_000, 49_900),
-        Ok(vec![px(50_000), px(49_950)])
-    );
+    assert_eq!(prices(50_000, 49_900), Ok(vec![px(50_000), px(49_950)]));
     // X 49,950: 49,975 → 49,950 and 49,962 → 49,950 both sit on X — one
     // tranche at E.
     assert_eq!(prices(50_000, 49_950), Ok(vec![px(50_000)]));
@@ -914,15 +911,8 @@ fn setup_ladder_caps_scale_every_tranche_alike() {
         (870_000, 51_000)
     );
     // 1 % of ADV = 300,000 per order: ⌊300,000 / 50,000⌋ = 6 in every tranche.
-    let per_order = setup_ladder(
-        50_000,
-        46_000,
-        45_500,
-        100_000,
-        4_000_000,
-        Some(300_000),
-    )
-    .expect("plans");
+    let per_order =
+        setup_ladder(50_000, 46_000, 45_500, 100_000, 4_000_000, Some(300_000)).expect("plans");
     assert_eq!(
         per_order.tranches,
         [tranche(50_000, 6), tranche(48_000, 6), tranche(47_000, 6)]

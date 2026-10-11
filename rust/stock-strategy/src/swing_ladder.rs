@@ -874,8 +874,7 @@ pub struct SetupLadder {
 pub fn plan_setup_ladder(input: &SetupLadderInput) -> Result<SetupLadder, LadderRefusal> {
     let h = i128::from(input.hard_stop.raw());
     let x = i128::from(input.invalidation.raw());
-    if input.hard_stop.scale() != input.entry.scale() || !(0 < h && h < x) || input.budget_1r <= 0
-    {
+    if input.hard_stop.scale() != input.entry.scale() || !(0 < h && h < x) || input.budget_1r <= 0 {
         return Err(LadderRefusal::Geometry);
     }
     let mut prices = setup_ladder_prices(input.market, input.entry, input.invalidation)?;

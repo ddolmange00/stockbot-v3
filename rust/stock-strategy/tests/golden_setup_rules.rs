@@ -29,7 +29,9 @@ use stock_strategy::error::{CompileError, Stage};
 use stock_strategy::eval::{
     EntryOutcome, EntryPrograms, EvalContext, EvalInput, InputSlot, Value, Verdict, evaluate_entry,
 };
-use stock_strategy::ir::{CompileContext, CompiledPackage, FamilyGate, InvalidationGuard, NormalizedEntry};
+use stock_strategy::ir::{
+    CompileContext, CompiledPackage, FamilyGate, InvalidationGuard, NormalizedEntry,
+};
 use stock_strategy::lifecycle::ScenarioFactory;
 use stock_strategy::registry::capability::{self, CapabilityId};
 use stock_strategy::registry::policy::{
@@ -395,7 +397,10 @@ fn t1_requires_m1() {
         DiscoveryRule::D1BreakoutDetectorsV1.required_trigger_tf(),
         None
     );
-    compiled(&setup_package(DiscoveryRule::D1SetupsEventV1, Timeframe::M1));
+    compiled(&setup_package(
+        DiscoveryRule::D1SetupsEventV1,
+        Timeframe::M1,
+    ));
     assert_eq!(
         incompatible(&setup_package(
             DiscoveryRule::D1SetupsEventV1,
@@ -412,7 +417,10 @@ fn t1_requires_m1() {
         DiscoveryRule::D1SetupsPullbackV1,
         Timeframe::M15,
     ));
-    compiled(&setup_package(DiscoveryRule::D1SetupsPullbackV1, Timeframe::M1));
+    compiled(&setup_package(
+        DiscoveryRule::D1SetupsPullbackV1,
+        Timeframe::M1,
+    ));
 }
 
 /// Every setup rule compiles on the shared model (§2 "Shared by all 8"): the
@@ -646,11 +654,26 @@ fn s04_1_5_0_guards_never_wait_on_rvol_off_t2() {
     let s04 = entry(S04_CAN_ARM, S04_CAN_TRIGGER, Some("setup_x_broken"));
     let s04_programs = programs(&s04);
     let run = |slots| outcome(&s04, &s04_programs, slots);
-    assert_eq!(run(kernel(Some(false), true, true, false)), EntryOutcome::Triggered);
-    assert_eq!(run(kernel(Some(false), true, false, false)), EntryOutcome::Armed);
-    assert_eq!(run(kernel(Some(false), false, true, false)), EntryOutcome::Inert);
-    assert_eq!(run(kernel(Some(false), true, true, true)), EntryOutcome::Invalidated);
-    assert_eq!(run(kernel(Some(true), true, true, false)), EntryOutcome::Undecidable);
+    assert_eq!(
+        run(kernel(Some(false), true, true, false)),
+        EntryOutcome::Triggered
+    );
+    assert_eq!(
+        run(kernel(Some(false), true, false, false)),
+        EntryOutcome::Armed
+    );
+    assert_eq!(
+        run(kernel(Some(false), false, true, false)),
+        EntryOutcome::Inert
+    );
+    assert_eq!(
+        run(kernel(Some(false), true, true, true)),
+        EntryOutcome::Invalidated
+    );
+    assert_eq!(
+        run(kernel(Some(true), true, true, false)),
+        EntryOutcome::Undecidable
+    );
     let mut confirmed = kernel(Some(true), true, true, false);
     confirmed.extend([
         ("rvol_band", code("CONFIRMED")),
@@ -659,7 +682,10 @@ fn s04_1_5_0_guards_never_wait_on_rvol_off_t2() {
         ("turnover_floor", number(5_000, 0)),
     ]);
     assert_eq!(run(confirmed), EntryOutcome::Triggered);
-    assert_eq!(run(kernel(None, true, true, false)), EntryOutcome::Undecidable);
+    assert_eq!(
+        run(kernel(None, true, true, false)),
+        EntryOutcome::Undecidable
+    );
     // The other seven packages' guards read the kernel alone.
     let plain = entry("setup_arm", "setup_fire", Some("setup_x_broken"));
     let plain_programs = programs(&plain);
@@ -720,14 +746,16 @@ fn on_t2_the_s04_1_5_0_guards_are_1_4_0_s() {
             ("setup_needs_rvol", flag(true)),
         ];
         new_slots.extend(facts.clone());
-        let mut old_slots = vec![("level_respect", flag(arm)), ("resistance_break", flag(fire))];
+        let mut old_slots = vec![
+            ("level_respect", flag(arm)),
+            ("resistance_break", flag(fire)),
+        ];
         old_slots.extend(facts);
         let decide = |entry: &NormalizedEntry,
                       programs: &EntryPrograms,
                       slots: Vec<(&str, InputSlot)>| {
-            let decision =
-                evaluate_entry(entry, programs, &EvalInput::new(slots).expect("input"))
-                    .expect("evaluates");
+            let decision = evaluate_entry(entry, programs, &EvalInput::new(slots).expect("input"))
+                .expect("evaluates");
             (
                 kind(decision.can_arm()),
                 kind(decision.can_trigger()),

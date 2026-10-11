@@ -83,8 +83,7 @@ pub use factory::{
     REACH_MAX_PERCENT_OF_PRICE, SETUP_ENTRY_LINE, STALE_BREAKOUT_PERCENT, STOP_BUFFER_ATR,
     ScenarioFactory, SetupInputs, SupportZone, SwingInputs, SwingProvenance, SwingScenario,
     TRIGGER_LEVEL, entry_unreachable, scenario_id, setup_scenario, setup_scenario_at,
-    swing_scenario, swing_scenario_at, swing_v1, swing_v1_at, swing_v2, swing_v2_at,
-    trigger_level,
+    swing_scenario, swing_scenario_at, swing_v1, swing_v1_at, swing_v2, swing_v2_at, trigger_level,
 };
 pub use family::{FAMILY_CLASSIFIER_V0, classify_family_v0};
 pub use scenario::{FIRST_SCENARIO_REVISION, ScenarioFacts, ScenarioRefusal, on_candidate_ready};
