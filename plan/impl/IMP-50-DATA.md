@@ -400,6 +400,7 @@ provider 약관 위반 파일을 Google Drive에 올리지 않는다.
     사실이며 매매 가중이 아니다**(가중은 B 의 기저율이 쌓인 뒤 별도 결정).
   - `scan_setup__<ID>__observe_only` · `QTY` · 1 = 관찰 전용(②: `C5_H2_PULLBACK` 은 늘 1, 그 밖은 0 — `setups::OBSERVE_ONLY`). 소비자는 1 인 셋업으로 후보를 만들지
     않는다(표시·B 누적만).
+    규칙 `.3`(`scan-setups.2026-10-11.3`, STR-31 §0 — 정민님 2026-10-11 "전부")부터 C5 도 0 이다(`OBSERVE_ONLY` 를 벗어남).
 - 품질: 값을 계산했으면 HEALTHY. 입력 봉이 수정주가 단절(cut)을 건너면 그 셋업 행을 쓰지 않는다(정상 0 으로 쓰지 않음).
 
 ### B. 기저율 원장(④) — analysis lake `setup_events.v1`(`market=KR|US`), 러너는 읽지 않는다
@@ -435,6 +436,18 @@ provider 약관 위반 파일을 Google Drive에 올리지 않는다.
 - 후보 생성 = `bucket` 1 ∧ `proximity_ok` 1 ∧ `observe_only` 0 인 셋업만. 셋업 사실은 기존 S04 게이트·§4-1 무효화·§5 사이징을 우회하지 않는다.
 - `scan_setup__as_of` 가 러너의 결정 세션 직전 완료 세션이 아니면(늦은 생산) 그 종목의 셋업 사실은 오래된 것 = Unknown 으로 다룬다.
 - STR-29 측정(10-06): 급등 후보 조건은 방향 기대값이 0 이라 이 데이터셋에 넣지 않는다(`docs/research/2026-10-06-mover-precursors` §7·§8).
+
+### C. 러너 소비 — STR-31 계약(2026-10-11, `plan/impl/STR-31-setups.md` v1.2)
+
+- 러너는 A 를 lake 에서 읽지 않는다. 같은 커널(`setups::scan`)을 자기 일봉 레인(가격 기준서 뷰, 마지막 단절 뒤 봉 — `BREAKOUT` 과 같은 레인)에서
+  완료 D1 마다 돌려 사실 `STRUCTURE.SETUPS` 를 낸다(`composition/derive.rs`, 계약 §1). 260봉부터 게시, 최대 310봉을 읽는다. 키 = `setups_judged` ·
+  `setups_as_of` · 후보 모양 쌍마다 `<id>__entry` · `__invalidation` · `__detected_at_ns` · `__fired` · `__bucket_ready` · `__proximity_ok`(`<id>` =
+  `setups::fact_id` = 이 절 A 의 `<ID>` 철자). lake A 와의 일치는 `setup_parity.rs`(틱 반올림 뒤 같음)가 잰다 — A 는 연구·데스크의 거울이다.
+- 후보 모양 = READY ∧ `proximity_ok` ∧ 관측 전용 아님 = 위 첫 줄과 같은 조건(`setups_judged` 가 참인데 쓰이지 않은 쌍 = "모양 아님"으로 판정됨).
+  규칙 `.3` 에서 C5 가 들어오고 D3(`D3_DOWNTREND_SUPPORT_LADDER`, T4)가 더해져 러너 쌍 = 33. 옛 32쌍의 판정은 `.2` 와 바이트 같다(골든
+  `old_pairs_identical_to_rule_2`) — `.2` 로 만든 연구 후보 파일은 그대로 유효하다. lake `scan_setup` `feature_version` = 1.1.0(읽는 쪽 major "1." 유지).
+- 33쌍 → 패키지 8개(계약 §2 표, `strategies/packages/*`), 시나리오 = `SETUP_SCENARIO_FACTORY_V1`(E·X 틱 반올림, H = X − 0.5 ATR, `STOP_TOO_WIDE`),
+  진입 = 계약 §4 커널(T1–T6), 같은 틱 안 자본 순서 = `strategies/capital/setup_priority.v1.json`(배포 때 핀, 러너는 저장소 파일을 읽지 않음).
 
 ## Acceptance
 

@@ -93,6 +93,16 @@
   - 진행(10-06): 트랙 A(가격·거래대금 40특성) 홀드아웃 `UL_W1` 배수 3~7(C6 2.29·러너 1.23)이나 다음 날 시가 매수 5세션 순수익 −2~0% — 잡기 ≠ 먹기, 결과 `docs/research/2026-10-06-mover-precursors`. 트랙 B = KIS 투자자별 일별 2006-09 까지 확인, 전 종목 2010~ 백필 진행(`kr_flow_backfill.py`) → 수급 특성 추가가 다음. 방향(§10, README §8): 시장·업종·DART 특성 홀드아웃 합격 3/112 — 방향 정보 없음. 수급(§11, README §10): 백필 2010~ 3,486종목 완료 · 방향 조건 0 · 전조에선 "기관 부재"(기관 순매수일 ≤ 2/20) ∧ 모멘텀이 홀드아웃 3.5~4.4배(수급 없는 최고 6.75배보다 낮음). 관리 시뮬(사전등록 §9, README §7): 6집합 × 60안 중 학습 t ≥ 2 양수 0 — 먹기 미입증. 사후 진단: 이 조건들은 +30 % 와 −20·−30 % 확률을 함께 4~10배로 올려 방향 기대값 ≈ 0. 1.4.0 초기 손절은 급등 직후 중앙값 24~46 % 아래라 8 % 상한에서 진입 거의 0 → 급등주 무효화 앵커는 대표님 결정, 방향은 수급(트랙 B)으로 가설 검증.
 
 - [ ] STR-31 `[100·S04+]` **셋업 카탈로그 22종 + D3 → 러너 발굴·셋업별 시나리오·진입 방식·데스크 차트**(정민님 2026-10-11 "추가로 넣어야지 지금은 너무 부실해 52주 모멘텀, 박스돌파, 급등 뒤 눌림, 하락 지지선 분할 매수, 더블바텀, 삼각수렴돌파 … 각 패턴을 충족시킬 그때의 지표조건 싹 연결해서 검색식을 두고 … 차트에 그려지게 … 이거에 맞는 시나리오만 만들어놓고 매매에 넣어놔도 매우 정확해질거야"; 결정 = `docs/research/2026-10-05-owner-decisions.md` 2026-10-11 절: 전부 연결 뒤 Shadow·모의 기동, 새 셋업은 Shadow·모의 바로 매매, 자본 = 측정 기대값 순 + 셋업별 상한). 계약 = `plan/impl/STR-31-setups.md`(동결 v1, WP-A~F). 인수 = 그 문서 §7 골든·e2e 11건 + 8 패키지 컴파일 + S04 1.4.0 지문 불변 + 데스크 overlays.setups·ui.setup_screen.v1 실화면. 측정 = c2 L2 하네스(사전등록 v2) → `strategies/capital/setup_priority.v1.json`.
+  - 계약 이력: v1 8110d896(동결) · v1.1 eb23c801(B↔C 인터페이스) · v1.2 ff7bf757(트리거 TF = T1 없는 패키지 M15, S08 만 M1 —
+    `anticipatory_observation_tf` 는 `entry.trigger_tf` 와 같아야 해서, c2 WP-F 발견).
+  - WP-F(c2, 10-11): 패키지 8개 + 자본 순서 표 eba6efa6 — 계약 §2 공통 항목 그대로(관리·청산·자본·무효화 어휘 = S04 1.4.0 값, primary D1 · context
+    W1 · D1 warmup 260). cargo 없는 사전 점검 통과(스키마 · 8개가 33쌍을 겹침 없이 분할 · 1.4.0 값 일치). 컴파일은 WP-B 착지 뒤 —
+    `golden_setup_packages` 가 각 패키지의 pm 지문 축을 표와 대조(표에 canonical text 동봉). 표 = PREREGISTERED 33행(사전 순서 rank 1–33,
+    C8, 쌍별 상한 2, 사다리 의존 14행 `LADDER_UNMEASURABLE_V1`, measurement null). 문서: STRATEGY §3-2b(S04R 행 · 셋업 패키지 표 · D3) ·
+    §4-1(S04R · D3 행 · 셋업 X 문단) · IMP-50 §19 C · scan-setups README §6-3. 남음: tag-edge `scan_setup` 64 → 67(c2).
+  - 측정(c2): 사전등록 v2.1 64d35374(결과 전 계약 정렬) → `stock-research l2-daily`(브랜치 c2-l2-daily, BAR_ONLY — 매니페스트가 패키지
+    pm 축을 기록) → `setup_priority.v1.json` RESEARCH_L2 행(DEV 거래 ≥ 100 인 쌍만 MEASURED, (cap, pm) 그룹 안 DerSimonian–Laird 수축,
+    순위는 표 전체 — 값 내림차순·prereg_rank 동점). 사다리 의존 쌍은 하네스 v2(균등 3분할 leg) 뒤.
 - [ ] STR-30 `[R→S04]` **선정 품질 축 — 차트 핵심 + 재무 거르개, 관측 태그(가중 0)**(대표님 승인 2026-10-07, 정본 `STRATEGY.md` §3-2a,
   근거 `docs/research/2026-10-06-acc-factor-search/README.md`).
   - 생산자: 단면 값 `near_high` · `trend_tpl` · `cash_quality` · `earn_yield`(연간 재무, 공개일 ≤ 판정일, 연결 우선 — 연구 스크립트

@@ -107,6 +107,7 @@
 | ID | 플레이북 | 아키타입 | stop_source | 관리 (2026-10-06 전 행 = §7 구조 손절선 사다리, 아래 값은 폐지된 구 TP/트레일) | 판정 |
 |---|---|---|---|---|---|
 | S04 | SWING_BREAKOUT | BREAKOUT(16 디텍터) | resistance → base_low | 1.0R·25% / 3.0R·33% / 2.0R(chandelier 3.0) | **유지** — 우측꼬리 보존이 수익원, 조기익절 EV 함정 |
+| S04R | SWING_RETEST | RETEST(돌파 후 리테스트 — B1 피벗·B2 저항→지지 전환, T4) | 셋업 X(B1 돌파 전 20봉 저점 · B2 전환 존 하단) | §7 구조 손절선 사다리 | **추가**(정민님 2026-10-11, STR-31 — 패키지 `S04_SWING_RETEST@1.0.0`) |
 | S03s | SWING_PULLBACK_BUY | PULLBACK(close>MA200 하드) | support_zone_lo | 1.0R·60% / 1.5R / 1.0R | **유지** — 고승률·저RR, 6봉 후 손실 전환 prior |
 | S06 | SWING_TREND_FOLLOW | PULLBACK(대금 급증) | support | 1.0R·25% / 2.5R·40% / 1.5R | **유지** — 러너 보존(Wilcox) |
 | S09 | VALUE_PULLBACK_BUY | PULLBACK(CRR: 투매소진∧볼륨 리클레임∧질 필터) | support_zone_lo | 1.0R·60% / 1.5R / 1.0R + time-stop 4봉 | **유지** — 하락장 조건부 저점매수 |
@@ -114,6 +115,34 @@
 | S07 | EVENT_GAP_FILL | PULLBACK(갭다운 리클레임 지속) | support(`premarket_low` 미생산) | 1.0R·50% / 2.0R / 1.0R | 유지, 표본 0 → 과설계 금지 |
 | S08 | EVENT_CONTINUATION | BREAKOUT(형상∧뉴스급증∧신선∧레벨∧비공시차단, 랭커 부여) | resistance | 무주입(유형별 cohort 후) | 유지 |
 | S01 / S02 / S03d / S05 | INTRADAY_ORB / VWAP_RECLAIM / PULLBACK_RETEST / MOMENTUM_CHASE | 장중 | orb_low / vwap / support_zone_lo / prior_high | eod_flatten | **폐기**(단타) — 실측 6주 발화 편중: SWING_BREAKOUT 75%+, INTRADAY_ORB 48회는 진입 어휘에서 지운다(구 DAY 표본은 사라지지 않고 성과 판독에서 UNKNOWN 코호트로 남는다 — `shadow_perf_reader` DAY 행은 "구 표본" 라벨). [코드 **삭제 완료** 2026-09-15 STR-3: 카탈로그·StrategySpec 4행 · 검색식 2종(DAY_SCALP_VOLATILITY·CLOSE_BET_WHIPLASH) · 후보 유형 3종(INTRADAY_ORB/VWAP/MOMENTUM) · 템플릿 6가족 · `eod_flatten`·DAY 슬리브 지평·승격 어휘 전부. 분봉 태그는 진입권한 없는 관측 태그로 잔존] |
+
+**셋업 패키지 (STR-31, 정민님 2026-10-11 — 계약 `plan/impl/STR-31-setups.md` v1.2)**: 셋업 카탈로그 22종 + D3 의 33쌍(셋업 × 진입 타이밍,
+`docs/research/2026-10-04-scan-setups/README.md` §2·§3)이 위 플레이북마다 패키지 하나로 발굴된다. 발견 = 러너 사실 `STRUCTURE.SETUPS` 의
+후보 모양 쌍(READY ∧ 진입선 0.5 ATR 안 ∧ 관측 전용 아님 — C5 포함) · 시나리오 = 셋업 자신의 E·X(§4-1 아래 문단) · 진입 = 타이밍별 커널(§5,
+계약 §4) · 관리·청산·자본 = S04 1.4.0 과 같은 정책·값(§7 구조 손절선 사다리 · §4-1 사다리 대역 · 1R = 계획 평단 − H). 새 셋업 패키지는 Shadow 와
+모의(대회 계좌)에서 **바로 매매**한다(정민님 10-11 — 아래 '표본 ≥ 30 격리 승급'의 예외, live 는 이 결정 밖). 자본은 같은 틱 안에서 측정 기대값
+순(수축 추정, 측정 전 = 아래 사전 순서) + 쌍별 동시 보유 상한 2 — `strategies/capital/setup_priority.v1.json`(배포 때 핀).
+
+| 플레이북 | 패키지 | 셋업 쌍(타이밍) | 대기 라벨 | 트리거 TF | 추격 상한 |
+|---|---|---|---|---|---|
+| S04 | `S04_SWING_BREAKOUT@1.5.0` | A1 · A2 · A3(컵핸들·VCP·쌍바닥·플랫) · A4 · A5 · A6 · A7 · A9 (T2), A5 · A8 (T3) | BREAKOUT_WAIT | M15 | 3.0% |
+| S04R | `S04_SWING_RETEST@1.0.0` | B1 · B2 (T4) | RETEST_WAIT | M15 | — (E 지정가) |
+| S03s | `S03S_SWING_PULLBACK_BUY@1.0.0` | C2(EMA10·EMA21) · C3 · C4 · D1 · D2 (T4), C5 (T5) | SUPPORT_WAIT | M15 | 1.0% |
+| S06 | `S06_SWING_TREND_FOLLOW@1.0.0` | C6 (T4), C1 (T5) | SUPPORT_WAIT | M15 | 1.0% |
+| S09 | `S09_VALUE_PULLBACK_BUY@1.0.0` | E3 (T3·T6), E4 (T6), D3 (T4) | REVERSAL_CONFIRM_WAIT | M15 | 1.0% |
+| S10 | `S10_WYCKOFF_SPRING@1.0.0` | E1 · E2 (T3) | REVERSAL_CONFIRM_WAIT | M15 | 1.5% |
+| S07 | `S07_EVENT_GAP_FILL@1.0.0` | F3 (T6) | REVERSAL_CONFIRM_WAIT | M15 | 1.5% |
+| S08 | `S08_EVENT_CONTINUATION@1.0.0` | F1 (T1), F2 (T4) | BREAKOUT_WAIT | M1 | 3.0% |
+
+- S04 1.4.0(`D1_BREAKOUT` 검출기 2종)은 그대로 남고, 1.5.0 활성화 때 NO_NEW 가 제안이다(배포 결정). 트리거 TF 는 T1 이 있는 S08 만 M1, 나머지는
+  M15 — ① 선제손절이 1.4.0 그대로(M15 종가 3개, S08 = M1 × 45 = 같은 45분).
+- 사전 순서(측정 전 prior, 증거 아님): 돌파 A1…A9 → 리테스트 B1·B2 → 눌림 C1…C6 → 지지 D1·D2·D3 → 반전 E1·E2·E3(T3·T6)·E4 → 이벤트 F1·F2·F3.
+  측정 = 사전등록 E1(`docs/research/2026-10-11-discovery-sets-l2/PREREGISTRATION.md`, 일봉 L2 하네스) — 사다리 의존 쌍(S04 1.5.0 T2 의 스타터 ·
+  C4 · D2 · D3)은 하네스 v2(사다리 leg) 전까지 순위에 쓰지 않는다.
+- **D3 하락추세 지지선 분할 매수**(S09): SMA50 < SMA200 ∧ 종가 < SMA200 · 상태 Active ∧ touches ≥ 2 인 가장 가까운 지지존, 종가 ∈ [존 하단, 존 상단 +
+  0.5 ATR] · E = 존 상단, X = 존 하단 · 균등 3분할 E · ⌊(E + X)/2⌋ · ⌊X + (E − X)/4⌋(C4·D2 도 같은 사다리), Σqᵢ(pᵢ − H) ≤ 1R. **충동적 물타기 금지(§0·
+  §5-2)와 다른 점**: 세 가격·수량·총위험(1R)이 첫 체결 전 발견 때 고정되고, 내려가며 더하는 주문이 없으며, X 확인 이탈이면 미체결 leg 를 거두고
+  EXIT_BY_AVG 로 나온다. §7-1b 불타기는 손절선 ≥ 평단일 때만이라 손실 쪽 추가가 아니다.
 
 전략 추가 3스텝(카탈로그 1행·StrategySpec 1행·firewall 핀 same-commit) [코드]. 새 엔진은 격리 운영으로 표본 ≥ 30 후 승급(Mark Douglas 메커닉 원칙, aibrain).
 
@@ -256,6 +285,11 @@ Discovery 3축 = `STRUCTURAL / QUALITY / ANOMALY`. Anomaly Radar(가격·거래�
 | S10 WYCKOFF_SPRING | 스프링 저점(거짓 이탈 최저점) | 리클레임 레벨~레인지 하단 위 | 레인지 하단 재이탈 자체는 정상(스프링 재시험), 스프링 저점 종가 이탈 = 무효 |
 | S07 EVENT_GAP_FILL | 갭다운 당일 저점 | 갭 리클레임 레벨 위 | |
 | S08 EVENT_CONTINUATION | 이벤트 직전 베이스 하단(없으면 이벤트 봉 저점) | 돌파 레벨 리테스트 | |
+| S04R SWING_RETEST(STR-31) | 셋업 X — B1 = 돌파 전 20봉 저점, B2 = 전환 존 하단 | 리테스트 레벨(E = B1 돌파한 55봉 고가 · B2 전환 존 상단) ~ X 위 | E 지정가는 E 위로 가지 않는다(T4, 미체결이면 다음 세션 다시) |
+| S09 D3 하락추세 지지선 분할(STR-31) | 지지존 하단 | 존 상단(E) ~ 존 하단 위 — 균등 3분할 E · ⌊(E + X)/2⌋ · ⌊X + (E − X)/4⌋ | 전제 = 하락추세(SMA50 < SMA200 ∧ 종가 < SMA200) ∧ Active·touches ≥ 2 존. 사다리는 발견 때 고정 |
+
+**셋업 패키지(STR-31)의 X** — 위 플레이북 행의 X 대신 **셋업 자신의 X**(`docs/research/2026-10-04-scan-setups/README.md` §2 표의 X 열, 구현과 다른 곳은 그 문서 §6-2 마지막 항목)를 쓴다 — 셋업이 곧 구조다. 팩토리 `SETUP_SCENARIO_FACTORY_V1` 이 X 를 틱 아래로, E 를 틱 위로(T4 는 아래로)
+반올림하고 H = X − ⌈0.5 ATR⌉ 를 놓으며, (E − H) > `stop_width_cap_pct`(8 %) 면 시나리오 단계에서 `STOP_TOO_WIDE` 로 닫는다(진입 뒤가 아니라 만들 때). 진입 전 X 확인 이탈 또는 H 터치는 후보 무효화(`setup_x_broken` → THESIS_INVALIDATED). X 하나를 손절·사다리·조기청산·보유 중 무효화가 함께 보는 원칙은 같다.
 
 **종목 성격("뭐하는 종목")** 은 X 를 바꾸지 않고 **확인 강도와 쿠션**을 스케일한다: 시총 tier·실현 변동성 → 쿠션·확인 버퍼 bp, 업종·테마 약세 → 약화 이벤트(관찰). 업종 신호를 무효화 HARD 로 올리는 것은 §11 측정 뒤.
 
