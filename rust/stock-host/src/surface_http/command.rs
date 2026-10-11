@@ -277,6 +277,21 @@ impl CommandConfig {
             .or_else(|| self.accounts.first().map(String::as_str))
     }
 
+    /// The accounts a desk command may name: each market's declared account
+    /// — a served `[[paper]]` account is `stockctl`'s alone (its brakes, and its
+    /// release only with `--confirm`, 정민님's call: AGENTS.md §2) — or every
+    /// served account while no market is known (a first-boot configuration,
+    /// which declares no paper account).
+    pub fn desk_targets(&self) -> Vec<String> {
+        if self.markets.is_empty() {
+            return self.accounts.clone();
+        }
+        self.markets
+            .iter()
+            .map(|(_, account)| account.clone())
+            .collect()
+    }
+
     fn human_db(&self) -> PathBuf {
         self.state_dir.join("human.sqlite")
     }
@@ -2121,7 +2136,7 @@ async fn post_command(State(state): State<AppState>, request: Request) -> Respon
     if let Err(refused) = check_headers(&gate, &headers) {
         return refused.response();
     }
-    let Some(served) = gate.setup.as_ref().map(|s| s.config.accounts.clone()) else {
+    let Some(served) = gate.setup.as_ref().map(|s| s.config.desk_targets()) else {
         return Refused(
             StatusCode::SERVICE_UNAVAILABLE,
             "COMMANDS_NOT_CONFIGURED",

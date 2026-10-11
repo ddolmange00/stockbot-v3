@@ -1168,6 +1168,62 @@ fn every_value_out_of_contract_is_refused() {
 
 // ── one venue per session ───────────────────────────────────────────────────
 
+/// A kill source that does not read (`RuntimeKillReader` on a locked or
+/// missing runtime database).
+struct Unreadable;
+
+impl stock_host::execution::KillSource for Unreadable {
+    fn kill(&self, _account_id: &str) -> stock_host::execution::KillRead {
+        stock_host::execution::KillRead::Unreadable("golden lock".to_owned())
+    }
+
+    fn unreadable(&self) -> Option<String> {
+        Some("golden lock".to_owned())
+    }
+}
+
+/// safety-auditor 2026-10-11: the rollover's new venue reads the kill source
+/// the one it replaces read — a source that does not read is said on the
+/// first tick after the roll as on the tick before it.
+#[test]
+fn the_rollover_keeps_the_kill_source() {
+    let deploy = Deploy::new();
+    let config = deploy.load(&deploy.document()).expect("loads");
+    let state = Temp::new();
+    let opened = time(day(8, 0, 0));
+    let mut execd = HostService::open(
+        &state.0,
+        ServiceKind::Execd,
+        "shadow-config",
+        opened,
+        lease(),
+        DAY,
+    )
+    .expect("execd opens");
+    let mut venue = ShadowExecd::new(config, &execd, opened)
+        .expect("the venue")
+        .reading_kills(std::sync::Arc::new(Unreadable));
+    let unread = |report: &stock_host::execution::driver::DriverReport| {
+        report
+            .faults
+            .iter()
+            .any(|fault| fault.starts_with("KILL_SOURCE_UNREADABLE"))
+    };
+    let report = venue.tick(&mut execd, opened).expect("a step");
+    assert!(unread(&report), "{:?}", report.faults);
+    let next = time(kst(date("2026-09-23"), 0, 0, 0));
+    assert!(matches!(
+        venue.roll(&execd, next).expect("roll"),
+        Some(Rollover::Rolled { .. })
+    ));
+    let report = venue.tick(&mut execd, next).expect("a step after the roll");
+    assert!(
+        unread(&report),
+        "the new venue reads the same source: {:?}",
+        report.faults
+    );
+}
+
 /// execd's venue answers one trading session: through the last instant of its
 /// date nothing changes, at the first instant of the next date the next
 /// session's venue takes over with the same book and watched pairs, and a

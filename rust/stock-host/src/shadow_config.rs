@@ -2586,25 +2586,47 @@ fn working_since(config: &ShadowConfig, book: &[BookedOrder], market: MarketId) 
         .min()
 }
 
+/// One order of execd's book as [`book_holds`] reads it.
+#[derive(Clone, Copy, Debug)]
+struct BookLine<'a> {
+    account_id: &'a str,
+    instrument: &'a str,
+    buy: bool,
+    terminal: bool,
+    /// Shares filled, raw.
+    filled: i128,
+}
+
+impl<'a> BookLine<'a> {
+    fn of(order: &'a BookedOrder) -> BookLine<'a> {
+        let intent = &order.handoff.order;
+        BookLine {
+            account_id: intent.account_id(),
+            instrument: intent.instrument_id().as_str(),
+            buy: intent.side() == stock_position::Side::Buy,
+            terminal: order.record.state().is_terminal(),
+            filled: i128::from(order.record.cumulative_filled().raw()),
+        }
+    }
+}
+
 /// Whether execd's own book holds anything of `account_id`: an order that is
 /// not terminal, or an instrument it bought more shares of than it sold over
 /// its fills ([`PAPER_SUBMIT_OFF_WITH_HOLDINGS`]).
-fn book_holds(book: &[BookedOrder], account_id: &str) -> bool {
+fn book_holds<'a>(book: impl IntoIterator<Item = BookLine<'a>>, account_id: &str) -> bool {
     let mut net: BTreeMap<&str, i128> = BTreeMap::new();
-    for order in book
-        .iter()
-        .filter(|order| order.handoff.order.account_id() == account_id)
+    for line in book
+        .into_iter()
+        .filter(|line| line.account_id == account_id)
     {
-        if !order.record.state().is_terminal() {
+        if !line.terminal {
             return true;
         }
-        let filled = i128::from(order.record.cumulative_filled().raw());
-        let held = net
-            .entry(order.handoff.order.instrument_id().as_str())
-            .or_default();
-        match order.handoff.order.side() {
-            stock_position::Side::Buy => *held += filled,
-            stock_position::Side::Sell => *held -= filled,
+        let held = net.entry(line.instrument).or_default();
+        if line.buy {
+            *held += line.filled;
+        } else {
+            *held -= line.filled;
         }
     }
     net.values().any(|held| *held > 0)
@@ -2761,7 +2783,9 @@ impl ShadowExecd {
                 // Sends off is the first boot's alone: with anything held,
                 // nothing could protect it ([`PAPER_SUBMIT_OFF_WITH_HOLDINGS`]).
                 // The broker I/O just opened is dropped, and stops, with it.
-                if !opened.submit_enabled && book_holds(&book, &declared.account_id) {
+                if !opened.submit_enabled
+                    && book_holds(book.iter().map(BookLine::of), &declared.account_id)
+                {
                     return Err(PaperOpenRefused::new(
                         PAPER_SUBMIT_OFF_WITH_HOLDINGS,
                         "execd's book holds orders or shares of this account while \
@@ -4380,4 +4404,75 @@ fn write_account_status(
     }
     let _ = std::fs::remove_file(&staging);
     Err(last.unwrap_or_else(|| std::io::Error::other("rename failed")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BookLine, book_holds};
+
+    const PAPER: &str = "KR-PAPER-1";
+
+    fn line(
+        account_id: &'static str,
+        buy: bool,
+        terminal: bool,
+        filled: i128,
+    ) -> BookLine<'static> {
+        BookLine {
+            account_id,
+            instrument: "KR:005930",
+            buy,
+            terminal,
+            filled,
+        }
+    }
+
+    /// `PAPER_SUBMIT_OFF_WITH_HOLDINGS`'s rule (safety-auditor 2026-10-11):
+    /// a working order, or shares bought and not sold, is holding; an empty
+    /// book, a refused order, a position sold back to zero and another
+    /// account's shares are not.
+    #[test]
+    fn the_book_holds_working_orders_and_net_shares_of_its_own_account() {
+        assert!(!book_holds(Vec::new(), PAPER), "an empty book");
+        assert!(
+            book_holds([line(PAPER, true, false, 0)], PAPER),
+            "a working order"
+        );
+        assert!(
+            book_holds([line(PAPER, false, false, 0)], PAPER),
+            "a working sell is working too"
+        );
+        assert!(
+            !book_holds([line(PAPER, true, true, 0)], PAPER),
+            "a refused or expired buy"
+        );
+        assert!(
+            book_holds([line(PAPER, true, true, 10)], PAPER),
+            "filled shares held"
+        );
+        assert!(
+            !book_holds(
+                [line(PAPER, true, true, 10), line(PAPER, false, true, 10)],
+                PAPER
+            ),
+            "sold back to zero"
+        );
+        assert!(
+            book_holds(
+                [line(PAPER, true, true, 10), line(PAPER, false, true, 4)],
+                PAPER
+            ),
+            "some still held"
+        );
+        assert!(
+            !book_holds([line("KR-SHADOW-1", true, true, 10)], PAPER),
+            "another account's shares"
+        );
+        let mut other = line(PAPER, true, true, 10);
+        other.instrument = "KR:000660";
+        assert!(
+            book_holds([other, line(PAPER, false, true, 10)], PAPER),
+            "a sale of one instrument does not offset another"
+        );
+    }
 }
