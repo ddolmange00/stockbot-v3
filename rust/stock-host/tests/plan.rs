@@ -37,10 +37,11 @@ use stock_host::composition::disclosure::DisclosureGate;
 use stock_host::composition::plan::{
     BasisEvidence, BasisNotReady, BasisSector, CandidateDirective, DesignationGate,
     InstrumentFacts, MAX_STOP_WIDTH_BP, MacroDial, PlanAccount, PlanBatch, PlanError, PlanInput,
-    PlanMarket, PlanPolicy, SizingContext, SkippedDraft, Statistic, UNCLASSIFIED_SECTOR,
-    entry_intent_id, entry_lot_id, plan,
+    PlanMarket, PlanPolicy, SetupCapital, SizingContext, SkippedDraft, Statistic,
+    UNCLASSIFIED_SECTOR, entry_intent_id, entry_lot_id, plan,
 };
 use stock_host::composition::scan::EntryIntentDraft;
+use stock_host::composition::setup_priority::SetupPriorityTable;
 use stock_host::composition::vi::{ViState, ViUnknown};
 use stock_host::execution::{
     CapitalView, CrashPoint, KillView, ObservationScope, ReconcileObservation, RunLink, RunOpening,
@@ -425,6 +426,10 @@ struct Case {
     frame_budget: usize,
     drafts: Vec<EntryIntentDraft>,
     records: Vec<CandidateRecordWire>,
+    /// The setup packages' capital order: the pinned table and the open lots
+    /// by pair scope (none by default).
+    setup_table: Option<SetupPriorityTable>,
+    setup_open: BTreeMap<String, u32>,
 }
 
 impl Case {
@@ -445,6 +450,8 @@ impl Case {
             frame_budget: EMPTY_OUTBOX,
             drafts: Vec::new(),
             records: Vec::new(),
+            setup_table: None,
+            setup_open: BTreeMap::new(),
         }
     }
 
@@ -503,6 +510,10 @@ impl Case {
             mode: self.mode,
             at: pit(self.at),
             frame_budget: self.frame_budget,
+            setup: SetupCapital {
+                table: self.setup_table.as_ref(),
+                open: &self.setup_open,
+            },
         }
     }
 

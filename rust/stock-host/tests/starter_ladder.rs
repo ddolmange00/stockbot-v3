@@ -58,8 +58,8 @@ use stock_host::composition::manage::{
 use stock_host::composition::manage::{CorporateFacts, CorporateWatch, LotActionRequest};
 use stock_host::composition::plan::{
     DesignationGate, InstrumentFacts, MacroDial, PlanAccount, PlanMarket, PlanPolicy,
-    SUPPORTS_NONE_BELOW, SizingContext, StarterBatch, StarterDraft, StarterInput, plan_starters,
-    starter_draft, starter_intent_id, starter_lot_id,
+    SUPPORTS_NONE_BELOW, SetupCapital, SizingContext, StarterBatch, StarterDraft, StarterInput,
+    plan_starters, starter_draft, starter_intent_id, starter_lot_id,
 };
 use stock_host::composition::scan::EntryIntentDraft;
 use stock_host::execution::{
@@ -363,6 +363,7 @@ impl Starter {
                 at: pit(self.at),
                 frame_budget: 64,
                 started: &self.started,
+                setup: SetupCapital::none(),
             },
             &mut seq,
         )

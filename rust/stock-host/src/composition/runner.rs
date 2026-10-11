@@ -401,9 +401,9 @@ use super::manage::{
 use super::plan::{
     BasisEvidence, BasisNotReady, BasisSector, CandidateDirective, DesignationGate,
     InstrumentFacts, MacroDial, PlanAccount, PlanBatch, PlanInput, PlanMarket, PlanPolicy,
-    SUPPORTS_NO_KEY_LEVELS, SUPPORTS_NONE_BELOW, SUPPORTS_UNREADABLE, SizingContext, SkippedDraft,
-    StarterDraft, StarterInput, Statistic, UNCLASSIFIED_SECTOR, account_suffix, chase_archetype,
-    entry_intent_id, plan, plan_starters, plans_starter, starter_draft,
+    SUPPORTS_NO_KEY_LEVELS, SUPPORTS_NONE_BELOW, SUPPORTS_UNREADABLE, SetupCapital, SizingContext,
+    SkippedDraft, StarterDraft, StarterInput, Statistic, UNCLASSIFIED_SECTOR, account_suffix,
+    chase_archetype, entry_intent_id, plan, plan_starters, plans_starter, starter_draft,
 };
 use super::regime_basis::{BasisRead, RegimeBasisBook, RegimeBasisTable};
 use super::regular_sessions::{KrX1Reading, RegularReadReport, RegularSessionBook, RvolBaseline};
@@ -1963,6 +1963,10 @@ pub struct Runner {
     /// US instrument's §5-3 `regime_mult` and `vol_mult` read, refreshed at
     /// every daily probe.
     regime_basis: RegimeBasisBook,
+    /// The setup packages' pinned capital priority table
+    /// (`setup_priority.rs`, `Derivations::setup_priority`): the planner's
+    /// capital order (`plan.rs`, "Capital priority").
+    setup_priority: Option<SetupPriorityTable>,
     /// The §2 universe gate's floors (`universe_gate.rs`), a cache.
     universe_gate: UniverseGate,
     /// The intraday lanes' lake seeds (`lake_intraday.rs`): one per daily
@@ -3202,6 +3206,7 @@ impl Runner {
             grades,
             lake_inputs,
             regime_basis,
+            setup_priority: config.derivations.setup_priority.clone(),
             universe_gate: UniverseGate::default(),
             intraday_seeds,
             intraday_seeded: BTreeMap::new(),
@@ -6520,6 +6525,9 @@ impl Runner {
                 Some(triggered) if !shadow => triggered,
                 _ => self.scan.candidates(),
             };
+            // The setup pairs' open lots of this account — this tick's earlier
+            // grants included (`open_entry` books them at once).
+            let open = self.manage.open_lots_by_scope(&account);
             let planned = PlanAccount::from_view(&view, &facts).and_then(|planned| {
                 let mut seq = self.seq;
                 plan(
@@ -6533,6 +6541,10 @@ impl Runner {
                         mode: read.mode,
                         at,
                         frame_budget: room,
+                        setup: SetupCapital {
+                            table: self.setup_priority.as_ref(),
+                            open: &open,
+                        },
                     },
                     &mut seq,
                 )
@@ -7223,6 +7235,7 @@ impl Runner {
             Some(triggered) if !shadow => triggered,
             _ => self.scan.candidates(),
         };
+        let open = self.manage.open_lots_by_scope(&account);
         let planned = PlanAccount::from_view(view, &facts).and_then(|planned| {
             let mut seq = self.seq;
             plan_starters(
@@ -7237,6 +7250,10 @@ impl Runner {
                     at,
                     frame_budget: *room,
                     started: &started,
+                    setup: SetupCapital {
+                        table: self.setup_priority.as_ref(),
+                        open: &open,
+                    },
                 },
                 &mut seq,
             )

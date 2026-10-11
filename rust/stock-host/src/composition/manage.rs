@@ -3308,6 +3308,24 @@ impl ManageRuntime {
             .collect()
     }
 
+    /// The account's lots that are not closed, counted by their candidate's
+    /// structural scope — a lot opens when its entry plan is committed, so a
+    /// working entry order is one already (module doc). The setup pairs'
+    /// concurrency count (`plan.rs`, "Capital priority",
+    /// `plan/impl/STR-31-setups.md` §5).
+    pub fn open_lots_by_scope(&self, account_id: &str) -> BTreeMap<String, u32> {
+        let mut open: BTreeMap<String, u32> = BTreeMap::new();
+        for lot in self.book.lots.values().filter(|lot| {
+            lot.account.account_id() == account_id && !lot.state.phase().is_terminal()
+        }) {
+            let count = open
+                .entry(lot.memory.candidate_id.structural_scope().to_owned())
+                .or_insert(0);
+            *count = count.saturating_add(1);
+        }
+        open
+    }
+
     /// The scan triggered `draft`'s candidate and the candidate has an open
     /// starter lot whose main entry is planned: the trigger is that lot's main
     /// entry (`STRATEGY.md` §5-2 leg 1), not a new lot. `None` = no such lot —
