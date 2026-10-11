@@ -8909,12 +8909,21 @@ fn ladder_mark_step(
     if lot.state.phase().is_terminal() {
         return Ok(());
     }
+    // LIVE-12: a print of the old basis is read for nothing on the new one.
+    if before_rebase(lot, mark.fact.occurred_at_ns) {
+        return Ok(());
+    }
     if lot.memory.x_exit.is_some() {
         let now = at.decision_at_ns();
         let account = gates_of(gates, lot)?;
         let judge = Judge::new(gates, account, lot, mark.session, now, calendar);
         let facts = vec![fact_event_id(mark.fact).map_err(tape_error)?];
         return retry_x_exit(work, lot, &judge, account, mark, &facts);
+    }
+    // LIVE-12 3b: while this session's prices are suspected of a capital action the
+    // lot has not taken (`mark_step` just judged this one), no leg and no add.
+    if lot.memory.ca_suspect_since.is_some() {
+        return Ok(());
     }
     if actionable(mark.fact.quality) && mark.price.scale() == lot.state.avg_price().scale() {
         withdraw_losing_add(work, lot, mark.price)?;

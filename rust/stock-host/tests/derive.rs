@@ -3374,11 +3374,11 @@ fn unreached_and_unmoved_lanes_derive_the_golden_on_a_ledger() {
     );
 }
 
-/// An hour of the ex-date's session is not on the day's levels: a cut — no
-/// zone is derived from that session's hours for the lane the action
-/// re-bases; every other fact, and every other lane, is the golden's. A KR
-/// split stated with a record date and no ex-date (no factor) is placed by
-/// its record date.
+/// An action that states no factor carries nothing forward (LIVE-12 4/4): an hour
+/// of its session is not on the day's levels — a cut, no zone is derived from
+/// that session's hours for the lane the action re-bases; every other fact, and
+/// every other lane, is the golden's. A KR split stated with a record date and no
+/// ex-date (no factor) is placed by its record date.
 #[test]
 fn an_hour_from_an_ex_date_on_is_not_judged_against_the_days_levels() {
     let record_only = RawAction {
@@ -3386,9 +3386,39 @@ fn an_hour_from_an_ex_date_on_is_not_judged_against_the_days_levels() {
         record_date: Some(price_basis::bar_date(MarketId::Kr, kst("2025-10-15", 9, 0))),
         ..mom_split("2025-10-15")
     };
-    for mom in [mom_split("2025-10-15"), record_only] {
-        hours_of_the_ex_session_are_cut(&unaffected_book(mom));
-    }
+    hours_of_the_ex_session_are_cut(&unaffected_book(record_only));
+}
+
+/// With a factor (LIVE-12 4/4) the lane is carried forward through its ex session,
+/// so that session's hours re-anchor on the levels carried with it: MOM's two hours
+/// of the ex session derive their zones, which the plain derivation (no ledger)
+/// derives too — no hour of the session is cut.
+#[test]
+fn an_hour_of_an_ex_session_with_a_factor_reads_the_levels_carried_forward() {
+    let book = unaffected_book(mom_split("2025-10-15"));
+    let facts = unaffected_run(&mut |derivation, view, bars| {
+        derivation.on_view_on(view, bars, &book).expect("derived")
+    });
+    let ex_session = kst("2025-10-15", 0, 0);
+    let hours = |facts: &[NormalizedFact]| {
+        facts
+            .iter()
+            .filter(|fact| {
+                fact.instrument == MOM
+                    && fact.route == "kr-zones"
+                    && fact.occurred_at_ns > ex_session
+            })
+            .count()
+    };
+    let plain = unaffected_run(&mut |derivation, view, bars| {
+        derivation.on_view(view, bars).expect("derived")
+    });
+    assert_eq!(hours(&plain), 2, "MOM's two hours of the ex session");
+    assert!(
+        hours(&facts) >= 2,
+        "the ex session's hours are not cut: {}",
+        hours(&facts)
+    );
 }
 
 fn hours_of_the_ex_session_are_cut(book: &PriceBasisBook) {
@@ -3915,4 +3945,68 @@ fn a_cut_inside_a_week_leaves_that_week_out_of_the_zones() {
     };
     assert_eq!(bounds(SPLIT), edges(&whole), "the view: whole weeks");
     assert_eq!(bounds(TWIN), edges(&with_part), "the store: the part too");
+}
+
+/// LIVE-12 4/4: the ex session of a 2:1 split before its daily bar exists — the
+/// lane's last bar is the session before — carries the lane forward onto the new
+/// basis: every daily fact of the split lane is its never-split twin's (the series
+/// in the post-action unit throughout). The evening before the ex-date the factor's
+/// session has not begun: the split lane reads as stored.
+#[test]
+fn the_ex_session_carries_the_daily_facts_onto_the_new_basis() {
+    let twin = half_wave(255);
+    let days = whole_weeks(twin.len());
+    let mut padded = vec![twin[0]; days.len() - twin.len()];
+    padded.extend(twin);
+    // Every stored bar is before the action: the lane in the pre-action unit.
+    let raw = raw_across(&padded, days.len(), (2, 1));
+    let mut all = rows(SPLIT, &days, &raw);
+    all.extend(rows(TWIN, &days, &padded));
+    let mut world = World::new(&all);
+    let last = *days.last().expect("days");
+    let ex = *open_days()
+        .range(last.succ_opt().expect("next")..)
+        .next()
+        .expect("an open day after the lane");
+    let book = basis_book(
+        vec![(
+            SPLIT,
+            action_row(
+                "KR-000000090",
+                CorporateActionKind::Split,
+                (2, 1),
+                ex,
+                at(last, 18, 0, KST),
+            ),
+        )],
+        &all,
+    );
+    let session = at(ex, 10, 0, KST);
+    world.until(session);
+    let derive = |world: &World, at_ns: i64| -> Vec<NormalizedFact> {
+        let mut derivation = world.derivation(0);
+        [SPLIT, TWIN]
+            .into_iter()
+            .flat_map(|instrument| {
+                derivation
+                    .on_view_on(
+                        &view(MarketId::Kr, instrument, at_ns, vec![]),
+                        &world.bars,
+                        &book,
+                    )
+                    .expect("derived")
+            })
+            .collect()
+    };
+    let carried = derive(&world, session);
+    let twin = datum(&carried, TWIN);
+    assert!(!twin.is_empty(), "the twin derives its facts");
+    assert_eq!(datum(&carried, SPLIT), twin);
+
+    let evening = derive(&world, at(last, 20, 0, KST));
+    assert_ne!(
+        datum(&evening, SPLIT),
+        datum(&evening, TWIN),
+        "before the ex session the lane is the stored, pre-action one"
+    );
 }

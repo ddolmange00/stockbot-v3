@@ -545,6 +545,41 @@ impl PriceBasisBook {
             now_ns,
         ))
     }
+
+    /// The price multiplier that carries `ticker`'s daily lane, ending on the session
+    /// `last_date` (`Date32`), onto the basis of the session `now_ns` is in
+    /// (`plan/LIVE.md` LIVE-12 4/4): the product of the price factors of the share
+    /// actions knowable at `now_ns` whose ex-date is past `last_date` and has begun.
+    /// `None` = none, or one of that stretch states no factor (nothing to carry the
+    /// lane by), or no ledger read.
+    pub(crate) fn forward_factor(
+        &self,
+        market: MarketId,
+        ticker: &str,
+        last_date: i32,
+        now_ns: i64,
+    ) -> Option<stock_data::adjust::Ratio> {
+        let actions = self.share_actions(market, ticker, now_ns)?.ok()?;
+        let past = |date: &str| {
+            stock_domain::canonical::date32_from_iso(date).is_ok_and(|day| day > last_date)
+        };
+        if actions.unresolved.iter().any(|action| past(&action.date)) {
+            return None;
+        }
+        let mut multiplier = stock_data::adjust::Ratio::ONE;
+        let mut any = false;
+        for action in actions.known.iter().filter(|action| past(&action.ex_date)) {
+            // Shares move by `num/den`, prices by its reciprocal.
+            let price = stock_data::adjust::Ratio::new(
+                i128::from(action.share.factor.den()),
+                i128::from(action.share.factor.num()),
+            )
+            .ok()?;
+            multiplier = multiplier.checked_mul(price).ok()?;
+            any = true;
+        }
+        any.then_some(multiplier)
+    }
 }
 
 /// The session dates `calendar` opens from `lane`'s first bar through

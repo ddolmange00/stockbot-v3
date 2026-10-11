@@ -115,14 +115,26 @@
 //! * The view's last bar is the stored print itself (a factor moves only the
 //!   bars before its ex-date, and none lies past the last bar): `zone_anchor`,
 //!   the levels and a stored last price of that bar are on one basis.
+//! * **The ex session (LIVE-12 4/4).** Once a session has begun past the lane's
+//!   last bar on the date of a share action knowable at the view (a split,
+//!   reverse split, bonus issue or capital reduction —
+//!   `PriceBasisBook::forward_factor`), its daily bar is not there yet but its
+//!   prices are on the new basis: the lane is carried forward by the product of
+//!   those actions' price factors (every price × it, volume ÷ it — the view's own
+//!   arithmetic) and every daily fact of that session — ATR, mean volume, both
+//!   detectors, the key levels a starter's ladder reads and the zones — is
+//!   re-derived on it, the factor named in the window's input digest
+//!   (`FORWARD n/d`). The daily key holds the factor, so the first view of the
+//!   session re-derives the day. The ex-day's own daily bar re-derives the facts
+//!   on the stored lane at its close, as before.
 //! * An `H1` bar re-anchors the day's levels. An hour of a session from an
 //!   ex-date on — the first one past the day of an action that re-bases the
 //!   lane (else its record date), as knowable at the view
-//!   (`BasisSeries::next_rebase`) — is not on
-//!   their basis: a cut, no zone is derived from it, and the ex-day's own
-//!   daily bar re-bases the levels at its close. The levels are not carried
-//!   forward by the session's factor: the view back-adjusts onto its last
-//!   bar and states no forward factor, and an unresolved action has none.
+//!   (`BasisSeries::next_rebase`) — is not on their basis unless the lane was
+//!   carried forward through that session (above): a cut, no zone is derived
+//!   from it, and the ex-day's own daily bar re-bases the levels at its close.
+//!   An action with no factor carries nothing forward, so its session's hours
+//!   stay cut.
 //!
 //! Quality follows the actual calculation window: Wilder ATR (and structure
 //! that depends on it) retains the whole daily seed/history; mean volume uses
@@ -212,6 +224,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use stock_data::adjust::Ratio;
 use stock_data::bar::Bar;
 use stock_data::calendar::{MarketCalendar, local_datetime, market_tz, trading_days_between};
 use stock_data::indicators::{AtrValue, avg_volume, wilder_atr};
@@ -545,8 +558,9 @@ impl Instrument {
 struct Daily {
     /// Dependency versions of the whole daily and weekly lanes, not just their
     /// tails, and of the price basis of a lane a ledger row reaches
-    /// (`PriceBasisBook::stamp`; 0 for one no row reaches).
-    key: (u64, u64, u64),
+    /// (`PriceBasisBook::stamp`; 0 for one no row reaches), and the factor the
+    /// lane was carried forward by this session (LIVE-12 4/4; 0 for none).
+    key: (u64, u64, u64, u64),
     provenance: BarProvenance,
     /// D1 and prior-W1 identities that produced the cached levels.
     zone_inputs: [u8; 32],
@@ -1284,6 +1298,18 @@ impl Derivation {
         // A factor that becomes knowable re-derives a lane a row reaches; a
         // lane no row reaches is keyed as it always was.
         let reached = basis.reaches(market, instrument, latest.bar.ts_ns());
+        // LIVE-12 4/4: a session begun past the lane's last bar on a share action's
+        // ex-date carries the lane forward (module doc, "The ex session").
+        let forward = if reached {
+            basis.forward_factor(
+                market,
+                instrument,
+                stock_analysis::price_basis::bar_date(market, latest.bar.ts_ns()),
+                view.decision_at_ns,
+            )
+        } else {
+            None
+        };
         let key = (
             bars.generation(instrument, Timeframe::D1),
             bars.generation(instrument, Timeframe::W1),
@@ -1292,6 +1318,7 @@ impl Derivation {
             } else {
                 0
             },
+            forward.map_or(0, forward_key),
         );
         if state.daily.is_some_and(|daily| daily.key == key)
             || provenance.ingested_at_ns > view.decision_at_ns
@@ -1300,7 +1327,7 @@ impl Derivation {
         }
         let calendar = self.calendar(market)?;
         let stored = held_bars(bars, instrument, Timeframe::D1)?;
-        let daily = DailyLane::of(
+        let mut daily = DailyLane::of(
             stored,
             reached.then(|| {
                 basis.series(
@@ -1312,6 +1339,9 @@ impl Derivation {
                 )
             }),
         );
+        if let Some(multiplier) = forward {
+            daily.carry_forward(multiplier, local_date(market, view.decision_at_ns))?;
+        }
         let lane: &[Bar] = &daily.bars;
         let end = stored.len();
         let inputs = bars
@@ -1703,6 +1733,40 @@ fn publish(
     Ok(())
 }
 
+/// `bar` × `multiplier` at its own price scale, volume ÷ `multiplier`, the turnover
+/// (money) as it is — the view's own arithmetic (`stock_data::adjust::view`).
+fn forward_bar(bar: &Bar, multiplier: Ratio) -> Result<Bar> {
+    let scale = bar.price_scale();
+    let price = |p: Price| -> Result<Price> {
+        let raw = multiplier
+            .apply(p.raw(), scale, scale)
+            .map_err(|error| contract(format!("carrying a bar forward: {error}")))?;
+        Price::new(raw, scale).map_err(|error| contract(format!("carrying a bar forward: {error}")))
+    };
+    let volume = multiplier
+        .recip()
+        .apply(bar.volume(), 0, 0)
+        .map_err(|error| contract(format!("carrying a bar forward: {error}")))?;
+    Bar::with_turnover(
+        bar.ts_ns(),
+        price(bar.open())?,
+        price(bar.high())?,
+        price(bar.low())?,
+        price(bar.close())?,
+        volume,
+        bar.turnover(),
+    )
+    .map_err(|error| contract(format!("carrying a bar forward: {error}")))
+}
+
+/// A daily key's part for a forward factor (LIVE-12 4/4): never 0.
+fn forward_key(multiplier: Ratio) -> u64 {
+    let mixed = (multiplier.num() as u128)
+        .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        .wrapping_add(multiplier.den() as u128);
+    (mixed as u64) | 1
+}
+
 /// Every completed bar the store holds on `timeframe` for `instrument`,
 /// oldest first; empty when it holds none.
 pub(crate) fn held_bars<'s>(
@@ -1779,6 +1843,31 @@ impl<'s> DailyLane<'s> {
             basis: Some((series.factor_revision, series.factors_known_at)),
             next_rebase,
         }
+    }
+
+    /// Carries every bar onto the basis of the session `today` by `multiplier`
+    /// (LIVE-12 4/4, module doc "The ex session"): prices × it, volume ÷ it, the
+    /// factor named in the basis revision; the session's hours are on these bars'
+    /// basis, so only a later session's are cut.
+    fn carry_forward(&mut self, multiplier: Ratio, today: chrono::NaiveDate) -> Result<()> {
+        let carried = self
+            .bars
+            .iter()
+            .map(|bar| forward_bar(bar, multiplier))
+            .collect::<Result<Vec<Bar>>>()?;
+        self.bars = Cow::Owned(carried);
+        let (revision, known_at) = self.basis.take().unwrap_or_default();
+        let named = format!("FORWARD {}/{}", multiplier.num(), multiplier.den());
+        self.basis = Some((
+            if revision.is_empty() {
+                named
+            } else {
+                format!("{revision} {named}")
+            },
+            known_at,
+        ));
+        self.next_rebase = today.succ_opt();
+        Ok(())
     }
 
     /// Whether the view moved a bar of the stored lane from `start` on.

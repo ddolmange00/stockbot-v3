@@ -758,14 +758,19 @@ fn analysis_lake(m: Mkt, dir: &Path) -> PathBuf {
 /// The KR `acc_inputs.v1` snapshot of the breakout day: the DART list (the
 /// A11 gate's input) of every instrument, complete and empty.
 fn acc_inputs(m: Mkt, dir: &Path) -> Option<PathBuf> {
+    acc_inputs_through(m, dir, BREAKOUT_DAY)
+}
+
+/// [`acc_inputs`] of the session `day`: the list complete through it.
+fn acc_inputs_through(m: Mkt, dir: &Path, day: &str) -> Option<PathBuf> {
     if m.market != MarketId::Kr {
         return None;
     }
-    let (_, end) = session(m, date(BREAKOUT_DAY));
+    let (_, end) = session(m, date(day));
     let produced = end + 4 * HOUR;
     let feed = json!({
         "status": "PRESENT", "quality": "HEALTHY",
-        "complete_from": "2026-06-01", "complete_through": BREAKOUT_DAY,
+        "complete_from": "2026-06-01", "complete_through": day,
         "records": [],
     });
     let mut instruments = serde_json::Map::new();
@@ -773,7 +778,7 @@ fn acc_inputs(m: Mkt, dir: &Path) -> Option<PathBuf> {
         instruments.insert(m.instrument(index), json!({ "disclosures": feed.clone() }));
     }
     let snapshot = json!({
-        "schema": "acc_inputs.v1", "market": "KR", "as_of_date": BREAKOUT_DAY,
+        "schema": "acc_inputs.v1", "market": "KR", "as_of_date": day,
         "as_of_ns": end, "produced_at_ns": produced,
         "producer": {"job": "grade-starter", "version": "1"}, "sources": [],
         "instruments": instruments,
@@ -781,7 +786,7 @@ fn acc_inputs(m: Mkt, dir: &Path) -> Option<PathBuf> {
     let folder = dir.join("KR");
     std::fs::create_dir_all(&folder).expect("acc_inputs folder");
     std::fs::write(
-        folder.join(format!("{BREAKOUT_DAY}.{produced}.acc_inputs.v1.json")),
+        folder.join(format!("{day}.{produced}.acc_inputs.v1.json")),
         serde_json::to_vec(&snapshot).expect("snapshot bytes"),
     )
     .expect("the snapshot is written");
@@ -794,6 +799,9 @@ fn acc_inputs(m: Mkt, dir: &Path) -> Option<PathBuf> {
 struct Variant {
     lake: Option<PathBuf>,
     member: MemberHistory,
+    /// Facts the tape carries after the next morning's (LIVE-12: the ex session's
+    /// prints a restarted runner reads).
+    extra_tape: Vec<NormalizedFact>,
 }
 
 fn config(m: Mkt, dir: &Path, variant: &Variant) -> RunnerConfig {
@@ -841,7 +849,7 @@ fn config(m: Mkt, dir: &Path, variant: &Variant) -> RunnerConfig {
         tails: Vec::new(),
         daily_feeds: Vec::new(),
         history: Vec::new(),
-        sources: vec![
+        sources: [
             NamedSource {
                 name: "daily".into(),
                 source: Box::new(Facts::new(evening, m.route("d1"), "LAKE_D1")),
@@ -850,7 +858,19 @@ fn config(m: Mkt, dir: &Path, variant: &Variant) -> RunnerConfig {
                 name: "tape".into(),
                 source: Box::new(Facts::new(morning(m), m.route("s1"), "KIS_WS")),
             },
-        ],
+        ]
+        .into_iter()
+        // The ex session's prints (LIVE-12): a source of their own, so a restarted
+        // runner's tape is the bytes its journal counted.
+        .chain((!variant.extra_tape.is_empty()).then(|| NamedSource {
+            name: "ex-tape".into(),
+            source: Box::new(Facts::new(
+                variant.extra_tape.clone(),
+                m.route("s1"),
+                "KIS_WS",
+            )),
+        }))
+        .collect(),
         bar_lanes: None,
         derivations: Derivations {
             weekly_from_daily: true,
@@ -1029,6 +1049,101 @@ impl Rig {
             valid_until_ns: at + 10 * MINUTE,
             position_qty: Some(Qty::new(0, 0).expect("qty")),
             orders: Vec::new(),
+            scope: ObservationScope::AllOrders,
+        };
+        self.execd
+            .as_mut()
+            .expect("execd")
+            .reconcile_execution(observation, time(at))
+            .expect("reconciled");
+        self.pump(at);
+    }
+
+    /// Drives `intent` at the venue `adapter` scripts, then moves the frames.
+    fn drive(&mut self, intent: &str, adapter: &mut world::ScriptAdapter, at: i64) {
+        self.execd
+            .as_mut()
+            .expect("execd")
+            .drive_execution(
+                intent,
+                adapter,
+                time(at),
+                stock_host::execution::CrashPoint::None,
+            )
+            .expect("driven");
+        self.pump(at);
+    }
+
+    /// The broker agreeing with execd's own record, order for order and fill for fill.
+    fn mirror(&self) -> Vec<stock_host::execution::ObservedOrder> {
+        let db = rusqlite::Connection::open(self.dir.0.join("execution.sqlite")).expect("db");
+        let mut stmt = db
+            .prepare("SELECT intent_id,record_json FROM execution_intents ORDER BY intent_id")
+            .expect("prepared");
+        let records: Vec<(String, stock_execution::OrderRecord)> = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    serde_json::from_str(&r.get::<_, String>(1)?).expect("record"),
+                ))
+            })
+            .expect("query")
+            .collect::<Result<_, _>>()
+            .expect("rows");
+        records
+            .into_iter()
+            .filter(|(_, record)| {
+                !matches!(
+                    record.state(),
+                    stock_domain::execution::OrderState::Intent
+                        | stock_domain::execution::OrderState::Preflight
+                ) && record.order_id().is_some()
+            })
+            .map(|(intent, record)| {
+                let mut fills = db
+                    .prepare(
+                        "SELECT broker_fill_id,qty_raw,price_raw,fee_raw FROM fills \
+                         WHERE order_id=?1 ORDER BY broker_fill_id",
+                    )
+                    .expect("prepared");
+                let scale = self.m.scale;
+                let fills = fills
+                    .query_map([&intent], |r| {
+                        Ok(stock_host::execution::ObservedFill {
+                            fill_id: stock_position::FillId::new(r.get::<_, String>(0)?)
+                                .expect("fill id"),
+                            qty: Qty::new(r.get(1)?, 0).expect("qty"),
+                            price: Price::new(r.get(2)?, scale).expect("price"),
+                            fee: Money::new(r.get(3)?, scale).expect("fee"),
+                        })
+                    })
+                    .expect("query")
+                    .collect::<Result<_, _>>()
+                    .expect("fills");
+                stock_host::execution::ObservedOrder {
+                    intent_id: intent.clone(),
+                    broker_order_id: record.order_id().cloned().expect("order id"),
+                    state: record.state(),
+                    cumulative_filled: record.cumulative_filled(),
+                    cancelled: record.cancelled(),
+                    avg_fill_price: record.avg_fill_price(),
+                    fills,
+                }
+            })
+            .collect()
+    }
+
+    /// The broker's answer for the leader at `at`, valid until `until`: `held` shares
+    /// and the orders execd records.
+    fn reconcile_held(&mut self, held: i64, at: i64, until: i64) {
+        let observation = ReconcileObservation {
+            observation_id: format!("obs-held-{at}"),
+            account_id: self.m.account.to_string(),
+            instrument_id: InstrumentId::new(self.m.leader()).expect("instrument"),
+            observed_at_ns: at,
+            valid_until_ns: until,
+            position_qty: Some(Qty::new(held, 0).expect("qty")),
+            orders: self.mirror(),
             scope: ObservationScope::AllOrders,
         };
         self.execd
@@ -1559,6 +1674,7 @@ fn an_empty_ledger_grades_the_day_bit_for_bit() {
     let (_, with, admitted_with, rig) = the_day(Variant {
         lake: Some(canonical_lake(KR, &lake.0, false)),
         member: MemberHistory::Plain,
+        ..Variant::default()
     });
     assert_eq!(rig.runner().price_basis().rows(MarketId::Kr), 0);
     assert!(
@@ -1590,15 +1706,18 @@ fn a_split_member_with_its_factor_in_the_lake_reads_as_one_series() {
     let (_, unsplit, _, _) = the_day(Variant {
         lake: None,
         member: MemberHistory::Doubled,
+        ..Variant::default()
     });
     let (_, cut, _, _) = the_day(Variant {
         lake: None,
         member: MemberHistory::Split,
+        ..Variant::default()
     });
     let root = canonical_lake(KR, &lake.0, true);
     let (_, joined, _, mut rig) = the_day(Variant {
         lake: Some(root.clone()),
         member: MemberHistory::Split,
+        ..Variant::default()
     });
 
     let grade = |doc: &Value| doc["candidate_grade"].clone();
@@ -1670,11 +1789,13 @@ fn an_imported_history_fetched_on_the_ex_day_is_on_the_new_basis() {
     let (_, unsplit, _, _) = the_day(Variant {
         lake: None,
         member: MemberHistory::Doubled,
+        ..Variant::default()
     });
     let daily = Temp::new();
     let (_, as_of_each_day, _, _) = the_day(Variant {
         lake: Some(imported_lake(KR, &daily.0, false)),
         member: MemberHistory::Imported,
+        ..Variant::default()
     });
     assert_eq!(
         grade(&as_of_each_day)["screen"]["sector"]["members"],
@@ -1685,6 +1806,7 @@ fn an_imported_history_fetched_on_the_ex_day_is_on_the_new_basis() {
     let (_, joined, _, mut rig) = the_day(Variant {
         lake: Some(root.clone()),
         member: MemberHistory::Imported,
+        ..Variant::default()
     });
     assert_eq!(
         grade(&joined),
@@ -1747,4 +1869,189 @@ fn an_imported_history_fetched_on_the_ex_day_is_on_the_new_basis() {
     let after = series(&rig, open + HOUR + 6 * MINUTE);
     assert_eq!(after.segments.len(), 1, "{:?}", after.segments);
     assert_eq!(after.bars, before.bars);
+}
+
+// ── capital actions on the starter lot (LIVE-12) ────────────────────────────
+
+/// The day after the breakout's next day: the ex session of the fixture's split.
+fn ex_day() -> NaiveDate {
+    let next = date(NEXT_DAY);
+    let mut day = next.succ_opt().expect("a day");
+    while !kr_open_days().contains(&day) {
+        day = day.succ_opt().expect("a day");
+    }
+    day
+}
+
+/// One tick's add blocks: account -> instrument -> why (`TickReport::add_blocks`).
+type AddBlocks = BTreeMap<String, BTreeMap<String, String>>;
+
+/// The starter taken and filled on the next day, then the runner restarted the
+/// evening after with the ex session's prints: a pullback that comes within the
+/// arming band of the first planned leg — on the new basis when `split` (a 2:1 split
+/// of the leader ex the following session, public that evening). Returns what the
+/// ex session's ticks admitted and the gates' add blocks they reported.
+fn ladder_ex_session(split: bool) -> (Vec<String>, Vec<AddBlocks>) {
+    let m = KR;
+    let (_, _, admitted, mut rig) = the_day(Variant::default());
+    let starter = admitted
+        .iter()
+        .find(|intent| intent.starts_with("starter:"))
+        .cloned()
+        .expect("the starter is admitted");
+    let (open, close) = session(m, date(NEXT_DAY));
+    rig.pump(open + HOUR + 33 * NS);
+    rig.drive(
+        &starter,
+        &mut world::ScriptAdapter::filling_at("F-STARTER", 9_960, 10),
+        open + HOUR + 34 * NS,
+    );
+    rig.tick(open + HOUR + 35 * NS);
+    let lot = rig
+        .runner()
+        .manage()
+        .lots()
+        .find(|lot| lot.state().instrument_id().as_str() == m.leader())
+        .expect("the starter lot");
+    let held = lot.state().qty().raw();
+    let leg = lot
+        .state()
+        .ladder()
+        .rungs()
+        .iter()
+        .find(|rung| {
+            rung.kind() == stock_position::RungKind::Ladder
+                && rung.status() == stock_position::RungStatus::Planned
+        })
+        .map(|rung| rung.trigger_price().raw())
+        .expect("a planned leg");
+    let factor = if split { 2 } else { 1 };
+    let level = leg / factor;
+    // Inside the band above the leg (100 bp), never through it.
+    let arm = level + (level / 200).max(1);
+    let ex = ex_day();
+    let (ex_open, _) = session(m, ex);
+    let mut prints = Vec::new();
+    for (offset, price) in [(5 * MINUTE, arm + (level / 50).max(2)), (6 * MINUTE, arm)] {
+        let at = ex_open + offset;
+        let mut print = intraday(m, "s1", at, [price, price, price, price, 1_000]);
+        print.occurred_at_ns = at;
+        print.available_at_ns = at;
+        print.ingested_at_ns = at + NS / 2;
+        prints.push(print);
+    }
+    rig.variant.extra_tape = prints;
+    // The DART list complete through the next day: the A11 gate's input for the ex
+    // session's adds (the breakout day's covers only the next morning).
+    acc_inputs_through(m, &rig.dir.0.join("acc_inputs"), NEXT_DAY);
+    // A clear designation observed the ex session's morning: the A16 gate's input.
+    let canonical = rig.dir.0.join("canonical-inputs");
+    let ids = kr_status::list_tickers(&canonical, &[m.leader().as_str()], close);
+    kr_status::observe(
+        &canonical.join("features"),
+        &[(ids[&m.leader()].as_str(), kr_status::CLEAR.map(Some))],
+        local(m, ex, 7, 40),
+    );
+    if split {
+        commit_leader_split(&canonical, &ids[&m.leader()], ex, close + HOUR);
+    }
+    rig.runner = None;
+    // The broker's matched answer of the evening before, valid through the ex
+    // session's first hour: the instrument's truth is fresh for an add, and — observed
+    // before the ex-date — it confirms no capital action.
+    rig.reconcile_held(held, close + 4 * HOUR, ex_open + HOUR);
+    // After the snapshot's production (its session's close + 4 h): found, admissible.
+    rig.boot(close + 5 * HOUR);
+    rig.tick(close + 5 * HOUR + NS);
+    let mut admitted = Vec::new();
+    let mut blocks = Vec::new();
+    let before_open = local(m, ex, 8, 0);
+    let report = rig.tick(before_open);
+    blocks.push(report.add_blocks.clone());
+    for at in [ex_open + 5 * MINUTE + NS, ex_open + 6 * MINUTE + NS] {
+        let report = rig.tick(at);
+        if let Some(receipt) = &report.receipt {
+            admitted.extend(receipt.admitted.iter().cloned());
+        }
+        blocks.push(report.add_blocks.clone());
+    }
+    (admitted, blocks)
+}
+
+/// Commits a `kis_ksd` 2:1 split row of the master id `id` ex `ex`, public and
+/// received at `known_ns`, into the canonical lake at `root`.
+fn commit_leader_split(root: &Path, id: &str, ex: NaiveDate, known_ns: i64) {
+    use stock_domain::canonical::{CorporateActionRow, corporate_actions_batch};
+    use stock_lake::commit::{CommitRequest, commit_partition};
+    let ex_days = i32::try_from((ex - date("1970-01-01")).num_days()).expect("date");
+    let row = CorporateActionRow {
+        action_row_id: "kis_ksd:grade-starter:split:r0",
+        action_id: "kis_ksd:grade-starter:split",
+        record_kind: "RAW_EVENT",
+        instrument_id: id,
+        action_kind: "SPLIT",
+        ex_date: Some(ex_days),
+        record_date: None,
+        pay_date: None,
+        ratio_num: Some(2),
+        ratio_den: Some(1),
+        cash_amount_raw: None,
+        cash_amount_scale: None,
+        currency: None,
+        announced_at_ns: None,
+        effective_at_ns: None,
+        available_at_ns: Some(known_ns),
+        available_date: None,
+        availability_policy: "EXACT",
+        ingested_at_ns: known_ns,
+        factor_price_num: None,
+        factor_price_den: None,
+        factor_qty_num: None,
+        factor_qty_den: None,
+        factor_policy_version: None,
+        derived_from_action_id: None,
+        source_id: "kis_ksd",
+        source_revision: "kis_ksd:grade-starter:0",
+        revision: 0,
+        supersedes: None,
+        quality: "HEALTHY",
+    };
+    use chrono::Datelike;
+    commit_partition(&CommitRequest {
+        root,
+        dataset: "corporate_actions",
+        partition: &format!("market=KR/period={}", ex.year()),
+        batches: &[corporate_actions_batch(&[row]).expect("batch")],
+        schema_version: stock_lake::schema::CORPORATE_ACTIONS_V1,
+        key_columns: &["action_row_id"],
+        expected_prev: 0,
+        writer_id: "grade-starter",
+        source_revisions: &["fixture".to_string()],
+        heartbeat_rows: None,
+    })
+    .expect("corporate actions committed");
+}
+
+/// LIVE-12 on the runner (lead 2026-10-11): a pullback into the first leg's arming
+/// band sends the ladder add on a lot no capital action reached; the same pullback
+/// on the new basis, while a split of the lot is provisional, sends none — the
+/// runner's gates hold the leader's adds (`CORPORATE_ACTION_UNRESOLVED`).
+#[test]
+fn a_provisional_split_holds_the_starters_ladder_add_on_the_runner() {
+    let (control, _) = ladder_ex_session(false);
+    assert!(
+        control.iter().any(|intent| !intent.starts_with("starter:")),
+        "the control sends the leg: {control:?}"
+    );
+    let (split, blocks) = ladder_ex_session(true);
+    assert!(split.is_empty(), "no add goes out: {split:?}");
+    let leader = KR.leader();
+    for tick in &blocks {
+        assert!(
+            tick.values().any(|blocks| blocks
+                .get(&leader)
+                .is_some_and(|why| why.contains("CORPORATE_ACTION_UNRESOLVED"))),
+            "{tick:?}"
+        );
+    }
 }
