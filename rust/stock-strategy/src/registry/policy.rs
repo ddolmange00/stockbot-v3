@@ -23,9 +23,11 @@
 //!   but a discovery rule: the canon has no policy-to-capability table, so any
 //!   other binding written here would be unverified. A discovery rule is the
 //!   one exception because its producer fixes the binding — its detectors read
-//!   the completed bars of one timeframe ([`DiscoveryRule::detection_tf`]) — so
-//!   it requires `OHLCV.<that timeframe>` and `CAPABILITY_CHECK` refuses a
-//!   package that does not declare those bars in `data_contract.required[]`.
+//!   the completed bars of one timeframe ([`DiscoveryRule::detection_tf`]), and
+//!   a setup rule reads the published setup facts ([`SETUPS_CAPABILITY`]) — so
+//!   it requires `OHLCV.<that timeframe>` (and `STRUCTURE.SETUPS`), and
+//!   `CAPABILITY_CHECK` refuses a package that does not declare them in
+//!   `data_contract.required[]` ([`DiscoveryRule::required_capabilities`]).
 //!
 //! Reference grammar (compiler convention, not a schema change): a
 //! `policy_ref` is `ID` or `ID@VERSION`.
@@ -57,11 +59,46 @@
 //! hash (its `policy:<id>` dependency) and the body digest (`ir_hash`) but not
 //! the decision fingerprint — as an exit policy version does
 //! ([`crate::fingerprint`]).
+//!
+//! # Setup rules (`plan/impl/STR-31-setups.md` §2, §2-1)
+//!
+//! Two kinds of rule exist ([`DiscoveryKind`]). The breakout rule
+//! ([`DiscoveryRule::D1BreakoutDetectorsV1`]) creates one candidate per
+//! instrument from the `STRUCTURE.BREAKOUT` detectors under the constant scope
+//! [`D1_BREAKOUT_SCOPE`]. A setup rule creates one candidate per instrument and
+//! **pair** from the published `STRUCTURE.SETUPS` facts ([`SETUPS_CAPABILITY`]):
+//! a pair is a `stock_data::screen::setups::SETUP_TIMINGS` element
+//! `(setup code, Timing)`, and its scope is `D1_SETUP_<SETUP>_<Tn>`
+//! ([`DiscoveryRule::scope_of`]), so two pairs of one instrument are two
+//! identities. The eight setup rules partition the 33 runner pairs — the 32
+//! `SETUP_TIMINGS` pairs and `D3_DOWNTREND_SUPPORT_LADDER` on T4, which
+//! `stock-data` lists from rule `scan-setups.2026-10-11.3` on — one package
+//! each:
+//!
+//! | rule | pairs | entry archetype |
+//! |---|---|---|
+//! | `D1_SETUPS_BREAKOUT_V1` | A1, A2, A3 ×4, A4, A5, A6, A7, A9 on T2; A5, A8 on T3 | breakout |
+//! | `D1_SETUPS_RETEST_V1` | B1, B2 on T4 | pullback (every pair is T4, whose order never chases) |
+//! | `D1_SETUPS_PULLBACK_V1` | C2 ×2, C3, C4, D1, D2 on T4; C5 on T5 | pullback |
+//! | `D1_SETUPS_TREND_V1` | C6 on T4; C1 on T5 | pullback |
+//! | `D1_SETUPS_VALUE_V1` | E3 on T3 and T6; E4 on T6; D3 on T4 | pullback |
+//! | `D1_SETUPS_SPRING_V1` | E1, E2 on T3 | recovery |
+//! | `D1_SETUPS_GAP_FILL_V1` | F3 on T6 | recovery |
+//! | `D1_SETUPS_EVENT_V1` | F1 on T1; F2 on T4 | breakout |
+//!
+//! Every setup rule reads D1 (horizon `DAYS`, axis `STRUCTURAL`), requires
+//! `OHLCV.D1` and [`SETUPS_CAPABILITY`], has no `breakout_detector` codes and
+//! no constant scope ([`DiscoveryRule::structural_scope`] is `None`), and its
+//! candidates' scenario is made by [`SETUP_SCENARIO_FACTORY`]
+//! (`lifecycle::factory`, `setup_scenario`). The entry archetype
+//! ([`EntryArchetype`]) replaces the Family's chase cap for these packages:
+//! Family v0 classifies only the breakout rule's detections.
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use stock_data::feature_registry::SemVer;
+use stock_data::screen::setups::Timing;
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::discovery::DiscoveryAxis;
 use stock_domain::scenario::Horizon;
@@ -344,9 +381,147 @@ impl PolicyRegistry {
 /// holds neither `:` nor `@`.
 pub const D1_BREAKOUT_SCOPE: &str = "D1_BREAKOUT";
 
+/// The prefix of a setup candidate's structural scope `D1_SETUP_<SETUP>_<Tn>`
+/// (`plan/impl/STR-31-setups.md` §2; [`DiscoveryRule::scope_of`]). Neither `:`
+/// nor `@` appears in a setup code, so the scope is a
+/// [`stock_domain::candidate::CandidateId`] part.
+pub const SETUP_SCOPE_PREFIX: &str = "D1_SETUP_";
+
+/// The capability every setup rule reads (`plan/impl/STR-31-setups.md` §1): the
+/// instrument's candidate-shaped setup pairs, published per completed D1 bar
+/// (registered in [`crate::registry::capability`]).
+pub const SETUPS_CAPABILITY: &str = "STRUCTURE.SETUPS";
+
+/// The setup scenario factory (`plan/impl/STR-31-setups.md` §3): `E` and `X`
+/// are the candidate's own pair, rounded onto the tick grid by its timing, and
+/// `H = X − cushion` as in [`X_MODEL_SCENARIO_FACTORY`]
+/// (`stock_strategy::lifecycle::setup_scenario`). A §4-1 invalidation-model
+/// factory: pinned only beside `SWING_PM_V3`/`SWING_PM_V4`
+/// ([`X_MODEL_SCENARIO_FACTORIES`]), and by every setup rule's package
+/// ([`check_discovery_fit`]).
+pub const SETUP_SCENARIO_FACTORY: &str = "SETUP_SCENARIO_FACTORY_V1";
+
+/// What a discovery rule creates its candidates from (module doc, "Setup
+/// rules"; `plan/impl/STR-31-setups.md` §2-1). The host branches on this, never
+/// on an empty [`DiscoveryRule::detectors`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DiscoveryKind {
+    /// The live `STRUCTURE.BREAKOUT` detection: one candidate per instrument,
+    /// scope [`D1_BREAKOUT_SCOPE`].
+    Breakout,
+    /// The `STRUCTURE.SETUPS` pairs: one candidate per instrument and pair,
+    /// scope `D1_SETUP_<SETUP>_<Tn>`.
+    Setups,
+}
+
+impl DiscoveryKind {
+    /// Stable spelling.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Breakout => "BREAKOUT",
+            Self::Setups => "SETUPS",
+        }
+    }
+}
+
+/// How far above its entry a setup package's order may chase
+/// (`plan/impl/STR-31-setups.md` §2 "Chase (not T4)"; `STRATEGY.md` §4 추격
+/// 금지 "BREAKOUT 3.0%·RECLAIM 1.5%·PULLBACK 1.0%"). It takes the place of the
+/// Family's chase archetype (`stock-host` `plan.rs` `chase_archetype`) for the
+/// setup rules, whose candidates Family v0 does not classify; the three caps
+/// are the host's `ChaseArchetype` caps. A T4 order rests at `E` and never
+/// chases, whatever the archetype.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EntryArchetype {
+    /// A new boundary taken: 300 bp.
+    Breakout,
+    /// Lost territory recovered: 150 bp.
+    Recovery,
+    /// A pull back to a line: 100 bp.
+    Pullback,
+}
+
+impl EntryArchetype {
+    /// The chase cap in basis points of the entry.
+    pub const fn cap_bp(self) -> u32 {
+        match self {
+            Self::Breakout => 300,
+            Self::Recovery => 150,
+            Self::Pullback => 100,
+        }
+    }
+
+    /// Stable spelling (the host's `ChaseArchetype::code`).
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Breakout => "BREAKOUT",
+            Self::Recovery => "RECOVERY",
+            Self::Pullback => "PULLBACK",
+        }
+    }
+}
+
+/// `D1_SETUPS_BREAKOUT_V1` (`S04_SWING_BREAKOUT@1.5.0`).
+const BREAKOUT_PAIRS: [(&str, Timing); 13] = [
+    ("A1_52W_HIGH", Timing::LineCross),
+    ("A2_BOX_BREAKOUT", Timing::LineCross),
+    ("A3_CUP_HANDLE", Timing::LineCross),
+    ("A3_VCP", Timing::LineCross),
+    ("A3_DOUBLE_BOTTOM", Timing::LineCross),
+    ("A3_FLAT_BASE", Timing::LineCross),
+    ("A4_TIGHT_AFTER_MOVE", Timing::LineCross),
+    ("A5_HIGH_TIGHT_FLAG", Timing::LineCross),
+    ("A6_DONCHIAN_20", Timing::LineCross),
+    ("A7_DONCHIAN_55", Timing::LineCross),
+    ("A9_CONVERGING_LINES", Timing::LineCross),
+    ("A5_HIGH_TIGHT_FLAG", Timing::CloseConfirm),
+    ("A8_STAGE2_WEEKLY", Timing::CloseConfirm),
+];
+/// `D1_SETUPS_RETEST_V1` (`S04_SWING_RETEST@1.0.0`).
+const RETEST_PAIRS: [(&str, Timing); 2] = [
+    ("B1_PIVOT_RETEST", Timing::LimitAtLine),
+    ("B2_FLIP_RETEST", Timing::LimitAtLine),
+];
+/// `D1_SETUPS_PULLBACK_V1` (`S03S_SWING_PULLBACK_BUY@1.0.0`).
+const PULLBACK_PAIRS: [(&str, Timing); 7] = [
+    ("C2_EMA10_PULLBACK", Timing::LimitAtLine),
+    ("C2_EMA21_PULLBACK", Timing::LimitAtLine),
+    ("C3_SMA50_FIRST_TOUCH", Timing::LimitAtLine),
+    ("C4_SUPPORT_ZONE", Timing::LimitAtLine),
+    ("D1_BOX_BOTTOM", Timing::LimitAtLine),
+    ("D2_CONFLUENCE_ZONE", Timing::LimitAtLine),
+    ("C5_H2_PULLBACK", Timing::SignalBar),
+];
+/// `D1_SETUPS_TREND_V1` (`S06_SWING_TREND_FOLLOW@1.0.0`).
+const TREND_PAIRS: [(&str, Timing); 2] = [
+    ("C6_SURGE_PULLBACK", Timing::LimitAtLine),
+    ("C1_HOLY_GRAIL", Timing::SignalBar),
+];
+/// `D1_SETUPS_VALUE_V1` (`S09_VALUE_PULLBACK_BUY@1.0.0`). The D3 pair is the
+/// one `stock-data` adds with rule `scan-setups.2026-10-11.3`
+/// (`plan/impl/STR-31-setups.md` §0).
+const VALUE_PAIRS: [(&str, Timing); 4] = [
+    ("E3_CRR_RECLAIM", Timing::CloseConfirm),
+    ("E3_CRR_RECLAIM", Timing::AtClose),
+    ("E4_RSI2_OVERSOLD", Timing::AtClose),
+    ("D3_DOWNTREND_SUPPORT_LADDER", Timing::LimitAtLine),
+];
+/// `D1_SETUPS_SPRING_V1` (`S10_WYCKOFF_SPRING@1.0.0`).
+const SPRING_PAIRS: [(&str, Timing); 2] = [
+    ("E1_SPRING", Timing::CloseConfirm),
+    ("E2_FAILED_BREAKDOWN", Timing::CloseConfirm),
+];
+/// `D1_SETUPS_GAP_FILL_V1` (`S07_EVENT_GAP_FILL@1.0.0`).
+const GAP_FILL_PAIRS: [(&str, Timing); 1] = [("F3_GAPDOWN_RECLAIM", Timing::AtClose)];
+/// `D1_SETUPS_EVENT_V1` (`S08_EVENT_CONTINUATION@1.0.0`).
+const EVENT_PAIRS: [(&str, Timing); 2] = [
+    ("F1_EPISODIC_PIVOT", Timing::OpenRange),
+    ("F2_POST_GAP_PULLBACK", Timing::LimitAtLine),
+];
+
 /// The discovery rules this build implements, one per registered
 /// `(id, version)` of kind [`PolicyKind::Discovery`] (module doc, "Discovery
-/// rules").
+/// rules", "Setup rules").
 ///
 /// A rule's facts are constants of its pinned version: a rule that detects
 /// differently is a new version, and a package frozen against the old one keeps
@@ -358,24 +533,60 @@ pub enum DiscoveryRule {
     /// breakout or the rectangle breakout (`rust/stock-data/src/structure/breakout.rs`
     /// `momentum_52w`, `rectangle`; legacy `stockbot/strategies/engine_registry.py:150,205`).
     D1BreakoutDetectorsV1,
+    /// `D1_SETUPS_BREAKOUT_V1@1.0.0`: the base breakouts (module doc table).
+    D1SetupsBreakoutV1,
+    /// `D1_SETUPS_RETEST_V1@1.0.0`: the pivot and flip retests.
+    D1SetupsRetestV1,
+    /// `D1_SETUPS_PULLBACK_V1@1.0.0`: pullbacks to a moving line or a support
+    /// zone, and the H2 pullback.
+    D1SetupsPullbackV1,
+    /// `D1_SETUPS_TREND_V1@1.0.0`: the surge pullback and the Holy Grail.
+    D1SetupsTrendV1,
+    /// `D1_SETUPS_VALUE_V1@1.0.0`: the reclaims, the RSI(2) oversold and the
+    /// downtrend support ladder.
+    D1SetupsValueV1,
+    /// `D1_SETUPS_SPRING_V1@1.0.0`: the spring and the failed breakdown.
+    D1SetupsSpringV1,
+    /// `D1_SETUPS_GAP_FILL_V1@1.0.0`: the gap-down reclaim.
+    D1SetupsGapFillV1,
+    /// `D1_SETUPS_EVENT_V1@1.0.0`: the episodic pivot and the post-gap
+    /// pullback.
+    D1SetupsEventV1,
 }
 
 impl DiscoveryRule {
-    /// Every rule this build implements.
-    pub const ALL: [DiscoveryRule; 1] = [DiscoveryRule::D1BreakoutDetectorsV1];
+    /// Every rule this build implements: the breakout rule, then the eight
+    /// setup rules in `plan/impl/STR-31-setups.md` §2 order.
+    pub const ALL: [DiscoveryRule; 9] = [
+        DiscoveryRule::D1BreakoutDetectorsV1,
+        DiscoveryRule::D1SetupsBreakoutV1,
+        DiscoveryRule::D1SetupsRetestV1,
+        DiscoveryRule::D1SetupsPullbackV1,
+        DiscoveryRule::D1SetupsTrendV1,
+        DiscoveryRule::D1SetupsValueV1,
+        DiscoveryRule::D1SetupsSpringV1,
+        DiscoveryRule::D1SetupsGapFillV1,
+        DiscoveryRule::D1SetupsEventV1,
+    ];
 
     /// The policy id a package pins in `discovery.policy_ref`.
     pub const fn id(self) -> &'static str {
         match self {
             Self::D1BreakoutDetectorsV1 => "D1_BREAKOUT_DETECTORS_V1",
+            Self::D1SetupsBreakoutV1 => "D1_SETUPS_BREAKOUT_V1",
+            Self::D1SetupsRetestV1 => "D1_SETUPS_RETEST_V1",
+            Self::D1SetupsPullbackV1 => "D1_SETUPS_PULLBACK_V1",
+            Self::D1SetupsTrendV1 => "D1_SETUPS_TREND_V1",
+            Self::D1SetupsValueV1 => "D1_SETUPS_VALUE_V1",
+            Self::D1SetupsSpringV1 => "D1_SETUPS_SPRING_V1",
+            Self::D1SetupsGapFillV1 => "D1_SETUPS_GAP_FILL_V1",
+            Self::D1SetupsEventV1 => "D1_SETUPS_EVENT_V1",
         }
     }
 
-    /// The one version the rule implements.
+    /// The one version the rule implements (every rule is `1.0.0`).
     pub const fn version(self) -> &'static str {
-        match self {
-            Self::D1BreakoutDetectorsV1 => BUILTIN_VERSION,
-        }
+        BUILTIN_VERSION
     }
 
     /// `ID@VERSION`, the spelling of [`PolicyRef::pin`].
@@ -394,10 +605,78 @@ impl DiscoveryRule {
         })
     }
 
-    /// The structural scope every candidate of the rule is identified by.
-    pub const fn structural_scope(self) -> &'static str {
+    /// What the rule creates its candidates from.
+    pub const fn kind(self) -> DiscoveryKind {
         match self {
-            Self::D1BreakoutDetectorsV1 => D1_BREAKOUT_SCOPE,
+            Self::D1BreakoutDetectorsV1 => DiscoveryKind::Breakout,
+            Self::D1SetupsBreakoutV1
+            | Self::D1SetupsRetestV1
+            | Self::D1SetupsPullbackV1
+            | Self::D1SetupsTrendV1
+            | Self::D1SetupsValueV1
+            | Self::D1SetupsSpringV1
+            | Self::D1SetupsGapFillV1
+            | Self::D1SetupsEventV1 => DiscoveryKind::Setups,
+        }
+    }
+
+    /// The `(setup code, timing)` pairs whose `STRUCTURE.SETUPS` facts create
+    /// the rule's candidates, in `plan/impl/STR-31-setups.md` §2 order — each a
+    /// `stock_data::screen::setups::SETUP_TIMINGS` element. Empty for the
+    /// breakout rule.
+    pub const fn pairs(self) -> &'static [(&'static str, Timing)] {
+        match self {
+            Self::D1BreakoutDetectorsV1 => &[],
+            Self::D1SetupsBreakoutV1 => &BREAKOUT_PAIRS,
+            Self::D1SetupsRetestV1 => &RETEST_PAIRS,
+            Self::D1SetupsPullbackV1 => &PULLBACK_PAIRS,
+            Self::D1SetupsTrendV1 => &TREND_PAIRS,
+            Self::D1SetupsValueV1 => &VALUE_PAIRS,
+            Self::D1SetupsSpringV1 => &SPRING_PAIRS,
+            Self::D1SetupsGapFillV1 => &GAP_FILL_PAIRS,
+            Self::D1SetupsEventV1 => &EVENT_PAIRS,
+        }
+    }
+
+    /// The structural scope of `pair`'s candidates, `D1_SETUP_<SETUP>_<Tn>`
+    /// (`D1_SETUP_A5_HIGH_TIGHT_FLAG_T3`), when `pair` is one of
+    /// [`Self::pairs`]; `None` for any other pair and for the breakout rule.
+    pub fn scope_of(self, pair: (&str, Timing)) -> Option<String> {
+        let (setup, timing) = pair;
+        self.pairs()
+            .iter()
+            .any(|&(own, own_timing)| own == setup && own_timing == timing)
+            .then(|| format!("{SETUP_SCOPE_PREFIX}{setup}_{}", timing.short()))
+    }
+
+    /// The pair whose scope `scope` is, among [`Self::pairs`] only. Matched
+    /// against each pair's whole scope, never by splitting the text: a setup
+    /// code may itself hold `_T` (`A4_TIGHT_AFTER_MOVE`).
+    pub fn pair_of_scope(self, scope: &str) -> Option<(&'static str, Timing)> {
+        let rest = scope.strip_prefix(SETUP_SCOPE_PREFIX)?;
+        self.pairs().iter().copied().find(|&(setup, timing)| {
+            rest.strip_prefix(setup)
+                .and_then(|tail| tail.strip_prefix('_'))
+                .is_some_and(|tail| tail == timing.short())
+        })
+    }
+
+    /// Whether candidates of `scope` are this rule's: the breakout rule's one
+    /// scope [`D1_BREAKOUT_SCOPE`], or one of a setup rule's pair scopes.
+    pub fn owns_scope(self, scope: &str) -> bool {
+        match self.kind() {
+            DiscoveryKind::Breakout => scope == D1_BREAKOUT_SCOPE,
+            DiscoveryKind::Setups => self.pair_of_scope(scope).is_some(),
+        }
+    }
+
+    /// The constant structural scope every candidate of the rule is identified
+    /// by — the breakout rule's [`D1_BREAKOUT_SCOPE`]. `None` for a setup
+    /// rule, whose scope is per pair ([`Self::scope_of`]).
+    pub const fn structural_scope(self) -> Option<&'static str> {
+        match self.kind() {
+            DiscoveryKind::Breakout => Some(D1_BREAKOUT_SCOPE),
+            DiscoveryKind::Setups => None,
         }
     }
 
@@ -405,36 +684,33 @@ impl DiscoveryRule {
     /// horizon, so a package pinning the rule must declare the same
     /// `scenario.horizon` ([`check_discovery_fit`]).
     ///
-    /// `DAYS` for the D1 breakout: the swing breakout's queue lives five
-    /// trading days (`STRATEGY.md` §4 TTL).
+    /// `DAYS` for every rule: a D1 candidate's queue lives five trading days
+    /// (`STRATEGY.md` §4 TTL).
     pub const fn horizon(self) -> Horizon {
-        match self {
-            Self::D1BreakoutDetectorsV1 => Horizon::Days,
-        }
+        Horizon::Days
     }
 
     /// The discovery axis the rule searches on (`STRATEGY.md:131`): a
-    /// breakout detector reads chart structure.
+    /// breakout detector and a setup both read chart structure.
     pub const fn discovery_axis(self) -> DiscoveryAxis {
-        match self {
-            Self::D1BreakoutDetectorsV1 => DiscoveryAxis::Structural,
-        }
+        DiscoveryAxis::Structural
     }
 
-    /// The timeframe whose completed bars the detectors read.
+    /// The timeframe whose completed bars the detectors read: D1 for every
+    /// rule (a setup is judged on a completed D1 bar).
     pub const fn detection_tf(self) -> Timeframe {
-        match self {
-            Self::D1BreakoutDetectorsV1 => Timeframe::D1,
-        }
+        Timeframe::D1
     }
 
     /// The detectors whose detections create candidates, as the
     /// `STRUCTURE.BREAKOUT` `breakout_detector` codes they publish
     /// (`rust/stock-data/src/structure/breakout.rs` `Detector::code`). A
-    /// detection by any other detector is not this rule's.
+    /// detection by any other detector is not this rule's. Empty for a setup
+    /// rule, which reads no breakout detection.
     pub const fn detectors(self) -> &'static [&'static str] {
-        match self {
-            Self::D1BreakoutDetectorsV1 => &["MOMENTUM_52W", "RECTANGLE"],
+        match self.kind() {
+            DiscoveryKind::Breakout => &["MOMENTUM_52W", "RECTANGLE"],
+            DiscoveryKind::Setups => &[],
         }
     }
 
@@ -443,6 +719,44 @@ impl DiscoveryRule {
     /// that does not declare it in `data_contract.required[]`.
     pub fn detection_bars(self) -> CapabilityId {
         CapabilityId(format!("{OHLCV_FAMILY}.{}", self.detection_tf().code()))
+    }
+
+    /// Every capability the registered policy requires: the detection bars,
+    /// and for a setup rule the setup facts it creates candidates from
+    /// ([`SETUPS_CAPABILITY`]).
+    pub fn required_capabilities(self) -> Vec<CapabilityId> {
+        match self.kind() {
+            DiscoveryKind::Breakout => vec![self.detection_bars()],
+            DiscoveryKind::Setups => vec![
+                self.detection_bars(),
+                CapabilityId(SETUPS_CAPABILITY.to_owned()),
+            ],
+        }
+    }
+
+    /// The chase archetype of a setup rule's orders (module doc table).
+    /// `None` for the breakout rule, whose cap stays the Family's.
+    pub const fn entry_archetype(self) -> Option<EntryArchetype> {
+        match self {
+            Self::D1BreakoutDetectorsV1 => None,
+            Self::D1SetupsBreakoutV1 | Self::D1SetupsEventV1 => Some(EntryArchetype::Breakout),
+            Self::D1SetupsSpringV1 | Self::D1SetupsGapFillV1 => Some(EntryArchetype::Recovery),
+            Self::D1SetupsRetestV1
+            | Self::D1SetupsPullbackV1
+            | Self::D1SetupsTrendV1
+            | Self::D1SetupsValueV1 => Some(EntryArchetype::Pullback),
+        }
+    }
+
+    /// The `entry.trigger_tf` the rule's pairs require: `M1` when a pair
+    /// enters on T1 — its opening range is the high of the session's first
+    /// five M1 bars (`plan/impl/STR-31-setups.md` §4 "T1 requires trigger TF
+    /// M1"); `None` otherwise (the package chooses).
+    pub fn required_trigger_tf(self) -> Option<Timeframe> {
+        self.pairs()
+            .iter()
+            .any(|&(_, timing)| timing == Timing::OpenRange)
+            .then_some(Timeframe::M1)
     }
 }
 
@@ -458,10 +772,14 @@ impl DiscoveryRule {
 /// | [`CompileError::PolicyIncompatible`], axis `discovery.discovery_axis` | the package declares another axis: the rule *is* its discovery |
 /// | [`CompileError::PolicyIncompatible`], axis `discovery.primary_tf / discovery.context_tf` | neither names the rule's detection timeframe, the structure the rule reads |
 /// | [`CompileError::PolicyIncompatible`], axis `scenario.horizon` | another horizon: a candidate takes its signal's horizon and a scenario of another horizon is refused when it is attached, so the package would compile and never reach `SCENARIO_READY` |
+/// | [`CompileError::PolicyIncompatible`], axis `entry.trigger_tf` | a setup rule with a T1 pair, and an `entry.trigger_tf` other than `M1` ([`DiscoveryRule::required_trigger_tf`]): the opening range is read on M1 bars. An undeclared trigger timeframe is `EXPAND_DEFAULTS`'s refusal |
+/// | [`CompileError::PolicyIncompatible`], axis `entry.eligible_families` | a setup rule, and a declared Family gate: Family v0 classifies only the breakout rule's detections, so the gate could never pass |
+/// | [`CompileError::PolicyIncompatible`], axis `scenario.policy_refs` | a setup rule whose package pins any scenario factory but exactly [`SETUP_SCENARIO_FACTORY`] (no other factory reads a setup pair), or the breakout rule beside [`SETUP_SCENARIO_FACTORY`] (its candidates carry no setup pair) |
 ///
-/// The detection bars themselves are a `required[]` declaration through the
-/// registered policy's `required_capabilities`, which `CAPABILITY_CHECK`
-/// enforces before this stage runs.
+/// The detection bars and, for a setup rule, [`SETUPS_CAPABILITY`] are
+/// `required[]` declarations through the registered policy's
+/// `required_capabilities`, which `CAPABILITY_CHECK` enforces before this stage
+/// runs.
 pub fn check_discovery_fit(package: &ResolvedPackage) -> Result<(), CompileError> {
     let raw = &package.raw;
     let Some(authored) = raw.discovery.policy_ref.as_deref() else {
@@ -519,6 +837,50 @@ pub fn check_discovery_fit(package: &ResolvedPackage) -> Result<(), CompileError
             horizon.code().to_owned(),
         ));
     }
+    if rule.kind() == DiscoveryKind::Setups {
+        if let (Some(required), Some(declared)) = (rule.required_trigger_tf(), raw.entry.trigger_tf)
+            && declared != required
+        {
+            return Err(incompatible(
+                "entry.trigger_tf",
+                required.code().to_owned(),
+                declared.code().to_owned(),
+            ));
+        }
+        if let Some(families) = &raw.entry.eligible_families {
+            let named: Vec<&str> = families.iter().map(|family| family.code()).collect();
+            return Err(incompatible(
+                "entry.eligible_families",
+                "NOT_DECLARED".to_owned(),
+                format!("[{}]", named.join(", ")),
+            ));
+        }
+    }
+    let factories: Vec<&PolicyRef> = package
+        .policies
+        .iter()
+        .filter(|(path, _)| path.starts_with("scenario.policy_refs["))
+        .map(|(_, spec)| &spec.reference)
+        .collect();
+    let setup_factory = factories
+        .iter()
+        .any(|factory| factory.id == SETUP_SCENARIO_FACTORY);
+    let fits = match rule.kind() {
+        DiscoveryKind::Setups => setup_factory && factories.len() == 1,
+        DiscoveryKind::Breakout => !setup_factory,
+    };
+    if !fits {
+        let expected = match rule.kind() {
+            DiscoveryKind::Setups => SETUP_SCENARIO_FACTORY.to_owned(),
+            DiscoveryKind::Breakout => format!("a factory other than {SETUP_SCENARIO_FACTORY}"),
+        };
+        let pinned: Vec<String> = factories.iter().map(|factory| factory.pin()).collect();
+        return Err(incompatible(
+            "scenario.policy_refs",
+            expected,
+            pinned.join(", "),
+        ));
+    }
     Ok(())
 }
 
@@ -533,6 +895,15 @@ pub const BUILTIN_VERSION: &str = "1.0.0";
 /// (`stock_strategy::lifecycle::swing_v2`). Pinned only beside
 /// `SWING_PM_V3` (`policy_params`, "Compatibility").
 pub const X_MODEL_SCENARIO_FACTORY: &str = "SWING_SCENARIO_FACTORY_V2";
+
+/// Every scenario factory that states the §4-1 invalidation model — its stop
+/// the hard stop `H`, its structure floor the invalidation line `X`: the
+/// breakout's [`X_MODEL_SCENARIO_FACTORY`] and the setups'
+/// [`SETUP_SCENARIO_FACTORY`] (`plan/impl/STR-31-setups.md` §3). A
+/// `SWING_PM_V3`/`SWING_PM_V4` package pins exactly one of them, and no other
+/// package pins either (`policy_params`, "Compatibility").
+pub const X_MODEL_SCENARIO_FACTORIES: [&str; 2] =
+    [X_MODEL_SCENARIO_FACTORY, SETUP_SCENARIO_FACTORY];
 
 /// The §4-1 ladder (`stock_strategy::swing_ladder::plan_invalidation_ladder`):
 /// the starter, the main entry and up to two legs strictly between `X` and the
@@ -556,11 +927,12 @@ fn leaf(id: &str, kind: PolicyKind, tier: Tier) -> PolicySpec {
     }
 }
 
-/// A discovery policy: its rule's detection bars are its one required
-/// capability (module doc).
+/// A discovery policy: its rule's detection bars — and a setup rule's
+/// [`SETUPS_CAPABILITY`] — are its required capabilities (module doc,
+/// [`DiscoveryRule::required_capabilities`]).
 fn discovery(rule: DiscoveryRule, tier: Tier) -> PolicySpec {
     PolicySpec {
-        required_capabilities: vec![rule.detection_bars()],
+        required_capabilities: rule.required_capabilities(),
         ..leaf(rule.id(), PolicyKind::Discovery, tier)
     }
 }
@@ -771,6 +1143,24 @@ fn builtin_specs() -> Vec<PolicySpec> {
         //   rust:   rust/stock-data/src/structure/breakout.rs rectangle, momentum_52w
         //   tier A (S-4b lead decision C14).
         discovery(DiscoveryRule::D1BreakoutDetectorsV1, Tier::A),
+        // D1 setup discovery (STR-31, owner decision 2026-10-11): a candidate per
+        // live candidate-shaped (setup, timing) pair of the rule, scope
+        // D1_SETUP_<SETUP>_<Tn>, horizon DAYS, axis STRUCTURAL, requires OHLCV.D1
+        // and STRUCTURE.SETUPS (DiscoveryRule::pairs, module doc "Setup rules").
+        //   canon:  STRATEGY.md:139 (탐색 규칙) - §3-2b playbooks S04, S03s, S06, S07, S08, S09, S10
+        //   rust:   rust/stock-data/src/screen/setups.rs scan, SETUP_TIMINGS (the pairs);
+        //           stock-host composition/derive.rs publishes STRUCTURE.SETUPS
+        //   contract: plan/impl/STR-31-setups.md §2, §2-1
+        //   tier A, as the breakout rule (S-4b C14): the kernel exists and the host
+        //   producer is built in the same program (STR-31 WP-C).
+        discovery(DiscoveryRule::D1SetupsBreakoutV1, Tier::A),
+        discovery(DiscoveryRule::D1SetupsRetestV1, Tier::A),
+        discovery(DiscoveryRule::D1SetupsPullbackV1, Tier::A),
+        discovery(DiscoveryRule::D1SetupsTrendV1, Tier::A),
+        discovery(DiscoveryRule::D1SetupsValueV1, Tier::A),
+        discovery(DiscoveryRule::D1SetupsSpringV1, Tier::A),
+        discovery(DiscoveryRule::D1SetupsGapFillV1, Tier::A),
+        discovery(DiscoveryRule::D1SetupsEventV1, Tier::A),
         // SWING scenario factory: a swing setup's six coordinate axes come from
         // the playbook's own structure.
         //   canon:  STRATEGY.md:187 (coordinate axes) - STRATEGY.md:189 (stop ownership)
@@ -790,6 +1180,14 @@ fn builtin_specs() -> Vec<PolicySpec> {
         //   rust:   stock_strategy::lifecycle::swing_v2
         //   tier A (PLAN STR-27).
         leaf(X_MODEL_SCENARIO_FACTORY, PolicyKind::Scenario, Tier::A),
+        // Setup scenario factory: X = the candidate's own setup pair's
+        // invalidation line, E its entry line, both on the tick grid by timing,
+        // H = X − the package's cushion, the STOP_TOO_WIDE cap at the scenario.
+        //   canon:  STRATEGY.md §4-1 (무효화선 X · 하드 손절 H · 플레이북별 X 표)
+        //   rust:   stock_strategy::lifecycle::setup_scenario
+        //   contract: plan/impl/STR-31-setups.md §3
+        //   tier A.
+        leaf(SETUP_SCENARIO_FACTORY, PolicyKind::Scenario, Tier::A),
         // Risk budget: 0.5 % of NAV per position before grade multipliers.
         //   canon:  STRATEGY.md:230 (per-name risk 1R = 0.5 % NAV)
         //   python: stockbot/shared/quant/risk_sizer.py:122 risk_per_trade_pct = 0.5

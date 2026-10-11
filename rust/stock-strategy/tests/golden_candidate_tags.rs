@@ -5,6 +5,7 @@
 use stock_data::screen::confluence::{ConfluenceZone, ScanBar};
 use stock_data::screen::rs_rating::RsRating;
 use stock_data::screen::screeners::{KR_LIMIT_UP_MCAP_CAP, KR_THEME_TURNOVER_FLOOR, ScreenContext};
+use stock_data::screen::setups::{OBSERVE_ONLY, SETUP_TIMINGS};
 use stock_data::screen::trend_state::TrendState;
 use stock_data::screen::trend_template::{TrendTemplate, TrendTemplateGrade};
 use stock_domain::family::Family;
@@ -17,8 +18,9 @@ use stock_strategy::candidate_tags::{
     TagStatus, family_of, registry, screen_tags,
 };
 
-/// The registered vocabulary, family by family, in registry order.
-const EXPECTED: [(&str, &str); 130] = [
+/// The registered vocabulary before the two setup families, family by family, in registry
+/// order.
+const HEAD: [(&str, &str); 57] = [
     ("TREND_TEMPLATE_PASS", "trend_template"),
     ("TREND_TEMPLATE_NEAR", "trend_template"),
     ("TREND_TEMPLATE_FAIL", "trend_template"),
@@ -76,70 +78,48 @@ const EXPECTED: [(&str, &str); 130] = [
     ("F07_RANGE_STATE", "family"),
     ("F08_RECLAIM_RECOVERY", "family"),
     ("UNRESOLVED", "family"),
-    ("SCAN_SETUP_SCANNED", "scan_setup"),
-    ("SETUP_A1_52W_HIGH_T2", "scan_setup"),
-    ("SETUP_A2_BOX_BREAKOUT_T2", "scan_setup"),
-    ("SETUP_D1_BOX_BOTTOM_T4", "scan_setup"),
-    ("SETUP_A3_CUP_HANDLE_T2", "scan_setup"),
-    ("SETUP_A3_VCP_T2", "scan_setup"),
-    ("SETUP_A3_DOUBLE_BOTTOM_T2", "scan_setup"),
-    ("SETUP_A3_FLAT_BASE_T2", "scan_setup"),
-    ("SETUP_A4_TIGHT_AFTER_MOVE_T2", "scan_setup"),
-    ("SETUP_A5_HIGH_TIGHT_FLAG_T2", "scan_setup"),
-    ("SETUP_A5_HIGH_TIGHT_FLAG_T3", "scan_setup"),
-    ("SETUP_A6_DONCHIAN_20_T2", "scan_setup"),
-    ("SETUP_A7_DONCHIAN_55_T2", "scan_setup"),
-    ("SETUP_A8_STAGE2_WEEKLY_T3", "scan_setup"),
-    ("SETUP_A9_CONVERGING_LINES_T2", "scan_setup"),
-    ("SETUP_B1_PIVOT_RETEST_T4", "scan_setup"),
-    ("SETUP_B2_FLIP_RETEST_T4", "scan_setup"),
-    ("SETUP_D2_CONFLUENCE_ZONE_T4", "scan_setup"),
-    ("SETUP_C4_SUPPORT_ZONE_T4", "scan_setup"),
-    ("SETUP_C1_HOLY_GRAIL_T5", "scan_setup"),
-    ("SETUP_C2_EMA10_PULLBACK_T4", "scan_setup"),
-    ("SETUP_C2_EMA21_PULLBACK_T4", "scan_setup"),
-    ("SETUP_C3_SMA50_FIRST_TOUCH_T4", "scan_setup"),
-    ("SETUP_C5_H2_PULLBACK_T5", "scan_setup"),
-    ("SETUP_C6_SURGE_PULLBACK_T4", "scan_setup"),
-    ("SETUP_E1_SPRING_T3", "scan_setup"),
-    ("SETUP_E2_FAILED_BREAKDOWN_T3", "scan_setup"),
-    ("SETUP_E3_CRR_RECLAIM_T3", "scan_setup"),
-    ("SETUP_E3_CRR_RECLAIM_T6", "scan_setup"),
-    ("SETUP_E4_RSI2_OVERSOLD_T6", "scan_setup"),
-    ("SETUP_F1_EPISODIC_PIVOT_T1", "scan_setup"),
-    ("SETUP_F2_POST_GAP_PULLBACK_T4", "scan_setup"),
-    ("SETUP_F3_GAPDOWN_RECLAIM_T6", "scan_setup"),
-    ("SETUP_A1_52W_HIGH_T2_SHAPED", "scan_setup_shaped"),
-    ("SETUP_A2_BOX_BREAKOUT_T2_SHAPED", "scan_setup_shaped"),
-    ("SETUP_D1_BOX_BOTTOM_T4_SHAPED", "scan_setup_shaped"),
-    ("SETUP_A3_CUP_HANDLE_T2_SHAPED", "scan_setup_shaped"),
-    ("SETUP_A3_VCP_T2_SHAPED", "scan_setup_shaped"),
-    ("SETUP_A3_DOUBLE_BOTTOM_T2_SHAPED", "scan_setup_shaped"),
-    ("SETUP_A3_FLAT_BASE_T2_SHAPED", "scan_setup_shaped"),
-    ("SETUP_A4_TIGHT_AFTER_MOVE_T2_SHAPED", "scan_setup_shaped"),
-    ("SETUP_A5_HIGH_TIGHT_FLAG_T2_SHAPED", "scan_setup_shaped"),
-    ("SETUP_A5_HIGH_TIGHT_FLAG_T3_SHAPED", "scan_setup_shaped"),
-    ("SETUP_A6_DONCHIAN_20_T2_SHAPED", "scan_setup_shaped"),
-    ("SETUP_A7_DONCHIAN_55_T2_SHAPED", "scan_setup_shaped"),
-    ("SETUP_A8_STAGE2_WEEKLY_T3_SHAPED", "scan_setup_shaped"),
-    ("SETUP_A9_CONVERGING_LINES_T2_SHAPED", "scan_setup_shaped"),
-    ("SETUP_B1_PIVOT_RETEST_T4_SHAPED", "scan_setup_shaped"),
-    ("SETUP_B2_FLIP_RETEST_T4_SHAPED", "scan_setup_shaped"),
-    ("SETUP_D2_CONFLUENCE_ZONE_T4_SHAPED", "scan_setup_shaped"),
-    ("SETUP_C4_SUPPORT_ZONE_T4_SHAPED", "scan_setup_shaped"),
-    ("SETUP_C1_HOLY_GRAIL_T5_SHAPED", "scan_setup_shaped"),
-    ("SETUP_C2_EMA10_PULLBACK_T4_SHAPED", "scan_setup_shaped"),
-    ("SETUP_C2_EMA21_PULLBACK_T4_SHAPED", "scan_setup_shaped"),
-    ("SETUP_C3_SMA50_FIRST_TOUCH_T4_SHAPED", "scan_setup_shaped"),
-    ("SETUP_C6_SURGE_PULLBACK_T4_SHAPED", "scan_setup_shaped"),
-    ("SETUP_E1_SPRING_T3_SHAPED", "scan_setup_shaped"),
-    ("SETUP_E2_FAILED_BREAKDOWN_T3_SHAPED", "scan_setup_shaped"),
-    ("SETUP_E3_CRR_RECLAIM_T3_SHAPED", "scan_setup_shaped"),
-    ("SETUP_E3_CRR_RECLAIM_T6_SHAPED", "scan_setup_shaped"),
-    ("SETUP_E4_RSI2_OVERSOLD_T6_SHAPED", "scan_setup_shaped"),
-    ("SETUP_F1_EPISODIC_PIVOT_T1_SHAPED", "scan_setup_shaped"),
-    ("SETUP_F2_POST_GAP_PULLBACK_T4_SHAPED", "scan_setup_shaped"),
-    ("SETUP_F3_GAPDOWN_RECLAIM_T6_SHAPED", "scan_setup_shaped"),
+];
+
+/// The fired setup tags of rule `scan-setups.2026-10-04.2` — its 32 `SETUP_TIMINGS` pairs, in
+/// that order. Rule `.3` (STR-31) keeps every one of them and their names.
+const RULE_2_FIRED: [&str; 32] = [
+    "SETUP_A1_52W_HIGH_T2",
+    "SETUP_A2_BOX_BREAKOUT_T2",
+    "SETUP_D1_BOX_BOTTOM_T4",
+    "SETUP_A3_CUP_HANDLE_T2",
+    "SETUP_A3_VCP_T2",
+    "SETUP_A3_DOUBLE_BOTTOM_T2",
+    "SETUP_A3_FLAT_BASE_T2",
+    "SETUP_A4_TIGHT_AFTER_MOVE_T2",
+    "SETUP_A5_HIGH_TIGHT_FLAG_T2",
+    "SETUP_A5_HIGH_TIGHT_FLAG_T3",
+    "SETUP_A6_DONCHIAN_20_T2",
+    "SETUP_A7_DONCHIAN_55_T2",
+    "SETUP_A8_STAGE2_WEEKLY_T3",
+    "SETUP_A9_CONVERGING_LINES_T2",
+    "SETUP_B1_PIVOT_RETEST_T4",
+    "SETUP_B2_FLIP_RETEST_T4",
+    "SETUP_D2_CONFLUENCE_ZONE_T4",
+    "SETUP_C4_SUPPORT_ZONE_T4",
+    "SETUP_C1_HOLY_GRAIL_T5",
+    "SETUP_C2_EMA10_PULLBACK_T4",
+    "SETUP_C2_EMA21_PULLBACK_T4",
+    "SETUP_C3_SMA50_FIRST_TOUCH_T4",
+    "SETUP_C5_H2_PULLBACK_T5",
+    "SETUP_C6_SURGE_PULLBACK_T4",
+    "SETUP_E1_SPRING_T3",
+    "SETUP_E2_FAILED_BREAKDOWN_T3",
+    "SETUP_E3_CRR_RECLAIM_T3",
+    "SETUP_E3_CRR_RECLAIM_T6",
+    "SETUP_E4_RSI2_OVERSOLD_T6",
+    "SETUP_F1_EPISODIC_PIVOT_T1",
+    "SETUP_F2_POST_GAP_PULLBACK_T4",
+    "SETUP_F3_GAPDOWN_RECLAIM_T6",
+];
+
+/// The registered vocabulary after the two setup families, family by family, in registry
+/// order.
+const TAIL: [(&str, &str); 9] = [
     ("SELECT_QUALITY_JUDGED", "select_quality"),
     ("SELECT_QUALITY_TREND_CASH", "select_quality"),
     ("SELECT_QUALITY_HIGH_VALUE", "select_quality"),
@@ -151,13 +131,87 @@ const EXPECTED: [(&str, &str); 130] = [
     ("SUE_EARNINGS_PREMIUM", "fundamentals"),
 ];
 
+/// The two setup families in registry order, as the vocabulary is built from `stock-data`'s
+/// lists: `SCAN_SETUP_SCANNED`, a fired tag per `SETUP_TIMINGS` pair, then a shaped tag per
+/// pair whose setup the observe-only list leaves out.
+fn setup_block() -> Vec<(String, String)> {
+    let mut block = vec![("SCAN_SETUP_SCANNED".to_owned(), "scan_setup".to_owned())];
+    for (setup, timing) in SETUP_TIMINGS {
+        block.push((
+            format!("SETUP_{setup}_{}", timing.short()),
+            "scan_setup".to_owned(),
+        ));
+    }
+    for (setup, timing) in SETUP_TIMINGS {
+        if !OBSERVE_ONLY.contains(&setup) {
+            block.push((
+                format!("SETUP_{setup}_{}_SHAPED", timing.short()),
+                "scan_setup_shaped".to_owned(),
+            ));
+        }
+    }
+    block
+}
+
+fn owned(rows: &[(&str, &str)]) -> Vec<(String, String)> {
+    rows.iter()
+        .map(|(tag, family)| ((*tag).to_owned(), (*family).to_owned()))
+        .collect()
+}
+
+/// Every family but the two setup ones is pinned name by name; the setup block follows
+/// `stock-data`'s pair list (its order is that list's), and its names are pinned by
+/// `the_rule_2_setup_tags_keep_their_names` and `the_setup_families_are_rule_3s_67_tags`.
 #[test]
 fn the_vocabulary_and_its_families_are_pinned() {
-    assert_eq!(registry(), EXPECTED.to_vec());
+    let registered: Vec<(String, String)> = registry()
+        .into_iter()
+        .map(|(tag, family)| (tag.to_owned(), family.to_owned()))
+        .collect();
+    let mut expected = owned(&HEAD);
+    expected.extend(setup_block());
+    expected.extend(owned(&TAIL));
+    assert_eq!(registered, expected);
     assert_eq!(family_of("LEVEL_CONFLUENCE_4"), LEVEL_CONFLUENCE_FAMILY);
     assert_eq!(family_of("ENGINE_VOTE_NOBODY_EMITS"), "unregistered");
     assert_eq!(CANDIDATE_TAGS_SCHEMA, "candidate_tags.v1");
-    assert_eq!(CANDIDATE_TAGS_RULE, "candidate-tags.2026-10-08.1");
+    assert_eq!(CANDIDATE_TAGS_RULE, "candidate-tags.2026-10-11.1");
+}
+
+/// Every setup tag of rule `scan-setups.2026-10-04.2` keeps its name and family under rule
+/// `.3`: the 32 fired tags, and the 31 shaped tags of all but `C5_H2_PULLBACK` (which rule
+/// `.3` shapes as well).
+#[test]
+fn the_rule_2_setup_tags_keep_their_names() {
+    for fired in RULE_2_FIRED {
+        assert_eq!(family_of(fired), "scan_setup", "{fired}");
+        let shaped = format!("{fired}_SHAPED");
+        if fired != "SETUP_C5_H2_PULLBACK_T5" {
+            assert_eq!(family_of(&shaped), "scan_setup_shaped", "{shaped}");
+        }
+    }
+    assert_eq!(family_of("SCAN_SETUP_SCANNED"), "scan_setup");
+}
+
+/// Rule `scan-setups.2026-10-11.3` (STR-31 §0, §7): `D3_DOWNTREND_SUPPORT_LADDER` on T4 joins
+/// the pairs and `C5_H2_PULLBACK` leaves observe-only, so the two setup families hold
+/// `1 + 33 + 33 = 67` tags (64 under rule `.2`) — what `candidate-tags.2026-10-11.1` names.
+/// Red until `stock-data` lands rule `.3` (STR-31 WP-A).
+#[test]
+fn the_setup_families_are_rule_3s_67_tags() {
+    let setup: Vec<&str> = registry()
+        .into_iter()
+        .filter(|(_, family)| *family == "scan_setup" || *family == "scan_setup_shaped")
+        .map(|(tag, _)| tag)
+        .collect();
+    assert_eq!(setup.len(), 67, "{setup:?}");
+    for tag in [
+        "SETUP_D3_DOWNTREND_SUPPORT_LADDER_T4",
+        "SETUP_D3_DOWNTREND_SUPPORT_LADDER_T4_SHAPED",
+        "SETUP_C5_H2_PULLBACK_T5_SHAPED",
+    ] {
+        assert!(setup.contains(&tag), "{tag}");
+    }
 }
 
 fn zone(count: usize, at: f64) -> ConfluenceZone {

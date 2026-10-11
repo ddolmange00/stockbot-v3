@@ -114,11 +114,14 @@
 //!
 //! A `SWING_PM_V3` package is the §4-1 model as a whole, so stage 6 holds it
 //! to the policies that implement the rest of it (module doc,
-//! "Compatibility"): its scenario factory is
-//! [`X_MODEL_SCENARIO_FACTORY`] (it reads `hard_stop_cushion_atr` to place `H`),
-//! its tranche policy [`X_MODEL_TRANCHE`] and its loss definition
-//! [`X_MODEL_LOSS_DEFINITION`] — and none of the three may be pinned without
-//! it. `SWING_PM_V1`/`V2` packages read, expand and fingerprint as before.
+//! "Compatibility"): its scenario factory is one of
+//! [`X_MODEL_SCENARIO_FACTORIES`] — the breakout's
+//! [`X_MODEL_SCENARIO_FACTORY`](crate::registry::policy::X_MODEL_SCENARIO_FACTORY)
+//! or the setups' `SETUP_SCENARIO_FACTORY_V1` (both read
+//! `hard_stop_cushion_atr` to place `H`) — its tranche policy
+//! [`X_MODEL_TRANCHE`] and its loss definition [`X_MODEL_LOSS_DEFINITION`] —
+//! and none of them may be pinned without it. `SWING_PM_V1`/`V2` packages
+//! read, expand and fingerprint as before.
 //!
 //! # [`PositionGrammar::Accumulate`] (`STRATEGY.md` §7-2)
 //!
@@ -179,12 +182,15 @@
 //! stop; accumulation has neither (`STRATEGY.md` §7-2 "stop 이 없으므로 … 1R 식을
 //! 쓰지 않는다").
 //!
-//! The §4-1 model is one unit: [`PositionGrammar::SwingV3`] ⇔ the scenario
-//! factory [`X_MODEL_SCENARIO_FACTORY`] ⇔ the tranche policy
-//! [`X_MODEL_TRANCHE`] ⇔ the loss definition [`X_MODEL_LOSS_DEFINITION`] —
-//! all four or none, else [`CompileError::PolicyIncompatible`] on the axis that
-//! breaks it (`scenario.policy_refs`, `capital_policy.tranche_policy_ref`,
-//! `capital_policy.loss_definition_ref`).
+//! The §4-1 model is one unit: [`PositionGrammar::SwingV3`] (or
+//! [`PositionGrammar::SwingLadder`]) ⇔ exactly one scenario factory, one of
+//! [`X_MODEL_SCENARIO_FACTORIES`] ⇔ the tranche policy [`X_MODEL_TRANCHE`] ⇔
+//! the loss definition [`X_MODEL_LOSS_DEFINITION`] — all of them or none, else
+//! [`CompileError::PolicyIncompatible`] on the axis that breaks it
+//! (`scenario.policy_refs`, `capital_policy.tranche_policy_ref`,
+//! `capital_policy.loss_definition_ref`). Which of the two factories a package
+//! pins is its discovery rule's to decide
+//! (`registry::policy::check_discovery_fit`).
 //!
 //! # Exact values
 //!
@@ -210,7 +216,7 @@ use crate::error::CompileError;
 use crate::expand::NONE_SENTINEL;
 use crate::ir::{NormalizedStrategyIr, OpenSection, RawCapitalPolicy, ResolvedPackage};
 use crate::registry::policy::{
-    PolicyKind, PolicyRef, PolicySpec, X_MODEL_LOSS_DEFINITION, X_MODEL_SCENARIO_FACTORY,
+    PolicyKind, PolicyRef, PolicySpec, X_MODEL_LOSS_DEFINITION, X_MODEL_SCENARIO_FACTORIES,
     X_MODEL_TRANCHE,
 };
 use crate::schema::render;
@@ -1681,9 +1687,10 @@ fn check_compatibility(
 }
 
 /// The §4-1 model is one unit (module doc, "Compatibility"): a
-/// [`PositionGrammar::SwingV3`] package pins exactly the X-model scenario
-/// factory, tranche policy and loss definition, and no other package pins any
-/// of them.
+/// [`PositionGrammar::SwingV3`] or [`PositionGrammar::SwingLadder`] package
+/// pins exactly one scenario factory, one of [`X_MODEL_SCENARIO_FACTORIES`],
+/// and the X-model tranche policy and loss definition; no other package pins
+/// any of them.
 fn check_x_model(package: &ResolvedPackage, grammar: PositionGrammar) -> Result<(), CompileError> {
     let want = matches!(
         grammar,
@@ -1713,7 +1720,7 @@ fn check_x_model(package: &ResolvedPackage, grammar: PositionGrammar) -> Result<
         .collect();
     let x_factory = factories
         .iter()
-        .any(|pin| pin.id == X_MODEL_SCENARIO_FACTORY);
+        .any(|pin| X_MODEL_SCENARIO_FACTORIES.contains(&pin.id.as_str()));
     let factory_text = || {
         factories
             .iter()
@@ -1724,7 +1731,7 @@ fn check_x_model(package: &ResolvedPackage, grammar: PositionGrammar) -> Result<
     if want && !(x_factory && factories.len() == 1) {
         return incompatible(
             "scenario.policy_refs",
-            X_MODEL_SCENARIO_FACTORY,
+            &X_MODEL_SCENARIO_FACTORIES.join(" or "),
             factory_text(),
         );
     }

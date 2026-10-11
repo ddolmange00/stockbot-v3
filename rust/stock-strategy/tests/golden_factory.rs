@@ -17,6 +17,13 @@
 //!   base-low verdict the kernel cannot give;
 //! * **restart / duplicate** — the same inputs give the same facts, and the
 //!   scenario id is a function of the candidate id alone.
+//!
+//! `SETUP_SCENARIO_FACTORY_V1@1.0.0` (`plan/impl/STR-31-setups.md` §3) on a
+//! setup package built from `S04_SWING_BREAKOUT@1.4.0` as 1.5.0 is
+//! (`setup_package`): the tick rounding of `E` by timing and of `X`, in KR and
+//! US, onto the lane's scale (`setup_factory_rounds_kr_us_ticks`), and every
+//! refusal in its order (`setup_factory_refusals`); every number is computed
+//! by hand beside it.
 
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
@@ -25,6 +32,7 @@ use stock_data::bar::to_f64;
 use stock_data::calendar::{TradingDaySet, UsRuleCalendar, local_datetime, market_tz};
 use stock_data::error::KernelError;
 use stock_data::indicators::AtrValue;
+use stock_data::screen::setups::Timing;
 use stock_data::structure::key_levels::{BaseLowProvenance, BaseLowResolution};
 use stock_data::structure::level_map::{
     LevelSource, LevelZone, Timeframe as LevelTimeframe, ZoneRole, ZoneSide,
@@ -41,9 +49,10 @@ use stock_strategy::ir::{CompileContext, NormalizedStrategyIr};
 use stock_strategy::lifecycle::{
     BASE_LOW, BASE_MAX_ATR, BreakoutDetection, CandidateRegistry, DiscoverySignal, FactoryRefusal,
     FloorSource, MIN_STOP_ATR, QUEUE_TTL_5_TRADING_DAYS, QUEUE_TTL_TRADING_DAYS,
-    REACH_ATR_PER_SESSION, REACH_MAX_PERCENT_OF_PRICE, STALE_BREAKOUT_PERCENT, STOP_BUFFER_ATR,
-    ScenarioFactory, SupportZone, SwingInputs, SwingScenario, TRIGGER_LEVEL, entry_unreachable,
-    on_candidate_ready, scenario_id, swing_v1, trigger_level,
+    REACH_ATR_PER_SESSION, REACH_MAX_PERCENT_OF_PRICE, SETUP_ENTRY_LINE, STALE_BREAKOUT_PERCENT,
+    STOP_BUFFER_ATR, ScenarioFactory, SetupInputs, SupportZone, SwingInputs, SwingScenario,
+    TRIGGER_LEVEL, entry_unreachable, on_candidate_ready, scenario_id, setup_scenario,
+    setup_scenario_at, swing_scenario_at, swing_v1, trigger_level,
 };
 use stock_strategy::registry::policy::{self, PolicyKind, Tier};
 
@@ -284,9 +293,14 @@ fn the_factory_is_selected_by_its_exact_pin_never_by_strategy_id() {
     let swing = ScenarioFactory::SwingV1;
     assert_eq!(swing.pin(), "SWING_SCENARIO_FACTORY_V1@1.0.0");
     // STR-27 (intended): the §4-1 X/H factory joins V1; V1 is unchanged.
+    // STR-31: the setup factory joins them; V1 and V2 are unchanged.
     assert_eq!(
         ScenarioFactory::ALL,
-        [ScenarioFactory::SwingV1, ScenarioFactory::SwingV2]
+        [
+            ScenarioFactory::SwingV1,
+            ScenarioFactory::SwingV2,
+            ScenarioFactory::SetupV1
+        ]
     );
 
     // The pin is the registry's own Scenario policy, not a second vocabulary.
@@ -1064,7 +1078,15 @@ fn every_refusal_has_a_distinct_stable_code() {
             entry: px(1),
         },
         FactoryRefusal::SupportZoneInconsistent { reason: "x" },
+        FactoryRefusal::NoInvalidationStructure { reason: "x" },
+        FactoryRefusal::NoHardStopCushion,
         FactoryRefusal::DegenerateStop { reason: "x" },
+        FactoryRefusal::SetupNotLive { reason: "x" },
+        FactoryRefusal::StopTooWide {
+            entry: px(2),
+            hard_stop: px(1),
+            cap_ppm: 1,
+        },
         FactoryRefusal::CalendarUnknown { created_at_ns: 0 },
         FactoryRefusal::Kernel(KernelError::Overflow),
     ];
@@ -1082,12 +1104,610 @@ fn every_refusal_has_a_distinct_stable_code() {
             "KERNEL_REFUSED",
             "MIXED_SCALE",
             "NOT_POSITIVE",
+            "NO_HARD_STOP_CUSHION",
+            "NO_INVALIDATION_STRUCTURE",
             "NO_SCENARIO_FACTORY",
+            "SETUP_NOT_LIVE",
             "STALE_BREAKOUT",
+            "STOP_TOO_WIDE",
             "SUPPORT_ZONE_INCONSISTENT",
             "UNSUPPORTED_LABEL",
             "UNSUPPORTED_SCENARIO_FACTORY",
             "ZONE_ANCHOR_MISMATCH",
         ])
     );
+}
+
+// ------------------------------------------------- SETUP_SCENARIO_FACTORY_V1
+
+static S04_1_4_0: LazyLock<String> = LazyLock::new(|| {
+    lf(include_str!(
+        "../../../strategies/packages/S04_SWING_BREAKOUT/1.4.0/strategy.toml"
+    ))
+});
+
+/// `S04_SWING_BREAKOUT@1.5.0`'s guards (`plan/impl/STR-31-setups.md` §4).
+const SETUP_CAN_ARM: &str =
+    "setup_arm AND (NOT setup_needs_rvol OR rvol_band == 'CONFIRMED' OR rvol_band == 'SOFT_ZONE')";
+const SETUP_CAN_TRIGGER: &str = "setup_fire AND (NOT setup_needs_rvol OR (tick_rvol >= 2.0 AND session_turnover >= turnover_floor))";
+
+/// The requirement a setup rule's policy makes its package declare.
+const SETUPS_REQUIRED: &str = r#"[[data_contract.required]]
+capability = "STRUCTURE.SETUPS"
+max_staleness_ms = 35100000
+authority = "REQUIRED"
+trigger = "SCHEDULED"
+"#;
+
+/// `source` with the one line that starts with `prefix` replaced by `line` —
+/// dropped when `line` is empty.
+fn replace_line(source: &str, prefix: &str, line: &str) -> String {
+    let mut found = 0;
+    let mut lines: Vec<&str> = Vec::new();
+    for current in source.lines() {
+        if current.starts_with(prefix) {
+            found += 1;
+            if !line.is_empty() {
+                lines.push(line);
+            }
+        } else {
+            lines.push(current);
+        }
+    }
+    assert_eq!(found, 1, "one line starts with {prefix}");
+    lines.join("\n") + "\n"
+}
+
+/// `S04_SWING_BREAKOUT@1.4.0` moved onto the setup model as 1.5.0 is
+/// (`plan/impl/STR-31-setups.md` §2, §4) and pinned to the discovery rule
+/// `rule`: the setup factory and its entry label, the §4 guards, no Family
+/// gate, `STRUCTURE.SETUPS` required, `entry_opportunities` = `opportunities`
+/// (a TOML array). Everything else — `SWING_PM_V4` and its values, trigger TF
+/// M15, the §4-1 tranche and loss policies — is 1.4.0's.
+fn setup_package(rule: &str, opportunities: &str) -> String {
+    let mut source = S04_1_4_0.clone();
+    for (prefix, line) in [
+        ("version = \"1.4.0\"", "version = \"1.5.0\"".to_owned()),
+        (
+            "policy_ref = \"D1_BREAKOUT_DETECTORS_V1\"",
+            format!("policy_ref = \"{rule}\""),
+        ),
+        (
+            "policy_refs = ",
+            "policy_refs = [\"SETUP_SCENARIO_FACTORY_V1\"]".to_owned(),
+        ),
+        (
+            "entry_opportunities = ",
+            format!("entry_opportunities = {opportunities}"),
+        ),
+        ("entry = ", format!("entry = \"{SETUP_ENTRY_LINE}\"")),
+        ("can_arm = ", format!("can_arm = \"{SETUP_CAN_ARM}\"")),
+        (
+            "can_trigger = ",
+            format!("can_trigger = \"{SETUP_CAN_TRIGGER}\"\ninvalidate = \"setup_x_broken\""),
+        ),
+        ("eligible_families = ", String::new()),
+    ] {
+        source = replace_line(&source, prefix, &line);
+    }
+    let optional = "\n[[data_contract.optional]]";
+    assert!(source.contains(optional), "1.4.0 declares optional data");
+    source.replacen(optional, &format!("\n{SETUPS_REQUIRED}{optional}"), 1)
+}
+
+/// The setup package on the base breakouts (A1–A9 on T2, A5 and A8 on T3).
+static SETUP_BREAKOUT: LazyLock<NormalizedStrategyIr> = LazyLock::new(|| {
+    compile_ir(&setup_package(
+        "D1_SETUPS_BREAKOUT_V1",
+        r#"["T2_LINE_CROSS", "T3_CLOSE_CONFIRM"]"#,
+    ))
+});
+
+/// The setup package on the retests (B1, B2 on T4).
+static SETUP_RETEST: LazyLock<NormalizedStrategyIr> = LazyLock::new(|| {
+    compile_ir(&setup_package(
+        "D1_SETUPS_RETEST_V1",
+        r#"["T4_LIMIT_AT_LINE"]"#,
+    ))
+});
+
+const A2_T2: &str = "D1_SETUP_A2_BOX_BREAKOUT_T2";
+const B1_T4: &str = "D1_SETUP_B1_PIVOT_RETEST_T4";
+
+fn fixed(raw: i64, scale: u8) -> Fixed {
+    Fixed::new(raw, scale).expect("scale")
+}
+
+/// A registry holding one setup candidate of `ir` on `scope`, created and
+/// observed at `created_ns` — its detection at `created_ns − 3` (`pit`).
+fn setup_candidate(
+    ir: &NormalizedStrategyIr,
+    instrument: &str,
+    scope: &str,
+    created_ns: i64,
+) -> (CandidateRegistry, CandidateId) {
+    let mut registry = CandidateRegistry::new();
+    let signal = DiscoverySignal::new(
+        InstrumentId::new(instrument).expect("instrument"),
+        scope,
+        Horizon::Days,
+        pit(created_ns),
+    )
+    .expect("signal");
+    let id = registry
+        .discover(&signal, &ir.identity, DiscoveryAxis::Structural)
+        .expect("discover")
+        .candidate_id;
+    registry
+        .advance(&id, CandidateState::Observing, created_ns)
+        .expect("observe");
+    (registry, id)
+}
+
+/// KR inputs of a candidate created at [`CREATED_NS`]: the published lines
+/// `entry` and `invalidation`, the last M15 close 50,500 and ATR 1,000 on the
+/// lane's scale 0.
+fn kr_setup(entry: Fixed, invalidation: Fixed, timing: Timing) -> SetupInputs {
+    SetupInputs {
+        market: MarketId::Kr,
+        last_price: px(50_500),
+        entry,
+        invalidation,
+        detected_at_ns: CREATED_NS - 3,
+        timing,
+        atr_14: atr(1_000.0),
+    }
+}
+
+/// `E` meets the tick grid by its timing — up for a line the price has to
+/// reach, down for T4's resting limit — and `X` always down, both onto the
+/// lane's scale whatever scale the fact was published at (KRX bands and Rule
+/// 612, `plan/impl/STR-31-setups.md` §3 step 2).
+#[test]
+fn setup_factory_rounds_kr_us_ticks() {
+    // KR, T2: E 50,012.345678 (the fact's six decimals) up onto the 100-won
+    // tick of 50,000–200,000 = 50,100; X 47,980.5 down onto the 50-won tick of
+    // 20,000–50,000 = 47,950; H = 47,950 − ⌈0.5 × 1,000⌉ = 47,450, X − H =
+    // 500; E − H = 2,650 is 5.3 % of E, under the 8 % cap; the last close
+    // 50,500 is 0.8 % above E.
+    let published_e = fixed(50_012_345_678, 6);
+    let published_x = fixed(479_805, 1);
+    let (registry, id) = setup_candidate(&SETUP_BREAKOUT, SAMSUNG, A2_T2, CREATED_NS);
+    let record = registry.get(&id).expect("record");
+    let t2 = kr_setup(published_e, published_x, Timing::LineCross);
+    let scenario = setup_scenario(&SETUP_BREAKOUT, record, &t2, &*CALENDAR).expect("facts");
+    let facts = &scenario.facts;
+    assert_eq!(facts.scenario_id, format!("SCN:{id}"));
+    assert_eq!(
+        (
+            facts.entry_price,
+            facts.stop_price,
+            facts.structure_floor,
+            facts.target_price
+        ),
+        (px(50_100), Some(px(47_450)), Some(px(47_950)), None)
+    );
+    // The 5th trading day at the creation's local time, over the Thursday
+    // holiday — V1's queue expiry.
+    assert_eq!(facts.expiry_at_ns, TUE_29_1540_NS);
+    let provenance = &scenario.provenance;
+    assert_eq!(provenance.factory, ScenarioFactory::SetupV1);
+    assert!(provenance.factory.is_invalidation_model());
+    assert_eq!(provenance.breakout_level, published_e, "E as published");
+    assert_eq!(provenance.breakout_detector, "a2_box_breakout_t2");
+    assert_eq!(
+        provenance.detector_base_low,
+        Some(published_x),
+        "X as published"
+    );
+    assert_eq!(provenance.floor, px(47_950));
+    assert_eq!(provenance.floor_source, FloorSource::SetupInvalidation);
+    assert_eq!(provenance.floor_source.code(), "setup_invalidation");
+    assert_eq!(provenance.support_zone, "", "no zone is resolved");
+    assert!(!provenance.atr_floor_widened);
+    assert_eq!(provenance.hard_stop_cushion, Some(px(500)));
+    // The kernel builds revision 1 from exactly these facts.
+    let envelope = on_candidate_ready(record, facts, &SETUP_BREAKOUT).expect("scenario");
+    let coordinates = envelope.coordinates();
+    assert_eq!(coordinates.entry(), px(50_100));
+    assert_eq!(coordinates.stop(), Some(px(47_450)));
+    assert_eq!(coordinates.structure_floor(), Some(px(47_950)));
+    // Same inputs, same facts; the record-free form gives them too.
+    assert_eq!(
+        setup_scenario(&SETUP_BREAKOUT, record, &t2, &*CALENDAR),
+        Ok(scenario.clone())
+    );
+    assert_eq!(
+        setup_scenario_at(
+            &SETUP_BREAKOUT,
+            A2_T2,
+            scenario_id(&id),
+            CREATED_NS,
+            &t2,
+            &*CALENDAR
+        ),
+        Ok(scenario.clone())
+    );
+
+    // KR, T4: the same published lines; a resting limit never pays above its
+    // line, so E goes down onto the tick: 50,000. X and H as on T2.
+    let (registry, id) = setup_candidate(&SETUP_RETEST, SAMSUNG, B1_T4, CREATED_NS);
+    let record = registry.get(&id).expect("record");
+    let t4 = kr_setup(published_e, published_x, Timing::LimitAtLine);
+    let facts = setup_scenario(&SETUP_RETEST, record, &t4, &*CALENDAR)
+        .expect("T4 facts")
+        .facts;
+    assert_eq!(
+        (facts.entry_price, facts.stop_price, facts.structure_floor),
+        (px(50_000), Some(px(47_450)), Some(px(47_950)))
+    );
+    assert_eq!(
+        setup_scenario(&SETUP_RETEST, record, &t4, &*CALENDAR)
+            .expect("T4 facts")
+            .provenance
+            .breakout_detector,
+        "b1_pivot_retest_t4"
+    );
+
+    // US, T2, the lane at the Rule 612 scale 4: E $150.037 up onto the cent =
+    // $150.04; X published as $146 — the fact drops the zeros, scale 0 —
+    // raised to the lane's scale, on the grid already; H = $146.00 −
+    // ⌈0.5 × $3.00⌉ = $144.50. The expiry is 10:00 New York five NYSE days on,
+    // across the fall-back.
+    let nyse = UsRuleCalendar::nyse("golden-us").expect("NYSE calendar");
+    let us = |entry: Fixed, invalidation: Fixed, timing: Timing| SetupInputs {
+        market: MarketId::Us,
+        last_price: usd(1_512_000),
+        entry,
+        invalidation,
+        detected_at_ns: US_CREATED_NS - 3,
+        timing,
+        atr_14: AtrValue::new(3.0, 4).expect("atr"),
+    };
+    let (registry, id) = setup_candidate(&SETUP_BREAKOUT, "US:AAPL", A2_T2, US_CREATED_NS);
+    let record = registry.get(&id).expect("record");
+    let us_t2 = us(fixed(150_037, 3), fixed(146, 0), Timing::LineCross);
+    let facts = setup_scenario(&SETUP_BREAKOUT, record, &us_t2, &nyse)
+        .expect("US facts")
+        .facts;
+    assert_eq!(
+        (facts.entry_price, facts.stop_price, facts.structure_floor),
+        (usd(1_500_400), Some(usd(1_445_000)), Some(usd(1_460_000)))
+    );
+    assert_eq!(facts.expiry_at_ns, US_EXPIRY_NS);
+    on_candidate_ready(record, &facts, &SETUP_BREAKOUT).expect("the kernel takes the US facts");
+
+    // US, T4: E down onto the cent, $150.03.
+    let (retest_registry, retest_id) =
+        setup_candidate(&SETUP_RETEST, "US:AAPL", B1_T4, US_CREATED_NS);
+    let retest = retest_registry.get(&retest_id).expect("record");
+    let us_t4 = us(fixed(150_037, 3), fixed(146, 0), Timing::LimitAtLine);
+    assert_eq!(
+        setup_scenario(&SETUP_RETEST, retest, &us_t4, &nyse)
+            .expect("US T4 facts")
+            .facts
+            .entry_price,
+        usd(1_500_300)
+    );
+
+    // Under $1 the grid is $0.0001: E $0.51237 (scale 5) up = $0.5124, written
+    // at the lane's scale 4; X $0.50; ATR $0.04: H = $0.5000 − ⌈0.5 × $0.04⌉ =
+    // $0.4800; E − H = 6.3 % of E.
+    let penny = SetupInputs {
+        last_price: usd(5_200),
+        atr_14: AtrValue::new(0.04, 4).expect("atr"),
+        ..us(fixed(51_237, 5), fixed(5, 1), Timing::LineCross)
+    };
+    let facts = setup_scenario(&SETUP_BREAKOUT, record, &penny, &nyse)
+        .expect("sub-dollar facts")
+        .facts;
+    assert_eq!(
+        (facts.entry_price, facts.stop_price, facts.structure_floor),
+        (usd(5_124), Some(usd(4_800)), Some(usd(5_000)))
+    );
+    // A lane too coarse for the tick is refused, never rounded twice: a cent
+    // lane cannot write $0.5124.
+    let cent_lane = SetupInputs {
+        last_price: fixed(52, 2),
+        atr_14: AtrValue::new(0.04, 2).expect("atr"),
+        ..penny.clone()
+    };
+    assert_eq!(
+        setup_scenario(&SETUP_BREAKOUT, record, &cent_lane, &nyse),
+        Err(FactoryRefusal::MixedScale {
+            field: "entry",
+            expected: 2,
+            found: 5,
+        })
+    );
+}
+
+/// Every refusal of the setup factory, in its order (`factory.rs` module doc,
+/// `SETUP_SCENARIO_FACTORY_V1`): the KR A2 box breakout on T2 — E 50,000,
+/// X 48,000, last 50,500, ATR 1,000, so H = 47,500 — moved one fact at a time.
+#[test]
+fn setup_factory_refusals() {
+    let (registry, id) = setup_candidate(&SETUP_BREAKOUT, SAMSUNG, A2_T2, CREATED_NS);
+    let record = registry.get(&id).expect("record");
+    let base = kr_setup(px(50_000), px(48_000), Timing::LineCross);
+    let run = |ir: &NormalizedStrategyIr, inputs: &SetupInputs| {
+        setup_scenario(ir, record, inputs, &*CALENDAR)
+    };
+    let refused = |inputs: &SetupInputs| run(&SETUP_BREAKOUT, inputs).expect_err("refused");
+    let at = |scope: &str, inputs: &SetupInputs| {
+        setup_scenario_at(
+            &SETUP_BREAKOUT,
+            scope,
+            "SCN:golden".to_owned(),
+            CREATED_NS,
+            inputs,
+            &*CALENDAR,
+        )
+    };
+    let facts = run(&SETUP_BREAKOUT, &base).expect("facts").facts;
+    assert_eq!(
+        (facts.entry_price, facts.stop_price, facts.structure_floor),
+        (px(50_000), Some(px(47_500)), Some(px(48_000)))
+    );
+
+    // Pin: the setup producer on a breakout pin, a breakout producer on the
+    // setup pin.
+    let breakout = compile_ir(&S04_1_4_0);
+    assert_eq!(
+        run(&breakout, &base),
+        Err(FactoryRefusal::UnsupportedFactory {
+            pin: "SWING_SCENARIO_FACTORY_V2@1.0.0".to_owned(),
+        })
+    );
+    assert_eq!(
+        swing_scenario_at(
+            &SETUP_BREAKOUT,
+            "SCN:golden".to_owned(),
+            CREATED_NS,
+            &standard(),
+            &*CALENDAR
+        ),
+        Err(FactoryRefusal::UnsupportedFactory {
+            pin: "SETUP_SCENARIO_FACTORY_V1@1.0.0".to_owned(),
+        })
+    );
+    // Labels: the breakout's entry label on the setup pin.
+    let mut trigger_label = SETUP_BREAKOUT.clone();
+    trigger_label.scenario.coordinates.entry = TRIGGER_LEVEL.to_owned();
+    assert_eq!(
+        run(&trigger_label, &base),
+        Err(FactoryRefusal::UnsupportedLabel {
+            coordinate: "entry",
+            label: Some(TRIGGER_LEVEL.to_owned()),
+        })
+    );
+    // Cushion: a position body without the §4-1 keys has no X·H model.
+    let mut no_cushion = SETUP_BREAKOUT.clone();
+    let removed = no_cushion
+        .position_policy
+        .body
+        .remove("hard_stop_cushion_atr");
+    assert!(removed.is_some(), "the IR states the cushion");
+    assert_eq!(
+        run(&no_cushion, &base),
+        Err(FactoryRefusal::NoHardStopCushion)
+    );
+    // Calendar: another market's.
+    let nyse = UsRuleCalendar::nyse("golden-us").expect("NYSE calendar");
+    assert_eq!(
+        setup_scenario(&SETUP_BREAKOUT, record, &base, &nyse),
+        Err(FactoryRefusal::CalendarMarketMismatch {
+            instrument: MarketId::Kr,
+            calendar: MarketId::Us,
+        })
+    );
+
+    // Pair (SETUP_NOT_LIVE).
+    let not_live = |reason: &'static str| -> Result<SwingScenario, FactoryRefusal> {
+        Err(FactoryRefusal::SetupNotLive { reason })
+    };
+    let mut no_rule = SETUP_BREAKOUT.clone();
+    no_rule.discovery.policy_ref = None;
+    assert_eq!(
+        run(&no_rule, &base),
+        not_live("the package pins no setup discovery rule")
+    );
+    // B1 is the retest rule's pair, not the breakout rule's.
+    assert_eq!(
+        at(B1_T4, &base),
+        not_live("the candidate's scope is no pair of the package's discovery rule")
+    );
+    // A5 on T3 is the rule's pair, and T2 inputs are not its.
+    assert_eq!(
+        at("D1_SETUP_A5_HIGH_TIGHT_FLAG_T3", &base),
+        not_live("the inputs carry another timing than the candidate's pair")
+    );
+    // Another detection than the candidate's — the record-free form has none
+    // to hold the inputs to.
+    let later = SetupInputs {
+        detected_at_ns: CREATED_NS - 2,
+        ..base.clone()
+    };
+    assert_eq!(
+        run(&SETUP_BREAKOUT, &later),
+        not_live("the inputs carry another detection than the candidate's")
+    );
+    assert!(at(A2_T2, &later).is_ok());
+    let no_entry = SetupInputs {
+        entry: px(0),
+        ..base.clone()
+    };
+    assert_eq!(
+        run(&SETUP_BREAKOUT, &no_entry),
+        not_live("the pair's entry line is not a positive price")
+    );
+
+    // Scale: the last close off the lane's scale, or not positive.
+    let fine_last = SetupInputs {
+        last_price: fixed(5_050_000, 2),
+        ..base.clone()
+    };
+    assert_eq!(
+        refused(&fine_last),
+        FactoryRefusal::MixedScale {
+            field: "last_price",
+            expected: 0,
+            found: 2,
+        }
+    );
+    let zero_last = SetupInputs {
+        last_price: px(0),
+        ..base.clone()
+    };
+    assert_eq!(
+        refused(&zero_last),
+        FactoryRefusal::NotPositive {
+            field: "last_price"
+        }
+    );
+
+    // E: 0.4 won on T4 goes down onto the 1-won tick: no positive tick.
+    let (retest_registry, retest_id) = setup_candidate(&SETUP_RETEST, SAMSUNG, B1_T4, CREATED_NS);
+    let retest = retest_registry.get(&retest_id).expect("record");
+    let sub_tick = SetupInputs {
+        entry: fixed(4, 1),
+        timing: Timing::LimitAtLine,
+        ..base.clone()
+    };
+    assert_eq!(
+        setup_scenario(&SETUP_RETEST, retest, &sub_tick, &*CALENDAR),
+        Err(FactoryRefusal::DegenerateEntry {
+            breakout_level: fixed(4, 1),
+        })
+    );
+
+    // X: not below E on the tick grid — 50,040 goes down onto the 100-won
+    // tick, 50,000 = E — or not above zero, as published or once on the grid.
+    let x_at_entry = SetupInputs {
+        invalidation: px(50_040),
+        ..base.clone()
+    };
+    assert_eq!(
+        refused(&x_at_entry),
+        FactoryRefusal::NoInvalidationStructure {
+            reason: "the invalidation line is not below the entry",
+        }
+    );
+    for invalidation in [px(0), px(-1), fixed(4, 1)] {
+        let no_x = SetupInputs {
+            invalidation,
+            ..base.clone()
+        };
+        assert_eq!(
+            refused(&no_x),
+            FactoryRefusal::NoInvalidationStructure {
+                reason: "the invalidation line is not above zero",
+            },
+            "{invalidation:?}"
+        );
+    }
+
+    // H: X 400 less a 500 cushion is not above zero.
+    let low_x = SetupInputs {
+        invalidation: px(400),
+        ..base.clone()
+    };
+    assert_eq!(
+        refused(&low_x),
+        FactoryRefusal::DegenerateStop {
+            reason: "the hard stop is not above zero",
+        }
+    );
+
+    // Width: X 46,500 → H 46,000, E − H = 4,000 = exactly 8 % of 50,000:
+    // allowed; X 46,450 → H 45,950, 4,050 is over the cap.
+    let at_cap = SetupInputs {
+        invalidation: px(46_500),
+        ..base.clone()
+    };
+    assert_eq!(
+        run(&SETUP_BREAKOUT, &at_cap).map(|scenario| scenario.facts.stop_price),
+        Ok(Some(px(46_000)))
+    );
+    let over_cap = SetupInputs {
+        invalidation: px(46_450),
+        ..base.clone()
+    };
+    assert_eq!(
+        refused(&over_cap),
+        FactoryRefusal::StopTooWide {
+            entry: px(50_000),
+            hard_stop: px(45_950),
+            cap_ppm: 80_000,
+        }
+    );
+
+    // Stale: a last close 55,555 is 9.9996 % above E — allowed; 55,556 is
+    // over 10 %.
+    let at_stale = SetupInputs {
+        last_price: px(55_555),
+        ..base.clone()
+    };
+    assert!(run(&SETUP_BREAKOUT, &at_stale).is_ok());
+    let stale = SetupInputs {
+        last_price: px(55_556),
+        ..base.clone()
+    };
+    assert_eq!(
+        refused(&stale),
+        FactoryRefusal::StaleBreakout {
+            last: px(55_556),
+            entry: px(50_000),
+        }
+    );
+
+    // Reach: with ATR 600 the horizon is 1.5 × 600 × 5 = 4,500 (H = 48,000 −
+    // 300); a last close 54,500 is within it, 54,501 is not (8.3 %, inside
+    // the stale gate).
+    let in_reach = SetupInputs {
+        last_price: px(54_500),
+        atr_14: atr(600.0),
+        ..base.clone()
+    };
+    assert!(run(&SETUP_BREAKOUT, &in_reach).is_ok());
+    let out_of_reach = SetupInputs {
+        last_price: px(54_501),
+        atr_14: atr(600.0),
+        ..base.clone()
+    };
+    assert_eq!(
+        refused(&out_of_reach),
+        FactoryRefusal::EntryUnreachable {
+            last: px(54_501),
+            entry: px(50_000),
+        }
+    );
+
+    // Expiry: a calendar that ends a day before the 5th trading day.
+    assert_eq!(
+        setup_scenario(
+            &SETUP_BREAKOUT,
+            record,
+            &base,
+            &kr_calendar(SEP_28, &[SEP_24])
+        ),
+        Err(FactoryRefusal::CalendarUnknown {
+            created_at_ns: CREATED_NS
+        })
+    );
+
+    // Order: the pair before a scale it would also break; the width before
+    // the stale gate.
+    let both = SetupInputs {
+        last_price: fixed(5_050_000, 2),
+        timing: Timing::CloseConfirm,
+        ..base.clone()
+    };
+    assert_eq!(refused(&both).code(), "SETUP_NOT_LIVE");
+    let wide_and_stale = SetupInputs {
+        invalidation: px(46_450),
+        last_price: px(55_556),
+        ..base.clone()
+    };
+    assert_eq!(refused(&wide_and_stale).code(), "STOP_TOO_WIDE");
 }

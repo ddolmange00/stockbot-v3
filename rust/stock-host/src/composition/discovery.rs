@@ -63,12 +63,50 @@
 //!    `STRATEGY.md` §4-1 X/H model `swing_v2`) builds the facts, which
 //!    attach at `at`. A missing input waits (the candidate stays `OBSERVING`).
 //! 3. **Family.** [`classify_family_v0`] over the live detection and the latest
-//!    completed close of each planned package's `discovery.primary_tf`:
+//!    completed close of each planned breakout package's `discovery.primary_tf`:
 //!    `F02_BREAKOUT_CONTINUATION` only when every such close confirms it. A
 //!    Family is published only when it differs from the one the scan holds (no
 //!    Family held counts as `UNRESOLVED`), at `at`. An instrument whose
 //!    breakout fact is absent or not `HEALTHY` is not classified: whether a
 //!    detection is live is not known.
+//!
+//! # Setup rules
+//!
+//! A package whose rule is of kind [`DiscoveryKind::Setups`] (STR-31,
+//! `plan/impl/STR-31-setups.md` §1-§2-1) is discovered from the instrument's
+//! `STRUCTURE.SETUPS` fact (`derive.rs`) instead of its breakout, and only with
+//! the setup factory (`SETUP_SCENARIO_FACTORY_V1`; another factory beside such
+//! a rule, or the setup factory beside the breakout rule, is the package's
+//! fault `FACTORY_RULE_MISMATCH` and it is not planned for).
+//!
+//! 1. **Signals.** While the view reports the fact `HEALTHY` and it says
+//!    `setups_judged`, every pair of the rule's [`DiscoveryRule::pairs`] the
+//!    judged day names is a live detection in its own scope
+//!    ([`DiscoveryRule::scope_of`], `D1_SETUP_<SETUP>_<Tn>`): a signal of the
+//!    rule's horizon, its clocks the pair's (`occurred` = `<id>__detected_at_ns`,
+//!    the judged session's completion; the fact's availability and receipt),
+//!    under the breakout's recording rule — nothing while the scope's newest
+//!    candidate is open, was discovered from this session's detection or a
+//!    later one, or closed at or after the decision instant. A judged day that
+//!    names no pair of the rule signals nothing; a fact that is not judged
+//!    (`setups_judged` false — a window the lake does not judge) decides
+//!    nothing.
+//! 2. **Scenarios.** An `OBSERVING` candidate of a setup scope
+//!    ([`DiscoveryRule::owns_scope`]) is composed from its pair
+//!    ([`DiscoveryRule::pair_of_scope`]) on the judged day: its entry and
+//!    invalidation lines as published (the factory rounds them),
+//!    `<id>__detected_at_ns`, the pair's timing, `FEATURE.atr_14` (`HEALTHY`, on
+//!    the daily bars' price scale) and the latest completed `entry.trigger_tf`
+//!    close as the last price — [`SetupInputs`], [`setup_scenario`]. No judged
+//!    day, or a missing input, waits; a judged day without the pair closes it
+//!    as `STRUCTURE_LOST` with the factory's `SETUP_NOT_LIVE` (the factory's
+//!    inputs cannot say the pair is absent, so the planner raises the
+//!    refusal); a later detection of the pair supersedes it and an earlier one
+//!    waits, as for the breakout; every factory refusal closes it as
+//!    `STRUCTURE_LOST` with the refusal's code (`SETUP_NOT_LIVE`,
+//!    `NO_INVALIDATION_STRUCTURE`, `STOP_TOO_WIDE`, `DEGENERATE_STOP`, …).
+//! 3. **Family.** None: Family v0 knows the two breakout detectors only, and a
+//!    setup package carries no eligible Family.
 //!
 //! # Closes
 //!
@@ -77,10 +115,11 @@
 //!
 //! | when | reason | code |
 //! |---|---|---|
-//! | the factory, the entry's tick rounding or a key-level kernel refuses | `STRUCTURE_LOST` | the refusal's code (`STALE_BREAKOUT`, `ENTRY_UNREACHABLE`, …, `KERNEL_REFUSED`) |
+//! | the factory, the entry's tick rounding or a key-level kernel refuses | `STRUCTURE_LOST` | the refusal's code (`STALE_BREAKOUT`, `ENTRY_UNREACHABLE`, …, `KERNEL_REFUSED`; a setup's `SETUP_NOT_LIVE`, `NO_INVALIDATION_STRUCTURE`, `STOP_TOO_WIDE`, …) |
 //! | the calendar cannot place the latest `D1` bar in a trading week (it does not know a day of that week) | `STRUCTURE_LOST` | `CALENDAR_UNKNOWN` — the factory's code for a day the calendar does not know |
 //! | the breakout fact is `HEALTHY` and no detection is live | `STRUCTURE_LOST` | `DETECTION_ENDED` |
-//! | the live detection is a later one than the candidate was discovered from (an earlier one is not its own: it waits) | `SUPERSEDED` | `DETECTION_SUPERSEDED` |
+//! | the setups fact is `HEALTHY`, judged and does not name the candidate's pair | `STRUCTURE_LOST` | `SETUP_NOT_LIVE` — the setup factory's code, which the planner raises for a pair its inputs cannot carry |
+//! | the live detection (of the pair, for a setup) is a later one than the candidate was discovered from (an earlier one is not its own: it waits) | `SUPERSEDED` | `DETECTION_SUPERSEDED` |
 //! | the facts would expire at or before the decision instant | `HORIZON_EXPIRED` | `HORIZON_EXPIRED` |
 //!
 //! `STRATEGY.md` §4: a candidate ends at its horizon, when its structure or
@@ -93,7 +132,11 @@
 //! Data that cannot be read — a `STRUCTURE.BREAKOUT` fact that claims a
 //! detection without a positive level, a known detector or a `detected_at_ns`
 //! at or before the fact's own instant, or lacks the `breakout_detected` flag;
-//! a `FEATURE.atr_14` that is not an ATR — is a fault
+//! a `STRUCTURE.SETUPS` fact without `setups_judged`, or naming a pair without
+//! all of its keys, with lines not `0 < invalidation < entry`, a
+//! `detected_at_ns` after the fact or a pair not `bucket_ready` and
+//! `proximity_ok` (`SETUPS_UNREADABLE`); a `FEATURE.atr_14` that is not an
+//! ATR — is a fault
 //! of that instrument: it is named in [`DiscoveryPlan::faults`] and read as
 //! unknown, which plans nothing for it. It never refuses the call.
 
@@ -104,6 +147,7 @@ use stock_data::bar::{Bar, to_f64};
 use stock_data::calendar::{MarketCalendar, local_datetime, market_tz};
 use stock_data::indicators::AtrValue;
 use stock_data::resample::session_interval;
+use stock_data::screen::setups::{self, Timing};
 use stock_data::structure::breakout::{Detection, Detector};
 use stock_data::structure::key_levels::{KeyLevelInputs, build_key_levels, resolve_base_low};
 use stock_domain::arrow_schema::Timeframe;
@@ -112,20 +156,24 @@ use stock_domain::error::DomainError;
 use stock_domain::family::Family;
 use stock_domain::instrument::InstrumentId;
 use stock_domain::market::MarketId;
+use stock_domain::numeric::Price;
 use stock_domain::quality::Quality;
 use stock_domain::scenario::Horizon;
 use stock_domain::time::Pit4;
 use stock_strategy::ir::{NormalizedStrategyIr, RawIdentity};
 use stock_strategy::lifecycle::{
     BASE_MAX_ATR, BreakoutDetection, CandidateRecord, CandidateRegistry, DiscoverySignal,
-    FIRST_EPOCH, ScenarioFactory, ScenarioFacts, SupportZone, SwingInputs, classify_family_v0,
-    swing_scenario, trigger_level,
+    FIRST_EPOCH, FactoryRefusal, ScenarioFactory, ScenarioFacts, SetupInputs, SupportZone,
+    SwingInputs, classify_family_v0, setup_scenario, swing_scenario, trigger_level,
 };
 use stock_strategy::registry::capability::CapabilityId;
-use stock_strategy::registry::policy::DiscoveryRule;
+use stock_strategy::registry::policy::{DiscoveryKind, DiscoveryRule};
 use stock_stream::facts::NormalizedFact;
 
-use super::derive::daily_lane;
+use super::derive::{
+    SETUP_BUCKET_READY, SETUP_DETECTED_AT_NS, SETUP_ENTRY, SETUP_FIRED, SETUP_INVALIDATION,
+    SETUP_PROXIMITY_OK, SETUPS, SETUPS_JUDGED, daily_lane, setup_key,
+};
 use super::derive_basis::PriceBasisBook;
 use super::runner::{DecisionInputs, Injected};
 use super::scan::{FamilyFact, ScanRuntime};
@@ -258,6 +306,33 @@ struct Live<'v> {
     fact: &'v NormalizedFact,
 }
 
+/// One `(setup, timing)` pair of `setups::SETUP_TIMINGS` — the pair a setup
+/// rule lists and a setup candidate's scope names (STR-31 §2-1).
+type SetupPair = (&'static str, Timing);
+
+/// The instrument's setups on one view (module doc, "Setup rules").
+enum Setups<'v> {
+    /// No `HEALTHY` fact, a window the lake does not judge (`setups_judged`
+    /// false), or one that cannot be read: nothing is decided.
+    Unknown,
+    /// The day was judged: its candidate-shaped pairs. A pair it does not
+    /// name was decided not shaped.
+    Judged(BTreeMap<SetupPair, SetupLive<'v>>),
+}
+
+/// One candidate-shaped pair of the judged day.
+struct SetupLive<'v> {
+    /// `<id>__entry`, `<id>__invalidation`: the lines, on the lane's basis,
+    /// before the factory's tick rounding.
+    entry: Price,
+    invalidation: Price,
+    /// `<id>__detected_at_ns`: the judged session's completion — the
+    /// detection's identity and event instant.
+    detected_at_ns: i64,
+    /// The fact it was read from: availability and receipt.
+    fact: &'v NormalizedFact,
+}
+
 /// What an `OBSERVING` candidate gets on this call.
 enum Step {
     /// An input is missing: nothing yet.
@@ -309,11 +384,33 @@ impl DiscoveryPlanner {
             let Some(rule) = ir.discovery.policy_ref.as_ref().and_then(DiscoveryRule::of) else {
                 continue;
             };
-            if let Err(refusal) = ScenarioFactory::of(ir) {
+            let factory = match ScenarioFactory::of(ir) {
+                Ok(factory) => factory,
+                Err(refusal) => {
+                    plan.faults.push(PlanFault {
+                        scope: strategy_id.to_string(),
+                        code: refusal.code(),
+                        detail: format!("{refusal}: no candidate of it could get a scenario"),
+                    });
+                    continue;
+                }
+            };
+            // A breakout candidate's facts come from the swing factories, a
+            // setup candidate's from the setup factory only (STR-31 §2-1).
+            let fits = match rule.kind() {
+                DiscoveryKind::Breakout => !matches!(factory, ScenarioFactory::SetupV1),
+                DiscoveryKind::Setups => matches!(factory, ScenarioFactory::SetupV1),
+            };
+            if !fits {
                 plan.faults.push(PlanFault {
                     scope: strategy_id.to_string(),
-                    code: refusal.code(),
-                    detail: format!("{refusal}: no candidate of it could get a scenario"),
+                    code: "FACTORY_RULE_MISMATCH",
+                    detail: format!(
+                        "{} pins {factory:?} beside the discovery rule {}: no candidate of it \
+                         could get a scenario",
+                        strategy_id,
+                        rule.pin()
+                    ),
                 });
                 continue;
             }
@@ -326,11 +423,34 @@ impl DiscoveryPlanner {
         if packages.is_empty() {
             return Ok(plan);
         }
+        let reads =
+            |kind: DiscoveryKind| packages.iter().any(|package| package.rule.kind() == kind);
+        let (breakouts, setup_rules) =
+            (reads(DiscoveryKind::Breakout), reads(DiscoveryKind::Setups));
         for (instrument, view) in last {
-            let breakout = read_breakout(view, &mut plan.faults);
-            signals(instrument, &breakout, &packages, scan, at, &mut plan)?;
+            let breakout = if breakouts {
+                read_breakout(view, &mut plan.faults)
+            } else {
+                Breakout::Unknown
+            };
+            let setups = if setup_rules {
+                read_setups(view, &mut plan.faults)
+            } else {
+                Setups::Unknown
+            };
+            signals(
+                instrument, &breakout, &setups, &packages, scan, at, &mut plan,
+            )?;
             scenarios(
-                instrument, view, &breakout, &packages, bars, basis, scan, at, &mut plan,
+                instrument,
+                view,
+                (&breakout, &setups),
+                &packages,
+                bars,
+                basis,
+                scan,
+                at,
+                &mut plan,
             );
             family(
                 instrument, view, &breakout, &packages, bars, scan, at, &mut plan,
@@ -433,72 +553,205 @@ fn healthy_fact<'v>(view: &'v TruthView, capability: &str) -> Option<&'v Normali
     view.facts.get(&id)
 }
 
+/// The view's setups (module doc, "Setup rules"), a fault for what cannot be
+/// read: a judged fact names a pair only with all of its keys — positive
+/// lines, the invalidation under the entry, a `detected_at_ns` (scale 0) at
+/// or before the fact's own instant, and the three flags with `bucket_ready`
+/// and `proximity_ok` set (the producer writes candidate-shaped pairs only).
+fn read_setups<'v>(view: &'v TruthView, faults: &mut Vec<PlanFault>) -> Setups<'v> {
+    let Some(fact) = healthy_fact(view, SETUPS) else {
+        return Setups::Unknown;
+    };
+    let mut fault = |detail: String| {
+        faults.push(PlanFault {
+            scope: view.instrument.clone(),
+            code: "SETUPS_UNREADABLE",
+            detail: format!("{SETUPS} at {}: {detail}", fact.occurred_at_ns),
+        });
+        Setups::Unknown
+    };
+    match fact.flags.get(SETUPS_JUDGED) {
+        None => return fault("no setups_judged flag".to_string()),
+        // A window the lake does not judge: nothing was decided.
+        Some(false) => return Setups::Unknown,
+        Some(true) => {}
+    }
+    let mut judged = BTreeMap::new();
+    for pair in setups::SETUP_TIMINGS {
+        let id = setups::fact_id(pair.0, pair.1);
+        let key = |field: &str| setup_key(&id, field);
+        let (entry, invalidation, detected_at, fired, ready, reach) = (
+            fact.values.get(&key(SETUP_ENTRY)).copied(),
+            fact.values.get(&key(SETUP_INVALIDATION)).copied(),
+            fact.values.get(&key(SETUP_DETECTED_AT_NS)).copied(),
+            fact.flags.get(&key(SETUP_FIRED)).copied(),
+            fact.flags.get(&key(SETUP_BUCKET_READY)).copied(),
+            fact.flags.get(&key(SETUP_PROXIMITY_OK)).copied(),
+        );
+        let named = [entry, invalidation, detected_at]
+            .iter()
+            .any(Option::is_some)
+            || [fired, ready, reach].iter().any(Option::is_some);
+        if !named {
+            continue;
+        }
+        let (Some(entry), Some(invalidation), Some(detected_at), Some(_), Some(true), Some(true)) =
+            (entry, invalidation, detected_at, fired, ready, reach)
+        else {
+            return fault(format!(
+                "{id}: a pair needs its lines, its detection instant and its flags, \
+                 bucket_ready and proximity_ok set"
+            ));
+        };
+        if invalidation.raw() <= 0 || entry.raw() <= 0 || to_f64(invalidation) >= to_f64(entry) {
+            return fault(format!(
+                "{id}: the lines are not 0 < invalidation < entry ({invalidation:?} / {entry:?})"
+            ));
+        }
+        if detected_at.scale() != 0
+            || detected_at.raw() <= 0
+            || detected_at.raw() > fact.occurred_at_ns
+        {
+            return fault(format!(
+                "{id}: a detected_at_ns {detected_at:?} not at or before the fact"
+            ));
+        }
+        judged.insert(
+            pair,
+            SetupLive {
+                entry,
+                invalidation,
+                detected_at_ns: detected_at.raw(),
+                fact,
+            },
+        );
+    }
+    Setups::Judged(judged)
+}
+
 // ── 1. signals ───────────────────────────────────────────────────────────────
 
 fn signals(
     instrument: &str,
     breakout: &Breakout<'_>,
+    setups: &Setups<'_>,
     packages: &[Discovering<'_>],
     scan: &ScanRuntime,
     at: Pit4,
     plan: &mut DiscoveryPlan,
 ) -> Result<(), DiscoveryError> {
-    let Breakout::Live(live) = breakout else {
-        return Ok(());
-    };
-    let now = at.decision_at_ns();
-    let detected_at = live.detected_at_ns;
     for package in packages {
-        if !package.rule.detectors().contains(&live.detector.code()) {
-            continue;
-        }
-        let newest = newest_candidate(
-            scan.candidates(),
-            instrument,
-            &package.ir.identity,
-            package.rule.structural_scope(),
-            package.rule.horizon(),
-        )?;
-        if let Some(record) = newest {
-            let recorded = record.is_open()
-                || record.created().occurred_at_ns() >= detected_at
-                || record
-                    .terminal()
-                    .is_some_and(|(_, closed_at_ns)| closed_at_ns >= now);
-            if recorded {
-                continue;
+        match package.rule.kind() {
+            DiscoveryKind::Breakout => {
+                let Breakout::Live(live) = breakout else {
+                    continue;
+                };
+                let Some(scope) = package.rule.structural_scope() else {
+                    continue;
+                };
+                if package.rule.detectors().contains(&live.detector.code()) {
+                    signal(
+                        instrument,
+                        package,
+                        scope,
+                        (live.detected_at_ns, live.fact),
+                        scan,
+                        at,
+                        plan,
+                    )?;
+                }
             }
-        }
-        match signal_of(instrument, live, package.rule, now) {
-            Ok(signal) => plan.signals.push((signal, package.strategy_id.to_string())),
-            Err(detail) => plan.faults.push(PlanFault {
-                scope: instrument.to_string(),
-                code: "SIGNAL_REFUSED",
-                detail,
-            }),
+            // One signal per pair of the rule the judged day names, each in
+            // its own scope (module doc, "Setup rules").
+            DiscoveryKind::Setups => {
+                let Setups::Judged(judged) = setups else {
+                    continue;
+                };
+                for pair in package.rule.pairs() {
+                    let (Some(live), Some(scope)) =
+                        (judged.get(pair), package.rule.scope_of(*pair))
+                    else {
+                        continue;
+                    };
+                    signal(
+                        instrument,
+                        package,
+                        &scope,
+                        (live.detected_at_ns, live.fact),
+                        scan,
+                        at,
+                        plan,
+                    )?;
+                }
+            }
         }
     }
     Ok(())
 }
 
-/// The discovery hit of a live detection: the rule's scope and horizon, the
-/// detection's clocks, decided at `now`.
+/// The discovery hit of `package` in `scope` for the detection made at
+/// `detected_at_ns` and read from `fact`, unless the registry would not record
+/// it (module doc, step 1): the identity's newest candidate is open, was
+/// discovered from this detection or a later one, or closed at or after the
+/// decision instant.
+fn signal(
+    instrument: &str,
+    package: &Discovering<'_>,
+    scope: &str,
+    (detected_at_ns, fact): (i64, &NormalizedFact),
+    scan: &ScanRuntime,
+    at: Pit4,
+    plan: &mut DiscoveryPlan,
+) -> Result<(), DiscoveryError> {
+    let now = at.decision_at_ns();
+    let horizon = package.rule.horizon();
+    let newest = newest_candidate(
+        scan.candidates(),
+        instrument,
+        &package.ir.identity,
+        scope,
+        horizon,
+    )?;
+    if let Some(record) = newest {
+        let recorded = record.is_open()
+            || record.created().occurred_at_ns() >= detected_at_ns
+            || record
+                .terminal()
+                .is_some_and(|(_, closed_at_ns)| closed_at_ns >= now);
+        if recorded {
+            return Ok(());
+        }
+    }
+    match signal_of(instrument, scope, horizon, (detected_at_ns, fact), now) {
+        Ok(signal) => plan.signals.push((signal, package.strategy_id.to_string())),
+        Err(detail) => plan.faults.push(PlanFault {
+            scope: instrument.to_string(),
+            code: "SIGNAL_REFUSED",
+            detail,
+        }),
+    }
+    Ok(())
+}
+
+/// The discovery hit of a live detection: the scope and horizon, the
+/// detection's clocks (`occurred` = `detected_at_ns`, the fact's availability
+/// and receipt), decided at `now`.
 fn signal_of(
     instrument: &str,
-    live: &Live<'_>,
-    rule: DiscoveryRule,
+    scope: &str,
+    horizon: Horizon,
+    (detected_at_ns, fact): (i64, &NormalizedFact),
     now: i64,
 ) -> Result<DiscoverySignal, String> {
     let id = InstrumentId::new(instrument).map_err(|error| error.to_string())?;
     let clocks = Pit4::new(
-        live.detected_at_ns,
-        live.fact.available_at_ns,
-        live.fact.ingested_at_ns,
+        detected_at_ns,
+        fact.available_at_ns,
+        fact.ingested_at_ns,
         now,
     )
     .map_err(|error| error.to_string())?;
-    DiscoverySignal::new(id, rule.structural_scope(), rule.horizon(), clocks)
-        .map_err(|error| error.to_string())
+    DiscoverySignal::new(id, scope, horizon, clocks).map_err(|error| error.to_string())
 }
 
 /// The newest candidate of an identity: the registry numbers the epochs of
@@ -535,7 +788,7 @@ fn newest_candidate<'r>(
 fn scenarios(
     instrument: &str,
     view: &TruthView,
-    breakout: &Breakout<'_>,
+    (breakout, setups): (&Breakout<'_>, &Setups<'_>),
     packages: &[Discovering<'_>],
     bars: &BarStore,
     basis: &PriceBasisBook,
@@ -551,20 +804,26 @@ fn scenarios(
         let Some(package) = packages.iter().find(|package| {
             package.strategy_id == id.strategy_id()
                 && package.ir.identity.version == id.strategy_version()
-                && package.rule.structural_scope() == id.structural_scope()
+                && package.rule.owns_scope(id.structural_scope())
                 && package.rule.horizon() == id.horizon()
         }) else {
             continue;
         };
-        match compose(
-            record,
-            package.ir,
-            view,
-            breakout,
-            (bars, basis),
-            at,
-            &mut plan.faults,
-        ) {
+        let step = match package.rule.kind() {
+            DiscoveryKind::Breakout => compose(
+                record,
+                package.ir,
+                view,
+                breakout,
+                (bars, basis),
+                at,
+                &mut plan.faults,
+            ),
+            DiscoveryKind::Setups => {
+                compose_setup(record, package, view, setups, bars, at, &mut plan.faults)
+            }
+        };
+        match step {
             Step::Wait => {}
             Step::Attach(facts) => plan.scenario_facts.push((id.clone(), facts, at)),
             Step::Close(why, code) => plan.closes.push(PlannedClose {
@@ -698,6 +957,84 @@ fn compose(
     }
 }
 
+/// The setup factory's inputs for one `OBSERVING` setup candidate and what the
+/// factory makes of them (module doc, "Setup rules"): the pair its scope
+/// names, read from the judged day's `STRUCTURE.SETUPS`; `FEATURE.atr_14` on
+/// the daily bars' price scale; the latest completed `entry.trigger_tf` close
+/// as the last price. The lines are the fact's, before rounding — the
+/// factory rounds them and judges the stop (`SetupInputs`).
+fn compose_setup(
+    record: &CandidateRecord,
+    package: &Discovering<'_>,
+    view: &TruthView,
+    setups: &Setups<'_>,
+    bars: &BarStore,
+    at: Pit4,
+    faults: &mut Vec<PlanFault>,
+) -> Step {
+    let structure_lost =
+        |code: &str| Step::Close(CandidateTerminalReason::StructureLost, code.to_string());
+    let Setups::Judged(judged) = setups else {
+        return Step::Wait;
+    };
+    let Some(pair) = package.rule.pair_of_scope(record.id().structural_scope()) else {
+        return Step::Wait;
+    };
+    // The judged day no longer names the pair: it is not live. The factory's
+    // own refusal for it — its inputs cannot say "absent", so the planner
+    // raises it (`FactoryRefusal::SetupNotLive`).
+    let Some(live) = judged.get(&pair) else {
+        let refusal = FactoryRefusal::SetupNotLive {
+            reason: "the judged day does not name the candidate's pair",
+        };
+        return structure_lost(refusal.code());
+    };
+    // The candidate's detection is the one its creation names; a later one
+    // replaced it, an earlier one is not its own.
+    match live.detected_at_ns.cmp(&record.created().occurred_at_ns()) {
+        Ordering::Greater => {
+            return Step::Close(
+                CandidateTerminalReason::Superseded,
+                DETECTION_SUPERSEDED.to_string(),
+            );
+        }
+        Ordering::Less => return Step::Wait,
+        Ordering::Equal => {}
+    }
+    let instrument = view.instrument.as_str();
+    let Some(calendar) = bars.calendar(view.market) else {
+        return Step::Wait;
+    };
+    // The ATR was measured on the daily bars: their price scale.
+    let Some(daily) = bars.latest_completed(instrument, Timeframe::D1) else {
+        return Step::Wait;
+    };
+    let Some(atr) = read_atr(view, daily.bar.close().scale(), faults) else {
+        return Step::Wait;
+    };
+    let ir = package.ir;
+    let Some(last) = bars.latest_completed(instrument, ir.entry.trigger_tf) else {
+        return Step::Wait;
+    };
+    let inputs = SetupInputs {
+        market: view.market,
+        last_price: last.bar.close(),
+        entry: live.entry,
+        invalidation: live.invalidation,
+        detected_at_ns: live.detected_at_ns,
+        timing: pair.1,
+        atr_14: atr,
+    };
+    match setup_scenario(ir, record, &inputs, calendar) {
+        Ok(scenario) if scenario.facts.expiry_at_ns <= at.decision_at_ns() => Step::Close(
+            CandidateTerminalReason::HorizonExpired,
+            HORIZON_EXPIRED.to_string(),
+        ),
+        Ok(scenario) => Step::Attach(scenario.facts),
+        Err(refusal) => structure_lost(refusal.code()),
+    }
+}
+
 /// `FEATURE.atr_14` as the statistic on `price_scale` — the scale of the bars
 /// it was measured on, which the breakout level shares. A value that is not
 /// an ATR (not positive, not finite) is a fault.
@@ -766,12 +1103,20 @@ fn family(
         Breakout::Ended => None,
         Breakout::Live(live) => Some(&live.detection),
     };
+    // Family v0 knows the two breakout detectors only: setup packages carry
+    // no eligible Family and take no part (STR-31 §2-1).
     let mut primaries: Vec<Timeframe> = Vec::with_capacity(packages.len());
-    for package in packages {
+    for package in packages
+        .iter()
+        .filter(|package| package.rule.kind() == DiscoveryKind::Breakout)
+    {
         let primary = package.ir.discovery.primary_tf;
         if !primaries.contains(&primary) {
             primaries.push(primary);
         }
+    }
+    if primaries.is_empty() {
+        return;
     }
     let mut classified = Family::F02BreakoutContinuation;
     for timeframe in primaries {

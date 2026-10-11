@@ -10,14 +10,15 @@
 //! | [`CandidateRegistry`] | candidate identity and epochs, `DISCOVERED → OBSERVING → SCENARIO_READY → CLOSED`, the instants of those moves, the entry state and its moves after the trigger (`TRIGGERED → ORDER_PENDING → ACTIVE`, each release back to `WATCH`) with the order intent, the host's decision mark and why_not marker, the wire snapshot | a second open candidate for one identity, a signal older than the identity's last close, any mutation of a `CLOSED` record (revive), a skipped or backward transition, an instant before the record's floor, an expired or duplicate scenario, an order on an expired scenario or under a second intent |
 //! | [`swing_v1`] | the coordinate labels of `SWING_SCENARIO_FACTORY_V1@1.0.0` read into [`ScenarioFacts`] (entry `trigger_level`, stop `base_low`, expiry `queue_ttl_5_trading_days`), chosen by the IR's scenario policy pin ([`ScenarioFactory::of`]) | another pin, a label without a rule, a calendar of another market, a stale breakout, an entry beyond reach, a degenerate entry or stop, an unknown calendar day ([`FactoryRefusal`]) |
 //! | [`swing_v2`] | `SWING_SCENARIO_FACTORY_V2@1.0.0` (`STRATEGY.md` §4-1): the same entry, the invalidation line `X` (the base zone's low) as the structure floor and the hard stop `H = X − cushion` as the stop; [`swing_scenario`] picks V1 or V2 by the pin | as V1, plus no base zone below the entry (`NO_INVALIDATION_STRUCTURE`) and a package without `hard_stop_cushion_atr` |
+//! | [`setup_scenario`] | `SETUP_SCENARIO_FACTORY_V1@1.0.0` (`plan/impl/STR-31-setups.md` §3): a setup candidate's own pair — `E` on the tick grid by its timing, `X` below it as the structure floor, `H = X − cushion` as the stop | a pair that is not the candidate's (`SETUP_NOT_LIVE`), `X` not under `E` (`NO_INVALIDATION_STRUCTURE`), `E − H` over the package's cap (`STOP_TOO_WIDE`), and V2's gates |
 //! | [`on_candidate_ready`] | revision [`FIRST_SCENARIO_REVISION`] of a candidate's [`ScenarioEnvelope`](stock_domain::scenario::ScenarioEnvelope), from the package IR and the coordinate facts | a coordinate the IR declares and the facts lack, a coordinate the IR does not declare, a package or horizon that is not the candidate's, a long geometry that is not `stop < entry < target` |
 //! | [`step_entry`] | one Entry FSM step over [`crate::eval::evaluate_entry`] | a state the scan does not step (`TRIGGERED`, `ORDER_PENDING`, `ACTIVE`) |
 //! | [`classify_family_v0`] | an instrument's Family under [`FAMILY_CLASSIFIER_V0`]: `F02_BREAKOUT_CONTINUATION` or `UNRESOLVED` | a price rescale that leaves `i64` |
 //!
 //! What the kernel does **not** decide: the discovery predicate. Discovery
 //! signals are inputs until a producer exists, and the factory's market facts
-//! (the breakout detection, the support zone, the ATR) are the host's to read
-//! from its views. The mapping of step results onto the `IMP-70` §15
+//! (the breakout detection, the support zone, a setup candidate's pair, the
+//! ATR) are the host's to read from its views. The mapping of step results onto the `IMP-70` §15
 //! why_not codes is the host's (`stock-host` `composition::scan`): the codes
 //! belong to `stock-runtime`, which this crate does not depend on, so the
 //! registry stores the host's code and decision digest as opaque text and
@@ -79,10 +80,10 @@ pub use entry::{EntryAction, EntryStep, WaitReason, step_entry};
 pub use factory::{
     BASE_LOW, BASE_MAX_ATR, BreakoutDetection, FactoryRefusal, FloorSource, INVALIDATION_HARD_STOP,
     MIN_STOP_ATR, QUEUE_TTL_5_TRADING_DAYS, QUEUE_TTL_TRADING_DAYS, REACH_ATR_PER_SESSION,
-    REACH_MAX_PERCENT_OF_PRICE, STALE_BREAKOUT_PERCENT, STOP_BUFFER_ATR, ScenarioFactory,
-    SupportZone, SwingInputs, SwingProvenance, SwingScenario, TRIGGER_LEVEL, entry_unreachable,
-    scenario_id, swing_scenario, swing_scenario_at, swing_v1, swing_v1_at, swing_v2, swing_v2_at,
-    trigger_level,
+    REACH_MAX_PERCENT_OF_PRICE, SETUP_ENTRY_LINE, STALE_BREAKOUT_PERCENT, STOP_BUFFER_ATR,
+    ScenarioFactory, SetupInputs, SupportZone, SwingInputs, SwingProvenance, SwingScenario,
+    TRIGGER_LEVEL, entry_unreachable, scenario_id, setup_scenario, setup_scenario_at,
+    swing_scenario, swing_scenario_at, swing_v1, swing_v1_at, swing_v2, swing_v2_at, trigger_level,
 };
 pub use family::{FAMILY_CLASSIFIER_V0, classify_family_v0};
 pub use scenario::{FIRST_SCENARIO_REVISION, ScenarioFacts, ScenarioRefusal, on_candidate_ready};

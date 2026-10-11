@@ -1,0 +1,379 @@
+//! Golden: the eight STR-31 setup packages as authored under
+//! `strategies/packages/` (`plan/impl/STR-31-setups.md` §2, §8 WP-F) compile
+//! onto the shared model, each package's `pm` fingerprint axis is the one the
+//! capital priority table names (`strategies/capital/setup_priority.v1.json`,
+//! §5 — a row whose `pm` differs is `priority_row_missing`), and
+//! `S04_SWING_BREAKOUT@1.4.0` compiles to what it compiled to before the setup
+//! registrations.
+//!
+//! The package files and the priority table are read at run time, not
+//! embedded: while they are absent the tests that read them are red, and the
+//! crate's other test targets still build. Test by test:
+//! `the_eight_setup_packages_compile` and `every_package_pm_is_the_priority_table_s`
+//! are red until WP-F lands its files; `s04_1_4_0_is_unchanged` is green on
+//! this crate alone.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::LazyLock;
+
+use stock_domain::arrow_schema::Timeframe;
+use stock_strategy::compile;
+use stock_strategy::ir::{CompileContext, CompiledPackage, FamilyGate, InvalidationGuard};
+use stock_strategy::lifecycle::{
+    INVALIDATION_HARD_STOP, QUEUE_TTL_5_TRADING_DAYS, SETUP_ENTRY_LINE, ScenarioFactory,
+};
+use stock_strategy::position_policy_params;
+use stock_strategy::registry::capability::{self, CapabilityId};
+use stock_strategy::registry::policy::{
+    self, D1_BREAKOUT_SCOPE, DiscoveryRule, SETUP_SCENARIO_FACTORY, SETUPS_CAPABILITY,
+};
+
+/// The contract's table (§2, v1.2): package, version, rule, trigger TF, wait
+/// label.
+const PACKAGES: [(&str, &str, DiscoveryRule, Timeframe, &str); 8] = [
+    (
+        "S04_SWING_BREAKOUT",
+        "1.5.0",
+        DiscoveryRule::D1SetupsBreakoutV1,
+        Timeframe::M15,
+        "BREAKOUT_WAIT",
+    ),
+    (
+        "S04_SWING_RETEST",
+        "1.0.0",
+        DiscoveryRule::D1SetupsRetestV1,
+        Timeframe::M15,
+        "RETEST_WAIT",
+    ),
+    (
+        "S03S_SWING_PULLBACK_BUY",
+        "1.0.0",
+        DiscoveryRule::D1SetupsPullbackV1,
+        Timeframe::M15,
+        "SUPPORT_WAIT",
+    ),
+    (
+        "S06_SWING_TREND_FOLLOW",
+        "1.0.0",
+        DiscoveryRule::D1SetupsTrendV1,
+        Timeframe::M15,
+        "SUPPORT_WAIT",
+    ),
+    (
+        "S09_VALUE_PULLBACK_BUY",
+        "1.0.0",
+        DiscoveryRule::D1SetupsValueV1,
+        Timeframe::M15,
+        "REVERSAL_CONFIRM_WAIT",
+    ),
+    (
+        "S10_WYCKOFF_SPRING",
+        "1.0.0",
+        DiscoveryRule::D1SetupsSpringV1,
+        Timeframe::M15,
+        "REVERSAL_CONFIRM_WAIT",
+    ),
+    (
+        "S07_EVENT_GAP_FILL",
+        "1.0.0",
+        DiscoveryRule::D1SetupsGapFillV1,
+        Timeframe::M15,
+        "REVERSAL_CONFIRM_WAIT",
+    ),
+    (
+        "S08_EVENT_CONTINUATION",
+        "1.0.0",
+        DiscoveryRule::D1SetupsEventV1,
+        Timeframe::M1,
+        "BREAKOUT_WAIT",
+    ),
+];
+
+/// `S04_SWING_BREAKOUT@1.5.0`'s guards (§4); the other seven read the kernel
+/// alone.
+const S04_CAN_ARM: &str =
+    "setup_arm AND (NOT setup_needs_rvol OR rvol_band == 'CONFIRMED' OR rvol_band == 'SOFT_ZONE')";
+const S04_CAN_TRIGGER: &str = "setup_fire AND (NOT setup_needs_rvol OR (tick_rvol >= 2.0 AND session_turnover >= turnover_floor))";
+
+static S04_1_4_0: LazyLock<String> = LazyLock::new(|| {
+    include_str!("../../../strategies/packages/S04_SWING_BREAKOUT/1.4.0/strategy.toml")
+        .replace("\r\n", "\n")
+});
+
+/// A repository file, read now; its absence fails the calling test only.
+fn read(relative: &str) -> String {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(relative);
+    fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("{}: {error} (STR-31 WP-F writes it)", path.display()))
+        .replace("\r\n", "\n")
+}
+
+fn package_source(id: &str, version: &str) -> String {
+    read(&format!("strategies/packages/{id}/{version}/strategy.toml"))
+}
+
+fn context() -> CompileContext<'static> {
+    CompileContext::builtin("0.1.0", "0.1.0", 1_758_400_000_000_000_000)
+        .expect("the builtin registries build")
+}
+
+fn compiled_in(source: &str, context: &CompileContext<'_>) -> CompiledPackage {
+    compile(source, context)
+        .unwrap_or_else(|error| panic!("must compile: {} {error}", error.code()))
+}
+
+/// Each package compiles to the contract's row and to the model every setup
+/// package shares (§2 "Shared by all 8", §4 guards, v1.2 trigger TFs):
+/// `SWING_PM_V4` with 1.4.0's values — on M1 the pre-emptive exit counts 45
+/// M1 closes for 1.4.0's 3 M15 closes.
+#[test]
+fn the_eight_setup_packages_compile() {
+    let context = context();
+    let pm_1_4_0 = position_policy_params(&compiled_in(&S04_1_4_0, &context).frozen.ir)
+        .expect("1.4.0's position policy")
+        .canonical_text();
+    for (id, version, rule, trigger, wait_label) in PACKAGES {
+        let name = format!("{id}@{version}");
+        let package = compiled_in(&package_source(id, version), &context);
+        let ir = &package.frozen.ir;
+        assert_eq!(
+            (
+                ir.identity.strategy_id.as_str(),
+                ir.identity.version.as_str()
+            ),
+            (id, version)
+        );
+        assert_eq!(
+            ir.discovery.policy_ref.as_ref().and_then(DiscoveryRule::of),
+            Some(rule),
+            "{name}"
+        );
+        assert_eq!(
+            ScenarioFactory::of(ir),
+            Ok(ScenarioFactory::SetupV1),
+            "{name}"
+        );
+        assert_eq!(ir.entry.trigger_tf, trigger, "{name}");
+        let coordinates = &ir.scenario.coordinates;
+        assert_eq!(coordinates.entry, SETUP_ENTRY_LINE, "{name}");
+        assert_eq!(
+            coordinates.stop.as_deref(),
+            Some(INVALIDATION_HARD_STOP),
+            "{name}"
+        );
+        assert_eq!(coordinates.target, None, "{name}");
+        assert_eq!(coordinates.expiry, QUEUE_TTL_5_TRADING_DAYS, "{name}");
+        assert_eq!(coordinates.wait_label, wait_label, "{name}");
+        assert_eq!(
+            ir.entry.eligible_families,
+            FamilyGate::NotDeclared,
+            "{name}"
+        );
+        // `entry_opportunities` = the `Timing::code()` values of the pairs.
+        let opportunities: BTreeSet<&str> = ir
+            .scenario
+            .entry_opportunities
+            .iter()
+            .map(String::as_str)
+            .collect();
+        let timings: BTreeSet<&str> = rule
+            .pairs()
+            .iter()
+            .map(|(_, timing)| timing.code())
+            .collect();
+        assert_eq!(opportunities, timings, "{name}");
+        assert_eq!(
+            opportunities.len(),
+            ir.scenario.entry_opportunities.len(),
+            "{name}: an opportunity twice"
+        );
+        let (can_arm, can_trigger) = if rule == DiscoveryRule::D1SetupsBreakoutV1 {
+            (S04_CAN_ARM, S04_CAN_TRIGGER)
+        } else {
+            ("setup_arm", "setup_fire")
+        };
+        assert_eq!(
+            (ir.entry.can_arm.as_str(), ir.entry.can_trigger.as_str()),
+            (can_arm, can_trigger),
+            "{name}"
+        );
+        assert_eq!(
+            ir.entry.invalidate,
+            InvalidationGuard::Expression("setup_x_broken".to_owned()),
+            "{name}"
+        );
+        for policy in [
+            rule.id(),
+            SETUP_SCENARIO_FACTORY,
+            "SWING_PM_V4",
+            "STRUCTURE_LADDER_V1",
+            "SWING_INVALIDATION_LADDER_V1",
+            "INVALIDATION_HARD_STOP_V1",
+        ] {
+            assert_eq!(
+                ir.policy_refs.get(policy).map(|pin| pin.version.as_str()),
+                Some(policy::BUILTIN_VERSION),
+                "{name} pins {policy}"
+            );
+        }
+        let required: BTreeSet<&str> = ir
+            .data_contract
+            .required
+            .iter()
+            .map(|requirement| requirement.capability.as_str())
+            .collect();
+        let trigger_bars = format!("OHLCV.{}", trigger.code());
+        for capability in [
+            SETUPS_CAPABILITY,
+            "OHLCV.D1",
+            "OHLCV.W1",
+            trigger_bars.as_str(),
+        ] {
+            assert!(
+                required.contains(capability),
+                "{name} requires {capability}"
+            );
+        }
+        // S04 1.5.0 reads the session activity (its T2 guards) and the zones.
+        // Declared, required or optional: a required one that is not fresh
+        // holds every candidate at the scan's readiness step, T3 included —
+        // the package's choice, not this golden's.
+        if rule == DiscoveryRule::D1SetupsBreakoutV1 {
+            let declared: BTreeSet<&str> = ir
+                .data_contract
+                .required
+                .iter()
+                .chain(&ir.data_contract.optional)
+                .map(|requirement| requirement.capability.as_str())
+                .collect();
+            for capability in ["SESSION.ACTIVITY", "STRUCTURE.ZONES"] {
+                assert!(
+                    declared.contains(capability),
+                    "{name} declares {capability}"
+                );
+            }
+        }
+        let pm = position_policy_params(ir)
+            .expect("the position policy")
+            .canonical_text();
+        let expected = if trigger == Timeframe::M1 {
+            pm_1_4_0
+                .replace(
+                    ";anticipatory_observation_tf=M15;",
+                    ";anticipatory_observation_tf=M1;",
+                )
+                .replace(
+                    ";anticipatory_confirm_bars=3;",
+                    ";anticipatory_confirm_bars=45;",
+                )
+        } else {
+            pm_1_4_0.clone()
+        };
+        assert_eq!(pm, expected, "{name}");
+    }
+}
+
+/// The rows of the priority table: every JSON object that carries both a
+/// `package` and a `pm` string, wherever the table's envelope nests it.
+fn priority_rows<'a>(value: &'a serde_json::Value, rows: &mut Vec<(&'a str, &'a str)>) {
+    match value {
+        serde_json::Value::Object(map) => {
+            if let (Some(serde_json::Value::String(package)), Some(serde_json::Value::String(pm))) =
+                (map.get("package"), map.get("pm"))
+            {
+                rows.push((package.as_str(), pm.as_str()));
+            }
+            for child in map.values() {
+                priority_rows(child, rows);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                priority_rows(item, rows);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The capital priority table keys each row by the package's PM axis
+/// (§5 "variant keys … `pm` (PM axis token incl. params digest)"), the
+/// fingerprint's `pm_policy_version` (`fingerprint.rs`
+/// `pm_policy_version`, "4.0.0+SWING_PM_V4@1.0.0#<sha256>"). A row whose `pm`
+/// is not the compiled package's never matches, and its pair ranks as
+/// `priority_row_missing`.
+#[test]
+fn every_package_pm_is_the_priority_table_s() {
+    let table: serde_json::Value =
+        serde_json::from_str(&read("strategies/capital/setup_priority.v1.json"))
+            .expect("the priority table is JSON");
+    let mut rows = Vec::new();
+    priority_rows(&table, &mut rows);
+    assert!(!rows.is_empty(), "no row carries a package and a pm");
+    let context = context();
+    for (id, version, ..) in PACKAGES {
+        let pin = format!("{id}@{version}");
+        let axis = compiled_in(&package_source(id, version), &context)
+            .abi
+            .pm_policy_version;
+        assert!(
+            axis.starts_with("4.0.0+SWING_PM_V4@1.0.0#"),
+            "{pin}: {axis}"
+        );
+        let own: Vec<&str> = rows
+            .iter()
+            .filter(|(package, _)| *package == pin || *package == id)
+            .map(|(_, pm)| *pm)
+            .collect();
+        assert!(!own.is_empty(), "{pin} has no row in the priority table");
+        for pm in own {
+            assert_eq!(pm, axis, "{pin}: a row's pm is not the package's PM axis");
+        }
+    }
+}
+
+/// S04 1.4.0 is untouched by the setup registrations: compiled against the
+/// builtin registries and against the same registries less the eight setup
+/// rules, the setup factory and `STRUCTURE.SETUPS` — the registries as they
+/// were before them — it is the same package, fingerprint and package hash
+/// included; it still pins the breakout rule and V2, under the breakout
+/// scope. (The compiler's later stages — expansion, units, freeze,
+/// fingerprint, lowering — are not touched by STR-31.)
+#[test]
+fn s04_1_4_0_is_unchanged() {
+    let builtin = context();
+    let mut policies = policy::builtin();
+    let before = policies.specs.len();
+    policies
+        .specs
+        .retain(|(id, _), _| !id.starts_with("D1_SETUPS_") && id != SETUP_SCENARIO_FACTORY);
+    assert_eq!(before - policies.specs.len(), 9, "8 rules and the factory");
+    let mut capabilities = capability::builtin();
+    assert!(
+        capabilities
+            .specs
+            .remove(&CapabilityId(SETUPS_CAPABILITY.to_owned()))
+            .is_some()
+    );
+    let without = CompileContext {
+        policies: &policies,
+        capabilities: &capabilities,
+        ..builtin
+    };
+    let now = compiled_in(&S04_1_4_0, &builtin);
+    assert_eq!(compiled_in(&S04_1_4_0, &without), now);
+    let ir = &now.frozen.ir;
+    assert_eq!(
+        ir.discovery.policy_ref.as_ref().and_then(DiscoveryRule::of),
+        Some(DiscoveryRule::D1BreakoutDetectorsV1)
+    );
+    assert_eq!(ScenarioFactory::of(ir), Ok(ScenarioFactory::SwingV2));
+    assert_eq!(
+        DiscoveryRule::D1BreakoutDetectorsV1.structural_scope(),
+        Some(D1_BREAKOUT_SCOPE)
+    );
+}

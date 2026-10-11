@@ -19,8 +19,8 @@ use stock_strategy::ir::RawPackage;
 use stock_strategy::lifecycle::DiscoverySignal;
 use stock_strategy::registry::capability::CapabilityId;
 use stock_strategy::registry::policy::{
-    self, CapitalPolicyKind, D1_BREAKOUT_SCOPE, DiscoveryRule, PolicyKind, PolicyRef,
-    PolicyRegistry, PolicyRegistryError, PolicySpec, Tier,
+    self, CapitalPolicyKind, D1_BREAKOUT_SCOPE, DiscoveryKind, DiscoveryRule, PolicyKind,
+    PolicyRef, PolicyRegistry, PolicyRegistryError, PolicySpec, Tier,
 };
 use stock_strategy::resolve::resolve_refs;
 
@@ -560,10 +560,21 @@ fn the_builtin_library_declares_one_kind_and_tier_per_id() {
             ("ACC_PM_V1", "POSITION", "1.0.0", "B"),
             ("ACC_SCENARIO_FACTORY_V1", "SCENARIO", "1.0.0", "B"),
             ("D1_BREAKOUT_DETECTORS_V1", "DISCOVERY", "1.0.0", "A"),
+            // STR-31: the eight setup discovery rules.
+            ("D1_SETUPS_BREAKOUT_V1", "DISCOVERY", "1.0.0", "A"),
+            ("D1_SETUPS_EVENT_V1", "DISCOVERY", "1.0.0", "A"),
+            ("D1_SETUPS_GAP_FILL_V1", "DISCOVERY", "1.0.0", "A"),
+            ("D1_SETUPS_PULLBACK_V1", "DISCOVERY", "1.0.0", "A"),
+            ("D1_SETUPS_RETEST_V1", "DISCOVERY", "1.0.0", "A"),
+            ("D1_SETUPS_SPRING_V1", "DISCOVERY", "1.0.0", "A"),
+            ("D1_SETUPS_TREND_V1", "DISCOVERY", "1.0.0", "A"),
+            ("D1_SETUPS_VALUE_V1", "DISCOVERY", "1.0.0", "A"),
             ("EQUAL_12_TRANCHE_V1", "ACCUMULATION_PLAN", "1.0.0", "B"),
             // STR-27 (intended): the §4-1 invalidation model's four policies.
             ("INVALIDATION_HARD_STOP_V1", "LOSS_DEFINITION", "1.0.0", "A"),
             ("NAV_RISK_0P5PCT_V1", "RISK_BUDGET", "1.0.0", "A"),
+            // STR-31: the setup scenario factory.
+            ("SETUP_SCENARIO_FACTORY_V1", "SCENARIO", "1.0.0", "A"),
             (
                 "STRUCTURAL_INVALIDATION_V1",
                 "LOSS_DEFINITION",
@@ -601,14 +612,15 @@ fn every_builtin_entry_survives_the_register_gate_and_declares_no_dependency() {
             .expect("builtin must register");
         assert_eq!(spec.reference.version, policy::BUILTIN_VERSION);
         // Empty by design: the canon declares no policy-to-policy dependency
-        // and no policy-to-capability table, so none is invented here. The one
-        // capability a policy requires is a discovery rule's detection bars,
-        // which the rule's producer fixes.
+        // and no policy-to-capability table, so none is invented here. The
+        // capabilities a policy requires are a discovery rule's — its detection
+        // bars and, for a setup rule, the setup facts — which the rule's
+        // producer fixes.
         assert!(spec.depends_on().is_empty(), "{}", spec.id());
         match DiscoveryRule::of(&spec.reference) {
             Some(rule) => assert_eq!(
                 spec.required_capabilities,
-                vec![rule.detection_bars()],
+                rule.required_capabilities(),
                 "{}",
                 spec.id()
             ),
@@ -682,6 +694,17 @@ fn a_discovery_reference_resolves_to_an_exact_discovery_pin() {
         (
             "discovery.policy_ref".to_owned(),
             "D1_BREAKOUT_DETECTORS_V1@1.0.0".to_owned(),
+            PolicyKind::Discovery,
+            Tier::A,
+        )
+    );
+    // A setup rule (STR-31) resolves at the same site to its own exact pin;
+    // whether the package fits it is stage 6's question, not this one's.
+    assert_eq!(
+        resolved_pins(&with_discovery("D1_SETUPS_BREAKOUT_V1"))[3],
+        (
+            "discovery.policy_ref".to_owned(),
+            "D1_SETUPS_BREAKOUT_V1@1.0.0".to_owned(),
             PolicyKind::Discovery,
             Tier::A,
         )
@@ -789,23 +812,66 @@ fn the_discovery_site_is_resolved_before_every_other_site() {
 }
 
 /// The rule a discovery pin selects, and the facts S-4b fixed for it (lead
-/// decisions C14, C15). Selection is by the exact pin; the registry holds a
-/// discovery policy for each rule this build implements, requiring the bars
-/// its detectors read.
+/// decisions C14, C15) and STR-31 for the eight setup rules
+/// (`plan/impl/STR-31-setups.md` §2, §2-1; their pairs and scopes are
+/// `golden_setup_rules.rs`'). Selection is by the exact pin; the registry holds
+/// a discovery policy for each rule this build implements, requiring the bars
+/// its detectors read and, for a setup rule, the setup facts.
 #[test]
 fn every_discovery_rule_is_registered_at_its_exact_pin() {
     let rule = DiscoveryRule::D1BreakoutDetectorsV1;
-    assert_eq!(DiscoveryRule::ALL, [rule]);
+    assert_eq!(DiscoveryRule::ALL.len(), 9);
+    assert_eq!(DiscoveryRule::ALL[0], rule);
     assert_eq!(rule.id(), "D1_BREAKOUT_DETECTORS_V1");
     assert_eq!(rule.version(), policy::BUILTIN_VERSION);
     assert_eq!(rule.pin(), "D1_BREAKOUT_DETECTORS_V1@1.0.0");
-    assert_eq!(rule.structural_scope(), D1_BREAKOUT_SCOPE);
+    assert_eq!(rule.kind(), DiscoveryKind::Breakout);
+    assert_eq!(rule.structural_scope(), Some(D1_BREAKOUT_SCOPE));
     assert_eq!(D1_BREAKOUT_SCOPE, "D1_BREAKOUT");
+    assert!(rule.owns_scope(D1_BREAKOUT_SCOPE));
+    assert!(rule.pairs().is_empty());
+    assert_eq!(rule.entry_archetype(), None, "the Family's chase cap");
     assert_eq!(rule.horizon(), Horizon::Days);
     assert_eq!(rule.discovery_axis(), DiscoveryAxis::Structural);
     assert_eq!(rule.detection_tf(), Timeframe::D1);
     assert_eq!(rule.detectors(), ["MOMENTUM_52W", "RECTANGLE"]);
     assert_eq!(rule.detection_bars(), CapabilityId("OHLCV.D1".to_owned()));
+    assert_eq!(rule.required_capabilities(), [rule.detection_bars()]);
+
+    let setup_ids: Vec<&str> = DiscoveryRule::ALL[1..]
+        .iter()
+        .map(|rule| rule.id())
+        .collect();
+    assert_eq!(
+        setup_ids,
+        [
+            "D1_SETUPS_BREAKOUT_V1",
+            "D1_SETUPS_RETEST_V1",
+            "D1_SETUPS_PULLBACK_V1",
+            "D1_SETUPS_TREND_V1",
+            "D1_SETUPS_VALUE_V1",
+            "D1_SETUPS_SPRING_V1",
+            "D1_SETUPS_GAP_FILL_V1",
+            "D1_SETUPS_EVENT_V1",
+        ]
+    );
+    for rule in &DiscoveryRule::ALL[1..] {
+        assert_eq!(rule.kind(), DiscoveryKind::Setups, "{}", rule.id());
+        assert_eq!(rule.version(), policy::BUILTIN_VERSION);
+        assert_eq!(rule.structural_scope(), None, "a scope per pair");
+        assert!(!rule.owns_scope(D1_BREAKOUT_SCOPE), "{}", rule.id());
+        assert!(rule.detectors().is_empty(), "{}", rule.id());
+        assert_eq!(rule.horizon(), Horizon::Days);
+        assert_eq!(rule.discovery_axis(), DiscoveryAxis::Structural);
+        assert_eq!(rule.detection_tf(), Timeframe::D1);
+        assert_eq!(
+            rule.required_capabilities(),
+            [
+                CapabilityId("OHLCV.D1".to_owned()),
+                CapabilityId("STRUCTURE.SETUPS".to_owned()),
+            ]
+        );
+    }
 
     let registry = PolicyRegistry::builtin();
     for rule in DiscoveryRule::ALL {
@@ -816,7 +882,7 @@ fn every_discovery_rule_is_registered_at_its_exact_pin() {
         assert_eq!(spec.tier, Tier::A);
         assert_eq!(spec.grammar, None);
         assert!(spec.defaults.is_empty());
-        assert_eq!(spec.required_capabilities, vec![rule.detection_bars()]);
+        assert_eq!(spec.required_capabilities, rule.required_capabilities());
         assert_eq!(DiscoveryRule::of(&spec.reference), Some(rule));
     }
     let registered = registry
@@ -845,29 +911,49 @@ fn every_discovery_rule_is_registered_at_its_exact_pin() {
     }
 }
 
-/// The rule's scope and horizon are what a discovery signal is built from, so
-/// they have to be a valid signal and a valid candidate identity part.
+/// The rule's scopes and horizon are what a discovery signal is built from, so
+/// they have to be a valid signal and a valid candidate identity part — the
+/// breakout rule's one scope and every setup pair's scope. No two rules share
+/// a scope.
 #[test]
 fn a_rule_scope_and_horizon_form_a_candidate_identity() {
+    let mut every_scope: Vec<String> = Vec::new();
     for rule in DiscoveryRule::ALL {
-        let at = Pit4::new(1, 2, 3, 4).expect("pit4");
-        let signal = DiscoverySignal::new(
-            InstrumentId::new("KRX:005930").expect("instrument"),
-            rule.structural_scope(),
-            rule.horizon(),
-            at,
-        )
-        .expect("the rule's scope is a valid signal scope");
-        assert_eq!(signal.structural_scope(), rule.structural_scope());
-        assert_eq!(signal.horizon(), rule.horizon());
-        CandidateId::new(
-            "KRX:005930",
-            "S04_SWING_BREAKOUT",
-            "1.0.0",
-            rule.structural_scope(),
-            rule.horizon(),
-            1,
-        )
-        .expect("the rule's scope is a valid candidate id part");
+        let scopes: Vec<String> = match rule.structural_scope() {
+            Some(scope) => vec![scope.to_owned()],
+            None => rule
+                .pairs()
+                .iter()
+                .map(|&pair| rule.scope_of(pair).expect("an own pair has a scope"))
+                .collect(),
+        };
+        assert!(!scopes.is_empty(), "{}", rule.id());
+        for scope in scopes {
+            assert!(rule.owns_scope(&scope), "{scope}");
+            let at = Pit4::new(1, 2, 3, 4).expect("pit4");
+            let signal = DiscoverySignal::new(
+                InstrumentId::new("KRX:005930").expect("instrument"),
+                scope.as_str(),
+                rule.horizon(),
+                at,
+            )
+            .expect("the rule's scope is a valid signal scope");
+            assert_eq!(signal.structural_scope(), scope);
+            assert_eq!(signal.horizon(), rule.horizon());
+            CandidateId::new(
+                "KRX:005930",
+                "S04_SWING_BREAKOUT",
+                "1.0.0",
+                &scope,
+                rule.horizon(),
+                1,
+            )
+            .expect("the rule's scope is a valid candidate id part");
+            every_scope.push(scope);
+        }
     }
+    // The breakout scope and the 33 pair scopes, each once.
+    let distinct: BTreeSet<&str> = every_scope.iter().map(String::as_str).collect();
+    assert_eq!(distinct.len(), every_scope.len());
+    assert_eq!(every_scope.len(), 1 + 33);
 }

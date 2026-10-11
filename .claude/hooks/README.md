@@ -10,6 +10,7 @@
 |---|---|---|
 | `guard_bash_secrets.py` | PreToolUse / `Bash` | env/*.env 출력·비밀변수 echo·`rm -rf`·`git reset --hard`·`git clean -f`·env 커밋 차단 |
 | `guard_repo_venv.py` | PreToolUse / `Bash`·`PowerShell` | 저장소 안 venv 인터프리터(`.venv/Scripts/python·pytest`)·`uv run` 실행 차단 — 개발 Python = `C:\stock\venv-dev`(정민님 2026-10-11, AGENTS §5; 러너 컷오버 가드가 저장소 안 인터프리터를 구 매매 데몬으로 셈) |
+| `guard_kill_release.py` | PreToolUse / `Bash`·`PowerShell` | `stockctl release\|resume`(킬 해제·재개) 실행 차단 — 정민님 사안(AGENTS §2), 에이전트는 비대화식으로 못 함(wk/2a-paper 안전 감사 2026-10-11). `kill`·`pause` 는 통과 |
 | `guard_protected_paths.py` | PreToolUse / `Edit\|Write\|MultiEdit` | PROFILE.yaml protected_paths(env/·data/state/·data/ledger/·data/observe/candidates/·scripts/launchd/) 쓰기 차단, `aibrain/engine/` hard-deny |
 | `guard_live_trading_code.py` | PreToolUse / `Edit\|Write\|MultiEdit` | 현행 `trade/·us_trade/·scripts/`에서 실거래 플립·시크릿 리터럴 도입 차단 |
 | `session_boot_context.py` | SessionStart / `*` | aibrain 진행 커서(STATUS)·PITFALLS·미커밋·SSOT drift 를 매 세션 주입('하나의 뇌') |
