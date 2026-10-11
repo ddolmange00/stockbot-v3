@@ -704,6 +704,10 @@ pub struct ScanRuntime {
     candidates: CandidateRegistry,
     issued_seq: u64,
     families: BTreeMap<String, FamilyFact>,
+    /// Each waiting candidate's latest decision that waited, as the gate
+    /// preview drafts it ([`PreviewSource`]). Memory only — not in the
+    /// snapshot, not in any output: a restart starts it empty.
+    previews: BTreeMap<CandidateId, PreviewSource>,
 }
 
 impl ScanRuntime {
@@ -734,6 +738,7 @@ impl ScanRuntime {
             candidates: CandidateRegistry::new(),
             issued_seq: 0,
             families: BTreeMap::new(),
+            previews: BTreeMap::new(),
         })
     }
 
@@ -776,6 +781,21 @@ impl ScanRuntime {
     /// The candidate registry.
     pub fn candidates(&self) -> &CandidateRegistry {
         &self.candidates
+    }
+
+    /// What the gate preview drafts `candidate` from: its latest decision
+    /// that waited, while the candidate still waits (`SCENARIO_READY`,
+    /// `WATCH` or `ARMED`); `None` before its first such decision of this
+    /// process and once it triggered, closed or was ordered.
+    #[expect(
+        dead_code,
+        reason = "read by the gate preview (STR-31, 5a), which lands after WP-D"
+    )]
+    pub(crate) fn preview_source(&self, candidate: &CandidateId) -> Option<&PreviewSource> {
+        let record = self.candidates.get(candidate)?;
+        let waiting = record.state() == CandidateState::ScenarioReady
+            && matches!(record.entry(), Some(EntryState::Watch | EntryState::Armed));
+        waiting.then(|| self.previews.get(candidate)).flatten()
     }
 
     /// Members that do not decide, with the reason: a broken identity or a
@@ -1192,6 +1212,10 @@ impl ScanRuntime {
             self.issued_seq = cursor;
         }
         *seq = cursor;
+        // A candidate that stopped waiting by any road drops its preview.
+        let candidates = &self.candidates;
+        self.previews
+            .retain(|id, _| candidates.get(id).is_some_and(CandidateRecord::is_open));
         Ok(outputs)
     }
 
@@ -1293,6 +1317,7 @@ impl ScanRuntime {
                     .advance(id, CandidateState::Observing, now)?;
             }
             CandidatePlan::Expire { row, evidence } => {
+                self.previews.remove(id);
                 self.candidates
                     .note_why_not(id, NoTradeReason::Expired.code())?;
                 self.candidates
@@ -1310,7 +1335,16 @@ impl ScanRuntime {
                 armed,
                 weakened,
                 finish,
+                preview,
             } => {
+                match preview {
+                    Some(preview) => {
+                        self.previews.insert(id.clone(), *preview);
+                    }
+                    None => {
+                        self.previews.remove(id);
+                    }
+                }
                 for step in &steps {
                     self.candidates.apply_entry_step(id, step, now)?;
                 }
@@ -1426,6 +1460,8 @@ enum CandidatePlan {
         /// §4-1 `SCENARIO_WEAKENED`'s tape link (module doc, "Weakening").
         weakened: Option<Box<TapeLink>>,
         finish: Finish,
+        /// The gate preview's source, when the decision waited.
+        preview: Option<Box<PreviewSource>>,
     },
 }
 
@@ -1700,6 +1736,7 @@ fn plan_decision(
         armed: None,
         weakened: None,
         finish,
+        preview: Some(Box::new(PreviewSource::of(package, read, context))),
     };
 
     // Required capability readiness: the package's whole contract, judged
@@ -1798,12 +1835,15 @@ fn plan_decision(
         Some(second) => vec![first, second],
         None => vec![first],
     };
+    let preview = matches!(finish, Finish::Wait { .. })
+        .then(|| Box::new(PreviewSource::of(package, read, context)));
     Ok(CandidatePlan::Decide {
         mark: read.mark.clone(),
         steps,
         armed,
         weakened,
         finish,
+        preview,
     })
 }
 
@@ -2773,6 +2813,68 @@ pub(crate) struct DraftSource<'a> {
     pub(crate) decided_at_ns: i64,
     /// The view's delivery sequence: each item's `source_seq`.
     pub(crate) delivery_seq: u64,
+}
+
+/// What the gate preview drafts a waiting candidate from ([`draft_for`]): the
+/// package identity and the read set of the candidate's latest decision that
+/// waited — owned, so it outlives the tick's views. The hook takes the ABI
+/// from the active set ([`PreviewSource::draft_source`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[expect(
+    dead_code,
+    reason = "read by the gate preview (STR-31, 5a), which lands after WP-D"
+)]
+pub(crate) struct PreviewSource {
+    /// `ir.identity.strategy_id`.
+    pub(crate) strategy_id: String,
+    /// `ir.identity.version`.
+    pub(crate) version: String,
+    /// The package hash.
+    pub(crate) package_hash: String,
+    /// `ir.position_policy.version`.
+    pub(crate) position_policy_version: String,
+    /// The read set's fact ids, in its order.
+    pub(crate) fact_ids: Vec<EventId>,
+    /// The read set's digest.
+    pub(crate) read_digest: String,
+    /// The waiting decision's instant.
+    pub(crate) decided_at_ns: i64,
+    /// The view's delivery sequence.
+    pub(crate) delivery_seq: u64,
+}
+
+impl PreviewSource {
+    fn of(package: &Package, read: &ReadSet, context: &Context<'_>) -> PreviewSource {
+        PreviewSource {
+            strategy_id: package.ir.identity.strategy_id.clone(),
+            version: package.ir.identity.version.clone(),
+            package_hash: package.package_hash.clone(),
+            position_policy_version: package.ir.position_policy.version.clone(),
+            fact_ids: read.fact_ids.clone(),
+            read_digest: read.digest.clone(),
+            decided_at_ns: context.at.decision_at_ns(),
+            delivery_seq: context.view.delivery_seq,
+        }
+    }
+
+    /// The [`DraftSource`] of this source over `abi`, the package's.
+    #[expect(
+        dead_code,
+        reason = "read by the gate preview (STR-31, 5a), which lands after WP-D"
+    )]
+    pub(crate) fn draft_source<'a>(&'a self, abi: &'a SemanticAbiV1) -> DraftSource<'a> {
+        DraftSource {
+            strategy_id: &self.strategy_id,
+            version: &self.version,
+            package_hash: &self.package_hash,
+            position_policy_version: &self.position_policy_version,
+            abi,
+            fact_ids: &self.fact_ids,
+            read_digest: &self.read_digest,
+            decided_at_ns: self.decided_at_ns,
+            delivery_seq: self.delivery_seq,
+        }
+    }
 }
 
 /// The entry draft of `record`'s trigger on `scenario` (module doc, "Tape
