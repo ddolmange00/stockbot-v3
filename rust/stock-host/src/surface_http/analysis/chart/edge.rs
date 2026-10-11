@@ -13,10 +13,13 @@
 //!   **once** (`chart.rs` `chart_basis`) and hands it here ([`EdgeBasis::Viewed`]) — the same
 //!   view its candles and other overlays are drawn from. A split whose factor is knowable is
 //!   one segment across its ex-date; one without a factor, or a bar of unknown basis, is still
-//!   a cut. No row of the ledger reaching the lane is the stored bars and exactly the MEA-16
-//!   cuts — the overlay is the one it always was, bit for bit, except that a US price break
-//!   nothing explains is flagged, not cut (owner 2026-10-10, `stock_data::adjust::view`
-//!   "Remaining breaks"); when rows do reach it, `self`
+//!   a cut. No row of the ledger reaching the lane is the stored bars, cut where the chart's
+//!   view of them cuts ([`EdgeBasis::Unreached`]): the MEA-16 breaks as the fact-checked
+//!   verdicts that reach the lane settle them — a US price break nothing explains is flagged,
+//!   not cut (owner 2026-10-10, `stock_data::adjust::view` "Remaining breaks"). On any lane the
+//!   instrument's own history starts at its last knowable `IDENTITY_CHANGE`
+//!   (`stock_analysis::edge::own_history_from`, the lake's edge job alike — SB-14 2026-10-12:
+//!   `self` read the stored bars without the verdicts); when rows do reach it, `self`
 //!   says so (`price_basis`: the policy, the factor revision, the factors applied and the cuts
 //!   left). The candles the chart draws are that view (`chart.rs` "Price basis"), drawn only
 //!   after its last cut for the zone-bearing overlays, so a zone's hover reads its condition on
@@ -66,8 +69,12 @@ pub(crate) struct EdgeInput {
 /// The price basis of a daily chart's bars for the instrument's own statistics (module doc).
 #[derive(Clone, Debug)]
 pub(crate) enum EdgeBasis {
-    /// No row of the market's ledger reaches the lane: the stored bars are its view.
-    Unreached,
+    /// No row of the market's ledger reaches the lane: the stored bars are its view — the one
+    /// the chart built of every assembled daily bar (`chart.rs` `chart_basis`: multipliers one,
+    /// cut where the fact-checked verdicts that reach the lane cut it), with each bar's session
+    /// date (`Date32`); `None` when the chart could not build it or a mask dropped one of its
+    /// bars (the stored bars then, cut by the MEA-16 rule alone).
+    Unreached(Option<(Arc<AdjustedSeries>, Vec<i32>)>),
     /// The ledger could not be read: the stored bars, and `self` says why.
     Unreadable(String),
     /// Rows of the ledger reach the lane: the lane's back-adjusted view as the chart built it
@@ -94,6 +101,9 @@ impl EdgeBasis {
             EdgeBasis::Viewed { .. } if complete.iter().any(|done| !done) => {
                 EdgeBasis::Unreadable("가격 기준 뷰와 완료 봉 목록이 맞지 않음".to_string())
             }
+            EdgeBasis::Unreached(Some(_)) if complete.iter().any(|done| !done) => {
+                EdgeBasis::Unreached(None)
+            }
             other => other.clone(),
         }
     }
@@ -110,69 +120,86 @@ impl EdgeBasis {
                 lineage_error,
                 as_of,
             } if start > 0 && view.bars.len() == days.len() => {
-                let mut window = AdjustedSeries {
-                    bars: view
-                        .bars
-                        .get(start..)
-                        .map(<[_]>::to_vec)
-                        .unwrap_or_default(),
-                    cuts: Vec::new(),
-                    flags: Vec::new(),
-                    verdicts: Vec::new(),
-                    applied: Vec::new(),
-                    ..(**view).clone()
-                };
-                let inside = |index: usize| (index > start).then(|| index - start);
-                window.cuts = view
-                    .cuts
-                    .iter()
-                    .filter_map(|cut| {
-                        let mut cut = cut.clone();
-                        cut.index = inside(cut.index)?;
-                        Some(cut)
-                    })
-                    .collect();
-                window.flags = view
-                    .flags
-                    .iter()
-                    .filter_map(|flag| {
-                        let mut flag = flag.clone();
-                        flag.index = inside(flag.index)?;
-                        Some(flag)
-                    })
-                    .collect();
-                window.verdicts = view
-                    .verdicts
-                    .iter()
-                    .filter_map(|verdict| {
-                        let mut verdict = verdict.clone();
-                        verdict.index = inside(verdict.index)?;
-                        Some(verdict)
-                    })
-                    .collect();
-                let first = days.get(start).copied();
-                window.applied = view
-                    .applied
-                    .iter()
-                    .copied()
-                    .filter(|i| {
-                        view.actions
-                            .get(*i)
-                            .and_then(|action| action.ex_date)
-                            .zip(first)
-                            .is_some_and(|(ex, first)| ex > first)
-                    })
-                    .collect();
+                let (window, days) = view_from(view, days, start);
                 EdgeBasis::Viewed {
                     view: Ok(Arc::new(window)),
-                    days: days.get(start..).map(<[i32]>::to_vec).unwrap_or_default(),
+                    days,
                     lineage_error: lineage_error.clone(),
                     as_of: *as_of,
                 }
             }
+            EdgeBasis::Unreached(Some((view, days)))
+                if start > 0 && view.bars.len() == days.len() =>
+            {
+                let (window, days) = view_from(view, days, start);
+                EdgeBasis::Unreached(Some((Arc::new(window), days)))
+            }
             other => other.clone(),
         }
     }
+}
+
+/// `view` (with its bars' session dates `days`) from bar `start` on ([`EdgeBasis::window_from`]):
+/// its bars, cuts, flags and verdicts from there — the same prices, anchored on the same last
+/// bar — and the factors that moved one of them (ex-date after the window's first session).
+fn view_from(view: &AdjustedSeries, days: &[i32], start: usize) -> (AdjustedSeries, Vec<i32>) {
+    let mut window = AdjustedSeries {
+        bars: view
+            .bars
+            .get(start..)
+            .map(<[_]>::to_vec)
+            .unwrap_or_default(),
+        cuts: Vec::new(),
+        flags: Vec::new(),
+        verdicts: Vec::new(),
+        applied: Vec::new(),
+        ..view.clone()
+    };
+    let inside = |index: usize| (index > start).then(|| index - start);
+    window.cuts = view
+        .cuts
+        .iter()
+        .filter_map(|cut| {
+            let mut cut = cut.clone();
+            cut.index = inside(cut.index)?;
+            Some(cut)
+        })
+        .collect();
+    window.flags = view
+        .flags
+        .iter()
+        .filter_map(|flag| {
+            let mut flag = flag.clone();
+            flag.index = inside(flag.index)?;
+            Some(flag)
+        })
+        .collect();
+    window.verdicts = view
+        .verdicts
+        .iter()
+        .filter_map(|verdict| {
+            let mut verdict = verdict.clone();
+            verdict.index = inside(verdict.index)?;
+            Some(verdict)
+        })
+        .collect();
+    let first = days.get(start).copied();
+    window.applied = view
+        .applied
+        .iter()
+        .copied()
+        .filter(|i| {
+            view.actions
+                .get(*i)
+                .and_then(|action| action.ex_date)
+                .zip(first)
+                .is_some_and(|(ex, first)| ex > first)
+        })
+        .collect();
+    (
+        window,
+        days.get(start..).map(<[i32]>::to_vec).unwrap_or_default(),
+    )
 }
 
 /// The overlay's rule in words (the desk shows it as the source note).
@@ -327,10 +354,14 @@ fn market_value(input: &Result<Option<Arc<MarketEdge>>, String>, market: &str) -
         Ok(None) => blank(format!(
             "시장 단면 통계 미산출 — stock-analysis edge --market {market} 실행 전"
         )),
-        Ok(Some(m)) if m.rules.0 != EDGE_EVENT_RULE || m.rules.1 != EDGE_STATS_RULE => {
+        Ok(Some(m))
+            if m.rules.0 != EDGE_EVENT_RULE
+                || m.rules.1 != EDGE_STATS_RULE
+                || m.rules.2 != SEGMENT_RULE =>
+        {
             blank(format!(
-                "시장 단면 통계의 규칙 판본({}·{})이 현재({EDGE_EVENT_RULE}·{EDGE_STATS_RULE})와 달라 보이지 않음 — 다시 계산 필요",
-                m.rules.0, m.rules.1
+                "시장 단면 통계의 규칙 판본({}·{}·{})이 현재({EDGE_EVENT_RULE}·{EDGE_STATS_RULE}·{SEGMENT_RULE})와 달라 보이지 않음 — 다시 계산 필요",
+                m.rules.0, m.rules.1, m.rules.2
             ))
         }
         Ok(Some(m)) => json!({
@@ -424,7 +455,14 @@ fn own_events(
             })),
             None,
         ),
-        Some(EdgeBasis::Unreached) | None => (
+        // No row reaches the lane: the chart's view of the stored bars, with the verdicts that
+        // reach it — the drawn series' own cuts, so no drawn cut apart.
+        Some(EdgeBasis::Unreached(Some((view, days)))) => (
+            instrument_edge_view(view, days, None).map_err(|e| e.to_string()),
+            None,
+            None,
+        ),
+        Some(EdgeBasis::Unreached(None)) | None => (
             instrument_edge(bars, &input.days, kr, None).map_err(|e| e.to_string()),
             None,
             None,
@@ -507,8 +545,17 @@ pub(crate) fn edge_overlay_on(
         out["self"]["price_basis"] = note;
     }
     // The zones are the drawn bars' (module doc): a zone born before a cut of the drawn series
-    // is outside the rule whatever the view joined.
-    let last_cut = drawn_cut.unwrap_or_else(|| own.cuts.last().map(|c| c.0));
+    // is outside the rule whatever the view joined — and one born before the instrument's own
+    // history starts (its last identity change, where `self` starts after the drawn bars do):
+    // another security's.
+    let history_from = own
+        .sessions
+        .first()
+        .copied()
+        .filter(|first| input.days.first().is_some_and(|drawn| first > drawn));
+    let last_cut = drawn_cut
+        .unwrap_or_else(|| own.cuts.last().map(|c| c.0))
+        .max(history_from);
     out["zones"] = match zone_set {
         Some(set) => json!(zone_entries(set, visible_from, bars, &input.days, last_cut)),
         None => json!([]),
@@ -665,6 +712,28 @@ mod tests {
         let v = market_value(&Ok(Some(Arc::new(other))), "KR");
         assert!(v["groups"].as_array().unwrap().is_empty());
         assert!(v["blank_reason"].as_str().unwrap().contains("규칙 판본"));
+        // A table under the segmentation before SB-14 (`.2` counted the bars before an identity
+        // change) is not shown either.
+        let earlier_segments = MarketEdge {
+            market: "KR".into(),
+            generation: 3,
+            as_of_day: 20_000,
+            rules: (
+                EDGE_EVENT_RULE.into(),
+                EDGE_STATS_RULE.into(),
+                "edge-segments.2026-10-04.2".into(),
+            ),
+            groups: Vec::new(),
+            computed_at_ns: 0,
+        };
+        let v = market_value(&Ok(Some(Arc::new(earlier_segments))), "KR");
+        assert!(v["groups"].as_array().unwrap().is_empty());
+        assert!(
+            v["blank_reason"]
+                .as_str()
+                .unwrap()
+                .contains("edge-segments.2026-10-04.2")
+        );
         let v = market_value(&Err("disk".into()), "KR");
         assert!(v["blank_reason"].as_str().unwrap().contains("disk"));
     }

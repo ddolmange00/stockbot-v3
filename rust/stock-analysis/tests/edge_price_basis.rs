@@ -577,3 +577,92 @@ fn the_ledger_reads_the_lake_rows_through_the_symbol_master() {
     );
     assert!(ledger.for_ticker("000100", from_ns).is_none());
 }
+
+/// SB-14 (lead 97, 2026-10-12): an instrument's own history starts at its last knowable
+/// `IDENTITY_CHANGE` — the bars before it are another security's, so neither their events nor
+/// their sessions are counted — while a `DATA_ERROR` on the new security's bars still only
+/// splits that history, and what is left is the edge of a lane that starts there. One rule for
+/// the lake's edge job and the chart's `self` (`instrument_edge_view`).
+#[test]
+fn an_identity_change_starts_the_instruments_own_history() {
+    use stock_analysis::edge::{instrument_edge_view, own_history_from};
+    use stock_data::adjust::{BreakVerdict, BreakVerdictKind};
+
+    // A US lane of 260 sessions whose prices halve from bar 200 on (a break nothing explains).
+    let raw = walk(260, 23, Some(200), None);
+    let (bars, days) = kernel(&raw);
+    let at = price_basis::as_of(MarketId::Us, bars[bars.len() - 1].ts_ns() + DAY_NS);
+    let id = "US-000000123";
+    let verdict = |index: usize, kind: BreakVerdictKind| BreakVerdict {
+        verdict_id: format!("US:{id}:{index}"),
+        instrument_id: id.to_string(),
+        ticker: "ABVX".to_string(),
+        session_date: days[index],
+        kind,
+        available_at_ns: 0,
+        ingested_at_ns: 0,
+        revision: 0,
+    };
+    let verdicts = vec![
+        verdict(80, BreakVerdictKind::IdentityChange),
+        verdict(200, BreakVerdictKind::DataError),
+    ];
+    let ledger = |verdicts: Vec<BreakVerdict>| {
+        Ledger::from_parts(
+            Vec::new(),
+            vec![("ABVX".to_string(), id.to_string(), 0, None)],
+        )
+        .with_verdicts(verdicts)
+    };
+    let view_of = |bars: &[Bar], days: &[i32], ledger: &Ledger| {
+        price_basis::view("ABVX", MarketId::Us, bars, days, None, ledger, &[], &at).expect("view")
+    };
+
+    // No verdict: the whole lane, one segment (the US break is flagged, not cut).
+    let plain = view_of(&bars, &days, &ledger(Vec::new()));
+    assert_eq!(own_history_from(&plain), 0);
+    let edge = instrument_edge_view(&plain, &days, None).expect("edge");
+    assert_eq!(edge.sessions, days);
+    assert_eq!(edge.segments, 1);
+
+    // The identity change at bar 80 and the break at 200 found a data error.
+    let checked = view_of(&bars, &days, &ledger(verdicts.clone()));
+    assert_eq!(checked.cuts.len(), 2, "{:?}", checked.cuts);
+    assert_eq!(own_history_from(&checked), 80);
+    let edge = instrument_edge_view(&checked, &days, None).expect("edge");
+    assert_eq!(edge.sessions, days[80..]);
+    assert_eq!(
+        edge.segments, 2,
+        "the data error splits the new security's history"
+    );
+    assert_eq!(edge.cuts, vec![(days[200], CensorReason::PriceBreak)]);
+    assert!(
+        edge.events
+            .iter()
+            .all(|e| e.event.idx >= 80 && e.segment < 2)
+    );
+
+    // The edge of a lane that starts at the identity change, its indices on the whole lane.
+    let tail = view_of(&bars[80..], &days[80..], &ledger(verdicts));
+    let tail = instrument_edge_view(&tail, &days[80..], None).expect("edge");
+    let shift = |i: usize| i + 80;
+    let shifted = InstrumentEdge {
+        events: tail
+            .events
+            .iter()
+            .map(|d| DatedEvent {
+                event: EdgeEvent {
+                    anchor_confirmed_idx: shift(d.event.anchor_confirmed_idx),
+                    idx: shift(d.event.idx),
+                    label_from: shift(d.event.label_from),
+                    window_end: shift(d.event.window_end),
+                    resolved_idx: d.event.resolved_idx.map(shift),
+                    ..d.event
+                },
+                ..*d
+            })
+            .collect(),
+        ..tail
+    };
+    same(&edge, &shifted);
+}

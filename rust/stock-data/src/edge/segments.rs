@@ -33,7 +33,12 @@ use crate::price_limit::kr_within_limit;
 /// `2026-10-04.2`: the KR price break reads the dated limit table and its
 /// rounding allowances ([`crate::price_limit::KR_PRICE_LIMIT_RULE`]) instead of
 /// a flat ±30 % ratio.
-pub const SEGMENT_RULE: &str = "edge-segments.2026-10-04.2";
+///
+/// `2026-10-12.3` (SB-14, lead 97): an instrument's edge history starts at its
+/// last knowable `IDENTITY_CHANGE` — the segments before it are another
+/// security's and are not counted (`stock_analysis::edge::own_history_from`).
+/// A table written under `.2` still counts them on the lanes a verdict names.
+pub const SEGMENT_RULE: &str = "edge-segments.2026-10-12.3";
 /// US close ratio below which a session is taken as a split.
 pub const US_BREAK_LOW: f64 = 0.56;
 /// US close ratio above which a session is taken as a reverse split.

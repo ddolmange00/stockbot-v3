@@ -4325,7 +4325,7 @@ fn chart_basis(
                 return (out, edge);
             }
             out.code = RAW_NO_ACTION;
-            return (out, EdgeBasis::Unreached);
+            return (out, EdgeBasis::Unreached(None));
         }
     };
     if !reached {
@@ -4341,7 +4341,10 @@ fn chart_basis(
             Err(why) => out.cuts_blank_reason = Some(format!("단절을 셀 수 없음 — {why}")),
         }
         out.days = days;
-        return (out, EdgeBasis::Unreached);
+        // The instrument's own statistics read this view too, with the verdicts that reach
+        // the lane (SB-14, 2026-10-12: they read the stored bars without them).
+        let edge = EdgeBasis::Unreached(out.view.clone().map(|view| (view, out.days.clone())));
+        return (out, edge);
     }
     let partitions: Vec<(String, u64)> = months
         .iter()

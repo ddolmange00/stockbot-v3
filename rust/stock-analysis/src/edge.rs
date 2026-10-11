@@ -6,7 +6,9 @@
 //!   run (`crate::price_basis`, DAT-13) cut into continuous segments where the view still cuts
 //!   (an unexplained price break or a calendar gap, `AdjustedSeries::segments` — a split a
 //!   knowable factor explains is one segment), the events of each segment labelled
-//!   (`stock_data::edge::events`) on the adjusted bars, each with its market-local session date.
+//!   (`stock_data::edge::events`) on the adjusted bars, each with its market-local session date;
+//!   the instrument's own history starts at its last knowable `IDENTITY_CHANGE`
+//!   ([`own_history_from`]: the bars before are another security's, counted nowhere).
 //!   [`instrument_edge`] is the same over a series no action touches (no ledger): the stored
 //!   bars and exactly the MEA-16 cuts (`stock_data::edge::segments`) — what the chart route
 //!   computes an instrument's own statistics with on request.
@@ -30,7 +32,7 @@ use arrow::array::{
     BooleanArray, Date32Array, Float64Array, Int32Array, Int64Array, ListArray, RecordBatch,
     StringArray,
 };
-use stock_data::adjust::{AdjustedSeries, AsOf};
+use stock_data::adjust::{AdjustedSeries, AsOf, CutReason};
 use stock_data::bar::Bar;
 use stock_data::edge::events::{
     CensorReason, EDGE_EVENT_RULE, EdgeCondition, EdgeEvent, EdgeKind, EdgeParams,
@@ -124,7 +126,10 @@ pub fn instrument_edge(
 
 /// The events of one instrument's back-adjusted view (`crate::price_basis::view`) with its
 /// bars' session dates `days`: the view's bars, cut where the view still cuts
-/// (`AdjustedSeries::segments` at [`DEFAULT_GAP_DAYS`]).
+/// (`AdjustedSeries::segments` at [`DEFAULT_GAP_DAYS`]), from the start of the instrument's own
+/// history — its last knowable `IDENTITY_CHANGE` ([`own_history_from`]): the bars before it are
+/// another security's, so neither its events nor its sessions are counted. Every other cut (a
+/// wrong bar, an action without a factor) splits one security's history into segments.
 pub fn instrument_edge_view(
     view: &AdjustedSeries,
     days: &[i32],
@@ -139,9 +144,15 @@ pub fn instrument_edge_view(
         )));
     }
     let bars = bars.as_slice();
-    let segments = view.segments(DEFAULT_GAP_DAYS);
+    let from = own_history_from(view);
+    // A cut starts a segment, so one starts exactly at `from`.
+    let segments: Vec<_> = view
+        .segments(DEFAULT_GAP_DAYS)
+        .into_iter()
+        .filter(|seg| seg.start >= from)
+        .collect();
     let mut out = InstrumentEdge {
-        sessions: days.to_vec(),
+        sessions: days[from..].to_vec(),
         segments: u32::try_from(segments.len()).unwrap_or(u32::MAX),
         ..InstrumentEdge::default()
     };
@@ -171,6 +182,19 @@ pub fn instrument_edge_view(
         }
     }
     Ok(out)
+}
+
+/// The first bar of the instrument's own history in `view`: where its last knowable
+/// `IDENTITY_CHANGE` cuts it (`CutReason::VerifiedIdentityChange` — the bars before are another
+/// security's: a reused ticker, the old shares a reorganization cancelled), else the first bar
+/// (lead 97 2026-10-12, SB-14 — the lake's edge job and the chart's `self` alike).
+pub fn own_history_from(view: &AdjustedSeries) -> usize {
+    view.cuts
+        .iter()
+        .filter(|cut| matches!(cut.reason, CutReason::VerifiedIdentityChange { .. }))
+        .map(|cut| cut.index)
+        .max()
+        .unwrap_or(0)
 }
 
 /// One group's summary.

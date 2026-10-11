@@ -5125,45 +5125,46 @@ fn alike_us(lake: &Path) {
 /// view cuts — KR with the split's row in the ledger, with rows that reach another instrument
 /// only, with no ledger, with an action its resolution leaves without a factor, with a
 /// provider's adjusted history received on the ex-date and received each session; US with no
-/// ledger, a ×2 close nothing explains and a 38-day hole. One instant: the chart reads its own
-/// clock, the lake the one just before the chart's request, and every fixture row was public
-/// months before either, so both read one ledger. No fixture here gives a US lane ledger rows.
-/// (5a ↔ 33 2026-10-11, in place of a ≥100-lane run on the real lake.)
+/// ledger, a ×2 close nothing explains and a 38-day hole; US with no ledger row but a
+/// fact-checked `IDENTITY_CHANGE` (33's review: the shape the identity-change rows leave). One
+/// instant: the chart reads its own clock, the lake the one just before the chart's request,
+/// and every fixture row was public months before either, so both read one ledger. No fixture
+/// here gives a US lane ledger rows. (5a ↔ 33 2026-10-11, in place of a ≥100-lane run on the
+/// real lake.)
 #[test]
 fn the_lake_scan_and_the_chart_cut_a_lane_alike() {
-    // Market, tag, and what writes the lane below the lake.
-    type Lane = (&'static str, &'static str, fn(&Path));
-    let cases: [Lane; 7] = [
-        ("KR", "alike-split", |lake| {
+    // Market, symbol, tag, and what writes the lane below the lake.
+    type Lane = (&'static str, &'static str, &'static str, fn(&Path));
+    let cases: [Lane; 8] = [
+        ("KR", "005930", "alike-split", |lake| {
             alike_split(lake, Some(false), None)
         }),
-        ("KR", "alike-elsewhere", |lake| {
+        ("KR", "005930", "alike-elsewhere", |lake| {
             alike_split(lake, Some(true), None)
         }),
-        ("KR", "alike-no-ledger", |lake| {
+        ("KR", "005930", "alike-no-ledger", |lake| {
             alike_split(lake, None, None)
         }),
-        ("KR", "alike-factorless", |lake| {
+        ("KR", "005930", "alike-factorless", |lake| {
             alike_split(lake, Some(false), Some(SPLIT_AT + 30));
         }),
-        ("KR", "alike-imported-on-ex-day", |lake| {
+        ("KR", "005930", "alike-imported-on-ex-day", |lake| {
             alike_imported(lake, true)
         }),
-        ("KR", "alike-imported-each-day", |lake| {
+        ("KR", "005930", "alike-imported-each-day", |lake| {
             alike_imported(lake, false)
         }),
-        ("US", "alike-us", alike_us),
+        ("US", "NVDA", "alike-us", alike_us),
+        ("US", "ABVX", "alike-us-identity-change", |lake| {
+            identity_change_lane(lake, true);
+        }),
     ];
-    for (market, tag, setup) in cases {
+    for (market, symbol, tag, setup) in cases {
         let repo = legacy_repo::LegacyRepo::empty(tag);
         let lake = chart::lake_root(repo.root());
         std::fs::create_dir_all(&lake).unwrap();
         setup(&lake);
-        let (symbol, inst) = if market == "KR" {
-            ("005930", kr_samsung())
-        } else {
-            ("NVDA", us_nvda())
-        };
+        let inst = analysis::instrument(Some(market), Some(symbol)).unwrap();
         let now_ns = i64::try_from(
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -5195,10 +5196,267 @@ fn the_lake_scan_and_the_chart_cut_a_lane_alike() {
                 assert_eq!(cut["cuts"][0]["reason"], "PRICE_BREAK", "{tag}");
             }
             "alike-factorless" => assert!(view_cuts >= 1, "{tag}: {cut}"),
+            "alike-us-identity-change" => {
+                assert_eq!((segments, view_cuts), (2, 1), "{tag}: {cut}");
+                assert_eq!(cut["cuts"][0]["reason"], "PRICE_BREAK", "{tag}");
+            }
             _ => {
                 assert_eq!(view_cuts, 0, "{tag}: {cut}");
                 assert_eq!(cut["cuts"][0]["reason"], "CALENDAR_GAP", "{tag}");
             }
         }
+    }
+}
+
+// ── SB-14: a lane no ledger row reaches reads its verdicts in its own statistics ──
+
+/// A US lane no corporate-action row reaches below `lake`: 120 weekday sessions of ABVX from
+/// 2026-03-02, a 20-session triangle wave of ±6 % (continuous) and, with `verdict`, the symbol
+/// master listing ABVX from 2026-01-01 and a knowable fact-checked `IDENTITY_CHANGE` on the
+/// 80th session, checked five sessions later — the shape af's `IDENTITY_CHANGE` rows leave
+/// (2026-10-12). Returns that session (`YYYY-MM-DD`).
+fn identity_change_lane(lake: &Path, verdict: bool) -> String {
+    use stock_domain::canonical::{BreakVerdictRow, break_verdict_id, break_verdicts_batch};
+    use stock_domain::market::MarketId;
+    use stock_lake::commit::{CommitRequest, commit_partition};
+    use stock_symbol::arrow_io::{self, CommitLedger};
+    use stock_symbol::{Alias, EventKind, ListingEvent, NewListingEvent, SymbolMaster, Venue};
+
+    let mut months: std::collections::BTreeMap<String, Vec<BarRow>> = Default::default();
+    let mut labels: Vec<String> = Vec::new();
+    let mut day = NaiveDate::from_ymd_opt(2026, 3, 2).unwrap();
+    while labels.len() < 120 {
+        if day.format("%u").to_string().parse::<u32>().unwrap() <= 5 {
+            let i = i64::try_from(labels.len()).unwrap();
+            let label = day.format("%Y-%m-%d").to_string();
+            let close = 10_000 + ((i % 20) - 10).abs() * 60;
+            months
+                .entry(label[..7].to_string())
+                .or_default()
+                .push(us_row("ABVX", &label, close, 5_000, 0));
+            labels.push(label);
+        }
+        day = day.succ_opt().unwrap();
+    }
+    for (month, rows) in months {
+        commit(lake, &format!("market=US/tf=D1/period={month}"), rows);
+    }
+    let session = labels[80].clone();
+    if !verdict {
+        return session;
+    }
+    let listed_ns = local("2026-01-01", 9, 30, -4);
+    let mut master = SymbolMaster::new();
+    let id = master.mint(MarketId::Us, "sb14", "sb14-rev").expect("mint");
+    let listing = ListingEvent::new(NewListingEvent {
+        event_id: "nas-abvx".into(),
+        revision: 0,
+        kind: EventKind::Listed,
+        instrument: id.clone(),
+        provider_id: "kis".into(),
+        alias: Alias::Venue {
+            venue: Venue::Nas,
+            provider_symbol: "ABVX".into(),
+        },
+        valid_from_ns: listed_ns,
+        valid_to_ns: None,
+        source_id: "symbol-master-fixture".into(),
+        source_revision: "universe-1".into(),
+        occurred_at_ns: listed_ns,
+        available_at_ns: listed_ns,
+        ingested_at_ns: listed_ns,
+        supersedes: None,
+    })
+    .expect("listing");
+    arrow_io::commit(&CommitLedger {
+        root: lake,
+        market: MarketId::Us,
+        period: "2026",
+        events: &[listing],
+        writer_id: "sb14",
+        source_revisions: &[stock_symbol::id_scheme_marker("canonical")],
+        expected_prev: 0,
+    })
+    .expect("the symbol master");
+    let checked = local(&labels[85], 18, 0, -4);
+    let verdict_id = break_verdict_id("US", id.as_str(), &session, 0);
+    let row = BreakVerdictRow {
+        verdict_id: &verdict_id,
+        market: "US",
+        instrument_id: id.as_str(),
+        ticker: "ABVX",
+        id_resolved_at: "SESSION",
+        session_date: stock_analysis::time::parse_date(&session).expect("session"),
+        verdict: "IDENTITY_CHANGE",
+        evidence_url: "https://example.com/abvx",
+        evidence_kind: "news",
+        evidence_summary: "fixture: the ticker passed to another company",
+        confidence: "HIGH",
+        checker: "fixture",
+        notes: None,
+        source_id: "fact_check",
+        source_revision: "fixture",
+        checked_at_ns: checked,
+        available_at_ns: checked,
+        ingested_at_ns: checked,
+        revision: 0,
+        supersedes: None,
+    };
+    commit_partition(&CommitRequest {
+        root: lake,
+        dataset: "break_verdicts",
+        partition: "market=US/period=2026",
+        batches: &[break_verdicts_batch(&[row]).expect("batch")],
+        schema_version: stock_lake::schema::BREAK_VERDICTS_V1,
+        key_columns: &["verdict_id"],
+        expected_prev: 0,
+        writer_id: "sb14",
+        source_revisions: &["fixture".to_string()],
+        heartbeat_rows: None,
+    })
+    .expect("the verdict");
+    session
+}
+
+/// The instrument's own statistics as the chart states them (`overlays.edge_stats.self`): the
+/// bars read, the segments and their cuts, and per event group its counts and first / last
+/// event day.
+fn self_stats(own: &Value) -> Value {
+    let groups: Vec<Value> = own["groups"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no groups: {own:#}"))
+        .iter()
+        .map(|g| {
+            json!([
+                g["kind"],
+                g["side"],
+                g["condition"],
+                g["events"],
+                g["fails"],
+                g["timeouts"],
+                g["ambiguous"],
+                g["censored"],
+                g["first"],
+                g["last"],
+            ])
+        })
+        .collect();
+    json!({
+        "bars": own["bars"],
+        "from": own["from"],
+        "to": own["to"],
+        "segments": own["segments"],
+        "cuts": own["cuts"],
+        "groups": groups,
+    })
+}
+
+/// The same of `id` from the lake's edge job on `lake` at `now_ns`
+/// (`stock_analysis::edge::run_market_with` on `MarketBasis::load` — what `stock-analysis edge`
+/// commits), its groups summarized as the chart summarizes its own.
+fn lake_self_stats(lake: &Path, market: &str, id: &str, now_ns: i64) -> Value {
+    use stock_analysis::edge::{MarketBasis, run_market_with, summarize_groups};
+    use stock_analysis::time::date_label;
+    use stock_domain::market::MarketId;
+    let market_id = if market == "KR" {
+        MarketId::Kr
+    } else {
+        MarketId::Us
+    };
+    let bars = stock_analysis::bars::load_d1(lake, market, usize::MAX).unwrap();
+    let basis = MarketBasis::load(lake, market_id, &bars, now_ns).unwrap();
+    let exclude = std::collections::HashSet::new();
+    let run = run_market_with(market, &bars, &exclude, 1, None, &basis).unwrap();
+    let (_, edge) = run
+        .instruments
+        .iter()
+        .find(|(name, _)| name.as_str() == id)
+        .unwrap_or_else(|| panic!("{id} is not in the run: {:?}", run.skipped));
+    let groups: Vec<Value> = summarize_groups(
+        &[edge.events.as_slice()],
+        edge.sessions.iter().copied(),
+        false,
+    )
+    .iter()
+    .map(|g| {
+        let s = &g.summary;
+        json!([
+            g.kind.code(),
+            g.side.code(),
+            g.condition.code(),
+            s.events,
+            s.fails,
+            s.timeouts,
+            s.ambiguous,
+            s.censored,
+            s.first_day.map(date_label),
+            s.last_day.map(date_label),
+        ])
+    })
+    .collect();
+    let cuts: Vec<Value> = edge
+        .cuts
+        .iter()
+        .map(|(day, why)| json!({"at": date_label(*day), "reason": why.code()}))
+        .collect();
+    json!({
+        "bars": edge.sessions.len(),
+        "from": edge.sessions.first().map(|day| date_label(*day)),
+        "to": edge.sessions.last().map(|day| date_label(*day)),
+        "segments": edge.segments,
+        "cuts": cuts,
+        "groups": groups,
+    })
+}
+
+/// SB-14 (lead 97, 2026-10-12): on a lane no corporate-action row reaches, the instrument's own
+/// statistics (`overlays.edge_stats.self`) read the chart's view of it, with the verdicts that
+/// reach the lane, and start at its last `IDENTITY_CHANGE`: the bars before it are another
+/// security's, not this instrument's history (the drawn view cuts there too). They are the lake
+/// edge job's for the same instrument on the same fixture
+/// (`stock_analysis::edge::instrument_edge_view`, one rule). Before, `self` read the stored bars
+/// without the verdict: all 120 bars, one segment.
+#[test]
+fn own_statistics_start_at_the_identity_change_a_verdict_names() {
+    for verdict in [false, true] {
+        let repo = legacy_repo::LegacyRepo::empty(if verdict {
+            "sb14-identity"
+        } else {
+            "sb14-plain"
+        });
+        let lake = chart::lake_root(repo.root());
+        std::fs::create_dir_all(&lake).unwrap();
+        let session = identity_change_lane(&lake, verdict);
+        let inst = analysis::instrument(Some("US"), Some("ABVX")).unwrap();
+        let now_ns = i64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+        )
+        .unwrap();
+        let answer = whole_daily_answer(repo.root(), &lake, "US", &inst);
+        let own = &answer["overlays"]["edge_stats"]["self"];
+        assert_eq!(
+            answer["price_basis"]["code"], "RAW_NO_ACTION",
+            "{verdict}: no action row reaches the lane"
+        );
+        if verdict {
+            let cuts = answer["cuts"].as_array().unwrap();
+            assert_eq!(cuts.len(), 1, "{cuts:?}");
+            assert_eq!(cuts[0]["trade_date"], json!(session));
+            assert_eq!(cuts[0]["reason"], "VERIFIED_IDENTITY_CHANGE");
+            assert_eq!(own["from"], json!(session), "{own:#}");
+            assert_eq!((&own["bars"], &own["segments"]), (&json!(40), &json!(1)));
+            assert_eq!(own["cuts"], json!([]));
+        } else {
+            assert_eq!(answer["cuts"], json!([]));
+            assert_eq!((&own["bars"], &own["segments"]), (&json!(120), &json!(1)));
+        }
+        assert_eq!(
+            self_stats(own),
+            lake_self_stats(&lake, "US", "ABVX", now_ns),
+            "{verdict}: the chart (left), the lake's edge job (right)"
+        );
     }
 }
