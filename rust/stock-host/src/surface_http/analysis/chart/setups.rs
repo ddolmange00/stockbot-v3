@@ -255,7 +255,7 @@ fn item(j: &Judged, last: usize, from: usize, scale: u8, label: &dyn Fn(usize) -
         "fired": hit.fired,
         // `candidate_tags::SetupFired::candidate_shaped`: READY ∧ within reach ∧ not observe-only.
         "shaped": hit.bucket == Bucket::Ready && hit.proximity_ok() && !hit.observe_only(),
-        "formed_at": j.formed.map_or(Value::Null, |f| label(f)),
+        "formed_at": j.formed.map_or(Value::Null, label),
         "bars_since_formed": j.formed.map_or(Value::Null, |f| json!(last - f)),
         "start_clipped": clipped,
         "entry": stat(hit.entry, scale),
@@ -271,11 +271,11 @@ fn item(j: &Judged, last: usize, from: usize, scale: u8, label: &dyn Fn(usize) -
 }
 
 /// The inputs both overlays read, or the blank that says why there are none.
-fn inputs<'a>(
+fn inputs(
     tf: Tf,
     kernel: Result<Vec<Bar>, String>,
-    days: Option<&'a [i32]>,
-) -> Result<(Vec<Bar>, &'a [i32]), Value> {
+    days: Option<&[i32]>,
+) -> Result<(Vec<Bar>, &[i32]), Value> {
     if tf != Tf::D1 {
         return Err(blank("셋업은 일봉 차트에서만(판정 = 일봉 스캔 규칙)"));
     }

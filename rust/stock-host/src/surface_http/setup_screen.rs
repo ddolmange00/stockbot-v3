@@ -438,8 +438,8 @@ struct ScreenRow {
 impl ScreenRow {
     fn bucket(&self) -> Option<&'static str> {
         match self.fields.bucket {
-            Some(v) if v == 1.0 => Some("READY"),
-            Some(v) if v == 0.0 => Some("WATCH"),
+            Some(1.0) => Some("READY"),
+            Some(0.0) => Some("WATCH"),
             _ => None,
         }
     }
@@ -449,8 +449,8 @@ impl ScreenRow {
         let price = |v: Option<(i64, u8)>| v.map(|(raw, scale)| decimal(raw, i64::from(scale)));
         let four = |v: Option<f64>| v.map(|v| (v * 10_000.0).round() / 10_000.0);
         let flag = |v: Option<f64>| match v {
-            Some(v) if v == 1.0 => Some(true),
-            Some(v) if v == 0.0 => Some(false),
+            Some(1.0) => Some(true),
+            Some(0.0) => Some(false),
             _ => None,
         };
         json!({
@@ -581,8 +581,7 @@ fn order(rows: &mut [ScreenRow]) {
 /// the active set holds one (a retired member takes no new work).
 fn package_of(set: &ActiveSet, pair: Pair) -> Option<&CompiledPackage> {
     set.members
-        .iter()
-        .map(|(_, member)| member)
+        .values()
         .filter(|member| member.runtime_state != RuntimeState::Retired)
         .map(|member| &member.verified.compiled)
         .find(|compiled| {
@@ -651,7 +650,7 @@ fn rank_rows(rows: &mut [ScreenRow], config: &RuntimeConfig, now_ns: i64) -> Vec
 
 /// `YYYYMMDD` → `YYYY-MM-DD`.
 fn day_text(yyyymmdd: f64) -> Option<String> {
-    if !(yyyymmdd.is_finite() && yyyymmdd >= 1.0e7 && yyyymmdd < 1.0e8) {
+    if !(yyyymmdd.is_finite() && (1.0e7..1.0e8).contains(&yyyymmdd)) {
         return None;
     }
     let d = yyyymmdd as i64;

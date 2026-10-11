@@ -1843,6 +1843,14 @@ struct GatePreviewState {
     last: BTreeMap<(String, String), GatePreview>,
 }
 
+/// A Shadow account of a preview run: the account, its planner account built
+/// once (`Runner::preview_one`) or why not, and its lots by pair scope.
+type PreviewAccountRead<'a> = (
+    &'a PreviewAccount,
+    std::result::Result<PlanAccount, String>,
+    BTreeMap<String, u32>,
+);
+
 /// One preview run's reads beside the runner's (`Runner::preview_gates`).
 struct PreviewRun<'a> {
     /// The tick's decision instant.
@@ -1851,13 +1859,8 @@ struct PreviewRun<'a> {
     views: BTreeMap<&'a str, &'a TruthView>,
     /// The preview's own reader of the book.
     quotes: &'a mut dyn QuoteSource,
-    /// Each account, its planner account built once (`Runner::preview_one`)
-    /// or why not, and its lots by pair scope.
-    accounts: Vec<(
-        &'a PreviewAccount,
-        std::result::Result<PlanAccount, String>,
-        BTreeMap<String, u32>,
-    )>,
+    /// Each account of the run.
+    accounts: Vec<PreviewAccountRead<'a>>,
     /// The scan's package readiness on an instrument's view, by instrument.
     readiness: BTreeMap<String, Vec<PackageReadiness>>,
 }

@@ -886,14 +886,11 @@ pub fn trading_day_back(
     let mut found = 0;
     let mut day = today;
     for _ in 0..400 {
-        match is_open(day)? {
-            true => {
-                found += 1;
-                if found == n {
-                    return Some(day);
-                }
+        if is_open(day)? {
+            found += 1;
+            if found == n {
+                return Some(day);
             }
-            false => {}
         }
         day = day.pred_opt()?;
     }

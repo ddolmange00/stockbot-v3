@@ -30,7 +30,7 @@
 
 use std::collections::BTreeMap;
 
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use super::observations::{self, Read};
 use super::read::InstrumentMap;
@@ -126,7 +126,7 @@ fn item(row: &Observation, names: &NameIndex, instruments: &InstrumentMap) -> Va
             Value::Object(map) => Some(map),
             _ => None,
         })
-        .unwrap_or_else(Map::new);
+        .unwrap_or_default();
     let decided = detail.remove("source_decided_at_ns");
     detail.insert(
         "source_decided_at".to_string(),
