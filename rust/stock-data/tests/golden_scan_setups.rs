@@ -11,6 +11,11 @@
 //! a seeded corpus; every hit states its definition there; the boundaries the
 //! review asked for have fixtures; the geometry lies on the input bars; a
 //! verdict is a function of its prefix alone.
+//!
+//! Rule `.5` (decision D-2 as amended 2026-10-12, the same document): a zone
+//! setup's `X` is the next support's bottom only while the stop its package
+//! plans on it fits the package's cap, else `.3`'s `X` exactly — the frozen
+//! judge holds both branches over the corpus.
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
@@ -21,15 +26,16 @@ use stock_data::screen::patterns::{bases, daily, reversals};
 use stock_data::screen::pyf::{self, Kind, Ohlcv, SwingParams};
 use stock_data::screen::setups::{
     Archetype, BoxRole, Bucket, CHASE_CAP, GeometryHit, H_ATR, LineRole, OBSERVE_ONLY, Outcome,
-    PivotLabel, READY_ATR, SETUP_RULE, SETUP_TIMINGS, SetupHit, Timing, X_BUFFER, chase_cap_bp,
-    scan, scan_with_geometry, track,
+    PivotLabel, READY_ATR, SETUP_RULE, SETUP_TIMINGS, SetupHit, Timing, X_BUFFER,
+    ZONE_HARD_STOP_CUSHION_ATR_PPM, ZONE_SETUPS, ZONE_STOP_WIDTH_CAP_PPM, chase_cap_bp, scan,
+    scan_with_geometry, track,
 };
 use stock_data::screen::trend_state::{TrendState, trend_state};
 use stock_data::screen::trend_template::{TrendTemplateGrade, trend_template};
 use stock_data::structure::breakout::{momentum_52w, rectangle, rectangle_facts};
 use stock_data::structure::key_levels::{KeyLevelInputs, build_key_levels, ma_levels};
 use stock_data::structure::level_map::KeyLevels;
-use stock_data::structure::zones::{ZoneState, build_zones};
+use stock_data::structure::zones::{Zone, ZoneSet, ZoneState, build_zones};
 use stock_domain::numeric::{Fixed, Price};
 
 const DAY_NS: i64 = 86_400_000_000_000;
@@ -644,11 +650,11 @@ fn template_passes(bars: &[Bar]) -> bool {
         .is_some_and(|tt| tt.grade == TrendTemplateGrade::Pass)
 }
 
-// ── rule `.4` against rule `.3` ─────────────────────────────────────────────
+// ── rules `.4` and `.5` against rule `.3` ───────────────────────────────────
 
 #[test]
-fn rule_four_keeps_rule_three_s_pairs() {
-    assert_eq!(SETUP_RULE, "scan-setups.2026-10-11.4");
+fn rule_five_keeps_rule_three_s_pairs() {
+    assert_eq!(SETUP_RULE, "scan-setups.2026-10-12.5");
     assert_eq!(rule_3::SETUP_RULE, "scan-setups.2026-10-11.3");
     let now: Vec<(&str, &str)> = SETUP_TIMINGS.iter().map(|(s, t)| (*s, t.code())).collect();
     let then: Vec<(&str, &str)> = rule_3::SETUP_TIMINGS
@@ -659,22 +665,35 @@ fn rule_four_keeps_rule_three_s_pairs() {
     assert!(OBSERVE_ONLY.is_empty() && rule_3::OBSERVE_ONLY.is_empty());
 }
 
-/// The zone setups: what they keep from `.3` is their gate (B2, D2, D3; C4 on a trend-template
-/// day — rule `.4` adds the template to its gate), their entry, `fired` and bucket; their
-/// invalidation moves to the next valid support under the zone (decision D-2), never above `.3`'s.
-const ZONE_SETUPS: [&str; 4] = [
-    "B2_FLIP_RETEST",
-    "C4_SUPPORT_ZONE",
-    "D2_CONFLUENCE_ZONE",
-    D3,
-];
+/// A zone setup's `X` by decision D-2 as amended 2026-10-12 (rule `.5`), stated apart from the
+/// judge: the bottom of the next valid support under the entry zone (`supports_below`'s first)
+/// while the stop its package plans on it — `E − H`, `H = X − cushion × ATR` — is no wider than the
+/// package's cap of `E` (the setup factory's `STOP_TOO_WIDE` test, in the judge's arithmetic), else
+/// the entry zone's own bottom, `.3`'s `X` — which is also `X` with no support under the zone.
+fn zone_x_by_definition(zones: &ZoneSet, zone: &Zone, e: f64, atr: f64) -> f64 {
+    let own = to_f64(zone.lo);
+    zones.supports_below(zone.lo).first().map_or(own, |next| {
+        let x = to_f64(next.lo);
+        if planned_stop_fits(e, x, atr) { x } else { own }
+    })
+}
 
-/// Over every prefix of the corpus the zone setups state what the frozen `.3` judge states but
-/// for their invalidation, which sits at or under `.3`'s.
+/// Whether the stop the zone setups' packages plan on `X` fits their cap:
+/// `(E − (X − cushion × ATR)) × 10⁶ ≤ cap (ppm) × E`.
+fn planned_stop_fits(e: f64, x: f64, atr: f64) -> bool {
+    let h = x - f64::from(ZONE_HARD_STOP_CUSHION_ATR_PPM) / 1e6 * atr;
+    (e - h) * 1e6 <= f64::from(ZONE_STOP_WIDTH_CAP_PPM) * e
+}
+
+/// Over every prefix of the corpus the zone setups state what the frozen `.3` judge states — gate
+/// (B2, D2, D3; C4 on a trend-template day — rule `.4` adds the template to its gate), entry,
+/// `fired` and bucket — and an invalidation that is the next support's bottom (deeper than `.3`'s)
+/// only where the planned stop on it fits the cap, `.3`'s own exactly where it does not or no
+/// support lies under the zone. Both branches of rule `.5` are reached.
 #[test]
 fn zone_setups_keep_rule_three_s_gates_and_entries() {
     let mut compared: BTreeMap<&str, usize> = BTreeMap::new();
-    let mut deeper = 0_usize;
+    let (mut kept, mut fell_back, mut none_under) = (0_usize, 0_usize, 0_usize);
     for (bars, days) in prefixes() {
         let template = template_passes(bars);
         let now: Vec<SetupHit> = scan(bars, days, FLOOR)
@@ -688,6 +707,7 @@ fn zone_setups_keep_rule_three_s_gates_and_entries() {
             .collect();
         let what = format!("prefix of {} bars: {now:?} vs {then:?}", bars.len());
         assert_eq!(now.len(), then.len(), "{what}");
+        let zones = (!now.is_empty()).then(|| build_zones(bars, None, None).expect("zones"));
         for (n, o) in now.iter().zip(&then) {
             assert_eq!(
                 (
@@ -706,15 +726,46 @@ fn zone_setups_keep_rule_three_s_gates_and_entries() {
                 ),
                 "{what}"
             );
-            assert!(n.invalidation <= o.invalidation, "{what}");
-            deeper += usize::from(n.invalidation < o.invalidation);
+            // `.3`'s X is the entry zone's bottom; rule `.5` keeps the next support's under it
+            // only where the planned stop fits, and is `.3`'s X bit for bit everywhere else.
+            let zones = zones.as_ref().expect("zones");
+            let zone = zones
+                .supports()
+                .into_iter()
+                .find(|z| to_f64(z.hi) == n.entry && to_f64(z.lo) == o.invalidation)
+                .expect("the entry zone, `.3`'s X its bottom");
+            match zones.supports_below(zone.lo).first() {
+                Some(next) if planned_stop_fits(n.entry, to_f64(next.lo), n.atr) => {
+                    assert_eq!(n.invalidation, to_f64(next.lo), "{what}");
+                    assert!(n.invalidation < o.invalidation, "{what}");
+                    kept += 1;
+                }
+                Some(_) => {
+                    assert_eq!(n.invalidation.to_bits(), o.invalidation.to_bits(), "{what}");
+                    fell_back += 1;
+                }
+                None => {
+                    assert_eq!(n.invalidation.to_bits(), o.invalidation.to_bits(), "{what}");
+                    none_under += 1;
+                }
+            }
             *compared.entry(n.setup).or_default() += 1;
         }
     }
-    eprintln!("zone setups compared: {compared:?}; {deeper} with a deeper X");
-    // Not vacuous: every zone setup is compared, and D-2 moves some X.
+    eprintln!(
+        "zone setups compared: {compared:?}; X kept at the next support {kept}, fell back to `.3`'s \
+         {fell_back}, no support under {none_under}"
+    );
+    // Not vacuous: every zone setup is compared, and both branches of rule `.5` are taken.
     assert_eq!(compared.len(), ZONE_SETUPS.len(), "{compared:?}");
-    assert!(deeper >= 1, "the corpus never reaches a next support");
+    assert!(
+        kept >= 1,
+        "the corpus never keeps a next support inside the cap"
+    );
+    assert!(
+        fell_back >= 1,
+        "the corpus never falls back from a next support outside the cap"
+    );
 }
 
 // ── D3, D2, E3 by their definitions ─────────────────────────────────────────
@@ -815,11 +866,11 @@ fn wilder_atr14(o: &[Ohlcv], end: usize) -> Option<f64> {
     (a.is_finite() && a > 0.0).then_some(a)
 }
 
-/// D3 by its definition (STR-31 §0, rule `.4`), stated apart from the judge: in a downtrend
-/// (SMA50 < SMA200, close < SMA200), the nearest ACTIVE support zone with at least two touches
-/// whose box the close sits in or within 0.5 ATR above; `E` = its top, `X` = the bottom of the
-/// next valid support under it (`supports_below`'s first, decision D-2), its own without one —
-/// under the judge's common gates (`H > 0`, `X < E`).
+/// D3 by its definition (STR-31 §0, rules `.4` and `.5`), stated apart from the judge: in a
+/// downtrend (SMA50 < SMA200, close < SMA200), the nearest ACTIVE support zone with at least two
+/// touches whose box the close sits in or within 0.5 ATR above; `E` = its top, `X` =
+/// [`zone_x_by_definition`] (decision D-2 as amended) — under the judge's common gates (`H > 0`,
+/// `X < E`).
 fn d3_by_definition(bars: &[Bar]) -> Option<(f64, f64)> {
     let o = pyf::ohlcv_of(bars);
     let t = o.len() - 1;
@@ -839,10 +890,7 @@ fn d3_by_definition(bars: &[Bar]) -> Option<(f64, f64)> {
             && c - to_f64(z.hi) <= READY_ATR * atr
     })?;
     let e = to_f64(z.hi);
-    let x = zones
-        .supports_below(z.lo)
-        .first()
-        .map_or(to_f64(z.lo), |below| to_f64(below.lo));
+    let x = zone_x_by_definition(&zones, z, e, atr);
     (x - H_ATR * atr > 0.0 && x < e && c >= x * (1.0 - X_BUFFER)).then_some((e, x))
 }
 
@@ -917,11 +965,11 @@ fn d2_key_levels(bars: &[Bar], days: &[i32]) -> Option<KeyLevels> {
     Some(levels)
 }
 
-/// D2 by its definition (rules `.3` and `.4`), stated apart from the judge: in the pullback
+/// D2 by its definition (rules `.3`, `.4` and `.5`), stated apart from the judge: in the pullback
 /// uptrend (SMA50 over SMA200, the close over SMA200), the nearest support zone whose box the
 /// close sits in or within 0.5 ATR above — not a flipped one — whose sources span at least two
-/// families once [`d2_key_levels`] are attached; `E` = its top, `X` = the next valid support's
-/// bottom under it, its own without one (decision D-2) — under the judge's common gates.
+/// families once [`d2_key_levels`] are attached; `E` = its top, `X` = [`zone_x_by_definition`]
+/// (decision D-2 as amended) — under the judge's common gates.
 fn d2_by_definition(bars: &[Bar], days: &[i32]) -> Option<(f64, f64)> {
     let o = pyf::ohlcv_of(bars);
     let t = o.len() - 1;
@@ -946,10 +994,7 @@ fn d2_by_definition(bars: &[Bar], days: &[i32]) -> Option<(f64, f64)> {
         return None;
     }
     let e = to_f64(z.hi);
-    let x = zones
-        .supports_below(z.lo)
-        .first()
-        .map_or(to_f64(z.lo), |below| to_f64(below.lo));
+    let x = zone_x_by_definition(&zones, z, e, atr);
     (x - H_ATR * atr > 0.0 && x < e && c >= x * (1.0 - X_BUFFER)).then_some((e, x))
 }
 
@@ -998,9 +1043,11 @@ fn d2_fires_where_a_second_support_family_meets_the_zone() {
         (d2.archetype, d2.playbook, d2.timing, d2.fired),
         (Archetype::Support, "S03s", Timing::LimitAtLine, false)
     );
-    // X is the next valid support under the floor zone (decision D-2): here the series' first low,
-    // which the rise from 54 confirmed as a swing low — far under the floor, so the factory's 8 %
-    // cap would close the scenario (arithmetic, `rule-4-definitions.md` D-2).
+    // The next valid support under the floor zone is the series' first low, which the rise from 54
+    // confirmed as a swing low — so far under the floor that the stop the package plans on it
+    // (`E − (X − 0.5 ATR)`) is wider than its 8 % cap, which rule `.4` published and the factory
+    // then refused (`STOP_TOO_WIDE`). Rule `.5` (decision D-2 as amended) falls back to the floor
+    // zone's own bottom, `.3`'s X.
     let zones = build_zones(&bars, None, None).expect("zones");
     let below = zones
         .supports_below(lo)
@@ -1008,7 +1055,12 @@ fn d2_fires_where_a_second_support_family_meets_the_zone() {
         .map(|z| to_f64(z.lo))
         .expect("the rise's first low under the floor");
     assert!(below < 60.0, "{below}");
-    assert_eq!((d2.entry, d2.invalidation), (to_f64(hi), below));
+    assert!(!planned_stop_fits(to_f64(hi), below, d2.atr), "{below}");
+    assert_eq!((d2.entry, d2.invalidation), (to_f64(hi), to_f64(lo)));
+    assert!(
+        planned_stop_fits(d2.entry, d2.invalidation, d2.atr),
+        "{d2:?}"
+    );
     let c4 = hits.iter().find(|h| h.setup == "C4_SUPPORT_ZONE");
     assert_eq!(c4.is_some(), template_passes(&bars), "{hits:#?}");
     if let Some(c4) = c4 {
@@ -1301,11 +1353,11 @@ fn definitions_hold_on_the_corpus() {
                         .iter()
                         .find(|z| to_f64(z.hi) == h.entry)
                         .expect("the entry zone");
-                    let x = zones
-                        .supports_below(z.lo)
-                        .first()
-                        .map_or(to_f64(z.lo), |below| to_f64(below.lo));
-                    assert_eq!(h.invalidation, x, "{what}");
+                    assert_eq!(
+                        h.invalidation,
+                        zone_x_by_definition(&zones, z, h.entry, h.atr),
+                        "{what}"
+                    );
                 }
                 "C5_H2_PULLBACK" => {
                     let top = max_h(t - 20, t - 1);

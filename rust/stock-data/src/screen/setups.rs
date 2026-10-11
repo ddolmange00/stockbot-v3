@@ -62,8 +62,10 @@ use crate::structure::level_map::KeyLevels;
 use crate::structure::swings::SwingKind;
 use crate::structure::zones::{Zone, ZoneSet, ZoneState, build_zones};
 
-/// The rule version of this module (bump on any change of a definition).
-pub const SETUP_RULE: &str = "scan-setups.2026-10-11.4";
+/// The rule version of this module (bump on any change of a definition). `.5` (2026-10-12): the
+/// zone setups' `X` falls back to the entry zone's own bottom when the next support's would make
+/// the planned stop wider than the package's cap ([`zone_x`]).
+pub const SETUP_RULE: &str = "scan-setups.2026-10-12.5";
 /// Distance (in ATR) under which a line is reachable next session.
 pub const READY_ATR: f64 = 0.5;
 /// The research tracking rule's chase cap over a breakout entry line (O'Neil's buy range, the
@@ -335,6 +337,22 @@ pub fn chase_cap_bp(setup: &str) -> Option<u32> {
 fn chase_cap(setup: &str) -> Option<f64> {
     chase_cap_bp(setup).map(|bp| f64::from(bp) / 10_000.0)
 }
+
+/// The zone setups — `E` the support zone's top, `X` read by [`zone_x`] (rule `.5`).
+pub const ZONE_SETUPS: [&str; 4] = [
+    "B2_FLIP_RETEST",
+    "C4_SUPPORT_ZONE",
+    "D2_CONFLUENCE_ZONE",
+    "D3_DOWNTREND_SUPPORT_LADDER",
+];
+/// The zone setups' stop width cap, in ppm of `E`: their packages' `stop_width_cap_pct`
+/// (S04_SWING_RETEST, S03S_SWING_PULLBACK_BUY, S09_VALUE_PULLBACK_BUY — 8 %; golden
+/// `golden_setup_packages`). The setup factory refuses a pair whose `E − H` is wider
+/// (`STOP_TOO_WIDE`, `stock-strategy` `lifecycle/factory.rs`).
+pub const ZONE_STOP_WIDTH_CAP_PPM: u32 = 80_000;
+/// The zone setups' hard-stop cushion, in ppm of the ATR: their packages' `hard_stop_cushion_atr`
+/// (0.5; golden `golden_setup_packages`) — the factory's `H = X − cushion × ATR`.
+pub const ZONE_HARD_STOP_CUSHION_ATR_PPM: u32 = 500_000;
 
 /// The timing's entry-line proximity on the judged close (`READY_ATR`; owner decision ①), without
 /// the `fired` short-cut of [`Bucket::Ready`]. Rule `.4`: a breakout, signal-bar, opening-range or
@@ -1468,15 +1486,15 @@ fn judge<K: Sink>(bars: &[Bar], days: &[i32], money_floor: Option<f64>, sink: &m
             }
         }
     }
-    // The zone setups: the nearest support zone the close sits in or within READY_ATR above; X =
-    // the next valid support zone's bottom under it (STR-24, decision D-2), its own without one.
+    // The zone setups: the nearest support zone the close sits in or within READY_ATR above; E =
+    // its top, X = the next valid support zone's bottom under it (STR-24, decision D-2) while the
+    // package's planned stop on it fits the cap, else its own bottom (rule `.5`, `zone_x`).
     for &z in &supports {
         let (lo, hi) = (to_f64(z.lo), to_f64(z.hi));
         if !(ctx.c >= lo && ctx.c - hi <= READY_ATR * atr) {
             continue;
         }
-        let below = next_support_below(&supports, z);
-        let x = below.map_or(lo, |b| to_f64(b.lo));
+        let (x, below) = zone_x(hi, z, next_support_below(&supports, z), atr);
         let geometry = |h: &SetupHit| zone_geometry(h, z, below, t);
         if z.state == ZoneState::Flipped {
             // B2: resistance turned support.
@@ -1909,8 +1927,9 @@ fn judge<K: Sink>(bars: &[Bar], days: &[i32], money_floor: Option<f64>, sink: &m
     // ── D3. downtrend support ladder (STR-31 §0) ──
     // In a downtrend (the mirror of the pullback uptrend), the nearest ACTIVE support zone touched
     // at least twice whose box the close sits in or within READY_ATR above (C4's proximity rule):
-    // E = its top, X = the next valid support zone's bottom under it, its own without one
-    // (decision D-2). The ladder under E is the strategy's, not this judge's.
+    // E = its top, X = the next valid support zone's bottom under it while the planned stop on it
+    // fits the package's cap, else its own (decision D-2, rule `.5`, `zone_x`). The ladder under E
+    // is the strategy's, not this judge's.
     if downtrend(&s, t)
         && let Some(&z) = supports.iter().find(|z| {
             let (lo, hi) = (to_f64(z.lo), to_f64(z.hi));
@@ -1920,7 +1939,7 @@ fn judge<K: Sink>(bars: &[Bar], days: &[i32], money_floor: Option<f64>, sink: &m
                 && ctx.c - hi <= READY_ATR * atr
         })
     {
-        let below = next_support_below(&supports, z);
+        let (x, below) = zone_x(to_f64(z.hi), z, next_support_below(&supports, z), atr);
         sink.emit(
             ctx.hit(
                 "D3_DOWNTREND_SUPPORT_LADDER",
@@ -1928,7 +1947,7 @@ fn judge<K: Sink>(bars: &[Bar], days: &[i32], money_floor: Option<f64>, sink: &m
                 "S09",
                 T::LimitAtLine,
                 to_f64(z.hi),
-                below.map_or(to_f64(z.lo), |b| to_f64(b.lo)),
+                x,
                 false,
             ),
             |h| zone_geometry(h, z, below, t),
@@ -1961,6 +1980,31 @@ fn next_support_below<'z>(supports: &[&'z Zone], zone: &Zone) -> Option<&'z Zone
         .iter()
         .copied()
         .find(|z| z.hi.raw() < zone.lo.raw())
+}
+
+/// A zone setup's `X` and the zone its line starts at (rule `.5`; decision D-2 as amended
+/// 2026-10-12, `docs/research/2026-10-11-setup-logic-audit/rule-4-definitions.md`): the bottom of
+/// the next valid support under the entry zone (`below`) while the stop the setup factory plans
+/// on it fits the package's cap — `E − (X − cushion × ATR) ≤ cap × E`, the factory's
+/// `STOP_TOO_WIDE` test in floating point, on [`ZONE_STOP_WIDTH_CAP_PPM`] and
+/// [`ZONE_HARD_STOP_CUSHION_ATR_PPM`] — else the entry zone's own bottom (rule `.3`'s `X`), which
+/// is also `X` with no support under it; `None` = the entry zone's own line. The factory rounds
+/// `E`, `X` and `H` onto the tick grid (`H` and `X` down), so its width can exceed this one by a
+/// couple of ticks: a next support inside the cap by less than that is kept here and still
+/// refused there. The own bottom is published even when it is outside the cap too — the factory
+/// then refuses it as before.
+fn zone_x<'z>(e: f64, zone: &Zone, below: Option<&'z Zone>, atr: f64) -> (f64, Option<&'z Zone>) {
+    let own = to_f64(zone.lo);
+    let Some(next) = below else {
+        return (own, None);
+    };
+    let x = to_f64(next.lo);
+    let h = x - f64::from(ZONE_HARD_STOP_CUSHION_ATR_PPM) / 1e6 * atr;
+    if (e - h) * 1e6 <= f64::from(ZONE_STOP_WIDTH_CAP_PPM) * e {
+        (x, Some(next))
+    } else {
+        (own, None)
+    }
 }
 
 /// D1's contraction (the design's "falling range and volume", Wyckoff's secondary test): the last
@@ -2209,7 +2253,7 @@ fn converging_lines<K: Sink>(s: &S, ctx: &Ctx, sink: &mut K) {
 
 /// B2, C4, D2, D3: the zone's box from its founding pivot to the judged bar `t`, its member
 /// swings, the entry line from the founding pivot and the X / H lines from the founding pivot of
-/// the next support under it (`below`), the zone's own without one.
+/// the support [`zone_x`] took `X` from (`below`), the zone's own when `X` is its own bottom.
 fn zone_geometry(h: &SetupHit, z: &Zone, below: Option<&Zone>, t: usize) -> SetupGeometry {
     let x_at = below.map_or(z.created_idx, |b| b.created_idx);
     let mut g = Geo::new(h, t, z.created_idx, x_at).rect(

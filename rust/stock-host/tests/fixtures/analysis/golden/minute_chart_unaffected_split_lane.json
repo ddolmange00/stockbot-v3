@@ -5892,7 +5892,7 @@
         "items": null,
         "lookback": 60,
         "overlay_rule": "chart-setups.2026-10-11.1",
-        "rule_version": "scan-setups.2026-10-11.4"
+        "rule_version": "scan-setups.2026-10-12.5"
       },
       "structure": {
         "as_of": "2026-06-15 09:29",
@@ -11925,7 +11925,7 @@
         "items": null,
         "lookback": 60,
         "overlay_rule": "chart-setups.2026-10-11.1",
-        "rule_version": "scan-setups.2026-10-11.4"
+        "rule_version": "scan-setups.2026-10-12.5"
       },
       "structure": {
         "as_of": "2026-06-15 09:25",

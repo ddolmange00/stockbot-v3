@@ -34,9 +34,12 @@ pub const PRICE_SCALE: u8 = 4;
 /// `feature_version` of every row of the set: `1.1.0` = rule `scan-setups.2026-10-11.3`
 /// (`plan/impl/STR-31-setups.md` §7: D3 added, C5 no longer observe-only, D2 and E3 live);
 /// `1.2.0` = rule `scan-setups.2026-10-11.4` (the setups' definitions,
-/// `docs/research/2026-10-11-setup-logic-audit/rule-4-definitions.md`). The field ids and kinds
-/// of `1.0.0` are unchanged, so the runner's reader keeps reading major `1.`.
-pub const FEATURE_VERSION: &str = "1.2.0";
+/// `docs/research/2026-10-11-setup-logic-audit/rule-4-definitions.md`); `1.3.0` = rule
+/// `scan-setups.2026-10-12.5` (the zone setups' invalidation falls back to the entry zone's bottom
+/// where the next support's would make the planned stop wider than the package's cap — the same
+/// document, D-2 as amended). The field ids and kinds of `1.0.0` are unchanged, so the runner's
+/// reader keeps reading major `1.`.
+pub const FEATURE_VERSION: &str = "1.3.0";
 
 /// The facts' liquidity floor: the 20-session turnover in the market's currency (owner decision
 /// ③, 2026-10-06 — KR ₩5bn, US $10m), the `setup-facts` job's default (`--min-turnover`
@@ -427,8 +430,8 @@ mod tests {
             (2, 1, 2, 1)
         );
         assert!(rows.iter().all(|r| r.ts_ns == 2 && r.available_at_ns == 2));
-        // Every row of the set, `MISSING` ones included, is `1.2.0` (rule `.4`).
-        assert_eq!(FEATURE_VERSION, "1.2.0");
+        // Every row of the set, `MISSING` ones included, is `1.3.0` (rule `.5`).
+        assert_eq!(FEATURE_VERSION, "1.3.0");
         assert!(rows.iter().all(|r| r.feature_version == FEATURE_VERSION));
     }
 

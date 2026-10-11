@@ -43,7 +43,9 @@
 //! `D3_DOWNTREND_SUPPORT_LADDER` on T4 and takes `C5_H2_PULLBACK` out of observe-only: one fired
 //! tag and two shaped tags more (64 → 67 in the two setup families), hence rule
 //! `candidate-tags.2026-10-11.1`. Rule `scan-setups.2026-10-11.4` keeps the 67 tags and changes
-//! what they mean (the setups' definitions), hence `candidate-tags.2026-10-11.2`. The tags stay
+//! what they mean (the setups' definitions), hence `candidate-tags.2026-10-11.2`. Rule
+//! `scan-setups.2026-10-12.5` moves only the zone setups' invalidation, which no tag reads (which
+//! pairs fire and are shaped is unchanged), so the tag rule stays. The tags stay
 //! weight 0 here; the setup packages trade on the `STRUCTURE.SETUPS` fact, not on this record.
 //!
 //! # Selection quality (weight 0)

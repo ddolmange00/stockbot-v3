@@ -278,7 +278,7 @@ fn the_eight_setup_packages_compile() {
     }
 }
 
-/// The setup kernel's proximity bound (rule `scan-setups.2026-10-11.4`,
+/// The setup kernel's proximity bound (from rule `scan-setups.2026-10-11.4`,
 /// `stock_data::screen::setups::chase_cap_bp`) is each pair's package's chase
 /// cap — its discovery rule's entry archetype (§2) — over the 33 pairs the
 /// eight rules partition, so a candidate is READY exactly up to the cap its
@@ -300,6 +300,53 @@ fn every_setup_pairs_proximity_cap_is_its_package_s() {
         }
     }
     assert_eq!(pairs, stock_data::screen::setups::SETUP_TIMINGS.len());
+}
+
+/// Rule `.5`'s zone `X` (`stock_data::screen::setups`, decision D-2 as amended
+/// 2026-10-12) keeps the next support's bottom only while the stop the setup
+/// factory plans on it fits the cap: the kernel's cap and cushion
+/// (`ZONE_STOP_WIDTH_CAP_PPM`, `ZONE_HARD_STOP_CUSHION_ATR_PPM`) are the
+/// `stop_width_cap_pct` and `hard_stop_cushion_atr` of every package that pairs
+/// a zone setup, and the kernel's `ZONE_SETUPS` are exactly the zone setups the
+/// packages pair — so the kernel falls back exactly where the factory would
+/// refuse (`STOP_TOO_WIDE`).
+#[test]
+fn every_zone_pairs_stop_plan_is_its_package_s() {
+    use stock_data::screen::setups::{
+        ZONE_HARD_STOP_CUSHION_ATR_PPM, ZONE_SETUPS, ZONE_STOP_WIDTH_CAP_PPM,
+    };
+    let context = context();
+    let mut paired: BTreeSet<&str> = BTreeSet::new();
+    for (id, version, rule, _, _) in PACKAGES {
+        let zones: Vec<&str> = rule
+            .pairs()
+            .iter()
+            .map(|&(setup, _)| setup)
+            .filter(|setup| ZONE_SETUPS.contains(setup))
+            .collect();
+        if zones.is_empty() {
+            continue;
+        }
+        let compiled = compiled_in(&package_source(id, version), &context);
+        let params = position_policy_params(&compiled.frozen.ir).expect("the position policy");
+        let model = params
+            .invalidation_model()
+            .unwrap_or_else(|| panic!("{id}: a zone setup's package states the §4-1 model"));
+        assert_eq!(
+            (
+                model.stop_width_cap_ppm(),
+                model.hard_stop_cushion_atr_ppm()
+            ),
+            (ZONE_STOP_WIDTH_CAP_PPM, ZONE_HARD_STOP_CUSHION_ATR_PPM),
+            "{id}@{version}: {zones:?}"
+        );
+        paired.extend(zones);
+    }
+    assert_eq!(
+        paired,
+        ZONE_SETUPS.iter().copied().collect::<BTreeSet<_>>(),
+        "the zone setups the packages pair"
+    );
 }
 
 /// The rows of the priority table: every JSON object that carries both a
