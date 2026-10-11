@@ -30,89 +30,99 @@
     const symbol = row.symbol;
     return typeof name === 'string' ? name : typeof symbol === 'string' ? symbol : cell(row, 'instrument_id');
   }
+
+  /** 장부·체결 원천이 모두 없으면 네 칸이 같은 사유를 되풀이한다 — 한 줄로 접는다(plan/UI.md §25 D1). */
+  const allAbsent = $derived(d.lots === null && d.reservations === null && d.fills === null && d.orders === null);
+  const absentReason = $derived(
+    [...new Set([d.book_blank_reason, d.execution_blank_reason].filter((r): r is string => !!r))].join(' · ') || '사유 미제공',
+  );
 </script>
 
 <div class="book">
-  <h3>보유 로트</h3>
-  {#if d.lots === null}
-    <p class="blank">{d.book_blank_reason ?? '사유 미제공'}</p>
-  {:else if d.lots.length === 0}
-    <p class="blank">보유 로트 없음</p>
+  {#if allAbsent}
+    <p class="blank">보유 로트 · 예약 · 체결 · 주문 없음 — {absentReason}</p>
   {:else}
-    <div class="tbl-wrap">
-      <table class="tbl">
-        <thead><tr><th>종목</th><th class="num">수량</th><th class="num">평단</th><th>전략</th><th>시나리오</th><th>진입</th></tr></thead>
-        <tbody>
-          {#each d.lots as l (l.position_id)}
-            <tr>
-              <td><span class="nm">{l.name ?? l.symbol ?? l.instrument_id}</span>{#if l.symbol}<span class="code mono">{l.symbol}</span>{/if}</td>
-              <td class="num tnum">{decimalText(l.qty)}</td>
-              <td class="num tnum">{decimalText(l.avg_price)}</td>
-              <td>{l.strategy} <span class="dim">{l.package_version}</span></td>
-              <td class="mono dim">{l.scenario_id} · {l.scenario_revision}</td>
-              <td class="tnum">{l.opened_at ? kstStamp(l.opened_at, now.minute) : '—'}</td>
-            </tr>
-          {/each}
-        </tbody>
-      </table>
-    </div>
-  {/if}
+    <h3>보유 로트</h3>
+    {#if d.lots === null}
+      <p class="blank">{d.book_blank_reason ?? '사유 미제공'}</p>
+    {:else if d.lots.length === 0}
+      <p class="blank">보유 로트 없음</p>
+    {:else}
+      <div class="tbl-wrap">
+        <table class="tbl">
+          <thead><tr><th>종목</th><th class="num">수량</th><th class="num">평단</th><th>전략</th><th>시나리오</th><th>진입</th></tr></thead>
+          <tbody>
+            {#each d.lots as l (l.position_id)}
+              <tr>
+                <td><span class="nm">{l.name ?? l.symbol ?? l.instrument_id}</span>{#if l.symbol}<span class="code mono">{l.symbol}</span>{/if}</td>
+                <td class="num tnum">{decimalText(l.qty)}</td>
+                <td class="num tnum">{decimalText(l.avg_price)}</td>
+                <td>{l.strategy} <span class="dim">{l.package_version}</span></td>
+                <td class="mono dim">{l.scenario_id} · {l.scenario_revision}</td>
+                <td class="tnum">{l.opened_at ? kstStamp(l.opened_at, now.minute) : '—'}</td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+    {/if}
 
-  <h3>예약 · 대기 매수 · 러너가 믿는 주문</h3>
-  {#if d.reservations === null}
-    <p class="blank">{d.book_blank_reason ?? '사유 미제공'}</p>
-  {:else}
-    <ul class="rows">
-      {#each d.reservations as r, i (i)}
-        <li>예약 <span class="mono">{cell(r, 'reservation_id')}</span> · <Term domain="reservation" code={cell(r, 'state')} /> · <Term domain="reservation" code={cell(r, 'reservation_class')} /> · {decimalText(cell(r, 'amount'))} {cell(r, 'currency')} · 만료 {atStamp(r, 'expires_at')}</li>
-      {/each}
-      {#each d.pending_buys ?? [] as r, i (i)}
-        <li>대기 매수 {nameOf(r)} · 수량 {decimalText(cell(r, 'qty'))} · <span class="mono">{cell(r, 'intent_id')}</span> · {atStamp(r, 'created_at')}</li>
-      {/each}
-      {#each d.open_orders ?? [] as r, i (i)}
-        <li>주문 {nameOf(r)} · <Term domain="side" code={cell(r, 'side')} /> {decimalText(cell(r, 'qty'))} · <Term domain="orderState" code={cell(r, 'state')} /> · <span class="mono">{cell(r, 'intent_id')}</span></li>
-      {/each}
-    </ul>
-    {#if d.reservations.length === 0 && (d.pending_buys?.length ?? 0) === 0 && (d.open_orders?.length ?? 0) === 0}<p class="blank">진행 중인 예약·대기 매수·주문 없음</p>{/if}
-  {/if}
+    <h3>예약 · 대기 매수 · 러너가 믿는 주문</h3>
+    {#if d.reservations === null}
+      <p class="blank">{d.book_blank_reason ?? '사유 미제공'}</p>
+    {:else}
+      <ul class="rows">
+        {#each d.reservations as r, i (i)}
+          <li>예약 <span class="mono">{cell(r, 'reservation_id')}</span> · <Term domain="reservation" code={cell(r, 'state')} /> · <Term domain="reservation" code={cell(r, 'reservation_class')} /> · {decimalText(cell(r, 'amount'))} {cell(r, 'currency')} · 만료 {atStamp(r, 'expires_at')}</li>
+        {/each}
+        {#each d.pending_buys ?? [] as r, i (i)}
+          <li>대기 매수 {nameOf(r)} · 수량 {decimalText(cell(r, 'qty'))} · <span class="mono">{cell(r, 'intent_id')}</span> · {atStamp(r, 'created_at')}</li>
+        {/each}
+        {#each d.open_orders ?? [] as r, i (i)}
+          <li>주문 {nameOf(r)} · <Term domain="side" code={cell(r, 'side')} /> {decimalText(cell(r, 'qty'))} · <Term domain="orderState" code={cell(r, 'state')} /> · <span class="mono">{cell(r, 'intent_id')}</span></li>
+        {/each}
+      </ul>
+      {#if d.reservations.length === 0 && (d.pending_buys?.length ?? 0) === 0 && (d.open_orders?.length ?? 0) === 0}<p class="blank">진행 중인 예약·대기 매수·주문 없음</p>{/if}
+    {/if}
 
-  <h3>체결</h3>
-  {#if d.fills === null}
-    <p class="blank">{d.execution_blank_reason ?? '사유 미제공'}</p>
-  {:else if d.fills.length === 0}
-    <p class="blank">체결 없음</p>
-  {:else}
-    <div class="tbl-wrap">
-      <table class="tbl">
-        <thead><tr><th>시각</th><th>종목</th><th>구분</th><th class="num">수량</th><th class="num">가격</th><th class="num">수수료</th><th>귀속</th></tr></thead>
-        <tbody>
-          {#each d.fills as f (f.fill_id)}
-            <tr>
-              <td class="tnum">{f.occurred_at ? kstStamp(f.occurred_at, now.minute) : '—'}</td>
-              <td>{f.name ?? f.symbol ?? f.instrument_id}</td>
-              <td><Term domain="side" code={f.side} /></td>
-              <td class="num tnum">{decimalText(f.qty)}</td>
-              <td class="num tnum">{decimalText(f.price)}</td>
-              <td class="num tnum">{decimalText(f.fee)}</td>
-              <td><Term domain="attribution" code={f.attribution} /></td>
-            </tr>
-          {/each}
-        </tbody>
-      </table>
-    </div>
-  {/if}
+    <h3>체결</h3>
+    {#if d.fills === null}
+      <p class="blank">{d.execution_blank_reason ?? '사유 미제공'}</p>
+    {:else if d.fills.length === 0}
+      <p class="blank">체결 없음</p>
+    {:else}
+      <div class="tbl-wrap">
+        <table class="tbl">
+          <thead><tr><th>시각</th><th>종목</th><th>구분</th><th class="num">수량</th><th class="num">가격</th><th class="num">수수료</th><th>귀속</th></tr></thead>
+          <tbody>
+            {#each d.fills as f (f.fill_id)}
+              <tr>
+                <td class="tnum">{f.occurred_at ? kstStamp(f.occurred_at, now.minute) : '—'}</td>
+                <td>{f.name ?? f.symbol ?? f.instrument_id}</td>
+                <td><Term domain="side" code={f.side} /></td>
+                <td class="num tnum">{decimalText(f.qty)}</td>
+                <td class="num tnum">{decimalText(f.price)}</td>
+                <td class="num tnum">{decimalText(f.fee)}</td>
+                <td><Term domain="attribution" code={f.attribution} /></td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+    {/if}
 
-  <h3>주문(execd)</h3>
-  {#if d.orders === null}
-    <p class="blank">{d.execution_blank_reason ?? '사유 미제공'}</p>
-  {:else if d.orders.length === 0}
-    <p class="blank">주문 없음</p>
-  {:else}
-    <ul class="rows">
-      {#each d.orders as o, i (i)}
-        <li>{nameOf(o)} · <Term domain="side" code={cell(o, 'side')} /> {decimalText(cell(o, 'qty'))} (체결 {decimalText(cell(o, 'filled_qty'))}) · <Term domain="orderState" code={cell(o, 'state')} /> · <Term domain="execMode" code={cell(o, 'execution_mode')} /> · <span class="mono">{cell(o, 'order_id')}</span></li>
-      {/each}
-    </ul>
+    <h3>주문(execd)</h3>
+    {#if d.orders === null}
+      <p class="blank">{d.execution_blank_reason ?? '사유 미제공'}</p>
+    {:else if d.orders.length === 0}
+      <p class="blank">주문 없음</p>
+    {:else}
+      <ul class="rows">
+        {#each d.orders as o, i (i)}
+          <li>{nameOf(o)} · <Term domain="side" code={cell(o, 'side')} /> {decimalText(cell(o, 'qty'))} (체결 {decimalText(cell(o, 'filled_qty'))}) · <Term domain="orderState" code={cell(o, 'state')} /> · <Term domain="execMode" code={cell(o, 'execution_mode')} /> · <span class="mono">{cell(o, 'order_id')}</span></li>
+        {/each}
+      </ul>
+    {/if}
   {/if}
   <RowDefects defects={d.defects} />
 </div>
