@@ -126,3 +126,32 @@ The same pattern shows up in four tickers (EDVA, VAI, SGRX, YFOR). The yfinance 
 
 ## YFOR (YYForce Inc; was YY Group Holding YYGH, ticker changed to YFOR 2026-09-02)
 - 2026-09-02 (1110 -> 1.41, x0.0013, yfinance->KIS): **TICKER_CHANGE + YFINANCE_SEAM**. The ticker changed YYGH -> YFOR at the open on 2026-09-02 with no share exchange (release 2026-08-31/09-01). The seam spans a 2-year gap (2024-08-21 -> 2026-09-02). The yfinance history is adjusted for **REVERSE_SPLIT 1/50 ex 2026-03-23** and **REVERSE_SPLIT 1/30 ex 2026-06-23** (rows written; 1500:1 combined, confirmed in interim FS 6-K 0001185185-26-004297). The rest is a real collapse: 1110/1500 = $0.74 raw in August 2024, and the April 2024 IPO-week bar is 4350/1500 = $2.90. https://www.sec.gov/Archives/edgar/data/1985337/000118518526001026/yyghex99-1.htm and https://www.sec.gov/Archives/edgar/data/0001985337/000118518526002621/yyghex99-1.htm ; ticker change: https://en.prnasia.com/releases/apac/yy-group-enters-new-era-as-yyforce-expanding-ai-automation-and-human-robot-workforce-strategy-nasdaq-ticker-changes-to-yfor--545891.shtml
+
+## Follow-up (af, 2026-10-11): missing dividends, ARIS Tiingo rows, the DOYU 2024-08-19 row
+
+Tiingo ledger rows never carry an amount: `providers/us/tiingo_actions.py` keeps `divCash` only in the `events.v1` payload because Tiingo gives no currency, and all 4,331 `tiingo_actions` DIVIDEND rows are like that. The total-return undo (`stock-data` `adjust/view.rs`, "Total-return history") divides a yfinance bar by the factor of **every** ledger dividend between it and its receipt, fact_check rows included. A dividend row is therefore not just for completeness: on a yfinance stretch it moves prices, and it moves them correctly only when Yahoo actually applied that dividend.
+
+- **DOYU 2024-09-03 US$9.76: WRITTEN** (`corporate_actions_fact_check_af_divs.csv`). It corrects `tiingo_actions:dividend:DOYU:2024-08-19:e0` (dry run: r1 supersedes r0, ex 09-03, record 08-21, pay 08-30). Evidence:
+  - The 6-K ex-dividend notice 0001104659-24-079338 names one special for 2024.
+  - The raw KIS close falls from 18.84 on 2024-08-30 to 9.38 on 09-03, a drop of 9.46.
+  - Tiingo's 08-19 row (divCash 9.71 = 9.76 less the US$0.05 depositary fee) sits on a session that is neither the record date nor the ex-date, and Tiingo also states the correct 09-03 row. This repeats the VISN pattern: read separately, the two rows look like two dividends.
+
+  Effect: the ledger had no amount for 09-03, so the undo could not price it. With it, the yfinance stretch ending 2024-08-28 (3.342) undone by 09-03 (C 18.84, f 0.482) and 2025-02-21 (Massive 9.94, C 16.09, f 0.382) comes to about 18.2, against the raw 18.59 on 08-29. Today the seam is ×5.6.
+- **DOYU 2025-02-21 US$9.94: NOT WRITTEN.** Massive already holds it with the same amount, record date and pay date (6-K 0001104659-25-006095 agrees; raw 02-20 16.09 → 02-21 7.20).
+- **JBIO 2025-04-29 US$2.40 per pre-split AVTE share (= 84.00 per JBIO share): HELD BACK.** Filings: 8-K 0001104659-25-036566 / -033397, record 2025-04-25, payable 04-29.
+  - The ex-date is 04-29 by the prices: the first raw JBIO print on 04-29 is 10.14, already without the 84.
+  - Yahoo's stretch did **not** apply the dividend. Its 04-28 close of 91.40 = 2.611 × 35 is AVTE's split-adjusted price with no dividend factor; with the factor it would be about 10.
+  - Written as a ledger dividend, the undo would divide that stretch by f = 91.4 / (91.4 + 84) ≈ 0.52, pushing it to about 175. That would turn today's real step (91.4 → 10.14, the payout) into a ×17 seam.
+  - It stays out until the undo can tell a dividend the provider omitted (for example, a seam check before undoing) or there is a per-row exclusion. Lead's call.
+- **ARIS Tiingo 2013-06-18 1:25 and 2017-04-27 1:15 (plus 23 monthly dividends 2020-09..2022-08 at 0.011–0.012): Aris Mining (ex-GCM Mining / Gran Colombia Gold), not Aris Water.**
+  - Gran Colombia's 1:25 began trading on the new basis at the open on 2013-06-18 (company release, PR Newswire 2013-06-14, "one-for-twenty-five").
+  - The 1:15 rollback was effective at the open on 2017-04-27 (TSX notice via canadianwarrants.com, new CUSIP 38501D 80 8; secondary source).
+  - The monthly dividends of US$0.011–0.012 fit GCM's monthly dividend, which stopped after the 2022-09 Aris Gold merger. Amounts were not checked one by one.
+  - The quarterly 0.14 rows of 2025 (03-13, 06-05, 09-04) are Aris Water's and agree with Massive.
+  - Cause: Aris Water (US-000000422) closed into WES on 2025-10-15; its last session is 2025-10-14, and the volume-0 KIS fillers after it are dropped by rule 6. Aris Mining moved its US ticker from ARMN to ARIS at the NYSE on 2026-02-19. Tiingo was asked by today's symbol on 2026-10-04 and returned Aris Mining's history. Our resolver bound every row at receipt to 422 (`resolved_at = RECEIPT`, DEGRADED).
+  - The **bar lane** is mixed the same way:
+    - yfinance 2016-09-06..2024-08-28, closes 0.92–6.06: Aris Mining. Aris Water listed only in 2021-10 and traded at 10–25.
+    - KIS 2024-08-29..2025-10-14: Aris Water.
+    - KIS from 2026-02-19: Aris Mining.
+  - Belongs to the multi-company raw-ticker lane survey (5a). The two splits and the 2020–2022 dividends are not Aris Water's: they should be corrected or voided once that survey decides the lane split. Nothing is written here.
+- **"Tiingo 2024-08-19 dividend without an amount".** Tiingo has two dividend rows dated 2024-08-19. The DOYU one is the misdated row corrected above. The other is **CVX 2024-08-19 US$1.63** (payload), CVX's real regular dividend, which lacks an amount only because no Tiingo row carries one. Nothing to fix there.
