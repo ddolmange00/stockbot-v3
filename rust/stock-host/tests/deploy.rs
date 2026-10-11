@@ -1829,18 +1829,24 @@ fn the_paper_tables_are_passed_through_only_when_declared() {
     // --account KR-PAPER-1`) — without it no control row of the account could
     // be written. The platform STOP stays recorded under a market account.
     for file in [deploy::STOCKCTL_FILE, deploy::FIRST_BOOT_FILE] {
-        let stockctl = Config::parse(
-            &std::fs::read_to_string(world.out().join(file)).expect("stockctl toml"),
-        )
-        .expect(file);
+        let stockctl =
+            Config::parse(&std::fs::read_to_string(world.out().join(file)).expect("stockctl toml"))
+                .expect(file);
         let served: Vec<&str> = stockctl
             .runtime_args
             .windows(2)
             .filter(|pair| pair[0] == "--human-account")
             .map(|pair| pair[1].as_str())
             .collect();
-        assert_eq!(served, ["KR-SHADOW-1", "US-SHADOW-1", "KR-PAPER-1"], "{file}");
-        assert!(!args(&stockctl.execd_args).contains(&"--human-account"), "{file}");
+        assert_eq!(
+            served,
+            ["KR-SHADOW-1", "US-SHADOW-1", "KR-PAPER-1"],
+            "{file}"
+        );
+        assert!(
+            !args(&stockctl.execd_args).contains(&"--human-account"),
+            "{file}"
+        );
     }
     assert!(
         generated

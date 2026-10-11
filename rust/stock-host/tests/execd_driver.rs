@@ -4312,8 +4312,15 @@ fn the_runtime_kill_reader_reads_the_runtimes_rows_and_fails_closed() {
         "one account's row holds no other"
     );
     let absent = RuntimeKillReader::new(rig.dir.0.join("no-such-runtime.sqlite"));
-    assert_eq!(absent.kill(ACCOUNT), KillState::Engaged, "unreadable = engaged");
-    assert!(!rig.dir.0.join("no-such-runtime.sqlite").exists(), "never created");
+    assert_eq!(
+        absent.kill(ACCOUNT),
+        KillState::Engaged,
+        "unreadable = engaged"
+    );
+    assert!(
+        !rig.dir.0.join("no-such-runtime.sqlite").exists(),
+        "never created"
+    );
 }
 
 /// (h) An account no venue declares has no venue: it is not watched, a
@@ -4744,7 +4751,10 @@ mod paper_audit {
         rig.tick(&mut driver, sec(6));
         let sent = io.state().rvse_sent.clone();
         assert_eq!(sent.len(), 1, "{sent:?}");
-        assert!(sent[0].contains("\"ORD_QTY\":\"6\""), "the remainder: {sent:?}");
+        assert!(
+            sent[0].contains("\"ORD_QTY\":\"6\""),
+            "the remainder: {sent:?}"
+        );
         io.push_notice(
             paper::cancel_confirmed("0000099100", "0000032390", 6),
             sec(7),
@@ -4798,7 +4808,10 @@ mod paper_audit {
         assert_eq!(rig.order_state("p-rate"), "REJECTED");
         let (outcome, _, msg) = attempt(&rig, "p-rate");
         assert_eq!(outcome, "REJECTED");
-        assert!(msg.as_deref().is_some_and(|m| m.contains("RATE_LIMIT")), "{msg:?}");
+        assert!(
+            msg.as_deref().is_some_and(|m| m.contains("RATE_LIMIT")),
+            "{msg:?}"
+        );
         for second in 4..7 {
             rig.tick(&mut driver, sec(second));
         }
@@ -4889,7 +4902,11 @@ mod paper_audit {
             "{:?}",
             events_of(&rig, "p-auth-exit-1")
         );
-        assert_eq!(io.state().sent.len(), sent, "nothing sent under the refused token");
+        assert_eq!(
+            io.state().sent.len(),
+            sent,
+            "nothing sent under the refused token"
+        );
 
         // The broker answers the account again: sends resume.
         io.healthy(sec(11), 50_000_000, u64::try_from(SHARES).unwrap());

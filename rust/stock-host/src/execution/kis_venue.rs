@@ -1666,8 +1666,10 @@ impl KisPaperVenue {
                 // broker, a refusal would contradict the order named — an
                 // operator decides, nothing is changed here (`plan/LIVE.md`
                 // IN-0024: one send, one order).
-                let contradiction = self.by_intent.get(&intent).and_then(|(_, named)| {
-                    match &late.answer {
+                let contradiction = self
+                    .by_intent
+                    .get(&intent)
+                    .and_then(|(_, named)| match &late.answer {
                         Ok(OrderOutcome::Accepted { odno, .. }) if odno_key(odno) != *named => {
                             Some(format!(
                                 "the send's late answer names order {odno}, the broker's \
@@ -1684,8 +1686,7 @@ impl KisPaperVenue {
                              named ({named})"
                         )),
                         _ => None,
-                    }
-                });
+                    });
                 if let Some(reason) = contradiction {
                     poll.anomalies.push(format!("{intent}: {reason}"));
                     self.escalate(&intent, &reason);

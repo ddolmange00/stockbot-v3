@@ -4857,7 +4857,12 @@ fn a_paper_kill_cancels_its_resting_buy_and_leaves_the_shadow_order_working() {
     kill_paper(&rig);
     let killed = rig.tick(day(9, 15, 3));
     assert_eq!(killed.cancels, 1, "the paper entry alone: {killed:?}");
-    drive_paper(&mut rig, &paper_entry(), &mut broker, day(9, 15, 3) + 100 * MS);
+    drive_paper(
+        &mut rig,
+        &paper_entry(),
+        &mut broker,
+        day(9, 15, 3) + 100 * MS,
+    );
     assert_eq!(state(&rig, &paper_entry()), ["PENDING_CANCEL"]);
     assert_eq!(state(&rig, &shadow_entry()), ["ACK"]);
 }

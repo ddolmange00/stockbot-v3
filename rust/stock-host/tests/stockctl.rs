@@ -644,10 +644,26 @@ fn the_account_brakes_refuse_an_incomplete_invocation_before_anything_is_taken_i
     let root = Temp::new("stockctl-brake-args");
     let sid = windows::current_user_sid().unwrap();
     for (verb, extra, expect) in [
-        ("release", vec!["--confirm"], "`--expected-revision` is required"),
-        ("resume", vec!["--confirm"], "`--expected-revision` is required"),
-        ("release", vec!["--expected-revision", "3"], "needs --confirm"),
-        ("resume", vec!["--expected-revision", "3"], "needs --confirm"),
+        (
+            "release",
+            vec!["--confirm"],
+            "`--expected-revision` is required",
+        ),
+        (
+            "resume",
+            vec!["--confirm"],
+            "`--expected-revision` is required",
+        ),
+        (
+            "release",
+            vec!["--expected-revision", "3"],
+            "needs --confirm",
+        ),
+        (
+            "resume",
+            vec!["--expected-revision", "3"],
+            "needs --confirm",
+        ),
         (
             "release",
             vec!["--expected-revision", "x", "--confirm"],
@@ -741,7 +757,11 @@ fn the_account_brakes_engage_and_release_one_account_through_the_audited_path() 
     assert!(kill.status.success(), "{kill:?}");
     assert_eq!(record["state"], "APPLIED", "{record:#}");
     assert_eq!(record["command"]["kind"], "KILL_ACTIVATE", "{record:#}");
-    assert_eq!(control("KR"), Some((1, true, 1)), "the kill carries the pause");
+    assert_eq!(
+        control("KR"),
+        Some((1, true, 1)),
+        "the kill carries the pause"
+    );
     assert_eq!(control("US"), None, "another account's kill is not engaged");
 
     // A release against a revision that moved is refused by the ledger (no

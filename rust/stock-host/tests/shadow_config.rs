@@ -2884,10 +2884,12 @@ fn a_paper_service_that_does_not_start_is_disabled_and_shadow_steps() {
     let mut opener = ScriptOpener::default();
     opener.open_refusals.insert(
         PAPER_ACCOUNT.to_string(),
-        PaperOpenRefused::new(PAPER_SERVICE_START_FAILED, "the access token was not issued"),
+        PaperOpenRefused::new(
+            PAPER_SERVICE_START_FAILED,
+            "the access token was not issued",
+        ),
     );
-    let mut venue =
-        ShadowExecd::open(config, &execd, opened, &mut opener).expect("Shadow opens");
+    let mut venue = ShadowExecd::open(config, &execd, opened, &mut opener).expect("Shadow opens");
     assert!(!venue.paper_opened(), "no credential held");
     let status = venue.paper_status(opened);
     let [paper] = status.as_slice() else {
@@ -2927,8 +2929,7 @@ fn a_paper_venue_with_its_sends_off_says_when_the_broker_holds_anything() {
         .expect("execd opens");
         let mut opener = ScriptOpener::default();
         opener.io.healthy(opened.unix_ns, 50_000_000, held);
-        let venue =
-            ShadowExecd::open(config.clone(), &execd, opened, &mut opener).expect("opens");
+        let venue = ShadowExecd::open(config.clone(), &execd, opened, &mut opener).expect("opens");
         let status = venue.paper_status(opened);
         let [paper] = status.as_slice() else {
             panic!("one paper venue: {status:?}")
