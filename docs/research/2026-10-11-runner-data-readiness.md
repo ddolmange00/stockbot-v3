@@ -35,7 +35,11 @@
    - 그 밖의 결손은 전부 fail-closed 다. 그 종목의 신규 진입을 거부한다.
 5. **fail-closed 결손 — 신규 진입이 영구히 막히는 KR 종목:**
    - **kr_status 미수집 46종목**(리츠 22·인프라/투자회사 3·KDR 10·외국주 900xxx 11). 유니버스 게이트와 A16 지정 판정이 "불명"이 되어 늘 NOT_READY 다.
-   - **acc_inputs 스냅샷 미포함 거래 종목 16.** 공시 게이트가 "불명"이다. 이 중 신규 상장 13 은 어차피 warmup 미달이라, 실제로 영향을 받는 것은 펀드 3(맥쿼리인프라·맵스리얼티·KB발해인프라)이다.
+     - 원인: 생산자 대상은 KIS 보통주(`ST`)뿐이다(`python/stockbot_io/providers/kr/listing_dates.py:237-246`). 러너 유니버스는 "일봉이 있는 전 종목"이다(STRATEGY §2).
+     - 정본 §2 와 legacy `krx_universe.py` 는 증권 종류로 거르지 않는다.
+   - **acc_inputs 스냅샷 미포함 거래 종목 16.** 공시 게이트가 "불명"이다.
+     - 16 = 신규 상장 13(어차피 warmup 미달) + 펀드 3(맥쿼리인프라·맵스리얼티·KB발해인프라, 위 46 에도 들어 있음).
+     - 그래서 이 결손만으로 추가로 막히는 종목은 **지금 0** 이다.
 6. **Shadow 전용 입력 3작업(kr_status_hot·disclosures_kr·disclosures_us)은 한 번도 돈 적이 없다.**
    - 설계상 deploy 단계 m 이 Shadow 때 켠다. 실행 이력·lake 산출물이 없다.
    - Shadow 전에 dry-run 1회를 권장한다. 키가 필요하므로 97 의 1회성 예약 작업으로 돌린다(§7).
@@ -58,7 +62,7 @@
 
 | capability | 배포 결합(`C:\stock\deploy\shadow_config.json`) | KR 입력 | US 입력 | 러너 판정 KR / US |
 |---|---|---|---|---|
-| OHLCV.D1 | lake D1 (`LAKE_D1`, `daily_history.from` 2024-09-02) | 10-08 봉까지(gen 10, 10-09 08:15 커밋). 10-08 거래 2,654종목 전부. 리포트 99.78 % | 10-09 봉까지(gen 212, 10-10 20:38 커밋, 봉마다 아침 r0 + 저녁 r1). 2,545종목. 리포트 99.99 % (TCBI 10-08 1건 → 지금은 채워짐) | NOT_MEASURED / NOT_MEASURED |
+| OHLCV.D1 | lake D1 (`LAKE_D1`, `daily_history.from` 2024-09-02) | 10-08 봉까지(gen 10, 10-09 08:15 커밋). 10-08 거래 2,654종목 전부. 리포트 99.78 % | 10-09 봉까지(gen 212, 10-10 20:38 커밋). 봉마다 revision 2~3개 — 예: AAPL 10-08 = r0 10-09 07:00 · r1 07:15 · r2 20:20 KST (`Ingest D1 US`·`atlas`·`final` 작업). 2,545종목. 리포트 99.99 % (TCBI 10-08 1건 → 지금은 채워짐) | NOT_MEASURED / NOT_MEASURED |
 | OHLCV.W1 | D1 집계(`weekly_from_daily`) | 약 105주 | 약 105주 | NOT_MEASURED / NOT_MEASURED |
 | OHLCV.H1·M15·M30 | 장중 = 테이프 롤업(KR M1 = `kr-m1` KIS_REST; US S1 = `us-s1` KIS_WS — `bar_lanes.source` 에 US 가 없으면 S1, `rust/stock-host/src/shadow_config.rs:586-590`). 부팅 시드 = lake M1 | 시드 10-08 2,654종목(gen 55). 리포트 99.98 % | 시드 10-09 2,545종목(gen 14). 리포트 99.14 % (10-02 36·10-05 71 결손) | NOT_MEASURED / NOT_MEASURED |
 | STRUCTURE.ZONES·BREAKOUT | 러너 파생(`runner.derivations.facts`) | D1·W1·H1 에서 | 같음 | NOT_MEASURED / NOT_MEASURED |
@@ -93,6 +97,8 @@
 |---|---|---|
 | 범위 | `daily_history.from` 2024-09-02 (KR·US). lake D1 실측(005930·SPY): KR 508세션(2024-09-02~10-08), US 528세션(2024-09-03~10-09). 요구: D1 warmup 252, W1 20(일봉 집계), S04 등급 이력 KR 445·US 501(`rust/stock-host/src/composition/derive_grade.rs:197`, `runner.rs:9192`) | READY(구조) |
 | 신선도 | KR D1 2026-10 gen 10(10-09 08:15) · US D1 2026-10 gen 212(10-10 20:38) · M1 KR 10-08 gen 55 · US 10-09 gen 14. 최근 완료 세션 = KR 10-08(10-09 한글날), US 10-09 | READY |
+| KR D1 생산자 | `STOCK Ingest D1 KR morning` 하나뿐이다(08:15, 재시도 09:20). 세션 S 의 봉이 S+1 08:15 에 커밋되어 09:00 개장 전에 들어온다. 08:15 가 실패하면 09:20 재시도는 개장 뒤라 그날 발견이 늦어진다(fail-closed). 2026-10 세대의 18:30 커밋은 10-06 이 마지막이고, 완결성 리포트가 적는 `STOCK Ingest D1 KR evening` 은 예약 목록에 없다(리포트의 작업 이름이 낡음) | READY(감시) |
+| US M1 시드 생산자 | `STOCK Ingest M1 US` 10-10 10:20 결과 0x4 = exit 4. 9종목 left(ANDG·BKU·COF·DK·EGP·EVRG·FTV·LEN·SPXC). 같은 날 18:09~18:42 KST 보정 실행이 exit 0·left 0 으로 채웠다 → 10-09 시드 2,545종목 전부(`data/state/logs/backfill_minute/US-2026-10-09.log`, `US-2026-10-10.log`) | READY(감시) |
 | 종목별 결손 | 신규 상장(`insufficient_warmup`/`not_yet_listed`)·거래정지(`halted`)·가격 기준 cut(§5)은 탐침 판정 몫 | NOT_MEASURED |
 
 D1 쪽 잡음 두 가지:
@@ -146,7 +152,7 @@ SPWR·STRR·TRON·RMSG·YDES·QNME·CYCN·INHD 는 배포 유니버스 밖이다
 |---|---|---|
 | KR 공시 게이트 A11 = acc_inputs 스냅샷 `disclosures` (`composition/disclosure.rs`) | `STOCK ACC inputs KR` 평일 19:30. 최신 `data/state/acc_inputs/KR/2026-10-08.1791542206328344200.acc_inputs.v1.json`(10-09 19:36). 2,751종목 PRESENT/HEALTHY, 창 2026-06-30~10-09(A11 90일 이상), `dart_list` OK | READY. 단 10-08 거래 유니버스 종목 16 미포함 → 그 종목은 공시 게이트 불명(§0-5) |
 | KR 300초 폴 `dart_list_poll` (`runner_inputs.rs` → 같은 세션 차단·청산) | `STOCK Data runner_inputs disclosures_kr` Disabled, 실행 이력 없음(0x41303). lake `events/market=KR/source=dart_list_poll` 없음. 단계 m 이 Shadow 때 켬(`deploy-20261006.ps1:65`, `:284`) | Shadow 때 켜짐, 첫 실행 미검증. 폴은 보조 입력이다 — 침묵은 아무것도 증명하지 않고 "clear"는 스냅샷이 정한다(`disclosure.rs:18-34`) |
-| US 공시 | 정본에 US RISK_ONLY 공시 원천이 없다(`disclosure.rs:35-41`). 스냅샷 `disclosures` = UNSUPPORTED. `disclosures_us`(SEC 폴 → `sec_edgar`)는 러너가 읽지 않음(데스크·리서치 게이트용) | N/A-계약 |
+| US 공시 | 정본에 US RISK_ONLY 공시 원천이 없다(`disclosure.rs:35-41`). 스냅샷 `disclosures` = UNSUPPORTED. `disclosures_us`(SEC 폴 → `sec_edgar`)는 러너가 읽지 않음 — `rust/stock-host/src`·`rust/stock-strategy/src` 에 `sec_edgar` 0건(데스크·리서치 게이트용) | N/A-계약 |
 | kr_status (A16·KR 유니버스 게이트) | `STOCK Data symbol_features kr_status` 평일 07:40. 최신 10-09 07:42~47, 2,719종목 × 5필드 | READY. 러너는 그날 관측만 쓴다(`fresh_from = today`, `runner.rs:5716`) → 매 거래일 07:40 실행이 KR 신규 진입 전체의 단일 의존(다음 10-12 07:40). 거래 종목 46 미수집(§0-5) |
 | kr_status_hot (장중 지정·정지 변화, 보유·대기 종목) | Disabled, 실행 이력 없음. 단계 m 이 켬. 입력 `C:\stock\state\hot_demand.v1.json` 은 10-04 22:41 것(마지막 러너, 145항목: KR 137·US 8, S04 1.0.0 시절) — 러너가 기동하면 다시 씀 | Shadow 때 켜짐, 첫 실행 미검증 |
 | 스크리너 태그 `scrin_fund/flow/short/select`·`scan_setup` (관측 전용, 가중 0) | `data/lake/features`: KR 매일 08:15·09:20(최신 10-11 09:20, scrin_fund 2,638·scrin_flow 2,751종목), US 20:45·20:50(최신 10-10) | READY |
@@ -165,15 +171,21 @@ SPWR·STRR·TRON·RMSG·YDES·QNME·CYCN·INHD 는 배포 유니버스 밖이다
 | 주식예탁증권 | 10 | 950130~950260 |
 | 외국주 | 11 | 900070·900110·900120·900140·900250~900340 |
 
-- 정본 §2 KR 유니버스(시총·유동성·HARD 지정)는 이 증권 종류를 빼지 않는다.
-- 그러니 이것은 전략 선택이 아니라 생산자 대상 목록의 결손이다.
-- 정리하려면 둘 중 하나: kr_status 대상을 넓히거나(이 종류들이 KIS 상태 API 로 조회되는지는 미확인), 유니버스에서 이 종류를 명시적으로 뺀다(결정).
+- **원인:** `symbol_features` kr_status 의 대상은 `kis_sector_master.json` 중 KRX 보드 보통주(`ST`)뿐이다(`universe_symbols`, `python/stockbot_io/providers/kr/listing_dates.py:237-246`).
+- **정본과의 대조:** 정본 §2 KR 유니버스는 "일봉이 있는 전 종목 + 시총·유동성·HARD 지정 게이트"이고 증권 종류로 거르지 않는다. legacy `stockbot/markets/kr/sources/krx_universe.py` `passes_kr_universe` 도 시총·거래대금·가격 임계값뿐이다.
+- 그러니 이것은 전략 선택이 아니라, 생산자 대상 규칙과 러너 유니버스 규칙이 어긋난 것이다.
+- **정리하려면 둘 중 하나:**
+  - kr_status 대상을 러너 유니버스로 넓힌다. 이 종류들이 KIS 상태 API 로 조회되는지는 미확인이다.
+  - 유니버스(또는 §2 게이트)에서 이 종류를 규칙으로 뺀다. 데이터 부재로 빠지는 지금 상태를 명시 규칙으로 바꾸는 것이고, 결정 사항이다.
 
 ## 7. 측정 안 됨 — 실행할 명령
 
 ### 준비도 탐침 (KR·US 각 1회)
 
 조건: 설치 끝 뒤, 무거운 작업 슬롯, 차례로 1개씩. 각 약 3.5 GB, 상한 30분.
+
+- **누가 돌리나:** 97 의 1회성 예약 작업(또는 97 실행)이다. `run_data_completeness.py` 는 저장소 루트 `.env` 가 있으면 읽는데(`_settings`), `.env` 가 있다. af 세션은 보안 훅 규칙상 env 파일을 읽는 실행을 하지 않는다.
+- **순서:** 탐침은 cargo 가 아니지만 메모리 약 3.5 GB 로 B·C0 빌드와 겹친다 — B 앞인지 C0 뒤인지 97 이 정한다.
 
 ```
 cd C:\Users\ddolm\orca\stockbot-v3
