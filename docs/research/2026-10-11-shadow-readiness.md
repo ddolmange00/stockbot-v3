@@ -11,7 +11,7 @@
 1. **Shadow 시작을 지금 막는 것**: ① 항목 1 — 정민님이 Shadow 선행 조건으로 정한 셋업 22종 + D3 의 러너 연결(STR-31, 진행 예정) ② 항목 8 — 데스크에 안 보이는 러너 판단 7(5a 3·4단계, 4단계는 러너 변경) ③ 항목 7 — 필수 8종 Capability 판정이 한 번도 측정되지 않음(준비도 탐침 KR·US 1회) ④ §4.2 `active_runtime.json` 오래된 pid(생성 시각 대조 = 작성·미빌드, 아니면 보관 이름 이동).
 2. **배포 절차의 결함 — 수정함**: step h 가 엉뚱한 로그를 읽어 SERVING 직후 멈추던 문제(§4.3, acc04a7c·2a7eb23f), o·h 직전 구 데몬 인터프리터 사전 점검(§4.1 (다-3)), 롤백이 Shadow 를 서빙한 적 없는 직전 릴리스를 자동 기동하던 문제(`-RollbackNoStart`). 97 이 본선에 cherry-pick 한다.
 3. **정민님이 오늘 정한 것으로 해소**: 개발 Python = 저장소 밖 `C:\stock\venv-dev` + 훅(§4.1). 대조표 '결정 대기' 8건 중 7건은 이미 결정돼 있었다(§2.1, 문구 정정 5b390d07).
-4. **실행 방식 조건**: Shadow 단계는 관리자 PowerShell 에서(§4.4 — 비승격이면 step o 의 첫 부팅이 작업 저장소 스캔에서 거부될 것으로 예측, 설치 뒤 가벼운 시험으로 확인).
+4. **실행 방식 조건**: Shadow 단계는 관리자 PowerShell 에서(§4.4 — 비승격 `stockctl start` 가 작업 저장소 스캔에서 거부됨을 2026-10-11 16:5x 시험으로 확인: 봉인 뒤 Windows 가 고친 정의 1건, 그 파일은 같은 날 16:20 에 다시 바뀜).
 5. **soak(120 h) 를 세려면 Shadow 시작과 별도 조건이 있다**(§3.8): 모든 자식 재시작 0·시계 건강·한 boot_id(재부팅 금지 — 이 호스트는 커널 풀 누수로 재부팅이 필요해진다)·메모리 예산 512 MiB(과거 US 135 종목 때도 721~807 MiB 로 초과, 지금 US 2,549) — 그리고 120 h 표본을 판정할 운영 진입점이 아직 없다.
 6. **READY**: 토스 읽기(항목 5) · 수집기·broker_view 단독 → 러너 소유 전환(§3.7) · 종목분석(항목 6, KR 은 다음 실행 관측) · 세부 전략 구현·대조(항목 2, 열린 결정 = conviction 정의 1건, 비차단).
 
@@ -29,7 +29,7 @@
 | 6 | 종목분석 | US 정상: 최근 저장 분석 10-10 21:25 UTC(BTI)·NVDA 10-10 12:44 UTC(5a). KR: 10-08부터 OpenDART corpCode 점검(status 800 → 10-11부터 302)으로 전부 실패 → fb63f166(800 폴백)·52881035(HTTP 오류 시 30일 안 마지막 정상 맵) 본선 반영(저장소 Python, 즉시 적용). 52881035 뒤 1회 실행 005930 성공 `analysis_0a8e03cec08b54a8d32eacc0`(10-11 00:11 UTC). 데스크 요청 마지막 기록은 09:07 KST 실패(52881035 이전, `data/state/logs/analysis_requests/2026-10-11.log`), 다른 KR 종목은 10-08 분석 그대로 | READY(관측 대기) | 다음 KR 배치 또는 데스크 요청 1건 성공 관측. 러너 판단 입력이 아님(데스크 표시) | 5a |
 | 7 | 자동매매가 필요한 데이터 | af [runner-data-readiness](2026-10-11-runner-data-readiness.md)(9c1be427). **러너 판정(Capability)** S04 필수 8종 × KR·US 전부 NOT_MEASURED — 판정 도구(stock-research 준비도 탐침, `scripts/run_data_completeness.py --readiness-bin`)가 옵트인이라 한 번도 안 돌았다. **lake 입력**은 충족: D1 KR 10-08(10-09 한글날 휴장)·US 10-09 봉까지, 이력 KR 508·US 528 세션(D1 252·W1 20·등급 창 445/501 충족), M1 시드 KR 99.98 %·US 99.14 %, 완결성 리포트 KR_2026-10-09·US_2026-10-09(US 는 10-05부터 매일 — 10-08 문서의 '부재'는 데스크 결함, 121e0e2e). SESSION.ACTIVITY = 개장 전 부팅에서 `live_tape_only`(설계), 첫 체결 뒤 READY. 이음매: 러너는 마지막 cut 뒤 봉만 읽음(`derive.rs:1817`, fail-closed) — US 의 설명 안 된 이음매·달력 공백은 cut 이 아니라 가로질러 읽힘(`derive.rs:95-101`). F2 B(배치 사이 배당 되돌림, 창 안 8,993행·최대 3 %)는 다음 cargo 슬롯, US 이관 행만 있는 레인 177. LIVE-12 전 단계 fd444624 포함. runner_inputs 3작업 = 실행 이력 0(설계상 step m 이 켬, 없어도 fail-closed). features `kr_status` 최신 10-09 07:42(2,719종목), 러너는 그날 관측만 씀(`runner.rs:5716`) → 매 거래일 07:40 작업이 단일 의존 | **BLOCKER** · OWNER | BLOCKER = 준비도 탐침 KR·US 1회(설치 뒤 97 1회성 작업, 저장소 `.env` 를 읽어 세션 실행 불가; af §7 명령) → 8종 판정 READY 확인. OWNER = ARIS(Aris Water+Aris Mining 이 252 창에 섞임)·B(Barnes→Barrick, 존이 옛 가격대) 레인 분리 전 유니버스 제외 vs 사건 행 · 선택 `SECTOR_RS.MAP` 미결합(늘 DEGRADE_GRADE) · KR 거래 종목 46(리츠·펀드·KDR·900xxx)은 kr_status 생산 대상 밖 → 영구 NOT_READY · trial 라벨 `corporate_action_revision` 09-26 고정. 권고 = Shadow 전 runner_inputs `--dry-run` 1회(키 → 97) | af · 33 |
 | 8 | 데스크↔자동매매 누락 없음 | 대조 감사 1판 [desk-runner-parity](2026-10-11-desk-runner-parity.md)(f502e93a): 러너 판단 요소 40 중 **안 보임 7**(유니버스 제외·KR 유동성 하한·추가 차단·escalation·focus/skipped = `SHADOW_RUNNER_TICK` 로그만 · re-arm·LIVE-12 기업행동 보류 = sidecar · 구조 손절 사다리 다음 칸) · **결정 기록에서만 6**(A2/A3-5/A11/A16/VI/스프레드의 '지금 상태' 표면 없음) · 참조 계좌 계획에서만 4. 데스크 전용 파생 2: 호가 매수 비중 = 막대 폭(값 표시 없음, 그리기로 재분류) · 컨센서스 '평균까지 거리 %' = 792b0825 로 제거(wk/5a-parity, 본선 미반영). 5a 수정 단계: 3단계(sidecar 표면, 러너 변경 없음) 진행 중 · 4단계(러너 관측 로그 `runner_observations`, LADDER_FACTS — **러너 변경**) 미착수 · 5단계(`ui.runtime_gates.v1` 게이트 미리보기) 미착수 | **BLOCKER** | 안 보임 7 = 5a 3·4단계(4단계는 러너 코드 변경 → 게이트·설치 한 번 더). 결정 기록에서만 6 을 '누락'으로 볼지(5a 제안 = PARTIAL) 는 97 판단. 데스크 전용 구현 없음 = 792b0825 병합 뒤 READY | 97(f502e93a) · 5a |
-| + | 운영 전제: 부팅 인벤토리·배포 절차·soak 시계 | §4.1 저장소 인터프리터 = 정민님 결정으로 해소(venv-dev + 훅) · §4.2 오래된 manifest pid = 생성 시각 대조 작성(미빌드) · §4.3 step h 로그 = 수정(acc04a7c·2a7eb23f) · §4.4 비승격 첫 부팅 = 봉인 밖 정의 8개(예측: 거부) · §3.8 soak = 재시작 0·시계·boot_id·메모리 512 MiB·판정 진입점 없음 | **BLOCKER**(§4.2) · OWNER(§4.4 관리자 실행, §3.8 soak 시작 조건) | §4.2 빌드(33 cargo 슬롯) 또는 97 의 보관 이름 이동 · §4.3 본선 cherry-pick · §4.4 설치 뒤 가벼운 시험으로 확인 · soak 판정 산출기(OPS-18) | 33 |
+| + | 운영 전제: 부팅 인벤토리·배포 절차·soak 시계 | §4.1 저장소 인터프리터 = 정민님 결정으로 해소(venv-dev + 훅) · §4.2 오래된 manifest pid = 생성 시각 대조 작성(미빌드) · §4.3 step h 로그 = 수정, 본선 반영(e540cb2f·b604384b) · §4.4 비승격 첫 부팅 = 거부 확인(봉인 뒤 Windows 가 고친 정의) · §3.8 soak = 재시작 0·시계·boot_id·메모리 512 MiB·판정 진입점 없음 | **BLOCKER**(§4.2) · OWNER(§4.4 관리자 실행, §3.8 soak 시작 조건) | §4.2 빌드(33 cargo 슬롯) 또는 97 의 보관 이름 이동 · §4.4 Shadow 단계 관리자 실행 · soak 판정 산출기(OPS-18) | 33 |
 
 ### 2.1 항목 2 — 대조표 '결정 대기' 8건의 현재 상태
 
@@ -165,16 +165,17 @@
 - **영향.** 실제 Shadow 단계에서 러너가 SERVING 이 된 직후 h 가 "no HOST_OPEN_STAGE host_migrate line for STOCK_RUNTIME" 로 중단 → i·j·k·m·n 미실행: 데스크 꺼짐(-StopDesk), 감시기·desk_sections 꺼짐, 입력 작업 꺼짐, 로그온 러너 줄 보류, 단독 수집기·토스 읽기도 재개 안 됨.
 - **수정.** acc04a7c: `Get-StackLogPath`(stockctl.toml `[log] dir` → `stack.log`, 없으면 `stack.err.log`) · `Read-StackLogSince`(시작 전 offset 부터, 회전 파일 `stack.<YYYYMMDD-HHMMSS>[-N].log` 포함) · 표지를 못 찾으면 읽은 파일·offset 을 찍고 멈춤. `host_migrate` 표지는 이관이 없어도 매 부팅 찍힌다(`service.rs:514-515` `DurableExecution::migrate` 직후 `trace("host_migrate")`) — o 의 첫 부팅 뒤 h 에서도 성립. 검증: 함수만 뽑아 Windows PowerShell 5.1 로 8사례 PASS(§6). **판정: BLOCKER → 수정됨(97 승인, 본선 반영 대기).**
 
-### 4.4 비승격 실행의 작업 저장소 스캔(첫 부팅 거부 위험)
+### 4.4 비승격 실행의 작업 저장소 스캔(첫 부팅 거부 — 확인됨)
 
 - **사실.** stockctl 의 구 데몬 스캔(`supervisor/legacy.rs`)과 runtime 의 컷오버 인벤토리(`cutover.rs` `legacy::observe_task_store`)는 `%SystemRoot%\System32\Tasks` 를 직접 열거한다. 비승격 프로세스가 못 여는 정의는 관리자 봉인(`C:\stock\state\legacy_attestation.v1.json`, 2026-09-27, 344개)이 경로·크기·수정 시각까지 같을 때만 '관측됨'으로 인정되고, 아니면 `legacy_scan_incomplete` = `stockctl start` 거부·inventory 미완 = 부팅 거부(OPS-17).
-- **실측(2026-10-11 15:2x, 이 세션 = 비승격).** 정의 412개 중 읽힘 349 · 못 읽음 63 → 그중 봉인이 덮는 것 55, **봉인 뒤 Windows 가 고친 것 8**(InstallService\SmartRetry · PushToInstall\Registration · SoftwareProtectionPlatform\SvcRestartTask(오늘 15:12) · UpdateOrchestrator\Schedule Scan·Schedule Work · WindowsAI\ClickToDo 2개 · DeviceDirectoryClient\RegisterDeviceWnsFallback). → 지금 비승격으로 `stockctl start` 를 하면 거부될 것으로 예측된다(설치 끝 뒤 가벼운 시험으로 확인 — 빈 스크래치 상태 폴더 + 더미 자식의 비승격 `stockctl start`).
+- **실측(2026-10-11 15:2x, 이 세션 = 비승격).** 정의 412개 중 읽힘 349 · 못 읽음 63 → 그중 봉인이 덮는 것 55, **봉인 뒤 Windows 가 고친 것 8**(InstallService\SmartRetry · PushToInstall\Registration · SoftwareProtectionPlatform\SvcRestartTask(오늘 15:12) · UpdateOrchestrator\Schedule Scan·Schedule Work · WindowsAI\ClickToDo 2개 · DeviceDirectoryClient\RegisterDeviceWnsFallback). → 지금 비승격으로 `stockctl start` 를 하면 거부될 것으로 예측했다.
+- **시험(2026-10-11 16:5x, 설치 20261011c 끝 뒤, 이 세션 = 비승격).** `C:\t\33-priv` 에 설치본 `stockctl.exe`(sha256 앞 16 = `79ECF65D480C89FF`) 사본·빈 상태 폴더·봉인 사본만 두고 자식은 전부 `cmd.exe /c exit 3` 인 설정으로 `stockctl start` 1회(`scratchpad\33-shadow\privtest.ps1`). **3.7 초 만에 거부**, stderr 원문: ``legacy trading daemons must be retired and their absence observed before the platform starts: daemons [] autostart [] unresolved [scheduled tasks C:\windows\System32\Tasks: `C:\windows\System32\Tasks\Microsoft\Windows\WindowsAI\ClickToDo\ModelCachingIdle` (2754 bytes, mtime 1791703201014856200) is not the definition legacy_attestation.v1.json sealed; re-seal as an administrator]``. 그 mtime 은 **2026-10-11 16:20:01 KST** — 설치가 돌던 중에 Windows 가 다시 고쳤다. 구 데몬·자동시작은 0 이고, 거부 사유는 봉인 불일치 하나다. 시험 폴더는 지웠다(증거 = `scratchpad\33-shadow\privtest-evidence\start.err.log`).
 - **영향.** 러너 작업(`STOCK Rust runner`)은 RunLevel Highest → step h 와 감시기 재기동은 무관. 하지만 **step o 의 첫 부팅은 배포 스크립트 프로세스가 직접 `stockctl start` 를 띄운다**(`Invoke-FirstBoot`) — 설치 one-off 작업(`\STOCK\STOCK OneOff deploy 20261011c`)처럼 RunLevel Limited 로 돌리면 첫 부팅이 거부되고 o 가 멈춘다. Windows 가 작업 정의를 계속 고치므로 재봉인은 그때뿐이다.
-- **해법.** Shadow 단계(§5.2 본 실행)를 **관리자 PowerShell 에서** 실행(정민님 한 줄). 대안 = 직전에 관리자 `C:\stock\bin\stockctl.exe legacy-attest C:/stock/state --config C:/stock/deploy/stockctl.toml` 재봉인 후 비승격 실행 — 그 사이 Windows 가 또 고치면 실패하므로 권하지 않는다. **판정: OWNER(정민님 관리자 실행).**
+- **해법.** Shadow 단계(§5.2 본 실행)를 **관리자 PowerShell 에서** 실행(정민님 한 줄). 대안 = 직전에 관리자 `C:\stock\bin\stockctl.exe legacy-attest C:/stock/state --config C:/stock/deploy/stockctl.toml` 재봉인 후 비승격 실행 — 시험에서 본 대로 Windows 가 같은 날에도 정의를 다시 고치므로(16:20) 권하지 않는다. 러너 작업 `\STOCK Rust runner` 는 RunLevel Highest 로 다시 확인(16:5x) — step h·감시기 재기동은 영향 없음. 설치 one-off 작업들(`\STOCK\STOCK OneOff …`)은 전부 Limited 이므로 Shadow 단계를 one-off 작업으로 돌리면 step o 에서 멈춘다. **판정: OWNER(정민님 관리자 실행), 확인됨.**
 
 ## 5. Shadow 시작 명령 · 되돌리기 · 첫 1시간 확인
 
-> 이 절의 명령은 정민님 Shadow 승인 뒤 PM 97(또는 정민님)이 실행한다. 33 은 실행하지 않는다. 아래의 스탬프 `20261011c`·보관본 `archive-20261011c` 는 오늘(fd444624) 설치 기준이다 — Shadow 는 셋업 22종 + D3 반영 설치 뒤이므로 **그 설치의 스탬프·보관본으로 바꿔** 쓴다(절차·확인 항목은 같다). 승격 실행 필요 여부는 §4.4 시험, 소요 시간은 그때의 §3 리허설로 확정한다.
+> 이 절의 명령은 정민님 Shadow 승인 뒤 PM 97(또는 정민님)이 실행한다. 33 은 실행하지 않는다. 아래의 스탬프 `20261011c`·보관본 `archive-20261011c` 는 오늘(fd444624) 설치 기준이다 — Shadow 는 셋업 22종 + D3 반영 설치 뒤이므로 **그 설치의 스탬프·보관본으로 바꿔** 쓴다(절차·확인 항목은 같다). 승격 실행이 필요함은 §4.4 시험으로 확인했고(2026-10-11), 소요 시간은 그때의 §3 리허설로 확정한다.
 
 ### 5.1 시작 전 조건(모두 확인 뒤 실행)
 
@@ -195,7 +196,7 @@
 powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\ddolm\orca\stockbot-v3\scripts\ops\deploy\deploy-20261006.ps1 -Step b,c,g,o,h,i,j,k,m,n,l -StopDesk -ShadowStart -Stamp 20261011w -WhatIf
 ```
 
-본 실행(§4.4 시험 결과에 따라 **관리자 PowerShell** 에서):
+본 실행(**관리자 PowerShell** 에서 — 비승격이면 step o 첫 부팅이 거부됨, §4.4 시험으로 확인):
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\ddolm\orca\stockbot-v3\scripts\ops\deploy\deploy-20261006.ps1 -Step b,c,g,o,h,i,j,k,m,n,l -StopDesk -ShadowStart -Stamp 20261011c
@@ -247,6 +248,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\ddolm\orca\stockbot
 | 배포 스크립트 파싱 | 수정본 전체 | 파싱 오류 0, ASCII 외 바이트 0 |
 | venv 비교 | 저장소 `.venv` vs `C:\stock\venv-dev` site-packages dist-info | 135 vs 134, 차이 `inflate64` 1개, 나머지 판본 동일 |
 | 작업 저장소 접근 | 비승격 세션이 `C:\Windows\System32\Tasks` 정의를 열어 봄 + 09-27 봉인 대조 | §4.4 |
+| 비승격 첫 부팅 | 설치본 `stockctl.exe` 사본 + 스크래치 상태 + 더미 자식, `stockctl start` 1회(2026-10-11 16:5x, 97 공지 뒤) | 3.7 초 거부, 봉인 불일치 1건(§4.4) |
 | PID 대역 | 2026-10-11 15:0x `Get-Process` | §4.2 |
 | 정본 인용 확인 | `strategies/`·`tests/` 에서 바꾼 정본 문장 인용 Grep | 0건(정정 커밋 5b390d07) |
 
