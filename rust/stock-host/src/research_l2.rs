@@ -187,6 +187,8 @@ pub enum XRule {
         /// Last session.
         to: NaiveDate,
     },
+    /// The lowest low of the last `n` sessions ending at `T` (`T` included).
+    LastNLow(u32),
     /// A level the file states, rounded to the nearest price unit.
     Given(f64),
 }
@@ -1147,6 +1149,18 @@ pub fn simulate(plan: &ManagePlan, lane: &Lane, candidate: &Candidate) -> Trade 
                 .map(|i| bars[i].low())
                 .min_by_key(|p| p.raw())
         }
+        XRule::LastNLow(n) => {
+            let n = usize::try_from(n).unwrap_or(usize::MAX);
+            if n == 0 {
+                return stop_with(trade, Status::Refused, "X_RANGE_INVALID");
+            }
+            // Fewer sessions in the segment than asked would read across a cut
+            // (or before the lane's first bar).
+            if t + 1 < n {
+                return stop_with(trade, Status::Refused, "X_RANGE_ACROSS_CUT");
+            }
+            bars[t + 1 - n..=t].iter().map(Bar::low).min_by_key(|p| p.raw())
+        }
         XRule::Given(value) => price_of(value, scale),
     };
     let Some(x) = x else {
@@ -1445,6 +1459,10 @@ pub fn read_candidates(path: &Path) -> Result<(Vec<Candidate>, Vec<u8>), L2Error
         let x_from = column::<Int32Array>(&batch, "x_from")?;
         let x_to = column::<Int32Array>(&batch, "x_to")?;
         let x_given = column::<Float64Array>(&batch, "x_given")?;
+        // Optional: only `LAST_N_LOW` reads it.
+        let x_sessions = batch
+            .column_by_name("x_sessions")
+            .and_then(|array| array.as_any().downcast_ref::<Int32Array>());
         for i in 0..batch.num_rows() {
             let candidate_id = id.value(i).to_owned();
             if !seen.insert(candidate_id.clone()) {
@@ -1465,6 +1483,13 @@ pub fn read_candidates(path: &Path) -> Result<(Vec<Candidate>, Vec<u8>), L2Error
                         from: ymd(x_from.value(i)).ok_or_else(|| bad("x_from is not YYYYMMDD"))?,
                         to: ymd(x_to.value(i)).ok_or_else(|| bad("x_to is not YYYYMMDD"))?,
                     }
+                }
+                "LAST_N_LOW" => {
+                    let n = x_sessions
+                        .filter(|column| !column.is_null(i))
+                        .map(|column| column.value(i))
+                        .ok_or_else(|| bad("LAST_N_LOW needs x_sessions"))?;
+                    XRule::LastNLow(u32::try_from(n).map_err(|_| bad("x_sessions is negative"))?)
                 }
                 "GIVEN" => {
                     if x_given.is_null(i) {
@@ -2001,6 +2026,17 @@ mod tests {
         assert_eq!(lot.exits[0].price, "9290");
         let alt = trade.lot_alt.as_ref().unwrap();
         assert_eq!((alt.status, alt.reason.as_str()), (Status::Censored, "OPEN_AT_DATA_END"));
+    }
+
+    #[test]
+    fn the_last_n_low_reads_the_sessions_ending_at_t() {
+        // 18 and 19 are flat (low 9 900): X = 9 900, H = 9 900 − 100 = 9 800.
+        let plan = plan(true);
+        let lane = lane(&PATH);
+        let trade = simulate(&plan, &lane, &candidate(Trigger::NextOpen, XRule::LastNLow(2)));
+        assert_eq!((trade.x, trade.hard_stop), (Some(px(9_900)), Some(px(9_800))));
+        let short = simulate(&plan, &lane, &candidate(Trigger::NextOpen, XRule::LastNLow(21)));
+        assert_eq!((short.status, short.reason.as_str()), (Status::Refused, "X_RANGE_ACROSS_CUT"));
     }
 
     #[test]
