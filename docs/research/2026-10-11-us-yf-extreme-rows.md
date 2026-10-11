@@ -119,8 +119,24 @@ C0 커밋 1e454250 뒤 실행 계획이다. 형식은 33 의 설치일 순서(`2
 2. **C0 로 쓴 tiingo 행은 가격·거래량 사실에서 DEGRADED 로 읽힌다.**
    - `stock_data::volume_basis::TURNOVER_ABSENT_DAILY` 는 `tiingo_eod` 의 '거래대금만 없음' 표지를 revision 0 에만 인정한다. 그 뒤 revision 은 `restate_tiingo_float32 --round-row` 반올림 정정일 수 있기 때문이다.
    - C0 행은 이관 행(revision 0) 위의 revision 1 이다. 그래서 대체한 yfinance 행(모든 revision 이 HEALTHY)보다 품질이 낮게 읽힌다.
-   - 이 판정은 읽을 때 계산된다. 규칙만 고치면 lake 를 다시 쓰지 않아도 된다(설계 후속: 반올림 정정과 C0 정정을 행에서 구별할 근거 필요).
-   - 러너 밖 14개(위 15개 − ABTC)는 데스크 셋업 화면·연구에서 창 안 봉이 DEGRADED 가 된다.
+   - 이 판정은 읽을 때 계산된다. 규칙만 고치면 lake 를 다시 쓰지 않아도 된다(설계 = 아래 '설계 후속').
+   - 영향 범위(정정 10-11 밤): 이 규칙을 쓰는 곳은 러너 경로 `lake_daily::daily_fact_labelled` 하나다(§4-1).
+     - 데스크·스캔(`stock_lake::d1_session`, `stock-analysis` `scan_setups`)은 행 품질을 읽지 않는다.
+     - 그래서 러너 밖 14개는 값만 바뀌고(수정주가 → 원가 + 원장) 품질 영향은 없다. 영향은 러너 유니버스 종목뿐이고, 지금은 ABTC 하나다(이번 C0 에서 뺌).
+
+### 설계 후속: C0 행의 품질 판독 (리드 97 2026-10-11 '구별 근거를 설계에 먼저')
+
+- **구별 근거 = 같은 봉의 바로 앞 revision 의 원천.**
+  - bars 행에는 `supersedes`·정정 사유 칸이 없다(`stock_stream::pipeline::BarRow` — 원천·revision·품질·수령 시각뿐).
+  - 그러나 커밋된 세대는 한 봉의 모든 revision 을 지우지 않고 담고, 같은 봉은 같은 달 파티션에 있다. 러너는 그 세대의 행을 모두 돌며 변환한다(`lake_daily.rs` 1045행 루프·1611행 변환).
+  - C0 정정 = `tiingo_eod` r(>0) 바로 앞 revision 이 이관 원천(`bars_ingest::merge::MIGRATED_SOURCES`)인 행.
+  - 반올림 정정 = `tiingo_eod` r(>0) 바로 앞 revision 이 `tiingo_eod` 인 행(`restate_tiingo_float32 --round-row`).
+- **바꿀 곳(2곳):**
+  - `volume_basis::daily_price_quality` 에 `superseded_source: Option<&str>` 를 더한다. `tiingo_eod` 는 revision 0 이거나, 바로 앞이 `MIGRATED_SOURCES` 일 때 '거래대금만 없음' 으로 본다.
+  - `lake_daily` 의 두 변환 루프가 파티션마다 (종목, ts) → revision → 원천 색인을 한 번 만들어 넘긴다(행 수에 선형).
+- **골든 먼저(매매 입력 의미 변경):** 바꾸기 전 코드로 셋을 기록한다 — 이관 r0 + tiingo r1(C0), tiingo r0 + tiingo r1(반올림), tiingo r0 만. 바꾼 뒤에는 첫째만 `HEALTHY` 로 바뀌어야 한다.
+- **효과:** 이미 쓴 C0 행에도 소급된다(lake 재작성 없음). 그 뒤 ABTC 를 원장·원가 단계에 다시 넣는다.
+- **때:** Shadow 시작 뒤(리드 97). 다음 cargo 슬롯·게이트.
 
 ### C0-1 원장 보강(키, 44 호출, 약 55분)
 
