@@ -69,8 +69,15 @@ UP, DOWN, NONE, ENDED, CUT, OPEN, NOBAR = "UP", "DOWN", "NONE", "ENDED", "CUT", 
 COLLAPSED, HELD = "COLLAPSE", "HOLD"
 
 
+def peak_ws_gb() -> float:
+    """이 프로세스의 최대 working set(GB) — 리드 97 요청(10-12)."""
+    import psutil
+    mi = psutil.Process().memory_info()
+    return round(getattr(mi, "peak_wset", mi.rss) / 2**30, 3)
+
+
 def log(msg: str) -> None:
-    print(f"{time.strftime('%H:%M:%S')} {msg}", flush=True)
+    print(f"{time.strftime('%H:%M:%S')} [peak {peak_ws_gb():.2f} GB] {msg}", flush=True)
 
 
 def sha256(path: Path) -> str:
@@ -110,6 +117,14 @@ def bars_since_cut(seg: np.ndarray) -> np.ndarray:
     return out
 
 
+def lag(x: np.ndarray, k: int) -> np.ndarray:
+    """k 봉 전 값(앞 k 칸 = NaN). 길이가 k 이하인 lane 도 같은 길이로."""
+    out = np.full(len(x), np.nan)
+    if len(x) > k:
+        out[k:] = x[:-k]
+    return out
+
+
 def rolling(x: np.ndarray, w: int, fn: str) -> np.ndarray:
     s = pd.Series(x)
     r = s.rolling(w, min_periods=w)
@@ -136,11 +151,11 @@ def lane_features(ln: Lane) -> None:
             atr[i] = a
     atr = need(atr, 15)
     sma50, sma150, sma200 = (need(rolling(c, w, "mean"), w) for w in (50, 150, 200))
-    sma200_22 = np.r_[np.full(22, np.nan), sma200[:-22]]
-    sma150_20 = np.r_[np.full(20, np.nan), sma150[:-20]]
+    sma200_22 = lag(sma200, 22)
+    sma150_20 = lag(sma150, 20)
     hi252 = need(rolling(c, 252, "max"), 252)
     hi756 = need(rolling(c, 756, "max"), 756)
-    ret = {k: need(c / np.r_[np.full(k, np.nan), c[:-k]] - 1, k + 1) for k in (20, 126, 252)}
+    ret = {k: need(c / lag(c, k) - 1, k + 1) for k in (20, 126, 252)}
     t20 = need(rolling(tv, 20, "mean"), 20)
     t120 = need(rolling(tv, 120, "mean"), 120)
     down = np.where(c < prev, v, 0.0)
@@ -208,26 +223,48 @@ KNOWN_AT_NS = time.time_ns()  # 두 번 읽기가 같은 as-of 를 보게 한 �
 XS_KEYS = ("c", "turn20", "atrpct", "ret126", "ret252")
 
 
+XS_CHUNK = 300  # 결정일 묶음 — 순위·분위를 묶음마다 계산해 float64 임시 행렬을 전체 크기로 만들지 않는다(메모리)
+
+
 def cross_section(series: dict[str, dict[str, pd.Series]]) -> dict[str, pd.DataFrame]:
     """(결정일 x 종목) 행렬: 모집단 여부, ATR% (모집단 안 분위 1~10, 모든 종목 값), 분위 경계, RS126·RS252 백분위(모집단 안)."""
-    def frame(key: str) -> pd.DataFrame:
+    def frame(key: str, like: pd.DataFrame | None = None) -> pd.DataFrame:
         f = pd.DataFrame(series[key]).sort_index()
         series[key] = {}
-        return f
+        if like is not None:
+            f = f.reindex(index=like.index, columns=like.columns)
+        return f.astype(np.float32)
 
-    close, turn = frame("c"), frame("turn20")
+    close = frame("c")
+    turn = frame("turn20", close)
     pop = (close >= MIN_PRICE) & (turn >= MIN_TURNOVER)
     del close, turn
-    atrp = frame("atrpct").reindex(index=pop.index, columns=pop.columns)
-    inpop = atrp.where(pop)
-    decile = np.ceil(inpop.rank(axis=1, pct=True) * 10).clip(1, 10).astype(np.float32)
-    q = np.nanquantile(inpop.to_numpy(dtype=np.float64), np.linspace(0.1, 0.9, 9), axis=1).T
-    edges = pd.DataFrame(q, index=inpop.index)
-    del inpop
-    rs126 = frame("ret126").reindex(index=pop.index, columns=pop.columns).where(pop).rank(axis=1, pct=True)
-    rs252 = frame("ret252").reindex(index=pop.index, columns=pop.columns).where(pop).rank(axis=1, pct=True)
-    return {"pop": pop, "decile": decile, "edges": edges, "atrp": atrp.astype(np.float32),
-            "rs126": rs126.astype(np.float32), "rs252": rs252.astype(np.float32)}
+    n, m = pop.shape
+    pop_np = pop.to_numpy()
+
+    def ranked(values: pd.DataFrame) -> np.ndarray:
+        out = np.full((n, m), np.nan, dtype=np.float32)
+        v = values.to_numpy()
+        for i in range(0, n, XS_CHUNK):
+            sub = pd.DataFrame(np.where(pop_np[i:i + XS_CHUNK], v[i:i + XS_CHUNK], np.nan))
+            out[i:i + XS_CHUNK] = sub.rank(axis=1, pct=True).to_numpy(dtype=np.float32)
+        return out
+
+    atrp = frame("atrpct", pop)
+    rk = ranked(atrp)
+    decile = pd.DataFrame(np.clip(np.ceil(rk * 10), 1, 10), index=pop.index, columns=pop.columns)
+    del rk
+    q = np.full((n, 9), np.nan)
+    v = atrp.to_numpy()
+    for i in range(0, n, XS_CHUNK):
+        blk = np.where(pop_np[i:i + XS_CHUNK], v[i:i + XS_CHUNK], np.nan).astype(np.float64)
+        ok = np.isfinite(blk).any(axis=1)
+        if ok.any():
+            q[i:i + XS_CHUNK][ok] = np.nanquantile(blk[ok], np.linspace(0.1, 0.9, 9), axis=1).T
+    edges = pd.DataFrame(q, index=pop.index)
+    rs126 = pd.DataFrame(ranked(frame("ret126", pop)), index=pop.index, columns=pop.columns)
+    rs252 = pd.DataFrame(ranked(frame("ret252", pop)), index=pop.index, columns=pop.columns)
+    return {"pop": pop, "decile": decile, "edges": edges, "atrp": atrp, "rs126": rs126, "rs252": rs252}
 
 
 # ---------------------------------------------------------------- 대조 R0v
@@ -254,10 +291,11 @@ def draw_r0v(pairs: pd.DataFrame, xs: dict[str, pd.DataFrame]) -> pd.DataFrame:
             cache[key] = cols[m]
         return cache[key]
 
-    for pair, g in pairs.groupby("source", sort=True):
+    for pair, g in pairs.groupby("source", sort=True, observed=True):
+        pair = str(pair)
         rng = np.random.Generator(np.random.PCG64([SEED, sum(ord(ch) for ch in pair)]))
         ri = np.asarray([day_row.get(int(d), -1) for d in g["decided"]])
-        ci = np.asarray([col_ix.get(x, -1) for x in g["instrument"]])
+        ci = np.asarray([col_ix.get(str(x), -1) for x in g["instrument"]])
         a = np.where((ri >= 0) & (ci >= 0), atr_np[np.maximum(ri, 0), np.maximum(ci, 0)], np.nan)
         dec = np.zeros(len(g), dtype=np.int64)
         for k in np.flatnonzero(np.isfinite(a) & (ri >= 0)):
@@ -421,8 +459,8 @@ BOOL_COLS = ("fired", "r0v_short", "touched", "x_reached", "x_held",
              *[f"{b_}{suf}" for b_ in ("B10", "B5", "B20") for suf in ("_both", "_gap", "_tclose_both", "_tclose_gap")],
              "BATR_both", "BATR_gap")
 INT_COLS = ("decided", "dec", "tau", "B10_bars", "B5_bars", "B20_bars")
-FLOAT_COLS = ("atrpct", *[f"F{i:02d}" for i in range(1, 24) if i != 17])
-STR_COLS = ("kind", "pair", "instrument", "candidate_id", "cohort", "F17", *RESULT_COLS)
+FLOAT_COLS = ("E", "X", "atrpct", *[f"F{i:02d}" for i in range(1, 24) if i != 17])
+STR_COLS = ("kind", "pair", "instrument", "cohort", "F17", *RESULT_COLS)
 SCHEMA = pa.schema([*[(c, pa.string()) for c in STR_COLS], *[(c, pa.bool_()) for c in BOOL_COLS],
                     *[(c, pa.int64()) for c in INT_COLS], *[(c, pa.float32()) for c in FLOAT_COLS]])
 
@@ -449,7 +487,8 @@ def instrument_rows(inst: str, g: pd.DataFrame, ln: Lane | None, ctx: dict) -> p
     g = g.reset_index(drop=True)
     days = g["decided"].to_numpy(dtype=np.int64)
     base = pd.DataFrame({"kind": g["kind"], "pair": g["pair"], "instrument": inst, "decided": days,
-                         "candidate_id": g["candidate_id"], "fired": g["fired"],
+                         "E": g["entry_line"].to_numpy(dtype=float), "X": g["x_given"].to_numpy(dtype=float),
+                         "fired": g["fired"],
                          "r0v_short": g["r0v_short"], "dec": g["dec"]})
     if ln is None:
         base["B10"] = NOBAR
@@ -532,19 +571,26 @@ def build(limit: int | None) -> None:
     catalog = list(json.loads(SUMMARY.read_text(encoding="utf-8"))["catalog"])
     if len(catalog) != 33:
         raise SystemExit(f"카탈로그 쌍 {len(catalog)} != 33")
-    cand = pq.read_table(CANDIDATES, columns=["candidate_id", "instrument", "decided", "source", "entry_line",
-                                               "x_given", "fired"]).to_pandas()
-    pairs = cand[cand["source"].isin(catalog)].copy()
-    r0 = cand[cand["source"].isin([f"R0_{p}" for p in catalog])].copy()
+    # candidate_id 는 읽지 않는다(130만 고유 문자열 = to_pandas 최대 1.2 GB 실측) — 행 키 = (쌍, 종목, 결정일), E·X 는 열로 남긴다
+    tab = pq.read_table(CANDIDATES, columns=["instrument", "decided", "source", "entry_line", "x_given", "fired"],
+                        read_dictionary=["instrument", "source"],
+                        filters=[("source", "in", [*catalog, *[f"R0_{p}" for p in catalog]])])
+    cand = tab.to_pandas()
+    del tab
+    for c_ in ("source", "instrument"):
+        cand[c_] = cand[c_].astype(str).astype("category")
+    is_r0 = cand["source"].astype(str).str.startswith("R0_").to_numpy()
+    pairs = cand[~is_r0].reset_index(drop=True)
+    r0 = cand[is_r0].reset_index(drop=True)
     del cand
-    counts = pairs["source"].value_counts()
-    r0c = r0["source"].str.removeprefix("R0_").value_counts()
+    counts = pairs["source"].astype(str).value_counts()
+    r0c = r0["source"].astype(str).str.removeprefix("R0_").value_counts()
     if not counts.sort_index().equals(r0c.reindex(counts.index).sort_index()):
         raise SystemExit("R0 행 수가 쌍 행 수와 다름")
     log(f"pairs {len(pairs):,} · R0 {len(r0):,}")
 
     ids = afs.common_filter("KR", afs.lake_instruments("KR"))
-    need = set(pairs["instrument"]) | set(r0["instrument"])
+    need = set(pairs["instrument"].astype(str)) | set(r0["instrument"].astype(str))
     missing = need - set(ids)
     if missing:
         log(f"후보 종목 중 보통주 필터 밖 {len(missing)} — 함께 읽는다")
@@ -552,8 +598,8 @@ def build(limit: int | None) -> None:
     if limit:
         keep = set(sorted(need)[:limit])
         ids = sorted(keep)
-        pairs = pairs[pairs["instrument"].isin(keep)]
-        r0 = r0[r0["instrument"].isin(keep)]
+        pairs = pairs[pairs["instrument"].astype(str).isin(keep)]
+        r0 = r0[r0["instrument"].astype(str).isin(keep)]
 
     # 1차 읽기: 횡단면만 모으고 lane 은 버린다
     series: dict[str, dict[str, pd.Series]] = {k: {} for k in XS_KEYS}
@@ -579,17 +625,38 @@ def build(limit: int | None) -> None:
     ctx["fund"] = fundamentals()
     log(f"regimes {regimes.notna().sum()} · fundamentals {len(ctx['fund'])}")
 
-    allrows = pd.concat([
-        pairs.assign(kind="PAIR", pair=pairs["source"], r0v_short=None, dec=None),
-        r0.assign(kind="R0", pair=r0["source"].str.removeprefix("R0_"), entry_line=np.nan, x_given=np.nan, fired=None,
-                  r0v_short=None, dec=None),
-        r0v.assign(kind="R0V", pair=r0v["source"].str.removeprefix("R0V_"), entry_line=np.nan, x_given=np.nan,
-                   fired=None, candidate_id=None),
-    ], ignore_index=True, sort=False)
+    def _part(df: pd.DataFrame, kind: str, prefix: str) -> pd.DataFrame:
+        out = pd.DataFrame({
+            "kind": kind, "pair": df["source"].astype(str).str.removeprefix(prefix),
+            "instrument": df["instrument"].astype(str), "decided": df["decided"].to_numpy(dtype=np.int64),
+            "fired": df["fired"] if "fired" in df else None,
+            "entry_line": df["entry_line"] if "entry_line" in df else np.nan,
+            "x_given": df["x_given"] if "x_given" in df else np.nan,
+            "r0v_short": df["r0v_short"] if "r0v_short" in df else None,
+            "dec": df["dec"] if "dec" in df else None})
+        if kind != "PAIR":
+            out["entry_line"], out["x_given"], out["fired"] = np.nan, np.nan, None
+        return out
+
+    allrows = pd.concat([_part(pairs, "PAIR", ""), _part(r0, "R0", "R0_"), _part(r0v, "R0V", "R0V_")],
+                        ignore_index=True, sort=False)
     del pairs, r0, r0v
-    groups = {inst: g for inst, g in allrows.groupby("instrument", sort=True)}
-    del allrows
-    n_rows = sum(len(g) for g in groups.values())
+    for c_ in ("kind", "pair", "instrument"):
+        allrows[c_] = allrows[c_].astype("category")
+    allrows = allrows.sort_values("instrument", kind="stable").reset_index(drop=True)
+    inst_codes = allrows["instrument"].astype(str).to_numpy()
+    starts = np.flatnonzero(np.r_[True, inst_codes[1:] != inst_codes[:-1]])
+    bounds = {inst_codes[a_]: (a_, b_) for a_, b_ in zip(starts, np.r_[starts[1:], len(inst_codes)], strict=True)}
+    del inst_codes
+    n_rows = len(allrows)
+    log(f"rows {n_rows:,} · instruments {len(bounds):,}")
+
+    def _group(sym: str) -> pd.DataFrame:
+        a_, b_ = bounds[sym]
+        g = allrows.iloc[a_:b_].copy()
+        for c_ in ("kind", "pair"):
+            g[c_] = g[c_].astype(str)
+        return g
 
     # 2차 읽기: 종목마다 결과를 계산해 바로 파일에 쓴다
     target = OUT / ("events_KR.parquet" if not limit else f"events_KR.limit{limit}.parquet")
@@ -597,13 +664,13 @@ def build(limit: int | None) -> None:
     written = 0
     with pq.ParquetWriter(tmp, SCHEMA) as w:
         seen = set()
-        for sym, ln in iter_lanes(sorted(groups)):
+        for sym, ln in iter_lanes(sorted(bounds)):
             seen.add(sym)
-            t = _table(instrument_rows(sym, groups[sym], ln, ctx))
+            t = _table(instrument_rows(sym, _group(sym), ln, ctx))
             w.write_table(t)
             written += t.num_rows
-        for sym in sorted(set(groups) - seen):
-            t = _table(instrument_rows(sym, groups[sym], None, ctx))
+        for sym in sorted(set(bounds) - seen):
+            t = _table(instrument_rows(sym, _group(sym), None, ctx))
             w.write_table(t)
             written += t.num_rows
     if written != n_rows:
@@ -612,7 +679,8 @@ def build(limit: int | None) -> None:
     run = {"candidates": str(CANDIDATES.relative_to(REPO)), "candidates_sha256": digest, "rows": written,
            "limit": limit, "last_market_day": last_day, "known_at_ns": KNOWN_AT_NS, "seed": SEED,
            "prereg": "v1.1 e80aabc3", "head": _git_head(),
-           "script_sha256": sha256(Path(__file__)), "script_commit": _git_last_commit(), "finished": time.strftime("%Y-%m-%dT%H:%M:%S")}
+           "script_sha256": sha256(Path(__file__)), "script_commit": _git_last_commit(),
+           "peak_working_set_gb": peak_ws_gb(), "finished": time.strftime("%Y-%m-%dT%H:%M:%S")}
     (OUT / ("run.json" if not limit else f"run.limit{limit}.json")).write_text(json.dumps(run, indent=1), encoding="utf-8")
     log(f"wrote {target} ({written:,} rows)")
 
