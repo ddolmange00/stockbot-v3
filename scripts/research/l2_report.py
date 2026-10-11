@@ -324,6 +324,9 @@ def main() -> None:
               .rename("rows").reset_index())
     funnel.to_csv(out_dir / "funnel.csv", index=False)
     traded = t[(t["status"] == "CLOSED") | ((t["status"] == "CENSORED") & t["R"].notna())]
+    # 사전등록 §4: 카탈로그는 M0 × 상한 2 만 시험 수 N 에 든다 — M1 실행의 카탈로그 행(과 그 대조)은 구성이 아니다.
+    catalog_row = traded["source"].str.removeprefix("R0_").str.contains(":", regex=False)
+    traded = traded[~(catalog_row & traded["run"].str.startswith("M1"))]
     rng = np.random.default_rng(SEED)
     rows = []
     monthly: dict[str, pd.Series] = {}
