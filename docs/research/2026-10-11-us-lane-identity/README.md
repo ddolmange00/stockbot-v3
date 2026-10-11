@@ -40,9 +40,9 @@
 
 | 안 | 무엇 | 장점 | 비용·위험 | 승인 |
 |---|---|---|---|---|
-| **B. 판독 때 창으로 자르기(권장, 먼저)** | 레인을 읽는 쪽(차트 `D1Index`·러너 일봉 백필·아틀라스 시계열·price_basis)이 instrument 의 별칭 창 안의 행만 쓴다. 출처 규칙: KIS 행 = 창이 정함 · `yfinance_adjusted_history`·`tiingo_eod` 행 = 이관 시점의 현재 instrument(오늘 티커의 역사 — Tiingo 는 아래 판정 ①로 정정) · 창 밖 행 = 미상으로 표지 · 거래량 0 반복 봉 = 세션 아님(판정 ②). | lake 재작성 없음, PIT 유지, price_basis 의 `Ledger::for_ticker`(창이 덮는 id)와 같은 규칙이라 한 곳으로 모을 수 있음 | 판독기 4곳 변경, 창 경계 월 단위 오차가 그대로 들어옴 | 코드만(리드 판단) |
-| C. 마스터 보강 | ① 재편 승계 연결(BLK·SIRI 류 — `SUCCEEDED_BY`) ② 창 경계를 SEC/거래소 공지 날짜로 정밀화 ③ OTC 기간 창 ④ 러너 870 레인의 이른 이력(부트스트랩만 있는 instrument) | B 의 정확도를 올림 | 출처 수집 · 마스터 이벤트 추가 | **마스터 쓰기 = 대표님 승인 필요** |
-| A. 레인을 instrument_id 로 키잉 | 수집·이관 때 봉을 그 날짜의 instrument 로 바로 기록(id-scheme canonical) | 근본 해결 | US D1 전량(2.3 GB 세대) 재작성 + 모든 소비자 변경 + yfinance 출처 규칙을 쓰기 쪽에 박아야 함 | **lake 대량 재작성 = 대표님 승인** |
+| **B. 판정으로 자르기(권장, 먼저 — 설계 `reader_cut.md`)** | 팩트체크 판정 `IDENTITY_CHANGE`(break_verdicts.v1 새 종류, 레인·첫 세션·근거)가 있는 레인은 그 세션 앞을 자른다(`stock_data::adjust::view`, 비율과 무관). 출처 규칙: KIS 행 = 그때 보유자 · `yfinance_adjusted_history`·`tiingo_eod` 행 = 이관 시점의 현재 instrument(오늘 티커의 역사 — Tiingo 는 아래 판정 ①로 정정). 처음 안(마스터 창으로 자르기)은 버렸다: 러너 870 레인이 부트스트랩 창만 있어 창 밖 = 전부가 되고, 창 경계가 월 단위다 — 창은 `IDENTITY_PENDING` 표지로만 쓴다. 거래량 0 반복 봉은 별도 규칙 후보(적용 전 목록 = `stale_runs_kis.csv`). | lake 봉 재작성 없음, PIT 유지(판정은 확인 시각부터), 러너·등급·차트가 같은 cut 을 그대로 읽음 | 판정 9행 쓰기(fact_check), Rust 3 crate + job 상수 | 코드·판정 쓰기(리드 판단) |
+| C. 마스터 보강 | ① 재편 승계 연결(BLK·SIRI 류 — `SUCCEEDED_BY`) ② 창 경계를 SEC/거래소 공지 날짜로 정밀화 ③ OTC 기간 창 ④ 러너 870 레인의 이른 이력(부트스트랩만 있는 instrument) | B 의 정확도를 올림 | 출처 수집 · 마스터 이벤트 추가 | **마스터 쓰기 = 정민님 승인 필요**(묶음 초안 `master_changes.md`) |
+| A. 레인을 instrument_id 로 키잉 | 수집·이관 때 봉을 그 날짜의 instrument 로 바로 기록(id-scheme canonical) | 근본 해결 | US D1 전량(2.3 GB 세대) 재작성 + 모든 소비자 변경 + yfinance 출처 규칙을 쓰기 쪽에 박아야 함 | **lake 대량 재작성 = 정민님 승인** |
 
 권장 순서: **B**(러너 영향 105 레인부터 판독 규칙 통일) → **C①②**(재편 승계·정밀 경계, 승인 뒤) → A 는 B 로 부족할 때만.
 
@@ -86,7 +86,7 @@
    - AA 2016-11-01 이전 행은 구 Alcoa Inc.(→ Arconic)를 분사 비율로 조정한 값이다(거래량이 모회사 규모).
    - 미국 상장 전 얇은 장외 호가(AYA·DOO·ERO)와 정규 거래 전 when-issued 체결(AA·BAM·BHVN·BTU·CNXC·CR·DOW·FTDR·LAC·MSGE·NATL·PNTG·Q)이 섞여 있다.
 
-### 마스터 보강 목록 (안 C — 마스터 쓰기 = 대표님 승인)
+### 마스터 보강 목록 (안 C — 마스터 쓰기 = 정민님 승인)
 
 - **승계 연결 필요 24**: ASH, BLK, BSP, BTBT, CLDX, CR, CXW, DD, FCFS, FTI, FWDI, HR, KNX, LILAK, LION, MTCH, NMM, PFSI, QGEN, SIRI, SPB, STE, TPL, WES.
   - 메모에 "successor link"로 적혀 있고, 비율이 있으면 함께 적었다(NMM 1:15, LION 0.989632, QGEN 병합 비율은 미추출).
@@ -104,4 +104,7 @@
   - QGEN 2018-02 id 교체는 근거가 된 기업 이벤트를 찾지 못했다(SAME, MEDIUM).
 - **봉 결함**: NBIS 정지 자리표시, HTZ 2021-11-09 자리표시, GTX 2020-09-21, SERV 2024-03-08 첫 봉 23.80(거래량 9,700 → 다음 날 5.32, ×0.224 — 오류 의심).
 
-다음: 안 B(판독 규칙)는 위 ①·② 규칙을 반영해 리드 판단으로 진행할 수 있다. 안 C 목록은 대표님 승인 뒤 마스터 이벤트로 넣는다.
+다음(97 순서, 2026-10-11):
+- ARIS·B 경계·근거·기록 형태와 안 B 설계 = `reader_cut.md`. 판정 행 = `identity_verdicts.csv`(9 레인).
+- 거래량 0 반복 규칙 후보는 적용 전 대상 목록만 둔다 = `stale_runs_kis.csv`·`stale_runs_summary.json`·`stale_runs.py`(전량 읽기 — 슬롯에서만).
+- 안 C 승인 묶음 초안(바뀌는 것·안 바뀌는 것·되돌리기) = `master_changes.md`·`master_changes.csv` — 97 검토 뒤 정민님께.
