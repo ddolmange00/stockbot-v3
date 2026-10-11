@@ -277,7 +277,7 @@ def load_dart_corp_code_map(
     상태에 따라 다른 맵을 돌려주면 그것을 소비하는 산출물이 비결정적이 된다.
 
     잘못된 날짜·손상 캐시·빈 매핑은 공식 ZIP 재조회를 부르고, 못 쓸 조회 결과는 성공한 하루로 캐시되지
-    않는다. 재조회가 OpenDART 오류(점검 status 800 등)나 빈 결과면 최근 성공 목록(30일 안)을 쓰고 경고를
+    않는다. 재조회가 OpenDART 오류(점검 status 800·HTTP 302 점검 페이지·네트워크 실패)나 빈 결과면 최근 성공 목록(30일 안)을 쓰고 경고를
     남긴다 — 그것도 없으면 오류는 :class:`OpenDartServiceError` 로 올라가고, 빈 결과는 빈 매핑이다.
     """
     if len(today_yyyymmdd) != 8 or not today_yyyymmdd.isdigit():
@@ -303,11 +303,21 @@ def load_dart_corp_code_map(
         return held
     try:
         mapping = fetch_corp_code_map(get_bytes, api_key)
-    except OpenDartServiceError as exc:
+    except Exception as exc:
+        # OpenDART down for maintenance answers either a status-800 XML (OpenDartServiceError) or,
+        # since 2026-10-11 morning, an HTTP 302 to its notice page (the getter's HTTP error); a
+        # network failure is the same "no answer today". Only with a usable recent map — otherwise
+        # the error goes up as it is.
         if _usable_stale(held, held_date, today_yyyymmdd):
             log.warning(
                 "dart_corp_codes_stale",
-                extra={"held_date": held_date, "dart_status": exc.status, "dart_message": exc.message},
+                extra={
+                    "held_date": held_date,
+                    "dart_status": getattr(exc, "status", None)
+                    or getattr(getattr(exc, "response", None), "status_code", None)
+                    or type(exc).__name__,
+                    "dart_message": getattr(exc, "message", None) or str(exc).splitlines()[0][:120] if str(exc) else "",
+                },
             )
             return held
         raise

@@ -439,3 +439,22 @@ def test_load_dart_corp_code_map_does_not_use_a_map_older_than_30_days(tmp_path)
     # No cache at all: the error is raised, never an empty map in its place.
     with pytest.raises(OpenDartServiceError):
         load_dart_corp_code_map(lambda _u, _p: _MAINTENANCE, "KEY", tmp_path / "none.json", "20261011")
+
+
+def test_load_dart_corp_code_map_survives_an_http_error_with_a_recent_map(tmp_path):
+    """2026-10-11 morning: corpCode.xml answers HTTP 302 (maintenance page) — the getter raises its HTTP
+    error, not an OpenDART body. A recent map still serves; without one the HTTP error goes up as is."""
+
+    class Redirected(Exception):
+        def __init__(self) -> None:
+            super().__init__("Redirect response '302 Found' for url 'https://opendart.fss.or.kr/api/corpCode.xml'")
+            self.response = type("R", (), {"status_code": 302})()
+
+    def redirected(_u, _p):
+        raise Redirected()
+
+    cache = tmp_path / "corp_codes.json"
+    store_cached_json(cache, {"date": "20261008", "mapping": {"005930": "00126380"}})
+    assert load_dart_corp_code_map(redirected, "KEY", cache, "20261011") == {"005930": "00126380"}
+    with pytest.raises(Redirected):
+        load_dart_corp_code_map(redirected, "KEY", tmp_path / "none.json", "20261011")
