@@ -37,8 +37,9 @@ Tiingo 무료         종목당 **1 호출**에 전 이력         시간 50 · 
 4. 이어 하기: 커밋이 끝난 종목은 ``<state-dir>/backfill_us_history/progress-<from>.json`` 에 적고 다시 부르지 않는다(월 고유
    종목 한도를 같은 종목에 두 번 쓰지 않는다).
 
-``--replace-migrated`` (F2 C, 리드 2026-10-11): 경계를 lake 의 첫 **원가** 봉(``MIGRATED_SOURCES`` = 이관 수정주가 밖)으로 —
-이관 수정주가만 있는 세션에도 원가 행을 쓴다. 읽기는 `stock_lake::d1_session` 규칙 3(같은 세션의 원가 봉 옆 이관 봉은 버린다)으로
+``--replace-migrated`` (F2 C, 리드 2026-10-11): 경계를 lake 의 첫 **다른 공급자의 원가** 봉(``MIGRATED_SOURCES`` = 이관
+수정주가와 이 백필 자신의 ``tiingo_eod`` 밖 — 앞 채우기 실행이 쓴 Tiingo 행은 경계가 아니다)으로 — 이관 수정주가만 있는
+세션에도 원가 행을 쓴다. 읽기는 `stock_lake::d1_session` 규칙 3(같은 세션의 원가 봉 옆 이관 봉은 버린다)으로
 원가를 고른다. 이관 행은 지우지 않는다(행은 다시 쓰지 않는다). yfinance 소급 조정의 극단 크기·반올림된 거래량 0 대신 실제 체결
 가격·거래량이 들어오고, 분할·병합은 원장(``tiingo_actions``)이 계수로 설명한다. 진행 기록 = ``progress-<from>-replace-migrated.json``.
 
@@ -202,9 +203,14 @@ MIGRATED_SOURCES = frozenset({"yfinance_adjusted_history", "kis_us_daily_history
 
 
 def earliest_raw_bars(lake_root: Path, symbols: Iterable[str]) -> dict[str, int]:
-    """종목 → lake 의 가장 이른 **원가** 봉 `ts_ns`([`MIGRATED_SOURCES`] 밖). 없으면 키 없음(이관분만 있거나 아무것도
-    없음 — 그러면 Tiingo 의 전 범위를 쓴다)."""
+    """종목 → lake 의 가장 이른 **다른 공급자의 원가** 봉 `ts_ns`([`MIGRATED_SOURCES`] 와 이 백필 자신의 원천
+    ``tiingo_eod`` 밖). 없으면 키 없음(이관분·Tiingo 분만 있거나 아무것도 없음 — 그러면 Tiingo 의 전 범위를 쓴다).
+
+    이 백필이 앞서 쓴 Tiingo 행(앞 채우기 실행이 이관 이력 앞에 쓴 것)은 경계가 아니다. 그것을 경계로 삼으면 그 뒤의
+    이관 구간에 아무것도 쓰지 못한다(게이트 782b9d3b 가 잡은 결함, 2026-10-11). 그 세션을 같은 값으로 다시 내면 병합이
+    '이미 같은 행'으로 넘긴다."""
     wanted = set(symbols)
+    exempt = MIGRATED_SOURCES | {tiingo.PROVIDER_ID}
     out: dict[str, int] = {}
     for month in committed_months(lake_root):
         if wanted <= set(out):
@@ -214,7 +220,7 @@ def earliest_raw_bars(lake_root: Path, symbols: Iterable[str]) -> dict[str, int]
         )
         found: dict[str, int] = {}
         for (instrument, ts_ns), source in sources.items():
-            if instrument in wanted and instrument not in out and source not in MIGRATED_SOURCES:
+            if instrument in wanted and instrument not in out and source not in exempt:
                 found[instrument] = min(found.get(instrument, int(ts_ns)), int(ts_ns))
         out.update(found)
     return out
