@@ -2,28 +2,30 @@
 //! (`composition::runner`, `plan/impl/STR-31-setups.md` §7 "End-to-end", WP-D)
 //! — the production path of `tests/runner.rs` (lake partitions replayed as
 //! the market, the daily feed and its backfill, the durable seam's two
-//! services, a scripted venue), with `S03S_SWING_PULLBACK_BUY@1.0.0` as the
-//! repository ships it and the repository's capital priority table pinned
-//! (`Derivations::setup_priority`), and no S04 in the active set.
+//! services, a scripted venue), with the setup packages as the repository
+//! ships them and the repository's capital priority table pinned
+//! (`Derivations::setup_priority`), and no S04 in the active set unless a test
+//! deploys one.
 //!
 //! The setup kernel's own lines are not what these tests rest on (a revision
-//! of its definitions, rule `.4`, may move them): the discovery signal and
-//! the scenario — `E`, `X`, `H` chosen here — are the S-4b producers'
-//! injected lines ([`JsonlDecisionInputs`]), and `STRUCTURE.SETUPS` is a
-//! provider route's fact, whose presence and freshness the scan reads
+//! of its definitions, rule `.4`, may move them): each candidate's discovery
+//! signal and scenario — `E`, `X`, `H` chosen here ([`Pick`]) — are the S-4b
+//! producers' injected lines ([`JsonlDecisionInputs`]), and `STRUCTURE.SETUPS`
+//! is a provider route's fact, whose presence and freshness the scan reads
 //! (`scan.rs` step 6) while the entry kernels read `E`, `X` and `H` from the
 //! scenario. Every test leaves what it checked in the two state files and the
 //! runner's books, and asserts on those.
 //!
-//! The fixture (KRW, scale 0, the 10-won grid of 5,000–20,000):
+//! The fixture (KRW, scale 0, the 10-won grid of 5,000–20,000), the same for
+//! both instruments (`KRX:005930`, `KRX:000660`):
 //!
 //! | figure | value |
 //! |---|---|
-//! | pair | `C4_SUPPORT_ZONE` on T4, a ladder pair (contract §4 "Ladders") |
 //! | scenario | `E` 9,900 · `X` 9,500 · `H` 9,300 (width 600 / 9,900 = 6.1 % ≤ 8 %) |
-//! | ladder | 9,900 · ⌊(9,900 + 9,500)/2⌋ = 9,700 · ⌊9,500 + 400/4⌋ = 9,600, equal shares |
+//! | C4 ladder | 9,900 · ⌊(9,900 + 9,500)/2⌋ = 9,700 · ⌊9,500 + 400/4⌋ = 9,600, equal shares |
 //! | T4 band | a completed `M15` close in (9,500 × 0.995, 9,900 × 1.01] = (9,452.5, 9,999] |
 //! | history | `M15` closes 10,000 up to 08:45 — outside the band, so the scenario tick fires nothing |
+//! | 09:00–09:15 | the `M15` bar closing 9,950, in the band |
 
 #[path = "support/world.rs"]
 mod world;
@@ -49,6 +51,7 @@ use stock_domain::entry::EntryState;
 use stock_domain::error::DomainError;
 use stock_domain::exec_mode::ExecutionMode;
 use stock_domain::execution::OrderState;
+use stock_domain::instrument::InstrumentId;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::{Fixed, Money, Price, Qty};
 use stock_domain::quality::Quality;
@@ -100,6 +103,9 @@ const S03S: &str = "S03S_SWING_PULLBACK_BUY";
 const VERSION: &str = "1.0.0";
 const INSTRUMENT: &str = "KRX:005930";
 const OTHER: &str = "KRX:000660";
+/// Both instruments of the fixture: each has the same history, bars, prints
+/// and book.
+const INSTRUMENTS: [&str; 2] = [INSTRUMENT, OTHER];
 const ACCOUNT: &str = "KR-RUNNER-1";
 const OPENING: i64 = 10_000_000;
 const RELEASE: &str = "release-runner-setups";
@@ -109,10 +115,11 @@ const PARTITION: &str = "market=KR/tf=S1/date=2026-09-22/bucket=00";
 const NEXT_PARTITION: &str = "market=KR/tf=S1/date=2026-09-23/bucket=00";
 const DAILY: &str = "market=KR/tf=D1/period=2026-09";
 
-/// The C4 scenario's lines (module doc).
+/// Every scenario's lines (module doc).
 const ENTRY: i64 = 9_900;
 const FLOOR: i64 = 9_500;
 const STOP: i64 = 9_300;
+/// The C4 ladder's legs.
 const LEG2: i64 = 9_700;
 const LEG3: i64 = 9_600;
 /// A completed `M15` close inside the T4 band.
@@ -122,8 +129,8 @@ const IN_BAND: i64 = 9_950;
 const BUDGET: usize = 512;
 /// `W1` and `M15` history bars a boot and the tape deliver.
 const WARMUP: usize = 200;
-/// `D1` history bars before September: past S03S's 260-bar warmup with the
-/// month's sessions on top.
+/// `D1` history bars before September: past the setup packages' 260-bar
+/// warmup with the month's sessions on top.
 const D1_HISTORY: usize = 300;
 const DAILY_VOLUME: i64 = 1_000_000;
 const PRINT_VOLUME: i64 = 100;
@@ -207,11 +214,90 @@ fn account() -> AccountKey {
     AccountKey::new(ACCOUNT, MarketId::Kr).expect("account")
 }
 
-/// The C4 pair's scope (`DiscoveryRule::scope_of`).
-const SCOPE: &str = "D1_SETUP_C4_SUPPORT_ZONE_T4";
+/// One candidate a test injects: its package, instrument, pair and lines.
+#[derive(Clone, Copy, Debug)]
+struct Pick {
+    strategy: &'static str,
+    version: &'static str,
+    instrument: &'static str,
+    setup: &'static str,
+    timing: Timing,
+    entry: i64,
+    floor: i64,
+    stop: i64,
+}
+
+impl Pick {
+    /// S03S's `setup` on `timing` on `instrument`, the module doc's lines.
+    const fn s03s(instrument: &'static str, setup: &'static str, timing: Timing) -> Pick {
+        Pick {
+            strategy: S03S,
+            version: VERSION,
+            instrument,
+            setup,
+            timing,
+            entry: ENTRY,
+            floor: FLOOR,
+            stop: STOP,
+        }
+    }
+
+    /// The pair's scope (`DiscoveryRule::scope_of`).
+    fn scope(&self) -> String {
+        format!("D1_SETUP_{}_{}", self.setup, self.timing.short())
+    }
+
+    fn candidate(&self) -> CandidateId {
+        CandidateId::new(
+            self.instrument,
+            self.strategy,
+            self.version,
+            &self.scope(),
+            Horizon::Days,
+            1,
+        )
+        .expect("candidate id")
+    }
+}
+
+/// The C4 pair on `INSTRUMENT` (a ladder pair).
+const C4: Pick = Pick::s03s(INSTRUMENT, "C4_SUPPORT_ZONE", Timing::LimitAtLine);
 
 fn candidate() -> CandidateId {
-    CandidateId::new(INSTRUMENT, S03S, VERSION, SCOPE, Horizon::Days, 1).expect("candidate id")
+    C4.candidate()
+}
+
+/// What a test runs: the packages deployed (`strategies/packages/<dir>`,
+/// `ID@VERSION`), the candidates injected, the priority table pinned, and
+/// what the tape carries beyond the module doc's (the lake's extra prints are
+/// [`lake_with`]'s).
+#[derive(Clone)]
+struct Fixture {
+    packages: Vec<(&'static str, &'static str)>,
+    picks: Vec<Pick>,
+    table: SetupPriorityTable,
+    extra_tape: Vec<NormalizedFact>,
+}
+
+impl Fixture {
+    /// S03S alone, injecting `picks`, the repository's table.
+    fn s03s(picks: &[Pick]) -> Fixture {
+        Fixture {
+            packages: vec![(
+                "S03S_SWING_PULLBACK_BUY/1.0.0",
+                "S03S_SWING_PULLBACK_BUY@1.0.0",
+            )],
+            picks: picks.to_vec(),
+            table: priority_table(),
+            extra_tape: Vec::new(),
+        }
+    }
+
+    /// With `facts` on the tape too.
+    fn taping(mut self, facts: Vec<NormalizedFact>) -> Fixture {
+        self.extra_tape.extend(facts);
+        self
+    }
 }
 
 /// Every weekday of 2022–2026: deep enough for 200 weeks of history.
@@ -309,11 +395,11 @@ fn pinned_boot() -> PinnedBoot {
 
 // ── the lake ────────────────────────────────────────────────────────────────
 
-/// One `S1` print of `INSTRUMENT` at `ts`, knowable and received a second
+/// One `S1` print of `instrument` at `ts`, knowable and received a second
 /// later.
-fn print(ts: i64, close: i64) -> BarRow {
+fn print_on(instrument: &str, ts: i64, close: i64) -> BarRow {
     BarRow {
-        instrument_id: INSTRUMENT.to_string(),
+        instrument_id: instrument.to_string(),
         market: "KR".to_string(),
         ts_ns: ts,
         open: close,
@@ -331,32 +417,51 @@ fn print(ts: i64, close: i64) -> BarRow {
     }
 }
 
-/// The day's prints: one before each decision, and `extra`.
+/// [`print_on`] `INSTRUMENT`.
+fn print(ts: i64, close: i64) -> BarRow {
+    print_on(INSTRUMENT, ts, close)
+}
+
+/// The day's prints of both instruments — one before each decision and one
+/// with the trigger — and `extra`.
 fn today(extra: &[BarRow]) -> Vec<BarRow> {
-    let mut prints = vec![
-        print(day(9, 0, 59), 10_000),
-        print(day(9, 1, 59), 10_000),
-        print(day(9, 15, 0), IN_BAND),
-    ];
+    let mut prints: Vec<BarRow> = INSTRUMENTS
+        .iter()
+        .flat_map(|instrument| {
+            [
+                print_on(instrument, day(9, 0, 59), 10_000),
+                print_on(instrument, day(9, 1, 59), 10_000),
+                print_on(instrument, day(9, 15, 0), IN_BAND),
+            ]
+        })
+        .collect();
     prints.extend_from_slice(extra);
-    prints.sort_by_key(|row| row.ts_ns);
+    prints.sort_by_key(|row| (row.ts_ns, row.instrument_id.clone()));
     prints
 }
 
-/// The next session's prints: one at the open and one with its trigger.
+/// The next session's prints of both instruments: one at the open and one
+/// with its trigger.
 fn tomorrow() -> Vec<BarRow> {
-    vec![
-        print(next_day(9, 0, 59), 10_000),
-        print(next_day(9, 15, 0), IN_BAND),
-    ]
+    let mut prints: Vec<BarRow> = INSTRUMENTS
+        .iter()
+        .flat_map(|instrument| {
+            [
+                print_on(instrument, next_day(9, 0, 59), 10_000),
+                print_on(instrument, next_day(9, 15, 0), IN_BAND),
+            ]
+        })
+        .collect();
+    prints.sort_by_key(|row| (row.ts_ns, row.instrument_id.clone()));
+    prints
 }
 
-/// The exchange's daily bar of `session`, labelled at the regular open and
-/// received at 16:05.
-fn daily_row(session: NaiveDate, close: i64) -> BarRow {
+/// The exchange's daily bar of `instrument`'s `session`, labelled at the
+/// regular open and received at 16:05.
+fn daily_row(instrument: &str, session: NaiveDate, close: i64) -> BarRow {
     let received = kst(session, 16, 5, 0);
     BarRow {
-        instrument_id: INSTRUMENT.to_string(),
+        instrument_id: instrument.to_string(),
         market: "KR".to_string(),
         ts_ns: kst(session, 9, 0, 0),
         open: 10_000,
@@ -375,13 +480,18 @@ fn daily_row(session: NaiveDate, close: i64) -> BarRow {
 }
 
 /// September's sessions before the fixture day, and the fixture day's own
-/// bar (received after its close): the daily feed's month.
+/// bar (received after its close), of both instruments: the daily feed's
+/// month.
 fn september() -> Vec<BarRow> {
-    let mut rows: Vec<BarRow> = open_days()
-        .range(date("2026-09-01")..date("2026-09-22"))
-        .map(|session| daily_row(*session, 10_000))
-        .collect();
-    rows.push(daily_row(date("2026-09-22"), IN_BAND));
+    let mut rows = Vec::new();
+    for instrument in INSTRUMENTS {
+        rows.extend(
+            open_days()
+                .range(date("2026-09-01")..date("2026-09-22"))
+                .map(|session| daily_row(instrument, *session, 10_000)),
+        );
+        rows.push(daily_row(instrument, date("2026-09-22"), IN_BAND));
+    }
     rows
 }
 
@@ -406,15 +516,8 @@ fn lake_with(extra: &[BarRow]) -> Temp {
     lake
 }
 
-fn lake() -> Temp {
-    lake_with(&[])
-}
-
 fn universe() -> BTreeSet<String> {
-    [INSTRUMENT, OTHER]
-        .into_iter()
-        .map(str::to_string)
-        .collect()
+    INSTRUMENTS.into_iter().map(str::to_string).collect()
 }
 
 // ── the history a boot backfills ────────────────────────────────────────────
@@ -460,7 +563,9 @@ fn bar(open: i64, high: i64, low: i64, close: i64, volume: i64) -> BTreeMap<Stri
     ])
 }
 
+/// A fact of `instrument` on `route`.
 fn fact(
+    instrument: &str,
     route: &str,
     provider_id: &str,
     clocks: (i64, i64, i64),
@@ -469,7 +574,7 @@ fn fact(
     NormalizedFact {
         provider: provider(provider_id),
         route: route.into(),
-        instrument: INSTRUMENT.into(),
+        instrument: instrument.into(),
         market: MarketId::Kr,
         occurred_at_ns: clocks.0,
         available_at_ns: clocks.1,
@@ -482,9 +587,20 @@ fn fact(
     }
 }
 
-/// The daily history a boot warms the store with: `D1_HISTORY` `D1` bars
-/// before September and `WARMUP` `W1` bars before its first week, every
-/// close 10,000 (no `X` break: 10,000 ≥ 9,500 × 0.995).
+/// The `M15` bar of `instrument` ending at `end`, delivered a second later.
+fn m15(instrument: &str, end: i64, ohlc: [i64; 4]) -> NormalizedFact {
+    fact(
+        instrument,
+        "kr-m15",
+        "KIS_WS",
+        (end, end, end + NS),
+        bar(ohlc[0], ohlc[1], ohlc[2], ohlc[3], 5_000),
+    )
+}
+
+/// The daily history a boot warms the store with, for both instruments:
+/// `D1_HISTORY` `D1` bars before September and `WARMUP` `W1` bars before its
+/// first week, every close 10,000 (no `X` break: 10,000 ≥ 9,500 × 0.995).
 struct History {
     until: Rc<RefCell<Vec<i64>>>,
 }
@@ -498,16 +614,20 @@ impl DailyBackfill for History {
             (Timeframe::D1, "OHLCV.D1", "2026-09-01", D1_HISTORY),
             (Timeframe::W1, "OHLCV.W1", "2026-08-31", WARMUP),
         ] {
-            for end in history_ends(calendar, timeframe, before, count) {
-                lanes.push((
-                    CapabilityId(capability.into()),
-                    fact(
-                        capability,
-                        "KIS_WS",
-                        (end, end, end),
-                        bar(10_000, 10_050, 9_950, 10_000, DAILY_VOLUME),
-                    ),
-                ));
+            let ends = history_ends(calendar, timeframe, before, count);
+            for instrument in INSTRUMENTS {
+                for end in &ends {
+                    lanes.push((
+                        CapabilityId(capability.into()),
+                        fact(
+                            instrument,
+                            capability,
+                            "KIS_WS",
+                            (*end, *end, *end),
+                            bar(10_000, 10_050, 9_950, 10_000, DAILY_VOLUME),
+                        ),
+                    ));
+                }
             }
         }
         let admitted = lanes.len();
@@ -524,11 +644,13 @@ impl DailyBackfill for History {
 
 // ── the market ──────────────────────────────────────────────────────────────
 
-/// The provider's setups fact, occurred at `occurred` and delivered at
-/// `ingested`: the day judged, naming the C4 pair with the scenario's own
-/// lines (module doc — the scan reads its presence and freshness).
-fn setups(occurred: i64, ingested: i64) -> NormalizedFact {
+/// The provider's setups fact of `instrument`, occurred at `occurred` and
+/// delivered at `ingested`: the day judged, naming the pairs `picks` hold on
+/// it with their own lines (module doc — the scan reads its presence and
+/// freshness).
+fn setups(instrument: &str, picks: &[Pick], occurred: i64, ingested: i64) -> NormalizedFact {
     let mut setups = fact(
+        instrument,
         "kr-setups",
         "SETUP_MAP",
         (occurred, occurred, ingested),
@@ -538,69 +660,82 @@ fn setups(occurred: i64, ingested: i64) -> NormalizedFact {
     setups
         .values
         .insert(SETUPS_AS_OF.to_string(), fixed(20_260_921));
-    let id = fact_id("C4_SUPPORT_ZONE", Timing::LimitAtLine);
-    let key = |field: &str| setup_key(&id, field);
-    setups.values.insert(key(SETUP_ENTRY), fixed(ENTRY));
-    setups.values.insert(key(SETUP_INVALIDATION), fixed(FLOOR));
-    setups
-        .values
-        .insert(key(SETUP_DETECTED_AT_NS), fixed(occurred));
-    setups.flags.insert(key(SETUP_FIRED), false);
-    setups.flags.insert(key(SETUP_BUCKET_READY), true);
-    setups.flags.insert(key(SETUP_PROXIMITY_OK), true);
+    for pick in picks.iter().filter(|pick| pick.instrument == instrument) {
+        let id = fact_id(pick.setup, pick.timing);
+        let key = |field: &str| setup_key(&id, field);
+        setups.values.insert(key(SETUP_ENTRY), fixed(pick.entry));
+        setups
+            .values
+            .insert(key(SETUP_INVALIDATION), fixed(pick.floor));
+        setups
+            .values
+            .insert(key(SETUP_DETECTED_AT_NS), fixed(occurred));
+        setups.flags.insert(key(SETUP_FIRED), false);
+        setups.flags.insert(key(SETUP_BUCKET_READY), true);
+        setups.flags.insert(key(SETUP_PROXIMITY_OK), true);
+    }
     setups
 }
 
-/// What no lake partition carries: from the open, two setups facts (the
-/// first fact of a route is not served) and `WARMUP + 1` `M15` history bars
-/// up to 08:45, every close 10,000; the `M15` bar of 09:00–09:15 closing in
-/// the T4 band; and for the next session the setups fact republished after
-/// the close and its own 09:00–09:15 bar in the band.
-fn tape_facts() -> Vec<NormalizedFact> {
+/// What no lake partition carries, for both instruments: from the open, two
+/// setups facts (the first fact of a route is not served) and `WARMUP + 1`
+/// `M15` history bars up to 08:45, every close 10,000; the `M15` bar of
+/// 09:00–09:15 closing in the T4 band; for the next session the setups fact
+/// republished after the close, a pre-open bar (the route serves again only
+/// after two clean facts, its freshness having lapsed overnight) and its own
+/// 09:00–09:15 bar in the band; then `extra` — every fact in delivery order.
+fn tape_facts(fixture: &Fixture) -> Vec<NormalizedFact> {
     let mut facts = Vec::new();
     let mut at = day(9, 0, 0);
     let judged = kst(date("2026-09-21"), 15, 30, 0);
-    // Two facts a microsecond apart (one fact twice would be one fact).
-    for offset in [MICRO, 0] {
-        at += MICRO;
-        facts.push(setups(judged - offset, at));
+    for instrument in INSTRUMENTS {
+        // Two facts a microsecond apart (one fact twice would be one fact).
+        for offset in [MICRO, 0] {
+            at += MICRO;
+            facts.push(setups(instrument, &fixture.picks, judged - offset, at));
+        }
     }
     for index in 0..=WARMUP as i64 {
-        at += MICRO;
         let end = day(8, 45, 0) - (WARMUP as i64 - index) * 15 * MINUTE;
+        for instrument in INSTRUMENTS {
+            at += MICRO;
+            facts.push(fact(
+                instrument,
+                "kr-m15",
+                "KIS_WS",
+                (end, end, at),
+                bar(10_000, 10_050, 9_950, 10_000, 1_000),
+            ));
+        }
+    }
+    for instrument in INSTRUMENTS {
+        facts.push(m15(
+            instrument,
+            day(9, 15, 0),
+            [10_000, 10_010, 9_880, IN_BAND],
+        ));
+        facts.push(setups(
+            instrument,
+            &fixture.picks,
+            day(15, 30, 0),
+            day(15, 45, 0),
+        ));
+        let end = next_day(8, 45, 0);
         facts.push(fact(
+            instrument,
             "kr-m15",
             "KIS_WS",
-            (end, end, at),
+            (end, end, next_day(9, 0, 0) + MICRO),
             bar(10_000, 10_050, 9_950, 10_000, 1_000),
         ));
+        facts.push(m15(
+            instrument,
+            next_day(9, 15, 0),
+            [10_000, 10_010, 9_880, IN_BAND],
+        ));
     }
-    let end = day(9, 15, 0);
-    facts.push(fact(
-        "kr-m15",
-        "KIS_WS",
-        (end, end, end + NS),
-        bar(10_000, 10_010, 9_880, IN_BAND, 5_000),
-    ));
-    let republished = day(15, 45, 0);
-    facts.push(setups(day(15, 30, 0), republished));
-    // The next morning the route serves again only after two clean facts
-    // (its freshness lapsed overnight): the pre-open bar to 08:45, outside
-    // the band, then the 09:00–09:15 bar in it.
-    let end = next_day(8, 45, 0);
-    facts.push(fact(
-        "kr-m15",
-        "KIS_WS",
-        (end, end, next_day(9, 0, 0) + MICRO),
-        bar(10_000, 10_050, 9_950, 10_000, 1_000),
-    ));
-    let end = next_day(9, 15, 0);
-    facts.push(fact(
-        "kr-m15",
-        "KIS_WS",
-        (end, end, end + NS),
-        bar(10_000, 10_010, 9_880, IN_BAND, 5_000),
-    ));
+    facts.extend(fixture.extra_tape.iter().cloned());
+    facts.sort_by_key(|fact| fact.ingested_at_ns);
     facts
 }
 
@@ -611,8 +746,8 @@ struct Tape {
 }
 
 impl Tape {
-    fn new() -> Tape {
-        let facts: VecDeque<NormalizedFact> = tape_facts().into();
+    fn new(fixture: &Fixture) -> Tape {
+        let facts: VecDeque<NormalizedFact> = tape_facts(fixture).into();
         Tape {
             rows: facts.len(),
             facts,
@@ -650,7 +785,8 @@ impl MarketSource for Tape {
     }
 }
 
-/// A 10-won book under the band, as of every instant asked.
+/// A 10-won book under the band for both instruments, as of every instant
+/// asked.
 struct Book;
 
 impl QuoteSource for Book {
@@ -666,7 +802,7 @@ impl QuoteSource for Book {
         instrument: &str,
         at_ns: i64,
     ) -> HostResult<Option<PreflightQuote>> {
-        if instrument != INSTRUMENT {
+        if !INSTRUMENTS.contains(&instrument) {
             return Ok(None);
         }
         PreflightQuote::new(
@@ -687,23 +823,28 @@ fn pit(at: i64) -> Value {
         "decision_at_ns": at})
 }
 
-/// The S-4b producers' part, as injected lines: the C4 pair's discovery
-/// signal at 09:01 and its scenario at 09:02 — `E`, `X`, `H` of the module
-/// doc, no target (S03S declares none), five sessions to live.
-fn decisions() -> String {
-    let lines = [
-        json!({"due_ns": day(9, 1, 0), "signal": {
-            "strategy_id": S03S, "instrument_id": INSTRUMENT, "structural_scope": SCOPE,
-            "horizon": "DAYS", "at": pit(day(9, 1, 0))}}),
-        json!({"due_ns": day(9, 2, 0), "scenario": {
-            "candidate_id": candidate().as_str(), "scenario_id": "scn-005930-c4",
-            "entry_price": {"raw": ENTRY, "scale": 0},
-            "stop_price": {"raw": STOP, "scale": 0},
+/// The S-4b producers' part, as injected lines: every pick's discovery
+/// signal at 09:01 and its scenario at 09:02, in pick order — `E`, `X`, `H`
+/// of the pick, no target (the setup packages declare none), five sessions to
+/// live.
+fn decisions(picks: &[Pick]) -> String {
+    let mut lines = Vec::new();
+    for pick in picks {
+        lines.push(json!({"due_ns": day(9, 1, 0), "signal": {
+            "strategy_id": pick.strategy, "instrument_id": pick.instrument,
+            "structural_scope": pick.scope(), "horizon": "DAYS", "at": pit(day(9, 1, 0))}}));
+    }
+    for (index, pick) in picks.iter().enumerate() {
+        lines.push(json!({"due_ns": day(9, 2, 0), "scenario": {
+            "candidate_id": pick.candidate().as_str(),
+            "scenario_id": format!("scn-{index}-{}", pick.setup.to_lowercase()),
+            "entry_price": {"raw": pick.entry, "scale": 0},
+            "stop_price": {"raw": pick.stop, "scale": 0},
             "target_price": null,
-            "structure_floor": {"raw": FLOOR, "scale": 0},
+            "structure_floor": {"raw": pick.floor, "scale": 0},
             "expiry_at_ns": kst(date("2026-09-29"), 15, 30, 0),
-            "at": pit(day(9, 2, 0))}}),
-    ];
+            "at": pit(day(9, 2, 0))}}));
+    }
     lines
         .iter()
         .map(Value::to_string)
@@ -727,12 +868,25 @@ fn trial() -> TrialProvenance {
     }
 }
 
-/// The repository's capital priority table (`strategies/capital`), pinned.
+/// The repository's capital priority table (`strategies/capital`), as
+/// deployed.
 fn priority_table() -> SetupPriorityTable {
     SetupPriorityTable::parse(include_bytes!(
         "../../../strategies/capital/setup_priority.v1.json"
     ))
     .expect("the repository's table")
+}
+
+/// The repository's table with `edit` applied to its document, identified by
+/// the edited bytes' sha256.
+fn edited_table(edit: impl FnOnce(&mut Value)) -> SetupPriorityTable {
+    let mut document: Value = serde_json::from_slice(include_bytes!(
+        "../../../strategies/capital/setup_priority.v1.json"
+    ))
+    .expect("json");
+    edit(&mut document);
+    let bytes = serde_json::to_vec(&document).expect("bytes");
+    SetupPriorityTable::from_value(&document, &digest(&bytes)).expect("the edited table")
 }
 
 /// The `acc_inputs.v1` KR snapshot (the A11 gate's DART list) of `as_of`,
@@ -747,7 +901,7 @@ fn dart_snapshot(dir: &Path, as_of: &str) {
         "records": [],
     });
     let mut instruments = serde_json::Map::new();
-    for instrument in [INSTRUMENT, OTHER] {
+    for instrument in INSTRUMENTS {
         instruments.insert(
             instrument.to_owned(),
             json!({ "disclosures": feed.clone() }),
@@ -776,11 +930,11 @@ fn acc_inputs(dir: &Path) -> PathBuf {
 }
 
 /// The two sessions' configuration: both days' prints, the daily feed, the
-/// tape, the injected lines, the book, the pinned priority table.
-fn config(lake: &Path, until: &Rc<RefCell<Vec<i64>>>) -> RunnerConfig {
+/// tape, the fixture's injected lines and pinned table, the book.
+fn config(lake: &Path, until: &Rc<RefCell<Vec<i64>>>, fixture: &Fixture) -> RunnerConfig {
     let (analysis, features) = kr_status::kr_universe(
         lake,
-        &[INSTRUMENT, OTHER],
+        &INSTRUMENTS,
         date("2026-09-01"),
         &[date("2026-09-21"), date("2026-09-22"), date("2026-09-23")],
     );
@@ -810,7 +964,7 @@ fn config(lake: &Path, until: &Rc<RefCell<Vec<i64>>>) -> RunnerConfig {
         history: Vec::new(),
         sources: vec![NamedSource {
             name: "tape".into(),
-            source: Box::new(Tape::new()),
+            source: Box::new(Tape::new(fixture)),
         }],
         bar_lanes: None,
         derivations: Derivations {
@@ -822,13 +976,15 @@ fn config(lake: &Path, until: &Rc<RefCell<Vec<i64>>>) -> RunnerConfig {
             analysis_lake: Some(analysis),
             features_lake: Some(features),
             regime_basis: None,
-            setup_priority: Some(priority_table()),
+            setup_priority: Some(fixture.table.clone()),
             regular_cache: None,
         },
         release_identity: RELEASE.into(),
         mode: ExecutionMode::Shadow,
         trial: trial(),
-        inputs: Box::new(JsonlDecisionInputs::parse(&decisions()).expect("decision lines")),
+        inputs: Box::new(
+            JsonlDecisionInputs::parse(&decisions(&fixture.picks)).expect("decision lines"),
+        ),
         quotes: Box::new(Book),
         daily: Some(Box::new(History {
             until: Rc::clone(until),
@@ -915,16 +1071,18 @@ fn lease() -> LeasePolicy {
     LeasePolicy::new(30 * DAY, 12 * HOUR, 5_000).expect("lease")
 }
 
-/// S03S as the repository ships it.
-fn s03s_source() -> PathBuf {
+/// A package as the repository ships it (`strategies/packages/<dir>`).
+fn package_source(dir: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../strategies/packages/S03S_SWING_PULLBACK_BUY/1.0.0/strategy.toml")
+        .join("../../strategies/packages")
+        .join(dir)
+        .join("strategy.toml")
 }
 
-/// A state directory whose runtime has S03S deployed — and no S04 — both
-/// services open and connected, the account opened with 10,000,000 won.
-/// Field order is drop order: the runner and the services go before the
-/// directory.
+/// A state directory whose runtime has the fixture's packages deployed —
+/// and nothing else — both services open and connected, the account opened
+/// with 10,000,000 won. Field order is drop order: the runner and the
+/// services go before the directory.
 struct Rig {
     runner: Option<Runner>,
     runtime: Option<HostService>,
@@ -932,11 +1090,12 @@ struct Rig {
     clock: Script,
     lake: PathBuf,
     backfilled: Rc<RefCell<Vec<i64>>>,
+    fixture: Fixture,
     dir: Temp,
 }
 
 impl Rig {
-    fn new(lake: &Path) -> Rig {
+    fn new(lake: &Path, fixture: Fixture) -> Rig {
         let dir = Temp::new();
         sqlite::open_with_wal_at(
             &dir.0.join(packages::RUNTIME_DATABASE),
@@ -950,21 +1109,20 @@ impl Rig {
         .expect("runtime.sqlite")
         .release_lease()
         .expect("a clean stop releases");
-        packages::register(
-            &dir.0,
-            &[s03s_source()],
-            &At(day(8, 40, 0)),
-            "runner-setups",
-        )
-        .expect("S03S registers");
-        packages::activate(
-            &dir.0,
-            &[Member::parse(&format!("{S03S}@{VERSION}")).expect("member")],
-            0,
-            &At(day(8, 41, 0)),
-            "runner-setups",
-        )
-        .expect("S03S activates");
+        let sources: Vec<PathBuf> = fixture
+            .packages
+            .iter()
+            .map(|(dir, _)| package_source(dir))
+            .collect();
+        packages::register(&dir.0, &sources, &At(day(8, 40, 0)), "runner-setups")
+            .expect("the packages register");
+        let members: Vec<Member> = fixture
+            .packages
+            .iter()
+            .map(|(_, member)| Member::parse(member).expect("member"))
+            .collect();
+        packages::activate(&dir.0, &members, 0, &At(day(8, 41, 0)), "runner-setups")
+            .expect("the packages activate");
         let now = time(day(8, 50, 0));
         let execd = HostService::open(&dir.0, ServiceKind::Execd, "runner", now, lease(), DAY)
             .expect("execd opens");
@@ -975,15 +1133,12 @@ impl Rig {
             clock: Script(now),
             lake: lake.to_path_buf(),
             backfilled: Rc::new(RefCell::new(Vec::new())),
+            fixture,
             dir,
         };
         rig.open_runtime(now);
         rig.runtime()
-            .initialize_execution_account(
-                &account(),
-                stock_domain::numeric::Money::new(OPENING, 0).unwrap(),
-                now,
-            )
+            .initialize_execution_account(&account(), Money::new(OPENING, 0).unwrap(), now)
             .expect("the account opens");
         rig
     }
@@ -1019,7 +1174,7 @@ impl Rig {
     }
 
     fn boot(&mut self, at: i64) {
-        let config = config(&self.lake, &self.backfilled);
+        let config = config(&self.lake, &self.backfilled, &self.fixture);
         let runtime = self.runtime.as_mut().expect("runtime");
         self.runner = Some(Runner::boot(runtime, config, time(at)).expect("the runner boots"));
     }
@@ -1060,12 +1215,14 @@ impl Rig {
         panic!("execution frames never settled");
     }
 
-    /// The broker's position and orders, handed to the runtime.
-    fn reconcile(&mut self, held: i64, orders: Vec<ObservedOrder>, at: i64) {
+    /// The broker's position of `instrument` and its orders — execd's own as
+    /// the broker would state them ([`Rig::mirror`]) — handed to the runtime.
+    fn reconcile_on(&mut self, instrument: &str, held: i64, at: i64) {
+        let orders = self.mirror(instrument);
         let observation = ReconcileObservation {
-            observation_id: format!("obs-{at}"),
+            observation_id: format!("obs-{instrument}-{at}"),
             account_id: ACCOUNT.to_string(),
-            instrument_id: stock_domain::instrument::InstrumentId::new(INSTRUMENT).unwrap(),
+            instrument_id: InstrumentId::new(instrument).unwrap(),
             observed_at_ns: at,
             valid_until_ns: at + 10 * MINUTE,
             position_qty: Some(qty(held)),
@@ -1076,6 +1233,24 @@ impl Rig {
             .reconcile_execution(observation, time(at))
             .expect("reconciled");
         self.pump(at);
+    }
+
+    /// [`Rig::reconcile_on`] every instrument holding nothing.
+    fn reconcile_flat(&mut self, at: i64) {
+        for instrument in INSTRUMENTS {
+            self.reconcile_on(instrument, 0, at);
+        }
+    }
+
+    /// [`Rig::reconcile_flat`] again once truth is already `MATCHED`: an
+    /// unchanged answer is a renewal, which execd sends once the oldest has
+    /// waited a second — flushed at `at` + 1 s.
+    fn renew_flat(&mut self, at: i64) {
+        self.reconcile_flat(at);
+        self.execd()
+            .flush_truth_renewals(time(at + NS))
+            .expect("renewals flushed");
+        self.pump(at + NS);
     }
 
     fn drive(&mut self, intent: &str, adapter: &mut impl ExecutionAdapter, at: i64) {
@@ -1098,8 +1273,9 @@ impl Rig {
             .unwrap()
     }
 
-    /// execd's orders as the broker would state them: those a venue took.
-    fn mirror(&self) -> Vec<ObservedOrder> {
+    /// execd's orders of `instrument` as the broker would state them: those a
+    /// venue took.
+    fn mirror(&self, instrument: &str) -> Vec<ObservedOrder> {
         let db = self.db("execution.sqlite");
         let mut stmt = db
             .prepare("SELECT intent_id,record_json FROM execution_intents ORDER BY intent_id")
@@ -1117,7 +1293,8 @@ impl Rig {
         records
             .into_iter()
             .filter(|(_, record)| {
-                !matches!(record.state(), OrderState::Intent | OrderState::Preflight)
+                record.intent().instrument_id().as_str() == instrument
+                    && !matches!(record.state(), OrderState::Intent | OrderState::Preflight)
                     && record.order_id().is_some()
             })
             .map(|(intent, record)| {
@@ -1152,13 +1329,18 @@ impl Rig {
             .collect()
     }
 
-    /// The candidate's entry state as the scan holds it.
-    fn entry(&mut self) -> Option<EntryState> {
+    /// The entry state of `id` as the scan holds it.
+    fn entry_of(&mut self, id: &CandidateId) -> Option<EntryState> {
         self.runner()
             .scan()
             .candidates()
-            .get(&candidate())
+            .get(id)
             .and_then(|record| record.entry())
+    }
+
+    /// The C4 candidate's entry state.
+    fn entry(&mut self) -> Option<EntryState> {
+        self.entry_of(&candidate())
     }
 
     /// execd's record of `intent`.
@@ -1180,29 +1362,37 @@ impl Rig {
     }
 }
 
-/// The intent the last tick's commit admitted.
+/// The intents the last tick's commit admitted, in admission order.
+fn admitted_all(report: &TickReport) -> Vec<String> {
+    report
+        .receipt
+        .as_ref()
+        .map(|receipt| receipt.admitted.clone())
+        .unwrap_or_default()
+}
+
+/// The one intent the last tick's commit admitted.
 fn admitted(report: &TickReport) -> Option<String> {
-    let receipt = report.receipt.as_ref()?;
-    match receipt.admitted.as_slice() {
+    match admitted_all(report).as_slice() {
         [intent] => Some(intent.clone()),
         _ => None,
     }
 }
 
-/// What the file says about the candidate, for a failure message.
+/// What the file says about the candidates, for a failure message.
 fn explain(rig: &Rig) -> String {
     let records = rig.strings("SELECT record_json FROM candidate_record");
     let rows = rig.strings("SELECT record_json FROM no_trade_record ORDER BY decided_at_ns");
     format!("candidates: {records:#?}\nno-trade rows: {rows:#?}")
 }
 
-/// Each capability common truth holds for the instrument at `at`, with the
+/// Each capability common truth holds for `instrument` at `at`, with the
 /// instant its fact occurred — for a failure message.
-fn held(rig: &mut Rig, at: i64) -> Vec<(String, i64)> {
+fn held(rig: &mut Rig, instrument: &str, at: i64) -> Vec<(String, i64)> {
     let view = rig
         .runner()
         .truth()
-        .view(MarketId::Kr, INSTRUMENT, 0, at)
+        .view(MarketId::Kr, instrument, 0, at)
         .expect("a view");
     view.facts
         .iter()
@@ -1210,10 +1400,10 @@ fn held(rig: &mut Rig, at: i64) -> Vec<(String, i64)> {
         .collect()
 }
 
-/// The numbers of the `CAPITAL_DECISION` link the runtime stored for
-/// `candidate` decided at `at`.
-fn capital_numbers(rig: &Rig, at: i64) -> BTreeMap<String, i64> {
-    let wanted = format!("capital:{}@{at}", candidate());
+/// The `CAPITAL_DECISION` link the runtime stored for `id` decided at `at`:
+/// its engine delivery sequence and its numbers.
+fn capital_link(rig: &Rig, id: &CandidateId, at: i64) -> (i64, BTreeMap<String, i64>) {
+    let wanted = format!("capital:{id}@{at}");
     let items =
         rig.strings("SELECT item_json FROM decision_tape_link WHERE kind = 'CAPITAL_DECISION'");
     let item: Value = items
@@ -1221,7 +1411,7 @@ fn capital_numbers(rig: &Rig, at: i64) -> BTreeMap<String, i64> {
         .map(|item| serde_json::from_str::<Value>(item).expect("an item"))
         .find(|item| item["id"] == wanted.as_str())
         .unwrap_or_else(|| panic!("no capital link {wanted} among {items:?}"));
-    item["numeric"]
+    let numbers = item["numeric"]
         .as_array()
         .expect("numbers")
         .iter()
@@ -1231,28 +1421,71 @@ fn capital_numbers(rig: &Rig, at: i64) -> BTreeMap<String, i64> {
                 number["raw"].as_i64().expect("raw"),
             )
         })
+        .collect();
+    (
+        item["ordering"]["engine_delivery_seq"]
+            .as_i64()
+            .expect("seq"),
+        numbers,
+    )
+}
+
+/// The numbers of the C4 candidate's `CAPITAL_DECISION` link decided at `at`.
+fn capital_numbers(rig: &Rig, at: i64) -> BTreeMap<String, i64> {
+    capital_link(rig, &candidate(), at).1
+}
+
+/// The no-trade conditions the runtime stored for `id`, in decision order.
+fn conditions(rig: &Rig, id: &CandidateId) -> Vec<(Vec<String>, String)> {
+    rig.strings("SELECT record_json FROM no_trade_record ORDER BY decided_at_ns")
+        .iter()
+        .map(|row| serde_json::from_str::<Value>(row).expect("a row"))
+        .filter(|row| row["candidate_id"] == id.as_str())
+        .map(|row| {
+            (
+                row["reasons"]
+                    .as_array()
+                    .expect("reasons")
+                    .iter()
+                    .map(|reason| reason.as_str().expect("a reason").to_owned())
+                    .collect(),
+                row["missing_condition"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+            )
+        })
         .collect()
 }
 
-/// The morning to the trigger: boot, warm-up, discovery at 09:01, the
-/// scenario at 09:02 (the 08:45 history close sits over the band — nothing
-/// fires), broker truth reconciled, and the 09:15 bar closing in the band:
-/// T4 fires and the planner orders the ladder's first tranche at `E`.
-/// Returns the admitted entry.
-fn to_the_trigger(rig: &mut Rig) -> String {
+/// The morning up to the trigger: boot, warm-up, discovery at 09:01, the
+/// scenarios at 09:02 (the 08:45 history close sits over every band —
+/// nothing fires), broker truth reconciled for both instruments.
+fn morning(rig: &mut Rig) {
     rig.boot(day(8, 55, 0));
     for at in [day(9, 0, 1), day(9, 0, 2), day(9, 1, 0), day(9, 2, 0)] {
         let report = rig.tick(at);
         assert!(
-            report
-                .receipt
-                .as_ref()
-                .is_none_or(|receipt| receipt.admitted.is_empty()),
+            admitted_all(&report).is_empty(),
             "nothing is ordered before the trigger: {report:?}"
         );
     }
-    assert_eq!(rig.entry(), Some(EntryState::Watch), "{}", explain(rig));
-    rig.reconcile(0, Vec::new(), day(9, 15, 0) + NS / 2);
+    for pick in rig.fixture.picks.clone() {
+        assert_eq!(
+            rig.entry_of(&pick.candidate()),
+            Some(EntryState::Watch),
+            "{}",
+            explain(rig)
+        );
+    }
+    rig.reconcile_flat(day(9, 15, 0) + NS / 2);
+}
+
+/// [`morning`], then the 09:15 bar closing in the band: T4 fires and the
+/// planner orders the C4 ladder's first tranche at `E`. Returns the admitted
+/// entry.
+fn to_the_trigger(rig: &mut Rig) -> String {
+    morning(rig);
     let trigger = rig.tick(day(9, 15, 1));
     let entry = admitted(&trigger)
         .unwrap_or_else(|| panic!("the entry was not admitted: {trigger:?}\n{}", explain(rig)));
@@ -1271,8 +1504,8 @@ fn to_the_trigger(rig: &mut Rig) -> String {
 /// fires it again, the same ladder.
 #[test]
 fn t4_support_zone_rests_at_entry_and_rearms() {
-    let lake = lake();
-    let mut rig = Rig::new(&lake.0);
+    let lake = lake_with(&[]);
+    let mut rig = Rig::new(&lake.0, Fixture::s03s(&[C4]));
     let entry = to_the_trigger(&mut rig);
     rig.pump(day(9, 15, 1) + 100 * MS);
     let numbers = capital_numbers(&rig, day(9, 15, 1));
@@ -1299,10 +1532,9 @@ fn t4_support_zone_rests_at_entry_and_rearms() {
 
     // The next session's bar in the band fires it again: the same ladder.
     rig.tick(next_day(9, 0, 1));
-    let orders = rig.mirror();
-    rig.reconcile(0, orders, next_day(9, 15, 0) + NS / 2);
+    rig.reconcile_flat(next_day(9, 15, 0) + NS / 2);
     let again = rig.tick(next_day(9, 15, 1));
-    let truth = held(&mut rig, next_day(9, 15, 1));
+    let truth = held(&mut rig, INSTRUMENT, next_day(9, 15, 1));
     let rearmed = admitted(&again).unwrap_or_else(|| {
         panic!(
             "no second entry: {again:?}\ntruth: {truth:?}\n{}",
@@ -1328,7 +1560,7 @@ fn t4_support_zone_rests_at_entry_and_rearms() {
 #[test]
 fn a_filled_ladder_entry_rests_its_next_leg_on_the_band() {
     let lake = lake_with(&[print(day(9, 20, 0), 9_790)]);
-    let mut rig = Rig::new(&lake.0);
+    let mut rig = Rig::new(&lake.0, Fixture::s03s(&[C4]));
     let entry = to_the_trigger(&mut rig);
     rig.pump(day(9, 15, 1) + 100 * MS);
     let shares = capital_numbers(&rig, day(9, 15, 1))["qty"];
@@ -1340,8 +1572,7 @@ fn a_filled_ladder_entry_rests_its_next_leg_on_the_band() {
     rig.tick(day(9, 15, 2));
     assert_eq!(rig.entry(), Some(EntryState::Active), "{}", explain(&rig));
 
-    let orders = rig.mirror();
-    rig.reconcile(shares, orders, day(9, 19, 0));
+    rig.reconcile_on(INSTRUMENT, shares, day(9, 19, 0));
     let band = rig.tick(day(9, 20, 1));
     let leg = admitted(&band).unwrap_or_else(|| panic!("no leg: {band:?}\n{}", explain(&rig)));
     rig.pump(day(9, 20, 1) + 100 * MS);
@@ -1376,4 +1607,147 @@ fn a_filled_ladder_entry_rests_its_next_leg_on_the_band() {
             ("leg3".to_owned(), LEG3, shares, RungStatus::Planned),
         ]
     );
+}
+
+// ── T5 on a signal bar ──────────────────────────────────────────────────────
+
+/// STR-31 §4 (T5 row): the C5 pair fires on any trigger-TF high at or over
+/// `E` since the scenario was ready — the 09:00–09:15 bar began before it, so
+/// the 09:15–09:30 bar's high fires it — and the order chases to its rule's
+/// pullback cap, `⌊E × 1.01⌋` on the grid = 9,990, with no RVOL read: the
+/// session activity has no RVOL baseline here at all.
+#[test]
+fn t5_touch_ignores_rvol() {
+    let c5 = Pick::s03s(INSTRUMENT, "C5_H2_PULLBACK", Timing::SignalBar);
+    let lake = lake_with(&[print(day(9, 30, 0), 9_920)]);
+    let fixture = Fixture::s03s(&[c5]).taping(vec![m15(
+        INSTRUMENT,
+        day(9, 30, 0),
+        [9_950, 9_960, 9_900, 9_920],
+    )]);
+    let mut rig = Rig::new(&lake.0, fixture);
+    morning(&mut rig);
+    let early = rig.tick(day(9, 15, 1));
+    assert!(
+        admitted_all(&early).is_empty(),
+        "the bar that began before ready fires nothing: {early:?}"
+    );
+    // Broker truth is valid ten minutes: renewed before the touch.
+    rig.renew_flat(day(9, 29, 59));
+    let touch = rig.tick(day(9, 30, 1));
+    let entry = admitted(&touch).unwrap_or_else(|| {
+        panic!(
+            "the T5 entry was not admitted: {touch:?}\n{}",
+            explain(&rig)
+        )
+    });
+    assert_eq!(entry, format!("buy:{}@{}", c5.candidate(), day(9, 30, 1)));
+    let (_, numbers) = capital_link(&rig, &c5.candidate(), day(9, 30, 1));
+    assert_eq!(
+        numbers["limit"], 9_990,
+        "pullback 100 bp, floored on the grid"
+    );
+    assert!(!numbers.contains_key("x_line"), "one tranche, no ladder");
+    let activity = held(&mut rig, INSTRUMENT, day(9, 30, 1));
+    assert!(
+        activity
+            .iter()
+            .any(|(capability, _)| capability == SESSION_ACTIVITY),
+        "the session activity is derived: {activity:?}"
+    );
+}
+
+// ── the capital priority ────────────────────────────────────────────────────
+
+/// The engine delivery sequence of the tape link of `kind` naming `id`.
+fn link_seq(rig: &Rig, kind: &str, id: &str) -> i64 {
+    let items = rig.strings(&format!(
+        "SELECT item_json FROM decision_tape_link WHERE kind = '{kind}'"
+    ));
+    items
+        .iter()
+        .map(|item| serde_json::from_str::<Value>(item).expect("an item"))
+        .find(|item| item["id"] == id)
+        .unwrap_or_else(|| panic!("no {kind} link {id} among {items:?}"))["ordering"]
+        ["engine_delivery_seq"]
+        .as_i64()
+        .expect("seq")
+}
+
+/// STR-31 §5 (IN-0035): two setup pairs trigger in one tick, D1's entry key
+/// the earlier (the tape's `ENTRY_PM_INTENT` links say so), and the planner
+/// arbitrates them in the capital order all the same: C3 (rank 19) before D1
+/// (rank 23). Both are granted, and the tape states the order — C3's capital
+/// decision takes the earlier delivery sequence — each link stating its
+/// pair's rank.
+#[test]
+fn capital_rank_orders_same_tick_requests() {
+    let d1 = Pick::s03s(OTHER, "D1_BOX_BOTTOM", Timing::LimitAtLine);
+    let c3 = Pick::s03s(INSTRUMENT, "C3_SMA50_FIRST_TOUCH", Timing::LimitAtLine);
+    let lake = lake_with(&[]);
+    let mut rig = Rig::new(&lake.0, Fixture::s03s(&[d1, c3]));
+    morning(&mut rig);
+    let at = day(9, 15, 1);
+    let trigger = rig.tick(at);
+    let admitted = admitted_all(&trigger);
+    assert_eq!(admitted.len(), 2, "{trigger:?}\n{}", explain(&rig));
+    let entry_of = |pick: &Pick| format!("entry:{}@{at}", pick.candidate());
+    assert!(
+        link_seq(&rig, "ENTRY_PM_INTENT", &entry_of(&d1))
+            < link_seq(&rig, "ENTRY_PM_INTENT", &entry_of(&c3)),
+        "D1's entry key is the earlier"
+    );
+    let (c3_seq, c3_numbers) = capital_link(&rig, &c3.candidate(), at);
+    let (d1_seq, d1_numbers) = capital_link(&rig, &d1.candidate(), at);
+    assert!(c3_seq < d1_seq, "C3 is arbitrated first: {c3_seq} {d1_seq}");
+    assert_eq!(c3_numbers["capital_rank"], 19);
+    assert_eq!(d1_numbers["capital_rank"], 23);
+    assert_eq!(c3_numbers["setup_cap"], 2);
+    assert_eq!(c3_numbers["setup_open"], 0);
+}
+
+/// STR-31 §5: a pair holds at most its row's `max_concurrent` lots and
+/// working entries in an account — here a table capping C4 at one. Two C4
+/// candidates trigger in one tick: the first in the capital order (the same
+/// rank, so the earlier entry key) is granted, the other refused
+/// `CAPITAL_DENY` `SETUP_CAP_REACHED`.
+#[test]
+fn setup_cap_reached_denies() {
+    let one = C4;
+    let other = Pick::s03s(OTHER, "C4_SUPPORT_ZONE", Timing::LimitAtLine);
+    let table = edited_table(|document| {
+        for row in document["rows"].as_array_mut().expect("rows") {
+            if row["setup"] == "C4_SUPPORT_ZONE"
+                && row["package"] == "S03S_SWING_PULLBACK_BUY@1.0.0"
+            {
+                row["max_concurrent"] = json!(1);
+            }
+        }
+    });
+    let lake = lake_with(&[]);
+    let mut fixture = Fixture::s03s(&[one, other]);
+    fixture.table = table;
+    let mut rig = Rig::new(&lake.0, fixture);
+    morning(&mut rig);
+    let at = day(9, 15, 1);
+    let trigger = rig.tick(at);
+    let entry =
+        admitted(&trigger).unwrap_or_else(|| panic!("one entry: {trigger:?}\n{}", explain(&rig)));
+    let (granted, refused) = if entry == format!("buy:{}@{at}", one.candidate()) {
+        (one, other)
+    } else {
+        assert_eq!(entry, format!("buy:{}@{at}", other.candidate()));
+        (other, one)
+    };
+    let rows = conditions(&rig, &refused.candidate());
+    let last = rows.last().expect("a row for the refused");
+    assert_eq!(last.0, ["CAPITAL_DENY"], "{rows:?}");
+    assert!(
+        last.1
+            .starts_with("SETUP_CAP_REACHED: D1_SETUP_C4_SUPPORT_ZONE_T4 holds 1 of its 1"),
+        "{rows:?}"
+    );
+    let (_, numbers) = capital_link(&rig, &granted.candidate(), at);
+    assert_eq!(numbers["setup_cap"], 1);
+    assert_eq!(numbers["setup_open"], 0);
 }
