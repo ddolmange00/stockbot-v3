@@ -35,7 +35,8 @@
 //! stock-research l2-daily --market KR|US --lake <canonical> --candidates <l2_candidates.parquet>
 //!     --package <strategy.toml> --out <fresh-dir> [--months N] [--known-at <RFC 3339>]
 //!     [--cap-pct P | --no-cap] [--no-fallback-breakeven] [--adds on|off]
-//!     [--no-x-exit] [--cushion-atr A] [--exclude-lanes <file>] [--threads N]
+//!     [--no-x-exit] [--cushion-atr A] [--slip-policy v1|v2] [--t4-touch]
+//!     [--control-x-fallback N] [--exclude-lanes <file>] [--threads N]
 //! ```
 //!
 //! `l2-daily` (`stock_host::research_l2`): the daily `BAR_ONLY` L2 harness —
@@ -61,7 +62,8 @@ const USAGE: &str = "usage: stock-research run <request.json> <out-dir>\n       
                      --candidates <file.parquet> --package <strategy.toml> --out <fresh-dir> \
                      [--months N] [--known-at <RFC 3339>] [--cap-pct P | --no-cap] \
                      [--no-fallback-breakeven] [--adds on|off] [--no-x-exit] \
-                     [--cushion-atr A] [--exclude-lanes <file>] [--threads N]";
+                     [--cushion-atr A] [--slip-policy v1|v2] [--t4-touch] \
+                     [--control-x-fallback N] [--exclude-lanes <file>] [--threads N]";
 
 /// `l2-daily`'s arguments; `Err` = usage.
 fn l2_request(args: &[String]) -> Result<L2Request, String> {
@@ -78,6 +80,9 @@ fn l2_request(args: &[String]) -> Result<L2Request, String> {
     let mut adds = None;
     let mut no_x_exit = false;
     let mut cushion_atr: Option<String> = None;
+    let mut slip_policy = research_l2::SlipPolicy::V2;
+    let mut t4_touch = false;
+    let mut control_x_fallback = None;
     let mut exclude_lanes = None;
     let mut threads: usize = 4;
     let mut rest = args.iter();
@@ -95,6 +100,10 @@ fn l2_request(args: &[String]) -> Result<L2Request, String> {
                 no_x_exit = true;
                 continue;
             }
+            "--t4-touch" => {
+                t4_touch = true;
+                continue;
+            }
             _ => {}
         }
         let value = rest.next().ok_or_else(|| format!("{flag} takes a value"))?;
@@ -108,6 +117,16 @@ fn l2_request(args: &[String]) -> Result<L2Request, String> {
             "--known-at" => known_at = Some(value.clone()),
             "--cap-pct" => cap_pct = Some(value.clone()),
             "--cushion-atr" => cushion_atr = Some(value.clone()),
+            "--slip-policy" => {
+                slip_policy = match value.as_str() {
+                    "v1" => research_l2::SlipPolicy::V1,
+                    "v2" => research_l2::SlipPolicy::V2,
+                    _ => return Err("--slip-policy v1|v2".to_owned()),
+                };
+            }
+            "--control-x-fallback" => {
+                control_x_fallback = Some(value.parse().map_err(|_| "--control-x-fallback N")?);
+            }
             "--adds" => {
                 adds = Some(match value.as_str() {
                     "on" => true,
@@ -173,6 +192,9 @@ fn l2_request(args: &[String]) -> Result<L2Request, String> {
         adds,
         no_x_exit,
         cushion_ppm,
+        slip_policy,
+        t4_touch,
+        control_x_fallback,
         exclude_lanes,
         threads: threads.max(1),
     })
