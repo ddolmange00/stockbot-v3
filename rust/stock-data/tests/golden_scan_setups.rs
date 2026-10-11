@@ -13,12 +13,18 @@ use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use stock_data::bar::{Bar, to_f64};
+use stock_data::indicators::wilder_atr;
+use stock_data::screen::patterns::daily;
 use stock_data::screen::pyf::{self, Ohlcv};
 use stock_data::screen::setups::{
     Archetype, BoxRole, Bucket, CHASE_CAP, GeometryHit, H_ATR, LineRole, OBSERVE_ONLY, Outcome,
     PivotLabel, READY_ATR, SETUP_RULE, SETUP_TIMINGS, SetupHit, Timing, X_BUFFER, scan,
     scan_with_geometry, track,
 };
+use stock_data::screen::trend_state::{TrendState, trend_state};
+use stock_data::structure::breakout::{momentum_52w, rectangle};
+use stock_data::structure::key_levels::{KeyLevelInputs, build_key_levels, ma_levels};
+use stock_data::structure::level_map::KeyLevels;
 use stock_data::structure::zones::{ZoneState, build_zones};
 use stock_domain::numeric::{Fixed, Price};
 
@@ -259,70 +265,165 @@ fn generated(seed: u64, len: usize) -> (Vec<Bar>, Vec<i32>) {
     bars_from(&rows)
 }
 
-/// A 260-bar move from `start` to 108, then a floor at 99–100 tested three times with rallies of
-/// about 12 % between: the floor bar (index 264, low 99.00) founds a swing-low support zone, the
-/// second test (276) joins it, and the last bar (286) touches it a third time and closes 0.6 over
-/// its top. From 200 the floor sits in a downtrend (SMA50 < SMA200, close < SMA200); from 54 in
-/// an uptrend.
-fn floor_after(start: f64) -> (Vec<Bar>, Vec<i32>) {
+/// One `bars_from` row: open, high, low, close, volume.
+type Row = (f64, f64, f64, f64, f64);
+/// A local bar: close, low (`None` = a 0.5 % wick under the body), volume.
+type Local = (f64, Option<f64>, f64);
+/// The fixtures' steady volume.
+const V: f64 = 1.0e6;
+
+/// `n` bars moving geometrically from `start` to `end`, each opening at the previous close, with
+/// ±1 % wicks and the steady volume.
+fn trend_rows(start: f64, end: f64, n: i32) -> Vec<Row> {
     let mut rows = Vec::new();
     let mut prev = start;
-    for i in 0..260_i32 {
-        let c = start * (108.0 / start).powf(f64::from(i) / 259.0);
+    for i in 0..n {
+        let c = start * (end / start).powf(f64::from(i) / f64::from(n - 1));
         let o = if i == 0 { c } else { prev };
-        rows.push((o, o.max(c) * 1.01, o.min(c) * 0.99, c, 1.0e6));
+        rows.push((o, o.max(c) * 1.01, o.min(c) * 0.99, c, V));
         prev = c;
     }
-    // (close, low): `None` = a 0.5 % wick under the body.
-    let local: [(f64, Option<f64>); 27] = [
-        (106.0, None),
-        (104.0, None),
-        (102.5, None),
-        (101.0, None),
-        (100.0, Some(99.0)), // 264: the floor
-        (102.0, None),
-        (104.5, None),
-        (107.0, None),
-        (109.5, None),
-        (111.0, None),
-        (112.0, None),
-        (110.0, None),
-        (107.5, None),
-        (105.0, None),
-        (103.0, None),
-        (101.2, None),
-        (100.4, Some(99.8)), // 276: the second test
-        (102.0, None),
-        (104.5, None),
-        (107.0, None),
-        (109.5, None),
-        (111.5, None),
-        (109.0, None),
-        (106.5, None),
-        (104.0, None),
-        (102.0, None),
-        (100.6, Some(99.8)), // 286: the third test, judged
-    ];
-    for (c, low) in local {
+    rows
+}
+
+/// `rows` continued by `local`: each bar opens at the previous close with a 0.5 % wick over its
+/// body (and under it, unless a low is given).
+fn then(mut rows: Vec<Row>, local: &[Local]) -> Vec<Row> {
+    let mut prev = rows.last().map_or(0.0, |r| r.3);
+    for &(c, low, volume) in local {
         let o = prev;
         rows.push((
             o,
             o.max(c) * 1.005,
             low.unwrap_or(o.min(c) * 0.995),
             c,
-            1.0e6,
+            volume,
         ));
         prev = c;
     }
-    bars_from(&rows)
+    rows
 }
 
-/// The corpus every rule-`.3` golden walks: the two floor fixtures, the base above and 16 seeded
-/// walks of 330 bars.
+/// A 260-bar move from `start` to 108, then a floor at 99–100 tested three times with rallies of
+/// about 12 % between: the floor bar (index 264, low 99.00) founds a swing-low support zone, the
+/// second test (276) joins it, and the last bar (286) touches it a third time and closes 0.6 over
+/// its top. From 200 the floor sits in a downtrend (SMA50 < SMA200, close < SMA200); from 54 in
+/// an uptrend.
+fn floor_after(start: f64) -> (Vec<Bar>, Vec<i32>) {
+    const TESTS: [Local; 27] = [
+        (106.0, None, V),
+        (104.0, None, V),
+        (102.5, None, V),
+        (101.0, None, V),
+        (100.0, Some(99.0), V), // 264: the floor
+        (102.0, None, V),
+        (104.5, None, V),
+        (107.0, None, V),
+        (109.5, None, V),
+        (111.0, None, V),
+        (112.0, None, V),
+        (110.0, None, V),
+        (107.5, None, V),
+        (105.0, None, V),
+        (103.0, None, V),
+        (101.2, None, V),
+        (100.4, Some(99.8), V), // 276: the second test
+        (102.0, None, V),
+        (104.5, None, V),
+        (107.0, None, V),
+        (109.5, None, V),
+        (111.5, None, V),
+        (109.0, None, V),
+        (106.5, None, V),
+        (104.0, None, V),
+        (102.0, None, V),
+        (100.6, Some(99.8), V), // 286: the third test, judged
+    ];
+    bars_from(&then(trend_rows(start, 108.0, 260), &TESTS))
+}
+
+/// One floor test after a rise from 54 to 108: the floor bar (264, low 99.00) founds a swing-low
+/// zone at 99.00–100.00, a rally to 112 confirms it, the price falls back, and `tail` is the last
+/// five bars, the last closing at 100.60 on a low of 99.80. The floor is the only swing low of
+/// the last 120 bars, so no support trendline forms.
+fn single_floor(tail: &[Local]) -> (Vec<Bar>, Vec<i32>) {
+    const HEAD: [Local; 15] = [
+        (106.0, None, V),
+        (104.0, None, V),
+        (102.5, None, V),
+        (101.0, None, V),
+        (100.0, Some(99.0), V), // 264: the floor
+        (102.0, None, V),
+        (104.5, None, V),
+        (107.0, None, V),
+        (109.5, None, V),
+        (111.0, None, V),
+        (112.0, None, V),
+        (110.0, None, V),
+        (107.5, None, V),
+        (105.0, None, V),
+        (103.0, None, V),
+    ];
+    bars_from(&then(then(trend_rows(54.0, 108.0, 260), &HEAD), tail))
+}
+
+/// Four closes inside the zone: the 5-day average (99.76) sits in its box.
+const MA5_IN_ZONE: [Local; 5] = [
+    (99.6, Some(99.1), V),
+    (99.4, Some(99.05), V),
+    (99.5, Some(99.1), V),
+    (99.7, Some(99.2), V),
+    (100.6, Some(99.8), V),
+];
+/// Four closes over the zone: the 5-day average (101.30) sits over the price, 1.3 over the box.
+const MA5_OVER_ZONE: [Local; 5] = [
+    (102.2, None, V),
+    (101.6, None, V),
+    (101.2, None, V),
+    (100.9, None, V),
+    (100.6, Some(99.8), V),
+];
+
+/// A fall from 150 to 92, a swing low at 87.00 inside the 20 bars before the last (the level the
+/// reclaim reads), a capitulation day on 5× volume, three dry bars on half volume, then the last
+/// bar closing back over 87 at 89 on `reclaim_volume`.
+fn capitulation_reclaim(reclaim_volume: f64) -> (Vec<Bar>, Vec<i32>) {
+    let local: [Local; 21] = [
+        (91.0, None, V),
+        (90.0, None, V),
+        (89.2, None, V),
+        (88.5, None, V),
+        (88.0, None, V),
+        (87.5, Some(87.0), V), // the swing low
+        (89.0, None, V),
+        (90.5, None, V),
+        (91.5, None, V),
+        (92.5, None, V),
+        (93.0, None, V),
+        (92.0, None, V),
+        (90.5, None, V),
+        (89.0, None, V),
+        (87.8, None, V),
+        (86.5, None, V),
+        (84.0, None, 5.0 * V), // capitulation
+        (83.6, None, 0.5 * V),
+        (83.3, None, 0.5 * V),
+        (83.0, None, 0.5 * V),
+        (89.0, None, reclaim_volume), // the reclaim, judged
+    ];
+    bars_from(&then(trend_rows(150.0, 92.0, 240), &local))
+}
+
+/// The corpus every rule-`.3` golden walks: the floor, D2 and E3 fixtures (each with its near
+/// miss), the base above and 16 seeded walks of 330 bars.
 static CORPUS: LazyLock<Vec<(Vec<Bar>, Vec<i32>)>> = LazyLock::new(|| {
     let mut corpus = vec![
         floor_after(200.0),
         floor_after(54.0),
+        single_floor(&MA5_IN_ZONE),
+        single_floor(&MA5_OVER_ZONE),
+        capitulation_reclaim(4.0 * V),
+        capitulation_reclaim(1.2 * V),
         series(&trend_then_base()),
     ];
     corpus.extend((1..=16).map(|seed| generated(seed, 330)));
@@ -394,8 +495,15 @@ fn rule_three_appends_d3_and_shapes_c5() {
     assert!(!OBSERVE_ONLY.contains(&"C5_H2_PULLBACK"));
 }
 
-/// Over every prefix of the corpus, rule `.3` minus its D3 hits states exactly what the frozen
-/// `.2` judge states — same hits, same order, the same bits in every level.
+/// The setups rule `.3` changes on purpose, each with an empty `.2` output: D3 is new, and D2 and
+/// E3 (both timings) could never fire in `.2` (the zones carried no key level; the CRR engine was
+/// handed no trend reading) — zero rows in either market's measurement. Every other pair must
+/// judge exactly as `.2` did.
+const CHANGED_IN_RULE_3: [&str; 3] = [D3, "D2_CONFLUENCE_ZONE", "E3_CRR_RECLAIM"];
+
+/// Over every prefix of the corpus, rule `.3` minus the setups it changes on purpose
+/// ([`CHANGED_IN_RULE_3`]) states exactly what the frozen `.2` judge states — same hits, same
+/// order, the same bits in every level.
 #[test]
 fn old_pairs_identical_to_rule_2() {
     let mut seen: BTreeMap<(&str, &str), usize> = BTreeMap::new();
@@ -403,7 +511,7 @@ fn old_pairs_identical_to_rule_2() {
     for (bars, days) in prefixes() {
         let now: Vec<Verdict> = scan(bars, days)
             .iter()
-            .filter(|h| h.setup != D3)
+            .filter(|h| !CHANGED_IN_RULE_3.contains(&h.setup))
             .map(Verdict::of)
             .collect();
         let then: Vec<Verdict> = rule_2::scan(bars, days)
@@ -417,7 +525,9 @@ fn old_pairs_identical_to_rule_2() {
         judged += 1;
     }
     eprintln!("{judged} prefixes; pairs of `.2` hit: {seen:?}");
-    // Not vacuous: the corpus reaches most of the 32 pairs (D2 and E3 never fire in `.2`).
+    // The oracle itself never states a changed setup.
+    assert!(seen.keys().all(|(s, _)| !CHANGED_IN_RULE_3.contains(s)));
+    // Not vacuous: the corpus reaches most of the 30 unchanged pairs.
     assert!(
         seen.len() >= 15,
         "the corpus reaches only {} pairs: {seen:?}",
@@ -552,6 +662,287 @@ fn d3_matches_its_definition_on_the_corpus() {
     }
     eprintln!("D3 fired on {fired} prefixes");
     assert!(fired >= 1, "the corpus never reaches D3");
+}
+
+/// D2's support evidence as its definition states it, built here apart from the judge: the key
+/// levels of the daily bars, their complete Monday-based weeks (not the last bar's week, not a
+/// first week the window starts after its Monday), the last close, ATR(14) and the last bar's
+/// breakout detections — without the prior session's high and low.
+fn d2_key_levels(bars: &[Bar], days: &[i32]) -> Option<KeyLevels> {
+    let week = |d: i32| (d + 3).div_euclid(7);
+    let (first, last) = (week(days[0]), week(days[days.len() - 1]));
+    let from_monday = (days[0] + 3).rem_euclid(7) == 0;
+    let mut weeks: Vec<Bar> = Vec::new();
+    let mut i = 0;
+    while i < bars.len() {
+        let w = week(days[i]);
+        let mut j = i;
+        while j + 1 < bars.len() && week(days[j + 1]) == w {
+            j += 1;
+        }
+        if w != last && (w != first || from_monday) {
+            let span = &bars[i..=j];
+            weeks.push(
+                Bar::new(
+                    span[0].ts_ns(),
+                    span[0].open(),
+                    span.iter().map(Bar::high).max_by_key(|p| p.raw())?,
+                    span.iter().map(Bar::low).min_by_key(|p| p.raw())?,
+                    span[span.len() - 1].close(),
+                    span.iter().map(Bar::volume).sum(),
+                )
+                .ok()?,
+            );
+        }
+        i = j + 1;
+    }
+    let detections: Vec<_> = [momentum_52w(bars).ok()?, rectangle(bars).ok()?]
+        .into_iter()
+        .flatten()
+        .collect();
+    let mut levels = build_key_levels(
+        &KeyLevelInputs {
+            d1: bars,
+            w1: &weeks,
+            price: bars[bars.len() - 1].close(),
+            atr: wilder_atr(bars, 14).ok()?,
+            detections: &detections,
+        },
+        None,
+    )
+    .ok()?;
+    levels.prior_high = None;
+    levels.prior_low = None;
+    Some(levels)
+}
+
+/// D2 by its definition (rule `.3`), stated apart from the judge: in the pullback uptrend (SMA50
+/// > SMA200, close > SMA200), the nearest support zone whose box the close sits in or within
+/// 0.5 ATR above — not a flipped one — whose sources span at least two families once
+/// [`d2_key_levels`] are attached; `(E, X)` = its `(hi, lo)`, under the judge's common gates.
+fn d2_by_definition(bars: &[Bar], days: &[i32]) -> Option<(f64, f64)> {
+    let o = pyf::ohlcv_of(bars);
+    let t = o.len() - 1;
+    let atr = wilder_atr14(&o, t)?;
+    let sma = |w: usize| {
+        (t + 1 >= w).then(|| o[t + 1 - w..=t].iter().map(|b| b.close).sum::<f64>() / w as f64)
+    };
+    let (m50, m200, c) = (sma(50)?, sma(200)?, o[t].close);
+    if !(m50 > m200 && c > m200) {
+        return None;
+    }
+    let zones = build_zones(bars, None, None).ok()?;
+    let z = zones
+        .supports()
+        .into_iter()
+        .find(|z| c >= to_f64(z.lo) && c - to_f64(z.hi) <= READY_ATR * atr)?;
+    if z.state == ZoneState::Flipped {
+        return None;
+    }
+    let with = build_zones(bars, Some(&d2_key_levels(bars, days)?), None).ok()?;
+    if with.zones.get(z.ordinal)?.families < 2 {
+        return None;
+    }
+    let (e, x) = (to_f64(z.hi), to_f64(z.lo));
+    (x - H_ATR * atr > 0.0 && x < e && c >= x * (1.0 - X_BUFFER)).then_some((e, x))
+}
+
+/// D2 fires where a support level of a second family meets the zone — here the 5-day average,
+/// pinned in the box by four closes inside it — beside C4 on the same zone; the same zone and
+/// last bar after four closes over the zone, with no level of another family within the zones'
+/// tolerance, is C4 alone.
+#[test]
+fn d2_fires_where_a_second_support_family_meets_the_zone() {
+    let floor = |bars: &[Bar]| {
+        let zones = build_zones(bars, None, None).expect("zones");
+        zones
+            .supports()
+            .into_iter()
+            .find(|z| z.created_idx == 264)
+            .map(|z| (z.ordinal, z.lo, z.hi))
+            .expect("the floor zone")
+    };
+    let (bars, days) = single_floor(&MA5_IN_ZONE);
+    let (ordinal, lo, hi) = floor(&bars);
+    // The level, read off the producer rather than assumed: the 5-day average is the nearest one
+    // under the price, inside the box.
+    let atr = wilder_atr(&bars, 14).expect("atr").expect("warm");
+    let ma = ma_levels(&bars, bars[bars.len() - 1].close(), atr, None)
+        .expect("averages")
+        .expect("near averages");
+    let under = ma.support.expect("an average under the price");
+    assert_eq!(under.period, 5, "{ma:?}");
+    assert!(
+        lo.raw() <= under.value.raw() && under.value.raw() <= hi.raw(),
+        "{under:?}"
+    );
+    let levels = d2_key_levels(&bars, &days).expect("key levels");
+    let with = build_zones(&bars, Some(&levels), None).expect("zones");
+    assert!(
+        with.zones[ordinal].families >= 2,
+        "{:?}",
+        with.zones[ordinal].sources
+    );
+    let hits = scan(&bars, &days);
+    let d2 = hits
+        .iter()
+        .find(|h| h.setup == "D2_CONFLUENCE_ZONE")
+        .expect("D2");
+    assert_eq!(
+        (d2.archetype, d2.playbook, d2.timing, d2.fired),
+        (Archetype::Support, "S03s", Timing::LimitAtLine, false)
+    );
+    assert_eq!((d2.entry, d2.invalidation), (to_f64(hi), to_f64(lo)));
+    assert_eq!(d2.invalidation, 99.0);
+    let c4 = hits
+        .iter()
+        .find(|h| h.setup == "C4_SUPPORT_ZONE")
+        .expect("C4 beside it");
+    assert_eq!(
+        (c4.entry, c4.invalidation, c4.hard_stop, c4.bucket),
+        (d2.entry, d2.invalidation, d2.hard_stop, d2.bucket)
+    );
+
+    // The near miss: the same zone and last bar; the average over the box, nothing else in reach.
+    let (bars, days) = single_floor(&MA5_OVER_ZONE);
+    let (ordinal, _, _) = floor(&bars);
+    let levels = d2_key_levels(&bars, &days).expect("key levels");
+    let with = build_zones(&bars, Some(&levels), None).expect("zones");
+    assert_eq!(
+        with.zones[ordinal].families,
+        1,
+        "{:?}",
+        with.zones[ordinal].sources
+    );
+    let hits = scan(&bars, &days);
+    assert!(
+        hits.iter().all(|h| h.setup != "D2_CONFLUENCE_ZONE"),
+        "{hits:#?}"
+    );
+    assert!(
+        hits.iter().any(|h| h.setup == "C4_SUPPORT_ZONE"),
+        "{hits:#?}"
+    );
+}
+
+/// Over every prefix of the corpus D2 fires exactly when its definition holds, on the zone it
+/// names — and always beside C4 on that zone (C4 is `.2`'s, unchanged).
+#[test]
+fn d2_matches_its_definition_on_the_corpus() {
+    let mut fired = 0_usize;
+    for (bars, days) in prefixes() {
+        let hits = scan(bars, days);
+        let got: Vec<(f64, f64)> = hits
+            .iter()
+            .filter(|h| h.setup == "D2_CONFLUENCE_ZONE")
+            .map(|h| (h.entry, h.invalidation))
+            .collect();
+        let want: Vec<(f64, f64)> = d2_by_definition(bars, days).into_iter().collect();
+        assert_eq!(got, want, "prefix of {} bars", bars.len());
+        for &(e, x) in &got {
+            assert!(
+                hits.iter()
+                    .any(|h| h.setup == "C4_SUPPORT_ZONE" && (h.entry, h.invalidation) == (e, x)),
+                "D2 without its C4 at {} bars",
+                bars.len()
+            );
+        }
+        fired += got.len();
+    }
+    eprintln!("D2 fired on {fired} prefixes");
+    assert!(fired >= 1, "the corpus never reaches D2");
+}
+
+/// E3 by its definition (rule `.3`), stated apart from the judge: the CRR engine's verdict with
+/// the instrument's trend reading (`trend_state` = DOWNTREND, `daily::detect_crr`'s contract),
+/// both timings — `X` = the 10-bar low, `E` = the reclaim level or the close if higher (T3), the
+/// close (T6) — under the judge's common gates.
+fn e3_by_definition(bars: &[Bar]) -> Vec<(Timing, f64, f64)> {
+    let o = pyf::ohlcv_of(bars);
+    let t = o.len() - 1;
+    let Some(atr) = wilder_atr14(&o, t) else {
+        return Vec::new();
+    };
+    let trend_down = trend_state(bars)
+        .ok()
+        .flatten()
+        .map(|state| state == TrendState::Downtrend);
+    let Some(cr) = daily::detect_crr(&o, trend_down).filter(|cr| cr.is_crr) else {
+        return Vec::new();
+    };
+    let c = o[t].close;
+    let x = o[t.saturating_sub(9)..=t]
+        .iter()
+        .map(|b| b.low)
+        .fold(f64::INFINITY, f64::min);
+    [
+        (Timing::CloseConfirm, cr.reclaim_ref.max(c)),
+        (Timing::AtClose, c),
+    ]
+    .into_iter()
+    .filter(|&(_, e)| x - H_ATR * atr > 0.0 && x < e && c >= x * (1.0 - X_BUFFER))
+    .map(|(timing, e)| (timing, e, x))
+    .collect()
+}
+
+/// E3 fires on a capitulation reclaim in a downtrend — a close back over the swing low the price
+/// broke, on heavy volume, after a climax and a dry-up and an RSI(2) turn — once under each
+/// timing; the same bars with the reclaim on light volume (RVOL ≈ 1.07 < 1.5) are no E3.
+#[test]
+fn e3_fires_on_a_capitulation_reclaim_in_a_downtrend() {
+    let (bars, days) = capitulation_reclaim(4.0 * V);
+    // The engine's own readings first: a downtrend, and the CRR verdict on that trend.
+    assert_eq!(trend_state(&bars), Ok(Some(TrendState::Downtrend)));
+    let cr = daily::detect_crr(&pyf::ohlcv_of(&bars), Some(true)).expect("judged");
+    assert!(cr.is_crr, "{cr:?}");
+    assert_eq!(cr.reclaim_ref, 87.0);
+    let t = bars.len() - 1;
+    let x = (t - 9..=t)
+        .map(|i| to_f64(bars[i].low()))
+        .fold(f64::INFINITY, f64::min);
+    let hits = scan(&bars, &days);
+    let e3: Vec<&SetupHit> = hits
+        .iter()
+        .filter(|h| h.setup == "E3_CRR_RECLAIM")
+        .collect();
+    assert_eq!(e3.len(), 2, "{hits:#?}");
+    for (h, timing) in e3.iter().zip([Timing::CloseConfirm, Timing::AtClose]) {
+        assert_eq!(
+            (h.timing, h.entry, h.invalidation, h.fired, h.bucket),
+            (timing, 89.0, x, true, Bucket::Ready)
+        );
+        assert_eq!(
+            (h.archetype, h.playbook),
+            (Archetype::Reversal, "S09")
+        );
+    }
+
+    // The near miss: the reclaim on light volume.
+    let (bars, days) = capitulation_reclaim(1.2 * V);
+    let cr = daily::detect_crr(&pyf::ohlcv_of(&bars), Some(true)).expect("judged");
+    assert!(!cr.is_crr, "{cr:?}");
+    let hits = scan(&bars, &days);
+    assert!(
+        hits.iter().all(|h| h.setup != "E3_CRR_RECLAIM"),
+        "{hits:#?}"
+    );
+}
+
+/// Over every prefix of the corpus E3 fires exactly when its definition holds.
+#[test]
+fn e3_matches_its_definition_on_the_corpus() {
+    let mut fired = 0_usize;
+    for (bars, days) in prefixes() {
+        let got: Vec<(Timing, f64, f64)> = scan(bars, days)
+            .iter()
+            .filter(|h| h.setup == "E3_CRR_RECLAIM")
+            .map(|h| (h.timing, h.entry, h.invalidation))
+            .collect();
+        assert_eq!(got, e3_by_definition(bars), "prefix of {} bars", bars.len());
+        fired += got.len();
+    }
+    eprintln!("E3 fired {fired} times");
+    assert!(fired >= 2, "the corpus never reaches E3");
 }
 
 /// One geometry against its hit and the bars it was judged on (module doc of

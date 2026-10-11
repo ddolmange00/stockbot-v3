@@ -22,21 +22,30 @@
 //! [`crate::structure::setup_entry`]'s (STR-31 §4).
 //!
 //! Rule `.3` over `.2` (2026-10-11): `D3_DOWNTREND_SUPPORT_LADDER` is added
-//! (STR-31 §0), `C5_H2_PULLBACK` is no longer observe-only, and the geometry is
-//! new. The 32 pairs of `.2` judge byte-identically (golden
-//! `old_pairs_identical_to_rule_2`), so `.2` candidate files stay valid.
+//! (STR-31 §0), `C5_H2_PULLBACK` is no longer observe-only, the geometry is
+//! new, and the two pairs `.2` could never fire now fire (no row in either
+//! market's measurement): D2 counts its zone's source families with the support
+//! key levels attached (the zones every other zone setup reads carry none), and
+//! E3 hands the CRR engine the trend reading its contract names. The other 30
+//! pairs of `.2` judge byte-identically (golden `old_pairs_identical_to_rule_2`),
+//! so `.2` candidate files stay valid.
 //!
 //! Parameters are the originators' or public implementations' defaults (the
 //! design's §2 table); none is tuned here. Prices are the bars' tick values as
 //! `f64` (statistics, never sent as prices).
 
 use crate::bar::{Bar, to_f64};
+use crate::indicators::wilder_atr;
 use crate::regime::adx;
 use crate::screen::patterns::{bases, daily, reversals};
 use crate::screen::pyf::{self, Kind, Ohlcv, SwingParams};
+use crate::screen::trend_state::{TrendState, trend_state};
 use crate::structure::breakout::{
-    Momentum52wParams, RECTANGLE_BASE_WINDOW, RectangleState, momentum_52w_facts, rectangle_facts,
+    Detection, Momentum52wParams, RECTANGLE_BASE_WINDOW, RectangleState, momentum_52w,
+    momentum_52w_facts, rectangle, rectangle_facts,
 };
+use crate::structure::key_levels::{KeyLevelInputs, build_key_levels};
+use crate::structure::level_map::KeyLevels;
 use crate::structure::swings::SwingKind;
 use crate::structure::zones::{Zone, ZoneState, build_zones};
 
@@ -853,8 +862,21 @@ pub fn scan(bars: &[Bar], days: &[i32]) -> Vec<SetupHit> {
     sink.0
 }
 
-/// [`scan`]'s hits, in its order, each with the geometry it was judged on (STR-31 §6). Every
-/// geometry carries the ENTRY / INVALIDATION / HARD_STOP lines ([`SetupGeometry`]) plus:
+/// [`scan`]'s hits, in its order, each with the geometry it was judged on (STR-31 §6).
+///
+/// Known limits (v1, accepted 2026-10-11):
+///
+/// * A2 and D1 boxes span the rectangle detector's whole window (`RECTANGLE_BASE_WINDOW`
+///   bars): `RectangleFacts` reports the rails' means, not their member swings.
+/// * MA lines are chords of the curve: the average `MA_SPAN` (5) bars before the judged bar and
+///   at it, both values exact.
+/// * A level a detector reports without its bar is anchored on the last bar of the detector's
+///   window that printed it; an equal price elsewhere in that window is not told apart.
+/// * D2 is drawn as its zone; the key level that made the zone a confluence is not drawn.
+/// * D3's bucket is C4's reach (`within_reach` for T4): a close more than 0.25 ATR under the
+///   zone top is WATCH, not READY.
+///
+/// Every geometry carries the ENTRY / INVALIDATION / HARD_STOP lines ([`SetupGeometry`]) plus:
 ///
 /// | setup | E line from / X, H lines from | box | other lines, pivots |
 /// |---|---|---|---|
@@ -1268,8 +1290,11 @@ fn judge<K: Sink>(bars: &[Bar], days: &[i32], sink: &mut K) {
                     geometry,
                 );
             } else if uptrend(&s, t) {
-                if z.families >= 2 {
-                    // D2: confluence (≥ 2 source families) — the whipsaw band scaled into.
+                // D2: confluence (≥ 2 source families) — the whipsaw band scaled into. Rule `.3`
+                // counts the zone's families with the support key levels attached
+                // (`d2_confluent`); the zones here carry none, so in `.2` this never held and C4
+                // took every such zone. C4 still does (unchanged), so D2 fires beside it.
+                if d2_confluent(bars, days, z) {
                     sink.emit(
                         ctx.hit(
                             "D2_CONFLUENCE_ZONE",
@@ -1282,21 +1307,20 @@ fn judge<K: Sink>(bars: &[Bar], days: &[i32], sink: &mut K) {
                         ),
                         geometry,
                     );
-                } else {
-                    // C4: nearest support zone, three tranches from its top.
-                    sink.emit(
-                        ctx.hit(
-                            "C4_SUPPORT_ZONE",
-                            A::Pullback,
-                            "S03s",
-                            T::LimitAtLine,
-                            hi,
-                            lo,
-                            false,
-                        ),
-                        geometry,
-                    );
                 }
+                // C4: nearest support zone, three tranches from its top.
+                sink.emit(
+                    ctx.hit(
+                        "C4_SUPPORT_ZONE",
+                        A::Pullback,
+                        "S03s",
+                        T::LimitAtLine,
+                        hi,
+                        lo,
+                        false,
+                    ),
+                    geometry,
+                );
             }
             break; // nearest qualifying support only
         }
@@ -1505,7 +1529,14 @@ fn judge<K: Sink>(bars: &[Bar], days: &[i32], sink: &mut K) {
             }
         }
     }
-    if let Some(cr) = daily::detect_crr(&ohlcv, None)
+    // E3: the CRR engine with the trend reading its contract names (`daily::detect_crr`:
+    // `trend_down` = the instrument's `trend_state` is DOWNTREND, as `run_engines`' callers pass
+    // it). Rule `.2` passed none, so the engine never judged and E3 never fired.
+    let trend_down = trend_state(bars)
+        .ok()
+        .flatten()
+        .map(|state| state == TrendState::Downtrend);
+    if let Some(cr) = daily::detect_crr(&ohlcv, trend_down)
         && cr.is_crr
     {
         let x = s.min_l(t.saturating_sub(9), t);
@@ -1850,6 +1881,101 @@ fn zone_geometry(h: &SetupHit, z: &Zone, t: usize) -> SetupGeometry {
         g = g.pivot(Some(p.idx), to_f64(p.price), label);
     }
     g.done()
+}
+
+/// D2 (rule `.3`): whether `zone` — one of the zones every zone setup reads,
+/// `build_zones(bars, None, None)` — has sources in at least two families once the support key
+/// levels of [`d2_key_levels`] are attached: its swing pivots plus a weekly swing, moving
+/// average, trendline or detector level within the zones' own tolerance. Key levels never create
+/// or move a zone (`zones` module doc), so the zone is found again by its ordinal; B2, C4 and D3
+/// keep reading the zones without them.
+fn d2_confluent(bars: &[Bar], days: &[i32], zone: &Zone) -> bool {
+    let Some(levels) = d2_key_levels(bars, days) else {
+        return false;
+    };
+    let Ok(with_levels) = build_zones(bars, Some(&levels), None) else {
+        return false;
+    };
+    with_levels
+        .zones
+        .get(zone.ordinal)
+        .is_some_and(|z| z.lo == zone.lo && z.hi == zone.hi && z.families >= 2)
+}
+
+/// D2's support evidence: the key levels the runner's `STRUCTURE.ZONES` producer attaches
+/// (`build_key_levels` over the daily bars, their [`completed_weeks`], the last close, ATR(14)
+/// and the last bar's two breakout detections — the inputs `composition/derive.rs` passes),
+/// without the prior session's high and low. That `Intraday` family is the very price visit the
+/// zone's own touch counts, not a second support: the design's D2 is two support zones meeting
+/// (`docs/research/2026-10-04-scan-setups/README.md` §2, the `LEVEL_CONFLUENCE_n` levels are
+/// structural ones). `None` when the levels cannot be built.
+fn d2_key_levels(bars: &[Bar], days: &[i32]) -> Option<KeyLevels> {
+    let last = bars.last()?;
+    let weeks = completed_weeks(bars, days)?;
+    let atr = wilder_atr(bars, 14).ok()?;
+    let detections: Vec<Detection> = [momentum_52w(bars).ok()?, rectangle(bars).ok()?]
+        .into_iter()
+        .flatten()
+        .collect();
+    let mut levels = build_key_levels(
+        &KeyLevelInputs {
+            d1: bars,
+            w1: &weeks,
+            price: last.close(),
+            atr,
+            detections: &detections,
+        },
+        None,
+    )
+    .ok()?;
+    levels.prior_high = None;
+    levels.prior_low = None;
+    Some(levels)
+}
+
+/// The complete weeks of `bars` as weekly bars, rolled up on the Monday-based weeks of `days` as
+/// A8 rolls them: the week of the last bar is left out (not complete; the legacy drops the latest
+/// week unconditionally) and so is a first week the window starts inside (a part of a week is not
+/// a week). Without a calendar this can differ from the runner's calendar weeks around holidays
+/// and early closes. `None` when a week does not make a bar.
+fn completed_weeks(bars: &[Bar], days: &[i32]) -> Option<Vec<Bar>> {
+    // (week, its first bar, its last bar)
+    let mut spans: Vec<(i32, usize, usize)> = Vec::new();
+    for (i, d) in days.iter().enumerate() {
+        let w = (d + 3).div_euclid(7);
+        match spans.last_mut() {
+            Some(last) if last.0 == w => last.2 = i,
+            _ => spans.push((w, i, i)),
+        }
+    }
+    spans.pop();
+    // Date32 day 0 is a Thursday: Monday = (d + 3) mod 7 == 0.
+    if spans
+        .first()
+        .is_some_and(|&(_, first, _)| (days[first] + 3).rem_euclid(7) != 0)
+    {
+        spans.remove(0);
+    }
+    spans
+        .iter()
+        .map(|&(_, first, last)| {
+            let week = &bars[first..=last];
+            let high = week.iter().map(Bar::high).max_by_key(|p| p.raw())?;
+            let low = week.iter().map(Bar::low).min_by_key(|p| p.raw())?;
+            let volume = week
+                .iter()
+                .try_fold(0_i64, |sum, bar| sum.checked_add(bar.volume()))?;
+            Bar::new(
+                week[0].ts_ns(),
+                week[0].open(),
+                high,
+                low,
+                week[week.len() - 1].close(),
+                volume,
+            )
+            .ok()
+        })
+        .collect()
 }
 
 // ── forward tracking ────────────────────────────────────────────────────────

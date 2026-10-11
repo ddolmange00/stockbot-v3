@@ -31,6 +31,10 @@ pub const SET: &str = "scan_setup";
 pub const WRITER_ID: &str = "stock_analysis.scan_setups";
 /// Decimal scale of the `PRICE` rows.
 pub const PRICE_SCALE: u8 = 4;
+/// `feature_version` of every row of the set: `1.1.0` = rule `scan-setups.2026-10-11.3`
+/// (`plan/impl/STR-31-setups.md` §7: D3 added, C5 no longer observe-only, D2 and E3 live). The
+/// field ids and kinds of `1.0.0` are unchanged, so the runner's reader keeps reading major `1.`.
+pub const FEATURE_VERSION: &str = "1.1.0";
 
 /// What one publication did.
 #[derive(Debug, Default)]
@@ -181,6 +185,9 @@ pub fn facts_rows(
             now_ns,
         ));
         report.missing += 1;
+    }
+    for row in &mut rows {
+        row.feature_version = FEATURE_VERSION;
     }
     report.rows = rows.len();
     Ok((rows, report))
@@ -350,7 +357,8 @@ mod tests {
             )[0]
             .clone()
         };
-        assert_eq!(c5("observe_only").value_raw, Some(1));
+        // Rule `.3` took C5 out of observe-only (STR-31 §0).
+        assert_eq!(c5("observe_only").value_raw, Some(0));
         assert_eq!(c5("proximity_ok").value_raw, Some(1));
         assert_eq!(
             (
@@ -401,6 +409,9 @@ mod tests {
             (2, 1, 2, 1)
         );
         assert!(rows.iter().all(|r| r.ts_ns == 2 && r.available_at_ns == 2));
+        // Every row of the set, `MISSING` ones included, is `1.1.0` (rule `.3`).
+        assert_eq!(FEATURE_VERSION, "1.1.0");
+        assert!(rows.iter().all(|r| r.feature_version == FEATURE_VERSION));
     }
 
     #[test]
