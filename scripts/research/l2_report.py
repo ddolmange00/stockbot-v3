@@ -54,9 +54,13 @@ def labels(manifest: dict) -> tuple[str, str, str]:
 
 
 def run_label(manifest: dict) -> str:
-    """M0C8 처럼 — 사전등록 패키지가 아닌 패키지로 관리한 실행(재표지 실행)은 뒤에 그 패키지를 붙인다."""
+    """M0C8 처럼 — E2 (e) 변형이면 X0(X 종가 이탈 끔)·K<쿠션 ATR × 10>(패키지 0.5 가 아닐 때)을, 사전등록 패키지가 아닌 패키지로
+    관리한 실행(재표지 실행)은 뒤에 그 패키지를 붙인다."""
     mgmt, cap, package = labels(manifest)
-    return mgmt + cap + ("" if package == PREREGISTERED_PACKAGE else f"|{package}")
+    m = manifest["manage"]
+    variant = ("X0" if m.get("x_exit") is False else "") + (
+        f"K{int(m['hard_stop_cushion_ppm']) // 100_000}" if m.get("hard_stop_cushion_ppm", 500_000) != 500_000 else "")
+    return mgmt + cap + variant + ("" if package == PREREGISTERED_PACKAGE else f"|{package}")
 
 
 PROVENANCE: dict[str, dict] = {}
