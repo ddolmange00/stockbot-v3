@@ -10,8 +10,9 @@ use stock_domain::human::HumanCommandState as State;
 use stock_domain::sqlite::{self, LeasePolicy, WriterConnection, WriterId};
 use stock_runtime::human::{HumanReceipt, HumanRequest, bind_peer};
 use stock_surface::{
-    AccountId, ActorAuth, CommandId, CommandLedger, CommandRecord, HumanCommand,
-    HumanDecisionEvent, HumanDecisionRow, IntakeVerdict, RejectReason, Rejection, RiskApproval,
+    AccountId, ActorAuth, ActorId, ApprovalEvent, ApprovalId, CommandId, CommandLedger,
+    CommandRecord, ExplicitConfirm, HumanCommand, HumanDecisionEvent, HumanDecisionRow,
+    IntakeVerdict, RejectReason, Rejection, RiskApproval, StateRefresh,
 };
 
 use crate::human_ipc::{HumanMessage, HumanResponse};
@@ -484,6 +485,44 @@ pub struct HumanSubmission {
     pub account: AccountId,
     pub command: HumanCommand,
     pub approval: RiskApproval,
+}
+
+/// The `IMP-60` §4 evidence a manual release (`KILL_RELEASE`,
+/// `RESUME_NEW_RISK`) carries, all stated at `at_ns` — also the command's
+/// issue time — by both doors that send one (the desk's command route and
+/// `stockctl release|resume`):
+///
+/// * `state_refresh` — the operator's read of the target's control revision,
+///   `revision`;
+/// * `expected_revision` — that same revision;
+/// * `confirm` — the operator's confirmation, by the command's actor;
+/// * `approval` — the operator's own approval of this command (id =
+///   `<command id>-approval`, approver = the actor): one operator, so this is
+///   not dual control, and the id says so;
+/// * `actor_auth` is not set here — `stock-human` attaches it from the OS.
+///
+/// The ledger binds all of them to the command (same actor, same revision,
+/// none after the dispatch instant, the refresh and the confirmation not
+/// before the command was issued) and refuses a release whose revision moved.
+///
+/// # Errors
+///
+/// A field the `stock-surface` kernel refuses.
+pub fn release_evidence(
+    id: &CommandId,
+    actor: &ActorId,
+    revision: u64,
+    at_ns: i64,
+) -> std::result::Result<RiskApproval, stock_surface::SurfaceError> {
+    Ok(RiskApproval::none()
+        .with_state_refresh(StateRefresh::new(revision, at_ns)?)
+        .with_expected_revision(revision)
+        .with_confirm(ExplicitConfirm::new(actor.clone(), at_ns)?)
+        .with_approval(ApprovalEvent::new(
+            ApprovalId::new(format!("{}-approval", id.as_str()))?,
+            actor.clone(),
+            at_ns,
+        )?))
 }
 
 // ── recovery: every pending command is settled on its own ─────────────────────

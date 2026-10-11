@@ -2384,12 +2384,33 @@ fn exit(
     revision: u64,
     position_revision: u64,
 ) -> ExecutionPlan {
+    exit_on(
+        &kr(),
+        intent_id,
+        lot,
+        shares,
+        limit,
+        revision,
+        position_revision,
+    )
+}
+
+/// [`exit`] on `account`'s lot.
+fn exit_on(
+    account: &AccountKey,
+    intent_id: &str,
+    lot: &str,
+    shares: i64,
+    limit: Option<i64>,
+    revision: u64,
+    position_revision: u64,
+) -> ExecutionPlan {
     let intent = StrategyIntent::new(
         IntentId::new(intent_id).unwrap(),
         StrategyId::new("S04").unwrap(),
         pin("S04"),
         Some(LotId::new(lot).unwrap()),
-        kr(),
+        account.clone(),
         instrument(),
         Side::Sell,
         qty(shares),
@@ -2422,10 +2443,15 @@ impl Rig {
     /// The revision the runtime's book holds lot `lot` at
     /// (`open_positions.state_revision`) — what a manage exit is decided on.
     fn lot_revision(&self, lot: &str) -> u64 {
+        self.lot_revision_on(ACCOUNT, lot)
+    }
+
+    /// [`Rig::lot_revision`] of `account`'s lot.
+    fn lot_revision_on(&self, account: &str, lot: &str) -> u64 {
         self.db(K::Runtime)
             .query_row(
                 "SELECT state_revision FROM open_positions WHERE position_id=?1",
-                [format!("{ACCOUNT}:{lot}")],
+                [format!("{account}:{lot}")],
                 |r| r.get::<_, i64>(0),
             )
             .map(|value| u64::try_from(value).unwrap())
@@ -3903,6 +3929,36 @@ fn entry_on(account: &AccountKey, intent_id: &str, limit: i64, revision: u64) ->
     plan
 }
 
+/// A kill source holding exactly the accounts named engaged — what
+/// `RuntimeKillReader` reads for a runtime whose rows engage them.
+struct Killed(BTreeSet<&'static str>);
+
+impl stock_host::execution::KillSource for Killed {
+    fn kill(&self, account_id: &str) -> stock_position::KillState {
+        if self.0.contains(account_id) {
+            stock_position::KillState::Engaged
+        } else {
+            stock_position::KillState::Clear
+        }
+    }
+}
+
+/// The source of [`Killed`] over `accounts`.
+fn killed(accounts: &[&'static str]) -> Arc<dyn stock_host::execution::KillSource> {
+    Arc::new(Killed(accounts.iter().copied().collect()))
+}
+
+/// The `execution_events` of `intent` in execd's book, as stored.
+fn events_of(rig: &Rig, intent: &str) -> Vec<String> {
+    rig.db(K::Execd)
+        .prepare("SELECT event_json FROM execution_events WHERE intent_id=?1")
+        .unwrap()
+        .query_map([intent], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
 fn revision_of(rig: &Rig, account: &str) -> u64 {
     rig.db(K::Runtime)
         .query_row(
@@ -4132,6 +4188,132 @@ fn a_paper_venue_with_submit_off_sends_nothing_and_shadow_runs_on() {
         "the Shadow pair is still answered: {report:?}"
     );
     assert!(io.state().sent.is_empty());
+}
+
+/// (g3) Check 1 is each account's own (`plan/LIVE.md` LIVE-13 kill path,
+/// `ARCHITECTURE.md` §5-2): the runtime admitted both entries before one
+/// account's kill came on, and execd re-reads the kill right before the send —
+/// that account's entry is refused `KILL_ENGAGED` and never sent, the other
+/// account's entry on the same tape goes on. Both ways round: the paper
+/// account's kill holds only the paper entry, the Shadow account's only the
+/// Shadow one.
+#[test]
+fn each_accounts_kill_refuses_only_its_own_new_risk_at_execd() {
+    use paper::{FakeIo, paper_venue, universe};
+    use stock_broker_kis::net::service::SendAnswer;
+    use stock_broker_kis::order::OrderOutcome;
+
+    for (engaged, tag) in [(PAPER, "kill-paper"), (ACCOUNT, "kill-shadow")] {
+        let shadow = format!("{tag}-s");
+        let paper = format!("{tag}-p");
+        let mut rig = Rig::new();
+        commit_rows(
+            &rig.lake,
+            &s1_partition(INSTRUMENT),
+            through_tape(INSTRUMENT),
+        );
+        let now = rig.step();
+        rig.runtime()
+            .initialize_execution_account(&paper_kr(), money(OPENING), now)
+            .unwrap();
+        let io = FakeIo::default();
+        io.healthy(sec(1), 50_000_000, 0);
+        let mut driver = driver(&rig.lake)
+            .with_paper_venue(paper_venue(&io, PAPER, Ok(universe("005930"))))
+            .unwrap();
+        assert!(driver.watch(PAPER, instrument()));
+        driver.set_kill_source(&killed(&[engaged]));
+        // Both pairs answered, so the runtime admits new risk on both.
+        rig.tick(&mut driver, sec(2));
+        assert_eq!(
+            rig.enter(&instrument(), &[shadow.as_str()], LIMIT),
+            vec![shadow.clone()]
+        );
+        io.push_answer(SendAnswer::Answered {
+            request: 1,
+            answer: Ok(OrderOutcome::Accepted {
+                odno: "0000032371".to_string(),
+                org_no: Some("00950".to_string()),
+                ord_time: None,
+                msg_cd: "40600000".to_string(),
+            }),
+        });
+        let revision = revision_of(&rig, PAPER);
+        let now = rig.step();
+        rig.runtime()
+            .submit_execution_plan(
+                entry_on(&paper_kr(), &paper, LIMIT, revision),
+                ExecutionMode::Paper,
+                now,
+                CrashPoint::None,
+            )
+            .unwrap();
+        rig.pump();
+        let report = rig.tick(&mut driver, sec(3));
+
+        let (refused, went) = if engaged == PAPER {
+            (&paper, &shadow)
+        } else {
+            (&shadow, &paper)
+        };
+        assert_eq!(rig.order_state(refused), "REJECTED", "{tag}: {report:?}");
+        assert!(
+            events_of(&rig, refused)
+                .iter()
+                .any(|event| event.contains("PreflightDenied") && event.contains("KILL_ENGAGED")),
+            "{tag}: {:?}",
+            events_of(&rig, refused)
+        );
+        assert_ne!(rig.order_state(went), "REJECTED", "{tag}: {report:?}");
+        assert!(
+            !events_of(&rig, went)
+                .iter()
+                .any(|event| event.contains("KILL_ENGAGED")),
+            "{tag}: the other account's kill holds nothing of this one"
+        );
+        let sent = io.state().sent.len();
+        if engaged == PAPER {
+            assert_eq!(sent, 0, "{tag}: the paper entry never reached the broker");
+        } else {
+            assert_eq!(sent, 1, "{tag}: the paper entry went out");
+            assert_eq!(rig.order_state(&paper), "ACK", "{tag}");
+        }
+    }
+}
+
+/// (g4) Execd's kill source in production reads the runtime's own rows
+/// through, with the reader runtime admission uses: no rows is clear; a kill
+/// row no receipt wrote is unreadable, so engaged — and holds only its own
+/// account; a runtime database that does not open is engaged (§5-9).
+#[test]
+fn the_runtime_kill_reader_reads_the_runtimes_rows_and_fails_closed() {
+    use stock_host::execution::{KillSource, RuntimeKillReader};
+    use stock_position::KillState;
+
+    let mut rig = Rig::new();
+    let now = rig.step();
+    rig.runtime()
+        .initialize_execution_account(&paper_kr(), money(OPENING), now)
+        .unwrap();
+    let reader = RuntimeKillReader::new(rig.dir.0.join("runtime.sqlite"));
+    assert_eq!(reader.kill(ACCOUNT), KillState::Clear, "no rows: clear");
+    assert_eq!(reader.kill(PAPER), KillState::Clear);
+    rig.db(K::Runtime)
+        .execute(
+            "INSERT INTO kill_switch (account_id, engaged, reason, engaged_at_unix_s, actor) \
+             VALUES (?1, 1, 'golden', 0, 'golden')",
+            [PAPER],
+        )
+        .unwrap();
+    assert_eq!(reader.kill(PAPER), KillState::Engaged);
+    assert_eq!(
+        reader.kill(ACCOUNT),
+        KillState::Clear,
+        "one account's row holds no other"
+    );
+    let absent = RuntimeKillReader::new(rig.dir.0.join("no-such-runtime.sqlite"));
+    assert_eq!(absent.kill(ACCOUNT), KillState::Engaged, "unreadable = engaged");
+    assert!(!rig.dir.0.join("no-such-runtime.sqlite").exists(), "never created");
 }
 
 /// (h) An account no venue declares has no venue: it is not watched, a
@@ -4381,6 +4563,78 @@ mod paper_audit {
                 |r| r.get(0),
             )
             .unwrap()
+    }
+
+    /// LIVE-13 kill path at execd: under the paper account's kill (check 1,
+    /// re-read right before the send) a new paper BUY the runtime admitted is
+    /// refused `KILL_ENGAGED` and never sent, while the held lot's protective
+    /// SELL still goes out, its permit carrying the kill's warning
+    /// (`STRATEGY.md` §8: a kill holds new risk only; `AGENTS.md` §2: an entry
+    /// block never blocks a protective exit).
+    #[test]
+    fn a_paper_kill_refuses_a_buy_and_still_sends_the_protective_sell() {
+        let (mut rig, io, mut driver) = acked("paper-held-k", "0000032410", Some("00950"));
+        io.push_notice(
+            paper::fill_notice(
+                "0000032410",
+                u64::try_from(SHARES).unwrap(),
+                "69900",
+                "090010",
+            ),
+            sec(5),
+        );
+        rig.tick(&mut driver, sec(6));
+        assert_eq!(rig.order_state("paper-held-k"), "FILLED");
+        // The broker holds the lot: the pair reconciles, so the runtime admits
+        // new risk again — the kill below is execd's re-check alone.
+        io.healthy(sec(7), 50_000_000, u64::try_from(SHARES).unwrap());
+        rig.tick(&mut driver, sec(8));
+        driver.set_kill_source(&killed(&[PAPER]));
+
+        submit(&mut rig, "paper-new-k");
+        io.push_answer(accepted("0000032411", Some("00950")));
+        let lot = "lot-paper-held-k";
+        let revision = revision_of(&rig, PAPER);
+        let position = rig.lot_revision_on(PAPER, lot);
+        let now = rig.step();
+        rig.runtime()
+            .submit_execution_plan(
+                exit_on(
+                    &paper_kr(),
+                    "paper-exit-k",
+                    lot,
+                    SHARES,
+                    None,
+                    revision,
+                    position,
+                ),
+                ExecutionMode::Paper,
+                now,
+                CrashPoint::None,
+            )
+            .unwrap();
+        rig.pump();
+        rig.tick(&mut driver, sec(9));
+        rig.tick(&mut driver, sec(10));
+
+        assert_eq!(rig.order_state("paper-new-k"), "REJECTED");
+        assert!(
+            events_of(&rig, "paper-new-k")
+                .iter()
+                .any(|event| event.contains("KILL_ENGAGED")),
+            "{:?}",
+            events_of(&rig, "paper-new-k")
+        );
+        assert_eq!(rig.order_state("paper-exit-k"), "ACK");
+        assert!(
+            events_of(&rig, "paper-exit-k")
+                .iter()
+                .any(|event| event.contains("KILL_RISK_REDUCING_ONLY")),
+            "the exit ran under the kill: {:?}",
+            events_of(&rig, "paper-exit-k")
+        );
+        // The entry's send and the exit's: the refused BUY sent nothing.
+        assert_eq!(io.state().sent.len(), 2);
     }
 
     /// F-1: a fill held over shares reconciliation counted without a name

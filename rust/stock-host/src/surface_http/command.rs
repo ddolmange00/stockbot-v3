@@ -67,9 +67,8 @@ use axum::routing::get;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use stock_surface::{
-    AccountId, ActorId, ApprovalEvent, ApprovalId, CommandId, CommandOutcome, CommandRecord,
-    EntityId, EntityKind, EntityRef, ExplicitConfirm, HumanCommand, HumanCommandKind, HumanPayload,
-    RiskApproval, RiskIncreasing, RiskReducing, StateRefresh,
+    AccountId, ActorId, CommandId, CommandOutcome, CommandRecord, EntityId, EntityKind, EntityRef,
+    HumanCommand, HumanCommandKind, HumanPayload, RiskApproval, RiskIncreasing, RiskReducing,
 };
 
 use super::envelope::{Effort, Published, SourceFile};
@@ -152,9 +151,10 @@ pub struct CommandConfig {
     pub runtime_sid: String,
     /// `--human-sid`: the only principal the pipe accepts.
     pub operator_sid: String,
-    /// Every `--human-account`: the accounts the pipe serves (one per market,
-    /// sorted). A market command names its market's account; DRAIN/STOP are
-    /// platform-wide and are recorded under the first.
+    /// Every `--human-account`: the accounts the pipe serves (one per market and
+    /// one per `[[paper]]` account, sorted). A market command names its
+    /// market's account; DRAIN/STOP are platform-wide and are recorded under
+    /// the first market's ([`CommandConfig::platform_account`]).
     pub accounts: Vec<String>,
     /// `(market, account_id)` — each market's account as the deployment
     /// declares it (`shadow_config.v1` `accounts`, the runtime's
@@ -267,9 +267,14 @@ impl CommandConfig {
     }
 
     /// The account DRAIN/STOP are recorded under (they act on the whole
-    /// runtime whichever served account they name).
+    /// runtime whichever served account they name): the first market's, so a
+    /// served `[[paper]]` account that sorts first is never the address of a
+    /// platform shutdown; any served account when no market is known.
     fn platform_account(&self) -> Option<&str> {
-        self.accounts.first().map(String::as_str)
+        self.markets
+            .first()
+            .map(|(_, account)| account.as_str())
+            .or_else(|| self.accounts.first().map(String::as_str))
     }
 
     fn human_db(&self) -> PathBuf {
@@ -285,7 +290,10 @@ impl CommandConfig {
 type DeploymentMarkets = (Vec<(String, String)>, Option<String>);
 
 /// `(market, account_id)` of `shadow_config.v1` `accounts`, kept where the pipe
-/// serves the account, and why any served account has no market.
+/// serves the account, and why any served account has no market. A served
+/// account the file declares under `paper` (a KIS 모의투자 account, `plan/LIVE.md`
+/// LIVE-13) is known, not unmapped: its brakes are `stockctl`'s
+/// (`stockctl kill|pause|release|resume`), never a market command here.
 ///
 /// # Errors
 ///
@@ -318,9 +326,19 @@ fn deployment_markets(path: &Path, served: &[String]) -> Result<DeploymentMarket
             markets.push((market.to_string(), account.to_string()));
         }
     }
+    let paper: Vec<&str> = document
+        .get("paper")
+        .and_then(Value::as_array)
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(|entry| entry.get("account_id").and_then(Value::as_str))
+                .collect()
+        })
+        .unwrap_or_default();
     let unmapped: Vec<&str> = served
         .iter()
-        .filter(|a| !markets.iter().any(|(_, m)| m == *a))
+        .filter(|a| !markets.iter().any(|(_, m)| m == *a) && !paper.contains(&a.as_str()))
         .map(String::as_str)
         .collect();
     let reason = (!unmapped.is_empty()).then(|| {
@@ -1715,38 +1733,6 @@ fn check_body(bytes: &[u8], served: &[String]) -> Result<(Asked, HumanCommandKin
     Ok((asked, kind))
 }
 
-/// The `IMP-60` §4 evidence a manual release carries, all gathered at the
-/// instant this surface accepted it (`at_ns` — also the command's issue time):
-///
-/// * `state_refresh` — this surface's read of the target's control revision,
-///   which it has just checked equals `revision` (the one the operator saw);
-/// * `expected_revision` — that same revision;
-/// * `confirm` — the operator's slide-to-confirm, by the command's actor;
-/// * `approval` — the operator's own approval of this command (id =
-///   `<command id>-approval`, approver = the actor): the desk has one operator,
-///   so this is not dual control, and says so in its id;
-/// * `actor_auth` is not set here — `stock-human` attaches it from the OS.
-///
-/// The ledger binds all of them to the command (same actor, same revision,
-/// none after the dispatch instant, the refresh and the confirmation not
-/// before the command was issued).
-fn release_evidence(
-    id: &CommandId,
-    actor: &ActorId,
-    revision: u64,
-    at_ns: i64,
-) -> Result<RiskApproval, stock_surface::SurfaceError> {
-    Ok(RiskApproval::none()
-        .with_state_refresh(StateRefresh::new(revision, at_ns)?)
-        .with_expected_revision(revision)
-        .with_confirm(ExplicitConfirm::new(actor.clone(), at_ns)?)
-        .with_approval(ApprovalEvent::new(
-            ApprovalId::new(format!("{}-approval", id.as_str()))?,
-            actor.clone(),
-            at_ns,
-        )?))
-}
-
 /// What the gate decided for one POST.
 enum Accepted {
     /// Already asked (or in flight): answer its receipt, send nothing.
@@ -1942,7 +1928,11 @@ impl Gate {
         )
         .map_err(field)?;
         let approval = if RELEASES.contains(&kind) {
-            release_evidence(&id, &actor, asked.expected_revision, now_ns).map_err(field)?
+            // `state_refresh` is this surface's read of the control revision,
+            // which it has just checked equals the one the operator saw; the
+            // confirmation is the operator's slide-to-confirm.
+            crate::human::release_evidence(&id, &actor, asked.expected_revision, now_ns)
+                .map_err(field)?
         } else {
             RiskApproval::none()
         };

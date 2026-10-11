@@ -324,7 +324,10 @@
 //! identity nor the paper identity exemption), [`PAPER_ENV_MISSING`], [`PAPER_ENV_FORBIDDEN_KEY`],
 //! [`PAPER_ENV_INVALID`] (the env file), [`PAPER_DUPLICATE_ACCOUNT`] (one
 //! broker account under two labels: both), [`PAPER_SERVICE_START_FAILED`],
-//! [`PAPER_VENUE_REFUSED`]. The first two refuse before the env file is read;
+//! [`PAPER_VENUE_REFUSED`], [`PAPER_SUBMIT_OFF_WITH_HOLDINGS`] (sends off while
+//! execd's book holds orders or shares of the account — `SUBMIT=0` is the
+//! first boot's alone; a holding account stops by its kill). The first two
+//! refuse before the env file is read;
 //! a disabled venue keeps no credential. An execd that did open a paper venue
 //! holds broker credentials and is judged so from then on
 //! (`Deployment::with_paper_venues`): it opens one only where the deployment
@@ -393,8 +396,8 @@ use crate::execution::kis_venue::{
 };
 use crate::execution::market_feed::{LakeDailyHints, ShadowMarketFeed};
 use crate::execution::{
-    BookReconcile, BrokerBalanceFacts, BrokerCashObservation, KrOrderRouting, OrderRouting,
-    ShadowExecutionAdapter, ShadowVenue, UsExchange, UsOrderRouting,
+    BookReconcile, BrokerBalanceFacts, BrokerCashObservation, KillSource, KrOrderRouting,
+    NoKillSource, OrderRouting, ShadowExecutionAdapter, ShadowVenue, UsExchange, UsOrderRouting,
 };
 use crate::service::{HostError, HostService, Result, Time};
 
@@ -925,6 +928,14 @@ pub const PAPER_SERVICE_START_FAILED: &str = "PAPER_SERVICE_START_FAILED";
 /// The venue refused its configuration (`KisPaperVenue::new`, a symbol, the
 /// calendar).
 pub const PAPER_VENUE_REFUSED: &str = "PAPER_VENUE_REFUSED";
+/// `KIS_PAPER_SUBMIT=0` with something held (lead decision 2026-10-11:
+/// `SUBMIT` is the first boot's alone, the stop for a holding account is its
+/// kill). Sends off stop protective exits too (check 5), so an account whose
+/// own execd book holds anything is not opened with them off — the venue is
+/// `DISABLED` with this code, Shadow opens; an opened venue whose broker
+/// balance holds anything while sends are off states it among its degraded
+/// reasons for an operator.
+pub const PAPER_SUBMIT_OFF_WITH_HOLDINGS: &str = "PAPER_SUBMIT_OFF_WITH_HOLDINGS";
 
 /// Why a declared paper venue was not opened: a `PAPER_*` code and a detail
 /// naming paths and keys at most — never a value, never the account number.
@@ -2575,6 +2586,30 @@ fn working_since(config: &ShadowConfig, book: &[BookedOrder], market: MarketId) 
         .min()
 }
 
+/// Whether execd's own book holds anything of `account_id`: an order that is
+/// not terminal, or an instrument it bought more shares of than it sold over
+/// its fills ([`PAPER_SUBMIT_OFF_WITH_HOLDINGS`]).
+fn book_holds(book: &[BookedOrder], account_id: &str) -> bool {
+    let mut net: BTreeMap<&str, i128> = BTreeMap::new();
+    for order in book
+        .iter()
+        .filter(|order| order.handoff.order.account_id() == account_id)
+    {
+        if !order.record.state().is_terminal() {
+            return true;
+        }
+        let filled = i128::from(order.record.cumulative_filled().raw());
+        let held = net
+            .entry(order.handoff.order.instrument_id().as_str())
+            .or_default();
+        match order.handoff.order.side() {
+            stock_position::Side::Buy => *held += filled,
+            stock_position::Side::Sell => *held -= filled,
+        }
+    }
+    net.values().any(|held| *held > 0)
+}
+
 /// What [`ShadowExecd::roll`] did, for one market.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "outcome", rename_all = "SCREAMING_SNAKE_CASE")]
@@ -2637,6 +2672,10 @@ pub struct ShadowExecd {
     /// The declared paper venues not opened, with why (module doc, "Paper
     /// venues"), in declaration order.
     disabled: Vec<PaperVenueStatus>,
+    /// Where every venue's check 1 reads each account's kill switch
+    /// ([`ShadowExecd::reading_kills`]); none until execd's composition names
+    /// the runtime's database.
+    kills: Arc<dyn KillSource>,
 }
 
 impl ShadowExecd {
@@ -2719,6 +2758,17 @@ impl ShadowExecd {
                 continue;
             }
             let venue = opener.open(declared).and_then(|opened| {
+                // Sends off is the first boot's alone: with anything held,
+                // nothing could protect it ([`PAPER_SUBMIT_OFF_WITH_HOLDINGS`]).
+                // The broker I/O just opened is dropped, and stops, with it.
+                if !opened.submit_enabled && book_holds(&book, &declared.account_id) {
+                    return Err(PaperOpenRefused::new(
+                        PAPER_SUBMIT_OFF_WITH_HOLDINGS,
+                        "execd's book holds orders or shares of this account while \
+                         KIS_PAPER_SUBMIT=0: sends off would stop its protective exits too — \
+                         stop a holding account with its kill (stockctl kill), not SUBMIT=0",
+                    ));
+                }
                 config
                     .paper_venue(declared, opened)
                     .map_err(|error| PaperOpenRefused::new(PAPER_VENUE_REFUSED, error.to_string()))
@@ -2746,7 +2796,23 @@ impl ShadowExecd {
             driver,
             demand: None,
             disabled,
+            kills: Arc::new(NoKillSource),
         })
+    }
+
+    /// The composition re-checking each account's kill switch before a send
+    /// (check 1) against `kills` — in execd, the runtime's own rows read
+    /// through ([`crate::execution::RuntimeKillReader`] over `runtime.sqlite` of the directory
+    /// both processes are started with): `ARCHITECTURE.md` §5-2 keeps one kill
+    /// row per account, written by the runtime alone, and an order the runtime
+    /// admitted before a kill is still refused new risk here once the kill is
+    /// on. Every venue reads it under the order's own account, the rollover's
+    /// new ones included.
+    #[must_use]
+    pub fn reading_kills(mut self, kills: Arc<dyn KillSource>) -> ShadowExecd {
+        self.driver.set_kill_source(&kills);
+        self.kills = kills;
+        self
     }
 
     /// Whether a paper venue was opened — its credentials read and kept for
@@ -2880,6 +2946,9 @@ impl ShadowExecd {
                 })
                 .collect();
             driver.set_demand(demand);
+            // The new session's venues read each account's kill from the same
+            // source as the ones they replace (`ShadowExecd::reading_kills`).
+            driver.set_kill_source(&self.kills);
             let from = std::mem::replace(&mut self.markets[index].session, session);
             self.markets[index].held_at_mono = None;
             self.driver = driver;

@@ -635,6 +635,155 @@ fn an_audited_drain_moves_both_services_out_of_service() {
     assert_eq!(actor, setup.sid);
 }
 
+/// The account brakes refuse an incomplete invocation before anything durable
+/// is written: a release (`release`, `resume`) needs the revision the operator
+/// read and `--confirm`, and its refusal says it is 정민님's call; a brake takes
+/// no revision. The usage names the verbs and the approval rule.
+#[test]
+fn the_account_brakes_refuse_an_incomplete_invocation_before_anything_is_taken_in() {
+    let root = Temp::new("stockctl-brake-args");
+    let sid = windows::current_user_sid().unwrap();
+    for (verb, extra, expect) in [
+        ("release", vec!["--confirm"], "`--expected-revision` is required"),
+        ("resume", vec!["--confirm"], "`--expected-revision` is required"),
+        ("release", vec!["--expected-revision", "3"], "needs --confirm"),
+        ("resume", vec!["--expected-revision", "3"], "needs --confirm"),
+        (
+            "release",
+            vec!["--expected-revision", "x", "--confirm"],
+            "--expected-revision `x`",
+        ),
+        ("kill", vec!["--expected-revision", "3"], "unknown option"),
+        ("pause", vec!["--confirm", "yes"], "unknown option"),
+        ("kill", vec!["--timeout-ms", "5"], "unknown option"),
+    ] {
+        let output = Command::new(STOCKCTL)
+            .arg(verb)
+            .arg(root.path())
+            .args(["--namespace", "absent-namespace"])
+            .args(["--runtime-sid", &sid])
+            .args(["--account", "KR-PAPER-1"])
+            .args(&extra)
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{verb} {extra:?}: {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(expect), "{verb} {extra:?}: {stderr}");
+        if expect == "needs --confirm" {
+            assert!(stderr.contains("정민님"), "{verb}: {stderr}");
+        }
+        assert!(!root.path().join("human.sqlite").exists(), "{verb}");
+    }
+    let output = Command::new(STOCKCTL)
+        .arg("sniff")
+        .arg(root.path())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for said in [
+        "stockctl kill",
+        "stockctl pause",
+        "stockctl release",
+        "stockctl resume",
+        "AGENTS.md §2",
+    ] {
+        assert!(stderr.contains(said), "{said}: {stderr}");
+    }
+}
+
+/// The account brakes ride the audited path `reconcile` rides (`plan/LIVE.md`
+/// LIVE-13: a paper account, which the desk does not address, is braked by
+/// these verbs): `kill` engages the named account's own control row in
+/// `runtime.sqlite` and no other account's; `release` says it is 정민님's call,
+/// is refused by the ledger against a revision that moved, and with the
+/// current one turns the kill off while the pause it carried stays until
+/// `resume`.
+#[test]
+fn the_account_brakes_engage_and_release_one_account_through_the_audited_path() {
+    let _serial = serial();
+    let setup = Setup::isolated("stockctl-brakes");
+    let mut started = Started::spawn(&setup);
+    serving(&setup, &mut started);
+    let brake = |verb: &str, account: &str, extra: &[&str]| {
+        let mut args = vec![
+            "--namespace",
+            setup.namespace.as_str(),
+            "--runtime-sid",
+            setup.sid.as_str(),
+            "--account",
+            account,
+        ];
+        args.extend_from_slice(extra);
+        let output = setup.run(verb, &args);
+        let record: Value = serde_json::from_slice(output.stdout.trim_ascii())
+            .unwrap_or_else(|_| panic!("{verb}: no record: {output:?}"));
+        (output, record)
+    };
+    // (kill engaged, paused, revision) of `account`, or `None` without rows.
+    let control = |account: &str| -> Option<(i64, bool, i64)> {
+        let runtime = Connection::open_with_flags(
+            setup.path().join("runtime.sqlite"),
+            OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        runtime
+            .query_row(
+                "SELECT k.engaged, c.paused, c.revision FROM kill_switch k \
+                 JOIN human_account_control c ON c.account_id = k.account_id \
+                 WHERE k.account_id = ?1",
+                [account],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .ok()
+    };
+
+    let (kill, record) = brake("kill", "KR", &[]);
+    assert!(kill.status.success(), "{kill:?}");
+    assert_eq!(record["state"], "APPLIED", "{record:#}");
+    assert_eq!(record["command"]["kind"], "KILL_ACTIVATE", "{record:#}");
+    assert_eq!(control("KR"), Some((1, true, 1)), "the kill carries the pause");
+    assert_eq!(control("US"), None, "another account's kill is not engaged");
+
+    // A release against a revision that moved is refused by the ledger (no
+    // stale pass for a risk increase); the kill stays on.
+    let (stale, record) = brake("release", "KR", &["--expected-revision", "0", "--confirm"]);
+    assert_eq!(record["state"], "REJECTED", "{record:#} {stale:?}");
+    // stock-human finished the exchange, but a REJECTED brake is no success.
+    assert!(!stale.status.success(), "{stale:?}");
+    assert!(
+        String::from_utf8_lossy(&stale.stderr).contains("ended REJECTED, not APPLIED"),
+        "{stale:?}"
+    );
+    assert!(
+        String::from_utf8_lossy(&stale.stderr).contains("정민님"),
+        "the release says whose call it is: {stale:?}"
+    );
+    assert_eq!(control("KR"), Some((1, true, 1)));
+
+    // Against the revision the operator read: the kill goes off, the pause it
+    // carried stays until a resume names the next revision.
+    let (release, record) = brake("release", "KR", &["--expected-revision", "1", "--confirm"]);
+    assert!(release.status.success(), "{release:?}");
+    assert_eq!(record["state"], "APPLIED", "{record:#}");
+    assert_eq!(record["command"]["kind"], "KILL_RELEASE", "{record:#}");
+    assert_eq!(control("KR"), Some((0, true, 2)));
+    let (resume, record) = brake("resume", "KR", &["--expected-revision", "2", "--confirm"]);
+    assert!(resume.status.success(), "{resume:?}");
+    assert_eq!(record["state"], "APPLIED", "{record:#}");
+    assert_eq!(control("KR"), Some((0, false, 3)));
+
+    // A pause is a brake of its own, on the account it names only.
+    let (pause, record) = brake("pause", "US", &[]);
+    assert!(pause.status.success(), "{pause:?}");
+    assert_eq!(record["state"], "APPLIED", "{record:#}");
+    assert_eq!(control("US"), Some((0, true, 1)));
+    assert_eq!(control("KR"), Some((0, false, 3)));
+
+    let stop = setup.control("stop");
+    assert!(stop.status.success(), "{stop:?}");
+    assert_eq!(started.wait_exit(90), 0);
+}
+
 /// `IMP-60` §1's third service under the supervisor: `stockctl start` brings the
 /// read model up after the execution pair and takes it down before them.
 ///

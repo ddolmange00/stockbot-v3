@@ -2,6 +2,7 @@
 //! storage functions. Adapters supply observations, never connections or SQL.
 pub mod driver;
 mod execd;
+mod kill_source;
 pub mod kis_venue;
 pub mod market_feed;
 mod runtime;
@@ -25,6 +26,7 @@ use stock_position::Purpose;
 use stock_runtime::tape::{DecisionStep, StepKind};
 
 pub(crate) use execd::*;
+pub use kill_source::{KillSource, NoKillSource, RuntimeKillReader};
 pub use runtime::LotActionOutcome;
 pub(crate) use runtime::*;
 pub(crate) use shadow_adapter::fee_at_scale;

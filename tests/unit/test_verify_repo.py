@@ -306,11 +306,11 @@ def test_step_halts_after_first_failure_without_claiming_pass(tmp_path):
     assert record["status"] == vr.FAIL
     assert "exit 101" in record["reason"]
     assert "앞 명령 FAIL 로 미실행" in record["reason"]
-    # build 만 실행되고 test/clippy/fmt 는 계획에만 남는다.
+    # build 만 실행되고 test/clippy/fmt 는 계획에만 남는다(모의 주문 기능 test·clippy 4개 포함 8개).
     assert [c for c in runner.calls if "fake-cargo" in c] == [
         "fake-cargo build --workspace --all-targets"
     ]
-    assert len(record["command"]) == 4
+    assert len(record["command"]) == 8
     assert code == 1
 
 
@@ -665,6 +665,19 @@ def test_dry_run_executes_nothing_and_reports_plan(tmp_path):
     assert "fake-cargo build --workspace --all-targets" in plan_2
     assert "fake-cargo clippy --workspace --all-targets -- -D warnings" in plan_2
     assert "fake-cargo fmt --all --check" in plan_2
+    # The paper order sender's feature-gated tests and lints (LIVE-13): the
+    # workspace run never compiles them.
+    assert "fake-cargo test -p stock-broker-kis --features order" in plan_2
+    assert (
+        "fake-cargo test -p stock-host --features kis-paper-order --test paper_execution "
+        "--test execd_driver --test shadow_config"
+    ) in plan_2
+    assert (
+        "fake-cargo clippy -p stock-broker-kis --features order --all-targets -- -D warnings"
+    ) in plan_2
+    assert (
+        "fake-cargo clippy -p stock-host --features kis-paper-order --lib --bins -- -D warnings"
+    ) in plan_2
     assert any("-m pytest tests/ -q" in c for c in step(report, 3)["command"])
     assert "fake-pnpm audit --json" in step(report, 7)["command"]
     assert any("validate_state.py" in c for c in step(report, 6)["command"])

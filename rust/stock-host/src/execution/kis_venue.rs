@@ -2442,6 +2442,21 @@ impl KisPaperVenue {
                     .to_string(),
             );
         }
+        // Sends off is the first boot's alone: a broker balance holding
+        // anything while they are off is held by nothing that could protect it
+        // (an account whose own book held anything was not opened like this —
+        // `ShadowExecd::open`). Said for an operator; the stop for a holding
+        // account is its kill, which keeps protective exits going.
+        if !self.config.authority.submit_enabled()
+            && let Some(held) = cash.held_instruments().filter(|held| *held > 0)
+        {
+            degraded.push(format!(
+                "{}: the broker balance holds {held} instrument(s) while order submission is \
+                 off (KIS_PAPER_SUBMIT=0) — nothing can protect them; stop a holding account \
+                 with its kill (stockctl kill), not SUBMIT=0",
+                crate::shadow_config::PAPER_SUBMIT_OFF_WITH_HOLDINGS
+            ));
+        }
         degraded.extend(self.faults.values().cloned());
         PaperVenueStatus {
             account_id: self.config.account_id.clone(),
@@ -2931,9 +2946,13 @@ impl ExecutionAdapter for PaperPreflight<'_> {
         if handoff.account().market() != MarketId::Kr || self.tape.market() != MarketId::Kr {
             return Err("a KIS paper order is a KRX order priced on the KR tape".to_string());
         }
-        let inputs = self
-            .tape
-            .market_inputs(handoff.order.instrument_id(), now_ns)?;
+        // The paper account's own kill switch (check 1), not the Shadow
+        // account's that shares this tape.
+        let inputs = self.tape.market_inputs(
+            handoff.order.instrument_id(),
+            handoff.order.account_id(),
+            now_ns,
+        )?;
         let broker = BrokerSnapshot::new(
             self.account.truth(),
             inputs.session_open,

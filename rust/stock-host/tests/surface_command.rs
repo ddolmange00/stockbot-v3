@@ -1450,6 +1450,70 @@ async fn a_market_command_is_addressed_to_the_declared_account_only() {
     running.stop().await.unwrap();
 }
 
+/// A served `[[paper]]` account (`plan/LIVE.md` LIVE-13 — on the pipe so that
+/// `stockctl kill|pause|release|resume` can brake it) is known, not an
+/// unmapped pipe account: the shadow config's `paper` list names it, so the
+/// desk states no "not a market account" reason for it, and the markets stay
+/// the declared ones.
+#[test]
+fn a_served_paper_account_is_known_and_never_a_market() {
+    let dir = Temp::new("paper-config");
+    let shadow = dir.0.join("shadow_config.json");
+    std::fs::write(
+        &shadow,
+        json!({
+            "accounts": [
+                {"market": "KR", "account_id": PIPE_ACCOUNT},
+                {"market": "US", "account_id": US_ACCOUNT},
+            ],
+            "paper": [{"account_id": "KR-PAPER-1", "market": "KR"}],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let stockctl = dir.0.join("stockctl.toml");
+    let shadow_text = shadow.display().to_string();
+    let args = [
+        "--pipe",
+        "p",
+        "--runtime-sid",
+        PRINCIPAL,
+        "--execd-sid",
+        "S-1-5-80-X",
+        "--human-pipe",
+        "p",
+        "--human-sid",
+        PRINCIPAL,
+        "--human-account",
+        PIPE_ACCOUNT,
+        "--human-account",
+        US_ACCOUNT,
+        "--human-account",
+        "KR-PAPER-1",
+        "--shadow-config",
+        shadow_text.as_str(),
+    ];
+    let toml_args: Vec<String> = args.iter().map(|a| format!("'{a}'")).collect();
+    std::fs::write(
+        &stockctl,
+        format!(
+            "human_exe = 'stock-human.exe'\nruntime_args = [{}]\n",
+            toml_args.join(", ")
+        ),
+    )
+    .unwrap();
+    let config = CommandConfig::from_stockctl(&dir.0, &stockctl).unwrap();
+    assert_eq!(
+        config.markets,
+        vec![
+            ("KR".to_string(), PIPE_ACCOUNT.to_string()),
+            ("US".to_string(), US_ACCOUNT.to_string()),
+        ]
+    );
+    assert_eq!(config.markets_blank_reason, None, "{config:?}");
+    assert!(config.accounts.iter().any(|a| a == "KR-PAPER-1"));
+}
+
 /// #5: the forward belongs to no request. A forward that dies without an
 /// answer ends "in flight" (the receipt says so) and the next command is not
 /// BUSY; a client that hangs up right after sending leaves nothing stuck.

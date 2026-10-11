@@ -802,8 +802,17 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             // committed ledger the runtime applies to its lots (LIVE-12).
             host.enable_share_actions(config.lake_root().to_path_buf());
             let at = clock.sample()?;
+            // Check 1 re-reads each account's kill switch from the runtime's own
+            // rows right before a send (ARCHITECTURE §5-2: one row per account,
+            // written by the runtime alone) — the paper accounts' as the Shadow
+            // ones' (plan/LIVE.md LIVE-13).
+            let kills: std::sync::Arc<dyn crate::execution::KillSource> =
+                std::sync::Arc::new(crate::execution::RuntimeKillReader::new(
+                    options.directory.join(crate::packages::RUNTIME_DATABASE),
+                ));
             let execd = shadow_boot("venue", ShadowExecd::open(config, &host, at, opener))?
-                .following_demand(&options.directory);
+                .following_demand(&options.directory)
+                .reading_kills(kills);
             drop(kis);
             let statuses = execd.paper_status(at);
             let (paper, disabled): (Vec<_>, Vec<_>) = statuses

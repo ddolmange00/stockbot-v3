@@ -4807,6 +4807,123 @@ fn each_accounts_lot_takes_its_own_protective_exit() {
     assert_eq!(modes, ["PAPER 1", "SHADOW 0"]);
 }
 
+/// The paper account's kill row, as `stockctl kill --account KR-PAPER-1`
+/// leaves one (LIVE-13). A kill row no receipt wrote reads as an unreadable
+/// kill, which every gate treats as engaged.
+fn kill_paper(rig: &Rig) {
+    rig.db("runtime.sqlite")
+        .execute(
+            "INSERT INTO kill_switch (account_id, engaged, reason, engaged_at_unix_s, actor) \
+             VALUES (?1, 1, 'golden', 0, 'golden')",
+            [PAPER],
+        )
+        .expect("kill row");
+}
+
+/// `ARCHITECTURE.md` §5-8 on the paper account (LIVE-13 kill path): its kill
+/// asks the venue to cancel the paper entry working there
+/// (`KILL_RESTING_BUY`), and the Shadow account's working entry is not asked —
+/// the kill is the account's own.
+#[test]
+fn a_paper_kill_cancels_its_resting_buy_and_leaves_the_shadow_order_working() {
+    let lake = lake();
+    let mut rig = Rig::with_paper(&lake.0, on_the_list());
+    paper_trigger(&mut rig, Some(Quality::Healthy));
+    rig.pump(trigger_at() + 100 * MS);
+    let mut broker = PaperBroker(stock_host::execution::BrokerSubmitOutcome::Accepted {
+        broker_order_id: stock_position::OrderId::new("0000032351").unwrap(),
+        msg_cd: "40600000".to_owned(),
+        broker_org_no: Some("00950".to_owned()),
+    });
+    drive_paper(
+        &mut rig,
+        &paper_entry(),
+        &mut broker,
+        trigger_at() + 200 * MS,
+    );
+    rig.drive(
+        &shadow_entry(),
+        &mut ScriptAdapter::new(vec![Ok(vec![stock_execution::OrderEvent::Ack])]),
+        trigger_at() + 300 * MS,
+    );
+    let state = |rig: &Rig, intent: &str| {
+        rig.execd_strings(&format!(
+            "SELECT state FROM orders WHERE intent_id = '{intent}'"
+        ))
+    };
+    assert_eq!(state(&rig, &paper_entry()), ["ACK"]);
+    assert_eq!(state(&rig, &shadow_entry()), ["ACK"]);
+
+    kill_paper(&rig);
+    let killed = rig.tick(day(9, 15, 3));
+    assert_eq!(killed.cancels, 1, "the paper entry alone: {killed:?}");
+    drive_paper(&mut rig, &paper_entry(), &mut broker, day(9, 15, 3) + 100 * MS);
+    assert_eq!(state(&rig, &paper_entry()), ["PENDING_CANCEL"]);
+    assert_eq!(state(&rig, &shadow_entry()), ["ACK"]);
+}
+
+/// The paper account's kill holds its new risk only (`STRATEGY.md` §8): its
+/// filled lot's protective exit still goes out, in `PAPER`, beside the Shadow
+/// lot's.
+#[test]
+fn a_paper_kill_keeps_the_paper_lots_protective_exit() {
+    let lake = lake();
+    let mut rig = Rig::with_paper(&lake.0, on_the_list());
+    paper_trigger(&mut rig, Some(Quality::Healthy));
+    rig.pump(trigger_at() + 100 * MS);
+    let mut broker = PaperBroker(stock_host::execution::BrokerSubmitOutcome::Accepted {
+        broker_order_id: stock_position::OrderId::new("0000032361").unwrap(),
+        msg_cd: "40600000".to_owned(),
+        broker_org_no: Some("00950".to_owned()),
+    });
+    drive_paper(
+        &mut rig,
+        &paper_entry(),
+        &mut broker,
+        trigger_at() + 200 * MS,
+    );
+    let filled_at = trigger_at() + 300 * MS;
+    rig.execd()
+        .intake_execution(
+            "kis-paper-notice-1",
+            &paper_entry(),
+            stock_execution::OrderEvent::Fill {
+                fill_id: FillId::new("kis-paper:F-IN").unwrap(),
+                qty: qty(SHARES),
+                price: price(10_560),
+                fee: Money::new(10, 0).unwrap(),
+            },
+            time(filled_at),
+            CrashPoint::None,
+        )
+        .expect("the paper fill");
+    rig.pump(filled_at);
+    rig.drive(
+        &shadow_entry(),
+        &mut ScriptAdapter::filling_at("F-IN", 10_560, 10),
+        filled_at + 100 * MS,
+    );
+    rig.tick(day(9, 15, 2));
+    assert_eq!(rig.entry(), Some(EntryState::Active));
+
+    kill_paper(&rig);
+    let breach = rig.tick(day(9, 20, 1));
+    let admitted = &breach.receipt.as_ref().expect("committed").admitted;
+    let lot = stock_host::composition::plan::entry_lot_id(&candidate(), trigger_at());
+    assert!(
+        admitted
+            .iter()
+            .any(|id| id.starts_with(&format!("pm:{lot}#{PAPER}:"))),
+        "the paper lot's exit goes out under its kill: {admitted:?}"
+    );
+    assert!(
+        admitted
+            .iter()
+            .any(|id| id.starts_with(&format!("pm:{lot}:")) && !id.contains('#')),
+        "{admitted:?}"
+    );
+}
+
 // ── a paper ledger opened by the broker's cash (`plan/LIVE.md` LIVE-13 U5c) ──
 
 use stock_host::execution::{BrokerBalanceFacts, BrokerCashObservation};

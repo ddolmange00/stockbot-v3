@@ -434,9 +434,9 @@ pub struct IdentitiesDecl {
     /// The Windows principal that runs `stockctl stop|drain|reconcile`.
     ///
     /// The accounts the human pipe serves are not declared here: they are
-    /// every `markets.<code>.account_id` (one `--human-account` each), so a
-    /// market's kill, pause, release and resume are addressed to its own
-    /// account and no market is left unreachable.
+    /// every `markets.<code>.account_id` and every `[[paper]]` `account_id`
+    /// (one `--human-account` each), so each account's kill, pause, release and
+    /// resume are addressed to it and no account is left unreachable.
     pub operator_sid: String,
     /// `--session`; absent = the services' default.
     #[serde(default)]
@@ -1871,10 +1871,17 @@ fn stockctl_files(
         "--human-sid".to_owned(),
         ids.operator_sid.clone(),
     ]);
-    // Every account the deployment opens, in market order: the human pipe
-    // serves each, and nothing else.
+    // Every account the deployment opens, in market order, then every
+    // `[[paper]]` account in declaration order: the human pipe serves each, and
+    // nothing else. A paper account's kill, pause, release and resume are its
+    // own (`plan/LIVE.md` LIVE-13 — `stockctl kill|pause|release|resume
+    // --account <paper account>`); without it on the pipe no control row of
+    // that account could be written and its kill would not exist.
     for market in markets {
         runtime_args.extend(["--human-account".to_owned(), market.decl.account_id.clone()]);
+    }
+    for paper in &operator.paper {
+        runtime_args.extend(["--human-account".to_owned(), paper.account_id.clone()]);
     }
     let mut execd_args = common;
     let mut collector = None;

@@ -2794,6 +2794,110 @@ fn a_declared_paper_account_without_a_ledger_leaves_the_shadow_boot_alone() {
     );
 }
 
+/// `KIS_PAPER_SUBMIT=0` is the first boot's alone (lead decision 2026-10-11,
+/// LIVE-13): sends off stop protective exits too, so a paper account whose
+/// order execd's own book holds is not opened with them off — `DISABLED`
+/// `PAPER_SUBMIT_OFF_WITH_HOLDINGS`, the broker I/O opened and dropped, and
+/// Shadow opens. A holding account stops by its kill.
+#[test]
+fn a_paper_account_execd_holds_is_not_opened_with_its_sends_off() {
+    use stock_host::shadow_config::PAPER_SUBMIT_OFF_WITH_HOLDINGS;
+
+    let deploy = Deploy::new();
+    let config = deploy.load(&deploy.with_paper()).expect("loads");
+    let mut world = world::World::with_lease(lease());
+    let paper = AccountKey::new(PAPER_ACCOUNT, MarketId::Kr).expect("key");
+    world.initialize(&paper);
+    world.reconcile(PAPER_ACCOUNT, 0, Vec::new());
+    let revision = world.account_revision(PAPER_ACCOUNT);
+    world
+        .submit_as(
+            world::plan(
+                S04,
+                "paper-held-open",
+                "lot-paper-held-open",
+                &paper,
+                stock_position::Side::Buy,
+                10,
+                stock_position::Purpose::Add,
+                revision,
+                0,
+                1,
+            ),
+            ExecutionMode::Paper,
+        )
+        .expect("the runtime admits the paper entry");
+    world.pump();
+    assert!(
+        world
+            .execd()
+            .execution_book()
+            .expect("book")
+            .iter()
+            .any(|order| order.handoff.order.account_id() == PAPER_ACCOUNT),
+        "execd holds the paper order"
+    );
+
+    let at = world.now();
+    let mut opener = ScriptOpener::default();
+    opener.io.healthy(at.unix_ns, 50_000_000, 0);
+    let venue = ShadowExecd::open(config, world.execd(), at, &mut opener).expect("Shadow opens");
+    assert_eq!(opener.opened, [PAPER_ACCOUNT], "opened, then refused");
+    assert!(!venue.paper_opened(), "no paper venue holds credentials");
+    let status = venue.paper_status(at);
+    let [refused] = status.as_slice() else {
+        panic!("one paper venue: {status:?}")
+    };
+    assert_eq!(refused.state, "DISABLED", "{refused:?}");
+    assert_eq!(
+        refused.reason_code,
+        Some(PAPER_SUBMIT_OFF_WITH_HOLDINGS),
+        "{refused:?}"
+    );
+}
+
+/// A paper venue opened with its sends off (`KIS_PAPER_SUBMIT=0`, nothing in
+/// execd's book) whose broker balance holds anything says so among its
+/// degraded reasons, for an operator — `PAPER_SUBMIT_OFF_WITH_HOLDINGS`; the
+/// same venue over a balance holding nothing (the first boot) does not.
+#[test]
+fn a_paper_venue_with_its_sends_off_says_when_the_broker_holds_anything() {
+    use stock_host::shadow_config::PAPER_SUBMIT_OFF_WITH_HOLDINGS;
+
+    let deploy = Deploy::new();
+    let config = deploy.load(&deploy.with_paper()).expect("loads");
+    for (held, said) in [(10_u64, true), (0, false)] {
+        let state = Temp::new();
+        let opened = time(day(8, 0, 0));
+        let execd = HostService::open(
+            &state.0,
+            ServiceKind::Execd,
+            "shadow-config",
+            opened,
+            lease(),
+            DAY,
+        )
+        .expect("execd opens");
+        let mut opener = ScriptOpener::default();
+        opener.io.healthy(opened.unix_ns, 50_000_000, held);
+        let venue =
+            ShadowExecd::open(config.clone(), &execd, opened, &mut opener).expect("opens");
+        let status = venue.paper_status(opened);
+        let [paper] = status.as_slice() else {
+            panic!("one paper venue: {status:?}")
+        };
+        assert_eq!(paper.state, "ENABLED", "{paper:?}");
+        assert_eq!(
+            paper
+                .degraded
+                .iter()
+                .any(|reason| reason.starts_with(PAPER_SUBMIT_OFF_WITH_HOLDINGS)),
+            said,
+            "held {held}: {paper:?}"
+        );
+    }
+}
+
 /// LIVE-13 "declared, off until the key": the operator file carries the paper
 /// account and no env file exists yet. Execd's own opener (no scripted one)
 /// leaves the venue `DISABLED` with the code that says why — the env file

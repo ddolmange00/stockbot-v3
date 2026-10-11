@@ -163,6 +163,7 @@
 //! priced it.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use serde::Serialize;
 use serde_json::Value;
@@ -177,8 +178,8 @@ use super::kis_venue::{
 };
 use super::market_feed::{FeedAdvance, FeedError, ShadowMarketFeed};
 use super::{
-    ArmResults, BookReconcile, CrashPoint, ExecutionAdapter, IntentHandoff, PreflightInput,
-    ShadowExecutionAdapter,
+    ArmResults, BookReconcile, CrashPoint, ExecutionAdapter, IntentHandoff, KillSource,
+    PreflightInput, ShadowExecutionAdapter,
 };
 use crate::service::{HostError, HostService, Time};
 use stock_domain::execution::OrderState;
@@ -938,6 +939,17 @@ impl ExecdDriver {
         }
         add_venue(&mut self.venues, venue, feed, accounts)?;
         Ok(self)
+    }
+
+    /// Hands every Shadow venue the source its check 1 reads each account's
+    /// kill switch from (`execution::RuntimeKillReader` in execd: the runtime's
+    /// own rows, read through). A paper venue's preflight is priced on its
+    /// market's Shadow venue and reads the same source under the paper
+    /// account's own label — one account's kill never holds another's order.
+    pub fn set_kill_source(&mut self, kills: &Arc<dyn KillSource>) {
+        for venue in &mut self.venues.venues {
+            venue.adapter.set_kill_source(Arc::clone(kills));
+        }
     }
 
     /// The driver with a paper venue (module doc): one broker account, in a
