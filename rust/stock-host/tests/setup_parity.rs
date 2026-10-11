@@ -21,8 +21,9 @@
 //! `fixed_from_stat` of the row's lines — the same `f64`, the same transform —
 //! `fired` as the row's and the session's completion as `detected_at_ns`; the
 //! lake's published `scan_setup__<id>__entry` / `__invalidation`
-//! (`setup_facts::facts_rows`, 4 decimals) are those lines within half their
-//! last digit.
+//! (`setup_facts::facts_rows`, 4 decimals) are those lines within 0.505 of
+//! their last digit (the publisher's half plus the runner's 6-decimal
+//! rounding).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -632,9 +633,11 @@ fn runner_verdict(fact: Option<&NormalizedFact>) -> Lake {
 }
 
 /// The lake's published lines (`setup_facts::facts_rows`, 4 decimals) are the
-/// runner's within half their last digit: the publisher rounds the scan's
-/// `f64` (`(x × 10⁴).round()`), the runner states it at up to 6 decimals, so
-/// the two can differ by one 10⁻⁶ rounding at a half — never by more.
+/// runner's within 0.505 of their last digit: the publisher rounds the scan's
+/// `f64` (`(x × 10⁴).round()`, off by at most 0.5 of a 10⁻⁴), the runner
+/// states the same `f64` at up to 6 decimals (off by at most 0.5 × 10⁻⁶ =
+/// 0.005 of a 10⁻⁴) — so the two differ by at most 0.505 of a 10⁻⁴, never by
+/// more.
 fn assert_published(run: &ScanRun, runner: &BTreeMap<String, NormalizedFact>) {
     let (rows, _) =
         setup_facts::facts_rows(run, 0.0, &|code: &str, _: i64| Some(code.to_string()), 0, 0)
@@ -661,7 +664,7 @@ fn assert_published(run: &ScanRun, runner: &BTreeMap<String, NormalizedFact>) {
         let published = row.value_raw.expect("a price") as f64;
         let stated = to_f64(*value) * 10f64.powi(i32::from(PRICE_SCALE));
         assert!(
-            (stated - published).abs() <= 0.5 + 1e-3,
+            (stated - published).abs() <= 0.5 + 5e-3,
             "{} {id} {field}: runner {value:?}, lake {published}",
             row.instrument_id
         );
