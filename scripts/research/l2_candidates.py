@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import subprocess
 import sys
 import time
@@ -54,6 +55,7 @@ MIN_PRICE = {"KR": 1000.0}
 FIRST_DECISION = {"KR": 20110103}
 CHUNK = 500
 SESSIONS_BACK = 4_000
+NOTE = ""  # --note (build 요약의 scan_note)
 # 전조 규칙(사전등록 §3, mover_management_sim.entry_sets() 의 all1·all2 그대로)
 PRECURSORS = {
     "P1": (("dd_h60", "<=", -0.3387), ("ma60r", ">=", 0.1306)),
@@ -132,11 +134,24 @@ def ymd_of_d32(d32: pd.Series) -> pd.Series:
 
 # ---------------------------------------------------------------- scan
 
+def scan_engine() -> dict:
+    """스캔에 쓴 설치본의 신원 — sha256 과 바이너리에 박힌 규칙 문자열(가격 뷰 판본·셋업 규칙)."""
+    blob = SCAN_EXE.read_bytes()
+
+    def rules(pattern: bytes) -> list[str]:
+        return sorted({m.decode() for m in re.findall(pattern, blob)})
+
+    return {"path": str(SCAN_EXE), "sha256": hashlib.sha256(blob).hexdigest(),
+            "price_policy": rules(rb"price-policy\.\d{4}-\d{2}-\d{2}\.\d+"),
+            "setup_rule": rules(rb"scan-setups\.\d{4}-\d{2}-\d{2}\.\d+")}
+
+
 def scan(market: str) -> None:
     """설치본 scan-setups 를 오프셋 구간마다 한 번씩(전경, 짧은 단위). 뒤 단절로 고르지 않게 `--horizon 0`."""
     out = OUT / "scan"
     out.mkdir(parents=True, exist_ok=True)
     lake_root = REPO / "data"
+    (out / "scan_engine.json").write_text(json.dumps(scan_engine(), indent=1), encoding="utf-8")
     for k, lo in enumerate(range(0, SESSIONS_BACK, CHUNK)):
         target = out / f"scan_{market}_{k:02d}.parquet"
         if target.exists():
@@ -363,6 +378,9 @@ def control_table(kept: pd.DataFrame, pool: dict[int, np.ndarray], name: str, an
 
 
 def build(market: str) -> None:
+    engine_file = OUT / "scan" / "scan_engine.json"
+    engine = (json.loads(engine_file.read_text(encoding="utf-8")) if engine_file.exists()
+              else {**scan_engine(), "recorded": "at build (no scan_engine.json from the scan)"})
     shaped, c6, pop, files = load_scan(market)
     sessions = sorted(pop["decided"].unique())
     index_of = {int(d): i for i, d in enumerate(sessions)}
@@ -440,6 +458,7 @@ def build(market: str) -> None:
                        "member_sessions": len(sessions), "first": int(sessions[0]), "last": int(sessions[-1])},
         "inputs": {f: sha256(REPO / f) for f in files},
         "preregistration": PREREG, "repo_head": head,
+        "scan_engine": engine, "scan_note": NOTE,
         "output": str(target.relative_to(REPO)), "output_sha256": sha256(target),
     })
     (OUT / f"candidates_{market}.summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1),
@@ -451,7 +470,10 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("command", choices=("scan", "build"))
     ap.add_argument("--market", default="KR", choices=("KR",))
+    ap.add_argument("--note", default="", help="후보 요약에 남길 스캔 판본 등 사실(build)")
     a = ap.parse_args()
+    global NOTE
+    NOTE = a.note
     OUT.mkdir(parents=True, exist_ok=True)
     {"scan": scan, "build": build}[a.command](a.market)
 
