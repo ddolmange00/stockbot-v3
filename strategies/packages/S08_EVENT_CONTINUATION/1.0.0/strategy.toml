@@ -10,6 +10,7 @@
 #   - 진입 = 계약 §4 커널(rule setup-entry.2026-10-11.1) — 타이밍별 발화·주문은 아래 [execution_requirements].
 #   - 관리·청산·자본 = S04_SWING_BREAKOUT@1.4.0 과 같은 정책·값(계약 §2 공통). Family 게이트 없음.
 #   - 트리거 TF = M1(계약 §2 v1.2: T1 은 M1 이 필요하다). ① 선제손절 = M1 × 45봉 — 1.4.0 의 M15 × 3 과 같은 45분 척도.
+#     준비 이후 판정(setup_x_broken 의 저가 ≤ H, T5)은 M15 롤업 완료봉 + 당일 M1(계약 v1.5) — OHLCV.M15 도 required.
 #   - 아직 코드에 없는 이름(WP-B·C 가 등록 — 그 전엔 컴파일되지 않는 것이 정상, guard 를 컴파일되게 고치지 말 것):
 #     발견 규칙 D1_SETUPS_EVENT_V1 · 팩토리 SETUP_SCENARIO_FACTORY_V1 · 좌표 라벨 setup_entry_line ·
 #     capability STRUCTURE.SETUPS · guard 입력 setup_arm·setup_fire·setup_x_broken.
@@ -48,6 +49,14 @@ capability = "OHLCV.M1"              # 트리거 TF(계약 §2 v1.2: T1 = M1) �
 timeframe = "M1"
 warmup_bars = 1                      # 규칙 (W): guard 가 읽는 확정봉 하나
 max_staleness_ms = 90000             # 규칙 (S): 1분 x 1.5
+authority = "REQUIRED"
+trigger = "EVENT"                    # STRATEGY.md §3-5 "하위 TF 는 봉 마감마다 재계산"
+
+[[data_contract.required]]
+capability = "OHLCV.M15"             # 계약 v1.5: 준비 이후 판정(setup_x_broken 의 트리거 TF 저가 ≤ H, T5)은 M15 롤업 완료봉 + 당일 M1 — M1 lane 은 당일만(6세션 M1 lane ≈ 2 GB)
+timeframe = "M15"
+warmup_bars = 1                      # 규칙 (W): 확정봉 하나
+max_staleness_ms = 1350000           # 규칙 (S): 15분 x 1.5
 authority = "REQUIRED"
 trigger = "EVENT"                    # STRATEGY.md §3-5 "하위 TF 는 봉 마감마다 재계산"
 
