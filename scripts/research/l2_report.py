@@ -42,11 +42,21 @@ TIMING_CODE = {"T1": "T1_OPEN_RANGE", "T2": "T2_LINE_CROSS", "T3": "T3_CLOSE_CON
                "T5": "T5_SIGNAL_BAR", "T6": "T6_AT_CLOSE"}
 
 
-def run_label(manifest: dict) -> str:
+PREREGISTERED_PACKAGE = "S04_SWING_BREAKOUT@1.4.0"  # 사전등록 §5: 모든 쌍을 이 패키지의 V4 로 관리
+
+
+def labels(manifest: dict) -> tuple[str, str, str]:
+    """(관리 M0/M1, 상한 C8/C0, 관리 패키지 ID@VERSION)."""
     m = manifest["manage"]
     mgmt = "M0" if m["fallback_breakeven"] else "M1"
     cap = "C0" if m["stop_width_cap_ppm"] is None else f"C{int(m['stop_width_cap_ppm']) // 10_000}"
-    return mgmt + cap
+    return mgmt, cap, "@".join(Path(manifest["request"]["package"]).parts[-3:-1])
+
+
+def run_label(manifest: dict) -> str:
+    """M0C8 처럼 — 사전등록 패키지가 아닌 패키지로 관리한 실행(재표지 실행)은 뒤에 그 패키지를 붙인다."""
+    mgmt, cap, package = labels(manifest)
+    return mgmt + cap + ("" if package == PREREGISTERED_PACKAGE else f"|{package}")
 
 
 PROVENANCE: dict[str, dict] = {}
@@ -66,7 +76,9 @@ def load(dirs: list[Path]) -> pd.DataFrame:
             # 패키지의 지문 PM 축(af7aee33 부터). 측정 행의 `pm` 키 — 없는 옛 실행은 자본 순서 표에 들어가지 않는다.
             "pm_axis": manifest.get("pm_axis"), "manage": manifest["manage"],
             # 관리에 쓴 패키지(ID@VERSION) — 측정 행의 패키지와 다를 수 있다(E1 은 모든 쌍을 S04 1.4.0 의 V4 로 관리).
-            "management_package": "@".join(Path(manifest["request"]["package"]).parts[-3:-1]),
+            "management_package": labels(manifest)[2], "mgmt": labels(manifest)[0], "cap": labels(manifest)[1],
+            # 재표지 실행: 다른 패키지(예 S08 의 pm 축)로 같은 쌍을 다시 관리 — 표에만 쓰고 사전등록 구성 수에 넣지 않는다.
+            "relabel": labels(manifest)[2] != PREREGISTERED_PACKAGE,
         }
         frames.append(t)
     t = pd.concat(frames, ignore_index=True)
@@ -234,7 +246,7 @@ def expectancy(table: pd.DataFrame, ladder: set[tuple[str, str]]) -> pd.DataFram
     dev["direction_agrees"] = np.where(dev["val_mean_R"].notna() & dev["mean_R"].notna(),
                                        np.sign(dev["val_mean_R"]) == np.sign(dev["mean_R"]), None)
     dev["pm_axis"] = dev["run"].map(lambda run: PROVENANCE.get(run, {}).get("pm_axis"))
-    dev["cap_variant"] = dev["run"].str[2:]
+    dev["cap_variant"] = dev["run"].map(lambda run: PROVENANCE[run]["cap"])
     dev = dev.sort_values(["run", "value_R"], ascending=[True, False])
     cols = ["run", "cap_variant", "pm_axis", "setup", "timing", "source", "variant", "status", "ladder_dependent", "n",
             "months", "mean_R", "se", "t_month", "dsr", "mu", "tau2", "weight", "shrunk_R", "value_R", "val_n",
@@ -261,7 +273,7 @@ def priority(exp: pd.DataFrame, current: dict, val_end: str) -> dict:
     # Only a run managed exactly as the package declares (M0) measures the package's `pm`: M1 switches stage 1′
     # off, which the manifest's pm_axis (the compiled package's) does not show.
     eligible = sorted(run for run in exp["run"].unique()
-                      if run.startswith("M0") and PROVENANCE[run].get("pm_axis")
+                      if PROVENANCE[run]["mgmt"] == "M0" and PROVENANCE[run].get("pm_axis")
                       and PROVENANCE[run]["manage"].get("adds") is True)  # KR 의 V4 구조 불타기 그대로
     exp = exp[exp["run"].isin(eligible)]
     group_mu: dict[tuple[str, str], float] = {}
@@ -345,13 +357,14 @@ def main() -> None:
             row = {"run": run, "source": source, "variant": variant, "period": period, **summarize(x)}
             row.update(paired(x, ctl[ctl["period"] == period], rng))
             rows.append(row)
-            if period == "DEV":
+            if period == "DEV" and not PROVENANCE[run]["relabel"]:
                 monthly[key] = x.groupby("month")["R"].sum()
     table = pd.DataFrame(rows)
+    table["preregistered"] = [not PROVENANCE[run]["relabel"] for run in table["run"]]
     deflated = dsr(monthly)
     table["dsr"] = [deflated.get(f"{r.run}|{r.source}|{r.variant}", math.nan) if r.period == "DEV" else math.nan
                     for r in table.itertuples()]
-    dev = table["period"] == "DEV"
+    dev = (table["period"] == "DEV") & table["preregistered"]
     table["pass_dev"] = dev & (table["mean_R"] > 0) & (table["t_month"] >= PASS_T) \
         & (table["edge_R"] >= PASS_EDGE_R) & (table["edge_t"] >= PASS_T) & (table["years_pos"] >= PASS_YEARS) \
         & (table["top10_share"] < PASS_TOP10) & (table["n"] >= PASS_MIN_N) \
@@ -369,6 +382,10 @@ def main() -> None:
     n_configs = int(dev.sum())
     lines = [f"# E1 결과 — 구성 {n_configs}개(DEV 기준), 통과 {int(table['pass_dev'].sum())}개", "",
              "R = 비용 후 거래당 net R. VAL = 2024-10~ (오염, OOS 아님). 통과 = 사전등록 §7 여섯 조건 전부.", ""]
+    relabel = sorted(run for run, prov in PROVENANCE.items() if prov["relabel"])
+    if relabel:
+        lines += [f"재표지 실행 {relabel}: 같은 쌍을 다른 패키지(자기 pm 축)로 다시 관리한 실행 — 자본 순서 표의 그 패키지 행에만 쓰고 "
+                  "사전등록 구성 수·DSR·통과 판정에는 넣지 않는다(BAR_ONLY 는 ① 선제손절을 시뮬레이션하지 않아 거래는 같다).", ""]
     cols = ["run", "source", "variant", "period", "n", "mean_R", "t_month", "median_R", "win", "payoff",
             "top10_share", "years_pos", "edge_R", "edge_t", "dsr", "pass_dev"]
     show = table.sort_values(["period", "mean_R"], ascending=[True, False])[cols]
