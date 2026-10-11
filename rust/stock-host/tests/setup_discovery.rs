@@ -716,7 +716,9 @@ fn a_setup_package_gets_no_family() {
 }
 
 /// A setup rule beside a swing factory is a fault of the package, which is
-/// not planned for: no candidate of it could get a scenario.
+/// not planned for: no candidate of it could get a scenario. (The compiler
+/// refuses such a package; the IR is edited after compiling to reach the
+/// planner's own guard — or the scan's, if it refuses the package first.)
 #[test]
 fn a_factory_that_does_not_fit_the_rule_is_a_package_fault() {
     let mut misfit = member();
@@ -725,7 +727,16 @@ fn a_factory_that_does_not_fit_the_rule_is_a_package_fault() {
         version: "1.0.0".to_string(),
         kind: PolicyKind::Scenario,
     }];
-    let mut market = Market::new(&active(misfit), 10_050);
+    let misfit = active(misfit);
+    if let Err(refusal) = ScanRuntime::new(&misfit, &capability::builtin()) {
+        let text = refusal.to_string();
+        assert!(
+            text.contains("FACTORY") || text.contains("factory"),
+            "the scan refuses the package for its factory: {text}"
+        );
+        return;
+    }
+    let mut market = Market::new(&misfit, 10_050);
     let plan = market.plan(after_close());
     assert!(
         plan.signals.is_empty() && plan.scenario_facts.is_empty() && plan.closes.is_empty(),

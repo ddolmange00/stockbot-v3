@@ -4193,6 +4193,8 @@ fn setups_are_the_kernels_on_the_lakes_windows_only() {
         let mom = setups[0];
         assert_eq!(setups_datum(mom), expected);
         assert!(!mom.codes.contains_key(derived::SETUPS_UNJUDGED));
+        // MOM's last breakout fact is BASIS_END evening's: the hour views of the
+        // next session carry no new daily bar, so no daily fact is derived again.
         let breakout = on(facts, "kr-breakout")
             .into_iter()
             .rfind(|fact| fact.instrument == MOM)
