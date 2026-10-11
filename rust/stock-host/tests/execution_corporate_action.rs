@@ -6,10 +6,15 @@
 #[path = "support/world.rs"]
 mod world;
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
 use stock_domain::canonical::{CorporateActionRow, corporate_actions_batch};
 use stock_domain::market::MarketId;
 use stock_execution::OrderEvent;
+use stock_execution::corporate::CaSettlementProfile;
 use stock_host::execution::LotActionOutcome;
+use stock_host::execution::share_actions::AccountSettlement;
 use stock_lake::commit::{CommitRequest, commit_partition};
 use stock_position::{FillId, Purpose, QtyFactor, Side};
 use stock_runtime::lifecycle::ServiceKind as K;
@@ -197,6 +202,11 @@ struct Stated {
 /// A canonical lake at `root`: the symbol master lists the world's instrument on KRX
 /// from a year before the buy, and `corporate_actions` holds `rows`.
 fn ledger_lake(root: &std::path::Path, rows: &[Stated]) {
+    ledger_lake_ex(root, rows, EX_DATE);
+}
+
+/// [`ledger_lake`] with the rows ex `ex_date` (days since 1970-01-01).
+fn ledger_lake_ex(root: &std::path::Path, rows: &[Stated], ex_date: i32) {
     let from_ns = BASE_NS - 365 * DAY;
     let mut master = SymbolMaster::new();
     let id = master
@@ -245,7 +255,7 @@ fn ledger_lake(root: &std::path::Path, rows: &[Stated]) {
             record_kind: "RAW_EVENT",
             instrument_id: id.as_str(),
             action_kind: "SPLIT",
-            ex_date: Some(EX_DATE),
+            ex_date: Some(ex_date),
             record_date: None,
             pay_date: None,
             ratio_num: Some(stated.ratio.0),
@@ -307,7 +317,9 @@ fn bought_across(rows: &[Stated]) -> (World, Temp) {
     ledger_lake(&lake.0, rows);
     let lease = stock_domain::sqlite::LeasePolicy::new(4 * DAY, 2 * DAY, 5_000);
     let mut world = World::with_lease(lease.unwrap());
-    world.execd().enable_share_actions(lake.0.clone());
+    world
+        .execd()
+        .enable_share_actions(lake.0.clone(), BTreeMap::new());
     world.initialize(&kr());
     let mut adapter = ScriptAdapter::filling("F-1");
     world.buy("W01", "i-buy", "lot-1", 10, &mut adapter, 10);
@@ -419,4 +431,91 @@ fn execd_fails_closed_on_an_unreadable_ledger() {
     let (state, detail) = last_reconcile(&world);
     assert_eq!(state, "DIVERGED_UNKNOWN", "{detail}");
     assert!(detail.starts_with("CA_LEDGER_UNREADABLE"), "{detail}");
+}
+
+// ── a paper contest account's settlement profile (readiness follow-up ⑥) ────
+
+/// 2023-11-20, a Monday, as days since 1970-01-01: the ex-date of the paper fixture's
+/// split. The session before it is Friday 11-17, across a weekend.
+const MONDAY_EX_DATE: i32 = 19_681;
+/// KST midnight of Friday 2023-11-17.
+const FRIDAY_MIDNIGHT: i64 = EX_MIDNIGHT + DAY;
+
+/// The world's account on the 2026 paper contest's profile, by a KR table open on the
+/// weekdays of 2023-11 (no KR holiday that month).
+fn paper_account() -> BTreeMap<String, AccountSettlement> {
+    let date = |iso| chrono::NaiveDate::parse_from_str(iso, "%Y-%m-%d").unwrap();
+    let (from, to) = (date("2023-11-01"), date("2023-11-30"));
+    let open = from
+        .iter_days()
+        .take_while(|day| *day <= to)
+        .filter(|day| {
+            !matches!(
+                chrono::Datelike::weekday(day),
+                chrono::Weekday::Sat | chrono::Weekday::Sun
+            )
+        })
+        .collect();
+    let calendar = stock_data::calendar::TradingDaySet::kr(open, (from, to), "fixture").unwrap();
+    BTreeMap::from([(
+        ACCOUNT_KR.to_string(),
+        AccountSettlement {
+            profile: CaSettlementProfile::KisPaperContest2026,
+            calendar: Arc::new(calendar),
+        },
+    )])
+}
+
+/// A world whose execd reconciles across the plain 2:1 split ex Monday 2023-11-20 on
+/// `settlements`, with 10 shares bought and filled Wednesday; the clock is then Saturday
+/// 07:13 KST — past Friday's midnight, before Monday's (a lease and heartbeat interval
+/// that outlive the three days the clock moves).
+fn bought_before_a_weekend(settlements: BTreeMap<String, AccountSettlement>) -> (World, Temp) {
+    let lake = Temp::new();
+    ledger_lake_ex(&lake.0, &[split_row()], MONDAY_EX_DATE);
+    let lease = stock_domain::sqlite::LeasePolicy::new(8 * DAY, 4 * DAY, 5_000);
+    let mut world = World::with_lease(lease.unwrap());
+    world
+        .execd()
+        .enable_share_actions(lake.0.clone(), settlements);
+    world.initialize(&kr());
+    let mut adapter = ScriptAdapter::filling("F-1");
+    world.buy("W01", "i-buy", "lot-1", 10, &mut adapter, 10);
+    assert_eq!(world.local_qty(), 10);
+    assert!(world.now().unix_ns < FRIDAY_MIDNIGHT);
+    world.step += 3 * DAY;
+    assert!(world.now().unix_ns > FRIDAY_MIDNIGHT);
+    assert!(
+        world.now().unix_ns < FRIDAY_MIDNIGHT + 3 * DAY,
+        "before Monday's midnight"
+    );
+    (world, lake)
+}
+
+/// The broker shows 20 on Saturday, before a 2:1 split ex Monday: the paper contest
+/// account (KIS 모의투자 moves the holding the business day before trading opens on the
+/// new basis) matches, the finding naming the ledger row and the profile. A Shadow
+/// account at the same instant still expects 10: diverged on 20, matched on 10.
+#[test]
+fn execd_matches_a_paper_holding_the_split_moved_the_session_before() {
+    let (mut world, _lake) = bought_before_a_weekend(paper_account());
+    let orders = world.mirror();
+    world.reconcile(ACCOUNT_KR, 20, orders);
+    let (state, detail) = last_reconcile(&world);
+    assert_eq!(state, "MATCHED", "{detail}");
+    assert!(detail.contains("kis_ksd:fixture:r0"), "{detail}");
+    assert!(detail.contains("2023-11-20"), "{detail}");
+    assert!(detail.contains("KIS_PAPER_CONTEST_2026"), "{detail}");
+
+    let (mut world, _lake) = bought_before_a_weekend(BTreeMap::new());
+    let orders = world.mirror();
+    world.reconcile(ACCOUNT_KR, 20, orders);
+    let (state, detail) = last_reconcile(&world);
+    assert_eq!(state, "DIVERGED_UNKNOWN", "{detail}");
+
+    let (mut world, _lake) = bought_before_a_weekend(BTreeMap::new());
+    let orders = world.mirror();
+    world.reconcile(ACCOUNT_KR, 10, orders);
+    let (state, detail) = last_reconcile(&world);
+    assert_eq!(state, "MATCHED", "{detail}");
 }

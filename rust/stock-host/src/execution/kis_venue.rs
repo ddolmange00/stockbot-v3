@@ -321,6 +321,16 @@ pub const HANTOO_MTB_2026: ContestDefinition = ContestDefinition {
     indexes: &[("KOSPI200", 201), ("KOSDAQ150", 150)],
 };
 
+/// When a paper account of `contest_id` takes a share-moving capital action (readiness
+/// follow-up ⑥): the contest's rules decide it, so the contest id is the key. `None` = a
+/// contest this build does not define (`shadow_config` refuses such a declaration).
+pub fn contest_settlement(
+    contest_id: &str,
+) -> Option<stock_execution::corporate::CaSettlementProfile> {
+    (contest_id == HANTOO_MTB_2026.contest_id)
+        .then_some(stock_execution::corporate::CaSettlementProfile::KisPaperContest2026)
+}
+
 /// The `relations.v1` source the lists are committed under.
 pub const CONTEST_SOURCE_ID: &str = "krx_index";
 /// `source_relation_kind` of a constituent edge.

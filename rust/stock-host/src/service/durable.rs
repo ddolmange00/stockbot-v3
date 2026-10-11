@@ -126,10 +126,19 @@ pub(super) struct DurableExecution {
 
 impl DurableExecution {
     /// Execd: reconcile broker holdings across the capital actions of the canonical
-    /// lake at `root` (`plan/LIVE.md` LIVE-12).
-    pub(super) fn enable_share_actions(&mut self, root: std::path::PathBuf) {
+    /// lake at `root` (`plan/LIVE.md` LIVE-12), the accounts of `settlements` on their
+    /// venue's settlement profile.
+    pub(super) fn enable_share_actions(
+        &mut self,
+        root: std::path::PathBuf,
+        settlements: std::collections::BTreeMap<
+            String,
+            crate::execution::share_actions::AccountSettlement,
+        >,
+    ) {
         self.share_actions = Some(crate::execution::share_actions::ShareActionBook::from_lake(
             root,
+            settlements,
         ));
     }
 

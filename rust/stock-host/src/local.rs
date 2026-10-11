@@ -799,8 +799,26 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                 &mut kis
             };
             // Broker holdings are reconciled across the capital actions of the same
-            // committed ledger the runtime applies to its lots (LIVE-12).
-            host.enable_share_actions(config.lake_root().to_path_buf());
+            // committed ledger the runtime applies to its lots (LIVE-12) — a paper
+            // account's on its contest's settlement profile, by its market's calendar
+            // (readiness follow-up ⑥).
+            let mut settlements = std::collections::BTreeMap::new();
+            for paper in config.paper_venues() {
+                let profile = crate::execution::kis_venue::contest_settlement(&paper.contest)
+                    .ok_or(HostError::Contract(
+                        "a paper account's contest states no capital-action settlement",
+                    ))?;
+                let calendar = config
+                    .market_calendar(paper.market)
+                    .ok_or(HostError::Contract(
+                        "a paper account's market has no calendar to settle capital actions by",
+                    ))?;
+                settlements.insert(
+                    paper.account_id.clone(),
+                    crate::execution::share_actions::AccountSettlement { profile, calendar },
+                );
+            }
+            host.enable_share_actions(config.lake_root().to_path_buf(), settlements);
             let at = clock.sample()?;
             // Check 1 re-reads each account's kill switch from the runtime's own
             // rows right before a send (ARCHITECTURE §5-2: one row per account,

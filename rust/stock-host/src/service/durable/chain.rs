@@ -1647,7 +1647,18 @@ impl DurableExecution {
         // evidence a later revision skew is read against.
         let mut applied_note: Option<String> = None;
         if let (Some(book), Some(market)) = (self.share_actions.as_mut(), pair_market) {
-            match book.actions(market, observation.instrument_id.as_str(), now.unix_ns) {
+            // A paper contest account takes some actions the session before their
+            // ex-date (`share_actions::AccountSettlement`); its findings name the profile.
+            let settled = book
+                .profile(&observation.account_id)
+                .map(|profile| format!("; settlement {}", profile.code()))
+                .unwrap_or_default();
+            match book.actions(
+                &observation.account_id,
+                market,
+                observation.instrument_id.as_str(),
+                now.unix_ns,
+            ) {
                 Ok(actions) if !actions.is_empty() => {
                     let shares: Vec<_> = actions.iter().map(|a| a.share).collect();
                     let with = stock_execution::corporate::expected_holding(&timed, &shares)
@@ -1662,7 +1673,7 @@ impl DurableExecution {
                         && without != with
                     {
                         divergence_note = Some(format!(
-                            "CA_NOT_YET_REBASED: the broker shows {without} shares, the capital action ex {} ({:?}) makes {with} — the broker has not re-based yet",
+                            "CA_NOT_YET_REBASED: the broker shows {without} shares, the capital action ex {} ({:?}) makes {with}{settled} — the broker has not re-based yet",
                             newest.ex_date, newest.rows
                         ));
                     }
@@ -1680,13 +1691,13 @@ impl DurableExecution {
                             && earlier != with
                         {
                             divergence_note = Some(format!(
-                                "CA_REVISION_SKEW: the broker shows {earlier} shares — the capital action ex {} on the factor the ledger stated before its revision ({prior:?}); the ledger now states {:?} ({:?}), making {with}",
+                                "CA_REVISION_SKEW: the broker shows {earlier} shares — the capital action ex {} on the factor the ledger stated before its revision ({prior:?}); the ledger now states {:?} ({:?}), making {with}{settled}",
                                 newest.ex_date, newest.share.factor, newest.rows
                             ));
                         }
                     }
                     applied_note = Some(format!(
-                        "account/instrument reconcile; capital actions {}",
+                        "account/instrument reconcile; capital actions {}{settled}",
                         actions
                             .iter()
                             .map(|a| format!("ex {} {:?}", a.ex_date, a.rows))
@@ -1696,7 +1707,12 @@ impl DurableExecution {
                     expected_qty = with;
                 }
                 Ok(_) => {}
-                Err(reason) => {
+                Err(crate::execution::share_actions::ShareActionsError::Unplaced(reason)) => {
+                    divergence_note = Some(format!(
+                        "CA_SETTLEMENT_UNPLACED: {reason}{settled} — the holding is judged without capital actions"
+                    ));
+                }
+                Err(crate::execution::share_actions::ShareActionsError::Ledger(reason)) => {
                     divergence_note = Some(format!(
                         "CA_LEDGER_UNREADABLE: {reason} — the holding is judged without capital actions"
                     ));

@@ -899,9 +899,17 @@ impl HostService {
 
     /// Execd: reconcile broker holdings across the capital actions of the canonical lake
     /// at `root` (`plan/LIVE.md` LIVE-12) — the deployment's lake root, which execd reads
-    /// already.
-    pub fn enable_share_actions(&mut self, root: std::path::PathBuf) {
-        self.durable.enable_share_actions(root);
+    /// already. The accounts of `settlements` (the paper contest accounts) take them on
+    /// their venue's settlement profile; every other account at the ex-date.
+    pub fn enable_share_actions(
+        &mut self,
+        root: std::path::PathBuf,
+        settlements: std::collections::BTreeMap<
+            String,
+            crate::execution::share_actions::AccountSettlement,
+        >,
+    ) {
+        self.durable.enable_share_actions(root, settlements);
     }
 
     pub fn publish_runner_facts(
