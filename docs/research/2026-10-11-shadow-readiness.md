@@ -1,10 +1,21 @@
 # Shadow 가동 준비도 — 자동매매 경로 점검과 DB 사본 리허설
 
-작성: 2026-10-11, 세션 33(PM 97 배정 "Shadow 준비 엔지니어링"). 대상: `scripts/ops/deploy/deploy-20261006.ps1`의 Shadow 단계(`-Step b,c,g,o,h,i,j,k,m,n,l -StopDesk -ShadowStart`)를 다음 설치본(fd444624, runtime 세대 21·execution 8) 위에서 실행하는 일.
+작성: 2026-10-11, 세션 33(PM 97 배정 "Shadow 준비 엔지니어링"). 대상: `scripts/ops/deploy/deploy-20261006.ps1`의 Shadow 단계(`-Step b,c,g,o,h,i,j,k,m,n,l -StopDesk -ShadowStart`)를 다음 설치본 위에서 실행하는 일. 처음 대상은 fd444624 였다. 2026-10-11 밤부터는 10-12 설치(게이트 통과 SHA, 스탬프 `20261012a`, runtime 세대 21·execution 8, STR-31 셋업 패키지 포함)다.
 
 이 문서는 점검·리허설 기록이다. 러너 기동·예약작업 변경·운영 DB 쓰기·설치는 하지 않았다(PM 97·정민님 몫). 판정 = READY(증거로 확인) · BLOCKER(Shadow 시작 전에 닫아야 함) · OWNER(정민님 결정·키·승인 필요). 코드 존재·테스트 통과·실제 가동·경제성은 서로 대체하지 않는다.
 
 > 상태(2026-10-11 16시 이후): 정민님 결정(결정 문서 f2d632d0) — **카탈로그 22종 + D3 를 러너 발굴·셋업별 시나리오·진입 방식·데스크 차트에 연결한 뒤 Shadow·모의 시작**(STR-31, 계약 = `plan/impl/STR-31-setups.md`). Shadow 는 1~2주 뒤로 간다. 그래서 DB 사본 전체 리허설(이관 시간·러너 메모리·재시작)은 셋업 반영 설치 뒤 Shadow 직전에 하고, 이 문서는 지금까지의 판정·결함 수정·절차로 확정한다. 리허설 스크립트는 준비만 됐다(§3, 미실행).
+
+> 상태(2026-10-11 밤, PM 97 지시): §3.2~3.6 = **설치일(10-12) 순서 9단계**로 바꿨다.
+>
+> - 순서: 설치 → `[[paper]]` → IDENTITY_CHANGE → NAV v2 → edge stats US → DB 사본·step o 리허설 → 데스크 실측 → Shadow 시작.
+> - 각 단계에 명령·합격·실패 시를 적었다. §5 는 스탬프 `20261012a` 기준으로 고쳤다.
+>
+> step o 는 STR-31 세트를 한 리비전으로 활성한다(31dd830e·e59f1e3f·7932c75d):
+>
+> - S04 1.0.0 → 1.5.0 + 셋업 7개 ACTIVE, ACC RETIRED.
+> - deploy.toml 의 capability 표·주석·원장 라벨을 세트에 맞춘다.
+> - 리허설은 같은 `package-set.ps1` 를 부른다.
 
 ## 1. 결론
 
@@ -57,32 +68,290 @@
 | authority_root | 저장소 `data/state` | `C:\t\33-shadow\authority` | `rust-authority.v1` 표지는 한 authority root 를 한 상태 폴더에 묶는다(`safety.rs` `select_rust`) — 같은 root 를 쓰면 fail-closed |
 | 파이프 namespace | `stockbot-shadow` | `stockbot-33-rehearsal` | 운영 데스크(`stock-surface serve`)가 리허설 human 파이프에 닿지 않게 |
 | 수집기·broker_view | stockctl 자식 | **없음**(`[collector]`·`[broker_view]` 절 제거) | KIS 웹소켓·토스 GET 을 열지 않는다(키 0). 라이브 틱이 없으므로 '첫 틱' = 장 밖(일요일) 틱 |
-| 운영자 파일 | `C:\stock\etc\deploy.toml` | 사본에서 install_dir·state_dir·authority_root·output_dir·pipe_namespace·log_dir 만 바꾸고 `[broker_view]` 삭제, 패키지 줄은 운영 그대로(S04 1.0.0 + ACC) 두어 step o 를 그대로 재현 | |
+| 운영자 파일 | `C:\stock\etc\deploy.toml` | 사본에서 install_dir·state_dir·authority_root·output_dir·pipe_namespace·log_dir 만 바꾸고 `[broker_view]` 를 지운다. 패키지 줄은 설치본 그대로(S04 1.0.0 + ACC) 복사한다. 그 뒤 `init -Edit set` 이 step o 와 같은 함수(`scripts/ops/deploy/package-set.ps1`)로 STR-31 세트·capability 표·HIDDEN_GEM.GRADE 주석을 고친다 | step o 의 편집과 레지스트리 순서를 사본에서 그대로 재현 |
 | lake | 저장소 `data/lake/*` | 같은 lake 를 **읽기만** | 러너·deploy init 은 lake 를 쓰지 않는다(쓰는 쪽은 수집기) |
 | 작업 저장소 스캔 | `%SystemRoot%\System32\Tasks` | 첫 시도는 그대로(§4.4 거부 확인), 이후는 이 세션이 읽을 수 있는 정의의 사본(`C:\t\33-shadow\tasks`, `legacy_task_store` 키) | 비승격 세션의 한계 — 운영 러너는 승격 실행이라 해당 없음. 리허설 전용 편차로 기록 |
 | 구 데몬 실험 | — | `legacy_root` 를 `C:\t\33-shadow\legacy`(cmd.exe 를 `.venv\Scripts\python.exe` 로 복사)로 잠시 바꿔 실행 | 저장소 인터프리터를 띄우지 않는다(AGENTS.md §5, 2026-10-11) — `tests/cutover.rs` 와 같은 방식 |
 
-스크립트 = `docs/research/2026-10-11-shadow-readiness/rehearse.ps1`(단계 prep·init·shim·backup·firstboot·packages·retire·runner·legacy·stop·restart·restore·status·cleanup, 로그 `C:\t\33-shadow\logs\rehearsal.log`, 증거 사본 기본 `C:\t\33-shadow-evidence`). 모든 시작 전에 리허설 프로세스 0·배포 실행 중 아님·물리 여유 ≥ 3 GB 를 확인한다.
+스크립트 = `docs/research/2026-10-11-shadow-readiness/rehearse.ps1`(단계 prep·init[-Edit set]·shim·backup·firstboot·packages·retire·runner·legacy·stop·restart·restore·status·cleanup, 로그 `C:\t\33-shadow\logs\rehearsal.log`, 증거 사본 기본 `C:\t\33-shadow-evidence`). `init -Edit set`·`packages` 는 배포 스크립트 step o 와 같은 `package-set.ps1` 함수를 부른다(31dd830e). `retire` 는 예전 단일 패키지 경로용이라 세트 리허설에서는 쓰지 않는다. 모든 시작 전에 리허설 프로세스 0·배포 실행 중 아님·물리 여유 ≥ 3 GB 를 확인한다.
 
-### 3.2~3.6 실행 계획(보류 — 셋업 반영 설치 뒤 Shadow 직전)
+### 3.2~3.6 설치일 순서(2026-10-12) — 새 릴리스 설치부터 Shadow 시작 직전까지
 
-2026-10-11 16시 정민님 결정으로 Shadow 가 셋업 22종 + D3 뒤로 갔다. 지금 이관·러너 부팅을 재면 셋업이 들어간 다음 릴리스(세대·메모리·부팅 시간이 다시 바뀜)에는 쓸 수 없어, PM 지시대로 결함 수정 확인 중심으로 줄였다. 스크립트는 `docs/research/2026-10-11-shadow-readiness/rehearse.ps1`(미실행 — 파싱·ASCII 만 확인)에 두고, 그때 이 순서로 돈다:
+- **기준.** 명령·플래그·경로는 2026-10-11 밤 코드에서 확인했다(본선 9ebe976c 와 그 위 31dd830e·e59f1e3f·7932c75d, 각 바이너리의 사용법 주석·소스·설치본 예약 작업 정의). 기억으로 채운 값은 없다.
+- **키가 필요한 명령.** 여기에는 적기만 했다. 실행은 97 의 1회성 작업 또는 정민님이 한다. 세션은 `env\*.env` 를 열지 않는다.
+- **스탬프 = `20261012a`.** 1회성 래퍼 이름(`oneoff-deploy-20261012a`)을 따른다. Shadow 단계(9)도 같은 스탬프로 돈다(§5.1-1).
+- **커밋 금지 구간.** 본선 커밋 금지 = 05:00 ~ 설치 끝. 래퍼가 시작하는 순간의 HEAD 를 릴리스로 잡는다(메모리 '설치 중 커밋 금지').
+- **진행 규칙.** 어느 단계든 합격 기준에 못 미치면 다음 단계로 가지 않는다.
 
-| 단계 | 명령(`pwsh -File rehearse.ps1 -Phase …`) | 잴 것 |
+| # | 단계 | 누가 · 언제 | 운영 쓰기 |
+|---|---|---|---|
+| 1 | 설치(설치 단계 a b c d e f g j k l, 러너 기동 없음) | 97 의 1회성 래퍼, 게이트 통과 시 05:10~08:00 | 바이너리·deploy 파일·휠·DB 백업 |
+| 2 | 모의 선언 `[[paper]]` + `kis-paper-order` execd | 97, **설치 시작 전(05:10 전)** — 늦으면 다음 설치 | `C:\stock\etc\deploy.toml` |
+| 3 | IDENTITY_CHANGE 9행 dry-run → `--apply` | 97, 1 뒤 | lake `break_verdicts` |
+| 4 | NAV v2 재계산 dry-run → `--apply` | 97, 1 뒤 | `data\state\toss_account.sqlite` |
+| 5 | edge stats US 재실행 | 97, 3 뒤 | lake `analysis\edge_*` |
+| 6 | DB 사본 리허설(새 릴리스) | 33, 1·3 뒤 | 없음(`C:\t\33-shadow`) |
+| 7 | step o 리허설(6 안의 단계) | 33 | 없음 |
+| 8 | 데스크 메모리·지연 실측 | 33, 6·7 뒤 | 없음 |
+| 9 | Shadow 시작 | 정민님 관리자 PowerShell 한 줄(§5.2) | step o(레지스트리)·러너 기동 |
+
+#### 1. 설치
+
+- **명령.** 97 의 래퍼 `\STOCK\STOCK OneOff deploy 20261012a` 가 게이트 통과 뒤 05:10~08:00 사이에 한 번 돈다.
+  - 05:10 인 이유: step c 가 수집기를 멈추는데, 미장 정규장이 05:00 KST 에 끝난다.
+  - c2 의 E1′ 밤 실행과는 상태 파일(END/HOLD)로 맞물린다. 이 부분은 래퍼 소관이다.
+  - 래퍼가 부르는 줄은 20261011c 래퍼(`C:\stock\bin\oneoff-deploy-20261011c.ps1:39`)와 같은 형식이다.
+
+  ```powershell
+  powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\ddolm\orca\stockbot-v3\scripts\ops\deploy\deploy-20261006.ps1 -Commit <게이트 SHA> -Stamp 20261012a -StopDesk
+  ```
+
+  - 래퍼가 설치를 못 했으면 이 줄을 손으로 실행한다(비승격이어도 된다 — 설치 단계는 첫 부팅이 없다).
+  - 수동 실행 조건: 게이트 green · cargo/rustc 0 · 물리 여유 ≥ 3 GB · 미장 정규장 끝(05:00 KST 뒤) · KR 장 전에 끝남(08:00 전). 시간이 넘으면 KR 마감 뒤(15:40~)에 한다.
+- **합격.**
+  - `C:\stock\logs\oneoff-deploy-20261012a.log` 마지막 줄이 `deploy exit=0`.
+  - `C:\stock\logs\deploy-20261012a.log`:
+    - `---- step a … l done` 이 모두 있다.
+    - `==== summary` 가 있고 `ABORTED` 는 없다.
+    - summary 에 `generations runtime 10 execution 5` (설치는 이관하지 않는다 — 이관은 9 의 step o 첫 부팅).
+    - `stockcore C:\stock\venv-desk: the wheel` · `…venv-dev: the wheel`.
+  - `C:\stock\tmp\deploy-20261012a\deploy-state.json` 에 `commit`(= 게이트 SHA) · `bundle` · `backup_manifest` 가 있다.
+  - 데스크 `http://127.0.0.1:9120/api/v1/health` 가 200 을 준다(step j).
+  - `C:\stock\logs\oneoff-deploy-20261012a.out` 에 단독 수집기·토스 읽기 `standalone … started` 가 있다(설치 끝에 새 바이너리로 재기동 — 4 의 전제).
+- **실패 시.**
+  - 래퍼 exit ≠ 0 이고 deploy 줄이 없으면 아무것도 설치되지 않은 것이다(게이트 실패, 게이트 밖 코드 등). 원인을 해소한 뒤 수동 줄을 실행한다.
+  - deploy exit ≠ 0 이면 로그의 `ABORTED in step X` 를 본다. 고친 뒤 `-Step <X 부터의 글자> -Stamp 20261012a -StopDesk` 로 이어 간다.
+  - 되돌리기:
+
+    ```powershell
+    powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\ddolm\orca\stockbot-v3\scripts\ops\deploy\deploy-20261006.ps1 -Rollback -Stamp 20261012a -RollbackArchive C:\stock\bin\archive-20261012a -RollbackNoStart
+    ```
+
+    - DB 는 `C:\stock\backup\pre-deploy-20261012a` 로 복원된다.
+    - 파일은 이번 보관본 = 20261011c 설치본(eb23c801)으로 돌아간다.
+    - `-RollbackNoStart` 가 있으므로 러너를 띄우지 않는다.
+  - 단독 둘이 꺼진 채 남으면 `C:\stock\bin\register-collector-standalone.ps1 -Child collector -Run` · `-Child broker_view -Run` 을 실행한다.
+
+#### 2. 모의 선언 `[[paper]]` + `kis-paper-order` execd
+
+- **순서 제약.**
+  - 설치 스크립트는 **시작할 때** deploy.toml 을 보고 판단한다: 헤더 줄 `^\s*\[\[paper\]\]\s*$`(`deploy-20261006.ps1:275-277` `$PaperDeclared`, 7932c75d 기준).
+  - 그 줄이 있을 때만 step a 가 `kis-paper-probe`(feature `net`)와 `stock-execd`(feature `kis-paper-order`)를 빌드한다.
+  - 그래서 이 줄은 **05:10 전에** 넣어야 이번 설치에 들어간다.
+  - 늦으면 이번 설치는 기본 execd 로 끝난다. 선언은 다음 설치에 들어간다(런북 §2 "선언 → 설치 → 프로브").
+- **명령(97).** `C:\stock\etc\deploy.toml` 맨 끝(`[broker_view]` 표 뒤)에 런북 §3 블록을 그대로 붙인다.
+  - 17키는 `PaperVenueDecl`(`rust/stock-host/src/shadow_config.rs:780-822`)과 대조했다.
+  - 경로는 이 PC 의 실제 위치다.
+  - 헤더 줄 같은 줄에 주석을 달지 않는다.
+  - step f 의 deploy.toml 줄 편집 패턴(calendar·start·end·universe·…·corporate_action_revision)과 겹치는 키는 없다.
+  - step o 편집(`package-set.ps1`)도 이 표를 건드리지 않는다.
+
+  ```toml
+  [[paper]]
+  account_id = "KR-PAPER-1"
+  venue = "KIS_PAPER"
+  market = "KR"
+  env_file = 'C:/Users/ddolm/orca/stockbot-v3/env/kis-paper.env'
+  token_cache_dir = 'C:/stock/state/kis-paper'
+  approved_by = "대표님"
+  contest = "hantoo_mtb_2026"
+  contest_lake_root = 'C:/Users/ddolm/orca/stockbot-v3/data/lake/canonical'
+  cost_schedule = "KR-KIS-PAPER-CONTEST-2026"
+  cost_effective_from = "2026-10-12"
+  submit_wait_ms = 5_000
+  refresh_every_ms = 5_000
+  cash_max_age_ms = 30_000
+  cash_validity_ms = 60_000
+  unknown_escalate_after_ms = 600_000
+  notice_backoff_ms = 5_000
+  buying_power_probe = ["005930", 262_000]
+  ```
+
+  - **키 파일(정민님 대기).**
+    - `env\kis-paper.env.example` → `env\kis-paper.env`, 7키.
+    - `KIS_PAPER_SUBMIT=0` 으로 시작한다(코드: 필수 키, `0`·`1` 만 허용 — `rust/stock-broker-kis/src/config.rs:56,350-353`).
+    - 세션은 내용을 읽지 않는다. 97 이 `Test-Path` 로 존재만 본다.
+- **합격(1 의 설치 뒤).**
+  - `C:\stock\tmp\deploy-20261012a\cargo-build-paper-probe.log`·`cargo-build-execd-paper.log` 가 있다.
+  - deploy 로그에 `deploy.toml declares no [[paper]]` 줄이 **없다**.
+  - `C:\stock\bin\kis-paper-probe.exe` 가 있다.
+  - `C:\stock\tmp\deploy-20261012a\deploy-init.txt` 에 예상된 WARNING 2줄이 있다:
+    - `[[paper]] runs under 대표님's paper identity exemption …`
+    - `[[paper]] declared: stock-execd.exe must be the kis-paper-order build …`
+    - 출처: `deploy.rs:2466·2483`.
+  - `C:\stock\deploy\shadow_config.json` 에 `"paper"` 키가 있다.
+  - 설치 뒤에도 deploy.toml 에 블록이 그대로 있다.
+- **키를 받은 뒤 — 키 필요, 적기만 함(97 1회성 작업, 주문 0).**
+
+  ```powershell
+  C:\stock\bin\kis-paper-probe.exe --env-file C:/Users/ddolm/orca/stockbot-v3/env/kis-paper.env --token-cache C:/stock/state/kis-paper --ws-seconds 30
+  ```
+
+  - 플래그 근거: `rust/stock-broker-kis/src/bin/kis-paper-probe.rs:4,52-59`.
+  - 합격: 런북 §2 S4 — `orders_sent 0` · `submit_mode would_submit_only` · token·balance·buying_power·daily_ccld·notice `ok` · 보유 0.
+- **실패 시.**
+  - deploy init 이 `[[paper]]` 를 거부하면(런북 §4 조건) step f 에서 멈춘다. 블록을 고친 뒤 `-Step f,g,j,k,l -Stamp 20261012a -StopDesk` 로 이어 간다.
+  - 블록을 빼고 이어 가도 된다. 그때는 모의 execd 빌드가 설치되지만 선언이 없으므로 모의 venue 를 열지 않는다.
+  - 키가 없을 때 venue `DISABLED PAPER_ENV_MISSING` 이고 Shadow 는 READY 다. 이것은 설계대로이며 실패가 아니다.
+
+#### 3. IDENTITY_CHANGE 9행 (af b732e9ec)
+
+- **순서 제약.**
+  - 1 뒤에 한다. 새 휠·새 데스크·새 러너만 새 판정 종류를 안다. b732e9ec: "an older runner or desk refuses an unknown verdict in the lake".
+  - 그래서 `-StopDesk` 로 데스크를 내렸다가 step j 가 새 바이너리로 띄운 뒤에 적용한다.
+  - 9 전에 한다. step o 가 deploy init 직전에 Shadow 시험의 원장 라벨 `[runner] corporate_action_revision` 을 지금 lake 로 다시 계산한다(7932c75d). 그러므로 9 전에 적용한 판정이 시험 기록에 들어간다.
+- **명령(97, 저장소 루트).** job 머리말의 명령에 경로만 채웠다.
+  - `--market`·`--csv`·`--lake-root`·`--apply` 출처: `python/stockbot_io/jobs/commit_break_verdicts.py:4-6,97-107`.
+  - 환경은 `data-job.cmd` 와 같다(PYTHONPATH·PYTHONUTF8).
+  - 인터프리터는 저장소 밖 venv-dev 다. 설치 step f 가 새 stockcore 휠을 넣는다. 10-11 밤에 import 경로를 확인했다: job = 저장소 `python\stockbot_io\jobs\…`, stockcore = venv-dev site-packages.
+
+  ```powershell
+  Set-Location C:\Users\ddolm\orca\stockbot-v3
+  $env:PYTHONPATH = 'C:\Users\ddolm\orca\stockbot-v3\python;C:\Users\ddolm\orca\stockbot-v3'; $env:PYTHONUTF8 = '1'
+  C:\stock\venv-dev\Scripts\python.exe -m stockbot_io.jobs.commit_break_verdicts --market US --csv docs/research/2026-10-11-us-lane-identity/identity_verdicts.csv --lake-root C:/Users/ddolm/orca/stockbot-v3/data/lake/canonical
+  # 보고서가 아래 기준이면 같은 줄 끝에 --apply
+  ```
+
+- **합격.**
+  - dry-run exit 0. JSON 에서:
+    - `dry_run: true` · `rows_read 9` · `resolved 9` · `unresolved []` · `by_verdict {"IDENTITY_CHANGE": 9}` · `unchanged 0`.
+    - `added` 9행: `period=2016` AA, `period=2025` B·GOLD·WOLF, `period=2026` AKTS·ARIS·OBX·RNA·SHOT.
+  - stderr 에 `행 규칙 거부` 가 없다. dry-run 도 커밋과 같은 Rust 검증(`stockcore.lake_validate_rows`)을 거친다.
+  - `--apply` exit 0.
+  - 다시 dry-run 하면 `unchanged 9` · `added {}`(멱등).
+  - 원장 라벨이 바뀐다:
+
+    ```powershell
+    C:\stock\venv-desk\Scripts\python.exe -I C:\stock\src\scripts\ops\deploy\corporate_action_revision.py --lake-root C:/Users/ddolm/orca/stockbot-v3/data/lake/canonical --repo C:\stock\src
+    ```
+
+    이 명령의 출력이 10-11 밤 값 `price-policy.2026-10-11.9|ledger-sha256:c266cbcbfebc97fe` 와 달라진다.
+- **실패 시.**
+  - dry-run 이 exit 2(입력)·3(lake)이거나 `unresolved` 가 있으면 적용하지 않고 af·5a 에 보고한다.
+  - 적용한 행을 지우는 경로는 없다. 같은 레인·세션에 바로잡은 판정을 다시 커밋하면 다음 revision 이 그 행을 `supersedes` 한다(job 머리말 "커밋된 행은 고치지 않는다").
+
+#### 4. NAV v2 재계산 (2a 1ccbfb90, 런북 §7)
+
+- **순서 제약.**
+  - 1 뒤에 한다. 단독 토스 읽기는 1 의 step c 에서 멈췄다가 끝에 새 바이너리로 다시 떴다. 그러므로 오늘 표본은 v2 로 쓰인다.
+  - 재기동 전에 재계산하면 오늘 행이 다음 주기에 v1 로 돌아간다(런북 §7).
+- **명령(97, 키 불필요 — env 파일을 읽지 않는다).**
+  - 저장소 기본값 = `<repo>/data/state/toss_account.sqlite`.
+  - 사용법 출처: `rust/stock-broker-view/src/bin/stock-broker-view.rs:22-27`.
+
+  ```powershell
+  C:\stock\bin\stock-broker-view.exe recompute-capital --repo-root C:/Users/ddolm/orca/stockbot-v3
+  # 보고서가 아래 기준이면 같은 줄 끝에 --apply
+  ```
+
+- **합격.**
+  - dry-run exit 0, `mode DRY_RUN`.
+  - `restated` 는 최대 11일(09-28~10-11).
+  - `no_snapshot` 는 13일(09-15~09-27). 포지션 기록이 없어 v1 으로 남는다.
+  - `inputs_disagree []` · `snapshot_unreadable []`.
+  - 오늘(10-12)은 `current`.
+  - `--apply` exit 0, `mode APPLIED`.
+  - 다시 dry-run 하면 `restated []`.
+- **실패 시.**
+  - exit 1 = 값이 다른 날(`inputs_disagree`)만 남기고 나머지는 썼다. 목록을 보고한다. 재판정은 하지 않는다.
+  - exit 2 = 쓰기 없음.
+  - 되돌리는 명령은 없다. 각 표본 문서에 v1 값이 `restated.previous` 로 남는다.
+  - 표시 전용이다(`combined.basis` `DISPLAY_ONLY`, 사이징 무관).
+  - 재계산 뒤 원화 곡선은 09-28 에서 미장 보유분만큼 계단이 생긴다. 둘지 비울지는 97·정민님이 정한다.
+
+#### 5. edge stats US 재실행
+
+- **왜.**
+  - 지금 US `edge_stats` 세대 7(10-11 02:56 커밋)의 manifest 에는 `price-basis:price-policy.2026-10-10.6:…` 가 기록돼 있다(10-11 밤 확인).
+  - 새 릴리스의 규칙은 `price-policy.2026-10-11.9` 다(`rust/stock-data/src/adjust/view.rs:173`). .8 = 수령 배치 규칙(B), .9 = IDENTITY_CHANGE 절단.
+  - 3 뒤에 돌려야 9 레인 절단이 반영된다.
+- **명령(97).** 예약 작업을 한 번 실행한다. 작업 정의는 바꾸지 않는다.
+  - 작업 = `C:\stock\bin\stock-analysis.exe edge --market US --data-root data --threads 2`, 작업 폴더 저장소, Limited, 제한 30분, 정해진 실행 = 화~토 08:40.
+  - 같은 명령을 저장소 루트에서 직접 실행해도 된다.
+
+  ```powershell
+  schtasks /run /tn "\STOCK\STOCK Data edge stats US"
+  ```
+
+- **합격.**
+  - `Get-ScheduledTaskInfo -TaskPath '\STOCK\' -TaskName 'STOCK Data edge stats US'` 의 `LastTaskResult` 0.
+  - `data\lake\analysis\edge_stats\market=US\CURRENT` 가 7 → 8.
+  - 새 manifest `source_revisions` 에 `price-basis:price-policy.2026-10-11.9:` 로 시작하는 줄이 있다.
+  - `edge_events` 도 새 세대가 생긴다.
+- **실패 시.**
+  - lake 커밋은 원자적이라 실패하면 이전 세대가 CURRENT 로 남는다.
+  - 표시·연구 전용이다(러너 판단 입력 아님). 원인을 보고한 뒤 다시 실행한다.
+
+#### 6~7. DB 사본 리허설 + step o 리허설 (새 릴리스)
+
+- **언제·누가.**
+  - 1·3 뒤에 한다. IDENTITY_CHANGE 가 들어간 lake 로 deploy init 리허설·러너 부팅을 재야 Shadow 와 입력이 같다.
+  - 9 전에 33 이 한다.
+  - 설치·Shadow 실행과 겹치면 안 된다. 배포 스크립트 step c·o·h 는 이미지 **이름**으로 프로세스를 센다.
+  - 키 0. 운영 DB·운영 `bin` 은 쓰지 않는다(§3.1).
+- **명령.** `pwsh -File C:\Users\ddolm\orca\stockbot-v3\docs\research\2026-10-11-shadow-readiness\rehearse.ps1 -Phase <단계> …` 를 아래 순서로 실행한다.
+  - 행마다 그 단계의 합격 기준이다.
+  - `7` 표시 행이 step o 리허설이다. 순서는 운영 step o 와 같다: 운영자 편집·deploy init → 첫 부팅 → 레지스트리.
+
+| 순서 | `-Phase …` | 합격(무엇을 보면 통과) |
 |---|---|---|
-| 준비 | `prep -TaskStoreShim -Backup C:\stock\backup\pre-deploy-<설치 스탬프>` | DB 3개 sha = 백업 manifest · 바이너리 sha = 설치본 |
-| deploy init | `init -Edit s04` | 소요·최고 작업집합·최저 여유 메모리, 경고·미결합 capability |
-| 백업 | `backup` | step d 와 같은 `state_db.py backup` 소요 |
-| 첫 부팅(비승격, 봉인 그대로) | `firstboot` | §4.4 거부 사유 줄 |
-| 첫 부팅(편차: 읽히는 정의 사본) | `shim` → `firstboot` | 이관 10→릴리스 세대 소요(`HOST_OPEN_STAGE`), SERVING 까지 시간 |
-| 스텝 o | `packages` → `init -Edit acc -TaskStoreShim` → `retire` | handover(열린 후보·lot — lot > 0 이면 drain = 정민님 승인), supersede·activate·RETIRED |
-| 러너 | `runner -RunMinutes 10` | 부팅 단계별 시간, 부팅 중 메모리 궤적(5초)·최고치(runtime·execd), `sla.json` 측정 축, SLOW_STEP |
-| 재시작 | `restart` | 데운 DB 부팅 시간·복원·`host_migrate` 표지 |
-| 인벤토리 실험 | `legacy` | 스크래치 legacy_root 로 (A) 서빙 중 READY 철회·회복 시간 (B) manifest pid (C) 부팅 거부·재시작 예산 |
-| 롤백 | `restore` | `state_db.py restore` 소요·세대 복귀(증거는 먼저 scratchpad 로) |
-| 정리 | `cleanup` | 삭제한 용량 |
+| 6-1 | `prep -TaskStoreShim -Backup C:\stock\backup\pre-deploy-20261012a` | DB 3개 sha = 백업 manifest(runtime 10 · execution 5) · 바이너리 = 설치본 사본 · 리허설 운영자 파일에 운영 패키지 줄(S04 1.0.0 + ACC)과 `[[paper]]`(2 를 했다면) |
+| 7-1 | `init -Edit set -Commit <설치 릴리스 SHA>` | 로그의 편집 보고 = 패키지 8줄 · 표 `+STRUCTURE.SETUPS` `−OHLCV.M30 −OHLCV.H1 −STRUCTURE.BREAKOUT −BENCHMARK.MA50_MA200 −CALENDAR.TRADING_DAYS −THESIS.INVALIDATION −ACCUMULATION.TRANCHE_DUE` · `HIDDEN_GEM.GRADE` 주석 갱신. deploy init exit 0 · `rehearsal: Runner::boot passed with` 줄에 8개 전부·ACC 없음(`rehearsal names the set`) · 출력에 `refus` 없음. 소요·최고 작업집합·최저 여유 메모리 기록 — 셋업 8개(전 유니버스 STRUCTURE.SETUPS)로 처음 재는 값. 편차 1: 원장 라벨 재계산(`Set-ShadowLedgerLabel`)은 배포 스크립트에만 있어 리허설 사본은 설치 때 라벨을 쓴다. deploy init 은 라벨이 비어 있지 않은지만 보므로 합격 판정에는 영향이 없다 |
+| 6-2 | `backup` | step d 와 같은 `state_db.py backup` 성공(runtime 10 · execution 5 — 첫 부팅 전이어야 함) |
+| 6-3 | `firstboot` | 비승격·봉인 그대로 → `legacy_scan_incomplete` 거부(§4.4 를 새 릴리스로 재확인 — 기대값이 거부) |
+| 6-4 | `shim` → `firstboot` | 이관 10→21 · 5→8 소요(`HOST_OPEN_STAGE`)와 SERVING 까지 시간 · 세대 21/8 |
+| 7-2 | `packages` | `package-set.ps1` `Invoke-PackageSetRegistry`. handover S04 1.0.0 = 열린 후보 145 · lot 0 이 기대값(10-11 밤 실DB 읽기 전용 조사와 같음 — §5.1-5) → `register` 1회(8개) → `supersede S04_SWING_BREAKOUT@1.0.0 --by 1.5.0`(145 SUPERSEDED) → handover 재확인 clear → `activate` 1회 → list = 8 ACTIVE + `ACC_HIDDEN_GEM@1.0.0=RETIRED`. `work\packages.json` |
+| 6-5 | `runner -RunMinutes 10` | 셋업 8개로 러너 SERVING · 부팅 단계별 시간 · 메모리 궤적·최고치(runtime·execd) · `sla.json` 측정 축 · `SHADOW_SLOW_STEP` 반복 여부 |
+| 6-6 | `restart` | 데운 DB 재시작·복원·`host_migrate` 표지 |
+| 6-7 | `legacy` | 스크래치 legacy_root 실험 A(서빙 중 READY 철회·회복) · B(manifest pid) · C(부팅 거부·재시작 예산) |
+| 6-8 | `restore` | `state_db.py restore` 소요 · 세대 10/5 복귀(증거는 먼저 `C:\t\33-shadow-evidence`) |
+| 6-9 | `cleanup` | 리허설 프로세스 0 · 지운 용량 보고 |
 
-모든 시작 전에 리허설 프로세스 0·배포 실행 중 아님·여유 ≥ 3 GB, 실행 중 여유 < 900 MB 면 스택을 내리고 멈춘다(호스트 보호).
+- **실패 시.** 리허설은 운영에 쓰지 않으므로 되돌릴 것이 없다. `stop` → `cleanup` 하면 된다. 실행 중 여유가 900 MB 미만이면 스크립트가 스택을 내리고 멈춘다(호스트 보호).
+  - **7-1 거부**(`capabilities states what the deployment does not bind` · `is not stated` · 컴파일 거부 등) = 9 의 step o 가 같은 이유로 멈춘다는 뜻이다. Shadow 전에 `package-set.ps1` 를 고쳐 다시 커밋하고, 7-1 부터 다시 한다.
+  - **7-2 에서 lot > 0** = drain(정민님 승인)이 먼저다. Shadow 를 보류한다.
+  - **6-5 메모리**가 OPS-15 예산(512 MiB)을 넘으면 Shadow 는 시작할 수 있다. 다만 soak 시계 조건(§3.8)을 정민님이 정해야 한다.
+
+#### 8. 데스크 메모리·지연 실측
+
+- **언제·누가.** 1 이 새 데스크를 띄운 뒤(step j)에 33 이 한다. 6~7 이 끝난 뒤(메모리 경쟁 없이), 9 전에 한다.
+- **명령.**
+  - 메모리: 기동 +5분 · +30분 · 지연 측정 직후에 3회 읽는다(읽기 전용).
+
+    ```powershell
+    Get-Process stock-surface | Select-Object Id, StartTime, @{n='ws_mb';e={[int]($_.WorkingSet64/1MB)}}, @{n='peak_ws_mb';e={[int]($_.PeakWorkingSet64/1MB)}}, @{n='private_mb';e={[int]($_.PrivateMemorySize64/1MB)}}
+    ```
+
+  - 지연: plan/UI.md §11 예산을 `ui/desk/scripts/perf-gate.mjs` 로 잰다.
+    - 자체 headless Chrome 프로필을 쓰고, 끝나면 그 프로필만 지운다.
+    - node v24.19.0 · Chrome 설치를 10-11 밤 확인했다.
+
+    ```powershell
+    node C:\Users\ddolm\orca\stockbot-v3\ui\desk\scripts\perf-gate.mjs --base http://127.0.0.1:9120/ --out C:\t\33-perf --json
+    ```
+
+- **합격.**
+  - perf-gate exit 0 = §11 예산 전부 통과: 첫 화면 차가운 3 s · 따뜻한 1.5 s · 전환 600/150 ms 등.
+  - 다른 exit: 1 = 예산 실패(목록이 나옴) · 2 = 준비 안 됨 · 3 = 하네스 오류.
+  - 메모리는 예산이 없다(§11 은 전송량·지연 예산뿐). 기준선과 비교해 기록한다:
+    - 설치본 20261011c 데스크(16:45 기동, 10-11 22:2x 읽음): private 2,805 MB · WS 323 MB · WS 최고 1,686 MB.
+    - 고치기 전 기록: 6.2 GB(35634ae9).
+    - 30분 동안 private 가 계속 늘면 보고한다.
+- **실패 시.** 측정만 하므로 되돌릴 것이 없다. `C:\t\33-perf` 는 결과를 문서에 옮긴 뒤 지운다. perf-gate 가 실패하면 화면 문제로 97·5a 에 보고한다. Shadow 를 막을지는 97 이 판단한다.
+
+#### 9. Shadow 시작
+
+§5.1 조건을 확인한 뒤 §5.2 의 한 줄을 실행한다(정민님 관리자 PowerShell, `-Stamp 20261012a`). 이 순서에서 운영 레지스트리를 바꾸는 것은 step o 가 처음이다. step o 가 하는 일:
+
+1. 운영자 편집: 패키지 8줄 · 표 +1/−7 · HIDDEN_GEM.GRADE 주석 · 원장 라벨.
+2. deploy init.
+3. 첫 부팅 이관.
+4. handover.
+5. register.
+6. supersede.
+7. activate 1회.
+
+계약 v1.5 §0 의 "1.5.0 활성화 때 1.4.0 = NO_NEW" 는 해당이 없다. 1.4.0 은 배포된 적이 없다(운영 레지스트리 = S04 1.0.0, 97). S04 는 1.0.0 → 1.5.0 재버전 경로(supersede → activate)를 탄다.
 
 ### 3.7 수집기·broker_view 단독 → 러너 소유 전환
 
@@ -175,36 +444,100 @@
 
 ## 5. Shadow 시작 명령 · 되돌리기 · 첫 1시간 확인
 
-> 이 절의 명령은 정민님 Shadow 승인 뒤 PM 97(또는 정민님)이 실행한다. 33 은 실행하지 않는다. 아래의 스탬프 `20261011c`·보관본 `archive-20261011c` 는 오늘(fd444624) 설치 기준이다 — Shadow 는 셋업 22종 + D3 반영 설치 뒤이므로 **그 설치의 스탬프·보관본으로 바꿔** 쓴다(절차·확인 항목은 같다). 승격 실행이 필요함은 §4.4 시험으로 확인했고(2026-10-11), 소요 시간은 그때의 §3 리허설로 확정한다.
+> 이 절의 명령은 정민님의 Shadow 승인 뒤 PM 97(또는 정민님)이 실행한다. 33 은 실행하지 않는다.
+>
+> - 스탬프 `20261012a`·보관본 `archive-20261012a`·백업 `pre-deploy-20261012a` 는 10-12 설치(§3.2~3.6 의 1) 기준이다. 그 설치가 다른 스탬프로 돌았으면 그것으로 바꿔 쓴다.
+> - 승격 실행이 필요함은 §4.4 시험으로 확인했다(2026-10-11).
+> - 소요 시간은 §3.2~3.6 의 6~7 리허설로 확정한다.
 
 ### 5.1 시작 전 조건(모두 확인 뒤 실행)
 
-1. **설치 완료**: fd444624 설치(스탬프 `20261011c`) 끝, `C:\stock\tmp\deploy-20261011c\deploy-state.json` 에 `commit`·`bundle`·`backup_manifest` 가 있음. Shadow 단계는 반드시 **같은 `-Stamp 20261011c`** 로 돈다(o·h 가 이 파일의 릴리스·번들을 읽고, 롤백이 이 스탬프의 백업을 쓴다).
-2. **스크립트 수정 반영**: step h 로그 위치 · 인터프리터 사전 점검 · `-RollbackNoStart` 가 본선 `scripts\ops\deploy\deploy-20261006.ps1` 에 있어야 한다 — 없으면 step h 가 SERVING 뒤 멈춘다(§4.3). **반영됨**: e540cb2f(acc04a7c)·b604384b(2a7eb23f), 2026-10-11.
-3. **§2 판정표의 BLOCKER 처리**: 항목 7 준비도 탐침(KR·US) 결과 READY · 항목 8 은 97 판단 · OWNER 항목은 정민님 결정.
-4. **§4.2**: cutover 생성 시각 대조(본선 9c0c533c)가 그 설치에 들어 있는지 확인. 없으면 `data\state\active_runtime.json` → `active_runtime.json.retired-20261011` 이름 변경(97, 보호 경로 승인).
-5. **저장소 인터프리터 0**: 모든 세션이 `C:\stock\venv-dev\Scripts\python.exe` 로 바꿨거나 실행 중인 저장소 python 이 없음(acc04a7c 의 사전 점검이 o·h 직전에 다시 본다).
-6. **메모리**: cargo/rustc 없음, 물리 여유 ≥ 3 GB(스크립트 자체 하한은 1.5 GB). 리허설 스택이 떠 있지 않음(이미지 이름으로 세므로 step c 거부).
-7. **시점**: KR·US 장 밖(일요일 밤이 가장 안전 — US 월요일 정규장은 10-12 22:30 KST, KR 은 10-12 09:00). 수집기 창은 KR 08:50부터.
-8. **soak 를 셀 거라면**(§3.8): 시작 직전 재부팅 → w32time 동기 확인(관리자) → 시작. 기반 측정만이면 생략 가능.
+1. **설치 완료.**
+   - 스탬프 `20261012a`, `C:\stock\tmp\deploy-20261012a\deploy-state.json` 에 `commit`·`bundle`·`backup_manifest` 가 있다(§3.2~3.6 의 1).
+   - Shadow 단계는 반드시 **같은 `-Stamp 20261012a`** 로 돈다. o·h 가 이 파일의 릴리스·번들을 읽고, 롤백이 이 스탬프의 백업·보관본을 쓴다.
+   - 새 릴리스 세대 = runtime 21 · execution 8(`rust/stock-domain/src/sqlite.rs` 본선 9ebe976c: `RUNTIME_SCHEMA_VERSION` 21 · `EXECUTION_SCHEMA_VERSION` 8). 운영 DB 는 아직 10/5 다(10-11 밤 확인, 설치는 이관하지 않음). 이관은 step o 의 첫 부팅이 한다.
+2. **배포 스크립트(저장소 작업 트리 — Shadow 단계는 저장소의 스크립트를 실행한다).** 다음이 모두 들어 있어야 한다:
+   - step o 세트: 31dd830e = STR-31 세트·capability 표·한 번의 activate · e59f1e3f = HIDDEN_GEM.GRADE 주석·freshness · 7932c75d = 원장 라벨 재계산.
+   - step h 로그: e540cb2f·b604384b.
+   - `-RollbackNoStart`.
+3. **IDENTITY_CHANGE 적용됨**(§3.2~3.6 의 3). 다시 dry-run 하면 `unchanged 9` 다.
+   - step o 가 그 원장으로 `[runner] corporate_action_revision` 을 다시 쓴다.
+   - 로그 줄: `[runner] corporate_action_revision <설치 때 값> -> <지금 값>`.
+4. **6~7 리허설 통과.** 새 릴리스로 사본에서 다음이 모두 통과했다:
+   - step o 편집 + deploy init(세트 8, `refus` 없음).
+   - 레지스트리 순서(8 ACTIVE + ACC RETIRED).
+   - 러너 부팅.
+   그리고 리허설 프로세스가 0 이다(`cleanup` 끝).
+5. **레지스트리 예상(10-11 밤 운영 `runtime.sqlite` 읽기 전용 조사, `mode=ro`, 크기·수정 시각 불변).**
+   - 열린 lot 0 · 진행 중 주문 0 · 살아 있는 자본 예약 0.
+   - 열린 후보는 `S04_SWING_BREAKOUT` 1.0.0 의 145건뿐이다(OBSERVING 53 · SCENARIO_READY/ARMED 9 · SCENARIO_READY/WATCH 83). ACC 는 0건.
+   - supersede 를 막는 진입 상태는 Triggered·OrderPending·Active 다(`packages.rs:1662`). 그러므로 step o = 145건 SUPERSEDED → activate 로 예상한다.
+   - 최종 판정은 첫 부팅 이관 뒤의 handover 다. lot > 0 이면 step o 가 drain 안내를 찍고 레지스트리를 바꾸지 않은 채 멈춘다(drain = 정민님 승인).
+6. **§2 판정표의 BLOCKER 처리.** 항목 7 준비도 탐침(KR·US) 결과 READY · 항목 8 은 97 판단 · OWNER 항목은 정민님 결정.
+7. **§4.2.** cutover 생성 시각 대조(9c0c533c, 10-11 18:00)는 지금 설치본(eb23c801·fd444624)에는 **없고** 본선 HEAD 에는 있다(10-11 밤 `git merge-base --is-ancestor`: fd444624·eb23c801 exit 1, HEAD exit 0). 그래서 10-12 설치 릴리스에 들어가는지 확인한다:
+   - 명령: `git -C C:\Users\ddolm\orca\stockbot-v3 merge-base --is-ancestor 9c0c533c <deploy-state.json 의 commit>; $LASTEXITCODE`.
+   - 0 이면 manifest 이름 변경은 필요 없다.
+   - 0 이 아니면 step h 전에 `data\state\active_runtime.json` → `active_runtime.json.retired-20261012` 이름 변경(97, 보호 경로 승인).
+8. **저장소 인터프리터 0.** 모든 세션이 `C:\stock\venv-dev\Scripts\python.exe` 를 쓰고 실행 중인 저장소 python 이 없어야 한다. 사전 점검(acc04a7c)이 o·h 직전에 다시 본다.
+9. **메모리.**
+   - cargo/rustc 없음, 물리 여유 ≥ 3 GB(스크립트 자체 하한은 1.5 GB).
+   - 리허설 스택이 떠 있지 않음 — 이미지 이름으로 세므로 step c 가 거부한다.
+10. **시점.** KR·US 장 밖. 10-12(월)이면 KR 마감 뒤(15:40~)부터 US 정규장(22:30 KST) 전이 맞다. 수집기 창은 KR 08:50부터다.
+11. **모의.**
+    - `[[paper]]` 가 설치에 들어갔고(§3.2~3.6 의 2) 키 파일이 아직 없으면, venue 는 `DISABLED PAPER_ENV_MISSING` 이고 Shadow 는 READY 다(설계, `a_paper_account_declared_before_its_key_is_off_and_shadow_is_ready`).
+    - `KIS_PAPER_SUBMIT=1` 은 별도 승인이다(런북 §2 S6).
+12. **soak 를 셀 거라면**(§3.8): 시작 직전 재부팅 → w32time 동기 확인(관리자) → 시작. 기반 측정만이면 생략할 수 있다.
 
 ### 5.2 실행 명령
 
-먼저 계획 미리보기(읽기 전용 — 상태를 바꾸는 줄은 `WHATIF:` 로만 찍힌다. 로그가 설치 로그에 섞이지 않게 다른 스탬프. 그 스탬프에는 `deploy-state.json` 이 없으므로 릴리스 확인(세대·패키지 diff)은 저장소 HEAD 기준으로 찍힌다 — 미리보기용으로는 무해, 본 실행은 반드시 `-Stamp 20261011c`):
+먼저 계획 미리보기를 한다(읽기 전용 — 상태를 바꾸는 줄은 `WHATIF:` 로만 찍힌다).
+
+- 로그가 설치 로그에 섞이지 않게 다른 스탬프를 쓴다.
+- 그 스탬프에는 `deploy-state.json` 이 없으므로 릴리스 확인(세대·패키지 diff)은 저장소 HEAD 기준으로 찍힌다. 미리보기에는 무해하다. 본 실행은 반드시 `-Stamp 20261012a` 다.
+- 10-11 밤에 `-Step o` 만으로 미리보기했다. 결과: 패키지 8줄·표 +1/−7·HIDDEN_GEM.GRADE 주석 계획 로그 → first boot 지점에서 정지(운영 DB gen 10/5) → exit 0, deploy.toml 불변.
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\ddolm\orca\stockbot-v3\scripts\ops\deploy\deploy-20261006.ps1 -Step b,c,g,o,h,i,j,k,m,n,l -StopDesk -ShadowStart -Stamp 20261011w -WhatIf
+powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\ddolm\orca\stockbot-v3\scripts\ops\deploy\deploy-20261006.ps1 -Step b,c,g,o,h,i,j,k,m,n,l -StopDesk -ShadowStart -Stamp 20261012w -WhatIf
 ```
 
-본 실행 — 아래 한 줄을 **관리자 PowerShell** 에 그대로 붙여 넣는다(비승격이면 step o 첫 부팅이 거부됨, §4.4 시험으로 확인; 스탬프만 그 설치의 것으로):
+본 실행은 아래 한 줄을 **관리자 PowerShell** 에 그대로 붙여 넣는다.
+
+- 비승격이면 step o 첫 부팅이 거부된다(§4.4 시험으로 확인).
+- `-PackageSet` 은 쓰지 않는다. 기본값이 STR-31 세트이고, `-RetireStrategies` 기본값이 ACC_HIDDEN_GEM 이다.
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\ddolm\orca\stockbot-v3\scripts\ops\deploy\deploy-20261006.ps1 -Step b,c,g,o,h,i,j,k,m,n,l -StopDesk -ShadowStart -Stamp 20261011c
+powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\ddolm\orca\stockbot-v3\scripts\ops\deploy\deploy-20261006.ps1 -Step b,c,g,o,h,i,j,k,m,n,l -StopDesk -ShadowStart -Stamp 20261012a
 ```
 
-단계 의미(스크립트 머리말): b 감시기·desk_sections 끔 → c 단독 수집기·토스 읽기 정지(끝에 재등록·기동, stockctl 에 양보) + 데스크 정지 → g DB 예열 → o S04 1.4.0 활성(deploy init 리허설 · 첫 부팅 이관 10→21 / 5→8 · handover · register · supersede · activate) + ACC 퇴역 → h 러너 기동(`schtasks /run "STOCK Rust runner"`, Highest) · SERVING · 세대 21/8 확인 → i desk_sections 씨앗·예약 → j 데스크 → k 감시기 → m runner_inputs 3작업 켬 → n 로그온 러너 줄 복원 → l 요약. 실행 로그 = `C:\stock\logs\deploy-20261011c.log`, 스택 로그 = `C:\stock\logs\stack.log`.
+단계 의미(스크립트 머리말):
 
-중단되면: 스크립트가 "Resume with -Step <next>" 를 찍는다. h 가 SERVING 뒤 표지 확인에서 멈췄다면 러너는 돌고 있으므로 `-Step i,j,k,m,n,l -ShadowStart -Stamp 20261011c` 로 이어 간다. 단독 둘은 중단 시 꺼진 채 남는다 — 롤백이 아니면 `C:\stock\bin\register-collector-standalone.ps1 -Child collector -Run` / `-Child broker_view -Run`.
+- **b** 감시기·desk_sections 를 끈다.
+- **c** 단독 수집기·토스 읽기를 멈추고(끝에 재등록·기동, stockctl 에 양보) 데스크를 내린다.
+- **g** DB 를 예열한다.
+- **o** STR-31 세트를 활성한다:
+  1. 운영자 편집: 패키지 8줄, capability 표 +STRUCTURE.SETUPS / −7, HIDDEN_GEM.GRADE 주석, 원장 라벨.
+  2. deploy init 리허설.
+  3. 첫 부팅(러너 없이) 이관 10→21 / 5→8.
+  4. 전략별 handover.
+  5. register 1회.
+  6. supersede(S04 1.0.0 후보 145).
+  7. activate 1회: 8 ACTIVE + ACC_HIDDEN_GEM RETIRED.
+- **h** 러너를 띄운다(`schtasks /run "STOCK Rust runner"`, Highest) → SERVING → 세대 21/8 확인.
+- **i** desk_sections 씨앗·예약.
+- **j** 데스크.
+- **k** 감시기.
+- **m** runner_inputs 3작업을 켠다.
+- **n** 로그온 러너 줄을 복원한다.
+- **l** 요약.
+
+실행 로그 = `C:\stock\logs\deploy-20261012a.log`, 스택 로그 = `C:\stock\logs\stack.log`.
+
+중단되면:
+
+- 스크립트가 "Resume with -Step <next>" 를 찍는다.
+- o 가 supersede 뒤에 멈췄으면 `NOT ACTIVATED AFTER THE SUPERSESSION - DO NOT START THE RUNNER` 가 찍힌다. 그때는 h 로 가지 말고 원인을 고친 뒤 `-Step o,h,i,j,k,m,n,l -ShadowStart -Stamp 20261012a` 로 o 부터 다시 한다(supersede·register 는 멱등).
+- h 가 SERVING 뒤 표지 확인에서 멈췄으면 러너는 돌고 있다. `-Step i,j,k,m,n,l -ShadowStart -Stamp 20261012a` 로 이어 간다.
+- 단독 둘은 중단 시 꺼진 채 남는다. 롤백이 아니면 `C:\stock\bin\register-collector-standalone.ps1 -Child collector -Run` / `-Child broker_view -Run`.
 
 ### 5.3 되돌리기 — 두 단계
 
@@ -214,14 +547,24 @@ powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\ddolm\orca\stockbot
 schtasks /change /tn "\STOCK\STOCK Stack watchdog" /disable
 C:\stock\bin\stockctl.exe stop C:/stock/state --namespace stockbot-shadow --runtime-sid S-1-5-21-1367474777-677569335-3138092759-1001 --account KR-SHADOW-1 --config C:/stock/deploy/stockctl.toml
 ```
-(`human IPC timeout` 이면 15초 뒤 같은 명령 재시도 — 스크립트 `Stop-Stack` 과 같은 방식.) 그 뒤: runner_inputs 3작업 끄기(`STOCK Data symbol_features kr_status_hot`, `STOCK Data runner_inputs disclosures_kr`, `… disclosures_us`) · 로그온 러너 줄 다시 보류(`C:\stock\tmp\deploy-20261011c\stack-boot.cmd.held` → `C:\stock\bin\stack-boot.cmd`) · 감시기 켜기(러너 STOPPED 는 건드리지 않음). 단독 수집기·토스 읽기는 stockctl 이 사라지면 스스로 넘겨받는다(최대 15분, 즉시 원하면 `-Run`).
+(`human IPC timeout` 이면 15초 뒤 같은 명령 재시도 — 스크립트 `Stop-Stack` 과 같은 방식.) 그 뒤: runner_inputs 3작업 끄기(`STOCK Data symbol_features kr_status_hot`, `STOCK Data runner_inputs disclosures_kr`, `… disclosures_us`) · 로그온 러너 줄 다시 보류(`C:\stock\tmp\deploy-20261012a\stack-boot.cmd.held` → `C:\stock\bin\stack-boot.cmd`) · 감시기 켜기(러너 STOPPED 는 건드리지 않음). 단독 수집기·토스 읽기는 stockctl 이 사라지면 스스로 넘겨받는다(최대 15분, 즉시 원하면 `-Run`).
 
-**(B) 전체 롤백(세대 10/5 DB + 직전 릴리스 5ac7ef4f)** — 릴리스 결함일 때. **`-RollbackArchive` 를 반드시 이번 설치의 보관본으로**(기본값 archive-20261005 는 09-29 릴리스), **`-RollbackNoStart` 를 반드시**(5ac7ef4f 는 Shadow 를 서빙한 적이 없다 — 붙이지 않으면 h 이후 롤백이 그 러너를 자동 기동한다). `-RollbackNoStart` 는 본선 스크립트에 e540cb2f 부터 있다 — 그 전 스크립트로 실행하면 알 수 없는 매개변수로 **아무것도 하지 않고** 멈춘다:
+**(B) 전체 롤백(세대 10/5 DB + 직전 릴리스 = 20261011c 설치본 eb23c801)** — 릴리스 결함일 때.
+
+- **`-RollbackArchive` 를 반드시 이번 설치의 보관본으로** 준다(기본값 archive-20261005 는 09-29 릴리스).
+- **`-RollbackNoStart` 를 반드시** 붙인다. eb23c801 은 Shadow 를 서빙한 적이 없다 — 붙이지 않으면 h 이후 롤백이 그 러너를 자동 기동한다. `-RollbackNoStart` 는 본선 스크립트에 e540cb2f 부터 있다 — 그 전 스크립트로 실행하면 알 수 없는 매개변수로 **아무것도 하지 않고** 멈춘다:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\ddolm\orca\stockbot-v3\scripts\ops\deploy\deploy-20261006.ps1 -Rollback -Stamp 20261011c -RollbackArchive C:\stock\bin\archive-20261011c -RollbackNoStart
+powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\ddolm\orca\stockbot-v3\scripts\ops\deploy\deploy-20261006.ps1 -Rollback -Stamp 20261012a -RollbackArchive C:\stock\bin\archive-20261012a -RollbackNoStart
 ```
-하는 일: 감시기·desk_sections 끔 → 데스크 정지 → 감사 stop(15초마다 재시도, 5분) → DB 복원(`backup\pre-deploy-20261011c`, 운영 파일은 `post-deploy-<시각>` 으로 보존) → 보관본 파일 복원 → 작업 상태 복원 → m·n 되돌림 → 데스크 → 감시기. Shadow 동안 쌓인 기록은 보존 폴더에만 남는다. LIVE-12 기업행동이 lot 에 적용된 뒤에는 바이너리만 되돌리는 롤백이 불가(머리말 "NO BINARY-ONLY ROLLBACK") — 이 (B) 경로만 쓴다.
+하는 일: 감시기·desk_sections 끔 → 데스크 정지 → 감사 stop(15초마다 재시도, 5분) → DB 복원(`backup\pre-deploy-20261012a`, 운영 파일은 `post-deploy-<시각>` 으로 보존) → 보관본 파일 복원 → 작업 상태 복원 → m·n 되돌림 → 데스크 → 감시기. Shadow 동안 쌓인 기록은 보존 폴더에만 남는다. LIVE-12 기업행동이 lot 에 적용된 뒤에는 바이너리만 되돌리는 롤백이 불가(머리말 "NO BINARY-ONLY ROLLBACK") — 이 (B) 경로만 쓴다.
+
+**step o 의 레지스트리 변경은 (B)로만 되돌린다.**
+
+- RETIRED 는 끝 상태다. ACC_HIDDEN_GEM 을 RETIRED 로 둔 리비전 뒤에는 `stockctl packages rollback` 으로 앞 리비전(ACC ACTIVE)으로 갈 수 없다(`packages.rs` `membership`: 한 번이라도 RETIRED 로 배포된 패키지는 다시 ACTIVE·NO_NEW 불가 — `RetiredTerminal`).
+- supersede 로 닫힌 S04 1.0.0 후보 145건도 다시 열 수 없다.
+- (B) 의 DB 복원만이 step o 이전 레지스트리(백업 `pre-deploy-20261012a` 안)를 되돌린다.
+- deploy.toml 은 (B) 가 보관본의 것으로 되돌린다. 보관본 = 설치 step e 때의 파일 = 패키지 S04 1.0.0 + ACC.
 
 **셋업 사다리 로트가 한 번이라도 열린 뒤에는 이전 릴리스로 되돌리지 않는다**(WP-D a004e688, 근거 2a 보고). `LadderMemory` 에 `setup` 필드가 생겼다(`manage.rs:2327-2336`). 이 구조체는 `deny_unknown_fields` 이고, `setup` 필드는 셋업 사다리 로트에만 기록된다. 그래서 옛 바이너리는 `setup:true` 사이드카를 복원하지 못한다. 이전 릴리스로 되돌리기는 **셋업 사다리 로트가 처음 열리기 전까지만 안전**하다. 그 뒤에는 롤백 대신 kill + 보호 청산을 먼저 하고 되돌린다.
 
@@ -231,7 +574,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\ddolm\orca\stockbot
 |---|---|---|---|
 | h 직후 | 스택 상태 | `C:\stock\bin\stockctl.exe health C:/stock/state --config C:/stock/deploy/stockctl.toml` | stockctl SERVING · runtime/execd `host_safety_verified=true`·`execution_connected=true`·fault 없음 · collector IDLE/STREAMING · broker_view SYNCED |
 | h 직후 | 부팅 기록 | `C:\stock\logs\stack.log` | `HOST_OPEN_STAGE`(runtime·execd) · `SHADOW_RUNNER_BOOTED` · `SHADOW_BOOT_REFUSED`/`HOST_COMPOSITION_REFUSED`/`old Python daemon` 없음 |
-| h 직후 | 세대·패키지 | 요약(l) 줄 · `stockctl packages list C:/stock/state` | runtime 21 · execution 8 · `S04_SWING_BREAKOUT@1.4.0=ACTIVE` · `ACC_HIDDEN_GEM@1.0.0=RETIRED` |
+| h 직후 | 세대·패키지 | 요약(l) 줄 · `stockctl packages list C:/stock/state` · deploy 로그 o 절 | runtime 21 · execution 8 · `S04_SWING_BREAKOUT@1.5.0=ACTIVE` · `S04_SWING_RETEST@1.0.0` · `S03S_SWING_PULLBACK_BUY@1.0.0` · `S06_SWING_TREND_FOLLOW@1.0.0` · `S07_EVENT_GAP_FILL@1.0.0` · `S08_EVENT_CONTINUATION@1.0.0` · `S09_VALUE_PULLBACK_BUY@1.0.0` · `S10_WYCKOFF_SPRING@1.0.0` 모두 `=ACTIVE` · `ACC_HIDDEN_GEM@1.0.0=RETIRED` · o 로그에 `supersede: 145 open candidate(s) of S04_SWING_BREAKOUT@1.0.0 …`(첫 부팅 뒤 수와 같아야 함)·`activate: revision N -> N+1` · deploy.toml `corporate_action_revision` = 3 뒤 값 |
 | h 직후 | 프로세스 | 작업 관리자/CIM | `stock-stream.exe` 1개·`stock-broker-view.exe` 1개(단독 감독은 `collector-standalone.log` 에 양보 줄) · 저장소 `.venv` python 0 |
 | 첫 10분 | 틱·지연 | `stack.log` `SHADOW_RUNNER_TICK`·`SHADOW_SLOW_STEP` | 거부(`refused`) 없음 · 1초 넘는 단계가 매 틱 반복되지 않음(과거 09-27~10-04: SLOW_STEP 41,301줄) |
 | 첫 10분 | SLA | `C:\stock\state\health\sla.json` | 측정 축 목록(여섯 계수 축) · RSS/private vs 512 MiB · host step p95/p99 vs 10/25 ms |
@@ -253,6 +596,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\ddolm\orca\stockbot
 | 비승격 첫 부팅 | 설치본 `stockctl.exe` 사본 + 스크래치 상태 + 더미 자식, `stockctl start` 1회(2026-10-11 16:5x, 97 공지 뒤) | 3.7 초 거부, 봉인 불일치 1건(§4.4) |
 | PID 대역 | 2026-10-11 15:0x `Get-Process` | §4.2 |
 | 정본 인용 확인 | `strategies/`·`tests/` 에서 바꾼 정본 문장 인용 Grep | 0건(정정 커밋 5b390d07) |
+| step o 운영자 편집(밤) | `package-set.ps1` `Edit-PackageSetOperatorText` 를 `C:\stock\etc\deploy.toml` 읽기 전용 사본 위에서 Windows PowerShell 5.1·pwsh 7 로 실행 | 설치본(S04 1.0.0 + ACC)에 적용하면 표 계산이 지금 표 16개와 같다(차이는 관리 주석뿐). STR-31: 패키지 8줄 · `+STRUCTURE.SETUPS` · −7 표 · HIDDEN_GEM.GRADE 주석이 S04 1.5.0 optional CONFIRMATORY 로 바뀐다 · CRLF 보존. 두 번째 실행은 변경 0. 단일 경로·`-NoCapabilityReconcile`·max_staleness 불일치는 거부. 사본 끝에 §3.2~3.6-2 의 `[[paper]]` 블록(env_file 은 자리표시 경로)을 붙여도 결과가 같고, 블록은 바이트 그대로 남는다(파일 diff) |
+| step o 레지스트리 순서(밤) | `Invoke-PackageSetRegistry` 를 가짜 `stockctl packages`(JSON 상태 파일, packages.rs 관문 재현)에 두 셸로 실행 | 8개 시나리오가 설계대로다: 정상 · 재실행 쓰기 0 · S04 lot · ACC lot · supersede 뒤 activate 거부 → `DO NOT START THE RUNNER` · supersede 거부 · 다른 버전 후보 · 빈 레지스트리 |
+| step o WhatIf(밤) | `-Step o -ShadowStart -WhatIf -Stamp 20261011wo` 를 운영 설치본에서 3회 | 계획이 로그에 찍히고 first boot 지점에서 멈춤(운영 DB gen 10/5), exit 0, deploy.toml sha 불변. 생긴 로그는 지웠다 |
+| 원장 라벨(밤) | `Set-ShadowLedgerLabel` 을 AST 로 떼어 저장소 checkout 으로 실행, `corporate_action_revision.py` 를 venv-desk `-I` 로 읽기 전용 실행 | 지금 라벨은 `price-policy.2026-10-11.9\|ledger-sha256:c266cbcbfebc97fe`. 사본에서 1줄이 바뀌고 두 번째 실행은 변경 0 |
+| 운영 레지스트리 조사(밤) | `C:\stock\state\runtime.sqlite` `mode=ro`(venv-dev `-I`), 크기·수정 시각 전후 동일 | user_version 10. 열린 lot 0 · 진행 중 주문 0 · 예약 0. 열린 후보는 S04 1.0.0 145건(OBSERVING 53 · ARMED 9 · WATCH 83) |
+| 데스크 기준선(밤) | `Get-Process` 읽기 | 설치본 20261011c 데스크: private 2,805 MB · WS 323 MB · WS 최고 1,686 MB |
+| US edge 세대(밤) | `data\lake\analysis\edge_stats\market=US` manifest 읽기 | CURRENT 7, `price-policy.2026-10-10.6` 로 계산됨 |
 
 ### 6.2 사고 1건
 
