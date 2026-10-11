@@ -1491,6 +1491,10 @@ pub struct Manifest {
     pub package_sha256: String,
     /// The compiled package hash.
     pub package_hash: String,
+    /// The package's fingerprint PM axis (`pm_policy_version`): the `pm` key of
+    /// a capital-priority row (STR-31 §5) measured with the package's own
+    /// management. A variant run records what it changed in `manage`.
+    pub pm_axis: String,
     /// sha256 of the running executable.
     pub engine_build: String,
     /// The management applied.
@@ -1507,7 +1511,8 @@ fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
-/// The package's `SWING_PM_V4` as a [`ManagePlan`], and its package hash.
+/// The package's `SWING_PM_V4` as a [`ManagePlan`], its package hash and its
+/// fingerprint PM axis (`pm_policy_version`).
 ///
 /// # Errors
 ///
@@ -1517,7 +1522,7 @@ pub fn manage_plan(
     market: MarketId,
     source: &str,
     variant: Variant,
-) -> Result<(ManagePlan, String), L2Error> {
+) -> Result<(ManagePlan, String, String), L2Error> {
     let ctx = crate::packages::context(0).map_err(|e| refused(format!("compile context: {e}")))?;
     let compiled =
         stock_strategy::compile(source, &ctx).map_err(|e| refused(format!("package: {e}")))?;
@@ -1564,7 +1569,7 @@ pub fn manage_plan(
         fees,
         slippage,
     };
-    Ok((plan, compiled.package_hash))
+    Ok((plan, compiled.package_hash, compiled.abi.pm_policy_version))
 }
 
 fn column<'b, A: 'static>(batch: &'b RecordBatch, name: &str) -> Result<&'b A, L2Error> {
@@ -1767,7 +1772,7 @@ pub fn run(request: &L2Request) -> Result<Manifest, L2Error> {
         fallback_breakeven: request.fallback_breakeven,
         adds: request.adds.unwrap_or(market == MarketId::Kr),
     };
-    let (mut plan, package_hash) = manage_plan(market, &source, variant)?;
+    let (mut plan, package_hash, pm_axis) = manage_plan(market, &source, variant)?;
     if request.no_cap {
         plan.variant.stop_width_cap_ppm = None;
     }
@@ -1875,6 +1880,7 @@ pub fn run(request: &L2Request) -> Result<Manifest, L2Error> {
         candidates_sha256: sha256_hex(&candidate_bytes),
         package_sha256: sha256_hex(source.as_bytes()),
         package_hash,
+        pm_axis,
         engine_build,
         manage: serde_json::json!({
             "pivot_bars": plan.pivot_bars,
@@ -2023,6 +2029,21 @@ mod tests {
 
     fn px(raw: i64) -> Price {
         Price::new(raw, 0).unwrap()
+    }
+
+    /// `strategies/capital/setup_priority.v1.json` names the seven M15 setup
+    /// packages' PM axis by recomputing the compiler's digest
+    /// (`fingerprint.rs` `pm_policy_version`); their position body is S04
+    /// 1.4.0's verbatim, so the compiled 1.4.0 axis must be that token.
+    #[test]
+    fn s04_1_4_0_pm_axis_is_the_priority_tables_m15_token() {
+        let ctx = crate::packages::context(0).unwrap();
+        let source = S04_1_4_0.replace("\r\n", "\n");
+        let compiled = stock_strategy::compile(&source, &ctx).unwrap();
+        assert_eq!(
+            compiled.abi.pm_policy_version,
+            "4.0.0+SWING_PM_V4@1.0.0#1f1c5c0d99ba4ecd05bd1c25b603ce709bf758321d6867760d24676142173f10"
+        );
     }
 
     fn plan(adds: bool) -> ManagePlan {
