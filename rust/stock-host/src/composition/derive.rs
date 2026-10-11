@@ -2162,6 +2162,13 @@ pub fn lane_breakout(lane: &[Bar], calendar: &dyn MarketCalendar) -> Result<Lane
     Ok(LaneBreakout { today, live })
 }
 
+/// The money floor the setups judge C6's surge day under — the lake's
+/// (`stock_analysis::scan_setups::setup_money_floor`): KR's stated floor, none
+/// for US (no guessed conversion; scan rule `.4`, no C6 there).
+fn setups_money_floor(market: MarketId) -> Option<f64> {
+    matches!(market, MarketId::Kr).then_some(stock_data::screen::patterns::daily::KRW_MONEY_FLOOR)
+}
+
 /// The `STRUCTURE.SETUPS` datum of `window`'s last day (module doc, "Setups"):
 /// `setups_judged`, `setups_as_of` and, for every candidate-shaped pair of
 /// `setups::scan` over the window — the consumer boundary of the published
@@ -2180,7 +2187,7 @@ fn setups_datum(window: &[Bar], calendar: &dyn MarketCalendar) -> Result<Datum> 
     let mut datum = Datum::default()
         .flag(SETUPS_JUDGED, true)
         .value(SETUPS_AS_OF, fixed(yyyymmdd(judged), 0)?);
-    for hit in setups::scan(window, &days) {
+    for hit in setups::scan(window, &days, setups_money_floor(market)) {
         let fired = SetupFired {
             setup: hit.setup,
             timing: hit.timing,

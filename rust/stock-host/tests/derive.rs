@@ -4088,7 +4088,9 @@ fn kernel_setups(window: &[Bar], detected_at_ns: i64) -> SetupsDatum {
     let as_of: i64 = judged.format("%Y%m%d").to_string().parse().expect("a date");
     let mut values = BTreeMap::from([(derived::SETUPS_AS_OF.to_string(), fixed(as_of, 0))]);
     let mut flags = BTreeMap::from([(derived::SETUPS_JUDGED.to_string(), true)]);
-    for hit in setups::scan(window, &days) {
+    // KR lanes: the stated money floor (C6), as the lake's and the runner's.
+    let floor = Some(stock_data::screen::patterns::daily::KRW_MONEY_FLOOR);
+    for hit in setups::scan(window, &days, floor) {
         let fired = SetupFired {
             setup: hit.setup,
             timing: hit.timing,

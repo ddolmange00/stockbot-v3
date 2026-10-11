@@ -32,6 +32,7 @@ use stock_data::adjust::Ratio;
 use stock_data::bar::to_f64;
 use stock_data::cost::{KrCostModel, UsCostModel};
 use stock_data::edge::segments::DEFAULT_GAP_DAYS;
+use stock_data::screen::patterns::daily;
 use stock_data::screen::pyf::{Ohlcv, ohlcv_of};
 use stock_data::screen::setups::{self, SETUP_RULE, SetupHit, Track};
 use stock_data::structure::breakout::{momentum_52w_facts, rectangle_facts};
@@ -121,6 +122,9 @@ pub struct Row {
     pub instrument: String,
     pub turnover20: f64,
     pub hit: SetupHit,
+    /// C6's surge-day low (`daily::detect_momentum_pullback`'s, the level the anchor study reads;
+    /// rule `.4`'s C6 invalidation line is no longer it); `None` for every other setup.
+    pub surge_low: Option<f64>,
     pub track: Track,
     pub net: Option<f64>,
     /// The instrument's own `T → T + horizon` close-to-close return (the selection, held
@@ -215,6 +219,7 @@ pub fn run(
 ) -> Result<ScanRun> {
     let tz = crate::time::market_tz(market)?;
     let cost = round_trip_cost(market)?;
+    let money_floor = setup_money_floor(market);
     // The market calendar: the dates at least `MIN_SESSION_LANES` judged lanes hold a bar on (the
     // excluded index series — committed ahead of the board, e.g. KOSPI the evening of the
     // session — never count).
@@ -279,6 +284,7 @@ pub fn run(
                         basis,
                         params,
                         floors[0],
+                        money_floor,
                         &sessions,
                         cost,
                         &mut local_rows,
@@ -335,6 +341,16 @@ pub fn run(
     })
 }
 
+/// The setup whose rows carry `surge_low`.
+const C6: &str = "C6_SURGE_PULLBACK";
+
+/// The money floor the setups judge C6's surge day under (`setups::scan`): KR's stated floor
+/// (`daily::KRW_MONEY_FLOOR`, the legacy engine's), none for any other market — no guessed
+/// conversion (rule `.4`, decision D-5: no C6 there).
+pub fn setup_money_floor(market: &str) -> Option<f64> {
+    (market == "KR").then_some(stock_data::screen::patterns::daily::KRW_MONEY_FLOOR)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn one(
     id: &str,
@@ -344,6 +360,7 @@ fn one(
     basis: &MarketBasis,
     params: &ScanParams,
     lowest_floor: f64,
+    money_floor: Option<f64>,
     sessions: &[(usize, i32)],
     cost: f64,
     rows: &mut Vec<Row>,
@@ -427,17 +444,31 @@ fn one(
             fwd,
             baseline,
         });
-        let hits = setups::scan(window, &days[from..=t]);
+        let hits = setups::scan(window, &days[from..=t], money_floor);
+        // C6's surge-day low: the detector the judge read, on the same window and floor (read
+        // only when C6 holds).
+        let surge_low = hits
+            .iter()
+            .any(|h| h.setup == C6)
+            .then(
+                || match daily::detect_momentum_pullback(&ohlcv[from..=t], money_floor) {
+                    Some(daily::Outcome::Decided(m)) if m.surge_idx.is_some() => Some(m.surge_low),
+                    _ => None,
+                },
+            )
+            .flatten();
         let after = &ohlcv[t + 1..=end];
         for hit in hits {
             let track = setups::track(&hit, after);
             let net = track.gross.map(|g| g - cost);
+            let surge_low = surge_low.filter(|_| hit.setup == C6);
             rows.push(Row {
                 as_of: day,
                 offset,
                 instrument: id.to_string(),
                 turnover20: turnover,
                 hit,
+                surge_low,
                 track,
                 net,
                 fwd,
@@ -463,6 +494,7 @@ pub fn write_parquet(run: &ScanRun, path: &Path) -> Result<()> {
         Field::new("close", DataType::Float64, false),
         Field::new("entry", DataType::Float64, false),
         Field::new("invalidation", DataType::Float64, false),
+        Field::new("surge_low", DataType::Float64, true),
         Field::new("hard_stop", DataType::Float64, false),
         Field::new("atr", DataType::Float64, false),
         Field::new("outcome", DataType::Utf8, false),
@@ -515,6 +547,9 @@ pub fn write_parquet(run: &ScanRun, path: &Path) -> Result<()> {
         )),
         Arc::new(Float64Array::from_iter_values(
             r.iter().map(|x| x.hit.invalidation),
+        )),
+        Arc::new(Float64Array::from(
+            r.iter().map(|x| x.surge_low).collect::<Vec<_>>(),
         )),
         Arc::new(Float64Array::from_iter_values(
             r.iter().map(|x| x.hit.hard_stop),
@@ -916,6 +951,7 @@ mod tests {
                 fired: false,
                 bucket,
             },
+            surge_low: None,
             track: Track {
                 outcome: Outcome::WatchOpen,
                 fill_after: None,

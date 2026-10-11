@@ -392,6 +392,7 @@ mod tests {
             instrument: code.to_string(),
             turnover20: 6e9,
             hit,
+            surge_low: None,
             track,
             net: filled.then_some(0.135),
             fwd: None,

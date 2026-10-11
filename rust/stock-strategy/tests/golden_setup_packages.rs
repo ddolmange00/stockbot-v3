@@ -27,7 +27,8 @@ use stock_strategy::lifecycle::{
 use stock_strategy::position_policy_params;
 use stock_strategy::registry::capability::{self, CapabilityId};
 use stock_strategy::registry::policy::{
-    self, D1_BREAKOUT_SCOPE, DiscoveryRule, SETUP_SCENARIO_FACTORY, SETUPS_CAPABILITY,
+    self, D1_BREAKOUT_SCOPE, DiscoveryRule, EntryArchetype, SETUP_SCENARIO_FACTORY,
+    SETUPS_CAPABILITY,
 };
 
 /// The contract's table (§2, v1.2): package, version, rule, trigger TF, wait
@@ -275,6 +276,30 @@ fn the_eight_setup_packages_compile() {
         };
         assert_eq!(pm, expected, "{name}");
     }
+}
+
+/// The setup kernel's proximity bound (rule `scan-setups.2026-10-11.4`,
+/// `stock_data::screen::setups::chase_cap_bp`) is each pair's package's chase
+/// cap — its discovery rule's entry archetype (§2) — over the 33 pairs the
+/// eight rules partition, so a candidate is READY exactly up to the cap its
+/// order is placed under.
+#[test]
+fn every_setup_pairs_proximity_cap_is_its_package_s() {
+    let mut pairs = 0;
+    for (id, _, rule, _, _) in PACKAGES {
+        let cap = rule.entry_archetype().map(EntryArchetype::cap_bp);
+        assert!(cap.is_some(), "{id}: a setup rule names its archetype");
+        for &(setup, timing) in rule.pairs() {
+            assert_eq!(
+                stock_data::screen::setups::chase_cap_bp(setup),
+                cap,
+                "{id}: {setup} {}",
+                timing.code()
+            );
+            pairs += 1;
+        }
+    }
+    assert_eq!(pairs, stock_data::screen::setups::SETUP_TIMINGS.len());
 }
 
 /// The rows of the priority table: every JSON object that carries both a

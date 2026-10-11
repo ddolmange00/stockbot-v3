@@ -2393,3 +2393,123 @@ fn a_leg_the_stop_rose_over_is_folded_and_the_lot_still_protects() {
     assert_eq!(sell.intents[0].side(), Side::Sell, "{:?}", exit.outputs);
     assert_eq!(sell.intents[0].qty(), shares(held));
 }
+
+// ── a main entry the books refuse (PM 97, 2026-10-11) ───────────────────────
+
+/// The main entry fired from `trigger_draft(at)` on `lot`.
+fn main_trigger(lot: &mut Lot, at: i64) -> ManageBatch {
+    let trigger = trigger_draft(at);
+    lot.fresh(at);
+    let mut seq = lot.seq.max(1_000);
+    let batch = lot
+        .manage
+        .on_main_trigger(
+            &trigger,
+            Some(SessionState::Regular),
+            &lot.calendar,
+            &lot.gates,
+            &mut seq,
+            pit(at),
+        )
+        .expect("on_main_trigger")
+        .expect("the candidate has a starter lot");
+    lot.seq = seq;
+    lot.take(batch)
+}
+
+/// The sell plan of `batch`, acknowledged and filled whole at `at_price`,
+/// the ledger following it; `None` when `batch` sent none.
+fn fill_sell(lot: &mut Lot, batch: &ManageBatch, at_price: i64, at: i64) -> Option<i64> {
+    let plan = batch.outputs.iter().find_map(|output| match output {
+        ManageOutput::Plan { plan, .. } if plan.intents[0].side() == Side::Sell => {
+            Some(plan.as_ref().clone())
+        }
+        _ => None,
+    })?;
+    let intent = plan.intents[0].intent_id().as_str().to_owned();
+    let sold = plan.intents[0].qty().raw();
+    lot.ack(&intent, at);
+    lot.fill(&intent, &format!("f-{at}"), sold, at_price, at);
+    let held = lot.state().qty().raw();
+    lot.gates
+        .accounts
+        .get_mut(ACCOUNT)
+        .expect("account")
+        .ledger_qty
+        .insert(lot.lot_id.clone(), shares(held));
+    Some(sold)
+}
+
+/// PM 97 (2026-10-11): a main entry the lot's books refuse is held
+/// `ADD_REFUSED` — the trigger released, so the candidate may trigger again —
+/// never a `LOT_CONTRADICTION` freeze that would hold the protection too. The
+/// refusal is the reducer's own: TP1 (break-even 10,000), then TP2 and the
+/// chandelier (high − 3 × ATR 400) lift the stop over the planned main's
+/// 10,500, where the main can buy no positive risk. A later trigger is held
+/// the same way, and a print under the stop still exits.
+#[test]
+fn a_main_entry_the_books_refuse_is_held_and_released_never_frozen() {
+    let mut lot = Lot::starter_filled();
+    let mut bars = rising_history();
+    starter_past_tp1(&mut lot, &mut bars);
+    let tp2 = bar(
+        &mut lot,
+        &mut bars,
+        kst(10, 45, 0),
+        [10_400, 11_800, 10_390, 11_750],
+        false,
+    );
+    fill_sell(&mut lot, &tp2, 11_750, kst(10, 45, 5));
+    let trail = bar(
+        &mut lot,
+        &mut bars,
+        kst(11, 0, 0),
+        [11_750, 11_900, 11_700, 11_850],
+        false,
+    );
+    fill_sell(&mut lot, &trail, 11_850, kst(11, 0, 5));
+    let stop = lot.state().stop().expect("a stop").raw();
+    assert!(
+        stop > 10_500,
+        "the trail lifted the stop over the main: {stop} ({:?})",
+        lot.outputs
+    );
+    assert_eq!(lot.rung("main"), RungStatus::Planned);
+
+    // The first trigger records the hold; the retry is held again, the hold
+    // already on record (once an episode), the trigger released again.
+    for (at, recorded) in [(kst(11, 10, 0), true), (kst(11, 25, 0), false)] {
+        let held = main_trigger(&mut lot, at);
+        assert!(
+            !held
+                .outputs
+                .iter()
+                .any(|output| matches!(output, ManageOutput::Plan { .. })),
+            "{:?}",
+            held.outputs
+        );
+        assert_eq!(
+            holds(&held).contains(&(Cause::MainEntry, HoldReason::AddRefused)),
+            recorded,
+            "{:?}",
+            held.outputs
+        );
+        assert!(
+            moves(&held).contains(&&CandidateMove::TriggerReleased {
+                candidate: candidate(),
+                reason: HoldReason::AddRefused.code(),
+            }),
+            "{:?}",
+            held.outputs
+        );
+        let managed = lot.manage.lot(&lot.position_id).expect("the lot");
+        assert!(!managed.memory().contradicted(), "the lot is not frozen");
+        assert_eq!(lot.rung("main"), RungStatus::Planned);
+    }
+
+    // The protection is untouched.
+    let exit = lot.mark(stop - 10, kst(11, 30, 0));
+    let sell = buy_or_sell(&exit);
+    assert_eq!(sell.intents[0].side(), Side::Sell, "{:?}", exit.outputs);
+    assert_eq!(sell.intents[0].qty(), lot.state().qty());
+}

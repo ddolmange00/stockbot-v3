@@ -32,9 +32,11 @@ pub const WRITER_ID: &str = "stock_analysis.scan_setups";
 /// Decimal scale of the `PRICE` rows.
 pub const PRICE_SCALE: u8 = 4;
 /// `feature_version` of every row of the set: `1.1.0` = rule `scan-setups.2026-10-11.3`
-/// (`plan/impl/STR-31-setups.md` §7: D3 added, C5 no longer observe-only, D2 and E3 live). The
-/// field ids and kinds of `1.0.0` are unchanged, so the runner's reader keeps reading major `1.`.
-pub const FEATURE_VERSION: &str = "1.1.0";
+/// (`plan/impl/STR-31-setups.md` §7: D3 added, C5 no longer observe-only, D2 and E3 live);
+/// `1.2.0` = rule `scan-setups.2026-10-11.4` (the setups' definitions,
+/// `docs/research/2026-10-11-setup-logic-audit/rule-4-definitions.md`). The field ids and kinds
+/// of `1.0.0` are unchanged, so the runner's reader keeps reading major `1.`.
+pub const FEATURE_VERSION: &str = "1.2.0";
 
 /// The facts' liquidity floor: the 20-session turnover in the market's currency (owner decision
 /// ③, 2026-10-06 — KR ₩5bn, US $10m), the `setup-facts` job's default (`--min-turnover`
@@ -245,7 +247,7 @@ mod tests {
 
     fn hit(setup: &'static str, timing: Timing, close: f64, fired: bool) -> SetupHit {
         let (entry, invalidation, atr) = (100.0, 90.0, 4.0);
-        let ready = fired || setups::within_reach(timing, entry, invalidation, close, atr);
+        let ready = fired || setups::within_reach(setup, timing, entry, invalidation, close, atr);
         SetupHit {
             setup,
             archetype: Archetype::Pullback,
@@ -281,6 +283,7 @@ mod tests {
             instrument: code.to_string(),
             turnover20: 6e9,
             hit: h,
+            surge_low: None,
             track,
             net: None,
             fwd: None,
@@ -424,8 +427,8 @@ mod tests {
             (2, 1, 2, 1)
         );
         assert!(rows.iter().all(|r| r.ts_ns == 2 && r.available_at_ns == 2));
-        // Every row of the set, `MISSING` ones included, is `1.1.0` (rule `.3`).
-        assert_eq!(FEATURE_VERSION, "1.1.0");
+        // Every row of the set, `MISSING` ones included, is `1.2.0` (rule `.4`).
+        assert_eq!(FEATURE_VERSION, "1.2.0");
         assert!(rows.iter().all(|r| r.feature_version == FEATURE_VERSION));
     }
 
