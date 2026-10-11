@@ -1603,12 +1603,8 @@ fn setup_facts(args: &Args) -> Result<(), (u8, String)> {
         .map_err(|e| (2, format!("bars: {e}")))?;
     let basis = edge::MarketBasis::load(&canonical, market_id, &bars, now)
         .map_err(|e| (2, format!("price basis: {e}")))?;
-    // Owner decision ③ (2026-10-06): KR ₩5bn · US $10m.
-    let floor = args.min_turnover.unwrap_or(if market == "KR" {
-        5_000_000_000.0
-    } else {
-        10_000_000.0
-    });
+    // Owner decision ③ (2026-10-06): KR ₩5bn · US $10m (`setup_facts::facts_floor`).
+    let floor = args.min_turnover.unwrap_or(sf::facts_floor(market_id));
     let params = scan_setups::ScanParams {
         offsets: vec![0],
         horizon: 0,
