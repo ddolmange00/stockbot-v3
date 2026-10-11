@@ -1,6 +1,6 @@
 """E2 결과 표 — 사전등록 docs/research/2026-10-11-e2-regime-entry-management/PREREGISTRATION.md 를 구현할 뿐 바꾸지 않는다.
 
-    C:/stock/venv-dev/Scripts/python.exe -I -X utf8 scripts/research/e2_report.py <l2-e1 dir>
+    C:/stock/venv-dev/Scripts/python.exe -I -X utf8 scripts/research/e2_report.py <l2-e1 dir> [<out dir>]
 
 입력(그 폴더 아래): E1 기준 실행 run_M0C8 · run_M0C0 · run_M1C8 · run_M1C0, E2 실행 run_E2d_M0C8((d) 종가 진입) · run_E2e_X0 ·
 run_E2e_K10 · run_E2e_X0K10((e) 관리 변형, C0). 출력 = <dir>/report_e2/.
@@ -9,7 +9,9 @@ run_E2e_K10 · run_E2e_X0K10((e) 관리 변형, C0). 출력 = <dir>/report_e2/.
   T 까지 420 달력일 창으로 걸어 bull · sideways · bear. E1 M0C8 의 카탈로그 거래를 아키타입 6 × 국면 3 칸으로 나누고 같은 칸·
   같은 결정일의 R0 와 짝 비교. bull − bear 차이는 두 표본 t(칸별 결정월 클러스터 SE 합).
 * (d) 종가 진입: 같은 (쌍, 종목, 결정일)의 E2d 행 − E1 M0C8 행(짝 차이), 묶음 3.
-* (e) 관리 변형: 같은 candidate_id 의 변형 실행 행 − E1 M0C0 행(짝 차이), 아키타입 6 × 변형 3.
+* (e) 관리 변형: 같은 candidate_id(64비트 해시 키)의 변형 실행 행 − E1 M0C0 행(짝 차이), 아키타입 6 × 변형 3.
+* 실행은 하나씩 읽고 각 부분이 쓰는 행만 남긴다(M0C8 카탈로그 행, M0C0·E2e 카탈로그 자기 행, E2d 전부); E1 의 DSR 월 합은
+  읽는 동안 낸다.
 * 유망(§5): 개선 ≥ +0.05R ∧ 짝 t ≥ 2 ∧ 연도 양수 ≥ 60 % ∧ 상위 10 비중 < 30 % — (a) 는 bull 칸 순 R > 0 ∧ t ≥ 2.
   VAL 은 유망한 구성만 방향 일치 여부. DSR = E1 166 + E2 39 구성의 월 R 합 위에서.
 """
@@ -101,6 +103,10 @@ def paired_diff(base: pd.DataFrame, var: pd.DataFrame, keys: list[str]) -> dict:
             "top10_share": top, "variant_mean_R": float(m["R_v"].mean()), "base_mean_R": float(m["R_b"].mean())}
 
 
+def ymd(decided: pd.Series) -> pd.Series:
+    return decided.dt.year * 10_000 + decided.dt.month * 100 + decided.dt.day
+
+
 def e1_monthly(t: pd.DataFrame) -> dict[str, pd.Series]:
     """E1 의 166 구성의 DEV 월 R 합 — l2_report 와 같은 규칙(M1 의 카탈로그 행·재표지 실행 제외)."""
     x = t[t["run_dir"].isin(E1_RUNS) & ~t["control"] & (t["period"] == "DEV")]
@@ -112,31 +118,38 @@ def e1_monthly(t: pd.DataFrame) -> dict[str, pd.Series]:
 
 def main() -> None:
     root = Path(sys.argv[1])
-    out = root / "report_e2"
+    out = Path(sys.argv[2]) if len(sys.argv) > 2 else root / "report_e2"
     out.mkdir(parents=True, exist_ok=True)
-    frames = []
-    for d in (root / n for n in [*E1_RUNS, *E2_RUNS]):
-        if d.exists():
-            # one run at a time, keyed by its folder: E2's runs share E1's management labels (M0C8, M0C0)
-            x = l2.load([d])
-            x["run_dir"] = d.name
-            frames.append(x)
-    t = pd.concat(frames, ignore_index=True)
+    present = [root / n for n in [*E1_RUNS, *E2_RUNS] if (root / n).exists()]
+    calendar = l2.session_calendar(present)
+    monthly: dict[str, pd.Series] = {}
+    keep: dict[str, pd.DataFrame] = {}
+    for d in present:
+        # one run at a time, keyed by its folder: E2's runs share E1's management labels (M0C8, M0C0)
+        x = traded(l2.load([d], ids=True, calendar=calendar))
+        x["run_dir"] = d.name
+        x["archetype"] = x["source"].map(archetype_of)
+        if d.name in E1_RUNS:
+            monthly.update(e1_monthly(x))
+        catalog = x["archetype"].notna()
+        if d.name == "run_M0C8":  # (a) 와 (d) 기준: 카탈로그 행(대조 포함)
+            keep[d.name] = x[catalog]
+        elif d.name == "run_E2d_M0C8":
+            keep[d.name] = x
+        elif d.name in ("run_M0C0", *E2_RUNS):  # (e) 기준·변형: 카탈로그 자기 행
+            keep[d.name] = x[catalog & ~x["control"]]
+        del x
     # E1′ 과 E2 는 같은 측정 정책(사전등록 v2.3)이어야 짝비교가 된다.
     slips = {prov["slip_policy"] for prov in l2.PROVENANCE.values()}
     if len(slips) != 1:
         raise SystemExit(f"runs measured under different slip policies {sorted(slips)}")
-    t["R_stress"] = t.apply(l2.stress_r, axis=1)
-    t["archetype"] = t["source"].map(archetype_of)
-    t["decided_ymd"] = t["decided"].dt.strftime("%Y%m%d").astype(int)
-    t = traded(t)
+    empty = next(iter(keep.values())).iloc[0:0]
     rows: list[dict] = []
-    monthly = e1_monthly(t)
     e1_count = len(monthly)
 
     # (a) 국면 — E1 M0C8 카탈로그 거래
-    t["regime"] = t["decided_ymd"].map(kospi_regimes())
-    m0c8 = t[t["run_dir"] == "run_M0C8"]
+    m0c8 = keep.get("run_M0C8", empty).copy()
+    m0c8["regime"] = ymd(m0c8["decided"]).map(kospi_regimes())
     for period in ("DEV", "VAL"):
         p = m0c8[(m0c8["period"] == period) & m0c8["archetype"].notna()]
         for arch in ARCHETYPE.values():
@@ -150,7 +163,7 @@ def main() -> None:
                     monthly[f"a|{arch}|{regime}"] = own.groupby("month")["R"].sum()
 
     # (d) 종가 진입 — 같은 (쌍, 종목, 결정일)
-    e2d = t[t["run_dir"] == "run_E2d_M0C8"]
+    e2d = keep.get("run_E2d_M0C8", empty)
     for name, (base_variant, var_variant, pick) in D_GROUPS.items():
         b = m0c8[pick(m0c8["source"]) & (m0c8["variant"] == base_variant)]
         v = e2d[pick(e2d["source"]) & (e2d["variant"] == var_variant)]
@@ -162,21 +175,24 @@ def main() -> None:
             monthly[f"d|{name}|close"] = v[v["period"] == "DEV"].groupby("month")["R"].sum()
 
     # (e) 관리 변형 — 같은 candidate_id, 기준 = E1 M0C0 (카탈로그 자기 행)
-    m0c0 = t[(t["run_dir"] == "run_M0C0") & t["archetype"].notna() & ~t["control"]]
+    m0c0 = keep.get("run_M0C0", empty)
     for run_dir, name in E2_RUNS.items():
         if name == "d":
             continue
-        e = t[(t["run_dir"] == run_dir) & t["archetype"].notna() & ~t["control"]]
+        e = keep.get(run_dir, empty)
         for arch in ARCHETYPE.values():
             for period in ("DEV", "VAL"):
                 rows.append({"part": "e", "config": f"{arch}|{name}", "period": period,
                              **paired_diff(m0c0[(m0c0["archetype"] == arch) & (m0c0["period"] == period)],
-                                           e[(e["archetype"] == arch) & (e["period"] == period)], ["candidate_id"])})
+                                           e[(e["archetype"] == arch) & (e["period"] == period)], ["candidate_key"])})
             if len(e):
                 monthly[f"e|{arch}|{name}"] = e[(e["archetype"] == arch) & (e["period"] == "DEV")].groupby(
                     "month")["R"].sum()
 
     table = pd.DataFrame(rows)
+    for col in ("mean_R", "t_month", "se", "diff_R", "diff_t", "years_pos", "top10_share"):
+        if col not in table:  # 한 부분의 실행이 아직 없으면(예: E2 실행 전) 그 열이 통째로 빠진다
+            table[col] = math.nan
     deflated = l2.dsr(monthly)  # E1 166 + E2 칸 전부의 Sharpe 분산 위에서
     table["dsr"] = [deflated.get(f"{r.part}|{r.config}", math.nan) if r.period == "DEV" else math.nan
                     for r in table.itertuples()]
@@ -202,7 +218,7 @@ def main() -> None:
     meta = {"preregistration": "docs/research/2026-10-11-e2-regime-entry-management/PREREGISTRATION.md",
             "e1_configs_in_dsr": e1_count, "e2_configs_in_dsr": e2_count,
             "promising": table.loc[table["promising"], ["part", "config"]].to_dict("records"),
-            "runs": sorted(t["run_dir"].unique().tolist())}
+            "runs": sorted(d.name for d in present)}
     (out / "e2_meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"E2 rows {len(table)} | DSR over E1 {e1_count} + E2 {e2_count} | promising "
           f"{int(table['promising'].sum())} -> {out}")

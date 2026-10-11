@@ -20,7 +20,7 @@
   τ² = DerSimonian–Laird, μ = 랜덤효과 정밀도 가중 평균, 수축 = μ + τ²/(τ² + SE²)(m − μ). 나머지 행 = μ(MEASURED 행이 없으면 0).
 * `--priority` 를 주면 그 표(PREREGISTERED 행)에 측정 행을 덮어 report/setup_priority.v1.json 을 쓴다: 표의 (cap_variant, pm) 이
   실행의 (상한, 매니페스트 pm_axis) 와 같은 쌍만 RESEARCH_L2 가 된다. 순위 = 표 전체에서 값 내림차순, 동점은 prereg_rank.
-* 산출물 = <첫 실행 폴더의 부모>/report/ (CSV·Markdown·JSON).
+* 산출물 = <첫 실행 폴더의 부모>/report/ 또는 --out (CSV·Markdown·JSON). 실행마다 Arrow 에서 쓰는 열·거래 행만 읽는다.
 """
 
 from __future__ import annotations
@@ -32,6 +32,9 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
+import pyarrow.compute as pc
+import pyarrow.parquet as pq
 
 DEV_START = "2011-01-03"  # 사전등록 §0 — 후보 결정일 하한(l2_candidates.py)
 DEV_END = pd.Timestamp("2024-09-30")
@@ -90,9 +93,87 @@ def base_label(manifest: dict) -> str:
     return run_label({**manifest, "manage": {**manifest["manage"], "t4_fill": "through", "control_x_fallback": None}})
 
 
-def load(dirs: list[Path]) -> pd.DataFrame:
+# 실행마다 Arrow 에서 보고서가 쓰는 열과 거래 행만 읽는다 — 전체 행을 pandas 로 올리면 실행 하나가 최대 2.6 GiB(10-11 실측,
+# E1′ 은 9실행). 거래 행 = CLOSED + 표시가 있는 CENSORED(§6 주표본) — 그 밖의 행은 깔때기 수와 마지막 결정일로만 쓰였다.
+COLUMNS = ("decided", "source", "variant", "status", "reason", "r_net_bp", "r_net_bp_alt", "r_gross_bp", "ambiguous_entry",
+           "sessions", "adds", "budget_1r", "fill", "qty", "exit_date", "events")
+ID_COLUMNS = ("candidate_id", "instrument")  # e2_report 의 짝 키
+FUNNEL: list[pd.DataFrame] = []  # (실행, source, variant, period, status, reason) 행 수 — 거르기 전
+SCOPE_WARNINGS: list[str] = []
+LAST_DECIDED: list[str] = []  # 실행마다 마지막 결정일 — 거르기 전(VAL 창 끝)
+
+
+def session_calendar(dirs: list[Path]) -> np.ndarray:
+    """KR 세션 달력 = 모든 실행의 결정일 ∪ 청산일(행이 수백만이라 세션을 다 덮는다) — 양도일(체결 + 2세션) 계산용."""
+    days: set[str] = set()
+    for d in dirs:
+        names = pq.read_schema(d / "trades.parquet").names
+        cols = [c for c in ("decided", "exit_date") if c in names]
+        table = pq.read_table(d / "trades.parquet", columns=cols)
+        for c in cols:
+            days.update(str(v) for v in pc.unique(table[c]).to_pylist() if v)
+    return np.array(sorted(days), dtype="datetime64[D]")
+
+
+FUNNEL_KEYS = ["source", "variant", "period", "status", "reason"]
+BATCH_ROWS = 262_144
+
+
+def funnel_of(batch: pa.RecordBatch) -> pd.DataFrame:
+    decided = batch.column("decided").cast(pa.string())
+    period = pc.if_else(pc.less_equal(decided, str(DEV_END.date())), "DEV", "VAL")
+    g = pa.table({"source": batch.column("source"), "variant": batch.column("variant"), "period": period,
+                  "status": batch.column("status"), "reason": batch.column("reason")}).group_by(FUNNEL_KEYS).aggregate(
+        [("status", "count")])
+    return g.to_pandas().rename(columns={"status_count": "rows"})[[*FUNNEL_KEYS, "rows"]]
+
+
+def lean_frame(table: pa.Table, label: str, calendar: np.ndarray, kr_flat: bool, ids: bool) -> pd.DataFrame:
+    """거래 행 한 묶음 → R·R_alt·R_stress·R_taxdated 를 붙이고 체결 기록·금액 열을 뗀 프레임."""
+    t = table.to_pandas()
+    t["run"] = label
+    t["R"] = t["r_net_bp"] / 1e4
+    t["R_alt"] = t["r_net_bp_alt"].where(t["ambiguous_entry"], t["r_net_bp"]) / 1e4
+    t["R_stress"] = t["R"]
+    stressed = t["reason"].isin(STRESS_REASONS) & t["events"].notna()
+    if stressed.any():
+        t.loc[stressed, "R_stress"] = t[stressed].apply(stress_r, axis=1)
+    t["R_taxdated"] = kr_tax_dated_r(t, calendar) if kr_flat else np.nan
+    if ids and "candidate_id" in t:
+        # e2_report (e) 의 짝 키 — 문자열 대신 64비트 해시(행마다 ~85 B 절약, 수백만 개 사이 충돌 확률 ~1e-7)
+        t["candidate_key"] = pd.util.hash_array(t["candidate_id"].to_numpy(dtype=object))
+    return t.drop(columns=[c for c in ("events", "fill", "qty", "budget_1r", "exit_date", "r_gross_bp", "r_net_bp_alt",
+                                       "candidate_id") if c in t])
+
+
+def read_traded(path: Path, columns: list[str], label: str, convert) -> pd.DataFrame:
+    """배치마다 깔때기 수·마지막 결정일을 세고 거래 행만 `convert` 로 줄여 모은다 — 파일 전체도, 체결 기록 문자열 전체도 한꺼번에
+    올리지 않는다."""
+    frames, funnels, last, schema = [], [], "", None
+    for batch in pq.ParquetFile(path).iter_batches(batch_size=BATCH_ROWS, columns=columns):
+        schema = batch.schema
+        funnels.append(funnel_of(batch))
+        last = max(last, str(pc.max(batch.column("decided").cast(pa.string())).as_py() or ""))
+        status = batch.column("status")
+        kept = batch.filter(pc.or_(pc.equal(status, "CLOSED"),
+                                   pc.and_(pc.equal(status, "CENSORED"), pc.is_valid(batch.column("r_net_bp")))))
+        if kept.num_rows:
+            frames.append(convert(pa.Table.from_batches([kept])))
+    f = pd.concat(funnels, ignore_index=True).groupby(FUNNEL_KEYS, as_index=False, dropna=False)["rows"].sum()
+    f.insert(0, "run", label)
+    FUNNEL.append(f)
+    LAST_DECIDED.append(last)
+    if not frames:
+        schema = schema or pq.read_schema(path)
+        return convert(schema.empty_table())
+    return frames[0] if len(frames) == 1 else pd.concat(frames, ignore_index=True)
+
+
+def load(dirs: list[Path], ids: bool = False, calendar: np.ndarray | None = None) -> pd.DataFrame:
+    """실행들의 거래 행(+ R 열들). `calendar` = 양도일 계산용 세션 달력(없으면 이 실행들에서). 큰 묶음은 한 번에 하나씩 부른다."""
     frames = []
     seen: dict[str, Path] = {}
+    calendar = session_calendar(dirs) if calendar is None else calendar
     for d in dirs:
         manifest = json.loads((d / "manifest.json").read_text(encoding="utf-8"))
         label = run_label(manifest)
@@ -101,9 +182,7 @@ def load(dirs: list[Path]) -> pd.DataFrame:
         seen[label] = d
         if policy(manifest)[1] == "touch" and policy(manifest)[2] is not None:
             raise SystemExit(f"{d}: one sensitivity per run (T4 touch and control fallback together)")
-        t = pd.read_parquet(d / "trades.parquet")
-        t["run"] = label
-        PROVENANCE[t["run"].iloc[0]] = {
+        PROVENANCE[label] = {
             "generator": manifest["generator"], "fill_rule": manifest["fill_rule"], "pm_rule": manifest["pm_rule"],
             "precision_tier": manifest["precision_tier"], "price_policy": manifest["price_policy"],
             "candidates_sha256": manifest["candidates_sha256"], "package_hash": manifest["package_hash"],
@@ -121,14 +200,21 @@ def load(dirs: list[Path]) -> pd.DataFrame:
             "base_run": base_label(manifest),
             "market": manifest["request"].get("market"), "fee_schedule": manifest["manage"].get("fee_schedule"),
         }
-        frames.append(t)
-    t = pd.concat(frames, ignore_index=True)
+        prov = PROVENANCE[label]
+        kr_flat = prov["market"] == "KR" and prov["fee_schedule"] == KR_FLAT[0]
+        names = pq.read_schema(d / "trades.parquet").names
+        wanted = [c for c in (*COLUMNS, *(ID_COLUMNS if ids else ())) if c in names]
+        frames.append(read_traded(d / "trades.parquet", wanted, label,
+                                  lambda table, label=label, kr_flat=kr_flat: lean_frame(table, label, calendar, kr_flat,
+                                                                                          ids)))
+        pa.default_memory_pool().release_unused()
+    t = frames[0] if len(frames) == 1 else pd.concat(frames, ignore_index=True)
+    del frames
     t["decided"] = pd.to_datetime(t["decided"])
-    t["period"] = np.where(t["decided"] <= DEV_END, "DEV", "VAL")
-    t["month"] = t["decided"].dt.to_period("M").astype(str)
+    # 공유 문자열 두 개를 가리키는 object 열(행마다 새 str 을 만들지 않는다).
+    t["period"] = np.array(["DEV", "VAL"], dtype=object)[(t["decided"] > DEV_END).to_numpy().astype(np.intp)]
+    t["month"] = (t["decided"].dt.year * 100 + t["decided"].dt.month).astype("int32")  # 결정월 YYYYMM(클러스터 키)
     t["year"] = t["decided"].dt.year
-    t["R"] = t["r_net_bp"] / 1e4
-    t["R_alt"] = t["r_net_bp_alt"].where(t["ambiguous_entry"], t["r_net_bp"]) / 1e4
     t["control"] = t["source"].str.startswith("R0_")
     return t
 
@@ -144,57 +230,51 @@ KR_FLAT = ("KR-CASH-2026-01", 0.0020)  # 하네스 주 비용(§5)과 그 세율
 SETTLEMENT_SESSIONS = 2
 
 
-def kr_tax_dated_r(t: pd.DataFrame) -> pd.Series:
-    """매도마다(청산 체결, CENSORED 의 표시가 매도) 세금을 양도일 세율로 바꾼 R — KR·KR-CASH-2026-01 실행만, 나머지 = NaN.
-
-    표시가 매도 금액 = r_gross_bp × 1R + 매수 금액 − 청산 금액(1bp 반올림 오차 ≤ 1R 의 0.0001 × 세율 차). 세션 달력 = 실은 행의
-    결정일·청산일·체결 기록 날짜의 합집합(행 수가 많아 KR 세션을 다 덮는다), 달력 끝을 넘는 양도일은 영업일 +2."""
-    out = pd.Series(np.nan, index=t.index)
-    kr = t["run"].map(lambda run: PROVENANCE[run].get("market") == "KR"
-                      and PROVENANCE[run].get("fee_schedule") == KR_FLAT[0])
-    rows = t[kr & t["events"].notna() & t["R"].notna()]
-    if rows.empty:
-        return out
-    parsed = [json.loads(e) for e in rows["events"]]
-    days: set[str] = set(rows["decided"].dt.strftime("%Y-%m-%d")) | set(rows["exit_date"].dropna())
-    for ev in parsed:
-        days.update(x["date"] for x in ev["exits"])
-        days.update(a["date"] for a in ev["adds"])
-    calendar = np.array(sorted(days), dtype="datetime64[D]")
+def tax_by_trade_day(calendar: np.ndarray) -> dict[str, float]:
+    """체결일 → 그 양도일(체결 + 2세션, 달력 끝 너머는 영업일 +2)의 매도 세율."""
     starts = np.array([d for d, _ in KR_SELL_TAX], dtype="datetime64[D]")
     rates = np.array([KR_SELL_TAX_BEFORE] + [r for _, r in KR_SELL_TAX])
+    i = np.arange(len(calendar)) + SETTLEMENT_SESSIONS
+    settle = np.where(i < len(calendar), calendar[np.minimum(i, len(calendar) - 1)],
+                      np.busday_offset(calendar, SETTLEMENT_SESSIONS, roll="forward"))
+    return dict(zip(calendar.astype(str).tolist(), rates[np.searchsorted(starts, settle, side="right")].tolist(),
+                    strict=True))
 
-    def rate(dates: np.ndarray) -> np.ndarray:
-        i = np.searchsorted(calendar, dates) + SETTLEMENT_SESSIONS
-        inside = i < len(calendar)
-        settle = np.where(inside, calendar[np.minimum(i, len(calendar) - 1)],
-                          np.busday_offset(dates, SETTLEMENT_SESSIONS, roll="forward"))
-        return rates[np.searchsorted(starts, settle, side="right")]
 
-    sell_row, sell_date, sell_amount = [], [], []
-    for k, (ev, fill, qty, budget, gross, status, last) in enumerate(zip(
-            parsed, rows["fill"].astype(float), rows["qty"].astype(float), rows["budget_1r"].astype(float),
-            rows["r_gross_bp"].astype(float), rows["status"], rows["exit_date"], strict=True)):
+def kr_tax_dated_r(t: pd.DataFrame, calendar: np.ndarray) -> pd.Series:
+    """한 KR·KR-CASH-2026-01 실행의 거래 행: 매도마다(청산 체결, CENSORED 의 표시가 매도) 세금을 양도일 세율로 바꾼 R.
+
+    표시가 매도 금액 = r_gross_bp × 1R + 매수 금액 − 청산 금액(1bp 반올림 오차 ≤ 1R 의 0.0001 × 세율 차). 체결 기록을 한 번만
+    읽으며(목록을 쌓지 않는다) 행마다 차이를 바로 더한다. 열이 없는 옛 파일 = NaN."""
+    if not {"events", "r_gross_bp", "exit_date", "fill", "qty", "budget_1r"} <= set(t.columns):
+        return pd.Series(np.nan, index=t.index)
+    rate = tax_by_trade_day(calendar)
+
+    def rate_of(day: str) -> float:
+        if day in rate:
+            return rate[day]
+        return tax_by_trade_day(np.array([day], dtype="datetime64[D]"))[day]  # 달력 밖(없어야 한다)
+
+    delta = np.zeros(len(t))
+    for k, (ev_text, fill, qty, budget, gross, status, last) in enumerate(zip(
+            t["events"], t["fill"].astype(float), t["qty"].astype(float), t["budget_1r"].astype(float),
+            t["r_gross_bp"].astype(float), t["status"], t["exit_date"], strict=True)):
+        if not isinstance(ev_text, str):
+            continue
+        ev = json.loads(ev_text)
         cost = fill * qty + sum(float(a["price"]) * a["qty"] for a in ev["adds"])
-        sold = 0.0
+        sold, change = 0.0, 0.0
         for x in ev["exits"]:
             amount = float(x["price"]) * x["qty"]
             sold += amount
-            sell_row.append(k)
-            sell_date.append(x["date"])
-            sell_amount.append(amount)
+            change += (KR_FLAT[1] - rate_of(x["date"])) * amount
         if status == "CENSORED" and isinstance(last, str):
             mark = gross / 1e4 * budget + cost - sold
             if mark > 0:
-                sell_row.append(k)
-                sell_date.append(last)
-                sell_amount.append(mark)
-    delta = np.zeros(len(rows))
-    if sell_row:
-        diff = (KR_FLAT[1] - rate(np.array(sell_date, dtype="datetime64[D]"))) * np.array(sell_amount)
-        np.add.at(delta, np.array(sell_row), diff)
-    out.loc[rows.index] = rows["R"].to_numpy() + delta / rows["budget_1r"].astype(float).to_numpy()
-    return out
+                change += (KR_FLAT[1] - rate_of(last)) * mark
+        delta[k] = change / budget
+    out = t["R"] + delta
+    return out.where(t["events"].notna() & t["R"].notna())
 
 
 STRESS_REASONS = ("DATA_ENDED", "SERIES_CUT")  # SERIES_CUT = 사전등록 v2.3(감사 ② ④)
@@ -446,35 +526,43 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("runs", nargs="+", type=Path)
     parser.add_argument("--priority", type=Path, help="strategies/capital/setup_priority.v1.json (PREREGISTERED)")
+    parser.add_argument("--out", type=Path, help="보고서 폴더(기본 = 첫 실행 폴더의 부모/report)")
     args = parser.parse_args()
     dirs: list[Path] = args.runs
-    t = load(dirs)
-    t["R_stress"] = t.apply(stress_r, axis=1)
-    t["R_taxdated"] = kr_tax_dated_r(t)
-    out_dir = dirs[0].parent / "report"
+    out_dir = args.out or dirs[0].parent / "report"
     out_dir.mkdir(parents=True, exist_ok=True)
-    funnel = (t.groupby(["run", "source", "variant", "period", "status", "reason"]).size()
-              .rename("rows").reset_index())
-    funnel.to_csv(out_dir / "funnel.csv", index=False)
-    traded = t[(t["status"] == "CLOSED") | ((t["status"] == "CENSORED") & t["R"].notna())]
-    # 사전등록 §4: 카탈로그는 M0 × 상한 2 만 시험 수 N 에 든다 — M1 실행의 카탈로그 행(과 그 대조)은 구성이 아니다.
-    catalog_row = traded["source"].str.removeprefix("R0_").str.contains(":", regex=False)
-    traded = traded[~(catalog_row & traded["run"].str.startswith("M1"))]
+    # 실행을 하나씩(전체 후보 실행 하나가 거래 행 200만 — 한 프레임에 모으지 않는다), 이름 순으로(예전 groupby 순서 =
+    # 부트스트랩 난수 순서). 이름 중복은 여기서 막는다.
+    named: dict[str, Path] = {}
+    for d in dirs:
+        label = run_label(json.loads((d / "manifest.json").read_text(encoding="utf-8")))
+        if label in named:
+            raise SystemExit(f"{d} and {named[label]} are the same run {label} — pass one")
+        named[label] = d
+    calendar = session_calendar(dirs)
     rng = np.random.default_rng(SEED)
     rows = []
     monthly: dict[str, pd.Series] = {}
-    for (run, source, variant), g in traded[~traded["control"]].groupby(["run", "source", "variant"]):
-        catalog = ":" in source
-        ctl_variant = CATALOG_CONTROL_VARIANT if catalog else variant
-        ctl = traded[(traded["run"] == run) & (traded["source"] == f"R0_{source}") & (traded["variant"] == ctl_variant)]
-        key = f"{run}|{source}|{variant}"
-        for period in ("DEV", "VAL"):
-            x = g[g["period"] == period]
-            row = {"run": run, "source": source, "variant": variant, "period": period, **summarize(x)}
-            row.update(paired(x, ctl[ctl["period"] == period], rng))
-            rows.append(row)
-            if period == "DEV" and not (PROVENANCE[run]["relabel"] or PROVENANCE[run]["sensitivity"]):
-                monthly[key] = x.groupby("month")["R"].sum()
+    for run in sorted(named):
+        traded = load([named[run]], calendar=calendar)  # 거래 행만, R_stress·R_taxdated 포함
+        # 사전등록 §4: 카탈로그는 M0 × 상한 2 만 시험 수 N 에 든다 — M1 실행의 카탈로그 행(과 그 대조)은 구성이 아니다.
+        catalog_row = traded["source"].str.removeprefix("R0_").str.contains(":", regex=False)
+        traded = traded[~(catalog_row & traded["run"].str.startswith("M1"))]
+        for (_, source, variant), g in traded[~traded["control"]].groupby(["run", "source", "variant"]):
+            catalog = ":" in source
+            ctl_variant = CATALOG_CONTROL_VARIANT if catalog else variant
+            ctl = traded[(traded["source"] == f"R0_{source}") & (traded["variant"] == ctl_variant)]
+            key = f"{run}|{source}|{variant}"
+            for period in ("DEV", "VAL"):
+                x = g[g["period"] == period]
+                row = {"run": run, "source": source, "variant": variant, "period": period, **summarize(x)}
+                row.update(paired(x, ctl[ctl["period"] == period], rng))
+                rows.append(row)
+                if period == "DEV" and not (PROVENANCE[run]["relabel"] or PROVENANCE[run]["sensitivity"]):
+                    monthly[key] = x.groupby("month")["R"].sum()
+        del traded
+    funnel = pd.concat(FUNNEL, ignore_index=True)
+    funnel.to_csv(out_dir / "funnel.csv", index=False)
     table = pd.DataFrame(rows)
     table["preregistered"] = [not (PROVENANCE[run]["relabel"] or PROVENANCE[run]["sensitivity"])
                               for run in table["run"]]
@@ -496,6 +584,11 @@ def main() -> None:
         keys = pd.MultiIndex.from_frame(table.loc[base, ["source", "variant", "period"]])
         for col in ("mean_R", "edge_R", "edge_t"):
             table.loc[base, f"{col}_{tag}"] = mine[col].reindex(keys).to_numpy()
+        if tag == "xf":  # 대체는 대조 행에만 — 셋업 행(구성의 mean_R)은 기준 실행과 같아야 한다
+            moved = (table.loc[base, "mean_R_xf"] - table.loc[base, "mean_R"]).abs() > 1e-12
+            if moved.any():
+                SCOPE_WARNINGS.append(f"{run}: setup rows differ from {prov['base_run']} in "
+                                      f"{sorted(table.loc[base & moved.reindex(table.index, fill_value=False), 'source'].unique())}")
     if "edge_R_xf" in table:
         # XF 실행이 없는 기준 행(M1 등)은 판정하지 않는다(NaN 비교가 거짓이라 그대로 두면 통과 행이 전부 fragile 이 된다).
         table["edge_fragile"] = table["pass_dev"] & table["edge_R_xf"].notna() & ~(
@@ -506,7 +599,8 @@ def main() -> None:
     exp = expectancy(table, ladder)
     exp.to_csv(out_dir / "expectancy.csv", index=False)
     if current:
-        val_end = str(t.loc[t["period"] == "VAL", "decided"].max().date()) if (t["period"] == "VAL").any() else None
+        last = max(LAST_DECIDED)[:10]
+        val_end = last if last > str(DEV_END.date()) else None
         out = priority(exp, current, val_end)
         (out_dir / "setup_priority.v1.json").write_text(json.dumps(out, ensure_ascii=False, indent=2) + "\n",
                                                          encoding="utf-8", newline="\n")
@@ -517,6 +611,9 @@ def main() -> None:
     if relabel:
         lines += [f"재표지 실행 {relabel}: 같은 쌍을 다른 패키지(자기 pm 축)로 다시 관리한 실행 — 자본 순서 표의 그 패키지 행에만 쓰고 "
                   "사전등록 구성 수·DSR·통과 판정에는 넣지 않는다(BAR_ONLY 는 ① 선제손절을 시뮬레이션하지 않아 거래는 같다).", ""]
+    for warning in SCOPE_WARNINGS:
+        print("WARNING", warning)
+        lines += [f"**경고(대체 X 범위)**: {warning}", ""]
     sensitivity = sorted(run for run, prov in PROVENANCE.items() if prov["sensitivity"])
     if sensitivity:
         lines += [f"민감도 실행 {sensitivity}(사전등록 v2.3 §10): T4T = T4 지정가를 저가 터치에도 체결(주는 관통만), XF<N> = 카탈로그 "
