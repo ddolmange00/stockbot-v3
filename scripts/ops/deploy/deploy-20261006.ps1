@@ -92,7 +92,8 @@
   -RollbackArchive (default archive-20261005: the 09-29 release as it served until 2026-10-04 - the generations
   this run's backup holds) -> its tasks as it holds them (surface_refresh back, desk_sections absent) -> m and n
   undone (input tasks off, the logon runner line held again) -> the previous release started only if this
-  deploy's h started a runner (or -RollbackStart) -> desk -> watchdog on. The stockcore wheel in the venvs stays:
+  deploy's h started a runner (or -RollbackStart), never with -RollbackNoStart -> desk -> watchdog on. The
+  stockcore wheel in the venvs stays:
   the Python jobs run the repository's code, which needs the repository's stockcore. us-universe.exe, its
   wrappers and the task "STOCK US universe monthly" stay too (no archive before this run holds them): the
   monthly build writes a data file the previous release does not read.
@@ -147,6 +148,10 @@ param(
     [string]$RollbackArchive = 'C:\stock\bin\archive-20261005',
     # -Rollback starts the previous release even when this deploy's step h started no runner.
     [switch]$RollbackStart,
+    # -Rollback leaves the previous release stopped even when this deploy's step h started a runner: the release
+    # rolled back to never served Shadow (5ac7ef4f before fd444624, 2026-10-11), so starting it would be a Shadow
+    # start of a release nobody approved. Wins over -RollbackStart.
+    [switch]$RollbackNoStart,
     # Human pipe identity for `stockctl stop` (stockctl.toml / deploy.toml [identities]).
     [string]$Namespace = 'stockbot-shadow',
     [string]$RuntimeSid = 'S-1-5-21-1367474777-677569335-3138092759-1001',
@@ -512,6 +517,72 @@ function Read-LogFrom([string]$Path, [long]$Offset) {
         $reader = New-Object System.IO.StreamReader($stream, [System.Text.Encoding]::UTF8)
         return $reader.ReadToEnd()
     } finally { $stream.Dispose() }
+}
+
+# The stack's own log. With stockctl.toml [log] (deploy.toml [supervisor] log_dir, step f) `stockctl start` points its
+# stderr at a pipe before any child starts and drains every child's lines into <dir>\stack.log, rotated at
+# max_bytes / each local day (rust/stock-host/src/supervisor/log_capture.rs); runner-start.cmd's stack.err.log then
+# holds only its own markers and stockctl's final error. Without [log] the children write into stack.err.log.
+function Get-StackLogPath([string]$Config = $CtlCfg) {
+    if (Test-Path -LiteralPath $Config) {
+        $toml = [System.IO.File]::ReadAllText($Config)
+        $table = [regex]::Match($toml, '(?ms)^\[log\]\s*$(?<body>.*?)(?=^\[|\z)')
+        if ($table.Success) {
+            $dir = [regex]::Match($table.Groups['body'].Value, '(?m)^dir\s*=\s*["''](?<d>[^"'']+)["'']')
+            if ($dir.Success) { return (Join-Path $dir.Groups['d'].Value.Replace('/', '\') 'stack.log') }
+        }
+    }
+    return $StackErrLog
+}
+
+# What the stack wrote to $Path since $Offset (its length before the start), across a rotation: log_capture renames
+# the live file to <stem>.<YYYYMMDD-HHMMSS>[-N].log and opens a new one, so the rest of the file the offset belongs to
+# is the oldest rotated file written since $Since, then every later one, then the live file from its start. Returns
+# the text and the files read (for a check that finds nothing to say where it looked).
+function Read-StackLogSince([string]$Path, [long]$Offset, [datetime]$Since) {
+    $dir = Split-Path -Parent $Path
+    $stem = [System.IO.Path]::GetFileNameWithoutExtension($Path)
+    $shape = '^{0}\.\d{{8}}-\d{{6}}(-\d+)?\.log$' -f [regex]::Escape($stem)
+    $rotated = @(Get-ChildItem -LiteralPath $dir -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -match $shape -and $_.LastWriteTime -ge $Since } | Sort-Object LastWriteTime, Name)
+    $text = ''
+    $read = @()
+    for ($i = 0; $i -lt $rotated.Count; $i++) {
+        $from = if ($i -eq 0) { $Offset } else { 0 }
+        $text += Read-LogFrom $rotated[$i].FullName $from
+        $read += ('{0} from byte {1}' -f $rotated[$i].FullName, $from)
+    }
+    if (Test-Path -LiteralPath $Path) {
+        # A live file shorter than the offset is a new one (Read-LogFrom then reads it whole).
+        $from = if ($rotated.Count -gt 0) { 0 } else { $Offset }
+        $text += Read-LogFrom $Path $from
+        $read += ('{0} from byte {1} of {2}' -f $Path, $from, (Get-Item -LiteralPath $Path).Length)
+    } else {
+        $read += "$Path (absent)"
+    }
+    return [pscustomobject]@{ Text = $text; Read = $read }
+}
+
+# The cutover inventory's interpreter rule (rust/stock-host/src/cutover.rs role_of): a python.exe / pythonw.exe /
+# python3.exe / pythonw3.exe / py.exe whose image lies under host_deployment.json's legacy_root - the repository, so
+# a session's pytest on its .venv included - or whose image cannot be read is a legacy daemon. The runtime then
+# refuses its boot ("old Python daemon count must be zero"), which costs the supervisor's restart budget, and
+# withdraws READY while one runs. Checked before a start so the run stops with the list instead.
+function Get-LegacyInterpreters {
+    $hd = Read-Json (Join-Path $DeployDir 'host_deployment.json')
+    $root = [System.IO.Path]::GetFullPath(([string]$hd.legacy_root).Replace('/', '\')).TrimEnd('\') + '\'
+    $names = @('python.exe', 'pythonw.exe', 'python3.exe', 'pythonw3.exe', 'py.exe')
+    return @(Get-CimInstance Win32_Process | Where-Object { $names -contains ([string]$_.Name).ToLowerInvariant() } |
+        Where-Object { -not $_.ExecutablePath -or $_.ExecutablePath.StartsWith($root, [StringComparison]::OrdinalIgnoreCase) } |
+        ForEach-Object { [pscustomobject]@{ Pid = $_.ProcessId; Image = $_.ExecutablePath; Parent = $_.ParentProcessId } })
+}
+
+function Assert-NoLegacyInterpreters([string]$Before) {
+    $found = @(Get-LegacyInterpreters)
+    foreach ($p in $found) {
+        Log ("  legacy interpreter #{0} (parent #{1}): {2}" -f $p.Pid, $p.Parent, $(if ($p.Image) { $p.Image } else { '(image unreadable - counted, as the runtime counts it)' }))
+    }
+    Assert ($found.Count -eq 0) ("{0}: {1} interpreter(s) under the legacy root or unreadable (listed above) - the runtime would refuse its boot; stop them (a development session runs C:\stock\venv-dev\Scripts\python.exe instead) and run this step again" -f $Before, $found.Count)
 }
 
 function Copy-Verified([string]$Source, [string]$Destination) {
@@ -1615,6 +1686,8 @@ function Invoke-DeployInit([string]$OutName, [string]$Expect) {
 function Invoke-FirstBoot {
     $want = Get-ReleaseGenerations
     Assert (Test-Path -LiteralPath $FirstBootCfg) "missing $FirstBootCfg (deploy init writes it, step f)"
+    # This stockctl runs as this script does: its runtime's cutover inventory sees what this check sees.
+    Assert-NoLegacyInterpreters 'first boot (step o)'
     $cfg = $FirstBootCfg.Replace('\', '/')
     $t0ns = [int64]([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) * 1000000
     $started = Get-Date
@@ -1865,7 +1938,10 @@ function Step-H-Start {
     if ($st.bundle) { Assert (([string]$hd.release_bundle).Replace('\', '/') -eq [string]$st.bundle) 'host_deployment.json does not name the bundle step f wrote' }
     $gen = Get-Generations
     Log ("generations before start: runtime {0}, execution {1}" -f $gen['runtime.sqlite'], $gen['execution.sqlite'])
-    $offset = if (Test-Path -LiteralPath $StackErrLog) { (Get-Item -LiteralPath $StackErrLog).Length } else { 0 }
+    Assert-NoLegacyInterpreters 'step h'
+    $stackLog = Get-StackLogPath
+    $offset = if (Test-Path -LiteralPath $stackLog) { (Get-Item -LiteralPath $stackLog).Length } else { 0 }
+    Log "stack log: $stackLog (offset $offset)"
     $t0ns = [int64]([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) * 1000000
     $started = Get-Date
     Invoke-Change "schtasks /run /tn `"$TaskRunner`"" {
@@ -1885,7 +1961,7 @@ function Step-H-Start {
         $sup = $h.documents.stockctl
         $fresh = $sup -and ([int64]$sup.started_at_ns -ge ($t0ns - 5000000000))
         if (-not $fresh) {
-            if (((Get-Date) - $started).TotalSeconds -gt 180 -and @(Get-StackProcesses).Count -eq 0) { Fail 'no stockctl process 3 minutes after schtasks /run (see C:\stock\logs\stack.err.log)' }
+            if (((Get-Date) - $started).TotalSeconds -gt 180 -and @(Get-StackProcesses).Count -eq 0) { Fail "no stockctl process 3 minutes after schtasks /run (see $StackErrLog and $stackLog)" }
             continue
         }
         $rt = $h.documents.'stock-runtime'.snapshot
@@ -1905,14 +1981,16 @@ function Step-H-Start {
         Start-Sleep -Seconds 10
     }
     if (-not ($h -and $h.ok -eq $true)) { Log "WARNING: core SERVING but stockctl health ok=false (collector / account reader):`n$(Get-HealthRows)" }
-    $segment = Read-LogFrom $StackErrLog $offset
-    $stages = @($segment -split "`n" | Where-Object { $_ -match '"event":"(HOST_OPEN_STAGE|SHADOW_BOOT_STAGE|SHADOW_RUNNER_BOOTED|SHADOW_BOOT_REFUSED|HOST_COMPOSITION_REFUSED|HOST_INTEGRITY_CHECK)"' })
+    $segment = Read-StackLogSince $stackLog $offset $started
+    $where = $segment.Read -join '; '
+    Log "stack log read: $where"
+    $stages = @($segment.Text -split "`n" | Where-Object { $_ -match '"event":"(HOST_OPEN_STAGE|SHADOW_BOOT_STAGE|SHADOW_RUNNER_BOOTED|SHADOW_BOOT_REFUSED|HOST_COMPOSITION_REFUSED|HOST_INTEGRITY_CHECK)"' })
     foreach ($l in $stages) { Log "  $($l.Trim())" }
     foreach ($svc in @('STOCK_RUNTIME', 'STOCK_EXECD')) {
-        Assert (@($stages | Where-Object { $_ -match "`"service`":`"$svc`"" -and $_ -match '"stage":"host_migrate"' }).Count -ge 1) "no HOST_OPEN_STAGE host_migrate line for $svc"
+        Assert (@($stages | Where-Object { $_ -match "`"service`":`"$svc`"" -and $_ -match '"stage":"host_migrate"' }).Count -ge 1) "no HOST_OPEN_STAGE host_migrate line for $svc in $where (the runner is serving - see the log, then -Step i,j,k,m,n,l)"
     }
-    Assert (@($stages | Where-Object { $_ -match 'SHADOW_RUNNER_BOOTED' }).Count -ge 1) 'no SHADOW_RUNNER_BOOTED line'
-    Assert (@($stages | Where-Object { $_ -match 'SHADOW_BOOT_REFUSED|HOST_COMPOSITION_REFUSED' }).Count -eq 0) 'a boot refusal was logged'
+    Assert (@($stages | Where-Object { $_ -match 'SHADOW_RUNNER_BOOTED' }).Count -ge 1) "no SHADOW_RUNNER_BOOTED line in $where"
+    Assert (@($stages | Where-Object { $_ -match 'SHADOW_BOOT_REFUSED|HOST_COMPOSITION_REFUSED' }).Count -eq 0) "a boot refusal was logged in $where"
     $gen = Get-Generations
     Log ("generations after start: runtime {0}, execution {1}" -f $gen['runtime.sqlite'], $gen['execution.sqlite'])
     $release = Get-ReleaseGenerations
@@ -2227,7 +2305,9 @@ function Invoke-Rollback {
     Log 'the stockcore wheel in the venvs stays (the Python jobs run the repository, which needs its own stockcore)'
     # 7. the previous release runs again only if this deploy's h started a runner (Shadow had been approved), or
     #    with -RollbackStart; before Shadow the runner stays down
-    if ($RollbackStart -or $st.runner_started) {
+    if ($RollbackNoStart) {
+        Log ("previous release left stopped (-RollbackNoStart; this deploy's step h started a runner: {0})" -f [bool]$st.runner_started)
+    } elseif ($RollbackStart -or $st.runner_started) {
         $offset = if (Test-Path -LiteralPath $StackErrLog) { (Get-Item -LiteralPath $StackErrLog).Length } else { 0 }
         Step-H-StartPrevious $offset
     } else {
