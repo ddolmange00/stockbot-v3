@@ -125,15 +125,21 @@
 
 | 플레이북 | 패키지 | 셋업 쌍(타이밍) | 대기 라벨 | 트리거 TF | 추격 상한 |
 |---|---|---|---|---|---|
-| S04 | `S04_SWING_BREAKOUT@1.5.0` | A1 · A2 · A3(컵핸들·VCP·쌍바닥·플랫) · A4 · A5 · A6 · A7 · A9 (T2), A5 · A8 (T3) | BREAKOUT_WAIT | M15 | 3.0% |
+| S04 | `S04_SWING_BREAKOUT@1.5.1` | A1 · A2 · A3(컵핸들·VCP·쌍바닥·플랫) · A5 · A6 · A7 · A9 (T2), A5 · A8 (T3) | BREAKOUT_WAIT | M15 | 3.0% |
 | S04R | `S04_SWING_RETEST@1.0.0` | B1 · B2 (T4) | RETEST_WAIT | M15 | — (E 지정가) |
 | S03s | `S03S_SWING_PULLBACK_BUY@1.0.0` | C2(EMA10·EMA21) · C3 · C4 · D1 · D2 (T4), C5 (T5) | SUPPORT_WAIT | M15 | 1.0% |
 | S06 | `S06_SWING_TREND_FOLLOW@1.0.0` | C6 (T4), C1 (T5) | SUPPORT_WAIT | M15 | 1.0% |
 | S09 | `S09_VALUE_PULLBACK_BUY@1.0.0` | E3 (T3·T6), E4 (T6), D3 (T4) | REVERSAL_CONFIRM_WAIT | M15 | 1.0% |
-| S10 | `S10_WYCKOFF_SPRING@1.0.0` | E1 · E2 (T3) | REVERSAL_CONFIRM_WAIT | M15 | 1.5% |
+| S10 | `S10_WYCKOFF_SPRING@1.0.1` | E1 (T3) | REVERSAL_CONFIRM_WAIT | M15 | 1.5% |
 | S07 | `S07_EVENT_GAP_FILL@1.0.0` | F3 (T6) | REVERSAL_CONFIRM_WAIT | M15 | 1.5% |
 | S08 | `S08_EVENT_CONTINUATION@1.0.0` | F1 (T1), F2 (T4) | BREAKOUT_WAIT | M1 | 3.0% |
 
+- **결정 c(정민님 2026-10-12, 계약 v1.14):** 러너 발굴 33쌍 → 31쌍. S1 선정층 감사(`docs/research/2026-10-12-selection-audit/`
+  `RESULTS.md`·`DECISION-C.md`)에서 같은 날 같은 변동성의 무작위보다 확실히 못 고르고 VAL·민감도에서도 같은 방향인 A4(T2)·E2(T3)를
+  발굴에서 뺀다 — S04 1.5.1 · S10 1.0.1 은 이전 판과 발견 규칙(V2)만 다르다. D1(T4)도 ADVERSE 지만 VAL 이 반대 방향이라 남기고
+  Shadow 전방으로 확인한다. 같은 틱 안의 자본 순서 = S1 선정 등급 먼저 — C3 → B2(잠정) → 무판정 27쌍(측정 기대값 순) → D1 → A6
+  맨 뒤. 측정 기대값(수축 순 R)은 표에 남아 등급 안의 순서만 정하고, 순서는 같은 틱에 겹친 주문 사이에서만 작동한다(틱이 다르면
+  먼저 트리거된 것이 먼저, 쌍별 동시 보유 상한 2 는 그대로). 스캔·데스크는 33쌍을 그대로 보여 준다(A4·E2 는 '거래하는 패키지 없음').
 - S04 1.4.0(`D1_BREAKOUT` 검출기 2종)은 파일·지문 그대로 남고, 1.5.0 활성화 때 NO_NEW 다(리드 결정 10-11, 계약 v1.5 — 열린 1.4.0 lot 은
   1.4.0 관리 그대로). 트리거 TF 는 T1 이 있는 S08 만 M1, 나머지는 M15 — ① 선제손절이 1.4.0 그대로(M15 종가 3개, S08 = M1 × 45 = 같은
   45분). S08 의 준비 이후 판정은 M15 롤업 + 당일 M1(M1 lane 은 당일만).
