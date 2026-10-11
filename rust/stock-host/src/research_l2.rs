@@ -1143,11 +1143,15 @@ impl Lane {
             }
             let slice = &bars[start..end];
             let closes: Vec<Price> = slice.iter().map(Bar::close).collect();
+            // A segment a kernel refuses (mixed scales, a non-positive price)
+            // reads as unknown — its candidates are refused `NO_ATR` — and
+            // the lane's other segments stay usable.
             segments.push(Segment {
                 start,
                 end,
-                atr: wilder_atr_prefixes(slice, ATR_PERIOD).ok()?,
-                ema20: ema_series(&closes, EMA_WINDOW).ok()?,
+                atr: wilder_atr_prefixes(slice, ATR_PERIOD)
+                    .unwrap_or_else(|_| vec![None; slice.len()]),
+                ema20: ema_series(&closes, EMA_WINDOW).unwrap_or_else(|_| vec![None; slice.len()]),
             });
             start = end;
         }
