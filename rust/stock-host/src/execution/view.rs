@@ -159,6 +159,9 @@ pub struct BrokerTruthStamp {
     pub observed_at_ns: i64,
     /// Until when it counts.
     pub valid_until_ns: i64,
+    /// The whole-share holding the broker stated in that answer (`None` = not stated
+    /// or not whole shares) — what confirms a capital action (`plan/LIVE.md` LIVE-12).
+    pub position_qty: Option<i64>,
 }
 
 impl CapitalView {

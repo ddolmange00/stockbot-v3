@@ -22,21 +22,61 @@ use stock_domain::market::MarketId;
 use stock_execution::corporate::ShareAction;
 use stock_position::QtyFactor;
 
-/// One action as execd counts it.
+/// One action as execd counts it and the runner applies it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct KnownAction {
+pub struct KnownAction {
+    /// The action's identity across sources and revisions: the permanent id, the
+    /// ex-date and `SHARE` — a second source confirming the same event is the same
+    /// action, never a second re-base.
+    pub identity: String,
+    /// The newest revision among the contributing rows: a correction is a later one.
+    pub revision: u32,
     /// The contributing ledger rows `(action_row_id, revision)` — evidence for a
     /// divergence that only says the broker has not re-based yet.
-    pub(crate) rows: Vec<(String, u32)>,
+    pub rows: Vec<(String, u32)>,
     /// The ex-date (`YYYY-MM-DD`).
-    pub(crate) ex_date: String,
+    pub ex_date: String,
     /// The boundary and factor the shared rule reads.
-    pub(crate) share: ShareAction,
+    pub share: ShareAction,
     /// The share factor the ledger stated for the same ex-date before its latest
     /// contributing row became knowable, when it differs — a revision the runtime may
     /// have applied already; a broker holding that matches it is a skew, named as one.
-    pub(crate) prior: Option<QtyFactor>,
+    pub prior: Option<QtyFactor>,
 }
+
+/// An action of a share-moving kind whose ex-date (or, without one, record date) has
+/// begun but which gives no factor (conflicted, missing, unsupported, out of range):
+/// adds stay blocked while the runner holds the instrument (LIVE-12).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnresolvedAction {
+    /// As [`KnownAction::identity`] (the record date when no ex-date is stated).
+    pub identity: String,
+    /// The ex-date, or the record date (`YYYY-MM-DD`).
+    pub date: String,
+    /// That date's market-local midnight, ns: a lot opened since is not reached.
+    pub boundary_ns: i64,
+    /// `CODE: reason` of the resolver's status.
+    pub status: String,
+    /// The contributing ledger rows.
+    pub rows: Vec<(String, u32)>,
+}
+
+/// The share actions of one instrument as of an instant.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ShareActions {
+    /// With a factor, ex-date begun, oldest first.
+    pub known: Vec<KnownAction>,
+    /// Without one.
+    pub unresolved: Vec<UnresolvedAction>,
+}
+
+/// The kinds that move a holder's share count: what both processes apply.
+const SHARE_KINDS: [CorporateActionKind; 4] = [
+    CorporateActionKind::Split,
+    CorporateActionKind::ReverseSplit,
+    CorporateActionKind::BonusIssue,
+    CorporateActionKind::CapitalReduction,
+];
 
 /// The ledger per market, as last read.
 #[derive(Default)]
@@ -79,17 +119,28 @@ impl ShareActionBook {
 
 /// The share actions of `instrument` in `ledger` whose ex-date has begun at `now_ns`,
 /// oldest first ([`ShareActionBook::actions`] over a ledger already read).
-pub(crate) fn known_actions(
+pub fn known_actions(
     ledger: &Ledger,
     market: MarketId,
     instrument: &str,
     now_ns: i64,
 ) -> Result<Vec<KnownAction>, String> {
+    Ok(share_actions(ledger, market, instrument, now_ns)?.known)
+}
+
+/// The share actions of `instrument` in `ledger` as of `now_ns`: the ones with a
+/// factor whose ex-date has begun, and the ones without whose date has.
+pub fn share_actions(
+    ledger: &Ledger,
+    market: MarketId,
+    instrument: &str,
+    now_ns: i64,
+) -> Result<ShareActions, String> {
     let Some((_, rows)) = ledger.for_ticker(instrument, now_ns) else {
-        return Ok(Vec::new());
+        return Ok(ShareActions::default());
     };
     let mut out = share_actions_of(rows, market, now_ns, now_ns)?;
-    for action in &mut out {
+    for action in &mut out.known {
         let latest = rows
             .iter()
             .filter(|row| {
@@ -104,6 +155,7 @@ pub(crate) fn known_actions(
             continue;
         };
         action.prior = share_actions_of(rows, market, latest.saturating_sub(1), now_ns)?
+            .known
             .into_iter()
             .find(|earlier| earlier.ex_date == action.ex_date)
             .map(|earlier| earlier.share.factor)
@@ -112,14 +164,24 @@ pub(crate) fn known_actions(
     Ok(out)
 }
 
-/// The share actions `rows` resolve to as known at `known_ns`, whose ex-date has begun
-/// at `now_ns`, oldest first.
+/// The market-local midnight of `day` (`Date32`) — the instant its session's date begins.
+pub fn midnight_of(market: MarketId, day: i32) -> Option<(chrono::NaiveDate, i64)> {
+    let date = stock_analysis::time::date_of(day)?;
+    let at = date
+        .and_hms_opt(0, 0, 0)
+        .and_then(|naive| market_tz(market).from_local_datetime(&naive).earliest())
+        .and_then(|local| local.timestamp_nanos_opt())?;
+    Some((date, at))
+}
+
+/// The share actions `rows` resolve to as known at `known_ns`, whose date has begun at
+/// `now_ns`.
 fn share_actions_of(
     rows: &[stock_data::adjust::RawAction],
     market: MarketId,
     known_ns: i64,
     now_ns: i64,
-) -> Result<Vec<KnownAction>, String> {
+) -> Result<ShareActions, String> {
     let resolved = resolve_actions(
         rows,
         &price_basis::as_of(market, known_ns),
@@ -128,29 +190,34 @@ fn share_actions_of(
         &ResolveConfig::default(),
     )
     .map_err(|e| e.to_string())?;
-    let tz = market_tz(market);
-    let mut out = Vec::new();
+    let mut out = ShareActions::default();
     for action in resolved {
-        if !matches!(
-            action.kind,
-            CorporateActionKind::Split
-                | CorporateActionKind::ReverseSplit
-                | CorporateActionKind::BonusIssue
-        ) || !action.status.has_factor()
-        {
+        if !SHARE_KINDS.contains(&action.kind) {
+            continue;
+        }
+        if !action.status.has_factor() {
+            if !action.status.breaks_basis() {
+                continue;
+            }
+            let Some((date, midnight)) = action.anchor().and_then(|day| midnight_of(market, day))
+            else {
+                continue;
+            };
+            if midnight <= now_ns {
+                out.unresolved.push(UnresolvedAction {
+                    identity: format!("{}:{date}:SHARE", action.instrument_id),
+                    date: date.to_string(),
+                    boundary_ns: midnight,
+                    status: format!("{}: {:?}", action.status.code(), action.status),
+                    rows: action.rows.clone(),
+                });
+            }
             continue;
         }
         let (Some(price), Some(ex)) = (action.price_factor, action.ex_date) else {
             continue;
         };
-        let Some(date) = stock_analysis::time::date_of(ex) else {
-            continue;
-        };
-        let Some(midnight) = date
-            .and_hms_opt(0, 0, 0)
-            .and_then(|naive| tz.from_local_datetime(&naive).earliest())
-            .and_then(|local| local.timestamp_nanos_opt())
-        else {
+        let Some((date, midnight)) = midnight_of(market, ex) else {
             continue;
         };
         if midnight > now_ns {
@@ -161,7 +228,14 @@ fn share_actions_of(
             i64::try_from(price.den()).map_err(|_| "share factor out of range".to_string())?,
             i64::try_from(price.num()).map_err(|_| "share factor out of range".to_string())?,
         );
-        out.push(KnownAction {
+        out.known.push(KnownAction {
+            identity: format!("{}:{date}:SHARE", action.instrument_id),
+            revision: action
+                .rows
+                .iter()
+                .map(|(_, revision)| *revision)
+                .max()
+                .unwrap_or(0),
             rows: action.rows.clone(),
             ex_date: date.to_string(),
             share: ShareAction {
@@ -171,7 +245,7 @@ fn share_actions_of(
             prior: None,
         });
     }
-    out.sort_by_key(|action| action.share.boundary_ns);
+    out.known.sort_by_key(|action| action.share.boundary_ns);
     Ok(out)
 }
 

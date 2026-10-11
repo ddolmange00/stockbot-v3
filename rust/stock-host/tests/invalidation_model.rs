@@ -684,6 +684,7 @@ impl Lot {
             accounts: BTreeMap::from([(
                 ACCOUNT.to_owned(),
                 AccountGates {
+                    sell_ceilings: BTreeMap::new(),
                     account_revision: REVISION,
                     money_scale: 0,
                     position_revisions: BTreeMap::from([(lot_id.clone(), 3)]),

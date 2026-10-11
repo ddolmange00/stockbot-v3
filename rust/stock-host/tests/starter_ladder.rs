@@ -650,6 +650,7 @@ impl Lot {
             accounts: BTreeMap::from([(
                 ACCOUNT.to_owned(),
                 AccountGates {
+                    sell_ceilings: BTreeMap::new(),
                     account_revision: REVISION,
                     money_scale: 0,
                     position_revisions: BTreeMap::from([(lot_id.clone(), 3)]),
@@ -1700,6 +1701,7 @@ fn the_starter_and_its_main_entry_commit_through_the_host() {
         accounts: BTreeMap::from([(
             world::ACCOUNT_KR.to_owned(),
             AccountGates {
+                sell_ceilings: BTreeMap::new(),
                 account_revision: view.account_revision,
                 money_scale: view.scale,
                 position_revisions: BTreeMap::new(),

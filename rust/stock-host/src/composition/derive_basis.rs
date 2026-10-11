@@ -526,6 +526,25 @@ impl PriceBasisBook {
             .get(market.code())
             .is_some_and(|basis| basis.ledger.reaches(ticker, last_ns))
     }
+
+    /// The capital actions moving `ticker`'s share count as knowable at `now_ns`
+    /// (`plan/LIVE.md` LIVE-12): the ledger this book read, by the rule execd reconciles
+    /// broker holdings with (`execution::share_actions`). `None` = no ledger read for
+    /// `market` — nothing is known, which is not "no action".
+    pub(crate) fn share_actions(
+        &self,
+        market: MarketId,
+        ticker: &str,
+        now_ns: i64,
+    ) -> Option<Result<crate::execution::share_actions::ShareActions, String>> {
+        let basis = self.markets.get(market.code())?;
+        Some(crate::execution::share_actions::share_actions(
+            &basis.ledger,
+            market,
+            ticker,
+            now_ns,
+        ))
+    }
 }
 
 /// The session dates `calendar` opens from `lane`'s first bar through

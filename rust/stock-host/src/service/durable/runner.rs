@@ -159,17 +159,28 @@ impl DurableExecution {
                 .query_map(params![id, now_ns], |r| r.get::<_, String>(0))?
                 .collect::<std::result::Result<BTreeSet<_>, _>>()?;
             let mut stmt = conn.prepare(
-                "SELECT instrument_id, state, observed_at_ns, valid_until_ns FROM execution_truth \
-                 WHERE account_id=?1",
+                "SELECT instrument_id, state, observed_at_ns, valid_until_ns, evidence_json \
+                 FROM execution_truth WHERE account_id=?1",
             )?;
             let broker_truth = stmt
                 .query_map([id], |r| {
+                    let evidence: String = r.get(4)?;
                     Ok((
                         r.get::<_, String>(0)?,
                         BrokerTruthStamp {
                             state: r.get(1)?,
                             observed_at_ns: r.get(2)?,
                             valid_until_ns: r.get(3)?,
+                            // The broker's whole-share holding the answer stated (LIVE-12:
+                            // what confirms a capital action); an answer that cannot be
+                            // read or states none is `None`, never zero.
+                            position_qty: serde_json::from_str::<chain::ReconcileObservation>(
+                                &evidence,
+                            )
+                            .ok()
+                            .and_then(|observation| observation.position_qty)
+                            .filter(|qty| qty.scale() == 0)
+                            .map(|qty| qty.raw()),
                         },
                     ))
                 })?

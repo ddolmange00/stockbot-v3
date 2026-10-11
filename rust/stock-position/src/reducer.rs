@@ -596,14 +596,18 @@ fn rebase_prices(state: &PositionState, factor: QtyFactor) -> Result<PositionSta
     Ok(next)
 }
 
-/// A reconciliation that sees the broker hold the quantity a provisional rebase
-/// expects confirms it (LIVE-12: confirmed only on the broker's holdings). A different
-/// quantity leaves it provisional — the caller's reconciliation decides.
+/// A reconciliation that sees the broker hold the lot's quantity on the new basis
+/// confirms every provisional rebase (LIVE-12: confirmed only on the broker's
+/// holdings). The book's quantity is the rebase's expected one plus every fill since,
+/// on the new basis — a protective sell after the ex-date leaves the confirmation
+/// reachable. A different quantity leaves it provisional — the caller's
+/// reconciliation decides.
 fn confirm_rebases(state: &PositionState, broker_qty: Qty) -> PositionState {
-    if !state
-        .rebases()
-        .iter()
-        .any(|r| r.status == RebaseStatus::Provisional && r.expected_qty == broker_qty)
+    if broker_qty != state.qty()
+        || !state
+            .rebases()
+            .iter()
+            .any(|r| r.status == RebaseStatus::Provisional)
     {
         return state.clone();
     }
@@ -612,9 +616,7 @@ fn confirm_rebases(state: &PositionState, broker_qty: Qty) -> PositionState {
         .iter()
         .map(|r| {
             let mut r = r.clone();
-            if r.status == RebaseStatus::Provisional && r.expected_qty == broker_qty {
-                r.status = RebaseStatus::Confirmed;
-            }
+            r.status = RebaseStatus::Confirmed;
             r
         })
         .collect();

@@ -5044,3 +5044,97 @@ fn a_paper_ledger_opens_on_the_first_usable_cash_holding_nothing() {
         (PAPER_ACCOUNT_OPEN, None, Some(record))
     );
 }
+
+// ── capital actions on the held lot (LIVE-12, plan/LIVE.md) ─────────────────
+
+/// Commits one `kis_ksd` split row of the master id `id`: `ratio` new shares for old,
+/// ex `ex`, public and received at `known_ns`.
+fn commit_split(lake: &Path, id: &str, ex: NaiveDate, ratio: (i64, i64), known_ns: i64) {
+    use stock_domain::canonical::{CorporateActionRow, corporate_actions_batch};
+    use stock_lake::commit::{CommitRequest, commit_partition};
+    let ex_days = i32::try_from((ex - date("1970-01-01")).num_days()).expect("date");
+    let row = CorporateActionRow {
+        action_row_id: "kis_ksd:runner:split:r0",
+        action_id: "kis_ksd:runner:split",
+        record_kind: "RAW_EVENT",
+        instrument_id: id,
+        action_kind: "SPLIT",
+        ex_date: Some(ex_days),
+        record_date: None,
+        pay_date: None,
+        ratio_num: Some(ratio.0),
+        ratio_den: Some(ratio.1),
+        cash_amount_raw: None,
+        cash_amount_scale: None,
+        currency: None,
+        announced_at_ns: None,
+        effective_at_ns: None,
+        available_at_ns: Some(known_ns),
+        available_date: None,
+        availability_policy: "EXACT",
+        ingested_at_ns: known_ns,
+        factor_price_num: None,
+        factor_price_den: None,
+        factor_qty_num: None,
+        factor_qty_den: None,
+        factor_policy_version: None,
+        derived_from_action_id: None,
+        source_id: "kis_ksd",
+        source_revision: "kis_ksd:runner:0",
+        revision: 0,
+        supersedes: None,
+        quality: "HEALTHY",
+    };
+    commit_partition(&CommitRequest {
+        root: lake,
+        dataset: "corporate_actions",
+        partition: &format!("market=KR/period={}", ex.year()),
+        batches: &[corporate_actions_batch(&[row]).expect("batch")],
+        schema_version: stock_lake::schema::CORPORATE_ACTIONS_V1,
+        key_columns: &["action_row_id"],
+        expected_prev: 0,
+        writer_id: "runner-golden",
+        source_revisions: &["fixture".to_string()],
+        heartbeat_rows: None,
+    })
+    .expect("corporate actions committed");
+}
+
+/// A 2:1 split of the held instrument, ex the next session and public the evening
+/// before: the runner's first tick past the ex-date's midnight, before the open,
+/// re-bases the lot — the runtime's open position doubles and the action is recorded
+/// once — and the gates read the re-based book (no `LEDGER_BEHIND`, no refusal). A
+/// later tick applies nothing again.
+#[test]
+fn a_split_of_the_held_instrument_rebases_the_lot_before_the_ex_session() {
+    let lake = lake();
+    let mut rig = Rig::new(&lake.0);
+    morning(&mut rig, Restarts::None);
+    assert_eq!(
+        rig.count("SELECT COALESCE(sum(qty_raw), 0) FROM open_positions"),
+        SHARES
+    );
+    let ids = kr_status::list_tickers(&lake.0, &[INSTRUMENT], day(18, 0, 0));
+    let ex = date("2026-09-23");
+    commit_split(&lake.0, &ids[INSTRUMENT], ex, (2, 1), day(18, 0, 0));
+
+    let before_open = rig.tick(kst(ex, 8, 0, 0));
+    assert!(
+        before_open.escalations.is_empty(),
+        "{:?}",
+        before_open.escalations
+    );
+    assert_eq!(
+        rig.count("SELECT COALESCE(sum(qty_raw), 0) FROM open_positions"),
+        2 * SHARES
+    );
+    assert_eq!(rig.count("SELECT count(*) FROM execution_lot_actions"), 1);
+
+    let later = rig.tick(kst(ex, 8, 2, 0));
+    assert!(later.escalations.is_empty(), "{:?}", later.escalations);
+    assert_eq!(rig.count("SELECT count(*) FROM execution_lot_actions"), 1);
+    assert_eq!(
+        rig.count("SELECT COALESCE(sum(qty_raw), 0) FROM open_positions"),
+        2 * SHARES
+    );
+}

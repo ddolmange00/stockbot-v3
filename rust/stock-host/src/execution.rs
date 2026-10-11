@@ -6,7 +6,7 @@ pub mod kis_venue;
 pub mod market_feed;
 mod runtime;
 mod shadow_adapter;
-pub(crate) mod share_actions;
+pub mod share_actions;
 mod storage;
 mod tick;
 mod view;

@@ -720,6 +720,17 @@ pub enum HoldReason {
     /// The host is draining: protective exits only.
     #[serde(rename = "DRAINING")]
     Draining,
+    /// A capital action of a held instrument could not be applied to the lot
+    /// (`plan/LIVE.md` LIVE-12): the position or the execution lots refused it, or the
+    /// ledger contradicts a broker-derived rebase. Escalated once; adds stay blocked
+    /// and it is tried again every tick; protective exits are never held by it.
+    #[serde(rename = "CORPORATE_ACTION_REFUSED")]
+    CorporateActionRefused,
+    /// A sell held because the broker has not delivered the shares a provisional
+    /// capital action expects (LIVE-12: a sell never exceeds what the broker holds —
+    /// a bonus issue's new shares arrive weeks after its ex-date).
+    #[serde(rename = "CORPORATE_ACTION_PENDING")]
+    CorporateActionPending,
     /// Escalation: the lot holds more shares than the durable lot ledger the
     /// host admits a sell against, so a sell is held or cut to the ledger's
     /// quantity. Recorded once per episode.
@@ -794,7 +805,7 @@ pub enum HoldReason {
 
 impl HoldReason {
     /// Every reason, in declaration order.
-    pub const ALL: [HoldReason; 23] = [
+    pub const ALL: [HoldReason; 25] = [
         HoldReason::DataNotActionable,
         HoldReason::TruthNotFresh,
         HoldReason::ExitWorking,
@@ -804,6 +815,8 @@ impl HoldReason {
         HoldReason::UnknownRecovery,
         HoldReason::NoStopAccumulate,
         HoldReason::Draining,
+        HoldReason::CorporateActionRefused,
+        HoldReason::CorporateActionPending,
         HoldReason::LedgerBehind,
         HoldReason::ReissueBackoff,
         HoldReason::ReconcileUnrepresentable,
@@ -832,6 +845,8 @@ impl HoldReason {
             HoldReason::UnknownRecovery => "UNKNOWN_RECOVERY",
             HoldReason::NoStopAccumulate => "NO_STOP_ACCUMULATE",
             HoldReason::Draining => "DRAINING",
+            HoldReason::CorporateActionRefused => "CORPORATE_ACTION_REFUSED",
+            HoldReason::CorporateActionPending => "CORPORATE_ACTION_PENDING",
             HoldReason::LedgerBehind => "LEDGER_BEHIND",
             HoldReason::ReissueBackoff => "REISSUE_BACKOFF",
             HoldReason::ReconcileUnrepresentable => "RECONCILE_UNREPRESENTABLE",
@@ -1096,6 +1111,10 @@ pub struct AccountGates {
     /// Read in the same snapshot as the execution facts `on_execution` applied
     /// that tick. A lot not listed has nothing the host will let it sell.
     pub ledger_qty: BTreeMap<String, Qty>,
+    /// Lot id -> the most a sell may ask for while a capital action of the lot is
+    /// provisional and the broker holds fewer shares than it expects (`plan/LIVE.md`
+    /// LIVE-12): the broker's holding. Absent = no ceiling beyond the ledger.
+    pub sell_ceilings: BTreeMap<String, Qty>,
     /// Per instrument id; an instrument not listed is judged as
     /// [`InstrumentGates::UNKNOWN`].
     pub instruments: BTreeMap<String, InstrumentGates>,
@@ -2132,6 +2151,10 @@ pub struct ManageMemory {
     /// with lifts it.
     contradicted: bool,
     closed: bool,
+    /// A capital action of the lot was refused and escalated (LIVE-12); cleared when
+    /// one applies. Absent = false, so a lot no action reached keeps its bytes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    ca_refused: bool,
     /// A starter lot's ladder bookkeeping (`STRATEGY.md` §5-2); absent for a
     /// single-leg lot. Absent from the document when absent, so every
     /// single-leg sidecar reads and writes exactly as before the ladder: a
@@ -4121,6 +4144,8 @@ struct Judge {
     add_window_open: bool,
     draining: bool,
     instrument: InstrumentGates,
+    /// The lot's sell ceiling (`AccountGates::sell_ceilings`).
+    sell_ceiling: Option<i64>,
     market: MarketId,
     now_ns: i64,
 }
@@ -4146,6 +4171,10 @@ impl Judge {
                 .get(lot.instrument())
                 .copied()
                 .unwrap_or(InstrumentGates::UNKNOWN),
+            sell_ceiling: account
+                .sell_ceilings
+                .get(lot.lot_id.as_str())
+                .map(|ceiling| ceiling.raw()),
             market: lot.market(),
             now_ns,
         }
@@ -4159,6 +4188,11 @@ impl Judge {
         }
         if !data_ok {
             return Some(HoldReason::DataNotActionable);
+        }
+        // A sell of shares the broker has not delivered yet (LIVE-12) — protective
+        // too: there is nothing to sell until they arrive.
+        if action != Action::Raise && self.sell_ceiling.is_some_and(|ceiling| ceiling <= 0) {
+            return Some(HoldReason::CorporateActionPending);
         }
         let order = matches!(action, Action::Discretionary | Action::Reduce);
         if !order {
@@ -4537,7 +4571,24 @@ fn emit_exit(
         .ledger_qty
         .get(lot.lot_id.as_str())
         .map_or(0, |ledger| ledger.raw());
-    let qty = Qty::new(sell.qty.raw().min(ledger), sell.qty.scale())?;
+    // A provisional capital action's sell asks for no more than the broker holds
+    // (LIVE-12); the rest goes when the broker's shares arrive.
+    let ceiling = decision
+        .account
+        .sell_ceilings
+        .get(lot.lot_id.as_str())
+        .map_or(i64::MAX, |ceiling| ceiling.raw());
+    if ledger > 0 && ceiling <= 0 {
+        hold_with(
+            work,
+            lot,
+            decision.cause,
+            HoldReason::CorporateActionPending,
+            Some("the broker has not delivered the shares the capital action expects".into()),
+        );
+        return Ok(());
+    }
+    let qty = Qty::new(sell.qty.raw().min(ledger).min(ceiling), sell.qty.scale())?;
     if qty.raw() <= 0 {
         return Err(ManageError::Internal(
             "a sell was planned beyond the durable ledger",
@@ -5177,6 +5228,7 @@ fn open_lot(
         reconcile_stuck: false,
         contradicted: false,
         closed: false,
+        ca_refused: false,
         ladder: opening.starter.map(|_| LadderMemory {
             // §4-1: an X-model lot keeps its legs to the scenario's Horizon.
             horizon_ns: package.invalidation.map(|_| coordinates.expiry_at_ns()),
@@ -6247,6 +6299,10 @@ fn reconciled_truth(
     let mut other_bought: i64 = 0;
     let mut sold: i64 = 0;
     let mut bought_changed = false;
+    // Each counted order's signed cumulative, in the shares of its own day (LIVE-12).
+    let mut signed: Vec<(OrderId, i64)> = Vec::new();
+    // The named order predates a capital action and its fills moved since.
+    let mut prior_moved = false;
     if let Some(entry) = state.entry() {
         let progress = entry.order();
         let named = entry.order_id().as_str() == key;
@@ -6260,6 +6316,8 @@ fn reconciled_truth(
             )
         };
         bought_changed = named && cum != progress.cumulative_filled();
+        prior_moved |= bought_changed && state.is_prior_order(entry.order_id());
+        signed.push((entry.order_id().clone(), cum.raw()));
         bought = cum.raw();
         if !named {
             other_bought = cum.raw();
@@ -6290,6 +6348,7 @@ fn reconciled_truth(
         };
         if named {
             bought_changed = cum != progress.cumulative_filled();
+            prior_moved |= bought_changed && state.is_prior_order(progress.order_id());
         } else {
             other_bought = other_bought
                 .checked_add(cum.raw())
@@ -6298,6 +6357,7 @@ fn reconciled_truth(
         bought = bought
             .checked_add(cum.raw())
             .ok_or(DomainError::NumericOverflow)?;
+        signed.push((progress.order_id().clone(), cum.raw()));
         if named || rung.status().is_open() {
             orders.push(ReconciledOrder {
                 order_id: progress.order_id().clone(),
@@ -6325,6 +6385,8 @@ fn reconciled_truth(
         sold = sold
             .checked_add(cum.raw())
             .ok_or(DomainError::NumericOverflow)?;
+        prior_moved |= named && cum != exit.filled() && state.is_prior_order(order_id);
+        signed.push((order_id.clone(), -cum.raw()));
         if named || exit.outstanding_raw() > 0 {
             orders.push(ReconciledOrder {
                 order_id: order_id.clone(),
@@ -6338,6 +6400,18 @@ fn reconciled_truth(
     let net = bought
         .checked_sub(sold)
         .ok_or(DomainError::NumericOverflow)?;
+    // Orders are in the shares of their own day, the book in today's (LIVE-12): after a
+    // capital action the holding is stated on the new basis by the one rule both
+    // processes apply. An order that predates the action and whose fills moved since
+    // cannot be stated in this book.
+    if prior_moved {
+        return Ok(None);
+    }
+    let net = if state.rebases().is_empty() {
+        net
+    } else {
+        current_basis_net(state, &signed)?
+    };
     if net < 0 || !orders.iter().any(|order| order.order_id.as_str() == key) {
         return Ok(None);
     }
@@ -6356,6 +6430,443 @@ fn reconciled_truth(
         avg_price,
         orders,
     }))
+}
+
+/// The net of `signed` (each order's signed cumulative, in the shares of its own day)
+/// on the lot's current basis: `floor(net before an action × q) + after`, action by
+/// action (`stock_execution::corporate::expected_holding`). An order's place among the
+/// actions is how many of them it predates — the actions' order lists nest, an order
+/// listed by one being listed by every earlier one it existed at.
+fn current_basis_net(state: &PositionState, signed: &[(OrderId, i64)]) -> Result<i64, ManageError> {
+    let rebases = state.rebases();
+    let count = i64::try_from(rebases.len()).map_err(|_| DomainError::NumericOverflow)?;
+    let actions: Vec<stock_execution::corporate::ShareAction> = rebases
+        .iter()
+        .zip(1_i64..)
+        .map(|(rebase, index)| stock_execution::corporate::ShareAction {
+            boundary_ns: 2 * index,
+            factor: rebase.qty_factor,
+        })
+        .collect();
+    let mut fills = Vec::with_capacity(signed.len());
+    for (order_id, qty) in signed {
+        let predates = rebases
+            .iter()
+            .filter(|rebase| rebase.prior_orders.contains(order_id))
+            .count();
+        let predates = i64::try_from(predates).map_err(|_| DomainError::NumericOverflow)?;
+        fills.push((2 * (count - predates) + 1, *qty));
+    }
+    stock_execution::corporate::expected_holding(&fills, &actions)
+        .map_err(|_| ManageError::from(DomainError::NumericOverflow))
+}
+
+// ── capital actions (LIVE-12) ────────────────────────────────────────────────
+
+/// One held pair's capital-action facts as the runner read them this tick
+/// (`plan/LIVE.md` LIVE-12).
+#[derive(Clone, Debug, Default)]
+pub struct CorporateFacts {
+    /// The ledger's share actions as knowable now; `None` = the ledger was not read —
+    /// nothing is known, which is not "no action".
+    pub actions: Option<crate::execution::share_actions::ShareActions>,
+    /// The broker's last answer for the pair.
+    pub broker: Option<crate::execution::BrokerTruthStamp>,
+}
+
+/// One capital action to apply to the execution lots of a pair
+/// (`HostService::apply_corporate_action`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LotActionRequest {
+    pub account: String,
+    pub instrument: String,
+    pub action_id: String,
+    pub revision: u32,
+    pub ex_date: String,
+    pub factor: stock_position::QtyFactor,
+}
+
+/// (account, instrument) -> why adds stay blocked ([`CORPORATE_ACTION_UNRESOLVED`]).
+pub type CorporateBlocks = BTreeMap<(String, String), String>;
+
+/// Applies one capital action to the execution lots of a pair — the host's one write
+/// (`HostService::apply_corporate_action`); `Err` = it could not be asked.
+pub type LotActionApply<'a> =
+    dyn FnMut(&LotActionRequest) -> Result<crate::execution::LotActionOutcome, String> + 'a;
+
+/// The identity suffix of a rebase derived from the broker's holding change while the
+/// ledger states no factor (LIVE-12 `BROKER_QTY`): its own action, never the ledger's.
+const BROKER_QTY_SUFFIX: &str = ":BROKER_QTY";
+/// The largest term of a holding change read as a share ratio (`BROKER_QTY`).
+const BROKER_RATIO_TERM_LIMIT: i64 = 1_000;
+/// Why adds stay blocked while a capital action is unresolved (`AccountGates::add_blocks`).
+pub const CORPORATE_ACTION_UNRESOLVED: &str = "CORPORATE_ACTION_UNRESOLVED";
+
+impl ManageMemory {
+    /// Every price this memory holds, moved onto a capital action's basis: `step` is
+    /// the share factor of a new action or a correction's new / old
+    /// (`PositionState::price_step_from`), a price becoming `price / step`.
+    fn rebased(&self, step: stock_position::QtyFactor) -> Result<ManageMemory, ManageError> {
+        let one = |price: Price| -> Result<Price, ManageError> {
+            Ok(step.price(price, stock_domain::numeric::RoundMode::Nearest)?)
+        };
+        let some = |price: Option<Price>| -> Result<Option<Price>, ManageError> {
+            price.map(one).transpose()
+        };
+        let mut memory = self.clone();
+        memory.high_water = some(self.high_water)?;
+        memory.atr_at_entry = some(self.atr_at_entry)?;
+        memory.target_at_entry = some(self.target_at_entry)?;
+        memory.entry_structure_lo = some(self.entry_structure_lo)?;
+        memory.risk_anchor = some(self.risk_anchor)?;
+        for mark in &mut memory.focus {
+            mark.level = one(mark.level)?;
+        }
+        if let Some(confirm) = &mut memory.x_confirm {
+            confirm.price = some(confirm.price)?;
+            confirm.actual_close = some(confirm.actual_close)?;
+        }
+        for ticket in memory.exits.values_mut() {
+            ticket.limit = some(ticket.limit)?;
+        }
+        Ok(memory)
+    }
+}
+
+impl ManageRuntime {
+    /// Applies the capital actions of every held lot the runner read facts for
+    /// (`plan/LIVE.md` LIVE-12), before any price of the tick is judged: a lot opened
+    /// before an action's ex-date takes it once — the position (stop, ladder, book),
+    /// the execution lots through `apply` (the host's one write) and every price of
+    /// the lot's memory, all or none. A provisional rebase is confirmed when the
+    /// broker's answer, observed since its ex-date, holds the lot's quantity.
+    ///
+    /// Returns the batch and, per (account, instrument), why adds stay blocked
+    /// ([`CORPORATE_ACTION_UNRESOLVED`]): an action provisional, unresolved, refused or
+    /// gone from the ledger. Protective exits are never blocked here.
+    pub fn on_corporate_actions(
+        &mut self,
+        facts: &BTreeMap<(String, String), CorporateFacts>,
+        apply: &mut LotActionApply<'_>,
+        seq: &mut u64,
+        at: Pit4,
+    ) -> Result<(ManageBatch, CorporateBlocks), ManageError> {
+        let ids: Vec<String> = self
+            .book
+            .lots
+            .values()
+            .filter(|lot| {
+                !lot.memory.closed
+                    && facts.contains_key(&(
+                        lot.account.account_id().to_owned(),
+                        lot.instrument().to_owned(),
+                    ))
+            })
+            .map(|lot| lot.position_id.clone())
+            .collect();
+        let mut blocks = BTreeMap::new();
+        let batch = self.run(seq, Some(at.decision_at_ns()), |work| {
+            for id in &ids {
+                let mut lot = work.take(id)?;
+                let key = (
+                    lot.account.account_id().to_owned(),
+                    lot.instrument().to_owned(),
+                );
+                let result = corporate_step(work, &mut lot, &facts[&key], apply);
+                work.put(lot);
+                if let Some(reason) = result? {
+                    blocks
+                        .entry(key)
+                        .and_modify(|held: &mut String| {
+                            held.push_str("; ");
+                            held.push_str(&reason);
+                        })
+                        .or_insert(reason);
+                }
+            }
+            Ok(())
+        })?;
+        let blocks = blocks
+            .into_iter()
+            .map(|(key, why)| (key, format!("{CORPORATE_ACTION_UNRESOLVED}: {why}")))
+            .collect();
+        Ok((batch, blocks))
+    }
+}
+
+/// One lot's capital actions this tick; the reasons adds stay blocked, if any.
+fn corporate_step(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    facts: &CorporateFacts,
+    apply: &mut LotActionApply<'_>,
+) -> Result<Option<String>, ManageError> {
+    let (Some(first_fill), Some(actions)) = (lot.memory.first_fill_ns, facts.actions.as_ref())
+    else {
+        return Ok(None);
+    };
+    if lot.state.qty().raw() == 0 {
+        return Ok(None);
+    }
+    let mut refused: Option<String> = None;
+    // The ledger's actions, oldest first: one refused leaves every later one waiting.
+    for action in &actions.known {
+        if first_fill >= action.share.boundary_ns {
+            continue;
+        }
+        let derived_id = format!("{}{BROKER_QTY_SUFFIX}", action.identity);
+        if let Some(derived) = lot
+            .state
+            .rebases()
+            .iter()
+            .find(|r| r.action_id == derived_id)
+        {
+            if derived.qty_factor != action.share.factor {
+                refused = Some(format!(
+                    "the ledger states {}:{} for {} ex {}, the broker-derived rebase applied {}:{}",
+                    action.share.factor.num(),
+                    action.share.factor.den(),
+                    action.identity,
+                    action.ex_date,
+                    derived.qty_factor.num(),
+                    derived.qty_factor.den()
+                ));
+                break;
+            }
+            continue;
+        }
+        if lot
+            .state
+            .rebases()
+            .iter()
+            .any(|r| r.action_id == action.identity && r.revision >= action.revision)
+        {
+            continue;
+        }
+        if let Some(why) = apply_share_action(
+            work,
+            lot,
+            &action.identity,
+            action.revision,
+            &action.ex_date,
+            action.share.factor,
+            apply,
+        )? {
+            refused = Some(why);
+            break;
+        }
+    }
+    // An action the ledger states no factor for: the broker's holding change, when it
+    // is a plain ratio observed since the action's date, is the factor (`BROKER_QTY`).
+    if refused.is_none() {
+        for pending in &actions.unresolved {
+            if first_fill >= pending.boundary_ns {
+                continue;
+            }
+            let derived_id = format!("{}{BROKER_QTY_SUFFIX}", pending.identity);
+            if lot
+                .state
+                .rebases()
+                .iter()
+                .any(|r| r.action_id == derived_id)
+            {
+                continue;
+            }
+            let held = lot.state.qty().raw();
+            let Some(broker) = facts
+                .broker
+                .as_ref()
+                .filter(|stamp| stamp.observed_at_ns >= pending.boundary_ns)
+                .and_then(|stamp| stamp.position_qty)
+                .filter(|broker| *broker > 0 && *broker != held)
+            else {
+                continue;
+            };
+            let Ok(factor) = stock_position::QtyFactor::new(broker, held) else {
+                continue;
+            };
+            if factor.num() > BROKER_RATIO_TERM_LIMIT || factor.den() > BROKER_RATIO_TERM_LIMIT {
+                continue;
+            }
+            if let Some(why) =
+                apply_share_action(work, lot, &derived_id, 0, &pending.date, factor, apply)?
+            {
+                refused = Some(why);
+                break;
+            }
+        }
+    }
+    confirm_share_actions(work, lot, facts)?;
+
+    let mut why: Vec<String> = Vec::new();
+    if let Some(reason) = &refused {
+        escalate(
+            work,
+            &lot.position_id,
+            &mut lot.memory.ca_refused,
+            Cause::Reconcile,
+            HoldReason::CorporateActionRefused,
+            reason.clone(),
+        );
+        why.push(format!("refused: {reason}"));
+    } else {
+        lot.memory.ca_refused = false;
+    }
+    for rebase in lot.state.rebases() {
+        if rebase.status == stock_position::RebaseStatus::Provisional {
+            why.push(format!(
+                "{} provisional until the broker holds {}",
+                rebase.action_id,
+                lot.state.qty().raw()
+            ));
+        }
+        if let Some(identity) = rebase.action_id.strip_suffix(BROKER_QTY_SUFFIX) {
+            if !actions
+                .known
+                .iter()
+                .any(|a| a.identity == identity && a.share.factor == rebase.qty_factor)
+            {
+                why.push(format!("{} awaits the ledger's factor", rebase.action_id));
+            }
+        } else if !actions.known.iter().any(|a| a.identity == rebase.action_id) {
+            why.push(format!(
+                "{} applied, no longer in the ledger",
+                rebase.action_id
+            ));
+        }
+    }
+    for pending in &actions.unresolved {
+        let derived_id = format!("{}{BROKER_QTY_SUFFIX}", pending.identity);
+        if first_fill < pending.boundary_ns
+            && !lot
+                .state
+                .rebases()
+                .iter()
+                .any(|r| r.action_id == derived_id)
+        {
+            why.push(format!(
+                "{} has no factor ({})",
+                pending.identity, pending.status
+            ));
+        }
+    }
+    Ok((!why.is_empty()).then(|| why.join("; ")))
+}
+
+/// Applies one action to `lot` and its execution lots, all or none: the position's
+/// transition is computed on a copy first, the execution lots written next (`apply`),
+/// and the copy — with its memory's prices on the new basis — adopted only then.
+/// `Some(why)` = refused, nothing changed (the host's write is replayed, not repeated,
+/// on the next try).
+fn apply_share_action(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    action_id: &str,
+    revision: u32,
+    ex_date: &str,
+    factor: stock_position::QtyFactor,
+    apply: &mut LotActionApply<'_>,
+) -> Result<Option<String>, ManageError> {
+    let ex = stock_domain::canonical::date32_from_iso(ex_date)?;
+    let ordering = work.key(
+        PriorityClass::Position,
+        0,
+        format!("ca:{}:{action_id}:r{revision}", lot.position_id),
+    )?;
+    let event = PositionEvent::CorporateAction {
+        ordering,
+        action_id: action_id.to_owned(),
+        revision,
+        ex_date: ex,
+        qty_num: factor.num(),
+        qty_den: factor.den(),
+    };
+    let mut trial = lot.clone();
+    if let Err(error) = reduce(&mut trial, &event, Quality::Healthy, &HoldPolicy) {
+        return Ok(Some(format!("the position refuses {action_id}: {error}")));
+    }
+    let request = LotActionRequest {
+        account: lot.account.account_id().to_owned(),
+        instrument: lot.instrument().to_owned(),
+        action_id: action_id.to_owned(),
+        revision,
+        ex_date: ex_date.to_owned(),
+        factor,
+    };
+    match apply(&request) {
+        Ok(
+            crate::execution::LotActionOutcome::Applied { .. }
+            | crate::execution::LotActionOutcome::Replayed,
+        ) => {}
+        Ok(crate::execution::LotActionOutcome::Refused(why)) => {
+            return Ok(Some(format!(
+                "the execution lots refuse {action_id}: {why}"
+            )));
+        }
+        Err(why) => {
+            return Ok(Some(format!(
+                "the execution lots could not take {action_id}: {why}"
+            )));
+        }
+    }
+    if let Some(step) = trial.state.price_step_from(&lot.state)? {
+        trial.memory = trial.memory.rebased(step)?;
+    }
+    *lot = trial;
+    Ok(None)
+}
+
+/// Confirms `lot`'s provisional rebases when the broker's matched answer, observed
+/// since the newest one's ex-date, holds the lot's quantity — an answer without
+/// order attribution, so it moves nothing but the confirmation.
+fn confirm_share_actions(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    facts: &CorporateFacts,
+) -> Result<(), ManageError> {
+    let Some(newest) = lot
+        .state
+        .rebases()
+        .iter()
+        .filter(|r| r.status == stock_position::RebaseStatus::Provisional)
+        .map(|r| r.ex_date)
+        .max()
+    else {
+        return Ok(());
+    };
+    let Some((_, boundary)) = crate::execution::share_actions::midnight_of(lot.market(), newest)
+    else {
+        return Ok(());
+    };
+    let held = lot.state.qty().raw();
+    let confirmed = facts.broker.as_ref().is_some_and(|stamp| {
+        stamp.state == "MATCHED"
+            && stamp.observed_at_ns >= boundary
+            && stamp.position_qty == Some(held)
+    });
+    if !confirmed {
+        return Ok(());
+    }
+    let ordering = work.key(
+        PriorityClass::Execution,
+        0,
+        format!("ca-confirm:{}:{newest}:{held}", lot.position_id),
+    )?;
+    let truth = BrokerTruth {
+        qty: Qty::new(held, 0)?,
+        avg_price: lot.state.avg_price(),
+        orders: Vec::new(),
+    };
+    reduce(
+        lot,
+        &PositionEvent::Reconciled {
+            ordering,
+            broker_truth: truth,
+        },
+        Quality::Healthy,
+        &HoldPolicy,
+    )?;
+    Ok(())
 }
 
 // ── exit forecast ────────────────────────────────────────────────────────────
@@ -9774,6 +10285,7 @@ mod tests {
             add_window_open: true,
             draining,
             instrument,
+            sell_ceiling: None,
             market: MarketId::Kr,
             now_ns: 100 * ESCALATE_TIER_NS,
         }

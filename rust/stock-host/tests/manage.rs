@@ -53,6 +53,7 @@ use stock_domain::scenario::{
     Horizon, Invalidation, InvalidationKind, ScenarioCoordinates, ScenarioEnvelope,
 };
 use stock_domain::time::{OrderingKey, Pit4};
+use stock_execution::corporate::ShareAction;
 use stock_execution::{
     AccountKey, IntentId, LotId, OrderEvent, StrategyId, StrategyIntent, TimeInForce,
 };
@@ -63,15 +64,19 @@ use stock_host::composition::manage::{
     ManageError, ManageGates, ManageOutput, ManageRuntime, ManageSnapshot, ManagedLot, Mark,
     ProtectRequest, QuoteState, ViState, ViUnknown,
 };
+use stock_host::composition::manage::{
+    CORPORATE_ACTION_UNRESOLVED, CorporateFacts, LotActionRequest,
+};
 use stock_host::composition::scan::EntryIntentDraft;
 use stock_host::composition::{BarStore, TruthView};
-use stock_host::execution::ExecutionPlan;
+use stock_host::execution::share_actions::{KnownAction, ShareActions, UnresolvedAction};
+use stock_host::execution::{BrokerTruthStamp, ExecutionPlan, LotActionOutcome};
 use stock_position::policies::focus::{FocusEvent, LevelKind};
 use stock_position::policies::forecast::ForecastRegime;
 use stock_position::policies::pyramid::PyramidParams;
 use stock_position::{
-    FillId, KillState, LadderStage, OrderId, PositionPhase, PositionState, Purpose, Ratio, Rule,
-    Side,
+    FillId, KillState, LadderStage, OrderId, PositionPhase, PositionState, Purpose, QtyFactor,
+    Ratio, RebaseStatus, Rule, Side,
 };
 use stock_provider::orchestrator::registry::ProviderId;
 use stock_runtime::event::EventId;
@@ -435,6 +440,7 @@ impl Harness {
                 accounts: BTreeMap::from([(
                     ACCOUNT.to_owned(),
                     AccountGates {
+                        sell_ceilings: BTreeMap::new(),
                         account_revision: ACCOUNT_REVISION,
                         money_scale: 0,
                         position_revisions: BTreeMap::new(),
@@ -6290,4 +6296,394 @@ fn an_intraday_confirmed_low_above_break_even_lifts_the_stop_to_break_even_only(
     assert_eq!(rung(&batch), Some(Rule::BreakevenArm));
     assert_eq!(moved_stop(&batch), Some(1_505));
     assert_eq!(h.state(&lot).stop(), Some(price(1_505)));
+}
+
+// ── capital actions on held lots (LIVE-12, plan/LIVE.md) ────────────────────
+
+/// Wednesday 2026-09-23, day 2: the fixture split's ex-date.
+fn ex_day() -> NaiveDate {
+    NaiveDate::from_ymd_opt(2026, 9, 23).expect("date")
+}
+
+/// The ex-date's KST midnight: the lots opened before it are reached.
+fn ex_midnight() -> i64 {
+    kst(ex_day(), "00:00:00")
+}
+
+const CA_IDENTITY: &str = "KR-000000001:2026-09-23:SHARE";
+
+/// The ledger's split of the fixture instrument, `num` new shares for `den` old.
+fn split_action(revision: u32, num: i64, den: i64) -> KnownAction {
+    KnownAction {
+        identity: CA_IDENTITY.into(),
+        revision,
+        rows: vec![(format!("kis_ksd:fixture:r{revision}"), revision)],
+        ex_date: ex_day().to_string(),
+        share: ShareAction {
+            boundary_ns: ex_midnight(),
+            factor: QtyFactor::new(num, den).expect("factor"),
+        },
+        prior: None,
+    }
+}
+
+fn known(actions: Vec<KnownAction>) -> ShareActions {
+    ShareActions {
+        known: actions,
+        unresolved: Vec::new(),
+    }
+}
+
+/// The same action as the ledger states it without a factor.
+fn unresolved() -> ShareActions {
+    ShareActions {
+        known: Vec::new(),
+        unresolved: vec![UnresolvedAction {
+            identity: CA_IDENTITY.into(),
+            date: ex_day().to_string(),
+            boundary_ns: ex_midnight(),
+            status: "MISSING: issuer share ratio not stated".into(),
+            rows: vec![("kis_ksd:fixture:r0".into(), 0)],
+        }],
+    }
+}
+
+/// The broker's answer for the pair: `state`, observed at `at`, holding `qty`.
+fn broker(state: &str, at: i64, qty: i64) -> BrokerTruthStamp {
+    BrokerTruthStamp {
+        state: state.into(),
+        observed_at_ns: at,
+        valid_until_ns: at + 3_600 * NS,
+        position_qty: Some(qty),
+    }
+}
+
+/// What one capital-action step returned.
+struct CorporateStep {
+    batch: ManageBatch,
+    blocks: BTreeMap<(String, String), String>,
+    requests: Vec<LotActionRequest>,
+}
+
+impl CorporateStep {
+    fn block(&self) -> Option<&String> {
+        self.blocks
+            .get(&(ACCOUNT.to_owned(), INSTRUMENT.to_owned()))
+    }
+}
+
+impl Harness {
+    /// One capital-action step at `at` for the fixture pair: the ledger's `actions`,
+    /// the broker's answer, and the execution lots answering `outcome`.
+    fn corporate(
+        &mut self,
+        at: i64,
+        actions: ShareActions,
+        broker: Option<BrokerTruthStamp>,
+        outcome: LotActionOutcome,
+    ) -> CorporateStep {
+        let facts = BTreeMap::from([(
+            (ACCOUNT.to_owned(), INSTRUMENT.to_owned()),
+            CorporateFacts {
+                actions: Some(actions),
+                broker,
+            },
+        )]);
+        let mut requests = Vec::new();
+        let mut apply = |request: &LotActionRequest| {
+            requests.push(request.clone());
+            Ok(outcome.clone())
+        };
+        let (batch, blocks) = self
+            .manage
+            .on_corporate_actions(&facts, &mut apply, &mut self.seq, pit(at))
+            .expect("on_corporate_actions");
+        self.absorb(&batch);
+        CorporateStep {
+            batch,
+            blocks,
+            requests,
+        }
+    }
+}
+
+fn applied() -> LotActionOutcome {
+    LotActionOutcome::Applied { lots: 1 }
+}
+
+/// Before the ex session a 2:1 split re-bases the held lot once — 200 shares, the
+/// stop 1,400 → 700, provisional, adds blocked — across a restart too; the
+/// protective stop then judges new-basis prints against the new stop: 710 (under
+/// the old stop) holds, 695 sells all 200.
+#[test]
+fn a_split_rebases_the_held_lot_once_and_protects_on_the_new_stop() {
+    let (mut h, lot) = parity();
+    let before_open = kst(ex_day(), "08:00:00");
+    let step = h.corporate(
+        before_open,
+        known(vec![split_action(0, 2, 1)]),
+        None,
+        applied(),
+    );
+    assert_eq!(step.requests.len(), 1, "the execution lots, once");
+    assert_eq!(step.requests[0].action_id, CA_IDENTITY);
+    assert_eq!(
+        step.requests[0].factor,
+        QtyFactor::new(2, 1).expect("factor")
+    );
+    assert_eq!(h.state(&lot).qty(), shares(200));
+    assert_eq!(h.state(&lot).stop(), Some(price(700)));
+    assert_eq!(h.state(&lot).initial_stop(), Some(price(700)));
+    assert_eq!(h.state(&lot).rebases()[0].status, RebaseStatus::Provisional);
+    assert!(
+        step.block()
+            .is_some_and(|why| why.starts_with(CORPORATE_ACTION_UNRESOLVED)),
+        "{:?}",
+        step.blocks
+    );
+
+    let again = h.corporate(
+        before_open + NS,
+        known(vec![split_action(0, 2, 1)]),
+        None,
+        applied(),
+    );
+    assert!(again.requests.is_empty(), "never twice");
+    assert!(again.block().is_some(), "still provisional");
+    h.restart();
+    let restored = h.corporate(
+        before_open + 2 * NS,
+        known(vec![split_action(0, 2, 1)]),
+        None,
+        applied(),
+    );
+    assert!(restored.requests.is_empty(), "the rebase was persisted");
+    assert_eq!(h.state(&lot).qty(), shares(200));
+
+    let open = h.at(2, "09:05:00");
+    assert!(
+        plans(&h.mark(INSTRUMENT, open, 710)).is_empty(),
+        "above the new stop"
+    );
+    let breach = h.mark(INSTRUMENT, open + NS, 695);
+    assert_eq!(
+        sell(&only_plan(&breach).1),
+        (Purpose::ProtectiveExit, 200, None)
+    );
+}
+
+/// The broker's matched answer, observed since the ex-date and holding the lot's 200,
+/// confirms the rebase and lifts the add block; one observed before the ex-date, or
+/// a diverged one, does not.
+#[test]
+fn a_matched_broker_holding_since_the_ex_date_confirms_the_rebase() {
+    let (mut h, lot) = parity();
+    let at = kst(ex_day(), "08:00:00");
+    h.corporate(at, known(vec![split_action(0, 2, 1)]), None, applied());
+    let early = h.corporate(
+        at + NS,
+        known(vec![split_action(0, 2, 1)]),
+        Some(broker("MATCHED", ex_midnight() - NS, 200)),
+        applied(),
+    );
+    assert_eq!(h.state(&lot).rebases()[0].status, RebaseStatus::Provisional);
+    assert!(early.block().is_some());
+    h.corporate(
+        at + 2 * NS,
+        known(vec![split_action(0, 2, 1)]),
+        Some(broker("DIVERGED_UNKNOWN", at, 200)),
+        applied(),
+    );
+    assert_eq!(h.state(&lot).rebases()[0].status, RebaseStatus::Provisional);
+    let confirmed = h.corporate(
+        at + 3 * NS,
+        known(vec![split_action(0, 2, 1)]),
+        Some(broker("MATCHED", at, 200)),
+        applied(),
+    );
+    assert_eq!(h.state(&lot).rebases()[0].status, RebaseStatus::Confirmed);
+    assert_eq!(confirmed.block(), None);
+    assert_eq!(h.state(&lot).qty(), shares(200));
+}
+
+/// The execution lots refusing the action (a live order of the pair): nothing moves,
+/// one escalation, adds blocked, and it is tried again — applied once the lots take it.
+#[test]
+fn a_refused_action_is_escalated_once_blocks_adds_and_is_tried_again() {
+    let (mut h, lot) = parity();
+    let at = kst(ex_day(), "08:00:00");
+    let refused = LotActionOutcome::Refused("an order of the pair is live".into());
+    let first = h.corporate(
+        at,
+        known(vec![split_action(0, 2, 1)]),
+        None,
+        refused.clone(),
+    );
+    assert_eq!(h.state(&lot).qty(), shares(100), "nothing moved");
+    assert!(h.state(&lot).rebases().is_empty());
+    assert_eq!(
+        held(&first.batch),
+        vec![(
+            lot.position_id.clone(),
+            Cause::Reconcile,
+            HoldReason::CorporateActionRefused
+        )]
+    );
+    assert!(
+        first
+            .block()
+            .is_some_and(|why| why.contains("an order of the pair is live"))
+    );
+    let second = h.corporate(at + NS, known(vec![split_action(0, 2, 1)]), None, refused);
+    assert!(held(&second.batch).is_empty(), "escalated once per episode");
+    assert_eq!(second.requests.len(), 1, "tried again");
+    h.corporate(
+        at + 2 * NS,
+        known(vec![split_action(0, 2, 1)]),
+        None,
+        applied(),
+    );
+    assert_eq!(h.state(&lot).qty(), shares(200));
+}
+
+/// A reconciliation of the entry order after the split states its 100 filled shares
+/// of the old basis: the lot keeps its 200 on the new one, open.
+#[test]
+fn a_reconciliation_after_a_split_states_the_holding_on_the_new_basis() {
+    let (mut h, lot) = parity();
+    let at = kst(ex_day(), "08:00:00");
+    h.corporate(at, known(vec![split_action(0, 2, 1)]), None, applied());
+    let fill = format!("fill-{}", lot.entry);
+    let answer = h.reconcile(
+        &lot.entry,
+        OrderState::Filled,
+        &[(fill.as_str(), 100, 1_500)],
+        0,
+        at + NS,
+    );
+    h.exec(&answer);
+    assert_eq!(h.state(&lot).qty(), shares(200));
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Open);
+}
+
+/// While the broker holds fewer shares than a provisional action expects, a sell asks
+/// for no more than it holds; holding none, the protective exit waits for them.
+#[test]
+fn a_provisional_rebase_sells_no_more_than_the_broker_holds() {
+    let (mut h, lot) = parity();
+    let at = kst(ex_day(), "08:00:00");
+    h.corporate(at, known(vec![split_action(0, 2, 1)]), None, applied());
+    h.account()
+        .sell_ceilings
+        .insert(lot.lot_id.clone(), shares(100));
+    let breach_at = h.at(2, "09:05:00");
+    let breach = h.mark(INSTRUMENT, breach_at, 695);
+    assert_eq!(
+        sell(&only_plan(&breach).1),
+        (Purpose::ProtectiveExit, 100, None)
+    );
+
+    let (mut h, lot) = parity();
+    h.corporate(at, known(vec![split_action(0, 2, 1)]), None, applied());
+    h.account()
+        .sell_ceilings
+        .insert(lot.lot_id.clone(), shares(0));
+    let held_at = h.at(2, "09:05:00");
+    let held_back = h.mark(INSTRUMENT, held_at, 695);
+    assert!(plans(&held_back).is_empty());
+    assert!(
+        held(&held_back)
+            .iter()
+            .any(|(_, _, reason)| *reason == HoldReason::CorporateActionPending),
+        "{:?}",
+        held_back.outputs
+    );
+}
+
+/// The ledger states no factor and the broker, since the ex-date, holds 200 of the
+/// lot's 100: the ratio 2:1 re-bases it as its own action (`BROKER_QTY`), adds blocked
+/// until the ledger agrees. The ledger's 2:1 then applies nothing more; a 3:1 is
+/// refused and escalated.
+#[test]
+fn a_broker_holding_ratio_rebases_an_action_without_a_factor() {
+    let (mut h, lot) = parity();
+    let at = kst(ex_day(), "08:30:00");
+    let step = h.corporate(
+        at,
+        unresolved(),
+        Some(broker("DIVERGED_UNKNOWN", at, 200)),
+        applied(),
+    );
+    assert_eq!(step.requests.len(), 1);
+    assert_eq!(
+        step.requests[0].action_id,
+        format!("{CA_IDENTITY}:BROKER_QTY")
+    );
+    assert_eq!(
+        step.requests[0].factor,
+        QtyFactor::new(2, 1).expect("factor")
+    );
+    assert_eq!(h.state(&lot).qty(), shares(200));
+    assert!(
+        step.block()
+            .is_some_and(|why| why.contains("awaits the ledger's factor"))
+    );
+
+    let agreed = h.corporate(at + NS, known(vec![split_action(0, 2, 1)]), None, applied());
+    assert!(
+        agreed.requests.is_empty(),
+        "the ledger's action is the one applied"
+    );
+    assert!(
+        agreed
+            .block()
+            .is_some_and(|why| !why.contains("awaits the ledger's factor"))
+    );
+    let contradicted = h.corporate(
+        at + 2 * NS,
+        known(vec![split_action(1, 3, 1)]),
+        None,
+        applied(),
+    );
+    assert!(contradicted.requests.is_empty());
+    assert_eq!(
+        held(&contradicted.batch),
+        vec![(
+            lot.position_id.clone(),
+            Cause::Reconcile,
+            HoldReason::CorporateActionRefused
+        )]
+    );
+}
+
+/// Without a factor and without a broker ratio: nothing moves, adds blocked.
+#[test]
+fn an_action_without_a_factor_blocks_adds_and_moves_nothing() {
+    let (mut h, lot) = parity();
+    let step = h.corporate(kst(ex_day(), "08:00:00"), unresolved(), None, applied());
+    assert!(step.requests.is_empty());
+    assert_eq!(h.state(&lot).qty(), shares(100));
+    assert!(
+        step.block()
+            .is_some_and(|why| why.contains("has no factor"))
+    );
+}
+
+/// A lot whose first fill came after the ex-date's midnight holds new shares: the
+/// action does not reach it.
+#[test]
+fn a_lot_opened_after_the_ex_date_is_not_rebased() {
+    let (mut h, lot) = parity();
+    let mut action = split_action(0, 2, 1);
+    action.share.boundary_ns = kst(day0(), "00:00:00");
+    action.ex_date = day0().to_string();
+    let step = h.corporate(
+        kst(ex_day(), "08:00:00"),
+        known(vec![action]),
+        None,
+        applied(),
+    );
+    assert!(step.requests.is_empty());
+    assert_eq!(step.block(), None);
+    assert_eq!(h.state(&lot).qty(), shares(100));
 }

@@ -1892,6 +1892,9 @@ pub struct Runner {
     /// The partitions the tails pinned a generation of: each keeps only its
     /// newest generation in a run's reads ([`note_generation`]).
     tail_partitions: BTreeSet<String>,
+    /// (account, instrument) -> why adds hold while a capital action of the held lot is
+    /// unresolved (`plan/LIVE.md` LIVE-12), as this tick's step ④½ left it.
+    corporate_blocks: BTreeMap<(String, String), String>,
     exits_first: bool,
     /// The boot's views are still to be decided on (module doc, "Boot" step
     /// 6): cleared by the first tick that decided and did not have its commit
@@ -3139,6 +3142,7 @@ impl Runner {
             unrecorded: Generations::new(),
             history,
             tail_partitions: BTreeSet::new(),
+            corporate_blocks: BTreeMap::new(),
             exits_first: false,
             boot_views_due: true,
             boot_ns: now.unix_ns,
@@ -4554,7 +4558,7 @@ impl Runner {
         let mut gathered = Gathered::default();
 
         // ④ one read of every account, and the execution events.
-        let reads = self.read_accounts(host, now)?;
+        let mut reads = self.read_accounts(host, now)?;
         for read in &reads {
             if let Err(why) = &read.new_risk {
                 report
@@ -4569,6 +4573,19 @@ impl Runner {
         stage_from = events_mono;
         let (execution_cursor, filled) = self.execution(host, at, &mut gathered, &mut report)?;
         stage_mark(clock, &mut stage_from, &mut report, "tick.execution")?;
+
+        // ④½ the capital actions of the held lots (LIVE-12), before any price of the
+        // tick is judged against a stop; a lot book that moved is read again, so the
+        // gates see the shares the lots now hold.
+        if self.corporate_actions(host, &reads, at, &mut gathered, &mut report) {
+            reads = self.read_accounts(host, now)?;
+        }
+        stage_mark(
+            clock,
+            &mut stage_from,
+            &mut report,
+            "tick.corporate_actions",
+        )?;
 
         // ⑤ management of the lots already open, before any new risk.
         self.manage_step(host, &views, &reads, at, &mut gathered, &mut report)?;
@@ -7684,6 +7701,103 @@ impl Runner {
         }
     }
 
+    /// ④½ (`plan/LIVE.md` LIVE-12): every held lot's capital actions, from the ledger
+    /// the price basis read (as knowable now) and the broker's last answer for the
+    /// pair — applied to the position and, through the host, to the execution lots
+    /// (`ManageRuntime::on_corporate_actions`). Returns whether the execution lots
+    /// moved. What keeps adds blocked is left for [`Runner::gates`].
+    fn corporate_actions(
+        &mut self,
+        host: &mut HostService,
+        reads: &[AccountRead],
+        at: Pit4,
+        gathered: &mut Gathered,
+        report: &mut TickReport,
+    ) -> bool {
+        use crate::composition::manage::{CorporateFacts, LotActionRequest};
+        use crate::execution::LotActionOutcome;
+        let now_ns = at.decision_at_ns();
+        self.corporate_blocks.clear();
+        let mut moved = false;
+        for read in reads {
+            let account = read.key.account_id().to_owned();
+            let market = read.key.market();
+            let mut facts = BTreeMap::new();
+            for lot in self.manage.lots() {
+                if lot.account().account_id() != account || lot.state().phase().is_terminal() {
+                    continue;
+                }
+                let instrument = lot.state().instrument_id().as_str().to_owned();
+                let actions = match self
+                    .price_basis()
+                    .share_actions(market, &instrument, now_ns)
+                {
+                    None => None,
+                    Some(Ok(actions)) => Some(actions),
+                    Some(Err(error)) => {
+                        report.refuse(
+                            "corporate_actions",
+                            "CORPORATE_ACTIONS_NOT_READ",
+                            format!("{instrument}: {error}"),
+                        );
+                        None
+                    }
+                };
+                let broker = read
+                    .view
+                    .broker_truth
+                    .as_ref()
+                    .and_then(|truth| truth.get(&instrument))
+                    .cloned();
+                facts.insert(
+                    (account.clone(), instrument),
+                    CorporateFacts { actions, broker },
+                );
+            }
+            if facts.is_empty() {
+                continue;
+            }
+            let mut seq = self.seq;
+            let mut applied = false;
+            let mut apply =
+                |request: &LotActionRequest| -> std::result::Result<LotActionOutcome, String> {
+                    let instrument =
+                        InstrumentId::new(request.instrument.clone()).map_err(|e| e.to_string())?;
+                    let outcome = host
+                        .apply_corporate_action(
+                            &request.account,
+                            &instrument,
+                            &request.action_id,
+                            request.revision,
+                            &request.ex_date,
+                            request.factor,
+                            now_ns,
+                        )
+                        .map_err(|e| e.to_string())?;
+                    applied |= matches!(outcome, LotActionOutcome::Applied { .. });
+                    Ok(outcome)
+                };
+            let result = self
+                .manage
+                .on_corporate_actions(&facts, &mut apply, &mut seq, at);
+            moved |= applied;
+            let batch = result.map(|(batch, blocks)| {
+                self.corporate_blocks.extend(blocks);
+                batch
+            });
+            self.manage_result(
+                "manage.on_corporate_actions",
+                batch,
+                seq,
+                &account,
+                at,
+                gathered,
+                report,
+            );
+        }
+        moved
+    }
+
     /// The gates of this tick, from its one read of every account.
     fn gates(
         &mut self,
@@ -7791,6 +7905,48 @@ impl Runner {
                     }
                 }
             }
+            // A capital action of a held lot unresolved (LIVE-12): adds hold.
+            for ((owner, instrument), why) in &self.corporate_blocks {
+                if owner == account {
+                    add_blocks
+                        .entry(instrument.clone())
+                        .or_insert_with(|| why.clone());
+                }
+            }
+            // A provisional capital action whose shares the broker has not delivered
+            // (observed since its ex-date): a sell asks for no more than the broker
+            // holds. The holding is the account's; one lot per pair is what holds it.
+            let sell_ceilings: BTreeMap<String, Qty> = self
+                .manage
+                .lots()
+                .filter(|lot| lot.account().account_id() == account)
+                .filter_map(|lot| {
+                    let newest = lot
+                        .state()
+                        .rebases()
+                        .iter()
+                        .filter(|r| r.status == stock_position::RebaseStatus::Provisional)
+                        .map(|r| r.ex_date)
+                        .max()?;
+                    let (_, boundary) =
+                        crate::execution::share_actions::midnight_of(market, newest)?;
+                    let stamp = read
+                        .view
+                        .broker_truth
+                        .as_ref()?
+                        .get(lot.state().instrument_id().as_str())?;
+                    let broker = stamp
+                        .position_qty
+                        .filter(|_| stamp.observed_at_ns >= boundary)?;
+                    if broker >= lot.state().qty().raw() {
+                        return None;
+                    }
+                    Some((
+                        lot.lot_id().as_str().to_owned(),
+                        Qty::new(broker.max(0), 0).ok()?,
+                    ))
+                })
+                .collect();
             let new_risk_block = if self.exits_first {
                 // The last commit was refused: this tick carries exits and
                 // cancels only, so a buy that may have been the cause cannot
@@ -7831,6 +7987,7 @@ impl Runner {
                         .iter()
                         .map(|lot| (lot.lot_id.as_str().to_owned(), lot.qty))
                         .collect(),
+                    sell_ceilings,
                     instruments,
                     new_risk_block,
                     add_blocks,
