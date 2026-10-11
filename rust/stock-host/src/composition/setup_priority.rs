@@ -23,13 +23,14 @@
 //!
 //! # What the planner reads
 //!
-//! [`SetupPriorityTable::row`] — the row of a draft's pair in its package. A
-//! row whose variant keys are not the deployed package's (its stop-width cap,
-//! its fingerprint's PM axis — [`PriorityRow::matches`]) measured another
+//! [`planner_row`] — the row of a draft's pair in its package. A row whose
+//! variant keys are not the deployed package's (its stop-width cap, its
+//! fingerprint's PM axis — [`PriorityRow::matches`]) measured another
 //! strategy and is read as no row: the pair ranks after every listed pair in
 //! catalog order, stamped `priority_row_missing` (`plan.rs`, "Capital
-//! priority"). The free text (`contract`, `prereg`, `notes`, `pm_axes`) and a
-//! row's `measurement` are carried, not read.
+//! priority"). The setup screen reads its `capital_rank` through the same
+//! function (`plan::rank_of`). The free text (`contract`, `prereg`, `notes`,
+//! `pm_axes`) and a row's `measurement` are carried, not read.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -347,6 +348,28 @@ impl SetupPriorityTable {
             .get(&(package.to_owned(), setup.to_owned(), timing))
             .map(|&index| &self.rows[index])
     }
+}
+
+/// The row the planner reads for `setup` on `timing` in `package`
+/// (`ID@VERSION`) — `plan.rs` ("Capital priority") orders and caps a draft by
+/// it and the setup screen shows its rank through it (`plan::rank_of`), so
+/// the two cannot disagree: the pinned `table`'s row of the pair, read only
+/// when it was measured under the package's own stop-width cap (`cap_ppm`)
+/// and fingerprint PM axis (`pm`, the fingerprint's `pm_policy_version`) —
+/// [`PriorityRow::matches`]. `None` = `priority_row_missing`: no table, no
+/// row, a row of another variant, or a package without a §4-1 cap.
+pub fn planner_row<'t>(
+    table: Option<&'t SetupPriorityTable>,
+    package: &str,
+    setup: &str,
+    timing: Timing,
+    cap_ppm: Option<u32>,
+    pm: &str,
+) -> Option<&'t PriorityRow> {
+    let cap_ppm = cap_ppm?;
+    table?
+        .row(package, setup, timing)
+        .filter(|row| row.matches(cap_ppm, pm))
 }
 
 fn checked_row(row: RowFile) -> Result<PriorityRow, String> {

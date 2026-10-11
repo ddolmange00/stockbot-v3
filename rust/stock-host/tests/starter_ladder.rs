@@ -51,9 +51,10 @@ use stock_domain::time::{OrderingKey, Pit4};
 use stock_execution::{AccountKey, FeeSchedule, OrderEvent, PreflightQuote, TimeInForce};
 use stock_host::composition::disclosure::DisclosureGate;
 use stock_host::composition::manage::{
-    AccountGates, CancelReason, CandidateMove, Cause, EntryOpening, ExecutionFact, ForecastContext,
-    HoldReason, InstrumentGates, ManageBatch, ManageGates, ManageOutput, ManageRuntime, Mark,
-    QuoteState, StarterPlan, VI_RESUME_HOLD_NS, ViState, ViUnknown,
+    AccountGates, CancelReason, CandidateMove, Cause, ENTRY_UNFILLED, EntryOpening, ExecutionFact,
+    ForecastContext, HoldReason, InstrumentGates, LadderOrigin, ManageBatch, ManageGates,
+    ManageOutput, ManageRuntime, Mark, QuoteState, StarterPlan, VI_RESUME_HOLD_NS, ViState,
+    ViUnknown,
 };
 use stock_host::composition::manage::{CorporateFacts, CorporateWatch, LotActionRequest};
 use stock_host::composition::plan::{
@@ -625,8 +626,30 @@ struct Lot {
 impl Lot {
     /// The granted starter's lot, opened at 10:00:00 and its starter sent.
     fn open() -> Lot {
+        Lot::open_planned(|plan| plan)
+    }
+
+    /// The same entry opened as a setup ladder's lot
+    /// (`plan/impl/STR-31-setups.md` §4, [`LadderOrigin::Setup`]): the
+    /// starter's legs below it, no main entry, the same 1R — its entry
+    /// is the candidate's own.
+    fn open_setup() -> Lot {
+        Lot::open_planned(|plan| StarterPlan {
+            rungs: plan
+                .rungs
+                .into_iter()
+                .filter(|rung| rung.kind == RungKind::Ladder)
+                .collect(),
+            origin: LadderOrigin::Setup,
+            ..plan
+        })
+    }
+
+    /// [`Lot::open`] with the granted plan reshaped by `shape`.
+    fn open_planned(shape: impl FnOnce(StarterPlan) -> StarterPlan) -> Lot {
         let starter = Starter::new();
         let (plan, draft, starter_plan) = starter.granted();
+        let starter_plan = shape(starter_plan);
         let draft = &draft;
         let mut manage = ManageRuntime::new([LazyLock::force(&PACKAGE)]).expect("manage");
         let calendar = calendar();
@@ -2142,4 +2165,123 @@ fn a_print_from_before_the_ex_date_sends_no_ladder_leg() {
         late.outputs
     );
     assert_eq!(lot.rung("leg2"), RungStatus::Planned);
+}
+
+// ── a setup ladder's lot (STR-31 §4) ────────────────────────────────────────
+
+/// The candidate moves of `batch`.
+fn moves(batch: &ManageBatch) -> Vec<&CandidateMove> {
+    batch
+        .outputs
+        .iter()
+        .filter_map(|output| match output {
+            ManageOutput::Candidate(candidate_move) => Some(candidate_move),
+            _ => None,
+        })
+        .collect()
+}
+
+/// STR-31 §4 "Ladders": a setup ladder's lot plans its legs as a starter lot
+/// does, but its entry is the candidate's own — its first fill moves the
+/// candidate `ACTIVE` (a starter's does not) and no main entry waits for a
+/// trigger; the legs then follow the band rule as a starter's.
+#[test]
+fn a_setup_ladders_entry_moves_its_candidate_and_its_legs_follow_the_band() {
+    let mut lot = Lot::open_setup();
+    let opened = lot.manage.lot(&lot.position_id).expect("the lot");
+    assert!(
+        !opened.memory().is_starter(),
+        "a setup ladder's lot is no starter lot"
+    );
+    assert!(lot.manage.started_candidates().is_empty());
+    assert!(lot.manage.starter_lot_for(&candidate()).is_none());
+    assert_eq!(lot.state().initial_risk_1r(), money(100_000));
+    assert_eq!(lot.rung("leg2"), RungStatus::Planned);
+    assert_eq!(lot.rung("leg3"), RungStatus::Planned);
+
+    let entry = lot.starter.clone();
+    let at = kst(10, 0, 1);
+    lot.ack(&entry, at);
+    let filled = lot.fill(&entry, "f-entry", 111, 10_000, at);
+    assert_eq!(
+        moves(&filled),
+        [&CandidateMove::Active {
+            candidate: candidate()
+        }]
+    );
+    lot.gates
+        .accounts
+        .get_mut(ACCOUNT)
+        .expect("account")
+        .ledger_qty
+        .insert(lot.lot_id.clone(), shares(111));
+
+    // 9,950 is outside leg2's band, 9,948 inside: leg2 rests at 9,850 for
+    // its 111 shares, sized against what the entry left of the plan's 1R.
+    let far = lot.mark(9_950, kst(10, 5, 0));
+    assert!(far.outputs.is_empty(), "{:?}", far.outputs);
+    let near = lot.mark(9_948, kst(10, 6, 0));
+    let plan = buy(&near);
+    assert_eq!(plan.intents[0].limit(), Some(price(9_850)));
+    assert_eq!(plan.intents[0].qty(), shares(111));
+    assert_eq!(plan.purpose, Purpose::Add);
+    assert_eq!(lot.rung("leg2"), RungStatus::Working);
+    assert!(moves(&near).is_empty());
+}
+
+/// STR-31 §4 T4: an entry that ends unfilled sends its candidate back to
+/// `WATCH` (`ENTRY_ORDER_ENDED_UNFILLED`), where the T4 kernel fires it again
+/// a later session — a starter's unfilled end moves nothing. The closed lot's
+/// legs never trade.
+#[test]
+fn an_unfilled_setup_ladder_entry_sends_its_candidate_back_to_watch() {
+    let mut lot = Lot::open_setup();
+    let entry = lot.starter.clone();
+    lot.ack(&entry, kst(10, 0, 1));
+    let close = kst(15, 30, 0);
+    let facts = vec![
+        lot.fact(&entry, OrderEvent::CancelRequested, close),
+        lot.fact(
+            &entry,
+            OrderEvent::CancelAck {
+                cancelled_qty: shares(111),
+            },
+            close,
+        ),
+    ];
+    let ended = lot.exec(facts);
+    assert_eq!(
+        moves(&ended),
+        [&CandidateMove::Released {
+            candidate: candidate(),
+            reason: ENTRY_UNFILLED,
+        }]
+    );
+    assert_eq!(lot.state().phase(), PositionPhase::Closed);
+    assert!(lot.manage.started_candidates().is_empty());
+    let later = lot.mark(9_848, kst(15, 31, 0));
+    assert!(
+        !later
+            .outputs
+            .iter()
+            .any(|output| matches!(output, ManageOutput::Plan { .. })),
+        "{:?}",
+        later.outputs
+    );
+
+    // The starter's own unfilled end moves no candidate.
+    let mut starter = Lot::open();
+    let intent = starter.starter.clone();
+    starter.ack(&intent, kst(10, 0, 1));
+    let facts = vec![
+        starter.fact(&intent, OrderEvent::CancelRequested, close),
+        starter.fact(
+            &intent,
+            OrderEvent::CancelAck {
+                cancelled_qty: shares(111),
+            },
+            close,
+        ),
+    ];
+    assert!(moves(&starter.exec(facts)).is_empty());
 }

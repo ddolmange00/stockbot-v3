@@ -91,6 +91,16 @@
 //!   scenario also exits the lot under the discretionary gates, retried on
 //!   each later price while a gate holds it.
 //!
+//! A setup ladder's lot (C4 · D2 · D3 on T4, `plan/impl/STR-31-setups.md` §4,
+//! [`LadderOrigin::Setup`]) carries its plan the same way — the whole plan's
+//! 1R and its `LADDER` legs, equal shares below the entry — but no `MAIN`:
+//! its entry is the candidate's own (the first tranche, at `E`), whose first
+//! fill moves the candidate to `ACTIVE` and whose unfilled end back to
+//! `WATCH` ([`ENTRY_UNFILLED`]), as a single leg's. Its legs follow the rules
+//! above (an X-model's also its Horizon and re-arm, "Invalidation model").
+//! It is no starter lot ([`ManageMemory::is_starter`]): no trigger is its main
+//! entry and it is never its candidate's starter.
+//!
 //! Every call takes the runtime's single `engine_delivery_seq` cursor
 //! (`WAVE2_CONTRACT` §1): each reducer event and each tape link takes the next
 //! number, a cursor below the highest number this runtime issued is
@@ -1212,14 +1222,15 @@ pub struct EntryOpening<'a> {
     /// life. `None` switches the chandelier and structure trail legs off; the
     /// fixed-R trail still protects.
     pub atr: Option<Fixed>,
-    /// A starter's plan (`STRATEGY.md` §5-2, `SWING_STARTER_LADDER_V1`): the
-    /// lot's frozen 1R and its planned main entry and ladder legs. `None` =
-    /// a single-leg entry whose 1R is `qty × (limit − stop)`.
+    /// A starter's plan (`STRATEGY.md` §5-2, `SWING_STARTER_LADDER_V1`) or a
+    /// setup ladder's (`plan/impl/STR-31-setups.md` §4, [`LadderOrigin`]):
+    /// the lot's frozen 1R and its planned main entry and ladder legs. `None`
+    /// = a single-leg entry whose 1R is `qty × (limit − stop)`.
     pub starter: Option<&'a StarterPlan>,
 }
 
-/// A starter lot's plan (`STRATEGY.md` §5-2): the frozen 1R of the whole plan
-/// — not the starter's third of it — and the rungs, every one `PLANNED`.
+/// A lot's plan beyond its entry: the frozen 1R of the whole plan — not the
+/// entry's share of it — and the rungs, every one `PLANNED`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StarterPlan {
     /// The plan's 1R, at the limit's scale.
@@ -1227,6 +1238,24 @@ pub struct StarterPlan {
     /// The rungs, in plan order: the main entry first, then the ladder legs
     /// strictly descending.
     pub rungs: Vec<PlannedRung>,
+    /// Whose plan it is.
+    pub origin: LadderOrigin,
+}
+
+/// Whose plan a [`StarterPlan`] is — what the lot's entry is to its
+/// candidate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LadderOrigin {
+    /// A starter (`STRATEGY.md` §5-2): the entry is the starter, bought while
+    /// the candidate still waits for its trigger, whose order is the plan's
+    /// main entry — the main entry's fill and end move the candidate.
+    Starter,
+    /// A setup ladder (C4 · D2 · D3 on T4, `plan/impl/STR-31-setups.md` §4):
+    /// the entry is the candidate's own at `E` — the first of equal tranches
+    /// fixed at discovery — and moves the candidate as a single leg's does
+    /// (its fill `ACTIVE`, its unfilled end back to `WATCH`); the legs below
+    /// follow the band and re-arm rules. No main entry.
+    Setup,
 }
 
 /// One planned rung of a [`StarterPlan`].
@@ -2173,7 +2202,8 @@ pub struct ManageMemory {
     /// not taken (LIVE-12 3b): the start of a US gap's wait for a fresh holding.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ca_suspect_since: Option<i64>,
-    /// A starter lot's ladder bookkeeping (`STRATEGY.md` §5-2); absent for a
+    /// A starter lot's ladder bookkeeping (`STRATEGY.md` §5-2), or a setup
+    /// ladder's ([`LadderOrigin::Setup`]); absent for a
     /// single-leg lot. Absent from the document when absent, so every
     /// single-leg sidecar reads and writes exactly as before the ladder: a
     /// document from before it is a single-leg lot, which is what it was.
@@ -2280,10 +2310,18 @@ pub struct FocusMark {
     pub since_ns: i64,
 }
 
-/// What a starter lot remembers about its plan beside the reducer's rungs.
+/// What a lot with planned rungs — a starter lot, or a setup ladder's —
+/// remembers about its plan beside the reducer's rungs.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LadderMemory {
+    /// The plan is a setup ladder's (`plan/impl/STR-31-setups.md` §4,
+    /// [`LadderOrigin::Setup`]): the lot's entry is its candidate's entry,
+    /// which moves the candidate as a single leg's does, and no main entry
+    /// waits. Absent from the document for a starter lot, which is what every
+    /// document from before it holds.
+    #[serde(default, skip_serializing_if = "is_false")]
+    setup: bool,
     /// The main entry's intent, once it was sent: its first fill moves the
     /// candidate to `ACTIVE`, its unfilled end back to `WATCH`.
     main_intent: Option<String>,
@@ -2314,6 +2352,12 @@ struct LadderMemory {
     rearm_off: Option<RearmOff>,
 }
 
+/// A false flag is left out of the sidecar document.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+const fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 /// A zero counter is left out of the sidecar document.
 #[allow(clippy::trivially_copy_pass_by_ref)]
 const fn is_zero(value: &u32) -> bool {
@@ -2322,9 +2366,11 @@ const fn is_zero(value: &u32) -> bool {
 
 impl ManageMemory {
     /// Whether the lot is a starter lot (`STRATEGY.md` §5-2): its entry is the
-    /// starter, its plan the main entry and the ladder legs.
+    /// starter, its plan the main entry and the ladder legs. A setup ladder's
+    /// lot plans legs too but is not one: its entry is the candidate's own
+    /// ([`LadderOrigin::Setup`]).
     pub const fn is_starter(&self) -> bool {
-        self.ladder.is_some()
+        matches!(&self.ladder, Some(ladder) if !ladder.setup)
     }
 
     /// Whether `intent_id` is one of the lot's buy orders — the entry or a
@@ -2486,7 +2532,7 @@ impl ManagedLot {
 
     /// An open starter lot of `candidate` whose main entry is still planned.
     fn awaits_main_of(&self, candidate: &CandidateId) -> bool {
-        self.memory.ladder.is_some()
+        self.memory.is_starter()
             && &self.memory.candidate_id == candidate
             && !self.state.phase().is_terminal()
             && self
@@ -2498,10 +2544,9 @@ impl ManagedLot {
     }
 
     /// A starter lot that counts as its candidate's starter: still open, or
-    /// its starter bought.
+    /// its starter bought. A setup ladder's lot never does.
     fn started(&self) -> bool {
-        self.memory.ladder.is_some()
-            && (!self.state.phase().is_terminal() || self.memory.entry.filled)
+        self.memory.is_starter() && (!self.state.phase().is_terminal() || self.memory.entry.filled)
     }
 
     /// Whether this lot's fills and ends move its candidate: a Shadow
@@ -5152,7 +5197,9 @@ fn open_lot(
     let qty = intent.qty();
     // A single leg's 1R is its whole order at the limit down to the stop; a
     // starter's is the plan's, of which the starter takes a third
-    // (`STRATEGY.md` §5-2) — the rest belongs to its main entry or its legs.
+    // (`STRATEGY.md` §5-2) — the rest belongs to its main entry or its legs;
+    // a setup ladder's is the plan's too, its entry the first of its equal
+    // tranches (`plan/impl/STR-31-setups.md` §4).
     let (budget, ladder) = match opening.starter {
         None => (
             Money::new(
@@ -5266,7 +5313,8 @@ fn open_lot(
         closed: false,
         ca_refused: false,
         ca_suspect_since: None,
-        ladder: opening.starter.map(|_| LadderMemory {
+        ladder: opening.starter.map(|starter| LadderMemory {
+            setup: starter.origin == LadderOrigin::Setup,
             // §4-1: an X-model lot keeps its legs to the scenario's Horizon.
             horizon_ns: package.invalidation.map(|_| coordinates.expiry_at_ns()),
             ..LadderMemory::default()
@@ -6193,7 +6241,11 @@ fn settle(
         .state
         .entry()
         .is_some_and(|entry| entry.order().cumulative_filled().raw() > 0);
-    let starter = lot.memory.ladder.is_some();
+    // A setup ladder's lot is not a starter's: its entry is the candidate's
+    // own, which moves the candidate as a single leg's does
+    // (`plan/impl/STR-31-setups.md` §4: an unfilled T4 entry goes back to
+    // WATCH and fires again the next session).
+    let starter = lot.memory.is_starter();
     let moves = moves_candidate(lot);
     if bought && !lot.memory.entry.filled {
         lot.memory.entry.filled = true;

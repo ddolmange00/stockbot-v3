@@ -404,6 +404,7 @@ use super::plan::{
     SUPPORTS_NO_KEY_LEVELS, SUPPORTS_NONE_BELOW, SUPPORTS_UNREADABLE, SetupCapital, SizingContext,
     SkippedDraft, StarterDraft, StarterInput, Statistic, UNCLASSIFIED_SECTOR, account_suffix,
     chase_archetype, entry_intent_id, plan, plan_starters, plans_starter, starter_draft,
+    takes_starter,
 };
 use super::regime_basis::{BasisRead, RegimeBasisBook, RegimeBasisTable};
 use super::regular_sessions::{KrX1Reading, RegularReadReport, RegularSessionBook, RvolBaseline};
@@ -6660,7 +6661,8 @@ impl Runner {
                         plan: &plan,
                         draft,
                         atr,
-                        starter: None,
+                        // A setup ladder's legs ride on its lot (`plan.rs` "Setup entries").
+                        starter: batch.setup_ladders.get(&intent_id),
                     },
                     self.composition.boot.calendar(market),
                     &mut seq,
@@ -6772,7 +6774,8 @@ impl Runner {
                     plan: &plan,
                     draft,
                     atr,
-                    starter: None,
+                    // A setup ladder's legs ride on its lot (`plan.rs` "Setup entries").
+                    starter: batch.setup_ladders.get(&intent_id),
                 },
                 self.composition.boot.calendar(market),
                 &mut seq,
@@ -7091,7 +7094,10 @@ impl Runner {
                         .members
                         .get(record.id().strategy_id())
                         .is_some_and(|member| {
-                            plans_starter(&member.verified.compiled.frozen.ir.capital_policy)
+                            let ir = &member.verified.compiled.frozen.ir;
+                            // A setup package's pair takes a starter on T2
+                            // only (`plan.rs` "Setup entries").
+                            plans_starter(&ir.capital_policy) && takes_starter(ir, record.id())
                         })
             })
             .filter_map(|record| Some((record.id().clone(), record.scenario()?.clone())))
