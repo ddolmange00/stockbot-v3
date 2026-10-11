@@ -39,12 +39,21 @@ def run_label(manifest: dict) -> str:
     return mgmt + cap
 
 
+PROVENANCE: dict[str, dict] = {}
+
+
 def load(dirs: list[Path]) -> pd.DataFrame:
     frames = []
     for d in dirs:
         manifest = json.loads((d / "manifest.json").read_text(encoding="utf-8"))
         t = pd.read_parquet(d / "trades.parquet")
         t["run"] = run_label(manifest)
+        PROVENANCE[t["run"].iloc[0]] = {
+            "generator": manifest["generator"], "fill_rule": manifest["fill_rule"], "pm_rule": manifest["pm_rule"],
+            "precision_tier": manifest["precision_tier"], "price_policy": manifest["price_policy"],
+            "candidates_sha256": manifest["candidates_sha256"], "package_hash": manifest["package_hash"],
+            "engine_build": manifest["engine_build"], "run_dir": str(d),
+        }
         frames.append(t)
     t = pd.concat(frames, ignore_index=True)
     t["decided"] = pd.to_datetime(t["decided"])
@@ -93,7 +102,8 @@ def summarize(x: pd.DataFrame) -> dict:
     top10 = np.sort(r)[-10:].sum() / total if total > 0 else math.nan
     years = x.groupby("year")["R"].mean()
     out.update({
-        "mean_R": mean, "t_month": t, "months": g, "median_R": float(np.median(r)),
+        "mean_R": mean, "t_month": t, "se": abs(mean / t) if t and np.isfinite(t) and t != 0 else math.nan,
+        "months": g, "median_R": float(np.median(r)),
         "p10_R": float(np.percentile(r, 10)), "p90_R": float(np.percentile(r, 90)),
         "win": float((r > 0).mean()), "payoff": float(wins.mean() / -losses.mean()) if len(wins) and len(losses)
         and losses.mean() < 0 else math.nan,
@@ -152,6 +162,45 @@ def dsr(monthly: dict[str, pd.Series]) -> dict[str, float]:
     return out
 
 
+def shrink(rows: pd.DataFrame) -> pd.Series:
+    """경험적 베이즈 수축: 같은 실행의 구성들 사이 참 평균 분산 τ² = max(0, 평균들의 분산 − SE² 평균),
+    수축값 = 전체 평균 + τ²/(τ² + SEᵢ²) × (평균ᵢ − 전체 평균). SE 를 모르면 수축값도 없다."""
+    ok = rows["se"].notna() & rows["mean_R"].notna()
+    out = pd.Series(math.nan, index=rows.index)
+    if ok.sum() < 3:
+        return out
+    m, se2 = rows.loc[ok, "mean_R"], rows.loc[ok, "se"] ** 2
+    grand = float(m.mean())
+    tau2 = max(0.0, float(m.var(ddof=1)) - float(se2.mean()))
+    out[ok] = grand + tau2 / (tau2 + se2) * (m - grand) if tau2 > 0 else grand
+    return out
+
+
+def expectancy(table: pd.DataFrame) -> pd.DataFrame:
+    """자본 순서 입력의 잠정 판(v0, 계약 문서 STR-31 §5 확정 전): DEV 행만 순서에 쓰고 VAL 은 방향 일치 표지."""
+    dev = table[table["period"] == "DEV"].copy()
+    val = table[table["period"] == "VAL"].set_index(["run", "source", "variant"])["mean_R"]
+    dev["shrunk_R"] = math.nan
+    for _, rows in dev.groupby("run"):
+        dev.loc[rows.index, "shrunk_R"] = shrink(rows)
+    dev["val_mean_R"] = [val.get((r.run, r.source, r.variant), math.nan) for r in dev.itertuples()]
+    dev["val_same_sign"] = np.sign(dev["val_mean_R"]) == np.sign(dev["mean_R"])
+    dev["status"] = np.where(dev["n"] < PASS_MIN_N, "MEASUREMENT_INSUFFICIENT", "MEASURED")
+    dev["source_kind"] = "BACKTEST_L2_DAILY"
+    for key in ("generator", "fill_rule", "pm_rule", "precision_tier", "price_policy", "candidates_sha256",
+                "package_hash", "engine_build"):
+        dev[key] = dev["run"].map(lambda run, k=key: PROVENANCE.get(run, {}).get(k))
+    dev["preregistration"] = "docs/research/2026-10-11-discovery-sets-l2/PREREGISTRATION.md"
+    dev["window"] = f"DEV ..{DEV_END.date()}"
+    dev = dev.sort_values(["run", "shrunk_R"], ascending=[True, False])
+    dev["order_in_run"] = dev.groupby("run").cumcount() + 1
+    cols = ["run", "source", "variant", "status", "order_in_run", "n", "mean_R", "se", "t_month", "shrunk_R", "dsr",
+            "pass_dev", "val_mean_R", "val_same_sign", "source_kind", "window", "precision_tier", "generator",
+            "fill_rule", "pm_rule", "price_policy", "package_hash", "candidates_sha256", "preregistration",
+            "engine_build"]
+    return dev[cols]
+
+
 def main() -> None:
     dirs = [Path(a) for a in sys.argv[1:]]
     if not dirs:
@@ -189,6 +238,7 @@ def main() -> None:
         & (table["top10_share"] < PASS_TOP10) & (table["n"] >= PASS_MIN_N) \
         & (table["mean_R_stress"] > 0) & (table["t_stress"] >= PASS_T)
     table.to_csv(out_dir / "configs.csv", index=False)
+    expectancy(table).to_csv(out_dir / "expectancy.v0.csv", index=False)
     n_configs = int(dev.sum())
     lines = [f"# E1 결과 — 구성 {n_configs}개(DEV 기준), 통과 {int(table['pass_dev'].sum())}개", "",
              "R = 비용 후 거래당 net R. VAL = 2024-10~ (오염, OOS 아님). 통과 = 사전등록 §7 다섯 조건 전부.", ""]
@@ -197,7 +247,7 @@ def main() -> None:
     show = table.sort_values(["period", "mean_R"], ascending=[True, False])[cols]
     lines.append(show.to_markdown(index=False, floatfmt=".3f"))
     (out_dir / "configs.md").write_text("\n".join(lines), encoding="utf-8")
-    print(f"configs {n_configs} · pass {int(table['pass_dev'].sum())} → {out_dir}")
+    print(f"configs {n_configs} | pass {int(table['pass_dev'].sum())} -> {out_dir}")
 
 
 if __name__ == "__main__":
