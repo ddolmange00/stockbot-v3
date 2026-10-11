@@ -142,6 +142,11 @@
   const rotOutcome = $derived(rotKey ? rotCache[rotKey] : undefined);
   const rotPending = $derived(flowState.basis === 'rotation' && (rotOutcome === undefined || rotOutcome === 'pending'));
   const rot = $derived<RotationData | null>(rotOutcome && rotOutcome !== 'pending' && rotOutcome.kind === 'ready' && rotOutcome.env.data.status === 'READY' ? rotOutcome.env.data : null);
+  /** 이 화면에서 회전 문서를 한 번이라도 받았는지 — 첫 도착 전에는 순위를 창 기준으로 먼저 줄 세웠다 다시 섞지 않는다(2026-10-11 레이아웃 이동). */
+  let rotSeen = $state(false);
+  $effect(() => {
+    if (rot) rotSeen = true;
+  });
   /** 회전을 보이지 못한 사유(창 보기로 돌아감). */
   const rotFail = $derived.by((): string | null => {
     if (flowState.basis !== 'rotation' || !rotOutcome || rotOutcome === 'pending') return null;
@@ -422,6 +427,9 @@
 
     <!-- 요약(맨 위) — 서버 값만 -->
     {@const pw = view.parentWindows.find((w) => w.window === win)}
+    <!-- 첫 회전 문서가 오기 전(대개 0.1–0.2초)에는 요약·순위·그림을 자리째 감춘다 — 창 기준 값으로 먼저 그렸다 회전 값으로 다시 줄바꿈·줄 세우면
+         아래가 밀린다(2026-10-11 perf-gate 390px 24px). 회전 조회가 실패·시간 초과면 rotPending 이 풀려 창 기준으로 보인다. -->
+    <div class="settle" class:waiting={rotPending && !rotSeen} aria-busy={rotPending && !rotSeen}>
     <p class="summary">
       <b>{view.parent.name}</b> {win}세션 <span class="tnum tone-{pw?.ret === null || pw?.ret === undefined ? 'none' : pw.ret >= 0 ? 'up' : 'down'}" use:tip={pw?.blank ?? null}>{pctText(pw?.ret ?? null) ?? '값 없음'}</span>
       · {KIND_WORD[view.level]} {view.items.length.toLocaleString('ko-KR')}개 중 선도 <b>{summary.counts.LEAD}</b> · 개선 <b>{summary.counts.IMPR}</b> · 약화 <b>{summary.counts.WEAK}</b> · 침체 <b>{summary.counts.LAG}</b>{summary.unknown ? ` · 값 없음 ${summary.unknown}` : ''}.
@@ -441,6 +449,8 @@
     {/if}
     {#if note}<p class="note">{note}</p>{/if}
     {#if rotFail}<p class="note">상대 추세 회전을 받지 못해 {axesW.long}·{axesW.short}세션 차이로 보인다 — {rotFail}</p>{/if}
+    <!-- 회전 조회는 지도보다 늦게 온다 — 가중 기준 줄 자리도 먼저 잡는다(2026-10-11 실측: 이 줄이 늦게 들어와 아래 그림이 31px 밀림). -->
+    {#if rotPending}<p class="weight" aria-hidden="true">&nbsp;</p>{/if}
     {#if useRot && rot?.weight_basis?.rule === 'FIXED_ASOF_CAP'}
       <p class="weight" use:tip={rot.weight_basis.note}>표시 전용 가중 — 섹터·분야 지수는 지금 시총을 지난 날짜에도 가중치로 쓴다({rot.weight_basis.rule}). 종목의 상대 추세도 그 부모 지수에 대고 잰 값이라 검색·예측 입력이 아니다.</p>
     {:else if useRot && rot?.weight_basis?.rule === 'PIT_CAP'}
@@ -550,6 +560,7 @@
     {#if doc.rs_runner}<RunnerSectors block={doc.rs_runner} />{/if}
 
     <Detail {doc} {map} {path} {view} {axes} window={win} sel={flowState.view === 'flow' ? selItem : null} peek={flowState.view === 'flow' ? null : flowState.peek} onjump={(p, key) => { flowState.view = 'flow'; go(p, key, 'none'); }} />
+    </div>
   {/if}
 </div>
 
@@ -760,6 +771,14 @@
     gap: 2px;
     font-size: var(--fs-12);
     color: var(--ink2);
+  }
+
+  .settle {
+    display: contents;
+  }
+
+  .settle.waiting {
+    visibility: hidden;
   }
 
   .weight {
