@@ -773,4 +773,24 @@ impl BasisCache {
         }
         Ok(BasisLineage::union(parts.iter().map(Arc::as_ref)))
     }
+
+    /// The ledger held for `market` under `root`, as read (diagnostics and tests: a
+    /// reader that warmed it is served this one).
+    pub fn held_ledger(&self, root: &Path, market: MarketId) -> Option<Arc<Ledger>> {
+        self.ledgers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&(root.to_path_buf(), market.code()))
+            .map(|(_, ledger)| Arc::clone(ledger))
+    }
+
+    /// The lineage held for `partition` under `root` and the generation it was read at
+    /// (diagnostics and tests).
+    pub fn held_lineage(&self, root: &Path, partition: &str) -> Option<(u64, Arc<BasisLineage>)> {
+        self.lineages
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&(root.to_path_buf(), partition.to_string()))
+            .map(|(generation, lineage)| (*generation, Arc::clone(lineage)))
+    }
 }

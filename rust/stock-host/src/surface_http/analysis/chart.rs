@@ -731,7 +731,9 @@ impl D1Index {
     }
 
     /// Loads every month of `market` not held at its current generation
-    /// (newest first) and drops the months that are gone.
+    /// (newest first), drops the months that are gone, then reads the market's
+    /// price basis (ledger and lineage of the months held) into the shared
+    /// `BasisCache`.
     pub fn warm(&self, lake: &Path, market: &str) {
         let market = market_key(market);
         let Ok(listing) = scan(lake, market) else {
@@ -754,6 +756,21 @@ impl D1Index {
             }
             let _ = self.load(lake, &key, *generation);
         }
+        // The price basis every daily answer of the market reads — the ledger and the lineage
+        // of the months held, at the generations a request will name — read now, so the
+        // market's first request does not (2026-10-11: US 2.0 s + 11.9 s, KR 0.4 s + 2.8 s on
+        // the first chart). A read that fails is left to the request, which reads it again and
+        // states why.
+        let held: Vec<(String, u64)> = listing
+            .iter()
+            .filter_map(|(month, generation)| {
+                let held = self.cached(&(market, month.clone()), (*generation)?)?;
+                Some((format!("market={market}/tf=D1/{month}"), held.generation))
+            })
+            .collect();
+        let basis = stock_analysis::price_basis::BasisCache::global();
+        let _ = basis.ledger(lake, market_id(market));
+        let _ = basis.lineage(lake, &held);
     }
 
     /// Starts one background warmer for `market` unless one is running.

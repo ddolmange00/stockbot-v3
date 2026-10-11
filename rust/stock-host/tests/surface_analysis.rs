@@ -3416,6 +3416,63 @@ fn split_minutes(
     out
 }
 
+/// The warmer reads the price basis a daily answer needs (2026-10-11: the first US chart paid
+/// 14 s for it): after `warm`, the market's ledger and every held month's lineage are in the
+/// shared cache, and a daily answer is served from them — the same ledger and lineage objects
+/// afterwards, nothing read again.
+#[test]
+fn the_warmer_reads_the_price_basis_so_the_first_daily_answer_reads_nothing_more() {
+    use stock_analysis::price_basis::BasisCache;
+    use stock_domain::market::MarketId;
+
+    let repo = legacy_repo::LegacyRepo::empty("chart-basis-warm");
+    let root = repo.root();
+    let lake = chart::lake_root(root);
+    std::fs::create_dir_all(&lake).unwrap();
+    let rows = split_series("005930");
+    let ex_day = rows[SPLIT_AT].0.clone();
+    install_series(&lake, rows);
+    commit_split_ledger(&lake, "005930", &ex_day, false);
+    let reads = analysis::InstrumentReads::new(root);
+    let cache = BasisCache::global();
+    assert!(cache.held_ledger(&lake, MarketId::Kr).is_none());
+    reads.index().warm(&lake, "KR");
+
+    let ledger = cache
+        .held_ledger(&lake, MarketId::Kr)
+        .expect("ledger read by the warmer");
+    let dir = lake.join("bars").join("market=KR").join("tf=D1");
+    let months: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|name| name.starts_with("period="))
+        .collect();
+    assert!(months.len() > 1);
+    let lineages: Vec<(u64, Arc<_>)> = months
+        .iter()
+        .map(|month| {
+            cache
+                .held_lineage(&lake, &format!("market=KR/tf=D1/{month}"))
+                .unwrap_or_else(|| panic!("lineage of {month} read by the warmer"))
+        })
+        .collect();
+
+    let (answer, _) = chart::read_tf(&reads, &kr_samsung(), chart::Tf::D1, 300, false).unwrap();
+    assert_eq!(answer["price_basis"]["code"], "BACK_ADJUSTED");
+    assert!(Arc::ptr_eq(
+        &ledger,
+        &cache.held_ledger(&lake, MarketId::Kr).unwrap()
+    ));
+    for (month, (generation, lineage)) in months.iter().zip(&lineages) {
+        let (now, held) = cache
+            .held_lineage(&lake, &format!("market=KR/tf=D1/{month}"))
+            .unwrap();
+        assert_eq!(now, *generation);
+        assert!(Arc::ptr_eq(&held, lineage), "{month} read again");
+    }
+}
+
 /// Commits `rows` as one `M1` partition per trading day.
 fn install_minutes(lake: &Path, rows: Vec<(String, BarRow)>) {
     let mut days: std::collections::BTreeMap<String, Vec<BarRow>> = Default::default();
