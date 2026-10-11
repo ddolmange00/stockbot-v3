@@ -23,6 +23,7 @@
   import RowDefects from '../brief/RowDefects.svelte';
   import TopicBody from '../brief/TopicBody.svelte';
   import RiskBudgetBar from './RiskBudgetBar.svelte';
+  import RunnerObservations from './RunnerObservations.svelte';
   import Section from './Section.svelte';
   import ThesisView from './ThesisView.svelte';
   import { rText } from '../../data/valuation';
@@ -423,6 +424,11 @@
             {/if}
           </Section>
         </div>
+
+        <!-- 러너 관측 — 지금(정합 4): 틱마다 보지만 커밋하지 않는 값(요청 때 읽음) -->
+        <div class="zo">
+          <RunnerObservations {market} />
+        </div>
       </div>
 
       {#if d.row_defects.length}
@@ -529,6 +535,10 @@
 
   .z6 {
     grid-column: span 4;
+  }
+
+  .zo {
+    grid-column: span 12;
   }
 
   @media (max-width: 1100px) {

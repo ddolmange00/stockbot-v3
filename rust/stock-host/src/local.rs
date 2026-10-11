@@ -770,6 +770,9 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             format!("stock-runtime:{}", std::process::id()),
         )
     });
+    // The runner's tick-only observations, kept for the desk (`runner_observations`, parity 4).
+    let mut observations = matches!(evidence, Evidence::Runner { .. })
+        .then(|| crate::runner_observations::ObservationRecorder::new(&options.directory));
     let mut paper_log = PaperVenueLog::new();
     let mut paper_file = None;
     let mut shadow_execd = match shadow {
@@ -1196,6 +1199,9 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                         Ok(Some(line)) => eprintln!("{line}"),
                         Ok(None) => {}
                         Err(_) => eprintln!("shadow runner tick log line refused"),
+                    }
+                    if let Some(line) = observations.as_mut().and_then(|o| o.record(&report, runner)) {
+                        eprintln!("{line}");
                     }
                     for (name, provenance) in &report.daily_opened {
                         daily_feed_line(name, provenance);

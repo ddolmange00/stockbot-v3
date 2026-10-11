@@ -7,6 +7,7 @@
 //! | `ui.runtime_account.v1` | `/api/v1/runtime/account?market=[&account=]` | every tick, per market; with `account=` on request ([`account_named`]) |
 //! | `ui.runtime_health.v1` | `/api/v1/runtime/system` | every tick |
 //! | `ui.runtime_holding_events.v1` | `/api/v1/runtime/holding-events?market=` | request time ([`holding_events`]) |
+//! | `ui.runtime_observations.v1` | `/api/v1/runtime/observations?market=[&days=]` | request time ([`observations`] — the runner's tick-only observations, `runner_observations.v1`) |
 //! | `ui.runtime_paper.v1` · `ui.runtime_venue_compare.v1` · `ui.runtime_paper_accounts.v1` | `/api/v1/runtime/paper?market=&account=` · `/api/v1/runtime/venue-compare?market=&account=` · `/api/v1/runtime/paper-accounts` | request time ([`paper`]) |
 //! | `ui.runtime_lane.v1` · `ui.runtime_candidate.v1` · `ui.runtime_position.v1` · `ui.runtime_no_trade.v1` | request time | [`lane`], [`candidate`], [`position`], [`no_trade`] |
 //!
@@ -24,6 +25,7 @@ pub mod attribution;
 pub mod display;
 pub mod evidence;
 pub mod holding_events;
+pub mod observations;
 pub mod paper;
 pub mod read;
 pub mod review;

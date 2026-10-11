@@ -2584,11 +2584,13 @@ impl ManagedLot {
         serde_json::to_value(&self.memory).map_err(|error| ManageError::Snapshot(error.to_string()))
     }
 
-    fn instrument(&self) -> &str {
+    /// The lot's instrument (read by `runner_observations` to place a lot's escalation).
+    pub fn instrument(&self) -> &str {
         self.state.instrument_id().as_str()
     }
 
-    fn market(&self) -> MarketId {
+    /// The lot's market.
+    pub fn market(&self) -> MarketId {
         self.account.market()
     }
 

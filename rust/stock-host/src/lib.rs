@@ -14,6 +14,7 @@ pub mod readiness_probe;
 pub mod recovery;
 pub mod research;
 pub mod research_run;
+pub mod runner_observations;
 pub mod safety;
 pub mod service;
 pub mod shadow_config;

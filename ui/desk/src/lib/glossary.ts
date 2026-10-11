@@ -49,6 +49,8 @@ export type Domain =
   | 'positionPhase'
   | 'sleeve'
   | 'rebaseStatus'
+  | 'runnerObs'
+  | 'runnerObsCode'
   | 'killState'
   | 'family'
   | 'horizon'
@@ -768,6 +770,50 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     ACCUMULATE: '적립',
   },
   /** LIVE-12 기업행동 재기준 상태(stock_position RebaseStatus). */
+  /** 러너 관측(`ui.runtime_observations.v1` kind — 정합 4). */
+  runnerObs: {
+    UNIVERSE_EXCLUDED: '유니버스 제외',
+    ADD_BLOCK: '추가 매수 차단',
+    ESCALATION: '사람 확인 필요',
+    FOCUS: '주목 구간',
+    SKIPPED_DRAFT: '건너뛴 계획 초안',
+    PAPER_NOTE: '모의 계좌 메모',
+    PAPER_NOT_READY: '모의 계좌 준비 전',
+    UNOWNED_INTENT: '주인 없는 주문 사건',
+    CANDIDATE_CLOSED: '후보 종결',
+    WEAKENED: '시나리오 약화',
+    KR_LIQUIDITY_FLOOR: '국장 유동성 하한',
+    KR_X1_FLOOR: '국장 X-1 하한',
+    SESSION_INPUTS: '세션 입력',
+    PRODUCER_REFUSAL: '생산자 거부',
+    RECORDER: '기록기',
+  },
+  /** 러너 관측 행의 사유 코드(러너가 쓰는 원 코드 — 모르는 코드는 원문 그대로). */
+  runnerObsCode: {
+    DISCLOSURE_BLOCK: '공시 차단(A11)',
+    DISCLOSURE_UNKNOWN: '공시 판정 불가(A11)',
+    DESIGNATION_BLOCK: '지정 종목 차단',
+    DESIGNATION_UNKNOWN: '지정 여부 판정 불가',
+    CORPORATE_ACTION_UNRESOLVED: '기업행동 미해결(LIVE-12)',
+    CORPORATE_ACTION_REFUSED: '기업행동 거부',
+    CORPORATE_ACTION_PENDING: '기업행동 대기',
+    CORPORATE_ACTION_SUSPECTED: '기업행동 의심',
+    PAPER_UNIVERSE_NOT_READY: '모의 유니버스 준비 전',
+    PAPER_NOT_TRADABLE: '모의 거래 불가 종목',
+    BELOW_LIQUIDITY: '유동성 하한 미달',
+    BELOW_MARKET_CAP: '시총 하한 미달',
+    DESIGNATED: '지정 종목',
+    NOT_READY: '판정 준비 전',
+    FOCUS_ENTER: '구간 진입',
+    FOCUS_EXIT: '구간 이탈',
+    HARD_STOP: '하드 손절선',
+    INVALIDATION: '무효선',
+    LADDER: '사다리 다리',
+    TAKE_PROFIT: '익절 단',
+    TRIGGER: '트리거',
+    ZONE_BOUNDARY: '존 경계',
+    NONE: '없음',
+  },
   rebaseStatus: {
     PROVISIONAL: '잠정(브로커 보유 수량 대기)',
     CONFIRMED: '확정',

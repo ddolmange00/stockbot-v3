@@ -43,6 +43,7 @@ import runtimeAttributionAll from '../../../../../rust/stock-host/tests/fixtures
 import runtimeHoldingEventsKr from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_holding_events_kr.json';
 import runtimeHoldingEventsKrStopped from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_holding_events_kr_stopped.json';
 import runtimeHoldingEventsUs from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_holding_events_us.json';
+import { RUNTIME_OBSERVATIONS } from './runtimeObservations';
 import safetyRunnerRust from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/safety_runner_rust.json';
 import discoverKr from '../../../../../rust/stock-host/tests/fixtures/discover/golden/discover_kr.json';
 import discoverUs from '../../../../../rust/stock-host/tests/fixtures/discover/golden/discover_us.json';
@@ -306,6 +307,11 @@ export function fixtureRuntime(_variant: FixtureVariant, req: RuntimeRequest): u
       return req.market === 'KR'
         ? wrap('ui.runtime_holding_events.v1', 'f1a0c3e5b7d91d01', runtimeHoldingEventsKr as Golden)
         : wrap('ui.runtime_holding_events.v1', 'f1a0c3e5b7d91d02', runtimeHoldingEventsUs as Golden);
+    // 정합 4 러너 관측 — 손으로 쓴 견본(`runtimeObservations.ts`): 국장 = 차단 1 · 제외 2 · 기록기 실패 1회, 미장 = 집합 모름(null).
+    case 'observations':
+      return req.market === 'KR'
+        ? wrap('ui.runtime_observations.v1', 'f1a0c3e5b7d91e01', RUNTIME_OBSERVATIONS.kr as unknown as Golden)
+        : wrap('ui.runtime_observations.v1', 'f1a0c3e5b7d91e02', RUNTIME_OBSERVATIONS.us as unknown as Golden);
   }
 }
 

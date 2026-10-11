@@ -38,6 +38,7 @@
 //! | `GET /api/v1/runtime/venue-compare?market=KR\|US&account=` | `ui.runtime_venue_compare.v1` — the market's Shadow account beside the named paper account, read on request (same `account=` rule) |
 //! | `GET /api/v1/runtime/paper-accounts` | `ui.runtime_paper_accounts.v1` — every paper account the runner's `paper_account_status.json` states or the deployment declares (`OPEN`/`EXCLUDED` and why, the opening record, whether the runtime now beating wrote the file), or "모의 계좌 미선언", read on request |
 //! | `GET /api/v1/runtime/holding-events?market=KR\|US` | `ui.runtime_holding_events.v1` — the runner's holdings joined with the collected event caches (STR-9), read on request ([`super::runtime::holding_events`]) |
+//! | `GET /api/v1/runtime/observations?market=KR\|US[&days=N]` | `ui.runtime_observations.v1` — the runner's tick-only observations (`runner_observations.v1`: universe exclusions, add blocks, escalations, focus, skipped drafts, paper notes, floors), read on request ([`super::runtime::observations`]) |
 //! | `GET /api/v1/runtime/review/attribution?market=KR\|US\|ALL&period=TODAY\|WEEK\|MONTH\|ALL` | `ui.runtime_review_attribution.v1` (plan/UI.md §18.1), read on request |
 //! | `GET /api/v1/instrument?market=&symbol=[&section=]` · `/api/v1/instrument/chart?market=&symbol=[&tf=D1][&limit=]` · `/api/v1/instrument/quick?market=&symbol=` · `/api/v1/runtime/instrument?market=&symbol=` | plan/UI.md §19 종목분석, read on request ([`super::analysis`]) |
 //! | `GET /api/v1/atlas/map?market=KR\|US` | `ui.market_map.v1` (plan/UI.md §21) |
@@ -169,6 +170,7 @@ pub fn router(state: AppState) -> Router {
             "/api/v1/runtime/holding-events",
             get(runtime_holding_events),
         )
+        .route("/api/v1/runtime/observations", get(runtime_observations))
         .route(
             "/api/v1/runtime/review/attribution",
             get(runtime_review_attribution),
@@ -1088,6 +1090,30 @@ async fn runtime_portfolio(
                 last(pairs, "market"),
                 last(pairs, "account"),
                 now,
+            )
+        },
+    )
+    .await
+}
+
+/// `ui.runtime_observations.v1` — the runner's tick-only observations
+/// (`runner_observations.v1`, [`runtime::observations`]).
+async fn runtime_observations(
+    State(state): State<AppState>,
+    query: QueryPairs,
+    headers: HeaderMap,
+) -> Response {
+    runtime_read_with(
+        state,
+        query,
+        headers,
+        runtime::observations::RUNTIME_OBSERVATIONS,
+        |store, pairs, _now| {
+            runtime::observations::observations(
+                store.runtime_config(),
+                &store.names(),
+                last(pairs, "market"),
+                last(pairs, "days"),
             )
         },
     )
