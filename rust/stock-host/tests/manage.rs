@@ -65,7 +65,7 @@ use stock_host::composition::manage::{
     ProtectRequest, QuoteState, ViState, ViUnknown,
 };
 use stock_host::composition::manage::{
-    CORPORATE_ACTION_UNRESOLVED, CorporateFacts, LotActionRequest,
+    CORPORATE_ACTION_UNRESOLVED, CorporateFacts, CorporateWatch, LotActionRequest, SUSPECT_WAIT_NS,
 };
 use stock_host::composition::scan::EntryIntentDraft;
 use stock_host::composition::{BarStore, TruthView};
@@ -441,6 +441,7 @@ impl Harness {
                     ACCOUNT.to_owned(),
                     AccountGates {
                         sell_ceilings: BTreeMap::new(),
+                        corporate_watch: BTreeMap::new(),
                         account_revision: ACCOUNT_REVISION,
                         money_scale: 0,
                         position_revisions: BTreeMap::new(),
@@ -6686,4 +6687,224 @@ fn a_lot_opened_after_the_ex_date_is_not_rebased() {
     assert!(step.requests.is_empty());
     assert_eq!(step.block(), None);
     assert_eq!(h.state(&lot).qty(), shares(100));
+}
+
+// ── a session the lot's basis cannot explain (LIVE-12 3b) ───────────────────
+
+/// What day `day`'s prices are judged against: the prior close `prior_close` and the
+/// broker's answer `(holding, observed at)`.
+fn watch_on(h: &mut Harness, lot: &Lot, day: u32, prior_close: i64, broker: Option<(i64, i64)>) {
+    let session_start_ns = h.at(day, "00:00:00");
+    let session_date = add_trading_days(&h.calendar, day0(), day)
+        .expect("calendar")
+        .expect("in range");
+    let prior_close = h.px(prior_close);
+    // The session before `day`: day − 1 of the fixture, or Friday 2026-09-18 for day 0.
+    let previous = if day == 0 {
+        NaiveDate::from_ymd_opt(2026, 9, 18).expect("date")
+    } else {
+        add_trading_days(&h.calendar, day0(), day - 1)
+            .expect("calendar")
+            .expect("in range")
+    };
+    h.account().corporate_watch.insert(
+        lot.lot_id.clone(),
+        CorporateWatch {
+            prior_close,
+            prior_session: previous,
+            previous_session: Some(previous),
+            session_date,
+            session_start_ns,
+            broker,
+        },
+    );
+}
+
+fn suspected(batch: &ManageBatch) -> bool {
+    held(batch)
+        .iter()
+        .any(|(_, _, reason)| *reason == HoldReason::CorporateActionSuspected)
+}
+
+/// KR: a print outside KRX's daily limit of the prior close (1,500 → 700, −53 %) is no
+/// trade on the lot's basis — the ex session of an action the lot has not taken: no
+/// stop, held and said once. A print inside the limit under the stop (1,390) sells.
+#[test]
+fn kr_a_print_outside_the_daily_limit_decides_nothing_on_the_lot() {
+    let (mut h, lot) = parity();
+    watch_on(&mut h, &lot, 2, 1_500, None);
+    let at = h.at(2, "09:05:00");
+    let gap = h.mark(INSTRUMENT, at, 700);
+    assert!(plans(&gap).is_empty());
+    assert_eq!(
+        held(&gap),
+        vec![(
+            lot.position_id.clone(),
+            Cause::Lattice,
+            HoldReason::CorporateActionSuspected
+        )]
+    );
+    assert!(h.lot(&lot).memory().ca_suspect_since().is_some());
+    let again = h.mark(INSTRUMENT, at + NS, 690);
+    assert!(plans(&again).is_empty());
+    assert!(held(&again).is_empty(), "said once per episode");
+    let real = h.mark(INSTRUMENT, at + 60 * NS, 1_390);
+    assert_eq!(
+        sell(&only_plan(&real).1),
+        (Purpose::ProtectiveExit, 100, None)
+    );
+    assert_eq!(h.lot(&lot).memory().ca_suspect_since(), None);
+}
+
+/// KR: a closed bar ten times the prior close (a 1:10 consolidation the lot has not
+/// taken) moves nothing — no take-profit, no raise.
+#[test]
+fn kr_a_bar_outside_the_daily_limit_decides_nothing_on_the_lot() {
+    let (mut h, lot) = parity();
+    watch_on(&mut h, &lot, 2, 1_500, None);
+    let stop = h.state(&lot).stop();
+    let batch = h.bar(2, 4, [15_000, 15_100, 14_900, 15_000]);
+    assert!(plans(&batch).is_empty());
+    assert!(suspected(&batch), "{:?}", batch.outputs);
+    assert_eq!(h.state(&lot).stop(), stop, "no raise on that price");
+}
+
+/// The broker holding twice the lot's shares since the session began: a split the lot
+/// has not taken — a print under the old stop sells nothing.
+#[test]
+fn a_broker_holding_ratio_since_the_session_holds_the_lots_decisions() {
+    let (mut h, lot) = parity();
+    let observed = h.at(2, "08:30:00");
+    watch_on(&mut h, &lot, 2, 1_500, Some((200, observed)));
+    let at = h.at(2, "09:05:00");
+    let print = h.mark(INSTRUMENT, at, 1_390);
+    assert!(plans(&print).is_empty());
+    assert!(suspected(&print));
+}
+
+/// US: a 2:1-shaped gap ($150.00 → $75.00) with the broker's holding from before the
+/// session waits for a fresh one; an unchanged one arrives — the stop sells (a real
+/// fall is sold).
+#[test]
+fn us_a_split_shaped_gap_waits_for_a_fresh_holding_then_sells_a_real_fall() {
+    let (mut h, lot) = us_lot("CA-US-1");
+    let stale = h.at(1, "16:30:00");
+    watch_on(&mut h, &lot, 2, 15_000, Some((100, stale)));
+    let t0 = h.at(2, "09:35:00");
+    let first = h.mark(US_INSTRUMENT, t0, 7_500);
+    assert!(plans(&first).is_empty());
+    assert!(suspected(&first));
+    let waiting = h.mark(US_INSTRUMENT, t0 + 10 * NS, 7_500);
+    assert!(plans(&waiting).is_empty());
+    watch_on(&mut h, &lot, 2, 15_000, Some((100, t0 + 5 * NS)));
+    let fresh = h.mark(US_INSTRUMENT, t0 + 11 * NS, 7_500);
+    assert_eq!(
+        sell(&only_plan(&fresh).1),
+        (Purpose::ProtectiveExit, 100, None)
+    );
+    assert_eq!(
+        h.lot(&lot).memory().ca_suspect_since(),
+        None,
+        "the wait answered: no add block lingers"
+    );
+}
+
+/// US: no fresh holding within the wait — the stop sells at its end.
+#[test]
+fn us_a_split_shaped_gap_sells_after_the_wait_without_a_fresh_holding() {
+    let (mut h, lot) = us_lot("CA-US-2");
+    let stale = h.at(1, "16:30:00");
+    watch_on(&mut h, &lot, 2, 15_000, Some((100, stale)));
+    let t0 = h.at(2, "09:35:00");
+    assert!(plans(&h.mark(US_INSTRUMENT, t0, 7_500)).is_empty());
+    let before = h.mark(US_INSTRUMENT, t0 + SUSPECT_WAIT_NS - NS, 7_500);
+    assert!(plans(&before).is_empty());
+    let after = h.mark(US_INSTRUMENT, t0 + SUSPECT_WAIT_NS, 7_500);
+    assert_eq!(
+        sell(&only_plan(&after).1),
+        (Purpose::ProtectiveExit, 100, None)
+    );
+}
+
+/// US: a fresh holding of twice the shares answers the wait — a split: still held.
+#[test]
+fn us_a_fresh_holding_of_twice_the_shares_keeps_the_gap_held() {
+    let (mut h, lot) = us_lot("CA-US-3");
+    let stale = h.at(1, "16:30:00");
+    watch_on(&mut h, &lot, 2, 15_000, Some((100, stale)));
+    let t0 = h.at(2, "09:35:00");
+    assert!(plans(&h.mark(US_INSTRUMENT, t0, 7_500)).is_empty());
+    watch_on(&mut h, &lot, 2, 15_000, Some((200, t0 + 5 * NS)));
+    let held_on = h.mark(US_INSTRUMENT, t0 + SUSPECT_WAIT_NS + NS, 7_500);
+    assert!(plans(&held_on).is_empty());
+}
+
+/// US: a gap no split ratio explains ($150.00 → $109.50, −27 %) is a real move — the
+/// stop sells at once.
+#[test]
+fn us_a_gap_no_split_explains_sells_at_once() {
+    let (mut h, lot) = us_lot("CA-US-4");
+    let stale = h.at(1, "16:30:00");
+    watch_on(&mut h, &lot, 2, 15_000, Some((100, stale)));
+    let t0 = h.at(2, "09:35:00");
+    let fall = h.mark(US_INSTRUMENT, t0, 10_950);
+    assert_eq!(
+        sell(&only_plan(&fall).1),
+        (Purpose::ProtectiveExit, 100, None)
+    );
+}
+
+/// A lot first filled this session holds this session's shares: yesterday's close is
+/// not its basis — a print under its stop sells, whatever the gap.
+#[test]
+fn a_lot_opened_this_session_is_never_suspected() {
+    let (mut h, lot) = parity();
+    watch_on(&mut h, &lot, 0, 3_000, None);
+    let at = h.at(0, "09:30:00");
+    let breach = h.mark(INSTRUMENT, at, 1_390);
+    assert_eq!(
+        sell(&only_plan(&breach).1),
+        (Purpose::ProtectiveExit, 100, None)
+    );
+}
+
+/// The last stored close is two sessions old (a lagging daily ingest): a real two-day
+/// move (1,500 → 800) is no evidence of a capital action — the stop sells.
+#[test]
+fn a_prior_close_of_an_older_session_is_not_judged_against() {
+    let (mut h, lot) = parity();
+    watch_on(&mut h, &lot, 2, 1_500, None);
+    let two_back = add_trading_days(&h.calendar, day0(), 0)
+        .expect("calendar")
+        .expect("in range");
+    h.account()
+        .corporate_watch
+        .get_mut(&lot.lot_id)
+        .expect("the watch")
+        .prior_session = two_back;
+    let at = h.at(2, "09:05:00");
+    let fall = h.mark(INSTRUMENT, at, 800);
+    assert_eq!(
+        sell(&only_plan(&fall).1),
+        (Purpose::ProtectiveExit, 100, None)
+    );
+}
+
+/// After a pre-open rebase, a bar of the session before the ex-date (old basis) moves
+/// nothing on the new basis: no take-profit, no high-water, no stop.
+#[test]
+fn a_bar_from_before_the_ex_date_is_never_read_on_the_new_basis() {
+    let (mut h, lot) = parity();
+    h.corporate(
+        kst(ex_day(), "08:00:00"),
+        known(vec![split_action(0, 2, 1)]),
+        None,
+        applied(),
+    );
+    let high_water = h.lot(&lot).memory().high_water();
+    let stop = h.state(&lot).stop();
+    let old = h.bar(1, 4, [1_600, 1_700, 1_590, 1_690]);
+    assert!(plans(&old).is_empty(), "{:?}", old.outputs);
+    assert_eq!(h.lot(&lot).memory().high_water(), high_water);
+    assert_eq!(h.state(&lot).stop(), stop);
 }

@@ -5138,3 +5138,81 @@ fn a_split_of_the_held_instrument_rebases_the_lot_before_the_ex_session() {
         2 * SHARES
     );
 }
+
+/// The ex session's S1 partition: what [`split_config`] feeds beside the day's.
+const EX_PARTITION: &str = "market=KR/tf=S1/date=2026-09-23/bucket=00";
+
+/// [`config`] and the ex session's prints.
+fn split_config(lake: &Path, until: &Rc<RefCell<Vec<i64>>>) -> RunnerConfig {
+    let mut config = config(lake, until);
+    config.feeds.push(LakeFeed {
+        partition: EX_PARTITION.into(),
+        route: "kr-s1".into(),
+        provider: provider("KIS_WS"),
+        ingest: IngestClock::Row,
+    });
+    config
+}
+
+/// A provisional split on the runner (LIVE-12): from the pre-open tick that re-bases
+/// the lot, the gates hold adds on the instrument (`CORPORATE_ACTION_UNRESOLVED`) —
+/// and in the ex session's tick that still holds them, a print under the re-based stop
+/// (10,050 → 5,025; 4,900) is a protective exit of the 60 shares the lot now holds.
+#[test]
+fn a_provisional_split_holds_adds_and_never_the_protective_exit_on_the_runner() {
+    let ex = date("2026-09-23");
+    let lake = lake();
+    let mut writer = LakeWriter::new(lake.0.clone(), "runner-golden");
+    let breach = print(kst(ex, 9, 5, 0), 4_900);
+    writer
+        .commit(&CommitUnit {
+            partition: EX_PARTITION.to_string(),
+            rows: vec![breach],
+            source_revisions: Vec::new(),
+        })
+        .expect("the ex session's prints");
+    let mut rig = Rig::new(&lake.0);
+    rig.make = split_config;
+    morning(&mut rig, Restarts::None);
+    let ids = kr_status::list_tickers(&lake.0, &[INSTRUMENT], day(18, 0, 0));
+    commit_split(&lake.0, &ids[INSTRUMENT], ex, (2, 1), day(18, 0, 0));
+
+    let rebased = rig.tick(kst(ex, 8, 0, 0));
+    assert_eq!(
+        rebased.exits, 0,
+        "the day before's prints are of the old basis"
+    );
+    let blocked = |report: &TickReport| {
+        report
+            .add_blocks
+            .get(ACCOUNT)
+            .and_then(|blocks| blocks.get(INSTRUMENT))
+            .cloned()
+    };
+    assert!(
+        blocked(&rebased).is_some_and(|why| why.contains("CORPORATE_ACTION_UNRESOLVED")),
+        "{:?}",
+        rebased.add_blocks
+    );
+    assert_eq!(
+        rig.count("SELECT COALESCE(sum(qty_raw), 0) FROM open_positions"),
+        2 * SHARES
+    );
+
+    let session = rig.tick(kst(ex, 9, 5, 1));
+    assert!(
+        blocked(&session).is_some_and(|why| why.contains("CORPORATE_ACTION_UNRESOLVED")),
+        "adds still hold: {:?}",
+        session.add_blocks
+    );
+    assert_eq!(session.exits, 1, "the protective exit goes out");
+    let exit = only_admitted(&session);
+    rig.pump(kst(ex, 9, 5, 1) + 100 * MS);
+    assert_eq!(
+        rig.execd_strings(&format!(
+            "SELECT CAST(qty_raw AS TEXT) FROM orders WHERE intent_id = '{exit}'"
+        )),
+        [(2 * SHARES).to_string()],
+        "the lot's shares on the new basis"
+    );
+}

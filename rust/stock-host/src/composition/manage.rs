@@ -731,6 +731,14 @@ pub enum HoldReason {
     /// a bonus issue's new shares arrive weeks after its ex-date).
     #[serde(rename = "CORPORATE_ACTION_PENDING")]
     CorporateActionPending,
+    /// A price the lot's basis cannot explain: its session opened before a capital
+    /// action reached the lot (LIVE-12 3b) — outside KRX's daily limit of the prior
+    /// close, the broker holding a plain ratio of the lot's shares, or a US gap shaped
+    /// like a split while the broker's holding is older than the session (waited on
+    /// for a fresh one). Nothing on the lot is decided on that price — no stop, no
+    /// exit, no raise — until the action applies; adds hold.
+    #[serde(rename = "CORPORATE_ACTION_SUSPECTED")]
+    CorporateActionSuspected,
     /// Escalation: the lot holds more shares than the durable lot ledger the
     /// host admits a sell against, so a sell is held or cut to the ledger's
     /// quantity. Recorded once per episode.
@@ -805,7 +813,7 @@ pub enum HoldReason {
 
 impl HoldReason {
     /// Every reason, in declaration order.
-    pub const ALL: [HoldReason; 25] = [
+    pub const ALL: [HoldReason; 26] = [
         HoldReason::DataNotActionable,
         HoldReason::TruthNotFresh,
         HoldReason::ExitWorking,
@@ -817,6 +825,7 @@ impl HoldReason {
         HoldReason::Draining,
         HoldReason::CorporateActionRefused,
         HoldReason::CorporateActionPending,
+        HoldReason::CorporateActionSuspected,
         HoldReason::LedgerBehind,
         HoldReason::ReissueBackoff,
         HoldReason::ReconcileUnrepresentable,
@@ -847,6 +856,7 @@ impl HoldReason {
             HoldReason::Draining => "DRAINING",
             HoldReason::CorporateActionRefused => "CORPORATE_ACTION_REFUSED",
             HoldReason::CorporateActionPending => "CORPORATE_ACTION_PENDING",
+            HoldReason::CorporateActionSuspected => "CORPORATE_ACTION_SUSPECTED",
             HoldReason::LedgerBehind => "LEDGER_BEHIND",
             HoldReason::ReissueBackoff => "REISSUE_BACKOFF",
             HoldReason::ReconcileUnrepresentable => "RECONCILE_UNREPRESENTABLE",
@@ -1115,6 +1125,10 @@ pub struct AccountGates {
     /// provisional and the broker holds fewer shares than it expects (`plan/LIVE.md`
     /// LIVE-12): the broker's holding. Absent = no ceiling beyond the ledger.
     pub sell_ceilings: BTreeMap<String, Qty>,
+    /// Lot id -> what a price of this session is judged against for a capital action
+    /// the lot has not taken (`plan/LIVE.md` LIVE-12 3b): absent for a lot already
+    /// re-based since its prior close, or one without a prior close.
+    pub corporate_watch: BTreeMap<String, CorporateWatch>,
     /// Per instrument id; an instrument not listed is judged as
     /// [`InstrumentGates::UNKNOWN`].
     pub instruments: BTreeMap<String, InstrumentGates>,
@@ -2155,6 +2169,10 @@ pub struct ManageMemory {
     /// one applies. Absent = false, so a lot no action reached keeps its bytes.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     ca_refused: bool,
+    /// When this session's prices were first suspected of a capital action the lot has
+    /// not taken (LIVE-12 3b): the start of a US gap's wait for a fresh holding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ca_suspect_since: Option<i64>,
     /// A starter lot's ladder bookkeeping (`STRATEGY.md` §5-2); absent for a
     /// single-leg lot. Absent from the document when absent, so every
     /// single-leg sidecar reads and writes exactly as before the ladder: a
@@ -5229,6 +5247,7 @@ fn open_lot(
         contradicted: false,
         closed: false,
         ca_refused: false,
+        ca_suspect_since: None,
         ladder: opening.starter.map(|_| LadderMemory {
             // §4-1: an X-model lot keeps its legs to the scenario's Horizon.
             horizon_ns: package.invalidation.map(|_| coordinates.expiry_at_ns()),
@@ -6499,10 +6518,47 @@ pub type LotActionApply<'a> =
 const BROKER_QTY_SUFFIX: &str = ":BROKER_QTY";
 /// The largest term of a holding change read as a share ratio (`BROKER_QTY`).
 const BROKER_RATIO_TERM_LIMIT: i64 = 1_000;
+/// What a price of the session is judged against for a capital action a lot has not
+/// taken (`AccountGates::corporate_watch`, LIVE-12 3b).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CorporateWatch {
+    /// The instrument's last stored close before this session (raw, never on a view's
+    /// basis).
+    pub prior_close: Price,
+    /// The session that close is of.
+    pub prior_session: NaiveDate,
+    /// The calendar's last open session before this one: the close is judged against
+    /// only when it is of that session (a lagging daily ingest leaves an older one,
+    /// against which a real two-day move reads as impossible).
+    pub previous_session: Option<NaiveDate>,
+    /// This session's date (KRX's daily limit is by date).
+    pub session_date: NaiveDate,
+    /// This session's market-local midnight, ns: a broker answer observed since is fresh.
+    pub session_start_ns: i64,
+    /// The broker's last answer for the pair: its whole-share holding and when it was
+    /// observed.
+    pub broker: Option<(i64, i64)>,
+}
+
+/// How long a US split-shaped gap waits for a fresh broker holding before the lot's
+/// decisions go ahead on it (LIVE-12 3b, lead 2026-10-11: a real fall is sold).
+pub const SUSPECT_WAIT_NS: i64 = 30_000_000_000;
+/// The share ratios a gap is compared with (LIVE-12 3b): `n:1` and `1:n` to 100, and
+/// any `p:q` with both terms at most 10 — the shapes of real splits and consolidations.
+const SPLIT_SHAPE_TOLERANCE: f64 = 0.02;
+/// A move closer to 1 than this is never read as a split's shape.
+const SPLIT_SHAPE_MIN_MOVE: f64 = 0.2;
+
 /// Why adds stay blocked while a capital action is unresolved (`AccountGates::add_blocks`).
 pub const CORPORATE_ACTION_UNRESOLVED: &str = "CORPORATE_ACTION_UNRESOLVED";
 
 impl ManageMemory {
+    /// When this session's prices were first suspected of a capital action the lot has
+    /// not taken (LIVE-12 3b); `None` = not suspected.
+    pub const fn ca_suspect_since(&self) -> Option<i64> {
+        self.ca_suspect_since
+    }
+
     /// Every price this memory holds, moved onto a capital action's basis: `step` is
     /// the share factor of a new action or a correction's new / old
     /// (`PositionState::price_step_from`), a price becoming `price / step`.
@@ -6869,6 +6925,178 @@ fn confirm_share_actions(
     Ok(())
 }
 
+/// Whether an input of `at_ns` predates the ex-date's midnight of `lot`'s newest
+/// capital action — its prices are of the old basis (LIVE-12).
+fn before_rebase(lot: &ManagedLot, at_ns: i64) -> bool {
+    lot.state
+        .rebases()
+        .iter()
+        .map(|rebase| rebase.ex_date)
+        .max()
+        .and_then(|ex| crate::execution::share_actions::midnight_of(lot.market(), ex))
+        .is_some_and(|(_, boundary)| at_ns < boundary)
+}
+
+/// Whether `price` cannot be a trade on `lot`'s basis — its session opened before a
+/// capital action reached the lot (`plan/LIVE.md` LIVE-12 3b) — so that nothing on the
+/// lot is decided on it; the hold says why, once per episode. Suspected when:
+///
+/// * KR: the price is outside KRX's daily limit of the prior close — no trade can
+///   print there;
+/// * the broker's holding, observed since the session began, is a plain ratio (terms
+///   at most 1,000) of the lot's shares other than one;
+/// * US: the price is shaped like a split of the prior close (within 2 %) while the
+///   broker's holding is older than the session — held for [`SUSPECT_WAIT_NS`] from
+///   the first such price for a fresh holding: a changed one keeps it held, an
+///   unchanged one or none by then lets the decision go ahead (a real fall is sold,
+///   lead 2026-10-11).
+fn suspect_unrebased(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    account: &AccountGates,
+    price: Price,
+    now: i64,
+) -> bool {
+    let Some(watch) = account.corporate_watch.get(lot.lot_id.as_str()) else {
+        lot.memory.ca_suspect_since = None;
+        return false;
+    };
+    let why = suspicion(lot, watch, price, now);
+    match why {
+        Some(why) => {
+            hold_with(
+                work,
+                lot,
+                Cause::Lattice,
+                HoldReason::CorporateActionSuspected,
+                Some(why),
+            );
+            true
+        }
+        None => false,
+    }
+}
+
+/// The reason `price` is suspected for `lot` (see [`suspect_unrebased`]); keeps the
+/// US wait's start in the lot's memory.
+fn suspicion(
+    lot: &mut ManagedLot,
+    watch: &CorporateWatch,
+    price: Price,
+    now: i64,
+) -> Option<String> {
+    // A lot first filled this session holds this session's shares: nothing before it
+    // is its basis.
+    if lot
+        .memory
+        .first_fill_ns
+        .is_some_and(|first| first >= watch.session_start_ns)
+    {
+        lot.memory.ca_suspect_since = None;
+        return None;
+    }
+    let held = lot.state.qty().raw();
+    let fresh = watch
+        .broker
+        .filter(|(_, observed)| *observed >= watch.session_start_ns);
+    if let Some((broker, _)) = fresh
+        && broker > 0
+        && broker != held
+        && stock_position::QtyFactor::new(broker, held).is_ok_and(|factor| {
+            factor.num() <= BROKER_RATIO_TERM_LIMIT && factor.den() <= BROKER_RATIO_TERM_LIMIT
+        })
+    {
+        lot.memory.ca_suspect_since.get_or_insert(now);
+        return Some(format!(
+            "the broker holds {broker} of the lot's {held} shares since the session began — a capital action the lot has not taken"
+        ));
+    }
+    if watch.previous_session != Some(watch.prior_session)
+        || price.scale() != watch.prior_close.scale()
+        || watch.prior_close.raw() <= 0
+        || price.raw() <= 0
+    {
+        lot.memory.ca_suspect_since = None;
+        return None;
+    }
+    let (prior, print) = (watch.prior_close.raw() as f64, price.raw() as f64);
+    if lot.market() == MarketId::Kr {
+        let scale = 10_f64.powi(i32::from(price.scale()));
+        if !stock_data::price_limit::kr_within_limit(
+            watch.session_date,
+            prior / scale,
+            print / scale,
+            false,
+        ) {
+            lot.memory.ca_suspect_since.get_or_insert(now);
+            return Some(format!(
+                "the price {} is outside KRX's daily limit of the prior close {} — a capital action the lot has not taken",
+                price.raw(),
+                watch.prior_close.raw()
+            ));
+        }
+        lot.memory.ca_suspect_since = None;
+        return None;
+    }
+    let Some((num, den)) = split_shape(print / prior) else {
+        lot.memory.ca_suspect_since = None;
+        return None;
+    };
+    let since = *lot.memory.ca_suspect_since.get_or_insert(now);
+    // A holding observed since the wait began answers it: unchanged = a real move.
+    if let Some((broker, _)) = watch.broker.filter(|(_, observed)| *observed >= since) {
+        if broker == held {
+            lot.memory.ca_suspect_since = None;
+            return None;
+        }
+    } else if fresh.is_some() {
+        // Observed since the session began, unchanged: a real move.
+        lot.memory.ca_suspect_since = None;
+        return None;
+    }
+    if now.saturating_sub(since) >= SUSPECT_WAIT_NS {
+        return None;
+    }
+    Some(format!(
+        "a {num}:{den} split's gap from the prior close {} with the broker's holding older than the session — waiting up to {}s for a fresh one",
+        watch.prior_close.raw(),
+        SUSPECT_WAIT_NS / 1_000_000_000
+    ))
+}
+
+/// The share ratio `num:den` (new shares per old) whose price move `ratio` (print /
+/// prior close) is within [`SPLIT_SHAPE_TOLERANCE`], if any — `n:1` and `1:n` to 100,
+/// and `p:q` with both terms at most 10; never a move under [`SPLIT_SHAPE_MIN_MOVE`].
+fn split_shape(ratio: f64) -> Option<(i64, i64)> {
+    if !ratio.is_finite() || ratio <= 0.0 || (ratio - 1.0).abs() < SPLIT_SHAPE_MIN_MOVE {
+        return None;
+    }
+    let mut shapes: Vec<(i64, i64)> = Vec::new();
+    for n in 2..=100 {
+        shapes.push((n, 1));
+        shapes.push((1, n));
+    }
+    for p in 2..=10_i64 {
+        for q in 2..=10_i64 {
+            if p != q && gcd(p, q) == 1 {
+                shapes.push((p, q));
+            }
+        }
+    }
+    shapes.into_iter().find(|(num, den)| {
+        // `num` new shares for `den` old: the price moves by den / num.
+        let expected = *den as f64 / *num as f64;
+        ((ratio - expected) / expected).abs() <= SPLIT_SHAPE_TOLERANCE
+    })
+}
+
+fn gcd(mut a: i64, mut b: i64) -> i64 {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
+}
+
 // ── exit forecast ────────────────────────────────────────────────────────────
 
 /// Observations below the structural level that confirm a break
@@ -7215,6 +7443,11 @@ fn bar_step(
         return Ok(());
     }
     lot.memory.last_bar_end_ns = Some(end);
+    // LIVE-12: a bar from before the lot's newest capital action is of the old basis —
+    // never read on the new one (no high-water, no take-profit, no stop).
+    if before_rebase(lot, end) {
+        return Ok(());
+    }
     let now = input.at.decision_at_ns();
     let account = gates_of(input.gates, lot)?;
     let judge = Judge::new(input.gates, account, lot, view.session, now, input.calendar);
@@ -7224,6 +7457,10 @@ fn bar_step(
     }
     if lot.state.phase() == PositionPhase::UnknownRecovery {
         hold(work, lot, Cause::Lattice, HoldReason::UnknownRecovery);
+        return Ok(());
+    }
+    // LIVE-12 3b: a bar the lot's basis cannot explain decides nothing on it.
+    if suspect_unrebased(work, lot, account, bar.bar.close(), now) {
         return Ok(());
     }
     if package.invalidation.is_some() {
@@ -7587,6 +7824,15 @@ fn mark_step(
             mark.price.scale(),
             lot.state.avg_price().scale()
         )));
+    }
+    // LIVE-12: a print from before the lot's newest capital action is of the old
+    // basis — never read on the new one.
+    if before_rebase(lot, mark.fact.occurred_at_ns) {
+        return Ok(());
+    }
+    // LIVE-12 3b: a print the lot's basis cannot explain decides nothing on it.
+    if suspect_unrebased(work, lot, account, mark.price, now) {
+        return Ok(());
     }
     // §4-1: a print may start a focus watch (module doc, "Focus"). It moves
     // nothing below: ③ reads this price whatever the focus.

@@ -1235,6 +1235,10 @@ pub struct TickReport {
     pub holds: usize,
     /// Management escalations.
     pub escalations: Vec<Escalation>,
+    /// Account -> instrument -> why adds hold in this tick's management (the gates'
+    /// `add_blocks`: disclosure, designation, paper list, capital actions — LIVE-12);
+    /// accounts without one are absent.
+    pub add_blocks: BTreeMap<String, BTreeMap<String, String>>,
     /// `STRATEGY.md` §4-1 `FOCUS_ENTER` / `FOCUS_EXIT` of the tick's lots
     /// (the zones a lot is in also persist in its sidecar).
     pub focus: Vec<FocusNote>,
@@ -1356,6 +1360,7 @@ impl TickReport {
             cancels: 0,
             holds: 0,
             escalations: Vec::new(),
+            add_blocks: BTreeMap::new(),
             focus: Vec::new(),
             closed: Vec::new(),
             candidates_closed: Vec::new(),
@@ -2209,6 +2214,20 @@ fn last_views(views: &[TruthView]) -> BTreeMap<&str, &TruthView> {
         }
     }
     last
+}
+
+/// Adds `why` to `instrument`'s add block: beside a block already there (`; `), so a
+/// capital action's reason (LIVE-12) is never hidden by a disclosure's or a list's.
+fn add_block(blocks: &mut BTreeMap<String, String>, instrument: &str, why: &str) {
+    blocks
+        .entry(instrument.to_owned())
+        .and_modify(|held| {
+            if !held.contains(why) {
+                held.push_str("; ");
+                held.push_str(why);
+            }
+        })
+        .or_insert_with(|| why.to_owned());
 }
 
 /// `AccountSnapshot::capital_base` of the capital view — `cash_available +
@@ -7313,6 +7332,12 @@ impl Runner {
     ) -> Result<()> {
         let now_ns = at.decision_at_ns();
         let gates = self.gates(host, reads, now_ns)?;
+        report.add_blocks = gates
+            .accounts
+            .iter()
+            .filter(|(_, account)| !account.add_blocks.is_empty())
+            .map(|(id, account)| (id.clone(), account.add_blocks.clone()))
+            .collect();
         let holding: BTreeSet<String> = self
             .manage
             .lots()
@@ -7905,12 +7930,11 @@ impl Runner {
                     }
                 }
             }
-            // A capital action of a held lot unresolved (LIVE-12): adds hold.
+            // A capital action of a held lot unresolved (LIVE-12): adds hold — said
+            // beside any other block of the instrument, never in place of it.
             for ((owner, instrument), why) in &self.corporate_blocks {
                 if owner == account {
-                    add_blocks
-                        .entry(instrument.clone())
-                        .or_insert_with(|| why.clone());
+                    add_block(&mut add_blocks, instrument, why);
                 }
             }
             // A provisional capital action whose shares the broker has not delivered
@@ -7947,6 +7971,73 @@ impl Runner {
                     ))
                 })
                 .collect();
+            // LIVE-12 3b: what this session's prices are judged against for a capital
+            // action a held lot has not taken — the instrument's stored close of the
+            // prior session and the broker's last answer; none for a lot re-based since
+            // that close. A lot whose prices are suspected holds its adds.
+            let today = chrono::DateTime::from_timestamp_nanos(now_ns)
+                .with_timezone(&stock_data::calendar::market_tz(market))
+                .date_naive();
+            let today32 = stock_analysis::time::date32(today);
+            let session_start =
+                crate::execution::share_actions::midnight_of(market, today32).map(|(_, at)| at);
+            let mut corporate_watch = BTreeMap::new();
+            for lot in self.manage.lots() {
+                if lot.account().account_id() != account || lot.state().phase().is_terminal() {
+                    continue;
+                }
+                let instrument = lot.state().instrument_id().as_str();
+                if let Some(since) = lot.memory().ca_suspect_since() {
+                    add_block(
+                        &mut add_blocks,
+                        instrument,
+                        &format!(
+                            "CORPORATE_ACTION_SUSPECTED: this session's prices suspected of a capital action the lot has not taken (since {since})"
+                        ),
+                    );
+                }
+                let Some(session_start_ns) = session_start else {
+                    continue;
+                };
+                let Some(prior) = self
+                    .bars
+                    .completed(instrument, Timeframe::D1)
+                    .filter(|bar| {
+                        stock_analysis::price_basis::bar_date(market, bar.bar.ts_ns()) < today32
+                    })
+                    .last()
+                else {
+                    continue;
+                };
+                let prior_date = stock_analysis::price_basis::bar_date(market, prior.bar.ts_ns());
+                if lot.state().rebases().iter().any(|r| r.ex_date > prior_date) {
+                    continue;
+                }
+                let Some(prior_session) = stock_analysis::time::date_of(prior_date) else {
+                    continue;
+                };
+                let calendar = self.composition.boot.calendar(market);
+                let previous_session = (1..=14)
+                    .filter_map(|back| today.checked_sub_days(chrono::Days::new(back)))
+                    .find(|day| calendar.is_open_day(*day) == Some(true));
+                let broker = read
+                    .view
+                    .broker_truth
+                    .as_ref()
+                    .and_then(|truth| truth.get(instrument))
+                    .and_then(|stamp| stamp.position_qty.map(|qty| (qty, stamp.observed_at_ns)));
+                corporate_watch.insert(
+                    lot.lot_id().as_str().to_owned(),
+                    crate::composition::manage::CorporateWatch {
+                        prior_close: prior.bar.close(),
+                        prior_session,
+                        previous_session,
+                        session_date: today,
+                        session_start_ns,
+                        broker,
+                    },
+                );
+            }
             let new_risk_block = if self.exits_first {
                 // The last commit was refused: this tick carries exits and
                 // cancels only, so a buy that may have been the cause cannot
@@ -7988,6 +8079,7 @@ impl Runner {
                         .map(|lot| (lot.lot_id.as_str().to_owned(), lot.qty))
                         .collect(),
                     sell_ceilings,
+                    corporate_watch,
                     instruments,
                     new_risk_block,
                     add_blocks,
