@@ -1,0 +1,93 @@
+/**
+ * 셋업 검색(`/discover/setups`, STR-31 §6 · plan/UI.md §5.3 셋업) 화면 말 — 순수 함수.
+ * 요약 건수·거름 선택지는 서버 facets 그대로(화면이 세지 않는다), 순서는 서버 행 순서 그대로(다시 매기지 않는다),
+ * 코드는 용어집 문장으로(말줄임 없음).
+ */
+import type { SetupFacet, SetupScreenData, SetupScreenRow } from '../../data/setups';
+import { setupKey } from '../../data/setups';
+import { say, type Domain } from '../../glossary';
+
+/** 거름 칸 — 서버 facets 의 칸 이름과 용어집. */
+export const FILTERS = [
+  { key: 'setup', label: '셋업', domain: 'setup' },
+  { key: 'timing', label: '타이밍', domain: 'setupTiming' },
+  { key: 'archetype', label: '원형', domain: 'setupArchetype' },
+  { key: 'bucket', label: '버킷', domain: 'setupBucket' },
+] as const satisfies readonly { key: keyof SetupScreenData['facets']; label: string; domain: Domain }[];
+export type FilterKey = (typeof FILTERS)[number]['key'];
+export type Filters = Record<FilterKey, string | null>;
+export const NO_FILTERS: Filters = { setup: null, timing: null, archetype: null, bucket: null };
+
+const countOf = (f: SetupFacet) => (f.count === null ? '' : ` ${f.count}`);
+
+/** 한 facets 칸을 요약 글로 — `원형 — 돌파 1 · 눌림 1`. 칸이 비면 null. */
+function part(title: string, facets: readonly SetupFacet[], domain: Domain): string | null {
+  if (!facets.length) return null;
+  return `${title} — ${facets.map((f) => `${say(domain, f.value, f.value)}${countOf(f)}`).join(' · ')}`;
+}
+
+/** 맨 위 한 줄 요약 — 원형별 · 버킷별 · 러너 보유(서버 facets 건수 그대로). 셋 다 비면 null. */
+export function summaryLine(d: Pick<SetupScreenData, 'facets'>): string | null {
+  const parts = [
+    part('원형', d.facets.archetype, 'setupArchetype'),
+    part('버킷', d.facets.bucket, 'setupBucket'),
+    part('러너', d.facets.runner, 'setupRunner'),
+  ].filter((p): p is string => p !== null);
+  return parts.length ? parts.join(' / ') : null;
+}
+
+/** 거름 선택지 — 서버 facets 값과 건수(용어집 말 + 건수). */
+export function filterOptions(d: Pick<SetupScreenData, 'facets'>, key: FilterKey): { value: string; label: string }[] {
+  const domain = FILTERS.find((f) => f.key === key)!.domain;
+  return d.facets[key].map((f) => ({ value: f.value, label: `${say(domain, f.value, f.value)}${countOf(f)}` }));
+}
+
+/** 걸린 거름을 사람 말로 — 0행일 때 "무엇 때문에 없는지". 하나도 없으면 null. */
+export function activeFilters(filters: Filters): string | null {
+  const parts = FILTERS.filter((f) => filters[f.key]).map((f) => `${f.label} ${say(f.domain, filters[f.key], filters[f.key] ?? '')}`);
+  return parts.length ? parts.join(' · ') : null;
+}
+
+/** 행 한 줄의 화면 말 — 값은 서버 그대로, 코드는 용어집 말로. */
+export interface SetupRowView {
+  key: string;
+  name: string;
+  code: string | null;
+  setup: string;
+  timing: string;
+  kind: string;
+  bucket: string;
+  levels: string;
+  dist: string;
+  rank: string;
+  runner: string | null;
+}
+
+const price = (v: string | null) => {
+  if (v === null) return '—';
+  const n = Number(v);
+  return Number.isFinite(n) ? new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 4 }).format(n) : v;
+};
+
+export function rowView(r: SetupScreenRow): SetupRowView {
+  return {
+    key: `${r.instrument_id}:${setupKey(r.setup, r.timing)}`,
+    name: r.name ?? r.symbol ?? r.instrument_id,
+    code: r.symbol,
+    setup: say('setup', r.setup, r.setup),
+    timing: say('setupTiming', r.timing, r.timing),
+    kind: [r.archetype ? say('setupArchetype', r.archetype, r.archetype) : null, r.playbook ? say('setupPlaybook', r.playbook, r.playbook) : null]
+      .filter(Boolean)
+      .join(' · ') || '—',
+    bucket: r.bucket ? say('setupBucket', r.bucket, r.bucket) : '—',
+    levels: `${price(r.entry)} / ${price(r.invalidation)} / ${price(r.hard_stop)}`,
+    dist: r.entry_dist_atr === null ? '—' : `${new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 2 }).format(r.entry_dist_atr)} ATR`,
+    rank: r.capital_rank === null ? '—' : String(r.capital_rank),
+    runner: r.runner ? (r.runner.entry_state ? say('entryState', r.runner.entry_state, r.runner.entry_state) : '러너 후보') : null,
+  };
+}
+
+/** 행 → 종목분석 차트(셋업 겹침이 켜진 차트 탭). 코드가 없으면 갈 곳이 없다. */
+export function analysisHref(market: string, r: SetupScreenRow): string | null {
+  return r.symbol ? `/analysis/${market}/${encodeURIComponent(r.symbol)}/chart` : null;
+}

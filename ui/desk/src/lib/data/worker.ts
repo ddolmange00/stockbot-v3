@@ -843,7 +843,18 @@ async function detail(id: number, req: DetailRequest): Promise<void> {
   const path = detailPath(req);
   const reply = (outcome: DetailOutcome) => scope.postMessage({ t: 'detail', id, outcome });
   if (fixture !== null) {
-    reply({ kind: 'error', error: { kind: 'not_found', status: null, message: `${FIXTURE_NO_GOLDEN} — 후보 정보 카드는 실서버 전용`, path, retrying: false } });
+    // 셋업 검색은 손으로 쓴 견본이 있다(STR-31 §6 — Rust 표면 전). 후보 정보 카드·요청형 시나리오는 실서버 전용.
+    const golden = req.kind === 'setups' ? (await loadFixtures()).fixtureSetups(fixture, req) : null;
+    if (golden === null) {
+      reply({ kind: 'error', error: { kind: 'not_found', status: null, message: `${FIXTURE_NO_GOLDEN} — 후보 정보 카드는 실서버 전용`, path, retrying: false } });
+      return;
+    }
+    try {
+      reply({ kind: 'ready', env: parseDetail(req.kind, structuredClone(golden)) });
+    } catch (e) {
+      const message = e instanceof ContractError ? `계약 불일치 — ${e.message}` : errorText(e);
+      reply({ kind: 'error', error: { kind: 'contract', status: null, message, path, retrying: false } });
+    }
     return;
   }
   const cached = detailCache.get(path) ?? null;

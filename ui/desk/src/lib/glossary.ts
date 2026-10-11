@@ -56,6 +56,8 @@ export type Domain =
   | 'setupPlaybook'
   | 'setupState'
   | 'setupRole'
+  | 'setupBucket'
+  | 'setupRunner'
   | 'runnerObsCode'
   | 'killState'
   | 'family'
@@ -852,13 +854,20 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     S07_EVENT_GAP_FILL: '이벤트 갭 메우기(S07)',
     S08_EVENT_CONTINUATION: '이벤트 연속(S08)',
   },
-  /** 셋업 상태(차트 겹침 — 형성 뒤 5세션까지) · 버킷 · 러너 연결. */
+  /** 셋업 상태(차트 겹침 — 형성 뒤 5세션까지). 버킷은 setupBucket, 러너 연결은 setupRunner. */
   setupState: {
     READY: '준비 — 진입선 가까이',
     TRIGGERED: '체결 — 진입선이 채워짐',
     INVALIDATED: '무효 — 대기 중 무효선 이탈',
     EXPIRED: '만료 — 5세션 안에 아무 일 없음',
-    WATCH: '관찰 — 무효선까지 지켜봄',
+  },
+  /** 셋업 버킷(서버 — 다음 세션 준비 / 무효선까지 관찰) — 요약·거름의 짧은 말. */
+  setupBucket: {
+    READY: '준비',
+    WATCH: '관찰',
+  },
+  /** 셋업 검색의 러너 연결(facets `runner`). */
+  setupRunner: {
     HELD: '러너 후보 있음',
     NONE: '러너 후보 없음',
   },

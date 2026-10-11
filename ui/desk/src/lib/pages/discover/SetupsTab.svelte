@@ -1,0 +1,232 @@
+<script lang="ts">
+  /**
+   * 시장 후보 · 셋업(plan/UI.md §5.3 셋업 — 화면 명세 승인 2026-10-11 · STR-31 §6 `ui.setup_screen.v1`, 요청 때 읽음).
+   * 질문: 지금 어떤 종목이 어떤 셋업으로 진입선 가까이 와 있고, 러너는 그중 무엇을 쥐고 있나?
+   * - 맨 위 한 줄 = 서버 facets 건수(원형별 · 버킷별 · 러너 보유) 그대로 — 화면이 세지 않는다.
+   * - 거름 넷(셋업 · 타이밍 · 원형 · 버킷)은 서버가 건다. 표 순서 = 서버(자본 순위 → 근접 점수), 화면은 다시 매기지 않는다.
+   * - 행 → 종목분석 차트(셋업 겹침), 러너 후보 → 후보 탭 카드. 박스 없는 무채색 표, 코드는 용어집 문장(말줄임 없음).
+   */
+  import type { DetailRequest } from '../../data/candidateDetail';
+  import type { DiscoverMarket } from '../../data/discover';
+  import { kstStamp } from '../../format';
+  import { now } from '../../now.svelte';
+  import { router } from '../../router.svelte';
+  import { tip } from '../../shell/tooltip.svelte';
+  import Segmented from '../../widgets/Segmented.svelte';
+  import SkLines from '../../widgets/skeleton/SkLines.svelte';
+  import ErrorState from '../../widgets/state/ErrorState.svelte';
+  import Section from '../auto/Section.svelte';
+  import { DetailQuery } from './detail.svelte';
+  import { FILTERS, NO_FILTERS, activeFilters, analysisHref, filterOptions, rowView, summaryLine, type FilterKey, type Filters } from './setupScreen';
+
+  type SetupsRequest = Extract<DetailRequest, { kind: 'setups' }>;
+
+  let market = $state<DiscoverMarket>('KR');
+  let filters = $state<Filters>({ ...NO_FILTERS });
+  const q = new DetailQuery<SetupsRequest>();
+  const req = $derived<SetupsRequest>({ kind: 'setups', market, ...filters });
+  $effect(() => q.set(req));
+
+  const env = $derived(q.state.env);
+  const data = $derived(env?.data.market === market ? env.data : null);
+  const summary = $derived(data ? summaryLine(data) : null);
+  const active = $derived(activeFilters(filters));
+  const rankGap = $derived(data?.gaps.filter((g) => g.field === 'capital_rank').map((g) => g.reason).join('\n') || null);
+  const meta = $derived.by(() => {
+    if (!data) return null;
+    const parts = [data.source.run_ts ? `스캔 ${kstStamp(data.source.run_ts, now.minute)}` : '스캔 시각 없음', data.rule_version ? `규칙 ${data.rule_version}` : null].filter(Boolean);
+    return { tone: 'muted' as const, text: parts.join(' · ') };
+  });
+
+  function setMarket(m: DiscoverMarket) {
+    market = m;
+    filters = { ...NO_FILTERS };
+  }
+
+  function setFilter(key: FilterKey, value: string) {
+    filters = { ...filters, [key]: value || null };
+  }
+
+  const candidateHref = (symbol: string | null) => (symbol ? router.href(`/discover/candidates?m=${market.toLowerCase()}&sel=${encodeURIComponent(symbol)}`) : null);
+</script>
+
+<Section id="setups" title="셋업" {meta}>
+  <div class="bar">
+    <Segmented
+      label="시장"
+      options={[
+        { id: 'KR', label: '국장' },
+        { id: 'US', label: '미장' },
+      ]}
+      value={market}
+      onchange={(m: DiscoverMarket) => setMarket(m)}
+    />
+    {#each FILTERS as f (f.key)}
+      <label class="pick">
+        <span class="k">{f.label}</span>
+        <select value={filters[f.key] ?? ''} onchange={(e) => setFilter(f.key, e.currentTarget.value)} disabled={!data}>
+          <option value="">전체</option>
+          {#each data ? filterOptions(data, f.key) : [] as o (o.value)}
+            <option value={o.value}>{o.label}</option>
+          {/each}
+        </select>
+      </label>
+    {/each}
+  </div>
+
+  {#if q.state.error && !data}
+    <ErrorState error={q.state.error} pending={q.state.pending} onretry={() => q.reload(req)} compact />
+  {:else if !data}
+    <SkLines lines={4} />
+  {:else}
+    {#if summary}<p class="summary">{summary}</p>{/if}
+    {#if data.rows.length === 0}
+      {#if active}
+        <p class="blank">조건에 맞는 셋업 없음 — 거름: {active}</p>
+      {:else}
+        <p class="blank">{data.gaps.map((g) => g.reason).join(' · ') || '셋업 없음'}</p>
+      {/if}
+    {:else}
+      <div class="scroll">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">종목</th>
+              <th scope="col">셋업</th>
+              <th scope="col">원형 · 플레이북</th>
+              <th scope="col">버킷</th>
+              <th scope="col" class="num">진입 / 무효 / 하드 손절</th>
+              <th scope="col" class="num">진입선까지</th>
+              <th scope="col" class="num">자본 순위</th>
+              <th scope="col">러너</th>
+            </tr>
+          </thead>
+          <tbody>
+            {#each data.rows as r (rowView(r).key)}
+              {@const v = rowView(r)}
+              {@const href = analysisHref(market, r)}
+              <tr>
+                <td>
+                  {#if href}<a href={router.href(href)} class="nm">{v.name}</a>{:else}<span class="nm">{v.name}</span>{/if}
+                  {#if v.code}<span class="code mono">{v.code}</span>{/if}
+                </td>
+                <td><span class="setup">{v.setup}</span><span class="sub">{v.timing}</span></td>
+                <td>{v.kind}</td>
+                <td>{v.bucket}</td>
+                <td class="num tnum">{v.levels}</td>
+                <td class="num tnum">{v.dist}</td>
+                <td class="num tnum" use:tip={r.capital_rank === null ? rankGap : null}>{v.rank}</td>
+                <td>
+                  {#if v.runner}
+                    {@const ch = candidateHref(r.symbol)}
+                    {#if ch}<a href={ch}>{v.runner}</a>{:else}{v.runner}{/if}
+                  {:else}
+                    <span class="dim">—</span>
+                  {/if}
+                </td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+    {/if}
+  {/if}
+</Section>
+
+<style>
+  .bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 16px;
+    margin-bottom: 12px;
+  }
+
+  .pick {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: var(--fs-13);
+  }
+
+  .k {
+    color: var(--ink3);
+  }
+
+  select {
+    max-width: 22em;
+    font: inherit;
+    color: var(--ink);
+    background: transparent;
+    border: 0;
+    border-bottom: 1px solid var(--line2);
+    padding: 2px 0;
+  }
+
+  .summary {
+    margin-bottom: 10px;
+    font-size: var(--fs-13);
+    color: var(--ink2);
+    overflow-wrap: anywhere;
+  }
+
+  .blank {
+    font-size: var(--fs-13);
+    color: var(--ink3);
+  }
+
+  .scroll {
+    overflow-x: auto;
+  }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: var(--fs-13);
+  }
+
+  th {
+    padding: 6px 10px 6px 0;
+    text-align: left;
+    font-weight: 500;
+    color: var(--ink3);
+    border-bottom: 1px solid var(--line);
+    white-space: nowrap;
+  }
+
+  td {
+    padding: 8px 10px 8px 0;
+    vertical-align: top;
+    border-bottom: 1px solid var(--line);
+    overflow-wrap: anywhere;
+  }
+
+  .num {
+    text-align: right;
+  }
+
+  .nm {
+    color: var(--ink);
+  }
+
+  .code {
+    display: block;
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .setup {
+    display: block;
+    color: var(--ink);
+  }
+
+  .sub {
+    display: block;
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .dim {
+    color: var(--ink3);
+  }
+</style>

@@ -1,5 +1,5 @@
 /**
- * 정보구조 — plan/UI.md §3 (페이지 7 · 서브탭 31, 레일 순서 = 하루 동선).
+ * 정보구조 — plan/UI.md §3 (페이지 7 · 서브탭 33 = 09-23 설계 31 + 모의투자 10-04 + 셋업 10-11, 레일 순서 = 하루 동선).
  * 이 파일은 이름·주소만 담는다. 서브탭별 명세는 각 페이지 청크에 있다(자리표시 페이지 = pages/<page>/spec.ts, 브리핑 = pages/brief/board.ts).
  */
 
@@ -56,6 +56,7 @@ export const PAGES: readonly PageDef[] = [
       { id: 'candidates', label: '후보' },
       { id: 'watch', label: '관심종목' },
       { id: 'screener', label: '검색식·태그' },
+      { id: 'setups', label: '셋업' },
     ],
   },
   {
